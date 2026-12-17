@@ -1563,6 +1563,23 @@ impl(
     hash : (fn(generic(H : Type), self : &Self, hasher : &mut H, where(H <: Hasher)) -> unit)(hasher.write_u8(cond(self.* => u8(1), true => u8(0))))
   )
 );
+/// `false < true`, as Rust's `bool`.
+impl(
+  bool,
+  Ord(bool)(
+    (<) : (fn(lhs : &Self, rhs : &Self) -> bool)(!lhs.* && rhs.*),
+    (<=) : (fn(lhs : &Self, rhs : &Self) -> bool)(!lhs.* || rhs.*),
+    (>) : (fn(lhs : &Self, rhs : &Self) -> bool)(lhs.* && !rhs.*),
+    (>=) : (fn(lhs : &Self, rhs : &Self) -> bool)(lhs.* || !rhs.*),
+    cmp : (fn(lhs : &Self, rhs : &Self) -> Ordering)(
+      cond(
+        (lhs.* == rhs.*) => Ordering.Equal,
+        rhs.* => Ordering.Less,
+        true => Ordering.Greater
+      )
+    )
+  )
+);
 impl(
   bool,
   ComptimeEq(bool)(
@@ -9531,6 +9548,180 @@ impl(
     })
   )
 );
+// === Tuples ===
+// A tuple type is `Tuple(A, B, ...)`, one type per arity, and an `impl` header
+// cannot be written over an arbitrary arity, so the traits below are spelled
+// out for the arities 2 to 4 (issues: tuples implement no Eq, Ord, Hash,
+// Default or Debug). `Debug` is in std/fmt/display.yo. Each element is read in
+// place through the lent tuple, never copied out.
+/// `Eq` for a 2-tuple: every element equal.
+impl(
+  generic(A : Type, B : Type),
+  where(A <: Eq(A), B <: Eq(B)),
+  Tuple(A, B),
+  Eq(Self)(
+    (==) : (fn(lhs : &Self, rhs : &Self) -> bool)((lhs.0 == rhs.0) && (lhs.1 == rhs.1))
+  )
+);
+/// Lexicographic `Ord` for a 2-tuple: the first element that differs decides,
+/// by that element's `cmp` (so a float element's order is total).
+impl(
+  generic(A : Type, B : Type),
+  where(A <: (Eq(A), Ord(A)), B <: (Eq(B), Ord(B))),
+  Tuple(A, B),
+  Ord(Self)(
+    (<) : (fn(lhs : &Self, rhs : &Self) -> bool)(Self.cmp(lhs, rhs) == Ordering.Less),
+    (<=) : (fn(lhs : &Self, rhs : &Self) -> bool)(Self.cmp(lhs, rhs) != Ordering.Greater),
+    (>) : (fn(lhs : &Self, rhs : &Self) -> bool)(Self.cmp(lhs, rhs) == Ordering.Greater),
+    (>=) : (fn(lhs : &Self, rhs : &Self) -> bool)(Self.cmp(lhs, rhs) != Ordering.Less),
+    cmp : (fn(lhs : &Self, rhs : &Self) -> Ordering)(
+      match(
+        A.cmp(&lhs.0, &rhs.0),
+        .Equal => B.cmp(&lhs.1, &rhs.1),
+        o => o
+      )
+    )
+  )
+);
+/// `Hash` for a 2-tuple: each element in order (the arity is fixed, so no
+/// length prefix is needed).
+impl(
+  generic(A : Type, B : Type),
+  where(A <: Hash, B <: Hash),
+  Tuple(A, B),
+  Hash(
+    hash : (fn(generic(H : Type), self : &Self, hasher : &mut H, where(H <: Hasher)) -> unit)({
+      self.0.hash(hasher);
+      self.1.hash(hasher);
+    })
+  )
+);
+/// `Default` for a 2-tuple: every element's default.
+impl(
+  generic(A : Type, B : Type),
+  where(A <: Default, B <: Default),
+  Tuple(A, B),
+  Default(
+    default : (fn() -> Self)((A.default(), B.default()))
+  )
+);
+/// `Eq` for a 3-tuple: every element equal.
+impl(
+  generic(A : Type, B : Type, C : Type),
+  where(A <: Eq(A), B <: Eq(B), C <: Eq(C)),
+  Tuple(A, B, C),
+  Eq(Self)(
+    (==) : (fn(lhs : &Self, rhs : &Self) -> bool)((lhs.0 == rhs.0) && (lhs.1 == rhs.1) && (lhs.2 == rhs.2))
+  )
+);
+/// Lexicographic `Ord` for a 3-tuple: the first element that differs decides,
+/// by that element's `cmp` (so a float element's order is total).
+impl(
+  generic(A : Type, B : Type, C : Type),
+  where(A <: (Eq(A), Ord(A)), B <: (Eq(B), Ord(B)), C <: (Eq(C), Ord(C))),
+  Tuple(A, B, C),
+  Ord(Self)(
+    (<) : (fn(lhs : &Self, rhs : &Self) -> bool)(Self.cmp(lhs, rhs) == Ordering.Less),
+    (<=) : (fn(lhs : &Self, rhs : &Self) -> bool)(Self.cmp(lhs, rhs) != Ordering.Greater),
+    (>) : (fn(lhs : &Self, rhs : &Self) -> bool)(Self.cmp(lhs, rhs) == Ordering.Greater),
+    (>=) : (fn(lhs : &Self, rhs : &Self) -> bool)(Self.cmp(lhs, rhs) != Ordering.Less),
+    cmp : (fn(lhs : &Self, rhs : &Self) -> Ordering)(
+      match(
+        A.cmp(&lhs.0, &rhs.0),
+        .Equal => match(
+          B.cmp(&lhs.1, &rhs.1),
+          .Equal => C.cmp(&lhs.2, &rhs.2),
+          o => o
+        ),
+        o => o
+      )
+    )
+  )
+);
+/// `Hash` for a 3-tuple: each element in order (the arity is fixed, so no
+/// length prefix is needed).
+impl(
+  generic(A : Type, B : Type, C : Type),
+  where(A <: Hash, B <: Hash, C <: Hash),
+  Tuple(A, B, C),
+  Hash(
+    hash : (fn(generic(H : Type), self : &Self, hasher : &mut H, where(H <: Hasher)) -> unit)({
+      self.0.hash(hasher);
+      self.1.hash(hasher);
+      self.2.hash(hasher);
+    })
+  )
+);
+/// `Default` for a 3-tuple: every element's default.
+impl(
+  generic(A : Type, B : Type, C : Type),
+  where(A <: Default, B <: Default, C <: Default),
+  Tuple(A, B, C),
+  Default(
+    default : (fn() -> Self)((A.default(), B.default(), C.default()))
+  )
+);
+/// `Eq` for a 4-tuple: every element equal.
+impl(
+  generic(A : Type, B : Type, C : Type, D : Type),
+  where(A <: Eq(A), B <: Eq(B), C <: Eq(C), D <: Eq(D)),
+  Tuple(A, B, C, D),
+  Eq(Self)(
+    (==) : (fn(lhs : &Self, rhs : &Self) -> bool)((lhs.0 == rhs.0) && (lhs.1 == rhs.1) && (lhs.2 == rhs.2) && (lhs.3 == rhs.3))
+  )
+);
+/// Lexicographic `Ord` for a 4-tuple: the first element that differs decides,
+/// by that element's `cmp` (so a float element's order is total).
+impl(
+  generic(A : Type, B : Type, C : Type, D : Type),
+  where(A <: (Eq(A), Ord(A)), B <: (Eq(B), Ord(B)), C <: (Eq(C), Ord(C)), D <: (Eq(D), Ord(D))),
+  Tuple(A, B, C, D),
+  Ord(Self)(
+    (<) : (fn(lhs : &Self, rhs : &Self) -> bool)(Self.cmp(lhs, rhs) == Ordering.Less),
+    (<=) : (fn(lhs : &Self, rhs : &Self) -> bool)(Self.cmp(lhs, rhs) != Ordering.Greater),
+    (>) : (fn(lhs : &Self, rhs : &Self) -> bool)(Self.cmp(lhs, rhs) == Ordering.Greater),
+    (>=) : (fn(lhs : &Self, rhs : &Self) -> bool)(Self.cmp(lhs, rhs) != Ordering.Less),
+    cmp : (fn(lhs : &Self, rhs : &Self) -> Ordering)(
+      match(
+        A.cmp(&lhs.0, &rhs.0),
+        .Equal => match(
+          B.cmp(&lhs.1, &rhs.1),
+          .Equal => match(
+            C.cmp(&lhs.2, &rhs.2),
+            .Equal => D.cmp(&lhs.3, &rhs.3),
+            o => o
+          ),
+          o => o
+        ),
+        o => o
+      )
+    )
+  )
+);
+/// `Hash` for a 4-tuple: each element in order (the arity is fixed, so no
+/// length prefix is needed).
+impl(
+  generic(A : Type, B : Type, C : Type, D : Type),
+  where(A <: Hash, B <: Hash, C <: Hash, D <: Hash),
+  Tuple(A, B, C, D),
+  Hash(
+    hash : (fn(generic(H : Type), self : &Self, hasher : &mut H, where(H <: Hasher)) -> unit)({
+      self.0.hash(hasher);
+      self.1.hash(hasher);
+      self.2.hash(hasher);
+      self.3.hash(hasher);
+    })
+  )
+);
+/// `Default` for a 4-tuple: every element's default.
+impl(
+  generic(A : Type, B : Type, C : Type, D : Type),
+  where(A <: Default, B <: Default, C <: Default, D <: Default),
+  Tuple(A, B, C, D),
+  Default(
+    default : (fn() -> Self)((A.default(), B.default(), C.default(), D.default()))
+  )
+);
 /// Clone for `Result(T, E)` — clones the inner value or error.
 impl(
   generic(T : Type, E : Type),
@@ -9591,6 +9782,30 @@ derive(generic(T : Type), where(T <: Clone), Range(T), Clone);
 derive(generic(T : Type), where(T <: Copy), Range(T), Copy);
 derive(generic(T : Type), where(T <: Clone), RangeInclusive(T), Clone);
 derive(generic(T : Type), where(T <: Copy), RangeInclusive(T), Copy);
+derive(generic(T : Type), where(T <: Eq(T)), Range(T), Eq(Range(T)));
+derive(generic(T : Type), where(T <: Hash), Range(T), Hash);
+derive(generic(T : Type), where(T <: Eq(T)), RangeInclusive(T), Eq(RangeInclusive(T)));
+derive(generic(T : Type), where(T <: Hash), RangeInclusive(T), Hash);
+impl(
+  generic(T : Type),
+  where(T <: Ord(T)),
+  Range(T),
+  /// Whether `item` is in `start .. end`: at least `start` and below `end`.
+  /// Rust's `Range::contains`. An empty range (`start >= end`) holds nothing.
+  contains : (fn(self : &Self, item : &T) -> bool)(
+    (self.start <= item.*) && (item.* < self.end)
+  )
+);
+impl(
+  generic(T : Type),
+  where(T <: Ord(T)),
+  RangeInclusive(T),
+  /// Whether `item` is in `start ..= end`: at least `start` and at most `end`.
+  /// Rust's `RangeInclusive::contains`.
+  contains : (fn(self : &Self, item : &T) -> bool)(
+    (self.start <= item.*) && (item.* <= self.end)
+  )
+);
 derive(generic(T : Type), where(T <: Clone), Reverse(T), Clone);
 derive(generic(T : Type), where(T <: Copy), Reverse(T), Copy);
 /// Equality for `Result(T, E)` — variants must match and inner values must be equal.
@@ -11474,6 +11689,234 @@ TryInto :: (fn(comptime(To) : Type) -> comptime(Trait))(
   )
 );
 export(TryInto);
+// === Checked integer conversions: TryFrom and TryInto between the ten integers ===
+// A narrowing, or a sign change, whose value does not fit reports
+// `TryFromIntError` instead of wrapping as `u8(x)` does. Every ordered pair
+// converts, the identity and the lossless widenings included: `u8.try_from(n)`,
+// `n.try_into(u8)`, `(u8 <: TryFrom(i32)).try_from(n)`. Two generic impls carry
+// the trait, one body does the range check through `_IntWiden`.
+/// Why an integer did not fit the type it was converted to — Rust's
+/// `TryFromIntError`.
+TryFromIntError :: enum(
+  /// The value is below the target's minimum or above its maximum.
+  OutOfRange
+);
+derive(TryFromIntError, Copy, Clone);
+derive(TryFromIntError, Eq(TryFromIntError), Hash);
+export(TryFromIntError);
+/// The meeting point of every integer pair: a value as its sign and its
+/// magnitude in a `u64`, and a value built back from a sign and a magnitude
+/// when it fits. A conversion goes `S._to_wide` then `T._from_wide`, so ten
+/// types need twenty small bodies, not a hundred.
+_IntWiden :: trait(
+  _to_wide : (fn(self : &Self) -> Tuple(bool, u64)),
+  _from_wide : (fn(neg : bool, mag : u64) -> Option(Self))
+);
+/// The signed value of sign `neg` and magnitude `mag`, when it is at most
+/// `max` above zero or `max + 1` below it (a two's-complement range).
+_wide_signed :: (fn(neg : bool, mag : u64, max : u64) -> Option(i64))(
+  cond(
+    !neg => cond((mag <= max) => Option(i64).Some(i64(mag)), true => Option(i64).None),
+    (mag == u64(0)) => Option(i64).Some(i64(0)),
+    (mag <= (max + u64(1))) => Option(i64).Some(i64(0) - i64(mag - u64(1)) - i64(1)),
+    true => Option(i64).None
+  )
+);
+/// The unsigned value of sign `neg` and magnitude `mag`, when it is
+/// non-negative and at most `max`.
+_wide_unsigned :: (fn(neg : bool, mag : u64, max : u64) -> Option(u64))(
+  cond(
+    (neg && (mag != u64(0))) => Option(u64).None,
+    (mag <= max) => Option(u64).Some(mag),
+    true => Option(u64).None
+  )
+);
+impl(
+  i8,
+  _IntWiden(
+    _to_wide : (fn(self : &Self) -> Tuple(bool, u64))({
+      x := i64(self.*);
+      cond((x < i64(0)) => (true, u64(i64(0) - (x + i64(1))) + u64(1)), true => (false, u64(x)))
+    }),
+    _from_wide : (fn(neg : bool, mag : u64) -> Option(Self))(
+      match(
+        _wide_signed(neg, mag, u64(i8.MAX)),
+        .Some(v) => Option(Self).Some(i8(v)),
+        .None => Option(Self).None
+      )
+    )
+  )
+);
+impl(
+  i16,
+  _IntWiden(
+    _to_wide : (fn(self : &Self) -> Tuple(bool, u64))({
+      x := i64(self.*);
+      cond((x < i64(0)) => (true, u64(i64(0) - (x + i64(1))) + u64(1)), true => (false, u64(x)))
+    }),
+    _from_wide : (fn(neg : bool, mag : u64) -> Option(Self))(
+      match(
+        _wide_signed(neg, mag, u64(i16.MAX)),
+        .Some(v) => Option(Self).Some(i16(v)),
+        .None => Option(Self).None
+      )
+    )
+  )
+);
+impl(
+  i32,
+  _IntWiden(
+    _to_wide : (fn(self : &Self) -> Tuple(bool, u64))({
+      x := i64(self.*);
+      cond((x < i64(0)) => (true, u64(i64(0) - (x + i64(1))) + u64(1)), true => (false, u64(x)))
+    }),
+    _from_wide : (fn(neg : bool, mag : u64) -> Option(Self))(
+      match(
+        _wide_signed(neg, mag, u64(i32.MAX)),
+        .Some(v) => Option(Self).Some(i32(v)),
+        .None => Option(Self).None
+      )
+    )
+  )
+);
+impl(
+  i64,
+  _IntWiden(
+    _to_wide : (fn(self : &Self) -> Tuple(bool, u64))({
+      x := i64(self.*);
+      cond((x < i64(0)) => (true, u64(i64(0) - (x + i64(1))) + u64(1)), true => (false, u64(x)))
+    }),
+    _from_wide : (fn(neg : bool, mag : u64) -> Option(Self))(
+      match(
+        _wide_signed(neg, mag, u64(i64.MAX)),
+        .Some(v) => Option(Self).Some(i64(v)),
+        .None => Option(Self).None
+      )
+    )
+  )
+);
+impl(
+  isize,
+  _IntWiden(
+    _to_wide : (fn(self : &Self) -> Tuple(bool, u64))({
+      x := i64(self.*);
+      cond((x < i64(0)) => (true, u64(i64(0) - (x + i64(1))) + u64(1)), true => (false, u64(x)))
+    }),
+    _from_wide : (fn(neg : bool, mag : u64) -> Option(Self))(
+      match(
+        _wide_signed(neg, mag, u64(isize.MAX)),
+        .Some(v) => Option(Self).Some(isize(v)),
+        .None => Option(Self).None
+      )
+    )
+  )
+);
+impl(
+  u8,
+  _IntWiden(
+    _to_wide : (fn(self : &Self) -> Tuple(bool, u64))((false, u64(self.*))),
+    _from_wide : (fn(neg : bool, mag : u64) -> Option(Self))(
+      match(
+        _wide_unsigned(neg, mag, u64(u8.MAX)),
+        .Some(v) => Option(Self).Some(u8(v)),
+        .None => Option(Self).None
+      )
+    )
+  )
+);
+impl(
+  u16,
+  _IntWiden(
+    _to_wide : (fn(self : &Self) -> Tuple(bool, u64))((false, u64(self.*))),
+    _from_wide : (fn(neg : bool, mag : u64) -> Option(Self))(
+      match(
+        _wide_unsigned(neg, mag, u64(u16.MAX)),
+        .Some(v) => Option(Self).Some(u16(v)),
+        .None => Option(Self).None
+      )
+    )
+  )
+);
+impl(
+  u32,
+  _IntWiden(
+    _to_wide : (fn(self : &Self) -> Tuple(bool, u64))((false, u64(self.*))),
+    _from_wide : (fn(neg : bool, mag : u64) -> Option(Self))(
+      match(
+        _wide_unsigned(neg, mag, u64(u32.MAX)),
+        .Some(v) => Option(Self).Some(u32(v)),
+        .None => Option(Self).None
+      )
+    )
+  )
+);
+impl(
+  u64,
+  _IntWiden(
+    _to_wide : (fn(self : &Self) -> Tuple(bool, u64))((false, u64(self.*))),
+    _from_wide : (fn(neg : bool, mag : u64) -> Option(Self))(
+      match(
+        _wide_unsigned(neg, mag, u64(u64.MAX)),
+        .Some(v) => Option(Self).Some(u64(v)),
+        .None => Option(Self).None
+      )
+    )
+  )
+);
+impl(
+  usize,
+  _IntWiden(
+    _to_wide : (fn(self : &Self) -> Tuple(bool, u64))((false, u64(self.*))),
+    _from_wide : (fn(neg : bool, mag : u64) -> Option(Self))(
+      match(
+        _wide_unsigned(neg, mag, u64(usize.MAX)),
+        .Some(v) => Option(Self).Some(usize(v)),
+        .None => Option(Self).None
+      )
+    )
+  )
+);
+/// `value` as a `T`, or `TryFromIntError.OutOfRange` when it does not fit.
+_try_int :: (fn(generic(S : Type), comptime(T) : Type, value : S, where(S <: _IntWiden, T <: _IntWiden)) -> Result(T, TryFromIntError))({
+  (neg, mag) := S._to_wide(&value);
+  match(
+    T._from_wide(neg, mag),
+    .Some(t) => Result(T, TryFromIntError).Ok(t),
+    .None => Result(T, TryFromIntError).Err(TryFromIntError.OutOfRange)
+  )
+});
+impl(
+  generic(S : Type, T : Type),
+  where(S <: _IntWiden, T <: _IntWiden),
+  T,
+  TryFrom(S)(
+    Error : TryFromIntError,
+    try_from : (fn(value : S) -> Result(T, TryFromIntError))(_try_int(T, value))
+  )
+);
+impl(
+  generic(S : Type, T : Type),
+  where(S <: _IntWiden, T <: _IntWiden),
+  S,
+  TryInto(T)(
+    Error : TryFromIntError,
+    try_into : (fn(self : Self, (comptime(_To) : Type) = T) -> Result(T, TryFromIntError))(_try_int(T, self))
+  )
+);
+/// The spellings a program writes: `u8.try_from(n)` and `n.try_into(u8)`. A
+/// method call finds no impl whose binder is only a trait argument, so the two
+/// blanket impls above (what `where(T <: TryFrom(S))` and
+/// `(u8 <: TryFrom(i32)).try_from(n)` see) have these generic inherent
+/// methods beside them; every pair is one body, not one impl.
+impl(
+  generic(T : Type),
+  where(T <: _IntWiden),
+  T,
+  /// `value` as a `T`, or `TryFromIntError.OutOfRange` when it does not fit.
+  try_from : (fn(generic(S : Type), value : S, where(S <: _IntWiden)) -> Result(T, TryFromIntError))(_try_int(T, value)),
+  /// `self` as a `To`, or `TryFromIntError.OutOfRange` when it does not fit.
+  try_into : (fn(self : T, comptime(To) : Type, where(To <: _IntWiden)) -> Result(To, TryFromIntError))(_try_int(To, self))
+);
 // The `if` macro was DELETED 2026-08-30 (plans/archive/MACRO_POLICY.md Part 3.2):
 // `if(...)` desugars to `cond(...)` at parse time (`desugar_if_calls`,
 // src/expr.yo) in every compiler since the desugar landed, and the v0.2.20

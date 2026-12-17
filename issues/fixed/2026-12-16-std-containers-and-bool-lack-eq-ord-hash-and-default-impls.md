@@ -3,9 +3,9 @@
 **Severity:** S2 — a std container cannot be compared, ordered or hashed, so it cannot be a `HashMap` key, a `HashSet` element or a field of a struct that derives `Eq`, `Ord` or `Hash`; `true > false` does not type-check.
 
 - Filed: 2026-12-16 from the language-feature gap audit (G2, N5). Measured with `Type.impls`, cross-checked by direct probes.
-- Status: open.
+- Status: fixed 2026-12-17 (`v0291/std-filler`, v0.2.91).
 - No duplicate: a grep of `issues/` for `Eq`, `Ord` and `Hash` impl gaps on std containers finds nothing.
-- Split from G2 on purpose: tuples need a compiler builtin (`issues/2026-12-16-tuples-implement-no-eq-ord-hash-default-or-debug.md`), and the `Debug` column is `issues/2026-12-16-derive-debug-fails-for-a-field-of-option-result-array-slice-or-collection-type.md`. What is left here is plain std impls, one PR per module.
+- Split from G2 on purpose: tuples need a compiler builtin (`issues/fixed/2026-12-16-tuples-implement-no-eq-ord-hash-default-or-debug.md`), and the `Debug` column is `issues/fixed/2026-12-16-derive-debug-fails-for-a-field-of-option-result-array-slice-or-collection-type.md`. What is left here is plain std impls, one PR per module.
 
 ## The matrix
 
@@ -96,3 +96,15 @@ Not a defect in the evaluator: the impls do not exist. `docs/en-US/DERIVE_TRAITS
 ## Test
 
 Lands with each impl, in that container's test file (`tests/collections/array-list.test.yo`, `hash-map.test.yo`, `hash-set.test.yo`, `deque.test.yo`, `btree-map.test.yo`, `ordered-map.test.yo`, `priority-queue.test.yo`; `bool` and `Range` in the test file that owns them): a comparison row per trait, and a `derive(T, Eq)` row over a struct holding the container. The `DERIVE_TRAITS.md` paragraph above is updated in both languages in the same PR.
+
+## Fix
+
+Fixed 2026-12-17 by `v0291/std-filler` (v0.2.91), every hole this doc asks for: `ArrayList` `Ord` (lexicographic)
+and `Hash`; `Eq` for `HashMap`, `HashSet`, `Deque`, `BTreeMap` and `OrderedMap` (unordered maps and sets compare by
+entries; `OrderedMap` ignores insertion order, as `IndexMap` does); `BTreeMap` also `Ord` and `Hash`; `bool` `Ord`;
+`Range` and `RangeInclusive` `Eq` and `Hash`. The by-design `no` cells stay. `docs/{en-US,zh-CN}/DERIVE_TRAITS.md`
+replace the `ArrayList` row with a coverage table.
+
+Tests: the comparison and hashing rows in `tests/collections/array-list.test.yo`, `hash-map.test.yo`,
+`hash-set.test.yo`, `deque.test.yo`, `btree-map.test.yo` and `ordered-map.test.yo`; `bool` and `Range` in
+`tests/prelude.test.yo`.

@@ -35,6 +35,7 @@ pragma(Pragma.VerifyOrAssert);
 { GlobalAllocator, AllocError, size_would_overflow } :: import("../allocator.yo");
 { ArrayList } :: import("./array-list.yo");
 { DefaultHasher, DEFAULT_KEY_0, DEFAULT_KEY_1 } :: import("../hash.yo");
+{ Debug, Formatter } :: import("../fmt/display.yo");
 { malloc, calloc, realloc, free } :: GlobalAllocator;
 /// Error variants for HashMap operations.
 HashMapError :: enum(
@@ -888,8 +889,8 @@ impl(
         .None => {
           break;
         },
-        .Some(e) => {
-          self.insert(e.0, e.1);
+        .Some((k, v)) => {
+          self.insert(k, v);
         }
       );
     });
@@ -1744,6 +1745,79 @@ impl(
   ),
   /// Each value as a `&mut V` (Rust's `values_mut()`).
   values_mut : (fn(self : &mut Self) -> HashMapValuesMut(K, V, self))(HashMapValuesMut(K, V, self)(_inner : self.iter_mut()))
+);
+/// Two maps are equal when they have the same length and every entry of one
+/// is in the other with an equal value — the order the buckets happen to be in
+/// does not matter, as Rust's.
+impl(
+  generic(K : Type, V : Type),
+  where(K <: (Eq(K), Hash), V <: Eq(V)),
+  HashMap(K, V),
+  Eq(HashMap(K, V))(
+    (==) : (fn(lhs : &Self, rhs : &Self) -> bool)(
+      cond(
+        !(lhs.len() == rhs.len()) => false,
+        true => {
+          (mut(equal) : bool) = true;
+          mut(it) := lhs.iter();
+          while(equal, {
+            match(
+              it.next(),
+              .Some((k, v)) => match(
+                rhs.get(k),
+                .Some(rv) => {
+                  equal = (v.* == rv.*);
+                },
+                .None => {
+                  equal = false;
+                }
+              ),
+              .None => {
+                break;
+              }
+            );
+          });
+          equal
+        }
+      )
+    )
+  )
+);
+/// `{key: value, key: value}`, in the order `iter()` walks.
+impl(
+  generic(K : Type, V : Type),
+  where(K <: (Eq(K), Hash, Debug), V <: Debug),
+  HashMap(K, V),
+  Debug(
+    debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
+      fr := f.spec_begin("");
+      f.write_str("{");
+      (mut(first) : bool) = true;
+      mut(it) := self.iter();
+      while(true, {
+        match(
+          it.next(),
+          .Some((k, v)) => {
+            cond(
+              !first => {
+                f.write_str(", ");
+              },
+              true => ()
+            );
+            first = false;
+            K.debug_fmt(k, f);
+            f.write_str(": ");
+            V.debug_fmt(v, f);
+          },
+          .None => {
+            break;
+          }
+        );
+      });
+      f.write_str("}");
+      f.spec_end(fr);
+    })
+  )
 );
 export(
   HashMap,
