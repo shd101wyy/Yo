@@ -16,6 +16,7 @@ pragma(Pragma.AllowUnsafe);
 { is_bound_closure_identity, resolve_cell_chain, enum_phantom_type_args_masked, type_mentions_some_type } :: import("./utils.yo");
 { debug_knob } :: import("../utils.yo");
 { RefCell } :: import("std/sync/refcell");
+{ panic } :: import("std/assert");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
 /// through the slot and its specializations COLLAPSE across element types
@@ -905,11 +906,6 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
     _ => type_to_string(t)
   )
 );
-type_key :: (fn(t : &TypeValue) -> String)({
-  // Fresh expansion-path set per top-level key build (see g_tk_visited).
-  g_tk_visited.with_mut(xs => xs.clear());
-  _type_key_at(t, usize(0))
-});
 // ---------------------------------------------------------------------------
 // Identity front caches for memos keyed by `type_key`.
 // ---------------------------------------------------------------------------
@@ -1001,6 +997,47 @@ type_key_memo_check_enabled :: (fn() -> bool)({
     g_type_key_memo_check = if(on, u8(2), u8(1));
   });
   g_type_key_memo_check == u8(2)
+});
+/// `type_key`'s own identity front cache (see the block above): handles
+/// sorted by address, their keys, and the type-key epoch they were rendered
+/// in. Only `type_identity_cacheable` handles are recorded, only with a key
+/// rendered without an epoch move, and both lists are cleared whenever the
+/// epoch moves or the cache reaches `TYPE_IDENTITY_CACHE_CAP`.
+(g_tk_fast : RefCell(ArrayList(TypeValue))) = RefCell(ArrayList(TypeValue)).new(ArrayList(TypeValue).new());
+(g_tk_fast_keys : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
+(mut(g_tk_fast_epoch) : u64) = u64(0);
+type_key :: (fn(t : &TypeValue) -> String)({
+  if(g_tk_fast_epoch != type_key_epoch(), {
+    g_tk_fast.with_mut(xs => xs.clear());
+    g_tk_fast_keys.with_mut(xs => xs.clear());
+    g_tk_fast_epoch = type_key_epoch();
+  });
+  (slot : usize) = g_tk_fast.with({ t : &t.* }(xs) => type_identity_slot(xs, t));
+  if(g_tk_fast.with({ t : &t.*, slot }(xs) => type_identity_slot_holds(xs, slot, t)), {
+    fast := match(g_tk_fast_keys.with(xs => xs.get(slot).cloned()), .Some(k) => k, .None => String.new());
+    if(type_key_memo_check_enabled(), {
+      g_tk_visited.with_mut(xs => xs.clear());
+      slow := _type_key_at(t, usize(0));
+      if(slow != fast, {
+        panic(`YO_DEBUG_TYPE_KEY_MEMO_CHECK: type_key: the identity cache answers "${fast}", the render is "${slow}"`);
+      });
+    });
+    return(fast);
+  });
+  key_epoch := type_key_epoch();
+  // Fresh expansion-path set per top-level key build (see g_tk_visited).
+  g_tk_visited.with_mut(xs => xs.clear());
+  key := _type_key_at(t, usize(0));
+  if((key_epoch == type_key_epoch()) && type_identity_cacheable(t), {
+    if(g_tk_fast.with(_c_len_1) >= TYPE_IDENTITY_CACHE_CAP, {
+      g_tk_fast.with_mut(xs => xs.clear());
+      g_tk_fast_keys.with_mut(xs => xs.clear());
+    });
+    (at : usize) = g_tk_fast.with({ t : &t.* }(xs) => type_identity_slot(xs, t));
+    g_tk_fast.with_mut({ at, t : Rc.clone(t) }(xs) => xs.insert(at, Rc.clone(t)));
+    g_tk_fast_keys.with_mut({ at, key : key.clone() }(xs) => xs.insert(at, key));
+  });
+  key
 });
 // ---------------------------------------------------------------------------
 // stable_type_identity — a PURE structural identity render.
