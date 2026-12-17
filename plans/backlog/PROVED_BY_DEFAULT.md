@@ -169,7 +169,7 @@ std at today's coverage) are the verdict's "What was measured".
 | **PD8** the solver is there | G6 on every release target | wired |
 | **PD9** the token is the boundary | UW has landed; the functions `yo unsafe-report --json` lists are exactly the functions the verifier skipped, compared in CI; no `unsafe(...)` wraps nothing | a bare `p.*` compiles and is not reported |
 
-**The size of PD1.** The census shares are sizes, not promised gains, since one signature can need several families. In order: strings (L1, v0.2.88 on the roadmap); `Option`, `Result`, enums, struct fields and `&mut self` writes; trees (L3); collections through contracts (L4) and R1; globals (L5); the mutable-place model for `RefCell` (L6); closures and `Dyn`; suspended bodies; floats as uninterpreted values; a pointer as an opaque word. L7 is what makes 6,475 loops tractable.
+**The size of PD1.** The census shares are sizes, not promised gains, since one signature can need several families. In order: strings (L1, v0.2.88 on the roadmap); `Option`, `Result`, enums, struct fields and `&mut self` writes; trees (L3); collections through contracts (L4) and R1; globals (L5); the mutable-place model for `RefCell` (L6); closures and `Dyn`; suspended bodies; floats as uninterpreted values; a pointer as an opaque word; iteration ([`VERIFIED_FOR_LOOPS`](VERIFIED_FOR_LOOPS.md): ranges, `&mut` walks, any `Iterator`, maps and sets, so that no `for` is outside the subset for being a `for`). L7 is what makes 6,475 loops tractable.
 
 ## 9. Stages
 
@@ -179,7 +179,7 @@ v0.3.0 is cut right after S6c. Stages are gated, and the releases are *Judgment*
 | --- | --- | --- | --- |
 | **UW** | before the freeze, as steps UA-A and UA-B of VERDICTS-112 (v0.2.92 and v0.2.93) | Every raw operation is inside `unsafe(...)`; an empty wrap is an error; `yo unsafe-report` lists functions; `Pragma.AllowUnsafe` is deleted. It changes what compiles, so it belongs in 0.3's surface | PD9's first two clauses |
 | **A. Measure** | v0.3.1 to v0.3.2 | No behaviour change: reports gain `rlimit_used` and `brittle`; RV-1 counts functions that are not `ok` per package, and the count may not rise; an unsafe function is skipped by rule and listed. Beside it, as planned: std's D11a sweep, RV-2 | PD1's, PD5's and PD7's numbers are printed by every develop battery |
-| **B. Subset** | v0.3.x | S5 by census share: strings, value enums and struct fields, L3, L4, R1. G1b | std at least 50% inside |
+| **B. Subset** | v0.3.x | S5 by census share: strings, value enums and struct fields, L3, L4, R1; every `for` source ([`VERIFIED_FOR_LOOPS`](VERIFIED_FOR_LOOPS.md) VF-2 to VF-4). G1b | std at least 50% inside |
 | **C. std clean** | v0.4.x | S6b when G1a, G1b and G2 hold (v0.4.0's theme, unchanged). L5, L6, L7, closures, `Dyn`, suspended bodies. std's count reaches 0 and RV-1 holds it. `assumed()` off an unsafe function becomes an error. SELF_VERIFICATION M1 to M3. PD6's eval | PD2; M3 |
 | **D. The compiler** | v0.5.x on | SELF_VERIFICATION M4, module by module, each held by RV-1 as it reaches 0 | PD3 |
 | **E. S7** | the first `x.y.0` after PD1 to PD9; the target is about v0.6.0 (decided) | The lenient fallback is deleted: D6's kept-guard rows, the small budget, the automatic retry, the spec name list. No solver is an error. One PR, no seed gate, and no name deleted | — |
