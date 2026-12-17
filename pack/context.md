@@ -405,10 +405,10 @@ export(main);
   read-only (E0919): mutate through `RefCell(T)` (`h.*.with_mut`) or
   `Rc.make_mut(&mut h)`.
 - `Box`, `Rc` and `Arc` implement `Display`, `Debug`, `Eq`, `Ord` and `Hash`
-  by payload.
+  by payload; tuples (2 to 4) and collections, what their elements do.
 - A cycle of strong handles leaks; put a `Weak` on the back edge
   (`Rc.downgrade(&h)`, `w.upgrade()`).
-- `Rc.strong_count(&h)` and `Arc.strong_count` read the count; a value has none.
+- `Rc.strong_count(&h)` (`Arc.strong_count`) reads the count.
 - `Mutex(T)`, `RwLock(T)`, `WaitGroup`, the `Atomic*` types and the other
   `std/sync` types are move-only values. Share one across threads as
   `Arc(Mutex(T))`: give each thread its own `Arc.clone(&a)`, captured by
@@ -546,8 +546,8 @@ test("push then len", {
 
 ## Names that are not Rust's
 
-Std keeps Rust's method names; the types below differ on purpose. A Rust
-name that does not resolve (E0401) gets a help line naming the Yo spelling.
+Std keeps Rust's method names but not these; an unresolved Rust name (E0401)
+gets a help line with the Yo spelling.
 
 | Rust | Yo |
 | --- | --- |

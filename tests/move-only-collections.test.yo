@@ -438,3 +438,100 @@ test("HashMap of a plain value with neither Copy nor Clone: insert, overwrite, t
   match(m.remove(&String.from("a")), .Some(v) => assert(v.id == i32(11), "removed"), .None => assert(false, "present"));
   assert(m.len() == usize(1), "one left");
 });
+// ===== clear, truncate, retain and extend over move-only elements =====
+test("Deque of a move-only element: clear, truncate, retain and extend drop each element once", {
+  before := g_mc_dropped;
+  {
+    mut(d) := Deque(_McFd).new();
+    mut(i) := i32(0);
+    // A wrapped ring: push at both ends past the first growth.
+    while(i < i32(12), i = (i + i32(1)), {
+      cond(
+        ((i % i32(2)) == i32(0)) => {
+          d.push_back(_McFd(n : i));
+        },
+        true => {
+          d.push_front(_McFd(n : i));
+        }
+      );
+    });
+    assert(d.len() == usize(12), "twelve elements");
+    d.retain(&mut ((v : &_McFd) => (v.n >= i32(4))));
+    assert(d.len() == usize(8), "retain kept the eight from 4 up");
+    assert(g_mc_dropped == (before + i32(4)), "retain dropped the four below 4 once each");
+    d.truncate(usize(5));
+    assert(d.len() == usize(5), "truncate shortened to five");
+    assert(g_mc_dropped == (before + i32(7)), "truncate dropped three");
+    d.truncate(usize(9));
+    assert(d.len() == usize(5), "truncate past the length changes nothing");
+    mut(more) := ArrayList(_McFd).new();
+    more.push(_McFd(n : i32(100)));
+    more.push(_McFd(n : i32(101)));
+    d.extend(more);
+    assert(d.len() == usize(7), "extend appended two");
+    assert(g_mc_dropped == (before + i32(7)), "extend moves, drops nothing");
+    d.clear();
+    assert(d.is_empty(), "clear empties the deque");
+    assert(g_mc_dropped == (before + i32(14)), "clear dropped the other seven");
+    d.push_back(_McFd(n : i32(1)));
+    assert(d.len() == usize(1), "the cleared ring takes new elements");
+  };
+  assert(g_mc_dropped == (before + i32(15)), "every element dropped exactly once");
+});
+test("HashSet of a Drop key: retain and extend drop each key once", {
+  before := g_mc_kdropped;
+  {
+    mut(s) := HashSet(_McKd).new();
+    mut(i) := i32(0);
+    while(i < i32(10), i = (i + i32(1)), {
+      s.insert(_McKd(id : i));
+    });
+    s.retain(&mut ((k : &_McKd) => (k.id < i32(6))));
+    assert(s.len() == usize(6), "retain kept the six below 6");
+    assert(g_mc_kdropped == (before + i32(4)), "retain dropped four");
+    mut(more) := ArrayList(_McKd).new();
+    more.push(_McKd(id : i32(2)));
+    more.push(_McKd(id : i32(50)));
+    s.extend(more);
+    assert(s.len() == usize(7), "extend added one new key and collapsed one duplicate");
+    assert(g_mc_kdropped == (before + i32(5)), "the duplicate dropped once");
+  };
+  assert(g_mc_kdropped == (before + i32(12)), "every key dropped exactly once");
+});
+test("BTreeMap of a move-only value: clear, retain and extend drop each value once", {
+  before := g_mc_dropped;
+  {
+    mut(m) := BTreeMap(i32, _McFd).new();
+    mut(i) := i32(0);
+    while(i < i32(10), i = (i + i32(1)), {
+      m.insert(i, _McFd(n : i));
+    });
+    m.retain(&mut ((k : &i32, _v : &_McFd) => ((k.* % i32(2)) == i32(0))));
+    assert(m.len() == usize(5), "retain kept the even keys");
+    assert(g_mc_dropped == (before + i32(5)), "retain dropped the odd ones once");
+    mut(more) := ArrayList(Tuple(i32, _McFd)).new();
+    more.push((i32(1), _McFd(n : i32(1))));
+    more.push((i32(2), _McFd(n : i32(20))));
+    m.extend(more);
+    assert(m.len() == usize(6), "extend added key 1 and overwrote key 2");
+    assert(g_mc_dropped == (before + i32(6)), "the overwritten value dropped once");
+    m.clear();
+    assert(m.is_empty(), "clear empties the map");
+    assert(g_mc_dropped == (before + i32(12)), "clear dropped the six left");
+  };
+  assert(g_mc_dropped == (before + i32(12)), "every value dropped exactly once");
+});
+test("HashMap.extend moves entries with a move-only value in", {
+  before := g_mc_dropped;
+  {
+    mut(m) := HashMap(i32, _McFd).new();
+    mut(more) := ArrayList(Tuple(i32, _McFd)).new();
+    more.push((i32(1), _McFd(n : i32(1))));
+    more.push((i32(2), _McFd(n : i32(2))));
+    m.extend(more);
+    assert(m.len() == usize(2), "two entries");
+    assert(m(i32(2)).n == i32(2), "the value is read in place");
+    assert(g_mc_dropped == before, "extend moves, drops nothing");
+  };
+  assert(g_mc_dropped == (before + i32(2)), "the map's death drops both values once");
+});

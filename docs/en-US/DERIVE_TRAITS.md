@@ -146,6 +146,23 @@ For fieldless enums, equality and ordering are based on the variant discriminant
 
 Each field type in the struct or enum must already implement the trait being derived. For example, to `derive(Point, Eq(Point))`, the types `i32` (used for `x` and `y`) must implement `Eq`. Built-in types (`i32`, `u8`, `bool`, `str`, `String`, etc.) implement all standard traits.
 
+The std types that can sit in a field implement these of the five derivable traits that need a field type (`Eq`, `Ord`, `Hash`, `Default`, `Debug`), each when its element, key and value types do:
+
+| Field type | `Eq` | `Ord` | `Hash` | `Default` | `Debug` |
+| --- | --- | --- | --- | --- | --- |
+| `bool` | yes | yes | yes | yes | yes |
+| a tuple of 2, 3 or 4 elements | yes | yes | yes | yes | yes |
+| `Option(T)`, `Array(T, N)`, `ArrayList(T)`, `BTreeMap(K, V)` | yes | yes | yes | yes | yes |
+| `Result(T, E)` | yes | yes | yes | no | yes |
+| `&[T]` | yes | no | yes | no | yes |
+| `HashMap(K, V)`, `HashSet(T)`, `Deque(T)`, `OrderedMap(K, V)` | yes | no | no | yes | yes |
+| `PriorityQueue(T)` | no | no | no | yes | yes |
+| `Range(T)`, `RangeInclusive(T)` | yes | no | yes | no | yes |
+
+A tuple is ordered lexicographically, an `ArrayList` and a `BTreeMap` element by element and then by length. Two `HashMap`s, `HashSet`s or `OrderedMap`s are equal when they hold the same entries, whatever order they were filled in. A tuple of five or more elements has `Clone` and `Copy` only: a field of that type blocks `Eq`, `Ord`, `Hash`, `Default` and `Debug`; a struct or a nested tuple takes its place.
+
+The `Debug` text of these types is Rust's: `Some(1)`, `None`, `Ok(1)`, `[1, 2, 3]` for a list, array or slice, `(1, 2)` for a tuple, `{a: 1, b: 2}` for a map, `{a, b}` for a set and `1..3` for a range. A `PriorityQueue` prints its elements in heap order, which is not sorted.
+
 ## Private fields
 
 A derived impl reads every field, and a derived `Clone` builds the value from them. So a type with a `_`-private field can be derived only in the module that declares it, or in a sibling module in the same directory. Anywhere else, `derive` is `E0405` at the `derive`, naming the field:
@@ -181,7 +198,7 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-The requirement above applies to the container as well. `ArrayList` implements `Eq`, `Clone` and `Display` but not `Hash`, `Ord` or `Debug`, so those three cannot be derived for `Node`: `Ord` and `Debug` fail at the `derive` line, while `Hash` is accepted there and fails at the first `hash` call (`No method "hash" on ArrayList(Self)`).
+The requirement above applies to the container as well: `ArrayList` implements `Eq`, `Ord`, `Hash`, `Clone`, `Display` and `Debug`, so each of them derives for `Node`. A container that lacks a trait blocks it for the types that hold one: `HashSet` has no `Ord`, so a type with a `HashSet` field cannot derive `Ord`.
 
 `Clone` can be derived on this shape too: `derive(Node, Clone)` gives the clone its own `children` list, while a plain copy of a `Node` shares the list by handle.
 
