@@ -370,7 +370,7 @@ half_witness :: lemma(
 );
 ```
 
-引理从不运行，因此没有运行时回退。在 `verify+` 中，未证明的函数保留其运行时断言；未证明的引理什么也不留下。所以，若某个证明的路径上带有本次运行未能证明的引理的 `ensures`，该证明会被降为 `unproven`（"rests on the lemma …"），该函数保留自己的运行时断言；在 `verify` 中运行失败。验证报告以 id 标明每种形式：`fn@<file>:<row>`、`lemma@<file>:<row>`，递归的逻辑函数为 `logic@<file>:<row>`。
+引理从不运行，因此没有运行时回退。在 `verify+` 中，未证明的函数保留其运行时断言；未证明的引理什么也不留下，所以它在每种模式下都使运行失败，与未证明的 law 相同（[没有后备就不通过](#没有后备就不通过)）。若某个证明的路径上带有本次运行未能证明的引理的 `ensures`，该证明会被降为 `unproven`（"rests on the lemma …"），该函数保留自己的运行时断言；在 `verify` 中运行失败。验证报告以 id 标明每种形式：`fn@<file>:<row>`、`lemma@<file>:<row>`，递归的逻辑函数为 `logic@<file>:<row>`。
 
 ### 列表上的序列：`seq_of`
 
@@ -622,7 +622,7 @@ SMT 调用（汇总中计入 `folded`，绝不算作查询）。折叠是保守�
 | --- | --- | --- |
 | `runtime`（默认） | 无 pragma | 契约降级为运行期 `assert(...)` —— 现状行为 |
 | `verify`（严格） | `pragma(Pragma.Verify);` | 模块中每个函数都必须是 `ok`，否则 `check`、`compile`、`build` 与 `verify` 都失败：被驳倒、未证明、`assumed`、子集之外的函数体等都算失败（[严格 pragma](#严格-pragma不会悄悄变绿的门禁)） |
-| `verify+` | `pragma(Pragma.VerifyOrAssert);` | 尽力证明；预算耗尽时回退到运行期断言；`assumed` 与子集之外的无契约函数体通过 |
+| `verify+` | `pragma(Pragma.VerifyOrAssert);` | 尽力证明；预算耗尽时回退到运行期断言；`assumed` 与子集之外的无契约函数体通过；没有运行期断言的东西未被证明即失败（[没有后备就不通过](#没有后备就不通过)） |
 
 没有哪种模式会移除运行期检查。每种模式都在入口断言每条 `requires`，在每个出口
 断言每条 `ensures`；验证器已证明的检查只有在构建以 `--proved-checks erase`
@@ -634,6 +634,23 @@ SMT 调用（汇总中计入 `folded`，绝不算作查询）。折叠是保守�
 `==>` 或 std/spec 幽灵集合（`seq_*`、`seq_of`、`ms_*`、`set_*`、`str_bytes`）、
 `distinct`，或调用 `logic` 函数的子句。`logic` 函数与 `lemma` 从不运行，因此
 也不会向其中插入任何断言。
+
+### 没有后备就不通过
+
+`verify+` 的含义是“已证明或在运行期检查”，绝不是两者都不。没有运行期检查可以
+回退的证明必须成功，在每种证明该模块的模式下都如此，包括 `verify+`：
+
+- `law` 与 `lemma`，它们从不运行；
+- 递归 `logic` 函数的终止性（`decreases`），它同样从不运行；
+- 无法在运行期执行的 `ensures` 子句（见上文）：没有为它插入任何断言。
+
+它们不是 `ok` 时（`unproven`、`infeasible`、`solver-error`，或走查进不了的函数体）
+都会使运行失败。无法运行的 `ensures` 只有在它就是未被证明的那条子句时才失败：
+未证明的子句可以运行的函数保留该子句的断言并通过，附带说明
+`(verify+ fallback: the runtime assert stays)`。报告会给出原因：
+`(no run-time fallback: a lemma never runs, so it fails unless proved)`，JSON 条目
+带有 `"no_fallback"`（`law`、`lemma`、`logic` 或 `ensures#N`）。带 `assumed()`
+的引理（公理）是唯一的例外：它被信任，并计为 `assumed`。
 
 运行期的 `ensures` 在每个出口上检查：函数体的值，以及每个离开该函数的
 `return(...)`（嵌套的函数或闭包字面量中的 `return` 离开的是那个字面量，
@@ -818,7 +835,7 @@ yo verify ./spec          # spec/ 中的每个文件都带 pragma(Pragma.Verify)
 | `solver-error` | 求解器无法运行，或回答了错误 | 通过（运行时断言） | 失败 |
 | `subset-error` | 有契约的函数体用到了子集之外的构造（`cannot verify: <构造>`） | 通过（运行时断言） | 失败 |
 
-`law` 在每个模块中都按严格一栏处理：没有任何东西运行它，所以它没有可保留的运行时断言。
+`law`、`lemma`、递归 `logic` 函数，以及未证明的 `ensures` 无法运行的函数，在每个模块中都按严格一栏处理：没有任何东西运行它们，所以它们没有可保留的运行时断言（[没有后备就不通过](#没有后备就不通过)）。带 `assumed()` 的引理通过。
 
 `vacuous`（空洞）不是一种结果。它标记的是一个完全没有产生任何义务的 `ok`
 函数：没有 `ensures`，没有 `assert`，也没有除数、移位或下标守卫。什么都没证明，
@@ -948,6 +965,11 @@ refuted  fn@src/math.yo:8 [verify]
 因此普通运行的报告不变。没有求解器时什么都证明不了，因此什么也不移除。
 `scripts/check-guard-elision.py` 检查每个被移除的守卫都有一条指明其位置的证明，
 且每个被移除的 `ensures` 断言都属于结果为 `ok` 的函数。
+
+这一设置属于构建，从不属于源文件。在 `build.yo` 中，它是构件的
+`proved_checks : build.ProvedChecks.Erase`（默认为 `Keep`），写在
+`build.executable`、`build.static_library` 与 `build.shared_library` 上，
+`yo build` 把它传给该构件的编译（[构建系统](BUILD_SYSTEM.md#已证明的检查)）。
 
 ## 可验证子集（当前状态）
 
