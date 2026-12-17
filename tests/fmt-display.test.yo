@@ -222,3 +222,45 @@ test("a second impl of a handle's value trait is E0612; `.` still never reads th
   // The handle's own members are reached with `.`: `to_string` is one now.
   assert((r.to_string() == "len") && (Rc.strong_count(&r) == usize(1)), "the handle's to_string");
 });
+// ===== Debug for Option, Result, tuples, arrays, slices, ranges and the sequence types =====
+// The shapes Rust's `{:?}` prints, so `derive(Debug)` over a struct holding one
+// of them compiles and writes them in place.
+test("Debug of Option and Result", {
+  some := Option(i32).Some(i32(1));
+  none := Option(i32).None;
+  assert(some.debug_string() == "Some(1)", "Some");
+  assert(none.debug_string() == "None", "None");
+  ok := Result(i32, String).Ok(i32(2));
+  err := Result(i32, String).Err(String.from("bad"));
+  assert(ok.debug_string() == "Ok(2)", "Ok");
+  assert(err.debug_string() == "Err(bad)", "Err");
+  nested := Option(Option(i32)).Some(Option(i32).None);
+  assert(nested.debug_string() == "Some(None)", "nested");
+});
+test("Debug of tuples of 2, 3 and 4 elements", {
+  assert((i32(1), true).debug_string() == "(1, true)", "pair");
+  assert((i32(1), String.from("a"), u8(3)).debug_string() == "(1, a, 3)", "triple");
+  assert((i32(1), i32(2), i32(3), i32(4)).debug_string() == "(1, 2, 3, 4)", "quadruple");
+  nested := ((i32(1), i32(2)), Option(i32).Some(i32(3)));
+  assert(nested.debug_string() == "((1, 2), Some(3))", "nested");
+});
+test("Debug of arrays, slices and ranges", {
+  a := [i32(1), i32(2), i32(3)];
+  assert(a.debug_string() == "[1, 2, 3]", "array");
+  assert(unsize(&a).debug_string() == "[1, 2, 3]", "slice");
+  assert(Array(i32, 0).fill(i32(0)).debug_string() == "[]", "empty array");
+  r := (i32(1) .. i32(4));
+  assert(r.debug_string() == "1..4", "range");
+  ri := (i32(1) ..= i32(4));
+  assert(ri.debug_string() == "1..=4", "inclusive range");
+});
+test("Debug writes under the spec of the whole value", {
+  some := Option(i32).Some(i32(5));
+  assert(`${some:?}` == "Some(5)", "a `?` spec is the Debug render");
+});
+_FdFields :: struct(a : Option(i32), s : String, t : Tuple(i32, bool), r : Array(i32, 2), e : Result(i32, String));
+derive(_FdFields, Debug);
+test("derive(Debug) over Option, tuple, array and Result fields", {
+  f := _FdFields(a : .Some(i32(1)), s : String.from("x"), t : (i32(3), true), r : [i32(5), i32(6)], e : .Err(String.from("bad")));
+  assert(f.debug_string() == "_FdFields(Some(1), x, (3, true), [5, 6], Err(bad))", f.debug_string());
+});

@@ -1,5 +1,6 @@
 pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
+{ Debug } :: import("std/fmt");
 { AllocOps, GlobalAllocator } :: import("std/allocator");
 { HashSet } :: import("std/collections/hash-set");
 { ArrayList } :: import("std/collections/array-list");
@@ -707,4 +708,65 @@ test("A HashSet(String) is probed by a &str: contains, remove (Equivalent)", {
   assert(!s.contains("z"), "a missing &str element");
   assert(s.remove("x"), "remove takes a literal");
   assert(!s.contains("x"), "removed");
+});
+// ===== retain, extend, Eq, Debug =====
+_hs_of :: (fn(a : i32, b : i32, c : i32) -> HashSet(i32))({
+  mut(s) := HashSet(i32).new();
+  s.insert(a);
+  s.insert(b);
+  s.insert(c);
+  s
+});
+test("HashSet.retain keeps the elements the predicate answers true for", {
+  mut(s) := _hs_of(i32(1), i32(-2), i32(3));
+  s.retain(&mut ((x : &i32) => (x.* > i32(0))));
+  assert(s.len() == usize(2), "two positive elements");
+  one := i32(1);
+  neg := i32(-2);
+  assert(s.contains(&one), "1 kept");
+  assert(!s.contains(&neg), "-2 dropped");
+  s.retain(&mut ((x : &i32) => false));
+  assert(s.is_empty(), "nothing kept");
+  mut(e) := HashSet(i32).new();
+  e.retain(&mut ((x : &i32) => true));
+  assert(e.is_empty(), "retain on an empty set");
+});
+test("HashSet.extend inserts an IntoIterator, duplicates collapse", {
+  mut(s) := _hs_of(i32(1), i32(2), i32(3));
+  mut(more) := ArrayList(i32).new();
+  more.push(i32(3));
+  more.push(i32(4));
+  s.extend(more);
+  assert(s.len() == usize(4), "four distinct elements");
+  four := i32(4);
+  assert(s.contains(&four), "4 added");
+  s.extend(_hs_of(i32(8), i32(9), i32(1)));
+  assert(s.len() == usize(6), "a set extends a set");
+});
+test("HashSet is Eq whatever the insertion order", {
+  a := _hs_of(i32(1), i32(2), i32(3));
+  b := _hs_of(i32(3), i32(1), i32(2));
+  assert(a == b, "same elements");
+  assert(a != _hs_of(i32(1), i32(2), i32(4)), "one element differs");
+  mut(big) := _hs_of(i32(1), i32(2), i32(3));
+  big.insert(i32(4));
+  assert(a != big, "a superset is not equal");
+  assert(HashSet(i32).new() == HashSet(i32).new(), "two empty sets");
+});
+test("HashSet has a Debug text", {
+  mut(s) := HashSet(i32).new();
+  s.insert(i32(4));
+  assert(s.debug_string() == "{4}", s.debug_string());
+  assert(HashSet(i32).new().debug_string() == "{}", "empty");
+  mut(t) := _hs_of(i32(1), i32(2), i32(3));
+  text := t.debug_string();
+  assert(text.len() == usize(9), "three elements: {a, b, c}");
+});
+test("derive over a struct with a HashSet field", {
+  _HsHolder :: struct(s : HashSet(i32), n : i32);
+  derive(_HsHolder, Eq(_HsHolder), Debug);
+  a := _HsHolder(s : _hs_of(i32(1), i32(2), i32(3)), n : i32(1));
+  b := _HsHolder(s : _hs_of(i32(3), i32(2), i32(1)), n : i32(1));
+  assert(a == b, "derived Eq");
+  assert(a.debug_string().len() > usize(0), "derived Debug");
 });

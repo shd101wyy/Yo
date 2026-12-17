@@ -1,5 +1,6 @@
 pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
+{ Debug } :: import("std/fmt");
 { OrderedMap } :: import("std/collections/ordered-map");
 { ArrayList } :: import("std/collections/array-list");
 { String } :: import("std/string");
@@ -502,4 +503,47 @@ test("OrderedMap.get_mut writes a value in place and is None for a missing key",
   assert(m.get(`b`).copied().unwrap() == i32(42), "the write reached the map");
   assert(m.get(`a`).copied().unwrap() == i32(1), "other values are untouched");
   assert(m.get_mut(&`z`).is_none(), "an absent key is None");
+});
+// ===== FromIterator, Eq, Debug =====
+_om_of :: (fn(a : i32, b : i32) -> OrderedMap(i32, i32))({
+  mut(m) := OrderedMap(i32, i32).new();
+  m.insert(a, a * i32(10));
+  m.insert(b, b * i32(10));
+  m
+});
+test("OrderedMap collects from an iterator in arrival order", {
+  mut(l) := ArrayList(Tuple(i32, String)).new();
+  l.push((i32(3), `c`));
+  l.push((i32(1), `a`));
+  l.push((i32(3), `z`));
+  m := l.into_iter().collect(OrderedMap(i32, String));
+  assert(m.len() == usize(2), "a duplicate key overwrites");
+  assert(m.debug_string() == "{3: z, 1: a}", m.debug_string());
+  one := i32(1);
+  assert(m.index_of(&one).unwrap() == usize(1), "the first arrival keeps its position");
+});
+test("OrderedMap is Eq whatever the insertion order", {
+  a := _om_of(i32(1), i32(2));
+  b := _om_of(i32(2), i32(1));
+  assert(a == b, "same entries, other order");
+  mut(c) := _om_of(i32(1), i32(2));
+  c.insert(i32(2), i32(0));
+  assert(a != c, "a value differs");
+  assert(a != _om_of(i32(1), i32(3)), "a key differs");
+  assert(OrderedMap(i32, i32).new() == OrderedMap(i32, i32).new(), "two empty maps");
+  mut(big) := _om_of(i32(1), i32(2));
+  big.insert(i32(3), i32(30));
+  assert(a != big, "a superset is not equal");
+});
+test("OrderedMap has a Debug text in insertion order", {
+  assert(_om_of(i32(2), i32(1)).debug_string() == "{2: 20, 1: 10}", "insertion order");
+  assert(OrderedMap(i32, i32).new().debug_string() == "{}", "empty");
+});
+test("derive over a struct with an OrderedMap field", {
+  _OmHolder :: struct(m : OrderedMap(i32, i32), n : i32);
+  derive(_OmHolder, Eq(_OmHolder), Debug);
+  a := _OmHolder(m : _om_of(i32(1), i32(2)), n : i32(1));
+  b := _OmHolder(m : _om_of(i32(2), i32(1)), n : i32(1));
+  assert(a == b, "derived Eq");
+  assert(a.debug_string() == "_OmHolder({1: 10, 2: 20}, 1)", a.debug_string());
 });

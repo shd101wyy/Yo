@@ -1,9 +1,13 @@
 pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
+{ Debug } :: import("std/fmt");
 { AllocOps, GlobalAllocator } :: import("std/allocator");
 { ArrayList } :: import("std/collections/array-list");
 { String } :: import("std/string");
 { Deque } :: import("std/collections/deque");
+{ HashSet } :: import("std/collections/hash-set");
+{ HashMap } :: import("std/collections/hash-map");
+{ hash_one } :: import("std/hash");
 // ===== Construction Tests =====
 test("ArrayList.new creates empty list", {
   list := ArrayList(i32).new();
@@ -2129,4 +2133,88 @@ test("ArrayList.extend takes any IntoIterator of T and moves its elements in", {
   assert((a(usize(1)) == i32(2)) && (a(usize(2)) == i32(3)), "in the deque's order");
   a.extend([i32(5), i32(4)]);
   assert((a.len() == usize(5)) && ((a(usize(3)) == i32(5)) && (a(usize(4)) == i32(4))), "an array's elements, in order");
+});
+// ===== Ord, Hash and Debug =====
+_al_list :: (fn(a : i32, b : i32, c : i32) -> ArrayList(i32))({
+  mut(l) := ArrayList(i32).new();
+  l.push(a);
+  l.push(b);
+  l.push(c);
+  l
+});
+test("ArrayList is Ord lexicographically, a proper prefix first", {
+  a := _al_list(i32(1), i32(2), i32(3));
+  b := _al_list(i32(1), i32(2), i32(4));
+  assert(a < b, "the first differing element decides");
+  assert(b > a, "greater");
+  assert(a <= a.clone(), "less or equal on equal");
+  assert(a >= a.clone(), "greater or equal on equal");
+  assert(!(a < a.clone()), "equal is not less");
+  mut(prefix) := ArrayList(i32).new();
+  prefix.push(i32(1));
+  prefix.push(i32(2));
+  assert(prefix < a, "a proper prefix is smaller");
+  assert(a > prefix, "a longer list with the same prefix is larger");
+  empty := ArrayList(i32).new();
+  assert(empty < prefix, "empty is smallest");
+  mut(big) := ArrayList(i32).new();
+  big.push(i32(2));
+  assert(a < big, "the first element wins over the length");
+  assert(a.cmp(&b) == Ordering.Less, "cmp");
+  assert(b.cmp(&a) == Ordering.Greater, "cmp reversed");
+  assert(a.cmp(&a.clone()) == Ordering.Equal, "cmp equal");
+});
+test("ArrayList sorts a list of lists", {
+  mut(xs) := ArrayList(ArrayList(i32)).new();
+  xs.push(_al_list(i32(2), i32(0), i32(0)));
+  xs.push(_al_list(i32(1), i32(9), i32(9)));
+  xs.push(_al_list(i32(1), i32(2), i32(3)));
+  xs.sort();
+  assert(xs(usize(0)) == _al_list(i32(1), i32(2), i32(3)), "first");
+  assert(xs(usize(1)) == _al_list(i32(1), i32(9), i32(9)), "second");
+  assert(xs(usize(2)) == _al_list(i32(2), i32(0), i32(0)), "third");
+});
+test("ArrayList is Hash: equal lists hash alike, the length is part of the hash", {
+  a := _al_list(i32(1), i32(2), i32(3));
+  assert(hash_one(&a) == hash_one(&a.clone()), "equal lists");
+  b := _al_list(i32(1), i32(2), i32(4));
+  assert(hash_one(&a) != hash_one(&b), "different elements");
+  mut(short) := ArrayList(i32).new();
+  short.push(i32(1));
+  assert(hash_one(&short) != hash_one(&a), "different length");
+});
+test("ArrayList is a HashSet element and a HashMap key", {
+  mut(s) := HashSet(ArrayList(i32)).new();
+  s.insert(_al_list(i32(1), i32(2), i32(3)));
+  s.insert(_al_list(i32(1), i32(2), i32(3)));
+  s.insert(_al_list(i32(3), i32(2), i32(1)));
+  assert(s.len() == usize(2), "two distinct lists");
+  mut(m) := HashMap(ArrayList(i32), String).new();
+  m.insert(_al_list(i32(1), i32(1), i32(1)), `ones`);
+  probe := _al_list(i32(1), i32(1), i32(1));
+  assert(m.contains_key(&probe), "key present");
+});
+_AlHolder :: struct(xs : ArrayList(i32), n : i32);
+derive(_AlHolder, Eq(_AlHolder), Ord(_AlHolder), Hash, Clone, Debug);
+test("derive over a struct with an ArrayList field", {
+  a := _AlHolder(xs : _al_list(i32(1), i32(2), i32(3)), n : i32(1));
+  b := _AlHolder(xs : _al_list(i32(1), i32(2), i32(3)), n : i32(1));
+  c := _AlHolder(xs : _al_list(i32(1), i32(2), i32(4)), n : i32(0));
+  assert(a == b, "derived Eq");
+  assert(a < c, "derived Ord through the list");
+  assert(hash_one(&a) == hash_one(&b), "derived Hash");
+  assert(a.debug_string() == "_AlHolder([1, 2, 3], 1)", a.debug_string());
+});
+test("ArrayList has a Debug text", {
+  a := _al_list(i32(1), i32(2), i32(3));
+  assert(a.debug_string() == "[1, 2, 3]", "elements");
+  assert(ArrayList(i32).new().debug_string() == "[]", "empty");
+  mut(names) := ArrayList(String).new();
+  names.push(`a`);
+  names.push(`b`);
+  assert(names.debug_string() == "[a, b]", "strings");
+  mut(nested) := ArrayList(ArrayList(i32)).new();
+  nested.push(_al_list(i32(1), i32(2), i32(3)));
+  nested.push(ArrayList(i32).new());
+  assert(nested.debug_string() == "[[1, 2, 3], []]", "nested");
 });

@@ -31,6 +31,7 @@ pragma(Pragma.AllowUnsafe);
 { GlobalAllocator, AllocError, size_would_overflow } :: import("../allocator");
 { SIZE_MAX } :: import("../libc/stdint");
 { assert } :: import("../assert");
+{ Debug, Formatter } :: import("../fmt/display");
 mem :: import("../mem");
 { malloc, realloc, free } :: GlobalAllocator;
 // The top bit of `_capacity`: set when the ring came from an explicit
@@ -752,6 +753,32 @@ impl(
           equal
         }
       )
+    })
+  )
+);
+/// `[a, b, c]`, front to back.
+impl(
+  generic(T : Type),
+  where(T <: Debug),
+  Deque(T),
+  Debug(
+    debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
+      fr := f.spec_begin("");
+      f.write_str("[");
+      n := self._len;
+      (mut(i) : usize) = usize(0);
+      while(i < n, {
+        cond(
+          (i > usize(0)) => {
+            f.write_str(", ");
+          },
+          true => ()
+        );
+        T.debug_fmt(&self(i), f);
+        i = (i + usize(1));
+      });
+      f.write_str("]");
+      f.spec_end(fr);
     })
   )
 );

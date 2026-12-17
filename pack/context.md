@@ -406,6 +406,11 @@ export(main);
   `Rc.make_mut(&mut h)`.
 - `Box`, `Rc` and `Arc` implement `Display`, `Debug`, `Eq`, `Ord` and `Hash`
   by payload.
+- Std implements `Eq`, `Ord`, `Hash`, `Default` and `Debug` for `bool`,
+  tuples of 2 to 4 elements, `Option`, `Array` and `ArrayList` (`Result` has no
+  `Default`), and `Eq`, `Default` and `Debug` for `HashMap`, `HashSet`,
+  `Deque` and `OrderedMap`, when the elements do: a pair is a `HashMap` key,
+  `derive(T, Debug)` over such fields compiles. Five or more elements: a struct.
 - A cycle of strong handles leaks; put a `Weak` on the back edge
   (`Rc.downgrade(&h)`, `w.upgrade()`).
 - `Rc.strong_count(&h)` and `Arc.strong_count` read the count; a value has none.
@@ -557,6 +562,7 @@ name that does not resolve (E0401) gets a help line naming the Yo spelling.
 | `char` | `rune` (`char` is C's 8-bit type) |
 | `PartialEq`/`Eq`, `PartialOrd`/`Ord` | `Eq(T)`, `Ord(T)` |
 | `collect::<Vec<_>>()`, `parse::<i32>()`, `into()` | `it.collect(ArrayList(i32))`, `s.parse(i32)`, `x.into(i64)`: the type is an argument |
+| `u8::try_from(n)`, `n.try_into()` | `n.try_into(u8)` is `Result(u8, TryFromIntError)`; `u8(n)` truncates |
 | `m.lock()`, `c.borrow_mut()` | `m.with_lock(v => ..)`, `c.with_mut(v => ..)` on `RefCell`; no guards |
 | `thread::spawn`, `JoinHandle<T>` | `Thread(T).spawn((io : Io) => ..)`, `t.join()` |
 | `expr?` | `try(expr)`: a builtin, not an operator |

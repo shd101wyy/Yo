@@ -225,6 +225,8 @@ MyTuple :: (
 );
 ```
 
+A tuple of 2, 3 or 4 elements implements `Eq`, `Ord` (lexicographic), `Hash`, `Default` and `Debug` whenever every element does, so `(a, b) == (c, d)` and `a < b` compile, and a pair is a `HashMap` key or a `HashSet` element. A tuple of up to 12 elements has `Clone` (and `Copy` when its elements are). A tuple of 5 or more elements has no other trait: use a struct.
+
 ## Array & Ranges
 
 ```yo
@@ -742,6 +744,7 @@ The standard library keeps Rust's method names (`push`, `pop`, `len`, `insert`, 
 | `PartialEq`/`Eq`, `PartialOrd`/`Ord` | `Eq(T)`, `Ord(T)` | Floats carry a total `cmp`, so there is no split. Code that needs a total order calls `cmp`; the operators are the type's own and are partial on floats. |
 | `Not` | `LogicalNot` / `BitNot` | Two operators where Rust has one: `!` is `LogicalNot`, on `bool` only (test a number with `x == 0`); `~` is `BitNot`. |
 | `collect::<Vec<_>>()`, `parse::<i32>()`, `into()` | `it.collect(ArrayList(i32))`, `s.parse(i32)`, `x.into(i64)` | The type is an argument: Yo does not infer from the result type. |
+| `u8::try_from(n)`, `n.try_into()` | `n.try_into(u8)`, or `(u8 <: TryFrom(i32)).try_from(n)` | Returns `Result(u8, TryFromIntError)`; `u8(n)` truncates instead. |
 | `lock()`, `borrow()` / `borrow_mut()`, `Cell` | `m.with_lock(v => ..)`, `c.with(v => ..)` / `c.with_mut(v => ..)` on `RefCell` | Access is scoped to a closure; there are no guards and no lock poisoning. |
 | `io::Result<T>`, `thread::spawn`, `JoinHandle<T>` | `Result(T, IoError)` and `io : Io`, `Thread(T).spawn((io : Io) => ..)`, `t.join()` | I/O and threads are effects. |
 | `sync::Weak`, `atomic::Ordering` | `ArcWeak`, `MemoryOrder` | One flat prelude namespace: `Weak` and `Ordering` are taken. |

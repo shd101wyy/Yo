@@ -214,6 +214,8 @@ MyTuple :: (
 );
 ```
 
+含 2、3 或 4 个元素的元组，只要每个元素都实现了 `Eq`、`Ord`、`Hash`、`Default` 和 `Debug`，元组本身就实现它们（`Ord` 按字典序），所以 `(a, b) == (c, d)` 和 `a < b` 可以编译，二元组也可以作为 `HashMap` 的键或 `HashSet` 的元素。最多 12 个元素的元组有 `Clone`（元素都是 `Copy` 时也有 `Copy`）。含 5 个或更多元素的元组没有其他特征：请改用结构体。
+
 ## 数组与区间
 
 ```yo
@@ -728,6 +730,7 @@ cond(
 | `PartialEq`/`Eq`、`PartialOrd`/`Ord` | `Eq(T)`、`Ord(T)` | 浮点数带有全序的 `cmp`，因此不做拆分。需要全序的代码调用 `cmp`；比较运算符是类型自身的运算，在浮点数上是偏序。 |
 | `Not` | `LogicalNot` / `BitNot` | Rust 的一个运算符在 Yo 中是两个：`!` 是 `LogicalNot`，只用于 `bool`（数值判零写 `x == 0`）；`~` 是 `BitNot`。 |
 | `collect::<Vec<_>>()`、`parse::<i32>()`、`into()` | `it.collect(ArrayList(i32))`、`s.parse(i32)`、`x.into(i64)` | 类型是一个参数：Yo 不会根据结果类型推断。 |
+| `u8::try_from(n)`、`n.try_into()` | `n.try_into(u8)`，或 `(u8 <: TryFrom(i32)).try_from(n)` | 返回 `Result(u8, TryFromIntError)`；`u8(n)` 则是截断。 |
 | `lock()`、`borrow()` / `borrow_mut()`、`Cell` | `m.with_lock(v => ..)`，`RefCell` 的 `c.with(v => ..)` / `c.with_mut(v => ..)` | 访问限定在闭包内；没有守卫，也没有锁中毒。 |
 | `io::Result<T>`、`thread::spawn`、`JoinHandle<T>` | `Result(T, IoError)` 与 `io : Io`、`Thread(T).spawn((io : Io) => ..)`、`t.join()` | I/O 和线程是效应。 |
 | `sync::Weak`、`atomic::Ordering` | `ArcWeak`、`MemoryOrder` | prelude 是一个扁平的命名空间：`Weak` 和 `Ordering` 已被占用。 |
