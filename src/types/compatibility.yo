@@ -31,6 +31,16 @@ pragma(Pragma.AllowUnsafe);
 // Internal helpers
 // ---------------------------------------------------------------------------
 _visited_contains :: (fn(visited : &ArrayList(String), key : &String) -> bool)(visited.contains(key));
+/// The visited-pair key `a ++ sep ++ b`, built in one allocation (the
+/// `+` chain it replaced copied both ids and the separator, then each
+/// partial concatenation, at every nominal pair the walk entered).
+_visit_key :: (fn(a : &str, sep : &str, b : &str) -> String)({
+  mut(k) := String.with_capacity(a.len() + sep.len() + b.len());
+  k.push_str(a);
+  k.push_str(sep);
+  k.push_str(b);
+  k
+});
 /// Do two traits of two `Dyn`s spell bindings for the same associated
 /// types? `Dyn(Iterator)` and `Dyn(Iterator(Item := i32))` are two types:
 /// the second has a `next` slot and the first none (a member that names an
@@ -943,7 +953,7 @@ _compat_impl :: (
           // Cycle guard: a recursive instantiation (`Node(T)` holding
           // `Node(T)`) re-enters this comparison through its own type
           // arguments — an already-open pair is not a disagreement.
-          vkey_pay := (aid.clone() + String.from("=>pay") + eid.clone());
+          vkey_pay := _visit_key(aid.as_str(), "=>pay", eid.as_str());
           if((pa.len() > usize(0)) && (pa.len() == pe.len()) && !_visited_contains(visited, &vkey_pay), {
             visited.push(vkey_pay);
             (pi : usize) = usize(0);
@@ -1019,7 +1029,7 @@ _compat_impl :: (
         (!type_contains_some_type(actual) && !type_contains_some_type(expected) && ((aname.* != ename.*) && (aname.len() > usize(0)) && (ename.len() > usize(0)) && !((acfid.len() > usize(0)) && (acfid.* == ecfid.*)))) => false,
         (alabels.len() != elabels.len()) => false,
         true => {
-          vkey_ne := (aid.clone() + String.from("=>ne") + eid.clone());
+          vkey_ne := _visit_key(aid.as_str(), "=>ne", eid.as_str());
           cond(
             _visited_contains(visited, &vkey_ne) => true,
             true => {
@@ -1162,7 +1172,7 @@ _compat_impl :: (
       // Limited to non-generic declarations: an instantiation's unstamped
       // copy may legitimately be nameless.
       (((aname.len() == usize(0)) != (ename.len() == usize(0))) && (ata.len() == usize(0)) && (eta.len() == usize(0)) && (acfid.len() == usize(0)) && (ecfid.len() == usize(0)) && (!type_contains_some_type(actual) && !type_contains_some_type(expected))) => false, (alabels.len() != elabels.len()) => false, true => {
-        vkey := (aid.clone() + String.from("=>") + eid.clone());
+        vkey := _visit_key(aid.as_str(), "=>", eid.as_str());
         cond(
           _visited_contains(visited, &vkey) => true,
           true => {
@@ -1246,7 +1256,7 @@ _compat_impl :: (
         // remaining positions exactly.
         {
           (eta_differ : bool) = false;
-          vkey_eta := (aid.clone() + String.from("=>eta") + eid.clone());
+          vkey_eta := _visit_key(aid.as_str(), "=>eta", eid.as_str());
           if((aid != eid) && (a_eta.len() > usize(0)) && (a_eta.len() == e_eta.len()) && !_visited_contains(visited, &vkey_eta), {
             visited.push(vkey_eta);
             (etai : usize) = usize(0);
@@ -1264,7 +1274,7 @@ _compat_impl :: (
           eta_differ
         } => false, !require_exact => cond({
           (vp_differ : bool) = false;
-          vkey_vp := (aid.clone() + String.from("=>vp") + eid.clone());
+          vkey_vp := _visit_key(aid.as_str(), "=>vp", eid.as_str());
           if((avns.len() == evns.len()) && !_visited_contains(visited, &vkey_vp), {
             visited.push(vkey_vp);
             (vpi : usize) = usize(0);
@@ -1318,7 +1328,7 @@ _compat_impl :: (
         // `Result(unit, HashMapError)` instance
         // (issues/fixed/structurally-identical-error-enums-in-two-generic-impls-collide.md).
         ((aname.len() > usize(0)) && (ename.len() > usize(0)) && (aname != ename)) => false, (avns.len() != evns.len()) => false, true => {
-          vkey := (aid.clone() + String.from("=>") + eid.clone());
+          vkey := _visit_key(aid.as_str(), "=>", eid.as_str());
           cond(
             _visited_contains(visited, &vkey) => true,
             true => {
