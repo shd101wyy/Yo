@@ -576,30 +576,6 @@ static void __yo_async_poll_step(void) {
   }
 }
 
-// One step, for a caller that is polling a predicate rather than a future:
-// reports whether anything could still change. False means the caller's
-// predicate will never become true, so it must stop rather than spin.
-static bool __yo_async_poll_step_live(void) {
-  __yo_async_poll_step();
-  if (__yo_thread_async_queue.head) {
-    return true;
-  }
-  if (__yo_async_has_pending_yield()) {
-    return true;
-  }
-  if (__yo_async_has_xwake() || __yo_async_has_blocking_inflight()
-      || __yo_async_foreign_wake_possible()) {
-    return true;
-  }
-  if (__yo_has_pending_io()) {
-    return true;
-  }
-  if (__yo_async_live_wakers() > 0) {
-    __yo_async_report_wake_deadlock();
-  }
-  return false;
-}
-
 // Run event loop until a specific Future completes (for async main).
 static void __yo_async_run_until_complete(void* future_ptr) {
   if (!__yo_async_scheduler_initialized) {
@@ -726,11 +702,6 @@ static void __yo_async_wait_all(void) {
 // program that uses neither async nor threads still calls
 // std/thread.available_parallelism
 // (issues/fixed/get-hardware-threads-links-only-with-async-runtime.md).
-static void __yo_thread_set_maximum_threads(size_t num) {
-  ASYNC_DEBUG("[CONCURRENCY] set_maximum_threads(%zu) - no-op for async/await\\n", num);
-  (void)num;
-}
-
 static size_t __yo_get_thread_id(void) {`
   );
   // thread-id body.

@@ -746,7 +746,7 @@ The standard library keeps Rust's method names (`push`, `pop`, `len`, `insert`, 
 | `collect::<Vec<_>>()`, `parse::<i32>()`, `into()` | `it.collect(ArrayList(i32))`, `s.parse(i32)`, `x.into(i64)` | The type is an argument: Yo does not infer from the result type. |
 | `u8::try_from(n)`, `n.try_into()` | `n.try_into(u8)`, `u8.try_from(n)` | Returns `Result(u8, TryFromIntError)`; `u8(n)` truncates instead. |
 | `lock()`, `borrow()` / `borrow_mut()`, `Cell` | `m.with_lock(v => ..)`, `c.with(v => ..)` / `c.with_mut(v => ..)` on `RefCell` | Access is scoped to a closure; there are no guards and no lock poisoning. |
-| `io::Result<T>`, `thread::spawn`, `JoinHandle<T>` | `Result(T, IoError)` and `io : Io`, `Thread(T).spawn((io : Io) => ..)`, `t.join()` | I/O and threads are effects. |
+| `io::Result<T>`, `thread::spawn`, `JoinHandle<T>` | `Result(T, IoError)` and `io : Io`, `Thread(T).spawn((io : Io) => ..)`, `t.join()` | I/O and threads are capabilities passed as parameters. |
 | `sync::Weak`, `atomic::Ordering` | `ArcWeak`, `MemoryOrder` | One flat prelude namespace: `Weak` and `Ordering` are taken. |
 | `Duration` over `u64` / `u128` | `Duration` over `i64`, `as_millis() -> i64` | There are no 128-bit integers, and a negative span is representable. |
 | `serde_json::from_str`, `to_string` | `parse`, `stringify` (`json`, `toml`) | One verb pair for every text format. |

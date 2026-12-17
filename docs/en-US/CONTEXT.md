@@ -29,7 +29,7 @@ context window. It covers **language facts only**:
 - the no-precedence rule (parenthesize every infix chain),
 - control flow (`cond`, `match`, `if`), pattern matching, traits, impls,
   derives,
-- ownership, failure (`Option`/`Result`/exceptions), async and effects,
+- ownership, failure (`Option`/`Result` and `try`), async and capabilities,
 - the toolchain loop (`yo check` after every edit, `yo test`, `yo fmt`).
 
 It deliberately carries **no API listings**. APIs change every release, and
