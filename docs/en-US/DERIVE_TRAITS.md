@@ -105,7 +105,7 @@ Pairs with `Option.unwrap_or_default` and `Result.unwrap_or_default`.
 
 ### Debug
 
-Generates a structural render: `TypeName(field1, field2, …)` for structs, `TypeName.Variant` or `TypeName.Variant(field1, …)` for enums. The derived `debug_fmt` writes each part into the `Formatter`, each field through its own `Debug`; `debug_string()` returns the text. A type can have this *developer* render and a *user-facing* `Display` at the same time.
+Generates a structural render: `TypeName(field1, field2, …)` for structs, `TypeName.Variant` or `TypeName.Variant(field1, …)` for enums. The derived `debug_fmt` writes each part into the `Formatter`, each field through its own `Debug`; `debug_string()` returns the text. The type name has no argument list: the derived `Debug` of a generic type writes `Box(6, 2)` for its instance `Box(i32)(value : 6, tag : 2)`, one body for every instance. A type can have this *developer* render and a *user-facing* `Display` at the same time.
 
 ```yo
 derive(Point, Debug);

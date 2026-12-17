@@ -3636,6 +3636,16 @@ evaluate_gen_drop :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCon
 /// The name the checked item is bound to at a `yield` (one per site).
 _YIELDS_ITEM :: "__yo_yields_item";
 _yields_err :: (fn(tok : &Token, message : String, help : String) -> Result(AstExpr, AnyError))(.Err(_yields_error(tok, message, help)));
+/// A resume type as an E0948 message names it: an open type parameter by its
+/// declared name (`T`), as the other generic diagnostics do, not by the
+/// bound's member list `type_to_string` expands it to.
+_resume_type_name :: (fn(t : &TypeValue) -> String)(
+  match(
+    t,
+    Rc(.SomeT(_, name, _, _, _, _, _)) => name.clone(),
+    _ => type_to_string(t)
+  )
+);
 /// The E0948 error itself.
 _yields_error :: (fn(tok : &Token, message : String, help : String) -> AnyError)(
   dyn(Box.new(with_code(format_error_message_with_help(tok, &message, &Option(String).Some(help)), E_YIELDS_FORM)))
@@ -3845,7 +3855,7 @@ _step_clause_form :: (fn(expr : &AstExpr, g_ty : &TypeValue, env : &Environment)
             if(
               t_slot_is_mut_ref(&resume),
               _yields_error(&rt, `This clause reads \`${a_name}\`, a \`&mut\` argument, outside \`old(...)\`: that read is its referent when the resume returns, which a clause cannot state yet.`, `\`${a_name}\` is a \`&mut\` argument: \`old(...)\` of a read through it is its value when the resume began. A fact about its value when the resume returns cannot be stated yet.`),
-              _yields_error(&rt, `\`${a_name}\` is the resume's argument, a \`${type_to_string(&resume)}\` the body takes ownership of: a clause can read only its state when the resume began.`, `read it inside \`old(...)\`, \`old(${a_name}.len())\`, a value taken when the resume began`)
+              _yields_error(&rt, `\`${a_name}\` is the resume's argument, a \`${_resume_type_name(&resume)}\` the body takes ownership of: a clause can read only its state when the resume began.`, `read it inside \`old(...)\`, a value taken when the resume began`)
             )
           )
         ),

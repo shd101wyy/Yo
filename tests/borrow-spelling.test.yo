@@ -2123,3 +2123,36 @@ test("a projection forwards a reference-returning callable's call", {
   assert(bs_read_r(&(x => &x.*), &o) == i32(3), "read, `&` slot");
   assert(bs_read_m(&mut (x => &x.*), &o) == i32(3), "read, `&mut` slot");
 });
+// A `&mut` reference binding a `cond` arm yields moves into the binding
+// (VERDICTS-76), and a later use of it is E0901 naming the program's binding
+// `a`, not a compiler temporary
+// (issues/fixed/2026-12-13-a-moved-mut-reference-leaf-of-a-cond-is-reported-under-a-hidden-temporarys-name.md).
+BsCondMoved :: struct(x : i64);
+comptime_expect_error(
+  bs_cond_moved_leaf :: (fn() -> unit)({
+    mut(x) := BsCondMoved(x : i64(1));
+    mut(y) := BsCondMoved(x : i64(2));
+    c := (x.x > i64(0));
+    a := &mut x;
+    b := &mut y;
+    s := cond(c => a, true => b);
+    s.x = i64(9);
+    a.x = i64(5);
+  }),
+  "use of moved value: `a`"
+);
+comptime_expect_error(
+  bs_cond_moved_leaf_assigned :: (fn() -> unit)({
+    mut(x) := BsCondMoved(x : i64(1));
+    mut(y) := BsCondMoved(x : i64(2));
+    mut(z) := BsCondMoved(x : i64(3));
+    c := (x.x > i64(0));
+    a := &mut x;
+    b := &mut y;
+    mut(r) := &mut z;
+    r = cond(c => a, true => b);
+    r.x = i64(9);
+    a.x = i64(5);
+  }),
+  "use of moved value: `a`"
+);

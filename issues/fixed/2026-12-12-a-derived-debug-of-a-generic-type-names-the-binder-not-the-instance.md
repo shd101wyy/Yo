@@ -39,3 +39,9 @@ spelling `Debug` should use for a generic type (`_DBox(i32)(6, 2)` or `_DBox(6, 
 
 When it is fixed: in `tests/shape-forms.test.yo`, "a fold into a formatter is Debug" compares the derived
 `_DBox(i32)` text in full. Today it checks only the fields' suffix `(6, 2)`.
+
+## Fix
+
+Fixed in v0.2.90 (lane `diag`). This was run-time output, not a diagnostic text. `derive`'s `Debug` writes the type's name without its argument list (`_derive_debug_type_name` in `src/evaluator/builtins/derive.yo`): `_DBox(i32)(value : i32(6), tag : i32(2))` renders `_DBox(6, 2)`. That is the spelling the hand-written fold `Debug` of `_SBox` already has in `tests/shape-forms.test.yo`, and the only one one generated body can write for every instance: the body is generated once for the impl head, and nothing in a body can name the instance's type arguments (no comptime type-name facility exists). `docs/*/DERIVE_TRAITS.md` states the rule.
+
+Test: `tests/shape-forms.test.yo`, "a fold into a formatter is Debug", compares `_DBox(6, 2)` and `_DBox(true, 2)` in full.
