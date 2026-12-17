@@ -2,7 +2,7 @@
 
 **Severity:** S3 — a misleading diagnostic with no repair on Rust's `x.into()`, the one conversion reflex the pack does not catch. In the TD-1 surface audit `haiku` with the pack wrote it in 5 of 10 pack and fix samples (`widen_sum`, `mean`: 7 items), the single largest first-attempt cost with the pack loaded; `yo fix` did not repair any of them.
 
-- Filed: 2026-12-10 by lane `v87-td1` from the surface audit (`plans/backlog/AGENT_ONLY_A1_RESULTS.md` §3, forms table, `typed_literals:into_conversion`).
+- Filed: 2026-12-10 by lane `v87-td1` from the surface audit (`plans/archive/AGENT_ONLY_A1_RESULTS.md` §3, forms table, `typed_literals:into_conversion`).
 - Status: open. Reproduces on v0.2.86.
 - No duplicate: no doc under `issues/` names `.into(` on an integer.
 

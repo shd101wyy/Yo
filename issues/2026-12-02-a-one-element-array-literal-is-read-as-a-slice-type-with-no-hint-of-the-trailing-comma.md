@@ -2,7 +2,7 @@
 
 **Severity:** S3 (a diagnostic that does not lead to the fix; the language rule is documented)
 
-Found by the E-2 evals (`plans/backlog/ERRORS_AS_VALUES.md` §4, "The evals"):
+Found by the E-2 evals (`plans/reference/ERRORS_AS_VALUES.md` §4, "The evals"):
 three of four model-written programs hit it, each on its first one-element
 list, and each worked around it with a `push` helper instead of finding `[x,]`.
 

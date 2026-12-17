@@ -164,7 +164,7 @@ impl(
   the row `E : Type.Struct` as `io.await(f, e)` injects it, which is what makes
   the task body's `io` the awaiter's value. The row existed to carry a
   frame-bound handler to a task; E-5 of
-  [`ERRORS_AS_VALUES`](../backlog/ERRORS_AS_VALUES.md) deletes handlers and `Io`
+  [`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md) deletes handlers and `Io`
   is a `Copy` value, so the surface becomes `Future(T)`, `io.await(f)` and
   `io.spawn(f)`, with the receiver as the `Io` the task runs under, and a user
   capability is a capture or a parameter. `io.async((io : Io) => ...)` keeps

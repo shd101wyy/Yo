@@ -13,7 +13,7 @@
 #           what `scripts/decisions-for.sh <tag>` matches.
 #   rule    the rule in one line.
 #   anchor  the file that holds the decision, then optionally where in it
-#           (`plans/backlog/REMOVE_MACROS.md §7 D7`). The file must exist.
+#           (`plans/reference/REMOVE_MACROS.md §7 D7`). The file must exist.
 #   check   for a `decided` row: what enforces it, as comma-separated items,
 #           each a diagnostic code (`E0011`, defined in src/diagnostics.yo and
 #           explained in src/diagnostics-registry.yo) or a repository path (a

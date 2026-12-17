@@ -2,7 +2,7 @@
 
 **Severity:** S3 — a misleading diagnostic with no help on the foreign function head every model reaches for first. In the TD-1 surface audit `haiku` without the pack failed all 145 items (5 samples, 29 items) after the first attempt and after three repair rounds, 140 of them first with this E0008; `opus` and `sonnet` hit it on 74 and 33 items.
 
-- Filed: 2026-12-10 by lane `v87-td1` from the surface audit (`plans/backlog/AGENT_ONLY_A1_RESULTS.md` §3, forms table, `function_definition`). The plan's answer is TD-2 (a coded diagnostic with a `unique` repair for each foreign spelling, `AGENT_ONLY_POSITION.md` §3.5); this doc is the measurement and the message to start from.
+- Filed: 2026-12-10 by lane `v87-td1` from the surface audit (`plans/archive/AGENT_ONLY_A1_RESULTS.md` §3, forms table, `function_definition`). The plan's answer is TD-2 (a coded diagnostic with a `unique` repair for each foreign spelling, `AGENT_ONLY_POSITION.md` §3.5); this doc is the measurement and the message to start from.
 - Status: open. Reproduces on v0.2.86.
 - No duplicate: `yo explain E0008` and no doc under `issues/` cover a function head.
 

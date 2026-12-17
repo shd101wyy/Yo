@@ -75,6 +75,6 @@ Per M-h: at the `derive` statement, if the target has a private field and the
 statement is outside the type's declaring module (and its same-directory
 siblings), report E0405 naming the field, before any rule or builtin
 derivation runs. It lands with RM-2's builtin `derive` entry point
-(`plans/backlog/REMOVE_MACROS.md`), so both derivation sources get it. The test
+(`plans/reference/REMOVE_MACROS.md`), so both derivation sources get it. The test
 is the reproducer above as a cross-directory test fixture expecting E0405, and
 the same `derive` inside `lib/` compiling.
