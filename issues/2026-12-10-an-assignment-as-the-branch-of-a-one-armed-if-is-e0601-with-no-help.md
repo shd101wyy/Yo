@@ -2,7 +2,7 @@
 
 **Severity:** S3 — a misleading diagnostic with no repair on the form a model writes most often for a conditional store. In the TD-1 surface audit it cost `sonnet` one repair round in 4 of its 10 pack and fix arm samples (18 items: `min_max`, `primes_below`, `count_pairs`, `word_count`, `first_over`, `find_even`), and `yo fix` did not help because the diagnostic carries no repair.
 
-- Filed: 2026-12-10 by lane `v87-td1` from the surface audit (`plans/backlog/AGENT_ONLY_A1_RESULTS.md` §3, forms table, `control_flow:if_assignment`).
+- Filed: 2026-12-10 by lane `v87-td1` from the surface audit (`plans/archive/AGENT_ONLY_A1_RESULTS.md` §3, forms table, `control_flow:if_assignment`).
 - Status: open. Reproduces on v0.2.86.
 - No duplicate: no doc under `issues/` names an assignment in the branch of `if`.
 

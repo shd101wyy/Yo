@@ -117,7 +117,7 @@ collection is never `Send`), the compiler's own tree included. Rationale otherwi
 ## D2 — RETIRED 2026-10-21 (was: the isolated-transfer type, its `^` constructor and its deep uniqueness walk)
 
 **RETIRED 2026-10-21:** the type D2 governed was deleted with its `^` constructor, the
-`Var.*` introspectors and the runtime uniqueness walk (`plans/backlog/MACRO_AND_ISO_REMOVAL.md`
+`Var.*` introspectors and the runtime uniqueness walk (`plans/archive/MACRO_AND_ISO_REMOVAL.md`
 Part A, pulled forward to v0.2.68 by the maintainer). The number stays so the D-numbers cited
 across the tree keep their meaning. Yo now follows Rust's thread rule: data that crosses threads
 must itself be `Send`, and `Send` is derived purely structurally (D10); an `Rc` graph is

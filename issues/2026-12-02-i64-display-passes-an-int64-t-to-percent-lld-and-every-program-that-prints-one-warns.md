@@ -4,7 +4,7 @@
 value prints correctly on LP64 and LLP64, but the call's argument type does not
 match its conversion, which C leaves undefined)
 
-Seen in all four E-2 eval programs (`plans/backlog/ERRORS_AS_VALUES.md` §4).
+Seen in all four E-2 eval programs (`plans/reference/ERRORS_AS_VALUES.md` §4).
 
 ## Reproducer
 

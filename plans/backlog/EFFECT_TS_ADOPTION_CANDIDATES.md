@@ -97,7 +97,7 @@ propagated to the final result" ([expected errors][e-expected]). On defects:
 them "should be used only at the boundary between Effect and an external
 system" ([unexpected errors][e-unexpected]).
 
-**This is [`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md)'s model, arrived at from
+**This is [`ERRORS_AS_VALUES`](../reference/ERRORS_AS_VALUES.md)'s model, arrived at from
 the other side.** `E` is `Result(T, E)`; a defect is `panic`; the short-circuit
 is `try`; `Effect.either` is unnecessary because a `Result` is a value from
 the start. Effect needs a runtime to carry `E` because TypeScript's `throw` is

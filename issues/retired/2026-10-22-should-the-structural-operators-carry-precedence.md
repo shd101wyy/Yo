@@ -6,7 +6,7 @@ diagnostic mitigation landed in the same PR).
 **Status:** DECIDED 2026-10-22: keep no precedence for any operator (the
 maintainer's verdict below). Filed 2026-10-22, raised mid-VALUES_BY_DEFAULT
 by the maintainer: with macros being deleted
-(`plans/backlog/MACRO_AND_ISO_REMOVAL.md`), should the non-arithmetic
+(`plans/archive/MACRO_AND_ISO_REMOVAL.md`), should the non-arithmetic
 operators get precedence levels while the arithmetic/comparison/logic/bitwise
 set stays precedence-free — so `(x : i32) = ((a + b) - c);` could be written
 `x : i32 = (a + b) - c;`?

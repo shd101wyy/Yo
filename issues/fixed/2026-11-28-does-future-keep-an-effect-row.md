@@ -1,6 +1,6 @@
 # Does `Future(T, E)` keep an effect row once every row is `Io`?
 
-**Kind:** design question — an open decision, not a defect. Filed 2026-11-28 with the adoption of VERDICTS-96, as E-6 of [`plans/backlog/ERRORS_AS_VALUES.md`](../../plans/backlog/ERRORS_AS_VALUES.md). To be answered by v0.2.84, before AFA-5 declares `BoxFuture(T, E)`.
+**Kind:** design question — an open decision, not a defect. Filed 2026-11-28 with the adoption of VERDICTS-96, as E-6 of [`plans/reference/ERRORS_AS_VALUES.md`](../../plans/reference/ERRORS_AS_VALUES.md). To be answered by v0.2.84, before AFA-5 declares `BoxFuture(T, E)`.
 
 ## The question
 
@@ -41,7 +41,7 @@ Decided 2026-12-02 by the coordinator's design advisor: **option 1, drop the eff
 
 - An embedded AFA-3 frame still stores the `Io`: `Io bundle;` becomes `Io io;`. One typed assignment from the await's receiver writes it when the child starts.
 - It is not passed at resume. The receiver can be a decorated `Io` that differs from the parent's, so the frame needs a slot anyway.
-- AFA-3 embeds only bodies whose row is exactly `Io`. Any other row takes the cell fallback until AFA-7 (this widens amendment 4 of `plans/backlog/ERRORS_AS_VALUES.md`).
+- AFA-3 embeds only bodies whose row is exactly `Io`. Any other row takes the cell fallback until AFA-7 (this widens amendment 4 of `plans/reference/ERRORS_AS_VALUES.md`).
 - `set_effect` and `bundle_size` are removed in E-6c.
 - Whether an erased `BoxFuture` start keeps a per-type `io_offset` is AFA-4's choice.
 

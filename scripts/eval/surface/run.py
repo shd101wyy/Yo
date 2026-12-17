@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The surface audit (plans/backlog/AGENT_ONLY_POSITION.md section 3.5, item TD-1; results in
-plans/backlog/AGENT_ONLY_A1_RESULTS.md).
+plans/archive/AGENT_ONLY_A1_RESULTS.md).
 
 What it measures: which of Yo's surface forms cost an LLM author the most. task.md holds twenty-nine small
 self-checking items, each exercising one or more rows of the plan's surface table (tasks.tsv maps item

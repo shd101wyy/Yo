@@ -4,7 +4,7 @@
 
 ## The question
 
-E-3 ([`ERRORS_AS_VALUES`](../../plans/backlog/ERRORS_AS_VALUES.md), amendment 5) wants "typed errors at E-3 where one existing error enum covers a function". On develop `13eb199ee` std has **27** signatures that return `Result(_, AnyError)`, in 5 files: `http/client.yo` 12, `http/server.yo` 6, `crypto/tls.yo` 5, `fs/file.yo` 2, `http/wire.yo` 2 (VERDICTS-103 `census.py`, measured). Read body by body:
+E-3 ([`ERRORS_AS_VALUES`](../../plans/reference/ERRORS_AS_VALUES.md), amendment 5) wants "typed errors at E-3 where one existing error enum covers a function". On develop `13eb199ee` std has **27** signatures that return `Result(_, AnyError)`, in 5 files: `http/client.yo` 12, `http/server.yo` 6, `crypto/tls.yo` 5, `fs/file.yo` 2, `http/wire.yo` 2 (VERDICTS-103 `census.py`, measured). Read body by body:
 
 | Class | Count | What typing it needs |
 | --- | --- | --- |

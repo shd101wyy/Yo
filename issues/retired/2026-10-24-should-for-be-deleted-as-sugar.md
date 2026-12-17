@@ -1,7 +1,7 @@
 # Should `for` be deleted as syntax sugar, like `for_await`?
 
 **Kind:** design question. **Decided 2026-10-24 (maintainer, with an independent advisor review): keep `for`.**
-It becomes a parser desugar in the macro plan's Part B, B1 (`plans/backlog/MACRO_AND_ISO_REMOVAL.md`). All its
+It becomes a parser desugar in the macro plan's Part B, B1 (`plans/archive/MACRO_AND_ISO_REMOVAL.md`). All its
 forms stay: the value form, the read walk `for(&xs, …)`, the borrowed walk `for(&mut xs, …)`, and the map form
 `(k, v) =>`. A middle ground that keeps only the borrowed forms was considered and rejected. The analysis below is
 the record the decision was made on.

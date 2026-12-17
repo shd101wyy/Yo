@@ -1,8 +1,8 @@
 # An `assert(false)` on an infeasible path is refuted by constant folding
 
-**Severity:** S2. `yo verify` refutes a correct function. `assert(false)` under a branch that the `requires` rules out is the idiom for "this case cannot happen" (`plans/backlog/SPEC_AND_PROOF.md` §4.3, and the E0930 message for `panic` in a proof). The verifier reports it `REFUTED (folded)` without asking the solver.
+**Severity:** S2. `yo verify` refutes a correct function. `assert(false)` under a branch that the `requires` rules out is the idiom for "this case cannot happen" (`plans/reference/SPEC_AND_PROOF.md` §4.3, and the E0930 message for `panic` in a proof). The verifier reports it `REFUTED (folded)` without asking the solver.
 
-**Status:** fixed by PR 1b of `plans/backlog/SPEC_AND_PROOF.md` (§8). **Found:** 2026-11-28 while writing `tests/spec/fixtures/valid/lemma-impossible-case.yo`. Reproduced on v0.2.80 with Z3 5.1.0.
+**Status:** fixed by PR 1b of `plans/reference/SPEC_AND_PROOF.md` (§8). **Found:** 2026-11-28 while writing `tests/spec/fixtures/valid/lemma-impossible-case.yo`. Reproduced on v0.2.80 with Z3 5.1.0.
 
 ## Reproducer
 

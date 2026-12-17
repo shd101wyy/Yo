@@ -283,7 +283,7 @@ is green on the tip. A row is a target, not a gate. An item that is not ready
 slides to the next row, and nothing waits for it.
 
 **Errors as values (added 2026-11-28,
-[`ERRORS_AS_VALUES.md`](ERRORS_AS_VALUES.md)).** `ctl` and `unwind` are
+[`ERRORS_AS_VALUES.md`](../reference/ERRORS_AS_VALUES.md)).** `ctl` and `unwind` are
 deleted and errors become values (VERDICTS-96), beside the lanes above:
 
 | Release | Errors as values | ALLOCATION_FREE_ASYNC | Verification |

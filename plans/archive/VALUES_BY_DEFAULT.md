@@ -882,7 +882,7 @@ cannot be copied.
   is `Send` iff every field is. A move-only value follows the same rules: a
   `File` is `Send`, and a `Mutex(T)` is `Sync` when `T` is `Send`.
 - **No isolated transfer** (decided 2026-10-20, deleted 2026-10-21 at
-  v0.2.68, `plans/backlog/MACRO_AND_ISO_REMOVAL.md` Part A). Data that
+  v0.2.68, `plans/archive/MACRO_AND_ISO_REMOVAL.md` Part A). Data that
   crosses threads must itself be `Send`; an `Rc` graph is thread-local, and
   `Rc.try_unwrap` takes the value out of a uniquely held handle. There is no
   runtime uniqueness walk.
@@ -958,7 +958,7 @@ notions, as Rust does:
   thread: it stays where it is, and `Rc.try_unwrap` takes the value out of a
   uniquely held `Rc`. The isolated-transfer type that was the explicit "fail
   if shared" transfer was deleted on 2026-10-21
-  (`plans/backlog/MACRO_AND_ISO_REMOVAL.md` Part A).
+  (`plans/archive/MACRO_AND_ISO_REMOVAL.md` Part A).
 - **`Arc` reads** need no new mechanism: auto-dereference yields a borrowed
   place, and the `Sync` bound makes copying a field out safe.
 
@@ -5347,7 +5347,7 @@ and in git, not a silent edit.
    `String`, the collections and `Dyn`. **V2c:** decision 17 for `Rc`/`Arc`.
    - **The isolated-transfer type is deleted at v0.2.68** (decided
      2026-10-20 for between B11 and B12; pulled forward on 2026-10-21 by the
-     maintainer): Part A of `plans/backlog/MACRO_AND_ISO_REMOVAL.md`, before
+     maintainer): Part A of `plans/archive/MACRO_AND_ISO_REMOVAL.md`, before
      V2c, decision 46 step 3, decision 43 step 2 and V5. B8 carries its
      replacement probe. That plan's B1 (`for` as a parse-time
      desugar; B2's `for_await` was deleted outright on 2026-10-24, no
@@ -5906,7 +5906,7 @@ a `SEED_VERSION` carrying Generation A, because the sweep rewrites `src/`,
       and `std/imm`'s `Vec`, and accepted by `Mutex` and `Channel`.
 - **The isolated-transfer bound widened to "reaches a non-atomic cell" —
   landed (feat/vbd-send-sync); deleted with the type on 2026-10-21
-  (`plans/backlog/MACRO_AND_ISO_REMOVAL.md` Part A).** That bound was
+  (`plans/archive/MACRO_AND_ISO_REMOVAL.md` Part A).** That bound was
   `type_reaches_non_atomic_cell` (`src/types/utils.yo`), which stays: it is
   `Send`'s field-level refusal, and `Box` tracing and the `Acyclic` derivation
   read it.
@@ -8870,7 +8870,7 @@ heavy run, the command is given in item 2.
        `tests/encoding/*` (`JsonValue`); in-process internal (the LSP files
        read `JsonValue`); cli-diff; fixpoint.
      - **The isolated-transfer replacement probe gates B8** (moved here
-       from `plans/backlog/MACRO_AND_ISO_REMOVAL.md` A6 when Part A was
+       from `plans/archive/MACRO_AND_ISO_REMOVAL.md` A6 when Part A was
        pulled forward to v0.2.68, maintainer 2026-10-21). B8 adds it as a
        test: a `String` and an `ArrayList(String)` moved into a spawned
        thread and back by value. It must pass on B8's tree. It cannot pass
@@ -9694,7 +9694,7 @@ references only mean something once collections are uniquely owned values,
 and V4's `TypeValue` conversion, because step 1 adds `TypeValue` variants
 and must not be written twice. Each step is its own PR, with its own
 measured `check ./src` time and stage-2 RSS. The isolated-transfer type is
-gone before step 2 (`plans/backlog/MACRO_AND_ISO_REMOVAL.md` Part A, at
+gone before step 2 (`plans/archive/MACRO_AND_ISO_REMOVAL.md` Part A, at
 v0.2.68), ahead of step 3 (N2), the step that lets references sit in fields,
 so no reference stored in a field can ride a uniquely owned graph to another
 thread; that plan's `for` desugar follows step 3
