@@ -45,4 +45,4 @@ The entry is destructured whole, `.Some((k, v)) => self.insert(k, v)`, which mov
 
 ## Test
 
-`tests/collections/hash-map.test.yo`: "HashMap.extend moves entries with a move-only value in".
+`tests/move-only-collections.test.yo`: "HashMap.extend moves entries with a move-only value in".
