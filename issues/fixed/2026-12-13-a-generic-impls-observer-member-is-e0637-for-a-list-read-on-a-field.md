@@ -65,3 +65,27 @@ A read through a parameter is not affected, before or after `v0288/lh2rss`: `v02
 ## Fix direction (not done)
 
 Check a generic `impl`'s observer member where its body is evaluated, at each specialization, where the walk has what a concrete `impl`'s member has. Keep a check at the `impl`'s definition for what names alone tell (a loop, an assignment, `unsafe(...)`, a call of a module-level function), so that an `impl` no program instantiates is still reported.
+
+## Fix
+
+Fixed 2026-12-16 on `v0291/s2-origins` (lane `v91-s2-origins`, base `integ/v0290` `06323fc7f`). The reproducer was
+E0637 on that base's stage 1; with the lane's it checks clean. (Its `tick` pushed `get(0).copied()`, an
+`Option(T)`, into an `ArrayList(T)`: a type error of the reproducer's own once E0637 no longer stops it first. The
+reproducer now pushes the copied element through a `match`.)
+
+**Root cause, refined.** The walk by names could not type the receiver `self.xs`, but what it needs is at hand: the
+parameter `self`'s declared slot (`&Self`, the `impl`'s `Bag(T)`) is a struct that declares `xs : ArrayList(T)`. The
+evaluated path recognises a list read by the receiver's type and the method's name (`_observer_callee_violation`'s
+`is_list_read`), never by which `len` the call reaches, so the same test applies by name.
+
+**The change** (`src/evaluator/builtins/contracts.yo`): `_observer_value_type` types a field read `r.f` of a body
+judged by name by the field type that `r`'s struct declares, read through `r`'s references
+(`_observer_field_type`); a method call that has no record (`_observer_opaque_callee`) and is `len`, `is_empty` or
+`get` on a receiver so typed as an `ArrayList` is the list model's read (`_observer_is_list_read_by_type`). Anything
+else the names do not resolve still fails closed (the definition-site check stays, so an `impl` no program
+instantiates is still reported).
+
+**Test.** `tests/contracts-inherited.test.yo`, "a generic impl's observer reads a list held in a field" (the
+reproducer's shape: two `tick`s, then `count() == 3`). On the base stage 1 the file fails with this doc's E0637 (0
+of 7 ran); with the lane's stage 1 all 7 pass. The rejections stay covered by `tests/spec/fixtures/invalid/observer-*.yo`
+(`tests/internal/verifier-trait-variance.test.yo`).
