@@ -175,3 +175,21 @@ test("a body whose every path returns an owned value under an ensures", {
   assert(label(i32(-1)) == String.from("negative"), "label(-1)");
   assert(label(i32(1)) == String.from("non-negative"), "label(1)");
 });
+// The checked exit binds the result to a hidden name, which holds what the
+// value borrows: a result carrying a parameter's `&mut` origin is returned
+// through it as the unchecked tail is
+// (issues/fixed/2026-12-14-an-ensures-on-a-function-returning-a-mut-holder-is-e0912-on-the-hidden-result.md).
+_CerWriter :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &mut(i32, p)));
+_cer_writer :: (fn(buf : &mut i32, ensures(buf.* == i32(5))) -> _CerWriter(buf))({
+  buf.* = i32(5);
+  _CerWriter(buf)(r : buf)
+});
+_cer_drain :: (fn(generic(p : Origin), w : _CerWriter(p), ensures(true)) -> unit)({
+  w.r.* = i32(-1);
+});
+test("a result holding a `&mut` parameter's origin passes through the checked exit", {
+  mut(x) := i32(0);
+  w := _cer_writer(&mut x);
+  _cer_drain(w);
+  assert(x == i32(-1), "the holder wrote the caller's place");
+});

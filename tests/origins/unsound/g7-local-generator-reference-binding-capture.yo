@@ -1,0 +1,23 @@
+// expect: E0911
+// `{ b }` copies the reference binding `b := &mut xs` into the generator (R-CAP-1): `b`'s own
+// loan ends at the capture, and the generator holds what `b` refers to, `xs`, until its last use
+// (GENERATORS G7). Moving `xs` into `ys` and dropping it while `g` is live frees the buffer the
+// generator then writes.
+// issues/fixed/2026-12-15-a-local-generator-does-not-freeze-the-places-its-capture-list-borrows.md
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections");
+main :: (fn() -> unit)({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  b := &mut xs;
+  g := gen({ b }() => {
+    b.push(i32(42));
+    yield(i32(b.len()));
+  });
+  ys := xs;
+  drop(ys);
+  for(g, v => {
+    println(&v);
+  });
+});
+export(main);

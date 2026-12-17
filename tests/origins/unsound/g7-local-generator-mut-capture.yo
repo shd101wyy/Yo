@@ -1,0 +1,22 @@
+// expect: E0911
+// A `gen` written where it is used keeps its `{ &mut xs }` capture's loan while the generator
+// lives (GENERATORS G7: a binding freezes the places its captures borrow). Moving `xs` into `ys`
+// and dropping it while `g` is live frees the buffer the generator then writes: a
+// heap-use-after-free.
+// issues/fixed/2026-12-15-a-local-generator-does-not-freeze-the-places-its-capture-list-borrows.md
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections");
+main :: (fn() -> unit)({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  g := gen({ &mut xs }() => {
+    xs.push(i32(42));
+    yield(i32(xs.len()));
+  });
+  ys := xs;
+  drop(ys);
+  for(g, v => {
+    println(&v);
+  });
+});
+export(main);

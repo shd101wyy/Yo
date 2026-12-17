@@ -39,3 +39,13 @@ result's declared origin (`Writer(buf)`), as the unwrapped body's tail does; the
 ## Test
 
 A cli case with the reproducer: `yo check` rc 0 (and `yo compile` + run prints nothing and exits 0).
+
+## Fix
+
+Fixed 2026-12-16 on `v0290/gen-capture` by
+`issues/fixed/2026-12-16-a-holder-of-a-parameters-lend-cannot-be-returned-by-its-name.md`: the hidden
+`__yo_contract_ret_K` is a holder that `bind` registered, not a reference binding, so returning it is judged by the
+return rule, which accepts the result's origin `buf` (a reference parameter that `Writer(buf)` names). The reproducer
+checks clean. The help text naming the hidden binding is no longer reached on this path. Test:
+`tests/contracts-every-return.test.yo` ("a result holding a `&mut` parameter's origin passes through the checked
+exit"), which runs the reproducer's shape.

@@ -1,0 +1,21 @@
+// expect: E0912
+// A generator that captures `{ &mut xs }` of a local carries `xs` in its origin (GENERATORS G7):
+// returning it would leave the generator pointing at `xs`, which `f`'s return drops, so the
+// caller's `next()` writes freed memory.
+// issues/fixed/2026-12-15-a-local-generator-does-not-freeze-the-places-its-capture-list-borrows.md
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections");
+f :: (fn() -> Impl(Iterator(Item := i32)))({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  gen({ &mut xs }() => {
+    xs.push(i32(42));
+    yield(i32(xs.len()));
+  })
+});
+main :: (fn() -> unit)({
+  for(f(), v => {
+    println(&v);
+  });
+});
+export(main);
