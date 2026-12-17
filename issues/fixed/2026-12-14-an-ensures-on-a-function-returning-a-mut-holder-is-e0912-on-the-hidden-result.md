@@ -42,10 +42,25 @@ A cli case with the reproducer: `yo check` rc 0 (and `yo compile` + run prints n
 
 ## Fix
 
-Fixed 2026-12-16 on `v0290/gen-capture` by
-`issues/fixed/2026-12-16-a-holder-of-a-parameters-lend-cannot-be-returned-by-its-name.md`: the hidden
-`__yo_contract_ret_K` is a holder that `bind` registered, not a reference binding, so returning it is judged by the
-return rule, which accepts the result's origin `buf` (a reference parameter that `Writer(buf)` names). The reproducer
-checks clean. The help text naming the hidden binding is no longer reached on this path. Test:
-`tests/contracts-every-return.test.yo` ("a result holding a `&mut` parameter's origin passes through the checked
-exit"), which runs the reproducer's shape.
+Fixed twice over in v0.2.90, by two lanes merged in the same release. `v0290/gen-capture` made the hidden
+`__yo_contract_ret_K` a holder that `bind` registered, judged by the return rule
+(`issues/fixed/2026-12-16-a-holder-of-a-parameters-lend-cannot-be-returned-by-its-name.md`, `_lb_root_is_bound_holder`);
+`v0290/ref-ensures` stopped treating the binding as a second-class borrow at all (`is_contract_exit_name`, below). Both
+tests are in `tests/contracts-every-return.test.yo` ("a result holding a `&mut` parameter's origin passes through the
+checked exit" and "a &mut holder result under an ensures that reads its parameter").
+
+The binding the wrapper threads an exit's value under is the value written at the exit on its way out, not a borrow
+the program wrote, so the second-class rule (decision 18 rule 1, decision 38 A: a result that names a local borrow is
+E0912, a rule about the spelling) does not apply to it: `local_borrow_result_borrow_of` (src/evaluator/utils.yo)
+returns no borrow for a binding the compiler named (`is_contract_exit_name`, src/expr-info.yo, the test #2489's
+`lower_unreached_contract_exit` reads too). The value is still judged: `return_check` reads the binding's places, so
+a holder that lends a parameter its origin does not name is E0923, as at the written tail. The binding's borrow
+covers the clauses read-only (`local_borrow_register`, the same change as
+`issues/fixed/2026-12-15-a-reference-result-with-an-ensures-rejects-an-indexed-place-as-its-value.md`), so the
+reproducer's `ensures(buf.* == i32(5))` reads `buf` while the result holds it, and a clause that writes it is E0911.
+
+A holder over a local of the body is still rejected, but as E0911 on the hidden binding, not as the E0912 the function
+without the clause reports: `issues/2026-12-15-a-result-rule-under-a-run-time-ensures-reports-the-hidden-exit-binding.md`.
+
+Test: `tests/contracts-every-return.test.yo` ("a &mut holder result under an ensures that reads its parameter": the
+reproducer's `make_writer` and `drain_writer`, run end to end).

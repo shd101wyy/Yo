@@ -66,7 +66,8 @@
   BK_BORROW_MUT,
   alloc_global_expr_id,
   clone_expr_fresh_ids,
-  make_err_expr
+  make_err_expr,
+  rewrite_projection_tails
 } :: import("../../expr.yo");
 { ExprInfo, ExprInfoTable, new_expr_info, expr_info_table_get, expr_info_table_set }
 :: import("../../expr-info.yo");
@@ -4996,6 +4997,11 @@ _ReturnEnsures :: struct(
   /// inferred against the result as `return(v)` infers it. `.None`: an
   /// untyped binding (a compile-time function, a reference result).
   result_type : Option(AstExpr),
+  /// A reference result's mode (`.Some(true)` for `&mut T`): its value is
+  /// the place's address (`rewrite_projection_tails`), which the binding
+  /// holds as the declared reference (`_bind_contract_exit_reference`), and
+  /// each exit yields the binding as that reference, `&r.*`.
+  result_ref : Option(bool),
   is_comptime_fn : bool,
   returns_unit : bool,
   bind_op : String
@@ -5143,7 +5149,18 @@ _checked_exit :: (fn(value : Option(AstExpr), tok : &Token, s : &_ReturnEnsures)
       Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), _synth_atom(String.from(BK_TUPLE), TokenKind.Identifier, tok.clone()), Rc.new(ArrayList(AstExpr).new()), false, tok.clone()))
     );
   }, {
-    stmts.push(_synth_atom(&value_name, TokenKind.Identifier, tok.clone()));
+    value_atom := _synth_atom(&value_name, TokenKind.Identifier, tok.clone());
+    stmts.push(
+      match(
+        s.result_ref,
+        .Some(is_mut) => {
+          // A projection's result position written as the bare name.
+          mismatches := ArrayList(Token).new();
+          rewrite_projection_tails(&value_atom, is_mut, &mut mismatches)
+        },
+        .None => value_atom
+      )
+    );
   });
   stmts
 });
@@ -5304,6 +5321,10 @@ wrap_function_body_with_contracts :: (
     /// The declared result type (`T` of `-> T` or `-> (r : T)`): the body and
     /// every returned value are bound at it. `.None` for a reference result.
     result_type : &Option(AstExpr),
+    /// A reference result's mode, `.Some(true)` for `&mut T`: the body's
+    /// result positions yield the place's address already
+    /// (`rewrite_projection_tails`).
+    result_ref : Option(bool),
     is_comptime_fn : bool,
     returns_unit : bool,
     /// The literal is a `logic` function's or a `lemma`'s: it never runs, so
@@ -5329,7 +5350,16 @@ wrap_function_body_with_contracts :: (
   if(in_erased_fn, {
     return(Rc.clone(body.*));
   });
-  body_tok := ast_expr_token(body);
+  // A projection's body that is its result node alone (`(fn(...) -> &T)(&p.x)`)
+  // carries the marker's `auto-generated://` path on its token
+  // (`rewrite_projection_tails`); its head `addr_of` keeps the program's, so
+  // the nodes synthesized here read as the program's code
+  // (`deref_rule_applies`) and the verify-target test sees its module.
+  body_tok := match(
+    body,
+    Rc(.FnCall(_, bt_head, _, _, bt_tok)) => if(bt_tok.*.*.module_path.*.starts_with(String.from("auto-generated://")), ast_expr_token(&bt_head.*), Rc.clone(bt_tok.*)),
+    Rc(.Atom(_, _)) => ast_expr_token(body)
+  );
   // Only a clause that can run is spliced, in every mode. One that
   // quantifies, uses a ghost-only builtin or calls a `logic` function is
   // proof-only: splicing it would put ghost-only code into the runtime body.
@@ -5505,6 +5535,7 @@ wrap_function_body_with_contracts :: (
     written : written_preds,
     return_label : return_label.clone(),
     result_type : binding_type.clone(),
+    result_ref : result_ref,
     is_comptime_fn : is_comptime_fn,
     returns_unit : returns_unit,
     bind_op : bind_op.clone()
