@@ -310,6 +310,9 @@ y := peek(x); // error[E0914]: Parameter "n" is a `&` borrow (`n : &T`): lend `x
 `Option(&T)` 的泛型 `get` 在 `T := &str` 时给出 `Option(&&str)`。借出被引用者写作
 `&h.r.*`，在需要 `&T` 的地方也可以直接传 `h.r`。
 
+`r : &T` 时的 `r.clone()` 是 `T` 的 `clone`，返回一个 `T`：引用就是方法的 `&Self` 参数，等同于简写的
+`r.*.clone()`。引用本身通过写出它的名字来拷贝，`q := r`；`T` 不是 `Clone` 时，`r.clone()` 是 E0610。
+
 ### 运算符
 
 运算符的 trait 决定了它如何接受操作数，因此操作数不带标记。`==` 与各比较运算符（`Eq`、`Ord`）

@@ -361,6 +361,11 @@ for every place whose type is a reference: with `h.r : &T`, `&h.r` is a
 referent is lent with `&h.r.*`, or passed bare as `h.r` where a `&T` is
 expected.
 
+`r.clone()` on an `r : &T` is `T`'s `clone` and returns a `T`: the reference is
+the method's `&Self` argument. It is `r.*.clone()` written short. A reference
+itself is copied by naming it, `q := r`; when `T` is not `Clone`, `r.clone()`
+is E0610.
+
 ### Operators
 
 An operator's trait fixes how it takes its operands, so operands carry no

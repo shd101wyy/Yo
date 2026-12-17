@@ -141,6 +141,13 @@ There are three kinds of type:
 - **Receivers are borrowed automatically** (decision 33, kept by VERDICTS-75): `xs.push(v)` lends `&mut xs` and
   `s.len()` lends `&s`, as the method's `self` slot declares. A method of the exact receiver type is chosen before an
   auto-borrowed candidate.
+- **`clone` takes one reference off** (VERDICTS-122, beside decision 33): `r.clone()` with `r : &T` is `T`'s `clone`
+  and returns a `T`: the reference is the method's `&Self` argument as written, `r.*.clone()` short. A reference itself
+  is copied by naming it, `q := r`; a `T` that is not `Clone` is E0610, never the copy of the reference. A `&&T` gives a
+  `&T` and a `&mut T` a `T`; an unsized referent (`&str`) gives the view. In a generic body a receiver whose type is a
+  type parameter `F` resolves a method at `Self = F` before the probe reads through `F`'s instantiation, so a bound's
+  method is `F`'s own at every instantiation, `F = &U` included (v0.2.92; until then the receiver is probed through the
+  instantiation, `issues/2026-12-17-a-receiver-typed-by-a-type-parameter-is-probed-through-its-instantiation.md`).
 - **Call arguments are exclusive** (decision 28). Two places overlap when one is a prefix of the other; index and
   projection places on one root overlap conservatively. A `&mut` argument may not overlap any other argument, the
   receiver included, and a value that carries a `&mut` borrow (a `&mut`-capturing closure, a borrowing future) counts as
