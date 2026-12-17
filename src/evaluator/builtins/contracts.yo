@@ -78,7 +78,7 @@
 { get_func_type } :: import("../../function-value.yo");
 { type_display_name } :: import("../../types/string.yo");
 { is_function_type, is_type_0 } :: import("../../types/guards.yo");
-{ t_type, t_unit, t_bool, t_i64, t_u8, builtin_type_keyword, resolve_enum_shell } :: import("../../types/creators.yo");
+{ t_type, t_unit, t_bool, t_i64, t_u8, builtin_type_keyword, resolve_enum_shell, resolve_struct_shell } :: import("../../types/creators.yo");
 { Token, TokenKind, TokenData } :: import("../../token.yo");
 { file_has_pragma, is_yo_namespace_name } :: import("../memory-safety.yo");
 { hook_register_refine_annotation } :: import("../values/type-trait-methods.yo");
@@ -2957,14 +2957,82 @@ _observer_slot_of :: (fn(params : &ArrayList(_ObsParam), name : &String) -> Opti
   found
 });
 /// The type of `e` as a walk knows it: what its evaluation recorded in
-/// `table`, else the slot of the parameter it names.
+/// `table`, else the slot of the parameter it names, else, for a field read
+/// `r.f` of a body judged by name, the type its receiver's struct declares
+/// for `f` (`_observer_field_type`).
 _observer_value_type :: (fn(table : &ExprInfoTable, st : &_ObsWalk, e : &AstExpr) -> Option(TypeValue))(
   match(
     expr_info_table_get(table, ast_expr_id(e)),
     .Some(info) => Option(TypeValue).Some(info.ty()),
-    .None => _observer_param_slot(st, e)
+    .None => match(
+      _observer_param_slot(st, e),
+      .Some(slot) => Option(TypeValue).Some(slot),
+      .None => _observer_field_type(table, st, e)
+    )
   )
 );
+/// The type the field read `e` (`r.f`) has by its receiver's declared type:
+/// the receiver's struct, read through its references, declares `f`'s type
+/// (`self.xs` of `self : &Self` in a generic `impl` of `Bag(T)` is the
+/// `ArrayList(T)` that `Bag` declares). `.None` for any other node, or a
+/// receiver whose type the walk does not know.
+_observer_field_type :: (fn(table : &ExprInfoTable, st : &_ObsWalk, e : &AstExpr) -> Option(TypeValue))({
+  if(!ast_expr_is_fn_call_of(e, ".", .Some(usize(2))), {
+    return(Option(TypeValue).None);
+  });
+  fargs := _obs_args(e);
+  label := match(
+    fargs.get(usize(1)).cloned(),
+    .Some(f) => cond(
+      (ast_expr_is_atom(&f) && !ast_expr_is_atom_of(&f, "*")) => ast_expr_text(&f).*.clone(),
+      true => return(Option(TypeValue).None)
+    ),
+    .None => return(Option(TypeValue).None)
+  );
+  (recv_ty : TypeValue) = match(
+    fargs.get(usize(0)).cloned(),
+    .Some(r) => match(_observer_value_type(table, st, &r), .Some(t) => t, .None => return(Option(TypeValue).None)),
+    .None => return(Option(TypeValue).None)
+  );
+  while(t_slot_is_borrow(&recv_ty), {
+    recv_ty = t_slot_pointee(&recv_ty);
+  });
+  match(
+    resolve_struct_shell(&t_refine_inner(&recv_ty)),
+    Rc(.Struct({ field_labels : fls, field_types : fts })) => {
+      (i : usize) = usize(0);
+      (found : Option(TypeValue)) = Option(TypeValue).None;
+      while((i < fls.len()) && found.is_none(), {
+        if(match(fls.get(i), .Some(l) => (l == label), .None => false), {
+          found = match(fts.get(i), .Some(ft) => Option(TypeValue).Some(resolve_struct_shell(&ft)), .None => Option(TypeValue).None);
+        });
+        i = (i + usize(1));
+      });
+      found
+    },
+    _ => Option(TypeValue).None
+  )
+});
+/// Whether the method call whose callee is `callee` (`r.len`) is one of the
+/// list model's reads (`len`, `is_empty`, `get` on an `ArrayList`) by the
+/// receiver's type as the walk knows it: a body judged by name has no record
+/// of which member the call reaches, and the evaluated path's test is the
+/// same one (`_observer_callee_violation`'s `is_list_read`).
+_observer_is_list_read_by_type :: (fn(table : &ExprInfoTable, st : &_ObsWalk, callee : &AstExpr) -> bool)({
+  if(!ast_expr_is_fn_call_of(callee, ".", .Some(usize(2))), {
+    return(false);
+  });
+  dargs := _obs_args(callee);
+  method := match(dargs.get(usize(1)).cloned(), .Some(m) => cond(ast_expr_is_atom(&m) => ast_expr_text(&m).*.clone(), true => String.new()), .None => String.new());
+  if(!((method == "len") || ((method == "is_empty") || (method == "get"))), {
+    return(false);
+  });
+  match(
+    dargs.get(usize(0)).cloned(),
+    .Some(r) => match(_observer_value_type(table, st, &r), .Some(rty) => _obs_is_array_list(&rty), .None => false),
+    .None => false
+  )
+});
 /// Whether the first parameter of the function `fid` is a borrow of an
 /// `ArrayList`: then `fid` is one of the list model's members, whoever it is
 /// called on.
@@ -3463,6 +3531,7 @@ _observer_opaque_callee :: (fn(table : &ExprInfoTable, call : &AstExpr, callee :
     .None => cond(
       _observer_is_a_variant(st, callee) => Option(_ObserverViolation).None,
       _observer_is_a_type_application(st, callee) => Option(_ObserverViolation).None,
+      _observer_is_list_read_by_type(table, st, callee) => Option(_ObserverViolation).None,
       true => {
         _observer_debug_unresolved(st, call);
         _observer_violation(call, `calls '${_callee_text(call)}', which is not resolved here`)

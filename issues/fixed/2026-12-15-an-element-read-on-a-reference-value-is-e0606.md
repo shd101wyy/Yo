@@ -52,3 +52,27 @@ At the index dispatch, a callee whose type is a reference reads through it as th
 recorded rewritten (`note_rewritten_node`) to `c.*(i)` with a synthesized star (`make_deref_expr`), which the `.*`
 arm reads as the referent, and dispatched as that. A test in `tests/ref-of-ref.test.yo` reads `c(i)` on such a
 binding, and its `&mut` twin writes `c(i) = v`.
+
+## Fix
+
+Fixed 2026-12-16 on `v0291/s2-origins` (lane `v91-s2-origins`, base `integ/v0290` `06323fc7f`); the reproducer was
+E0606 on that base's stage 1 and checks clean with the lane's.
+
+**The change** (`src/evaluator/calls/function.yo`, `_index_through_reference_value`): both arms of the call
+dispatch that reach the `Index` route with a valueless callee (the `.None` method arm and the `UnknownVal`
+fallthrough) first ask whether the callee's VALUE is a reference (`&T`/`&mut T`, not a raw pointer) that has no
+`Index` of its own while its referent (one layer per star) is an array or an `Index` receiver. Then the call is
+recorded rewritten under its own id (`note_rewritten_node`) to `c.*(i)`, the star synthesized (`make_deref_expr`),
+and evaluated as that with the callee reused (`mark_node_preevaluated`), as the field read does
+(`_read_through_reference_value`). A `& &T` callee takes one star per evaluation. A reference BINDING is read at its
+pointee's type already and never reaches the step.
+
+**A second bug behind it.** With `c(i)` accepted, the call compiled to C exactly as the explicit `c.*(i)` does, and
+that one fails in clang: the receiver is lent as `&(*c)`, a `const T*`. Filed and fixed with this one:
+`issues/fixed/2026-12-16-an-element-read-through-a-shared-reference-values-star-passes-a-const-pointer.md`. The
+`&mut` twin needs no cast.
+
+**Test.** `tests/ref-of-ref.test.yo`: "an element read on a reference value reads through it" (`c(i)`, the explicit
+`c.*(i)`, `pp.*(i)`, a `& &T` parameter's `pp.*` indexed, element reads as operands) and "an element write through
+a &mut &mut ArrayList writes the referent" (`pp.*(i) = v`). On the base stage 1 the file fails to compile with this
+doc's E0606 (0 of 16 ran); with the lane's stage 1 all 16 pass.

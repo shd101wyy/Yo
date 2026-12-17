@@ -134,4 +134,5 @@ the same `&_Foo` value, so `c.n` should take the same read; `tests/ref-of-ref.te
 neither was run on the union.
 
 **Not covered: the element read.** `c(i)` on `c : &ArrayList(T)` bound the same way is E0606. It goes through the
-call path, which this fix does not touch. It is filed as `issues/2026-12-15-an-element-read-on-a-reference-value-is-e0606.md`.
+call path, which this fix does not touch. It is filed as `issues/fixed/2026-12-15-an-element-read-on-a-reference-value-is-e0606.md`
+(fixed since).
