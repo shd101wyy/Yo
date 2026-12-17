@@ -92,7 +92,7 @@ what rejected `AsRef(str)`. With the facade, the deferred text is one expression
 ordinary body every gate evaluates. The lane adds `tests/fs/to-path.test.yo`, which calls every facade once with a
 literal and three of them at all of `str`, `String` and `Path` (the "probe test file per std family" option of
 `issues/questions/2026-11-17-…-escape-every-std-gate.md`). The facade also keeps a `&str` out of `io.async` captures,
-which the seed lowers to invalid C (`issues/2026-12-07-an-io-async-body-that-captures-a-str-reference-emits-invalid-c.md`).
+which the seed lowers to invalid C (`issues/fixed/2026-12-07-an-io-async-body-that-captures-a-str-reference-emits-invalid-c.md`).
 Under GENERIC_CONTRACT_MODEL the body is already clean: its one use of `P` is the bound's method.
 
 No non-generic form keeps the literal call: `path : &Impl(ToPath)` rejects a `str` (E0602, probe `i1`);

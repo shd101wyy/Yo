@@ -30,7 +30,7 @@
 { HashMap } :: import("std/collections/hash-map");
 { fnv1a64, stable_id_module_path } :: import("../../utils.yo");
 { TokenKind } :: import("../../token.yo");
-{ TypeValue, TypeValueNode, get_struct_field_comptime_flags, no_labels, t_slot_pointee, t_slot_is_mut_ref, fn_param_slots, fn_result_pointee, fn_result_is_ref, t_refine_inner } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, get_struct_field_comptime_flags, no_labels, t_slot_pointee, t_slot_is_mut_ref, fn_param_slots, fn_result_pointee, fn_result_is_ref, t_refine_inner, t_slot_is_borrow } :: import("../../types/definitions.yo");
 {
   is_reference_struct_type,
   is_pointer_type,
@@ -2741,6 +2741,16 @@ dyn_slot_result_abi_string :: (fn(ft : &TypeValue, context : &mut CodeGenContext
 unsized_place_fat_code :: (fn(code : &String) -> String)(
   if(code.starts_with("(*") && code.ends_with(")"), code.substring(usize(2), code.len() - usize(1)), code.clone())
 );
+/// A borrow capture's field (`{ y : &p }`, or `{ y }` of a reference binding)
+/// points at its place. When the place, typed `place_ty`, is unsized (`str`,
+/// `[T]`, `Dyn(T)`) or is a reference to one read as that place (a `&str`
+/// binding), the pointer is the fat pair the place was read through
+/// (decision 49), whose C is `unsized_place_fat_code` of the place's code,
+/// never `&` of it. Every capture-struct builder (a closure's, an `io.async`
+/// future's, a `gen`/`coro` frame's) asks this one question.
+borrow_capture_place_is_fat :: (fn(place_ty : &TypeValue) -> bool)(
+  !type_is_sized(place_ty) || (t_slot_is_borrow(place_ty) && !type_is_sized(&t_slot_pointee(place_ty)))
+);
 /// The C of the place a THIN pointer `code` points at, read as a value of
 /// type `value_ty`. A place of a FAT reference type (a `&str` element, a
 /// `&&str`'s referent, decision 49) is the pair stored there, spelled
@@ -2890,6 +2900,7 @@ export(
   flush_future_value_structs,
   box_payload_place_code,
   unsized_place_fat_code,
+  borrow_capture_place_is_fat,
   thin_deref_code,
   thin_place_pointer_code,
   fat_address_member,

@@ -831,3 +831,31 @@ test("a yields clause reads a parameter the generator captures as itself, `{ n :
   });
   assert(got == i32(1), "the item is the parameter `n`");
 });
+// A fat reference captured by a generator is stored as the pair it is: a
+// `&str` capture's field held `&(param)`, a `__yo_str *`, and the C
+// did not compile
+// (issues/fixed/2026-12-15-a-gen-body-that-captures-a-str-reference-emits-invalid-c.md).
+_gen_str_len :: (fn(a : &str) -> Impl(Iterator(Item := usize)))(
+  gen({ a }() => {
+    yield(a.len());
+  })
+);
+_gen_str_bytes :: (fn(a : &str) -> Impl(Iterator(Item := u8)))(
+  gen({ a : &a.* }() => {
+    mut(i) := usize(0);
+    while(i < a.len(), {
+      yield(a.as_bytes()(i));
+      i = (i + usize(1));
+    });
+  })
+);
+test("a generator captures a &str parameter as the fat reference", {
+  mut(g) := _gen_str_len("abc");
+  assert(g.next() == Option(usize).Some(usize(3)), "3");
+  assert(g.next() == Option(usize).None, "done");
+  mut(total) := u32(0);
+  for(_gen_str_bytes("AB"), b => {
+    total = (total + u32(b));
+  });
+  assert(total == u32(131), "65 + 66, read through the capture after each yield");
+});
