@@ -57,7 +57,7 @@ Per-job latency does not improve (the evaluator is mostly single-threaded; the M
 ## 1. Maintainer directives this cycle (2026-10-20)
 
 - **Delete user macros and `Iso`** (PR #1488, written by the maintainer, reviewed three ways, taken over,
-  revised, merged as `plans/backlog/MACRO_AND_ISO_REMOVAL.md`). Iso removal (Part A) waits for V2b B8–B11:
+  revised, merged as `plans/archive/MACRO_AND_ISO_REMOVAL.md`). Iso removal (Part A) waits for V2b B8–B11:
   today `Iso` is the only safe cross-thread move of a `String`/collection. The campaign adds no release
   boundary (its Schedule section).
 - **The Iso `Send` hole is filed, not fixed**: `issues/retired/2026-10-20-an-iso-graph-holding-a-non-send-handle-crosses-threads.md`

@@ -445,7 +445,7 @@ longer checks.
 > `ref_count` field and "dispose function" in `ASYNC_AWAIT`'s internals;
 > `yo-syntax.instructions.md`'s E0009 table row naming the deleted mode
 > words (it documents the diagnostic); `CTFE.md`'s `AllowMacroDef` section
-> (user macros exist until `backlog/MACRO_AND_ISO_REMOVAL.md` Part C deletes
+> (user macros exist until `archive/MACRO_AND_ISO_REMOVAL.md` Part C deletes
 > them); `docs/about/` (the author's story); the live `str` seed gate in the
 > prelude; and the std `DEPRECATED, removed in v0.2.32` alias blocks, which
 > are true of an overdue deletion, not stale prose (§7). zh-CN versus en-US:

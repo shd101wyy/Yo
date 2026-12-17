@@ -1,11 +1,13 @@
 # Module-prefix stutter: what is left after the encoding sweep
 
+> **Trued 2026-12-16:** still not started; every row of the measured remainder keeps its name (`rand_u32`, `hash_one`, `tls_available`, `glob_match`). KEBAB_CASE_NAMES finished in v0.2.82 (`../archive/KEBAB_CASE_NAMES.md`), so the scheduling condition below is met.
+
 > **Trued 2026-11-07 (plans audit after VBD):** Status: BACKLOG (2026-09-11), not started. Amended 2026-11-07: renames land without deprecated aliases (AGENTS.md 'No backward-compatibility scaffolding'); the encoding record is at archive/STD_API_STABILIZATION.md §4. Schedule after KEBAB_CASE_NAMES Part C so the two sweeps do not conflict.
 
 **Status:** BACKLOG (written 2026-09-11, alongside the landed encoding sweep).
 The `std/encoding` half of D2's "module-prefix stutter ×7" row landed on
 2026-09-11 — see the §4 Encoding record in
-[`../STD_API_STABILIZATION.md`](../STD_API_STABILIZATION.md). This doc is the
+[`../archive/STD_API_STABILIZATION.md`](../archive/STD_API_STABILIZATION.md). This doc is the
 measured remainder: every other std module whose exported names repeat the
 module name, plus the one member of the original ×7 that could not be renamed
 and why.

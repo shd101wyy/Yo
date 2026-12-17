@@ -8,7 +8,7 @@ cycle collector. The receiving thread frees it, and the sender's next
 collection or its exit reads freed memory (AddressSanitizer
 heap-use-after-free; SIGSEGV without it).
 
-**Status:** RETIRED 2026-10-21: `Iso(T)`, `^v`, `Var.*` and `Isolation` were deleted by the branch `refactor/remove-iso` (`plans/backlog/MACRO_AND_ISO_REMOVAL.md` Part A, pulled forward to v0.2.68 by the maintainer), so no value can be isolated and handed to another thread and the use-after-free is gone with the feature; the open-bug repro under `issues/repros/` was deleted with it. Was: open, no fix, the window accepted until `Iso` is deleted (maintainer, 2026-10-21), as for the `Iso` `Send` hole (`issues/retired/2026-10-20-an-iso-graph-holding-a-non-send-handle-crosses-threads.md`). **Found:** 2026-10-20 with the v0.2.66 seed, while checking
+**Status:** RETIRED 2026-10-21: `Iso(T)`, `^v`, `Var.*` and `Isolation` were deleted by the branch `refactor/remove-iso` (`plans/archive/MACRO_AND_ISO_REMOVAL.md` Part A, pulled forward to v0.2.68 by the maintainer), so no value can be isolated and handed to another thread and the use-after-free is gone with the feature; the open-bug repro under `issues/repros/` was deleted with it. Was: open, no fix, the window accepted until `Iso` is deleted (maintainer, 2026-10-21), as for the `Iso` `Send` hole (`issues/retired/2026-10-20-an-iso-graph-holding-a-non-send-handle-crosses-threads.md`). **Found:** 2026-10-20 with the v0.2.66 seed, while checking
 the cycle walk's holder asymmetry: `ref(struct(e : X))` with `X` a
 cycle-capable reference enum reads acyclic, and `ref(struct(y : Y))` with `Y`
 a cycle-capable reference struct reads cyclic. The walk in

@@ -2,7 +2,7 @@
 
 **Kind:** design question — an open decision, not a defect. Moved from `issues/` root in the 2026-09-28 severity triage.
 
-**Status:** ANSWERED 2026-11-28, moot: VERDICTS-96 deletes `unwind` ([`plans/backlog/ERRORS_AS_VALUES.md`](../../plans/backlog/ERRORS_AS_VALUES.md), E-5). With errors as values `with_lock(m, f)` and `with_permit` see `f`'s `Result` and release on every exit. Retired 2026-12-04 with E-3d.
+**Status:** ANSWERED 2026-11-28, moot: VERDICTS-96 deletes `unwind` ([`plans/reference/ERRORS_AS_VALUES.md`](../../plans/reference/ERRORS_AS_VALUES.md), E-5). With errors as values `with_lock(m, f)` and `with_permit` see `f`'s `Result` and release on every exit. Retired 2026-12-04 with E-3d.
 **Found:** 2026-09-08, trying to write the unwind test for the new
 `Semaphore.with_permit`.
 

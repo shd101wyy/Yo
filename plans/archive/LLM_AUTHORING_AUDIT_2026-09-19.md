@@ -108,7 +108,7 @@ carries it).
 ### 2.3 `try(expr)` as a prelude macro — reversing the 2026-08-21 removal, knowingly
 
 **History that must be read first.**
-[`../reference/MACRO_POLICY.md`](../reference/MACRO_POLICY.md) records that
+[`../archive/MACRO_POLICY.md`](MACRO_POLICY.md) records that
 the std `try` macro was **REMOVED by user decision on 2026-08-21**: it had zero
 call sites in `src/`/`std/`, it was the one std macro that injected a hidden
 caller-frame `return`, and its name collided conceptually with algebraic

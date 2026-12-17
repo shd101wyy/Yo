@@ -3,7 +3,7 @@
 **Severity:** S2 — `f(x.m())` for `f :: fn(generic(N : usize), a : Array(T, N))` fails with E0604 ("Function body has type `Type`") whenever the argument is a dot-method call, so `ArrayList(T).from(arr.clone())` must be written with the clone bound to a local first.
 
 **Status:** FIXED 2026-10-22 on `fix/generic-binder-inference` (see "Fix"). Found 2026-10-20 while landing `ArrayList(T).from`
-(`plans/backlog/MACRO_AND_ISO_REMOVAL.md` B3): decision 8 of the v0.2.68
+(`plans/archive/MACRO_AND_ISO_REMOVAL.md` B3): decision 8 of the v0.2.68
 schedule spells the copying form `ArrayList(T).from(arr.clone())`, which is
 exactly this shape. Pre-existing: under the v0.2.66 seed,
 `count2(&arr.clone())` with
@@ -111,7 +111,7 @@ The workaround sites that named this issue now use the inline spelling: the
 `ArrayList.from` doc comment (`std/collections/array_list.yo`), the
 `ArrayList.from` clone test (`tests/collection_constructors.test.yo`), the
 core-patterns cheatsheet (`.github/skills/yo-core-patterns/core-patterns-cheatsheet.md`),
-and the B3 note in `plans/backlog/MACRO_AND_ISO_REMOVAL.md`.
+and the B3 note in `plans/archive/MACRO_AND_ISO_REMOVAL.md`.
 
 ## Test
 

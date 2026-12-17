@@ -2,7 +2,7 @@
 
 **Severity:** S1 — `yo verify --strict` passes a function whose `ensures(r == 42)` is false (the binary prints `7`): the unconditional axiom `forall n. bad(n) == bad(0) + 1` of a logic function whose `decreases` was proved only under an unchecked `requires` is false at `n = 0`, and any query that mentions `bad` can prove anything.
 
-**Status:** fixed by PR 1b of the plan (§8). **Found:** 2026-11-27 by the VERDICTS-91 probes (`p04`, `r04` in the coordinator's `probe-ghost/` scratch), reproduced on v0.2.80 with Z3 5.1.0. **Plan:** `plans/backlog/SPEC_AND_PROOF.md` §2.1 (one of the seven false proofs).
+**Status:** fixed by PR 1b of the plan (§8). **Found:** 2026-11-27 by the VERDICTS-91 probes (`p04`, `r04` in the coordinator's `probe-ghost/` scratch), reproduced on v0.2.80 with Z3 5.1.0. **Plan:** `plans/reference/SPEC_AND_PROOF.md` §2.1 (one of the seven false proofs).
 
 ## Reproducer
 
@@ -42,13 +42,13 @@ $ yo compile issues/repros/2026-11-27-a-recursive-ghost-fn-axiom-is-inconsistent
 
 A recursive `ghost_fn` (one with `decreases`) becomes an uninterpreted function with the axiom `forall args. f(args) == body` (`_ghost_fn_app_term` in `src/verifier/vc.yo`). Termination is what keeps that axiom consistent, and it is proved in the function's own task **under the function's `requires`** (`n > 0`, so `0 < n` holds for the self call `bad(0)`). The self call's own `requires` (`0 > 0`) is never checked: the `requires` of a value `ghost_fn` is documented as a comment at a call (the "total reading"). The axiom is then emitted unconditionally, and `bad(0) == bad(0) + 1` is a contradiction. `wrong`'s `requires(bad(u8(0)) == bad(u8(0)))` is a tautology whose only job is to mention `bad`, which brings the axiom into the query.
 
-The missing rule: a logic function's termination may not lean on a precondition nobody checks. A logic function has no `requires`, and its measure is proved from the body's own guards (`plans/backlog/SPEC_AND_PROOF.md` §4.3, diagnostic 1).
+The missing rule: a logic function's termination may not lean on a precondition nobody checks. A logic function has no `requires`, and its measure is proved from the body's own guards (`plans/reference/SPEC_AND_PROOF.md` §4.3, diagnostic 1).
 
-This is not a bug to patch alone: each of the seven false proofs of `plans/backlog/SPEC_AND_PROOF.md` §2.1 is an executable-code rule applied to erased code.
+This is not a bug to patch alone: each of the seven false proofs of `plans/reference/SPEC_AND_PROOF.md` §2.1 is an executable-code rule applied to erased code.
 
 ## Fix
 
-PR 1b of `plans/backlog/SPEC_AND_PROOF.md` §8. A logic function takes no `requires` (plan §4.3), so its definitional axiom is consistent exactly when its termination is proved with no assumption. The reproducer is E0930 (E_GHOST_FN_FORM). With the `requires` removed, the definition's `decreases-step` (`0 < n` at `n = 0`) is refuted, and `yo verify --strict` exits 1 either way.
+PR 1b of `plans/reference/SPEC_AND_PROOF.md` §8. A logic function takes no `requires` (plan §4.3), so its definitional axiom is consistent exactly when its termination is proved with no assumption. The reproducer is E0930 (E_GHOST_FN_FORM). With the `requires` removed, the definition's `decreases-step` (`0 < n` at `n = 0`) is refuted, and `yo verify --strict` exits 1 either way.
 
 ```text
 error[E0930]: a logic function (a ghost_fn that returns a value) is total and has no precondition: guard its body with 'cond(...)', or state the condition where it is used

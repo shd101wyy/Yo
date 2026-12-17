@@ -5,7 +5,7 @@
 **Severity:** S2 — a handler returned from its install frame as a plain `fn` passes `yo check`; calling it later unwinds with no installer, and `main` ends silently with rc 0, skipping the rest of the program. With F1 (`issues/retired/2026-11-28-a-frame-that-installs-a-handler-catches-an-outer-frames-unwind.md`) the unwind can instead be caught by an unrelated frame that reads its value as its own result type: S1 then.
 
 - Filed: 2026-11-28, finding F3 of VERDICTS-94 (Fable 5.2, §8), with its probe `p05`.
-- Status: open, not fixed: retired with the mechanism at E-5 of [`plans/backlog/ERRORS_AS_VALUES.md`](../plans/backlog/ERRORS_AS_VALUES.md) (VERDICTS-96 §5). `ctl` and `unwind` are deleted, and this doc moves to `issues/retired/` with E-5.
+- Status: open, not fixed: retired with the mechanism at E-5 of [`plans/reference/ERRORS_AS_VALUES.md`](../../plans/reference/ERRORS_AS_VALUES.md) (VERDICTS-96 §5). `ctl` and `unwind` are deleted, and this doc moves to `issues/retired/` with E-5.
 
 ## Reproducer
 

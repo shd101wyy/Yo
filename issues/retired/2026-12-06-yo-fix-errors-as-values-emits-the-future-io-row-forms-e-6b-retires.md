@@ -136,7 +136,7 @@ reports `made 0 edit(s)`.
 Lane v85-e4d (ERRORS_AS_VALUES E-4d, branch `v0285/e4d-evaluator`, on
 `v0285/e4c2-drivers`): E-4d's census found no definition left in `src/` for the
 tool to convert, so the tool is retired in the same release
-(`plans/backlog/ERRORS_AS_VALUES.md` §2). On that branch:
+(`plans/reference/ERRORS_AS_VALUES.md` §2). On that branch:
 
 - `src/fix-errors-as-values.yo` is deleted, and with it `--errors-as-values`
   and `--callers`: their usage strings and the example line are gone from

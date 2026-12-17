@@ -2,7 +2,7 @@
 
 **Severity:** S1 — `yo verify --strict` passes a function whose `ensures(r == 42)` is false (the binary prints `7`), because a lemma whose body is `while(true, …)` proves `x > x` under partial correctness and every `ghost(...)` use assumes it.
 
-**Status:** fixed by PR 1b of the plan (§8). **Found:** 2026-11-27 by the VERDICTS-91 probes (`p03`, `r03` in the coordinator's `probe-ghost/` scratch), reproduced on v0.2.80 with Z3 5.1.0. **Plan:** `plans/backlog/SPEC_AND_PROOF.md` §2.1 (one of the seven false proofs).
+**Status:** fixed by PR 1b of the plan (§8). **Found:** 2026-11-27 by the VERDICTS-91 probes (`p03`, `r03` in the coordinator's `probe-ghost/` scratch), reproduced on v0.2.80 with Z3 5.1.0. **Plan:** `plans/reference/SPEC_AND_PROOF.md` §2.1 (one of the seven false proofs).
 
 ## Reproducer
 
@@ -46,13 +46,13 @@ $ yo compile issues/repros/2026-11-27-a-looping-lemma-proves-anything-run.yo -o 
 
 Partial correctness is the default (D12 of `plans/backlog/FORMAL_VERIFICATION.md`): a loop needs no `decreases`, and a function that never returns satisfies every post-condition. The lemma's task proves its `ensures` after a `while(true, …)` that never exits (the loop's exit condition `!true` makes the post-state unreachable), so the task is `ok`. That is true of a run, and false of a fact assumed where the lemma was never run: `ghost(bogus(x))` is erased by codegen, and the caller assumes `x > x`.
 
-The missing rule: a loop in a proof must terminate (every `while` in a lemma body needs a `decreases`; `plans/backlog/SPEC_AND_PROOF.md` §4.3).
+The missing rule: a loop in a proof must terminate (every `while` in a lemma body needs a `decreases`; `plans/reference/SPEC_AND_PROOF.md` §4.3).
 
-This is not a bug to patch alone: each of the seven false proofs of `plans/backlog/SPEC_AND_PROOF.md` §2.1 is an executable-code rule applied to erased code.
+This is not a bug to patch alone: each of the seven false proofs of `plans/reference/SPEC_AND_PROOF.md` §2.1 is an executable-code rule applied to erased code.
 
 ## Fix
 
-PR 1b of `plans/backlog/SPEC_AND_PROOF.md` §8. A lemma is total (plan §4.3): in a lemma's or a law's task, a `while` or `for` without `decreases(...)` is a subset error, so the lemma is not `ok` and `yo verify --strict` exits 1. `tests/spec/fixtures/valid/lemma-loop-decreases.yo` is the legal form.
+PR 1b of `plans/reference/SPEC_AND_PROOF.md` §8. A lemma is total (plan §4.3): in a lemma's or a law's task, a `while` or `for` without `decreases(...)` is a subset error, so the lemma is not `ok` and `yo verify --strict` exits 1. `tests/spec/fixtures/valid/lemma-loop-decreases.yo` is the legal form.
 
 ```text
   subset   fn@issues/repros/2026-11-27-a-looping-lemma-proves-anything.yo:4 [verify] — cannot verify: a while loop in a proof without decreases(...) (a proof must terminate)

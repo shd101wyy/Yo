@@ -1346,7 +1346,7 @@ while(i < n, {
 - `ghost(name := expr)` is a spec-only binding and `ghost(lemma(args));` a proof step — nothing else goes in
   `ghost(...)` (E0929), and never inside a clause, a `logic` or `lemma` body or a law's proof block, which are
   ghost already.
-- Two erased forms (`plans/backlog/SPEC_AND_PROOF.md`), each wrapping a function literal written out in place;
+- Two erased forms (`plans/reference/SPEC_AND_PROOF.md`), each wrapping a function literal written out in place;
   their form errors are E0930. `logic(fn-literal)` is a total function used in specifications: it returns a
   value, takes no `requires`/`ensures`/`assumed()`, and its body is one expression with a value on every path
   (`permutation :: logic((fn(a : ArrayList(i32), b : ArrayList(i32)) -> bool)( /* ... */));`).

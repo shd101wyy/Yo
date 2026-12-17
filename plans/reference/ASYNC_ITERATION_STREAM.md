@@ -148,7 +148,7 @@ still broken there, so `flat_map` should be LAST).
 > ```
 >
 > Option (2) below (a `for` polymorphic over `Stream`) is rejected for the
-> same reason. Same reasoning as `plans/backlog/MACRO_AND_ISO_REMOVAL.md` B3's
+> same reason. Same reasoning as `plans/archive/MACRO_AND_ISO_REMOVAL.md` B3's
 > deletion of the collection literals.
 
 The quoted loop predates the maintainer's directive of the same day that a
