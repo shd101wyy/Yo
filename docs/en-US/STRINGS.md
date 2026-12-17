@@ -334,8 +334,8 @@ moved, never lent:
 | --- | --- |
 | `to_bytes()` | a new, independent `ArrayList(u8)`, O(n) |
 | `into_bytes()` | consumes the string and moves its buffer out, O(1) |
-| `String.from_bytes(sink(bytes))` | takes the list over, unchecked |
-| `String.from_utf8(sink(bytes))` | takes the list over after validating it; `Err(.InvalidUtf8(...))` otherwise |
+| `String.from_bytes(bytes)` | takes the list over, unchecked |
+| `String.from_utf8(bytes)` | takes the list over after validating it; `Err(.InvalidUtf8(...))` otherwise |
 | `to_cstr_checked()` | the bytes plus a terminating `\0`, for a C boundary; `Err(.InteriorNul(index))` when the string holds a NUL byte |
 | `to_cstr()` | the bytes plus a terminating `\0`, unchecked: C sees only the prefix before an interior NUL |
 
@@ -500,7 +500,7 @@ export(main);
 
 Because nothing outside a `String` may write its buffer, the byte API copies or
 moves instead of lending: `to_bytes()` returns an independent `ArrayList(u8)`,
-`into_bytes()` consumes the string and moves the buffer out (no copy), and `from_bytes(sink(bytes))` / `from_utf8(sink(bytes))`
+`into_bytes()` consumes the string and moves the buffer out (no copy), and `from_bytes(bytes)` / `from_utf8(bytes)`
 take the list over. Bytes are read in place with `len()`, `byte_at(i)`,
 `get_byte(i)` and `bytes()`; a runtime `String` has no `s(i)` (see
 [Element access](#element-access-si-and-byte_ati)).

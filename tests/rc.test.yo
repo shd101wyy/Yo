@@ -465,7 +465,7 @@ impl(
     })
   )
 );
-m3_consume :: (fn(sink(v) : M3HiddenRet) -> i32)(v.tag);
+m3_consume :: (fn(v : M3HiddenRet) -> i32)(v.tag);
 m3_hidden_if :: (fn(early : bool) -> i32)({
   s := M3HiddenRet(tag : i32(11));
   if(early, {
@@ -865,14 +865,14 @@ impl(
     })
   )
 );
-own_ident :: (fn(generic(V : Type), sink(v) : V) -> V)(v);
-own_via_local :: (fn(generic(V : Type), sink(v) : V) -> V)({
+own_ident :: (fn(generic(V : Type), v : V) -> V)(v);
+own_via_local :: (fn(generic(V : Type), v : V) -> V)({
   w := v;
   w
 });
 OwnHolder :: (fn(comptime(V) : Type) -> comptime(Type))(struct(item : V));
-own_hold :: (fn(generic(V : Type), sink(v) : V) -> OwnHolder(V))(OwnHolder(V)(item : v));
-own_discard :: (fn(generic(V : Type), sink(v) : V) -> i32)(i32(1));
+own_hold :: (fn(generic(V : Type), v : V) -> OwnHolder(V))(OwnHolder(V)(item : v));
+own_discard :: (fn(generic(V : Type), v : V) -> i32)(i32(1));
 test("an own parameter of a generic function releases its value exactly once", {
   before := g_own_param_freed;
   {
@@ -1292,7 +1292,7 @@ impl(
   )
 );
 at_read :: (fn(a : &ArgTemp) -> i32)(a.*.*.n);
-at_sink :: (fn(sink(a) : ArgTemp) -> i32)(a.*.n);
+at_sink :: (fn(a : ArgTemp) -> i32)(a.*.n);
 at_pick_match :: (fn(flag : bool, keep : &ArgTemp) -> i32)(at_read(match(flag, true => Rc.new(_ArgTempVal(n : i32(1))), false => Rc.clone(keep))));
 at_pick_cond :: (fn(flag : bool, keep : &ArgTemp) -> i32)(at_read(cond(flag => Rc.new(_ArgTempVal(n : i32(2))), true => Rc.clone(keep))));
 test("a match passed as a call argument releases its fresh result", {
@@ -1428,7 +1428,7 @@ test("a plain store into fresh memory never loads the uninitialized old value", 
   assert(unsafe(p.*), "the store landed");
   unsafe(free(raw));
 });
-at_sink_plus :: (fn(sink(a) : ArgTemp) -> i32)(a.*.n + i32(1));
+at_sink_plus :: (fn(a : ArgTemp) -> i32)(a.*.n + i32(1));
 test("an own parameter read by a bare-expression body is released after the read", {
   before := g_at_disposed;
   {
@@ -1643,12 +1643,12 @@ impl(
 _OwnMHolder :: struct(b : _OwnM);
 impl(
   _OwnMHolder,
-  make : (fn(sink(b) : _OwnM) -> Self)(Self(b : b)),
-  adopt : (fn(self : &Self, sink(b) : _OwnM) -> i32)(b.*.tag)
+  make : (fn(b : _OwnM) -> Self)(Self(b : b)),
+  adopt : (fn(self : &Self, b : _OwnM) -> i32)(b.*.tag)
 );
 _OwnMWrap :: struct(m : _OwnM, n : i32);
 _OwnMOuter :: struct(w : _OwnMWrap);
-_own_m_plain :: (fn(sink(b) : _OwnM) -> _OwnMHolder)(_OwnMHolder(b : b));
+_own_m_plain :: (fn(b : _OwnM) -> _OwnMHolder)(_OwnMHolder(b : b));
 _own_m_param_field :: (fn(w : &_OwnMWrap) -> _OwnMHolder)(_OwnMHolder.make(Rc.clone(&w.m)));
 _own_m_param :: (fn(m : &_OwnM) -> _OwnMHolder)(_OwnMHolder.make(Rc.clone(m)));
 _own_m_nested_field :: (fn(o : &_OwnMOuter) -> _OwnMHolder)(_OwnMHolder.make(Rc.clone(&o.w.m)));
@@ -2742,7 +2742,7 @@ _cond_ct_nested_in_runtime :: (fn(k : bool, q : &_CondCtBox) -> _CondCtBox)(
 _cond_ct_if :: (fn(q : &_CondCtBox) -> _CondCtBox)(if(true, Rc.clone(q), Rc.clone(q)));
 _cond_ct_field :: (fn(h : &_CondCtHolder) -> _CondCtBox)(cond(true => Rc.clone(h.r)));
 _cond_ct_take :: (fn(b : _CondCtBox) -> i32)(b.*.n);
-_cond_ct_async :: (fn(sink(q) : _CondCtBox, io : Io) -> Impl(Future(_CondCtBox)))(
+_cond_ct_async :: (fn(q : _CondCtBox, io : Io) -> Impl(Future(_CondCtBox)))(
   io.async((io : Io) => {
     io.await(yield_now(io));
     cond(
@@ -2814,7 +2814,7 @@ test("a compile-time-collapsed cond's return arm keeps the returned value alive"
 });
 // The same collapse in an `io.async` body after an await, where the body
 // owns a local that the return arm releases.
-_cond_ct_async_return :: (fn(sink(q) : _CondCtBox, io : Io) -> Impl(Future(_CondCtBox)))(
+_cond_ct_async_return :: (fn(q : _CondCtBox, io : Io) -> Impl(Future(_CondCtBox)))(
   io.async((io : Io) => {
     x := Rc.new(_CondBoxInner(n : i32(100)));
     io.await(yield_now(io));
@@ -2874,7 +2874,7 @@ _cond_ct_fused :: (fn(q : &_CondCtBox, io : Io) -> Impl(Future(i32)))({
     x.*.n + y.*.n
   })
 });
-_cond_ct_fused_twice :: (fn(sink(q) : _CondCtBox, io : Io) -> Impl(Future(i32)))(
+_cond_ct_fused_twice :: (fn(q : _CondCtBox, io : Io) -> Impl(Future(i32)))(
   io.async((io : Io) => {
     a := io.await(_cond_ct_fused(&q, io));
     b := io.await(_cond_ct_fused(&q, io));
@@ -3264,7 +3264,7 @@ impl(
   )
 );
 _TupCopyT :: Rc(_TupCopyInner);
-_tup_copy_sum :: (fn(sink(p) : Tuple(_TupCopyT, _TupCopyT), n : i32) -> i32)(
+_tup_copy_sum :: (fn(p : Tuple(_TupCopyT, _TupCopyT), n : i32) -> i32)(
   cond((n == i32(0)) => (p.0.*.v + p.1.*.v), true => recur(p, n - i32(1)))
 );
 test("a named tuple copied into a tuple literal keeps every counted field", {
@@ -3395,7 +3395,7 @@ impl(
   )
 );
 _seq_rc :: (fn() -> Rc(_SeqRcH))(Rc.new(_SeqRcH(tag : i32(2), acc : _SeqAcc(base : i32(2)))));
-_seq_eat :: (fn(sink(h) : Rc(_SeqRcH)) -> i32)(h.*.tag);
+_seq_eat :: (fn(h : Rc(_SeqRcH)) -> i32)(h.*.tag);
 _seq_sub :: (fn(a : i32, b : i32) -> i32)(a - b);
 _SeqPair :: struct(a : i32, b : i32);
 _SeqObj :: struct(a : i32, b : i32);
