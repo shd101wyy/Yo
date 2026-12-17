@@ -707,7 +707,8 @@ claim about contracts, and nothing can cite a law. Each violation is `E0928`.
 step such as `ghost(xs.push(v))` would let the verifier prove a length the
 program never has. A ghost binding names one value and is never assigned:
 `ghost(g = e)` and `ghost(mut(g) := e)` are `E0929`, and a new value takes a new
-name. Inside a specification or a proof the code is already ghost, and
+name. A value that changes across a loop is stated by an `invariant` over the
+loop's variables, or by a `logic` function of them. Inside a specification or a proof the code is already ghost, and
 `ghost(...)` there is `E0929` too.
 
 ### std's trusted contracts: `assumed()`
