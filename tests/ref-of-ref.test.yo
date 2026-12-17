@@ -293,3 +293,28 @@ test("a field write through a &mut &mut T writes the referent", {
   pp.n = i32(5);
   assert(f.n == i32(5), "pp.n writes f through both references");
 });
+// A shared reference VALUE's `clone()` is its own, the copy (every `&U` is
+// `Copy`), also when its referent is `Clone`: R-PROBE's deref step reads past
+// the reference only for a method the reference lacks
+// (issues/fixed/2026-12-17-a-shared-reference-receivers-clone-reads-through-to-its-referents-clone.md).
+_RrCl :: struct(n : i32);
+impl(_RrCl, get : (fn(self : &Self) -> i32)(self.n));
+derive(_RrCl, Clone);
+rr_dup :: (fn(generic(F : Type), f : &F, where(F <: Clone)) -> F)(f.clone());
+test("a & &T receiver's clone is the &T copy, not the referent's clone", {
+  f := _RrCl(n : i32(4));
+  p := &f;
+  pp := &p;
+  q := pp.clone();
+  assert(q.*.n == i32(4), "q is the &_RrCl copy");
+  assert(pp.get() == i32(4), "a method the reference lacks reads through it");
+  n := i32(5);
+  r := &n;
+  rr := &r;
+  y := rr.clone();
+  assert(y.* == i32(5), "a &&i32 receiver");
+  x := rr_dup(&r);
+  assert(x.* == i32(5), "a Clone bound's clone at F = &i32");
+  c := rr_dup(&p);
+  assert(c.*.n == i32(4), "a Clone bound's clone at F = &_RrCl");
+});
