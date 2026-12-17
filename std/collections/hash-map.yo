@@ -1700,37 +1700,6 @@ impl(
   /// `for(&mut c, x => …)` is the same walk.
   iter_mut : (fn(self : &mut Self) -> HashMapIterMut(K, V, self))(HashMapIterMut(K, V, self)(_coll : self, _index : usize(0)))
 );
-/// The keys of a borrowed map, Rust's `keys()`: each key as a `&K` rooted at
-/// the map, in the order `iter()` walks.
-HashMapKeys :: (fn(comptime(K) : Type, comptime(V) : Type, comptime(p) : Origin, where(K <: (Eq(K), Hash))) -> comptime(Type))(
-  struct(_inner : HashMapIter(K, V, p))
-);
-impl(
-  generic(K : Type, V : Type, p : Origin),
-  where(K <: (Eq(K), Hash)),
-  HashMapKeys(K, V, p),
-  Iterator(
-    Item : &(K, p),
-    next : (fn(self : &mut Self) -> Option(&(K, p)))(
-      match(self._inner.next(), .Some(kv) => .Some(kv.0), .None => .None)
-    )
-  )
-);
-/// The values of a borrowed map, Rust's `values()`: each value as a `&V`.
-HashMapValues :: (fn(comptime(K) : Type, comptime(V) : Type, comptime(p) : Origin, where(K <: (Eq(K), Hash))) -> comptime(Type))(
-  struct(_inner : HashMapIter(K, V, p))
-);
-impl(
-  generic(K : Type, V : Type, p : Origin),
-  where(K <: (Eq(K), Hash)),
-  HashMapValues(K, V, p),
-  Iterator(
-    Item : &(V, p),
-    next : (fn(self : &mut Self) -> Option(&(V, p)))(
-      match(self._inner.next(), .Some((_, v)) => .Some(v), .None => .None)
-    )
-  )
-);
 /// The values of an exclusively borrowed map, Rust's `values_mut()`: each
 /// value as a `&mut V`.
 HashMapValuesMut :: (fn(comptime(K) : Type, comptime(V) : Type, comptime(p) : Origin, where(K <: (Eq(K), Hash))) -> comptime(Type))(
@@ -1751,10 +1720,24 @@ impl(
   generic(K : Type, V : Type),
   where(K <: (Eq(K), Hash)),
   HashMap(K, V),
-  /// Each key as a `&K` (Rust's `keys()`); `into_keys()` moves them out.
-  keys : (fn(self : &Self) -> HashMapKeys(K, V, self))(HashMapKeys(K, V, self)(_inner : self.iter())),
-  /// Each value as a `&V` (Rust's `values()`); `into_values()` moves them out.
-  values : (fn(self : &Self) -> HashMapValues(K, V, self))(HashMapValues(K, V, self)(_inner : self.iter())),
+  /// Each key as a `&K` rooted at the map, in the order `iter()` walks (Rust's
+  /// `keys()`); `into_keys()` moves them out. The result is a generator.
+  keys : (fn(self : &Self) -> Impl(Iterator(Item := &K)))(
+    gen({ self }() => {
+      for(self.iter(), kv => {
+        yield(kv.0);
+      });
+    })
+  ),
+  /// Each value as a `&V` rooted at the map (Rust's `values()`);
+  /// `into_values()` moves them out. The result is a generator.
+  values : (fn(self : &Self) -> Impl(Iterator(Item := &V)))(
+    gen({ self }() => {
+      for(self.iter(), kv => {
+        yield(kv.1);
+      });
+    })
+  ),
   /// Each value as a `&mut V` (Rust's `values_mut()`).
   values_mut : (fn(self : &mut Self) -> HashMapValuesMut(K, V, self))(HashMapValuesMut(K, V, self)(_inner : self.iter_mut()))
 );
@@ -1769,7 +1752,5 @@ export(
   HashMapIntoValues,
   HashMapIter,
   HashMapIterMut,
-  HashMapKeys,
-  HashMapValues,
   HashMapValuesMut
 );
