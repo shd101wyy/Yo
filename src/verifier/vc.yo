@@ -58,7 +58,8 @@ pragma(Pragma.AllowUnsafe);
 { lookup_method_callee_value, lookup_lowering, ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to, expr_info_adopt_env } :: import("../expr-info.yo");
 { TypeValue, TypeValueNode, t_refine_inner, no_types, no_labels, SharedList, t_slot_is_mut_ref, fn_param_slots, fn_result_slot, t_slot_is_borrow, t_slot_pointee } :: import("../types/definitions.yo");
 { _result_origin_roots } :: import("../evaluator/values/impl.yo");
-{ canonical_module_path } :: import("../utils.yo");
+{ canonical_module_path, debug_knob } :: import("../utils.yo");
+{ eprintln } :: import("std/fmt");
 { unique_box_payload_type } :: import("../types/guards.yo");
 { get_current_target } :: import("../target.yo");
 { EvalValue, is_func_val } :: import("../value.yo");
@@ -322,6 +323,26 @@ register_recursion_cliques :: (fn(tasks : &ArrayList(VerifyTask)) -> unit)({
       .None => ()
     );
     mi = (mi + usize(1));
+  });
+  if(debug_knob(`YO_DEBUG_RECURSION_CLIQUES`).is_some(), {
+    _dump_recursion_cliques(tasks.len());
+  });
+});
+/// `YO_DEBUG_RECURSION_CLIQUES=1`: the batch's cliques on stderr in their
+/// stored order: `yo: recursion-cliques tasks=N cliques=K`, then one
+/// `yo: recursion-clique: <fid> <fid> …` line per clique.
+_dump_recursion_cliques :: (fn(task_count : usize) -> unit)({
+  cliques := g_recursion_cliques.with(xs => xs.clone());
+  eprintln(`yo: recursion-cliques tasks=${task_count.to_string()} cliques=${cliques.len().to_string()}`);
+  (ci : usize) = usize(0);
+  while(ci < cliques.len(), ci = (ci + usize(1)), {
+    mut(line) := String.from("yo: recursion-clique:");
+    (mi : usize) = usize(0);
+    while(mi < cliques(ci).len(), mi = (mi + usize(1)), {
+      line.push_str(" ");
+      line.push_str(cliques(ci)(mi).as_str());
+    });
+    eprintln(&line);
   });
 });
 // ============================================================================
