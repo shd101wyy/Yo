@@ -450,8 +450,8 @@ v0.2.89 seed unchanged. The conversion found four compiler defects. Fixed on the
 [`next()` on a generic function's `Impl(Iterator)` result](../../issues/fixed/2026-12-16-next-on-a-generic-functions-impl-iterator-result-has-no-item.md)
 (`m.keys().next()`), with it [a generic free function's generator that yields references](../../issues/fixed/2026-12-16-a-generic-functions-gen-body-reads-its-item-type-unresolved.md),
 and [a `&Dyn` capture's lent copy and value read](../../issues/fixed/2026-12-16-a-gen-that-captures-a-dyn-reference-parameter-emits-invalid-c.md)
-(`error_chain`). Open: [a `&Dyn` match binding read after a `yield`](../../issues/2026-12-16-a-dyn-reference-match-binding-read-after-a-yield-reads-the-c-local.md)
-(S1; `error_chain` computes the next link before its `yield`, which does not hit it).
+(`error_chain`). Fixed in v0.2.91: [a `&Dyn` match binding read after a `yield`](../../issues/fixed/2026-12-16-a-dyn-reference-match-binding-read-after-a-yield-reads-the-c-local.md)
+(S1).
 
 *Judgment.* 4 of 72 (9 with that exception) and none of the hot ones; the compiler has no `Iterator` impl. std is not the case for generators. The case is what users and models write (a tokenizer, a traversal, a paged reader, a combinatorial sequence) and each new std API that would otherwise need a struct and an impl. §9.3 measures it.
 
