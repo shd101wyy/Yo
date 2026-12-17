@@ -1,4 +1,4 @@
-//! EvalValue and EvalResult — core value types for the self-hosted evaluator.
+//! EvalValue — the core value type for the self-hosted evaluator.
 //!
 //! Phase 3a defines the value representation.  Numeric literals store their
 //! raw token text (actual parsing / CTFE is Phase 3h scope).  Variable
@@ -890,8 +890,6 @@ is_var_ref :: (fn(v : &EvalValue) -> bool)(match(v, Rc(.VarRef(_)) => true, _ =>
 is_enum_val :: (fn(v : &EvalValue) -> bool)(match(v, Rc(.EnumVal(_, _)) => true, _ => false));
 is_func_val :: (fn(v : &EvalValue) -> bool)(match(v, Rc(.FuncVal(_, _)) => true, _ => false));
 is_return_val :: (fn(v : &EvalValue) -> bool)(match(v, Rc(.ReturnVal(_, _)) => true, _ => false));
-is_break_val :: (fn(v : &EvalValue) -> bool)(match(v, Rc(.BreakVal) => true, _ => false));
-is_continue_val :: (fn(v : &EvalValue) -> bool)(match(v, Rc(.ContinueVal) => true, _ => false));
 is_type_val :: (fn(v : &EvalValue) -> bool)(match(v, Rc(.TypeVal(_)) => true, _ => false));
 is_struct_val :: (fn(v : &EvalValue) -> bool)(match(v, Rc(.StructVal(_, _, _)) => true, _ => false));
 /// True for source-namespace struct values (anonymous modules / imports).
@@ -947,20 +945,6 @@ is_runtime_only_unknown_val :: (fn(v : &EvalValue) -> bool)(
 is_number_val :: (fn(v : &EvalValue) -> bool)(
   match(v, Rc(.IntLit(_)) => true, Rc(.FloatLit(_)) => true, _ => false)
 );
-/// Check if `v` is a compile-time integer literal (`IntLit`).
-/// Integer literals are stored
-/// as raw text in `IntLit(raw)`; this helper is the
-/// canonical-named alias of `is_int_lit`.
-is_comptime_int_value :: (fn(v : &EvalValue) -> bool)(
-  match(v, Rc(.IntLit(_)) => true, _ => false)
-);
-/// Check if `v` is a compile-time float literal (`FloatLit`).
-/// Float literals
-/// are stored as raw text in `FloatLit(raw)`; this helper
-/// is the canonical-named alias of `is_float_lit`.
-is_comptime_float_value :: (fn(v : &EvalValue) -> bool)(
-  match(v, Rc(.FloatLit(_)) => true, _ => false)
-);
 /// Check if `v` is a compile-time string literal (`StrLit`).
 /// Runtime-`str` and comptime-string are not distinguished at the EvalValue
 /// level — the lexer-stored `StrLit(raw)` is the comptime-string
@@ -1014,17 +998,6 @@ create_runtime_unknown_val_with_name :: (fn(ty : &TypeValue, name : &String) -> 
     true => Rc.new(EvalValueNode.UnknownVal(Rc.clone(ty), true))
   )
 );
-/// The result of evaluating a single `AstExpr` node.
-EvalResult :: struct(
-  /// The evaluated value (or a runtime reference marker).
-  value : EvalValue,
-  /// The compile-time type of the expression.
-  ty : TypeValue
-);
-/// Construct an `EvalResult` with the given value and type.
-eval_result :: (fn(value : &EvalValue, ty : &TypeValue) -> EvalResult)(
-  EvalResult(value : Rc.clone(value.*), ty : Rc.clone(ty))
-);
 /// Wrap a TypeValue as a TypeVal EvalValue. The "meta type" (TypeUni) is
 /// computed separately via `type_of_type` at call sites that need it.
 create_type_value :: (fn(ty : &TypeValue) -> EvalValue)(
@@ -1075,17 +1048,15 @@ type_of_eval_value :: (fn(v : &EvalValue) -> TypeValue)(
     _ => t_unit()
   )
 );
-export(EvalValue, EvalValueNode, FuncValData, EvalResult, eval_result, create_type_value, type_of_eval_value);
+export(EvalValue, EvalValueNode, FuncValData, create_type_value, type_of_eval_value);
 export(ValueCell, value_cell_new, empty_value_cell, no_values, no_opt_values, shared_values, shared_opt_values);
 export(value_to_string);
 export(is_unit_val, is_bool_val, is_int_lit, is_float_lit, is_str_lit, is_var_ref);
-export(is_enum_val, is_func_val, is_return_val, is_break_val, is_type_val, is_struct_val, is_module_val);
+export(is_enum_val, is_func_val, is_return_val, is_type_val, is_struct_val, is_module_val);
 export(is_tuple_val, is_array_val, is_ptr_val, is_trait_val);
 export(is_comptime_list_val, is_unknown_val, value_contains_unknown);
 export(
   is_number_val,
-  is_comptime_int_value,
-  is_comptime_float_value,
   is_comptime_string_value
 );
 export(

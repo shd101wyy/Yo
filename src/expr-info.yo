@@ -30,9 +30,6 @@ pragma(Pragma.AllowUnsafe);
 { RefCell } :: import("std/sync/refcell");
 { hash_one } :: import("std/hash");
 { current_dir } :: import("std/env");
-// `expr_info_paths_for_write` detects the SHARED empty PathCollection before a
-// push with the prelude's pointer-identity builtin `__yo_ptr_eq` (the same
-// direct call as env.yo / std/string/string.yo).
 { TypeValue, TypeValueNode, no_types } :: import("./types/definitions.yo");
 { type_intern_probe_record, type_intern_probe_report } :: import("./types/intern.yo");
 { get_all_some_types } :: import("./types/utils.yo");
@@ -55,7 +52,6 @@ pragma(Pragma.AllowUnsafe);
 { Environment, Variable, expr_info_env_snapshot, snapshot_env, snapshot_ring_stats, Frame, get_variables_from_env, get_variables_from_env_after, env_frames_extend, env_common_prefix_len, env_common_prefix_len_by_id, get_variables_from_env_before, copy_env_frames, make_environment } :: import("./env.yo");
 { Token } :: import("./token.yo");
 { record_owned_expr_id } :: import("./evaluator/values/type-trait-methods.yo");
-{ AwaitAnalysisResult } :: import("./evaluator/async/await-analysis-types.yo");
 { debug_knob } :: import("./utils.yo");
 { Diagnostic } :: import("./diagnostics.yo");
 /// (seed window) Concrete variants of refcell.yo's fillers: a fn value
@@ -123,8 +119,8 @@ path_collection_new :: (fn() -> PathCollection)(
 /// The ONE shared EMPTY PathCollection every `new_expr_info` hands out.
 /// A self-emit keeps 3.2 M ExprInfos alive and the overwhelming majority never
 /// receive a path, so each was paying an 80-byte ArrayList handle (plus the
-/// allocation) for a permanently empty list. Writers must go through
-/// `expr_info_paths_for_write`, which swaps in a private list first.
+/// allocation) for a permanently empty list. Nothing pushes into it: a
+/// collection is replaced whole (`set_path_collection`), never grown in place.
 (g_empty_path_collection : PathCollection) = ArrayList(ArrayList(String)).new();
 // ---------------------------------------------------------------------------
 // Path utility functions
@@ -361,9 +357,7 @@ derive(RuntimeDestructuring, Clone);
 /// WHY: an `ExprInfo` reserves inline space for EVERY optional field whether or
 /// not it is set, and a self-emit keeps millions of them alive (3.35 M measured).
 /// The twelve fields first hoisted here cost 168 of `sizeof(ExprInfo)`'s
-/// original 624 bytes while being set on almost nothing — three of the ten
-/// left (`closure_function_value`, `await_analysis`, `async_stack_size`) are
-/// never written at all in a self-emit — `async_stack_size` is dead outright.
+/// original 624 bytes while being set on almost nothing.
 ///
 /// A GROUP ONLY PAYS IF IT IS ALMOST NEVER ALLOCATED — the header alone is 56 B.
 /// Measured setter calls per self-emit for the members are: converted_runtime_type
@@ -434,12 +428,8 @@ ExprInfoRare :: (
     is_primitive_match : Option(bool),
     /// Compile-time pattern values for primitive match (used by codegen C switch).
     primitive_pattern_values : Option(ArrayList(Option(EvalValue))),
-    /// Optional runtime stack size expression for `async` spawns.
-    async_stack_size : Option(AstExpr),
     /// C struct name for the async state machine (used by codegen).
     async_state_machine_struct_name : Option(String),
-    /// Await-analysis result for async block expressions.
-    await_analysis : Option(AwaitAnalysisResult),
     /// FunctionValue implementing the closure body.
     closure_function_value : Option(EvalValue),
     doc_comment : Option(String),
@@ -789,16 +779,6 @@ expr_info_set_lowered_to :: (fn(info : &ExprInfo, v : &Option(AstExpr)) -> unit)
   _expr_info_rare_put(info, r);
   ()
 });
-_vh_expr_info_original_expr :: (fn(d : &ExprInfoData) -> Option(AstExpr))(
-  match(
-    &d.rare,
-    .Some(r) => r.*.*.original_expr.clone(),
-    .None => Option(AstExpr).None
-  )
-);
-expr_info_original_expr :: (fn(info : &ExprInfo) -> Option(AstExpr))(
-  info.*.*.with(_vh_expr_info_original_expr)
-);
 /// Skip-None setter: writing `.None` into an absent rare group is a no-op.
 expr_info_set_original_expr :: (fn(info : &ExprInfo, v : &Option(AstExpr)) -> unit)({
   if(v.is_none() && info.*.*.with(_vh_ei_rare_is_none), {
@@ -999,9 +979,7 @@ _fresh_expr_info_rare :: (fn() -> ExprInfoRare)(
     case_executed : Option(bool).None,
     is_primitive_match : Option(bool).None,
     primitive_pattern_values : Option(ArrayList(Option(EvalValue))).None,
-    async_stack_size : Option(AstExpr).None,
     async_state_machine_struct_name : Option(String).None,
-    await_analysis : Option(AwaitAnalysisResult).None,
     closure_function_value : Option(EvalValue).None,
     doc_comment : Option(String).None,
     capture_type : Option(TypeValue).None,
@@ -1145,15 +1123,6 @@ expr_info_set_primitive_pattern_values :: (
   r.primitive_pattern_values = v.clone();
   _expr_info_rare_put(info, r);
 });
-_vh_expr_info_async_stack_size :: (fn(d : &ExprInfoData) -> Option(AstExpr))(match(&d.rare, .Some(r) => r.*.*.async_stack_size.clone(), .None => Option(AstExpr).None));
-expr_info_async_stack_size :: (fn(info : &ExprInfo) -> Option(AstExpr))(
-  info.*.*.with(_vh_expr_info_async_stack_size)
-);
-expr_info_set_async_stack_size :: (fn(info : &ExprInfo, v : &Option(AstExpr)) -> unit)({
-  mut(r) := _expr_info_rare_take(info);
-  r.async_stack_size = v.*.clone();
-  _expr_info_rare_put(info, r);
-});
 _vh_expr_info_async_state_machine_struct_name :: (fn(d : &ExprInfoData) -> Option(String))(
   match(
     &d.rare,
@@ -1169,23 +1138,6 @@ expr_info_set_async_state_machine_struct_name :: (
 )({
   mut(r) := _expr_info_rare_take(info);
   r.async_state_machine_struct_name = v.clone();
-  _expr_info_rare_put(info, r);
-});
-_vh_expr_info_await_analysis :: (fn(d : &ExprInfoData) -> Option(AwaitAnalysisResult))(
-  match(
-    &d.rare,
-    .Some(r) => r.*.*.await_analysis.clone(),
-    .None => Option(AwaitAnalysisResult).None
-  )
-);
-expr_info_await_analysis :: (fn(info : &ExprInfo) -> Option(AwaitAnalysisResult))(
-  info.*.*.with(_vh_expr_info_await_analysis)
-);
-expr_info_set_await_analysis :: (
-  fn(info : &ExprInfo, v : &Option(AwaitAnalysisResult)) -> unit
-)({
-  mut(r) := _expr_info_rare_take(info);
-  r.await_analysis = v.clone();
   _expr_info_rare_put(info, r);
 });
 _vh_expr_info_closure_function_value :: (fn(d : &ExprInfoData) -> Option(EvalValue))(
@@ -1803,27 +1755,11 @@ export(scope_release_note_query, scope_release_mode, scope_release_note_mismatch
 expr_info_table_new :: (fn() -> ExprInfoTable)(
   ExprInfoTable(data : Rc.new(RefCell(HashMap(ExprId, ExprInfo)).new(HashMap(ExprId, ExprInfo).new())))
 );
-/// Store an ExprInfo for the given expression id.
-/// Copy-on-write accessor for `ExprInfo.path_collection`: every ExprInfo starts
-/// out sharing `g_empty_path_collection`, so a site about to PUSH a path must
-/// call this first. Detects the shared instance by POINTER identity and swaps in
-/// a private list. Reads can use the field directly.
-expr_info_paths_for_write :: (fn(info : &ExprInfo) -> PathCollection)({
-  cond(
-    unsafe(__yo_ptr_eq(&info.path_collection(), &g_empty_path_collection)) => {
-      info.set_path_collection(path_collection_new());
-    },
-    true => ()
-  );
-  info.path_collection()
-});
 /// The one-path collection `[[name]]`, shared by every ExprInfo that names
 /// `name` (plans/backlog/CODEGEN_MEMORY_REDUCTION.md §3 lever 6): identifiers and the
 /// lhs of bindings and assignments each built a fresh one, and ~3 of every 4
 /// recorded collections were duplicates. Nothing writes a stored collection
-/// in place; a stored collection is a private value (an `ArrayList`), and
-/// `expr_info_paths_for_write` swaps the shared EMPTY one for a private list
-/// before a push.
+/// in place; a stored collection is a private value (an `ArrayList`).
 /// Sharing is on only while one table holds the whole program (`compile`'s
 /// shared table): `check` gives each module a table that dies with it, and a
 /// process-wide map would outlive those (+20 MB on `check src/main.yo`).
@@ -2652,10 +2588,6 @@ begin_branch_group_arm :: (fn() -> unit)({
     .None => ()
   );
 });
-pop_branch_group :: (fn() -> unit)({
-  g_branch_group_stack.with_mut(xs => xs.pop());
-  ()
-});
 branch_group_stack_len :: (fn() -> usize)(g_branch_group_stack.with(_c_len_6));
 /// Drop stack entries stranded by a thrown-through arm evaluation.
 truncate_branch_group_stack :: (fn(depth : usize) -> unit)({
@@ -2743,8 +2675,6 @@ has_dominating_branch_init :: (fn(var_id : usize) -> bool)({
   );
   found
 });
-/// The log indices of `var_id`'s assignment records, oldest first.
-branch_init_indices_for :: (fn(var_id : usize) -> Option(ArrayList(usize)))(g_branch_init_by_var.with(m => m.get(&var_id).cloned()));
 /// The earliest record of each variable that a COMPLETED SIBLING arm of the
 /// innermost active group touched (records in `[group_start,
 /// current_arm_start)`). Its before-state is the state before the branch,
@@ -3329,7 +3259,7 @@ scope_variables :: (fn(key : ExprId, env : &Environment, name : &String) -> Arra
 );
 export(scope_variables);
 export(note_stripped_statement, is_stripped_statement, emitted_block_statements, note_mut_lend_value, is_mut_lend_value);
-export(Path, PathCollection, path_collection_new, expr_info_paths_for_write, path_collection_of_name, set_name_path_sharing);
+export(Path, PathCollection, path_collection_new, path_collection_of_name, set_name_path_sharing);
 export(path_contains_path, path_conflicts_with_path, path_collection_conflicts_with_path_collection);
 export(ControlFlowKind, ControlFlowFlags);
 export(control_flow_of, has_control_flow, has_any_control_flow, merge_control_flows, control_flow_to_string);
@@ -3356,7 +3286,6 @@ export(
   expr_info_set_capture_type,
   expr_info_lowered_to,
   expr_info_set_lowered_to,
-  expr_info_original_expr,
   expr_info_set_original_expr,
   expr_info_comptime_ref,
   expr_info_set_comptime_ref,
@@ -3378,12 +3307,12 @@ export(
   expr_info_set_early_return_only_deferred_drop_expressions,
   expr_info_adopt_env
 );
-export(expr_info_async_stack_size, expr_info_set_async_stack_size);
+
 export(
   expr_info_async_state_machine_struct_name,
   expr_info_set_async_state_machine_struct_name
 );
-export(expr_info_await_analysis, expr_info_set_await_analysis);
+
 export(expr_info_closure_function_value, expr_info_set_closure_function_value);
 export(ExprInfoTable, expr_info_table_new, expr_info_table_set, expr_info_table_get, codegen_read_log_set, codegen_read_keys, expr_info_table_retain_keys);
 export(record_method_callee_type, lookup_method_callee_type, record_generic_callee_type, lookup_generic_callee_type);
@@ -3422,7 +3351,6 @@ export(
   record_branch_consume,
   record_flow_event,
   FlowEventKind,
-  branch_init_indices_for,
   sibling_first_flow_records,
   first_flow_records_in,
   first_flow_record_in,
@@ -3438,7 +3366,6 @@ export(
   active_where_trait_ids,
   take_active_where_trait_ids,
   restore_active_where_trait_ids,
-  pop_branch_group,
   branch_group_stack_len,
   truncate_branch_group_stack,
   has_dominating_branch_init,

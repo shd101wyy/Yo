@@ -200,47 +200,6 @@ string_is_operator :: (fn(s : &String) -> bool)({
     }
   )
 });
-/// True iff `s` is a valid identifier under the regex
-/// `^[_a-zA-Z\xA0-￿][_a-zA-Z0-9\xA0-￿]*$`.
-is_valid_identifier :: (fn(s : &String) -> bool)({
-  chars := ArrayList(rune).new();
-  {
-    c_iter := s.chars();
-    while(true, {
-      match(
-        c_iter.next(),
-        .None => {
-          break;
-        },
-        .Some(r) => {
-          chars.push(r);
-        }
-      );
-    });
-  };
-  n := chars.len();
-  cond(
-    (n == usize(0)) => false,
-    true => {
-      first := match(chars.get(usize(0)).copied(), .Some(c) => c, .None => rune(u32(0)));
-      cond(
-        !is_identifier_start(first) => false,
-        true => {
-          (i : usize) = usize(1);
-          (ok : bool) = true;
-          while((i < n) && ok, {
-            ch := match(chars.get(i).copied(), .Some(c) => c, .None => rune(u32(0)));
-            if(!is_identifier_continue(ch), {
-              ok = false;
-            });
-            i = (i + usize(1));
-          });
-          ok
-        }
-      )
-    }
-  )
-});
 // Token-text INTERN table: one canonical `Rc(String)` cell per distinct
 // token text, so every same-named token shares one cell (and one buffer) and
 // downstream `String ==` hits the interned ptr+len fast path
@@ -271,12 +230,11 @@ intern_token_str :: (fn(s : &String) -> Rc(String))(
 );
 /// Shared `module_path`/`input`/`value` cells for synthetic tokens with no
 /// source (`Token.input`): `empty_token_text()` for a token minted with an
-/// empty path or text, and the `placeholder_token`/`raii_token` texts (each
+/// empty path or text, and the `placeholder_token` text (each
 /// token's `value` too). A token copies one of these handles instead of
 /// allocating a cell per call.
 (g_empty_token_text : Rc(String)) = Rc.new(String.from(""));
 (g_placeholder_token_text : Rc(String)) = Rc.new(String.from("_"));
-(g_raii_token_text : Rc(String)) = Rc.new(String.from("drop"));
 /// The shared empty cell (a module-level runtime binding is not exported).
 empty_token_text :: (fn() -> Rc(String))(Rc.clone(g_empty_token_text));
 /// Synthetic placeholder token used as a sentinel position when constructing
@@ -291,21 +249,6 @@ placeholder_token :: (fn() -> Token)(
       character : u32(0),
       module_path : Rc.clone(g_placeholder_token_text),
       input : Rc.clone(g_placeholder_token_text)
-    )
-  )
-);
-/// Synthetic token used for `drop` (RAII) markers attached to compiler-generated
-/// drop expressions.
-raii_token :: (fn() -> Token)(
-  Rc.new(
-    TokenData(
-      kind : TokenKind.Identifier,
-      value : Rc.clone(g_raii_token_text),
-      row : u32(0),
-      column : u32(0),
-      character : u32(0),
-      module_path : Rc.clone(g_raii_token_text),
-      input : Rc.clone(g_raii_token_text)
     )
   )
 );
@@ -369,9 +312,7 @@ export(
   is_identifier_start,
   is_identifier_continue,
   string_is_operator,
-  is_valid_identifier,
   placeholder_token,
-  raii_token,
   find_matching_bracket,
   intern_token_str,
   empty_token_text
