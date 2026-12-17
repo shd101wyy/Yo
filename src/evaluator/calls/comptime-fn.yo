@@ -19,14 +19,15 @@ pragma(Pragma.AllowUnsafe);
 { HashMap } :: import("std/collections/hash-map");
 { replace, swap } :: import("std/mem");
 { AstExpr, ast_expr_token, ast_expr_id, ast_expr_to_string, ast_expr_is_atom_of, make_err_expr, clone_expr_fresh_ids, next_global_expr_id } :: import("../../expr.yo");
-{ register_type_display_name, register_type_display_origin_template, DISPLAY_ORIGIN_MARK } :: import("../../types/string.yo");
+{ register_type_display_name, register_type_display_origin_template, DISPLAY_ORIGIN_MARK, type_shape_epoch, type_to_string } :: import("../../types/string.yo");
+{ panic } :: import("std/assert");
 { ExprInfo, expr_info_table_get, register_struct_ctor_fid, register_struct_ctor_value, lookup_struct_ctor_fid, register_trait_ctor_fid, register_trait_type_args, register_trait_ctor_head, ComptimeRef, expr_info_adopt_env, expr_info_comptime_ref, purge_executed_clone_metadata } :: import("../../expr-info.yo");
 { Variable, Environment, snapshot_env } :: import("../../env.yo");
 { TypeValue, TypeValueNode, shared_list, no_types, no_type_lists, t_slot_pointee, SharedList } :: import("../../types/definitions.yo");
 { t_unit, t_some_t, stamp_enum_final_type_arguments, stamp_struct_final_type_arguments, ctor_phantom_flags, is_substituted_shell, resolve_enum_shell, resolve_struct_shell } :: import("../../types/creators.yo");
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { is_some_type, is_type_hierarchy_type, is_type_0, is_struct_type, is_shared_cell_type_name } :: import("../../types/guards.yo");
-{ type_contains_some_type, get_all_some_types, is_bound_closure_identity, type_carries_origin, type_is_sized, unsized_by_value_error, static_origin_marks_differ } :: import("../../types/utils.yo");
+{ type_contains_some_type, get_all_some_types, is_bound_closure_identity, type_carries_origin, type_is_sized, unsized_by_value_error, static_origin_marks_differ, static_origin_marks_text } :: import("../../types/utils.yo");
 {
   EvalValue,
   EvalValueNode,
@@ -48,6 +49,7 @@ pragma(Pragma.AllowUnsafe);
   CalledComptimeFnCache,
   CapturedVarInfo,
   ComptimeFnCacheEntry,
+  CtfeArgFacts,
   ComptimeFnCallResult,
   FuncOrAsyncBlockCtx,
   FuncOrAsyncBlockKind,
@@ -83,22 +85,40 @@ _c_len_2 :: (fn(xs : &ArrayList(ComptimeFnCacheEntry)) -> usize)(xs.len());
 (g_comptime_fn_caches : RefCell(ArrayList(ComptimeFnCacheEntry))) = RefCell(ArrayList(ComptimeFnCacheEntry)).new(ArrayList(ComptimeFnCacheEntry).new());
 // A bucket is a value (`ComptimeFnCacheEntry` is a plain struct), so a
 // `get_cloned` copy of one is detached from the cache: every write goes
-// through the in-place helpers below, and a lookup compares ids in place
-// instead of cloning each bucket's whole `caches` list to read its id.
-/// The index of `fid`'s bucket, compared in place.
+// through the in-place helpers below, and a lookup finds its bucket through
+// `g_comptime_fn_bucket_of` instead of comparing every bucket's id.
+/// The position of each `func_id`'s bucket in `g_comptime_fn_caches`. A
+/// bucket is only ever appended (`_cfc_new_bucket`) and never removed, so a
+/// position stays valid.
+(g_comptime_fn_bucket_of : RefCell(HashMap(String, usize))) = RefCell(HashMap(String, usize)).new(HashMap(String, usize).new());
+/// The index of `fid`'s bucket.
 _cfc_bucket_index :: (fn(fid : &String) -> Option(usize))(
-  g_comptime_fn_caches.with({ want : &fid.* }(xs) => {
-    (found : Option(usize)) = Option(usize).None;
-    (i : usize) = usize(0);
-    while((i < xs.len()) && found.is_none(), {
-      if(xs(i).func_id == want.*, {
-        found = Option(usize).Some(i);
-      });
-      i = (i + usize(1));
-    });
-    found
-  })
+  g_comptime_fn_bucket_of.with({ want : &fid.* }(m) => m.get(want).copied())
 );
+(mut(g_ctfe_memo_check) : u8) = u8(0);
+/// `YO_DEBUG_CTFE_MEMO_CHECK=1`: every comparison that reads remembered
+/// argument facts (`CtfeArgFacts`) walks both types again and aborts on a
+/// difference, and every comparison of one handle with itself runs the full
+/// predicate and aborts unless it holds.
+ctfe_memo_check_enabled :: (fn() -> bool)({
+  if(g_ctfe_memo_check == u8(0), {
+    on := match(debug_knob(String.from("YO_DEBUG_CTFE_MEMO_CHECK")), .Some(v) => (v == "1"), .None => false);
+    g_ctfe_memo_check = if(on, u8(2), u8(1));
+  });
+  g_ctfe_memo_check == u8(2)
+});
+/// Append an empty bucket for `fid` and return its index.
+_cfc_new_bucket :: (fn(fid : &String) -> usize)({
+  new_entry := ComptimeFnCacheEntry(
+    func_id : fid.clone(),
+    caches : ArrayList(CalledComptimeFnCache).new()
+  );
+  g_comptime_fn_caches.with_mut({ new_entry }(xs) => xs.push(new_entry));
+  bi := (g_comptime_fn_caches.with(_c_len_2) - usize(1));
+  bk := fid.clone();
+  _prev := g_comptime_fn_bucket_of.with_mut({ bk, bi }(m) => m.insert(bk, bi));
+  bi
+});
 /// A copy of `fid`'s bucket (read-only: writes go through `_cfc_push` /
 /// `_cfc_drop_at`).
 _cfc_bucket :: (fn(fid : &String) -> Option(ComptimeFnCacheEntry))(
@@ -302,10 +322,69 @@ _ctfe_types_era_equal :: (fn(aty : &TypeValue, bty : &TypeValue, d : usize) -> b
   });
   are_types_compatible_exact(aty, bty)
 });
+/// The facts `_ctfe_args_equal` walks from one argument (`CtfeArgFacts`).
+/// A value that is not a type has none; the comparison never reads them.
+_ctfe_arg_facts :: (fn(av : &EvalValue) -> CtfeArgFacts)(
+  match(
+    av,
+    Rc(.TypeVal(caf_t)) => CtfeArgFacts(marks : static_origin_marks_text(caf_t), abstract_some : _has_abstract_some(caf_t)),
+    _ => CtfeArgFacts(marks : String.new(), abstract_some : false)
+  )
+);
+/// `_ctfe_arg_facts` of each argument.
+_ctfe_args_facts :: (fn(args : &ArrayList(EvalValue)) -> ArrayList(CtfeArgFacts))({
+  mut(out) := ArrayList(CtfeArgFacts).with_capacity(args.len());
+  for(args, a => {
+    out.push(_ctfe_arg_facts(a));
+  });
+  out
+});
+/// What a memo lookup already knows about the two type arguments it
+/// compares: whether their static-origin marks differ, and whether each
+/// carries an abstract `SomeT`. `known` is false for a caller that has not
+/// walked them; the comparison then walks them itself.
+CtfePre :: struct(
+  known : bool,
+  marks_differ : bool,
+  cached_abstract : bool,
+  given_abstract : bool
+);
+_ctfe_pre_unknown :: (fn() -> CtfePre)(CtfePre(known : false, marks_differ : false, cached_abstract : false, given_abstract : false));
+/// Whether the two types' static-origin marks differ (`static_origin_marks_differ`),
+/// read from `pre` when it knows.
+_ctfe_marks_differ :: (fn(aty : &TypeValue, bty : &TypeValue, pre : &CtfePre) -> bool)({
+  if(!pre.known, {
+    return(static_origin_marks_differ(aty, bty));
+  });
+  if(ctfe_memo_check_enabled() && (pre.marks_differ != static_origin_marks_differ(aty, bty)), {
+    panic(`YO_DEBUG_CTFE_MEMO_CHECK: remembered static-origin marks of ${type_to_string(aty)} and ${type_to_string(bty)} differ from a fresh walk`);
+  });
+  pre.marks_differ
+});
+/// Whether exactly one of the two types carries an abstract `SomeT`
+/// (`_has_abstract_some`), read from `pre` when it knows.
+_ctfe_abstract_differ :: (fn(aty : &TypeValue, bty : &TypeValue, pre : &CtfePre) -> bool)({
+  if(!pre.known, {
+    return(_has_abstract_some(aty) != _has_abstract_some(bty));
+  });
+  if(ctfe_memo_check_enabled() && ((pre.cached_abstract != _has_abstract_some(aty)) || (pre.given_abstract != _has_abstract_some(bty))), {
+    panic(`YO_DEBUG_CTFE_MEMO_CHECK: a remembered abstract-SomeT bit of ${type_to_string(aty)} or ${type_to_string(bty)} differs from a fresh walk`);
+  });
+  pre.cached_abstract != pre.given_abstract
+});
 _ctfe_args_equal :: (
   fn(
     cached_av : &EvalValue,
     given_av : &EvalValue
+  ) -> bool
+)(_ctfe_args_equal_with(cached_av, given_av, &_ctfe_pre_unknown()));
+/// `_ctfe_args_equal`, with what the caller already walked from the two
+/// arguments in `pre`.
+_ctfe_args_equal_with :: (
+  fn(
+    cached_av : &EvalValue,
+    given_av : &EvalValue,
+    pre : &CtfePre
   ) -> bool
 )(
   match(
@@ -320,11 +399,16 @@ _ctfe_args_equal :: (
         // are two instantiations (named origins stay erased), or the first
         // one written decides every origin-dependent fact (`Escapable`,
         // `type_carries_origin`) for both.
-        if(static_origin_marks_differ(&aty, &bty), {
+        if(_ctfe_marks_differ(&aty, &bty, pre), {
           return(false);
         });
         if(_either_substituted_shell(&aty, &bty), {
           return(_ctfe_shells_resolved_exact(&aty, &bty));
+        });
+        // One handle on both sides: every test below is reflexive.
+        same_handle := __yo_ptr_eq(&aty, &bty);
+        if(same_handle && !ctfe_memo_check_enabled(), {
+          return(true);
         });
         a_is_some := is_some_type(&aty);
         b_is_some := is_some_type(&bty);
@@ -351,7 +435,7 @@ _ctfe_args_equal :: (
         // issues/repros/recursive-enum-box-plus-arraylist-self.yo).
         a_enum_id := match(&aty, Rc(.EnumT(ae_id, _, _, _, _, _, _, _, _, _)) => ae_id.replace(String.from("__self_shell"), ""), _ => String.from(""));
         b_enum_id := match(&bty, Rc(.EnumT(be_id, _, _, _, _, _, _, _, _, _)) => be_id.replace(String.from("__self_shell"), ""), _ => String.from(""));
-        cond(
+        equal := cond(
           ((a_struct_id.len() > usize(0)) && (a_struct_id == b_struct_id)) => _ctfe_same_id_type_args_agree(&aty, &bty, usize(0)),
           ((a_enum_id.len() > usize(0)) && (a_enum_id == b_enum_id)) => _ctfe_same_id_type_args_agree(&aty, &bty, usize(0)),
           // Two closure identities are one type exactly when their
@@ -386,7 +470,7 @@ _ctfe_args_equal :: (
           // `_has_abstract_some` is the DEEP walk, and a `DynT` contributes no
           // SomeTs at all — which is the whole distinction.
           // issues/fixed/an-extern-opaque-type-unifies-with-every-dyn.md
-          (_has_abstract_some(&aty) != _has_abstract_some(&bty)) => false,
+          _ctfe_abstract_differ(&aty, &bty, pre) => false,
           // Either side contains a SomeT inside: require exact structural match
           (type_contains_some_type(&aty) || type_contains_some_type(&bty)) =>
             are_types_compatible_exact(&aty, &bty),
@@ -405,13 +489,83 @@ _ctfe_args_equal :: (
           // failing method resolution. See
           // issues/fixed/phase3-nested-generic-method-resolution-unit.md.
           true => are_types_compatible_exact(&aty, &bty)
-        )
+        );
+        if(same_handle && !equal, {
+          panic(`YO_DEBUG_CTFE_MEMO_CHECK: ${type_to_string(aty_b)} does not compare equal to itself`);
+        });
+        equal
       },
       _ => false
     ),
     _ => eval_value_eq(cached_av, given_av)
   )
 );
+/// Facts of the arguments a lookup compares (`CtfeArgFacts`), walked in
+/// type-shape epoch `epoch`; empty until the lookup first needs them.
+CtfeGivenFacts :: struct(
+  facts : ArrayList(CtfeArgFacts),
+  epoch : u64
+);
+_ctfe_given_facts_new :: (fn() -> CtfeGivenFacts)(CtfeGivenFacts(facts : ArrayList(CtfeArgFacts).new(), epoch : u64(0)));
+/// `given`'s facts of `args`, walked again when the type-shape epoch moved.
+_ctfe_given_facts_refresh :: (fn(given : &mut CtfeGivenFacts, args : &ArrayList(EvalValue)) -> unit)({
+  now := type_shape_epoch();
+  if((given.epoch != now) || (given.facts.len() != args.len()), {
+    given.facts = _ctfe_args_facts(args);
+    given.epoch = now;
+  });
+});
+/// The facts of memo entry `ci` of bucket `bi`, walked again when the
+/// type-shape epoch moved since they were stored.
+_cfc_entry_facts_refresh :: (fn(bi : usize, ci : usize) -> unit)({
+  now := type_shape_epoch();
+  stale := g_comptime_fn_caches.with({ bi, ci, now }(xs) => ((xs(bi).caches(ci).facts_epoch != now) || (xs(bi).caches(ci).arg_facts.len() != xs(bi).caches(ci).arg_values.len())));
+  if(stale, {
+    args := g_comptime_fn_caches.with({ bi, ci }(xs) => xs(bi).caches(ci).arg_values.clone());
+    facts := _ctfe_args_facts(&args);
+    g_comptime_fn_caches.with_mut({ bi, ci, now, facts }(xs) => {
+      be := xs.index_mut(bi);
+      ce := be.caches.index_mut(ci);
+      ce.arg_facts = facts;
+      ce.facts_epoch = now;
+    });
+  });
+});
+/// Whether memo entry `ci` of bucket `bi` holds `args` (`_ctfe_args_equal`
+/// per argument). The walks the comparison needs are read from `given` (the
+/// facts of `args`) and from the entry's own facts, each walked once per
+/// type-shape epoch instead of once per comparison. The entry is read in
+/// place, one argument handle at a time, and no borrow of the memo is held
+/// across a comparison.
+_cfc_entry_matches :: (fn(bi : usize, ci : usize, args : &ArrayList(EvalValue), given : &mut CtfeGivenFacts) -> bool)({
+  n := args.len();
+  if(g_comptime_fn_caches.with({ bi, ci }(xs) => xs(bi).caches(ci).arg_values.len()) != n, {
+    return(false);
+  });
+  (ami : usize) = usize(0);
+  while(ami < n, {
+    cached_av := match(g_comptime_fn_caches.with({ bi, ci, ami }(xs) => xs(bi).caches(ci).arg_values.get(ami).cloned()), .Some(v) => v, .None => return(false));
+    given_av := match(args.get(ami).cloned(), .Some(v) => v, .None => return(false));
+    pre := if(is_type_val(&cached_av) && is_type_val(&given_av), {
+      _ctfe_given_facts_refresh(given, args);
+      _cfc_entry_facts_refresh(bi, ci);
+      g_comptime_fn_caches.with({ bi, ci, ami, gfs : &given.facts }(xs) => match(
+        xs(bi).caches(ci).arg_facts.get(ami),
+        .Some(cf) => match(
+          gfs.get(ami),
+          .Some(gf) => CtfePre(known : true, marks_differ : !(cf.marks == gf.marks), cached_abstract : cf.abstract_some, given_abstract : gf.abstract_some),
+          .None => _ctfe_pre_unknown()
+        ),
+        .None => _ctfe_pre_unknown()
+      ))
+    }, _ctfe_pre_unknown());
+    if(!_ctfe_args_equal_with(&cached_av, &given_av, &pre), {
+      return(false);
+    });
+    ami = (ami + usize(1));
+  });
+  true
+});
 // ---------------------------------------------------------------------------
 // Recursive-type-reference side-table.
 //
@@ -563,20 +717,26 @@ canonicalize_instantiation_via_ctfe_memo :: (fn(ty : &TypeValue) -> TypeValue)({
     return(Rc.clone(ty));
   });
   // Find the ctor's bucket, then an era-equal-arg entry with a resolved value.
-  canon_bucket := _cfc_bucket(&cfid);
+  // The bucket is read in place (`_cfc_entry_matches`); its length is taken
+  // here, as a copy's would be.
   match(
-    canon_bucket,
-    .Some(bucket) => {
-      for(&bucket.caches, cache => {
-        if(_arg_vals_equal(&cache.arg_values, &want_args), {
+    _cfc_bucket_index(&cfid),
+    .Some(cbi) => {
+      n_canon := g_comptime_fn_caches.with({ cbi }(xs) => xs(cbi).caches.len());
+      mut(canon_given) := _ctfe_given_facts_new();
+      (cci : usize) = usize(0);
+      while(cci < n_canon, {
+        if(_cfc_entry_matches(cbi, cci, &want_args, &mut canon_given), {
+          cval := g_comptime_fn_caches.with({ cbi, cci }(xs) => Rc.clone(xs(cbi).caches(cci).value));
           match(
-            _resolved_type_of(&cache.value),
+            _resolved_type_of(&cval),
             .Some(rt) => if(is_struct_type(&rt), {
               return(rt);
             }),
             .None => ()
           );
         });
+        cci = (cci + usize(1));
       });
     },
     .None => ()
@@ -1248,60 +1408,24 @@ evaluate_comptime_fn_call :: (
     });
   });
   // Find or create the cache bucket for this func_id in g_comptime_fn_caches.
-  (entry_idx_opt : Option(usize)) = _cfc_bucket_index(&func_id_str);
-  match(
-    entry_idx_opt,
-    .None => {
-      new_entry := ComptimeFnCacheEntry(
-        func_id : func_id_str.clone(),
-        caches : ArrayList(CalledComptimeFnCache).new()
-      );
-      g_comptime_fn_caches.with_mut({ new_entry }(xs) => xs.push(new_entry));
-      entry_idx_opt = Option(usize).Some(g_comptime_fn_caches.with(_c_len_2) - usize(1));
-    },
-    .Some(_) => ()
-  );
-  the_entry_idx := match(entry_idx_opt, .Some(i) => i, .None => usize(0));
+  the_entry_idx := match(_cfc_bucket_index(&func_id_str), .Some(i) => i, .None => _cfc_new_bucket(&func_id_str));
   // Look up an existing cache entry if caching is enabled.
   cached_result := Option(EvalValue).None;
   (cached_hit_args : Option(ArrayList(EvalValue))) = Option(ArrayList(EvalValue)).None;
+  // The facts of this call's arguments, walked once for the whole lookup and
+  // stored with the entry this call adds.
+  mut(given_facts) := _ctfe_given_facts_new();
   if(should_cache, {
-    // The bucket is read in place, one argument handle at a time, and no
-    // borrow is held across `_ctfe_args_equal`: a copy of the whole bucket
-    // (every memo entry's argument list) per call was this lookup's cost.
-    // Its length is taken here, as the copy's was; a nested call appends its
-    // temporary entry at the end and drops it before returning, so the first
-    // `n_caches` entries are the ones a copy taken now would hold.
+    // The bucket is read in place (`_cfc_entry_matches`). Its length is taken
+    // here, as a copy's would be; a nested call appends its temporary entry
+    // at the end and drops it before returning, so the first `n_caches`
+    // entries are the ones a copy taken now would hold.
     n_caches := g_comptime_fn_caches.with({ the_entry_idx }(xs) => match(xs.get(the_entry_idx), .Some(be) => be.caches.len(), .None => usize(0)));
     (ci : usize) = usize(0);
     while((ci < n_caches) && cached_result.is_none(), {
-      n_cav := g_comptime_fn_caches.with({ the_entry_idx, ci }(xs) => xs(the_entry_idx).caches(ci).arg_values.len());
-      if(n_cav == all_arg_vals.len(), {
-        (args_match : bool) = true;
-        (ami : usize) = usize(0);
-        n_av := all_arg_vals.len();
-        while((ami < n_av) && args_match, {
-          match(
-            g_comptime_fn_caches.with({ the_entry_idx, ci, ami }(xs) => xs(the_entry_idx).caches(ci).arg_values.get(ami).cloned()),
-            .Some(cached_av) => match(
-              all_arg_vals.get(ami).cloned(),
-              .Some(given_av) => {
-                args_match = _ctfe_args_equal(&cached_av, &given_av);
-              },
-              .None => {
-                args_match = false;
-              }
-            ),
-            .None => {
-              args_match = false;
-            }
-          );
-          ami = (ami + usize(1));
-        });
-        if(args_match, {
-          cached_result = Option(EvalValue).Some(g_comptime_fn_caches.with({ the_entry_idx, ci }(xs) => Rc.clone(xs(the_entry_idx).caches(ci).value)));
-          cached_hit_args = Option(ArrayList(EvalValue)).Some(g_comptime_fn_caches.with({ the_entry_idx, ci }(xs) => xs(the_entry_idx).caches(ci).arg_values.clone()));
-        });
+      if(_cfc_entry_matches(the_entry_idx, ci, &all_arg_vals, &mut given_facts), {
+        cached_result = Option(EvalValue).Some(g_comptime_fn_caches.with({ the_entry_idx, ci }(xs) => Rc.clone(xs(the_entry_idx).caches(ci).value)));
+        cached_hit_args = Option(ArrayList(EvalValue)).Some(g_comptime_fn_caches.with({ the_entry_idx, ci }(xs) => xs(the_entry_idx).caches(ci).arg_values.clone()));
       });
       ci = (ci + usize(1));
     });
@@ -1353,14 +1477,12 @@ evaluate_comptime_fn_call :: (
   temp_cache := CalledComptimeFnCache(
     func_id : func_id_str.clone(),
     arg_values : all_arg_vals.clone(),
-    value : _recursive_placeholder(&return_type, &func_id_str, &all_arg_vals)
+    value : _recursive_placeholder(&return_type, &func_id_str, &all_arg_vals),
+    arg_facts : given_facts.facts.clone(),
+    facts_epoch : given_facts.epoch
   );
   _cfc_push(the_entry_idx, temp_cache);
-  temp_cache_index := match(
-    g_comptime_fn_caches.with(xs => xs.get(the_entry_idx).cloned()),
-    .Some(entry) => (entry.caches.len() - usize(1)),
-    .None => usize(0)
-  );
+  temp_cache_index := g_comptime_fn_caches.with({ the_entry_idx }(xs) => match(xs.get(the_entry_idx), .Some(entry) => (entry.caches.len() - usize(1)), .None => usize(0)));
   // Set up the context modifications for function body evaluation.
   // Save old values so we can restore after the call.
   old_fn_ctx := ctx.is_evaluating_function_body_or_async_block.clone();
@@ -1721,7 +1843,9 @@ evaluate_comptime_fn_call :: (
     updated_cache := CalledComptimeFnCache(
       func_id : func_id_str.clone(),
       arg_values : all_arg_vals,
-      value : Rc.clone(final_return_value)
+      value : Rc.clone(final_return_value),
+      arg_facts : given_facts.facts.clone(),
+      facts_epoch : given_facts.epoch
     );
     // Replace the temp placeholder: drop it and push the finalized entry.
     // (Recursive sub-calls only append AFTER temp_cache_index, so it is

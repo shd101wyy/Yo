@@ -309,11 +309,25 @@ derive(ImplConcreteTypeInfo, Clone);
 ///
 /// Holds no `env` (callerEnv is used at lookup time) and no `body`
 /// (ExprInfoTable makes AST re-evaluation safe).
+/// What the CTFE memo's comparison (`_ctfe_args_equal`,
+/// calls/comptime-fn.yo) reads from a type argument by walking it: its
+/// static-origin marks (`static_origin_marks_text`) and whether it carries a
+/// genuinely abstract `SomeT` (`_has_abstract_some`). Both walks are
+/// functions of the handle within one type-shape epoch (types/string.yo).
+CtfeArgFacts :: struct(
+  marks : String,
+  abstract_some : bool
+);
+derive(CtfeArgFacts, Clone);
 CalledComptimeFnCache :: struct(
   func_id : String,
   arg_values : ArrayList(EvalValue),
   /// `UnknownVal(ty)` for an in-progress recursive call; actual return value when done.
-  value : EvalValue
+  value : EvalValue,
+  /// One `CtfeArgFacts` per argument, walked in type-shape epoch
+  /// `facts_epoch`; empty until a lookup first compares the entry.
+  arg_facts : ArrayList(CtfeArgFacts),
+  facts_epoch : u64
 );
 /// Per-function CTFE cache bucket, keyed by `func_id`.
 ///
@@ -4368,6 +4382,7 @@ export(
   SpecializingFunctionInfo,
   ImplConcreteTypeInfo,
   CalledComptimeFnCache,
+  CtfeArgFacts,
   ComptimeFnCacheEntry,
   SpecializedFunctionCache,
   SpecializedFunctionCacheEntry,
