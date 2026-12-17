@@ -12539,6 +12539,74 @@ _origin_of_into :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, out
   );
   ()
 });
+/// What the result of a shared projection call is rooted at when its root
+/// argument `arg` is a shared reference VALUE the call reads through, not a
+/// place it lends: a read of a `&` reference field (`self.xs`, or `self.xs.*`,
+/// with `xs : &(ArrayList(T), p)`), or a shared reference binding whose held
+/// set is recorded (`g_ref_payload_held`: a `&` payload of a `match`, a
+/// binding of such a call's result). A `&` reference is copied by the read,
+/// so the result points where it points (`origin_of`'s R-FIELD and R-READ:
+/// the field type's spelled origin, the binding's held set), never into the
+/// place that stores it, as the same call written in a result position is
+/// judged (R-CALL's `_origin_of_reference_arg_into`). `.Some` with those
+/// roots, empty when every one is outside this function (an origin
+/// parameter's); `.None` for any other argument, a `&mut` reference among
+/// them: a reborrow through it keeps the place it is stored in
+/// (REFERENCES_AND_ORIGINS.md O3 "Reborrows").
+reference_value_root_held :: (fn(arg : &AstExpr, env : &Environment, ctx : &EvalContext) -> Option(ArrayList(OriginRootPlace)))({
+  (a : AstExpr) = _strip_lend(arg);
+  // A star on the reference (`self.xs.*`) reads through the reference itself.
+  if(ast_expr_is_fn_call_of(&a, BF_DOT, Option(usize).Some(usize(2))), {
+    match(
+      Rc.clone(a),
+      Rc(.FnCall(_, _, Rc(rv_args), _, _)) => match(
+        rv_args.get(usize(1)).cloned(),
+        .Some(rv_star) => if(ast_expr_is_atom_of(&rv_star, "*"), {
+          match(
+            rv_args.get(usize(0)).cloned(),
+            .Some(rv_base) => if(!ast_expr_is_atom(&rv_base), {
+              a = rv_base;
+            }),
+            .None => ()
+          );
+        }),
+        .None => ()
+      ),
+      Rc(.Atom(_, _)) => ()
+    );
+  });
+  if(ast_expr_is_atom(&a), {
+    return(
+      match(
+        get_variables_from_env(env, ast_expr_token(&a).*.value.*.clone()).last().cloned(),
+        // A shared one only (its slot is `&T`: a `&` payload, a binding of
+        // such a call's result); a `&mut` payload is reborrowed.
+        .Some(rv) => if(variable_is_reference_binding(&rv) && match(variable_slot_type(&rv), Rc(.Reference(_, false, _)) => true, _ => false), _ref_payload_held_of(&a, env), Option(ArrayList(OriginRootPlace)).None),
+        .None => Option(ArrayList(OriginRootPlace)).None
+      )
+    );
+  });
+  is_field_read := (
+    ast_expr_is_fn_call_of(&a, BF_DOT, Option(usize).Some(usize(2))) && match(
+      Rc.clone(a),
+      Rc(.FnCall(_, _, Rc(rf_args), _, _)) => match(rf_args.get(usize(1)).cloned(), .Some(rf_name) => (ast_expr_is_atom(&rf_name) && !ast_expr_is_atom_of(&rf_name, "*")), .None => false),
+      Rc(.Atom(_, _)) => false
+    )
+  );
+  if(!is_field_read, {
+    return(Option(ArrayList(OriginRootPlace)).None);
+  });
+  f_ty := match(
+    reference_field_read_type(ast_expr_id(&a)),
+    .Some(rt) => rt,
+    .None => match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&a)), .Some(fi) => Rc.clone(fi.ty()), .None => return(Option(ArrayList(OriginRootPlace)).None))
+  );
+  match(
+    t_refine_inner(&f_ty),
+    Rc(.Reference(_, false, _)) => Option(ArrayList(OriginRootPlace)).Some(origin_of(&a, env, ctx)),
+    _ => Option(ArrayList(OriginRootPlace)).None
+  )
+});
 /// The origin of the references `e`'s value HOLDS, for a reference payload
 /// matched out of it: `origin_of(e)`, except that a parameter passed bare,
 /// or a by-value holder, contributes only its registered entries, never its
@@ -13192,7 +13260,14 @@ _origin_carrying_roots_shallow :: (fn(e : &AstExpr, env : &Environment, ctx : &E
         (recv_mode == u8(0)) => match(
           recv_slot,
           .Some(rs) => if(t_slot_is_borrow(&rs), {
-            match(local_borrow_place_of(&recv_place, env, ctx), .Some(rp) => out.push(OriginRootPlace(place : rp, is_mut : t_slot_is_mut_ref(&rs))), .None => ());
+            // A shared reference value read through (`self.xs.m()` on a `&`
+            // reference field, a binding holding such a result) lends where
+            // it points, not the place storing it (`reference_value_root_held`).
+            match(
+              if(t_slot_is_mut_ref(&rs), Option(ArrayList(OriginRootPlace)).None, reference_value_root_held(&recv_place, env, ctx)),
+              .Some(rv_held) => out.extend(rv_held),
+              .None => match(local_borrow_place_of(&recv_place, env, ctx), .Some(rp) => out.push(OriginRootPlace(place : rp, is_mut : t_slot_is_mut_ref(&rs))), .None => ())
+            );
           }, if(ast_expr_is_atom(&recv_place), _holder_roots_into(&recv_place, env, ctx, out))),
           .None => ()
         ),
@@ -17884,7 +17959,7 @@ _origin_through_match_bindings :: (fn(roots : &ArrayList(OriginRootPlace), env :
   });
   out
 });
-export(RepointHidden, variable_holds_reference_value, field_read_binds_reference, note_repoint_hidden, repoint_hidden_of, reject_repoint_to_derived_result, reject_reference_assign_not_taken, param_field_reference_store_check, instance_field_origin_names, projection_call_mode_of, unsize_root_args, projection_body_mismatch_message, ProjectionRootArg, is_temporary_operand, is_computed_reference_operand, deref_is_owning_handle_step, origin_temporary_entry, origin_temporary_root, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, ORIGIN_LOST_ROOT, origin_scope_close, ORIGIN_SCRUTINEE_ROOT, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, projection_call_root_args, projection_call_callee_type, OriginRootPlace, origin_of, variable_holder_roots, origin_held_by, origin_param_names_of, param_declared_origin_slot, is_body_parameter, place_write_join, rigid_param_slot, is_rigid_origin_name, origin_name_phrase, BorrowCaptureOuter, note_borrow_capture_outer, borrow_capture_outer, apply_capture_store_joins, holder_future_roots, bind, bind_join, bind_join_roots_for, return_check, _origin_through_match_bindings, note_ref_payload_source, ref_payload_source, note_ref_payload_held, note_borrow_match_source, borrow_match_source, n2b_roots_text, audit_origin_totality, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_opaque_call_result, capture_borrow_origin, note_fn_value_definition, fn_value_definition, type_var_ids_of, deref_chain_atom, deref_chain_depth, ReborrowLink, reference_reborrow_chain, store_through_mut_join, store_via_mut_reference, store_via_targets, flow_write_back_through, local_mut_borrow_of_holder, expr_is_mut_reference_value, _static_module_level, _static_slot_param, _static_offending_root, _static_origin_reject, _static_join_subset_check, _static_offending_root_of, _static_value_offense, _static_lend_offense, _static_value_roots, byvalue_param_origin_names, yield_origin_place, is_yield_origin_root);
+export(RepointHidden, variable_holds_reference_value, field_read_binds_reference, note_repoint_hidden, repoint_hidden_of, reject_repoint_to_derived_result, reject_reference_assign_not_taken, param_field_reference_store_check, instance_field_origin_names, projection_call_mode_of, unsize_root_args, projection_body_mismatch_message, ProjectionRootArg, is_temporary_operand, is_computed_reference_operand, deref_is_owning_handle_step, origin_temporary_entry, origin_temporary_root, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, ORIGIN_LOST_ROOT, origin_scope_close, ORIGIN_SCRUTINEE_ROOT, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, projection_call_root_args, projection_call_callee_type, OriginRootPlace, origin_of, variable_holder_roots, origin_held_by, reference_value_root_held, origin_param_names_of, param_declared_origin_slot, is_body_parameter, place_write_join, rigid_param_slot, is_rigid_origin_name, origin_name_phrase, BorrowCaptureOuter, note_borrow_capture_outer, borrow_capture_outer, apply_capture_store_joins, holder_future_roots, bind, bind_join, bind_join_roots_for, return_check, _origin_through_match_bindings, note_ref_payload_source, ref_payload_source, note_ref_payload_held, note_borrow_match_source, borrow_match_source, n2b_roots_text, audit_origin_totality, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_opaque_call_result, capture_borrow_origin, note_fn_value_definition, fn_value_definition, type_var_ids_of, deref_chain_atom, deref_chain_depth, ReborrowLink, reference_reborrow_chain, store_through_mut_join, store_via_mut_reference, store_via_targets, flow_write_back_through, local_mut_borrow_of_holder, expr_is_mut_reference_value, _static_module_level, _static_slot_param, _static_offending_root, _static_origin_reject, _static_join_subset_check, _static_offending_root_of, _static_value_offense, _static_lend_offense, _static_value_roots, byvalue_param_origin_names, yield_origin_place, is_yield_origin_root);
 export(drop_owned_match_binding_at_arm_end, match_scrutinee_is_capture, local_borrow_register_match_place, local_borrow_note_match_place, note_consuming_match_scrutinee, consuming_match_scrutinee_at, note_consuming_destructure_source, consuming_destructure_source_at, moved_value_help, _lb_arrow_shadows, _lb_fn_literal_binds, _lb_mentions);
 export(
   LocalBorrowPlace,
