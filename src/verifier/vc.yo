@@ -134,19 +134,6 @@ _c_len_3 :: (fn(xs : &ArrayList(String)) -> usize)(xs.len());
 /// walk consults this for the clique-edge decrease obligation
 /// (`_same_recursion_clique`).
 (g_recursion_cliques : RefCell(ArrayList(ArrayList(String)))) = RefCell(ArrayList(ArrayList(String))).new(ArrayList(ArrayList(String)).new());
-// The call-site frame's registries (`_callee_frame_open`, at the end of
-// this file).
-/// The current batch's tasks by func_id: a verify-mode callee's body is
-/// classified through its task's table (a module loaded with a per-module
-/// table has none left once it finished evaluating).
-(g_frame_tasks : RefCell(HashMap(String, VerifyTask))) = RefCell(HashMap(String, VerifyTask)).new(HashMap(String, VerifyTask).new());
-/// Final verdicts of `_callee_frame_open` (true = open).
-(g_frame_open_memo : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
-/// The classifications in progress: a call cycle answers "closed"
-/// provisionally, so a verdict taken under one is not memoized until the
-/// outermost classification finishes.
-(g_frame_in_progress : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
-(mut(g_frame_cycle_hit) : bool) = false;
 /// True when `a` and `b` sit in the same mutual-recursion clique.
 _same_recursion_clique :: (fn(a : &String, b : &String) -> bool)({
   (found : bool) = false;
@@ -5873,7 +5860,7 @@ _call_written_names :: (fn(table : &ExprInfoTable, e : &AstExpr, out : &mut Arra
     );
     i = (i + usize(1));
   });
-  if(cv.is_some() && (fid.len() > usize(0)) && _call_is_contracted(&fid, e) && _callee_frame_open(cv.unwrap(), table), {
+  if(cv.is_some() && (fid.len() > usize(0)) && _call_is_contracted(&fid, e) && _callee_frame_open(cv.unwrap()), {
     if(!out.contains(String.from("#frame")), {
       out.push(String.from("#frame"));
     });
@@ -10410,11 +10397,11 @@ _callee_call_term :: (
   // state its contract cannot name.
   frame_open := match(
     _call_callee_value(&ctx.table, e),
-    .Some(cfv) => _callee_frame_open(&cfv, &ctx.table),
+    .Some(cfv) => _callee_frame_open(&cfv),
     .None => true
   );
   if(frame_open && (ctx.label_depth > usize(0)), {
-    _fail_subset(ctx, String.from("a contract clause calls a callee whose frame is not checked (a runtime-mode, verify+ or unverified function may change any list)"), e);
+    _fail_subset(ctx, String.from("a contract clause calls a callee whose frame is open (a contracted function that is not a logic function, a lemma or assumed() may change any list)"), e);
     return(Option(VcTerm).None);
   });
   if(frame_open, {
@@ -10871,7 +10858,7 @@ _bound_member_call_term :: (
     .None => ()
   );
   if(ctx.label_depth > usize(0), {
-    _fail_subset(ctx, String.from("a contract clause calls a callee whose frame is not checked (a runtime-mode, verify+ or unverified function may change any list)"), e);
+    _fail_subset(ctx, String.from("a contract clause calls a callee whose frame is open (a contracted function that is not a logic function, a lemma or assumed() may change any list)"), e);
     return(Option(VcTerm).None);
   });
   ctx.frame_effects = (ctx.frame_effects + usize(1));
@@ -12048,28 +12035,6 @@ verify_function_body :: (fn(input : &VerifyFnInput) -> VcBodyResult)({
 // without naming it in their contract
 // (issues/fixed/2026-10-23-the-call-site-frame-misses-a-list-reached-through-a-refcell-global.md).
 // ---------------------------------------------------------------------------
-/// Driver prepass beside `register_recursion_cliques`: the batch's tasks,
-/// and a fresh verdict memo (the target set decides which bodies are
-/// verified, so a verdict never outlives its batch).
-register_frame_tasks :: (fn(tasks : &ArrayList(VerifyTask)) -> unit)({
-  g_frame_tasks.with_mut(m => m.clear());
-  g_frame_open_memo.with_mut(m => m.clear());
-  g_frame_in_progress.with_mut(xs => xs.clear());
-  g_frame_cycle_hit = false;
-  (ti : usize) = usize(0);
-  while(ti < tasks.len(), {
-    match(
-      tasks.get(ti).cloned(),
-      .Some(t) => {
-        fid_task := t.func_id.clone();
-        g_frame_tasks.with_mut({ fid_task, t }(m) => m.insert(fid_task, t));
-        ()
-      },
-      .None => ()
-    );
-    ti = (ti + usize(1));
-  });
-});
 /// The FuncVal a call node resolves to: the callee atom's ExprInfo value,
 /// else the method-callee side table keyed by the call — the two sources
 /// `_callee_call_term` reads.
@@ -12202,23 +12167,14 @@ _call_is_contracted :: (fn(fid : &String, e : &AstExpr) -> bool)({
 /// without receiving it (a second handle in a `RefCell` global), and no
 /// contract can say so.
 ///
-/// Closed: a `logic` function or a `lemma` (erased at runtime); an `assumed()` contract (the
-/// author vouches that it is the whole truth, frame included —
-/// issues/questions/modifies-clause-for-callee-side-effects.md); and a
-/// function whose body THIS run verifies in `verify` mode (its task is in
-/// the batch, `register_frame_tasks`; a failure there fails the run) and
-/// that calls no contracted callee whose frame is open. Such a body cannot
-/// read a module-level global (the walk rejects it), its list parameters
-/// are checked against `old(...)` (`verify_function_body`), and a callee
-/// with no contract fails its walk unless it is spec-transparent (which an
-/// open call inside rules out), so a call is its only route to other state.
+/// Closed: a `logic` function or a `lemma` (erased at runtime), and an
+/// `assumed()` contract (the author vouches that it is the whole truth,
+/// frame included — issues/questions/modifies-clause-for-callee-side-effects.md).
 ///
-/// Open: everything else. A `runtime`-mode callee's contract is trusted
-/// but its frame is checked nowhere; `verify+` degrades an unverifiable
-/// body to runtime asserts; a verify-mode body this run does not verify (an
-/// imported file outside the targets, under `yo compile` too) is checked
-/// nowhere, whatever its pragma says.
-_callee_frame_open :: (fn(fv : &EvalValue, table : &ExprInfoTable) -> bool)({
+/// Open: everything else. A callee whose body the run fails to prove keeps
+/// its runtime checks and fails nothing, and no runtime check covers a
+/// frame, so no proof of a callee's body closes it.
+_callee_frame_open :: (fn(fv : &EvalValue) -> bool)({
   fid := _func_val_id(fv);
   if(fid.len() == usize(0), {
     return(true);
@@ -12227,113 +12183,8 @@ _callee_frame_open :: (fn(fv : &EvalValue, table : &ExprInfoTable) -> bool)({
   if(is_erased_fn(fid.clone()) || is_erased_fn(base.clone()), {
     return(false);
   });
-  if(has_func_assumed_body(fid.clone()) || has_func_assumed_body(base.clone()), {
-    return(false);
-  });
-  match(
-    g_frame_open_memo.with({ &fid }(m) => m.get(fid.clone()).copied()),
-    .Some(memo) => {
-      return(memo);
-    },
-    .None => ()
-  );
-  if(g_frame_in_progress.with({ &fid }(xs) => xs.contains(fid.clone())), {
-    g_frame_cycle_hit = true;
-    return(false);
-  });
-  task := match(
-    g_frame_tasks.with({ &fid }(m) => m.get(fid).cloned()),
-    .Some(t) => Option(VerifyTask).Some(t),
-    .None => g_frame_tasks.with({ &base }(m) => m.get(base).cloned())
-  );
-  // Only a body THIS run verifies is checked: a verify-mode function in an
-  // imported file outside the targets (`yo compile` verifies the targets
-  // alone) is trusted like a runtime-mode one, whatever its pragma says.
-  tk := match(
-    task,
-    .Some(t0) => t0,
-    .None => {
-      fid_memo := fid.clone();
-      g_frame_open_memo.with_mut({ fid_memo }(m) => m.insert(fid_memo, true));
-      return(true);
-    }
-  );
-  body := Rc.clone(tk.body);
-  btable := tk.table.clone();
-  if((resolve_verify_mode(&tk.module_path) != "verify") || expr_info_table_get(&btable, ast_expr_id(&body)).is_none(), {
-    fid_memo := fid.clone();
-    g_frame_open_memo.with_mut({ fid_memo }(m) => m.insert(fid_memo, true));
-    return(true);
-  });
-  saved_hit := g_frame_cycle_hit;
-  g_frame_cycle_hit = false;
-  fid_push := fid.clone();
-  g_frame_in_progress.with_mut({ fid_push }(xs) => xs.push(fid_push));
-  open := _frame_scan_open(&btable, &body);
-  _ := g_frame_in_progress.with_mut(xs => xs.pop());
-  outermost := (g_frame_in_progress.with(_c_len_3) == usize(0));
-  if(open || !g_frame_cycle_hit || outermost, {
-    fid_memo := fid.clone();
-    g_frame_open_memo.with_mut({ fid_memo, open }(m) => m.insert(fid_memo, open));
-  });
-  g_frame_cycle_hit = (!outermost && (saved_hit || g_frame_cycle_hit));
-  open
+  !(has_func_assumed_body(fid.clone()) || has_func_assumed_body(base.clone()))
 });
-/// Does `e` contain a call to a contracted callee whose frame is open?
-/// Follows lowerings (the walk sees the lowering) and both the
-/// callee and the argument positions.
-_frame_scan_open :: (fn(table : &ExprInfoTable, e : &AstExpr) -> bool)({
-  f := match(
-    e,
-    Rc(.FnCall(_, f0, _, _, _)) => Rc.clone(f0.*),
-    Rc(.Atom(_, _)) => {
-      return(false);
-    }
-  );
-  fargs := match(
-    e,
-    Rc(.FnCall(_, _, Rc(fa), _, _)) => fa.clone(),
-    Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
-  );
-  expanded := match(
-    expr_info_table_get(table, ast_expr_id(e)),
-    .Some(ei) => expr_info_lowered_to(&ei),
-    .None => Option(AstExpr).None
-  );
-  match(
-    expanded,
-    .Some(xp) => {
-      return(_frame_scan_open(table, &xp));
-    },
-    .None => ()
-  );
-  if(_call_frame_open(table, e), {
-    return(true);
-  });
-  if(_frame_scan_open(table, &f), {
-    return(true);
-  });
-  (i : usize) = usize(0);
-  while(i < fargs.len(), {
-    a := fargs.get(i).cloned().unwrap();
-    if(_frame_scan_open(table, &a), {
-      return(true);
-    });
-    i = (i + usize(1));
-  });
-  false
-});
-/// Is `e` a call to a contracted callee whose frame is open?
-_call_frame_open :: (fn(table : &ExprInfoTable, e : &AstExpr) -> bool)(
-  match(
-    _call_callee_value(table, e),
-    .Some(cv) => {
-      cfid := _func_val_id(&cv);
-      (cfid.len() > usize(0)) && _call_is_contracted(&cfid, e) && _callee_frame_open(&cv, table)
-    },
-    .None => false
-  )
-);
 /// Is parameter `i` of `fid` declared `&mut T` (the callee may write it)?
 _callee_param_is_mut_ref :: (fn(fid : &String, i : usize) -> bool)(
   match(
@@ -12437,6 +12288,5 @@ export(
   ensures_clause_names_an_output,
   ensures_clause_restates_body,
   register_recursion_cliques,
-  register_frame_tasks,
   unwalked_call_without_check
 );

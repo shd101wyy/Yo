@@ -35,7 +35,7 @@ json :: import("std/encoding/json");
   canonicalize_smt_names,
   restore_smt_names
 } :: import("./encode.yo");
-{ VerifyFnInput, verify_function_body, probe_assumed_contract, probe_spec_transparent, fn_takes_mut_ref_param, VcObligation, VcBodyResult, register_recursion_cliques, register_frame_tasks, GuardSite, VcTrivialProbes, probe_ensures_trivial, ensures_clause_names_an_output, ensures_clause_restates_body, unwalked_call_without_check } :: import("./vc.yo");
+{ VerifyFnInput, verify_function_body, probe_assumed_contract, probe_spec_transparent, fn_takes_mut_ref_param, VcObligation, VcBodyResult, register_recursion_cliques, GuardSite, VcTrivialProbes, probe_ensures_trivial, ensures_clause_names_an_output, ensures_clause_restates_body, unwalked_call_without_check } :: import("./vc.yo");
 { available_parallelism } :: import("std/thread");
 { take_verify_tasks, take_spec_only_fns, SpecOnlyFn, contracted_fn_site, is_observer_impl_fn, VerifyTask, strip_proved_ensures_asserts, verify_task_def_eval_failure, ProvedGuardSite, record_proved_guard_site, assumed_fn_site, specialized_base_of, is_erased_fn, is_lemma_fn, step_clause_checked_at_sites, contract_is_step_clause } :: import("../evaluator/builtins/contracts.yo");
 { get_current_target } :: import("../target.yo");
@@ -897,7 +897,7 @@ derive(VerifyProbeReport, Clone);
 /// The verification report for one function.
 VerifyFnReport :: struct(
   fn_id : String,
-  /// "verify" | "verify+" (the mode the file resolved to).
+  /// "verify+", the mode of every module a command proves.
   mode : String,
   /// "ok" | "refuted" | "unproven" | "solver-error" | "subset-error".
   outcome : String,
@@ -939,7 +939,7 @@ VerifyFnReport :: struct(
   /// S2b: the `ensures` clauses that claim nothing, each as
   /// `ensures#N (<why>)`: the `ensures-trivial` probe proved it for any body,
   /// or it names neither the result nor a `&mut` parameter (the shape rule).
-  /// A warning, and a failure in a module with the strict pragma.
+  /// A warning, and a failure in a package with a baseline file (D11a).
   trivial : ArrayList(String),
   /// S2b: the clauses the probe could not encode (`unprobed`), and the
   /// clauses that are `r == <the body's own tail expression>` (`restated`).
@@ -1040,31 +1040,27 @@ verify_report_breaks_spec_rule :: (fn(rp : &VerifyFnReport) -> bool)(
 /// - In a package with a baseline file (D11a item 9), an `unspecified`
 ///   function or a `trivial` clause that no line names fails
 ///   (`verify_report_breaks_spec_rule`).
-/// - A `trivial` clause (S2b) fails a strict module, even on an `ok`
-///   function; elsewhere it is a warning.
-/// - `ok` passes everywhere else.
+/// - A `trivial` clause (S2b) outside such a package is a warning.
+/// - `ok` passes.
 /// - `refuted` and `contradictory` (an `assumed()` contract no input
-///   satisfies, never intentional) fail in every mode.
-/// - In a module with the strict pragma (`verify`) every other outcome fails
-///   too: the pragma claims that every function of the module is proved.
-/// - A `law` fails unless `ok` in every mode: nothing runs it, so it has no
-///   runtime assert to fall back to.
+///   satisfies, never intentional) fail.
+/// - A `law` fails unless `ok`: nothing runs it, so it has no runtime assert
+///   to fall back to.
 /// - "No fallback, no pass" (D14 item 2a, widened by D17): a `lemma`, a
 ///   recursive `logic` function, a trait-variance task, and a function that
 ///   owes a proof nothing checks at run time and did not prove it (an
 ///   `ensures`, `yields` or `completes` clause that cannot run, a callee's
-///   `requires` that cannot run; `VerifyFnReport.no_fallback`) fail in every
-///   mode, as a `law` does. An `assumed()` one (an axiom) is the one
-///   exception: it is trusted, and counted as `assumed`.
-/// - In a `verify+` module `assumed` and `outside-subset` pass, and the other
+///   `requires` that cannot run; `VerifyFnReport.no_fallback`) fail, as a
+///   `law` does. An `assumed()` one (an axiom) is the one exception: it is
+///   trusted, and counted as `assumed`.
+/// - `runtime-checked`, `assumed` and `outside-subset` pass, and the other
 ///   findings degrade to their runtime assert (`verify_report_is_degraded`).
 verify_report_is_failure :: (fn(rp : &VerifyFnReport) -> bool)(
   cond(
     verify_report_breaks_spec_rule(rp) => true,
-    ((rp.mode == "verify") && (rp.trivial.len() > usize(0))) => true,
     (rp.outcome == "ok") => false,
     ((rp.outcome == "refuted") || (rp.outcome == "contradictory")) => true,
-    ((rp.mode == "verify") || rp.is_law) => true,
+    rp.is_law => true,
     (rp.no_fallback.is_some() && (rp.outcome != "assumed")) => true,
     true => false
   )
@@ -1098,10 +1094,6 @@ VerifySummary :: struct(
   /// so the probes' cost reads on its own.
   (probe_queries : usize) ?= usize(0),
   (probe_cached : usize) ?= usize(0),
-  /// The reports of modules with the strict pragma (mode `verify`), and how
-  /// many of them are `ok` and not vacuous (`verify_coverage_gap`).
-  (strict : usize) ?= usize(0),
-  (strict_covered : usize) ?= usize(0),
   /// S2b: `ensures` clauses that are `trivial`, `unprobed` and `restated`,
   /// summed over the reports.
   (trivial : usize) ?= usize(0),
@@ -1135,8 +1127,6 @@ summarize_verify_reports :: (fn(reports : &ArrayList(VerifyFnReport)) -> VerifyS
   (folded : usize) = usize(0);
   (probe_queries : usize) = usize(0);
   (probe_cached : usize) = usize(0);
-  (strict : usize) = usize(0);
-  (strict_covered : usize) = usize(0);
   (trivial : usize) = usize(0);
   (unprobed : usize) = usize(0);
   (restated : usize) = usize(0);
@@ -1185,12 +1175,6 @@ summarize_verify_reports :: (fn(reports : &ArrayList(VerifyFnReport)) -> VerifyS
     trivial = (trivial + rp.trivial.len());
     unprobed = (unprobed + rp.unprobed);
     restated = (restated + rp.restated);
-    if(rp.mode == "verify", {
-      strict = (strict + usize(1));
-      if((rp.outcome == "ok") && !verify_report_is_vacuous(&rp.*), {
-        strict_covered = (strict_covered + usize(1));
-      });
-    });
     for(&rp.probes, pr => {
       probe_queries = (probe_queries + pr.queries);
       probe_cached = (probe_cached + pr.cached);
@@ -1231,8 +1215,6 @@ summarize_verify_reports :: (fn(reports : &ArrayList(VerifyFnReport)) -> VerifyS
     folded : folded,
     probe_queries : probe_queries,
     probe_cached : probe_cached,
-    strict : strict,
-    strict_covered : strict_covered,
     trivial : trivial,
     unprobed : unprobed,
     restated : restated,
@@ -1267,28 +1249,25 @@ verify_summary_count :: (fn(sum : &VerifySummary, outcome : &String) -> usize)({
 verify_covered_count :: (fn(sum : &VerifySummary) -> usize)(
   verify_summary_count(sum, String.from("ok")) - sum.vacuous
 );
+/// The functions whose body the walk entered: every report but an `assumed`
+/// contract and a body outside the subset (`outside-subset`,
+/// `runtime-checked`, `subset-error`). The summary states this share so a run
+/// never reads as "verified" while most of its code is outside the subset.
+verify_inside_subset_count :: (fn(sum : &VerifySummary) -> usize)(
+  sum.total - (verify_summary_count(sum, String.from("assumed")) + verify_summary_count(sum, String.from("outside-subset")) + verify_summary_count(sum, String.from("runtime-checked")) + verify_summary_count(sum, String.from("subset-error")))
+);
 /// How a run covered less than its exit code could say (RV-6,
 /// plans/backlog/AGENT_ONLY_POSITION.md: no green without coverage).
 VerifyCoverageGap :: enum(
   /// The target set held no function to verify: a mistyped path, or a file
   /// with no function.
-  NoFunction,
-  /// The run verified functions of modules with the strict pragma, and every
-  /// one of them that is `ok` is vacuous: not one obligation was discharged
-  /// in a module that claims to be proved.
-  NothingProved
+  NoFunction
 );
 derive(VerifyCoverageGap, Copy, Clone);
 /// The coverage floor of a run whose functions all passed: it covered at
-/// least one function, and the functions of its strict modules proved
-/// something. One vacuous function stays a pass; only strict modules made of
-/// nothing else are a gap.
+/// least one function.
 verify_coverage_gap :: (fn(sum : &VerifySummary) -> Option(VerifyCoverageGap))(
-  cond(
-    (sum.total == usize(0)) => Option(VerifyCoverageGap).Some(VerifyCoverageGap.NoFunction),
-    ((sum.strict > usize(0)) && (sum.strict_covered == usize(0))) => Option(VerifyCoverageGap).Some(VerifyCoverageGap.NothingProved),
-    true => Option(VerifyCoverageGap).None
-  )
+  if(sum.total == usize(0), Option(VerifyCoverageGap).Some(VerifyCoverageGap.NoFunction), Option(VerifyCoverageGap).None)
 );
 /// Verify every task the evaluator recorded (drains the registry). Each
 /// task symbolically executes once (`verify_function_body`), then every
@@ -1531,8 +1510,6 @@ verify_and_strip_tasks :: (
   // first walk — the walk's clique-edge decrease obligation consults
   // them (see g_recursion_cliques in vc.yo).
   register_recursion_cliques(tasks);
-  // The call-site frame classifies a verify-mode callee by its task's body.
-  register_frame_tasks(tasks);
   // The reports whose proved `ensures` asserts the strip pass may remove,
   // as (report index, task index): it runs after
   // `_cap_on_unproven_lemmas`, which can take a proof away.
@@ -1600,10 +1577,9 @@ verify_and_strip_tasks :: (
         // recorded CAUSE instead of walking into "untyped expression".
         // A body the walk cannot enter passes: on a contract-less fn as
         // `outside-subset` (nothing was promised), on a contracted one as
-        // `runtime-checked` in `verify+` (D11a §2.4 item 6: its clauses are
-        // asserted at every return), and as the failing `subset-error` under
-        // the strict pragma. A walk that REFUTES stays a refutation whatever
-        // the fn's contracts.
+        // `runtime-checked` (D11a §2.4 item 6: its clauses are asserted at
+        // every return; one nothing runs is `subset-error`, below). A walk
+        // that REFUTES stays a refutation whatever the fn's contracts.
         degrade_outcome := _unwalked_outcome(&t);
         match(
           verify_task_def_eval_failure(t.fn_id.clone()),
@@ -1622,7 +1598,7 @@ verify_and_strip_tasks :: (
           reports.push(
             _unwalked_report(
               &t,
-              if(t.mode == "verify+", String.from("runtime-checked"), String.from("subset-error")),
+              String.from("runtime-checked"),
               `a contract clause does not evaluate at the function's own types, so it cannot be proved: ${t.clause_failure.clone().unwrap_or(String.new())}`,
               String.new(),
               ArrayList(VerifyProbeReport).new()
@@ -1662,12 +1638,12 @@ verify_and_strip_tasks :: (
                 pooled := match(pool_answers.get(bi).cloned(), .Some(a) => a, .None => Option(VerifyResult).None);
                 small := runs_small_budget(body_res.obligations(bi).automatic, &t.mode);
                 d := _discharge(&body_res.obligations(bi), cfg, binary, &t.fn_id, pooled, small);
-                // D6: in `verify+`, a refuted automatic obligation of a
-                // function with no contract keeps its guard and is reported
-                // with the `requires` that would prove it; it is not a
-                // failure ("some caller could pass a bad value" is not a bug
-                // in this function). Under the strict pragma it fails.
-                d.guarded = ((t.mode == "verify+") && contract_less && d.automatic && d.site.is_some() && match(&d.verdict, .Refuted(_) => true, _ => false));
+                // D6: a refuted automatic obligation of a function with no
+                // contract keeps its guard and is reported with the
+                // `requires` that would prove it; it is not a failure ("some
+                // caller could pass a bad value" is not a bug in this
+                // function).
+                d.guarded = (contract_less && d.automatic && d.site.is_some() && match(&d.verdict, .Refuted(_) => true, _ => false));
                 obligations.push(d);
               }, {
                 has_probe = true;
@@ -1714,6 +1690,7 @@ verify_and_strip_tasks :: (
   _fill_assumes(&mut reports, &task_ids);
   _cap_on_unproven_lemmas(&mut reports);
   _mark_no_fallback(&mut reports, tasks);
+  _no_fallback_is_not_runtime_checked(&mut reports);
   _scan_trivial_ensures(&mut reports, tasks, cfg, binary);
   _classify_specs(&mut reports, &report_task, tasks, cfg);
   (si : usize) = usize(0);
@@ -1769,14 +1746,14 @@ _unwalked_report :: (
   )
 );
 /// The outcome of a task whose body the walk cannot enter: `outside-subset`
-/// with no contract (nothing was promised), `runtime-checked` with one in
-/// `verify+` (D11a §2.4 item 6: every clause is an assert at every return),
-/// and `subset-error` under the strict pragma, where it fails.
+/// with no contract (nothing was promised), `runtime-checked` with one
+/// (D11a §2.4 item 6: every clause is an assert at every return; the pass
+/// after `_mark_no_fallback` makes it `subset-error` when nothing runs it).
 _unwalked_outcome :: (fn(t : &VerifyTask) -> String)(
-  cond(
-    ((t.requires_exprs.len() == usize(0)) && (t.ensures_exprs.len() == usize(0)) && t.decreases_expr.is_none()) => String.from("outside-subset"),
-    (t.mode == "verify+") => String.from("runtime-checked"),
-    true => String.from("subset-error")
+  if(
+    (t.requires_exprs.len() == usize(0)) && (t.ensures_exprs.len() == usize(0)) && t.decreases_expr.is_none() && !_has_refined_params(&t.func_id),
+    String.from("outside-subset"),
+    String.from("runtime-checked")
   )
 );
 /// A walked function's outcome from its obligations and its call probes:
@@ -2503,6 +2480,38 @@ _mark_no_fallback :: (fn(reports : &mut ArrayList(VerifyFnReport), tasks : &Arra
   });
   ()
 });
+/// A `runtime-checked` report that owes what nothing checks at run time (a
+/// lemma, a law, a `logic` function, a variance task, a clause that cannot
+/// run: `no_fallback`) is not checked at run time after all: it is the
+/// failing `subset-error` (D11a §2.4 item 6, D14 item 2a), and no caller's
+/// proof rests on it as a run-time checked callee.
+_no_fallback_is_not_runtime_checked :: (fn(reports : &mut ArrayList(VerifyFnReport)) -> unit)({
+  unchecked := ArrayList(String).new();
+  (ri : usize) = usize(0);
+  while(ri < reports.len(), {
+    if((reports(ri).outcome == "runtime-checked") && reports(ri).no_fallback.is_some(), {
+      reports(ri).outcome = String.from("subset-error");
+      unchecked.push(reports(ri).fn_id.clone());
+    });
+    ri = (ri + usize(1));
+  });
+  if(unchecked.is_empty(), {
+    return(());
+  });
+  (rj : usize) = usize(0);
+  while(rj < reports.len(), {
+    kept := ArrayList(String).new();
+    listed := reports(rj).runtime_checked.clone();
+    for(&listed, cid => {
+      if(!unchecked.contains(cid.clone()), {
+        kept.push(cid.clone());
+      });
+    });
+    reports(rj).runtime_checked = kept;
+    rj = (rj + usize(1));
+  });
+  ()
+});
 /// The first `ensures` clause of `t` that cannot run and that `obligations`
 /// do not prove at every exit, as `ensures#N`; `.None` when there is none.
 _unproved_clause_that_cannot_run :: (fn(t : &VerifyTask, obligations : &ArrayList(VerifyFnObligation)) -> Option(String))({
@@ -3220,6 +3229,7 @@ export(
   summarize_verify_reports,
   verify_summary_count,
   verify_covered_count,
+  verify_inside_subset_count,
   VerifyCoverageGap,
   verify_coverage_gap,
   verify_registered_functions,

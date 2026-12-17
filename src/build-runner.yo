@@ -322,6 +322,15 @@ _artifact_output_dir :: (
 /// they are compiled as part of this project's artifacts. Empty for a project
 /// without `yo.toml`. Set by `resolve_build_import_roots`.
 (g_import_lines : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
+/// The root of the package `yo build` proves (D10): the directory of the
+/// nearest `yo.toml` at or above `project_dir`, or `project_dir` without one.
+verify_package_root :: (fn(project_dir : &String) -> String)(
+  match(
+    find_manifest(project_dir),
+    .Some(m) => match(Path.new(m.as_str()).parent(), .Some(d) => d.to_string(), .None => project_dir.clone()),
+    .None => project_dir.clone()
+  )
+);
 /// The project's manifest — the nearest `yo.toml` at or above `project_dir`
 /// — or `.None` when it has none. A manifest that does not parse fails the
 /// build with its message.
@@ -1546,7 +1555,8 @@ _collect_solver_notice :: (fn(path : &String) -> unit)({
 /// downloads this release's solver asset into the solver cache. That build
 /// keeps its runtime checks; the solver is part of every artifact's stamp, so
 /// the next build recompiles and proves them. A dangling `YO_Z3_PATH` or a
-/// solver that cannot run is not replaced, and `--offline` fetches nothing.
+/// solver that cannot run is not replaced, and `--offline` (`YO_OFFLINE=1`)
+/// fetches nothing.
 _fetch_solver_on_first_need :: (fn(offline : bool, io : Io) -> Impl(Future(Result(unit, AnyError))))(
   io.async((e : Io) => {
     if(!g_build_solver_needed || g_build_solver_fetch_tried, {
@@ -1558,7 +1568,7 @@ _fetch_solver_on_first_need :: (fn(offline : bool, io : Io) -> Impl(Future(Resul
       return(.Ok(()));
     });
     if(offline, {
-      eprintln(`verify: --offline, so Z3 ${Z3_VERSION} is not fetched`);
+      eprintln(`verify: offline, so Z3 ${Z3_VERSION} is not fetched`);
       return(.Ok(()));
     });
     version := String.from(CURRENT_YO_VERSION);
@@ -1912,6 +1922,13 @@ compile_artifact :: (
     cmd = cmd.arg(solver_notice_path.as_str());
     if(solver_required(), {
       cmd = cmd.arg("--require-solver");
+    });
+    // The build proves every module of the package it builds, not only the
+    // entry (DEFAULT_ON_VERIFICATION D10); a dependency's artifact proves
+    // nothing of the dependency's beyond what its own compile arms.
+    if(artifact.package_name.len() == usize(0), {
+      cmd = cmd.arg("--verify-package");
+      cmd = cmd.arg(verify_package_root(&ctx.*.project_dir).as_str());
     });
     // Forward the parent's `--std-path` override to the child compile.
     match(

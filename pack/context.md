@@ -564,8 +564,8 @@ gets a help line with the Yo spelling.
 
 ## Where to look next
 
-- `yo context --docs` lists the manuals, `--doc INDEX` maps them by topic,
+- `yo context --docs` lists manuals, `--doc INDEX` maps topics,
   `--doc STRINGS` prints one. Contracts (`requires`, `ensures`) are proved by
-  `yo verify` (`--doc FORMAL_VERIFICATION`).
+  `yo check` and `yo build` (`--doc FORMAL_VERIFICATION`).
 - A spec-only function is `logic((fn(...) -> T)(body))`; a proved claim is
-  `lemma(...)` (a `unit` function with an `ensures`), cited as `ghost(name(args));`.
+  `lemma(...)` (a `unit` fn with an `ensures`), cited as `ghost(name(args));`.

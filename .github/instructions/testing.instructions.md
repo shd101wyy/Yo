@@ -52,9 +52,8 @@ Every command here is the self-hosted compiler `yo` (a release bundle on `PATH`,
 | the fixpoint gate | its verdict is computed from `/tmp/<P>_stage*.c`, which a previous run may have left behind |
 
 A run that covered nothing fails (RV-6): `yo test` that ran no test (no file, `--exclude` of everything,
-a file with no test, a `--test-name-pattern` matching none), `yo verify` with no function (also a run
-whose strict-pragma functions are all vacuous `ok`), `yo doc`, `yo fmt --check`,
-`unsafe-report`, `public-safe-report` and `context --list` over a path with no `.yo` file all exit 1. The one
+a file with no test, a `--test-name-pattern` matching none), `yo verify` with no function, `yo doc`,
+`yo fmt --check`, `unsafe-report`, `public-safe-report` and `context --list` over a path with no `.yo` file all exit 1. The one
 empty run that exits 0 is `yo test --shard i/n` past the end of the file list. A CI step that can
 legitimately select nothing must test for that itself, before it calls the tool.
 
@@ -492,12 +491,13 @@ Verify `tests/spec` PER PATH: `yo verify ./tests/spec` as one directory exits 1 
 for p in tests/spec/*.test.yo tests/spec/fixtures/valid tests/spec/fixtures/elision; do yo verify ./$p --format json; done
 ```
 
-Every fixture of `tests/spec/fixtures/valid/` must prove the same set of functions under
-`Pragma.Verify` and `Pragma.VerifyOrAssert`. The FV job's harness leg runs the sweep with stage 1; a
-divergence fails unless `tests/spec/verify-both-modes-known.tsv` names its open issue:
+Every fixture of `tests/spec/fixtures/valid/` proves every function, or reports the outcome its
+`// expect-outcome: <row> <outcome>` header names, with the exit code those outcomes call for. The FV job's
+harness leg runs the sweep with stage 1; a miss fails unless `tests/spec/verify-fixtures-known.tsv` names its
+open issue:
 
 ```bash
-python3 -I scripts/verify-both-modes.py --bin yo-out/x86_64-unknown-linux-gnu/bin/yo --std-path ./std
+python3 -I scripts/verify-fixtures.py --bin yo-out/x86_64-unknown-linux-gnu/bin/yo --std-path ./std
 ```
 
 ## Decision 43's origins corpus: `tests/origins/` is not run by `yo test`

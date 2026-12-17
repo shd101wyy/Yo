@@ -22,7 +22,6 @@
 { expr_info_table_new } :: import("../../src/expr-info.yo");
 { clear_module_cache } :: import("../../src/evaluator/module-loader.yo");
 {
-  set_verify_mode_override,
   set_verify_target_paths,
   take_verify_tasks
 } :: import("../../src/evaluator/builtins/contracts.yo");
@@ -49,7 +48,6 @@ _load_reports :: (
   targets.push(rel_path.clone());
   targets.push(mm_resolve_entry_abs(rel_path.clone(), std_path.clone()));
   _ := take_verify_tasks();
-  set_verify_mode_override(Option(String).None);
   set_verify_target_paths(&targets);
   clear_module_cache();
   mm_preload_prelude(std_path.clone(), true, io).expect("verifier_list_len: unexpected throw");
@@ -152,16 +150,30 @@ _refuted_names_with :: (fn(reports : &ArrayList(VerifyFnReport), part : &String)
   n
 });
 
+/// Load a fixture no command proves (no verify target, so runtime mode) and
+/// return how many verify tasks it registered.
+_untargeted_task_count :: (fn(rel_path : &String, io : Io) -> usize)({
+  std_path := resolve_std_path();
+  _ := take_verify_tasks();
+  set_verify_target_paths(&ArrayList(String).new());
+  clear_module_cache();
+  mm_preload_prelude(std_path.clone(), true, io).expect("verifier_list_len: unexpected throw");
+  outcome := mm_load_file(rel_path.clone(), std_path.clone(), true, io).expect("verifier_list_len: unexpected throw");
+  match(
+    _take_load_error(),
+    .Some(rendered) => {
+      assert(outcome.ok, `fixture ${rel_path} must load in runtime mode: ${rendered}`);
+    },
+    .None => {
+      assert(outcome.ok, `fixture ${rel_path} must load in runtime mode`);
+    }
+  );
+  take_verify_tasks().len()
+});
+
 test("list model in runtime mode: the module evaluates unchanged and registers no verify tasks", {
-  reports := _load_reports(
-    String.from("./tests/spec/fixtures/valid/dml-list-get-runtime.yo"),
-    io,
-    true
-  );
-  assert(
-    reports.len() == usize(0),
-    `runtime mode must register no verify tasks, got ${reports.len().to_string()}`
-  );
+  n := _untargeted_task_count(&String.from("./tests/spec/fixtures/valid/dml-list-get-runtime.yo"), io);
+  assert(n == usize(0), `runtime mode must register no verify tasks, got ${n.to_string()}`);
 });
 
 test("get/first/sum2 over an ArrayList prove; an assumed concat's length ensures discharges at its caller", {
@@ -253,7 +265,7 @@ test("a wrong concat length and an over-claimed push both REFUTE", {
   );
 });
 
-test("a body that mutates a list parameter without an old(param) clause is a precise subset error", {
+test("a body that mutates a list parameter without an old(param) clause is not proved and names the clause to write", {
   if(!_have_z3(), {
     return(());
   });
@@ -266,10 +278,14 @@ test("a body that mutates a list parameter without an old(param) clause is a pre
     reports.len() == usize(2),
     `grow and shrink report, got ${reports.len().to_string()}: [${_reports_dump(&reports)}]`
   );
+  // Both are contracted, so their contracts are asserted at run time.
   assert(
-    _count_outcome(&reports, String.from("subset-error")) == usize(2),
-    `grow and shrink must be subset errors naming old(xs), got: [${_reports_dump(&reports)}]`
+    _count_outcome(&reports, String.from("runtime-checked")) == usize(2),
+    `grow and shrink must be runtime-checked, got: [${_reports_dump(&reports)}]`
   );
+  for(&reports, rp => {
+    assert(rp.subset_construct.contains(String.from("old(xs)")), `${rp.fn_id} names old(xs), got: [${_reports_dump(&reports)}]`);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -313,7 +329,7 @@ test("a Some at the end and an off-by-one pop length both REFUTE", {
   );
 });
 
-test("a list mutation next to a possible alias (a local copy, a second same-typed parameter) is a subset error", {
+test("a list mutation next to a possible alias (a local copy, a second same-typed parameter) is not proved", {
   if(!_have_z3(), {
     return(());
   });
@@ -323,8 +339,8 @@ test("a list mutation next to a possible alias (a local copy, a second same-type
     true
   );
   assert(
-    _count_outcome(&local_reports, String.from("subset-error")) == usize(1),
-    `alias_push must be a subset error, got: [${_reports_dump(&local_reports)}]`
+    _count_outcome(&local_reports, String.from("runtime-checked")) == usize(1),
+    `alias_push is outside the subset, so its contract is runtime-checked, got: [${_reports_dump(&local_reports)}]`
   );
   param_reports := _load_reports(
     String.from("./tests/spec/fixtures/negative/dml-list-alias-params.yo"),
@@ -332,8 +348,8 @@ test("a list mutation next to a possible alias (a local copy, a second same-type
     true
   );
   assert(
-    _count_outcome(&param_reports, String.from("subset-error")) == usize(1),
-    `two must be a subset error, got: [${_reports_dump(&param_reports)}]`
+    _count_outcome(&param_reports, String.from("runtime-checked")) == usize(1),
+    `two is outside the subset, so its contract is runtime-checked, got: [${_reports_dump(&param_reports)}]`
   );
 });
 
@@ -691,7 +707,7 @@ test("a for over a list (the read walk) verifies with produced(xs); a double pus
   );
 });
 
-test("distinct(a, b) lets a body mutate one of two same-typed lists; without it the body is a subset error", {
+test("distinct(a, b) lets a body mutate one of two same-typed lists; without it the body is not proved", {
   if(!_have_z3(), {
     return(());
   });
@@ -716,8 +732,8 @@ test("distinct(a, b) lets a body mutate one of two same-typed lists; without it 
     `no refutation is left in the fixture, got: [${_reports_dump(&bad_reports)}]`
   );
   assert(
-    _count_outcome(&bad_reports, String.from("subset-error")) == usize(1),
-    `append_unchecked must be a subset error, got: [${_reports_dump(&bad_reports)}]`
+    _count_outcome(&bad_reports, String.from("runtime-checked")) == usize(1),
+    `append_unchecked is outside the subset, so its contract is runtime-checked, got: [${_reports_dump(&bad_reports)}]`
   );
 });
 
@@ -915,12 +931,12 @@ test("strings: lengths, byte reads, literals, equality and concatenation prove",
   assert(_count_outcome(&reports, String.from("ok")) == usize(10), `every string function must verify, got: [${_reports_dump(&reports)}]`);
 });
 
-test("strings: an unchecked byte read, equal lengths taken for equal bytes and a wrong literal length REFUTE; `<` is a subset error", {
+test("strings: an unchecked byte read, equal lengths taken for equal bytes and a wrong literal length REFUTE; `<` is runtime-checked", {
   if(!_have_z3(), {
     return(());
   });
   reports := _load_reports(String.from("./tests/spec/fixtures/negative/verify-strings-false.yo"), io, true);
   assert(_count_outcome(&reports, String.from("refuted")) == usize(3), `three must refute, got: [${_reports_dump(&reports)}]`);
   assert(_refuted_names_with(&reports, &String.from("index-in-bounds")) == usize(1), `unchecked_byte refutes its index-in-bounds, got: [${_reports_dump(&reports)}]`);
-  assert(_count_outcome(&reports, String.from("subset-error")) == usize(1), `ordered compares with <, outside the subset, got: [${_reports_dump(&reports)}]`);
+  assert(_count_outcome(&reports, String.from("runtime-checked")) == usize(1), `ordered compares with <, outside the subset: its contract is runtime-checked, got: [${_reports_dump(&reports)}]`);
 });

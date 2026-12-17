@@ -6,14 +6,13 @@
 #    one-function edit is within a stated factor of the unverified time and a
 #    stated RSS"
 #
-# Two copies of `src/` and `std/` are made under $OUT. In the second, every
-# module of the scope gets `pragma(Pragma.VerifyOrAssert);`, the mode the
-# default becomes (`verify+`; S6a makes it the default with no pragma, and its
-# lane then runs the unverified check with no solver instead), and a probe
-# function with one solver obligation is appended to `src/lexer.yo`. Four
-# `yo check` runs over the scope, each with a fresh process:
+# Two copies of `src/` and `std/` are made under $OUT. `yo check` proves every
+# file it checks; in the second copy a probe function with one solver
+# obligation is appended to `src/lexer.yo`. Four `yo check` runs over the
+# scope, each with a fresh process:
 #
-#   unverified  the first copy (no pragma)
+#   unverified  the first copy, with no solver (a dangling YO_Z3_PATH):
+#               nothing is proved
 #   cold        the second copy, an empty verify cache
 #   warm        the second copy again, nothing changed
 #   edit        the second copy after the probe function's body changed: a
@@ -94,12 +93,6 @@ else
   SCOPE_FILES=("${MODULES[@]}")
 fi
 
-# The pragma goes after the module's leading `//!` lines and blank lines.
-for m in "${SCOPE_FILES[@]}"; do
-  f="$OUT/verified/src/$m"
-  awk 'done == 0 && !/^\/\/!/ && !/^$/ { print "pragma(Pragma.VerifyOrAssert);"; done = 1 } { print }' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
-done
-
 # The probe: one function with one obligation (`divisor-nonzero`), whose
 # body the `edit` run changes.
 PROBE_FILE="$OUT/verified/src/lexer.yo"
@@ -110,7 +103,7 @@ cp "$PROBE_FILE" "$PROBE_FILE.orig"
 { cat "$PROBE_FILE.orig"; probe 3; } > "$PROBE_FILE"
 
 run() {
-  local name="$1" tree="$2"
+  local name="$1" tree="$2" solver="${3:-${YO_Z3_PATH:-}}"
   local paths=()
   if [ "$SCOPE" = src ]; then
     paths=("$tree/src")
@@ -121,7 +114,11 @@ run() {
   if [ -n "${PERF:-}" ]; then
     cmd+=("$PERF" stat -x, -e instructions:u -o "$OUT/$name.perf")
   fi
-  (cd "$OUT" && "${cmd[@]}" "$YO" check "${paths[@]}" --std-path "$tree/std" > "$OUT/$name.log" 2>&1)
+  if [ -n "$solver" ]; then
+    (cd "$OUT" && YO_Z3_PATH="$solver" "${cmd[@]}" "$YO" check "${paths[@]}" --std-path "$tree/std" > "$OUT/$name.log" 2>&1)
+  else
+    (cd "$OUT" && "${cmd[@]}" "$YO" check "${paths[@]}" --std-path "$tree/std" > "$OUT/$name.log" 2>&1)
+  fi
   local rc=$?
   if [ $rc -ne 0 ]; then
     echo "verify-overhead-g3: the $name run failed (rc=$rc)" >&2
@@ -135,7 +132,7 @@ if [ "$SCOPE" = src ]; then
 else
   echo "verify-overhead-g3: $YO check over ${MODULES[*]}  (out: $OUT)"
 fi
-run unverified "$OUT/plain"
+run unverified "$OUT/plain" "$OUT/no-solver"
 run cold "$OUT/verified"
 run warm "$OUT/verified"
 { cat "$PROBE_FILE.orig"; probe 4; } > "$PROBE_FILE"

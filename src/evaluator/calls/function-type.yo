@@ -75,6 +75,7 @@ pragma(Pragma.AllowUnsafe);
   prepare_bound_member_contracts,
   _is_verify_target,
   resolve_verify_mode,
+  verify_proves_bodies_in,
   erased_fn_report_head
 } :: import("../builtins/contracts.yo");
 { splice_yields_checks, yields_body_ends_in_gen, coro_body_call } :: import("../builtins/gen.yo");
@@ -1730,8 +1731,8 @@ try_to_implement_function_by_function_type :: (
       );
       // V3 (plans/backlog/FORMAL_VERIFICATION.md §Architecture): RECORD a
       // pending verification task when this module is a verification target
-      // and the file's mode is `verify` or `verify+`. Registration is
-      // inert otherwise (plain check/compile/test never set targets). The
+      // (its mode is `verify+`). Registration is inert otherwise (`yo test`'s
+      // batches set no target). The
       // task carries the UNWRAPPED body — the verifier walks the real body,
       // not the spliced one. Deferred (generic) bodies have no ExprInfo to
       // walk and are V6; comptime functions need no VCs (plan §"comptime
@@ -1747,7 +1748,10 @@ try_to_implement_function_by_function_type :: (
       // AoRTE flagship: div-by-zero on code nobody annotated); a walk that
       // fails the SUBSET on a contract-less fn degrades to the passing
       // `outside-subset` outcome in the driver, not an error.
-      if(_is_verify_target(&tok.*.module_path.*), {
+      // D14: `check`, `compile` and `build` run a test file and prove only
+      // its `logic` and `lemma` forms (a law registers on its own path).
+      is_spec_form := !report_id.starts_with("fn@");
+      if(_is_verify_target(&tok.*.module_path.*) && (is_spec_form || verify_proves_bodies_in(&tok.*.module_path.*)), {
         vmode := resolve_verify_mode(&tok.*.module_path.*);
         is_assumed := has_func_assumed_body(fn_val_id.clone());
         // V6 task 2: a DEFERRED (generic) CONTRACTED fn registers too —
@@ -1773,7 +1777,7 @@ try_to_implement_function_by_function_type :: (
             )
           );
         });
-        if(((vmode == "verify") || (vmode == "verify+")) &&
+        if((vmode == "verify+") &&
           !result_is_comptime_only &&
             (is_assumed || !should_defer_ft || is_contracted), {
           // The predicates are diagnostic-EVALUATED here (the plan's "one
@@ -1823,7 +1827,7 @@ try_to_implement_function_by_function_type :: (
           match(
             raw_label,
             .Some(rl) => {
-              add_variable_to_env(
+              rl_var := add_variable_to_env(
                 &pred_env,
                 rl.clone(),
                 result_box.clone(),
@@ -1833,6 +1837,20 @@ try_to_implement_function_by_function_type :: (
                 false,
                 false,
                 &tok
+              );
+              // A reference result stays one in its clauses, as the
+              // run-time check binds it: `ensures(r.* > 0)` reads its
+              // referent with `.*` (`_bind_contract_exit_reference`).
+              match(
+                rl_var,
+                .Some(rlv) => if(result_is_ref, {
+                  if(result_is_mut_ref, {
+                    variable_set_is_ref(&rlv, true);
+                  }, {
+                    variable_set_is_imm_borrow(&rlv, true);
+                  });
+                }),
+                .None => ()
               );
             },
             .None => ()
@@ -2156,7 +2174,7 @@ try_to_implement_function_by_function_type :: (
           // there, since a body that did not evaluate has no call sites worth
           // stashing.
           __cs_trial_failed := (_trial_swallow_pending() && (flow_out.len() == usize(0)));
-          if(_is_verify_target(&tok.*.module_path.*) && ((__cs_mode == "verify") || (__cs_mode == "verify+")) && !__cs_trial_failed, {
+          if(_is_verify_target(&tok.*.module_path.*) && (__cs_mode == "verify+") && !__cs_trial_failed, {
             try(prepare_callsite_contracts(body_expr_raw.clone(), caller_env, ctx));
           });
           if(debug_knob(`YO_DEBUG_SWALLOW`).is_some(), {

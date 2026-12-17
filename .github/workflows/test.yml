@@ -930,26 +930,21 @@ jobs:
           set -o pipefail
           yo verify ./tests/spec/verify-straight-line.test.yo --format json | tee verify-battery.json
 
-      # The laws gate (DEFAULT_ON_VERIFICATION D13): the battery carries the
-      # strict pragma, under which every function must be `ok` (`assumed`,
-      # `outside-subset`, `unproven` and `infeasible` fail), so a run cannot go
-      # green because a contract was `assumed()` away. No flag decides it. The
-      # battery proves everything it declares, which is what makes it a valid
-      # strict gate. Stage 1, not the seed: the seed's strict pragma is the
-      # lenient one until the seed carries D13.
-      - name: yo verify (the laws gate, strict pragma)
+      # The laws gate: a law has no runtime check, so it fails unless it is
+      # proved, and no flag decides it. Stage 1, not the seed: the battery's
+      # outcomes are this tree's verifier's.
+      - name: yo verify (the laws gate)
         if: matrix.part == 'harness'
         run: /tmp/yo-stage1 verify ./tests/spec/verify-straight-line.test.yo
 
-      # DEFAULT_ON_VERIFICATION step S0: every fixture of
-      # tests/spec/fixtures/valid runs under Pragma.Verify and under
-      # Pragma.VerifyOrAssert (`verify+`, the mode the plan makes the default)
-      # and both must prove the same set of functions. Stage 1, not the seed:
-      # the sweep checks this tree's verifier. A divergence fails unless
-      # tests/spec/verify-both-modes-known.tsv names its open issue.
-      - name: Verify both modes (valid fixtures, verify against verify+)
+      # Every fixture of tests/spec/fixtures/valid proves, or reports the
+      # outcome its `// expect-outcome:` header names, with the exit code those
+      # outcomes call for. Stage 1, not the seed: the sweep checks this tree's
+      # verifier. A miss fails unless tests/spec/verify-fixtures-known.tsv
+      # names its open issue.
+      - name: Verify the valid fixtures (expected outcomes)
         if: matrix.part == 'harness'
-        run: python3 -I scripts/verify-both-modes.py --bin /tmp/yo-stage1 --std-path "$YO_STD" --jobs 4
+        run: python3 -I scripts/verify-fixtures.py --bin /tmp/yo-stage1 --std-path "$YO_STD" --jobs 4
 
       # Save from `develop` only. Pruned first so the cache stays bounded: an
       # entry no run has asked for in 30 days goes (a hit rewrites its entry

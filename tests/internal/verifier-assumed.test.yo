@@ -24,7 +24,6 @@
 } :: import("../../src/module-manager.yo");
 { clear_module_cache } :: import("../../src/evaluator/module-loader.yo");
 {
-  set_verify_mode_override,
   set_verify_target_paths,
   take_verify_tasks
 } :: import("../../src/evaluator/builtins/contracts.yo");
@@ -53,7 +52,6 @@ _load_reports :: (
   targets.push(rel_path.clone());
   targets.push(mm_resolve_entry_abs(rel_path.clone(), std_path.clone()));
   _ := take_verify_tasks();
-  set_verify_mode_override(Option(String).None);
   set_verify_target_paths(&targets);
   clear_module_cache();
   mm_preload_prelude(std_path.clone(), true, io).expect("verifier_assumed: unexpected throw");
@@ -85,7 +83,6 @@ _load_error :: (fn(rel_path : &String, io : Io) -> String)({
   targets.push(rel_path.clone());
   targets.push(mm_resolve_entry_abs(rel_path.clone(), std_path.clone()));
   _ := take_verify_tasks();
-  set_verify_mode_override(Option(String).None);
   set_verify_target_paths(&targets);
   clear_module_cache();
   mm_preload_prelude(std_path.clone(), true, io).expect("verifier_assumed: unexpected throw");
@@ -317,32 +314,6 @@ test("an uncontracted fn whose body fails the subset degrades to the passing out
   );
 });
 
-// DEFAULT_ON_VERIFICATION D13: the strict pragma means proved. The outcomes
-// that pass in a `verify+` module (`assumed`, `outside-subset`) fail in a
-// module with `pragma(Pragma.Verify);`, by the one rule `check`, `compile`,
-// `build` and `verify` share.
-test("in a strict-pragma module assumed and outside-subset fail (no solver needed)", {
-  reports := _load_reports(
-    String.from("./tests/spec/fixtures/negative/strict-pragma-assumed-and-outside-subset.yo"),
-    io,
-    true
-  );
-  assert(reports.len() == usize(2), `both functions report, got: [${_reports_dump(&reports)}]`);
-  assert(_count_outcome(&reports, String.from("assumed")) == usize(1), `assumed_double is assumed, got: [${_reports_dump(&reports)}]`);
-  assert(
-    _count_outcome(&reports, String.from("outside-subset")) == usize(1),
-    `plain_read is outside-subset, got: [${_reports_dump(&reports)}]`
-  );
-  for(&reports, rp => {
-    assert(rp.mode == "verify", `the strict pragma resolves to verify, got '${rp.mode}'`);
-    assert(verify_report_is_failure(&rp.*), `${rp.fn_id} (${rp.outcome}) must fail under the strict pragma`);
-    // The same report in a verify+ module passes.
-    mut(plus) := rp.*.clone();
-    plus.mode = String.from("verify+");
-    assert(!verify_report_is_failure(&plus), `${rp.fn_id} (${rp.outcome}) passes in a verify+ module`);
-  });
-});
-
 // S2 of plans/backlog/DEFAULT_ON_VERIFICATION.md: the satisfiability and
 // feasibility probes over assumed() contracts
 // (issues/fixed/2026-11-13-a-contradictory-assumed-contract-makes-every-caller-proved.md).
@@ -371,18 +342,12 @@ test("a contradictory assumed contract is reported, and a proof through it is in
     _probe_result(&bad, String.from("call-feasible")) == "unsat",
     `the probe after bad's call to oracle must answer unsat`
   );
-  assert(verify_report_is_failure(&oracle), "a contradictory contract fails a verify-mode run");
-  assert(verify_report_is_failure(&bad), "an infeasible proof fails a verify-mode run");
-  // verify+: a contradictory contract still fails; an infeasible proof
-  // degrades to its runtime assert like any proof that did not hold.
-  mut(oracle_plus) := oracle.clone();
-  oracle_plus.mode = String.from("verify+");
-  mut(bad_plus) := bad.clone();
-  bad_plus.mode = String.from("verify+");
-  assert(verify_report_is_failure(&oracle_plus), "a contradictory contract fails in verify+ too");
+  // A contradictory contract fails; an infeasible proof degrades to its
+  // runtime assert like any proof that did not hold.
+  assert(verify_report_is_failure(&oracle), "a contradictory contract fails the run");
   assert(
-    !verify_report_is_failure(&bad_plus) && verify_report_is_degraded(&bad_plus),
-    "an infeasible proof degrades to the runtime assert in verify+"
+    !verify_report_is_failure(&bad) && verify_report_is_degraded(&bad),
+    "an infeasible proof degrades to the runtime assert"
   );
 });
 
@@ -552,15 +517,15 @@ _report_at :: (fn(reports : &ArrayList(VerifyFnReport), row : usize) -> VerifyFn
 });
 test("a clause that names neither the result nor a &mut parameter is trivial by shape (no solver needed)", {
   reports := _load_reports(String.from("./tests/spec/fixtures/valid/ensures-trivial-warnings.yo"), io, true);
-  shape := _report_at(&reports, usize(8));
+  shape := _report_at(&reports, usize(7));
   assert(shape.trivial.len() == usize(1), `shape_trivial has one trivial clause, got ${shape.trivial.len().to_string()}`);
   shape_why := shape.trivial.get(usize(0)).cloned().unwrap();
   assert(shape_why.contains(String.from("names neither the result")), `the shape rule says why: ${shape_why}`);
-  assert(!verify_report_is_failure(&shape), "a trivial clause is a warning in a verify+ module");
-  mut(strict) := shape.clone();
-  strict.mode = String.from("verify");
-  assert(verify_report_is_failure(&strict), "and a failure under the strict pragma");
-  restated := _report_at(&reports, usize(12));
+  assert(!verify_report_is_failure(&shape), "a trivial clause is a warning outside a package with a baseline file");
+  mut(in_rule) := shape.clone();
+  in_rule.baseline = Option(String).Some(String.from("absent"));
+  assert(verify_report_is_failure(&in_rule), "and a failure in a package whose baseline file does not name it");
+  restated := _report_at(&reports, usize(11));
   assert(restated.restated == usize(1), `r == the body's tail is restated, got ${restated.restated.to_string()}`);
   assert(restated.trivial.len() == usize(0), "a restated clause is not trivial");
 });
@@ -569,29 +534,29 @@ test("the ensures-trivial probe flags a clause that holds for any body, and only
     return(());
   });
   reports := _load_reports(String.from("./tests/spec/fixtures/valid/ensures-trivial-warnings.yo"), io, true);
-  probe := _report_at(&reports, usize(10));
+  probe := _report_at(&reports, usize(9));
   assert(probe.trivial.len() == usize(1), `probe_trivial has one trivial clause, got: [${_reports_dump(&reports)}]`);
   probe_why := probe.trivial.get(usize(0)).cloned().unwrap();
   assert(probe_why.contains(String.from("holds for any body")), `the probe says why: ${probe_why}`);
   assert(_probe_result(&probe, String.from("ensures-trivial")) == "unsat", "the probe proved the clause with the body dropped");
   assert(probe.outcome == "ok", `a trivial clause changes no outcome, got '${probe.outcome}'`);
-  specified := _report_at(&reports, usize(14));
+  specified := _report_at(&reports, usize(13));
   assert(specified.trivial.len() == usize(0), "r > x under x < 100 is not trivial");
   assert(_probe_result(&specified, String.from("ensures-trivial")) == "sat", "the probe found a body that breaks it");
   assert(specified.restated == usize(0), "r > x is not a restatement");
 });
-test("under the strict pragma a trivial clause fails, a contradiction behind one is contradictory, and an unencodable clause is unprobed", {
+test("a trivial clause on an ok function is a warning, a contradiction behind one is contradictory, and an unencodable clause is unprobed", {
   if(!_have_z3(), {
     return(());
   });
   reports := _load_reports(String.from("./tests/spec/fixtures/negative/ensures-trivial-strict.yo"), io, true);
-  probe := _report_at(&reports, usize(8));
+  probe := _report_at(&reports, usize(7));
   assert(probe.trivial.len() == usize(1), `probe_trivial is trivial, got: [${_reports_dump(&reports)}]`);
-  assert(verify_report_is_failure(&probe), "a trivial clause fails a strict module even on an ok function");
-  behind := _report_at(&reports, usize(10));
+  assert(!verify_report_is_failure(&probe), "a trivial clause on an ok function is a warning outside a baseline package");
+  behind := _report_at(&reports, usize(9));
   assert(behind.outcome == "contradictory", `a trivial clause behind unsatisfiable requires is contradictory, got '${behind.outcome}'`);
   assert(_probe_result(&behind, String.from("requires-sat")) == "unsat", "the requires-sat probe found no input");
-  unprobed := _report_at(&reports, usize(12));
+  unprobed := _report_at(&reports, usize(11));
   assert(unprobed.unprobed == usize(1), `a clause over a float is unprobed, got ${unprobed.unprobed.to_string()}`);
   assert(unprobed.trivial.len() == usize(0), "an unprobed clause is not called trivial");
 });
@@ -638,8 +603,9 @@ test("a yields clause on a hand-written iterator's result is outside the subset,
 // (tests/spec/fixtures/valid/coro-fill-old-mut-arg.yo, verifier-negative).
 test("a per-step clause's reference binder reads the argument's referent; a struct argument is outside the subset, never ok (CV-1b, no solver needed)", {
   shared := _load_reports(String.from("./tests/generators/spec/coro-clause-keeps-send.yo"), io, true);
-  on_shared := _report_at(&shared, usize(6));
-  assert(on_shared.outcome == "subset-error", `controller (R = &World) is a subset-error, got ${on_shared.outcome}`);
+  on_shared := _report_at(&shared, usize(5));
+  // Contracted and outside the subset: its clauses are asserted at run time.
+  assert(on_shared.outcome == "runtime-checked", `controller (R = &World) is runtime-checked, got ${on_shared.outcome}`);
   assert(
     on_shared.subset_construct.contains(String.from("a coroutine whose resume argument is outside")),
     `the construct names the resume argument: ${on_shared.subset_construct}`

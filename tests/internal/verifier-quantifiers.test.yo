@@ -20,7 +20,6 @@
 } :: import("../../src/module-manager.yo");
 { clear_module_cache } :: import("../../src/evaluator/module-loader.yo");
 {
-  set_verify_mode_override,
   set_verify_target_paths,
   take_verify_tasks
 } :: import("../../src/evaluator/builtins/contracts.yo");
@@ -51,7 +50,6 @@ _load_reports :: (
   targets.push(rel_path.clone());
   targets.push(mm_resolve_entry_abs(rel_path.clone(), std_path.clone()));
   _ := take_verify_tasks();
-  set_verify_mode_override(Option(String).None);
   set_verify_target_paths(&targets);
   clear_module_cache();
   mm_preload_prelude(std_path.clone(), true, io).expect("verifier_quantifiers: unexpected throw");
@@ -148,7 +146,9 @@ test("==> outside ghost context is a compile error (solver-free)", {
   reports := _load_reports(String.from("./tests/spec/fixtures/negative/ghost-gate-runtime.yo"), io, false);
   assert(reports.len() == usize(1), `one function, got ${reports.len().to_string()}: [${_reports_dump(&reports)}]`);
   rp := _first(&reports);
-  assert(rp.outcome == "subset-error", `runtime_implies is gated, got: [${_reports_dump(&reports)}]`);
+  // A contracted body the walk cannot enter is runtime-checked; the load
+  // error fails the build.
+  assert(rp.outcome == "runtime-checked", `runtime_implies is gated, got: [${_reports_dump(&reports)}]`);
   assert(
     rp.subset_construct.contains(String.from("ghost-only builtin")) || rp.subset_construct.contains(String.from("definition-time evaluation failed")),
     `the report names the ghost gate (possibly via the def-eval chain), got: ${rp.subset_construct}`
@@ -162,7 +162,6 @@ test("the encoding emits a raw-spelling SMT forall (solver-free)", {
   targets.push(rel.clone());
   targets.push(mm_resolve_entry_abs(rel.clone(), std_path.clone()));
   _ := take_verify_tasks();
-  set_verify_mode_override(Option(String).None);
   set_verify_target_paths(&targets);
   clear_module_cache();
   mm_preload_prelude(std_path.clone(), true, io).expect("verifier_quantifiers: unexpected throw");
