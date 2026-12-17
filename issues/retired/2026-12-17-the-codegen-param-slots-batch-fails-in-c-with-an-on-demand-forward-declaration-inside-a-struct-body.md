@@ -1,5 +1,7 @@
 # The `codegen-param-slots` test batch fails in C: an on-demand forward declaration lands inside a struct body
 
+**Status: RETIRED (2026-12-17, v0.2.91 integration chain).** This is the type-declaration-order bug that v0.2.90's chain row 28 fixed (#2519): `HashMap.keys()`/`values()` became generators in row 25, and the uncalled `flush_future_value_structs` walk over `HashMap(String, FutureValueInfo)` declared the map's entry tuple ahead of `FutureValueInfo`'s fields. The root cause, the fix and the regression tests are in `issues/fixed/2026-12-17-an-uncalled-generators-frame-declares-a-map-entry-tuple-ahead-of-its-fields.md`; `tests/internal/codegen-param-slots.test.yo` is one of the nine internal files that fix made pass again.
+
 **Severity:** S2 — `tests/internal/codegen-param-slots.test.yo` does not compile on the v0.2.90 integration chain
 (`92858b5c8`): the emitted C declares a struct whose field types are not yet declared, so all four tests fail to
 compile. The input is valid: it is the compiler's own source.
@@ -48,7 +50,7 @@ into the middle of it.
 ## Root cause
 
 Not isolated. The signature matches
-`issues/2026-12-15-an-uncalled-coroutines-resume-type-is-declared-on-demand-ahead-of-the-types-its-fields-name.md`:
+`issues/fixed/2026-12-15-an-uncalled-coroutines-resume-type-is-declared-on-demand-ahead-of-the-types-its-fields-name.md`:
 a struct emitted on demand, ahead of the declarations its fields need. Here a second on-demand declaration also
 interleaves with the first struct's body. The first step: bisect the integration chain between `v90-scope-run`'s base
 and `92858b5c8` with this test.
