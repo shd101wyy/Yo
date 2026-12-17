@@ -2,6 +2,8 @@
 
 **Severity:** S2 — the checker gives two answers for one capture: `{ tok }` and `{ tok : &tok.* }` (where `tok : &Token`) pass into `RefCell.with_mut`'s `sink(body)` alone and fail with E0909 beside an owned capture, so either a borrow is moved into a by-value slot (an accepted invalid program; no exploit found) or a valid program is rejected.
 
+- 2026-12-17: the `sink` word is deleted (`VALUES_AND_OWNERSHIP.30-sink-deleted`); `with_mut`'s slot is the by-value
+  `body : Impl(FnOnce(...))`, which the check below treats exactly as it treated `sink(body)`. The question stands.
 - Filed: 2026-11-16 (retype lane, 3c prep PR). Found by `VERDICTS-64` §4 decision 22 (probes `v0273/fable/probe-64/src/`); reproduced here with stage 1 of develop `96c5b029e`. Not fixed.
 - Open question: which reading is the rule. By decision 38 A's letter ("a second-class value is never moved into a by-value parameter") and `_param_accepts_second_class` (`src/evaluator/calls/helper.yo`), whose exceptions do not include `with_mut`, the accepted forms are the hole. By the "a generic callee is checked per call" argument, the rejected mixed forms are a wrong rejection.
 - **Until this is ruled on, no reference capture goes into a closure passed to a `sink` parameter** in the retype batches (3c–3e). Such a closure captures values, and anything it reads from the handle is computed before the call (VERDICTS-64 decision 18). This holds even where the reference capture checks. The prep PR for 3c hoists ten such keys for this reason.

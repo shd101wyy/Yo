@@ -184,7 +184,7 @@ A binding cannot take a name the compiler resolves before it looks at any bindin
 - `mut`, and the words reserved for verification builtins, `logic` and `lemma`;
 - every name that starts with `__yo_`, the compiler's namespace.
 
-The C interop type names (`int`, `char`, `short`, `long`, `void`, …) are not reserved: a binding of one shadows the type. Words that are keywords only in one position (`fn`, `generic`, `where`, `comptime`, `sink`, `using`, `thread_local`, `export`, …), `assert`, `exists` and `panic` are ordinary names. A struct field, a method or a named argument may use any name: `p.law` and `P(law : 1)` are not bindings.
+The C interop type names (`int`, `char`, `short`, `long`, `void`, …) are not reserved: a binding of one shadows the type. Words that are keywords only in one position (`fn`, `generic`, `where`, `comptime`, `using`, `thread_local`, `export`, …), `assert`, `exists` and `panic` are ordinary names. A struct field, a method or a named argument may use any name: `p.law` and `P(law : 1)` are not bindings.
 
 ## Composite Expressions
 
@@ -271,15 +271,14 @@ ArgumentList ::= [Expression (',' Expression)*]
 
 ## Function Signatures and Parameter Modifiers
 
-A parameter is `label : Type`. The label is optionally wrapped by ONE
-modifier call (`sink`, `comptime`), and the type is optionally
+A parameter is `label : Type`. The label is optionally wrapped by the
+modifier call `comptime`, and the type is optionally
 prefixed by a borrow sigil, `&` or `&mut`:
 
 ```abnf
 Parameter ::= ParameterLabel ':' ParameterType
 ParameterLabel ::=
   | Identifier                  ;; by value, or borrowed when the type carries a sigil
-  | 'sink' '(' Identifier ')'   ;; by value: the callee owns the argument
   | 'comptime' '(' Identifier ')' ;; compile-time-only parameter
 ParameterType ::=
   | Type                        ;; by value: copied (Copy) or moved
@@ -296,7 +295,7 @@ not accepted.
 
 ```yo
 swap :: (fn(a : &mut i32, b : &mut i32) -> unit)({ ... });
-sink :: (fn(sink(victim) : Holder) -> unit)({ ... });
+consume :: (fn(victim : Holder) -> unit)({ ... });
 ```
 
 A local borrow binds a name to a place, and a re-point moves an existing

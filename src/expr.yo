@@ -67,7 +67,7 @@ export(borrowed_match_scrutinee_kind, note_borrowed_match_site);
 _binder_site_key :: (fn(decl : &Token, name : &String) -> String)(`${decl.*.*.module_path.*}|${decl.*.*.row.to_string()}:${decl.*.*.column.to_string()}|${name}`);
 /// Record that the binding `name` declared at `decl` is `mut(name)`.
 register_mut_binding :: (fn(decl : &Token, name : &String) -> unit)({
-  // Owned capture (`with_mut`'s callback is a sink parameter).
+  // Owned capture (`with_mut`'s callback is a by-value parameter).
   site_key := _binder_site_key(decl, name);
   g_mut_binder_sites.with_mut({ site_key }(s) => s.insert(site_key));
   ()
@@ -82,7 +82,7 @@ is_mut_binding :: (fn(decl : &Token, name : &String) -> bool)({
 });
 /// Record that the binding `name` declared at `decl` was `thread_local(name)`.
 register_thread_local_binding :: (fn(decl : &Token, name : &String) -> unit)({
-  // Owned capture (`with_mut`'s callback is a sink parameter).
+  // Owned capture (`with_mut`'s callback is a by-value parameter).
   tl_key := _binder_site_key(decl, name);
   g_thread_local_binder_sites.with_mut({ tl_key }(s) => s.insert(tl_key));
   ()
@@ -546,9 +546,11 @@ BK_REF :: "ref";
 /// type (`is_cell_primitive_type`, types/guards.yo).
 BK_YO_CELL :: "__yo_cell";
 BK_YO_ATOMIC_CELL :: "__yo_atomic_cell";
-/// The deleted spelling of `sink` (V3b Generation B step 3), kept only to
-/// name it in an error.
+/// The deleted consuming parameter words, kept only to name them in an error
+/// (E0009): `own(x)` (V3b Generation B step 3) and `sink(x)`
+/// (`VALUES_AND_OWNERSHIP.30-sink-deleted`); a by-value parameter is `x : T`.
 BK_OWN :: "own";
+BK_SINK :: "sink";
 /// The internal heads of the borrow modes (plans/reference/VALUES_AND_OWNERSHIP.md
 /// decisions 30 and 42). Source spells a borrow `x : &T` / `x : &mut T`;
 /// `desugar_if_calls` rewrites each slot into `__yo_imm(x) : T` /
@@ -1612,15 +1614,18 @@ ast_expr_is_inout_mode_call :: (fn(e : &AstExpr, arg_count : Option(usize)) -> b
 );
 /// A deleted mode spelling with one argument (E0009): the borrow words
 /// `imm(x)`, `mut(x)` and `inout(x)` (decision 42 Generation B; a borrow is
-/// spelled `x : &T` / `x : &mut T`) and `own(x)` (now `sink(x)`, V3b).
-/// Returns the word written, or `.None`. An `asm(...)` operand's
-/// `inout(reg, v)` has two arguments and is not one.
+/// spelled `x : &T` / `x : &mut T`) and the consuming words `own(x)` and
+/// `sink(x)` (a by-value parameter is spelled `x : T`;
+/// `VALUES_AND_OWNERSHIP.30-sink-deleted`). Returns the word written, or
+/// `.None`. An `asm(...)` operand's `inout(reg, v)` has two arguments and is
+/// not one.
 ast_expr_is_old_mode_spelling :: (fn(e : &AstExpr) -> Option(String))(
   cond(
     ast_expr_is_fn_call_of(e, "imm", Option(usize).Some(usize(1))) => Option(String).Some(String.from("imm")),
     ast_expr_is_fn_call_of(e, "mut", Option(usize).Some(usize(1))) => Option(String).Some(String.from("mut")),
     ast_expr_is_fn_call_of(e, "inout", Option(usize).Some(usize(1))) => Option(String).Some(String.from("inout")),
     ast_expr_is_fn_call_of(e, BK_OWN, Option(usize).Some(usize(1))) => Option(String).Some(String.from("own")),
+    ast_expr_is_fn_call_of(e, BK_SINK, Option(usize).Some(usize(1))) => Option(String).Some(String.from("sink")),
     true => Option(String).None
   )
 );
@@ -1629,7 +1634,7 @@ ast_expr_is_old_mode_spelling :: (fn(e : &AstExpr) -> Option(String))(
 old_mode_spelling_message :: (fn(old_ : &String) -> String)(
   cond(
     (old_.* == "imm") => `\`imm(x)\` was deleted: a read-only borrow is spelled \`x : &T\` (a receiver \`self : &Self\`, a local one \`y := &place\`, the borrowed loop \`for(&xs, x => ...)\`).`,
-    (old_.* == "own") => `\`own(x)\` is spelled \`sink(x)\`: the \`own\` spelling was deleted.`,
+    ((old_.* == "own") || (old_.* == "sink")) => `\`${old_}(x) : T\` was deleted: a by-value parameter \`x : T\` takes ownership (a \`Copy\` argument is copied, any other is moved). \`yo fix <path> --sink\` rewrites every one.`,
     true => `\`${old_}(x)\` was deleted: an exclusive borrow is spelled \`x : &mut T\` (a receiver \`self : &mut Self\`, a local one \`y := &mut place\`, the borrowed loop \`for(&mut xs, x => ...)\`).`
   )
 );
@@ -1889,7 +1894,7 @@ is_function_boundary_arrow :: (fn(e : &AstExpr) -> bool)(
 export(BK_FN, BK_UNSAFE_FN, BK_FN_TRAIT, BK_FN_ONCE_TRAIT, BK_FN_MUT_TRAIT, BK_ATOMIC, BK_STRUCT, BK_NEWTYPE, BK_ENUM, BK_UNION);
 export(BK_TRAIT, BK_IMPL_UPPER, BK_IMPL_LOWER, BK_PTR);
 export(BK_COMPTIME_LIST_TYPE, BK_FUTURE, BK_CONCRETE, BK_DYN_UPPER, BK_DYN_LOWER);
-export(BK_OP_AND, BK_OP_OR, BK_COMPTIME_LIST_VAL, BK_REF, BK_OWN, BK_YO_CELL, BK_YO_ATOMIC_CELL);
+export(BK_OP_AND, BK_OP_OR, BK_COMPTIME_LIST_VAL, BK_REF, BK_OWN, BK_SINK, BK_YO_CELL, BK_YO_ATOMIC_CELL);
 export(BF_COMPTIME_ASSERT, BF_COMPTIME_FN, BF_COMPTIME_PRINT, BF_COMPTIME_EXPECT_ERROR, BF_COMPTIME_READ_FILE, BF_COMPTIME_JSON_PARSE, BF_COMPTIME_TOML_PARSE);
 export(BF_TRY, BF_TRY_MATCH, BF_GEN, BF_CORO, BF_YIELD, BF_YO_GEN_NEXT, BF_YO_GEN_DROP, BF_YO_CORO_RESUME, BF_YO_CORO_ARG);
 export(BF_PANIC, BF_SOURCE_LOCATION, BF_CALLER_LOCATION, BF_ASM, BF_GLOBAL_ASM, BF_CONSUME, BF_DROP, DROP_GLUE_METHOD_LABEL, synthesized_drop_code, BF_VA_START);
@@ -2266,11 +2271,10 @@ _bs_is_param_list_head :: (fn(e : &AstExpr) -> bool)(
   )
 );
 /// The label `L` of a slot `L : &T` in its mode: `x` → `__yo_imm(x)`,
-/// `comptime(x)` → `comptime(__yo_imm(x))`, `sink(x)` → `sink(__yo_imm(x))` (which the
-/// evaluator rejects as the combination it is).
+/// `comptime(x)` → `comptime(__yo_imm(x))`.
 _bs_wrap_label :: (fn(label : &AstExpr, s : &_BorrowSigil) -> AstExpr)(
   cond(
-    (ast_expr_is_fn_call_of(label, BK_COMPTIME, Option(usize).Some(usize(1))) || ast_expr_is_fn_call_of(label, "sink", Option(usize).Some(usize(1)))) => {
+    ast_expr_is_fn_call_of(label, BK_COMPTIME, Option(usize).Some(usize(1))) => {
       inner := ArrayList(AstExpr).new();
       inner.push(_borrow_mode_call1(s.is_mut, match(_bs_args(label).get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr()), &s.tok));
       _bs_with_args(label, &inner)
@@ -2287,7 +2291,7 @@ _bs_wrap_label :: (fn(label : &AstExpr, s : &_BorrowSigil) -> AstExpr)(
 _bs_label_is_mode :: (fn(label : &AstExpr) -> bool)(
   cond(
     (ast_expr_is_fn_call_of(label, BK_IMM, Option(usize).None) || ast_expr_is_fn_call_of(label, BK_MUT, Option(usize).None)) => true,
-    (ast_expr_is_fn_call_of(label, BK_COMPTIME, Option(usize).Some(usize(1))) || ast_expr_is_fn_call_of(label, "sink", Option(usize).Some(usize(1)))) => match(
+    ast_expr_is_fn_call_of(label, BK_COMPTIME, Option(usize).Some(usize(1))) => match(
       _bs_args(label).get(usize(0)).cloned(),
       .Some(inner) => (ast_expr_is_fn_call_of(&inner, BK_IMM, Option(usize).None) || ast_expr_is_fn_call_of(&inner, BK_MUT, Option(usize).None)),
       .None => false

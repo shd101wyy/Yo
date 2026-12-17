@@ -1148,6 +1148,90 @@ _apply_fixes_to_file :: (
   try(io.await(write_string(Path.new(path.as_str()), lines.join("\n").as_str(), io)));
   .Ok(applied)
 });
+/// `yo fix <path>... --sink`: rewrite every `sink(x) : T` parameter to the
+/// by-value `x : T` (`VALUES_AND_OWNERSHIP.30-sink-deleted`; the deleted word
+/// is E0009). It reads tokens and evaluates nothing, so it rewrites a tree
+/// whose prelude still spells `sink`, a test file and a fixture that fails on
+/// purpose alike. A site is the token run `sink ( NAME ) :` right after a
+/// `(` or `,`, the only place the label stood; a `sink(x)` call, a comment and
+/// a string are not one. Every rewritten file is formatted.
+_run_fix_sink :: (fn(files : &ArrayList(String), dry_run : bool, io : Io) -> Result(unit, AnyError))({
+  (total : usize) = usize(0);
+  (fi : usize) = usize(0);
+  while(fi < files.len(), fi = (fi + usize(1)), {
+    file := files(fi).clone();
+    src := String.from_bytes(try(io.await(read(Path.new(file.as_str()), io))));
+    all := match(
+      tokenize(&src, &file),
+      .Ok(v) => v,
+      .Err(_e) => {
+        println(`fix: ${file} does not lex; left as it is`);
+        continue;
+      }
+    );
+    code := ArrayList(Token).new();
+    for(&all, t => {
+      if(_token_is_code(t.*.*.kind), {
+        code.push(Rc.clone(t.*));
+      });
+    });
+    pending := ArrayList(_PendingFix).new();
+    (ci : usize) = usize(1);
+    while((ci + usize(4)) < code.len(), ci = (ci + usize(1)), {
+      prev := Rc.clone(code(ci - usize(1)));
+      head := Rc.clone(code(ci));
+      name := Rc.clone(code(ci + usize(2)));
+      close := Rc.clone(code(ci + usize(3)));
+      colon := Rc.clone(code(ci + usize(4)));
+      is_site := (
+        ((prev.*.kind == TokenKind.LParen) || (prev.*.kind == TokenKind.Comma)) &&
+          (head.*.kind == TokenKind.Identifier) &&
+            (head.*.value.* == "sink") &&
+              (code(ci + usize(1)).*.kind == TokenKind.LParen) &&
+                (name.*.kind == TokenKind.Identifier) &&
+                  (close.*.kind == TokenKind.RParen) &&
+                    (colon.*.kind == TokenKind.Operator) &&
+                      (colon.*.value.* == ":")
+      );
+      if(is_site, {
+        cond(
+          (close.*.row == head.*.row) => {
+            pending.push(
+              _PendingFix(
+                row : usize(head.*.row),
+                col : usize(head.*.column),
+                len : ((usize(close.*.column) + usize(1)) - usize(head.*.column)),
+                replacement : name.*.value.*.clone(),
+                description : `write \`${name.*.value.*} : T\`: \`sink(${name.*.value.*}) : T\` was deleted`
+              )
+            );
+          },
+          true => println(`fix: ${file}:${(usize(head.*.row) + usize(1)).to_string()}:${(usize(head.*.column) + usize(1)).to_string()}: \`sink(...)\` spans lines; rewrite it by hand`)
+        );
+      });
+    });
+    if(pending.len() > usize(0), {
+      for(&pending, p => {
+        println(`fix: ${file}:${(p.row + usize(1)).to_string()}:${(p.col + usize(1)).to_string()}: ${p.description}`);
+      });
+      total = (total + pending.len());
+      if(!dry_run, {
+        _n := try(_apply_fixes_to_file(&file, &mut pending, io));
+        fmt_argv := ArrayList(String).new();
+        fmt_argv.push(String.from("yo"));
+        fmt_argv.push(String.from("fmt"));
+        fmt_argv.push(file.clone());
+        try(run_fmt(&fmt_argv, io));
+      });
+    });
+  });
+  cond(
+    dry_run => println(`fix: dry run — nothing written`),
+    (total == usize(0)) => println(`fix: no repairs applied`),
+    true => println(`fix: rewrote ${total.to_string()} \`sink\` parameter(s)`)
+  );
+  .Ok(())
+});
 /// `parse`, or `.None` when the file does not parse.
 _parse_or_none :: (fn(src : &String, file : &String) -> Option(ArrayList(AstExpr)))({
   Option(ArrayList(AstExpr)).Some(match(parse(src, file), .Ok(v) => v, .Err(_err) => return(Option(ArrayList(AstExpr)).None)))
@@ -1913,12 +1997,13 @@ run_fix :: (
   ) -> Result(unit, AnyError)
 )({
   if(argv.len() < usize(3), {
-    return(.Err(dyn(Box.new(`fix: missing input file. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--generic-bounds]`))));
+    return(.Err(dyn(Box.new(`fix: missing input file. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--generic-bounds] [--sink]`))));
   });
   target_paths := ArrayList(String).new();
   (dry_run : bool) = false;
   (module_names : bool) = false;
   (generic_bounds : bool) = false;
+  (sink_params : bool) = false;
   (target_triple : String) = String.new();
   excludes := ArrayList(String).new();
   (ai : usize) = usize(2);
@@ -1945,6 +2030,10 @@ run_fix :: (
         generic_bounds = true;
         ai = (ai + usize(1));
       },
+      (a == "--sink") => {
+        sink_params = true;
+        ai = (ai + usize(1));
+      },
       (a == "--exclude") => {
         next_i := (ai + usize(1));
         if(next_i < argv.len(), {
@@ -1955,7 +2044,7 @@ run_fix :: (
         });
       },
       a.starts_with(String.from("-")) => {
-        return(.Err(dyn(Box.new(`fix: unknown option '${a}'. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--generic-bounds]`))));
+        return(.Err(dyn(Box.new(`fix: unknown option '${a}'. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--generic-bounds] [--sink]`))));
       },
       true => {
         target_paths.push(a.clone());
@@ -2006,6 +2095,12 @@ run_fix :: (
   });
   if(files.len() == usize(0), {
     return(.Err(dyn(Box.new(`fix: no .yo files found at ${target_path}`))));
+  });
+  // `--sink` rewrites the deleted `sink(x) : T` parameters (E0009) by their
+  // tokens, before any prelude is loaded.
+  if(sink_params, {
+    try(_run_fix_sink(&files, dry_run, io));
+    return(.Ok(()));
   });
   // `--generic-bounds` writes the bounds E0634 asks for
   // (plans/backlog/GENERIC_CONTRACT_MODEL.md GCM-2; src/fix-generic-bounds.yo).
@@ -11692,6 +11787,10 @@ Options:
                             duck(U) binder adds duck(T). A use no known
                             bound provides is reported, and the run exits
                             non-zero; run it again until it reports nothing
+  --sink                    Rewrite every sink(x) : T parameter to x : T
+                            (the sink word is deleted, E0009). Reads
+                            tokens only, so a file that does not evaluate
+                            is rewritten too
   --target <triple>         Evaluate for this target, as compile --target
                             does, so the target's platform arms are
                             repaired (default: the host)
@@ -11701,7 +11800,8 @@ Examples:
   $ yo fix ./src
   $ yo fix main.yo --dry-run
   $ yo fix . --module-names --dry-run
-  $ yo fix ./src --generic-bounds`,
+  $ yo fix ./src --generic-bounds
+  $ yo fix . --sink`,
         `用法：yo fix <file-or-dir>... [options]
 
 应用编译器已经算出的机械修复。只有当恰好存在唯一一种修改能修复该诊断时，
@@ -11724,6 +11824,9 @@ Examples:
                             把受检的 T 传给 duck(U) 参数时添加 duck(T)。
                             没有已知约束能提供的用法会逐一报告，并以非零
                             状态退出；请重复运行，直到不再报告
+  --sink                    把每个 sink(x) : T 参数改写为 x : T（sink 已删除，
+                            E0009）。只读取词法单元，因此不能求值的文件也会
+                            被改写
   --target <triple>         按该目标求值（同 compile --target），从而修复
                             该目标的平台分支（默认：宿主平台）
   --std-path <dir>          覆盖 std 库目录
@@ -11732,7 +11835,8 @@ Examples:
   $ yo fix ./src
   $ yo fix main.yo --dry-run
   $ yo fix . --module-names --dry-run
-  $ yo fix ./src --generic-bounds`
+  $ yo fix ./src --generic-bounds
+  $ yo fix . --sink`
       )
     ),
     "check" => Option(String).Some(

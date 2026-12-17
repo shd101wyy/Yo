@@ -425,7 +425,7 @@ test("a heap local reassigned in an arm after a loop await releases the old valu
 
 // issues/fixed/an-aborted-task-releases-a-local-it-moved-before-its-await.md
 g_kept_things := RefCell(ArrayList(Thing)).new(ArrayList(Thing).new());
-_keep_thing :: (fn(sink(t) : Thing) -> unit)({
+_keep_thing :: (fn(t : Thing) -> unit)({
   g_kept_things.with_mut({ t }(l) => l.push(t));
 });
 _move_then_sleep :: (fn(io : Io) -> Impl(Future(i32)))(
@@ -513,7 +513,7 @@ test("aborting a task in the second of two sibling scopes that share a slot", {
 // `Rc` there is no `&mut` to bind, and a `RefCell` door's borrows stay
 // inside their closure.
 // issues/fixed/a-local-copied-from-a-captured-value-in-an-io-async-body-does-not-compile.md
-_alias_sleeper :: (fn(sink(t) : Thing, io : Io) -> Impl(Future(i32)))(
+_alias_sleeper :: (fn(t : Thing, io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
     s := Rc.clone(&t);
     e.await(sleep(u64(50), e));
@@ -584,7 +584,7 @@ impl(
   )
 );
 _classify :: (fn(t : &Thing) -> Result(i32, Oops))(Result(i32, Oops).Err(Oops(thing : Rc.clone(t))));
-_move_into_throw :: (fn(sink(t) : Thing, io : Io) -> Impl(Future(Result(i32, AnyError))))(
+_move_into_throw :: (fn(t : Thing, io : Io) -> Impl(Future(Result(i32, AnyError))))(
   io.async((io : Io) => {
     io.await(yield_now(io));
     match(
@@ -594,7 +594,7 @@ _move_into_throw :: (fn(sink(t) : Thing, io : Io) -> Impl(Future(Result(i32, Any
     )
   })
 );
-_throw_moved :: (fn(sink(t) : Thing, io : Io) -> bool)(io.await(_move_into_throw(t, io)).is_err());
+_throw_moved :: (fn(t : Thing, io : Io) -> bool)(io.await(_move_into_throw(t, io)).is_err());
 test("an arm that moves its payload into a returned dyn: the task releases it once", {
   g_disposed = i32(0);
   keep := _thing(i32(7));
@@ -653,7 +653,7 @@ test("a continue in an awaiting while releases the iteration's slot local", {
   assert((g_disposed - before) == i32(6), `each iteration's Thing was released once, released ${g_disposed - before}`);
 });
 // issues/fixed/an-argument-dup-temp-in-an-io-async-body-is-dropped-through-an-unassigned-slot.md
-_take_n :: (fn(sink(t) : Thing, io : Io) -> Impl(Future(i32)))(
+_take_n :: (fn(t : Thing, io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
     e.await(yield_now(e));
     t.*.n
@@ -803,7 +803,7 @@ test("a consuming call moves a slot local, with an await in a later argument", {
   assert((g_disposed - before) == i32(2), `each item was released once, released ${g_disposed - before}`);
 });
 // issues/fixed/a-local-read-after-it-moves-inside-a-task-reads-an-emptied-slot.md
-_bumped :: (fn(sink(t) : Thing, io : Io) -> Impl(Future(Thing)))(
+_bumped :: (fn(t : Thing, io : Io) -> Impl(Future(Thing)))(
   io.async((e : Io) => {
     e.await(yield_now(e));
     _thing(t.*.n + i32(1))
@@ -903,7 +903,7 @@ test("an aborted task releases a local re-bound after its previous value moved",
 // typedef spells the field with the state machine, as its stores and reads do
 // (issues/fixed/an-io-async-future-in-a-generic-struct-field-lowers-to-two-c-types.md).
 _FutHolder :: (fn(comptime(T) : Type) -> comptime(Type))(struct(r : Option(T)));
-_hold_future :: (fn(generic(T : Type), sink(x) : T) -> _FutHolder(T))(_FutHolder(T)(r : .Some(x)));
+_hold_future :: (fn(generic(T : Type), x : T) -> _FutHolder(T))(_FutHolder(T)(r : .Some(x)));
 // A future is move-only (§3.13 A1), so awaiting it would move it out of the
 // field; that needs decision 19's `take`/`replace`, which have not landed.
 // The store, a borrowing read, and the drop of the cold future with its
@@ -1375,7 +1375,7 @@ test("an early return after moving a task-slot local into a closure's capture dr
 // the rest of that issue's cases are in tests/async/fusion.test.yo). This is
 // the shape of src/fetch.yo's store install: `rename` over a path that is not
 // there, after an `exists` await. It lives here because WASI has no `rename`.
-_land :: (fn(sink(tmp) : String, sink(final_dir) : String, io : Io) -> Impl(Future(Result(unit, IoError))))(
+_land :: (fn(tmp : String, final_dir : String, io : Io) -> Impl(Future(Result(unit, IoError))))(
   io.async((io : Io) => {
     landed := io.await(exists(Path.new(final_dir.as_str()), io));
     if(landed, {

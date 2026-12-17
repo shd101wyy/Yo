@@ -255,7 +255,7 @@ _read_request :: (fn(stream : &TcpStream, io : Io) -> Impl(Future(String)))(
 // purpose, a task captures by value (plans/archive/VALUES_BY_DEFAULT.md §3.13), and an
 // `Rc`'s payload is read-only through the handle (decision 46).
 _serve_scripted :: (
-  fn(sink(listener) : TcpListener, responses : ArrayList(String), seen : Rc(RefCell(ArrayList(String))), io : Io) ->
+  fn(listener : TcpListener, responses : ArrayList(String), seen : Rc(RefCell(ArrayList(String))), io : Io) ->
     Impl(Future(unit))
 )(
   io.async({ listener, responses, seen : Rc.clone(seen) }(io : Io) => {
@@ -369,7 +369,7 @@ test("fetch default response ceiling is 64 MiB and 0 lifts it", {
 });
 // A server that accepts and then never answers — the case a deadline exists
 // for: fetch is parked inside a read that will not return on its own.
-_serve_silent :: (fn(sink(listener) : TcpListener, hold : Duration, io : Io) -> Impl(Future(unit)))(
+_serve_silent :: (fn(listener : TcpListener, hold : Duration, io : Io) -> Impl(Future(unit)))(
   io.async({ listener, hold }(io : Io) => {
     s := io.await(listener.accept(io)).expect("_serve_silent: unexpected exception");
     _req := io.await(_read_request(&s, io));
@@ -540,7 +540,7 @@ test("fetch round-trips a binary body byte-for-byte", {
 // separately, so whether they reach the client in a single `read` is the
 // platform's write-coalescing decision — which is exactly how the over-read
 // below hid: it failed on one CI runner and passed on the other five.
-_serve_one_write :: (fn(sink(listener) : TcpListener, payload : String, io : Io) -> Impl(Future(unit)))(
+_serve_one_write :: (fn(listener : TcpListener, payload : String, io : Io) -> Impl(Future(unit)))(
   io.async({ listener, payload }(io : Io) => {
     s := io.await(listener.accept(io)).expect("_serve_one_write: unexpected exception");
     _req := io.await(_read_request(&s, io));
@@ -550,7 +550,7 @@ _serve_one_write :: (fn(sink(listener) : TcpListener, payload : String, io : Io)
   })
 );
 _serve_then_trailing :: (
-  fn(sink(listener) : TcpListener, response : String, trailing : String, io : Io) ->
+  fn(listener : TcpListener, response : String, trailing : String, io : Io) ->
     Impl(Future(unit))
 )(
   io.async({ listener, response, trailing }(io : Io) => {
@@ -974,7 +974,7 @@ _ka_bind :: (fn(port : u16, io : Io) -> Impl(Future(TcpListener)))(
   })
 );
 _ka_serve :: (
-  fn(sink(listener) : TcpListener, max_conns : usize, mode : i32, stats : _KaStats, io : Io) ->
+  fn(listener : TcpListener, max_conns : usize, mode : i32, stats : _KaStats, io : Io) ->
     Impl(Future(unit))
 )(
   io.async({ listener, max_conns, mode, stats }(io : Io) => {
@@ -1415,7 +1415,7 @@ test("wire: a HEAD response ignores its Content-Length and carries the tail", {
 // into the dropped client (a heap use-after-free; VBD V3 review,
 // 2026-10-25). The exchange is now a scoped child of the fetch, aborted with
 // it, so the server sees the connection close.
-_serve_until_hangup :: (fn(sink(listener) : TcpListener, io : Io) -> Impl(Future(i32)))(
+_serve_until_hangup :: (fn(listener : TcpListener, io : Io) -> Impl(Future(i32)))(
   io.async({ listener }(io : Io) => {
     stream := io.await(listener.accept(io)).expect("_serve_until_hangup: unexpected exception");
     mut(buf) := ArrayList(u8).with_capacity(usize(4096));
