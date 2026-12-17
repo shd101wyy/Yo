@@ -6,7 +6,7 @@ Found 2026-12-16 by the v0.2.90 `wire` lane (COROUTINES C-4) in `std/http/wire.y
 
 ## Reproducer
 
-[`repros/2026-12-16-coro-resume-binding-scope-reaches-later-yields.yo`](repros/2026-12-16-coro-resume-binding-scope-reaches-later-yields.yo):
+[`repros/2026-12-16-coro-resume-binding-scope-reaches-later-yields.yo`](../repros/2026-12-16-coro-resume-binding-scope-reaches-later-yields.yo):
 
 ```yo
 { ArrayList } :: import("std/collections/array-list");
@@ -55,3 +55,12 @@ Two judgments in `src/evaluator/builtins/gen.yo` combine:
 ## Recommendation
 
 Judge a reference binding by its own slot type (a `&T` has no drop; `t_slot_is_borrow` tells it apart), and seed the nested block's end from the block itself (`_max_char_in(&x, module_path, u32(0))`, or the block's last token). Either alone repairs the reproducer; both are wrong. The test is the reproducer as an accepted `tests/coroutines.test.yo` case, plus a negative twin in which a value with drop glue that carries ρ (C16's `coro-arg-holder-dropped-after-yield`) is still E0942, with the corpus re-run in `target` mode.
+
+## Fix
+
+Both judgments, in `src/evaluator/builtins/gen.yo`:
+
+- **A reference has no drop.** The declaration arm of `_taint_walk` judged the binding's drop by the type of its right side, and a projection call (a `yield` at a reference resume type, a call of a `-> &T` function) is typed as its pointee. `_value_drop_reads(e, t)` answers no for a projection call, whose value is a reference whatever its pointee; the declaration arm and a ρ-temporary (`_note_rho_temp`) ask it. A binding's own slot type (`_drop_reads(&variable_slot_type(v))`, the assignment and `match`-arm arms) was already a reference's.
+- **A nested block ends at its own end.** `_collect_drop_scopes` seeds the nested block's end from the block itself, `_max_char_in(&x, module_path, u32(0))`, so a binding of a loop body is in scope to that body's last token. An exit after the block no longer counts it as dropped.
+
+Tests: `tests/coroutines.test.yo` ("a resume binding in a loop is in scope to its loop body's end"): the reproducer; `_coro_count_in_one_loop`, a reference binding whose own loop body holds a `yield` and then a `return` (the first judgment alone); `_coro_watch_then_count`, a `Watcher` that carries the origin and has a `Drop`, dropped at the end of the first loop's body before the second loop's `return` (the second judgment alone; it runs, and the watcher is read once); and the negative twin, the same `Watcher` with a `yield` after it in its own block, still E0942. Each of the three programs was E0942 with the v0.2.89 seed and with the v0.2.90 union binary (`a52659cc0`).

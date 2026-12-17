@@ -1134,3 +1134,21 @@ test("next() on a generic function's or method's generator result", {
   mut(gr) := _gen_refs(&bag.xs);
   assert(match(gr.next(), .Some(r) => (r.* == i32(4)), .None => false), "a generic free function yielding references");
 });
+// An unsized operand before a `yield` in a later operand is held across it as
+// its fat pointer: its frame slot was typed `[u8]`, a flexible array member in
+// the middle of the frame
+// (issues/fixed/2026-12-16-a-coro-whose-resume-type-is-a-slice-reference-emits-invalid-c.md).
+_gen_slice_and_unit :: (fn(xs : &[u8], u : unit) -> usize)(xs.len());
+_gen_slice_lens :: (fn(xs : &[u8]) -> Impl(Iterator(Item := usize)))(
+  gen({ xs }() => {
+    n := _gen_slice_and_unit(xs, yield(usize(1)));
+    yield(n);
+  })
+);
+test("an unsized operand before a yield in a later operand is held as its fat pointer", {
+  a := [u8(1), u8(2), u8(3)];
+  mut(g) := _gen_slice_lens(unsize(&a));
+  assert(g.next() == Option(usize).Some(usize(1)), "1");
+  assert(g.next() == Option(usize).Some(usize(3)), "the slice's length, read after the resume");
+  assert(g.next() == Option(usize).None, "done");
+});

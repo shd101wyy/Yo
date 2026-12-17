@@ -350,6 +350,32 @@ test("`r = h.r` re-points to the reference a field holds, and `a := h.r` copies 
   });
   assert(r.y == i32(20), "re-pointed around a loop");
 });
+// A reference to an unsized pointee is the fat pair itself: its re-point
+// stores the new pair, from a reference value, a projection call, or a lend
+// of a place
+// (issues/fixed/2026-12-16-an-unsized-reference-binding-cannot-be-re-pointed.md).
+bs_ra_slice :: (fn(xs : &[u8]) -> &[u8])(xs);
+bs_ra_str :: (fn(s : &str) -> &str)(s);
+test("a `&[T]` or `&str` binding re-points to another slice (P1b-1b)", {
+  a := [u8(1), u8(2), u8(3)];
+  b := [u8(4), u8(5)];
+  sa := unsize(&a);
+  sb := unsize(&b);
+  mut(w) := sa;
+  assert(w.len() == usize(3), "a");
+  w = sb;
+  assert(w.len() == usize(2), "a reference value");
+  w = bs_ra_slice(sa);
+  assert(w.len() == usize(3), "a projection call");
+  w = unsize(&b);
+  assert(w(usize(1)) == u8(5), "a lend of a place");
+  t1 := "abcd";
+  t2 := "pqr";
+  mut(s) := bs_ra_str(t1);
+  assert(s.len() == usize(4), "abcd");
+  s = bs_ra_str(t2);
+  assert(s.len() == usize(3), "a str projection call");
+});
 test("`r = t` with `t` holding a `&mut` moves it into `r` (P1b-1b)", {
   mut(p) := Point(x : i32(1), y : i32(10));
   mut(q) := Point(x : i32(2), y : i32(20));
