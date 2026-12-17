@@ -66,3 +66,7 @@ the compiler resolves first; nothing resolves `as`).
 
 `tests/reserved-builtin-names.test.yo`: "a function named quote or as is an ordinary function" — `as` binds and is
 called, and the reproducer above reports the `for`-binding E0908 for a callee named `quote`.
+
+`tests/basic.test.yo`'s "every plain-named builtin is reserved for bindings" still expected `as := 8` to be E0407;
+the v0.2.91 integration chain's language suite failed that batch to compile (`error: "names a builtin"` at the
+expectation) once `as` was unreserved. The line is gone and the comment above it says why.
