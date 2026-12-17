@@ -108,3 +108,24 @@ test("a name that only starts with a reserved word is ordinary", {
   logical := i32(4);
   assert((law_ + old_value + i32s + logical) == i32(10), "four ordinary locals");
 });
+// `as` and `quote` name no builtin (the cast and the quote layer are deleted):
+// a function may take either name, and the mutation summary follows a call of
+// it like any other callee
+// (issues/fixed/2026-12-17-the-mutation-summary-still-treats-quote-and-as-as-builtin-heads.md).
+as :: (fn(x : i32) -> i32)(x + i32(1));
+test("a function named as is an ordinary function", {
+  assert(as(i32(1)) == i32(2), "`as` binds and is called");
+});
+_RNP :: struct(s : ArrayList(i32));
+quote :: (fn(xs : &mut ArrayList(i32)) -> unit)(xs.push(i32(1)));
+_quote_wrapper :: (fn(xs : &mut ArrayList(i32)) -> unit)(quote(xs));
+comptime_expect_error(
+  _quote_through_a_for_binding :: (fn() -> unit)({
+    mut(ps) := ArrayList(_RNP).new();
+    ps.push(_RNP(s : ArrayList(i32).new()));
+    for(&ps, p => {
+      _quote_wrapper(&mut p.s);
+    });
+  }),
+  "is a `match` or `for` binding, which borrows its value"
+);

@@ -41,9 +41,7 @@ static inline void __yo_rc_weak_release(void* ptr) {
   if (w == __YO_WEAK_DEAD) __yo_rc_free(ptr);
 }
 // The payload is alive while the strong count is non-zero and the cell is not
-// dead. The collector runs user code (a Drop in its dispose pass) only after
-// every live cell's count is restored, and a cell it is freeing has a strong
-// count of 0 then, so the count answers during a collection too.
+// dead.
 static inline bool __yo_rc_weak_upgrade(void* ptr) {
   __yo_rc_prefix_t* h = (__yo_rc_prefix_t*)ptr;
   if ((h->borrow_count & __YO_WEAK_DEAD) || (h->ref_count & __YO_RC_COUNT) == 0) return false;
@@ -64,10 +62,10 @@ static inline size_t __yo_rc_weak_weak_count(void* ptr) {
 }
 // ArcWeak(T): the same word on an Arc cell, which other threads update at the
 // same time, read and written atomically. An upgrade takes a strong count
-// only while it is non-zero (an Arc cell is never collected, so a zero
-// strong count is the payload gone); the strong side, after the payload's
-// drop, sets the dead bit with one RMW, and a release frees when its RMW
-// turned the word into the bit alone, so the two sides agree on one free.
+// only while it is non-zero (a zero strong count is the payload gone); the
+// strong side, after the payload's drop, sets the dead bit with one RMW, and a
+// release frees when its RMW turned the word into the bit alone, so the two
+// sides agree on one free.
 static inline void __yo_arc_weak_retain(void* ptr) {
   _Atomic uint16_t* w = (_Atomic uint16_t*)&((__yo_rc_prefix_t*)ptr)->borrow_count;
   uint16_t cur = atomic_load_explicit(w, memory_order_relaxed);

@@ -12,7 +12,7 @@
 { Token } :: import("../../token.yo");
 { Variable, Environment, variable_moved_at_cleanup_point, variable_consumed_at_branch_end, get_variables_from_env } :: import("../../env.yo");
 { is_unit_type, is_some_type } :: import("../../types/guards.yo");
-{ expr_info_early_return_only_deferred_drop_expressions, some_resolution, scope_variables, scope_release_mode, scope_release_note_mismatch, is_fnonce_capture_drop, is_arm_keep_drop, arg_move_region_holds } :: import("../../expr-info.yo");
+{ some_resolution, scope_variables, scope_release_mode, scope_release_note_mismatch, is_fnonce_capture_drop, is_arm_keep_drop, arg_move_region_holds } :: import("../../expr-info.yo");
 { TypeValue, t_slot_pointee, t_slot_is_borrow, fn_result_pointee, fn_result_is_ref } :: import("../../types/definitions.yo");
 { type_is_sized } :: import("../../types/utils.yo");
 { FunctionGenerationContext, FusedSiteExit, resolve_var_name_in_context, sm_owns_fnonce_captures } :: import("../functions/context.yo");
@@ -149,12 +149,6 @@ _variable_moved_before_cleanup_point :: (fn(v : &Variable, cleanup_expr : &AstEx
   });
   variable_moved_at_cleanup_point(v, _get_last_comparable_token_in_expr(cleanup_expr, ast_expr_token(cleanup_expr)))
 });
-/// Whether `v`'s consumption token lies in the same token stream as the
-/// cleanup point `cleanup_expr`, so the two can be ordered at all. A variable
-/// with no consumption token is trivially ordered (nothing to compare).
-_consumption_is_ordered_against_cleanup_point :: (fn(v : &Variable, cleanup_expr : &AstExpr) -> bool)(
-  match(v.*.*.consumed_at_token(), .Some(ct) => _tokens_are_comparable(&ct, ast_expr_token(cleanup_expr)), .None => true)
-);
 /// Resolve which in-scope variable a pending drop targets at a cleanup point.
 /// Prefer the id match; on absence decide by declaration position (a target
 /// declared AFTER the cleanup point is the shadowing-bug case → skip).
@@ -825,7 +819,7 @@ generate_return :: (fn(expr : &AstExpr, indent : &String, context : &mut Functio
           // local — it was hoisted into the state struct as `sm->var_<id>` — so
           // emitting the bare name produces `sm->result = results;` with
           // `results` undeclared, for any `return(<local>)` in an async body
-          // that also awaits later. `_resolve_var_name_in_context` returns the
+          // that also awaits later. `resolve_var_name_in_context` returns the
           // name unchanged when it really is a C temp, so this is safe for both.
           // See issues/fixed/async-await-in-nested-match-arms.md.
           result_code := if(

@@ -38,17 +38,14 @@ pragma(Pragma.AllowUnsafe);
 { format_error_message_with_help, with_code } :: import("../../error.yo");
 { E_TWO_FUTURES_ONE_SLOT, E_ERASED_FUTURE_RESULT } :: import("../../diagnostics.yo");
 { AstExpr, ast_expr_token, ast_expr_id, ast_expr_is_fn_call, ast_expr_is_fn_call_of, BK_BEGIN, BF_GEN, BF_CORO, BF_YIELD, ast_call_args_unmarked, ast_expr_to_string } :: import("../../expr.yo");
-{ ExprInfo, ExprInfoTable, expr_info_table_get, lookup_io_builtin_call, lookup_lowering, scope_variables, some_resolution } :: import("../../expr-info.yo");
+{ ExprInfo, ExprInfoTable, expr_info_table_get, lookup_io_builtin_call, scope_variables, some_resolution } :: import("../../expr-info.yo");
 { TypeValue, t_slot_pointee } :: import("../../types/definitions.yo");
 { codegen_tables_enabled, debug_knob } :: import("../../utils.yo");
-{ Variable, Environment, get_variables_from_env } :: import("../../env.yo");
 {
   SuspensionKind,
-  SuspensionKindSet,
   SuspendableBodyFacts,
   io_async_body_facts,
   SuspensionPoint,
-  SuspensionCapturedVariable,
   SuspensionAnalysisResult
 } :: import("../shared/suspension-analysis-types.yo");
 { t_unit, t_never } :: import("../../types/creators.yo");
@@ -61,8 +58,7 @@ pragma(Pragma.AllowUnsafe);
   CapturedVariableKind,
   AwaitPoint,
   CapturedVariable,
-  AwaitAnalysisResult,
-  await_analysis_result_empty
+  AwaitAnalysisResult
 } :: import("./await-analysis-types.yo");
 {
   extract_future_trait_from_type,
@@ -706,152 +702,6 @@ register_gen_yield_analysis :: (fn(func_id : &String, result : &AwaitAnalysisRes
 get_gen_yield_analysis :: (fn(func_id : &String) -> Option(AwaitAnalysisResult))(
   g_gen_yield_analysis.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).cloned())
 );
-// ---------------------------------------------------------------------------
-// collect_variable_bindings_ — recursive variable declaration collector
-// ---------------------------------------------------------------------------
-/// Recursively collects variable binding declarations from an expression.
-/// Used by `get_local_variables_from_body` to discover all locals for
-/// async state machine generation.
-///
-///
-///
-/// Note: does NOT use early `return` for the binding check — control must
-/// always reach the recursive calls at the bottom of the FnCall arm.
-collect_variable_bindings_ :: (
-  fn(
-    expr : &AstExpr,
-    variables : &mut ArrayList(CapturedVariable),
-    seen : &mut HashMap(String, bool),
-    get_info : &Impl(Fn(e : &AstExpr) -> Option(ExprInfo))
-  ) -> unit
-)(
-  match(
-    expr,
-    Rc(.Atom(_, _)) => (),
-    Rc(.FnCall(_, func_box, Rc(args), _, _)) => {
-      // Check if this is a "let" or ":=" binding declaration
-      func_is_binding := match(
-        func_box,
-        Rc(.FnCall(_, _, _, _, _)) => false,
-        Rc(.Atom(_, ftok)) => (
-          (ftok.*.*.value.* == "let") || (ftok.*.*.value.* == ":=")
-        )
-      );
-      if(func_is_binding && (args.len() >= usize(2)), {
-        name_arg_opt := args.get(usize(0)).cloned();
-        match(
-          name_arg_opt,
-          .None => (),
-          .Some(name_arg) => {
-            // name_arg must be an Identifier Atom with expression info
-            match(
-              name_arg.clone(),
-              Rc(.FnCall(_, _, _, _, _)) => (),
-              Rc(.Atom(_, name_tok)) => {
-                if(name_tok.*.kind == TokenKind.Identifier, {
-                  var_name := name_tok.*.value.*.clone();
-                  // Get the type from the second argument (the value being bound)
-                  match(
-                    args.get(usize(1)).cloned(),
-                    .None => (),
-                    .Some(val_arg) => {
-                      match(
-                        &get_info(val_arg.clone()),
-                        .None => (),
-                        .Some(val_info) => {
-                          var_type := val_info.ty();
-                          // Look up the variable in the name_arg's environment
-                          match(
-                            &get_info(&name_arg),
-                            .None => (),
-                            .Some(name_info) => {
-                              vars := scope_variables(
-                                ast_expr_id(&name_arg),
-                                &name_info.env(),
-                                var_name.clone()
-                              );
-                              n_vars := vars.len();
-                              if(n_vars > usize(0), {
-                                match(
-                                  vars.get(n_vars - usize(1)).cloned(),
-                                  .None => (),
-                                  .Some(variable) => {
-                                    match(
-                                      variable.*.is_owning_the_same_rc_value_as(),
-                                      .Some(_) => (),
-                                      .None => {
-                                        if(!variable.*.is_compile_time_only() &&
-                                          !seen.contains_key(variable.*.id().to_string()), {
-                                          cv := CapturedVariable(
-                                            base : SuspensionCapturedVariable(
-                                              id : variable.*.id().to_string(),
-                                              name : var_name.clone(),
-                                              ty : var_type.clone(),
-                                              is_owning_the_same_rc_value_as :
-                                                Option(Rc(SuspensionCapturedVariable)).None,
-                                              decl_site : `${variable.*.token.*.module_path.*}:${variable.*.token.*.row.to_string()}:${variable.*.token.*.column.to_string()}`
-                                            ),
-                                            kind : CapturedVariableKind.Local,
-                                            is_owning_the_same_rc_value_as :
-                                              Option(Rc(CapturedVariable)).None
-                                          );
-                                          variables.push(cv);
-                                          seen.insert(variable.*.id().to_string(), true);
-                                        });
-                                      }
-                                    );
-                                  }
-                                );
-                              });
-                            }
-                          );
-                        }
-                      );
-                    }
-                  );
-                });
-              }
-            );
-          }
-        );
-      });
-      // Always recurse into the function expression
-      recur(&func_box.*, variables, seen, get_info);
-      // Always recurse into each argument
-      n_args := args.len();
-      (ai : usize) = usize(0);
-      while(ai < n_args, {
-        arg := match(
-          args.get(ai).cloned(),
-          .None => {
-            break;
-          },
-          .Some(a) => a
-        );
-        recur(&arg, variables, seen, get_info);
-        ai = (ai + usize(1));
-      });
-    }
-  )
-);
-// ---------------------------------------------------------------------------
-// get_local_variables_from_body
-// ---------------------------------------------------------------------------
-/// Gets the local variable declarations from a function body.
-/// Used by async codegen to determine which variables need state-machine fields.
-///
-///
-get_local_variables_from_body :: (
-  fn(
-    body : &AstExpr,
-    get_info : &Impl(Fn(e : &AstExpr) -> Option(ExprInfo))
-  ) -> ArrayList(CapturedVariable)
-)({
-  variables := ArrayList(CapturedVariable).new();
-  seen := HashMap(String, bool).new();
-  collect_variable_bindings_(body, &mut variables, &mut seen, get_info);
-  variables
-});
 // ---------------------------------------------------------------------------
 // Exports
 // ---------------------------------------------------------------------------
@@ -1763,6 +1613,5 @@ export(
   analyze_yield_points,
   analyze_yield_points_in_table,
   register_gen_yield_analysis,
-  get_gen_yield_analysis,
-  get_local_variables_from_body
+  get_gen_yield_analysis
 );

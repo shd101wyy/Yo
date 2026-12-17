@@ -515,11 +515,9 @@ export(main);
 | A capability the function calls and gets an answer from | a handler: a trait value passed as a parameter ([CAPABILITIES.md](./CAPABILITIES.md#handlers)) |
 | An operation whose answer arrives later | a coroutine that yields the request; the holder answers ([CAPABILITIES.md](./CAPABILITIES.md#handlers-that-suspend)) |
 
-A coroutine is not an effect handler. A handler is found by a lookup from a
-callee and may resume a continuation any number of times; here only the body
-suspends, only the holder of the value resumes it, and a resume returns to the
-statement after the call. No function suspends because of a parameter's type.
-std has no adapter from a coroutine to an `Iterator`: an iterator written from
+Only the body of a coroutine suspends, only the holder of the value resumes it,
+and a resume returns to the statement after the call. No function suspends
+because of a parameter's type. std has no adapter from a coroutine to an `Iterator`: an iterator written from
 a body is a `gen`.
 
 ## Diagnostics

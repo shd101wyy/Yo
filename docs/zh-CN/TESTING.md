@@ -20,7 +20,7 @@ test("Test description", {
 });
 
 // Io 通过 `io` 自动注入到所有测试体中
-test("With effects", {
+test("With io", {
   io.await(sleep(u64(1000), io));
 });
 ```
