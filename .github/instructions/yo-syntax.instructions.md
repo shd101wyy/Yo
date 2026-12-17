@@ -1360,8 +1360,11 @@ while(i < n, {
 - Pragmas: `pragma(Pragma.Verify);` is strict: every function of the module must be proved (`ok`), and any
   other outcome, `assumed()` included, is a compile error; `pragma(Pragma.VerifyOrAssert);` proves and falls
   back to the run-time assert when the solver budget runs out. What has no run-time assert fails in every mode
-  unless `ok` ("no fallback, no pass", DEFAULT_ON_VERIFICATION D14): a `law`, a `lemma` (an `assumed()` one
-  passes), a recursive `logic` function's termination and an `ensures` that cannot run. No pragma removes a check: every clause that
+  unless `ok` ("no fallback, no pass", DEFAULT_ON_VERIFICATION D14, D17): a `law`, a `lemma` (an `assumed()` one
+  passes), a recursive `logic` function's termination, an `ensures` that cannot run, a call's obligation for a
+  callee `requires` that cannot run (or a lemma's), an `impl-variance@` obligation, and a coroutine's `yields`
+  or `completes` clause that cannot run (accepted in either verify pragma; an `accepts` that cannot run is
+  E0948). A body the walk cannot enter still fails on such a call. No pragma removes a check: every clause that
   can run is asserted in every mode, and only `yo compile --proved-checks erase` drops a check whose proof
   rests on nothing unchecked (default `keep`).
 - Refinement aliases live in `std/spec/` (`NonZero`, `Bounded`, `Positive`, …); run-time gates

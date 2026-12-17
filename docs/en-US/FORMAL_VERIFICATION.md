@@ -875,17 +875,35 @@ the module, `verify+` included:
 - a `law` and a `lemma`, which never run;
 - the termination (`decreases`) of a recursive `logic` function, which never
   runs either;
-- an `ensures` clause that cannot run (above): no assert was spliced for it.
+- an `ensures` clause that cannot run (above): no assert was spliced for it;
+- a call's obligation for its callee's `requires` when nothing checks that
+  clause at the callee's entry: the clause cannot run, or the callee is a
+  `lemma`;
+- an impl's contract against its trait's (the `impl-variance@` report): no
+  run-time check compares them;
+- a coroutine's `yields` or `completes` clause that cannot run: no check is
+  spliced at its sites. Such a clause is accepted only in a module the
+  verifier proves; anywhere else it is E0948, and an `accepts` clause that
+  cannot run is E0948 everywhere.
 
 Each fails the run when it is not `ok`: `unproven`, `infeasible`,
-`solver-error`, or a body the walk cannot enter. An `ensures` that cannot run
-fails only when it is the clause that did not prove: a function whose
-unproved clause runs keeps that clause's assert and passes with the note
-`(verify+ fallback: the runtime assert stays)`. The report says why instead:
-`(no run-time fallback: a lemma never runs, so it fails unless proved)`, and
-the JSON entry carries `"no_fallback"` (`law`, `lemma`, `logic` or
-`ensures#N`). An `assumed()` lemma, an axiom, is the one exception: it is
-trusted and counted as `assumed`.
+`solver-error`, or a body the walk cannot enter. A function whose body the
+walk cannot enter owes the calls in it all the same: a call there to a
+callee whose `requires` nothing checks fails the function, as an `ensures`
+that cannot run does. An `ensures` that cannot run fails only when it is the
+clause that did not prove: a function whose unproved clause runs keeps that
+clause's assert and passes with the note
+`(verify+ fallback: the runtime assert stays)`, and an unproved call to a
+callee whose `requires` runs keeps the callee's entry assert. The report says
+why instead: `(no run-time fallback: a lemma never runs, so it fails unless
+proved)`, and the JSON entry carries `"no_fallback"` (`law`, `variance`,
+`lemma`, `logic`, `ensures#N`, `yields#N`, `completes#N`, or
+`requires#N@row:col` for the call at `row:col`). An `assumed()` lemma, an
+axiom, is the one exception: it is trusted and counted as `assumed`.
+
+The rule binds a run that has a solver. Without one nothing is proved, and a
+`verify+` module passes `check`, `compile` and `build` with the one line that
+says so; `--require-solver`, which CI passes, fails such a run instead.
 
 A run-time `ensures` is checked on every exit: on the body's value and on
 each `return(...)` that leaves the function (a `return` inside a nested
@@ -1097,9 +1115,11 @@ The outcome vocabulary is `ok`, `assumed`, `outside-subset`, `unproven`,
 | `solver-error` | the solver could not run or answered with an error | passes (runtime assert) | fails |
 | `subset-error` | a contracted body uses a construct outside the subset (`cannot verify: <construct>`) | passes (runtime assert) | fails |
 
-A `law`, a `lemma`, a recursive `logic` function and a function whose
-unproved `ensures` cannot run follow the strict column in every module: nothing
-runs them, so they have no runtime assert to keep
+A `law`, a `lemma`, a recursive `logic` function, a trait-variance report,
+and a function that owes a proof nothing checks at run time and did not prove
+it (an `ensures`, `yields` or `completes` clause that cannot run, a callee's
+`requires` that cannot run) follow the strict column in every module: they
+have no runtime assert to keep
 ([No fallback, no pass](#no-fallback-no-pass)). An `assumed()` lemma passes.
 
 `vacuous` is not an outcome. It marks an `ok` function that generated no
