@@ -1,0 +1,81 @@
+// The recursion-clique prepass on a larger graph (EP14,
+// plans/backlog/EVALUATOR_PERFORMANCE.md): `walk_a` .. `walk_d` are one
+// strongly connected component with nested cycles (a -> b -> c -> d -> a,
+// b -> c -> d -> b, a -> c -> d -> a), `ping` and `pong` a second clique
+// whose members sit between theirs in the file, and `enter` calls into the
+// first clique from outside it. Every clique edge decreases the callee's
+// measure, so every function proves. `enter` has no `decreases`: placed in
+// a clique by mistake, its call would be a subset error
+// ("recursion (requires decreases(...) in the signature)").
+// `VerifyOrAssert`, as in mutual-recursion.yo: the `ensures` clauses are
+// vehicles for the walk and are `trivial`.
+pragma(Pragma.VerifyOrAssert);
+
+enter :: (
+  fn(
+    n : u64,
+    ensures((r == true) || (r == false))
+  ) -> (r : bool)
+)(
+  walk_a(n)
+);
+
+walk_a :: (
+  fn(
+    n : u64,
+    ensures((r == true) || (r == false)),
+    decreases(n)
+  ) -> (r : bool)
+)(
+  if(n == u64(0), true, if(n == u64(1), walk_b(n - u64(1)), walk_c(n - u64(1))))
+);
+
+ping :: (
+  fn(
+    n : u64,
+    ensures((r == true) || (r == false)),
+    decreases(n)
+  ) -> (r : bool)
+)(
+  if(n == u64(0), true, pong(n - u64(1)))
+);
+
+walk_b :: (
+  fn(
+    n : u64,
+    ensures((r == true) || (r == false)),
+    decreases(n)
+  ) -> (r : bool)
+)(
+  if(n == u64(0), false, walk_c(n - u64(1)))
+);
+
+walk_c :: (
+  fn(
+    n : u64,
+    ensures((r == true) || (r == false)),
+    decreases(n)
+  ) -> (r : bool)
+)(
+  if(n == u64(0), true, walk_d(n - u64(1)))
+);
+
+pong :: (
+  fn(
+    n : u64,
+    ensures((r == true) || (r == false)),
+    decreases(n)
+  ) -> (r : bool)
+)(
+  if(n == u64(0), false, ping(n - u64(1)))
+);
+
+walk_d :: (
+  fn(
+    n : u64,
+    ensures((r == true) || (r == false)),
+    decreases(n)
+  ) -> (r : bool)
+)(
+  if(n == u64(0), false, if(n == u64(1), walk_a(n - u64(1)), walk_b(n - u64(1))))
+);
