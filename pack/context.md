@@ -161,6 +161,8 @@ export(main);
   (`String`, collections, `Box`, `Rc`, `Arc` and types holding them) copies
   only through `x.clone()`. Move-only (no `Clone`, or a `Drop` impl: files,
   locks, `&mut T`) never copies.
+  `x.clone()` on a `x : &T` gives a `T` (a reference is copied by naming it,
+  `y := x`; a non-`Clone` `T` is E0610).
 - **The last use moves.** `y := x`, a by-value argument, a store, a capture
   and a return move a non-`Copy` value; a later use is E0901, whose help names
   the repair. There are no partial moves: copy the field, borrow it, or move
