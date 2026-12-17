@@ -1,0 +1,33 @@
+// An enum payload carries its sort into the verifier
+// (issues/fixed/2026-12-15-an-enum-payload-carries-no-sort-in-the-verifier-a-binder-is-one-bit-wide-and-a-list-behind-an-option-is-an-int.md).
+// The binder of `.Some(i)` indexes a list and divides at its declared 64
+// bits, and a reference to a list as a payload is a list. Each was a
+// `solver-error`: the binder read as one bit wide, the reference's accessor
+// was declared over `Int`. The twin whose index is not known to be in bounds
+// is tests/spec/fixtures/negative/enum-payload-index-unbounded.yo.
+pragma(Pragma.Verify);
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+
+// An enum payload binder as a list index.
+at_payload :: (
+  fn(xs : &ArrayList(i32), o : Option(usize), requires(match(o, .Some(i) => (i < xs.len()), .None => true))) -> (r : i32)
+)(match(o, .Some(i) => xs(i), .None => i32(0)));
+
+// An enum payload binder as a divisor.
+by_payload :: (
+  fn(
+    o : Option(usize),
+    requires(match(o, .Some(i) => (i > usize(0)), .None => true)),
+    ensures(match(o, .Some(i) => (r == (usize(10) / i)), .None => (r == usize(0))))
+  ) -> (r : usize)
+)(match(o, .Some(i) => (usize(10) / i), .None => usize(0)));
+
+// A reference to a list as an enum payload.
+len_or_zero :: logic(
+  (fn(o : Option(&ArrayList(i32))) -> usize)(match(o, .Some(xs) => xs.len(), .None => usize(0)))
+);
+
+len_of :: (fn(o : Option(&ArrayList(i32))) -> unit)({
+  assert(len_or_zero(o) == len_or_zero(o));
+});

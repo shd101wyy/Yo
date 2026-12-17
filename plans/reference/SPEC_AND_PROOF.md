@@ -376,7 +376,7 @@ Order against [`DEFAULT_ON_VERIFICATION.md`](../backlog/DEFAULT_ON_VERIFICATION.
 4. **Hiding a body** (`opaque` and `reveal`, Verus's `closed`) and **a `logic` function without a body** (an uninterpreted function). Trigger: a measured query the unfolding leaves `unknown`, or std wanting to hide a representation.
 5. **A vacuous law.** `p23`: a law about a function that never returns is `ok` under `--strict`. It is true as a statement about contracts and misleading as a green line. The feasibility probe of `DEFAULT_ON_VERIFICATION.md` S2 is the fix; the law exception of §4.2 should not outlive S2 unprobed.
 6. **`verify+` and erased code.** `p24`: under `Pragma.VerifyOrAssert` a caller that cites a lemma is a subset error today ("definition-time evaluation did not complete") and the run exits 0. This belongs to S0's both-modes sweep; PR 3's capping rule assumes S0 has made the lemma layer work in `verify+`.
-7. **Mutable ghost state.** `ghost(x = e)` on a ghost binding is not accepted today and not proposed. Trigger: a proof that needs an accumulator outside a lemma body.
+7. **Mutable ghost state.** Decided (VERDICTS-122): `ghost(mut(g) := e)` and `ghost(g = e)` are E0929 in 0.3.0. Trigger to build WY4's form, in 0.3.x: a proof in `std/` or `tests/spec/` whose loop needs a value that is not a `logic` function of the loop's variables and that an `exists` invariant leaves `unproven`.
 8. **Does diagnostic 9 apply to an `assert` predicate in a verify-mode body?** *Judgment:* yes, it is a spec context there; PR 1a confirms what the strip pass does with such an assert before deciding.
 
 ## 11. Probes

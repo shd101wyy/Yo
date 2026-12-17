@@ -38,8 +38,22 @@ The captured query (`--solver-path` a script that copies each `.smt2`) has the s
 
 ## Fix
 
-Not fixed here. A callee that is not part of a recursion clique can be encoded without a quantifier: inlined at the call (as `_logic_fn_inline_term` does for a `logic` function without `decreases`), or declared with `define-fun`, which z3 expands. The axiom stays for a recursive callee with `decreases`.
+Fixed on `v0291/s2-verifier` (v0.2.91). `_logic_fn_app_term` (`src/verifier/vc.yo`) now declares a function
+without `decreases` with its definition, `(define-fun f ((__yo_gfp0 S0) …) R body)`, instead of
+`(declare-fun f …)` plus the quantified axiom; such a function does not recurse (a transparent callee that
+reaches itself without `decreases` is refused before). z3 expands a `define-fun` at each application, so a
+query through the callee stays quantifier-free and a false goal comes back `sat` with a model. The
+definition is pushed after the body's own callees are declared, so it only names earlier symbols.
+`VcFunDecl` carries the definition (`definition : Option(VcFunDef)`, `src/verifier/terms.yo`), and
+`encode_fun_decl` renders it. As with an axiom, a query whose declarations do not cover a constant the body
+names keeps only the signature (`_fun_decl_for_query`). A function with `decreases` (a recursive `logic`
+function, a recursive transparent callee) keeps the triggered axiom (R2).
+
+The reproducer is now `refuted` in about 5 s: `first = #x0000000000000000`.
 
 ## Test
 
-To land with the fix: a case in `tests/internal/verifier-negative.test.yo` over the reproducer above, expecting `exits` refuted with `first` in the counter-example. `tests/spec/fixtures/negative/coro-completes-violated.yo` gives its `_check` a contract meanwhile, so its three refutations do not depend on this.
+`tests/spec/fixtures/negative/transparent-callee-false-ensures.yo` (the reproducer) and its case in
+`tests/internal/verifier-negative.test.yo` ("a false ensures through a transparent callee that does not
+recurse is refuted, naming the input"), expecting `exits` refuted with `first = ` in the counter-example.
+Before the fix it was `unproven` (rlimit exhausted after 24–90 s).
