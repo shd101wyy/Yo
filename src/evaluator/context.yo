@@ -2978,13 +2978,8 @@ walk_pending_def_at :: (fn(walk : &ModuleWalk, index : usize) -> Option(PendingD
 /// block's members.
 _def_declares :: (fn(d : &PendingDef, name : &String) -> bool)({
   if(d.*.*.name == name.*, return(true));
-  ms := d.*.*.members();
-  (m : usize) = usize(0);
-  while(m < ms.len(), {
-    if(ms(m) == name.*, return(true));
-    m = (m + usize(1));
-  });
-  false
+  // The member list is read in place, not copied per question.
+  d.*.*.live.with({ name : &name.* }(l) => l.members.contains(name))
 });
 _find_def_by_name :: (fn(defs : &ArrayList(PendingDef), name : &String, is_impl : bool) -> Option(PendingDef))({
   (found : Option(PendingDef)) = Option(PendingDef).None;
@@ -2992,7 +2987,7 @@ _find_def_by_name :: (fn(defs : &ArrayList(PendingDef), name : &String, is_impl 
   while((i < defs.len()) && found.is_none(), {
     match(
       defs.get(i).cloned(),
-      .Some(d) => if((d.*.is_impl == is_impl) && _def_declares(&d, name.clone()), {
+      .Some(d) => if((d.*.is_impl == is_impl) && _def_declares(&d, name), {
         found = Option(PendingDef).Some(d);
       }),
       .None => ()
