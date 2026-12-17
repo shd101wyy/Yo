@@ -498,7 +498,11 @@ export(main);
 - **Form.** A clause that is part of a larger predicate, names something other
   than the labelled result, sits on a function whose body does not end in the
   `coro` expression, reads what it may not, or cannot run as a check is
-  E0948. A clause on a hand-written coroutine (a struct with an `impl` of
+  E0948. A `yields` or `completes` clause that cannot run is the exception in
+  a module the verifier proves (either verify pragma): no site checks it, and
+  the build fails unless the verifier proves it at every site (DEFAULT_ON_
+  VERIFICATION D17). An `accepts` clause that cannot run is E0948 everywhere.
+  A clause on a hand-written coroutine (a struct with an `impl` of
   `Coroutine`) is E0948 too: it states its contract on `resume`.
 
 ## Choosing a head

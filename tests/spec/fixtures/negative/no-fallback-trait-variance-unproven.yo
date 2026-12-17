@@ -1,0 +1,26 @@
+// DEFAULT_ON_VERIFICATION D17 (D14 item 2a widened): nothing checks an impl's
+// contract against its trait's at run time, so an unproven trait-variance
+// obligation fails in every proving mode. `m`'s `ensures(r == n)` implies the
+// trait's `count(r) == n`, which is true but needs induction: the solver gives
+// up, and the `impl-variance@` report fails. The member itself proves.
+pragma(Pragma.VerifyOrAssert);
+
+count :: logic(
+  (fn(n : u32, decreases(n)) -> u32)(
+    cond(
+      (n == u32(0)) => u32(0),
+      true => (count(n - u32(1)) + u32(1))
+    )
+  )
+);
+
+Counted :: trait(
+  m : (fn(self : &Self, n : u32, ensures(count(r) == n)) -> (r : u32))
+);
+
+impl(
+  u32,
+  Counted(
+    m : (fn(self : u32, n : u32, ensures(r == n)) -> (r : u32))(n)
+  )
+);
