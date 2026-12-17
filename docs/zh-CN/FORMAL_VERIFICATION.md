@@ -534,11 +534,11 @@ std 中 `ArrayList` 的核心操作（`new`、`with_capacity`、`push`、`insert
 
 ### 证明依赖什么
 
-没有任何东西证明 `assumed()` 契约，而一个任何输入都无法满足的契约，会让调用它之后的每个义务都"得证"。因此验证器向求解器提出两类可满足性问题，并报告每个证明用到了什么：
+调用方的证明假定被调方的 `ensures` 成立，而一次运行只证明其中一部分被调方：`assumed()` 契约是受信的；验证无法进入其函数体的有契约函数是 `runtime-checked`（其子句在每个返回处断言）；被调方可能以 `unproven` 结束；依赖（包括 std）中的函数从不由其使用方证明。一个任何输入都无法满足的契约，会让调用它之后的每个义务都"得证"。因此对于本次运行未证明的每个契约，验证器向求解器提出两类可满足性问题，并报告每个证明用到了什么：
 
-- **契约探测。** 对每个 `assumed()` 函数，一次查询询问：是否存在满足其 `requires` 与参数精化的输入，同时存在满足其 `ensures` 的结果。如果不存在，该函数的结果为 `contradictory`，在所有模式下都是失败。
-- **调用探测。** 每次调用 `assumed()` 函数之后，一次查询询问：加上被调方的 `ensures` 后，调用方的路径是否仍然可满足。如果不可满足、而调用之前可满足，说明该契约与调用方已知的事实矛盾。这条路径上证明的每个义务其实什么都没证明：它的判定为 `infeasible`，所在函数的结果为 `infeasible`，`verify+` 会保留其运行时断言。如果路径在调用之前就已不可满足，那是死代码，探测给出 `dead-path`，不导致任何失败。
-- **`ok` 依赖什么。** `ok` 行会列出其证明用到的 `assumed()` 契约：出现在已证明义务路径上的那些，以及（经由同一次运行中验证的每个被调方）该被调方的证明所用到的那些。
+- **契约探测。** 对本次运行未证明的每个有契约函数，一次查询询问：是否存在满足其 `requires` 与参数精化的输入，同时存在满足其 `ensures` 的结果。如果不存在，该函数的结果为 `contradictory`，在所有模式下都是失败。
+- **调用探测。** 每次调用一个未以 `ok` 结束的被调方之后，一次查询询问：加上被调方的 `ensures` 后，调用方的路径是否仍然可满足。如果不可满足、而调用之前可满足，说明该契约与调用方已知的事实矛盾。这条路径上证明的每个义务其实什么都没证明：它的判定为 `infeasible`，所在函数的结果为 `infeasible`，`verify+` 会保留其运行时断言。如果路径在调用之前就已不可满足，那是死代码，探测给出 `dead-path`，不导致任何失败。调用以 `ok` 结束的被调方不需要探测：它的 `ensures` 已被证明。
+- **`ok` 依赖什么。** `ok` 行会列出其证明用到的 `assumed()` 契约（`rests on assumed: …`）以及本次运行未证明的契约（`rests on run-time checked: …`）：出现在已证明义务路径上的那些，以及（经由同一次运行中已证明的每个被调方）该被调方的证明所用到的那些。
 
 ```yo
 pragma(Pragma.Verify);
@@ -557,6 +557,8 @@ bad :: (fn(x : i32, ensures(r == i32(42))) -> (r : i32))(oracle(x));
 ```
 
 若契约可满足（只有 `ensures(r > x)`），`oracle` 报告为 `assumed … ; contract satisfiable`，而一个在 `ensures(r > x)` 下返回 `oracle(x)` 的调用方报告为 `ok … — 1 obligation(s) proved; rests on assumed: fn@main.yo:2`。
+
+不用 `assumed()` 也一样：给 `oracle` 一个验证无法进入的函数体（对区间的 `for`），矛盾的契约会以同样方式被找出；而可满足的契约让 `oracle` 成为 `runtime-checked`，其调用方报告为 `ok … ; rests on run-time checked: fn@main.yo:2`。
 
 ### 精化类型 —— `refine(T, p)`
 
@@ -622,7 +624,7 @@ SMT 调用（汇总中计入 `folded`，绝不算作查询）。折叠是保守�
 | --- | --- | --- |
 | `runtime`（默认） | 无 pragma | 契约降级为运行期 `assert(...)` —— 现状行为 |
 | `verify`（严格） | `pragma(Pragma.Verify);` | 模块中每个函数都必须是 `ok`，否则 `check`、`compile`、`build` 与 `verify` 都失败：被驳倒、未证明、`assumed`、子集之外的函数体等都算失败（[严格 pragma](#严格-pragma不会悄悄变绿的门禁)） |
-| `verify+` | `pragma(Pragma.VerifyOrAssert);` | 尽力证明；预算耗尽时回退到运行期断言；`assumed` 与子集之外的无契约函数体通过；没有运行期断言的东西未被证明即失败（[没有后备就不通过](#没有后备就不通过)） |
+| `verify+` | `pragma(Pragma.VerifyOrAssert);` | 尽力证明；预算耗尽时回退到运行期断言；`assumed`、子集之外的有契约函数体（`runtime-checked`：其契约在运行期断言）与无契约函数体都通过；无契约函数中被驳倒的自动义务保留其守卫并被报告（[自动义务](#自动义务aorte)）；没有运行期断言的东西未被证明即失败（[没有后备就不通过](#没有后备就不通过)） |
 
 没有哪种模式会移除运行期检查。每种模式都在入口断言每条 `requires`，在每个出口
 断言每条 `ensures`；验证器已证明的检查只有在构建以 `--proved-checks erase`
@@ -933,6 +935,24 @@ a trivial ensures claims nothing about the function`）；在带严格 pragma �
 之外的值，例如浮点数）；`restated`，即形如 `r == e`、而 `e` 正是函数体按原样产出的
 表达式的子句。复述的子句不算平凡，但它没有说出读函数体的人不知道的任何东西。
 
+### 书面规约
+
+每个有函数体的函数都有规约，方式有四种：
+
+- **契约：** 至少一条不平凡的 `ensures` 子句，并由求解器证明或在每个返回处断言；
+- **定义：** 它没有契约，且调用方的证明可以把函数体当作其含义来读（`transparent`：函数体在子集之内，没有循环、没有 panic，也不改变参数）；
+- **trait：** trait 的 `impl` 成员或 trait 的默认实现继承 trait 的契约（观察者的函数体按其定义检查，E0637）；
+- **规约本身：** `logic` 函数、`lemma`、`law`。
+
+以下函数不欠规约：测试文件中的函数、`main`、闭包或在函数体内绑定的函数、没有值可陈述的函数（结果为 `unit`、`Result(unit, E)` 或 `Option(unit)`，且没有 `&mut` 参数），以及结果是挂起的函数（future、生成器、协程）。其余函数都是 `unspecified`（未给出规约），泛型函数也不例外：它的契约以其约束陈述一次，写在定义上。每份报告的 JSON 带有函数的 `name`、`module` 与 `spec_class`，汇总统计 `unspecified`、`transparent`、`by trait` 与 `observers`。
+
+**基线文件。** 在 `yo.toml` 旁（std 则在 std 根目录）有 `spec-baseline.tsv` 的包受此规则约束：一个 `unspecified` 函数或带平凡子句的函数，若文件中没有一行列出它，`check`、`compile`、`build` 与 `verify` 都失败。每个函数一行，`<module>⇥<name>[⇥<reason>]`：相对于包根的模块路径、函数的限定名（`f`、`Type.method`），以及豁免的理由；没有理由的行是待还的债务。`yo verify <path> --write-baseline` 依据一次运行写出该文件，并保留其中已有的理由。该文件只能缩短。
+
+```text
+src/parser.yo	Parser.peek
+src/token.yo	is_operator_char	a byte classifier: the table is its spec
+```
+
 ## 自动义务（AoRTE）
 
 在 verify 模式下，验证器会对每个函数证明**契约没有要求**的东西：
@@ -952,6 +972,15 @@ divide_bugged :: (fn(x : i32, y : i32) -> (r : i32))(x / y);
 refuted  fn@src/math.yo:8 [verify]
     fn@src/math.yo:8/divisor-nonzero: REFUTED  counter-example: y = #x00000000
 ```
+
+在 `verify+` 中，没有契约的函数不会因此失败："某个调用方可能传入坏值"不是该函数的缺陷。它的运行期守卫保留，报告给出位置、反例，以及能让求解器证明掉该守卫的 `requires`：
+
+```text
+  ok       fn@src/math.yo:7 [verify+] — 0 obligation(s) proved; 1 guard(s) kept for a refuted domain
+    fn@src/math.yo:7/divisor-nonzero@8:56: REFUTED  counter-example: y = #x00000000 (guard kept at run time; state the domain with requires(y != i32(0)))
+```
+
+函数只要写了任何 `requires`、`ensures` 或精化，就已说明调用方可以传入什么，因此其中被驳倒的自动义务在所有模式下都失败。
 
 ### 由证明移除的检查：`--proved-checks`
 

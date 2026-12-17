@@ -2393,6 +2393,56 @@ take_verify_tasks :: (fn() -> ArrayList(VerifyTask))({
   out := g_verify_tasks.with_mut(xs => xs.split_off(usize(0)));
   out
 });
+/// D11a (§2.4 item 2): the FuncVal ids of the `impl` members that implement
+/// an observer (LEXICAL_HANDLERS §7.4). Each is specified by its definition,
+/// which E0637 checks, and the verify summary counts it as its own class.
+(g_observer_impl_fns : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+record_observer_impl_fn :: (fn(func_id : &String) -> unit)({
+  id_owned := func_id.clone();
+  _ := g_observer_impl_fns.with_mut({ id_owned }(s) => s.insert(id_owned.clone()));
+});
+is_observer_impl_fn :: (fn(func_id : &String) -> bool)(
+  g_observer_impl_fns.with({ func_id : &func_id.* }(s) => s.contains(func_id))
+);
+/// D11a (§2.4 of plans/backlog/DEFAULT_ON_VERIFICATION.md): a function of a
+/// verification target that the verifier does not walk and still classes. A
+/// generic function with no contract registers no task (its body is checked
+/// at each instance), yet it owes one contract on its definition, stated over
+/// its bounds (VERDICTS-104), so its report says whether it is specified.
+SpecOnlyFn :: struct(
+  fn_id : String,
+  func_id : String,
+  module_path : String,
+  /// `"verify"` | `"verify+"`, as `VerifyTask.mode`.
+  mode : String,
+  result_type : TypeValue,
+  /// The unevaluated body: a body that ends in a `gen` or `coro` expression
+  /// has a suspended result, which owes nothing.
+  body : AstExpr
+);
+derive(SpecOnlyFn, Clone);
+(g_spec_only_fns : RefCell(ArrayList(SpecOnlyFn))) = RefCell(ArrayList(SpecOnlyFn)).new(ArrayList(SpecOnlyFn).new());
+register_spec_only_fn :: (fn(f : SpecOnlyFn) -> unit)({
+  g_spec_only_fns.with_mut({ f }(xs) => {
+    (dup : bool) = false;
+    for(&xs, x => {
+      if(x.fn_id == f.fn_id, {
+        dup = true;
+      });
+    });
+    if(!dup, {
+      xs.push(f);
+    });
+  });
+  ()
+});
+/// How many functions wait in the spec-only registry.
+pending_spec_only_fns :: (fn() -> usize)(g_spec_only_fns.with(xs => xs.len()));
+/// Drain the spec-only registry, with the tasks (`take_verify_tasks`).
+take_spec_only_fns :: (fn() -> ArrayList(SpecOnlyFn))({
+  out := g_spec_only_fns.with_mut(xs => xs.split_off(usize(0)));
+  out
+});
 /// The clause nodes `inherited_contract_clauses` minted: the contract of a
 /// literal that implements a trait member without repeating its clauses. The
 /// variance gate reads it: an inherited contract is the trait's own, so both
@@ -3786,6 +3836,7 @@ reject_observer_member_form :: (
   body := match(
     member_val,
     Rc(.FuncVal(__ob_fvd, _)) => {
+      record_observer_impl_fn(&__ob_fvd.*.*.func_id);
       st.in_progress.insert(__ob_fvd.*.*.func_id.clone());
       // A generic `impl`'s member is evaluated at its specializations: its
       // names resolve in the `impl`'s environment, its parameters being its
@@ -3878,6 +3929,20 @@ record_assumed_fn_site :: (fn(func_id : &String, site : &String) -> unit)({
 });
 assumed_fn_site :: (fn(func_id : &String) -> Option(String))(
   g_assumed_fn_sites.with({ func_id : &func_id.* }(m) => m.get(func_id).cloned())
+);
+/// WY3 (D11a's `runtime-checked` callees): a contracted FuncVal id → its
+/// report id, written for every contracted definition in every module, so a
+/// caller's report can name a contract its proofs rest on that the run did not
+/// prove, a dependency's included (D10: its contracts are the consumer's
+/// assumptions).
+(g_contracted_fn_sites : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
+record_contracted_fn_site :: (fn(func_id : &String, site : &String) -> unit)({
+  func_id_owned := func_id.clone();
+  site_owned := site.clone();
+  _ := g_contracted_fn_sites.with_mut({ func_id_owned, site_owned }(m) => m.insert(func_id_owned.clone(), site_owned));
+});
+contracted_fn_site :: (fn(func_id : &String) -> Option(String))(
+  g_contracted_fn_sites.with({ func_id : &func_id.* }(m) => m.get(func_id).cloned())
 );
 /// Task-registration hook: stash contract instances for every contracted
 /// callee call in the task body (see the CallsiteContracts doc).
@@ -6037,6 +6102,13 @@ export(
   register_specialized_base,
   specialized_base_of,
   record_assumed_fn_site,
+  record_contracted_fn_site,
+  contracted_fn_site,
+  SpecOnlyFn,
+  register_spec_only_fn,
+  take_spec_only_fns,
+  pending_spec_only_fns,
+  is_observer_impl_fn,
   assumed_fn_site,
   register_impl_variance_task,
   record_verify_task_def_eval_failure,

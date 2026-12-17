@@ -734,25 +734,33 @@ run-time checks under either pragma.
 
 ### What a proof rests on
 
-Nothing proves an `assumed()` contract, and a contract no input can meet
-would prove every obligation after a call to it. So the verifier asks the
-solver two satisfiability questions, and reports what each proof used:
+A caller's proof assumes its callee's `ensures`, and a run proves only some
+callees: an `assumed()` contract is trusted, a contracted body the walk cannot
+enter is `runtime-checked` (its clauses are asserts at every return), a callee
+may end `unproven`, and a function of a dependency (std included) is never
+proved by its consumer. A contract no input can meet would prove every
+obligation after a call to it. So for every contract the run does not prove,
+the verifier asks the solver two satisfiability questions, and reports what
+each proof used:
 
-- **The contract probe.** For every `assumed()` function, one query asks
-  whether some input meets its `requires` and parameter refinements while
-  some result meets its `ensures`. If none can, the function's outcome is
-  `contradictory`, a failure in every mode.
-- **The call probe.** After each call to an `assumed()` function, one query
-  asks whether the caller's path is still satisfiable with the callee's
+- **The contract probe.** For every contracted function the run does not
+  prove, one query asks whether some input meets its `requires` and
+  parameter refinements while some result meets its `ensures`. If none can,
+  the function's outcome is `contradictory`, a failure in every mode.
+- **The call probe.** After each call to a callee that did not end `ok`, one
+  query asks whether the caller's path is still satisfiable with the callee's
   `ensures` added. If it is not, but was before the call, the contract
   contradicts what the caller knows. Every obligation proved on that path
   proved nothing: its verdict is `infeasible`, its function's outcome is
   `infeasible`, and `verify+` keeps its runtime assert. A path that was
   already unsatisfiable before the call is dead code, and the probe says
-  `dead-path` without failing anything.
+  `dead-path` without failing anything. A call to a callee that ended `ok`
+  needs no probe: its `ensures` is proved.
 - **What `ok` rests on.** An `ok` line names the `assumed()` contracts its
-  proofs used: those on a proved obligation's path, and, through each callee
-  verified in the same run, the ones that callee's proofs used.
+  proofs used (`rests on assumed: …`) and the contracts the run did not prove
+  (`rests on run-time checked: …`): those on a proved obligation's path, and,
+  through each callee proved in the same run, the ones that callee's proofs
+  used.
 
 ```yo
 pragma(Pragma.Verify);
@@ -774,6 +782,11 @@ With a satisfiable contract, `ensures(r > x)` alone, `oracle` reports
 `assumed … ; contract satisfiable`, and a caller that returns `oracle(x)`
 under `ensures(r > x)` reports
 `ok … — 1 obligation(s) proved; rests on assumed: fn@main.yo:2`.
+
+The same holds without `assumed()`: give `oracle` a body the walk cannot enter
+(a `for` over a range) and the contradictory contract is found the same way,
+while a satisfiable one makes `oracle` `runtime-checked` and its caller
+`ok … ; rests on run-time checked: fn@main.yo:2`.
 
 ### Refinement types — `refine(T, p)`
 
@@ -853,7 +866,7 @@ a hover computation (they need the solver).
 | --- | --- | --- |
 | `runtime` (default) | no pragma | Contracts lower to runtime `assert(...)` — today's behavior |
 | `verify` (strict) | `pragma(Pragma.Verify);` | Every function of the module is `ok`, or `check`, `compile`, `build` and `verify` fail: refuted, unproven, `assumed`, a body outside the subset and the rest all fail ([The strict pragma](#the-strict-pragma-a-gate-that-cannot-go-quietly-green)) |
-| `verify+` | `pragma(Pragma.VerifyOrAssert);` | Prove when possible; budget-exhausted falls back to the runtime assert; `assumed` and an uncontracted body outside the subset pass; what has no runtime assert fails unless proved ([No fallback, no pass](#no-fallback-no-pass)) |
+| `verify+` | `pragma(Pragma.VerifyOrAssert);` | Prove when possible; budget-exhausted falls back to the runtime assert; `assumed`, a contracted body outside the subset (`runtime-checked`: its contract is asserted at run time) and an uncontracted one pass; a refuted automatic obligation of a function with no contract keeps its guard and is reported ([Automatic obligations](#automatic-obligations-aorte)); what has no runtime assert fails unless proved ([No fallback, no pass](#no-fallback-no-pass)) |
 
 No mode removes a runtime check. Every mode asserts each `requires` at entry
 and each `ensures` at every exit; a check the verifier proved leaves the
@@ -1239,6 +1252,42 @@ float), and `restated`, a clause `r == e` where `e` is, as written, the
 expression the body yields. A restated clause is not trivial, but it says
 nothing a reader of the body does not already have.
 
+### Written specs
+
+Every function with a body is specified, one of four ways:
+
+- **by a contract:** at least one `ensures` clause that is not trivial, and
+  that the solver proves or that is asserted at every return;
+- **by its definition:** it has no contract and a caller's proof can read its
+  body as its meaning (`transparent`: the body is in the subset with no loop
+  and no panic, and changes no argument);
+- **by its trait:** a trait `impl` member or a trait's default inherits the
+  trait's contract (an observer's body is checked as its definition, E0637);
+- **as specification:** a `logic` function, a `lemma`, a `law`.
+
+It owes nothing when it is a test file's, `main`, a closure or a function
+bound inside a body, when it has no value to state (a `unit`,
+`Result(unit, E)` or `Option(unit)` result and no `&mut` parameter), or when
+its result is suspended (a future, a generator, a coroutine). Any other
+function is `unspecified`, a generic one included: its contract is stated
+over its bounds once, on its definition. Each report's JSON carries the
+function's `name`, its `module` and its `spec_class`, and the summary counts
+`unspecified`, `transparent`, `by trait` and `observers`.
+
+**The baseline file.** A package that has a `spec-baseline.tsv` beside its
+`yo.toml` (std: in the std root) is under the rule: an `unspecified` function,
+or one with a trivial clause, that no line of the file names fails `check`,
+`compile`, `build` and `verify`. One line per function,
+`<module>⇥<name>[⇥<reason>]`: the module relative to the package root, the
+function's qualified name (`f`, `Type.method`), and a reason for a waiver; a
+line without one is debt. `yo verify <path> --write-baseline` writes the file
+from a run, keeping the reasons it already holds. The file may only shrink.
+
+```text
+src/parser.yo	Parser.peek
+src/token.yo	is_operator_char	a byte classifier: the table is its spec
+```
+
 ## Automatic obligations (AoRTE)
 
 In verify modes the verifier proves things **no contract asked for**, on
@@ -1259,6 +1308,20 @@ divide_bugged :: (fn(x : i32, y : i32) -> (r : i32))(x / y);
 refuted  fn@src/math.yo:8 [verify]
     fn@src/math.yo:8/divisor-nonzero: REFUTED  counter-example: y = #x00000000
 ```
+
+In `verify+` a function with no contract is not failed for it: "some caller
+could pass a bad value" is not a bug in that function. Its runtime guard stays,
+and the report names the site, the counter-example and the `requires` that
+would let the solver prove the guard away:
+
+```text
+  ok       fn@src/math.yo:7 [verify+] — 0 obligation(s) proved; 1 guard(s) kept for a refuted domain
+    fn@src/math.yo:7/divisor-nonzero@8:56: REFUTED  counter-example: y = #x00000000 (guard kept at run time; state the domain with requires(y != i32(0)))
+```
+
+A function that writes any `requires`, `ensures` or refinement has said what
+its callers may pass, so a refuted automatic obligation there fails in every
+mode.
 
 ### Checks a proof removes: `--proved-checks`
 

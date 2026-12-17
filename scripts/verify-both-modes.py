@@ -101,6 +101,11 @@ def check_expected(mode, by_fn, expected):
         want = expected.get(row, "ok")
         seen.add(row)
         got = by_fn[k]
+        # D11a §2.4 item 6: a contracted body the walk cannot enter is
+        # `subset-error` under the strict pragma and the passing
+        # `runtime-checked` in `verify+`.
+        if mode == "verify+" and want == "subset-error" and got == "runtime-checked":
+            continue
         if got != want:
             problems.append(f"{mode}: {k} is {got}, expected {want}")
             unproven_modes.add(mode if {got, want} == {"ok", "unproven"} else None)

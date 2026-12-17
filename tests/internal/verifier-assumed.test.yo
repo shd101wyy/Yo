@@ -440,6 +440,94 @@ test("a satisfiable assumed contract keeps its callers ok, and each ok names it"
   assert(dead == usize(1), `guarded's call probe must answer dead-path, got ${dead.to_string()}`);
 });
 
+// WY3 (issues/fixed/2026-12-17-a-caller-is-ok-when-its-proof-rests-on-an-unsatisfiable-contract-of-a-callee-the-walk-cannot-enter.md):
+// the probes reach every contract the run does not prove, not only an
+// assumed() one.
+test("a proof through an unsatisfiable contract of a callee the walk cannot enter is infeasible, and the callee is contradictory (WY3)", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _load_reports(String.from("./tests/spec/fixtures/negative/unwalked-contradictory-callee.yo"), io, true);
+  oracle := _only_report(&reports, String.from("contradictory"));
+  assert(
+    _probe_result(&oracle, String.from("contract-sat")) == "unsat",
+    `oracle's contract probe must answer unsat, got: [${_reports_dump(&reports)}]`
+  );
+  bad := _only_report(&reports, String.from("infeasible"));
+  (mut(by) : String) = String.new();
+  for(&bad.obligations, obl => {
+    if(obl.name.contains(String.from("ensures#0")), {
+      by = match(&obl.verdict, .Infeasible(b) => b.clone(), _ => String.from("(not infeasible)"));
+    });
+  });
+  assert(by == oracle.fn_id, `bad's ensures#0 must be infeasible by ${oracle.fn_id}, got '${by}'`);
+  assert(
+    _probe_result(&bad, String.from("call-feasible")) == "unsat",
+    `the probe after bad's call to oracle must answer unsat`
+  );
+  assert(verify_report_is_failure(&oracle), "a contradictory contract fails in every mode");
+});
+
+test("a callee the walk cannot enter is runtime-checked, and a caller that proves through its satisfiable contract stays ok and names it (WY3, D11a)", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _load_reports(String.from("./tests/spec/fixtures/valid/unwalked-callee-is-runtime-checked.yo"), io, true);
+  grow := _only_report(&reports, String.from("runtime-checked"));
+  assert(!verify_report_is_failure(&grow), `a runtime-checked function passes, got: [${_reports_dump(&reports)}]`);
+  assert(
+    _probe_result(&grow, String.from("contract-sat")) == "sat",
+    `grow's contract must be satisfiable, got: [${_reports_dump(&reports)}]`
+  );
+  uses := _only_report(&reports, String.from("ok"));
+  assert(
+    (uses.runtime_checked.len() == usize(1)) && (uses.runtime_checked.get(usize(0)).cloned().unwrap() == grow.fn_id),
+    `uses must name ${grow.fn_id} under runtime_checked, got: [${_reports_dump(&reports)}]`
+  );
+  assert(
+    _probe_result(&uses, String.from("call-feasible")) == "sat",
+    `the probe after uses' call to grow must answer sat`
+  );
+});
+
+// D6 (§2.1 of plans/backlog/DEFAULT_ON_VERIFICATION.md): a refuted automatic
+// obligation of a function with no contract keeps its guard in `verify+`.
+test("in verify+ a refuted division of a function with no contract keeps its guard and names the requires to write (D6)", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _load_reports(String.from("./tests/spec/fixtures/elision/d6-uncontracted-guard-kept.yo"), io, true);
+  (mut(guarded) : usize) = usize(0);
+  (mut(hint) : String) = String.new();
+  for(&reports, rp => {
+    for(&rp.obligations, obl => {
+      if(obl.guarded, {
+        guarded = (guarded + usize(1));
+        assert(rp.outcome == "ok", `a function whose only finding is a kept guard is ok, got ${rp.outcome}: [${_reports_dump(&reports)}]`);
+        assert(!verify_report_is_failure(&rp.*), "a kept guard does not fail the run");
+        match(&obl.site, .Some(gs) => {
+          hint = gs.hint.clone();
+        }, .None => ());
+      });
+    });
+  });
+  assert(guarded == usize(1), `exactly divide's division keeps its guard, got ${guarded.to_string()}: [${_reports_dump(&reports)}]`);
+  assert(hint == "y != u32(0)", `the hint states the divisor's domain, got '${hint}'`);
+});
+test("in verify+ a refuted division of a function with a contract fails: it said what its callers may pass (D6)", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _load_reports(String.from("./tests/spec/fixtures/negative/d6-contracted-division-refuted.yo"), io, true);
+  assert(reports.len() == usize(1), `one function, got: [${_reports_dump(&reports)}]`);
+  rp := reports(usize(0)).clone();
+  assert(rp.outcome == "refuted", `halve_by is refuted, got ${rp.outcome}: [${_reports_dump(&reports)}]`);
+  assert(verify_report_is_failure(&rp), "a refutation in a contracted function fails the run");
+  for(&rp.obligations, obl => {
+    assert(!obl.guarded, "no guard is kept for a contracted function");
+  });
+});
+
 // S2b of plans/backlog/DEFAULT_ON_VERIFICATION.md (§2.4 items 4, 5 and 7): an
 // `ensures` that claims nothing is `trivial`; the `unprobed` and `restated`
 // counts; a contract on a declaration is E0947.

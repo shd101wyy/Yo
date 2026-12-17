@@ -75,3 +75,23 @@ To land with the fix: `tests/spec/fixtures/negative/unwalked-contradictory-calle
 in `tests/internal/verifier-assumed.test.yo` expecting `bad` `infeasible` (its `ensures#0` `INFEASIBLE`, the callee
 `fn@…:4`), and `yo verify` exiting 1; plus a `valid/` twin with a satisfiable contract of an unwalked callee whose caller
 stays `ok` and names the callee under `rests on unproved:`.
+
+## Fix (lane `v91-s6a`, DEFAULT_ON_VERIFICATION S6a piece 1)
+
+Both of WY3's probes now reach every contract the run does not prove, by the first option above:
+
+- `_record_callee_fact` (`src/verifier/vc.yo`) emits the `call-feasible` probe after every contracted call, not only
+  after a call to an `assumed()` callee. The driver runs the probes after every task has an outcome
+  (`_run_deferred_call_probes`, `src/verifier/driver.yo`): only those whose callee did not end `ok`, or is not in the
+  run (a dependency's function), and it repeats until no outcome changes, since a probe that answers `unsat` makes
+  its function `infeasible` and its own callers' probes due. A call to an `ok` callee sends no query.
+- The contract probe (`contract-sat`) runs for every contracted function that did not end `ok`
+  (`_probe_unproved_contracts`); `unsat` is `contradictory`, a failure in every mode.
+- A contracted body the walk cannot enter is the passing outcome `runtime-checked` in `verify+` (D11a §2.4 item 6),
+  and an `ok` line names the contracts the run did not prove under `rests on run-time checked: …` (JSON
+  `runtime_checked`), beside `rests on assumed: …`.
+
+The tests are the ones listed above: `tests/spec/fixtures/negative/unwalked-contradictory-callee.yo` (the
+reproducer: `oracle` is `contradictory`, `bad` is `infeasible` by it, `yo verify` exits 1) and the valid twin
+`tests/spec/fixtures/valid/unwalked-callee-is-runtime-checked.yo` (`grow` is `runtime-checked`, `uses` stays `ok`
+and names it), each a case in `tests/internal/verifier-assumed.test.yo`.

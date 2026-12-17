@@ -66,7 +66,7 @@ pragma(Pragma.AllowUnsafe);
 { lookup_match_arms, Arm, Pattern, pattern_bindings } :: import("../pattern.yo");
 { VcSort, VcSortNode, VcOp, VcTerm, VcTermNode, VcQuery, VcAssumption, VcQuantKind, VcFunDecl, VcFunDef, new_vc_query, vc_eq, vc_and, vc_or, vc_not, vc_distinct } :: import("./terms.yo");
 { mangle_vc_name, encode_sort, encode_term, _msof_key } :: import("./encode.yo");
-{ type_display_name } :: import("../types/string.yo");
+{ type_display_name, type_to_string } :: import("../types/string.yo");
 { type_key } :: import("../types/type-key.yo");
 {
   is_erased_fn,
@@ -984,12 +984,16 @@ GuardSite :: struct(
   column : usize,
   /// The obligation label: `divisor-nonzero`, `shift-in-width`,
   /// `index-in-bounds`.
-  class : String
+  class : String,
+  /// The `requires` clause that states the operation's domain, as source
+  /// text (`i < xs.len()`), for the report of a guard D6 keeps; empty for a
+  /// class with no such clause (the overflow checks).
+  hint : String
 );
 // B4-1b: a plain value struct; the report rows own their site copies.
 derive(GuardSite, Clone);
 /// The guard site of the AoRTE obligation an expression `e` emits.
-_guard_site :: (fn(e : &AstExpr, class : &String) -> Option(GuardSite))({
+_guard_site :: (fn(table : &ExprInfoTable, e : &AstExpr, class : &String) -> Option(GuardSite))({
   tok := ast_expr_token(e);
   Option(GuardSite).Some(
     GuardSite(
@@ -997,10 +1001,57 @@ _guard_site :: (fn(e : &AstExpr, class : &String) -> Option(GuardSite))({
       module : canonical_module_path(&tok.*.module_path.*),
       row : usize(tok.*.row),
       column : usize(tok.*.column),
-      class : class.clone()
+      class : class.clone(),
+      hint : _guard_hint(table, e, class)
     )
   )
 });
+/// The type a node evaluated to, as written in source (`u32`); empty when the
+/// node carries no type.
+_node_type_text :: (fn(table : &ExprInfoTable, e : &AstExpr) -> String)(
+  match(expr_info_table_get(table, ast_expr_id(e)), .Some(i) => type_to_string(&i.ty()), .None => String.new())
+);
+/// DEFAULT_ON_VERIFICATION D6 and §2.4: the precondition that would let the
+/// solver prove the guard at `e` away, as a clause the author can write. An
+/// index `c(i)` (or `recv.m(i)`) needs `i < c.len()`; a division `a / b`
+/// needs `b != T(0)`; a shift `a << s` needs `s` below `a`'s width.
+_guard_hint :: (fn(table : &ExprInfoTable, e : &AstExpr, class : &String) -> String)(
+  match(
+    e,
+    Rc(.FnCall(_, callee, Rc(args), _, _)) => cond(
+      ((class.* == "index-in-bounds") && (args.len() == usize(1))) => {
+        container := match(
+          callee,
+          Rc(.FnCall(_, dot, Rc(dargs), _, _)) => if(
+            ast_expr_is_atom_of(dot, ".") && (dargs.len() == usize(2)),
+            ast_expr_to_string(dargs.get(usize(0)).cloned().unwrap()),
+            ast_expr_to_string(callee)
+          ),
+          Rc(.Atom(_, _)) => ast_expr_to_string(callee)
+        );
+        `${ast_expr_to_string(args.get(usize(0)).cloned().unwrap())} < ${container}.len()`
+      },
+      ((class.* == "divisor-nonzero") && (args.len() == usize(2))) => {
+        d := args.get(usize(1)).cloned().unwrap();
+        ty := _node_type_text(table, &d);
+        if(ty.is_empty(), String.new(), `${ast_expr_to_string(&d)} != ${ty}(0)`)
+      },
+      ((class.* == "shift-in-width") && (args.len() == usize(2))) => {
+        v := args.get(usize(0)).cloned().unwrap();
+        s := args.get(usize(1)).cloned().unwrap();
+        ty := _node_type_text(table, &s);
+        width := match(expr_info_table_get(table, ast_expr_id(&v)), .Some(i) => _int_width(&i.ty()), .None => Option(usize).None);
+        match(
+          width,
+          .Some(w) => if(ty.is_empty(), String.new(), `${ast_expr_to_string(&s)} < ${ty}(${w.to_string()})`),
+          .None => String.new()
+        )
+      },
+      true => String.new()
+    ),
+    Rc(.Atom(_, _)) => String.new()
+  )
+);
 VcObligation :: struct(
   name : String,
   query : VcQuery,
@@ -1038,6 +1089,7 @@ VcObligation :: struct(
   /// lemma's (`_callee_requires_without_check`). `.None` for every other.
   (no_fallback : Option(String)) ?= Option(String).None
 );
+derive(VcObligation, Clone);
 /// S2 of plans/backlog/DEFAULT_ON_VERIFICATION.md: a satisfiability PROBE.
 /// It rides the obligation list with the goal `false`, so "proved" (unsat)
 /// means its assumptions contradict each other. The driver reads it apart
@@ -2741,7 +2793,7 @@ _expr_term :: (fn(ctx : &mut VcCtx, e : &AstExpr) -> Option(VcTerm))({
                   String.from("index-in-bounds"),
                   ArrayList(VcTerm).new(),
                   _lt_unsigned_term(_idx64(&it), _list_len_term(les.clone().unwrap(), ct.clone().unwrap())),
-                  _guard_site(e, String.from("index-in-bounds"))
+                  _guard_site(&ctx.table, e, String.from("index-in-bounds"))
                 );
               });
               Option(VcTerm).Some(_app2(VcOp.SelectOp, _list_contents_term(les.unwrap(), ct.unwrap()), _idx64(&it)))
@@ -6826,7 +6878,7 @@ _loop_core :: (
             ctx.path.push(Rc.clone(f.*));
             ctx.unenforced.push(Rc.clone(f.*));
           });
-          _record_callee_fact(ctx, e, &gl.source.fid, &gl.source.fid, facts_mark);
+          _record_callee_fact(ctx, e, &gl.source.fid, facts_mark);
         },
         .None => {
           return(Option(VcTerm).None);
@@ -7249,7 +7301,7 @@ _str_byte_read :: (fn(ctx : &mut VcCtx, e : &AstExpr, s : &VcTerm, i : &VcTerm) 
       String.from("index-in-bounds"),
       ArrayList(VcTerm).new(),
       _lt_unsigned_term(_idx64(i), _str_len_term(s)),
-      _guard_site(e, String.from("index-in-bounds"))
+      _guard_site(&ctx.table, e, String.from("index-in-bounds"))
     );
   });
   _app2(VcOp.SelectOp, _str_contents_term(s), _idx64(i))
@@ -7503,7 +7555,7 @@ _call_term :: (
     });
     // AoRTE: division/remainder divisor non-zero.
     if((op == VcOp.BvSdiv) || (op == VcOp.BvUdiv) || (op == VcOp.BvSrem) || (op == VcOp.BvUrem), {
-      _emit(ctx, String.from("divisor-nonzero"), ArrayList(VcTerm).new(), _nonzero_term(&bt), _guard_site(e, String.from("divisor-nonzero")));
+      _emit(ctx, String.from("divisor-nonzero"), ArrayList(VcTerm).new(), _nonzero_term(&bt), _guard_site(&ctx.table, e, String.from("divisor-nonzero")));
     });
     // AoRTE: shift amount within the shifted operand's width.
     if((op == VcOp.BvShl) || (op == VcOp.BvLshr) || (op == VcOp.BvAshr), {
@@ -7521,7 +7573,7 @@ _call_term :: (
         String.from("shift-in-width"),
         ArrayList(VcTerm).new(),
         _lt_unsigned_term(&bt, Rc.new(VcTermNode.BvLit(value : u64(shift_w), width : _term_width(&bt)))),
-        _guard_site(e, String.from("shift-in-width"))
+        _guard_site(&ctx.table, e, String.from("shift-in-width"))
       );
     });
     if(ctx.elision_obligations, {
@@ -7544,7 +7596,7 @@ _call_term :: (
               String.from("neg-no-overflow"),
               ArrayList(VcTerm).new(),
               _app1(VcOp.NotOp, _app2(VcOp.EqOp, &neg_t.*, _int_min_lit(nw))),
-              _guard_site(e, String.from("neg-no-overflow")),
+              _guard_site(&ctx.table, e, String.from("neg-no-overflow")),
               true
             );
           },
@@ -8148,7 +8200,7 @@ _call_term :: (
                   String.from("index-in-bounds"),
                   ArrayList(VcTerm).new(),
                   _lt_unsigned_term(_idx64(&it), _list_len_term(&les, &xs_t)),
-                  _guard_site(e, String.from("index-in-bounds"))
+                  _guard_site(&ctx.table, e, String.from("index-in-bounds"))
                 );
               });
               Option(VcTerm).Some(_app2(VcOp.SelectOp, _list_contents_term(&les, &xs_t), _idx64(&it)))
@@ -8183,7 +8235,7 @@ _call_term :: (
                   String.from("index-in-bounds"),
                   ArrayList(VcTerm).new(),
                   _lt_unsigned_term(&it, Rc.new(VcTermNode.BvLit(value : u64(alen), width : _term_width(&it)))),
-                  _guard_site(e, String.from("index-in-bounds"))
+                  _guard_site(&ctx.table, e, String.from("index-in-bounds"))
                 );
               });
               Option(VcTerm).Some(_app2(VcOp.SelectOp, &arr_t, _idx64(&it)))
@@ -9379,7 +9431,7 @@ _begin_term :: (fn(ctx : &mut VcCtx, args : &ArrayList(AstExpr)) -> Option(VcTer
                     String.from("index-in-bounds"),
                     ArrayList(VcTerm).new(),
                     _lt_unsigned_term(idx.clone().unwrap(), Rc.new(VcTermNode.BvLit(value : u64(alen), width : _term_width(idx.clone().unwrap())))),
-                    _guard_site(ba.get(usize(0)).cloned().unwrap(), String.from("index-in-bounds"))
+                    _guard_site(&ctx.table, ba.get(usize(0)).cloned().unwrap(), String.from("index-in-bounds"))
                   );
                   ctx.vars.insert(
                     aname.clone(),
@@ -10648,7 +10700,7 @@ _callee_call_term :: (
     );
     ei = (ei + usize(1));
   });
-  _record_callee_fact(ctx, e, &fid, &walk_base_fid, path_mark);
+  _record_callee_fact(ctx, e, &fid, path_mark);
   ctx.call_pre = Option(HashMap(String, VcTerm)).None;
   ctx.label_depth = saved_label_depth;
   // Restore the caller's bindings (a missing binding goes back to missing).
@@ -10962,15 +11014,20 @@ _bound_member_call_term :: (
 });
 /// S2 of plans/backlog/DEFAULT_ON_VERIFICATION.md: record the facts a call
 /// spliced onto the path (`ctx.path` from `path_mark` on: the callee's
-/// `ensures`, and whatever walking them added). After a call to an
-/// `assumed()` callee, a `call-feasible` probe asks whether the path is
-/// still satisfiable: nothing checks an assumed contract, so one that
-/// contradicts the caller's facts would make every later obligation on the
-/// path "proved" (issues/fixed/2026-11-13-a-contradictory-assumed-contract-makes-every-caller-proved.md).
-/// The probe is emitted before the fact is recorded, so it does not count
-/// its own call among the facts its path rests on.
+/// `ensures`, and whatever walking them added). After the call, a
+/// `call-feasible` probe asks whether the path is still satisfiable: a
+/// contract the run does not prove (an `assumed()` one, a body the walk
+/// cannot enter, a dependency's function) that contradicts the caller's
+/// facts would make every later obligation on the path "proved"
+/// (issues/fixed/2026-11-13-a-contradictory-assumed-contract-makes-every-caller-proved.md;
+/// WY3, issues/fixed/2026-12-17-a-caller-is-ok-when-its-proof-rests-on-an-unsatisfiable-contract-of-a-callee-the-walk-cannot-enter.md).
+/// It is emitted after every contracted call: whether the callee is proved
+/// is known only once every task ran, so the driver runs the probes of the
+/// callees that did not end `ok` (`_run_deferred_call_probes`). The probe
+/// is emitted before the fact is recorded, so it does not count its own
+/// call among the facts its path rests on.
 _record_callee_fact :: (
-  fn(ctx : &mut VcCtx, e : &AstExpr, fid : &String, base_fid : &String, path_mark : usize) -> unit
+  fn(ctx : &mut VcCtx, e : &AstExpr, fid : &String, path_mark : usize) -> unit
 )({
   if(ctx.path.len() <= path_mark, {
     return(());
@@ -10987,20 +11044,17 @@ _record_callee_fact :: (
     );
     ki = (ki + usize(1));
   });
-  probe_name := String.new();
-  if(has_func_assumed_body(fid.clone()) || has_func_assumed_body(base_fid.clone()), {
-    ctok := ast_expr_token(e);
-    _emit(
-      ctx,
-      `feasible@${(usize(ctok.*.row) + usize(1)).to_string()}:${(usize(ctok.*.column) + usize(1)).to_string()}`,
-      ArrayList(VcTerm).new(),
-      Rc.new(VcTermNode.BoolLit(false)),
-      Option(GuardSite).None,
-      false,
-      Option(VcProbe).Some(VcProbe(kind : String.from("call-feasible"), callee : fid.clone(), pre_drop : (ctx.path.len() - path_mark)))
-    );
-    probe_name = ctx.obligations(ctx.obligations.len() - usize(1)).name.clone();
-  });
+  ctok := ast_expr_token(e);
+  _emit(
+    ctx,
+    `feasible@${(usize(ctok.*.row) + usize(1)).to_string()}:${(usize(ctok.*.column) + usize(1)).to_string()}`,
+    ArrayList(VcTerm).new(),
+    Rc.new(VcTermNode.BoolLit(false)),
+    Option(GuardSite).None,
+    false,
+    Option(VcProbe).Some(VcProbe(kind : String.from("call-feasible"), callee : fid.clone(), pre_drop : (ctx.path.len() - path_mark)))
+  );
+  probe_name := ctx.obligations(ctx.obligations.len() - usize(1)).name.clone();
   ctx.callee_facts.push(CalleeFact(callee : fid.clone(), keys : keys, probe : probe_name));
   ()
 });
@@ -11175,7 +11229,7 @@ _emit_binop_elision_obligation :: (
             String.from("div-no-overflow"),
             ArrayList(VcTerm).new(),
             _app1(VcOp.NotOp, _app2(VcOp.AndOp, _app2(VcOp.EqOp, at, _int_min_lit(w)), _app2(VcOp.EqOp, bt, _all_ones_lit(w)))),
-            _guard_site(e, String.from("div-no-overflow")),
+            _guard_site(&ctx.table, e, String.from("div-no-overflow")),
             true
           );
         },
@@ -11188,7 +11242,7 @@ _emit_binop_elision_obligation :: (
             String.from("no-overflow"),
             ArrayList(VcTerm).new(),
             _app2(VcOp.EqOp, &exact, &wrapped),
-            _guard_site(e, String.from("no-overflow")),
+            _guard_site(&ctx.table, e, String.from("no-overflow")),
             true
           );
         },
@@ -11480,6 +11534,41 @@ _assume_own_requires :: (fn(ctx : &mut VcCtx, input : &VerifyFnInput) -> unit)({
 /// reads the entry snapshot, as at a call site. The result holds the one
 /// `contract-sat` probe, or the subset error that kept the contract from
 /// being expressed.
+/// D11a (§2.4 item 2 of plans/backlog/DEFAULT_ON_VERIFICATION.md): is a
+/// function with no contract specified by its definition? It is when a
+/// caller's proof can read its body as its meaning, by the same walk a
+/// caller does (`_transparent_call_term`): the body is in the subset with no
+/// loop and no panic, it changes no argument, writes through no `&mut`
+/// argument and calls no callee whose frame is unchecked, and a self call
+/// needs `decreases(...)`.
+probe_spec_transparent :: (fn(input : &VerifyFnInput) -> bool)({
+  ctx := _enter_function(input);
+  ctx.func_id = String.from("__yo_gfn_definition");
+  ctx.foreign_body_depth = (ctx.foreign_body_depth + usize(1));
+  fid_owned := input.func_id.clone();
+  g_transparent_defining.with_mut({ fid_owned }(xs) => xs.push(fid_owned.clone()));
+  t := _expr_term(&mut ctx, &input.body);
+  _ := g_transparent_defining.with_mut(xs => xs.pop());
+  t.is_some() && ctx.subset_error.is_none() && (ctx.mutated_names.len() == usize(0)) && (ctx.frame_effects == usize(0))
+});
+/// Does function `fid` take a `&mut` parameter (D11a: it owes a spec even with
+/// a `unit` result, since the write is its value)?
+fn_takes_mut_ref_param :: (fn(fid : &String) -> bool)(
+  match(
+    get_func_type(fid),
+    Rc(.Func({ param_types : fpts })) => {
+      (i : usize) = usize(0);
+      while(i < fpts.len(), {
+        if(match(fpts.get(i), .Some(fs) => t_slot_is_mut_ref(&fs), .None => false), {
+          return(true);
+        });
+        i = (i + usize(1));
+      });
+      false
+    },
+    _ => false
+  )
+);
 probe_assumed_contract :: (fn(input : &VerifyFnInput) -> VcBodyResult)({
   ctx := _enter_function(input);
   _assume_own_requires(&mut ctx, input);
@@ -12341,6 +12430,8 @@ export(
   VerifyFnInput,
   verify_function_body,
   probe_assumed_contract,
+  probe_spec_transparent,
+  fn_takes_mut_ref_param,
   VcTrivialProbes,
   probe_ensures_trivial,
   ensures_clause_names_an_output,

@@ -123,9 +123,11 @@ default = "src/lib.yo"
 generate_main_source :: (fn() -> &(str, static))(
   "{ println } :: import(\"std/fmt\");\n\nmain :: (fn() -> unit)({\n  println(\"Hello, world!\");\n});\n\nexport(main);\n"
 );
-/// Generate the content of `src/lib.yo`.
+/// Generate the content of `src/lib.yo`. Its function is specified by a
+/// contract (DEFAULT_ON_VERIFICATION D11a): a scaffold is the model a new
+/// project copies.
 generate_lib_source :: (fn() -> &(str, static))(
-  "// Library root module\nadd :: (fn(a : i32, b : i32) -> i32)(\n  a + b\n);\nexport(add);\n"
+  "// Library root module. A function that returns a value states what it\n// returns with an `ensures`: `yo check` proves it, or asserts it at run time.\nclamp :: (fn(x : i32, lo : i32, hi : i32, requires(lo <= hi), ensures((r >= lo) && (r <= hi))) -> (r : i32))(\n  cond((x < lo) => lo, (x > hi) => hi, true => x)\n);\nexport(clamp);\n"
 );
 /// Generate the content of `tests/main.test.yo`.
 generate_test_file :: (fn() -> &(str, static))(
@@ -138,9 +140,9 @@ generate_test_file :: (fn() -> &(str, static))(
 /// exercises the manifest rather than reaching across the tree with a relative
 /// path.
 generate_lib_test_file :: (fn(name : &String) -> String)(
-  `{ add } :: import("${name}");
+  `{ clamp } :: import("${name}");
 `
-  + String.from("{ assert } :: import(\"std/assert\");\n\ntest(\"add sums two integers\", {\n  assert(add(2, 3) == 5, \"add(2, 3) should be 5\");\n});\n")
+  + String.from("{ assert } :: import(\"std/assert\");\n\ntest(\"clamp keeps a value inside its bounds\", {\n  assert(clamp(15, 0, 10) == 10, \"clamp(15, 0, 10) should be 10\");\n  assert(clamp(5, 0, 10) == 5, \"clamp(5, 0, 10) should be 5\");\n});\n")
 );
 /// Generate the content of `.gitignore`.
 generate_gitignore :: (fn() -> &(str, static))(
