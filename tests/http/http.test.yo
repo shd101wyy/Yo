@@ -16,10 +16,8 @@ _wire :: import("std/http/wire.yo");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { RefCell } :: import("std/sync/refcell");
-{ GlobalAllocator } :: import("std/allocator");
-{ malloc, free } :: GlobalAllocator;
 { TcpListener, TcpStream, Shutdown } :: import("std/net/tcp");
-{ Reader } :: import("std/io");
+{ Read } :: import("std/io");
 { IoError } :: import("std/sys/errors");
 { SocketAddr } :: import("std/net/addr");
 { NetError } :: import("std/net/errors");
@@ -227,11 +225,12 @@ _ends_headers :: (fn(b : &ArrayList(u8)) -> bool)({
 // one that did not.
 _read_request :: (fn(stream : &TcpStream, io : Io) -> Impl(Future(String)))(
   io.async({ stream : &stream.* }(io : Io) => {
-    buf := (*u8)(malloc(usize(4096)).unwrap());
+    mut(buf) := ArrayList(u8).new();
+    buf.resize_with_byte(usize(4096), int(0));
     mut(bytes) := ArrayList(u8).new();
     mut(eof) := false;
     while(!eof && !_ends_headers(&bytes), {
-      n := io.await(stream.read(buf, usize(4096), io)).expect("_read_request: unexpected exception");
+      n := io.await(stream.read(&mut buf.*, io)).expect("_read_request: unexpected exception");
       cond(
         (n == usize(0)) => {
           eof = true;
@@ -239,13 +238,12 @@ _read_request :: (fn(stream : &TcpStream, io : Io) -> Impl(Future(String)))(
         true => {
           mut(i) := usize(0);
           while(i < n, {
-            bytes.push((buf.add(i)).*);
+            bytes.push(buf(i));
             i = (i + usize(1));
           });
         }
       );
     });
-    free(.Some((*void)(buf)));
     String.from_bytes(bytes)
   })
 );
@@ -264,10 +262,10 @@ _serve_scripted :: (
       s := io.await(listener.accept(io)).expect("_serve_scripted: unexpected exception");
       req := io.await(_read_request(&s, io));
       seen.*.with_mut(xs => xs.push(req.clone()));
-      // `write_string`'s future borrows its argument, which therefore
+      // `write_all`'s future borrows its argument, which therefore
       // cannot be an element of a list: copy it out first.
       reply := responses(k).clone();
-      _w := io.await(s.write_string(&reply, io)).expect("_serve_scripted: unexpected exception");
+      io.await(s.write_all(reply.as_bytes(), io)).expect("_serve_scripted: unexpected exception");
       io.await(s.close(io)).expect("_serve_scripted: unexpected exception");
       k = (k + usize(1));
     });
@@ -544,7 +542,7 @@ _serve_one_write :: (fn(listener : TcpListener, payload : String, io : Io) -> Im
   io.async({ listener, payload }(io : Io) => {
     s := io.await(listener.accept(io)).expect("_serve_one_write: unexpected exception");
     _req := io.await(_read_request(&s, io));
-    _w := io.await(s.write_string(&payload, io)).expect("_serve_one_write: unexpected exception");
+    io.await(s.write_all(payload.as_bytes(), io)).expect("_serve_one_write: unexpected exception");
     io.await(s.close(io)).expect("_serve_one_write: unexpected exception");
     return(());
   })
@@ -556,8 +554,8 @@ _serve_then_trailing :: (
   io.async({ listener, response, trailing }(io : Io) => {
     s := io.await(listener.accept(io)).expect("_serve_then_trailing: unexpected exception");
     _req := io.await(_read_request(&s, io));
-    _w := io.await(s.write_string(&response, io)).expect("_serve_then_trailing: unexpected exception");
-    _t := io.await(s.write_string(&trailing, io)).expect("_serve_then_trailing: unexpected exception");
+    io.await(s.write_all(response.as_bytes(), io)).expect("_serve_then_trailing: unexpected exception");
+    io.await(s.write_all(trailing.as_bytes(), io)).expect("_serve_then_trailing: unexpected exception");
     io.await(s.close(io)).expect("_serve_then_trailing: unexpected exception");
     return(());
   })
@@ -938,7 +936,7 @@ _ka_conn :: (fn(stream : &TcpStream, mode : i32, stats : _KaStats, io : Io) -> I
       );
       cond(
         !answer.is_empty() => {
-          _w := io.await(stream.write_string(&answer, io)).expect("_ka_conn: unexpected exception");
+          io.await(stream.write_all(answer.as_bytes(), io)).expect("_ka_conn: unexpected exception");
         },
         true => ()
       );
@@ -1323,32 +1321,22 @@ _pipe :: (fn(text : &String) -> _PipeReader)(
 );
 impl(
   _PipeReader,
-  read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError))))({
-    // `size` is copied to a body-local before it is used in a branch: a
-    // captured parameter read in a `cond`'s SECOND arm was emitted
-    // unrewritten before the "one capture predicate" codegen fix, and this
-    // file has to build under an older seed as well.
-    room := size;
-    io.async({ self, buf, room }(e : Io) => {
-      n := self.state.with_mut(st => {
-        st.reads = (st.reads + usize(1));
+  Read(
+    read : (fn(self : &Self, buf : &mut [u8], io : Io) -> Impl(Future(Result(usize, IoError))))(
+      io.async({ self : &self.*, buf : &mut buf.* }(e : Io) => {
+        self.state.with_mut(st => {
+          st.reads = (st.reads + usize(1));
+        });
         mut(n) := usize(0);
-        while((n < room) && (st.pos < st.data.len()), {
-          consume((buf.add(n)).* = st.data(st.pos));
-          st.pos = (st.pos + usize(1));
+        while((n < buf.len()) && self.state.with(st => (st.pos < st.data.len())), {
+          buf(n) = self.state.with(st => st.data(st.pos));
+          self.state.with_mut(st => {
+            st.pos = (st.pos + usize(1));
+          });
           n = (n + usize(1));
         });
-        n
-      });
-      .Ok(n)
-    })
-  })
-);
-impl(
-  _PipeReader,
-  Reader(
-    read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError))))(
-      self.read(buf, size, io)
+        .Ok(n)
+      })
     )
   )
 );
@@ -1420,12 +1408,12 @@ _serve_until_hangup :: (fn(listener : TcpListener, io : Io) -> Impl(Future(i32))
     stream := io.await(listener.accept(io)).expect("_serve_until_hangup: unexpected exception");
     mut(buf) := ArrayList(u8).with_capacity(usize(4096));
     buf.resize_with_byte(usize(4096), int(0));
-    _req := io.await(stream.read(buf.ptr().unwrap(), usize(4096), io)).expect("_serve_until_hangup: unexpected exception");
+    _req := io.await(stream.read(&mut buf.*, io)).expect("_serve_until_hangup: unexpected exception");
     // 0: the client hung up; 1: the connection was still open after 2 s.
     r := io.await(
       timeout(
-        io.async({ &stream, &buf }(io : Io) => {
-          io.await(stream.read(buf.ptr().unwrap(), usize(4096), io)).expect("_serve_until_hangup: unexpected exception")
+        io.async({ &stream, &mut buf }(io : Io) => {
+          io.await(stream.read(&mut buf.*.*, io)).expect("_serve_until_hangup: unexpected exception")
         }),
         Duration.from_secs(i64(2)),
         io

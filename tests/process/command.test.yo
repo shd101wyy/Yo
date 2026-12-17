@@ -318,8 +318,8 @@ test("Command.output drains stdout and stderr concurrently (large stderr does no
   assert(out.stdout(usize(0)) == u8(111), "o");
   assert(out.stdout(usize(1)) == u8(107), "k");
 });
-// === Child pipe handles as Reader/Writer (plans/archive/STD_API_STABILIZATION.md, I/O row) ===
-test("take_stdin/take_stdout give Writer/Reader handles over the child's pipes", {
+// === Child pipe handles as Read/Write (plans/archive/STD_API_STABILIZATION.md, I/O row) ===
+test("take_stdin/take_stdout give Write/Read handles over the child's pipes", {
   if(platform == Platform.Windows, {
     unsafe(printf("  skipped on windows\n"));
     return(());
@@ -331,13 +331,14 @@ test("take_stdin/take_stdout give Writer/Reader handles over the child's pipes",
   r := match(child.take_stdout(), .Some(h) => h, .None => __yo_panic("take_stdout: the stream was not piped"));
   assert(w.fd() >= i32(0), "the write handle owns a real fd");
   assert(r.fd() >= i32(0), "the read handle owns a real fd");
-  // The Writer default `write_string` reaches a child pipe.
-  n := io.await(w.write_string(`handles héllo`, io)).expect("unexpected error");
-  assert(n == usize(14), "wrote 14 UTF-8 bytes through the Writer");
+  // `Write.write` reaches a child pipe.
+  n := io.await(w.write("handles héllo".as_bytes(), io)).expect("unexpected error");
+  assert(n == usize(14), "wrote 14 UTF-8 bytes through the Write");
   io.await(w.close(io)).expect("unexpected error");
   assert(w.is_closed(), "closing is recorded");
-  // The Reader default `read_to_string` drains a child pipe to EOF.
-  text := io.await(r.read_to_string(io)).expect("unexpected error");
+  // The provided `read_to_string` drains a child pipe to EOF.
+  mut(text) := String.new();
+  _n := io.await(r.read_to_string(&mut text, io)).expect("unexpected error");
   assert(text == `handles héllo`, `cat echoed it back: ${text}`);
   st := io.await(child.wait(io)).expect("unexpected error");
   assert(st.success(), "cat exits 0");
@@ -359,7 +360,10 @@ test("dropping a Child closes the pipe ends it still holds", {
   drop(child);
   got := io.await(
     timeout(
-      io.async({ &r }(io : Io) => match(io.await(r.read_to_string(io)), .Ok(s) => s, .Err(_) => `<failed>`)),
+      io.async({ &r }(io : Io) => {
+        mut(s) := String.new();
+        match(io.await(r.read_to_string(&mut s, io)), .Ok(_) => s, .Err(_) => `<failed>`)
+      }),
       Duration.from_secs(i64(5)),
       io
     )
@@ -381,7 +385,8 @@ test("taking a stream moves the fd out of the Child", {
   assert(child.take_stderr().is_none(), "an unpiped stream has no handle");
   match(child.take_stdin(), .Some(w) => io.await(w.close(io)).expect("unexpected error"), .None => assert(false, "stdin was piped"));
   r := match(first, .Some(h) => h, .None => __yo_panic("stdout was piped"));
-  out := io.await(r.read_to_end(io)).expect("unexpected error");
+  mut(out) := ArrayList(u8).new();
+  _n := io.await(r.read_to_end(&mut out, io)).expect("unexpected error");
   assert(out.len() == usize(0), "cat saw EOF immediately and wrote nothing");
   io.await(child.wait(io)).expect("unexpected error");
 });
@@ -392,7 +397,7 @@ _feed_and_drop :: (fn(child : &Child, payload : &String, io : Io) -> bool)(
   match(
     child.take_stdin(),
     .Some(w) => {
-      io.await(w.write_string(payload, io)).expect("unexpected error");
+      io.await(w.write_all(payload.as_bytes(), io)).expect("unexpected error");
       // no close: `w`'s last reference dies with this frame
       true
     },
@@ -402,7 +407,11 @@ _feed_and_drop :: (fn(child : &Child, payload : &String, io : Io) -> bool)(
 // A spawned task cannot borrow `r` (a move-only `ChildStdout`) from the test's
 // frame, so the task owns it and reads it to the end.
 _read_owned :: (fn(r : ChildStdout, io : Io) -> Impl(Future(String)))(
-  io.async({ r }(io : Io) => io.await(r.read_to_string(io)).expect("unexpected error"))
+  io.async({ r }(io : Io) => {
+    mut(s) := String.new();
+    _n := io.await(r.read_to_string(&mut s, io)).expect("unexpected error");
+    s
+  })
 );
 test("dropping a ChildStdin closes the pipe (the child sees EOF)", {
   if(platform == Platform.Windows, {
@@ -438,7 +447,7 @@ test("dropping a ChildStdin closes the pipe (the child sees EOF)", {
   st := io.await(child.wait(io)).expect("unexpected error");
   assert(st.success(), "cat exits 0 after the dropped handle's EOF");
 });
-test("take_stderr reads a child's stderr as a Reader", {
+test("take_stderr reads a child's stderr as a Read", {
   if(platform == Platform.Windows, {
     unsafe(printf("  skipped on windows\n"));
     return(());
@@ -449,7 +458,8 @@ test("take_stderr reads a child's stderr as a Reader", {
   cmd = cmd.stderr(Stdio.Piped);
   child := io.await(cmd.spawn(io)).expect("unexpected error");
   r := match(child.take_stderr(), .Some(h) => h, .None => __yo_panic("take_stderr: the stream was not piped"));
-  text := io.await(r.read_to_string(io)).expect("unexpected error");
+  mut(text) := String.new();
+  _n := io.await(r.read_to_string(&mut text, io)).expect("unexpected error");
   assert(text == `to stderr`, `stderr came through: ${text}`);
   io.await(child.wait(io)).expect("unexpected error");
 });

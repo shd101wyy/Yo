@@ -229,6 +229,40 @@ comptime_expect_error(
   }),
   "`lo` borrows `((v.deref_mut))()` with `&mut` and is still live"
 );
+// `[u8]`'s `IndexMut` (STD_RUST_ALIGNMENT row 13): `bs(i) = v` writes a byte
+// through a `&mut [u8]`, as a `Read.read` implementation fills its buffer;
+// an index at or past `len()` panics
+// (tests/cli-cases/slice-index-mut-out-of-bounds-panics).
+_sz_fill_bytes :: (fn(bs : &mut [u8], from : u8) -> unit)({
+  mut(i) := usize(0);
+  while(i < bs.len(), i = (i + usize(1)), {
+    bs(i) = (from + u8(i));
+  });
+});
+test("bs(i) = v writes a byte of a &mut [u8]", {
+  mut(arr) := Array(u8, 3)(u8(0), u8(0), u8(0));
+  _sz_fill_bytes(unsize(&mut arr), u8(10));
+  assert((arr(usize(0)) == u8(10)) && (arr(usize(2)) == u8(12)), "an array's bytes written through the view");
+  mut(v) := ArrayList(u8).new();
+  v.push(u8(0));
+  v.push(u8(0));
+  v.push(u8(0));
+  v.push(u8(0));
+  (lo, hi) := v.*.split_at_mut(usize(1));
+  _sz_fill_bytes(hi, u8(7));
+  lo(usize(0)) = u8(1);
+  assert((v(usize(0)) == u8(1)) && (v(usize(1)) == u8(7)) && (v(usize(3)) == u8(9)), "a list's bytes written through both halves");
+  bs := &mut v.*;
+  bs(usize(2)) = (bs(usize(2)) + u8(100));
+  assert(v(usize(2)) == u8(108), "a read and a write of one element");
+});
+// A `&[u8]` is read-only: its elements are written only through `&mut [u8]`.
+comptime_expect_error(
+  _sz_write_shared_bytes :: (fn(bs : &[u8]) -> unit)({
+    bs(usize(0)) = u8(1);
+  }),
+  "is a read-only borrow"
+);
 
 mut(_SZ_CLONED) := i32(0);
 _SzCl :: struct(n : i32);

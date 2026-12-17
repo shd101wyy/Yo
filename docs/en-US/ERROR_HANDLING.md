@@ -37,7 +37,7 @@ export(main);
 
 The standard library returns `Result` from everything that can fail, with a
 real error enum where one covers the function (`IoError` for files,
-processes, sockets and every `Reader` and `Writer`, `NetError` for address
+processes, sockets and every `Read` and `Write`, `NetError` for address
 parsing and name lookup, `CryptoError`, `JsonError`, `EncodingError`,
 `UrlError`, …). An asynchronous function
 returns a future of a `Result`, `Impl(Future(Result(T, E)))`, and is

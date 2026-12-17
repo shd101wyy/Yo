@@ -437,7 +437,7 @@ When you add or change a fallible std API, pick one of these two; if neither fit
 | a failure, on any path: I/O (fs, net, http, process), parsing, decoding, conversion | **`Result(T, TypedError)`**; async: `Impl(Future(Result(T, E)))` |
 | lookups where absence is not an error | **`Option(T)`**; a collection getter lends, **`Option(&T)`** (`get`, `first`, `last`, `front`, `back`, `peek`; `.copied()`/`.cloned()` own it) |
 
-The error type is a real enum where one covers the function (`IoError` for files, processes, sockets and the `Reader`/`Writer` traits), `AnyError` where failures come from several sources. `ctl`, `unwind`, `Exception` and `ResumableException` were deleted in ERRORS_AS_VALUES E-5 (`plans/reference/ERRORS_AS_VALUES.md`).
+The error type is a real enum where one covers the function (`IoError` for files, processes, sockets and the `Read`/`Write` traits), `AnyError` where failures come from several sources. `ctl`, `unwind`, `Exception` and `ResumableException` were deleted in ERRORS_AS_VALUES E-5 (`plans/reference/ERRORS_AS_VALUES.md`).
 
 `try(expr)` propagates a `Result`'s `.Err` (through `From` when the error types differ) or an `Option`'s `.None` with an ordinary `return(...)` (`src/evaluator/builtins/try.yo`; E0934, E0935). In an `io.async` body, `try(io.await(f))`.
 

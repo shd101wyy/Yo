@@ -18,28 +18,30 @@
 //! ## Streaming a child's pipes
 //!
 //! `Command.spawn` returns a `Child`; `take_stdin`/`take_stdout`/`take_stderr`
-//! hand you the parent ends as `Writer`/`Reader` handles, so all of
+//! hand you the parent ends as `Write`/`Read` handles, so all of
 //! `std/io`'s surface — `write_all`, `read_to_string`, `read_exact`,
-//! `BufReader.lines` — applies to a child's streams:
+//! `BufReader(ChildStdout).lines()` — applies to a child's streams:
 //!
 //! ```yo
 //! { Command, Stdio } :: import("std/process/command");
-//! { BufReader } :: import("std/io/buffered");
 //!
 //! cmd := Command.new("sort").stdin(Stdio.Piped).stdout(Stdio.Piped);
 //! child := try(io.await(cmd.spawn(io)));
 //! match(
 //!   child.take_stdin(),
 //!   .Some(w) => {
-//!     try(io.await(w.write_string(&`b\na\n`, io)));
+//!     try(io.await(w.write_all("b\na\n".as_bytes(), io)));
 //!     try(io.await(w.close(io))); // EOF — or just drop `w`
 //!   },
 //!   .None => ()
 //! );
-//! text := match(
+//! mut(text) := String.new();
+//! match(
 //!   child.take_stdout(),
-//!   .Some(r) => try(io.await(r.read_to_string(io))),
-//!   .None => String.new()
+//!   .Some(r) => {
+//!     _n := try(io.await(r.read_to_string(&mut text, io)));
+//!   },
+//!   .None => ()
 //! );
 //! try(io.await(child.wait(io)));
 //! ```
@@ -702,7 +704,7 @@ impl(
 Child :: struct(_cell : Box(_ChildState));
 impl(Child, !Sync());
 // ============================================================================
-// Child pipe handles (Reader / Writer over the parent end of a pipe)
+// Child pipe handles (Read / Write over the parent end of a pipe)
 // ============================================================================
 // A pipe is read and written at offset 0 — pipes have no seek position — and
 // an fd of -1 makes the syscall return EBADF, which `IoError.check` turns into
@@ -758,14 +760,13 @@ _pipe_close :: (fn(end : *_PipeEnd, io : Io) -> Impl(Future(Result(unit, IoError
       )
   )
 );
-/// The parent's write end of a child's stdin pipe — a `Writer`, so
-/// `write_all`, `write_string` and the rest of `std/io`'s writer surface work
-/// on it. Take it off a `Child` with `take_stdin()`; closing it (explicitly,
+/// The parent's write end of a child's stdin pipe — a `Write`, so
+/// `write_all` and the rest of `std/io`'s writer surface work on it. Take it off a `Child` with `take_stdin()`; closing it (explicitly,
 /// or by dropping it) is the EOF the child is usually waiting for. A
 /// move-only value: the handle owns the fd.
 ChildStdin :: struct(_cell : Box(_PipeEnd));
 impl(ChildStdin, !Sync());
-/// The parent's read end of a child's stdout pipe — a `Reader`, so
+/// The parent's read end of a child's stdout pipe — a `Read`, so
 /// `read_to_end`, `read_to_string`, `read_exact` and `BufReader` work on it.
 /// Take it off a `Child` with `take_stdout()`. A move-only value, as
 /// `ChildStdin` is.
@@ -792,13 +793,13 @@ impl(
 );
 impl(
   ChildStdin,
-  IoTraits.Writer(
-    /// Write up to `size` bytes. Returns the number written.
+  IoTraits.Write(
+    /// Write up to `buf.len()` bytes. Returns the number written.
     /// The future borrows the handle, so the fd cannot be closed under it.
-    write : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError))))(
-      io.async({ self : &self.*, buf, size }(io : Io) => {
+    write : (fn(self : &Self, buf : &[u8], io : Io) -> Impl(Future(Result(usize, IoError))))(
+      io.async({ self : &self.*, buf }(io : Io) => {
         raw := cond(self._cell.*._closed => i32(-1), true => self._cell.*._fd);
-        io.await(_pipe_write(raw, buf, size, io))
+        io.await(_pipe_write(raw, unsafe(__yo_slice_ptr(buf)), buf.len(), io))
       })
     ),
     /// A no-op that always succeeds: a pipe write goes straight to the
@@ -810,27 +811,6 @@ impl(
     )
   )
 );
-// Registered AFTER the `Writer` impl above: `write_string` calls the
-// `write_all` DEFAULT on a `ChildStdin`, and a module evaluates top to bottom,
-// so an impl that came later would leave this `io.async` body hollow at
-// definition time — the same ordering constraint std/fs/file.yo records.
-impl(
-  ChildStdin,
-  /// Write a `String`, in full. `File.write_string` spells the same
-  /// convenience.
-  write_string : (fn(self : &Self, data : &String, io : Io) -> Impl(Future(Result(usize, IoError))))(
-    io.async({ self : &self.*, data : &data.* }(e : Io) => {
-      bytes := &data.*;
-      cond(
-        (bytes.len() == usize(0)) => .Ok(usize(0)),
-        true => {
-          try(e.await(self.write_all(bytes.ptr().unwrap(), bytes.len(), e)));
-          .Ok(bytes.len())
-        }
-      )
-    })
-  )
-);
 impl(
   ChildStdout,
   /// The underlying file descriptor.
@@ -847,13 +827,13 @@ impl(
 );
 impl(
   ChildStdout,
-  IoTraits.Reader(
-    /// Read up to `size` bytes. Returns the number read; 0 means EOF.
+  IoTraits.Read(
+    /// Read up to `buf.len()` bytes. Returns the number read; 0 means EOF.
     /// The future borrows the handle, so the fd cannot be closed under it.
-    read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError))))(
-      io.async({ self : &self.*, buf, size }(io : Io) => {
+    read : (fn(self : &Self, buf : &mut [u8], io : Io) -> Impl(Future(Result(usize, IoError))))(
+      io.async({ self : &self.*, buf : &mut buf.* }(io : Io) => {
         raw := cond(self._cell.*._closed => i32(-1), true => self._cell.*._fd);
-        io.await(_pipe_read(raw, buf, size, io))
+        io.await(_pipe_read(raw, unsafe(__yo_slice_ptr(buf)), buf.len(), io))
       })
     )
   )
@@ -874,13 +854,13 @@ impl(
 );
 impl(
   ChildStderr,
-  IoTraits.Reader(
-    /// Read up to `size` bytes. Returns the number read; 0 means EOF.
+  IoTraits.Read(
+    /// Read up to `buf.len()` bytes. Returns the number read; 0 means EOF.
     /// The future borrows the handle, so the fd cannot be closed under it.
-    read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError))))(
-      io.async({ self : &self.*, buf, size }(io : Io) => {
+    read : (fn(self : &Self, buf : &mut [u8], io : Io) -> Impl(Future(Result(usize, IoError))))(
+      io.async({ self : &self.*, buf : &mut buf.* }(io : Io) => {
         raw := cond(self._cell.*._closed => i32(-1), true => self._cell.*._fd);
-        io.await(_pipe_read(raw, buf, size, io))
+        io.await(_pipe_read(raw, unsafe(__yo_slice_ptr(buf)), buf.len(), io))
       })
     )
   )
@@ -893,7 +873,7 @@ impl(
   id : (fn(self : &Self) -> i32)(
     self._cell.*._pid
   ),
-  /// Take the parent's write end of the child's stdin pipe as a `Writer`.
+  /// Take the parent's write end of the child's stdin pipe as a `Write`.
   /// `.None` if stdin was not `Stdio.Piped`, or if it has already been taken
   /// or closed.
   ///
@@ -912,7 +892,7 @@ impl(
       .None => Option(ChildStdin).None
     )
   ),
-  /// Take the parent's read end of the child's stdout pipe as a `Reader`, so
+  /// Take the parent's read end of the child's stdout pipe as a `Read`, so
   /// `read_to_string`, `read_exact` and `BufReader` apply. `.None` if stdout
   /// was not `Stdio.Piped`, or if it has already been taken.
   ///
@@ -928,7 +908,7 @@ impl(
       .None => Option(ChildStdout).None
     )
   ),
-  /// Take the parent's read end of the child's stderr pipe as a `Reader`.
+  /// Take the parent's read end of the child's stderr pipe as a `Read`.
   /// `.None` if stderr was not `Stdio.Piped`, or if it has already been taken.
   take_stderr : (fn(self : &Self) -> Option(ChildStderr))(
     match(

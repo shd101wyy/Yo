@@ -37,13 +37,17 @@ read_lsp_message :: (
   (saw_header : bool) = false;
   (done_headers : bool) = false;
   while(!done_headers, {
-    line_opt := try(io.await(reader.read_line(io)));
+    mut(raw_line) := String.new();
+    n := try(io.await(reader.read_line(&mut raw_line, io)));
     match(
-      line_opt,
-      .Some(raw_line) => {
-        // read_line strips the trailing \n; the base protocol
-        // terminates header lines with \r\n, so strip a trailing \r.
-        (line : String) = raw_line.clone();
+      cond((n == usize(0)) => Option(String).None, true => Option(String).Some(raw_line)),
+      .Some(read) => {
+        // read_line keeps the line ending; the base protocol terminates
+        // header lines with \r\n, so strip a trailing \n and \r.
+        (line : String) = read.clone();
+        if(line.ends_with(String.from("\n")), {
+          line = line.substring(usize(0), line.len() - usize(1));
+        });
         if(line.ends_with(String.from("\r")), {
           line = line.substring(usize(0), line.len() - usize(1));
         });
@@ -83,9 +87,11 @@ read_lsp_message :: (
   if(content_len == usize(0), {
     return(.Err(dyn(Box.new(`lsp: frame without a Content-Length header`))));
   });
+  mut(body) := ArrayList(u8).new();
+  body.resize_with_byte(content_len, int(0));
   match(
-    io.await(reader.read_exact(content_len, io)),
-    .Ok(bytes) => .Ok(Option(String).Some(String.from_bytes(bytes))),
+    io.await(reader.read_exact(&mut body.*, io)),
+    .Ok(_) => .Ok(Option(String).Some(String.from_bytes(body))),
     .Err(.UnexpectedEof) => .Err(dyn(Box.new(`lsp: EOF inside a message frame's body (expected ${content_len} bytes)`))),
     .Err(err) => .Err(dyn(Box.new(err)))
   )
