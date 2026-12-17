@@ -1,0 +1,45 @@
+// issues/fixed/2026-12-14-the-verifier-pins-a-mut-argument-whose-borrow-a-non-generator-result-carries-past-the-call.md:
+// `f` and `g` hand back a value that keeps the borrow of their `&mut` parameter `buf`.
+// Each `ensures` is true when its function returns (`buf.*` is 5 there) and is not
+// asserted at run time (it calls a `logic` function), so nothing reads `buf` after the
+// result took it. A write through the result after the call sets the caller's `x` to
+// -1, and `use_holder` and `use_projection` return -1, not 5: a call whose result may
+// keep a `&mut` parameter's borrow is outside the subset. `sel`'s result keeps only
+// `s`, so `use_other` is proved.
+pragma(Pragma.Verify);
+Writer :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &mut(i32, p)));
+is_five :: logic((fn(v : i32) -> bool)(v == i32(5)));
+f :: (fn(buf : &mut i32, ensures(is_five(buf.*)), assumed()) -> Writer(buf))({
+  buf.* = i32(5);
+  Writer(buf)(r : buf)
+});
+/// Writes through the holder it is given; it promises nothing.
+drain :: (fn(generic(p : Origin), w : Writer(p), ensures(true)) -> unit)({
+  w.r.* = i32(-1);
+});
+use_holder :: (fn(ensures(r == i32(5))) -> (r : i32))({
+  mut(x) := i32(0);
+  drain(f(&mut x));
+  x
+});
+g :: (fn(buf : &mut i32, ensures(is_five(buf.*)), assumed()) -> &mut(i32, buf))({
+  buf.* = i32(5);
+  buf
+});
+use_projection :: (fn(ensures(r == i32(5))) -> (r : i32))({
+  mut(x) := i32(0);
+  w := g(&mut x);
+  w.* = i32(-1);
+  x
+});
+sel :: (fn(buf : &mut i32, s : &i32, ensures(is_five(buf.*)), assumed()) -> &(i32, s))({
+  buf.* = i32(5);
+  s
+});
+use_other :: (fn(ensures(r == i32(5))) -> (r : i32))({
+  mut(x) := i32(0);
+  y := i32(1);
+  v := sel(&mut x, &y);
+  _ := v.*;
+  x
+});
