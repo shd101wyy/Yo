@@ -366,6 +366,39 @@ test("no fallback: an unproven logic function's termination fails in verify+", {
     .None => assert(false, "no logic@ report at row 7")
   );
 });
+// Q12 of S6a: a written `decreases` is an obligation nothing checks at run
+// time, of a recursive function or a loop, so it fails unless proved.
+test("no fallback: a decreases on a body the walk cannot enter is a subset-error, never runtime-checked", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _verify_fixture(String.from("./tests/spec/fixtures/negative/no-fallback-decreases-unwalked.yo"), io);
+  match(
+    _report_named(&reports, &String.from("fn@"), &String.from(":5")),
+    .Some(rp) => {
+      assert(rp.outcome == "subset-error", `spin's measure is never proved, got '${rp.outcome}'`);
+      assert(_nf(&rp) == "decreases", `the report names its kind, got '${_nf(&rp)}'`);
+      assert(verify_report_is_failure(&rp), "an unproved decreases fails");
+    },
+    .None => assert(false, "no fn@ report at row 5")
+  );
+});
+test("no fallback: an unproven decreases step fails, and it is never told a runtime assert stays", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _verify_fixture_with_rlimit(String.from("./tests/spec/fixtures/negative/no-fallback-decreases-walked-unproven.yo"), Option(usize).Some(usize(3000)), io);
+  match(
+    _report_named(&reports, &String.from("fn@"), &String.from(":5")),
+    .Some(rp) => {
+      assert(rp.outcome == "unproven", `the solver gives up on the nonlinear measure at this budget, got '${rp.outcome}'`);
+      assert(_nf(&rp) == "decreases", `the report names its kind, got '${_nf(&rp)}'`);
+      assert(verify_report_is_failure(&rp), "an unproven decreases fails");
+      assert(!verify_report_is_degraded(&rp), "it is never told a runtime assert stays");
+    },
+    .None => assert(false, "no fn@ report at row 5")
+  );
+});
 test("no fallback: an unproven ensures that cannot run fails in verify+; one that runs keeps its assert", {
   if(!_have_z3(), {
     return(());

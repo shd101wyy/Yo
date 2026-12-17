@@ -647,6 +647,7 @@ pragma：
 | `contradictory` | 没有任何输入能满足的契约 | 否 |
 | `refuted` | 求解器找到了反例 | 否 |
 | `subset-error` | 函数欠下运行期无人检查的证明，而验证器进不了它的函数体（`cannot verify: <construct>`） | 否 |
+| `load-error` | 模块加载时函数体没有通过类型检查（`the body did not load`）：无论有没有契约，都没有任何东西运行它 | 否 |
 
 `unproven`、`infeasible` 或 `solver-error` 函数的报告行后面跟着
 `(not proved: the runtime check stays)`。没有运行期检查的东西除非是 `ok`
@@ -673,6 +674,8 @@ pragma：
 
 - `law` 与 `lemma`，它们从不运行；
 - 递归 `logic` 函数的终止性（`decreases`），它同样从不运行；
+- 每个写出的 `decreases` 度量，无论属于递归函数还是循环：运行期没有任何东西检查
+  终止性，因此未被证明的度量，或含有度量而走查进不了的函数体，都会失败；
 - 无法在运行期执行的 `ensures` 子句（见上文）：没有为它插入任何断言；
 - 调用对被调函数 `requires` 所欠的义务，当被调函数入口处没有任何东西检查该子句时：
   该子句无法运行，或被调函数是 `lemma`；
@@ -690,7 +693,7 @@ pragma：
 `(not proved: the runtime check stays)`；对 `requires` 可以运行的被调函数的
 未证明调用保留被调函数的入口断言。报告会给出原因：
 `(no run-time fallback: a lemma never runs, so it fails unless proved)`，JSON 条目
-带有 `"no_fallback"`（`law`、`variance`、`lemma`、`logic`、`ensures#N`、
+带有 `"no_fallback"`（`law`、`variance`、`lemma`、`logic`、`decreases`、`ensures#N`、
 `yields#N`、`completes#N`，或对位于 `row:col` 的调用为 `requires#N@row:col`）。
 带 `assumed()` 的引理（公理）是唯一的例外：它被信任，并计为 `assumed`。
 
@@ -881,7 +884,7 @@ yo verify ./spec
 以及墙上时间：
 
 ```
-verify: 2 ok, 0 runtime-checked, 1 assumed, 0 outside-subset, 0 unproven, 0 infeasible, 0 contradictory, 0 refuted, 0 solver-error, 0 subset-error (1 of the ok vacuous; 1 of 3 functions covered, 2 inside the subset; 0 unspecified, 0 in the baseline: 0 debt, 0 waived; 0 trivial, 0 unprobed, 1 restated; 0 transparent, 0 by trait, 0 observers; 0 guards kept) — 3 queries, 2 cached (66%), 1 folded, 2 probe queries (1 cached), 46 ms
+verify: 2 ok, 0 runtime-checked, 1 assumed, 0 outside-subset, 0 unproven, 0 infeasible, 0 contradictory, 0 refuted, 0 solver-error, 0 subset-error, 0 load-error (1 of the ok vacuous; 1 of 3 functions covered, 2 inside the subset; 0 unspecified, 0 in the baseline: 0 debt, 0 waived; 0 trivial, 0 unprobed, 1 restated; 0 transparent, 0 by trait, 0 observers; 0 guards kept) — 3 queries, 2 cached (66%), 1 folded, 2 probe queries (1 cached), 46 ms
 ```
 
 `--format json` 在 `summary` 对象中给出同样的数字：
@@ -890,7 +893,7 @@ verify: 2 ok, 0 runtime-checked, 1 assumed, 0 outside-subset, 0 unproven, 0 infe
 "summary": { "total": 3, "ok": 2, "runtime-checked": 0, "assumed": 1,
              "outside-subset": 0, "unproven": 0, "infeasible": 0,
              "contradictory": 0, "refuted": 0, "solver-error": 0,
-             "subset-error": 0, "vacuous": 1, "covered": 1, "inside_subset": 2,
+             "subset-error": 0, "load-error": 0, "vacuous": 1, "covered": 1, "inside_subset": 2,
              "trivial": 0,
              "unprobed": 0, "restated": 1, "unspecified": 0,
              "baseline_debt": 0, "baseline_waived": 0, "transparent": 0,
@@ -953,11 +956,12 @@ a trivial ensures claims nothing about the function`）。只有在包带有
 
 以下函数不欠规约：测试文件中的函数、`main`、闭包或在函数体内绑定的函数、没有值可陈述的函数（结果为 `unit`、`Result(unit, E)` 或 `Option(unit)`，且没有 `&mut` 参数），以及结果是挂起的函数（future、生成器、协程）。其余函数都是 `unspecified`（未给出规约），泛型函数也不例外：它的契约以其约束陈述一次，写在定义上。每份报告的 JSON 带有函数的 `name`、`module` 与 `spec_class`，汇总统计 `unspecified`、`transparent`、`by trait` 与 `observers`。
 
-**基线文件。** 在 `yo.toml` 旁（std 则在 std 根目录）有 `spec-baseline.tsv` 的包受此规则约束：一个 `unspecified` 函数或带平凡子句的函数，若文件中没有一行列出它，`check`、`compile`、`build` 与 `verify` 都失败。每个函数一行，`<module>⇥<name>[⇥<reason>]`：相对于包根的模块路径、函数的限定名（`f`、`Type.method`），以及豁免的理由；没有理由的行是待还的债务。`yo verify <path> --write-baseline` 依据一次运行写出该文件，并保留其中已有的理由。该文件只能缩短。
+**基线文件。** 在 `yo.toml` 旁（std 则在 std 根目录）有 `spec-baseline.tsv` 的包受此规则约束：一个 `unspecified` 函数或带平凡子句的函数，若文件中没有一行列出它，`check`、`compile`、`build` 与 `verify` 都失败。每个函数一行，`<module>⇥<name>[⇥<reason>]`：相对于包根的模块路径、函数的限定名（`f`、`Type.method`），以及豁免的理由；没有理由的行是待还的债务。名字为 `*` 的行覆盖该模块的每个函数，以 `/` 结尾的模块覆盖该目录下的每个模块，所以一行就能豁免一个测试夹具目录。`yo verify <path> --write-baseline` 依据一次运行写出该文件，并保留其中已有的理由与 `*` 行。该文件只能缩短。
 
 ```text
 src/parser.yo	Parser.peek
 src/token.yo	is_operator_char	a byte classifier: the table is its spec
+tests/	*	test programs and verifier fixtures: each states only what its test needs
 ```
 
 ## 自动义务（AoRTE）
@@ -975,7 +979,7 @@ src/token.yo	is_operator_char	a byte classifier: the table is its spec
 divide_bugged :: (fn(x : i32, y : i32) -> (r : i32))(x / y);
 ```
 
-没有契约（没有 `requires`、没有 `ensures`、没有 `decreases`、没有精化参数）的函数不会因此失败："某个调用方可能传入坏值"不是该函数的缺陷。它的运行期守卫保留，报告给出位置、反例，以及能让求解器证明掉该守卫的 `requires`：
+没有契约（没有 `requires`、没有 `ensures`、没有精化参数；`decreases` 是义务而不是契约）的函数不会因此失败："某个调用方可能传入坏值"不是该函数的缺陷。它的运行期守卫保留，报告给出位置、反例，以及能让求解器证明掉该守卫的 `requires`：
 
 ```text
   ok       fn@src/math.yo:7 [verify+] — 0 obligation(s) proved; 1 guard(s) kept for a refuted domain

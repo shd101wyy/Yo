@@ -51,11 +51,12 @@ def expected_outcomes(path):
 
 def fails_the_run(fr):
     """`verify_report_is_failure` (src/verifier/driver.yo) for a package with
-    no baseline file: a refutation, a contradiction, and a proof with no
+    no baseline file: a refutation, a contradiction, a body that did not load,
+    and a proof with no
     run-time fallback (the `no_fallback` key: a law, a lemma, a clause that
     cannot run) that is neither `ok` nor `assumed`."""
     o = fr["outcome"]
-    if o in ("refuted", "contradictory"):
+    if o in ("refuted", "contradictory", "load-error"):
         return True
     return bool(fr.get("no_fallback")) and o not in ("ok", "assumed")
 

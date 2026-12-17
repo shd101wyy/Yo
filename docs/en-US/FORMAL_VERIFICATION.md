@@ -887,6 +887,7 @@ whether the run passes:
 | `contradictory` | a contract that no input satisfies | no |
 | `refuted` | the solver found a counter-example | no |
 | `subset-error` | the function owes a proof that nothing checks at run time, and the verifier cannot enter its body (`cannot verify: <construct>`) | no |
+| `load-error` | the function's body did not type-check when its module loaded (`the body did not load`): nothing runs it, contracted or not | no |
 
 An `unproven`, `infeasible` or `solver-error` function's line is followed by
 `(not proved: the runtime check stays)`. What has no runtime check fails unless
@@ -919,6 +920,9 @@ A proof that has no run-time check to fall back to must succeed:
 - a `law` and a `lemma`, which never run;
 - the termination (`decreases`) of a recursive `logic` function, which never
   runs either;
+- every written `decreases` measure, of a recursive function or of a loop:
+  nothing checks termination at run time, so a measure that is not proved,
+  or a body with one that the walk cannot enter, fails;
 - an `ensures` clause that cannot run (above): no assert was spliced for it;
 - a call's obligation for its callee's `requires` when nothing checks that
   clause at the callee's entry: the clause cannot run, or the callee is a
@@ -942,7 +946,7 @@ clause's assert and passes with the note
 callee whose `requires` runs keeps the callee's entry assert. The report says
 why instead: `(no run-time fallback: a lemma never runs, so it fails unless
 proved)`, and the JSON entry carries `"no_fallback"` (`law`, `variance`,
-`lemma`, `logic`, `ensures#N`, `yields#N`, `completes#N`, or
+`lemma`, `logic`, `decreases`, `ensures#N`, `yields#N`, `completes#N`, or
 `requires#N@row:col` for the call at `row:col`). An `assumed()` lemma, an
 axiom, is the one exception: it is trusted and counted as `assumed`.
 
@@ -1164,7 +1168,7 @@ constant folding (no solver), the queries the satisfiability probes sent,
 and the wall time:
 
 ```
-verify: 2 ok, 0 runtime-checked, 1 assumed, 0 outside-subset, 0 unproven, 0 infeasible, 0 contradictory, 0 refuted, 0 solver-error, 0 subset-error (1 of the ok vacuous; 1 of 3 functions covered, 2 inside the subset; 0 unspecified, 0 in the baseline: 0 debt, 0 waived; 0 trivial, 0 unprobed, 1 restated; 0 transparent, 0 by trait, 0 observers; 0 guards kept) — 3 queries, 2 cached (66%), 1 folded, 2 probe queries (1 cached), 46 ms
+verify: 2 ok, 0 runtime-checked, 1 assumed, 0 outside-subset, 0 unproven, 0 infeasible, 0 contradictory, 0 refuted, 0 solver-error, 0 subset-error, 0 load-error (1 of the ok vacuous; 1 of 3 functions covered, 2 inside the subset; 0 unspecified, 0 in the baseline: 0 debt, 0 waived; 0 trivial, 0 unprobed, 1 restated; 0 transparent, 0 by trait, 0 observers; 0 guards kept) — 3 queries, 2 cached (66%), 1 folded, 2 probe queries (1 cached), 46 ms
 ```
 
 `--format json` carries the same numbers under a `summary` object:
@@ -1173,7 +1177,7 @@ verify: 2 ok, 0 runtime-checked, 1 assumed, 0 outside-subset, 0 unproven, 0 infe
 "summary": { "total": 3, "ok": 2, "runtime-checked": 0, "assumed": 1,
              "outside-subset": 0, "unproven": 0, "infeasible": 0,
              "contradictory": 0, "refuted": 0, "solver-error": 0,
-             "subset-error": 0, "vacuous": 1, "covered": 1, "inside_subset": 2,
+             "subset-error": 0, "load-error": 0, "vacuous": 1, "covered": 1, "inside_subset": 2,
              "trivial": 0,
              "unprobed": 0, "restated": 1, "unspecified": 0,
              "baseline_debt": 0, "baseline_waived": 0, "transparent": 0,
@@ -1282,12 +1286,16 @@ or one with a trivial clause, that no line of the file names fails `check`,
 `compile`, `build` and `verify`. One line per function,
 `<module>⇥<name>[⇥<reason>]`: the module relative to the package root, the
 function's qualified name (`f`, `Type.method`), and a reason for a waiver; a
-line without one is debt. `yo verify <path> --write-baseline` writes the file
-from a run, keeping the reasons it already holds. The file may only shrink.
+line without one is debt. A `*` name covers every function of the module,
+and a module ending in `/` every module under that directory, so one line
+waives a directory of test fixtures. `yo verify <path> --write-baseline`
+writes the file from a run, keeping the reasons and the `*` lines it already
+holds. The file may only shrink.
 
 ```text
 src/parser.yo	Parser.peek
 src/token.yo	is_operator_char	a byte classifier: the table is its spec
+tests/	*	test programs and verifier fixtures: each states only what its test needs
 ```
 
 ## Automatic obligations (AoRTE)
@@ -1306,8 +1314,8 @@ classic bounds/divide-by-zero bug class on completely unannotated code:
 divide_bugged :: (fn(x : i32, y : i32) -> (r : i32))(x / y);
 ```
 
-A function with no contract (no `requires`, no `ensures`, no `decreases`, no
-refined parameter) is not failed for it: "some caller could pass a bad value"
+A function with no contract (no `requires`, no `ensures`, no refined
+parameter; a `decreases` is an obligation, not a contract) is not failed for it: "some caller could pass a bad value"
 is not a bug in that function. Its runtime guard stays, and the report names
 the site, the counter-example and the `requires` that would let the solver
 prove the guard away:

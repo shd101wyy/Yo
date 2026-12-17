@@ -188,7 +188,7 @@ _join :: (fn(ss : &ArrayList(String), sep : &String) -> String)({
   sb.to_string()
 });
 
-test("a contracted body with a while loop the walk cannot enter is runtime-checked, naming the construct (no solver needed)", {
+test("a decreases on a body with a while loop the walk cannot enter is a subset error, naming the construct (no solver needed)", {
   reports := _verify_fixture(String.from("./tests/spec/fixtures/negative/subset-while.yo"), io);
   mut(ids) := ArrayList(String).new();
   (mut(di) : usize) = usize(0);
@@ -204,7 +204,10 @@ test("a contracted body with a while loop the walk cannot enter is runtime-check
   });
   dump := _join(&ids, String.from(", "));
   assert(reports.len() == usize(1), `expected exactly 1 report, got ${reports.len().to_string()}: [${dump}]`);
-  rp := _first_outcome(&reports, String.from("runtime-checked"), String.from("sum_to uses while"));
+  // Nothing checks termination at run time, so the unproved measure fails
+  // (Q12 of S6a, D17).
+  rp := _first_outcome(&reports, String.from("subset-error"), String.from("sum_to uses while"));
+  assert(match(&rp.no_fallback, .Some(k) => (k.* == "decreases"), .None => false), "the report names the measure as what nothing checks");
   assert(rp.subset_construct.contains(String.from("while")), `the subset error must name the construct, got '${rp.subset_construct}'`);
 });
 

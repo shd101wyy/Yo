@@ -1073,7 +1073,9 @@ VcObligation :: struct(
   /// DEFAULT_ON_VERIFICATION D17: nothing checks this obligation at run
   /// time, so it fails unless proved. `requires#N@row:col`: the call at
   /// `row:col` owes its callee's `requires#N`, a clause that cannot run or a
-  /// lemma's (`_callee_requires_without_check`). `.None` for every other.
+  /// lemma's (`_callee_requires_without_check`). `decreases`: a measure
+  /// obligation of a written `decreases` (`_is_measure_label`), since nothing
+  /// checks termination at run time. `.None` for every other.
   (no_fallback : Option(String)) ?= Option(String).None
 );
 derive(VcObligation, Clone);
@@ -2100,7 +2102,7 @@ _emit :: (
       uses : uses,
       after_probes : after_probes,
       automatic : automatic,
-      no_fallback : no_fallback.clone()
+      no_fallback : if(no_fallback.is_none() && _is_measure_label(label), Option(String).Some(String.from("decreases")), no_fallback.clone())
     )
   );
   ()
@@ -2112,6 +2114,12 @@ _measure_lt_op :: (fn(ctx : &VcCtx, e : &AstExpr) -> VcOp)(
     _measure_is_signed(ctx, e) => VcOp.BvSlt,
     true => VcOp.BvUlt
   )
+);
+/// The obligations a written `decreases` owes (a recursive call's step, a
+/// loop's variant, the measure's lower bound): nothing checks them at run
+/// time (DEFAULT_ON_VERIFICATION D17, Q12).
+_is_measure_label :: (fn(label : &String) -> bool)(
+  (label.* == "decreases-nonneg") || (label.* == "decreases-step") || (label.* == "loop-variant-nonneg") || (label.* == "loop-variant-decreases") || (label.* == "loop-variant-continue")
 );
 /// Prove a measure non-negative in its own type's order, each COMPONENT of
 /// a lexicographic measure separately: the well-foundedness ground of

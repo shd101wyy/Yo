@@ -133,6 +133,7 @@ pragma(Pragma.AllowUnsafe);
   verify_report_breaks_spec_rule,
   SPEC_BASELINE_FILENAME,
   read_spec_baseline,
+  spec_baseline_reason,
   VerifySummary,
   summarize_verify_reports,
   verify_summary_count,
@@ -2905,10 +2906,15 @@ _write_spec_baselines :: (fn(reports : &mut ArrayList(VerifyFnReport), io : Io) 
     while(ri < reports.len(), {
       owes := (match(&reports(ri).spec_class, .Some(c) => (c.* == "unspecified"), .None => false) || (reports(ri).trivial.len() > usize(0)));
       if(owes && (reports(ri).spec_package.clone().unwrap_or(String.new()) == root.*) && reports(ri).name.is_some(), {
-        key := `${reports(ri).spec_module.clone().unwrap_or(String.new())}\t${reports(ri).name.clone().unwrap()}`;
-        reason := prior.get(&key).cloned().unwrap_or(String.new());
+        module := reports(ri).spec_module.clone().unwrap_or(String.new());
+        fn_name := reports(ri).name.clone().unwrap();
+        key := `${module}\t${fn_name}`;
+        // A `*` line that covers the function keeps covering it: no line
+        // of its own is added.
+        by_wildcard := (prior.get(&key).is_none() && spec_baseline_reason(&prior, &module, &fn_name).is_some());
+        reason := spec_baseline_reason(&prior, &module, &fn_name).unwrap_or(String.new());
         line := if(reason.is_empty(), key.clone(), `${key}\t${reason}`);
-        if(!lines.contains(line.clone()), {
+        if(!by_wildcard && !lines.contains(line.clone()), {
           lines.push(line);
         });
         reports(ri).baseline = Option(String).Some(if(reason.is_empty(), String.from("debt"), String.from("waived")));
@@ -2918,7 +2924,8 @@ _write_spec_baselines :: (fn(reports : &mut ArrayList(VerifyFnReport), io : Io) 
     lines.sort();
     sb := StringBuilder.new();
     sb.write_str("# The spec baseline of this package: the functions that may stay without a written spec.\n");
-    sb.write_str("# One line per function with no written spec yet: <module>\\t<name>[\\t<reason>].\n");
+    sb.write_str("# One line per function with no written spec yet: <module>\\t<name>[\\t<reason>];\n");
+    sb.write_str("# <name> `*` covers every function of the module, and a <module> ending in `/` every module under it.\n");
     sb.write_str("# A line with a reason is a waiver; one without is debt. The file may only shrink.\n");
     sb.write_str("# `yo verify <path> --write-baseline` rewrites it.\n");
     for(&lines, l => {
@@ -3305,6 +3312,7 @@ _print_verify_no_fallback_note :: (fn(rp : &VerifyFnReport) -> unit)({
       (nf == "lemma") => tr(String.from("a lemma never runs"), String.from("引理从不运行")),
       (nf == "logic") => tr(String.from("a logic function never runs, so nothing checks its termination"), String.from("logic 函数从不运行，因此没有任何东西检查其终止性")),
       (nf == "variance") => tr(String.from("nothing checks an impl's contract against its trait's at run time"), String.from("没有任何东西在运行时对照 trait 的契约检查 impl 的契约")),
+      (nf == "decreases") => tr(String.from("nothing checks termination at run time, and the `decreases` measure is not proved"), String.from("运行时没有任何东西检查终止性，且 `decreases` 度量未被证明")),
       nf.starts_with("requires#") => tr(
         `the call owes its callee's ${nf}, which nothing checks at run time (the clause quantifies, uses ==> or a ghost collection, or calls a logic function, or the callee is a lemma), and it is not proved`,
         `该调用欠被调函数的 ${nf}，它在运行时没有任何检查（该子句含量词、使用 ==> 或幽灵集合、调用 logic 函数，或被调函数是引理），且未被证明`
@@ -3346,6 +3354,13 @@ _print_verify_fn_report :: (fn(rp : &VerifyFnReport, detailed : bool) -> unit)(
       println(`           ${rp.subset_source}`);
       ()
     },
+    // Q14 of S6a: a body that did not type-check; nothing runs it.
+    (rp.outcome == "load-error") => {
+      println(
+        `  load     ${rp.fn_id} [${rp.mode}] — the body did not load, so nothing runs it: ${rp.subset_construct}`
+      );
+      ()
+    },
     (rp.outcome == "assumed") => {
       println(
         `  assumed  ${rp.fn_id} [${rp.mode}] — ${rp.subset_construct}${_verify_contract_probe_note(rp)}`
@@ -3380,7 +3395,7 @@ _print_verify_fn_report :: (fn(rp : &VerifyFnReport, detailed : bool) -> unit)(
       // 5b Phase 2: an elision-only obligation that did not prove keeps its
       // guard; it is not a failure, so it is counted, not listed.
       n_guarded := _verify_guarded_count(rp);
-      n_kept := ((rp.obligations.len() - _verify_proved_count(rp)) - n_guarded);
+      n_kept := (rp.obligations.len() - _verify_proved_count(rp) - n_guarded);
       kept_note := if(n_kept > usize(0), `; ${n_kept.to_string()} guard(s) kept (elision-only, not proved)`, String.new());
       guarded_note := if(n_guarded > usize(0), `; ${n_guarded.to_string()} guard(s) kept for a refuted domain`, String.new());
       println(

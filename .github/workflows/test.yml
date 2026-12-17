@@ -403,6 +403,12 @@ jobs:
           bash scripts/check-decisions-test.sh
           bash scripts/check-decisions.sh
 
+      # The spec baselines may only shrink (DEFAULT_ON_VERIFICATION D11a,
+      # §2.4 item 9): a line std/spec-baseline.tsv or spec-baseline.tsv
+      # gains over origin/develop is an unspecified function let through.
+      - name: Spec baselines only shrink (check-spec-baseline)
+        run: bash scripts/check-spec-baseline.sh
+
       # The Io interface's guard rails (plans/backlog/ALLOCATION_FREE_ASYNC.md
       # §4): Io table calls only in std/sys, IoFuture only in its four homes,
       # and every std/sys operation above std/sys awaited where it is made.
@@ -918,6 +924,17 @@ jobs:
           set -o pipefail
           yo verify ./std/collections --format json | tee verify-collections.json
 
+      # S6a (DEFAULT_ON_VERIFICATION D11a): std passes the default mode
+      # against its baseline. `check` proves every module it checks, so an
+      # unspecified function std/spec-baseline.tsv does not name, a refuted
+      # obligation in a contracted function or an unproved law fails here.
+      # The compiler's own gate is every tree-built `yo build` (the fixpoint's
+      # stage 2), which proves every module of the root package against
+      # spec-baseline.tsv.
+      - name: check ./std in the default mode (spec baseline)
+        if: matrix.part == 'harness'
+        run: /tmp/yo-stage1 check ./std --std-path ./std
+
       # The straight-line positive battery end-to-end. Under a V2-era seed
       # this is a smoke (self-test only, exit 0); once the seed carries the
       # V3 pass it genuinely proves every function in the battery — the
@@ -1187,6 +1204,65 @@ jobs:
             yo-out/verify-sweep/outcomes.tsv
             yo-out/verify-sweep/report.json
           retention-days: 7
+
+  # S6a (DEFAULT_ON_VERIFICATION D11a): the compiler passes the default mode
+  # against its baseline. `check` proves every module it checks, so an
+  # unspecified function spec-baseline.tsv does not name, a refuted
+  # obligation in a contracted function or an unproved law fails the job.
+  # Measured locally (2026-12-18, x86_64 Linux, stage 1): 47 min, 4.25 GB
+  # peak RSS; the 9.3 GB of the verify-src comment above was 2026-09.
+  spec-src:
+    name: check ./src in the default mode (spec baseline)
+    needs: [changes, tree-hygiene, suite-candidate]
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.full == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      YO_Z3_PATH: /usr/local/bin/z3
+      YO_STD: ${{ github.workspace }}/std
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install the pinned Z3
+        run: |
+          set -euo pipefail
+          sudo rm -f /etc/apt/sources.list.d/*google*.list /etc/apt/sources.list.d/*google*.sources /etc/apt/sources.list.d/*microsoft*.list /etc/apt/sources.list.d/*microsoft*.sources
+          { sudo timeout 300 apt-get $APT_OPTS update || sudo timeout 300 apt-get $APT_OPTS update || sudo timeout 300 apt-get $APT_OPTS update; }
+          sudo apt-get $APT_OPTS install -y unzip
+          curl -fsSL -o /tmp/z3.zip \
+            "https://github.com/Z3Prover/z3/releases/download/z3-${Z3_VERSION}/z3-${Z3_VERSION}-x64-glibc-2.39.zip"
+          unzip -o /tmp/z3.zip -d /tmp/z3-install
+          sudo cp "/tmp/z3-install/z3-${Z3_VERSION}-x64-glibc-2.39/bin/z3" /usr/local/bin/z3
+          z3 --version
+
+      - name: Install OpenSSL dev (for std/http in the compiler closure)
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/*google*.list /etc/apt/sources.list.d/*google*.sources /etc/apt/sources.list.d/*microsoft*.list /etc/apt/sources.list.d/*microsoft*.sources
+          { sudo timeout 300 apt-get $APT_OPTS update || sudo timeout 300 apt-get $APT_OPTS update || sudo timeout 300 apt-get $APT_OPTS update; }
+          sudo apt-get $APT_OPTS install -y libssl-dev pkg-config
+
+      - name: Install the seed compiler
+        uses: ./.github/actions/install-seed
+        with:
+          version: ${{ env.SEED_VERSION }}
+
+      - name: Fetch the project's Yo dependencies
+        uses: ./.github/actions/install-deps
+
+      - name: Download the tree-built candidate
+        uses: actions/download-artifact@v8
+        with:
+          name: suite-candidate
+
+      - name: Make the candidate executable
+        run: chmod +x yo-candidate && ./yo-candidate --version
+
+      - name: check ./src
+        run: ./yo-candidate check ./src --std-path ./std --require-solver
 
   # The ubuntu-latest checks that need the tree-built STAGE 2 but not a build
   # of their own: fmt, the doc-import spelling and the build-system smoke. Until
@@ -3263,6 +3339,7 @@ jobs:
       - verify
       - guard-elision
       - verify-src
+      - spec-src
       - test
       - test-suite
       - suite-candidate

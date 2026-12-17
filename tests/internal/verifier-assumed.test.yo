@@ -470,9 +470,13 @@ test("in verify+ a refuted division of a function with no contract keeps its gua
         guarded = (guarded + usize(1));
         assert(rp.outcome == "ok", `a function whose only finding is a kept guard is ok, got ${rp.outcome}: [${_reports_dump(&reports)}]`);
         assert(!verify_report_is_failure(&rp.*), "a kept guard does not fail the run");
-        match(&obl.site, .Some(gs) => {
-          hint = gs.hint.clone();
-        }, .None => ());
+        match(
+          &obl.site,
+          .Some(gs) => {
+            hint = gs.hint.clone();
+          },
+          .None => ()
+        );
       });
     });
   });
@@ -610,4 +614,19 @@ test("a per-step clause's reference binder reads the argument's referent; a stru
     on_shared.subset_construct.contains(String.from("a coroutine whose resume argument is outside")),
     `the construct names the resume argument: ${on_shared.subset_construct}`
   );
+});
+// D11a: a `decreases` is an obligation, not a contract, so a recursive
+// uncontracted function its callers read as its definition is `transparent`
+// (issues/fixed/2026-12-18-a-recursive-function-with-decreases-is-classed-unspecified.md).
+test("a recursive function with decreases and no contract is classed transparent", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _load_reports(String.from("./tests/spec/fixtures/valid/decreases-recursive-transparent.yo"), io, true);
+  halves := _report_at(&reports, usize(5));
+  assert(halves.outcome == "ok", `halves proves, got '${halves.outcome}': [${_reports_dump(&reports)}]`);
+  cls := halves.spec_class.clone().unwrap_or(String.new());
+  assert(cls == "transparent", `halves is read as its definition, got class '${cls}'`);
+  uses := _report_at(&reports, usize(12));
+  assert(uses.outcome == "ok", `uses proves through halves's definition, got '${uses.outcome}'`);
 });
