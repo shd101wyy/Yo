@@ -67,8 +67,7 @@ export(main);
   then the body. `::` binds at compile time, `:=` at run time; module-level
   `::`, `impl` and `derive` are order-independent. Only `export`ed names leave
   a module; `main` returns `unit` and is exported.
-- A parameter default is `(k : T) ?= v`, fixed at the definition; only
-  `(loc : SourceLocation) ?= caller_location()` takes each caller's site
+- A parameter default is `(k : T) ?= v`, fixed at the definition
   (`--doc FUNCTIONS`).
 - Parenthesize wherever two different operators meet, including the right side
   of `:=`, `=`, a field's `:` and an arm's or closure's `=>` (`x := (a + b);`,
@@ -142,8 +141,7 @@ export(main);
 - Derivable: `Copy` (with `Clone`), `Clone`, `Eq(T)`, `Ord(T)`, `Hash`,
   `Default`, `Debug` (import `std/fmt`); other traits, `Display` (`println`,
   `${x}`) included, are written `impl`s (E0635). `to_string()` and
-  `debug_string()` come with `Display` and `Debug`. Per-field code:
-  `Type.fold_fields`, `build`, … (`--doc TYPE_REFLECTION`).
+  `debug_string()` come with `Display` and `Debug`.
 - `impl(...)` statements end with `;`. A generic impl:
   `impl(generic(T : Type), where(T <: Display), ArrayList(T), ...)`.
 - `<:` is the bound operator, read *implements*: `where(T <: Tr)`, several
@@ -214,9 +212,9 @@ export(main);
   and indexing do (`r.x`, `r.len()`, `r(i)`).
 - **Local borrows**: `y := &place`, `y := &mut place`. A borrow is live until
   its last use and freezes its place meanwhile: no write or move under `&`,
-  no access at all except through it under `&mut` (E0911). Sibling fields
-  borrow independently. `&T` is `Copy`; a `&mut T` moves (`a := m`, then a
-  use of `m` is E0901), and `a := &mut m.*` reborrows instead.
+  no access at all except through it under `&mut` (E0911). `&T` is `Copy`; a
+  `&mut T` moves (`a := m`, then a use of `m` is E0901), and `a := &mut m.*`
+  reborrows instead.
 - Writing through `&` is E0908. A later argument may read what an earlier one
   lends (`xs.push(xs.len())`) but not move or `&mut`-lend it; overlapping
   lends with a `&mut` (`f(&mut s, &s)`) are E0910.
@@ -337,8 +335,8 @@ export(main);
   bodies).
 - Combinator closures take the item as Rust's do: by value (`opt.map(v => …)`,
   `it.fold(…)`), lent for `filter`, `min_by(_key)`, `max_by(_key)`,
-  `partition` (`x : &A`). `Option`/`Result` combinators consume their receiver;
-  `opt.as_ref().map(…)` borrows. `zip`/`enumerate` yield a `Tuple`.
+  `partition` (`x : &A`). `Option`/`Result` combinators consume their receiver
+  (`opt.as_ref().map(…)` borrows); `zip`/`enumerate` yield a `Tuple`.
 - Only `=>` closures capture (in a `fn` item an outer run-time local is
   E0408); none fills a `fn(...)` slot (E0605): take `Impl(Fn(...))`.
 
@@ -407,11 +405,10 @@ export(main);
   read-only (E0919): mutate through `RefCell(T)` (`h.*.with_mut`) or
   `Rc.make_mut(&mut h)`.
 - `Box`, `Rc` and `Arc` implement `Display`, `Debug`, `Eq`, `Ord` and `Hash`
-  by payload (`${err}` prints an `AnyError`).
+  by payload.
 - A cycle of strong handles leaks; put a `Weak` on the back edge
   (`Rc.downgrade(&h)`, `w.upgrade()`).
-- The count is read through the type: `Rc.strong_count(&h)`
-  (`Arc.strong_count`); a value has none.
+- `Rc.strong_count(&h)` and `Arc.strong_count` read the count; a value has none.
 - `Mutex(T)`, `RwLock(T)`, `WaitGroup`, the `Atomic*` types and the other
   `std/sync` types are move-only values. Share one across threads as
   `Arc(Mutex(T))`: give each thread its own `Arc.clone(&a)`, captured by
@@ -452,42 +449,17 @@ export(main);
 - A function uses only what it is handed: `io : Io`, an allocator argument, a
   `Result` for failure (`yo effects` lists them). It leaves only through its
   own `return` (`try` is one). A handler is a trait value passed as a
-  parameter; it cannot end its caller. No `ctl`/`unwind`.
-
-```yo
-{ assert } :: import("std/assert");
-
-Emit :: trait(
-  emit : (fn(self : &mut Self, v : i32) -> unit)
-);
-Sum :: struct(total : i32);
-impl(
-  Sum,
-  Emit(
-    emit : (fn(self : &mut Self, v : i32) -> unit)({
-      self.total = (self.total + v);
-    })
-  )
-);
-twice :: (fn(generic(H : Type), out : &mut H, where(H <: Emit)) -> unit)({
-  out.emit(i32(1));
-  out.emit(i32(2));
-});
-
-main :: (fn() -> unit)({
-  mut(s) := Sum(total : i32(0));
-  twice(&mut s);
-  assert(s.total == i32(3), "1 + 2");
-});
-export(main);
-```
+  parameter (`out : &mut H` with `where(H <: Emit)`, `Impl(Emit)` or
+  `&mut Dyn(Emit)`); `out.emit(v)` returns to the call and cannot end its
+  caller. A handler that must wait is a `coro` its holder resumes
+  (`--doc CAPABILITIES`).
 
 - Async runs on ONE event-loop thread per thread and a task never migrates:
   async state needs no mutexes or atomics. `io.async((io : Io) => body)`
   builds a lazy future that `io.await(f)` runs once or `io.spawn(f)`
   starts. `io.await` suspends only when written in the `io.async` body
   itself; in a function the task calls, it blocks. A future's type is
-  `Impl(Future(T))` (it runs under the receiver's `Io`); a fallible one is
+  `Impl(Future(T))`; a fallible one is
   `Future(Result(T, E))`, read with `try(io.await(f))`. `Dyn(Future(...))` is
   E0614: keep tasks as `ArrayList(JoinHandle(T))` (`join_all`).
 - `h.await()` waits on the task's own `Io`: `Option(T)`, `.None` if aborted.
@@ -522,6 +494,21 @@ export(main);
 
 - Threads (`Thread` and `ThreadPool` in `std/thread`, `Channel` in
   `std/sync/channel`) are for CPU parallelism; only `Send` values cross.
+
+## Suspendable bodies: `gen` and `coro`
+
+- `gen({ caps }() => body)` is `Impl(Iterator(Item := Y))`: `for`, `next`,
+  adapters. `yield(v)` hands `v` out; no parameter, no `return(v)` (E0943).
+- `coro((first : R) => { x := yield(v); .. })` is a
+  `Coroutine(R)(Yield := Y, Return := T)`. `c.resume(arg)` answers
+  `.Yielded(v)` or `.Complete(r)`; `first` is the first argument, `yield(v)`
+  evaluates to the next. `return(v)` or a failed `try` completes it; a resume
+  after that panics. Park one as `Option(type_of(c))`.
+- `yield` is written in the body itself (E0941); a borrow of a body local or
+  by-value capture may not be live across it (E0942): consume with
+  `for(xs, ..)`. A recursive `gen` boxes its call (E0944); no `io.await`.
+- `R = &T` is lent for one resume: `w = yield(v)`. `accepts`/`yields`/
+  `completes` in `ensures` run as asserts, unproved (`--doc GENERATORS`).
 
 ## Unsafe code and FFI
 
@@ -568,21 +555,16 @@ name that does not resolve (E0401) gets a help line naming the Yo spelling.
 | `AsRef<Path>` | `&P, P <: ToPath`: pass `"a.txt"`, `&s`, `&p` |
 | `char` | `rune` (`char` is C's 8-bit type) |
 | `PartialEq`/`Eq`, `PartialOrd`/`Ord` | `Eq(T)`, `Ord(T)` |
-| `Not` | `LogicalNot`/`BitNot` |
 | `collect::<Vec<_>>()`, `parse::<i32>()`, `into()` | `it.collect(ArrayList(i32))`, `s.parse(i32)`, `x.into(i64)`: the type is an argument |
 | `m.lock()`, `c.borrow_mut()` | `m.with_lock(v => ..)`, `c.with_mut(v => ..)` on `RefCell`; no guards |
 | `thread::spawn`, `JoinHandle<T>` | `Thread(T).spawn((io : Io) => ..)`, `t.join()` |
 | `expr?` | `try(expr)`: a builtin, not an operator |
-| `io::Result<T>` | `Result(T, IoError)`, `io : Io` |
 | `sync::Weak`, `atomic::Ordering` | `ArcWeak`, `MemoryOrder` |
-| `x.sqrt()` | `import("std/math")` adds the float methods |
 
 ## Where to look next
 
-- `yo context --docs` lists the manuals, `yo context --doc INDEX` maps them
-  by topic, `yo context --doc STRINGS` prints one. Contracts (`requires`,
-  `ensures`, a generator's `yields`) are proved by `yo verify`
-  (`--doc FORMAL_VERIFICATION`).
-- A spec-only function is `logic((fn(...) -> T)(body))` (Verus's `spec fn`);
-  a proved claim is `lemma(...)`, returning `unit` with an `ensures` (Verus's
-  `proof fn`), cited from code as `ghost(name(args));`.
+- `yo context --docs` lists the manuals, `--doc INDEX` maps them by topic,
+  `--doc STRINGS` prints one. Contracts (`requires`, `ensures`) are proved by
+  `yo verify` (`--doc FORMAL_VERIFICATION`).
+- A spec-only function is `logic((fn(...) -> T)(body))`; a proved claim is
+  `lemma(...)` (a `unit` function with an `ensures`), cited as `ghost(name(args));`.

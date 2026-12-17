@@ -275,6 +275,39 @@ l1.push(k2); // 错误：k2 是另一种闭包类型
 
 要把不同的闭包放进同一个集合，请将它们存为 `Box(Dyn(Fn(...)))`。
 
+## 作为处理器的闭包
+
+接收闭包的函数，接收的是一个单操作处理器：调用就是操作，捕获列表就是处理器的状态
+（[CAPABILITIES.md](./CAPABILITIES.md#处理器)）。位置上的 trait 说明处理器如何被出借：`Fn` 可由多个持有者
+调用，`FnMut` 被独占借出且可以保存状态，`FnOnce` 只作答一次并被消耗。`&mut` 捕获出借调用者自己的位置，
+就像下面的 `{ &mut total }`。
+
+```yo
+{ assert } :: import("std/assert");
+
+// 闭包是只有一个操作的处理器：它的调用就是这个操作，
+// 它的捕获列表就是处理器的状态。
+evens :: (fn(n : i32, emit : &mut Impl(FnMut(v : i32) -> unit)) -> unit)({
+  mut(i) := i32(0);
+  while(i < n, {
+    emit(i);
+    i = (i + i32(2));
+  });
+});
+
+main :: (fn() -> unit)({
+  mut(total) := i32(0);
+  evens(i32(10), { &mut total }(v : i32) => {
+    total.* = (total.* + v);
+  });
+  assert(total == i32(20), "0 + 2 + 4 + 6 + 8");
+});
+export(main);
+```
+
+有多个操作的处理器，或需要被存放的处理器，是实现某个 trait 的类型。`gen` 与 `coro` 也接收闭包字面量：它的捕获列表
+写出函数体从外部取用的内容，生成器或协程在它的帧中拥有这些捕获（[GENERATORS.md](./GENERATORS.md)）。
+
 ## 闭包与共享单元
 
 捕获共享单元的闭包拥有指向它的一个句柄；单元的载荷通过 `RefCell` 改变：

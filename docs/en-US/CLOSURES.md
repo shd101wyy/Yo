@@ -322,6 +322,44 @@ l1.push(k2); // error: k2 is a different closure type
 
 To keep different closures in one collection, store them as `Box(Dyn(Fn(...)))`.
 
+## A closure as a handler
+
+A function that takes a closure takes a handler for one operation: the call
+is the operation and the capture list is the handler's state
+([CAPABILITIES.md](./CAPABILITIES.md#handlers)). The slot's trait says how the
+handler is lent: `Fn` may be called by several holders, `FnMut` is lent
+exclusively and may keep state, `FnOnce` answers once and is consumed. A
+`&mut` capture lends the caller's own place, as `{ &mut total }` does below.
+
+```yo
+{ assert } :: import("std/assert");
+
+// A closure is a handler for one operation: its call is the operation, its
+// capture list is the handler's state.
+evens :: (fn(n : i32, emit : &mut Impl(FnMut(v : i32) -> unit)) -> unit)({
+  mut(i) := i32(0);
+  while(i < n, {
+    emit(i);
+    i = (i + i32(2));
+  });
+});
+
+main :: (fn() -> unit)({
+  mut(total) := i32(0);
+  evens(i32(10), { &mut total }(v : i32) => {
+    total.* = (total.* + v);
+  });
+  assert(total == i32(20), "0 + 2 + 4 + 6 + 8");
+});
+export(main);
+```
+
+A handler with several operations, or one that is stored, is a type that
+implements a trait. `gen` and `coro` take a closure literal too: its
+capture list names what the body takes from outside, and the generator or
+coroutine owns those captures in its frame
+([GENERATORS.md](./GENERATORS.md)).
+
 ## Closures over Shared Cells
 
 A closure that captures a shared cell owns a handle to it; the cell's payload changes through a `RefCell`:
