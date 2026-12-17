@@ -1,6 +1,7 @@
 pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
 { PriorityQueue } :: import("std/collections/priority-queue");
+{ ArrayList } :: import("std/collections/array-list");
 // ===== Construction Tests =====
 test("PriorityQueue.new creates empty queue", {
   pq := PriorityQueue(i32).new();
@@ -340,4 +341,51 @@ test("PriorityQueue iter lends every element without popping", {
     sum = (sum + x.*);
   });
   assert((sum == i32(6)) && (pq.len() == usize(3)), "read in place");
+});
+// ===== FromIterator, clear, extend, Debug =====
+test("PriorityQueue collects from an iterator and pops the largest first", {
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(2));
+  xs.push(i32(9));
+  xs.push(i32(4));
+  mut(q) := xs.into_iter().collect(PriorityQueue(i32));
+  assert(q.len() == usize(3), "three elements");
+  assert(q.peek().copied().unwrap() == i32(9), "the largest on top");
+  assert(q.pop().unwrap() == i32(9), "first");
+  assert(q.pop().unwrap() == i32(4), "second");
+  assert(q.pop().unwrap() == i32(2), "third");
+  assert(q.pop().is_none(), "empty");
+});
+test("PriorityQueue.extend pushes every element of an IntoIterator", {
+  mut(q) := PriorityQueue(i32).new();
+  q.push(i32(5));
+  mut(more) := ArrayList(i32).new();
+  more.push(i32(1));
+  more.push(i32(100));
+  more.push(i32(7));
+  q.extend(more);
+  assert(q.len() == usize(4), "four");
+  assert(q.pop().unwrap() == i32(100), "the largest");
+  assert(q.pop().unwrap() == i32(7), "next");
+});
+test("PriorityQueue.clear empties the queue", {
+  mut(q) := PriorityQueue(i32).new();
+  q.push(i32(1));
+  q.push(i32(2));
+  q.clear();
+  assert(q.is_empty(), "empty");
+  assert(q.peek().is_none(), "no top");
+  q.push(i32(3));
+  assert(q.pop().unwrap() == i32(3), "it takes new elements");
+  mut(e) := PriorityQueue(i32).new();
+  e.clear();
+  assert(e.is_empty(), "clear on a queue that never allocated");
+});
+test("PriorityQueue has a Debug text in heap order", {
+  mut(q) := PriorityQueue(i32).new();
+  assert(q.debug_string() == "[]", "empty");
+  q.push(i32(1));
+  assert(q.debug_string() == "[1]", "one element");
+  q.push(i32(9));
+  assert(q.debug_string() == "[9, 1]", "the largest first, then the rest in heap order");
 });

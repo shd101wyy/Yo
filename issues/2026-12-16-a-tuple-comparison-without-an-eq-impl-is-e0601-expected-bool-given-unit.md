@@ -5,7 +5,7 @@
 - Filed: 2026-12-16 from the language-feature gap audit (G3).
 - Status: open.
 - No duplicate: nothing in `issues/` quotes "Expected: bool" with "Given: unit".
-- The missing impls are `issues/2026-12-16-tuples-implement-no-eq-ord-hash-default-or-debug.md`; once they land this diagnostic is reachable only for a tuple with an element that lacks the trait.
+- The missing impls are `issues/fixed/2026-12-16-tuples-implement-no-eq-ord-hash-default-or-debug.md`; once they land this diagnostic is reachable only for a tuple with an element that lacks the trait.
 
 ## Reproducer
 

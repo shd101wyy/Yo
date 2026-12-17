@@ -31,6 +31,7 @@ pragma(Pragma.AllowUnsafe);
 { GlobalAllocator, AllocError, size_would_overflow } :: import("../allocator");
 { SIZE_MAX } :: import("../libc/stdint");
 { assert } :: import("../assert");
+{ Debug, Formatter } :: import("../fmt/display");
 mem :: import("../mem");
 { malloc, realloc, free } :: GlobalAllocator;
 // The top bit of `_capacity`: set when the ring came from an explicit
@@ -609,6 +610,177 @@ impl(
   /// The write walk, Rust's `iter_mut()`: each element as a `&mut T`.
   /// `for(&mut c, x => …)` is the same walk.
   iter_mut : (fn(self : &mut Self) -> DequeIterMut(T, self))(DequeIterMut(T, self)(_coll : self, _index : usize(0)))
+);
+impl(
+  generic(T : Type),
+  Deque(T),
+  /// An empty deque with room for at least `cap` elements, so the first `cap`
+  /// pushes allocate nothing more: Rust's `VecDeque::with_capacity`. `alloc`
+  /// places the ring as in `new`. The ring grows by doubling from 8, so the
+  /// capacity rounds up to a power of two.
+  with_capacity : (fn(cap : usize, (alloc : Option(Allocator)) ?= .None) -> Self)({
+    mut(d) := Self.new(alloc : alloc);
+    cond(
+      (cap > usize(0)) => d._grow(cap),
+      true => ()
+    );
+    d
+  }),
+  /// Drop every element and keep the ring, as Rust's `VecDeque::clear`: the
+  /// length is 0 afterwards and the capacity is what it was.
+  clear : (fn(self : &mut Self) -> unit)(self.truncate(usize(0))),
+  /// Shorten to `new_len` elements, dropping the ones at the back; a
+  /// `new_len` at or past `len()` changes nothing. Rust's
+  /// `VecDeque::truncate`.
+  truncate : (fn(self : &mut Self, new_len : usize) -> unit)({
+    cond(
+      (new_len >= self._len) => (),
+      true => {
+        match(
+          self._buf,
+          .Some(p) => {
+            cond(
+              Type.contains_rc_type(T) => {
+                mut(i) := new_len;
+                while(i < self._len, i = (i + usize(1)), {
+                  drop_in_place(p.add((self._head + i) % self._cap()));
+                });
+              },
+              true => ()
+            );
+          },
+          .None => ()
+        );
+        self._len = new_len;
+        self._tail = cond(
+          (self._cap() == usize(0)) => usize(0),
+          true => ((self._head + new_len) % self._cap())
+        );
+      }
+    );
+  }),
+  /// Keep the elements `pred` answers `true` for and drop the rest, front to
+  /// back and in order: Rust's `VecDeque::retain`. Each element is read once,
+  /// by `&`. The survivors move down in the ring itself, so nothing is
+  /// copied and a move-only `T` works.
+  retain : (fn(self : &mut Self, pred : &mut Impl(FnMut(v : &T) -> bool)) -> unit)({
+    n := self._len;
+    match(
+      self._buf,
+      .Some(buf) => {
+        cap := self._cap();
+        head := self._head;
+        (mut(w) : usize) = usize(0);
+        (mut(i) : usize) = usize(0);
+        while(i < n, i = (i + usize(1)), {
+          // The element moves out of its slot; it goes back at `w <= i`
+          // (a slot already read) when it stays, and drops here when not.
+          v := __yo_ptr_read(buf.add((head + i) % cap));
+          cond(
+            pred(&v) => {
+              __yo_ptr_write(buf.add((head + w) % cap), v);
+              w = (w + usize(1));
+            },
+            true => ()
+          );
+        });
+        self._len = w;
+        self._tail = ((head + w) % cap);
+      },
+      .None => ()
+    );
+  }),
+  /// Append every element of `iterable` at the back, consuming it: Rust's
+  /// `VecDeque::extend`. Takes anything that implements `IntoIterator` over
+  /// `T` (see `ArrayList.extend`); the elements move out of the source.
+  extend : (
+    fn(
+      generic(I : Type),
+      self : &mut Self,
+      iterable : I,
+      where(I <: IntoIterator(Item := T))
+    ) -> unit
+  )({
+    mut(it) := iterable.into_iter();
+    while(true, {
+      match(
+        it.next(),
+        .None => {
+          break;
+        },
+        .Some(item) => {
+          self.push_back(item);
+        }
+      );
+    });
+  })
+);
+impl(
+  generic(T : Type),
+  where(T <: Eq(T)),
+  Deque(T),
+  /// Whether any element equals `value`: a front-to-back scan, stopping at the
+  /// first match. Rust's `VecDeque::contains`.
+  contains : (fn(self : &Self, value : &T) -> bool)({
+    n := self._len;
+    (mut(i) : usize) = usize(0);
+    (mut(found) : bool) = false;
+    while((i < n) && !found, {
+      found = (self(i) == value.*);
+      i = (i + usize(1));
+    });
+    found
+  })
+);
+/// Two deques are equal when they have the same length and equal elements in
+/// the same order, front to back — however the rings happen to be laid out.
+impl(
+  generic(T : Type),
+  where(T <: Eq(T)),
+  Deque(T),
+  Eq(Deque(T))(
+    (==) : (fn(lhs : &Self, rhs : &Self) -> bool)({
+      n := lhs.len();
+      cond(
+        !(n == rhs.len()) => false,
+        true => {
+          (mut(i) : usize) = usize(0);
+          (mut(equal) : bool) = true;
+          while((i < n) && equal, {
+            equal = (lhs(i) == rhs(i));
+            i = (i + usize(1));
+          });
+          equal
+        }
+      )
+    })
+  )
+);
+/// `[a, b, c]`, front to back.
+impl(
+  generic(T : Type),
+  where(T <: Debug),
+  Deque(T),
+  Debug(
+    debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
+      fr := f.spec_begin("");
+      f.write_str("[");
+      n := self._len;
+      (mut(i) : usize) = usize(0);
+      while(i < n, {
+        cond(
+          (i > usize(0)) => {
+            f.write_str(", ");
+          },
+          true => ()
+        );
+        T.debug_fmt(&self(i), f);
+        i = (i + usize(1));
+      });
+      f.write_str("]");
+      f.spec_end(fr);
+    })
+  )
 );
 export(
   Deque,

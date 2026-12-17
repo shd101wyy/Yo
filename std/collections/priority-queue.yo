@@ -33,6 +33,7 @@
 //! settled, and Rust's `into_sorted_vec`/`from` would be additive.
 pragma(Pragma.AllowUnsafe);
 { ArrayList } :: import("./array-list");
+{ Debug, Formatter } :: import("../fmt/display");
 /// MAX-heap backed by an ArrayList (D11 — Rust's `BinaryHeap`).
 /// `peek`/`pop` yield the LARGEST element under `cmp`, `Ord`'s total order
 /// (a float NaN is larger than every number). For a min-heap, use
@@ -292,6 +293,66 @@ impl(
   /// collection, which stays frozen while the iterator lives. `for(&c, x => …)`
   /// is the same walk.
   iter : (fn(self : &Self) -> PriorityQueueIter(T, self))(PriorityQueueIter(T, self)(_coll : self, _index : usize(0)))
+);
+/// Build a `PriorityQueue(T)` from any iterator of `T` — the target of
+/// `it.collect(PriorityQueue(T))`. Each element is `push`ed, so the heap
+/// invariant holds.
+impl(
+  generic(T : Type),
+  where(T <: Ord(T)),
+  PriorityQueue(T),
+  FromIterator(
+    Elem : T,
+    from_iter_new : (fn() -> Self)(
+      PriorityQueue(T).new()
+    ),
+    from_iter_add : (fn(acc : Self, item : T) -> Self)({
+      mut(out) := acc;
+      out.push(item);
+      out
+    })
+  )
+);
+impl(
+  generic(T : Type),
+  PriorityQueue(T),
+  /// Drop every element, keeping the backing array's allocation — Rust's
+  /// `BinaryHeap::clear`.
+  clear : (fn(self : &mut Self) -> unit)(self._data.clear()),
+  /// `push` every element of `iterable`, consuming it — Rust's
+  /// `BinaryHeap::extend`. Takes anything that implements `IntoIterator` over
+  /// `T` (see `ArrayList.extend`).
+  extend : (
+    fn(
+      generic(I : Type),
+      self : &mut Self,
+      iterable : I,
+      where(T <: Ord(T), I <: IntoIterator(Item := T))
+    ) -> unit
+  )({
+    mut(it) := iterable.into_iter();
+    while(true, {
+      match(
+        it.next(),
+        .None => {
+          break;
+        },
+        .Some(item) => {
+          self.push(item);
+        }
+      );
+    });
+  })
+);
+/// `[a, b, c]` in the heap's internal order, which is NOT sorted (as Rust's
+/// `BinaryHeap`): only the first element is known to be the largest.
+impl(
+  generic(T : Type),
+  where(T <: Debug),
+  PriorityQueue(T),
+  Debug(
+    debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(self._data.debug_fmt(f))
+  )
 );
 export(
   PriorityQueue,

@@ -33,6 +33,7 @@ pragma(Pragma.AllowUnsafe);
 { HashMap, HashMapError, HashMapIntoIter, HashMapRawIter } :: import("./hash-map");
 mem :: import("../mem.yo");
 { ArrayList } :: import("./array-list.yo");
+{ Debug, Formatter } :: import("../fmt/display.yo");
 /// Error variants for HashSet operations.
 ///
 /// Kept as its own type rather than aliased to `HashMapError` so a caller
@@ -507,6 +508,92 @@ impl(
       mut(out) := acc;
       out.insert(item);
       out
+    })
+  )
+);
+impl(
+  generic(T : Type),
+  where(T <: (Eq(T), Hash)),
+  HashSet(T),
+  /// Keep the elements `keep` answers `true` for and drop the rest — Rust's
+  /// `HashSet::retain`. Each element is read once, by `&`; the buckets are
+  /// scanned in place, as `HashMap.retain`.
+  retain : (fn(self : &mut Self, keep : &mut Impl(FnMut(v : &T) -> bool)) -> unit)(
+    self._map.retain(
+      &mut ({ keep : &mut keep.* }(k : &T, _v : &unit) => keep(k))
+    )
+  ),
+  /// Insert every element of `iterable`, consuming it — Rust's `Extend`.
+  /// Takes anything that implements `IntoIterator` over `T` (see
+  /// `ArrayList.extend`); equal elements collapse, as with `insert`.
+  extend : (
+    fn(
+      generic(I : Type),
+      self : &mut Self,
+      iterable : I,
+      where(I <: IntoIterator(Item := T))
+    ) -> unit
+  )({
+    mut(it) := iterable.into_iter();
+    while(true, {
+      match(
+        it.next(),
+        .None => {
+          break;
+        },
+        .Some(item) => {
+          self.insert(item);
+        }
+      );
+    });
+  })
+);
+/// Two sets are equal when they have the same length and every element of one
+/// is in the other — the bucket order does not matter.
+impl(
+  generic(T : Type),
+  where(T <: (Eq(T), Hash)),
+  HashSet(T),
+  Eq(HashSet(T))(
+    (==) : (fn(lhs : &Self, rhs : &Self) -> bool)(
+      cond(
+        !(lhs.len() == rhs.len()) => false,
+        true => lhs.is_subset(rhs)
+      )
+    )
+  )
+);
+/// `{a, b, c}`, in the order `iter()` walks.
+impl(
+  generic(T : Type),
+  where(T <: (Eq(T), Hash, Debug)),
+  HashSet(T),
+  Debug(
+    debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
+      fr := f.spec_begin("");
+      f.write_str("{");
+      (mut(first) : bool) = true;
+      mut(it) := self.iter();
+      while(true, {
+        match(
+          it.next(),
+          .Some(x) => {
+            cond(
+              !first => {
+                f.write_str(", ");
+              },
+              true => ()
+            );
+            first = false;
+            T.debug_fmt(x, f);
+          },
+          .None => {
+            break;
+          }
+        );
+      });
+      f.write_str("}");
+      f.spec_end(fr);
     })
   )
 );
