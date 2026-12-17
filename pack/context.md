@@ -162,9 +162,9 @@ export(main);
   only through `x.clone()`. Move-only (no `Clone`, or a `Drop` impl: files,
   locks, `&mut T`) never copies.
 - **The last use moves.** `y := x`, a by-value argument, a store, a capture
-  and a return move a non-`Copy` value; a later use is E0901, whose help names
-  the repair. There are no partial moves: copy the field, borrow it, or move
-  the whole value apart (`{ a, b } := x` consumes an owned `x`, as
+  and a return move a non-`Copy` value; a later use is E0901. There are no
+  partial moves: copy the field, borrow it, or move the whole value apart
+  (`{ a, b } := x` consumes an owned `x`, as
   `match(x, …)` does; `{ a, b } := &x` lends each field, read with `a.*`).
 - **Bindings are immutable** unless declared `mut(x) := v` /
   `(mut(x) : T) = v`. Reassigning, lending `&mut`,
@@ -185,7 +185,7 @@ balance_of :: (fn(a : &Account) -> i64)(a.balance); // reads
 deposit :: (fn(a : &mut Account, amount : i64) -> unit)({
   a.balance = (a.balance + amount); // writes the caller's value
 });
-// Takes ownership; a struct pattern moves the field out of the owned value.
+// Takes ownership; the pattern moves the field out.
 close :: (fn(a : Account) -> String)(
   match(a, { name, balance : _ } => name)
 );
@@ -365,7 +365,7 @@ export(main);
 - `opt == .None` needs `Eq` on the payload (E0610); `is_none()` and `match`
   work for every `T`.
 - `unwrap`/`expect` are E0611 outside unsafe and test files: `match`,
-  `unwrap_or`, `map`, ... (`assert`/`panic` are for bugs, and a panic ends the whole process).
+  `unwrap_or`, `map`, ... (`assert`/`panic` are for bugs; a panic ends the process).
 
 ```yo
 { assert } :: import("std/assert");
