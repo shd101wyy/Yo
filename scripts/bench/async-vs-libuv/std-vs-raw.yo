@@ -53,18 +53,19 @@ _raw_side :: (fn(fd : i32, first : bool, io : Io) -> Impl(Future(i64)))(
 );
 _std_side :: (fn(s : TcpStream, first : bool, io : Io) -> Impl(Future(i64)))(
   io.async((io : Io) => {
-    buf := (*u8)(malloc(usize(64)).unwrap());
+    mut(buf) := ArrayList(u8).new();
+    buf.resize_with_byte(usize(64), int(0));
     if(first, {
-      _w := _ok(io.await(s.write(buf, usize(1), io)));
+      _w := _ok(io.await(s.write("x".as_bytes(), io)));
     });
     (mut(i) : i64) = i64(0);
     while(i < ROUNDS, {
-      n := _ok(io.await(s.read(buf, usize(64), io)));
+      n := _ok(io.await(s.read(&mut buf.*, io)));
       if(n == usize(0), {
         return(i);
       });
       if(((i + i64(1)) < ROUNDS) || !first, {
-        _w := _ok(io.await(s.write(buf, usize(1), io)));
+        _w := _ok(io.await(s.write("x".as_bytes(), io)));
       });
       i = (i + i64(1));
     });
@@ -86,12 +87,12 @@ _write_raw :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i64)))(
   })
 );
 // Std: TcpStream.write, the io.async wrapper around the same op.
-_write_std :: (fn(s : TcpStream, buf : *u8, io : Io) -> Impl(Future(i64)))(
+_write_std :: (fn(s : TcpStream, io : Io) -> Impl(Future(i64)))(
   io.async((io : Io) => {
     (mut(i) : i64) = i64(0);
     (mut(sum) : i64) = i64(0);
     while(i < WRITES, {
-      r := _ok(io.await(s.write(buf, usize(1), io)));
+      r := _ok(io.await(s.write("x".as_bytes(), io)));
       sum = (sum + i64(r));
       i = (i + i64(1));
     });
@@ -124,7 +125,7 @@ main :: (fn(io : Io) -> unit)({
       c := clients.pop().unwrap();
       t0 := Instant.now();
       cond(
-        (mode == "wr_std") => io.await(_write_std(c, buf, io)),
+        (mode == "wr_std") => io.await(_write_std(c, io)),
         true => io.await(_write_raw(c.fd(), buf, io))
       );
       println(`${mode}_ns ${t0.elapsed().as_nanos() / WRITES}`);
