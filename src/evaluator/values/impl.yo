@@ -103,7 +103,7 @@ pragma(Pragma.AllowUnsafe);
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { is_implicitly_unsafe_capable_file, is_prelude_or_generated_file, is_std_module_path } :: import("../memory-safety.yo");
 { Substitution, subst_new, subst_add, subst_add_len_var, subst_set_self, substitute, _subst_clone } :: import("../../types/substitution.yo");
-{ get_all_some_types, gen_drop_uses_roots, fn_param_origins_narrower, type_mentions_some_type, type_mentions_some_type_named, is_bound_closure_identity, is_opaque_value_type, resolve_cell_chain, is_value_nominal_type, note_move_only_possible, bump_trait_impl_epoch, trait_impl_epoch, fn_param_is_ptr_borrow, type_is_sized, type_carries_origin, nominal_has_hidden_origin, static_origin_marks_text } :: import("../../types/utils.yo");
+{ get_all_some_types, gen_drop_uses_roots, is_gen_struct_type, fn_param_origins_narrower, type_mentions_some_type, type_mentions_some_type_named, is_bound_closure_identity, is_opaque_value_type, resolve_cell_chain, is_value_nominal_type, note_move_only_possible, bump_trait_impl_epoch, trait_impl_epoch, fn_param_is_ptr_borrow, type_is_sized, type_carries_origin, nominal_has_hidden_origin, static_origin_marks_text } :: import("../../types/utils.yo");
 { type_key, _tk_resolve_arg_slot, TYPE_IDENTITY_CACHE_CAP, type_identity_slot, type_identity_slot_holds, type_identity_cacheable, type_key_memo_check_enabled } :: import("../../types/type-key.yo");
 { stable_func_id, debug_knob, display_module_path, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, parse_raw_int } :: import("../../utils.yo");
 { register_func_type, get_func_type } :: import("../../function-value.yo");
@@ -687,10 +687,12 @@ MoveOnlyDecl :: struct(
 );
 derive(MoveOnlyDecl, Clone);
 (g_move_only_decls : RefCell(ArrayList(MoveOnlyDecl))) = RefCell(ArrayList(MoveOnlyDecl)).new(ArrayList(MoveOnlyDecl).new());
-/// Set once a `Drop` impl is registered outside a pragma'd file. Until then
-/// no destructor can run code rule D1's walk must see (std's are audited), so
-/// the walk's drop accounting (`d1_drop_accounting_needed`) answers without
-/// looking at a type. Never cleared: it only gates a fast path.
+/// Set once a WRITTEN `Drop` impl is registered outside a pragma'd file.
+/// Until then no destructor can run code rule D1's walk must see (std's are
+/// audited; a generator's or coroutine's `Drop` is the compiler's, and what
+/// its frame owns registers its own impls), so the walk's drop accounting
+/// (`d1_drop_accounting_needed`) answers without looking at a type. Never
+/// cleared: it only gates a fast path.
 (mut(g_unaudited_drop_impl_exists) : bool) = false;
 /// `type_key` → answer; cleared whenever a declaration is added or purged.
 (g_move_only_memo : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
@@ -8937,11 +8939,14 @@ _clear_move_only_memo :: (fn() -> unit)({
 });
 /// Rule D1: may some value's destructor run code outside a pragma'd file?
 d1_drop_accounting_needed :: (fn() -> bool)(g_unaudited_drop_impl_exists);
-_add_move_only_decl :: (fn(d : &MoveOnlyDecl) -> unit)({
+/// `written`: the impl is written in source, not the compiler's `Drop` of a
+/// generator or coroutine type (`is_gen_struct_type`), which opens no D1 gate
+/// (`g_unaudited_drop_impl_exists`).
+_add_move_only_decl :: (fn(d : &MoveOnlyDecl, written : bool) -> unit)({
   g_move_only_decls.with_mut({ d : d.clone() }(xs) => xs.push(d.clone()));
   _clear_move_only_memo();
   note_move_only_possible();
-  if(!is_implicitly_unsafe_capable_file(Option(String).Some(d.owner.clone())), {
+  if(written && !is_implicitly_unsafe_capable_file(Option(String).Some(d.owner.clone())), {
     g_unaudited_drop_impl_exists = true;
   });
 });
@@ -8988,7 +8993,7 @@ note_concrete_move_only_impl :: (fn(receiver_ty : &TypeValue, trait_ty : &TypeVa
   if(is_value_nominal_type(receiver_ty), {
     tn := move_only_declaring_trait_name(trait_ty, env);
     if(!tn.is_empty(), {
-      _add_move_only_decl(MoveOnlyDecl(concrete_id : receiver_type_id.clone(), generic : Option(GenericImplEntry).None, trait_name : tn, owner : registration_owner()));
+      _add_move_only_decl(MoveOnlyDecl(concrete_id : receiver_type_id.clone(), generic : Option(GenericImplEntry).None, trait_name : tn, owner : registration_owner()), !is_gen_struct_type(receiver_ty));
     });
   });
 });
@@ -8997,7 +9002,7 @@ note_generic_move_only_impl :: (fn(entry : &GenericImplEntry) -> unit)({
   if(is_value_nominal_type(&entry.receiver_type_pattern), {
     tn := move_only_declaring_trait_name(&entry.trait_type, &entry.definition_env);
     if(!tn.is_empty(), {
-      _add_move_only_decl(MoveOnlyDecl(concrete_id : String.new(), generic : Option(GenericImplEntry).Some(entry.clone()), trait_name : tn, owner : registration_owner()));
+      _add_move_only_decl(MoveOnlyDecl(concrete_id : String.new(), generic : Option(GenericImplEntry).Some(entry.clone()), trait_name : tn, owner : registration_owner()), true);
     });
   });
 });
