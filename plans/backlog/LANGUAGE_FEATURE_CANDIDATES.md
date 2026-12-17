@@ -362,7 +362,7 @@ A panic needs no rule: it ends the process. The verifier needs no rule either, a
 
 ### 8.4 The per-language studies that followed the audit
 
-The audit named languages it had not catalogued; six were then read in depth (Fable, 2026-12-16) and each has its own candidate catalogue. They build on the audit and repeat none of it; where an item is a rider on one of N1 to N16, its row says so.
+The audit named languages it had not catalogued; seven were then read in depth (Fable, 2026-12-16 and 2026-12-17) and each has its own candidate catalogue. They build on the audit and repeat none of it; where an item is a rider on one of N1 to N16, its row says so.
 
 | Language | Catalogue | What it adds to §8 |
 | --- | --- | --- |
@@ -372,3 +372,4 @@ The audit named languages it had not catalogued; six were then read in depth (Fa
 | Austral | [`AUSTRAL_ADOPTION_CANDIDATES.md`](AUSTRAL_ADOPTION_CANDIDATES.md) | AU1 to AU6 correct N3's first version; a panic ends the process (AU22) |
 | Mojo | [`MOJO_ADOPTION_CANDIDATES.md`](MOJO_ADOPTION_CANDIDATES.md) | Origins, argument conventions and a shipped linear-type implementation (MJ15, N3), a compiler-evaluated precondition (MJ20), who checks a foreign declaration (MJ42) |
 | Unison | [`UNISON_ADOPTION_CANDIDATES.md`](UNISON_ADOPTION_CANDIDATES.md) | The hash as a key and identity in the flow relation (UN1, UN2), caching by hash, renames, the agent workflow (UN19 to UN22) |
+| Silk | [`SILK_ADOPTION_CANDIDATES.md`](SILK_ADOPTION_CANDIDATES.md) | The effect system judged mechanism by mechanism (four checks taken, no effect types): the blocking-await roots (SK1, rider on K6), `main` returning a `Result` (SK5), `yo test --timeout` (SK10), `yo check --replay` (SK12), two warnings (SK3, SK13) |
