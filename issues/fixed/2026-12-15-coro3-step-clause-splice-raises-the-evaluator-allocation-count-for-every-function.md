@@ -40,3 +40,9 @@ Compute the coroutine kind lazily, only where `_nested_clause_err` needs it and 
 ## Test
 
 The test is the ratchet itself: `scripts/bootstrap/eval_work_ratchet.sh`, CI's `Evaluator memory ratchet (work)` job. The v0.2.89 baseline leaves about 18M calls (0.27%) of headroom, so develop's ratchet goes red on the first v0.2.90 source growth until this is fixed.
+
+## Fix
+
+`splice_yields_checks` computes the result's coroutine kind (`_result_coro_slot`, `_result_is_coro`) only after its early return; the nested-clause error path computes it when it fires (gen.yo +15/−5). Attribution: an LD_PRELOAD backtrace sample of every 10007th allocation over `check src/main.yo` (develop tree): `splice_yields_checks` 0 → 313.6M inclusive, all through `resolve_assoc_type_for_target` (+312.3M) → `find_associated_type_from_generic_impls` (+303.0M); nothing else moved beyond noise. Fixed stage 2 (glibc malloc rebuild, eval_work_ratchet.sh's command) on the develop tree: 6,433,451,587 (develop binary 6,434,015,926; union binary 6,739,287,901). Emitted C of src/main.yo: identical to the unfixed compiler's up to the names of 159 generic type instances and declaration order (instantiation order moved). tests/coroutines.test.yo 57/57, tests/generators.test.yo 29/29. Enforced by scripts/bootstrap/eval_work_ratchet.sh (no unit test can see an allocation count).
+
+Branch `perf/v89-eval-alloc`, commit `fde73258b` (on develop `828cc2c7d`, v0.2.89 published). Re-recorded baseline: the fixed stage 2 (the tree's stage 1 emits the stage-2 C, rebuilt on glibc malloc, `eval_work_ratchet.sh`) checking its own tree counts 6,607,299,767 allocation calls, so `check_src_main_alloc_calls` goes 6,605,333,115 → 6,607,299,767 (+0.03%; `scripts/bootstrap/memory-ratchet.tsv`, 2026-12-16). The old value was the tree cell only (the develop binary checking the union tree); the 2x2 predicted about 6,604.8M for the fixed binary, and the other +2.5M is the source merged since `f06953731`.
