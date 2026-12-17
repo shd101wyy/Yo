@@ -1,0 +1,43 @@
+// ---- the harness: do not edit below this line ----
+_harness_pages :: (fn(label : &str, count : i32, fail_at : i32, io : Io) -> unit)({
+  client := Client(pages : count, fail_at : fail_at);
+  mut(s) := pages(&client);
+  mut(ok) := i32(0);
+  mut(sum) := i32(0);
+  mut(errs) := i32(0);
+  mut(code) := i32(0);
+  mut(after_err) := i32(0);
+  while(true, {
+    match(
+      io.await(s.next(io)),
+      .Some(r) => match(
+        r,
+        .Ok(v) => {
+          cond(
+            (errs > i32(0)) => {
+              after_err = (after_err + i32(1));
+            },
+            true => ()
+          );
+          ok = (ok + i32(1));
+          sum = (sum + v);
+        },
+        .Err(e) => {
+          errs = (errs + i32(1));
+          code = e.code;
+        }
+      ),
+      .None => {
+        break;
+      }
+    );
+  });
+  println(`pages-${label} ok ${ok} sum ${sum} errs ${errs} code ${code} after-err ${after_err}`);
+});
+main :: (fn(io : Io) -> unit)({
+  _harness_pages("three", i32(3), i32(-1), io);
+  _harness_pages("one", i32(1), i32(-1), io);
+  _harness_pages("fails-second", i32(3), i32(1), io);
+  _harness_pages("fails-first", i32(2), i32(0), io);
+});
+export(main);
