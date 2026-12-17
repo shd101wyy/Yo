@@ -52,3 +52,15 @@ whole-tree condition ("every module that `check ./std` reaches passes the lenien
 Add `requires(i < self.spec_len())` to `_SpecBytes.spec_byte` (the impls inherit it), and prove `_scan_spec`'s calls
 from its loop bounds. The test: `check` of a default-mode copy of `std/fmt/spec.yo` (or a fixture with this trait
 and a bounded caller) reports both impls `ok`.
+
+## Fix
+
+Fixed on `v0291/s6a-tree` (v0.2.91, S6a's whole-tree condition). The trait member states its domain,
+`spec_byte : (fn(self : &Self, i : usize, requires(i < self.spec_len())) -> u8)`, and both impls inherit it:
+under `yo verify ./std/fmt/spec.yo` the `str` and `String` impls are `ok` (before: both `refuted`). A caller
+outside the subset (the generic `_scan_spec` and `_decode_spec_at`) keeps the inherited entry check.
+
+Verified: `yo verify ./std/fmt/spec.yo --std-path ./std` reports no refutation; `tests/format-specs.test.yo`,
+`tests/template-string-specs.test.yo` and `tests/fmt-display.test.yo` pass.
+
+No `tests/` case: the guard is `check ./std` in the default mode, which S6a makes CI's.
