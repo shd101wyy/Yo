@@ -209,7 +209,7 @@ export(main);
   passed whole take none. `&p` on a `&T` place (`h.r`, `s : &str`) is a `&&T`.
 - **`.*` names the referent**: `r.*` reads, `r.* = v` writes. Operators do not
   look through references (`n + 1` with `n : &i32` is E0926); fields, methods
-  and indexing do (`r.x`, `r.len()`, `r(i)`).
+  and indexing do (`r.x`, `r.len()`, `r(i)`; `r.clone()` is a `T`).
 - **Local borrows**: `y := &place`, `y := &mut place`. A borrow is live until
   its last use and freezes its place meanwhile: no write or move under `&`,
   no access at all except through it under `&mut` (E0911). `&T` is `Copy`; a

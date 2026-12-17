@@ -348,3 +348,66 @@ test("an element write through a &mut &mut ArrayList writes the referent", {
   pp.*(usize(0)) = i32(5);
   assert(xs(usize(0)) == i32(5), "pp.*(i) = v writes xs through the reference pp.* names");
 });
+// `clone` takes one reference off (plans/verdicts/VERDICTS-122.md, Q2): a
+// receiver of type `&U` is the method's `&Self` argument as written, so
+// `x.clone()` is `U`'s `clone` and has type `U`, whatever `x` is; a `&&U`
+// gives a `&U`, a `&mut U` gives a `U`, and an unsized referent (`&str`)
+// gives the view. The annotation on each binding is the pinned type.
+_RrOne :: struct(n : i32);
+derive(_RrOne, Clone);
+_RrOneHold :: struct(r : &_RrOne);
+rr_one_get :: (fn(x : &_RrOne) -> &_RrOne)(x);
+rr_one_param :: (fn(p : &_RrOne) -> i32)({
+  (k : _RrOne) = p.clone();
+  k.n
+});
+rr_one_len :: (fn(s : &str) -> usize)({
+  (t : &str) = s.clone();
+  t.len()
+});
+test("clone takes one reference off", {
+  a := _RrOne(n : i32(1));
+  c := &a;
+  h := _RrOneHold(r : &a);
+  pp := &c;
+  o := Option(&_RrOne).Some(&a);
+  mut(xs) := ArrayList(_RrOne).new();
+  xs.push(_RrOne(n : i32(2)));
+  (k1 : _RrOne) = c.clone();
+  assert(k1.n == i32(1), "a local borrow binding");
+  assert(rr_one_param(&a) == i32(1), "a parameter");
+  (k2 : _RrOne) = rr_one_get(&a).clone();
+  assert(k2.n == i32(1), "a call's result");
+  (k3 : _RrOne) = h.r.clone();
+  assert(k3.n == i32(1), "a field of reference type");
+  (k4 : _RrOne) = pp.*.clone();
+  assert(k4.n == i32(1), "a written deref of a &&U");
+  (k5 : _RrOne) = c.*.clone();
+  assert(k5.n == i32(1), "c.*.clone() is the same call");
+  match(
+    o,
+    .Some(v) => {
+      (m : _RrOne) = v.clone();
+      assert(m.n == i32(1), "a match binding");
+    },
+    .None => assert(false, "o is Some")
+  );
+  for(&xs, x => {
+    (m : _RrOne) = x.clone();
+    assert(m.n == i32(2), "a for binding");
+  });
+  (q : &_RrOne) = pp.clone();
+  assert(q.n == i32(1), "a &&U gives the &U copy");
+  mut(b) := _RrOne(n : i32(3));
+  mp := &mut b;
+  (k6 : _RrOne) = mp.clone();
+  assert(k6.n == i32(3), "a &mut U gives a U");
+  bb := _RrOne(n : i32(4));
+  (k7 : _RrOne) = (&bb).clone();
+  assert(k7.n == i32(4), "(&b).clone()");
+  cb := &bb;
+  (k8 : _RrOne) = _RrOne.clone(&bb);
+  (k9 : _RrOne) = _RrOne.clone(cb);
+  assert((k8.n + k9.n) == i32(8), "_RrOne.clone(&b) and _RrOne.clone(c) are the same call");
+  assert(rr_one_len("abc") == usize(3), "a &str stays the view copy");
+});
