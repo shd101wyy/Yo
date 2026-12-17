@@ -1152,3 +1152,22 @@ test("an unsized operand before a yield in a later operand is held as its fat po
   assert(g.next() == Option(usize).Some(usize(3)), "the slice's length, read after the resume");
   assert(g.next() == Option(usize).None, "done");
 });
+// A generator nobody calls still has its frame laid out, before the type
+// declarations: `HashMap.keys()`'s frame borrows the map, whose `data` points
+// to the entry `Tuple(String, _GenKeysEntry)`. That tuple was collected by no
+// walk and was declared on demand in the middle of the passes, ahead of
+// `String`, with `_GenKeysEntry` declared inside its body
+// (issues/fixed/2026-12-17-an-uncalled-generators-frame-declares-a-map-entry-tuple-ahead-of-its-fields.md).
+{ HashMap } :: import("std/collections/hash-map");
+_GenKeysEntry :: struct(name : String, n : i64);
+_gen_count_keys :: (fn(m : &HashMap(String, _GenKeysEntry)) -> usize)({
+  (mut(c) : usize) = usize(0);
+  for(m.keys(), _k => {
+    c = (c + usize(1));
+  });
+  c
+});
+test("an uncalled walk of a map's keys declares the entry tuple after its fields", {
+  // The file compiling is the test: nothing here calls `_gen_count_keys`.
+  assert(true, "compiled");
+});
