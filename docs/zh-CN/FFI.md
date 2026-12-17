@@ -112,6 +112,9 @@ Yo 函数的参数（`f("abc")`，其中 `f :: (fn(s : *char) -> …)`），以�
 （C 的 `...` 会把这个对读成两个参数）。请改传 C 字符串：对 `String` 或 `&str` 用 `s.to_cstr().ptr().unwrap()`，
 或者为 `%.*s` 传长度和指针。
 
+C 可变参数位置上的整数按其 Yo 类型对应的 C 类型传递：`usize` 是 `size_t`（`%zu`），`isize` 是 `intptr_t`（`%zd`），
+`i64` 是 `int64_t`，在每个目标上都如此，包括 32 位目标。
+
 ## 限制
 
 - 把 Yo 结构体采纳为 C 结构体（`Point : Type`，而 `Point` 已经是一个 Yo `struct`）会把该

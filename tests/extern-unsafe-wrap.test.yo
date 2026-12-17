@@ -102,3 +102,19 @@ test("a string literal at a C variadic argument is the C string", {
     _ := unsafe(snprintf((*char)(addr_of(buf(usize(0)))), usize(32), "%s", s));
   }, "cannot be passed as a C variadic argument");
 });
+// ── A C `...` slot has no prototype to convert its argument: an integer is
+//    passed in its Yo type's C type. `usize(9)` was the C literal `9ULL`, 64
+//    bits where `size_t` is 32 (wasm32), so `%zu` read half of it and every
+//    later conversion read the wrong slot
+//    (issues/fixed/2026-12-17-a-usize-literal-at-a-c-variadic-argument-is-passed-as-unsigned-long-long.md).
+test("a usize or isize at a C variadic argument is passed as its C type", {
+  mut(buf) := Array(u8, 32).fill(u8(0));
+  n := usize(3);
+  _ := unsafe(snprintf((*char)(addr_of(buf(usize(0)))), usize(32), "%zu|%zd|%zu|%d", usize(9), isize(-2), usize(4) + n, i32(5)));
+  assert(unsafe(strlen((*char)(addr_of(buf(usize(0)))))) == usize(8), "the buffer is `9|-2|7|5`");
+  assert(buf(usize(0)) == u8(57), "the %zu of a usize literal reads 9");
+  assert(buf(usize(2)) == u8(45), "the %zd of an isize literal reads -2 (the sign)");
+  assert(buf(usize(3)) == u8(50), "the %zd of an isize literal reads -2 (the digit)");
+  assert(buf(usize(5)) == u8(55), "the %zu of a usize sum with a literal operand reads 7");
+  assert(buf(usize(7)) == u8(53), "the %d after them reads 5");
+});

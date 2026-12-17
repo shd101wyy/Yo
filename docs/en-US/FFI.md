@@ -126,6 +126,9 @@ bytes need not end in a NUL: it is not accepted at a `*char` parameter, and in a
 (C's `...` would read the pair as two arguments). Pass a C string instead, `s.to_cstr().ptr().unwrap()` for a
 `String` or `&str`, or the length and the pointer for `%.*s`.
 
+An integer in a C variadic slot is passed as its Yo type's C type: a `usize` is a `size_t` (`%zu`), an `isize` an
+`intptr_t` (`%zd`), an `i64` an `int64_t`, on every target, 32-bit ones included.
+
 ## Limits
 
 - Adopting a Yo struct as a C struct (`Point : Type` where `Point` is already a
