@@ -1419,6 +1419,11 @@ Measured on x86_64, a task with one await and a small capture is 88 bytes.
 Sixteen sequential awaits whose results are all used at the end take 152
 bytes, of which 60 are the fifteen results still waiting to be added.
 
+An I/O operation a task awaits (a file read, a socket send, an `accept`, a DNS
+lookup) is not a block of its own: `std/sys` starts it in a field of the
+frame that awaits it, so an awaited std I/O call allocates nothing, on every
+backend.
+
 `io.spawn(future, alloc : .Some(a))` takes the task's block from the
 allocator `a` instead, as `Box.new(v, alloc : .Some(a))` does, and gives it
 back to `a` when the task is released. `alloc : .None` is the default. The

@@ -1,0 +1,155 @@
+//! AFA-9 Generation B (plans/backlog/ALLOCATION_FREE_ASYNC.md, "AFA-9
+//! Generation B, built"): a std I/O call allocates nothing. Every `std/sys`
+//! operation starts in an `IoOp` of the frame that awaits it, so a call takes
+//! no block from the heap. The root declares a TLSF heap over a 4 MiB static
+//! region whose exit report counts the run's allocations, and the program runs
+//! at N = 1200 and at N = 2400: the difference is what 1200 more iterations
+//! allocated, so what is allocated once (the ring, an fd's tracking bucket, a
+//! recycled record, the executor's pools at their high-water mark) cancels
+//! out. `P` picks the loop.
+//!   P=sock   a one-byte send on one end of a stream socketpair and a recv on
+//!            the other, both completing inline, in a task: 2 operations.
+//!   P=main   the same two operations awaited from `main`, whose frames live
+//!            on the C stack.
+//!   P=park   a recv that parks, completed by a second task's send after one
+//!            loop turn: 2 operations, one of them parked.
+//!   P=file   open, write one byte at an offset, read it back, statx, close:
+//!            5 operations.
+//!   P=dgram  a one-byte send on a datagram socketpair and a recvfrom on the
+//!            other end: 2 operations.
+//! Before Generation B each operation took one 64-byte cell from the heap.
+pragma(Pragma.AllowUnsafe);
+{ println } :: import("std/fmt");
+{ Tlsf } :: import("std/heap/tlsf");
+{ env } :: import("std/env");
+{ String } :: import("std/string");
+{ yield_now } :: import("std/async/waker");
+socketpair_io :: import("std/sys/socketpair");
+tcp :: import("std/sys/tcp");
+udp_io :: import("std/sys/udp");
+file :: import("std/sys/file");
+dir :: import("std/sys/dir");
+{ AF_UNIX, SOCK_STREAM, SOCK_DGRAM } :: import("std/sys/socket");
+{ AT_FDCWD, O_RDWR, O_CREAT, O_TRUNC } :: import("std/sys/constants");
+
+_HEAP :: Array(u8, usize(4194304)).comptime_fill(u8(0));
+global_allocator :: Tlsf(addr_of(_HEAP), report_at_exit : true);
+PATH :: "afa9b-probe.tmp";
+_env :: (fn(name : String, deflt : String) -> String)(
+  match(env.var(name.as_str()), .Ok(c) => c.to_string(), .Err(_) => deflt)
+);
+_count :: (fn() -> i32)(
+  match(
+    env.var("N"),
+    .Ok(c) => match(c.parse(i32), .Ok(n) => n, .Err(_) => i32(0)),
+    .Err(_) => i32(0)
+  )
+);
+_sock :: (fn(count : i32, a : i32, b : i32, buf : *u8, io : Io) -> Impl(Future(i32)))(
+  io.async({ count, a, b, buf }(io : Io) => {
+    (mut(i) : i32) = i32(0);
+    (mut(acc) : i32) = i32(0);
+    while(i < count, i = (i + i32(1)), {
+      acc = (acc + io.await(tcp.send(a, buf, usize(1), i32(0), io)));
+      acc = (acc + io.await(tcp.recv(b, buf, usize(16), i32(0), io)));
+    });
+    acc
+  })
+);
+_parked_recvs :: (fn(count : i32, a : i32, buf : *u8, io : Io) -> Impl(Future(i32)))(
+  io.async({ count, a, buf }(io : Io) => {
+    (mut(i) : i32) = i32(0);
+    (mut(acc) : i32) = i32(0);
+    while(i < count, i = (i + i32(1)), {
+      acc = (acc + io.await(tcp.recv(a, buf, usize(16), i32(0), io)));
+    });
+    acc
+  })
+);
+_late_sends :: (fn(count : i32, b : i32, buf : *u8, io : Io) -> Impl(Future(i32)))(
+  io.async({ count, b, buf }(io : Io) => {
+    (mut(i) : i32) = i32(0);
+    (mut(acc) : i32) = i32(0);
+    while(i < count, i = (i + i32(1)), {
+      io.await(yield_now(io));
+      acc = (acc + io.await(tcp.send(b, buf, usize(1), i32(0), io)));
+    });
+    acc
+  })
+);
+_files :: (fn(count : i32, buf : *u8, sb : *u8, io : Io) -> Impl(Future(i32)))(
+  io.async({ count, buf, sb }(io : Io) => {
+    (mut(i) : i32) = i32(0);
+    (mut(acc) : i32) = i32(0);
+    while(i < count, i = (i + i32(1)), {
+      f := io.await(file.openat(AT_FDCWD, (*u8)(PATH), O_RDWR, i32(0), io));
+      acc = (acc + io.await(file.write(f, buf, u32(1), u64(i), io)));
+      acc = (acc + io.await(file.read(f, buf, u32(1), u64(i), io)));
+      acc = (acc + io.await(file.statx(AT_FDCWD, (*u8)(PATH), i32(0), u32(0x7ff), sb, io)));
+      acc = (acc + io.await(file.close(f, io)));
+    });
+    acc
+  })
+);
+_dgrams :: (fn(count : i32, a : i32, b : i32, buf : *u8, sa : *u8, len : *u32, io : Io) -> Impl(Future(i32)))(
+  io.async({ count, a, b, buf, sa, len }(io : Io) => {
+    (mut(i) : i32) = i32(0);
+    (mut(acc) : i32) = i32(0);
+    while(i < count, i = (i + i32(1)), {
+      acc = (acc + io.await(tcp.send(a, buf, usize(1), i32(0), io)));
+      len.* = u32(128);
+      acc = (acc + io.await(udp_io.recvfrom(b, buf, usize(16), i32(0), sa, len, io)));
+    });
+    acc
+  })
+);
+main :: (fn(io : Io) -> unit)({
+  count := _count();
+  p := _env(String.from("P"), String.from("sock"));
+  mut(sv_uninit) := MaybeUninit(Array(i32, usize(2))).new();
+  sv := (*i32)(sv_uninit.as_ptr());
+  ty := cond((p == "dgram") => SOCK_DGRAM, true => SOCK_STREAM);
+  _sp := socketpair_io.socketpair(AF_UNIX, ty, i32(0), sv);
+  a := sv.*;
+  b := (sv.add(usize(1))).*;
+  mut(buf_uninit) := MaybeUninit(Array(u8, usize(16))).new();
+  buf := (*u8)(buf_uninit.as_ptr());
+  buf.* = u8(65);
+  mut(sb_uninit) := MaybeUninit(Array(u8, usize(512))).new();
+  sb := (*u8)(sb_uninit.as_ptr());
+  mut(sa_uninit) := MaybeUninit(Array(u8, usize(128))).new();
+  sa := (*u8)(sa_uninit.as_ptr());
+  mut(len_uninit) := MaybeUninit(Array(u32, usize(1))).new();
+  len := (*u32)(len_uninit.as_ptr());
+  acc := cond(
+    (p == "main") => {
+      (mut(i) : i32) = i32(0);
+      (mut(s) : i32) = i32(0);
+      while(i < count, i = (i + i32(1)), {
+        s = (s + io.await(tcp.send(a, buf, usize(1), i32(0), io)));
+        s = (s + io.await(tcp.recv(b, buf, usize(16), i32(0), io)));
+      });
+      s
+    },
+    (p == "park") => {
+      hr := io.spawn(_parked_recvs(count, a, buf, io));
+      hs := io.spawn(_late_sends(count, b, buf, io));
+      match(hr.await(), .Some(v) => v, .None => i32(-1)) + match(hs.await(), .Some(v) => v, .None => i32(-1))
+    },
+    (p == "file") => {
+      f := file.open_sync((*u8)(PATH), O_RDWR | O_CREAT | O_TRUNC, i32(420));
+      _c := file.close_sync(f);
+      r := io.await(_files(count, buf, sb, io));
+      _u := io.await(dir.unlink(AT_FDCWD, (*u8)(PATH), i32(0), io));
+      r
+    },
+    (p == "dgram") => io.await(_dgrams(count, a, b, buf, sa, len, io)),
+    true => match(io.spawn(_sock(count, a, b, buf, io)).await(), .Some(v) => v, .None => i32(-1))
+  );
+  _ca := io.await(tcp.close(a, io));
+  _cb := io.await(tcp.close(b, io));
+  // Nothing printed depends on N: a formatted count of a different width
+  // would allocate differently at the two N.
+  println(cond((acc >= count) => "ok", true => "an operation failed"))
+});
+export(main);
