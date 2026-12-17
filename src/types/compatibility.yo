@@ -75,6 +75,15 @@ _dyn_traits_bind_same_labels :: (fn(a : &TypeValue, b : &TypeValue) -> bool)(
 _struct_decls_differ :: (fn(aid : &String, eid : &String, ata_len : usize, eta_len : usize, acfid : &String, ecfid : &String) -> bool)(
   (aid.* != eid.*) && aid.starts_with("struct_decl_") && eid.starts_with("struct_decl_") && (ata_len == usize(0)) && (eta_len == usize(0)) && acfid.is_empty() && ecfid.is_empty() && (type_binding_name(aid).is_some() || type_binding_name(eid).is_some())
 );
+/// Whether two struct ids are two DIFFERENT module-level declarations that
+/// `::` bindings both named, for the flow rule. Flow keeps one coercion
+/// across declarations, an anonymous record into a named struct of its shape
+/// (plans/reference/TYPE_IDENTITY.md, "Flow"), so both sides must be named;
+/// two named declarations are never one type, however alike their names and
+/// fields.
+_named_struct_decls_differ :: (fn(aid : &String, eid : &String, ata_len : usize, eta_len : usize, acfid : &String, ecfid : &String) -> bool)(
+  _struct_decls_differ(aid, eid, ata_len, eta_len, acfid, ecfid) && type_binding_name(aid).is_some() && type_binding_name(eid).is_some()
+);
 /// Does the bound `req` mention the SomeT `self_var` (same name and frame
 /// level)? Looks inside a trait's member types and an Fn trait's signature,
 /// which `get_all_some_types` does not enter.
@@ -975,6 +984,15 @@ _compat_impl :: (
         // One declaration (or an era of it): the type-argument check above
         // already told its instantiations apart.
         ((aid.len() > usize(0)) && (aid.* == eid.*)) => true,
+        // Two different NAMED declarations are two types under flow too,
+        // whatever their names and shapes (the identity rule's
+        // `_struct_decls_differ`, with both sides named so an anonymous
+        // record still flows into a named struct of its shape). Two modules'
+        // `Email :: struct(addr : String)` met the structural comparison
+        // below and flowed into each other, and a module could build another
+        // module's opaque `Token :: newtype(_v : u64)`
+        // (issues/fixed/2026-12-17-two-same-named-same-shaped-struct-or-newtype-declarations-in-two-modules-flow-into-each-other.md).
+        _named_struct_decls_differ(aid, eid, ata.len(), eta.len(), acfid, ecfid) => false,
         // Two instantiations of ONE generic constructor where a side is
         // still generic: its fields are the constructor's fields at the
         // type arguments, and the type-argument check above already
