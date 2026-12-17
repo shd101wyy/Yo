@@ -5,9 +5,7 @@
 //! `type_implements_fn`, `type_implements_future`,
 //! `extract_fn_trait_from_type`, `extract_future_trait_from_type`,
 //! `type_implements_send`, `type_implements_dispose`,
-//! `validate_type_availability`,
-//! `find_some_type_missing_comptime_constraint`,
-//! `check_type_implements_self_constraints`.
+//! `find_some_type_missing_comptime_constraint`.
 //!
 //! Phase 3 stubs (returns conservative fallback):
 //!   * `_find_associated_type_from_generic_impls` — always returns false
@@ -52,7 +50,6 @@ pragma(Pragma.AllowUnsafe);
   get_value_of_some_type_from_env
 } :: import("../types/env-lookup.yo");
 {
-  type_contains_some_type,
   type_implements_runtime_builtin,
   get_all_some_types,
   type_mentions_some_type,
@@ -91,7 +88,7 @@ pragma(Pragma.AllowUnsafe);
 { Token } :: import("../token.yo");
 { EvalValue } :: import("../value.yo");
 { lookup_trait_ctor_fid, lookup_trait_type_args } :: import("../expr-info.yo");
-{ YoError, format_error_message, format_error_message_with_help, with_code, with_code_carried } :: import("../error.yo");
+{ YoError, format_error_message_with_help, with_code } :: import("../error.yo");
 { AstExpr, ast_expr_is_fn_call_of, ast_expr_strip_borrow_marker } :: import("../expr.yo");
 { raise_flow_violation } :: import("../types/flowability.yo");
 { E_ORIGIN_MISMATCH, E_TRAIT_NOT_IMPLEMENTED } :: import("../diagnostics.yo");
@@ -2500,9 +2497,6 @@ type_implements_trait_bool :: (
 )(
   type_implements_trait(target_type, trait_type, env).implemented
 );
-// ---------------------------------------------------------------------------
-// check_type_implements_self_constraints
-// ---------------------------------------------------------------------------
 /// True if `trait_type` is the prelude trait named `name` (by trait identity,
 /// the same comparison `type_implements_trait` makes).
 _is_prelude_trait_named :: (fn(trait_type : &TypeValue, name : &(str, static), env : &Environment) -> bool)(
@@ -2657,22 +2651,6 @@ check_self_constraints_violation_msg :: (
   );
   Option(ImplRuleViolation).None
 });
-/// Check that a type satisfies all positive and negative selfConstraints on a
-/// trait. Throws if any constraint is not satisfied.
-check_type_implements_self_constraints :: (
-  fn(
-    target_type : &TypeValue,
-    trait_type : &TypeValue,
-    env : &Environment,
-    error_token : &Token
-  ) -> Result(unit, AnyError)
-)(
-  match(
-    check_self_constraints_violation_msg(target_type, trait_type, env),
-    .Some(v) => return(.Err(dyn(Box.new(with_code_carried(format_error_message(error_token, &v.message), &v.code))))),
-    .None => .Ok(())
-  )
-);
 // ---------------------------------------------------------------------------
 // type_implements_comptime
 // ---------------------------------------------------------------------------
@@ -3734,7 +3712,7 @@ extract_future_trait_from_type :: (fn(ty : &TypeValue) -> Option(TypeValue))(
   )
 );
 // ---------------------------------------------------------------------------
-// type_is_comptime_only / type_is_runtime_only
+// type_is_comptime_only
 // ---------------------------------------------------------------------------
 /// Check if a type is comptime-only (comptime && !runtime).
 ///
@@ -3742,38 +3720,6 @@ extract_future_trait_from_type :: (fn(ty : &TypeValue) -> Option(TypeValue))(
 type_is_comptime_only_full :: (fn(ty : &TypeValue, env : &Environment) -> bool)(
   type_implements_comptime(ty, env) && !type_implements_runtime_full(ty, env)
 );
-/// Check if a type is runtime-only (!comptime && runtime).
-///
-///
-type_is_runtime_only :: (fn(ty : &TypeValue, env : &Environment) -> bool)(
-  !type_implements_comptime(ty, env) && type_implements_runtime_full(ty, env)
-);
-// ---------------------------------------------------------------------------
-// validate_type_availability
-// ---------------------------------------------------------------------------
-/// Validate that a type can be used in at least one evaluation context
-/// (comptime or runtime). Throws an error if the type is incompatible in all
-/// contexts.
-///
-///
-validate_type_availability :: (
-  fn(
-    ty : &TypeValue,
-    env : &Environment,
-    token : &Token
-  ) -> Result(unit, AnyError)
-)({
-  if(type_contains_some_type(ty), {
-    return(.Ok(()));
-  });
-  {
-    if(!(type_implements_comptime(ty, env) || type_implements_runtime_full(ty, env)), {
-      msg := `Type `.concat(type_to_string(ty).as_str()).concat(" has incompatible field contexts and cannot be used in any evaluation context.");
-      return(.Err(dyn(Box.new(format_error_message(token, &msg)))));
-    });
-    .Ok(())
-  }
-});
 // ---------------------------------------------------------------------------
 // find_some_type_missing_comptime_constraint
 // ---------------------------------------------------------------------------
@@ -3948,7 +3894,7 @@ export(TraitCheckResult, AssocTypeCheckResult);
 export(type_implements_comptime_builtin);
 export(type_implements_trait, type_implements_trait_bool);
 export(type_clone_runs_no_user_code);
-export(check_type_implements_self_constraints);
+
 export(type_implements_comptime, type_implements_runtime_full);
 export(begin_send_derivation, end_send_derivation);
 export(type_implements_send, type_implements_sync, type_implements_dispose, is_escapable_trait, is_sized_trait);
@@ -3963,8 +3909,8 @@ export(impl_param_unmet_trait, impl_argument_unmet_trait_message, bound_origin_t
 export(type_implements_future);
 export(type_contains_some_type_for_codegen_param);
 export(extract_future_trait_from_type);
-export(type_is_comptime_only_full, type_is_runtime_only);
-export(validate_type_availability);
+export(type_is_comptime_only_full);
+
 export(find_some_type_missing_comptime_constraint);
 export(mark_concrete_impl_being_registered, unmark_concrete_impl_being_registered);
 export(register_type_trait, register_type_trait_value, is_type_registered_as_trait);

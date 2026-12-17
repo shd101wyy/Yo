@@ -98,7 +98,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../../env.yo");
 { Token } :: import("../../token.yo");
 { some_t_bounds, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, no_levels, no_flags, SharedList, slot_pointee_at, t_slot_pointee, t_slot_with_pointee, fn_param_mut_ref_flags, fn_param_by_value_flags, fn_result_is_ref, fn_result_is_mut_ref, t_slot_is_borrow, fn_result_origin_names, fn_result_composite_origin_names, fn_param_in_result_origin, fn_param_pointee_in_result_origin, fn_result_slot } :: import("../../types/definitions.yo");
-{ t_unit, t_some_t, t_func_simple, t_ptr, generate_some_type_id } :: import("../../types/creators.yo");
+{ t_unit, t_func_simple, t_ptr, generate_some_type_id } :: import("../../types/creators.yo");
 {
   EvalValue,
   EvalValueNode,
@@ -187,87 +187,6 @@ _c_len_1 :: (fn(xs : &ArrayList(String)) -> usize)(xs.len());
   reraise_flow_violation,
   propagate_def_time_errors
 } :: import("../../types/flowability.yo");
-/// Walk a parameter-declaration AST (`(a, b)` tuple or single atom)
-/// and append each param-name token-value to `out`. Used to
-/// synthesize a default Func type when no `expected_type` is in
-/// context (e.g. impl field whose surrounding trait is a parametric
-/// trait the bootstrap can't yet evaluate).
-_collect_anon_param_names :: (
-  fn(param_decl : &AstExpr, out : &mut ArrayList(String)) -> unit
-)(
-  match(
-    param_decl,
-    Rc(.Atom(_, t)) => {
-      out.push(t.*.*.value.*.clone());
-    },
-    Rc(.FnCall(_, fb, Rc(args), _, _)) => match(
-      fb,
-      Rc(.Atom(_, ptok)) => cond(
-        (ptok.*.*.value.* == BK_TUPLE) => {
-          (i : usize) = usize(0);
-          n := args.len();
-          while(i < n, {
-            match(
-              args.get(i).cloned(),
-              .Some(a) => match(
-                Rc.clone(a),
-                Rc(.Atom(_, at)) => {
-                  out.push(at.*.value.*.clone());
-                },
-                Rc(.FnCall(_, _, _, _, _)) => {
-                  // Best-effort: use the first atom of the call (e.g.
-                  // `name : Type` → token "name") if present.
-                  match(
-                    Rc.clone(a),
-                    Rc(.FnCall(_, _, Rc(ca), _, _)) => match(
-                      ca.get(usize(0)).cloned(),
-                      .Some(Rc(.Atom(_, nt))) => {
-                        out.push(nt.*.value.*.clone());
-                      },
-                      .Some(Rc(.FnCall(_, _, _, _, _))) => (),
-                      .None => ()
-                    ),
-                    Rc(.Atom(_, _)) => ()
-                  );
-                }
-              ),
-              .None => ()
-            );
-            i = (i + usize(1));
-          });
-        },
-        true => {
-          // Single non-tuple FnCall — treat as one param with the
-          // function head's atom value if available.
-          out.push(ptok.*.*.value.*.clone());
-        }
-      ),
-      Rc(.FnCall(_, _, _, _, _)) => ()
-    )
-  )
-);
-/// Synthesize a default `Func` TypeValue whose params and return
-/// type are fresh `SomeT`s. Used as the fallback for anonymous
-/// functions evaluated without an `expected_type` in context. Lets
-/// downstream code path through without throwing; the resulting
-/// closure is effectively polymorphic.
-_synthesize_default_func_type :: (
-  fn(param_decl : &AstExpr, env : &Environment) -> TypeValue
-)({
-  names := ArrayList(String).new();
-  _collect_anon_param_names(param_decl, &mut names);
-  frame_level := env.frames_len();
-  param_types := ArrayList(TypeValue).new();
-  (i : usize) = usize(0);
-  n := names.len();
-  while(i < n, {
-    name := match(names.get(i).cloned(), .Some(s) => s, .None => String.from("_p"));
-    param_types.push(t_some_t(&name, frame_level));
-    i = (i + usize(1));
-  });
-  ret_ty := t_some_t(String.from("_ret"), frame_level);
-  t_func_simple(names, param_types, &ret_ty)
-});
 /// True when `ty` is an UNRESOLVED `Impl(Fn(...))` — a SomeT requiring the Fn
 /// trait with no resolved concrete. A function literal has ONE lowered body,
 /// so such a PARAMETER cannot be monomorphized per call site the way a named

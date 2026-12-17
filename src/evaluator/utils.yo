@@ -2697,42 +2697,6 @@ require_expr_not_consumed :: (
   .Ok(())
 });
 // ---------------------------------------------------------------------------
-// expect_expr_to_have_been_evaluated
-// ---------------------------------------------------------------------------
-/// Unreachable placeholder for `expect_expr_to_have_been_evaluated`'s
-/// `.None` branch. The `.Err` return happens before this is hit; the call
-/// only exists so the match arms unify to `ExprInfo`.
-new_expr_info_placeholder_for_unreachable_ :: (fn(_expr : &AstExpr) -> ExprInfo)(
-  __yo_panic("unreachable: expect_expr_to_have_been_evaluated placeholder")
-);
-/// Throw if `expr` has no `ExprInfo` attached — i.e. the evaluator
-/// has not yet processed this expression. Returns the `ExprInfo` on
-/// success. Takes a custom `error_message` (empty string ⇒ use the
-/// default) and reads the ExprInfo from `ctx.expr_info_table`.
-expect_expr_to_have_been_evaluated :: (
-  fn(
-    expr : &AstExpr,
-    error_message : &String,
-    ctx : &EvalContext
-  ) -> Result(ExprInfo, AnyError)
-)(
-  match(
-    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(expr)),
-    .Some(info) => .Ok(info),
-    .None => {
-      entries := ArrayList(TokenAndError).new();
-      msg := cond(
-        (error_message.len() > usize(0)) => error_message.clone(),
-        true => `Expected expression to have been evaluated, but it has not been evaluated yet:\n${ast_expr_to_string(expr)}`
-      );
-      entries.push(
-        TokenAndError(token : ast_expr_token(expr), error_message : msg)
-      );
-      return(.Err(dyn(Box.new(format_error_messages(&entries)))))
-    }
-  )
-);
-// ---------------------------------------------------------------------------
 // Move-only values (plans/archive/VALUES_BY_DEFAULT.md §3.4, V3)
 // ---------------------------------------------------------------------------
 /// The type a `derive(T, Copy, Clone)` suggestion names: the type's own
@@ -5228,7 +5192,6 @@ global_require_mut :: (fn(gv : &Variable, tok : &Token, how : &String, ctx : &Ev
 /// through a `ref` handle the binding holds or through a borrow it is does
 /// not write the binding and is not listed.
 (g_audit_mut_bindings : bool) = debug_knob(`YO_AUDIT_MUT_BINDINGS`).is_some();
-mut_binding_audit_enabled :: (fn() -> bool)(g_audit_mut_bindings);
 // ---------------------------------------------------------------------------
 // Decision 43 N1f/N3: a closure that is `FnMut` by its captures at an `Fn` slot
 // ---------------------------------------------------------------------------
@@ -5606,7 +5569,6 @@ place_require_mut :: (fn(place : &AstExpr, tok : &Token, how : &String, handle_o
 /// temporary owns its payload (it is not a copy). A field read is a copy at once (no partial moves,
 /// decision 19). Inert unless the knob is set.
 (g_audit_copy_trait : bool) = debug_knob(`YO_AUDIT_COPY_TRAIT`).is_some();
-audit_copy_trait_enabled :: (fn() -> bool)(g_audit_copy_trait);
 /// Whether the implicit-copy tables are kept and judged: the copy-trait audit
 /// or the generic-bounds census (`YO_DEBUG_GENERIC_BOUNDS=census`, its `copy`
 /// class) is on. Inert otherwise.
@@ -8154,7 +8116,6 @@ export(
   find_rc_value_owner_relationship,
   is_valid_variable_name,
   set_expr_as_consumed,
-  expect_expr_to_have_been_evaluated,
   adopt_never_type
 );
 /// True when the innermost function body under evaluation belongs to a
@@ -8478,7 +8439,7 @@ export(throw_expr_is_implicit_variable_error);
 export(require_expr_not_consumed);
 export(move_only_help, move_only_type_help, use_of_moved_value_error, moved_value_type, move_captured_explicit_copy_variable, consume_called_fnonce_closure, is_own_fnonce_capture, _owning_param_binding_for_capture_move, transfer_explicit_copy_value);
 export(transfer_value_into);
-export(audit_copy_trait_enabled, audit_copies_enabled, audit_record_copy_trait);
+export(audit_copies_enabled, audit_record_copy_trait);
 export(ImplicitCopyPending, audit_note_match_binding, audit_take_implicit_copy_pending, audit_print_implicit_copy);
 export(attach_temp_variable_to_expr);
 export(find_variable_by_id, variable_is_borrow_parameter, variable_is_future_operand_parameter, variable_id_in_scope);
@@ -13991,14 +13952,6 @@ _lb_binding_site_of :: (fn(variable : &Variable) -> Option(LbBindingSite))({
   });
   Option(LbBindingSite).None
 });
-/// The `:=` statement alone (`bind`'s range).
-_local_borrow_binding_stmt_of :: (fn(variable : &Variable) -> Option(AstExpr))(
-  match(
-    _lb_binding_site_of(variable),
-    .Some(site) => Option(AstExpr).Some(site.stmt.clone()),
-    .None => Option(AstExpr).None
-  )
-);
 /// The origin names a type names, at every origin position (a reference's
 /// origin, a type constructor's origin argument), spelled ones only — for
 /// `bind_join`'s subset check and `lend_through`'s flow solve.
@@ -16874,16 +16827,6 @@ _origin_ground_root :: (fn(root : OriginRootPlace, out : &mut ArrayList(OriginRo
     ei = (ei + usize(1));
   });
 });
-/// The origin the holder `variable`'s own type spells (a `&(T, (x, y))`
-/// slot, an `Option(&(T, p))` pointee): `.None`-typed when it is elided
-/// (flow-inferred).
-_origin_of_holder_origin :: (fn(variable : &Variable) -> TypeValue)({
-  vt := variable_value_type(variable);
-  cond(
-    t_slot_is_borrow(&vt) => match(&vt, Rc(.Reference(_, _, vo)) => Rc.clone(vo), _ => Rc.clone(vt)),
-    true => vt
-  )
-});
 /// The path of the place `e` names, root first: its name, then each `.f` step
 /// and `.*`. `.None` for any other shape (an index, a call).
 _place_path_segments :: (fn(e0 : &AstExpr) -> Option(ArrayList(String)))({
@@ -18131,4 +18074,4 @@ export(
 );
 export(global_lend_audit_enabled, global_lend_audit_print, global_lend_location, global_lend_key);
 export(GlobalPlacePath, global_place_path, GlobalHandleLend, global_note_handle_mutcall, global_note_handle_write, global_note_handle_lend, global_mut_rule_applies, global_require_mut);
-export(judge_capture_fnmut_at_fn_slot, mut_binding_audit_enabled, reject_malformed_mut_marker, reject_malformed_pattern_mut_markers, binding_require_mut, place_require_mut, place_root_binding, place_root_require_writable);
+export(judge_capture_fnmut_at_fn_slot, reject_malformed_mut_marker, reject_malformed_pattern_mut_markers, binding_require_mut, place_require_mut, place_root_binding, place_root_require_writable);
