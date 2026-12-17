@@ -841,7 +841,7 @@ generate_dyn_wrapper_functions :: (fn(context : &mut FunctionGenerationContext) 
                           while((sl_j < tfl.len()) && sl_found.is_none(), {
                             if(match(tfl.get(sl_j).cloned(), .Some(l) => (l == label), .None => false), {
                               sl_ty := trait_member_type_under_bindings(&rt, &match(tft.get(sl_j).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit)));
-                              if(dyn_member_is_method(&sl_ty) && dyn_member_unsafe_reason(&sl_ty).is_none(), {
+                              if(dyn_member_is_method(&sl_ty) && dyn_member_unsafe_reason(&rt, &sl_ty).is_none(), {
                                 sl_found = Option(TypeValue).Some(sl_ty);
                               });
                             });
@@ -1100,10 +1100,11 @@ generate_dyn_vtables :: (fn(context : &mut FunctionGenerationContext) -> unit)({
                       processed.insert(label.clone());
                       // Only emit a slot for a method a Dyn can call: first
                       // param `self`, no `generic(...)`, `Self` only as the
-                      // receiver (the vtable typedef's rule, types/utils.yo).
+                      // receiver, no associated type the Dyn leaves unbound
+                      // (the vtable typedef's rule, types/utils.yo).
                       has_self := match(
                         field_types.get(fi).cloned(),
-                        .Some(ft) => (dyn_member_is_method(&ft) && dyn_member_unsafe_reason(&ft).is_none()),
+                        .Some(ft) => (dyn_member_is_method(&ft) && dyn_member_unsafe_reason(&rt, &ft).is_none()),
                         .None => false
                       );
                       if(has_self, {

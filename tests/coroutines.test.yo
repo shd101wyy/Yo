@@ -1052,7 +1052,8 @@ depth_coro :: (fn(n : i64) -> Impl(Coroutine(i64)(Yield := i64, Return := i64)))
     x + n
   })
 );
-/// The same recursion through E0944's repair, a boxed recursive call.
+/// The same recursion through E0944's repair, a boxed recursive call, resumed
+/// as the coroutine is through `Box(C) <: Coroutine(R)` (C-2).
 boxed_depth :: (fn(n : i64) -> Impl(Coroutine(i64)(Yield := i64, Return := i64)))(
   coro((first : i64) => {
     cond(
@@ -1066,7 +1067,7 @@ boxed_depth :: (fn(n : i64) -> Impl(Coroutine(i64)(Yield := i64, Return := i64))
         mut(out) := i64(0);
         while(true, {
           match(
-            c.*.resume(arg),
+            c.resume(arg),
             .Yielded(v) => {
               arg = yield(v + i64(1));
             },
@@ -1565,4 +1566,65 @@ test("the resuming tier: a driver in an io.async body awaits between resumes", {
   e := g_coro_drops;
   assert(a.is_none(), "aborted");
   assert(e == i32(2), "the aborted task's frame drops the suspended coroutine");
+});
+// --- the box and the erased form (COROUTINES.md C-2, C11) -------------------
+/// A hand-written coroutine: the running mean as a state struct, a second
+/// type for the erased form's slot.
+HandMean :: struct(done : bool, sum : i64, n : i64);
+impl(
+  HandMean,
+  Coroutine(i64)(
+    Yield : i64,
+    Return : i64,
+    resume : (fn(self : &mut Self, arg : i64) -> CoroutineState(i64, i64))(
+      cond(
+        self.done => __yo_panic("coroutine resumed after completion"),
+        (arg < i64(0)) => {
+          self.done = true;
+          .Complete(self.n)
+        },
+        true => {
+          self.sum = (self.sum + arg);
+          self.n = (self.n + i64(1));
+          .Yielded(self.sum / self.n)
+        }
+      )
+    )
+  )
+);
+/// A consumer of the erased form lent `&mut`.
+_resume_dyn :: (fn(c : &mut Dyn(Coroutine(i64)(Yield := i64, Return := i64)), arg : i64) -> i64)(_mean_step(c.resume(arg)));
+test("a box of a coroutine is a coroutine", {
+  mut(b) := Box.new(running_mean());
+  assert(_mean_step(b.resume(i64(10))) == i64(10), "resumed through the box");
+  assert(drive(&mut b) == i64(7), "a generic consumer takes the box: (10 + 4) / 2");
+  assert(_mean_step(b.resume(i64(-1))) == i64(1002), "done after 2");
+  mut(h) := Box.new(HandMean(done : false, sum : i64(0), n : i64(0)));
+  assert(_mean_step(h.resume(i64(6))) == i64(6), "a box of a hand-written coroutine");
+});
+test("Box(Dyn(Coroutine(R)(...))) holds two coroutine types at one slot", {
+  mut(ds) := ArrayList(Box(Dyn(Coroutine(i64)(Yield := i64, Return := i64)))).new();
+  ds.push(dyn(Box.new(running_mean())));
+  ds.push(dyn(Box.new(HandMean(done : false, sum : i64(0), n : i64(0)))));
+  mut(total) := i64(0);
+  for(&mut ds, d => {
+    total = (total + _mean_step(d.resume(i64(4))));
+    total = (total + _mean_step(d.*.*.resume(i64(8))));
+    total = (total + drive(d));
+    total = (total + _resume_dyn(&mut d.*.*, i64(-1)));
+  });
+  // Each: 4, then (4 + 8) / 2 = 6, then (4 + 8 + 4) / 3 = 5, then done
+  // after 3 (1003): 1018 per coroutine.
+  assert(total == i64(2036), "both types resumed: the box, the Dyn, a generic consumer, a lent Dyn");
+  mut(c) := running_mean();
+  assert(_resume_dyn(dyn(&mut c), i64(3)) == i64(3), "a borrowed erased coroutine");
+  assert(_mean_step(c.resume(i64(5))) == i64(4), "the lent one kept its state");
+});
+test("a Dyn(Coroutine(R)) that binds no Yield and no Return cannot resume (E0614, both named)", {
+  comptime_expect_error({
+    _f := (fn(c : &mut Dyn(Coroutine(i64))) -> bool)(match(c.resume(i64(1)), .Yielded(_) => false, .Complete(_) => true));
+  }, "(Dyn(Coroutine(i64))): its signature names the associated types Yield and Return, which the Dyn does not bind");
+  comptime_expect_error({
+    _g := (fn(c : &mut Dyn(Coroutine(i64)(Yield := i64))) -> bool)(match(c.resume(i64(1)), .Yielded(_) => false, .Complete(_) => true));
+  }, "names the associated type Return, which the Dyn does not bind");
 });
