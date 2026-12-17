@@ -262,7 +262,7 @@ Handle :: (fn(comptime(S) : Type) -> comptime(Type))(struct(fd : i32));
 
 open_h :: (fn(fd : i32) -> Handle(Open))(Handle(Open)(fd : fd));
 read_h :: (fn(h : Handle(Open)) -> i32)(h.fd);
-close_h :: (fn(sink(h) : Handle(Open)) -> Handle(Closed))(Handle(Closed)(fd : h.fd));
+close_h :: (fn(h : Handle(Open)) -> Handle(Closed))(Handle(Closed)(fd : h.fd));
 
 main :: (fn() -> unit)({
   h := open_h(i32(3));
@@ -276,7 +276,7 @@ export(main);
 The pattern is only sound when the old state CANNOT be used after a
 transition, so two rules apply:
 
-- **The handle is move-only and the transition takes it with `sink(...)`.**
+- **The handle is move-only and the transition takes it by value.**
   The move makes the old name unusable (E0901). A handle type that derives
   `Copy` is COPIED into the call, so the closed handle and its `Open` copy
   would both stay usable.

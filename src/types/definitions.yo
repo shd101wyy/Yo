@@ -110,7 +110,7 @@ SharedListElem :: trait(
 /// type's shared empty list: most nodes carry several empty lists
 /// (`Func.where_types`, `Struct.type_arguments`, ...), and a cell per empty
 /// list would be an allocation per list.
-shared_list :: (fn(generic(T : Type), sink(items) : ArrayList(T), where(T <: SharedListElem)) -> SharedList(T))(
+shared_list :: (fn(generic(T : Type), items : ArrayList(T), where(T <: SharedListElem)) -> SharedList(T))(
   cond(
     items.is_empty() => T.no_list(),
     true => Rc.new(SharedListCell(T)(items : items))
@@ -321,11 +321,6 @@ FuncMeta :: struct(
   /// `meta.clone()` an expected-type spread performs. Defaulted so the 20+
   /// existing construction sites are unaffected.
   (origin_id : Option(String)) ?= Option(String).None,
-  /// Per-parameter `sink(x)` flags (see `FuncParam.is_sink`): the caller
-  /// moves the argument instead of sharing a still implicitly copyable kind.
-  /// Caller-side only, so not part of the function type's identity; `.None`
-  /// means none is `sink`.
-  (param_is_sink : Option(SharedList(bool))) ?= Option(SharedList(bool)).None,
   /// The `generic(p : Origin)` binders (decision 43 step 2, N1a): the
   /// origin parameters a slot's `OriginSet` may name. They are not
   /// `forall_labels` — a function abstract only over origins is not generic
@@ -753,7 +748,7 @@ impl(SharedList(TypeValue), SharedListElem(no_list : no_type_lists));
 impl(SharedList(String), SharedListElem(no_list : no_label_lists));
 /// A fresh bounds cell holding these lists (a NEW SomeT identity).
 some_t_bounds :: (
-  fn(sink(required) : ArrayList(TypeValue), sink(required_levels) : ArrayList(usize), sink(negative) : ArrayList(TypeValue), sink(negative_levels) : ArrayList(usize)) -> SomeTBounds(TypeValue)
+  fn(required : ArrayList(TypeValue), required_levels : ArrayList(usize), negative : ArrayList(TypeValue), negative_levels : ArrayList(usize)) -> SomeTBounds(TypeValue)
 )(
   Rc.new(
     RefCell(SomeTBoundsCell(TypeValue)).new(
@@ -782,7 +777,7 @@ impl(
 );
 /// A fresh trait body cell holding these lists (a NEW trait identity).
 trait_t_body :: (
-  fn(sink(assoc_type_names) : ArrayList(String), sink(field_labels) : ArrayList(String), sink(field_types) : ArrayList(TypeValue), sink(self_constraints) : ArrayList(TypeValue), sink(neg_self_constraints) : ArrayList(TypeValue)) -> TraitTBody(TypeValue)
+  fn(assoc_type_names : ArrayList(String), field_labels : ArrayList(String), field_types : ArrayList(TypeValue), self_constraints : ArrayList(TypeValue), neg_self_constraints : ArrayList(TypeValue)) -> TraitTBody(TypeValue)
 )(
   Rc.new(
     RefCell(TraitTBodyCell(TypeValue)).new(
@@ -816,8 +811,8 @@ impl(
 // ---------------------------------------------------------------------------
 // Parameter slots (plans/reference/VALUES_AND_OWNERSHIP.md decision 43 step 1).
 // ---------------------------------------------------------------------------
-// A parameter's mode is its slot type: a by-value parameter's slot (`x : T`,
-// `sink(x) : T`) is `T`, a `x : &T` slot is `Reference(T, false, o)`, a
+// A parameter's mode is its slot type: a by-value parameter's slot (`x : T`)
+// is `T`, a `x : &T` slot is `Reference(T, false, o)`, a
 // `x : &mut T` slot `Reference(T, true, o)`. A parameter with no mode to
 // speak of (a `Type`-valued, `quote` or `generic`/`using` one) borrows, as it
 // always has: it is a `&T` slot. Only `Func.param_types` and

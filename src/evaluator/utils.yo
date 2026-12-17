@@ -2756,7 +2756,7 @@ move_only_help :: (fn(name : &String, ty : &TypeValue) -> Option(String))(
       // how a `Dyn` copies (`Clone` in its trait list), not the box's `Drop`.
       if(_is_box_of_dyn(ty), Option(String).None, move_only_reason(ty)),
       .Some(why) => Option(String).Some(
-        `\`${name}\` is move-only (${why}): move it (\`sink(${name})\`), lend it to a \`&mut T\` parameter, or share it: create it with \`Arc.new(...)\` and give each sharer its own \`Arc.clone(...)\` (\`Rc.new\`/\`Rc.clone\` within one thread; an \`Rc(RefCell(...))\` to write it). A \`&T\` parameter borrows it without a copy (the call lends it with \`&${name}\`).${_clone_hint(name, ty)}`
+        `\`${name}\` is move-only (${why}): move it once (a by-value parameter \`p : T\` takes it), lend it to a \`&mut T\` parameter, or share it: create it with \`Arc.new(...)\` and give each sharer its own \`Arc.clone(...)\` (\`Rc.new\`/\`Rc.clone\` within one thread; an \`Rc(RefCell(...))\` to write it). A \`&T\` parameter borrows it without a copy (the call lends it with \`&${name}\`).${_clone_hint(name, ty)}`
       ),
       .None => cond(
         (type_holds_dyn_by_value(ty) || _is_box_of_dyn(ty)) => Option(String).Some(_dyn_copy_note(name, ty)),
@@ -2764,22 +2764,22 @@ move_only_help :: (fn(name : &String, ty : &TypeValue) -> Option(String))(
           `\`${name}\` is a closure, and a closure is \`Copy\` exactly when every by-value capture is: ${_closure_copy_remedy(ty, name.clone())}`
         ),
         (type_requires_explicit_copy(ty) && !type_contains_rc_cell_or_move_only(ty) && type_lacks_clone(ty)) => Option(String).Some(
-          `\`${name}\` has type \`${type_to_string(ty)}\`, which is neither \`Copy\` nor \`Clone\`, so it is move-only: give the type \`derive(${_copy_derive_target(ty)}, Copy, Clone)\` to copy it implicitly, or move it (\`sink(${name})\`).`
+          `\`${name}\` has type \`${type_to_string(ty)}\`, which is neither \`Copy\` nor \`Clone\`, so it is move-only: give the type \`derive(${_copy_derive_target(ty)}, Copy, Clone)\` to copy it implicitly, or move it once (a by-value parameter \`p : T\` takes it).`
         ),
         (type_requires_explicit_copy(ty) && !type_contains_rc_cell_or_move_only(ty)) => Option(String).Some(
-          `\`${name}\` has type \`${type_to_string(ty)}\`, which is not \`Copy\`: give the type \`derive(${_copy_derive_target(ty)}, Copy, Clone)\` to copy it implicitly, write \`${name}.clone()\` for a copy, or move it (\`sink(${name})\`).`
+          `\`${name}\` has type \`${type_to_string(ty)}\`, which is not \`Copy\`: give the type \`derive(${_copy_derive_target(ty)}, Copy, Clone)\` to copy it implicitly, write \`${name}.clone()\` for a copy, or move it once (a by-value parameter \`p : T\` takes it).`
         ),
         type_holds_counted_handle(ty) => Option(String).Some(_counted_handle_help(name, ty)),
         // A raw cell handle has no `clone`: its second handle is the
         // retained count `Rc.clone` makes.
         (type_requires_explicit_copy(ty) && is_cell_primitive_type(ty)) => Option(String).Some(
-          `\`${name}\` is a raw cell handle, which has no \`clone\`: a second handle is a new count on the cell, retained with \`__yo_incr_rc\` (\`__yo_incr_rc_atomic\` for an atomic cell) and owned by the handle a wrapper builds over it, as the prelude's \`Rc.clone\` does with \`Rc.from_raw\`. Or move it (\`sink(${name})\`), or lend it with \`&${name}\`.`
+          `\`${name}\` is a raw cell handle, which has no \`clone\`: a second handle is a new count on the cell, retained with \`__yo_incr_rc\` (\`__yo_incr_rc_atomic\` for an atomic cell) and owned by the handle a wrapper builds over it, as the prelude's \`Rc.clone\` does with \`Rc.from_raw\`. Or move it once (a by-value parameter \`p : T\` takes it), or lend it with \`&${name}\`.`
         ),
         (type_requires_explicit_copy(ty) && type_lacks_clone(ty)) => Option(String).Some(
-          `\`${name}\` has type \`${type_to_string(ty)}\`, which owns what it holds and is not \`Clone\`, so it moves: give the type a \`Clone\` impl to copy it with \`${name}.clone()\`, move it (\`sink(${name})\`), or lend it to a \`&mut T\` parameter. A \`&T\` parameter borrows it without a copy (the call lends it with \`&${name}\`).`
+          `\`${name}\` has type \`${type_to_string(ty)}\`, which owns what it holds and is not \`Clone\`, so it moves: give the type a \`Clone\` impl to copy it with \`${name}.clone()\`, move it once (a by-value parameter \`p : T\` takes it), or lend it to a \`&mut T\` parameter. A \`&T\` parameter borrows it without a copy (the call lends it with \`&${name}\`).`
         ),
         type_requires_explicit_copy(ty) => Option(String).Some(
-          `\`${name}\` is copied explicitly: write \`${name}.clone()\` for a copy, move it (\`sink(${name})\`), or lend it to a \`&mut T\` parameter. A \`&T\` parameter borrows it without a copy (the call lends it with \`&${name}\`).`
+          `\`${name}\` is copied explicitly: write \`${name}.clone()\` for a copy, move it once (a by-value parameter \`p : T\` takes it), or lend it to a \`&mut T\` parameter. A \`&T\` parameter borrows it without a copy (the call lends it with \`&${name}\`).`
         ),
         true => Option(String).None
       )
@@ -2799,8 +2799,8 @@ _is_box_of_dyn :: (fn(ty : &TypeValue) -> bool)(match(unique_box_payload_type(ty
 /// `Dyn` is move-only, and sharing one payload is `Rc(Dyn(...))`.
 _dyn_copy_note :: (fn(name : &String, ty : &TypeValue) -> String)(
   cond(
-    type_lacks_clone(ty) => `\`${name}\` holds a \`Dyn\`, which owns its payload alone and copies only with \`Clone\` in its trait list, so \`${type_to_string(ty)}\` is move-only: move it (\`sink(${name})\`), lend it with \`&\`, list \`Clone\` in the \`Dyn\` (\`Dyn(Trait, Clone)\`) to copy it with \`.clone()\`, or share one payload through \`Rc(Dyn(...))\`.`,
-    true => `\`${name}\` holds a \`Dyn\`, which owns its payload alone: write \`${name}.clone()\` for an independent copy, move it (\`sink(${name})\`), lend it with \`&\`, or share one payload through \`Rc(Dyn(...))\`.`
+    type_lacks_clone(ty) => `\`${name}\` holds a \`Dyn\`, which owns its payload alone and copies only with \`Clone\` in its trait list, so \`${type_to_string(ty)}\` is move-only: move it once (a by-value parameter \`p : T\` takes it), lend it with \`&\`, list \`Clone\` in the \`Dyn\` (\`Dyn(Trait, Clone)\`) to copy it with \`.clone()\`, or share one payload through \`Rc(Dyn(...))\`.`,
+    true => `\`${name}\` holds a \`Dyn\`, which owns its payload alone: write \`${name}.clone()\` for an independent copy, move it once (a by-value parameter \`p : T\` takes it), lend it with \`&\`, or share one payload through \`Rc(Dyn(...))\`.`
   )
 );
 /// A closure's type: its identity, or its capture record.
@@ -2809,8 +2809,8 @@ _is_closure_type :: (fn(ty : &TypeValue) -> bool)(is_bound_closure_identity(ty) 
 /// (each by-value capture is), else move it.
 _closure_copy_remedy :: (fn(ty : &TypeValue, name : String) -> String)(
   cond(
-    type_lacks_clone(ty) => `this one is not \`Clone\` either, so it is move-only: move it (\`sink(${name})\`), or capture by \`&\` what it only reads.`,
-    true => `write \`${name}.clone()\` for a copy (it clones each by-value capture), move it (\`sink(${name})\`), or capture by \`&\` what it only reads.`
+    type_lacks_clone(ty) => `this one is not \`Clone\` either, so it is move-only: move it once (a by-value parameter \`p : T\` takes it), or capture by \`&\` what it only reads.`,
+    true => `write \`${name}.clone()\` for a copy (it clones each by-value capture), move it once (a by-value parameter \`p : T\` takes it), or capture by \`&\` what it only reads.`
   )
 );
 /// The explicit copy a move-only type that implements `Clone` offers
@@ -2835,8 +2835,8 @@ _counted_handle_ctor :: (fn(ty : &TypeValue) -> String)(cond(is_arc_type(&t_refi
 _counted_handle_help :: (fn(name : &String, ty : &TypeValue) -> String)(
   cond(
     is_counted_handle_value_type(&t_refine_inner(ty)) => `\`${name}\` is a counted handle (\`${type_to_string(ty)}\`), and a copy of a handle is a new owner, so it is spelled where it is made: write \`${_counted_handle_ctor(ty)}.clone(${name})\` for a second handle, move it (its last use moves it), or lend it with \`&${name}\` to a \`&T\` parameter.`,
-    type_lacks_clone(ty) => `\`${name}\` has type \`${type_to_string(ty)}\`, which holds a counted handle (\`Rc\`/\`Arc\`), so it is copied only explicitly, and it is not \`Clone\`: give it \`derive(${_copy_derive_target(ty)}, Clone)\`, whose clone copies each handle, or move it (\`sink(${name})\`).`,
-    true => `\`${name}\` has type \`${type_to_string(ty)}\`, which holds a counted handle (\`Rc\`/\`Arc\`), so it is copied only explicitly: write \`${name}.clone()\` for a copy (it copies each handle), move it (\`sink(${name})\`), or lend it with \`&${name}\` to a \`&T\` parameter.`
+    type_lacks_clone(ty) => `\`${name}\` has type \`${type_to_string(ty)}\`, which holds a counted handle (\`Rc\`/\`Arc\`), so it is copied only explicitly, and it is not \`Clone\`: give it \`derive(${_copy_derive_target(ty)}, Clone)\`, whose clone copies each handle, or move it once (a by-value parameter \`p : T\` takes it).`,
+    true => `\`${name}\` has type \`${type_to_string(ty)}\`, which holds a counted handle (\`Rc\`/\`Arc\`), so it is copied only explicitly: write \`${name}.clone()\` for a copy (it copies each handle), move it once (a by-value parameter \`p : T\` takes it), or lend it with \`&${name}\` to a \`&T\` parameter.`
   )
 );
 /// `_counted_handle_help` for a value with no name of its own.
@@ -3006,7 +3006,7 @@ _owning_param_binding_for_capture_move :: (fn(env : &Environment, name : &String
 /// typed `FnOnce(...)` takes it as `self`, so it CONSUMES the binding `v`
 /// that names it: a later use, a second call included, is E0901 pointing at
 /// this call. Inside a specialized body `v` is the non-owning shadow of a
-/// `sink(f) : Impl(FnOnce(...))` parameter, and the call consumes the owning
+/// `f : Impl(FnOnce(...))` parameter, and the call consumes the owning
 /// binding the caller's transfer handed the closure to, as a capture's move
 /// does (`move_captured_explicit_copy_variable`). Storage the call cannot
 /// take the closure from is rejected: a borrowed parameter (a non-escaping
@@ -3047,7 +3047,7 @@ consume_called_fnonce_closure :: (fn(callee : &AstExpr, v : &Variable, env : &En
   what := cond(
     v.*.*.is_module_level() => Option(String).Some(String.from("it is a module-level binding, which lives for the whole program and is never moved")),
     (v.*.*.is_ref() && !v.*.*.is_borrow_match_binding()) => Option(String).Some(String.from("it is a `&mut` borrow, which names storage the caller owns")),
-    (v.*.*.is_parameter() && !v.*.*.is_owning_the_rc_value() && owner.is_none()) => Option(String).Some(String.from("it is a borrowed parameter, and a borrow cannot give the closure away: take the parameter by value, `sink(f) : Impl(FnOnce(...))` (only an API the closure escapes into calls it once)")),
+    (v.*.*.is_parameter() && !v.*.*.is_owning_the_rc_value() && owner.is_none()) => Option(String).Some(String.from("it is a borrowed parameter, and a borrow cannot give the closure away: take the parameter by value, `f : Impl(FnOnce(...))` (only an API the closure escapes into calls it once)")),
     (!v.*.*.is_parameter() && !v.*.*.is_owning_the_rc_value() && holds_owned && !is_fn_capture_value_binding(v.*.*.id())) => Option(String).Some(String.from("it is borrowed from the value that holds it (a `match`/`for` binding): move the holder, or match a value you own")),
     true => Option(String).None
   );
@@ -3098,7 +3098,7 @@ consume_called_fnonce_closure :: (fn(callee : &AstExpr, v : &Variable, env : &En
 /// shadow `v` stands for: an owning, unconsumed parameter of the same name
 /// in the SAME frame as `v` (the re-bind and the caller's transfer bind into
 /// one callee frame). Restricted to that frame so a nested function's
-/// borrowed parameter never resolves to an unrelated outer `sink` parameter
+/// borrowed parameter never resolves to an unrelated outer by-value parameter
 /// of the same name.
 _owning_param_binding_beside :: (fn(env : &Environment, v : &Variable) -> Option(Variable))({
   (fi : usize) = env.frames_len();
@@ -3167,7 +3167,7 @@ move_captured_explicit_copy_variable :: (fn(v : &Variable, tok : &Token, env : &
       // (issues/fixed/a-move-only-value-cannot-be-moved-into-thread-spawn.md).
       owner := if(!v.*.*.is_owning_the_rc_value() && v.*.*.is_parameter(), _owning_param_binding_for_capture_move(env, v.*.*.name.clone()), Option(Variable).None);
       if((!v.*.*.is_owning_the_rc_value() && owner.is_none()) || (v.*.*.is_ref() || v.*.*.is_module_level()), {
-        msg := `use of moved value: the closure captures \`${v.*.*.name}\`, whose type \`${type_to_string(&variable_value_type(v))}\` ${_explicit_copy_kind(&variable_value_type(v))}, so the capture moves it, and \`${v.*.*.name}\` cannot be moved: it is borrowed (a by-value parameter, a \`match\`/\`for\` binding, a \`&mut\` borrow or a module-level binding). Take it \`sink(...)\` to own it.${_reference_capture_hint(v, tok, ctx)}`;
+        msg := `use of moved value: the closure captures \`${v.*.*.name}\`, whose type \`${type_to_string(&variable_value_type(v))}\` ${_explicit_copy_kind(&variable_value_type(v))}, so the capture moves it, and \`${v.*.*.name}\` cannot be moved: it is borrowed (a borrowing parameter, a \`match\`/\`for\` binding, a \`&mut\` borrow or a module-level binding). Take it by value (\`${v.*.*.name} : T\`) to own it.${_reference_capture_hint(v, tok, ctx)}`;
         try(raise_flow_violation(with_code(format_error_message_with_help(tok, &msg, move_only_help(v.*.*.name.clone(), &variable_value_type(v))), E_USE_OF_MOVED_VALUE), ctx));
       });
       moved := match(
@@ -3478,12 +3478,12 @@ shared_reborrow_binding_help :: (fn() -> String)(
 is_own_fnonce_capture :: (fn(v : &Variable, env : &Environment, ctx : &EvalContext) -> bool)(
   _closure_binding_site(v, env, ctx) == u8(2)
 );
-/// `v` is the non-owning re-bind that shadows a `sink(f) : Impl(...)`
+/// `v` is the non-owning re-bind that shadows a `f : Impl(...)`
 /// closure parameter inside a SPECIALIZED body (calls/helper.yo's re-bind
 /// loop keeps it non-owning: an owning re-bind was a double release). The
 /// owning binding the caller's transfer handed the closure to sits in an
 /// outer frame (`_owning_param_binding_for_capture_move`); a move of the
-/// shadow — forwarding `f` to another `sink` parameter, storing it — moves
+/// shadow — forwarding `f` to another by-value parameter, storing it — moves
 /// THAT binding, so its scope-end drop is skipped. Both moves are logged for
 /// the `cond`/`match` joins. False (no move) when there is no such owner.
 /// (issues/fixed/forwarding-a-sink-closure-parameter-to-a-sink-parameter-is-rejected.md)
@@ -3529,7 +3529,7 @@ _throw_implicit_capture_move :: (fn(rhs : &AstExpr, ty : &TypeValue, ctx : &Eval
 });
 /// The move of a value that is not implicitly copyable
 /// (`type_requires_explicit_copy`) at a store (`transfer_value_into`): `:=`,
-/// `=`, a `sink` argument, a
+/// `=`, a by-value argument, a
 /// field or element store, a return, a constructor or literal element. The
 /// owner gives the value up, with no dup:
 ///
@@ -3804,7 +3804,7 @@ reject_scoped_handle_escape :: (fn(how : &String, tok : &Token, ctx : &EvalConte
 );
 /// Decision 38 A: a second-class value (one holding a capture-list borrow,
 /// transitively) may not be `how` — returned, stored in a field or a `Dyn`,
-/// moved into a `sink` parameter, spawned, or named as a type argument. A
+/// moved into a by-value parameter, spawned, or named as a type argument. A
 /// no-op for any other type.
 reject_second_class_escape :: (fn(ty : &TypeValue, how : &String, tok : &Token, ctx : &EvalContext) -> Result(unit, AnyError))({
   if(!type_is_second_class(ty), {
@@ -5074,7 +5074,7 @@ _global_handle_conflict :: (fn(gv : &Variable, l : &GlobalHandleLend, what : &St
 global_note_handle_mutcall :: (fn(gv : &Variable, tok : &Token, ctx : &EvalContext) -> Result(unit, AnyError))({
   key := global_mut_key(gv);
   loc := global_lend_location(tok);
-  // Owned key clones per sink callback (`with_mut`'s callback parameter).
+  // Owned key clones per by-value callback (`with_mut`'s callback parameter).
   gmc_key := key.clone();
   gmc_loc := loc.clone();
   if(!g_global_handle_mutcalls.with({ &gmc_key }(m) => m.contains_key(gmc_key)), {
@@ -5108,7 +5108,7 @@ global_note_handle_write :: (fn(gv : &Variable, w : &GlobalPlacePath, tok : &Tok
   locs := match(g_global_handle_write_locs.with({ &key }(m) => m.get(key.clone()).cloned()), .Some(x) => x, .None => ArrayList(String).new());
   ws.push(GlobalPlacePath(path : w.path.clone(), heap : w.heap, through_handle : w.through_handle));
   locs.push(loc.clone());
-  // Owned key/value clones per sink callback (`with_mut`'s callback).
+  // Owned key/value clones per by-value callback (`with_mut`'s callback).
   ghw_key := key.clone();
   ghw_val := ws.clone();
   g_global_handle_writes.with_mut({ ghw_key, ghw_val }(m) => m.insert(ghw_key, ghw_val));
@@ -5268,7 +5268,7 @@ judge_capture_fnmut_at_fn_slot :: (fn(tok : &Token, slot : &TypeValue, closure_t
         format_error_message_with_help(
           tok,
           `This closure holds the \`&mut\` capture ${names}, so its call writes through it: it is an \`FnMut(...)\` closure, and the slot is \`${type_to_string(slot)}\`, whose callee may call it again through a shared borrow.`,
-          Option(String).Some(String.from("declare the parameter `f : &mut Impl(FnMut(...))` (or `sink(f) : Impl(FnMut(...))`), or capture the place with `&` if the closure only reads it"))
+          Option(String).Some(String.from("declare the parameter `f : &mut Impl(FnMut(...))` (or `f : Impl(FnMut(...))`), or capture the place with `&` if the closure only reads it"))
         ),
         E_CLOSURE_TRAIT_TOO_WEAK
       ),
@@ -10089,7 +10089,7 @@ local_borrow_scrutinee_source :: (fn(scrutinee : &AstExpr, env : &Environment, c
 /// from the local borrow `borrow`.
 local_borrow_note_pattern_binding :: (fn(name : &String, decl : &Token, borrow : &LocalBorrowInfo) -> unit)({
   name_owned := name.clone();
-  // Owned captures (`with_mut`'s callback is a sink parameter).
+  // Owned captures (`with_mut`'s callback is a by-value parameter).
   lbp_decl := decl.clone();
   lbp_borrow := borrow.clone();
   g_local_borrow_patterns.with_mut({ name_owned, lbp_decl, lbp_borrow }(xs) => xs.push(LocalBorrowPatternBinding(name : name_owned.clone(), decl : lbp_decl, borrow : lbp_borrow)));
@@ -11446,7 +11446,7 @@ local_borrow_note_match_place :: (fn(borrow : &LocalBorrowInfo, name : &String, 
   last := Rc.clone(arm_range.last_use);
   end := Rc.clone(arm_range.end);
   name_owned := name.clone();
-  // Owned captures (`with_mut`'s callback is a sink parameter).
+  // Owned captures (`with_mut`'s callback is a by-value parameter).
   lbmp_decl := decl.clone();
   lbmp_last := last.clone();
   lbmp_end := end.clone();
