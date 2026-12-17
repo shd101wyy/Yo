@@ -106,11 +106,13 @@ EV=src/evaluator
 
 # --- 1. the registrar -------------------------------------------------------
 # `bind` registers a holder's loans (`:=`, destructuring, the hidden `for`
-# locals); the three others are binding forms §5 names that register their
-# own entry: a `y := &x` / `y := &mut x` local borrow with its decision-25
-# re-point pins, a projection's result binding (decision 24), and a `match`
-# arm binding of a borrowed scrutinee (decision 26).
-REGISTRARS="bind _evaluate_inout_local_binding _bind_projection_result local_borrow_register_match_place"
+# locals); the four others are binding forms that register their own entry:
+# a `y := &x` / `y := &mut x` local borrow with its decision-25 re-point pins,
+# a projection's result binding (decision 24), a `match` arm binding of a
+# borrowed scrutinee (decision 26), and the exit binding of a function that
+# returns a reference under a run-time `ensures` (`-> (r : &T)`), which holds
+# the parameters the result may point into, frozen over the clauses.
+REGISTRARS="bind _evaluate_inout_local_binding _bind_projection_result local_borrow_register_match_place _bind_contract_exit_reference"
 while read -r site fn; do
   case " $REGISTRARS " in
     *" $fn "*) ;;
