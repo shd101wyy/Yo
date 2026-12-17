@@ -3511,10 +3511,11 @@ transfer_explicit_copy_value :: (fn(rhs : &AstExpr, ei : &ExprInfo, variable_nam
 /// A by-value position that reads the `&mut` reference binding `v` itself
 /// (`a := m`, `(a : &mut T) = m`, a tuple element, a generic `T` slot), not
 /// through `.*`: the REFERENCE moves (VERDICTS-76 Q1), the same reference with
-/// the same origin, and `v` is consumed. The value it refers to never moves
-/// through it: `t := m.*` keeps the E0901 for a move-only referent.
+/// the same origin, and `v` is consumed. A binding that holds a `&mut` value
+/// (`t := ident(&mut y)`) moves it the same way. The value it refers to never
+/// moves through it: `t := m.*` keeps the E0901 for a move-only referent.
 moves_reference_itself :: (fn(rhs : &AstExpr, ty : &TypeValue, v : &Variable) -> bool)(
-  t_slot_is_mut_ref(ty) && variable_is_reference_binding(v) && ast_expr_is_atom(rhs) && !is_reference_deref_site(ast_expr_token(rhs))
+  t_slot_is_mut_ref(ty) && (variable_is_reference_binding(v) || variable_holds_reference_value(v)) && ast_expr_is_atom(rhs) && !is_reference_deref_site(ast_expr_token(rhs))
 );
 /// E0901 for `r.*` copied out of a reference binding `r` whose referent is
 /// not implicitly copyable: the reference is the parameter's point, so the
@@ -8715,6 +8716,20 @@ chain_ref_leaf_register_node :: (fn(id : ExprId) -> unit)({
 chain_ref_leaf_forget_node :: (fn(id : ExprId) -> unit)({
   _old := g_chain_ref_leaf_nodes.with_mut({ id }(s) => s.remove(&id));
 });
+/// `e` is a field read `p.f` (no `.*`) in code that applies the deref rule,
+/// at a position that binds what it reads: a `:=` initializer or the right
+/// side of R-ASSIGN's `r = e`. A reference field's read there is the
+/// reference the field holds (VERDICTS-117 R-ASSIGN's leaf "a field read";
+/// `a := s.r` copies the `&T`, as `(a : &T) = s.r` does), so the caller
+/// registers it as a reference-reading leaf (`chain_ref_leaf_register_node`)
+/// for its evaluation. A field of any other type reads as before.
+field_read_binds_reference :: (fn(e : &AstExpr, ctx : &EvalContext) -> bool)(
+  ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2))) && !_is_deref_place(e) && deref_rule_applies(ast_expr_token(e), ctx) && match(
+    e,
+    Rc(.FnCall(_, _, Rc(f_args), _, _)) => match(f_args.get(usize(1)).cloned(), .Some(lbl) => (ast_expr_is_atom(&lbl) && !is_reference_deref_site(ast_expr_token(&lbl))), .None => false),
+    Rc(.Atom(_, _)) => false
+  )
+);
 /// The leaf at `tok` (`chain_ref_leaf_register`) or the node `id`
 /// (`chain_ref_leaf_register_node`) reads as a reference.
 chain_ref_leaf_at :: (fn(tok : &Token, id : ExprId) -> bool)(
@@ -9296,6 +9311,13 @@ _labels_name_a_star :: (fn(t : &TypeValue) -> bool)({
 variable_is_reference_binding :: (fn(v : &Variable) -> bool)(
   !v.*.*.is_compile_time_only() && !v.*.*.is_module_level() && (v.*.*.is_borrow_match_binding() || ((v.*.*.is_ref() || v.*.*.is_imm_borrow()) && !v.*.*.is_value_rebind()))
 );
+/// `v` is a run-time binding whose VALUE is a reference (`t := ident(&y)`,
+/// `(s : &T) = f(..)`: its type is `&T`), not a reference binding. Such a
+/// value is a pointer the binding owns: a `&mut` one moves out of it
+/// (`moves_reference_itself`), and R-ASSIGN re-points to it (P1b-1b).
+variable_holds_reference_value :: (fn(v : &Variable) -> bool)(
+  !v.*.*.is_compile_time_only() && !variable_is_reference_binding(v) && t_slot_is_borrow(&variable_value_type(v))
+);
 /// E0926's rule, and the reading of a written `.*` as the reference's own
 /// deref, judge the expression at `tok` (decision 43 step 2 N1e-1; N3 deref
 /// flip, v0.2.79): every spelled file, std, the compiler tree, `scripts/`,
@@ -9349,11 +9371,12 @@ reject_reference_without_deref :: (fn(v : &Variable, tok : &Token, kind : u8, ct
   try(raise_flow_violation(&with_code(format_error_message_with_help(tok, &msg, Option(String).Some(help)), E_REFERENCE_READ_WITHOUT_DEREF), ctx));
   .Ok(())
 });
-/// E0926 at `r = e` whose `e` is a reference that no re-point takes: `r` is
-/// a reference parameter, which is not reassigned, or `e` is a reference-typed
-/// value that is neither a lend, a reference binding, a call returning a
-/// reference nor a result chain of those (R-ASSIGN, VERDICTS-117). Its help
-/// never offers `r.* = …`: that writes the referent, another program.
+/// E0926 at `r = e` whose `e` is a reference that no re-point takes: R-ASSIGN
+/// (VERDICTS-117) takes every reference expression, so the left side is the
+/// reason: `r` is a reference parameter, which is not reassigned, or another
+/// reference binding that is no local borrow (no loan of this function's
+/// own). Its help never offers `r.* = …`: that writes the referent, another
+/// program.
 reject_reference_assign_not_taken :: (fn(v : &Variable, tok : &Token, ctx : &EvalContext) -> Result(unit, AnyError))({
   if(ctx.is_in_function_call_checking_phase, {
     return(.Ok(()));
@@ -9362,12 +9385,9 @@ reject_reference_assign_not_taken :: (fn(v : &Variable, tok : &Token, ctx : &Eva
   ref_ty := `${cond(variable_is_mut_borrow(v) => "&mut ", true => "&")}${type_to_string_for_message(&variable_value_type(v))}`;
   msg := cond(
     v.*.*.is_parameter() => `Cannot re-point \`${name}\`: it is a reference parameter (\`${ref_ty}\`), and a parameter is not reassigned.`,
-    true => `\`${name}\` is a reference (\`${ref_ty}\`), so \`${name} = …\` re-points it, and this right side is a reference-typed value a re-point does not take: it takes a lend (\`&place\`), a reference binding, a call that returns a reference, or a \`cond\`, \`match\` or block whose every result is one of those.`
+    true => `Cannot re-point \`${name}\`: it is a reference (\`${ref_ty}\`) that is no local borrow of this function, and only a local borrow is re-pointed.`
   );
-  help := cond(
-    v.*.*.is_parameter() => `bind a mutable local to it and re-point that: \`mut(${name}_m) := ${name};\` then \`${name}_m = …\``,
-    true => `re-point \`${name}\` to the place itself: \`${name} = &place\``
-  );
+  help := `bind a mutable local to it and re-point that: \`mut(${name}_m) := ${name};\` then \`${name}_m = …\``;
   try(raise_flow_violation(&with_code(format_error_message_with_help(tok, &msg, Option(String).Some(help)), E_REFERENCE_READ_WITHOUT_DEREF), ctx));
   .Ok(())
 });
@@ -17634,7 +17654,7 @@ _origin_through_match_bindings :: (fn(roots : &ArrayList(OriginRootPlace), env :
   });
   out
 });
-export(RepointHidden, note_repoint_hidden, repoint_hidden_of, reject_repoint_to_derived_result, reject_reference_assign_not_taken, param_field_reference_store_check, instance_field_origin_names, projection_call_mode_of, unsize_root_args, projection_body_mismatch_message, ProjectionRootArg, is_temporary_operand, is_computed_reference_operand, deref_is_owning_handle_step, origin_temporary_entry, origin_temporary_root, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, ORIGIN_LOST_ROOT, origin_scope_close, ORIGIN_SCRUTINEE_ROOT, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, projection_call_root_args, projection_call_callee_type, OriginRootPlace, origin_of, variable_holder_roots, origin_held_by, origin_param_names_of, param_declared_origin_slot, is_body_parameter, place_write_join, rigid_param_slot, is_rigid_origin_name, origin_name_phrase, BorrowCaptureOuter, note_borrow_capture_outer, borrow_capture_outer, apply_capture_store_joins, holder_future_roots, bind, bind_join, bind_join_roots_for, return_check, _origin_through_match_bindings, note_ref_payload_source, ref_payload_source, note_ref_payload_held, note_borrow_match_source, borrow_match_source, n2b_roots_text, audit_origin_totality, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_fn_value_definition, fn_value_definition, type_var_ids_of, deref_chain_atom, deref_chain_depth, ReborrowLink, reference_reborrow_chain, store_through_mut_join, store_via_mut_reference, store_via_targets, flow_write_back_through, local_mut_borrow_of_holder, expr_is_mut_reference_value, _static_module_level, _static_slot_param, _static_offending_root, _static_origin_reject, _static_join_subset_check, _static_offending_root_of, _static_value_offense, _static_lend_offense, _static_value_roots, byvalue_param_origin_names, yield_origin_place, is_yield_origin_root);
+export(RepointHidden, variable_holds_reference_value, field_read_binds_reference, note_repoint_hidden, repoint_hidden_of, reject_repoint_to_derived_result, reject_reference_assign_not_taken, param_field_reference_store_check, instance_field_origin_names, projection_call_mode_of, unsize_root_args, projection_body_mismatch_message, ProjectionRootArg, is_temporary_operand, is_computed_reference_operand, deref_is_owning_handle_step, origin_temporary_entry, origin_temporary_root, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, ORIGIN_LOST_ROOT, origin_scope_close, ORIGIN_SCRUTINEE_ROOT, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, projection_call_root_args, projection_call_callee_type, OriginRootPlace, origin_of, variable_holder_roots, origin_held_by, origin_param_names_of, param_declared_origin_slot, is_body_parameter, place_write_join, rigid_param_slot, is_rigid_origin_name, origin_name_phrase, BorrowCaptureOuter, note_borrow_capture_outer, borrow_capture_outer, apply_capture_store_joins, holder_future_roots, bind, bind_join, bind_join_roots_for, return_check, _origin_through_match_bindings, note_ref_payload_source, ref_payload_source, note_ref_payload_held, note_borrow_match_source, borrow_match_source, n2b_roots_text, audit_origin_totality, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_fn_value_definition, fn_value_definition, type_var_ids_of, deref_chain_atom, deref_chain_depth, ReborrowLink, reference_reborrow_chain, store_through_mut_join, store_via_mut_reference, store_via_targets, flow_write_back_through, local_mut_borrow_of_holder, expr_is_mut_reference_value, _static_module_level, _static_slot_param, _static_offending_root, _static_origin_reject, _static_join_subset_check, _static_offending_root_of, _static_value_offense, _static_lend_offense, _static_value_roots, byvalue_param_origin_names, yield_origin_place, is_yield_origin_root);
 export(drop_owned_match_binding_at_arm_end, match_scrutinee_is_capture, local_borrow_register_match_place, local_borrow_note_match_place, note_consuming_match_scrutinee, consuming_match_scrutinee_at, note_consuming_destructure_source, consuming_destructure_source_at, moved_value_help, _lb_arrow_shadows, _lb_fn_literal_binds, _lb_mentions);
 export(
   LocalBorrowPlace,

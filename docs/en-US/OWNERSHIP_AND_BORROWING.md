@@ -417,7 +417,8 @@ move it too, and so does `a = m` on a reference binding `a`, which re-points
 `match` arm yields moves the same way, whether the result is bound with `:=`
 or discarded (`{ m };`); a bare `m;` statement moves nothing. To keep `m`,
 reborrow it: `a := &mut m.*` borrows the place for `a`'s life, and `m` is
-usable again after `a`'s last use. A `&mut T` field is part of its holder, so `a := s.r` is E0901; its
+usable again after `a`'s last use. A `&T` field is copied: `a := s.r` binds
+the reference the field holds, as `(a : &T) = s.r` does. A `&mut T` field is part of its holder, so `a := s.r` is E0901; its
 reborrow is `a := &mut s.r.*`, which freezes `s.r` and what it refers to while
 `a` lives. Passing a `&mut T` binding to a `&mut T` parameter reborrows it for
 the call and leaves the binding usable afterwards.
@@ -507,9 +508,12 @@ into `cur`, and `cur.* = v` stores a value into what `cur` refers to. So
 
 The right side of a re-point is any reference expression: a lend
 (`cur = &place`), a reference binding (`cur = other`), a call that returns a
-reference (`cur = pick(&a, &b)`), or a `cond`, `match` or block whose every
-result is one of those (`cur = cond(c => &a, true => &b)`). A value on the
-right is E0926: `r.* = v` is the write through. A re-point checks as binding
+reference (`cur = pick(&a, &b)`), a `cond`, `match` or block whose every
+result is one of those (`cur = cond(c => &a, true => &b)`), and any other
+expression of reference type: a local that holds a reference
+(`t := ident(&a); cur = t`), a generic call's result (`cur = ident(&a)`) or a
+reference field (`cur = h.r`). A value on the right is E0926: `r.* = v` is
+the write through. A re-point checks as binding
 the right side to a fresh local and re-pointing to that local:
 `r = pick(&a, &b)` is accepted or rejected exactly as
 `s := pick(&a, &b); r = s;` is.

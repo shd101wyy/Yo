@@ -179,9 +179,10 @@ There are three kinds of type:
   (R-ASSIGN): `r = e` stores a reference into `r`, and `e` is any reference expression (a lend, a reference binding, a
   call that returns one, a `cond` or `match` of those); `r.* = e` stores a value into what `r` refers to. Neither is
   ever read as the other (VERDICTS-117). A value `e` is E0926, and `r = e` has the verdict and the loans of
-  `t := e; r = t;` for a fresh `t`. Admitted today: a lend, a reference binding, a call returning a reference and a
-  result chain of those (BORROW_CHECKER_COMPLETENESS P1b-1a); any other reference-typed value (a generic result, a field
-  read) is P1b-1b.
+  `t := e; r = t;` for a fresh `t`. Admitted: a lend, a reference binding, a call returning a reference, a result
+  chain of those (BORROW_CHECKER_COMPLETENESS P1b-1a), and any other expression of reference type: a binding that holds
+  a reference value (`t := ident(&y)`), a generic call's result, a reference field's read `h.r` (P1b-1b). A reference
+  field read bare in a `:=` initializer copies the reference (`a := h.r`, as `(a : &T) = h.r` does).
 - **Projections** (decision 24): a function whose result is `&T` is a read projection and one whose result is `&mut T` a
   mutable projection. The result is a reference value: a receiver, an argument, an operand, the left of `=`, a `for`
   source, bindable to a local, and returnable under the origin return rule. While a `&mut` projection is live, its base
