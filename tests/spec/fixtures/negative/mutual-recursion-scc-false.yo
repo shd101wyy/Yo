@@ -1,0 +1,78 @@
+// The negative twin of valid/mutual-recursion-scc.yo (EP14,
+// plans/backlog/EVALUATOR_PERFORMANCE.md): the same graph, but `walk_d`
+// calls `walk_a` with its measure unchanged. That edge closes the longest
+// cycle (a -> b -> c -> d -> a), so only a prepass that puts `walk_d` and
+// `walk_a` in one clique gives it a decrease obligation, which REFUTES
+// (n <u n). `enter` also passes its `n` unchanged into the clique; it is
+// not in one, so it owes no decrease and proves. Every other function
+// proves.
+pragma(Pragma.VerifyOrAssert);
+
+enter :: (
+  fn(
+    n : u64,
+    ensures((r == true) || (r == false))
+  ) -> (r : bool)
+)(
+  walk_a(n)
+);
+
+walk_a :: (
+  fn(
+    n : u64,
+    ensures((r == true) || (r == false)),
+    decreases(n)
+  ) -> (r : bool)
+)(
+  if(n == u64(0), true, if(n == u64(1), walk_b(n - u64(1)), walk_c(n - u64(1))))
+);
+
+ping :: (
+  fn(
+    n : u64,
+    ensures((r == true) || (r == false)),
+    decreases(n)
+  ) -> (r : bool)
+)(
+  if(n == u64(0), true, pong(n - u64(1)))
+);
+
+walk_b :: (
+  fn(
+    n : u64,
+    ensures((r == true) || (r == false)),
+    decreases(n)
+  ) -> (r : bool)
+)(
+  if(n == u64(0), false, walk_c(n - u64(1)))
+);
+
+walk_c :: (
+  fn(
+    n : u64,
+    ensures((r == true) || (r == false)),
+    decreases(n)
+  ) -> (r : bool)
+)(
+  if(n == u64(0), true, walk_d(n - u64(1)))
+);
+
+pong :: (
+  fn(
+    n : u64,
+    ensures((r == true) || (r == false)),
+    decreases(n)
+  ) -> (r : bool)
+)(
+  if(n == u64(0), false, ping(n - u64(1)))
+);
+
+walk_d :: (
+  fn(
+    n : u64,
+    ensures((r == true) || (r == false)),
+    decreases(n)
+  ) -> (r : bool)
+)(
+  if(n == u64(0), false, if(n == u64(1), walk_a(n), walk_b(n - u64(1))))
+);
