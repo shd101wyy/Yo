@@ -204,7 +204,7 @@ extern(
   /// Move `value` into `*ptr` bitwise (Rust's `ptr::write`): the old value is
   /// not dropped, so it must have been moved out or never initialized.
   __yo_ptr_write :
-    (fn(generic(T : Type), ptr : *T, sink(value) : T) -> unit),
+    (fn(generic(T : Type), ptr : *T, value : T) -> unit),
   // str intrinsics
   __yo_str_from_raw_parts :
     (fn(ptr : *u8, length : usize) -> &(str, static)),
@@ -294,7 +294,7 @@ export(Drop);
 /// End `x`'s life now: `x` is moved in and dropped when the call returns,
 /// running its `Drop` impl and releasing what it owns — Rust's
 /// `mem::drop`. A use of `x` afterwards is a use of a moved value (E0901).
-drop :: (fn(generic(T : Type), sink(x) : T) -> unit)(());
+drop :: (fn(generic(T : Type), x : T) -> unit)(());
 export(drop);
 /// Run the destructor of the value `p` points at, in place: its `Drop` impl
 /// and the release of everything it owns, without moving it out — Rust's
@@ -9777,7 +9777,7 @@ impl(
   /// a := Rc(i32).new(i32(42));
   /// assert(Rc.strong_count(&a) == usize(1), "a fresh cell has one owner");
   /// ```
-  new : (fn(sink(value) : V, (alloc : Option(Allocator)) ?= .None) -> Rc(V))({
+  new : (fn(value : V, (alloc : Option(Allocator)) ?= .None) -> Rc(V))({
     // The result is written `Rc(T)`, not `Self`: a specialization evaluates a
     // written return type again, which gives `dyn(...)`'s synthesized
     // `Rc(T).new(<closure>)` the concrete cell over the closure's capture
@@ -9939,7 +9939,7 @@ impl(
   /// a := Rc.new(i32(5));
   /// n := match(Rc.try_unwrap(a), .Ok(v) => v, .Err(_) => i32(0)); // the only handle: 5
   /// ```
-  try_unwrap : (fn(sink(self) : Self) -> Result(T, Self))(
+  try_unwrap : (fn(self : Self) -> Result(T, Self))(
     cond(
       (Rc.strong_count(&self) == usize(1)) => {
         // SAFETY: `self` is the cell's only reference, so nothing else reads
@@ -10646,7 +10646,7 @@ impl(
   /// a := Arc(i32).new(i32(42));
   /// assert(a.* == i32(42), "the payload");
   /// ```
-  new : (fn(sink(value) : V, (alloc : Option(Allocator)) ?= .None) -> Arc(V))({
+  new : (fn(value : V, (alloc : Option(Allocator)) ?= .None) -> Arc(V))({
     // `Arc(V)`, not `Self`, for `Rc.new`'s reason. The atomic cell takes the
     // allocator itself, as `Rc.new`'s does, and the handle is bound, not the
     // body's tail, for `Rc.new`'s reason
@@ -10807,7 +10807,7 @@ impl(
   /// The payload by value when `self` is the only `Arc` to its cell, else
   /// `.Err(self)`. `ArcWeak` handles to the cell upgrade to `.None`
   /// afterwards. Rust's `Arc::try_unwrap`.
-  try_unwrap : (fn(sink(self) : Self) -> Result(T, Self))({
+  try_unwrap : (fn(self : Self) -> Result(T, Self))({
     // SAFETY: an `Arc` handle is the address of its live cell.
     cell := (*void)(unsafe(unsafe.cast(&self, *T)));
     cond(
@@ -11181,7 +11181,7 @@ impl(
   /// not initialized.** The `written` witness is the `as_ptr()` result you
   /// initialized through: a raw pointer only unsafe-capable code can hold, so
   /// safe code cannot reach the uninitialized read. It is not inspected.
-  assume_init : (fn(sink(self) : Self, written : &*BaseType) -> BaseType)(
+  assume_init : (fn(self : Self, written : &*BaseType) -> BaseType)(
     __yo_maybe_uninit_assume_init(Self, BaseType, &self, written)
   ),
   /// Test-support probe for the member-visibility rule (E0405): a `_`-prefixed
@@ -11331,7 +11331,7 @@ FromIterator :: trait(
   /// The empty collection `collect` starts from.
   from_iter_new : (fn() -> Self),
   /// Add one element to a partially-built collection and return it.
-  from_iter_add : (fn(sink(acc) : Self, item : Self.Elem) -> Self)
+  from_iter_add : (fn(acc : Self, item : Self.Elem) -> Self)
 );
 export(FromIterator);
 /// === Array Iterator ===
@@ -13082,7 +13082,7 @@ impl(
   generic(I : Type),
   where(I <: Iterator),
   I,
-  into_iter : (fn(sink(self) : Self) -> Self)(self)
+  into_iter : (fn(self : Self) -> Self)(self)
 );
 impl(
   generic(I : Type),
@@ -13092,8 +13092,8 @@ impl(
   map : (
     fn(
       generic(A : Type, B : Type, F : Type),
-      sink(self) : Self,
-      sink(f) : F,
+      self : Self,
+      f : F,
       where(Self <: Iterator(Item := A), F <: (FnMut(item : A) -> B))
     ) -> IterMap(Self, B, F)
   )(
@@ -13105,8 +13105,8 @@ impl(
   filter : (
     fn(
       generic(A : Type, F : Type),
-      sink(self) : Self,
-      sink(f) : F,
+      self : Self,
+      f : F,
       where(Self <: Iterator(Item := A), F <: (FnMut(item : &A) -> bool))
     ) -> IterFilter(Self, F)
   )(
@@ -13116,7 +13116,7 @@ impl(
   take : (
     fn(
       generic(A : Type),
-      sink(self) : Self,
+      self : Self,
       n : usize,
       where(Self <: Iterator(Item := A))
     ) -> IterTake(Self)
@@ -13127,7 +13127,7 @@ impl(
   skip : (
     fn(
       generic(A : Type),
-      sink(self) : Self,
+      self : Self,
       n : usize,
       where(Self <: Iterator(Item := A))
     ) -> IterSkip(Self)
@@ -13138,7 +13138,7 @@ impl(
   enumerate : (
     fn(
       generic(A : Type),
-      sink(self) : Self,
+      self : Self,
       where(Self <: Iterator(Item := A))
     ) -> IterEnumerate(Self)
   )(
@@ -13148,8 +13148,8 @@ impl(
   zip : (
     fn(
       generic(A : Type, J : Type, B : Type),
-      sink(self) : Self,
-      sink(other) : J,
+      self : Self,
+      other : J,
       where(Self <: Iterator(Item := A), J <: Iterator(Item := B))
     ) -> IterZip(Self, J)
   )(
@@ -13159,7 +13159,7 @@ impl(
   fold : (
     fn(
       generic(A : Type, Acc : Type, F : Type),
-      sink(self) : Self,
+      self : Self,
       init : Acc,
       f : &mut F,
       where(Self <: Iterator(Item := A), F <: (FnMut(acc : Acc, item : A) -> Acc))
@@ -13184,7 +13184,7 @@ impl(
   for_each : (
     fn(
       generic(A : Type, F : Type),
-      sink(self) : Self,
+      self : Self,
       f : &mut F,
       where(Self <: Iterator(Item := A), F <: (FnMut(item : A) -> unit))
     ) -> unit
@@ -13206,7 +13206,7 @@ impl(
   count : (
     fn(
       generic(A : Type),
-      sink(self) : Self,
+      self : Self,
       where(Self <: Iterator(Item := A))
     ) -> usize
   )({
@@ -13229,7 +13229,7 @@ impl(
   any : (
     fn(
       generic(A : Type, F : Type),
-      sink(self) : Self,
+      self : Self,
       pred : &mut F,
       where(Self <: Iterator(Item := A), F <: (FnMut(item : A) -> bool))
     ) -> bool
@@ -13259,7 +13259,7 @@ impl(
   all : (
     fn(
       generic(A : Type, F : Type),
-      sink(self) : Self,
+      self : Self,
       pred : &mut F,
       where(Self <: Iterator(Item := A), F <: (FnMut(item : A) -> bool))
     ) -> bool
@@ -13289,7 +13289,7 @@ impl(
   find : (
     fn(
       generic(A : Type, F : Type),
-      sink(self) : Self,
+      self : Self,
       pred : &mut F,
       where(Self <: Iterator(Item := A), F <: (FnMut(item : &A) -> bool))
     ) -> Option(A)
@@ -13319,7 +13319,7 @@ impl(
   position : (
     fn(
       generic(A : Type, F : Type),
-      sink(self) : Self,
+      self : Self,
       pred : &mut F,
       where(Self <: Iterator(Item := A), F <: (FnMut(item : A) -> bool))
     ) -> Option(usize)
@@ -13352,7 +13352,7 @@ impl(
   last : (
     fn(
       generic(A : Type),
-      sink(self) : Self,
+      self : Self,
       where(Self <: Iterator(Item := A))
     ) -> Option(A)
   )({
@@ -13375,7 +13375,7 @@ impl(
   nth : (
     fn(
       generic(A : Type),
-      sink(self) : Self,
+      self : Self,
       n : usize,
       where(Self <: Iterator(Item := A))
     ) -> Option(A)
@@ -13408,7 +13408,7 @@ impl(
   sum : (
     fn(
       generic(A : Type),
-      sink(self) : Self,
+      self : Self,
       where(Self <: Iterator(Item := A), A <: (Add(A), Default))
     ) -> A
   )({
@@ -13432,7 +13432,7 @@ impl(
   min : (
     fn(
       generic(A : Type),
-      sink(self) : Self,
+      self : Self,
       where(Self <: Iterator(Item := A), A <: Ord(A))
     ) -> Option(A)
   )({
@@ -13464,7 +13464,7 @@ impl(
   max : (
     fn(
       generic(A : Type),
-      sink(self) : Self,
+      self : Self,
       where(Self <: Iterator(Item := A), A <: Ord(A))
     ) -> Option(A)
   )({
@@ -13495,8 +13495,8 @@ impl(
   chain : (
     fn(
       generic(A : Type, J : Type),
-      sink(self) : Self,
-      sink(other) : J,
+      self : Self,
+      other : J,
       where(Self <: Iterator(Item := A), J <: Iterator(Item := A))
     ) -> IterChain(Self, J)
   )(
@@ -13506,8 +13506,8 @@ impl(
   take_while : (
     fn(
       generic(A : Type, F : Type),
-      sink(self) : Self,
-      sink(f) : F,
+      self : Self,
+      f : F,
       where(Self <: Iterator(Item := A), F <: (FnMut(item : &A) -> bool))
     ) -> IterTakeWhile(Self, F)
   )(
@@ -13517,8 +13517,8 @@ impl(
   skip_while : (
     fn(
       generic(A : Type, F : Type),
-      sink(self) : Self,
-      sink(f) : F,
+      self : Self,
+      f : F,
       where(Self <: Iterator(Item := A), F <: (FnMut(item : &A) -> bool))
     ) -> IterSkipWhile(Self, F)
   )(
@@ -13528,8 +13528,8 @@ impl(
   filter_map : (
     fn(
       generic(A : Type, B : Type, F : Type),
-      sink(self) : Self,
-      sink(f) : F,
+      self : Self,
+      f : F,
       where(Self <: Iterator(Item := A), F <: (FnMut(item : A) -> Option(B)))
     ) -> IterFilterMap(Self, B, F)
   )(
@@ -13540,7 +13540,7 @@ impl(
   cloned : (
     fn(
       generic(A : Type),
-      sink(self) : Self,
+      self : Self,
       where(Self <: Iterator(Item := _RefTo(A)), A <: Clone)
     ) -> IterCloned(Self)
   )(
@@ -13551,7 +13551,7 @@ impl(
   copied : (
     fn(
       generic(A : Type),
-      sink(self) : Self,
+      self : Self,
       where(Self <: Iterator(Item := _RefTo(A)), A <: Copy)
     ) -> IterCopied(Self)
   )(
@@ -13561,7 +13561,7 @@ impl(
   peekable : (
     fn(
       generic(A : Type),
-      sink(self) : Self,
+      self : Self,
       where(Self <: Iterator(Item := A))
     ) -> IterPeekable(Self, A)
   )(
@@ -13583,7 +13583,7 @@ impl(
   /// issues/fixed/iterator-chain-shared-stamp-cross-item-pollution.md.
   collect : (
     fn(
-      sink(self) : Self,
+      self : Self,
       comptime(C) : Type,
       where(C <: FromIterator)
     ) -> C
@@ -13614,7 +13614,7 @@ impl(
   step_by : (
     fn(
       generic(A : Type),
-      sink(self) : Self,
+      self : Self,
       n : usize,
       where(Self <: Iterator(Item := A))
     ) -> IterStepBy(Self)
@@ -13629,8 +13629,8 @@ impl(
   flat_map : (
     fn(
       generic(A : Type, U : Type, F : Type, B : Type, J : Type),
-      sink(self) : Self,
-      sink(f) : F,
+      self : Self,
+      f : F,
       where(Self <: Iterator(Item := A), F <: (FnMut(item : A) -> U), U <: IntoIterator(Item := B, IntoIter := J))
     ) -> IterFlatten(IterMap(Self, U, F), J)
   )(
@@ -13641,7 +13641,7 @@ impl(
   flatten : (
     fn(
       generic(A : Type, B : Type, J : Type),
-      sink(self) : Self,
+      self : Self,
       where(Self <: Iterator(Item := A), A <: IntoIterator(Item := B, IntoIter := J))
     ) -> IterFlatten(Self, J)
   )(
@@ -13652,7 +13652,7 @@ impl(
   find_map : (
     fn(
       generic(A : Type, B : Type, F : Type),
-      sink(self) : Self,
+      self : Self,
       f : &mut F,
       where(Self <: Iterator(Item := A), F <: (FnMut(item : A) -> Option(B)))
     ) -> Option(B)
@@ -13684,7 +13684,7 @@ impl(
   reduce : (
     fn(
       generic(A : Type, F : Type),
-      sink(self) : Self,
+      self : Self,
       f : &mut F,
       where(Self <: Iterator(Item := A), F <: (FnMut(acc : A, item : A) -> A))
     ) -> Option(A)
@@ -13715,7 +13715,7 @@ impl(
   min_by_key : (
     fn(
       generic(A : Type, K : Type, F : Type),
-      sink(self) : Self,
+      self : Self,
       f : &mut F,
       where(Self <: Iterator(Item := A), F <: (FnMut(item : &A) -> K), K <: Ord(K))
     ) -> Option(A)
@@ -13753,7 +13753,7 @@ impl(
   max_by_key : (
     fn(
       generic(A : Type, K : Type, F : Type),
-      sink(self) : Self,
+      self : Self,
       f : &mut F,
       where(Self <: Iterator(Item := A), F <: (FnMut(item : &A) -> K), K <: Ord(K))
     ) -> Option(A)
@@ -13802,7 +13802,7 @@ impl(
   min_by : (
     fn(
       generic(A : Type, F : Type),
-      sink(self) : Self,
+      self : Self,
       compare : &mut F,
       where(Self <: Iterator(Item := A), F <: (FnMut(a : &A, b : &A) -> Ordering))
     ) -> Option(A)
@@ -13846,7 +13846,7 @@ impl(
   max_by : (
     fn(
       generic(A : Type, F : Type),
-      sink(self) : Self,
+      self : Self,
       compare : &mut F,
       where(Self <: Iterator(Item := A), F <: (FnMut(a : &A, b : &A) -> Ordering))
     ) -> Option(A)
@@ -13879,7 +13879,7 @@ impl(
   product : (
     fn(
       generic(A : Type),
-      sink(self) : Self,
+      self : Self,
       where(Self <: Iterator(Item := A), A <: (Mul(A), One))
     ) -> A
   )({
@@ -13904,7 +13904,7 @@ impl(
   partition : (
     fn(
       generic(A : Type, F : Type),
-      sink(self) : Self,
+      self : Self,
       comptime(C) : Type,
       pred : &mut F,
       where(Self <: Iterator(Item := A), F <: (FnMut(item : &A) -> bool), C <: FromIterator)
@@ -13948,7 +13948,7 @@ impl(
   unzip : (
     fn(
       generic(A : Type, B : Type),
-      sink(self) : Self,
+      self : Self,
       comptime(CA) : Type,
       comptime(CB) : Type,
       where(Self <: Iterator(Item := Tuple(A, B)), CA <: FromIterator, CB <: FromIterator)
@@ -13992,7 +13992,7 @@ impl(
   ///   out.push(x);
   /// }); // 4 3 2 1 0
   /// ```
-  rev : (fn(sink(self) : Self) -> IterRev(Self))(
+  rev : (fn(self : Self) -> IterRev(Self))(
     IterRev(Self)(_inner : self)
   )
 );
@@ -14447,7 +14447,7 @@ impl(
 /// (V5 cells Generation B); the constructor itself stays until that S3 is fixed.
 /// The `Escapable` bound is `Rc`'s: kept until origin propagation through
 /// counted cells; its collector reason went with W6b (O9).
-__yo_rc_cell :: (fn(generic(V : Type), sink(value) : V, (alloc : Option(Allocator)) ?= .None, where(V <: Escapable)) -> Rc(V))({
+__yo_rc_cell :: (fn(generic(V : Type), value : V, (alloc : Option(Allocator)) ?= .None, where(V <: Escapable)) -> Rc(V))({
   // `Rc.new`'s body, kept as `dyn(...)`'s own constructor: a closure
   // literal's payload type is the `Dyn`'s open payload wrapper, and only a
   // generic FUNCTION's binder resolves it to the capture struct
@@ -14474,7 +14474,7 @@ __yo_box_cell :: (fn(generic(V : Type), value : V, (alloc : Option(Allocator)) ?
 /// `__yo_rc_cell`'s twin. Compiler-internal, not exported. The `Escapable`
 /// bound is `Arc`'s: kept until origin propagation through counted cells; its
 /// collector reason went with W6b (O9).
-__yo_arc_cell :: (fn(generic(V : Type), sink(value) : V, (alloc : Option(Allocator)) ?= .None, where(V <: (Send, Sync)), where(V <: Escapable)) -> Arc(V))({
+__yo_arc_cell :: (fn(generic(V : Type), value : V, (alloc : Option(Allocator)) ?= .None, where(V <: (Send, Sync)), where(V <: Escapable)) -> Arc(V))({
   // `Arc.new`'s body, kept as `dyn(...)`'s constructor for a Send target, for
   // `__yo_rc_cell`'s reason.
   cell := Arc(V)(__yo_atomic_cell(V)(value, alloc));

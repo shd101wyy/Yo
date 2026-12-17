@@ -179,7 +179,7 @@ guards it; `plans/archive/FMT_PAREN_ELISION.md`). Write the bare forms directly.
   binding is not (`{ __yo_x } :: externs`). errno is `std/libc/errno`'s `last_errno()`, the I/O backend teardown
   `std/sys/process`'s `reset_io_backend()`; a white-box runtime test lives beside its std module.
 - `size_of`, `align_of`, `type_of`, `type_id` are the only spellings (there is no `sizeof`).
-- Positional words (`fn`, `generic`, `where`, `comptime`, `sink`, `using`, `thread_local`, `export`, …),
+- Positional words (`fn`, `generic`, `where`, `comptime`, `using`, `thread_local`, `export`, …), `sink`,
   `panic`, `assert`, `exists`, `imm` and `type` are ordinary identifiers. `Origin` is a reserved type name like `Type`.
 - `___` (discard) cannot be bound twice in one scope (no shadowing). Prefer the bare call `foo();` when
   the result is unused. Keep a discard binding only where it is load-bearing: drop/borrow fixtures that
@@ -363,7 +363,6 @@ Tagged :: (fn(comptime(T) : Type) -> comptime(Type))(
 | Spelling | Means | Notes |
 | --- | --- | --- |
 | `x : T` | by value: a `Copy` argument is copied, anything else MOVED (the caller's binding ends; a later use is E0901) | the callee owns it (may write, store, return it; drops it otherwise). Copy explicitly with `x.clone()` / `Rc.clone(h)` |
-| `sink(x) : T` | by value, always a move | the same type as `x : T` |
 | `x : &T`, `self : &Self` | read-only borrow | writing it is E0908 |
 | `x : &mut T`, `self : &mut Self` | exclusive borrow | |
 | `comptime(x) : &T`, `comptime(x) : &mut T` | compile-time borrow | the binding time wraps the name, the mode prefixes the type; erased at run time |
@@ -371,7 +370,7 @@ Tagged :: (fn(comptime(T) : Type) -> comptime(Type))(
 | `f(&mut x)`, `f(&mut s.items)` | lends the place to a `&mut T` param | `&mut` is one prefix token; to any other param it is an error |
 | `f(x)`, `x` a named place, param `&T`/`&mut T` | E0914 naming `&x` / `&mut x` | required for every type, `Copy` too. Exempt: receivers, temporaries/literals/closures, operator operands, a reference binding passed whole (`f(r)`), `::` constants and function names, ghost code |
 | `addr_of(x)` | raw-pointer address-of → `*(T)` | unsafe-capable files only (see "unsafe") |
-| `imm(x)`, `mut(x)`, `inout(x)`, `own(x)` as a parameter mode | deleted | E0009 naming `x : &T` / `x : &mut T` / `sink(x)` |
+| `imm(x)`, `mut(x)`, `inout(x)`, `own(x)`, `sink(x)` as a parameter mode | deleted | E0009 naming `x : &T` / `x : &mut T` / `x : T`; `yo fix <path> --sink` rewrites `sink(x) : T` |
 
 - **The mode is part of the function type for every type**: `fn(x : &i32)` and `fn(x : i32)` differ; an impl
   writes exactly the trait's modes. `Eq`/`Ord` (and `ComptimeEq`/`ComptimeOrd`) take `lhs : &Self, rhs : &Rhs`;
@@ -384,7 +383,7 @@ Tagged :: (fn(comptime(T) : Type) -> comptime(Type))(
   `logic((fn(x : &i32) -> bool)(…))`. A lambda `(lhs, rhs) => …` takes its modes from the expected
   type; an annotated one spells them (`(v : &mut i32) => …`).
 - `fn` and `Fn` parameters always need labels: `Fn(s : &String) -> usize`, never `Fn(&String)`.
-- `&mut` cannot combine with `sink(...)` or with `generic`/`using` parameters (erased at run time).
+- `&mut` cannot combine with `generic`/`using` parameters (erased at run time).
 - Capability records (`io : Io`, a record of function values) and `Copy` scalars are passed by value, never `&`.
 - The storing std APIs take their value by value (`push(value : T)`, `insert(key : K, value : V)`, `send`,
   `Mutex.new`).
@@ -557,7 +556,7 @@ main :: (fn() -> unit)({
   borrows, so storing or returning it is E0901: take the parameter by value.
 - A value type with `Drop`, or one that is neither `Copy` nor `Clone` (decision 36), is MOVE-ONLY, as is any
   aggregate holding one (`Option(Fd)`, `Tuple(Fd, i32)`, a field, a closure capture). Every copy point
-  moves it (`:=`, `=`, `sink`, a field/element store, a constructor argument, a return, a capture). It
+  moves it (`:=`, `=`, a by-value argument, a field/element store, a constructor argument, a return, a capture). It
   cannot be copied out of a `&T` parameter or `match`/`for` binding, a `&mut` borrow, a module-level
   binding, a field (`h.fd`: no partial moves — `std/mem`'s `take(&mut h.fd)` / `replace(&mut h.fd, v)`) or a
   dereference. Lend it (`f(&fd)`).
@@ -598,7 +597,7 @@ main :: (fn() -> unit)({
   pointee member is `p.*.m(...)` (a pointee field read as `p.f` is E0623).
 - Exempt from the explicit-copy rule: compile-time-only types, unions, C opaque types, refinements of a `Copy` type, types still mentioning a type variable
   (judged per instantiation).
-- Iterator consumers/adapters take `sink(self)`.
+- Iterator consumers/adapters take `self : Self` (by value).
 
 ### `Drop` (decision 45)
 
@@ -872,7 +871,7 @@ main :: (fn() -> unit)({
   `Rc`/`Arc` or `p.*` (capture the handle and re-derive); a `&mut` place must be writable.
 - Captured borrows are reference bindings: read and write them with `.*`.
 - A borrowing closure is SECOND-CLASS (E0909): bind it, call it, pass it to a plain parameter — never return,
-  store, `dyn`, `sink`, capture in `io.async`, or name it in a type argument. A `&mut` capture makes it
+  store, `dyn`, move into a by-value parameter, capture in `io.async`, or name it in a type argument. A `&mut` capture makes it
   move-only; `&` captures keep it `Copy`. A non-`Copy` by-value capture makes it explicit-copy. Its places
   are frozen until the binding's scope ends (E0910): wrap the closure and its calls in a `{ …; }` block to
   use the place afterwards.
@@ -901,14 +900,14 @@ slot, is E0913. A closure literal takes the trait of its slot.
 **`FnOnce`** — call-once:
 
 - A call consumes the closure: a second call or later use is E0901 pointing at the first call.
-- Only capture-list BY-VALUE entries are owned by the body: it may move one out (a `sink` argument, a
+- Only capture-list BY-VALUE entries are owned by the body: it may move one out (a by-value argument, a
   binding, the tail); the rest drop when the call ends. Moving out of an implicit capture, or of any capture
   in an `Fn` closure, is E0913.
-- Call it from an API it escapes into: `sink(f) : Impl(FnOnce(...))`. Calling through a borrowed
-  `f : Impl(FnOnce(...))` is E0901. A `sink` closure called on one `cond`/`match` arm is dropped uncalled at
+- Call it from an API it escapes into: `f : Impl(FnOnce(...))`, by value. Calling through a borrowed
+  `f : &Impl(FnOnce(...))` is E0901. A by-value closure called on one `cond`/`match` arm is dropped uncalled at
   the end of the others; ways out of a loop must agree (E0907). A generic callee may call its own `FnOnce`
   parameter once.
-- `io.async` takes `Impl(FnOnce(e : E) -> T)`. Run-once std bodies take `sink(body) : Impl(FnOnce(...))`
+- `io.async` takes `Impl(FnOnce(e : E) -> T)`. Run-once std bodies take `body : Impl(FnOnce(...))`
   (`RefCell.with_mut`, `HashMap.entry`, `ArrayList.with`, `Deque.with`), so the body may move its captures:
   `cell.with_mut({ t }(xs) => xs.push(t))`.
 
@@ -938,7 +937,7 @@ slot, is E0913. A closure literal takes the trait of its slot.
 - Every std non-escaping callback takes `&mut Impl(FnMut(...))` (the `Option`/`Result` combinators,
   `for_each`, `fold`, `RefCell.with`, `with_lock` bodies, `Once.call_once`, the `*_lazy` loggers): a closure that
   holds a reference cannot be moved into a by-value slot (E0909, even `Impl(FnOnce(...))`). `Fn` remains only
-  where the callback is shared, stored, or called from another thread (`thread.spawn_blocking`'s `sink(cb)`,
+  where the callback is shared, stored, or called from another thread (`thread.spawn_blocking`'s `cb`,
   the http `handler`).
 - Combinator closures take the item by value, as Rust's (`opt.map(v => …)`, `it.map(x => …)`,
   `fold((acc, x) => …)`, `for_each`, `any`, `all`, `position`, `filter_map`, `find_map`, `flat_map`, `reduce`);

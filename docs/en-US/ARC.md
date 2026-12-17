@@ -28,7 +28,7 @@ Arc :: (fn(comptime(V) : ?Sized) -> comptime(Type))(
 impl(
   generic(V : Type),
   Arc(V),
-  new : (fn(sink(value) : V, (alloc : Option(Allocator)) ?= .None, where(V <: (Send, Sync, Escapable))) -> Arc(V))(
+  new : (fn(value : V, (alloc : Option(Allocator)) ?= .None, where(V <: (Send, Sync, Escapable))) -> Arc(V))(
     ...
   )
 );

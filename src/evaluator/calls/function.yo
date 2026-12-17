@@ -2270,7 +2270,7 @@ derive(_SaiBinding, Clone);
 /// an)`, and the `Ai` come from the method's declaration:
 ///
 /// - A method whose first parameter's declared type is `Self` (any label or
-///   mode: `self : &Self`, `lhs : &Self`, `sink(self) : Self`) takes its
+///   mode: `self : &Self`, `lhs : &Self`, `self : Self`) takes its
 ///   receiver from the first argument, as Rust infers `Rc::clone`'s `T`:
 ///   `x`'s own type must be an instance `G(A, ...)` of `G`, and the call is
 ///   `G(A, ...).m(x, ...)` (`Rc.clone(w)`). Decision 32's fast path runs
@@ -12942,7 +12942,7 @@ _fnonce_callee_releases_itself :: (fn(callee_info : &ExprInfo) -> bool)({
 _record_fnonce_callee_release :: (fn(call : &AstExpr, name : &String, env : &Environment, ctx : &mut EvalContext) -> Result(unit, AnyError))({
   // The drop is a codegen artifact that runs after the call; evaluating it
   // must not consume the callee before the call reads it. Snapshot the
-  // consumed state of every binding of the name (a `sink` parameter's
+  // consumed state of every binding of the name (a by-value parameter's
   // non-owning shadow and the owning binding beside it) and restore it.
   same_name := get_variables_from_env(env, name.clone());
   saved := ArrayList(Option(Token)).new();
@@ -13080,7 +13080,7 @@ _consume_fnonce_callee :: (fn(callee : &AstExpr, call : &AstExpr, callee_info : 
 /// The callee is called as an `FnMut(...)`. A closure parameter of a
 /// specialized body decides by its declared slot's trait
 /// (`closure_param_slot_trait`): the binding carries the argument's type, and
-/// an `FnMut` closure moved into a `sink(f) : Impl(FnOnce(...))` parameter is
+/// an `FnMut` closure moved into a `f : Impl(FnOnce(...))` parameter is
 /// called there as an `FnOnce`. Otherwise the binding's own closure trait,
 /// then the trait the callee's type carries; only a callee with no closure
 /// trait anywhere is judged by how its literal was typed
@@ -15155,15 +15155,6 @@ Fix: wrap the call:
           ),
           .None => no_flags()
         );
-        fv_param_is_sink := match(
-          &callee_info_opt,
-          .Some(ci_s) => match(
-            &ci_s.ty(),
-            Rc(.Func({ meta : __fm7s })) => match(&__fm7s.*.*.param_is_sink, .Some(l) => Rc.clone(l), .None => no_flags()),
-            _ => no_flags()
-          ),
-          .None => no_flags()
-        );
         // Call-site borrow markers (`&x`, `&mut x`, decision 33): peeled once,
         // before any rule reads the arguments (helper.yo's shared rule).
         // The arguments as written, for decision 33's bare-argument rule.
@@ -15776,7 +15767,6 @@ Fix: wrap the call:
             // `_eat(a)` with `own(s)` read the moved value
             // (issues/fixed/a-free-function-call-accepts-an-already-moved-argument.md).
             fv_p_owning := match(fv_param_is_owning.get(ai), .Some(o) => o, .None => false);
-            fv_p_sink := match(fv_param_is_sink.get(ai), .Some(o) => o, .None => false);
             fv_p_is_ct := (
               match(fv_param_ct.get(ai).copied(), .Some(c) => c, .None => false)
               || match(slot_pointee_at(&resolved_param_types, ai), .Some(apt2) => is_type_parameter_type(&apt2), .None => false)
@@ -15860,7 +15850,6 @@ Fix: wrap the call:
                   fv_p_is_ct,
                   env,
                   ctx,
-                  fv_p_sink,
                   _param_accepts_second_class(
                     expr,
                     match(slot_pointee_at(&fv_param_types, ai), .Some(t) => t, .None => t_unit()),

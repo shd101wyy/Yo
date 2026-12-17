@@ -330,12 +330,12 @@ test("Mutex and Channel take a Send type that is not Sync", {
 // parameter, captured by a closure passed on to another call, was E0901 ("it
 // is borrowed ... Take it `sink(...)`") once its argument closure was
 // move-only. `spawn_blocking` is this shape.
-_ss_run_on_thread :: (fn(generic(T : Type), sink(cb) : Impl(Fn() -> T, Send), where(T <: Send)) -> T)({
+_ss_run_on_thread :: (fn(generic(T : Type), cb : Impl(Fn() -> T, Send), where(T <: Send)) -> T)({
   worker := Thread(T).spawn((tio : Io) => cb());
   worker.join()
 });
-_ss_take :: (fn(generic(U : Type), sink(f) : Impl(Fn() -> U)) -> U)(f());
-_ss_relay :: (fn(generic(T : Type), sink(cb) : Impl(Fn() -> T)) -> T)(_ss_take(() => cb()));
+_ss_take :: (fn(generic(U : Type), f : Impl(Fn() -> U)) -> U)(f());
+_ss_relay :: (fn(generic(T : Type), cb : Impl(Fn() -> T)) -> T)(_ss_take(() => cb()));
 test("a generic function's move-only closure parameter moves into a closure it passes on", {
   progress := AtomicI32.new(i32(7));
   assert(_ss_run_on_thread(() => progress.load(MemoryOrder.Acquire)) == i32(7), "the thread ran the moved closure");
