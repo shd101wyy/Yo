@@ -511,8 +511,9 @@ impl(
     )
   ),
   /// Remove the elements in `[r.start, r.end)` and return them, in order, as
-  /// a fresh list — Rust's `Vec::drain`, collected eagerly rather than lazily
-  /// (Yo has no borrowing iterator to hold the source open).
+  /// a fresh list — Rust's `Vec::drain`, collected eagerly rather than lazily:
+  /// the removal is complete when the call returns. The lazy owned walk is
+  /// `into_iter()`.
   ///
   /// O(n): the tail shifts left to close the gap. PANICS on an inverted range
   /// or an end past the length — the old `remove(start, count)` silently
@@ -1429,6 +1430,79 @@ impl(
 impl(
   generic(T : Type),
   ArrayList(T),
+  /// Remove CONSECUTIVE elements that `same_bucket` puts in one bucket,
+  /// keeping the first of each run — Rust's `dedup_by`. The two elements are
+  /// passed in the opposite order from the list's: `same_bucket(a, b)` gets
+  /// the later element `a` and the kept element `b` before it, and `a` is
+  /// removed (dropped) when it returns `true`. Both are `&mut`, so the closure
+  /// may merge `a` into `b` before `a` goes.
+  ///
+  /// ```yo
+  /// mut(xs) := ArrayList(i32).from([i32(1), i32(3), i32(4), i32(6), i32(7)]);
+  /// xs.dedup_by((a, b) => ((a.* % i32(2)) == (b.* % i32(2))));
+  /// want := ArrayList(i32).from([i32(1), i32(4), i32(7)]);
+  /// assert(xs == want, "one per run of equal parity");
+  /// ```
+  dedup_by : (fn(self : &mut Self, same_bucket : &mut Impl(FnMut(a : &mut T, b : &mut T) -> bool)) -> unit)({
+    cond(
+      (self._length <= usize(1)) => (),
+      true => {
+        // `dedup`'s walk: every element moves out bitwise once (the list gives
+        // them up first): a kept one into `kept`, a removed one stays in
+        // `cur`, which drops; `extend` moves the kept ones back.
+        n := self._length;
+        mut(kept) := ArrayList(T).with_capacity(n);
+        match(
+          self._ptr,
+          .Some(_ptr) => {
+            self._length = usize(0);
+            (mut(i) : usize) = usize(0);
+            while(i < n, i = (i + usize(1)), {
+              mut(cur) := __yo_ptr_read(_ptr.add(i));
+              is_dup := match(
+                kept.last_mut(),
+                .Some(prev) => same_bucket(&mut cur, prev),
+                .None => false
+              );
+              if(!is_dup, {
+                kept.push(cur);
+              });
+            });
+          },
+          .None => ()
+        );
+        self.extend(kept);
+      }
+    );
+  }),
+  /// Remove CONSECUTIVE elements whose `key` is equal, keeping the first of
+  /// each run — Rust's `dedup_by_key`. The key reads each element through a
+  /// `&mut`, as Rust's does; its type is inferred from the closure.
+  ///
+  /// ```yo
+  /// mut(xs) := ArrayList(i32).from([i32(10), i32(11), i32(20), i32(21), i32(12)]);
+  /// xs.dedup_by_key(x => (x.* / i32(10)));
+  /// want := ArrayList(i32).from([i32(10), i32(20), i32(12)]);
+  /// assert(xs == want, "only adjacent runs collapse");
+  /// ```
+  dedup_by_key : (
+    fn(
+      generic(K : Type),
+      self : &mut Self,
+      key : &mut Impl(FnMut(v : &mut T) -> K),
+      where(K <: Eq(K))
+    ) -> unit
+  )(
+    self.dedup_by({ key : &mut key.* }(a, b) => {
+      ka := key(a);
+      kb := key(b);
+      ka == kb
+    })
+  )
+);
+impl(
+  generic(T : Type),
+  ArrayList(T),
   /// Reverse the elements in place, O(n).
   ///
   /// Exchanges raw slots bitwise, like `swap`, so no element is copied or
@@ -1682,6 +1756,27 @@ impl(
           .None => ()
         )
     );
+  }),
+  /// Whether the elements are in ascending order by `Ord`'s `cmp` (no element
+  /// orders after the next one) — Rust's `is_sorted`, what `sort` produces.
+  /// An empty or one-element list is sorted; equal neighbours are allowed.
+  ///
+  /// ```yo
+  /// ties := ArrayList(i32).from([i32(1), i32(2), i32(2), i32(9)]);
+  /// assert(ties.is_sorted(), "ties are in order");
+  /// descent := ArrayList(i32).from([i32(2), i32(1)]);
+  /// assert(!descent.is_sorted(), "a descent is not");
+  /// ```
+  is_sorted : (fn(self : &Self) -> bool)({
+    (mut(i) : usize) = usize(1);
+    (mut(sorted) : bool) = true;
+    while((i < self._length) && sorted, i = (i + usize(1)), {
+      // Compared in place: a copy of either element would clone it.
+      if(T.cmp(&self(i - usize(1)), &self(i)).is_gt(), {
+        sorted = false;
+      });
+    });
+    sorted
   })
 );
 /// Equality for ArrayList — two lists are equal if they have the same length
@@ -1920,6 +2015,48 @@ impl(
       ka := key(a);
       kb := key(b);
       K.cmp(&ka, &kb)
+    })
+  ),
+  /// Whether `compare(a, b)` holds for every pair of neighbours `a`, `b` —
+  /// Rust's `is_sorted_by`, whose closure answers "may `a` come before
+  /// `b`?" with a `bool` (`(a, b) => (a.* <= b.*)` is `is_sorted`). Stops at
+  /// the first pair it rejects; an empty or one-element list is sorted.
+  ///
+  /// ```yo
+  /// xs := ArrayList(i32).from([i32(9), i32(4), i32(4), i32(1)]);
+  /// assert(xs.is_sorted_by((a, b) => (a.* >= b.*)), "descending");
+  /// assert(!xs.is_sorted_by((a, b) => (a.* > b.*)), "not strictly: 4 repeats");
+  /// ```
+  is_sorted_by : (fn(self : &Self, compare : &mut Impl(FnMut(a : &T, b : &T) -> bool)) -> bool)({
+    (mut(i) : usize) = usize(1);
+    (mut(sorted) : bool) = true;
+    while((i < self._length) && sorted, i = (i + usize(1)), {
+      if(!compare(&self(i - usize(1)), &self(i)), {
+        sorted = false;
+      });
+    });
+    sorted
+  }),
+  /// Whether the KEYS `key` extracts are in ascending order by their `cmp` —
+  /// Rust's `is_sorted_by_key`, what `sort_by_key` with the same key produces.
+  /// The key type is inferred from the closure, as `sort_by_key`'s is.
+  ///
+  /// ```yo
+  /// words := ArrayList(String).from([`a`, `bb`, `cc`, `ddd`]);
+  /// assert(words.is_sorted_by_key(w => w.len()), "by length; equal lengths are in order");
+  /// ```
+  is_sorted_by_key : (
+    fn(
+      generic(K : Type),
+      self : &Self,
+      key : &mut Impl(FnMut(v : &T) -> K),
+      where(K <: Ord(K))
+    ) -> bool
+  )(
+    self.is_sorted_by({ key : &mut key.* }(a, b) => {
+      ka := key(a);
+      kb := key(b);
+      !K.cmp(&ka, &kb).is_gt()
     })
   ),
   /// Binary search over a list ordered by `cmp` — Rust's `binary_search_by`.

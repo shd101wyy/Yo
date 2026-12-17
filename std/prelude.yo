@@ -13770,6 +13770,94 @@ impl(
     });
     best
   }),
+  /// The smallest element by `compare` (the FIRST of equals, as Rust's
+  /// `min_by`), or `None` when empty. `compare(a, b)` is `.Less` when `a`
+  /// orders before `b`, as `sort_by`'s is; it is called as
+  /// `compare(best_so_far, next)`, and only `.Greater` replaces the best.
+  ///
+  /// ```yo
+  /// mut(words) := ArrayList(String).new();
+  /// words.push(`kiwi`);
+  /// words.push(`fig`);
+  /// words.push(`pea`);
+  /// shortest := words.into_iter().min_by((a, b) => a.len().cmp(&b.len()));
+  /// assert(shortest == Option(String).Some(`fig`), "the first of the two 3-letter words");
+  /// ```
+  min_by : (
+    fn(
+      generic(A : Type, F : Type),
+      sink(self) : Self,
+      compare : &mut F,
+      where(Self <: Iterator(Item := A), F <: (FnMut(a : &A, b : &A) -> Ordering))
+    ) -> Option(A)
+  )({
+    (mut(best) : Option(A)) = .None;
+    mut(iter) := self;
+    while(true, {
+      match(
+        iter.next(),
+        .None => {
+          break;
+        },
+        .Some(item) => {
+          best = match(
+            best,
+            .None => Option(A).Some(item),
+            .Some(b) => match(
+              (compare)(&b, &item),
+              .Greater => Option(A).Some(item),
+              _ => Option(A).Some(b)
+            )
+          );
+        }
+      );
+    });
+    best
+  }),
+  /// The largest element by `compare` (the LAST of equals, as Rust's
+  /// `max_by`), or `None` when empty. `compare(a, b)` is `.Less` when `a`
+  /// orders before `b`; it is called as `compare(best_so_far, next)`, and
+  /// anything but `.Greater` replaces the best.
+  ///
+  /// ```yo
+  /// mut(words) := ArrayList(String).new();
+  /// words.push(`fig`);
+  /// words.push(`kiwi`);
+  /// words.push(`plum`);
+  /// longest := words.into_iter().max_by((a, b) => a.len().cmp(&b.len()));
+  /// assert(longest == Option(String).Some(`plum`), "the last of the two 4-letter words");
+  /// ```
+  max_by : (
+    fn(
+      generic(A : Type, F : Type),
+      sink(self) : Self,
+      compare : &mut F,
+      where(Self <: Iterator(Item := A), F <: (FnMut(a : &A, b : &A) -> Ordering))
+    ) -> Option(A)
+  )({
+    (mut(best) : Option(A)) = .None;
+    mut(iter) := self;
+    while(true, {
+      match(
+        iter.next(),
+        .None => {
+          break;
+        },
+        .Some(item) => {
+          best = match(
+            best,
+            .None => Option(A).Some(item),
+            .Some(b) => match(
+              (compare)(&b, &item),
+              .Greater => Option(A).Some(b),
+              _ => Option(A).Some(item)
+            )
+          );
+        }
+      );
+    });
+    best
+  }),
   /// Multiply all elements, starting from the element type's `One`; `1` when
   /// empty.
   product : (
@@ -13828,6 +13916,45 @@ impl(
       );
     });
     (yes, no)
+  }),
+  /// Split an iterator of pairs into two collections, the first elements in
+  /// one and the second in the other, in order — Rust's `unzip`, the inverse
+  /// of `zip`. The two collection types are type arguments, as `collect`'s
+  /// and `partition`'s are.
+  ///
+  /// ```yo
+  /// mut(pairs) := ArrayList(Tuple(i32, String)).new();
+  /// pairs.push((i32(1), `one`));
+  /// pairs.push((i32(2), `two`));
+  /// (nums, names) := pairs.into_iter().unzip(ArrayList(i32), ArrayList(String));
+  /// assert((nums(usize(1)) == i32(2)) && (names(usize(0)) == `one`), "split in order");
+  /// ```
+  unzip : (
+    fn(
+      generic(A : Type, B : Type),
+      sink(self) : Self,
+      comptime(CA) : Type,
+      comptime(CB) : Type,
+      where(Self <: Iterator(Item := Tuple(A, B)), CA <: FromIterator, CB <: FromIterator)
+    ) -> Tuple(CA, CB)
+  )({
+    (mut(left) : CA) = (CA <: FromIterator).from_iter_new();
+    (mut(right) : CB) = (CB <: FromIterator).from_iter_new();
+    mut(iter) := self;
+    while(true, {
+      match(
+        iter.next(),
+        .None => {
+          break;
+        },
+        .Some(pair) => {
+          (a, b) := pair;
+          left = (CA <: FromIterator).from_iter_add(left, a);
+          right = (CB <: FromIterator).from_iter_add(right, b);
+        }
+      );
+    });
+    (left, right)
   })
 );
 /// Blanket `rev` — added to every type implementing `DoubleEndedIterator`.
