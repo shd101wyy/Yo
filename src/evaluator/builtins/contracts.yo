@@ -602,6 +602,18 @@ _is_erased_fn_or_base :: (fn(func_id : &String) -> bool)(
     )
   )
 );
+/// The context the body of function `func_id` is evaluated in wherever it is
+/// evaluated: a `lemma` body is a proof, a `logic` body a specification, any
+/// other body runs. A specialization made on the way through a specification
+/// evaluates its callee's body under this, not under the call's context
+/// (issues/fixed/2026-12-14-a-generic-callee-first-specialized-inside-an-assert-is-checked-as-a-specification.md).
+own_spec_context_of :: (fn(func_id : &String) -> SpecContext)(
+  cond(
+    is_lemma_fn(func_id) => SpecContext.Proof,
+    _is_erased_fn_or_base(func_id) => SpecContext.Spec,
+    true => SpecContext.Exec
+  )
+);
 /// The head of the report id of the function literal whose body is `body_id`
 /// (SPEC_AND_PROOF.md §4.3): `lemma` or `logic` while that literal is the
 /// argument of a `lemma(...)` or a `logic(...)` being defined, `fn` otherwise.
@@ -5919,6 +5931,7 @@ export(
   erased_fn_def_of,
   is_erased_fn,
   is_lemma_fn,
+  own_spec_context_of,
   erased_fn_report_head,
   check_spec_context_call,
   requires_is_runtime_checkable,
