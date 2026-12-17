@@ -123,19 +123,37 @@ _op_name :: (fn(op : VcOp) -> String)(
 /// `__yo_msof_<key>`; Ctor renders `(<name> <args...>)` — the shape of an
 /// uninterpreted application — so VcOp needs no String-payload variant,
 /// which the plain enum's derived Eq cannot carry).
-/// `(declare-fun <name> (<arg sorts>) <result sort>)`.
+/// `(declare-fun <name> (<arg sorts>) <result sort>)`, or with a body
+/// `(define-fun <name> ((<param> <arg sort>) ...) <result sort> <body>)`.
 encode_fun_decl :: (fn(d : &VcFunDecl) -> String)({
   sb := StringBuilder.new();
-  sb.write_str(`(declare-fun ${d.name} (`.as_str());
-  (ai : usize) = usize(0);
-  while(ai < d.args.len(), {
-    if(ai > usize(0), {
-      sb.write_byte(u8(0x20));
-    });
-    sb.write_str(encode_sort(d.args.get(ai).cloned().unwrap()).as_str());
-    ai = (ai + usize(1));
-  });
-  sb.write_str(`) ${encode_sort(&d.result)})`.as_str());
+  match(
+    &d.definition,
+    .Some(def) => {
+      sb.write_str(`(define-fun ${d.name} (`.as_str());
+      (di : usize) = usize(0);
+      while(di < d.args.len(), {
+        if(di > usize(0), {
+          sb.write_byte(u8(0x20));
+        });
+        sb.write_str(`(${def.params(di)} ${encode_sort(&d.args(di))})`.as_str());
+        di = (di + usize(1));
+      });
+      sb.write_str(`) ${encode_sort(&d.result)} ${encode_term(&def.body)})`.as_str());
+    },
+    .None => {
+      sb.write_str(`(declare-fun ${d.name} (`.as_str());
+      (ai : usize) = usize(0);
+      while(ai < d.args.len(), {
+        if(ai > usize(0), {
+          sb.write_byte(u8(0x20));
+        });
+        sb.write_str(encode_sort(d.args.get(ai).cloned().unwrap()).as_str());
+        ai = (ai + usize(1));
+      });
+      sb.write_str(`) ${encode_sort(&d.result)})`.as_str());
+    }
+  );
   sb.to_string()
 });
 encode_fundecl :: (fn(elem : &VcSort) -> String)(
@@ -235,7 +253,7 @@ encode_term :: (fn(t : &VcTerm) -> String)(
     // constructor declares (z3 resolves field access by symbol, not
     // position).
     Rc(.Test(ctor, child)) => `(is-${ctor} ${encode_term(&child.*)})`,
-    Rc(.Proj(ctor, _, child)) => `(${ctor} ${encode_term(&child.*)})`,
+    Rc(.Proj(ctor, _, child, _)) => `(${ctor} ${encode_term(&child.*)})`,
     Rc(.Quant(kind, names, sorts, body, triggers)) => {
       kw := match(
         kind,

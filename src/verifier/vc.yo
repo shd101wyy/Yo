@@ -63,7 +63,7 @@ pragma(Pragma.AllowUnsafe);
 { get_current_target } :: import("../target.yo");
 { EvalValue, is_func_val } :: import("../value.yo");
 { lookup_match_arms, Arm, Pattern, pattern_bindings } :: import("../pattern.yo");
-{ VcSort, VcSortNode, VcOp, VcTerm, VcTermNode, VcQuery, VcAssumption, VcQuantKind, VcFunDecl, new_vc_query, vc_eq, vc_and, vc_or, vc_not, vc_distinct } :: import("./terms.yo");
+{ VcSort, VcSortNode, VcOp, VcTerm, VcTermNode, VcQuery, VcAssumption, VcQuantKind, VcFunDecl, VcFunDef, new_vc_query, vc_eq, vc_and, vc_or, vc_not, vc_distinct } :: import("./terms.yo");
 { mangle_vc_name, encode_sort, encode_term, _msof_key } :: import("./encode.yo");
 { type_display_name } :: import("../types/string.yo");
 { type_key } :: import("../types/type-key.yo");
@@ -555,8 +555,8 @@ _list_sort_of_ctor :: (fn(name : &String) -> Option(VcSort))({
   });
   found
 });
-_list_len_term :: (fn(elem : &VcSort, xs : &VcTerm) -> VcTerm)(Rc.new(VcTermNode.Proj(ctor : _list_len_acc(elem), idx : usize(1), t : Rc.clone(xs))));
-_list_contents_term :: (fn(elem : &VcSort, xs : &VcTerm) -> VcTerm)(Rc.new(VcTermNode.Proj(ctor : _list_contents_acc(elem), idx : usize(0), t : Rc.clone(xs))));
+_list_len_term :: (fn(elem : &VcSort, xs : &VcTerm) -> VcTerm)(Rc.new(VcTermNode.Proj(ctor : _list_len_acc(elem), idx : usize(1), t : Rc.clone(xs), sort : Option(VcSort).Some(Rc.new(VcSortNode.BvS(width : usize(64)))))));
+_list_contents_term :: (fn(elem : &VcSort, xs : &VcTerm) -> VcTerm)(Rc.new(VcTermNode.Proj(ctor : _list_contents_acc(elem), idx : usize(0), t : Rc.clone(xs), sort : Option(VcSort).None)));
 // ---------------------------------------------------------------------------
 // Strings — lever L1 of plans/backlog/SELF_VERIFICATION.md. `str`, `&str`,
 // `String` and a reference to one are the datatype `ByteStr` with one
@@ -604,8 +604,8 @@ _str_sort :: (fn() -> VcSort)({
   Rc.new(VcSortNode.DataS(name : dt))
 });
 _is_str_sort :: (fn(s : &VcSort) -> bool)(match(s, Rc(.DataS(n)) => (n.* == _str_dt_name()), _ => false));
-_str_len_term :: (fn(s : &VcTerm) -> VcTerm)(Rc.new(VcTermNode.Proj(ctor : _str_len_acc(), idx : usize(1), t : Rc.clone(s))));
-_str_contents_term :: (fn(s : &VcTerm) -> VcTerm)(Rc.new(VcTermNode.Proj(ctor : _str_contents_acc(), idx : usize(0), t : Rc.clone(s))));
+_str_len_term :: (fn(s : &VcTerm) -> VcTerm)(Rc.new(VcTermNode.Proj(ctor : _str_len_acc(), idx : usize(1), t : Rc.clone(s), sort : Option(VcSort).Some(Rc.new(VcSortNode.BvS(width : usize(64)))))));
+_str_contents_term :: (fn(s : &VcTerm) -> VcTerm)(Rc.new(VcTermNode.Proj(ctor : _str_contents_acc(), idx : usize(0), t : Rc.clone(s), sort : Option(VcSort).None)));
 _str_ctor_term :: (fn(contents : &VcTerm, len : &VcTerm) -> VcTerm)(Rc.new(VcTermNode.Ctor(name : _str_ctor_name(), args : _two_terms(contents, len))));
 /// std's `String`: the newtype named `String` over one `ArrayList(u8)` field
 /// `_bytes` (std/string/string.yo).
@@ -1300,8 +1300,10 @@ _fold_mask :: (fn(w : usize) -> u64)(
 );
 /// V6 task 3: signed comparison via the sign-bit rule — pure unsigned
 /// arithmetic, no i64 casts (a 64-bit INT_MIN pattern has no i64
-/// absolute form).
-_fold_scmp :: (fn(op : VcOp, a : u64, b : u64, w : usize) -> bool)({
+/// absolute form). `w` is the literals' bit width: the sign bit
+/// `w - 1` is a shift amount below 64
+/// (issues/fixed/2026-12-16-check-src-in-the-default-mode-refutes-fold-scmp-at-width-zero.md).
+_fold_scmp :: (fn(op : VcOp, a : u64, b : u64, w : usize, requires((w >= usize(1)) && (w <= usize(64)))) -> bool)({
   sa := ((a >> u64(w - usize(1))) & u64(1));
   sb := ((b >> u64(w - usize(1))) & u64(1));
   cond(
@@ -1368,13 +1370,14 @@ _fold_eq :: (fn(op : VcOp, a : &VcTerm, b : &VcTerm) -> Option(VcTerm))({
     _ => Option(VcTerm).None
   )
 });
-/// Signed/unsigned comparisons over equal-width bitvector literals.
+/// Signed/unsigned comparisons over equal-width bitvector literals (a
+/// literal's value is a `u64`, so a wider one stays symbolic).
 _fold_cmp :: (fn(op : VcOp, a : &VcTerm, b : &VcTerm) -> Option(VcTerm))({
   av := match(a, Rc(.BvLit(v, _)) => v.*, _ => u64(0));
   bv := match(b, Rc(.BvLit(v, _)) => v.*, _ => u64(0));
   aw := match(a, Rc(.BvLit(_, w)) => w.*, _ => usize(0));
   bw := match(b, Rc(.BvLit(_, w)) => w.*, _ => usize(0));
-  if((aw == usize(0)) || (aw != bw), {
+  if((aw == usize(0)) || (aw > usize(64)) || (aw != bw), {
     return(Option(VcTerm).None);
   });
   match(
@@ -1756,7 +1759,7 @@ _emit :: (
   });
   (ufi : usize) = usize(0);
   while(ufi < ctx.fun_decls.len(), {
-    q.fun_decls.push(ctx.fun_decls.get(ufi).cloned().unwrap());
+    q.fun_decls.push(_fun_decl_for_query(&ctx.fun_decls(ufi), &declared, &rename_map));
     ufi = (ufi + usize(1));
   });
   (axi : usize) = usize(0);
@@ -2016,6 +2019,41 @@ _sorted_strings :: (fn(xs : &ArrayList(String)) -> ArrayList(String))({
   });
   out
 });
+/// A function declaration as one query states it. A definition's body takes
+/// the query's names for its constants; one whose body names a constant the
+/// query does not declare keeps only its signature, the rule an axiom
+/// follows (an undeclared name would be an SMT error).
+_fun_decl_for_query :: (
+  fn(d : &VcFunDecl, declared : &HashMap(String, VcSort), rename_map : &HashMap(String, String)) -> VcFunDecl
+)(
+  match(
+    &d.definition,
+    .Some(def) => {
+      free := HashMap(String, VcSort).new();
+      _collect_declared(&def.body, &mut free);
+      for(&def.params, pn => {
+        _ := free.remove(pn.clone());
+      });
+      free_names := free.keys().cloned().collect(ArrayList(String));
+      (fits : bool) = true;
+      for(&free_names, fk => {
+        if(!declared.contains_key(fk.clone()), {
+          fits = false;
+        });
+      });
+      cond(
+        fits => VcFunDecl(
+          name : d.name.clone(),
+          args : _sorts_copy(&d.args),
+          result : Rc.clone(&d.result),
+          definition : Option(VcFunDef).Some(VcFunDef(params : def.params.clone(), body : _rename_vars(&def.body, rename_map)))
+        ),
+        true => VcFunDecl(name : d.name.clone(), args : _sorts_copy(&d.args), result : Rc.clone(&d.result))
+      )
+    },
+    .None => d.clone()
+  )
+);
 /// A term-level variable declaration collector: every `Var` in `t` needs a
 /// matching `declare-fun` in the query.
 _collect_declared :: (fn(t : &VcTerm, out : &mut HashMap(String, VcSort)) -> unit)(
@@ -2059,7 +2097,7 @@ _collect_declared :: (fn(t : &VcTerm, out : &mut HashMap(String, VcSort)) -> uni
     // self-referential-initializer codegen UB (C11 6.2.1p4), which the
     // v0.2.29 seed still miscompiles.
     Rc(.Test(_, child)) => _collect_declared(&child.*, out),
-    Rc(.Proj(_, _, child)) => _collect_declared(&child.*, out),
+    Rc(.Proj(_, _, child, _)) => _collect_declared(&child.*, out),
     // A quantifier's BINDERS are not top-level declarations: collect the
     // body's free vars into a fresh map, drop the bound names, then merge
     // (an outer occurrence of the same name elsewhere in the goal still
@@ -2154,7 +2192,7 @@ _rename_vars :: (fn(t : &VcTerm, map : &HashMap(String, String)) -> VcTerm)(
       Rc.new(VcTermNode.Ctor(name : name.clone(), args : out))
     },
     Rc(.Test(ctor, child)) => Rc.new(VcTermNode.Test(ctor : ctor.clone(), t : _rename_vars(&child.*, map))),
-    Rc(.Proj(ctor, idx, child)) => Rc.new(VcTermNode.Proj(ctor : ctor.clone(), idx : idx.*, t : _rename_vars(&child.*, map))),
+    Rc(.Proj(ctor, idx, child, psort)) => Rc.new(VcTermNode.Proj(ctor : ctor.clone(), idx : idx.*, t : _rename_vars(&child.*, map), sort : psort.clone())),
     // Bound names are NOT renamed (the binder keeps its raw spelling; a
     // coinciding outer name stays outer everywhere else).
     Rc(.Quant(kind, names, sorts, body, triggers)) => {
@@ -2866,7 +2904,7 @@ _note_enum_datatype :: (fn(ctx : &mut VcCtx, t : &TypeValue) -> unit)(
                 sb.write_byte(u8(0x5F));
                 sb.write_str(flabel.as_str());
                 sb.write_byte(u8(0x20));
-                f_sort := _type_sort(&fty);
+                f_sort := _payload_sort(&fty);
                 match(
                   &f_sort,
                   .Some(fs0) => {
@@ -2916,6 +2954,24 @@ _note_enum_datatype :: (fn(ctx : &mut VcCtx, t : &TypeValue) -> unit)(
       });
     },
     _ => ()
+  )
+);
+/// The sort of an enum payload of type `t`: its own, else for a shared
+/// reference (`Option(&ArrayList(i32))`) the sort of what it borrows, which
+/// is how the walk reads the payload, as it reads a `&T` parameter. A
+/// `&mut` payload has none: a write through it is not the binder's.
+_payload_sort :: (fn(t : &TypeValue) -> Option(VcSort))(
+  match(
+    _type_sort(t),
+    .Some(own) => Option(VcSort).Some(own),
+    .None => match(
+      t_refine_inner(t),
+      Rc(.Reference(pointee, mutable, _)) => cond(
+        mutable => Option(VcSort).None,
+        true => _type_sort(&pointee)
+      ),
+      _ => Option(VcSort).None
+    )
   )
 );
 _dt_registered :: (fn(entries : &ArrayList(String), dt : &String) -> bool)({
@@ -3663,7 +3719,17 @@ _arm_ir_bind_into :: (
           .Some(a) => a.clone(),
           .None => _variant_ctor_name(&inner_ty, vname.clone())
         );
-        field_term := Rc.new(VcTermNode.Proj(ctor : accessor, idx : fi, t : Rc.clone(scrut)));
+        field_sort := ctx.acc_sorts.get(accessor.clone()).cloned();
+        // A payload whose type has no sort is declared over `Int` so the
+        // datatype stays well formed; a pattern that binds it would hand
+        // the walk a value it reads at its real type, against that
+        // declaration.
+        binds := match(&subs(i), .Bind(_, _, _) => true, .At(_, _, _, _) => true, _ => false);
+        if(binds && field_sort.is_none(), {
+          _fail_subset(ctx, String.from("a binding of an enum payload whose type the verifier does not model"), arm_expr_of(p));
+          return(false);
+        });
+        field_term := Rc.new(VcTermNode.Proj(ctor : accessor, idx : fi, t : Rc.clone(scrut), sort : field_sort));
         ok2 = recur(&subs(i), &field_term, &inner_ty, ctx, saved_names, saved_vals, parts);
         i = (i + usize(1));
       });
@@ -3989,7 +4055,7 @@ _gen_facts_term :: (fn(ctx : &mut VcCtx, src : &GenSource, item : &VcTerm, at : 
 _gen_item_facts :: (fn(ctx : &mut VcCtx, scrut : &VcTerm, at : &AstExpr, parts : &mut ArrayList(VcTerm)) -> unit)({
   base := match(
     scrut,
-    Rc(.Proj(_, _, t)) => Rc.clone(t.*),
+    Rc(.Proj(_, _, t, _)) => Rc.clone(t.*),
     _ => Rc.clone(scrut.*)
   );
   bname := match(&base, Rc(.Var(bn, _)) => bn.clone(), _ => String.new());
@@ -4916,7 +4982,7 @@ _coro_state_facts :: (fn(ctx : &mut VcCtx, scrut : &VcTerm, state_ty : &TypeValu
     _step_clauses_of(source, &kinds(vi), &mut clauses, &mut cidx);
     accs := _variant_accessors(state_ty, &variants(vi), usize(1));
     if((clauses.len() > usize(0)) && (accs.len() == usize(1)), {
-      payload := Rc.new(VcTermNode.Proj(ctor : accs(usize(0)).clone(), idx : usize(0), t : Rc.clone(scrut.*)));
+      payload := Rc.new(VcTermNode.Proj(ctor : accs(usize(0)).clone(), idx : usize(0), t : Rc.clone(scrut.*), sort : ctx.acc_sorts.get(accs(usize(0)).clone()).cloned()));
       arm_test := Rc.new(VcTermNode.Test(ctor : _variant_ctor_name(state_ty, &variants(vi)), t : Rc.clone(scrut.*)));
       (ci : usize) = usize(0);
       while(ci < clauses.len(), ci = (ci + usize(1)), {
@@ -5879,7 +5945,8 @@ _vc_term_sort :: (fn(ctx : &VcCtx, t : &VcTerm) -> Option(VcSort))(
       .Some(ls) => Option(VcSort).Some(ls),
       .None => cond((cn.* == _str_ctor_name()) => Option(VcSort).Some(_str_sort()), true => ctx.ctor_sorts.get(cn.clone()).cloned())
     ),
-    Rc(.Proj(pacc, _, _)) => match(
+    Rc(.Proj(_, _, _, .Some(carried))) => Option(VcSort).Some(Rc.clone(carried)),
+    Rc(.Proj(pacc, _, _, _)) => match(
       ctx.acc_sorts.get(pacc.clone()).cloned(),
       .Some(ps) => Option(VcSort).Some(ps),
       .None => cond(
@@ -9549,10 +9616,21 @@ _logic_fn_app_term :: (
       .None => ()
     );
   });
-  // Declare the function and its definitional axiom once.
+  // Declare the function and its definitional axiom once. A function
+  // without `decreases` does not recurse (a transparent callee that reaches
+  // itself without one is refused above), so it is a `define-fun` instead,
+  // pushed after its body's own callees: the solver expands it at each
+  // application, and a query through it stays free of quantifiers. Under
+  // the axiom z3 had to build a model of a quantified definition to refute
+  // anything, and ran out of budget
+  // (issues/fixed/2026-12-15-a-false-property-through-a-transparent-callee-is-unproven-never-refuted.md).
   if(!ctx.gfn_keys.contains(fname.clone()), {
     ctx.gfn_keys.push(fname.clone());
-    ctx.fun_decls.push(VcFunDecl(name : fname.clone(), args : _sorts_copy(&arg_sorts), result : res_sort.unwrap()));
+    defines := get_func_decreases_expr(fid.clone()).is_none();
+    res_s := res_sort.unwrap();
+    if(!defines, {
+      ctx.fun_decls.push(VcFunDecl(name : fname.clone(), args : _sorts_copy(&arg_sorts), result : Rc.clone(res_s)));
+    });
     binder_names := ArrayList(String).new();
     binder_terms := ArrayList(VcTerm).new();
     saved_bn := ArrayList(String).new();
@@ -9591,7 +9669,11 @@ _logic_fn_app_term :: (
     _restore_vars(ctx, &saved_bn, &saved_bv);
     match(
       body_t,
-      .Some(bt) => {
+      .Some(bt) => if(defines, {
+        ctx.fun_decls.push(
+          VcFunDecl(name : fname.clone(), args : _sorts_copy(&arg_sorts), result : Rc.clone(res_s), definition : Option(VcFunDef).Some(VcFunDef(params : binder_names, body : bt)))
+        );
+      }, {
         lhs := Rc.new(VcTermNode.Ctor(name : fname.clone(), args : binder_terms));
         // A definition with no runtime parameter (every one was `comptime`)
         // is a constant: its axiom is the equation itself, since SMT-LIB
@@ -9605,7 +9687,7 @@ _logic_fn_app_term :: (
             Rc.new(VcTermNode.Quant(kind : VcQuantKind.Forall, names : binder_names, sorts : _sorts_copy(&arg_sorts), body : _app2(VcOp.EqOp, &lhs, &bt), triggers : triggers))
           );
         });
-      },
+      }),
       .None => {
         return(Option(VcTerm).None);
       }
@@ -11054,7 +11136,7 @@ _array_elem_width :: (fn(t : &VcTerm) -> usize)(
     t,
     Rc(.Var(_, Rc(.ArrS(ael, _)))) => _sort_width(&ael.*),
     Rc(.Var(_, Rc(.FunS(_, frg)))) => _sort_width(&frg.*),
-    Rc(.Proj(pacc, _, _)) => match(
+    Rc(.Proj(pacc, _, _, _)) => match(
       cond((pacc.* == _str_contents_acc()) => Option(VcSort).Some(_byte_sort()), true => _list_elem_of_contents_acc(&pacc.*)),
       .Some(pel) => _sort_width(&pel),
       .None => usize(1)
@@ -11079,11 +11161,13 @@ _term_width :: (fn(t : &VcTerm) -> usize)(
     Rc(.App(op, args)) => _app_width(op.*, &args.*),
     Rc(.Ctor(_, _)) => usize(1),
     Rc(.Test(_, _)) => usize(1),
-    // A Proj carries no sort; the list `len` accessor is the one whose
-    // width a caller consults (`xs.get(xs.len())`, `xs(xs.len() - 1)`).
-    Rc(.Proj(pacc, _, _)) => cond(
-      (_is_list_len_acc(&pacc.*) || (pacc.* == _str_len_acc())) => usize(64),
-      true => usize(1)
+    // A Proj whose builder knew the accessor's sort (an enum payload, a
+    // list's or string's `len`) has that width; one that carries none is a
+    // datatype or array, one bit here.
+    Rc(.Proj(_, _, _, psort)) => match(
+      psort,
+      .Some(ps) => _sort_width(ps),
+      .None => usize(1)
     ),
     Rc(.Quant(_, _, _, _, _)) => usize(1),
     Rc(.ArrConst(_, _)) => usize(1)

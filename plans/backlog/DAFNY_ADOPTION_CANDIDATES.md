@@ -1273,8 +1273,8 @@ by 63 bits and the divisor check builds a one-bit zero. The same binder only com
 a `logic` function whose parameter is `Option(&ArrayList(i32))`, as Exercise 13's `sorted_opt` is. Every caller
 is a `solver-error`: "unknown constant List_bv32_mk_len (Int)", because `_note_enum_datatype` (`vc.yo:2605`)
 declares a payload whose type has no sort as `Int` (`vc.yo:2684`). Filed as
-[`issues/2026-12-15-an-enum-payload-carries-no-sort-in-the-verifier-a-binder-is-one-bit-wide-and-a-list-behind-an-option-is-an-int.md`](../../issues/2026-12-15-an-enum-payload-carries-no-sort-in-the-verifier-a-binder-is-one-bit-wide-and-a-list-behind-an-option-is-an-int.md)
-(S2), with both reproducers and the emitted script.
+[`issues/fixed/2026-12-15-an-enum-payload-carries-no-sort-in-the-verifier-a-binder-is-one-bit-wide-and-a-list-behind-an-option-is-an-int.md`](../../issues/fixed/2026-12-15-an-enum-payload-carries-no-sort-in-the-verifier-a-binder-is-one-bit-wide-and-a-list-behind-an-option-is-an-int.md)
+(S2), with both reproducers and the emitted script; fixed in v0.2.91 (a payload's sort rides its projection).
 
 ## 5. Candidates
 
