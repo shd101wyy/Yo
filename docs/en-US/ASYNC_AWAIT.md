@@ -160,14 +160,14 @@ r2 := handle2.await();
 r3 := handle3.await();
 ```
 
-### Io Effect and Using
+### The Io capability
 
-Async operations require the `Io` effect, passed via `io : Io`:
+Async operations require the `Io` capability, passed via `io : Io`:
 
 ```yo
 { yield_now } :: import("std/async/waker");
 
-// Main function receives Io effect
+// Main function receives the Io capability
 main :: (fn(io : Io) -> unit)({
   task := io.async((io : Io) => {
     // Can use io.await, io.async, io.spawn here
