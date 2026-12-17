@@ -35,13 +35,13 @@ json :: import("std/encoding/json");
   canonicalize_smt_names,
   restore_smt_names
 } :: import("./encode.yo");
-{ VerifyFnInput, verify_function_body, probe_assumed_contract, VcObligation, VcBodyResult, register_recursion_cliques, register_frame_tasks, GuardSite, VcTrivialProbes, probe_ensures_trivial, ensures_clause_names_an_output, ensures_clause_restates_body } :: import("./vc.yo");
+{ VerifyFnInput, verify_function_body, probe_assumed_contract, VcObligation, VcBodyResult, register_recursion_cliques, register_frame_tasks, GuardSite, VcTrivialProbes, probe_ensures_trivial, ensures_clause_names_an_output, ensures_clause_restates_body, unwalked_call_without_check } :: import("./vc.yo");
 { available_parallelism } :: import("std/thread");
 { take_verify_tasks, VerifyTask, strip_proved_ensures_asserts, verify_task_def_eval_failure, ProvedGuardSite, record_proved_guard_site, assumed_fn_site, specialized_base_of, is_erased_fn, is_lemma_fn, step_clause_checked_at_sites, contract_is_step_clause } :: import("../evaluator/builtins/contracts.yo");
 { get_current_target } :: import("../target.yo");
 { yields_body_ends_in_gen } :: import("../evaluator/builtins/gen.yo");
 { AstExpr, ast_expr_is_fn_call_of, ast_call_args_unmarked, BF_YIELDS, BF_ACCEPTS, BF_COMPLETES, BF_CORO, BK_BEGIN } :: import("../expr.yo");
-{ coro_step_clause_key, strip_proved_step_checks } :: import("../evaluator/builtins/gen.yo");
+{ coro_step_clause_key, strip_proved_step_checks, coro_step_clause_cannot_run } :: import("../evaluator/builtins/gen.yo");
 {
   probe_solver,
   run_z3_script,
@@ -840,7 +840,11 @@ VerifyFnObligation :: struct(
   (elision_only : bool) ?= false,
   /// S2: the FuncVal ids of the contracted callees whose `ensures` were on
   /// this obligation's path (`VcObligation.uses`).
-  uses : ArrayList(String)
+  uses : ArrayList(String),
+  /// DEFAULT_ON_VERIFICATION D17: nothing checks this obligation at run
+  /// time (`VcObligation.no_fallback`, `requires#N@row:col`); `.None` when
+  /// its check runs.
+  (no_fallback : Option(String)) ?= Option(String).None
 );
 derive(VerifyFnObligation, Clone);
 /// S2 of plans/backlog/DEFAULT_ON_VERIFICATION.md: one satisfiability probe
@@ -888,13 +892,17 @@ VerifyFnReport :: struct(
   /// The report is a `law`'s (`VerifyTask.is_law`): nothing runs it, so it
   /// fails unless `ok` in every proving mode (D13).
   (is_law : bool) ?= false,
-  /// D14 item 2a, "no fallback, no pass": which proof this function owes has
-  /// no run-time check to fall back to, `.None` when every proof it owes has
-  /// one. `law`, `lemma` or `logic` (a recursive `logic` function's
-  /// termination): none of them runs. `ensures#N`: an `ensures` clause that
-  /// cannot run (it quantifies, uses `==>` or a ghost collection, or calls a
-  /// `logic` function, so the wrapper spliced no assert for it) and is not
-  /// proved at every exit (`_mark_no_fallback`).
+  /// D14 item 2a, "no fallback, no pass", widened by D17: which proof this
+  /// function owes has no run-time check to fall back to, `.None` when every
+  /// proof it owes has one. `law`, `variance` (a trait-variance task),
+  /// `lemma` or `logic` (a recursive `logic` function's termination): none
+  /// of them runs. `ensures#N`: an `ensures` clause that cannot run (it
+  /// quantifies, uses `==>` or a ghost collection, or calls a `logic`
+  /// function, so the wrapper spliced no assert for it) and is not proved at
+  /// every exit. `yields#N`, `completes#N`: a coroutine's per-step clause
+  /// that cannot run and is not proved at every site. `requires#N@row:col`:
+  /// the call at `row:col` owes its callee's `requires#N`, which cannot run
+  /// or is a lemma's, and it is not proved (`_mark_no_fallback`).
   (no_fallback : Option(String)) ?= Option(String).None,
   /// S2: the report ids of the `assumed()` contracts this function's proofs
   /// rest on, sorted: the callee contracts on a proved obligation's path,
@@ -982,11 +990,13 @@ _verify_outcome_passes_by_default :: (fn(outcome : &String) -> bool)(
 ///   too: the pragma claims that every function of the module is proved.
 /// - A `law` fails unless `ok` in every mode: nothing runs it, so it has no
 ///   runtime assert to fall back to.
-/// - "No fallback, no pass" (D14 item 2a): a `lemma`, a recursive `logic`
-///   function and a function with an `ensures` clause that cannot run and is
-///   not proved (`VerifyFnReport.no_fallback`) fail in every mode, as a `law`
-///   does. An `assumed()` one (an axiom) is the one exception: it is trusted,
-///   and counted as `assumed`.
+/// - "No fallback, no pass" (D14 item 2a, widened by D17): a `lemma`, a
+///   recursive `logic` function, a trait-variance task, and a function that
+///   owes a proof nothing checks at run time and did not prove it (an
+///   `ensures`, `yields` or `completes` clause that cannot run, a callee's
+///   `requires` that cannot run; `VerifyFnReport.no_fallback`) fail in every
+///   mode, as a `law` does. An `assumed()` one (an axiom) is the one
+///   exception: it is trusted, and counted as `assumed`.
 /// - In a `verify+` module `assumed` and `outside-subset` pass, and the other
 ///   findings degrade to their runtime assert (`verify_report_is_degraded`).
 verify_report_is_failure :: (fn(rp : &VerifyFnReport) -> bool)(
@@ -1864,14 +1874,18 @@ _cap_on_unproven_lemmas :: (fn(reports : &mut ArrayList(VerifyFnReport)) -> unit
   });
   ()
 });
-/// D14 item 2a: fill `VerifyFnReport.no_fallback` for every report whose
-/// function owes a proof that nothing checks at run time. It runs after
-/// `_cap_on_unproven_lemmas`, which can take a clause's proof away. A law, a
-/// lemma and a recursive `logic` function never run, so the reason holds
-/// whatever the outcome; an ordinary function's holds only for an `ensures`
-/// clause that has no assert (`VerifyTask.ensures_spliced`, and not a
-/// per-step clause, which is checked at its steps instead) and is not proved
-/// at every exit, its body walked or not.
+/// D14 item 2a, widened by D17: fill `VerifyFnReport.no_fallback` for every
+/// report whose function owes a proof that nothing checks at run time. It
+/// runs after `_cap_on_unproven_lemmas`, which can take a clause's proof
+/// away. A law, a trait-variance task, a lemma and a recursive `logic`
+/// function never run, so the reason holds whatever the outcome. An
+/// ordinary function's holds, its body walked or not, for the first of: an
+/// `ensures` clause that has no assert (`VerifyTask.ensures_spliced`; a
+/// per-step clause is checked at its steps instead) and is not proved at
+/// every exit; a coroutine's `yields` or `completes` clause that cannot run
+/// (`coro_step_clause_cannot_run`) and is not proved at every site; a call
+/// whose callee's `requires` nothing checks (`requires#N@row:col`), not
+/// proved there, or anywhere in a body the walk did not enter.
 _mark_no_fallback :: (fn(reports : &mut ArrayList(VerifyFnReport), tasks : &ArrayList(VerifyTask)) -> unit)({
   index_of := HashMap(String, usize).new();
   (ri : usize) = usize(0);
@@ -1888,9 +1902,18 @@ _mark_no_fallback :: (fn(reports : &mut ArrayList(VerifyFnReport), tasks : &Arra
         erased := (is_erased_fn(t.func_id.clone()) || match(specialized_base_of(t.func_id.clone()), .Some(b) => is_erased_fn(b.clone()), .None => false));
         reason := cond(
           t.is_law => Option(String).Some(String.from("law")),
+          t.fn_id.starts_with("impl-variance@") => Option(String).Some(String.from("variance")),
           is_lemma_fn(t.func_id.clone()) => Option(String).Some(String.from("lemma")),
           erased => Option(String).Some(String.from("logic")),
-          true => _unproved_clause_that_cannot_run(&t, &reports(ix).obligations)
+          true => match(
+            _unproved_clause_that_cannot_run(&t, &reports(ix).obligations),
+            .Some(c) => Option(String).Some(c),
+            .None => match(
+              _unproved_step_clause_that_cannot_run(&t, &reports(ix).obligations),
+              .Some(sc) => Option(String).Some(sc),
+              .None => _unproved_call_without_check(&t, &reports(ix))
+            )
+          )
         );
         reports(ix).no_fallback = reason;
       },
@@ -1911,6 +1934,64 @@ _unproved_clause_that_cannot_run :: (fn(t : &VerifyTask, obligations : &ArrayLis
       return(Option(String).Some(`ensures#${k.to_string()}`));
     });
     k = (k + usize(1));
+  });
+  Option(String).None
+});
+/// D17: the first `yields` or `completes` clause of a function whose body
+/// ends in a `coro` expression that cannot run (so no check is spliced at
+/// its sites, `_proof_only_clause`) and that `obligations` do not prove at
+/// every site (`yields#N@row:col`, `completes#N@row:col`; none at all when
+/// the body was not walked), as `yields#N` or `completes#N`.
+_unproved_step_clause_that_cannot_run :: (fn(t : &VerifyTask, obligations : &ArrayList(VerifyFnObligation)) -> Option(String))({
+  if(!_tail_is_coro(&t.body), {
+    return(Option(String).None);
+  });
+  (k : usize) = usize(0);
+  while(k < t.ensures_exprs.len(), k = (k + usize(1)), {
+    clause := t.ensures_exprs(k).clone();
+    if(coro_step_clause_cannot_run(&clause, &t.table), {
+      kind := if(ast_expr_is_fn_call_of(&clause, BF_COMPLETES, Option(usize).None), String.from("completes"), String.from("yields"));
+      marker := `/${kind}#${k.to_string()}@`;
+      (proved : usize) = usize(0);
+      (other : usize) = usize(0);
+      for(&obligations, obl => {
+        if(obl.name.contains(marker.clone()), {
+          match(
+            &obl.verdict,
+            .Proved(_) => {
+              proved = (proved + usize(1));
+            },
+            _ => {
+              other = (other + usize(1));
+            }
+          );
+        });
+      });
+      if((proved == usize(0)) || (other > usize(0)), {
+        return(Option(String).Some(`${kind}#${k.to_string()}`));
+      });
+    });
+  });
+  Option(String).None
+});
+/// D17: a call-site obligation for a callee's `requires` that nothing
+/// checks at run time (`VerifyFnObligation.no_fallback`) and that is not
+/// proved. A body the walk did not enter owes no obligation, so every such
+/// call in it counts (`unwalked_call_without_check`), as an `ensures#N`
+/// that cannot run does; an `assumed()` body is trusted.
+_unproved_call_without_check :: (fn(t : &VerifyTask, rp : &VerifyFnReport) -> Option(String))({
+  if(t.body_assumed, {
+    return(Option(String).None);
+  });
+  if((rp.outcome == "subset-error") || (rp.outcome == "outside-subset"), {
+    return(unwalked_call_without_check(&t.body, &t.table));
+  });
+  (oi : usize) = usize(0);
+  while(oi < rp.obligations.len(), oi = (oi + usize(1)), {
+    proved := match(&rp.obligations(oi).verdict, .Proved(_) => true, _ => false);
+    if(rp.obligations(oi).no_fallback.is_some() && !proved, {
+      return(rp.obligations(oi).no_fallback.clone());
+    });
   });
   Option(String).None
 });
@@ -1962,7 +2043,8 @@ _discharge :: (
       site : obl.site.clone(),
       elidable : obl.elidable,
       elision_only : obl.elision_only,
-      uses : obl.uses.clone()
+      uses : obl.uses.clone(),
+      no_fallback : obl.no_fallback.clone()
     ),
     .None => {
       r := match(
@@ -1990,7 +2072,8 @@ _discharge :: (
         site : obl.site.clone(),
         elidable : obl.elidable,
         elision_only : obl.elision_only,
-        uses : obl.uses.clone()
+        uses : obl.uses.clone(),
+        no_fallback : obl.no_fallback.clone()
       )
     }
   )

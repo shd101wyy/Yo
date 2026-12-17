@@ -1,0 +1,40 @@
+// DEFAULT_ON_VERIFICATION D17 (COROUTINES CV-1b, D14 item 2a widened): a
+// coroutine's `yields` or `completes` clause that cannot run (it calls a
+// `logic` function or quantifies) has no check at its sites. It is accepted in
+// every module the verifier proves, `verify+` included, and fails there unless
+// proved. `counted`'s clause is true but needs induction: the solver gives up,
+// and it fails. `tautology`'s quantified clause proves.
+pragma(Pragma.VerifyOrAssert);
+
+count :: logic(
+  (fn(n : u32, decreases(n)) -> u32)(
+    cond(
+      (n == u32(0)) => u32(0),
+      true => (count(n - u32(1)) + u32(1))
+    )
+  )
+);
+
+counted :: (
+  fn(ensures(yields(c, (a, v) => (count(v) == v)))) -> (c : Impl(Coroutine(u32)(Yield := u32, Return := unit)))
+)(
+  coro((first : u32) => {
+    mut(x) := first;
+    while(true, {
+      invariant(true);
+      x = yield(x);
+    });
+  })
+);
+
+tautology :: (
+  fn(ensures(yields(c, (a, v) => forall(k : u32, (k <= v) || (k > v))))) -> (c : Impl(Coroutine(u32)(Yield := u32, Return := unit)))
+)(
+  coro((first : u32) => {
+    mut(x) := first;
+    while(true, {
+      invariant(true);
+      x = yield(x);
+    });
+  })
+);
