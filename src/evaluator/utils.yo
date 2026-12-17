@@ -10241,11 +10241,15 @@ _local_borrow_access_live :: (
   );
   // A runtime loop's back edge re-judges it at the loop's end (cluster 4).
   _lb_loop_note_access(place, kind, tok);
+  // An entry the access cannot conflict with (a shared borrow, judged for a
+  // read) is skipped in place: copying every live borrow's record per
+  // identifier access was this function's allocation cost.
+  lb_read := _lb_is_read(kind);
   (i : usize) = g_local_borrows.with(_c_len_5);
   while(i > usize(0), {
     i = (i - usize(1));
     match(
-      g_local_borrows.with(xs => xs.get(i).cloned()),
+      if(g_local_borrows.with({ i, lb_read }(xs) => match(xs.get(i), .Some(li) => (li.is_mut || !lb_read), .None => false)), g_local_borrows.with(xs => xs.get(i).cloned()), Option(LocalBorrowInfo).None),
       .Some(info) => if((info.is_mut || !_lb_is_read(kind)) && match(&activation, .Some(cs) => _lb_live_at_activation(&info, tok, live_tok, cs), .None => _lb_live_at(&info, tok)), {
         (pi : usize) = usize(0);
         while(pi < info.places.len(), {
@@ -10268,7 +10272,7 @@ _local_borrow_access_live :: (
   while(j > usize(0), {
     j = (j - usize(1));
     match(
-      g_local_borrow_joins.with(xs => xs.get(j).cloned()),
+      if(g_local_borrow_joins.with({ j, lb_read }(xs) => match(xs.get(j), .Some(lj) => (lj.is_mut || !lb_read), .None => false)), g_local_borrow_joins.with(xs => xs.get(j).cloned()), Option(LocalBorrowInfo).None),
       .Some(jinfo) => if((jinfo.is_mut || !_lb_is_read(kind)) && match(&activation, .Some(cs) => _lb_live_at_activation(&jinfo, tok, live_tok, cs), .None => _lb_live_at(&jinfo, tok)), {
         (pj : usize) = usize(0);
         while(pj < jinfo.places.len(), {
