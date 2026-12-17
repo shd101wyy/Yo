@@ -56,3 +56,19 @@ parameter modes; `recur` would need the enclosing function's.
 Treat `recur(...)` inside a projection as a call of the enclosing function: give it the enclosing function type
 for `projection_call_mode_of` and `projection_call_root_args`, mark it as a projection call leaf in
 `_is_projection_call_leaf` (`src/expr.yo`), and add the reproducer and its `-> &T` twin as a test.
+
+## Fix
+
+`recur(...)` is a call of the enclosing function, and is now one everywhere a projection call is read:
+
+- `evaluate_recur` (`src/evaluator/exprs/recur.yo`) records the enclosing function's type as the call's callee type
+  (`record_method_callee_type`, the side table a receiver-dispatched method call uses), so
+  `projection_call_mode_of` and `projection_call_root_args` read a projection's `recur` as a projection call rooted at
+  the arguments of the function's own reference parameters;
+- `_is_projection_call_leaf` (`src/expr.yo`) marks a `recur(...)` result leaf as a projection call (P8b), the one
+  builtin head that is a call;
+- `generate_recur` (`src/codegen/exprs/recur.yo`) emits a projection's `recur` as the place `(*f(args))`, as a call by
+  the function's name is, never a `T` temporary.
+
+Test: "A projection recursing through recur is a projection call" in `tests/origins/reference-read-rule.test.yo`
+(the reproducer, its `-> &T` twin and a block-tail `recur`).

@@ -33,3 +33,13 @@ COROUTINES CV-1a cannot check `accepts` where a `yield` resumes by wrapping the 
 ## Test
 
 When P1b-1b lands: the repro runs and prints `2 2`. Add it to `tests/reference-bindings.test.yo` (or P1b-1b's test file) as a positive case.
+
+## Fix
+
+Fixed on develop by two v0.2.89 PRs, before this doc was closed: #2476 (`574b333d9`, "a block-local reference
+tail") reads a block whose tail is its own reference binding as the reference, so the `:=` binds it; #2471
+(`aadf733a3`, P1b-1a R-ASSIGN) re-points `q` to a block of references, checked as `t := {…}; q = t;`. On develop
+`239c917dc` the repro prints `2 2`; the v0.2.88 seed still reports the E0926 above.
+
+Test: "A block whose tail is a checked reference binding is the value of := and of =" in
+`tests/origins/reference-read-rule.test.yo` (the repro, with asserts on both values).

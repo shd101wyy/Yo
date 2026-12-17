@@ -47,7 +47,7 @@ Fixed 2026-12-14 on `v0289/armref`. A typed declaration of a reference whose rig
 of references takes R-TAIL's leaves: they are registered while the chain is evaluated and noted for codegen, so
 each binding leaf is emitted as the pointer it holds. The reborrow semantics are unchanged; that they differ from
 `:=`'s move and from the manual is part of
-`issues/2026-12-13-an-annotated-reference-binding-of-a-projection-call-is-e0901.md`.
+`issues/fixed/2026-12-13-an-annotated-reference-binding-of-a-projection-call-is-e0901.md`.
 
 ## Test
 
