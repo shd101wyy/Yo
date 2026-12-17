@@ -1,0 +1,107 @@
+{ assert } :: import("std/assert");
+{ HashMap } :: import("std/collections/hash-map");
+{ HashSet } :: import("std/collections/hash-set");
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+// A tuple of arity 2 to 4 implements Eq, Ord, Hash and Default when every
+// element does (the arity is spelled out in std/prelude.yo); Debug is in
+// std/fmt/display.yo.
+test("a pair is Eq", {
+  a := (i32(1), i32(2));
+  b := (i32(1), i32(2));
+  assert(a == b, "equal pairs");
+  assert(a != (i32(1), i32(3)), "second differs");
+  assert(a != (i32(0), i32(2)), "first differs");
+});
+test("a triple and a quadruple are Eq", {
+  t := (i32(1), true, u8(3));
+  assert(t == (i32(1), true, u8(3)), "equal triples");
+  assert(t != (i32(1), false, u8(3)), "middle differs");
+  q := (i32(1), i32(2), i32(3), i32(4));
+  assert(q == (i32(1), i32(2), i32(3), i32(4)), "equal quadruples");
+  assert(q != (i32(1), i32(2), i32(3), i32(5)), "last differs");
+});
+test("a pair is Ord lexicographically", {
+  a := (i32(1), i32(2));
+  assert(a < (i32(1), i32(3)), "second decides");
+  assert(a < (i32(2), i32(0)), "first decides over the second");
+  assert((i32(2), i32(0)) > a, "greater");
+  assert(a <= (i32(1), i32(2)), "less or equal on equal");
+  assert(a >= (i32(1), i32(2)), "greater or equal on equal");
+  assert(!(a < (i32(1), i32(2))), "equal is not less");
+  assert(!(a > (i32(1), i32(2))), "equal is not greater");
+  same := (i32(1), i32(2));
+  bigger := (i32(1), i32(3));
+  smaller := (i32(0), i32(9));
+  assert(a.cmp(&same) == Ordering.Equal, "cmp equal");
+  assert(a.cmp(&bigger) == Ordering.Less, "cmp less");
+  assert(a.cmp(&smaller) == Ordering.Greater, "cmp greater");
+});
+test("a triple and a quadruple are Ord", {
+  assert((i32(1), true, u8(3)) < (i32(1), true, u8(4)), "triple, last element");
+  assert((i32(1), false, u8(9)) < (i32(1), true, u8(0)), "triple, middle element");
+  assert((i32(1), i32(2), i32(3), i32(4)) < (i32(1), i32(2), i32(3), i32(5)), "quadruple");
+  assert((i32(2), i32(0), i32(0), i32(0)) > (i32(1), i32(9), i32(9), i32(9)), "quadruple, first element");
+});
+test("a tuple of Strings is Ord", {
+  a := (`a`, i32(2));
+  b := (`b`, i32(1));
+  assert(a < b, "first element decides");
+});
+test("a tuple sorts", {
+  mut(xs) := ArrayList(Tuple(i32, i32)).new();
+  xs.push((i32(2), i32(1)));
+  xs.push((i32(1), i32(2)));
+  xs.push((i32(1), i32(1)));
+  xs.sort();
+  assert(xs(usize(0)) == (i32(1), i32(1)), "first");
+  assert(xs(usize(1)) == (i32(1), i32(2)), "second");
+  assert(xs(usize(2)) == (i32(2), i32(1)), "third");
+});
+test("a pair is a HashSet element", {
+  mut(s) := HashSet(Tuple(i32, i32)).new();
+  s.insert((i32(1), i32(2)));
+  s.insert((i32(1), i32(2)));
+  s.insert((i32(2), i32(1)));
+  assert(s.len() == usize(2), "two distinct pairs");
+  probe := (i32(2), i32(1));
+  assert(s.contains(&probe), "contains");
+});
+test("a quadruple is a HashMap key", {
+  mut(m) := HashMap(Tuple(i32, i32, i32, i32), i32).new();
+  m.insert((i32(1), i32(2), i32(3), i32(4)), i32(9));
+  k := (i32(1), i32(2), i32(3), i32(4));
+  match(
+    m.get(&k),
+    .Some(v) => assert(v.* == i32(9), "value"),
+    .None => assert(false, "key present")
+  );
+  other := (i32(4), i32(3), i32(2), i32(1));
+  assert(m.get(&other).is_none(), "a different key is absent");
+});
+test("a tuple of Strings is a HashMap key", {
+  mut(m) := HashMap(Tuple(String, i32), i32).new();
+  m.insert((`a`, i32(1)), i32(7));
+  k := (`a`, i32(1));
+  assert(m.contains_key(&k), "present");
+  miss := (`a`, i32(2));
+  assert(!m.contains_key(&miss), "absent");
+});
+test("a tuple has a Default", {
+  d := Tuple(i32, bool, i32).default();
+  assert(d == (i32(0), false, i32(0)), "triple default");
+  p := Tuple(i32, i32).default();
+  assert(p == (i32(0), i32(0)), "pair default");
+  q := Tuple(String, usize, bool, u8).default();
+  assert(q.0.len() == usize(0), "string default is empty");
+  assert(q.1 == usize(0), "usize default");
+});
+struct_with_tuple :: struct(k : Tuple(i32, i32), n : i32);
+derive(struct_with_tuple, Eq(struct_with_tuple), Ord(struct_with_tuple), Hash, Clone);
+test("derive over a struct with a tuple field", {
+  a := struct_with_tuple(k : (i32(1), i32(2)), n : i32(3));
+  b := struct_with_tuple(k : (i32(1), i32(2)), n : i32(3));
+  c := struct_with_tuple(k : (i32(1), i32(3)), n : i32(0));
+  assert(a == b, "derived Eq");
+  assert(a < c, "derived Ord goes through the tuple");
+});

@@ -3,6 +3,8 @@ pragma(Pragma.AllowUnsafe);
 { ArrayList } :: import("std/collections/array-list");
 { BTreeMap } :: import("std/collections/btree-map");
 { String } :: import("std/string");
+{ HashSet } :: import("std/collections/hash-set");
+{ hash_one } :: import("std/hash");
 // ===== Construction Tests =====
 test("BTreeMap.new creates empty map", {
   m := BTreeMap(i32, i32).new();
@@ -490,4 +492,76 @@ test("A BTreeMap(String, V) is looked up by a &str: get, get_mut, contains_key, 
   assert(m.get("b").copied() == .Some(i32(20)), "get_mut wrote through the &str lookup");
   assert(m.remove("a") == .Some(i32(1)), "remove takes a literal");
   assert(m.get(&k).copied() == .Some(i32(3)), "get still takes a &String (the identity)");
+});
+// ===== clear, retain, extend, Eq, Ord, Hash, Debug =====
+_bt_of :: (fn(a : i32, b : i32, c : i32) -> BTreeMap(i32, i32))({
+  mut(m) := BTreeMap(i32, i32).new();
+  m.insert(a, a * i32(10));
+  m.insert(b, b * i32(10));
+  m.insert(c, c * i32(10));
+  m
+});
+test("BTreeMap.clear empties the map", {
+  mut(m) := _bt_of(i32(1), i32(2), i32(3));
+  m.clear();
+  assert(m.is_empty(), "empty");
+  m.insert(i32(5), i32(50));
+  assert(m.len() == usize(1), "it takes new entries");
+  mut(e) := BTreeMap(i32, i32).new();
+  e.clear();
+  assert(e.is_empty(), "clear on an empty map");
+});
+test("BTreeMap.retain keeps the entries in key order", {
+  mut(m) := _bt_of(i32(3), i32(1), i32(2));
+  m.retain(&mut ((k : &i32, v : &i32) => ((k.* != i32(2)) && (v.* > i32(0)))));
+  assert(m.len() == usize(2), "key 2 dropped");
+  assert(m.debug_string() == "{1: 10, 3: 30}", m.debug_string());
+  m.insert(i32(2), i32(20));
+  assert(m.debug_string() == "{1: 10, 2: 20, 3: 30}", "still sorted after an insert");
+  m.retain(&mut ((k : &i32, v : &i32) => false));
+  assert(m.is_empty(), "nothing kept");
+});
+test("BTreeMap.extend inserts an IntoIterator and overwrites a duplicate key", {
+  mut(m) := _bt_of(i32(1), i32(2), i32(3));
+  mut(more) := ArrayList(Tuple(i32, i32)).new();
+  more.push((i32(2), i32(99)));
+  more.push((i32(0), i32(0)));
+  m.extend(more);
+  assert(m.len() == usize(4), "one new key");
+  assert(m.debug_string() == "{0: 0, 1: 10, 2: 99, 3: 30}", m.debug_string());
+  m.extend(_bt_of(i32(7), i32(8), i32(9)));
+  assert(m.len() == usize(7), "a map extends a map");
+});
+test("BTreeMap is Eq and Ord by its entries in key order", {
+  a := _bt_of(i32(1), i32(2), i32(3));
+  b := _bt_of(i32(3), i32(1), i32(2));
+  assert(a == b, "insertion order does not matter");
+  mut(c) := _bt_of(i32(1), i32(2), i32(3));
+  c.insert(i32(2), i32(0));
+  assert(a != c, "a value differs");
+  assert(c < a, "the smaller value orders first");
+  assert(a > c, "greater");
+  assert(a <= b, "less or equal on equal");
+  mut(prefix) := BTreeMap(i32, i32).new();
+  prefix.insert(i32(1), i32(10));
+  assert(prefix < a, "a prefix is smaller");
+  assert(a.cmp(&b) == Ordering.Equal, "cmp equal");
+  assert(c.cmp(&a) == Ordering.Less, "cmp less");
+});
+test("BTreeMap is Hash: equal maps hash alike", {
+  a := _bt_of(i32(1), i32(2), i32(3));
+  b := _bt_of(i32(3), i32(1), i32(2));
+  assert(hash_one(&a) == hash_one(&b), "equal maps");
+  assert(hash_one(&a) != hash_one(&_bt_of(i32(1), i32(2), i32(4))), "different keys");
+  mut(s) := HashSet(BTreeMap(i32, i32)).new();
+  s.insert(a);
+  s.insert(b);
+  assert(s.len() == usize(1), "a BTreeMap is a HashSet element");
+});
+test("BTreeMap has a Debug text", {
+  assert(_bt_of(i32(2), i32(1), i32(3)).debug_string() == "{1: 10, 2: 20, 3: 30}", "entries in key order");
+  assert(BTreeMap(i32, i32).new().debug_string() == "{}", "empty");
+  mut(m) := BTreeMap(String, String).new();
+  m.insert(`k`, `v`);
+  assert(m.debug_string() == "{k: v}", "strings");
 });

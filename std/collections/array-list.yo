@@ -1804,6 +1804,57 @@ impl(
     })
   )
 );
+/// Lexicographic order over the elements, in index order, then by length: a
+/// list that is a proper prefix of another is the smaller (as `Array`, and
+/// Rust's `Vec`). `cmp` goes through the elements' `cmp`, so a float list's
+/// order is total.
+impl(
+  generic(T : Type),
+  where(T <: (Eq(T), Ord(T))),
+  ArrayList(T),
+  Ord(ArrayList(T))(
+    (<) : (fn(lhs : &Self, rhs : &Self) -> bool)(Self.cmp(lhs, rhs) == Ordering.Less),
+    (<=) : (fn(lhs : &Self, rhs : &Self) -> bool)(Self.cmp(lhs, rhs) != Ordering.Greater),
+    (>) : (fn(lhs : &Self, rhs : &Self) -> bool)(Self.cmp(lhs, rhs) == Ordering.Greater),
+    (>=) : (fn(lhs : &Self, rhs : &Self) -> bool)(Self.cmp(lhs, rhs) != Ordering.Less),
+    cmp : (fn(lhs : &Self, rhs : &Self) -> Ordering)({
+      n := lhs.len();
+      m := rhs.len();
+      common := cond((n < m) => n, true => m);
+      (mut(i) : usize) = usize(0);
+      (mut(result) : Ordering) = Ordering.Equal;
+      while((i < common) && (result == Ordering.Equal), {
+        // Compared in place: `i < common` is in bounds of both.
+        result = T.cmp(&lhs(i), &rhs(i));
+        i = (i + usize(1));
+      });
+      cond(
+        (result != Ordering.Equal) => result,
+        (n < m) => Ordering.Less,
+        (n > m) => Ordering.Greater,
+        true => Ordering.Equal
+      )
+    })
+  )
+);
+/// Hash the length, then the elements in index order: the length makes a
+/// list's hash prefix-free, as a slice's. Equal lists hash alike.
+impl(
+  generic(T : Type),
+  where(T <: Hash),
+  ArrayList(T),
+  Hash(
+    hash : (fn(generic(H : Type), self : &Self, hasher : &mut H, where(H <: Hasher)) -> unit)({
+      n := self.len();
+      hasher.write_usize(n);
+      (mut(i) : usize) = usize(0);
+      while(i < n, {
+        self(i).hash(hasher);
+        i = (i + usize(1));
+      });
+    })
+  )
+);
 /// Default implementation — the empty list.
 impl(
   generic(T : Type),
