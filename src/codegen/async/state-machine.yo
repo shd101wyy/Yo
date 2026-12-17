@@ -10,7 +10,7 @@
 { TypeValue, TypeValueNode, no_types, no_labels, no_flags, fn_param_mut_ref_flags, t_slot_is_borrow } :: import("../../types/definitions.yo");
 { is_some_type, is_dyn_type, is_unit_type } :: import("../../types/guards.yo");
 { extract_future_trait_from_type, extract_fn_trait_from_type } :: import("../../evaluator/trait-checking.yo");
-{ lookup_lowering, lookup_method_callee_value, some_resolution, scope_variables, lookup_local_borrow_step_pin, is_fnonce_capture_drop, emitted_block_statements } :: import("../../expr-info.yo");
+{ lookup_lowering, lookup_method_callee_value, some_resolution, scope_variables, lookup_local_borrow_step_pin, is_fnonce_capture_drop, emitted_block_statements, expr_info_runtime_destructurings } :: import("../../expr-info.yo");
 { AwaitAnalysisResult, AwaitPoint, CapturedVariable, CapturedVariableKind } :: import("../../evaluator/async/await-analysis-types.yo");
 { SuspensionCapturedVariable, SuspensionKind, SuspensionKindSet, SuspensionPoint } :: import("../../evaluator/shared/suspension-analysis-types.yo");
 { is_io_future_type, collect_branch_await_exprs, emit_future_store_into_slot } :: import("./state-code-gen.yo");
@@ -42,7 +42,7 @@
 { eprintln } :: import("std/fmt");
 { codegen_fatal, codegen_user_error } :: import("../constants.yo");
 { declare_c_var_name, get_type_string, get_variable_type_string, fresh_local_name, get_variable_name_for_codegen, get_variable_name_for_codegen_at, future_start_code_of_c_type, future_cell_c_type_of_c_type, FrameInfo, EmbeddedChild, ScopedSlot } :: import("../utils/index.yo");
-{ get_state_machine_field_name, sm_local_field_name, register_sm_captured_names, note_await_consumed_temp, sm_slot_of } :: import("./state-machine-naming.yo");
+{ get_state_machine_field_name, sm_local_field_name, register_sm_captured_names, note_await_consumed_temp, sm_slot_of, pattern_binding_atom_key } :: import("./state-machine-naming.yo");
 { is_fnonce_capture_struct, get_func_type } :: import("../../function-value.yo");
 { Emitter } :: import("../../emitter.yo");
 { awaited_future_c_type_override } :: import("../functions/declarations.yo");
@@ -722,6 +722,34 @@ _lv_walk :: (fn(e : &AstExpr, stmt_end : u64, block_end : u64, w : &mut _LiveWal
           match(
             _lv_resolve_keyed(ast_expr_id(name_atom.clone()), e.clone(), &name, w, context),
             .Some(v) => _lv_declare(_lv_id(&v, w), name.clone(), _lv_span_end(rhs.clone(), w), block_end, w),
+            .None => ()
+          );
+          // A destructuring (`{ a, b } := p`, `(a, b) := t`) binds each name
+          // the evaluator recorded; its pattern's first argument names at
+          // most one of them (`(a : a)` none). An undeclared name's read atom
+          // carries the name as its `variable_name`, so it was taken for a
+          // result temp whose range ends at the read, and a name read after
+          // a `yield` got no frame field
+          // (issues/fixed/2026-12-16-a-record-destructure-after-an-await-in-an-async-body-binds-a-c-local-the-reads-never-see.md).
+          match(
+            context.base.get_expr_info(e),
+            .Some(dinfo) => match(
+              expr_info_runtime_destructurings(&dinfo),
+              .Some(ds) => {
+                (di : usize) = usize(0);
+                while(di < ds.len(), di = (di + usize(1)), {
+                  dname := ds(di).variable_name.clone();
+                  if(!(dname == "_"), {
+                    match(
+                      _lv_resolve_keyed(pattern_binding_atom_key(&lhs, &dname), e.clone(), &dname, w, context),
+                      .Some(dv) => _lv_declare(_lv_id(&dv, w), dname.clone(), _lv_span_end(rhs.clone(), w), block_end, w),
+                      .None => ()
+                    );
+                  });
+                });
+              },
+              .None => ()
+            ),
             .None => ()
           );
           // `name := &mut place`: `name` points into the place's root, so the

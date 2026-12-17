@@ -13,7 +13,7 @@
 { sanitize_for_c_identifier } :: import("../utils/index.yo");
 { fnv1a64 } :: import("../../utils.yo");
 { scope_variables } :: import("../../expr-info.yo");
-{ ExprId } :: import("../../expr.yo");
+{ AstExpr, ExprId, ast_expr_id, ast_expr_token } :: import("../../expr.yo");
 { RefCell } :: import("std/sync/refcell");
 /// The C field
 /// name for a LOCAL state-machine capture is derived from the variable's
@@ -229,4 +229,28 @@ sm_temp_slot_of :: (fn(temp_var : &String, smv : &HashMap(String, CapturedVariab
     .None => Option(String).None
   )
 });
-export(sm_storage_id, sm_slot_of, sm_slot_of_variable, sm_temp_slot_of, note_await_consumed_temp, is_await_consumed_temp, note_sm_move_flag_field, sm_move_flag_of, sm_capture_move_flag_name);
+/// The id of the atom in destructuring `pattern` that binds `name` (the key
+/// whose scope record holds the bound variable), or the pattern's own id.
+/// The destructure's emitter and the state machine's live walk ask it.
+pattern_binding_atom_key :: (fn(pattern : &AstExpr, name : &String) -> ExprId)({
+  (mut(stack) : ArrayList(AstExpr)) = ArrayList(AstExpr).new();
+  stack.push(Rc.clone(pattern.*));
+  while(stack.len() > usize(0), {
+    cur := match(stack.pop(), .Some(x) => x, .None => Rc.clone(pattern.*));
+    match(
+      Rc.clone(cur),
+      Rc(.Atom(_, _)) => if(ast_expr_token(&cur).*.value.* == name.*, {
+        return(ast_expr_id(&cur));
+      }),
+      Rc(.FnCall(_, _, Rc(args), _, _)) => {
+        (mut(i) : usize) = usize(0);
+        while(i < args.len(), {
+          match(args.get(i).cloned(), .Some(a) => stack.push(a), .None => ());
+          i = (i + usize(1));
+        });
+      }
+    );
+  });
+  ast_expr_id(pattern)
+});
+export(sm_storage_id, pattern_binding_atom_key, sm_slot_of, sm_slot_of_variable, sm_temp_slot_of, note_await_consumed_temp, is_await_consumed_temp, note_sm_move_flag_field, sm_move_flag_of, sm_capture_move_flag_name);

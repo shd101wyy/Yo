@@ -1836,3 +1836,22 @@ test("an uncalled coroutine's resume type is declared after the types its fields
   // The file compiling is the test: nothing here calls `_uncalled_watch`.
   assert(true, "compiled");
 });
+// A shorthand record destructure `{ a, b } := page` in a `coro` body binds
+// frame fields that live across the `yield`. The scope release lost the
+// shorthand node's binding note, so the destructure wrote C locals while the
+// reads after the resume named the frame fields, which stayed zero
+// (issues/fixed/2026-12-16-a-record-destructure-after-an-await-in-an-async-body-binds-a-c-local-the-reads-never-see.md).
+CoroDestrPair :: struct(a : i64, b : bool);
+_coro_destr :: (fn() -> Impl(Coroutine(i64)(Yield := i64, Return := i64)))(
+  coro((first : i64) => {
+    page := CoroDestrPair(a : first, b : true);
+    { a, b } := page;
+    x := yield(a);
+    if(b, (a * i64(10)) + x, i64(-1))
+  })
+);
+test("a shorthand record destructure in a coro body is read after the yield", {
+  mut(c) := _coro_destr();
+  assert(_mean_step(c.resume(i64(7))) == i64(7), "yields a");
+  assert(_mean_step(c.resume(i64(3))) == i64(1073), "a and b read after the resume: 1000 + 70 + 3");
+});
