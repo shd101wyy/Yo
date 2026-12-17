@@ -1,0 +1,25 @@
+// GENERATORS §4: a recursive generator that borrows its tree cannot be boxed
+// (a box holds no value that carries an origin), so E0944 names the explicit
+// stack and `yo fix` writes no box.
+{ ArrayList } :: import("std/collections/array-list");
+TreeNode :: struct(value : i32, left : i32, right : i32);
+Tree :: struct(nodes : ArrayList(TreeNode));
+in_order :: (fn(t : &Tree, root : i32) -> Impl(Iterator(Item := i32)))(
+  gen({ t, root }() => {
+    if(root < i32(0), {
+      return();
+    });
+    left := t.nodes(usize(root)).left;
+    for(in_order(t, left), v => {
+      yield(v);
+    });
+    yield(t.nodes(usize(root)).value);
+  })
+);
+main :: (fn() -> unit)({
+  t := Tree(nodes : ArrayList(TreeNode).new());
+  for(in_order(&t, i32(-1)), v => {
+    _w := v;
+  });
+});
+export(main);

@@ -313,13 +313,28 @@ _generate_inout_local_binding :: (fn(lhs : &AstExpr, rhs : &AstExpr, bind_key : 
     .None => ()
   );
   place_code := _call_generate_expr(rhs, indent.clone(), context);
-  // Decision 49: an UNSIZED place (`&Dyn(T)`, `&mut Dyn(T)`) — the binding's
+  // The binding's task slot when it lives across a suspension of an
+  // `io.async` or `gen` body (`sm->var_<id>`, which every read of it names),
+  // else `.None`: a C local.
+  ref_slot := match(
+    bind_env,
+    .Some(benv) => {
+      vs := scope_variables(bind_key, &benv.*, var_name.clone());
+      cond(
+        (vs.len() == usize(0)) => Option(String).None,
+        true => match(vs.get(vs.len() - usize(1)).cloned(), .Some(rv) => _sm_local_slot(&rv, context), .None => Option(String).None)
+      )
+    },
+    .None => Option(String).None
+  );
+  // Decision 49: an UNSIZED place (`&str`, `&[T]`, `&Dyn(T)`) — the binding's
   // value IS the fat pair, so the local is the pair itself and the place's
   // code is stored directly (there is no address of a struct used as a
-  // reference).
+  // reference). Across a suspension the pair is stored in its slot, as a
+  // sized place's pointer is below.
   if(!type_is_sized(&place_type), {
     mut(uline) := indent.clone();
-    uline.push_str(get_variable_type_string(&t_ptr(&place_type), var_name.clone(), &mut context.base).as_str());
+    uline.push_str(match(ref_slot, .Some(slot) => slot, .None => get_variable_type_string(&t_ptr(&place_type), var_name.clone(), &mut context.base)).as_str());
     uline.push_str(" = ");
     uline.push_str(if(place_code.starts_with("(*") && place_code.ends_with(")"), place_code.substring(usize(2), place_code.len() - usize(1)), place_code.clone()).as_str());
     uline.push_str(";");
@@ -345,17 +360,6 @@ _generate_inout_local_binding :: (fn(lhs : &AstExpr, rhs : &AstExpr, bind_key : 
     addr.push_str("))");
   }));
   mut(line) := indent.clone();
-  ref_slot := match(
-    bind_env,
-    .Some(benv) => {
-      vs := scope_variables(bind_key, &benv.*, var_name.clone());
-      cond(
-        (vs.len() == usize(0)) => Option(String).None,
-        true => match(vs.get(vs.len() - usize(1)).cloned(), .Some(rv) => _sm_local_slot(&rv, context), .None => Option(String).None)
-      )
-    },
-    .None => Option(String).None
-  );
   line.push_str(match(ref_slot, .Some(slot) => slot, .None => get_variable_type_string(t_ptr(&place_type), var_name.clone(), &mut context.base)).as_str());
   line.push_str(" = ");
   line.push_str(addr.as_str());

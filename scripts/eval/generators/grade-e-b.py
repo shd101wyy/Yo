@@ -2,8 +2,9 @@
 """Grade one solution of the authorship eval's gate run (plans/backlog/GENERATORS.md §9.3, E-b, M2).
 
 Usage: grade-e-b.py <solution.yo> <workdir>     (YO: the yo binary, default `yo` on PATH;
-       YO_STD: a std directory passed as --std-path; GRADE_RECORD=1 with a reference
-       solution records e-b/expected/<task>.expected)
+       YO_STD: a std directory passed as --std-path; EB_KIT: the kit directory, default e-b
+       (the scope run's is scope/, its tasks in scope/tasks.txt); GRADE_RECORD=1 with a
+       reference solution records <kit>/expected/<task>.expected)
 
 Both arms are graded the same way, on the compiler itself (no prepass, no shim): the
 solution's top-level forms are split and each task is graded on its own, as in stage E-a
@@ -27,8 +28,10 @@ sys.dont_write_bytecode = True  # no __pycache__ in the tree
 sys.path.insert(0, HERE)
 from grade import closure, forms  # noqa: E402  (stage E-a's splitter and closure)
 
-EB = os.path.join(HERE, "e-b")
+EB = os.environ.get("EB_KIT") or os.path.join(HERE, "e-b")
 TASKS = ["flatten", "runs", "chunks", "words", "merge", "ramps"]
+if os.path.exists(os.path.join(EB, "tasks.txt")):
+    TASKS = open(os.path.join(EB, "tasks.txt")).read().split()
 MARK = "// ---- your code ----"
 YO = os.environ.get("YO", "yo")
 STD = ["--std-path", os.environ["YO_STD"]] if os.environ.get("YO_STD") else []
