@@ -58,6 +58,9 @@ derive(PragmaEntry, Clone);
 /// Per-file pragma registry. Keyed by canonical module URI (the value of
 /// `token.module_path`, e.g. `file:///path/to/foo.yo`).
 (g_privileged_files : RefCell(ArrayList(PragmaEntry))) = RefCell(ArrayList(PragmaEntry)).new(ArrayList(PragmaEntry).new());
+/// `is_implicitly_unsafe_capable_file`'s answers, keyed by the module path as
+/// the asking token spells it. Cleared by every write to `g_privileged_files`.
+(g_unsafe_capable_memo : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
 /// Has `module_path` declared a given pragma?
 ///
 /// The registry stores keys through `canonical_module_path`: two spellings
@@ -96,11 +99,13 @@ register_file_pragma :: (fn(module_path : &String, kind : Pragma) -> unit)({
   canonical := canonical_module_path(module_path);
   if(!file_has_pragma(Option(String).Some(canonical.clone()), kind), {
     g_privileged_files.with_mut(xs => xs.push(PragmaEntry(module_path : canonical.clone(), kind : kind)));
+    g_unsafe_capable_memo.with_mut(m => m.clear());
   });
 });
 /// Reset the registry. Used between independent `check` runs.
 _clear_pragma_registry :: (fn() -> unit)({
   g_privileged_files.with_mut(xs => xs.clear());
+  g_unsafe_capable_memo.with_mut(m => m.clear());
   ()
 });
 /// Drop pragma entries for a single module (LSP edit / cache invalidation).
@@ -125,6 +130,7 @@ _clear_pragma_for_module :: (fn(module_path : &String) -> unit)({
   // would still own (and drop) the moved elements
   // (issues/fixed/2026-11-03-an-implicit-capture-lent-mut-in-a-closure-is-a-copy-under-the-seed.md).
   g_privileged_files.with_mut({ kept }(xs) => xs.extend(kept));
+  g_unsafe_capable_memo.with_mut(m => m.clear());
   ()
 });
 /// Is the module path implicitly unsafe-capable for pointer ops?
@@ -132,14 +138,29 @@ _clear_pragma_for_module :: (fn(module_path : &String) -> unit)({
 /// True if the file declared `pragma(Pragma.AllowUnsafe);`, OR the
 /// expression came from compiler-synthesized code whose URI is
 /// `auto-generated://...` (which inherits the privileged caller's policy).
+///
+/// Answers are memoized by the path as spelled (`g_unsafe_capable_memo`):
+/// every pointer, union and destroying-builtin gate asks it, and an answer
+/// costs a canonicalization and a registry scan. The memo is cleared with
+/// every change to the pragma registry; the canonical spelling of a
+/// relative path also reads the working directory, which a check never
+/// changes.
 is_implicitly_unsafe_capable_file :: (fn(module_path : &Option(String)) -> bool)(
   match(
     module_path,
     .None => false,
-    .Some(mp) => if(
-      mp.starts_with(String.from("auto-generated://")),
-      true,
-      file_has_pragma(Option(String).Some(mp.clone()), Pragma.AllowUnsafe)
+    .Some(mp) => match(
+      g_unsafe_capable_memo.with({ mp : &mp.* }(m) => m.get(mp).cloned()),
+      .Some(known) => known,
+      .None => {
+        answer := if(
+          mp.starts_with(String.from("auto-generated://")),
+          true,
+          file_has_pragma(Option(String).Some(mp.clone()), Pragma.AllowUnsafe)
+        );
+        g_unsafe_capable_memo.with_mut({ key : mp.clone(), answer }(m) => m.insert(key, answer));
+        answer
+      }
     )
   )
 );
