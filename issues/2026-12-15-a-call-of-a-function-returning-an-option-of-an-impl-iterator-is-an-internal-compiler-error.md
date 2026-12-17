@@ -53,3 +53,37 @@ would hold a pointer to the callee's by-value copy of the referent.
 
 `tests/generators.test.yo`: a run-time test that calls such a function and walks the payload (today only the
 check-time E0911 tests use `_maybe_push_len`).
+
+## Status (2026-12-16, lane v91-s2-gen): open, wider than a generator
+
+Reproduced on a stage 1 of `ad2f6e172` and on one of `06323fc7f` + the lane's other fixes. It is not specific to
+generators. Any payload fails the same way, for example `.Some(i32(0) .. n)` (`tmp/b1c.yo` in the lane's worktree is
+E1301). A probe at the call site (`_evaluate_funcval_runtime_call`) printed the callee body's type for the
+reproducer:
+
+```text
+ret=Option(Impl(Iterator)) body=Option(Impl(Iterator)) regft=fn(n : i32) -> Option(Impl(Iterator))
+```
+
+The body's type is the declared result itself. `.Some(gen(...))` evaluated against the expected
+`Option(Impl(Iterator(...)))` is typed as that expected enum, and the payload's concrete type is not kept anywhere
+the call can read it. So the root cause above is one layer short. Stamping nested resolutions at the call has
+nothing to stamp from. A fix needs all five of these:
+
+1. a constructor (an enum variant, a struct literal, a tuple) evaluated against an expected type that holds an opaque
+   `Impl` SomeT records its argument's type as that SomeT's resolution in the value's type (`t_with_resolution`);
+2. the definition-time stamp in `src/evaluator/calls/function-type.yo` ("When the declared return type is a SomeType
+   (Impl(...)) with no resolution"), which handles a top-level SomeT only, re-registers the function type with each
+   nested opaque position resolved;
+3. the call-site stamp in `src/evaluator/calls/function.yo` ("For functions returning a plain Impl(...)") does the same
+   at each nested position, so the payload a `match` binds has the hidden type (this also clears the E0610 on
+   `for(g, …)`);
+4. the rule that every `return` of one function gives an `Impl` the same concrete type (`src/evaluator/exprs/begin.yo`)
+   applies per nested position, and a `.None` arm, which fixes no position, agrees with any;
+5. the ABI note above: `_result_may_point_into_params` (`src/types/utils.yo`) reads only a top-level opaque result.
+   `_opaque_result_ids` already walks the nested positions and can decide it.
+
+This is more than a day's work at this lane's build cost (about 55 minutes a stage 1 on the shared box), so it is
+left open. Workarounds: return the generator itself (`-> Impl(Iterator(...))`) and signal absence
+some other way, or box it: `-> Option(Box(Dyn(Iterator(Item := i32))))` with `.Some(dyn(Box.new(gen(…))))` compiles,
+and a `for` over the payload walks it.

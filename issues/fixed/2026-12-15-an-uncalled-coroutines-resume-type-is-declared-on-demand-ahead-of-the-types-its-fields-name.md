@@ -76,7 +76,7 @@ before the fix in the C compiler (`unknown type name`) and passes after. `yo tes
 --test-name-pattern "a coroutine takes a value at each resume and ends with a result"` is the existing failing
 shape (every other coroutine in the file is then uncalled).
 
-## Fix
+## Fix (v0.2.90, #2519)
 
 Fixed 2026-12-17 with `issues/fixed/2026-12-17-an-uncalled-generators-frame-declares-a-map-entry-tuple-ahead-of-its-fields.md`,
 the same order bug through a generator's frame. The early `get_type_string` this doc traced stays: the on-demand hook
@@ -84,3 +84,23 @@ the same order bug through a generator's frame. The early `get_type_string` this
 passes start (`CodeGenContext.type_declaration_passes_started`, set by `generate_type_declarations`), and the passes
 declare `Watcher` after `World`. Test: `tests/coroutines.test.yo`, "an uncalled coroutine's resume type is declared after
 the types its fields name", which failed before with `unknown type name` in the batch's C and passes after.
+
+## A second fix, written on `v0291/s2-gen` and not kept
+
+Lane v91-s2-gen (2026-12-16, Claude Opus 5.5) fixed it independently, before #2519 reached develop:
+`_layout_gen_frame` (`src/codegen/exprs/gen.yo`) called `collect_type` on a coroutine's resume type before
+`_coro_param_slot`, so the first `get_type_string` met a collected type. Before that change (a stage 1 of `ad2f6e172`)
+the lane's test made the whole of `tests/coroutines.test.yo` fail to compile, 66 of 66, with `unknown type name`; after
+it, 66 of 66 passed.
+
+On the v0.2.91 integration chain (2026-12-17) the lane was rebased onto develop, which has #2519. A stage 1 of the
+rebased lane WITHOUT the `gen.yo` change passes all 70 tests of `tests/coroutines.test.yo`, including both
+uncalled-coroutine tests, and the doc's filtered run (`--test-name-pattern "a coroutine takes a value at each resume
+and ends with a result"`). #2519's hook covers the resume type, so the `gen.yo` change was dropped; the lane's test
+stays.
+
+### Test
+
+`tests/coroutines.test.yo`, "a coroutine nothing calls declares its resume type after the types its fields name": two
+uncalled coroutines whose resume types are `UncalledWatcher(w : &UncalledWorld)` and `UncalledHolder(w :
+UncalledWorld)`, a reference field and a by-value field (#2519's test has the reference field only).
