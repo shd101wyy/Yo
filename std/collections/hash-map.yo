@@ -976,9 +976,12 @@ impl(
   where(K <: (Eq(K), Hash)),
   HashMap(K, V),
   /// The slot for `key`, resolved in one probe and lent to `body` — Rust's
-  /// `entry` in a with-shape (decision 22): Yo has no borrow object, so the
-  /// entry lives only as the body's parameter and cannot be stored past a
-  /// rehash. The body runs exactly once, so it is an `FnOnce` moved in
+  /// `entry` in a with-shape (decision 22): the entry lives only as the body's
+  /// parameter and cannot be stored past a rehash. (A holder that stores a
+  /// loan of the map, `HashMapEntry(K, V, self)`, is the shape decision 43
+  /// allows; this is the closure door std built instead,
+  /// `issues/questions/hashmap-entry-has-no-sound-post-v2b-shape.md`.) The
+  /// body runs exactly once, so it is an `FnOnce` moved in
   /// (decision 37): it may move what it captured into the map
   /// (`{ v }(e) => e.or_insert(v)`) instead of copying each capture.
   ///
@@ -1111,8 +1114,9 @@ impl(
 );
 /// One key's slot in a `HashMap`, resolved by a SINGLE probe — Rust's `Entry`.
 ///
-/// Yo has no borrow object, so this is a plain struct that pins the map, the
-/// key, its hash, and the bucket the probe landed on. That last field is what
+/// This is a plain struct that pins the map (through a raw pointer to the
+/// receiver's slot, not a stored loan), the key, its hash, and the bucket the
+/// probe landed on. That last field is what
 /// makes the entry worth having over `get` + `insert`: the miss path already
 /// knows where to write.
 ///
