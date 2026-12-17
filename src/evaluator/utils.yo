@@ -7488,7 +7488,6 @@ merge_and_check_envs :: (
         (var_j : usize) = usize(0);
         while(var_j < frame.variables_len(), {
           base_var := match(frame.variable_at(var_j), .Some(v) => v, .None => make_err_variable(env));
-          var_name := base_var.*.name.clone();
           // Collect per-case values for this variable.
           initialized_at_tokens.clear();
           consumed_at_tokens.clear();
@@ -7738,7 +7737,7 @@ Conflicting initialization: ${type_to_string(&cb_cur_ty)}`
                 tok_opt := match(initialized_at_tokens.get(ei).cloned(), .Some(v) => v, .None => Option(Token).None);
                 body_tok := ast_expr_token(match(bodies.get(ei).cloned(), .Some(b) => b, .None => make_err_expr()));
                 msg := cond(
-                  (ei == usize(0)) => `Variable "${var_name}" might be initialized in some cases but not initialized in other cases:`,
+                  (ei == usize(0)) => `Variable "${base_var.*.name}" might be initialized in some cases but not initialized in other cases:`,
                   match(tok_opt.clone(), .Some(_) => true, .None => false) => `Might be initialized here:`,
                   true => `Not initialized here:`
                 );
@@ -7843,7 +7842,7 @@ Conflicting initialization: ${type_to_string(&cb_cur_ty)}`
                 tok_opt := match(consumed_at_tokens.get(eci).cloned(), .Some(v) => v, .None => Option(Token).None);
                 body_tok := ast_expr_token(match(bodies.get(eci).cloned(), .Some(b) => b, .None => make_err_expr()));
                 msg := cond(
-                  (eci == usize(0)) => `Variable "${var_name}" is moved in some arms but not in others, so where they meet it would be dropped on some paths only:`,
+                  (eci == usize(0)) => `Variable "${base_var.*.name}" is moved in some arms but not in others, so where they meet it would be dropped on some paths only:`,
                   match(tok_opt.clone(), .Some(_) => true, .None => false) => `Consumed here:`,
                   true => `Not consumed here:`
                 );
@@ -7918,7 +7917,7 @@ Conflicting initialization: ${type_to_string(&cb_cur_ty)}`
               tok_opt := match(owning_at_tokens.get(oei).cloned(), .Some(v) => v, .None => Option(Token).None);
               body_tok := ast_expr_token(match(bodies.get(oei).cloned(), .Some(b) => b, .None => make_err_expr()));
               msg := cond(
-                (oei == usize(0)) => `Variable "${var_name}" might be holding the Rc value in some cases but not holding the Rc value in other cases:`,
+                (oei == usize(0)) => `Variable "${base_var.*.name}" might be holding the Rc value in some cases but not holding the Rc value in other cases:`,
                 match(tok_opt.clone(), .Some(_) => true, .None => false) => `Might be owning the Rc value here:`,
                 true => `Might be not owning the Rc value here:`
               );
@@ -7943,7 +7942,7 @@ Conflicting initialization: ${type_to_string(&cb_cur_ty)}`
             rid_i = (rid_i + usize(1));
           });
           if(has_reassignment, {
-            new_id := generate_variable_id(&env.module_path().*, &var_name);
+            new_id := generate_variable_id(&env.module_path().*, &base_var.*.name);
             base_var.*.set_id(new_id);
             base_var.*.set_value(value_cell_of(Option(EvalValue).None));
             base_var.*.set_is_owning_the_same_rc_value_as(Option(Variable).None);
