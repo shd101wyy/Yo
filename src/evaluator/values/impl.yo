@@ -144,6 +144,7 @@ pragma(Pragma.AllowUnsafe);
   truncate_forcing_depths,
   call_evaluate_fn_body,
   force_pending_move_only_impls,
+  move_only_impls_pending,
   force_pending_trait_impls_for_type_name,
   type_head_name_for_impl_forcing,
   note_reference_impl_head,
@@ -8583,7 +8584,9 @@ nominal_declares_move_only :: (fn(ty : &TypeValue) -> String)({
   // A `Drop` impl the lazy module walk has not forced yet (it
   // sits below the first use of its type) is forced now: whether the type is
   // move-only decides how every use of it is evaluated.
-  if(force_pending_move_only_impls(type_head_name_for_impl_forcing(ty)), {
+  // The head is named only when some move-only impl is pending: naming it
+  // allocates, and this runs for every move-only question.
+  if(move_only_impls_pending() && force_pending_move_only_impls(type_head_name_for_impl_forcing(ty)), {
     _clear_move_only_memo();
   });
   if(g_move_only_fast_epoch != type_key_epoch(), {
@@ -8729,7 +8732,9 @@ generic_instantiation_declares_drop :: (fn(ty : &TypeValue) -> bool)({
   if(is_ref || cfid.is_empty() || !_any_type_has_some_type(&args.*.items), {
     return(false);
   });
-  if(force_pending_move_only_impls(type_head_name_for_impl_forcing(ty)), {
+  // The head is named only when some move-only impl is pending: naming it
+  // allocates, and this runs for every move-only question.
+  if(move_only_impls_pending() && force_pending_move_only_impls(type_head_name_for_impl_forcing(ty)), {
     _clear_move_only_memo();
   });
   (i : usize) = usize(0);
