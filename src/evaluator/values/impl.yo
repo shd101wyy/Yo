@@ -4098,22 +4098,22 @@ _find_methods_from_generic_impls_scan :: (
   while(ki < n_keys, {
     // No `continue` in these registry loops — see
     // issues/fixed/codegen-continue-in-while-heap-corruption.md.
-    entry_list := match(
-      g_impl_registry_entry_lists.with({ ki }(xs) => xs.get(ki).cloned()),
-      .Some(l) => l,
-      .None => ArrayList(GenericImplEntry).new()
-    );
-    n_entries := entry_list.len();
+    //
+    // The bucket is read in place, entry by entry, and only an entry carrying
+    // a field named `method_name` is copied out (a copy of the whole bucket
+    // per key, and of every entry in it, was the evaluator's largest
+    // allocation site). The bucket's length is taken here, as the copy's was:
+    // a match below may force impls into the registry, and registration only
+    // appends (an undo removes the entry its own registration appended,
+    // after any scan its check ran), so the first `n_entries` slots are the
+    // ones a copy taken now would hold — the owner read below already relies
+    // on it.
+    n_entries := g_impl_registry_entry_lists.with({ ki }(xs) => cond(
+      (ki < xs.len()) => xs(ki).len(),
+      true => usize(0)
+    ));
     (ei : usize) = usize(0);
     while(ei < n_entries, {
-      entry := match(
-        entry_list.get(ei).cloned(),
-        .Some(e) => e,
-        .None => {
-          ei = (ei + usize(1));
-          continue;
-        }
-      );
       // Cheap pre-filter: skip entries that don't even carry a field with
       // this name BEFORE attempting the receiver match — semantics are
       // identical (a non-name-matching entry contributes no candidates),
@@ -4121,21 +4121,10 @@ _find_methods_from_generic_impls_scan :: (
       // frame + full type synthesis per entry), and the registry grows
       // with every loaded module, so a directory-wide `check` paid that
       // cost for every miss × every entry.
-      (has_field_with_name : bool) = false;
-      {
-        n_pf := entry.field_names.len();
-        (pfi : usize) = usize(0);
-        while((pfi < n_pf) && !has_field_with_name, {
-          match(
-            entry.field_names.get(pfi).cloned(),
-            .Some(pfn) => if(pfn == method_name.*, {
-              has_field_with_name = true;
-            }),
-            .None => ()
-          );
-          pfi = (pfi + usize(1));
-        });
-      };
+      (has_field_with_name : bool) = g_impl_registry_entry_lists.with({ ki, ei, method_name : &method_name.* }(xs) => cond(
+        (ki < xs.len()) => match(xs(ki).get(ei), .Some(pe) => pe.field_names.contains(method_name), .None => false),
+        true => false
+      ));
       // if/else rather than an early `continue` — see
       // issues/fixed/codegen-continue-in-while-heap-corruption.md (`continue`
       // after an Rc-bound local in a while body miscompiles; this is the
@@ -4146,6 +4135,8 @@ _find_methods_from_generic_impls_scan :: (
       if(!has_field_with_name, {
         ei = (ei + usize(1));
       }, {
+        // The pre-filter found the slot, so it holds an entry.
+        entry := g_impl_registry_entry_lists.with({ ki, ei }(xs) => xs(ki)(ei).clone());
         // The entry's registering module, read before the match (which may
         // force impls into the registry). One owner string per name-matching
         // entry: the bucket's owner list is read in place, not cloned — a
