@@ -238,3 +238,124 @@ pointer. A candidate rejected gets its reason recorded in §0's table so it
 is not re-proposed. Re-verify each item's "ground" section before acting:
 the tree moves fast (item 5's "gap" was already a designed phase when
 checked — the reason every claim here carries its citation).
+
+## 8. 2026-12-16 gap audit (Fable)
+
+**Status: BACKLOG — sixteen candidates, none adopted.** The design advisor's answer to the maintainer's 2026-12-16 question, "what other language feature not in backlog would you suggest to bring to Yo?", as an audit of the tree at `92858b5c8` (v0.2.90 release candidate): `~/Workspace/Yo-wt/v0273/fable/AUDIT-2026-12-16-language-feature-gaps.md` (the probes were `yo check` runs, not committed). Labels in that audit: *measured* (a probe or a count), *read* (a tree path), *Judgment*. Nothing here drives a phase; a candidate leaves this file only by becoming its own plan, and no separate plan doc is written for N1 to N3 until the maintainer adopts them.
+
+**The finding in brief.** The backlog is close to saturated: thirteen catalogues (Rust, Zig, Jai, Kotlin, Effect, F\*, Aeneas and Verus, Lean, goose, Anneal, Dafny, logic programming, Ada/SPARK) already cover most of what the audit would have named, and the languages not catalogued before (Swift, OCaml/F#, Haskell, Scala 3, Go, C#, Koka/Effekt/Unison, Mojo, Vale, Hylo, Austral, Pony) mostly repeat what Yo has or has refused. What survives from them: Austral's linear types and capability security, F#'s units of measure, Haskell's typed holes, and the orphan rule Rust and Haskell learned they needed. Thirteen candidates are in no plan; N9 restates a stalled backlog item, and N14 and N16 reopen something refused in passing.
+
+Rulings the audit respected: VERDICTS-120 keeps `for`; verification overhead does not gate a feature (`DEFAULT_ON_VERIFICATION.D16`); the 0.3 surface is fixed at the v0.2.94 freeze, so every slot is 0.3.x, 0.4 or later unless it adds no surface.
+
+### 8.1 The candidates, in the audit's rank order
+
+Ranks 1 to 10 are the audit's top ten; N11 to N16 are unranked. "Slot" is the audit's.
+
+| Rank | Id | Candidate | Source | Recommendation | Slot |
+| --- | --- | --- | --- | --- | --- |
+| 1 | N1 | **Contracts for closures** (higher-order verification): a callback's contract as spec terms `pre(f, args)` and `post(f, args, r)`, plus unfolding a literal into a transparent combinator | Verus (`f.requires`, `f.ensures`), Dafny, Prusti | Adopt into the backlog as a design doc | design doc 0.3.x; build 0.4 (PD stage C) |
+| 2 | N2 | **A package boundary**: a public-module list in `yo.toml`, and an orphan rule for library packages | Rust, Haskell, Go `internal/`, Kotlin `internal`, Swift `package` | Adopt into the backlog; decide before the registry. Question: [`issues/questions/2026-12-16-should-yo-have-a-package-boundary-and-an-orphan-rule.md`](../../issues/questions/2026-12-16-should-yo-have-a-package-boundary-and-an-orphan-rule.md) | decide 0.3.x; land before the registry |
+| 3 | N3 | **Must-consume (linear) types**: a `MustConsume` marker, E0938's rule generalized | Austral, Vale ("Higher RAII"), ATS, Linear Haskell | Investigate (reopens two rejections). Question: [`issues/questions/2026-12-16-should-yo-have-must-consume-linear-types.md`](../../issues/questions/2026-12-16-should-yo-have-must-consume-linear-types.md) | investigate 0.3.x; 0.4 |
+| 4 | N5 | **Structural trait coverage**: `Debug`, `Eq`, `Ord`, `Hash` for tuples and std containers; tuples need a compiler builtin | Rust (macro-stamped tuple impls), Swift (variadic generics), Haskell | Adopt. Issues: [`derive Debug`](../../issues/2026-12-16-derive-debug-fails-for-a-field-of-option-result-array-slice-or-collection-type.md), [`tuples`](../../issues/2026-12-16-tuples-implement-no-eq-ord-hash-default-or-debug.md), [`containers and bool`](../../issues/2026-12-16-std-containers-and-bool-lack-eq-ord-hash-and-default-impls.md), [`tuple E0601`](../../issues/2026-12-16-a-tuple-comparison-without-an-eq-impl-is-e0601-expected-bool-given-unit.md) | containers: std filler now; tuples: 0.3.1 |
+| 5 | N9 | **Checked narrowing**: `TryFrom` for integers, `x.narrow(T)`, `x.truncate(T)`, and a ruling on whether `T(x)` traps | Ada, Swift (`Int8(x)` traps), Zig (`@intCast` against `@truncate`) | Adopt the methods; file the question. Issue: [`TryFrom`](../../issues/2026-12-16-integer-types-have-no-tryfrom-or-tryinto-impl.md); question: [`issues/questions/2026-12-16-should-integer-narrowing-trap-instead-of-truncate.md`](../../issues/questions/2026-12-16-should-integer-narrowing-trap-instead-of-truncate.md) | methods 0.3.1; ruling before 0.4 |
+| 6 | N4 | **Typed holes**: `todo()` reports the expected type and the in-scope values that fit, as JSON | Haskell, Idris, Lean (`?_`, `exact?`) | Adopt into the backlog, as a rider on RUST L4 (`todo()`). The E0401 help for `_` is noted on [`the did-you-mean issue`](../../issues/2026-12-03-the-e0401-did-you-mean-help-suggests-operator-names.md) | 0.3.x, with L4 |
+| 7 | N6 | **Computed generic values in user type constructors** and `impl` headers: `Q(M + usize(1))` | F# units of measure, Rust `generic_const_exprs`, C++ | Adopt the fix; `std/units` as its proof. Issue: [`computed generic value`](../../issues/2026-12-16-a-user-type-constructor-rejects-a-computed-generic-value.md) | 0.3.x |
+| 8 | N7 | **A restricted `Io`** (capability attenuation: `io.restrict(...)`) | Austral, Pony (`AmbientAuth` to `TCPAuth`), WASI | Investigate as an EX-3 rider | 0.3.3 to 0.4 |
+| 9 | N8 | **Tests that expect a trap** (`expect_panic`) | Rust `#[should_panic]`, GoogleTest death tests, Zig `expectPanic` proposals | Adopt into the backlog | 0.3.x |
+| 10 | N10 | **A static stack bound**: `yo stack-report --max N`, with ADA's `--deny recursion` | SPARK/GNATstack, Zig proposals, `-fstack-usage` | Investigate | 0.4 |
+| - | N11 | `Secret(T)` and constant-time discipline | HACL\*/Low\*, Jasmin, Rust `subtle`/`zeroize` | Investigate | 0.5+ |
+| - | N12 | Lock ranks (deadlock freedom) | Verus/IronSync, Clang thread-safety, lock-level types | Investigate, after N1 | 0.5+ |
+| - | N13 | Scoped projections with an epilogue | Hylo subscripts, Swift `_read`/`_modify` | Investigate only if the `entry` question (`issues/questions/hashmap-entry-has-no-sound-post-v2b-shape.md`) finds no library answer | 0.4+ |
+| - | N14 | Half-open ranges `(a ..)`, `(.. b)`, patterns first | Rust, Swift, C# | Investigate (reopens a refusal for indexing, `INDEX_TRAIT.md:370`; VERDICTS-88 keeps the spelling free) | 0.4 |
+| - | N15 | `Wrapping(T)`, `Saturating(T)` | Rust `std::num` | Adopt as std filler | any |
+| - | N16 | Borrowed walk over `Array(T, N)` | Rust | Adopt. Issue: [`borrowed for over an array`](../../issues/2026-12-16-a-borrowed-for-over-an-array-is-e0610-so-an-array-of-move-only-values-has-no-for.md) | 0.3.1 |
+
+The audit's eight unintended gaps are filed: G1 to G4 and G6 (G2 split in two: tuples are a compiler builtin, containers are std impls); G5 under N6; G7 as [`container method parity`](../../issues/2026-12-16-container-method-parity-stops-at-arraylist-and-hashmap.md); G8 as a second occurrence on the existing E0401 issue. One observation was not run to ground: `comptime_print(...)` in a function body printed nothing under `yo check`, where `comptime_assert` in the same position fired; it may be by design.
+
+### 8.2 Rejections the audit says to revisit
+
+| Rejection | Where | Disposition |
+| --- | --- | --- |
+| Linear types | `REFERENCES_AND_ORIGINS.md:1056`; `plans/archive/ATS_LESSONS_BEYOND_INDEXED_TYPES.md:36,88` | N3 and the [must-consume question](../../issues/questions/2026-12-16-should-yo-have-must-consume-linear-types.md): both were written with `unwind` and compile-time RC in the language |
+| Integer narrowing truncates | `plans/backlog/SAFE_MODE.md:560`; not in `SAFE_MODE.traps` | N9 and the [narrowing question](../../issues/questions/2026-12-16-should-integer-narrowing-trap-instead-of-truncate.md) |
+| No orphan rule | `plans/reference/TRAIT_COHERENCE.md:25` | N2 and the [package-boundary question](../../issues/questions/2026-12-16-should-yo-have-a-package-boundary-and-an-orphan-rule.md) |
+| "`Fn` types carry no clauses" | `plans/backlog/LEXICAL_HANDLERS.md:690` (Q6) | Right for handlers; with N1 the `Fn` type stays clause-free and the spec terms are added, so no question doc |
+| Half-open ranges | `plans/reference/INDEX_TRAIT.md:370` | Only for patterns (N14, low priority), so no question doc |
+
+### 8.3 The top three: design shape and first steps
+
+#### N1. Contracts for closures
+
+PROVED_BY_DEFAULT schedules "closures" for stage C with no design, and LEXICAL_HANDLERS Q6 says `Fn` types carry no clauses (`LEXICAL_HANDLERS.md:690`; "closures stay out", `plans/backlog/SELF_VERIFICATION.md:186`). Yo chose closure doors over guards (`with_lock`, `with_mut`, every combinator), so the verifier cannot follow the most common std calls: without a design, "proved by default" stops at every `opt.map(...)`.
+
+**Shape.** Two mechanisms, in this order.
+
+1. *Unfold a literal into a transparent combinator.* Every closure literal has its own type and an `Impl(Fn…)` callee is specialized per call, so for a callee whose body is spec-transparent (`Option.map`, `unwrap_or_else`, `Result.map_err`, `and_then`) the verifier can substitute the literal's body and walk the result: `opt.map(v => (v + 1))` is the `match` it lowers to. No new syntax, no annotation at the call. The rule that decides transparency is the one `logic` and observers already use: one expression, a value on every path.
+2. *Spec terms for a contracted callee.* For a function that cannot be unfolded (`with_lock`, `with_mut`, `fold`, `sort_by`), two builtin spec predicates name the callback's contract: `pre(f, args)` and `post(f, args, r)`. They are legal only in `requires`, `ensures`, `invariant` and `logic` bodies. The callee is proved once against them as uninterpreted predicates; at a call with a literal, the verifier defines them from the literal's body. A closure that writes a `&mut` capture gets a third term, the capture record before and after, which is decision 43's alias model applied to the record. The `Fn` type stays clause-free (LH Q6 holds for types); a callback that needs a *declared* contract is still a one-method trait.
+
+```yo ignore
+apply :: (fn(generic(F : Type), f : &mut F, x : i32, where(F <: (FnMut(x : i32) -> i32)), requires(pre(f, x)), ensures(post(f, x, r))) -> (r : i32))(f(x));
+```
+
+**What it does not cover.** A closure stored in a `Dyn(Fn…)` or returned and called elsewhere: there the literal is not in view, and the answer stays "a trait with a contract". The design doc says so. `gen`, `coro` and `io.async` bodies are separate (COROUTINES CV-1b already proves per-step clauses).
+
+**Cost and risk.** Verifier only; no evaluator or codegen change; `FnMut` state needs a frame rule. It reverses LH Q6 for the spec side only.
+
+**First steps.**
+
+- (a) A census on `std/` and `src/`: of the calls that pass a closure literal, how many go to a callee mechanism 1 can unfold, how many need mechanism 2, how many pass a stored closure. AENEAS_VERUS's census spike already names it: "The third obstacle is loops and closures, not types", with 141 `io.async` or closure bodies among them (`AENEAS_VERUS_ADOPTION_CANDIDATES.md:815-817`).
+- (b) Twelve probes in the style of AV §4.2, one per closure shape.
+- (c) A backlog doc `CLOSURE_CONTRACTS.md` with the census, cross-linked from PROVED_BY_DEFAULT stage C and VERIFIED_FOR_LOOPS (an `Iterator` adapter chain is the same problem).
+- (d) Mechanism 1 alone is small and could ride stage B.
+
+#### N2. A package boundary
+
+Today every `export` of every module of a dependency is its API (`import("dep/...")` reaches any module, `pack/context.md`), and coherence is whole-program with no orphan rule (`plans/reference/TRAIT_COHERENCE.md:25`). Both are harmless with one user and become unfixable habits once a registry exists.
+
+**Shape.** Two rules, both keyed on "the package that declares it", a notion `yo.toml` already gives.
+
+1. *Public modules.* `[package] public = […]` lists the modules another package may import; the entry module (`src/lib.yo`, DEPENDENCY_MANAGEMENT §8.3) is always public. `import("dep/x")` of an unlisted module from outside the package is an error naming the public list. Inside the package and inside a workspace member's own tree nothing changes. A missing `public` key means "entry module only", the strict default, which costs today's single user nothing because std is not a dependency package.
+2. *Coherence by package.* A library package may write `impl(T, Tr(…))` only if it declares `T` or `Tr`. The root package (the one being built into a program) may write any impl, since nothing is downstream of it. This keeps what TRAIT_COHERENCE rule 2 wanted (derive a foreign trait for a foreign type locally, the Jai catalogue's answer to runtime reflection) and removes the case no one can fix.
+
+```toml
+[package]
+public = ["lib", "codec/json"]   # every other module is internal to the package
+```
+
+Tools then read one definition of "API": `yo effects`, `yo doc`, RV-5's spec page, FL-3's `yo diff`, D11a's spec duty and SG-2's allow list. Cost: S to M (manifest field, a resolver check, one coherence check keyed on the defining package); no interaction with origins, the verifier, codegen or suspendable bodies. It amends TRAIT_COHERENCE rule 2; `MEMBER_VISIBILITY.underscore-private` is unchanged.
+
+**First steps.**
+
+- (a) One probe: two path dependencies that each implement `Display` for a std type, imported by one program; record what happens today.
+- (b) A census of `vendor/` and the published packages (`markdown-yo`, `raylib-yo`, …) for deep imports and orphan impls.
+- (c) The question is filed (link in 8.1); adoption adds a `DECISIONS.tsv` row for TRAIT_COHERENCE.
+- (d) Put a line in PACKAGE_MANAGER_DISTRIBUTION: the registry does not open before both rules land.
+
+#### N3. Must-consume types
+
+Rejected twice when Yo had unwinding and compile-time RC. Both are gone: after E-5 a function leaves only through `return`, which is the hard part of linearity in Rust. The compiler already runs this analysis for one type (E0938), and it is the declared form of three rules the compiler already has: E0938 (a `ScopedJoinHandle` is "consumed on every path out of its block"), E0617 (a dropped `Result` or future), decision A1 (a future is awaited once).
+
+**Shape.** A compiler-known marker, `MustConsume`, that a type opts into. The rule is E0938's, generalized: a value of such a type is moved on every path out of the block that owns it, and a path that would drop it is an error whose help lists the functions that take the type by value. Consuming is passing it by value or destructuring it, which `_` privacy limits to the declaring module (E0405). The type may not implement `Drop`.
+
+```yo ignore
+Txn :: struct(_id : u64);
+impl(Txn, MustConsume()); // no implicit drop: every path out of the owner's block moves it
+commit :: (fn(t : Txn, io : Io) -> Impl(Future(Result(unit, DbError))))(…);
+```
+
+The first version avoids the three hard cases by refusing them:
+
+- *Generics.* A must-consume type fills a type variable only where the variable is declared `generic(T : ?Drop)`, mirroring `?Sized` (decision 49). std opts in `Option`, `Result`, `Box` and tuples, which become must-consume when their payload is. `ArrayList(Txn)` is refused in v1.
+- *Abort.* A must-consume local may not be live across an `io.await` in a body that can be aborted, the same shape as E0942 for borrows across `yield`. A scoped child is fine.
+- *`gen` and `coro`.* Not live across a `yield`.
+
+A panic needs no rule: it ends the process. The verifier needs no rule either, and gains something: AV12's linear ghost state (`tracked`) could later reuse the same checker for ghost permissions.
+
+**What it retires.** E0938 becomes a declaration on `ScopedJoinHandle`. `File` could drop its `_is_closed` flag and its blocking close inside `Drop` if `close(self, io)` is the only way out, though that is an API ruling for later, not part of the feature. It reverses the Austral row of `REFERENCES_AND_ORIGINS.md` §6 and ATS §3's "take must-use, not linearity".
+
+**First steps.**
+
+- (a) Read `E_SCOPED_TASK_NOT_JOINED`'s implementation (`src/diagnostics.yo:584`, raised from `src/evaluator/utils.yo`) and state what keys it to one type.
+- (b) A census: std types whose `Drop` discards a `Result` or blocks (`std/fs/file.yo`, `std/net/tcp.yo`, `std/net/udp.yo`, `std/fs/temp.yo`), and types documented as "call `x` before dropping".
+- (c) Ten probes of the v1 rule written against E0938 today, using a `ScopedJoinHandle` as the stand-in.
+- (d) The question doc reopening the two rejections with the E-5 argument is filed (link in 8.1); a design doc only if the census finds more than a handful of types.
