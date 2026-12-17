@@ -3,7 +3,7 @@
 **Severity:** S2 — an invalid program is accepted: a value of one module's type is passed where another module's type of the same name and shape is expected, which lets a module build another module's opaque `newtype` (a `_` field is not private across the two declarations) and break its invariant. The `struct` case then fails in the C compiler; the `newtype` case compiles and runs.
 
 - Filed: 2026-12-17 from the Unison study (`plans/backlog/UNISON_ADOPTION_CANDIDATES.md` §5.4 and §9, F1, UN2; probes in `~/Workspace/Yo-wt/v0273/fable/probes-2026-12-16/fable-unison/`). All of the probes below were re-run on `yo 0.2.89` (a stage 1 of `92858b5c8`) with this tree's `std`, 2026-12-17.
-- Status: open.
+- Status: fixed 2026-12-17 (branch `v0291/nominal`).
 - Related, not a duplicate: `issues/fixed/struct-compatibility-accepts-a-name-match-or-an-anonymous-wildcard.md` fixed the bare name match and the anonymous wildcard (two modules' `P` with different fields); the same-name, same-shape case is the one it left to the structural comparison.
 - `Type.eq` answers "different" for the pair (probe `p3h`), and an `enum` pair is rejected (probe `p3i`), so the language already has an identity for these types; the flow relation does not use it.
 
@@ -112,3 +112,30 @@ Compare a non-generic nominal `struct` or `newtype` by declaration identity (`TY
 ## Test
 
 Lands with the fix: `tests/` rows (a multi-file fixture, as the existing cross-module tests use) for `p3`, `p3j` and `p3k` expecting E0601 at `yo check`; a `tests/cli-cases/` case for the `p3k` program with an E0601 golden; and a check that `p3d`, `p3e` and `p3i` still give their current errors.
+
+## Fix
+
+The lenient (flow and invariant) struct arm of `src/types/compatibility.yo` now rejects two different
+module-level declarations that `::` bindings both named, right after its id-equality accept and before
+the structural tail: `_named_struct_decls_differ` is the identity rule's `_struct_decls_differ` (two
+different `struct_decl_` ids, no type arguments, no constructor id) with both sides named. Requiring
+both names keeps the one cross-declaration coercion flow has, an anonymous record into a named struct
+of its shape (`plans/reference/TYPE_IDENTITY.md`, "Flow"); generic instances (type arguments or a
+constructor id) and CTFE-minted ids keep the rules they had. The same declaration reached through a
+re-export or another spelling of its path is one id, so it still flows. Every probe above (`p3`–`p3c`,
+`p3g`, `p3j`, `p3k`) is now E0601 at `yo check` with the "two different types with the same name" text,
+and the controls keep their errors.
+
+Census before tightening (a stage 1 of the fix logging each new rejection, `check ./src`,
+`check ./std` and `check ./tests --exclude tests/internal --exclude tests/cli-cases`): no rejection in
+`src/` or `std/`; in `tests/` only pairs that were already errors (`tests/basic.test.yo`'s `Point1`/`Point2`,
+`tests/type-soundness.test.yo`'s two `P` fixtures) and the new regression rows. No legitimate flow
+relied on the structural match of two named declarations.
+
+`plans/reference/TYPE_IDENTITY.md`'s "What flow no longer accepts" lists the rule.
+
+Tests: `tests/type-soundness.test.yo` ("two named declarations of one name and shape are two types",
+with fixtures `tests/fixtures/nominal-a.yo` and `nominal-b.yo`; the canary "one declaration through two
+import paths is one type", through `tests/fixtures/nominal-reexport.yo` and a `./fixtures/../fixtures/`
+path), and the cli case `tests/cli-cases/a-same-named-same-shaped-newtype-from-another-module-is-e0601`
+(the `p3k` program, E0601 golden).
