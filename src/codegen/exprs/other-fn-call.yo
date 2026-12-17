@@ -502,9 +502,14 @@ _materialize_arg :: (fn(arg : &AstExpr, param_is_ref : bool, expr : &AstExpr, in
         // hand, so no C local applies. Falling back to the
         // binding's name read a C local that a resumed task never initialized
         // (issues/fixed/a-pattern-binding-moved-after-an-await-in-its-arm-reads-an-uninitialized-local.md).
-        // A `&` match binding's slot holds its pointer: `(*sm->…)` reads
-        // through it, as `sm->…` reads a value slot.
-        is_sm := (arg_code.starts_with("sm->") || (arg_code.starts_with("(*sm->") && _root_is_borrow_match_binding(arg, context)));
+        // A slot that holds a pointer (a `&` match binding's, a reference
+        // binding's such as a `.Some(link)` payload of an `Option(&T)`) is
+        // read through it, `(*sm->…)`, as `sm->…` reads a value slot. Either
+        // way the arm's C local of the same name is not the value: a resume
+        // jumps past its initialization, so reusing it (`already_in_scope`)
+        // passed an uninitialized local after a `yield` or an `await`
+        // (issues/fixed/2026-12-16-a-dyn-reference-match-binding-read-after-a-yield-reads-the-c-local.md).
+        is_sm := (arg_code.starts_with("sm->") || arg_code.starts_with("(*sm->"));
         sanitized := get_variable_name_for_codegen_at(ast_expr_id(arg), vname.clone(), Option(Environment).Some(arg_ei.env()));
         // A by-`ref` binding read passed BY VALUE generates `(*name)` (the deref
         // of the same variable). That is a simple read, NOT a fresh temp — do not
@@ -522,6 +527,10 @@ _materialize_arg :: (fn(arg : &AstExpr, param_is_ref : bool, expr : &AstExpr, in
         // which a C identifier sanitizer would mangle into an undeclared name
         // (issues/fixed/2026-10-15-a-thread-local-passed-as-a-call-argument-emits-an-undeclared-c-identifier.md).
         is_deref_read := ((arg_code == deref_form) || (sanitized.starts_with("(*") && (arg_code == sanitized)));
+        // Decision 49: an UNSIZED operand's `(*X)` deref code names the
+        // fat pair `X` (a Box's `b.*` over a Dyn payload, a `&Dyn` binding's
+        // slot read): the value passed, in place or into a temp, is `X`.
+        value_code := if(!type_is_sized(&arg_ei.ty()) && arg_code.starts_with("(*") && arg_code.ends_with(")"), arg_code.substring(usize(2), arg_code.len() - usize(1)), arg_code.clone());
         // Do not RE-declare a name already alive in an open scope: two
         // effectful calls in one body can each materialize the SAME
         // capture-read (`yield_now(io)` twice stamps `io` as the arg's
@@ -544,10 +553,7 @@ _materialize_arg :: (fn(arg : &AstExpr, param_is_ref : bool, expr : &AstExpr, in
             mut(line) := indent.clone();
             line.push_str(get_variable_type_string(&arg_ei.ty(), vname.clone(), &mut context.base).as_str());
             line.push_str(" = ");
-            // Decision 49: an UNSIZED operand's `(*X)` deref code names the
-            // fat pair `X` — a fat temp cannot be initialized from a struct
-            // deref (a Box's `b.*` over a Dyn payload).
-            line.push_str(if(!type_is_sized(&arg_ei.ty()) && arg_code.starts_with("(*") && arg_code.ends_with(")"), arg_code.substring(usize(2), arg_code.len() - usize(1)), arg_code.clone()).as_str());
+            line.push_str(value_code.as_str());
             line.push_str(";");
             context.base.emitter.emit_string_line(&line);
             emitted = true;
@@ -560,7 +566,12 @@ _materialize_arg :: (fn(arg : &AstExpr, param_is_ref : bool, expr : &AstExpr, in
         );
         // Ref/`inout`/comptime/sm args and a deref read `(*name)` keep their
         // spelling.
-        if(is_comptime_only || is_sm || param_is_ref, arg_code, if(is_deref_read, arg_code.clone(), sanitize_for_c_identifier(&final_name, false)))
+        cond(
+          (is_sm && !param_is_ref) => value_code,
+          (is_comptime_only || is_sm || param_is_ref) => arg_code,
+          is_deref_read => arg_code.clone(),
+          true => sanitize_for_c_identifier(&final_name, false)
+        )
       },
       .None => _call_generate_expr(arg, indent.clone(), context)
     ),

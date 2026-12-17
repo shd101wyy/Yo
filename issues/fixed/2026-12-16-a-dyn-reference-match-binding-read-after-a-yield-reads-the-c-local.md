@@ -58,7 +58,7 @@ case __YO_T_..._SOME: {
   ... = yo_id_...((__yo_t_9258289812456890487)(__yo_v_link));     // the C local, never set on this path
 ```
 
-## Root cause (not yet traced to the line)
+## Root cause as filed (not yet traced to the line)
 
 `link` is a frame field (it is live across the `yield`), and its slot is stored. The read after the resume, an
 argument to a call whose parameter is a `&(Dyn(Error), p)`, names the arm's C local `__yo_v_link` instead of the
@@ -71,3 +71,50 @@ reference binding or not consulted on this read. The scope run's fix for a `&str
 pattern bindings.
 
 Workaround: use the binding before the `yield` (`cur = _src(link); yield(link);`).
+
+## Root cause, traced (2026-12-16, lane `v91-async-destr`)
+
+The bug is not specific to `&Dyn`, to `gen`, or to a fat binding. Any reference payload bound by a `match`
+arm (an `is_ref` binding, such as `.Some(v)` of an `Option(&T)`) and passed as a call argument after a
+suspension reads the arm's C local. The checks were run on the v0.2.90 chain at `5c3b5c038`, where a
+`{ err }` capture of a `&Dyn` does not compile yet (g4 fixes that), so the `&Dyn` shape is reached through
+a captured `&AnyError` (`Option(&Dyn(Error)).Some(&top.*.*)`).
+
+| After the `yield` (or `await`) | Before the fix |
+| --- | --- |
+| `f(v)`, `f : fn(&i32)`, `v` a `&i32` payload | garbage: `(int32_t)(__yo_v_v)`, the pointer's bits |
+| `f(v.*)`, `f : fn(i32)` | garbage, the same C |
+| `f(link)`, `f : fn(&Dyn(Error))` | uninitialized fat pair: SEGV in `next()` |
+| `v.* + 0`, `w := v`, `link.source()`, `yield(link)` | correct |
+| the same in an `io.async` body across an `await` | garbage |
+
+The atom generator renders such a binding through its slot: `(*sm->var_v)`, the slot holding the pointer,
+or, for a `&Dyn` binding whose atom is the unsized referent, `(*sm->var_link)`, decision 49's spelling of
+the fat pair `sm->var_link`. `_materialize_arg` (`src/codegen/exprs/other-fn-call.yo`) took only `sm->…`
+and a `&` match binding's `(*sm->…)` as slot reads. Every other `(*sm->…)` fell through to
+`already_in_scope`. The arm had declared `__yo_v_v` and `__yo_v_link` in its open C block, so the argument
+became that C local. The resume jumps into the block past the local's initialization, so on the next step
+the local is uninitialized. The restriction to `&` match bindings came from #1795 ("only a & match
+binding's (*sm->…) read is passed as a slot read") and was never widened to the other bindings that read
+through a pointer slot.
+
+The g4 note was right that `_materialize_arg` was the place. The shadow slot is recorded and consulted: the
+operator and `:=` paths read it.
+
+## Fix
+
+In `_materialize_arg`, an argument code that reads a task slot, `sm->…` or `(*sm->…)`, is a slot read for
+any binding. A by-value slot read is passed in place. An unsized operand's `(*X)` passes the fat pair `X`,
+as the materializing branch already did for a temp (decision 49; one `value_code` now serves both
+branches).
+
+## Regression test
+
+- `tests/generators.test.yo`: "a reference match binding passed as a call argument after a yield reads its
+  frame slot" (`&i32` and `v.*` arguments) and "a &Dyn match binding passed as a call argument after a
+  yield reads its frame slot". The second steps with `next()`, because a `for` walk left the dead local's
+  stack bytes in place and passed by chance.
+- `tests/async-await.test.yo`: "a reference match binding passed as a call argument after an await reads
+  its task slot".
+
+All three fail with the base's stage 1 (`5c3b5c038`) and pass with the fix.

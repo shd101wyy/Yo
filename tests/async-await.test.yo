@@ -379,6 +379,105 @@ test("Test early return from non-await cond branch in async", {
   io.await(task);
   assert(result.*.with(cur => cur.*) == i32(200), "early return from non-await branch should set result to 200");
 });
+// A shorthand record destructure `{ a, b } := p` in an `io.async` body binds
+// the names' task slots, which every later read renders. The parser makes the
+// shorthand `_(a : a)` with ONE node as label and name; the scope release gave
+// that node's binding note to the first of its two infos only, so codegen
+// found no slot for `a`, declared a C local, and the reads saw zeroes
+// (issues/fixed/2026-12-16-a-record-destructure-after-an-await-in-an-async-body-binds-a-c-local-the-reads-never-see.md).
+// These cases sit before the file's first body whose evaluation is
+// swallowed (a trait default's def-time trial): from there on no body of the
+// module is released, which hides the bug
+// (issues/2026-12-16-a-swallowed-error-in-a-function-body-turns-off-the-scope-release-for-the-rest-of-the-module.md).
+DestrPair :: struct(a : i32, b : bool);
+DestrPage :: struct(rows : ArrayList(i32), more : bool);
+destr_after_await :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    io.await(yield_now(io));
+    page := DestrPair(a : i32(7), b : true);
+    { a, b } := page;
+    if(b, a, i32(-1))
+  })
+);
+destr_before_await :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    page := DestrPair(a : i32(9), b : true);
+    { a, b } := page;
+    io.await(yield_now(io));
+    if(b, a, i32(-1))
+  })
+);
+destr_in_loop :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    mut(i) := i32(0);
+    mut(sum) := i32(0);
+    while(i < i32(3), {
+      page := DestrPair(a : (i + i32(1)), b : true);
+      { a, b } := page;
+      io.await(yield_now(io));
+      if(b, {
+        sum = (sum + a);
+      });
+      i = (i + i32(1));
+    });
+    sum
+  })
+);
+destr_make_page :: (fn(io : Io) -> Impl(Future(DestrPage)))(
+  io.async((io : Io) => {
+    io.await(yield_now(io));
+    mut(rows) := ArrayList(i32).new();
+    rows.push(i32(4));
+    rows.push(i32(5));
+    DestrPage(rows : rows, more : true)
+  })
+);
+destr_owned_after_await :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    page := io.await(destr_make_page(io));
+    { rows, more } := page;
+    io.await(yield_now(io));
+    mut(total) := i32(0);
+    for(&rows, r => {
+      total = (total + r.*);
+    });
+    if(more, total, i32(-1))
+  })
+);
+test("a shorthand record destructure after an await binds the names' task slots", {
+  assert(io.await(destr_after_await(io)) == i32(7), "a and b read from their slots");
+});
+test("a shorthand record destructure before an await is read after it", {
+  assert(io.await(destr_before_await(io)) == i32(9), "a and b kept across the await");
+});
+test("a shorthand record destructure in a loop body is read after the body's await", {
+  assert(io.await(destr_in_loop(io)) == i32(6), "1 + 2 + 3");
+});
+test("a shorthand destructure of an awaited move-only record owns its fields across an await", {
+  assert(io.await(destr_owned_after_await(io)) == i32(9), "4 + 5, more is true");
+});
+// A reference payload bound by a `match` arm and passed as a call argument
+// after an await is read from its task slot, not from the arm's C local the
+// resume jumped past
+// (issues/fixed/2026-12-16-a-dyn-reference-match-binding-read-after-a-yield-reads-the-c-local.md).
+_ref_arg_twice :: (fn(x : &i32) -> i32)(x.* * i32(2));
+ref_payload_arg_after_await :: (fn(xs : &ArrayList(i32), io : Io) -> Impl(Future(i32)))(
+  io.async({ xs }(io : Io) => {
+    match(
+      xs.get(usize(0)),
+      .Some(v) => {
+        io.await(yield_now(io));
+        _ref_arg_twice(v)
+      },
+      .None => i32(-1)
+    )
+  })
+);
+test("a reference match binding passed as a call argument after an await reads its task slot", {
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(21));
+  assert(io.await(ref_payload_arg_after_await(&xs, io)) == i32(42), "the payload read after the resume");
+});
 // ---------------------------------------------------------------------------
 // 11. Captured Rc variables across multiple await points
 // ---------------------------------------------------------------------------

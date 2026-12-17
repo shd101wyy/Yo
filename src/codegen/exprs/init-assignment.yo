@@ -20,7 +20,7 @@
 { lookup_arm_entry_drops, lookup_destructure_lends } :: import("../../pattern.yo");
 { counted_handle_retain_code, generate_drop_code_for_value } :: import("./drop-dup.yo");
 { type_is_sized } :: import("../../types/utils.yo");
-{ get_state_machine_field_name, sm_slot_of, sm_move_flag_of, sm_local_field_name, sm_storage_id } :: import("../async/state-machine-naming.yo");
+{ get_state_machine_field_name, sm_slot_of, sm_move_flag_of, sm_local_field_name, sm_storage_id, pattern_binding_atom_key } :: import("../async/state-machine-naming.yo");
 { get_type_string, get_variable_type_string, get_variable_name_for_codegen, sanitize_for_c_identifier, get_variable_name_for_codegen_at, borrow_capture_place_is_fat, unsized_place_fat_code } :: import("../utils/index.yo");
 { codegen_fatal_expr } :: import("../constants.yo");
 { static_dispatch_callee_return_type } :: import("../functions/declarations.yo");
@@ -124,29 +124,6 @@ _clear_sm_move_flag :: (fn(slot : &String, indent : &String, context : &mut Func
     .None => ()
   )
 );
-/// The id of the atom in destructuring `pattern` that binds `name` (the key
-/// whose scope record holds the bound variable), or the pattern's own id.
-_binding_atom_key :: (fn(pattern : &AstExpr, name : &String) -> ExprId)({
-  (mut(stack) : ArrayList(AstExpr)) = ArrayList(AstExpr).new();
-  stack.push(Rc.clone(pattern.*));
-  while(stack.len() > usize(0), {
-    cur := match(stack.pop(), .Some(x) => x, .None => Rc.clone(pattern.*));
-    match(
-      Rc.clone(cur),
-      Rc(.Atom(_, _)) => if(ast_expr_token(&cur).*.value.* == name.*, {
-        return(ast_expr_id(&cur));
-      }),
-      Rc(.FnCall(_, _, Rc(args), _, _)) => {
-        (mut(i) : usize) = usize(0);
-        while(i < args.len(), {
-          match(args.get(i).cloned(), .Some(a) => stack.push(a), .None => ());
-          i = (i + usize(1));
-        });
-      }
-    );
-  });
-  ast_expr_id(pattern)
-});
 /// Emit destructuring binds for `{x, y} := rhs`. In a state machine a name
 /// with a task slot is written there: its reads render the slot, and a C local
 /// would be read by nothing (the `(n, from) := got` after an await in
@@ -161,7 +138,7 @@ _emit_destructurings :: (fn(destructurings : &ArrayList(RuntimeDestructuring), r
       destructurings.get(i).cloned(),
       .Some(rd) => if(!(rd.variable_name == "_"), {
         sanitized := sanitize_for_c_identifier(rd.variable_name.clone(), false);
-        var_type_and_name := match(_sm_binding_slot(_binding_atom_key(pattern, &rd.variable_name), bind_env, rd.variable_name.clone(), context), .Some(slot) => slot, .None => get_variable_type_string(&rd.ty, &sanitized, &mut context.base));
+        var_type_and_name := match(_sm_binding_slot(pattern_binding_atom_key(pattern, &rd.variable_name), bind_env, rd.variable_name.clone(), context), .Some(slot) => slot, .None => get_variable_type_string(&rd.ty, &sanitized, &mut context.base));
         // Newtype: destructuring the single field is just the value.
         handled_newtype := match(
           _newtype_single_label(rhs_type),
