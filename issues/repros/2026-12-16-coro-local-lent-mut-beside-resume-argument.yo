@@ -1,0 +1,36 @@
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+
+// Appends `bytes` to `data`. `ArrayList(u8)` has no origin, so nothing of `bytes` can be kept.
+take :: (fn(data : &mut ArrayList(u8), bytes : &ArrayList(u8)) -> usize)({
+  mut(i) := usize(0);
+  while(i < bytes.len(), {
+    data.push(bytes(i));
+    i = (i + usize(1));
+  });
+  bytes.len()
+});
+
+collect :: (fn() -> Impl(Coroutine(&ArrayList(u8))(Yield := usize, Return := usize)))(
+  coro((first : &ArrayList(u8)) => {
+    mut(data) := ArrayList(u8).new();
+    mut(n) := take(&mut data, first);
+    while(n > usize(0), {
+      bytes := yield(data.len());
+      n = take(&mut data, bytes);
+    });
+    data.len()
+  })
+);
+
+main :: (fn() -> unit)({
+  mut(a) := ArrayList(u8).new();
+  a.push(u8(1));
+  a.push(u8(2));
+  mut(c) := collect();
+  match(c.resume(&a), .Yielded(k) => assert(k == usize(2), "two"), .Complete(_) => assert(false, "yielded"));
+  match(c.resume(&a), .Yielded(k) => assert(k == usize(4), "four"), .Complete(_) => assert(false, "yielded"));
+  empty := ArrayList(u8).new();
+  match(c.resume(&empty), .Yielded(_) => assert(false, "complete"), .Complete(k) => assert(k == usize(4), "four at the end"));
+});
+export(main);
