@@ -45,5 +45,6 @@ takes the field's pointer (`is_reference_read_init`). A field of any other type 
 partial move (E0901, "it is a field of another value"). Tests: `tests/borrow-spelling.test.yo` ("`r = h.r` re-points to
 the reference a field holds, and `a := h.r` copies it"), `tests/origins/unsound/p1b-repoint-field-read-pos-two-stmt.yo`
 (`t := h.r; r = t;`, runs under ASan). `bs_reference_field_read` now spells the E0926 with an operator
-(`v.at + i32(1)`). A read through the copied binding with `.` (`a.n`) is the open S1
-`issues/2026-12-14-a-field-read-through-a-reference-value-bound-by-value-is-an-internal-error.md`; `a.*.n` reads.
+(`v.at + i32(1)`). A read through the copied binding with `.` (`a.n`) was the S1
+`issues/fixed/2026-12-14-a-field-read-through-a-reference-value-bound-by-value-is-an-internal-error.md`, fixed beside
+P1b-1b in v0.2.90 (`v0290/s1-fieldread`); `a.*.n` reads.
