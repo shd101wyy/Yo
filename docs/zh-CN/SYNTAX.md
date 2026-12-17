@@ -269,7 +269,7 @@ g := u8(i32(300)); // 正确：两个带类型整数之间的转换按定义截�
 没有槽位时，`comptime_int` 在成为运行时值时默认取 `i32`（`comptime_float` 取 `f64`）。在 `cond` 或 `match` 中，
 comptime 分支无论顺序如何都会在其具体兄弟分支的类型处汇合：`cond(c => 1, true => i64(2))` 的类型是 `i64`。
 
-当需要得知数值是否放得下时，使用 `try_into(T)`（或 `TryFrom`），它返回 `Result(T, TryFromIntError)`：`i32(300).try_into(u8)` 是 `Err(TryFromIntError.OutOfRange)`，`i32(200).try_into(u8)` 是 `Ok(u8(200))`，`i64(-1).try_into(usize)` 同样是 `Err`。十种整数类型的每一个有序类型对都有对应的 impl。当一个整数有多个 `TryFrom` impl 时，用 `(u8 <: TryFrom(i32)).try_from(n)` 指明源类型。
+当需要得知数值是否放得下时，使用 `try_into(T)`（或 `TryFrom`），它返回 `Result(T, TryFromIntError)`：`i32(300).try_into(u8)` 是 `Err(TryFromIntError.OutOfRange)`，`i32(200).try_into(u8)` 是 `Ok(u8(200))`，`i64(-1).try_into(usize)` 同样是 `Err`。十种整数类型的每一个有序类型对都可以转换。`u8.try_from(n)` 是从目标类型一侧写出的同一种转换，`(u8 <: TryFrom(i32)).try_from(n)` 则在泛型代码中指明特征。
 
 ## 算术与失败语义
 

@@ -1,8 +1,8 @@
-# `i32.from(i16(3))` and `u8.try_from(n)` check the argument against the FIRST impl when a builtin type has several `From`/`TryFrom` impls
+# `i32.from(i16(3))` checks the argument against the FIRST impl when a builtin type has several impls of a one-argument trait
 
-**Severity:** S2 — the one spelling a Rust programmer writes for a conversion (`u8.try_from(n)`, `i32.from(x)`) is rejected with a type mismatch against an impl the call did not pick; the working spelling (`(u8 <: TryFrom(i32)).try_from(n)`, or `n.try_into(u8)`) is not the one an agent reaches for.
+**Severity:** S2 — the spelling a Rust programmer writes for a conversion (`i32.from(x)`) is rejected with a type mismatch against an impl the call did not pick; the working spelling (`(i32 <: From(i16)).from(x)`, or `x.into(i32)`) is not the one an agent reaches for.
 
-- Filed: 2026-12-17 by lane `v91-std-filler`, found while adding the integer `TryFrom` impls (audit gap G4, filed on `v0291/feature-audit`).
+- Filed: 2026-12-17 by lane `v91-std-filler`, found while adding the integer `TryFrom` impls (audit gap G4, filed on `v0291/feature-audit`). Those now avoid it: `u8.try_from(n)` is a generic inherent method on the integers (`std/prelude.yo`), not a per-pair impl.
 - Status: open. Reproduces on v0.2.89 (the seed) and on the tree std at `2849db18a`.
 - No duplicate: `issues/2026-12-10-an-integer-into-t-is-e0610-with-the-preludes-overload-text.md` is the `.into(T)` diagnostic, a different path.
 
@@ -54,4 +54,4 @@ Make the multi-impl static call on a builtin receiver select by argument type as
 
 ## Test
 
-Lands with the fix, in `tests/integer-try-from.test.yo` (the rows there use the witness spelling today): `u8.try_from(i32(300))` is `Err`, `u8.try_from(i32(200))` is `Ok`, and `i32.from(i16(3))` is `i32(3)`, each with two or more impls on the receiver.
+Lands with the fix, in `tests/prelude.test.yo`: `i32.from(i16(3))` is `i32(3)` and `i32.from(i8(3))` is `i32(3)` (two `From` impls on `i32`), and a user trait with two impls on `bool` called as `bool.foo(i32(300))`.

@@ -1,10 +1,11 @@
 { assert } :: import("std/assert");
 { AnyError } :: import("std/error");
-// Every ordered pair of the ten integer types has a `TryFrom` and a `TryInto`
-// impl (std/prelude.yo). The value converts when it fits and is
-// `TryFromIntError.OutOfRange` when it does not. With several `TryFrom` impls on
-// one integer, the source is named through the witness: `(u8 <: TryFrom(i32)).try_from(n)`
-// (issues/2026-12-17-static-from-or-try-from-on-an-integer-with-several-impls-picks-the-first-impl.md).
+// Every ordered pair of the ten integer types converts through `TryFrom` and
+// `TryInto` (std/prelude.yo: two blanket impls, plus generic inherent
+// `try_from`/`try_into` for the method-call spelling). The value converts when
+// it fits and is `TryFromIntError.OutOfRange` when it does not. The rows below
+// use the witness form `(u8 <: TryFrom(i32)).try_from(n)` (the trait), and the
+// last rows `u8.try_from(n)` and `n.try_into(u8)` (the call a program writes).
 test("i32 to u8 at the boundaries", {
   assert((u8 <: TryFrom(i32)).try_from(i32(-1)).is_err(), "-1 is below u8");
   assert((u8 <: TryFrom(i32)).try_from(i32(0)).is_ok(), "0 fits");
@@ -96,4 +97,27 @@ test("try passes the error on", {
   assert(_narrow_to_u8(i32(700)).is_err(), "does not fit");
   assert(_narrow_to_any(i32(7)).is_ok(), "fits, AnyError");
   assert(_narrow_to_any(i32(700)).is_err(), "does not fit, AnyError");
+});
+test("u8.try_from(n) and n.try_into(u8) are the written spellings", {
+  assert(u8.try_from(i32(300)).is_err(), "300 does not fit u8");
+  assert(u8.try_from(i32(255)).is_ok(), "255 fits");
+  assert(u8.try_from(i64(-1)).is_err(), "-1 does not");
+  assert(i32.try_from(i16(3)).is_ok(), "a widening");
+  assert(i8.try_from(u64(200)).is_err(), "200 is above i8");
+  assert(usize.try_from(i32(-5)).is_err(), "a negative is not a usize");
+  match(
+    u16.try_from(u64(65535)),
+    .Ok(v) => assert(v == u16(65535), "the value is kept"),
+    .Err(_) => assert(false, "65535 fits u16")
+  );
+  assert(i64(1).try_into(u8).is_ok(), "an i64 into u8");
+});
+// The trait impls serve generic code: a bound `T <: TryFrom(i32)`.
+_from_i32 :: (fn(comptime(T) : Type, n : i32, where(T <: TryFrom(i32))) -> bool)(
+  match((T <: TryFrom(i32)).try_from(n), .Ok(_) => true, .Err(_) => false)
+);
+test("a generic bound T <: TryFrom(i32) holds for the integers", {
+  assert(_from_i32(u8, i32(5)), "5 fits u8");
+  assert(!_from_i32(u8, i32(500)), "500 does not fit u8");
+  assert(_from_i32(i64, i32(-5)), "-5 fits i64");
 });

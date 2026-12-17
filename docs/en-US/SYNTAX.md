@@ -287,7 +287,7 @@ With no slot, a `comptime_int` defaults to `i32` (and a `comptime_float` to `f64
 a runtime value. In a `cond` or `match`, a comptime arm joins at its concrete sibling's type in
 either order: `cond(c => 1, true => i64(2))` is an `i64`.
 
-A conversion that reports a value that does not fit is `try_into(T)` (or `TryFrom`), which returns `Result(T, TryFromIntError)`: `i32(300).try_into(u8)` is `Err(TryFromIntError.OutOfRange)`, `i32(200).try_into(u8)` is `Ok(u8(200))`, and `i64(-1).try_into(usize)` is `Err` too. Every ordered pair of the ten integer types has the impls. When one integer has several `TryFrom` impls, name the source with `(u8 <: TryFrom(i32)).try_from(n)`.
+A conversion that reports a value that does not fit is `try_into(T)` (or `TryFrom`), which returns `Result(T, TryFromIntError)`: `i32(300).try_into(u8)` is `Err(TryFromIntError.OutOfRange)`, `i32(200).try_into(u8)` is `Ok(u8(200))`, and `i64(-1).try_into(usize)` is `Err` too. Every ordered pair of the ten integer types converts. `u8.try_from(n)` is the same conversion from the target's side, and `(u8 <: TryFrom(i32)).try_from(n)` names the trait for generic code.
 
 ## Arithmetic and Failure Semantics
 
