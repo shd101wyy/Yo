@@ -3,7 +3,7 @@
 **Severity:** S2 — a checked narrowing, the one integer conversion whose failure must be representable, does not exist, so a program that wants "300 does not fit in a `u8`" has no std call that says it.
 
 - Filed: 2026-12-16 from the language-feature gap audit (G4, N9).
-- Status: open.
+- Status: fixed 2026-12-17 (`v0291/std-filler`, v0.2.91).
 - No duplicate: `TryFrom` appears in `issues/` only in unrelated docs.
 - Planned and never built: `plans/backlog/ADA_SPARK_LESSONS.md` §4 item 2 ("Checked narrowing: std `TryFrom` impls for narrowing pairs, `x.narrow(u8)`, `x.truncate(u8)`", effort S, std only), scheduled for v0.2.75; it has no `plans/ROADMAP.md` line. The question it asked for, whether `u8(x)` itself should trap, is `issues/questions/2026-12-16-should-integer-narrowing-trap-instead-of-truncate.md`.
 
@@ -42,3 +42,18 @@ The prelude declares the traits and comments the intent, then defines only the w
 ## Test
 
 Lands with the fix: `tests/integer-try-from.test.yo` (a new file, named by the fix): every impl on its boundary values (`i32 -> u8` at -1, 0, 255, 256; `u64 -> i64` at `i64.MAX` and `i64.MAX + 1`), `try_into` through the `TryInto` direction, and `truncate` equal to the current `T(x)`. `narrow` out of range is a `tests/cli-cases/` trap golden.
+
+## Fix
+
+Fixed 2026-12-17 by `v0291/std-filler` (v0.2.91): `TryFrom` and `TryInto` for every ordered pair of the ten integer
+types, failing with `TryFromIntError` (`Display`, `Debug`, `Error`, so `try` passes it on). The spellings are
+`u8.try_from(n)`, `n.try_into(u8)` and `(u8 <: TryFrom(i32)).try_from(n)`. They are two blanket trait impls plus
+generic inherent `try_from`/`try_into` on the integers, with one range check through a private `_IntWiden` trait.
+`docs/{en-US,zh-CN}/SYNTAX.md` name them beside `u8(x)`.
+
+Tests: `tests/integer-try-from.test.yo` (`i32 -> u8` at its boundaries, `u64 -> i64` at `i64.MAX`, the sign rule,
+signed narrowing at the minimum and maximum, widening and the identity, the error's traits, `try`, and a generic
+`T <: TryFrom(i32)` bound).
+
+Not part of this fix: ADA_SPARK §4 item 2's `x.narrow(T)` and `x.truncate(T)`, which wait for
+`issues/questions/2026-12-16-should-integer-narrowing-trap-instead-of-truncate.md`.

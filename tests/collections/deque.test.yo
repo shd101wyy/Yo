@@ -1,7 +1,9 @@
 pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
+{ Debug } :: import("std/fmt");
 { AllocOps, GlobalAllocator } :: import("std/allocator");
 { Deque } :: import("std/collections/deque");
+{ ArrayList } :: import("std/collections/array-list");
 { String } :: import("std/string");
 // ===== Construction Tests =====
 test("Deque.new creates empty deque", {
@@ -629,4 +631,145 @@ test("Deque iter lends and iter_mut writes in place, front to back", {
     seen = ((seen * i32(100)) + x.*);
   });
   assert(seen == i32(1112), "11 then 12");
+});
+// ===== with_capacity, clear, truncate, retain, extend, contains, Eq, Debug =====
+_dq_of :: (fn(a : i32, b : i32, c : i32) -> Deque(i32))({
+  mut(d) := Deque(i32).new();
+  d.push_back(a);
+  d.push_back(b);
+  d.push_back(c);
+  d
+});
+test("Deque.with_capacity reserves room without adding elements", {
+  d := Deque(i32).with_capacity(usize(100));
+  assert(d.is_empty(), "no elements");
+  mut(filled) := Deque(i32).with_capacity(usize(100));
+  mut(i) := i32(0);
+  while(i < i32(100), i = (i + i32(1)), {
+    filled.push_back(i);
+  });
+  assert(filled(usize(99)) == i32(99), "a hundred pushes fit");
+  z := Deque(i32).with_capacity(usize(0));
+  assert(z.is_empty(), "zero capacity is an empty deque");
+  mut(w) := Deque(i32).with_capacity(usize(3));
+  w.push_back(i32(1));
+  assert(w.len() == usize(1), "it takes pushes");
+});
+test("Deque.clear empties the deque", {
+  mut(d) := _dq_of(i32(1), i32(2), i32(3));
+  d.clear();
+  assert(d.is_empty(), "empty");
+  assert(d.pop_front().is_none(), "nothing to pop");
+  d.push_back(i32(9));
+  assert(d(usize(0)) == i32(9), "it takes new elements");
+  mut(e) := Deque(i32).new();
+  e.clear();
+  assert(e.is_empty(), "clear on a deque that never allocated");
+});
+test("Deque.clear on a wrapped ring", {
+  mut(d) := Deque(i32).new();
+  mut(i) := i32(0);
+  while(i < i32(8), i = (i + i32(1)), {
+    d.push_back(i);
+  });
+  _ := d.pop_front();
+  _ := d.pop_front();
+  d.push_back(i32(8));
+  d.push_back(i32(9));
+  d.clear();
+  assert(d.is_empty(), "empty");
+  d.push_front(i32(1));
+  d.push_back(i32(2));
+  assert(d(usize(0)) == i32(1), "front");
+  assert(d(usize(1)) == i32(2), "back");
+});
+test("Deque.truncate drops the back and ignores a longer length", {
+  mut(d) := _dq_of(i32(1), i32(2), i32(3));
+  d.truncate(usize(5));
+  assert(d.len() == usize(3), "a longer length changes nothing");
+  d.truncate(usize(2));
+  assert(d.len() == usize(2), "shortened");
+  assert(d(usize(1)) == i32(2), "the front stays");
+  d.push_back(i32(7));
+  assert(d(usize(2)) == i32(7), "the next push lands after the kept elements");
+  d.truncate(usize(0));
+  assert(d.is_empty(), "truncate to zero");
+});
+test("Deque.retain keeps the matching elements in order, also across the wrap", {
+  mut(d) := Deque(i32).new();
+  mut(i) := i32(0);
+  while(i < i32(8), i = (i + i32(1)), {
+    d.push_back(i);
+  });
+  _ := d.pop_front();
+  _ := d.pop_front();
+  d.push_back(i32(8));
+  d.push_back(i32(9));
+  d.retain(&mut ((x : &i32) => ((x.* % i32(2)) == i32(0))));
+  assert(d.len() == usize(4), "four even numbers: 2, 4, 6, 8");
+  assert(d(usize(0)) == i32(2), "first");
+  assert(d(usize(1)) == i32(4), "second");
+  assert(d(usize(2)) == i32(6), "third");
+  assert(d(usize(3)) == i32(8), "fourth");
+  d.push_back(i32(10));
+  assert(d(usize(4)) == i32(10), "the ring takes a push after a retain");
+  d.retain(&mut ((x : &i32) => (x.* > i32(100))));
+  assert(d.is_empty(), "nothing kept");
+  mut(e) := Deque(i32).new();
+  e.retain(&mut ((x : &i32) => true));
+  assert(e.is_empty(), "retain on a deque that never allocated");
+});
+test("Deque.extend appends an IntoIterator at the back", {
+  mut(d) := _dq_of(i32(1), i32(2), i32(3));
+  mut(more) := ArrayList(i32).new();
+  more.push(i32(4));
+  more.push(i32(5));
+  d.extend(more);
+  assert(d.len() == usize(5), "five");
+  assert(d(usize(3)) == i32(4), "fourth");
+  assert(d(usize(4)) == i32(5), "fifth");
+  d.extend(_dq_of(i32(6), i32(7), i32(8)));
+  assert(d.len() == usize(8), "a deque extends a deque");
+  assert(d(usize(7)) == i32(8), "last");
+});
+test("Deque.contains scans front to back", {
+  d := _dq_of(i32(1), i32(2), i32(3));
+  three := i32(3);
+  nine := i32(9);
+  assert(d.contains(&three), "present");
+  assert(!d.contains(&nine), "absent");
+  assert(!Deque(i32).new().contains(&three), "empty");
+});
+test("Deque is Eq however the rings are laid out", {
+  a := _dq_of(i32(1), i32(2), i32(3));
+  mut(b) := Deque(i32).new();
+  b.push_front(i32(3));
+  b.push_front(i32(2));
+  b.push_front(i32(1));
+  assert(a == b, "the same elements, one built from the front");
+  mut(c) := _dq_of(i32(1), i32(2), i32(3));
+  _ := c.pop_front();
+  c.push_back(i32(4));
+  assert(a != c, "different elements");
+  assert(a != _dq_of(i32(1), i32(2), i32(4)), "one element differs");
+  mut(short) := Deque(i32).new();
+  short.push_back(i32(1));
+  assert(a != short, "different length");
+  assert(Deque(i32).new() == Deque(i32).new(), "two empty deques");
+});
+test("Deque has a Debug text", {
+  mut(d) := Deque(i32).new();
+  d.push_back(i32(2));
+  d.push_front(i32(1));
+  d.push_back(i32(3));
+  assert(d.debug_string() == "[1, 2, 3]", d.debug_string());
+  assert(Deque(i32).new().debug_string() == "[]", "empty");
+});
+test("derive over a struct with a Deque field", {
+  _DqHolder :: struct(d : Deque(i32), n : i32);
+  derive(_DqHolder, Eq(_DqHolder), Debug);
+  a := _DqHolder(d : _dq_of(i32(1), i32(2), i32(3)), n : i32(1));
+  b := _DqHolder(d : _dq_of(i32(1), i32(2), i32(3)), n : i32(1));
+  assert(a == b, "derived Eq");
+  assert(a.debug_string() == "_DqHolder([1, 2, 3], 1)", a.debug_string());
 });

@@ -4,7 +4,7 @@
 
 Touches: SAFE_MODE.traps
 
-**Status:** OPEN — surfaced 2026-12-16 by the language-feature gap audit (`~/Workspace/Yo-wt/v0273/fable/AUDIT-2026-12-16-language-feature-gaps.md` §3, candidate N9). `plans/backlog/ADA_SPARK_LESSONS.md` §4 item 2 said "Whether `u8(x)` itself should trap would reverse `plans/backlog/SAFE_MODE.md:558`, so that belongs in a separate question" and planned the std methods for v0.2.75; neither the question nor the methods were filed or built. The methods are `issues/2026-12-16-integer-types-have-no-tryfrom-or-tryinto-impl.md`.
+**Status:** OPEN — surfaced 2026-12-16 by the language-feature gap audit (`~/Workspace/Yo-wt/v0273/fable/AUDIT-2026-12-16-language-feature-gaps.md` §3, candidate N9). `plans/backlog/ADA_SPARK_LESSONS.md` §4 item 2 said "Whether `u8(x)` itself should trap would reverse `plans/backlog/SAFE_MODE.md:558`, so that belongs in a separate question" and planned the std methods for v0.2.75; neither the question nor the methods were filed or built. The methods are `issues/fixed/2026-12-16-integer-types-have-no-tryfrom-or-tryinto-impl.md`.
 
 ## The question
 

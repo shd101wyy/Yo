@@ -3,7 +3,7 @@
 **Severity:** S3 — each gap has a one-line workaround (a loop, or a rebuild of the container), so no program is blocked; the cost is an asymmetry an agent hits by reflex (`d.clear()`, `s.retain(…)`).
 
 - Filed: 2026-12-16 from the language-feature gap audit (G7).
-- Status: open.
+- Status: fixed 2026-12-17 (`v0291/std-filler`, v0.2.91).
 - No duplicate for the containers. `Range.contains` is known: `plans/backlog/KOTLIN_ADOPTION_CANDIDATES.md` §3 lists it and it is still open.
 - The sweep this belongs to: RUST S2's "one PR per container (`array-list.yo`; `hash-map.yo`)" (`plans/backlog/RUST_ADOPTION_CANDIDATES.md`); only the two named modules were done.
 
@@ -53,3 +53,18 @@ Not a defect: the methods were never written. Whether each belongs on each conta
 ## Test
 
 Lands with each method, in the container's test file under `tests/collections/` (`deque.test.yo`, `hash-set.test.yo`, `btree-map.test.yo`, `priority-queue.test.yo`, `ordered-map.test.yo`) and, for `Range.contains`, in the file that owns `Range`: one row per method, including the empty and the move-only-element case for `Deque`.
+
+## Fix
+
+Fixed 2026-12-17 by `v0291/std-filler` (v0.2.91): `Deque` `with_capacity`, `clear`, `truncate`, `retain`, `extend`
+and `contains`; `HashSet` `retain` and `extend`; `BTreeMap` `clear`, `retain` and `extend`; `PriorityQueue`
+`FromIterator`, `clear` and `extend`; `OrderedMap` `FromIterator`; `Range` and `RangeInclusive` `contains`. The same
+branch fixed `HashMap.extend` over a move-only value
+(`issues/fixed/2026-12-17-hash-map-extend-over-move-only-values-is-e0901.md`).
+
+Tests: the method rows in `tests/collections/deque.test.yo`, `hash-set.test.yo`, `btree-map.test.yo`,
+`priority-queue.test.yo` and `ordered-map.test.yo`; drop counts for the new mutators in
+`tests/move-only-collections.test.yo`; `Range.contains` in `tests/prelude.test.yo`.
+
+Not in this doc's ask and still absent: `BTreeMap.entry` (its own design question), and `retain` on `PriorityQueue`
+and `OrderedMap`.

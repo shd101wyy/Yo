@@ -1,5 +1,6 @@
 pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
+{ Debug } :: import("std/fmt");
 { AllocOps, GlobalAllocator } :: import("std/allocator");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
@@ -1344,4 +1345,49 @@ test("A HashMap(String, V) is looked up by a &str: get, get_mut, contains_key, r
   mut(n) := HashMap(i64, i32).new();
   n.insert(i64(7), i32(70));
   assert(n.get(&i64(7)).copied() == .Some(i32(70)), "a non-string key looks itself up");
+});
+// ===== Eq and Debug =====
+_hm_of :: (fn(a : i32, b : i32) -> HashMap(i32, i32))({
+  mut(m) := HashMap(i32, i32).new();
+  m.insert(a, a * i32(10));
+  m.insert(b, b * i32(10));
+  m
+});
+test("HashMap is Eq whatever the insertion order", {
+  a := _hm_of(i32(1), i32(2));
+  b := _hm_of(i32(2), i32(1));
+  assert(a == b, "same entries");
+  mut(c) := _hm_of(i32(1), i32(2));
+  c.insert(i32(2), i32(99));
+  assert(a != c, "a value differs");
+  assert(a != _hm_of(i32(1), i32(3)), "a key differs");
+  mut(big) := _hm_of(i32(1), i32(2));
+  big.insert(i32(3), i32(30));
+  assert(a != big, "a superset is not equal");
+  assert(HashMap(i32, i32).new() == HashMap(i32, i32).new(), "two empty maps");
+});
+test("HashMap of Strings is Eq", {
+  mut(a) := HashMap(String, String).new();
+  a.insert(`k`, `v`);
+  mut(b) := HashMap(String, String).new();
+  b.insert(`k`, `v`);
+  assert(a == b, "equal");
+  b.insert(`k`, `w`);
+  assert(a != b, "the value changed");
+});
+test("HashMap has a Debug text", {
+  mut(m) := HashMap(String, i32).new();
+  m.insert(`a`, i32(1));
+  assert(m.debug_string() == "{a: 1}", m.debug_string());
+  assert(HashMap(String, i32).new().debug_string() == "{}", "empty");
+  text := _hm_of(i32(1), i32(2)).debug_string();
+  assert(text.len() == usize(14), "two entries: {k: v, k: v}");
+});
+test("derive over a struct with a HashMap field", {
+  _HmHolder :: struct(m : HashMap(i32, i32), n : i32);
+  derive(_HmHolder, Eq(_HmHolder), Debug);
+  a := _HmHolder(m : _hm_of(i32(1), i32(2)), n : i32(1));
+  b := _HmHolder(m : _hm_of(i32(2), i32(1)), n : i32(1));
+  assert(a == b, "derived Eq");
+  assert(a.debug_string().len() > usize(0), "derived Debug");
 });

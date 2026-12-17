@@ -57,6 +57,7 @@ pragma(Pragma.AllowUnsafe);
 { HashMap, HashMapError } :: import("./hash-map");
 { DefaultHasher, DEFAULT_KEY_0, DEFAULT_KEY_1 } :: import("../hash.yo");
 { AllocError } :: import("../allocator.yo");
+{ Debug, Formatter } :: import("../fmt/display");
 /// Ordered map preserving insertion order of keys.
 /// Keys must implement `Eq` and `Hash`.
 ///
@@ -694,6 +695,91 @@ impl(
   values : (fn(self : &Self) -> OrderedMapValues(K, V, self))(OrderedMapValues(K, V, self)(_inner : self.iter())),
   /// Each value as a `&mut V` (Rust's `values_mut()`).
   values_mut : (fn(self : &mut Self) -> OrderedMapValuesMut(K, V, self))(OrderedMapValuesMut(K, V, self)(_inner : self.iter_mut()))
+);
+/// Build an `OrderedMap(K, V)` from any iterator of `Tuple(K, V)` — the target
+/// of `it.collect(OrderedMap(K, V))`. Entries keep the order they arrive in; a
+/// later duplicate key overwrites the value and keeps the first position.
+impl(
+  generic(K : Type, V : Type),
+  where(K <: (Eq(K), Hash)),
+  OrderedMap(K, V),
+  FromIterator(
+    Elem : Tuple(K, V),
+    from_iter_new : (fn() -> Self)(
+      OrderedMap(K, V).new()
+    ),
+    from_iter_add : (fn(acc : Self, item : Tuple(K, V)) -> Self)({
+      mut(out) := acc;
+      match(
+        item,
+        (k, v) => {
+          out.insert(k, v);
+        }
+      );
+      out
+    })
+  )
+);
+/// Two maps are equal when they have the same keys with equal values, however
+/// the insertion order differs (Rust's `IndexMap`: the order is not part of
+/// equality). Compare `iter()`s to compare the order too.
+impl(
+  generic(K : Type, V : Type),
+  where(K <: (Eq(K), Hash), V <: Eq(V)),
+  OrderedMap(K, V),
+  Eq(OrderedMap(K, V))(
+    (==) : (fn(lhs : &Self, rhs : &Self) -> bool)(
+      cond(
+        !(lhs.len() == rhs.len()) => false,
+        true => {
+          (mut(i) : usize) = usize(0);
+          (mut(equal) : bool) = true;
+          n := lhs.len();
+          while((i < n) && equal, {
+            match(
+              rhs.get(&lhs._entries(i).0),
+              .Some(rv) => {
+                equal = (lhs._entries(i).1 == rv.*);
+              },
+              .None => {
+                equal = false;
+              }
+            );
+            i = (i + usize(1));
+          });
+          equal
+        }
+      )
+    )
+  )
+);
+/// `{key: value, key: value}`, in insertion order.
+impl(
+  generic(K : Type, V : Type),
+  where(K <: (Eq(K), Hash, Debug), V <: Debug),
+  OrderedMap(K, V),
+  Debug(
+    debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
+      fr := f.spec_begin("");
+      f.write_str("{");
+      n := self._entries.len();
+      (mut(i) : usize) = usize(0);
+      while(i < n, {
+        cond(
+          (i > usize(0)) => {
+            f.write_str(", ");
+          },
+          true => ()
+        );
+        K.debug_fmt(&self._entries(i).0, f);
+        f.write_str(": ");
+        V.debug_fmt(&self._entries(i).1, f);
+        i = (i + usize(1));
+      });
+      f.write_str("}");
+      f.spec_end(fr);
+    })
+  )
 );
 export(
   OrderedMap,

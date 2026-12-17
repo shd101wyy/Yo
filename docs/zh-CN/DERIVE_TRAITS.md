@@ -146,6 +146,23 @@ derive(Shape, Eq(Shape), Clone, Debug);
 
 结构体或枚举中的每个字段类型必须已经实现了要派生的特征。例如，要 `derive(Point, Eq(Point))`，类型 `i32`（用于 `x` 和 `y`）必须实现 `Eq`。内建类型（`i32`、`u8`、`bool`、`str`、`String` 等）实现了所有标准特征。
 
+可以出现在字段中的 std 类型实现了五个需要字段类型的可派生特征（`Eq`、`Ord`、`Hash`、`Default`、`Debug`）中的下列几个，并且都要求其元素、键和值类型也实现该特征：
+
+| 字段类型 | `Eq` | `Ord` | `Hash` | `Default` | `Debug` |
+| --- | --- | --- | --- | --- | --- |
+| `bool` | 是 | 是 | 是 | 是 | 是 |
+| 含 2、3 或 4 个元素的元组 | 是 | 是 | 是 | 是 | 是 |
+| `Option(T)`、`Array(T, N)`、`ArrayList(T)`、`BTreeMap(K, V)` | 是 | 是 | 是 | 是 | 是 |
+| `Result(T, E)` | 是 | 是 | 是 | 否 | 是 |
+| `&[T]` | 是 | 否 | 是 | 否 | 是 |
+| `HashMap(K, V)`、`HashSet(T)`、`Deque(T)`、`OrderedMap(K, V)` | 是 | 否 | 否 | 是 | 是 |
+| `PriorityQueue(T)` | 否 | 否 | 否 | 是 | 是 |
+| `Range(T)`、`RangeInclusive(T)` | 是 | 否 | 是 | 否 | 是 |
+
+元组按字典序比较，`ArrayList` 和 `BTreeMap` 先逐个元素比较，再比较长度。两个 `HashMap`、`HashSet` 或 `OrderedMap` 只要包含相同的条目就相等，与填入的顺序无关。含五个或更多元素的元组只有 `Clone` 和 `Copy`：这样的字段会阻止 `Eq`、`Ord`、`Hash`、`Default` 和 `Debug`，可以改用结构体或嵌套元组。
+
+这些类型的 `Debug` 文本与 Rust 一致：`Some(1)`、`None`、`Ok(1)`；列表、数组和切片是 `[1, 2, 3]`，元组是 `(1, 2)`，映射是 `{a: 1, b: 2}`，集合是 `{a, b}`，区间是 `1..3`。`PriorityQueue` 按堆内部顺序输出元素，并不是排好序的。
+
 ## 私有字段
 
 派生的实现会读取每一个字段，派生的 `Clone` 还会用它们构造值。因此带有 `_` 私有字段的类型只能在声明它的模块、或同一目录下的兄弟模块中派生。在其他地方，`derive` 会在 `derive` 处报 `E0405`，并指出该字段：
@@ -181,7 +198,7 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-上面的要求对容器同样适用。`ArrayList` 实现了 `Eq`、`Clone` 和 `Display`，但没有实现 `Hash`、`Ord` 和 `Debug`，所以这三个特征无法为 `Node` 派生：`Ord` 和 `Debug` 在 `derive` 这一行就会报错，而 `Hash` 在这一行会被接受，直到第一次调用 `hash` 时才报错（`No method "hash" on ArrayList(Self)`）。
+上面的要求对容器同样适用：`ArrayList` 实现了 `Eq`、`Ord`、`Hash`、`Clone`、`Display` 和 `Debug`，所以这些特征都可以为 `Node` 派生。缺少某个特征的容器会阻止持有它的类型派生该特征：`HashSet` 没有 `Ord`，所以带有 `HashSet` 字段的类型不能派生 `Ord`。
 
 在这种形态上同样可以派生 `Clone`：`derive(Node, Clone)` 让克隆得到自己的 `children` 列表，而直接复制一个 `Node` 则通过句柄共享这个列表。
 

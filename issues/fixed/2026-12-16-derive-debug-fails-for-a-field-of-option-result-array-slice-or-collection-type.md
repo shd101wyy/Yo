@@ -3,9 +3,9 @@
 **Severity:** S2 — an agent's first `derive(T, Debug)` on a real struct is rejected: the error is raised inside the generated `impl`, names a method (`debug_fmt`) the user never wrote, and the only repair is to write the `Debug` impl by hand.
 
 - Filed: 2026-12-16 from the language-feature gap audit (G1; `~/Workspace/Yo-wt/v0273/fable/AUDIT-2026-12-16-language-feature-gaps.md`).
-- Status: open.
+- Status: fixed 2026-12-17 (part 1, the impls; `v0291/std-filler`, v0.2.91); part 2 is filed separately (see Fix).
 - No duplicate: `issues/fixed/2026-11-29-a-derive-over-a-box-rc-or-arc-field-finds-no-impl-on-the-handle.md` fixed the same error for `Box`, `Rc` and `Arc` fields; `Option` and the rest were never filed.
-- Related: `issues/2026-12-16-tuples-implement-no-eq-ord-hash-default-or-debug.md` (the tuple column of the same table) and `issues/2026-12-16-std-containers-and-bool-lack-eq-ord-hash-and-default-impls.md` (the other trait columns).
+- Related: `issues/fixed/2026-12-16-tuples-implement-no-eq-ord-hash-default-or-debug.md` (the tuple column of the same table) and `issues/fixed/2026-12-16-std-containers-and-bool-lack-eq-ord-hash-and-default-impls.md` (the other trait columns).
 
 ## Reproducer
 
@@ -62,3 +62,19 @@ Two parts, only the first is a defect in the derive's design:
 ## Test
 
 Lands with the fix: rows in `tests/derive.test.yo` deriving `Debug` over a struct with one field of each type above and comparing the formatted text, plus one `tests/cli-cases/` golden for the diagnostic of part 2 on a field type that stays without `Debug`.
+
+## Fix
+
+Part 1 fixed 2026-12-17 by `v0291/std-filler` (v0.2.91): `Debug` impls for `Option`, `Result`, `Array(T, N)`, `&[T]`,
+`Range`, `RangeInclusive`, `ArrayList`, `Deque`, `HashMap`, `HashSet`, `BTreeMap`, `PriorityQueue` and `OrderedMap`
+(`std/fmt/display.yo` and each collection module), with Rust's shapes (`Some(1)`, `[1, 2]`, `{a: 1}`, `{a, b}`,
+`1..3`); tuples of 2 to 4 elements get theirs from the same branch (the tuple doc). `derive(T, Debug)` over a struct
+holding any of them compiles, and `` `${o:?}` `` formats one directly. `docs/{en-US,zh-CN}/DERIVE_TRAITS.md` carry the
+coverage table.
+
+Tests: `tests/fmt-display.test.yo` ("derive(Debug) over Option, tuple, array and Result fields", and a `Debug` row per
+type), and the "has a Debug text" and "derive over a struct with a … field" rows in `tests/collections/*.test.yo`.
+
+Part 2, the diagnostic, is not fixed: a field type with no `Debug` impl still reports E0610 inside the generated text.
+It is filed on its own as
+`issues/2026-12-17-a-derive-over-a-field-with-no-impl-is-reported-inside-the-generated-text.md`.
