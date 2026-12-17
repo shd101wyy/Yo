@@ -118,12 +118,22 @@ An enum payload's sort is not carried from its type to the term.
 `issues/2026-12-11-the-verifier-encodes-a-from-int-literal-divisor-at-the-wrong-bit-width.md` has the same
 symptom as the first shape, a divisor at one bit, with another cause.
 
-## Status
+## Fix
 
-Open. A fix carries the payload's sort: on `Proj`, or looked up from the datatype's declaration, so
-`_term_width` answers the payload's width; and a payload type with no sort is a subset error where the value is
-used, not an `Int` accessor. It needs a `tests/spec` case with each reproducer that proves, and a twin of the
-first whose index is not known to be below `xs.len()` that is still `refuted`.
+Fixed on `v0291/s2-verifier` (v0.2.91), in `src/verifier/terms.yo` and `src/verifier/vc.yo`:
 
-No test is added with this filing: it came with a docs-only PR (#2468), and the `tests/spec` cases above,
-which fail today, land with the fix.
+- **The width.** `VcTermNode.Proj` carries `sort : Option(VcSort)`. A `match` arm's pattern projects an enum
+  payload with the accessor's declared sort (`ctx.acc_sorts`, filled by `_note_enum_datatype`), and a list's or
+  string's `len` with `(_ BitVec 64)`. `_term_width` reads the width from it, so `_idx64` zero-extends the
+  binder of `.Some(i)` from 64 bits and `_nonzero_term` builds a 64-bit zero; `_vc_term_sort` prefers it too.
+- **The declaration.** `_note_enum_datatype` declares a payload through `_payload_sort`: the payload type's
+  own sort, else for a shared reference `&T` the sort of `T`, which is how the walk reads the payload (as it
+  reads a `&T` parameter). A `&mut T` payload, or any other payload with no sort, is still declared over
+  `Int` so the datatype stays well formed, but a pattern that binds it is now a subset error ("a binding of
+  an enum payload whose type the verifier does not model") instead of a `solver-error`.
+
+Tests: `tests/spec/fixtures/valid/enum-payload-sort.yo` holds both reproducers (`at_payload`, `by_payload`,
+`len_of`), each `ok` in both modes (the both-modes sweep); `tests/spec/fixtures/negative/enum-payload-index-unbounded.yo`
+is the first one's twin with no bound on the index, `refuted` with `o = (… Some #x0000000000000000)` and an
+empty `xs`. `tests/internal/verifier-negative.test.yo` ("an enum payload carries its sort: …") asserts both.
+Before the fix the valid fixture's three functions were `solver-error`.
