@@ -88,3 +88,32 @@ Committed with this doc, both for an OPEN bug:
   PINS today's behaviour (`guard silent`, rc 0) with `env=YO_ASYNC_STRICT=1`,
   so the fix shows up as its GOLDEN-DIFF. The fix re-records it to the panic
   line and rc 1, and moves this doc to `issues/fixed/`.
+
+## Corpus note (2026-12-17)
+
+A second shape of the same hazard, found by the Silk study (`plans/backlog/SILK_ADOPTION_CANDIDATES.md` §8, F5, probe `p5`): a plain helper that calls `io.await` (a blocking await, per the pack), called from an `io.async` body.
+
+```yo
+{ println } :: import("std/fmt");
+{ yield_now } :: import("std/async/waker");
+
+// A plain helper that awaits: per the pack, this await blocks the thread.
+helper :: (fn(io : Io) -> i32)({
+  io.await(yield_now(io));
+  i32(1)
+});
+
+task :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    helper(io) + i32(1)
+  })
+);
+
+main :: (fn(io : Io) -> unit)({
+  v := io.await(task(io));
+  println(`${v}`);
+});
+export(main);
+```
+
+`yo check` is clean, and compiled and run it prints `2` (rc 0), with no `YO_ASYNC_STRICT` set. Neither check nor codegen rejects the await; K6 (`plans/backlog/KOTLIN_ADOPTION_CANDIDATES.md`) plans the static proof for task bodies, and the study's SK1 adds a `Drop` body and a closure-door callback as roots. This program does not deadlock (the awaited future is ready at once), so it is a corpus entry for the K6 check, not a second bug.
