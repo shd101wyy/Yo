@@ -87,11 +87,11 @@ _c_len_2 :: (fn(xs : &ArrayList(ComptimeFnCacheEntry)) -> usize)(xs.len());
 // instead of cloning each bucket's whole `caches` list to read its id.
 /// The index of `fid`'s bucket, compared in place.
 _cfc_bucket_index :: (fn(fid : &String) -> Option(usize))(
-  g_comptime_fn_caches.with({ want : fid.clone() }(xs) => {
+  g_comptime_fn_caches.with({ want : &fid.* }(xs) => {
     (found : Option(usize)) = Option(usize).None;
     (i : usize) = usize(0);
     while((i < xs.len()) && found.is_none(), {
-      if(xs(i).func_id == want, {
+      if(xs(i).func_id == want.*, {
         found = Option(usize).Some(i);
       });
       i = (i + usize(1));
@@ -1266,43 +1266,45 @@ evaluate_comptime_fn_call :: (
   cached_result := Option(EvalValue).None;
   (cached_hit_args : Option(ArrayList(EvalValue))) = Option(ArrayList(EvalValue)).None;
   if(should_cache, {
-    match(
-      g_comptime_fn_caches.with(xs => xs.get(the_entry_idx).cloned()),
-      .Some(entry) => {
-        for(&entry.caches, cache => {
-          if(cached_result.is_none(), {
-            if(cache.arg_values.len() == all_arg_vals.len(), {
-              (args_match : bool) = true;
-              (ami : usize) = usize(0);
-              n_av := all_arg_vals.len();
-              while((ami < n_av) && args_match, {
-                match(
-                  cache.arg_values.get(ami).cloned(),
-                  .Some(cached_av) => match(
-                    all_arg_vals.get(ami).cloned(),
-                    .Some(given_av) => {
-                      args_match = _ctfe_args_equal(&cached_av, &given_av);
-                    },
-                    .None => {
-                      args_match = false;
-                    }
-                  ),
-                  .None => {
-                    args_match = false;
-                  }
-                );
-                ami = (ami + usize(1));
-              });
-              if(args_match, {
-                cached_result = Option(EvalValue).Some(Rc.clone(cache.value));
-                cached_hit_args = Option(ArrayList(EvalValue)).Some(cache.arg_values.clone());
-              });
-            });
-          });
+    // The bucket is read in place, one argument handle at a time, and no
+    // borrow is held across `_ctfe_args_equal`: a copy of the whole bucket
+    // (every memo entry's argument list) per call was this lookup's cost.
+    // Its length is taken here, as the copy's was; a nested call appends its
+    // temporary entry at the end and drops it before returning, so the first
+    // `n_caches` entries are the ones a copy taken now would hold.
+    n_caches := g_comptime_fn_caches.with({ the_entry_idx }(xs) => match(xs.get(the_entry_idx), .Some(be) => be.caches.len(), .None => usize(0)));
+    (ci : usize) = usize(0);
+    while((ci < n_caches) && cached_result.is_none(), {
+      n_cav := g_comptime_fn_caches.with({ the_entry_idx, ci }(xs) => xs(the_entry_idx).caches(ci).arg_values.len());
+      if(n_cav == all_arg_vals.len(), {
+        (args_match : bool) = true;
+        (ami : usize) = usize(0);
+        n_av := all_arg_vals.len();
+        while((ami < n_av) && args_match, {
+          match(
+            g_comptime_fn_caches.with({ the_entry_idx, ci, ami }(xs) => xs(the_entry_idx).caches(ci).arg_values.get(ami).cloned()),
+            .Some(cached_av) => match(
+              all_arg_vals.get(ami).cloned(),
+              .Some(given_av) => {
+                args_match = _ctfe_args_equal(&cached_av, &given_av);
+              },
+              .None => {
+                args_match = false;
+              }
+            ),
+            .None => {
+              args_match = false;
+            }
+          );
+          ami = (ami + usize(1));
         });
-      },
-      .None => ()
-    );
+        if(args_match, {
+          cached_result = Option(EvalValue).Some(g_comptime_fn_caches.with({ the_entry_idx, ci }(xs) => Rc.clone(xs(the_entry_idx).caches(ci).value)));
+          cached_hit_args = Option(ArrayList(EvalValue)).Some(g_comptime_fn_caches.with({ the_entry_idx, ci }(xs) => xs(the_entry_idx).caches(ci).arg_values.clone()));
+        });
+      });
+      ci = (ci + usize(1));
+    });
   });
   // A trait instantiated over other origins than the memo's first call
   // (`Tr(&T)` after `Tr(&(T, p))`): the memo compares types with origins
