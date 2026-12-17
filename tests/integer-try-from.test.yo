@@ -1,0 +1,99 @@
+{ assert } :: import("std/assert");
+{ AnyError } :: import("std/error");
+// Every ordered pair of the ten integer types has a `TryFrom` and a `TryInto`
+// impl (std/prelude.yo). The value converts when it fits and is
+// `TryFromIntError.OutOfRange` when it does not. With several `TryFrom` impls on
+// one integer, the source is named through the witness: `(u8 <: TryFrom(i32)).try_from(n)`
+// (issues/2026-12-17-static-from-or-try-from-on-an-integer-with-several-impls-picks-the-first-impl.md).
+test("i32 to u8 at the boundaries", {
+  assert((u8 <: TryFrom(i32)).try_from(i32(-1)).is_err(), "-1 is below u8");
+  assert((u8 <: TryFrom(i32)).try_from(i32(0)).is_ok(), "0 fits");
+  assert((u8 <: TryFrom(i32)).try_from(i32(255)).is_ok(), "255 fits");
+  assert((u8 <: TryFrom(i32)).try_from(i32(256)).is_err(), "256 is above u8");
+  assert((u8 <: TryFrom(i32)).try_from(i32(300)).is_err(), "300 is above u8");
+  match(
+    (u8 <: TryFrom(i32)).try_from(i32(200)),
+    .Ok(v) => assert(v == u8(200), "the converted value"),
+    .Err(_) => assert(false, "200 fits")
+  );
+  match(
+    (u8 <: TryFrom(i32)).try_from(i32(300)),
+    .Ok(_) => assert(false, "300 does not fit"),
+    .Err(e) => assert(e == TryFromIntError.OutOfRange, "the error is OutOfRange")
+  );
+});
+test("u64 to i64 at i64 MAX", {
+  assert((i64 <: TryFrom(u64)).try_from(u64(9223372036854775807)).is_ok(), "i64 MAX fits");
+  assert((i64 <: TryFrom(u64)).try_from(u64(9223372036854775808)).is_err(), "i64 MAX + 1 does not");
+  assert((i64 <: TryFrom(u64)).try_from(u64(18446744073709551615)).is_err(), "u64 MAX does not");
+  match(
+    (i64 <: TryFrom(u64)).try_from(u64(9223372036854775807)),
+    .Ok(v) => assert(v == i64(9223372036854775807), "the value is kept"),
+    .Err(_) => assert(false, "fits")
+  );
+});
+test("i64 to u64 and u32: the sign decides", {
+  assert((u64 <: TryFrom(i64)).try_from(i64(-1)).is_err(), "-1 is below u64");
+  assert((u64 <: TryFrom(i64)).try_from(i64(0)).is_ok(), "0 fits u64");
+  assert((u64 <: TryFrom(i64)).try_from(i64(9223372036854775807)).is_ok(), "i64 MAX fits u64");
+  assert((u32 <: TryFrom(i64)).try_from(i64(4294967295)).is_ok(), "u32 MAX fits");
+  assert((u32 <: TryFrom(i64)).try_from(i64(4294967296)).is_err(), "u32 MAX + 1 does not");
+  assert((usize <: TryFrom(i32)).try_from(i32(-5)).is_err(), "a negative is not a usize");
+});
+test("signed narrowing at the minimum and the maximum", {
+  assert((i8 <: TryFrom(i64)).try_from(i64(-128)).is_ok(), "i8 MIN fits");
+  assert((i8 <: TryFrom(i64)).try_from(i64(-129)).is_err(), "i8 MIN - 1 does not");
+  assert((i8 <: TryFrom(i64)).try_from(i64(127)).is_ok(), "i8 MAX fits");
+  assert((i8 <: TryFrom(i64)).try_from(i64(128)).is_err(), "i8 MAX + 1 does not");
+  assert((i16 <: TryFrom(i32)).try_from(i32(-32768)).is_ok(), "i16 MIN fits");
+  assert((i16 <: TryFrom(i32)).try_from(i32(-32769)).is_err(), "i16 MIN - 1 does not");
+  match(
+    (i8 <: TryFrom(i64)).try_from(i64(-128)),
+    .Ok(v) => assert(v == i8(-128), "i8 MIN is kept"),
+    .Err(_) => assert(false, "fits")
+  );
+  min64 := (i64(-9223372036854775807) - i64(1));
+  assert((i64 <: TryFrom(i64)).try_from(min64).is_ok(), "i64 MIN converts to itself");
+  assert((i32 <: TryFrom(i64)).try_from(min64).is_err(), "i64 MIN does not fit i32");
+});
+test("widening and the identity always succeed", {
+  assert((i64 <: TryFrom(i8)).try_from(i8(-128)).is_ok(), "i8 to i64");
+  assert((u64 <: TryFrom(u8)).try_from(u8(255)).is_ok(), "u8 to u64");
+  assert((i32 <: TryFrom(u16)).try_from(u16(65535)).is_ok(), "u16 to i32");
+  assert((u8 <: TryFrom(u8)).try_from(u8(7)).is_ok(), "u8 to u8");
+  assert((isize <: TryFrom(i16)).try_from(i16(-3)).is_ok(), "i16 to isize");
+});
+test("try_into names the target type", {
+  n := i32(300);
+  assert(n.try_into(u8).is_err(), "300 does not fit u8");
+  assert(n.try_into(i64).is_ok(), "300 fits i64");
+  assert(n.try_into(u16).is_ok(), "300 fits u16");
+  m := i64(-1);
+  assert(m.try_into(usize).is_err(), "-1 is not a usize");
+  match(
+    u64(42).try_into(u8),
+    .Ok(v) => assert(v == u8(42), "the value is kept"),
+    .Err(_) => assert(false, "42 fits")
+  );
+});
+test("the error is Display, Debug and Error", {
+  e := TryFromIntError.OutOfRange;
+  assert(e.to_string() == "out of range integral type conversion attempted", "Display");
+  assert(e.debug_string() == "TryFromIntError.OutOfRange", "Debug");
+  copy := e.clone();
+  assert(copy == e, "Clone and Eq");
+});
+_narrow_to_u8 :: (fn(n : i32) -> Result(u8, TryFromIntError))({
+  v := try(n.try_into(u8));
+  .Ok(v)
+});
+_narrow_to_any :: (fn(n : i32) -> Result(u8, AnyError))({
+  v := try(n.try_into(u8));
+  .Ok(v)
+});
+test("try passes the error on", {
+  assert(_narrow_to_u8(i32(7)).is_ok(), "fits");
+  assert(_narrow_to_u8(i32(700)).is_err(), "does not fit");
+  assert(_narrow_to_any(i32(7)).is_ok(), "fits, AnyError");
+  assert(_narrow_to_any(i32(700)).is_err(), "does not fit, AnyError");
+});

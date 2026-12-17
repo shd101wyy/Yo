@@ -846,6 +846,11 @@ impl(
     )
   )
 );
+/// `TryFromIntError` (the prelude's, from the integer `TryFrom` impls).
+impl(
+  TryFromIntError,
+  Display(fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(f.write_str("out of range integral type conversion attempted")))
+);
 impl(
   ParseBoolError,
   Display(fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(f.write_str("provided string was not `true` or `false`")))
@@ -976,4 +981,229 @@ impl(
 impl(
   unit,
   Debug(debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(self.fmt(f)))
+);
+// ============================================================================
+// Debug for Option, Result, tuples, ranges and the sequence types: the shapes
+// Rust's `{:?}` prints, so `derive(Debug)` over a struct with such a field
+// writes `P(Some(1), [1, 2], (3, 4))`. A composite writes its parts between
+// `spec_begin("")` and `spec_end`, each part under an empty spec, as the
+// `Display` impls above do.
+// ============================================================================
+/// `Option(T)` is `Some(<value>)` or `None`.
+impl(
+  generic(T : Type),
+  where(T <: Debug),
+  Option(T),
+  Debug(
+    debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
+      fr := f.spec_begin("");
+      match(
+        self,
+        .Some(value) => {
+          f.write_str("Some(");
+          T.debug_fmt(value, f);
+          f.write_str(")");
+        },
+        .None => f.write_str("None")
+      );
+      f.spec_end(fr);
+    })
+  )
+);
+/// `Result(T, E)` is `Ok(<value>)` or `Err(<error>)`.
+impl(
+  generic(T : Type, E : Type),
+  where(T <: Debug, E <: Debug),
+  Result(T, E),
+  Debug(
+    debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
+      fr := f.spec_begin("");
+      match(
+        self,
+        .Ok(value) => {
+          f.write_str("Ok(");
+          T.debug_fmt(value, f);
+          f.write_str(")");
+        },
+        .Err(error) => {
+          f.write_str("Err(");
+          E.debug_fmt(error, f);
+          f.write_str(")");
+        }
+      );
+      f.spec_end(fr);
+    })
+  )
+);
+/// `ArrayList(T)` is `[a, b, c]`.
+impl(
+  generic(T : Type),
+  where(T <: Debug),
+  ArrayList(T),
+  Debug(
+    debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
+      fr := f.spec_begin("");
+      f.write_str("[");
+      (mut(i) : usize) = usize(0);
+      n := self.len();
+      while(i < n, {
+        cond(
+          (i > usize(0)) => {
+            f.write_str(", ");
+          },
+          true => ()
+        );
+        T.debug_fmt(&self(i), f);
+        i = (i + usize(1));
+      });
+      f.write_str("]");
+      f.spec_end(fr);
+    })
+  )
+);
+/// `Array(T, N)` is `[a, b, c]`.
+impl(
+  generic(T : Type, N : usize),
+  where(T <: Debug),
+  Array(T, N),
+  Debug(
+    debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
+      fr := f.spec_begin("");
+      f.write_str("[");
+      (mut(i) : usize) = usize(0);
+      while(i < N, {
+        cond(
+          (i > usize(0)) => {
+            f.write_str(", ");
+          },
+          true => ()
+        );
+        T.debug_fmt(&self(i), f);
+        i = (i + usize(1));
+      });
+      f.write_str("]");
+      f.spec_end(fr);
+    })
+  )
+);
+/// A slice `[T]` is `[a, b, c]`.
+impl(
+  generic(T : Type),
+  where(T <: Debug),
+  [T],
+  Debug(
+    debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
+      fr := f.spec_begin("");
+      f.write_str("[");
+      n := __yo_slice_len(self);
+      p := __yo_slice_ptr(self);
+      (mut(i) : usize) = usize(0);
+      while(i < n, {
+        cond(
+          (i > usize(0)) => {
+            f.write_str(", ");
+          },
+          true => ()
+        );
+        // SAFETY: `i < n`, so the element is inside the slice, which the
+        // `&Self` receiver keeps alive.
+        T.debug_fmt(&unsafe(__yo_ptr_add(&p, i)).*, f);
+        i = (i + usize(1));
+      });
+      f.write_str("]");
+      f.spec_end(fr);
+    })
+  )
+);
+/// `Range(T)` is `start..end`, `RangeInclusive(T)` is `start..=end`.
+impl(
+  generic(T : Type),
+  where(T <: Debug),
+  Range(T),
+  Debug(
+    debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
+      fr := f.spec_begin("");
+      T.debug_fmt(&self.start, f);
+      f.write_str("..");
+      T.debug_fmt(&self.end, f);
+      f.spec_end(fr);
+    })
+  )
+);
+impl(
+  generic(T : Type),
+  where(T <: Debug),
+  RangeInclusive(T),
+  Debug(
+    debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
+      fr := f.spec_begin("");
+      T.debug_fmt(&self.start, f);
+      f.write_str("..=");
+      T.debug_fmt(&self.end, f);
+      f.spec_end(fr);
+    })
+  )
+);
+/// A 2-tuple is `(a, b)`.
+impl(
+  generic(A : Type, B : Type),
+  where(A <: Debug, B <: Debug),
+  Tuple(A, B),
+  Debug(
+    debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
+      fr := f.spec_begin("");
+      f.write_str("(");
+      A.debug_fmt(&self.0, f);
+      f.write_str(", ");
+      B.debug_fmt(&self.1, f);
+      f.write_str(")");
+      f.spec_end(fr);
+    })
+  )
+);
+/// A 3-tuple is `(a, b)`.
+impl(
+  generic(A : Type, B : Type, C : Type),
+  where(A <: Debug, B <: Debug, C <: Debug),
+  Tuple(A, B, C),
+  Debug(
+    debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
+      fr := f.spec_begin("");
+      f.write_str("(");
+      A.debug_fmt(&self.0, f);
+      f.write_str(", ");
+      B.debug_fmt(&self.1, f);
+      f.write_str(", ");
+      C.debug_fmt(&self.2, f);
+      f.write_str(")");
+      f.spec_end(fr);
+    })
+  )
+);
+/// A 4-tuple is `(a, b)`.
+impl(
+  generic(A : Type, B : Type, C : Type, D : Type),
+  where(A <: Debug, B <: Debug, C <: Debug, D <: Debug),
+  Tuple(A, B, C, D),
+  Debug(
+    debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
+      fr := f.spec_begin("");
+      f.write_str("(");
+      A.debug_fmt(&self.0, f);
+      f.write_str(", ");
+      B.debug_fmt(&self.1, f);
+      f.write_str(", ");
+      C.debug_fmt(&self.2, f);
+      f.write_str(", ");
+      D.debug_fmt(&self.3, f);
+      f.write_str(")");
+      f.spec_end(fr);
+    })
+  )
+);
+/// `Debug` for `TryFromIntError`: the variant, as `derive(Debug)` writes an
+/// enum.
+impl(
+  TryFromIntError,
+  Debug(debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(f.write_str("TryFromIntError.OutOfRange")))
 );

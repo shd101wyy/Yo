@@ -32,6 +32,7 @@
 pragma(Pragma.AllowUnsafe);
 { ArrayList } :: import("./array-list");
 { assert } :: import("../assert");
+{ Debug, Formatter } :: import("../fmt/display");
 import("../string");
 // Internal result from binary search.
 _FindResult :: struct(idx : usize, found : bool);
@@ -612,6 +613,103 @@ impl(
   values : (fn(self : &Self) -> BTreeMapValues(K, V, self))(BTreeMapValues(K, V, self)(_inner : self.iter())),
   /// Each value as a `&mut V` (Rust's `values_mut()`).
   values_mut : (fn(self : &mut Self) -> BTreeMapValuesMut(K, V, self))(BTreeMapValuesMut(K, V, self)(_inner : self.iter_mut()))
+);
+impl(
+  generic(K : Type, V : Type),
+  BTreeMap(K, V),
+  /// Drop every entry, keeping the entry array's allocation — Rust's
+  /// `BTreeMap::clear`.
+  clear : (fn(self : &mut Self) -> unit)(self._entries.clear()),
+  /// Keep the entries `keep(key, value)` answers `true` for and drop the rest,
+  /// in key order — Rust's `BTreeMap::retain`. The survivors stay sorted.
+  retain : (fn(self : &mut Self, keep : &mut Impl(FnMut(k : &K, v : &V) -> bool)) -> unit)(
+    self._entries.retain(&mut ({ keep : &mut keep.* }(e : &Tuple(K, V)) => keep(&e.0, &e.1)))
+  ),
+  /// Insert every entry of `iterable`, overwriting on a duplicate key — Rust's
+  /// `Extend`. Takes anything that implements `IntoIterator` over
+  /// `Tuple(K, V)` (see `HashMap.extend`).
+  extend : (
+    fn(
+      generic(I : Type),
+      self : &mut Self,
+      sink(iterable) : I,
+      where(K <: Ord(K), I <: IntoIterator(Item := Tuple(K, V)))
+    ) -> unit
+  )({
+    mut(it) := iterable.into_iter();
+    while(true, {
+      match(
+        it.next(),
+        .None => {
+          break;
+        },
+        .Some((k, v)) => {
+          self.insert(k, v);
+        }
+      );
+    });
+  })
+);
+/// Two maps are equal when their entries are, in key order: the same keys with
+/// equal values.
+impl(
+  generic(K : Type, V : Type),
+  where(K <: Eq(K), V <: Eq(V)),
+  BTreeMap(K, V),
+  Eq(BTreeMap(K, V))(
+    (==) : (fn(lhs : &Self, rhs : &Self) -> bool)(lhs._entries == rhs._entries)
+  )
+);
+/// The order of the entry lists: key by key in ascending order, the value
+/// breaking a tie, then the shorter map first.
+impl(
+  generic(K : Type, V : Type),
+  where(K <: (Eq(K), Ord(K)), V <: (Eq(V), Ord(V))),
+  BTreeMap(K, V),
+  Ord(BTreeMap(K, V))(
+    (<) : (fn(lhs : &Self, rhs : &Self) -> bool)(lhs._entries < rhs._entries),
+    (<=) : (fn(lhs : &Self, rhs : &Self) -> bool)(lhs._entries <= rhs._entries),
+    (>) : (fn(lhs : &Self, rhs : &Self) -> bool)(lhs._entries > rhs._entries),
+    (>=) : (fn(lhs : &Self, rhs : &Self) -> bool)(lhs._entries >= rhs._entries),
+    cmp : (fn(lhs : &Self, rhs : &Self) -> Ordering)(ArrayList(Tuple(K, V)).cmp(&lhs._entries, &rhs._entries))
+  )
+);
+/// Hash the entries in key order, so equal maps hash alike.
+impl(
+  generic(K : Type, V : Type),
+  where(K <: Hash, V <: Hash),
+  BTreeMap(K, V),
+  Hash(
+    hash : (fn(generic(H : Type), self : &Self, hasher : &mut H, where(H <: Hasher)) -> unit)(self._entries.hash(hasher))
+  )
+);
+/// `{key: value, key: value}`, in key order.
+impl(
+  generic(K : Type, V : Type),
+  where(K <: Debug, V <: Debug),
+  BTreeMap(K, V),
+  Debug(
+    debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
+      fr := f.spec_begin("");
+      f.write_str("{");
+      n := self._entries.len();
+      (mut(i) : usize) = usize(0);
+      while(i < n, {
+        cond(
+          (i > usize(0)) => {
+            f.write_str(", ");
+          },
+          true => ()
+        );
+        K.debug_fmt(&self._entries(i).0, f);
+        f.write_str(": ");
+        V.debug_fmt(&self._entries(i).1, f);
+        i = (i + usize(1));
+      });
+      f.write_str("}");
+      f.spec_end(fr);
+    })
+  )
 );
 export(
   BTreeMap,
