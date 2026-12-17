@@ -43,8 +43,8 @@ At the call `clamp_body(x)` the walk assumes the callee's `ensures`, and transla
 
 ## Fix
 
-CV-1b (v0.2.90, lane `cv1b`): the caller owes `accepts` at each `c.resume(a)` and assumes `yields` and `completes` in the matching arm, so the clause is no longer translated as a call. Until then a narrower fix would name CV-1b at the call; it is not worth doing apart from CV-1b, which replaces the path.
+COROUTINES CV-1b (v0.2.90, lane `cv1b`). At a call to a function whose `ensures` holds per-step clauses, `_callee_call_term` in `src/verifier/vc.yo` leaves `accepts`, `yields` and `completes` out of the facts it assumes and records the coroutine the call hands back under the call's result term (`coro_values`). `c.resume(a)` on that coroutine (`_coro_resume_term`) owes each `accepts` clause of `a` and puts `.Yielded(v) ⇒ yields(a, v)` and `.Complete(r) ⇒ completes(a, r)` on the path for the state it returns (`_coro_state_facts`), so no clause is translated as a call. The creating function's own task proves the clauses at the steps of its body.
 
 ## Test
 
-Lands with the fix: the `t01` fixture `tests/generators/spec/coro-handler-ends-early.yo` (`tests/generators/spec.tsv`) moves to `tests/spec/fixtures/negative/` with a case in `tests/internal/verifier-negative.test.yo` that expects `clamp` refuted and `clamp_answered` `ok`. Today both are `subset-error` with the text above.
+`tests/spec/fixtures/negative/coro-handler-ends-early.yo` (LH-4's `t01`, moved from `tests/generators/spec/`; `tests/generators/spec.tsv`) and its case in `tests/internal/verifier-negative.test.yo`: `clamp_body` proves its three clauses, `clamp_answered` proves from `completes`, and `clamp` is refuted at its `ensures`. Before the fix all three were `subset-error` with the text above.

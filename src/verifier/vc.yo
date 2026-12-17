@@ -37,6 +37,8 @@ pragma(Pragma.AllowUnsafe);
   BF_GEN,
   BF_YIELD,
   BF_YIELDS,
+  BF_ACCEPTS,
+  BF_COMPLETES,
   ast_expr_id,
   ast_expr_token,
   ast_expr_text,
@@ -54,7 +56,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../expr.yo");
 { TokenKind } :: import("../token.yo");
 { lookup_method_callee_value, lookup_lowering, ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to, expr_info_adopt_env } :: import("../expr-info.yo");
-{ TypeValue, TypeValueNode, t_refine_inner, no_types, no_labels, SharedList, t_slot_is_mut_ref, fn_param_slots, fn_result_slot } :: import("../types/definitions.yo");
+{ TypeValue, TypeValueNode, t_refine_inner, no_types, no_labels, SharedList, t_slot_is_mut_ref, fn_param_slots, fn_result_slot, t_slot_is_borrow, t_slot_pointee } :: import("../types/definitions.yo");
 { _result_origin_roots } :: import("../evaluator/values/impl.yo");
 { canonical_module_path } :: import("../utils.yo");
 { unique_box_payload_type } :: import("../types/guards.yo");
@@ -83,8 +85,10 @@ pragma(Pragma.AllowUnsafe);
 { trait_member_is_observer } :: import("../evaluator/values/type-trait-methods.yo");
 { resolve_assoc_type_for_target } :: import("../evaluator/trait-checking.yo");
 /// GENERATORS G15b: the `gen` expression a function's body ends in, the
-/// generator whose `yield`s owe its `yields` clauses.
-{ yields_body_gen_call, gen_type_info_of } :: import("../evaluator/builtins/gen.yo");
+/// generator whose `yield`s owe its `yields` clauses; COROUTINES CV-1b: the
+/// `coro` expression, whose steps owe its `accepts`, `yields` and
+/// `completes` clauses.
+{ yields_body_gen_call, coro_body_call, gen_type_info_of } :: import("../evaluator/builtins/gen.yo");
 { get_func_type } :: import("../function-value.yo");
 { RefCell } :: import("std/sync/refcell");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
@@ -111,6 +115,7 @@ _c_len_3 :: (fn(xs : &ArrayList(String)) -> usize)(xs.len());
   get_func_requires_exprs,
   get_func_ensures_exprs,
   has_func_gen_body,
+  has_func_coro_body,
   get_func_return_label,
   get_func_decreases_expr,
   get_func_refined_params,
@@ -960,7 +965,10 @@ GenSource :: struct(
   params : ArrayList(String),
   args : ArrayList(VcTerm),
   clauses : ArrayList(AstExpr),
-  made_by_gen : bool
+  made_by_gen : bool,
+  /// A coroutine's (COROUTINES CV-1b): the sort of its resume argument,
+  /// its referent's at a reference `R` (`_coro_resume_sort`).
+  (arg_sort : Option(VcSort)) ?= Option(VcSort).None
 );
 derive(GenSource, Clone);
 /// The result of `f(args).next()` (`_gen_next_term`): its fresh term, the
@@ -974,6 +982,17 @@ derive(GenItem, Clone);
 /// satisfies.
 GenLoop :: struct(elem_name : String, elem_sort : VcSort, source : GenSource);
 derive(GenLoop, Clone);
+/// COROUTINES CV-1b (plans/backlog/COROUTINES.md §6): a per-step clause of a
+/// function whose body ends in a `coro` expression, in parts: its kind
+/// (`BF_ACCEPTS`, `BF_YIELDS` or `BF_COMPLETES`), the names its binders bind
+/// (`a_name`, the resume's argument; `v_name`, the value that leaves; empty
+/// for `_` and for the binder a form does not have) and `P`.
+StepClause :: struct(kind : String, a_name : String, v_name : String, pred : AstExpr);
+derive(StepClause, Clone);
+/// The ghost binding of the argument of the resume in progress in a `coro`
+/// body the walk proves (COROUTINES CV-1b): set where the body starts and
+/// where each `yield` resumes, havocked at a loop head a `yield` reaches.
+_CORO_ARG_CUR :: "__yo_coro_arg_cur";
 VcCtx :: struct(
   table : ExprInfoTable,
   fn_name : String,
@@ -1150,7 +1169,32 @@ VcCtx :: struct(
   /// applies (`_gen_held`).
   gen_values : HashMap(String, GenSource),
   /// The items of the `f(args).next()` calls walked so far.
-  gen_items : ArrayList(GenItem)
+  gen_items : ArrayList(GenItem),
+  /// COROUTINES CV-1b: this function's per-step clauses and, each, its
+  /// index among the `ensures` (`accepts#K`, `yields#K`, `completes#K`),
+  /// when its body ends in a `coro` expression: the coroutine whose steps
+  /// owe them (`own_coro`, walked by `_coro_term`).
+  own_steps : ArrayList(AstExpr),
+  own_steps_idx : ArrayList(usize),
+  own_coro : Option(AstExpr),
+  /// > 0 inside that coroutine's body: a `yield` there owes `yields` and
+  /// takes the next resume's argument (`_CORO_ARG_CUR`), and a `return` (a
+  /// `try`'s failure included) and the body's end owe `completes`.
+  coro_depth : usize,
+  /// The sort of the coroutine's resume argument (its referent's at a
+  /// reference `R`): each resume's argument is a fresh constant of it.
+  coro_arg_sort : VcSort,
+  /// The local the loop being walked assigns from each of its `yield`s
+  /// and only from them, equal to the resume's argument at its head
+  /// (`_coro_arg_candidate`, COROUTINES Q14).
+  loop_coro_cand : Option(String),
+  /// The `yield` that opens the body of the `while(true, …)` loop being
+  /// walked, whose `yields` obligation is owed at the loop's entry and its
+  /// back-edges and assumed at its head (`_head_yield_of`).
+  loop_head_yield : Option(AstExpr),
+  /// Every coroutine a call returned, by the name of the call's fresh
+  /// result term, as `gen_values` holds generators (`_coro_held`).
+  coro_values : HashMap(String, GenSource)
 );
 derive(ForFrame, Clone);
 _new_vc_ctx :: (fn(table : &ExprInfoTable, fn_name : &String, func_id : &String) -> VcCtx)(
@@ -1206,7 +1250,15 @@ _new_vc_ctx :: (fn(table : &ExprInfoTable, fn_name : &String, func_id : &String)
     own_gen : Option(AstExpr).None,
     gen_depth : usize(0),
     gen_values : HashMap(String, GenSource).new(),
-    gen_items : ArrayList(GenItem).new()
+    gen_items : ArrayList(GenItem).new(),
+    own_steps : ArrayList(AstExpr).new(),
+    own_steps_idx : ArrayList(usize).new(),
+    own_coro : Option(AstExpr).None,
+    coro_depth : usize(0),
+    coro_arg_sort : Rc.new(VcSortNode.BoolS),
+    loop_coro_cand : Option(String).None,
+    loop_head_yield : Option(AstExpr).None,
+    coro_values : HashMap(String, GenSource).new()
   )
 );
 _next_fresh :: (fn(ctx : &mut VcCtx) -> usize)({
@@ -2343,6 +2395,17 @@ _expr_term :: (fn(ctx : &mut VcCtx, e : &AstExpr) -> Option(VcTerm))({
       .None => ()
     );
   });
+  // COROUTINES CV-1b: the `coro` expression a function's per-step clauses
+  // are about is walked for them (`_coro_term`).
+  if(ast_expr_is_fn_call_of(e, BF_CORO, Option(usize).Some(usize(1))), {
+    match(
+      _coro_term(ctx, e),
+      .Some(ct) => {
+        return(ct);
+      },
+      .None => ()
+    );
+  });
   // `r.*` on a reference binding (decision 43 step 2 N1e-1) reads the
   // referent: the evaluator rewrote it to the name `r` itself.
   if(ast_expr_is_fn_call_of(e, ".", .Some(usize(2))), {
@@ -2547,6 +2610,29 @@ _return_term :: (fn(ctx : &mut VcCtx, e : &AstExpr) -> Option(VcTerm))({
     ctx.path_dead = true;
     return(Option(VcTerm).Some(Rc.new(VcTermNode.BoolLit(true))));
   });
+  // COROUTINES CV-1b: a `return(r)` in the coroutine being proved (a
+  // `try`'s failure included, whose lowering returns) completes it: it owes
+  // the `completes` clauses about `r`, and it does not leave the function,
+  // which returns the coroutine itself.
+  if(ctx.coro_depth > usize(0), {
+    r_arg := match(_fn_call_args(e).get(usize(0)).cloned(), .Some(a) => Option(AstExpr).Some(a), .None => Option(AstExpr).None);
+    r_val := match(
+      &r_arg,
+      .Some(a) => _expr_term(ctx, a),
+      .None => Option(VcTerm).Some(Rc.new(VcTermNode.BoolLit(true)))
+    );
+    match(
+      r_val,
+      .Some(rv) => {
+        _coro_complete(ctx, &rv, &match(r_arg, .Some(a) => a, .None => Rc.clone(e.*)), e);
+        ctx.path_dead = true;
+        return(Option(VcTerm).Some(Rc.new(VcTermNode.BoolLit(true))));
+      },
+      .None => {
+        return(Option(VcTerm).None);
+      }
+    );
+  });
   value := match(
     _fn_call_args(e).get(usize(0)).cloned(),
     .Some(a) => match(
@@ -2625,10 +2711,11 @@ _emit_exit_ensures :: (fn(ctx : &mut VcCtx, value : &VcTerm, at : Option(AstExpr
   (ei : usize) = usize(0);
   while(ei < enss.len(), {
     // GENERATORS G15b: a `yields` clause is owed at each `yield` of the
-    // generator (`_yield_stmt_term`), not at an exit of the function.
+    // generator (`_yield_stmt_term`), not at an exit of the function; a
+    // coroutine's per-step clauses at its steps (COROUTINES CV-1b).
     match(
       enss.get(ei).cloned(),
-      .Some(ens) => if(!_is_yields_clause(&ens), {
+      .Some(ens) => if(!_is_step_clause(&ens), {
         match(
           _expr_term(ctx, &ens),
           .Some(ett) => {
@@ -3927,6 +4014,10 @@ _gen_item_facts :: (fn(ctx : &mut VcCtx, scrut : &VcTerm, at : &AstExpr, parts :
 /// the subset: only that generator's items are made at its own `yield`s
 /// (a `try` lowering's included). The statement has no value.
 _yield_stmt_term :: (fn(ctx : &mut VcCtx, e : &AstExpr) -> Option(VcTerm))({
+  // COROUTINES CV-1b: a `yield` of the coroutine being proved.
+  if(ctx.coro_depth > usize(0), {
+    return(_coro_yield_term(ctx, e));
+  });
   if(ctx.gen_depth == usize(0), {
     _fail_subset(
       ctx,
@@ -4187,6 +4278,1051 @@ _yields_pred_term :: (fn(ctx : &mut VcCtx, clause : &AstExpr) -> Option(VcTerm))
   });
   _restore_vars(ctx, &saved_names, &saved_vals);
   pt
+});
+// ============================================================================
+// COROUTINES CV-1b (plans/backlog/COROUTINES.md §6): `accepts`, `yields` and
+// `completes` on a function whose body ends in a `coro` expression
+// ============================================================================
+/// `e` is a whole per-step clause: `accepts(c, …)`, `yields(…)` or
+/// `completes(c, …)`.
+_is_step_clause :: (fn(e : &AstExpr) -> bool)(
+  _is_yields_clause(e) || ast_expr_is_fn_call_of(e, BF_ACCEPTS, Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(e, BF_COMPLETES, Option(usize).Some(usize(2)))
+);
+/// The names a clause's binders bind: `a` alone, or each name of `(a, v)`;
+/// `_` binds none (an empty name). `.None` for any other shape.
+_step_binder_names :: (fn(lhs : &AstExpr) -> Option(ArrayList(String)))({
+  out := ArrayList(String).new();
+  if(ast_expr_is_atom(lhs), {
+    nm := ast_expr_text(lhs).*.clone();
+    out.push(if(nm == "_", String.new(), nm));
+    return(Option(ArrayList(String)).Some(out));
+  });
+  if(!ast_expr_is_fn_call_of(lhs, BK_TUPLE, Option(usize).None), {
+    return(Option(ArrayList(String)).None);
+  });
+  bs := ast_call_args_unmarked(lhs);
+  (i : usize) = usize(0);
+  while(i < bs.len(), i = (i + usize(1)), {
+    if(!ast_expr_is_atom(&bs(i)), {
+      return(Option(ArrayList(String)).None);
+    });
+    bn := ast_expr_text(&bs(i)).*.clone();
+    out.push(if(bn == "_", String.new(), bn));
+  });
+  Option(ArrayList(String)).Some(out)
+});
+/// The parts of the per-step clause `e` of a coroutine's function:
+/// `accepts(c, a => P)`, `yields(c, (a, v) => P)`, `completes(c, (a, r) => P)`.
+/// `.None` for any other shape.
+_step_parts :: (fn(e : &AstExpr) -> Option(StepClause))({
+  kind := cond(
+    _is_yields_clause(e) => String.from(BF_YIELDS),
+    ast_expr_is_fn_call_of(e, BF_ACCEPTS, Option(usize).Some(usize(2))) => String.from(BF_ACCEPTS),
+    ast_expr_is_fn_call_of(e, BF_COMPLETES, Option(usize).Some(usize(2))) => String.from(BF_COMPLETES),
+    true => {
+      return(Option(StepClause).None);
+    }
+  );
+  lam := match(
+    ast_call_args_unmarked(e).get(usize(1)).cloned(),
+    .Some(l) => l,
+    .None => {
+      return(Option(StepClause).None);
+    }
+  );
+  if(!ast_expr_is_fn_call_of(&lam, "=>", Option(usize).Some(usize(2))), {
+    return(Option(StepClause).None);
+  });
+  lam_args := ast_call_args_unmarked(&lam);
+  names := match(
+    _step_binder_names(&lam_args(usize(0))),
+    .Some(ns) => ns,
+    .None => {
+      return(Option(StepClause).None);
+    }
+  );
+  want := if(kind == BF_ACCEPTS, usize(1), usize(2));
+  if(names.len() != want, {
+    return(Option(StepClause).None);
+  });
+  Option(StepClause).Some(
+    StepClause(kind : kind, a_name : names(usize(0)).clone(), v_name : if(want == usize(2), names(usize(1)).clone(), String.new()), pred : Rc.clone(lam_args(usize(1))))
+  )
+});
+/// `P` of the per-step clause `parts`, with `a` bound to `a_term`, the value
+/// that leaves (`v`, `r`) to `v_term`, and each name of `params` to its
+/// term in `args`: the function's parameters at its entry for the body's
+/// obligation, the call's arguments for a consumer's fact. `old(e)` is `e`
+/// under the same bindings: an `old(...)` reads the resume's argument where
+/// the resume entered, or the parameters as the coroutine was made
+/// (COROUTINES §6, "What a clause reads"), which are these terms.
+_step_clause_term :: (
+  fn(ctx : &mut VcCtx, parts : &StepClause, params : &ArrayList(String), args : &ArrayList(VcTerm), a_term : &VcTerm, v_term : &Option(VcTerm)) -> Option(VcTerm)
+)({
+  saved_names := ArrayList(String).new();
+  saved_vals := ArrayList(Option(VcTerm)).new();
+  pre_map := HashMap(String, VcTerm).new();
+  (pi : usize) = usize(0);
+  while(pi < params.len(), pi = (pi + usize(1)), {
+    match(
+      args.get(pi).cloned(),
+      .Some(at) => {
+        _bind_one(&params(pi), &at, ctx, &mut saved_names, &mut saved_vals);
+        pre_map.insert(params(pi).clone(), Rc.clone(at));
+        ()
+      },
+      .None => ()
+    );
+  });
+  if(parts.a_name.len() > usize(0), {
+    _bind_one(&parts.a_name, a_term, ctx, &mut saved_names, &mut saved_vals);
+    pre_map.insert(parts.a_name.clone(), Rc.clone(a_term.*));
+  });
+  match(
+    v_term,
+    .Some(vt) => if(parts.v_name.len() > usize(0), {
+      _bind_one(&parts.v_name, vt, ctx, &mut saved_names, &mut saved_vals);
+      pre_map.insert(parts.v_name.clone(), Rc.clone(vt.*));
+    }),
+    .None => ()
+  );
+  saved_pre := ctx.call_pre.clone();
+  ctx.call_pre = Option(HashMap(String, VcTerm)).Some(pre_map);
+  saved_label_depth := ctx.label_depth;
+  ctx.label_depth = (saved_label_depth + usize(1));
+  t := _expr_term(ctx, &parts.pred);
+  ctx.call_pre = saved_pre;
+  ctx.label_depth = saved_label_depth;
+  _restore_vars(ctx, &saved_names, &saved_vals);
+  t
+});
+/// The function's parameters and their entry terms: what a clause of the
+/// body's own function reads them as (GENERATORS §7, as the producer of a
+/// `yields` clause reads them).
+_entry_params :: (fn(ctx : &VcCtx, names : &mut ArrayList(String), terms : &mut ArrayList(VcTerm)) -> unit)({
+  keys := ctx.entry_vars.keys().cloned().collect(ArrayList(String));
+  for(&keys, k => {
+    match(
+      ctx.entry_vars.get(k.clone()).cloned(),
+      .Some(t) => {
+        names.push(k.clone());
+        terms.push(t);
+      },
+      .None => ()
+    );
+  });
+});
+/// The resume whose argument is `a_term` enters the coroutine being
+/// proved: each `accepts` clause holds of it. Its check runs there in every
+/// build (`accepts failed`, a `requires` entry guard that no
+/// `--proved-checks` removes), so the fact is an enforced assumption
+/// (SAFE_MODE_5B §5.1 rule 3). False when a clause is outside the subset.
+_assume_accepts :: (fn(ctx : &mut VcCtx, a_term : &VcTerm) -> bool)({
+  pnames := ArrayList(String).new();
+  pterms := ArrayList(VcTerm).new();
+  _entry_params(ctx, &mut pnames, &mut pterms);
+  (ok : bool) = true;
+  (ki : usize) = usize(0);
+  while((ki < ctx.own_steps.len()) && ok, ki = (ki + usize(1)), {
+    cl := ctx.own_steps.get(ki).cloned().unwrap();
+    match(
+      _step_parts(&cl),
+      .Some(parts) => if(parts.kind == BF_ACCEPTS, {
+        match(
+          _step_clause_term(ctx, &parts, &pnames, &pterms, a_term, &Option(VcTerm).None),
+          .Some(pt) => ctx.path.push(pt),
+          .None => {
+            ok = false;
+          }
+        );
+      }),
+      .None => {
+        _fail_subset(ctx, String.from("a per-step clause that is not `accepts(c, a => P)`, `yields(c, (a, v) => P)` or `completes(c, (a, r) => P)`"), &cl);
+        ok = false;
+      }
+    );
+  });
+  ok
+});
+/// `@row:col` of `e`'s token, the suffix an obligation at a site carries.
+_site_suffix :: (fn(e : &AstExpr) -> String)({
+  t := ast_expr_token(e);
+  `@${(usize(t.*.row) + usize(1)).to_string()}:${(usize(t.*.column) + usize(1)).to_string()}`
+});
+/// The coroutine being proved owes each clause of `kind` (`yields` at a
+/// `yield`, `completes` where it completes) about `value`, the resume in
+/// progress's argument being `_CORO_ARG_CUR`: `<kind>#K@row:col` at `at`,
+/// `K` the clause's index among the `ensures`. The value is a declared
+/// constant equal to `value`, so a counter-example names it.
+_owe_step_clauses :: (fn(ctx : &mut VcCtx, kind : &String, value : &VcTerm, value_sort : &VcSort, at : &AstExpr) -> unit)({
+  a_cur := match(
+    ctx.vars.get(String.from(_CORO_ARG_CUR)).cloned(),
+    .Some(t) => t,
+    .None => {
+      _fail_subset(ctx, String.from("a coroutine step the walk reached without its resume's argument (a compiler defect)"), at);
+      return(());
+    }
+  );
+  n := _next_fresh(ctx);
+  item := Rc.new(VcTermNode.Var(name : `${if(kind.* == BF_YIELDS, "__yo_yield_item", "__yo_coro_result")}${n.to_string()}`, sort : Rc.clone(value_sort.*)));
+  pnames := ArrayList(String).new();
+  pterms := ArrayList(VcTerm).new();
+  _entry_params(ctx, &mut pnames, &mut pterms);
+  suffix := _site_suffix(at);
+  (ki : usize) = usize(0);
+  while(ki < ctx.own_steps.len(), ki = (ki + usize(1)), {
+    cl := ctx.own_steps.get(ki).cloned().unwrap();
+    match(
+      _step_parts(&cl),
+      .Some(parts) => if(parts.kind == kind.*, {
+        match(
+          _step_clause_term(ctx, &parts, &pnames, &pterms, &a_cur, &Option(VcTerm).Some(Rc.clone(item))),
+          .Some(pt) => {
+            eq_args := ArrayList(VcTerm).new();
+            eq_args.push(vc_eq(&item, value));
+            _emit(ctx, `${kind.*}#${ctx.own_steps_idx.get(ki).copied().unwrap_or(ki).to_string()}${suffix}`, &eq_args, &pt);
+          },
+          .None => ()
+        );
+      }),
+      .None => {
+        _fail_subset(ctx, String.from("a per-step clause that is not `accepts(c, a => P)`, `yields(c, (a, v) => P)` or `completes(c, (a, r) => P)`"), at);
+      }
+    );
+  });
+});
+/// The sort of the value `t` an expression `src` evaluated to: its type's,
+/// else the term's own.
+_value_sort :: (fn(ctx : &VcCtx, src : &AstExpr, t : &VcTerm) -> VcSort)(
+  match(
+    match(expr_info_table_get(&ctx.table, ast_expr_id(src)), .Some(si) => _type_sort(&si.ty()), .None => Option(VcSort).None),
+    .Some(s0) => s0,
+    .None => match(_vc_term_sort(ctx, t), .Some(s1) => s1, .None => _havoc_binding_sort(t))
+  )
+);
+/// COROUTINES CV-1b: `yield(e)` in the coroutine being proved owes each
+/// `yields` clause about `e` and the argument of the resume in progress
+/// (`yields#K@row:col`). Its value is the argument of the next resume,
+/// which enters here: a fresh constant that satisfies each `accepts`
+/// clause, and from here on the resume in progress.
+_coro_yield_term :: (fn(ctx : &mut VcCtx, e : &AstExpr) -> Option(VcTerm))({
+  made_arg := match(_fn_call_args(e).get(usize(0)).cloned(), .Some(a) => a, .None => Rc.clone(e.*));
+  made := match(
+    _expr_term(ctx, &made_arg),
+    .Some(m) => m,
+    .None => {
+      return(Option(VcTerm).None);
+    }
+  );
+  if(!ctx.path_dead, {
+    vs := _value_sort(ctx, &made_arg, &made);
+    _owe_step_clauses(ctx, String.from(BF_YIELDS), &made, &vs, e);
+  });
+  n := _next_fresh(ctx);
+  a_next := Rc.new(VcTermNode.Var(name : `__yo_coro_arg${n.to_string()}`, sort : Rc.clone(ctx.coro_arg_sort)));
+  ctx.vars.insert(String.from(_CORO_ARG_CUR), Rc.clone(a_next));
+  if(!_assume_accepts(ctx, &a_next), {
+    return(Option(VcTerm).None);
+  });
+  Option(VcTerm).Some(a_next)
+});
+/// COROUTINES CV-1b: the coroutine being proved completes with `value` (a
+/// `return(r)`, a `try`'s failure, the body's end at `at`), owing each
+/// `completes` clause about it.
+_coro_complete :: (fn(ctx : &mut VcCtx, value : &VcTerm, value_src : &AstExpr, at : &AstExpr) -> unit)({
+  if(!ctx.path_dead, {
+    vs := _value_sort(ctx, value_src, value);
+    _owe_step_clauses(ctx, String.from(BF_COMPLETES), value, &vs, at);
+  });
+});
+/// The parameter of a `coro` closure, `(first : R)` or `{ caps }(first : R)`:
+/// its name, `.Some("")` for none (`()`), `.None` for another shape.
+_coro_param_name :: (fn(lhs : &AstExpr) -> Option(String))({
+  ps := cond(
+    ast_expr_is_capture_list_params(lhs) => match(lhs, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new()),
+    ast_expr_is_fn_call_of(lhs, BK_TUPLE, Option(usize).None) => ast_call_args_unmarked(lhs),
+    true => {
+      one := ArrayList(AstExpr).new();
+      one.push(Rc.clone(lhs.*));
+      one
+    }
+  );
+  if(ps.len() == usize(0), {
+    return(Option(String).Some(String.new()));
+  });
+  if(ps.len() != usize(1), {
+    return(Option(String).None);
+  });
+  p := Rc.clone(ps(usize(0)));
+  label := cond(
+    ast_expr_is_fn_call_of(&p, ":", Option(usize).Some(usize(2))) => match(ast_call_args_unmarked(&p).get(usize(0)).cloned(), .Some(pn) => pn, .None => return(Option(String).None)),
+    true => p
+  );
+  // A borrowed parameter `(first : &mut R)` arrives as `__yo_mut(first) : R`.
+  name := cond(
+    ast_expr_is_capture_mode_entry(&label) => _fn_call_args(&label).get(usize(0)).cloned().unwrap(),
+    true => label
+  );
+  if(ast_expr_is_atom(&name), Option(String).Some(ast_expr_text(&name).*.clone()), Option(String).None)
+});
+/// The captures of a `gen` or `coro` closure literal's parameter list
+/// `lhs`, each bound to the outer name it reads: `{ x }` and `{ &x }` under
+/// `x`, `{ y : &x }` under the label `y`. False when one is not a name or
+/// reads a name with no value here (recorded).
+_bind_closure_captures :: (fn(ctx : &mut VcCtx, lhs : &AstExpr, what : &String) -> bool)({
+  if(!ast_expr_is_capture_list_params(lhs), {
+    return(true);
+  });
+  caps := match(lhs, Rc(.FnCall(_, cl, _, _, _)) => ast_call_args_unmarked(&cl.*), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  (ci : usize) = usize(0);
+  while(ci < caps.len(), ci = (ci + usize(1)), {
+    cap0 := caps.get(ci).cloned().unwrap();
+    cap := cond(
+      ast_expr_is_capture_mode_entry(&cap0) => _fn_call_args(&cap0).get(usize(0)).cloned().unwrap(),
+      true => cap0
+    );
+    if(ast_expr_is_fn_call_of(&cap, ":", Option(usize).Some(usize(2))), {
+      cp := ast_call_args_unmarked(&cap);
+      inner := cp.get(usize(0)).cloned().unwrap();
+      rhs0 := cp.get(usize(1)).cloned().unwrap();
+      rhs := cond(
+        ast_expr_is_capture_mode_entry(&rhs0) => _fn_call_args(&rhs0).get(usize(0)).cloned().unwrap(),
+        true => rhs0
+      );
+      if(!ast_expr_is_atom(&inner) || !ast_expr_is_atom(&rhs), {
+        _fail_subset(ctx, `a capture of the ${what.*}'s closure that is not a name`, &cap);
+        return(false);
+      });
+      match(
+        ctx.vars.get(ast_expr_text(&rhs).*.clone()).cloned(),
+        .Some(ot) => {
+          ctx.vars.insert(ast_expr_text(&inner).*.clone(), Rc.clone(ot));
+          ()
+        },
+        .None => {
+          _fail_subset(ctx, `a capture of '${ast_expr_text(&rhs).*}' which has no value here`, &rhs);
+          return(false);
+        }
+      );
+    }, {
+      if(!ast_expr_is_atom(&cap), {
+        _fail_subset(ctx, `a capture of the ${what.*}'s closure that is not a name`, &cap);
+        return(false);
+      });
+    });
+  });
+  true
+});
+/// COROUTINES CV-1b: the `coro` expression a function with per-step clauses
+/// ends in (`ctx.own_coro`) is walked for them, in the function's own state
+/// as a generator is (`_gen_term`): the first resume enters with a fresh
+/// argument bound to the closure's parameter, which satisfies each
+/// `accepts` clause; each `yield` owes `yields` and lets the next resume in
+/// (`_coro_yield_term`); each `return(r)` and the body's end owe
+/// `completes`. What the walk learned of the state is put back after it:
+/// the coroutine runs when its consumer resumes it, not here. `.None`: not
+/// that `coro`. `.Some(.None)`: failed.
+_coro_term :: (fn(ctx : &mut VcCtx, e : &AstExpr) -> Option(Option(VcTerm)))({
+  is_own := match(
+    ctx.own_coro.clone(),
+    .Some(c) => (ast_expr_id(&c) == ast_expr_id(e)),
+    .None => false
+  );
+  if(!is_own, {
+    return(Option(Option(VcTerm)).None);
+  });
+  closure := match(ast_call_args_unmarked(e).get(usize(0)).cloned(), .Some(c) => c, .None => make_err_expr());
+  if(!ast_expr_is_fn_call_of(&closure, "=>", Option(usize).Some(usize(2))), {
+    _fail_subset(ctx, String.from("a `coro` expression whose argument is not a closure literal `(first : R) => { … }`"), e);
+    return(Option(Option(VcTerm)).Some(Option(VcTerm).None));
+  });
+  parts := ast_call_args_unmarked(&closure);
+  param := match(
+    _coro_param_name(&parts(usize(0))),
+    .Some(pn) => pn,
+    .None => {
+      _fail_subset(ctx, String.from("a `coro` closure whose parameter is not one name"), e);
+      return(Option(Option(VcTerm)).Some(Option(VcTerm).None));
+    }
+  );
+  // The resume argument's sort: `R`'s, or its referent's at a reference
+  // `R` (the walk models a reference by its referent's value).
+  resume_ty := match(
+    expr_info_table_get(&ctx.table, ast_expr_id(e)),
+    .Some(ci) => match(gen_type_info_of(&ci.ty()), .Some(gti) => Option(TypeValue).Some(gti.resume.clone()), .None => Option(TypeValue).None),
+    .None => Option(TypeValue).None
+  );
+  arg_sort := match(
+    resume_ty,
+    .Some(rt) => {
+      pointee := if(t_slot_is_borrow(&rt), t_slot_pointee(&rt), Rc.clone(rt));
+      _type_sort(&pointee)
+    },
+    .None => Option(VcSort).None
+  );
+  ctx.coro_arg_sort = match(
+    arg_sort,
+    .Some(s) => s,
+    .None => {
+      _fail_subset(ctx, String.from("a coroutine whose resume argument is outside the integer/bool/enum/list subset"), e);
+      return(Option(Option(VcTerm)).Some(Option(VcTerm).None));
+    }
+  );
+  saved_vars := ctx.vars.clone();
+  path_mark := ctx.path.len();
+  unenforced_mark := ctx.unenforced.len();
+  facts_mark := ctx.callee_facts.len();
+  items_mark := ctx.gen_items.len();
+  saved_dead := ctx.path_dead;
+  (bt : Option(VcTerm)) = Option(VcTerm).None;
+  if(_bind_closure_captures(ctx, &parts(usize(0)), &String.from("coroutine")), {
+    n := _next_fresh(ctx);
+    a0 := Rc.new(VcTermNode.Var(name : `__yo_coro_arg${n.to_string()}`, sort : Rc.clone(ctx.coro_arg_sort)));
+    if(param.len() > usize(0), {
+      ctx.vars.insert(param.clone(), Rc.clone(a0));
+    });
+    ctx.vars.insert(String.from(_CORO_ARG_CUR), Rc.clone(a0));
+    if(_assume_accepts(ctx, &a0), {
+      ctx.coro_depth = (ctx.coro_depth + usize(1));
+      body := Rc.clone(parts(usize(1)));
+      bt = _expr_term(ctx, &body);
+      match(
+        bt.clone(),
+        .Some(bv) => _coro_complete(ctx, &bv, &body, &_body_tail(&body)),
+        .None => ()
+      );
+      ctx.coro_depth = (ctx.coro_depth - usize(1));
+    });
+  });
+  ctx.vars = saved_vars;
+  while(ctx.path.len() > path_mark, {
+    _ := ctx.path.pop();
+  });
+  while(ctx.unenforced.len() > unenforced_mark, {
+    _ := ctx.unenforced.pop();
+  });
+  while(ctx.callee_facts.len() > facts_mark, {
+    _ := ctx.callee_facts.pop();
+  });
+  while(ctx.gen_items.len() > items_mark, {
+    _ := ctx.gen_items.pop();
+  });
+  ctx.path_dead = saved_dead;
+  cond(
+    bt.is_some() => Option(Option(VcTerm)).Some(Option(VcTerm).Some(Rc.new(VcTermNode.BoolLit(true)))),
+    true => Option(Option(VcTerm)).Some(Option(VcTerm).None)
+  )
+});
+/// The coroutine the receiver `e` holds: a name that still holds the result
+/// of a call to a coroutine's function (`mut(c) := f(args)`), or that call
+/// itself. `.None` for anything else.
+_coro_held :: (fn(ctx : &VcCtx, e : &AstExpr) -> Option(GenSource))({
+  term := cond(
+    ast_expr_is_atom(e) => match(
+      ctx.vars.get(ast_expr_text(e).*.clone()).cloned(),
+      .Some(t) => t,
+      .None => {
+        return(Option(GenSource).None);
+      }
+    ),
+    true => {
+      return(Option(GenSource).None);
+    }
+  );
+  match(
+    &term,
+    Rc(.Var(n, _)) => ctx.coro_values.get(n.clone()).cloned(),
+    _ => Option(GenSource).None
+  )
+});
+/// The per-step clauses of kind `kind` of the coroutine `src` (whose
+/// `clauses` are its function's whole `ensures`), in parts, each with its
+/// index among them.
+_step_clauses_of :: (fn(src : &GenSource, kind : &String, out : &mut ArrayList(StepClause), idx : &mut ArrayList(usize)) -> unit)({
+  (ci : usize) = usize(0);
+  while(ci < src.clauses.len(), ci = (ci + usize(1)), {
+    if(_is_step_clause(&src.clauses(ci)), {
+      match(
+        _step_parts(&src.clauses(ci)),
+        .Some(parts) => if(parts.kind == kind.*, {
+          out.push(parts);
+          idx.push(ci);
+        }),
+        .None => ()
+      );
+    });
+  });
+});
+/// COROUTINES CV-1b, the consumer: `c.resume(a)` on a coroutine the walk
+/// knows (`_coro_held`) owes each `accepts` clause about `a`
+/// (`accepts#K@row:col`). The result is a fresh `CoroutineState` term whose
+/// `.Yielded(v)` and `.Complete(r)` payloads satisfy the `yields` and
+/// `completes` clauses about them and `a` (`_coro_state_facts`). At a
+/// `&mut` argument the coroutine may write the
+/// lent place, so the place is a fresh value after the resume; a clause
+/// reads its value as the resume began (`old(...)`, COROUTINES §6).
+/// `.None`: not this shape. `.Some(.None)`: failed (recorded).
+_coro_resume_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, info : &ExprInfo) -> Option(Option(VcTerm)))({
+  ms := match(
+    _method_call_shape(e),
+    .Some(sh) => sh,
+    .None => {
+      return(Option(Option(VcTerm)).None);
+    }
+  );
+  cargs := _fn_call_args(e);
+  if((ms.method != "resume") || (cargs.len() != usize(1)), {
+    return(Option(Option(VcTerm)).None);
+  });
+  source := match(
+    _coro_held(ctx, &ms.recv),
+    .Some(s) => s,
+    .None => {
+      return(Option(Option(VcTerm)).None);
+    }
+  );
+  arg_e := Rc.clone(cargs(usize(0)));
+  lent_mut := ast_expr_is_fn_call_of(&arg_e, "&mut", Option(usize).Some(usize(1)));
+  a_term := match(
+    _expr_term(ctx, &arg_e),
+    .Some(t) => t,
+    .None => {
+      return(Option(Option(VcTerm)).Some(Option(VcTerm).None));
+    }
+  );
+  // The resume owes each `accepts` clause about its argument.
+  acc_clauses := ArrayList(StepClause).new();
+  accepts_idx := ArrayList(usize).new();
+  _step_clauses_of(&source, &String.from(BF_ACCEPTS), &mut acc_clauses, &mut accepts_idx);
+  suffix := _site_suffix(e);
+  (ai : usize) = usize(0);
+  while(ai < acc_clauses.len(), ai = (ai + usize(1)), {
+    match(
+      _step_clause_term(ctx, &acc_clauses(ai), &source.params, &source.args, &a_term, &Option(VcTerm).None),
+      .Some(pt) => _emit(ctx, `accepts#${accepts_idx(ai).to_string()}${suffix}`, ArrayList(VcTerm).new(), &pt),
+      .None => {
+        return(Option(Option(VcTerm)).Some(Option(VcTerm).None));
+      }
+    );
+  });
+  // A place lent `&mut` is what the coroutine may have written.
+  if(lent_mut, {
+    place := match(_fn_call_args(&arg_e).get(usize(0)).cloned(), .Some(p) => p, .None => make_err_expr());
+    if(!ast_expr_is_atom(&place) || !ctx.vars.contains_key(ast_expr_text(&place).*), {
+      _fail_subset(ctx, String.from("a `resume` that lends `&mut` something other than a local name"), &arg_e);
+      return(Option(Option(VcTerm)).Some(Option(VcTerm).None));
+    });
+    hn := _next_fresh(ctx);
+    pname := ast_expr_text(&place).*.clone();
+    ctx.vars.insert(pname.clone(), Rc.new(VcTermNode.Var(name : `__yo_mut${hn.to_string()}_${pname}`, sort : _binding_sort(ctx, &pname, &a_term))));
+    ctx.frame_effects = (ctx.frame_effects + usize(1));
+  });
+  rsort := match(
+    _type_sort(&info.ty()),
+    .Some(rs) => rs,
+    .None => {
+      _fail_subset(ctx, String.from("a `resume` whose `CoroutineState` is outside the integer/bool/enum subset"), e);
+      return(Option(Option(VcTerm)).Some(Option(VcTerm).None));
+    }
+  );
+  _note_enum_datatype(ctx, &info.ty());
+  n := _next_fresh(ctx);
+  scrut := Rc.new(VcTermNode.Var(name : `__yo_resume${n.to_string()}`, sort : rsort));
+  _coro_state_facts(ctx, &scrut, &info.ty(), &source, &a_term);
+  Option(Option(VcTerm)).Some(Option(VcTerm).Some(scrut))
+});
+/// COROUTINES §6, ruling 2: the argument `a` of the call `at` is a
+/// coroutine the walk knows (`c`, `&c`, `&mut c`), passed to a parameter
+/// whose type no longer names its creating function. The callee may resume
+/// it with any argument, so each `accepts` clause is owed of an arbitrary one
+/// (`accepts#K@row:col`, a counter-example names it), and the facts of its
+/// `yields` and `completes` clauses do not follow it.
+_coro_flow_obligations :: (fn(ctx : &mut VcCtx, a : &AstExpr, at : &AstExpr) -> unit)({
+  place := cond(
+    (ast_expr_is_fn_call_of(a, "&mut", Option(usize).Some(usize(1))) || ast_expr_is_fn_call_of(a, "&", Option(usize).Some(usize(1)))) => match(_fn_call_args(a).get(usize(0)).cloned(), .Some(p) => p, .None => Rc.clone(a.*)),
+    true => Rc.clone(a.*)
+  );
+  source := match(
+    _coro_held(ctx, &place),
+    .Some(s) => s,
+    .None => {
+      return(());
+    }
+  );
+  acc_clauses := ArrayList(StepClause).new();
+  accepts_idx := ArrayList(usize).new();
+  _step_clauses_of(&source, &String.from(BF_ACCEPTS), &mut acc_clauses, &mut accepts_idx);
+  if(acc_clauses.len() == usize(0), {
+    return(());
+  });
+  sort := match(
+    source.arg_sort.clone(),
+    .Some(s) => s,
+    .None => {
+      _fail_subset(ctx, String.from("a coroutine passed on whose resume argument is outside the subset"), a);
+      return(());
+    }
+  );
+  n := _next_fresh(ctx);
+  any_arg := Rc.new(VcTermNode.Var(name : `__yo_coro_any_arg${n.to_string()}`, sort : sort));
+  suffix := _site_suffix(at);
+  (ai : usize) = usize(0);
+  while(ai < acc_clauses.len(), ai = (ai + usize(1)), {
+    match(
+      _step_clause_term(ctx, &acc_clauses(ai), &source.params, &source.args, &any_arg, &Option(VcTerm).None),
+      .Some(pt) => _emit(ctx, `accepts#${accepts_idx(ai).to_string()}${suffix}`, ArrayList(VcTerm).new(), &pt),
+      .None => ()
+    );
+  });
+});
+/// The sort of the resume argument of the coroutine type `t` (its
+/// referent's at a reference `R`); `.None` outside the subset.
+_coro_resume_sort :: (fn(t : &TypeValue) -> Option(VcSort))(
+  match(
+    gen_type_info_of(t),
+    .Some(gti) => {
+      a_ty := if(t_slot_is_borrow(&gti.resume), t_slot_pointee(&gti.resume), gti.resume.clone());
+      _type_sort(&a_ty)
+    },
+    .None => Option(VcSort).None
+  )
+);
+/// The facts of the `CoroutineState` a `resume` hands back, `scrut`: the
+/// `yields` clauses of the coroutine's function about a `.Yielded(v)`
+/// payload and the resume's argument `a`, its `completes` clauses about a
+/// `.Complete(r)` payload, each under its variant's test. They are on the
+/// path from the resume on, so a `match` arm, an `if` over the variant or
+/// a later projection all see them. A clause outside the subset adds no
+/// fact.
+_coro_state_facts :: (fn(ctx : &mut VcCtx, scrut : &VcTerm, state_ty : &TypeValue, source : &GenSource, a : &VcTerm) -> unit)({
+  variants := ArrayList(String).new();
+  kinds := ArrayList(String).new();
+  variants.push(String.from("Yielded"));
+  kinds.push(String.from(BF_YIELDS));
+  variants.push(String.from("Complete"));
+  kinds.push(String.from(BF_COMPLETES));
+  (vi : usize) = usize(0);
+  while(vi < variants.len(), vi = (vi + usize(1)), {
+    clauses := ArrayList(StepClause).new();
+    cidx := ArrayList(usize).new();
+    _step_clauses_of(source, &kinds(vi), &mut clauses, &mut cidx);
+    accs := _variant_accessors(state_ty, &variants(vi), usize(1));
+    if((clauses.len() > usize(0)) && (accs.len() == usize(1)), {
+      payload := Rc.new(VcTermNode.Proj(ctor : accs(usize(0)).clone(), idx : usize(0), t : Rc.clone(scrut.*)));
+      arm_test := Rc.new(VcTermNode.Test(ctor : _variant_ctor_name(state_ty, &variants(vi)), t : Rc.clone(scrut.*)));
+      (ci : usize) = usize(0);
+      while(ci < clauses.len(), ci = (ci + usize(1)), {
+        match(
+          _step_clause_term(ctx, &clauses(ci), &source.params, &source.args, a, &Option(VcTerm).Some(Rc.clone(payload))),
+          .Some(f) => ctx.path.push(_app2(VcOp.ImpOp, &arm_test, &f)),
+          .None => ()
+        );
+      });
+    });
+  });
+});
+/// COROUTINES Q14: the `yield` statement that opens the body of a
+/// `while(true, …)` loop of the coroutine being proved (`yield(x)`,
+/// `y := yield(x)`, `y = yield(x)`, `x` a name or a literal). Its head state
+/// is reached only from the loop's entry and its back-edges, and nothing
+/// runs between those and the `yield`, so its `yields` obligation is owed
+/// there, where the state says what the argument of the resume in progress
+/// is, and assumed at the head (`_head_yield_facts`): a fact the walk
+/// derives and checks, as an invariant the body cannot state (the body has
+/// no name for that argument). `.None` for any other loop.
+_head_yield_of :: (fn(ctx : &VcCtx, cond_ast : &Option(AstExpr), body : &ArrayList(AstExpr)) -> Option(AstExpr))({
+  if(ctx.coro_depth == usize(0), {
+    return(Option(AstExpr).None);
+  });
+  is_true := match(cond_ast, .Some(c) => ast_expr_is_atom_of(c, "true"), .None => false);
+  if(!is_true || (body.len() == usize(0)), {
+    return(Option(AstExpr).None);
+  });
+  first := body(usize(0)).clone();
+  y := cond(
+    ast_expr_is_fn_call_of(&first, BF_YIELD, Option(usize).Some(usize(1))) => Rc.clone(first),
+    (ast_expr_is_fn_call_of(&first, ":=", Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(&first, "=", Option(usize).Some(usize(2)))) => _fn_call_args(&first).get(usize(1)).cloned().unwrap(),
+    true => {
+      return(Option(AstExpr).None);
+    }
+  );
+  if(!ast_expr_is_fn_call_of(&y, BF_YIELD, Option(usize).Some(usize(1))), {
+    return(Option(AstExpr).None);
+  });
+  operand := _fn_call_args(&y).get(usize(0)).cloned().unwrap();
+  if(!ast_expr_is_atom(&operand), {
+    return(Option(AstExpr).None);
+  });
+  Option(AstExpr).Some(y)
+});
+/// The head `yield` `y` owes its `yields` clauses in the current state (the
+/// loop's entry, a back-edge).
+_owe_head_yield :: (fn(ctx : &mut VcCtx, y : &AstExpr) -> unit)({
+  if(ctx.path_dead, {
+    return(());
+  });
+  operand := _fn_call_args(y).get(usize(0)).cloned().unwrap();
+  match(
+    _expr_term(ctx, &operand),
+    .Some(v) => {
+      vs := _value_sort(ctx, &operand, &v);
+      _owe_step_clauses(ctx, String.from(BF_YIELDS), &v, &vs, y);
+    },
+    .None => ()
+  );
+});
+/// The head `yield` `y`'s `yields` clauses over the current (havocked head)
+/// state, pushed on the path. False when one is outside the subset.
+_assume_head_yield :: (fn(ctx : &mut VcCtx, y : &AstExpr) -> bool)({
+  operand := _fn_call_args(y).get(usize(0)).cloned().unwrap();
+  v := match(
+    _expr_term(ctx, &operand),
+    .Some(t) => t,
+    .None => {
+      return(false);
+    }
+  );
+  a_cur := match(
+    ctx.vars.get(String.from(_CORO_ARG_CUR)).cloned(),
+    .Some(t) => t,
+    .None => {
+      return(false);
+    }
+  );
+  pnames := ArrayList(String).new();
+  pterms := ArrayList(VcTerm).new();
+  _entry_params(ctx, &mut pnames, &mut pterms);
+  (ki : usize) = usize(0);
+  while(ki < ctx.own_steps.len(), ki = (ki + usize(1)), {
+    cl := ctx.own_steps.get(ki).cloned().unwrap();
+    match(
+      _step_parts(&cl),
+      .Some(parts) => if(parts.kind == BF_YIELDS, {
+        match(
+          _step_clause_term(ctx, &parts, &pnames, &pterms, &a_cur, &Option(VcTerm).Some(Rc.clone(v))),
+          .Some(pt) => ctx.path.push(pt),
+          .None => {
+            return(false);
+          }
+        );
+      }),
+      .None => ()
+    );
+  });
+  true
+});
+/// COROUTINES Q14 (VERDICTS-118's N3): the local `l` a loop of the coroutine
+/// being proved assigns from each of its `yield`s, `l = yield(e)`, and in no
+/// other way. Then `l` is the argument of the resume in progress at every
+/// head of the loop: it is on entry (`l` and the argument are one term
+/// there), and every path through the body changes either both, at such a
+/// `yield`, or neither. The walk binds the argument to `l`'s term after each
+/// havoc of the loop, a fact it derives and checks
+/// (`_check_coro_candidate` at the back-edges), so it reserves no name and
+/// changes no program's meaning. `.None` when no local qualifies.
+_coro_arg_candidate :: (fn(ctx : &VcCtx, stmts : &ArrayList(AstExpr), cond_ast : &Option(AstExpr)) -> Option(String))({
+  match(
+    cond_ast,
+    .Some(c) => if(_yield_count(c) > usize(0), {
+      return(Option(String).None);
+    }),
+    .None => ()
+  );
+  lhs := ArrayList(String).new();
+  (total : usize) = usize(0);
+  (si : usize) = usize(0);
+  while(si < stmts.len(), si = (si + usize(1)), {
+    total = (total + _yield_count(&stmts(si)));
+    _yield_assign_targets(&stmts(si), &mut lhs);
+  });
+  if((total == usize(0)) || (lhs.len() != total), {
+    return(Option(String).None);
+  });
+  l := lhs(usize(0)).clone();
+  (li : usize) = usize(0);
+  while(li < lhs.len(), li = (li + usize(1)), {
+    if(lhs.get(li).cloned().unwrap() != l, {
+      return(Option(String).None);
+    });
+  });
+  (sj : usize) = usize(0);
+  while(sj < stmts.len(), sj = (sj + usize(1)), {
+    if(_name_written_otherwise(&stmts(sj), &l), {
+      return(Option(String).None);
+    });
+  });
+  match(
+    (ctx.vars.get(l.clone()).cloned(), ctx.vars.get(String.from(_CORO_ARG_CUR)).cloned()),
+    (.Some(lt), .Some(at)) => if(encode_term(&lt) == encode_term(&at), Option(String).Some(l), Option(String).None),
+    _ => Option(String).None
+  )
+});
+/// The `yield`s in `e` that belong to the body being walked (not to a
+/// nested `gen` or `coro` literal).
+_yield_count :: (fn(e : &AstExpr) -> usize)(
+  match(
+    e,
+    Rc(.Atom(_, _)) => usize(0),
+    Rc(.FnCall(_, f, Rc(args), _, _)) => {
+      if(ast_expr_is_fn_call_of(e, BF_GEN, Option(usize).None) || ast_expr_is_fn_call_of(e, BF_CORO, Option(usize).None), {
+        return(usize(0));
+      });
+      (n : usize) = if(ast_expr_is_fn_call_of(e, BF_YIELD, Option(usize).None), usize(1), usize(0));
+      n = (n + _yield_count(&f.*));
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        n = (n + _yield_count(&args(i)));
+      });
+      n
+    }
+  )
+);
+/// The names `e` assigns from a `yield` whose operand has none:
+/// `l = yield(x)`, one entry per such statement.
+_yield_assign_targets :: (fn(e : &AstExpr, out : &mut ArrayList(String)) -> unit)(
+  match(
+    e,
+    Rc(.Atom(_, _)) => (),
+    Rc(.FnCall(_, f, Rc(args), _, _)) => {
+      if(ast_expr_is_fn_call_of(e, BF_GEN, Option(usize).None) || ast_expr_is_fn_call_of(e, BF_CORO, Option(usize).None), {
+        return(());
+      });
+      if(ast_expr_is_fn_call_of(e, "=", Option(usize).Some(usize(2))) && ast_expr_is_atom(&args(usize(0))) && ast_expr_is_fn_call_of(&args(usize(1)), BF_YIELD, Option(usize).Some(usize(1))), {
+        if(_yield_count(&_fn_call_args(&args(usize(1)))(usize(0))) == usize(0), {
+          out.push(ast_expr_text(&args(usize(0))).*.clone());
+        });
+        return(());
+      });
+      _yield_assign_targets(&f.*, out);
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        _yield_assign_targets(&args(i), out);
+      });
+    }
+  )
+);
+/// `e` may change `name` other than by `name = yield(x)`: another
+/// assignment or binding of it, a write into it, a `&mut` loan of it, or a
+/// method call on it (its receiver may be lent `&mut`).
+_name_written_otherwise :: (fn(e : &AstExpr, name : &String) -> bool)(
+  match(
+    e,
+    Rc(.Atom(_, _)) => false,
+    Rc(.FnCall(_, f, Rc(args), _, _)) => {
+      is_bind := (ast_expr_is_fn_call_of(e, "=", Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(e, ":=", Option(usize).Some(usize(2))));
+      if(is_bind, {
+        lhs := Rc.clone(args(usize(0)));
+        from_yield := (ast_expr_is_fn_call_of(e, "=", Option(usize).Some(usize(2))) && ast_expr_is_fn_call_of(&args(usize(1)), BF_YIELD, Option(usize).Some(usize(1))));
+        if(_mentions_name(&lhs, name) && !(from_yield && ast_expr_is_atom(&lhs)), {
+          return(true);
+        });
+      });
+      if(ast_expr_is_fn_call_of(e, "&mut", Option(usize).None) && _mentions_name(e, name), {
+        return(true);
+      });
+      match(
+        _method_call_shape(e),
+        .Some(ms) => if(_mentions_name(&ms.recv, name), {
+          return(true);
+        }),
+        .None => ()
+      );
+      if(_name_written_otherwise(&f.*, name), {
+        return(true);
+      });
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        if(_name_written_otherwise(&args(i), name), {
+          return(true);
+        });
+      });
+      false
+    }
+  )
+);
+/// `e` mentions the name `name`.
+_mentions_name :: (fn(e : &AstExpr, name : &String) -> bool)(
+  match(
+    e,
+    Rc(.Atom(_, _)) => (ast_expr_text(e).* == name.*),
+    Rc(.FnCall(_, f, Rc(args), _, _)) => {
+      if(_mentions_name(&f.*, name), {
+        return(true);
+      });
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        if(_mentions_name(&args(i), name), {
+          return(true);
+        });
+      });
+      false
+    }
+  )
+);
+/// After a havoc that changed the argument of the resume in progress (a
+/// loop whose body yields): the new argument came in through a resume
+/// too, so each `accepts` clause holds of it as it held at entry and after
+/// every `yield` (their checks run in every build). False when a clause is
+/// outside the subset.
+_reassume_accepts :: (fn(ctx : &mut VcCtx, assigned : &ArrayList(String)) -> bool)(
+  cond(
+    ((ctx.coro_depth == usize(0)) || !assigned.contains(String.from(_CORO_ARG_CUR))) => true,
+    true => match(
+      ctx.vars.get(String.from(_CORO_ARG_CUR)).cloned(),
+      .Some(cur) => _assume_accepts(ctx, &cur),
+      .None => true
+    )
+  )
+);
+/// After a havoc of a loop with the candidate `l` (`_coro_arg_candidate`):
+/// the resume's argument is `l`'s term.
+_bind_coro_candidate :: (fn(ctx : &mut VcCtx, cand : &Option(String)) -> unit)(
+  match(
+    cand,
+    .Some(l) => match(
+      ctx.vars.get(l.clone()).cloned(),
+      .Some(lt) => {
+        ctx.vars.insert(String.from(_CORO_ARG_CUR), lt);
+        ()
+      },
+      .None => ()
+    ),
+    .None => ()
+  )
+);
+/// At a back-edge of a loop with a candidate (the body's end, a
+/// `continue`): the candidate and the resume's argument are still one term,
+/// as `_coro_arg_candidate`'s reading of the body says they must be. A
+/// failure is a defect of that reading, never a proof (recorded).
+_check_coro_candidate :: (fn(ctx : &mut VcCtx, at : &AstExpr) -> bool)(
+  match(
+    ctx.loop_coro_cand.clone(),
+    .Some(l) => match(
+      (ctx.vars.get(l.clone()).cloned(), ctx.vars.get(String.from(_CORO_ARG_CUR)).cloned()),
+      (.Some(lt), .Some(at_)) => if(encode_term(&lt) == encode_term(&at_), true, {
+        _fail_subset(ctx, `the loop's local '${l}' is not the resume's argument at a back-edge, though only \`${l} = yield(…)\` writes it (a compiler defect)`, at);
+        false
+      }),
+      _ => true
+    ),
+    .None => true
+  )
+);
+/// Every mention of `name` in `e` is the receiver of a `.resume(...)` call:
+/// a loop that only resumes the coroutine a name holds leaves it the same
+/// coroutine (`_keep_coro_identity`).
+_only_resumed :: (fn(e : &AstExpr, name : &String) -> bool)(
+  match(
+    e,
+    Rc(.Atom(_, _)) => (ast_expr_text(e).* != name.*),
+    Rc(.FnCall(_, f, Rc(args), _, _)) => {
+      match(
+        _method_call_shape(e),
+        .Some(ms) => if((ms.method == "resume") && ast_expr_is_atom(&ms.recv) && (ast_expr_text(&ms.recv).* == name.*), {
+          (i : usize) = usize(0);
+          while(i < args.len(), i = (i + usize(1)), {
+            if(!_only_resumed(&args(i), name), {
+              return(false);
+            });
+          });
+          return(true);
+        }),
+        .None => ()
+      );
+      if(!_only_resumed(&f.*, name), {
+        return(false);
+      });
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        if(!_only_resumed(&args(i), name), {
+          return(false);
+        });
+      });
+      true
+    }
+  )
+);
+/// After a havoc of a loop whose `stmts` only resume the coroutine a name
+/// held before it (`pre`, the names' terms then), the name still holds that
+/// coroutine: its new term stands for the same one (`_coro_held`). A loop
+/// that does anything else with the name forgets it.
+_keep_coro_identity :: (fn(ctx : &mut VcCtx, pre : &HashMap(String, VcTerm), assigned : &ArrayList(String), stmts : &ArrayList(AstExpr)) -> unit)({
+  (ai : usize) = usize(0);
+  while(ai < assigned.len(), ai = (ai + usize(1)), {
+    nm := assigned(ai).clone();
+    src := match(
+      pre.get(nm.clone()).cloned(),
+      .Some(Rc(.Var(pn, _))) => ctx.coro_values.get(pn.clone()).cloned(),
+      _ => Option(GenSource).None
+    );
+    match(
+      src,
+      .Some(gs) => {
+        (only : bool) = true;
+        (si : usize) = usize(0);
+        while(si < stmts.len(), si = (si + usize(1)), {
+          if(!_only_resumed(&stmts(si), &nm), {
+            only = false;
+          });
+        });
+        if(only, {
+          match(
+            ctx.vars.get(nm.clone()).cloned(),
+            .Some(Rc(.Var(hn, _))) => {
+              ctx.coro_values.insert(hn.clone(), gs);
+              ()
+            },
+            _ => ()
+          );
+        });
+      },
+      .None => ()
+    );
+  });
+});
+/// `t` is a `coro` instance's type (a function's `Impl(Coroutine(R)(…))`
+/// result included).
+_is_coro_result_type :: (fn(t : &TypeValue) -> bool)(
+  match(gen_type_info_of(t), .Some(gti) => gti.is_coro, .None => false)
+);
+/// A coroutine's per-step clause as a fact about ONE unknown resume
+/// argument and ONE unknown value that leaves (`Yield` for `yields`,
+/// `Return` for `completes`): the `ensures-trivial` probe's goal (S2b), as
+/// `_yields_pred_term` is for a generator's. `.None` when the coroutine's
+/// types or `P` are outside the subset (recorded).
+_coro_step_pred_term :: (fn(ctx : &mut VcCtx, clause : &AstExpr, result_ty : &TypeValue) -> Option(VcTerm))({
+  parts := match(
+    _step_parts(clause),
+    .Some(p) => p,
+    .None => {
+      _fail_subset(ctx, String.from("a per-step clause that is not `accepts(c, a => P)`, `yields(c, (a, v) => P)` or `completes(c, (a, r) => P)`"), clause);
+      return(Option(VcTerm).None);
+    }
+  );
+  gti := match(
+    gen_type_info_of(result_ty),
+    .Some(g) => g,
+    .None => {
+      _fail_subset(ctx, String.from("a per-step clause whose labelled result is not a coroutine"), clause);
+      return(Option(VcTerm).None);
+    }
+  );
+  a_ty := if(t_slot_is_borrow(&gti.resume), t_slot_pointee(&gti.resume), gti.resume.clone());
+  v_ty := if(parts.kind == BF_COMPLETES, gti.ret.clone(), gti.item.clone());
+  a_sort := _type_sort(&a_ty);
+  v_sort := _type_sort(&v_ty);
+  if(a_sort.is_none() || (v_sort.is_none() && (parts.kind != BF_ACCEPTS)), {
+    _fail_subset(ctx, String.from("a per-step clause over a coroutine whose argument or value is outside the subset"), clause);
+    return(Option(VcTerm).None);
+  });
+  n := _next_fresh(ctx);
+  a := Rc.new(VcTermNode.Var(name : `__yo_coro_arg${n.to_string()}`, sort : a_sort.unwrap()));
+  v := match(
+    v_sort,
+    .Some(vs) => Option(VcTerm).Some(Rc.new(VcTermNode.Var(name : `__yo_coro_value${n.to_string()}`, sort : vs))),
+    .None => Option(VcTerm).None
+  );
+  _step_clause_term(ctx, &parts, &ArrayList(String).new(), &ArrayList(VcTerm).new(), &a, &v)
 });
 // ============================================================================
 // Loops (V4): the havoc-invariant rule
@@ -4638,6 +5774,11 @@ _continue_obligations :: (fn(ctx : &mut VcCtx, at : &AstExpr) -> bool)({
     },
     .None => ()
   );
+  // COROUTINES Q14: a `continue` is a back-edge too.
+  if(!_check_coro_candidate(ctx, at), {
+    return(false);
+  });
+  match(ctx.loop_head_yield.clone(), .Some(hy) => _owe_head_yield(ctx, &hy), .None => ());
   inv_terms := ArrayList(VcTerm).new();
   (i : usize) = usize(0);
   while(i < ctx.loop_invariants.len(), {
@@ -5345,6 +6486,29 @@ _loop_core :: (
     },
     .None => ()
   );
+  // COROUTINES CV-1b: a `yield` of the coroutine being proved lets another
+  // resume in, so the argument of the resume in progress is one more name
+  // the loop changes; a local the loop assigns from each of its `yield`s
+  // and in no other way is that argument at the head (Q14,
+  // `_coro_arg_candidate`). A name that holds a coroutine the loop only
+  // resumes still holds it after the havoc (`_keep_coro_identity`).
+  (coro_cand : Option(String)) = Option(String).None;
+  pre_havoc := ctx.vars.clone();
+  if(ctx.coro_depth > usize(0), {
+    (yc : usize) = match(cond_ast, .Some(ca) => _yield_count(ca), .None => usize(0));
+    (ybi : usize) = usize(0);
+    while(ybi < a.body.len(), ybi = (ybi + usize(1)), {
+      yc = (yc + _yield_count(&a.body(ybi)));
+    });
+    if(yc > usize(0), {
+      if(!assigned.contains(String.from(_CORO_ARG_CUR)), {
+        assigned.push(String.from(_CORO_ARG_CUR));
+      });
+      coro_cand = _coro_arg_candidate(ctx, &a.body, cond_ast);
+    });
+  });
+  head_yield := _head_yield_of(ctx, cond_ast, &a.body);
+  match(&head_yield, .Some(hy) => _owe_head_yield(ctx, hy), .None => ());
   // GENERATORS G15b: a generator's item is a fresh constant each iteration,
   // bound like a `for`'s element and of its own sort (the binding the havoc
   // reads the sort from; no obligation sees it). What the name bound before
@@ -5366,6 +6530,8 @@ _loop_core :: (
     .None => ()
   );
   _havoc_assigned(ctx, &assigned);
+  _bind_coro_candidate(ctx, &coro_cand);
+  _keep_coro_identity(ctx, &pre_havoc, &assigned, &a.body);
   // ITERATE assumptions over the havoced state.
   inv_havoc_terms := match(
     _loop_invariant_terms(ctx, &a.invariants, frame),
@@ -5381,11 +6547,21 @@ _loop_core :: (
   // those obligations against an unconstrained fresh constant.
   path_mark := ctx.path.len();
   ctx.path.push(_and_terms(&inv_havoc_terms));
+  if(!_reassume_accepts(ctx, &assigned), {
+    return(Option(VcTerm).None);
+  });
   cond_havoc := _loop_cond_term(ctx, cond_ast, frame);
   if(cond_havoc.is_none(), {
     return(Option(VcTerm).None);
   });
   ctx.path.push(cond_havoc.unwrap());
+  match(
+    &head_yield,
+    .Some(hy) => if(!_assume_head_yield(ctx, hy), {
+      return(Option(VcTerm).None);
+    }),
+    .None => ()
+  );
   // Optional measure over the havoced state.
   m_havoc := match(
     a.decreases.clone(),
@@ -5415,6 +6591,8 @@ _loop_core :: (
   );
   ctx.loop_measure = a.decreases.clone();
   ctx.head_measure = m_havoc.clone();
+  saved_cand := replace(&mut ctx.loop_coro_cand, coro_cand.clone());
+  saved_head_yield := replace(&mut ctx.loop_head_yield, head_yield.clone());
   saved_sites := replace(&mut ctx.break_sites, ArrayList(BreakSite).new());
   ctx.path_dead = false;
   ctx.loop_depth = (ctx.loop_depth + usize(1));
@@ -5455,6 +6633,10 @@ _loop_core :: (
     .None => ()
   );
   bd := _begin_term(ctx, a.body.clone());
+  // The back-edge at the body's end: the candidate is still the argument,
+  // and the head `yield` owes its clauses here.
+  cand_ok := (ctx.path_dead || _check_coro_candidate(ctx, e));
+  match(&head_yield, .Some(hy) => _owe_head_yield(ctx, hy), .None => ());
   // ... and moves to the next one.
   match(
     frame,
@@ -5496,7 +6678,9 @@ _loop_core :: (
   ctx.loop_measure = saved_measure;
   ctx.head_measure = saved_head_measure;
   ctx.loop_for_idx = saved_for_idx;
-  if(bd.is_none(), {
+  ctx.loop_coro_cand = saved_cand;
+  ctx.loop_head_yield = saved_head_yield;
+  if(bd.is_none() || !cand_ok, {
     return(Option(VcTerm).None);
   });
   if(fell_through, {
@@ -5539,6 +6723,11 @@ _loop_core :: (
     ctx.path.pop();
   });
   _havoc_assigned(ctx, &assigned);
+  _bind_coro_candidate(ctx, &coro_cand);
+  _keep_coro_identity(ctx, &pre_havoc, &assigned, &a.body);
+  if(!_reassume_accepts(ctx, &assigned), {
+    return(Option(VcTerm).None);
+  });
   inv_exit := match(
     _loop_invariant_terms(ctx, &a.invariants, frame),
     .Some(ws) => ws,
@@ -6881,6 +8070,15 @@ _call_term :: (
       },
       .None => ()
     );
+    // COROUTINES CV-1b: `c.resume(a)` on a coroutine the walk knows
+    // (`_coro_resume_term`), before the call resolves to its step.
+    match(
+      _coro_resume_term(ctx, e, info),
+      .Some(cr) => {
+        return(cr);
+      },
+      .None => ()
+    );
     // `xs.get(i).copied()` / `xs.get(i).cloned()`: the owned read of a
     // lending `get` (STD_RUST_ALIGNMENT §3.4). The copy or clone happens in
     // the callee, invisible to the symbolic value, so the pair is the
@@ -7900,7 +9098,9 @@ _begin_term :: (fn(ctx : &mut VcCtx, args : &ArrayList(AstExpr)) -> Option(VcTer
     // `try` lowering's filled placeholder, `fill_yields_checks`) has the
     // value `()`, never no value, which would end the walk with nothing
     // recorded.
-    if((ctx.gen_depth > usize(0)) && _is_contract_assert_call(&stmt, String.from("yields failed")), {
+    // COROUTINES CV-1b: the same for a `coro` body's `completes` checks (a
+    // `try`'s failure exit), proved at the `return` they guard.
+    if(((ctx.gen_depth > usize(0)) && _is_contract_assert_call(&stmt, String.from("yields failed"))) || ((ctx.coro_depth > usize(0)) && (_is_contract_assert_call(&stmt, String.from("completes failed")) || _is_contract_assert_call(&stmt, String.from("yields failed")) || _is_contract_assert_call(&stmt, String.from("accepts failed")))), {
       result = Option(VcTerm).Some(Rc.new(VcTermNode.BoolLit(true)));
       i = (i + usize(1));
       continue;
@@ -8540,11 +9740,12 @@ _callee_call_term :: (
   fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr), info : &ExprInfo)
   -> Option(VcTerm)
 )({
-  // COROUTINES CV-0: a `coro` body is outside the subset (its contracts are
-  // CV-1), and a coroutine's `resume` is an opaque step that may change the
-  // coroutine and what it was lent.
+  // COROUTINES CV-0: a `coro` body is outside the subset unless it is the
+  // one a function's per-step clauses are about (`_coro_term`, CV-1b), and
+  // the `resume` of a coroutine the walk does not know is an opaque step
+  // that may change the coroutine and what it was lent.
   if(ast_expr_is_fn_call_of(e, BF_CORO, Option(usize).None), {
-    _fail_subset(ctx, String.from("a `coro` body (its proofs are COROUTINES CV-1b)"), e);
+    _fail_subset(ctx, String.from("a `coro` body that is not the end of a function with `accepts`, `yields` or `completes` clauses (the verifier proves those clauses at the steps of the `coro` expression the function's body ends in)"), e);
     return(Option(VcTerm).None);
   });
   if(ast_expr_is_fn_call_of(e, BF_YO_CORO_RESUME, Option(usize).None), {
@@ -8688,13 +9889,16 @@ _callee_call_term :: (
   // consumer assumes it per item (`_gen_facts_term`); the call assumes the
   // other clauses, and remembers the generator for the consumer that reads
   // its items right after it.
-  ens_yields := _yields_clauses_in(&enss);
+  // COROUTINES CV-1b: a coroutine's per-step clauses are likewise facts
+  // about its steps (`_coro_resume_term`), not about the call's result.
+  callee_coro := (has_func_coro_body(&fid) || match(specialized_base_of(fid.clone()), .Some(b) => has_func_coro_body(&b), .None => false));
+  ens_yields := if(callee_coro, ArrayList(AstExpr).new(), _yields_clauses_in(&enss));
   enss_plain := ArrayList(AstExpr).new();
   (yi : usize) = usize(0);
   while(yi < enss.len(), {
     match(
       enss.get(yi).cloned(),
-      .Some(yn) => if(!_is_yields_clause(&yn), {
+      .Some(yn) => if(!_is_yields_clause(&yn) && !(callee_coro && _is_step_clause(&yn)), {
         enss_plain.push(yn);
       }),
       .None => ()
@@ -8891,6 +10095,14 @@ _callee_call_term :: (
       .None => ()
     );
     i = (i + usize(1));
+  });
+  // COROUTINES §6, ruling 2: a coroutine the walk knows, passed on here,
+  // reaches a parameter whose type does not name its function (a generic
+  // `C`, an `Impl(Coroutine(R))`), so the callee may resume it with any
+  // argument: each `accepts` clause must hold of every one.
+  (fi : usize) = usize(0);
+  while(fi < eff_args.len(), fi = (fi + usize(1)), {
+    _coro_flow_obligations(ctx, &eff_args(fi), e);
   });
   (pbi : usize) = usize(0);
   while(pbi < arg_terms.len(), {
@@ -9184,6 +10396,15 @@ _callee_call_term :: (
     _ := ctx.gen_values.insert(
       ret_name.clone(),
       GenSource(fid : fid.clone(), params : callee_params.clone(), args : arg_terms.clone(), clauses : ens_yields.clone(), made_by_gen : callee_gen)
+    );
+  });
+  // COROUTINES CV-1b: the coroutine this call returned, under the call's
+  // fresh result term; its `clauses` are the function's whole `ensures`, so
+  // a clause's index names its obligation as the body's walk does.
+  if(callee_coro && (enss.len() > usize(0)), {
+    _ := ctx.coro_values.insert(
+      ret_name.clone(),
+      GenSource(fid : fid.clone(), params : callee_params.clone(), args : arg_terms.clone(), clauses : enss.clone(), made_by_gen : true, arg_sort : _coro_resume_sort(&info.ty()))
     );
   });
   Option(VcTerm).Some(ret_var)
@@ -9986,8 +11207,10 @@ probe_assumed_contract :: (fn(input : &VerifyFnInput) -> VcBodyResult)({
       input.ensures_exprs.get(ei).cloned(),
       // GENERATORS G15b: a `yields` clause says what the items satisfy; some
       // generator returns a result (the one that yields nothing), so the
-      // clause never makes the contract unsatisfiable.
-      .Some(ens) => if(!_is_yields_clause(&ens), {
+      // clause never makes the contract unsatisfiable. A coroutine's
+      // per-step clauses are facts about its steps, not about its result
+      // (COROUTINES CV-1b).
+      .Some(ens) => if(!_is_step_clause(&ens), {
         match(
           _expr_term(&mut ctx, &ens),
           .Some(ett) => {
@@ -10088,6 +11311,7 @@ probe_ensures_trivial :: (fn(input : &VerifyFnInput) -> VcTrivialProbes)({
         // GENERATORS G15b: a `yields` clause is the goal over one unknown
         // item (`_yields_pred_term`).
         term := cond(
+          (_is_step_clause(&ens) && _is_coro_result_type(&input.result_type)) => _coro_step_pred_term(&mut ctx, &ens, &input.result_type),
           _is_yields_clause(&ens) => _yields_pred_term(&mut ctx, &ens),
           true => _expr_term(&mut ctx, &ens)
         );
@@ -10234,17 +11458,43 @@ verify_function_body :: (fn(input : &VerifyFnInput) -> VcBodyResult)({
   // result itself says nothing it can check: outside the subset, loudly.
   labels := ArrayList(String).new();
   match(&input.return_label, .Some(l) => labels.push(l.clone()), .None => ());
+  // COROUTINES CV-1b: a body that ends in a `coro` expression owes its
+  // per-step clauses at that coroutine's steps (`_coro_term`); its result
+  // is as opaque as a generator's.
+  own_coro := coro_body_call(&input.body);
   (yi : usize) = usize(0);
   while(yi < input.ensures_exprs.len(), {
     match(
       input.ensures_exprs.get(yi).cloned(),
-      .Some(yc) => if(_is_yields_clause(&yc), {
-        ctx.own_yields.push(yc);
-        ctx.own_yields_idx.push(yi);
+      .Some(yc) => if(own_coro.is_some() && _is_step_clause(&yc), {
+        ctx.own_steps.push(yc);
+        ctx.own_steps_idx.push(yi);
+      }, {
+        if(own_coro.is_none() && _is_yields_clause(&yc), {
+          ctx.own_yields.push(yc);
+          ctx.own_yields_idx.push(yi);
+        });
       }),
       .None => ()
     );
     yi = (yi + usize(1));
+  });
+  if(ctx.own_steps.len() > usize(0), {
+    ctx.own_coro = own_coro;
+    (nci : usize) = usize(0);
+    while(nci < input.ensures_exprs.len(), nci = (nci + usize(1)), {
+      match(
+        input.ensures_exprs.get(nci).cloned(),
+        .Some(nc) => if(!_is_step_clause(&nc) && (labels.len() > usize(0)) && _names_any_atom(&nc, &labels), {
+          _fail_subset(
+            &mut ctx,
+            String.from("an `ensures` about the result of a coroutine's function (its result is opaque to the verifier: state what each step satisfies, `accepts`, `yields` and `completes`)"),
+            &nc
+          );
+        }),
+        .None => ()
+      );
+    });
   });
   if(ctx.own_yields.len() > usize(0), {
     ctx.own_gen = yields_body_gen_call(&input.body);
