@@ -31,14 +31,14 @@ No output, and the process is not idle: `time` shows 9.99 s of user CPU in 10.00
 
 The runtime already has the detector for the same state, in the loops that drive the main future and `wait_all`; the loop behind a blocking `io.await` does not use it (the spin is measured, the path is read from the code):
 
-- `__yo_async_report_wake_deadlock` (`src/codegen/async/runtime-core.yo:1237`) prints `panic: every async task is parked on a waker that nothing can fire (...)`; it is called by the main-future loop (`runtime-core.yo:662`), by `wait_all` (`:713`) and by `__yo_async_poll_step_live` (`:582`), which returns false when nothing can change.
-- `IoVTable.run_until`, the entry of a blocking `io.await` from a sync context such as `main` (`__yo_io_run_until`, `runtime-core.yo:2057`), is `while (state is not terminal) __yo_async_poll_step();`. It neither asks `poll_step_live` nor reports, so the stalled state spins. `__yo_async_poll_step_live` has no caller in the tree.
+- `__yo_async_report_wake_deadlock` (`src/codegen/async/runtime-core.yo:1237`) prints `panic: every async task is parked on a waker that nothing can fire (...)`; it is called by the main-future loop (`runtime-core.yo:662`), by `wait_all` (`:713`), and by `__yo_async_poll_step_live` (`:582`), which returned false when nothing can change.
+- `IoVTable.run_until`, the entry of a blocking `io.await` from a sync context such as `main` (`__yo_io_run_until`, `runtime-core.yo:2057`), is `while (state is not terminal) __yo_async_poll_step();`. It neither asks `poll_step_live` nor reports, so the stalled state spins. `__yo_async_poll_step_live` was dead (no caller in the tree) and was removed in v0.2.91 (the integration chain's row 16, `v0291/dead-code`).
 
 Wiring the detector in is small, but it fixes a policy: a stalled blocking await becomes a panic (rc 134) in every build, and the premise "nothing else can wake this loop" must hold. The detector's own guard covers a blocking call in flight, a cross-thread wake and a foreign wake (`__yo_async_foreign_wake_possible`); a program that waits on a wake delivered by a C library callback outside those is the case to check.
 
 Options:
 
-1. Use `__yo_async_poll_step_live` in `__yo_io_run_until` and `JoinHandle.await`'s sync path: the existing panic text, always on.
+1. Bring back a live-step check (`__yo_async_poll_step_live`, removed as dead in v0.2.91) and use it in `__yo_io_run_until` and `JoinHandle.await`'s sync path: the existing panic text, always on.
 2. As 1, but only under `YO_ASYNC_STRICT=1` (what `yo test` sets), the study's first step; a plain program keeps spinning.
 3. Leave it; document that a stalled await never returns.
 

@@ -268,7 +268,7 @@ ForallParamInfo :: struct(
 
 ### ImplicitParamInfo
 
-Using/效果参数：
+隐式（`using(...)`）参数：
 
 ```yo
 ImplicitParamInfo :: struct(

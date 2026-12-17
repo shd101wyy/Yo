@@ -156,7 +156,7 @@ guards it; `plans/archive/FMT_PAREN_ELISION.md`). Write the bare forms directly.
   the help "`` `law` is a builtin; rename the binding (e.g. `law_`) ``" (`reject_reserved_binder`,
   `src/evaluator/memory-safety.yo`; a std module's own top-level definitions are exempt, keyed on the resolved std root: `reject_reserved_definition`). The set is read from the compiler, not
   listed: `builtin_call_head_names` (`src/expr.yo`: every identifier-spelled head of `_evaluate_expression`'s
-  dispatch except `assert`/`exists`/`_`, plus `if` `for` `return` `break` `continue` `clone` `as`;
+  dispatch except `assert`/`exists`/`_`, plus `if` `for` `return` `break` `continue` `clone`;
   `tests/internal/reserved-names.test.yo` fails when a dispatch arm is missing), the builtin type names
   identifier resolution answers first (`builtin_type_keyword` minus `is_env_first_c_type_name`,
   `src/types/creators.yo`) and `mut`. The C interop type names (`int`, `short`, `char`, …) stay bindable: a local shadows

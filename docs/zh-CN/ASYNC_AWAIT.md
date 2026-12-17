@@ -160,14 +160,14 @@ r2 := handle2.await();
 r3 := handle3.await();
 ```
 
-### Io 效应与 Using
+### Io 能力
 
-异步操作需要 `Io` 效应，通过 `io : Io` 传递：
+异步操作需要 `Io` 能力，通过 `io : Io` 传递：
 
 ```yo
 { yield_now } :: import("std/async/waker");
 
-// main 函数接收 Io 效应
+// main 函数接收 Io 能力
 main :: (fn(io : Io) -> unit)({
   task := io.async((io : Io) => {
     // 此处可使用 io.await、io.async、io.spawn
