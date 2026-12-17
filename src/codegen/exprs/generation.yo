@@ -107,7 +107,7 @@
 { t_slot_pointee, TypeValue } :: import("../../types/definitions.yo");
 { get_type_trait_methods_for_type, type_id_or_empty } :: import("../../evaluator/values/type-trait-methods.yo");
 { FunctionGenerationContext } :: import("../functions/context.yo");
-{ set_generate_expr_fn, _call_generate_expr, call_projection_mode, index_receiver_code } :: import("./dispatch.yo");
+{ set_generate_expr_fn, _call_generate_expr, call_projection_mode, index_receiver_code, shared_reference_deref_pointee } :: import("./dispatch.yo");
 { is_builtin_yo_inline_function, codegen_fatal_expr } :: import("../constants.yo");
 { generate_atom } :: import("./atom.yo");
 { generate_yo_drop_in_place, generate_yo_decr_rc, generate_yo_incr_rc, generate_yo_rc_forget_payload, generate_yo_decr_rc_atomic, generate_yo_incr_rc_atomic, generate_yo_dyn_drop, generate_drop, generate_yo_drop_array_element, generate_yo_drop_tuple_element, generate_yo_sometype_drop } :: import("./rc-fns.yo");
@@ -781,7 +781,15 @@ _generate_index_trait_call :: (fn(expr : &AstExpr, ei : &ExprInfo, indent : &Str
   // unsized receiver (`s(a .. b)` on a `str`, decision 49) is lent as its fat
   // pair: the place `(*F)` folds back to `F`, and a `&str` value (a literal's
   // binding, a call result) is the pair already.
-  recv_arg := index_receiver_code(ei, &callee_code);
+  // A shared reference VALUE's C is `const T*` (`c := pp.*`, `pp.*` of a
+  // `& &T`): the place `c.*` it is indexed through is lent as the `T*`
+  // every `&Self` slot lowers to, as a method call's receiver is
+  // (`_reference_value_at_own_slot`, other-fn-call.yo).
+  recv_arg := match(
+    shared_reference_deref_pointee(&callee, context),
+    .Some(sp) => `((${get_type_string(&sp, &mut context.base)}*)${index_receiver_code(ei, &callee_code)})`,
+    .None => index_receiver_code(ei, &callee_code)
+  );
   // 5b container bounds elision
   // (plans/archive/SAFE_MODE_5B_CONTAINER_BOUNDS_ELISION.md): a subscript
   // with an `IndexUnchecked` twin (recorded only in verify-mode target

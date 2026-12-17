@@ -1,0 +1,21 @@
+// expect: E0908
+// A projection read through a `&` reference field and bound to a local holds
+// no place of the function, and it is still a `&` borrow: a write through it
+// would write the caller's list through a shared reference
+// (issues/fixed/2026-12-16-a-projection-bound-to-a-local-through-a-reference-field-is-rooted-in-self.md).
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+Strs :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(xs : &(ArrayList(String), p), i : usize));
+overwrite :: (fn(generic(p : Origin), h : &mut Strs(p)) -> unit)({
+  s := h.xs.index(usize(0));
+  s.* = String.from("x");
+});
+main :: (fn() -> unit)({
+  mut(xs) := ArrayList(String).new();
+  xs.push(String.from("a"));
+  mut(h) := Strs(xs)(xs : &xs, i : usize(0));
+  overwrite(&mut h);
+  println(&xs(usize(0)));
+});
+export(main);
