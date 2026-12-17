@@ -6,6 +6,8 @@ Yo provides **data-race-freedom by default** for safe (non-pragma'd) code. Every
 
 > For every program that compiles without `pragma(Pragma.AllowUnsafe)` and uses only primitives from `std/`, every shared cross-thread mutable access is mediated by a synchronization primitive. The program is data-race-free under the C11 memory model.
 
+A panic in a thread's body ends the process: no other thread runs on after it and `join` never returns one, so no thread reads data that a panicking thread left half-written.
+
 ## The Send and Sync Traits
 
 Two marker traits answer two different questions, as in Rust:
