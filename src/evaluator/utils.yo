@@ -17533,23 +17533,28 @@ _invariant_type_argument_pairs :: (
 /// and cloning the constructor's whole `params` list per question was most
 /// of this family's allocation cost.
 _ctor_param_name_at :: (fn(ty : &TypeValue, i : usize) -> Option(String))(
+  match(_ctor_value_of(ty), .Some(Rc(.FuncVal(cp_fv, _))) => cp_fv.*.params.get(i).cloned(), _ => Option(String).None)
+);
+/// The registered type constructor whose call produced the instance `ty`
+/// (`_ctor_param_name_at`'s lookup); `.None` for any other type or an
+/// unregistered constructor.
+_ctor_value_of :: (fn(ty : &TypeValue) -> Option(EvalValue))(
   match(
     ty,
-    Rc(.Struct({ constructor_func_id : cp_c })) => _ctor_param_name_of(&cp_c.*, i),
-    Rc(.EnumT({ id : cp_e })) => {
-      cp_ec := lookup_enum_cfid(&cp_e.*);
-      _ctor_param_name_of(&cp_ec, i)
+    Rc(.Struct({ constructor_func_id : cv_c })) => cond(
+      (cv_c.len() == usize(0)) => Option(EvalValue).None,
+      true => lookup_type_ctor_value(&cv_c.*)
+    ),
+    Rc(.EnumT({ id : cv_e })) => {
+      cv_ec := lookup_enum_cfid(&cv_e.*);
+      cond(
+        (cv_ec.len() == usize(0)) => Option(EvalValue).None,
+        true => lookup_type_ctor_value(&cv_ec)
+      )
     },
-    _ => Option(String).None
+    _ => Option(EvalValue).None
   )
 );
-/// Parameter `i`'s name of the type constructor registered as `cfid`.
-_ctor_param_name_of :: (fn(cfid : &String, i : usize) -> Option(String))({
-  if(cfid.len() == usize(0), {
-    return(Option(String).None);
-  });
-  match(lookup_type_ctor_value(cfid), .Some(Rc(.FuncVal(cp_fv, _))) => cp_fv.*.params.get(i).cloned(), _ => Option(String).None)
-});
 /// Type argument `i` of the constructor instance `inst` is invariant: the
 /// constructor's parameter there occurs below a `&mut` pointee in its
 /// fields, directly or through a nested constructor's invariant argument
@@ -17562,18 +17567,28 @@ _ctor_arg_is_invariant :: (fn(inst : &TypeValue, i : usize, seen : &mut _Nominal
   if(depth > u32(16), {
     return(false);
   });
-  n := match(_ctor_param_name_at(inst, i), .Some(x) => x, .None => return(false));
+  // The parameter's name is read in place from the constructor (a copy of
+  // it per question was most of `_ctor_param_name_at`'s allocations).
+  match(
+    _ctor_value_of(inst),
+    .Some(Rc(.FuncVal(ci_fv, _))) => match(ci_fv.*.params.get(i), .Some(n) => _ctor_arg_is_invariant_named(inst, i, n, seen, depth), .None => false),
+    _ => false
+  )
+});
+/// `_ctor_arg_is_invariant` once the constructor parameter at `i` is known
+/// to be named `n`.
+_ctor_arg_is_invariant_named :: (fn(inst : &TypeValue, i : usize, n : &String, seen : &mut _NominalSeen, depth : u32) -> bool)({
   if(_nominal_seen_has_type(seen, inst, i), {
     return(false);
   });
   _nominal_seen_push(seen, inst, i);
   match(
     inst,
-    Rc(.Struct({ field_types : ci_fts })) => _name_occurs_invariant_list(&ci_fts.*, &n, false, seen, depth),
+    Rc(.Struct({ field_types : ci_fts })) => _name_occurs_invariant_list(&ci_fts.*, n, false, seen, depth),
     Rc(.EnumT({ variant_fields : ci_vfs })) => {
       (vi : usize) = usize(0);
       while(vi < ci_vfs.len(), vi = (vi + usize(1)), {
-        if(match(ci_vfs.get(vi), .Some(vf) => _name_occurs_invariant_list(&vf, &n, false, seen, depth), .None => false), {
+        if(match(ci_vfs.get(vi), .Some(vf) => _name_occurs_invariant_list(&vf, n, false, seen, depth), .None => false), {
           return(true);
         });
       });
