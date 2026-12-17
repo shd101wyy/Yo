@@ -205,12 +205,13 @@ import_closure_of :: (fn(module : &String) -> Rc(HashSet(String)))({
     n := g_import_edge_importers.with(_c_len_1);
     (i : usize) = usize(0);
     while(i < n, {
-      from_p := match(g_import_edge_importers.with(xs => xs.get(i).cloned()), .Some(a) => (_canonical(&a).* == p), .None => false);
+      // Both edge lists are read in place: a copy of every importer per
+      // work item made a closure rebuild quadratic in copies.
+      from_p := g_import_edge_importers.with({ i, &p }(xs) => match(xs.get(i), .Some(a) => (_canonical(a).* == p.*), .None => false));
       if(from_p, {
         match(
-          g_import_edge_imports.with(xs => xs.get(i).cloned()),
-          .Some(t) => {
-            tc := _canonical(&t);
+          g_import_edge_imports.with({ i }(xs) => match(xs.get(i), .Some(t) => Option(Rc(String)).Some(_canonical(t)), .None => Option(Rc(String)).None)),
+          .Some(tc) => {
             if(seen.insert(tc.*.clone()), {
               work.push(tc.*.clone());
             });
