@@ -6,7 +6,7 @@
 
 ## The question
 
-[`ERRORS_AS_VALUES`](../../plans/backlog/ERRORS_AS_VALUES.md) describes Yo's capabilities as "explicit interface values (`io : Io`, allocators by argument, no ambient authority, `yo effects`)". Its §7 plans a `CAPABILITIES.md` at E-5 that says "a callee cannot use what it was not handed", and a README line that says "I/O, allocation and failure are in every signature".
+[`ERRORS_AS_VALUES`](../../plans/reference/ERRORS_AS_VALUES.md) describes Yo's capabilities as "explicit interface values (`io : Io`, allocators by argument, no ambient authority, `yo effects`)". Its §7 plans a `CAPABILITIES.md` at E-5 that says "a callee cannot use what it was not handed", and a README line that says "I/O, allocation and failure are in every signature".
 
 Two things in the tree are outside those sentences. Neither is a bug: each follows from a rule that was decided on purpose.
 

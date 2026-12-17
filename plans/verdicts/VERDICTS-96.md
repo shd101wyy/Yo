@@ -213,7 +213,7 @@ Text counts on non-test files (`v96-probes/scripts/counts.sh`):
 | VERDICTS-89 findings 2 and 3 (`-> never`) | **Fixed on their own, as filler** | Finding 2 reproduces with a plain `fn(code : i32) -> never` value in statement position (v08): the same `void _eu_N = …` in the C. They are general bugs |
 | The parked question, `issues/retired/2026-11-27-a-non-resuming-operation-is-ctl-returning-never.md` | **Answered "not adopted: the operation is deleted".** It arrives with PR A and moves to `issues/retired/` in the adoption PR | VERDICTS-94 §6 |
 | `issues/questions/`: `2026-10-14-effect-operation-contracts`, `by-value-effect-rows-with-ctl-carrying-handlers`, `with-lock-and-with-permit-cannot-see-an-unwind`, `2026-10-23-should-a-test-whose-unwind-escaped-the-body-fail` | **Retired in the adoption PR**, each with one line | Each asks how the mechanism should behave. With errors as values, `with_lock(m, f)` sees `f`'s `Result`, and a test's failure is its result |
-| `plans/backlog/CAPABILITIES_AND_HANDLERS.md` | **Moved to `plans/archive/` with a banner, not rewritten.** `plans/backlog/ERRORS_AS_VALUES.md` is written now as the plan the roadmap links | The plan is a record of a decision that stood for a day. Its §5 (handlers on frames, T1–T9) is what a generators question starts from |
+| `plans/backlog/CAPABILITIES_AND_HANDLERS.md` | **Moved to `plans/archive/` with a banner, not rewritten.** `plans/reference/ERRORS_AS_VALUES.md` is written now as the plan the roadmap links | The plan is a record of a decision that stood for a day. Its §5 (handlers on frames, T1–T9) is what a generators question starts from |
 
 **The census behind "none is fixed"** (`v96-probes/scripts/`, text and bracket structure, no types):
 
@@ -289,8 +289,8 @@ Two rules, both already the maintainer's: never "algebraic effects", and docs de
 Plans:
 
 1. `git mv plans/backlog/CAPABILITIES_AND_HANDLERS.md plans/archive/`. Its status block becomes a banner: archived 2026-11-28, superseded by VERDICTS-96 before anything was built; `ctl` and `unwind` are deleted (ERRORS_AS_VALUES); §5 is the record a generators question starts from. Its relative links are re-pointed.
-2. New `plans/backlog/ERRORS_AS_VALUES.md`: §6 of this verdict, the rewrite rules and the interoperation of VERDICTS-94 §4 (c), the tool's three invariants (§5), the measurement, the orders against AFA and the verifier.
-3. `plans/ROADMAP.md`: line 12, "adds algebraic effects" becomes "adds explicit capabilities". Lane A's `ctl`/`unwind` sentence becomes: "`ctl`/`unwind` deleted, errors are values ([`ERRORS_AS_VALUES`](backlog/ERRORS_AS_VALUES.md)): `try` in v0.2.83, std in v0.2.84, the compiler in v0.2.84–85, the mechanism out in v0.2.86." The date.
+2. New `plans/reference/ERRORS_AS_VALUES.md`: §6 of this verdict, the rewrite rules and the interoperation of VERDICTS-94 §4 (c), the tool's three invariants (§5), the measurement, the orders against AFA and the verifier.
+3. `plans/ROADMAP.md`: line 12, "adds algebraic effects" becomes "adds explicit capabilities". Lane A's `ctl`/`unwind` sentence becomes: "`ctl`/`unwind` deleted, errors are values ([`ERRORS_AS_VALUES`](reference/ERRORS_AS_VALUES.md)): `try` in v0.2.83, std in v0.2.84, the compiler in v0.2.84–85, the mechanism out in v0.2.86." The date.
 4. `plans/README.md` line 84: the lane A link.
 5. `plans/backlog/POST_VBD_PLAN.md` lines 285–292: the "Capabilities and handlers" paragraph is replaced by the release table of §6.
 6. `plans/backlog/STD_RUST_ALIGNMENT.md`: L-1's row gains the three scope additions and "the keystone of ERRORS_AS_VALUES"; the class-D row for `exn : Exception` / `Future(T, IoExn)` is marked "becomes an alignment at E-3".
@@ -312,7 +312,7 @@ Instructions and docs, both languages where a page has two:
 
 17. `.github/instructions/yo-design.instructions.md`: the "std error handling" table gains the rule "no new `exn` parameter and no new `ctl` type in `std/` or `src/`; a new fallible API returns `Result(T, TypedError)` on any path". The "Algebraic effects" heading (line 192) becomes "Handlers (`ctl`, `unwind`)".
 18. `.github/instructions/c-codegen.instructions.md` line 343 and `debugging.instructions.md` line 114: the same wording.
-19. `AGENTS.md` line 97: the bullet is titled "Handlers (`ctl`/`unwind`; being deleted, `plans/backlog/ERRORS_AS_VALUES.md`)". Its text is unchanged.
+19. `AGENTS.md` line 97: the bullet is titled "Handlers (`ctl`/`unwind`; being deleted, `plans/reference/ERRORS_AS_VALUES.md`)". Its text is unchanged.
 20. `README.md` line 31 and the same line of `docs/zh-CN/README.md`: §7's sentence.
 21. `docs/en-US/` and `docs/zh-CN/`: `ALGEBRAIC_EFFECTS.md` (title and first paragraph); `ASYNC_AWAIT.md` (line 5 and the heading at line 61, "Execution Model: Lazy Start via Algebraic Effects": async is a compiler transform); `ERROR_HANDLING.md` (lines 5 and 14); `INDEX.md` (line 75); `MEMORY_SAFETY.md` (line 27); `CTFE.md` (line 415); `ADVANCED_TYPES.md` (line 238, en-US).
 

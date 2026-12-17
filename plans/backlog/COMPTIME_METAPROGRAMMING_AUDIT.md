@@ -1,10 +1,12 @@
 # Comptime-only metaprogramming — the audit, the additions, and the Lisp proof
 
+> **Trued 2026-12-16:** no longer "not started": C6 landed (Generation A in v0.2.88, #2424; Generation B in v0.2.89, #2478). Part C of the macro removal, which §2 and §5 plan around, was superseded by [`REMOVE_MACROS`](../reference/REMOVE_MACROS.md), whose RM-3 deleted the quote layer and `comptime_eval` in v0.2.87: C3 (AST construction over `Expr`) and §2's `comptime_eval` restriction rest on a premise that is gone, re-decide them before any work. No builtin of C1, C2, C4, C5, C7 or C8 is in `src/` or `std/`; C9 stays parked.
+
 > **Trued 2026-11-07 (plans audit after VBD):** BACKLOG, not started (re-checked 2026-11-07). The release pins in §5 predate the v0.2.75 split: macro Part C is v0.2.76 and V5 Generation B v0.2.77. Before C4, verify the §1.1 storage exclusion, since ArrayList/String/HashMap became values in v0.2.74 (B8–B9).
 
 **Status:** WRITTEN 2026-10-22, backlog (written, not started). The full audit
 of Yo's comptime support, asked for when the macro removal was decided
-(`plans/backlog/MACRO_AND_ISO_REMOVAL.md`, Parts A–C): with the macro layer
+(`plans/archive/MACRO_AND_ISO_REMOVAL.md`, Parts A–C): with the macro layer
 gone, is comptime-only metaprogramming enough? The document holds (§0) the
 verdict, (§1) the audit of what comptime is today, (§2) what the macro removal
 actually removes and what covers it, (§3) the proposed additions to the
@@ -35,7 +37,7 @@ comptime — does that limit Yo's metaprogramming?*
 
 **Verdict: no capability Yo wants is lost, and the audit found that the
 comptime context itself is under-equipped in concrete, fixable ways.** The
-macro layer's four "irreducible powers" (`plans/reference/MACRO_POLICY.md`
+macro layer's four "irreducible powers" (`plans/archive/MACRO_POLICY.md`
 §1.5) each have a landed or scheduled replacement, and none of the nine live
 std macros' jobs returns as a user need:
 
@@ -730,7 +732,7 @@ Docs: each landed item extends `docs/en-US/CTFE.md` + `docs/zh-CN/CTFE.md`
   wall clock. Z14 is not consumed: its `ComptimeStringMap(V)` has runtime
   consumers and stays open there, and C2's comptime-only `ComptimeDict` is
   named apart. Each consumed Z item carries a pointer to its C item.
-- **`plans/backlog/MACRO_AND_ISO_REMOVAL.md`**: Part A landed (v0.2.68,
+- **`plans/archive/MACRO_AND_ISO_REMOVAL.md`**: Part A landed (v0.2.68,
   #1530), B1/B2 come at v0.2.73 and Part C at v0.2.74 (§5, "The macro
   window"). This plan adds nothing back: no quoted parameters, no unquote
   returns, no expansion registries. Part C2's item restriction on
