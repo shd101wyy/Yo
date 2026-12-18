@@ -780,6 +780,6 @@ The standard library keeps Rust's method names (`push`, `pop`, `len`, `insert`, 
 | `sync::Weak`, `atomic::Ordering` | `ArcWeak`, `MemoryOrder` | One flat prelude namespace: `Weak` and `Ordering` are taken. |
 | `Duration` over `u64` / `u128` | `Duration` over `i64`, `as_millis() -> i64` | There are no 128-bit integers, and a negative span is representable. |
 | `serde_json::from_str`, `to_string` | `parse`, `stringify` (`json`, `toml`) | One verb pair for every text format. |
-| `x.sqrt()` | `import("std/math");` | The import registers the float methods; the module exports no names. |
+| `x.sqrt()`, `f64::consts::PI`, `f64::MAX` | `import("std/math");`, then `x.sqrt()`, `f64.PI`, `f64.MAX` | The import registers the float methods and constants; the module exports no names. |
 
 A Rust name that does not resolve (E0401) prints the Yo spelling and its import as help.
