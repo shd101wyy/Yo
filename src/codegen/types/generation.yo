@@ -1636,8 +1636,8 @@ _unseen_type_ids :: (fn(context : &CodeGenContext, seen : &mut HashSet(String)) 
 /// its trait, not its name (`is_destructor_trait_member`).
 _is_reserved_dyn_method :: (fn(label : &String) -> bool)(label.* == DROP_GLUE_METHOD_LABEL);
 /// Generate forward declarations for Dyn structs (vtable tag fwd-decl + the
-/// fat-pointer struct). Must precede enum/struct decls since enums may contain
-/// Dyn by value.
+/// fat-pointer struct). Must precede the array wrappers and the enum/struct
+/// decls, since each may contain a Dyn by value.
 generate_dyn_forward_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
   keys := ArrayList(String).new();
   for(&context.types, (k, _v) => {
@@ -2055,14 +2055,15 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
     );
   });
   context.emitter.emit_declaration_line("");
-  // Array wrappers are released as their element types become available (see
-  // _drain_ready_array_wrappers); the first drain here emits every wrapper over
-  // a primitive, a pointer or another such wrapper, which is what the rest of
-  // this pass may embed by value.
-  array_pending := _array_wrapper_names_sorted(context);
-  array_available := HashSet(String).new();
-  array_deferred := _deferred_decl_cnames(context, &array_pending);
-  _drain_ready_array_wrappers(context, &mut array_pending, &mut array_available, &array_deferred);
+  // The LEAF typedefs come before the first array wrapper: the builtin
+  // `__yo_str` and `__yo_slice_t`, the simple enums and the Dyn fat pointers
+  // depend on nothing this pass defines (a C scalar, a `void*`, a pointer to a
+  // forward-declared vtable), and a wrapper may hold any of them by value
+  // (`WORDS :: ["ac", "ad"]` is `Array(&str, 2)`, whose wrapper names
+  // `__yo_str`). `_drain_ready_array_wrappers` only waits for the names in
+  // `_deferred_decl_cnames`, so every other element type must already be
+  // defined when it runs
+  // (issues/fixed/2026-12-18-a-static-array-of-str-emits-its-wrapper-before-the-str-typedef.md).
   generate_str_type_declaration(context);
   // Dedup type-DECLARATION emission by C name. `context.types` is keyed by
   // `type_key`, and two distinct keys can resolve to entries carrying the SAME
@@ -2095,6 +2096,17 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
       .None => ()
     );
   });
+  // Dyn forward declarations before the array wrappers and the sorted
+  // struct/enum types, both of which may hold a Dyn by value.
+  generate_dyn_forward_declarations(context);
+  // Array wrappers are released as their element types become available (see
+  // _drain_ready_array_wrappers); the first drain here emits every wrapper over
+  // a primitive, a pointer, a leaf typedef above or another such wrapper, which
+  // is what the rest of this pass may embed by value.
+  array_pending := _array_wrapper_names_sorted(context);
+  array_available := HashSet(String).new();
+  array_deferred := _deferred_decl_cnames(context, &array_pending);
+  _drain_ready_array_wrappers(context, &mut array_pending, &mut array_available, &array_deferred);
   // Second pass: collect structs, complex enums, tuples for topological sorting.
   entries := ArrayList(_TypeWalkEntry).new();
   cname_to_typeid := HashMap(String, String).new();
@@ -2296,8 +2308,6 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
       ci = (ci + usize(1));
     });
   });
-  // Dyn forward declarations before the sorted struct/enum types.
-  generate_dyn_forward_declarations(context);
   // Emit in sorted order. Look each id back up to its entry.
   (xi : usize) = usize(0);
   nx := sorted_ids.len();

@@ -604,6 +604,8 @@ SAME tree (one built before a merge silently drops the other side's changes).
 - the recursion probe in `scripts/bootstrap/probe-stack-sizing.sh`;
 - compiled only: the Docker default-seccomp probe in `test.yml`, `scripts/build-site.yo` (the `docs-site`
   job) and `scripts/bench/io-budget.yo` / `io-bench.yo` (the I/O budget job).
+- checked only, and a failure is a warning: `scripts/bootstrap/eval-work/*.yo`, the inputs of the
+  `memory-ratchet` job's callgrind report (`eval_insn_report.sh`, `rss` leg).
 
 Their own workflows are path-filtered or release-only, so a removed language form would break the
 installer for users (`issues/fixed/installer-verification-snippet-is-outside-every-per-pr-gate.md`).
@@ -643,6 +645,10 @@ Plan and measurements: `plans/CI_ONE_HOUR.md`.
   platform runtime (`src/codegen/async/runtime-io-*.yo`, Windows or macOS std paths) dispatches it on
   its branch with `gh workflow run native.yml --ref <branch>` before merging.
 - A release needs both workflows green on the exact tip (release.yml checks both).
+- **`memory-ratchet`** gates the max RSS (`rss` leg) and the allocation calls of `check src/main.yo`
+  (`work` leg). The `rss` leg also reports callgrind instruction counts of two small checks, ungated. The
+  instruction count of `check src/main.yo` is gated only on a box with a PMU
+  (`debugging.instructions.md`, "Measuring and profiling evaluator work").
 - **The compiler build cache** (`.github/actions/compiler-cache-key`, `stage1-cached`): stage 1,
   stage 2 and the cross-emitted C are restored when `src/`, `std/`, `build.yo`, `yo.toml`, `yo.lock`,
   `vendor/`, the seed, the runner image, clang and the recipe file are all unchanged. A suspected stale

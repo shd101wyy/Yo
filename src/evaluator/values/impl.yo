@@ -97,7 +97,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("./type-trait-methods.yo");
 { reject_clauseless_member_function, reject_observer_member_form, register_impl_variance_task, inherited_contract_for } :: import("../builtins/contracts.yo");
 { is_origin_kind, is_static_origin, some_t_bounds, FuncMeta, TypeValue, TypeValueNode, t_refine_inner, no_types, no_flags, shared_list, SharedList, fn_param_mut_ref_at, fn_param_by_value_at, slot_pointee_at, t_slot_pointee, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_result_is_ref, fn_result_origin_names, fn_param_slots, fn_param_in_result_origin, t_slot_is_borrow, t_origin_kind, t_origin_named, t_maybe_sized_kind, is_maybe_sized_kind, fn_result_slot, fn_result_composite_origin_names, fn_param_pointee_in_result_origin, t_slot_is_by_value, trait_t_body } :: import("../../types/definitions.yo");
-{ type_to_string, type_key_epoch } :: import("../../types/string.yo");
+{ type_to_string, type_key_epoch, bump_type_shape_epoch } :: import("../../types/string.yo");
 { t_unit, t_type, t_some_t, t_some_t_of_kind, t_usize, register_some_binder_kind, clear_some_binder_kind, generate_some_type_id, enum_phantom_positions } :: import("../../types/creators.yo");
 { is_some_type, is_function_type, is_type_hierarchy_type, is_future_trait_type, is_fn_trait_type, cell_handle_view, is_type_parameter_type } :: import("../../types/guards.yo");
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
@@ -144,6 +144,7 @@ pragma(Pragma.AllowUnsafe);
   truncate_forcing_depths,
   call_evaluate_fn_body,
   force_pending_move_only_impls,
+  move_only_impls_pending,
   force_pending_trait_impls_for_type_name,
   type_head_name_for_impl_forcing,
   note_reference_impl_head,
@@ -327,6 +328,9 @@ derive(ConcreteInherentMember, Clone);
 (mut(g_param_clause_depth) : usize) = usize(0);
 // Registry storage (two parallel ArrayLists — avoids HashMap dependency).
 (g_impl_registry_keys : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
+/// The position of each key in `g_impl_registry_keys`. A key is only ever
+/// appended there, never removed, so a position stays valid.
+(g_impl_bucket_of : RefCell(HashMap(String, usize))) = RefCell(HashMap(String, usize)).new(HashMap(String, usize).new());
 (g_impl_registry_entry_lists : RefCell(ArrayList(ArrayList(GenericImplEntry)))) = RefCell(ArrayList(ArrayList(GenericImplEntry))).new(ArrayList(ArrayList(GenericImplEntry)).new());
 // Owner tags, bucket-parallel to `g_impl_registry_entry_lists` (same outer
 // AND inner index): the `file://` module path whose evaluation registered
@@ -522,6 +526,35 @@ _is_blanket_receiver_pattern :: (fn(pattern : &TypeValue) -> bool)(
   is_some_type(pattern) || (t_slot_is_borrow(pattern) && is_some_type(&t_slot_pointee(pattern)))
 );
 /// Register a new generic impl entry.
+/// The bucket of registry key `key` (`g_impl_bucket_of`).
+_impl_bucket_index :: (fn(key : &String) -> Option(usize))(
+  g_impl_bucket_of.with({ key : &key.* }(m) => m.get(key).copied())
+);
+/// Whether `try_match_generic_impl(concrete_type, entry, env, _)` can match
+/// the registry entry `ei` of bucket `bi`, by its first two steps: the
+/// receiver's `SomeT` resolved through `env`, then the root-shape prefilter
+/// (`_root_shapes_could_match`). Both return `.None` before the match reads
+/// or writes anything else, so a caller that gets `false` may skip the entry
+/// without copying it. The entry's pattern is read in place. Under
+/// `YO_DEBUG_DISPATCH` every entry is tried, so the match prints why it
+/// rejects one.
+_generic_impl_could_match :: (fn(concrete_type : &TypeValue, bi : usize, ei : usize, env : &Environment) -> bool)({
+  if(debug_knob(`YO_DEBUG_DISPATCH`).is_some(), {
+    return(true);
+  });
+  (gicm_concrete : TypeValue) = Rc.clone(concrete_type);
+  if(is_some_type(concrete_type), {
+    gicm_resolved := get_value_of_some_type_from_env(env, concrete_type);
+    if(is_some_type(&gicm_resolved) && !is_opaque_value_type(&gicm_resolved), {
+      return(false);
+    });
+    gicm_concrete = gicm_resolved;
+  });
+  g_impl_registry_entry_lists.with({ bi, ei, gicm_concrete : &gicm_concrete }(xs) => cond(
+    (bi < xs.len()) => match(xs(bi).get(ei), .Some(pe) => _root_shapes_could_match(&pe.receiver_type_pattern, gicm_concrete), .None => true),
+    true => true
+  ))
+});
 register_generic_impl :: (fn(entry : &GenericImplEntry) -> unit)({
   bump_trait_impl_epoch();
   // R-PROBE's index (ii) (VERDICTS-50): a bare-binder receiver (`T`, `&T`)
@@ -547,17 +580,7 @@ register_generic_impl :: (fn(entry : &GenericImplEntry) -> unit)({
   key := entry.trait_key.clone();
   _o7b_note_impl(&key, &entry.trait_type);
   // Find existing bucket for this key, or create a new one.
-  (key_idx : Option(usize)) = Option(usize).None;
-  (ki : usize) = usize(0);
-  (n_keys : usize) = g_impl_registry_keys.with(_c_len_2);
-  while(ki < n_keys, {
-    existing_key := match(g_impl_registry_keys.with({ ki }(xs) => xs.get(ki).cloned()), .Some(k) => k, .None => String.from(""));
-    if(existing_key == key, {
-      key_idx = Option(usize).Some(ki);
-      ki = n_keys; // break
-    });
-    ki = (ki + usize(1));
-  });
+  (key_idx : Option(usize)) = _impl_bucket_index(&key);
   owner := registration_owner();
   // The generic-bounds check reads a blanket impl over a bare type variable
   // as a provider of its members (GCM-2).
@@ -596,7 +619,10 @@ register_generic_impl :: (fn(entry : &GenericImplEntry) -> unit)({
       new_list.push(entry.clone());
       new_owners := ArrayList(String).new();
       new_owners.push(owner);
+      new_bi := g_impl_registry_keys.with(_c_len_2);
+      bk := key.clone();
       g_impl_registry_keys.with_mut(xs => xs.push(key.clone()));
+      _prev_bi := g_impl_bucket_of.with_mut({ bk, new_bi }(m) => m.insert(bk, new_bi));
       g_impl_registry_entry_lists.with_mut(xs => xs.push(new_list.clone()));
       g_impl_registry_entry_owners.with_mut(xs => xs.push(new_owners.clone()));
     }
@@ -618,17 +644,7 @@ _undo_generic_impl_registration :: (fn(entry : &GenericImplEntry) -> unit)({
   // one with this site. Both lists are taken out of their slots, mutated and
   // stored back (the `register_generic_impl`/`purge_generic_impls_owned_by`
   // discipline).
-  (key_idx : Option(usize)) = Option(usize).None;
-  (ki : usize) = usize(0);
-  (n_keys : usize) = g_impl_registry_keys.with(_c_len_2);
-  while(ki < n_keys, {
-    existing_key := match(g_impl_registry_keys.with({ ki }(xs) => xs.get(ki).cloned()), .Some(k) => k, .None => String.from(""));
-    if(existing_key == entry.trait_key, {
-      key_idx = Option(usize).Some(ki);
-      ki = n_keys; // break
-    });
-    ki = (ki + usize(1));
-  });
+  (key_idx : Option(usize)) = _impl_bucket_index(&entry.trait_key);
   match(
     key_idx,
     .Some(idx) => {
@@ -1177,23 +1193,24 @@ _root_shape_class :: (fn(t : &TypeValue) -> i32)(
     _ => i32(0)
   )
 );
-_root_shape_name :: (fn(t : &TypeValue) -> String)(
-  match(
-    t,
-    Rc(.Struct({ name })) => name.clone(),
-    Rc(.EnumT(_, en_name, _, _, _, _, _, _, _, _)) => en_name.clone(),
-    _ => String.from("")
-  )
-);
-/// The base identifier of a (possibly generic-suffixed) type name:
-/// `Rc(i32)` → `Rc`, `HashMap(K, V)` → `HashMap`, `Foo` → `Foo`.
-_root_shape_base_name :: (fn(name : &String) -> String)(
-  match(
-    name.find(`(`),
-    .Some(pidx) => name.substring(usize(0), pidx),
-    .None => name.clone()
-  )
-);
+/// Whether two type names have one base identifier, the part before a
+/// type-argument suffix (`Rc(i32)` and `Rc(T)` → `Rc`; `Foo` → `Foo`),
+/// compared in place.
+_root_shape_base_eq :: (fn(a : &String, b : &String) -> bool)({
+  al := match(a.find(`(`), .Some(i) => i, .None => a.len());
+  bl := match(b.find(`(`), .Some(i) => i, .None => b.len());
+  if(al != bl, {
+    return(false);
+  });
+  (i : usize) = usize(0);
+  while(i < al, {
+    if(a.byte_at(i) != b.byte_at(i), {
+      return(false);
+    });
+    i = (i + usize(1));
+  });
+  true
+});
 _root_shapes_could_match :: (fn(pattern : &TypeValue, concrete : &TypeValue) -> bool)({
   pc := _root_shape_class(pattern);
   cc := _root_shape_class(concrete);
@@ -1227,9 +1244,14 @@ _root_shapes_could_match :: (fn(pattern : &TypeValue, concrete : &TypeValue) -> 
     );
   });
   if((pc == i32(1)) || (pc == i32(2)), {
-    pn := _root_shape_base_name(_root_shape_name(pattern));
-    cn := _root_shape_base_name(_root_shape_name(concrete));
-    return(pn == cn);
+    return(
+      match(
+        pattern,
+        Rc(.Struct({ name : rsp_n })) => match(concrete, Rc(.Struct({ name : rsc_n })) => _root_shape_base_eq(&rsp_n.*, &rsc_n.*), _ => false),
+        Rc(.EnumT(_, rsp_en, _, _, _, _, _, _, _, _)) => match(concrete, Rc(.EnumT(_, rsc_en, _, _, _, _, _, _, _, _)) => _root_shape_base_eq(&rsp_en.*, &rsc_en.*), _ => false),
+        _ => false
+      )
+    );
   });
   if(pc == i32(7), {
     return(
@@ -2467,33 +2489,27 @@ find_matching_generic_impl :: (
   // length is taken here, as the copy's was: a match may force impls into
   // the registry, registration only appends, and an undo removes the entry
   // its own registration appended (see `_find_methods_from_generic_impls_scan`).
-  (bucket : Option(usize)) = Option(usize).None;
-  (ki : usize) = usize(0);
-  (n_keys : usize) = g_impl_registry_keys.with(_c_len_2);
-  while(ki < n_keys, {
-    if(g_impl_registry_keys.with({ ki, key : &key }(xs) => (xs(ki) == key.*)), {
-      bucket = Option(usize).Some(ki);
-      ki = n_keys; // break
-    });
-    ki = (ki + usize(1));
-  });
-  bi := match(bucket, .Some(b) => b, .None => return(false));
+  bi := match(_impl_bucket_index(&key), .Some(b) => b, .None => return(false));
   (n_entries : usize) = g_impl_registry_entry_lists.with({ bi }(xs) => cond(
     (bi < xs.len()) => xs(bi).len(),
     true => usize(0)
   ));
   (ei : usize) = usize(0);
   while(ei < n_entries, {
-    entry := g_impl_registry_entry_lists.with({ bi, ei }(xs) => xs(bi)(ei).clone());
-    // `true`: this is the TRAIT PREDICATE (`type_implements_trait` step 8), so
-    // a constructed pattern's MARKER where-clause is enforced — see the pass
-    // in `try_match_generic_impl`. The trait asked for binds a binder only
-    // the impl's trait arguments name.
-    g_tmgi_wanted_trait = Option(TypeValue).Some(Rc.clone(trait_type));
-    if(try_match_generic_impl(concrete_type, &entry, env, true).is_some(), {
-      // O7-b (GitHub #2215): an impl that ties an origin the bound leaves
-      // fresh at each call does not satisfy it.
-      return(_o7b_entry_tie(&entry, trait_type).is_none());
+    // An entry `try_match_generic_impl` rejects before reading anything else
+    // is not copied out (`_generic_impl_could_match`).
+    if(_generic_impl_could_match(concrete_type, bi, ei, env), {
+      entry := g_impl_registry_entry_lists.with({ bi, ei }(xs) => xs(bi)(ei).clone());
+      // `true`: this is the TRAIT PREDICATE (`type_implements_trait` step 8), so
+      // a constructed pattern's MARKER where-clause is enforced — see the pass
+      // in `try_match_generic_impl`. The trait asked for binds a binder only
+      // the impl's trait arguments name.
+      g_tmgi_wanted_trait = Option(TypeValue).Some(Rc.clone(trait_type));
+      if(try_match_generic_impl(concrete_type, &entry, env, true).is_some(), {
+        // O7-b (GitHub #2215): an impl that ties an origin the bound leaves
+        // fresh at each call does not satisfy it.
+        return(_o7b_entry_tie(&entry, trait_type).is_none());
+      });
     });
     ei = (ei + usize(1));
   });
@@ -4110,7 +4126,9 @@ _find_methods_from_generic_impls_scan :: (
       // An impl the current module cannot reach through its imports is not
       // a candidate (same rule as the concrete registry —
       // `owner_visible_from_current`).
-      if(!has_field_with_name, {
+      // An entry `try_match_generic_impl` rejects before reading anything
+      // else is not copied out either (`_generic_impl_could_match`).
+      if(!has_field_with_name || !_generic_impl_could_match(resolved, ki, ei, env), {
         ei = (ei + usize(1));
       }, {
         // The pre-filter found the slot, so it holds an entry.
@@ -6886,6 +6904,7 @@ _stamp_impl_where_bound :: (fn(st : &TypeValue, tr : &TypeValue) -> unit)(
         b.required.push(stamp_trait);
         b.required_levels.push(usize(0));
       });
+      bump_type_shape_epoch();
     },
     _ => ()
   )
@@ -8565,7 +8584,9 @@ nominal_declares_move_only :: (fn(ty : &TypeValue) -> String)({
   // A `Drop` impl the lazy module walk has not forced yet (it
   // sits below the first use of its type) is forced now: whether the type is
   // move-only decides how every use of it is evaluated.
-  if(force_pending_move_only_impls(type_head_name_for_impl_forcing(ty)), {
+  // The head is named only when some move-only impl is pending: naming it
+  // allocates, and this runs for every move-only question.
+  if(move_only_impls_pending() && force_pending_move_only_impls(type_head_name_for_impl_forcing(ty)), {
     _clear_move_only_memo();
   });
   if(g_move_only_fast_epoch != type_key_epoch(), {
@@ -8711,7 +8732,9 @@ generic_instantiation_declares_drop :: (fn(ty : &TypeValue) -> bool)({
   if(is_ref || cfid.is_empty() || !_any_type_has_some_type(&args.*.items), {
     return(false);
   });
-  if(force_pending_move_only_impls(type_head_name_for_impl_forcing(ty)), {
+  // The head is named only when some move-only impl is pending: naming it
+  // allocates, and this runs for every move-only question.
+  if(move_only_impls_pending() && force_pending_move_only_impls(type_head_name_for_impl_forcing(ty)), {
     _clear_move_only_memo();
   });
   (i : usize) = usize(0);
