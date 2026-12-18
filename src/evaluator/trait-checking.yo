@@ -80,7 +80,7 @@ pragma(Pragma.AllowUnsafe);
   fn_trait_call_func_type
 } :: import("../types/utils.yo");
 { type_to_string, type_key_epoch } :: import("../types/string.yo");
-{ force_pending_impls_for_type_name, type_head_name_for_impl_forcing, EvalContext, call_function_value_marker, call_closure_capture_marker, set_copy_trait_blockers_fn } :: import("./context.yo");
+{ force_pending_impls_for_type_name, force_pending_copy_kind_impls_of, type_head_name_for_impl_forcing, EvalContext, call_function_value_marker, call_closure_capture_marker, set_copy_trait_blockers_fn } :: import("./context.yo");
 { Environment, get_where_clause_constraints_for_some_type, new_environment, get_variables_from_env } :: import("../env.yo");
 { Token } :: import("../token.yo");
 { EvalValue } :: import("../value.yo");
@@ -1357,11 +1357,15 @@ flip_prelude_env :: (fn() -> Option(Environment))(g_flip_env.clone());
 push_copy_pending :: (fn(ty : &TypeValue) -> unit)({
   g_copy_pending_keys.with_mut({ ty : Rc.clone(ty) }(xs) => xs.push(type_key(&ty)));
 });
-/// Forget every pending `Copy` derive target. Derives do not nest, so a
-/// derive clears the list on entry and on exit (and its guarded caller after
-/// a throw), and a failed derive leaves nothing behind.
-clear_copy_pending :: (fn() -> unit)({
-  g_copy_pending_keys.with_mut(xs => xs.clear());
+/// The current depth of the pending `Copy` derive targets, for
+/// `truncate_copy_pending`. Derives nest: deciding a copy inside one forces
+/// the pending derive of another type (`force_pending_copy_kind_impls_of`),
+/// so a derive restores the depth it started at, on exit and after a throw,
+/// and keeps the targets of the derives it runs inside.
+copy_pending_mark :: (fn() -> usize)(g_copy_pending_keys.with(_c_len_1));
+/// Forget the pending `Copy` derive targets pushed since `mark`.
+truncate_copy_pending :: (fn(mark : usize) -> unit)({
+  g_copy_pending_keys.with_mut({ mark }(xs) => xs.truncate(mark));
 });
 /// Whether `ty` has no `Clone` impl, asked in the flip's environment: a
 /// plain-data type with neither `Copy` nor `Clone` is move-only, and the E0901
@@ -1372,6 +1376,9 @@ _type_lacks_clone_for_diagnostics :: (fn(ty : &TypeValue) -> bool)(
     .Some(env) => match(
       get_trait_type_from_env(&env, String.from("Clone")),
       .Some(clone_tt) => {
+        // A `Clone` impl or derive further down the module answers too
+        // (`force_pending_copy_kind_impls_of`).
+        _ := force_pending_copy_kind_impls_of(ty);
         clone_check := type_implements_trait(ty, &clone_tt, &env);
         !clone_check.implemented
       },
@@ -1556,6 +1563,10 @@ type_lacks_copy_for_flip :: (fn(ty_in : &TypeValue) -> bool)({
     });
     ipi = (ipi + usize(1));
   });
+  // A `Copy` impl or derive of the type further down the module is forced
+  // first: the answer decides how this copy is evaluated, and the forcing
+  // registers the impl and moves the epoch the memo below is recorded under.
+  _ := force_pending_copy_kind_impls_of(&ty);
   progress_key := key.clone();
   g_lacks_copy_in_progress.with_mut({ progress_key }(xs) => xs.push(progress_key));
   answer := cond(
@@ -3896,7 +3907,7 @@ export(type_implements_comptime, type_implements_runtime_full);
 export(begin_send_derivation, end_send_derivation);
 export(type_implements_send, type_implements_sync, type_implements_dispose, is_escapable_trait, is_sized_trait);
 export(deref_target_type, is_deref_handle, deref_owner_target, implements_deref_mut_without_deref, copy_structural_parts);
-export(set_flip_prelude_env, flip_prelude_env, push_copy_pending, clear_copy_pending);
+export(set_flip_prelude_env, flip_prelude_env, push_copy_pending, copy_pending_mark, truncate_copy_pending);
 export(is_coroutine_trait, coroutine_bound_text);
 export(type_implements_fn);
 export(resolve_assoc_type_for_target);
