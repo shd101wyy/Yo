@@ -292,6 +292,58 @@ test("a derive whose trait bound is met by a later derive or impl", {
   assert(OrdH(a : i32(3)) > OrdH(a : i32(2)), "derived Ord over a later Eq impl");
   assert(OrdK(a : i32(4)) == OrdK(a : i32(4)), "the later derived Eq");
 });
+// issues/fixed/2026-12-18-a-derive-copy-below-a-function-that-copies-an-element-is-not-forced.md
+// (GitHub #2528) — copying an element out of an `ArrayList(CSpan)` asks
+// whether `CSpan` is `Copy`; the derive below was not forced, so the copy was
+// E0901 ("neither `Copy` nor `Clone`"). `COuter`'s own derive forces `CInner`'s
+// when it checks that every field is `Copy`.
+_take_cspan :: (fn(xs : &ArrayList(CSpan)) -> CSpan)({
+  (sp : CSpan) = xs.*(usize(0));
+  sp
+});
+_take_couter :: (fn(xs : &ArrayList(COuter)) -> COuter)({
+  (o : COuter) = xs.*(usize(0));
+  o
+});
+CSpan :: struct(start : i32, len : i32);
+derive(CSpan, Copy, Clone);
+COuter :: struct(inner : CInner, tag : i32);
+derive(COuter, Copy, Clone);
+CInner :: struct(a : i32);
+derive(CInner, Copy, Clone);
+test("an element copy above the derive that makes it Copy", {
+  mut(xs) := ArrayList(CSpan).new();
+  xs.push(CSpan(start : i32(1), len : i32(2)));
+  (a : CSpan) = _take_cspan(&xs);
+  assert((a.start == i32(1)) && (a.len == i32(2)), "the copied element");
+  assert(xs.len() == usize(1), "the list keeps its element");
+  mut(ys) := ArrayList(COuter).new();
+  ys.push(COuter(inner : CInner(a : i32(7)), tag : i32(3)));
+  (o : COuter) = _take_couter(&ys);
+  assert((o.inner.a == i32(7)) && (o.tag == i32(3)), "the copied nested element");
+});
+// issues/fixed/2026-12-18-a-missing-type-member-read-has-no-error-code.md —
+// a static member read above the impl that declares it was "Failed to
+// evaluate right-hand side of assignment"; a method call there was forced.
+_later_static_read :: (fn() -> i32)({
+  (x : i32) = LStatic.FOO;
+  x
+});
+LStatic :: struct(a : i32);
+impl(LStatic, FOO : i32(3));
+test("a static member read above the impl that declares it", {
+  assert(_later_static_read() == i32(3), "LStatic.FOO from the later impl");
+});
+test("a member read on a type that has no such member is rejected", {
+  comptime_expect_error({
+    (x : i32) = LStatic.BAR;
+    x
+  });
+  comptime_expect_error({
+    (y : i32) = i32.NO_SUCH_CONST;
+    y
+  });
+});
 // ---------- surfaced along the way: unit-valued body vs non-unit result ----------
 // A `{ ...; }` body's value is `()` (the parser appends a trailing unit); the
 // mismatch used to reach clang ("non-void function does not return a value").

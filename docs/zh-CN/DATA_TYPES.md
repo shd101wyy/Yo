@@ -736,6 +736,6 @@ cond(
 | `sync::Weak`、`atomic::Ordering` | `ArcWeak`、`MemoryOrder` | prelude 是一个扁平的命名空间：`Weak` 和 `Ordering` 已被占用。 |
 | 基于 `u64` / `u128` 的 `Duration` | 基于 `i64` 的 `Duration`，`as_millis() -> i64` | 没有 128 位整数，并且负的时间跨度可以表示。 |
 | `serde_json::from_str`、`to_string` | `parse`、`stringify`（`json`、`toml`） | 所有文本格式使用同一对动词。 |
-| `x.sqrt()` | `import("std/math");` | 该导入会注册浮点方法；此模块不导出任何名称。 |
+| `x.sqrt()`、`f64::consts::PI`、`f64::MAX` | `import("std/math");`，然后写 `x.sqrt()`、`f64.PI`、`f64.MAX` | 该导入会注册浮点方法和常量；此模块不导出任何名称。 |
 
 无法解析的 Rust 名称（E0401）会在帮助信息中给出对应的 Yo 写法及其 import。

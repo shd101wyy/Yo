@@ -2449,11 +2449,48 @@ force_pending_move_only_impls :: (fn(type_name : &String) -> bool)({
   });
   forced
 });
+/// Receiver head names of pending (unforced) impls and derives that name
+/// `Copy` or `Clone` (`""` for an un-nameable head):
+/// `force_pending_copy_kind_impls_of` forces them the first time a type's copy
+/// kind is asked.
+(g_pending_copy_kind_heads : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
+_impl_expr_names_copy_kind :: (fn(e : &AstExpr) -> bool)(
+  _impl_expr_names_trait(e, &String.from("Copy")) || _impl_expr_names_trait(e, &String.from("Clone"))
+);
+/// Force the unforced pending impls and derives of `ty`'s head that name
+/// `Copy` or `Clone` (plans/reference/VALUES_AND_OWNERSHIP.md decision 36): a
+/// type's copy kind decides how every copy of it is evaluated, so a
+/// `derive(T, Copy, Clone)` below a function that copies a `T` out of its
+/// owner cannot wait for a method miss or the module end
+/// (issues/fixed/2026-12-18-a-derive-copy-below-a-function-that-copies-an-element-is-not-forced.md).
+/// The head is named only while some copy-kind impl is pending. True when
+/// one was forced.
+force_pending_copy_kind_impls_of :: (fn(ty : &TypeValue) -> bool)({
+  if(g_pending_copy_kind_heads.with(_c_len_2) == usize(0), {
+    return(false);
+  });
+  type_name := type_head_name_for_impl_forcing(ty);
+  if(type_name.is_empty() || !(
+    g_pending_copy_kind_heads.with({ type_name : &type_name }(m) => m.contains_key(type_name.clone())) || g_pending_copy_kind_heads.with(_pending_heads_has_empty)
+  ), {
+    return(false);
+  });
+  type_name_owned := type_name.clone();
+  g_pending_copy_kind_heads.with_mut({ type_name_owned }(m) => m.remove(type_name_owned.clone()));
+  g_pending_copy_kind_heads.with_mut(m => m.remove(String.new()));
+  copy_forced := match(force_pending_trait_impls_for_type_name(&type_name, &String.from("Copy")), .Forced => true, _ => false);
+  clone_forced := match(force_pending_trait_impls_for_type_name(&type_name, &String.from("Clone")), .Forced => true, _ => false);
+  copy_forced || clone_forced
+});
 _make_pending_def :: (fn(name : &String, e : &AstExpr, index : usize, is_impl : bool) -> Option(PendingDef))({
   if(is_impl && _impl_expr_declares_move_only(e), {
     name_owned := name.clone();
     g_pending_move_only_heads.with_mut({ name_owned }(m) => m.insert(name_owned.clone(), true));
     note_move_only_possible();
+  });
+  if(is_impl && _impl_expr_names_copy_kind(e), {
+    copy_head := name.clone();
+    g_pending_copy_kind_heads.with_mut({ copy_head }(m) => m.insert(copy_head.clone(), true));
   });
   Option(PendingDef).Some(new_pending_def(name, e, index, is_impl))
 });
@@ -4504,6 +4541,7 @@ export(
   rprobe_stats_on,
   print_rprobe_stats_if_requested,
   force_pending_move_only_impls,
+  force_pending_copy_kind_impls_of,
   note_borrowing_argument,
   closure_literal_is_borrowed,
   CopyTraitBlockersFn,
