@@ -54,6 +54,7 @@
 { eprintln } :: import("std/fmt");
 { expr_info_adopt_env, expr_info_capture_type, expr_info_index_trait_ptr_type, expr_info_is_anonymous_function_definition } :: import("../expr-info.yo");
 { RefCell } :: import("std/sync/refcell");
+{ Token } :: import("../token.yo");
 /// (seed window) Concrete variants of refcell.yo's fillers: a fn value
 /// generic over its element keeps the variable abstract through the slot, so
 /// uses of the result needing methods fail (see refcell.yo's filler block).
@@ -213,6 +214,15 @@ flow_options_default :: (fn() -> FlowOptions)(
     max_local_frame_level : Option(usize).None
   )
 );
+/// A function that marks the region of an `unsafe(...)` used: memory-safety's
+/// `mark_unsafe_wrap_used`. Installed at module-init time by memory-safety.yo
+/// (which imports this module, so this one cannot import it back).
+FlowableUnsafeMarkFn :: (fn(tok : &Token) -> unit);
+(mut(g_flowable_unsafe_mark_fn) : Option(FlowableUnsafeMarkFn)) = Option(FlowableUnsafeMarkFn).None;
+/// Install the mark hook (`memory-safety.yo`'s init block).
+set_flowable_unsafe_mark_fn :: (fn(f : FlowableUnsafeMarkFn) -> unit)({
+  g_flowable_unsafe_mark_fn = Option(FlowableUnsafeMarkFn).Some(f);
+});
 /// Strip outer `begin(...)` wrapper(s) — single-expression bodies after
 /// evaluation often appear as `begin((expr))`.
 _unwrap_begin_blocks :: (fn(expr : &AstExpr) -> AstExpr)({
@@ -332,8 +342,13 @@ is_flowable_expr :: (fn(expr_in : &AstExpr, ctx : &EvalContext, opts : &FlowOpti
   if(ast_expr_is_fn_call(&expr) && ast_expr_is_fn_call_of(&expr, BF_PANIC, Option(usize).None), {
     return(true);
   });
-  // Trusted escape hatch: `unsafe(expr)` in privileged code is flowable.
+  // Trusted escape hatch: `unsafe(expr)` in privileged code is flowable. The
+  // wrap is the mark itself (VERDICTS-112): the flow gate reads it as the
+  // raw operation the wrap admits, so its region is marked used
+  // (`mark_unsafe_wrap_used`, installed through the hook below).
   if(ast_expr_is_fn_call(&expr) && ast_expr_is_fn_call_of(&expr, BF_UNSAFE, Option(usize).None), {
+    u_tok := ast_expr_token(&expr);
+    match(g_flowable_unsafe_mark_fn, .Some(mark) => mark(&u_tok), .None => ());
     return(true);
   });
   // R1: bare name → check binding flags.
@@ -1550,4 +1565,5 @@ export(
 );
 derive(_DeferredSiblingRule, Clone);
 
+export(set_flowable_unsafe_mark_fn);
 export(note_def_time_swallow);
