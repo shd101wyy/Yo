@@ -90,7 +90,7 @@ make `x << n` ambiguous (E0604). Whether the integers keep `Shl(Self)` at all is
   (104 in the prelude, 18 in `std/spec`), src none. `generic(`: 767 lines in std, 333 in src.
 - `T.from_int_literal(0)` type-checks but is not spec-transparent to the v0.2.83 verifier; a trait
   constant is.
-- A contracted generic body is verified once with `T` an opaque sort; scope: equality only.
+- A contracted generic body is verified once with `T` an opaque sort; scope: passed through, never compared (DEFAULT_ON_VERIFICATION.D18; `==` on a value of a type parameter is outside the subset since 2026-12-18).
 
 ### The census (GCM-1c, v0.2.85)
 
@@ -372,7 +372,8 @@ contracted body is proved against the member's contract once, in its own task.
   bound to the arguments, rebinds each argument the member may write (a `&mut` parameter, the receiver included) to
   a fresh term that `old(...)` reads before the call, and assumes each `ensures` over a fresh result bound to the
   member's return label. No implementation is read; each `impl` answers in its own tasks (the variance and
-  inheritance tasks). The frame is open, as for any callee whose frame no run checks. A trait object behind a
+  inheritance tasks). Since DEFAULT_ON_VERIFICATION.D18 the frame of a call is its `&mut` arguments: a
+  member call rebinds only its `&mut` arguments. A trait object behind a
   reference is an uninterpreted sort, like a boxed one.
 - **A clause that does not evaluate is reported** (VERDICTS-114
   F3): a generic function's clause is soft-evaluated at its own types, and one that fails was dropped, so a

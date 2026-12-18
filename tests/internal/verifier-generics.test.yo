@@ -122,10 +122,12 @@ test("a contracted generic callee's ensures is assumed at the call site", {
     io,
     true
   );
-  // `pick` (verified abstractly over its type parameter) and the caller,
-  // which proves only through pick's assumed ensures.
+  // DEFAULT_ON_VERIFICATION D18: `pick`'s clause compares `T`, so its body is
+  // runtime-checked under S6a's one mode; the concrete i32 `caller` proves
+  // through pick's assumed ensures at its own types.
   assert(reports.len() == usize(2), `pick and the caller register, got ${reports.len().to_string()}: [${_reports_dump(&reports)}]`);
-  assert(_count_outcome(&reports, String.from("ok")) == usize(2), `both prove, got: [${_reports_dump(&reports)}]`);
+  assert(_count_outcome(&reports, String.from("ok")) == usize(1), `the caller proves, got: [${_reports_dump(&reports)}]`);
+  assert(_count_outcome(&reports, String.from("runtime-checked")) == usize(1), `pick is runtime-checked, got: [${_reports_dump(&reports)}]`);
 });
 
 test("a generic callee's requires discharges when satisfied", {
@@ -137,13 +139,11 @@ test("a generic callee's requires discharges when satisfied", {
     io,
     true
   );
-  match(
-    reports.get(usize(0)).cloned(),
-    .Some(rp) => {
-      assert(rp.outcome == "ok", `flag=true discharges the generic requires, got: [${_reports_dump(&reports)}]`);
-    },
-    .None => ()
-  );
+  // D18: `tagged`'s clause compares `T`, so `tagged` is runtime-checked;
+  // `caller_ok` (concrete i32) discharges the requires and proves through
+  // the assumed ensures.
+  assert(_count_outcome(&reports, String.from("ok")) == usize(1), `caller_ok discharges the generic requires, got: [${_reports_dump(&reports)}]`);
+  assert(_count_outcome(&reports, String.from("runtime-checked")) == usize(1), `tagged is runtime-checked, got: [${_reports_dump(&reports)}]`);
 });
 
 test("a generic callee's requires VIOLATION refutes", {
@@ -155,10 +155,10 @@ test("a generic callee's requires VIOLATION refutes", {
     io,
     true
   );
-  // The generic callee itself verifies; the caller passing flag=false
-  // refutes its requires.
+  // D18: `tagged`'s clause compares `T`, so `tagged` is runtime-checked; the
+  // caller passing flag=false still refutes the requires discharge.
   assert(_count_outcome(&reports, String.from("refuted")) == usize(1), `flag=false must refute the requires discharge, got: [${_reports_dump(&reports)}]`);
-  assert(_count_outcome(&reports, String.from("ok")) == usize(1), `only the generic callee may verify, got: [${_reports_dump(&reports)}]`);
+  assert(_count_outcome(&reports, String.from("runtime-checked")) == usize(1), `tagged is runtime-checked, got: [${_reports_dump(&reports)}]`);
 });
 
 // GENERIC_CONTRACT_MODEL GCM-4 (LEXICAL_HANDLERS LH-1): a generic body

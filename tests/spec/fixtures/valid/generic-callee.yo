@@ -8,9 +8,12 @@
 // contract tables onto the specialized FuncVal id (helper.yo). The
 // caller's own ensures is only provable THROUGH the assumed generic
 // ensures (result is 1 or 2 because the callee's ensures says so).
-// `pick`'s clause compares `T` values, so `T` declares `Eq(T)`: without it
-// the clause does not evaluate at `pick`'s own types and `pick` is reported
-// outside the subset (VERDICTS-114 F3).
+// Since DEFAULT_ON_VERIFICATION D18 a value of a type parameter is passed
+// through and never compared: `pick`'s clause compares `T` values, so
+// `pick` is runtime-checked,
+// while the concrete i32 `caller` still proves through the contract at its
+// own types. `T` declares `Eq(T)` because the clause evaluates at the
+// concrete call site (VERDICTS-114 F3).
 
 pick :: (
   fn(generic(T : Type), flag : bool, a : &T, b : &T, where(T <: Eq(T)), ensures((result == a.*) || (result == b.*))) -> (result : T)
@@ -19,3 +22,6 @@ pick :: (
 caller :: (fn(ensures((r == i32(1)) || (r == i32(2)))) -> (r : i32))(
   pick(true, i32(1), i32(2))
 );
+// The fixture sweep's expected outcomes (scripts/verify-fixtures.py): every
+// other function of this fixture is `ok`.
+// expect-outcome: 18 runtime-checked

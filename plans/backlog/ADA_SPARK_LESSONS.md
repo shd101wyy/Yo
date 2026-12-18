@@ -58,7 +58,7 @@ The short answer on solvers: don't add a second solver that users run, and don't
 | 3 | Loop frame facts for index-only writes | Generated loop frame conditions ([UG §7.7](https://docs.adacore.com/spark2014-docs/html/ug/en/source/how_to_write_loop_invariants.html)) | An L7 template: snapshot, then `forall(j, (j > i) ==> (a(j) == entry(j)))`; havoc per field, not per struct | S–M | Medium |
 | 4 | `contract_cases(...)` | Contract_Cases, checked disjoint and complete (UG §5.2.3) | Desugars to `cases-complete`, `cases-disjoint` and `ensures(old(g) ==> e)`. Not named `cases`: that name is a local in tests | S–M, Gen A/B | Medium |
 | 5 | Ghost `MathInt` plus arithmetic lemmas | Big_Integers, SPARK.Lemmas (UG §5.11.2, §5.11.7) | `VcSort.IntS`, `to_math(x)` in ghost context only; study together with the overflow question | M | Medium |
-| 6 | Close open frames using `mutation_summary` | A default Global is generated (UG §5.2.4) | `_callee_frame_open` (`vc.yo:6674`) trusts the existing summary (`src/evaluator/effects/mutation_summary.yo:6-15`) | S, but the summary joins the trusted base | Medium |
+| 6 | Close open frames using `mutation_summary` | A default Global is generated (UG §5.2.4) | Obsolete since DEFAULT_ON_VERIFICATION.D18: the frame of a call is its `&mut` arguments, so `_callee_frame_open` no longer exists | — | Void |
 | 7 | `--deny unproven:aorte` (filter by obligation kind) | Silver = AoRTE (UG §8.1) | A kind filter on `--deny`; no named presets | S | Low |
 | 8 | A mandatory reason on F15's `ghost(assume(P, "why"))` | Annotate needs all four arguments (UG §7.3.4.1) | A new E-code when the reason is missing | XS | Low |
 

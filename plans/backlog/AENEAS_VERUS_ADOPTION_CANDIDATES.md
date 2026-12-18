@@ -284,8 +284,9 @@ type exists and nothing about its inside.
 
 **Yo today.** One unknown parameter type puts the whole function outside the subset, even when the
 body never looks inside the value. The mechanism for the alternative exists and is used twice: a
-generic `T` verifies as an uninterpreted sort ("values of it support equality and pass-through
-only"), and a `Box(Dyn(...))` is "opaque, passed on and matched around but never read or compared".
+generic `T` verifies as an uninterpreted sort ("values of it are passed through and never
+compared", DEFAULT_ON_VERIFICATION.D18), and a `Box(Dyn(...))` is "opaque, passed on and matched
+around but never read or compared".
 
 **Proposal.** `_type_sort` answers an uninterpreted sort, one per type, for every type that has no
 model and reaches no interior mutability and no raw pointer. Reading a field of it, or calling a
