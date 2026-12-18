@@ -866,19 +866,8 @@ generic_impl_binder_bound_counts :: (fn(binder_name : &String) -> ArrayList(usiz
 (g_negative_impl_registry : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
 has_negative_impl :: (fn(type_id_ : &String, trait_id : &String) -> bool)({
   key := `${type_id_}:${trait_id}`;
-  (i : usize) = usize(0);
-  (found : bool) = false;
-  while((i < g_negative_impl_registry.with(_c_len_2)) && !found, {
-    match(
-      g_negative_impl_registry.with({ i }(xs) => xs.get(i).cloned()),
-      .Some(k) => if(k == key, {
-        found = true;
-      }),
-      .None => ()
-    );
-    i = (i + usize(1));
-  });
-  found
+  // Compared in place: a copy of each registered key per question.
+  g_negative_impl_registry.with({ key : &key }(xs) => xs.contains(key))
 });
 register_negative_impl :: (fn(type_id_ : &String, trait_id : &String) -> unit)({
   if(!has_negative_impl(type_id_, trait_id), {
@@ -2472,37 +2461,30 @@ find_matching_generic_impl :: (
   if(key.is_empty(), {
     return(false);
   });
-  // Find the entry list for this key.
-  (entry_list_opt : Option(ArrayList(GenericImplEntry))) =
-    Option(ArrayList(GenericImplEntry)).None;
+  // Find the bucket for this key. The keys and the bucket are read in place
+  // and each entry is copied out as it is tried: a copy of the whole bucket
+  // per question copied every entry once more than the loop needs. Its
+  // length is taken here, as the copy's was: a match may force impls into
+  // the registry, registration only appends, and an undo removes the entry
+  // its own registration appended (see `_find_methods_from_generic_impls_scan`).
+  (bucket : Option(usize)) = Option(usize).None;
   (ki : usize) = usize(0);
   (n_keys : usize) = g_impl_registry_keys.with(_c_len_2);
   while(ki < n_keys, {
-    k := match(g_impl_registry_keys.with({ ki }(xs) => xs.get(ki).cloned()), .Some(k) => k, .None => String.from(""));
-    if(k == key, {
-      entry_list_opt = g_impl_registry_entry_lists.with({ ki }(xs) => xs.get(ki).cloned());
+    if(g_impl_registry_keys.with({ ki, key : &key }(xs) => (xs(ki) == key.*)), {
+      bucket = Option(usize).Some(ki);
       ki = n_keys; // break
     });
     ki = (ki + usize(1));
   });
-  (entries : ArrayList(GenericImplEntry)) = match(
-    entry_list_opt,
-    .Some(l) => l,
-    .None => {
-      return(false);
-    }
-  );
-  (n_entries : usize) = entries.len();
+  bi := match(bucket, .Some(b) => b, .None => return(false));
+  (n_entries : usize) = g_impl_registry_entry_lists.with({ bi }(xs) => cond(
+    (bi < xs.len()) => xs(bi).len(),
+    true => usize(0)
+  ));
   (ei : usize) = usize(0);
   while(ei < n_entries, {
-    entry := match(
-      entries.get(ei).cloned(),
-      .Some(e) => e,
-      .None => {
-        ei = (ei + usize(1));
-        continue;
-      }
-    );
+    entry := g_impl_registry_entry_lists.with({ bi, ei }(xs) => xs(bi)(ei).clone());
     // `true`: this is the TRAIT PREDICATE (`type_implements_trait` step 8), so
     // a constructed pattern's MARKER where-clause is enforced — see the pass
     // in `try_match_generic_impl`. The trait asked for binds a binder only
@@ -3775,15 +3757,11 @@ find_matching_negative_generic_impl :: (
   (i : usize) = usize(0);
   (found : bool) = false;
   while((i < n) && !found, {
-    entry := match(
-      g_negative_generic_impl_entries.with({ i }(xs) => xs.get(i).cloned()),
-      .Some(e) => e,
-      .None => {
-        i = (i + usize(1));
-        continue;
-      }
-    );
-    if(entry.trait_key == key, {
+    // The trait key is compared in place and only an entry of this trait is
+    // copied out. The list only grows (`register_negative_generic_impl`), so
+    // slot `i` holds what it held when `n` was read.
+    if(g_negative_generic_impl_entries.with({ i, key : &key }(xs) => match(xs.get(i), .Some(ne) => (ne.trait_key == key.*), .None => false)), {
+      entry := g_negative_generic_impl_entries.with({ i }(xs) => xs(i).clone());
       // `false`: a negative impl REMOVES a trait, so tightening its match
       // would loosen the predicate — the opposite direction. Unchanged.
       if(try_match_generic_impl(concrete_type, &entry, env, false).is_some(), {
@@ -4098,22 +4076,22 @@ _find_methods_from_generic_impls_scan :: (
   while(ki < n_keys, {
     // No `continue` in these registry loops — see
     // issues/fixed/codegen-continue-in-while-heap-corruption.md.
-    entry_list := match(
-      g_impl_registry_entry_lists.with({ ki }(xs) => xs.get(ki).cloned()),
-      .Some(l) => l,
-      .None => ArrayList(GenericImplEntry).new()
-    );
-    n_entries := entry_list.len();
+    //
+    // The bucket is read in place, entry by entry, and only an entry carrying
+    // a field named `method_name` is copied out (a copy of the whole bucket
+    // per key, and of every entry in it, was the evaluator's largest
+    // allocation site). The bucket's length is taken here, as the copy's was:
+    // a match below may force impls into the registry, and registration only
+    // appends (an undo removes the entry its own registration appended,
+    // after any scan its check ran), so the first `n_entries` slots are the
+    // ones a copy taken now would hold — the owner read below already relies
+    // on it.
+    n_entries := g_impl_registry_entry_lists.with({ ki }(xs) => cond(
+      (ki < xs.len()) => xs(ki).len(),
+      true => usize(0)
+    ));
     (ei : usize) = usize(0);
     while(ei < n_entries, {
-      entry := match(
-        entry_list.get(ei).cloned(),
-        .Some(e) => e,
-        .None => {
-          ei = (ei + usize(1));
-          continue;
-        }
-      );
       // Cheap pre-filter: skip entries that don't even carry a field with
       // this name BEFORE attempting the receiver match — semantics are
       // identical (a non-name-matching entry contributes no candidates),
@@ -4121,21 +4099,10 @@ _find_methods_from_generic_impls_scan :: (
       // frame + full type synthesis per entry), and the registry grows
       // with every loaded module, so a directory-wide `check` paid that
       // cost for every miss × every entry.
-      (has_field_with_name : bool) = false;
-      {
-        n_pf := entry.field_names.len();
-        (pfi : usize) = usize(0);
-        while((pfi < n_pf) && !has_field_with_name, {
-          match(
-            entry.field_names.get(pfi).cloned(),
-            .Some(pfn) => if(pfn == method_name.*, {
-              has_field_with_name = true;
-            }),
-            .None => ()
-          );
-          pfi = (pfi + usize(1));
-        });
-      };
+      (has_field_with_name : bool) = g_impl_registry_entry_lists.with({ ki, ei, method_name : &method_name.* }(xs) => cond(
+        (ki < xs.len()) => match(xs(ki).get(ei), .Some(pe) => pe.field_names.contains(method_name), .None => false),
+        true => false
+      ));
       // if/else rather than an early `continue` — see
       // issues/fixed/codegen-continue-in-while-heap-corruption.md (`continue`
       // after an Rc-bound local in a while body miscompiles; this is the
@@ -4146,6 +4113,8 @@ _find_methods_from_generic_impls_scan :: (
       if(!has_field_with_name, {
         ei = (ei + usize(1));
       }, {
+        // The pre-filter found the slot, so it holds an entry.
+        entry := g_impl_registry_entry_lists.with({ ki, ei }(xs) => xs(ki)(ei).clone());
         // The entry's registering module, read before the match (which may
         // force impls into the registry). One owner string per name-matching
         // entry: the bucket's owner list is read in place, not cloned — a
