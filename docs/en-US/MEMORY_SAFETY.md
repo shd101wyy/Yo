@@ -257,6 +257,15 @@ Operations that are NOT gated (addresses are just data; moving them around doesn
 - `asm(...)` blocks (the `asm` keyword is itself the marker)
 - `extern(...)` / `c_include(...)` _declarations_ (only the _call sites_ need wrapping)
 
+A raw-pointer value (`*T`, `?*T`) carries no origin: it is the unsafe
+boundary, not a loan. Binding, passing, storing or returning one freezes
+nothing, and a struct that holds one is not a holder — an `Rc` around it
+is fine. What a nominal still carries is the origins of its **type
+arguments**: `ArrayList(&T)`, `HashMap(K, &T)`, `Box(&T)`, `RefCell(&T)` and
+`UnsafeCell(&T)` are rejected (E0909) because the origin sits in the type
+argument, not in a pointee. Dereferencing a raw pointer is unsafe code's
+promise, never the checker's.
+
 ### Destroying a value in place: `drop_in_place`
 
 `drop_in_place(p : *(T))` is the prelude's in-place destructor, Rust's `ptr::drop_in_place`: it runs the `Drop` impl of the value `p` points at and releases everything that value owns, without moving it out. Afterwards the slot holds dead bytes: do not read it or drop it again; initialize it with `unsafe(consume(p.* = v))` or free it. A collection uses it on the elements it owns through a raw buffer:

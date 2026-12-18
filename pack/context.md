@@ -518,6 +518,9 @@ export(main);
 
 Only a file declaring `pragma(Pragma.AllowUnsafe);` may hold raw pointers
 (`addr_of(x)` gives `*(T)`; `&x` never does), dereference them or call C.
+A raw-pointer value carries no origin (it freezes nothing; a struct holding
+one is no holder), while a nominal carries its type arguments' origins
+(`ArrayList(&T)`, `Box(&T)`, `UnsafeCell(&T)` are E0909).
 Wrap each such operation in `unsafe(...)` (required for C calls) with a
 `// SAFETY:` comment: `unsafe(p.* = (p.* + i32(1)))`. Examples:
 `yo context --doc FFI`.
