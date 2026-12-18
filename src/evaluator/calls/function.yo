@@ -17454,9 +17454,14 @@ _evaluate_function_call_unanchored :: (
           // Rule P (VERDICTS-112) for a method call: the receiver is the
           // method's first parameter, so `p.add(n)` on a `*T` passes a raw
           // pointer as any call that names it does (`_rule_p_takes_raw_pointer`).
+          // A trait's member is reached through the trait and never marked
+          // (rule T); while its impl is being evaluated the entry is the
+          // trait's signature, with no value to read a body from.
           m_tok := ast_expr_token(expr);
+          m_is_trait_member := match(method_info.all_hits.get(usize(0)).cloned(), .Some(mh) => (mh.source_trait_id.len() > usize(0)), .None => false);
           if(
-            !is_auto_generated_expansion(Option(String).Some(m_tok.*.module_path.*.clone())) &&
+            !m_is_trait_member &&
+              !is_auto_generated_expansion(Option(String).Some(m_tok.*.module_path.*.clone())) &&
               _rule_p_takes_raw_pointer(&method_info.method_ty, &method_info.method_val_opt) &&
                 !unsafe_gate(&m_tok, expr, &String.from("passing a raw pointer to a function that may read through it"), false),
             {

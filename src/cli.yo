@@ -1276,6 +1276,11 @@ _uw_statement :: (fn(toks : &ArrayList(_GbTok), s0 : usize, e0 : usize) -> Tuple
   });
   (s, e)
 });
+/// Is the token range `[s, e]` lent (a `&` or `&mut` before it) or the
+/// start of a longer place (a `.` after it)?
+_uw_lent_or_chained :: (fn(toks : &ArrayList(_GbTok), s : usize, e : usize) -> bool)(
+  ((s > usize(0)) && ((toks(s - usize(1)).kind == TokenKind.Operator) && toks(s - usize(1)).text.starts_with("&"))) || (((s > usize(1)) && ((toks(s - usize(1)).text == "mut") && (toks(s - usize(2)).text == "&")))) || (((e + usize(1)) < toks.len()) && (toks(e + usize(1)).kind == TokenKind.Dot))
+);
 /// Token `e` extended over the argument lists that follow it directly: a
 /// site's tokens are its nodes' tokens, and a call's closing `)` is none, so
 /// `Send()` reads as `Send` until its `(...)` is taken in.
@@ -1358,7 +1363,11 @@ _run_fix_unsafe_wraps :: (fn(files : &ArrayList(String), dry_run : bool, io : Io
           }, {
             e0 := _uw_token_before(&toks, usize(st.hi));
             (s1, e1) := _uw_balance(&toks, s0, _uw_call_end(&toks, if(e0 < s0, s0, e0)));
-            (s2, e2) := if(st.place, _uw_statement(&toks, s1, e1), (s1, e1));
+            // A place read through a pointer (`p.*`, a union member) that is
+            // lent (`&p.*`) or reached further (`p.*.f`, `p.*.m()`) stays a
+            // place only outside the wrap: its statement is wrapped instead.
+            place_site := (st.place || (((st.what == "reading or writing through a raw pointer") || (st.what == "reading a union member")) && _uw_lent_or_chained(&toks, s1, e1)));
+            (s2, e2) := if(place_site, _uw_statement(&toks, s1, e1), (s1, e1));
             (seen : bool) = false;
             for(&wraps, w => {
               (ws, we) := w.*;

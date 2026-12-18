@@ -681,7 +681,7 @@ _TlsfGlobal :: struct(heap : TlsfHeap, lock : atomic_size_t, report_at_exit : bo
 /// The program's heap under `global_allocator :: Tlsf(...)`, over a region
 /// of `N` bytes. Built by `Tlsf`; see the module notes.
 TlsfAlloc :: (fn(comptime(N) : usize) -> comptime(Type))(
-  struct(region : *Array(u8, N), global : _TlsfGlobal)
+  struct(_region : *Array(u8, N), _global : _TlsfGlobal)
 );
 // The heap the exit report reads: the address of the one `_TlsfGlobal`,
 // stored by its first call. `addr_of` of a `::` constant is a writable static
@@ -808,27 +808,27 @@ impl(
   TlsfAlloc(N),
   GlobalAlloc(
     alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)(
-      _global_alloc(unsafe(addr_of(state.*.global)), (*u8)(unsafe(state.*.region)), N, size, align)
+      _global_alloc(unsafe(addr_of(state.*._global)), (*u8)(unsafe(state.*._region)), N, size, align)
     ),
     realloc : (fn(state : *Self, ptr : ?*void, new_size : usize, align : usize) -> ?*void)(
-      _global_realloc(unsafe(addr_of(state.*.global)), (*u8)(unsafe(state.*.region)), N, ptr, new_size, align)
+      _global_realloc(unsafe(addr_of(state.*._global)), (*u8)(unsafe(state.*._region)), N, ptr, new_size, align)
     ),
-    free : (fn(state : *Self, ptr : ?*void, align : usize) -> unit)(_global_free(unsafe(addr_of(state.*.global)), ptr))
+    free : (fn(state : *Self, ptr : ?*void, align : usize) -> unit)(_global_free(unsafe(addr_of(state.*._global)), ptr))
   ),
   /// Blocks handed out and not freed.
-  live_blocks : (fn(state : *Self) -> usize)(_global_count(unsafe(addr_of(state.*.global)), u8(0))),
+  live_blocks : (fn(state : *Self) -> usize)(_global_count(unsafe(addr_of(state.*._global)), u8(0))),
   /// Bytes in live blocks, block headers included.
-  live_bytes : (fn(state : *Self) -> usize)(_global_count(unsafe(addr_of(state.*.global)), u8(1))),
+  live_bytes : (fn(state : *Self) -> usize)(_global_count(unsafe(addr_of(state.*._global)), u8(1))),
   /// The most `live_bytes` has been.
-  peak_bytes : (fn(state : *Self) -> usize)(_global_count(unsafe(addr_of(state.*.global)), u8(2))),
+  peak_bytes : (fn(state : *Self) -> usize)(_global_count(unsafe(addr_of(state.*._global)), u8(2))),
   /// Blocks handed out since the first, freed or not.
-  allocations : (fn(state : *Self) -> usize)(_global_count(unsafe(addr_of(state.*.global)), u8(3))),
+  allocations : (fn(state : *Self) -> usize)(_global_count(unsafe(addr_of(state.*._global)), u8(3))),
   /// The bytes of the region the heap uses, control block included (0 before
   /// the first allocation).
-  capacity : (fn(state : *Self) -> usize)(_global_count(unsafe(addr_of(state.*.global)), u8(4))),
+  capacity : (fn(state : *Self) -> usize)(_global_count(unsafe(addr_of(state.*._global)), u8(4))),
   /// Print the report line on stderr now:
   /// `heap: peak 1.2 MiB of 4.0 MiB, 812 allocations, live: 3 blocks / 96 bytes`.
-  report : (fn(state : *Self) -> unit)(_print_report(unsafe(addr_of(state.*.global)), false))
+  report : (fn(state : *Self) -> unit)(_print_report(unsafe(addr_of(state.*._global)), false))
 );
 /// The TLSF heap over `region`, a static of the root module, as the value of
 /// `global_allocator`:
@@ -849,8 +849,8 @@ Tlsf :: (
   comptime_assert(N >= _MIN_GLOBAL_REGION, "Tlsf: the region is smaller than 64 KiB");
   comptime_assert(N <= _MAX_REGION, "Tlsf: the region is larger than 4294967279 bytes (4 GiB less 17)");
   TlsfAlloc(N)(
-    region : region,
-    global : _TlsfGlobal(
+    _region : region,
+    _global : _TlsfGlobal(
       heap : TlsfHeap(base : .None, len : usize(0), ready : false),
       lock : atomic_size_t(usize(0)),
       report_at_exit : report_at_exit,

@@ -3,7 +3,7 @@
 **Severity:** S3 — in a file with `pragma(Pragma.AllowUnsafe);`, a bare pointer read (`p.*`) and bare pointer arithmetic (`p.add(usize(1))`) compile without an `unsafe(...)` wrap, and `yo unsafe-report` then shows "unsafe(...) sites: 0" for the file. The report that is meant to list the unsafe surface misses exactly the code that skipped the convention. Memory safety is unchanged: the file is already privileged, and the report still lists it.
 
 - Filed: 2026-12-11, from the probes of [`VERDICTS-111`](../plans/verdicts/VERDICTS-111-proved-by-default.md) ("The unsafe surface").
-- Status: open. Reproduces with `yo 0.2.86` on `origin/develop` `10b987a4d`.
+- Status: fixed in v0.2.92 by PROVED_BY_DEFAULT UA-A (VERDICTS-112). A raw operation outside `unsafe(...)` is E1001 in every file, so the reproducer's bare `p.*`, `p.add(usize(1))` and `addr_of(x)` no longer compile, and `yo unsafe-report` lists every site and each unsafe function. Tests: `tests/safe-code-structural-gates.test.yo` ("a raw operation outside unsafe(...) is E1001"), `tests/cli-cases/unsafe-report-lists-unsafe-functions`. It reproduced with `yo 0.2.86` on `origin/develop` `10b987a4d`.
 
 ## Reproducer
 

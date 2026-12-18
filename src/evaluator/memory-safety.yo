@@ -108,6 +108,12 @@ register_file_pragma :: (fn(module_path : &String, kind : Pragma) -> unit)({
 /// The standard library root of this process (`note_std_root`), for the
 /// questions asked where no `EvalContext` is at hand.
 (g_std_root : RefCell(String)) = RefCell(String).new(String.new());
+/// How deep the evaluation is in text evaluated once per instance: a trait's
+/// default body materialized for an impl (`enter_shared_text`). An
+/// `unsafe(...)` there, as in a generic function's specialization, wraps a
+/// raw operation for some instances and none for others; no one evaluation
+/// sees them all, so E1002 is not raised there.
+(mut(g_shared_text_depth) : usize) = usize(0);
 /// Reset the registry. Used between independent `check` runs.
 _clear_pragma_registry :: (fn() -> unit)({
   g_privileged_files.with_mut(xs => xs.clear());
@@ -275,6 +281,18 @@ _clear_unsafe_regions_for :: (fn(module_path : &String) -> unit)({
 /// unwrap the `unsafe(...)` that starts at `lo` and ends at `hi`.
 UnsafeWrapSite :: struct(path : String, lo : u32, hi : u32, row : u32, col : u32, what : String, place : bool, remove : bool);
 derive(UnsafeWrapSite, Clone);
+/// Enter text evaluated once per instance (`g_shared_text_depth`).
+enter_shared_text :: (fn() -> unit)({
+  g_shared_text_depth = (g_shared_text_depth + usize(1));
+});
+/// Leave text evaluated once per instance.
+leave_shared_text :: (fn() -> unit)({
+  if(g_shared_text_depth > usize(0), {
+    g_shared_text_depth = (g_shared_text_depth - usize(1));
+  });
+});
+/// Is the evaluation in text evaluated once per instance?
+in_shared_text :: (fn() -> bool)(g_shared_text_depth > usize(0));
 /// Turn the recording on (`yo fix --unsafe-wraps`): a gate that would reject a
 /// raw operation records it and lets the evaluation go on.
 set_unsafe_wrap_fix_mode :: (fn(on : bool) -> unit)({
@@ -951,6 +969,9 @@ export(
   in_unsafe_region,
   unsafe_region_admits,
   unsafe_region_was_used,
+  enter_shared_text,
+  leave_shared_text,
+  in_shared_text,
   UnsafeWrapSite,
   set_unsafe_wrap_fix_mode,
   is_unsafe_wrap_fix_mode,
