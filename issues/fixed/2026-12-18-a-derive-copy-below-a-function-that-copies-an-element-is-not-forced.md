@@ -57,7 +57,12 @@ calls it, which forces its body early (the markdown-yo renderer shape in the Git
 (`g_pending_copy_kind_heads`, beside `g_pending_move_only_heads`), and `force_pending_copy_kind_impls_of(ty)` forces
 those of `ty`'s head (through `force_pending_trait_impls_for_type_name`, which keeps its in-flight-impl guard and its
 walk scoping) the first time the type's copy kind is asked. `type_lacks_copy_for_flip` calls it before computing an
-answer, and `_type_lacks_clone_for_diagnostics` before saying "neither `Copy` nor `Clone`".
+answer, and `_type_lacks_clone_for_diagnostics` before saying "neither `Copy` nor `Clone`". It does not force while
+an impl of the type is being registered (a derive's generated impls among them): `derive(Flags, Eq(Flags), Hash,
+Clone); derive(Flags, Copy);` copies a `Flags` inside the first derive's `Eq` impl, before `Clone` is registered, and
+forcing the second there failed its `Copy: Clone` check (`tests/derive.test.yo`). The head stays recorded for the
+next copy. Derives now nest (a copy inside one forces another), so `derive`'s list of pending `Copy` targets is a
+stack (`copy_pending_mark`/`truncate_copy_pending`) instead of being cleared on entry.
 
 Test: `tests/lazy-toplevel-bindings.test.yo`, "an element copy above the derive that makes it Copy" (fails with
 E0901 before the fix).

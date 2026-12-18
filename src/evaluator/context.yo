@@ -2475,12 +2475,32 @@ force_pending_copy_kind_impls_of :: (fn(ty : &TypeValue) -> bool)({
   ), {
     return(false);
   });
+  // While an impl of this type is being registered (a derive's generated
+  // impls among them), its copies are judged by what is registered so far:
+  // forcing a later `derive(T, Copy)` there, before the running
+  // `derive(T, Eq(T), Hash, Clone)` registers `Clone`, fails its
+  // `Copy: Clone` check (tests/derive.test.yo's `Flags`). The head stays
+  // recorded, so a copy after the registration forces it.
+  if(_impl_in_flight_for_head(&type_name), {
+    return(false);
+  });
   type_name_owned := type_name.clone();
   g_pending_copy_kind_heads.with_mut({ type_name_owned }(m) => m.remove(type_name_owned.clone()));
   g_pending_copy_kind_heads.with_mut(m => m.remove(String.new()));
   copy_forced := match(force_pending_trait_impls_for_type_name(&type_name, &String.from("Copy")), .Forced => true, _ => false);
   clone_forced := match(force_pending_trait_impls_for_type_name(&type_name, &String.from("Clone")), .Forced => true, _ => false);
   copy_forced || clone_forced
+});
+/// Is an impl whose receiver head is `type_name` being registered now?
+_impl_in_flight_for_head :: (fn(type_name : &String) -> bool)({
+  (i : usize) = g_impls_in_flight.with(_c_len_5);
+  while(i > usize(0), {
+    i = (i - usize(1));
+    if(g_impls_in_flight.with({ type_name : &type_name.*, i }(xs) => (type_head_name_for_impl_forcing(&xs(i).receiver_ty) == type_name.*)), {
+      return(true);
+    });
+  });
+  false
 });
 _make_pending_def :: (fn(name : &String, e : &AstExpr, index : usize, is_impl : bool) -> Option(PendingDef))({
   if(is_impl && _impl_expr_declares_move_only(e), {
