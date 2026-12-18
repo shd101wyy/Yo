@@ -263,6 +263,9 @@ export(main);
   Map entries are `Tuple(K, V)` (`kv.0`, `kv.1`).
 - `xs(i)` copies a `Copy` element; `xs.get(i)` lends `Option(&T)` (so do
   `first`, `last`, map `get`; `get_mut` lends `&mut`): `.cloned()` owns it.
+- Rust's entry API: `m.entry(k).or_insert(v)` (also `or_insert_with(f)`,
+  `or_default()`) returns `&mut V` into the map; `m.entry(k).and_modify(v => {
+  v.* = (v.* + i32(1)); }).or_insert(i32(1))` counts.
 Full rules: `yo context --doc OWNERSHIP_AND_BORROWING`.
 
 ## Pattern matching

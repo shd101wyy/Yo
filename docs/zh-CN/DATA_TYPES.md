@@ -655,6 +655,26 @@ cond(
 map.clear();
 ```
 
+`entry(key)` 只探查一次就找到键的槽位，返回一个持有映射 `&mut` 借用的 entry，与 Rust 的 `entry` 相同。`or_insert`、`or_insert_with` 与 `or_default` 消耗 entry，返回指向映射内部的 `&mut V`，它可以比 entry 活得更久；`and_modify` 对已存在的值运行闭包并返回 entry；`key()` 借出键。entry 或其结果在使用期间，映射不能经由其他途径使用。
+
+```yo
+{ HashMap } :: import("std/collections/hash-map");
+{ String } :: import("std/string");
+
+mut(counts) := HashMap(String, i32).new();
+// 统计单词：第一次出现时插入 0，然后加 1
+n := counts.entry(`apple`).or_insert(i32(0));
+n.* = (n.* + i32(1));
+
+// 对已存在的值运行闭包；不存在时插入
+counts.entry(`apple`).and_modify(v => {
+  v.* = (v.* + i32(1));
+}).or_insert(i32(1));
+
+// 只在键不存在时才构造值
+_ := counts.entry(`pear`).or_insert_with(() => i32(10));
+```
+
 ### HashSet
 
 用于唯一值的哈希集合。

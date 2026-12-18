@@ -1,0 +1,18 @@
+// expect: accept
+// The control: the destructured `&mut` field's referent lives in origin `p`, the caller's `s`, so
+// the reference returned through it outlives the holder (Rust's `let Self { m, k } = self; m`).
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+long :: (fn() -> String)(String.from("0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz"));
+Ent :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(_m : &mut(String, p), _k : String));
+impl(generic(p : Origin), Ent(p), take : (fn(self : Self) -> &mut(String, p))({
+  { _m, _k } := self;
+  _m.push_str(_k.as_str());
+  &mut _m.*
+}));
+main :: (fn() -> unit)({
+  mut(s) := long();
+  r := Ent(s)(_m : &mut s, _k : long()).take();
+  println(`OUT: ${r.clone()}`);
+});
+export(main);

@@ -669,6 +669,26 @@ cond(
 map.clear();
 ```
 
+`entry(key)` finds the key's slot in one probe and returns an entry that holds the map's `&mut` loan, as Rust's `entry` does. `or_insert`, `or_insert_with` and `or_default` consume the entry and return a `&mut V` into the map, which may outlive the entry; `and_modify` runs a closure on a present value and returns the entry; `key()` lends the key. While an entry or its result is in use, nothing else may use the map.
+
+```yo
+{ HashMap } :: import("std/collections/hash-map");
+{ String } :: import("std/string");
+
+mut(counts) := HashMap(String, i32).new();
+// Count words: insert 0 on the first sighting, then add 1
+n := counts.entry(`apple`).or_insert(i32(0));
+n.* = (n.* + i32(1));
+
+// Run a closure on a present value; insert when absent
+counts.entry(`apple`).and_modify(v => {
+  v.* = (v.* + i32(1));
+}).or_insert(i32(1));
+
+// Build the value only when the key is absent
+_ := counts.entry(`pear`).or_insert_with(() => i32(10));
+```
+
 ### HashSet
 
 Hash set for unique values.

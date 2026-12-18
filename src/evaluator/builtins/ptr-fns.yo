@@ -355,6 +355,20 @@ _local_borrow_root_error :: (fn(name : &String, v : &Variable, is_mut : bool, en
     match(_projection_root_name_error(&lp.root_name, is_mut, env, ctx), .Some(e) => return(Option(_ProjRootError).Some(e)), .None => ());
   });
   if(info.places.len() == usize(0), {
+    // A reference that borrows no place of this frame and whose type spells
+    // its origin (`{ _map, _key } := self` over a by-value holder parameter,
+    // `_map : &mut(HashMap(K, V), p)`; Rust's `let Self { map, key } = self`)
+    // refers into the places that origin names, as the holder's field did:
+    // the result's spelled origin must list them, as for `self._map.*`
+    // (`_field_origin_error`). Only a SPELLED result origin judges it: an
+    // elided one names no origin to compare with.
+    if(match(_enclosing_fn_type(ctx), .Some(lb_ft) => fn_result_origin_names(&lb_ft).is_some(), .None => false), {
+      match(
+        _field_origin_error(&variable_slot_type(v), ctx),
+        .Some(fo_err) => return(fo_err),
+        .None => ()
+      );
+    });
     return(_proj_err(`A projection yields a place reached from one of its \`&\`/\`&mut\` parameters, and \`${name}\` is a local: its storage ends with the call.`, Option(&(str, static)).Some(E_LOCAL_BORROW_ESCAPES)));
   });
   Option(_ProjRootError).None

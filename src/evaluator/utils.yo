@@ -13219,22 +13219,8 @@ _origin_carrying_roots_shallow :: (fn(e : &AstExpr, env : &Environment, ctx : &E
       (recv_mode : u8) = _with_binder_mode(&oc_binder_modes, usize(0), _call_origin_mode(&oc_ft, &oc_names, usize(0)));
       recv_slot := match(&oc_ft, .Some(oc_t) => fn_param_slots(oc_t).get(usize(0)), .None => Option(TypeValue).None);
       recv_place := ast_expr_strip_borrow_marker(&recv);
-      cond(
-        (recv_mode == u8(0)) => match(
-          recv_slot,
-          .Some(rs) => if(t_slot_is_borrow(&rs), {
-            // A shared reference value read through (`self.xs.m()` on a `&`
-            // reference field, a binding holding such a result) lends where
-            // it points, not the place storing it (`reference_value_root_held`).
-            match(
-              if(t_slot_is_mut_ref(&rs), Option(ArrayList(OriginRootPlace)).None, reference_value_root_held(&recv_place, env, ctx)),
-              .Some(rv_held) => out.extend(rv_held),
-              .None => match(local_borrow_place_of(&recv_place, env, ctx), .Some(rp) => out.push(OriginRootPlace(place : rp, is_mut : t_slot_is_mut_ref(&rs))), .None => ())
-            );
-          }, if(ast_expr_is_atom(&recv_place), _holder_roots_into(&recv_place, env, ctx, out))),
-          .None => ()
-        ),
-        (recv_mode == u8(2)) => if(
+      if(recv_mode == u8(2), {
+        if(
           ast_expr_is_atom(&recv_place),
           _holder_roots_into(&recv_place, env, ctx, out),
           // A pointee-carrying receiver that is no atom — a temporary
@@ -13246,9 +13232,27 @@ _origin_carrying_roots_shallow :: (fn(e : &AstExpr, env : &Environment, ctx : &E
           // `next()` returns froze nothing and the collection could be
           // reallocated under it).
           _origin_of_into(&recv_place, env, ctx, out, u32(1))
-        ),
-        true => ()
-      );
+        );
+      });
+      // A receiver the result's spelled origin names (`-> H(T, self)`) is a
+      // root at its own place even when its pointee also reaches a binder
+      // the result holds (mode 2 above): the result holds both.
+      if((recv_mode == u8(0)) || ((recv_mode == u8(2)) && _call_origin_names_own_place(&oc_ft, &oc_names, usize(0))), {
+        match(
+          recv_slot,
+          .Some(rs) => if(t_slot_is_borrow(&rs), {
+            // A shared reference value read through (`self.xs.m()` on a `&`
+            // reference field, a binding holding such a result) lends where
+            // it points, not the place storing it (`reference_value_root_held`).
+            match(
+              if(t_slot_is_mut_ref(&rs), Option(ArrayList(OriginRootPlace)).None, reference_value_root_held(&recv_place, env, ctx)),
+              .Some(rv_held) => out.extend(rv_held),
+              .None => match(local_borrow_place_of(&recv_place, env, ctx), .Some(rp) => out.push(OriginRootPlace(place : rp, is_mut : t_slot_is_mut_ref(&rs))), .None => ())
+            );
+          }, if(ast_expr_is_atom(&recv_place) && (recv_mode == u8(0)), _holder_roots_into(&recv_place, env, ctx, out))),
+          .None => ()
+        );
+      });
     },
     .None => ()
   );
@@ -13268,8 +13272,15 @@ _origin_carrying_roots_shallow :: (fn(e : &AstExpr, env : &Environment, ctx : &E
           if(ast_expr_is_atom(&oc_place), {
             _holder_roots_into(&oc_place, env, ctx, &mut out.*);
           });
-          i = (i + usize(1));
-          continue;
+          // The result's spelled origin also names this parameter's own
+          // place (`mk(m : &mut S(V)) -> H(V, m)`: `H` holds the binder `V`
+          // AND the loan of `m`), so the lent place is a root too, read
+          // below as a mode-0 argument's
+          // (issues/fixed/2026-12-07-a-consumed-holder-cannot-return-a-reference-with-its-origin.md).
+          if(!_call_origin_names_own_place(&oc_ft, &oc_names, i + oc_offset), {
+            i = (i + usize(1));
+            continue;
+          });
         });
         // A `label : value` argument: the value.
         value := cond(
@@ -13395,9 +13406,10 @@ _with_binder_mode :: (fn(modes : &Option(ArrayList(u8)), i : usize, mode : u8) -
     // union ("every reference-holding parameter") roots the result at the
     // `&mut` argument's PLACE, which a by-value binder result never is
     // (`replace(&mut h, v) -> T` returns the old contents, not a borrow of
-    // `h`; audit C2). A spelled 0 (the names list the parameter's own
-    // place) cannot co-occur with mode 2: the result then holds its
-    // binders only inside references, and the modes are `.None`.
+    // `h`; audit C2). A SPELLED 0 (the names list the parameter's own
+    // place) co-occurs with mode 2 when the result holds a binder as a type
+    // argument beside the origin (`mk(m : &mut S(V)) -> H(V, m)`): the
+    // caller adds the own place back (`_call_origin_names_own_place`).
     (bm == u8(2)) => u8(2),
     true => mode
   )
@@ -13419,6 +13431,16 @@ _call_origin_mode :: (fn(oc_ft : &Option(TypeValue), oc_names : &Option(SharedLi
       .None => u8(0)
     ),
     .None => u8(0)
+  )
+);
+/// The composite result of the callee `oc_ft` SPELLS an origin naming
+/// parameter `i`'s own place (`_call_origin_mode`'s spelled 0; an elided
+/// result origin is no spelling).
+_call_origin_names_own_place :: (fn(oc_ft : &Option(TypeValue), oc_names : &Option(SharedList(String)), i : usize) -> bool)(
+  match(
+    oc_ft,
+    .Some(oc_t) => match(oc_names, .Some(oc_n) => fn_param_in_result_origin(oc_t, i, oc_n), .None => false),
+    .None => false
   )
 );
 /// The receiver of `call` when it is a method call the receiver-method
