@@ -58,7 +58,8 @@ pragma(Pragma.AllowUnsafe);
 { lookup_method_callee_value, lookup_lowering, ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to, expr_info_adopt_env } :: import("../expr-info.yo");
 { TypeValue, TypeValueNode, t_refine_inner, no_types, no_labels, SharedList, t_slot_is_mut_ref, fn_param_slots, fn_result_slot, t_slot_is_borrow, t_slot_pointee } :: import("../types/definitions.yo");
 { _result_origin_roots } :: import("../evaluator/values/impl.yo");
-{ canonical_module_path } :: import("../utils.yo");
+{ canonical_module_path, debug_knob } :: import("../utils.yo");
+{ eprintln } :: import("std/fmt");
 { unique_box_payload_type } :: import("../types/guards.yo");
 { get_current_target } :: import("../target.yo");
 { EvalValue, is_func_val } :: import("../value.yo");
@@ -164,8 +165,11 @@ _same_recursion_clique :: (fn(a : &String, b : &String) -> bool)({
   });
   found
 });
-/// Scan one expression for calls to task functions, recording
-/// `(caller, callee)` fid edges. Follows `ExprInfo.lowered_to` for
+/// Scan one expression for calls to task functions: push the node of each
+/// callee that is a task of the batch (`index`: a task fid to its node, the
+/// fid's first task position) and is not the caller onto `callees`. A
+/// callee that is no task has no edge out in this graph, so it is on no
+/// cycle and is not recorded. Follows `ExprInfo.lowered_to` for
 /// lowered calls (the optimizer-family discipline); reads the callee
 /// FuncVal from the func-slot atom's ExprInfo — the same source the walk
 /// resolves, so the edges match what the walk will see.
@@ -173,9 +177,9 @@ _scan_call_edges :: (
   fn(
     table : &ExprInfoTable,
     e : &AstExpr,
-    caller_fid : &String,
-    from : &mut ArrayList(String),
-    to : &mut ArrayList(String)
+    caller : usize,
+    index : &HashMap(String, usize),
+    callees : &mut ArrayList(usize)
   ) -> unit
 )(
   match(
@@ -190,7 +194,7 @@ _scan_call_edges :: (
       match(
         expanded,
         .Some(xp) => {
-          _scan_call_edges(table, &xp, caller_fid, from, to);
+          _scan_call_edges(table, &xp, caller, index, callees);
         },
         .None => {
           match(
@@ -208,10 +212,13 @@ _scan_call_edges :: (
                     .Some(b) => b,
                     .None => raw_callee
                   );
-                  if(callee_fid != caller_fid.*, {
-                    from.push(caller_fid.clone());
-                    to.push(callee_fid.clone());
-                  });
+                  match(
+                    index.get(&callee_fid).cloned(),
+                    .Some(w) => if(w != caller, {
+                      callees.push(w);
+                    }),
+                    .None => ()
+                  );
                 },
                 _ => ()
               ),
@@ -223,7 +230,7 @@ _scan_call_edges :: (
           while(ai < args.len(), {
             match(
               args.get(ai).cloned(),
-              .Some(a) => _scan_call_edges(table, &a, caller_fid, from, to),
+              .Some(a) => _scan_call_edges(table, &a, caller, index, callees),
               .None => ()
             );
             ai = (ai + usize(1));
@@ -236,92 +243,213 @@ _scan_call_edges :: (
 /// Driver prepass: collect the task set's call edges and store the
 /// mutual-recursion cliques (mutually reachable groups with more than
 /// one member). Must run before the first `verify_function_body`.
+///
+/// The graph's nodes are the batch's task fids (a fid's node is its first
+/// task position) and its edges the calls between them. The cliques are
+/// its strongly connected components of more than one node, found by one
+/// iterative Tarjan pass (linear in nodes and edges, and no recursion: the
+/// graph can be a whole program's call graph). Each is stored once, its
+/// members in task order (a repeated fid other than the first member once
+/// per position), the cliques in the order of their first members.
 register_recursion_cliques :: (fn(tasks : &ArrayList(VerifyTask)) -> unit)({
   g_recursion_cliques.with_mut(xs => xs.clear());
-  (from : ArrayList(String)) = ArrayList(String).new();
-  (to : ArrayList(String)) = ArrayList(String).new();
-  (nodes : ArrayList(String)) = ArrayList(String).new();
-  (ti : usize) = usize(0);
-  while(ti < tasks.len(), {
-    nodes.push(tasks(ti).func_id.clone());
-    _scan_call_edges(&tasks(ti).table, &tasks(ti).body, tasks(ti).func_id.clone(), &mut from, &mut to);
-    ti = (ti + usize(1));
-  });
-  // Reachability by iterative DFS over the small task graph.
-  reach := HashMap(String, HashMap(String, bool)).new();
-  (ni : usize) = usize(0);
-  while(ni < nodes.len(), {
+  n := tasks.len();
+  mut(index) := HashMap(String, usize).new();
+  mut(node_of) := ArrayList(usize).new();
+  (mut(ti) : usize) = usize(0);
+  while(ti < n, ti = (ti + usize(1)), {
+    fid := tasks(ti).func_id.clone();
     match(
-      nodes.get(ni).cloned(),
-      .Some(n) => {
-        seen := HashMap(String, bool).new();
-        stack := ArrayList(String).new();
-        stack.push(n.clone());
-        seen.insert(n.clone(), true);
-        while(stack.len() > usize(0), {
-          cur := match(stack.pop(), .Some(c) => c, .None => String.new());
-          (ei : usize) = usize(0);
-          while(ei < from.len(), {
-            match(
-              from.get(ei).cloned(),
-              .Some(f) => if(f == cur, {
-                match(
-                  to.get(ei).cloned(),
-                  .Some(t) => if(!seen.contains_key(t.clone()), {
-                    seen.insert(t.clone(), true);
-                    stack.push(t.clone());
-                  }),
-                  .None => ()
-                );
-              }),
-              .None => ()
-            );
-            ei = (ei + usize(1));
+      index.get(&fid).cloned(),
+      .Some(v) => node_of.push(v),
+      .None => {
+        _ := index.insert(fid, ti);
+        node_of.push(ti);
+      }
+    );
+  });
+  // The edges, each once per task: `seen_by(w)` is one more than the last
+  // task that recorded an edge to `w`.
+  mut(edge_from) := ArrayList(usize).new();
+  mut(edge_to) := ArrayList(usize).new();
+  mut(seen_by) := ArrayList(usize).new();
+  mut(callees) := ArrayList(usize).new();
+  ti = usize(0);
+  while(ti < n, ti = (ti + usize(1)), {
+    seen_by.push(usize(0));
+  });
+  ti = usize(0);
+  while(ti < n, ti = (ti + usize(1)), {
+    callees.clear();
+    _scan_call_edges(&tasks(ti).table, &tasks(ti).body, node_of(ti), &index, &mut callees);
+    (mut(ci) : usize) = usize(0);
+    while(ci < callees.len(), ci = (ci + usize(1)), {
+      w := callees(ci);
+      if(seen_by(w) != (ti + usize(1)), {
+        seen_by(w) = (ti + usize(1));
+        edge_from.push(node_of(ti));
+        edge_to.push(w);
+      });
+    });
+  });
+  // The edges by caller (a counting sort): node `v`'s callees are
+  // `adj(start(v))` up to `adj(start(v + 1))`.
+  mut(start) := ArrayList(usize).new();
+  (mut(vi) : usize) = usize(0);
+  while(vi <= n, vi = (vi + usize(1)), {
+    start.push(usize(0));
+  });
+  (mut(ei) : usize) = usize(0);
+  while(ei < edge_from.len(), ei = (ei + usize(1)), {
+    u := edge_from(ei);
+    start(u + usize(1)) = (start(u + usize(1)) + usize(1));
+  });
+  vi = usize(1);
+  while(vi <= n, vi = (vi + usize(1)), {
+    start(vi) = (start(vi) + start(vi - usize(1)));
+  });
+  mut(fill) := start.clone();
+  mut(adj) := ArrayList(usize).new();
+  ei = usize(0);
+  while(ei < edge_to.len(), ei = (ei + usize(1)), {
+    adj.push(usize(0));
+  });
+  ei = usize(0);
+  while(ei < edge_from.len(), ei = (ei + usize(1)), {
+    u := edge_from(ei);
+    adj(fill(u)) = edge_to(ei);
+    fill(u) = (fill(u) + usize(1));
+  });
+  // Tarjan's components, with explicit frames for the recursion
+  // (`frame_node`, and `frame_next`, the frame's next edge): `order(v)` is
+  // one more than v's discovery number (0: not visited yet), `low(v)` the
+  // least `order` v reaches inside the components still open.
+  mut(order) := ArrayList(usize).new();
+  mut(low) := ArrayList(usize).new();
+  mut(on_stack) := ArrayList(bool).new();
+  mut(comp) := ArrayList(usize).new();
+  vi = usize(0);
+  while(vi < n, vi = (vi + usize(1)), {
+    order.push(usize(0));
+    low.push(usize(0));
+    on_stack.push(false);
+    comp.push(usize(0));
+  });
+  mut(comp_size) := ArrayList(usize).new();
+  mut(open) := ArrayList(usize).new();
+  mut(frame_node) := ArrayList(usize).new();
+  mut(frame_next) := ArrayList(usize).new();
+  (mut(counter) : usize) = usize(0);
+  (mut(si) : usize) = usize(0);
+  while(si < n, si = (si + usize(1)), {
+    if((node_of(si) == si) && (order(si) == usize(0)), {
+      counter = (counter + usize(1));
+      order(si) = counter;
+      low(si) = counter;
+      open.push(si);
+      on_stack(si) = true;
+      frame_node.push(si);
+      frame_next.push(start(si));
+      while(frame_node.len() > usize(0), {
+        top := (frame_node.len() - usize(1));
+        v := frame_node(top);
+        k := frame_next(top);
+        if(k < start(v + usize(1)), {
+          frame_next(top) = (k + usize(1));
+          w := adj(k);
+          if(order(w) == usize(0), {
+            counter = (counter + usize(1));
+            order(w) = counter;
+            low(w) = counter;
+            open.push(w);
+            on_stack(w) = true;
+            frame_node.push(w);
+            frame_next.push(start(w));
+          }, {
+            if(on_stack(w) && (order(w) < low(v)), {
+              low(v) = order(w);
+            });
+          });
+        }, {
+          _ := frame_node.pop();
+          _ := frame_next.pop();
+          if(low(v) == order(v), {
+            c := comp_size.len();
+            (mut(size) : usize) = usize(0);
+            (mut(closed) : bool) = false;
+            while(!closed, {
+              w := match(open.pop(), .Some(x) => x, .None => v);
+              on_stack(w) = false;
+              comp(w) = c;
+              size = (size + usize(1));
+              closed = (w == v);
+            });
+            comp_size.push(size);
+          });
+          if(frame_node.len() > usize(0), {
+            u := frame_node(frame_node.len() - usize(1));
+            if(low(v) < low(u), {
+              low(u) = low(v);
+            });
           });
         });
-        _ := reach.insert(n.clone(), seen);
-      },
-      .None => ()
-    );
-    ni = (ni + usize(1));
+      });
+    });
   });
-  // Mutual reachability is an equivalence relation — the cliques are its
-  // classes. Walk the nodes in order; each node not yet claimed starts
-  // its class (all mutually reachable nodes join it, so every class is
-  // stored exactly once, by its first member).
-  (claimed : HashMap(String, bool)) = HashMap(String, bool).new();
-  (mi : usize) = usize(0);
-  while(mi < nodes.len(), {
-    match(
-      nodes.get(mi).cloned(),
-      .Some(a) => if(!claimed.contains_key(a.clone()), {
-        claimed.insert(a.clone(), true);
-        clique := ArrayList(String).new();
-        clique.push(a.clone());
-        (mj : usize) = usize(0);
-        while(mj < nodes.len(), {
-          match(
-            nodes.get(mj).cloned(),
-            .Some(b) => if(!(a == b), {
-              // The reach sets are values (B9): read in place through the index projection.
-              a_reaches_b := (reach.contains_key(&a) && reach(a.clone()).contains_key(b.clone()));
-              b_reaches_a := (reach.contains_key(&b) && reach(b.clone()).contains_key(a.clone()));
-              if(a_reaches_b && b_reaches_a, {
-                claimed.insert(b.clone(), true);
-                clique.push(b.clone());
-              });
-            }),
-            .None => ()
-          );
-          mj = (mj + usize(1));
+  // The cliques, by task position: a component's first position is its
+  // first member (a fid's first position, so a node), and each later
+  // position in it joins unless its fid is the first member's.
+  // `slot(c)` is one more than component c's index in `cliques` (0: none
+  // yet), `first(c)` its first member's node.
+  mut(slot) := ArrayList(usize).new();
+  mut(first) := ArrayList(usize).new();
+  (mut(c) : usize) = usize(0);
+  while(c < comp_size.len(), c = (c + usize(1)), {
+    slot.push(usize(0));
+    first.push(usize(0));
+  });
+  mut(cliques) := ArrayList(ArrayList(String)).new();
+  (mut(mi) : usize) = usize(0);
+  while(mi < n, mi = (mi + usize(1)), {
+    cm := comp(node_of(mi));
+    if(comp_size(cm) > usize(1), {
+      if(slot(cm) == usize(0), {
+        mut(clique) := ArrayList(String).new();
+        clique.push(tasks(mi).func_id.clone());
+        cliques.push(clique);
+        slot(cm) = cliques.len();
+        first(cm) = node_of(mi);
+      }, {
+        if(node_of(mi) != first(cm), {
+          cliques(slot(cm) - usize(1)).push(tasks(mi).func_id.clone());
         });
-        if(clique.len() > usize(1), {
-          g_recursion_cliques.with_mut(xs => xs.push(clique.clone()));
-        });
-      }),
-      .None => ()
-    );
-    mi = (mi + usize(1));
+      });
+    });
+  });
+  (mut(qi) : usize) = usize(0);
+  while(qi < cliques.len(), qi = (qi + usize(1)), {
+    clique := cliques(qi).clone();
+    g_recursion_cliques.with_mut(xs => xs.push(clique.clone()));
+  });
+  if(debug_knob(`YO_DEBUG_RECURSION_CLIQUES`).is_some(), {
+    _dump_recursion_cliques(tasks.len());
+  });
+});
+/// `YO_DEBUG_RECURSION_CLIQUES=1`: the batch's cliques on stderr in their
+/// stored order: `yo: recursion-cliques tasks=N cliques=K`, then one
+/// `yo: recursion-clique: <fid> <fid> …` line per clique.
+_dump_recursion_cliques :: (fn(task_count : usize) -> unit)({
+  cliques := g_recursion_cliques.with(xs => xs.clone());
+  eprintln(`yo: recursion-cliques tasks=${task_count.to_string()} cliques=${cliques.len().to_string()}`);
+  (ci : usize) = usize(0);
+  while(ci < cliques.len(), ci = (ci + usize(1)), {
+    mut(line) := String.from("yo: recursion-clique:");
+    (mi : usize) = usize(0);
+    while(mi < cliques(ci).len(), mi = (mi + usize(1)), {
+      line.push_str(" ");
+      line.push_str(cliques(ci)(mi).as_str());
+    });
+    eprintln(&line);
   });
 });
 // ============================================================================

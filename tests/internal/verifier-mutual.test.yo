@@ -143,3 +143,50 @@ test("a clique edge WITHOUT a decrease REFUTES", {
   });
   assert(refuted, `the n < n edge must refute, got: [${_reports_dump(&reports)}]`);
 });
+
+// EP14 (plans/backlog/EVALUATOR_PERFORMANCE.md): the cliques of a larger
+// graph. Four functions form one component with nested cycles, a second
+// clique's members sit between theirs in the file, and a function outside
+// calls into the first clique.
+_count_outcome :: (fn(reports : &ArrayList(VerifyFnReport), outcome : &String) -> usize)({
+  (mut(n) : usize) = usize(0);
+  for(reports, rp => {
+    if(rp.outcome == outcome.*, {
+      n = (n + usize(1));
+    });
+  });
+  n
+});
+
+test("a four-function clique with nested cycles, beside a second clique, PROVES", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _load_reports(String.from("./tests/spec/fixtures/valid/mutual-recursion-scc.yo"), io, true);
+  assert(reports.len() == usize(7), `all seven functions verify, got ${reports.len().to_string()}: [${_reports_dump(&reports)}]`);
+  assert(
+    _count_outcome(&reports, &String.from("ok")) == usize(7),
+    `every clique edge decreases and the caller outside owes none, got: [${_reports_dump(&reports)}]`
+  );
+});
+
+test("the edge that closes a clique's longest cycle REFUTES without a decrease", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _load_reports(String.from("./tests/spec/fixtures/negative/mutual-recursion-scc-false.yo"), io, true);
+  assert(reports.len() == usize(7), `all seven functions report, got ${reports.len().to_string()}: [${_reports_dump(&reports)}]`);
+  assert(_count_outcome(&reports, &String.from("refuted")) == usize(1), `only walk_d refutes, got: [${_reports_dump(&reports)}]`);
+  assert(_count_outcome(&reports, &String.from("ok")) == usize(6), `the other six prove, got: [${_reports_dump(&reports)}]`);
+  (mut(step) : bool) = false;
+  for(&reports, rp => {
+    if(rp.outcome == "refuted", {
+      for(&rp.obligations, ob => {
+        if(ob.name.contains(String.from("decreases-step")), {
+          step = true;
+        });
+      });
+    });
+  });
+  assert(step, `the refuted obligation is the clique edge's decreases-step, got: [${_reports_dump(&reports)}]`);
+});
