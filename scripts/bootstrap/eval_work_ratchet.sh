@@ -30,7 +30,7 @@
 # The INSTRUCTION leg (plans/backlog/EVALUATOR_PERFORMANCE.md EP7, decision D5):
 # the same runs also count the user-space instructions of the whole process
 # tree through insn_count.c (perf_event_open, instructions:u), gated by
-# '$INSN_KEY' in memory-ratchet.tsv, ±INSN_TOL_PCT both ways, on the median of
+# check_src_main_instructions_u in memory-ratchet.tsv, ±INSN_TOL_PCT (2%) both ways, on the median of
 # the runs. Allocation calls rank work differently from time: a linear scan that
 # allocates nothing (the CTFE memo lookup was 25.8% of the CPU and 3.5% of the
 # allocation calls) moves only this number. It is a gate only where a PMU is
