@@ -95,3 +95,24 @@ Evaluate a callee's specialized body under the callee's own spec context
 (reset `ctx.spec_context` at the specialization's body evaluation and restore
 it after), and add a test in `tests/` with both programs above: before the fix
 the first is E0928, after it both pass `yo check`.
+
+## Fix
+
+Fixed 2026-12-16 on `v0291/s2-gen` (lane v91-s2-gen, Claude Opus 5.5).
+
+- `create_specialized_function_inline` (`src/evaluator/calls/helper.yo`) evaluates the specialized body under the
+  callee's own spec context and restores the caller's after it. The context comes from `own_spec_context_of`
+  (`src/evaluator/builtins/contracts.yo`): `Proof` for a lemma, `Spec` for a `logic` function, `Exec` for anything
+  else. A closure keeps the context it is written in, because a closure literal inside a predicate is part of the
+  specification. The call's own `check_spec_context_call` still judges the call written in the predicate.
+- `_evaluate_assert_ghost_args` (`src/evaluator/exprs/dispatch.yo`) restores `ctx.spec_context` on the error path
+  too, so a failed `assert` that a caller recovers from no longer leaves later evaluations in `Spec`.
+
+The second sighting is gone as well: `yo check tests/collections/array-list.test.yo` passes. It was not established
+which of the two changes removed it.
+
+## Test
+
+`tests/cli-cases/check-a-generic-first-specialized-inside-an-assert-is-checked-as-code`: `yo check` on a file with both
+shapes, the list compared with a literal of a new length and the fresh specialization under `!(…)`. Before the fix
+(a stage 1 of `ad2f6e172`) it is E0928, rc 1, a GOLDEN-DIFF. After it, `main.yo — evaluator OK`, rc 0.

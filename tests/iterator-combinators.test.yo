@@ -952,10 +952,7 @@ test("iter.unzip splits pairs into two collections, in order", {
   assert((nums(usize(0)) == i32(1)) && (nums(usize(2)) == i32(3)), "firsts in order");
   assert((names(usize(0)) == `one`) && (names(usize(2)) == `three`), "seconds in order");
   // The inverse of zip.
-  // Bound first: written inline as `zip`'s argument the `map` is E0613
-  // (issues/2026-12-14-a-map-call-written-as-a-generic-argument-cannot-infer-its-closure-type.md).
-  odd_side := my_range(i32(0), i32(3)).map(x => ((x * i32(2)) + i32(1)));
-  (evens, odds) := my_range(i32(0), i32(3)).map(x => (x * i32(2))).zip(odd_side).unzip(ArrayList(i32), ArrayList(i32));
+  (evens, odds) := my_range(i32(0), i32(3)).map(x => (x * i32(2))).zip(my_range(i32(0), i32(3)).map(x => ((x * i32(2)) + i32(1)))).unzip(ArrayList(i32), ArrayList(i32));
   assert((evens(usize(2)) == i32(4)) && (odds(usize(2)) == i32(5)), "zip then unzip gives the halves back");
   mut(single) := ArrayList(Tuple(String, i32)).new();
   single.push((`k`, i32(9)));
@@ -1018,6 +1015,19 @@ test("an Impl(Iterator) result takes the blanket adapters and moves", {
   assert(moved.sum() == i32(6), "a moved result still iterates");
 });
 _first_of :: (fn(generic(I : Type, A : Type), it : &mut I, where(I <: Iterator(Item := A))) -> Option(A))(it.next());
+// A closure adapter whose expected type is a type variable nothing has bound
+// yet: `zip`'s `J`, a function's `Impl(Iterator)` result. The closure fixes
+// the adapter's `F` (E0613 before
+// issues/fixed/2026-12-14-a-map-call-written-as-a-generic-argument-cannot-infer-its-closure-type.md).
+_doubled_impl :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(my_range(i32(0), n).map(x => (x * i32(2))));
+_positive_impl :: (fn(n : i32) -> Impl(Iterator))(my_range(i32(-2), n).filter(x => (x.* > i32(0))));
+test("a closure adapter at an unbound type variable infers its closure type", {
+  n := my_range(i32(0), i32(3)).zip(my_range(i32(0), i32(3)).map(x => (x * i32(2)))).count();
+  assert(n == usize(3), "zip of a map written in place");
+  ys := _doubled_impl(i32(4)).collect(ArrayList(i32));
+  assert((ys.len() == usize(4)) && (ys(usize(3)) == i32(6)), "an Impl(Iterator) body ending in a map");
+  assert(_positive_impl(i32(3)).count() == usize(2), "an Impl(Iterator) body ending in a filter");
+});
 test("an Impl(Iterator) result is a where(I <: Iterator(Item := A)) argument", {
   mut(it) := _impl_range(i32(7), i32(9));
   assert(_first_of(&mut it) == Option(i32).Some(i32(7)), "A is the bound's Item");
