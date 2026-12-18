@@ -2078,8 +2078,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     # Two legs since 2026-11-26 (phase 2 of plans/CI_ONE_HOUR.md): `rss` runs
-    # the check-RSS ratchet (~10 min), `work` the libc rebuild, the allocator
-    # proof and the allocation-count ratchet (~40). They ran back to back.
+    # the check-RSS ratchet (~10 min) and the callgrind instruction report
+    # (~20, not gated), `work` the libc rebuild, the allocator proof and the
+    # allocation-count ratchet (~40). They ran back to back.
     strategy:
       fail-fast: false
       matrix:
@@ -2114,6 +2115,22 @@ jobs:
       - name: Measure `check src/main.yo` against the ratchet
         if: matrix.part == 'rss'
         run: bash scripts/bootstrap/memory_ratchet.sh /tmp/stage2/yo-stage2-bin
+
+      # The instruction column (plans/backlog/EVALUATOR_PERFORMANCE.md EP7,
+      # decision D5). The runners have no PMU, so eval_work_ratchet.sh skips its
+      # instruction leg; callgrind counts the instructions of `check` on two
+      # fixed small inputs instead (the prelude alone, and String + ArrayList +
+      # HashMap + fmt; ~20 min under callgrind). In the `rss` leg, which
+      # finishes ~25 min before `work`, so the battery does not wait for it.
+      # REPORTED in the job summary, NEVER gated: the script exits 0 on every
+      # failure, and continue-on-error keeps an apt or runner failure out of the
+      # job's result. It runs even when the RSS ratchet failed.
+      - name: "Report callgrind instruction counts of two small checks (not gated)"
+        if: ${{ !cancelled() && matrix.part == 'rss' }}
+        continue-on-error: true
+        run: |
+          sudo apt-get $APT_OPTS install -y valgrind || { echo "::warning::valgrind did not install; no instruction report"; exit 0; }
+          bash scripts/bootstrap/eval_insn_report.sh /tmp/stage2/yo-stage2-bin
 
       - name: "Work ratchet: rebuild the stage-2 C on the C library's malloc"
         if: matrix.part == 'work'
