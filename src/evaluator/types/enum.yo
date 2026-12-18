@@ -52,11 +52,13 @@ import("std/fmt");
   register_prelude_enum_decl
 } :: import("../../types/guards.yo");
 { type_of_type } :: import("../../types/hierarchy.yo");
-{ format_error_message } :: import("../../error.yo");
+{ format_error_message, format_error_message_with_help, with_code } :: import("../../error.yo");
+{ E_ENUM_UNDERSCORE_NAME } :: import("../../diagnostics.yo");
+{ Token } :: import("../../token.yo");
 { type_to_string } :: import("../../types/string.yo");
 { AnyError } :: import("std/error");
 { evaluate_type_field } :: import("./field.yo");
-{ stable_position_id, stable_type_id, stable_decl_key, parse_raw_int } :: import("../../utils.yo");
+{ stable_position_id, stable_type_id, stable_decl_key, parse_raw_int, is_private_member_name } :: import("../../utils.yo");
 { is_valid_variable_name } :: import("../utils.yo");
 { is_prelude_or_generated_file } :: import("../memory-safety.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
@@ -314,6 +316,36 @@ _evaluate_discriminant :: (
   )
 });
 // ---------------------------------------------------------------------------
+// E0409: an enum has no private part (VERDICTS-121 Q2)
+// ---------------------------------------------------------------------------
+/// `Err(E0409)` when `name`, a variant name or a variant payload label
+/// (`what`), starts with `_`: every variant and payload label is public
+/// wherever the enum is, so the spelling would promise a privacy nothing
+/// enforces (`MEMBER_VISIBILITY.enum-has-no-private-part`). Positional
+/// `_0`, `_1`, … labels and the compiler's `___` names are excepted, as
+/// they are for struct fields (`is_private_member_name`).
+_reject_underscore_enum_name :: (fn(name : &String, what : &(str, static), token : &Token) -> Result(unit, AnyError))({
+  if(!is_private_member_name(name.clone()) || name.starts_with(String.from("___")), {
+    return(.Ok(()));
+  });
+  .Err(
+    dyn(
+      Box.new(
+        with_code(
+          &format_error_message_with_help(
+            token,
+            `An enum has no private part: the ${what} "${name}" starts with \`_\`.`,
+            Option(String).Some(
+              `Every variant and payload label is public wherever the enum is. Drop the \`_\`; to hide the enum's cases, keep the enum unexported and export a \`newtype\` with a \`_\` field over it (\`Repr :: enum(Low, High); Level :: newtype(_v : Repr);\`).`
+            )
+          ),
+          E_ENUM_UNDERSCORE_NAME
+        )
+      )
+    )
+  )
+});
+// ---------------------------------------------------------------------------
 // evaluate_enum_type
 // ---------------------------------------------------------------------------
 evaluate_enum_type :: (
@@ -479,6 +511,7 @@ evaluate_enum_type :: (
           );
         });
         variant_name := ast_expr_text(&variant_name_expr).*.clone();
+        try(_reject_underscore_enum_name(&variant_name, "variant", &ast_expr_token(&variant_name_expr)));
         if(_has_variant(&variant_names, variant_name.clone()), {
           return(
             .Err(
@@ -542,6 +575,7 @@ evaluate_enum_type :: (
             )
           );
         });
+        try(_reject_underscore_enum_name(&variant_name, "variant", &ast_expr_token(&enum_arg)));
         if(_has_variant(&variant_names, variant_name.clone()), {
           return(
             .Err(
@@ -605,6 +639,7 @@ evaluate_enum_type :: (
           );
         });
         variant_name := ast_expr_text(_fn_call_func(&variant_expr)).*.clone();
+        try(_reject_underscore_enum_name(&variant_name, "variant", &ast_expr_token(_fn_call_func(&variant_expr))));
         if(_has_variant(&variant_names, variant_name.clone()), {
           return(
             .Err(
@@ -627,6 +662,17 @@ evaluate_enum_type :: (
           field_arg := match(v_args.get(j).cloned(), .Some(a) => a, .None => make_err_expr());
           result := try(evaluate_type_field(&field_arg, j, &env, ctx, "enum"));
           field := result.field.clone();
+          try(
+            _reject_underscore_enum_name(
+              &field.label,
+              "payload label",
+              &if(
+                ast_expr_is_fn_call(&field_arg),
+                match(_fn_call_args(&field_arg).get(usize(0)).cloned(), .Some(fe) => ast_expr_token(&fe), .None => ast_expr_token(&field_arg)),
+                ast_expr_token(&field_arg)
+              )
+            )
+          );
           // Check for duplicate labels in this variant.
           (dup_idx : usize) = usize(0);
           (has_dup : bool) = false;

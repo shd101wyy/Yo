@@ -1920,6 +1920,25 @@ _build_assert_call :: (
     label : &String,
     is_comptime_fn : bool
   ) -> AstExpr
+)(_build_staged_assert_call(pred, label_pred, label, is_comptime_fn, false));
+/// `_build_assert_call`, with the guard's stage chosen by the clause: a
+/// `decided` clause names no run-time value (`requires_names_runtime_value`,
+/// `MOJO_ADOPTION_CANDIDATES.MJ20`), so its guard condition is the bare
+/// predicate. The instance folds it: `true` takes the unit arm alone and
+/// leaves no run-time check, and the call that fixed the compile-time
+/// arguments already refused `false` (E1109,
+/// `check_decided_requires_for_call`). A clause the instance cannot fold (it
+/// reads a run-time global) stays a run-time check. Every other clause
+/// keeps `runtime(pred)`, which a definition-time trial evaluates as a
+/// run-time value.
+_build_staged_assert_call :: (
+  fn(
+    pred : &AstExpr,
+    label_pred : &AstExpr,
+    label : &String,
+    is_comptime_fn : bool,
+    decided : bool
+  ) -> AstExpr
 )({
   pred_tok := ast_expr_token(pred);
   msg := `${label}: ${ast_expr_to_string(label_pred)}`;
@@ -1959,13 +1978,17 @@ _build_assert_call :: (
   );
   rt_args := ArrayList(AstExpr).new();
   rt_args.push(Rc.clone(pred.*));
-  runtime_pred := Rc.new(
-    AstExprNode.FnCall(
-      alloc_global_expr_id(),
-      _synth_atom(String.from(BF_RUNTIME), TokenKind.Identifier, pred_tok.clone()),
-      Rc.new(rt_args),
-      false,
-      pred_tok.clone()
+  runtime_pred := if(
+    decided,
+    Rc.clone(pred.*),
+    Rc.new(
+      AstExprNode.FnCall(
+        alloc_global_expr_id(),
+        _synth_atom(String.from(BF_RUNTIME), TokenKind.Identifier, pred_tok.clone()),
+        Rc.new(rt_args),
+        false,
+        pred_tok.clone()
+      )
     )
   );
   // The cond evaluator routes non-atom conditions through the BEGIN
@@ -4976,6 +4999,59 @@ _guard_body_is :: (fn(body : &AstExpr, prefix : &String) -> bool)(
 requires_is_runtime_checkable :: (fn(pred : &AstExpr, table : &ExprInfoTable) -> bool)(
   _contract_clause_runs(pred, table, false)
 );
+/// MJ20 (VERDICTS-121 Q3): whether the `requires` clause `pred` names a
+/// run-time value, one of `runtime_names` (the function's run-time
+/// parameters). A clause that names none (only `generic` binders, `comptime`
+/// parameters, `::` constants and builtins) is decided when its instance is
+/// made: `false` is E1109 at the call (`check_decided_requires_for_call`),
+/// and `true` leaves no run-time check (`_build_staged_assert_call`). Any
+/// atom spelled as a run-time parameter counts, a field or label name
+/// included, so a doubtful clause stays a run-time check.
+requires_names_runtime_value :: (fn(pred : &AstExpr, runtime_names : &ArrayList(String)) -> bool)(
+  match(
+    pred,
+    Rc(.Atom(_, at)) => runtime_names.contains(at.*.value.*.clone()),
+    Rc(.FnCall(_, head, Rc(args), _, _)) => {
+      if(requires_names_runtime_value(&head.*, runtime_names), {
+        return(true);
+      });
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        match(
+          args.get(i),
+          .Some(a) => if(requires_names_runtime_value(a, runtime_names), {
+            return(true);
+          }),
+          .None => ()
+        );
+      });
+      false
+    }
+  )
+);
+/// The run-time parameter names of a function, for
+/// `requires_names_runtime_value`: each parameter whose `comptime` flag is
+/// off, and every evidence parameter. A compile-time function (its result is
+/// `comptime(...)`) has none: it runs while the program is compiled.
+requires_runtime_names :: (
+  fn(params : &ArrayList(String), param_is_comptime : &ArrayList(bool), evidence : &ArrayList(String), result_is_comptime : bool) -> ArrayList(String)
+)({
+  out := ArrayList(String).new();
+  if(result_is_comptime, {
+    return(out);
+  });
+  (i : usize) = usize(0);
+  while(i < params.len(), i = (i + usize(1)), {
+    if(!match(param_is_comptime.get(i).copied(), .Some(c) => c, .None => false), {
+      match(params.get(i).cloned(), .Some(p) => out.push(p), .None => ());
+    });
+  });
+  (j : usize) = usize(0);
+  while(j < evidence.len(), j = (j + usize(1)), {
+    match(evidence.get(j).cloned(), .Some(e) => out.push(e), .None => ());
+  });
+  out
+});
 /// An `ensures` clause that can run as an assert after the body: the
 /// `requires` rule, except that `old(...)` is allowed (the splice snapshots
 /// it at entry). A clause that quantifies or calls a `logic` function is
@@ -5459,6 +5535,10 @@ wrap_function_body_with_contracts :: (
     /// Per `requires_exprs` entry: whether its predicate can run
     /// (`requires_is_runtime_checkable`). Only those are ever spliced.
     requires_checkable : &ArrayList(bool),
+    /// Per `requires_exprs` entry: whether it names no run-time value
+    /// (`requires_names_runtime_value`), so the instance decides it
+    /// (`_build_staged_assert_call`). Empty: none is.
+    requires_decided : &ArrayList(bool),
     /// Per `ensures_exprs` entry: whether its assert is spliced
     /// (`ensures_spliced_flags`: only a clause whose predicate can run; a
     /// quantified clause or one that calls a `logic` function is proof-only in
@@ -5500,10 +5580,12 @@ wrap_function_body_with_contracts :: (
     sei = (sei + usize(1));
   });
   (splice_requires : ArrayList(AstExpr)) = ArrayList(AstExpr).new();
+  (splice_requires_decided : ArrayList(bool)) = ArrayList(bool).new();
   (sri : usize) = usize(0);
   while(sri < requires_exprs.len(), {
     if(match(requires_checkable.get(sri).copied(), .Some(c) => c, .None => false), {
       splice_requires.push(Rc.clone(requires_exprs(sri)));
+      splice_requires_decided.push(match(requires_decided.get(sri).copied(), .Some(d) => d, .None => false));
     });
     sri = (sri + usize(1));
   });
@@ -5549,11 +5631,12 @@ wrap_function_body_with_contracts :: (
         spliced_req := clone_expr_fresh_ids(p.clone());
         _note_spliced_clause_calls(&spliced_req);
         requires_asserts.push(
-          _build_assert_call(
+          _build_staged_assert_call(
             &spliced_req,
             &p,
             String.from("requires failed"),
-            is_comptime_fn
+            is_comptime_fn,
+            match(splice_requires_decided.get(ri).copied(), .Some(d) => d, .None => false)
           )
         );
       },
@@ -6049,6 +6132,8 @@ export(
   erased_fn_report_head,
   check_spec_context_call,
   requires_is_runtime_checkable,
+  requires_names_runtime_value,
+  requires_runtime_names,
   ensures_is_runtime_checkable,
   requires_enforced_flags,
   ensures_spliced_flags,
