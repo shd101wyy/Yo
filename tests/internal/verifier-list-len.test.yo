@@ -22,7 +22,6 @@
 { expr_info_table_new } :: import("../../src/expr-info.yo");
 { clear_module_cache } :: import("../../src/evaluator/module-loader.yo");
 {
-  set_verify_mode_override,
   set_verify_target_paths,
   take_verify_tasks
 } :: import("../../src/evaluator/builtins/contracts.yo");
@@ -49,9 +48,44 @@ _load_reports :: (
   targets.push(rel_path.clone());
   targets.push(mm_resolve_entry_abs(rel_path.clone(), std_path.clone()));
   _ := take_verify_tasks();
-  set_verify_mode_override(Option(String).None);
   set_verify_target_paths(&targets);
   clear_module_cache();
+  mm_preload_prelude(std_path.clone(), true, io).expect("verifier_list_len: unexpected throw");
+  outcome := mm_load_file(rel_path.clone(), std_path.clone(), true, io).expect("verifier_list_len: unexpected throw");
+  match(
+    _take_load_error(),
+    .Some(rendered) => {
+      assert(
+        outcome.ok == expect_ok,
+        `fixture ${rel_path} load ok=${outcome.ok.to_string()} (expected ${expect_ok.to_string()}): ${rendered}`
+      );
+    },
+    .None => {
+      assert(outcome.ok == expect_ok, `fixture ${rel_path} load ok=${outcome.ok.to_string()}`);
+    }
+  );
+  cfg := default_verify_run_config();
+  binary := match(
+    resolve_solver_sync(&cfg),
+    .Resolved(p) => p,
+    _ => String.new()
+  );
+  verify_and_strip_tasks(&cfg, &binary, take_verify_tasks())
+});
+/// Like `_load_reports`, but without clearing the module cache: the four
+/// boundary fixtures share one universe (as several files of one `yo check`
+/// run do), so a std module a previous fixture already loaded is a cache hit
+/// and is never re-evaluated under fresh type ids.
+_load_reports_shared :: (
+  fn(rel_path : &String, io : Io, expect_ok : bool) -> ArrayList(VerifyFnReport)
+)({
+  std_path := resolve_std_path();
+  mut(targets) := ArrayList(String).new();
+  targets.push(rel_path.clone());
+  targets.push(mm_resolve_entry_abs(rel_path.clone(), std_path.clone()));
+  _ := take_verify_tasks();
+  set_verify_mode_override(Option(String).None);
+  set_verify_target_paths(&targets);
   mm_preload_prelude(std_path.clone(), true, io).expect("verifier_list_len: unexpected throw");
   outcome := mm_load_file(rel_path.clone(), std_path.clone(), true, io).expect("verifier_list_len: unexpected throw");
   match(
@@ -115,6 +149,24 @@ _count_outcome :: (fn(reports : &ArrayList(VerifyFnReport), outcome : &String) -
   });
   n
 });
+/// Whether some report's subset construct names `part` (a body outside the
+/// subset: `runtime-checked` for a contracted one, `outside-subset` for an
+/// uncontracted one, `subset-error` when it owes a proof nothing checks).
+_has_construct :: (fn(reports : &ArrayList(VerifyFnReport), part : &String) -> bool)({
+  (mut(hit) : bool) = false;
+  (mut(i) : usize) = usize(0);
+  while(i < reports.len(), {
+    match(
+      reports.get(i).cloned(),
+      .Some(rp) => if(((rp.outcome == "subset-error") || (rp.outcome == "runtime-checked") || (rp.outcome == "outside-subset")) && rp.subset_construct.contains(part), {
+        hit = true;
+      }),
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+  hit
+});
 /// Reports with a REFUTED obligation whose name contains `part`.
 _refuted_names_with :: (fn(reports : &ArrayList(VerifyFnReport), part : &String) -> usize)({
   (mut(n) : usize) = usize(0);
@@ -152,16 +204,30 @@ _refuted_names_with :: (fn(reports : &ArrayList(VerifyFnReport), part : &String)
   n
 });
 
+/// Load a fixture no command proves (no verify target, so runtime mode) and
+/// return how many verify tasks it registered.
+_untargeted_task_count :: (fn(rel_path : &String, io : Io) -> usize)({
+  std_path := resolve_std_path();
+  _ := take_verify_tasks();
+  set_verify_target_paths(&ArrayList(String).new());
+  clear_module_cache();
+  mm_preload_prelude(std_path.clone(), true, io).expect("verifier_list_len: unexpected throw");
+  outcome := mm_load_file(rel_path.clone(), std_path.clone(), true, io).expect("verifier_list_len: unexpected throw");
+  match(
+    _take_load_error(),
+    .Some(rendered) => {
+      assert(outcome.ok, `fixture ${rel_path} must load in runtime mode: ${rendered}`);
+    },
+    .None => {
+      assert(outcome.ok, `fixture ${rel_path} must load in runtime mode`);
+    }
+  );
+  take_verify_tasks().len()
+});
+
 test("list model in runtime mode: the module evaluates unchanged and registers no verify tasks", {
-  reports := _load_reports(
-    String.from("./tests/spec/fixtures/valid/dml-list-get-runtime.yo"),
-    io,
-    true
-  );
-  assert(
-    reports.len() == usize(0),
-    `runtime mode must register no verify tasks, got ${reports.len().to_string()}`
-  );
+  n := _untargeted_task_count(&String.from("./tests/spec/fixtures/valid/dml-list-get-runtime.yo"), io);
+  assert(n == usize(0), `runtime mode must register no verify tasks, got ${n.to_string()}`);
 });
 
 test("get/first/sum2 over an ArrayList prove; an assumed concat's length ensures discharges at its caller", {
@@ -253,12 +319,12 @@ test("a wrong concat length and an over-claimed push both REFUTE", {
   );
 });
 
-test("a body that mutates a list parameter without an old(param) clause is a precise subset error", {
+test("a body that mutates its `&mut` list parameter needs no old(param) clause: the call rebinds the argument (D18)", {
   if(!_have_z3(), {
     return(());
   });
   reports := _load_reports(
-    String.from("./tests/spec/fixtures/negative/dml-list-silent-mutation.yo"),
+    String.from("./tests/spec/fixtures/valid/dml-list-silent-mutation.yo"),
     io,
     true
   );
@@ -266,9 +332,10 @@ test("a body that mutates a list parameter without an old(param) clause is a pre
     reports.len() == usize(2),
     `grow and shrink report, got ${reports.len().to_string()}: [${_reports_dump(&reports)}]`
   );
+  // Both are contracted, so their contracts are asserted at run time.
   assert(
-    _count_outcome(&reports, String.from("subset-error")) == usize(2),
-    `grow and shrink must be subset errors naming old(xs), got: [${_reports_dump(&reports)}]`
+    _count_outcome(&reports, String.from("ok")) == usize(2),
+    `grow and shrink must verify, got: [${_reports_dump(&reports)}]`
   );
 });
 
@@ -313,7 +380,7 @@ test("a Some at the end and an off-by-one pop length both REFUTE", {
   );
 });
 
-test("a list mutation next to a possible alias (a local copy, a second same-typed parameter) is a subset error", {
+test("a list mutation next to a possible alias (a local copy, a second same-typed parameter) is not proved", {
   if(!_have_z3(), {
     return(());
   });
@@ -323,8 +390,8 @@ test("a list mutation next to a possible alias (a local copy, a second same-type
     true
   );
   assert(
-    _count_outcome(&local_reports, String.from("subset-error")) == usize(1),
-    `alias_push must be a subset error, got: [${_reports_dump(&local_reports)}]`
+    _count_outcome(&local_reports, String.from("runtime-checked")) == usize(1),
+    `alias_push is outside the subset, so its contract is runtime-checked, got: [${_reports_dump(&local_reports)}]`
   );
   param_reports := _load_reports(
     String.from("./tests/spec/fixtures/negative/dml-list-alias-params.yo"),
@@ -332,8 +399,8 @@ test("a list mutation next to a possible alias (a local copy, a second same-type
     true
   );
   assert(
-    _count_outcome(&param_reports, String.from("subset-error")) == usize(1),
-    `two must be a subset error, got: [${_reports_dump(&param_reports)}]`
+    _count_outcome(&param_reports, String.from("runtime-checked")) == usize(1),
+    `two is outside the subset, so its contract is runtime-checked, got: [${_reports_dump(&param_reports)}]`
   );
 });
 
@@ -456,7 +523,7 @@ test("payload and qualified variant constructions verify, and a final arm keeps 
   );
 });
 
-test("a contracted generic fn is verified abstractly: identity, pick and tenth prove; the false twins refute", {
+test("a contracted generic fn is verified abstractly: tenth proves, identity and pick are runtime-checked on `==` over T; the false twins refute or are runtime-checked", {
   if(!_have_z3(), {
     return(());
   });
@@ -466,8 +533,12 @@ test("a contracted generic fn is verified abstractly: identity, pick and tenth p
     true
   );
   assert(
-    _count_outcome(&ok_reports, String.from("ok")) == usize(3),
-    `identity, pick and tenth must verify, got: [${_reports_dump(&ok_reports)}]`
+    _count_outcome(&ok_reports, String.from("ok")) == usize(1),
+    `only tenth must verify, got: [${_reports_dump(&ok_reports)}]`
+  );
+  assert(
+    _count_outcome(&ok_reports, String.from("runtime-checked")) == usize(2),
+    `identity and pick must be runtime-checked, got: [${_reports_dump(&ok_reports)}]`
   );
   bad_reports := _load_reports(
     String.from("./tests/spec/fixtures/negative/generic-body-abstract-false.yo"),
@@ -475,8 +546,12 @@ test("a contracted generic fn is verified abstractly: identity, pick and tenth p
     true
   );
   assert(
-    _count_outcome(&bad_reports, String.from("refuted")) == usize(2),
-    `wrong_id and tenth_wrong must refute, got: [${_reports_dump(&bad_reports)}]`
+    _count_outcome(&bad_reports, String.from("refuted")) == usize(1),
+    `tenth_wrong must refute, got: [${_reports_dump(&bad_reports)}]`
+  );
+  assert(
+    _count_outcome(&bad_reports, String.from("runtime-checked")) == usize(1),
+    `wrong_id must be runtime-checked, got: [${_reports_dump(&bad_reports)}]`
   );
 });
 
@@ -691,7 +766,7 @@ test("a for over a list (the read walk) verifies with produced(xs); a double pus
   );
 });
 
-test("distinct(a, b) lets a body mutate one of two same-typed lists; without it the body is a subset error", {
+test("distinct(a, b) lets a body mutate one of two same-typed lists; without it the body is not proved", {
   if(!_have_z3(), {
     return(());
   });
@@ -716,30 +791,72 @@ test("distinct(a, b) lets a body mutate one of two same-typed lists; without it 
     `no refutation is left in the fixture, got: [${_reports_dump(&bad_reports)}]`
   );
   assert(
-    _count_outcome(&bad_reports, String.from("subset-error")) == usize(1),
-    `append_unchecked must be a subset error, got: [${_reports_dump(&bad_reports)}]`
+    _count_outcome(&bad_reports, String.from("runtime-checked")) == usize(1),
+    `append_unchecked is outside the subset, so its contract is runtime-checked, got: [${_reports_dump(&bad_reports)}]`
   );
 });
 
-test("a callee that reaches a caller's list through a RefCell global does not leave it framed", {
+test("a caller's own list survives a call that is not passed it (D18)", {
   if(!_have_z3(), {
     return(());
   });
-  reports := _load_reports(String.from("./tests/spec/fixtures/negative/frame-interior-mutation.yo"), io, true);
-  assert(_count_outcome(&reports, String.from("ok")) == usize(0), `probe must not verify, got: [${_reports_dump(&reports)}]`);
-  assert(_count_outcome(&reports, String.from("refuted")) == usize(1), `probe must refute, got: [${_reports_dump(&reports)}]`);
+  reports := _load_reports(String.from("./tests/spec/fixtures/valid/frame-owned-list-survives-a-call.yo"), io, true);
+  assert(_count_outcome(&reports, String.from("ok")) == usize(2), `quiet and probe must verify, got: [${_reports_dump(&reports)}]`);
+  stash_reports := _load_reports(String.from("./tests/spec/fixtures/valid/frame-interior-mutation.yo"), io, true);
+  assert(_count_outcome(&stash_reports, String.from("ok")) == usize(1), `probe must verify across poke(), got: [${_reports_dump(&stash_reports)}]`);
 });
 
-test("an open frame: a runtime-mode callee's own list argument, and a verify-mode callee that calls one, change the caller's list", {
+test("the frame of a call is its `&mut` arguments: a runtime-mode callee's `&mut` list changes, a verify-mode callee passed nothing changes nothing (D18)", {
   if(!_have_z3(), {
     return(());
   });
   param_reports := _load_reports(String.from("./tests/spec/fixtures/negative/frame-runtime-param-mutation.yo"), io, true);
   assert(_count_outcome(&param_reports, String.from("refuted")) == usize(1), `probe_grow must refute, got: [${_reports_dump(&param_reports)}]`);
   assert(_count_outcome(&param_reports, String.from("ok")) == usize(0), `probe_grow must not verify, got: [${_reports_dump(&param_reports)}]`);
-  trans_reports := _load_reports(String.from("./tests/spec/fixtures/negative/frame-transitive.yo"), io, true);
-  assert(_count_outcome(&trans_reports, String.from("ok")) == usize(1), `quiet must verify, got: [${_reports_dump(&trans_reports)}]`);
-  assert(_count_outcome(&trans_reports, String.from("refuted")) == usize(1), `probe_quiet must refute, got: [${_reports_dump(&trans_reports)}]`);
+  trans_reports := _load_reports(String.from("./tests/spec/fixtures/valid/frame-transitive.yo"), io, true);
+  assert(_count_outcome(&trans_reports, String.from("ok")) == usize(2), `quiet and probe_quiet must verify, got: [${_reports_dump(&trans_reports)}]`);
+});
+
+test("a value reached without a `&mut` argument is not rebound, and each such route is outside the subset, never ok (D18 boundary)", {
+  if(!_have_z3(), {
+    return(());
+  });
+  // A callee that never receives the caller's list must not be trusted to
+  // change it: no `&mut` argument slot names the list, and no route reaches
+  // it either. Each route is outside the subset, so a caller never proves
+  // over a state the program can change (not `ok`); in S6a's one mode a
+  // contracted body outside the subset is `runtime-checked` (the clause is
+  // asserted at run time), an uncontracted one `outside-subset`.
+  //
+  // The four fixtures share one module universe (`_load_reports_shared`):
+  // `clear_module_cache()` between two fixtures that both import
+  // std/sync/refcell leaves the cached prelude env live and re-evaluates
+  // std/string under fresh struct ids, failing E0601 on ArrayList(u8)
+  // (issues/2026-12-19-two-module-loads-in-one-process-after-clear-module-cache-redeclare-std-string.md).
+  glob_reports := _load_reports_shared(String.from("./tests/spec/fixtures/valid/frame-boundary-cell-global.yo"), io, true);
+  assert(_count_outcome(&glob_reports, String.from("ok")) == usize(0), `no function of cell-global may verify, got: [${_reports_dump(&glob_reports)}]`);
+  assert(_count_outcome(&glob_reports, String.from("runtime-checked")) == usize(2), `poke and probe must be runtime-checked, got: [${_reports_dump(&glob_reports)}]`);
+  glob_first := glob_reports.get(usize(0)).cloned().unwrap();
+  assert(glob_first.subset_construct.contains(String.from("unbound runtime name 'STASH'")), `cell-global names the global, got: '${glob_first.subset_construct}'`);
+  handle_reports := _load_reports_shared(String.from("./tests/spec/fixtures/valid/frame-boundary-cell-handle.yo"), io, true);
+  assert(_count_outcome(&handle_reports, String.from("ok")) == usize(0), `no function of cell-handle may verify, got: [${_reports_dump(&handle_reports)}]`);
+  assert(_count_outcome(&handle_reports, String.from("runtime-checked")) == usize(2), `poke and probe must be runtime-checked, got: [${_reports_dump(&handle_reports)}]`);
+  assert(_has_construct(&handle_reports, String.from("parameter outside the integer/bool/array subset")), `cell-handle names the &Rc parameter, got: [${_reports_dump(&handle_reports)}]`);
+  lent_reports := _load_reports_shared(String.from("./tests/spec/fixtures/valid/frame-boundary-closure-lent.yo"), io, true);
+  assert(lent_reports.len() == usize(1), `only probe registers, got: [${_reports_dump(&lent_reports)}]`);
+  assert(_has_construct(&lent_reports, String.from("call to an uncontracted, untyped callee")), `closure-lent names the closure literal, got: [${_reports_dump(&lent_reports)}]`);
+  holder_reports := _load_reports_shared(String.from("./tests/spec/fixtures/valid/frame-boundary-holder-by-value.yo"), io, true);
+  assert(holder_reports.len() == usize(1), `only probe registers, got: [${_reports_dump(&holder_reports)}]`);
+  assert(_has_construct(&holder_reports, String.from("call to an uncontracted, untyped callee")), `holder-by-value names the origin-typed constructor, got: [${_reports_dump(&holder_reports)}]`);
+});
+
+test("`==` on a value of a type parameter is outside the subset: its `Eq` need be neither reflexive nor a function of its operands (D18)", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _load_reports(String.from("./tests/spec/fixtures/valid/generic-eq-is-runtime-checked.yo"), io, true);
+  assert(_count_outcome(&reports, String.from("ok")) == usize(1), `only quiet may verify, got: [${_reports_dump(&reports)}]`);
+  assert(_count_outcome(&reports, String.from("runtime-checked")) == usize(3), `refl, same and refl_e are runtime-checked, got: [${_reports_dump(&reports)}]`);
 });
 
 test("a &mut argument is the callee's post-call value; old(v) at the call reads the pre-call one", {
@@ -771,13 +888,12 @@ test("a write in one match arm does not hold on the other arms' paths", {
   assert(_count_outcome(&reports, String.from("refuted")) == usize(2), `match_grow and match_assign must refute, got: [${_reports_dump(&reports)}]`);
 });
 
-test("a list bound by a pattern is havocked at an open-frame call", {
+test("a list bound by a pattern keeps its term across a call that is not passed it (D18)", {
   if(!_have_z3(), {
     return(());
   });
-  reports := _load_reports(String.from("./tests/spec/fixtures/negative/frame-pattern-bound-list.yo"), io, true);
-  assert(_count_outcome(&reports, String.from("ok")) == usize(0), `probe_opt must not verify, got: [${_reports_dump(&reports)}]`);
-  assert(_count_outcome(&reports, String.from("refuted")) == usize(1), `probe_opt must refute, got: [${_reports_dump(&reports)}]`);
+  reports := _load_reports(String.from("./tests/spec/fixtures/valid/frame-pattern-bound-list.yo"), io, true);
+  assert(_count_outcome(&reports, String.from("ok")) == usize(1), `probe_opt must verify, got: [${_reports_dump(&reports)}]`);
 });
 
 test("an early return owes the ensures: the value after its branch does not stand for it", {
@@ -821,17 +937,16 @@ test("after a cond, a dead arm is assumed not TAKEN, not its guard false", {
   assert(_count_outcome(&reports, String.from("refuted")) == usize(1), `overlap must refute, got: [${_reports_dump(&reports)}]`);
 });
 
-test("a verify-mode callee this run does not verify has an open frame, with compile's shared table too", {
+test("a verify-mode callee this run does not verify changes nothing it is not passed, with compile's shared table too (D18)", {
   if(!_have_z3(), {
     return(());
   });
   // `yo compile` keeps every module's types in one shared table, so the
   // imported callee's body is at hand although nothing verifies it.
   mm_set_shared_expr_info_table(expr_info_table_new());
-  reports := _load_reports(String.from("./tests/spec/fixtures/negative/frame-unverified-import.yo"), io, true);
+  reports := _load_reports(String.from("./tests/spec/fixtures/valid/frame-unverified-import.yo"), io, true);
   mm_reset();
-  assert(_count_outcome(&reports, String.from("ok")) == usize(0), `probe must not verify, got: [${_reports_dump(&reports)}]`);
-  assert(_count_outcome(&reports, String.from("refuted")) == usize(1), `probe must refute, got: [${_reports_dump(&reports)}]`);
+  assert(_count_outcome(&reports, String.from("ok")) == usize(1), `probe must verify, got: [${_reports_dump(&reports)}]`);
 });
 
 /// Obligations across every report whose verdict is `proved` (`want_proved`)
@@ -915,12 +1030,12 @@ test("strings: lengths, byte reads, literals, equality and concatenation prove",
   assert(_count_outcome(&reports, String.from("ok")) == usize(10), `every string function must verify, got: [${_reports_dump(&reports)}]`);
 });
 
-test("strings: an unchecked byte read, equal lengths taken for equal bytes and a wrong literal length REFUTE; `<` is a subset error", {
+test("strings: an unchecked byte read, equal lengths taken for equal bytes and a wrong literal length REFUTE; `<` is runtime-checked", {
   if(!_have_z3(), {
     return(());
   });
   reports := _load_reports(String.from("./tests/spec/fixtures/negative/verify-strings-false.yo"), io, true);
   assert(_count_outcome(&reports, String.from("refuted")) == usize(3), `three must refute, got: [${_reports_dump(&reports)}]`);
   assert(_refuted_names_with(&reports, &String.from("index-in-bounds")) == usize(1), `unchecked_byte refutes its index-in-bounds, got: [${_reports_dump(&reports)}]`);
-  assert(_count_outcome(&reports, String.from("subset-error")) == usize(1), `ordered compares with <, outside the subset, got: [${_reports_dump(&reports)}]`);
+  assert(_count_outcome(&reports, String.from("runtime-checked")) == usize(1), `ordered compares with <, outside the subset: its contract is runtime-checked, got: [${_reports_dump(&reports)}]`);
 });
