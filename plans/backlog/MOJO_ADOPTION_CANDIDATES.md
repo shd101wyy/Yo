@@ -594,8 +594,10 @@ these):
    takes an opaque `Type` for the platform type, or goes in a per-target block;
    the criterion stays.
 
-The `used` census over programs (the compiler itself, `src/`'s 17 blocks):
-see the lane record `v92-v121`.
+The `used` census, the v0.2.93 rule's own scope, over the compiler itself
+(`src/main.yo` on x86_64 glibc): 100 checkers (41 functions, 58 globals, one
+adopted struct), none refused by clang 21 or gcc 14. A program that reaches
+none of the refused `std/libc` declarations sees no new error.
 
 ## 6. Keep rejected
 

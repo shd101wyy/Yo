@@ -20,7 +20,7 @@ pragma(Pragma.AllowUnsafe);
 { ExprInfoTable, ExprInfo, expr_info_table_get, is_extern_c_global, extern_c_global_c_name, lookup_method_callee_value, lookup_lowering, expr_info_closure_function_value, expr_info_capture_field_inits, expr_info_dyn_call_trait_values, unsize_reference_mode, get_module_level_init_exprs, expr_info_index_method_value, expr_info_lowered_to, scope_variables, global_allocator_decl } :: import("../../expr-info.yo");
 { EvalValue, ValueCell, is_func_val, is_struct_val, is_type_value, is_unknown_val } :: import("../../value.yo");
 { t_refine_inner, TypeValue, TypeValueNode, no_types, no_labels, no_type_lists, slot_pointee_at, t_slot_pointee } :: import("../../types/definitions.yo");
-{ is_function_type, is_unit_type, is_dyn_type, is_reference_struct_type, is_reference_enum_type, is_boxed_type, cell_handle_view, is_dyn_cell_type, unique_box_payload_type, is_some_type, is_box_future_type } :: import("../../types/guards.yo");
+{ is_function_type, is_unit_type, is_dyn_type, is_reference_struct_type, is_reference_enum_type, is_boxed_type, cell_handle_view, is_dyn_cell_type, unique_box_payload_type, is_some_type, is_box_future_type, is_type_parameter_type } :: import("../../types/guards.yo");
 { get_func_type, fn_has_specializations } :: import("../../function-value.yo");
 { type_contains_rc_cell_or_move_only, type_contains_some_type, type_contains_some_type_deep, func_params_have_raw_some_type, type_is_move_only, is_value_nominal_type } :: import("../../types/utils.yo");
 { CodeGenContext, DynImplEntry, type_key, dyn_impl_key_suffix, c_symbol_name, function_c_name, extern_c_global_matches } :: import("../utils/index.yo");
@@ -328,7 +328,8 @@ _register_extern_global_header :: (
   );
   if(extern_c_global_matches(name.clone(), &resolved_ty), {
     _add_all_c_includes(get_c_includes_for_extern(extern_c_global_c_name(name)), context);
-    if(ffi_check_on() && !is_function_type(&resolved_ty), {
+    // A `Type` member (`atomic_size_t : Type`) declares a C type: nothing to convert.
+    if(ffi_check_on() && !is_function_type(&resolved_ty) && !is_type_parameter_type(&resolved_ty), {
       context.ffi_check_globals.insert(extern_c_global_c_name(name), Rc.clone(resolved_ty));
     });
   });

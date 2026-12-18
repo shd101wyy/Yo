@@ -528,7 +528,8 @@ Counter(_count : i32(9), label : c.label); // error[E0405]: Cannot construct Cou
 // level.yo
 Repr :: enum(Low, High);
 Level :: newtype(_v : Repr);
-impl(Level,
+impl(
+  Level,
   low : (fn() -> Self)(Self(_v : Repr.Low)),
   is_low : (fn(self : &Self) -> bool)(match(&self._v, .Low => true, .High => false))
 );
