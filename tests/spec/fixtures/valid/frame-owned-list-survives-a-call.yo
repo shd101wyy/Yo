@@ -1,0 +1,15 @@
+// DEFAULT_ON_VERIFICATION.D18: the frame of a call is its `&mut` arguments.
+// `probe` owns `xs` and passes it to nothing, so `quiet` cannot change it and
+// the call leaves what the walk knew of `xs` in place. The open-frame havoc
+// refuted `probe` (`__yo_frame1_xs`), a contract that holds at run time
+// (issues/fixed/2026-12-18-an-ordinary-callees-open-frame-refutes-a-true-contract-of-a-caller-that-owns-a-list.md).
+pragma(Pragma.Verify);
+{ ArrayList } :: import("std/collections/array-list");
+
+quiet :: (fn(n : i32, requires(n < i32(100)), ensures(r > n)) -> (r : i32))(n + i32(1));
+
+probe :: (fn(xs : ArrayList(i32), requires(xs.len() == usize(0)), ensures(r == usize(0))) -> (r : usize))({
+  _k := quiet(i32(1));
+  xs.len()
+});
+export(quiet, probe);

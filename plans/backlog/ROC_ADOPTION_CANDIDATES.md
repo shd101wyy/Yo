@@ -345,7 +345,7 @@ callee and the kind). Its three consumers are planned items:
 | --- | --- | --- |
 | C4, promoting a plain function to compile time | A trial evaluation decides (`src/evaluator/ctfe/ctfe_analysis.yo`) | A pure function with comptime-shaped arguments is promotable by rule |
 | K5, the discarded-call lint | Needs "pure" and has no definition of it | Uses this one |
-| The verifier at an uncontracted callee | The caller falls out of the subset; the frame question is open (`issues/questions/modifies-clause-for-callee-side-effects.md`) | A pure callee writes nothing the caller can see: the frame is known without a `modifies` |
+| The verifier at an uncontracted callee | The caller falls out of the subset; the frame question is open (`issues/retired/modifies-clause-for-callee-side-effects.md`) | A pure callee writes nothing the caller can see: the frame is known without a `modifies` |
 
 **Not a marker.** A `pure` keyword or a name suffix would be function
 colouring (`MEMORY_SAFETY.no-unsafe-fn`) and would put a claim in a signature
