@@ -252,11 +252,15 @@ test("A generic constructor's holder of a parameter is returned", {
 // callee's own and never escapes, and a field of another origin is outside
 // the result's.
 DhEnt :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(_m : &mut(i32, p), _k : i32));
-impl(generic(p : Origin), DhEnt(p), dh_take : (fn(self : Self) -> &mut(i32, p))({
-  { _m, _k } := self;
-  _m.* = (_m.* + _k);
-  &mut _m.*
-}));
+impl(
+  generic(p : Origin),
+  DhEnt(p),
+  dh_take : (fn(self : Self) -> &mut(i32, p))({
+    { _m, _k } := self;
+    _m.* = (_m.* + _k);
+    &mut _m.*
+  })
+);
 test("A destructured holder's reference field yields a place with its origin", {
   mut(x) := i32(1);
   r := DhEnt(x)(_m : &mut x, _k : i32(2)).dh_take();
@@ -264,17 +268,25 @@ test("A destructured holder's reference field yields a place with its origin", {
   assert(x == i32(30), "written through the destructured field's place");
 });
 comptime_expect_error(
-  impl(generic(p : Origin), DhEnt(p), dh_own : (fn(self : Self) -> &mut(i32, p))({
-    { _m, _k } := self;
-    &mut _k
-  })),
+  impl(
+    generic(p : Origin),
+    DhEnt(p),
+    dh_own : (fn(self : Self) -> &mut(i32, p))({
+      { _m, _k } := self;
+      &mut _k
+    })
+  ),
   "`_k` is a local: its storage ends with the call"
 );
 DhTwo :: (fn(comptime(p) : Origin, comptime(q) : Origin) -> comptime(Type))(struct(a : &mut(i32, p), b : &mut(i32, q)));
 comptime_expect_error(
-  impl(generic(p : Origin, q : Origin), DhTwo(p, q), dh_other : (fn(self : Self) -> &mut(i32, p))({
-    { a, b } := self;
-    &mut b.*
-  })),
+  impl(
+    generic(p : Origin, q : Origin),
+    DhTwo(p, q),
+    dh_other : (fn(self : Self) -> &mut(i32, p))({
+      { a, b } := self;
+      &mut b.*
+    })
+  ),
   "in the places of origin `q`, which that origin does not name"
 );

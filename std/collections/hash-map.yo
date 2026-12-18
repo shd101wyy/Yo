@@ -1090,8 +1090,9 @@ impl(
   }),
   /// The value for this key, inserting `make()`'s result first when vacant;
   /// `make` runs only then, so use it over `or_insert` when constructing the
-  /// default is costly.
-  or_insert_with : (fn(self : Self, make : Impl(FnOnce() -> V)) -> &mut(V, p))({
+  /// default is costly. The callback is lent, as every non-escaping std
+  /// callback is (`&mut Impl(FnMut(...))`, VERDICTS-28 Q1).
+  or_insert_with : (fn(self : Self, make : &mut Impl(FnMut() -> V)) -> &mut(V, p))({
     { _map, _key, _hash, _slot } := self;
     match(
       _slot,
@@ -1117,7 +1118,7 @@ impl(
   /// Run `f` on the stored value when occupied, a no-op when vacant; the
   /// entry comes back, so an `or_insert` can follow:
   /// `m.entry(k).and_modify(n => { n.* = (n.* + i32(1)); }).or_insert(i32(1))`.
-  and_modify : (fn(self : Self, f : Impl(FnOnce(v : &mut V) -> unit)) -> Self)({
+  and_modify : (fn(self : Self, f : &mut Impl(FnMut(v : &mut V) -> unit)) -> Self)({
     mut(e) := self;
     match(
       e._slot,
