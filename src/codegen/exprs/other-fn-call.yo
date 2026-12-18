@@ -1,6 +1,7 @@
 //! Call/method/trait-dispatch emitter.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
+{ trait_member_type_under_bindings } :: import("../../types/substitution.yo");
 { HashSet } :: import("std/collections/hash-set");
 { AstExpr, ExprId, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_is_address_of_call, ast_expr_token, ast_expr_text, ast_expr_to_string, ast_expr_id, make_err_expr, BF_DOT, BK_BORROW_MUT, ast_rewritten_node } :: import("../../expr.yo");
 { lookup_method_callee_value, ExprInfo, new_expr_info, scope_variables, lookup_lowering, expr_info_converted_runtime_type, expr_info_capture_type, expr_info_is_anonymous_function_definition, is_dyn_clone_into_witness, is_reference_self_place } :: import("../../expr-info.yo");
@@ -391,9 +392,11 @@ _c_pointer_result_as_declared :: (fn(r : &TypeValue, call : String, context : &m
 /// the call is the place, `(*…)`, exactly as a direct projection call is.
 /// Bare, `arr.index(j).*` read the address as the element
 /// (issues/fixed/2026-11-14-a-reference-returning-inline-builtin-alias-call-reads-the-address-as-the-value.md).
-_inline_alias_call_code :: (fn(op : &String, args : &ArrayList(String), expr : &AstExpr, context : &mut FunctionGenerationContext, indent : &String) -> String)({
+_inline_alias_call_code :: (
+  fn(op : &String, args : &ArrayList(String), expr : &AstExpr, callee_ft : &TypeValue, context : &mut FunctionGenerationContext, indent : &String) -> String
+)({
   code := generate_yo_inline_function_call(op, args, expr, context, indent.clone());
-  if(call_projection_mode(expr, context).is_some(), thin_deref_code(&code, &match(context.base.get_expr_info(expr), .Some(ia_ei) => ia_ei.ty(), .None => t_unit())), code)
+  if(call_projection_mode(expr, context).is_some(), thin_deref_code(&code, &_projection_place_type(callee_ft, &match(context.base.get_expr_info(expr), .Some(ia_ei) => ia_ei.ty(), .None => t_unit()))), code)
 });
 /// The C function name registered for a func id, if any, for a call to it
 /// (noted for a generator's step: `note_step_call`).
@@ -1605,6 +1608,55 @@ _variadic_args_as_declared :: (fn(args : ArrayList(String), n_fixed : usize, run
 /// to the pair, which `thin_deref_code` reads
 /// (issues/fixed/2026-12-09-a-method-call-on-an-index-read-of-a-str-list-emits-a-dot-on-a-pointer.md).
 _projection_result_unsized :: (fn(t : &TypeValue) -> bool)(!type_is_sized(&t_refine_inner(t)));
+/// The PLACE type of a projection call whose callee has the function type
+/// `callee_ft`: its declared result's pointee (`fn_result_pointee`), which
+/// is what the C function returns a pointer to, or the fat pair of when it is
+/// unsized. The call's `recorded` type is that place only where the call is
+/// read as a place: the read rule types a call read as the reference VALUE
+/// it returns as that reference (`_projection_result_as_reference`,
+/// src/evaluator/exprs/dispatch.yo), so `(bs : &[u8]) = s.as_bytes()`
+/// recorded `&[u8]`, a sized type, and the fat pair the call returns was
+/// read through a thin pointer, `((*f(s)))`
+/// (issues/fixed/2026-12-18-a-str-method-returning-a-slice-is-dereferenced-at-an-annotated-binding.md).
+/// A declared result still naming an unresolved generic (`SomeT`) falls back
+/// to the recorded type, as the direct-call path does.
+_projection_place_type :: (fn(callee_ft : &TypeValue, recorded : &TypeValue) -> TypeValue)({
+  if(!is_function_type(callee_ft) && !is_fn_trait_type(callee_ft), {
+    return(Rc.clone(recorded.*));
+  });
+  declared := match(callee_ft, Rc(.FnTraitT({ call_result : pp_cr })) => t_slot_pointee(&pp_cr.*), _ => fn_result_pointee(callee_ft));
+  if(is_some_type(&declared), Rc.clone(recorded.*), declared)
+});
+/// The function type of the vtable slot `name` of `dyn_ty`, under the
+/// bound's associated-type bindings (the type the vtable's slot is spelled
+/// from, `generate_dyn_declaration`), or unit when the Dyn has no such slot.
+_dyn_slot_member_type :: (fn(dyn_ty : &TypeValue, name : &String) -> TypeValue)({
+  match(
+    dyn_ty,
+    Rc(.DynT({ required_trait_types : rtt })) => {
+      (i : usize) = usize(0);
+      while(i < rtt.len(), i = (i + usize(1)), {
+        tt := match(rtt.get(i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
+        match(
+          &tt,
+          Rc(.TraitT({ body : ds_body })) => {
+            fls := ds_body.field_labels();
+            fts := ds_body.field_types();
+            (j : usize) = usize(0);
+            while(j < fls.len(), j = (j + usize(1)), {
+              if(match(fls.get(j).cloned(), .Some(l) => (l == name.*), .None => false), {
+                return(trait_member_type_under_bindings(&tt, &match(fts.get(j).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit))));
+              });
+            });
+          },
+          _ => ()
+        );
+      });
+      Rc.new(TypeValueNode.Unit)
+    },
+    _ => Rc.new(TypeValueNode.Unit)
+  )
+});
 /// The C type of an unsized projection result's fat pair (decision 49), for
 /// the temp that holds it: a pointer to its pointee (`__yo_slice_t`,
 /// `__yo_str`, a `Dyn`'s fat struct). `t` is the reference or its pointee;
@@ -2090,13 +2142,21 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
       dm_call.push_str(")");
       // A projection slot (decision 24) returns its place's address, and
       // the call IS the place, as on the direct-call path: `(*slot(...))`.
+      dm_slot_name := ast_expr_token(match(dmethod_args.get(usize(1)).cloned(), .Some(ma) => ma, .None => make_err_expr())).*.value.*.clone();
       if(match(
         &dm_recv_dyn_ty,
-        .Some(rdt) => dyn_vtable_slot_result_is_ref(rdt, ast_expr_token(match(dmethod_args.get(usize(1)).cloned(), .Some(ma) => ma, .None => make_err_expr())).*.value.*),
+        .Some(rdt) => dyn_vtable_slot_result_is_ref(rdt, &dm_slot_name),
         .None => false
       ), {
-        if(!_projection_result_unsized(&ei.ty()), {
-          return(Option(String).Some(thin_deref_code(&dm_call, &ei.ty())));
+        // The place the slot returns, from the slot's declared result: the
+        // call's recorded type is the reference itself where the call is
+        // read as a reference value (`_projection_place_type`).
+        dm_place := _projection_place_type(
+          &match(&dm_recv_dyn_ty, .Some(pdt) => _dyn_slot_member_type(pdt, &dm_slot_name), .None => t_unit()),
+          &ei.ty()
+        );
+        if(!_projection_result_unsized(&dm_place), {
+          return(Option(String).Some(thin_deref_code(&dm_call, &dm_place)));
         });
         // An unsized result (`-> &[T]`, `-> &Dyn(U)`) is the fat pair itself
         // (decision 49), as on the direct-call path. Its temp holds the pair
@@ -2106,7 +2166,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
           &ei.variable_name(),
           .Some(ptv) => {
             mut(pdl) := indent.clone();
-            pdl.push_str(_projection_result_unsized_c_type(&ei.ty(), context).as_str());
+            pdl.push_str(_projection_result_unsized_c_type(&dm_place, context).as_str());
             pdl.push_str(" ");
             pdl.push_str(ptv.as_str());
             pdl.push_str(" = ");
@@ -2270,7 +2330,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
               // (`self.row.clone()`) emitted `(*((*self).row))` and failed to
               // compile. Same ref-`&` handling as the main arg loop.
               inline_args_amped := _apply_ref_amp(&inline_args, &ia_pir, &fn_param_slots(&ia_ft), &dm_runtime, indent.clone(), context);
-              return(Option(String).Some(_inline_alias_call_code(&op, &inline_args_amped, expr, context, indent)));
+              return(Option(String).Some(_inline_alias_call_code(&op, &inline_args_amped, expr, &ia_ft, context, indent)));
             },
             .None => ()
           ),
@@ -2330,10 +2390,11 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
             if(call_projection_mode(expr, context).is_some(), {
               // Decision 49: an unsized projection result is the fat pair —
               // no C deref.
-              if(_projection_result_unsized(&ei.ty()), {
+              cm_place := _projection_place_type(&cm_mft, &ei.ty());
+              if(_projection_result_unsized(&cm_place), {
                 return(Option(String).Some(cm_call));
               });
-              return(Option(String).Some(thin_deref_code(&cm_call, &ei.ty())));
+              return(Option(String).Some(thin_deref_code(&cm_call, &cm_place)));
             });
             if(is_unit_type(&ei.ty()), {
               mut(cml) := indent.clone();
@@ -3062,7 +3123,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
     func_ei.value(),
     .Some(fv) => if(is_func_val(&fv) && !cc_early_hit, {
       // Inline if the function body is a single builtin operator.
-      match(is_function_value_with_only_builtin_yo_inline_function_call(&fv), .Some(op) => return(Option(String).Some(_inline_alias_call_code(&op, &args2, expr, context, indent))), .None => ());
+      match(is_function_value_with_only_builtin_yo_inline_function_call(&fv), .Some(op) => return(Option(String).Some(_inline_alias_call_code(&op, &args2, expr, &function_type, context, indent))), .None => ());
       fid := match(Rc.clone(fv), Rc(.FuncVal(__fvd8, _)) => __fvd8.*.func_id.clone(), _ => String.from(""));
       match(
         _c_func_name(&fid, context),
@@ -3516,4 +3577,4 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
   );
   Option(String).Some(out)
 });
-export(_cell_alloc_scope, _is_addressable_c_expr, _apply_ref_amp, _sm_lent_temp_slot, bind_owning_result_temp, _split_top_level_args_list, _store_temp_var_to_state_machine_if_needed, generate_other_function_call, ref_spill_counter_reset, sequence_operand, reference_operand_is_value, place_addr_code, reference_slot_operand, operand_hold_type, operand_hold_field);
+export(_cell_alloc_scope, _is_addressable_c_expr, _apply_ref_amp, _projection_place_type, _sm_lent_temp_slot, bind_owning_result_temp, _split_top_level_args_list, _store_temp_var_to_state_machine_if_needed, generate_other_function_call, ref_spill_counter_reset, sequence_operand, reference_operand_is_value, place_addr_code, reference_slot_operand, operand_hold_type, operand_hold_field);
