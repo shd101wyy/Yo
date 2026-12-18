@@ -2474,51 +2474,6 @@ force_pending_move_only_impls :: (fn(type_name : &String) -> bool)({
 _impl_expr_names_copy_kind :: (fn(e : &AstExpr) -> bool)(
   _impl_expr_names_trait(e, &String.from("Copy")) || _impl_expr_names_trait(e, &String.from("Clone"))
 );
-/// Force the unforced pending impls and derives of `ty`'s head that name
-/// `Copy` or `Clone` (plans/reference/VALUES_AND_OWNERSHIP.md decision 36): a
-/// type's copy kind decides how every copy of it is evaluated, so a
-/// `derive(T, Copy, Clone)` below a function that copies a `T` out of its
-/// owner cannot wait for a method miss or the module end
-/// (issues/fixed/2026-12-18-a-derive-copy-below-a-function-that-copies-an-element-is-not-forced.md).
-/// The head is named only while some copy-kind impl is pending. True when
-/// one was forced.
-force_pending_copy_kind_impls_of :: (fn(ty : &TypeValue) -> bool)({
-  if(g_pending_copy_kind_heads.with(_c_len_2) == usize(0), {
-    return(false);
-  });
-  type_name := type_head_name_for_impl_forcing(ty);
-  if(type_name.is_empty() || !(
-    g_pending_copy_kind_heads.with({ type_name : &type_name }(m) => m.contains_key(type_name.clone())) || g_pending_copy_kind_heads.with(_pending_heads_has_empty)
-  ), {
-    return(false);
-  });
-  // While an impl of this type is being registered (a derive's generated
-  // impls among them), its copies are judged by what is registered so far:
-  // forcing a later `derive(T, Copy)` there, before the running
-  // `derive(T, Eq(T), Hash, Clone)` registers `Clone`, fails its
-  // `Copy: Clone` check (tests/derive.test.yo's `Flags`). The head stays
-  // recorded, so a copy after the registration forces it.
-  if(_impl_in_flight_for_head(&type_name), {
-    return(false);
-  });
-  type_name_owned := type_name.clone();
-  g_pending_copy_kind_heads.with_mut({ type_name_owned }(m) => m.remove(type_name_owned.clone()));
-  g_pending_copy_kind_heads.with_mut(m => m.remove(String.new()));
-  copy_forced := match(force_pending_trait_impls_for_type_name(&type_name, &String.from("Copy")), .Forced => true, _ => false);
-  clone_forced := match(force_pending_trait_impls_for_type_name(&type_name, &String.from("Clone")), .Forced => true, _ => false);
-  copy_forced || clone_forced
-});
-/// Is an impl whose receiver head is `type_name` being registered now?
-_impl_in_flight_for_head :: (fn(type_name : &String) -> bool)({
-  (i : usize) = g_impls_in_flight.with(_c_len_5);
-  while(i > usize(0), {
-    i = (i - usize(1));
-    if(g_impls_in_flight.with({ type_name : &type_name.*, i }(xs) => (type_head_name_for_impl_forcing(&xs(i).receiver_ty) == type_name.*)), {
-      return(true);
-    });
-  });
-  false
-});
 _make_pending_def :: (fn(name : &String, e : &AstExpr, index : usize, is_impl : bool) -> Option(PendingDef))({
   if(is_impl && _impl_expr_declares_move_only(e), {
     name_owned := name.clone();
@@ -3884,6 +3839,52 @@ impl_in_flight_len :: (fn() -> usize)(g_impls_in_flight.with(_c_len_5));
 pop_impl_in_flight :: (fn() -> unit)({
   g_impls_in_flight.with_mut(xs => xs.pop());
   ()
+});
+/// Force the unforced pending impls and derives of `ty`'s head that name
+/// `Copy` or `Clone` (plans/reference/VALUES_AND_OWNERSHIP.md decision 36): a
+/// type's copy kind decides how every copy of it is evaluated, so a
+/// `derive(T, Copy, Clone)` below a function that copies a `T` out of its
+/// owner cannot wait for a method miss or the module end
+/// (issues/fixed/2026-12-18-a-derive-copy-below-a-function-that-copies-an-element-is-not-forced.md).
+/// The head is named only while some copy-kind impl is pending. True when
+/// one was forced. It sits after `g_impls_in_flight`, the runtime binding
+/// `_impl_in_flight_for_head` reads.
+force_pending_copy_kind_impls_of :: (fn(ty : &TypeValue) -> bool)({
+  if(g_pending_copy_kind_heads.with(_c_len_2) == usize(0), {
+    return(false);
+  });
+  type_name := type_head_name_for_impl_forcing(ty);
+  if(type_name.is_empty() || !(
+    g_pending_copy_kind_heads.with({ type_name : &type_name }(m) => m.contains_key(type_name.clone())) || g_pending_copy_kind_heads.with(_pending_heads_has_empty)
+  ), {
+    return(false);
+  });
+  // While an impl of this type is being registered (a derive's generated
+  // impls among them), its copies are judged by what is registered so far:
+  // forcing a later `derive(T, Copy)` there, before the running
+  // `derive(T, Eq(T), Hash, Clone)` registers `Clone`, fails its
+  // `Copy: Clone` check (tests/derive.test.yo's `Flags`). The head stays
+  // recorded, so a copy after the registration forces it.
+  if(_impl_in_flight_for_head(&type_name), {
+    return(false);
+  });
+  type_name_owned := type_name.clone();
+  g_pending_copy_kind_heads.with_mut({ type_name_owned }(m) => m.remove(type_name_owned.clone()));
+  g_pending_copy_kind_heads.with_mut(m => m.remove(String.new()));
+  copy_forced := match(force_pending_trait_impls_for_type_name(&type_name, &String.from("Copy")), .Forced => true, _ => false);
+  clone_forced := match(force_pending_trait_impls_for_type_name(&type_name, &String.from("Clone")), .Forced => true, _ => false);
+  copy_forced || clone_forced
+});
+/// Is an impl whose receiver head is `type_name` being registered now?
+_impl_in_flight_for_head :: (fn(type_name : &String) -> bool)({
+  (i : usize) = g_impls_in_flight.with(_c_len_5);
+  while(i > usize(0), {
+    i = (i - usize(1));
+    if(g_impls_in_flight.with({ type_name : &type_name.*, i }(xs) => (type_head_name_for_impl_forcing(&xs(i).receiver_ty) == type_name.*)), {
+      return(true);
+    });
+  });
+  false
 });
 /// The stack index of the newest in-flight impl for `recv_id` — the in-place
 /// accessors below key on it. The record never leaves the stack (the env
