@@ -7,7 +7,9 @@
 # columns, `<module>\t<name>`; `#` lines and blank lines are not lines.
 #
 # The base is origin/develop (SPEC_BASELINE_BASE overrides it). A file the base
-# does not have is new and passes; a shallow checkout fetches the base first.
+# does not have is new and passes; a file the base has and the tree deleted
+# fails (deleting it would switch the rule off); a shallow checkout fetches the
+# base first.
 #
 # Exit 1 on any finding, 0 otherwise.
 #
@@ -36,6 +38,12 @@ keys() {
 status=0
 for f in "${FILES[@]}"; do
   if [ ! -f "$f" ]; then
+    # Deleting a baseline file that the base holds would switch D11a's rule
+    # off for its package: a file the base has must still exist here.
+    if git cat-file -e "$BASE:$f" 2> /dev/null; then
+      echo "check-spec-baseline: $f is deleted (the $BASE copy holds it): the file may only shrink, never be removed" >&2
+      status=1
+    fi
     continue
   fi
   if ! git cat-file -e "$BASE:$f" 2> /dev/null; then
