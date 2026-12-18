@@ -7,6 +7,7 @@
 import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 { Display } :: import("std/fmt/display");
+{ Error, AnyError, Context } :: import("std/error");
 // --- the shapes of GENERATORS.md §1 ----------------------------------------
 /// The even numbers below `n`: a capture and a local across the `yield`.
 evens :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(
@@ -1170,4 +1171,122 @@ _gen_count_keys :: (fn(m : &HashMap(String, _GenKeysEntry)) -> usize)({
 test("an uncalled walk of a map's keys declares the entry tuple after its fields", {
   // The file compiling is the test: nothing here calls `_gen_count_keys`.
   assert(true, "compiled");
+});
+// A shorthand record destructure `{ rows, more } := page` in a `gen` body
+// binds frame fields that live across the next `yield`. The names had no
+// field (the scope release lost the shorthand node's binding note), so the
+// destructure and the reads after the resume were C locals of the step
+// function, read uninitialized on the next `next()` (`more` read false)
+// (issues/fixed/2026-12-16-a-record-destructure-after-an-await-in-an-async-body-binds-a-c-local-the-reads-never-see.md).
+GenDestrPage :: struct(rows : ArrayList(i32), more : bool);
+_gen_destr_rows :: (fn() -> Impl(Iterator(Item := i32)))(
+  gen(() => {
+    mut(first) := ArrayList(i32).new();
+    first.push(i32(4));
+    first.push(i32(5));
+    page := GenDestrPage(rows : first, more : true);
+    { rows, more } := page;
+    yield(i32(0));
+    if(more, {
+      for(rows, r => {
+        yield(r);
+      });
+    });
+  })
+);
+test("a shorthand record destructure in a gen body is read after the next yield", {
+  mut(g) := _gen_destr_rows();
+  assert(g.next() == Option(i32).Some(i32(0)), "the first item");
+  assert(g.next() == Option(i32).Some(i32(4)), "more and rows read after the resume");
+  assert(g.next() == Option(i32).Some(i32(5)), "rows(1)");
+  assert(g.next() == Option(i32).None, "done");
+});
+// The same with plain values: `a` and `b` own nothing, so no scope-end drop
+// kept them live, and the live walk never declared the destructured names.
+// Each got no frame field; its read after the resume was a dead C local.
+// Another generator stepped in between reuses that stack.
+GenDestrPair :: struct(a : i32, b : bool);
+_gen_destr_pair :: (fn() -> Impl(Iterator(Item := i32)))(
+  gen(() => {
+    page := GenDestrPair(a : i32(7), b : true);
+    { a, b } := page;
+    yield(i32(0));
+    yield(if(b, a, i32(-1)));
+  })
+);
+_gen_destr_noise :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(
+  gen({ n }() => {
+    x := (n * i32(3));
+    y := (n * i32(5));
+    yield(x + y);
+  })
+);
+test("a shorthand record destructure of plain values in a gen body is read after the next yield", {
+  mut(g) := _gen_destr_pair();
+  assert(g.next() == Option(i32).Some(i32(0)), "the first item");
+  mut(h) := _gen_destr_noise(i32(-100));
+  assert(h.next() == Option(i32).Some(i32(-800)), "another generator stepped");
+  assert(g.next() == Option(i32).Some(i32(7)), "a and b read after the resume");
+});
+// A reference payload bound by a `match` arm (`.Some(v)` of an
+// `Option(&T)`) and passed as a call argument after a `yield` is read from
+// its frame slot. The argument path kept the arm's C local because its name
+// was in scope, and the resume had jumped past that local's initialization:
+// a `&i32` read garbage, a `&Dyn(Error)` called through a null vtable
+// (issues/fixed/2026-12-16-a-dyn-reference-match-binding-read-after-a-yield-reads-the-c-local.md).
+_gen_ref_twice :: (fn(x : &i32) -> i32)(x.* * i32(2));
+_gen_val_twice :: (fn(x : i32) -> i32)(x * i32(2));
+_gen_ref_payload :: (fn(xs : &ArrayList(i32)) -> Impl(Iterator(Item := i32)))(
+  gen({ xs }() => {
+    match(
+      xs.get(usize(0)),
+      .Some(v) => {
+        yield(i32(0));
+        yield(_gen_ref_twice(v));
+        yield(_gen_val_twice(v.*));
+      },
+      .None => ()
+    );
+  })
+);
+test("a reference match binding passed as a call argument after a yield reads its frame slot", {
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(21));
+  mut(g) := _gen_ref_payload(&xs);
+  assert(g.next() == Option(i32).Some(i32(0)), "the first item");
+  assert(g.next() == Option(i32).Some(i32(42)), "a &i32 argument");
+  assert(g.next() == Option(i32).Some(i32(42)), "a dereferenced argument");
+  assert(g.next() == Option(i32).None, "done");
+});
+_gen_dyn_len :: (fn(e : &Dyn(Error)) -> usize)(e.to_string().len());
+_gen_dyn_src :: (fn(generic(p : Origin), e : &(Dyn(Error), p)) -> Option(&(Dyn(Error), p)))(e.source());
+_gen_error_lens :: (fn(top : &AnyError) -> Impl(Iterator(Item := usize)))(
+  gen({ top }() => {
+    mut(cur) := Option(&Dyn(Error)).Some(&top.*.*);
+    while(true, {
+      match(
+        cur,
+        .Some(link) => {
+          yield(usize(0));
+          yield(_gen_dyn_len(link));
+          cur = _gen_dyn_src(link);
+        },
+        .None => {
+          break;
+        }
+      );
+    });
+  })
+);
+test("a &Dyn match binding passed as a call argument after a yield reads its frame slot", {
+  (base : AnyError) = dyn(Box.new(String.from("boom")));
+  (top : AnyError) = dyn(Box.new(Context.new("while loading", base)));
+  // Stepped with `next()`, not `for`: a `for` loop happened to leave the
+  // dead C local's stack bytes in place.
+  mut(g) := _gen_error_lens(&top);
+  assert(g.next() == Option(usize).Some(usize(0)), "the first link");
+  assert(g.next() == Option(usize).Some(usize(19)), "while loading: boom");
+  assert(g.next() == Option(usize).Some(usize(0)), "the source");
+  assert(g.next() == Option(usize).Some(usize(4)), "boom");
+  assert(g.next() == Option(usize).None, "done");
 });
