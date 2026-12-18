@@ -54,7 +54,7 @@ pragma(Pragma.AllowUnsafe);
   BK_COLON,
   ast_place_text
 } :: import("../../expr.yo");
-{ is_auto_generated_expansion, unsafe_gate, raw_operation_error, is_trait_impl_member_body, is_class1_panic_method_name, is_class1_panic_receiver_type, is_class1_panic_exempt_file, is_std_module_path } :: import("../memory-safety.yo");
+{ is_auto_generated_expansion, unsafe_gate, raw_operation_error, is_trait_impl_member_body, is_std_module_path } :: import("../memory-safety.yo");
 { D3PendingInout, d3_record_inout_place, d3_check_pending, d3_check_pending_unresolved_callee, require_no_inout_write_through_borrow, shared_borrow_param_root_of_place, reject_write_through_shared_borrow_param, require_raw_ptr_arguments_outlive_written_places } :: import("../exprs/assignment.yo");
 { ExprInfo, is_thread_local, is_mut_global, new_expr_info, expr_info_closure_function_value, expr_info_table_get, expr_info_table_set, record_method_callee_type, lookup_method_callee_type, record_generic_callee_type, record_method_callee_value, lookup_method_callee_value, record_io_builtin_call, record_lowering, lookup_lowering, bound_call_subject, record_fid_rtcall, active_where_trait_ids, lookup_trait_ctor_fid, record_fid_spec, lookup_struct_ctor_fid, struct_effective_ctor_fid, struct_fully_concrete_instance, adopt_receiver_struct_instance, mark_node_preevaluated, unmark_node_preevaluated, note_mut_lend_value, expr_info_adopt_env, expr_info_capture_type, expr_info_comptime_ref, expr_info_index_method_type, expr_info_index_method_value, expr_info_set_comptime_ref, expr_info_set_index_method_type, expr_info_set_index_method_value, expr_info_set_index_trait_ptr_type, expr_info_set_lowered_to, some_resolution, purge_executed_clone_metadata, mark_fnonce_post_call_release, expr_info_converted_runtime_type, expr_info_set_converted_runtime_type, is_reference_self_place, note_self_lend_operand, note_self_lend_forced, path_collection_new } :: import("../../expr-info.yo");
 {
@@ -1158,81 +1158,6 @@ _lend_reference_receiver_at_double_slot :: (
     .None => .Ok(())
   )
 );
-_reject_class1_panic_method_call :: (
-  fn(
-    method_info_opt : &Option(ReceiverMethodResult),
-    callee : &AstExpr,
-    ctx : &EvalContext
-  ) -> Result(unit, AnyError)
-)({
-  c1_mi := match(
-    method_info_opt,
-    .Some(m) => m.clone(),
-    .None => {
-      return(.Ok(()));
-    }
-  );
-  c1_name_expr := match(
-    callee,
-    Rc(.FnCall(_, _, Rc(c1_pargs), _, _)) => match(
-      c1_pargs.get(usize(1)).cloned(),
-      .Some(a) => a,
-      .None => {
-        return(.Ok(()));
-      }
-    ),
-    _ => {
-      return(.Ok(()));
-    }
-  );
-  c1_name_tok := ast_expr_token(&c1_name_expr);
-  if(!is_class1_panic_method_name(c1_name_tok.*.value.*.clone()), {
-    return(.Ok(()));
-  });
-  c1_recv_banned := cond(
-    c1_mi.is_static => match(
-      c1_mi.receiver_value.clone(),
-      .Some(Rc(.TypeVal(c1_tvb))) => is_class1_panic_receiver_type(&c1_tvb),
-      .Some(_) => false,
-      .None => false
-    ),
-    true => match(
-      &c1_mi.method_ty,
-      Rc(.Func({ param_types : c1_pts })) => match(
-        slot_pointee_at(&c1_pts.*, usize(0)),
-        .Some(c1_p0) => is_class1_panic_receiver_type(&c1_p0),
-        .None => false
-      ),
-      _ => false
-    )
-  );
-  // The method_ty check above sees the GENERIC signature during trial
-  // dispatch (`fn(self : Option(T))` specialized against an unresolved
-  // receiver reads as `?(...)`, which no concrete ban predicate matches), so
-  // a fresh call result slipped through every gate. The receiver EXPRESSION's
-  // own ExprInfo carries the concrete type the call resolved to
-  // (`out_rt.ty = resolved_ret`), so consult it too.
-  if(!c1_recv_banned, {
-    c1_recv_banned = match(
-      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&c1_mi.receiver_expr)),
-      .Some(c1_ri) => is_class1_panic_receiver_type(&c1_ri.ty()),
-      .None => false
-    );
-  });
-  if(c1_recv_banned && !is_class1_panic_exempt_file(Option(String).Some(c1_name_tok.*.module_path.*.clone())), {
-    try(
-      raise_flow_violation(
-        format_error_message_with_help(
-          &c1_name_tok,
-          `\`${c1_name_tok.*.value.*}\` on an Option/Result discards the failure case, and calling it would abort the program.`,
-          Option(String).Some(String.from("handle the failure: match on .Some/.None (or .Ok/.Err), unwrap_or(...) a default, unwrap_or_else(...) compute one, or propagate the Option/Result. tests/*.test.yo and pragma(Pragma.AllowUnsafe) files are exempt (safe mode)."))
-        ),
-        ctx
-      )
-    );
-  });
-  .Ok(())
-});
 /// MEMBER VISIBILITY: a struct with any `_`-prefixed field can be built by
 /// literal only inside its declaring module / directory — a literal from
 /// outside would write a private field. Enums, unions and source-namespace
@@ -17508,7 +17433,6 @@ _evaluate_function_call_unanchored :: (
         .None => Option(ReceiverMethodResult).None
       );
       try(_reject_private_method_call(&method_info_opt, &m_callee, ctx));
-      try(_reject_class1_panic_method_call(&method_info_opt, &m_callee, ctx));
       try(_reject_dyn_uncallable_method_call(&method_info_opt, &m_callee, ctx));
       try(_lend_reference_receiver_at_double_slot(&method_info_opt, &m_callee, &callee_env, ctx));
       try(_reject_explicit_ref_receiver_slot(&method_info_opt, &m_callee, ctx));

@@ -69,7 +69,7 @@ pragma(Pragma.AllowUnsafe);
 { suggest_name, E_DEREF_OF_BORROW, E_DEREF_OF_VALUE, E_TRAIT_NOT_IMPLEMENTED, E_MEMBER_BEHIND_DEREF, Span } :: import("../../diagnostics.yo");
 { attach_temp_variable_to_expr, local_borrow_take_receiver, local_borrow_mark_receiver, local_borrow_clear_receiver, local_borrows_active, local_borrow_access_expr, LocalBorrowAccess, deref_exempt_mark, deref_exempt_clear, variable_is_reference_binding, variable_is_mut_borrow, deref_rule_applies, note_reference_deref_site, is_reference_deref_site, note_synthesized_deref_star, is_synthesized_deref_star, is_ctfe_reference_param, deref_reads_through_pointee, deref_exempt_take, projection_call_mode_of, note_reference_field_read, reference_field_read_type, reject_reference_field_without_deref, local_borrow_place_text, reference_read_wanted, is_reference_field_store_target } :: import("../utils.yo");
 { is_valid_variable_name, generic_bounds_check_on, gbc_member_site } :: import("../utils.yo");
-{ unsafe_gate, raw_operation_error, union_member_read_why, is_class1_panic_method_name, is_class1_panic_receiver_type, is_class1_panic_exempt_file, is_std_module_path } :: import("../memory-safety.yo");
+{ unsafe_gate, raw_operation_error, union_member_read_why, is_std_module_path } :: import("../memory-safety.yo");
 { evaluate_expression_raw, evaluate_expression_guarded } :: import("./expr.yo");
 { Token, TokenKind, intern_token_str, TokenData } :: import("../../token.yo");
 { deref_target_type, deref_owner_target, is_deref_handle, implements_deref_mut_without_deref } :: import("../trait-checking.yo");
@@ -1139,28 +1139,6 @@ _evaluate_property_access_node :: (
     },
     .None => ()
   );
-  // ── Safe mode (D7): the class-1 panic vocabulary ─────────────────────---
-  // `o.unwrap` / `o.expect` / `o.unwrap_err` / `o.expect_err` on an Option/Result receiver in
-  // a safe file is a compile error (plans/backlog/SAFE_MODE.md §3 0c).
-  // Metadata-driven: the receiver's ExprInfo names the type, so nothing is
-  // evaluated twice. Receivers with no info yet (fresh call results) fall
-  // through to the dispatch-time gate in calls/function.yo; type-value
-  // receivers (`Option(i32).unwrap`) are gated in the TypeVal arm below.
-  if(ast_expr_is_atom(&property_expr) && is_class1_panic_method_name(ast_expr_token(&property_expr).*.value.*), {
-    pa_c1_banned := match(&obj_info_opt, .Some(oi_c1) => is_class1_panic_receiver_type(&oi_c1.ty()), .None => false);
-    if(pa_c1_banned && !is_class1_panic_exempt_file(Option(String).Some(ast_expr_token(&property_expr).*.module_path.*.clone())), {
-      try(
-        raise_flow_violation(
-          format_error_message_with_help(
-            ast_expr_token(&property_expr),
-            `\`${ast_expr_token(&property_expr).*.value.*}\` on an Option/Result discards the failure case, and calling it would abort the program.`,
-            Option(String).Some(String.from("handle the failure: match on .Some/.None (or .Ok/.Err), unwrap_or(...) a default, unwrap_or_else(...) compute one, or propagate the Option/Result. tests/*.test.yo and pragma(Pragma.AllowUnsafe) files are exempt (safe mode)."))
-          ),
-          ctx
-        )
-      );
-    });
-  });
   if(ast_expr_is_atom(&property_expr) && ast_expr_is_atom_of(&property_expr, "*") && debug_knob(`YO_DEBUG_CTFE`).is_some(), {
     pa_deref_obj_ty := match(
       &obj_info_opt,
@@ -1720,25 +1698,6 @@ _evaluate_property_access_node :: (
       //; single candidate only — multiple
       // candidates defer to function.yo's arg-type disambiguation.
       pr_prop_name := ast_expr_text(&property_expr).*.clone();
-      // Safe mode (D7): the generic-impl fallback below RESOLVES and RETURNS
-      // for `Option(i32).unwrap`-shaped extractions (Option/Result methods
-      // live in the generic-impl registry), never reaching the EnumT arm's
-      // gate — so the extraction ban is checked here as well.
-      if(ast_expr_is_atom(&property_expr) &&
-        is_class1_panic_method_name(pr_prop_name.clone()) &&
-          is_class1_panic_receiver_type(&type_val_inner) &&
-            !is_class1_panic_exempt_file(Option(String).Some(ast_expr_token(&property_expr).*.module_path.*.clone())), {
-        try(
-          raise_flow_violation(
-            format_error_message_with_help(
-              ast_expr_token(&property_expr),
-              `\`${pr_prop_name}\` on an Option/Result discards the failure case, and calling it would abort the program.`,
-              Option(String).Some(String.from("handle the failure: match on .Some/.None (or .Ok/.Err), unwrap_or(...) a default, unwrap_or_else(...) compute one, or propagate the Option/Result. tests/*.test.yo and pragma(Pragma.AllowUnsafe) files are exempt (safe mode)."))
-            ),
-            ctx
-          )
-        );
-      });
       generic_methods_pr := find_methods_from_generic_impls(&type_val_inner, &pr_prop_name, &env);
       if(generic_methods_pr.len() == usize(1), {
         method_pr := match(
@@ -1796,24 +1755,6 @@ _evaluate_property_access_node :: (
     });
     // --- TypeVal + EnumT --------------------------------------------------
     if(is_enum_type(&type_val_inner), {
-      // Safe mode (D7): `Option(i32).unwrap` as an EXTRACTION — the same ban
-      // as the value-receiver gate near the top of this function, with the
-      // receiver type taken from the TypeVal itself.
-      if(ast_expr_is_atom(&property_expr) &&
-        is_class1_panic_method_name(ast_expr_token(&property_expr).*.value.*) &&
-          is_class1_panic_receiver_type(&type_val_inner) &&
-            !is_class1_panic_exempt_file(Option(String).Some(ast_expr_token(&property_expr).*.module_path.*.clone())), {
-        try(
-          raise_flow_violation(
-            format_error_message_with_help(
-              ast_expr_token(&property_expr),
-              `\`${ast_expr_token(&property_expr).*.value.*}\` on an Option/Result discards the failure case, and calling it would abort the program.`,
-              Option(String).Some(String.from("handle the failure: match on .Some/.None (or .Ok/.Err), unwrap_or(...) a default, unwrap_or_else(...) compute one, or propagate the Option/Result. tests/*.test.yo and pragma(Pragma.AllowUnsafe) files are exempt (safe mode)."))
-            ),
-            ctx
-          )
-        );
-      });
       if(!ast_expr_is_atom(&property_expr), {
         return(
           .Err(

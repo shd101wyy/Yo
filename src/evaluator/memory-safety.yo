@@ -943,103 +943,8 @@ is_prelude_or_generated_file :: (fn(module_path : &Option(String), std_path : &S
     }
   )
 );
-/// ── Safe mode: the class-1 panic vocabulary (D7, decided 2026-09-22;
-/// plans/backlog/SAFE_MODE.md §3 0c) ──
-///
-/// `unwrap` / `expect` / `unwrap_err` / `expect_err` on `Option`/`Result`
-/// discard failure information the receiver's type ALREADY gave the caller
-/// and abort on the failure case. Safe files may not call them: handle the failure case
-/// (`match` on the variants, `unwrap_or` / `unwrap_or_else`, or propagate).
-/// Deliberate abort (`panic`, `assert`) and value-level traps (indexing,
-/// `/`) are NOT class 1 and stay legal — the ban is exactly "a call may not
-/// erase a failure the type carries".
-///
-/// The registry is spelled as these predicates. `public_safe_report`'s
-/// class-1 section cross-checks the name list against every `Option`/`Result`
-/// method that reaches `__yo_panic`, and `tests/internal/memory-safety-paths.test.yo`
-/// runs it over the prelude: `expect_err` was missing from this list until
-/// that check existed (issues/fixed/result-expect-err-escapes-the-class-1-ban.md).
-is_class1_panic_method_name :: (fn(name : &String) -> bool)(
-  (name.* == "unwrap") || (name.* == "expect") || (name.* == "unwrap_err") || (name.* == "expect_err")
-);
-/// The receiver types whose extraction methods are class 1: the failure is
-/// IN the type. The value must BE an enum (`Option`/`Result` are enums), and
-/// the NAME is read through `type_to_string` rather than the `.EnumT` name
-/// field: real Option/Result TypeValues frequently carry an EMPTY name (the
-/// printer falls back to the display registry), so a name-field comparison
-/// never fired — probe-verified 2026-09-22: the fixture receiver's ExprInfo
-/// said `Option(i32)` and a name-field comparison returned false. The
-/// `(` in the prefix keeps a hypothetical user `OptionEx(` from matching.
-is_class1_panic_receiver_type :: (fn(t : &TypeValue) -> bool)(
-  match(
-    t_refine_inner(t),
-    Rc(.EnumT(_, _, _, _, _, _, _, _, _, _)) => {
-      s := type_to_string(t);
-      s.starts_with(String.from("Option(")) || s.starts_with(String.from("Result(")) || (s == "Option") || (s == "Result")
-    },
-    // A `*(T)`-typed self parameter (`fn(self : *(Self))`-shaped impls):
-    // look through the pointer.
-    Rc(.Pointer(inner)) => is_class1_panic_receiver_type(&inner),
-    _ => false
-  )
-);
-/// The entry module `yo test` compiles as a batch (`--test-harness`), as an
-/// absolute path; empty in any other compile.
-(g_test_harness_module : RefCell(String)) = RefCell(String).new(String.new());
-/// Record the entry `yo test` compiles as a batch (`""` for any other
-/// compile).
-set_test_harness_module :: (fn(path : &String) -> unit)({
-  abs := if(path.len() == usize(0), String.new(), _lex_abs_path(path));
-  g_test_harness_module.with_mut({ abs }(m) => {
-    m.* = abs.clone();
-  });
-});
-/// Is `mp` (any spelling) the module `yo test` compiles as a batch?
-is_test_harness_module :: (fn(mp : &String) -> bool)({
-  harness := g_test_harness_module.with(m => m.clone());
-  (harness.len() > usize(0)) && (_lex_abs_path(mp) == harness)
-});
-/// Files exempt from the class-1 ban: test files (`*.test.yo` — an unwrapped `.None` fails the test loudly
-/// with a perfect diagnostic, which is the test doing its job),
-/// compiler-synthesized expansions (inheriting the caller's policy, like
-/// every gate here), and `pragma(Pragma.AllowUnsafe)` files.
-///
-/// The standard library gets NO blanket exemption: its safe files are
-/// held to the same rule as user code (the ratchet closed 2026-09-23 with
-/// the last safe-file sites migrated), and its `AllowUnsafe` files are
-/// exempt by the pragma exactly as a user's would be.
-///
-/// NOT exempt: comptime contexts. Verified 2026-09-22 on the seed: a
-/// comptime-known `Option(i32).None` receiver still emits a runtime unwrap
-/// (no CTFE folding), so a comptime carve-out would leave the panic
-/// reachable. The carve-out lands when comptime `unwrap` of `.None`
-/// becomes a compile error (the plan's VERIFY-and-make-so step).
-is_class1_panic_exempt_file :: (fn(module_path : &Option(String)) -> bool)(
-  match(
-    module_path,
-    .None => false,
-    .Some(mp) => {
-      if(mp.starts_with(String.from("auto-generated://")), {
-        return(true);
-      });
-      // The file `yo test` compiles as a batch (`--test-harness`), whatever
-      // its name: a plain module with in-file tests is one (found via the
-      // wasm32_wasi leg: every test whose body unwraps a Result rejected
-      // with E0611).
-      if(is_test_harness_module(mp), {
-        return(true);
-      });
-      if(mp.ends_with(String.from(".test.yo")), {
-        return(true);
-      });
-      file_has_pragma(Option(String).Some(mp.clone()), Pragma.AllowUnsafe)
-    }
-  )
-);
 export(
   register_file_pragma,
-  set_test_harness_module,
-  is_test_harness_module,
   file_has_pragma,
   _clear_pragma_registry,
   _clear_pragma_for_module,
@@ -1066,9 +971,6 @@ export(
   is_overload_set_capable_file,
   is_prelude_or_generated_file,
   internal_drop_error_message,
-  is_class1_panic_method_name,
-  is_class1_panic_receiver_type,
-  is_class1_panic_exempt_file,
   is_std_module_path,
   note_std_root,
   is_std_module,
