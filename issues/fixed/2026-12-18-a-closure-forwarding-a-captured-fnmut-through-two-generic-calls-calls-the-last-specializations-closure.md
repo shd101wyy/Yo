@@ -44,22 +44,35 @@ One forwarding level (`mid`) is right; two (`outer` → `mid` → `inner`) are w
 
 ## Root cause
 
-In the emitted C (`yo compile … --emit-c --skip-c-compiler`), each `outer` call gets its own specialization of
-`outer`, of its closure and of `mid`, as it should. `mid`'s closure is specialized twice too
-(`closure_yo_id_14166190610910065975000002` and `…000003`), but BOTH bodies call
-`closure_yo_id_7770656235950438702000002`, the closure of the SECOND `outer` specialization. The call `keep(k)` in
-`mid`'s closure body has a different callee in each specialization, and the callee codegen reads is the one the last
-specialization recorded: it is resolved through the AST node's shared `ExprInfo` rather than per specialization.
-One level works because `mid`'s own body is re-emitted per specialization; the closure nested inside a
-specialization is not.
+A call through a closure-typed value whose concrete type is a capture struct is emitted as a static call:
+`generate_other_function_call` (`src/codegen/exprs/other-fn-call.yo`, "Piece C") looks the capture struct's `id` up
+in `impl_closure_call_map` and calls the closure function registered there. The map is keyed by that id
+(`src/codegen/exprs/closures.yo`), so one id must mean one closure instance.
 
-## Workaround in std
+The id comes from `cap_key` (`src/evaluator/utils/closure.yo`): the closure's source position, its signature, and
+each field's label and `type_to_string`. A field whose type IS a `SomeT` also appends its resolution's C identity
+(`issues/fixed/2026-10-16-a-generic-io-async-body-shares-one-capture-struct-across-futures-of-one-generic-producer.md`),
+but a field whose `SomeT` sits INSIDE the type did not. `outer`'s closure captures `keep : &mut F`, with `F` the
+`Impl(FnMut)` parameter. Its two instances (`F` = the `true` closure, `F` = the `false` closure) printed the same key,
+so they got ONE capture-struct id (`capture_7322213112915017688` in the emitted C), while their C types still differed
+(`type_key` follows the resolution). Each instance registered its closure function under that id, the last one won,
+and `mid`'s closure, calling `keep(k)` through the capture, reached the second `outer` closure from both chains.
 
-`BTreeSet.retain` forwards once, to the entry array's `ArrayList.retain`, instead of through `BTreeMap.retain`
-(`std/collections/btree-set.yo`). A caller that wraps `BTreeSet.retain`, `HashSet.retain` or `BTreeMap.retain` in a
-forwarding closure of its own can still hit this.
+One forwarding level works because the call in `inner` is through a parameter whose value is the closure itself:
+`mid`'s closures are distinct literals with distinct positions, so their ids already differ.
+
+## Fix
+
+`cap_key` walks a non-`SomeT` field type's nested `SomeT`s (`get_all_some_types`) and appends `@nres:` plus the
+`type_key` of each one's concrete resolution (`resolution_chain_end`). Two instances whose captured references point
+at different types now get two capture structs, and each registers its own closure. A resolution that still ends in a
+`SomeT` adds nothing, so a definition-time trial does not mint a fresh struct per evaluation.
+
+`BTreeSet.retain` forwards through `BTreeMap.retain` again (`std/collections/btree-set.yo`), as `HashSet.retain`
+forwards through `HashMap.retain`; `tests/collections/btree-set.test.yo`'s retain test calls it twice with different
+predicates.
 
 ## Test
 
-The fix adds a test to `tests/closure-param-forwarding.test.yo` with the reproducer's
-`inner`, `mid` and `outer`, asserting `outer` answers `true` and then `false`.
+`tests/closure-param-forwarding.test.yo`, "a closure forwarding a captured FnMut through two generic calls calls its
+own closure": the reproducer's three functions; it failed before the fix (exit code 6) and passes after.
