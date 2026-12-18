@@ -38,15 +38,15 @@ is_section_heading_ :: (fn(line : &String) -> bool)(
   cond(
     (line.len() < usize(3)) => false,
     line.starts_with(`## `) => (line.len() >= usize(4)),
-    line.starts_with(`# `) => is_known_section(line.substring(usize(2), line.len()).trim()),
+    line.starts_with(`# `) => is_known_section(line.substring(usize(2), line.len()).trim().to_string()),
     true => false
   )
 );
 // Returns the heading text after `## ` / `# ` (trimmed).
 get_section_heading_ :: (fn(line : &String) -> String)(
   cond(
-    line.starts_with(`## `) => line.substring(usize(3), line.len()).trim(),
-    true => line.substring(usize(2), line.len()).trim()
+    line.starts_with(`## `) => line.substring(usize(3), line.len()).trim().to_string(),
+    true => line.substring(usize(2), line.len()).trim().to_string()
   )
 );
 // Trim leading/trailing blank lines from section content; join with \n.
@@ -62,7 +62,7 @@ trim_section_content_ :: (fn(lines : &ArrayList(String)) -> String)({
         break;
       }
     );
-    if(!(line.trim() == ``), {
+    if(!(line.trim().to_string() == ``), {
       break;
     });
     start = (start + usize(1));
@@ -78,7 +78,7 @@ trim_section_content_ :: (fn(lines : &ArrayList(String)) -> String)({
         break;
       }
     );
-    if(!(line.trim() == ``), {
+    if(!(line.trim().to_string() == ``), {
       break;
     });
     end = prev;
@@ -104,7 +104,7 @@ extract_summary_ :: (fn(description : &String) -> String)({
   if(description.* == ``, {
     return(``);
   });
-  lines := description.split(`\n`);
+  lines := description.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
   summary_lines := ArrayList(String).new();
   count := lines.len();
   i := usize(0);
@@ -116,7 +116,7 @@ extract_summary_ :: (fn(description : &String) -> String)({
         break;
       }
     );
-    if(line.trim() == ``, {
+    if(line.trim().to_string() == ``, {
       break;
     });
     summary_lines.push(line);
@@ -132,7 +132,7 @@ extract_summary_ :: (fn(description : &String) -> String)({
 /// - Unknown headings are kept as-is (key = lowercase heading text).
 /// - Section content continues until the next `## ` heading or end of text.
 parse_doc_comment :: (fn(text : &String) -> ParsedDocComment)({
-  if(text.trim() == ``, {
+  if(text.trim().to_string() == ``, {
     return(
       ParsedDocComment(
         summary : ``,
@@ -141,7 +141,7 @@ parse_doc_comment :: (fn(text : &String) -> ParsedDocComment)({
       )
     );
   });
-  lines := text.split(`\n`);
+  lines := text.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
   sections := HashMap(String, String).new();
   description_lines := ArrayList(String).new();
   current_section_name := Option(String).None;
@@ -159,7 +159,7 @@ parse_doc_comment :: (fn(text : &String) -> ParsedDocComment)({
     );
     // A `#` line inside a fenced code block (a shell comment in a ```sh
     // example, a Markdown heading in quoted output) is code, not a heading.
-    if(line.trim().starts_with(`\`\`\``), {
+    if(line.trim().to_string().starts_with(`\`\`\``), {
       in_fence = !in_fence;
     });
     if(!in_fence && is_section_heading_(&line), {

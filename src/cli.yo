@@ -593,7 +593,7 @@ _resolve_for_match :: (fn(p : &String) -> String)({
     joined = `${cwd_str}/${p}`;
   });
   norm := joined.replace(String.from("\\"), "/");
-  parts := norm.split("/");
+  parts := norm.split("/").map(piece => piece.to_string()).collect(ArrayList(String));
   kept := ArrayList(String).new();
   (pi : usize) = usize(0);
   while(pi < parts.len(), {
@@ -698,12 +698,12 @@ _index_std_dir :: (
       continue;
     });
     text := String.from_bytes(try(read_file_sync(full.clone())));
-    lines := text.split(String.from("\n"));
+    lines := text.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
     (buf : String) = String.new();
     (collecting : bool) = false;
     (li : usize) = usize(0);
     while(li < lines.len(), {
-      t := match(lines.get(li).cloned(), .Some(l) => l.trim(), .None => String.new());
+      t := match(lines.get(li).cloned(), .Some(l) => l.trim().to_string(), .None => String.new());
       li = (li + usize(1));
       if(!collecting && t.starts_with(String.from("export(")), {
         collecting = true;
@@ -716,10 +716,10 @@ _index_std_dir :: (
       });
       if(collecting && buf.contains(String.from(")")), {
         close := match(buf.find(String.from(")")), .Some(k) => k, .None => buf.len());
-        parts := buf.substring(usize(0), close).split(String.from(","));
+        parts := buf.substring(usize(0), close).split(",").map(piece => piece.to_string()).collect(ArrayList(String));
         (pi : usize) = usize(0);
         while(pi < parts.len(), {
-          nm := match(parts.get(pi).cloned(), .Some(p) => p.trim(), .None => String.new());
+          nm := match(parts.get(pi).cloned(), .Some(p) => p.trim().to_string(), .None => String.new());
           pi = (pi + usize(1));
           // Identifiers only: a `:` (aliased export) or a space is not a name.
           if((nm.len() > usize(0)) && !nm.contains(String.from(":")) && !nm.contains(String.from(" ")), {
@@ -1107,7 +1107,7 @@ _apply_fixes_to_file :: (
     return(.Ok(usize(0)));
   });
   src := String.from_bytes(try(io.await(read(Path.new(path.as_str()), io))));
-  lines := src.split(String.from("\n"));
+  lines := src.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
   // Descending by (row, col): a later edit on the same line must be applied
   // before an earlier one, or its column would have shifted.
   (n : usize) = fixes.len();
@@ -1305,7 +1305,7 @@ warn_module_names :: (fn(paths : &ArrayList(String), anchor : &String) -> unit)(
     if(!abs.ends_with(".yo") || !abs.starts_with(`${root}/`) || abs.starts_with(`${cache_root}/`) || _module_name_exempt(&abs), {
       continue;
     });
-    comps := abs.substring(root.len() + usize(1), abs.len()).split(String.from("/"));
+    comps := abs.substring(root.len() + usize(1), abs.len()).split("/").map(piece => piece.to_string()).collect(ArrayList(String));
     (mut(cur) : String) = root.clone();
     (mut(ci) : usize) = usize(0);
     while(ci < comps.len(), ci = (ci + usize(1)), {
@@ -1497,7 +1497,7 @@ _mn_new_import :: (
   if(spec.* == "std", {
     return(Option(String).None);
   });
-  segs := spec.split(String.from("/"));
+  segs := spec.split("/").map(piece => piece.to_string()).collect(ArrayList(String));
   head := segs(usize(0)).clone();
   if(head.starts_with(".") || (head == "std"), {
     if(head == "std", {
@@ -1530,7 +1530,7 @@ _mn_modules_lines :: (fn(lines : &ArrayList(String)) -> ArrayList(_MnModLine))({
   (mut(ri) : usize) = usize(0);
   while(ri < lines.len(), ri = (ri + usize(1)), {
     line := lines(ri).clone();
-    t := line.trim();
+    t := line.trim().to_string();
     if(t.starts_with("["), {
       in_modules = (t.starts_with("[modules]") && !t.starts_with("[modules]."));
       continue;
@@ -1583,7 +1583,7 @@ _mn_modules_lines :: (fn(lines : &ArrayList(String)) -> ArrayList(_MnModLine))({
 /// An old absolute path's new path: every renamed component on the way
 /// applied.
 _mn_new_path :: (fn(p : &String, ren : &HashMap(String, String)) -> String)({
-  parts := p.split(String.from("/"));
+  parts := p.split("/").map(piece => piece.to_string()).collect(ArrayList(String));
   (mut(old_acc) : String) = parts(usize(0)).clone();
   (mut(new_acc) : String) = parts(usize(0)).clone();
   (mut(pi) : usize) = usize(1);
@@ -1648,7 +1648,7 @@ _run_module_names :: (
     });
     abs := files(fi2).clone();
     root := file_roots(fi2).clone();
-    comps := abs.substring(root.len() + usize(1), abs.len()).split(String.from("/"));
+    comps := abs.substring(root.len() + usize(1), abs.len()).split("/").map(piece => piece.to_string()).collect(ArrayList(String));
     (mut(cur) : String) = root.clone();
     (mut(ci) : usize) = usize(0);
     while(ci < comps.len(), ci = (ci + usize(1)), {
@@ -1717,7 +1717,7 @@ _run_module_names :: (
       .Err(err) => return(.Err(dyn(Box.new(`fix: ${err.*.to_string()}`))))
     );
     text := String.from_bytes(try(io.await(read(Path.new(m_path.as_str()), io))));
-    mut(lines) := text.split(String.from("\n"));
+    mut(lines) := text.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
     entries := _mn_modules_lines(&lines);
     keys := ArrayList(String).new();
     (mut(ek) : usize) = usize(0);
@@ -1733,7 +1733,7 @@ _run_module_names :: (
       line := lines(en.row).clone();
       key := keys(ej).clone();
       value := line.substring(en.val_start, en.val_end);
-      new_value := match(_mn_walk(&value.split(String.from("/")), usize(0), &m_dir, &ren, false), .Some(v) => v, .None => value.clone());
+      new_value := match(_mn_walk(&value.split("/").map(piece => piece.to_string()).collect(ArrayList(String)), usize(0), &m_dir, &ren, false), .Some(v) => v, .None => value.clone());
       new_key := if(module_name_offends(&key), module_name_kebab(&key), key.clone());
       if((new_key != key) && keys.contains(&new_key), {
         conflicts.push(`fix: ${_mn_display(&m_path)}: [modules] ${key} cannot be renamed: ${new_key} already exists`);
@@ -1797,7 +1797,7 @@ _run_module_names :: (
           _mn_collect_literals(&exprs(xk), want_roots, &mut imports, &mut roots);
         });
         file_dir := _mn_parent(&file);
-        src_lines := src.split(String.from("\n"));
+        src_lines := src.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
         (mut(ik) : usize) = usize(0);
         while(ik < imports.len(), ik = (ik + usize(1)), {
           lit := imports(ik).clone();
@@ -1861,7 +1861,7 @@ _run_module_names :: (
           });
           path := lit.raw.substring(usize(1), lit.raw.len() - usize(1));
           match(
-            _mn_walk(&path.split(String.from("/")), usize(0), &file_dir, &ren, false),
+            _mn_walk(&path.split("/").map(piece => piece.to_string()).collect(ArrayList(String)), usize(0), &file_dir, &ren, false),
             .Some(new_path) => {
               fixes.push(_PendingFix(row : lit.row, col : lit.col, len : _mn_rune_len(&lit.raw), replacement : `"${new_path}"`, description : String.from("module-names")));
               n_roots = (n_roots + usize(1));
@@ -3446,11 +3446,11 @@ _win_dirname :: (fn(p : &String) -> String)({
 /// test's `cmd /C ping ...` reported "'ping' is not recognized"
 /// (issues/fixed/the-test-runner-prepends-the-asan-dll-dir-to-path-once-per-batch.md).
 windows_path_with_dir_first :: (fn(path : &String, dir : &String) -> String)({
-  want := dir.trim_end_matches("\\");
-  entries := path.split(";");
+  want := dir.trim_end_matches("\\").to_string();
+  entries := path.split(";").map(piece => piece.to_string()).collect(ArrayList(String));
   (i : usize) = usize(0);
   while(i < entries.len(), {
-    present := match(entries.get(i).cloned(), .Some(e) => e.trim_end_matches("\\").eq_ignore_ascii_case(want.as_str()), .None => false);
+    present := match(entries.get(i).cloned(), .Some(e) => e.trim_end_matches("\\").to_string().eq_ignore_ascii_case(want.as_str()), .None => false);
     if(present, {
       return(path.clone());
     });
@@ -3481,7 +3481,7 @@ _find_clang_asan_dll_path :: (fn(compiler : &String, io : Io) -> Option(String))
     return(Option(String).None);
   });
   wtxt := String.from_bytes(wout.stdout.clone());
-  first_line := match(wtxt.split("\n").get(usize(0)).cloned(), .Some(l) => l.trim(), .None => String.from(""));
+  first_line := match(wtxt.split("\n").map(piece => piece.to_string()).collect(ArrayList(String)).get(usize(0)).cloned(), .Some(l) => l.trim().to_string(), .None => String.from(""));
   if(first_line.len() == usize(0), {
     return(Option(String).None);
   });
@@ -3644,7 +3644,7 @@ _probe_openssl :: (fn(io : Io) -> bool)({
   match(
     flags,
     .Some(fl) => {
-      toks := fl.trim().split(String.from(" "));
+      toks := fl.trim().to_string().split(" ").map(piece => piece.to_string()).collect(ArrayList(String));
       (ti : usize) = usize(0);
       while(ti < toks.len(), {
         t := toks(ti).clone();
@@ -4482,7 +4482,7 @@ _cc_plan_serialize :: (fn(plan : &CcPlan) -> String)({
 });
 _cc_plan_parse :: (fn(text : &String) -> Result(CcPlan, AnyError))({
   plan := _new_cc_plan(_CC_PLAN_EXE, String.new(), String.new(), String.new());
-  lines := text.split(String.from("\n"));
+  lines := text.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
   if(match(lines.get(usize(0)).cloned(), .Some(l) => (l != "yo-cc-plan 1"), .None => true), {
     return(.Err(dyn(Box.new(String.from("compile: not a yo-cc-plan 1 file")))));
   });
@@ -4570,21 +4570,21 @@ _physical_memory_mb :: (fn() -> usize)(
 /// this process's cgroup when that is a number.
 _physical_memory_mb_linux :: (fn() -> usize)({
   (total_mb : usize) = usize(0);
-  lines := String.from_bytes(match(read_file_sync(String.from("/proc/meminfo")), .Ok(v) => v, .Err(_err) => return(usize(0)))).split(String.from("\n"));
+  lines := String.from_bytes(match(read_file_sync(String.from("/proc/meminfo")), .Ok(v) => v, .Err(_err) => return(usize(0)))).split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
   (li : usize) = usize(0);
   while(li < lines.len(), {
     line := match(lines.get(li).cloned(), .Some(l) => l, .None => String.new());
     if(line.starts_with(String.from("MemTotal:")), {
-      digits := line.substring(usize(9), line.len()).trim().split(String.from(" "));
+      digits := line.substring(usize(9), line.len()).trim().to_string().split(" ").map(piece => piece.to_string()).collect(ArrayList(String));
       total_mb = match(digits.get(usize(0)).cloned(), .Some(kb) => usize(kb.parse(u64).unwrap_or(u64(0)) / u64(1024)), .None => usize(0));
     });
     li = (li + usize(1));
   });
-  cg_lines := String.from_bytes(match(read_file_sync(String.from("/proc/self/cgroup")), .Ok(v) => v, .Err(_err) => return(usize(0)))).split(String.from("\n"));
+  cg_lines := String.from_bytes(match(read_file_sync(String.from("/proc/self/cgroup")), .Ok(v) => v, .Err(_err) => return(usize(0)))).split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
   match(
     cg_lines.get(usize(0)).cloned(),
     .Some(cg) => if(cg.starts_with(String.from("0::")), {
-      max_text := String.from_bytes(match(read_file_sync(`/sys/fs/cgroup${cg.substring(usize(3), cg.len())}/memory.max`), .Ok(v) => v, .Err(_err) => return(usize(0)))).trim();
+      max_text := String.from_bytes(match(read_file_sync(`/sys/fs/cgroup${cg.substring(usize(3), cg.len())}/memory.max`), .Ok(v) => v, .Err(_err) => return(usize(0)))).trim().to_string();
       match(
         max_text.parse(u64).ok(),
         .Some(limit) => {
@@ -4785,7 +4785,7 @@ _report_captured_cc_stderr :: (fn(captured_err : &ArrayList(u8)) -> unit)({
   if(text.len() == usize(0), {
     return(());
   });
-  lines := text.split(String.from("\n"));
+  lines := text.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
   diags := ArrayList(Diagnostic).new();
   raw := String.new();
   (i : usize) = usize(0);
@@ -5161,7 +5161,7 @@ run_compile :: (
       (a_name == "--test-harness") => {
         th_raw := try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
         mut(th) := ArrayList(usize).new();
-        th_parts := th_raw.split(",");
+        th_parts := th_raw.split(",").map(piece => piece.to_string()).collect(ArrayList(String));
         (tpi : usize) = usize(0);
         while(tpi < th_parts.len(), tpi = (tpi + usize(1)), {
           match(
@@ -6280,7 +6280,7 @@ run_compile :: (
   });
   // Arbitrary custom flags (--cflags "a b c").
   if(cflags != "", {
-    parts := cflags.split(" ");
+    parts := cflags.split(" ").map(piece => piece.to_string()).collect(ArrayList(String));
     (ci : usize) = usize(0);
     while(ci < parts.len(), {
       match(
@@ -6982,13 +6982,13 @@ _peak_rss_mb :: (fn() -> usize)(
 );
 _peak_rss_mb_linux :: (fn() -> usize)({
   status := String.from_bytes(match(read_file_sync(String.from("/proc/self/status")), .Ok(v) => v, .Err(_err) => return(usize(0))));
-  lines := status.split(String.from("\n"));
+  lines := status.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
   (li : usize) = usize(0);
   while(li < lines.len(), {
     match(
       lines.get(li).cloned(),
       .Some(line) => if(line.starts_with(String.from("VmHWM:")), {
-        kb := line.substring(usize(6), line.len()).trim().trim_end_matches(String.from("kB")).trim();
+        kb := line.substring(usize(6), line.len()).trim().to_string().trim_end_matches(String.from("kB")).trim().to_string();
         return(match(kb.parse(u64).ok(), .Some(k) => usize(k / u64(1024)), .None => usize(0)));
       }),
       .None => ()
@@ -7000,11 +7000,11 @@ _peak_rss_mb_linux :: (fn() -> usize)({
 /// Linux: field 2 of `/proc/self/statm` is the resident page count.
 _current_rss_mb_linux :: (fn() -> usize)({
   statm_bytes := match(read_file_sync(String.from("/proc/self/statm")), .Ok(v) => v, .Err(_err) => return(usize(0)));
-  fields := String.from_bytes(statm_bytes).split(String.from(" "));
+  fields := String.from_bytes(statm_bytes).split(" ").map(piece => piece.to_string()).collect(ArrayList(String));
   match(
     fields.get(usize(1)).cloned(),
     .Some(resident_pages) => match(
-      resident_pages.trim().parse(u64).ok(),
+      resident_pages.trim().to_string().parse(u64).ok(),
       .Some(pages) => usize((pages * u64(4096)) / u64(1048576)),
       .None => usize(0)
     ),
@@ -7287,7 +7287,7 @@ _test_fork_collect :: (
   _test_fork_unlink(&out_p);
   _test_fork_unlink(&err_p);
   _test_fork_unlink(&res_p);
-  fields := res.trim().split(" ");
+  fields := res.trim().to_string().split(" ").map(piece => piece.to_string()).collect(ArrayList(String));
   passed_v := match(fields.get(usize(0)).cloned(), .Some(s) => s.parse(u64).ok(), .None => Option(u64).None);
   failed_v := match(fields.get(usize(1)).cloned(), .Some(s) => s.parse(u64).ok(), .None => Option(u64).None);
   bailed_s := match(fields.get(usize(2)).cloned(), .Some(s) => s, .None => String.new());
@@ -7753,7 +7753,7 @@ run_test :: (
       sfi = (sfi + usize(1));
       sf_bytes := try(io.await(read(Path.new(sf.as_str()), io)));
       sf_src := String.from_bytes(sf_bytes);
-      sf_lines := sf_src.split("\n");
+      sf_lines := sf_src.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
       (skip_this : bool) = false;
       (sli : usize) = usize(0);
       while((sli < sf_lines.len()) && ((sli < usize(50)) && !skip_this), {
@@ -7793,7 +7793,7 @@ run_test :: (
       wfi = (wfi + usize(1));
       wf_bytes := try(io.await(read(Path.new(wf.as_str()), io)));
       wf_src := String.from_bytes(wf_bytes);
-      wf_lines := wf_src.split("\n");
+      wf_lines := wf_src.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
       (win_skip : bool) = false;
       (wli : usize) = usize(0);
       while((wli < wf_lines.len()) && ((wli < usize(50)) && !win_skip), {
@@ -7857,7 +7857,7 @@ run_test :: (
       nfi = (nfi + usize(1));
       nf_bytes := try(io.await(read(Path.new(nf.as_str()), io)));
       nf_src := String.from_bytes(nf_bytes);
-      nf_lines := nf_src.split("\n");
+      nf_lines := nf_src.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
       (nlv_skip : bool) = false;
       (nli : usize) = usize(0);
       while((nli < nf_lines.len()) && ((nli < usize(50)) && !nlv_skip), {
@@ -8479,7 +8479,7 @@ run_test :: (
               `Memory leak detected:\n${combined}`,
               `Test failed with exit code ${t_status.to_string()}\n${combined}`
             );
-            first_line := match(err_msg.split("\n").get(usize(0)).cloned(), .Some(l) => l, .None => String.from(""));
+            first_line := match(err_msg.split("\n").map(piece => piece.to_string()).collect(ArrayList(String)).get(usize(0)).cloned(), .Some(l) => l, .None => String.from(""));
             if(json_lines, {
               println(`{"event":"test","file":"${_json_escape(file.clone())}","name":"${_json_escape(t.name.clone())}","status":"failed","duration_ms":${test_ms.to_string()},"message":"${_json_escape(first_line.clone())}","output":"${_json_escape(combined.clone())}"}`);
             }, {
@@ -8491,7 +8491,7 @@ run_test :: (
               json_lines,
               (),
               if(verbose, {
-                err_lines := err_msg.split("\n");
+                err_lines := err_msg.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
                 (eli : usize) = usize(0);
                 while(eli < err_lines.len(), {
                   el := match(err_lines.get(eli).cloned(), .Some(l) => l, .None => String.from(""));
@@ -11331,7 +11331,7 @@ yo --version                     显示版本号`
 /// an unknown subcommand (the caller falls back to the top-level usage).
 /// Print each line of `text` indented two spaces (registry examples).
 _print_indented :: (fn(text : &String) -> unit)({
-  parts := text.split(String.from("\n"));
+  parts := text.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
   (i : usize) = usize(0);
   while(i < parts.len(), {
     match(

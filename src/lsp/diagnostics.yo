@@ -155,7 +155,7 @@ _count_carets :: (fn(s : &String) -> usize)({
 /// True iff `l` is the renderer's row line (`NN | source`, `NN` optionally
 /// space-padded to the group's gutter width).
 _is_row_line :: (fn(l : &String) -> bool)({
-  t := l.trim();
+  t := l.trim().to_string();
   bytes := t;
   (i : usize) = usize(0);
   (digits : usize) = usize(0);
@@ -275,7 +275,7 @@ parse_error_text :: (
   fn(err_text : &String, doc_abs : &String, doc_text : &String) -> ArrayList(LspDiag)
 )({
   out := ArrayList(LspDiag).new();
-  lines := err_text.split(String.from("\n"));
+  lines := err_text.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
   // Message accumulator: lines since the last anchor group.
   msg_parts := ArrayList(String).new();
   (li : usize) = usize(0);
@@ -286,11 +286,11 @@ parse_error_text :: (
       .Some(l) => l,
       .None => String.new()
     );
-    trimmed := line.trim();
+    trimmed := line.trim().to_string();
     (handled : bool) = false;
     if(trimmed.starts_with(String.from("--> ")), {
       body := trimmed.substring(usize(4), trimmed.len());
-      segs := body.split(String.from(":"));
+      segs := body.split(":").map(piece => piece.to_string()).collect(ArrayList(String));
       if(segs.len() >= usize(3), {
         col_s := match(
           segs.last().cloned(),
@@ -316,7 +316,7 @@ parse_error_text :: (
                 tail_len := (row_s.len() + col_s.len() + usize(2));
                 a_path := body.substring(usize(0), body.len() - tail_len);
                 header := _strip_severity_prefix(
-                  msg_parts.join("\n").trim()
+                  msg_parts.join("\n").trim().to_string()
                 );
                 message := header.message.clone();
                 if(message.len() > usize(0), {
@@ -335,7 +335,7 @@ parse_error_text :: (
                           .Some(x) => x,
                           .None => String.new()
                         );
-                        if(t0.trim() == String.from("|"), {
+                        if(t0.trim().to_string() == String.from("|"), {
                           k = (k + usize(1));
                           consumed = (consumed + usize(1));
                         });
@@ -357,7 +357,7 @@ parse_error_text :: (
                           .Some(x) => x,
                           .None => String.new()
                         );
-                        t2t := t2.trim();
+                        t2t := t2.trim().to_string();
                         if(t2t.starts_with(String.from("| ")), {
                           cnt := _count_carets(&t2t);
                           if(cnt > usize(0), {
@@ -415,7 +415,7 @@ parse_error_text :: (
   });
   // Nothing anchored (a bare string throw): one whole-message diagnostic at
   // 0:0.
-  if((out.len() == usize(0)) && (err_text.trim().len() > usize(0)), {
+  if((out.len() == usize(0)) && (err_text.trim().to_string().len() > usize(0)), {
     out.push(
       LspDiag(
         row : usize(0),
@@ -423,7 +423,7 @@ parse_error_text :: (
         end_col : usize(1),
         severity : usize(1),
         code : Option(String).None,
-        message : err_text.trim(),
+        message : err_text.trim().to_string(),
         related : ArrayList(RelatedInfo).new()
       )
     );
