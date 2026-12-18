@@ -7214,7 +7214,10 @@ check_decided_requires_for_call :: (
   (ri : usize) = usize(0);
   while(ri < reqs.len(), ri = (ri + usize(1)), {
     req := match(reqs.get(ri).cloned(), .Some(r) => r, .None => continue);
-    if(!requires_is_runtime_checkable(&req, &ctx.expr_info_table) || requires_names_runtime_value(&req, &runtime_names), {
+    // The name test first: it is a walk of the clause, while
+    // `requires_is_runtime_checkable` reads the module's source for each
+    // call head, and most clauses name a run-time parameter.
+    if(requires_names_runtime_value(&req, &runtime_names) || !requires_is_runtime_checkable(&req, &ctx.expr_info_table), {
       continue;
     });
     probe := clone_expr_fresh_ids(&req);
@@ -7267,11 +7270,20 @@ check_decided_requires_for_call :: (
       E_COMPTIME_REQUIRES_FALSE
     );
     notes := ArrayList(Tuple(Token, String)).new();
-    notes.push((ast_expr_token(&req), String.from("the clause is declared here")));
+    notes.push((_clause_start_token(&req), String.from("the clause is declared here")));
     return(.Err(dyn(Box.new(with_notes_at(&err, &notes)))));
   });
   .Ok(())
 });
+/// The first token of the clause `e`: an infix call's token is its
+/// operator, so the walk descends into its left operand.
+_clause_start_token :: (fn(e : &AstExpr) -> Token)(
+  match(
+    e,
+    Rc(.FnCall(_, _, Rc(args), true, _)) => match(args.get(usize(0)), .Some(lhs) => _clause_start_token(lhs), .None => ast_expr_token(e)),
+    _ => ast_expr_token(e)
+  )
+);
 /// The atoms of `e` spelled as one of `names`, each once, in order.
 _collect_clause_names :: (fn(e : &AstExpr, names : &ArrayList(String), out : &mut ArrayList(String)) -> unit)(
   match(
