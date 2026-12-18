@@ -265,7 +265,7 @@ Ranks 1 to 10 are the audit's top ten; N11 to N16 are unranked. "Slot" is the au
 | 10 | N10 | **A static stack bound**: `yo stack-report --max N`, with ADA's `--deny recursion` | SPARK/GNATstack, Zig proposals, `-fstack-usage` | Investigate | 0.4 |
 | - | N11 | `Secret(T)` and constant-time discipline | HACL\*/Low\*, Jasmin, Rust `subtle`/`zeroize` | Investigate | 0.5+ |
 | - | N12 | Lock ranks (deadlock freedom) | Verus/IronSync, Clang thread-safety, lock-level types | Investigate, after N1 | 0.5+ |
-| - | N13 | Scoped projections with an epilogue | Hylo subscripts, Swift `_read`/`_modify` | Investigate only if the `entry` question (`issues/questions/hashmap-entry-has-no-sound-post-v2b-shape.md`) finds no library answer | 0.4+ |
+| - | N13 | Scoped projections with an epilogue | Hylo subscripts, Swift `_read`/`_modify` | Investigate only if the `entry` question (`issues/fixed/hashmap-entry-has-no-sound-post-v2b-shape.md`) finds no library answer | 0.4+ |
 | - | N14 | Half-open ranges `(a ..)`, `(.. b)`, patterns first | Rust, Swift, C# | Investigate (reopens a refusal for indexing, `INDEX_TRAIT.md:370`; VERDICTS-88 keeps the spelling free) | 0.4 |
 | - | N15 | `Wrapping(T)`, `Saturating(T)` | Rust `std::num` | Adopt as std filler | any |
 | - | N16 | Borrowed walk over `Array(T, N)` | Rust | Adopt. Issue: [`borrowed for over an array`](../../issues/2026-12-16-a-borrowed-for-over-an-array-is-e0610-so-an-array-of-move-only-values-has-no-for.md) | 0.3.1 |

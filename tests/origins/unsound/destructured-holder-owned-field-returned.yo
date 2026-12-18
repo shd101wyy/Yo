@@ -1,0 +1,22 @@
+// expect: E0912
+// A consumed holder destructured into its fields: the `&mut` field's referent outlives the call
+// (origin `p`), its OWNED field does not. Returning a reference into the owned field `_k` returns
+// a reference into the callee's frame, which `take` drops on return: heap-use-after-free.
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+long :: (fn() -> String)(String.from("0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz"));
+Ent :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(_m : &mut(String, p), _k : String));
+impl(
+  generic(p : Origin),
+  Ent(p),
+  take : (fn(self : Self) -> &mut(String, p))({
+    { _m, _k } := self;
+    &mut _k
+  })
+);
+main :: (fn() -> unit)({
+  mut(s) := long();
+  r := Ent(s)(_m : &mut s, _k : long()).take();
+  println(`OUT: ${r.clone()}`);
+});
+export(main);

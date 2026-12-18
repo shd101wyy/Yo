@@ -1,17 +1,18 @@
 { HashMap } :: import("std/collections/hash-map");
 { String } :: import("std/string");
-Ent :: (fn(comptime(K) : Type, comptime(V) : Type, comptime(p) : Origin) -> comptime(Type))(
+Ent :: (fn(comptime(K) : Type, comptime(V) : Type, comptime(p) : Origin, where(K <: (Eq(K), Hash))) -> comptime(Type))(
   struct(_map : &mut(HashMap(K, V), p), _key : K)
 );
 impl(
   generic(K : Type, V : Type, p : Origin),
-  where(K <: (Hash, Eq(K), Clone)),
+  where(K <: (Hash, Eq(K))),
   Ent(K, V, p),
-  or_insert : (fn(sink(self) : Self, default : V) -> &mut(V, p))(
-    &mut self._map.*.get_or_insert(&self._key, default).*
-  )
+  or_insert : (fn(self : Self, default : V) -> &mut(V, p))({
+    { _map, _key } := self;
+    &mut _map.entry(_key).or_insert(default).*
+  })
 );
-entry2 :: (fn(generic(K : Type, V : Type), m : &mut HashMap(K, V), key : K) -> Ent(K, V, m))(
+entry2 :: (fn(generic(K : Type, V : Type), m : &mut HashMap(K, V), key : K, where(K <: (Hash, Eq(K)))) -> Ent(K, V, m))(
   Ent(K, V, m)(_map : m, _key : key)
 );
 main :: (fn() -> unit)({
@@ -19,5 +20,6 @@ main :: (fn() -> unit)({
   e := entry2(&mut m, `a`);
   r := e.or_insert(i32(1));
   r.* = (r.* + i32(5));
+  assert(m.get("a").unwrap().* == i32(6), "written");
 });
 export(main);
