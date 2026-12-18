@@ -73,10 +73,10 @@ _c_len_3 :: (fn(xs : &ArrayList(usize)) -> usize)(xs.len());
 _c_len_4 :: (fn(xs : &ArrayList(PendingDef)) -> usize)(xs.len());
 /// `ArrayList(ImplInFlight)` (2 uses)
 _c_len_5 :: (fn(xs : &ArrayList(ImplInFlight)) -> usize)(xs.len());
-/// (seed window) Concrete key/value variants of refcell.yo's
-/// `cell_map_keys_cloned`/`cell_map_values_cloned` for the `.into_iter()`
-/// chains: a fn value generic over K re-spells K's bounds and the
-/// IntoIterator lookup fails on it (see refcell.yo's filler block).
+/// (seed window) A concrete key/value filler for the `.into_iter()` chains
+/// rather than one generic over K: a fn value generic over K re-spells K's
+/// bounds and the IntoIterator lookup fails on it (see refcell.yo's filler
+/// block).
 _finished_walk_values :: (fn(m : &HashMap(String, ModuleWalk)) -> ArrayList(ModuleWalk))(m.values().cloned().collect(ArrayList(ModuleWalk)));
 _def_dep_keys :: (fn(m : &HashMap(String, HashSet(String))) -> ArrayList(String))(m.keys().cloned().collect(ArrayList(String)));
 _module_ordered_read_keys :: (fn(m : &HashMap(String, HashMap(String, HashSet(String)))) -> ArrayList(String))(m.keys().cloned().collect(ArrayList(String)));
@@ -777,34 +777,6 @@ get_type_call_result :: (fn(ftc : &FunctionToCall) -> Option(TypeCallResult))(
     &ftc.result,
     .TypeResult(r) => Option(TypeCallResult).Some(r.clone()),
     _ => Option(TypeCallResult).None
-  )
-);
-get_module_type_call_result :: (fn(ftc : &FunctionToCall) -> Option(ModuleTypeCallResult))(
-  match(
-    &ftc.result,
-    .ModuleTypeResult(r) => Option(ModuleTypeCallResult).Some(r.clone()),
-    _ => Option(ModuleTypeCallResult).None
-  )
-);
-get_trait_type_call_result :: (fn(ftc : &FunctionToCall) -> Option(TraitTypeCallResult))(
-  match(
-    &ftc.result,
-    .TraitTypeResult(r) => Option(TraitTypeCallResult).Some(r.clone()),
-    _ => Option(TraitTypeCallResult).None
-  )
-);
-get_index_call_result :: (fn(ftc : &FunctionToCall) -> Option(IndexCallResult))(
-  match(
-    &ftc.result,
-    .IndexResult(r) => Option(IndexCallResult).Some(r.clone()),
-    _ => Option(IndexCallResult).None
-  )
-);
-get_pointer_type_call_result :: (fn(ftc : &FunctionToCall) -> Option(PointerTypeCallResult))(
-  match(
-    &ftc.result,
-    .PointerTypeResult(r) => Option(PointerTypeCallResult).Some(r.clone()),
-    _ => Option(PointerTypeCallResult).None
   )
 );
 // ---------------------------------------------------------------------------
@@ -1738,10 +1710,6 @@ stored_def_count :: (fn(module_path : &String) -> Option(usize))(
 /// are rendering-based (whitespace- and comment-insensitive).
 def_key :: (fn(module_path : &String, index : usize, name : &String) -> String)(
   `${module_path}#${index.to_string()}#${name}`
-);
-/// The key of `def` in `walk`.
-walk_def_key :: (fn(walk : &ModuleWalk, def : &PendingDef) -> String)(
-  def_key(&walk.*.*.module_path, def.*.*.index, &def.*.*.name)
 );
 /// Record that the definition currently being evaluated (the forcing-stack
 /// top) depends on `dependee`. A no-op when nothing is being forced (an
@@ -3914,10 +3882,6 @@ impl_in_flight_field_clone_at :: (fn(index : usize, field_idx : usize) -> Option
 impl_in_flight_field_phase_a_at :: (fn(index : usize, field_idx : usize) -> bool)(
   g_impls_in_flight.with(xs => ((index < xs.len()) && (field_idx < xs(index).fields.len()) && xs(index).fields(field_idx).phase_a_registered))
 );
-/// The entry's live env.
-impl_in_flight_env_at :: (fn(index : usize) -> Environment)(
-  g_impls_in_flight.with(xs => Rc.clone(xs(index).env))
-);
 /// A copy of the entry's evaluation context.
 impl_in_flight_ctx_copy_at :: (fn(index : usize) -> Option(EvalContext))(
   g_impls_in_flight.with(
@@ -3969,17 +3933,6 @@ _in_flight_env_at :: (fn(index : usize) -> Environment)(
     true => new_environment(Rc.new(String.from("<no impl in flight>")))
   )
 );
-/// Persist the in-flight entry's env at `index` (the re-stamp sites inside
-/// the field evaluators replace `st.env` on their working copy; this puts the
-/// new binding back where the hook and the field loop read it).
-_persist_in_flight_env_at :: (fn(index : usize, env : &Environment) -> unit)({
-  env_own := Rc.clone(env);
-  g_impls_in_flight.with_mut({ env_own, index }(xs) => {
-    mut(rec) := xs(index).clone();
-    rec.env = env_own;
-    xs(index) = rec;
-  });
-});
 truncate_impls_in_flight :: (fn(depth : usize) -> unit)({
   while(g_impls_in_flight.with(_c_len_5) > depth, {
     g_impls_in_flight.with_mut(xs => xs.pop());
@@ -4437,10 +4390,6 @@ export(
   FunctionToCall,
   get_function_call_result,
   get_type_call_result,
-  get_module_type_call_result,
-  get_trait_type_call_result,
-  get_index_call_result,
-  get_pointer_type_call_result,
   track_variable_usage,
   track_variable_usage_resolved,
   set_rerun_pending_def_evals_fn,
@@ -4534,7 +4483,6 @@ export(
   sync_in_flight_ctx_at,
   _mutate_impl_in_flight_at,
   _in_flight_env_at,
-  _persist_in_flight_env_at,
   make_impl_pending_field,
   impl_direct_field_at,
   impl_direct_field_index_at,

@@ -30,15 +30,11 @@ pragma(Pragma.AllowUnsafe);
 { Duration } :: import("std/time/duration");
 { tls_available } :: import("std/crypto/tls");
 {
-  FileType,
   create_dir_all,
   read_dir,
-  remove_dir,
-  remove_file,
   rename
 } :: import("std/fs/dir");
 { remove_dir_all } :: import("std/fs/walker");
-{ copy } :: import("std/fs/file");
 { TempDir } :: import("std/fs/temp");
 {
   host_target,
@@ -54,7 +50,6 @@ pragma(Pragma.AllowUnsafe);
   get_version_cache_dir,
   get_install_versions_dir,
   get_install_version_dir,
-  install_tag_dir_name,
   version_of_install_dir_name
 } :: import("./cache.yo");
 { yo_github_repo, yo_releases_download_url } :: import("./version.yo");
@@ -307,35 +302,6 @@ is_version_cached :: (
     });
     version_dir := get_version_cache_dir(&owned_version);
     e.await(exists(Path.new(cached_binary_path(&version_dir).as_str()), e))
-  })
-});
-/// Resolve the directory holding `version`, preferring a script-installed copy
-/// over a downloaded one. `.None` when neither exists.
-resolve_version_dir :: (
-  fn(
-    version : &String,
-    io : Io
-  ) -> Impl(Future(Option(String)))
-)({
-  owned_version := version.clone();
-  io.async((e : Io) => {
-    // Both awaits hoisted for the same reason as `is_version_cached` above:
-    // no `io.await` in a cond condition or a later branch.
-    inst_dir := match(
-      get_install_version_dir(owned_version.clone()),
-      .Some(d) => d,
-      .None => _never_path()
-    );
-    inst_found := e.await(exists(Path.new(cached_binary_path(inst_dir.clone()).as_str()), e));
-    if(inst_found, {
-      return(Option(String).Some(inst_dir));
-    });
-    cached := get_version_cache_dir(&owned_version);
-    cached_found := e.await(exists(Path.new(cached_binary_path(cached.clone()).as_str()), e));
-    if(cached_found, {
-      return(Option(String).Some(cached));
-    });
-    Option(String).None
   })
 });
 /// Is `name` already in `xs`? Used to de-duplicate a version that exists in
@@ -908,16 +874,12 @@ write_latest_release :: (fn(r : &LatestRelease, io : Io) -> Impl(Future(Result(u
     .Ok(())
   })
 });
-// ---------------------------------------------------------------------------
-// Exports
-// ---------------------------------------------------------------------------
 export(
   compare_semver,
   cached_binary_path,
   host_bundle_name,
   host_bundle_triple_name,
   is_version_cached,
-  resolve_version_dir,
   list_cached_versions,
   clean_version_cache,
   download_version,

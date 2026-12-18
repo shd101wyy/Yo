@@ -20,7 +20,7 @@ test("Test description", {
 });
 
 // Io is implicitly available via `io` in all test bodies
-test("With effects", {
+test("With io", {
   io.await(sleep(u64(1000), io));
 });
 ```

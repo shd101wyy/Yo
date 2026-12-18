@@ -385,8 +385,6 @@ BF_YO_PTR_GT :: "__yo_ptr_gt";
 BF_YO_PTR_GTE :: "__yo_ptr_gte";
 BF_YO_PTR_READ :: "__yo_ptr_read";
 BF_YO_PTR_WRITE :: "__yo_ptr_write";
-BF_YO_SLICE_LEN :: "__yo_slice_len";
-BF_YO_SLICE_PTR :: "__yo_slice_ptr";
 // `str` builtins
 BF_YO_STR_FROM_RAW_PARTS :: "__yo_str_from_raw_parts";
 BF_YO_STR_LEN :: "__yo_str_len";
@@ -401,7 +399,6 @@ BF_YO_ARRAY_INDEX :: "__yo_array_index";
 BF_YO_MAYBE_UNINIT_ASSUME_INIT :: "__yo_maybe_uninit_assume_init";
 BF_YO_AS :: "__yo_as";
 // Metadata-aware inline builtins (require expr.$.type)
-BF_YO_SLICE_NEW :: "__yo_slice_new";
 BF_YO_MAYBE_UNINIT_NEW :: "__yo_maybe_uninit_new";
 BF_YO_MAYBE_UNINIT_AS_PTR :: "__yo_maybe_uninit_as_ptr";
 // Comptime list builtins
@@ -692,9 +689,8 @@ builtin_call_head_names :: (fn() -> ArrayList(String))({
   names.push(String.from(BK_RETURN));
   names.push(String.from(BK_BREAK));
   names.push(String.from(BK_CONTINUE));
-  // The mutation summary's pure-structure heads.
+  // The mutation summary's pure-structure head.
   names.push(String.from("clone"));
-  names.push(String.from("as"));
   names
 });
 (g_builtin_call_heads : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
@@ -1541,25 +1537,6 @@ ast_expr_is_atom_of :: (fn(e : &AstExpr, value : &(str, static)) -> bool)(
     Rc(.FnCall(_, _, _, _, _)) => false
   )
 );
-/// True if `e` is an Atom whose token value is found in `values`.
-ast_expr_is_atom_of_any :: (fn(e : &AstExpr, values : &ArrayList(&(str, static))) -> bool)(
-  match(
-    e,
-    Rc(.Atom(_, tok)) => {
-      n := values.len();
-      i := usize(0);
-      while(i < n, {
-        v := values(i);
-        if(tok.*.*.value.* == v, {
-          return(true);
-        });
-        i = (i + usize(1));
-      });
-      false
-    },
-    Rc(.FnCall(_, _, _, _, _)) => false
-  )
-);
 /// True if `e` is a FnCall whose func is an Atom equal to `func_name`,
 /// and whose argument count equals `arg_count` (if `.Some`).
 ast_expr_is_fn_call_of :: (fn(e : &AstExpr, func_name : &(str, static), arg_count : Option(usize)) -> bool)(
@@ -1790,82 +1767,6 @@ ast_place_text :: (fn(e : &AstExpr) -> String)(
     )
   )
 );
-/// True if `e` is a FnCall whose func is an Atom found in `func_names`,
-/// and whose argument count equals `arg_count` (if `.Some`).
-ast_expr_is_fn_call_of_any :: (fn(e : &AstExpr, func_names : &ArrayList(&(str, static)), arg_count : Option(usize)) -> bool)(
-  match(
-    e,
-    Rc(.Atom(_, _)) => false,
-    Rc(.FnCall(_, func_box, Rc(args), _, _)) => {
-      func_name_in_list := match(
-        func_box,
-        Rc(.Atom(_, tok)) => {
-          n := func_names.len();
-          i := usize(0);
-          found := false;
-          while(i < n, {
-            v := func_names(i);
-            if(tok.*.*.value.* == v, {
-              found = true;
-              return(found);
-            });
-            i = (i + usize(1));
-          });
-          found
-        },
-        Rc(.FnCall(_, _, _, _, _)) => false
-      );
-      if(!func_name_in_list, {
-        return(false);
-      });
-      count_ok := match(
-        arg_count,
-        .None => true,
-        .Some(n) => (args.len() == n)
-      );
-      count_ok
-    }
-  )
-);
-/// Structural equality for two AstExpr nodes.
-/// Atoms are equal if their token values are equal.
-/// FnCalls are equal if their func and all args are recursively equal.
-///
-///
-exprs_are_equal :: (fn(e1 : &AstExpr, e2 : &AstExpr) -> bool)(
-  match(
-    e1,
-    Rc(.Atom(_, tok1)) => match(
-      e2,
-      Rc(.Atom(_, tok2)) => (tok1.*.*.value.* == tok2.*.*.value.*),
-      Rc(.FnCall(_, _, _, _, _)) => false
-    ),
-    Rc(.FnCall(_, func1, Rc(args1), _, _)) => match(
-      e2,
-      Rc(.Atom(_, _)) => false,
-      Rc(.FnCall(_, func2, Rc(args2), _, _)) => {
-        if(!recur(&func1.*, &func2.*), {
-          return(false);
-        });
-        n1 := args1.len();
-        n2 := args2.len();
-        if(n1 != n2, {
-          return(false);
-        });
-        i := usize(0);
-        while(i < n1, {
-          a1 := match(args1.get(i).cloned(), .Some(a) => a, .None => make_err_expr());
-          a2 := match(args2.get(i).cloned(), .Some(a) => a, .None => make_err_expr());
-          if(!recur(&a1, &a2), {
-            return(false);
-          });
-          i = (i + usize(1));
-        });
-        true
-      }
-    )
-  )
-);
 // ---------------------------------------------------------------------------
 // Expr traversal helpers
 // ---------------------------------------------------------------------------
@@ -1913,11 +1814,11 @@ export(BF_YO_OP_BIT_COMPLEMENT, BF_YO_OP_BIT_LEFT_SHIFT, BF_YO_OP_BIT_RIGHT_SHIF
 export(BF_YO_NOOP, BF_YO_RETURN_SELF, BF_YO_MS_SLEEP);
 export(BF_YO_PTR_ADD, BF_YO_PTR_SUB, BF_YO_PTR_DIFF);
 export(BF_YO_PTR_EQ, BF_YO_PTR_NEQ, BF_YO_PTR_LT, BF_YO_PTR_LTE, BF_YO_PTR_GT, BF_YO_PTR_GTE, BF_YO_PTR_READ, BF_YO_PTR_WRITE);
-export(BF_YO_SLICE_LEN, BF_YO_SLICE_PTR);
+
 export(BF_YO_STR_FROM_RAW_PARTS, BF_YO_STR_LEN, BF_YO_STR_PTR, BF_YO_STR_BYTE);
 export(BF_YO_GETRANDOM, BF_YO_ARC4RANDOM_BUF, BF_YO_BCRYPT_GEN_RANDOM, BF_YO_GETENTROPY, BF_YO_ERRNO);
 export(BF_YO_ARRAY_INDEX, BF_YO_MAYBE_UNINIT_ASSUME_INIT);
-export(BF_YO_AS, BF_YO_SLICE_NEW, BF_YO_MAYBE_UNINIT_NEW, BF_YO_MAYBE_UNINIT_AS_PTR);
+export(BF_YO_AS, BF_YO_MAYBE_UNINIT_NEW, BF_YO_MAYBE_UNINIT_AS_PTR);
 export(BF_YO_COMPTIME_LIST_CAR, BF_YO_COMPTIME_LIST_CDR, BF_YO_COMPTIME_LIST_CONS);
 export(BF_YO_COMPTIME_LIST_APPEND, BF_YO_COMPTIME_LIST_LENGTH, BF_YO_COMPTIME_LIST_ELEMENT_TYPE);
 export(BF_YO_COMPTIME_LIST_GET, BF_YO_COMPTIME_LIST_INDEX, BF_YO_COMPTIME_LIST_INDEX_RANGE);
@@ -1973,69 +1874,6 @@ expect_expr_to_be_fn_call_of :: (
             format_error_message(
               ast_expr_token(expr),
               `Expected function call of "${String.from(func_name)}", got:\n${ast_expr_to_string(expr)}`
-            )
-          )
-        )
-      )
-    );
-  });
-  match(
-    arg_count,
-    .Some(n) => {
-      actual := match(
-        expr,
-        Rc(.FnCall(_, _, Rc(args), _, _)) => args.len(),
-        _ => usize(0)
-      );
-      if(actual != n, {
-        return(
-          .Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(expr),
-                  `Expected ${n.to_string()} arguments, got ${actual.to_string()}:\n${ast_expr_to_string(expr)}`
-                )
-              )
-            )
-          )
-        );
-      });
-      .Ok(())
-    },
-    .None => .Ok(())
-  )
-});
-/// Throws if `expr` is not a FnCall of one of `func_names` with an optional exact `arg_count`.
-expect_expr_to_be_fn_call_of_any :: (
-  fn(
-    expr : &AstExpr,
-    func_names : &ArrayList(&(str, static)),
-    arg_count : Option(usize)
-  ) -> Result(unit, AnyError)
-)({
-  if(!ast_expr_is_fn_call(expr), {
-    return(
-      .Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(expr),
-              `Expected function call, got atom:\n${ast_expr_to_string(expr)}`
-            )
-          )
-        )
-      )
-    );
-  });
-  if(!ast_expr_is_fn_call_of_any(expr, func_names, .None), {
-    return(
-      .Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(expr),
-              `Expected function call of one of the expected names, got:\n${ast_expr_to_string(expr)}`
             )
           )
         )
@@ -3599,12 +3437,12 @@ desugar_program_if_calls :: (fn(program : &ArrayList(AstExpr)) -> ArrayList(AstE
   });
   out
 });
-export(ast_expr_is_atom_of, ast_expr_is_atom_of_any);
-export(ast_expr_is_fn_call_of, ast_expr_is_fn_call_of_any);
+export(ast_expr_is_atom_of);
+export(ast_expr_is_fn_call_of);
 export(ast_call_args_unmarked, io_call_args, ast_expr_is_size_of_call, ast_expr_is_align_of_call, ast_expr_is_type_of_call, ast_expr_is_type_id_call, ast_expr_is_address_of_call, ast_expr_is_inout_mode_call, ast_expr_is_old_mode_spelling, old_mode_spelling_message, deleted_mode_spelling_error, reject_old_mode_spelling, ast_place_text, ast_expr_strip_borrow_marker, ast_expr_strip_unsafe, ast_expr_is_capture_mode_entry, ast_expr_is_capture_list_params, ast_expr_is_local_borrow_mode_call);
 export(desugar_if_calls, desugar_program_if_calls);
-export(exprs_are_equal);
-export(expect_expr_to_be_fn_call_of, expect_expr_to_be_fn_call_of_any);
+
+export(expect_expr_to_be_fn_call_of);
 export(is_function_boundary_arrow);
 export(alloc_global_expr_id, next_global_expr_id, clone_expr_fresh_ids, cloned_expr_node_count, note_rewritten_node, note_rewritten_node_as, ast_call_is_deref_read, note_owner_deref, owner_deref_object, make_owner_deref_call, ast_rewritten_node, ast_rewritten_view);
 /// Wrap `body` in a synthetic `begin(body)` call when it is not already a

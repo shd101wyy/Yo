@@ -2,7 +2,6 @@
 //!
 //! Key functions:
 //!   - `_get_or_create_some_ty_for_trait` — resolves or creates a SomeType for a where-clause LHS
-//!   - `_apply_single_constraint_for_trait` — applies one where-clause constraint (for retry)
 //!   - `_parse_trait_where_clauses` — bulk where-clause parsing with pending retry support
 //!   - `_evaluate_trait_field` — evaluates one trait field expression
 //!   - `evaluate_trait_type` — main entry point (exported)
@@ -50,8 +49,8 @@ import("std/fmt");
 { EvalContext, ExpectedTypeCtx, InheritedContract } :: import("../context.yo");
 { inherited_contract_for } :: import("../builtins/contracts.yo");
 { EvalValue, EvalValueNode, create_type_value, create_unknown_val, is_type_value } :: import("../../value.yo");
-{ TypeValue, TypeValueNode, trait_t_body, shared_list, no_types, no_labels, t_slot_pointee, t_maybe_sized_kind } :: import("../../types/definitions.yo");
-{ t_some_t, t_some_t_of_kind, generate_some_type_id } :: import("../../types/creators.yo");
+{ TypeValue, TypeValueNode, trait_t_body, no_types, no_labels, t_slot_pointee, t_maybe_sized_kind } :: import("../../types/definitions.yo");
+{ t_some_t, t_some_t_of_kind } :: import("../../types/creators.yo");
 { is_some_type, is_trait_type, is_function_type, is_type_kind } :: import("../../types/guards.yo");
 { type_of_type } :: import("../../types/hierarchy.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
@@ -279,96 +278,6 @@ _lhs_should_defer_for_pending :: (
   });
   // `Self.X` and any other property/call shape — defer.
   true
-});
-// ---------------------------------------------------------------------------
-// _apply_single_constraint_for_trait
-// ---------------------------------------------------------------------------
-/// Apply a single where-clause constraint (used for pending retry).
-/// Returns true on success, false if evaluation failed (enabling caller to skip).
-_apply_single_constraint_for_trait :: (
-  fn(
-    lhs_expr : &AstExpr,
-    trait_expr : &AstExpr,
-    self_type : &TypeValue,
-    trait_ty : &TypeValue,
-    env_mut : &Environment,
-    ctx : &mut EvalContext
-  ) -> Result(bool, AnyError)
-)({
-  // Check if negated
-  (is_negated : bool) = false;
-  (unwrapped_te : AstExpr) = Rc.clone(trait_expr.*);
-  if(ast_expr_is_fn_call_of(trait_expr, "!", .Some(usize(1))), {
-    is_negated = true;
-    unwrapped_te = match(
-      _fn_call_args(trait_expr).get(usize(0)).cloned(),
-      .Some(a) => a,
-      .None => Rc.clone(trait_expr.*)
-    );
-  });
-  // Resolve LHS (a hard failure: returned with `try`).
-  // The given/using soft-failure pattern generated incomplete C calls.
-  (resolved_opt : Option(_SomeTyResolvedResult)) = Option(_SomeTyResolvedResult).None;
-  resolved := try(_get_or_create_some_ty_for_trait(lhs_expr, self_type, env_mut, ctx));
-  resolved_opt = .Some(resolved);
-  res := match(
-    resolved_opt,
-    .Some(r) => r.clone(),
-    .None => {
-      return(.Ok(false));
-    }
-  );
-  // Evaluate trait expression (a hard failure: returned with `try`).
-  (trait_ty2 : TypeValue) = Rc.new(TypeValueNode.Unit);
-  old_self_type := ctx.self_type.clone();
-  ctx.self_type = .Some(Rc.clone(self_type));
-  evaluated_te := try(evaluate_expression_raw(&unwrapped_te, env_mut, ctx));
-  ctx.self_type = old_self_type;
-  te_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_te));
-  te_info := match(
-    te_info_opt,
-    .Some(i) => Rc.clone(i),
-    .None => {
-      return(.Ok(false));
-    }
-  );
-  if(!is_type_value(&te_info.value()), {
-    return(.Ok(false));
-  });
-  env_adopt(&env_mut.*, &te_info.env());
-  trait_ty2 = match(
-    te_info.value(),
-    .Some(v) => match(v, Rc(.TypeVal(b)) => Rc.clone(b), _ => Rc.new(TypeValueNode.Unit)),
-    .None => Rc.new(TypeValueNode.Unit)
-  );
-  if(!is_trait_type(&trait_ty2), {
-    // Hard error — we got a value but it's not a trait
-    // (soft failure is only for eval errors, not type errors)
-    return(.Ok(false));
-  });
-  if(_trait_has_receiver(&trait_ty2), {
-    return(.Ok(false));
-  });
-  // If this is the Self type, record constraint on the trait type's self_constraints
-  if(res.is_self, {
-    match(
-      trait_ty,
-      Rc(.TraitT(_, sc_body, _, _, _, _)) => {
-        sc_trait := Rc.clone(trait_ty2);
-        sc_body.*.*.with_mut({ sc_trait : Rc.clone(sc_trait), is_negated }(b) => {
-          if(is_negated, {
-            b.neg_self_constraints.push(sc_trait);
-          }, {
-            b.self_constraints.push(sc_trait);
-          });
-        });
-      },
-      _ => ()
-    );
-  });
-  // Add constraint to SomeT's required/negative trait lists
-  _add_where_clause_constraint(&res.some_ty, &trait_ty2, is_negated);
-  .Ok(true)
 });
 // ---------------------------------------------------------------------------
 // _parse_trait_where_clauses

@@ -268,7 +268,7 @@ ForallParamInfo :: struct(
 
 ### ImplicitParamInfo
 
-Using/effect parameter:
+An implicit (`using(...)`) parameter:
 
 ```yo
 ImplicitParamInfo :: struct(

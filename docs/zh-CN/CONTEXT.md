@@ -25,7 +25,7 @@ yo context --doc MEMORY_SAFETY               # 某本手册，本版本的副本
   其余 `{ ... }` 都是块），
 - 无运算符优先级的规则（每个中缀链都要加括号），
 - 控制流（`cond`、`match`、`if`）、模式匹配、trait、impl、derive，
-- 所有权、失败处理（`Option`/`Result`/异常）、异步与效应，
+- 所有权、失败处理（`Option`/`Result` 与 `try`）、异步与能力，
 - 工具链循环（每次编辑后运行 `yo check`，`yo test`，`yo fmt`）。
 
 它刻意**不包含任何 API 列表**。API 每个版本都在变，上下文包不能随之过时；API

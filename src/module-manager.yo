@@ -55,7 +55,6 @@ env_mod :: import("std/env");
   stored_def_count,
   classify_pending_def,
   PendingDef,
-  ModuleWalk,
   def_key,
   def_key_module,
   def_key_index,
@@ -72,9 +71,7 @@ env_mod :: import("std/env");
 { register_evaluate_expression, evaluator_deadline_tripped, evaluator_deadline_message } :: import("./evaluator/exprs/dispatch.yo");
 { evaluate_anonymous_module_begin_exprs } :: import("./evaluator/values/anonymous-module.yo");
 {
-  resolve_module_path,
   resolve_module_path_ex,
-  ModuleResolveResult,
   _build_module_val_from_env,
   set_import_root,
   set_import_unavailable,
@@ -108,7 +105,7 @@ env_mod :: import("std/env");
 { get_func_type } :: import("./function-value.yo");
 { is_unit_type } :: import("./types/guards.yo");
 { t_unit, clear_type_binding_names } :: import("./types/creators.yo");
-{ emit_rendered_text, emit_chatter, E_UNBOXED_AWAIT_CYCLE, Span, Diagnostic, take_deferred_errors } :: import("./diagnostics.yo");
+{ emit_chatter, E_UNBOXED_AWAIT_CYCLE, Span, Diagnostic, take_deferred_errors } :: import("./diagnostics.yo");
 { RefCell } :: import("std/sync/refcell");
 /// (seed window) Concrete variants of refcell.yo's fillers: a fn value
 /// generic over its element keeps the variable abstract through the slot, so
@@ -2595,13 +2592,6 @@ demand_load_module :: (fn(path : &String) -> LoadModuleResult)({
   );
   load_module_from_cache(path)
 });
-/// The demand loader, for assigning to `ctx.load_module`. Sits AFTER
-/// `demand_load_module` on purpose: forcing the loader from higher up would
-/// trial-evaluate the helpers it calls before the runtime globals they read
-/// (`g_open_doc_paths`, …) are bound — the E0906 ordered-statement rule.
-mm_demand_loader :: (fn() -> Option((fn(path : &String) -> LoadModuleResult)))(
-  Option((fn(path : &String) -> LoadModuleResult)).Some(demand_load_module)
-);
 // ---------------------------------------------------------------------------
 // Loading a file
 // ---------------------------------------------------------------------------
@@ -3255,7 +3245,6 @@ export(
   set_imports_file_override,
   get_imports_file_override,
   mm_set_loader_context,
-  mm_demand_loader,
   mm_prelude_env,
   mm_has_prelude_env,
   mm_clear_prelude_env,
