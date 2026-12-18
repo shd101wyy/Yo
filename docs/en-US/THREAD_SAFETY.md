@@ -85,7 +85,10 @@ every such claim auditable. The rule covers every impl form: a generic impl
 `Mutex(T)`, `RawMutex`, `RwLock(T)`, `Condvar`, `Barrier`, `Semaphore`, `WaitGroup`, `Once`,
 `OnceLock(T)` and the `Atomic*` types are move-only values, as in Rust. Their state (the OS
 primitive, the C11 atomic, the protected data) lives in a private `Box`, and every method takes
-`self : &Self`: the type mutates its own interior. A copy that would leave two owners is E0901.
+`self : &Self`: the type mutates its own interior. The protected data of `Mutex(T)`, `RwLock(T)`
+and `OnceLock(T)` sits inside an `UnsafeCell`, the interior-mutability primitive the compiler
+recognizes (`MEMORY_SAFETY.md`); a `Send` type holding a reference there is walled (E0909).
+A copy that would leave two owners is E0901.
 Threads share one through an `Arc` (`Arc(Mutex(T))`, `Arc(AtomicUsize)`): create it with
 `Arc.new(...)`, give each sharer its own `Arc.clone(...)`, and capture that clone by value in
 the thread's closure. `mine.*` names the shared value, and its `&Self` receiver borrows it:

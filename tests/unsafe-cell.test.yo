@@ -7,12 +7,18 @@
 //!   address, never a copy, for a method receiver, a free function's
 //!   parameter, a generic one and a closure's.
 //! - An origin under an `UnsafeCell` payload is walled (E0909) wherever the
-//!   cell stands: bare, in a `Box`, in a user struct. `RefCell`, `Cell` and
-//!   async `Mutex` are built on it, so they are walled through it.
+//!   cell stands: bare, in a `Box`, in a user struct, in an enum's variant
+//!   payload, in an array element. `RefCell`, `Cell`, sync `Mutex`, `RwLock`,
+//!   `OnceLock` and async `Mutex` are built on it, so they are walled through
+//!   it.
 pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
 { Cell } :: import("std/sync/cell");
 { RefCell } :: import("std/sync/refcell");
+{ Mutex } :: import("std/sync/mutex");
+{ RwLock } :: import("std/sync/rwlock");
+{ OnceLock } :: import("std/sync/once");
+{ yield_now } :: import("std/async/waker");
 
 /// A user cell: its state is an inline `UnsafeCell`, written through `&self`.
 _UcCounter :: struct(_n : UnsafeCell(i32), tag : i32);
@@ -32,6 +38,43 @@ _uc_bump_twice :: (fn(c : &_UcCounter) -> unit)({
 _uc_store :: (fn(generic(T : Type), c : &UnsafeCell(T), v : T, where(T <: Copy)) -> unit)({
   unsafe(consume(c.get().* = v));
 });
+_UcBump :: trait(
+  bump : (fn(self : &Self) -> unit),
+  count : (fn(self : &Self) -> i32)
+);
+impl(
+  _UcCounter,
+  _UcBump(
+    bump : (fn(self : &Self) -> unit)({
+      self.bump();
+    }),
+    count : (fn(self : &Self) -> i32)(self.count())
+  )
+);
+impl(
+  UnsafeCell(i32),
+  _UcBump(
+    bump : (fn(self : &Self) -> unit)({
+      p := self.get();
+      unsafe(consume(p.* = (p.* + i32(1))));
+    }),
+    count : (fn(self : &Self) -> i32)(unsafe(self.get().*))
+  )
+);
+/// A bare type parameter with a trait bound: `c.bump()` through `T` reaches
+/// `T`'s own `&self` method, which writes the cell.
+_uc_bump_generic :: (fn(generic(T : Type), c : &T, where(T <: _UcBump)) -> unit)({
+  c.bump();
+  c.bump();
+});
+/// The ABI rule is per specialization: the parameter slot is `&U` with `U` an
+/// unresolved type variable when `fn_param_is_ptr_borrow` reads the generic
+/// definition, and resolved when the body is specialized. Both `U :=
+/// _UcCounter` and `U := UnsafeCell(i32)` hold an `UnsafeCell` inline, so both
+/// calls must pass the caller's address, not a copy.
+_uc_type_var_bump :: (fn(generic(U : Type), s : &U, where(U <: _UcBump)) -> unit)({
+  s.bump();
+});
 
 test("a write through get reaches the cell", {
   c := UnsafeCell.new(i32(1));
@@ -50,6 +93,121 @@ test("a receiver holding an UnsafeCell is the caller's place", {
   assert(c.count() == i32(5), "every bump reached the one counter");
   assert(c.tag == i32(7), "the other field is untouched");
 });
+test("a bare type parameter with a trait bound calls through the cell", {
+  c := _UcCounter.new(i32(0));
+  _uc_bump_generic(&c);
+  assert(c.count() == i32(2), "both trait calls wrote the caller's cell");
+});
+// A generic struct type parameter holding the cell: `Pair(A, B)`'s field `a`
+// is the type parameter `A`, and a method's `&Self` receiver reaches it.
+_uc_pair :: (fn(comptime(A) : Type, comptime(B) : Type) -> comptime(Type))(struct(a : A, b : B));
+impl(
+  generic(A : Type, B : Type),
+  where(A <: _UcBump),
+  _uc_pair(A, B),
+  touch : (fn(self : &Self) -> unit)({
+    self.a.bump();
+    self.a.bump();
+  }),
+  read_a : (fn(self : &Self) -> i32)(self.a.count())
+);
+test("an unresolved &U parameter specializes to the caller's place", {
+  c := _UcCounter.new(i32(0));
+  _uc_type_var_bump(&c);
+  assert(c.count() == i32(1), "U := _UcCounter writes the caller's cell");
+  cell := UnsafeCell.new(i32(0));
+  _uc_type_var_bump(&cell);
+  assert(cell.into_inner() == i32(1), "U := UnsafeCell(i32) writes the caller's cell");
+});
+test("a generic struct method's Self reaches a cell behind a type parameter", {
+  p := _uc_pair(_UcCounter, i32)(a : _UcCounter.new(i32(0)), b : i32(3));
+  p.touch();
+  assert(p.read_a() == i32(2), "both trait calls on the field wrote the caller's cell");
+  assert(p.b == i32(3), "the other field is untouched");
+});
+// Composite pointees passed as `&`: the `UnsafeCell` is in the caller's own
+// storage inside an array element, a tuple field, or an enum variant payload.
+_uc_arr_bump :: (fn(xs : &Array(_UcCounter, 2)) -> unit)({
+  xs(usize(0)).bump();
+});
+_uc_tup_bump :: (fn(t : &Tuple(UnsafeCell(i32), i32)) -> unit)({
+  p := t.0.get();
+  unsafe(consume(p.* = (p.* + i32(1))));
+});
+// The fixed-size array spelling and an `Option` payload written through a
+// `&`: the cell sits inline in the caller's array / inside the `Option`.
+_uc_arr_cell_bump :: (fn(xs : &[UnsafeCell(i32) ; 2]) -> unit)({
+  p := xs(usize(1)).get();
+  unsafe(consume(p.* = (p.* + i32(1))));
+});
+_uc_opt_bump :: (fn(o : &Option(UnsafeCell(i32))) -> unit)(
+  match(
+    o,
+    .Some(c) => {
+      p := c.get();
+      unsafe(consume(p.* = (p.* + i32(1))));
+    },
+    .None => ()
+  )
+);
+_UcSn :: enum(Sn(n : UnsafeCell(i32)), Empty);
+_uc_sn_bump :: (fn(e : &_UcSn) -> unit)(
+  match(
+    e,
+    .Sn(n) => {
+      p := n.get();
+      unsafe(consume(p.* = (p.* + i32(1))));
+    },
+    .Empty => ()
+  )
+);
+test("composite pointees passed by & reach the caller's cells", {
+  arr := Array(_UcCounter, 2)(_UcCounter.new(i32(0)), _UcCounter.new(i32(0)));
+  _uc_arr_bump(&arr);
+  assert(arr(usize(0)).count() == i32(1), "the array element's cell was written");
+  assert(arr(usize(1)).count() == i32(0), "its sibling was untouched");
+  mut(t) := (UnsafeCell.new(i32(1)), i32(7));
+  _uc_tup_bump(&t);
+  assert(unsafe(t.0.get().*) == i32(2), "the tuple's cell was written");
+  assert(t.1 == i32(7), "the other tuple field was untouched");
+  e := _UcSn.Sn(n : UnsafeCell.new(i32(3)));
+  _uc_sn_bump(&e);
+  assert(match(&e, .Sn(n) => (unsafe(n.get().*) == i32(4)), .Empty => false), "the variant payload's cell was written");
+  mut(cells) := [UnsafeCell(i32).new(i32(5)), UnsafeCell(i32).new(i32(6))];
+  _uc_arr_cell_bump(&cells);
+  assert(unsafe(cells(usize(1)).get().*) == i32(7), "the fixed array element's cell was written");
+  assert(unsafe(cells(usize(0)).get().*) == i32(5), "its sibling was untouched");
+  mut(opt) := Option(UnsafeCell(i32)).Some(UnsafeCell(i32).new(i32(8)));
+  _uc_opt_bump(&opt);
+  assert(match(&opt, .Some(c) => (unsafe(c.get().*) == i32(9)), .None => false), "the Option payload's cell was written");
+});
+// A trait-object receiver: the vtable call passes the caller's `&_UcCounter`.
+_uc_dyn_bump :: (fn(d : &Dyn(_UcBump)) -> unit)({
+  d.bump();
+  d.bump();
+});
+test("a &Dyn trait-object receiver reaches the caller's cell", {
+  c := _UcCounter.new(i32(0));
+  _uc_dyn_bump(dyn(&c));
+  assert(c.count() == i32(2), "both vtable calls wrote the caller's cell");
+});
+// An async body's `&_UcCounter` parameter, bumped after a suspension point:
+// the capture list lends the parameter's place (`&c.*`), not a by-value copy
+// (a `&T` parameter is passed by value, so a plain `{ c }` capture would read
+// the gone callee's copy).
+_uc_bump_async :: (fn(c : &_UcCounter, io : Io) -> Impl(Future(i32)))(
+  io.async({ c : &c.* }(io : Io) => {
+    io.await(yield_now(io));
+    c.bump();
+    c.count()
+  })
+);
+test("an async body bumps an &UnsafeCell through the caller's place after an await", {
+  c := _UcCounter.new(i32(0));
+  n := io.await(_uc_bump_async(&c, io));
+  assert(n == i32(1), "the bump after the suspension point reached the caller's cell");
+  assert(c.count() == i32(1), "visible to the caller after the await");
+});
 test("a generic &UnsafeCell(T) parameter is the caller's cell", {
   a := UnsafeCell.new(i64(1));
   _uc_store(&a, i64(9));
@@ -60,10 +218,12 @@ test("a generic &UnsafeCell(T) parameter is the caller's cell", {
 });
 test("a closure's &UnsafeCell parameter is the caller's cell", {
   c := UnsafeCell.new(i32(0));
-  (mut(add) : Impl(FnMut(cell : &UnsafeCell(i32), n : i32) -> unit)) = ((cell, n) => {
-    p := cell.get();
-    unsafe(consume(p.* = (p.* + n)));
-  });
+  (mut(add) : Impl(FnMut(cell : &UnsafeCell(i32), n : i32) -> unit)) = (
+    (cell, n) => {
+      p := cell.get();
+      unsafe(consume(p.* = (p.* + n)));
+    }
+  );
   add(&c, i32(3));
   add(&c, i32(4));
   assert(c.into_inner() == i32(7), "both calls wrote the caller's cell");
@@ -79,16 +239,61 @@ test("raw_get and get_mut reach the payload", {
 test("the std cells built on UnsafeCell keep their behaviour", {
   hits := Rc.new(Cell(i32).new(i32(0)));
   other := Rc.clone(hits);
-  other.set(other.get() + i32(1));
-  assert(hits.get() == i32(1), "Cell");
+  other.*.set(other.*.get() + i32(1));
+  assert(hits.*.get() == i32(1), "Cell");
   log := Rc.new(RefCell(i32).new(i32(0)));
   second := Rc.clone(log);
-  old_ := second.replace_with(n => (n + i32(1)));
+  old_ := second.*.replace_with(n => (n.* + i32(1)));
   assert(old_ == i32(0), "RefCell.replace_with returns the old value");
-  assert(log.with(n => n) == i32(1), "RefCell");
+  assert(log.*.with(n => n.*) == i32(1), "RefCell");
   assert(RefCell(i32).new(i32(3)).into_inner() == i32(3), "RefCell.into_inner");
 });
 
+// Shape (b): the specialized callee's `&U` parameter is reached through an
+// `Impl(Fn(s : &U) -> i32)` value after the specialization resolves `U`. The
+// closure call's `&s` slot is the caller's `&U` parameter; forwarding `s` must
+// pass the pointer the specialization already holds, not `&slot`.
+_uc_bump_fnval :: (fn(generic(U : Type), f : Impl(Fn(s : &U) -> i32), s : &U, where(U <: _UcBump)) -> i32)(f(s));
+test("a specialized Impl(Fn(&U)) value is forwarded the &U pointer", {
+  c := _UcCounter.new(i32(0));
+  (f : Impl(Fn(s : &_UcCounter) -> i32)) = (
+    s => {
+      s.bump();
+      s.count()
+    }
+  );
+  n := _uc_bump_fnval(f, &c);
+  assert(n == i32(1), "the closure wrote the caller's cell");
+  assert(c.count() == i32(1), "visible to the caller");
+});
+// Shape (c): a generic impl member and a generic trait method whose parameter
+// is `&U` at an inline cell. The receiver is `&Self`, the other `&U`.
+_uc_member :: struct(n : i32);
+impl(
+  _uc_member,
+  feed : (fn(generic(U : Type), self : &Self, s : &U, where(U <: _UcBump)) -> i32)({
+    s.bump();
+    s.count()
+  })
+);
+_uc_feed_trait :: trait(feed_u : (fn(generic(U : Type), self : &Self, s : &U, where(U <: _UcBump)) -> i32));
+impl(
+  _uc_member,
+  _uc_feed_trait(
+    feed_u : (fn(generic(U : Type), self : &Self, s : &U, where(U <: _UcBump)) -> i32)({
+      s.bump();
+      s.count()
+    })
+  )
+);
+test("a generic impl member and trait method take &U to the caller's place", {
+  c := _UcCounter.new(i32(0));
+  m := _uc_member(n : i32(1));
+  assert(m.feed(&c) == i32(1), "the impl member's &U parameter reached the cell");
+  assert(m.feed_u(&c) == i32(2), "the trait method's &U parameter reached the cell");
+  assert(c.count() == i32(2), "both bumps landed in the caller's cell");
+  assert(m.n == i32(1), "the receiver is untouched");
+});
 // An origin under an `UnsafeCell` payload is walled until it is checked
 // invariant (O3-3): a covariant cell would let a callee store a shorter-lived
 // reference through a `&`.
@@ -120,4 +325,54 @@ comptime_expect_error(
     _c := RefCell(&i32).new(&x);
   }),
   "carries an origin (it holds a reference) inside a container or a cell"
+);
+// An enum's variant payload holding an `UnsafeCell` is walked like a struct
+// field: the origin under the payload is walled wherever the method that
+// returns or names it runs.
+_UcEnum :: enum(Hold(c : UnsafeCell(&i32)), Empty);
+comptime_expect_error(
+  uc_wall_enum :: (fn() -> unit)({
+    x := i32(1);
+    _e := _UcEnum.Hold(c : UnsafeCell(&i32).new(&x));
+  }),
+  "carries an origin (it holds a reference) inside a container or a cell"
+);
+// An array element holding the cell is walked too.
+comptime_expect_error(
+  uc_wall_array :: (fn() -> unit)({
+    x := i32(1);
+    _a := Array(UnsafeCell(&i32), 1)(UnsafeCell(&i32).new(&x));
+  }),
+  "carries an origin (it holds a reference) inside a container or a cell"
+);
+// A sync `Mutex`'s payload is an `UnsafeCell` now: a type that claims `Send`
+// while holding a reference is walled through it. (A bare `Mutex(&i32)` is
+// rejected earlier by `T <: Send`: a `&T` implements neither thread marker.)
+_UcSendRef :: struct(r : &i32);
+impl(_UcSendRef, Send());
+comptime_expect_error(
+  uc_wall_mutex :: (fn() -> unit)({
+    x := i32(1);
+    _m := Mutex(_UcSendRef).new(_UcSendRef(r : &x));
+  }),
+  "A value of `Mutex(_UcSendRef)` carries an origin"
+);
+// `RwLock` and `OnceLock` keep their payload in an `UnsafeCell` too: a type
+// that claims the needed markers while holding a reference is walled there.
+_UcSendSyncRef :: struct(r : &i32);
+impl(_UcSendSyncRef, Send());
+impl(_UcSendSyncRef, Sync());
+comptime_expect_error(
+  uc_wall_rwlock :: (fn() -> unit)({
+    x := i32(1);
+    _l := RwLock(_UcSendSyncRef).new(_UcSendSyncRef(r : &x));
+  }),
+  "A value of `RwLock(_UcSendSyncRef)` carries an origin"
+);
+comptime_expect_error(
+  uc_wall_once :: (fn() -> unit)({
+    _o := OnceLock(_UcSendRef).new();
+    _o.get_or_init(() => _UcSendRef(r : &i32(1)));
+  }),
+  "carries an origin"
 );
