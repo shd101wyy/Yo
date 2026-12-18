@@ -1,0 +1,36 @@
+// Two `mm_load_file` loads in one process, with `clear_module_cache()` between
+// them and the cached prelude env kept (the sequence tests/internal/verifier-*'s
+// `_load_reports` runs): the second load re-evaluates `std/string/string.yo`
+// under fresh struct ids while the first load's ids survive, and unify fails.
+// Run from the repo root:
+//   yo compile issues/repros/2026-12-19-two-anchored-loads-in-one-process-redeclare-std-string.yo --std-path ./std -o r && ./r
+// Expected: load 1 ok=true; load 2 ok=false with
+//   error[E0601]: Cannot unify incompatible types: Expected: "ArrayList(u8)", Given: "ArrayList(u8)" — two different declarations with the same name
+// (issues/2026-12-19-two-module-loads-in-one-process-after-clear-module-cache-redeclare-std-string.md).
+{ String, StringBuilder } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{
+  mm_load_file,
+  mm_preload_prelude,
+  resolve_std_path,
+  _take_load_error
+} :: import("../../src/module-manager.yo");
+{ clear_module_cache } :: import("../../src/evaluator/module-loader.yo");
+
+_LOAD_1 :: "./tests/spec/fixtures/valid/frame-boundary-cell-global.yo";
+_LOAD_2 :: "./tests/spec/fixtures/valid/frame-boundary-cell-handle.yo";
+
+_load :: (fn(rel_path : &String, io : Io) -> bool)({
+  std_path := resolve_std_path();
+  clear_module_cache();
+  mm_preload_prelude(std_path.clone(), false, io).expect("preload threw");
+  outcome := mm_load_file(rel_path.clone(), std_path.clone(), false, io).expect("load threw");
+  _ := _take_load_error();
+  outcome.ok
+});
+
+main :: (fn() -> unit)({
+  println(`load 1 ok=${_load(String.from(_LOAD_1), io).to_string()}`);
+  println(`load 2 ok=${_load(String.from(_LOAD_2), io).to_string()}`);
+});
+export(main);

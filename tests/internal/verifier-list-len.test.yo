@@ -774,18 +774,27 @@ test("a value reached without a `&mut` argument is not rebound, and each such ro
   // change it: no `&mut` argument slot names the list, and no route reaches
   // it either. Each route is outside the subset, so a caller never proves
   // over a state the program can change (not `ok`).
+  //
+  // Each load starts from the fresh-process state (`mm_reset`, as the test
+  // above does): the cached prelude env survives `clear_module_cache()`, so
+  // a second fixture importing `std/sync/refcell` -> ... -> `std/string` in
+  // one process re-declares `String` and fails (filed as an issue).
+  mm_reset();
   glob_reports := _load_reports(String.from("./tests/spec/fixtures/valid/frame-boundary-cell-global.yo"), io, true);
   assert(_count_outcome(&glob_reports, String.from("ok")) == usize(0), `no function of cell-global may verify, got: [${_reports_dump(&glob_reports)}]`);
   assert(_count_outcome(&glob_reports, String.from("subset-error")) == usize(2), `poke and probe must be subset errors, got: [${_reports_dump(&glob_reports)}]`);
   glob_first := glob_reports.get(usize(0)).cloned().unwrap();
   assert(glob_first.subset_construct.contains(String.from("unbound runtime name 'STASH'")), `cell-global names the global, got: '${glob_first.subset_construct}'`);
+  mm_reset();
   handle_reports := _load_reports(String.from("./tests/spec/fixtures/valid/frame-boundary-cell-handle.yo"), io, true);
   assert(_count_outcome(&handle_reports, String.from("ok")) == usize(0), `no function of cell-handle may verify, got: [${_reports_dump(&handle_reports)}]`);
   assert(_count_outcome(&handle_reports, String.from("subset-error")) == usize(2), `poke and probe must be subset errors, got: [${_reports_dump(&handle_reports)}]`);
   assert(_has_construct(&handle_reports, String.from("parameter outside the integer/bool/array subset")), `cell-handle names the &Rc parameter, got: [${_reports_dump(&handle_reports)}]`);
+  mm_reset();
   lent_reports := _load_reports(String.from("./tests/spec/fixtures/valid/frame-boundary-closure-lent.yo"), io, true);
   assert(lent_reports.len() == usize(1), `only probe registers, got: [${_reports_dump(&lent_reports)}]`);
   assert(_has_construct(&lent_reports, String.from("call to an uncontracted, untyped callee")), `closure-lent names the closure literal, got: [${_reports_dump(&lent_reports)}]`);
+  mm_reset();
   holder_reports := _load_reports(String.from("./tests/spec/fixtures/valid/frame-boundary-holder-by-value.yo"), io, true);
   assert(holder_reports.len() == usize(1), `only probe registers, got: [${_reports_dump(&holder_reports)}]`);
   assert(_has_construct(&holder_reports, String.from("call to an uncontracted, untyped callee")), `holder-by-value names the origin-typed constructor, got: [${_reports_dump(&holder_reports)}]`);
