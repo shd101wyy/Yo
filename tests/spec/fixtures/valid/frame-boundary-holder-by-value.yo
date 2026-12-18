@@ -1,0 +1,16 @@
+// DEFAULT_ON_VERIFICATION.D18 boundary: the callee is a runtime-mode function
+// that receives a holder of `&mut xs` BY VALUE. No argument slot of the call
+// is a `&mut`; at run time `xs` grows, so the `ensures` (length unchanged) is
+// FALSE. The origin-typed constructor `_Cursor(xs)(...)` is "call to an
+// uncontracted, untyped callee", so `probe` is a subset error: never `ok`.
+pragma(Pragma.Verify);
+{ ArrayList } :: import("std/collections/array-list");
+{ _Cursor, _poke } :: import("./frame-boundary-holder-lib.yo");
+
+probe :: (fn(xs : &mut ArrayList(i32), ensures(xs.len() == old(xs.len()))) -> unit)({
+  _poke(_Cursor(xs)(xs : &mut xs.*, i : usize(0)));
+});
+export(probe);
+// The both-modes sweep's expected outcomes (scripts/verify-both-modes.py): every
+// other function of this fixture is `ok`.
+// expect-outcome: 9 subset-error

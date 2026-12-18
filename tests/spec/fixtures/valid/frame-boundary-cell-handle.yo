@@ -1,0 +1,27 @@
+// DEFAULT_ON_VERIFICATION.D18 boundary: the callee gets a shared handle (an
+// `Rc` to a `RefCell`) and mutates the payload; at run time r == 1, so the
+// `ensures` is FALSE. `probe` fails the subset (Rc.new is not
+// spec-transparent), and `poke`'s `&Rc(...)` parameter is outside the
+// integer/bool/array subset: never `ok`.
+pragma(Pragma.Verify);
+{ ArrayList } :: import("std/collections/array-list");
+{ RefCell } :: import("std/sync/refcell");
+
+poke :: (fn(h : &Rc(RefCell(ArrayList(i32))), ensures(true)) -> unit)({
+  h.*.*.with_mut(s => {
+    s.push(i32(7));
+  });
+});
+
+probe :: (fn(ensures(r == usize(0))) -> (r : usize))({
+  (c : Rc(RefCell(ArrayList(i32)))) = Rc.new(RefCell(ArrayList(i32)).new(ArrayList(i32).new()));
+  a := c.*.with(s => s.len());
+  poke(&c);
+  b := c.*.with(s => s.len());
+  b
+});
+export(poke, probe);
+// The both-modes sweep's expected outcomes (scripts/verify-both-modes.py): every
+// other function of this fixture is `ok`.
+// expect-outcome: 9 subset-error
+// expect-outcome: 15 subset-error

@@ -64,7 +64,12 @@ the caller owns or borrows keeps what the walk knew before the call: a
 value has one owner, so a callee that is not passed it cannot reach it.
 The ways around that are outside the subset: a walked body does not read a
 module-level global, a call through a closure or a function value is not
-walked, and a `&mut` argument must be a plain name.
+walked, and a `&mut` argument must be a plain name. A value reached without
+a `&mut` argument — a cell's payload, a closure's `&mut` capture, a
+by-value holder whose type carries an origin — is not rebound, and that is
+sound only while each stays outside the subset; bringing one in must extend
+the frame to it (a by-value parameter whose type carries an origin,
+`type_carries_origin`; a closure's captured places).
 
 The rebinding describes a `&mut` argument at the callee's exit, so a call
 whose result may keep that borrow is a subset error: the result's origin
