@@ -10,7 +10,7 @@
 
 R1 slice 2's call-site rule rebinds a list argument to a fresh term **only
 if** the callee's contract mentions `old(<param>)`
-(`issues/questions/modifies-clause-for-callee-side-effects.md`). A contract
+(`issues/retired/modifies-clause-for-callee-side-effects.md`). A contract
 without it promises the argument unchanged. For `assumed()` std bodies the
 only gate was review: that question doc's recommendation said "every
 mutator in `std/collections/array_list.yo` already writes its

@@ -265,12 +265,12 @@ test("a wrong concat length and an over-claimed push both REFUTE", {
   );
 });
 
-test("a body that mutates a list parameter without an old(param) clause is not proved and names the clause to write", {
+test("a body that mutates its `&mut` list parameter needs no old(param) clause: the call rebinds the argument (D18)", {
   if(!_have_z3(), {
     return(());
   });
   reports := _load_reports(
-    String.from("./tests/spec/fixtures/negative/dml-list-silent-mutation.yo"),
+    String.from("./tests/spec/fixtures/valid/dml-list-silent-mutation.yo"),
     io,
     true
   );
@@ -280,12 +280,9 @@ test("a body that mutates a list parameter without an old(param) clause is not p
   );
   // Both are contracted, so their contracts are asserted at run time.
   assert(
-    _count_outcome(&reports, String.from("runtime-checked")) == usize(2),
-    `grow and shrink must be runtime-checked, got: [${_reports_dump(&reports)}]`
+    _count_outcome(&reports, String.from("ok")) == usize(2),
+    `grow and shrink must verify, got: [${_reports_dump(&reports)}]`
   );
-  for(&reports, rp => {
-    assert(rp.subset_construct.contains(String.from("old(xs)")), `${rp.fn_id} names old(xs), got: [${_reports_dump(&reports)}]`);
-  });
 });
 
 // ---------------------------------------------------------------------------
@@ -737,25 +734,34 @@ test("distinct(a, b) lets a body mutate one of two same-typed lists; without it 
   );
 });
 
-test("a callee that reaches a caller's list through a RefCell global does not leave it framed", {
+test("a caller's own list survives a call that is not passed it (D18)", {
   if(!_have_z3(), {
     return(());
   });
-  reports := _load_reports(String.from("./tests/spec/fixtures/negative/frame-interior-mutation.yo"), io, true);
-  assert(_count_outcome(&reports, String.from("ok")) == usize(0), `probe must not verify, got: [${_reports_dump(&reports)}]`);
-  assert(_count_outcome(&reports, String.from("refuted")) == usize(1), `probe must refute, got: [${_reports_dump(&reports)}]`);
+  reports := _load_reports(String.from("./tests/spec/fixtures/valid/frame-owned-list-survives-a-call.yo"), io, true);
+  assert(_count_outcome(&reports, String.from("ok")) == usize(2), `quiet and probe must verify, got: [${_reports_dump(&reports)}]`);
+  stash_reports := _load_reports(String.from("./tests/spec/fixtures/valid/frame-interior-mutation.yo"), io, true);
+  assert(_count_outcome(&stash_reports, String.from("ok")) == usize(1), `probe must verify across poke(), got: [${_reports_dump(&stash_reports)}]`);
 });
 
-test("an open frame: a runtime-mode callee's own list argument, and a verify-mode callee that calls one, change the caller's list", {
+test("the frame of a call is its `&mut` arguments: a runtime-mode callee's `&mut` list changes, a verify-mode callee passed nothing changes nothing (D18)", {
   if(!_have_z3(), {
     return(());
   });
   param_reports := _load_reports(String.from("./tests/spec/fixtures/negative/frame-runtime-param-mutation.yo"), io, true);
   assert(_count_outcome(&param_reports, String.from("refuted")) == usize(1), `probe_grow must refute, got: [${_reports_dump(&param_reports)}]`);
   assert(_count_outcome(&param_reports, String.from("ok")) == usize(0), `probe_grow must not verify, got: [${_reports_dump(&param_reports)}]`);
-  trans_reports := _load_reports(String.from("./tests/spec/fixtures/negative/frame-transitive.yo"), io, true);
-  assert(_count_outcome(&trans_reports, String.from("ok")) == usize(1), `quiet must verify, got: [${_reports_dump(&trans_reports)}]`);
-  assert(_count_outcome(&trans_reports, String.from("refuted")) == usize(1), `probe_quiet must refute, got: [${_reports_dump(&trans_reports)}]`);
+  trans_reports := _load_reports(String.from("./tests/spec/fixtures/valid/frame-transitive.yo"), io, true);
+  assert(_count_outcome(&trans_reports, String.from("ok")) == usize(2), `quiet and probe_quiet must verify, got: [${_reports_dump(&trans_reports)}]`);
+});
+
+test("`==` on a value of a type parameter is outside the subset: its `Eq` need be neither reflexive nor a function of its operands (D18)", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _load_reports(String.from("./tests/spec/fixtures/valid/generic-eq-is-runtime-checked.yo"), io, true);
+  assert(_count_outcome(&reports, String.from("ok")) == usize(1), `only quiet may verify, got: [${_reports_dump(&reports)}]`);
+  assert(_count_outcome(&reports, String.from("subset-error")) == usize(3), `refl, same and refl_e must be subset errors, got: [${_reports_dump(&reports)}]`);
 });
 
 test("a &mut argument is the callee's post-call value; old(v) at the call reads the pre-call one", {
@@ -787,13 +793,12 @@ test("a write in one match arm does not hold on the other arms' paths", {
   assert(_count_outcome(&reports, String.from("refuted")) == usize(2), `match_grow and match_assign must refute, got: [${_reports_dump(&reports)}]`);
 });
 
-test("a list bound by a pattern is havocked at an open-frame call", {
+test("a list bound by a pattern keeps its term across a call that is not passed it (D18)", {
   if(!_have_z3(), {
     return(());
   });
-  reports := _load_reports(String.from("./tests/spec/fixtures/negative/frame-pattern-bound-list.yo"), io, true);
-  assert(_count_outcome(&reports, String.from("ok")) == usize(0), `probe_opt must not verify, got: [${_reports_dump(&reports)}]`);
-  assert(_count_outcome(&reports, String.from("refuted")) == usize(1), `probe_opt must refute, got: [${_reports_dump(&reports)}]`);
+  reports := _load_reports(String.from("./tests/spec/fixtures/valid/frame-pattern-bound-list.yo"), io, true);
+  assert(_count_outcome(&reports, String.from("ok")) == usize(1), `probe_opt must verify, got: [${_reports_dump(&reports)}]`);
 });
 
 test("an early return owes the ensures: the value after its branch does not stand for it", {
@@ -837,17 +842,16 @@ test("after a cond, a dead arm is assumed not TAKEN, not its guard false", {
   assert(_count_outcome(&reports, String.from("refuted")) == usize(1), `overlap must refute, got: [${_reports_dump(&reports)}]`);
 });
 
-test("a verify-mode callee this run does not verify has an open frame, with compile's shared table too", {
+test("a verify-mode callee this run does not verify changes nothing it is not passed, with compile's shared table too (D18)", {
   if(!_have_z3(), {
     return(());
   });
   // `yo compile` keeps every module's types in one shared table, so the
   // imported callee's body is at hand although nothing verifies it.
   mm_set_shared_expr_info_table(expr_info_table_new());
-  reports := _load_reports(String.from("./tests/spec/fixtures/negative/frame-unverified-import.yo"), io, true);
+  reports := _load_reports(String.from("./tests/spec/fixtures/valid/frame-unverified-import.yo"), io, true);
   mm_reset();
-  assert(_count_outcome(&reports, String.from("ok")) == usize(0), `probe must not verify, got: [${_reports_dump(&reports)}]`);
-  assert(_count_outcome(&reports, String.from("refuted")) == usize(1), `probe must refute, got: [${_reports_dump(&reports)}]`);
+  assert(_count_outcome(&reports, String.from("ok")) == usize(1), `probe must verify, got: [${_reports_dump(&reports)}]`);
 });
 
 /// Obligations across every report whose verdict is `proved` (`want_proved`)

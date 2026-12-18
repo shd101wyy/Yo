@@ -1,6 +1,8 @@
 # Which arguments may a callee mutate? The verifier infers it from `old(...)` in the contract
 
-**Kind:** design question — an open decision, not a defect. Filed 2026-09-30
+**Kind:** design question (decided; retired into the plan).
+
+**Status:** DECIDED 2026-12-18 by DEFAULT_ON_VERIFICATION.D18 (Fable's ruling on S6a's Q13): the counter-position's default frame, without its clause. `modifies(...)` stays unbuilt. Filed 2026-09-30
 by R1 slice 2 of `plans/archive/ATS_STYLE_INDEXED_TYPES.md`.
 
 ## The question
@@ -101,3 +103,11 @@ argument is always rebound
 That is the counter-position's default frame for the unchecked part of the
 call graph; the `assumed()` corner is unchanged and still rests on review.
 
+
+## Verdict (2026-12-18)
+
+DEFAULT_ON_VERIFICATION.D18: **the frame of a call is its `&mut` arguments.** No other value the caller owns or borrows is havocked, so a refutation never rests on a change the program cannot make. This is the counter-position's default frame read from the signature under VALUES_AND_OWNERSHIP: a by-value argument is the callee's own, and a list is a value, not a reference handle. `modifies(...)` stays unbuilt, since nothing needs narrowing yet.
+
+- The open-frame havoc of the 2026-10-23 update is deleted: it rested on "every `ArrayList` is a reference" and refuted true contracts (`issues/fixed/2026-12-18-an-ordinary-callees-open-frame-refutes-a-true-contract-of-a-caller-that-owns-a-list.md`).
+- Point 1's subset error (a walked body that mutates a list parameter with no `old(...)` clause) is deleted too: a `&mut` argument is rebound at every call whatever the contract says.
+- What a callee writes through a `&mut` parameter is described by its `ensures`. An `assumed()` contract's silence about a `&mut` parameter still makes the argument unknown after the call, never unchanged.
