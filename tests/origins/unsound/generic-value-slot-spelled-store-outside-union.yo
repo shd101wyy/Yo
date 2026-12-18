@@ -1,0 +1,23 @@
+// expect: E0923
+// A store outside a spelled union through a generic container's method: `b : Box3(&(i32, x))` is
+// fixed to `x` by the receiver, and `&y` (a different root) is invariant under `&mut` (O3-3).
+// Before the fix `_argument_origin_pairs` paired nothing for the `ValueSlot(&(i32, x))` value slot,
+// so step 2 never compared `y` against the bound and the program was accepted.
+Box3 :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : Option(T)));
+impl(
+  generic(T : Type),
+  Box3(T),
+  put : (fn(self : &mut Self, v : T) -> unit)({
+    self.v = .Some(v);
+  })
+);
+main :: (fn() -> unit)({
+  x := i32(1);
+  mut(y) := i32(2);
+  mut(b) := Box3(&(i32, x))(v : .None);
+  b.put(&y);
+  y = i32(9);
+  _ := b.v.is_some();
+  ()
+});
+export(main);

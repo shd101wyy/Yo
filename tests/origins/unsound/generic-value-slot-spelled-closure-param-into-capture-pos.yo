@@ -1,0 +1,29 @@
+// expect: accept
+// Positive twin of generic-value-slot-spelled-closure-param-into-capture: the closure
+// stores the captured `rx : &x` (in `st`'s spelled union), not its per-call parameter.
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+Stack :: (fn(comptime(T) : Type) -> comptime(Type))(struct(top : Option(T), n : usize));
+impl(
+  generic(T : Type),
+  Stack(T),
+  push : (fn(self : &mut Self, v : T) -> unit)({
+    self.top = .Some(v);
+    self.n = (self.n + usize(1));
+  })
+);
+_each :: (fn(f : &mut Impl(FnMut(v : &String) -> unit)) -> unit)({
+  k := String.from("0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz");
+  f(&k);
+});
+main :: (fn() -> unit)({
+  x := String.from("x");
+  mut(st) := Stack(&(String, x))(top : .None, n : usize(0));
+  _each({ s : &mut st, rx : &x }(v : &String) => {
+    _ := v.len();
+    s.push(rx);
+  });
+  match(&st.top, .Some(r) => println(`OUT: ${r.*.as_str()}`), .None => println("none"));
+  ()
+});
+export(main);
