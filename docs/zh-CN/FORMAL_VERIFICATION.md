@@ -493,11 +493,13 @@ exchange :: (
 ```
 
 - 每个子句都是它所属那一步发生处的断言，无论模块是否被证明：`accepts` 在每次恢复进入之处，`yields` 在每个 `yield`
-  之前，`completes` 在每个 `return` 之前、函数体末尾以及失败的 `try` 处。`yo compile --proved-checks erase`
-  只移除已证明的 `ensures` 断言，从不移除这些。
-- 目前没有任何东西证明它们。陈述了子句的函数是 `subset-error`（“`accepts`、`yields` 和 `completes` 在运行时检查”），
-  绝不会是 `ok`；没有子句的 `coro` 体在子集之外，使用者的 `c.resume(a)` 是不透明调用，可能改变 `c` 以及它被出借的内容。
-  协程完成之后，`resume` 是一个永不被擦除的运行时陷阱。
+  之前，`completes` 在每个 `return` 之前、函数体末尾以及失败的 `try` 处。在 `--proved-checks erase` 下，已证明的
+  `yields` 或 `completes` 断言会离开函数体；`accepts` 检查像 `requires` 入口守卫一样保留。
+- 在命令所证明的模块中，验证器遍历 `coro` 函数体（CV-1b）：第一次恢复的实参是新的常量，假定满足每个 `accepts`；
+  每个 `yield(e)` 欠下 `e` 的每个 `yields` 子句以及当前实参的子句，并把下一个实参重新绑定为新的常量；每个 `return`、
+  失败的 `try` 与函数体末尾欠下每个 `completes` 子句。使用者的 `c.resume(a)` 欠下 `a` 的每个 `accepts` 子句
+  （被传给另一次调用的协程欠下任意实参的 `accepts`），其结果从恢复之后起携带状态子句。没有子句的 `coro` 体在子集
+  之外，对函数并未创建的协程的 `resume` 也在子集之外。协程完成之后，`resume` 是一个永不被擦除的运行时陷阱。
 - 这些形式错误是 E0948：子句是更大谓词的一部分、所在函数的函数体不以 `coro` 表达式结尾、位于手写协程上（把契约写在
   `resume` 上），或者读取 `&mut` 实参或自有实参而不用 `old(...)`。
 
@@ -1061,7 +1063,7 @@ divide_bugged :: (fn(x : i32, y : i32) -> (r : i32))(x / y);
 | 对 `ArrayList` 变量的 `for(xs, …)` 或 `for(&xs, …)`，可选的开头 `invariant(...)` 中可用 `produced(xs)`（§可验证的 `for` 循环）；对生成器调用的 `for`，需要开头的 `invariant(...)`（§生成器的项：`yields`）；`for(&mut xs, …)` 以及对区间、映射和其他迭代器的 `for` | ✅ 已支持（R2、G15b）；其余在 `plans/backlog/VERIFIED_FOR_LOOPS.md` 落地前是子集错误 |
 | 契约中的 `forall`/`exists`/`==>`（仅限幽灵上下文；SMT 量词，MBQI 实例化） | ✅ 已支持（V5） |
 | 生成器上的 `yields(g, v => P)`（§生成器的项） | ✅ 已支持（G15b） |
-| 协程上的 `accepts`、`yields`、`completes`（§协程的步骤） | 运行时断言；`yo verify` 把该函数报告为 `subset-error`，绝不会是 `ok` |
+| 协程上的 `accepts`、`yields`、`completes`（§协程的步骤） | ✅ 已支持（CV-1b）：函数体子句已证明，每次恢复处欠 `accepts` |
 | `&mut` 参数 —— 可重赋值的双态绑定（`old(v)` 读入口快照） | ✅ 已支持（V5） |
 | `std/spec` 幽灵集合 —— Seq（`seq_unit`/`seq_append`/`seq_len`/`seq_nth`，SMT `Seq`）、Multiset（`ms_single`/`ms_add`/`ms_count`，元素→计数 `Array`）、Set（`set_single`/`set_add`/`set_contains`，成员 `Array`）、`str_bytes`（字符串内容即 `Seq(u8)`） | ✅ 已支持（V5） |
 | 定长 `Array(T, N)` 值 —— `a(i)` 读取（`select`）、`a(i) = v` 下标写（经 `store` 的 SSA 重绑定）、`index-in-bounds` AoRTE 义务，以及 `ms_of(a)`（数组元素折叠为幽灵 Multiset —— `permutation` 规格的原料） | ✅ 已支持（V5 任务 6） |

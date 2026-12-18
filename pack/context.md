@@ -508,7 +508,7 @@ export(main);
   recursive `gen` boxes its call, or keeps an explicit stack when it borrows
   (E0944); no `io.await`.
 - `R = &T` is lent for one resume: `w = yield(v)`. `accepts`/`yields`/
-  `completes` in `ensures` run as asserts, unproved (`--doc GENERATORS`).
+  `completes` in `ensures` run as asserts, proved (CV-1b).
 
 ## Unsafe code and FFI
 
