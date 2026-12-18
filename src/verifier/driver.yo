@@ -46,6 +46,7 @@ json :: import("std/encoding/json");
 { canonical_module_path } :: import("../utils.yo");
 { is_test_harness_module } :: import("../evaluator/memory-safety.yo");
 { get_func_refined_params } :: import("../evaluator/types/function.yo");
+{ is_fn_unemittable } :: import("../function-value.yo");
 { TypeValue, t_refine_inner } :: import("../types/definitions.yo");
 { is_unit_type } :: import("../types/guards.yo");
 { is_future_value_type } :: import("../types/utils.yo");
@@ -1542,6 +1543,16 @@ verify_and_strip_tasks :: (
           ti = (ti + usize(1));
           continue;
         });
+        // A definition rejected after its registration (a `comptime_expect_error`
+        // argument's body that threw at definition time) is not part of the
+        // program: codegen skips it (`mark_fn_unemittable`), so it is no
+        // verification task either. Its recorded def-time failure would
+        // otherwise report `load-error` and fail the run over an expected
+        // rejection (issues/fixed/2026-12-18-a-rejected-comptime-expect-error-definition-is-a-verification-task.md).
+        if(is_fn_unemittable(t.func_id.clone()), {
+          ti = (ti + usize(1));
+          continue;
+        });
         report_task.push(ti);
         input := _task_input(&t, cfg);
         // V6 task 5: an `assumed()` fn — its contracts gate callers, its
@@ -2258,7 +2269,7 @@ _append_spec_only_reports :: (fn(reports : &mut ArrayList(VerifyFnReport), cfg :
   fns := take_spec_only_fns();
   for(
     &fns,
-    f => if(!is_erased_fn(f.func_id.clone()) && !is_lemma_fn(f.func_id.clone()), {
+    f => if(!is_erased_fn(f.func_id.clone()) && !is_lemma_fn(f.func_id.clone()) && !is_fn_unemittable(f.func_id.clone()), {
       entry := _name_at(&f.module_path, &f.fn_id, &mut st);
       cls := match(
         _spec_class_by_place(&f.module_path, &f.func_id, &entry),
