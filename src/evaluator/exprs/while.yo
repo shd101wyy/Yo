@@ -598,6 +598,22 @@ evaluate_while :: (
     if(is_runtime_loop, {
       try(check_loop_flow(&loop_ctx, &cond_exit, false, loop_has_normal_exit, &env, expr));
     });
+    // A `continue` reaches the step even when the body ends in `return` or
+    // `break`: the step is evaluated here, so codegen emits it after the
+    // continue label; without its ExprInfo it emitted nothing and the loop
+    // never advanced
+    // (issues/fixed/2026-12-18-a-while-step-is-dropped-when-the-body-ends-in-return.md).
+    // The `continue` arm below evaluates the step itself.
+    if(has_control_flow(body_info.control_flow(), .Continue) && (has_control_flow(body_info.control_flow(), .Return) || has_control_flow(body_info.control_flow(), .Break)), {
+      match(
+        &step_expr_opt,
+        .Some(step_expr_rb) => {
+          eval_step_rb := try(evaluate_begin_expression(step_expr_rb, &expr_info_adopt_env(&body_info), ctx, ArrayList(Variable).new(), false));
+          try(_append_step_save_drop(&eval_step_rb, ctx));
+        },
+        .None => ()
+      );
+    });
     // --- return ---
     if(has_control_flow(body_info.control_flow(), .Return), {
       eff_cond_is_true_re := match(

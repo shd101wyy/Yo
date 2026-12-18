@@ -7211,69 +7211,81 @@ check_decided_requires_for_call :: (
       match(params.get(cn_i).cloned(), .Some(p) => ct_names.push(p), .None => ());
     });
   });
+  // The loop body ends in an `if`, not in the `return`: a `while` step is
+  // not emitted when the body ends in `return`, even if a `continue` reaches
+  // it (issues/fixed/2026-12-18-a-while-step-is-dropped-when-the-body-ends-in-return.md),
+  // and the seed that builds stage 1 has that defect.
   (ri : usize) = usize(0);
   while(ri < reqs.len(), ri = (ri + usize(1)), {
-    req := match(reqs.get(ri).cloned(), .Some(r) => r, .None => continue);
-    // The name test first: it is a walk of the clause, while
-    // `requires_is_runtime_checkable` reads the module's source for each
-    // call head, and most clauses name a run-time parameter.
-    if(requires_names_runtime_value(&req, &runtime_names) || !requires_is_runtime_checkable(&req, &ctx.expr_info_table), {
-      continue;
+    req := match(reqs.get(ri).cloned(), .Some(r) => r, .None => make_err_expr());
+    if(_requires_decided_false(&req, &runtime_names, callee_env, ctx), {
+      return(.Err(dyn(Box.new(_decided_requires_error(&req, &ct_names, callee_env, callee_label, tok)))));
     });
-    probe := clone_expr_fresh_ids(&req);
-    saved_expected := ctx.expected_type.take();
-    evaluated := evaluate_expression_raw(&probe, callee_env, ctx);
-    ctx.expected_type = saved_expected;
-    is_false := match(
-      evaluated,
-      .Ok(ev) => match(
-        expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ev)),
-        .Some(ei) => match(ei.value(), .Some(Rc(.BoolVal(b))) => !b, _ => false),
-        .None => false
-      ),
-      .Err(_) => false
-    );
-    if(!is_false, {
-      continue;
-    });
-    // The compile-time names the clause reads, each once, with its value.
-    seen := ArrayList(String).new();
-    _collect_clause_names(&req, &ct_names, &mut seen);
-    values := String.new();
-    (vi : usize) = usize(0);
-    while(vi < seen.len(), vi = (vi + usize(1)), {
-      nm := match(seen.get(vi).cloned(), .Some(n) => n, .None => continue);
-      match(
-        get_variables_from_env(callee_env, &nm).last().cloned(),
-        .Some(nv) => match(
-          nv.*.value().get(usize(0)),
-          .Some(val) => {
-            values.push_str(if(values.len() == usize(0), " with ", ", "));
-            values.push_str(nm.as_str());
-            values.push_str(" = ");
-            values.push_str(value_to_string(&val).as_str());
-          },
-          .None => ()
-        ),
-        .None => ()
-      );
-    });
-    clause_text := ast_expr_to_string(&req);
-    err := with_code(
-      &format_error_message_with_help(
-        tok,
-        `The \`requires\` clause \`${clause_text}\` of \`${callee_label}\` is false at this call${values}.`,
-        Option(String).Some(
-          String.from("The clause names only compile-time values, so it is decided when the call is compiled. Pass arguments that satisfy it, or guard the call on the compile-time value: a run-time guard does not keep the call from being compiled.")
-        )
-      ),
-      E_COMPTIME_REQUIRES_FALSE
-    );
-    notes := ArrayList(Tuple(Token, String)).new();
-    notes.push((_clause_start_token(&req), String.from("the clause is declared here")));
-    return(.Err(dyn(Box.new(with_notes_at(&err, &notes)))));
   });
   .Ok(())
+});
+/// Whether the `requires` clause `req` names no run-time value and folds to
+/// `false` in `callee_env` (`check_decided_requires_for_call`). The name test
+/// comes first: it is a walk of the clause, while
+/// `requires_is_runtime_checkable` reads the module's definitions for each
+/// call head, and most clauses name a run-time parameter.
+_requires_decided_false :: (fn(req : &AstExpr, runtime_names : &ArrayList(String), callee_env : &Environment, ctx : &mut EvalContext) -> bool)({
+  if(requires_names_runtime_value(req, runtime_names) || !requires_is_runtime_checkable(req, &ctx.expr_info_table), {
+    return(false);
+  });
+  probe := clone_expr_fresh_ids(req);
+  saved_expected := ctx.expected_type.take();
+  evaluated := evaluate_expression_raw(&probe, callee_env, ctx);
+  ctx.expected_type = saved_expected;
+  match(
+    evaluated,
+    .Ok(ev) => match(
+      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ev)),
+      .Some(ei) => match(ei.value(), .Some(Rc(.BoolVal(b))) => !b, _ => false),
+      .None => false
+    ),
+    .Err(_) => false
+  )
+});
+/// E1109 for the decided clause `req` at the call `tok`: the clause, the
+/// compile-time values among `ct_names` it reads, and a note at the clause.
+_decided_requires_error :: (fn(req : &AstExpr, ct_names : &ArrayList(String), callee_env : &Environment, callee_label : &String, tok : &Token) -> YoError)({
+  // The compile-time names the clause reads, each once, with its value.
+  seen := ArrayList(String).new();
+  _collect_clause_names(req, ct_names, &mut seen);
+  values := String.new();
+  (vi : usize) = usize(0);
+  while(vi < seen.len(), vi = (vi + usize(1)), {
+    nm := match(seen.get(vi).cloned(), .Some(n) => n, .None => String.new());
+    match(
+      get_variables_from_env(callee_env, &nm).last().cloned(),
+      .Some(nv) => match(
+        nv.*.value().get(usize(0)),
+        .Some(val) => {
+          values.push_str(if(values.len() == usize(0), " with ", ", "));
+          values.push_str(nm.as_str());
+          values.push_str(" = ");
+          values.push_str(value_to_string(&val).as_str());
+        },
+        .None => ()
+      ),
+      .None => ()
+    );
+  });
+  clause_text := ast_expr_to_string(req);
+  err := with_code(
+    &format_error_message_with_help(
+      tok,
+      `The \`requires\` clause \`${clause_text}\` of \`${callee_label}\` is false at this call${values}.`,
+      Option(String).Some(
+        String.from("The clause names only compile-time values, so it is decided when the call is compiled. Pass arguments that satisfy it, or guard the call on the compile-time value: a run-time guard does not keep the call from being compiled.")
+      )
+    ),
+    E_COMPTIME_REQUIRES_FALSE
+  );
+  notes := ArrayList(Tuple(Token, String)).new();
+  notes.push((_clause_start_token(req), String.from("the clause is declared here")));
+  with_notes_at(&err, &notes)
 });
 /// The first token of the clause `e`: an infix call's token is its
 /// operator, so the walk descends into its left operand.
