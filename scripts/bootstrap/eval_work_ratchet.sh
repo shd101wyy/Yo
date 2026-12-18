@@ -164,7 +164,7 @@ if [ "$insn_on" = 1 ]; then
     printf '%s\n' "${insns[@]}" | awk '
       NR == 1 { lo = $1; hi = $1 }
       { if ($1 < lo) lo = $1; if ($1 > hi) hi = $1 }
-      END { printf "instructions:u spread over %d runs: min %.0f, max %.0f, max-min %.0f (%.4f%%)\n", NR, lo, hi, hi - lo, (hi - lo) * 100.0 / lo }'
+      END { printf "instructions:u spread over %d runs: min %.0f, max %.0f, max-min %.0f (%.7f%%)\n", NR, lo, hi, hi - lo, (hi - lo) * 100.0 / lo }'
   fi
   echo "check src/main.yo: ${ni} instructions:u (median); baseline ${insn_base}, tolerance ±${INSN_TOL_PCT}%"
   ihi=$(awk -v b="$insn_base" -v t="$INSN_TOL_PCT" 'BEGIN { printf "%.0f", b * (100 + t) / 100 }')
