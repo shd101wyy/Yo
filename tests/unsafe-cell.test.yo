@@ -294,6 +294,25 @@ test("a generic impl member and trait method take &U to the caller's place", {
   assert(c.count() == i32(2), "both bumps landed in the caller's cell");
   assert(m.n == i32(1), "the receiver is untouched");
 });
+// Binder site 2 (the FuncVal runtime arm): inside a generic body, a closure
+// value of type `Impl(Fn(s : &U) -> i32)` is called with the body's `&U`
+// parameter. Both the closure and the parameter were bound at the
+// specialization, where `U` is resolved; the closure call's `&s` slot gets
+// the caller's place, not a copy of the pointer.
+_uc_generic_closure :: (fn(generic(U : Type), c : &U, where(U <: _UcBump)) -> i32)({
+  (f : Impl(Fn(s : &U) -> i32)) = (
+    s => {
+      s.bump();
+      s.count()
+    }
+  );
+  f(c)
+});
+test("a generic body calls a closure value with &U to the caller's cell", {
+  c := _UcCounter.new(i32(0));
+  assert(_uc_generic_closure(&c) == i32(1), "the closure wrote the caller's cell");
+  assert(c.count() == i32(1), "visible to the caller");
+});
 // An origin under an `UnsafeCell` payload is walled until it is checked
 // invariant (O3-3): a covariant cell would let a callee store a shorter-lived
 // reference through a `&`.
