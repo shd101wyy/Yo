@@ -41,7 +41,7 @@ pragma(Pragma.AllowUnsafe);
   is_extern_c_global,
   register_extern_c_global_alias
 } :: import("../../expr-info.yo");
-{ TypeValue, TypeValueNode, no_types, no_labels, no_type_lists, SharedList, t_slot_pointee, t_slot_is_mut_ref } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, no_types, no_labels, no_type_lists, SharedList, t_slot_pointee, t_slot_is_mut_ref, t_reference_with_origin } :: import("../../types/definitions.yo");
 { is_tuple_type, is_struct_type, is_union_type, is_module_type, is_enum_type, get_adopted_extern_c_type, type_decl_module } :: import("../../types/guards.yo");
 { private_member_blocked, generate_new_temp_variable_name } :: import("../../utils.yo");
 { synthesized_drop_expr } :: import("../../parser.yo");
@@ -785,6 +785,15 @@ ${rhs_type_str}`
                       // A writable reference binding is the reassignable
                       // `is_ref` one (`r := &mut x`), as a `match` payload's.
                       added_var.*.set_is_reassignable(re_is_mut);
+                      // The binding points where the field it took did
+                      // (`_map : &mut(HashMap(K, V), p)`): keep the field's
+                      // spelled origin, which setting the flags alone drops
+                      // (`_variable_resync_reference` re-derives an elided one).
+                      match(
+                        &rhs_field_type,
+                        Rc(.Reference(_, _, rf_o)) => added_var.*.set_bound_ty(t_reference_with_origin(&bind_field_type, re_is_mut, &rf_o.*)),
+                        _ => ()
+                      );
                       if(!re_is_mut && t_slot_is_mut_ref(&rhs_field_type), {
                         mark_shared_reborrow_binding(added_var.*.id());
                       });
