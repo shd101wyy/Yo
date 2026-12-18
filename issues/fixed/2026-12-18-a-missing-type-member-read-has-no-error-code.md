@@ -10,13 +10,20 @@
 ```yo
 { println } :: import("std/fmt");
 
-f :: (fn() -> f64)({ (x : f64) = f64.PI; x });
+f :: (fn() -> f64)({
+  (x : f64) = f64.PI;
+  x
+});
 g :: (fn() -> f64)(f64.MAX);
 
-main :: (fn() -> unit)({ println(`${f()} ${g()}`); });
+main :: (fn() -> unit)({
+  println(`${f()} ${g()}`);
+});
 
 export(main);
 ```
+
+The GitHub issue's `a.yo` and `b.yo` (each function on one line) report:
 
 ```text
 error: Failed to evaluate right-hand side of assignment: (f64.PI)
