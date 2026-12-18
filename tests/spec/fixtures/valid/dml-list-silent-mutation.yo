@@ -6,11 +6,19 @@
 pragma(Pragma.Verify);
 { ArrayList } :: import("std/collections/array-list");
 
-grow :: (fn(xs : &mut ArrayList(i32), v : i32, ensures(xs.len() >= usize(1))) -> unit)({
+// `requires(xs.len() < usize(1024))` is headroom: the push's length contract
+// is bit-vector arithmetic, and at len = 2^64 - 1 `old + 1` wraps to 0.
+grow :: (
+  fn(xs : &mut ArrayList(i32), v : i32, requires(xs.len() < usize(1024)), ensures(xs.len() >= usize(1))) -> unit
+)({
   xs.push(v);
 });
 
-shrink :: (fn(xs : &mut ArrayList(i32), ensures(xs.len() >= usize(0))) -> (r : bool))(
+// The length bound is a real post-condition that names no `old(xs)`; a pop
+// never grows the list.
+shrink :: (
+  fn(xs : &mut ArrayList(i32), requires(xs.len() <= usize(1024)), ensures(xs.len() <= usize(1024))) -> (r : bool)
+)(
   match(
     xs.pop(),
     .Some(_) => true,
