@@ -6,6 +6,9 @@ Found on 2026-12-19 by lane `v91-d18` while adding the D18 boundary test to `tes
 
 ## Reproducer
 
+Not minimized: the shortest failing sequence observed is the two loads below; both fixtures
+are the D18 boundary fixtures in the tree.
+
 `issues/repros/2026-12-19-two-anchored-loads-in-one-process-redeclare-std-string.yo`:
 
 ```yo
