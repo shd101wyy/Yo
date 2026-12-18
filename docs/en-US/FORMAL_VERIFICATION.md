@@ -858,7 +858,8 @@ a hover computation (they need the solver).
 ## Which modules are proved
 
 A module is either proved by the command at hand or not. One rule decides
-which, with no flag and no pragma:
+which, with no pragma (and one whole-command opt-out, `yo compile
+--no-verify`, noted below):
 
 | Command | Proves |
 | --- | --- |
@@ -870,6 +871,12 @@ which, with no flag and no pragma:
 A module no command proves (std, a dependency, an imported module outside the
 targets) is not proved by its consumer: its contracts are the consumer's
 assumptions, and they run as asserts.
+
+`yo compile --no-verify` is the one opt-out: it records nothing as a
+verification target, so nothing is proved and every contract keeps its runtime
+assert. The test runner (`yo test`) passes it to every batch compile, because
+the runner checks runtime behavior; `check`, `build` and `verify` have no such
+flag.
 
 A test file (`*.test.yo`) is run, not proved: under `check`, `compile` and
 `build` only its `law`, `lemma` and `logic` definitions are proved, and its
@@ -1146,7 +1153,10 @@ yo verify ./spec
 
 A green run means every claim in it is discharged. The run also exits 1 when
 the target holds no function at all (a mistyped path, a file with no
-function), so a gate cannot pass by proving nothing.
+function). A run whose every function is `outside-subset`, `assumed` or
+vacuous exits 0 — the lenient default keeps runtime checks — so read the
+summary's `covered` count and, where the package has a baseline file, the
+`unspecified` count instead.
 
 ### Reading the report
 

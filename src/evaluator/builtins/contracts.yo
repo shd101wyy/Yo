@@ -182,10 +182,10 @@ _evaluate_contract_marker :: (
 });
 /// The file set the current command is verifying (absolute or as-given
 /// paths — matched by equality against `Token.module_path`). Empty = no
-/// verification is recording (plain `yo check`/`compile`), so registry
-/// effects are inert. Declared EARLY: the contract-marker handlers
-/// (evaluate_ghost and friends) read `_is_verify_target`, and importers
-/// can force those lazily before line 900 evaluates.
+/// verification is recording (a `yo test` batch's `--no-verify` compile),
+/// so registry effects are inert. Declared EARLY: the contract-marker
+/// handlers (evaluate_ghost and friends) read `_is_verify_target`, and
+/// importers can force those lazily before line 900 evaluates.
 (g_verify_target_paths : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
 /// The package `yo build` proves (DEFAULT_ON_VERIFICATION D10): every module
 /// under `root` is a target, except one under an `excluded` root (the std
@@ -2238,7 +2238,7 @@ VerifyTask :: struct(
   (decreases_expr : Option(AstExpr)) ?= Option(AstExpr).None,
   return_label : Option(String),
   table : ExprInfoTable,
-  /// `"verify"` | `"verify+"` — only those modes register.
+  /// `"verify+"` — the one proving mode; nothing else registers.
   mode : String,
   /// The FuncVal itself — the strip pass (`--proved-checks erase`) marks its
   /// body data in place (dropping asserts whose predicates proved).
@@ -2396,10 +2396,6 @@ record_verify_task_def_eval_failure :: (fn(fn_id : &String, msg : &String) -> un
 verify_task_def_eval_failure :: (fn(fn_id : &String) -> Option(String))(
   g_verify_def_eval_failures.with({ fn_id : &fn_id.* }(m) => m.get(fn_id).cloned())
 );
-/// The file set the current command is verifying (absolute or as-given
-/// paths — matched by equality against `Token.module_path`). Empty = no
-/// verification is recording (plain `yo check`/`compile`), so registry
-/// effects are inert.
 /// The verification mode for a module: `"verify+"` for a module the current
 /// command proves (`_is_verify_target`: the files `check` and `verify` are
 /// pointed at, `compile`'s entry, every module of the package `yo build`
@@ -2472,7 +2468,7 @@ SpecOnlyFn :: struct(
   fn_id : String,
   func_id : String,
   module_path : String,
-  /// `"verify"` | `"verify+"`, as `VerifyTask.mode`.
+  /// `"verify+"`, as `VerifyTask.mode`.
   mode : String,
   result_type : TypeValue,
   /// The unevaluated body: a body that ends in a `gen` or `coro` expression
@@ -2610,7 +2606,7 @@ inherited_contract_clauses :: (
 /// (issues/fixed/2026-12-06-a-lambda-impl-member-on-an-enum-or-struct-receiver-is-never-proved-against-the-trait-s-ensures.md).
 /// `body` is the literal's unwrapped body, whose nodes the definition-time
 /// trial stamped; `env` is the literal's definition env. Inert unless the
-/// module is a verification target in `verify` or `verify+` mode. The id
+/// module is a verification target in the proving mode (`verify+`). The id
 /// carries the column: two members written on one row are two tasks.
 /// `ensures_spliced` is the list the literal's contract wrapper spliced by
 /// (`ensures_spliced_flags`), carried into the task rather than recomputed.
@@ -5632,7 +5628,7 @@ wrap_function_body_with_contracts :: (
     sri = (sri + usize(1));
   });
   // Whether the requires-only splice may flatten a block body into its own
-  // begin. Not in `verify` or `verify+` mode: there the function is a
+  // begin. Not in the proving mode (`verify+`): there the function is a
   // VerifyTask whose UNWRAPPED body node the verifier walks, and the walk
   // needs that node's ExprInfo, which a flattened body never gets (its
   // statements are evaluated under the new begin instead, so the walk finds

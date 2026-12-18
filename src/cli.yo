@@ -987,8 +987,8 @@ _run_contract_verification :: (
       _print_verify_spec_note(&rp.*);
     });
     // The pass/fail rule lives in the driver so this site, `yo verify`
-    // and the self-verification sweep cannot disagree: the module's pragma
-    // decides it, never the command (DEFAULT_ON_VERIFICATION.md D13).
+    // and the self-verification sweep cannot disagree: the report's outcome
+    // and class decide it (DEFAULT_ON_VERIFICATION.md D11a, D14).
     if(verify_report_is_failure(&rp.*), {
       all_ok = false;
     }, {
@@ -2918,7 +2918,10 @@ _write_spec_baselines :: (fn(reports : &mut ArrayList(VerifyFnReport), io : Io) 
     for(&prior, kv => {
       cols := kv.0.split("\t");
       module := cols.get(usize(0)).cloned().unwrap_or(String.new());
-      if(!covered.contains(&module), {
+      // A `module.yo<TAB>*` line is the module's own waiver, not a per-function
+      // debt line: a verified module keeps it.
+      keeps_star := match(cols.get(usize(1)).cloned(), .Some(nm) => (nm == "*") && module.ends_with(".yo"), .None => false);
+      if(!covered.contains(&module) || keeps_star, {
         lines.push(if(kv.1.is_empty(), kv.0.clone(), `${kv.0}\t${kv.1}`));
       });
     });
