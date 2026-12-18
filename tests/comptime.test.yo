@@ -3858,3 +3858,36 @@ test("source_location() gives the file, line and column of its own site", {
   assert(String.from(_ct_site_a.file).ends_with(".yo"), "a Yo source path");
   assert((_ct_site_a.column == u32(15)) && (_ct_sites.0.column == u32(15)), "the column of `source_location`");
 });
+// MJ20 (VERDICTS-121 Q3): a `requires` that names no run-time value is
+// decided when the call is compiled. `false` is E1109 at the call; `true`
+// leaves no run-time check; a call that a compile-time guard rules out makes
+// no instance and is accepted.
+_mj20_second :: (fn(generic(N : usize), a : &Array(i32, N), requires(N > usize(1))) -> i32)(a(usize(1)));
+_mj20_small :: (fn(generic(T : Type), x : T, requires(size_of(T) <= usize(4))) -> T)(x);
+_mj20_pow2 :: (fn(comptime(n) : i32, requires(n >= i32(0))) -> i32)(i32(1) << n);
+_mj20_half :: (fn(x : i32, requires(x >= i32(0))) -> i32)(x / i32(2));
+_mj20_pick :: (fn(generic(N : usize), a : &Array(i32, N)) -> i32)(
+  cond(
+    (N > usize(1)) => _mj20_second(&a.*),
+    true => a(usize(0))
+  )
+);
+test("a compile-time requires is decided at the call (E1109)", {
+  one := [i32(7)];
+  two := [i32(7), i32(8)];
+  assert(_mj20_second(&two) == i32(8), "N = 2 satisfies the clause");
+  comptime_expect_error(_mj20_second(&one), "is false at this call with N = 1");
+  assert(_mj20_small(i32(5)) == i32(5), "size_of(i32) <= 4");
+  comptime_expect_error(_mj20_small(i64(5)), "is false at this call with T = i64");
+  assert(_mj20_pow2(i32(3)) == i32(8), "n = 3 satisfies the clause");
+  comptime_expect_error(_mj20_pow2(i32(-1)), "`n >= i32(0)` of `_mj20_pow2` is false at this call with n = -1");
+});
+test("a call a compile-time guard rules out makes no instance", {
+  one := [i32(7)];
+  two := [i32(7), i32(8)];
+  assert(_mj20_pick(&one) == i32(7), "the N = 1 instance takes the guard's other arm");
+  assert(_mj20_pick(&two) == i32(8), "the N = 2 instance calls through");
+});
+test("a requires that names a run-time parameter stays an entry check", {
+  assert(_mj20_half(i32(8)) == i32(4), "the clause is checked when the program runs");
+});

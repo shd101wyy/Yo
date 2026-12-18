@@ -237,7 +237,7 @@ cost and risk; recommendation; slot.
 | Id | What it is | Yo today | Fit | Cost and risk | Recommendation | Slot |
 | --- | --- | --- | --- | --- | --- | --- |
 | MJ19 | **A value constraint in the signature**: `def pow2[n: Int]() -> Int where n >= 0 else "n must be nonnegative"` | `where(N > usize(0))` is refused: a `where` takes bounds (**measured**, `c2`). The body form works (`c2b`) and is invisible in the signature | Medium | A second meaning for `where` | **Reject** the spelling: `requires` is the signature's place for a value condition (MJ20) | — |
-| MJ20 | **The constraint is checked at the call when the values are known** | **Measured**: `requires(N > usize(1))` over a generic value, called with `N = 1`, passes `yo check` (`c2c`). With a `comptime` parameter the body is evaluated first, so the report is the body's E1102 and not the precondition (`c2d`). A literal that violates a `requires` passes `check` and `compile` and traps at run time (`m2`). Literal arguments of a refined parameter already fold (`docs/en-US/FORMAL_VERIFICATION.md:739`) | High | S to M, evaluator. No surface; it refuses calls that always trap | **Adopt**: a `requires` whose names are all compile-time values at the call is evaluated there (§5.4) | 0.3.x |
+| MJ20 | **The constraint is checked at the call when the values are known** | **Measured**: `requires(N > usize(1))` over a generic value, called with `N = 1`, passes `yo check` (`c2c`). With a `comptime` parameter the body is evaluated first, so the report is the body's E1102 and not the precondition (`c2d`). A literal that violates a `requires` passes `check` and `compile` and traps at run time (`m2`). Literal arguments of a refined parameter already fold (`docs/en-US/FORMAL_VERIFICATION.md:739`) | High | S to M, evaluator. No surface; it refuses calls that always trap | **Adopt**: a `requires` whose names are all compile-time values at the call is evaluated there (§5.4). **Decided** (VERDICTS-121 Q3, row `MOJO_ADOPTION_CANDIDATES.MJ20`): E1109 at each call | v0.2.92 |
 | MJ21 | **Heap values at compile time**, and `materialize[v]()` to bring one to run time | **Measured**: `ArrayList(i32).new()` in a compile-time body is refused (`m1`), and so is a template string (`m1b`). "extern C calls and runtime allocation are correctly outside CTFE" (`COMPTIME_METAPROGRAMMING_AUDIT.md:291`) | Low | Mojo needs an explicit `materialize`, a rule against implicit materialization, and `global_constant` for what `materialize` cannot do | **Keep rejected.** A compile-time value that is plain data has no ownership question | — |
 | MJ22 | **`global_constant[numbers]()`**: a compile-time table stored once in static memory | **Measured** (`t1`, `c1b`): a compile-time array read at run time is emitted as a C compound literal at each read, inside the loop. `std/crypto/sha256.yo:31` holds 64 round constants read at `:141` *(verify: the constructor form emits as the literal does)* | Medium: `Optimize.Debug`, `-O0 -g`, is the default (`docs/en-US/BUILD_SYSTEM.md:120`, `:161`) | S, codegen. **Measured** on a 16-entry reduction: at `-O0` clang copies the table with `memcpy` per iteration and gcc writes 16 stores; at `-O2` both read constant data | **Adopt**: one `static const` per compile-time aggregate that run-time code reads | any (CODEGEN_PERFORMANCE) |
 | MJ23 | **The compiler will not run a function that can raise** at compile time | A `Result`-returning function runs under CTFE (**measured**, `m10d`). Two defects on the way: `try` in such a body is E1104 at a `:=` the user did not write (`m10e`), and dot-variant arms fail inference (`m10b`) | — | — | **Have**, ahead of Mojo. The defects are F1 and F2 (§8) | fixes: 0.3.x |
@@ -461,6 +461,22 @@ The rule for Yo:
 It adds no spelling and removes none. The 0.3 surface question is whether a
 program that always traps at a call may be refused: *Judgment*, yes.
 
+**Decided and landed** (VERDICTS-121 Q3, row `MOJO_ADOPTION_CANDIDATES.MJ20`,
+v0.2.92), stated by what the clause names: a clause that names no run-time
+parameter of the function (only `generic` binders, value or type, `comptime`
+parameters, `::` constants and builtins) is evaluated at each call once the
+compile-time arguments are bound (`check_decided_requires_for_call`,
+`src/evaluator/calls/helper.yo`, on both call paths). `false` is E1109 at the
+call, quoting the clause and the compile-time values it names, with a note at
+the clause; `true` leaves no run-time check, because the body's entry guard for
+such a clause is the bare predicate the instance folds
+(`_build_staged_assert_call`, `src/evaluator/builtins/contracts.yo`). A clause
+the instance cannot fold (it reads a run-time global) stays an entry check.
+Every parameter of a compile-time function (`-> comptime(T)`) counts as a
+compile-time value. Tests:
+`tests/cli-cases/check-a-requires-over-compile-time-values-is-decided-at-the-call`
+and `tests/comptime.test.yo`.
+
 ### 5.5 MJ42: who checks a foreign declaration
 
 **Measured** (`m3`):
@@ -519,9 +535,8 @@ declares many of those.
 
 ## 7. Ranked top five, and the order
 
-1. **MJ20.** First step: three corpus cases (`c2c`, `c2d`, and a satisfied
-   call, `c2e`), then the evaluation at instantiation. It lands before the
-   freeze or in 0.3.1; either way it changes no spelling.
+1. **MJ20.** Landed in v0.2.92 (VERDICTS-121 Q3, row
+   `MOJO_ADOPTION_CANDIDATES.MJ20`, E1109; §5.4).
 2. **MJ42.** First step: a census of `std/libc` declarations by result and
    parameter kind, and the `__typeof__` assertion for results. Parameters
    second.
@@ -546,7 +561,7 @@ Not filed. Severity is a guess; "(→ MJn)" names the candidate that covers it.
 | F1 | `v :: try(parse(n));` in a function that returns a compile-time value is E1104 "`:=` declares a runtime variable", at a `:=` the user did not write; the help says "replace `:=` with `::`" | `m10e`, `m10` | bug, S3 |
 | F2 | Dot-variant arms (`.Ok(n)`, `.Err(n)`) in the `cond` body of a function returning `comptime(Result(i32, i32))` fail with "Failed to infer enum variant type" and no E-code; the same body in a run-time function checks | `m10b`, `m10c` | bug, S3 |
 | F3 | `mut(t) :: Array(u32, n).fill(u32(0));` in a compile-time body fails with "Expected compile-time value for \"mu\"", a prelude local, and no E-code (the missing code is the Roc study's F2). No other way builds a compile-time array of computed length | `c1`, `c1b` | gap, S3 |
-| F4 | A `requires` over compile-time values that the call violates passes `yo check`; with a `comptime` parameter the body's error (E1102) is reported and the precondition is not | `c2c`, `c2d` | question (→ MJ20) |
+| F4 | A `requires` over compile-time values that the call violates passes `yo check`; with a `comptime` parameter the body's error (E1102) is reported and the precondition is not | `c2c`, `c2d` | decided: E1109 at the call (VERDICTS-121 Q3, `MOJO_ADOPTION_CANDIDATES.MJ20`) |
 | F5 | E0602 for an unmet `where` bound on a method points at the bound inside the `impl`, with no note naming the call or the type argument. The member-list text is already filed (`issues/2026-12-04-an-unmet-bound-on-a-constructed-trait-prints-the-trait-s-members.md`) *(verify: the missing note is not part of it)* | `m14b` | bug, S3 |
 | F6 | A failed `requires` at run time prints the clause's location ("requires failed: x > i32(0) (at m2.yo:2:33)") and not the call that violated it | `m2` | bug, S3 |
 | F7 | A `c_include` function declared with the wrong arithmetic types compiles and returns a wrong value; a wrong arity is reported against the generated C file | `m3`, `m3b` | question, S2 as a hazard (→ MJ42) |

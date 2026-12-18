@@ -527,7 +527,9 @@ Wrap each such operation in `unsafe(...)` (required for C calls) with a
 - File, directory and package names are kebab-case
   (`std/collections/array-list`); identifiers are `snake_case`/`PascalCase`.
 - A field or method named `_x` is private to its module and its
-  same-directory siblings (E0405).
+  same-directory siblings (E0405); an enum has no private part, so a `_x`
+  variant or payload label is E0409 (an opaque enum is `newtype(_v : Repr)`
+  over an unexported `Repr`).
 - Dependencies live in `yo.toml` (`yo add user/repo`); `yo install` fetches
   them, and `import("dep/...")` resolves through the nearest manifest.
 - Tests live in `*.test.yo` files (`unwrap` is allowed there). `assert` is not
@@ -566,6 +568,7 @@ gets a help line with the Yo spelling.
 
 - `yo context --docs` lists the manuals, `--doc INDEX` maps them by topic,
   `--doc STRINGS` prints one. Contracts (`requires`, `ensures`) are proved by
-  `yo verify` (`--doc FORMAL_VERIFICATION`).
+  `yo verify` (`--doc FORMAL_VERIFICATION`); a `requires` that names only
+  compile-time values is decided at each call instead, and `false` is E1109.
 - A spec-only function is `logic((fn(...) -> T)(body))`; a proved claim is
   `lemma(...)` (a `unit` function with an `ensures`), cited as `ghost(name(args));`.

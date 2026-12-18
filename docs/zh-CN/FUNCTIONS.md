@@ -310,6 +310,16 @@ g :: _len; // OK：`g` 就是这个泛型函数本身
 每个实例化只特化一次，在已处于进行中的实例化上的递归调用会复用它。在不断增长的实例化上递归的函数（在 `N` 上的 `up` 调用 `up(generic(N + 1), …)`，或在 `T` 上的 `grow` 调用
 `grow(Option(T).Some(v))`）永远到不了进行中的实例化，因此同一函数嵌套特化 128 层后，这次调用就是 E1106，并指出第一个和当前的实例化。该计数按函数统计，包括相互递归，且没有选项可以调整。请在同一个 `T` 上递归，把增长的部分擦除到 `Box(Dyn(Tr))` 之后，或者把很深的计数改为运行时参数。
 
+只涉及编译期值（`generic` 绑定、`comptime` 参数、`::` 常量）的 `requires` 子句在编译调用时判定：结果为 `false` 时拒绝该调用（E1109），为 `true` 时实例中不留任何运行期检查。涉及运行期参数的子句在入口处检查。
+
+```yo
+second :: (fn(generic(N : usize), a : &Array(i32, N), requires(N > usize(1))) -> i32)(a(usize(1)));
+a := [i32(7), i32(8)];
+second(&a); // 正确：N = 2
+b := [i32(7)];
+second(&b); // error[E1109]: The `requires` clause `N > usize(1)` of `second` is false at this call with N = 1.
+```
+
 ## 类型约束
 
 你可以使用 `where` 子句在泛型参数上添加类型约束：

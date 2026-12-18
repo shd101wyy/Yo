@@ -522,8 +522,22 @@ Counter(_count : i32(9), label : c.label); // error[E0405]: Cannot construct Cou
 - 静态形式 `Counter._bump(c, i32(1))` 与实例调用受到完全相同的检查；泛型 `impl(generic(T), ...)` 提供的方法以该 impl 所在的模块为声明处。
 - 以 `___` 开头的名称保留给编译器合成的成员，永远不算私有；位置标签 `_0`、`_1`……（元组形结构体）同样不算私有。
 - 模块级绑定不受影响：无论绑定叫什么名字，`export(...)` 仍是模块对外发布内容的唯一控制。trait 的*签名*不是类型的成员，也不做检查。
+- 枚举没有私有部分。名为 `_x` 的变体或载荷标签是 E0409；要隐藏枚举的各个情形，请导出一个包装它的 `newtype`：
 
-运行 `yo explain E0405` 查看该诊断。
+```yo
+// level.yo
+Repr :: enum(Low, High);
+Level :: newtype(_v : Repr);
+impl(Level,
+  low : (fn() -> Self)(Self(_v : Repr.Low)),
+  is_low : (fn(self : &Self) -> bool)(match(&self._v, .Low => true, .High => false))
+);
+export(Level);
+```
+
+其他模块用 `Level.low()` 构造 `Level`，用 `l.is_low()` 查询；在目录之外读取 `l._v` 是 E0405，而 `Repr` 没有导出。
+
+运行 `yo explain E0405` 和 `yo explain E0409` 查看这些诊断。
 
 ## 集合
 
