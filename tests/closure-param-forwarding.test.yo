@@ -183,3 +183,24 @@ test("a generic function's closure parameter owns a closure literal holding a co
   assert(_cpf_plain_relay({ s : s.clone() }() => s.len()) == usize(7), "the by-value relay ran the closure over a String");
   assert(s.len() == usize(7), "the caller's String is still alive");
 });
+// Two capturing closures, each forwarding a captured `&mut Impl(FnMut)`
+// through a generic call: the outer closure's instances differ only in the
+// type behind the captured reference, and each must call its own closure
+// (issues/fixed/2026-12-18-a-closure-forwarding-a-captured-fnmut-through-two-generic-calls-calls-the-last-specializations-closure.md).
+_fwd_inner :: (fn(keep : &mut Impl(FnMut(k : &i32) -> bool)) -> bool)(keep(&i32(1)));
+_fwd_mid :: (fn(keep : &mut Impl(FnMut(k : &i32) -> bool)) -> bool)(
+  _fwd_inner(
+    &mut ({ keep : &mut keep.* }(k : &i32) => keep(k))
+  )
+);
+_fwd_outer :: (fn(keep : &mut Impl(FnMut(k : &i32) -> bool)) -> bool)(
+  _fwd_mid(
+    &mut ({ keep : &mut keep.* }(k : &i32) => keep(k))
+  )
+);
+test("a closure forwarding a captured FnMut through two generic calls calls its own closure", {
+  assert(_fwd_outer(&mut ((x : &i32) => true)), "the first chain reaches the closure answering true");
+  assert(!_fwd_outer(&mut ((x : &i32) => false)), "the second chain reaches the closure answering false");
+  assert(_fwd_mid(&mut ((x : &i32) => true)), "one forwarding level, first");
+  assert(!_fwd_mid(&mut ((x : &i32) => false)), "one forwarding level, second");
+});

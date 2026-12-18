@@ -47,8 +47,12 @@ set by inserting `p.*`, where `p` is the `*T` that `iter_raw()` yields. That is 
 `Copy` element type; nothing in the signatures says so. `BTreeSet`'s operations
 (`std/collections/btree-set.yo`) take `where(T <: Clone)` and insert `….clone()`.
 
+## Fix
+
+The four methods take `where(T <: Clone)` and insert `p.*.clone()` (`std/collections/hash-set.yo`), as `BTreeSet`'s
+do.
+
 ## Test
 
-The fix gives the four methods `where(T <: Clone)`, inserts a clone of each element, and adds a test to
-`tests/collections/hash-set.test.yo` that takes each operation over two `HashSet(String)`s and checks both operands
-are kept.
+`tests/collections/hash-set.test.yo`, "HashSet(String) set operations clone the elements they copy": each operation
+over two `HashSet(String)`s, and both operands kept. It was E0901 before the fix.
