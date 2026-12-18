@@ -173,7 +173,7 @@ TableOperator ::= ;; 三字符（最先匹配）
 - `mut`，以及为验证内建保留的词 `logic` 和 `lemma`；
 - 所有以 `__yo_` 开头的名字，即编译器的命名空间。
 
-C 互操作类型名（`int`、`char`、`short`、`long`、`void` 等）不是保留名：同名绑定会遮蔽该类型。只在某个位置才是关键字的词（`fn`、`generic`、`where`、`comptime`、`sink`、`using`、`thread_local`、`export` 等）、`assert`、`exists` 和 `panic` 都是普通名字。结构体字段、方法和具名参数可以使用任何名字：`p.law` 和 `P(law : 1)` 都不是绑定。
+C 互操作类型名（`int`、`char`、`short`、`long`、`void` 等）不是保留名：同名绑定会遮蔽该类型。只在某个位置才是关键字的词（`fn`、`generic`、`where`、`comptime`、`using`、`thread_local`、`export` 等）、`assert`、`exists` 和 `panic` 都是普通名字。结构体字段、方法和具名参数可以使用任何名字：`p.law` 和 `P(law : 1)` 都不是绑定。
 
 ## 复合表达式
 
@@ -255,14 +255,13 @@ ArgumentList ::= [Expression (',' Expression)*]
 
 ## 函数签名与参数修饰符
 
-参数是 `label : Type`。标签可选地被恰好一个修饰符调用包裹（`sink`、
-`comptime`），类型可选地带一个借用符号前缀 `&` 或 `&mut`：
+参数是 `label : Type`。标签可选地被修饰符调用 `comptime`
+包裹，类型可选地带一个借用符号前缀 `&` 或 `&mut`：
 
 ```abnf
 Parameter ::= ParameterLabel ':' ParameterType
 ParameterLabel ::=
   | Identifier                  ;; 按值；类型带符号时为借用
-  | 'sink' '(' Identifier ')'   ;; 按值：被调用方拥有该实参
   | 'comptime' '(' Identifier ')' ;; 仅限编译期的参数
 ParameterType ::=
   | Type                        ;; 按值：复制（Copy）或移动
@@ -278,7 +277,7 @@ ParameterType ::=
 
 ```yo
 swap :: (fn(a : &mut i32, b : &mut i32) -> unit)({ ... });
-sink :: (fn(sink(victim) : Holder) -> unit)({ ... });
+consume :: (fn(victim : Holder) -> unit)({ ... });
 ```
 
 局部借用把一个名字绑定到某个位置，重指向则把已有的借用移到另一个位置：

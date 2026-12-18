@@ -57,7 +57,7 @@ impl(
   where(T <: Send),
   // Spawn a new OS thread running the given closure.
   // The closure receives its own per-thread Io event loop.
-  spawn : (fn(sink(cb) : Impl(FnOnce(io : Io) -> T, Send)) -> Self),
+  spawn : (fn(cb : Impl(FnOnce(io : Io) -> T, Send)) -> Self),
   // Wait for the thread to complete (blocking) and take its result.
   // Panics on a second call.
   join : (fn(self : &Self) -> T),
@@ -66,15 +66,15 @@ impl(
 ```
 
 The body runs exactly once, so `spawn` takes it as `FnOnce` and owns it
-(`sink(cb)`). A closure with a capture list (`{ t }(io : Io) => ...`) may
+(`cb : Impl(FnOnce(...))`, by value). A closure with a capture list (`{ t }(io : Io) => ...`) may
 move a captured value out instead of cloning it, for example by handing it
-to a `sink` parameter or sending it over a channel (the value must be
+to a by-value parameter or sending it over a channel (the value must be
 `Send`). Any capture it did not move is dropped when the body returns. An
 ordinary closure is accepted too, because `Fn` implies `FnOnce`.
 
 ```yo
 Job :: struct(id : i32);
-run :: (fn(sink(j) : Job) -> i32)(j.id);
+run :: (fn(j : Job) -> i32)(j.id);
 job := Job(id : i32(7));
 t := Thread(i32).spawn({ job }(io : Io) => run(job)); // job moves into the thread, no clone
 n := t.join(); // 7
@@ -175,10 +175,10 @@ ThreadPool.worker_count : (fn(self : &ThreadPool) -> usize);
 
 // Hand a task to the pool's shared queue: the first idle worker takes it.
 // A module-level function, not a method.
-spawn : (fn(pool : &ThreadPool, sink(cb) : Impl(FnOnce(io : Io) -> unit, Send)) -> unit);
+spawn : (fn(pool : &ThreadPool, cb : Impl(FnOnce(io : Io) -> unit, Send)) -> unit);
 
 // Hand a task to worker `worker` only (0 <= worker < pool.worker_count())
-spawn_on : (fn(pool : &ThreadPool, worker : usize, sink(cb) : Impl(FnOnce(io : Io) -> unit, Send)) -> unit);
+spawn_on : (fn(pool : &ThreadPool, worker : usize, cb : Impl(FnOnce(io : Io) -> unit, Send)) -> unit);
 
 // The running pool task's worker; .None on any other thread
 worker_id : (fn() -> Option(usize));

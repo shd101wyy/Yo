@@ -25,7 +25,7 @@ _cl_each :: (fn(n : i32, f : &mut Impl(FnMut(i : i32) -> unit)) -> unit)({
     i = (i + i32(1));
   });
 });
-_cl_keep :: (fn(sink(f) : Impl(Fn() -> i32)) -> i32)(f());
+_cl_keep :: (fn(f : Impl(Fn() -> i32)) -> i32)(f());
 _cl_dyn :: (fn(f : &Dyn(Fn() -> i32)) -> i32)(f());
 _cl_with_mut :: (fn(f : &Impl(Fn() -> i32), z : &mut i32) -> i32)({
   z.* = (z.* + i32(1));
@@ -298,7 +298,7 @@ test("capture list: a match arm cannot be a capture-list closure", {
 // ---------------------------------------------------------------------------
 test("second-class: a borrowing closure cannot escape", {
   w := i32(1);
-  comptime_expect_error(_cl_keep({ &w }() => w.*), "moved into a by-value (`sink`) parameter");
+  comptime_expect_error(_cl_keep({ &w }() => w.*), "moved into a by-value parameter");
   comptime_expect_error(_cl_dyn(dyn(Box.new({ &w }() => w.*))), "so it is second-class");
   comptime_expect_error(
     (fn(x : i32) -> Impl(Fn() -> i32))({ &x }() => x.*),
@@ -424,10 +424,10 @@ test("second-class: an `imm` capture is read-only in the body", {
 _ClHolder :: (fn(comptime(T) : Type) -> comptime(Type))(struct(f : T));
 _ClSlot :: (fn(comptime(T) : Type) -> comptime(Type))(struct(f : Option(T)));
 _cl_byv :: (fn(f : Impl(Fn() -> i32)) -> i32)(f());
-_cl_own :: (fn(generic(T : Type), sink(x) : T) -> unit)(());
+_cl_own :: (fn(generic(T : Type), x : T) -> unit)(());
 _cl_id :: (fn(generic(T : Type), x : &T) -> T)(x.*);
-_cl_keep_dyn :: (fn(sink(d) : Box(Dyn(Fn() -> i32))) -> i32)(d());
-_cl_take_string :: (fn(sink(s) : String) -> usize)(s.len());
+_cl_keep_dyn :: (fn(d : Box(Dyn(Fn() -> i32))) -> i32)(d());
+_cl_take_string :: (fn(s : String) -> usize)(s.len());
 // Each is generic over its `Impl(Fn)` argument, so the rule is checked per
 // instantiation: the escape is reported at the call that lends a borrowing
 // closure.
@@ -527,7 +527,7 @@ test("escape: an implicit capture by an escaping closure", {
 // Every route into a `Dyn` is `dyn(...)` (decision 44): a bare closure in a
 // `Dyn(Fn(...))` slot is E0618 before the escape check runs, and a closure
 // that borrows a local is second-class before `dyn(Box.new(f))` can reject it: the
-// by-value (`sink`) parameter of the keeper rejects the borrow first
+// by-value parameter of the keeper rejects the borrow first
 // (decision 38 A).
 test("escape: every route into a `Dyn` keeps the value second-class", {
   w := i32(1);

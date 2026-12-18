@@ -249,8 +249,8 @@ _borrow_slots :: (fn(types : &ArrayList(TypeValue)) -> ArrayList(TypeValue))({
 /// Every parameter is a `&T` slot (`_borrow_slots`).
 t_func_simple :: (
   fn(
-    sink(param_labels) : ArrayList(String),
-    sink(param_types) : ArrayList(TypeValue),
+    param_labels : ArrayList(String),
+    param_types : ArrayList(TypeValue),
     result : &TypeValue
   ) -> TypeValue
 )(
@@ -283,9 +283,9 @@ t_func_simple :: (
 t_trait :: (
   fn(
     name : &String,
-    sink(assoc_names) : ArrayList(String),
-    sink(field_labels) : ArrayList(String),
-    sink(field_types) : ArrayList(TypeValue)
+    assoc_names : ArrayList(String),
+    field_labels : ArrayList(String),
+    field_types : ArrayList(TypeValue)
   ) -> TypeValue
 )(
   Rc.new(TypeValueNode.TraitT(name.clone(), trait_t_body(assoc_names, field_labels, field_types, ArrayList(TypeValue).new(), ArrayList(TypeValue).new()), String.from(""), Option(TypeValue).None, no_labels(), no_types()))
@@ -298,8 +298,8 @@ t_trait_simple :: (fn(name : &String) -> TypeValue)(
 t_module :: (
   fn(
     name : &String,
-    sink(field_labels) : ArrayList(String),
-    sink(field_types) : ArrayList(TypeValue)
+    field_labels : ArrayList(String),
+    field_types : ArrayList(TypeValue)
   ) -> TypeValue
 )(
   // Source-namespace STRUCT — there is no separate module type.
@@ -316,7 +316,7 @@ t_module_simple :: (fn(name : &String) -> TypeValue)(
 t_comptime_list :: (fn(child : &TypeValue) -> TypeValue)(
   Rc.new(TypeValueNode.ComptimeListT(Rc.clone(child)))
 );
-t_type_app :: (fn(constructor : &TypeValue, sink(args) : ArrayList(TypeValue)) -> TypeValue)(
+t_type_app :: (fn(constructor : &TypeValue, args : ArrayList(TypeValue)) -> TypeValue)(
   Rc.new(TypeValueNode.TypeAppT(Rc.clone(constructor), shared_list(args)))
 );
 /// The sort key of one trait in a `Dyn`'s trait list: its declaration id,
@@ -366,27 +366,27 @@ _sort_dyn_traits :: (fn(types : &mut ArrayList(TypeValue), levels : &mut ArrayLi
 /// are in the canonical order (`_sort_dyn_traits`).
 t_dyn :: (
   fn(
-    sink(required_trait_types) : ArrayList(TypeValue),
-    sink(required_trait_levels) : ArrayList(usize),
-    sink(negative_trait_types) : ArrayList(TypeValue),
-    sink(negative_trait_levels) : ArrayList(usize)
+    required_trait_types : ArrayList(TypeValue),
+    required_trait_levels : ArrayList(usize),
+    negative_trait_types : ArrayList(TypeValue),
+    negative_trait_levels : ArrayList(usize)
   ) -> TypeValue
 )({
   _sort_dyn_traits(&mut required_trait_types, &mut required_trait_levels);
   _sort_dyn_traits(&mut negative_trait_types, &mut negative_trait_levels);
   Rc.new(TypeValueNode.DynT(shared_list(required_trait_types), shared_list(required_trait_levels), shared_list(negative_trait_types), shared_list(negative_trait_levels)))
 });
-t_dyn_simple :: (fn(sink(required_trait_types) : ArrayList(TypeValue)) -> TypeValue)(
+t_dyn_simple :: (fn(required_trait_types : ArrayList(TypeValue)) -> TypeValue)(
   t_dyn(required_trait_types, ArrayList(usize).new(), ArrayList(TypeValue).new(), ArrayList(usize).new())
 );
 t_fn_trait :: (
   fn(
     base_name : &String,
-    sink(call_param_labels) : ArrayList(String),
-    sink(call_param_types) : ArrayList(TypeValue),
+    call_param_labels : ArrayList(String),
+    call_param_types : ArrayList(TypeValue),
     call_result : &TypeValue,
-    sink(implicit_labels) : ArrayList(String),
-    sink(implicit_types) : ArrayList(TypeValue)
+    implicit_labels : ArrayList(String),
+    implicit_types : ArrayList(TypeValue)
   ) -> TypeValue
 )(
   Rc.new(TypeValueNode.FnTraitT(base_name.clone(), shared_list(call_param_labels), shared_list(call_param_types), Rc.clone(call_result), shared_list(implicit_labels), shared_list(implicit_types)))
@@ -394,7 +394,7 @@ t_fn_trait :: (
 t_fn_trait_simple :: (
   fn(
     base_name : &String,
-    sink(call_param_types) : ArrayList(TypeValue),
+    call_param_types : ArrayList(TypeValue),
     call_result : &TypeValue
   ) -> TypeValue
 )(
@@ -888,7 +888,7 @@ enum_is_recursive :: (fn(eid : &String) -> bool)(
 );
 register_enum_final :: (fn(enum_id : &String, ty : &TypeValue) -> unit)({
   if((enum_id.len() > usize(0)) && g_enum_finals.with({ enum_id : &enum_id.* }(m) => m.get(enum_id).cloned()).is_none(), {
-    // Owned captures (`with_mut`'s callback is a sink parameter).
+    // Owned captures (`with_mut`'s callback is a by-value parameter).
     ef_key := enum_id.clone();
     ef_val := Rc.clone(ty);
     g_enum_finals.with_mut({ ef_key, ef_val : Rc.clone(ef_val) }(m) => m.insert(ef_key, ef_val));
@@ -950,7 +950,7 @@ enum_final_recorded_args :: (fn(eid : &String) -> SharedList(TypeValue))(
 /// `g_ctor_phantom_positions`); the first record wins.
 register_ctor_phantom_positions :: (fn(func_id : &String, phantom : &ArrayList(bool)) -> unit)({
   if((func_id.len() > usize(0)) && !g_ctor_phantom_positions.with({ func_id : &func_id.* }(m) => m.contains_key(func_id)), {
-    // Owned captures (`with_mut`'s callback is a sink parameter).
+    // Owned captures (`with_mut`'s callback is a by-value parameter).
     cp_key := func_id.clone();
     cp_val := phantom.clone();
     _prev := g_ctor_phantom_positions.with_mut({ cp_key, cp_val }(m) => m.insert(cp_key, cp_val));
@@ -1014,7 +1014,7 @@ stamp_enum_final_type_arguments :: (fn(enum_id : &String, args : &SharedList(Typ
       final_ty,
       Rc(.EnumT(fid, fnm, fvns, fvfs, fsvn, fvfl, fdis, firs, fiar, ftas)) => if(ftas.len() == usize(0), {
         _register_enum_phantom_positions(fid.clone(), phantom.clone());
-        // Owned captures (`with_mut`'s callback is a sink parameter): the
+        // Owned captures (`with_mut`'s callback is a by-value parameter): the
         // match-bound payload names clone; the Copy flags stay bare.
         ef_key := shell_key.clone();
         ef_fid := fid.clone();
@@ -1051,7 +1051,7 @@ stamp_enum_final_type_arguments :: (fn(enum_id : &String, args : &SharedList(Typ
 (g_struct_finals : RefCell(HashMap(String, TypeValue))) = RefCell(HashMap(String, TypeValue)).new(HashMap(String, TypeValue).new());
 register_struct_final :: (fn(struct_id : &String, ty : &TypeValue) -> unit)({
   if((struct_id.len() > usize(0)) && g_struct_finals.with({ struct_id : &struct_id.* }(m) => m.get(struct_id).cloned()).is_none(), {
-    // Owned captures (`with_mut`'s callback is a sink parameter).
+    // Owned captures (`with_mut`'s callback is a by-value parameter).
     sf_key := struct_id.clone();
     sf_val := Rc.clone(ty);
     g_struct_finals.with_mut({ sf_key, sf_val : Rc.clone(sf_val) }(m) => m.insert(sf_key, sf_val));
@@ -1231,13 +1231,13 @@ clear_type_binding_names :: (fn() -> unit)({
 register_some_binder_kind :: (
   fn(name : &String, lvl : usize, kind_name : &String) -> unit
 )({
-  // Owned captures (`with_mut`'s callback is a sink parameter).
+  // Owned captures (`with_mut`'s callback is a by-value parameter).
   sbk_key := `${name}@${lvl.to_string()}`;
   sbk_val := kind_name.clone();
   _some_binder_kinds.with_mut({ sbk_key, sbk_val }(m) => m.insert(sbk_key, sbk_val));
 });
 clear_some_binder_kind :: (fn(name : &String, lvl : usize) -> unit)({
-  // Owned capture (`with_mut`'s callback is a sink parameter).
+  // Owned capture (`with_mut`'s callback is a by-value parameter).
   cbk_key := `${name}@${lvl.to_string()}`;
   _some_binder_kinds.with_mut({ cbk_key }(m) => m.remove(&cbk_key));
 });

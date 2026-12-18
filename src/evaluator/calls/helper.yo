@@ -1045,7 +1045,7 @@ _check_reference_argument :: (fn(written_arg : &AstExpr, place_arg : &AstExpr, b
 /// - `&x` to an `imm` parameter lends `x` read-only, a generic or `Impl(...)`
 ///   one included (V3b Generation B), unless the parameter is a raw pointer:
 ///   that is an error naming `addr_of(x)`;
-/// - `&x` to a by-value parameter (plain or `sink`) is decision 33's mismatch
+/// - `&x` to a by-value parameter is decision 33's mismatch
 ///   error, naming `x` and `x.clone()`: `&x` is only a borrow marker, and the
 ///   raw-pointer address-of is spelled `addr_of(x)` (V3b Generation B step 3).
 ///
@@ -1360,7 +1360,7 @@ apply_call_site_borrow_markers :: (
           peel = true;
         },
         // Decision 33's mismatch rule: the marker always tells the truth, so
-        // a by-value parameter (plain or `sink`) is given the value.
+        // a by-value parameter is given the value.
         (p_is_owning && !is_pointer_type(&p_ty)) => try(_by_value_lend_mismatch(is_mut_marker, &p_label, &bare, &place_text)),
         is_mut_marker => {
           // Name the marker the parameter does take: `addr_of(x)` for a raw
@@ -1534,8 +1534,6 @@ consume_argument_for_parameter :: (
     param_is_ct : bool,
     caller_env : &Environment,
     ctx : &mut EvalContext,
-    /// The parameter is declared `sink(x)`: the argument moves, never shared.
-    (param_is_sink : bool) ?= false,
     /// The slot accepts a second-class argument (`_param_accepts_second_class`:
     /// `io.async`'s body, `io.await`'s future, a combinator's future operand).
     (second_class_slot : bool) ?= false,
@@ -1562,7 +1560,7 @@ consume_argument_for_parameter :: (
   // in its frame, so it has no "awaited where it is made").
   if(param_is_owning && !param_is_ct && !second_class_slot, {
     second_class_text := cond(
-      (second_class_how.len() == usize(0)) => if(is_future_value_type(&arg_info.ty()), String.from("spawned or moved into a by-value parameter (a borrowing future is awaited where it is made)"), String.from("moved into a by-value (`sink`) parameter")),
+      (second_class_how.len() == usize(0)) => if(is_future_value_type(&arg_info.ty()), String.from("spawned or moved into a by-value parameter (a borrowing future is awaited where it is made)"), String.from("moved into a by-value parameter")),
       type_holds_scoped_handle(&arg_info.ty()) => String.from(second_class_how),
       true => `${second_class_how} (a borrowing future is awaited where it is made)`
     );
@@ -1597,10 +1595,9 @@ consume_argument_for_parameter :: (
             arg_var.*.is_ref() => {
               try(transfer_value_into(evaled_arg, ctx, "param"));
             },
-            // A `sink(x)` parameter takes the value, and so does every
-            // parameter for a closure or function value: sharing an `FnOnce`
-            // closure would let it run twice.
-            (param_is_sink || _is_callable_value_type(&arg_info.ty())) => cond(
+            // A closure or function value is taken by every by-value
+            // parameter: sharing an `FnOnce` closure would let it run twice.
+            _is_callable_value_type(&arg_info.ty()) => cond(
               arg_var.*.is_owning_the_rc_value() => {
                 try(set_expr_as_consumed(evaled_arg, caller_env, true, ctx));
               },
@@ -1935,7 +1932,7 @@ check_argument_for_parameter :: (
             `Argument for parameter "${param_label}" is an \`${arg_base}(...)\` closure, ${fn_trait_call_contract(&arg_base)}, and the parameter is \`${pt_base}(...)\`: ${fn_trait_slot_contract(&pt_base)}.`,
             Option(String).Some(
               cond(
-                (arg_base == "FnOnce") => `pass an \`${pt_base}(...)\` closure (one whose body moves no capture out), or declare the parameter \`sink(f) : Impl(FnOnce(...))\` if the callee calls it once`,
+                (arg_base == "FnOnce") => `pass an \`${pt_base}(...)\` closure (one whose body moves no capture out), or declare the parameter \`f : Impl(FnOnce(...))\` if the callee calls it once`,
                 true => String.from("pass an `Fn(...)` closure (one whose body writes no capture), or declare the parameter `f : &mut Impl(FnMut(...))` if the callee calls it one call at a time")
               )
             )
@@ -1990,8 +1987,6 @@ check_if_function_parameter_matches_argument :: (
     /// with a default so existing call sites need no change. See the Step-5b
     /// guard below.
     (param_assigned_value : &Option(EvalValue)) ?= Option(EvalValue).None,
-    /// The parameter is declared `sink(x)`: the argument moves, never shared.
-    (param_is_sink : bool) ?= false,
     /// A projection's `&T` parameter, passed by pointer
     /// (`fn_param_is_ptr_borrow`): it binds as a non-reassignable reference.
     (param_is_ptr_borrow : bool) ?= false,
@@ -2260,7 +2255,7 @@ check_if_function_parameter_matches_argument :: (
     },
     .None => ()
   );
-  try(consume_argument_for_parameter(&evaled_arg, &actual_arg, &arg_info, param_is_owning, is_ct_only, &caller_env_r, ctx, param_is_sink, second_class_slot, arg_is_t9_lend, second_class_how));
+  try(consume_argument_for_parameter(&evaled_arg, &actual_arg, &arg_info, param_is_owning, is_ct_only, &caller_env_r, ctx, second_class_slot, arg_is_t9_lend, second_class_how));
   arg_info.set_ty(arg_ty_as_written);
   // Step 5b: assigned-value check — if the parameter has an assigned value,
   // check that the argument value matches it. This is used for overload
@@ -5326,7 +5321,7 @@ create_specialized_function_inline :: (
               // (issues/fixed/2026-10-25-a-generic-fnonce-sink-parameter-binds-as-a-borrow-inside-its-callee.md).
               // The call marks the twin consumed, so the parameters-frame
               // scope-end pass skips its release; one the body never calls
-              // releases exactly as a concrete (non-generic) sink parameter
+              // releases exactly as a concrete (non-generic) by-value parameter
               // drops at definition time (fn-once.test.yo's `_ignore_once`).
               fnonce_closure_param := match(
                 extract_fn_trait_from_type(&bind_pt_cl),
@@ -5824,7 +5819,6 @@ create_specialized_function_inline :: (
               sp_rico := __fm5.*.*.result_is_comptime_only;
               sp_pir := fn_param_mut_ref_flags(&func_type.*);
               sp_pio := fn_param_by_value_flags(&func_type.*);
-              sp_pis := match(&__fm5.*.*.param_is_sink, .Some(l) => Rc.clone(l), .None => no_flags());
               sp_hv := __fm5.*.*.has_variadic;
               sp_ie := __fm5.*.*.is_extern.clone();
               sp_en := __fm5.*.*.extern_name.clone();
@@ -6401,7 +6395,6 @@ create_specialized_function_inline :: (
               (sp_pl_f : ArrayList(String)) = ArrayList(String).new();
               (sp_pir_f : ArrayList(bool)) = ArrayList(bool).new();
               (sp_pio_f : ArrayList(bool)) = ArrayList(bool).new();
-              (sp_pis_f : ArrayList(bool)) = ArrayList(bool).new();
               // The declared slots, filtered alike: a spelled origin
               // (`xs : &(T, p)`) survives the specialization (decision 43
               // step 2, N1c), so a call of the instance roots its result
@@ -6416,7 +6409,6 @@ create_specialized_function_inline :: (
                     sp_pl_f.push(match(sp_pl.get_cloned(sp_mi), .Some(l) => l, .None => String.new()));
                     sp_pir_f.push(match(sp_pir.get(sp_mi), .Some(b) => b, .None => false));
                     sp_pio_f.push(match(sp_pio.get(sp_mi), .Some(b) => b, .None => false));
-                    sp_pis_f.push(match(sp_pis.get(sp_mi), .Some(b) => b, .None => false));
                   });
                   sp_mi = (sp_mi + usize(1));
                 });
@@ -6462,8 +6454,7 @@ create_specialized_function_inline :: (
                       is_extern : sp_ie,
                       extern_name : sp_en,
                       variadic_label : Option(String).None,
-                      variadic_comptime : false,
-                      param_is_sink : Option(SharedList(bool)).Some(shared_list(sp_pis_f))
+                      variadic_comptime : false
                     )
                   ),
                   no_types()
@@ -7944,7 +7935,6 @@ try_to_call_function_with_arguments :: (
       fl := Rc.clone(__fm8.*.*.forall_labels);
       pl := Rc.clone(__fm8.*.*.param_labels);
       pio := fn_param_by_value_flags(&norm_func_type2);
-      pis := match(&__fm8.*.*.param_is_sink, .Some(l) => Rc.clone(l), .None => no_flags());
       pref := fn_param_mut_ref_flags(&norm_func_type2);
       il := Rc.clone(__fm8.*.*.implicit_labels);
       fn_has_variadic := __fm8.*.*.has_variadic;
@@ -9016,7 +9006,6 @@ try_to_call_function_with_arguments :: (
           true => match(slot_pointee_at(&pt.*, pi), .Some(t) => t, .None => t_unit())
         );
         p_owning := match(pio.get(pi), .Some(o) => o, .None => false);
-        p_sink := match(pis.get(pi), .Some(o) => o, .None => false);
         // Omitted optional parameter (no corresponding argument): clone the
         // recorded default VALUE EXPRESSION and route it through the SAME
         // matching flow as an explicit argument. The omitted branch merges
@@ -9071,7 +9060,6 @@ try_to_call_function_with_arguments :: (
                   ctx,
                   &mut rt_args,
                   Option(EvalValue).None,
-                  false,
                   false,
                   false,
                   match(pt.get(pi), .Some(pvs) => if(is_static_view_slot(&pvs), Option(TypeValue).Some(pvs), Option(TypeValue).None), .None => Option(TypeValue).None)
@@ -9166,7 +9154,6 @@ try_to_call_function_with_arguments :: (
             ctx,
             &mut rt_args,
             match(call_param_assigned.get(pi).cloned(), .Some(a) => a, .None => Option(EvalValue).None),
-            p_sink,
             fn_param_is_ptr_borrow(&norm_func_type2, pi),
             _param_accepts_second_class(expr, &ptype, &ret_b, ft.len() > usize(0), ctx),
             match(pt.get(pi), .Some(pvs) => if(is_static_view_slot(&pvs), Option(TypeValue).Some(pvs), Option(TypeValue).None), .None => Option(TypeValue).None),
