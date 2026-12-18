@@ -101,7 +101,7 @@ The ranked top five (§7 has the order and the first steps):
 | # | Candidate | Why it ranks here | Slot |
 | --- | --- | --- | --- |
 | 1 | **MJ20.** A `requires` over compile-time values is decided at the call | A precondition the compiler can evaluate is a run-time trap today. No new spelling; the instantiation note already exists for `comptime_assert` | 0.3.x |
-| 2 | **MJ42.** A `c_include` declaration is checked for numbers as it is for pointers | A measured wrong result from a declaration an agent writes from memory. Yo can check it because it emits C; Mojo cannot | 0.3.x |
+| 2 | **MJ42.** A `c_include` declaration is checked for numbers as it is for pointers | A measured wrong result from a declaration an agent writes from memory. Yo can check it because it emits C; Mojo cannot | v0.2.93; census v0.2.92 (VERDICTS-121 Q4) |
 | 3 | **MJ1.** A lint for a result origin elided over two or more reference parameters | The one default in the origin system that disagrees with the Rust prior. The compiler knows the narrowest origin the body satisfies | 0.3.x |
 | 4 | **MJ15.** N3 after Mojo: the message in the opt-out, and the polarity decided before the registry | Two amendments to a question document; the second cannot be made after packages exist | amend now; build in 0.4 |
 | 5 | **MJ27 to MJ30.** Four decisions for `std/simd` | The candidate's design is open. Mojo shipped an answer to four of its choices, and one of them (`==` returns `bool`) reversed Mojo's first design | with `std/simd`, later |
@@ -284,7 +284,7 @@ operators, or builtins" open. The rows below are riders on it.
 | Id | What it is | Yo today | Fit | Cost and risk | Recommendation | Slot |
 | --- | --- | --- | --- | --- | --- | --- |
 | MJ41 | **A dynamic bridge to Python**: `PythonObject`, an import hook that compiles a `.mojo` file on `import`, a cache keyed by hash | None | Low for Yo's users | A package over a C ABI that is not yet promised | **Reject** in std; a package after STABLE_C_ABI. The three lessons are MJ42 to MJ44 | later |
-| MJ42 | **Who checks a foreign declaration.** "Neither `external_call()` nor `get_function()` checks a declaration against the C function it names" | `c_include` includes the header and "Yo emits no prototype", so a wrong pointer type fails the C compile (`docs/en-US/FFI.md:115`). **Measured**: a wrong arithmetic type compiles and gives a wrong result (`m3`); a wrong arity fails with an error about the generated C file (`m3b`) | High | S, codegen. Risk: `const` pointees and function-like macros | **Adopt**: check the result type and arithmetic parameters of each `c_include` function, and report against the Yo declaration (§5.5) | 0.3.x |
+| MJ42 | **Who checks a foreign declaration.** "Neither `external_call()` nor `get_function()` checks a declaration against the C function it names" | `c_include` includes the header and "Yo emits no prototype", so a wrong pointer type fails the C compile (`docs/en-US/FFI.md:115`). **Measured**: a wrong arithmetic type compiles and gives a wrong result (`m3`); a wrong arity fails with an error about the generated C file (`m3b`) | High | S, codegen. Risk: `const` pointees and function-like macros | **Adopt**: check the result type and arithmetic parameters of each `c_include` function, and report against the Yo declaration (§5.5). **Decided** (VERDICTS-121 Q4, row `MOJO_ADOPTION_CANDIDATES.MJ42`): a per-declaration checker, value-preserving conversions, E0638; census in v0.2.92 (§5.5) | v0.2.93 |
 | MJ43 | **The ABI is written on the function**: `def add(a: Int32, b: Int32) abi("C") -> Int32`; an `@export` without it is a warning | `export(...)` is both module visibility and the C symbol. STABLE_C_ABI asks "whether to keep `export(...)` for both meanings" (`:74`) | Medium | — | **Rider on STABLE_C_ABI**: Mojo's answer is to split them, with the C ABI on the function and in its type | when scheduled |
 | MJ44 | **A host must initialize the runtime**: `initialize_runtime()` (v1.0.0), added because a Mojo shared library called from C "crashed" in runtime-dependent APIs | STABLE_C_ABI lists types, opaque handles and a generated header, and no item for what an exported function may assume was set up *(verify: what a library with no `main` does for `global_allocator` and the event loop)* | Medium | — | **Rider on STABLE_C_ABI and RO3**: add the item | when scheduled |
 
@@ -513,6 +513,90 @@ An exact match on the whole function type (`_Generic` over a function pointer)
 is too strict: `*char` against `const char *` would fail, and `std/libc`
 declares many of those.
 
+**Decided** (VERDICTS-121 Q4, row `MOJO_ADOPTION_CANDIDATES.MJ42`): the C
+compiler checks each used `c_include` function, global and adopted struct field
+through a per-declaration checker, by the value-preserving criterion; E0638 and
+the driver mapping land in v0.2.93.
+
+**The v0.2.92 census.** The checker is in codegen behind a debug knob
+(`emit_ffi_header_checkers`, `src/codegen/functions/declarations.yo`):
+`YO_DEBUG_FFI_CHECK=used` checks the declarations a program calls or reads (the
+v0.2.93 rule), `=all` every declaration of every module it loads
+(`register_ffi_census`). Each checker is one `static inline` line, so a C
+diagnostic's excerpt names it. The block raises `-Wconversion`,
+`-Wsign-conversion`, `-Wfloat-conversion` and `-Wincompatible-pointer-types` to
+errors and ignores pointee qualifiers and, a checker artifact, the
+`printf`-family format warnings. Run with `all` over every `std/libc` module a
+target includes (Linux: 433 functions and 348 globals; Windows: 370 and 266),
+emitted for each `--target` and syntax-checked with the driver's flag set on
+ten configurations: clang 21, gcc 14 and `zig cc` 0.16 on x86_64 glibc; `zig
+cc` for x86_64 musl, aarch64 glibc, aarch64 and x86_64 macOS (with an empty
+`sys/syscall.h`, which zig's macOS headers lack), x86_64 Windows (MinGW
+headers) and wasm32-wasi; `emcc` 4.0.12 for wasm32-emscripten. The example
+repos: raylib-yo (535 functions, 168 fields of adopted structs) against
+nixpkgs raylib 6.2, markdown-it-yo (one function). tetris-yo,
+http-server-demo-yo and markdown-yo have no `c_include`. What it flags:
+
+- **Value-changing declarations, true positives, fixed in std**
+  (`issues/fixed/2026-12-18-std-libc-declarations-the-header-checker-census-refused.md`):
+  `UCHAR_MAX : char` (255 read as -1; every target but arm64), `SCHAR_MIN :
+  char` (arm64, where `char` is unsigned), `MB_CUR_MAX : int` (`size_t`),
+  `ftell -> int` (`long`).
+- **Opaque types without their tag**, fixed in std: `tm`, `timespec`,
+  `dirent` declared `Name : Type` lower to the bare name, which C refuses
+  (no typedef), so `asctime`, `mktime`, `strftime`, `gmtime`, `localtime`,
+  `timespec_get` and `readdir` could not be used at all; now `c_type("struct
+  tm")` and the two others.
+- **Symbols a platform's header does not declare** (left: a use fails to
+  compile anyway, and the rule checks used declarations only): the 16 Annex K
+  `_s` functions (Windows only), `gets` (gone from C11 glibc and musl), `CLK_TCK`
+  and `gamma*` (not in glibc or musl), about 70 POSIX functions and constants on
+  Windows and WASI, `environ`, `mremap` and `MREMAP_MAYMOVE` on macOS. Declared
+  for no platform at all: `atomic_load_ptr`, `atomic_store_ptr`,
+  `atomic_exchange_ptr`, `atomic_compare_exchange_strong_ptr`,
+  `atomic_compare_exchange_weak_ptr` and `_Static_assert_fail` (dead; deletion
+  deferred).
+- **A value declared as a function**: `SIG_DFL`, `SIG_IGN` and `SIG_ERR` are
+  `(fn(signal_num : int) -> unit)` in `std/libc/signal.yo`, but they are macros
+  of function-pointer type ("called object type 'int' is not a function" on
+  macOS and Windows).
+- **A platform-dependent width with a portable spelling**: `chmod`, `creat`
+  and `fchmod` take `mode : u32`; macOS's `mode_t` is `u16`, so the checker
+  refuses them there (`u16` passes everywhere: it widens on Linux).
+- **raylib-yo against raylib 6.2**: 7 functions (`DrawCircleGradient` and
+  `ImageDrawRectangleLines` arity, `ImageColorContrast` float into int,
+  `UpdateModelAnimation` int into float, `ImageDraw`, `ImageDrawTriangleEx` and
+  `GetSplinePointBezierQuad` missing from 6.2) and fields (`FilePathList.capacity`
+  gone, `boneCount`'s signedness in two structs). Its 14 array fields of
+  adopted structs are refused by the checker's shape, since a C array is
+  neither assignable nor an initializer; a plain read of such a field is
+  refused by C too, a defect filed as
+  `issues/2026-12-18-an-array-field-of-an-adopted-c-struct-cannot-be-read.md`.
+  markdown-it-yo's `setlocale` passes.
+
+Two classes where the criterion refuses a declaration no Yo spelling can make
+correct, for the advisor before v0.2.93 (VERDICTS-121 Q4 asks for exactly
+these):
+
+1. **A `const`-qualified pointer inside a function-pointer parameter.**
+   `qsort`'s and `bsearch`'s comparator is `int (*)(const void *, const void
+   *)`; Yo spells `(fn(a : *void, b : *void) -> int)` and has no `const`, so
+   every target refuses it (clang `-Wincompatible-function-pointer-types`, gcc
+   `-Wincompatible-pointer-types`, which gcc does not split from data
+   pointers). "Pointee qualifiers ignored" covers the argument's own pointee,
+   not the parameters of a function it points to. Recommendation: the checker
+   passes a function-pointer argument as `(void *)` (its arity and types stay
+   the author's, as an `extern`'s do), and the manual says so.
+2. **Platforms that disagree on signedness.** `__assert_fail`'s `line` is
+   `unsigned int` in glibc and `int` in musl, emscripten and WASI, so `uint`
+   is refused on musl and `int` on glibc; `WINT_MAX` is unsigned on emscripten
+   and WASI while their `wint_t` is `int`. Recommendation: such a declaration
+   takes an opaque `Type` for the platform type, or goes in a per-target block;
+   the criterion stays.
+
+The `used` census over programs (the compiler itself, `src/`'s 17 blocks):
+see the lane record `v92-v121`.
+
 ## 6. Keep rejected
 
 | Idea | Mojo's form | Why it stays out |
@@ -564,7 +648,7 @@ Not filed. Severity is a guess; "(→ MJn)" names the candidate that covers it.
 | F4 | A `requires` over compile-time values that the call violates passes `yo check`; with a `comptime` parameter the body's error (E1102) is reported and the precondition is not | `c2c`, `c2d` | decided: E1109 at the call (VERDICTS-121 Q3, `MOJO_ADOPTION_CANDIDATES.MJ20`) |
 | F5 | E0602 for an unmet `where` bound on a method points at the bound inside the `impl`, with no note naming the call or the type argument. The member-list text is already filed (`issues/2026-12-04-an-unmet-bound-on-a-constructed-trait-prints-the-trait-s-members.md`) *(verify: the missing note is not part of it)* | `m14b` | bug, S3 |
 | F6 | A failed `requires` at run time prints the clause's location ("requires failed: x > i32(0) (at m2.yo:2:33)") and not the call that violated it | `m2` | bug, S3 |
-| F7 | A `c_include` function declared with the wrong arithmetic types compiles and returns a wrong value; a wrong arity is reported against the generated C file | `m3`, `m3b` | question, S2 as a hazard (→ MJ42) |
+| F7 | A `c_include` function declared with the wrong arithmetic types compiles and returns a wrong value; a wrong arity is reported against the generated C file | `m3`, `m3b` | decided: the C compiler checks the declaration (VERDICTS-121 Q4, `MOJO_ADOPTION_CANDIDATES.MJ42`); defect `issues/2026-12-17-a-c-include-declaration-with-a-wrong-arithmetic-type-compiles-and-returns-a-wrong-value.md` |
 | F8 | A compile-time array read at run time is a C compound literal at each read site; at `-O0` the table is rebuilt per read | `t1`, `c1b`, `ctest/` | performance, S3 (→ MJ22) |
 | F9 | `plans/backlog/REFERENCES_AND_ORIGINS.md:1084` describes Mojo's origin as singular; Mojo has unions | — | stale record (→ MJ2) |
 

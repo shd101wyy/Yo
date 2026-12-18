@@ -316,7 +316,7 @@ g :: _len; // OK：`g` 就是这个泛型函数本身
 second :: (fn(generic(N : usize), a : &Array(i32, N), requires(N > usize(1))) -> i32)(a(usize(1)));
 a := [i32(7), i32(8)];
 second(&a); // 正确：N = 2
-b := [i32(7)];
+b := [i32(7),];
 second(&b); // error[E1109]: The `requires` clause `N > usize(1)` of `second` is false at this call with N = 1.
 ```
 
