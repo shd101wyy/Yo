@@ -78,8 +78,10 @@ ran. Two gaps remained, both in the checker, neither a rule change:
    they do when the binder is a type argument beside the origin. So `e := entry2(&mut m, k)` froze
    nothing: the consuming call's projection had no root ("borrows no argument"), and, worse, a write or
    a reallocation of `m` while `e` lived was accepted (a hole: `m.len()` between `entry2` and
-   `or_insert` checked on the seed). Now a parameter the spelled origin names is a root at its own place
-   as well as through its pointee (`_call_origin_names_own_place`), for a receiver and for an argument.
+   `or_insert` checked on the seed; filed on its own as
+   `issues/fixed/2026-12-18-a-generic-constructors-holder-freezes-nothing-when-its-result-holds-a-binder.md`,
+   S1). Now a parameter the spelled origin names is a root at its own place as well as through its
+   pointee (`_call_origin_names_own_place`), for a receiver and for an argument.
 2. **A destructured holder's reference field was "a local".** Writing `or_insert` with a move-only key
    needs `{ _map, _key } := self` (Yo has no partial moves). The binder `_map : &mut(HashMap(K, V), p)`
    is a local borrow with no place of this frame, and `_local_borrow_root_error`
@@ -91,6 +93,6 @@ ran. Two gaps remained, both in the checker, neither a rule change:
 Tests: `tests/origins/impl-origin-result.test.yo` (the reproducer's shape through a generic
 constructor, the freeze of the map while the holder and its result live, the destructured field, and
 the two neighbors that stay errors); `tests/origins/unsound/` pairs with rustc twins
-(`generic-ctor-holder-freezes-its-loan`, `destructured-holder-owned-field-returned`,
+(`destructured-holder-owned-field-returned`,
 `destructured-holder-other-origin-returned`); `tests/collections/hash-map.test.yo` for the entry API
 the fix unblocked (STD_RUST_ALIGNMENT P-4 row 8).

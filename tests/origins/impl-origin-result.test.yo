@@ -229,6 +229,23 @@ comptime_expect_error(
   }),
   "Cannot read `m` here: `r` borrows `m` with `&mut`"
 );
+// The same holder built over a local and returned: the result holds the
+// local's loan, so the return is E0912, as for a non-generic constructor
+// (issues/fixed/2026-12-18-a-generic-constructors-holder-freezes-nothing-when-its-result-holds-a-binder.md).
+GcView :: (fn(comptime(V) : Type, comptime(p) : Origin) -> comptime(Type))(struct(_r : &(V, p)));
+gc_view :: (fn(generic(V : Type), r : &V) -> GcView(V, r))(GcView(V, r)(_r : r));
+comptime_expect_error(
+  gc_dangle :: (fn(t : &String) -> GcView(String, t))({
+    s := String.from("local");
+    gc_view(&s)
+  }),
+  "Cannot return a value holding `s`: the origin names a local of this function"
+);
+test("A generic constructor's holder of a parameter is returned", {
+  t := String.from("kept");
+  v := gc_view(&t);
+  assert(v._r.* == `kept`, "the holder points into `t`");
+});
 // A consumed holder destructured into its fields (Rust's
 // `let Self { m, k } = self`): the `&mut` field's referent is in origin `p`,
 // so a place through it is returned with origin `p`; the OWNED field is the
