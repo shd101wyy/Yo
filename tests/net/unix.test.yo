@@ -10,7 +10,7 @@ pragma(Pragma.SkipWasm32Wasi); // no AF_UNIX in standalone WASI
 { ArrayList } :: import("std/collections/array-list");
 { Error, AnyError } :: import("std/error");
 { UnixListener, UnixStream } :: import("std/net/unix");
-{ Reader, Writer } :: import("std/io");
+{ Read, Write } :: import("std/io");
 { Path } :: import("std/path");
 { remove_file } :: import("std/fs/dir");
 { temp_dir } :: import("std/env");
@@ -40,45 +40,39 @@ test("bind, connect, accept, echo round-trip", {
   client := io.await(UnixStream.connect(&path, io)).expect("unexpected exception");
   server := io.await(listener.accept(io)).expect("unexpected exception");
   assert(server.fd() >= i32(0), "accepted fd valid");
-  n := io.await(client.write_str("héllo unix", io)).expect("unexpected exception");
+  n := io.await(client.write("héllo unix".as_bytes(), io)).expect("unexpected exception");
   assert(n == usize(11), "wrote 11 UTF-8 bytes");
   mut(buf) := ArrayList(u8).new();
-  (mut(i) : usize) = usize(0);
-  while(i < usize(32), i = (i + usize(1)), {
-    buf.push(u8(0));
-  });
-  got := io.await(server.read(buf.ptr().unwrap(), usize(32), io)).expect("unexpected exception");
+  buf.resize_with_byte(usize(32), int(0));
+  got := io.await(server.read(&mut buf.*, io)).expect("unexpected exception");
   assert(got == usize(11), "read the 11 bytes");
   assert(buf(usize(0)) == u8(104), "h");
-  // Echo back through write_bytes.
+  // Echo back a list's bytes.
   mut(reply) := ArrayList(u8).new();
   (mut(j) : usize) = usize(0);
   while(j < got, j = (j + usize(1)), {
     reply.push(buf(j));
   });
-  wn := io.await(server.write_bytes(&reply, io)).expect("unexpected exception");
+  wn := io.await(server.write(&reply.*, io)).expect("unexpected exception");
   assert(wn == usize(11), "echoed 11");
   mut(buf2) := ArrayList(u8).new();
-  (mut(k) : usize) = usize(0);
-  while(k < usize(32), k = (k + usize(1)), {
-    buf2.push(u8(0));
-  });
-  rn := io.await(client.read(buf2.ptr().unwrap(), usize(32), io)).expect("unexpected exception");
+  buf2.resize_with_byte(usize(32), int(0));
+  rn := io.await(client.read(&mut buf2.*, io)).expect("unexpected exception");
   assert(rn == usize(11), "client read the echo");
   io.await(server.close(io)).expect("unexpected exception");
   io.await(client.close(io)).expect("unexpected exception");
   io.await(listener.close(io)).expect("unexpected exception");
   io.await(remove_file(&path, io)).expect("unexpected exception");
 });
-test("UnixStream satisfies the Reader/Writer bounds (D5)", {
-  taker_r :: (fn(generic(R : Type), r : &R, where(R <: Reader)) -> bool)(true);
-  taker_w :: (fn(generic(W : Type), w : &W, where(W <: Writer)) -> bool)(true);
+test("UnixStream satisfies the Read/Write bounds", {
+  taker_r :: (fn(generic(R : Type), r : &R, where(R <: Read)) -> bool)(true);
+  taker_w :: (fn(generic(W : Type), w : &W, where(W <: Write)) -> bool)(true);
   fake :: (fn() -> Option(UnixStream))(Option(UnixStream).None);
   match(
     fake(),
     .Some(s) => {
-      assert(taker_r(&s), "UnixStream satisfies Reader");
-      assert(taker_w(&s), "UnixStream satisfies Writer");
+      assert(taker_r(&s), "UnixStream satisfies Read");
+      assert(taker_w(&s), "UnixStream satisfies Write");
     },
     .None => ()
   );
@@ -115,7 +109,7 @@ _unix_write_until_error :: (fn(s : &UnixStream, io : Io) -> bool)({
   (mut(i) : i32) = i32(0);
   while(i < i32(50), i = (i + i32(1)), {
     match(
-      io.await(s.write_str("x", io)),
+      io.await(s.write_all("x".as_bytes(), io)),
       .Ok(_) => (),
       .Err(_) => {
         unsafe(printf("  write failed as expected\n"));
@@ -164,14 +158,10 @@ _reads_exactly :: (fn(s : &UnixStream, want : usize, io : Io) -> Impl(Future(Arr
   io.async({ s : &s.*, want }(io : Io) => {
     mut(got) := ArrayList(u8).new();
     mut(buf) := ArrayList(u8).new();
-    mut(i) := usize(0);
-    while(i < want, {
-      buf.push(u8(0));
-      i = (i + usize(1));
-    });
     mut(eof) := false;
     while(!eof && (got.len() < want), {
-      n := io.await(s.read(buf.ptr().unwrap(), want - got.len(), io)).expect("_reads_exactly: unexpected exception");
+      buf.resize_with_byte(want - got.len(), int(0));
+      n := io.await(s.read(&mut buf.*, io)).expect("_reads_exactly: unexpected exception");
       cond(
         (n == usize(0)) => {
           eof = true;
@@ -195,7 +185,7 @@ _pending_accept_server :: (fn(listener : UnixListener, io : Io) -> Impl(Future(u
     s := io.await(listener.accept(io)).expect("_pending_accept_server: unexpected exception");
     req := io.await(_reads_exactly(&s, usize(4), io));
     assert(req.len() == usize(4), "the server read the whole request");
-    _w := io.await(s.write_str("pong", io)).expect("_pending_accept_server: unexpected exception");
+    io.await(s.write_all("pong".as_bytes(), io)).expect("_pending_accept_server: unexpected exception");
     io.await(s.close(io)).expect("_pending_accept_server: unexpected exception");
     return(());
   })
@@ -208,7 +198,7 @@ test("accept pending in a spawned task before the client connects", {
   // Let the server task run up to its accept before the client exists.
   io.await(yield_now(io));
   client := io.await(UnixStream.connect(&path, io)).expect("unexpected exception");
-  _n := io.await(client.write_str("ping", io)).expect("unexpected exception");
+  io.await(client.write_all("ping".as_bytes(), io)).expect("unexpected exception");
   reply := io.await(_reads_exactly(&client, usize(4), io));
   assert(reply.len() == usize(4), "the whole reply");
   assert(reply(usize(0)) == u8(112), "p");

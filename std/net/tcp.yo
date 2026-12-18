@@ -13,19 +13,17 @@
 //!
 //! listener := try(io.await(TcpListener.bind(SocketAddr.loopback(u16(8080)), io)));
 //! stream := try(io.await(listener.accept(io)));
-//! try(io.await(stream.write_str("pong", io)));
+//! try(io.await(stream.write_all("pong".as_bytes(), io)));
 //! ```
+//!
+//! A `TcpStream` is a `Read` and a `Write` (`std/io`): `read` fills a
+//! `&mut [u8]`, `write_all` sends a `&[u8]`, and `BufReader(TcpStream)` reads
+//! lines.
 //!
 //! ## Stability
 //!
-//! unstable — ONE shape is still open, in the READ direction. A `TcpStream`
-//! can be written from safe code (`write_str`, `write_string`, `write_bytes`)
-//! but can only be read through `read(buf : *(u8), size, io)`, so a program
-//! without `pragma(Pragma.AllowUnsafe)` has to go through the `Reader`
-//! defaults or `std/io/bufio`'s `BufReader` to get a byte out — the same
-//! asymmetry `std/net/udp` closes with `recv_bytes`, and not yet closed
-//! here. Freezing waits on that pointer-free read; the
-//! listener/stream names, which mirror Rust's, are not expected to move.
+//! unstable — the listener/stream names mirror Rust's and are not expected to
+//! move.
 //!
 //! The second open shape is CLOSED: `incoming` exists (see `Incoming` below),
 //! built on the `Stream` trait in `std/async/stream.yo`, so a server loop can
@@ -33,8 +31,6 @@
 pragma(Pragma.AllowUnsafe);
 { GlobalAllocator } :: import("../allocator");
 { malloc, free } :: GlobalAllocator;
-{ ArrayList } :: import("../collections/array-list");
-{ String } :: import("../string");
 import("../fmt");
 { IoError } :: import("../sys/errors");
 { IpAddr, SocketAddr } :: import("./addr");
@@ -515,33 +511,6 @@ impl(
       return(.Ok(stream));
     })
   ),
-  /// Write a `str` to the stream.
-  /// Returns the number of bytes written.
-  write_str : (fn(self : &Self, data : &str, io : Io) -> Impl(Future(Result(usize, IoError))))({
-    s := String.from(data);
-    io.async({ self : &self.*, s }(e : Io) => {
-      r := e.await(IO_tcp.stream_write(self._cell.*._fd, s.ptr().unwrap(), s.len(), e));
-      .Ok(usize(try(IoError.check(r))))
-    })
-  }),
-  /// Write a `String` to the stream.
-  /// Returns the number of bytes written.
-  write_string : (fn(self : &Self, data : &String, io : Io) -> Impl(Future(Result(usize, IoError))))(
-    io.async({ self : &self.*, data : &data.* }(e : Io) => {
-      fd := self._cell.*._fd;
-      r := e.await(IO_tcp.stream_write(fd, data.ptr().unwrap(), data.len(), e));
-      .Ok(usize(try(IoError.check(r))))
-    })
-  ),
-  /// Write raw bytes from an `ArrayList(u8)` to the stream.
-  /// Returns the number of bytes written.
-  write_bytes : (fn(self : &Self, data : &ArrayList(u8), io : Io) -> Impl(Future(Result(usize, IoError))))(
-    io.async({ self : &self.*, data : &data.* }(e : Io) => {
-      fd := self._cell.*._fd;
-      r := e.await(IO_tcp.stream_write(fd, data.ptr().unwrap(), data.len(), e));
-      .Ok(usize(try(IoError.check(r))))
-    })
-  ),
   /// Shut down part or all of the connection.
   shutdown : (fn(self : &Self, how : Shutdown, io : Io) -> Impl(Future(Result(unit, IoError))))(
     io.async({ self : &self.*, how }(e : Io) => {
@@ -630,7 +599,7 @@ impl(
 );
 export(TcpStream, _close_stream_in_place);
 
-// === std/io async trait impls (STD_API_AUDIT D5) ===
+// === std/io async trait impls ===
 //
 // `read`/`write` live HERE, not as inherent methods the trait delegates to:
 // their futures borrow the stream, and a function cannot yet return another
@@ -639,23 +608,18 @@ export(TcpStream, _close_stream_in_place);
 // `flush` resolves immediately — a TCP socket has no userspace buffer here.
 impl(
   TcpStream,
-  IoTraits.Reader(
-    /// Read up to `size` bytes from the stream into `buf`, resolving to the
-    /// number actually read. `0` — and only `0` — means the peer closed its end;
-    /// a SHORT count is ordinary on a stream socket and says nothing about
-    /// end-of-stream, so a caller that needs `size` bytes loops. Awaiting parks
-    /// this task on the event loop until the kernel has bytes; a failure is
-    /// its `.Err(IoError)`, never a negative count.
-    ///
-    /// `buf` must have room for `size` bytes, and raw pointers are unavailable
-    /// in safe code, so calling this directly needs
-    /// `pragma(Pragma.AllowUnsafe)`. Safe code uses the `Reader` defaults
-    /// (`read_to_end`, `read_to_string`) or wraps the stream in
-    /// `BufReader(TcpStream)`.
-    read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError))))(
-      io.async({ self : &self.*, buf, size }(io : Io) => {
+  IoTraits.Read(
+    /// Read up to `buf.len()` bytes into `buf`, resolving to the number
+    /// actually read. `0` — and only `0`, for a non-empty `buf` — means the
+    /// peer closed its end; a SHORT count is ordinary on a stream socket and says
+    /// nothing about end-of-stream, so a caller that needs a whole buffer
+    /// takes `read_exact`. Awaiting parks this task on the event loop until
+    /// the kernel has bytes; a failure is its `.Err(IoError)`, never a
+    /// negative count.
+    read : (fn(self : &Self, buf : &mut [u8], io : Io) -> Impl(Future(Result(usize, IoError))))(
+      io.async({ self : &self.*, buf : &mut buf.* }(io : Io) => {
         fd := self._cell.*._fd;
-        r := io.await(IO_tcp.recv(fd, buf, size, i32(0), io));
+        r := io.await(IO_tcp.recv(fd, unsafe(__yo_slice_ptr(buf)), buf.len(), i32(0), io));
         .Ok(usize(try(IoError.check(r))))
       })
     )
@@ -663,17 +627,16 @@ impl(
 );
 impl(
   TcpStream,
-  IoTraits.Writer(
-    /// Write up to `size` raw bytes from `buf`, resolving to the number the
-    /// kernel accepted — which may be LESS than `size`. A caller that must
-    /// deliver everything loops, or takes the `Writer` trait's `write_all`.
-    /// Awaiting parks this task until the socket is writable; a failure is its
-    /// `.Err(IoError)`. Needs `pragma(Pragma.AllowUnsafe)` for the raw pointer —
-    /// `write_bytes` / `write_str` / `write_string` are the safe spellings.
-    write : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError))))(
-      io.async({ self : &self.*, buf, size }(io : Io) => {
+  IoTraits.Write(
+    /// Write up to `buf.len()` bytes of `buf`, resolving to the number the
+    /// kernel accepted — which may be LESS than `buf.len()`; `write_all`
+    /// delivers everything (`s.write_all(text.as_bytes(), io)`). Awaiting
+    /// parks this task until the socket is writable; a failure is its
+    /// `.Err(IoError)`.
+    write : (fn(self : &Self, buf : &[u8], io : Io) -> Impl(Future(Result(usize, IoError))))(
+      io.async({ self : &self.*, buf }(io : Io) => {
         fd := self._cell.*._fd;
-        r := io.await(IO_tcp.stream_write(fd, buf, size, io));
+        r := io.await(IO_tcp.stream_write(fd, unsafe(__yo_slice_ptr(buf)), buf.len(), io));
         .Ok(usize(try(IoError.check(r))))
       })
     ),

@@ -1,12 +1,10 @@
-//! STD_API_AUDIT D5: the async `Reader`/`Writer` traits, their concrete
-//! implementors — `File`, `TcpStream` (impl registration), `Stdout`/`Stderr` —
-//! and the slice-2 surface: the `read_to_end`/`read_to_string`/`write_all`
-//! trait defaults and `copy`, unblocked by PRs #294/#295 (the loop-await
-//! state-machine fixes) and the unit-tail-await substitution fix
-//! (issues/fixed/unit-tail-await-of-trait-default-reads-missing-await-result.md).
-//! The generic `BufReader(R)`/`BufWriter(W)` wrappers are covered in
-//! `bufio.test.yo`; that V3 retired the `Dyn(Reader)` spelling is pinned at
-//! the end of this file.
+//! The async `Read`/`Write` traits over `&mut [u8]`/`&[u8]`
+//! (STD_RUST_ALIGNMENT row 13), their concrete implementors — `File`,
+//! `TcpStream` (impl registration), `Stdout`/`Stderr` — the provided
+//! `read_to_end`/`read_to_string`/`read_exact`/`write_all`, `copy`, and a
+//! user `Read` written in safe code. The generic `BufReader(R)`/`BufWriter(W)`
+//! wrappers are covered in `bufio.test.yo`; that there is no `Dyn(Read)` is
+//! pinned at the end of this file.
 pragma(Pragma.SkipWasm32Wasi); // File I/O — the async open/read/write path is host-only; standalone WASI lacks it (same skip as tests/fs)
 pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
@@ -16,7 +14,7 @@ pragma(Pragma.AllowUnsafe);
 { ArrayList } :: import("std/collections/array-list");
 { String } :: import("std/string");
 { IoError } :: import("std/sys/errors");
-{ Reader, Writer, copy } :: import("std/io");
+{ Read, Write, copy } :: import("std/io");
 { BufReader } :: import("std/io/bufio");
 { RefCell } :: import("std/sync/refcell");
 { Stdout, Stderr, stdout, stderr } :: import("std/io/stdio");
@@ -26,74 +24,103 @@ pragma(Pragma.AllowUnsafe);
 { remove_file } :: import("std/fs/dir");
 
 // A generic single-await passthrough: proves the WHERE-BOUND trait dispatch
-// works for both traits (the control shape from the filed bug).
-// The future borrows the reader (a `File` is move-only): the capture list
-// lends `r` and copies the plain parameters.
+// works for both traits. The future borrows the reader (a `File` is
+// move-only) and the buffer: the capture list lends both.
 read_once :: (
-  fn(generic(R : Type), r : &R, buf : *u8, size : usize, io : Io, where(R <: Reader)) -> Impl(Future(Result(usize, IoError)))
+  fn(generic(R : Type), r : &R, buf : &mut [u8], io : Io, where(R <: Read)) -> Impl(Future(Result(usize, IoError)))
 )(
-  io.async({ r : &r.*, buf, size }(io : Io) => io.await(r.read(buf, size, io)))
+  io.async({ r : &r.*, buf : &mut buf.* }(io : Io) => io.await(r.read(buf, io)))
 );
 write_once :: (
-  fn(generic(W : Type), w : &W, buf : *u8, size : usize, io : Io, where(W <: Writer)) -> Impl(Future(Result(usize, IoError)))
+  fn(generic(W : Type), w : &W, buf : &[u8], io : Io, where(W <: Write)) -> Impl(Future(Result(usize, IoError)))
 )(
-  io.async({ w : &w.*, buf, size }(io : Io) => io.await(w.write(buf, size, io)))
+  io.async({ w : &w.*, buf }(io : Io) => io.await(w.write(buf, io)))
 );
 
-// Slice-2 generic helpers: the defaults reached through where bounds.
+// The provided methods reached through where bounds.
 read_all_generic :: (
-  fn(generic(R : Type), r : &R, io : Io, where(R <: Reader)) -> Impl(Future(Result(ArrayList(u8), IoError)))
+  fn(generic(R : Type), r : &R, buf : &mut ArrayList(u8), io : Io, where(R <: Read)) -> Impl(Future(Result(usize, IoError)))
 )(
-  io.async({ r : &r.* }(io : Io) => io.await(r.read_to_end(io)))
+  io.async({ r : &r.*, buf : &mut buf.* }(io : Io) => io.await(r.read_to_end(buf, io)))
 );
 read_string_generic :: (
-  fn(generic(R : Type), r : &R, io : Io, where(R <: Reader)) -> Impl(Future(Result(String, IoError)))
+  fn(generic(R : Type), r : &R, buf : &mut String, io : Io, where(R <: Read)) -> Impl(Future(Result(usize, IoError)))
 )(
-  io.async({ r : &r.* }(io : Io) => io.await(r.read_to_string(io)))
+  io.async({ r : &r.*, buf : &mut buf.* }(io : Io) => io.await(r.read_to_string(buf, io)))
 );
 write_all_generic :: (
-  fn(generic(W : Type), w : &W, buf : *u8, size : usize, io : Io, where(W <: Writer)) -> Impl(Future(Result(unit, IoError)))
+  fn(generic(W : Type), w : &W, buf : &[u8], io : Io, where(W <: Write)) -> Impl(Future(Result(unit, IoError)))
 )(
-  io.async({ w : &w.*, buf, size }(io : Io) => io.await(w.write_all(buf, size, io)))
+  io.async({ w : &w.*, buf }(io : Io) => io.await(w.write_all(buf, io)))
 );
-test("read_to_end default loops chunks; write_all default delivers everything", {
+_zeroed :: (fn(n : usize) -> ArrayList(u8))({
+  mut(b) := ArrayList(u8).new();
+  b.resize_with_byte(n, int(0));
+  b
+});
+test("read_to_end appends every byte; write_all delivers everything", {
   path := Path.new((path_join(temp_dir(), `yo_d5s2_defaults.bin`.to_string())).as_str());
-  // 10000 bytes so read_to_end must loop three 4096-byte chunks.
+  // 20000 bytes, past read_to_end's first 8192-byte room, so it grows.
   mut(payload) := ArrayList(u8).new();
   (mut(i) : usize) = usize(0);
-  while(i < usize(10000), i = (i + usize(1)), {
+  while(i < usize(20000), i = (i + usize(1)), {
     payload.push(u8(usize(65) + (i % usize(26))));
   });
   f := io.await(File.open(&path, OpenMode.Write, io)).expect("unexpected error");
-  io.await(write_all_generic(&f, payload.ptr().unwrap(), payload.len(), io)).expect("unexpected error");
+  io.await(write_all_generic(&f, &payload.*, io)).expect("unexpected error");
   io.await(f.close(io)).expect("unexpected error");
   // Through the where bound...
   r1 := io.await(File.open(&path, OpenMode.Read, io)).expect("unexpected error");
-  all := io.await(read_all_generic(&r1, io)).expect("unexpected error");
+  mut(all) := ArrayList(u8).new();
+  n := io.await(read_all_generic(&r1, &mut all, io)).expect("unexpected error");
   io.await(r1.close(io)).expect("unexpected error");
-  assert(all.len() == usize(10000), "read_to_end got all bytes");
+  assert(n == usize(20000), "read_to_end resolves the count it appended");
+  assert(all.len() == usize(20000), "read_to_end got all bytes");
   assert(all(usize(0)) == u8(65), "first byte");
-  assert(all(usize(9999)) == u8(65 + (9999 % 26)), "last byte");
-  // ...and as a direct method call.
+  assert(all(usize(19999)) == u8(65 + (19999 % 26)), "last byte");
+  // ...and as a direct method call, appending to what the buffer holds.
   r2 := io.await(File.open(&path, OpenMode.Read, io)).expect("unexpected error");
-  all2 := io.await(r2.read_to_end(io)).expect("unexpected error");
+  mut(all2) := ArrayList(u8).new();
+  all2.push(u8(1));
+  all2.push(u8(2));
+  n2 := io.await(r2.read_to_end(&mut all2, io)).expect("unexpected error");
   io.await(r2.close(io)).expect("unexpected error");
-  assert(all2.len() == usize(10000), "direct read_to_end got all bytes");
+  assert(n2 == usize(20000), "the count excludes what was there");
+  assert(all2.len() == usize(20002), "direct read_to_end appended all bytes");
+  assert((all2(usize(1)) == u8(2)) && (all2(usize(2)) == u8(65)), "the old bytes first, the read ones after");
   io.await(remove_file(&path, io)).expect("unexpected error");
 });
-test("read_to_string default validates UTF-8 (default chained onto default)", {
+test("read_to_string appends UTF-8 (a provided method calling a provided method)", {
   path := Path.new((path_join(temp_dir(), `yo_d5s2_rts.txt`.to_string())).as_str());
   f := io.await(File.open(&path, OpenMode.Write, io)).expect("unexpected error");
-  n := io.await(f.write_string(`héllo world`.to_string(), io)).expect("unexpected error");
+  text := `héllo world`;
+  n := io.await(f.write(text.as_bytes(), io)).expect("unexpected error");
   assert(n == usize(12), "12 UTF-8 bytes written");
   io.await(f.close(io)).expect("unexpected error");
   r := io.await(File.open(&path, OpenMode.Read, io)).expect("unexpected error");
-  s := io.await(read_string_generic(&r, io)).expect("unexpected error");
+  mut(s) := `>`;
+  got := io.await(read_string_generic(&r, &mut s, io)).expect("unexpected error");
   io.await(r.close(io)).expect("unexpected error");
-  assert(s == `héllo world`, "round trip through the trait default");
+  assert(got == usize(12), "the appended byte count");
+  assert(s == `>héllo world`, "appended through the provided method");
   io.await(remove_file(&path, io)).expect("unexpected error");
 });
-test("copy drains a Reader into a Writer and counts bytes", {
+test("read_exact fills the whole slice, and is UnexpectedEof past the end", {
+  path := Path.new((path_join(temp_dir(), `yo_d5s2_exact.bin`.to_string())).as_str());
+  f := io.await(File.open(&path, OpenMode.Write, io)).expect("unexpected error");
+  io.await(f.write_all("abcdef".as_bytes(), io)).expect("unexpected error");
+  io.await(f.close(io)).expect("unexpected error");
+  r := io.await(File.open(&path, OpenMode.Read, io)).expect("unexpected error");
+  mut(four) := _zeroed(usize(4));
+  io.await(r.read_exact(&mut four.*, io)).expect("unexpected error");
+  assert((four(usize(0)) == u8(97)) && (four(usize(3)) == u8(100)), "the first four bytes");
+  mut(more) := _zeroed(usize(4));
+  got := io.await(r.read_exact(&mut more.*, io));
+  assert(match(got, .Err(.UnexpectedEof) => true, _ => false), "two bytes left for four: UnexpectedEof");
+  io.await(r.close(io)).expect("unexpected error");
+  io.await(remove_file(&path, io)).expect("unexpected error");
+});
+test("copy drains a Read into a Write and counts bytes", {
   pa := Path.new((path_join(temp_dir(), `yo_d5s2_copy_a.bin`.to_string())).as_str());
   pb := Path.new((path_join(temp_dir(), `yo_d5s2_copy_b.bin`.to_string())).as_str());
   mut(payload) := ArrayList(u8).new();
@@ -102,7 +129,7 @@ test("copy drains a Reader into a Writer and counts bytes", {
     payload.push(u8(i % usize(251)));
   });
   f := io.await(File.open(&pa, OpenMode.Write, io)).expect("unexpected error");
-  io.await(write_all_generic(&f, payload.ptr().unwrap(), payload.len(), io)).expect("unexpected error");
+  io.await(write_all_generic(&f, &payload.*, io)).expect("unexpected error");
   io.await(f.close(io)).expect("unexpected error");
   cr := io.await(File.open(&pa, OpenMode.Read, io)).expect("unexpected error");
   cw := io.await(File.open(&pb, OpenMode.Write, io)).expect("unexpected error");
@@ -111,29 +138,30 @@ test("copy drains a Reader into a Writer and counts bytes", {
   io.await(cw.close(io)).expect("unexpected error");
   assert(total == u64(5000), "copy resolves the byte total");
   vb := io.await(File.open(&pb, OpenMode.Read, io)).expect("unexpected error");
-  copied := io.await(vb.read_to_end(io)).expect("unexpected error");
+  mut(copied) := ArrayList(u8).new();
+  _n := io.await(vb.read_to_end(&mut copied, io)).expect("unexpected error");
   io.await(vb.close(io)).expect("unexpected error");
   assert(copied.len() == usize(5000), "copied length");
   assert(copied(usize(2500)) == payload(usize(2500)), "copied middle byte");
   io.await(remove_file(&pa, io)).expect("unexpected error");
   io.await(remove_file(&pb, io)).expect("unexpected error");
 });
-test("read_to_string is Err(IoError.InvalidData) on malformed UTF-8", {
+test("read_to_string is Err(IoError.InvalidData) on malformed UTF-8 and leaves the buffer", {
   path := Path.new((path_join(temp_dir(), `yo_d5s2_badutf8.bin`.to_string())).as_str());
   mut(bad) := ArrayList(u8).new();
   bad.push(u8(0xFF));
   bad.push(u8(0xFE));
   fw := io.await(File.open(&path, OpenMode.Write, io)).expect("unexpected error");
-  io.await(fw.write(bad.ptr().unwrap(), bad.len(), io)).expect("unexpected error");
+  io.await(fw.write_all(&bad.*, io)).expect("unexpected error");
   io.await(fw.close(io)).expect("unexpected error");
-  // Called directly on a File (no where-bound): this is the Reader trait
-  // DEFAULT — File's inherent duplicate was deleted (D5/D2 closeout, one
-  // spelling per operation).
+  // Called directly on a File (no where-bound): the provided method.
   r := io.await(File.open(&path, OpenMode.Read, io)).expect("unexpected error");
-  got := io.await(r.read_to_string(io));
+  mut(s) := `kept`;
+  got := io.await(r.read_to_string(&mut s, io));
   assert(match(got, .Err(.InvalidData) => true, _ => false), "read_to_string must be Err(InvalidData) on malformed UTF-8");
+  assert(s == `kept`, "the buffer is unchanged");
 });
-test("File implements Reader and Writer — trait-dispatched round trip", {
+test("File implements Read and Write — trait-dispatched round trip", {
   path := Path.new((path_join(temp_dir(), `yo_d5_traits_roundtrip.bin`.to_string())).as_str());
   f := io.await(File.open(&path, OpenMode.Write, io)).expect("unexpected error");
   mut(payload) := ArrayList(u8).new();
@@ -141,45 +169,40 @@ test("File implements Reader and Writer — trait-dispatched round trip", {
   payload.push(u8(0xAD));
   payload.push(u8(0xBE));
   payload.push(u8(0xEF));
-  // Write through the GENERIC Writer bound (one await).
-  wrote := io.await(write_once(&f, payload.ptr().unwrap(), payload.len(), io)).expect("unexpected error");
-  assert(wrote == usize(4), "wrote four bytes through the Writer bound");
+  // Write through the GENERIC Write bound (one await).
+  wrote := io.await(write_once(&f, &payload.*, io)).expect("unexpected error");
+  assert(wrote == usize(4), "wrote four bytes through the Write bound");
   io.await(f.flush(io)).expect("unexpected error");
   io.await(f.close(io)).expect("unexpected error");
-  // Read back through the GENERIC Reader bound (one await).
+  // Read back through the GENERIC Read bound (one await).
   f2 := io.await(File.open(&path, OpenMode.Read, io)).expect("unexpected error");
-  mut(buf) := ArrayList(u8).with_capacity(usize(8));
-  (mut(bi) : usize) = usize(0);
-  while(bi < usize(8), bi = (bi + usize(1)), {
-    buf.push(u8(0));
-  });
-  got := io.await(read_once(&f2, buf.ptr().unwrap(), usize(8), io)).expect("unexpected error");
-  assert(got == usize(4), "read the four bytes back through the Reader bound");
+  mut(buf) := _zeroed(usize(8));
+  got := io.await(read_once(&f2, &mut buf.*, io)).expect("unexpected error");
+  assert(got == usize(4), "read the four bytes back through the Read bound");
   assert(buf(usize(0)) == u8(0xDE), "byte 0");
   assert(buf(usize(3)) == u8(0xEF), "byte 3");
-  // A second read at EOF resolves 0 — the Reader EOF contract.
-  got2 := io.await(read_once(&f2, buf.ptr().unwrap(), usize(8), io)).expect("unexpected error");
+  // A second read at EOF resolves 0 — the Read EOF contract.
+  got2 := io.await(read_once(&f2, &mut buf.*, io)).expect("unexpected error");
   assert(got2 == usize(0), "EOF is 0, not an error");
   io.await(f2.close(io)).expect("unexpected error");
   io.await(remove_file(&path, io)).expect("unexpected error");
 });
-test("File.read/write_string/write_bytes count in usize now", {
+test("File.write counts in usize and write_all takes a string's bytes", {
   path := Path.new((path_join(temp_dir(), `yo_d5_usize_counts.txt`.to_string())).as_str());
   f := io.await(File.open(&path, OpenMode.Write, io)).expect("unexpected error");
-  n1 := io.await(f.write_string(`héllo`.to_string(), io)).expect("unexpected error");
-  assert(n1 == usize(6), "write_string returns a usize byte count (6 UTF-8 bytes)");
-  mut(more) := ArrayList(u8).new();
-  more.push(u8(0x21));
-  n2 := io.await(f.write_bytes(&more, io)).expect("unexpected error");
-  assert(n2 == usize(1), "write_bytes returns a usize count");
+  n1 := io.await(f.write("héllo".as_bytes(), io)).expect("unexpected error");
+  assert(n1 == usize(6), "write returns a usize byte count (6 UTF-8 bytes)");
+  bang := `!`;
+  io.await(f.write_all(bang.as_bytes(), io)).expect("unexpected error");
   io.await(f.close(io)).expect("unexpected error");
   f2 := io.await(File.open(&path, OpenMode.Read, io)).expect("unexpected error");
-  s := io.await(f2.read_to_string(io)).expect("unexpected error");
+  mut(s) := String.new();
+  _n := io.await(f2.read_to_string(&mut s, io)).expect("unexpected error");
   assert(s == `héllo!`, "round trip");
   io.await(f2.close(io)).expect("unexpected error");
   io.await(remove_file(&path, io)).expect("unexpected error");
 });
-test("Stdout and Stderr implement Writer", {
+test("Stdout and Stderr implement Write", {
   // Skipped on wasm (fs-test convention): the emscripten/WASI runtimes'
   // emulated tty has no async fd-1/fd-2 write path — the batch JS throws at
   // the first stdout submission. Native coverage is what this test pins.
@@ -187,57 +210,56 @@ test("Stdout and Stderr implement Writer", {
     unsafe(printf("  skipped on wasm32\n"));
     return(());
   });
-  msg := `d5 stdio writer ok\n`.to_string();
-  b := msg;
+  b := `d5 stdio writer ok\n`;
   o := stdout();
-  n := io.await(write_once(&o, b.ptr().unwrap(), b.len(), io)).expect("unexpected error");
+  n := io.await(write_once(&o, b.as_bytes(), io)).expect("unexpected error");
   assert(n == b.len(), "stdout write count");
   io.await(o.flush(io)).expect("unexpected error");
   e2 := stderr();
-  n2 := io.await(e2.write(b.ptr().unwrap(), b.len(), io)).expect("unexpected error");
+  n2 := io.await(e2.write(b.as_bytes(), io)).expect("unexpected error");
   assert(n2 == b.len(), "stderr write count");
 });
-test("TcpStream carries the Reader and Writer impls", {
+test("TcpStream carries the Read and Write impls", {
   // Registration-level check without opening sockets: the where-bound
   // helpers must ACCEPT a TcpStream-typed argument at compile time. The
-  // trait methods delegate to the inherent read/write, whose behavior the
-  // tcp tests cover.
-  taker_r :: (fn(generic(R : Type), r : &R, where(R <: Reader)) -> bool)(true);
-  taker_w :: (fn(generic(W : Type), w : &W, where(W <: Writer)) -> bool)(true);
+  // trait methods' behavior is the tcp tests'.
+  taker_r :: (fn(generic(R : Type), r : &R, where(R <: Read)) -> bool)(true);
+  taker_w :: (fn(generic(W : Type), w : &W, where(W <: Write)) -> bool)(true);
   fake :: (fn() -> Option(TcpStream))(Option(TcpStream).None);
   match(
     fake(),
     .Some(s) => {
-      assert(taker_r(&s), "TcpStream satisfies Reader");
-      assert(taker_w(&s), "TcpStream satisfies Writer");
+      assert(taker_r(&s), "TcpStream satisfies Read");
+      assert(taker_w(&s), "TcpStream satisfies Write");
     },
     .None => ()
   );
   assert(true, "TcpStream trait registration type-checks");
 });
 // ---------------------------------------------------------------------------
-// D5 remnant: the `Dyn(Reader)` spelling, which V3 retired. `Reader.read`
-// returns `Impl(Future(...))`, the future of each implementation's own body, so
-// a vtable slot has no one result type and `Dyn(Reader)` is rejected
-// (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, rule 4). "BufReader wraps ANY
-// Reader" is still true through the generic parameter.
+// A user `Read` with no raw pointer: `read` writes the caller's `&mut [u8]` with
+// `buf(i) = b` (`[u8]`'s `IndexMut`). There is no `Dyn(Read)`: `Read.read`
+// returns `Impl(Future(...))`, the future of each implementation's own body,
+// so a vtable slot has no one result type (plans/backlog/ALLOCATION_FREE_ASYNC.md
+// §2, rule 4). "BufReader wraps ANY Read" is true through the generic
+// parameter.
 // ---------------------------------------------------------------------------
 // `read` lends its receiver (`&Self`), so the one field it writes, the
-// position, is a `RefCell`.
+// position, is a `RefCell`. It hands out at most three bytes per call, so
+// every provided method must loop.
 MemSource :: struct(data : ArrayList(u8), pos : RefCell(usize));
 mem_source :: (fn(text : &String) -> MemSource)(
   MemSource(data : text.to_bytes(), pos : RefCell(usize).new(usize(0)))
 );
 impl(
   MemSource,
-  Reader(
-    read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError))))(
-      io.async({ src : &self.*, buf, size }(io : Io) => {
-        room := size;
+  Read(
+    read : (fn(self : &Self, buf : &mut [u8], io : Io) -> Impl(Future(Result(usize, IoError))))(
+      io.async({ src : &self.*, buf : &mut buf.* }(io : Io) => {
         mut(n) := usize(0);
-        while((n < room) && (src.pos.with(p => p.*) < src.data.len()), {
+        while((n < buf.len()) && (n < usize(3)) && (src.pos.with(p => p.*) < src.data.len()), {
           at := src.pos.with(p => p.*);
-          consume((buf.add(n)).* = src.data(at));
+          buf(n) = src.data(at);
           src.pos.replace(at + usize(1));
           n = (n + usize(1));
         });
@@ -246,19 +268,27 @@ impl(
     )
   )
 );
-test("no reader is a Dyn(Reader): its read returns Impl(Future)", {
-  comptime_expect_error(Dyn(Reader), "cannot return `Impl(Future(Result(usize, IoError)))`");
+test("there is no Dyn(Read): its read returns Impl(Future)", {
+  comptime_expect_error(Dyn(Read), "cannot return `Impl(Future(Result(usize, IoError)))`");
 });
-test("BufReader wraps a user Reader through its generic parameter", {
-  text := `dyn-reader-ok\nline two\n`.to_string();
+test("a pointer-free user Read gets every provided method, and BufReader wraps it", {
+  text := `dyn-reader-ok\nline two\n`;
   m := mem_source(&text);
-  rest := io.await(m.read_to_string(io)).expect("unexpected error");
-  assert(rest == text, `read_to_string default over a user reader, got: ${rest}`);
+  mut(rest) := String.new();
+  n := io.await(m.read_to_string(&mut rest, io)).expect("unexpected error");
+  assert((n == text.len()) && (rest == text), `read_to_string over a user reader, got: ${rest}`);
+  e := mem_source(&text);
+  mut(head) := _zeroed(usize(7));
+  io.await(e.read_exact(&mut head.*, io)).expect("unexpected error");
+  assert(String.from_bytes(head) == `dyn-rea`, "read_exact loops the three-byte reads");
   br := BufReader(MemSource).new(mem_source(&text));
-  l1 := io.await(br.read_line(io)).expect("unexpected error");
-  assert(match(l1, .Some(s) => (s == `dyn-reader-ok`), .None => false), "BufReader(MemSource) line 1");
-  l2 := io.await(br.read_line(io)).expect("unexpected error");
-  assert(match(l2, .Some(s) => (s == `line two`), .None => false), "BufReader(MemSource) line 2");
-  l3 := io.await(br.read_line(io)).expect("unexpected error");
-  assert(l3.is_none(), "BufReader(MemSource) reports EOF");
+  mut(l1) := String.new();
+  n1 := io.await(br.read_line(&mut l1, io)).expect("unexpected error");
+  assert((n1 == usize(14)) && (l1 == `dyn-reader-ok\n`), "BufReader(MemSource) line 1 keeps its newline");
+  mut(l2) := String.new();
+  _n2 := io.await(br.read_line(&mut l2, io)).expect("unexpected error");
+  assert(l2 == `line two\n`, "BufReader(MemSource) line 2");
+  mut(l3) := String.new();
+  n3 := io.await(br.read_line(&mut l3, io)).expect("unexpected error");
+  assert((n3 == usize(0)) && l3.is_empty(), "BufReader(MemSource) reports EOF as 0");
 });

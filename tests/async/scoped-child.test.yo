@@ -232,7 +232,8 @@ test("a timeout of a scoped child's join retires the child's read before it reso
 /// cannot see a kernel write.
 _line_of :: (fn(r : &BufReader(TcpStream), io : Io) -> Impl(Future(bool)))(
   io.async({ r : &r.* }(e : Io) => {
-    match(e.await(r.read_line(e)), .Ok(got) => got.is_some(), .Err(_) => false)
+    mut(line) := ``;
+    match(e.await(r.read_line(&mut line, e)), .Ok(n) => (n > usize(0)), .Err(_) => false)
   })
 );
 _seven :: (fn(io : Io) -> Impl(Future(i32)))(io.async((e : Io) => i32(7)));
@@ -263,7 +264,7 @@ _nested_select_read_does_not_write_after_select :: (fn(io : Io) -> unit)({
   (mut(k) : i32) = i32(0);
   while(k < i32(20), k = (k + i32(1)), {
     // 32 bytes, no newline: the line read would keep waiting.
-    _w := io.await(client.write_str("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", io)).expect("write");
+    io.await(client.write_all("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".as_bytes(), io)).expect("write");
     io.await(yield_now(io));
     s := match(
       server.take(),
