@@ -41,3 +41,29 @@ With `fact` undefined (`2026-12-03-a-local-fn-definition-cannot-call-itself-by-n
 ## Test
 
 A cli-case (`tests/cli-cases/`) pinning the E0401 help for an undefined short identifier with no `did you mean` operator line; it fails before the fix.
+
+## Second occurrence (2026-12-16, language-feature gap audit G8)
+
+`_` in expression position, the spelling a reader expects for a hole (`add(i32(1), _)`), is the same E0401 with the same wrong help, reproduced on the tree binary `yo 0.2.89` (`75fb98bd8`) over the std of `92858b5c8`:
+
+```yo
+{ assert } :: import("std/assert");
+add :: (fn(a : i32, b : i32) -> i32)(a + b);
+main :: (fn() -> unit)({
+  x := add(i32(1), _);
+  assert(x == i32(1), "hole");
+});
+export(main);
+```
+
+```text
+error[E0401]: Variable "_" not found.
+   --> tmp/fixme.yo:10:20
+   |
+10 |   x := add(i32(1), _);
+   |                    ^
+help: did you mean "?"?
+help: run `yo explain E0401` for more information
+```
+
+The `_` case needs its own help line, not only the candidate filter above: `_` is a pattern wildcard and a binder, never an expression, so the help should say "`_` is not an expression; name a binding" (a typed hole, N4 in `plans/backlog/LANGUAGE_FEATURE_CANDIDATES.md` "2026-12-16 gap audit", replaces the message once `todo()` exists). The cli-case of the Test section above gains a row for `_`.
