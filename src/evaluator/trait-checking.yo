@@ -3537,6 +3537,18 @@ type_contains_some_type_for_codegen_param :: (
     ty,
     Rc(.Array(element, _, _)) => recur(&element.*, checked_ids),
     Rc(.Pointer(pointee)) => recur(&pointee.*, checked_ids),
+    // A slice and a parameter/result slot wrap a value type the way a
+    // pointer does: `[T]` and `&T` are codegen positions for the binder they
+    // carry. Without these arms a generic impl method whose only binder
+    // occurrence sits under `[T]` or `&T` (the `[T]` `Index` impl, a
+    // `-> &T` method) was judged concrete and its body evaluated at
+    // definition time against the abstract binder, whose hidden-type
+    // stamping then pinned the method's result `T`
+    // (issues/2026-12-02-a-generic-index-impl-on-a-slice-types-the-element-as-the-impls-type-parameter.md).
+    Rc(.SliceT(element)) => recur(&element.*, checked_ids),
+    Rc(.Reference(pointee, _, _)) => recur(&pointee.*, checked_ids),
+    Rc(.ValueSlot(inner)) => recur(&inner.*, checked_ids),
+    Rc(.RefineT(inner, _)) => recur(&inner.*, checked_ids),
     Rc(.Tuple(_, field_types)) => {
       (found : bool) = false;
       (i : usize) = usize(0);
