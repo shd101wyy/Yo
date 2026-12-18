@@ -1,0 +1,224 @@
+{ assert } :: import("std/assert");
+{ BTreeSet } :: import("std/collections/btree-set");
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+{ Debug } :: import("std/fmt");
+_bs_of :: (fn(a : i32, b : i32, c : i32) -> BTreeSet(i32))({
+  mut(s) := BTreeSet(i32).new();
+  s.insert(a);
+  s.insert(b);
+  s.insert(c);
+  s
+});
+// The set's elements in iteration order, as a list to compare.
+_elems :: (fn(s : &BTreeSet(i32)) -> ArrayList(i32))(s.iter().copied().collect(ArrayList(i32)));
+_list3 :: (fn(a : i32, b : i32, c : i32) -> ArrayList(i32))(ArrayList(i32).from([a, b, c]));
+// ===== Construction, insert, contains, remove =====
+test("BTreeSet.new creates an empty set", {
+  s := BTreeSet(i32).new();
+  assert(s.len() == usize(0), "len 0");
+  assert(s.is_empty(), "is_empty");
+  assert(s.first().is_none(), "no first");
+  assert(s.last().is_none(), "no last");
+});
+test("BTreeSet.insert reports whether the element was new", {
+  mut(s) := BTreeSet(i32).new();
+  assert(s.insert(i32(42)), "a new element");
+  assert(!s.insert(i32(42)), "a duplicate");
+  assert(s.len() == usize(1), "the duplicate collapsed");
+});
+test("BTreeSet.contains and remove", {
+  mut(s) := _bs_of(i32(3), i32(1), i32(2));
+  assert(s.contains(&i32(2)), "2 is in the set");
+  assert(!s.contains(&i32(9)), "9 is not");
+  assert(s.remove(&i32(2)), "2 was present");
+  assert(!s.remove(&i32(2)), "2 is gone");
+  assert(!s.contains(&i32(2)), "2 removed");
+  assert(s.len() == usize(2), "two left");
+});
+test("BTreeSet.from moves an array's elements in, duplicates collapse", {
+  s := BTreeSet(i32).from([i32(5), i32(1), i32(5), i32(3)]);
+  assert(s.len() == usize(3), "three distinct elements");
+  assert(_elems(&s) == _list3(i32(1), i32(3), i32(5)), "sorted");
+});
+test("BTreeSet.clear removes every element and the set stays usable", {
+  mut(s) := _bs_of(i32(1), i32(2), i32(3));
+  s.clear();
+  assert(s.is_empty(), "cleared");
+  s.insert(i32(7));
+  assert(s.contains(&i32(7)), "reused after clear");
+});
+// ===== Order =====
+test("BTreeSet iterates in ascending order whatever the insertion order", {
+  mut(s) := BTreeSet(i32).new();
+  s.insert(i32(30));
+  s.insert(i32(-4));
+  s.insert(i32(12));
+  s.insert(i32(0));
+  s.insert(i32(12));
+  xs := _elems(&s);
+  assert(xs.len() == usize(4), "four distinct elements");
+  assert((xs(usize(0)) == i32(-4)) && (xs(usize(1)) == i32(0)), "the low end in order");
+  assert((xs(usize(2)) == i32(12)) && (xs(usize(3)) == i32(30)), "the high end in order");
+});
+test("BTreeSet first, last, pop_first and pop_last", {
+  mut(s) := _bs_of(i32(5), i32(1), i32(9));
+  assert(s.first().copied() == .Some(i32(1)), "first is the smallest");
+  assert(s.last().copied() == .Some(i32(9)), "last is the largest");
+  assert(s.pop_first() == .Some(i32(1)), "pop_first");
+  assert(s.pop_last() == .Some(i32(9)), "pop_last");
+  assert(s.len() == usize(1), "one left");
+  assert(s.pop_first() == .Some(i32(5)), "the last element");
+  assert(s.pop_first().is_none() && s.pop_last().is_none(), "empty");
+});
+test("for over a borrowed BTreeSet reads each element in order", {
+  s := _bs_of(i32(3), i32(1), i32(2));
+  (mut(prev) : i32) = i32(0);
+  (mut(n) : usize) = usize(0);
+  for(&s, x => {
+    assert(x.* > prev, "ascending");
+    prev = x.*;
+    n = (n + usize(1));
+  });
+  assert(n == usize(3), "every element");
+  assert(s.len() == usize(3), "the set is kept");
+});
+test("into_iter moves the elements out in ascending order", {
+  s := _bs_of(i32(3), i32(1), i32(2));
+  mut(out) := ArrayList(i32).new();
+  for(s, x => {
+    out.push(x);
+  });
+  assert(out == _list3(i32(1), i32(2), i32(3)), "ascending, by value");
+});
+test("a BTreeSet(String) moves its elements out with into_iter, nothing cloned", {
+  mut(s) := BTreeSet(String).new();
+  s.insert(`pear`);
+  s.insert(`apple`);
+  s.insert(`fig`);
+  mut(it) := s.into_iter();
+  assert(it.next() == .Some(`apple`), "first");
+  assert(it.next() == .Some(`fig`), "second");
+  assert(it.next() == .Some(`pear`), "third");
+  assert(it.next().is_none(), "done");
+});
+test("A BTreeSet(String) is probed by a &str: contains, remove (Comparable)", {
+  mut(s) := BTreeSet(String).new();
+  s.insert(`x`);
+  s.insert(`y`);
+  assert(s.contains("x"), "contains takes a literal");
+  y := String.from("y");
+  assert(s.contains(y.as_str()), "contains takes a String's as_str()");
+  assert(!s.contains("z"), "a missing &str element");
+  assert(s.remove("x"), "remove takes a literal");
+  assert(!s.contains("x"), "removed");
+});
+// ===== range =====
+test("range lends the half-open window in order", {
+  s := BTreeSet(i32).from([i32(1), i32(3), i32(5), i32(7), i32(9)]);
+  xs := s.range(i32(3) .. i32(8)).copied().collect(ArrayList(i32));
+  assert(xs == _list3(i32(3), i32(5), i32(7)), "3, 5, 7: the end is excluded");
+  ys := s.range(i32(2) .. i32(6)).copied().collect(ArrayList(i32));
+  assert(ys.len() == usize(2), "bounds need not be in the set");
+  assert(s.range(i32(6) .. i32(2)).next().is_none(), "an inverted window is empty");
+  assert(s.range(i32(10) .. i32(20)).next().is_none(), "a window past the end is empty");
+  assert(s.len() == usize(5), "range keeps the set");
+});
+// ===== Set operations =====
+test("BTreeSet is_subset, is_superset and is_disjoint", {
+  a := _bs_of(i32(1), i32(2), i32(3));
+  mut(b) := _bs_of(i32(1), i32(2), i32(3));
+  b.insert(i32(4));
+  assert(a.is_subset(&b), "a is a subset of b");
+  assert(!b.is_subset(&a), "b is not a subset of a");
+  assert(a.is_subset(&a), "a set is a subset of itself");
+  assert(b.is_superset(&a), "b is a superset of a");
+  assert(!a.is_superset(&b), "a is not a superset of b");
+  c := _bs_of(i32(7), i32(8), i32(9));
+  assert(a.is_disjoint(&c), "no common element");
+  assert(!a.is_disjoint(&b), "common elements");
+  assert(a.is_disjoint(&BTreeSet(i32).new()), "disjoint from the empty set");
+});
+test("BTreeSet union, intersection, difference and symmetric_difference are sorted sets", {
+  a := _bs_of(i32(1), i32(2), i32(3));
+  b := _bs_of(i32(2), i32(3), i32(4));
+  u := a.union(&b);
+  assert(u.len() == usize(4), "union");
+  assert((u.first().copied() == .Some(i32(1))) && (u.last().copied() == .Some(i32(4))), "union bounds");
+  assert(_elems(&a.intersection(&b)) == ArrayList(i32).from([i32(2), i32(3)]), "intersection");
+  d := a.difference(&b);
+  assert((d.len() == usize(1)) && d.contains(&i32(1)), "difference");
+  assert(_elems(&a.symmetric_difference(&b)) == ArrayList(i32).from([i32(1), i32(4)]), "symmetric_difference");
+  assert(a.union(&BTreeSet(i32).new()) == a, "union with the empty set");
+  assert(a.intersection(&BTreeSet(i32).new()).is_empty(), "intersection with the empty set");
+});
+test("BTreeSet(String) set operations clone the elements they copy", {
+  mut(a) := BTreeSet(String).new();
+  a.insert(`b`);
+  a.insert(`a`);
+  mut(b) := BTreeSet(String).new();
+  b.insert(`c`);
+  b.insert(`b`);
+  u := a.union(&b);
+  assert(u.len() == usize(3), "three strings");
+  assert(u.contains("a") && u.contains("c"), "both sides");
+  assert(a.symmetric_difference(&b).len() == usize(2), "a and c");
+  assert((a.len() == usize(2)) && (b.len() == usize(2)), "the operands are kept");
+});
+// ===== retain, extend, collect, Default, Clone, Eq, Debug =====
+test("BTreeSet.retain keeps the elements the predicate answers true for", {
+  mut(s) := _bs_of(i32(1), i32(-2), i32(3));
+  s.retain(&mut ((x : &i32) => (x.* > i32(0))));
+  assert(_elems(&s) == ArrayList(i32).from([i32(1), i32(3)]), "positive elements, still sorted");
+  s.retain(&mut ((x : &i32) => false));
+  assert(s.is_empty(), "nothing kept");
+});
+test("BTreeSet.extend inserts an IntoIterator, duplicates collapse", {
+  mut(s) := _bs_of(i32(1), i32(2), i32(3));
+  s.extend(ArrayList(i32).from([i32(3), i32(0)]));
+  assert(s.len() == usize(4), "four distinct elements");
+  assert(s.first().copied() == .Some(i32(0)), "0 added, first");
+  s.extend(_bs_of(i32(8), i32(9), i32(1)));
+  assert(s.len() == usize(6), "a set extends a set");
+});
+test("collect builds a sorted BTreeSet", {
+  s := ArrayList(i32).from([i32(4), i32(2), i32(4), i32(1)]).into_iter().collect(BTreeSet(i32));
+  assert(_elems(&s) == _list3(i32(1), i32(2), i32(4)), "sorted, duplicates collapsed");
+});
+test("BTreeSet Default is the empty set; clone is independent", {
+  mut(d) := BTreeSet(i32).default();
+  assert(d.is_empty(), "default set is empty");
+  d.insert(i32(4));
+  mut(c) := d.clone();
+  c.insert(i32(5));
+  assert((d.len() == usize(1)) && (c.len() == usize(2)), "a write to the clone stays in the clone");
+});
+test("BTreeSet is Eq whatever the insertion order", {
+  a := _bs_of(i32(1), i32(2), i32(3));
+  assert(a == _bs_of(i32(3), i32(1), i32(2)), "same elements");
+  assert(a != _bs_of(i32(1), i32(2), i32(4)), "one element differs");
+  mut(big) := _bs_of(i32(1), i32(2), i32(3));
+  big.insert(i32(4));
+  assert(a != big, "a superset is not equal");
+  assert(BTreeSet(i32).new() == BTreeSet(i32).new(), "two empty sets");
+});
+test("BTreeSet has a sorted Debug text", {
+  s := _bs_of(i32(3), i32(1), i32(2));
+  assert(s.debug_string() == "{1, 2, 3}", s.debug_string());
+  assert(BTreeSet(i32).new().debug_string() == "{}", "empty");
+});
+test("BTreeSet is exported from std/collections", {
+  collections :: import("std/collections");
+  mut(s) := collections.BTreeSet(i32).new();
+  s.insert(i32(1));
+  assert(s.len() == usize(1), "the barrel's BTreeSet");
+});
+test("derive over a struct with a BTreeSet field", {
+  _BsHolder :: struct(s : BTreeSet(i32), n : i32);
+  derive(_BsHolder, Eq(_BsHolder), Debug, Clone);
+  a := _BsHolder(s : _bs_of(i32(1), i32(2), i32(3)), n : i32(1));
+  b := _BsHolder(s : _bs_of(i32(3), i32(2), i32(1)), n : i32(1));
+  assert(a == b, "derived Eq");
+  assert(a.clone() == a, "derived Clone");
+  assert(a.debug_string().len() > usize(0), "derived Debug");
+});

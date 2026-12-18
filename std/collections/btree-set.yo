@@ -1,0 +1,504 @@
+//! Sorted set — a set-shaped view over `BTreeMap(T, unit)`, as `HashSet` is
+//! over `HashMap(T, unit)`.
+//!
+//! Iteration is in ascending order, so a program that prints or walks a set
+//! gets the same order on every run whatever order the elements arrived in.
+//! The storage is `BTreeMap`'s: one array kept in order, so `contains` is
+//! O(log n) and `insert` and `remove` are O(n) (they shift the tail).
+//! Inserting in ascending order appends, so building a set from sorted input,
+//! and the set operations below, cost O(log n) per element.
+//!
+//! ## Example
+//!
+//! ```yo
+//! { BTreeSet } :: import("std/collections/btree-set");
+//!
+//! mut(s) := BTreeSet(i32).new();
+//! s.insert(i32(3));
+//! s.insert(i32(1));
+//! s.contains(&i32(3)); // true
+//! s.first(); // .Some(&1)
+//! ```
+//!
+//! ## Stability
+//!
+//! unstable — new in v0.2.91. The surface follows `std::collections::BTreeSet`
+//! where `HashSet` already does; as in `HashSet`, `union`, `intersection`,
+//! `difference` and `symmetric_difference` return owned sets, not Rust's lazy
+//! iterators.
+pragma(Pragma.AllowUnsafe);
+{ BTreeMap } :: import("./btree-map");
+{ ArrayList } :: import("./array-list");
+mem :: import("../mem.yo");
+{ Debug, Formatter } :: import("../fmt/display.yo");
+/// Ordered set, backed by `BTreeMap(T, unit)`. Elements must implement
+/// `Ord`; iteration is in ascending order.
+BTreeSet :: (fn(comptime(T) : Type) -> comptime(Type))(
+  struct(
+    _map : BTreeMap(T, unit)
+  )
+);
+// A value wrapper of `BTreeMap(T, unit)`: cloning clones every element.
+derive(generic(T : Type), where(T <: Clone), BTreeSet(T), Clone);
+impl(
+  generic(T : Type),
+  where(T <: Ord(T)),
+  BTreeSet(T),
+  /// Create an empty set.
+  new : (fn() -> Self)(
+    Self(_map : BTreeMap(T, unit).new())
+  ),
+  /// Consuming constructor from a fixed-size array — Rust's
+  /// `BTreeSet::from([T; N])`: `BTreeSet(i32).from([i32(3), i32(1), i32(2)])`.
+  ///
+  /// Every element moves into the set: nothing is copied. Equal elements
+  /// collapse, as with `insert`.
+  from : (fn(generic(N : usize), elems : Array(T, N)) -> Self)({
+    mut(out) := Self.new();
+    // `pop` moves each element out of the list; reversing first inserts them
+    // in array order.
+    mut(rest) := ArrayList(T).from(elems);
+    rest.reverse();
+    while(true, {
+      match(
+        rest.pop(),
+        .Some(x) => {
+          out.insert(x);
+        },
+        .None => {
+          break;
+        }
+      );
+    });
+    out
+  }),
+  /// Insert an element, returning true when it was NOT already present. An
+  /// element equal to one already present is dropped and the stored one kept.
+  insert : (fn(self : &mut Self, element : T) -> bool)(
+    self._map.insert(element, ()).is_none()
+  ),
+  /// True when `element` is in the set. `element` is any `Q` that compares
+  /// with a `T` (`Comparable`): a `BTreeSet(String)` takes a `"..."` literal.
+  contains : (fn(generic(Q : ?Sized), self : &Self, element : &Q, where(Q <: Comparable(T))) -> bool)(
+    self._map.contains_key(element)
+  ),
+  /// Remove `element`. Returns true when it WAS present.
+  remove : (fn(generic(Q : ?Sized), self : &mut Self, element : &Q, where(Q <: Comparable(T))) -> bool)(
+    self._map.remove(element).is_some()
+  ),
+  /// The smallest element, or `.None` — O(1).
+  first : (fn(self : &Self) -> Option(&(T, self)))(
+    cond(
+      (self._map._entries.len() == usize(0)) => .None,
+      true => .Some(&self._map._entries(usize(0)).0)
+    )
+  ),
+  /// The largest element, or `.None` — O(1).
+  last : (fn(self : &Self) -> Option(&(T, self)))(
+    cond(
+      (self._map._entries.len() == usize(0)) => .None,
+      true => .Some(&self._map._entries(self._map._entries.len() - usize(1)).0)
+    )
+  ),
+  /// Remove and return the smallest element — Rust's `pop_first`.
+  pop_first : (fn(self : &mut Self) -> Option(T))(
+    match(self._map.pop_first(), .Some((x, _)) => .Some(x), .None => .None)
+  ),
+  /// Remove and return the largest element — Rust's `pop_last`.
+  pop_last : (fn(self : &mut Self) -> Option(T))(
+    match(self._map.pop_last(), .Some((x, _)) => .Some(x), .None => .None)
+  ),
+  /// True when every element of `self` is also in `other` — Rust's
+  /// `is_subset`. A set larger than `other` is rejected without a lookup.
+  is_subset : (fn(self : &Self, other : &Self) -> bool)(
+    cond(
+      (self.len() > other.len()) => false,
+      true => {
+        mut(is_sub) := true;
+        n := self.len();
+        (mut(i) : usize) = usize(0);
+        while((i < n) && is_sub, i = (i + usize(1)), {
+          cond(
+            !other.contains(&self._map._entries(i).0) => {
+              is_sub = false;
+            },
+            true => ()
+          );
+        });
+        is_sub
+      }
+    )
+  ),
+  /// True when `self` contains every element of `other` — Rust's
+  /// `is_superset`. Exactly `other.is_subset(self)`.
+  is_superset : (fn(self : &Self, other : &Self) -> bool)(
+    other.is_subset(self)
+  ),
+  /// True when the two sets share no element — Rust's `is_disjoint`. One
+  /// merge walk over both, O(len(self) + len(other)).
+  is_disjoint : (fn(self : &Self, other : &Self) -> bool)({
+    mut(result) := true;
+    n := self.len();
+    m := other.len();
+    (mut(i) : usize) = usize(0);
+    (mut(j) : usize) = usize(0);
+    while((i < n) && (j < m) && result, {
+      match(
+        T.cmp(&self._map._entries(i).0, &other._map._entries(j).0),
+        .Less => {
+          i = (i + usize(1));
+        },
+        .Greater => {
+          j = (j + usize(1));
+        },
+        .Equal => {
+          result = false;
+        }
+      );
+    });
+    result
+  }),
+  /// Every element of either set, in one merge walk.
+  union : (fn(self : &Self, other : &Self, where(T <: Clone)) -> Self)({
+    mut(out) := Self.new();
+    n := self.len();
+    m := other.len();
+    (mut(i) : usize) = usize(0);
+    (mut(j) : usize) = usize(0);
+    while((i < n) || (j < m), {
+      cond(
+        (i >= n) => {
+          out.insert(other._map._entries(j).0.clone());
+          j = (j + usize(1));
+        },
+        (j >= m) => {
+          out.insert(self._map._entries(i).0.clone());
+          i = (i + usize(1));
+        },
+        true =>
+          match(
+            T.cmp(&self._map._entries(i).0, &other._map._entries(j).0),
+            .Less => {
+              out.insert(self._map._entries(i).0.clone());
+              i = (i + usize(1));
+            },
+            .Greater => {
+              out.insert(other._map._entries(j).0.clone());
+              j = (j + usize(1));
+            },
+            .Equal => {
+              out.insert(self._map._entries(i).0.clone());
+              i = (i + usize(1));
+              j = (j + usize(1));
+            }
+          )
+      );
+    });
+    out
+  }),
+  /// Elements present in BOTH sets.
+  intersection : (fn(self : &Self, other : &Self, where(T <: Clone)) -> Self)({
+    mut(out) := Self.new();
+    n := self.len();
+    (mut(i) : usize) = usize(0);
+    while(i < n, i = (i + usize(1)), {
+      cond(
+        other.contains(&self._map._entries(i).0) => {
+          out.insert(self._map._entries(i).0.clone());
+        },
+        true => ()
+      );
+    });
+    out
+  }),
+  /// Elements in `self` that are NOT in `other`.
+  difference : (fn(self : &Self, other : &Self, where(T <: Clone)) -> Self)({
+    mut(out) := Self.new();
+    n := self.len();
+    (mut(i) : usize) = usize(0);
+    while(i < n, i = (i + usize(1)), {
+      cond(
+        !other.contains(&self._map._entries(i).0) => {
+          out.insert(self._map._entries(i).0.clone());
+        },
+        true => ()
+      );
+    });
+    out
+  }),
+  /// Elements in exactly one of the two sets, in one merge walk.
+  symmetric_difference : (fn(self : &Self, other : &Self, where(T <: Clone)) -> Self)({
+    mut(out) := Self.new();
+    n := self.len();
+    m := other.len();
+    (mut(i) : usize) = usize(0);
+    (mut(j) : usize) = usize(0);
+    while((i < n) || (j < m), {
+      cond(
+        (i >= n) => {
+          out.insert(other._map._entries(j).0.clone());
+          j = (j + usize(1));
+        },
+        (j >= m) => {
+          out.insert(self._map._entries(i).0.clone());
+          i = (i + usize(1));
+        },
+        true =>
+          match(
+            T.cmp(&self._map._entries(i).0, &other._map._entries(j).0),
+            .Less => {
+              out.insert(self._map._entries(i).0.clone());
+              i = (i + usize(1));
+            },
+            .Greater => {
+              out.insert(other._map._entries(j).0.clone());
+              j = (j + usize(1));
+            },
+            .Equal => {
+              i = (i + usize(1));
+              j = (j + usize(1));
+            }
+          )
+      );
+    });
+    out
+  }),
+  /// Keep the elements `keep` answers `true` for and drop the rest — Rust's
+  /// `BTreeSet::retain`. Each element is read once, by `&`, in ascending
+  /// order; the survivors stay sorted.
+  retain : (fn(self : &mut Self, keep : &mut Impl(FnMut(v : &T) -> bool)) -> unit)(
+    // The entry array's own `retain`, not `BTreeMap.retain`: a second
+    // forwarding closure would hit
+    // issues/2026-12-18-a-closure-forwarding-a-captured-fnmut-through-two-generic-calls-calls-the-last-specializations-closure.md.
+    self._map._entries.retain(
+      &mut ({ keep : &mut keep.* }(e : &Tuple(T, unit)) => keep(&e.0))
+    )
+  ),
+  /// Insert every element of `iterable`, consuming it — Rust's `Extend`.
+  /// Takes anything that implements `IntoIterator` over `T`; equal elements
+  /// collapse, as with `insert`.
+  extend : (
+    fn(
+      generic(I : Type),
+      self : &mut Self,
+      iterable : I,
+      where(I <: IntoIterator(Item := T))
+    ) -> unit
+  )({
+    mut(it) := iterable.into_iter();
+    while(true, {
+      match(
+        it.next(),
+        .None => {
+          break;
+        },
+        .Some(item) => {
+          self.insert(item);
+        }
+      );
+    });
+  }),
+  /// The elements `x` with `r.start <= x < r.end`, in ascending order, each
+  /// lent as a `&T` — Rust's `range`. Write the window with `..`:
+  /// `s.range(a .. b)`. The bounds need not be in the set, and an inverted
+  /// window yields nothing. The set stays frozen while the iterator lives.
+  range : (fn(self : &Self, r : &Range(T)) -> BTreeSetIter(T, self))({
+    lo := self._map._find(&r.start).idx;
+    hi := self._map._find(&r.end).idx;
+    BTreeSetIter(T, self)(
+      _coll : self,
+      _index : lo,
+      _end : cond(
+        (hi < lo) => lo,
+        true => hi
+      )
+    )
+  })
+);
+impl(
+  generic(T : Type),
+  BTreeSet(T),
+  /// Number of elements. O(1).
+  len : (fn(self : &Self) -> usize)(
+    self._map.len()
+  ),
+  /// True when the set holds no elements.
+  is_empty : (fn(self : &Self) -> bool)(
+    self._map.is_empty()
+  ),
+  /// Remove every element, keeping the allocation.
+  clear : (fn(self : &mut Self) -> unit)(
+    self._map.clear()
+  )
+);
+/// Value iterator over a BTreeSet — yields each element BY VALUE in ascending
+/// order. This is what `into_iter()`, and therefore `for(set, ...)`, returns;
+/// `iter()` lends each element.
+///
+/// It owns the set's element array, reversed once so that each `next` is a
+/// `pop`: every element moves out, so a move-only `T` works and nothing is
+/// cloned.
+BTreeSetIntoIter :: (fn(comptime(T) : Type) -> comptime(Type))(
+  struct(
+    _rest : ArrayList(Tuple(T, unit))
+  )
+);
+impl(
+  generic(T : Type),
+  BTreeSetIntoIter(T),
+  Iterator(
+    Item : T,
+    next : (fn(self : &mut Self) -> Option(T))(
+      match(self._rest.pop(), .Some((x, _)) => .Some(x), .None => .None)
+    )
+  )
+);
+impl(
+  generic(T : Type),
+  BTreeSet(T),
+  IntoIterator(
+    Item : T,
+    IntoIter : BTreeSetIntoIter(T),
+    into_iter : (fn(self : Self) -> BTreeSetIntoIter(T))({
+      // Move the element array out: `replace` leaves an empty one behind,
+      // which drops with the spent set.
+      mut(me) := self;
+      mut(rest) := mem.replace(&mut me._map._entries, ArrayList(Tuple(T, unit)).new());
+      rest.reverse();
+      BTreeSetIntoIter(T)(_rest : rest)
+    })
+  )
+);
+/// The shared walk over a `BTreeSet` (Rust's `btree_set::Iter<'a, T>` and
+/// `Range<'a, T>`): a `&(BTreeSet(T), p)` lend and a window of positions,
+/// yielding each element as a `&(T, p)` in ascending order. Binding the cursor
+/// freezes the set for its life (E0911 on a write), which is what makes the
+/// borrowed `for(&s, x => body)` lower to the value form over
+/// `(&s).into_iter()`. `iter()` walks every element, `range(...)` a window.
+BTreeSetIter :: (fn(comptime(T) : Type, comptime(p) : Origin) -> comptime(Type))(
+  struct(
+    _coll : &(BTreeSet(T), p),
+    _index : usize,
+    _end : usize
+  )
+);
+impl(
+  generic(T : Type, p : Origin),
+  BTreeSetIter(T, p),
+  Iterator(
+    Item : &(T, p),
+    next : (fn(self : &mut Self) -> Option(&(T, p)))({
+      at := self._index;
+      cond(
+        ((at >= self._end) || (at >= self._coll._map._entries.len())) => .None,
+        true => {
+          self._index = (at + usize(1));
+          .Some(&self._coll._map._entries._ptr.unwrap().add(at).*.0)
+        }
+      )
+    })
+  )
+);
+impl(
+  generic(T : Type, p : Origin),
+  &(BTreeSet(T), p),
+  IntoIterator(
+    Item : &(T, p),
+    IntoIter : BTreeSetIter(T, p),
+    into_iter : (fn(self : Self) -> BTreeSetIter(T, p))(
+      BTreeSetIter(T, p)(_coll : self, _index : usize(0), _end : self._map._entries.len())
+    )
+  )
+);
+impl(
+  generic(T : Type),
+  BTreeSet(T),
+  /// The shared walk, Rust's `iter()`: each element as a `&T` rooted at the
+  /// set, in ascending order; the set stays frozen while the iterator lives.
+  /// `for(&s, x => …)` is the same walk.
+  iter : (fn(self : &Self) -> BTreeSetIter(T, self))(
+    BTreeSetIter(T, self)(_coll : self, _index : usize(0), _end : self._map._entries.len())
+  )
+);
+/// `Default` — the empty set.
+impl(
+  generic(T : Type),
+  where(T <: Ord(T)),
+  BTreeSet(T),
+  Default(
+    default : (fn() -> Self)(
+      Self.new()
+    )
+  )
+);
+/// Build a `BTreeSet(T)` from any iterator of `T` — the target of
+/// `it.collect(BTreeSet(T))`. Duplicates collapse, as with `insert`.
+impl(
+  generic(T : Type),
+  where(T <: Ord(T)),
+  BTreeSet(T),
+  FromIterator(
+    Elem : T,
+    from_iter_new : (fn() -> Self)(
+      BTreeSet(T).new()
+    ),
+    from_iter_add : (fn(acc : Self, item : T) -> Self)({
+      mut(out) := acc;
+      out.insert(item);
+      out
+    })
+  )
+);
+/// Two sets are equal when they hold equal elements: both are sorted, so the
+/// element arrays are compared position by position.
+impl(
+  generic(T : Type),
+  where(T <: Eq(T)),
+  BTreeSet(T),
+  Eq(BTreeSet(T))(
+    (==) : (fn(lhs : &Self, rhs : &Self) -> bool)({
+      n := lhs.len();
+      mut(eq) := (n == rhs.len());
+      (mut(i) : usize) = usize(0);
+      while((i < n) && eq, i = (i + usize(1)), {
+        cond(
+          !(lhs._map._entries(i).0 == rhs._map._entries(i).0) => {
+            eq = false;
+          },
+          true => ()
+        );
+      });
+      eq
+    })
+  )
+);
+/// `{a, b, c}`, in ascending order.
+impl(
+  generic(T : Type),
+  where(T <: Debug),
+  BTreeSet(T),
+  Debug(
+    debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
+      fr := f.spec_begin("");
+      f.write_str("{");
+      n := self.len();
+      (mut(i) : usize) = usize(0);
+      while(i < n, i = (i + usize(1)), {
+        cond(
+          (i > usize(0)) => {
+            f.write_str(", ");
+          },
+          true => ()
+        );
+        T.debug_fmt(&self._map._entries(i).0, f);
+      });
+      f.write_str("}");
+      f.spec_end(fr);
+    })
+  )
+);
+export(
+  BTreeSet,
+  BTreeSetIntoIter,
+  BTreeSetIter
+);
