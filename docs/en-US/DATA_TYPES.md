@@ -548,7 +548,7 @@ Yo provides efficient, uniquely owned collection types in the standard library.
 
 Every method that changes a collection takes `self : &mut Self`: the
 mutators of `ArrayList`, `HashMap`, `HashSet`, `Deque`, `BTreeMap`,
-`PriorityQueue`, `OrderedMap`, `HeaderMap` and `StringBuilder`
+`BTreeSet`, `PriorityQueue`, `OrderedMap`, `HeaderMap` and `StringBuilder`
 (`push`, `pop`, `insert`, `remove`, `clear`, `sort`, `retain`, `write_str`, …,
 including `StringBuilder.to_string`, which detaches the buffer). Read-only
 methods (`len`, `get`, `contains`, `iter`, …) take `self : Self`.
@@ -751,6 +751,36 @@ cond(
 );
 ```
 
+### BTreeSet
+
+Ordered set for unique values: iteration, `first`/`last` and `range` follow the elements' `Ord` order, so the output is the same on every run whatever the insertion order. It has `HashSet`'s methods. `contains` is O(log n); `insert` and `remove` are O(n) (the backing array shifts) except at the high end, so a set built from ascending input costs O(log n) per element.
+
+```yo
+{ println } :: import("std/fmt");
+{ BTreeSet } :: import("std/collections/btree-set");
+
+mut(set) := BTreeSet(i32).new();
+set.insert(i32(30));
+set.insert(i32(10));
+set.insert(i32(20));
+set.insert(i32(10)); // false: already present
+
+// Iteration is in ascending order: 10, 20, 30
+for(&set, x => println(`${x.*}`));
+
+// The ends of the order
+match(set.first(), .Some(x) => println(`first: ${x.*}`), .None => ());
+match(set.pop_last(), .Some(x) => println(`popped: ${x}`), .None => ());
+
+// The elements in a half-open window: 10, 20
+for(set.range(i32(5) .. i32(25)), x => println(`in range: ${x.*}`));
+
+// Set operations return sorted sets
+other := BTreeSet(i32).from([i32(20), i32(40)]);
+println(`union: ${set.union(&other).debug_string()}`); // {10, 20, 40}
+println(`intersection: ${set.intersection(&other).debug_string()}`); // {20}
+```
+
 ### Names that differ from Rust
 
 The standard library keeps Rust's method names (`push`, `pop`, `len`, `insert`, `contains_key`, `checked_add`, `Rc`, `Arc`, `Duration`). These types and spellings differ on purpose:
@@ -770,6 +800,6 @@ The standard library keeps Rust's method names (`push`, `pop`, `len`, `insert`, 
 | `sync::Weak`, `atomic::Ordering` | `ArcWeak`, `MemoryOrder` | One flat prelude namespace: `Weak` and `Ordering` are taken. |
 | `Duration` over `u64` / `u128` | `Duration` over `i64`, `as_millis() -> i64` | There are no 128-bit integers, and a negative span is representable. |
 | `serde_json::from_str`, `to_string` | `parse`, `stringify` (`json`, `toml`) | One verb pair for every text format. |
-| `x.sqrt()` | `import("std/math");` | The import registers the float methods; the module exports no names. |
+| `x.sqrt()`, `f64::consts::PI`, `f64::MAX` | `import("std/math");`, then `x.sqrt()`, `f64.PI`, `f64.MAX` | The import registers the float methods and constants; the module exports no names. |
 
 A Rust name that does not resolve (E0401) prints the Yo spelling and its import as help.

@@ -534,7 +534,7 @@ Yo 在标准库中提供了高效的、唯一所有的集合类型。
 ### 修改集合：修改方法接收 `&mut self`
 
 所有会改变集合的方法都接收 `self : &mut Self`：`ArrayList`、`HashMap`、
-`HashSet`、`Deque`、`BTreeMap`、`PriorityQueue`、`OrderedMap`、
+`HashSet`、`Deque`、`BTreeMap`、`BTreeSet`、`PriorityQueue`、`OrderedMap`、
 `HeaderMap` 和 `StringBuilder` 的修改方法（`push`、`pop`、`insert`、`remove`、
 `clear`、`sort`、`retain`、`write_str` 等，也包括会取走缓冲区的
 `StringBuilder.to_string`）。只读方法（`len`、`get`、`contains`、`iter` 等）
@@ -737,6 +737,36 @@ cond(
 );
 ```
 
+### BTreeSet
+
+元素唯一的有序集合：遍历、`first`/`last` 与 `range` 都按元素的 `Ord` 顺序进行，所以无论插入顺序如何，每次运行的输出都相同。它具备 `HashSet` 的方法。`contains` 为 O(log n)；`insert` 与 `remove` 为 O(n)（底层数组需要移位），在最大端除外，所以由升序输入构建集合时每个元素的代价为 O(log n)。
+
+```yo
+{ println } :: import("std/fmt");
+{ BTreeSet } :: import("std/collections/btree-set");
+
+mut(set) := BTreeSet(i32).new();
+set.insert(i32(30));
+set.insert(i32(10));
+set.insert(i32(20));
+set.insert(i32(10)); // false：已经存在
+
+// 按升序遍历：10、20、30
+for(&set, x => println(`${x.*}`));
+
+// 最小与最大的元素
+match(set.first(), .Some(x) => println(`first: ${x.*}`), .None => ());
+match(set.pop_last(), .Some(x) => println(`popped: ${x}`), .None => ());
+
+// 半开区间内的元素：10、20
+for(set.range(i32(5) .. i32(25)), x => println(`in range: ${x.*}`));
+
+// 集合运算返回有序集合
+other := BTreeSet(i32).from([i32(20), i32(40)]);
+println(`union: ${set.union(&other).debug_string()}`); // {10, 20, 40}
+println(`intersection: ${set.intersection(&other).debug_string()}`); // {20}
+```
+
 ### 与 Rust 不同的名称
 
 标准库沿用 Rust 的方法名（`push`、`pop`、`len`、`insert`、`contains_key`、`checked_add`、`Rc`、`Arc`、`Duration`）。下列类型和写法是有意与 Rust 不同的：
@@ -756,6 +786,6 @@ cond(
 | `sync::Weak`、`atomic::Ordering` | `ArcWeak`、`MemoryOrder` | prelude 是一个扁平的命名空间：`Weak` 和 `Ordering` 已被占用。 |
 | 基于 `u64` / `u128` 的 `Duration` | 基于 `i64` 的 `Duration`，`as_millis() -> i64` | 没有 128 位整数，并且负的时间跨度可以表示。 |
 | `serde_json::from_str`、`to_string` | `parse`、`stringify`（`json`、`toml`） | 所有文本格式使用同一对动词。 |
-| `x.sqrt()` | `import("std/math");` | 该导入会注册浮点方法；此模块不导出任何名称。 |
+| `x.sqrt()`、`f64::consts::PI`、`f64::MAX` | `import("std/math");`，然后写 `x.sqrt()`、`f64.PI`、`f64.MAX` | 该导入会注册浮点方法和常量；此模块不导出任何名称。 |
 
 无法解析的 Rust 名称（E0401）会在帮助信息中给出对应的 Yo 写法及其 import。

@@ -398,7 +398,7 @@ Tagged :: (fn(comptime(T) : Type) -> comptime(Type))(
 | --- | --- |
 | read-only struct/enum/primitive | `name : T` (consider `&T` for a large struct) |
 | caller's value the callee writes | `name : &mut T` |
-| a std collection (`ArrayList`, `HashMap`, `HashSet`, `Deque`, `BTreeMap`, `PriorityQueue`, `OrderedMap`, `HeaderMap`, `StringBuilder`) the callee writes | `name : &mut T` (collections are uniquely owned values; their mutators take `self : &mut Self`) |
+| a std collection (`ArrayList`, `HashMap`, `HashSet`, `Deque`, `BTreeMap`, `BTreeSet`, `PriorityQueue`, `OrderedMap`, `HeaderMap`, `StringBuilder`) the callee writes | `name : &mut T` (collections are uniquely owned values; their mutators take `self : &mut Self`) |
 | shared `Rc(S)` / `Rc(RefCell(S))` the callee only uses | `name : &Rc(S)`; a callee that keeps the handle takes it by value and the caller passes `Rc.clone(h)` or moves it |
 | receiver a method writes / only reads | `self : &mut Self` / `self : &Self` |
 | raw FFI pointer | `name : *(T)` (needs `pragma(Pragma.AllowUnsafe);`) |
@@ -775,7 +775,7 @@ for(chain.map(f), y => println(&y)); // an iterator chain as the source
   second-class (`return(x)` is E0912; `v := x.*`). To read or grow a list while walking it, walk positions:
   `for(xs.indices(), i => …)` with `xs(i)`. A non-place source is held by a hidden local; behind an `Rc` lend
   the payload: `for(&xs.*, …)`. Maps: `for(&mut m, (k, v) => …)` (key read-only; a single name binds the
-  tuple). `HashSet`/`PriorityQueue` have no `&mut` form. A `mut(G)` global source is E0911.
+  tuple). `HashSet`/`BTreeSet`/`PriorityQueue` have no `&mut` form. A `mut(G)` global source is E0911.
 - **Read walk `for(&coll, x => …)`**: over `(&coll).into_iter()`, each element a `&(T, p)` reference,
   nothing copied. `x.* = …` / `x.f = …` are E0908; the body may read `coll` but not write it (E0911).
   `return(x)` is E0912. Maps: `for(&map, (k, v) => …)`. Every std collection is a read-walk source. Works in
