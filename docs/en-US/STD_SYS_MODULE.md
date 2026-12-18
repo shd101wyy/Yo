@@ -56,7 +56,7 @@ std/sys/
 ├── fallocate.yo    — fallocate (pre-allocate file space)
 ├── fcntl.yo        — getfl/setfl/getfd/setfd (file descriptor flags)
 ├── file.yo         — Async + sync file ops (openat, read, write, stat, fsync, etc.)
-├── future.yo       — park, yield, completed (IoFuture lives in the prelude)
+├── future.yo       — park, yield, complete (IoFuture lives in the prelude)
 ├── iov.yo          — readv/writev/preadv/pwritev + iovec helpers
 ├── lock.yo         — flock advisory locking
 ├── mmap.yo         — mmap, munmap, mprotect, msync
@@ -95,8 +95,10 @@ timer :: import("std/sys/timer");
 **Every operation takes the `Io`.** An operation (`openat`, `read`, `accept`,
 `sleep`, …) takes an `Io` as its last argument. It is a cold future
 (`Impl(Future(i32))`): it is submitted when it is awaited, through the
-awaiting task's `Io` table (`e.vtable.*.read(e.ctx, …)`, the prelude's
-`IoVTable`), so one that is made and never awaited does nothing. The watch
+awaiting task's `Io` table (`e.vtable.*.read(e.ctx, op, …)`, the prelude's
+`IoVTable`), so one that is made and never awaited does nothing. The entry
+starts the operation in `op`, an `IoOp` in the frame that awaits it, so an
+awaited operation allocates nothing. The watch
 registrations in `events.yo` (`poll_*`, `fs_event_*`) take the `Io` too and
 call its table at once. Await an operation where you make it:
 
@@ -130,7 +132,7 @@ accessors) are blocking calls and take no `Io`.
 | Signals          | `signals.yo`    | ✅ Complete | Platform-aware POSIX signal numbers                      |
 | Events           | `events.yo`     | ✅ Complete | TTY/poll/FS event constants + FS/poll wrappers           |
 | IoError          | `errors.yo`     | ✅ Complete | Enum with errno mapping, Display impl                   |
-| Future           | `future.yo`     | ✅ Complete | `park`, `yield`, `completed`; `IoFuture` is the prelude's |
+| Future           | `future.yo`     | ✅ Complete | `park`, `yield`, `complete`; `IoFuture` is the prelude's  |
 | Externs          | `externs.yo`    | ✅ Complete | Runtime helper externs; operations go through the `Io`   |
 | Statx            | `statx.yo`      | ✅ Complete | File metadata accessor object                            |
 | Timer            | `timer.yo`      | ✅ Complete | `sleep(ms)`                                              |
@@ -361,10 +363,11 @@ IOCP is Windows' native async I/O mechanism:
 ### State Machine Integration
 
 An `io.await(file.read(fd, buf, n, offset, io))` inside a task starts the cold
-future, which calls the `Io`'s `read` entry; for the native `Io` the entry submits the operation to this
-thread's backend and returns its `IoFuture` (`__yo_io_future_t`, laid out like
-a state machine: the future prefix plus `result`). The await then reads the
-future's `state`: an operation that already completed (`-1`, the common case
+future, which places an operation (`IoOp`, the runtime's `__yo_io_future_t`,
+laid out like a state machine: the future prefix plus `result`) in a field of
+its frame and calls the `Io`'s `read` entry with it; for the native `Io` the
+entry submits the operation to this thread's backend, or completes it at once.
+Nothing is allocated. The await then reads the operation's `state`: an operation that already completed (`-1`, the common case
 for regular files on macOS and Windows) continues inline; otherwise the task
 registers itself as the future's continuation and returns to the loop, and the
 backend's completion wakes it.

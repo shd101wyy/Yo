@@ -2,6 +2,7 @@
 
 **Severity:** S3 — internal cleanliness: dead runtime code behind the public `Io` interface (no caller anywhere in the tree), and one of the four entries cannot work on a 64-bit target because it truncates a `DIR*` into the io cell's `int32_t` result.
 
+- Status (2026-12-16): half fixed by AFA-9 Generation B (`v0291/afa9-gen-b`): the prelude's four fields are deleted, so no Yo code can reach the entries or the truncation any more (`io.vtable.*.opendir` is an unknown field). The 16 runtime functions, the fill's four labels and the test's label list remain until Generation C, which closes this issue.
 - Filed: 2026-12-13. Found by the AFA-9 design lane while probing (VERDICTS-119, "Found while probing", item 3, F12); the census re-run and the truncation reproduced for this doc on develop `cf636d473` (a stage-1 binary of that commit built by the v0.2.87 seed).
 
 ## Symptom

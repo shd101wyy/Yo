@@ -3,7 +3,8 @@
 **Severity:** S3. This is performance only, with no wrong behaviour. A cold `std/sys` operation awaited at a fused site pays about 6 instructions it does not need: an inline `stream_write` costs 448.1 instructions where develop's directly awaited `IoFuture` cost 442.1 (+1.4%). Tagged for AFA-9 (`plans/backlog/ALLOCATION_FREE_ASYNC.md`).
 
 - Filed: 2026-12-09 by lane v87-afa8, while measuring the AFA-8 cold-operations PR (`v0287/afa8-cold`).
-- Status: open, for AFA-9. The coordinator ruled the cold PR's std-vs-raw gate met on the std/raw ratio (1.223 → 1.227) and accepted this absolute cost against the S1 fix.
+- Status (2026-12-16): still open after AFA-9 Generation B, which did not change it. The wrapper now places its operation and calls the entry with it (`op := __yo_io_op_new(); e.vtable.*.stream_write(e.ctx, op, …); e.await(__yo_io_op_future(op))`), and the fused site still writes the capture struct and the bundle to `sm-><prefix>capture` and `sm-><prefix>param_0` before reading them back at the call (`std-vs-raw.yo`'s emitted C, v0291/afa9-gen-b). The operation pointer is read after the suspension, so it has to stay a field; the captures and the bundle do not. The fix is a codegen change of its own, unrelated to the operation shape, and the tag "for AFA-9" no longer applies.
+- Status before: open, for AFA-9. The coordinator ruled the cold PR's std-vs-raw gate met on the std/raw ratio (1.223 → 1.227) and accepted this absolute cost against the S1 fix.
 
 ## Reproducer
 

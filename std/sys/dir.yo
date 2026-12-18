@@ -35,35 +35,55 @@
 //     assert(result == i32(0));
 //   };
 pragma(Pragma.AllowUnsafe);
-{ __yo_sync_readlinkat, __yo_dirent_size, __yo_dirent_reclen, __yo_dirent_type, __yo_dirent_name, __yo_dirent_ino } :: import("./externs.yo");
+{ __yo_sync_readlinkat, __yo_dirent_size, __yo_dirent_reclen, __yo_dirent_type, __yo_dirent_name, __yo_dirent_ino, __yo_io_op_new, __yo_io_op_future } :: import("./externs.yo");
 // ============================================================================
 // Async Directory Operations (cold futures: started by the await)
 // ============================================================================
 // Create a directory relative to dirfd. Use AT_FDCWD for current directory.
 // Returns 0 on success, -errno on failure.
 mkdir :: (fn(dirfd : i32, path : *u8, mode : i32, io : Io) -> Impl(Future(i32)))(
-  io.async((e : Io) => e.await(e.vtable.*.mkdirat(e.ctx, dirfd, path, mode)))
+  io.async((e : Io) => {
+    op := __yo_io_op_new();
+    e.vtable.*.mkdirat(e.ctx, op, dirfd, path, mode);
+    e.await(__yo_io_op_future(op))
+  })
 );
 // Remove a file or directory relative to dirfd.
 // Use flags=0 for files, flags=AT_REMOVEDIR (0x200) for directories.
 // Returns 0 on success, -errno on failure.
 unlink :: (fn(dirfd : i32, path : *u8, flags : i32, io : Io) -> Impl(Future(i32)))(
-  io.async((e : Io) => e.await(e.vtable.*.unlinkat(e.ctx, dirfd, path, flags)))
+  io.async((e : Io) => {
+    op := __yo_io_op_new();
+    e.vtable.*.unlinkat(e.ctx, op, dirfd, path, flags);
+    e.await(__yo_io_op_future(op))
+  })
 );
 // Rename/move a file or directory.
 // Returns 0 on success, -errno on failure.
 rename :: (fn(olddirfd : i32, oldpath : *u8, newdirfd : i32, newpath : *u8, io : Io) -> Impl(Future(i32)))(
-  io.async((e : Io) => e.await(e.vtable.*.renameat(e.ctx, olddirfd, oldpath, newdirfd, newpath)))
+  io.async((e : Io) => {
+    op := __yo_io_op_new();
+    e.vtable.*.renameat(e.ctx, op, olddirfd, oldpath, newdirfd, newpath);
+    e.await(__yo_io_op_future(op))
+  })
 );
 // Create a symbolic link at linkpath pointing to target.
 // Returns 0 on success, -errno on failure.
 symlink :: (fn(target : *u8, newdirfd : i32, linkpath : *u8, io : Io) -> Impl(Future(i32)))(
-  io.async((e : Io) => e.await(e.vtable.*.symlinkat(e.ctx, target, newdirfd, linkpath)))
+  io.async((e : Io) => {
+    op := __yo_io_op_new();
+    e.vtable.*.symlinkat(e.ctx, op, target, newdirfd, linkpath);
+    e.await(__yo_io_op_future(op))
+  })
 );
 // Create a hard link from oldpath to newpath.
 // Returns 0 on success, -errno on failure.
 link :: (fn(olddirfd : i32, oldpath : *u8, newdirfd : i32, newpath : *u8, flags : i32, io : Io) -> Impl(Future(i32)))(
-  io.async((e : Io) => e.await(e.vtable.*.linkat(e.ctx, olddirfd, oldpath, newdirfd, newpath, flags)))
+  io.async((e : Io) => {
+    op := __yo_io_op_new();
+    e.vtable.*.linkat(e.ctx, op, olddirfd, oldpath, newdirfd, newpath, flags);
+    e.await(__yo_io_op_future(op))
+  })
 );
 // Read the target of a symbolic link into buf.
 // Returns number of bytes read on success, -errno on failure.
@@ -108,7 +128,11 @@ readlink :: (fn(dirfd : i32, path : *u8, buf : *u8, bufsize : usize) -> i32)(
 //     await close(fd);
 //   };
 getdents :: (fn(fd : i32, buf : *u8, buf_size : u32, io : Io) -> Impl(Future(i32)))(
-  io.async((e : Io) => e.await(e.vtable.*.getdents(e.ctx, fd, buf, buf_size)))
+  io.async((e : Io) => {
+    op := __yo_io_op_new();
+    e.vtable.*.getdents(e.ctx, op, fd, buf, buf_size);
+    e.await(__yo_io_op_future(op))
+  })
 );
 // ============================================================================
 // Directory Entry Accessor Functions

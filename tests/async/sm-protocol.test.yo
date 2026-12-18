@@ -17,7 +17,7 @@ pragma(Pragma.AllowUnsafe);
 { Mutex } :: import("std/async/mutex");
 _externs :: import("std/sys/externs");
 tcp :: import("std/sys/tcp");
-// The native Io's executor entries and IoFuture.completed
+// The native Io's executor entries and `complete`
 // (plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md §2, §3, IO-1a).
 IO_future :: import("std/sys/future");
 
@@ -219,8 +219,12 @@ test("a JoinHandle is awaited once: the await consumes it", {
 test("a JoinHandle of a raw I/O future reads its result and can abort it", {
   // A socket's result is its (non-zero) fd, which a handle reading the
   // state-machine layout used to miss.
-  // The table's entry itself: std/sys's operations are cold futures.
-  h := io.spawn(io.vtable.*.socket(io.ctx, i32(2), i32(1), i32(0)));
+  // The table's entry itself, started in an operation of its own: outside an
+  // `io.async` body `__yo_io_op_new()` has no frame to place it in, so it is a
+  // cell, whose future is spawned raw (std/sys's operations are cold futures).
+  op := unsafe(_externs.__yo_io_op_new());
+  io.vtable.*.socket(io.ctx, op, i32(2), i32(1), i32(0));
+  h := io.spawn(unsafe(_externs.__yo_io_op_future(op)));
   fd := match(h.await(), .Some(v) => v, .None => i32(-99));
   assert(fd > i32(2), "the handle read the operation's fd");
   // Through the runtime: on Windows the fd is a SOCKET, and the CRT's
@@ -401,19 +405,41 @@ test("an error a task returns after an await is released", {
   assert(g_disposed == (before + i32(1)), `the returned error was disposed, ${g_disposed - before} times`);
 });
 
-// plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md §2: `completed(r)`
-// (std/sys/future) is a future born completed. An await reads -1 and resumes inline, in a
-// sync context and inside a task alike.
+// plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md §2: `complete(op, r)`
+// (std/sys/future) finishes an operation from the entry that started it. An
+// await reads -1 and resumes inline, in a sync context (where the operation is
+// a cell) and inside a task (where it is placed in the frame) alike.
+_sm_complete_at_once :: (fn(r : i32, io : Io) -> Impl(Future(i32)))(
+  io.async({ r }(io : Io) => {
+    op := unsafe(_externs.__yo_io_op_new());
+    IO_future.complete(op, r);
+    io.await(unsafe(_externs.__yo_io_op_future(op)))
+  })
+);
 _sm_await_completed :: (fn(io : Io) -> Impl(Future(i32)))(
   io.async((io : Io) => {
-    a := io.await(IO_future.completed(i32(40)));
-    b := io.await(IO_future.completed(i32(2)));
+    a := io.await(_sm_complete_at_once(i32(40), io));
+    b := io.await(_sm_complete_at_once(i32(2), io));
     a + b
   })
 );
-test("a future born completed resolves to its result without a tick", {
-  assert(io.await(IO_future.completed(i32(-5))) == i32(-5), "a negative errno passes through");
+test("an operation completed by its entry resolves to its result without a tick", {
+  op := unsafe(_externs.__yo_io_op_new());
+  IO_future.complete(op, i32(-5));
+  assert(io.await(unsafe(_externs.__yo_io_op_future(op))) == i32(-5), "a negative errno passes through");
   assert(io.await(_sm_await_completed(io)) == i32(42), "awaited inside a task");
+});
+/// A raw `IoFuture` is a future of `i32` like any other. Since AFA-9
+/// Generation B it is made only from an operation: outside an `io.async` body
+/// an operation is a cell of its own, here one its entry completed at once
+/// (`complete`), and its `IoFuture` is that cell. (This test lived in
+/// `tests/async/future-io.test.yo`, a safe file, while `completed(r)` made one
+/// without the runtime's externs.)
+_raw_as_io :: (fn(f : IoFuture) -> Impl(Future(i32)))(f);
+test("a raw IoFuture flows into Future(T)", {
+  op := unsafe(_externs.__yo_io_op_new());
+  IO_future.complete(op, i32(3));
+  assert(io.await(_raw_as_io(unsafe(_externs.__yo_io_op_future(op)))) == i32(3), "an IoFuture viewed as Future(i32)");
 });
 // The native IoVTable's executor entries, called through `io.vtable`:
 // run_until drives this thread's loop until the task is terminal, spawn

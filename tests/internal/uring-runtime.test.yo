@@ -268,6 +268,36 @@ test("windows runtime: a pipe read, a pipe write, an operation's path and a sock
   assert(sys.contains(String.from("static int32_t* __yo_win_sock_fds = NULL;")), String.from("the socket registry is not an array"));
   assert(!mark.contains(String.from("__yo_malloc")), String.from("registering a socket takes a node"));
 });
+// A parked pipe read is retried by the tick, never handed to the kernel, so
+// an abort can take it back synchronously: the read gets a cancel function
+// that unlinks its record, completes it -ECANCELED, releases its reference and
+// retires the record. Without one an aborted task parked on a pipe read kept
+// its frame, where the read lives since AFA-9 Generation B, until data
+// arrived or the write end closed
+// (issues/fixed/2026-12-16-an-aborted-task-parked-on-an-iocp-pipe-read-keeps-its-frame-until-data-arrives.md).
+test("windows runtime: an aborted parked pipe read is taken back at once", {
+  mut(wem) := Emitter.new();
+  generate_async_runtime_io_windows(&mut wem);
+  c := wem.print();
+  read := _win_op_body(&c, &String.from("__yo_async_read_op"));
+  assert(read.contains(String.from("    __yo_win_pipe_reads = pr;\n    future->cancel_fn = __yo_win_pipe_read_cancel;")), String.from("a parked pipe read has no cancel function"));
+  start := c.find(String.from("static bool __yo_win_pipe_read_cancel(__yo_io_future_t* future) {")).unwrap_or(usize(0));
+  assert(start != usize(0), String.from("the pipe-read cancel is not emitted"));
+  rest := c.substring(start, c.len());
+  cancel := rest.substring(usize(0), rest.find(String.from("\n}\n")).unwrap_or(rest.len()));
+  assert(cancel.contains(String.from("      *pp = pr->next;")), String.from("the cancelled read stays on the parked list"));
+  assert(cancel.contains(String.from("      future->result = -ECANCELED;")), String.from("the cancelled read is not completed -ECANCELED"));
+  assert(cancel.contains(String.from("      __yo_pending_io_count--;\n      __yo_decr_rc((void*)future);\n      __yo_win_pipe_read_give(pr);\n      return true;")), String.from("the cancelled read keeps its pending slot, its reference or its record"));
+  tick_start := c.find(String.from("static int __yo_poll_and_fs_event_tick(void) {")).unwrap_or(usize(0));
+  assert(tick_start != usize(0), String.from("the tick is not emitted"));
+  tick := c.substring(tick_start, c.len());
+  assert(tick.contains(String.from("        pr->future->cancel_fn = NULL;\n        __yo_io_wake_continuation(pr->future);")), String.from("a completed pipe read keeps its cancel function"));
+  // The cleanup's aborts now take reads off the list and drop the list's
+  // reference, so its snapshot holds one of its own across them.
+  cleanup := _win_op_body(&c, &String.from("__yo_io_cleanup"));
+  assert(cleanup.contains(String.from("          snapshot[i++] = pr->future;\n          __yo_incr_rc((void*)pr->future);")), String.from("the cleanup's snapshot of parked pipe reads holds no reference"));
+  assert(cleanup.contains(String.from("        for (i = 0; i < abortable; i++) {\n          __yo_decr_rc((void*)snapshot[i]);\n        }")), String.from("the cleanup's snapshot references are not released"));
+});
 // The IOCP cleanup, which is also the thread-exit path, releases every pool
 // the backend keeps: the overlapped pool and the parked pipe reads were left
 // allocated, and a parked read left on its list was retried by a loop

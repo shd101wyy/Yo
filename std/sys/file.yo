@@ -31,19 +31,27 @@
 //     close_result := await Io.close(fd);
 //   };
 pragma(Pragma.AllowUnsafe);
-{ __yo_file_open, __yo_file_close, __yo_file_size, __yo_fstat, __yo_sync_write } :: import("./externs.yo");
+{ __yo_file_open, __yo_file_close, __yo_file_size, __yo_fstat, __yo_sync_write, __yo_io_op_new, __yo_io_op_future } :: import("./externs.yo");
 // ============================================================================
 // Async File Operations (cold futures: started by the await)
 // ============================================================================
 // Open a file relative to dirfd. Use AT_FDCWD for current directory.
 // Returns fd on success, -errno on failure.
 openat :: (fn(dirfd : i32, path : *u8, flags : i32, mode : i32, io : Io) -> Impl(Future(i32)))(
-  io.async((e : Io) => e.await(e.vtable.*.openat(e.ctx, dirfd, path, flags, mode)))
+  io.async((e : Io) => {
+    op := __yo_io_op_new();
+    e.vtable.*.openat(e.ctx, op, dirfd, path, flags, mode);
+    e.await(__yo_io_op_future(op))
+  })
 );
 // Close a file descriptor.
 // Returns 0 on success, -errno on failure.
 close :: (fn(fd : i32, io : Io) -> Impl(Future(i32)))(
-  io.async((e : Io) => e.await(e.vtable.*.close(e.ctx, fd)))
+  io.async((e : Io) => {
+    op := __yo_io_op_new();
+    e.vtable.*.close(e.ctx, op, fd);
+    e.await(__yo_io_op_future(op))
+  })
 );
 // Read from fd into buffer at the given offset.
 // Offset `u64.MAX` means the descriptor's own position, which the transfer
@@ -52,33 +60,57 @@ close :: (fn(fd : i32, io : Io) -> Impl(Future(i32)))(
 // (on Windows the runtime puts back the file pointer it would move).
 // Returns number of bytes read on success, -errno on failure.
 read :: (fn(fd : i32, buffer : *u8, size : u32, offset : u64, io : Io) -> Impl(Future(i32)))(
-  io.async((e : Io) => e.await(e.vtable.*.read(e.ctx, fd, buffer, size, offset)))
+  io.async((e : Io) => {
+    op := __yo_io_op_new();
+    e.vtable.*.read(e.ctx, op, fd, buffer, size, offset);
+    e.await(__yo_io_op_future(op))
+  })
 );
 // Write buffer to fd at the given offset (see `read` for the offset rules).
 // Returns number of bytes written on success, -errno on failure.
 write :: (fn(fd : i32, buffer : *u8, size : u32, offset : u64, io : Io) -> Impl(Future(i32)))(
-  io.async((e : Io) => e.await(e.vtable.*.write(e.ctx, fd, buffer, size, offset)))
+  io.async((e : Io) => {
+    op := __yo_io_op_new();
+    e.vtable.*.write(e.ctx, op, fd, buffer, size, offset);
+    e.await(__yo_io_op_future(op))
+  })
 );
 // Get file metadata via statx. Results are written to statxbuf.
 // Use Statx object to wrap and read the buffer.
 // Returns 0 on success, -errno on failure.
 statx :: (fn(dirfd : i32, path : *u8, flags : i32, mask : u32, statxbuf : *u8, io : Io) -> Impl(Future(i32)))(
-  io.async((e : Io) => e.await(e.vtable.*.statx(e.ctx, dirfd, path, flags, mask, statxbuf)))
+  io.async((e : Io) => {
+    op := __yo_io_op_new();
+    e.vtable.*.statx(e.ctx, op, dirfd, path, flags, mask, statxbuf);
+    e.await(__yo_io_op_future(op))
+  })
 );
 // Sync file data and metadata to disk.
 // Returns 0 on success, -errno on failure.
 fsync :: (fn(fd : i32, io : Io) -> Impl(Future(i32)))(
-  io.async((e : Io) => e.await(e.vtable.*.fsync(e.ctx, fd)))
+  io.async((e : Io) => {
+    op := __yo_io_op_new();
+    e.vtable.*.fsync(e.ctx, op, fd);
+    e.await(__yo_io_op_future(op))
+  })
 );
 // Sync file data (but not metadata) to disk.
 // Returns 0 on success, -errno on failure.
 fdatasync :: (fn(fd : i32, io : Io) -> Impl(Future(i32)))(
-  io.async((e : Io) => e.await(e.vtable.*.fdatasync(e.ctx, fd)))
+  io.async((e : Io) => {
+    op := __yo_io_op_new();
+    e.vtable.*.fdatasync(e.ctx, op, fd);
+    e.await(__yo_io_op_future(op))
+  })
 );
 // Truncate file to the given length.
 // Returns 0 on success, -errno on failure.
 ftruncate :: (fn(fd : i32, length : i64, io : Io) -> Impl(Future(i32)))(
-  io.async((e : Io) => e.await(e.vtable.*.ftruncate(e.ctx, fd, length)))
+  io.async((e : Io) => {
+    op := __yo_io_op_new();
+    e.vtable.*.ftruncate(e.ctx, op, fd, length);
+    e.await(__yo_io_op_future(op))
+  })
 );
 // ============================================================================
 // Sync File Helpers

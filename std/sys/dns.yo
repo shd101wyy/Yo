@@ -58,7 +58,7 @@
 pragma(Pragma.AllowUnsafe);
 { GlobalAllocator } :: import("../allocator");
 { malloc, free } :: GlobalAllocator;
-{ __yo_freeaddrinfo, __yo_addrinfo_size, __yo_addrinfo_flags, __yo_addrinfo_family, __yo_addrinfo_socktype, __yo_addrinfo_protocol, __yo_addrinfo_addrlen, __yo_addrinfo_addr, __yo_addrinfo_canonname, __yo_addrinfo_next } :: import("./externs.yo");
+{ __yo_freeaddrinfo, __yo_addrinfo_size, __yo_addrinfo_flags, __yo_addrinfo_family, __yo_addrinfo_socktype, __yo_addrinfo_protocol, __yo_addrinfo_addrlen, __yo_addrinfo_addr, __yo_addrinfo_canonname, __yo_addrinfo_next, __yo_io_op_new, __yo_io_op_future } :: import("./externs.yo");
 /// A resolver failure: the name does not exist (`EAI_NONAME`, `EAI_NODATA`).
 DNS_ERR_NOT_FOUND :: i32(-4097);
 /// A temporary resolver failure; retrying may succeed (`EAI_AGAIN`).
@@ -80,7 +80,11 @@ DNS_ERR_OTHER :: i32(-4101);
 // Returns 0 on success, a DNS_ERR_* code on failure.
 // Caller must call freeaddrinfo() on the result when done.
 getaddrinfo :: (fn(node : *u8, service : ?*u8, hints : ?*u8, result : *?*u8, io : Io) -> Impl(Future(i32)))(
-  io.async((e : Io) => e.await(e.vtable.*.getaddrinfo(e.ctx, node, service, hints, result)))
+  io.async((e : Io) => {
+    op := __yo_io_op_new();
+    e.vtable.*.getaddrinfo(e.ctx, op, node, service, hints, result);
+    e.await(__yo_io_op_future(op))
+  })
 );
 // Reverse lookup: convert a socket address to hostname and service strings.
 // addr: pointer to sockaddr buffer
@@ -92,7 +96,11 @@ getaddrinfo :: (fn(node : *u8, service : ?*u8, hints : ?*u8, result : *?*u8, io 
 // flags: NI_NUMERICHOST, NI_NUMERICSERV, etc.
 // Returns 0 on success, a DNS_ERR_* code on failure.
 getnameinfo :: (fn(addr : *u8, addrlen : u32, host : *u8, hostlen : usize, service : *u8, servlen : usize, flags : i32, io : Io) -> Impl(Future(i32)))(
-  io.async((e : Io) => e.await(e.vtable.*.getnameinfo(e.ctx, addr, addrlen, host, hostlen, service, servlen, flags)))
+  io.async((e : Io) => {
+    op := __yo_io_op_new();
+    e.vtable.*.getnameinfo(e.ctx, op, addr, addrlen, host, hostlen, service, servlen, flags);
+    e.await(__yo_io_op_future(op))
+  })
 );
 // Free an addrinfo result list returned by getaddrinfo.
 freeaddrinfo :: (fn(res : *u8) -> unit)(
