@@ -158,18 +158,21 @@ test("SockAddr helper functions", {
   assert(loopback_addr == expected_loopback);
   tcp.free_sockaddr(addr2);
 });
-// A pending recv future bound to a local and dropped at scope end, while the
-// backend still holds the operation: its completion must not be written into
-// freed memory. Windows' IOCP overlapped kept a bare pointer to the future
+// A pending recv whose handle is dropped at scope end, while the backend
+// still holds the operation: its completion must not be written into freed
+// memory. Windows' IOCP overlapped kept a bare pointer to the future
 // (issues/fixed/pending-io-future-local-drop-uaf.md); the kqueue, epoll and
-// io_uring backends hold a reference for every parked operation.
-// The table entry submits the recv at the call (`tcp.recv` is cold).
+// io_uring backends hold a reference for every parked operation. The bug's
+// shape bound the table entry's future to a local; since AFA-9 Generation B
+// the entry starts the recv in an `IoOp` of the frame that awaits it, so the
+// recv runs in a task of its own (`io.spawn` submits it), whose dropped
+// handle detaches the task, and the parked operation keeps the task's block,
+// where it lives, until it completes.
 _drop_a_pending_recv :: (fn(fd : i32, buf : *u8, io : Io) -> bool)({
-  pending := io.vtable.*.recv(io.ctx, fd, buf, usize(64), i32(0));
-  s := io.state(&pending);
-  s == FutureState.Completed
+  pending := io.spawn(tcp.recv(fd, buf, usize(64), i32(0), io));
+  pending.is_finished()
 });
-test("a recv future dropped while pending does not complete into freed memory", {
+test("a recv whose task handle is dropped while it is pending does not complete into freed memory", {
   server_fd := io.await(tcp.socket(AF_INET, SOCK_STREAM, i32(0), io));
   assert(server_fd >= i32(0));
   optval := (*u8)(malloc(usize(4)).unwrap());

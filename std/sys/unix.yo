@@ -28,7 +28,7 @@
 pragma(Pragma.AllowUnsafe);
 { GlobalAllocator } :: import("../allocator.yo");
 { malloc, free } :: GlobalAllocator;
-{ __yo_sockaddr_un_set_path, __yo_sockaddr_un_get_path, __yo_sockaddr_set_family } :: import("./externs.yo");
+{ __yo_sockaddr_un_set_path, __yo_sockaddr_un_get_path, __yo_sockaddr_set_family, __yo_io_op_new, __yo_io_op_future } :: import("./externs.yo");
 { AF_UNIX, SOCK_STREAM, SOCK_DGRAM, sockaddr_un_size } :: import("./socket.yo");
 // ============================================================================
 // UnixAddr - sockaddr_un buffer with pointer and length
@@ -58,7 +58,11 @@ export(UnixAddr);
 /// one to use: it is reliable, ordered and connection-based, like TCP but
 /// without the network.
 socket_stream :: (fn(io : Io) -> Impl(Future(i32)))(
-  io.async((e : Io) => e.await(e.vtable.*.socket(e.ctx, AF_UNIX, SOCK_STREAM, i32(0))))
+  io.async((e : Io) => {
+    op := __yo_io_op_new();
+    e.vtable.*.socket(e.ctx, op, AF_UNIX, SOCK_STREAM, i32(0));
+    e.await(__yo_io_op_future(op))
+  })
 );
 /// Create a datagram Unix-domain socket — `socket(AF_UNIX, SOCK_DGRAM, 0)`.
 /// Resolves to the new fd, or a negative errno.
@@ -67,7 +71,11 @@ socket_stream :: (fn(io : Io) -> Impl(Future(i32)))(
 /// never drops them — so this is a message-boundary-preserving channel rather
 /// than a lossy one. It does not exist on Windows.
 socket_dgram :: (fn(io : Io) -> Impl(Future(i32)))(
-  io.async((e : Io) => e.await(e.vtable.*.socket(e.ctx, AF_UNIX, SOCK_DGRAM, i32(0))))
+  io.async((e : Io) => {
+    op := __yo_io_op_new();
+    e.vtable.*.socket(e.ctx, op, AF_UNIX, SOCK_DGRAM, i32(0));
+    e.await(__yo_io_op_future(op))
+  })
 );
 /// Bind the socket to a filesystem path — POSIX `bind(2)`. Resolves to 0, or
 /// a negative errno.
@@ -79,12 +87,20 @@ socket_dgram :: (fn(io : Io) -> Impl(Future(i32)))(
 /// Access is governed by the directory's write permission, which is what
 /// makes a socket in a mode-0700 directory a private channel.
 bind :: (fn(sockfd : i32, addr : *u8, addrlen : u32, io : Io) -> Impl(Future(i32)))(
-  io.async((e : Io) => e.await(e.vtable.*.bind(e.ctx, sockfd, addr, addrlen)))
+  io.async((e : Io) => {
+    op := __yo_io_op_new();
+    e.vtable.*.bind(e.ctx, op, sockfd, addr, addrlen);
+    e.await(__yo_io_op_future(op))
+  })
 );
 /// Mark the socket as accepting connections — POSIX `listen(2)`. Resolves to
 /// 0, or a negative errno. `backlog` bounds the pending-connection queue.
 listen :: (fn(sockfd : i32, backlog : i32, io : Io) -> Impl(Future(i32)))(
-  io.async((e : Io) => e.await(e.vtable.*.listen(e.ctx, sockfd, backlog)))
+  io.async((e : Io) => {
+    op := __yo_io_op_new();
+    e.vtable.*.listen(e.ctx, op, sockfd, backlog);
+    e.await(__yo_io_op_future(op))
+  })
 );
 /// Accept the next connection — POSIX `accept(2)`. Resolves to the new
 /// connection's fd, or a negative errno. `addr`/`addrlen` receive the peer's
@@ -93,21 +109,33 @@ listen :: (fn(sockfd : i32, backlog : i32, io : Io) -> Impl(Future(i32)))(
 /// credentials with `SO_PEERCRED`/`LOCAL_PEERCRED` through
 /// `std/sys/sockinfo` if you need that.
 accept :: (fn(sockfd : i32, addr : *u8, addrlen : *u32, io : Io) -> Impl(Future(i32)))(
-  io.async((e : Io) => e.await(e.vtable.*.accept(e.ctx, sockfd, addr, addrlen)))
+  io.async((e : Io) => {
+    op := __yo_io_op_new();
+    e.vtable.*.accept(e.ctx, op, sockfd, addr, addrlen);
+    e.await(__yo_io_op_future(op))
+  })
 );
 /// Connect to a bound Unix-domain path — POSIX `connect(2)`. Resolves to 0,
 /// or a negative errno; `-ENOENT` when nothing has bound the path and
 /// `-ECONNREFUSED` when the file exists but no process is listening, which is
 /// exactly the stale-socket-file case.
 connect :: (fn(sockfd : i32, addr : *u8, addrlen : u32, io : Io) -> Impl(Future(i32)))(
-  io.async((e : Io) => e.await(e.vtable.*.connect(e.ctx, sockfd, addr, addrlen)))
+  io.async((e : Io) => {
+    op := __yo_io_op_new();
+    e.vtable.*.connect(e.ctx, op, sockfd, addr, addrlen);
+    e.await(__yo_io_op_future(op))
+  })
 );
 /// Send on a connected socket — POSIX `send(2)`. Resolves to the number of
 /// bytes accepted (which may be short on a `SOCK_STREAM` socket), or a
 /// negative errno. The `SIGPIPE` caveat from `std/sys/tcp`'s `send` applies
 /// here too: the runtime does not ignore it.
 send :: (fn(sockfd : i32, buf : *u8, len : usize, flags : i32, io : Io) -> Impl(Future(i32)))(
-  io.async((e : Io) => e.await(e.vtable.*.send(e.ctx, sockfd, buf, len, flags)))
+  io.async((e : Io) => {
+    op := __yo_io_op_new();
+    e.vtable.*.send(e.ctx, op, sockfd, buf, len, flags);
+    e.await(__yo_io_op_future(op))
+  })
 );
 /// Write from `buf` on a connected stream socket that `std/net` owns — the
 /// cheapest write entry point per platform: `write(2)` on macOS,
@@ -121,18 +149,30 @@ send :: (fn(sockfd : i32, buf : *u8, len : usize, flags : i32, io : Io) -> Impl(
 /// `SO_NOSIGPIPE` when it creates a stream. Use `send` with `MSG_NOSIGNAL` on a
 /// socket nobody configured.
 stream_write :: (fn(sockfd : i32, buf : *u8, len : usize, io : Io) -> Impl(Future(i32)))(
-  io.async((e : Io) => e.await(e.vtable.*.stream_write(e.ctx, sockfd, buf, len)))
+  io.async((e : Io) => {
+    op := __yo_io_op_new();
+    e.vtable.*.stream_write(e.ctx, op, sockfd, buf, len);
+    e.await(__yo_io_op_future(op))
+  })
 );
 /// Receive on a connected socket — POSIX `recv(2)`. Resolves to the number of
 /// bytes read, or a negative errno. On a `SOCK_STREAM` socket **0 means the
 /// peer closed**; on a `SOCK_DGRAM` one it is a zero-length message.
 recv :: (fn(sockfd : i32, buf : *u8, len : usize, flags : i32, io : Io) -> Impl(Future(i32)))(
-  io.async((e : Io) => e.await(e.vtable.*.recv(e.ctx, sockfd, buf, len, flags)))
+  io.async((e : Io) => {
+    op := __yo_io_op_new();
+    e.vtable.*.recv(e.ctx, op, sockfd, buf, len, flags);
+    e.await(__yo_io_op_future(op))
+  })
 );
 /// Close the descriptor — POSIX `close(2)`. Resolves to 0, or a negative
 /// errno. It does NOT unlink the socket file a `bind` created.
 close :: (fn(fd : i32, io : Io) -> Impl(Future(i32)))(
-  io.async((e : Io) => e.await(e.vtable.*.close(e.ctx, fd)))
+  io.async((e : Io) => {
+    op := __yo_io_op_new();
+    e.vtable.*.close(e.ctx, op, fd);
+    e.await(__yo_io_op_future(op))
+  })
 );
 // ============================================================================
 // Unix Socket Address Helpers

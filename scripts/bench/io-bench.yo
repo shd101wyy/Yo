@@ -39,8 +39,8 @@ ECHO1_ROUNDS :: usize(20000);
 _echo_side :: (fn(fd : i32, server : bool, rounds : usize, io : Io) -> Impl(Future(i32)))(
   io.async((io : Io) => {
     buf := (*u8)(malloc(usize(64)).unwrap());
-    (i : usize) = usize(0);
-    (bad : i32) = i32(0);
+    (mut(i) : usize) = usize(0);
+    (mut(bad) : i32) = i32(0);
     while(i < rounds, i = (i + usize(1)), {
       if(server, {
         got := io.await(tcp.recv(fd, buf, usize(64), i32(0), io));
@@ -80,8 +80,8 @@ _echo_bench :: (fn(conns : usize, rounds : usize, key : &(str, static), io : Io)
   alen.* = laddr.len;
   getsockname(lfd, laddr.buf, alen);
   port := tcp.get_port_in(laddr.buf);
-  fds := ArrayList(i32).new();
-  (k : usize) = usize(0);
+  mut(fds) := ArrayList(i32).new();
+  (mut(k) : usize) = usize(0);
   while(k < conns, k = (k + usize(1)), {
     cfd := io.await(tcp.socket(AF_INET, SOCK_STREAM, i32(0), io));
     caddr := tcp.make_sockaddr_in_loopback(port);
@@ -102,7 +102,7 @@ _echo_bench :: (fn(conns : usize, rounds : usize, key : &(str, static), io : Io)
     fds.push(sfd);
   });
   t0c := Instant.now();
-  hs := ArrayList(JoinHandle(i32)).new();
+  mut(hs) := ArrayList(JoinHandle(i32)).new();
   k = usize(0);
   while(k < fds.len(), k = (k + usize(2)), {
     hs.push(io.spawn(_echo_side(fds(k + usize(1)), true, rounds, io)));
@@ -142,7 +142,7 @@ main :: (fn(io : Io) -> unit)({
   buf := (*u8)(malloc(usize(256)).unwrap());
   msg := String.from("benchmark-payload-32-bytes-xxxxxxxx");
   t0 := Instant.now();
-  i := usize(0);
+  mut(i) := usize(0);
   while(i < ECHO_ROUNDS, {
     io.await(tcp.send(fd_a, buf, usize(32), i32(0), io));
     io.await(tcp.recv(fd_b, buf, usize(256), i32(0), io));
@@ -200,15 +200,15 @@ main :: (fn(io : Io) -> unit)({
   println(`timer_us ${timer_us} ops ${TIMER_TICKS}`);
 
   // --- File write/read loop --------------------------------------------------
-  data := String.from("x");
-  j := usize(1);
+  mut(data) := String.from("x");
+  mut(j) := usize(1);
   while(j < FILE_SIZE, {
     data.push_str("x");
     j = (j + usize(1));
   });
   // A private path (the driving script's temp dir): two concurrent runs must
   // not share one file.
-  dir := match(env.var("YO_BENCH_DIR"), .Ok(d) => d, .Err(_) => String.from("/tmp"));
+  mut(dir) := match(env.var("YO_BENCH_DIR"), .Ok(d) => d, .Err(_) => String.from("/tmp"));
   dir.push_str("/yo_io_bench_file");
   path := Path.new(dir.as_str());
   t2 := Instant.now();

@@ -32,11 +32,14 @@ _instant_sleep :: (fn(ctx : ?*void, op : *IoOp, milliseconds : u64) -> unit)({
   unsafe(c.*.sleeps = (c.*.sleeps + i32(1)));
   IO_future.complete(op, i32(8));
 });
-// ENOENT without touching the file system: an answer known at once.
-_counted_openat :: (fn(ctx : ?*void, dirfd : i32, path : *u8, flags : i32, mode : i32) -> IoFuture)({
+// ENOENT without touching the file system: an answer known at once, so the
+// operation the caller placed is completed where it starts
+// (plans/backlog/ALLOCATION_FREE_ASYNC.md AFA-9: every operation of the table
+// starts in place).
+_counted_openat :: (fn(ctx : ?*void, op : *IoOp, dirfd : i32, path : *u8, flags : i32, mode : i32) -> unit)({
   c := _counted_of(ctx);
   unsafe(c.*.opens = (c.*.opens + i32(1)));
-  IO_future.completed(i32(-2))
+  IO_future.complete(op, i32(-2));
 });
 _counted_spawn :: (fn(ctx : ?*void, fut : *void) -> unit)({
   c := _counted_of(ctx);
