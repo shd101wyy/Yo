@@ -92,6 +92,11 @@ register_file_pragma :: (fn(module_path : &String, kind : Pragma) -> unit)({
     g_privileged_files.with_mut(xs => xs.push(PragmaEntry(module_path : canonical.clone(), kind : kind)));
   });
 });
+/// The regions of every module a gate asked about, by module path as the
+/// asking token spells it.
+(g_unsafe_regions : RefCell(HashMap(String, _ModuleUnsafeRegions))) = RefCell(HashMap(String, _ModuleUnsafeRegions)).new(HashMap(String, _ModuleUnsafeRegions).new());
+/// The regions that admitted a raw operation, keyed `<module path>#<head>`.
+(g_unsafe_regions_used : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
 /// Reset the registry. Used between independent `check` runs.
 _clear_pragma_registry :: (fn() -> unit)({
   g_privileged_files.with_mut(xs => xs.clear());
@@ -144,11 +149,6 @@ derive(_UnsafeRegion, Clone);
 /// read from: an edited document (the LSP) is read again.
 _ModuleUnsafeRegions :: struct(input_len : usize, regions : ArrayList(_UnsafeRegion));
 derive(_ModuleUnsafeRegions, Clone);
-/// The regions of every module a gate asked about, by module path as the
-/// asking token spells it.
-(g_unsafe_regions : RefCell(HashMap(String, _ModuleUnsafeRegions))) = RefCell(HashMap(String, _ModuleUnsafeRegions)).new(HashMap(String, _ModuleUnsafeRegions).new());
-/// The regions that admitted a raw operation, keyed `<module path>#<head>`.
-(g_unsafe_regions_used : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
 _is_trivia_token_kind :: (fn(k : TokenKind) -> bool)(
   (k == TokenKind.Whitespace) || (k == TokenKind.SingleLineComment) || (k == TokenKind.MultiLineComment) || (k == TokenKind.DocLineComment) || (k == TokenKind.InnerDocLineComment) || (k == TokenKind.DocBlockComment) || (k == TokenKind.InnerDocBlockComment)
 );
@@ -264,7 +264,7 @@ _clear_unsafe_regions_for :: (fn(module_path : &String) -> unit)({
 /// unwrap the `unsafe(...)` that starts at `lo` and ends at `hi`.
 UnsafeWrapSite :: struct(path : String, lo : u32, hi : u32, row : u32, col : u32, what : String, place : bool, remove : bool);
 derive(UnsafeWrapSite, Clone);
-(g_unsafe_wrap_fix_mode : bool) = false;
+(mut(g_unsafe_wrap_fix_mode) : bool) = false;
 (g_unsafe_wrap_sites : RefCell(ArrayList(UnsafeWrapSite))) = RefCell(ArrayList(UnsafeWrapSite)).new(ArrayList(UnsafeWrapSite).new());
 /// Turn the recording on (`yo fix --unsafe-wraps`): a gate that would reject a
 /// raw operation records it and lets the evaluation go on.
@@ -349,7 +349,7 @@ _unsafe_region_around_head :: (fn(head_tok : &Token) -> Option(_UnsafeRegion))({
   // inside it unless the region is empty; ask with the head's own offset and
   // pick the region that starts there.
   mp := head_tok.*.*.module_path.*.clone();
-  _ := _unsafe_region_around(head_tok);
+  _r := _unsafe_region_around(head_tok);
   head := head_tok.*.*.byte_offset;
   g_unsafe_regions.with({ mp : &mp, head }(m) => match(
     m.get(mp),

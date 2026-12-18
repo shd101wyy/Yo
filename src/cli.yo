@@ -105,7 +105,7 @@ pragma(Pragma.AllowUnsafe);
 { run_context } :: import("./context-command.yo");
 { context_lock, context_unlock, context_tree_key } :: import("./doc/context-index.yo");
 { set_cli_lang_override, cli_lang, tr } :: import("./cli-lang.yo");
-{ generate_unsafe_report, format_unsafe_report, unsafe_report_to_json } :: import("./unsafe-report.yo");
+{ generate_unsafe_report, format_unsafe_report, unsafe_report_to_json, ModuleUnsafeCount, UNSAFE_BASELINE_FILENAME, format_unsafe_baseline } :: import("./unsafe-report.yo");
 { generate_public_safe_report, format_public_safe_report, public_safe_report_to_json } :: import("./public-safe-report.yo");
 { HashMap } :: import("std/collections/hash-map");
 { remove_store_tree, gc_store, gc_verify_cache } :: import("./fetch.yo");
@@ -1335,7 +1335,14 @@ _run_fix_unsafe_wraps :: (fn(files : &ArrayList(String), dry_run : bool, io : Io
             e0 := _uw_token_before(&toks, usize(st.hi));
             (s1, e1) := _uw_balance(&toks, s0, if(e0 < s0, s0, e0));
             (s2, e2) := if(st.place, _uw_statement(&toks, s1, e1), (s1, e1));
-            if(!wraps.contains(&(s2, e2)), {
+            (seen : bool) = false;
+            for(&wraps, w => {
+              (ws, we) := w.*;
+              if((ws == s2) && (we == e2), {
+                seen = true;
+              });
+            });
+            if(!seen, {
               wraps.push((s2, e2));
               println(`fix: unsafe-wraps: ${f}:${(st.row + u32(1)).to_string()}:${(st.col + u32(1)).to_string()}: wrap ${st.what}`);
             });
@@ -10718,9 +10725,27 @@ run_build_cmd :: (
 /// --title, --document-private, -v/--verbose, -f/--format
 /// (html|markdown|json, default html), --version, --logo, --favicon,
 /// --allow-token-only.
-/// `yo unsafe-report [path] [--json]` — the unsafe-surface audit (scanning
-/// lives in unsafe-report.yo). A nonexistent
-/// path reports on stderr and exits 1.
+/// Whether `rel` (a module path under `base`) sits in a directory below
+/// `base` that holds its own `yo.toml` or `unsafe-baseline.tsv`: another
+/// package's baseline covers it.
+_unsafe_baseline_nested :: (fn(base : &String, rel : &String) -> bool)({
+  segs := rel.split("/");
+  (prefix : String) = if(base.is_empty(), String.new(), base.clone());
+  (i : usize) = usize(0);
+  while((i + usize(1)) < segs.len(), {
+    prefix = if(prefix.is_empty(), segs(i).clone(), `${prefix}/${segs(i)}`);
+    if(file_exists_sync(&`${prefix}/${MANIFEST_FILENAME}`) || file_exists_sync(&`${prefix}/${UNSAFE_BASELINE_FILENAME}`), {
+      return(true);
+    });
+    i = (i + usize(1));
+  });
+  false
+});
+/// `yo unsafe-report [path] [--json] [--write-baseline]` — the unsafe-surface
+/// audit (scanning lives in unsafe-report.yo). A nonexistent path reports on
+/// stderr and exits 1. `--write-baseline` rewrites `<path>/unsafe-baseline.tsv`
+/// (RV-1) from the unsafe functions of the modules under the directory
+/// `path`, leaving out a directory that holds its own `yo.toml` or baseline.
 run_unsafe_report_cmd :: (
   fn(
     argv : &ArrayList(String),
@@ -10730,6 +10755,7 @@ run_unsafe_report_cmd :: (
   (target : String) = String.from(".");
   (target_seen : bool) = false;
   (as_json : bool) = false;
+  (write_baseline : bool) = false;
   (ai : usize) = usize(2);
   while(ai < argv.len(), {
     arg := argv(ai).clone();
@@ -10737,8 +10763,11 @@ run_unsafe_report_cmd :: (
       (arg == "--json") => {
         as_json = true;
       },
+      (arg == "--write-baseline") => {
+        write_baseline = true;
+      },
       target_seen => {
-        return(.Err(dyn(Box.new(`unsafe-report: one path per run, got '${target}' and '${arg}'. Usage: yo unsafe-report [path] [--json]`))));
+        return(.Err(dyn(Box.new(`unsafe-report: one path per run, got '${target}' and '${arg}'. Usage: yo unsafe-report [path] [--json] [--write-baseline]`))));
       },
       true => {
         target = arg.clone();
@@ -10757,6 +10786,33 @@ run_unsafe_report_cmd :: (
   // RV-6: a report over no file is not a clean report.
   if(report.totals.files_scanned == usize(0), {
     return(.Err(dyn(Box.new(`unsafe-report: no .yo files found at ${target}`))));
+  });
+  if(write_baseline, {
+    if(target.ends_with(".yo"), {
+      return(.Err(dyn(Box.new(`unsafe-report: --write-baseline takes a package directory, got the file '${target}'`))));
+    });
+    // `Path.new(".")` normalizes to the empty path: the CWD's modules are
+    // labeled bare.
+    base := Path.new(target.as_str()).normalize().to_string();
+    lines := ArrayList(ModuleUnsafeCount).new();
+    for(&report.module_counts, c => {
+      label := Path.new(c.module.as_str()).normalize().to_string();
+      rel := if(base.is_empty(), label.clone(), label.substring(base.len() + usize(1), label.len()));
+      if(!_unsafe_baseline_nested(&base, &rel), {
+        lines.push(ModuleUnsafeCount(module : rel, count : c.count));
+      });
+    });
+    out_path := if(base.is_empty(), String.from(UNSAFE_BASELINE_FILENAME), `${base}/${UNSAFE_BASELINE_FILENAME}`);
+    text := format_unsafe_baseline(&lines);
+    try(io.await(write_string(Path.new(out_path.as_str()), text.as_str(), io)));
+    (listed : usize) = usize(0);
+    for(&lines, l => {
+      if(l.count > usize(0), {
+        listed = (listed + usize(1));
+      });
+    });
+    println(`unsafe-report: wrote ${out_path} (${listed} module(s) with unsafe functions)`);
+    return(.Ok(()));
   });
   if(as_json, {
     println(unsafe_report_to_json(&report));
@@ -12058,6 +12114,12 @@ Options:
                             duck(U) binder adds duck(T). A use no known
                             bound provides is reported, and the run exits
                             non-zero; run it again until it reports nothing
+  --unsafe-wraps            Wrap every raw operation written outside
+                            unsafe(...) (a pointer read or write, addr_of,
+                            an FFI call, a call that passes a raw pointer,
+                            ...) in unsafe(...), and unwrap every
+                            unsafe(...) that wraps none (E1001, E1002).
+                            Run it again until it reports nothing
   --sink                    Rewrite every sink(x) : T parameter to x : T
                             (the sink word is deleted, E0009). Reads
                             tokens only, so a file that does not evaluate
@@ -12095,6 +12157,11 @@ Examples:
                             把受检的 T 传给 duck(U) 参数时添加 duck(T)。
                             没有已知约束能提供的用法会逐一报告，并以非零
                             状态退出；请重复运行，直到不再报告
+  --unsafe-wraps            把写在 unsafe(...) 之外的每个原始操作（指针读写、
+                            addr_of、FFI 调用、传递原始指针的调用等）包进
+                            unsafe(...)，并去掉不包含任何原始操作的
+                            unsafe(...)（E1001、E1002）。请重复运行，直到
+                            不再报告
   --sink                    把每个 sink(x) : T 参数改写为 x : T（sink 已删除，
                             E0009）。只读取词法单元，因此不能求值的文件也会
                             被改写
@@ -12745,19 +12812,27 @@ completion). Used by editor clients such as the VS Code extension.`,
       tr(
         `Usage: yo unsafe-report [path] [options]
 
-Scan for unsafe(...) sites and report them with their // SAFETY: comments.
+Scan for unsafe(...) sites and report them with their // SAFETY: comments,
+and list the unsafe functions (a function whose body contains unsafe(...))
+with their count per module.
 
 Options:
   --json                    Machine-readable output
+  --write-baseline          Rewrite <path>/unsafe-baseline.tsv, the unsafe
+                            function count per module that yo build holds
+                            the package to (a module it does not list has 0)
 
 Example:
   $ yo unsafe-report ./std`,
         `用法：yo unsafe-report [path] [options]
 
-扫描 unsafe(...) 位置，并连同其 // SAFETY: 注释一起报告。
+扫描 unsafe(...) 位置，并连同其 // SAFETY: 注释一起报告；列出不安全函数
+（函数体包含 unsafe(...) 的函数）及其每个模块的数量。
 
 选项：
   --json                    机器可读输出
+  --write-baseline          重写 <path>/unsafe-baseline.tsv：yo build 用来约束
+                            本包的每模块不安全函数数量（未列出的模块为 0）
 
 示例：
   $ yo unsafe-report ./std`
