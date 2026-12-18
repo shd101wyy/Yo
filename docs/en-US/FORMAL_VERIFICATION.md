@@ -956,8 +956,10 @@ axiom, is the one exception: it is trusted and counted as `assumed`.
 
 The rule binds a run that has a solver. Without one nothing is proved, and
 `check`, `compile` and `build` pass with the one line that says so
-([The solver](#the-solver)); `--require-solver`, which CI passes, fails such a
-run instead.
+([The solver](#the-solver)); a solver-less `yo build` proves nothing and
+keeps every runtime check. `--require-solver` fails such a run instead: CI
+passes it to `check ./std` (the verify job) and `check ./src` (spec-src), the
+two jobs that gate the spec baselines.
 
 A run-time `ensures` is checked on every exit: on the body's value and on
 each `return(...)` that leaves the function (a `return` inside a nested
@@ -1521,10 +1523,12 @@ file or artifact:
 verify: no Z3 solver found — contracts keep their runtime asserts, so nothing is proved. Run 'yo verify <file>' once to fetch Z3 5.1.0, or point YO_Z3_PATH at one.
 ```
 
-Every contract then keeps its runtime assert and the command passes.
-`--require-solver` (on `check`, `compile` and `build`) or
-`YO_REQUIRE_SOLVER=1` turns the line into an error, so what CI proves is what
-ships. Whether a solver ran, and which one,
+Every contract then keeps its runtime assert and the command passes; a
+solver-less `yo build` proves nothing. `--require-solver` (on `check`,
+`compile` and `build`) or `YO_REQUIRE_SOLVER=1` turns the line into an error:
+CI passes it to its two proving gates, `check ./std` and `check ./src`, while
+its tree-built `yo build`s (stage 1, stage 2, the fixpoint) run without a
+solver and prove nothing. Whether a solver ran, and which one,
 is part of each `yo build` artifact's cache stamp: an artifact built without
 the solver is rebuilt once it is installed. Verdicts are cached per-obligation
 in the project, under `<project>/yo-out/verify-cache/e<EPOCH>/<key>.json`

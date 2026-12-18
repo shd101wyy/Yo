@@ -699,8 +699,10 @@ pragma：
 带 `assumed()` 的引理（公理）是唯一的例外：它被信任，并计为 `assumed`。
 
 这条规则约束有求解器的运行。没有求解器时什么也不证明，`check`、`compile` 与
-`build` 以说明这一点的那一行通过（[求解器](#求解器)）；CI 传入的
-`--require-solver` 则让这样的运行失败。
+`build` 以说明这一点的那一行通过（[求解器](#求解器)）；没有求解器的 `yo build`
+不证明任何东西，并保留全部运行期检查。`--require-solver` 则让这样的运行失败：
+CI 只把它传给两个规约基线门禁命令——`check ./std`（verify 任务）与
+`check ./src`（spec-src 任务）。
 
 运行期的 `ensures` 在每个出口上检查：函数体的值，以及每个离开该函数的
 `return(...)`（嵌套的函数或闭包字面量中的 `return` 离开的是那个字面量，
@@ -1148,9 +1150,11 @@ havoc 状态（每个被赋值名都换成全新无约束常量）上假设
 verify: no Z3 solver found — contracts keep their runtime asserts, so nothing is proved. Run 'yo verify <file>' once to fetch Z3 5.1.0, or point YO_Z3_PATH at one.
 ```
 
-此时每个契约都保留其运行期断言，命令通过。`--require-solver`
-（`check`、`compile`、`build` 均支持）或 `YO_REQUIRE_SOLVER=1` 让这一行成为
-错误，使 CI 证明的就是发布的。求解器是否运行、运行的是哪一个，
+此时每个契约都保留其运行期断言，命令通过；没有求解器的 `yo build` 不证明任何
+东西。`--require-solver`（`check`、`compile`、`build` 均支持）或
+`YO_REQUIRE_SOLVER=1` 让这一行成为错误：CI 只把它传给两个证明门禁 `check ./std`
+与 `check ./src`，而其树内构建的 `yo build`（stage 1、stage 2、fixpoint）在没有
+求解器时运行，不证明任何东西。求解器是否运行、运行的是哪一个，
 是每个 `yo build` 产物缓存戳的一部分：没有求解器时构建的产物，在安装求解器后会
 重新构建。判定结果按义务缓存在项目内，位于
 `<project>/yo-out/verify-cache/e<EPOCH>/<key>.json`（以查询内容、求解器二进制自身的
