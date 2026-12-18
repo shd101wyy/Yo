@@ -18,7 +18,7 @@ pragma(Pragma.AllowUnsafe);
 { YoError, format_error_message_with_help, format_error_message_with_rename, with_code } :: import("../error.yo");
 { E_RESERVED_NAME, E_RAW_OPERATION_OUTSIDE_UNSAFE, E_EMPTY_UNSAFE, E_UNSAFE_IN_POINTER_TRAIT_IMPL, Span } :: import("../diagnostics.yo");
 { parse } :: import("../parser.yo");
-{ AstExpr, ast_expr_id, ast_expr_token, BF_UNSAFE, BK_COLON, ast_expr_is_fn_call_of, BK_ANON_STRUCT, BK_EXPORT, is_builtin_call_head_name, classify_atom_roles, atom_is_member_or_label, scoped_atoms_of, BF_DROP } :: import("../expr.yo");
+{ AstExpr, ast_expr_id, ast_expr_token, BF_UNSAFE, BK_COLON, ast_expr_is_fn_call_of, BK_ANON_STRUCT, BK_EXPORT, is_builtin_call_head_name, ast_expr_to_string, classify_atom_roles, atom_is_member_or_label, scoped_atoms_of, BF_DROP } :: import("../expr.yo");
 { HashSet } :: import("std/collections/hash-set");
 { builtin_type_keyword, is_env_first_c_type_name } :: import("../types/creators.yo");
 { AnyError } :: import("std/error");
@@ -356,7 +356,7 @@ unsafe_gate :: (fn(tok : &Token, site : &AstExpr, what : &String, place : bool) 
 /// The `unsafe(...)` at `call` (its `unsafe` word `head_tok`) wraps no raw
 /// operation. In the fix run it is recorded for removal and the answer is
 /// true (go on); otherwise false (the caller reports E1002).
-unsafe_empty_wrap_recorded :: (fn(head_tok : &Token, call : &AstExpr) -> bool)({
+unsafe_empty_wrap_recorded :: (fn(head_tok : &Token) -> bool)({
   if(!g_unsafe_wrap_fix_mode || (head_tok.*.*.byte_offset == u32(0)), {
     return(false);
   });
@@ -392,12 +392,44 @@ _unsafe_region_around_head :: (fn(head_tok : &Token) -> Option(_UnsafeRegion))({
     .None => .None
   ))
 });
+/// E1002 for the wrap whose `unsafe` word is `head_tok` and whose argument
+/// `arg_expr` was just evaluated: `.None` when a gate admitted a raw operation
+/// through it. The token marks a function as unsafe (not proved, listed by
+/// `yo unsafe-report`), so one that wraps no raw operation would only skip a
+/// proof. Every gate that admits an operation through this region marked it
+/// (`unsafe_region_admits`). Code the compiler synthesized is not judged, nor
+/// text evaluated once per instance (a generic function's specialization, a
+/// trait's default body for an impl), which one instance does not decide
+/// (`in_shared_text`). Also asked for a wrap the desugar peeled from a
+/// borrow's value (`peeled_unsafe_wrap_of`).
+empty_unsafe_wrap_error :: (fn(head_tok : &Token, arg_expr : &AstExpr, ctx : &EvalContext) -> Option(AnyError))({
+  shared := (in_shared_text() || ctx.currently_specializing_function.is_some());
+  if(shared || is_compiler_synthesized_code(Option(String).Some(head_tok.*.*.module_path.*.clone())) || unsafe_region_was_used(head_tok) || unsafe_empty_wrap_recorded(head_tok), {
+    return(Option(AnyError).None);
+  });
+  Option(AnyError).Some(
+    dyn(
+      Box.new(
+        with_code(
+          &format_error_message_with_help(
+            head_tok,
+            &`This \`unsafe(...)\` wraps no raw operation: ${ast_expr_to_string(arg_expr)}
+
+The token marks its function as unsafe: the function is not proved, and \`yo unsafe-report\` lists it. A wrap around code that reads no raw pointer, makes none, passes none to a function whose signature takes one, and calls no FFI or runtime extern would only skip a proof.`,
+            &Option(String).Some(String.from("remove the `unsafe(...)` and keep its argument; `yo fix <path> --unsafe-wraps` removes every such wrap"))
+          ),
+          E_EMPTY_UNSAFE
+        )
+      )
+    )
+  )
+});
 /// `call` is an `unsafe(...)` that a construct reads through instead of
 /// evaluating (`impl(T, unsafe(Send()))`): E1002 when it admitted no raw
 /// operation, like `evaluate_unsafe`'s check.
 require_unsafe_wrap_used :: (fn(call : &AstExpr) -> Option(YoError))({
   head_tok := match(call, Rc(.FnCall(_, Rc(.Atom(_, ht)), _, _, _)) => Rc.clone(ht.*), _ => return(.None));
-  if(!ast_expr_is_fn_call_of(call, BF_UNSAFE, .Some(usize(1))) || is_compiler_synthesized_code(Option(String).Some(head_tok.*.module_path.*.clone())) || unsafe_region_was_used(&head_tok) || unsafe_empty_wrap_recorded(&head_tok, call), {
+  if(!ast_expr_is_fn_call_of(call, BF_UNSAFE, .Some(usize(1))) || is_compiler_synthesized_code(Option(String).Some(head_tok.*.module_path.*.clone())) || unsafe_region_was_used(&head_tok) || unsafe_empty_wrap_recorded(&head_tok), {
     return(.None);
   });
   Option(YoError).Some(
@@ -978,6 +1010,7 @@ export(
   take_unsafe_wrap_sites,
   unsafe_gate,
   unsafe_empty_wrap_recorded,
+  empty_unsafe_wrap_error,
   raw_operation_error,
   require_unsafe_wrap_used,
   note_trait_impl_members,

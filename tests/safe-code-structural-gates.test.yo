@@ -102,6 +102,27 @@ test("a caller's unsafe(...) does not admit a raw operation in a generic body", 
   comptime_expect_error(unsafe(union_read_b(i32(0))), "Reading union member `b` is a raw operation");
 });
 // ============================================================================
+// A borrow of a pointer's referent: the wrap goes around the borrow
+// (`y := unsafe(&p.*)`, `(y : &T) = unsafe(&p.*)`, a projection's result).
+// ============================================================================
+RefPair :: struct(x : i32, y : i32);
+RefPairHolder :: struct(_at : *(RefPair));
+ref_pair_of :: (fn(h : &RefPairHolder) -> &RefPair)(unsafe(&h._at.*));
+test("a borrow through a pointer is wrapped around the borrow", {
+  v := RefPair(x : i32(1), y : i32(2));
+  p := unsafe(addr_of(v));
+  r := unsafe(&p.*);
+  assert(r.x == i32(1), "a local borrow through a pointer reads the referent");
+  (s : &RefPair) = unsafe(&p.*);
+  assert(s.y == i32(2), "an annotated local borrow through a pointer reads the referent");
+  h := RefPairHolder(_at : p);
+  assert(ref_pair_of(&h).x == i32(1), "a projection yields the place behind a pointer");
+  comptime_expect_error({
+    w := i32(3);
+    _t := unsafe(&w);
+  }, "wraps no raw operation");
+});
+// ============================================================================
 // E1002: an `unsafe(...)` that wraps no raw operation.
 // ============================================================================
 test("an empty unsafe(...) is E1002", {

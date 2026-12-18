@@ -671,8 +671,7 @@ tests), and passing many files to one `yo test` call fails in 0 s.
 - **`check` swallows `test(...)` body errors**, so a `src/` change to a type the `tests/internal` files
   construct or copy (a record turned from a shared handle into a value, a retyped field) shows only when
   `yo test` compiles each file. Cheaper sweep: generate each file in the shape `yo test` compiles (its
-  non-test lines, then a `main` whose arms hold the test bodies), named `*.test.yo` so the
-  test-file exemptions (E0611 `unwrap`) apply, in a sibling directory at the same depth as
+  non-test lines, then a `main` whose arms hold the test bodies), named `*.test.yo`, in a sibling directory at the same depth as
   `tests/internal` so `../../src` imports resolve, and run one `check` over that directory (~40 min for
   all files).
 - **Feature tests: grep for what changed.** The `tests/**/*.test.yo` files (minus `tests/internal` and

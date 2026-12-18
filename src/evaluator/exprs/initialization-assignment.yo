@@ -38,7 +38,8 @@
   ast_expr_strip_borrow_marker,
   alloc_global_expr_id,
   ast_expr_is_atom_of,
-  is_projection_call_leaf
+  is_projection_call_leaf,
+  peeled_unsafe_wrap_of
 } :: import("../../expr.yo");
 {
   ExprInfo,
@@ -214,7 +215,7 @@
 } :: import("../utils.yo");
 { generate_new_temp_variable_name, debug_knob } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
-{ in_unsafe_region, reject_reserved_definition } :: import("../memory-safety.yo");
+{ in_unsafe_region, reject_reserved_definition, empty_unsafe_wrap_error } :: import("../memory-safety.yo");
 { is_io_async_call, await_graph_note_binding } :: import("../async/await-analysis.yo");
 { AnyError } :: import("std/error");
 // ---------------------------------------------------------------------------
@@ -1684,6 +1685,18 @@ _repoint_unadmitted_star :: (
 /// `mut(cur)` node's ExprInfo carries the step: `source_variable` = the step
 /// pin, `lowered_to` = the cell expression it takes.
 evaluate_local_borrow_repoint :: (fn(expr : &AstExpr, env_in : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
+  out := try(_evaluate_local_borrow_repoint(expr, env_in, ctx));
+  rp_place := match(expr, Rc(.FnCall(_, _, Rc(ra), _, _)) => match(ra.get(usize(1)).cloned(), .Some(r) => r, .None => make_err_expr()), Rc(.Atom(_, _)) => make_err_expr());
+  match(_peeled_unsafe_wrap_error(&rp_place, ctx), .Some(pe) => return(.Err(pe)), .None => ());
+  .Ok(out)
+});
+/// E1002 for the `unsafe(...)` the desugar peeled from around the borrow of
+/// `place` (`y := unsafe(&p.*)`, `peeled_unsafe_wrap_of`), once the place
+/// was evaluated.
+_peeled_unsafe_wrap_error :: (fn(place : &AstExpr, ctx : &EvalContext) -> Option(AnyError))(
+  match(peeled_unsafe_wrap_of(place), .Some(ut) => empty_unsafe_wrap_error(&ut, place, ctx), .None => Option(AnyError).None)
+);
+_evaluate_local_borrow_repoint :: (fn(expr : &AstExpr, env_in : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
   (env : Environment) = Rc.clone(env_in);
   args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
   lhs := match(args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
@@ -2915,7 +2928,9 @@ evaluate_initialization_assignment :: (
   // field places only; element borrows go through the `for` macro.
   // `name := &place` is the read-only local borrow (decision 18).
   if(ast_expr_is_fn_call(&lhs) && ast_expr_is_local_borrow_mode_call(&lhs, .None), {
-    return(.Ok(try(_evaluate_inout_local_binding(expr, &lhs, &rhs, is_compile_time_only, &env, ctx))));
+    lb := try(_evaluate_inout_local_binding(expr, &lhs, &rhs, is_compile_time_only, &env, ctx));
+    match(_peeled_unsafe_wrap_error(&rhs, ctx), .Some(pe) => return(.Err(pe)), .None => ());
+    return(.Ok(lb));
   });
   if(ast_expr_is_fn_call(&lhs) && ast_expr_is_fn_call_of(&lhs, BK_GIVEN, .None), {
     n_given_args := match(
