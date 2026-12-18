@@ -26,6 +26,7 @@ The maintainer is right about the direction but has the wrong component in mind.
 | DEPENDENT_TYPES | No universes, Eq types or dependent matching | Stands | Yes |
 | ADA_SPARK | One user-facing solver; cvc5 only as a CI oracle. "364 of the 364 provable queries" proved, but the result "needs a harder corpus" (:21, :48). | None landed | Yes |
 | DAFNY_CANDIDATES (2026-12-15) | Partial correctness stays (D12), on Yo's own ground: Dafny proves termination by default. Measured against Dafny's tutorial: a `while` with no `invariant` is a subset error (DA1), and a recursive `logic` function unfolds with no bound, so five definitions there that have a counter-example end `unproven` (DA2, the measurement FSTAR F7(iii) waited for) | None of DA1 to DA7 landed | Yes |
+| RATTLE_CANDIDATES (2026-12-19) | No proof assistant and no second kernel: AnTT's kernel (17,238 lines) and elaborator (410,123) are on trust, against Z3 and the encoder (RA13, RA14). Take the distrust programme instead: a threat-model page (RA1) and the mutation gate with a per-layer soundness record (RA2) | None of RA1 to RA16 landed | Yes |
 
 **What changed** (facts unless marked):
 
@@ -227,6 +228,6 @@ Cheap docs follow-ups (J, XS each):
 - **Coq at the VC level**: the goals are written in the encoding and tied to code positions, so only experts can prove them and edits break them (Blanchard 2019, the JCVM).
 - **SPARK's fail-open replay**: it is "still marked as proved" when the prover is missing. Yo's certificate rule fails closed (`:324-326`).
 - **Lean as the primary proof path** (the SymCrypt model): about 14 Lean lines per source line contradicts the agent-loop thesis (J).
-- **A verified-compiler ceiling** (CompCert, Bedrock2, seL4): `SELF_VERIFICATION.md:49`. *Amended 2026-11-13:* still not adopted in that form (a compiler written and proved in a proof assistant). The claim itself is now pursued by checking the compiler's output against a proved core ([`PROVEN_CORE.md`](PROVEN_CORE.md) §4).
+- **A verified-compiler ceiling** (CompCert, Bedrock2, seL4): `SELF_VERIFICATION.md:49`. *Amended 2026-11-13:* still not adopted in that form (a compiler written and proved in a proof assistant). The claim itself is now pursued by checking the compiler's output against a proved core ([`PROVEN_CORE.md`](PROVEN_CORE.md) §4). *Checked 2026-12-19:* Rattle pursues it in that split: its compiler's crates are contracted and proved, to a theorem over bytes, on a front end that is trusted ([`RATTLE_ADOPTION_CANDIDATES.md`](RATTLE_ADOPTION_CANDIDATES.md) §8).
 - **Cogent's restrictions** (no recursion, no loops): Yo has a subset discipline instead.
 - **Fulminate's shadow init-bitmap**: low value, since ASan and the canaries already cover those bugs (J).

@@ -292,9 +292,14 @@ content-addressed verdict cache. Two consequences:
 ### P2 — Untrusted automation: why Lean can sprawl and Yo cannot
 
 Lean's kernel re-checks everything automation produces — ~10k lines of
-kernel under ~400k lines of elaborator and tactics — which is why tactic
+kernel under ~400k lines of elaborator and tactics (*counted otherwise
+2026-12-19:* AnTT's table gives Lean's kernel 5,850 lines, 20,000 with its
+runtime, under 219,000 in all —
+[`RATTLE_ADOPTION_CANDIDATES.md`](RATTLE_ADOPTION_CANDIDATES.md) §8) — which is why tactic
 sprawl is affordable there. Yo has no kernel: the trusted core is Z3 plus
-the VC walk. The equivalent discipline is already binding and this audit
+the VC walk. A kernel on trust has a public record to weigh against it, and
+AnTT's table cites Lean's: "8 soundness fixes named in the releases of August
+and September 2026" (same section). The equivalent discipline is already binding and this audit
 does not relax it: automation must be deterministic, budgeted, cache-keyed
 and annotation-first (T2's design obeys all four; LE7 keeps the last one
 true). Validation, recorded.
