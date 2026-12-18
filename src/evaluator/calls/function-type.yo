@@ -89,7 +89,7 @@ pragma(Pragma.AllowUnsafe);
   propagate_def_time_errors
 } :: import("../../types/flowability.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
+{ unsafe_gate } :: import("../memory-safety.yo");
 { evaluate_begin_expression } :: import("../exprs/begin.yo");
 { ast_expr_to_string, ast_expr_is_fn_call_of, BF_DECREASES, BK_DUCK } :: import("../../expr.yo");
 {
@@ -2383,8 +2383,7 @@ try_to_implement_function_by_function_type :: (
           // (Ref-returning functions are banned at signature evaluation —
           // see types/function.yo — so only the raw-pointer-representation
           // rooting check remains.)
-          if(type_representation_contains_raw_ptr(&result_box) && !result_is_comptime_only
-          && !is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(&fb).*.module_path.*.clone())), {
+          if(type_representation_contains_raw_ptr(&result_box) && !result_is_comptime_only, {
             seb := match(
               flow_out.get(usize(0)).cloned(),
               .Some(e) => e,
@@ -2397,7 +2396,9 @@ try_to_implement_function_by_function_type :: (
               max_local_frame_level : Option(usize).None,
               ground_local_references : true
             );
-            if(!is_flowable_expr(&seb, &flow_ctx, &slice_flow_opts), {
+            // A final expression written inside `unsafe(...)` vouches for its
+            // root (VERDICTS-112).
+            if(!is_flowable_expr(&seb, &flow_ctx, &slice_flow_opts) && !unsafe_gate(&ast_expr_token(&seb), &seb, &String.from("returning a raw-pointer-carrying value the flow rule cannot root"), false), {
               return(
                 .Err(
                   dyn(

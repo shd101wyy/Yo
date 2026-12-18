@@ -91,7 +91,7 @@ pragma(Pragma.AllowUnsafe);
 { is_temp_variable_name, is_any_temp_variable_name, debug_knob } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
 { synthesized_drop_expr } :: import("../../parser.yo");
-{ is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
+{ unsafe_gate } :: import("../memory-safety.yo");
 { format_error_message, format_error_message_with_help, format_error_messages, TokenAndError, with_code } :: import("../../error.yo");
 { Severity, Diagnostic, Span, warnings_enabled, emit_warning, E_DISCARDED_MUST_USE } :: import("../../diagnostics.yo");
 { extract_future_trait_from_type } :: import("../trait-checking.yo");
@@ -2161,8 +2161,7 @@ _evaluate_begin_expression_impl :: (
                   Rc(.Func({ result : rfb_slot, meta : __fm1 })) => {
                     rfb := t_slot_pointee(&rfb_slot.*);
                     rfco := __fm1.*.*.result_is_comptime_only;
-                    if(!rfco && type_representation_contains_raw_ptr(&rfb)
-                    && !is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(&ret_arg).*.module_path.*.clone())), {
+                    if(!rfco && type_representation_contains_raw_ptr(&rfb), {
                       ret_slice_opts := FlowOptions(
                         allow_same_frame_local : false,
                         allow_parameter_source : true,
@@ -2170,7 +2169,9 @@ _evaluate_begin_expression_impl :: (
                         max_local_frame_level : Option(usize).None,
                         ground_local_references : true
                       );
-                      if(!is_flowable_expr(&evaluated_ret_arg, ctx, &ret_slice_opts), {
+                      // A return written inside `unsafe(...)` vouches for its root
+                      // (VERDICTS-112).
+                      if(!is_flowable_expr(&evaluated_ret_arg, ctx, &ret_slice_opts) && !unsafe_gate(&ast_expr_token(&ret_arg), &ret_arg, &String.from("returning a raw-pointer-carrying value the flow rule cannot root"), false), {
                         return(
                           .Err(
                             dyn(

@@ -97,7 +97,7 @@ pragma(Pragma.AllowUnsafe);
   convert_comptime_type_to_runtime_type_with_expected,
   get_value_of_some_type_from_env
 } :: import("../../types/env-lookup.yo");
-{ is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
+{ unsafe_gate, unsafe_region_admits, in_unsafe_region } :: import("../memory-safety.yo");
 { type_to_string, type_display_name } :: import("../../types/string.yo");
 { judge_function_argument_markers, function_value_slot_mismatch, raise_function_value_origin_mismatch } :: import("../trait-checking.yo");
 { is_flowable_expr, FlowOptions, flag_flow_violation, raise_flow_violation }
@@ -1057,9 +1057,6 @@ require_raw_ptr_arguments_outlive_written_places :: (
   if(args.len() < if(callee.is_some(), usize(1), usize(2)), {
     return(.Ok(()));
   });
-  if(is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(call).*.module_path.*.clone())), {
-    return(.Ok(()));
-  });
   // The arguments that can hand the callee a raw pointer.
   sources := ArrayList(usize).new();
   (si : usize) = usize(0);
@@ -1128,7 +1125,9 @@ require_raw_ptr_arguments_outlive_written_places :: (
     src := ast_expr_strip_borrow_marker(&_raw_store_unlabeled(&args(j)));
     (dk : usize) = usize(0);
     while(dk < dest_at.len(), {
-      if((dest_at(dk) != j) && !is_flowable_expr(&src, ctx, &dest_opts(dk)), {
+      // A store the flow rule cannot root is a raw operation (VERDICTS-112):
+      // a call written inside `unsafe(...)` vouches for it.
+      if((dest_at(dk) != j) && (!is_flowable_expr(&src, ctx, &dest_opts(dk)) && !unsafe_gate(&ast_expr_token(call), call, &String.from("storing a raw-pointer-carrying value the flow rule cannot root"), false)), {
         src_ty := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&src)), .Some(ti) => type_to_string(&t_slot_pointee(&ti.ty())), .None => String.from("?"));
         dt := dest_text(dk).clone();
         msg := `Passing '${ast_expr_to_string(&src)}' (type '${src_ty}') to a call that can store it through '${dt}': the value carries a raw pointer in its representation, so it must be rooted in storage that outlives '${dt}'. The argument is not flowable:\n  ${ast_expr_to_string(&src)}\n\nThis would let the pointer outlive its backing storage through '${dt}', a use-after-free.\n\nFlowable sources: a 'comptime' constant or string literal; a local whose scope encloses '${dt}'; a parameter, when '${dt}' is the function's own local or what one of its reference parameters refers to; '.field' on a flowable base; a call returning ref or slice with flowable arguments; or a 'cond'/'match' whose arms are all flowable.`;
@@ -1637,7 +1636,9 @@ _module_global_root_var :: (
 _d1_record_write :: (
   fn(gv : &Variable, write_tok : &Token, how : &String, note : &String) -> Result(unit, AnyError)
 )({
-  if(is_implicitly_unsafe_capable_file(Option(String).Some(write_tok.*.*.module_path.*.clone())), {
+  // A write written inside `unsafe(...)` is vouched for (VERDICTS-112): it is
+  // not recorded.
+  if(unsafe_region_admits(write_tok), {
     return(.Ok(()));
   });
   match(
@@ -1668,7 +1669,7 @@ _d1_record_write :: (
 d3_record_inout_place :: (
   fn(pending : &mut ArrayList(D3PendingInout), param_index : usize, param_label : &String, place : &AstExpr, env : &Environment) -> unit
 )({
-  if(is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(place).*.module_path.*.clone())), {
+  if(in_unsafe_region(ast_expr_token(place)), {
     return(());
   });
   root_expr := get_root_expr_of_place(place);
@@ -1971,7 +1972,7 @@ d3_check_pending :: (
 // throw_if_write_through_atomic_root
 // ---------------------------------------------------------------------------
 /// D3 (`plans/reference/PARALLELISM_RULES.md`): a place rooted in an atomic
-/// object may not be WRITTEN in a file without `pragma(Pragma.AllowUnsafe)` —
+/// object may not be WRITTEN outside `unsafe(...)` (VERDICTS-112) —
 /// as the target of `=` (field or index), as an `inout` argument, or as the
 /// receiver of a `self : &mut Self` method. `how` names the write for the message
 /// ("write to field of", "pass an inout argument rooted in", ...). The
@@ -1981,9 +1982,6 @@ d3_check_pending :: (
 throw_if_write_through_atomic_root :: (
   fn(place : &AstExpr, env : &Environment, how : &String) -> Result(unit, AnyError)
 )({
-  if(is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(place).*.module_path.*.clone())), {
-    return(.Ok(()));
-  });
   root_expr := get_root_expr_of_place(place);
   try(_throw_if_atomic_object_root(place, &root_expr, env, how));
   // D1: a write rooted in a module-level global (not a thread-local) is a
@@ -1996,25 +1994,26 @@ throw_if_write_through_atomic_root :: (
   .Ok(())
 });
 /// D3's rooted case: `root_expr`, the root of `place`, is an atomic object.
+/// Written inside `unsafe(...)`, the write is vouched for.
 _throw_if_atomic_object_root :: (
   fn(place : &AstExpr, root_expr : &AstExpr, env : &Environment, how : &String) -> Result(unit, AnyError)
 )({
   match(
     get_atomic_object_root_type(root_expr, env),
-    .Some(atomic_obj_type) => {
+    .Some(atomic_obj_type) => if(!unsafe_gate(ast_expr_token(place), place, &String.from("writing through an atomic object"), true), {
       return(
         .Err(
           dyn(
             Box.new(
               format_error_message(
                 ast_expr_token(place),
-                `Cannot ${how} atomic object '${ast_expr_to_string(root_expr)}' (type ${type_to_string(&atomic_obj_type)}) in safe code. Atomic objects shared across threads must use AtomicX / Mutex / RwLock for mutation. Use Arc(AtomicI32), Arc(Mutex(T)), or Arc(RwLock(T)) instead.`
+                `Cannot ${how} atomic object '${ast_expr_to_string(root_expr)}' (type ${type_to_string(&atomic_obj_type)}) outside \`unsafe(...)\`. Atomic objects shared across threads must use AtomicX / Mutex / RwLock for mutation. Use Arc(AtomicI32), Arc(Mutex(T)), or Arc(RwLock(T)) instead.`
               )
             )
           )
         )
       );
-    },
+    }),
     .None => ()
   );
   .Ok(())
@@ -2029,9 +2028,6 @@ _throw_if_atomic_object_root :: (
 throw_if_mut_lend_through_atomic_object :: (
   fn(ev_place : &AstExpr, env : &Environment, how : String, ctx : &EvalContext) -> Result(unit, AnyError)
 )({
-  if(is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(ev_place).*.module_path.*.clone())), {
-    return(.Ok(()));
-  });
   bare := ast_expr_strip_borrow_marker(ev_place);
   if(ast_expr_is_atom(&bare), {
     return(.Ok(()));
@@ -2046,12 +2042,9 @@ throw_if_mut_lend_through_atomic_object :: (
 /// (`s.a.* = v`, `t.0.*.n = v`, `r.*.*.n = v`) is the same write as one rooted
 /// in the `Arc` (issues/fixed/2026-10-14-d3-misses-a-write-through-an-arc-that-is-not-the-place-root.md).
 _throw_if_write_through_atomic_hop :: (fn(ev_place : &AstExpr, how : String, ctx : &EvalContext) -> Result(unit, AnyError))({
-  if(is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(ev_place).*.module_path.*.clone())), {
-    return(.Ok(()));
-  });
   match(
     place_cell_hops(ev_place, ctx).atomic_receiver.clone(),
-    .Some(r) => {
+    .Some(r) => if(!unsafe_gate(ast_expr_token(ev_place), ev_place, &String.from("writing through an atomic object"), true), {
       r_ty := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&r)), .Some(ri) => type_to_string(&ri.ty()), .None => String.from("?"));
       return(
         .Err(
@@ -2059,13 +2052,13 @@ _throw_if_write_through_atomic_hop :: (fn(ev_place : &AstExpr, how : String, ctx
             Box.new(
               format_error_message(
                 ast_expr_token(ev_place),
-                `Cannot ${how} atomic object '${ast_expr_to_string(&r)}' (type ${r_ty}) in safe code. Atomic objects shared across threads must use AtomicX / Mutex / RwLock for mutation. Use Arc(AtomicI32), Arc(Mutex(T)), or Arc(RwLock(T)) instead.`
+                `Cannot ${how} atomic object '${ast_expr_to_string(&r)}' (type ${r_ty}) outside \`unsafe(...)\`. Atomic objects shared across threads must use AtomicX / Mutex / RwLock for mutation. Use Arc(AtomicI32), Arc(Mutex(T)), or Arc(RwLock(T)) instead.`
               )
             )
           )
         )
       );
-    },
+    }),
     .None => ()
   );
   .Ok(())
@@ -2473,9 +2466,10 @@ evaluate_assignment :: (
     // refers to (`r.* = v` writes `r`'s referent, not `r`)
     // (`_raw_store_place_options`). Throws directly
     // (this path runs at module/test level — not behind the def-eval swallow).
-    if(type_representation_contains_raw_ptr(&expected_ty) && !is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(&lhs).*.module_path.*.clone())), {
+    if(type_representation_contains_raw_ptr(&expected_ty), {
       prop_flow_opts := _raw_store_place_options(&evaluated_lhs, &env, ctx);
-      if(!is_flowable_expr(&prop_rhs, ctx, &prop_flow_opts), {
+      // A write written inside `unsafe(...)` vouches for the root (VERDICTS-112).
+      if(!is_flowable_expr(&prop_rhs, ctx, &prop_flow_opts) && !unsafe_gate(&ast_expr_token(&rhs), &rhs, &String.from("storing a raw-pointer-carrying value the flow rule cannot root"), false), {
         prop_viol_msg := `Writing into '${ast_expr_to_string(&lhs)}' (type '${type_to_string(&expected_ty)}') a value that carries a raw pointer in its representation; the value must be rooted in storage that outlives the field's container. The assigned expression is not flowable:\n  ${ast_expr_to_string(&rhs)}\n\nThis would let the slice/pointer outlive its backing storage through the container — a use-after-free.\n\nFlowable sources: a 'ref'-bound parameter; a 'comptime' constant or string literal; a local whose scope encloses the container; a parameter, when the container is the function's own local or what one of its reference parameters refers to; '.field' on a flowable base; a call returning ref or slice with flowable arguments; or a 'cond'/'match' whose arms are all flowable.`;
         // Flag so a def-time trial-eval swallow re-raises it to its caller
         // (function-type.yo), mirroring the simple-variable assignment gate.
@@ -3325,14 +3319,13 @@ comptime(${variable_name}) : ${dgc_ty_str}`
   // `ref`-bound names outlive the function and are always accepted; a
   // parameter is, unless the target is a module-level binding or a capture
   // (`_raw_store_binding_options`).
-  // Privileged files (pragma AllowUnsafe) are exempt, like the sibling
-  // return-position gate — raw-pointer manipulation like `p = &(x)` is exactly
-  // what those files declare. Same rule as at the binding site, but
+  // A value written inside `unsafe(...)` is vouched for (VERDICTS-112), like
+  // the sibling return-position gate. Same rule as at the binding site, but
   // `:=` is always innermost so only `=` reassignment
   // can invert scope.
-  if(type_representation_contains_raw_ptr(&variable_value_type(&variable)) && !is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(&rhs).*.module_path.*.clone())), {
+  if(type_representation_contains_raw_ptr(&variable_value_type(&variable)), {
     assign_flow_opts := _raw_store_binding_options(&variable, &env, ctx, u32(0));
-    if(!is_flowable_expr(&rhs_evaled, ctx, &assign_flow_opts), {
+    if(!is_flowable_expr(&rhs_evaled, ctx, &assign_flow_opts) && !unsafe_gate(&ast_expr_token(&rhs), &rhs, &String.from("storing a raw-pointer-carrying value the flow rule cannot root"), false), {
       viol_msg := `Assigning to '${variable_name}' (type '${type_to_string(&variable_value_type(&variable))}') a value that carries a raw pointer in its representation; the value must be rooted in storage that outlives '${variable_name}'. The assigned expression is not flowable:\n  ${ast_expr_to_string(&rhs)}`;
       // Flag the violation so a def-time trial-eval swallow re-raises it to its
       // caller (function-type.yo), mirroring the `name := &mut place` binding-site.

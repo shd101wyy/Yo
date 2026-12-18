@@ -214,7 +214,7 @@
 } :: import("../utils.yo");
 { generate_new_temp_variable_name, debug_knob } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
-{ is_implicitly_unsafe_capable_file, reject_reserved_definition } :: import("../memory-safety.yo");
+{ in_unsafe_region, reject_reserved_definition } :: import("../memory-safety.yo");
 { is_io_async_call, await_graph_note_binding } :: import("../async/await-analysis.yo");
 { AnyError } :: import("std/error");
 // ---------------------------------------------------------------------------
@@ -450,12 +450,11 @@ _evaluate_inout_local_binding :: (
   );
   // A `*` hop is a pointer dereference — an interior place with no owner the
   // binding could pin (§2 P5). Element borrows are the `for` macro's job.
-  // …except in privileged code (`pragma(Pragma.AllowUnsafe)` files and
-  // compiler-synthesized expansions): the prelude's borrowed `for` binds the
-  // element as `x := &mut ptr.*` while the collection is pinned by a hidden
-  // local and guarded by the runtime borrow flag (§8 C2/C3). No pin is taken
-  // for a deref place — the pointer has no owner the binding could hold.
-  rhs_is_privileged := is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(rhs).*.module_path.*.clone()));
+  // …except where the dereference is written inside `unsafe(...)` (or in
+  // compiler-synthesized code): the prelude's borrowed `for` binds the
+  // element as `x := &mut unsafe(ptr.*)` while the collection is pinned by a
+  // hidden local and guarded by the runtime borrow flag (§8 C2/C3). No pin is
+  // taken for a deref place — the pointer has no owner the binding could hold.
   // A place through a pointer dereference (the borrowed `for`'s element) is
   // not tracked for exclusivity: its root is the pointer, which the runtime
   // borrow flag on the collection guards.
@@ -464,7 +463,7 @@ _evaluate_inout_local_binding :: (
   while(hi < hops.len(), {
     match(
       hops.get(hi).cloned(),
-      .Some(hop) => if(ast_expr_is_atom_of(&hop.field, "*") && rhs_is_privileged, {
+      .Some(hop) => if(ast_expr_is_atom_of(&hop.field, "*") && in_unsafe_region(&ast_expr_token(&hop.field)), {
         place_has_deref = true;
       }),
       .None => ()
@@ -546,6 +545,9 @@ _evaluate_inout_local_binding :: (
   // The reference fields a `*` hop reads through (row 12): the binding also
   // borrows the places they refer to.
   field_deref_recvs := ArrayList(AstExpr).new();
+  // A borrow written inside `unsafe(...)`, or through a dereference written
+  // there, is vouched for.
+  rhs_is_privileged := (place_has_deref || in_unsafe_region(&ast_expr_token(rhs)));
   if(!rhs_is_privileged, {
     forwarding_steps := _forwarding_admitted_steps(&hops, &root_var, env, ctx);
     (dk : usize) = usize(0);
