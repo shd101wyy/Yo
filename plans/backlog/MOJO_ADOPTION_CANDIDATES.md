@@ -596,8 +596,18 @@ these):
 
 The `used` census, the v0.2.93 rule's own scope, over the compiler itself
 (`src/main.yo` on x86_64 glibc): 97 checkers (41 functions, 56 globals and
-constants), none refused by clang 21 or gcc 14. A program that reaches
-none of the refused `std/libc` declarations sees no new error.
+constants, no adopted-struct field), none refused by clang 21 or gcc 14. A
+second program with the same scope that calls into `std/env`, `std/sync` and
+`std/time/datetime` reaches 54 checkers (10 functions, 44 globals and
+constants), also clean: the globals are the errno constants, `SIZE_MAX`,
+`stdout`, `errno` and the `memory_order_*` names; the functions are
+`atomic_load_explicit`, `atomic_store_explicit`, `snprintf`, `localtime_r`,
+`fwrite`, `getcwd`, `memcpy`, `memcmp`, `strlen`, `getenv`. The meaning of a
+clean `used` run is that the declarations a real program reaches are
+value-preserving against the headers, so the v0.2.93 rule adds no error to it;
+the `all` census is the one that finds the unreached refused declarations. A
+sample program using `std/collections/hash-map.test.yo` in test mode reaches 4
+checkers (`memcpy`, `getenv`, `strlen`, `memcmp`) and `SIZE_MAX`.
 
 ## 6. Keep rejected
 
