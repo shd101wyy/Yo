@@ -181,3 +181,112 @@ test("A method result bound from its receiver is stored through a &mut holder", 
   IoStore(&mut slot, y);
   assert(match(slot, .Some(s) => (s.* == i32(1)), .None => false), "stored within the holder's origin");
 });
+// A holder made by a GENERIC free function holds the loan its result type
+// spells beside a binder (`mk(m : &mut S(V)) -> H(V, m)`), as a method-made
+// one does: the map stays frozen while the holder lives, and the consuming
+// method's result takes the map's origin
+// (issues/fixed/2026-12-07-a-consumed-holder-cannot-return-a-reference-with-its-origin.md).
+{ HashMap } :: import("std/collections/hash-map");
+{ String } :: import("std/string");
+GcEnt :: (fn(comptime(K) : Type, comptime(V) : Type, comptime(p) : Origin, where(K <: (Eq(K), Hash))) -> comptime(Type))(
+  struct(_map : &mut(HashMap(K, V), p), _key : K)
+);
+impl(
+  generic(K : Type, V : Type, p : Origin),
+  where(K <: (Hash, Eq(K))),
+  GcEnt(K, V, p),
+  or_insert : (fn(self : Self, default : V) -> &mut(V, p))({
+    { _map, _key } := self;
+    &mut _map.entry(_key).or_insert(default).*
+  })
+);
+gc_entry :: (fn(generic(K : Type, V : Type), m : &mut HashMap(K, V), key : K, where(K <: (Hash, Eq(K)))) -> GcEnt(K, V, m))(
+  GcEnt(K, V, m)(_map : m, _key : key)
+);
+test("A generic constructor's holder returns a reference with the map's origin", {
+  mut(m) := HashMap(String, i32).new();
+  e := gc_entry(&mut m, `a`);
+  r := e.or_insert(i32(1));
+  r.* = (r.* + i32(5));
+  gc_entry(&mut m, `a`).or_insert(i32(9)).* = (gc_entry(&mut m, `b`).or_insert(i32(2)).* + i32(1));
+  assert(match(m.get(`a`), .Some(v) => (v.* == i32(3)), .None => false), "written through the holder's result");
+});
+comptime_expect_error(
+  gc_map_read_while_holder_lives :: (fn() -> unit)({
+    mut(m) := HashMap(String, i32).new();
+    e := gc_entry(&mut m, `a`);
+    _n := m.len();
+    _ := e.or_insert(i32(1));
+  }),
+  "Cannot read `m.len` here: `e` borrows `m` with `&mut`"
+);
+comptime_expect_error(
+  gc_map_read_while_result_lives :: (fn() -> unit)({
+    mut(m) := HashMap(String, i32).new();
+    r := gc_entry(&mut m, `a`).or_insert(i32(1));
+    _n := m.len();
+    r.* = i32(2);
+  }),
+  "Cannot read `m.len` here: `r` borrows `m` with `&mut`"
+);
+// The same holder built over a local and returned: the result holds the
+// local's loan, so the return is E0912, as for a non-generic constructor
+// (issues/fixed/2026-12-18-a-generic-constructors-holder-freezes-nothing-when-its-result-holds-a-binder.md).
+GcView :: (fn(comptime(V) : Type, comptime(p) : Origin) -> comptime(Type))(struct(_r : &(V, p)));
+gc_view :: (fn(generic(V : Type), r : &V) -> GcView(V, r))(GcView(V, r)(_r : r));
+comptime_expect_error(
+  gc_dangle :: (fn(t : &String) -> GcView(String, t))({
+    s := String.from("local");
+    gc_view(&s)
+  }),
+  "Cannot return a value holding `s`: the origin names a local of this function"
+);
+test("A generic constructor's holder of a parameter is returned", {
+  t := String.from("kept");
+  v := gc_view(&t);
+  assert(v._r.* == `kept`, "the holder points into `t`");
+});
+// A consumed holder destructured into its fields (Rust's
+// `let Self { m, k } = self`): the `&mut` field's referent is in origin `p`,
+// so a place through it is returned with origin `p`; the OWNED field is the
+// callee's own and never escapes, and a field of another origin is outside
+// the result's.
+DhEnt :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(_m : &mut(i32, p), _k : i32));
+impl(
+  generic(p : Origin),
+  DhEnt(p),
+  dh_take : (fn(self : Self) -> &mut(i32, p))({
+    { _m, _k } := self;
+    _m.* = (_m.* + _k);
+    &mut _m.*
+  })
+);
+test("A destructured holder's reference field yields a place with its origin", {
+  mut(x) := i32(1);
+  r := DhEnt(x)(_m : &mut x, _k : i32(2)).dh_take();
+  r.* = (r.* * i32(10));
+  assert(x == i32(30), "written through the destructured field's place");
+});
+comptime_expect_error(
+  impl(
+    generic(p : Origin),
+    DhEnt(p),
+    dh_own : (fn(self : Self) -> &mut(i32, p))({
+      { _m, _k } := self;
+      &mut _k
+    })
+  ),
+  "`_k` is a local: its storage ends with the call"
+);
+DhTwo :: (fn(comptime(p) : Origin, comptime(q) : Origin) -> comptime(Type))(struct(a : &mut(i32, p), b : &mut(i32, q)));
+comptime_expect_error(
+  impl(
+    generic(p : Origin, q : Origin),
+    DhTwo(p, q),
+    dh_other : (fn(self : Self) -> &mut(i32, p))({
+      { a, b } := self;
+      &mut b.*
+    })
+  ),
+  "in the places of origin `q`, which that origin does not name"
+);
