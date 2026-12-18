@@ -49,18 +49,12 @@ safe_div :: (fn(x : i32, y : i32, requires(y != i32(0)), ensures(r == (x / y))) 
 `requires`、`ensures`、`decreases` 或 `assumed()` 是 E0947，因为没有任何东西会检查它。
 请在于 `unsafe(...)` 中调用该声明的 Yo 函数上写契约，它的 `ensures` 会在每次返回处被断言。
 
-调用除结果之外可能改变的东西称为它的**框架（frame）**。传给 `&mut`
-参数的实参，以及契约用 `old(...)` 关联的列表实参，会被重新绑定为被调方
-返回后的值。调用方的其余状态只有在被调方的框架受检时才保持不变：
-`logic` 函数或 `lemma`、`assumed()` 契约（作者担保它就是全部事实），或函数体在
-同一次运行中以 `verify` 模式被验证、且不调用任何框架开放的被调方的函数。
-其他被调方 —— `runtime` 或 `verify+` 模式的函数、调用了这类函数的 verify
-模式函数，或位于本次运行目标之外的文件中的 verify 模式函数（`yo compile`
-只验证它的目标）—— 框架是开放的：它可以
-触及调用方持有的任何 `ArrayList`（列表是引用，第二个句柄可以存放在
-`RefCell` 全局变量里），调用之后作用域内的每个列表都只能通过 ensures
-对实参的描述来了解。在契约子句里调用这样的被调方属于子集错误
-（`issues/fixed/2026-10-23-the-call-site-frame-misses-a-list-reached-through-a-refcell-global.md`）。
+调用除结果之外可能改变的东西称为它的**框架（frame）**，调用的框架就是它的
+`&mut` 实参。传给 `&mut` 参数的实参，以及契约用 `old(...)` 关联的列表实参，
+会被重新绑定为被调方返回后的值。调用方拥有或借用的其他值都保持调用前遍历
+已知的内容：值只有一个所有者，没有收到它的被调方无法触及它。绕开这一点的
+途径都在子集之外：被遍历的函数体不读取模块级全局变量，经由闭包或函数值的
+调用不被遍历，`&mut` 实参必须是一个普通名字。
 
 重新绑定描述的是被调方退出时的 `&mut` 实参，所以结果可能保留该借用的调用
 属于子集错误：结果的 origin 写出了这个 `&mut` 参数（`-> Writer(buf)`、
@@ -178,8 +172,9 @@ twice :: (fn(c : &mut i64, requires(c.count() < i64(10)), ensures(c.count() == (
 ### 泛型函数
 
 **泛型**函数的契约在其调用点结算 —— 仍是 Dafny 模块化模型：泛型
-函数体被抽象地验证一次（`T` 是不透明排序，只支持相等；作用在 `T` 上的
-运算符超出该抽象范围），并且每个单态化调用点会针对调用
+函数体被抽象地验证一次（`T` 是只被透传的不透明排序；作用在 `T` 上的
+`==`、`!=` 以及其他运算符都超出该抽象范围，因为实例的 `Eq` 既不必自反（如
+`f64`），也不必只取决于操作数本身（如经由共享的 cell）），并且每个单态化调用点会针对调用
 方路径条件**证明**泛型的 `requires`，并把它的 `ensures` 作为新结果
 项**假设**下来。两处机制支撑这一点：特化会把契约表再键到特化函数
 id 上；调用点会以**具体**实参类型求值签名谓词（在泛型自己的定义
@@ -191,8 +186,8 @@ pick :: (
   fn(generic(T : Type), flag : bool, a : T, b : T, where(T <: Eq(T)), ensures((result == a) || (result == b))) -> (result : T)
 )(if(flag, a, b));
 
-// 调用方自己的后条件只有通过假设的泛型 ensures 才可证明 ——
-// pick 的函数体在其自身任务中被抽象地验证一次（T 是不透明排序）。
+// pick 自己的函数体在运行时检查：它的 ensures 比较两个 T 值。
+// 调用方的后条件通过在 i32 上求值的 pick ensures 得到证明。
 caller :: (fn(ensures((r == i32(1)) || (r == i32(2)))) -> (r : i32))(
   pick(true, i32(1), i32(2))
 );
@@ -1014,14 +1009,14 @@ refuted  fn@src/math.yo:8 [verify]
 | `&mut` 参数 —— 可重赋值的双态绑定（`old(v)` 读入口快照） | ✅ 已支持（V5） |
 | `std/spec` 幽灵集合 —— Seq（`seq_unit`/`seq_append`/`seq_len`/`seq_nth`，SMT `Seq`）、Multiset（`ms_single`/`ms_add`/`ms_count`，元素→计数 `Array`）、Set（`set_single`/`set_add`/`set_contains`，成员 `Array`）、`str_bytes`（字符串内容即 `Seq(u8)`） | ✅ 已支持（V5） |
 | 定长 `Array(T, N)` 值 —— `a(i)` 读取（`select`）、`a(i) = v` 下标写（经 `store` 的 SSA 重绑定）、`index-in-bounds` AoRTE 义务，以及 `ms_of(a)`（数组元素折叠为幽灵 Multiset —— `permutation` 规格的原料） | ✅ 已支持（V5 任务 6） |
-| 元素为整数/布尔的 `ArrayList(T)` 值 —— 建模为幽灵二元组（contents, len）：`xs.len()`、`xs.is_empty()`、在 `index-in-bounds`（`i < xs.len()`）义务下的 `xs(i)` 读取、列表类型的参数与被调方返回值，因此 `requires(i < xs.len())` 与 `ensures(r.len() == (a.len() + b.len()))` 可模块化结算（ATS/DML 的长度索引列表）。通过 std 的 `assumed()` 契约建模变更（`new`/`with_capacity` 保证 `len() == 0`；`push`/`insert`/`remove`/`swap_remove`/`swap`/`drain` 把 `len()` 与 `old(len())` 关联起来；从不提及 `old(self)` 的契约即承诺列表不变）：方法调用把接收者重绑定为一个新的列表项，其与旧项的关系就是被调方的 `ensures`；该 `ensures` 里的 `old(...)` 读调用前状态；对 `push` 的循环把接收者纳入 havoc 集 —— 于是 `concat` 的函数体能证明 `r.len() == (a.len() + b.len())`。调用可能改变哪些实参由契约中的 `old(<param>)` 与 `&mut` 参数推断，框架开放的被调方（见上文 §模块化）可能改变作用域内的每个列表（`issues/questions/modifies-clause-for-callee-side-effects.md`）。`xs.get(i).copied()`（或 `.cloned()`）是全定义的读取（越界为 `None`，界内为 `Some(select)`，无义务）；`xs.pop()` 在非空时返回 `Some(末元素)` 并把接收者重绑定为长度减一，为空时返回 `None` 且不变；二者都是该调用自身的 `Option(T)` 数据类型。模型把每个名字当作独立的列表，因此只要还有第二个名字可能指向同一个列表，变更列表的函数体就是子集错误：从 `ArrayList(T).new()`/`with_capacity(n)` 以外的表达式绑定的列表类型局部变量，或与被变更参数同列表类型的另一个参数，除非 requires 为这对参数写明了 `distinct`（`issues/fixed/verifier-list-model-ignores-aliasing.md`，§两个列表）。带契约的泛型函数被抽象验证：其类型参数是只支持相等与透传的未解释排序。带 `decreases` 的 `logic` 函数可以递归：它成为由带触发器的公理定义的未解释函数，其自身任务证明度量递减（R2 第 1 片）。`lemma` 被归纳证明，并通过 `ghost(lemma(...))` 使用（§引理）。列表相等是外延的，`seq_of(xs)` 给出以列表为载体的 Seq（§列表上的序列）。在 `a ==> b` 中，以及循环不变式靠后的合取项中，遍历 `b`（或靠后的合取项）时产生的义务只在 `a`（前面的合取项）成立处才需证明。嵌套列表仍在子集之外 | ✅ 已支持（R1 第 1–3 片、R2） |
+| 元素为整数/布尔的 `ArrayList(T)` 值 —— 建模为幽灵二元组（contents, len）：`xs.len()`、`xs.is_empty()`、在 `index-in-bounds`（`i < xs.len()`）义务下的 `xs(i)` 读取、列表类型的参数与被调方返回值，因此 `requires(i < xs.len())` 与 `ensures(r.len() == (a.len() + b.len()))` 可模块化结算（ATS/DML 的长度索引列表）。通过 std 的 `assumed()` 契约建模变更（`new`/`with_capacity` 保证 `len() == 0`；`push`/`insert`/`remove`/`swap_remove`/`swap`/`drain` 把 `len()` 与 `old(len())` 关联起来；从不提及 `old(self)` 的契约即承诺列表不变）：方法调用把接收者重绑定为一个新的列表项，其与旧项的关系就是被调方的 `ensures`；该 `ensures` 里的 `old(...)` 读调用前状态；对 `push` 的循环把接收者纳入 havoc 集 —— 于是 `concat` 的函数体能证明 `r.len() == (a.len() + b.len())`。调用可能改变哪些实参由契约中的 `old(<param>)` 与 `&mut` 参数推断，其他东西都不会改变（见上文 §模块化中的框架）。`xs.get(i).copied()`（或 `.cloned()`）是全定义的读取（越界为 `None`，界内为 `Some(select)`，无义务）；`xs.pop()` 在非空时返回 `Some(末元素)` 并把接收者重绑定为长度减一，为空时返回 `None` 且不变；二者都是该调用自身的 `Option(T)` 数据类型。模型把每个名字当作独立的列表，因此只要还有第二个名字可能指向同一个列表，变更列表的函数体就是子集错误：从 `ArrayList(T).new()`/`with_capacity(n)` 以外的表达式绑定的列表类型局部变量，或与被变更参数同列表类型的另一个参数，除非 requires 为这对参数写明了 `distinct`（`issues/fixed/verifier-list-model-ignores-aliasing.md`，§两个列表）。带契约的泛型函数被抽象验证：其类型参数是只支持透传的未解释排序。带 `decreases` 的 `logic` 函数可以递归：它成为由带触发器的公理定义的未解释函数，其自身任务证明度量递减（R2 第 1 片）。`lemma` 被归纳证明，并通过 `ghost(lemma(...))` 使用（§引理）。列表相等是外延的，`seq_of(xs)` 给出以列表为载体的 Seq（§列表上的序列）。在 `a ==> b` 中，以及循环不变式靠后的合取项中，遍历 `b`（或靠后的合取项）时产生的义务只在 `a`（前面的合取项）成立处才需证明。嵌套列表仍在子集之外 | ✅ 已支持（R1 第 1–3 片、R2） |
 | `str` 与 `String` 值及其引用 —— 列表模型的字节二元组（contents, len）：`s.len()`、`s.is_empty()`、在 `index-in-bounds`（`i < s.len()`）义务下的字节读取 `s.byte_at(i)`、`s(i)` 或 `s.as_bytes()(i)`、按字节比较的 `==` 与 `!=`、`a + b`（两者的字节相接，其 `len()` 为两者之和）、字面量（解码转义后的字节），以及 `s.as_str()`、`s.clone()`、`String.from(s)` 与 `&s.*`（同样的字节）。因此 `requires(s == "match")` 推出 `s.len() == 5`，`(a.clone() + b.clone()).len()` 能证明 `ensures(r == (a.len() + b.len()))`。`<` 等排序运算符，以及上述之外的方法（除非方法带有契约）都在子集之外 | ✅ 已支持（L1） |
 | Ghost 代码（`ghost`、`logic` 与 `lemma` 擦除） | ✅ 已支持（V5 任务 3） |
 | Trait 方法契约 —— 无契约 impl 方法的**继承** + **可变性**义务（`trait.requires ⇒ impl.requires` 逆变、`impl.ensures ⇒ trait.ensures` 协变，合成为 `impl-variance@…` 任务） | ✅ 已支持（V6 任务 1） |
 | trait 子句中的观察者（§观察者）：被子句读取、不带契约的 `&Self` 成员在具体 receiver 上的含义是它的函数体，经由约束或 `Dyn` 时是 receiver 的未解释函数；每个实现都是只（传递地）调用规约可以调用的函数的单个表达式（E0637） | ✅ 已支持（LH-2） |
 | 带契约的**泛型**函数在调用点 —— 每个单态化调用点结算 `requires` 并假设 `ensures`（泛型函数体本身在其自身任务中被抽象地验证一次） | ✅ 已支持（V6 任务 2） |
 | 互递归 —— 函数组每个成员都带 `decreases(M)`；组内调用证明被调方测度在实参上递减（函数组由调用图推导） | ✅ 已支持（V6 任务 4） |
-| 泛型函数体的抽象验证：类型参数是未解释排序（相等与透传），对约束中带契约成员的调用、以及对 `&Dyn(Tr)` 上成员的调用，即该 trait 的契约（§泛型函数） | ✅ 已支持（GCM-4） |
+| 泛型函数体的抽象验证：类型参数是未解释排序（透传），对约束中带契约成员的调用、以及对 `&Dyn(Tr)` 上成员的调用，即该 trait 的契约（§泛型函数） | ✅ 已支持（GCM-4） |
 | trait 约束公理（约束陈述的、不经成员调用的定律）、`Refine` | V6 |
 | `object`/堆、字符串修改（`push_str`、`push_byte` 等）、浮点、效应、`unsafe`、FFI | 子集之外 |
 

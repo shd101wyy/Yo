@@ -56,21 +56,15 @@ is E0947, because nothing would check it. The Yo function that calls the
 declaration inside `unsafe(...)` states the contract, and its `ensures` is
 asserted at every return.
 
-What a call may change besides its result is its **frame**. An argument
-passed to a `&mut` parameter, and a list argument whose parameter the
-contract relates with `old(...)`, are rebound to the callee's post-call
-value. The rest of the caller's state is kept only when the callee's frame
-is checked: a `logic` function or a `lemma`, an `assumed()` contract (vouched as the whole
-truth), or a function whose body the same run verifies in `verify` mode and
-that calls no callee with an open frame. Every other callee — a
-`runtime`-mode or `verify+` function, a verify-mode function that calls
-one, or a verify-mode function in a file outside the run's targets (`yo
-compile` verifies only its targets) — has an open frame: it can
-reach any `ArrayList` the caller holds (a list is a reference, so a second
-handle can sit in a `RefCell` global), and after the call every list in
-scope is known only through what the ensures says about the arguments. A
-contract clause that calls such a callee is a subset error
-(`issues/fixed/2026-10-23-the-call-site-frame-misses-a-list-reached-through-a-refcell-global.md`).
+What a call may change besides its result is its **frame**, and the frame
+of a call is its `&mut` arguments. An argument passed to a `&mut`
+parameter, and a list argument whose parameter the contract relates with
+`old(...)`, are rebound to the callee's post-call value. Every other value
+the caller owns or borrows keeps what the walk knew before the call: a
+value has one owner, so a callee that is not passed it cannot reach it.
+The ways around that are outside the subset: a walked body does not read a
+module-level global, a call through a closure or a function value is not
+walked, and a `&mut` argument must be a plain name.
 
 The rebinding describes a `&mut` argument at the callee's exit, so a call
 whose result may keep that borrow is a subset error: the result's origin
@@ -204,8 +198,10 @@ twice :: (fn(c : &mut i64, requires(c.count() < i64(10)), ensures(c.count() == (
 
 A **generic** function's contracts discharge at its call sites — the
 Dafny modular model again: the generic body is verified once, abstractly
-(`T` is an opaque sort that supports only equality; an operator over `T`
-is outside that scope), and every monomorphized call site
+(`T` is an opaque sort that is passed through; `==`, `!=` and every other
+operator over `T` are outside that scope, because an instance's `Eq` need be
+neither reflexive, as at `f64`, nor a function of its operands alone, as
+through a shared cell), and every monomorphized call site
 **proves** the generic's `requires` against the caller's path condition
 and **assumes** its `ensures` over a fresh result term. Two pieces of
 machinery make that work: the specialization re-keys the contract
@@ -220,9 +216,9 @@ pick :: (
   fn(generic(T : Type), flag : bool, a : T, b : T, where(T <: Eq(T)), ensures((result == a) || (result == b))) -> (result : T)
 )(if(flag, a, b));
 
-// The caller's own post-condition is proved THROUGH pick's ensures. The
-// pick body is verified once, abstractly (T is an opaque sort), in its own
-// task.
+// pick's own body is checked at run time: its ensures compares two values of
+// T. The caller's post-condition is proved THROUGH pick's ensures, evaluated
+// at i32.
 caller :: (fn(ensures((r == i32(1)) || (r == i32(2)))) -> (r : i32))(
   pick(true, i32(1), i32(2))
 );
@@ -1335,14 +1331,14 @@ runtime assert).
 | `&mut` params — the reassignable two-state binding (`old(v)` reads the entry snapshot) | ✅ verified (V5) |
 | `std/spec` ghost collections — Seq (`seq_unit`/`seq_append`/`seq_len`/`seq_nth`, SMT `Seq`), Multiset (`ms_single`/`ms_add`/`ms_count`, elem→count `Array`), Set (`set_single`/`set_add`/`set_contains`, membership `Array`), `str_bytes` (str content as `Seq(u8)`) | ✅ verified (V5) |
 | Fixed-length `Array(T, N)` values — `a(i)` reads (`select`), `a(i) = v` index writes (an SSA rebind through `store`), `index-in-bounds` AoRTE obligations, and `ms_of(a)` (the array's elements as a ghost Multiset — what `permutation` specs are made of) | ✅ verified (V5 task 6) |
-| `ArrayList(T)` values with an integer/bool `T` — modeled as a ghost pair (contents, len): `xs.len()`, `xs.is_empty()`, `xs(i)` reads under `index-in-bounds` (`i < xs.len()`), list-typed parameters and callee results, so `requires(i < xs.len())` and `ensures(r.len() == (a.len() + b.len()))` discharge modularly (the ATS/DML length-indexed list). Mutation through the std `assumed()` contracts (`new`/`with_capacity` ensure `len() == 0`; `push`/`insert`/`remove`/`swap_remove`/`swap`/`drain` relate `len()` to `old(len())`; a contract that never mentions `old(self)` promises the list unchanged): a method call rebinds the receiver to a fresh list term related to the old one by the callee's `ensures`, `old(...)` inside that ensures reads the pre-call state, and a loop over `push` carries the receiver in its havoc set — so `concat`'s body proves `r.len() == (a.len() + b.len())`. Which arguments a call may change is inferred from `old(<param>)` in the contract and from `&mut` parameters, and a callee with an open frame (§modular above) may change every list in scope (`issues/questions/modifies-clause-for-callee-side-effects.md`). `xs.get(i).copied()` (or `.cloned()`) is the total read (`Some(select)` in bounds, `None` past the end — no obligation) and `xs.pop()` returns `Some(last)` and rebinds the receiver to length − 1 when non-empty, `None` and unchanged when empty; both are the call's own `Option(T)` datatype. The model tracks each name as its own list, so a body that mutates a list is a subset error while a second name could be the same list: a list-typed local bound from anything but `ArrayList(T).new()`/`with_capacity(n)`, or a second parameter of the mutated parameter's list type unless the requires states `distinct` for the pair (`issues/fixed/verifier-list-model-ignores-aliasing.md`, §Two lists). A contracted GENERIC fn is verified abstractly: its type parameter is an uninterpreted sort that supports only equality and pass-through. A `logic` function with `decreases` may recurse: it becomes an uninterpreted function defined by a triggered axiom, and its own task proves the measure decreases (R2 slice 1). A `lemma` is proved by induction and used through `ghost(lemma(...))` (§Lemmas). List equality is extensional, and `seq_of(xs)` gives a list-backed Seq (§Sequences over lists). In `a ==> b`, and in a loop invariant's later conjuncts, the obligations that the walk of `b` (or of a later conjunct) emits are owed only where `a` (the earlier conjuncts) hold. Nested lists stay outside | ✅ verified (R1 slices 1–3, R2) |
+| `ArrayList(T)` values with an integer/bool `T` — modeled as a ghost pair (contents, len): `xs.len()`, `xs.is_empty()`, `xs(i)` reads under `index-in-bounds` (`i < xs.len()`), list-typed parameters and callee results, so `requires(i < xs.len())` and `ensures(r.len() == (a.len() + b.len()))` discharge modularly (the ATS/DML length-indexed list). Mutation through the std `assumed()` contracts (`new`/`with_capacity` ensure `len() == 0`; `push`/`insert`/`remove`/`swap_remove`/`swap`/`drain` relate `len()` to `old(len())`; a contract that never mentions `old(self)` promises the list unchanged): a method call rebinds the receiver to a fresh list term related to the old one by the callee's `ensures`, `old(...)` inside that ensures reads the pre-call state, and a loop over `push` carries the receiver in its havoc set — so `concat`'s body proves `r.len() == (a.len() + b.len())`. Which arguments a call may change is inferred from `old(<param>)` in the contract and from `&mut` parameters, and nothing else changes (§modular above, the frame). `xs.get(i).copied()` (or `.cloned()`) is the total read (`Some(select)` in bounds, `None` past the end — no obligation) and `xs.pop()` returns `Some(last)` and rebinds the receiver to length − 1 when non-empty, `None` and unchanged when empty; both are the call's own `Option(T)` datatype. The model tracks each name as its own list, so a body that mutates a list is a subset error while a second name could be the same list: a list-typed local bound from anything but `ArrayList(T).new()`/`with_capacity(n)`, or a second parameter of the mutated parameter's list type unless the requires states `distinct` for the pair (`issues/fixed/verifier-list-model-ignores-aliasing.md`, §Two lists). A contracted GENERIC fn is verified abstractly: its type parameter is an uninterpreted sort that supports only pass-through. A `logic` function with `decreases` may recurse: it becomes an uninterpreted function defined by a triggered axiom, and its own task proves the measure decreases (R2 slice 1). A `lemma` is proved by induction and used through `ghost(lemma(...))` (§Lemmas). List equality is extensional, and `seq_of(xs)` gives a list-backed Seq (§Sequences over lists). In `a ==> b`, and in a loop invariant's later conjuncts, the obligations that the walk of `b` (or of a later conjunct) emits are owed only where `a` (the earlier conjuncts) hold. Nested lists stay outside | ✅ verified (R1 slices 1–3, R2) |
 | `str` and `String` values, and references to them — the byte pair (contents, len) of the list model: `s.len()`, `s.is_empty()`, a byte read `s.byte_at(i)`, `s(i)` or `s.as_bytes()(i)` under `index-in-bounds` (`i < s.len()`), `==` and `!=` over the bytes, `a + b` (the bytes of both; its `len()` is the sum), a literal (its bytes, escapes decoded), and `s.as_str()`, `s.clone()`, `String.from(s)` and `&s.*` (the same bytes). So `requires(s == "match")` gives `s.len() == 5`, and `(a.clone() + b.clone()).len()` proves `ensures(r == (a.len() + b.len()))`. `<` and the other ordering operators, and every method but these, are outside the subset unless the method carries a contract | ✅ verified (L1) |
 | Ghost code (`ghost`, `logic` and `lemma` erasure) | ✅ verified (V5 task 3) |
 | Trait-method contracts — INHERITANCE onto clause-less impl methods + the VARIANCE obligations (`trait.requires ⇒ impl.requires` contravariant, `impl.ensures ⇒ trait.ensures` covariant) as synthetic `impl-variance@…` tasks | ✅ verified (V6 task 1) |
 | Observers in a trait's clauses (§Observers): a contract-free `&Self` member a clause reads means its body on a concrete receiver and an uninterpreted function of the receiver through a bound or a `Dyn`; each implementation is one expression that calls only what a specification may call, transitively (E0637) | ✅ verified (LH-2) |
 | Contracted GENERIC functions at call sites — `requires` discharged and `ensures` assumed per monomorphized call site (the generic body itself is verified once, abstractly, in its own task) | ✅ verified (V6 task 2) |
 | MUTUAL recursion — `decreases(M)` on every clique member; clique-edge calls prove the callee's measure at the actuals (cliques derived from the call graph) | ✅ verified (V6 task 4) |
-| Generic bodies verified abstractly: a type parameter is an uninterpreted sort (equality and pass-through), and a call of a bound's contracted member, or of one on a `&Dyn(Tr)`, is the trait's contract (§Generic functions) | ✅ verified (GCM-4) |
+| Generic bodies verified abstractly: a type parameter is an uninterpreted sort (pass-through), and a call of a bound's contracted member, or of one on a `&Dyn(Tr)`, is the trait's contract (§Generic functions) | ✅ verified (GCM-4) |
 | Trait-constraint axioms (laws a bound states without a member call), `Refine` | V6 |
 | `object`/heap, string mutation (`push_str`, `push_byte`, …), floats, effects, `unsafe`, FFI | outside the subset |
 

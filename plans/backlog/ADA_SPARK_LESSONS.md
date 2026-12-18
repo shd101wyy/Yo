@@ -132,7 +132,7 @@ type_invariant(Span, _span_ok); // proved at exits of public fns returning Span 
 - Delta aggregates: already adopted as Rust L5 (`RUST_ADOPTION_CANDIDATES.md:181`).
 - Representation clauses, volatile, enum-indexed arrays: planned as Zig Z5/Z6/Z13 (`ZIG_ADOPTION_CANDIDATES.md:157,178,305`).
 - Parallel loops and `par_reduce`: belong in `LANGUAGE_FEATURE_CANDIDATES.md` §1 and Bend B6. Also, a law evaluates to unit.
-- Global/Depends and `writes(...)`: open as `issues/questions/modifies-clause-for-callee-side-effects.md`.
+- Global/Depends and `writes(...)`: open as `issues/retired/modifies-clause-for-callee-side-effects.md`.
 - Information-flow analysis: deferred by D10.
 - Runtime discriminants: they are dependent types, which Yo rejects (`DEPENDENT_TYPES_POSITION.md`).
 - Static predicates in `match`: refine is erased for typing (`ATS_STYLE_INDEXED_TYPES.md:84`).

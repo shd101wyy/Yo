@@ -80,7 +80,6 @@ pragma(Pragma.AllowUnsafe);
   call_default_arg,
   specialized_base_of,
   VerifyTask,
-  resolve_verify_mode,
   _is_contract_assert_call,
   requires_is_runtime_checkable
 } :: import("../evaluator/builtins/contracts.yo");
@@ -134,19 +133,6 @@ _c_len_3 :: (fn(xs : &ArrayList(String)) -> usize)(xs.len());
 /// walk consults this for the clique-edge decrease obligation
 /// (`_same_recursion_clique`).
 (g_recursion_cliques : RefCell(ArrayList(ArrayList(String)))) = RefCell(ArrayList(ArrayList(String))).new(ArrayList(ArrayList(String)).new());
-// The call-site frame's registries (`_callee_frame_open`, at the end of
-// this file).
-/// The current batch's tasks by func_id: a verify-mode callee's body is
-/// classified through its task's table (a module loaded with a per-module
-/// table has none left once it finished evaluating).
-(g_frame_tasks : RefCell(HashMap(String, VerifyTask))) = RefCell(HashMap(String, VerifyTask)).new(HashMap(String, VerifyTask).new());
-/// Final verdicts of `_callee_frame_open` (true = open).
-(g_frame_open_memo : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
-/// The classifications in progress: a call cycle answers "closed"
-/// provisionally, so a verdict taken under one is not memoized until the
-/// outermost classification finishes.
-(g_frame_in_progress : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
-(mut(g_frame_cycle_hit) : bool) = false;
 /// True when `a` and `b` sit in the same mutual-recursion clique.
 _same_recursion_clique :: (fn(a : &String, b : &String) -> bool)({
   (found : bool) = false;
@@ -1188,10 +1174,9 @@ VcCtx :: struct(
   /// call mutates, so the callee's `old(self.len())` reads the state
   /// before the call and not the caller's function entry.
   call_pre : Option(HashMap(String, VcTerm)),
-  /// Every NAME a call in this body rebound through the mutation model
-  /// (R1 slice 2) — a parameter here whose own contract never says
-  /// `old(<param>)` is the loud gap of
-  /// issues/questions/modifies-clause-for-callee-side-effects.md.
+  /// Every list NAME a call in this body rebound through the mutation
+  /// model (R1 slice 2), read by the list-aliasing guard of
+  /// `verify_function_body` and by the spec-transparent attempt.
   mutated_names : ArrayList(String),
   /// Every list-typed LOCAL bound from an existing list rather than a
   /// fresh `ArrayList(T).new()` / `.with_capacity(n)`: ArrayList is a
@@ -1250,15 +1235,10 @@ VcCtx :: struct(
   gfn_keys : ArrayList(String),
   /// The `for` loops being walked, innermost last (`produced(xs)`).
   for_frames : ArrayList(ForFrame),
-  /// > 0 while a callee's parameter labels are bound over the caller's
-  /// names (its requires, ensures and clique measure at a call): a call
-  /// to an open-frame callee there is a subset error, because the
-  /// restore after it would put back the stale terms of the names the
-  /// labels shadow.
-  label_depth : usize,
   /// Calls that may change caller state beyond the call's result — an
-  /// open-frame callee, or an argument written through `&mut`. A
-  /// spec-transparent attempt that adds one is not transparent.
+  /// argument written through `&mut`, or a trait member's call (a
+  /// handler is never spec-transparent). A spec-transparent attempt that
+  /// adds one is not transparent.
   frame_effects : usize,
   /// S2: every contracted call's spliced `ensures` so far (`CalleeFact`).
   callee_facts : ArrayList(CalleeFact),
@@ -1371,7 +1351,6 @@ _new_vc_ctx :: (fn(table : &ExprInfoTable, fn_name : &String, func_id : &String)
     fun_decls : ArrayList(VcFunDecl).new(),
     gfn_keys : ArrayList(String).new(),
     for_frames : ArrayList(ForFrame).new(),
-    label_depth : usize(0),
     frame_effects : usize(0),
     callee_facts : ArrayList(CalleeFact).new(),
     spec_body_depth : usize(0),
@@ -2501,19 +2480,98 @@ _untyped_opaque_term :: (fn(ctx : &mut VcCtx, e : &AstExpr) -> Option(VcTerm))({
   if(lhs.is_none() || rhs.is_none(), {
     return(Option(VcTerm).None);
   });
-  ls := match(_term_sort(lhs.clone().unwrap()), .Some(Rc(.Uninterpreted(ln))) => ln.clone(), _ => String.new());
-  rs := match(_term_sort(rhs.clone().unwrap()), .Some(Rc(.Uninterpreted(rn))) => rn.clone(), _ => String.new());
-  if((ls.len() == usize(0)) || (ls != rs), {
-    return(Option(VcTerm).None);
+  // DEFAULT_ON_VERIFICATION.D18: `==` on two opaque values is a call of
+  // the instance's `Eq`, which the walk does not model.
+  if(_sort_holds_opaque(_term_sort(lhs.clone().unwrap())) || _sort_holds_opaque(_term_sort(rhs.clone().unwrap())), {
+    _fail_subset(ctx, &_unmodeled_eq_reason(), e);
   });
-  eq_t := _app2(VcOp.EqOp, lhs.unwrap(), rhs.unwrap());
-  Option(VcTerm).Some(
-    cond(
-      is_eq => eq_t,
-      true => _app1(VcOp.NotOp, &eq_t)
-    )
+  Option(VcTerm).None
+});
+/// The subset error of an `==` or `!=` whose `Eq` the walk does not model
+/// (DEFAULT_ON_VERIFICATION.D18).
+_unmodeled_eq_reason :: (fn() -> String)(String.from("`==` or `!=` on a value of a type parameter, a trait object or a payload the walk does not model (its `Eq` is the instance's, which need be neither reflexive, as at `f64`, nor a function of its operands alone, as through a shared cell)"));
+/// An operand of `==`/`!=` whose `Eq` the walk does not model: its type
+/// when the operand is typed (`_type_eq_unmodeled`), else its term's sort.
+_eq_operand_unmodeled :: (fn(ctx : &VcCtx, a : &AstExpr, at : &VcTerm) -> bool)(
+  match(
+    expr_info_table_get(&ctx.table, ast_expr_id(a)),
+    .Some(ai) => _type_eq_unmodeled(&ai.ty(), usize(0)),
+    .None => _sort_holds_opaque(_term_sort(at))
+  )
+);
+/// Does `==` on a value of `t` run an `Eq` the walk does not model? A type
+/// parameter's or a trait object's `Eq` is the instance's. A value enum
+/// compares its payloads, so one holding such a value, or a payload the
+/// walk gives no sort (a float, an `Rc`, a struct: the datatype carries a
+/// stand-in field), compares through an `Eq` the walk does not see; so do
+/// a fixed array, a tuple or a struct of one. Integers, `bool`, strings and
+/// lists of integers are compared by value.
+_type_eq_unmodeled :: (fn(t : &TypeValue, depth : usize) -> bool)({
+  if(depth > usize(16), {
+    return(true);
+  });
+  if(_is_some_t_type(t) || _is_boxed_dyn_type(t), {
+    return(true);
+  });
+  ti := t_refine_inner(t);
+  match(
+    &ti,
+    Rc(.DynT(_, _, _, _)) => true,
+    Rc(.ValueSlot(vs)) => _type_eq_unmodeled(&vs.*, depth + usize(1)),
+    Rc(.Reference(pointee, _, _)) => _type_eq_unmodeled(&pointee.*, depth + usize(1)),
+    Rc(.Array(elem, _, _)) => _type_eq_unmodeled(&elem.*, depth + usize(1)),
+    Rc(.Tuple({ field_types : tfs })) => _any_type_eq_unmodeled(&tfs.*, depth),
+    Rc(.Struct({ type_arguments : stas })) => _any_type_eq_unmodeled(&stas.*, depth),
+    Rc(.EnumT({ variant_fields : vfields, is_reference_semantics : e_ref })) => cond(
+      e_ref.* => true,
+      true => {
+        (vi : usize) = usize(0);
+        while(vi < vfields.len(), vi = (vi + usize(1)), {
+          fs := match(vfields.get(vi), .Some(l) => l, .None => no_types());
+          (fi : usize) = usize(0);
+          while(fi < fs.len(), fi = (fi + usize(1)), {
+            match(
+              fs.get(fi),
+              .Some(fty) => if(_payload_sort(&fty).is_none() || _type_eq_unmodeled(&fty, depth + usize(1)), {
+                return(true);
+              }),
+              .None => ()
+            );
+          });
+        });
+        false
+      }
+    ),
+    _ => false
   )
 });
+_any_type_eq_unmodeled :: (fn(ts : &SharedList(TypeValue), depth : usize) -> bool)({
+  (i : usize) = usize(0);
+  while(i < ts.len(), i = (i + usize(1)), {
+    if(match(ts.get(i), .Some(x) => _type_eq_unmodeled(&x, depth + usize(1)), .None => false), {
+      return(true);
+    });
+  });
+  false
+});
+/// A sort that is, or holds, an uninterpreted (opaque) sort.
+_sort_holds_opaque :: (fn(s : Option(VcSort)) -> bool)(
+  match(
+    s,
+    .Some(ss) => _sort_ref_holds_opaque(&ss),
+    .None => false
+  )
+);
+_sort_ref_holds_opaque :: (fn(s : &VcSort) -> bool)(
+  match(
+    s,
+    Rc(.Uninterpreted(_)) => true,
+    Rc(.SeqS(se)) => _sort_ref_holds_opaque(&se.*),
+    Rc(.ArrS(ae, _)) => _sort_ref_holds_opaque(&ae.*),
+    Rc(.FunS(fd, fr)) => (_sort_ref_holds_opaque(&fd.*) || _sort_ref_holds_opaque(&fr.*)),
+    _ => false
+  )
+);
 /// Build the term for `e`. `.None` = outside the subset (already recorded).
 _expr_term :: (fn(ctx : &mut VcCtx, e : &AstExpr) -> Option(VcTerm))({
   // `xs.len()` / `xs.is_empty()` on a NAME bound to a list term needs no
@@ -3473,7 +3531,7 @@ _match_arm_conditioned_ir :: (
   _match_phi_capture(ctx, ph, arm_test);
   result
 });
-/// The names a `match`'s arms may change (`_scan_assigned_in` over every
+/// The names a `match`'s arms may change (`_scan_assigned` over every
 /// arm's guard and body), their terms before the match, and per arm — in
 /// WALK order, the last arm first — its test and the names' terms after its
 /// body. Each arm walks from the pre-match terms and the names merge into
@@ -3507,10 +3565,10 @@ _match_phi_new :: (fn(ctx : &mut VcCtx, arms : &ArrayList(Arm)) -> _MatchPhi)({
     arm := arms.get(ai).cloned().unwrap();
     match(
       arm.guard.clone(),
-      .Some(g) => _scan_assigned_in(ctx, &g, &mut names),
+      .Some(g) => _scan_assigned(&ctx.table, &g, &mut names),
       .None => ()
     );
-    _scan_assigned_in(ctx, &arm.body, &mut names);
+    _scan_assigned(&ctx.table, &arm.body, &mut names);
     ai = (ai + usize(1));
   });
   pre := ArrayList(Option(VcTerm)).new();
@@ -4141,8 +4199,6 @@ _gen_facts_term :: (fn(ctx : &mut VcCtx, src : &GenSource, item : &VcTerm, at : 
   });
   saved_pre := ctx.call_pre.clone();
   ctx.call_pre = Option(HashMap(String, VcTerm)).Some(pre_map);
-  saved_label_depth := ctx.label_depth;
-  ctx.label_depth = (saved_label_depth + usize(1));
   out := ArrayList(VcTerm).new();
   (ok : bool) = true;
   (ci : usize) = usize(0);
@@ -4167,7 +4223,6 @@ _gen_facts_term :: (fn(ctx : &mut VcCtx, src : &GenSource, item : &VcTerm, at : 
     ci = (ci + usize(1));
   });
   ctx.call_pre = saved_pre;
-  ctx.label_depth = saved_label_depth;
   _restore_vars(ctx, &saved_names, &saved_vals);
   cond(
     ok => Option(ArrayList(VcTerm)).Some(out),
@@ -4590,11 +4645,8 @@ _step_clause_term :: (
   );
   saved_pre := ctx.call_pre.clone();
   ctx.call_pre = Option(HashMap(String, VcTerm)).Some(pre_map);
-  saved_label_depth := ctx.label_depth;
-  ctx.label_depth = (saved_label_depth + usize(1));
   t := _expr_term(ctx, &parts.pred);
   ctx.call_pre = saved_pre;
-  ctx.label_depth = saved_label_depth;
   _restore_vars(ctx, &saved_names, &saved_vals);
   t
 });
@@ -5655,9 +5707,8 @@ _scan_assigned :: (fn(table : &ExprInfoTable, e : &AstExpr, out : &mut ArrayList
           head := ast_expr_text(&f.*).*.clone();
           // A call rebinds the names it may change (`_callee_call_term`):
           // `pop`'s receiver, an argument its contract relates with
-          // `old(...)` (`out.push(v)`, `grow(xs)`), one passed to a `&mut`
-          // parameter, and, at an open-frame callee, every list in scope
-          // (the `#frame` mark, expanded by `_scan_assigned_in`).
+          // `old(...)` (`out.push(v)`, `grow(xs)`), and one passed to a
+          // `&mut` parameter (D18: nothing else).
           match(
             _pop_receiver_name(e),
             .Some(pn) => {
@@ -5747,8 +5798,7 @@ _pop_receiver_name :: (fn(e : &AstExpr) -> Option(String))({
 /// The names a call may change, as `_callee_call_term` rebinds them: each
 /// plain-name argument (the receiver first for a method call) whose
 /// parameter the contract relates with `old(...)` or which is written
-/// through `&mut`, plus the `#frame` mark when the callee is contracted and
-/// its frame is open. Shape-first: an extra name is a sound extra havoc.
+/// through `&mut`. Shape-first: an extra name is a sound extra havoc.
 _call_written_names :: (fn(table : &ExprInfoTable, e : &AstExpr, out : &mut ArrayList(String)) -> unit)({
   callee := match(
     e,
@@ -5820,58 +5870,6 @@ _call_written_names :: (fn(table : &ExprInfoTable, e : &AstExpr, out : &mut Arra
       .None => ()
     );
     i = (i + usize(1));
-  });
-  if(cv.is_some() && (fid.len() > usize(0)) && _call_is_contracted(&fid, e) && _callee_frame_open(cv.unwrap(), table), {
-    if(!out.contains(String.from("#frame")), {
-      out.push(String.from("#frame"));
-    });
-  });
-});
-/// `_scan_assigned` for a walk: the `#frame` mark becomes every name in
-/// scope whose value an open-frame callee could change (`_sort_holds_list`).
-_scan_assigned_in :: (fn(ctx : &mut VcCtx, e : &AstExpr, out : &mut ArrayList(String)) -> unit)({
-  _scan_assigned(&ctx.table, e, out);
-  mark := String.from("#frame");
-  if(out.contains(mark.clone()), {
-    kept := ArrayList(String).new();
-    (oi : usize) = usize(0);
-    while(oi < out.len(), {
-      on := out.get(oi).cloned().unwrap();
-      if(on != mark, {
-        kept.push(on);
-      });
-      oi = (oi + usize(1));
-    });
-    ki := ctx.vars.keys().cloned().collect(ArrayList(String)).into_iter();
-    (go : bool) = true;
-    while(go, {
-      match(
-        ki.next(),
-        .Some(k) => {
-          if(!k.starts_with("__") && !kept.contains(k.clone()), {
-            match(
-              ctx.vars.get(k.clone()).cloned(),
-              .Some(cur) => {
-                srt := _binding_sort(ctx, &k, &cur);
-                if(_sort_holds_list(ctx, &srt), {
-                  kept.push(k.clone());
-                });
-              },
-              .None => ()
-            );
-          });
-        },
-        .None => {
-          go = false;
-        }
-      );
-    });
-    out.clear();
-    (ki2 : usize) = usize(0);
-    while(ki2 < kept.len(), {
-      out.push(kept.get(ki2).cloned().unwrap());
-      ki2 = (ki2 + usize(1));
-    });
   });
 });
 /// Extract the loop body's leading `invariant(...)` predicates and the
@@ -6671,7 +6669,7 @@ _loop_core :: (
   while(bi < a.body.len(), {
     match(
       a.body.get(bi).cloned(),
-      .Some(s) => _scan_assigned_in(ctx, &s, &mut assigned),
+      .Some(s) => _scan_assigned(&ctx.table, &s, &mut assigned),
       .None => ()
     );
     bi = (bi + usize(1));
@@ -7478,15 +7476,22 @@ _call_term :: (
       _fail_subset(ctx, String.from("an operation over a boxed trait object (an opaque value: it is passed on, never read or compared)"), e);
       return(Option(VcTerm).None);
     });
+    // DEFAULT_ON_VERIFICATION.D18: `==` and `!=` over a value whose `Eq`
+    // the walk does not model are a call of that `Eq`, outside the subset.
+    if((op == VcOp.EqOp) || (op == VcOp.DistinctOp), {
+      if(_eq_operand_unmodeled(ctx, args.get(usize(0)).cloned().unwrap(), &at) || _eq_operand_unmodeled(ctx, args.get(usize(1)).cloned().unwrap(), &bt), {
+        _fail_subset(ctx, &_unmodeled_eq_reason(), e);
+        return(Option(VcTerm).None);
+      });
+    });
     // V6 task 2: arithmetic/comparison over an OPAQUE type parameter is
-    // outside the abstract scope (only equality and pass-through are
-    // expressible) — fail the subset loudly instead of emitting an
-    // ill-typed SMT application.
+    // outside the abstract scope (only pass-through is expressible) — fail
+    // the subset loudly instead of emitting an ill-typed SMT application.
     if((op != VcOp.EqOp) && (op != VcOp.DistinctOp) && (op != VcOp.AndOp) && (op != VcOp.OrOp), {
       a_uninterp := match(_term_sort(&at), .Some(so) => match(so, Rc(.Uninterpreted(_)) => true, _ => false), .None => false);
       b_uninterp := match(_term_sort(&bt), .Some(so) => match(so, Rc(.Uninterpreted(_)) => true, _ => false), .None => false);
       if(a_uninterp || b_uninterp, {
-        _fail_subset(ctx, String.from("operation over an opaque type parameter (task 2 abstract scope: equality only)"), e);
+        _fail_subset(ctx, String.from("operation over an opaque type parameter (task 2 abstract scope: pass-through only)"), e);
         return(Option(VcTerm).None);
       });
     });
@@ -7783,10 +7788,8 @@ _call_term :: (
   if((head.* == "old") && (n == usize(1)) && ctx.call_pre.is_some(), {
     // Inside a callee's ensures at a CALL SITE (R1 slice 2): `old(e)` is
     // e over the pre-call bindings of the rebound arguments. Every other
-    // name is still bound to its pre-call term while the ensures are
-    // assumed (an open-frame callee's other lists are havocked only
-    // afterwards, `_frame_havoc_lists`), so its current binding IS its pre
-    // state.
+    // name keeps its pre-call term (D18: the frame of a call is its `&mut`
+    // arguments), so its current binding IS its pre state.
     oa_pre := args.get(usize(0)).cloned().unwrap();
     pre_map := ctx.call_pre.clone().unwrap();
     saved_pre_vars := ctx.vars.clone();
@@ -8763,7 +8766,7 @@ _cond_ite :: (fn(ctx : &mut VcCtx, at : &AstExpr, args : &ArrayList(AstExpr)) ->
         Rc(.FnCall(_, _, Rc(a2), _, _)) => a2.clone(),
         Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
       );
-      _scan_assigned_in(ctx, aa0.get(usize(1)).cloned().unwrap(), &mut phi_names);
+      _scan_assigned(&ctx.table, aa0.get(usize(1)).cloned().unwrap(), &mut phi_names);
     });
     ai0 = (ai0 + usize(1));
   });
@@ -9552,7 +9555,7 @@ _transparent_call_term :: (
     if(prior_reason.len() == usize(0), {
       g_transparent_reason = cond(
         (ctx.mutated_names.len() > saved_mut) => String.from("it changes an argument"),
-        (ctx.frame_effects > saved_effects) => String.from("it writes through a `&mut` argument or calls a callee whose frame is not checked"),
+        (ctx.frame_effects > saved_effects) => String.from("it writes through a `&mut` argument or calls a trait member"),
         (ctx.subset_error.is_some() && saved_err.is_none()) => match(
           &ctx.subset_error,
           .Some(se) => `its body is outside the verifier subset (${se.construct})`,
@@ -10353,21 +10356,6 @@ _callee_call_term :: (
   // dot-callee, not among the args; the callee's first param is `self`.
   // Align: the effective argument list is [receiver] ++ args (R1 slice 2).
   eff_args := _call_bound_args(e, &_method_effective_args(ctx, e, args, &callee_params), callee_params.len());
-  // The call-site FRAME (`_callee_frame_open`): a callee whose frame is
-  // not checked may change any list the caller holds, reached through
-  // state its contract cannot name.
-  frame_open := match(
-    _call_callee_value(&ctx.table, e),
-    .Some(cfv) => _callee_frame_open(&cfv, &ctx.table),
-    .None => true
-  );
-  if(frame_open && (ctx.label_depth > usize(0)), {
-    _fail_subset(ctx, String.from("a contract clause calls a callee whose frame is not checked (a runtime-mode, verify+ or unverified function may change any list)"), e);
-    return(Option(VcTerm).None);
-  });
-  if(frame_open, {
-    ctx.frame_effects = (ctx.frame_effects + usize(1));
-  });
   saved_names := ArrayList(String).new();
   saved_vals := ArrayList(Option(VcTerm)).new();
   arg_terms := ArrayList(VcTerm).new();
@@ -10427,8 +10415,6 @@ _callee_call_term :: (
     );
     pbi = (pbi + usize(1));
   });
-  saved_label_depth := ctx.label_depth;
-  ctx.label_depth = (saved_label_depth + usize(1));
   if((is_self_recursion || is_clique_recursion) && m_current.is_some(), {
     // SELF: my own measure re-evaluated over the rebound (actual)
     // bindings. MUTUAL: the CALLEE's measure over its rebound params —
@@ -10530,15 +10516,16 @@ _callee_call_term :: (
   // callee mutates (an RC handle: `push` writes through `self`): its name
   // is rebound to a fresh term, the callee's param is bound to that term
   // for the ensures, and `old(<param>)` reads the pre-call term
-  // (`ctx.call_pre`). A contract that never says `old(p)` promises no
-  // change to `p` and leaves it bound (the "old mentions modifies" rule;
-  // the standing gap is issues/questions/modifies-clause-for-callee-side-effects.md).
+  // (`ctx.call_pre`).
   //
-  // Two more arguments change at a call whatever the contract says: one
-  // written through a `&mut` parameter (any sort: the caller's `y` after
-  // `bump(&mut y)`), and, at an open-frame callee, every list argument
-  // (its post-call value is the one the ensures describes, whether or not
-  // a caller name is bound to it).
+  // DEFAULT_ON_VERIFICATION.D18: the frame of a call is its `&mut`
+  // arguments. One written through a `&mut` parameter changes whatever the
+  // contract says (any sort: the caller's `y` after `bump(&mut y)`). No
+  // other value the caller owns or borrows is rebound: a value has one
+  // owner, so a callee that did not receive it cannot reach it (a module-
+  // level global is not read by a walked body, a call through a function
+  // value is outside the subset, and `==` on an opaque value, whose `Eq`
+  // may read a cell, is outside it too).
   havoc_names := ArrayList(String).new();
   havoc_terms := ArrayList(VcTerm).new();
   pre_map := HashMap(String, VcTerm).new();
@@ -10570,8 +10557,7 @@ _callee_call_term :: (
           is_list := _list_sort_elem(&hsort).is_some();
           by_old := (is_list && (hnm.len() > usize(0)) && _contracts_mention_old_of(&reqs, &enss, hcp.clone()) && match(&hpre, Rc(.Var(_, _)) => true, _ => false));
           by_ref := (writes_through && (hnm.len() > usize(0)));
-          by_frame := (frame_open && _sort_holds_list(ctx, &hsort));
-          if(by_old || by_ref || by_frame, {
+          if(by_old || by_ref, {
             fresh_h := _next_fresh(ctx);
             hlabel := if(hnm.len() > usize(0), hnm.clone(), hcp.clone());
             hnew := Rc.new(VcTermNode.Var(name : `__yo_mut${fresh_h.to_string()}_${hlabel}`, sort : hsort));
@@ -10583,11 +10569,7 @@ _callee_call_term :: (
               if(by_ref, {
                 ctx.frame_effects = (ctx.frame_effects + usize(1));
               });
-              // A changed list parameter needs its own contract to relate
-              // it with `old` (`verify_function_body`). An open-frame call
-              // does not: every caller of this function sees its frame
-              // open as well.
-              if((by_old || by_ref) && is_list && !ctx.mutated_names.contains(hnm.clone()), {
+              if(is_list && !ctx.mutated_names.contains(hnm.clone()), {
                 ctx.mutated_names.push(hnm.clone());
               });
             });
@@ -10650,7 +10632,6 @@ _callee_call_term :: (
   });
   _record_callee_fact(ctx, e, &fid, &walk_base_fid, path_mark);
   ctx.call_pre = Option(HashMap(String, VcTerm)).None;
-  ctx.label_depth = saved_label_depth;
   // Restore the caller's bindings (a missing binding goes back to missing).
   (si : usize) = saved_names.len();
   while(si > usize(0), {
@@ -10695,9 +10676,6 @@ _callee_call_term :: (
       .None => ()
     );
     hri3 = (hri3 + usize(1));
-  });
-  if(frame_open, {
-    _frame_havoc_lists(ctx, &havoc_names);
   });
   // GENERATORS G15b: the generator this call returned, if its function has
   // `yields` clauses, under the call's fresh result term (read at once by
@@ -10792,9 +10770,9 @@ _observer_app_term :: (
 /// each `requires` with the member's parameters bound to the arguments,
 /// rebind every argument the member may write (a `&mut` parameter, the
 /// receiver included) to a fresh term, and assume each `ensures` over a fresh
-/// result bound to the member's return label. No implementation is read. The
-/// frame is open: an implementation is checked by its own `impl` tasks, and
-/// its frame by none (`_callee_frame_open`).
+/// result bound to the member's return label. No implementation is read;
+/// each is checked by its own `impl` tasks. The frame is the `&mut`
+/// arguments (D18).
 _bound_member_call_term :: (
   fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr), info : &ExprInfo, bm : &BoundMemberCall, cs : &CallsiteContracts)
   -> Option(VcTerm)
@@ -10818,10 +10796,6 @@ _bound_member_call_term :: (
     },
     .None => ()
   );
-  if(ctx.label_depth > usize(0), {
-    _fail_subset(ctx, String.from("a contract clause calls a callee whose frame is not checked (a runtime-mode, verify+ or unverified function may change any list)"), e);
-    return(Option(VcTerm).None);
-  });
   ctx.frame_effects = (ctx.frame_effects + usize(1));
   arg_terms := ArrayList(VcTerm).new();
   (i : usize) = usize(0);
@@ -10845,8 +10819,6 @@ _bound_member_call_term :: (
     ctx.vars.insert(cp.clone(), arg_terms.get(pbi).cloned().unwrap());
     pbi = (pbi + usize(1));
   });
-  saved_label_depth := ctx.label_depth;
-  ctx.label_depth = (saved_label_depth + usize(1));
   saved_phase := ctx.requires_phase;
   (ri : usize) = usize(0);
   while(ri < cs.reqs.len(), {
@@ -10859,9 +10831,9 @@ _bound_member_call_term :: (
     ri = (ri + usize(1));
   });
   // The arguments the member may write: a `&mut` parameter (the receiver of
-  // an operation that changes its handler) and every list, the frame being
-  // open. Each written name stands for a fresh term after the call; the
-  // clauses read the term before it through `old(...)`.
+  // an operation that changes its handler; D18). Each written name stands
+  // for a fresh term after the call; the clauses read the term before it
+  // through `old(...)`.
   havoc_names := ArrayList(String).new();
   havoc_terms := ArrayList(VcTerm).new();
   pre_map := HashMap(String, VcTerm).new();
@@ -10889,16 +10861,13 @@ _bound_member_call_term :: (
       .Some(asrt) => asrt,
       .None => match(typed_sort, .Some(ts) => ts, .None => _havoc_binding_sort(&hpre))
     );
-    if((writes_through && (hnm.len() > usize(0))) || _sort_holds_list(ctx, &hsort), {
+    if(writes_through && (hnm.len() > usize(0)), {
       fresh_h := _next_fresh(ctx);
-      hlabel := if(hnm.len() > usize(0), hnm.clone(), hcp.clone());
-      hnew := Rc.new(VcTermNode.Var(name : `__yo_mut${fresh_h.to_string()}_${hlabel}`, sort : hsort));
+      hnew := Rc.new(VcTermNode.Var(name : `__yo_mut${fresh_h.to_string()}_${hnm}`, sort : hsort));
       pre_map.insert(hcp.clone(), hpre);
       ctx.vars.insert(hcp.clone(), Rc.clone(hnew));
-      if(hnm.len() > usize(0), {
-        havoc_names.push(hnm.clone());
-        havoc_terms.push(hnew);
-      });
+      havoc_names.push(hnm.clone());
+      havoc_terms.push(hnew);
     });
     hvi = (hvi + usize(1));
   });
@@ -10936,7 +10905,6 @@ _bound_member_call_term :: (
     ei = (ei + usize(1));
   });
   ctx.call_pre = Option(HashMap(String, VcTerm)).None;
-  ctx.label_depth = saved_label_depth;
   (si : usize) = saved_names.len();
   while(si > usize(0), {
     si = (si - usize(1));
@@ -10957,7 +10925,6 @@ _bound_member_call_term :: (
     ctx.vars.insert(havoc_names.get(hri).cloned().unwrap(), havoc_terms.get(hri).cloned().unwrap());
     hri = (hri + usize(1));
   });
-  _frame_havoc_lists(ctx, &havoc_names);
   Option(VcTerm).Some(ret_var)
 });
 /// S2 of plans/backlog/DEFAULT_ON_VERIFICATION.md: record the facts a call
@@ -11869,26 +11836,6 @@ verify_function_body :: (fn(input : &VerifyFnInput) -> VcBodyResult)({
     Option(VcTerm).None,
     _expr_term(&mut ctx, &input.body)
   );
-  // R1 slice 2: a list-typed PARAMETER this body mutated (a `push` on it
-  // rebound the name) must be related to `old(<param>)` by the contract —
-  // a caller keeps its pre-call knowledge of any argument the contract
-  // never mentions with `old`, so a silent mutation would be unsound at
-  // every call site (issues/questions/modifies-clause-for-callee-side-effects.md).
-  (mpi : usize) = usize(0);
-  while(mpi < input.param_names.len(), {
-    match(
-      input.param_names.get(mpi).cloned(),
-      .Some(mpn) => if(ctx.mutated_names.contains(mpn.clone()) && !_contracts_mention_old_of(&input.requires_exprs, &input.ensures_exprs, mpn.clone()), {
-        _fail_subset(
-          &mut ctx,
-          `the body mutates parameter '${mpn}' (a call rebinds it) but no contract clause relates it to old(${mpn}) — write ensures(${mpn}.len() == ...old(${mpn}.len())...) so callers learn the change`,
-          &input.body
-        );
-      }),
-      .None => ()
-    );
-    mpi = (mpi + usize(1));
-  });
   // ArrayList is a reference type but the model gives each NAME its own
   // list value, so a mutation is sound only while no two live names can be
   // the same list: no local bound from an existing list, and no second
@@ -11953,33 +11900,6 @@ verify_function_body :: (fn(input : &VerifyFnInput) -> VcBodyResult)({
     value : body_val,
     error : replace(&mut ctx.subset_error, Option(VcSubsetError).None)
   )
-});
-// ---------------------------------------------------------------------------
-// The call-site FRAME: which callees may change state the caller holds
-// without naming it in their contract
-// (issues/fixed/2026-10-23-the-call-site-frame-misses-a-list-reached-through-a-refcell-global.md).
-// ---------------------------------------------------------------------------
-/// Driver prepass beside `register_recursion_cliques`: the batch's tasks,
-/// and a fresh verdict memo (the target set decides which bodies are
-/// verified, so a verdict never outlives its batch).
-register_frame_tasks :: (fn(tasks : &ArrayList(VerifyTask)) -> unit)({
-  g_frame_tasks.with_mut(m => m.clear());
-  g_frame_open_memo.with_mut(m => m.clear());
-  g_frame_in_progress.with_mut(xs => xs.clear());
-  g_frame_cycle_hit = false;
-  (ti : usize) = usize(0);
-  while(ti < tasks.len(), {
-    match(
-      tasks.get(ti).cloned(),
-      .Some(t) => {
-        fid_task := t.func_id.clone();
-        g_frame_tasks.with_mut({ fid_task, t }(m) => m.insert(fid_task, t));
-        ()
-      },
-      .None => ()
-    );
-    ti = (ti + usize(1));
-  });
 });
 /// The FuncVal a call node resolves to: the callee atom's ExprInfo value,
 /// else the method-callee side table keyed by the call — the two sources
@@ -12081,170 +12001,6 @@ _func_val_id :: (fn(v : &EvalValue) -> String)(
     _ => String.new()
   )
 );
-/// Does the call `e` (resolved to `fid`) go through the contracted-callee
-/// path of `_callee_call_term`: requires/ensures, a stashed generic
-/// instance, or a refined parameter?
-_call_is_contracted :: (fn(fid : &String, e : &AstExpr) -> bool)({
-  if((get_func_requires_exprs(fid.clone()).len() > usize(0)) || (get_func_ensures_exprs(fid.clone()).len() > usize(0)), {
-    return(true);
-  });
-  if(callsite_contracts_for(ast_expr_id(e).to_string()).is_some(), {
-    return(true);
-  });
-  preds := get_func_refined_params(
-    match(
-      specialized_base_of(fid.clone()),
-      .Some(b) => b,
-      .None => fid.clone()
-    ).clone()
-  );
-  (i : usize) = usize(0);
-  while(i < preds.len(), {
-    if(preds.get(i).cloned().unwrap().len() > usize(0), {
-      return(true);
-    });
-    i = (i + usize(1));
-  });
-  false
-});
-/// Is the FRAME of the callee `fv` open: may a call to it change a list the
-/// caller holds that its contract does not relate with `old(...)`? Every
-/// `ArrayList` is a reference, so a callee can reach the caller's list
-/// without receiving it (a second handle in a `RefCell` global), and no
-/// contract can say so.
-///
-/// Closed: a `logic` function or a `lemma` (erased at runtime); an `assumed()` contract (the
-/// author vouches that it is the whole truth, frame included —
-/// issues/questions/modifies-clause-for-callee-side-effects.md); and a
-/// function whose body THIS run verifies in `verify` mode (its task is in
-/// the batch, `register_frame_tasks`; a failure there fails the run) and
-/// that calls no contracted callee whose frame is open. Such a body cannot
-/// read a module-level global (the walk rejects it), its list parameters
-/// are checked against `old(...)` (`verify_function_body`), and a callee
-/// with no contract fails its walk unless it is spec-transparent (which an
-/// open call inside rules out), so a call is its only route to other state.
-///
-/// Open: everything else. A `runtime`-mode callee's contract is trusted
-/// but its frame is checked nowhere; `verify+` degrades an unverifiable
-/// body to runtime asserts; a verify-mode body this run does not verify (an
-/// imported file outside the targets, under `yo compile` too) is checked
-/// nowhere, whatever its pragma says.
-_callee_frame_open :: (fn(fv : &EvalValue, table : &ExprInfoTable) -> bool)({
-  fid := _func_val_id(fv);
-  if(fid.len() == usize(0), {
-    return(true);
-  });
-  base := match(specialized_base_of(fid.clone()), .Some(b) => b, .None => fid.clone());
-  if(is_erased_fn(fid.clone()) || is_erased_fn(base.clone()), {
-    return(false);
-  });
-  if(has_func_assumed_body(fid.clone()) || has_func_assumed_body(base.clone()), {
-    return(false);
-  });
-  match(
-    g_frame_open_memo.with({ &fid }(m) => m.get(fid.clone()).copied()),
-    .Some(memo) => {
-      return(memo);
-    },
-    .None => ()
-  );
-  if(g_frame_in_progress.with({ &fid }(xs) => xs.contains(fid.clone())), {
-    g_frame_cycle_hit = true;
-    return(false);
-  });
-  task := match(
-    g_frame_tasks.with({ &fid }(m) => m.get(fid).cloned()),
-    .Some(t) => Option(VerifyTask).Some(t),
-    .None => g_frame_tasks.with({ &base }(m) => m.get(base).cloned())
-  );
-  // Only a body THIS run verifies is checked: a verify-mode function in an
-  // imported file outside the targets (`yo compile` verifies the targets
-  // alone) is trusted like a runtime-mode one, whatever its pragma says.
-  tk := match(
-    task,
-    .Some(t0) => t0,
-    .None => {
-      fid_memo := fid.clone();
-      g_frame_open_memo.with_mut({ fid_memo }(m) => m.insert(fid_memo, true));
-      return(true);
-    }
-  );
-  body := Rc.clone(tk.body);
-  btable := tk.table.clone();
-  if((resolve_verify_mode(&tk.module_path) != "verify") || expr_info_table_get(&btable, ast_expr_id(&body)).is_none(), {
-    fid_memo := fid.clone();
-    g_frame_open_memo.with_mut({ fid_memo }(m) => m.insert(fid_memo, true));
-    return(true);
-  });
-  saved_hit := g_frame_cycle_hit;
-  g_frame_cycle_hit = false;
-  fid_push := fid.clone();
-  g_frame_in_progress.with_mut({ fid_push }(xs) => xs.push(fid_push));
-  open := _frame_scan_open(&btable, &body);
-  _ := g_frame_in_progress.with_mut(xs => xs.pop());
-  outermost := (g_frame_in_progress.with(_c_len_3) == usize(0));
-  if(open || !g_frame_cycle_hit || outermost, {
-    fid_memo := fid.clone();
-    g_frame_open_memo.with_mut({ fid_memo, open }(m) => m.insert(fid_memo, open));
-  });
-  g_frame_cycle_hit = (!outermost && (saved_hit || g_frame_cycle_hit));
-  open
-});
-/// Does `e` contain a call to a contracted callee whose frame is open?
-/// Follows lowerings (the walk sees the lowering) and both the
-/// callee and the argument positions.
-_frame_scan_open :: (fn(table : &ExprInfoTable, e : &AstExpr) -> bool)({
-  f := match(
-    e,
-    Rc(.FnCall(_, f0, _, _, _)) => Rc.clone(f0.*),
-    Rc(.Atom(_, _)) => {
-      return(false);
-    }
-  );
-  fargs := match(
-    e,
-    Rc(.FnCall(_, _, Rc(fa), _, _)) => fa.clone(),
-    Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
-  );
-  expanded := match(
-    expr_info_table_get(table, ast_expr_id(e)),
-    .Some(ei) => expr_info_lowered_to(&ei),
-    .None => Option(AstExpr).None
-  );
-  match(
-    expanded,
-    .Some(xp) => {
-      return(_frame_scan_open(table, &xp));
-    },
-    .None => ()
-  );
-  if(_call_frame_open(table, e), {
-    return(true);
-  });
-  if(_frame_scan_open(table, &f), {
-    return(true);
-  });
-  (i : usize) = usize(0);
-  while(i < fargs.len(), {
-    a := fargs.get(i).cloned().unwrap();
-    if(_frame_scan_open(table, &a), {
-      return(true);
-    });
-    i = (i + usize(1));
-  });
-  false
-});
-/// Is `e` a call to a contracted callee whose frame is open?
-_call_frame_open :: (fn(table : &ExprInfoTable, e : &AstExpr) -> bool)(
-  match(
-    _call_callee_value(table, e),
-    .Some(cv) => {
-      cfid := _func_val_id(&cv);
-      (cfid.len() > usize(0)) && _call_is_contracted(&cfid, e) && _callee_frame_open(&cv, table)
-    },
-    .None => false
-  )
-);
 /// Is parameter `i` of `fid` declared `&mut T` (the callee may write it)?
 _callee_param_is_mut_ref :: (fn(fid : &String, i : usize) -> bool)(
   match(
@@ -12253,84 +12009,6 @@ _callee_param_is_mut_ref :: (fn(fid : &String, i : usize) -> bool)(
     _ => false
   )
 );
-/// Can a value of `s` change when an open-frame callee runs: a list (a
-/// reference), a value enum or fixed array holding one, or a generic
-/// parameter's uninterpreted sort (an instance may be a list)? Integers,
-/// bools and the ghost carriers (sequences, sets) are values.
-_sort_holds_list :: (fn(ctx : &VcCtx, s : &VcSort) -> bool)(
-  match(
-    s,
-    Rc(.DataS(dn)) => cond(
-      _list_sort_elem(s).is_some() => true,
-      true => {
-        (holds : bool) = false;
-        own := dn.clone();
-        (di : usize) = usize(0);
-        while((di < ctx.datatypes.len()) && !holds, {
-          entry := ctx.datatypes.get(di).cloned().unwrap();
-          if(entry.starts_with(`${own}|`), {
-            // Constructor names start with the datatype's own name; any
-            // other datatype named in the entry is a field's sort.
-            parts := entry.split(&own);
-            (pi : usize) = usize(0);
-            while(pi < parts.len(), {
-              part := parts.get(pi).cloned().unwrap();
-              if(part.contains("List_") || part.contains("__yo_d"), {
-                holds = true;
-              });
-              pi = (pi + usize(1));
-            });
-          });
-          di = (di + usize(1));
-        });
-        holds
-      }
-    ),
-    Rc(.ArrS(elem, _)) => _sort_holds_list(ctx, &elem.*),
-    Rc(.Uninterpreted(_)) => true,
-    _ => false
-  )
-);
-/// After a call to an open-frame callee: every name whose value could have
-/// changed (`_sort_holds_list`) is rebound to a fresh unconstrained
-/// constant, except `keep` (the arguments the callee's ensures already
-/// describe at their post-call terms). Walk temporaries (`__`) and the
-/// entry snapshot `old(...)` reads are left alone.
-_frame_havoc_lists :: (fn(ctx : &mut VcCtx, keep : &ArrayList(String)) -> unit)({
-  names := ArrayList(String).new();
-  ki := ctx.vars.keys().cloned().collect(ArrayList(String)).into_iter();
-  (go : bool) = true;
-  while(go, {
-    match(
-      ki.next(),
-      .Some(k) => {
-        names.push(k.clone());
-      },
-      .None => {
-        go = false;
-      }
-    );
-  });
-  fresh_n := _next_fresh(ctx);
-  (ni : usize) = usize(0);
-  while(ni < names.len(), {
-    nm := names.get(ni).cloned().unwrap();
-    if(!nm.starts_with("__") && !keep.contains(nm.clone()), {
-      match(
-        ctx.vars.get(nm.clone()).cloned(),
-        .Some(cur) => {
-          srt := _binding_sort(ctx, &nm, &cur);
-          if(_sort_holds_list(ctx, &srt), {
-            ctx.vars.insert(nm.clone(), Rc.new(VcTermNode.Var(name : `__yo_frame${fresh_n.to_string()}_${nm.clone()}`, sort : srt)));
-            ()
-          });
-        },
-        .None => ()
-      );
-    });
-    ni = (ni + usize(1));
-  });
-});
 export(
   _pointer_width,
   GuardSite,
@@ -12346,6 +12024,5 @@ export(
   ensures_clause_names_an_output,
   ensures_clause_restates_body,
   register_recursion_cliques,
-  register_frame_tasks,
   unwalked_call_without_check
 );
