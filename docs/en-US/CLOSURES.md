@@ -155,9 +155,11 @@ count := i32(0);
   rest. A `&mut` capture makes the closure neither, and
   `where(T <: Copy)` rejects a closure that is not `Copy` (E0602).
 - **Borrowed places are frozen while the closure lives**: no access to a
-  `&mut`-captured place, no write or move of a `&`-captured one (E0910). A
-  closure lives until the end of its binding's scope, so put
-  the closure and its calls in a block when the place is needed afterwards.
+  `&mut`-captured place, no write or move of a `&`-captured one (E0911). A
+  bound capture-list closure's borrow captures are ordinary loans of the
+  binding: each lasts from the binding to the closure's last use (its last
+  call), or to the end of its scope when the capture record's type reaches a
+  `Drop` that reads the root.
 - **Call arguments are exclusive.** A closure that holds a `&mut` capture is
   lent exclusively, so a call may not also pass anything that reaches the
   borrowed place, the receiver and a called closure included (E0910):
