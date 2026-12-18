@@ -274,6 +274,37 @@ destroy_one :: (fn(slot : *String) -> unit)({
 
 Its body is the intrinsic `__yo_drop_in_place(p)`, which std keeps internal. Like a dereference, it is a compile error in a file without the pragma: on a field (`__yo_drop_in_place(addr_of(h.xs))`) it would leave the field readable after its buffer is freed. The drop the compiler inserts where an owner's life ends has no source spelling at all.
 
+### Writing through a shared borrow: `UnsafeCell`
+
+A value reached through a `&` is read-only. The one exception is the payload of the prelude's `UnsafeCell(T)`, Rust's `UnsafeCell<T>`. Every type whose `self : &Self` methods change its own state (`Cell`, `RefCell`, `Mutex`) holds one. A write through a `&` path that does not pass through an `UnsafeCell` is undefined behavior. `c.get()` hands out a `*T` to the payload, `UnsafeCell(T).raw_get(p)` does the same from a `*UnsafeCell(T)`, and `get_mut()` and `into_inner()` need no unsafe code:
+
+```yo
+pragma(Pragma.AllowUnsafe);
+{ assert } :: import("std/assert");
+
+Counter :: struct(_n : UnsafeCell(i32));
+impl(
+  Counter,
+  bump : (fn(self : &Self) -> unit)({
+    p := self._n.get();
+    // SAFETY: a `Counter` is not `Sync` (its `UnsafeCell` is not), and no
+    // reference to the count is handed out.
+    unsafe(consume(p.* = (p.* + i32(1))));
+  }),
+  count : (fn(self : &Self) -> i32)(unsafe(self._n.get().*))
+);
+
+main :: (fn() -> unit)({
+  c := Counter(_n : UnsafeCell.new(i32(0)));
+  c.bump();
+  c.bump();
+  assert(c.count() == i32(2), "both writes reached `c`");
+});
+export(main);
+```
+
+The compiler knows interior mutability by this type alone, wherever it stands: in a field, a variant payload, an array element or a `Box`. A `&T` of a type that holds an `UnsafeCell` in its own storage is passed as the caller's address, so `get` reaches the caller's cell. An `UnsafeCell` is not `Sync`, so a type holding one is shared across threads only by declaring `impl(T, Sync())` for its own synchronization. Its payload may not hold a reference (E0909).
+
 ## `// SAFETY:` Comments
 
 When you write `unsafe(...)`, you're claiming a specific contract holds. Document it:
