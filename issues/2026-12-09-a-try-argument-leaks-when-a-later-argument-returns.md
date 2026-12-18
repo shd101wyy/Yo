@@ -5,7 +5,7 @@ then the second `try` returns its `Err`: nothing drops the temporary (LeakSaniti
 the first value). The same holds for a plain call, `two(try(f()), try(g()))`. A bounded leak on the error path only,
 with no use-after-free or double free. Pre-existing: a develop `222ebd066`-era stage-1 leaks the same way.
 
-Found 2026-12-09 by the RM-3 lane (`plans/backlog/REMOVE_MACROS.md`): the written `FromJson` impls that replace
+Found 2026-12-09 by the RM-3 lane (`plans/reference/REMOVE_MACROS.md`): the written `FromJson` impls that replace
 the JSON derive rules decoded every field inside the constructor call, and `tests/encoding/json.test.yo`'s "a
 written decode of a missing field errors" failed its leak check. The test now binds each field first.
 

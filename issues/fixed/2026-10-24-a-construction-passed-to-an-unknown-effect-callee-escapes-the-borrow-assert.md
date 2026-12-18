@@ -7,7 +7,7 @@ gets no entry invalidation assert. Called through a second handle inside a
 borrowed `for(&mut bag, …)`, the callee's push reallocates the walked buffer
 and the loop writes through a dangling element pointer.
 
-**Not a `ctl`/`unwind` issue** (VERDICTS-96 §5): "effect" here is the callee's mutation summary (its mask is `all`), not a handler; the doc never involves `unwind`. It was unaffected by the deletion of the mechanism ([`plans/backlog/ERRORS_AS_VALUES.md`](../../plans/backlog/ERRORS_AS_VALUES.md)).
+**Not a `ctl`/`unwind` issue** (VERDICTS-96 §5): "effect" here is the callee's mutation summary (its mask is `all`), not a handler; the doc never involves `unwind`. It was unaffected by the deletion of the mechanism ([`plans/reference/ERRORS_AS_VALUES.md`](../../plans/reference/ERRORS_AS_VALUES.md)).
 
 **Status:** FIXED 2026-12-01 (v0.2.83, branch `v0283/borrow-s1-cluster`); see "Today's form" and "Fix" below. **Found:** 2026-10-24 while reviewing
 `issues/fixed/2026-10-23-a-read-only-method-iterating-a-value-field-asserts-its-receiver-unborrowed.md`.

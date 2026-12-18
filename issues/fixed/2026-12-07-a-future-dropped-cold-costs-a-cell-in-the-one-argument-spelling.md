@@ -10,7 +10,7 @@ two-argument spelling (they still compile in v0.2.85), so the battery stays
 green and the four tests keep guarding the spelling that works; the fix is
 what lets the sweep take them.
 
-E-6a (`plans/backlog/ERRORS_AS_VALUES.md` §3) says both spellings are
+E-6a (`plans/reference/ERRORS_AS_VALUES.md` §3) says both spellings are
 accepted and mean the same thing: `Future(T)` is the row `Io`, and
 `io.await(f)` takes the receiver as its bundle. They did not behave the same.
 

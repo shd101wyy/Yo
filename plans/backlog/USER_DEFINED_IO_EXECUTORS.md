@@ -70,7 +70,7 @@ executor of §7),
 [`ALLOCATION_FREE_ASYNC`](ALLOCATION_FREE_ASYNC.md) (frames, `BoxFuture`,
 `io.spawn_scoped`, the guard rails of §4),
 [`THREAD_POOL_OWNED_WORKERS_AND_SHARED_QUEUE`](../reference/THREAD_POOL_OWNED_WORKERS_AND_SHARED_QUEUE.md)
-(the pool), [`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md) (E-6, the effect row),
+(the pool), [`ERRORS_AS_VALUES`](../reference/ERRORS_AS_VALUES.md) (E-6, the effect row),
 [`PARALLELISM_RULES`](../reference/PARALLELISM_RULES.md) (D6, D7),
 [`NO_LIBC_BY_DEFAULT`](NO_LIBC_BY_DEFAULT.md) (freestanding targets).
 

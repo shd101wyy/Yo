@@ -64,7 +64,7 @@ A candidate survives only if it passes all four:
 | rust-analyzer: completion, go-to-definition, hover, references, rename, symbols, folding, signature help, diagnostics | present | `src/lsp/` |
 | `cargo miri` / sanitizers | `--sanitize address\|thread\|undefined\|leak` | `src/main.yo` |
 | `#[must_use]` | planned as ATS A2 | `plans/archive/ATS_LESSONS_BEYOND_INDEXED_TYPES.md` §A2 |
-| `?` | the `try(expr)` builtin over `Result` and `Option` (v0.2.83) | `BF_TRY` in `src/expr.yo`, `plans/backlog/ERRORS_AS_VALUES.md` |
+| `?` | the `try(expr)` builtin over `Result` and `Option` (v0.2.83) | `BF_TRY` in `src/expr.yo`, `plans/reference/ERRORS_AS_VALUES.md` |
 | `let … else` | not needed: `x := match(opt, .Some(v) => v, .None => return(…));` is the idiom; add it to the cheatsheet, not the language | — |
 
 Two things Yo has that Rust does not, so the comparison is not one-way:
@@ -149,7 +149,7 @@ token names.
 ### L7. `matches(x, pattern)` as a prelude macro
 
 **Yo today.** `match(x, p => true, _ => false)` by hand. Prelude macros
-are free to call (`plans/reference/MACRO_POLICY.md`), and `if` is already
+are free to call (`plans/archive/MACRO_POLICY.md`), and `if` is already
 one.
 
 **Verdict: adopt now;** a five-line prelude macro with a guard form

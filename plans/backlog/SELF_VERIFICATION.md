@@ -2,6 +2,8 @@
 
 > **Amended 2026-12-11 ([`VERDICTS-111`](../verdicts/VERDICTS-111-proved-by-default.md)):** the ladder is the `src/` lane of [`PROVED_BY_DEFAULT`](PROVED_BY_DEFAULT.md); M3 and M4 are its gate PD3. D1 is replaced by RV-1's count per module, and L8 is PD4a's lever.
 
+> **Trued 2026-12-16:** no longer waiting for VBD, which closed in v0.2.82. Lever L1 landed in v0.2.88 (#2448: `str` and `String` are in the subset). The ladder is now [`PROVED_BY_DEFAULT`](PROVED_BY_DEFAULT.md)'s `src/` lane (the amendment above).
+
 > **Trued 2026-11-07 (plans audit after VBD):** Status: ACTIVE, waiting for VBD to finish (v0.2.79). Updated 2026-11-07: M0 landed (verify-src sweep, ratchet, required CI job); M1 (the semantic kernel) is next. The pre-VBD census and baseline are re-recorded after the v0.2.77 parser drop, and D2 is restated for value-typed EvalContext/Environment (#1813).
 
 **ACTIVE 2026-09-18; amended 2026-10-18; rewritten 2026-10-26 for the
@@ -181,7 +183,7 @@ its explicit clones (`VALUES_BY_DEFAULT.md` V2c/V5; the B4 sweep):
 | 43.8% | `AstExpr` / `ExprInfo` / `TypeValue` / `EvalValue` — post-V5 explicit-clone `Rc` trees | **datatypes, with the immutability guaranteed by TYPE** (decision 46: `Rc` is read-only through every handle) — lever L3, whose syntactic discipline check is deleted |
 | 20.1% | `ArrayList` / `HashMap` / `HashSet` — post-V2b VALUES over raw buffers | collections through their std contracts — lever L4, whose aliasing exclusion becomes unrepresentable in owned code (decision 42) |
 | 14.0% | `EvalContext` / `Environment` (mutated in place at 646 pre-VBD sites) | the mutable-place model — lever L6. Whether each shape lands as `&mut` paths (in the subset through the alias model) or behind `RefCell` (outside it) is decided by the post-V5 census |
-| 13.7% | `Exception` (1,413 `exn.throw` sites) | none after E-4 of [`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md): the parameter is deleted and the failure is a `Result`, an ordinary datatype. Lever L2 is withdrawn |
+| 13.7% | `Exception` (1,413 `exn.throw` sites) | none after E-4 of [`ERRORS_AS_VALUES`](../reference/ERRORS_AS_VALUES.md): the parameter is deleted and the failure is a `Result`, an ordinary datatype. Lever L2 is withdrawn |
 | 4.6% | `Io` | not verified, by design (effects are the frame rule) |
 | 2.9% / 0.6% | `&T`/`&mut T` params / closures | `&T`/`&mut T` are IN the subset as root-alias places (decision 43's verifier rule); closures stay out |
 
@@ -418,7 +420,7 @@ new `ok`-with-obligations count in its PR description.
   30 functions) and `while` loops without an invariant (4); contracts on the
   std string methods are what L1 leaves to L4.
 - **L2 Exceptions as exit paths — WITHDRAWN 2026-11-28** (VERDICTS-96): `ctl`
-  and `unwind` are deleted and errors become values ([`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md)); E-4
+  and `unwind` are deleted and errors become values ([`ERRORS_AS_VALUES`](../reference/ERRORS_AS_VALUES.md)); E-4
   removes the `Exception` parameter from `src/`, and E-1v makes an early
   `return` (what `try` produces) an exit path. The lever as it was written:
   `exn.throw(e)` is an abnormal exit:

@@ -1,6 +1,8 @@
 # Macro and Iso removal — comptime-only metaprogramming, Rust's thread rule
 
-> **Part C superseded 2026-12-06:** [`REMOVE_MACROS`](REMOVE_MACROS.md) (adopted) replaces C1–C4 and C6 and also deletes the quote layer that C2 would have kept. Read Part C as history; the live plan is that document.
+> **Archived 2026-12-16 (closed; [`REMOVE_MACROS`](../reference/REMOVE_MACROS.md) RM-5).** Parts A and B landed in the VBD campaign (Part A #1530; B1 #1727, B2 #1578, B3 #1527, B4 #1513; C5's fixture deletion #1569). Part C never landed: [`REMOVE_MACROS`](../reference/REMOVE_MACROS.md) superseded it and deleted macro definitions (RM-1, v0.2.85) and the quote layer (RM-3, v0.2.87). That plan is the live design; read this one as the record.
+
+> **Part C superseded 2026-12-06:** [`REMOVE_MACROS`](../reference/REMOVE_MACROS.md) (adopted) replaces C1–C4 and C6 and also deletes the quote layer that C2 would have kept. Read Part C as history; the live plan is that document.
 
 > **Checked 2026-12-01 against develop `ea75d4b03` (VBD close-out):** Part C has not landed. `Pragma.AllowMacroDef` is still in `std/prelude.yo` (:86, used at :130), `is_macro_def_capable_file` and the macro dispatch are still in `src/evaluator/types/function.yo`, and E0010 is now `E_COMPOUND_ASSIGNMENT`, so C1 needs another code. The doc stays in `backlog/` as the plan for that work.
 
@@ -11,7 +13,7 @@ the VBD campaign (see "Schedule" at the end). **Part A pulled forward to
 v0.2.68 (maintainer, 2026-10-21)**: see "Part A moves to v0.2.68" in §0.2. This is the decision record and
 campaign for two maintainer decisions of 2026-10-20, both approved:
 
-1. **Delete the macro layer.** Reverses `plans/reference/MACRO_POLICY.md`
+1. **Delete the macro layer.** Reverses `plans/archive/MACRO_POLICY.md`
    (2026-08-21, "keep, gate, shrink the expansion tax").
 2. **Delete the builtin `Iso(T)` and `^v`.** Supersedes the `Iso` carve-outs in
    `plans/archive/VALUES_BY_DEFAULT.md` §3.6/§3.8 (:631, :695) and the "Iso stays —
@@ -262,7 +264,7 @@ doesn't work yet").
 
 The authoritative census is the grep gate, not this list:
 
-    git grep -InP '\bIso\b|IsoT\b|is_iso_type|__yo_iso|iso_types|IsoTypeInfo|isolating|BK_ISO|BF_YO_ISO|\bt_iso\b|\bTIso\b|IsoValueResult|\bIsolation\b|BF_YO_VAR_|__yo_var_|\^v\b' -- ':!plans/archive' ':!plans/handover' ':!issues/fixed' ':!issues/retired' ':!issues/repros' ':!issues/patches' ':!plans/backlog/MACRO_AND_ISO_REMOVAL.md'
+    git grep -InP '\bIso\b|IsoT\b|is_iso_type|__yo_iso|iso_types|IsoTypeInfo|isolating|BK_ISO|BF_YO_ISO|\bt_iso\b|\bTIso\b|IsoValueResult|\bIsolation\b|BF_YO_VAR_|__yo_var_|\^v\b' -- ':!plans/archive' ':!plans/handover' ':!issues/fixed' ':!issues/retired' ':!issues/repros' ':!issues/patches' ':!plans/archive/MACRO_AND_ISO_REMOVAL.md'
 
 (Amended when Part A landed, 2026-10-21: `-I` skips the binary logos, and
 `issues/repros/` and `issues/patches/` are historical files of the fixed Iso
@@ -409,7 +411,7 @@ before the PR is opened.
     the Rust-rule statement and a `Rc.try_unwrap` pointer.
   - `plans/reference/PARALLELISM_RULES.md`: **retire D2 in place** (:97-124)
     with a banner ("RETIRED <date>: `Iso` deleted, see
-    `plans/backlog/MACRO_AND_ISO_REMOVAL.md`"); delete only D9's Iso bullet
+    `plans/archive/MACRO_AND_ISO_REMOVAL.md`"); delete only D9's Iso bullet
     (:201-205) and D10's Iso sentence (:38-39). **No renumbering**: D-numbers
     are cited across the tree (`git grep -w D9` alone has ~150 hits, and
     code comments such as `src/evaluator/calls/closure_type.yo:329` say

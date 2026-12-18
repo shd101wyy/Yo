@@ -3,7 +3,7 @@
 **Severity:** S2 — a valid program is rejected: in a function with an `ensures`, a bare variant (`.Ok(...)`) at the tail of a block body, or in an arm of a `cond` or `match` body, is "Failed to infer enum variant type". Without the `ensures` it is accepted, and `yo verify` accepts the same function.
 
 - Filed: 2026-11-28, finding F10 of VERDICTS-96 (Fable 5.2, §9), with its probes `v10`, `v10b` and `v10c`.
-- Status: fixed 2026-11-30 by E-0b of [`plans/backlog/ERRORS_AS_VALUES.md`](../../plans/backlog/ERRORS_AS_VALUES.md) (v0.2.82), which rewrites the same contract wrapper.
+- Status: fixed 2026-11-30 by E-0b of [`plans/reference/ERRORS_AS_VALUES.md`](../../plans/reference/ERRORS_AS_VALUES.md) (v0.2.82), which rewrites the same contract wrapper.
 
 ## Reproducer
 
