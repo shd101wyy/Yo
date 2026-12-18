@@ -151,6 +151,24 @@ _field_origin_error :: (fn(field_ty : &TypeValue, ctx : &EvalContext) -> Option(
   });
   Option(Option(_ProjRootError)).Some(Option(_ProjRootError).None)
 });
+/// A local reference binding that borrows no place of this frame, under a
+/// SPELLED result origin: its type's origin names where it points (the
+/// `&mut` field of a destructured by-value holder, `{ _map, _key } := self`
+/// with `_map : &mut(HashMap(K, V), p)`; Rust's `let Self { map, key } =
+/// self`), so it is judged as `self._map.*` is (`_field_origin_error`): the
+/// result's origin must list the names. `.None` when the binding's type is no
+/// reference spelling an origin or the result's origin is elided (the caller
+/// keeps its E0912); `.Some(.None)` when the result lists them.
+_spelled_reference_binding_error :: (fn(v : &Variable, ctx : &EvalContext) -> Option(Option(_ProjRootError)))({
+  if(!match(_enclosing_fn_type(ctx), .Some(sr_ft) => fn_result_origin_names(&sr_ft).is_some(), .None => false), {
+    return(Option(Option(_ProjRootError)).None);
+  });
+  sr_ty := variable_slot_type(v);
+  if(!match(&sr_ty, Rc(.Reference(_, _, _)) => true, _ => false), {
+    return(Option(Option(_ProjRootError)).None);
+  });
+  _field_origin_error(&sr_ty, ctx)
+});
 /// The enclosing body's parameter names as written: a closure's own (its
 /// body context's `FuncValData.params`), which may differ from its expected
 /// `Fn` slot's labels; otherwise (a named function's body context carries
@@ -252,6 +270,15 @@ _projection_root_name_error :: (fn(name : &String, is_mut : bool, env : &Environ
       // that place must be rooted at this projection's own borrow
       // parameters (`return(r)`, `&r.*`).
       (!v.*.is_parameter() && (!v.*.is_compile_time_only() && local_borrow_info_of_variable(&v).is_some())) => _local_borrow_root_error(name, &v, is_mut, env, ctx),
+      // A reference binding that borrows no place of this frame (no local
+      // borrow tracks it) and whose type spells its origin: the field of a
+      // destructured by-value holder (`{ _map, _key } := self`), judged as
+      // that field is (`_spelled_reference_binding_error`).
+      (!v.*.is_parameter() && (!v.*.is_compile_time_only() && (!v.*.is_module_level() && _spelled_reference_binding_error(&v, ctx).is_some()))) => match(
+        _spelled_reference_binding_error(&v, ctx),
+        .Some(sr_err) => sr_err,
+        .None => Option(_ProjRootError).None
+      ),
       (!v.*.is_parameter() || v.*.is_compile_time_only() || !(v.*.is_ref() || v.*.is_imm_borrow())) => _proj_err(
         `A projection yields a place reached from one of its \`&\`/\`&mut\` parameters, and \`${name}\` is ${cond(v.*.is_parameter() => "a by-value parameter", v.*.is_module_level() => "a module-level binding", true => "a local")}: its storage ends with the call.`,
         if(v.*.is_module_level(), Option(&(str, static)).None, Option(&(str, static)).Some(E_LOCAL_BORROW_ESCAPES))
@@ -360,15 +387,8 @@ _local_borrow_root_error :: (fn(name : &String, v : &Variable, is_mut : bool, en
     // `_map : &mut(HashMap(K, V), p)`; Rust's `let Self { map, key } = self`)
     // refers into the places that origin names, as the holder's field did:
     // the result's spelled origin must list them, as for `self._map.*`
-    // (`_field_origin_error`). Only a SPELLED result origin judges it: an
-    // elided one names no origin to compare with.
-    if(match(_enclosing_fn_type(ctx), .Some(lb_ft) => fn_result_origin_names(&lb_ft).is_some(), .None => false), {
-      match(
-        _field_origin_error(&variable_slot_type(v), ctx),
-        .Some(fo_err) => return(fo_err),
-        .None => ()
-      );
-    });
+    // (`_field_origin_error`).
+    match(_spelled_reference_binding_error(v, ctx), .Some(fo_err) => return(fo_err), .None => ());
     return(_proj_err(`A projection yields a place reached from one of its \`&\`/\`&mut\` parameters, and \`${name}\` is a local: its storage ends with the call.`, Option(&(str, static)).Some(E_LOCAL_BORROW_ESCAPES)));
   });
   Option(_ProjRootError).None
