@@ -1,0 +1,22 @@
+// expect: E0912
+// A GENERIC constructor's holder (`view(r : &V) -> View(V, r)`) of a local, returned: the result
+// type spells `r` beside the binder `V`, so it holds the loan of `s`, a local whose storage ends
+// with `dangle`. Before the fix the binder's mode overrode the spelled origin, the holder held
+// nothing, and the return was accepted: stack-use-after-scope
+// (issues/fixed/2026-12-18-a-generic-constructors-holder-freezes-nothing-when-its-result-holds-a-binder.md).
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+long :: (fn() -> String)(String.from("0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz"));
+View :: (fn(comptime(V) : Type, comptime(p) : Origin) -> comptime(Type))(struct(_r : &(V, p)));
+impl(generic(V : Type, p : Origin), View(V, p), get : (fn(self : &Self) -> &(V, p))(&self._r.*));
+view :: (fn(generic(V : Type), r : &V) -> View(V, r))(View(V, r)(_r : r));
+dangle :: (fn(t : &String) -> View(String, t))({
+  s := long();
+  view(&s)
+});
+main :: (fn() -> unit)({
+  t := long();
+  v := dangle(&t);
+  println(`OUT: ${v.get().clone()}`);
+});
+export(main);
