@@ -1,16 +1,16 @@
-# Composable effects in the Effect-TS sense: a future of a `Result`, a union for the failures, bounds for the requirements
+# Composable effects in the Effect-TS sense: a future of a `Result`, a declared enum for the failures, bounds for the requirements
 
-**Status:** BACKLOG — research/design (Fable, 2026-12-18); nothing adopted until the maintainer decides. Written at the maintainer's request: "I mean completely composable effects like in effect-ts. Is that possible to do? Can we ask Fable to audit that and make a backlog design doc? Also including the code examples and syntaxes." The maintainer added one constraint the same day, and this document treats it as a requirement, not a weight: "Let's make sure it won't break our verification. That's the bottom line."
+**Status:** BACKLOG — research/design (Fable, 2026-12-18); nothing adopted until the maintainer decides, except the error channel (next paragraph). Written at the maintainer's request: "I mean completely composable effects like in effect-ts. Is that possible to do? Can we ask Fable to audit that and make a backlog design doc? Also including the code examples and syntaxes." The maintainer added one constraint the same day, and this document treats it as a requirement, not a weight: "Let's make sure it won't break our verification. That's the bottom line."
 
-Touches: ERRORS_AS_VALUES.error-types, VERDICTS-103
+**Decided 2026-12-18 (maintainer, on the ruling VERDICTS-UNION-VS-ENUM, Fable 5.2): the error channel is a declared enum. Yo gets no union type former, `A | B`.** The ruling is recorded in §3.2, and its row is `COMPOSABLE_EFFECTS.error-channel-is-a-declared-enum`. It reverses this document's first draft, which proposed closed union types as piece CE-2. Everything else here is undecided.
 
 **The target.** [Effect](https://effect.website) (Effect-TS): `Effect<A, E, R>`, a lazy description of a program with a typed success `A`, a typed error channel `E` that unions when two effects compose, and a typed requirements channel `R`; services and layers; fibers with interruption; scopes; schedules; streams; a test clock. It is a different target from the one the coordinator's audit of the same day covered (deep handlers in the Koka and OCaml 5 sense): Effect has no handler that receives a continuation. It is a typed, lazy, fiber-based runtime.
 
 **Fact base.** Yo: `origin/develop` `f40e838006` and the released v0.2.90 (`yo 0.2.90`, its bundled std, Z3 5.1.0). Effect: the v3 pages of effect.website read on 2026-12-18 (services, layers, expected errors, retrying, timing out, basic concurrency, scope) and the reading recorded in [`EFFECT_TS_ADOPTION_CANDIDATES`](EFFECT_TS_ADOPTION_CANDIDATES.md), which this document builds on and does not repeat. Silk: [`SILK_ADOPTION_CANDIDATES`](SILK_ADOPTION_CANDIDATES.md), whose measured objections are used in §7.
 
-**Evidence labels.** **measured**: a probe run today with the released v0.2.90 (31 files in the author's scratch directory `fable-effects-probes/`, with a `RESULTS.txt`; the sources are not in the tree; the table is at the end). **read**: from a plan, the source or a documentation page. **recalled**: from memory, not re-checked today. *Judgment* marks an assessment. No stage-1 compiler was built: every "today" claim is about the released v0.2.90.
+**Evidence labels.** **measured**: a probe run today with the released v0.2.90 (35 files in the author's scratch directory `fable-effects-probes/`, with a `RESULTS.txt`; the sources are not in the tree; the table is at the end). **read**: from a plan, the source or a documentation page. **recalled**: from memory, not re-checked today. *Judgment* marks an assessment. No stage-1 compiler was built: every "today" claim is about the released v0.2.90.
 
-**Rulings this design keeps.** `ERRORS_AS_VALUES.no-handlers`, `.try`, `.future-no-row`, `.ensures-every-return` and `.panic-ends-the-process`; [`VERDICTS-96`](../verdicts/VERDICTS-96.md) (one kind of exit); [`LEXICAL_HANDLERS`](LEXICAL_HANDLERS.md) M1–M8 and D1–D13; [`GENERATORS`](GENERATORS.md) §0; [`USER_DEFINED_IO_EXECUTORS`](USER_DEFINED_IO_EXECUTORS.md) D9; the generic contract model ([`GENERIC_CONTRACT_MODEL`](GENERIC_CONTRACT_MODEL.md)); `DEFAULT_ON_VERIFICATION` D10, D17 and the frame rule D18 (ruled 2026-12-18 for S6a: "the frame of a call is its `&mut` arguments"; it lands with S6a and is not a row on develop yet). It proposes to amend two rows, named in the `Touches:` line and in §7.
+**Rulings this design keeps.** `ERRORS_AS_VALUES.no-handlers`, `.try`, `.future-no-row`, `.ensures-every-return` and `.panic-ends-the-process`; [`VERDICTS-96`](../verdicts/VERDICTS-96.md) (one kind of exit); [`LEXICAL_HANDLERS`](LEXICAL_HANDLERS.md) M1–M8 and D1–D13; [`GENERATORS`](GENERATORS.md) §0; [`USER_DEFINED_IO_EXECUTORS`](USER_DEFINED_IO_EXECUTORS.md) D9; the generic contract model ([`GENERIC_CONTRACT_MODEL`](GENERIC_CONTRACT_MODEL.md)); `DEFAULT_ON_VERIFICATION` D10, D17 and the frame rule D18 (ruled 2026-12-18 for S6a: "the frame of a call is its `&mut` arguments"; it lands with S6a and is not a row on develop yet); `ERRORS_AS_VALUES.error-types` and [VERDICTS-103](../verdicts/VERDICTS-103.md) (a declared error enum with written `From` impls). It amends no row.
 
 Related: [`EFFECT_TS_ADOPTION_CANDIDATES`](EFFECT_TS_ADOPTION_CANDIDATES.md) (the library catalogue: FX1–FX12), [`KOTLIN_ADOPTION_CANDIDATES`](KOTLIN_ADOPTION_CANDIDATES.md) (K1 `TaskScope`, K6), [`ALLOCATION_FREE_ASYNC`](ALLOCATION_FREE_ASYNC.md), [`COROUTINES`](COROUTINES.md) §6 (the per-step contract this design reuses), [`PROVED_BY_DEFAULT`](PROVED_BY_DEFAULT.md) (PD1), [`docs/en-US/CAPABILITIES.md`](../../docs/en-US/CAPABILITIES.md).
 
@@ -21,7 +21,7 @@ Related: [`EFFECT_TS_ADOPTION_CANDIDATES`](EFFECT_TS_ADOPTION_CANDIDATES.md) (th
 **Is Effect-style composability possible in Yo? Yes for what a program gets from it, no for how Effect gets it.**
 
 - **What a program gets** from `Effect<A, E, R>`, and all of it is reachable in Yo with every decision made at compile time:
-  - failures are typed and two fallible calls compose without a declared wrapper type;
+  - failures are typed, and two fallible calls compose under `try` through one declared enum and the one `impl` that lists its sources;
   - requirements are typed, a function states what it needs once, and a missing service is a compile error at the edge;
   - an effect is a lazy value;
   - fibers are structured and interruptible, a resource is released on every path, and a test swaps the services.
@@ -31,7 +31,7 @@ Related: [`EFFECT_TS_ADOPTION_CANDIDATES`](EFFECT_TS_ADOPTION_CANDIDATES.md) (th
   - a cleanup may *wait* while its fiber is being interrupted, and a region may refuse interruption;
   - a defect is *caught* by a supervisor;
   - one type covers sync and async code.
-- **So "completely composable" holds in this form:** any two effects compose, and the `E` and `R` of the composition are *computed and checked by the compiler and written once per function*, not inferred. The compiler already prints what a signature lacks (E0935 for a failure, E0634 for a requirement, both **measured**), and a `yo fix` repair for each is in the plan (CE-2, CE-4). Nobody writes a wrapper enum, a conversion, or one argument per service.
+- **So "completely composable" holds in this form:** any two effects compose, and the `E` and `R` of the composition are *computed and checked by the compiler and written once per function*, not inferred. The `E` of a composition is a declared enum, and the `R` is a bound list. The compiler already prints what is missing (E0935 for a failure, E0634 for a requirement, both **measured**), and the plan makes both messages complete (CE-2′, CE-4). Nobody writes one argument per service, and nobody writes an error conversion the compiler has not printed.
 
 **The classes.**
 
@@ -39,16 +39,17 @@ Related: [`EFFECT_TS_ADOPTION_CANDIDATES`](EFFECT_TS_ADOPTION_CANDIDATES.md) (th
 | --- | --- | --- |
 | **Library over today's Yo** (no compiler change) | The effect value (a cold `Impl(Future(Result(T, E)))`); generator-style bodies (`io.async`, `try`, `io.await`); the `R` channel as trait bounds on one context parameter, resolved by monomorphisation; scopes as `Drop`; a schedule as an iterator of delays and a `retry` written over it; `timeout`, `race_first`, `select`; streams, channels, mutexes; testing by passing another context | **measured**: the three programs of §4 check, compile and run on v0.2.90 in this form |
 | **std pieces that are designed and not built** | `TaskScope` (K1) and `map_concurrent` (FX4) for a run-time number of owned children; `Backoff` and `retry` (FX2); the virtual clock (EX-3, FX3) | **measured**: without `TaskScope`, the fan-out of §4.3 detaches the child it is joining when it is interrupted |
-| **One type-system feature** | Closed union types, `A \| B`, for the `E` channel: members enter at `try` through a compiler-provided `From`, and leave by a typed pattern that narrows the rest | **measured**: `A \| B` on two types is E0610 today; the union's lowering, written out by hand as constructors, proves (§5.2) |
+| **Diagnostics** (no new concept) | E0935 prints the composite enum and its `impl` when the destination is a leaf enum; `A \| B` on two types gets a coded diagnostic with the same repair (CE-2′) | **measured**: today E0935 advises giving the leaf enum a variant (`u01`), and `A \| B` on two types is the generic E0610 (`p03`) |
 | **Verifier work the design needs** | The gaps of the released verifier that §5.6 lists, and the "suspended bodies" family of PROVED_BY_DEFAULT PD1, specified here as a future's `completes` clause (§5.4) | **measured**: a function with an `Io` parameter is outside the subset today, with or without this design |
 | **Rejected** | Inference of `E` and `R` across function boundaries; services found by tag, `Layer` resolution, fiber-local state; effectful finalizers and uninterruptible regions; caught defects; an `Effect` type with an `R` parameter; rows with variables; `Effect.gen`'s unmarked propagation; one colour | §5.5, §7 |
+| **Declined** (decided 2026-12-18) | A union type former `A \| B` for the `E` channel. It does not break verification; it is a second sum type for the whole language | §3.2, §7 |
 
-**What it costs.** *Judgment:* 10 to 14 lane-weeks for the recommended path (§8): 2 to 2.5 for the verification eval and the two verifier gaps, 2 to 3 for the std pieces, 3 to 5 for union types, 2 for the authorship eval and the docs, 1 to 1.5 for the two small tools. Proving async bodies (CE-V3) is 3 to 4 more, and PROVED_BY_DEFAULT owes that work whatever is decided here. Unions are new language surface, so they are 0.3.x; the std pieces and the verifier work add no syntax.
+**What it costs.** *Judgment:* 7 to 9 lane-weeks for the recommended path (§8's sizes sum to 7 to 9.5): 2 to 3 for the verification eval and the two verifier gaps, 2 to 3 for the std pieces, 2 for the authorship eval and the docs, 1 to 1.5 for the diagnostics piece and the E0634 repair. Proving async bodies (CE-V3) is 3 to 4 more, and PROVED_BY_DEFAULT owes that work whatever is decided here. Nothing in the path adds syntax.
 
 **Confidence (*Judgment*).**
 
 - 90% that the library class covers every program Effect's core (`Effect`, `Layer`, `Fiber`, `Scope`, `Schedule`) is used for, at the price of written signatures.
-- 75% that closed union types are worth their surface. The alternative is today's one `impl` statement per composite error (FX1), which works.
+- 85% that the declared enum is the right error channel (the ruling's own figure, which reverses the 75% this document first gave to union types).
 - 70% that the `completes` rule of §5.4 is sound as stated. That is why it is a study with probes before it is a PR.
 - 85% that nothing in the adopted set changes the outcome of a function the verifier proves today. CE-0 measures it.
 
@@ -60,18 +61,18 @@ Eight properties. "Yo today" was probed; "proposed" is this document.
 | --- | --- | --- | --- |
 | P1 | An effect is a lazy value; nothing runs until it is run | A future is cold and movable; `io.await` or `io.spawn` starts it (**read**, AFA §1) | unchanged |
 | P2 | Sequencing: `yield*` in `Effect.gen`, or `flatMap` | `try(io.await(f))` in an `io.async` body; `try(f(x))` in a plain function | unchanged |
-| P3 | `E` unions on composition, with nothing declared | A third enum, its `Display`, and one `impl` listing the `From` conversions (FX1); E0935 prints the line (**measured**) | a union type written in the signature; no enum, no conversion (§3.2) |
-| P4 | Handling one failure removes it from `E` (`catchTag`) | A `match` that returns a different, declared error type (**measured**, §4.1) | a typed pattern; the remaining members are the type of the last binder (§3.2) |
+| P3 | `E` unions on composition, with nothing declared | A third enum, its `Display`, and one `impl` listing the `From` conversions (FX1); E0935 prints the line (**measured**) | unchanged: a declared enum. E0935 prints the enum and its `impl` when the destination is a leaf enum (CE-2′, §3.2) |
+| P4 | Handling one failure removes it from `E` (`catchTag`) | A `match` that returns a different, declared error type (**measured**, §4.1) | unchanged: a `match` into a smaller declared enum (§3.2) |
 | P5 | `R` unions on composition; `yield* Tag` uses a service | One parameter per capability, or a record lent as `&App` | one context parameter whose bounds are the requirement set; **works today** (§3.3) |
 | P6 | Providing is separate from using; a missing service is a type error | A missing argument is a type error at that call | a missing service is E0602 at the edge, a requirement added in a leaf is E0634 on the path (**measured**) |
 | P7 | Fibers: fork, join, interrupt, race, bounded `all`; children die with the parent | `io.spawn`, `io.spawn_scoped`, `abort`, `timeout`, `race_first`, `select`, `join_all`; no owner for a run-time number of children | `TaskScope`, `map_concurrent` (K1, FX4); the rest unchanged |
 | P8 | A resource is released on success, failure and interruption | `Drop`, run on every path and by the abort walk (**measured**, §4.3) | unchanged |
 
-Effect needs a runtime for all eight because TypeScript has no typed `throw`, no lazy `Promise`, no destructors and no cancellation. Yo has each as a language or std feature already. The delta is P3, P4 and the ergonomics of P5.
+Effect needs a runtime for all eight because TypeScript has no typed `throw`, no lazy `Promise`, no destructors and no cancellation. Yo has each as a language or std feature already. The delta is the diagnostics of P3, the ergonomics of P5 and the std pieces of P7.
 
 ## 2. The mapping: every Effect concept to its Yo design
 
-Status: **exists** (in v0.2.90), **library** (writable today, no compiler change), **std** (a designed std piece), **type** (a new type-system feature), **verifier** (verifier work), **rejected**.
+Status: **exists** (in v0.2.90), **library** (writable today, no compiler change), **std** (a designed std piece), **planned** (in another plan), **rejected**.
 
 | Effect | Yo | Status | Reason |
 | --- | --- | --- | --- |
@@ -80,8 +81,8 @@ Status: **exists** (in v0.2.90), **library** (writable today, no compiler change
 | `Effect.fail(e)` | `.Err(e)`; `return(.Err(e))` | exists | |
 | `Effect.gen` and `yield*` | `io.async(...)` with `try(io.await(f))` | exists | Three marks where Effect has one: failure, suspension, the `Io` (§3.4) |
 | `pipe`, `flatMap`, `map`, `tap` | statements in a body; `Result`'s `map`, `and_then`, `inspect` | exists | One spelling; no data-last twins |
-| `E` as a union | `A \| B` | type | §3.2 |
-| `catchTag`, `catchTags` | `match` with typed patterns | type | §3.2, rule U4 |
+| `E` as a union | a declared enum with one variant per source and written `From` impls | exists | §3.2. A union type former is declined |
+| `catchTag`, `catchTags` | `match` on the enum's variants; a failure that is passed on goes into a smaller declared enum | exists | §3.2 |
 | `catchAll`, `orElse`, `mapError`, `either` | `match`; `or_else`; `map_err`; the `Result` is a value already | exists | |
 | `Cause`, `Exit` | `Option(Result(T, E))` from a join; a defect is a panic | exists | `ERRORS_AS_VALUES.panic-ends-the-process` |
 | `catchAllDefect`, `sandbox`, `Cause.Die` | none | rejected | §5.5 row 3 |
@@ -141,54 +142,96 @@ twice :: (fn(n : i32, io : Io) -> Impl(Future(Result(i32, E))))(
 | Is a sync effect wrapped? | No. A function that does not wait is a function. Its failure is a `Result`, its requirements are parameters |
 | Is there a name for the type? | It can be written, and std should not ship it (§9, Q6). **Measured** (`p04`): `Effect :: (fn(comptime(T) : Type, comptime(E) : Type) -> comptime(Trait))(Future(Result(T, E)));` checks, and `Impl(Effect(i32, E))` is accepted as a result type |
 
-### 3.2 The error channel: closed union types
+### 3.2 The error channel: a declared enum
 
-**Today** (FX1, [VERDICTS-103](../verdicts/VERDICTS-103.md)): a function that fails in two ways declares an enum with a variant per source, its `Display`, and one `impl` statement that lists the `From` conversions. E0935 prints that statement when it is missing. It works (§4.1, §4.2), and it is the baseline this proposal must beat.
+**Decided 2026-12-18.** A function that combines failures returns a declared error enum with written `From` impls ([VERDICTS-103](../verdicts/VERDICTS-103.md)). Yo has no union type former: `A | B` on two types stays an error. This section records the ruling VERDICTS-UNION-VS-ENUM (Fable 5.2, 2026-12-18; fact base `origin/develop` `c891324403`, probes `u01`–`u03` on the released v0.2.90), which the maintainer approved the same day. It is recorded here and not under `plans/verdicts/`, whose files are numbered. It reverses this document's first draft, which proposed closed union types (`A | B`, piece CE-2) and gave them 75%.
 
-**Proposed (CE-2):** a union type. Everything in this block is new syntax or new typing.
+**The form.** Valid today (**measured**, `u02`: it checks, runs and prints `ok 8`, `ok 404`, `db`).
 
-```yo ignore
-// proposed (CE-2). `A | B` on two types is the union of their members.
-GetUserError :: (DbError | NotFound);
-
-get_user :: (fn(id : i32, db : &PgDb, io : Io) -> Impl(Future(Result(User, DbError | NotFound))))(
-  io.async({ id, db }(io : Io) => {
-    row := try(io.await(db.find_user(id, io))); // Result(Option(User), DbError): DbError is a member
-    user := try(row.ok_or(NotFound(id : id))); // Result(User, NotFound): NotFound is a member
-    .Ok(user)
-  })
+```yo
+{ println } :: import("std/fmt");
+DbError :: enum(ConnectionLost);
+RenderError :: enum(BadTemplate);
+// Combining: one variant per source, and one `impl` that lists the conversions.
+GetUserError :: enum(Db(e : DbError), NotFound(id : i32));
+impl(GetUserError, From(DbError)(from : (e -> .Db(e))));
+// Widening: a `From` whose body matches variant to variant.
+PageError :: enum(Db(e : DbError), NotFound(id : i32), Render(e : RenderError));
+impl(
+  PageError,
+  From(GetUserError)(from : (e -> match(e, .Db(d) => .Db(d), .NotFound(id) => .NotFound(id)))),
+  From(RenderError)(from : (e -> .Render(e)))
 );
-
-// Handling one member narrows the rest: `rest : DbError`, the union minus NotFound.
-handle :: (fn(id : i32, db : &PgDb, io : Io) -> Impl(Future(Result(Response, DbError))))(
-  io.async({ id, db }(io : Io) => {
-    match(
-      io.await(get_user(id, db, io)),
-      .Ok(u) => .Ok(render(&u)),
-      .Err((nf : NotFound)) => .Ok(not_found(nf.id)),
-      .Err(rest) => .Err(rest)
-    )
-  })
+find :: (fn(id : i32) -> Result(i32, DbError))(cond((id < i32(0)) => .Err(.ConnectionLost), true => .Ok(id)));
+get_user :: (fn(id : i32) -> Result(i32, GetUserError))({
+  v := try(find(id));
+  cond((v == i32(7)) => .Ok(v), true => .Err(.NotFound(id)))
+});
+render :: (fn(u : i32) -> Result(i32, RenderError))(cond((u > i32(100)) => .Err(.BadTemplate), true => .Ok(u + i32(1))));
+page :: (fn(id : i32) -> Result(i32, PageError))({
+  u := try(get_user(id));
+  r := try(render(u));
+  .Ok(r)
+});
+// Narrowing: handle one failure, pass the rest on in a smaller declared enum.
+RestError :: enum(Db(e : DbError), Render(e : RenderError));
+handle :: (fn(id : i32) -> Result(i32, RestError))(
+  match(
+    page(id),
+    .Ok(v) => .Ok(v),
+    .Err(.NotFound(_)) => .Ok(i32(404)),
+    .Err(.Db(e)) => .Err(.Db(e)),
+    .Err(.Render(e)) => .Err(.Render(e))
+  )
 );
+main :: (fn() -> unit)({
+  match(handle(i32(7)), .Ok(v) => println(`ok ${v}`), .Err(_) => println(`err`));
+  match(handle(i32(8)), .Ok(v) => println(`ok ${v}`), .Err(_) => println(`err`));
+  match(handle(i32(-1)), .Ok(v) => println(`ok ${v}`), .Err(.Db(_)) => println(`db`), .Err(.Render(_)) => println(`render`));
+});
+export(main);
 ```
 
-| Rule | Statement |
+| Effect | The declared-enum form |
 | --- | --- |
-| **U1, form** | `A \| B`, both operands types, is the union type of their members. It is flattened, has no duplicates and no order: `A \| (B \| A)` is `B \| A`. A union of one member is that member. An alias names one: `GetUserError :: (DbError \| NotFound);`. Today the operator is unbound on types (E0610, **measured** `p03`), and `yo fmt` already prints `Result(i32, A \| B)` |
-| **U2, members** | Each member is a concrete, sized, owned, nominal type: an enum, a struct, a newtype, an instance such as `Box(Dyn(Error))`. Not a member in v1: a type variable (U8), a reference, `never` |
-| **U3, in** | A member value enters a union only through `From`. The compiler provides `From(M)` for each member `M`, and `From(V)` for each union `V` whose members are all members. So `try` works unchanged (its `From` step is `ERRORS_AS_VALUES.try`), and the written form is `U.from(m)`. There is no subsumption: an `M` where a `U` is expected is E0601, as a `T` where an `Option(T)` is expected is today |
-| **U4, out** | `match` takes a union apart with typed patterns: `(e : M) => …` matches the member `M`, and `(e : (M \| N)) => …` a sub-union. A final bare binder has the union of the members no earlier arm took. Exhaustiveness is by member, and E0607 names the missing member type |
-| **U5, traits** | A union implements `Display`, `Debug`, `Error`, `Clone`, `Copy`, `Eq(Self)` and `Hash` when every member does, by dispatch on the member. No `impl` may be written for a union type: it is not nominal, and two modules could write it twice |
-| **U6, written** | A union is written wherever a type is written. It is never inferred into a `fn` signature. E0935 at a `try` whose operand's error is not a member prints the edited result type, and `yo fix` applies it |
-| **U7, layout** | A tag and the largest member, with no allocation. The tag is the member's index in the union's canonical order. Widening to a larger union is a re-tag |
-| **U8, no variables** | A union with a type-variable member is an error in v1. A generic combinator keeps its `E`, or nests (`Result(Result(T, E), TimeoutError)`), and the caller flattens at its own concrete boundary with `try(try(…))` (**measured** today with `From` impls, §4.2). The reason is a proof, not taste: §5.5 row 2 |
-| **U9, contracts** | In a clause a union is matched like an enum: `ensures(match(&r, .Ok(v) => P, .Err((t : TimeoutError)) => Q, .Err(_) => true))` |
+| `E` unions when two effects compose | **Combining.** An enum with a variant per source and one `impl` that lists the `From` conversions. `try` converts (`ERRORS_AS_VALUES.try`) |
+| A caller's wider `E` accepts a callee's narrower one | **Widening.** A `From` whose body matches variant to variant (`PageError` from `GetUserError` above) |
+| `catchTag` removes a member from `E` | **Narrowing.** A `match` that handles one failure and returns the rest in a smaller declared enum (`RestError` above) |
+| A failure added in a leaf changes every type on the path, and handlers stop compiling | **A gained member is caught.** With a variant added to `GetUserError`, the widening `From` is E0607, "Missing case: .Banned" (**measured**, `u02b`) |
 
-**What it removes, counted on §4's programs.** Program 1: an enum, a `From` impl and a `Display` impl (7 lines of 124). Program 2: an enum, one `impl` with two `From`s and a `Display` impl (7 lines of 108, and the name `CallError`). What it does not remove: the member list in each signature on the path.
+**The gap is a diagnostic, and CE-2′ closes it.** **Measured** (`u01`): a second failure `try`d in a body whose error type is a leaf enum gets E0935 with the advice "give `ParseError` a variant that holds a `NetError`", which is the wrong repair for a type the author does not own. And `A | B` on two types is the generic E0610 (`p03`). CE-2′ (§8):
 
-**The projection (CE-3, optional, after CE-2).** `ErrorOf(f)` names the error type of the function `f`. A caller that writes `Result(Response, ErrorOf(get_user) | RenderError)` follows `get_user`'s failures without restating them, and the dependence is still written. When `get_user` gains a member, every handler that matched its members stops being exhaustive (E0607). This is the property Effect's inference gives, with the edge named. *Judgment:* decide it on the eval's evidence, not before.
+- E0935 prints the composite skeleton, the enum and its one `impl`, when the destination is a leaf enum.
+- `A | B` on two types gets a coded diagnostic with the same repair.
+- `docs/*/ERROR_HANDLING.md` and the pack gain the widening and narrowing patterns above.
 
-**Why not a library.** **Measured** (`p02`, `i2_min`): a generic `Either(X, Y)` with `impl(…, Either(X, Y), From(X)(…))` and `impl(…, Either(X, Y), From(Y)(…))` is accepted, and the second impl is never found. The two overlap when `X` is `Y`, so a library union needs either specialization or a compiler-known type. Yo has no specialization ([`TRAIT_COHERENCE`](../reference/TRAIT_COHERENCE.md) rule 3).
+**Why not a union type.** The ruling's reasons, in its order.
+
+1. **It is a second sum type for the whole language, not an error feature.** The draft allowed it wherever a type is written. With it come a structural type former with normalisation (Yo's first unordered type), a compiler-provided `From` (what VERDICTS-103 refused nine days earlier), a type-test pattern, a binder whose type is "what earlier arms left" (Yo's first flow-dependent type), implicit trait impls with a ban on written ones, a canonical tag order with re-tagging, and a restriction on type variables. "One way to do a thing" is broken everywhere a model can write a union of an `i32` and a `String`.
+2. **It does not replace the enum, so every author chooses, forever.** The enum is still required for a conversion that is not a wrapper (`_e -> .TimedOut`, in §4.2's own program), for two failures of one type in different roles, for a `Display` that adds context, for any trait impl on the error, for a generic combinator, and for a documented public API.
+3. **The verifier gets no new trusted code with the enum.** A union adds a datatype former, by-cases re-tag functions in both directions and a structural sort identity, and its ban on type variables exists only to fence off an unsoundness the feature itself creates (§5.5 row 2).
+4. **Counted demand is one site** (below).
+5. **A model's prior in a Rust-shaped surface is an enum and `From`** (**read**, VERDICTS-103 §2). A union imports the TypeScript reflexes Yo refuses: subsumption, narrowing in an `if`, a nullable member. Each is a new first-attempt error class. AGENT_ONLY_POSITION recommendation 7 says what to do with a reflex: meet it with a coded diagnostic that has a unique repair.
+6. **The pattern spelling the draft chose is taken** (**measured**, `u03`). `.Err((nf : NotFound))` is E0406 today, "Label "nf" not found in variant "Err"": `(label : pattern)` is the labeled sub-pattern, and a parenthesised `|` in pattern position is the or-pattern. A union would need a new pattern syntax as well.
+7. **Signature churn.** A union's member list is in every signature on the path, so a leaf that gains a failure edits N signatures. With an enum it edits one enum and one `From` clause. The draft's projection `ErrorOf(f)` repaired that by making a signature depend on another function's, which is the non-local reading §7 rejects inference for.
+8. **Names, layout, docs.** "Union" already means C's untagged `union(...)`, and `|` would gain a third meaning beside bit-or and the or-pattern. An anonymous type has a mangled C name, tag values that move when a member is added, and no `yo doc` page or per-variant doc comment.
+9. **Cost and freeze.** 3 to 5 lane-weeks, 0.3.2 at the earliest, plus a draft build only to run the eval that would decide on it.
+
+**Counted evidence** (**measured** by the ruling on `c891324403`, unless said).
+
+- **Wrapper-shaped error `From` impls:** std 1 (private), `src/` 0, `markdown-yo` 0 in 56 files, `tests/` 4, the docs 2 per language.
+- **Fallible std signatures:** 344 return a typed error enum and 26 return `AnyError`. Of those, 2 `try` two typed enums and 4 box a second error by hand (**read**, VERDICTS-103 §3). So about 7 of 370 (2%) combine two sources, and typing all of them needs 2 composite enums and about 6 `From` clauses.
+- **`src/`:** 0 composite enums; it takes `AnyError` by rule. `map_err(`: 1 in std, 3 in `src/`. `Result(Result(`: 11.
+- **What the enum costs:** 7 lines in §4.1's program (of 124) and 7 in §4.2's (of 108), 3 to 5 of them the `Display`. In the three-level chain above, 9 lines of enums and conversions.
+
+**Middle paths, each refused.**
+
+- **`yo fix` writes the enum and its `impl`:** no. It would invent a type name, variant names and `Display` text, and change a signature its callers see. That is VERDICTS-103's "derive that guesses", moved into a tool.
+- **A sugar that desugars to a named enum, or a `From` derive:** no. Both generate declarations; REMOVE_MACROS D7 and VERDICTS-103's tests refuse them at a count of 1.
+
+**What would reopen it.** VERDICTS-103 §6's count (30 wrapper-shaped `From` impls, or 10 enums with three or more sources), or more than 15% of CE-E's combining functions still falling to `AnyError` or failing after one repair round (the maintainer sets the number). Then a pattern syntax, and a name that is not "union", are designed first.
+
+**For the verifier** the declared enum needs one thing: CE-V1. Today a `try` through a written `From` is a `subset-error` (`v01`); with the conversion written in place the same function proves (`v02`). With CE-V1 the enum proves what a union would have, and nothing new is trusted.
 
 ### 3.3 The requirements channel: bounds on a context, and provision by value
 
@@ -327,7 +370,7 @@ One `yield*` stands for three things, and Yo writes each: `try` (this call may e
 
 - **No combined mark is proposed.** `try` is `ERRORS_AS_VALUES.try`. `io.await` is the one place the body's view of shared state can change, which the async model and §5.4 both rest on.
 - **No `pipe`.** Methods chain, and a body is a sequence of statements.
-- **No "everything is yieldable".** Effect 4 withdrew it (**read**, the catalogue §1.4). An `Option` becomes a `Result` by `ok_or(e)`, as in §3.2's example.
+- **No "everything is yieldable".** Effect 4 withdrew it (**read**, the catalogue §1.4). An `Option` becomes a `Result` by `ok_or(e)`.
 
 ### 3.5 Fibers and interruption
 
@@ -380,7 +423,7 @@ fan_out :: (fn(ids : ArrayList(i32), io : Io) -> Impl(Future(Result(i32, WorkErr
 
 - **Schedule.** An `Iterator(Item := Duration)`; the adapters are the algebra (FX2: `take` is `recurs`, `chain` is `andThen`, `zip` with `max` is `intersect`). `Backoff` is the one new type. **Measured** (`e2`): a 19-line `Backoff` iterator and a 32-line `retry` run today.
 - **Retry.** `retry(delays, op, io)`, where `op` is a closure that makes a fresh future per attempt. The signature writes the future as its own binder, `op : Impl(Fn() -> Fut)` with `where(Fut <: Future(Result(T, E)))` (**measured**; the direct form is the open `issues/2026-12-03-a-binder-under-the-future-result-of-a-closure-parameter-stays-abstract.md`, **read**). A policy that reads each failure is a `coro` (FX2).
-- **Timeout.** `timeout(f, d, io)` returns `Result(T, TimeoutError)`, so a fallible operand gives `Result(Result(T, E), TimeoutError)` and `try(try(…))` flattens it at the caller. It is not `Result(T, E | TimeoutError)`: rule U8.
+- **Timeout.** `timeout(f, d, io)` returns `Result(T, TimeoutError)`, so a fallible operand gives `Result(Result(T, E), TimeoutError)` and `try(try(…))` flattens it at the caller, into the caller's declared enum. The nesting keeps the operand's failures apart from the deadline's, which a flattened type would lose (§5.5 row 2).
 - **Stream.** The `Stream` trait and its adapters exist. An async `gen` (AG-1, v0.3.1) is the generator form. A `Sink` is a `coro` (FX12).
 - **Ref.** A `mut` local, a field of a service lent `&mut`, or `Rc(RefCell(T))` when several holders share it. On one loop thread a section with no `io.await` is atomic, so `Ref.update` needs no protocol.
 - **SynchronizedRef.** `std/async/mutex`: an update that awaits holds the lock across the await.
@@ -417,7 +460,7 @@ test("a missing user is a 404", {
 
 ## 4. Three programs, three ways
 
-Each program is shown in Effect, in the proposed Yo, and in today's Yo. The today's-Yo versions are complete programs that check, compile and run on v0.2.90 (**measured**; the output is quoted). The Effect versions follow the documentation's examples; `Schedule.exponential`, `Schedule.intersect`, `Option.isNone` and `Effect.forEach`'s options are **recalled**, the rest **read** today.
+Each program is shown in Effect, in the proposed Yo, and in today's Yo. In all three the failures are declared enums (§3.2); what "proposed" adds is std (§4.2, §4.3). The today's-Yo versions are complete programs that check, compile and run on v0.2.90 (**measured**; the output is quoted). The Effect versions follow the documentation's examples; `Schedule.exponential`, `Schedule.intersect`, `Option.isNone` and `Effect.forEach`'s options are **recalled**, the rest **read** today.
 
 ### 4.1 An HTTP handler that needs a database and a logger and fails with typed errors
 
@@ -461,23 +504,24 @@ const LogLive = Layer.succeed(Log, { info: (msg) => Effect.sync(() => console.lo
 const runnable = Effect.provide(handle(7), Layer.merge(DbLive, LogLive))
 ```
 
-**Proposed Yo.** The services, their accessors, the live implementations and `main` are the today's-Yo program below, unchanged. The union (CE-2) replaces the declared error enum and its two `impl` statements, and the typed pattern replaces the hand-written narrowing.
+**Proposed Yo.** The today's-Yo program below, unchanged: both channels are there already. The error channel is this part of it, a declared enum, its conversion and its `Display`, with the narrowing written as a `match`:
 
 ```yo ignore
-// proposed (CE-2): the E channel is a union; the R channel is the bound list.
-NotFound :: struct(id : i32);
+// A fragment of the program below: the E channel is a declared enum (§3.2).
+GetUserError :: enum(Db(e : DbError), NotFound(id : i32));
+impl(GetUserError, From(DbError)(from : (e -> .Db(e))));
 
 get_user :: (
-  fn(generic(C : Type), id : i32, ctx : &C, io : Io, where(C <: (Db, Log))) -> Impl(Future(Result(User, DbError | NotFound)))
+  fn(generic(C : Type), id : i32, ctx : &C, io : Io, where(C <: (Db, Log))) -> Impl(Future(Result(User, GetUserError)))
 )(
   io.async({ id, ctx }(io : Io) => {
     ctx.info("get_user");
-    found := try(io.await(ctx.find_user(id, io)));
-    user := try(found.ok_or(NotFound(id : id)));
-    .Ok(user)
+    found := try(io.await(ctx.find_user(id, io))); // DbError enters through From
+    match(found, .Some(u) => .Ok(u), .None => .Err(.NotFound(id)))
   })
 );
 
+// catchTag("NotFound", …): one failure is handled, the other is passed on as a DbError.
 handle :: (
   fn(generic(C : Type), id : i32, ctx : &C, io : Io, where(C <: (Db, Log))) -> Impl(Future(Result(Response, DbError)))
 )(
@@ -488,12 +532,14 @@ handle :: (
         { name } := u;
         .Ok(Response(status : i32(200), body : name))
       },
-      .Err((nf : NotFound)) => .Ok(Response(status : i32(404), body : `no user ${nf.id}`)),
-      .Err(rest) => .Err(rest)
+      .Err(.NotFound(missing)) => .Ok(Response(status : i32(404), body : `no user ${missing}`)),
+      .Err(.Db(e)) => .Err(e)
     )
   })
 );
 ```
+
+What the plan changes for this program is not in its text. CE-2′ makes E0935 print `GetUserError` and its `impl` when `get_user` is first written with `DbError` as its error and then gains the second failure. CE-V1 makes the `try` that converts provable.
 
 **Today's Yo** (`e1_r1`; output `200 ada`, `404 no user 8`, `500 db: connection lost`, each after a `[1] get_user` line):
 
@@ -624,7 +670,7 @@ main :: (fn(io : Io) -> unit)({
 export(main);
 ```
 
-**The delta.** The `R` channel is already there: `where(C <: (Db, Log))` is `Db | Log`, and `&app` is `Effect.provide`. What Yo writes and Effect does not: the two accessor traits and blanket impls (21 lines for the two services, written once by their authors), `ctx` and `io` at each call, and the error enum with its two `impl`s (7 lines), which CE-2 removes.
+**The delta.** The `R` channel is already there: `where(C <: (Db, Log))` is `Db | Log`, and `&app` is `Effect.provide`. What Yo writes and Effect does not: the two accessor traits and blanket impls (21 lines for the two services, written once by their authors), `ctx` and `io` at each call, and the error enum with its two `impl`s (7 lines). The enum stays (§3.2); CE-2′ has the compiler print it.
 
 ### 4.2 A retry with a schedule and a timeout
 
@@ -641,15 +687,18 @@ const policy = Schedule.exponential("10 millis").pipe(Schedule.intersect(Schedul
 const call = fetchValue.pipe(Effect.retry(policy), Effect.timeout("2 seconds"))
 ```
 
-**Proposed Yo** (FX2's `Backoff` and `retry` in std; CE-2's union). `fetch` and `main` are as in the today's-Yo program.
+**Proposed Yo** (FX2's `Backoff` and `retry` in std). `FetchError`, `fetch` and `main` are as in the today's-Yo program, and so is the declared enum for the two failures.
 
 ```yo ignore
-// proposed: std's Backoff and retry (FX2), and a union for the two failures (CE-2).
-call :: (fn(calls : Rc(Cell(i32)), budget : Duration, io : Io) -> Impl(Future(Result(i32, FetchError | TimeoutError))))(
+// proposed: std's Backoff and retry (FX2). The E channel is a declared enum (§3.2).
+CallError :: enum(Fetch(e : FetchError), TimedOut);
+impl(CallError, From(FetchError)(from : (e -> .Fetch(e))), From(TimeoutError)(from : (_e -> .TimedOut)));
+
+call :: (fn(calls : Rc(Cell(i32)), budget : Duration, io : Io) -> Impl(Future(Result(i32, CallError))))(
   io.async({ calls, budget }(io : Io) => {
     policy := Backoff.exponential(Duration.from_millis(i64(10))).capped(Duration.from_millis(i64(80))).take(usize(5));
     attempt := retry(policy, { calls, io }() => fetch(Rc.clone(calls), io), io);
-    // timeout gives Result(Result(i32, FetchError), TimeoutError): each `try` enters one member.
+    // timeout gives Result(Result(i32, FetchError), TimeoutError): each `try` converts one failure.
     v := try(try(io.await(timeout(attempt, budget, io))));
     .Ok(v)
   })
@@ -769,7 +818,7 @@ main :: (fn(io : Io) -> unit)({
 export(main);
 ```
 
-**The delta.** `Effect.retry(policy)` takes the effect itself, because an `Effect` value can run again. Yo's `retry` takes a closure that makes the attempt, and the closure owns what it needs (`Rc.clone(calls)`): an attempt that borrowed a local could not be captured by the retry's future (E0909, **read** from FX2's probe). The schedule and `retry` are 51 lines that FX2 moves into std. The enum and its two `impl` statements are 7 lines that CE-2 removes.
+**The delta.** `Effect.retry(policy)` takes the effect itself, because an `Effect` value can run again. Yo's `retry` takes a closure that makes the attempt, and the closure owns what it needs (`Rc.clone(calls)`): an attempt that borrowed a local could not be captured by the retry's future (E0909, **read** from FX2's probe). The schedule and `retry` are 51 lines that FX2 moves into std. The enum and its two `impl` statements (7 lines) stay: `From(TimeoutError)` here is `_e -> .TimedOut`, a conversion that is not a wrapper, which is one of the cases a union could not have covered (§3.2).
 
 ### 4.3 A resource-safe concurrent fan-out with interruption
 
@@ -943,7 +992,7 @@ Three statements, and each adopted piece is held to all three.
 2. **A sound encoding for every construct.** Each new construct has an encoding in the verifier's terms, stated below. Where the released verifier cannot yet walk a construct, the outcome is the existing one (`subset-error` with the run-time assert kept, `outside-subset` for an uncontracted body), never an unsound `ok`. PROVED_BY_DEFAULT PD1 asks the same of every construct: "a sound weak encoding (its result unconstrained), never a refusal".
 3. **No proved function changes outcome.** A PR of this plan leaves `scripts/verify-fixtures.py`, the `tests/spec` fixtures and the spec baseline as they were, and CE-0's fixtures are added to them.
 
-Statement 3 holds by construction for the library class: a program in that style is a program today, and its outcome is whatever the verifier gives it today, which §5.2 measures. It has to be checked for CE-2, which adds a type, and for the verifier pieces, which change outcomes on purpose (from `subset-error` to `ok` or `refuted`).
+Statement 3 holds by construction for the library class: a program in that style is a program today, and its outcome is whatever the verifier gives it today, which §5.2 measures. It has to be checked for the verifier pieces, which change outcomes on purpose (from `subset-error` to `ok` or `refuted`). No piece adds a type or a construct.
 
 ### 5.2 What the verifier does today with each piece (measured)
 
@@ -951,11 +1000,11 @@ All on v0.2.90 with Z3 5.1.0, in the default `verify+` mode. `ok n` is "n obliga
 
 | Piece | Probe | Result |
 | --- | --- | --- |
-| **E as a closed sum, the widening written as a constructor.** `run` calls two contracted functions with different error types and returns `.Err(.Parse(e))` or `.Err(.Net(e))` from the failing arm; its `ensures` has one case per member | `v02` | `ok 4`: each exit owes the clause. This is what a union's injection lowers to |
+| **E as a closed sum, the widening written as a constructor.** `run` calls two contracted functions with different error types and returns `.Err(.Parse(e))` or `.Err(.Net(e))` from the failing arm; its `ensures` has one case per member | `v02` | `ok 4`: each exit owes the clause. This is the declared enum with the conversion written in place; through a written `From` it waits for CE-V1 (two rows down) |
 | **Narrowing.** A function matches the composite error, recovers from one member and returns the other in a smaller type, with an `ensures` | `v02` | `ok 1` |
 | **A wrong recovery** over the composite error (`.Err(_) => i32(999)` against `ensures(r <= i32(101))`) | `v01` | REFUTED, counter-example `Err(Parse(Empty))`; the right recovery `ok 1` |
 | **`try` with no conversion** (the callee's error type is the caller's) | `v02` | `ok 3` |
-| **`try` through a user `From` impl** | `v01` | `subset-error`: "call to a callee without contracts … `__yo_try_from(__yo_try_e_0)`". A gap of the released verifier (§5.6, G1) |
+| **`try` through a user `From` impl** | `v01` | `subset-error`: "call to a callee without contracts … `__yo_try_from(__yo_try_e_0)`". A gap of the released verifier (§5.6, G1), and the one thing the declared enum needs from the verifier |
 | **R as a bounded context.** A generic performer bounded by two services calls a contracted member of each | `v05`, `p08` | `ok 1`, proved once, abstractly, from the two interface contracts |
 | **A wrong performer** (`ensures(d > i64(0))` over a `now` that promises `t >= i64(0)`) | `v04` | REFUTED, counter-example `0` |
 | **A provider** proved against the interface; **a wrong provider** | `v05` | `ok`, with its `impl-variance` task `ok`; the wrong one REFUTED (`self = 0x80000000`) |
@@ -975,7 +1024,7 @@ The encodings are the design (*Judgment*), except where a probe is named.
 
 | Piece | What the verifier sees | Obligations |
 | --- | --- | --- |
-| **A union type** (CE-2) | An SMT datatype with one constructor per member, as an enum is today. `U.from(m)` is the constructor for `M`. A widening `From(V)` is a total function defined by cases, constructor to constructor. A typed pattern is a tester and a projection. The final binder's narrowed value is the same by-cases function in the other direction, defined on the remaining constructors | None of its own. `try` into a union is `match(e, .Ok(v) => v, .Err(x) => return(.Err(U.from(x))))`: the early `return` owes the `ensures` (`ERRORS_AS_VALUES.ensures-every-return`), with `U.from(x)` a constructor the verifier knows, where a user's `From` is an opaque call today |
+| **The error enum** | An SMT datatype with one constructor per variant, as today. A written `From` is a function the walk enters (CE-V1): its body is a constructor application (combining) or a `match` whose arms are constructor applications (widening). Narrowing is a `match`, which the walk models today (`v02`). Nothing new is trusted | `try` is `match(e, .Ok(v) => v, .Err(x) => return(.Err(E.from(x))))`: the early `return` owes the `ensures` (`ERRORS_AS_VALUES.ensures-every-return`). Until CE-V1 `E.from(x)` is an opaque call and the function is a `subset-error` (`v01`) |
 | **The context** | An opaque value of an uninterpreted sort, passed through. A call of a bound's contracted member is that member's contract (GCM-4). The blanket impl of §3.3 is one more implementation, proved once against the interface | The performer: the member's `requires` at each call. Each provider and each blanket impl: the interface's contract, plus its variance task. The edge: the performer's `requires` |
 | **A service's state** | Lent `&mut`, read through observers; the call rebinds the receiver (LH-2). Under D18 a call that is not handed the service does not change it (`v09`) | The observer's body at each `impl` (E0637 for an impure one) |
 | **A lazy effect** | See §5.4 | |
@@ -1021,7 +1070,7 @@ Each row is an Effect feature, the reason it cannot meet §5.1, and the program 
 | # | Effect feature | What it breaks | Why |
 | --- | --- | --- | --- |
 | 1 | **A service found by its tag** (`yield* Tag`, `Effect.provide` resolved by type, `FiberRef`, fiber-local context) | The frame rule (D18) | A call changes a service's state and no argument says so. To stay sound the verifier must havoc every service at every call, or every function must carry a row that says which services it may touch, which is a `modifies` clause on every signature (the question D18 closed) |
-| 2 | **A union over a type variable** (`Effect<A, E \| TimeoutException, R>` in a generic combinator) | The generic contract model: a generic body is proved once | The proof treats `E` as a sort disjoint from `TimeoutError`. An instance with `E := TimeoutError` collapses the union, and a clause that tests the member is false there |
+| 2 | **A union over a type variable** (`Effect<A, E \| TimeoutException, R>` in a generic combinator; moot in Yo, which has no union type) | The generic contract model: a generic body is proved once | The proof treats `E` as a sort disjoint from `TimeoutError`. An instance with `E := TimeoutError` collapses the union, and a clause that tests the member is false there |
 | 3 | **A caught defect** (`catchAllDefect`, `sandbox`, `Cause.Die` seen by a supervisor) | "A path that panics owes nothing" | The caller continues after a function that stopped at a point nobody names, with its `&mut` arguments half-written and its `ensures` assumed. Seven false proofs came from this rule applied where nothing stops the program (**read**: SPEC_AND_PROOF §2.1, as cited by VERDICTS-96 §2.2) |
 | 4 | **An effectful finalizer on interruption; `uninterruptible`; `onInterrupt`** | The contract of `abort`, and with it `timeout`, `select`, `race_first` and the scoped join | "After the join, the task runs no more code and holds no borrow" becomes a property of the operand's body, not of the combinator's signature. `timeout`'s doc today says "no borrow outlives the call"; with an operand that may refuse or delay interruption that is either false or `timeout` no longer bounds time |
 | 5 | **Suspension without a mark** (one colour: any call may suspend) | EV-5, and the reader's model of a task | The body's view of shared state can change at any call. Silk had to forbid every `run` inside its shared-state callback for this reason (OWN0016, **read**) |
@@ -1047,7 +1096,7 @@ With the counter passed as an argument, this `caller` proves and is true (**meas
 **Row 2, the program.**
 
 ```yo ignore
-// rejected: a union with a type-variable member.
+// rejected, and not expressible: Yo has no union type (§3.2). Shown for the record.
 with_deadline :: (
   fn(
     generic(T : Type, E : Type),
@@ -1064,7 +1113,7 @@ with_deadline :: (
 slow := with_deadline(with_deadline(op, one_second, io), ten_seconds, io);
 ```
 
-A sound version needs a "lacks" constraint on `E` (OCaml's row presence, Silk's `Without`), which is a second generics system. Rule U8 forbids the variable instead, and the nested `Result(Result(T, E), TimeoutError)` that `timeout` returns today keeps the two deadlines apart.
+A sound version needs a "lacks" constraint on `E` (OCaml's row presence, Silk's `Without`), which is a second generics system. Yo has no union type former (§3.2), and the nested `Result(Result(T, E), TimeoutError)` that `timeout` returns today keeps the two deadlines apart.
 
 **Row 3, the program.**
 
@@ -1131,7 +1180,7 @@ run(&e); // n is 10
 run(&e); // run again: the `requires` is false now, and `old` names a value from two runs ago
 ```
 
-**Not in this table.** Inference of `E` and `R` across function boundaries is not unsound: types are computed before any proof. It is rejected in §7 for what it does to signatures, and it has one verification cost worth naming: a clause that lists members (U9) would be checked against a member set that a callee's body decides.
+**Not in this table.** Inference of `E` and `R` across function boundaries is not unsound: types are computed before any proof. It is rejected in §7 for what it does to signatures, and it has one verification cost worth naming: a clause that lists a result's cases would be checked against a set that a callee's body decides. A union type former is not in the table either: closed, it does not break verification. It is declined in §3.2 as a second sum type.
 
 ### 5.6 Gaps in the released verifier that the design needs closed
 
@@ -1139,14 +1188,14 @@ Existing gaps, found by these probes. None is introduced by the design; each mak
 
 | | Gap | Probe | Filed |
 | --- | --- | --- | --- |
-| **G1** | A `try` that converts the error through a `From` impl is outside the subset | `v01` | `issues/2026-12-18-a-try-that-converts-through-from-is-outside-the-verifier-subset.md` |
+| **G1** | A `try` that converts the error through a `From` impl is outside the subset. CE-V1 closes it, and is a hard prerequisite of the plan | `v01` | `issues/2026-12-18-a-try-that-converts-through-from-is-outside-the-verifier-subset.md` |
 | **G2** | In a generic body, a bound's contracted member that returns a `Result` is outside the subset; with a loop around it the report blames "a compiler defect" | `v06`, `v06b` | `issues/2026-12-18-a-bound-member-that-returns-a-result-is-outside-the-verifier-subset.md` |
 | **G3** | A struct receiver and a struct construction are outside the subset | `v04`, `p08` | Not filed: the manual lists structs as in progress, and PD1 owns the family |
 | **G4** | A contract-free `&Self` member that returns a projection (`-> &Self.K`) is an uncontracted callee | `v08`, `p08` | Not filed: it is a design question for LH-6 (is a projection accessor an observer), named in §9, Q5 |
 
 ## 6. Compilation to C11
 
-**Where an effect value lives.** Nowhere of its own. A cold future is a value in the frame that builds it; awaited from an `io.async` body, its frame is a field of the parent's frame (AFA-3a, AFA-7, **read**). A spawned one is a task block. A context is a struct in `main`'s frame and a pointer in every callee. A union is a tagged value in place.
+**Where an effect value lives.** Nowhere of its own. A cold future is a value in the frame that builds it; awaited from an `io.async` body, its frame is a field of the parent's frame (AFA-3a, AFA-7, **read**). A spawned one is a task block. A context is a struct in `main`'s frame and a pointer in every callee. An error is an enum value in place.
 
 **Measured** (`c_direct`, `c_result`, `c_effect`, `c_ctx`; 1,000,000 iterations of an add inside one `io.async` body; clang, callgrind instruction counts for the whole run, valgrind heap totals):
 
@@ -1161,76 +1210,75 @@ Existing gaps, found by these probes. None is introduced by the design; each mak
 - **At `-O0`** it costs about 190 instructions per call over a plain call, and the context about 40 more.
 - **No form allocates per call.** The four allocations are the program's start-up.
 - **Against AFA.** The design adds no cell and no box: it uses futures as AFA built them. What allocates is what allocates today: a `TaskScope` child is one task block in the scope's allocator (K1), and a `BoxFuture` where an await graph is recursive (E0936).
-- **Code size.** A performer is instantiated once per context type, so an application with a live and a test context has two copies of each generic handler. The erased form (`&Dyn(Service)`) is one copy and one indirect call per operation. A union adds a tag and, per widening, a switch.
+- **Code size.** A performer is instantiated once per context type, so an application with a live and a test context has two copies of each generic handler. The erased form (`&Dyn(Service)`) is one copy and one indirect call per operation. A widening `From` is a `match`, a switch.
 
 **The colour question** (GENERATORS §12). Effect has one colour because everything is an `Effect`, sync code included. This design keeps Yo's two (a function, and a function that returns a future) and adds none: there is no `effect fn`, where Silk made 683 of its 2,172 documented functions a second kind (**read**). §12's counts are where the Silk study measured them on v0.2.89 (**read**): T_sa 7 of 36, T_f 0, T_m 2, and the trigger has not fired. Two things to watch, both in CE-E's report: a service trait written async "to be safe" forces every performer to be a future, and a `retry` for blocking code would be a twin (FX2 declines it).
 
 ## 7. Conflicts with adopted rulings
 
-"Keeps" means the design is built so that the ruling stands. The last column is the recommendation.
+"Keeps" means the design is built so that the ruling stands. The last column is the recommendation. The design amends no row. The last row of the table is the one piece of the first draft that was declined.
 
 | Ruling | What Effect does | This design | Cost of reversing the ruling | Recommendation |
 | --- | --- | --- | --- | --- |
 | `ERRORS_AS_VALUES.no-handlers`, VERDICTS-96: one kind of exit | Nothing that needs a second exit: a failure short-circuits, an interruption ends a fiber | **Keeps.** `try` is a `return`; an abort hands no value to anyone (§3.5) | The exception half: about 2,600 lines and the F8 class of false proofs (**read**, VERDICTS-96 §2) | Do not reverse |
-| `ERRORS_AS_VALUES.try`: every propagation is marked | `yield*` propagates without a mark | **Keeps.** A union enters at `try`, through `From` | A failing call and one that cannot fail read the same (the Silk study, E2) | Do not reverse |
+| `ERRORS_AS_VALUES.try`: every propagation is marked | `yield*` propagates without a mark | **Keeps.** A failure enters the function's error enum at `try`, through a written `From` | A failing call and one that cannot fail read the same (the Silk study, E2) | Do not reverse |
 | `ERRORS_AS_VALUES.future-no-row` | `R` is the third parameter of every effect type | **Keeps.** `R` is a bound on the function that builds the future | Bucket B: about 2,100 lines, and three designs lost to the bundle seam (**read**, VERDICTS-94 §5) | Do not reverse |
 | `ERRORS_AS_VALUES.panic-ends-the-process` | A defect ends one fiber; a supervisor sees `Die` | **Keeps.** | Unwinding, and §5.5 row 3 | Do not reverse. A server is supervised from outside (the catalogue's Q8) |
-| `ERRORS_AS_VALUES.error-types`: a real error enum, `AnyError` where no one enum covers | `E` is a union | **Amends**, if CE-2 is adopted: "…and a union of the sources' error types where no one enum covers a function" | None to reverse: the row gains a case. At VERDICTS-103's count 27 std signatures return `AnyError`, 2 of them over two typed enums (**read**) | Amend with CE-2, not before |
-| VERDICTS-103: no `From` derive; the conversions are one written `impl` | The union is automatic | **Amends**, if CE-2 is adopted: a union's `From` is the type's own, as an enum's constructor is. The written `impl` stays the form for a declared enum, and E0935 prints whichever edit is shorter | The admission test of VERDICTS-103 was about a derive that guesses from shape. A union lists its members in the type, so nothing is guessed | Amend with CE-2 |
+| `ERRORS_AS_VALUES.error-types`: a real error enum, `AnyError` where no one enum covers | `E` is a union | **Keeps** (decided 2026-12-18). A combining function declares its enum | A second sum type (§3.2). By the ruling's count 26 std signatures return `AnyError`, about 7 of 370 fallible ones combine two sources | Do not reverse |
+| VERDICTS-103: no `From` derive; the conversions are one written `impl` | The union is automatic | **Keeps** (decided 2026-12-18). CE-2′ extends what E0935 prints: the enum as well as its `impl`, when the destination is a leaf enum | A compiler-provided `From`, which VERDICTS-103 refused | Do not reverse. `yo fix` does not write the enum either (§3.2) |
 | LEXICAL_HANDLERS D4, D13: a handler is passed; no rows, no implicit capability parameters, no lookup | A service is found by tag; `R` is a row with inference | **Keeps.** The context is an explicit argument and the requirement set is "an ordinary bound, `where(H <: Tr)`", the form §9 of that plan keeps | §5.5 row 1 | Do not reverse |
 | LEXICAL_HANDLERS M1, GENERATORS §0: only a suspendable body suspends | Everything is in `Effect.gen` | **Keeps.** | §5.5 row 5; the coordinator's audit of 2026-12-18 sizes it at 20 to 30 lane-weeks | Do not reverse; §12's trigger stands |
 | LEXICAL_HANDLERS M6: never "algebraic effects" | Effect calls its values "effects" | **Keeps.** The docs page is about composing capabilities; the word "effect" stays for `yo effects` | None | §9, Q10 |
 | USER_DEFINED_IO_EXECUTORS D9: abort is the cancellation | Interruption waits for finalizers that may suspend | **Keeps.** | §5.5 row 4, and a second cancellation protocol | Do not reverse |
 | "Every function writes its full signature" (`yo-syntax`); DEFAULT_ON_VERIFICATION D11a: a written spec for every function | `E` and `R` are inferred | **Keeps.** Written, with the compiler printing the edit | A signature that changes when a callee's body does; `yo effects` and a model's reading of a file need the whole program; a recursive function needs a fixpoint (Zig's inferred error sets have this, **recalled**) | Do not reverse. Measure the cost of writing in CE-E |
-| The generic contract model | Row polymorphism over `E` and `R` | **Keeps.** No type variable in a union (U8); requirement polymorphism is ordinary bounds | A second generics system: Silk's row parameters, `Without`, `provides … from`, and five inference diagnostics of their own (**read**) | Do not add rows. Reopen U8 only on evidence (§9, Q8) |
-| EFFECT_TS_ADOPTION_CANDIDATES §5 (a research doc, not a decision): rejects "an inferred error union, and narrowing by `catchTag`" and "the `R` channel" | — | **Revises two rows** of that table, if adopted: the union is written, not inferred, and narrowing is a `match`; the `R` channel is bounds on a context, with no `Context`, `Tag` or `Layer` | — | The catalogue's reasons stand for what it rejected (inference, the runtime map) |
+| The generic contract model | Row polymorphism over `E` and `R` | **Keeps.** No rows and no union; requirement polymorphism is ordinary bounds | A second generics system: Silk's row parameters, `Without`, `provides … from`, and five inference diagnostics of their own (**read**) | Do not add rows |
+| EFFECT_TS_ADOPTION_CANDIDATES §5 (a research doc, not a decision): rejects "an inferred error union, and narrowing by `catchTag`" and "the `R` channel" | — | **Confirms the first** (decided 2026-12-18: the declared enum stays) and **revises the second**, if adopted: the `R` channel is bounds on a context, with no `Context`, `Tag` or `Layer` | — | The catalogue's reasons stand for what it rejected (inference, anonymous sum types, the runtime map) |
+| **Declined: a union type former** `A \| B` (this document's first draft, CE-2 with CE-3 and CE-5) | `E` is a union | **Not proposed.** Decided by the maintainer on 2026-12-18 (§3.2) | Of adopting it: 3 to 5 lane-weeks, a second sum type, a new pattern syntax, and a datatype former with re-tag functions in the verifier | Stay with the declared enum. Reopen on §3.2's count only |
 
 ## 8. Phased plan
 
-Sizes are *Judgment*, in lane-weeks. Lanes are POST_VBD_PLAN's. The 0.3 surface freezes at v0.2.94, so a piece with language surface is 0.3.x. Nothing here is on the roadmap.
+Sizes are *Judgment*, in lane-weeks. Lanes are POST_VBD_PLAN's. The 0.3 surface freezes at v0.2.94; no piece here has language surface. Nothing here is on the roadmap.
 
 | Piece | Content | Size, lane | Slot | Depends on | Gate |
 | --- | --- | --- | --- | --- | --- |
-| **CE-0** | **The verification eval, first.** §4's three programs in the proposed style, as fixtures: the sync cores with contracts (the service interfaces, the performers, the recoveries, the schedule, the retry core), each with seeded wrong variants. The union is written as its lowering (`v02`'s constructors) until CE-2 exists. Records, per function, `ok`, `refuted` or the named subset class | 1, E | any time; no surface | — | Every right function is `ok` or in a named sound class; every wrong variant is refuted or fails its run-time assert; no existing fixture changes outcome. **No later piece starts before this report exists** |
-| **CE-V1** | G1: a `try` through a `From` impl whose body is a constructor application is walked | 0.5, E | with CE-0 | — | `v01`'s `run` is `ok` |
+| **CE-0** | **The verification eval, first.** §4's three programs in the proposed style, as fixtures: the sync cores with contracts (the service interfaces, the performers, the recoveries, the schedule, the retry core), each with seeded wrong variants. The failures are declared enums with written `From` impls (§3.2). Records, per function, `ok`, `refuted` or the named subset class | 1, E | any time; no surface | — | Every right function is `ok` or in a named sound class; every wrong variant is refuted or fails its run-time assert; no existing fixture changes outcome. **No later piece starts before this report exists** |
+| **CE-V1** | **A hard prerequisite.** G1: a `try` through a written `From` is walked when the `From`'s body is a constructor application or a `match` of them. With it the declared enum proves what a union would have | 0.5–1, E | with CE-0 | — | `v01`'s `run` is `ok`; `u02`'s `page`, with contracts, is `ok` through its widening `From`; a wrong recovery over each is refuted |
 | **CE-V2** | G2: a bound's member with an enum result in a generic body; the misleading "compiler defect" report | 0.5–1, E | with CE-0 | GCM-4 | `v06`'s `retry_sync` is `ok`; its wrong twin is refuted |
 | **CE-V3a** | The study for §5.4: EV-1 to EV-6 written as rules with a probe corpus on a verifier branch; the three open points answered | 1, E (a Fable study) | after S6c | CV-1b as built | A written ruling; a row for each rule |
 | **CE-V3b** | `Io` as an opaque value; `completes` on a future; the await frame | 2–3, E | 0.3.x, inside PD1's "suspended bodies" | CE-V3a | CE-0's programs with their async shells `ok` |
 | **CE-1** | std: `TaskScope` and `try_join_all` (K1); `map_concurrent` and `try_map_concurrent` (FX4); `Backoff`, `retry`, `retry_if` (FX2, adopted). SK1's check that a `Drop` body reaches no blocking await | 2–3, F and A | 0.3.1 | AFA-9 done | §4.3's proposed program runs under ASan and prints no line after `interrupted`; the abort corpus |
 | **CE-D** | One manual page in both languages, "Composing capabilities": the three forms of §3.3, the fiber table, the scope table, and §4's programs as examples CI compiles | 1, D | with CE-1 | — | `scripts/check-docs.py` |
-| **CE-E** | The authorship eval, on LH-E's harness. Five tasks (§4's three, a two-service library function reused under a test context, a handler that narrows two failures). Arms: today's Yo (declared enum, one parameter per service), bounded context, bounded context with unions on a draft build of CE-2. Three model sizes, ten samples per cell. Reported: first-attempt pass, repair rounds, lines, **the share of functions `ok` under `yo verify`**, and the count of functions that are futures only because a callee is | 1, D | before CE-2 merges | a draft of CE-2 | The maintainer sets the thresholds before the run (§9, Q2) |
-| **CE-2** | Union types: U1–U9 in the evaluator (the former, normalisation, the provided `From`s, typed patterns, narrowing, exhaustiveness); the tagged layout and re-tagging in codegen; the datatype encoding in the verifier; E0935's union edit and its `yo fix` repair; `yo fmt`, the LSP, `yo doc`, `yo effects` | 3–5, A and E | 0.3.2 or later | CE-0, CE-E | CE-0's fixtures with real unions give the outcomes of their hand-lowered twins; an emit-diff of `src/main.yo` with no change; ASan |
-| **CE-3** | `ErrorOf(f)` | 0.5–1, A | after CE-2, on CE-E's evidence | CE-2 | — |
-| **CE-4** | `yo fix` writes the bound E0634 names when a callee's bound is not entailed | 0.5, D | any time | — | `p07` repaired in one pass per function |
-| **CE-5** | Unions with type-variable members and a lacks constraint | 4–6, A and E | not scheduled | a verification design first | Only on §9, Q8's trigger |
+| **CE-E** | The authorship eval, on LH-E's harness. Five tasks (§4's three, a two-service library function reused under a test context, a handler that narrows two failures). Two arms: one parameter per service, and a bounded context; both with declared enums. Three model sizes, ten samples per cell. Reported: first-attempt pass, repair rounds, lines, **the share of functions `ok` under `yo verify`**, the count of functions that are futures only because a callee is, how often a combining function falls to `AnyError` or to a `map_err` chain, and the repair rounds after an E0935 | 1, D | after CE-2′ and CE-1 | CE-2′ | The maintainer sets the thresholds before the run. The run also reads §3.2's reopening number |
+| **CE-2′** | The diagnostics piece, with no new concept (§3.2). E0935 prints the composite skeleton, the enum and its one `impl`, when the destination is a leaf enum. `A \| B` on two types gets a coded diagnostic with the same repair. `docs/*/ERROR_HANDLING.md` in both languages and the pack gain the widening and narrowing patterns | 0.5–1, A and D | before the freeze; no surface | — | A cli-case for each message (the `A \| B` case is the future check of the decision row); `u01` prints the skeleton; `scripts/check-docs.py` |
+| **CE-4** | The `R`-channel repair: `yo fix` writes the bound E0634 names when a callee's bound is not entailed. It has nothing to do with errors | 0.5, D | any time | — | `p07` repaired in one pass per function |
 
-**Order.** CE-0 with CE-V1 and CE-V2, then CE-1 and CE-D (no surface, usable at once), then CE-E on a draft of CE-2, then CE-2. CE-V3 runs beside them on lane E's own schedule; it is PD1's work with or without this plan.
+**Order.** CE-0 with CE-V1 and CE-V2; CE-2′ before the freeze; then CE-1 and CE-D (no surface, usable at once); then CE-E. CE-V3 runs beside them on lane E's own schedule; it is PD1's work with or without this plan.
 
-**Decision rows to adopt, if the maintainer adopts the design** (ids proposed; none is written to `DECISIONS.tsv` by this document):
+**Dropped with the union** (decided 2026-12-18): CE-2 (union types), CE-3 (the projection `ErrorOf(f)`) and CE-5 (unions over type variables).
+
+**Decision rows.** One is decided and is in `plans/DECISIONS.tsv`: `COMPOSABLE_EFFECTS.error-channel-is-a-declared-enum` (§3.2), checked today by E0935, E0607 and `tests/try.test.yo`; the cli-case for `A | B` on two types joins its check when CE-2′ lands. The four below are proposed, for the maintainer to adopt with the rest of the design, and are not in the registry:
 
 | Id | Rule | Check |
 | --- | --- | --- |
 | `COMPOSABLE_EFFECTS.verification-floor` | No piece lands unless §5.1 holds for it: no new exit or havoc, a sound encoding, no proved function changes outcome | CE-0's fixtures in `tests/spec` |
 | `COMPOSABLE_EFFECTS.effect-is-a-future` | An effect is a cold future of a `Result`; there is no `Effect` type former and no requirements parameter on a type | none: a std convention, with `ERRORS_AS_VALUES.future-no-row` enforcing the second half |
 | `COMPOSABLE_EFFECTS.requirements-are-bounds` | A requirement set is the trait bounds of one explicit context parameter; a service is passed, never found | a cli-case: a lookup spelling is an unbound name |
-| `COMPOSABLE_EFFECTS.union-closed` | `A \| B` is a closed union of concrete nominal types, written in every signature, entered through `From` and left by typed patterns; no type-variable member | the E-codes of CE-2 |
 | `COMPOSABLE_EFFECTS.interruption-is-abort` | An interrupted task runs no code of its body; cleanup is `Drop`, which cannot wait | SK1's check; the abort corpus |
 
 ## 9. Open questions for the maintainer
 
 | | Question | Recommendation |
 | --- | --- | --- |
-| **Q1** | Is "computed, checked and written once per function" an acceptable meaning of "inferred and unioned with no manual plumbing"? | Yes. It is the only meaning that keeps §5.1 and the signature rule, and Silk, built by people who knew Effect, made the same choice (rows are declared). For a language whose code is written by models, a missing member is one repair round with the edit printed; CE-E measures that |
-| **Q2** | Adopt union types (CE-2), or stay with FX1's declared enum and one `impl`? | Adopt behind two gates: CE-0, then CE-E. *Judgment* for the threshold: adopt if the union arm's first-attempt pass rate is at least 10 points above the declared-enum arm's, or equal with at most 0.8 of the lines, and its proved share is not lower |
-| **Q3** | The spelling: `A \| B`, or a named former `OneOf(A, B)`? | `A \| B`. It parses and formats today, patterns already use `\|` for alternatives, and it is what TypeScript, Silk and a model's prior write |
-| **Q4** | A member enters a union only at `try` and `U.from(m)`, or also by subsumption (an `M` where a `U` is expected)? | Only the two explicit forms. Yo has no subtyping and no implicit `T` to `Option(T)`; one exception would be the first |
+| **Q1** | Is "computed, checked and written once per function" an acceptable meaning of "inferred and unioned with no manual plumbing"? | Yes. It is the only meaning that keeps §5.1 and the signature rule, and Silk, built by people who knew Effect, made the same choice (rows are declared). For a language whose code is written by models, a missing conversion or a missing bound is one repair round with the edit printed; CE-E measures that |
+| **Q2** | Adopt union types, or stay with FX1's declared enum and one `impl`? | **Decided by the maintainer, 2026-12-18:** stay with the declared enum. Reopen only on VERDICTS-103 §6's count, or if more than 15% of CE-E's combining functions still fall to `AnyError` or fail after one repair round (the maintainer sets the number), and then with a pattern syntax and a name that is not "union" designed first |
 | **Q5** | The shape of the `R` channel: service bounds with an accessor behind a blanket impl (§3.3), accessors called directly, or only the concrete record? | Teach the ladder and ship no framework. If CE-0 shows the accessor form proving after G4, prefer it: it is one statement less per service |
 | **Q6** | Should std export `Effect(T, E)` as a name for `Future(Result(T, E))`? | No. One spelling, and std is aligned to Rust's names. The alias works for a project that wants it (`p04`) |
 | **Q7** | Pull K1 (`TaskScope`) and FX4 (`map_concurrent`) into 0.3.1 as this plan's fiber piece? | Yes. It is the one place where today's Yo cannot write the Effect program correctly (§4.3), and it adds no syntax |
-| **Q8** | Unions over type variables (CE-5)? | No. Trigger to reopen: `Result(Result(` in std and the example repositories passes a number the maintainer sets (11 in the non-test files of the tree at the Silk study's count, **read**), and a verification design for the lacks constraint exists first |
 | **Q9** | Proving effect bodies (CE-V3): schedule the study now? | Yes, right after S6c. It is what turns "the sync core is proved" into "the handler is proved", and PD1 needs it whatever is decided here |
 | **Q10** | The words | Keep M6. The manual page is "Composing capabilities". "Effect" stays the name of the report (`yo effects`), not of a type or a feature |
 | **Q11** | An effectful cleanup on interruption, ever? | No (D9, §5.5 row 4). Write the owner-task pattern into the manual page |
+
+Q3, Q4 and Q8 were about the union (its spelling, subsumption, type-variable members) and went with it.
 
 ## Found while probing
 
@@ -1244,12 +1292,13 @@ Released v0.2.90; not re-run on develop.
 
 ## Probes
 
-`fable-effects-probes/` in the author's scratch area; `RESULTS.txt` there has one line per file. `p*` are language probes, `e*` the programs of §4, `c_*` the cost probes of §6, `v*` the `yo verify` probes of §5.
+`fable-effects-probes/` in the author's scratch area; `RESULTS.txt` there has one line per file. `p*` are language probes, `e*` the programs of §4, `c_*` the cost probes of §6, `v*` the `yo verify` probes of §5, `u*` the ruling's probes of §3.2.
 
 | Probe | What it settles |
 | --- | --- |
 | `p01`, `p08`, `e1`, `e1_r1`, `e1b` | The `R` channel as bounds on a context checks and runs; scoped children share a context |
-| `p02`, `i2_min`, `p03`, `p06` | A union cannot be a library; `A \| B` is unbound on types; `U.from(m)` and `try` are the two ways in |
+| `p02`, `i2_min`, `p03`, `p06` | A union cannot be a library; `A \| B` is unbound on types; `E.from(x)` and `try` are the two ways into an error enum |
+| `u01`, `u02`, `u02b`, `u03` | The ruling's probes (§3.2): E0935 at a leaf enum; widening and narrowing with declared enums; E0607 on a gained variant; the typed-pattern spelling is taken |
 | `p04`, `p05`, `p05b`, `p07`, `p09` | The trait alias; the requirement alias; E0634 on a requirement added in a leaf; E0935 printing the `impl` line |
 | `e2`, `e3` | Retry with a schedule and a timeout; the fan-out and its detached child |
 | `c_direct`, `c_result`, `c_effect`, `c_ctx` | §6's table |
@@ -1261,6 +1310,7 @@ Effect, read 2026-12-18: [services](https://effect.website/docs/requirements-man
 
 ## Maintenance
 
-- If the design is adopted: add §8's rows to `plans/DECISIONS.tsv`, apply the two amendments of §7, give CE-0 a roadmap line, and revise the two rows of the catalogue's §5 that §7 names.
-- If it is declined: add a closing banner and move this file to `plans/archive/`. The three issues filed stand on their own.
+- If the rest of the design is adopted: add §8's four proposed rows to `plans/DECISIONS.tsv`, give CE-0 a roadmap line, and revise the `R`-channel row of the catalogue's §5 that §7 names.
+- When CE-2′ lands: add its `A | B` cli-case to the check of `COMPOSABLE_EFFECTS.error-channel-is-a-declared-enum`.
+- If the rest is declined: add a closing banner and move this file to `plans/archive/`. The decided row keeps its anchor through the move, and the three issues filed stand on their own.
 - §5.2 and §6 are measurements of v0.2.90. A later reader re-runs the probe before citing a number.
