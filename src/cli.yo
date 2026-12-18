@@ -85,6 +85,7 @@ pragma(Pragma.AllowUnsafe);
 { Token, TokenKind } :: import("./token.yo");
 { parse, Parser, generate_expr_from_code } :: import("./parser.yo");
 { set_test_harness_module, is_std_module_path } :: import("./evaluator/memory-safety.yo");
+{ is_fn_unemittable } :: import("./function-value.yo");
 { tokenize } :: import("./lexer.yo");
 { InitOptions, init_project, install_agent_files } :: import("./init.yo");
 {
@@ -142,7 +143,7 @@ pragma(Pragma.AllowUnsafe);
   VerifyCoverageGap,
   verify_coverage_gap
 } :: import("./verifier/driver.yo");
-{ set_verify_prove_test_files, set_verify_package, set_verify_target_paths, take_verify_tasks, take_spec_only_fns, pending_spec_only_fns, clear_proved_guard_sites, elided_guard_count } :: import("./evaluator/builtins/contracts.yo");
+{ set_verify_prove_test_files, set_verify_package, set_verify_target_paths, take_verify_tasks, take_spec_only_fns, pending_spec_only_fns, clear_proved_guard_sites, elided_guard_count, verify_task_def_eval_failure } :: import("./evaluator/builtins/contracts.yo");
 {
   ensure_z3,
   Z3_VERSION,
@@ -929,11 +930,30 @@ _run_contract_verification :: (
     resolve_solver_sync(&cfg),
     .Resolved(p) => p,
     _ => {
+      // A body whose definition-time evaluation failed is a `load-error`
+      // and needs no solver to tell (Q14; D11a §2.4 item 5): report each
+      // one that is not an unemittable definition before a solver-less run
+      // drops the tasks. What a solver would prove or class is still lost
+      // without one.
+      (mut(load_error_lines) : ArrayList(String)) = ArrayList(String).new();
+      for(&tasks, t => {
+        match(
+          verify_task_def_eval_failure(t.fn_id.clone()),
+          .Some(msg) => if(!is_fn_unemittable(t.func_id.clone()), {
+            load_error_lines.push(`  load     ${t.fn_id} [${t.mode}] — the body did not load, so nothing runs it: body's definition-time evaluation failed (swallowed at load): ${msg}`);
+          }),
+          .None => ()
+        );
+      });
       // Nothing is proved or classed without a solver (G6: one line); the
       // functions the run would have classed are dropped with the tasks.
       _ := take_spec_only_fns();
       probe := probe_solver(&cfg.solver_path);
       report_solver_unavailable(&solver_unavailable_line(&probe, required));
+      if(load_error_lines.len() > usize(0), {
+        for(&load_error_lines, l => eprintln(l.as_str()));
+        return(false);
+      });
       if(required, {
         return(false);
       });
