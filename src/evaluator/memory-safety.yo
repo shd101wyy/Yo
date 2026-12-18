@@ -114,6 +114,11 @@ register_file_pragma :: (fn(module_path : &String, kind : Pragma) -> unit)({
 /// raw operation for some instances and none for others; no one evaluation
 /// sees them all, so E1002 is not raised there.
 (mut(g_shared_text_depth) : usize) = usize(0);
+/// The wraps evaluated since the last module walk ended, judged (E1002) when
+/// it ends (`judge_pending_unsafe_wraps`).
+_PendingWrap :: struct(head : Token, arg_text : String);
+derive(_PendingWrap, Clone);
+(g_pending_wraps : RefCell(ArrayList(_PendingWrap))) = RefCell(ArrayList(_PendingWrap)).new(ArrayList(_PendingWrap).new());
 /// Reset the registry. Used between independent `check` runs.
 _clear_pragma_registry :: (fn() -> unit)({
   g_privileged_files.with_mut(xs => xs.clear());
@@ -392,37 +397,76 @@ _unsafe_region_around_head :: (fn(head_tok : &Token) -> Option(_UnsafeRegion))({
     .None => .None
   ))
 });
-/// E1002 for the wrap whose `unsafe` word is `head_tok` and whose argument
-/// `arg_expr` was just evaluated: `.None` when a gate admitted a raw operation
-/// through it. The token marks a function as unsafe (not proved, listed by
+/// The wrap whose `unsafe` word is `head_tok` was evaluated around
+/// `arg_expr`: it is judged (E1002) when the module walk ends
+/// (`judge_pending_unsafe_wraps`), since a gate may admit its raw operation
+/// after the wrap itself returned (a function's result, a store into a
+/// binding), and a trait's default body may use it in another impl's copy.
+/// The token marks a function as unsafe (not proved, listed by
 /// `yo unsafe-report`), so one that wraps no raw operation would only skip a
-/// proof. Every gate that admits an operation through this region marked it
-/// (`unsafe_region_admits`). Code the compiler synthesized is not judged, nor
-/// text evaluated once per instance (a generic function's specialization, a
-/// trait's default body for an impl), which one instance does not decide
-/// (`in_shared_text`). Also asked for a wrap the desugar peeled from a
-/// borrow's value (`peeled_unsafe_wrap_of`).
-empty_unsafe_wrap_error :: (fn(head_tok : &Token, arg_expr : &AstExpr, ctx : &EvalContext) -> Option(AnyError))({
+/// proof. Code the compiler synthesized is not judged, nor text evaluated once
+/// per instance (a generic function's specialization, a trait's default body
+/// for an impl), which one instance does not decide (`in_shared_text`). Also
+/// asked for a wrap the desugar peeled from a borrow's value
+/// (`peeled_unsafe_wrap_of`).
+defer_unsafe_wrap_judgment :: (fn(head_tok : &Token, arg_expr : &AstExpr, ctx : &EvalContext) -> unit)({
   shared := (in_shared_text() || ctx.currently_specializing_function.is_some());
-  if(shared || is_compiler_synthesized_code(Option(String).Some(head_tok.*.*.module_path.*.clone())) || unsafe_region_was_used(head_tok) || unsafe_empty_wrap_recorded(head_tok), {
-    return(Option(AnyError).None);
+  if(shared || is_compiler_synthesized_code(Option(String).Some(head_tok.*.*.module_path.*.clone())) || unsafe_region_was_used(head_tok), {
+    return(());
   });
-  Option(AnyError).Some(
-    dyn(
-      Box.new(
-        with_code(
-          &format_error_message_with_help(
-            head_tok,
-            &`This \`unsafe(...)\` wraps no raw operation: ${ast_expr_to_string(arg_expr)}
+  w := _PendingWrap(head : Rc.clone(head_tok.*), arg_text : ast_expr_to_string(arg_expr));
+  g_pending_wraps.with_mut({ w }(xs) => xs.push(w));
+});
+/// E1002 for the first wrap evaluated since the last judgment that no gate
+/// admitted a raw operation through; in the fix run each is recorded for
+/// removal instead. Called when a module walk ends.
+judge_pending_unsafe_wraps :: (fn() -> Option(AnyError))(judge_pending_unsafe_wraps_since(usize(0)));
+/// The number of wraps waiting for judgment: `comptime_expect_error` judges
+/// the ones its argument evaluated (`judge_pending_unsafe_wraps_since`), or
+/// drops them when the argument failed (`drop_pending_unsafe_wraps_since`).
+pending_unsafe_wraps_mark :: (fn() -> usize)(g_pending_wraps.with(xs => xs.len()));
+drop_pending_unsafe_wraps_since :: (fn(mark : usize) -> unit)({
+  g_pending_wraps.with_mut({ mark }(xs) => {
+    while(xs.len() > mark, {
+      _w := xs.pop();
+    });
+  });
+});
+/// `judge_pending_unsafe_wraps` for the wraps evaluated after `mark`.
+judge_pending_unsafe_wraps_since :: (fn(mark : usize) -> Option(AnyError))({
+  pending := g_pending_wraps.with_mut({ mark }(xs) => {
+    out := ArrayList(_PendingWrap).new();
+    (i : usize) = mark;
+    while(i < xs.len(), i = (i + usize(1)), {
+      match(xs.get(i).cloned(), .Some(w) => out.push(w), .None => ());
+    });
+    while(xs.len() > mark, {
+      _w := xs.pop();
+    });
+    out
+  });
+  (first : Option(AnyError)) = .None;
+  for(&pending, w => {
+    if(first.is_none() && !unsafe_region_was_used(&w.head) && !unsafe_empty_wrap_recorded(&w.head), {
+      first = Option(AnyError).Some(
+        dyn(
+          Box.new(
+            with_code(
+              &format_error_message_with_help(
+                &w.head,
+                &`This \`unsafe(...)\` wraps no raw operation: ${w.arg_text}
 
 The token marks its function as unsafe: the function is not proved, and \`yo unsafe-report\` lists it. A wrap around code that reads no raw pointer, makes none, passes none to a function whose signature takes one, and calls no FFI or runtime extern would only skip a proof.`,
-            &Option(String).Some(String.from("remove the `unsafe(...)` and keep its argument; `yo fix <path> --unsafe-wraps` removes every such wrap"))
-          ),
-          E_EMPTY_UNSAFE
+                &Option(String).Some(String.from("remove the `unsafe(...)` and keep its argument; `yo fix <path> --unsafe-wraps` removes every such wrap"))
+              ),
+              E_EMPTY_UNSAFE
+            )
+          )
         )
-      )
-    )
-  )
+      );
+    });
+  });
+  first
 });
 /// `call` is an `unsafe(...)` that a construct reads through instead of
 /// evaluating (`impl(T, unsafe(Send()))`): E1002 when it admitted no raw
@@ -609,13 +653,15 @@ _lex_abs_path :: (fn(p : &String) -> String)({
     s = s.substring(usize(7), s.len());
   });
   (path : Path) = Path.new(s.as_str());
+  // `..` resolves lexically: a `--std-path ../x/std` names the same tree as
+  // the `file://<abs>` path a demand-loaded std module carries.
   if(path.is_absolute(), {
-    return(path.to_string());
+    return(path.normalize().to_string());
   });
   match(
     current_dir(),
-    .Ok(d) => d.join(&path).to_string(),
-    .Err(_) => path.to_string()
+    .Ok(d) => d.join(&path).normalize().to_string(),
+    .Err(_) => path.normalize().to_string()
   )
 });
 /// Is `mp` a module under the standard library root? Module paths reach here
@@ -1010,7 +1056,11 @@ export(
   take_unsafe_wrap_sites,
   unsafe_gate,
   unsafe_empty_wrap_recorded,
-  empty_unsafe_wrap_error,
+  defer_unsafe_wrap_judgment,
+  judge_pending_unsafe_wraps,
+  pending_unsafe_wraps_mark,
+  drop_pending_unsafe_wraps_since,
+  judge_pending_unsafe_wraps_since,
   raw_operation_error,
   require_unsafe_wrap_used,
   note_trait_impl_members,

@@ -16,6 +16,7 @@
 { current_dir } :: import("std/env");
 {
   _lex_abs_path,
+  is_std_module_path,
   is_global_mut_rule_exempt,
   is_overload_set_capable_file
 } :: import("../../src/evaluator/memory-safety.yo");
@@ -60,6 +61,15 @@ test("lex_abs_path: relative path joins the working directory", {
   );
 });
 
+// A `--std-path` spelled with `..` named a different string than the
+// `file://<abs>` path of the std modules it loads, so std lost its std-tree
+// rules (E0407 on its `__yo_` externs, the D6 exemption)
+// (issues/fixed/2026-12-18-a-std-path-spelled-with-dot-dot-is-not-the-std-tree.md).
+test("lex_abs_path: `..` resolves lexically", {
+  p := _lex_abs_path(String.from("/usr/lib/yo/x/../std/m.yo"));
+  assert(p == String.from("/usr/lib/yo/std/m.yo"), "/x/../std is /std");
+  assert(is_std_module_path(&String.from("file:///usr/lib/yo/std/m.yo"), &String.from("/usr/lib/yo/x/../std")), "a std root with `..` holds its modules");
+});
 test("overload gate: Windows prelude is the overload-set file", {
   ok := is_overload_set_capable_file(
     Option(String).Some(String.from("file://C:/prj/std/prelude.yo")),

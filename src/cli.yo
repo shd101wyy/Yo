@@ -1221,7 +1221,7 @@ _uw_enclosing_group :: (fn(toks : &ArrayList(_GbTok), s : usize, e : usize) -> u
 /// `,` / `;` of its own bracket group. A place being written or lent is
 /// wrapped there: a binding's value side (`x := ...`), or the whole
 /// statement; one inside `consume(...)` takes the `consume` call's statement.
-_uw_statement :: (fn(toks : &ArrayList(_GbTok), s0 : usize, e0 : usize) -> Tuple(usize, usize))({
+_uw_statement :: (fn(toks : &ArrayList(_GbTok), s0 : usize, e0 : usize, lent : bool) -> Tuple(usize, usize))({
   (s : usize) = s0;
   (e : usize) = e0;
   (go : bool) = true;
@@ -1264,6 +1264,14 @@ _uw_statement :: (fn(toks : &ArrayList(_GbTok), s0 : usize, e0 : usize) -> Tuple
       e = toks(open).close;
       go = true;
     });
+    // A lend (`&p.*`) among a call's or a tuple's arguments stays a direct
+    // argument, so the call (the tuple) is wrapped with its statement; a
+    // function body `(fn(...) -> T)(...)` ends the climb.
+    if(!go && lent && (open != _GB_NONE) && (toks(open).text == "(") && !_uw_is_fn_body(toks, open), {
+      s = open;
+      e = toks(open).close;
+      go = true;
+    });
   });
   // A binding's value side; an assignment's (`(y : &T) = &p.*`, a re-point
   // `y = &p.*`) when the site lies in it.
@@ -1277,11 +1285,30 @@ _uw_statement :: (fn(toks : &ArrayList(_GbTok), s0 : usize, e0 : usize) -> Tuple
   });
   (s, e)
 });
-/// Is the token range `[s, e]` lent (a `&` or `&mut` before it) or the
-/// start of a longer place (a `.` after it)?
-_uw_lent_or_chained :: (fn(toks : &ArrayList(_GbTok), s : usize, e : usize) -> bool)(
-  ((s > usize(0)) && ((toks(s - usize(1)).kind == TokenKind.Operator) && toks(s - usize(1)).text.starts_with("&"))) || (((s > usize(1)) && ((toks(s - usize(1)).text == "mut") && (toks(s - usize(2)).text == "&")))) || (((e + usize(1)) < toks.len()) && (toks(e + usize(1)).kind == TokenKind.Dot))
+/// Is the token range starting at `s` lent (a `&` or `&mut` before it)?
+_uw_lent :: (fn(toks : &ArrayList(_GbTok), s : usize) -> bool)(
+  ((s > usize(0)) && ((toks(s - usize(1)).kind == TokenKind.Operator) && toks(s - usize(1)).text.starts_with("&"))) || ((s > usize(1)) && ((toks(s - usize(1)).text == "mut") && (toks(s - usize(2)).text == "&")))
 );
+/// Is the token range `[s, e]` lent or the start of a longer place (a `.`
+/// after it)?
+_uw_lent_or_chained :: (fn(toks : &ArrayList(_GbTok), s : usize, e : usize) -> bool)(
+  _uw_lent(toks, s) || (((e + usize(1)) < toks.len()) && (toks(e + usize(1)).kind == TokenKind.Dot))
+);
+/// Is the `(` at `open` a function literal's body, `(fn(...) -> T)(...)`?
+_uw_is_fn_body :: (fn(toks : &ArrayList(_GbTok), open : usize) -> bool)({
+  if((open == usize(0)) || (toks(open - usize(1)).text != ")"), {
+    return(false);
+  });
+  c := (open - usize(1));
+  (k : usize) = c;
+  while(k > usize(0), {
+    k = (k - usize(1));
+    if(toks(k).close == c, {
+      return(((k + usize(1)) < toks.len()) && (toks(k + usize(1)).text == "fn"));
+    });
+  });
+  false
+});
 /// Token `e` extended over the argument lists that follow it directly: a
 /// site's tokens are its nodes' tokens, and a call's closing `)` is none, so
 /// `Send()` reads as `Send` until its `(...)` is taken in.
@@ -1368,7 +1395,7 @@ _run_fix_unsafe_wraps :: (fn(files : &ArrayList(String), dry_run : bool, io : Io
             // lent (`&p.*`) or reached further (`p.*.f`, `p.*.m()`) stays a
             // place only outside the wrap: its statement is wrapped instead.
             place_site := (st.place || (((st.what == "reading or writing through a raw pointer") || (st.what == "reading a union member")) && _uw_lent_or_chained(&toks, s1, e1)));
-            (s2, e2) := if(place_site, _uw_statement(&toks, s1, e1), (s1, e1));
+            (s2, e2) := if(place_site, _uw_statement(&toks, s1, e1, _uw_lent(&toks, s1)), (s1, e1));
             (seen : bool) = false;
             for(&wraps, w => {
               (ws, we) := w.*;

@@ -4779,29 +4779,38 @@ type_exposes_raw_pointer :: (fn(ty : &TypeValue, opaque : &ArrayList(TypeValue))
   for(opaque, o => {
     _ := opaque_keys.insert(type_to_string(o));
   });
-  _type_exposes_raw_pointer(ty, &opaque_keys, &mut seen, usize(16))
+  _type_exposes_raw_pointer(ty, &opaque_keys, &mut seen, usize(16), true)
 });
-_type_exposes_raw_pointer :: (fn(ty : &TypeValue, opaque : &HashSet(String), seen : &mut HashSet(String), depth : usize) -> bool)({
+/// Does a holder of `ty` name a raw pointer, the `Io` and `Allocator` handles
+/// included? The flow-rooting gates leave such a value alone (VERDICTS-112: a
+/// pointer a caller can name is held, stored and returned freely) and guard
+/// only a private-pointer view (an iterator, a slice).
+type_holds_nameable_pointer :: (fn(ty : &TypeValue) -> bool)({
+  seen := HashSet(String).new();
+  opaque_keys := HashSet(String).new();
+  _type_exposes_raw_pointer(ty, &opaque_keys, &mut seen, usize(16), false)
+});
+_type_exposes_raw_pointer :: (fn(ty : &TypeValue, opaque : &HashSet(String), seen : &mut HashSet(String), depth : usize, exempt : bool) -> bool)({
   if(depth == usize(0), {
     return(false);
   });
   if((opaque.len() > usize(0)) && opaque.contains(&type_to_string(ty)), {
     return(false);
   });
-  if(is_prelude_allocator_struct(ty) || is_prelude_io_struct(ty), {
+  if(exempt && (is_prelude_allocator_struct(ty) || is_prelude_io_struct(ty)), {
     return(false);
   });
   match(
     unique_box_payload_type(ty),
     .Some(payload) => {
-      return(recur(&payload, opaque, seen, depth - usize(1)));
+      return(recur(&payload, opaque, seen, depth - usize(1), exempt));
     },
     .None => ()
   );
   match(
     &t_refine_inner(ty),
     Rc(.Pointer(_)) => true,
-    Rc(.Reference(rp, _, _)) => recur(rp, opaque, seen, depth - usize(1)),
+    Rc(.Reference(rp, _, _)) => recur(rp, opaque, seen, depth - usize(1), exempt),
     Rc(.Struct({ id : sid, field_labels : fls, field_types : fts, is_source_namespace : ns })) => {
       if(ns.* || seen.contains(&`s:${sid}`), {
         return(false);
@@ -4812,7 +4821,7 @@ _type_exposes_raw_pointer :: (fn(ty : &TypeValue, opaque : &HashSet(String), see
         label := match(fls.get(i), .Some(l) => l, .None => String.new());
         if(!label.starts_with("_"), {
           ft := match(fts.get(i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-          if(recur(&ft, opaque, seen, depth - usize(1)), {
+          if(recur(&ft, opaque, seen, depth - usize(1), exempt), {
             return(true);
           });
         });
@@ -4830,7 +4839,7 @@ _type_exposes_raw_pointer :: (fn(ty : &TypeValue, opaque : &HashSet(String), see
         (fi : usize) = usize(0);
         while(fi < vf.len(), fi = (fi + usize(1)), {
           ft := match(vf.get(fi), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-          if(recur(&ft, opaque, seen, depth - usize(1)), {
+          if(recur(&ft, opaque, seen, depth - usize(1), exempt), {
             return(true);
           });
         });
@@ -4841,7 +4850,7 @@ _type_exposes_raw_pointer :: (fn(ty : &TypeValue, opaque : &HashSet(String), see
       (i : usize) = usize(0);
       while(i < fts.len(), i = (i + usize(1)), {
         ft := match(fts.get(i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-        if(recur(&ft, opaque, seen, depth - usize(1)), {
+        if(recur(&ft, opaque, seen, depth - usize(1), exempt), {
           return(true);
         });
       });
@@ -4851,14 +4860,14 @@ _type_exposes_raw_pointer :: (fn(ty : &TypeValue, opaque : &HashSet(String), see
       (i : usize) = usize(0);
       while(i < fts.len(), i = (i + usize(1)), {
         ft := match(fts.get(i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-        if(recur(&ft, opaque, seen, depth - usize(1)), {
+        if(recur(&ft, opaque, seen, depth - usize(1), exempt), {
           return(true);
         });
       });
       false
     },
-    Rc(.SliceT(el)) => recur(&el.*, opaque, seen, depth - usize(1)),
-    Rc(.Array({ element : el })) => recur(&el.*, opaque, seen, depth - usize(1)),
+    Rc(.SliceT(el)) => recur(&el.*, opaque, seen, depth - usize(1), exempt),
+    Rc(.Array({ element : el })) => recur(&el.*, opaque, seen, depth - usize(1), exempt),
     _ => false
   )
 });
@@ -5047,7 +5056,7 @@ export(type_contains_some_type_deep);
 export(type_mentions_impl_fn_or_future, is_future_value_type);
 export(fn_type_unrepresentable_impl, fn_type_unrepresentable_impl_message, fn_type_unrepresentable_impl_help);
 export(get_size_of_type, get_alignment_of_type);
-export(type_representation_contains_raw_ptr, type_exposes_raw_pointer, type_may_provide_slice_source);
+export(type_representation_contains_raw_ptr, type_exposes_raw_pointer, type_holds_nameable_pointer, type_may_provide_slice_source);
 /// Does `ty` mention a trait's `Self` (a SomeT named `Self`)?
 _mentions_trait_self :: (fn(ty : &TypeValue) -> bool)({
   somes := get_all_some_types(ty);

@@ -215,7 +215,7 @@
 } :: import("../utils.yo");
 { generate_new_temp_variable_name, debug_knob } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
-{ in_unsafe_region, reject_reserved_definition, empty_unsafe_wrap_error } :: import("../memory-safety.yo");
+{ in_unsafe_region, reject_reserved_definition, defer_unsafe_wrap_judgment } :: import("../memory-safety.yo");
 { is_io_async_call, await_graph_note_binding } :: import("../async/await-analysis.yo");
 { AnyError } :: import("std/error");
 // ---------------------------------------------------------------------------
@@ -1687,14 +1687,14 @@ _repoint_unadmitted_star :: (
 evaluate_local_borrow_repoint :: (fn(expr : &AstExpr, env_in : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
   out := try(_evaluate_local_borrow_repoint(expr, env_in, ctx));
   rp_place := match(expr, Rc(.FnCall(_, _, Rc(ra), _, _)) => match(ra.get(usize(1)).cloned(), .Some(r) => r, .None => make_err_expr()), Rc(.Atom(_, _)) => make_err_expr());
-  match(_peeled_unsafe_wrap_error(&rp_place, ctx), .Some(pe) => return(.Err(pe)), .None => ());
+  _note_peeled_unsafe_wrap(&rp_place, ctx);
   .Ok(out)
 });
-/// E1002 for the `unsafe(...)` the desugar peeled from around the borrow of
-/// `place` (`y := unsafe(&p.*)`, `peeled_unsafe_wrap_of`), once the place
-/// was evaluated.
-_peeled_unsafe_wrap_error :: (fn(place : &AstExpr, ctx : &EvalContext) -> Option(AnyError))(
-  match(peeled_unsafe_wrap_of(place), .Some(ut) => empty_unsafe_wrap_error(&ut, place, ctx), .None => Option(AnyError).None)
+/// The `unsafe(...)` the desugar peeled from around the borrow of `place`
+/// (`y := unsafe(&p.*)`, `peeled_unsafe_wrap_of`) is judged (E1002) like any
+/// wrap, once the place was evaluated.
+_note_peeled_unsafe_wrap :: (fn(place : &AstExpr, ctx : &EvalContext) -> unit)(
+  match(peeled_unsafe_wrap_of(place), .Some(ut) => defer_unsafe_wrap_judgment(&ut, place, ctx), .None => ())
 );
 _evaluate_local_borrow_repoint :: (fn(expr : &AstExpr, env_in : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
   (env : Environment) = Rc.clone(env_in);
@@ -2929,7 +2929,7 @@ evaluate_initialization_assignment :: (
   // `name := &place` is the read-only local borrow (decision 18).
   if(ast_expr_is_fn_call(&lhs) && ast_expr_is_local_borrow_mode_call(&lhs, .None), {
     lb := try(_evaluate_inout_local_binding(expr, &lhs, &rhs, is_compile_time_only, &env, ctx));
-    match(_peeled_unsafe_wrap_error(&rhs, ctx), .Some(pe) => return(.Err(pe)), .None => ());
+    _note_peeled_unsafe_wrap(&rhs, ctx);
     return(.Ok(lb));
   });
   if(ast_expr_is_fn_call(&lhs) && ast_expr_is_fn_call_of(&lhs, BK_GIVEN, .None), {
