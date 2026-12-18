@@ -57,7 +57,7 @@ not a new finding.)
    new value is not aliased is the callee's promise, made under
    `AllowUnsafe`, which is where Rust puts it for `bumpalo`. "Interior-mutable"
    is the structural predicate of
-   `issues/questions/2026-11-11-how-the-checker-knows-a-type-is-interior-mutable.md`
+   `issues/fixed/2026-11-11-how-the-checker-knows-a-type-is-interior-mutable.md`
    (one primitive cell), so the two questions share one answer.
 3. **`alloc` takes `&mut self`.** Every live handle then freezes the arena
    exclusively, and a second allocation is an error. Not an arena.
