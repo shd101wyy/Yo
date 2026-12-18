@@ -285,7 +285,7 @@ Its body is the intrinsic `__yo_drop_in_place(p)`, which std keeps internal. Lik
 
 ### Writing through a shared borrow: `UnsafeCell`
 
-A value reached through a `&` is read-only. The one exception is the payload of the prelude's `UnsafeCell(T)`, Rust's `UnsafeCell<T>`. Every type whose `self : &Self` methods change its own state (`Cell`, `RefCell`, `Mutex`) holds one. A write through a `&` path that does not pass through an `UnsafeCell` is undefined behavior. `c.get()` hands out a `*T` to the payload, `UnsafeCell(T).raw_get(p)` does the same from a `*UnsafeCell(T)`, and `get_mut()` and `into_inner()` need no unsafe code:
+A value reached through a `&` is read-only. The one exception is the payload of the prelude's `UnsafeCell(T)`, Rust's `UnsafeCell<T>`. Every type whose `self : &Self` methods change its own state (`Cell`, `RefCell`, `Mutex`, `RwLock`, `OnceLock`) holds one. A write through a `&` path that does not pass through an `UnsafeCell` is undefined behavior. `c.get()` hands out a `*T` to the payload, `UnsafeCell(T).raw_get(p)` does the same from a `*UnsafeCell(T)`, and `get_mut()` and `into_inner()` need no unsafe code:
 
 ```yo
 pragma(Pragma.AllowUnsafe);
@@ -312,7 +312,7 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-The compiler knows interior mutability by this type alone, wherever it stands: in a field, a variant payload, an array element or a `Box`. A `&T` of a type that holds an `UnsafeCell` in its own storage is passed as the caller's address, so `get` reaches the caller's cell. An `UnsafeCell` is not `Sync`, so a type holding one is shared across threads only by declaring `impl(T, Sync())` for its own synchronization. Its payload may not hold a reference (E0909).
+The compiler knows interior mutability by this type alone, wherever it stands: in a field, a variant payload, an array element or a `Box`. A `&T` of a type that holds an `UnsafeCell` in its own storage is passed as the caller's address, so `get` reaches the caller's cell. An `UnsafeCell` is not `Sync`, so a type holding one is shared across threads only by declaring `impl(T, Sync())` for its own synchronization. Its payload may not hold a reference (E0909). `Mutex(T)`, `RwLock(T)` and `OnceLock(T)` (`std/sync`) keep their payload in an `UnsafeCell` too, so a `Send`-claimed type holding a reference is walled through it.
 
 ## `// SAFETY:` Comments
 

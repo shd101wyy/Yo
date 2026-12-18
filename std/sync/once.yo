@@ -146,11 +146,22 @@ impl(
 _OnceLockState :: (fn(comptime(T) : Type) -> comptime(Type))(
   struct(
     _once : Once,
-    _value : Option(T)
+    _value : Option(UnsafeCell(T))
   )
 );
 OnceLock :: (fn(comptime(T) : Type, where(T <: Send)) -> comptime(Type))(
   struct(_state : Box(_OnceLockState(T)))
+);
+/// The payload of an initialized `OnceLock`, lent for as long as the cell is
+/// shared.
+///
+/// SAFETY: `_value` is `Some` and its `UnsafeCell` is written exactly once —
+/// under the `Once`'s mutex, before the Release-store of `_done` — and never
+/// again while the cell is shared (`take`/`reset` need `&mut`). Every caller
+/// observed `_done == true` through an Acquire-load, so the payload is
+/// published and stays in place for the returned borrow.
+_once_lock_value_ref :: (fn(generic(T : Type), c : &UnsafeCell(T)) -> &T)(
+  unsafe(addr_of(c.get().*))
 );
 // SAFETY: `_value` is written once, by the initializer under the `Once`'s
 // mutex, before the Release-store of `_done`; every read follows an
@@ -168,7 +179,7 @@ impl(
       _state : Box.new(
         _OnceLockState(T)(
           _once : Once.new(),
-          _value : Option(T).None
+          _value : Option(UnsafeCell(T)).None
         )
       )
     )
@@ -181,7 +192,7 @@ impl(
     // would be decision 28's argument exclusivity (E0910).
     st := addr_of(self._state.*);
     self._state.*._once.call_once({ st, f : &mut f.* }() => {
-      unsafe(consume(st.*._value = Option(T).Some(f())));
+      unsafe(consume(st.*._value = Option(UnsafeCell(T)).Some(UnsafeCell(T).new(f()))));
     });
   }),
   /// Return a reference to the stored value, initializing it with `f` if this
@@ -197,7 +208,7 @@ impl(
     self._init(f);
     match(
       &self._state.*._value,
-      .Some(v) => &v.*,
+      .Some(c) => _once_lock_value_ref(c),
       .None => __yo_panic("OnceLock: initialized flag published without a value")
     )
   }),
@@ -205,7 +216,7 @@ impl(
   /// been initialized. Never runs an initializer.
   get : (fn(self : &Self) -> Option(&T))(
     cond(
-      self._state.*._once.is_done() => match(&self._state.*._value, .Some(v) => Option(&T).Some(v), .None => Option(&T).None),
+      self._state.*._once.is_done() => match(&self._state.*._value, .Some(c) => Option(&T).Some(_once_lock_value_ref(c)), .None => Option(&T).None),
       true => Option(&T).None
     )
   ),
