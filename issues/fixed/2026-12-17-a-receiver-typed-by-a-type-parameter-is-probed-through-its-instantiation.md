@@ -93,7 +93,7 @@ When the receiver's type is a `SomeT`, the candidates with `Self` equal to the p
 
 `_find_receiver_method_of` (`src/evaluator/calls/function.yo`). The body's check with the parameters abstract records, per call site (the method name's position, which every clone of the body shares), how many references the receiver's own type has above a type parameter its signature declares (`g_type_parameter_receiver_depths`; `v : F` is 0, `f : &F` 1). A specialization sees the receiver concrete; it takes that many references off the receiver's own type to get `Self = F` (`_type_parameter_self`) and looks the method up on `F`'s instantiation first, restricted to the traits the bounds supplied it from. Only a miss keeps the ordinary probe, which reads through `F`. A `clone` on `F = &U` that no impl answers is `&U`'s own, the copy (`_clone_copies_the_reference`).
 
-The same helper carries the other half of VERDICTS-122 Q2 (rule 2): a VALUE of type `&U` with `U` not a reference (a written `pp.*` with `pp : & &NoCl`) no longer falls back to copying the reference; its `clone` is `U`'s, E0610 when `U` is not `Clone` (the cli-case `check-a-clone-through-a-reference-to-a-type-that-is-not-clone-is-e0610`).
+The same helper carries the other half of VERDICTS-122 Q2 (rule 2): a VALUE of type `&U` with `U` not a reference (a written `pp.*` with `pp : & &NoCl`) no longer falls back to copying the reference; its `clone` is `U`'s, E0610 when `U` is not `Clone` (the cli-case `check-a-clone-through-a-written-deref-to-a-type-that-is-not-clone-is-e0610`; the miss names `U`).
 
 ## Regression tests
 
