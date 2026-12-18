@@ -4,7 +4,7 @@
 probes `vbd-logs/g2/probes/`). Read against `origin/develop` at `a25a71ee1`: `plans/backlog/REFERENCES_AND_ORIGINS.md`
 (O1–O10, §3 catalog, §8 N3/G2/R-FOR), `plans/VALUES_BY_DEFAULT.md` §3.10 and decisions 41/46/49, `plans/backlog/BORROW_CHECKER_COMPLETENESS.md`
 (§3 R-TEMP/R-CALL, §7 P3/P4/P7, §9 the v0.2.77 order, O-4/O-5), `plans/backlog/RUST_REFERENCE_PATTERNS.md` §3.2/§4.2/§4.5/§5.1–5.3,
-`plans/handover/VBD_RELEASE_SCHEDULE.md` v0.2.77 row, `issues/questions/hashmap-entry-has-no-sound-post-v2b-shape.md`,
+`plans/handover/VBD_RELEASE_SCHEDULE.md` v0.2.77 row, `issues/fixed/hashmap-entry-has-no-sound-post-v2b-shape.md`,
 `std/sync/refcell.yo`, `std/collections/{hash_map,hash_set,priority_queue,array_list,…}.yo`, `std/encoding/json.yo`,
 `std/prelude.yo` (`Rc.make_mut`, `Arc.make_mut`, the `Iterator` adapters), `src/codegen/exprs/async.yo`
 (`generate_async_block_state_dispose_function`), VERDICTS-12 B8-Q5/B8-Q6, VERDICTS-13 §8, VERDICTS-28 Q1, VERDICTS-34, VERDICTS-35.
