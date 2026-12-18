@@ -1,0 +1,123 @@
+//! `UnsafeCell(T)`, the one interior-mutability primitive
+//! (plans/backlog/REFERENCES_AND_ORIGINS.md, decision `unsafe-cell`;
+//! issues/fixed/2026-11-11-how-the-checker-knows-a-type-is-interior-mutable.md).
+//!
+//! - A write through `get()` lands in the caller's cell: a `&T` of a type
+//!   holding an `UnsafeCell` in its own storage is passed as the caller's
+//!   address, never a copy, for a method receiver, a free function's
+//!   parameter, a generic one and a closure's.
+//! - An origin under an `UnsafeCell` payload is walled (E0909) wherever the
+//!   cell stands: bare, in a `Box`, in a user struct. `RefCell`, `Cell` and
+//!   async `Mutex` are built on it, so they are walled through it.
+pragma(Pragma.AllowUnsafe);
+{ assert } :: import("std/assert");
+{ Cell } :: import("std/sync/cell");
+{ RefCell } :: import("std/sync/refcell");
+
+/// A user cell: its state is an inline `UnsafeCell`, written through `&self`.
+_UcCounter :: struct(_n : UnsafeCell(i32), tag : i32);
+impl(
+  _UcCounter,
+  new : (fn(tag : i32) -> Self)(Self(_n : UnsafeCell.new(i32(0)), tag : tag)),
+  bump : (fn(self : &Self) -> unit)({
+    p := self._n.get();
+    unsafe(consume(p.* = (p.* + i32(1))));
+  }),
+  count : (fn(self : &Self) -> i32)(unsafe(self._n.get().*))
+);
+_uc_bump_twice :: (fn(c : &_UcCounter) -> unit)({
+  c.bump();
+  c.bump();
+});
+_uc_store :: (fn(generic(T : Type), c : &UnsafeCell(T), v : T, where(T <: Copy)) -> unit)({
+  unsafe(consume(c.get().* = v));
+});
+
+test("a write through get reaches the cell", {
+  c := UnsafeCell.new(i32(1));
+  p := c.get();
+  unsafe(consume(p.* = i32(2)));
+  assert(unsafe(c.get().*) == i32(2), "the write is visible through a second get");
+  assert(c.into_inner() == i32(2), "into_inner returns the written value");
+});
+test("a receiver holding an UnsafeCell is the caller's place", {
+  c := _UcCounter.new(i32(7));
+  c.bump();
+  c.bump();
+  r := &c;
+  r.bump();
+  _uc_bump_twice(&c);
+  assert(c.count() == i32(5), "every bump reached the one counter");
+  assert(c.tag == i32(7), "the other field is untouched");
+});
+test("a generic &UnsafeCell(T) parameter is the caller's cell", {
+  a := UnsafeCell.new(i64(1));
+  _uc_store(&a, i64(9));
+  assert(a.into_inner() == i64(9), "i64");
+  b := UnsafeCell.new(u8(1));
+  _uc_store(&b, u8(3));
+  assert(b.into_inner() == u8(3), "u8");
+});
+test("a closure's &UnsafeCell parameter is the caller's cell", {
+  c := UnsafeCell.new(i32(0));
+  (mut(add) : Impl(FnMut(cell : &UnsafeCell(i32), n : i32) -> unit)) = ((cell, n) => {
+    p := cell.get();
+    unsafe(consume(p.* = (p.* + n)));
+  });
+  add(&c, i32(3));
+  add(&c, i32(4));
+  assert(c.into_inner() == i32(7), "both calls wrote the caller's cell");
+});
+test("raw_get and get_mut reach the payload", {
+  mut(c) := UnsafeCell.new(i32(1));
+  q := UnsafeCell(i32).raw_get(addr_of(c));
+  unsafe(consume(q.* = i32(4)));
+  m := c.get_mut();
+  m.* = (m.* + i32(1));
+  assert(c.into_inner() == i32(5), "raw_get and get_mut wrote the one payload");
+});
+test("the std cells built on UnsafeCell keep their behaviour", {
+  hits := Rc.new(Cell(i32).new(i32(0)));
+  other := Rc.clone(hits);
+  other.set(other.get() + i32(1));
+  assert(hits.get() == i32(1), "Cell");
+  log := Rc.new(RefCell(i32).new(i32(0)));
+  second := Rc.clone(log);
+  old_ := second.replace_with(n => (n + i32(1)));
+  assert(old_ == i32(0), "RefCell.replace_with returns the old value");
+  assert(log.with(n => n) == i32(1), "RefCell");
+  assert(RefCell(i32).new(i32(3)).into_inner() == i32(3), "RefCell.into_inner");
+});
+
+// An origin under an `UnsafeCell` payload is walled until it is checked
+// invariant (O3-3): a covariant cell would let a callee store a shorter-lived
+// reference through a `&`.
+comptime_expect_error(
+  uc_wall_bare :: (fn() -> unit)({
+    x := i32(1);
+    _c := UnsafeCell(&i32).new(&x);
+  }),
+  "A value of `UnsafeCell(&i32)` carries an origin"
+);
+comptime_expect_error(
+  uc_wall_option :: (fn() -> unit)({
+    x := i32(1);
+    _c := UnsafeCell(Option(&i32)).new(.Some(&x));
+  }),
+  "carries an origin (it holds a reference) inside a container or a cell"
+);
+_UcHolder :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(slot : UnsafeCell(Option(&(i32, p)))));
+comptime_expect_error(
+  uc_wall_user_struct :: (fn() -> unit)({
+    x := i32(1);
+    _h := _UcHolder(x)(slot : UnsafeCell.new(Option(&(i32, x)).Some(&x)));
+  }),
+  "carries an origin (it holds a reference) inside a container or a cell"
+);
+comptime_expect_error(
+  uc_wall_cell :: (fn() -> unit)({
+    x := i32(1);
+    _c := RefCell(&i32).new(&x);
+  }),
+  "carries an origin (it holds a reference) inside a container or a cell"
+);

@@ -265,6 +265,37 @@ destroy_one :: (fn(slot : *String) -> unit)({
 
 它的函数体就是内建函数 `__yo_drop_in_place(p)`，std 把它保留为内部原语。和解引用一样，在没有 pragma 的文件里它是编译错误：作用在字段上（`__yo_drop_in_place(addr_of(h.xs))`）时，字段的缓冲区被释放后它仍然可读。编译器在所有者生命结束处插入的 drop 在源码中没有任何写法。
 
+### 经共享借用写入：`UnsafeCell`
+
+经 `&` 到达的值是只读的。唯一的例外是 prelude 的 `UnsafeCell(T)`（即 Rust 的 `UnsafeCell<T>`）的载荷。凡是 `self : &Self` 方法会改动自身状态的类型（`Cell`、`RefCell`、`Mutex`）都持有一个 `UnsafeCell`。不经过 `UnsafeCell` 而经 `&` 路径写入是未定义行为。`c.get()` 给出指向载荷的 `*T`，`UnsafeCell(T).raw_get(p)` 从 `*UnsafeCell(T)` 给出同样的指针，`get_mut()` 和 `into_inner()` 不需要不安全代码：
+
+```yo
+pragma(Pragma.AllowUnsafe);
+{ assert } :: import("std/assert");
+
+Counter :: struct(_n : UnsafeCell(i32));
+impl(
+  Counter,
+  bump : (fn(self : &Self) -> unit)({
+    p := self._n.get();
+    // SAFETY: `Counter` 不是 `Sync`（它的 `UnsafeCell` 不是），且计数的
+    // 引用从不外借。
+    unsafe(consume(p.* = (p.* + i32(1))));
+  }),
+  count : (fn(self : &Self) -> i32)(unsafe(self._n.get().*))
+);
+
+main :: (fn() -> unit)({
+  c := Counter(_n : UnsafeCell.new(i32(0)));
+  c.bump();
+  c.bump();
+  assert(c.count() == i32(2), "两次写入都到达了 `c`");
+});
+export(main);
+```
+
+编译器只凭这一个类型识别内部可变性，无论它位于字段、变体载荷、数组元素还是 `Box` 中。若某类型在自身存储中持有 `UnsafeCell`，它的 `&T` 以调用方的地址传递，因此 `get` 到达的是调用方的单元。`UnsafeCell` 不是 `Sync`，所以持有它的类型只有在为自身的同步声明 `impl(T, Sync())` 后才能跨线程共享。它的载荷不能持有引用（E0909）。
+
 ## `// SAFETY:` 注释
 
 当你写 `unsafe(...)` 时，你是在声明某个具体契约成立。把它写下来：
