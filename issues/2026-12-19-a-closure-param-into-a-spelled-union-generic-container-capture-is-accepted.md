@@ -46,7 +46,7 @@ Stage 1 built from `e32583c442` (the lane's base before merging `de6ba802d7`):
 
 ```bash
 yo check tests/origins/unsound/generic-value-slot-spelled-closure-param-into-capture.yo --std-path ./std
-# rc=0, "evaluator OK" — accepted; expected E0923 at the store in the literal's body.
+# rc=0, "evaluator OK" — accepted; expected E0909 at the store in the literal's body (walled, see Resolution).
 yo compile tests/origins/unsound/generic-value-slot-spelled-closure-param-into-capture.yo --std-path ./std \
   --optimize 1 --sanitize address --cc clang -o /tmp/real-B.bin
 ASAN_OPTIONS=detect_stack_use_after_return=1 /tmp/real-B.bin
@@ -78,13 +78,21 @@ and no E0923 is raised. The elided-origin form (`Stack(&String)`) rejects the sa
 ## Fix
 
 The same two arms as
-`issues/2026-12-19-a-generic-containers-spelled-origin-value-slot-is-not-paired-by-lend-through.md`:
-`origin_param_names_of` now looks through `ValueSlot` (`src/evaluator/utils.yo`) and `_argument_origin_pairs`
-recurses into the reference arm when the `ValueSlot` holds a reference (`src/evaluator/calls/function.yo`). With
-the value argument paired, `_lend_through_solve` selects `v` and the write-back enters `_capture_store`, raising
-E0923 at the literal's store: a per-call parameter cannot be stored into a capture that outlives the call.
+`issues/2026-12-19-a-generic-containers-spelled-origin-value-slot-is-not-paired-by-lend-through.md`
+(`origin_param_names_of` in `src/evaluator/utils.yo` looks through `ValueSlot`; `_argument_origin_pairs` in
+`src/evaluator/calls/function.yo` recurses into the reference arm when the `ValueSlot` holds a reference) pair the
+value slot for a spelled holder, but this shape is still accepted by pairing alone: the specialized method slot
+`v : T` at `T := &(String, v)` is minted from the argument's type, so the argument pairs against a slot spelling its
+own origin instead of the container's declared `x`. `lend_through` step 3 now calls
+`_wall_value_slot_outside_container` (`src/evaluator/calls/function.yo`): for a ground spelled receiver whose
+declared origins name runtime bindings, a `ValueSlot` reference argument whose origin names are not in `w_names`
+raises E0909 with the N2c text naming the minted slot, the container's declared origin and the argument's origin.
+
+## Resolution
+
+walled; C1 (`REFERENCES_AND_ORIGINS.N2c`) replaces the wall with the union rule.
 
 ## Tests
 
-`tests/origins/unsound/generic-value-slot-spelled-closure-param-into-capture.yo` (`expect: E0923`) and its positive
+`tests/origins/unsound/generic-value-slot-spelled-closure-param-into-capture.yo` (`expect: E0909`) and its positive
 twin `-pos.yo` (the closure stores the captured `rx : &x` inside `st`'s union; ASan-clean).

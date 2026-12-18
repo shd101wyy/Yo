@@ -59,7 +59,8 @@ main :: (fn() -> unit)({
 ```
 
 `yo check` rc=0; compiled with `--optimize 1 --sanitize address --cc clang` and run: prints `OUT: 777`. And an
-outside-union store (`Box3(&(i32, x))`, `b.put(&y)` with `y` not in the union) is accepted too (expected E0923).
+outside-union store (`Box3(&(i32, x))`, `b.put(&y)` with `y` not in the union) is accepted too (expected E0923;
+now walled E0909, see Resolution).
 
 ## Root cause
 
@@ -90,10 +91,22 @@ its needle (`src/evaluator/calls/function.yo`, `x_needle`).
   the reference arm with the unwrapped slot:
   `Rc(.ValueSlot(av_vs)) => if(t_slot_is_borrow(&av_vs.*), _argument_origin_pairs(arg, &av_vs.*, env, ctx, out_p,
   out_a), _origin_position_pairs(slot, &a_ty, out_p, out_a, u32(0)))`.
+- With the value argument paired, the `two-mut-pushes` shape (`st.push(&mut x); st.push(&mut x);`) and the
+  block-local store are rejected E0911. The outside-union store `Box3(&(i32, x))` / `b.put(&y)` is still accepted
+  by pairing alone: the specialized method slot `v : T` at `T := &(i32, y)` is minted from the argument's type (its
+  `type_key` keeps the shape, not the origin), so the argument pairs against a slot spelling its own origin. That
+  shape is walled in `_wall_value_slot_outside_container` (`src/evaluator/calls/function.yo`, called from
+  `lend_through` step 3 for a ground spelled receiver): a `ValueSlot` reference argument whose origin names are not
+  in `w_names` raises E0909 with the N2c text naming the minted slot, the container's declared origin and the
+  argument's origin.
+
+## Resolution
+
+walled; C1 (`REFERENCES_AND_ORIGINS.N2c`) replaces the wall with the union rule.
 
 ## Tests
 
 `tests/origins/unsound/generic-value-slot-spelled-two-mut-pushes.yo` (`expect: E0911`), its positive twin
 `-pos.yo` (the holder scoped to the inner block, ASan-clean), and
-`tests/origins/unsound/generic-value-slot-spelled-store-outside-union.yo` (`expect: E0923`) with its `-pos.yo`
+`tests/origins/unsound/generic-value-slot-spelled-store-outside-union.yo` (`expect: E0909`) with its `-pos.yo`
 twin (the union `(x, y)`).

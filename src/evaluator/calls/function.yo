@@ -12322,6 +12322,105 @@ _lend_write_back_into :: (
   try(bind_join_roots_for(holder, solved, at, env, ctx, kill : false));
   .Ok(())
 });
+/// C1's conservative wall (N2c): a specialized container method's
+/// by-value binder slot (`v : T` at `T := &U`, R3's `ValueSlot`) mints its
+/// origin from the ARGUMENT when the call first specializes the method, so
+/// `lend_through`'s step 1/2 can compare the argument against itself and
+/// accept a store the container's declared origin union does not cover
+/// (`Box3(&(i32, x)).put(&y)` runs as if the container were
+/// `Box3(&(i32, y))`). Until C1 checks the declared origin union in the
+/// container's bodies, reject a `ValueSlot` reference argument whose origin
+/// the container's spelled origins do not name: E0909, with the N2c text.
+_wall_value_slot_outside_container :: (
+  fn(
+    w_slot : &TypeValue,
+    w_names : &ArrayList(String),
+    op_args : &ArrayList(AstExpr),
+    slots : &SharedList(TypeValue),
+    wi : usize,
+    env : &Environment,
+    ctx : &EvalContext
+  ) -> Result(unit, AnyError)
+)({
+  // Only a GROUND container: its spelled origins name runtime bindings of
+  // this body or of an enclosing one (`st : Stack(&(String, x))`). A
+  // container over the enclosing generic body's own origin parameters
+  // (`s : &mut Option(&(Rc(X), p))` in a generic body) is checked by the
+  // existing E0923 subset rules.
+  fbl := match(
+    &ctx.is_evaluating_function_body_or_async_block,
+    .Some(fb) => match(&fb.func_type, .Some(Rc(.Func({ meta : wm }))) => Rc.clone(wm.*.*.forall_labels), _ => no_labels()),
+    .None => no_labels()
+  );
+  (ground : bool) = false;
+  (wi0 : usize) = usize(0);
+  while(wi0 < w_names.len(), {
+    wn := w_names(wi0).clone();
+    if(!fbl.*.items.contains(&wn), {
+      if(match(get_variables_from_env(env, &wn).last().cloned(), .Some(wv) => (!wv.*.is_compile_time_only() && !wv.*.is_module_level()), .None => true), {
+        ground = true;
+      });
+    });
+    wi0 = (wi0 + usize(1));
+  });
+  if(!ground, {
+    return(.Ok(()));
+  });
+  (xj : usize) = usize(0);
+  while(xj < op_args.len(), {
+    if(xj != wi, {
+      match(
+        slots.get(xj),
+        .Some(x_slot) => match(
+          &x_slot,
+          Rc(.ValueSlot(av_slot)) => if(t_slot_is_borrow(&av_slot.*), {
+            x_arg := _unlabeled_argument(match(op_args.get(xj).cloned(), .Some(a) => a, .None => make_err_expr()));
+            p_os := ArrayList(TypeValue).new();
+            a_os := ArrayList(TypeValue).new();
+            _argument_origin_pairs(&x_arg, &x_slot, env, ctx, &mut p_os, &mut a_os);
+            (ak : usize) = usize(0);
+            while(ak < a_os.len(), {
+              match(
+                t_origin_spelled_names(&a_os(ak)),
+                .Some(an) => {
+                  (ani : usize) = usize(0);
+                  while(ani < an.len(), {
+                    a_name := match(an.get_cloned(ani), .Some(x) => x, .None => String.new());
+                    if(!w_names.contains(&a_name), {
+                      first_w := match(w_names.get(usize(0)).cloned(), .Some(n) => n, .None => String.new());
+                      w_names_sh := shared_list(w_names.clone());
+                      w_pointee := t_slot_pointee(w_slot);
+                      try(
+                        raise_flow_violation(
+                          with_code(
+                            format_error_message_with_help(
+                              ast_expr_token(&x_arg),
+                              `Cannot store \`${ast_expr_to_string(&x_arg)}\` into \`${type_to_string(&w_pointee)}\` through the specialized slot \`${type_to_string(&x_slot)}\`: the container's declared element origin is ${origin_name_phrase(&first_w)}, the value's origin is ${origin_name_phrase(&a_name)}, and a specialized container method's by-value value slot takes a reference outside the container's declared origins only when the container checks its declared union (N2c).`,
+                              Option(String).Some(`store an owned value, or declare the container over \`${a_name}\` too (a union, \`(${_origin_names_text(&w_names_sh)}, ${a_name})\`); a specialized value slot (\`v : T\` at \`T := &U\`) carrying an origin outside the container's declared origin union is E0909 until C1 checks that union`)
+                            ),
+                            E_BORROW_ESCAPES
+                          ),
+                          ctx
+                        )
+                      );
+                    });
+                    ani = (ani + usize(1));
+                  });
+                },
+                .None => ()
+              );
+              ak = (ak + usize(1));
+            });
+          }, ()),
+          _ => ()
+        ),
+        .None => ()
+      );
+    });
+    xj = (xj + usize(1));
+  });
+  .Ok(())
+});
 /// O-2's `lend_through` (plans/backlog/BORROW_CHECKER_COMPLETENESS.md §3):
 /// the one place O3 step 1's substitution and step 3's exact unification are
 /// applied at a call — a `&mut` argument fixes the origin parameters its
@@ -12651,6 +12750,9 @@ lend_through :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalContext) -> 
             // A spelled holder: step 1 fixed every origin parameter its
             // pointee names, and the callee may still store through them.
             (spelled : bool) = (w_names.len() > usize(0));
+            if(spelled, {
+              try(_wall_value_slot_outside_container(&w_slot, &w_names, &op_args, &slots, wi, env, ctx));
+            });
             if(unfixed || (spelled || w_holder_is_param), {
               w_pointees := ArrayList(TypeValue).new();
               w_pointees.push(t_slot_pointee(&w_slot));
