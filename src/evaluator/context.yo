@@ -309,11 +309,25 @@ derive(ImplConcreteTypeInfo, Clone);
 ///
 /// Holds no `env` (callerEnv is used at lookup time) and no `body`
 /// (ExprInfoTable makes AST re-evaluation safe).
+/// What the CTFE memo's comparison (`_ctfe_args_equal`,
+/// calls/comptime-fn.yo) reads from a type argument by walking it: its
+/// static-origin marks (`static_origin_marks_text`) and whether it carries a
+/// genuinely abstract `SomeT` (`_has_abstract_some`). Both walks are
+/// functions of the handle within one type-shape epoch (types/string.yo).
+CtfeArgFacts :: struct(
+  marks : String,
+  abstract_some : bool
+);
+derive(CtfeArgFacts, Clone);
 CalledComptimeFnCache :: struct(
   func_id : String,
   arg_values : ArrayList(EvalValue),
   /// `UnknownVal(ty)` for an in-progress recursive call; actual return value when done.
-  value : EvalValue
+  value : EvalValue,
+  /// One `CtfeArgFacts` per argument, walked in type-shape epoch
+  /// `facts_epoch`; empty until a lookup first compares the entry.
+  arg_facts : ArrayList(CtfeArgFacts),
+  facts_epoch : u64
 );
 /// Per-function CTFE cache bucket, keyed by `func_id`.
 ///
@@ -2404,6 +2418,9 @@ _pending_heads_has_empty :: (fn(m : &HashMap(String, bool)) -> bool)(m.contains_
 /// (plans/archive/VALUES_BY_DEFAULT.md §3.4): a type's move-only status
 /// decides how every use of it is evaluated, so its impl cannot wait for a
 /// method miss or the module end. True when an impl was forced.
+/// Whether any move-only impl head is pending (`force_pending_move_only_impls`
+/// returns `false` at once when none is): lets a caller skip naming the type.
+move_only_impls_pending :: (fn() -> bool)(g_pending_move_only_heads.with(_c_len_2) > usize(0));
 force_pending_move_only_impls :: (fn(type_name : &String) -> bool)({
   if(g_pending_move_only_heads.with(_c_len_2) == usize(0), {
     return(false);
@@ -3711,7 +3728,7 @@ type_head_name_for_impl_forcing :: (fn(ty : &TypeValue) -> String)({
     _ => String.new()
   );
   match(
-    raw.find(String.from("(")),
+    raw.find("("),
     .Some(p) => raw.substring(usize(0), p),
     .None => raw
   )
@@ -4368,6 +4385,7 @@ export(
   SpecializingFunctionInfo,
   ImplConcreteTypeInfo,
   CalledComptimeFnCache,
+  CtfeArgFacts,
   ComptimeFnCacheEntry,
   SpecializedFunctionCache,
   SpecializedFunctionCacheEntry,
@@ -4504,6 +4522,7 @@ export(
   rprobe_stats_on,
   print_rprobe_stats_if_requested,
   force_pending_move_only_impls,
+  move_only_impls_pending,
   note_borrowing_argument,
   closure_literal_is_borrowed,
   CopyTraitBlockersFn,
