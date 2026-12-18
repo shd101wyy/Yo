@@ -67,7 +67,7 @@ _RwCore :: struct(
 _RwLockState :: (fn(comptime(T) : Type) -> comptime(Type))(
   struct(
     _core : _RwCore,
-    _value : T
+    _value : UnsafeCell(T)
   )
 );
 RwLock :: (fn(comptime(T) : Type, where(T <: (Send, Sync))) -> comptime(Type))(
@@ -218,7 +218,7 @@ impl(
             _read_cv : Condvar.new(),
             _write_cv : Condvar.new()
           ),
-          _value : value
+          _value : UnsafeCell(T).new(value)
         )
       )
     )
@@ -309,7 +309,7 @@ impl(
   // The core and the value in the box. Private to std/sync (member
   // visibility); the acquire/release functions above take the core.
   _core_ptr : (fn(self : &Self) -> *_RwCore)(addr_of(self._state.*._core)),
-  _value_ptr : (fn(self : &Self) -> *T)(addr_of(self._state.*._value))
+  _value_ptr : (fn(self : &Self) -> *T)(UnsafeCell(T).raw_get(addr_of(self._state.*._value)))
 );
 
 export(RwLock);
