@@ -415,6 +415,9 @@ export(main);
   value; `a.*` names the `Mutex` (`a.*.with_lock(v => ...)`). `RefCell` is
   single-threaded; a shared `Copy` counter or flag is a `Cell(T)`
   (`std/sync/cell`: `c.get()`, `c.set(v)`).
+- A `&` path writes nothing except through the prelude's `UnsafeCell(T)`
+  (unsafe code: `c.get()` is a `*T`); every cell is built on it, and its
+  payload holds no reference (E0909).
 - `Dyn(Trait)` lives behind `Box`, `Rc` or `&`: `dyn(Box.new(v))`.
 
 ```yo

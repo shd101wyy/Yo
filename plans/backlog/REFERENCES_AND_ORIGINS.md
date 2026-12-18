@@ -371,11 +371,16 @@ region solver:
    `OnceCell`, the atomics, and whatever std adds. Safe code cannot define
    one — a write through `&self` needs `AllowUnsafe` — so the set is std's,
    and the checker needs one way to recognize its members that a new cell
-   cannot forget to opt into. N2d (cells of references) is where that
-   lands; until then every cell over an origin-carrying payload is walled
-   (E0909), which is why the audit could not reach this rule from safe
-   code. The open point is how the set is declared:
-   `issues/questions/2026-11-11-how-the-checker-knows-a-type-is-interior-mutable.md`.
+   cannot forget to opt into. **Decided 2026-12-18 (`unsafe-cell`, U0 of
+   the v0.2.91 N2 work):** the prelude's `UnsafeCell(T)` is the one
+   interior-mutability primitive, as Rust's. A type is interior-mutable
+   iff it holds one in its own storage (a field, a variant payload, a
+   tuple or array element, a unique `Box`'s payload), and a write through
+   a `&` path that does not pass through one is undefined. An origin under
+   an `UnsafeCell` payload is walled (E0909) until N2d's cell half (K1)
+   checks it invariant here; a `&T` of a type holding one inline is passed
+   as the caller's address; the cell is not `Sync`
+   (`issues/fixed/2026-11-11-how-the-checker-knows-a-type-is-interior-mutable.md`).
 4. **Liveness** is decision 18's, unchanged: freezes end at last use,
    re-pointing is decision 25's, moves and drops are accesses.
 
@@ -1317,9 +1322,9 @@ with issue paths, the coverage map). What it means for this document:
   mechanism: no region solver, no variance lattice, no lifetime
   subtyping. The four mechanisms of O3 stand.
 - **Open, with positions.** How an interior-mutable type is declared to
-  the checker (`issues/questions/2026-11-11-how-the-checker-knows-a-type-is-interior-mutable.md`;
+  the checker (`issues/fixed/2026-11-11-how-the-checker-knows-a-type-is-interior-mutable.md`;
   position: one std primitive cell every other cell is built from, so the
-  predicate is structural). Whether a future's result may name the
+  predicate is structural; decided 2026-12-18, `unsafe-cell`). Whether a future's result may name the
   future's own origin (`Future(&(T, p), p)`; rejected today, no row —
   position: yes, it is O8's forwarding applied to the result, schedule
   with P4). Whether a `Drop` impl may perform an unwinding operation

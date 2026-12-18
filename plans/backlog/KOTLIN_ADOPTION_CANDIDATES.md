@@ -487,7 +487,7 @@ arm is a `String` is E0601). So the residue is small.
 2. **Later:** a discarded call to a function that cannot have an effect
    (no `&mut` argument, no `Io`, no written global, by the mutation
    summary). It waits for
-   `issues/questions/2026-11-11-how-the-checker-knows-a-type-is-interior-mutable.md`:
+   `issues/fixed/2026-11-11-how-the-checker-knows-a-type-is-interior-mutable.md`:
    until the checker knows which `&T` can write, `cell.replace(v);` would
    be a false positive.
 3. **Not proposed:** Kotlin's full mode. `xs.pop();` and `xs.remove(i);`
