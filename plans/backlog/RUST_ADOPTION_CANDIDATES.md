@@ -1,6 +1,6 @@
 # What else to take from Rust: adoption candidates checked against the tree
 
-> **Trued 2026-11-07 (plans audit after VBD):** Status: BACKLOG research (2026-10-10), re-filtered 2026-11-07. Decisions 43 (origins), 48 (Weak) and 49 (`[T]`/`str`) overturned §0's and §5's rejections of origins, `Weak` and guard values. The macro removal moves L7 `matches` to a builtin and leaves `try` rejected. L1 is adopted (decision 49). Swept 2026-12-11 (VERDICTS-108 §7, GitHub #2406): a row that has landed is cut to one line naming where it landed (L1, L2, L6, T1), and a row that landed in part keeps only its remainder (L8, L9, S3 to S5, T3). L5 is rejected (VERDICTS-108 §2). The v0.2.90 std filler (2026-12-14) landed S1's `min_by`/`max_by`/`unzip` and S2's rows 2 to 4; their rows say where. Every other candidate is open.
+> **Trued 2026-11-07 (plans audit after VBD):** Status: BACKLOG research (2026-10-10), re-filtered 2026-11-07. Decisions 43 (origins), 48 (Weak) and 49 (`[T]`/`str`) overturned §0's and §5's rejections of origins, `Weak` and guard values. The macro removal moves L7 `matches` to a builtin and leaves `try` rejected. L1 is adopted (decision 49). Swept 2026-12-11 (VERDICTS-108 §7, GitHub #2406): a row that has landed is cut to one line naming where it landed (L1, L2, L6, T1), and a row that landed in part keeps only its remainder (L8, L9, S3 to S5, T3). L5 is rejected (VERDICTS-108 §2). The v0.2.90 std filler (2026-12-14) landed S1's `min_by`/`max_by`/`unzip` and S2's rows 2 to 4, and the v0.2.91 filler (2026-12-18) S2's row 5 (`BTreeSet`); their rows say where. Every other candidate is open.
 
 **Status: BACKLOG — research, written 2026-10-10 at the maintainer's
 request.** Nothing here is adopted; each candidate ends with a verdict and
@@ -203,7 +203,7 @@ exist only on integers. `BinaryHeap` is `PriorityQueue`; `VecDeque` is `Deque`. 
 | 2 | `ArrayList.dedup_by_key`, `dedup_by` | **Landed** in `std/collections/array-list.yo` (`tests/collections/array-list.test.yo`) | v0.2.90 |
 | 3 | `ArrayList.is_sorted`, `is_sorted_by`, `is_sorted_by_key` | **Landed** in `std/collections/array-list.yo` (`tests/collections/array-list.test.yo`) | v0.2.90 |
 | 4 | `HashMap.drain` | **Landed** in `std/collections/hash-map.yo`, eager into an `ArrayList(Tuple(K, V))` as `ArrayList.drain` is (`tests/collections/hash-map.test.yo`) | v0.2.90 |
-| 5 | `BTreeSet` | Add, as `HashSet` is to `HashMap`: a wrapper over `BTreeMap(K, unit)`; deterministic order is what a compiler-like program wants. A new `std/collections/btree-set.yo` with its test and the `index.yo` export | v0.2.90 or v0.3.1 |
+| 5 | `BTreeSet` | **Landed** in `std/collections/btree-set.yo`, a wrapper over `BTreeMap(T, unit)` with `HashSet`'s surface plus `first`/`last`, `pop_first`/`pop_last` and a borrowed `range` (`tests/collections/btree-set.test.yo`) | v0.2.91 |
 | - | `ArrayList` `rotate_left`/`rotate_right` | On demand, after 0.3 | post-0.3 |
 | - | `splice`, list-of-lists `join`, `ArrayList.repeat` | **Never** unless measured: `drain` and `extend`; `flatten`; `resize` | never |
 
@@ -318,7 +318,7 @@ change.
 | S5 `yo bench` (the harness landed) | medium | CP0 opens | with CP0 |
 | T3 inlay hints (code actions landed) | small | nothing | any quiet week |
 | L3 labeled break | medium | V3b Generation B | after the flip |
-| S2 container parity: `BTreeSet` (`split_at_mut`/`split_at` landed in v0.2.89; `dedup_by*`, `is_sorted*`, `HashMap.drain` landed in v0.2.90) | small each | nothing | v0.2.89 to v0.2.90 (`BTreeSet`: or v0.3.1), VERDICTS-108 |
+| S2 container parity (`split_at_mut`/`split_at` landed in v0.2.89; `dedup_by*`, `is_sorted*`, `HashMap.drain` landed in v0.2.90; `BTreeSet` landed in v0.2.91) | small each | nothing | done, VERDICTS-108 |
 | T4 fuzzing | medium | S5's declaration machinery | after S5 |
 | L8, L9 remainders (docs; `extern` enums) | small | — | the v0.3.0 docs pass |
 
