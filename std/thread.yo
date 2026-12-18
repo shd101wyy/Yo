@@ -162,14 +162,14 @@ impl(
     st := addr_of(self._cell.*);
     unsafe(consume(st.*._joined = true));
     __yo_thread_join(self._cell.*._handle);
-    // The body ran to completion, so its value is in the channel. A miss means
-    // the body UNWOUND past the send, which is not a case `join` can answer
-    // for: there is no value, and inventing one would hand the caller a
-    // fabricated result.
+    // The body returned, so its value is in the channel: a body that panics
+    // ends the process before `join` returns (VERDICTS-121), and nothing else
+    // leaves the channel empty. A miss is a runtime bug, and inventing a value
+    // would hand the caller a fabricated result.
     match(
       self._cell.*._result.try_recv(),
       .Ok(v) => v,
-      .Err(_) => __yo_panic("Thread.join: the thread body produced no value (it unwound)")
+      .Err(_) => __yo_panic("Thread.join: internal error: the thread finished without its value")
     )
   }),
   /// True once `join` has returned.
@@ -483,7 +483,7 @@ _take_blocking_result :: (
   match(
     chan.try_recv(),
     .Ok(v) => v,
-    .Err(_) => __yo_panic("spawn_blocking: the worker thread produced no value (it unwound)")
+    .Err(_) => __yo_panic("spawn_blocking: internal error: the worker thread finished without its value")
   )
 );
 /// Each call specializes it at its own `T`; `tests/spawn-blocking.test.yo`
