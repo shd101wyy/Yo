@@ -3,7 +3,7 @@
 **Severity:** S1 — a valid generic function calls the wrong impl with no diagnostic (`r6`: a `where(F <: Rd)` body whose `v.rd()` runs `Foo`'s `rd` at `F = &Foo`, where the bound's impl is `&Foo`'s), and another valid generic function fails to compile at one instantiation (`q2d`: E0601 in `dupv` with `F = &Foo`).
 
 - Filed: 2026-12-17, from the Q2 ruling of `plans/verdicts/VERDICTS-122.md` ("Bug found"), measured on a tree-built binary of `2849db18a` (develop).
-- Fix slot: v0.2.92, rule 5 of VERDICTS-122 (`VERDICTS-122.type-parameter-is-not-read-through` in `plans/DECISIONS.tsv`). Open until then.
+- Fixed: v0.2.92 (branch `v0292/v122q2`), rule 5 of VERDICTS-122 (`VERDICTS-122.type-parameter-is-not-read-through` in `plans/DECISIONS.tsv`).
 
 ## Reproducer 1: `q2d` — the `clone` face, E0601 at `F = &Foo`
 
@@ -85,13 +85,21 @@ The bound says `F`'s impl; the body of `viag` runs `Foo`'s. The `f : &F` shape (
 
 R-PROBE (`_find_receiver_method_of`, `src/evaluator/calls/function.yo`) ranks the receiver-slot candidates of the receiver's RESOLVED type. For `v : F` at `F = &Foo` the receiver is a `&Foo`, so `Foo`'s `&Self` method (`Foo.clone`, `impl(Foo, Rd)`'s `rd`) is the exact match at step 0, before `F`'s own method (`impl(&Foo, ...)`, whose slot is `&&Foo`) is ever a candidate. The type already carries what is needed: `TypeValueNode.SomeT` keeps the parameter's id, bounds and `resolution`.
 
-## Fix (VERDICTS-122, rule 5)
+## The rule (VERDICTS-122, rule 5)
 
 When the receiver's type is a `SomeT`, the candidates with `Self` equal to the parameter (the slots `F`, `&F`, `&mut F`) come first; only a miss reads through the resolution. This holds for every bound's method, not only `clone`.
 
-## Regression tests (to land with the fix, v0.2.92)
+## The fix
 
-Both fail today, so they are not in `tests/impl-ref.test.yo` yet (a failing test there fails the whole file, and `scripts/bootstrap/known-failing.tsv` lists whole files). The fix PR adds them to `tests/impl-ref.test.yo`:
+`_find_receiver_method_of` (`src/evaluator/calls/function.yo`). The body's check with the parameters abstract records, per call site (the method name's position, which every clone of the body shares), how many references the receiver's own type has above a type parameter its signature declares (`g_type_parameter_receiver_depths`; `v : F` is 0, `f : &F` 1). A specialization sees the receiver concrete; it takes that many references off the receiver's own type to get `Self = F` (`_type_parameter_self`) and looks the method up on `F`'s instantiation first, restricted to the traits the bounds supplied it from. Only a miss keeps the ordinary probe, which reads through `F`. A `clone` on `F = &U` that no impl answers is `&U`'s own, the copy (`_clone_copies_the_reference`).
+
+The same helper carries the other half of VERDICTS-122 Q2 (rule 2): a VALUE of type `&U` with `U` not a reference (a written `pp.*` with `pp : & &NoCl`) no longer falls back to copying the reference; its `clone` is `U`'s, E0610 when `U` is not `Clone` (the cli-case `check-a-clone-through-a-reference-to-a-type-that-is-not-clone-is-e0610`).
+
+## Regression tests
+
+In `tests/impl-ref.test.yo`: "a Clone bound's clone on a receiver typed F is F's own at F = &Foo (q2d)", "a bound's method on a receiver typed F is F's impl at F = &Foo (r6)", and "a by-value bound method on a receiver typed F is F's impl at F = Bv and F = &Bv" (a by-value `self : Self` on the reference impl ties with the owned impl's `&Self` for an owned receiver; at `F = Bv` the call is `F`'s impl). The reproducers above, as first filed:
+
+
 
 ```yo
 _PtFoo :: struct(n : i32);
@@ -115,4 +123,3 @@ test("a bound's method on a receiver typed F is F's impl at F = &Foo (r6)", {
 });
 ```
 
-Until the fix, the two reproducers above are the check.
