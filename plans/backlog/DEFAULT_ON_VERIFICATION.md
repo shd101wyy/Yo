@@ -889,8 +889,8 @@ asks for G3's numbers on the whole compiler, not only the five front-end modules
   show; no profile was taken. G3 therefore does not hold for
   S6a on `check ./src`, and S4-3's walk-skip (§5 item 6) or a cheaper walk is the lever it reopens. The
   checked run also fails: one refuted automatic obligation, `_fold_scmp` at width 0
-  (`issues/2026-12-16-check-src-in-the-default-mode-refutes-fold-scmp-at-width-zero.md`), which S6a's
-  whole-tree condition must clear. `--keep-going` measures past it.
+  (`issues/fixed/2026-12-16-check-src-in-the-default-mode-refutes-fold-scmp-at-width-zero.md`, fixed in
+  v0.2.91 by a `requires` on its width), which S6a's whole-tree condition must clear. `--keep-going` measures past it.
 - *Decided (D16, maintainer, 2026-12-16).* The overhead on `check ./src` does not gate S6a; it is profiled
   and optimized after 0.3 (§4, G3, the paragraph below the gate table).
 
