@@ -32,14 +32,16 @@ prog.c:3683:30: error: indirection requires pointer operand ('__yo_slice_t' inva
 ```
 
 The receiver is not the trigger: a `str` local (`s := "hi"; (bs : &[u8]) = s.as_bytes();`) fails the same way, and
-the unannotated `bs := s.as_bytes()` compiles. What matters is that the call is a method call, its result is a
-reference to an unsized type, and it sits where a reference is expected. All of these fail:
+the unannotated `bs := s.as_bytes()` compiles. What matters is that the call is not a plain call of a named function
+(a method, a Dyn slot or `recur`), its result is a reference to an unsized type, and it sits where a reference is
+expected. All of these fail:
 
 - `(t : &str) = o.as_str()` (a `String` method);
 - `(t : &[u8]) = o.as_str().as_bytes()`;
 - `Option(&str).Some(o.as_str())`;
 - `(t : &str) = { o.as_str() }`;
-- `(t : &str) = d.name()` through a `&Dyn(T)` vtable slot.
+- `(t : &str) = d.name()` through a `&Dyn(T)` vtable slot;
+- `(t : &str) = recur(...)` in a function returning `&str`.
 
 A free function with the same signature (`(t : &[u8]) = bytes(s)`) compiled.
 
