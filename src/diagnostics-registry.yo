@@ -121,6 +121,9 @@ json :: import("std/encoding/json");
   E_GLOBAL_ALLOCATOR_BY_VALUE,
   E_LINK_BUNDLED,
   E_GLOBAL_ALLOCATOR_LINKS_YO_LIBRARY,
+  E_RAW_OPERATION_OUTSIDE_UNSAFE,
+  E_EMPTY_UNSAFE,
+  E_UNSAFE_IN_POINTER_TRAIT_IMPL,
   E_COMPTIME_ARGUMENT,
   E_COMPTIME_OVERFLOW,
   E_COMPTIME_DIVISION_BY_ZERO,
@@ -1296,6 +1299,51 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "// main.yo, an executable that build.yo links to a Yo library\n{ System } :: import(\"std/heap/system\");\nglobal_allocator :: System;\nmain :: (fn() -> unit)(());\nexport(main);\n",
       "On `System`, the program and the library share the C library's heap.",
       "使用 `System` 时，程序和库共享 C 库的堆。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_RAW_OPERATION_OUTSIDE_UNSAFE,
+      "a raw operation outside `unsafe(...)`",
+      "在 `unsafe(...)` 之外的原始操作",
+      "An operation the compiler cannot check (a raw pointer read or write, `addr_of`, an FFI call, a call that passes a raw pointer) is written outside `unsafe(...)`.",
+      "编译器无法检查的操作（原始指针的读写、`addr_of`、FFI 调用、传递原始指针的调用）写在了 `unsafe(...)` 之外。",
+      "Holding a raw pointer is safe anywhere; using one is a raw operation, and a raw operation is written inside `unsafe(...)`, in the same file, between its parentheses. The raw operations: reading or writing through a raw pointer (`p.*`), `addr_of(x)`, a reinterpret cast, `asm(...)`, reading a union member, a call to an `extern(...)` or `c_include(...)` function or to a runtime extern, a destroying or ownership-accounting builtin, a call whose callee's declared signature takes a type that exposes a raw pointer (a `*(T)`, or a struct with a public pointer field; a type parameter and a `_`-private field expose nothing), a write to a shared global or an atomic object the parallelism rules cannot audit, a raw-pointer-carrying value stored where the flow rule cannot root it, and a `Send` or `Sync` claim, written `impl(T, unsafe(Send()))`. The region is lexical: a generic function's body is judged by where its own text is, never by a caller's wrap. A function whose body contains `unsafe(...)` is unsafe: it is not proved, `yo unsafe-report` lists it, and the package's `unsafe-baseline.tsv` counts it per module. `yo fix <path> --unsafe-wraps` wraps every such site.",
+      "持有原始指针在任何地方都是安全的；使用它才是原始操作，而原始操作要写在同一文件中某个 `unsafe(...)` 的括号之内。原始操作包括：通过原始指针读写（`p.*`）、`addr_of(x)`、重解释转换、`asm(...)`、读取联合体成员、调用 `extern(...)` 或 `c_include(...)` 函数或运行时外部函数、销毁类或所有权计数类内建、被调函数的声明签名接受一个暴露原始指针的类型的调用（`*(T)`，或带有公开指针字段的结构体；类型参数和 `_` 私有字段不暴露任何东西）、并行规则无法审计的对共享全局变量或原子对象的写入、存放到流规则无法追溯其根的位置的携带原始指针的值，以及写作 `impl(T, unsafe(Send()))` 的 `Send` 或 `Sync` 声明。区域是词法的：泛型函数的函数体按其自身文本所在位置判断，与调用者的包裹无关。函数体包含 `unsafe(...)` 的函数是不安全函数：它不被证明，`yo unsafe-report` 会列出它，包的 `unsafe-baseline.tsv` 按模块计数。`yo fix <path> --unsafe-wraps` 会包裹每个这样的位置。",
+      "c_include(\"<stdlib.h>\", abs : (fn(x : int) -> int));\nmain :: (fn() -> unit)({\n  _a := abs(int(-2));\n});\nexport(main);\n",
+      "c_include(\"<stdlib.h>\", abs : (fn(x : int) -> int));\nmain :: (fn() -> unit)({\n  _a := unsafe(abs(int(-2)));\n});\nexport(main);\n",
+      "A C function's behavior is one the compiler cannot check, so the call is written inside `unsafe(...)`.",
+      "C 函数的行为是编译器无法检查的，因此该调用写在 `unsafe(...)` 之内。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_EMPTY_UNSAFE,
+      "an `unsafe(...)` that wraps no raw operation",
+      "不包裹任何原始操作的 `unsafe(...)`",
+      "An `unsafe(...)` contains no raw operation, so it only marks its function unsafe and skips a proof.",
+      "某个 `unsafe(...)` 不包含任何原始操作，因此它只会把所在函数标记为不安全并跳过证明。",
+      "`unsafe(...)` admits the raw operations written inside it (E1001 lists them), and a function whose body contains one is unsafe: not proved, listed by `yo unsafe-report`, counted by the package's `unsafe-baseline.tsv`. A wrap around code that reads no raw pointer, makes none, passes none to a function whose signature takes one, and calls no FFI or runtime extern would do nothing but skip that proof, so it is an error. A trait whose impl the compiler checks is not written inside `unsafe(...)` either: only a `Send` or `Sync` claim is. Remove the wrap and keep its argument; `yo fix <path> --unsafe-wraps` removes every such wrap.",
+      "`unsafe(...)` 允许写在其中的原始操作（E1001 列出了它们），而函数体包含它的函数是不安全函数：不被证明，被 `yo unsafe-report` 列出，被包的 `unsafe-baseline.tsv` 计数。如果包裹的代码不读取原始指针、不制造原始指针、不把原始指针传给签名接受它的函数，也不调用 FFI 或运行时外部函数，那么这个包裹除了跳过证明之外什么也不做，因此是错误。编译器会检查其实现的 trait 也不写在 `unsafe(...)` 之内：只有 `Send` 或 `Sync` 声明才这样写。请去掉包裹并保留其参数；`yo fix <path> --unsafe-wraps` 会去掉每个这样的包裹。",
+      "main :: (fn() -> unit)({\n  _n := unsafe((usize(1) + usize(2)));\n});\nexport(main);\n",
+      "main :: (fn() -> unit)({\n  _n := (usize(1) + usize(2));\n});\nexport(main);\n",
+      "An addition is checked by the compiler, so it needs no `unsafe(...)`.",
+      "加法由编译器检查，因此不需要 `unsafe(...)`。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_UNSAFE_IN_POINTER_TRAIT_IMPL,
+      "`unsafe(...)` in a trait impl for a type that exposes a raw pointer",
+      "暴露原始指针的类型的 trait 实现中出现 `unsafe(...)`",
+      "A member of a trait `impl` for a type that exposes a raw pointer contains `unsafe(...)`.",
+      "某个暴露原始指针的类型的 trait `impl` 成员包含 `unsafe(...)`。",
+      "A call that passes a type exposing a raw pointer (a `*(T)`, or a struct with a public pointer field) to a function whose declared signature takes it is a raw operation, and its caller is marked unsafe. A generic caller reaches a trait member through the trait (`T.eq(a, b)` with `T` a type parameter), so no caller can be marked; the member itself must then do nothing raw. Make the pointer field `_`-private, so the type exposes nothing, or move the raw work into an inherent method, whose callers are marked.",
+      "把暴露原始指针的类型（`*(T)`，或带有公开指针字段的结构体）传给声明签名接受它的函数的调用是原始操作，其调用者会被标记为不安全。泛型调用者通过 trait 到达 trait 成员（`T` 为类型参数时的 `T.eq(a, b)`），因此没有调用者可以被标记；于是成员本身不能做任何原始操作。请把指针字段改为 `_` 私有，使该类型不暴露任何东西，或把原始操作移到固有方法中，由其调用者被标记。",
+      "Peek :: trait(peek : (fn(self : &Self) -> u8));\nCursor :: struct(at : *(u8));\nimpl(Cursor, Peek(peek : (fn(self : &Self) -> u8)(unsafe(self.at.*))));\nmain :: (fn() -> unit)(());\nexport(main);\n",
+      "Peek :: trait(peek : (fn(self : &Self) -> u8));\nCursor :: struct(_at : *(u8));\nimpl(Cursor, Peek(peek : (fn(self : &Self) -> u8)(unsafe(self._at.*))));\nmain :: (fn() -> unit)(());\nexport(main);\n",
+      "With the field `_`-private, `Cursor` exposes no raw pointer: no caller can pass one through it, and the member may read it.",
+      "字段为 `_` 私有时，`Cursor` 不暴露原始指针：没有调用者能通过它传递原始指针，成员可以读取它。"
     )
   );
   out.push(

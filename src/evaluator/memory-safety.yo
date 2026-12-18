@@ -97,6 +97,17 @@ register_file_pragma :: (fn(module_path : &String, kind : Pragma) -> unit)({
 (g_unsafe_regions : RefCell(HashMap(String, _ModuleUnsafeRegions))) = RefCell(HashMap(String, _ModuleUnsafeRegions)).new(HashMap(String, _ModuleUnsafeRegions).new());
 /// The regions that admitted a raw operation, keyed `<module path>#<head>`.
 (g_unsafe_regions_used : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+(mut(g_unsafe_wrap_fix_mode) : bool) = false;
+(g_unsafe_wrap_sites : RefCell(ArrayList(UnsafeWrapSite))) = RefCell(ArrayList(UnsafeWrapSite)).new(ArrayList(UnsafeWrapSite).new());
+/// The bodies of the members written in a trait `impl`, by the module and
+/// byte offset of their token: a call that reaches one is a trait call, which
+/// rule P does not mark (a generic caller reaches it through the trait and
+/// cannot be marked; rule T keeps such a member from reading through a
+/// pointer instead).
+(g_trait_member_bodies : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+/// The standard library root of this process (`note_std_root`), for the
+/// questions asked where no `EvalContext` is at hand.
+(g_std_root : RefCell(String)) = RefCell(String).new(String.new());
 /// Reset the registry. Used between independent `check` runs.
 _clear_pragma_registry :: (fn() -> unit)({
   g_privileged_files.with_mut(xs => xs.clear());
@@ -264,8 +275,6 @@ _clear_unsafe_regions_for :: (fn(module_path : &String) -> unit)({
 /// unwrap the `unsafe(...)` that starts at `lo` and ends at `hi`.
 UnsafeWrapSite :: struct(path : String, lo : u32, hi : u32, row : u32, col : u32, what : String, place : bool, remove : bool);
 derive(UnsafeWrapSite, Clone);
-(mut(g_unsafe_wrap_fix_mode) : bool) = false;
-(g_unsafe_wrap_sites : RefCell(ArrayList(UnsafeWrapSite))) = RefCell(ArrayList(UnsafeWrapSite)).new(ArrayList(UnsafeWrapSite).new());
 /// Turn the recording on (`yo fix --unsafe-wraps`): a gate that would reject a
 /// raw operation records it and lets the evaluation go on.
 set_unsafe_wrap_fix_mode :: (fn(on : bool) -> unit)({
@@ -385,12 +394,6 @@ require_unsafe_wrap_used :: (fn(call : &AstExpr) -> Option(YoError))({
   )
 });
 // ── Trait impl members (rules P and T of VERDICTS-112) ──
-/// The bodies of the members written in a trait `impl`, by the module and
-/// byte offset of their token: a call that reaches one is a trait call, which
-/// rule P does not mark (a generic caller reaches it through the trait and
-/// cannot be marked; rule T keeps such a member from reading through a
-/// pointer instead).
-(g_trait_member_bodies : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
 _body_position_key :: (fn(body : &AstExpr) -> String)({
   t := ast_expr_token(body);
   `${t.*.module_path.*}#${t.*.byte_offset.to_string()}`
@@ -604,9 +607,6 @@ is_std_module_path :: (fn(mp : &String, std_path : &String) -> bool)({
     }
   )
 });
-/// The standard library root of this process (`note_std_root`), for the
-/// questions asked where no `EvalContext` is at hand.
-(g_std_root : RefCell(String)) = RefCell(String).new(String.new());
 /// Record the std root the evaluator runs against (the prelude's preload).
 note_std_root :: (fn(std_path : &String) -> unit)({
   g_std_root.with_mut({ p : std_path.clone() }(r) => {
