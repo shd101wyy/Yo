@@ -556,6 +556,41 @@ type_trait_method_values_owned_by :: (fn(owner : &String) -> ArrayList(EvalValue
   });
   out
 });
+/// One registered method entry beside its type id.
+TraitMethodSite :: struct(type_id : String, entry : MethodEntry);
+derive(TraitMethodSite, Clone);
+/// Every registered method entry with its type id, across all type ids.
+type_trait_methods_snapshot :: (fn() -> ArrayList(TraitMethodSite))({
+  out := ArrayList(TraitMethodSite).new();
+  it := _type_trait_methods.with(_ttm_keys).into_iter();
+  (go : bool) = true;
+  while(go, {
+    match(
+      it.next(),
+      .Some(key) => match(
+        _type_trait_methods.with({ &key }(m) => m.get(key.clone()).cloned()),
+        .Some(list) => {
+          (i : usize) = usize(0);
+          while(i < list.len(), {
+            match(
+              list.get(i).cloned(),
+              .Some(entry) => {
+                out.push(TraitMethodSite(type_id : key.clone(), entry : entry));
+              },
+              .None => ()
+            );
+            i = (i + usize(1));
+          });
+        },
+        .None => ()
+      ),
+      .None => {
+        go = false;
+      }
+    );
+  });
+  out
+});
 /// Total registered method entries across all type ids (LSP leak gate).
 type_trait_methods_entry_count :: (fn() -> usize)({
   (total : usize) = usize(0);
@@ -1215,6 +1250,8 @@ get_assoc_type_entries :: (fn(t : &TypeValue, label : &String) -> ArrayList(Meth
 });
 export(
   MethodEntry,
+  TraitMethodSite,
+  type_trait_methods_snapshot,
   type_trait_method_values_owned_by,
   assoc_type_registry_key,
   get_assoc_type_entries,
