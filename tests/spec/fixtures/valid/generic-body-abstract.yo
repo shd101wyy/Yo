@@ -1,8 +1,11 @@
 // R1 task 4 of plans/archive/ATS_STYLE_INDEXED_TYPES.md / FORMAL_VERIFICATION.md
 // V6 task 2: a CONTRACTED generic function's body is verified abstractly —
-// its type parameter is an uninterpreted sort (equality and pass-through
-// only), and every other obligation in the body is proved as usual
-// (issues/fixed/verifier-contracted-generic-fn-is-silently-unverified.md).
+// its type parameter is an uninterpreted sort that is passed through and
+// never compared: since DEFAULT_ON_VERIFICATION D18, `==` on a value of a
+// type parameter is outside the subset, so `identity` and `pick` (whose
+// clauses compare `T`) are subset errors (runtime-checked once S6a lands).
+// `tenth` proves as usual (its obligations are over i32). Every concrete
+// caller still proves through the clauses at its own types.
 pragma(Pragma.Verify);
 
 identity :: (fn(generic(T : Type), x : &T, ensures(result == x)) -> (result : T))(x.*);
@@ -17,3 +20,7 @@ pick :: (
 );
 
 tenth :: (fn(generic(T : Type), x : &T, n : i32, requires(n != i32(0)), ensures(r == (i32(10) / n))) -> (r : i32))(i32(10) / n);
+// The both-modes sweep's expected outcomes (scripts/verify-both-modes.py): every
+// other function of this fixture is `ok`.
+// expect-outcome: 10 subset-error
+// expect-outcome: 13 subset-error
