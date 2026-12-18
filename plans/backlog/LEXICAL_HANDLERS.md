@@ -6,7 +6,7 @@ The fact base is `origin/develop` `8dcba322d` and 26 probe files run on a develo
 
 This plan assumes the world its neighbours build: [`ERRORS_AS_VALUES`](../reference/ERRORS_AS_VALUES.md) through E-5 and E-6c (no `ctl`, no `unwind`, no effect row), [`ALLOCATION_FREE_ASYNC`](ALLOCATION_FREE_ASYNC.md) through AFA-7, [`GENERATORS`](GENERATORS.md) G-1 and [`COROUTINES`](COROUTINES.md) C-1 and C-3, the generic contract model (GCM-0 to GCM-4, [`GENERIC_CONTRACT_MODEL`](GENERIC_CONTRACT_MODEL.md), and the rulings it records), and [`REFERENCES_AND_ORIGINS`](REFERENCES_AND_ORIGINS.md) O1–O10.
 
-Related: [`VERDICTS-96`](../verdicts/VERDICTS-96.md) (why `ctl` and `unwind` go, and the route it left open in §3), [`CAPABILITIES_AND_HANDLERS`](../archive/CAPABILITIES_AND_HANDLERS.md) (the superseded design, whose T1–T9 this plan does not adopt), [`SPEC_AND_PROOF`](../reference/SPEC_AND_PROOF.md), [`DEFAULT_ON_VERIFICATION`](DEFAULT_ON_VERIFICATION.md), [`USER_DEFINED_IO_EXECUTORS`](USER_DEFINED_IO_EXECUTORS.md).
+Related: [`VERDICTS-96`](../verdicts/VERDICTS-96.md) (why `ctl` and `unwind` go, and the route it left open in §3), [`CAPABILITIES_AND_HANDLERS`](../archive/CAPABILITIES_AND_HANDLERS.md) (the superseded design, whose T1–T9 this plan does not adopt), [`SPEC_AND_PROOF`](../reference/SPEC_AND_PROOF.md), [`DEFAULT_ON_VERIFICATION`](DEFAULT_ON_VERIFICATION.md), [`USER_DEFINED_IO_EXECUTORS`](USER_DEFINED_IO_EXECUTORS.md), [`COMPOSABLE_EFFECTS`](COMPOSABLE_EFFECTS.md) (research, 2026-12-18: what Effect-TS-style composition is over this plan's handlers; nothing adopted).
 
 ## 0. Summary
 
