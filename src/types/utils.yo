@@ -1486,7 +1486,11 @@ _carries_origin_inner :: (fn(ty : &TypeValue, seen : &mut ArrayList(String), dep
     Rc(.Reference(co_pointee, _, co_origin)) => (!is_static_origin(&co_origin.*) || _carries_origin_inner(&co_pointee.*, seen, depth + u32(1))),
     Rc(.ValueSlot(co_vs)) => _carries_origin_inner(&co_vs.*, seen, depth + u32(1)),
     Rc(.OriginSet(_, _)) => !is_static_origin(ty),
-    Rc(.Pointer(inner)) => _carries_origin_inner(&inner.*, seen, depth + u32(1)),
+    // R0: a raw-pointer VALUE carries no origin (`*T` / `?*T` is the unsafe
+    // boundary; nothing safe reads through it, and the pointee's origins
+    // belong to the pointee, not to the pointer). A nominal over an
+    // origin-carrying type argument still carries it through `type_arguments`.
+    Rc(.Pointer(_)) => false,
     Rc(.SliceT(elem)) => _carries_origin_inner(&elem.*, seen, depth + u32(1)),
     Rc(.Array(element : elem)) => _carries_origin_inner(&elem.*, seen, depth + u32(1)),
     Rc(.RefineT(inner, _)) => _carries_origin_inner(&inner.*, seen, depth + u32(1)),
@@ -1957,12 +1961,13 @@ _origin_beyond_n2b_inner :: (fn(ty : &TypeValue, seen : &mut ArrayList(String), 
     // reference value is N1e's, reported at its own read wall).
     Rc(.Reference(_, _, _)) => false,
     Rc(.OriginSet(_, _)) => false,
-    // A pointee is storage OUTSIDE the composite: a container's element
-    // buffer (`ArrayList`'s `_ptr : ?*T` once collections are value
-    // structs) or a cell. An origin behind a pointer is N2c's or N2d's, not
-    // an inline position
-    // (issues/fixed/2026-11-03-a-value-container-over-references-passes-the-n2b-wall.md).
-    Rc(.Pointer(inner)) => type_carries_origin(&inner.*),
+    // R0: a raw pointer's pointee is the unsafe boundary — a raw-pointer
+    // VALUE carries no origin (`*T` / `?*T`), so it is no holder and walls
+    // nothing. What stays walled is a container that OWNS a buffer of an
+    // origin-carrying element (`value_type_owns_buffer`: `ArrayList`'s
+    // `_ptr : ?*T`, `Deque`'s `_buf`, `HashMap`'s `data`), decided at the
+    // nominal below (N2c), and the cells (`_origin_shape_is_handle_or_cell`).
+    Rc(.Pointer(_)) => false,
     Rc(.SliceT(elem)) => _origin_beyond_n2b_inner(&elem.*, seen, depth + u32(1)),
     Rc(.Array(element : elem)) => _origin_beyond_n2b_inner(&elem.*, seen, depth + u32(1)),
     Rc(.RefineT(inner, _)) => _origin_beyond_n2b_inner(&inner.*, seen, depth + u32(1)),
@@ -1971,6 +1976,24 @@ _origin_beyond_n2b_inner :: (fn(ty : &TypeValue, seen : &mut ArrayList(String), 
     Rc(.Struct({ id : sid, field_labels : flabels, field_types : fields, type_arguments : targs })) => cond(
       // A handle or cell over a reference-holding payload (O4 rows 3–4).
       (_origin_shape_is_handle_or_cell(ty) && type_carries_origin(ty)) => true,
+      // A buffer container over a reference-holding element (O6, N2c): it
+      // owns its elements behind `?(*(E))` (`ArrayList`'s `_ptr : ?*T`,
+      // `Deque`'s `_buf`, `HashMap`'s `data : ?*Tuple(K, V)`) and its type
+      // arguments carry the origin, so the origin sits in a container until
+      // the container's piece opens it (`ArrayList` is C1's allow-list;
+      // every other collection stays closed). A nominal with no origin in
+      // its type arguments (a user struct holding a raw pointer, nullable
+      // or not) is no buffer container: a raw pointer's pointee walls
+      // nothing.
+      (
+        value_type_owns_buffer(ty) && {
+          // A fresh `seen`: the carries-origin walk records struct ids for its
+          // own cycle guard, and sharing this walk's list would skip a nominal
+          // the beyond-walk still has to visit.
+          cseen := ArrayList(String).new();
+          _any_carries_origin(&targs.*, &mut cseen, depth)
+        }
+      ) => true,
       ((sid.len() > usize(0)) && seen.contains(&sid.*)) => false,
       true => {
         if(sid.len() > usize(0), {
