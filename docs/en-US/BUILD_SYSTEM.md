@@ -718,7 +718,7 @@ Options:
   --list-options         List the options this build file declares
   -j, --jobs <N>         Run up to N nodes of a DAG level at once (default 1)
   --locked               Fail if resolving dependencies would change yo.lock
-  --offline              Fail if fetching dependencies would need the network
+  --offline              Fail if fetching dependencies would need the network (also YO_OFFLINE=1)
   --frozen               --locked and --offline
   --require-solver       Fail when proofs are due and no Z3 solver runs (also YO_REQUIRE_SOLVER=1)
   --watch                Rebuild on source changes (artifacts recompile in-process)
@@ -856,7 +856,7 @@ Creates the following files:
 - `src/main.yo` — Executable entry point
 - `src/lib.yo` — Library code
 - `tests/main.test.yo` — Test file
-- `spec/README.md`, `spec/example.yo` — the verification spec: the README states the claims/proofs wall (laws are claims written here by humans; proofs are the contracts and invariants in the code), and the seed law keeps `yo verify ./spec` green on a fresh project (the file carries `pragma(Pragma.Verify);`, so every law and function in it must be proved)
+- `spec/README.md`, `spec/example.yo` — the verification spec: the README states the claims/proofs wall (laws are claims written here by humans; proofs are the contracts and invariants in the code), and the seed law keeps `yo verify ./spec` green on a fresh project (a law fails unless it is proved, so a green run means every claim is discharged)
 - `.gitignore`, `README.md`
 
 Then it writes two entry points for AI coding agents, each only if absent:
@@ -949,9 +949,11 @@ platforms (raw directory order is not).
 
 A verification step runs the compile-time verifier (`yo verify <root>`, with
 the pinned Z3 — see [FORMAL_VERIFICATION.md](FORMAL_VERIFICATION.md)) over a
-source root as part of the build DAG. This is the project-level "every build
-proves my contracts" switch. `yo check` stays solver-free by design: it ships
-nothing, and a missing solver there is a hint, not a failure.
+source root as part of the build DAG, with `yo verify`'s full per-function
+report. `yo build` proves every module of the package it builds even without
+such a step (below); a verification step runs a source root of its choosing as
+a step of its own. `yo check` needs no solver by design: it ships nothing, and a missing
+solver there is a hint, not a failure.
 
 `build.verify` registers the step and returns its `Step`:
 
@@ -970,22 +972,25 @@ install.depend_on(proofs);
 A verify step is a leaf of the DAG (it depends on nothing; steps depend on it),
 runs in the child compiler like a test suite, streams the per-function report,
 and fails the build on the same rule `yo verify` exits non-zero on: a refuted
-obligation always; in a module with `pragma(Pragma.Verify);` every outcome but
-`ok`. Every file under the root is verified: a file with a verify pragma in its
-pragma's mode, a file with none in `verify+`. Strictness lives in the
-modules' pragma, never in the step
-([FORMAL_VERIFICATION.md § The strict pragma](FORMAL_VERIFICATION.md#the-strict-pragma-a-gate-that-cannot-go-quietly-green)).
+obligation, a law or lemma that is not proved, and every other outcome that
+fails. Every file under the root is verified, and nothing in the step changes
+what passes
+([FORMAL_VERIFICATION.md § Which modules are proved](FORMAL_VERIFICATION.md#which-modules-are-proved)).
 
 ```bash
 yo build install     # builds app, then proves ./src
 yo build --dry-run   # [dry-run]   verify proofs
 ```
 
-An artifact whose entry file carries one of those pragmas is proved by its own
-compile as well. With no solver, the build reports it once
-(`verify: no Z3 solver found — …`), keeps the `verify+` runtime checks, and at
-the end fetches the solver this release publishes, so the next build proves;
-`--offline` fetches nothing and `--require-solver` fails the build instead. The
+`yo build` proves every module of the package it builds: every module under
+the package root (the directory of the nearest `yo.toml`) that is not std, not
+a dependency, and not inside a nested package with its own `yo.toml`. Its
+artifacts' compiles prove them (each compile is passed
+`--verify-package <root>`). A dependency is not proved by its consumer: its
+contracts are this build's assumptions. With no solver, the build reports it
+once (`verify: no Z3 solver found — …`), keeps every contract's runtime assert,
+and at the end fetches the solver this release publishes, so the next build proves;
+`--offline` (or `YO_OFFLINE=1`) fetches nothing and `--require-solver` fails the build instead. The
 solver and the line are described in
 [FORMAL_VERIFICATION.md § The solver](FORMAL_VERIFICATION.md#the-solver).
 
@@ -1352,7 +1357,7 @@ yo install [options]
 
 Options:
   --locked                   Fail if yo.lock would change (CI)
-  --offline                  Fail if the network would be needed
+  --offline                  Fail if the network would be needed (also YO_OFFLINE=1)
   --frozen                   --locked and --offline
   -v, --verbose              Show detailed progress
 ```
@@ -1366,7 +1371,7 @@ yo update [name...] [options]
 
 Options:
   --latest                   Raise each version range in yo.toml to the newest release
-  --offline                  Fail if the network would be needed
+  --offline                  Fail if the network would be needed (also YO_OFFLINE=1)
   -v, --verbose              Show detailed progress
 ```
 

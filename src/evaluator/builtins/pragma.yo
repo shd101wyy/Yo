@@ -22,7 +22,9 @@ pragma(Pragma.AllowUnsafe);
 { TypeValue } :: import("../../types/definitions.yo");
 { t_unit } :: import("../../types/creators.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ format_error_message } :: import("../../error.yo");
+{ format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code } :: import("../../error.yo");
+{ Span, E_ENUM_VARIANT_NOT_FOUND } :: import("../../diagnostics.yo");
+{ source_span_from_anchor } :: import("../utils.yo");
 { register_file_pragma } :: import("../memory-safety.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { AnyError } :: import("std/error");
@@ -42,10 +44,6 @@ pragma_kind_from_variant_name :: (fn(name : &String) -> Option(Pragma))(
     (name.* == "SkipWasm32Wasi") => Option(Pragma).Some(.SkipWasm32Wasi),
     (name.* == "SkipWindows") => Option(Pragma).Some(.SkipWindows),
     (name.* == "NeedsLeakVerdict") => Option(Pragma).Some(.NeedsLeakVerdict),
-    // Formal-verification pragmas (plans/backlog/FORMAL_VERIFICATION.md):
-    // `resolve_verify_mode` reads them.
-    (name.* == "Verify") => Option(Pragma).Some(.Verify),
-    (name.* == "VerifyOrAssert") => Option(Pragma).Some(.VerifyOrAssert),
     true => Option(Pragma).None
   )
 );
@@ -84,6 +82,82 @@ recognize_pragma_arg :: (fn(arg : &AstExpr) -> Option(Pragma))(
     }
   )
 );
+/// The variant name of a `Pragma.<name>` argument written out; `.None` for
+/// any other shape.
+_pragma_arg_variant_name :: (fn(arg : &AstExpr) -> Option(String))(
+  match(
+    arg,
+    Rc(.Atom(_, _)) => Option(String).None,
+    Rc(.FnCall(_, func_box, Rc(args), _, _)) => {
+      is_dot := match(
+        func_box,
+        Rc(.Atom(_, tok)) => (tok.*.*.kind == TokenKind.Dot),
+        Rc(.FnCall(_, _, _, _, _)) => false
+      );
+      lhs_is_pragma := match(
+        args.get(usize(0)).cloned(),
+        .Some(Rc(.Atom(_, tok))) => (tok.*.value.* == "Pragma"),
+        .Some(Rc(.FnCall(_, _, _, _, _))) => false,
+        .None => false
+      );
+      if(!is_dot || (args.len() != usize(2)) || !lhs_is_pragma, return(Option(String).None));
+      match(
+        args.get(usize(1)).cloned(),
+        .Some(Rc(.Atom(_, tok))) => Option(String).Some(tok.*.value.*.clone()),
+        .Some(Rc(.FnCall(_, _, _, _, _))) => Option(String).None,
+        .None => Option(String).None
+      )
+    }
+  )
+);
+/// `pragma(Pragma.Verify);` and `pragma(Pragma.VerifyOrAssert);` name no
+/// variant: every module a command proves is verified, so neither line has
+/// anything to say. E0402 with the repair `yo fix` applies: delete the call,
+/// with its `;`.
+_reject_verify_pragma :: (fn(expr : &AstExpr, vname : &String) -> Result(unit, AnyError))({
+  head := match(
+    expr,
+    Rc(.FnCall(_, f, _, _, _)) => ast_expr_token(&f.*),
+    Rc(.Atom(_, _)) => ast_expr_token(expr)
+  );
+  input := head.*.input.*.clone();
+  start := usize(head.*.byte_offset);
+  (depth : usize) = usize(0);
+  (end : usize) = start;
+  (i : usize) = start;
+  (done : bool) = false;
+  while((i < input.len()) && !done, {
+    b := input.byte_at(i);
+    cond(
+      (b == u8(10)) => {
+        done = true;
+      },
+      (b == u8(40)) => {
+        depth = (depth + usize(1));
+      },
+      ((b == u8(41)) && (depth > usize(0))) => {
+        depth = (depth - usize(1));
+        if(depth == usize(0), {
+          end = (i + usize(1));
+          if(((i + usize(1)) < input.len()) && (input.byte_at(i + usize(1)) == u8(59)), {
+            end = (i + usize(2));
+          });
+          done = true;
+        });
+      },
+      true => ()
+    );
+    i = (i + usize(1));
+  });
+  msg := `'Pragma' has no variant '${vname}': every module a command proves is verified, so the line says nothing`;
+  hlp := Option(String).Some(String.from("delete it (`yo fix` does)"));
+  err := match(
+    if(end > start, source_span_from_anchor(&head, start, end), Option(Span).None),
+    .Some(sp) => format_error_message_with_repair_at(&head, &msg, &hlp, &sp, &String.new(), &String.from("delete the pragma")),
+    .None => format_error_message_with_help(&head, &msg, &hlp)
+  );
+  .Err(dyn(Box.new(with_code(&err, E_ENUM_VARIANT_NOT_FOUND))))
+});
 /// Pre-evaluation scan for `pragma(Pragma.SkipPrelude);` over the
 /// top level of `program`. Used by the `Evaluator` constructor to
 /// decide whether to inject the prelude. Pragma calls nested inside
@@ -122,10 +196,6 @@ pre_scan_for_skip_prelude :: (fn(program : &ArrayList(AstExpr)) -> bool)({
   });
   found
 });
-/// The Phase-0 "verify mode is not implemented yet" per-file warning is
-/// RETIRED with V3: the verifier pass honors `Pragma.Verify` /
-/// `Pragma.VerifyOrAssert` (mode dispatch + task registration in
-/// evaluator/builtins/contracts.yo).
 /// Eval-time `pragma(...)` handler: the `SkipPrelude` AST shape
 /// short-circuits (the file may not have `Pragma` in scope — that is exactly
 /// what SkipPrelude implies); every other argument is EVALUATED and must
@@ -161,6 +231,13 @@ evaluate_pragma :: (
     );
   });
   arg := match(args.get(usize(0)).cloned(), .Some(a) => a, .None => Rc.clone(expr.*));
+  match(
+    _pragma_arg_variant_name(&arg),
+    .Some(vn) => if((vn == "Verify") || (vn == "VerifyOrAssert"), {
+      try(_reject_verify_pragma(expr, &vn));
+    }),
+    .None => ()
+  );
   // Fast path: the pre-scan already recognized and registered
   // `pragma(Pragma.SkipPrelude);` by AST shape — skip evaluation entirely.
   skip_fast := match(
@@ -239,9 +316,6 @@ evaluate_pragma :: (
       .Some(kind) => {
         tok := ast_expr_token(expr);
         register_file_pragma(&tok.*.module_path.*, kind);
-        // `Verify`/`VerifyOrAssert` are honored by the V3 verifier pass
-        // (mode dispatch + task registration, evaluator/builtins/contracts.yo);
-        // the Phase-0 "not implemented" warning is gone.
         ()
       }
     )

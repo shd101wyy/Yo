@@ -1,0 +1,16 @@
+// DEFAULT_ON_VERIFICATION.D18 boundary: `run` is a runtime-mode callee lent a
+// closure that reborrows `xs`. The call's `&mut` argument names the closure,
+// not the list; at run time `xs` grows, so the `ensures` (length unchanged)
+// is FALSE. The closure literal is "call to an uncontracted, untyped callee",
+// so `probe` is a subset error: never `ok`.
+{ ArrayList } :: import("std/collections/array-list");
+{ run } :: import("./frame-boundary-run-lib.yo");
+
+probe :: (fn(xs : &mut ArrayList(i32), ensures(xs.len() == old(xs.len()))) -> unit)({
+  (mut(cl) : Impl(FnMut() -> unit)) = ({ xs : &mut xs.* }() => xs.push(i32(7)));
+  run(&mut cl);
+});
+export(probe);
+// The fixture sweep's expected outcomes (scripts/verify-fixtures.py): every
+// other function of this fixture is `ok`.
+// expect-outcome: 8 runtime-checked

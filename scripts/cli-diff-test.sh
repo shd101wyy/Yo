@@ -71,6 +71,13 @@
 #                                         pattern that matches nothing is
 #                                         vacuous and fails the case.
 #                  network=1              (skipped unless --network is passed)
+#                  offline=0              run without YO_OFFLINE=1, which every
+#                                         other case without network=1 gets:
+#                                         a case that fetches a local git
+#                                         dependency (./remote.git) needs it,
+#                                         since --offline fetches nothing. It
+#                                         runs with YO_Z3_PATH=<HOME>/no-solver
+#                                         so no solver is fetched either
 #                  timeout=<seconds>      (default 300, per command)
 #                  env=K=V                extra environment for the run (one
 #                                         per line, repeatable). `<PROJ>` and
@@ -497,6 +504,18 @@ run_case() {
   done
 
   local -a envkv=() kv
+  # A case is hermetic unless it declares network=1: `yo build` would fetch
+  # the solver on first need from GitHub. A case that fetches a local git
+  # dependency declares offline=0 and gets a YO_Z3_PATH that names no file
+  # instead, which the first-need fetch never replaces (a case's own env=
+  # line overrides it).
+  if [[ "$(opt "$cdir" network 0)" != "1" ]]; then
+    if [[ "$(opt "$cdir" offline 1)" == "0" ]]; then
+      envkv+=("YO_Z3_PATH=$home/no-solver")
+    else
+      envkv+=("YO_OFFLINE=1")
+    fi
+  fi
   while IFS= read -r kv; do
     [[ -z "$kv" ]] && continue
     kv="${kv//<PROJ>/$proj}"

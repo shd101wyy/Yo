@@ -22,7 +22,6 @@
 } :: import("../../src/module-manager.yo");
 { clear_module_cache } :: import("../../src/evaluator/module-loader.yo");
 {
-  set_verify_mode_override,
   set_verify_target_paths,
   take_verify_tasks
 } :: import("../../src/evaluator/builtins/contracts.yo");
@@ -49,7 +48,6 @@ _load_reports :: (
   targets.push(rel_path.clone());
   targets.push(mm_resolve_entry_abs(rel_path.clone(), std_path.clone()));
   _ := take_verify_tasks();
-  set_verify_mode_override(Option(String).None);
   set_verify_target_paths(&targets);
   clear_module_cache();
   mm_preload_prelude(std_path.clone(), true, io).expect("verifier_refine: unexpected throw");
@@ -84,7 +82,6 @@ _load_reports_bogus_solver :: (
   targets.push(rel_path.clone());
   targets.push(mm_resolve_entry_abs(rel_path.clone(), std_path.clone()));
   _ := take_verify_tasks();
-  set_verify_mode_override(Option(String).None);
   set_verify_target_paths(&targets);
   clear_module_cache();
   mm_preload_prelude(std_path.clone(), true, io).expect("verifier_refine: unexpected throw");
@@ -144,19 +141,33 @@ _count_outcome :: (fn(reports : &ArrayList(VerifyFnReport), outcome : &String) -
 
 // ---------------------------------------------------------------------------
 // Hermetic layer — runtime-mode erasure (no solver): a refine() annotation
-// in a file WITHOUT a verify pragma loads, runs and registers NOTHING —
+// in a module no command proves loads, runs and registers NOTHING —
 // the annotation evaluates to the plain type and the runtime is unchanged.
 // ---------------------------------------------------------------------------
+/// Load a fixture no command proves (no verify target, so runtime mode) and
+/// return how many verify tasks it registered.
+_untargeted_task_count :: (fn(rel_path : &String, io : Io) -> usize)({
+  std_path := resolve_std_path();
+  _ := take_verify_tasks();
+  set_verify_target_paths(&ArrayList(String).new());
+  clear_module_cache();
+  mm_preload_prelude(std_path.clone(), true, io).expect("verifier_refine: unexpected throw");
+  outcome := mm_load_file(rel_path.clone(), std_path.clone(), true, io).expect("verifier_refine: unexpected throw");
+  match(
+    _take_load_error(),
+    .Some(rendered) => {
+      assert(outcome.ok, `fixture ${rel_path} must load in runtime mode: ${rendered}`);
+    },
+    .None => {
+      assert(outcome.ok, `fixture ${rel_path} must load in runtime mode`);
+    }
+  );
+  take_verify_tasks().len()
+});
+
 test("refine() in runtime mode: the module evaluates unchanged and registers no verify tasks", {
-  reports := _load_reports(
-    String.from("./tests/spec/fixtures/valid/refine-nonzero-runtime.yo"),
-    io,
-    true
-  );
-  assert(
-    reports.len() == usize(0),
-    `runtime mode must register no verify tasks, got ${reports.len().to_string()}`
-  );
+  n := _untargeted_task_count(&String.from("./tests/spec/fixtures/valid/refine-nonzero-runtime.yo"), io);
+  assert(n == usize(0), `runtime mode must register no verify tasks, got ${n.to_string()}`);
 });
 
 // ---------------------------------------------------------------------------
@@ -369,7 +380,7 @@ test("refine#N with LITERAL arguments folds — proves and refutes with NO solve
     `all three functions report (takes_nz, lit_caller, lit_caller_bad; the predicate has no task), got ${reports.len().to_string()}: [${_reports_dump(&reports)}]`
   );
   // fn_ids carry path:line (no fn names) — the literal callers sit at
-  // :12 (lit_caller, must PROVE from the folded 5 != 0) and :14
+  // :10 (lit_caller, must PROVE from the folded 5 != 0) and :12
   // (lit_caller_bad, must REFUTE from the folded 0 != 0).
   (mut(lit_proved) : bool) = false;
   (mut(lit_refuted) : bool) = false;
@@ -378,10 +389,10 @@ test("refine#N with LITERAL arguments folds — proves and refutes with NO solve
     match(
       reports.get(i).cloned(),
       .Some(rp) => {
-        if(rp.fn_id.contains(String.from(":14")), {
+        if(rp.fn_id.contains(String.from(":12")), {
           lit_refuted = (rp.outcome == "refuted");
         });
-        if(rp.fn_id.contains(String.from(":12")), {
+        if(rp.fn_id.contains(String.from(":10")), {
           lit_proved = (rp.outcome == "ok");
         });
       },

@@ -1,0 +1,28 @@
+// DEFAULT_ON_VERIFICATION.D18 boundary: a callee with no arguments mutates a
+// `RefCell` global's payload; the caller reads the payload before and after.
+// A module-level global is not read by a walked body, so `STASH.with_mut`
+// is "call to a callee without contracts (not spec-transparent)" and `probe`
+// fails the subset: never `ok` (it would be false at run time, r == 1).
+{ ArrayList } :: import("std/collections/array-list");
+{ RefCell } :: import("std/sync/refcell");
+
+(STASH : RefCell(ArrayList(i32))) = RefCell(ArrayList(i32)).new(ArrayList(i32).new());
+
+/// Pushes onto the stashed list.
+poke :: (fn(ensures(true)) -> unit)({
+  STASH.with_mut(s => {
+    s.push(i32(7));
+  });
+});
+
+probe :: (fn(ensures(r == usize(0))) -> (r : usize))({
+  a := STASH.with(s => s.len());
+  poke();
+  b := STASH.with(s => s.len());
+  b
+});
+export(poke, probe);
+// The fixture sweep's expected outcomes (scripts/verify-fixtures.py): every
+// other function of this fixture is `ok`.
+// expect-outcome: 11 runtime-checked
+// expect-outcome: 17 runtime-checked

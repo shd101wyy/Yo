@@ -27,10 +27,9 @@ yo fmt file.yo             # format; --check verifies
 yo build                   # a project: build.yo + yo.toml (yo init creates both)
 ```
 
-- `check` reports errors in `test(...)` bodies only with `--test-bodies`;
-  `--error-format json` emits spans and repairs.
-- One rule fires only in codegen (a hollow `io.async` body, E0905): gate async
-  code with `yo compile main.yo --skip-c-compiler`.
+- `check` reports `test(...)` body errors only with `--test-bodies`;
+  `--error-format json` emits spans and repairs. A hollow `io.async` body
+  (E0905) is codegen-only: gate with `yo compile --skip-c-compiler`.
 
 ## Syntax essentials
 
@@ -63,12 +62,11 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-- A function is `name :: (fn(a : A) -> R)(body);`: the parenthesized type,
-  then the body. `::` binds at compile time, `:=` at run time; module-level
-  `::`, `impl` and `derive` are order-independent. Only `export`ed names leave
-  a module; `main` returns `unit` and is exported.
-- A parameter default is `(k : T) ?= v`, fixed at the definition
-  (`--doc FUNCTIONS`).
+- A function is `name :: (fn(a : A) -> R)(body);`: the type, then the body.
+  `::` binds at compile time, `:=` at run time; module-level `::`, `impl` and
+  `derive` are order-independent. Only `export`ed names leave a module;
+  `main` returns `unit` and is exported.
+- A parameter default is `(k : T) ?= v`, fixed at the definition (`--doc FUNCTIONS`).
 - Parenthesize wherever two different operators meet, including the right side
   of `:=`, `=`, a field's `:` and an arm's or closure's `=>` (`x := (a + b);`,
   `.Some(q) => (q != u8(0))`), or it is E0003. The operator set is closed:
@@ -263,6 +261,8 @@ export(main);
   Map entries are `Tuple(K, V)` (`kv.0`, `kv.1`).
 - `xs(i)` copies a `Copy` element; `xs.get(i)` lends `Option(&T)` (so do
   `first`, `last`, map `get`; `get_mut` lends `&mut`): `.cloned()` owns it.
+- Entry API: `m.entry(k).or_insert(v)` gives `&mut V` into the map; also
+  `or_insert_with(f)`, `or_default()`, `and_modify(f)` and `key()`.
 Full rules: `yo context --doc OWNERSHIP_AND_BORROWING`.
 
 ## Pattern matching
@@ -404,17 +404,16 @@ export(main);
   E0623; a `&Box(T)` binding takes two stars, `b.*.*.x`). The payload is
   read-only (E0919): mutate through `RefCell(T)` (`h.*.with_mut`) or
   `Rc.make_mut(&mut h)`.
-- `Box`, `Rc` and `Arc` implement `Display`, `Debug`, `Eq`, `Ord` and `Hash`
-  by payload; tuples (2 to 4) and collections, what their elements do.
+- `Box`, `Rc`, `Arc`, tuples (2 to 4) and collections implement `Display`,
+  `Debug`, `Eq`, `Ord`, `Hash` by their elements.
 - A cycle of strong handles leaks; put a `Weak` on the back edge
   (`Rc.downgrade(&h)`, `w.upgrade()`).
 - `Rc.strong_count(&h)` (`Arc.strong_count`) reads the count.
-- `Mutex(T)`, `RwLock(T)`, `WaitGroup`, the `Atomic*` types and the other
-  `std/sync` types are move-only values. Share one across threads as
-  `Arc(Mutex(T))`: give each thread its own `Arc.clone(&a)`, captured by
-  value; `a.*` names the `Mutex` (`a.*.with_lock(v => ...)`). `RefCell` is
-  single-threaded; a shared `Copy` counter or flag is a `Cell(T)`
-  (`std/sync/cell`: `c.get()`, `c.set(v)`).
+- `Mutex(T)`, `RwLock(T)`, `WaitGroup`, `Atomic*` and other `std/sync`
+  types are move-only. Share across threads as `Arc(Mutex(T))`: each thread
+  gets an `Arc.clone(&a)` captured by value; `a.*` names the `Mutex`
+  (`a.*.with_lock(v => ...)`). `RefCell` is single-threaded; a shared
+  `Copy` counter or flag is a `Cell(T)` (`std/sync/cell`: `get()`, `set(v)`).
 - `Dyn(Trait)` lives behind `Box`, `Rc` or `&`: `dyn(Box.new(v))`.
 
 ```yo
@@ -509,7 +508,7 @@ export(main);
   recursive `gen` boxes its call, or keeps an explicit stack when it borrows
   (E0944); no `io.await`.
 - `R = &T` is lent for one resume: `w = yield(v)`. `accepts`/`yields`/
-  `completes` in `ensures` run as asserts, unproved (`--doc GENERATORS`).
+  `completes` in `ensures` run as asserts, proved (CV-1b).
 
 ## Unsafe code and FFI
 
@@ -556,7 +555,7 @@ gets a help line with the Yo spelling.
 | `AsRef<Path>` | `&P, P <: ToPath`: pass `"a.txt"`, `&s`, `&p` |
 | `char` | `rune` (`char` is C's 8-bit type) |
 | `PartialEq`/`Eq`, `PartialOrd`/`Ord` | `Eq(T)`, `Ord(T)` |
-| `collect::<Vec<_>>()`, `parse::<i32>()`, `into()` | `it.collect(ArrayList(i32))`, `s.parse(i32)`, `x.into(i64)`: the type is an argument |
+| `collect::<Vec<_>>()`, `parse::<i32>()`, `into()` | `it.collect(ArrayList(i32))`, `s.parse(i32)`, `x.into(i64)` |
 | `m.lock()`, `c.borrow_mut()` | `m.with_lock(v => ..)`, `c.with_mut(v => ..)` on `RefCell`; no guards |
 | `thread::spawn`, `JoinHandle<T>` | `Thread(T).spawn((io : Io) => ..)`, `t.join()` |
 | `expr?` | `try(expr)`: a builtin, not an operator |
@@ -564,8 +563,8 @@ gets a help line with the Yo spelling.
 
 ## Where to look next
 
-- `yo context --docs` lists the manuals, `--doc INDEX` maps them by topic,
+- `yo context --docs` lists manuals, `--doc INDEX` maps topics,
   `--doc STRINGS` prints one. Contracts (`requires`, `ensures`) are proved by
-  `yo verify` (`--doc FORMAL_VERIFICATION`).
+  `yo check` and `yo build` (`--doc FORMAL_VERIFICATION`).
 - A spec-only function is `logic((fn(...) -> T)(body))`; a proved claim is
-  `lemma(...)` (a `unit` function with an `ensures`), cited as `ghost(name(args));`.
+  `lemma(...)` (a `unit` fn with an `ensures`), cited as `ghost(name(args));`.
