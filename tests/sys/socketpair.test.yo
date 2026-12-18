@@ -695,12 +695,14 @@ test("a task that ends with a named recv it never awaited leaves the bytes in th
 // reuse and cannot see a kernel write
 // (issues/fixed/2026-11-25-aborting-a-task-that-awaits-timeout-or-select-returns-its-join-while-the-operands-read-is-in-flight.md).
 _line_of :: (fn(r : &BufReader(TcpStream), io : Io) -> Impl(Future(bool)))(
-  io.async({ r : &r.* }(e : Io) =>
+  io.async({ r : &r.* }(e : Io) => {
+    mut(line) := ``;
     match(
-      e.await(r.read_line(e)),
-      .Ok(got) => got.is_some(),
+      e.await(r.read_line(&mut line, e)),
+      .Ok(n) => (n > usize(0)),
       .Err(_) => false
-    ))
+    )
+  })
 );
 _seven :: (fn(io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => i32(7))
@@ -732,7 +734,7 @@ _nested_select_read_does_not_write_after_select :: (fn(io : Io) -> unit)({
   (mut(k) : i32) = i32(0);
   while(k < i32(20), k = (k + i32(1)), {
     // 32 bytes, no newline: the line read would keep waiting.
-    _w := io.await(client.write_str("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", io)).expect("unexpected exception");
+    io.await(client.write_all("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".as_bytes(), io)).expect("unexpected exception");
     io.await(yield_now(io));
     s := match(
       server.take(),

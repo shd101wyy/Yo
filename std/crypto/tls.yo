@@ -1,5 +1,5 @@
 //! TLS client streams over OpenSSL — `plans/archive/D6_TLS_PLAN.md` (the O2
-//! decision: one `TlsStream` implementing the D5 `Reader`/`Writer` traits).
+//! decision: one `TlsStream` implementing the D5 `Read`/`Write` traits).
 //!
 //! On unix targets this requires OpenSSL 1.1.1+/3.x at BUILD time: the
 //! compiler probes `pkg-config openssl` (with Homebrew keg fallbacks) and
@@ -18,8 +18,8 @@
 //! ```yo
 //! { TlsStream } :: import("std/crypto/tls");
 //! s := try(io.await(TlsStream.connect(&`example.com`, u16(443), io)));
-//! _n := try(io.await(s.write_str("GET / HTTP/1.1\r\nHost: example.com\r\n\r\n", io)));
-//! n := try(io.await(s.read(buf.ptr().unwrap(), buf.capacity(), io)));
+//! try(io.await(s.write_all("GET / HTTP/1.1\r\nHost: example.com\r\n\r\n".as_bytes(), io)));
+//! n := try(io.await(s.read(&mut buf.*, io)));
 //! try(io.await(s.close(io)));
 //! ```
 //!
@@ -205,7 +205,7 @@ _flush_wbio :: (fn(t : _TlsIo, io : Io) -> Impl(Future(Result(unit, IoError))))(
 );
 /// How a record-layer read or write failed: the socket (an errno), OpenSSL
 /// (a rejected record, with its text), or the transport ending while the
-/// session still needed bytes. The `Reader`/`Writer` impls classify it into
+/// session still needed bytes. The `Read`/`Write` impls classify it into
 /// `IoError`; the inherent conveniences box it as before.
 _TlsIoError :: enum(
   Socket(err : IoError),
@@ -229,7 +229,7 @@ impl(
     )
   )
 );
-/// The trait result of a record-layer failure (`Reader`/`Writer` fail with
+/// The trait result of a record-layer failure (`Read`/`Write` fail with
 /// `IoError`): a socket errno unchanged, a rejected record `.InvalidData`,
 /// a transport that ended mid-session `.UnexpectedEof`.
 _classify :: (fn(e : _TlsIoError) -> IoError)(
@@ -332,23 +332,6 @@ impl(
   /// The record pumps' handles (see `_TlsIo`).
   _io : (fn(self : &Self) -> _TlsIo)(
     _TlsIo(_fd : self._cell.*._tcp.fd(), _ssl : self._cell.*._ssl, _rbio : self._cell.*._rbio, _wbio : self._cell.*._wbio)
-  ),
-  /// Write a `str`; returns the byte count written. The future borrows the
-  /// stream, as every I/O future on it does: the session it drives is freed
-  /// when the stream drops.
-  write_str : (fn(self : &Self, data : &str, io : Io) -> Impl(Future(Result(usize, AnyError))))({
-    s := String.from(data);
-    io.async({ self : &self.*, s }(e : Io) => {
-      n := try(e.await(_tls_write(self._io(), s.ptr().unwrap(), s.len(), e)));
-      return(.Ok(n));
-    })
-  }),
-  /// Write a `String` (matches TcpStream.write_string); byte count written.
-  write_string : (fn(self : &Self, data : &String, io : Io) -> Impl(Future(Result(usize, AnyError))))(
-    io.async({ self : &self.*, data : &data.* }(e : Io) => {
-      n := try(e.await(_tls_write(self._io(), data.ptr().unwrap(), data.len(), e)));
-      return(.Ok(n));
-    })
   ),
   /// Close: best-effort close_notify, then the socket. Frees the OpenSSL
   /// objects — the stream must not be used afterwards.
@@ -494,7 +477,7 @@ _tls_write :: (fn(t : _TlsIo, buf : *u8, size : usize, io : Io) -> Impl(Future(R
   })
 });
 export(TlsStream);
-// === std/io async trait impls (D5) ===
+// === std/io async trait impls ===
 //
 // `read`/`write` live here rather than as inherent methods the traits
 // delegate to: their futures borrow the stream, and a function cannot yet
@@ -502,24 +485,24 @@ export(TlsStream);
 // (issues/2026-10-25-a-borrowing-future-returned-through-a-delegating-call-is-rejected.md).
 impl(
   TlsStream,
-  IoTraits.Reader(
+  IoTraits.Read(
     /// Read decrypted bytes into `buf`. `.Ok(0)` = the peer closed the
     /// session. A socket failure is its `IoError`; a record OpenSSL rejects
     /// is `.InvalidData` (the OpenSSL text is not carried).
-    read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError))))(
-      io.async({ self : &self.*, buf, size }(io : Io) => match(io.await(_tls_read(self._io(), buf, size, io)), .Ok(v) => .Ok(v), .Err(err) => .Err(_classify(err))))
+    read : (fn(self : &Self, buf : &mut [u8], io : Io) -> Impl(Future(Result(usize, IoError))))(
+      io.async({ self : &self.*, buf : &mut buf.* }(io : Io) => match(io.await(_tls_read(self._io(), unsafe(__yo_slice_ptr(buf)), buf.len(), io)), .Ok(v) => .Ok(v), .Err(err) => .Err(_classify(err))))
     )
   )
 );
 impl(
   TlsStream,
-  IoTraits.Writer(
-    /// Write plaintext; returns the byte count accepted (all of `size` on
+  IoTraits.Write(
+    /// Write plaintext; returns the byte count accepted (all of `buf` on
     /// success — SSL_write is all-or-nothing by default).
     /// A failure classifies as `read`'s does; a transport that ends while
     /// the session needs bytes is `.UnexpectedEof`.
-    write : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError))))(
-      io.async({ self : &self.*, buf, size }(io : Io) => match(io.await(_tls_write(self._io(), buf, size, io)), .Ok(v) => .Ok(v), .Err(err) => .Err(_classify(err))))
+    write : (fn(self : &Self, buf : &[u8], io : Io) -> Impl(Future(Result(usize, IoError))))(
+      io.async({ self : &self.*, buf }(io : Io) => match(io.await(_tls_write(self._io(), unsafe(__yo_slice_ptr(buf)), buf.len(), io)), .Ok(v) => .Ok(v), .Err(err) => .Err(_classify(err))))
     ),
     /// Push the ciphertext OpenSSL has produced to the socket.
     flush : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, IoError))))(

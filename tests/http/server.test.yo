@@ -11,8 +11,6 @@ pragma(Pragma.AllowUnsafe);
 { SocketAddr } :: import("std/net/addr");
 { ArrayList } :: import("std/collections/array-list");
 { RefCell } :: import("std/sync/refcell");
-{ GlobalAllocator } :: import("std/allocator");
-{ malloc, free } :: GlobalAllocator;
 { String } :: import("std/string");
 import("std/fmt");
 // Echo handler: method, path, a request header and the body, as text.
@@ -24,36 +22,18 @@ _echo :: (fn(req : &HttpRequest) -> HttpResponse)({
 _read_all :: (fn(stream : &TcpStream, io : Io) -> Impl(Future(String)))(
   io.async({ stream : &stream.* }(io : Io) => {
     mut(out) := ArrayList(u8).new();
-    buf := (*u8)(malloc(usize(4096)).unwrap());
-    mut(done) := false;
-    while(!done, {
-      n := io.await(stream.read(buf, usize(4096), io)).expect("_read_all: unexpected exception");
-      cond(
-        (n == usize(0)) => {
-          done = true;
-        },
-        true => {
-          mut(i) := usize(0);
-          while(i < n, {
-            out.push((buf.add(i)).*);
-            i = (i + usize(1));
-          });
-        }
-      );
-    });
-    free(.Some((*void)(buf)));
+    _n := io.await(stream.read_to_end(&mut out, io)).expect("_read_all: unexpected exception");
     String.from_bytes(out)
   })
 );
 // Send one raw request on a fresh connection and read the whole response.
-// The write count is asserted so a short `send` shows up as a failure here
-// rather than as the server waiting forever for the rest of the body.
+// `write_all` loops over short `send`s, so the server never waits for the
+// rest of the body.
 _raw_exchange :: (fn(port : u16, request : &String, io : Io) -> Impl(Future(String)))({
   owned_request := request.clone();
   io.async((io : Io) => {
     s := io.await(TcpStream.connect(SocketAddr.loopback(port), io)).expect("_raw_exchange: unexpected exception");
-    w := io.await(s.write_string(&owned_request, io)).expect("_raw_exchange: unexpected exception");
-    assert(w == owned_request.len(), `short write: ${w} of ${owned_request.len()} bytes`);
+    io.await(s.write_all(owned_request.as_bytes(), io)).expect("_raw_exchange: unexpected exception");
     raw := io.await(_read_all(&s, io));
     io.await(s.close(io)).expect("_raw_exchange: unexpected exception");
     raw
@@ -136,7 +116,7 @@ test("a chunked request body is decoded before the handler sees it", {
   port := server.local_addr().port;
   task := io.spawn(server.clone().serve_once(_echo, io));
   s := io.await(TcpStream.connect(SocketAddr.loopback(port), io)).expect("unexpected error");
-  _w := io.await(s.write_string(`PUT /c HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n`, io)).expect("unexpected exception");
+  io.await(s.write_all(`PUT /c HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n`.as_bytes(), io)).expect("unexpected exception");
   raw := io.await(_read_all(&s, io));
   assert(raw.starts_with(`HTTP/1.1 200 OK\r\n`), `status line: ${raw}`);
   assert(raw.ends_with(`PUT /c tag=- body=[abcde]`), `decoded body reached the handler: ${raw}`);
@@ -156,7 +136,7 @@ test("a request that does not parse gets 400 with the reason, handler not called
     }, io)
   );
   s := io.await(TcpStream.connect(SocketAddr.loopback(port), io)).expect("unexpected error");
-  _w := io.await(s.write_string(`BREW /pot HTTP/1.1\r\nHost: x\r\n\r\n`, io)).expect("unexpected exception");
+  io.await(s.write_all(`BREW /pot HTTP/1.1\r\nHost: x\r\n\r\n`.as_bytes(), io)).expect("unexpected exception");
   raw := io.await(_read_all(&s, io));
   assert(raw.starts_with(`HTTP/1.1 400 Bad Request\r\n`), `status line: ${raw}`);
   assert(raw.contains(`Unknown method: BREW`), `reason in body: ${raw}`);
@@ -327,7 +307,7 @@ test("a request with an unreadable Content-Length gets 400 and serve keeps servi
     }, io)
   );
   s := io.await(TcpStream.connect(SocketAddr.loopback(port), io)).expect("unexpected error");
-  _w := io.await(s.write_string(`POST /x HTTP/1.1\r\nHost: x\r\nContent-Length: abc\r\n\r\n`, io)).expect("unexpected exception");
+  io.await(s.write_all(`POST /x HTTP/1.1\r\nHost: x\r\nContent-Length: abc\r\n\r\n`.as_bytes(), io)).expect("unexpected exception");
   raw := io.await(_read_all(&s, io));
   assert(raw.starts_with(`HTTP/1.1 400 Bad Request\r\n`), `status line: ${raw}`);
   assert(raw.contains(`Content-Length`), `reason names the header: ${raw}`);
@@ -357,7 +337,7 @@ test("a request over max_request_bytes gets 413 and serve keeps serving", {
   );
   s := io.await(TcpStream.connect(SocketAddr.loopback(port), io)).expect("unexpected error");
   big := `GET /aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa HTTP/1.1\r\nHost: x\r\n\r\n`;
-  _w := io.await(s.write_string(&big, io)).expect("unexpected exception");
+  io.await(s.write_all(big.as_bytes(), io)).expect("unexpected exception");
   raw := io.await(_read_all(&s, io));
   assert(raw.starts_with(`HTTP/1.1 413 `), `status line: ${raw}`);
   io.await(s.close(io)).expect("unexpected exception");

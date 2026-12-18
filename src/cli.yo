@@ -77,7 +77,7 @@ pragma(Pragma.AllowUnsafe);
 { exit } :: import("std/libc/stdlib");
 { environ, execve } :: import("std/libc/unistd");
 { GlobalAllocator } :: import("std/allocator");
-{ malloc : valve_malloc, free : valve_free } :: GlobalAllocator;
+{ malloc : valve_malloc } :: GlobalAllocator;
 { ArrayList } :: import("std/collections/array-list");
 { HashSet } :: import("std/collections/hash-set");
 { AstExpr, ExprId, BK_IMPORT, BK_TEST, BK_CONST, BK_EXPORT, BF_DOT, ast_expr_is_fn_call_of, ast_expr_is_atom, ast_expr_is_atom_of, ast_expr_token, ast_expr_to_string, make_err_expr, AstExprNode } :: import("./expr.yo");
@@ -6034,7 +6034,7 @@ run_compile :: (
           match(
             c_parts.get(pw).cloned(),
             .Some(part) => {
-              _pw_n := try(io.await(c_file.write_string(&part, io)));
+              try(io.await(c_file.write_all(part.as_bytes(), io)));
             },
             .None => ()
           );
@@ -6952,23 +6952,20 @@ _check_code_spill :: (fn(path : &String, expected : usize, io : Io) -> Result(un
 _copy_code_spill_into :: (fn(src_path : &String, expected : usize, dst : &File, io : Io) -> Result(unit, AnyError))({
   chunk := usize(4194304);
   src := try(io.await(File.open(Path.new(src_path.as_str()), .Read, io)));
-  buf := (*u8)(valve_malloc(chunk).unwrap());
+  mut(buf) := ArrayList(u8).new();
+  buf.resize_with_byte(chunk, int(0));
   (copied : usize) = usize(0);
   (going : bool) = true;
   while(going, {
-    n := try(io.await(src.read(buf, chunk, io)));
+    n := try(io.await(src.read(&mut buf.*, io)));
     if(n == usize(0), {
       going = false;
     }, {
-      (done : usize) = usize(0);
-      while(done < n, {
-        w := try(io.await(dst.write(buf.add(done), n - done, io)));
-        done = (done + w);
-      });
+      halves := (&buf.*).split_at(n);
+      try(io.await(dst.write_all(halves.0, io)));
       copied = (copied + n);
     });
   });
-  valve_free(.Some((*void)(buf)));
   try(io.await(src.close(io)));
   if(copied != expected, {
     return(.Err(dyn(Box.new(_lost_code_spill_error(src_path, `yielded ${copied.to_string()} bytes`, expected)))));
