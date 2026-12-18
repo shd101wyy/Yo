@@ -240,3 +240,46 @@ test("a str payload binds the &(str, static) value", {
   o := Option(&(str, static)).Some("four");
   assert(_str_ref_or(&o) == usize(4), "a local copy of a borrowed match's payload");
 });
+// A method's `&[T]`/`&str` result read as a reference value (an annotated
+// binding, a payload, a chain's leaf) is the fat pair the method returns,
+// never a dereference of it ("indirection requires pointer operand")
+// (issues/fixed/2026-12-18-a-str-method-returning-a-slice-is-dereferenced-at-an-annotated-binding.md,
+// GitHub #2527).
+_str_first_byte :: (fn(s : &str) -> i32)({
+  (bs : &[u8]) = s.as_bytes();
+  i32(bs(usize(0)))
+});
+_str_annotated_view :: (fn(o : &String) -> usize)({
+  (t : &str) = o.as_str();
+  (bs : &[u8]) = o.as_str().as_bytes();
+  t.len() + bs.len()
+});
+_str_view_in_payload :: (fn(o : &String) -> usize)({
+  x := Option(&str).Some(o.as_str());
+  match(x, .Some(t) => t.len(), .None => usize(0))
+});
+_str_view_in_chain :: (fn(o : &String) -> usize)({
+  (t : &str) = { o.as_str() };
+  t.len()
+});
+StrNamed :: trait(name : (fn(self : &Self) -> &str), raw : (fn(self : &Self) -> &[u8]));
+StrCat :: struct(n : &(str, static));
+impl(StrCat, StrNamed(name : (fn(self : &Self) -> &str)(&self.n.*), raw : (fn(self : &Self) -> &[u8])(self.n.as_bytes())));
+_str_dyn_view :: (fn(d : &Dyn(StrNamed)) -> usize)({
+  (t : &str) = d.name();
+  (bs : &[u8]) = d.raw();
+  t.len() + bs.len()
+});
+test("a method's unsized reference result binds under an annotation, in a payload and through a Dyn", {
+  assert(_str_first_byte("hi") == i32(104), "a `&str` parameter's bytes");
+  s := "hi";
+  (bs : &[u8]) = s.as_bytes();
+  assert(bs(usize(1)) == u8(105), "a `str` local's bytes");
+  o := String.from("abcd");
+  assert(_str_annotated_view(&o) == usize(8), "a String's view and its bytes");
+  assert(_str_view_in_payload(&o) == usize(4), "a payload");
+  assert(_str_view_in_chain(&o) == usize(4), "a chain's leaf");
+  c := StrCat(n : "tom");
+  (d : &Dyn(StrNamed)) = dyn(&c);
+  assert(_str_dyn_view(d) == usize(6), "a Dyn slot");
+});
