@@ -579,3 +579,28 @@ test("return of a field array of refcounted elements", {
   assert(t(usize(0)) == String.from("l"), "tail position");
   assert(w.a(usize(1)) == String.from("r"), "the source keeps its elements");
 });
+// An array wrapper names its element by value, so a wrapper over a leaf
+// typedef (the builtin `__yo_str`, a payload-free enum, a Dyn fat pointer)
+// must follow it: each came out above its element ("unknown type name")
+// (issues/fixed/2026-12-18-a-static-array-of-str-emits-its-wrapper-before-the-str-typedef.md,
+// GitHub #2526).
+ARRAY_LEAF_WORDS :: ["ac", "ad"];
+ArrayLeafColor :: enum(Red, Green);
+derive(ArrayLeafColor, Copy, Clone);
+ArrayLeafArea :: trait(area : (fn(self : &Self) -> i32));
+ArrayLeafSquare :: struct(side : i32);
+impl(ArrayLeafSquare, ArrayLeafArea(area : (fn(self : &Self) -> i32)(self.side * self.side)));
+test("an array of str, of a payload-free enum and of Dyn references declares its element first", {
+  assert(ARRAY_LEAF_WORDS.len() == usize(2), "a `::` array of string literals");
+  assert(ARRAY_LEAF_WORDS(usize(1)) == "ad", "its element is the literal");
+  a := "xy";
+  b := "z";
+  ss := [a, b];
+  assert(ss(usize(0)).len() == usize(2), "a runtime array of `&str` bindings");
+  cs := [ArrayLeafColor.Red, ArrayLeafColor.Green];
+  assert(match(cs(usize(1)), .Green => true, .Red => false), "an array of a payload-free enum");
+  q := ArrayLeafSquare(side : i32(3));
+  (d : &Dyn(ArrayLeafArea)) = dyn(&q);
+  ds := [d, d];
+  assert(ds(usize(1)).area() == i32(9), "an array of Dyn references");
+});
