@@ -595,8 +595,8 @@ these):
    the criterion stays.
 
 The `used` census, the v0.2.93 rule's own scope, over the compiler itself
-(`src/main.yo` on x86_64 glibc): 100 checkers (41 functions, 58 globals, one
-adopted struct), none refused by clang 21 or gcc 14. A program that reaches
+(`src/main.yo` on x86_64 glibc): 97 checkers (41 functions, 56 globals and
+constants), none refused by clang 21 or gcc 14. A program that reaches
 none of the refused `std/libc` declarations sees no new error.
 
 ## 6. Keep rejected
