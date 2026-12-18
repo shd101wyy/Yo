@@ -155,7 +155,7 @@ derive(Shape, Eq(Shape), Clone, Debug);
 | `Option(T)`、`Array(T, N)`、`ArrayList(T)`、`BTreeMap(K, V)` | 是 | 是 | 是 | 是 | 是 |
 | `Result(T, E)` | 是 | 是 | 是 | 否 | 是 |
 | `&[T]` | 是 | 否 | 是 | 否 | 是 |
-| `HashMap(K, V)`、`HashSet(T)`、`Deque(T)`、`OrderedMap(K, V)` | 是 | 否 | 否 | 是 | 是 |
+| `HashMap(K, V)`、`HashSet(T)`、`BTreeSet(T)`、`Deque(T)`、`OrderedMap(K, V)` | 是 | 否 | 否 | 是 | 是 |
 | `PriorityQueue(T)` | 否 | 否 | 否 | 是 | 是 |
 | `Range(T)`、`RangeInclusive(T)` | 是 | 否 | 是 | 否 | 是 |
 

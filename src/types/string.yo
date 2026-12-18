@@ -37,6 +37,22 @@ bump_type_key_epoch :: (fn() -> unit)({
   g_type_key_epoch = (g_type_key_epoch + u64(1));
 });
 type_key_epoch :: (fn() -> u64)(g_type_key_epoch);
+/// The type-shape epoch: bumped whenever something a structural walk of a
+/// `TypeValue` handle can read, other than the handle's own immutable nodes,
+/// gains or changes an entry: the shell finals (`register_enum_final`,
+/// `stamp_enum_final_type_arguments`, `register_struct_final`,
+/// `register_shell_subst_final`, types/creators.yo), and the two mutable
+/// cells inside a type, a `SomeT`'s bounds and a trait's body, which
+/// `shell_subst_key` renders through `type_intern_key`. Within one epoch a
+/// walk that reads only those (`static_origin_marks_text`,
+/// `get_all_some_types`) gives one answer per handle, so a memo of it is
+/// stamped with this epoch. It is not `g_type_key_epoch`, which `type_key`
+/// moves when it registers a signature.
+(mut(g_type_shape_epoch) : u64) = u64(0);
+bump_type_shape_epoch :: (fn() -> unit)({
+  g_type_shape_epoch = (g_type_shape_epoch + u64(1));
+});
+type_shape_epoch :: (fn() -> u64)(g_type_shape_epoch);
 /// Record `display` (`Ctor(Arg, …)`) for the type with id `type_id`. The
 /// first registration wins — one id is minted by one constructor call.
 register_type_display_name :: (fn(type_id_ : &String, display : &String) -> unit)({
@@ -582,4 +598,4 @@ type_to_string_key :: (fn(t : &TypeValue) -> String)(
 );
 export(type_to_string, type_to_string_key, format_param_with_mode, type_to_string_for_message);
 export(register_type_display_name, register_type_display_origin_template, DISPLAY_ORIGIN_MARK, type_display_name, clear_type_display_names);
-export(bump_type_key_epoch, type_key_epoch);
+export(bump_type_key_epoch, type_key_epoch, bump_type_shape_epoch, type_shape_epoch);

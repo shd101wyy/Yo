@@ -3373,23 +3373,54 @@ _find_mutual_specializing_info :: (
     )
   )
 });
-/// The specialization `specialized_func_id` (of a callee whose impl-binding
-/// signature is `bindings_sig`) is being minted right now: its body is under
-/// evaluation somewhere up the specializing stack. A call reaching the mint
-/// for it again is recursion at the same instantiation; it refers to the
-/// in-progress specialization instead of minting it again, which never
-/// terminates (issues/fixed/2026-11-11-a-self-recursive-generic-function-crashes-the-checker-with-unbounded-specialization.md).
-_specialization_in_progress :: (fn(ctx : &EvalContext, specialized_func_id : &String, bindings_sig : &String) -> Option(TypeValue))(
+/// Whether the function `fid` is being specialized anywhere: the innermost
+/// specialization or any entry of the specializing stack has it as its
+/// original. When it is not, no recursion guard can match a call to it,
+/// whatever the callee's impl-binding signature (`_impl_type_captures_sig`)
+/// says, so that signature is not built.
+_spec_stack_names_fid :: (fn(ctx : &EvalContext, fid : &String) -> bool)({
+  if(match(&ctx.currently_specializing_function, .Some(si) => (si.original_func_id == fid.*), .None => false), {
+    return(true);
+  });
+  match(
+    &ctx.currently_specializing_function_stack,
+    .Some(stk) => {
+      mut(named) := false;
+      for(stk, si => {
+        if(!named && (si.original_func_id == fid.*), {
+          named = true;
+        });
+      });
+      named
+    },
+    .None => false
+  )
+});
+/// The specialization `specialized_func_id` (of the callee `callee_fv`) is
+/// being minted right now: its body is under evaluation somewhere up the
+/// specializing stack, at the callee's impl-binding signature
+/// (`_impl_type_captures_sig`). A call reaching the mint for it again is
+/// recursion at the same instantiation; it refers to the in-progress
+/// specialization instead of minting it again, which never terminates
+/// (issues/fixed/2026-11-11-a-self-recursive-generic-function-crashes-the-checker-with-unbounded-specialization.md).
+/// The signature is built only once an entry's id matches.
+_specialization_in_progress :: (fn(ctx : &EvalContext, specialized_func_id : &String, callee_fv : &EvalValue) -> Option(TypeValue))(
   match(
     &ctx.currently_specializing_function_stack,
     .Some(stk) => {
       (i : usize) = usize(0);
       (found : Option(TypeValue)) = Option(TypeValue).None;
+      (bindings_sig : Option(String)) = Option(String).None;
       while((i < stk.len()) && found.is_none(), {
         match(
           stk.get(i).cloned(),
-          .Some(si) => if((si.specialized_func_id == specialized_func_id.*) && (si.impl_bindings_sig == bindings_sig.*), {
-            found = Option(TypeValue).Some(si.specialized_return_type.clone());
+          .Some(si) => if(si.specialized_func_id == specialized_func_id.*, {
+            if(bindings_sig.is_none(), {
+              bindings_sig = Option(String).Some(_impl_type_captures_sig(callee_fv));
+            });
+            if(match(&bindings_sig, .Some(bs) => (si.impl_bindings_sig == bs.*), .None => false), {
+              found = Option(TypeValue).Some(si.specialized_return_type.clone());
+            });
           }),
           .None => ()
         );
@@ -4254,7 +4285,7 @@ create_specialized_function_inline :: (
           // `try_to_call_function_with_arguments` do, on every call route.
           if(sig.len() > usize(0), {
             match(
-              _specialization_in_progress(ctx, &specialized_func_id, &_impl_type_captures_sig(original_func_val)),
+              _specialization_in_progress(ctx, &specialized_func_id, original_func_val),
               .Some(ip_ret) => {
                 // The final signature is registered once the body is
                 // evaluated; until then the reference is typed by the
@@ -10163,10 +10194,16 @@ try_to_call_function_with_arguments :: (
         // `Eq(ArrayList(i32)).==` on its elements was misread as self-recursion:
         // the inner call skipped specialization and emitted the BARE generic fid
         // ("call to undeclared function" — the collections batch residual).
-        callee_bindings_sig := match(
-          func_val,
-          .Some(fv_bs) => _impl_type_captures_sig(&fv_bs.*),
-          .None => String.new()
+        // Built only when the callee is on the specializing stack: both
+        // guards first compare the func_id (`_spec_stack_names_fid`).
+        callee_bindings_sig := if(
+          _spec_stack_names_fid(ctx, &callee_fid_g),
+          match(
+            func_val,
+            .Some(fv_bs) => _impl_type_captures_sig(&fv_bs.*),
+            .None => String.new()
+          ),
+          String.new()
         );
         // Direct self-recursion (callee is the innermost specialization, SAME
         // instantiation): left to the existing skip + `recur` machinery
