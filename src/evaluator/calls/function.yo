@@ -17451,6 +17451,30 @@ _evaluate_function_call_unanchored :: (
           // it into the `.`/2 callee node's
           // ExprInfo instead is destructive (regressed std 151→15).
           record_method_callee_type(ast_expr_id(expr), &method_info.method_ty);
+          // Rule P (VERDICTS-112) for a method call: the receiver is the
+          // method's first parameter, so `p.add(n)` on a `*T` passes a raw
+          // pointer as any call that names it does (`_rule_p_takes_raw_pointer`).
+          m_tok := ast_expr_token(expr);
+          if(
+            !is_auto_generated_expansion(Option(String).Some(m_tok.*.module_path.*.clone())) &&
+              _rule_p_takes_raw_pointer(&method_info.method_ty, &method_info.method_val_opt) &&
+                !unsafe_gate(&m_tok, expr, &String.from("passing a raw pointer to a function that may read through it"), false),
+            {
+              return(
+                .Err(
+                  dyn(
+                    Box.new(
+                      raw_operation_error(
+                        &m_tok,
+                        &`The call \`${ast_expr_to_string(expr)}\``,
+                        &`Its callee's signature (${type_to_string(&method_info.method_ty)}) takes a raw pointer, which the callee may read or write through; the caller is the code that knows whether the pointer is still valid.`
+                      )
+                    )
+                  )
+                )
+              );
+            }
+          );
           // Per-call identity for the METHOD's own forall binders — the same
           // surgery the FuncVal arm does above, for the same reason. The
           // method arm already pins its result per call through the

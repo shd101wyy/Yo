@@ -1276,6 +1276,30 @@ _uw_statement :: (fn(toks : &ArrayList(_GbTok), s0 : usize, e0 : usize) -> Tuple
   });
   (s, e)
 });
+/// Token `e` extended over the argument lists that follow it directly: a
+/// site's tokens are its nodes' tokens, and a call's closing `)` is none, so
+/// `Send()` reads as `Send` until its `(...)` is taken in.
+_uw_call_end :: (fn(toks : &ArrayList(_GbTok), e0 : usize) -> usize)({
+  (e : usize) = e0;
+  while(((e + usize(1)) < toks.len()) && ((toks(e + usize(1)).kind == TokenKind.LParen) && ((toks(e + usize(1)).start == (toks(e).start + toks(e).text.len())) && (toks(e + usize(1)).close != _GB_NONE))), {
+    e = toks(e + usize(1)).close;
+  });
+  e
+});
+/// Does the group opened at token `open` hold an operator at its own depth
+/// (`unsafe(a == b)`, whose argument needs its parentheses once unwrapped)?
+_uw_has_top_level_operator :: (fn(toks : &ArrayList(_GbTok), open : usize) -> bool)({
+  close := toks(open).close;
+  (i : usize) = (open + usize(1));
+  while(i < close, {
+    t := toks(i).clone();
+    if(t.kind == TokenKind.Operator, {
+      return(true);
+    });
+    i = if(_gb_is_opener(t.kind) && (t.close != _GB_NONE), (t.close + usize(1)), (i + usize(1)));
+  });
+  false
+});
 /// `yo fix --unsafe-wraps` (VERDICTS-112): evaluate `files` with the raw
 /// operation gates recording instead of rejecting, then wrap every recorded
 /// site in `unsafe(...)` and unwrap every `unsafe(...)` that wraps no raw
@@ -1295,7 +1319,7 @@ _run_fix_unsafe_wraps :: (fn(files : &ArrayList(String), dry_run : bool, io : Io
     outcome := try(mm_load_file(f, &std_path, false, io));
     if(!outcome.ok, {
       n_failed = (n_failed + usize(1));
-      _drop := _take_load_error();
+      match(_take_load_error(), .Some(rendered) => emit_rendered_text(&rendered), .None => ());
       println(`fix: unsafe-wraps: ${f} does not evaluate; its sites up to the error are wrapped, run \`yo check ${f}\` for the rest`);
     });
   });
@@ -1333,7 +1357,7 @@ _run_fix_unsafe_wraps :: (fn(files : &ArrayList(String), dry_run : bool, io : Io
             });
           }, {
             e0 := _uw_token_before(&toks, usize(st.hi));
-            (s1, e1) := _uw_balance(&toks, s0, if(e0 < s0, s0, e0));
+            (s1, e1) := _uw_balance(&toks, s0, _uw_call_end(&toks, if(e0 < s0, s0, e0)));
             (s2, e2) := if(st.place, _uw_statement(&toks, s1, e1), (s1, e1));
             (seen : bool) = false;
             for(&wraps, w => {
@@ -1371,8 +1395,13 @@ _run_fix_unsafe_wraps :: (fn(files : &ArrayList(String), dry_run : bool, io : Io
       for(&unwraps, u => {
         open := (u.* + usize(1));
         close := toks(open).close;
-        edits.push(_UwEdit(lo : toks(u.*).start, hi : (toks(open).start + usize(1)), text : String.new()));
-        edits.push(_UwEdit(lo : toks(close).start, hi : (toks(close).start + usize(1)), text : String.new()));
+        if(_uw_has_top_level_operator(&toks, open), {
+          // `unsafe(a == b)` keeps its parentheses: `(a == b)`.
+          edits.push(_UwEdit(lo : toks(u.*).start, hi : toks(open).start, text : String.new()));
+        }, {
+          edits.push(_UwEdit(lo : toks(u.*).start, hi : (toks(open).start + usize(1)), text : String.new()));
+          edits.push(_UwEdit(lo : toks(close).start, hi : (toks(close).start + usize(1)), text : String.new()));
+        });
         n_unwraps = (n_unwraps + usize(1));
       });
       edits.sort_by(&mut ((x, y) => x.lo.cmp(&y.lo)));
