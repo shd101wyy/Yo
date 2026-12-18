@@ -927,12 +927,12 @@ test("entry.or_insert_with and and_modify take a lent closure that may write its
   mut(m) := HashMap(i32, String).new();
   mut(made) := i32(0);
   m.entry(i32(1)).or_insert_with({ &mut made }() => {
-    made = (made + i32(1));
+    made.* = (made.* + i32(1));
     String.from("first")
   }).push_str("!");
   mut(seen) := i32(0);
   m.entry(i32(1)).and_modify({ &mut seen }(v) => {
-    seen = (seen + i32(1));
+    seen.* = (seen.* + i32(1));
     v.push_str("?");
   });
   assert(m.get(i32(1)).cloned().unwrap() == `first!?`, "written through the result and by and_modify");
@@ -1003,12 +1003,18 @@ test("entry reuses a tombstone rather than lengthening the chain", {
 });
 test("entry works with move-only key and value types", {
   mut(m) := HashMap(String, String).new();
-  _ := m.entry(`a`).or_insert(`one`);
+  // Each result's last use is the statement that binds `_`; a `_` binding
+  // keeps the borrow live to the scope end (`tests/local-borrows.test.yo`).
+  {
+    _ := m.entry(`a`).or_insert(`one`);
+  };
   m.entry(`a`).and_modify(s => {
     s.push_str("!");
   });
   assert(m.get(`a`).cloned().unwrap() == `one!`, "and_modify changed the value in place");
-  _ := m.entry(`b`).or_insert_with(() => `two`);
+  {
+    _ := m.entry(`b`).or_insert_with(() => `two`);
+  };
   assert(m.get(`b`).cloned().unwrap() == `two`, "or_insert_with stored its value");
   assert(m.len() == usize(2), "two entries");
 });

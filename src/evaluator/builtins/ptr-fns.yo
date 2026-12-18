@@ -500,6 +500,14 @@ _held_place_root_error :: (fn(hp : &OriginRootPlace, is_mut : bool, holder : &As
   match(
     get_variables_from_env(env, hp.place.root_name.clone()).last().cloned(),
     .Some(v) => cond(
+      // The held place's root is a destructured holder's reference field
+      // (`{ _map, _key } := self`, no place of this frame): it points where
+      // its type's origin names, judged as the field itself is.
+      (!v.*.is_parameter() && (!v.*.is_compile_time_only() && (!v.*.is_module_level() && _spelled_reference_binding_error(&v, ctx).is_some()))) => match(
+        _spelled_reference_binding_error(&v, ctx),
+        .Some(sr_err) => sr_err,
+        .None => Option(_ProjRootError).None
+      ),
       (!v.*.is_parameter() || v.*.is_compile_time_only() || !(v.*.is_ref() || v.*.is_imm_borrow())) => _proj_err(
         `A projection yields a place reached from one of its \`&\`/\`&mut\` parameters, and \`${ast_expr_to_string(holder)}\` points into \`${hp.place.text}\`, ${cond(v.*.is_parameter() => "a by-value parameter", v.*.is_module_level() => "a module-level binding", true => "a local")}: its storage ends with the call.`,
         if(v.*.is_module_level(), Option(&(str, static)).None, Option(&(str, static)).Some(E_LOCAL_BORROW_ESCAPES))

@@ -655,7 +655,7 @@ cond(
 map.clear();
 ```
 
-`entry(key)` 只探查一次就找到键的槽位，返回一个持有映射 `&mut` 借用的 entry，与 Rust 的 `entry` 相同。`or_insert`、`or_insert_with` 与 `or_default` 消耗 entry，返回指向映射内部的 `&mut V`，它可以比 entry 活得更久；`and_modify` 对已存在的值运行闭包并返回 entry；`key()` 借出键。entry 或其结果在使用期间，映射不能经由其他途径使用。
+`entry(key)` 返回一个持有映射 `&mut` 借用的 entry，与 Rust 的 `entry` 相同；它的消耗方法只探查一次就找到键的槽位。`or_insert`、`or_insert_with` 与 `or_default` 消耗 entry，返回指向映射内部的 `&mut V`，它可以比 entry 活得更久；`and_modify` 对已存在的值运行闭包并返回 entry；`key()` 借出键。entry 或其结果在使用期间，映射不能经由其他途径使用。
 
 ```yo
 { HashMap } :: import("std/collections/hash-map");

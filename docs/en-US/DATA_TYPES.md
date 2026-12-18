@@ -669,7 +669,7 @@ cond(
 map.clear();
 ```
 
-`entry(key)` finds the key's slot in one probe and returns an entry that holds the map's `&mut` loan, as Rust's `entry` does. `or_insert`, `or_insert_with` and `or_default` consume the entry and return a `&mut V` into the map, which may outlive the entry; `and_modify` runs a closure on a present value and returns the entry; `key()` lends the key. While an entry or its result is in use, nothing else may use the map.
+`entry(key)` returns an entry that holds the map's `&mut` loan, as Rust's `entry` does; its consuming method finds the key's slot in one probe. `or_insert`, `or_insert_with` and `or_default` consume the entry and return a `&mut V` into the map, which may outlive the entry; `and_modify` runs a closure on a present value and returns the entry; `key()` lends the key. While an entry or its result is in use, nothing else may use the map.
 
 ```yo
 { HashMap } :: import("std/collections/hash-map");

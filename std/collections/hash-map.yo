@@ -976,10 +976,10 @@ impl(
   generic(K : Type, V : Type),
   where(K <: (Eq(K), Hash)),
   HashMap(K, V),
-  /// The slot for `key`, resolved in one probe — Rust's `entry`. The entry
-  /// holds the map's `&mut` loan (`HashMapEntry(K, V, self)`), so the map is
-  /// frozen while it lives, and its consuming methods return a `&mut V`
-  /// into the map that outlives the entry:
+  /// Rust's `entry`. The entry holds the map's `&mut` loan
+  /// (`HashMapEntry(K, V, self)`), so the map is frozen while it lives, and
+  /// its consuming methods resolve the key's slot in one probe and return a
+  /// `&mut V` into the map that outlives the entry:
   ///
   /// ```yo ignore
   /// counts.entry(word).and_modify(n => {
@@ -990,12 +990,10 @@ impl(
   /// The key moves into the entry; a vacant insert moves it into the map.
   entry : (fn(self : &mut Self, key : K) -> HashMapEntry(K, V, self))({
     hash := self._hash(&key);
-    slot := Self._probe(self, &key, hash);
-    HashMapEntry(K, V, self)(_map : self, _key : key, _hash : hash, _slot : slot)
+    HashMapEntry(K, V, self)(_map : self, _key : key, _hash : hash)
   }),
   /// The stored value at `index`, a bucket a probe found occupied, as a
-  /// `&mut` place into the map (`get_or_insert`'s and
-  /// `get_or_insert_with`'s results).
+  /// `&mut` place into the map (an entry's consuming methods return it).
   _value_at_mut : (fn(self : &mut Self, index : usize) -> &mut V)(
     addr_of((Self._data_ptr(self).add(index)).*.1)
   )
@@ -1054,19 +1052,20 @@ impl(
 /// One key's slot in a `HashMap`, resolved by a SINGLE probe — Rust's
 /// `Entry<'p, K, V>`, made by `HashMap.entry`.
 ///
-/// It holds the map's `&mut` loan with origin `p`, the key, its hash and the
-/// bucket the probe landed on; that bucket is what makes the entry worth
-/// having over `get` + `insert`: the vacant path already knows where to
-/// write. While the entry lives nothing else reaches the map, so the bucket
-/// cannot go stale. The consuming methods (`or_insert`, `or_insert_with`,
-/// `or_default`) return a `&mut V` with the map's origin `p`, not the entry's:
-/// the value outlives the entry, as `m.entry(k).or_insert(v).* = …` needs.
+/// It holds the map's `&mut` loan with origin `p`, the key and its hash; the
+/// consuming method resolves the key's bucket in one probe, so the vacant
+/// path writes straight into it. It does not cache the probe: a chained
+/// expression can hold two entries of one map at once
+/// (`m.entry(a).or_default().* = (m.entry(b).or_default().* + i32(1))`), and
+/// the first one's insert resizes the table before the second is consumed.
+/// The consuming methods (`or_insert`, `or_insert_with`, `or_default`) return
+/// a `&mut V` with the map's origin `p`, not the entry's: the value outlives
+/// the entry, as `m.entry(k).or_insert(v).* = …` needs.
 HashMapEntry :: (fn(comptime(K) : Type, comptime(V) : Type, comptime(p) : Origin, where(K <: (Eq(K), Hash))) -> comptime(Type))(
   struct(
     _map : &mut(HashMap(K, V), p),
     _key : K,
-    _hash : u64,
-    _slot : BucketProbe
+    _hash : u64
   )
 );
 impl(
@@ -1078,9 +1077,9 @@ impl(
   /// The value for this key, inserting `default` first when vacant; the
   /// result points into the map.
   or_insert : (fn(self : Self, default : V) -> &mut(V, p))({
-    { _map, _key, _hash, _slot } := self;
+    { _map, _key, _hash } := self;
     match(
-      _slot,
+      _map._probe(&_key, _hash),
       .Occupied(index) => &mut _map._value_at_mut(index).*,
       .Vacant(index) => {
         slot := _map._insert_at(index, _hash, _key, default);
@@ -1093,9 +1092,9 @@ impl(
   /// default is costly. The callback is lent, as every non-escaping std
   /// callback is (`&mut Impl(FnMut(...))`, VERDICTS-28 Q1).
   or_insert_with : (fn(self : Self, make : &mut Impl(FnMut() -> V)) -> &mut(V, p))({
-    { _map, _key, _hash, _slot } := self;
+    { _map, _key, _hash } := self;
     match(
-      _slot,
+      _map._probe(&_key, _hash),
       .Occupied(index) => &mut _map._value_at_mut(index).*,
       .Vacant(index) => {
         slot := _map._insert_at(index, _hash, _key, make());
@@ -1105,9 +1104,9 @@ impl(
   }),
   /// The value for this key, inserting `V.default()` first when vacant.
   or_default : (fn(self : Self, where(V <: Default)) -> &mut(V, p))({
-    { _map, _key, _hash, _slot } := self;
+    { _map, _key, _hash } := self;
     match(
-      _slot,
+      _map._probe(&_key, _hash),
       .Occupied(index) => &mut _map._value_at_mut(index).*,
       .Vacant(index) => {
         slot := _map._insert_at(index, _hash, _key, V.default());
@@ -1121,8 +1120,8 @@ impl(
   and_modify : (fn(self : Self, f : &mut Impl(FnMut(v : &mut V) -> unit)) -> Self)({
     mut(e) := self;
     match(
-      e._slot,
-      .Occupied(index) => f(&mut e._map.*._value_at_mut(index).*),
+      e._map._probe(&e._key, e._hash),
+      .Occupied(index) => f(&mut e._map._value_at_mut(index).*),
       .Vacant(_) => ()
     );
     e
