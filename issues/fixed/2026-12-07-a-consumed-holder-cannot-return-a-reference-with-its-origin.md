@@ -67,7 +67,8 @@ with a rustc twin) that checks and runs.
 Re-probed on develop bee4c4dcb with the v0.2.90 seed (`sink(self)` is gone, so the reproducer takes
 `self : Self`, and its `Ent` needs the `where(K <: (Eq(K), Hash))` bounds, E0634): the METHOD form
 (`HashMap.entry(self : &mut Self, k) -> Ent(K, V, self)`, then `e.or_insert(v)`) already checked and
-ran. Two gaps remained, both in the checker, neither a rule change:
+ran. Two gaps remained in the checker (neither a rule change), and a std bug of the new API came out
+once the checker let it work:
 
 1. **A generic constructor's holder froze nothing.** `_origin_carrying_roots_shallow`
    (`src/evaluator/utils.yo`), the walk that finds what a by-value composite result freezes, reads each
@@ -88,11 +89,25 @@ ran. Two gaps remained, both in the checker, neither a rule change:
    (`src/evaluator/builtins/ptr-fns.yo`) rejected every such binding as E0912. Under a spelled result
    origin it is now judged as the field it came from is (`self._map.*`, `_field_origin_error`): its
    type's origin must be in the result's, so the owned field (`&mut _key`) stays E0912 and a field of
-   another origin (`b : &mut(T, q)` under `-> &mut(T, p)`) is E0923.
+   another origin (`b : &mut(T, q)` under `-> &mut(T, p)`) is E0923. Two supporting pieces came out
+   of the same probe: the destructuring binder (`src/evaluator/exprs/destructuring-assignment.yo`)
+   sets the bound type with the field's spelled origin (`t_reference_with_origin`), since
+   `variable_set_is_ref`/`variable_set_is_imm_borrow` resync the slot's elided reference and drop
+   it; and `_held_place_root_error` (`src/evaluator/builtins/ptr-fns.yo`), reached when code
+   borrows a place held through the destructured field, uses the same
+   `_spelled_reference_binding_error` judgment instead of calling the binding "a local".
+3. **A chained entry call cached a stale slot.** `HashMapEntry` first stored the probed bucket
+   index from `entry(key)`. A single expression holding two entries of one map
+   (`m.entry(a).or_default().* = (m.entry(b).or_default().* + 3)`, accepted by the checker and by
+   rustc) evaluates both entries before either insert: the first `or_default` grows the table, and
+   the second entry wrote its key at the index the old table had. No slot is cached: `entry` keeps
+   only `_map`, `_key`, `_hash`, and each consuming method probes once (`_map._probe(&_key, _hash)`)
+   at consume time, in the same expression the entry was made for.
 
 Tests: `tests/origins/impl-origin-result.test.yo` (the reproducer's shape through a generic
 constructor, the freeze of the map while the holder and its result live, the destructured field, and
 the two neighbors that stay errors); `tests/origins/unsound/` pairs with rustc twins
 (`destructured-holder-owned-field-returned`,
 `destructured-holder-other-origin-returned`); `tests/collections/hash-map.test.yo` for the entry API
-the fix unblocked (STD_RUST_ALIGNMENT P-4 row 8).
+the fix unblocked (STD_RUST_ALIGNMENT P-4 row 8), including the two-entries-on-one-map expression
+and `tests/move-only-collections.test.yo`'s `and_modify`.
