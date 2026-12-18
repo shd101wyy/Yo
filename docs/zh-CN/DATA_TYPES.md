@@ -534,7 +534,7 @@ Yo 在标准库中提供了高效的、唯一所有的集合类型。
 ### 修改集合：修改方法接收 `&mut self`
 
 所有会改变集合的方法都接收 `self : &mut Self`：`ArrayList`、`HashMap`、
-`HashSet`、`Deque`、`BTreeMap`、`PriorityQueue`、`OrderedMap`、
+`HashSet`、`Deque`、`BTreeMap`、`BTreeSet`、`PriorityQueue`、`OrderedMap`、
 `HeaderMap` 和 `StringBuilder` 的修改方法（`push`、`pop`、`insert`、`remove`、
 `clear`、`sort`、`retain`、`write_str` 等，也包括会取走缓冲区的
 `StringBuilder.to_string`）。只读方法（`len`、`get`、`contains`、`iter` 等）
@@ -715,6 +715,36 @@ cond(
   is_sub => printf("set1 is subset of set2\n"),
   true => printf("set1 is not subset of set2\n")
 );
+```
+
+### BTreeSet
+
+元素唯一的有序集合：遍历、`first`/`last` 与 `range` 都按元素的 `Ord` 顺序进行，所以无论插入顺序如何，每次运行的输出都相同。它具备 `HashSet` 的方法。`contains` 为 O(log n)；`insert` 与 `remove` 为 O(n)（底层数组需要移位），在最大端除外，所以由升序输入构建集合时每个元素的代价为 O(log n)。
+
+```yo
+{ println } :: import("std/fmt");
+{ BTreeSet } :: import("std/collections/btree-set");
+
+mut(set) := BTreeSet(i32).new();
+set.insert(i32(30));
+set.insert(i32(10));
+set.insert(i32(20));
+set.insert(i32(10)); // false：已经存在
+
+// 按升序遍历：10、20、30
+for(&set, x => println(`${x.*}`));
+
+// 最小与最大的元素
+match(set.first(), .Some(x) => println(`first: ${x.*}`), .None => ());
+match(set.pop_last(), .Some(x) => println(`popped: ${x}`), .None => ());
+
+// 半开区间内的元素：10、20
+for(set.range(i32(5) .. i32(25)), x => println(`in range: ${x.*}`));
+
+// 集合运算返回有序集合
+other := BTreeSet(i32).from([i32(20), i32(40)]);
+println(`union: ${set.union(&other).debug_string()}`); // {10, 20, 40}
+println(`intersection: ${set.intersection(&other).debug_string()}`); // {20}
 ```
 
 ### 与 Rust 不同的名称

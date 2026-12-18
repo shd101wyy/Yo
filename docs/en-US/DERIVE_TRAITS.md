@@ -155,7 +155,7 @@ The std types that can sit in a field implement these of the five derivable trai
 | `Option(T)`, `Array(T, N)`, `ArrayList(T)`, `BTreeMap(K, V)` | yes | yes | yes | yes | yes |
 | `Result(T, E)` | yes | yes | yes | no | yes |
 | `&[T]` | yes | no | yes | no | yes |
-| `HashMap(K, V)`, `HashSet(T)`, `Deque(T)`, `OrderedMap(K, V)` | yes | no | no | yes | yes |
+| `HashMap(K, V)`, `HashSet(T)`, `BTreeSet(T)`, `Deque(T)`, `OrderedMap(K, V)` | yes | no | no | yes | yes |
 | `PriorityQueue(T)` | no | no | no | yes | yes |
 | `Range(T)`, `RangeInclusive(T)` | yes | no | yes | no | yes |
 

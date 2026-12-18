@@ -792,8 +792,8 @@ export(main);
 
 To grow or read a collection while walking it, walk its positions instead:
 `for(xs.indices(), i => …)` with `xs(i)`. Maps take `for(&m, (k, v) => …)`
-and `for(&mut m, (k, v) => …)`; the key is read-only in both. `HashSet` and
-`PriorityQueue` have only the read walk, because writing an element in place
+and `for(&mut m, (k, v) => …)`; the key is read-only in both. `HashSet`,
+`BTreeSet` and `PriorityQueue` have only the read walk, because writing an element in place
 would break their order. A collection held in an `Rc` is walked through the
 handle's payload, `for(&h.*, x => …)`.
 
