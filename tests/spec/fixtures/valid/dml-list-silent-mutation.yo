@@ -1,0 +1,26 @@
+// `grow` pushes onto its `&mut` parameter and `shrink` pops it, and neither
+// contract says how `xs` relates to `old(xs)`. Each caller rebinds `xs` at the
+// call (a `&mut` argument is the call's frame, DEFAULT_ON_VERIFICATION.D18),
+// so a silent mutation leaves nothing stale and both bodies are `ok`
+// (issues/retired/modifies-clause-for-callee-side-effects.md).
+{ ArrayList } :: import("std/collections/array-list");
+
+// `requires(xs.len() < usize(1024))` is headroom: the push's length contract
+// is bit-vector arithmetic, and at len = 2^64 - 1 `old + 1` wraps to 0.
+grow :: (
+  fn(xs : &mut ArrayList(i32), v : i32, requires(xs.len() < usize(1024)), ensures(xs.len() >= usize(1))) -> unit
+)({
+  xs.push(v);
+});
+
+// The length bound is a real post-condition that names no `old(xs)`; a pop
+// never grows the list.
+shrink :: (
+  fn(xs : &mut ArrayList(i32), requires(xs.len() <= usize(1024)), ensures(xs.len() <= usize(1024))) -> (r : bool)
+)(
+  match(
+    xs.pop(),
+    .Some(_) => true,
+    .None => false
+  )
+);

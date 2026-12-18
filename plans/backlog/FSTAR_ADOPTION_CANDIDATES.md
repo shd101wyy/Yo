@@ -537,7 +537,7 @@ separation logic (`pts_to`, `par`).
 **Yo today.** Effects are outside the verifiable subset by design — purity
 *is* the frame rule (FV §Purity and the effect frame rule). Two open
 questions sit exactly where F\*'s machinery would: which arguments a
-callee may change (`issues/questions/modifies-clause-for-callee-side-effects.md`,
+callee may change (`issues/retired/modifies-clause-for-callee-side-effects.md`,
 inferred from `old(...)` today, with an acknowledged unsound corner for
 `assumed()` bodies) and the heap model (FV Open Question 1). Async is
 Open Question 7.
@@ -576,7 +576,7 @@ recommendation that it come after L2 and before the heap model** (the
 assessment that followed this audit found it is the difference between
 `VerifyOrAssert` verifying user code and verifying only its pure leaves).
 The counter-position on (a) is appended to
-`issues/questions/modifies-clause-for-callee-side-effects.md`. Trigger for
+`issues/retired/modifies-clause-for-callee-side-effects.md`. Trigger for
 (b): the SELF_VERIFICATION census count of functions blocked only by an
 effect parameter.
 
@@ -739,7 +739,7 @@ and `--strict` as the honest gate (F15's `assume` counts against it).
   default and measure the integer theory),
   `issues/retired/2026-10-14-effect-operation-contracts.md` (F11(b),
   pulled ahead of the heap model), and the counter-position appended to
-  `issues/questions/modifies-clause-for-callee-side-effects.md` (an
+  `issues/retired/modifies-clause-for-callee-side-effects.md` (an
   explicit frame, with ownership as the default).
 
 ## 8. Sources
@@ -748,7 +748,7 @@ In-tree: the companions listed in the status banner; `src/verifier/`
 (`vc.yo`, `encode.yo`, `driver.yo`, `z3.yo`, `terms.yo`);
 `src/evaluator/types/function.yo`; `std/spec/refine.yo`;
 `tests/spec/refine_types.test.yo`; `docs/en-US/FORMAL_VERIFICATION.md`;
-`issues/questions/modifies-clause-for-callee-side-effects.md`.
+`issues/retired/modifies-clause-for-callee-side-effects.md`.
 
 F\* primary sources (all read 2026-10-14):
 

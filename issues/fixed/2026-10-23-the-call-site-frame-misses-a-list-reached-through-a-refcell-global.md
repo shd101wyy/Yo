@@ -88,7 +88,7 @@ through the cell.
 
 ## Related
 
-- `issues/questions/modifies-clause-for-callee-side-effects.md`: "no
+- `issues/retired/modifies-clause-for-callee-side-effects.md`: "no
   `old(p)` means unchanged" for `assumed()` contracts. The same convention
   covers runtime-mode callees, and it cannot be met for state that is not a
   parameter. A runtime-mode callee that pushes onto its own list parameter
@@ -137,7 +137,7 @@ that pushes onto its own list parameter under `ensures(true)` is an open
 frame, so its list argument is rebound and the caller learns nothing about
 it beyond the ensures (`tests/spec/fixtures/negative/frame_runtime_param_mutation.yo`).
 `assumed()` contracts keep the "no `old(p)` means unchanged" convention;
-see the update in `issues/questions/modifies-clause-for-callee-side-effects.md`.
+see the update in `issues/retired/modifies-clause-for-callee-side-effects.md`.
 
 Three more S1s found during triage and the fix are fixed in the same
 change:

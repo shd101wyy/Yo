@@ -22,7 +22,6 @@
 } :: import("../../src/module-manager.yo");
 { clear_module_cache } :: import("../../src/evaluator/module-loader.yo");
 {
-  set_verify_mode_override,
   set_verify_target_paths,
   take_verify_tasks
 } :: import("../../src/evaluator/builtins/contracts.yo");
@@ -50,7 +49,6 @@ _module_obligations :: (fn(path : &String, io : Io) -> ArrayList(_ModuleObligati
   targets.push(path.clone());
   targets.push(mm_resolve_entry_abs(path.clone(), std_path.clone()));
   _ := take_verify_tasks();
-  set_verify_mode_override(Option(String).None);
   set_verify_target_paths(&targets);
   clear_module_cache();
   mm_preload_prelude(std_path.clone(), true, io).expect("verifier_cache_keys: unexpected throw");
@@ -203,7 +201,7 @@ test("a query declares only the sorts and datatypes it names", {
 
 /// S4-4's module: rows 3 and 7 have no contract; every other function writes
 /// a `requires`, an `ensures` or a refined parameter.
-_BUDGETS_MODULE :: "pragma(Pragma.VerifyOrAssert);\n\nnon_zero :: logic((fn(x : i32) -> bool)(x != i32(0)));\nbare_div :: (fn(a : i32, b : i32) -> i32)((a / b));\nrequired_div :: (fn(a : i32, b : i32, requires(b > i32(0))) -> i32)((a / b));\nensured_div :: (fn(a : u32, b : u32, ensures(r <= a)) -> (r : u32))((a / b));\nrefined_div :: (fn(num : i32, denom : &refine(i32, non_zero)) -> i32)((num / denom.*));\nbare_caller :: (fn(x : i32) -> i32)(refined_div(i32(7), &x));\nrequired_caller :: (fn(x : i32, requires(x != i32(0))) -> i32)(refined_div(i32(7), &x));\n";
+_BUDGETS_MODULE :: "// S4-4 budgets.\n\nnon_zero :: logic((fn(x : i32) -> bool)(x != i32(0)));\nbare_div :: (fn(a : i32, b : i32) -> i32)((a / b));\nrequired_div :: (fn(a : i32, b : i32, requires(b > i32(0))) -> i32)((a / b));\nensured_div :: (fn(a : u32, b : u32, ensures(r <= a)) -> (r : u32))((a / b));\nrefined_div :: (fn(num : i32, denom : &refine(i32, non_zero)) -> i32)((num / denom.*));\nbare_caller :: (fn(x : i32) -> i32)(refined_div(i32(7), &x));\nrequired_caller :: (fn(x : i32, requires(x != i32(0))) -> i32)(refined_div(i32(7), &x));\n";
 
 /// The obligation of `obls` whose name has `part`.
 _obligation_named :: (fn(obls : &ArrayList(_ModuleObligation), part : &String) -> _ModuleObligation)({
@@ -216,7 +214,7 @@ _obligation_named :: (fn(obls : &ArrayList(_ModuleObligation), part : &String) -
   obls(usize(0)).clone()
 });
 
-test("S4-4: a guard or refine obligation of a function without a contract is automatic and runs under the small budget in verify+ only", {
+test("S4-4: a guard or refine obligation of a function without a contract is automatic and runs under the small budget", {
   path := _z3_temp_path(String.from("yo"));
   _ := _z3_write_file_sync(&path, &String.from(_BUDGETS_MODULE));
   obls := _module_obligations(&path, io);
@@ -237,7 +235,6 @@ test("S4-4: a guard or refine obligation of a function without a contract is aut
     assert(mo.mode == "verify+", `the module is verify+, got ${mo.mode}`);
     assert(mo.automatic == automatic, `${part}: expected ${if(automatic, "automatic", "written")}`);
     assert(runs_small_budget(mo.automatic, &mo.mode) == automatic, `${part}: in verify+ the small budget follows the class`);
-    assert(!runs_small_budget(mo.automatic, &String.from("verify")), `${part}: verify keeps the full budget for every obligation`);
   });
   cfg := default_verify_run_config();
   small := small_budget_config(&cfg);
