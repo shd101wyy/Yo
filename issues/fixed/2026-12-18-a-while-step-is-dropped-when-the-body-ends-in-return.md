@@ -34,11 +34,11 @@ The same holds when the body ends in `break`.
 
 ## Root cause
 
-`evaluate_while` (`src/evaluator/exprs/while.yo`) handles a body that never completes normally by its control-flow flags, in the order `return`, `break`, `continue`, and the first two arms return before the step is evaluated. A body that ends in `return` but also holds a `continue` carries both flags, so it took the `return` arm: the step never got an `ExprInfo`, `generate_step_expression` emitted nothing after the continue label, and each `continue` jumped back to the condition with the counter unchanged.
+`evaluate_while` (`src/evaluator/exprs/while.yo`) handles a body that never completes normally by its control-flow flags, in the order `return`, `break`, `continue`, and the first two arms return before the step is evaluated. A `continue` under a branch sets no flag on the body (a `cond` whose other arm falls through clears it), so the reproducer's body carries only `return` and took the `return` arm: the step never got an `ExprInfo`, `generate_step_expression` emitted nothing after the continue label, and each `continue` jumped back to the condition with the counter unchanged. A body whose flags hold both (every arm of a branch leaves) took the same arm.
 
 ## Fix
 
-Before the `return` and `break` arms, a body whose flags include `continue` has its step evaluated (in its own begin frame, with `_append_step_save_drop`, as the `continue` arm does), so codegen emits it after the continue label.
+Before the `return` and `break` arms, a body that leaves by `return` or `break` and either carries the `continue` flag or holds a `continue` of this loop has its step evaluated (in its own begin frame, with `_append_step_save_drop`, as the `continue` arm does), so codegen emits it after the continue label. `expr_contains_own_continue` (`src/expr-traversal.yo`) asks the tree: a nested `while` or `for` owns the `continue`s in it, and a closure body is a boundary.
 
 The seed that builds stage 1 still has the defect, so compiler code that needs this shape must avoid it until the seed carries the fix; `check_decided_requires_for_call` (`src/evaluator/calls/helper.yo`) ends its loop body in an `if` for that reason.
 

@@ -147,19 +147,16 @@ expr_contains_own_continue :: (fn(e : &AstExpr) -> bool)(
         arg := match(args.get(i).cloned(), .Some(a) => a, .None => make_err_expr());
         // A `cond`/`match` arm's `=>` is a branch, not a closure: walk its
         // two sides.
-        found = match(
-          arg,
-          Rc(.FnCall(_, _, Rc(arm), _, _)) => if(is_branching && ast_expr_is_fn_call_of(&arg, "=>", .None), {
-            (j : usize) = usize(0);
-            (in_arm : bool) = false;
-            while((j < arm.len()) && !in_arm, {
-              in_arm = recur(&match(arm.get(j).cloned(), .Some(a) => a, .None => make_err_expr()));
-              j = (j + usize(1));
-            });
-            in_arm
-          }, recur(&arg)),
-          Rc(.Atom(_, _)) => recur(&arg)
-        );
+        found = if(is_branching && ast_expr_is_fn_call_of(&arg, "=>", .None), {
+          arm := match(arg, Rc(.FnCall(_, _, Rc(arm_args), _, _)) => arm_args.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+          (j : usize) = usize(0);
+          (in_arm : bool) = false;
+          while((j < arm.len()) && !in_arm, {
+            in_arm = recur(&match(arm.get(j).cloned(), .Some(a) => a, .None => make_err_expr()));
+            j = (j + usize(1));
+          });
+          in_arm
+        }, recur(&arg));
         i = (i + usize(1));
       });
       found
