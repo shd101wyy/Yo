@@ -1105,7 +1105,7 @@ static void __yo_wsa_init(void) {
 }
 
 // Socket-fd registry. A SOCKET HANDLE VALUE travels through this runtime as
-// an i32 "fd" (the result of __yo_async_socket_start / accept /
+// an i32 "fd" (the result of __yo_async_socket_op / accept /
 // __yo_sync_socketpair), and by VALUE it is indistinguishable from a CRT
 // file descriptor. The old close paths probed Winsock first (closesocket,
 // fall back to _close on WSAENOTSOCK), which had two failure modes: a CRT fd
@@ -1509,7 +1509,7 @@ static int64_t __yo_file_size(int32_t fd) {
 
 
 // Fill a stat buffer from an OPEN DESCRIPTOR instead of a path — the fd form
-// of __yo_async_statx_start, for a handle whose path is unknown or has since
+// of __yo_async_statx_op, for a handle whose path is unknown or has since
 // been renamed/unlinked. _fstat64 supplies the size/mode (and the fallback
 // times, used only when the Win32 query below fails); GetFileInformationByHandle
 // supplies every timestamp as a UTC epoch straight off the FILETIMEs, plus the
@@ -2638,7 +2638,7 @@ static void __yo_win_release_timer_resolution(void) {
 // KEYED BY HANDLE VALUE with removal at every close funnel: the kernel reuses
 // handle values, and a reused value wrongly cached would mean operations that
 // never join the port — their completions never arrive and the awaiting task
-// hangs. The funnels are __yo_file_close, __yo_async_close_start, and the
+// hangs. The funnels are __yo_file_close, __yo_async_close_op, and the
 // openat error path after a successful association; a handle closed behind
 // the runtime's back was never associated through it either. Thread-local on
 // purpose: association binds a handle to THIS loop's port.
@@ -3518,11 +3518,6 @@ static void __yo_async_read_op(__yo_io_future_t* future, int32_t fd, void* buffe
 
   __yo_pending_io_count++;
 }
-static __yo_io_future_t* __yo_async_read_start(int32_t fd, void* buffer, uint32_t size, uint64_t offset) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_read_op(future, fd, buffer, size, offset);
-  return future;
-}
 
 // ---- Pipe writes on a worker ------------------------------------------------
 // The worker owns the OVERLAPPED from submit until its post; the loop owns it
@@ -3723,11 +3718,6 @@ static void __yo_async_write_op(__yo_io_future_t* future, int32_t fd, const void
 
   __yo_pending_io_count++;
 }
-static __yo_io_future_t* __yo_async_write_start(int32_t fd, const void* buffer, uint32_t size, uint64_t offset) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_write_op(future, fd, buffer, size, offset);
-  return future;
-}
 
 static void __yo_async_openat_op(__yo_io_future_t* future, int32_t dirfd, const char* path, int32_t flags, int32_t mode) {
   __yo_io_init();
@@ -3797,11 +3787,6 @@ static void __yo_async_openat_op(__yo_io_future_t* future, int32_t dirfd, const 
   future->result = fd;
   atomic_store(&future->state, -1);
 }
-static __yo_io_future_t* __yo_async_openat_start(int32_t dirfd, const char* path, int32_t flags, int32_t mode) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_openat_op(future, dirfd, path, flags, mode);
-  return future;
-}
 
 static void __yo_async_close_op(__yo_io_future_t* future, int32_t fd) {
   __yo_io_init();
@@ -3825,11 +3810,6 @@ static void __yo_async_close_op(__yo_io_future_t* future, int32_t fd) {
     future->result = (result < 0) ? -errno : 0;
   }
   atomic_store(&future->state, -1);
-}
-static __yo_io_future_t* __yo_async_close_start(int32_t fd) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_close_op(future, fd);
-  return future;
 }
 
 // __yo_win_stat_t and __yo_win_filetime_to_timespec are defined in the sync section above.
@@ -3902,11 +3882,6 @@ static void __yo_async_statx_op(__yo_io_future_t* future, int32_t dirfd, const c
   future->result = (result < 0) ? -errno : 0;
   atomic_store(&future->state, -1);
 }
-static __yo_io_future_t* __yo_async_statx_start(int32_t dirfd, const char* path, int32_t flags, uint32_t mask, void* statxbuf) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_statx_op(future, dirfd, path, flags, mask, statxbuf);
-  return future;
-}
 
 static void __yo_async_mkdirat_op(__yo_io_future_t* future, int32_t dirfd, const char* path, int32_t mode) {
   __yo_io_init();
@@ -3928,11 +3903,6 @@ static void __yo_async_mkdirat_op(__yo_io_future_t* future, int32_t dirfd, const
   int result = _wmkdir(wpath);
   future->result = (result < 0) ? -errno : 0;
   atomic_store(&future->state, -1);
-}
-static __yo_io_future_t* __yo_async_mkdirat_start(int32_t dirfd, const char* path, int32_t mode) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_mkdirat_op(future, dirfd, path, mode);
-  return future;
 }
 
 static void __yo_async_unlinkat_op(__yo_io_future_t* future, int32_t dirfd, const char* path, int32_t flags) {
@@ -3960,11 +3930,6 @@ static void __yo_async_unlinkat_op(__yo_io_future_t* future, int32_t dirfd, cons
   future->result = (result < 0) ? -errno : 0;
   atomic_store(&future->state, -1);
 }
-static __yo_io_future_t* __yo_async_unlinkat_start(int32_t dirfd, const char* path, int32_t flags) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_unlinkat_op(future, dirfd, path, flags);
-  return future;
-}
 
 static void __yo_async_renameat_op(__yo_io_future_t* future, int32_t olddirfd, const char* oldpath, int32_t newdirfd, const char* newpath) {
   __yo_io_init();
@@ -3986,11 +3951,6 @@ static void __yo_async_renameat_op(__yo_io_future_t* future, int32_t olddirfd, c
   int result = _wrename(wold, wnew);
   future->result = (result < 0) ? -errno : 0;
   atomic_store(&future->state, -1);
-}
-static __yo_io_future_t* __yo_async_renameat_start(int32_t olddirfd, const char* oldpath, int32_t newdirfd, const char* newpath) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_renameat_op(future, olddirfd, oldpath, newdirfd, newpath);
-  return future;
 }
 
 static void __yo_async_symlinkat_op(__yo_io_future_t* future, const char* target, int32_t newdirfd, const char* linkpath) {
@@ -4020,11 +3980,6 @@ static void __yo_async_symlinkat_op(__yo_io_future_t* future, const char* target
   future->result = ok ? 0 : -__yo_win_last_error_to_errno();
   atomic_store(&future->state, -1);
 }
-static __yo_io_future_t* __yo_async_symlinkat_start(const char* target, int32_t newdirfd, const char* linkpath) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_symlinkat_op(future, target, newdirfd, linkpath);
-  return future;
-}
 
 static void __yo_async_linkat_op(__yo_io_future_t* future, int32_t olddirfd, const char* oldpath, int32_t newdirfd, const char* newpath, int32_t flags) {
   __yo_io_init();
@@ -4048,11 +4003,6 @@ static void __yo_async_linkat_op(__yo_io_future_t* future, int32_t olddirfd, con
   future->result = ok ? 0 : -__yo_win_last_error_to_errno();
   atomic_store(&future->state, -1);
 }
-static __yo_io_future_t* __yo_async_linkat_start(int32_t olddirfd, const char* oldpath, int32_t newdirfd, const char* newpath, int32_t flags) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_linkat_op(future, olddirfd, oldpath, newdirfd, newpath, flags);
-  return future;
-}
 
 static void __yo_async_fsync_op(__yo_io_future_t* future, int32_t fd) {
   __yo_io_init();
@@ -4061,19 +4011,9 @@ static void __yo_async_fsync_op(__yo_io_future_t* future, int32_t fd) {
   future->result = (result < 0) ? -errno : 0;
   atomic_store(&future->state, -1);
 }
-static __yo_io_future_t* __yo_async_fsync_start(int32_t fd) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_fsync_op(future, fd);
-  return future;
-}
 
 static void __yo_async_fdatasync_op(__yo_io_future_t* future, int32_t fd) {
   __yo_async_fsync_op(future, fd);
-}
-static __yo_io_future_t* __yo_async_fdatasync_start(int32_t fd) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_fdatasync_op(future, fd);
-  return future;
 }
 
 static void __yo_async_ftruncate_op(__yo_io_future_t* future, int32_t fd, int64_t length) {
@@ -4099,11 +4039,6 @@ static void __yo_async_ftruncate_op(__yo_io_future_t* future, int32_t fd, int64_
   }
   future->result = (err != 0) ? -err : 0;
   atomic_store(&future->state, -1);
-}
-static __yo_io_future_t* __yo_async_ftruncate_start(int32_t fd, int64_t length) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_ftruncate_op(future, fd, length);
-  return future;
 }
 
 
@@ -4274,11 +4209,6 @@ static void __yo_async_getdents_op(__yo_io_future_t* future, int32_t fd, void* b
   }
   atomic_store(&future->state, -1);
 }
-static __yo_io_future_t* __yo_async_getdents_start(int32_t fd, void* buf, uint32_t buf_size) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_getdents_op(future, fd, buf, buf_size);
-  return future;
-}
 
 static size_t __yo_dirent_size(void) {
   return sizeof(__yo_win_dirent_t);
@@ -4320,11 +4250,6 @@ static void __yo_async_socket_op(__yo_io_future_t* future, int32_t domain, int32
   }
   atomic_store(&future->state, -1);
 }
-static __yo_io_future_t* __yo_async_socket_start(int32_t domain, int32_t type, int32_t protocol) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_socket_op(future, domain, type, protocol);
-  return future;
-}
 
 static void __yo_async_bind_op(__yo_io_future_t* future, int32_t sockfd, const void* addr, uint32_t addrlen) {
   __yo_io_init();
@@ -4333,11 +4258,6 @@ static void __yo_async_bind_op(__yo_io_future_t* future, int32_t sockfd, const v
   future->result = (result == SOCKET_ERROR) ? -(int32_t)__yo_wsa_to_errno(WSAGetLastError()) : 0;
   atomic_store(&future->state, -1);
 }
-static __yo_io_future_t* __yo_async_bind_start(int32_t sockfd, const void* addr, uint32_t addrlen) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_bind_op(future, sockfd, addr, addrlen);
-  return future;
-}
 
 static void __yo_async_listen_op(__yo_io_future_t* future, int32_t sockfd, int32_t backlog) {
   __yo_io_init();
@@ -4345,11 +4265,6 @@ static void __yo_async_listen_op(__yo_io_future_t* future, int32_t sockfd, int32
   int result = listen((SOCKET)(uintptr_t)(uint32_t)sockfd, backlog);
   future->result = (result == SOCKET_ERROR) ? -(int32_t)__yo_wsa_to_errno(WSAGetLastError()) : 0;
   atomic_store(&future->state, -1);
-}
-static __yo_io_future_t* __yo_async_listen_start(int32_t sockfd, int32_t backlog) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_listen_op(future, sockfd, backlog);
-  return future;
 }
 
 // ---- Blocking accepts on a worker -------------------------------------------
@@ -4544,11 +4459,6 @@ static void __yo_async_accept_op(__yo_io_future_t* future, int32_t sockfd, void*
   // back through the port, like a pipe write.
   __yo_win_blocking_accept_op(future, ls, addr, addrlen);
 }
-static __yo_io_future_t* __yo_async_accept_start(int32_t sockfd, void* addr, uint32_t* addrlen) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_accept_op(future, sockfd, addr, addrlen);
-  return future;
-}
 
 static void __yo_async_connect_op(__yo_io_future_t* future, int32_t sockfd, const void* addr, uint32_t addrlen) {
   __yo_io_init();
@@ -4592,7 +4502,7 @@ static void __yo_async_connect_op(__yo_io_future_t* future, int32_t sockfd, cons
   }
   if (connectex_family && __yo_win_connectex) {
     // ConnectEx requires the socket to be bound first. A client socket from
-    // __yo_async_socket_start is not; bind to the family's wildcard. An
+    // __yo_async_socket_op is not; bind to the family's wildcard. An
     // already-bound socket fails WSAEINVAL here, which is equally fine.
     struct sockaddr_storage bind_addr;
     memset(&bind_addr, 0, sizeof(bind_addr));
@@ -4641,23 +4551,12 @@ static void __yo_async_connect_op(__yo_io_future_t* future, int32_t sockfd, cons
   future->result = (result == SOCKET_ERROR) ? -(int32_t)__yo_wsa_to_errno(WSAGetLastError()) : 0;
   atomic_store(&future->state, -1);
 }
-static __yo_io_future_t* __yo_async_connect_start(int32_t sockfd, const void* addr, uint32_t addrlen) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_connect_op(future, sockfd, addr, addrlen);
-  return future;
-}
 
 // Stream write on a socket std/net owns (see the macOS runtime). Windows has
 // no SIGPIPE, so this is the ordinary overlapped send.
 static void __yo_async_send_op(__yo_io_future_t* future, int32_t sockfd, const void* buf, size_t len, int32_t flags);
-static __yo_io_future_t* __yo_async_send_start(int32_t sockfd, const void* buf, size_t len, int32_t flags);
 static void __yo_async_stream_write_op(__yo_io_future_t* future, int32_t sockfd, const void* buf, size_t len) {
   __yo_async_send_op(future, sockfd, buf, len, 0);
-}
-static __yo_io_future_t* __yo_async_stream_write_start(int32_t sockfd, const void* buf, size_t len) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_stream_write_op(future, sockfd, buf, len);
-  return future;
 }
 
 static void __yo_async_send_op(__yo_io_future_t* future, int32_t sockfd, const void* buf, size_t len, int32_t flags) {
@@ -4702,11 +4601,6 @@ static void __yo_async_send_op(__yo_io_future_t* future, int32_t sockfd, const v
   atomic_store(&future->state, -1);
   __yo_win_free_overlapped(ov);
 }
-static __yo_io_future_t* __yo_async_send_start(int32_t sockfd, const void* buf, size_t len, int32_t flags) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_send_op(future, sockfd, buf, len, flags);
-  return future;
-}
 
 static void __yo_async_recv_op(__yo_io_future_t* future, int32_t sockfd, void* buf, size_t len, int32_t flags) {
   __yo_io_init();
@@ -4750,11 +4644,6 @@ static void __yo_async_recv_op(__yo_io_future_t* future, int32_t sockfd, void* b
   future->result = -(int32_t)__yo_wsa_to_errno(WSAGetLastError());
   atomic_store(&future->state, -1);
   __yo_win_free_overlapped(ov);
-}
-static __yo_io_future_t* __yo_async_recv_start(int32_t sockfd, void* buf, size_t len, int32_t flags) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_recv_op(future, sockfd, buf, len, flags);
-  return future;
 }
 
 static void __yo_async_sendto_op(__yo_io_future_t* future, int32_t sockfd, const void* buf, size_t len, int32_t flags,
@@ -4803,11 +4692,6 @@ static void __yo_async_sendto_op(__yo_io_future_t* future, int32_t sockfd, const
   future->result = -(int32_t)__yo_wsa_to_errno(WSAGetLastError());
   atomic_store(&future->state, -1);
   __yo_win_free_overlapped(ov);
-}
-static __yo_io_future_t* __yo_async_sendto_start(int32_t sockfd, const void* buf, size_t len, int32_t flags, const void* dest_addr, uint32_t addrlen) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_sendto_op(future, sockfd, buf, len, flags, dest_addr, addrlen);
-  return future;
 }
 
 static void __yo_async_recvfrom_op(__yo_io_future_t* future, int32_t sockfd, void* buf, size_t len, int32_t flags,
@@ -4864,11 +4748,6 @@ static void __yo_async_recvfrom_op(__yo_io_future_t* future, int32_t sockfd, voi
   atomic_store(&future->state, -1);
   __yo_win_free_overlapped(ov);
 }
-static __yo_io_future_t* __yo_async_recvfrom_start(int32_t sockfd, void* buf, size_t len, int32_t flags, void* src_addr, uint32_t* addrlen) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_recvfrom_op(future, sockfd, buf, len, flags, src_addr, addrlen);
-  return future;
-}
 
 static void __yo_async_shutdown_op(__yo_io_future_t* future, int32_t sockfd, int32_t how) {
   __yo_io_init();
@@ -4877,11 +4756,6 @@ static void __yo_async_shutdown_op(__yo_io_future_t* future, int32_t sockfd, int
   future->result = (result == SOCKET_ERROR) ? -(int32_t)__yo_wsa_to_errno(WSAGetLastError()) : 0;
   atomic_store(&future->state, -1);
 }
-static __yo_io_future_t* __yo_async_shutdown_start(int32_t sockfd, int32_t how) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_shutdown_op(future, sockfd, how);
-  return future;
-}
 
 static void __yo_async_setsockopt_op(__yo_io_future_t* future, int32_t sockfd, int32_t level, int32_t optname, const void* optval, uint32_t optlen) {
   __yo_io_init();
@@ -4889,11 +4763,6 @@ static void __yo_async_setsockopt_op(__yo_io_future_t* future, int32_t sockfd, i
   int result = setsockopt((SOCKET)(uintptr_t)(uint32_t)sockfd, level, optname, (const char*)optval, (int)optlen);
   future->result = (result == SOCKET_ERROR) ? -(int32_t)__yo_wsa_to_errno(WSAGetLastError()) : 0;
   atomic_store(&future->state, -1);
-}
-static __yo_io_future_t* __yo_async_setsockopt_start(int32_t sockfd, int32_t level, int32_t optname, const void* optval, uint32_t optlen) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_setsockopt_op(future, sockfd, level, optname, optval, optlen);
-  return future;
 }
 
 static void __yo_async_getsockopt_op(__yo_io_future_t* future, int32_t sockfd, int32_t level, int32_t optname, void* optval, uint32_t* optlen) {
@@ -4908,176 +4777,6 @@ static void __yo_async_getsockopt_op(__yo_io_future_t* future, int32_t sockfd, i
     future->result = 0;
   }
   atomic_store(&future->state, -1);
-}
-static __yo_io_future_t* __yo_async_getsockopt_start(int32_t sockfd, int32_t level, int32_t optname, void* optval, uint32_t* optlen) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_getsockopt_op(future, sockfd, level, optname, optval, optlen);
-  return future;
-}
-
-
-// ============================================================================
-// Directory Scanning (Windows - FindFirstFileW/FindNextFileW)
-// ============================================================================
-
-typedef struct __yo_win_opendir_state_s {
-  HANDLE find_handle;
-  WIN32_FIND_DATAW find_data;
-  bool has_data;
-  wchar_t* pattern;
-  struct __yo_win_opendir_state_s* next;
-} __yo_win_opendir_state_t;
-
-static __yo_io_future_t* __yo_async_scandir_start(int32_t dirfd, const char* path) {
-  __yo_io_init();
-
-  __yo_io_future_t* future = (__yo_io_future_t*)__yo_io_cell_alloc(sizeof(__yo_io_future_t));
-  memset(future, 0, sizeof(__yo_io_future_t));
-  future->header.ref_count = 1;
-  atomic_init(&future->continuation_fn, NULL);
-  atomic_init(&future->continuation_sm, NULL);
-
-  char full_path[MAX_PATH];
-  if (__yo_is_at_fdcwd(dirfd)) {
-    strncpy(full_path, path, MAX_PATH - 1);
-    full_path[MAX_PATH - 1] = '\\0';
-  } else {
-    HANDLE dh = (HANDLE)_get_osfhandle(dirfd);
-    if (dh == INVALID_HANDLE_VALUE) {
-      future->result = -EBADF;
-      atomic_init(&future->state, -1);
-      return future;
-    }
-    wchar_t dir_buf[MAX_PATH];
-    DWORD dlen = GetFinalPathNameByHandleW(dh, dir_buf, MAX_PATH, FILE_NAME_NORMALIZED);
-    if (dlen == 0 || dlen >= MAX_PATH) {
-      future->result = -__yo_win_last_error_to_errno();
-      atomic_init(&future->state, -1);
-      return future;
-    }
-    char dir_utf8[MAX_PATH];
-    if (__yo_win_wide_to_utf8(dir_buf, dir_utf8, MAX_PATH) < 0) {
-      future->result = -EINVAL;
-      atomic_init(&future->state, -1);
-      return future;
-    }
-    snprintf(full_path, MAX_PATH, "%s\\\\%s", dir_utf8, path);
-  }
-
-  int fd = _open(full_path, _O_RDONLY | 0x200000);
-  future->result = (fd < 0) ? -errno : fd;
-  atomic_init(&future->state, -1);
-  return future;
-}
-
-static __yo_io_future_t* __yo_async_opendir_start(const char* path) {
-  __yo_io_init();
-
-  __yo_io_future_t* future = (__yo_io_future_t*)__yo_io_cell_alloc(sizeof(__yo_io_future_t));
-  memset(future, 0, sizeof(__yo_io_future_t));
-  future->header.ref_count = 1;
-  atomic_init(&future->continuation_fn, NULL);
-  atomic_init(&future->continuation_sm, NULL);
-
-  wchar_t* wpath = __yo_win_utf8_to_wide(path);
-  if (!wpath) {
-    future->result = -EINVAL;
-    atomic_init(&future->state, -1);
-    return future;
-  }
-
-  size_t path_len = wcslen(wpath);
-  wchar_t* pattern = (wchar_t*)__yo_rc_alloc((path_len + 3) * sizeof(wchar_t));
-  wcscpy(pattern, wpath);
-  if (path_len > 0 && wpath[path_len - 1] != L'\\\\' && wpath[path_len - 1] != L'/') {
-    pattern[path_len] = L'\\\\';
-    pattern[path_len + 1] = L'*';
-    pattern[path_len + 2] = L'\\0';
-  } else {
-    pattern[path_len] = L'*';
-    pattern[path_len + 1] = L'\\0';
-  }
-  __yo_free(wpath);
-
-  __yo_win_opendir_state_t* state = (__yo_win_opendir_state_t*)__yo_rc_alloc(sizeof(__yo_win_opendir_state_t));
-  memset(state, 0, sizeof(__yo_win_opendir_state_t));
-  state->pattern = pattern;
-  state->find_handle = FindFirstFileW(state->pattern, &state->find_data);
-  if (state->find_handle == INVALID_HANDLE_VALUE) {
-    DWORD err = GetLastError();
-    __yo_free(state->pattern);
-    __yo_free(state);
-    if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
-      future->result = -ENOENT;
-    } else {
-      future->result = -__yo_win_error_to_errno(err);
-    }
-    atomic_init(&future->state, -1);
-    return future;
-  }
-  state->has_data = true;
-
-  future->result = (int32_t)(intptr_t)state;
-  atomic_init(&future->state, -1);
-  return future;
-}
-
-static __yo_io_future_t* __yo_async_readdir_start(void* dir, void* entries, size_t max_entries) {
-  __yo_io_init();
-
-  __yo_io_future_t* future = (__yo_io_future_t*)__yo_io_cell_alloc(sizeof(__yo_io_future_t));
-  memset(future, 0, sizeof(__yo_io_future_t));
-  future->header.ref_count = 1;
-  atomic_init(&future->continuation_fn, NULL);
-  atomic_init(&future->continuation_sm, NULL);
-
-  (void)entries;
-  (void)max_entries;
-
-  __yo_win_opendir_state_t* state = (__yo_win_opendir_state_t*)dir;
-  if (!state || state->find_handle == INVALID_HANDLE_VALUE) {
-    future->result = 0;
-    atomic_init(&future->state, -1);
-    return future;
-  }
-
-  if (!state->has_data) {
-    future->result = 0;
-    atomic_init(&future->state, -1);
-    return future;
-  }
-
-  future->result = 1;
-  if (!FindNextFileW(state->find_handle, &state->find_data)) {
-    state->has_data = false;
-  }
-  atomic_init(&future->state, -1);
-  return future;
-}
-
-static __yo_io_future_t* __yo_async_closedir_start(void* dir) {
-  __yo_io_init();
-
-  __yo_io_future_t* future = (__yo_io_future_t*)__yo_io_cell_alloc(sizeof(__yo_io_future_t));
-  memset(future, 0, sizeof(__yo_io_future_t));
-  future->header.ref_count = 1;
-  atomic_init(&future->continuation_fn, NULL);
-  atomic_init(&future->continuation_sm, NULL);
-
-  __yo_win_opendir_state_t* state = (__yo_win_opendir_state_t*)dir;
-  if (state) {
-    if (state->find_handle != INVALID_HANDLE_VALUE) {
-      FindClose(state->find_handle);
-    }
-    if (state->pattern) {
-      __yo_free(state->pattern);
-    }
-    __yo_free(state);
-  }
-
-  future->result = 0;
-  atomic_init(&future->state, -1);
-  return future;
 }
 
 
@@ -5122,11 +4821,6 @@ static void __yo_async_getaddrinfo_op(__yo_io_future_t* future, const uint8_t* n
   future->result = __yo_gai_to_result(ret);
   atomic_store(&future->state, -1);
 }
-static __yo_io_future_t* __yo_async_getaddrinfo_start(const uint8_t* node, const uint8_t* service, const uint8_t* hints, uint8_t** result) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_getaddrinfo_op(future, node, service, hints, result);
-  return future;
-}
 
 static void __yo_async_getnameinfo_op(__yo_io_future_t* future, const uint8_t* addr, uint32_t addrlen,
                                       uint8_t* host, size_t hostlen,
@@ -5136,11 +4830,6 @@ static void __yo_async_getnameinfo_op(__yo_io_future_t* future, const uint8_t* a
                         (char*)host, (socklen_t)hostlen, (char*)service, (socklen_t)servlen, flags);
   future->result = __yo_gai_to_result(ret);
   atomic_store(&future->state, -1);
-}
-static __yo_io_future_t* __yo_async_getnameinfo_start(const uint8_t* addr, uint32_t addrlen, uint8_t* host, size_t hostlen, uint8_t* service, size_t servlen, int32_t flags) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_getnameinfo_op(future, addr, addrlen, host, hostlen, service, servlen, flags);
-  return future;
 }
 
 static void __yo_freeaddrinfo(uint8_t* res) {
@@ -5433,11 +5122,6 @@ static void __yo_async_spawn_cwd_op(__yo_io_future_t* future, const uint8_t* fil
   future->result = (int32_t)pi.dwProcessId;
   atomic_store(&future->state, -1);
 }
-static __yo_io_future_t* __yo_async_spawn_start_cwd(const uint8_t* file, uint8_t** argv, uint8_t** envp, int32_t stdin_fd, int32_t stdout_fd, int32_t stderr_fd, const uint8_t* cwd) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_spawn_cwd_op(future, file, argv, envp, stdin_fd, stdout_fd, stderr_fd, cwd);
-  return future;
-}
 
 // NTSTATUS abnormal-termination codes mapped to the CRT's <signal.h> numbering
 // (mirrors libuv's process-exit table). Diagnostic only — the value sits in
@@ -5502,11 +5186,6 @@ static void __yo_async_waitpid_op(__yo_io_future_t* future, int32_t pid, int32_t
   __yo_process_remove_handle(pid);
   future->result = __yo_win_encode_exit_code(exit_code);
   atomic_store(&future->state, -1);
-}
-static __yo_io_future_t* __yo_async_waitpid_start(int32_t pid, int32_t options) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_waitpid_op(future, pid, options);
-  return future;
 }
 
 // WIFEXITED/WEXITSTATUS/WTERMSIG equivalents, hand-rolled because UCRT has no
@@ -5636,7 +5315,7 @@ static void* __yo_fs_event_init(void) {
 static int32_t __yo_fs_event_start(void* h, const char* path, uint32_t flags, void* callback, void* user_data) {
   // The watch arms an IOCP operation NOW, and the caller may reach this from
   // ahead of any event loop turn (watch() before the first await): bring the
-  // backend up on demand exactly like every other *_start, so the port the
+  // backend up on demand exactly like every operation entry, so the port the
   // directory is associated with is the one the loop will later wait on.
   __yo_io_init();
   __yo_fs_event_t* handle = (__yo_fs_event_t*)h;
