@@ -2,6 +2,7 @@ pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
 { hash_one } :: import("std/hash");
 { String } :: import("std/string");
+{ HashSet } :: import("std/collections/hash-set");
 test("Test 'Rc'", {
   // test `Rc` Eq trait.
   {
@@ -560,4 +561,54 @@ test("Rc Default holds the payload type's default", {
   assert(unsafe(b.*) == i32(0), "Rc(i32).default() wraps i32's default");
   s := Rc(bool).default();
   assert(!unsafe(s.*), "Rc(bool).default() wraps false");
+});
+// `bool` is Ord (false < true), and a Range implements Eq, Hash and contains.
+test("bool is Ord: false < true", {
+  assert(false < true, "false < true");
+  assert(true > false, "true > false");
+  assert(!(true < true), "equal is not less");
+  assert(!(false > false), "equal is not greater");
+  assert(false <= false, "less or equal on equal");
+  assert(true >= true, "greater or equal on equal");
+  assert(false <= true, "false <= true");
+  assert(!(true <= false), "true is not <= false");
+  assert(!(false >= true), "false is not >= true");
+  assert(true.cmp(&false) == Ordering.Greater, "cmp greater");
+  assert(false.cmp(&true) == Ordering.Less, "cmp less");
+  assert(true.cmp(&true) == Ordering.Equal, "cmp equal");
+  assert(true.max(false) == true, "max");
+  assert(true.min(false) == false, "min");
+});
+test("Range and RangeInclusive: Eq, Hash and contains", {
+  r := (i32(1) .. i32(4));
+  assert(r == (i32(1) .. i32(4)), "equal ranges");
+  assert(r != (i32(1) .. i32(5)), "different end");
+  assert(r != (i32(0) .. i32(4)), "different start");
+  assert(hash_one(&r) == hash_one(&(i32(1) .. i32(4))), "equal ranges hash alike");
+  assert(hash_one(&r) != hash_one(&(i32(1) .. i32(5))), "different ranges hash differently");
+  lo := i32(1);
+  mid := i32(3);
+  hi := i32(4);
+  below := i32(0);
+  assert(r.contains(&lo), "the start is in");
+  assert(r.contains(&mid), "the middle is in");
+  assert(!r.contains(&hi), "the end is out");
+  assert(!r.contains(&below), "below the start is out");
+  empty := (i32(3) .. i32(3));
+  assert(!empty.contains(&mid), "an empty range holds nothing");
+  inverted := (i32(4) .. i32(1));
+  assert(!inverted.contains(&mid), "an inverted range holds nothing");
+  ri := (i32(1) ..= i32(4));
+  assert(ri.contains(&hi), "the end of an inclusive range is in");
+  assert(!ri.contains(&below), "below the start is out");
+  assert(ri == (i32(1) ..= i32(4)), "equal inclusive ranges");
+  assert(ri != (i32(1) ..= i32(5)), "different inclusive end");
+  assert(hash_one(&ri) == hash_one(&(i32(1) ..= i32(4))), "equal inclusive ranges hash alike");
+  s := Range(String)(start : String.from("a"), end : String.from("m"));
+  probe := String.from("c");
+  assert(s.contains(&probe), "a String range contains by Ord");
+  mut(set) := HashSet(Range(i32)).new();
+  set.insert(i32(1) .. i32(2));
+  set.insert(i32(1) .. i32(2));
+  assert(set.len() == usize(1), "a Range is a HashSet element");
 });
