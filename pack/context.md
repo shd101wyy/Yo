@@ -455,9 +455,9 @@ export(main);
 - Async runs on ONE event-loop thread per thread and a task never migrates:
   async state needs no mutexes or atomics. `io.async((io : Io) => body)`
   builds a lazy future that `io.await(f)` runs or `io.spawn(f)` starts.
-  `io.await` suspends only in the `io.async` body
-  itself; in a function the task calls, it blocks. A future is
-  `Impl(Future(T))`; a fallible one is `Future(Result(T, E))`, read with
+  `io.await` suspends only in the `io.async` body itself; in a function the
+  task calls, it blocks. A future's type is `Impl(Future(T))`; a fallible one
+  is `Future(Result(T, E))`, read with
   `try(io.await(f))`. `Dyn(Future(...))` is E0614: keep tasks as
   `ArrayList(JoinHandle(T))` (`join_all`).
 - `h.await()` waits on the task's own `Io`: `Option(T)`, `.None` if aborted.
