@@ -1099,7 +1099,9 @@ type_carries_origin :: (fn(ty : &TypeValue) -> bool)(
 /// parameter sits where an origin would be carried. The internal test
 /// `tests/internal/std-interior-mutability-census.test.yo` reads it for its
 /// "can carry no origin at any instantiation" disjunct.
-nominal_may_carry_origin :: (fn(ty : &TypeValue) -> bool)(
+nominal_may_carry_origin :: (
+  fn(ty : &TypeValue, ensures(!type_carries_origin(ty) || r)) -> (r : bool)
+)(
   cond(
     type_carries_origin(ty) => true,
     true => {
@@ -1108,7 +1110,14 @@ nominal_may_carry_origin :: (fn(ty : &TypeValue) -> bool)(
     }
   )
 );
-_any_type_param_reaches_storage :: (fn(ts : &SharedList(TypeValue), seen : &mut ArrayList(String), depth : u32) -> bool)({
+_any_type_param_reaches_storage :: (
+  fn(
+    ts : &SharedList(TypeValue),
+    seen : &mut ArrayList(String),
+    depth : u32,
+    ensures((depth <= u32(24)) || !r)
+  ) -> (r : bool)
+)({
   (i : usize) = usize(0);
   while(i < ts.len(), {
     if(match(ts.get(i), .Some(t) => _type_param_reaches_storage(&t, seen, depth + u32(1)), .None => false), {
@@ -1118,7 +1127,14 @@ _any_type_param_reaches_storage :: (fn(ts : &SharedList(TypeValue), seen : &mut 
   });
   false
 });
-_type_param_reaches_storage :: (fn(ty : &TypeValue, seen : &mut ArrayList(String), depth : u32) -> bool)({
+_type_param_reaches_storage :: (
+  fn(
+    ty : &TypeValue,
+    seen : &mut ArrayList(String),
+    depth : u32,
+    ensures((depth <= u32(24)) || !r)
+  ) -> (r : bool)
+)({
   if(depth > u32(24), {
     return(false);
   });
