@@ -224,7 +224,7 @@ P10, P11 and P12 are refused under the name of another construct. That is filed,
 | AV3 | A library type's model is declared in std, not in `vc.yo` | Verus (`View`, `assume_specification`); Aeneas (std models) | **Adapt** (it is L1 and L4, with the declaration moved) | L | SELF_VERIFICATION L1, L4; TPD R1; FSTAR F2 | v0.3.1 to v0.3.2 |
 | AV4 | `returns(e)`: a contracted function that a specification can call | Verus (`returns`, `allow_in_spec`, `when_used_as_spec`) | **Adopt** | S, seed-gated | SPEC_AND_PROOF §4.2 (E0928); D11a item 2; VERDICTS-104 | v0.3.1 |
 | AV5 | A local `&mut` to a fixed place is that place | Aeneas | **Adopt** | S–M | decision 43; SELF_VERIFICATION L6 | after AV1, with SELF_VERIFICATION |
-| AV6 | A returned `&mut`: the put-back is derived from the body, declared otherwise | Aeneas (backward functions) | **Adapt** (amends TPD R3) | M | TPD R3; decision 43; `issues/questions/modifies-clause-for-callee-side-effects.md` | v0.3.2 |
+| AV6 | A returned `&mut`: the put-back is derived from the body, declared otherwise | Aeneas (backward functions) | **Adapt** (amends TPD R3) | M | TPD R3; decision 43; `issues/retired/modifies-clause-for-callee-side-effects.md` | v0.3.2 |
 | AV7 | Specifications run under `yo test --props` | Verus (`exec_spec`); Aeneas (examples as tests of a model) | **Adopt** | M | D11a item 4; RV-2; TPD R2 | with RV-2 (v0.3.2) |
 | AV8 | The proof-only change: same erased program, same contracts | Verus (the cheat list, `--no-cheating`); Aeneas (the statement gate) | **Adopt** | S | FL-3; Q6; RV-1; D13; VERDICTS-104 "Independence" | the std sweep (v0.3.1) |
 | AV9 | Triggers are inferred and reported, not written | Verus | **Adapt** | S–M | TPD §4 item 3; T4a, T4b; FSTAR F3 | with T1 |
@@ -284,8 +284,9 @@ type exists and nothing about its inside.
 
 **Yo today.** One unknown parameter type puts the whole function outside the subset, even when the
 body never looks inside the value. The mechanism for the alternative exists and is used twice: a
-generic `T` verifies as an uninterpreted sort ("values of it support equality and pass-through
-only"), and a `Box(Dyn(...))` is "opaque, passed on and matched around but never read or compared".
+generic `T` verifies as an uninterpreted sort ("values of it are passed through and never
+compared", DEFAULT_ON_VERIFICATION.D18), and a `Box(Dyn(...))` is "opaque, passed on and matched
+around but never read or compared".
 
 **Proposal.** `_type_sort` answers an uninterpreted sort, one per type, for every type that has no
 model and reaches no interior mutability and no raw pointer. Reading a field of it, or calling a
@@ -447,7 +448,7 @@ model writes nothing. Confidence 65%.** What would decide it: Q1's spike counts 
 whose obstacle is an element write; for the rest, R3's own gate (the first verified caller of a
 returned `&mut`) stands.
 Affects: TPD R3; VALUES_AND_OWNERSHIP decision 43;
-`issues/questions/modifies-clause-for-callee-side-effects.md`.
+`issues/retired/modifies-clause-for-callee-side-effects.md`.
 
 ### AV7 Specifications run under `yo test --props`
 

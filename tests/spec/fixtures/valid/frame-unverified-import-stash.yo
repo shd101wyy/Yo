@@ -1,0 +1,35 @@
+// `frame-unverified-import.yo`'s callee: nothing verifies it when only the
+// importing file is the target, and since DEFAULT_ON_VERIFICATION.D18 that
+// changes nothing at its call sites: the frame of a call is its `&mut`
+// arguments.
+{ ArrayList } :: import("std/collections/array-list");
+{ RefCell } :: import("std/sync/refcell");
+
+(STASH : RefCell(ArrayList(ArrayList(i32)))) = RefCell(ArrayList(ArrayList(i32))).new(ArrayList(ArrayList(i32)).new());
+
+/// Stashes a copy of `xs`.
+remember :: (fn(xs : ArrayList(i32)) -> unit)({
+  STASH.with_mut(s => {
+    s.push(xs.clone());
+  });
+});
+
+/// Pushes onto the first remembered list.
+poke :: (fn(ensures(true)) -> unit)({
+  STASH.with_mut(s => {
+    match(
+      s.get(usize(0)).cloned(),
+      .Some(mut(l)) => {
+        l.push(i32(7));
+      },
+      .None => ()
+    );
+  });
+});
+export(remember, poke);
+// The fixture sweep's expected outcomes (scripts/verify-fixtures.py):
+// `remember`'s `&RefCell` body is outside the subset, and `poke`'s trivial
+// `ensures(true)` is runtime-checked. The importing fixtures are the ones
+// that prove.
+// expect-outcome: 10 outside-subset
+// expect-outcome: 17 runtime-checked

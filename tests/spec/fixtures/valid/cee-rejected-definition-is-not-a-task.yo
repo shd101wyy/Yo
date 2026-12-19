@@ -1,0 +1,20 @@
+// DEFAULT_ON_VERIFICATION S6a, Q14: a function definition whose body a
+// `comptime_expect_error` rejects is marked unemittable and is not part of
+// the program, so the verifier reports no task for it — `alongside` is the
+// only report. Before the fix, the rejected definition was a `load-error`
+// and failed the run
+// (issues/fixed/2026-12-18-a-rejected-comptime-expect-error-definition-is-a-verification-task.md).
+{ FixedBufferAllocator } :: import("std/heap/fixed-buffer");
+
+comptime_expect_error(
+  _write_after_last_use :: (fn() -> unit)({
+    mut(buf) := Array(u8, 64).fill(u8(0));
+    fba := FixedBufferAllocator.new(&mut buf.*);
+    _a := fba.allocator();
+    buf(usize(0)) = u8(9);
+  }),
+  "with `&mut` and is still live"
+);
+
+alongside :: (fn(x : i32) -> i32)(x);
+export(alongside);
