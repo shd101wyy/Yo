@@ -327,9 +327,9 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-- A capture list names every capture: `x` (by value), `&y`, `&mut z`,
-  `name : expr` (`{ h : Rc.clone(&h) }`); `{}` captures nothing. Captured
-  places stay frozen while the closure lives.
+- A capture list names every capture: `x`, `&y`, `&mut z`,
+  `name : expr` (`{ h : Rc.clone(&h) }`); `{}` captures nothing. A bound
+  closure's borrow captures are loans to last use.
 - `Fn` reads its captures, `FnMut` writes them (call it through a `mut`
   binding or `&mut`), `FnOnce` moves one out (`Thread.spawn` and `io.async`
   bodies).

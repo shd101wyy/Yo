@@ -872,9 +872,10 @@ main :: (fn() -> unit)({
 - Captured borrows are reference bindings: read and write them with `.*`.
 - A borrowing closure is SECOND-CLASS (E0909): bind it, call it, pass it to a plain parameter — never return,
   store, `dyn`, move into a by-value parameter, capture in `io.async`, or name it in a type argument. A `&mut` capture makes it
-  move-only; `&` captures keep it `Copy`. A non-`Copy` by-value capture makes it explicit-copy. Its places
-  are frozen until the binding's scope ends (E0910): wrap the closure and its calls in a `{ …; }` block to
-  use the place afterwards.
+  move-only; `&` captures keep it `Copy`. A non-`Copy` by-value capture makes it explicit-copy. Its borrow
+  captures are ordinary loans of the binding: each lasts from the binding to the closure's last use (its last
+  call), or to the scope end when the capture record's type reaches a user `Drop` (E0911); wrap the closure
+  and its calls in a `{ …; }` block to use the place earlier.
 - `&f` to an `f : &Impl(Fn(...))` parameter lends the closure; to a by-value one it is an error naming `f`
   (a closure argument always moves). Passing a closure bare, `apply(f, 1)`, is legal.
 - A capture list on an `io.async` body is not supported yet.
@@ -924,8 +925,10 @@ slot, is E0913. A closure literal takes the trait of its slot.
   Calling an `FnMut` closure through a `&` capture (`{ r : &f }`) is E0908.
 - An `FnMut` closure's implicit captures are owning moves: an implicit capture of a borrowed place is
   E0901. Spell `{ &p }` / `{ p }` (copies the `&T`) / `{ m : &mut m.* }` (reborrow) / `{ v : p.clone() }`.
-- While a closure's `&` capture of `x` is in scope, every `&mut` lend of `x` is E0910; a `&mut` capture
-  entry, `consume(x)` and a moving implicit capture count as accesses (E0911).
+- While a closure's `&` capture of `x` is live (to the closure's last use), every `&mut` lend of `x` is
+  E0911; a write or move of `x` is E0911 too. A `&mut` capture entry, `consume(x)` and a moving implicit
+  capture count as accesses. A call passing a closure that holds a `&mut` capture beside an argument that
+  reaches the borrowed place is E0910 (call arguments are exclusive).
 - Call it through `mut(f)`, `f : &mut Impl(FnMut(...))`, `(mut(d) : Dyn(FnMut(...)))` or a temporary; an
   unmarked binding or by-value parameter is E0917 (rebind `mut(g) := f;`), `f : &Impl(FnMut(...))` is
   E0908, a call while a borrow of it lives E0911. A literal passed to `&mut Impl(FnMut(...))` needs no

@@ -38,7 +38,7 @@
 { mark_fn_unemittable } :: import("../../function-value.yo");
 { AnyError } :: import("std/error");
 { debug_knob, is_temp_variable_name } :: import("../../utils.yo");
-{ use_of_moved_value_error, moved_value_type, check_capture_freeze_access, local_borrow_take_receiver, local_borrows_active, local_borrow_access, local_borrow_place_of_variable, LocalBorrowAccess, deref_exempt_take, is_reference_deref_site, variable_is_reference_binding, deref_rule_applies, reject_reference_without_deref, variable_is_mut_borrow, binder_read_take, reference_read_wanted, reference_binding_read_type, note_reference_read } :: import("../utils.yo");
+{ use_of_moved_value_error, moved_value_type, local_borrow_take_receiver, local_borrows_active, local_borrow_access, local_borrow_place_of_variable, LocalBorrowAccess, deref_exempt_take, is_reference_deref_site, variable_is_reference_binding, deref_rule_applies, reject_reference_without_deref, variable_is_mut_borrow, binder_read_take, reference_read_wanted, reference_binding_read_type, note_reference_read } :: import("../utils.yo");
 (g_audit_reference_read : bool) = debug_knob(`YO_AUDIT_REFERENCE_READ`).is_some();
 (g_audit_reference_mode : bool) = debug_knob(`YO_AUDIT_VARIABLE_TY`).is_some();
 { raise_flow_violation, propagate_def_time_errors } :: import("../../types/flowability.yo");
@@ -415,12 +415,6 @@ evaluate_identifier_and_operator :: (
     },
     .None => ()
   );
-  // A place a live capture-list closure borrows `mut` is frozen for every
-  // access (decision 18 rule 2); synthesized drops and dups are not accesses
-  // of the source.
-  if(!variable.*.is_compile_time_only() && !token.*.module_path.*.starts_with(String.from("auto-generated://")), {
-    try(check_capture_freeze_access(&variable, ctx.is_lhs_of_assignment, &token, env, ctx));
-  });
   // c_include constants (e.g. O_RDONLY from <fcntl.h>) have UnknownValue.
   // NOTE: `is_extern` is not consulted here; skip the runtime-value
   // special-case and always use the variable's compile-time value.

@@ -165,7 +165,7 @@ schedule's v0.2.78 row and §5f decisions 31 and 37, `VALUES_BY_DEFAULT.md` deci
       generated yet") before P4-0 merges, and one clean run after it.
 
 12. **Recorded now, in the gates and docs lanes, with no `src/` change.**
-    - **Issue:** `issues/2026-11-13-a-closures-capture-borrow-lasts-to-the-bindings-scope-end-not-its-last-use.md`.
+    - **Issue:** `issues/fixed/2026-11-13-a-closures-capture-borrow-lasts-to-the-bindings-scope-end-not-its-last-use.md`.
       **S2**: a valid program is wrongly rejected, bounded by the workaround E0910 already prints (put the closure
       and its calls in a block; probe `q3c.yo` passes). Reproducer `q3.yo`. Audit row **C14**, a post-VBD known
       issue under VERDICTS-58 decision 5. v0.2.78's notes list the path.
