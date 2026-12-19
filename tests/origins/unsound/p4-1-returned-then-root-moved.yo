@@ -1,0 +1,14 @@
+// expect: E0911
+// P4-1 with #1921: `keep`'s result is typed over `F`, so it holds the closure's loan of `s`; moving `s` while the
+// result lives conflicts. Accepted, the call reads the String `take` freed.
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+take :: (fn(x : String) -> usize)(x.len());
+keep :: (fn(generic(F : Type), f : F, where(F <: (Fn() -> usize))) -> F)(f);
+main :: (fn() -> unit)({
+  s := String.from("0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz");
+  g := keep({ &s }() => s.len());
+  n := take(s);
+  println(`OUT: ${(g() + n).to_string()}`);
+});
+export(main);
