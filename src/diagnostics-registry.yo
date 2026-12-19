@@ -116,6 +116,7 @@ json :: import("std/encoding/json");
   E_CONTRACT_ON_DECLARATION,
   E_YIELDS_FORM,
   E_TRIVIAL_DROP_BOUND,
+  E_PROJECTION_BORROWS_NO_ARGUMENT,
   E_GLOBAL_ALLOCATOR_NOT_IN_ROOT,
   E_GLOBAL_ALLOCATOR_NOT_CONSTANT,
   E_GLOBAL_ALLOCATOR_NO_IMPL,
@@ -1222,6 +1223,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "arena_alloc :: (fn(generic(T : Type), v : T, where(T <: TrivialDrop)) -> T)(v);\nmain :: (fn() -> unit)({\n  _n := arena_alloc(i32(1));\n});\nexport(main);\n",
       "`ArrayList(i32)` owns a heap buffer that a broken arena would leak; an `i32` owns nothing.",
       "`ArrayList(i32)` 拥有堆缓冲区，不释放它的 arena 会泄漏；`i32` 不拥有任何东西。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_PROJECTION_BORROWS_NO_ARGUMENT,
+      "the projection borrows no argument",
+      "投影不借用任何实参",
+      "A projection call (`-> &T` / `-> &mut T`) is bound to a name, but the call borrows none of its arguments, so that binding's place has no storage to borrow from.",
+      "把返回 `&T` 或 `&mut T` 的投影调用绑定到变量时，该调用不借用任何实参，因此该变量的位置没有可借用的存储。",
+      "A projection returns a borrow of storage reached from its arguments. A call whose result origin names only a place none of the arguments carries — typically a method declared `-> &mut(T, self)` on a `&Self` receiver, with no argument whose type contains the cell the method writes (`alloc(self : &Self, v : V) -> &mut(V, self)`) — has no argument the result's borrow can be rooted at, so binding it cannot produce a place. Declare the method with a `&mut` receiver (`self : &mut Self`), so its result's origin is the receiver's own place, or return a value instead of a borrow.",
+      "投影返回对其某个实参所到达存储的借用。如果调用结果的来源只指出任何实参都不携带的位置——典型情况是接收者为 `&Self` 的方法声明了 `-> &mut(T, self)`，而参数中没有任何类型包含该方法写入的单元（`alloc(self : &Self, v : V) -> &mut(V, self)`）——那么结果的借用没有可以扎根的实参，绑定它无法产生位置。请把方法声明为 `&mut` 接收者（`self : &mut Self`），使结果的来源是接收者自己的位置，或改为返回值而不是借用。",
+      "Bump :: struct(_a : i32);\nimpl(\n  Bump,\n  alloc_a : (fn(self : &Self, v : i32) -> &mut(i32, self))({\n    &mut self._a\n  })\n);\nmain :: (fn() -> unit)({\n  mut(b) := Bump(_a : i32(0));\n  p := b.alloc_a(i32(1));\n});\nexport(main);\n",
+      "Bump :: struct(_a : i32);\nimpl(\n  Bump,\n  alloc_a : (fn(self : &mut Self, v : i32) -> &mut(i32, self))({\n    &mut self._a\n  })\n);\nmain :: (fn() -> unit)({\n  mut(b) := Bump(_a : i32(0));\n  p := b.alloc_a(i32(1));\n});\nexport(main);\n",
+      "A `&Self` receiver lends a shared borrow, which is not the storage a `&mut` result may point into; a `&mut Self` receiver supplies the place the result borrows.",
+      "`&Self` 接收者出借的是一个共享借用，不是 `&mut` 结果可以指向的存储；`&mut Self` 接收者提供结果所借用的位置。"
     )
   );
   out.push(
