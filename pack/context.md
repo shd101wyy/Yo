@@ -404,19 +404,12 @@ export(main);
   E0623; a `&Box(T)` binding takes two stars, `b.*.*.x`). The payload is
   read-only (E0919): mutate through `RefCell(T)` (`h.*.with_mut`) or
   `Rc.make_mut(&mut h)`.
-- `Box`, `Rc`, `Arc`, tuples (2 to 4) and collections implement `Display`,
-  `Debug`, `Eq`, `Ord`, `Hash` by their elements.
+- `Box`, `Rc`, `Arc`, tuples (2 to 4), collections: `Display`/`Debug`/`Eq`/`Ord`/`Hash` by element.
 - A cycle of strong handles leaks; put a `Weak` on the back edge
   (`Rc.downgrade(&h)`, `w.upgrade()`).
 - `Rc.strong_count(&h)` (`Arc.strong_count`) reads the count.
-- `Mutex(T)`, `RwLock(T)`, `WaitGroup`, `Atomic*` and other `std/sync`
-  types are move-only. Share across threads as `Arc(Mutex(T))`: each thread
-  gets an `Arc.clone(&a)` captured by value; `a.*` names the `Mutex`
-  (`a.*.with_lock(v => ...)`). `RefCell` is single-threaded; a shared
-  `Copy` counter or flag is a `Cell(T)` (`std/sync/cell`: `get()`, `set(v)`).
-- A `&` path writes nothing except through the prelude's `UnsafeCell(T)`
-  (unsafe code: `c.get()` is a `*T`); every cell is built on it, and its
-  payload holds no reference (E0909).
+- `Mutex(T)`, `RwLock(T)`, `WaitGroup`, `Atomic*` and other `std/sync` types are move-only. Share as `Arc(Mutex(T))`: clone per thread, capture by value; `a.*.with_lock(v => ...)`. `RefCell` is single-threaded; shared `Copy` state is `Cell(T)` (`get()`, `set(v)`).
+- A `&` writes only through the prelude's `UnsafeCell(T)` (unsafe: `c.get()` is `*T`); cells hold one, payload no reference (E0909).
 - `Dyn(Trait)` lives behind `Box`, `Rc` or `&`: `dyn(Box.new(v))`.
 
 ```yo
@@ -465,10 +458,8 @@ export(main);
   `Future(Result(T, E))`, read with `try(io.await(f))`. `Dyn(Future(...))` is
   E0614: keep tasks as `ArrayList(JoinHandle(T))` (`join_all`).
 - `h.await()` waits on the task's own `Io`: `Option(T)`, `.None` if aborted.
-- `Impl(Future(T))` is one concrete future: different or recursive futures
-  are boxed, `BoxFuture.new(f)`, a `BoxFuture(T)` (E0630, E0936).
-- `io.spawn_scoped(f)`: a child that may borrow its frame; await its
-  `ScopedJoinHandle(T)` before the block ends (E0938).
+- `Impl(Future(T))` is one concrete future: differing or recursive futures are boxed, `BoxFuture.new(f)` (E0630, E0936).
+- `io.spawn_scoped(f)`: a child that may borrow its frame; await its `ScopedJoinHandle(T)` before the block ends (E0938).
 - `io : Io` is a value: `main`, a `Thread` and a pool task are handed their
   thread's one. What suspends or submits takes it (`File.open`, `sleep`,
   `std/sys` operations); blocking calls (`println`) do not. Pass `io` on;
