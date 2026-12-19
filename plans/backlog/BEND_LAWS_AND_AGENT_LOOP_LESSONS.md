@@ -1,5 +1,7 @@
 # What Yo can take from Bend 2 (laws, lemmas, and the agent loop)
 
+> **Amended 2026-12-19 (maintainer; [`PROOF_KERNEL.md`](PROOF_KERNEL.md)):** the addendum of 2026-11-04, "decision: keep Z3", is reversed. Its measurements (371 queries: about 63% bit-vector, about 31% quantified array invariants) are that plan's §6. Z1 to Z5 stop, except that Z3 stays CI's oracle until K6.
+
 > **Trued 2026-11-07 (plans audit after VBD):** Trued 2026-11-07: B0, B1 and B2 slice 1 landed; B3 is subsumed by `yo context`. B4 (evals), B5 and B6 slice 1 (`par2`) are unstarted, and B6 slice 2 is dropped because user macros are deleted. Addendum: Z1 is partial (the machine-load flip issue is open), and Z2–Z4 are unstarted. AGENT_LOOP_NEXT.md is folded in here.
 
 **PROPOSED 2026-09-18 — backlog.** The keep/reject audit after studying
@@ -844,7 +846,7 @@ behind its trigger.
 | Z2 | Pin the Z3 download by sha256: one digest per host asset next to `Z3_VERSION`, checked before unpacking | days | `src/verifier/z3.yo` `_install_z3` / `z3_download_url` (~L106–L320) verifies nothing today |
 | Z3 | A solver-neutral encoding plus cvc5 as a **CI-only** consensus oracle over `tests/spec`. The encoding uses SMT-LIB 2.7 names, with option names and the model parser isolated. A disagreement fails the job loudly | 1–2 weeks | Amends [`FORMAL_VERIFICATION.md`](FORMAL_VERIFICATION.md) D2 ("Z3 only") **only as a test oracle**: Z3 stays the one user-facing solver |
 | Z4 | Satisfiability of the assumption set: check that the joint `assumed()` contracts, ghost-fn defining axioms and the `__yo_lapp`/`__yo_msof` axioms have a model, and report an inconsistent set (which would otherwise prove everything silently). Also audit that `assumed`/ghost facts cannot drive guard elision without being labeled | 1 week | The one BendTT idea worth taking: every opaque definition ships a model (`safe.ts:40-45`) |
-| Z5 | Parked. A CI `--certify` mode (cvc5 CPC certificates checked by Ethos, or by the Lean-verified Logos), or, if a target ever has no Z3 binary, an in-house bit-blaster with CaDiCaL plus an LRAT checker written in Yo for the QF_BV share | 2–4 weeks / 1–2 months | Revisit if Z3 becomes the blocker (wasm, musl, licensing). Alethe/Carcara cannot cover Yo: no bit-vectors. Same parking spot as [`THEOREM_PROVING_NEXT.md`](THEOREM_PROVING_NEXT.md) §8 |
+| Z5 | Parked. A CI `--certify` mode (cvc5 CPC certificates checked by Ethos, or by the Lean-verified Logos), or, if a target ever has no Z3 binary, an in-house bit-blaster with CaDiCaL plus an LRAT checker written in Yo for the QF_BV share | 2–4 weeks / 1–2 months | Revisit if Z3 becomes the blocker (wasm, musl, licensing). Alethe/Carcara cannot cover Yo: no bit-vectors. Same parking spot as [`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md) §8 |
 
 None of these reduces trust in `vc.yo`, which is where Yo's false proofs have
 actually come from. That trust stays with the bugged-twin fixtures and with
