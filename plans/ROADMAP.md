@@ -93,7 +93,6 @@ Six lanes, at most four at once
   Lean propositions, K5 the search passes, K6 parity and Z3 deleted). After K6,
   erase by default (erasure is a build setting, D14)
   ([`SAFE_MODE`](backlog/SAFE_MODE.md),
-  [`THEOREM_PROVING_DIRECTION`](backlog/THEOREM_PROVING_DIRECTION.md),
   [`SELF_VERIFICATION`](backlog/SELF_VERIFICATION.md)), then proved by default
   ([`PROVED_BY_DEFAULT`](backlog/PROVED_BY_DEFAULT.md): the flip when the tree is clean on the kernel path); every `for` walks ([`VERIFIED_FOR_LOOPS`](backlog/VERIFIED_FOR_LOOPS.md): ranges VF-1, then `&mut` walks, any `Iterator`, maps and sets in stage B); a proved core
   ([`PROVEN_CORE`](backlog/PROVEN_CORE.md)).

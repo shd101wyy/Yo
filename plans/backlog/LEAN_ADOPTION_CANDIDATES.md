@@ -9,7 +9,7 @@ request.** Formal verification only: Lean-the-language candidates outside
 the verifier (the Perceus reuse calculus was already studied in
 [`../archive/PERCEUS_REUSE.md`](../archive/PERCEUS_REUSE.md);
 metaprogramming and notation are out of scope) are not audited here. The
-companion audits are [`THEOREM_PROVING_NEXT.md`](THEOREM_PROVING_NEXT.md)
+companion audits are [`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md)
 (the adoptees' home) and
 [`K_FRAMEWORK_ENGINEERING_LESSONS.md`](K_FRAMEWORK_ENGINEERING_LESSONS.md)
 (the same shape for the K ecosystem);
@@ -365,7 +365,7 @@ verdicts per pin, ghost erasure, the verifiable-subset discipline, and
 ## 7. References
 
 - In-tree:
-  [`THEOREM_PROVING_NEXT.md`](THEOREM_PROVING_NEXT.md) (T1–T4, §8
+  [`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md) (T1–T4, §8
   certificates, §9 binding non-goals),
   [`K_FRAMEWORK_ENGINEERING_LESSONS.md`](K_FRAMEWORK_ENGINEERING_LESSONS.md)
   (L1/L4 the shared report surface, L7 the daemon rejection, L8 pinning),

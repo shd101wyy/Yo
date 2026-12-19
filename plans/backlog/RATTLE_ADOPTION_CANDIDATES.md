@@ -22,11 +22,12 @@ root; `GUIDE.md`, `REFERENCE.md`, `BY_HAND.md`, `THREAT_MODEL.md` and `THREAT_MO
 `derivation/README.md` and `proof-terms/README.md` are in `rattle/compiler/proving/`; `overview.md`,
 `soundness-record.md`, `soundness-ledger.md` and `primer-tactics.md` are in `antt/docs/`. A Yo line number counts
 at `e32583c442`, except in the three files §8 corrects, where it counts after this document's own insertions (and before the
-two-line amendment of 2026-12-19 that [`PROOF_KERNEL.md`](PROOF_KERNEL.md) put at the head of each), and
+two-line note of 2026-12-19 that [`PROOF_KERNEL.md`](PROOF_KERNEL.md) put at the head of each; TPD was archived
+that day and is linked where it now is), and
 in what the second audit wrote (§13, §14, RA17 and the paragraphs that name it), where it counts at `429ffd0717`. FV
 is
 [`FORMAL_VERIFICATION.md`](FORMAL_VERIFICATION.md), DoV [`DEFAULT_ON_VERIFICATION.md`](DEFAULT_ON_VERIFICATION.md),
-TPD [`THEOREM_PROVING_DIRECTION.md`](THEOREM_PROVING_DIRECTION.md), SV
+TPD [`THEOREM_PROVING_DIRECTION.md`](../archive/THEOREM_PROVING_DIRECTION.md), SV
 [`SELF_VERIFICATION.md`](SELF_VERIFICATION.md), V104 [`VERDICTS-104.md`](../verdicts/VERDICTS-104.md), and the
 manual `docs/en-US/FORMAL_VERIFICATION.md`. DA1–DA7 are the Dafny catalogue's candidates, AV1–AV11 the
 Aeneas/Verus one's and LE1–LE8 the Lean one's.
@@ -34,8 +35,8 @@ Aeneas/Verus one's and LE1–LE8 the Lean one's.
 Companions, which this document builds on and does not repeat: [`SELF_VERIFICATION.md`](SELF_VERIFICATION.md)
 (the mutation gate, the distrust lane, the claim rules), [`FORMAL_VERIFICATION.md`](FORMAL_VERIFICATION.md)
 (D2, D6, D7, D12; the planned mutation gate), [`DEFAULT_ON_VERIFICATION.md`](DEFAULT_ON_VERIFICATION.md)
-(D6, D7, D11a, D14, D15), [`THEOREM_PROVING_DIRECTION.md`](THEOREM_PROVING_DIRECTION.md) (the non-goals; lemma
-scoping), [`THEOREM_PROVING_NEXT.md`](THEOREM_PROVING_NEXT.md) (T1, T4a),
+(D6, D7, D11a, D14, D15), [`THEOREM_PROVING_DIRECTION.md`](../archive/THEOREM_PROVING_DIRECTION.md) (the non-goals; lemma
+scoping), [`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md) (T1, T4a),
 [`PROVEN_CORE.md`](PROVEN_CORE.md) (the proved core the output is checked against),
 [`SPEC_AND_PROOF.md`](../reference/SPEC_AND_PROOF.md) (§3.3, trait laws),
 [`DEPENDENT_TYPES_POSITION.md`](../reference/DEPENDENT_TYPES_POSITION.md) (why no proof assistant),
@@ -798,7 +799,7 @@ weight.
 **What Yo keeps from that road.** (a) The boundary: `encode.yo` writes standard SMT-LIB 2, so cvc5 as a CI
 oracle (FV D2) and any later solver stand behind 846 lines. (b) The parked certificate checker, "Z3 proof logs +
 a small independent checker, itself written and verified in Yo"
-([`THEOREM_PROVING_NEXT.md`](THEOREM_PROVING_NEXT.md) `:306`), now has a precedent for its shape in
+([`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md) `:306`), now has a precedent for its shape in
 `antt/lib/solver`: a solver written in the language, "proved sound once", and run by the checker
 (`antt/lib/README.md:232` D). (c) RA17, the integers. (d) RA1 to RA4: a threat model and counted nets are what
 Rattle has around its prover and Yo lacks around Z3.
@@ -1010,7 +1011,7 @@ lines had rejected a proof assistant by a count of lines on trust; §13 Q1 repla
   cited: `antt/docs/primer-tactics.md`, `kernel/judge.md`, `native-extensions.md`, `parallelism.md`,
   `soundness-record.md`, `antt/lib/README.md`, the READMEs of `rattle/library/core` and `std` and of the three
   examples. Yo: V104, DoV §2.4, [`PROVED_BY_DEFAULT.md`](PROVED_BY_DEFAULT.md), TPD whole,
-  [`THEOREM_PROVING_NEXT.md`](THEOREM_PROVING_NEXT.md), [`PROVEN_CORE.md`](PROVEN_CORE.md),
+  [`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md), [`PROVEN_CORE.md`](PROVEN_CORE.md),
   [`DEPENDENT_TYPES_POSITION.md`](../reference/DEPENDENT_TYPES_POSITION.md), `docs/en-US/CTFE.md`,
   `docs/en-US/CAPABILITIES.md`, `src/verifier/encode.yo` and `z3.yo`.
 - How the M figures were made. Sizes: `find` and `wc -l` over the clone, physical lines, files under `tests/`

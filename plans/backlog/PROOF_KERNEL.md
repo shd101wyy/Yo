@@ -23,7 +23,7 @@ this document, *Estimate* a figure nobody has measured, *Judgment* an assessment
 | K-D2 | **Z3 leaves the product now (K0).** No build fetches or calls a solver. Every clause that can run is asserted at run time, in every build. Z3 stays in CI as the oracle over `tests/spec` until K6, and is then deleted |
 | K-D3 | **A proof about a Yo program is written in Yo.** `requires`, `ensures`, `invariant`, `decreases`, `logic`, `lemma`, `law` and `ghost(...)` stay. The Lean proposition an obligation becomes and the Lean term that proves it are compiler output, as SMT-LIB is today |
 | K-D4 | **Mathlib is checked, not translated.** Yo's kernel checks Lean's own export of Mathlib, so a statement means what it means in Lean. New mathematics is written in Lean and elaborated by Lean, which is not trusted for it, because the kernel checks every term |
-| K-D5 | **No tactic language and no dependent types in Yo.** Dependent types are in the kernel's term language, not in Yo's type system ([`DEPENDENT_TYPES_POSITION.md`](../reference/DEPENDENT_TYPES_POSITION.md) stands). The search that finds a proof is a closed set of passes ([`THEOREM_PROVING_DIRECTION.md`](THEOREM_PROVING_DIRECTION.md) §5's test for a tactic stands) |
+| K-D5 | **No tactic language and no dependent types in Yo.** Dependent types are in the kernel's term language, not in Yo's type system ([`DEPENDENT_TYPES_POSITION.md`](../reference/DEPENDENT_TYPES_POSITION.md) stands). The search that finds a proof is a closed set of passes, and §9's test for a tactic stands |
 | K-D6 | **A clause means what it does when it runs.** Machine integers keep their exact, wrapping meaning (FORMAL_VERIFICATION D6 stands). The kernel path models them as Lean's bit-vectors, and as integers modulo 2^w where arithmetic decides the goal |
 
 K-D6 corrects two answers given to the maintainer on 2026-12-19, which said that mathematical integers in a
@@ -34,11 +34,11 @@ proof has to be about that same meaning. The freeze at v0.2.94 owes this plan no
 
 | Standing decision | Where | Now |
 | --- | --- | --- |
-| "A self-hosted prover stays a non-goal" | [`THEOREM_PROVING_DIRECTION.md`](THEOREM_PROVING_DIRECTION.md) §5; `plans/ROADMAP.md`, Non-goals | reversed by K-D1 |
+| "A self-hosted prover stays a non-goal" | [`THEOREM_PROVING_DIRECTION.md`](../archive/THEOREM_PROVING_DIRECTION.md) §5 (archived with this decision; §9 has what carries over); `plans/ROADMAP.md`, Non-goals | reversed by K-D1 |
 | "Z3 only" | [`FORMAL_VERIFICATION.md`](FORMAL_VERIFICATION.md) D2 | Z3 is a CI oracle until K6, then gone |
 | "The solver must run wherever `yo` runs" | DEFAULT_ON_VERIFICATION D9 | superseded by K-D2: no solver runs where `yo` runs |
 | "keep Z3" (2026-11-04) | [`BEND_LAWS_AND_AGENT_LOOP_LESSONS.md`](BEND_LAWS_AND_AGENT_LOOP_LESSONS.md), addendum | reversed |
-| Tier 4, "a proof engine inside Yo", is "never" | [`THEOREM_PROVING_NEXT.md`](THEOREM_PROVING_NEXT.md) | reversed |
+| Tier 4, "a proof engine inside Yo", is "never" | [`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md) (archived with this decision) | reversed |
 | "`yo verify` with the pinned Z3 stays the only proof path a Yo author uses" | [`PROVEN_CORE.md`](PROVEN_CORE.md) V4 | the path becomes the kernel's; PROVEN_CORE's "contracts read as Lean propositions over Core" is K4's target |
 | Erase by default at v0.4.0; proved by default at about v0.6.0 | DEFAULT_ON_VERIFICATION S6b, D15; [`PROVED_BY_DEFAULT.md`](PROVED_BY_DEFAULT.md) S7 | both wait for K6; D15's rule stands, with the kernel path in the solver's place |
 | The default mode's overhead is profiled and optimized | DEFAULT_ON_VERIFICATION §4 G3, D16 | dropped: no build runs a solver |
@@ -145,7 +145,7 @@ loops, not by Z3: Rattle, whose proofs a kernel checks, makes its authors write 
 | Termination | required of `logic` and `lemma`; a function is proved partially correct | nothing |
 | Solver knobs | | `--rlimit`, the 20× retry, `:pattern` triggers and the `unknown` reasons go with Z3; a pass has a step limit, and names it |
 | A failed proof | the obligation's id and place | a counter-example only where a pass finds one (the SAT and arithmetic passes do); otherwise the open goal and its facts, in the form [`RATTLE_ADOPTION_CANDIDATES.md`](RATTLE_ADOPTION_CANDIDATES.md) RA6 proposes |
-| Proof steps | `ghost(lemma(...))` | `assert_by` and `calc` (THEOREM_PROVING_DIRECTION E2, T3) are needed sooner: the search is weaker than Z3, so an author splits a goal more often |
+| Proof steps | `ghost(lemma(...))` | `assert_by` and `calc` (§9) are needed sooner: the search is weaker than Z3, so an author splits a goal more often |
 | Erasing a proved check | | none until K6: every check stays in the binary |
 
 ## 5. Steps
@@ -236,3 +236,43 @@ search aid is reopened, with the kernel still the judge.
    pinned Mathlib commit and cached by its hash; nothing in `yo build` depends on it.
 5. **Does the search write terms directly, or certificates that a small trusted step turns into terms?**
    *Recommendation:* terms. A second trusted translator is what K-D1 exists to avoid.
+
+## 9. What carries over from the two retired plans
+
+[`THEOREM_PROVING_DIRECTION.md`](../archive/THEOREM_PROVING_DIRECTION.md) (the ranked path of 2026-11-04) and
+[`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md) (the tier model of 2026-10-08) were written for
+Z3 and are archived with this decision. Their items, each with what becomes of it:
+
+| Item | From | Under the kernel |
+| --- | --- | --- |
+| E1: `assert` assumes what it proved | the direction's item 1 | landed (#1764); stays |
+| E2: `assert_by(P, { … })`, a scoped proof whose facts are dropped except `P` | item 4 | stays, and is wanted at K5: it is how an author hands the search a smaller goal |
+| E7 `assert_forall`; T3 `calc`, a chain in which each link is its own obligation | item 7; the tier plan's §5 | stay |
+| T2-lite: induction tried for a lemma before giving up, with the `requires` that name the recursive function reverted into the schema | item 6; the tier plan's §4 | stays, as a search pass |
+| T1: lemmas shipped in `std/spec/` for the collections' frame and update facts | the tier plan's §3 | stays, and does not depend on the prover. After K3, Lean core and Mathlib supply many of them through §8's question 3 |
+| Lemma scoping: an explicit opt-in per function or module, and one curated default group | item 3; [`RATTLE_ADOPTION_CANDIDATES.md`](RATTLE_ADOPTION_CANDIDATES.md) RA5 | stays: it is the lemma set a rewriting or instantiation pass may use |
+| B4: the evals corpus, before any automation is tuned | item 2; [`BEND_LAWS_AND_AGENT_LOOP_LESSONS.md`](BEND_LAWS_AND_AGENT_LOOP_LESSONS.md) | stays, and measures what §7 fears: more attempts per proof |
+| E3: an integer-lifted assertion | item 5; RATTLE RA17 | decided again at K5. With K-D6 the arithmetic pass already reads a wrap as a remainder; a spec-level integer may still be wanted for nonlinear facts |
+| T4 (trigger observability), F4 (named assumptions for unsat cores), the `rlimit` measures | item 3; the tier plan's §6 | stop with Z3. Their purpose survives in another form: a proof term names every lemma instance it used |
+| Lean export behind a trigger; an external audit oracle | item 9; the tier plan's §8 | absorbed by K4: an obligation is a Lean proposition |
+| Proof certificates checked by a checker written in Yo | the tier plan's §8 | absorbed by K-D1 |
+| Verified unsafe std: `ArrayList`'s raw-buffer bodies proved | the tier plan's §8 | parked as before |
+
+**The non-goals they held.** Three stand:
+
+- **A tactic language inside Yo.** The test is the direction's: "a mechanism is a tactic if it exposes a proof
+  state, has proof-step combinators, or lets users define proof procedures. A choice from a closed set of
+  whole-obligation passes is an annotation." K5's passes and the proof steps above pass it. Why3-style
+  transformations and Meta-F\* fail it.
+- **A second prover for an author to learn.** The kernel path is the one prover; CI's Z3 is an oracle until K6
+  and nobody writes for it.
+- **Mandatory termination** for a function that runs (FORMAL_VERIFICATION D12).
+
+Four are reversed or reopened: a self-hosted prover (K-D1); Mathlib (K-D4: checked, and a source of lemmas after
+K3); importing a theorem proved outside the compilation (§8's question 3, where the kernel checks what is
+imported, which is the condition the tier plan set for it); and compiler-trusting decision procedures, which
+§8's question 2 weighs for bit-vectors.
+
+**What the archive keeps that this plan does not repeat:** the direction's §3, the evaluations of models writing
+proofs in Dafny, Verus and Lean, and its table of low-level languages with prover support; the tier plan's §2,
+the measured baseline of the lemma layer.
