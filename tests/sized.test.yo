@@ -126,8 +126,26 @@ test("a blanket over a Type binder covers the sized types only", {
   n := i32(5);
   assert(n.co() == i32(1), "the blanket covers i32");
   // `[i32]` has its own `_CoMark` impl beside the Type blanket (module
-  // level: no overlap error). The overlap row for a `?Sized` blanket waits on
-  // issues/2026-11-11-a-generic-blanket-impl-does-not-overlap-an-impl-on-an-array-or-slice.md.
+  // level: no overlap error).
+});
+
+test("a ?Sized blanket overlaps a concrete impl on [T] or Array(T, N)", {
+  // A concrete impl on a receiver whose id was empty before registered
+  // nothing, so the overlap went unreported
+  // (issues/fixed/2026-11-11-a-generic-blanket-impl-does-not-overlap-an-impl-on-an-array-or-slice.md).
+  comptime_expect_error(
+    impl([i32], _CoAll(co_all : (fn(self : &Self) -> i32)(i32(4)))),
+    "already implemented"
+  );
+  comptime_expect_error(
+    impl(Array(i32, 2), _CoAll(co_all : (fn(self : &Self) -> i32)(i32(4)))),
+    "already implemented"
+  );
+  // A sized blanket covers a sized array: `Array(i32, 2)` is a sized type.
+  comptime_expect_error(
+    impl(Array(i32, 2), _CoMark(co : (fn(self : &Self) -> i32)(i32(4)))),
+    "already implemented"
+  );
 });
 
 // A method call on a `&[T]` finds the slice's own impl: `[T]` registers its

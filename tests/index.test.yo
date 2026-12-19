@@ -1516,3 +1516,33 @@ test("Index: a nested read through generic impls whose Output has a phantom para
   ou := _IxPOuter(u8)(inner : _IxPBag(u8)(v : i32(4)));
   assert(ou(u8(1))(u8(2)) == i32(4), "nested read at u8");
 });
+
+// A generic impl on `[T]` whose result is `&Self.Output` (a borrow of the
+// element): the method type must specialize `T` to the receiver's element
+// type. `type_contains_some_type_for_codegen_param` had no SliceT/Reference
+// arm, so the method was not deferred; its body ran at definition time
+// against the abstract `T` and the hidden-type stamping pinned the result `T`
+// with a resolution `substitute` does not adopt
+// (issues/fixed/2026-12-02-a-generic-index-impl-on-a-slice-types-the-element-as-the-impls-type-parameter.md).
+_IxRefTrait :: (fn(comptime(I) : Type) -> comptime(Trait))(
+  trait(Output : ?Sized, index : (fn(self : &Self, i : I) -> &Self.Output))
+);
+impl(
+  generic(T : Type),
+  [T],
+  _IxRefTrait(i64)(
+    Output : T,
+    index : (fn(self : &Self, idx : i64) -> &Self.Output)({
+      p := unsafe(__yo_slice_ptr(self));
+      unsafe(__yo_ptr_add(&p, usize(idx)))
+    })
+  )
+);
+_IxRefPick :: (fn(bs : &[i32], i : i64) -> i32)({
+  (a : i32) = bs(i);
+  a
+});
+test("Index: a generic impl on [T] types the element as the receiver's T", {
+  arr := [i32(1), i32(2), i32(3)];
+  assert(_IxRefPick(unsize(&arr), i64(1)) == i32(2), "reads through the generic slice impl");
+});
