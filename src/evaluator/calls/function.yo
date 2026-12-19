@@ -12446,6 +12446,7 @@ _wall_value_slot_outside_container :: (
   fn(
     w_slot : &TypeValue,
     w_names : &ArrayList(String),
+    callee_origins : &SharedList(String),
     op_args : &ArrayList(AstExpr),
     slots : &SharedList(TypeValue),
     wi : usize,
@@ -12456,8 +12457,9 @@ _wall_value_slot_outside_container :: (
   // Only a GROUND container: its spelled origins name runtime bindings of
   // this body or of an enclosing one (`st : Stack(&(String, x))`). A
   // container over the enclosing generic body's own origin parameters
-  // (`s : &mut Option(&(Rc(X), p))` in a generic body) is checked by the
-  // existing E0923 subset rules.
+  // (`s : &mut Option(&(Rc(X), p))` in a generic body), or over the callee's
+  // own origin binder (`_store(generic(r : Origin), dst : &mut Option(&(T,
+  // r)), v : &(T, r))`), is checked by the existing E0923/E0911 rules.
   fbl := match(
     &ctx.is_evaluating_function_body_or_async_block,
     .Some(fb) => match(&fb.func_type, .Some(Rc(.Func({ meta : wm }))) => Rc.clone(wm.*.*.forall_labels), _ => no_labels()),
@@ -12467,7 +12469,15 @@ _wall_value_slot_outside_container :: (
   (wi0 : usize) = usize(0);
   while(wi0 < w_names.len(), {
     wn := w_names(wi0).clone();
-    if(!fbl.*.items.contains(&wn), {
+    (in_callee : bool) = false;
+    (coi : usize) = usize(0);
+    while(coi < callee_origins.len(), {
+      if(match(callee_origins.get_cloned(coi), .Some(on) => (on == wn), .None => false), {
+        in_callee = true;
+      });
+      coi = (coi + usize(1));
+    });
+    if(!fbl.*.items.contains(&wn) && !in_callee, {
       if(match(get_variables_from_env(env, &wn).last().cloned(), .Some(wv) => (!wv.*.is_compile_time_only() && !wv.*.is_module_level()), .None => true), {
         ground = true;
       });
@@ -12887,7 +12897,16 @@ lend_through :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalContext) -> 
             // pointee names, and the callee may still store through them.
             (spelled : bool) = (w_names.len() > usize(0));
             if(spelled, {
-              try(_wall_value_slot_outside_container(&w_slot, &w_names, &op_args, &slots, wi, env, ctx));
+              callee_origins := match(
+                _lend_through_fn_type(call, env, ctx),
+                .Some(ol_ft) => match(
+                  &ol_ft,
+                  Rc(.Func({ meta : ol_m })) => match(&ol_m.*.*.origin_labels, .Some(ol) => Rc.clone(ol), .None => no_labels()),
+                  _ => no_labels()
+                ),
+                .None => no_labels()
+              );
+              try(_wall_value_slot_outside_container(&w_slot, &w_names, &callee_origins, &op_args, &slots, wi, env, ctx));
             });
             if(unfixed || (spelled || w_holder_is_param), {
               w_pointees := ArrayList(TypeValue).new();
