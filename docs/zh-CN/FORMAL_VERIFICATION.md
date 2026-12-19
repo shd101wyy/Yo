@@ -1006,6 +1006,23 @@ divide_bugged :: (fn(x : i32, y : i32) -> (r : i32))(x / y);
     fn@src/math.yo:7/divisor-nonzero@8:78: REFUTED  counter-example: x = #x00000001, y = #x00000000
 ```
 
+同一规则也覆盖调用的 `requires`。没有契约的函数不会因为一个它未能证明的部分操作而被拒绝——运行期检查会保留，报告给出能证明它的 `requires`——而调用的 `requires` 由被调函数的入口断言在运行期检查，因此同样保留。下面的 `drop_at` 调用 `ArrayList.remove`（其 `requires` 为 `idx < self.len()`）却没有声明该定义域；报告会保留被调函数的入口断言，并用调用方自己的名字写出该子句，而如果 `drop_at` 写了契约，该反驳就是失败：
+
+```yo
+{ ArrayList } :: import("std/collections/array-list");
+
+drop_at :: (fn(xs : &mut ArrayList(i32), i : usize) -> unit)({
+  _ := xs.remove(i);
+});
+```
+
+```text
+  ok       fn@src/math.yo:7 [verify+] — 0 obligation(s) proved; 1 guard(s) kept for a refuted domain
+    fn@src/math.yo:7/requires#0: REFUTED  counter-example: i = #xffffffffffffffff (guard kept at run time in the callee; state the domain with requires(i < xs.len()))
+```
+
+该子句必须是真正的被调函数在入口检查的。无法运行的 `requires`（调用了 `logic` 函数，或属于 `lemma`）没有入口断言可保留，未证明时仍然失败（D17）；报告为保留守卫的是可运行的那一类。
+
 ### 由证明移除的检查：`--proved-checks`
 
 安全模式会给每个定长数组下标、整数除法和移位加上运行期守卫，每条能在运行期执行的

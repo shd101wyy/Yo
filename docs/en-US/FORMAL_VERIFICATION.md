@@ -1354,6 +1354,33 @@ refuted automatic obligation there fails. Give `divide_bugged` a
     fn@src/math.yo:7/divisor-nonzero@8:78: REFUTED  counter-example: x = #x00000001, y = #x00000000
 ```
 
+The same rule covers a call's `requires`. A function with no contract is not
+refused for a partial operation it does not prove — the run-time check is kept
+and the report names the `requires` that would prove it — and a call's
+`requires` is checked at run time by the callee's entry assert, so it is kept
+the same way. `drop_at` below calls `ArrayList.remove`, which requires
+`idx < self.len()`, without stating the domain; the report keeps the callee's
+entry assert and names the clause in the caller's own names, while a contract
+on `drop_at` makes the refutation a failure:
+
+```yo
+{ ArrayList } :: import("std/collections/array-list");
+
+drop_at :: (fn(xs : &mut ArrayList(i32), i : usize) -> unit)({
+  _ := xs.remove(i);
+});
+```
+
+```text
+  ok       fn@src/math.yo:7 [verify+] — 0 obligation(s) proved; 1 guard(s) kept for a refuted domain
+    fn@src/math.yo:7/requires#0: REFUTED  counter-example: i = #xffffffffffffffff (guard kept at run time in the callee; state the domain with requires(i < xs.len()))
+```
+
+The clause must be one the callee actually checks at entry. A `requires` that
+cannot run (one that calls a `logic` function, or a lemma's) has no entry
+assert to keep and still fails unless proved (D17); only the clause, not the
+check, is reported as a kept guard.
+
 ### Checks a proof removes: `--proved-checks`
 
 Safe mode puts a runtime guard on every fixed-array subscript, integer

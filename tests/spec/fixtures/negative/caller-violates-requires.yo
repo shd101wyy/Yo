@@ -1,17 +1,20 @@
 // V3 negative fixture (plans/backlog/FORMAL_VERIFICATION.md task 8).
 //
 // The CALLER-side obligation: `recip_bugged` calls the contracted
-// `safe_div` without establishing `y != 0` — the callee's `requires`
-// must be PROVED at the call site under the caller's path condition,
-// and nothing constrains d, so it REFUTES with d = 0. Note the file is
-// deliberately MIXED: `safe_div` itself verifies fine (its own ensures
-// proves under its own requires); only the caller fails — modular
-// verification means one bad caller does not poison the callee. The
-// correct twin is `recip_ok` in tests/spec/verify-straight-line.test.yo
-// (requires(d > 0), discharges the callee requires, proves).
+// `safe_div` without establishing `y != 0`. It has no contract, so D6
+// widened keeps the callee's entry assert and reports the refuted call as a
+// kept guard (`ok`), naming requires(d != i32(0)); its contracted twin
+// `recip_bugged_contracted` still REFUTES with d = 0. `safe_div` itself
+// verifies fine (its own ensures proves under its own requires) — modular
+// verification means one bad caller does not poison the callee. The correct
+// twin is `recip_ok` in tests/spec/verify-straight-line.test.yo.
 
 safe_div :: (fn(x : i32, y : i32, requires(y != i32(0)), ensures(r == (x / y))) -> (r : i32))(
   x / y
 );
 
 recip_bugged :: (fn(d : i32) -> (r : i32))(safe_div(i32(1), d));
+
+// A function with a contract said what callers may pass, so the call's
+// refuted `requires` fails it (D6).
+recip_bugged_contracted :: (fn(d : i32, ensures(true)) -> (r : i32))(safe_div(i32(1), d));

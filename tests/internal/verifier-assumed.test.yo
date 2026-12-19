@@ -249,7 +249,7 @@ test("an assumed fn reports assumed and its caller proves through the assumed co
   );
 });
 
-test("an assumed callee's requires still gates callers (the body is skipped, never the call-site obligation)", {
+test("an assumed callee's requires still gates callers: no contract keeps the entry assert, a contract refutes", {
   if(!_have_z3(), {
     return(());
   });
@@ -263,9 +263,26 @@ test("an assumed callee's requires still gates callers (the body is skipped, nev
     `assumed_pos must report assumed (not walked, not refuted), got: [${_reports_dump(&reports)}]`
   );
   assert(
-    _count_outcome(&reports, String.from("refuted")) == usize(1),
-    `bad_caller must refute the undischarged requires, got: [${_reports_dump(&reports)}]`
+    _count_outcome(&reports, String.from("ok")) == usize(1),
+    `bad_caller has no contract, so its refuted requires keeps the entry assert and is ok, got: [${_reports_dump(&reports)}]`
   );
+  assert(
+    _count_outcome(&reports, String.from("refuted")) == usize(1),
+    `contracted_bad_caller must refute the undischarged requires, got: [${_reports_dump(&reports)}]`
+  );
+  // The contract-less caller: the refuted requires is a kept guard naming the
+  // clause in the caller's names (D6 widened).
+  (mut guarded_hint : String) = String.new();
+  for(&reports, rp => {
+    for(&rp.obligations, obl => {
+      if(obl.guarded, {
+        match(&obl.requires_hint, .Some(h) => {
+          guarded_hint = h.clone();
+        }, .None => ());
+      });
+    });
+  });
+  assert(guarded_hint == "x > i32(0)", `bad_caller's kept requires must name 'x > i32(0)', got '${guarded_hint}'`);
   rp := _first_refuted_with(&reports, String.from("requires#"), String.from("x = "));
   assert(rp.outcome == "refuted", `the counter-example must name the caller's x`);
 });

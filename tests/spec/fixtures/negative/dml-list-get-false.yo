@@ -1,7 +1,9 @@
-// The bugged twin of valid/dml-list-get.yo: `bad` violates `get`'s
-// requires (index 3 into a list of unknown length), and `bad_sum` reads
-// index 1 with only `len() >= 1` known — the index-in-bounds obligation
-// refutes with a one-element model.
+// The bugged twin of valid/dml-list-get.yo: `bad` violates `get`'s requires
+// (index 3 into a list of unknown length) — with no contract of its own, D6
+// widened keeps `get`'s entry assert and reports the refuted call as a kept
+// guard (`ok`), while its contracted twin `bad_contracted` refutes.
+// `bad_sum`, which writes `requires`, reads index 1 with only `len() >= 1`
+// known — the index-in-bounds obligation refutes with a one-element model.
 { ArrayList } :: import("std/collections/array-list");
 
 get :: (fn(xs : &ArrayList(i32), i : usize, requires(i < xs.len())) -> (r : i32))(xs(i));
@@ -9,3 +11,7 @@ get :: (fn(xs : &ArrayList(i32), i : usize, requires(i < xs.len())) -> (r : i32)
 bad :: (fn(xs : &ArrayList(i32)) -> (r : i32))(get(xs, usize(3)));
 
 bad_sum :: (fn(xs : &ArrayList(i32), requires(xs.len() >= usize(1))) -> (r : i32))(xs(usize(0)) + xs(usize(1)));
+
+// A function with a contract said what callers may pass, so the call's
+// refuted `requires` fails it (D6).
+bad_contracted :: (fn(xs : &ArrayList(i32), ensures(true)) -> (r : i32))(get(xs, usize(3)));
