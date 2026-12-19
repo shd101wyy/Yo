@@ -103,11 +103,11 @@ its needle (`src/evaluator/calls/function.yo`, `x_needle`).
 
 ## Resolution
 
-Open. The direct-lend spelling is walled (E0909); the local-variable (`r := &y; b.put(r)`) and helper-result (`b.put(pick(&y))`) spellings are the open part the wall must cover for every reference argument, not only a direct lend. C1's union rule replaces the wall.
+Open. The direct-lend spelling is walled (E0909); the local-variable (`r := &y; b.put(r)`), helper-result (`b.put(pick(&y))`) and capture-list borrow (`ry : &y` stored through a captured `&mut`) spellings are now walled on the argument's origin (E0909, outside the declared union; the same origin inside the union is accepted). C1's union rule replaces the wall.
 
 ## Tests
 
 `tests/origins/unsound/generic-value-slot-spelled-two-mut-pushes.yo` (`expect: E0911`), its positive twin
 `-pos.yo` (the holder scoped to the inner block, ASan-clean), and
 `tests/origins/unsound/generic-value-slot-spelled-store-outside-union.yo` (`expect: E0909`) with its `-pos.yo`
-twin (the union `(x, y)`). The local-variable and helper-result spellings: `generic-value-slot-spelled-store-outside-union-via-local.yo`, `-via-helper.yo` (E0909) and `generic-value-slot-spelled-two-mut-pushes-via-local.yo`, `-via-helper.yo` (E0911), each with its `-pos.yo` twin; `generic-value-slot-spelled-static-arg.yo` (`expect: accept`).
+twin (the union `(x, y)`). The local-variable and helper-result spellings: `generic-value-slot-spelled-store-outside-union-via-local.yo`, `-via-helper.yo` (E0909) and `generic-value-slot-spelled-two-mut-pushes-via-local.yo`, `-via-helper.yo` (E0911), each with its `-pos.yo` twin; `generic-value-slot-spelled-static-arg.yo` (`expect: accept`); `generic-value-slot-spelled-closure-capture-outside-union.yo` (E0909) with `generic-value-slot-spelled-closure-capture-in-union.yo` (accept).

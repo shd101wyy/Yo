@@ -90,8 +90,8 @@ raises E0909 with the N2c text naming the minted slot, the container's declared 
 
 ## Resolution
 
-Open. The direct-lend spelling is walled (E0909); the local-variable (`r := &y; s.push(r)`) and helper-result (`s.push(pick(&y))`) spellings and the per-call closure parameter are the open part the wall must cover for every reference argument, not only a direct lend. C1's union rule replaces the wall.
+Open. The direct-lend spelling is walled (E0909); the local-variable (`r := &y; s.push(r)`), helper-result (`s.push(pick(&y))`) and capture-list borrow (`ry : &y` stored through the captured `s`) spellings are now also walled on the argument's origin (E0909), and the capture-list borrow's outer place is accepted when the container's union names it; the per-call closure parameter (`v : &String`) itself is the remaining open part (E0909 by the wall, C1's union rule replaces the wall).
 
 ## Tests
 
-`tests/origins/unsound/generic-value-slot-spelled-closure-param-into-capture.yo` (`expect: E0909`) and its positive twin `-pos.yo` (the closure stores the captured `rx : &x` inside `st`'s union; ASan-clean). The new spellings: `generic-value-slot-spelled-store-outside-union-via-local.yo` / `-via-helper.yo` (E0909) with their `-pos.yo` twins (`(x, y)` union accepts them), `generic-value-slot-spelled-two-mut-pushes-via-local.yo` / `-via-helper.yo` (E0911) with their `-pos.yo` twins, and `generic-value-slot-spelled-static-arg.yo` (`expect: accept`).
+`tests/origins/unsound/generic-value-slot-spelled-closure-param-into-capture.yo` (`expect: E0909`) and its positive twin `-pos.yo` (the closure stores the captured `rx : &x` inside `st`'s union; ASan-clean). The new spellings: `generic-value-slot-spelled-store-outside-union-via-local.yo` / `-via-helper.yo` (E0909) with their `-pos.yo` twins (`(x, y)` union accepts them), `generic-value-slot-spelled-two-mut-pushes-via-local.yo` / `-via-helper.yo` (E0911) with their `-pos.yo` twins, `generic-value-slot-spelled-static-arg.yo` (`expect: accept`), and for capture-list borrows `generic-value-slot-spelled-closure-capture-outside-union.yo` (E0909) with `generic-value-slot-spelled-closure-capture-in-union.yo` (accept).
