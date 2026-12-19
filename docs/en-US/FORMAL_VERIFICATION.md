@@ -945,10 +945,10 @@ A proof that has no run-time check to fall back to must succeed:
 - an impl's contract against its trait's (the `impl-variance@` report): no
   run-time check compares them;
 - a coroutine's `yields` or `completes` clause that cannot run: no check is
-  spliced at its sites. The command that proves the coroutine's module
-  proves such a clause at its sites; in a module no command proves (a
-  dependency), it is its consumers' assumption. An `accepts` clause that
-  cannot run is E0948.
+  spliced at its sites. Such a clause is accepted only in a module the
+  command proves, which fails unless the verifier proves it at every site;
+  in a module no command proves (a test file under `yo test`, a dependency)
+  it is E0948, as an `accepts` clause that cannot run is anywhere.
 
 Each fails the run when it is not `ok`: `unproven`, `infeasible`,
 `solver-error`, or a body the walk cannot enter (`subset-error`). A function whose body the
