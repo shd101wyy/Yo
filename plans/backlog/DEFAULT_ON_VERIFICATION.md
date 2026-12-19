@@ -268,6 +268,11 @@ a function that carries no contract. The two answers considered:
 - The kept guards are what the per-site report of
   [`PROVEN_CORE.md`](PROVEN_CORE.md) §8 item 4 lists, and the strict pragma is how a
   module claims it has none.
+- A function with no contract is not refused for a partial operation it does not
+  prove — the run-time check is kept and the report names the `requires` that would
+  prove it; the same holds for a call's `requires`, whose check is the callee's entry
+  assert. A `requires` that cannot run (D17) has no entry assert to keep and still
+  fails.
 - *Added by D13 (2026-12-09):* the strict column has two more failing rows. An
   `assumed()` function fails there, and so does a body the walk cannot enter, with a
   contract or without one. Before, only `yo verify --strict` failed them, and that flag

@@ -9,8 +9,7 @@ with a solver and accepted on one without. Found by the GLM-5.4 delta review's p
 flip (DEFAULT_ON_VERIFICATION S6a) and its D6 rule.
 
 - Filed: 2026-12-19, by the `v91-s6a` lane, from the delta review's probes on the head `58451f6d9a` (`bin/yo-m5`).
-- Status: OPEN. Not fixed in S6a; the code fix is a fresh lane stacked on S6a's head. Not written into the manual
-  (the fix lands in this release).
+- Status: FIXED (v0.2.91, `v0291/aorte` on S6a), see Fix below.
 
 ## Reproducer
 
@@ -54,8 +53,16 @@ d.site.is_some()` (`src/verifier/driver.yo:1649`, `1662`), so a refuted call `re
 and fails the run as a plain refutation, though an index read whose own guard keeps at run time passes.
 45 language test files call these methods, all under `yo test`'s `--no-verify`, so no gate showed it.
 
-## Fix (not in S6a)
+## Fix
 
-Count a `requires#N` whose `req_nf` is `.None` (the callee asserts it at its own entry) as guardable like a site
-obligation in `_emit`'s `automatic`, so D6 keeps the caller's guard; D17's no-fallback obligations keep `req_nf`
-set and still fail.
+`site` stays `.None` (there is no guard to elide; the callee's entry assert stays and is never stripped):
+`VcObligation` carries the clause as `requires_hint`, `_emit`'s `automatic` counts a `requires#N` whose
+`no_fallback` is `.None` (the callee asserts the clause at entry) in a function with no contract, D6's
+`guarded` is unchanged and covers that shape too, and the text/JSON report prints the hint in the caller's
+names (`i < xs.len()`). A `requires#N` with `no_fallback` set (D17: a clause that cannot run or a lemma's)
+stays written and still fails. Pinned by `tests/internal/verifier-negative.test.yo` (twins that refute,
+flipped fixtures `ok` with the hint), `tests/internal/verifier-assumed.test.yo`,
+`tests/internal/verifier-list-len.test.yo`, and the elision oracle fixture
+`tests/spec/fixtures/elision/requires-call-kept-erase.yo` (erase keeps the callee's `requires failed` assert).
+Manual: `docs/en-US/FORMAL_VERIFICATION.md` and `docs/zh-CN/FORMAL_VERIFICATION.md`, AoRTE; plan D6 in
+`plans/backlog/DEFAULT_ON_VERIFICATION.md`; `plans/DECISIONS.tsv` row `DEFAULT_ON_VERIFICATION.D6-call-requires`.
