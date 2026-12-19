@@ -964,9 +964,6 @@ export(main);
 
 检查器在少数地方是保守的：它会拒绝一些安全的程序。每一处都是一个未关闭的 issue：
 
-- 闭包捕获的借用持续到闭包绑定的作用域结束，而不是闭包的最后一次使用：之后还需要该位置时，把闭包及其调用
-  包在一个 `{ …; }` 块中
-  （`issues/2026-11-13-a-closures-capture-borrow-lasts-to-the-bindings-scope-end-not-its-last-use.md`）。
 - 通过 `match` 绑定的重新指向让绑定和游标保持独占的时间比需要的更长：在重新指向之前使用该绑定，
   或把写它的分支放在重新指向的分支之前
   （`issues/2026-11-21-a-re-point-through-a-match-binding-keeps-the-binding-and-the-cursor-exclusive-longer-than-needed.md`）。
