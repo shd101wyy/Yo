@@ -85,6 +85,7 @@ pragma(Pragma.AllowUnsafe);
 { Token, TokenKind } :: import("./token.yo");
 { parse, Parser, generate_expr_from_code } :: import("./parser.yo");
 { set_test_harness_module, is_std_module_path } :: import("./evaluator/memory-safety.yo");
+{ is_fn_unemittable } :: import("./function-value.yo");
 { tokenize } :: import("./lexer.yo");
 { InitOptions, init_project, install_agent_files } :: import("./init.yo");
 {
@@ -124,19 +125,25 @@ pragma(Pragma.AllowUnsafe);
   record_elidable_guard_sites,
   VerifyResult,
   VerifyFnReport,
+  VerifyFnObligation,
   VerifyProbeReport,
   verify_report_is_vacuous,
   verify_outcome_names,
   verify_report_is_failure,
   verify_report_is_degraded,
+  verify_report_breaks_spec_rule,
+  SPEC_BASELINE_FILENAME,
+  read_spec_baseline,
+  spec_baseline_reason,
   VerifySummary,
   summarize_verify_reports,
   verify_summary_count,
   verify_covered_count,
+  verify_inside_subset_count,
   VerifyCoverageGap,
   verify_coverage_gap
 } :: import("./verifier/driver.yo");
-{ set_verify_mode_override, set_verify_target_paths, take_verify_tasks, clear_proved_guard_sites, elided_guard_count } :: import("./evaluator/builtins/contracts.yo");
+{ set_verify_prove_test_files, set_verify_package, set_verify_target_paths, take_verify_tasks, take_spec_only_fns, pending_spec_only_fns, clear_proved_guard_sites, elided_guard_count, verify_task_def_eval_failure } :: import("./evaluator/builtins/contracts.yo");
 {
   ensure_z3,
   Z3_VERSION,
@@ -887,52 +894,33 @@ _verify_cache_root_of_entry :: (fn(entry : &String) -> String)(
 /// `erase_proved_checks` (`yo compile --proved-checks erase`), strip the
 /// proved `ensures` asserts and record the elidable guards, both by
 /// SAFE_MODE_5B §5.1. Prints one line per function report; the
-/// failure policy per the plan's verdict table: REFUTED is always a
-/// failure; unproven/solver-error/subset fail in `verify` mode and
-/// degrade to warnings in `verify+` (the runtime asserts stay).
+/// failure policy is `verify_report_is_failure`: a refutation, a
+/// contradiction and a claim nothing checks at run time fail, every other
+/// finding keeps its runtime check.
 ///
-/// `strict_missing_solver` splits the two callers: `compile` ships
-/// binaries, and a `verify`-mode module claims that every function is
-/// proved, so compiling one without the proofs would ship an unchecked
-/// claim — a missing solver FAILS the build. A `verify+`
-/// task keeps every runtime assert, so it falls back to them and the build
-/// passes with the hint (plans/backlog/FORMAL_VERIFICATION.md
-/// §"Acquisition"; issues/fixed/compile-missing-solver-handling-ignores-verify-plus-and-trusts-a-dangling-z3-path.md). `check` ships nothing
-/// and measures evaluator coverage: a verify-mode file whose proofs
-/// cannot run because the environment has no solver passes with the
-/// loud install hint, and the dedicated `yo verify` CI job (which
-/// always has the pinned Z3) owns the proofs
-/// (issues/std-sweep-fails-after-collections-annotations.md: the
-/// annotated std/collections made every tier-1 `check ./std` red in
-/// solver-less environments).
+/// Without a solver nothing is proved: every contract keeps its runtime
+/// assert, so the command passes with one line naming the remedy
+/// (plans/backlog/FORMAL_VERIFICATION.md §"Acquisition";
+/// plans/backlog/DEFAULT_ON_VERIFICATION.md §5 item 8), unless
+/// `--require-solver` (`YO_REQUIRE_SOLVER=1`) asks for one.
 _run_contract_verification :: (
-  fn(io : Io, strict_missing_solver : bool, erase_proved_checks : bool, jobs : usize, entry : &String) -> bool
+  fn(io : Io, erase_proved_checks : bool, jobs : usize, entry : &String) -> bool
 )({
   // 5b: every compile starts with an empty proved-site table (watch rounds).
   clear_proved_guard_sites();
   tasks := take_verify_tasks();
-  if(tasks.len() == usize(0), {
+  if((tasks.len() == usize(0)) && (pending_spec_only_fns() == usize(0)), {
     return(true);
   });
   cfg := default_verify_run_config();
   cfg.cache_root = Option(String).Some(_verify_cache_root_of_entry(entry));
+  cfg.std_root = Option(String).Some(resolve_std_path());
   // 5b Phase 2: the elision-only obligations are generated only where a
   // proof can remove a guard.
   cfg.elision_obligations = erase_proved_checks;
   cfg.erase_proved_checks = erase_proved_checks;
   // S4-2: the solver pool is as wide as the command's `--jobs`.
   cfg.jobs = jobs;
-  // Only a `verify`-mode task's module claims its proofs: without a solver
-  // that claim is unchecked (its runtime asserts stay in every mode).
-  (needs_proofs : bool) = false;
-  (ti : usize) = usize(0);
-  while(ti < tasks.len(), {
-    if(tasks(ti).mode == "verify", {
-      needs_proofs = true;
-    });
-    ti = (ti + usize(1));
-  });
-  fail_without_solver := (strict_missing_solver && needs_proofs);
   // A missing solver, a dangling YO_Z3_PATH and one that cannot run are one
   // case: probed once per process, reported in one line per run (`yo build`
   // collects its compiles' lines and prints one), never once per function or
@@ -942,9 +930,31 @@ _run_contract_verification :: (
     resolve_solver_sync(&cfg),
     .Resolved(p) => p,
     _ => {
+      // A body whose definition-time evaluation failed is a `load-error`
+      // and needs no solver to tell (Q14; D11a §2.4 item 5): report each
+      // one that is not an unemittable definition before a solver-less run
+      // drops the tasks. What a solver would prove or class is still lost
+      // without one.
+      (mut(load_error_lines) : ArrayList(String)) = ArrayList(String).new();
+      for(&tasks, t => {
+        match(
+          verify_task_def_eval_failure(t.fn_id.clone()),
+          .Some(msg) => if(!is_fn_unemittable(t.func_id.clone()), {
+            load_error_lines.push(`  load     ${t.fn_id} [${t.mode}] — the body did not load, so nothing runs it: body's definition-time evaluation failed (swallowed at load): ${msg}`);
+          }),
+          .None => ()
+        );
+      });
+      // Nothing is proved or classed without a solver (G6: one line); the
+      // functions the run would have classed are dropped with the tasks.
+      _ := take_spec_only_fns();
       probe := probe_solver(&cfg.solver_path);
-      report_solver_unavailable(&solver_unavailable_line(&probe, needs_proofs, required));
-      if(fail_without_solver || required, {
+      report_solver_unavailable(&solver_unavailable_line(&probe, required));
+      if(load_error_lines.len() > usize(0), {
+        for(&load_error_lines, l => eprintln(l.as_str()));
+        return(false);
+      });
+      if(required, {
         return(false);
       });
       return(true);
@@ -974,10 +984,11 @@ _run_contract_verification :: (
       _print_verify_fn_report(&rp.*, false);
       _print_verify_trivial_notes(&rp.*);
       _print_verify_no_fallback_note(&rp.*);
+      _print_verify_spec_note(&rp.*);
     });
     // The pass/fail rule lives in the driver so this site, `yo verify`
-    // and the self-verification sweep cannot disagree: the module's pragma
-    // decides it, never the command (DEFAULT_ON_VERIFICATION.md D13).
+    // and the self-verification sweep cannot disagree: the report's outcome
+    // and class decide it (DEFAULT_ON_VERIFICATION.md D11a, D14).
     if(verify_report_is_failure(&rp.*), {
       all_ok = false;
     }, {
@@ -985,7 +996,7 @@ _run_contract_verification :: (
       // runtime assert, so they never reach this note: they fail instead
       // (D14 item 2a, `VerifyFnReport.no_fallback`).
       if(verify_report_is_degraded(&rp.*), {
-        eprintln(`           (verify+ fallback: the runtime assert stays)`);
+        eprintln(`           (not proved: the runtime check stays)`);
       });
     });
   });
@@ -1002,8 +1013,7 @@ check_single_file :: (
   // V3: `targets` (`check_verify_targets`) arms every file of the run, not
   // only this one: a target that an earlier target imports is evaluated
   // there, once, and its functions register then; its own turn finds it in
-  // the module cache. Registration only fires for files whose own pragma —
-  // or the absence of one — resolves to verify/verify+.
+  // the module cache.
   set_verify_target_paths(targets);
   outcome := try(mm_load_file(input_path, std_path, true, io));
   if(!outcome.ok, {
@@ -1019,7 +1029,7 @@ check_single_file :: (
   });
   // check measures evaluator coverage — solver-less environments pass the
   // verify-mode files with the loud hint (see the header comment).
-  .Ok(_run_contract_verification(io, false, false, available_parallelism(), input_path))
+  .Ok(_run_contract_verification(io, false, available_parallelism(), input_path))
 });
 /// The verification targets of a `check` run: every file it checks, in both
 /// path spellings (Token.module_path is the path exactly as passed in,
@@ -1052,6 +1062,12 @@ _arg_val_req :: (
   });
   return(.Err(dyn(Box.new(`compile: option '${flag}' requires a value`))))
 });
+/// `YO_OFFLINE` set to `1`: `yo build`, `yo install`, `yo update` and
+/// `yo version` fetch nothing, as with `--offline` (neither a dependency, a
+/// release bundle nor the solver a build needs on first use).
+_yo_offline_env :: (fn() -> bool)(
+  match(proc_env.var("YO_OFFLINE"), .Ok(v) => (v == "1"), .Err(_) => false)
+);
 /// Run the `check` subcommand — evaluator-only.
 ///
 /// Accepts either a single `.yo` file or a directory. For a directory
@@ -2309,47 +2325,6 @@ run_fix :: (
   });
   .Ok(())
 });
-/// May one of `check`'s target files run in verify mode? A file can only
-/// verify through its own `Pragma.Verify` / `Pragma.VerifyOrAssert` pragma
-/// (`check` proves nothing without one), so a target whose TOKENS never spell
-/// `Pragma` `.` `Verify…` cannot verify. Tokens, not raw text: a comment or a
-/// string literal naming the pragma (this one does) must not switch the arms
-/// table on. A file that fails to lex answers `true`, the safe side.
-_check_files_may_verify :: (fn(files : &ArrayList(String)) -> Result(bool, AnyError))({
-  (fi : usize) = usize(0);
-  while(fi < files.len(), {
-    src := String.from_bytes(try(read_file_sync(files(fi).clone())));
-    tokens := match(
-      tokenize(&src, &files(fi)),
-      .Ok(v) => v,
-      .Err(err) => {
-        return(.Ok(true));
-      }
-    );
-    (code : ArrayList(Token)) = ArrayList(Token).new();
-    (ti : usize) = usize(0);
-    while(ti < tokens.len(), {
-      t := tokens(ti).clone();
-      if(_token_is_code(t.*.kind), {
-        code.push(t);
-      });
-      ti = (ti + usize(1));
-    });
-    (ci : usize) = usize(0);
-    while((ci + usize(2)) < code.len(), {
-      if((code(ci).*.kind == TokenKind.Identifier) &&
-        (code(ci).*.value.* == String.from("Pragma")) &&
-          (code(ci + usize(1)).*.kind == TokenKind.Dot) &&
-            (code(ci + usize(2)).*.kind == TokenKind.Identifier) &&
-              code(ci + usize(2)).*.value.*.starts_with(String.from("Verify")), {
-        return(.Ok(true));
-      });
-      ci = (ci + usize(1));
-    });
-    fi = (fi + usize(1));
-  });
-  .Ok(false)
-});
 /// Is a token of this kind source code, rather than whitespace or a comment?
 _token_is_code :: (fn(kind : TokenKind) -> bool)(
   match(
@@ -2459,17 +2434,14 @@ run_check :: (
   // Only the watch modes re-force definitions after a module's walk finished;
   // a one-shot check lets each finished walk release its context (F1), and
   // records no owner logs, since nothing will invalidate a module (§0.15).
-  // `check` never generates code, watch or not (§0.21). It runs the
-  // verifier on the verify-mode files among its targets, whose match walk
-  // reads the compiled match arms of ANY module (a spec-transparent callee
-  // can live anywhere), so the arms table stays on when a target may be in
-  // verify mode, and in the watch modes, where an edit can add the pragma.
-  // A run with no such target (`check src/main.yo`) records no arms: they
-  // cost +3.3 % of its max RSS (#1493).
+  // `check` never generates code, watch or not (§0.21). It proves every
+  // target, and the verifier's match walk reads the compiled match arms of
+  // ANY module (a spec-transparent callee can live anywhere), so the arms
+  // table is on.
   set_retain_walk_contexts(watch || watch_once);
   set_owner_logs_enabled(watch || watch_once);
   set_codegen_tables_enabled(false);
-  set_match_arms_table_enabled(watch || watch_once || try(_check_files_may_verify(&files)));
+  set_match_arms_table_enabled(true);
   // A std tree must be checked against ITSELF: when every entry lives inside
   // one std root while the resolver picked another (an installed binary
   // finds its bundled std beside the exe before ./std), the run evaluates
@@ -2557,6 +2529,7 @@ run_verify_cmd :: (
   (elision : bool) = false;
   (jobs_opt : Option(usize)) = Option(usize).None;
   (explain_fn : Option(String)) = Option(String).None;
+  (write_baseline : bool) = false;
   (ai : usize) = usize(2);
   while(ai < argv.len(), {
     a := argv(ai).clone();
@@ -2638,11 +2611,16 @@ run_verify_cmd :: (
         explain_fn = Option(String).Some(try(_opt_value(argv, ai, a_name.clone(), a_val.clone())));
         ai = (ai + _opt_step(&a_val));
       },
+      // D11a item 9: write each package's baseline file from this run.
+      (a_name == "--write-baseline") => {
+        write_baseline = true;
+        ai = (ai + usize(1));
+      },
       a.starts_with(String.from("-")) => {
         return(
           .Err(
             dyn(
-              Box.new(`verify: unknown option '${a}'. Usage: yo verify [path] [--solver-path PATH] [--rlimit N] [--format text|json] [--explain FN] [--no-cache] [--elision]`)
+              Box.new(`verify: unknown option '${a}'. Usage: yo verify [path] [--solver-path PATH] [--rlimit N] [--format text|json] [--explain FN] [--no-cache] [--elision] [--write-baseline]`)
             )
           )
         );
@@ -2737,6 +2715,7 @@ run_verify_cmd :: (
   // copies of it (issues/fixed/check-std-in-a-checkout-evaluates-two-copies-of-std.md).
   prefer_entry_std_root(&files);
   std_path := resolve_std_path();
+  cfg.std_root = Option(String).Some(std_path.clone());
   abs_targets := ArrayList(String).new();
   (fi : usize) = usize(0);
   while(fi < files.len(), {
@@ -2750,12 +2729,9 @@ run_verify_cmd :: (
     );
     fi = (fi + usize(1));
   });
-  // V3: the mode of a file with no verify pragma (a pragma always wins:
-  // `resolve_verify_mode`) is fixed at `verify+`: zero-contract files still
-  // get their bounds/div-by-zero obligations, and a file with no pragma is
-  // never strict (DEFAULT_ON_VERIFICATION.md D13; no invocation picks a
-  // module's mode, D14).
-  set_verify_mode_override(Option(String).Some(String.from("verify+")));
+  // `yo verify` proves what it is pointed at, a test file's functions too
+  // (DEFAULT_ON_VERIFICATION D14 names `check`, `compile` and `build` only).
+  set_verify_prove_test_files(true);
   set_verify_target_paths(abs_targets.clone());
   clear_module_cache();
   if(!try(mm_preload_prelude(std_path.clone(), true, io)), {
@@ -2791,6 +2767,9 @@ run_verify_cmd :: (
   verify_t0 := Instant.now();
   all_reports := verify_registered_functions(&cfg, binary.clone());
   verify_elapsed_ms := verify_t0.elapsed().as_millis();
+  if(write_baseline, {
+    try(_write_spec_baselines(&mut all_reports, io));
+  });
   // `--explain PATTERN` narrows the report to functions whose id matches
   // (a substring of the id — ids are `fn@<file>:<row>` (`logic@`, `lemma@`) / `law@<file>:<row>:<col>`,
   // so match the file path or `file:line`; a bare fn NAME matches nothing,
@@ -2853,6 +2832,7 @@ run_verify_cmd :: (
       _print_verify_fn_report(&rp.*, explain_fn.is_some());
       _print_verify_trivial_notes(&rp.*);
       _print_verify_no_fallback_note(&rp.*);
+      _print_verify_spec_note(&rp.*);
     });
     if(reports.len() == usize(0), {
       println(
@@ -2899,17 +2879,85 @@ run_verify_cmd :: (
         )
       );
     },
-    .Some(VerifyCoverageGap.NothingProved) => {
-      return(
-        .Err(
-          dyn(
-            Box.new(`verify: nothing was proved at ${target_path}: all ${run_sum.strict.to_string()} function(s) of its strict-pragma modules are vacuous (no obligation was discharged)`)
-          )
-        )
-      );
-    },
     .None => ()
   );
+  .Ok(())
+});
+/// D11a item 9: `yo verify --write-baseline`. For each package root the run
+/// reached, the baseline file lists every function of the run that is
+/// `unspecified` or carries a `trivial` clause, keeping the reason of a line
+/// that already names it, and keeps the lines of modules the run did not
+/// verify; a line of a verified module that names no such function is
+/// dropped. The reports then read the new file, so the exit status is the
+/// next run's.
+_write_spec_baselines :: (fn(reports : &mut ArrayList(VerifyFnReport), io : Io) -> Result(unit, AnyError))({
+  roots := ArrayList(String).new();
+  (pi : usize) = usize(0);
+  while(pi < reports.len(), {
+    match(
+      reports(pi).spec_package.clone(),
+      .Some(r) => if(!roots.contains(r.clone()), {
+        roots.push(r);
+      }),
+      .None => ()
+    );
+    pi = (pi + usize(1));
+  });
+  for(&roots, root => {
+    file := `${root.*}/${SPEC_BASELINE_FILENAME}`;
+    prior := match(read_spec_baseline(&file), .Some(m) => m, .None => HashMap(String, String).new());
+    covered := HashSet(String).new();
+    (ci : usize) = usize(0);
+    while(ci < reports.len(), {
+      if(reports(ci).spec_package.clone().unwrap_or(String.new()) == root.*, {
+        _ := covered.insert(reports(ci).spec_module.clone().unwrap_or(String.new()));
+      });
+      ci = (ci + usize(1));
+    });
+    lines := ArrayList(String).new();
+    for(&prior, kv => {
+      cols := kv.0.split("\t");
+      module := cols.get(usize(0)).cloned().unwrap_or(String.new());
+      // A `module.yo<TAB>*` line is the module's own waiver, not a per-function
+      // debt line: a verified module keeps it.
+      keeps_star := match(cols.get(usize(1)).cloned(), .Some(nm) => ((nm == "*") && module.ends_with(".yo")), .None => false);
+      if(!covered.contains(&module) || keeps_star, {
+        lines.push(if(kv.1.is_empty(), kv.0.clone(), `${kv.0}\t${kv.1}`));
+      });
+    });
+    (ri : usize) = usize(0);
+    while(ri < reports.len(), {
+      owes := (match(&reports(ri).spec_class, .Some(c) => (c.* == "unspecified"), .None => false) || (reports(ri).trivial.len() > usize(0)));
+      if(owes && (reports(ri).spec_package.clone().unwrap_or(String.new()) == root.*) && reports(ri).name.is_some(), {
+        module := reports(ri).spec_module.clone().unwrap_or(String.new());
+        fn_name := reports(ri).name.clone().unwrap();
+        key := `${module}\t${fn_name}`;
+        // A `*` line that covers the function keeps covering it: no line
+        // of its own is added.
+        by_wildcard := (prior.get(&key).is_none() && spec_baseline_reason(&prior, &module, &fn_name).is_some());
+        reason := spec_baseline_reason(&prior, &module, &fn_name).unwrap_or(String.new());
+        line := if(reason.is_empty(), key.clone(), `${key}\t${reason}`);
+        if(!by_wildcard && !lines.contains(line.clone()), {
+          lines.push(line);
+        });
+        reports(ri).baseline = Option(String).Some(if(reason.is_empty(), String.from("debt"), String.from("waived")));
+      });
+      ri = (ri + usize(1));
+    });
+    lines.sort();
+    sb := StringBuilder.new();
+    sb.write_str("# The spec baseline of this package: the functions that may stay without a written spec.\n");
+    sb.write_str("# One line per function with no written spec yet: <module>\\t<name>[\\t<reason>];\n");
+    sb.write_str("# <name> `*` covers every function of the module, and a <module> ending in `/` every module under it.\n");
+    sb.write_str("# A line with a reason is a waiver; one without is debt. The file may only shrink.\n");
+    sb.write_str("# `yo verify <path> --write-baseline` rewrites it.\n");
+    for(&lines, l => {
+      sb.write_str(l.as_str());
+      sb.write_str("\n");
+    });
+    try(io.await(write_string(Path.new(file.as_str()), sb.to_string().as_str(), io)));
+    eprintln(`verify: wrote ${lines.len().to_string()} line(s) to ${file}`);
+  });
   .Ok(())
 });
 /// The one-line run summary. Every count is printed even when zero so the
@@ -2937,7 +2985,7 @@ _verify_summary_line :: (fn(sum : &VerifySummary, elapsed_ms : i64) -> String)({
     i = (i + usize(1));
   });
   sb.write_str(
-    ` (${sum.vacuous.to_string()} of the ok vacuous; ${verify_covered_count(sum).to_string()} of ${sum.total.to_string()} functions covered; ${sum.trivial.to_string()} trivial, ${sum.unprobed.to_string()} unprobed, ${sum.restated.to_string()} restated) — ${sum.queries.to_string()} queries, ${sum.cached.to_string()} cached${_verify_hit_rate(sum)}, ${sum.folded.to_string()} folded, ${sum.probe_queries.to_string()} probe queries (${sum.probe_cached.to_string()} cached), ${elapsed_ms.to_string()} ms`.as_str()
+    ` (${sum.vacuous.to_string()} of the ok vacuous; ${verify_covered_count(sum).to_string()} of ${sum.total.to_string()} functions covered, ${verify_inside_subset_count(sum).to_string()} inside the subset; ${sum.unspecified.to_string()} unspecified, ${(sum.baseline_debt + sum.baseline_waived).to_string()} in the baseline: ${sum.baseline_debt.to_string()} debt, ${sum.baseline_waived.to_string()} waived; ${sum.trivial.to_string()} trivial, ${sum.unprobed.to_string()} unprobed, ${sum.restated.to_string()} restated; ${sum.transparent.to_string()} transparent, ${sum.by_trait.to_string()} by trait, ${sum.observers.to_string()} observers; ${sum.guarded.to_string()} guards kept) — ${sum.queries.to_string()} queries, ${sum.cached.to_string()} cached${_verify_hit_rate(sum)}, ${sum.folded.to_string()} folded, ${sum.probe_queries.to_string()} probe queries (${sum.probe_cached.to_string()} cached), ${elapsed_ms.to_string()} ms`.as_str()
   );
   sb.to_string()
 });
@@ -2973,12 +3021,28 @@ _verify_summary_json :: (fn(sum : &VerifySummary, elapsed_ms : i64) -> JsonValue
   vs.push(JsonValue.Int(i64(sum.vacuous)));
   ks.push(String.from("covered"));
   vs.push(JsonValue.Int(i64(verify_covered_count(sum))));
+  ks.push(String.from("inside_subset"));
+  vs.push(JsonValue.Int(i64(verify_inside_subset_count(sum))));
   ks.push(String.from("trivial"));
   vs.push(JsonValue.Int(i64(sum.trivial)));
   ks.push(String.from("unprobed"));
   vs.push(JsonValue.Int(i64(sum.unprobed)));
   ks.push(String.from("restated"));
   vs.push(JsonValue.Int(i64(sum.restated)));
+  ks.push(String.from("unspecified"));
+  vs.push(JsonValue.Int(i64(sum.unspecified)));
+  ks.push(String.from("baseline_debt"));
+  vs.push(JsonValue.Int(i64(sum.baseline_debt)));
+  ks.push(String.from("baseline_waived"));
+  vs.push(JsonValue.Int(i64(sum.baseline_waived)));
+  ks.push(String.from("transparent"));
+  vs.push(JsonValue.Int(i64(sum.transparent)));
+  ks.push(String.from("by_trait"));
+  vs.push(JsonValue.Int(i64(sum.by_trait)));
+  ks.push(String.from("observers"));
+  vs.push(JsonValue.Int(i64(sum.observers)));
+  ks.push(String.from("guarded"));
+  vs.push(JsonValue.Int(i64(sum.guarded)));
   ks.push(String.from("queries"));
   vs.push(JsonValue.Int(i64(sum.queries)));
   ks.push(String.from("cached"));
@@ -3037,11 +3101,13 @@ _verify_fn_report_json :: (fn(rp : &VerifyFnReport) -> JsonValue)({
           sk.push(String.from("row"));
           sk.push(String.from("column"));
           sk.push(String.from("class"));
+          sk.push(String.from("hint"));
           sv := ArrayList(JsonValue).new();
           sv.push(JsonValue.Str(gs.module.clone()));
           sv.push(JsonValue.Int(i64(gs.row + usize(1))));
           sv.push(JsonValue.Int(i64(gs.column + usize(1))));
           sv.push(JsonValue.Str(gs.class.clone()));
+          sv.push(JsonValue.Str(gs.hint.clone()));
           JsonValue.Object(keys : sk, values : sv)
         },
         .None => JsonValue.Null
@@ -3051,6 +3117,12 @@ _verify_fn_report_json :: (fn(rp : &VerifyFnReport) -> JsonValue)({
     // without `--elision` prints the same report as before.
     if(obl.elision_only, {
       ks.push(String.from("elision_only"));
+      vs.push(JsonValue.Bool(true));
+    });
+    // D6: present only on a guard kept for a refuted automatic obligation
+    // of a function with no contract.
+    if(obl.guarded, {
+      ks.push(String.from("guarded"));
       vs.push(JsonValue.Bool(true));
     });
     // S2: present only on an infeasible obligation — the report id of the
@@ -3094,6 +3166,7 @@ _verify_fn_report_json :: (fn(rp : &VerifyFnReport) -> JsonValue)({
   ks2.push(String.from("subset_construct"));
   ks2.push(String.from("subset_source"));
   ks2.push(String.from("assumes"));
+  ks2.push(String.from("runtime_checked"));
   ks2.push(String.from("probes"));
   ks2.push(String.from("trivial"));
   ks2.push(String.from("unprobed"));
@@ -3111,10 +3184,45 @@ _verify_fn_report_json :: (fn(rp : &VerifyFnReport) -> JsonValue)({
   vs2.push(JsonValue.Str(rp.subset_construct.clone()));
   vs2.push(JsonValue.Str(rp.subset_source.clone()));
   vs2.push(_verify_json_strs(&rp.assumes));
+  vs2.push(_verify_json_strs(&rp.runtime_checked));
   vs2.push(JsonValue.Array(probe_entries));
   vs2.push(_verify_json_strs(&rp.trivial));
   vs2.push(JsonValue.Int(i64(rp.unprobed)));
   vs2.push(JsonValue.Int(i64(rp.restated)));
+  // D11a: the function's name, class and baseline line, each present only
+  // when known.
+  match(
+    &rp.name,
+    .Some(n) => {
+      ks2.push(String.from("name"));
+      vs2.push(JsonValue.Str(n.clone()));
+    },
+    .None => ()
+  );
+  match(
+    &rp.spec_module,
+    .Some(m) => {
+      ks2.push(String.from("module"));
+      vs2.push(JsonValue.Str(m.clone()));
+    },
+    .None => ()
+  );
+  match(
+    &rp.spec_class,
+    .Some(c) => {
+      ks2.push(String.from("spec_class"));
+      vs2.push(JsonValue.Str(c.clone()));
+    },
+    .None => ()
+  );
+  match(
+    &rp.baseline,
+    .Some(b) => {
+      ks2.push(String.from("baseline"));
+      vs2.push(JsonValue.Str(b.clone()));
+    },
+    .None => ()
+  );
   // D14 item 2a: present only on a function whose proof has no run-time
   // fallback (`law`, `lemma`, `logic` or `ensures#N`).
   match(
@@ -3173,7 +3281,7 @@ _verify_proved_count :: (fn(rp : &VerifyFnReport) -> usize)({
 /// fails (`VerifyFnReport.no_fallback`, D17). `yo verify`, which
 /// asks for the full report, and `--format json` still list every function.
 _verify_report_is_quiet :: (fn(rp : &VerifyFnReport) -> bool)(
-  (rp.trivial.len() == usize(0)) && (((rp.outcome == "outside-subset") && rp.no_fallback.is_none()) || ((rp.outcome == "ok") && (rp.obligations.len() == usize(0))))
+  (rp.trivial.len() == usize(0)) && !verify_report_breaks_spec_rule(rp) && (((rp.outcome == "outside-subset") && rp.no_fallback.is_none()) || ((rp.outcome == "ok") && (rp.obligations.len() == usize(0))))
 );
 /// Whether a probe of `kind` in the report answered `result`.
 _verify_report_has_probe_answer :: (fn(rp : &VerifyFnReport, kind : &String, result : &String) -> bool)({
@@ -3186,11 +3294,31 @@ _verify_report_has_probe_answer :: (fn(rp : &VerifyFnReport, kind : &String, res
   hit
 });
 /// S2b: one line per `trivial` clause under a function's report. A warning,
-/// and a failure in a module with the strict pragma.
+/// and a failure in a package with a baseline file that does not name it.
 _print_verify_trivial_notes :: (fn(rp : &VerifyFnReport) -> unit)({
+  in_rule := verify_report_breaks_spec_rule(rp);
   for(&rp.trivial, tc => {
     println(
-      `    warning: ${tc.*}: a trivial ensures claims nothing about the function${if(rp.mode == "verify", String.from(" (an error under the strict pragma)"), String.new())}`
+      cond(
+        in_rule => `    error: ${tc.*}: a trivial ensures claims nothing about the function, and its package has a baseline file that does not name it`,
+        true => `    warning: ${tc.*}: a trivial ensures claims nothing about the function`
+      )
+    );
+  });
+  ()
+});
+/// D11a item 9: why an `unspecified` function of a package with a baseline
+/// file fails, and the two ways out.
+_print_verify_spec_note :: (fn(rp : &VerifyFnReport) -> unit)({
+  if(verify_report_breaks_spec_rule(rp) && match(&rp.spec_class, .Some(c) => (c.* == "unspecified"), .None => false), {
+    nm := rp.name.clone().unwrap_or(rp.fn_id.clone());
+    line := `${rp.spec_module.clone().unwrap_or(String.new())}\t${nm}`;
+    file := `${rp.spec_package.clone().unwrap_or(String.from("."))}/${SPEC_BASELINE_FILENAME}`;
+    println(
+      tr(
+        `    error: ${nm} has no written spec: it returns a value or takes a \`&mut\` parameter, states no ensures that counts, is not read as its definition, and no trait specifies it; write an ensures, or add the line \`${line}\` to ${file}`,
+        `    错误：${nm} 没有书面规约：它返回值或接受 \`&mut\` 参数，没有有效的 ensures，不能按其定义读取，也没有 trait 为它给出规约；请写一个 ensures，或把 \`${line}\` 这一行加入 ${file}`
+      )
     );
   });
   ()
@@ -3207,6 +3335,7 @@ _print_verify_no_fallback_note :: (fn(rp : &VerifyFnReport) -> unit)({
       (nf == "lemma") => tr(String.from("a lemma never runs"), String.from("引理从不运行")),
       (nf == "logic") => tr(String.from("a logic function never runs, so nothing checks its termination"), String.from("logic 函数从不运行，因此没有任何东西检查其终止性")),
       (nf == "variance") => tr(String.from("nothing checks an impl's contract against its trait's at run time"), String.from("没有任何东西在运行时对照 trait 的契约检查 impl 的契约")),
+      (nf == "decreases") => tr(String.from("nothing checks termination at run time, and the `decreases` measure is not proved"), String.from("运行时没有任何东西检查终止性，且 `decreases` 度量未被证明")),
       nf.starts_with("requires#") => tr(
         `the call owes its callee's ${nf}, which nothing checks at run time (the clause quantifies, uses ==> or a ghost collection, or calls a logic function, or the callee is a lemma), and it is not proved`,
         `该调用欠被调函数的 ${nf}，它在运行时没有任何检查（该子句含量词、使用 ==> 或幽灵集合、调用 logic 函数，或被调函数是引理），且未被证明`
@@ -3230,11 +3359,29 @@ _print_verify_no_fallback_note :: (fn(rp : &VerifyFnReport) -> unit)({
 /// failing obligations' counter-examples.
 _print_verify_fn_report :: (fn(rp : &VerifyFnReport, detailed : bool) -> unit)(
   cond(
+    // D11a §2.4 item 6: a contract on a body the walk cannot enter is an
+    // assert at every return; the function passes.
+    (rp.outcome == "runtime-checked") => {
+      println(
+        `  checked  ${rp.fn_id} [${rp.mode}] — its contract is asserted at run time; the body is outside the verifiable subset: ${rp.subset_construct}${_verify_contract_probe_note(rp)}`
+      );
+      if(rp.subset_source.len() > usize(0), {
+        println(`           ${rp.subset_source}`);
+      });
+      ()
+    },
     (rp.outcome == "subset-error") => {
       println(
         `  subset   ${rp.fn_id} [${rp.mode}] — cannot verify: ${rp.subset_construct}`
       );
       println(`           ${rp.subset_source}`);
+      ()
+    },
+    // Q14 of S6a: a body that did not type-check; nothing runs it.
+    (rp.outcome == "load-error") => {
+      println(
+        `  load     ${rp.fn_id} [${rp.mode}] — the body did not load, so nothing runs it: ${rp.subset_construct}`
+      );
       ()
     },
     (rp.outcome == "assumed") => {
@@ -3248,7 +3395,7 @@ _print_verify_fn_report :: (fn(rp : &VerifyFnReport, detailed : bool) -> unit)(
         if(
           _verify_report_has_probe_answer(rp, &String.from("requires-sat"), &String.from("unsat")),
           `  contradictory  ${rp.fn_id} [${rp.mode}] — no input meets its requires, so its ensures holds for any body and every proof that uses it is void`,
-          `  contradictory  ${rp.fn_id} [${rp.mode}] — the assumed() contract is unsatisfiable: no input meets its requires while a result meets its ensures, so every proof that uses it is void`
+          `  contradictory  ${rp.fn_id} [${rp.mode}] — its contract is unsatisfiable: no input meets its requires while a result meets its ensures, so every proof that uses it is void`
         )
       );
       ()
@@ -3270,11 +3417,14 @@ _print_verify_fn_report :: (fn(rp : &VerifyFnReport, detailed : bool) -> unit)(
     ((rp.outcome == "ok") && !detailed) => {
       // 5b Phase 2: an elision-only obligation that did not prove keeps its
       // guard; it is not a failure, so it is counted, not listed.
-      n_kept := (rp.obligations.len() - _verify_proved_count(rp));
+      n_guarded := _verify_guarded_count(rp);
+      n_kept := (rp.obligations.len() - _verify_proved_count(rp) - n_guarded);
       kept_note := if(n_kept > usize(0), `; ${n_kept.to_string()} guard(s) kept (elision-only, not proved)`, String.new());
+      guarded_note := if(n_guarded > usize(0), `; ${n_guarded.to_string()} guard(s) kept for a refuted domain`, String.new());
       println(
-        `  ok       ${rp.fn_id} [${rp.mode}] — ${_verify_proved_count(rp).to_string()} obligation(s) proved${kept_note}${_verify_assumes_note(rp)}`
+        `  ok       ${rp.fn_id} [${rp.mode}] — ${_verify_proved_count(rp).to_string()} obligation(s) proved${kept_note}${guarded_note}${_verify_assumes_note(rp)}`
       );
+      _print_verify_guarded_sites(rp);
       ()
     },
     true => {
@@ -3300,7 +3450,7 @@ _print_verify_fn_report :: (fn(rp : &VerifyFnReport, detailed : bool) -> unit)(
             ),
             .Unproven(reason) => `UNPROVEN  ${reason}`,
             .SolverError(msg) => `SOLVER-ERROR  ${msg}`,
-            .Infeasible(by) => `INFEASIBLE  proved only because the assumed() contract of ${by} makes the path infeasible`
+            .Infeasible(by) => `INFEASIBLE  proved only because the unproved contract of ${by} makes the path infeasible`
           );
           // A cached `unknown` (only an rlimit-exhausted one is stored)
           // was not asked again: say how to ask.
@@ -3310,7 +3460,11 @@ _print_verify_fn_report :: (fn(rp : &VerifyFnReport, detailed : bool) -> unit)(
             true => String.from(" (cached)")
           );
           folded_mark := if(obl.folded, String.from(" (folded)"), String.new());
-          kind_mark := if(obl.elision_only && bad, String.from(" (elision-only: guard kept)"), String.new());
+          kind_mark := cond(
+            (obl.elision_only && bad) => String.from(" (elision-only: guard kept)"),
+            obl.guarded => _verify_guard_hint_text(obl),
+            true => String.new()
+          );
           println(`    ${obl.name}: ${detail}${cached_mark}${folded_mark}${kind_mark}`);
           // The VC itself, as the solver saw it (`--explain`'s "VC
           // set": what the obligation asks, not just its name).
@@ -3329,10 +3483,44 @@ _print_verify_fn_report :: (fn(rp : &VerifyFnReport, detailed : bool) -> unit)(
       if(rp.assumes.len() > usize(0), {
         println(`    rests on assumed: ${_verify_join_strs(&rp.assumes, String.from(", "))}`);
       });
+      if(rp.runtime_checked.len() > usize(0), {
+        println(`    rests on run-time checked: ${_verify_join_strs(&rp.runtime_checked, String.from(", "))}`);
+      });
       ()
     }
   )
 );
+/// D6: how many guards a report keeps for a refuted automatic obligation of
+/// a function with no contract.
+_verify_guarded_count :: (fn(rp : &VerifyFnReport) -> usize)({
+  (n : usize) = usize(0);
+  for(&rp.obligations, obl => {
+    if(obl.guarded, {
+      n = (n + usize(1));
+    });
+  });
+  n
+});
+/// D6: the suffix of a kept guard's line — it stays, and the `requires` that
+/// would let the solver prove it away.
+_verify_guard_hint_text :: (fn(obl : &VerifyFnObligation) -> String)(
+  match(
+    &obl.site,
+    .Some(gs) => if(gs.hint.len() > usize(0), ` (guard kept at run time; state the domain with requires(${gs.hint}))`, String.from(" (guard kept at run time)")),
+    .None => String.from(" (guard kept at run time)")
+  )
+);
+/// D6: one line per guard an `ok` function keeps for a refuted automatic
+/// obligation (the site, the counter-example, the `requires` to write).
+_print_verify_guarded_sites :: (fn(rp : &VerifyFnReport) -> unit)({
+  for(&rp.obligations, obl => {
+    if(obl.guarded, {
+      ce := match(&obl.verdict, .Refuted(m) => if(m.len() == usize(0), String.new(), `  counter-example: ${_verify_join_strs(&m.*, String.from(", "))}`), _ => String.new());
+      println(`    ${obl.name}: REFUTED${ce}${_verify_guard_hint_text(obl)}`);
+    });
+  });
+  ()
+});
 /// S2: how the `contract-sat` probe of an `assumed` report came out, as a
 /// suffix of its line (a contradictory contract has its own outcome).
 _verify_contract_probe_note :: (fn(rp : &VerifyFnReport) -> String)({
@@ -3353,20 +3541,18 @@ _verify_contract_probe_note :: (fn(rp : &VerifyFnReport) -> String)({
 });
 /// S2: `; rests on assumed: <ids>` for an `ok` line whose proofs use
 /// `assumed()` contracts; empty when they use none.
-_verify_assumes_note :: (fn(rp : &VerifyFnReport) -> String)(
-  if(
-    rp.assumes.len() > usize(0),
-    `; rests on assumed: ${_verify_join_strs(&rp.assumes, String.from(", "))}`,
-    String.new()
-  )
-);
+_verify_assumes_note :: (fn(rp : &VerifyFnReport) -> String)({
+  a := if(rp.assumes.len() > usize(0), `; rests on assumed: ${_verify_join_strs(&rp.assumes, String.from(", "))}`, String.new());
+  c := if(rp.runtime_checked.len() > usize(0), `; rests on run-time checked: ${_verify_join_strs(&rp.runtime_checked, String.from(", "))}`, String.new());
+  `${a}${c}`
+});
 /// S2: one probe's line in a detailed or failing report.
 _verify_probe_text :: (fn(pr : &VerifyProbeReport) -> String)(
   cond(
     ((pr.kind == "ensures-trivial") && (pr.result == "unsat")) => String.from("TRIVIAL  the clause holds for any body"),
     ((pr.kind == "requires-sat") && (pr.result == "unsat")) => String.from("UNSATISFIABLE  no input meets the requires behind a trivial ensures"),
-    ((pr.kind == "call-feasible") && (pr.result == "unsat")) => `INFEASIBLE after the call to ${pr.callee}: its assumed() ensures contradict the facts the path held before the call`,
-    (pr.result == "unsat") => `UNSATISFIABLE  the assumed() contract of ${pr.callee}`,
+    ((pr.kind == "call-feasible") && (pr.result == "unsat")) => `INFEASIBLE after the call to ${pr.callee}: its unproved ensures contradict the facts the path held before the call`,
+    (pr.result == "unsat") => `UNSATISFIABLE  the unproved contract of ${pr.callee}`,
     (pr.result == "dead-path") => `the path was already infeasible before the call to ${pr.callee} (dead code, not the call's doing)`,
     (pr.result == "sat") => String.from("SATISFIABLE"),
     true => `${pr.result} ${pr.detail}`
@@ -5056,6 +5242,7 @@ run_compile :: (
   // batch compiles — a runtime harness; legs without Z3 could not compile
   // verify-pragma fixtures otherwise).
   (no_verify : bool) = false;
+  (verify_package : Option(String)) = Option(String).None;
   // `--test-harness <ordinals>`: compile the entry as one `yo test` batch, the
   // comma-separated ordinals of its top-level `test(...)` declarations
   // (`test_harness_program`). Set by the test runner only. `.None` = a plain
@@ -5157,6 +5344,12 @@ run_compile :: (
       (a_name == "--no-verify") => {
         no_verify = true;
         ai = (ai + usize(1));
+      },
+      // `yo build` proves every module of the package it builds
+      // (DEFAULT_ON_VERIFICATION D10): its compiles name the package root.
+      (a_name == "--verify-package") => {
+        verify_package = Option(String).Some(try(_opt_value(argv, ai, a_name.clone(), a_val.clone())));
+        ai = (ai + _opt_step(&a_val));
       },
       (a_name == "--test-harness") => {
         th_raw := try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
@@ -5785,14 +5978,25 @@ run_compile :: (
     // collected functions — the prelude's, every imported module's, and the entry
     // module's. `mm_eval_entry_exprs` applies it from the published slot.
     entry_abs := mm_resolve_entry_abs(input_path.clone(), std_path.clone());
-    // V3: arm the entry file as the verification target (both path
-    // spellings) so verify/verify+ functions register during evaluation —
-    // unless the caller opted out (--no-verify: the test runner's batches).
+    // Arm the entry file as the verification target (both path spellings),
+    // and under `--verify-package` every module of the package, so their
+    // functions register during evaluation — unless the caller opted out
+    // (--no-verify: the test runner's batches).
     if(!no_verify, {
       v_targets := ArrayList(String).new();
       v_targets.push(input_path.clone());
       v_targets.push(entry_abs.clone());
       set_verify_target_paths(&v_targets);
+      // A dependency is not proved by its consumer, std included (D10).
+      match(
+        &verify_package,
+        .Some(root) => {
+          excluded := ArrayList(String).new();
+          excluded.push(std_path.clone());
+          set_verify_package(root, &excluded);
+        },
+        .None => ()
+      );
     });
     prof_eval_t0 := Instant.now();
     outcome := try(mm_eval_entry_exprs(&entry_abs, std_path.clone(), &exprs));
@@ -5875,7 +6079,7 @@ run_compile :: (
     // exits 1 — the per-function lines are already printed by the helper.
     prof_verify_t0 := Instant.now();
     set_solver_notice_file(solver_notice_to.clone());
-    if(!_run_contract_verification(io, true, erase_proved_checks, jobs, &input_path), {
+    if(!_run_contract_verification(io, erase_proved_checks, jobs, &input_path), {
       _compile_fail(watch_mode, int(1));
       return(.Ok(()));
     });
@@ -10041,7 +10245,9 @@ run_install_cmd :: (
   usage := "Usage: yo install [--locked] [--offline] [--verbose]";
   (verbose : bool) = false;
   (locked : bool) = false;
-  (offline : bool) = false;
+  // `YO_OFFLINE=1` is `--offline` for every invocation (a sandbox, CI,
+  // an air-gapped machine): nothing is fetched.
+  (offline : bool) = _yo_offline_env();
   (ai : usize) = usize(2);
   while(ai < argv.len(), {
     arg := argv(ai).clone();
@@ -10092,7 +10298,9 @@ run_update_cmd :: (
   names := ArrayList(String).new();
   (verbose : bool) = false;
   (latest : bool) = false;
-  (offline : bool) = false;
+  // `YO_OFFLINE=1` is `--offline` for every invocation (a sandbox, CI,
+  // an air-gapped machine): nothing is fetched.
+  (offline : bool) = _yo_offline_env();
   (ai : usize) = usize(2);
   while(ai < argv.len(), {
     arg := argv(ai).clone();
@@ -10194,7 +10402,9 @@ run_build_cmd :: (
   (summary : bool) = false;
   (package : Option(String)) = Option(String).None;
   (locked : bool) = false;
-  (offline : bool) = false;
+  // `YO_OFFLINE=1` is `--offline` for every invocation (a sandbox, CI,
+  // an air-gapped machine): nothing is fetched.
+  (offline : bool) = _yo_offline_env();
   (watch : bool) = false;
   // §7 item 4: --max-rss-mb N arms the watch-round valve (0 = off).
   (max_rss_mb : usize) = usize(0);
@@ -10687,7 +10897,9 @@ run_version_cmd :: (
   (action : String) = String.from("");
   (value : String) = String.from("");
   (remote : bool) = false;
-  (offline : bool) = false;
+  // `YO_OFFLINE=1` is `--offline` for every invocation (a sandbox, CI,
+  // an air-gapped machine): nothing is fetched.
+  (offline : bool) = _yo_offline_env();
   (vi : usize) = usize(2);
   while(vi < argv.len(), {
     a := argv(vi).clone();
@@ -11503,6 +11715,7 @@ Options:
   --emit-c-to <path>        Write the generated C to <path> instead of <output>.c
   --emit-deps <path>        Write the files this compile read, one per line
   --solver-notice <path>    Write the missing-solver line to <path>, not stderr (yo build prints it once)
+  --verify-package <root>   Prove every module of the package at <root> (not std, not a dependency), not only the entry (yo build passes it)
   --skip-c-compiler         Generate C but skip the C compile
   --proved-checks <keep|erase>
                             keep (default): every runtime check stays. erase: a
@@ -11565,6 +11778,7 @@ Examples:
   --emit-c-to <path>        把生成的 C 写到 <path>，代替 <output>.c
   --emit-deps <path>        把本次编译读取的文件逐行写入该文件
   --solver-notice <path>    把缺少求解器的那一行写入该文件而非 stderr（yo build 只打印一次）
+  --verify-package <root>   证明 <root> 处包的每个模块（不含 std 与依赖），而不只是入口（yo build 会传入）
   --skip-c-compiler         只生成 C，跳过 C 编译
   --proved-checks <keep|erase>
                             keep（默认）：保留所有运行期检查。erase：验证器已证明的
@@ -11616,7 +11830,7 @@ Options:
   --sysroot <dir>           Sysroot for cross-compilation
   -D<name>=<value>          Pass an option to build.yo
   --locked                  Fail if resolving dependencies would change yo.lock
-  --offline                 Fail if fetching dependencies would need the network
+  --offline                 Fail if fetching dependencies would need the network (also YO_OFFLINE=1)
   --frozen                  --locked and --offline
   --require-solver          Fail when proofs are due and no Z3 solver runs (also YO_REQUIRE_SOLVER=1)
   --watch                   Rebuild on source changes (artifacts recompile in-process)
@@ -11648,7 +11862,7 @@ Examples:
   --sysroot <dir>           交叉编译的 sysroot
   -D<name>=<value>          给 build.yo 传递选项
   --locked                  若解析依赖会改动 yo.lock 则失败
-  --offline                 若抓取依赖需要联网则失败
+  --offline                 若抓取依赖需要联网则失败（亦可设 YO_OFFLINE=1）
   --frozen                  同时 --locked 与 --offline
   --require-solver          需要证明却没有可运行的 Z3 求解器时失败（亦可设 YO_REQUIRE_SOLVER=1）
   --watch                   源码变化时重新构建（产物在同一进程内重新编译）
@@ -11895,13 +12109,12 @@ ensures, caller-side requires discharge, assert sites, and the automatic
 bounds/div-by-zero/shift-width checks (AoRTE) — are proved or refuted
 with concrete counter-examples. Non-zero exit on any failure.
 
-What fails is the module's pragma, never a flag: in a module with
-pragma(Pragma.Verify); every function must be ok (assumed, outside-subset,
-unproven and infeasible fail too); in a verify+ module assumed and
-outside-subset pass and an unproven obligation keeps its runtime assert.
-What has no runtime assert fails in every mode unless it is ok: a law, a
-lemma, a recursive logic function's termination, and an ensures clause that
-cannot run (an assumed() lemma passes). The summary counts every outcome.
+What fails never depends on a flag: a refutation fails, and so does what
+has no runtime check unless it is ok: a law, a lemma, a recursive logic
+function's termination, and a clause that cannot run (an assumed() lemma
+passes). Every other finding keeps its runtime check and passes. In a package
+with a spec-baseline.tsv beside its yo.toml, a function with no written spec
+that the file does not name fails too. The summary counts every outcome.
 
 The solver is resolved from YO_Z3_PATH, then the pinned install in the
 solver cache (<yo cache>/solvers/), and is downloaded from this release's
@@ -11918,6 +12131,8 @@ Options:
                             hardware thread); the verdicts do not depend on it
   --elision                 Also prove the overflow obligations that let
                             yo compile remove a guard (they never fail a run)
+  --write-baseline          Rewrite each package's spec-baseline.tsv to name
+                            the functions with no written spec
 
 Examples:
   $ yo verify ./src
@@ -11931,12 +12146,11 @@ Examples:
 履行、assert 位点，以及自动的越界/除零/移位宽度检查（AoRTE）——都会
 被证明，或带具体反例被驳倒。任何失败都以非零退出码结束。
 
-什么算失败由模块的 pragma 决定，从不由选项决定：带 pragma(Pragma.Verify);
-的模块中每个函数都必须是 ok（assumed、outside-subset、unproven 与
-infeasible 也算失败）；verify+ 模块中 assumed 与 outside-subset 通过，
-未证明的义务保留其运行时断言。没有运行时断言的东西不是 ok 时在任何模式下
-都失败：law、lemma、递归 logic 函数的终止性，以及无法运行的 ensures 子句
-（带 assumed() 的 lemma 通过）。摘要行统计每种结果的数量。
+什么算失败从不取决于选项：被驳倒的义务失败；没有运行时检查的东西不是 ok
+时也失败：law、lemma、递归 logic 函数的终止性，以及无法运行的子句（带
+assumed() 的 lemma 通过）。其余发现保留运行时检查并通过。在 yo.toml 旁有
+spec-baseline.tsv 的包中，没有书面规约且未被该文件列出的函数也失败。摘要行
+统计每种结果的数量。
 
 求解器依次从 YO_Z3_PATH、求解器缓存（<yo 缓存>/solvers/）中的固定安装解析，
 都不存在时从本版本的发布资产下载。
@@ -11951,6 +12165,8 @@ infeasible 也算失败）；verify+ 模块中 assumed 与 outside-subset 通过
                            结论与它无关
   --elision                同时证明让 yo compile 移除守卫的溢出义务
                            （它们从不导致运行失败）
+  --write-baseline         重写每个包的 spec-baseline.tsv，列出没有书面规约的
+                           函数
 
 示例：
   $ yo verify ./src
@@ -12153,7 +12369,7 @@ dependencies the cache lacks.
 
 Options:
   --locked                   Fail if yo.lock would change (CI)
-  --offline                  Fail if the network would be needed
+  --offline                  Fail if the network would be needed (also YO_OFFLINE=1)
   --frozen                   --locked and --offline
   -v, --verbose              Show detailed fetch progress
 
@@ -12167,7 +12383,7 @@ Example:
 
 选项：
   --locked                   若 yo.lock 会改动则失败（CI）
-  --offline                  若需要联网则失败
+  --offline                  若需要联网则失败（亦可设 YO_OFFLINE=1）
   --frozen                   同时 --locked 与 --offline
   -v, --verbose              显示详细的抓取进度
 
@@ -12186,7 +12402,7 @@ version range in yo.toml to the newest release (^X.Y.Z).
 
 Options:
   --latest                   Bump version ranges to the newest release
-  --offline                  Fail if the network would be needed
+  --offline                  Fail if the network would be needed (also YO_OFFLINE=1)
   -v, --verbose              Show detailed progress
 
 Examples:
@@ -12201,7 +12417,7 @@ Examples:
 
 选项：
   --latest                   把版本范围提升到最新发布版
-  --offline                  若需要联网则失败
+  --offline                  若需要联网则失败（亦可设 YO_OFFLINE=1）
   -v, --verbose              显示详细进度
 
 示例：

@@ -54,7 +54,7 @@ A candidate survives only if it passes all four:
 | `Iterator` adapters | `map filter take skip enumerate zip rev take_while skip_while peekable fold any all position sum collect last nth count chain filter_map find inspect min max for_each` | `std/prelude.yo` (index-based after V2b, decision 39) |
 | `format!` width/fill/align/precision | `std/fmt/format.yo`, "Rust's model" | `std/fmt/format.yo` |
 | `Vec` API | `sort`/`sort_by`/`sort_unstable`, `binary_search`, `dedup`, `retain`, `drain`, `windows`, `chunks`, `extend`, `truncate`, `swap_remove`, `split_off`, `fill`, `resize`, `first`/`last`/`contains` | `std/collections/array_list.yo` |
-| `HashMap::entry` | `entry`, `get_or_insert_with`, `update_with`, `retain`, `extend`, `keys`, `values` | `std/collections/hash_map.yo` (post-V2b shape: `issues/questions/hashmap-entry-has-no-sound-post-v2b-shape.md`) |
+| `HashMap::entry` | `entry` (`or_insert`, `or_insert_with`, `or_default`, `and_modify`), `retain`, `extend`, `keys`, `values` | `std/collections/hash_map.yo` (post-V2b shape: `issues/fixed/hashmap-entry-has-no-sound-post-v2b-shape.md`) |
 | `Mutex`/`RwLock`/`Condvar`/`Barrier`/`Once`/`OnceLock`/atomics/channels/`thread_local!` | `std/sync/*` (`once.yo` has `Once` and `OnceCell`), `std/thread.yo`, `thread_local` | `std/sync/` |
 | allocator-parameterized containers (`Vec<T, A>`) | explicit allocators, `with_allocator`, arenas, `new_in` | `plans/reference/EXPLICIT_ALLOCATORS.md` |
 | associated types, trait coherence, default methods (`?=`), supertraits | all landed | `plans/reference/ASSOCIATED_TYPES.md`, `TRAIT_COHERENCE.md`, `std/error.yo:43` |

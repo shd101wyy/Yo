@@ -1,5 +1,7 @@
 # Formal Verification — Dafny-style compile-time verification for Yo
 
+> **Amended 2026-12-19 (maintainer; [`PROOF_KERNEL.md`](PROOF_KERNEL.md)):** D2, "Z3 only", is reversed: proofs will be checked by a kernel for Lean 4's type theory written in Yo, and Z3 leaves the product at K0 and stays CI's oracle until K6. D6 stands for what a clause means (exact width, wrapping); D7's `rlimit` budgets lapse with the solver. The walk, the clauses and the fixtures described here stay.
+
 > **Trued 2026-11-07 (plans audit after VBD):** LANDED DESIGN + OPEN TAIL (trued 2026-11-07): Phase 0 and V1–V7 have all landed (V7 complete 2026-09-19), and this is the authoritative verifier design (D1–D12). Still open: vacuity probes, `paranoid`, the mutation gate and distrust lane, `--blame`, and open questions 1-3, 6 and 7. Open question 5 is closed by decision 43, and the `inout` spellings below read as `&mut`. Candidate for reference/ once the open tail moves to THEOREM_PROVING_DIRECTION/SELF_VERIFICATION.
 
 > **Status: ACTIVE PLAN — revised 2026-09-04.**

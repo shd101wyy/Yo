@@ -669,6 +669,26 @@ cond(
 map.clear();
 ```
 
+`entry(key)` returns an entry that holds the map's `&mut` loan, as Rust's `entry` does; its consuming method finds the key's slot in one probe. `or_insert`, `or_insert_with` and `or_default` consume the entry and return a `&mut V` into the map, which may outlive the entry; `and_modify` runs a closure on a present value and returns the entry; `key()` lends the key. While an entry or its result is in use, nothing else may use the map.
+
+```yo
+{ HashMap } :: import("std/collections/hash-map");
+{ String } :: import("std/string");
+
+mut(counts) := HashMap(String, i32).new();
+// Count words: insert 0 on the first sighting, then add 1
+n := counts.entry(`apple`).or_insert(i32(0));
+n.* = (n.* + i32(1));
+
+// Run a closure on a present value; insert when absent
+counts.entry(`apple`).and_modify(v => {
+  v.* = (v.* + i32(1));
+}).or_insert(i32(1));
+
+// Build the value only when the key is absent
+_ := counts.entry(`pear`).or_insert_with(() => i32(10));
+```
+
 ### HashSet
 
 Hash set for unique values.
@@ -780,6 +800,6 @@ The standard library keeps Rust's method names (`push`, `pop`, `len`, `insert`, 
 | `sync::Weak`, `atomic::Ordering` | `ArcWeak`, `MemoryOrder` | One flat prelude namespace: `Weak` and `Ordering` are taken. |
 | `Duration` over `u64` / `u128` | `Duration` over `i64`, `as_millis() -> i64` | There are no 128-bit integers, and a negative span is representable. |
 | `serde_json::from_str`, `to_string` | `parse`, `stringify` (`json`, `toml`) | One verb pair for every text format. |
-| `x.sqrt()` | `import("std/math");` | The import registers the float methods; the module exports no names. |
+| `x.sqrt()`, `f64::consts::PI`, `f64::MAX` | `import("std/math");`, then `x.sqrt()`, `f64.PI`, `f64.MAX` | The import registers the float methods and constants; the module exports no names. |
 
 A Rust name that does not resolve (E0401) prints the Yo spelling and its import as help.

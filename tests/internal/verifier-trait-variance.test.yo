@@ -22,7 +22,6 @@
 } :: import("../../src/module-manager.yo");
 { clear_module_cache } :: import("../../src/evaluator/module-loader.yo");
 {
-  set_verify_mode_override,
   set_verify_target_paths,
   take_verify_tasks
 } :: import("../../src/evaluator/builtins/contracts.yo");
@@ -48,7 +47,6 @@ _load_reports :: (
   targets.push(rel_path.clone());
   targets.push(mm_resolve_entry_abs(rel_path.clone(), std_path.clone()));
   _ := take_verify_tasks();
-  set_verify_mode_override(Option(String).None);
   set_verify_target_paths(&targets);
   clear_module_cache();
   mm_preload_prelude(std_path.clone(), true, io).expect("verifier_trait_variance: unexpected throw");
@@ -80,7 +78,6 @@ _load_error :: (fn(rel_path : &String, io : Io) -> String)({
   targets.push(rel_path.clone());
   targets.push(mm_resolve_entry_abs(rel_path.clone(), std_path.clone()));
   _ := take_verify_tasks();
-  set_verify_mode_override(Option(String).None);
   set_verify_target_paths(&targets);
   clear_module_cache();
   mm_preload_prelude(std_path.clone(), true, io).expect("verifier_trait_variance: unexpected throw");
@@ -206,7 +203,7 @@ test("trait contract INHERITANCE: the impl's own proof needs the trait's require
   });
 });
 
-test("an inherited contract in verify+: the impl's own task reports subset, the caller proves from it", {
+test("an inherited contract in verify+: the impl's own task is runtime-checked, the caller proves from it", {
   if(!_have_z3(), {
     return(());
   });
@@ -225,9 +222,9 @@ test("an inherited contract in verify+: the impl's own task reports subset, the 
         assert(!rp.fn_id.contains(String.from("impl-inherits@")), `the literal carries the contract itself, no impl-inherits task: [${_reports_dump(&reports)}]`);
         // The two tasks are told apart by outcome, not by id row: the
         // implementation's own task cannot verify its body (outside the
-        // subset, so its asserts stay) and the caller proves from the inherited
-        // `ensures`.
-        if(rp.outcome == "subset-error", {
+        // subset: `runtime-checked`, its asserts stay) and the caller proves
+        // from the inherited `ensures`.
+        if(rp.outcome == "runtime-checked", {
           own_subset = true;
         });
         if(rp.outcome == "ok", {
@@ -239,7 +236,7 @@ test("an inherited contract in verify+: the impl's own task reports subset, the 
     i = (i + usize(1));
   });
   assert(reports.len() == usize(2), `the implementation's own task + share, got ${reports.len().to_string()}: [${_reports_dump(&reports)}]`);
-  assert(own_subset, `the implementation's own task reports subset-error (its asserts stay): [${_reports_dump(&reports)}]`);
+  assert(own_subset, `the implementation's own task is runtime-checked (its asserts stay): [${_reports_dump(&reports)}]`);
   assert(share_ok, `share proves from the inherited ensures: [${_reports_dump(&reports)}]`);
 });
 
@@ -341,23 +338,24 @@ test("an arrow-function impl member is proved against the trait's ensures it inh
   );
   // One task per member (an enum, a struct and a `match` body). Before the
   // fix there was none, and `yo verify` reported nothing. The enum and
-  // `match` members are refuted; the struct member is `subset-error` (a
-  // struct parameter is outside the subset), as its `fn(...)` twin is.
+  // `match` members are refuted; the struct member is `runtime-checked` (a
+  // struct parameter is outside the subset, so the contract it inherits is
+  // asserted at run time), as its `fn(...)` twin is.
   assert(reports.len() == usize(3), `one task per arrow-function member, got ${reports.len().to_string()}: [${_reports_dump(&reports)}]`);
   outcomes := _outcomes(&reports);
   (mut(refuted) : usize) = usize(0);
-  (mut(subset) : usize) = usize(0);
+  (mut(checked) : usize) = usize(0);
   (mut(i) : usize) = usize(0);
   while(i < outcomes.len(), {
     if(outcomes(i) == "refuted", {
       refuted = (refuted + usize(1));
     });
-    if(outcomes(i) == "subset-error", {
-      subset = (subset + usize(1));
+    if(outcomes(i) == "runtime-checked", {
+      checked = (checked + usize(1));
     });
     i = (i + usize(1));
   });
-  assert((refuted == usize(2)) && (subset == usize(1)), `two refuted and the struct member outside the subset, got: [${_reports_dump(&reports)}]`);
+  assert((refuted == usize(2)) && (checked == usize(1)), `two refuted and the struct member runtime-checked, got: [${_reports_dump(&reports)}]`);
 });
 
 test("an arrow-function impl member keeping the trait's ensures it inherits PROVES", {

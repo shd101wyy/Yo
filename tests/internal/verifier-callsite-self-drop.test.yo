@@ -33,7 +33,6 @@
 } :: import("../../src/module-manager.yo");
 { clear_module_cache } :: import("../../src/evaluator/module-loader.yo");
 {
-  set_verify_mode_override,
   set_verify_target_paths,
   take_verify_tasks
 } :: import("../../src/evaluator/builtins/contracts.yo");
@@ -44,7 +43,7 @@
 /// element clause compares elements with `==`, which this type lacks), and
 /// a LATER sibling member whose SIGNATURE resolves `Self`.
 _fixture_source :: (fn() -> String)(
-  `pragma(Pragma.Verify);
+  `// The parser's Parser impl, minimized.
 { ArrayList } :: import("std/collections/array-list");
 
 ElemNode :: enum(
@@ -74,8 +73,8 @@ impl(
 `
 );
 
-/// Arm the harness exactly like `run_verify_cmd` (mode override `verify`,
-/// target paths = the collected spelling + the resolved absolute form) and
+/// Arm the harness exactly like `run_verify_cmd` (target paths = the
+/// collected spelling + the resolved absolute form) and
 /// load one fixture. Solver-free: `mm_load_file` runs before any proving.
 _load_in_verify_mode :: (fn(path_str : &String, io : Io) -> bool)({
   std_path := resolve_std_path();
@@ -83,12 +82,10 @@ _load_in_verify_mode :: (fn(path_str : &String, io : Io) -> bool)({
   targets.push(path_str.clone());
   targets.push(mm_resolve_entry_abs(path_str.clone(), std_path.clone()));
   _ := take_verify_tasks();
-  set_verify_mode_override(Option(String).Some(String.from("verify")));
   set_verify_target_paths(&targets);
   clear_module_cache();
   mm_preload_prelude(std_path.clone(), true, io).expect("verifier_callsite_self_drop: unexpected throw");
   outcome := mm_load_file(path_str.clone(), std_path.clone(), true, io).expect("verifier_callsite_self_drop: unexpected throw");
-  set_verify_mode_override(Option(String).None);
   set_verify_target_paths(ArrayList(String).new());
   match(
     _take_load_error(),

@@ -403,6 +403,12 @@ jobs:
           bash scripts/check-decisions-test.sh
           bash scripts/check-decisions.sh
 
+      # The spec baselines may only shrink (DEFAULT_ON_VERIFICATION D11a,
+      # §2.4 item 9): a line std/spec-baseline.tsv or spec-baseline.tsv
+      # gains over origin/develop is an unspecified function let through.
+      - name: Spec baselines only shrink (check-spec-baseline)
+        run: bash scripts/check-spec-baseline.sh
+
       # The Io interface's guard rails (plans/backlog/ALLOCATION_FREE_ASYNC.md
       # §4): Io table calls only in std/sys, IoFuture only in its four homes,
       # and every std/sys operation above std/sys awaited where it is made.
@@ -918,6 +924,18 @@ jobs:
           set -o pipefail
           yo verify ./std/collections --format json | tee verify-collections.json
 
+      # S6a (DEFAULT_ON_VERIFICATION D11a): std passes the default mode
+      # against its baseline, with a solver required (`--require-solver`, as
+      # in spec-src's `check ./src`): `check` proves every module it checks,
+      # so an unspecified function std/spec-baseline.tsv does not name, a
+      # refuted obligation in a contracted function or an unproved law fails
+      # here, and a missing solver fails the step too. The tree-built `yo
+      # build`s (stage 1, stage 2, the fixpoint) install no solver: a
+      # solver-less `yo build` proves nothing and keeps every runtime check.
+      - name: check ./std in the default mode (spec baseline)
+        if: matrix.part == 'harness'
+        run: /tmp/yo-stage1 check ./std --std-path ./std --require-solver
+
       # The straight-line positive battery end-to-end. Under a V2-era seed
       # this is a smoke (self-test only, exit 0); once the seed carries the
       # V3 pass it genuinely proves every function in the battery — the
@@ -930,26 +948,21 @@ jobs:
           set -o pipefail
           yo verify ./tests/spec/verify-straight-line.test.yo --format json | tee verify-battery.json
 
-      # The laws gate (DEFAULT_ON_VERIFICATION D13): the battery carries the
-      # strict pragma, under which every function must be `ok` (`assumed`,
-      # `outside-subset`, `unproven` and `infeasible` fail), so a run cannot go
-      # green because a contract was `assumed()` away. No flag decides it. The
-      # battery proves everything it declares, which is what makes it a valid
-      # strict gate. Stage 1, not the seed: the seed's strict pragma is the
-      # lenient one until the seed carries D13.
-      - name: yo verify (the laws gate, strict pragma)
+      # The laws gate: a law has no runtime check, so it fails unless it is
+      # proved, and no flag decides it. Stage 1, not the seed: the battery's
+      # outcomes are this tree's verifier's.
+      - name: yo verify (the laws gate)
         if: matrix.part == 'harness'
         run: /tmp/yo-stage1 verify ./tests/spec/verify-straight-line.test.yo
 
-      # DEFAULT_ON_VERIFICATION step S0: every fixture of
-      # tests/spec/fixtures/valid runs under Pragma.Verify and under
-      # Pragma.VerifyOrAssert (`verify+`, the mode the plan makes the default)
-      # and both must prove the same set of functions. Stage 1, not the seed:
-      # the sweep checks this tree's verifier. A divergence fails unless
-      # tests/spec/verify-both-modes-known.tsv names its open issue.
-      - name: Verify both modes (valid fixtures, verify against verify+)
+      # Every fixture of tests/spec/fixtures/valid proves, or reports the
+      # outcome its `// expect-outcome:` header names, with the exit code those
+      # outcomes call for. Stage 1, not the seed: the sweep checks this tree's
+      # verifier. A miss fails unless tests/spec/verify-fixtures-known.tsv
+      # names its open issue.
+      - name: Verify the valid fixtures (expected outcomes)
         if: matrix.part == 'harness'
-        run: python3 -I scripts/verify-both-modes.py --bin /tmp/yo-stage1 --std-path "$YO_STD" --jobs 4
+        run: python3 -I scripts/verify-fixtures.py --bin /tmp/yo-stage1 --std-path "$YO_STD" --jobs 4
 
       # Save from `develop` only. Pruned first so the cache stays bounded: an
       # entry no run has asked for in 30 days goes (a hit rewrites its entry
@@ -1193,6 +1206,65 @@ jobs:
             yo-out/verify-sweep/report.json
           retention-days: 7
 
+  # S6a (DEFAULT_ON_VERIFICATION D11a): the compiler passes the default mode
+  # against its baseline. `check` proves every module it checks, so an
+  # unspecified function spec-baseline.tsv does not name, a refuted
+  # obligation in a contracted function or an unproved law fails the job.
+  # Measured locally (2026-12-18, x86_64 Linux, stage 1): 47 min, 4.25 GB
+  # peak RSS; the 9.3 GB of the verify-src comment above was 2026-09.
+  spec-src:
+    name: check ./src in the default mode (spec baseline)
+    needs: [changes, tree-hygiene, suite-candidate]
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.full == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      YO_Z3_PATH: /usr/local/bin/z3
+      YO_STD: ${{ github.workspace }}/std
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install the pinned Z3
+        run: |
+          set -euo pipefail
+          sudo rm -f /etc/apt/sources.list.d/*google*.list /etc/apt/sources.list.d/*google*.sources /etc/apt/sources.list.d/*microsoft*.list /etc/apt/sources.list.d/*microsoft*.sources
+          { sudo timeout 300 apt-get $APT_OPTS update || sudo timeout 300 apt-get $APT_OPTS update || sudo timeout 300 apt-get $APT_OPTS update; }
+          sudo apt-get $APT_OPTS install -y unzip
+          curl -fsSL -o /tmp/z3.zip \
+            "https://github.com/Z3Prover/z3/releases/download/z3-${Z3_VERSION}/z3-${Z3_VERSION}-x64-glibc-2.39.zip"
+          unzip -o /tmp/z3.zip -d /tmp/z3-install
+          sudo cp "/tmp/z3-install/z3-${Z3_VERSION}-x64-glibc-2.39/bin/z3" /usr/local/bin/z3
+          z3 --version
+
+      - name: Install OpenSSL dev (for std/http in the compiler closure)
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/*google*.list /etc/apt/sources.list.d/*google*.sources /etc/apt/sources.list.d/*microsoft*.list /etc/apt/sources.list.d/*microsoft*.sources
+          { sudo timeout 300 apt-get $APT_OPTS update || sudo timeout 300 apt-get $APT_OPTS update || sudo timeout 300 apt-get $APT_OPTS update; }
+          sudo apt-get $APT_OPTS install -y libssl-dev pkg-config
+
+      - name: Install the seed compiler
+        uses: ./.github/actions/install-seed
+        with:
+          version: ${{ env.SEED_VERSION }}
+
+      - name: Fetch the project's Yo dependencies
+        uses: ./.github/actions/install-deps
+
+      - name: Download the tree-built candidate
+        uses: actions/download-artifact@v8
+        with:
+          name: suite-candidate
+
+      - name: Make the candidate executable
+        run: chmod +x yo-candidate && ./yo-candidate --version
+
+      - name: check ./src
+        run: ./yo-candidate check ./src --std-path ./std --require-solver
+
   # The ubuntu-latest checks that need the tree-built STAGE 2 but not a build
   # of their own: fmt, the doc-import spelling and the build-system smoke. Until
   # phase 2 of plans/CI_ONE_HOUR.md this job built stage 1 and stage 2 itself,
@@ -1262,7 +1334,9 @@ jobs:
         run: |
           "$S1" init ./tmp/hello-world --name hello-world
           cd tmp/hello-world
-          "$S1" build run
+          # --offline: a solver-less build tries to fetch Z3 on first need;
+          # this smoke proves nothing and fetches nothing (S3-8).
+          "$S1" build run --offline
 
   # The Linux language suite, sharded 4 ways (`--shard i/n` stripes the sorted
   # file list) on the stage-2 candidate. The arm64 shards moved to native.yml
@@ -3027,7 +3101,8 @@ jobs:
           # and each round-trip here costs a stage-1 build. Run 31874422392
           # burned a cycle on exactly that.
           set +e
-          /tmp/yo-stage2 build run
+          # --offline: no Z3 in this job; a solver-less build would fetch it.
+          /tmp/yo-stage2 build run --offline
           RC=$?
           set -e
           if [ "$RC" -ne 0 ]; then
@@ -3285,6 +3360,7 @@ jobs:
       - verify
       - guard-elision
       - verify-src
+      - spec-src
       - test
       - test-suite
       - suite-candidate

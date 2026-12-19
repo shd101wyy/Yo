@@ -48,7 +48,7 @@ help: run `yo explain E0610` for more information
 
 ## Root cause
 
-Not a defect: the methods were never written. Whether each belongs on each container is a judgement (`BTreeMap.entry` interacts with `issues/questions/hashmap-entry-has-no-sound-post-v2b-shape.md`, so it is left out of this doc's fix; `PriorityQueue.retain` is not requested because it would need a re-heapify).
+Not a defect: the methods were never written. Whether each belongs on each container is a judgement (`BTreeMap.entry` interacts with `issues/fixed/hashmap-entry-has-no-sound-post-v2b-shape.md`, so it is left out of this doc's fix; `PriorityQueue.retain` is not requested because it would need a re-heapify).
 
 ## Test
 

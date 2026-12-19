@@ -25,8 +25,8 @@ Companions, which this document builds on and does not repeat:
 [`ADA_SPARK_LESSONS.md`](ADA_SPARK_LESSONS.md) (SPARK is built on Why3, so its §2 and §3 already carry the
 multi-prover verdict and counter-example validation),
 [`AENEAS_VERUS_ADOPTION_CANDIDATES.md`](AENEAS_VERUS_ADOPTION_CANDIDATES.md) (AV10, AV11),
-[`THEOREM_PROVING_DIRECTION.md`](THEOREM_PROVING_DIRECTION.md) (TPD; E1 to E7, R1 to R5),
-[`THEOREM_PROVING_NEXT.md`](THEOREM_PROVING_NEXT.md) (T1 to T4),
+[`THEOREM_PROVING_DIRECTION.md`](../archive/THEOREM_PROVING_DIRECTION.md) (TPD; E1 to E7, R1 to R5),
+[`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md) (T1 to T4),
 [`DEFAULT_ON_VERIFICATION.md`](DEFAULT_ON_VERIFICATION.md) (D1 to D17),
 [`PROVED_BY_DEFAULT.md`](PROVED_BY_DEFAULT.md) (P1 to P8, PD1 to PD9),
 [`SELF_VERIFICATION.md`](SELF_VERIFICATION.md) (the vacuity gate, L1 to L9),
@@ -68,8 +68,8 @@ multi-prover verdict and counter-example validation),
 | --- | --- | --- |
 | every plan, doc, issue and the pack | Whiley is named nowhere (`grep -ri whiley plans docs issues .github pack`: no hit) | The tool was never read |
 | [`ADA_SPARK_LESSONS.md`](ADA_SPARK_LESSONS.md) §2, §3 | SPARK "Why3 + SMT"; one user-facing solver, cvc5 as a CI-only oracle (maintainer, 2026-11-04); counter-example validation by CTFE (§3 item 2); "With one deterministic solver, re-running is the replay" (§6) | Read through SPARK. Sessions, the smoke detector and the ghost rules were not read; the verdicts predate `PROVED_BY_DEFAULT` P7 |
-| [`THEOREM_PROVING_DIRECTION.md`](THEOREM_PROVING_DIRECTION.md) §5, low-level table | "Why3-style transformations and Meta-F\*" fail the tactic test; Frama-C, SPARK and Creusot listed as Why3 clients | The proof modes are named in §1 and not tabled |
-| [`THEOREM_PROVING_NEXT.md`](THEOREM_PROVING_NEXT.md) §11 | "Why3's transformation and trigger surface (the model for T4's diagnostics)" | One line |
+| [`THEOREM_PROVING_DIRECTION.md`](../archive/THEOREM_PROVING_DIRECTION.md) §5, low-level table | "Why3-style transformations and Meta-F\*" fail the tactic test; Frama-C, SPARK and Creusot listed as Why3 clients | The proof modes are named in §1 and not tabled |
+| [`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md) §11 | "Why3's transformation and trigger surface (the model for T4's diagnostics)" | One line |
 | [`SELF_VERIFICATION.md`](SELF_VERIFICATION.md) :226 | Why3 in the "SMT contracts" family that stays the back end | One line |
 | `plans/backlog/FORMAL_VERIFICATION.md` :749, :2141 | An `assert` is assumed after it "(Dafny, SPARK and Why3 do the same)"; "Why3 (SMT-LIB over stdio, solver budgets)" | Two lines |
 | [`VERDICTS-92`](../verdicts/VERDICTS-92.md), [`SPEC_AND_PROOF.md`](SPEC_AND_PROOF.md) :360 | Why3's `lemma`, its `predicate` and its old `logic` keyword, as naming precedents ("From memory") | Names only |
@@ -706,7 +706,7 @@ contracted boundary needs the `pre(f, x)` and `post(f, x, r)` terms N1 sketches.
 | `unsafe` as a valve for a proof the solver cannot find | Whiley | P6: no trusted contract off an unsafe function; the valve is a check that runs |
 | Wall-clock limits as verdicts | Whiley, Why3 | FV D7 |
 | A different signature for checked and production builds | Whiley RFC 11 | A clause that reads ghost state cannot run (D14 item 2a), so nothing needs the ghost value at run time |
-| The tick operator `'*e`; two-state `variant` properties | Whiley RFC 67, RFC 102 | `old(...)`; frames are `issues/questions/modifies-clause-for-callee-side-effects.md` |
+| The tick operator `'*e`; two-state `variant` properties | Whiley RFC 67, RFC 102 | `old(...)`; frames are `issues/retired/modifies-clause-for-callee-side-effects.md` |
 | WhyML, Coma or Boogie as an IR or a back end | Why3, Whiley | FV D4, D5; one front end; Whiley's "dead ends" (§4.2) |
 | Strategies as a language; transformations (`inline_goal`, `induction_ty_lex`, `compute`) | Why3 | TPD §5's tactic test. Split-and-retry is F9; induction is T2-lite |
 | A prover portfolio by default | Why3 | FV D2; ADA_SPARK §2. WY6 keeps only the measurement |

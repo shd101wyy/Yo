@@ -122,11 +122,7 @@ pragma(Pragma.AllowUnsafe);
   reject_scoped_handle_escape,
   reject_write_through_rc,
   note_second_class_binding,
-  check_capture_freeze_access,
   reject_implicit_capture_write,
-  CaptureFreezeConflict,
-  capture_freeze_conflict,
-  raise_capture_freeze_conflict,
   local_borrow_root_variable,
   loans_active,
   LocalBorrowPlace,
@@ -149,6 +145,7 @@ pragma(Pragma.AllowUnsafe);
   local_borrow_write_expr,
   bind,
   bind_join,
+  type_holds_closure_loans,
   bind_join_roots_for,
   origin_of,
   param_field_reference_store_check,
@@ -262,7 +259,7 @@ throw_rhs_contains_control_flow_expression_error :: (
 /// The value `v` of a typed declaration carries an origin by its own type
 /// (`bind`'s gate, beside the declared type's).
 _typed_value_carries_origin :: (fn(v : &AstExpr, ctx : &EvalContext) -> bool)(
-  match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(v)), .Some(tv_i) => type_carries_origin(&tv_i.ty()), .None => false)
+  match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(v)), .Some(tv_i) => (type_carries_origin(&tv_i.ty()) || type_holds_closure_loans(&tv_i.ty())), .None => false)
 );
 // ---------------------------------------------------------------------------
 // lower_unreached_contract_exit
@@ -601,9 +598,9 @@ _literal_target_kind :: (fn(lhs : &AstExpr) -> Option(&(str, static)))(
     true => Option(&(str, static)).None
   )
 );
-/// A write into the place `lhs` (a field or element chain): its root binding
-/// may be frozen by a live capture-list closure (decision 18 rule 2), and an
-/// `imm` capture inside a closure body is read-only (E0908). An `imm`
+/// A write into the place `lhs` (a field or element chain): an `imm`
+/// capture inside a closure body is read-only (E0908); a live loan of the
+/// root (a bound closure's capture included) is `local_borrow_write_expr`'s. An `imm`
 /// capture is the one `is_ref` binding that is not reassignable.
 _check_capture_borrow_write :: (fn(lhs : &AstExpr, tok : &Token, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))({
   (cur : AstExpr) = Rc.clone(lhs.*);
@@ -623,7 +620,6 @@ _check_capture_borrow_write :: (fn(lhs : &AstExpr, tok : &Token, env : &Environm
   match(
     root_vars.last().cloned(),
     .Some(rv) => {
-      try(check_capture_freeze_access(&rv, true, tok, env, ctx));
       // A projection's `&T` parameter has the same shape (a pointer that is
       // not reassignable, `bind_parameter`'s `is_ptr_borrow`), but it is a
       // `&T` parameter like any other (`is_imm_borrow`): the evaluated-place
@@ -1328,8 +1324,7 @@ require_no_inout_write_through_borrow :: (
       arg := match(args.get(i).cloned(), .Some(a) => a, .None => make_err_expr());
       arg_ty := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&arg)), .Some(ai) => Rc.clone(ai.ty()), .None => t_unit());
       // A local borrow may be watching the place: judged once the callee's
-      // mutation mask is known (`d3_check_pending`). A capture borrow is
-      // judged whatever the callee is (`cap_conflict`).
+      // mutation mask is known (`d3_check_pending`).
       if(loans_active(), {
         match(
           local_borrow_place_of(&arg, env, ctx),
@@ -1352,8 +1347,7 @@ require_no_inout_write_through_borrow :: (
                 lb_place : Option(LocalBorrowPlace).Some(lbp.clone()),
                 // `&mut r` of a reference binding (§7 P3) writes `r` itself
                 // (a re-point through the `&mut &T`), never its referent.
-                lb_read_only : (local_borrow_root_is_shared_reference(&lbp, env) && !is_reference_self_place(ast_expr_id(&arg))),
-                cap_conflict : _d3_capture_conflict(&lbp, env)
+                lb_read_only : (local_borrow_root_is_shared_reference(&lbp, env) && !is_reference_self_place(ast_expr_id(&arg)))
               )
             );
           },
@@ -1469,8 +1463,7 @@ require_no_inout_write_through_borrow :: (
                   borrow_error : Option(String).None,
                   lb_place : Option(LocalBorrowPlace).Some(ml_lbp.clone()),
                   lb_read_only : (local_borrow_root_is_shared_reference(&ml_lbp, env) && !is_reference_self_place(ast_expr_id(&ml_arg))),
-                  lends_mut : true,
-                  cap_conflict : _d3_capture_conflict(&ml_lbp, env)
+                  lends_mut : true
                 )
               );
             },
@@ -1482,15 +1475,6 @@ require_no_inout_write_through_borrow :: (
     i = (i + usize(1));
   });
 });
-/// The live capture borrow a `&mut` argument of the place `lbp` conflicts
-/// with: an exclusive access of the place (audit §9 cluster 2).
-_d3_capture_conflict :: (fn(lbp : &LocalBorrowPlace, env : &Environment) -> Option(CaptureFreezeConflict))(
-  match(
-    local_borrow_root_variable(lbp, env),
-    .Some(rv) => capture_freeze_conflict(&rv, LocalBorrowAccess.Exclusive, &lbp.steps, env),
-    .None => Option(CaptureFreezeConflict).None
-  )
-);
 /// A call argument without its `label :` (the argument rules read the value).
 _d3_unlabeled_arg :: (fn(arg : AstExpr) -> AstExpr)(
   if(
@@ -1600,11 +1584,7 @@ D3PendingInout :: struct(
   /// A `&mut` reference value the caller made of the place for a by-value
   /// slot (VERDICTS-57 §3.1, `require_no_inout_write_through_borrow`): an
   /// exclusive access whatever the callee's body does.
-  (lends_mut : bool) ?= false,
-  /// A live capture-list closure borrows the place (`capture_freeze_conflict`,
-  /// found where the argument is): a `&mut` argument or receiver is an
-  /// exclusive access of it whatever the callee is (audit A32), E0910.
-  (cap_conflict : Option(CaptureFreezeConflict)) ?= Option(CaptureFreezeConflict).None
+  (lends_mut : bool) ?= false
 );
 derive(D3PendingInout, Clone);
 /// The module-level (non-thread-local, runtime) global a place is rooted in,
@@ -1794,10 +1774,6 @@ _d3_judge_local_borrows :: (
       .Some(entry) => match(
         &entry.lb_place,
         .Some(lbp) => {
-          // A `&mut` argument or receiver is an exclusive access of a place
-          // a live closure borrows, whatever the callee's body does
-          // (`cap_conflict`, audit A32).
-          match(&entry.cap_conflict, .Some(cc) => try(raise_capture_freeze_conflict(cc, LocalBorrowAccess.Exclusive, ast_expr_token(&entry.place), ctx)), .None => ());
           {
             try(local_borrow_require_writable(&lbp.*, entry.lb_read_only, entry.how.clone(), ast_expr_token(&entry.place), ctx));
             if(!carriers_ready, {
@@ -3129,7 +3105,6 @@ evaluate_assignment :: (
     ast_expr_token(&lhs_resolved),
     ctx
   );
-  try(check_capture_freeze_access(&variable, true, ast_expr_token(&lhs_resolved), &env, ctx));
   // An implicit capture is written only where the closure owns its record
   // and is `FnMut`/`FnOnce` (audit A46, E0913). A binding declared without a
   // value (`x : i32;`) holds nothing to copy or release: assigning it is its
@@ -3381,7 +3356,7 @@ comptime(${variable_name}) : ${dgc_ty_str}`
   // A lend stored through the reference (`p.* = &y`) is no re-point of `p`
   // (`bind_join` leaves a bare lend to the re-point's machinery): it is a
   // place write, which checks the subset a spelled `p` names and GENs.
-  if(!variable.*.is_module_level() && !variable.*.is_compile_time_only() && !is_typed_binding_lhs && ctx.is_evaluating_function_body_or_async_block.is_some() && (type_carries_origin(&variable_value_type(&variable)) || type_spells_checked_static(&variable_value_type(&variable))), {
+  if(!variable.*.is_module_level() && !variable.*.is_compile_time_only() && !is_typed_binding_lhs && ctx.is_evaluating_function_body_or_async_block.is_some() && (type_carries_origin(&variable_value_type(&variable)) || (type_holds_closure_loans(&variable_value_type(&variable)) || type_spells_checked_static(&variable_value_type(&variable)))), {
     if(dw_lend, try(place_write_join(&variable, &rhs_evaled, &env, ctx)), try(bind_join(&variable, &rhs_evaled, &env, ctx)));
   });
   // VERDICTS-74 rule 2 at a whole module-level binding (`G = .Some(&w)`):

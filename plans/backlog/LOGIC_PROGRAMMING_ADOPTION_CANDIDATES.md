@@ -49,7 +49,7 @@ changes the language surface.
 | Camp | Who finds the witness | Yo |
 | --- | --- | --- |
 | 1. Program, then prove (Dafny, Lean) | the author writes the algorithm; the machine checks it | **here**, by decision ([`FORMAL_VERIFICATION.md`](FORMAL_VERIFICATION.md), "Compile-time verification", Z3 only) |
-| 2. Program calculation (Bird–Meertens) | the author derives the fast program from a slow, obviously correct one | expressible: a recursive `ghost_fn` is the slow program, `ensures(r == spec(x))` the claim; the chain format is [`THEOREM_PROVING_NEXT.md`](THEOREM_PROVING_NEXT.md) T3 (`calc`) |
+| 2. Program calculation (Bird–Meertens) | the author derives the fast program from a slow, obviously correct one | expressible: a recursive `ghost_fn` is the slow program, `ensures(r == spec(x))` the claim; the chain format is [`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md) T3 (`calc`) |
 | 3. Proof extraction (Rocq) | the author writes a constructive proof; the program is extracted | not taken |
 | 4. Proof search as execution (Prolog) | the machine, at run time | not taken as execution; taken as a _tool_ (LP1, LP2) and at compile time (LP5) |
 
