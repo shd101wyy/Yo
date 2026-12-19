@@ -3253,32 +3253,14 @@ _id_already_visited :: (fn(visited : &ArrayList(String), id : &String) -> bool)(
 /// handle shares it, while recording its id copied the string at every
 /// struct or enum node a walk entered (the largest allocation site of
 /// `get_all_some_types`).
-///
-/// An existence test, so the order of the list does not matter: it is read
-/// from its END and stops at the first match, because a node a walk
-/// re-reaches is usually one it entered a few steps earlier (a container's
-/// type arguments, a payload two fields share). Each element is compared
-/// with `String`'s `==`, which compares the lengths and the buffer pointers
-/// before any byte.
 _id_already_visited_type :: (fn(visited : &ArrayList(TypeValue), id : &String) -> bool)({
-  (i : usize) = visited.len();
-  while(i > usize(0), {
-    i = (i - usize(1));
-    hit := match(
-      visited.get(i),
-      .Some(v) => match(
-        v,
-        Rc(.Struct({ id : vid })) => (vid.* == id.*),
-        Rc(.EnumT({ id : vid })) => (vid.* == id.*),
-        _ => false
-      ),
-      .None => false
-    );
-    if(hit, {
-      return(true);
+  mut(found) := false;
+  for(visited, v => {
+    if(!found && match(v, Rc(.Struct({ id : vid })) => (vid.* == id.*), Rc(.EnumT({ id : vid })) => (vid.* == id.*), _ => false), {
+      found = true;
     });
   });
-  false
+  found
 });
 /// Extract the element type a container holds behind its `?(*(E))` heap buffer field
 /// — the pointee `E` of the Option-wrapped pointer. Used to see through a
