@@ -96,17 +96,18 @@ its needle (`src/evaluator/calls/function.yo`, `x_needle`).
   by pairing alone: the specialized method slot `v : T` at `T := &(i32, y)` is minted from the argument's type (its
   `type_key` keeps the shape, not the origin), so the argument pairs against a slot spelling its own origin. That
   shape is walled in `_wall_value_slot_outside_container` (`src/evaluator/calls/function.yo`, called from
-  `lend_through` step 3 for a ground spelled receiver): a `ValueSlot` reference argument whose origin names are not
-  in `w_names` raises E0909 with the N2c text naming the minted slot, the container's declared origin and the
-  argument's origin.
+  `lend_through` step 3 for a ground spelled receiver): a reference argument (a `ValueSlot` holding a reference or a
+  plain reference slot) whose origin names — the type's spelled names and the argument's `origin_of` roots, so a
+  direct lend, a local binding and a call result are judged alike — are not in `w_names` and not `static` raises
+  E0909 with the N2c text naming the minted slot, the container's declared origin and the argument's origin.
 
 ## Resolution
 
-walled; C1 (`REFERENCES_AND_ORIGINS.N2c`) replaces the wall with the union rule.
+Open. The direct-lend spelling is walled (E0909); the local-variable (`r := &y; b.put(r)`) and helper-result (`b.put(pick(&y))`) spellings are the open part the wall must cover for every reference argument, not only a direct lend. C1's union rule replaces the wall.
 
 ## Tests
 
 `tests/origins/unsound/generic-value-slot-spelled-two-mut-pushes.yo` (`expect: E0911`), its positive twin
 `-pos.yo` (the holder scoped to the inner block, ASan-clean), and
 `tests/origins/unsound/generic-value-slot-spelled-store-outside-union.yo` (`expect: E0909`) with its `-pos.yo`
-twin (the union `(x, y)`).
+twin (the union `(x, y)`). The local-variable and helper-result spellings: `generic-value-slot-spelled-store-outside-union-via-local.yo`, `-via-helper.yo` (E0909) and `generic-value-slot-spelled-two-mut-pushes-via-local.yo`, `-via-helper.yo` (E0911), each with its `-pos.yo` twin; `generic-value-slot-spelled-static-arg.yo` (`expect: accept`).

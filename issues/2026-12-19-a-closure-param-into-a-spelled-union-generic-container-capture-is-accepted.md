@@ -78,7 +78,7 @@ and no E0923 is raised. The elided-origin form (`Stack(&String)`) rejects the sa
 ## Fix
 
 The same two arms as
-`issues/fixed/2026-12-19-a-generic-containers-spelled-origin-value-slot-is-not-paired-by-lend-through.md`
+`issues/2026-12-19-a-generic-containers-spelled-origin-value-slot-is-not-paired-by-lend-through.md`
 (`origin_param_names_of` in `src/evaluator/utils.yo` looks through `ValueSlot`; `_argument_origin_pairs` in
 `src/evaluator/calls/function.yo` recurses into the reference arm when the `ValueSlot` holds a reference) pair the
 value slot for a spelled holder, but this shape is still accepted by pairing alone: the specialized method slot
@@ -90,9 +90,8 @@ raises E0909 with the N2c text naming the minted slot, the container's declared 
 
 ## Resolution
 
-walled; C1 (`REFERENCES_AND_ORIGINS.N2c`) replaces the wall with the union rule.
+Open. The direct-lend spelling is walled (E0909); the local-variable (`r := &y; s.push(r)`) and helper-result (`s.push(pick(&y))`) spellings and the per-call closure parameter are the open part the wall must cover for every reference argument, not only a direct lend. C1's union rule replaces the wall.
 
 ## Tests
 
-`tests/origins/unsound/generic-value-slot-spelled-closure-param-into-capture.yo` (`expect: E0909`) and its positive
-twin `-pos.yo` (the closure stores the captured `rx : &x` inside `st`'s union; ASan-clean).
+`tests/origins/unsound/generic-value-slot-spelled-closure-param-into-capture.yo` (`expect: E0909`) and its positive twin `-pos.yo` (the closure stores the captured `rx : &x` inside `st`'s union; ASan-clean). The new spellings: `generic-value-slot-spelled-store-outside-union-via-local.yo` / `-via-helper.yo` (E0909) with their `-pos.yo` twins (`(x, y)` union accepts them), `generic-value-slot-spelled-two-mut-pushes-via-local.yo` / `-via-helper.yo` (E0911) with their `-pos.yo` twins, and `generic-value-slot-spelled-static-arg.yo` (`expect: accept`).
