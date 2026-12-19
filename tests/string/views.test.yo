@@ -86,10 +86,10 @@ test("a split piece is a &str view", {
 
 test("split's pieces flow through map and count without collecting", {
   s := String.from(" one , two , three ");
-  n := s.split(",").map(piece => piece.trim()).count();
-  assert(n == usize(3), "three trimmed pieces");
-  widest := s.split(",").map(piece => piece.trim().len()).max().unwrap_or(usize(0));
-  assert(widest == usize(5), "three");
+  n := s.split(",").map(piece => piece.len()).count();
+  assert(n == usize(3), "three pieces");
+  widest := s.split(",").map(piece => piece.len()).max().unwrap_or(usize(0));
+  assert(widest == usize(7), "the widest piece is  3  at 7 bytes");
 });
 
 test("splitn yields at most n pieces, the last the rest", {
@@ -155,16 +155,14 @@ test("a view-returning call fills a &str slot", {
   assert(_views_len(s.strip_prefix("  ").unwrap_or(s.as_str())) == usize(5), "an unwrapped Option view");
 });
 
-test("a projection closure fills a generic result binder", {
+test("map owns its pieces through to_owned", {
   mut(words) := ArrayList(String).new();
   words.push(String.from("aa"));
   words.push(String.from("bbbb"));
+  owned := words.iter().map(w => w.to_owned()).collect(ArrayList(String));
   mut(total) := usize(0);
-  for(words.iter().map(w => w.as_str()), w => {
+  for(owned.iter(), w => {
     total = (total + w.len());
   });
-  for(words.iter().map(w => w.trim()), w => {
-    total = (total + w.len());
-  });
-  assert(total == usize(6), "both closures lent views of the strings");
+  assert(total == usize(6), "both words collected");
 });

@@ -3,7 +3,17 @@
 **Severity:** S2 — the most common shape P-3 introduces, `xs.iter().map(s => s.as_str())` and `ys.iter().map(s => s.trim())`, is rejected with E0619, while the same closure in an explicitly `-> &str` slot (`Impl(FnMut(item : &String) -> &str)`) checks.
 
 - Filed: 2026-12-18 from the N2 study (§5 item 3), lane `v91-strings`.
-- Status: open. Reproduced on the v0.2.90 seed and on a stage 1 of `f40e838006` with this tree's std.
+- Status: open. Reproduced on the v0.2.90 seed and on a stage 1 of `f40e838006` with this tree's std. A first patch
+  (branch `v0291/strings` commit `a1309c9c76`: recording a projection body's reference type at `body_ty` in
+  `src/evaluator/values/anonymous-function.yo`) was REVERTED after validation on the merged stage 1: it is
+  evaluation-order dependent — at the closure's def-time eval (callee `ExprInfo` present) it bound `B := &str`
+  through `map`'s env channel, but a later re-eval of the same literal (fresh func_id, no callee `ExprInfo`, so
+  `projection_call_mode_of` returns `.None`) re-registered the body type as the pointee `str`, so the direct call
+  (`take2((x : &String) => x.as_str())`) still fails E0619 and the stored closure's call inside `IterMap.next`
+  yielded `str` where `Option`'s payload expected `&str` (E0601 at `std/prelude.yo`'s `.Some((self._f)(item))`).
+  The durable version of this fix wants the projection's result slot read from a table that survives re-evals
+  (`record_lowering`'s channel, not the per-eval `ExprInfo`), applied at every registration site the FuncVal's
+  type flows from.
 
 ## Reproducer
 

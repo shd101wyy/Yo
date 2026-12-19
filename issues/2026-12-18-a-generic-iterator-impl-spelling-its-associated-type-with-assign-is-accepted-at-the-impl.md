@@ -3,7 +3,7 @@
 **Severity:** S3 — a generic trait impl with an associated type written `:=` instead of `:` is not diagnosed where it is written (the concrete-impl path does diagnose it), and the mistake surfaces later as a misleading E0602 at a use (`Type Split(origin(s)) does not implement required trait Iterator`).
 
 - Filed: 2026-12-18 from the N2 study (§5 item 4), lane `v91-strings`.
-- Status: open. Reproduced on the v0.2.90 seed and on a stage 1 of `f40e838006` with this tree's std.
+- Status: open (still failing on the merged stage 1 `yo-merged`, 2026-12-19). Reproduced on the v0.2.90 seed and on a stage 1 of `f40e838006` with this tree's std.
 
 ## Reproducer
 

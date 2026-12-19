@@ -3,7 +3,7 @@
 **Severity:** S2 — valid iterator and view code that copies the borrowed string to a local (`r := self.rest`, where `rest : &(str, p)`; `r := t` for a `&str` parameter `t`) is rejected with E0912 when the local is sliced or returned, although returning `t` itself or reading `self.rest` directly is accepted.
 
 - Filed: 2026-12-18 from the N2 study (`plans/backlog/STD_RUST_ALIGNMENT.md` P-3, study §5 item 2), lane `v91-strings`.
-- Status: open. Reproduced on the v0.2.90 seed and on a stage 1 of `f40e838006` with this tree's std.
+- Status: open (still failing on the merged stage 1 `yo-merged`, 2026-12-19). Reproduced on the v0.2.90 seed and on a stage 1 of `f40e838006` with this tree's std.
 
 ## Reproducer
 
