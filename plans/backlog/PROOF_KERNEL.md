@@ -113,7 +113,7 @@ job, which exports Mathlib (§10); and an author who writes new mathematics in L
 **Until then.** A clause that can run is asserted at run time. A clause that cannot run (a `forall`, an
 `exists`, a `logic` call) is counted `unchecked` in the build's summary and checked only by CI's oracle.
 
-## 4. Three questions the maintainer asked
+## 4. Questions the maintainer asked
 
 **How many lines of Yo is the kernel?** *Estimate:* 10,000 to 14,000, with 2,000 to 3,000 of tests. The anchor
 is `nanoda_lib`, a checker in the arena: 10,305 lines of Rust in `src/` (M: `wc -l`), of which about 1,300 are
@@ -157,6 +157,14 @@ the goal. Above: Rattle's 3 to 16 lines per line of code, which is what a weak s
 
 **Does proving need Lean installed?** No (§3). Checking Mathlib does (§10).
 
+**Can Lean check a Yo proof?** Yes, from K4, as a second opinion that no build needs. An obligation is a
+proposition over Lean core's own declarations and its proof is a term of Lean 4's theory, so `yo` can write both
+in the export format the kernel reads, and any checker of that format can check them again: the arena runs
+Lean's official kernel on such files, beside `nanoda_lib` and `lean4lean`. A pass there says that the term proves
+the proposition, so a hole in Yo's kernel shows as a disagreement. It does not say that the proposition is the
+right obligation for the Yo program: the walk and K4's encoder stay trusted. A goal closed by a trusted checker
+written in Yo (§8, question 2) has no term, and Lean sees it as an axiom.
+
 **Does the verification design change? Is `invariant` removed?** No. An invariant is owed by the rule for
 loops, not by Z3: Rattle, whose proofs a kernel checks, makes its authors write one for every loop
 ([`RATTLE_ADOPTION_CANDIDATES.md`](RATTLE_ADOPTION_CANDIDATES.md) §3).
@@ -178,13 +186,13 @@ A step is a target, not a gate, as in `plans/ROADMAP.md`.
 
 | Step | What | Gate | Target |
 | --- | --- | --- | --- |
-| K0 | **Z3 leaves the product.** `check`, `compile` and `build` neither fetch nor call a solver; the release pipeline stops building Z3; the install scripts stop naming it. Every clause that can run is asserted; a clause that cannot is counted `unchecked`. `yo verify` stays a tree command that needs `YO_Z3_PATH`, for CI's `tests/spec` job on one Linux build of Z3. The manual, the pack and `AGENTS.md` say what a contract is: a run-time check | the CLI goldens; `tests/spec` green in CI; no `z3` in a release bundle | v0.2.92 |
+| K0 | **Z3 leaves the product.** `check`, `compile` and `build` neither fetch nor call a solver; the release pipeline stops building and attaching Z3, so `solver.yml`, `scripts/build-static-z3.sh` and `scripts/solver-smoke.sh` are deleted; the install scripts stop naming it. Every clause that can run is asserted; a clause that cannot is counted `unchecked`. `yo verify` stays a tree command that needs `YO_Z3_PATH`, for CI's `tests/spec` job, which downloads upstream's Linux release of the pin as it does today. The manual, the pack and `AGENTS.md` say what a contract is: a run-time check | the CLI goldens; `tests/spec` green in CI; no `z3` in a release bundle | v0.2.92 |
 | K1 | Big naturals in std | property tests against a second implementation in CI | v0.2.92 |
 | K2 | The kernel passes the arena's suite: every invalid proof refused, every valid one accepted. The suite is a download of 8.4 MB and needs no Lean on the box | the suite, in CI | v0.2.93 |
 | K3 | Lean core, then Mathlib, checked from Lean's export; the kernel entered in the arena | a nightly job; time and memory published | v0.2.94, beside the freeze; v0.3.1 if it slips |
-| K4 | Obligations as Lean propositions; a term written by hand closes the first ones | each `tests/spec` fixture has its proposition; the kernel accepts a hand proof of the simplest | after K2 |
+| K4 | Obligations as Lean propositions; a term written by hand closes the first ones. `yo` can write an obligation and its term in Lean's export format, for a second check by another checker (§4) | each `tests/spec` fixture has its proposition; the kernel accepts a hand proof of the simplest, and so does a second checker of its export | after K2 |
 | K5 | The search passes, in the order of §6's shares: arithmetic and congruence, then bit-vectors, then quantified array facts | the parity count against CI's Z3 only rises | after K4 |
-| K6 | **Parity, and Z3 is deleted.** Every valid fixture is proved by the kernel path, with added proof steps where the search needs them, and every negative one is refused. `src/verifier/z3.yo`, `encode.yo` and `solver.yml` go | the count at 100% for a week | when it holds |
+| K6 | **Parity, and Z3 is deleted.** Every valid fixture is proved by the kernel path, with added proof steps where the search needs them, and every negative one is refused. `src/verifier/z3.yo`, `encode.yo` and the CI job's Z3 step go | the count at 100% for a week | when it holds |
 | after K6 | Erase by default (DEFAULT_ON_VERIFICATION S6b), then proved by default (PROVED_BY_DEFAULT S7), on the kernel path | their own gates | not before K6 |
 
 **Before v0.3.0 (maintainer, 2026-12-19: "Can we plan the checker to be implemented and verified before
@@ -202,6 +210,21 @@ verdicts as Lean's own kernel, and the kernel entered in the arena beside the ot
 sound. A soundness proof of the kernel is a later item of the kind [`PROVEN_CORE.md`](PROVEN_CORE.md) plans for
 its Core checker, and `lean4lean`'s formalization of the theory is where it would start. The kernel is also not
 checked by `yo verify` in that window: after K0 its own contracts are run-time checks, like the rest of `src/`.
+
+**Why Z3 stays in CI until K6 (maintainer, 2026-12-19).** The maintainer asked whether Z3 should leave CI as
+well, for simplicity, and kept it. Three things only it does until the kernel path can:
+
+- It tests the walk. D18 (v0.2.91) and VERIFIED_FOR_LOOPS VF-1 (v0.2.93) change `vc.yo` before K4 exists, and
+  without a solver nothing says whether a changed obligation is right.
+- It checks the text that cannot run. A `forall`, an `exists`, a `logic` call and a `lemma` ship in 0.3, and
+  with no solver they are only type-checked: a lemma in `std/spec` or a fixture in `tests/spec` could become
+  false with no test failing.
+- It is K5's reference. The kernel shows that a term proves a proposition, not that the proposition is the
+  obligation. `encode.yo` is a second translation of the same obligations, so a disagreement finds a fault in
+  K4's encoder.
+
+The cost is one Linux job, about three minutes of solver time over the valid fixtures, and 1,935 lines
+(`z3.yo`, `encode.yo`; M: `wc -l`). Removing it would freeze the walk until K4 and park `tests/spec`.
 
 K0's order with S6a. S6a lands in v0.2.91 as planned. After it a run with no solver already passes, "with G6's
 one line" (DEFAULT_ON_VERIFICATION D17), so K0 removes the fetch and the line and changes no rule. What K0 stops
@@ -254,7 +277,8 @@ search aid is reopened, with the kernel still the judge.
 2. **How is a bit-vector goal certified?** By a SAT certificate that the kernel checks by evaluating a checker
    written as a Lean definition, which needs fast evaluation in the kernel, or by a checker in Yo that is
    trusted. *Recommendation:* decide at K5 with a measurement; start with the trusted Yo checker behind a count
-   that every result prints, as `assumed()` is counted.
+   that every result prints, as `assumed()` is counted. A goal closed that way has no term, so a second checker
+   sees an axiom there (§4).
 3. **Can a Yo `lemma` cite an imported Lean theorem?** *Recommendation:* yes, after K4, as a `lemma` with no
    body whose statement the compiler shows to be the theorem's; it is the one place a proof is written in Lean.
 4. **Is Lean's export of Mathlib built in CI or fetched?** *Recommendation:* built in a nightly job from a
