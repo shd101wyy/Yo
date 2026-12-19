@@ -2009,7 +2009,19 @@ _origin_beyond_n2b_inner :: (fn(ty : &TypeValue, seen : &mut ArrayList(String), 
 /// storage and are not walked. `inline_only` stops at a `Box` too: the
 /// cells a `&T` argument's copy would split from the caller's
 /// (`fn_param_is_ptr_borrow`).
-type_holds_unsafe_cell :: (fn(ty : &TypeValue, inline_only : bool) -> bool)({
+type_holds_unsafe_cell :: (
+  fn(
+    ty : &TypeValue,
+    inline_only : bool,
+    ensures(
+      !match(
+        t_refine_inner(ty),
+        Rc(.Struct({ name, field_labels, field_types, is_reference_semantics : is_ref, is_newtype : is_nt })) => (!is_ref && is_nt && (field_labels.len() == usize(1)) && (name.starts_with("UnsafeCell(") && (match(field_labels.get(usize(0)), .Some(l) => (l == "_value"), .None => false) && match(field_types.get(usize(0)), .Some(_) => true, .None => false)))),
+        _ => false
+      ) || r
+    )
+  ) -> (r : bool)
+)({
   seen := ArrayList(String).new();
   _holds_unsafe_cell_inner(ty, inline_only, &mut seen, u32(0))
 });
@@ -2057,7 +2069,15 @@ _unsafe_cell_payload_types_inner :: (fn(ty : &TypeValue, out : &mut ArrayList(Ty
     _ => ()
   )
 });
-_any_holds_unsafe_cell :: (fn(ts : &SharedList(TypeValue), inline_only : bool, seen : &mut ArrayList(String), depth : u32) -> bool)({
+_any_holds_unsafe_cell :: (
+  fn(
+    ts : &SharedList(TypeValue),
+    inline_only : bool,
+    seen : &mut ArrayList(String),
+    depth : u32,
+    ensures((ts.len() > usize(0)) || !r)
+  ) -> (r : bool)
+)({
   (i : usize) = usize(0);
   while(i < ts.len(), {
     if(match(ts.get(i), .Some(t) => _holds_unsafe_cell_inner(&t, inline_only, seen, depth + u32(1)), .None => false), {
@@ -2067,7 +2087,15 @@ _any_holds_unsafe_cell :: (fn(ts : &SharedList(TypeValue), inline_only : bool, s
   });
   false
 });
-_holds_unsafe_cell_inner :: (fn(ty : &TypeValue, inline_only : bool, seen : &mut ArrayList(String), depth : u32) -> bool)({
+_holds_unsafe_cell_inner :: (
+  fn(
+    ty : &TypeValue,
+    inline_only : bool,
+    seen : &mut ArrayList(String),
+    depth : u32,
+    ensures((depth <= u32(24)) || !r)
+  ) -> (r : bool)
+)({
   if(depth > u32(24), {
     return(false);
   });
