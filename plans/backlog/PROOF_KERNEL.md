@@ -81,12 +81,15 @@ sum_to :: (
 )({
   i := i32(0);
   acc := i32(0);
-  while(i < n, {
-    invariant(i >= i32(0), i <= n, acc == ((i * (i + i32(1))) / i32(2)));
-    decreases(n - i);
-    i = (i + i32(1));
-    acc = (acc + i);
-  });
+  while(
+    i < n,
+    invariant(i >= i32(0), i <= n, acc == ((i * (i + i32(1))) / i32(2))),
+    decreases(n - i),
+    {
+      i = (i + i32(1));
+      acc = (acc + i);
+    }
+  );
   acc
 });
 ```
