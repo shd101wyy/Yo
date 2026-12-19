@@ -15956,11 +15956,15 @@ store_through_mut_join :: (fn(targets : &ArrayList(OriginRootPlace), own : &Stri
 /// `sp := &mut slot`, A11's `put(slot(&mut s), v)`): the solved set GENs into
 /// each target's root holder, as a store through the reference would
 /// (`store_through_mut_join`). `own` is the reference's own binding.
-flow_write_back_through :: (fn(targets : &ArrayList(OriginRootPlace), own : &String, solved : &ArrayList(OriginRootPlace), at : &Token, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))({
+flow_write_back_through :: (fn(targets : &ArrayList(OriginRootPlace), own : &String, solved : &ArrayList(OriginRootPlace), at : &Token, env : &Environment, ctx : &EvalContext, (shared_cell : bool) ?= false) -> Result(unit, AnyError))({
   (ti : usize) = usize(0);
   while(ti < targets.len(), {
     t := targets(ti).clone();
-    if(t.is_mut && !t.place.module_root && (t.place.root_name != own.*), {
+    // A `&mut` target joins as before. A SHARED target joins only for a
+    // cell lend (K1 §2b S2/S4): the store went through an `UnsafeCell`, so
+    // a place borrowed read-only (`rp := &c`, `_slot(&s)`) is a place the
+    // store lands in too. `shared_cell` is false for every non-cell call.
+    if((t.is_mut || (shared_cell && !t.place.module_root)) && (t.place.root_name != own.*), {
       match(
         get_variables_from_env(env, t.place.root_name.clone()).last().cloned(),
         .Some(rv) => if(!rv.*.is_module_level() && !rv.*.is_compile_time_only(), {
@@ -17594,6 +17598,102 @@ _ctor_arg_is_invariant :: (fn(inst : &TypeValue, i : usize, seen : &mut _Nominal
     _ => false
   )
 });
+/// The `_NominalSeen` tag `_type_arg_in_invariant_position` uses for its
+/// own in-progress set (a constructor position tag is its parameter index).
+TYPE_ARG_WALK_SEEN_TAG :: usize(1000000);
+/// Does the type `ta` occur at an invariant position of `t`: below a `&mut`
+/// pointee or an `UnsafeCell`, or at a type argument whose constructor's
+/// fields place that parameter there? A generic instance's fields are
+/// substituted, so the constructor's parameter name `T` no longer occurs in
+/// them (`Slot(Option(&(i32, p)))`'s field is
+/// `UnsafeCell(Option(&(i32, p)))`), while the argument itself does; this
+/// answers `_ctor_arg_is_invariant`'s question for a CONCRETE type argument.
+_type_arg_in_invariant_position :: (
+  fn(t : &TypeValue, ta : &TypeValue, under_inv : bool, seen : &mut _NominalSeen, depth : u32, ensures(!r || (depth <= u32(16)))) -> (r : bool)
+)({
+  if(depth > u32(16), {
+    return(false);
+  });
+  if(under_inv && are_types_compatible_exact(t, ta), {
+    return(true);
+  });
+  match(
+    t,
+    Rc(.Reference(ip_p, ip_m, _)) => _type_arg_in_invariant_position(&ip_p.*, ta, under_inv || ip_m.*, seen, depth + u32(1)),
+    Rc(.ValueSlot(ip_v)) => _type_arg_in_invariant_position(&ip_v.*, ta, under_inv, seen, depth + u32(1)),
+    Rc(.Struct({ field_types : ip_fts, type_arguments : ip_tas })) => {
+      if(_nominal_seen_has_type(seen, t, TYPE_ARG_WALK_SEEN_TAG), {
+        return(false);
+      });
+      _nominal_seen_push(seen, t, TYPE_ARG_WALK_SEEN_TAG);
+      inv_here := (under_inv || is_unsafe_cell_type(t));
+      (hit : bool) = false;
+      (ti : usize) = usize(0);
+      while(!hit && (ti < ip_tas.len()), {
+        ta_inv := (inv_here || _ctor_arg_is_invariant(t, ti, seen, depth + u32(1)));
+        if(match(ip_tas.get(ti), .Some(arg) => _type_arg_in_invariant_position(&arg, ta, ta_inv, seen, depth + u32(1)), .None => false), {
+          hit = true;
+        });
+        ti = (ti + usize(1));
+      });
+      (fi : usize) = usize(0);
+      while(!hit && (fi < ip_fts.len()), {
+        if(match(ip_fts.get(fi), .Some(ft) => _type_arg_in_invariant_position(&ft, ta, inv_here, seen, depth + u32(1)), .None => false), {
+          hit = true;
+        });
+        fi = (fi + usize(1));
+      });
+      _nominal_seen_pop(seen);
+      hit
+    },
+    Rc(.EnumT({ variant_fields : ip_vfs, type_arguments : ip_tas })) => {
+      if(_nominal_seen_has_type(seen, t, TYPE_ARG_WALK_SEEN_TAG), {
+        return(false);
+      });
+      _nominal_seen_push(seen, t, TYPE_ARG_WALK_SEEN_TAG);
+      (hit : bool) = false;
+      (ti : usize) = usize(0);
+      while(!hit && (ti < ip_tas.len()), {
+        ta_inv := (under_inv || _ctor_arg_is_invariant(t, ti, seen, depth + u32(1)));
+        if(match(ip_tas.get(ti), .Some(arg) => _type_arg_in_invariant_position(&arg, ta, ta_inv, seen, depth + u32(1)), .None => false), {
+          hit = true;
+        });
+        ti = (ti + usize(1));
+      });
+      (vi : usize) = usize(0);
+      while(!hit && (vi < ip_vfs.len()), {
+        match(
+          ip_vfs.get(vi),
+          .Some(vf) => {
+            (fi : usize) = usize(0);
+            while(!hit && (fi < vf.len()), {
+              if(match(vf.get(fi), .Some(ft) => _type_arg_in_invariant_position(&ft, ta, under_inv, seen, depth + u32(1)), .None => false), {
+                hit = true;
+              });
+              fi = (fi + usize(1));
+            });
+          },
+          .None => ()
+        );
+        vi = (vi + usize(1));
+      });
+      _nominal_seen_pop(seen);
+      hit
+    },
+    Rc(.Tuple({ field_types : ip_tfs })) => {
+      (hit : bool) = false;
+      (fi : usize) = usize(0);
+      while(!hit && (fi < ip_tfs.len()), {
+        if(match(ip_tfs.get(fi), .Some(ft) => _type_arg_in_invariant_position(&ft, ta, under_inv, seen, depth + u32(1)), .None => false), {
+          hit = true;
+        });
+        fi = (fi + usize(1));
+      });
+      hit
+    },
+    _ => false
+  )
+});
 /// `_ctor_arg_is_invariant` once the constructor parameter at `i` is known
 /// to be named `n`.
 _ctor_arg_is_invariant_named :: (fn(inst : &TypeValue, i : usize, n : &String, seen : &mut _NominalSeen, depth : u32) -> bool)({
@@ -17601,18 +17701,69 @@ _ctor_arg_is_invariant_named :: (fn(inst : &TypeValue, i : usize, n : &String, s
     return(false);
   });
   _nominal_seen_push(seen, inst, i);
-  match(
+  by_name := match(
     inst,
     Rc(.Struct({ field_types : ci_fts })) => _name_occurs_invariant_list(&ci_fts.*, n, false, seen, depth),
     Rc(.EnumT({ variant_fields : ci_vfs })) => {
       (vi : usize) = usize(0);
-      while(vi < ci_vfs.len(), vi = (vi + usize(1)), {
+      (name_hit : bool) = false;
+      while(!name_hit && (vi < ci_vfs.len()), {
         if(match(ci_vfs.get(vi), .Some(vf) => _name_occurs_invariant_list(&vf, n, false, seen, depth), .None => false), {
-          return(true);
+          name_hit = true;
         });
+        vi = (vi + usize(1));
       });
-      false
+      name_hit
     },
+    _ => false
+  );
+  if(by_name, {
+    return(true);
+  });
+  // A concrete type argument was substituted into the fields, so the
+  // constructor's parameter name is gone: ask whether the ARGUMENT occurs at
+  // an invariant position of the instance's fields. Only an argument that
+  // carries an origin (or a type variable) can be paired at all.
+  match(
+    inst,
+    Rc(.Struct({ field_types : ci_sfts, type_arguments : ci_stas })) => match(
+      ci_stas.get(i),
+      .Some(ta) => if(type_carries_origin(&ta), {
+        (si : usize) = usize(0);
+        while(si < ci_sfts.len(), {
+          if(match(ci_sfts.get(si), .Some(ft) => _type_arg_in_invariant_position(&ft, &ta, false, seen, depth + u32(1)), .None => false), {
+            return(true);
+          });
+          si = (si + usize(1));
+        });
+        false
+      }, false),
+      .None => false
+    ),
+    Rc(.EnumT({ variant_fields : ci_svfs, type_arguments : ci_setas })) => match(
+      ci_setas.get(i),
+      .Some(ta) => if(type_carries_origin(&ta), {
+        (vi : usize) = usize(0);
+        while(vi < ci_svfs.len(), {
+          match(
+            ci_svfs.get(vi),
+            .Some(vf) => {
+              (fi : usize) = usize(0);
+              while(fi < vf.len(), {
+                if(match(vf.get(fi), .Some(ft) => _type_arg_in_invariant_position(&ft, &ta, false, seen, depth + u32(1)), .None => false), {
+                  return(true);
+                });
+                fi = (fi + usize(1));
+              });
+            },
+            .None => ()
+          );
+          vi = (vi + usize(1));
+        });
+        false
+      }, false),
+      .None => false
+    ),
     _ => false
   )
 });
