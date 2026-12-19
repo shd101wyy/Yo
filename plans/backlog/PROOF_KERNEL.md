@@ -186,24 +186,41 @@ A step is a target, not a gate, as in `plans/ROADMAP.md`.
 
 | Step | What | Gate | Target |
 | --- | --- | --- | --- |
-| K0 | **Z3 leaves the product.** `check`, `compile` and `build` neither fetch nor call a solver; the release pipeline stops building and attaching Z3, so `solver.yml`, `scripts/build-static-z3.sh` and `scripts/solver-smoke.sh` are deleted; the install scripts stop naming it. Every clause that can run is asserted; a clause that cannot is counted `unchecked`. `yo verify` stays a tree command that needs `YO_Z3_PATH`, for CI's `tests/spec` job, which downloads upstream's Linux release of the pin as it does today. The manual, the pack and `AGENTS.md` say what a contract is: a run-time check | the CLI goldens; `tests/spec` green in CI; no `z3` in a release bundle | v0.2.92 |
+| K0 | **Z3 leaves the product.** `check`, `compile` and `build` neither fetch nor call a solver; the release pipeline stops building and attaching Z3, so `solver.yml`, `scripts/build-static-z3.sh` and `scripts/solver-smoke.sh` are deleted; the install scripts stop naming it. Every clause that can run is asserted; a clause that cannot is counted `unchecked`. `yo verify` stays a tree command that needs `YO_Z3_PATH`, for CI's `tests/spec` job, which downloads upstream's Linux release of the pin as it does today. The manual, the pack and `AGENTS.md` say what a contract is: a run-time check. K0 also measures what the asserts cost (§8, question 7) | the CLI goldens; `tests/spec` green in CI; no `z3` in a release bundle; the cost of the asserts published | v0.2.92 |
 | K1 | Big naturals in std | property tests against a second implementation in CI | v0.2.92 |
 | K2 | The kernel passes the arena's suite: every invalid proof refused, every valid one accepted. The suite is a download of 8.4 MB and needs no Lean on the box | the suite, in CI | v0.2.93 |
-| K3 | Lean core, then Mathlib, checked from Lean's export; the kernel entered in the arena | a nightly job; time and memory published | v0.2.94, beside the freeze; v0.3.1 if it slips |
+| KS | **The spike: a thin slice of K4 and K5, before K3.** The propositions of the valid fixtures' obligations in the quantifier-free integer and bit-vector fragment, and one pass, linear integer arithmetic with a wrap read as a remainder. It answers whether the search can carry the product before more is spent on the kernel's speed | the three counts below, published, with the rule written before the run | v0.2.94, ahead of K3 |
+| K3 | Lean core, then Mathlib, checked from Lean's export; the kernel entered in the arena. The slice of Lean core that KS's propositions name is checked first, for KS | a nightly job; time and memory published | v0.2.94, after KS, beside the freeze; v0.3.1 if it slips |
 | K4 | Obligations as Lean propositions; a term written by hand closes the first ones. `yo` can write an obligation and its term in Lean's export format, for a second check by another checker (§4) | each `tests/spec` fixture has its proposition; the kernel accepts a hand proof of the simplest, and so does a second checker of its export | after K2 |
 | K5 | The search passes, in the order of §6's shares: arithmetic and congruence, then bit-vectors, then quantified array facts | the parity count against CI's Z3 only rises | after K4 |
 | K6 | **Parity, and Z3 is deleted.** Every valid fixture is proved by the kernel path, with added proof steps where the search needs them, and every negative one is refused. `src/verifier/z3.yo`, `encode.yo` and the CI job's Z3 step go | the count at 100% for a week | when it holds |
 | after K6 | Erase by default (DEFAULT_ON_VERIFICATION S6b), then proved by default (PROVED_BY_DEFAULT S7), on the kernel path | their own gates | not before K6 |
 
 **Before v0.3.0 (maintainer, 2026-12-19: "Can we plan the checker to be implemented and verified before
-v0.3.0").** K1, K2 and K3 are placed in the three releases before it. At the tree's pace of a release every two
-days or so, that is about two weeks for some 13,000 lines of Yo. *Judgment:* K2 is likely and K3 is a stretch.
-Three things make it reachable: the theory is fixed and documented; `nanoda_lib` and `lean4lean` are complete
+v0.3.0").** K1, K2, KS and K3 are placed in the three releases before it. At the tree's pace of a release every
+two days or so, that is about two weeks for some 13,000 lines of Yo. *Judgment:* K2 is likely. KS and K3 do not
+both fit in v0.2.94, and since KS goes first, K3 is the one that moves to v0.3.1. Three things make K2
+reachable: the theory is fixed and documented; `nanoda_lib` and `lean4lean` are complete
 checkers to read, both under the Apache License 2.0, so a port carries their notice; and the arena's suite says
-yes or no for each of 248 exports without a person judging. Two things can break it: a program of this size and
-shape will meet compiler bugs, each of which is filed and fixed first; and Mathlib's size is a test of memory and
-speed that the suite is not. None of the three gates the freeze or v0.3.0: the kernel adds a command and a std
-module and changes nothing that exists, so a slip moves a sentence in the release notes and no date.
+yes or no for each of 248 exports without a person judging. Two things can break the schedule: a program of this
+size and shape will meet compiler bugs, each of which is filed and fixed first; and Mathlib's size is a test of
+memory and speed that the suite is not. None of them gates the freeze or v0.3.0: the kernel adds a command and a
+std module and changes nothing that exists, so a slip moves a sentence in the release notes and no date.
+
+**The spike (KS), and why it goes before K3 (maintainer, 2026-12-19).** K3 is the milestone that shows, and K5
+is the one the product depends on: §7's first risk is a search that stalls, and a kernel that checks Mathlib says
+nothing about it. KS is, by *estimate*, one to two weeks of work on top of K2, and publishes three counts over
+the obligations of `tests/spec`'s valid fixtures:
+
+1. the share the pass decides, with no term;
+2. the share for which it writes a term that the kernel accepts;
+3. the wall time of each, beside CI's Z3 on the same obligations.
+
+*Judgment*, fixed here before the run: if the pass decides half of the obligations or more, K5 goes on as
+planned. If it decides under a quarter, the question of a certificate-producing solver as a CI-only search aid
+(§7, "What would change it") is put to the maintainer then, and not after a flat quarter. Between the two, K5
+starts with the pass that the undecided obligations most need. KS's code is kept: it is the first of K4's
+encoder and of K5's passes. Where KS and K3 compete for a release, KS goes first.
 
 **What "verified" means at v0.3.0.** Validated: the arena's suite, Lean core and Mathlib checked with the same
 verdicts as Lean's own kernel, and the kernel entered in the arena beside the others. It does not mean proved
@@ -255,8 +272,12 @@ levers), with the kernel path or without it.
   the theory is not new: the arena's 98 invalid proofs, Mathlib as a corpus, and the arena's other checkers of
   the same input are the nets, and K2 and K3 are gated on them. The other checkers are not 49 independent
   ones: several are ports of one another.
-- **The search is weaker than Z3.** More proof steps per function, and a proof takes more attempts. K5's parity
-  count is the measure, and K6 does not happen while it is short.
+- **The search is weaker than Z3.** More proof steps per function, and a proof takes more attempts. KS measures
+  it early, K5's parity count is the measure after that, and K6 does not happen while it is short.
+- **The asserts cost run time, and erasing them waits for K6.** An `invariant` runs on every turn of its loop,
+  and an `old(...)` keeps a copy. No plan records what that costs (A: grepped DEFAULT_ON_VERIFICATION,
+  SAFE_MODE_5B_VERIFIED_GUARD_ELISION and PROVED_BY_DEFAULT for a measurement). K0 measures it (§8, question
+  7).
 - **The walk stays trusted and loses its daily use.** Every false proof on record came from `vc.yo`. CI's oracle
   keeps it exercised until K4 gives it a second consumer; a change to `vc.yo` between K0 and K4 still runs
   `tests/spec`.
@@ -289,6 +310,13 @@ search aid is reopened, with the kernel still the judge.
    *Recommendation:* only the declarations the encoder and the passes name, with what they depend on; checked
    once per installed version and cached by its hash, so a wrong slice is refused where it is used and not only
    where it was made.
+
+7. **What do the asserts cost, and does every build keep every one?** K0 measures it: the compiler built with
+   its contracts asserted and without, on `yo check ./src` and a self-build (wall time, binary size), and the
+   split by kind of clause (`requires`, `ensures`, `invariant`, the copies `old` keeps). *Recommendation:* decide
+   with the numbers, before the freeze, since a setting that drops a kind of check is build surface. K-D2 stands
+   until then: every clause that can run is asserted in every build. A `requires` and the guard of a partial
+   operation stay in every build whatever the numbers say, because they are what a caller's mistake meets.
 
 ## 9. What carries over from the two retired plans
 
