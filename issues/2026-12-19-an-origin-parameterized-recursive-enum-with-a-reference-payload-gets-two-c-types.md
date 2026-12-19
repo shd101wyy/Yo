@@ -33,7 +33,7 @@ The enum's variant payload type `Option(&(_RecList(p), p))` is a `SomeT`/`Option
 
 ## Reproduces without the arena code
 
-Yes — plain enum plus `Option(&(…))`, no arena types.
+Yes — plain enum plus `Option(&(…))`, no arena types. It also reproduces on develop with the v0.2.90 seed (a coordinator probe: `rec-bin.c: error: incompatible pointer types initializing 'void *const *' … [-Werror,-Wincompatible-pointer-types]`), so it is pre-existing, not introduced by RN.
 
 ## Fix
 
