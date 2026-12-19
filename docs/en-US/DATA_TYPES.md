@@ -102,9 +102,28 @@ Row :: struct(a : Array(i32, 3));
 impl(Row, Peek(Target : [i32], peek : (fn(self : &Self) -> &Self.Target)(&self.a.*)));
 ```
 
-On `[T]` the standard library provides `len`, `is_empty`, `contains`, `split_at`, `split_at_mut`, `==` and hashing; a `[T]` has no subscript and no iterator. `s.split_at(mid)` returns the first `mid` elements and the rest as two `&[T]`, and `s.split_at_mut(mid)` as two `&mut [T]` that are live together, so a function can write one half while it reads or writes the other. Both halves borrow `s`'s owner for as long as either lives (a `push` on the list meanwhile is E0911, because it needs `&mut`), and `mid > s.len()` panics:
+On `[T]` the standard library provides `len`, `is_empty`, `contains`, `split_at`, `split_at_mut`, `chunks`, `windows`, range views, `==` and hashing. A `[T]` has no element subscript yet, but a RANGE of it is a place: `&s(a .. b)` and `&s(a ..= b)` are `&[T]` views over those elements, borrowed with `s`'s origin, an end past `len()` clamped to it and a start past the end empty — `str`'s range policy. `s.split_at(mid)` returns the first `mid` elements and the rest as two `&[T]`, and `s.split_at_mut(mid)` as two `&mut [T]` that are live together, so a function can write one half while it reads or writes the other. Both halves borrow `s`'s owner for as long as either lives (a `push` on the list meanwhile is E0911, because it needs `&mut`), and `mid > s.len()` panics:
 
 ```yo
+
+`s.chunks(n)` walks non-overlapping chunks of at most `n` elements (the last one short) and `s.windows(n)`
+overlapping windows of exactly `n`, each starting one element after the last — Rust's `<[T]>::chunks` and
+`<[T]>::windows`. Both BORROW the slice: each piece is a `&[T]` view of the same bytes (`Chunks(T, p)` /
+`Windows(T, p)` hold the `&([T], p)` lend), nothing is copied, and binding the iterator freezes the owner (a
+write through it while the iterator lives is E0911). `size == 0` panics, as Rust's do. `for(s.chunks(2), c => …)`
+walks the chunks:
+
+```yo
+{ ArrayList } :: import("std/collections/array-list");
+
+chunk_lens :: (fn(s : &[i32]) -> ArrayList(usize))({
+  mut(out) := ArrayList(usize).new();
+  for(s.chunks(2), c => {
+    out.push(c.len());
+  });
+  out
+});
+```
 { assert } :: import("std/assert");
 { ArrayList } :: import("std/collections/array-list");
 
