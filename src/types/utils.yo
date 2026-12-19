@@ -1095,8 +1095,12 @@ type_carries_origin :: (fn(ty : &TypeValue) -> bool)(
   )
 );
 /// True if `ty` may carry an origin at some instantiation: either it
-/// already carries one (`type_carries_origin`) or an unresolved type
-/// parameter sits where an origin would be carried. The internal test
+/// already carries one (`type_carries_origin`) or a type parameter sits in
+/// storage the DEFINITION owns or points to — inline, in a `Box`, behind a
+/// raw pointer, in an array, a slice or a tuple — a counted handle's
+/// payload being the one exception (O10). The pattern's own argument list
+/// is not the judge: a generic impl's receiver pattern carries its own
+/// unresolved variables there. The internal test
 /// `tests/internal/std-interior-mutability-census.test.yo` reads it for its
 /// "can carry no origin at any instantiation" disjunct.
 nominal_may_carry_origin :: (
@@ -1143,17 +1147,25 @@ _type_param_reaches_storage :: (
     Rc(.Reference(tp_pointee, _, _)) => _type_param_reaches_storage(&tp_pointee.*, seen, depth + u32(1)),
     Rc(.ValueSlot(tp_vs)) => _type_param_reaches_storage(&tp_vs.*, seen, depth + u32(1)),
     Rc(.OriginSet(_, _)) => false,
-    // R0: a raw pointer carries no origin.
-    Rc(.Pointer(_)) => false,
+    // R0 is about the pointer VALUE; this walk asks where a parameter's
+    // storage is: the target of a raw pointer is storage, recursed like a
+    // `Box` payload (`struct(_p : *T)` with a `&self` writer of `*self._p`
+    // is the shape the gate exists to catch — the ruling of 2026-12-20,
+    // edit 1).
+    Rc(.Pointer(tp_target)) => _type_param_reaches_storage(&tp_target.*, seen, depth + u32(1)),
     Rc(.SliceT(tp_elem)) => _type_param_reaches_storage(&tp_elem.*, seen, depth + u32(1)),
     Rc(.Array(element : tp_elem)) => _type_param_reaches_storage(&tp_elem.*, seen, depth + u32(1)),
     Rc(.RefineT(tp_inner, _)) => _type_param_reaches_storage(&tp_inner.*, seen, depth + u32(1)),
     Rc(.Tuple({ field_types : tp_fields })) => _any_type_param_reaches_storage(&tp_fields.*, seen, depth),
     Rc(.SomeT({ resolution : tp_res })) => match(tp_res, .Some(r) => _type_param_reaches_storage(&r.*, seen, depth + u32(1)), .None => true),
-    // A counted handle's payload is a no-origin position (O10).
+    // A counted handle's payload is a no-origin position (O10). The
+    // pattern's argument list is NOT judged: a generic impl's own unresolved
+    // type variables sit there, and the DEFINITION'S FIELDS say where its
+    // storage is (`_any_impl_argument_reaches` skips them; the ruling of
+    // 2026-12-20, edit 2).
     Rc(.Struct({ id : tp_sid, field_types : tp_fields, type_arguments : tp_targs, is_reference_semantics : tp_ref })) => cond(
       tp_ref.* => false,
-      _any_type_param_reaches_storage(&tp_targs.*, seen, depth) => true,
+      _any_impl_argument_reaches(&tp_targs.*, seen, depth) => true,
       ((tp_sid.len() > usize(0)) && seen.contains(&tp_sid.*)) => false,
       true => {
         if(tp_sid.len() > usize(0), {
@@ -1168,7 +1180,7 @@ _type_param_reaches_storage :: (
     ),
     Rc(.EnumT({ id : tp_eid, variant_fields : tp_vfields, type_arguments : tp_etargs, is_reference_semantics : tp_eref })) => cond(
       tp_eref.* => false,
-      _any_type_param_reaches_storage(&tp_etargs.*, seen, depth) => true,
+      _any_impl_argument_reaches(&tp_etargs.*, seen, depth) => true,
       ((tp_eid.len() > usize(0)) && seen.contains(&tp_eid.*)) => false,
       true => {
         if(tp_eid.len() > usize(0), {
@@ -1186,6 +1198,41 @@ _type_param_reaches_storage :: (
     ),
     _ => false
   )
+});
+/// The type arguments of a generic impl's receiver PATTERN: the impl's own
+/// unresolved type variable (`SomeT` with no resolution) says nothing about
+/// where storage is — the definition's fields say it — so it answers false;
+/// any other argument (a resolved type, an `OriginSet`, an origin variable)
+/// is walked.
+_any_impl_argument_reaches :: (
+  fn(
+    ts : &SharedList(TypeValue),
+    seen : &mut ArrayList(String),
+    depth : u32,
+    ensures((depth <= u32(24)) || !r)
+  ) -> (r : bool)
+)({
+  (mut(i) : usize) = usize(0);
+  while(i < ts.len(), {
+    match(
+      ts.get(i),
+      .Some(t) => {
+        own_var := match(
+          &t,
+          Rc(.SomeT({ resolution : aia_res })) => match(aia_res, .None => true, .Some(_) => false),
+          _ => false
+        );
+        if(!own_var, {
+          if(_type_param_reaches_storage(&t, seen, depth + u32(1)), {
+            return(true);
+          });
+        });
+      },
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+  false
 });
 /// D1's per-nominal answer, installed at init (the impl registries live above
 /// this module): the value nominal `ty` declares a `Drop` whose `drop` may

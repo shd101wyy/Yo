@@ -46,14 +46,17 @@
 //! test prints is reported to the coordinator; the rule is never edited to
 //! quiet a finding and `std/` is never edited to make one disappear.
 
+pragma(Pragma.AllowUnsafe);
+
 { assert } :: import("std/assert");
 { println, eprintln } :: import("std/fmt");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { Path } :: import("std/path");
 { read_dir, FileType } :: import("std/fs/dir");
-{ TypeValue, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee, fn_param_slots } :: import("../../src/types/definitions.yo");
+{ TypeValue, TypeValueNode, shared_list, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee, fn_param_slots } :: import("../../src/types/definitions.yo");
 { type_to_string } :: import("../../src/types/string.yo");
+{ t_some_t, t_ptr, t_usize } :: import("../../src/types/creators.yo");
 { nominal_may_carry_origin } :: import("../../src/types/utils.yo");
 { type_trait_methods_snapshot } :: import("../../src/evaluator/values/type-trait-methods.yo");
 { generic_impls_snapshot } :: import("../../src/evaluator/values/impl.yo");
@@ -357,4 +360,109 @@ test("every std nominal whose &Self method writes itself carries no origin (the 
     vi = (vi + usize(1));
   });
   assert(violations.len() == usize(0), `the census named ${violations.len().to_string()} std nominal(s) whose &Self method writes itself: see the STD-INTERIOR-MUTABILITY-CENSUS lines above (a named nominal is a FINDING, reported to the coordinator)`);
+});
+
+// ===========================================================================
+// C1 WALK PINS (the ruling of 2026-12-20, §5): `nominal_may_carry_origin`
+// judges a nominal's DEFINITION FIELDS, never the pattern's argument list,
+// and a raw pointer's target is storage. The pins build synthetic
+// `TypeValue` nominals directly, so they need no registry and no load.
+// ===========================================================================
+
+/// A synthetic nominal for the walk pins: a `Struct` node named `name` with
+/// `labels`/`fields`, the impl's own unresolved variables `targs`,
+/// `is_ref` its counted-handle mark, `is_nt` its newtype mark.
+_pin_nominal :: (fn(name : &String, labels : ArrayList(String), fields : ArrayList(TypeValue), targs : ArrayList(TypeValue), is_ref : bool, is_nt : bool) -> TypeValue)(
+  Rc.new(TypeValueNode.Struct(String.from(""), name.clone(), shared_list(labels), shared_list(fields), is_ref, false, is_nt, String.from(""), shared_list(targs), false))
+);
+
+_pin_check :: (fn(actual : bool, want : bool, label : &String, failed : &mut usize) -> unit)({
+  if(actual != want, {
+    println(`WALK-PIN FAILED: ${label}: nominal_may_carry_origin answered ${actual.to_string()}, wanted ${want.to_string()}`);
+    failed.* = (failed.* + usize(1));
+  });
+});
+
+test("the census walk judges a nominal's fields, not the pattern's argument list; a raw pointer's target is storage", {
+  (mut(failed) : usize) = usize(0);
+  // (1) a parameter stored only behind a counted handle: the handle is
+  // reference-semantics, its payload a no-origin position (O10) — false.
+  some1 := t_some_t(`T`, usize(0));
+  mut(rc_labels) := ArrayList(String).new();
+  rc_labels.push(String.from("_handle"));
+  mut(rc_fields) := ArrayList(TypeValue).new();
+  rc_fields.push(some1.clone());
+  mut(rc_targs) := ArrayList(TypeValue).new();
+  rc_targs.push(some1.clone());
+  rc_ty := _pin_nominal(String.from("Rc(T)"), rc_labels, rc_fields, rc_targs, true, false);
+  mut(shared_labels) := ArrayList(String).new();
+  shared_labels.push(String.from("_s"));
+  mut(shared_fields) := ArrayList(TypeValue).new();
+  shared_fields.push(rc_ty);
+  mut(shared_targs) := ArrayList(TypeValue).new();
+  shared_targs.push(some1.clone());
+  shared := _pin_nominal(String.from("CensusSharedPin"), shared_labels, shared_fields, shared_targs, false, false);
+  _pin_check(nominal_may_carry_origin(&shared), false, String.from("a counted handle's payload is a no-origin position"), &mut failed);
+  // (2) a raw pointer's target is storage (edit 1; the `_park(T)` hole) — true.
+  some2 := t_some_t(`T`, usize(0));
+  mut(ptr_fields) := ArrayList(TypeValue).new();
+  ptr_fields.push(t_ptr(&some2));
+  mut(ptr_targs) := ArrayList(TypeValue).new();
+  ptr_targs.push(some2.clone());
+  mut(ptr_labels) := ArrayList(String).new();
+  ptr_labels.push(String.from("_p"));
+  ptr_pin := _pin_nominal(String.from("CensusPtrPin"), ptr_labels, ptr_fields, ptr_targs, false, false);
+  _pin_check(nominal_may_carry_origin(&ptr_pin), true, String.from("a raw pointer's target is storage"), &mut failed);
+  // (3) a `Box` payload is owned storage — true.
+  some3 := t_some_t(`T`, usize(0));
+  mut(box_fields) := ArrayList(TypeValue).new();
+  box_fields.push(t_ptr(&some3));
+  mut(box_targs) := ArrayList(TypeValue).new();
+  box_targs.push(some3.clone());
+  box_ty := _pin_nominal(String.from("Box(T)"), {
+    mut(ls) := ArrayList(String).new();
+    ls.push(String.from("_cell"));
+    ls
+  }, box_fields, box_targs, false, true);
+  mut(boxed_fields) := ArrayList(TypeValue).new();
+  boxed_fields.push(box_ty);
+  mut(boxed_targs) := ArrayList(TypeValue).new();
+  boxed_targs.push(some3.clone());
+  mut(boxed_labels) := ArrayList(String).new();
+  boxed_labels.push(String.from("_b"));
+  boxed := _pin_nominal(String.from("CensusBoxedPin"), boxed_labels, boxed_fields, boxed_targs, false, false);
+  _pin_check(nominal_may_carry_origin(&boxed), true, String.from("a Box payload is owned storage"), &mut failed);
+  // (4) an inline field is storage — true.
+  some4 := t_some_t(`T`, usize(0));
+  mut(inline_fields) := ArrayList(TypeValue).new();
+  inline_fields.push(some4.clone());
+  mut(inline_targs) := ArrayList(TypeValue).new();
+  inline_targs.push(some4.clone());
+  mut(inline_labels) := ArrayList(String).new();
+  inline_labels.push(String.from("_v"));
+  inline := _pin_nominal(String.from("CensusInlinePin"), inline_labels, inline_fields, inline_targs, false, false);
+  _pin_check(nominal_may_carry_origin(&inline), true, String.from("an inline field is storage"), &mut failed);
+  // (5) a concrete nominal of usize, no type arguments: carries none — false.
+  mut(plain_fields) := ArrayList(TypeValue).new();
+  plain_fields.push(t_usize());
+  mut(plain_labels) := ArrayList(String).new();
+  plain_labels.push(String.from("_n"));
+  plain := _pin_nominal(String.from("CensusPlainPin"), plain_labels, plain_fields, ArrayList(TypeValue).new(), false, false);
+  _pin_check(nominal_may_carry_origin(&plain), false, String.from("a concrete struct of usize carries no origin"), &mut failed);
+  // (6) the pattern's argument list is not the judge (edit 2): the impl's
+  // own unresolved variable in the argument list answers false — with no
+  // fields there is no storage at all: false.
+  some6 := t_some_t(`T`, usize(0));
+  mut(own_arg_targs) := ArrayList(TypeValue).new();
+  own_arg_targs.push(some6.clone());
+  own_arg := _pin_nominal(String.from("CensusArgOwnPin"), ArrayList(String).new(), ArrayList(TypeValue).new(), own_arg_targs, false, false);
+  _pin_check(nominal_may_carry_origin(&own_arg), false, String.from("the impl's own variable in the argument list is not storage"), &mut failed);
+  // (7) any OTHER argument is walked (edit 2): a pointer to the unresolved
+  // variable in the argument list is a storage position — true.
+  some7 := t_some_t(`T`, usize(0));
+  mut(ptr_arg_targs) := ArrayList(TypeValue).new();
+  ptr_arg_targs.push(t_ptr(&some7));
+  ptr_arg := _pin_nominal(String.from("CensusArgPtrPin"), ArrayList(String).new(), ArrayList(TypeValue).new(), ptr_arg_targs, false, false);
+  _pin_check(nominal_may_carry_origin(&ptr_arg), true, String.from("a pointer argument is walked like storage"), &mut failed);
+  assert(failed == usize(0), `the walk pins failed: ${failed.to_string()} row(s) above`);
 });
