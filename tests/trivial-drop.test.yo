@@ -17,6 +17,7 @@ pragma(Pragma.AllowUnsafe);
 { ArrayList } :: import("std/collections/array-list");
 { String } :: import("std/string");
 { Cell } :: import("std/sync/cell");
+{ Display } :: import("std/fmt");
 
 _TdPlain :: struct(x : i32, y : i32);
 _TdHasDrop :: struct(n : i32);
@@ -26,6 +27,8 @@ _TdHasArr :: struct(xs : ArrayList(i32));
 _TdHasRc :: struct(h : Rc(i32));
 _TdHasBox :: struct(b : Box(i32));
 _TdHasString :: struct(s : String);
+_TdHasArc :: struct(a : Arc(i32));
+_TdHasDyn :: struct(d : Dyn(Display));
 _TdChoice :: enum(Num(v : i32), Text(t : String));
 _TdHasEnum :: struct(e : _TdChoice);
 _TdFnPtr :: (fn(x : i32) -> i32);
@@ -64,6 +67,38 @@ test("TrivialDrop rejects a Drop impl, an owning field or a counted handle", {
   comptime_assert(!Type.impls(_TdHasString, TrivialDrop), "a struct with a String field");
   comptime_assert(!Type.impls(_TdHasEnum, TrivialDrop), "a struct whose enum field holds a String");
   comptime_assert(!Type.impls(ArrayList(i32), TrivialDrop), "ArrayList itself");
+  comptime_assert(!Type.impls(Arc(i32), TrivialDrop), "Arc is a counted handle");
+  comptime_assert(!Type.impls(_TdHasArc, TrivialDrop), "a struct with an Arc field");
+  comptime_assert(!Type.impls(Option(Box(i32)), TrivialDrop), "Option(Box) is std's enum carrying an owning payload");
+  comptime_assert(!Type.impls(Result(Box(i32), i32), TrivialDrop), "Result(Box, i32) carries an owning payload");
+  comptime_assert(!Type.impls(_TdHasDyn, TrivialDrop), "a struct holding a Dyn by value");
+});
+
+// Closures: an `Impl(Fn...)` wrapper is not an open type variable; the answer
+// is structural (the capture struct's fields), decided at the call.
+test("closure types are TrivialDrop only when their captures are trivial", {
+  // no capture, and a Copy capture: trivial
+  (k : Impl(Fn() -> i32)) = ({}() => i32(7));
+  assert(Type.impls(type_of(k), TrivialDrop), "a capture-free closure owns nothing");
+  a := i32(4);
+  (h : Impl(Fn() -> i32)) = ({ a }() => a);
+  assert(Type.impls(type_of(h), TrivialDrop), "a closure capturing a Copy value owns nothing");
+  // Box and Rc captures by value: owning
+  b := Box.new(i32(3));
+  (g : Impl(Fn() -> i32)) = ({ b }() => b.*);
+  assert(Type.impls(type_of(g), TrivialDrop) == false, "a closure capturing a Box owns heap");
+  r := Rc.new(i32(5));
+  (p : Impl(Fn() -> i32)) = ({ r }() => r.*);
+  assert(Type.impls(type_of(p), TrivialDrop) == false, "a closure capturing an Rc owns a cell");
+  // a &mut capture-list closure: move-only, so not trivial
+  mut(x) := i32(1);
+  {
+    (mut(f) : Impl(FnMut() -> i32)) = ({ &mut x }() => {
+      x.* = (x.* + i32(1));
+      x.*
+    });
+    assert(Type.impls(type_of(f), TrivialDrop) == false, "a closure with a `&mut` capture is not TrivialDrop");
+  };
 });
 
 // TODAY it fails: `Cell(Option(&T))` is `Box`-backed. Flips at K1-cell

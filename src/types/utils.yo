@@ -3061,19 +3061,21 @@ type_contains_rc_cell_or_move_only :: (fn(ty : &TypeValue) -> bool)({
 /// decision 36's flip a plain non-`Copy` struct reports `type_needs_drop`
 /// while owning nothing, and it is `TrivialDrop`.
 ///
-/// A type still carrying an open type variable (`type_mentions_some_type`)
+/// A type still carrying a genuinely open type variable (`type_has_no_open_some`
+/// is false: a `SomeT` that stays a `SomeT` through its resolution chain)
 /// answers `true`: a generic body is checked again per instantiation, where
-/// the variable is resolved (the `type_is_escapable` convention). A concrete
-/// type that holds a generic nominal always resolves its arguments here
-/// (`ArrayList(T)` is a `ref` cell whatever `T` is; a user `struct(v : T)`
-/// holding `T` is walked field by field).
+/// the variable is resolved. A closure value's `Impl(Fn(...))` wrapper is NOT
+/// open — its resolution reaches the capture struct and it is decided at the
+/// call — so a closure is answered structurally: `true` when every capture is
+/// plain and none is a `&mut` capture, `false` when it captures a `Box`/`Rc`
+/// and similar or holds a `&mut` capture.
 type_is_trivial_drop :: (
   fn(
     ty : &TypeValue,
-    ensures(r == (type_mentions_some_type(ty) || !type_contains_rc_cell_or_move_only(ty)))
+    ensures(r == (!type_has_no_open_some(ty) || !type_contains_rc_cell_or_move_only(ty)))
   ) -> (r : bool)
 )(
-  cond(type_mentions_some_type(ty) => true, true => !type_contains_rc_cell_or_move_only(ty))
+  cond(!type_has_no_open_some(ty) => true, true => !type_contains_rc_cell_or_move_only(ty))
 );
 /// Does a value of `ty` reach a NON-ATOMIC cell — a `ref(struct)`/`ref(enum)`
 /// that is not atomic (`Rc`, today's `Box`, `ArrayList`'s buffer cell, a user
