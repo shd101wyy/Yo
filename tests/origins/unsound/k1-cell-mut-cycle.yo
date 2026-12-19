@@ -1,0 +1,17 @@
+// expect: E0911
+// (c) the `&mut` cycle: after the store `a` holds `&mut` into `b`'s node; `b.*.v = 3` is the rejected access.
+pragma(Pragma.AllowUnsafe);
+Link :: (fn(comptime(T) : Type) -> comptime(Type))(newtype(_value : UnsafeCell(T)));
+Node :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(v : i32, next : Link(Option(&mut(Node(p), p)))));
+impl(
+  generic(T : Type),
+  Link(T),
+  new : (fn(value : T) -> Self)(Self(_value : UnsafeCell(T).new(value))),
+  set : (fn(self : &Self, value : T) -> unit)(__yo_ptr_write(self._value.get(), value))
+);
+_link :: (fn(generic(p : Origin), a : &mut(Node(p), p), b : &mut(Node(p), p)) -> unit)({
+  a.next.set(Option(&mut(Node(p), p)).Some(&mut b.*));
+  b.*.v = i32(3);
+});
+main :: (fn() -> unit)(());
+export(main);
