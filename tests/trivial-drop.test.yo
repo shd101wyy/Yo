@@ -72,14 +72,21 @@ test("TrivialDrop rejects a Drop impl, an owning field or a counted handle", {
   comptime_assert(!Type.impls(Option(Box(i32)), TrivialDrop), "Option(Box) is std's enum carrying an owning payload");
   comptime_assert(!Type.impls(Result(Box(i32), i32), TrivialDrop), "Result(Box, i32) carries an owning payload");
   comptime_assert(!Type.impls(_TdHasDyn, TrivialDrop), "a struct holding a Dyn by value");
+  comptime_assert(!Type.impls(Impl(Fn() -> i32), TrivialDrop), "a bare Impl(Fn) existential has no known witness");
 });
 
 // Closures: an `Impl(Fn...)` wrapper is not an open type variable; the answer
-// is structural (the capture struct's fields), decided at the call.
+// is structural (the capture struct's fields), decided at the call. An
+// existential `Impl(...)` type whose witness is still unresolved has no later
+// instantiation and answers `false`; a generic type variable `F` in a generic
+// body still defers to `true` and is re-judged at its instantiation.
+_td_generic_defers :: (fn(generic(F : Type), _v : &F) -> bool)(Type.impls(F, TrivialDrop));
 test("closure types are TrivialDrop only when their captures are trivial", {
   // no capture, and a Copy capture: trivial
   (k : Impl(Fn() -> i32)) = ({}() => i32(7));
   assert(Type.impls(type_of(k), TrivialDrop), "a capture-free closure owns nothing");
+  assert(Type.impls(_TdHolder(type_of(k)), TrivialDrop), "a generic holder of a plain closure stays TrivialDrop");
+  assert(_td_generic_defers(&k), "a generic `F` in a generic body still defers to `true`");
   a := i32(4);
   (h : Impl(Fn() -> i32)) = ({ a }() => a);
   assert(Type.impls(type_of(h), TrivialDrop), "a closure capturing a Copy value owns nothing");

@@ -648,7 +648,10 @@ plain non-`Copy` struct owns nothing and passes; the study's
 `!type_needs_drop(T)` was written loosely and is wrong after decision 36),
 the bound is checked at `Escapable`'s two sites with its own error E0949,
 `impl(T, TrivialDrop())` / `impl(T, !TrivialDrop)` are rejected, and
-`trivial-drop.test.yo` pins the rows. `Cell(Option(&T))` fails the bound
+`trivial-drop.test.yo` pins the rows. A genuinely open type variable defers to
+`true` (re-judged at its instantiation); a bare `Impl(...)` existential whose
+witness is unresolved answers `false` (there is no later instantiation at which
+its captures become known). `Cell(Option(&T))` fails the bound
 today because today's `Cell(X)` is `Box`-backed; the row flips when K1-cell
 (lanes `cells-u0`/`k1`, K1 step 3) makes `Cell(T)` an inline `UnsafeCell(T)`
 newtype. A4 itself still waits on RN (the origins work) and this marker. A second entry point,

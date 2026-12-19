@@ -272,8 +272,11 @@ It is derived from the type's structure (`!type_contains_rc_cell_or_move_only(T)
 never implemented by hand (`impl(T, TrivialDrop())` and `impl(T, !TrivialDrop)` are
 errors; `derive` does not generate it). Plain values, raw pointers and references
 are `TrivialDrop`; a `Box`, `Rc`, `Arc`, `String`, `ArrayList`, an enum carrying
-one of those, or any type with a `Drop` impl is not. A generic function states it
-with `where(T <: TrivialDrop)`, and a call binding `T` to an owning type is E0949.
+one of those, or any type with a `Drop` impl is not. A closure type not yet
+known — a bare `Impl(...)` existential whose witness is unresolved — is not
+`TrivialDrop`: the answer is `false`, conservatively. A generic function states
+it with `where(T <: TrivialDrop)`, and a call binding `T` to an owning type is
+E0949.
 
 ```yo
 arena_alloc :: (fn(generic(T : Type), v : T, where(T <: TrivialDrop)) -> T)(v);
