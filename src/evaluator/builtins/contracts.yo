@@ -106,6 +106,7 @@
 { Path } :: import("std/path");
 { AnyError } :: import("std/error");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
+{ evaluate_begin_expression } :: import("../exprs/begin.yo");
 { assert, panic } :: import("std/assert");
 { expr_info_adopt_env, expr_info_lowered_to, lookup_method_callee_value, note_stripped_statement, is_stripped_statement, CONTRACT_RET_PREFIX } :: import("../../expr-info.yo");
 { RefCell } :: import("std/sync/refcell");
@@ -352,29 +353,84 @@ evaluate_ensures :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCont
   );
   .Ok(try(_evaluate_contract_marker(expr, env, ctx)))
 });
-/// `invariant(...)` — no-op marker (loop placement checked in `while`; SMT
-/// discharge is a later phase).
-evaluate_invariant :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
+/// The error for a loop clause written as a statement (VERDICTS-123 ruling
+/// 6): a clause is an argument of its loop's head, and the `while` evaluator
+/// reads it there (`evaluate_loop_clause`), so a clause that reaches the
+/// expression dispatch is written anywhere else.
+_loop_clause_statement_error :: (fn(expr : &AstExpr, message : &String) -> AnyError)(
+  dyn(
+    Box.new(
+      format_error_message_with_help(
+        ast_expr_token(expr),
+        message,
+        Option(String).Some(String.from("write it between what the loop runs over and its body; `yo fix <path> --loop-clauses` moves the clauses that lead a loop's body into its head"))
+      )
+    )
+  )
+);
+/// `invariant(...)` in expression position: an error, the clause belongs in
+/// its loop's head.
+evaluate_invariant :: (fn(expr : &AstExpr, _env : &Environment, _ctx : &mut EvalContext) -> Result(AstExpr, AnyError))(
+  .Err(
+    _loop_clause_statement_error(
+      expr,
+      String.from("`invariant(...)` is a loop's clause, not a statement: it is written in the loop's head, `while(cond, invariant(...), decreases(...), { ... })` or `for(source, invariant(...), x => { ... })`.")
+    )
+  )
+);
+/// `decreases(...)` in expression position: an error. A loop's measure is a
+/// clause of its head; a function's is extracted from its signature by the
+/// function-type evaluator and never reaches here.
+evaluate_decreases :: (fn(expr : &AstExpr, _env : &Environment, _ctx : &mut EvalContext) -> Result(AstExpr, AnyError))(
+  .Err(
+    _loop_clause_statement_error(
+      expr,
+      String.from("`decreases(...)` is a clause, not a statement: a loop's measure is written in its head, `while(cond, invariant(...), decreases(m), { ... })`, and a function's in its signature.")
+    )
+  )
+);
+/// A clause of a loop's head, `invariant(p1, p2, …)` or `decreases(m)`
+/// (VERDICTS-123): each argument is evaluated as a contract predicate, so
+/// its errors surface and the verifier finds its types, and the clause
+/// itself is `unit`. Every argument gets a block frame of its own, as the
+/// loop's condition does: a clause emits no code, so nothing it builds may
+/// join the scope-end drops of the block the loop stands in.
+evaluate_loop_clause :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(unit, AnyError))({
   try(
     _reject_zero_arg_marker(
       expr,
-      String.from("'invariant(...)' with zero arguments is a syntax error.")
+      cond(
+        ast_expr_is_fn_call_of(expr, BF_INVARIANT, Option(usize).None) => String.from("'invariant(...)' with zero arguments is a syntax error."),
+        true => String.from("'decreases(...)' with zero arguments is a syntax error.")
+      )
     )
   );
-  .Ok(try(_evaluate_contract_marker(expr, env, ctx)))
-});
-/// `decreases(M)` — no-op marker in expression position: the loop-body
-/// statement form (right after `invariant(...)`) is consumed by the V4
-/// verifier's loop encoding; the SIGNATURE clause is extracted by the
-/// function-type evaluator.
-evaluate_decreases :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
-  try(
-    _reject_zero_arg_marker(
-      expr,
-      String.from("'decreases(...)' with zero arguments is a syntax error.")
-    )
+  args := match(
+    expr,
+    Rc(.FnCall(_, _, a, _, _)) => Rc.clone(a).*.clone(),
+    Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
   );
-  .Ok(try(_evaluate_contract_marker(expr, env, ctx)))
+  (i : usize) = usize(0);
+  while(i < args.len(), i = (i + usize(1)), {
+    arg := match(args.get(i).cloned(), .Some(a) => a, .None => make_err_expr());
+    // The predicate bracket of `_evaluate_contract_marker`: a `for` clause
+    // may name what the binder binds, which has no binding at the head.
+    prev_pred_flag := ctx.is_evaluating_contract_predicate;
+    prev_ghost_flag := ctx.spec_context;
+    ctx.is_evaluating_contract_predicate = true;
+    ctx.spec_context = SpecContext.Spec;
+    result := evaluate_begin_expression(&arg, env, ctx, ArrayList(Variable).new(), false);
+    ctx.is_evaluating_contract_predicate = prev_pred_flag;
+    ctx.spec_context = prev_ghost_flag;
+    evaluated := try(result);
+    if(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)).is_none(), {
+      return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&arg), String.from("Failed to evaluate argument of contract clause."))))));
+    });
+  });
+  out_info := new_expr_info(env, t_unit());
+  out_info.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
+  expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
+  .Ok(())
 });
 /// V6 task 5 (FORMAL_VERIFICATION.md): `assumed()` in EXPRESSION position —
 /// no-op marker, the INVERSE of the others: the zero-argument form is the
@@ -5797,7 +5853,7 @@ wrap_function_body_with_contracts :: (
   });
   Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), begin_atom, Rc.new(out_args), false, body_tok.clone()))
 });
-export(evaluate_requires, evaluate_ensures, evaluate_invariant, evaluate_decreases, evaluate_assumed, evaluate_refine, evaluate_ghost, refine_pred_chain_of);
+export(evaluate_requires, evaluate_ensures, evaluate_invariant, evaluate_decreases, evaluate_loop_clause, evaluate_assumed, evaluate_refine, evaluate_ghost, refine_pred_chain_of);
 /// Reject a signature clause a law cannot honour. `assumed()` would make the
 /// task report the PASSING outcome `assumed` with zero obligations, and
 /// `decreases(...)` has nothing to recurse on — both would be silently ignored,

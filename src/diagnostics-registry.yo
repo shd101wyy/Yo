@@ -115,6 +115,7 @@ json :: import("std/encoding/json");
   E_TRY_IN_GEN_BODY,
   E_CONTRACT_ON_DECLARATION,
   E_YIELDS_FORM,
+  E_FOR_CLAUSE_OUTER_NAME,
   E_GLOBAL_ALLOCATOR_NOT_IN_ROOT,
   E_GLOBAL_ALLOCATOR_NOT_CONSTANT,
   E_GLOBAL_ALLOCATOR_NO_IMPL,
@@ -1206,6 +1207,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "below :: (fn(limit : &mut i32, ensures(yields(g, v => (v < old(limit.*))))) -> (g : Impl(Iterator(Item := i32))))(\n  gen({ limit }() => {\n    mut(i) := i32(0);\n    while(i < limit.*, {\n      yield(i);\n      i = (i + i32(1));\n    });\n  })\n);\n",
       "`old(limit.*)` is the bound the call began with, taken once when the function is called.",
       "`old(limit.*)` 是调用开始时的上界，在调用函数时取一次。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_FOR_CLAUSE_OUTER_NAME,
+      "a `for` clause reads a name that the loop's binder and an enclosing scope both bind",
+      "`for` 子句读取的名字同时被循环的绑定名和外层作用域绑定",
+      "A name in a `for` loop's `invariant(...)` is the one the loop's binder binds, and something in the enclosing scope has the same name.",
+      "`for` 循环的 `invariant(...)` 中的某个名字是循环绑定名所绑定的名字，而外层作用域中也有同名的东西。",
+      "A loop's clauses are written in its head, between what the loop runs over and its body: `for(source, invariant(p), x => { ... })`. The clause may name what the binder binds, although `x =>` comes after it, as a function's `ensures(r == ...)` names the result that `-> (r : T)` binds after it. When an enclosing scope binds the same name, the two readings differ: the clause reads the loop's `x`, and a person reading left to right has met only the outer `x` when they reach the clause. The compiler does not choose for the reader. Rename the loop's binder or the outer name, so that the name in the clause has one meaning. A `while` clause has no binder and reads the enclosing scope; a name the binder binds that the clause does not read is not an error, whatever the enclosing scope binds.",
+      "循环的子句写在循环头部，位于循环遍历的对象与循环体之间：`for(source, invariant(p), x => { ... })`。子句可以使用绑定名所绑定的名字，尽管 `x =>` 写在它之后，正如函数的 `ensures(r == ...)` 使用写在其后的 `-> (r : T)` 所绑定的结果。当外层作用域绑定了同一个名字时，两种读法就不同了：子句读取的是循环的 `x`，而从左到右阅读的人读到子句时只见过外层的 `x`。编译器不替读者做选择。请重命名循环的绑定名或外层的名字，使子句中的名字只有一个含义。`while` 子句没有绑定名，读取的是外层作用域；绑定名所绑定而子句并未读取的名字不是错误，无论外层作用域绑定了什么。",
+      "main :: (fn() -> unit)({\n  i := usize(10);\n  (mut(sum) : usize) = usize(0);\n  for(usize(0) .. usize(4), invariant(sum <= (i * usize(4))), i => {\n    sum = (sum + i);\n  });\n  _total := (sum + i);\n});\nexport(main);\n",
+      "main :: (fn() -> unit)({\n  base := usize(10);\n  (mut(sum) : usize) = usize(0);\n  for(usize(0) .. usize(4), invariant(sum <= (i * usize(4))), i => {\n    sum = (sum + i);\n  });\n  _total := (sum + base);\n});\nexport(main);\n",
+      "With the outer binding renamed `base`, `i` in the clause can only be the loop's.",
+      "把外层绑定重命名为 `base` 后，子句中的 `i` 只能是循环的 `i`。"
     )
   );
   out.push(
