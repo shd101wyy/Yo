@@ -1281,6 +1281,21 @@ _lc_statement_range :: (fn(src : &String, from : usize, to : usize) -> _LcEdit)(
     true => _LcEdit(start : from, end : to, text : String.new())
   )
 });
+/// Whether the call that closes at token `close` is a whole statement of
+/// the block that closes at `body_close`: its `;` follows, or it is the
+/// block's last expression.
+_lc_ends_statement :: (fn(toks : &ArrayList(_GbTok), close : usize, body_close : usize) -> bool)(
+  ((close + usize(1)) <= body_close) && ((toks(close + usize(1)).kind == TokenKind.Semicolon) || ((close + usize(1)) == body_close))
+);
+/// The token after the statement whose call closes at `close`.
+_lc_after_statement :: (fn(toks : &ArrayList(_GbTok), close : usize) -> usize)(
+  if(toks(close + usize(1)).kind == TokenKind.Semicolon, close + usize(2), close + usize(1))
+);
+/// The byte after the statement whose call closes at `close`: past its `;`
+/// when it has one.
+_lc_statement_end :: (fn(toks : &ArrayList(_GbTok), close : usize) -> usize)(
+  if(toks(close + usize(1)).kind == TokenKind.Semicolon, toks(close + usize(1)).start + usize(1), toks(close).start + usize(1))
+);
 /// The edits that move the clauses leading the body of the loop whose head
 /// opens at token `open` (the `(` after `while` or `for`) into that head,
 /// each announced in `notes`; none when the body leads with no clause.
@@ -1334,50 +1349,54 @@ _lc_loop_edits :: (
     return(());
   });
   body_close := toks(brace).close;
-  inv_open := _lc_clause_open(toks, brace + usize(1), "invariant");
-  if(inv_open == _GB_NONE, {
+  // What leads the body: an `invariant(...)` statement, then a
+  // `decreases(...)` statement, or the `decreases(...)` alone.
+  first := (brace + usize(1));
+  inv_open := _lc_clause_open(toks, first, "invariant");
+  inv_leads := ((inv_open != _GB_NONE) && _lc_ends_statement(toks, toks(inv_open).close, body_close));
+  dec_at := if(inv_leads, _lc_after_statement(toks, toks(inv_open).close), first);
+  dec_open := if(dec_at < body_close, _lc_clause_open(toks, dec_at, "decreases"), _GB_NONE);
+  dec_leads := ((dec_open != _GB_NONE) && _lc_ends_statement(toks, toks(dec_open).close, body_close));
+  if(!inv_leads && !dec_leads, {
     return(());
   });
-  inv_close := toks(inv_open).close;
-  inv_tok := toks(brace + usize(1)).clone();
-  where_ := `${site.*}:${(inv_tok.row + u32(1)).to_string()}:${(inv_tok.col + u32(1)).to_string()}`;
   loop_word := toks(open - usize(1)).text.clone();
-  // A statement ends at its `;`, or at the block's `}` when it is the last.
-  if(!(((inv_close + usize(1)) <= body_close) && ((toks(inv_close + usize(1)).kind == TokenKind.Semicolon) || ((inv_close + usize(1)) == body_close))), {
-    return(());
-  });
+  lead_tok := toks(first).clone();
+  lead_where := `${site.*}:${(lead_tok.row + u32(1)).to_string()}:${(lead_tok.col + u32(1)).to_string()}`;
   if(head_has_clause, {
-    left.push(`fix: ${where_}: this \`${loop_word}\` has a clause in its head and \`invariant(...)\` leading its body; merge them by hand`);
+    cond(
+      inv_leads => left.push(`fix: ${lead_where}: this \`${loop_word}\` has a clause in its head and \`invariant(...)\` leading its body; merge them by hand`),
+      true => left.push(`fix: ${lead_where}: this \`${loop_word}\` has a clause in its head and \`decreases(...)\` leading its body; move it into the head by hand`)
+    );
     return(());
   });
-  (moved : String) = src.substring(inv_tok.start, toks(inv_close).start + usize(1));
-  moved.push_str(", ");
-  inv_has_semi := (toks(inv_close + usize(1)).kind == TokenKind.Semicolon);
-  inv_end := if(inv_has_semi, toks(inv_close + usize(1)).start + usize(1), toks(inv_close).start + usize(1));
-  edits.push(_lc_statement_range(src, inv_tok.start, inv_end));
-  notes.push(`fix: ${where_}: \`invariant(...)\` moves into the head of its \`${loop_word}\``);
-  // A `decreases(...)` statement right after it is the loop's measure.
-  after := if(inv_has_semi, inv_close + usize(2), inv_close + usize(1));
-  dec_open := _lc_clause_open(toks, after, "decreases");
-  if((dec_open != _GB_NONE) && (toks(dec_open).close < body_close), {
+  moved := String.new();
+  if(inv_leads, {
+    inv_close := toks(inv_open).close;
+    moved.push_str(src.substring(lead_tok.start, toks(inv_close).start + usize(1)).as_str());
+    moved.push_str(", ");
+    edits.push(_lc_statement_range(src, lead_tok.start, _lc_statement_end(toks, inv_close)));
+    notes.push(`fix: ${lead_where}: \`invariant(...)\` moves into the head of its \`${loop_word}\``);
+  });
+  if(dec_leads, {
     dec_close := toks(dec_open).close;
-    dec_tok := toks(after).clone();
+    dec_tok := toks(dec_at).clone();
     dec_where := `${site.*}:${(dec_tok.row + u32(1)).to_string()}:${(dec_tok.col + u32(1)).to_string()}`;
     cond(
       is_for => left.push(`fix: ${dec_where}: \`decreases(...)\` in a \`for\` body: a \`for\` owes no measure and takes \`invariant(...)\` only; delete it by hand`),
       true => {
         moved.push_str(src.substring(dec_tok.start, toks(dec_close).start + usize(1)).as_str());
         moved.push_str(", ");
-        dec_has_semi := (((dec_close + usize(1)) < body_close) && (toks(dec_close + usize(1)).kind == TokenKind.Semicolon));
-        dec_end := if(dec_has_semi, toks(dec_close + usize(1)).start + usize(1), toks(dec_close).start + usize(1));
-        edits.push(_lc_statement_range(src, dec_tok.start, dec_end));
+        edits.push(_lc_statement_range(src, dec_tok.start, _lc_statement_end(toks, dec_close)));
         notes.push(`fix: ${dec_where}: \`decreases(...)\` moves into the head of its \`while\``);
       }
     );
   });
   // The clauses go before the last argument: the body of a `while`, the
   // handle of a `for`.
-  edits.push(_LcEdit(start : toks(last_start).start, end : toks(last_start).start, text : moved));
+  if(moved.len() > usize(0), {
+    edits.push(_LcEdit(start : toks(last_start).start, end : toks(last_start).start, text : moved));
+  });
 });
 /// `src` with `edits` applied; they do not overlap.
 _lc_apply :: (fn(src : &String, edits : &mut ArrayList(_LcEdit)) -> String)({
@@ -1397,8 +1416,9 @@ _lc_apply :: (fn(src : &String, edits : &mut ArrayList(_LcEdit)) -> String)({
 /// `yo fix <path>... --loop-clauses`: move the clauses that lead a loop's
 /// body into the loop's head (VERDICTS-123 ruling 6). In
 /// `while(cond, [step,] { invariant(...); decreases(...); ... })` the leading
-/// `invariant(...)` and a `decreases(...)` right after it become arguments
-/// before the body; in `for(source, x => { invariant(...); ... })` the
+/// `invariant(...)` and a `decreases(...)` right after it, or a leading
+/// `decreases(...)` alone, become arguments before the body; in
+/// `for(source, x => { invariant(...); ... })` the
 /// leading `invariant(...)` becomes the argument before the handle. It reads
 /// tokens and evaluates nothing, so it rewrites a file that no longer
 /// evaluates (the statement form is an error) and a fixture that fails on
@@ -12254,9 +12274,8 @@ Options:
                             (the sink word is deleted, E0009). Reads
                             tokens only, so a file that does not evaluate
                             is rewritten too
-  --loop-clauses            Move the invariant(...) that leads a loop's
-                            body, and a decreases(...) right after it,
-                            into the loop's head:
+  --loop-clauses            Move the invariant(...) and the decreases(...)
+                            that lead a loop's body into the loop's head:
                             while(c, invariant(p), decreases(m), { ... }),
                             for(xs, invariant(p), x => { ... }). Reads
                             tokens only, so a file that does not evaluate
@@ -12298,8 +12317,8 @@ Examples:
   --sink                    把每个 sink(x) : T 参数改写为 x : T（sink 已删除，
                             E0009）。只读取词法单元，因此不能求值的文件也会
                             被改写
-  --loop-clauses            把位于循环体开头的 invariant(...) 以及紧随其后的
-                            decreases(...) 移到循环头部：
+  --loop-clauses            把位于循环体开头的 invariant(...) 与 decreases(...)
+                            移到循环头部：
                             while(c, invariant(p), decreases(m), { ... })、
                             for(xs, invariant(p), x => { ... })。只读取词法
                             单元，因此不能求值的文件也会被改写
