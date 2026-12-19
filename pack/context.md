@@ -408,14 +408,7 @@ export(main);
 - A cycle of strong handles leaks; put a `Weak` on the back edge
   (`Rc.downgrade(&h)`, `w.upgrade()`).
 - `Rc.strong_count(&h)` (`Arc.strong_count`) reads the count.
-- `Mutex(T)`, `RwLock(T)`, `WaitGroup`, `Atomic*` and other `std/sync`
-  types are move-only. Share across threads as `Arc(Mutex(T))`: each thread
-  gets an `Arc.clone(&a)` captured by value; `a.*` names the `Mutex`
-  (`a.*.with_lock(v => ...)`). `RefCell` is single-threaded; a shared
-  `Copy` counter or flag is a `Cell(T)` (`std/sync/cell`: `get()`, `set(v)`).
-- A `&` path writes nothing except through the prelude's `UnsafeCell(T)`
-  (unsafe code: `c.get()` is a `*T`); every cell is built on it, and its
-  payload holds no reference (E0909).
+- `Mutex(T)`, `RwLock(T)`, `WaitGroup`, `Atomic*` and other `std/sync` types are move-only. Share as `Arc(Mutex(T))`: clone per thread, capture by value; `a.*.with_lock(v => ...)`. `RefCell` is single-threaded; shared `Copy` state is `Cell(T)` (`get()`, `set(v)`).
 - `Dyn(Trait)` lives behind `Box`, `Rc` or `&`: `dyn(Box.new(v))`.
 
 ```yo
