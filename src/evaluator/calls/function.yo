@@ -12160,7 +12160,20 @@ _lend_through_solve :: (
           });
           if(names_it, {
             stored.push(x_arg.clone());
-            x_roots := _wall_reference_arg_roots(&x_arg, env, ctx);
+            x_roots := origin_of(&x_arg, env, ctx);
+            // A local reference binding's write-back joins the places its
+            // binding borrows, not its own atom; a capture-list borrow keeps
+            // its own root, which `_capture_store` resolves to the outer
+            // place it borrows.
+            if(ast_expr_is_atom(&ast_expr_strip_borrow_marker(&x_arg)), {
+              match(
+                get_variables_from_env(env, ast_expr_token(&ast_expr_strip_borrow_marker(&x_arg)).*.value.*.clone()).last().cloned(),
+                .Some(xv) => if(variable_is_reference_binding(&xv) && borrow_capture_outer(xv.*.id()).is_none(), {
+                  x_roots = _wall_reference_arg_roots(&x_arg, env, ctx);
+                }),
+                .None => ()
+              );
+            });
             // A projection call's result passed inline
             // (`put(&mut h, pick(&x.*.s))`) is a place inside its
             // root arguments, which `origin_of` does not read off
