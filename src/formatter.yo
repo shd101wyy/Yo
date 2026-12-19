@@ -730,6 +730,91 @@ has_top_level_curly_argument :: (
   });
   found
 });
+/// True iff the paren is the head of a loop that has a clause
+/// (`while(cond, invariant(...), { ... })`, `for(src, invariant(...), x =>
+/// { ... })`) and the head does not stay on one row: the source breaks it
+/// before its last argument (the body), or one of the arguments before the
+/// body renders on several rows. Such a head is rendered one argument per
+/// line, as a function's parameters are; a head on one row keeps the body's
+/// `{` on it (VERDICTS-123 ruling 8). `renders_multirow_prefix(k)` counts the
+/// tokens before `k` that open something rendered on several rows.
+loop_head_with_clauses_is_broken :: (
+  fn(tokens : &ArrayList(Token), left_index : usize, right_index : usize, previous : &Option(Token), renders_multirow_prefix : &ArrayList(usize)) -> bool
+)({
+  is_loop := match(
+    previous,
+    .None => false,
+    .Some(p) => ((p.*.*.kind == TokenKind.Identifier) && ((p.*.*.value.* == "while") || (p.*.*.value.* == "for")))
+  );
+  if(!is_loop, {
+    return(false);
+  });
+  (paren_depth : usize) = usize(0);
+  (bracket_depth : usize) = usize(0);
+  (curly_depth : usize) = usize(0);
+  (has_clause : bool) = false;
+  // Where the last top-level argument (the body) starts.
+  (last_arg_start : usize) = match(next_meaningful_token_index(tokens, left_index, right_index), .Some(x) => x, .None => right_index);
+  (i : usize) = (left_index + usize(1));
+  while(i < right_index, i = (i + usize(1)), {
+    match(
+      tokens.get(i).cloned(),
+      .None => (),
+      .Some(t) => if(!is_comment_token(t.*.kind), {
+        at_top_level := ((paren_depth == usize(0)) && (bracket_depth == usize(0)) && (curly_depth == usize(0)));
+        if(at_top_level && (t.*.kind == TokenKind.Comma), {
+          match(
+            next_meaningful_token_index(tokens, i, right_index),
+            .Some(arg_start) => {
+              last_arg_start = arg_start;
+              is_clause_head := match(
+                tokens.get(arg_start).cloned(),
+                .Some(at) => ((at.*.kind == TokenKind.Identifier) && ((at.*.value.* == "invariant") || (at.*.value.* == "decreases"))),
+                .None => false
+              );
+              opens_call := match(next_meaningful_token(tokens, arg_start, right_index), .Some(nt) => (nt.*.kind == TokenKind.LParen), .None => false);
+              if(is_clause_head && opens_call, {
+                has_clause = true;
+              });
+            },
+            .None => ()
+          );
+        });
+        cond(
+          (t.*.kind == TokenKind.LParen) => {
+            paren_depth = (paren_depth + usize(1));
+          },
+          ((t.*.kind == TokenKind.RParen) && (paren_depth > usize(0))) => {
+            paren_depth = (paren_depth - usize(1));
+          },
+          (t.*.kind == TokenKind.LBracket) => {
+            bracket_depth = (bracket_depth + usize(1));
+          },
+          ((t.*.kind == TokenKind.RBracket) && (bracket_depth > usize(0))) => {
+            bracket_depth = (bracket_depth - usize(1));
+          },
+          (t.*.kind == TokenKind.LCurlyBracket) => {
+            curly_depth = (curly_depth + usize(1));
+          },
+          ((t.*.kind == TokenKind.RCurlyBracket) && (curly_depth > usize(0))) => {
+            curly_depth = (curly_depth - usize(1));
+          },
+          true => ()
+        );
+      })
+    );
+  });
+  if(!has_clause, {
+    return(false);
+  });
+  left_row := match(tokens.get(left_index).cloned(), .Some(lt) => lt.*.row, .None => u32(0));
+  body_row := match(tokens.get(last_arg_start).cloned(), .Some(bt) => bt.*.row, .None => left_row);
+  head_multirow := (
+    match(renders_multirow_prefix.get(last_arg_start).copied(), .Some(x) => x, .None => usize(0))
+    > match(renders_multirow_prefix.get(left_index + usize(1)).copied(), .Some(x) => x, .None => usize(0))
+  );
+  (body_row > left_row) || head_multirow
+});
 /// True iff the paren range contains a top-level `:` operator (a struct-
 /// field-style label) followed by a top-level curly.
 has_top_level_field_block :: (
@@ -2044,13 +2129,18 @@ find_multiline_paren_indices :: (
                     .Some(fi) => (fi.*.kind == TokenKind.LCurlyBracket)
                   ) || is_record_dot_at(tokens, fi_idx)
                 );
+                // A loop head with clauses that does not stay on one row is
+                // broken one argument per line; any other call with a block
+                // or closure argument hugs it.
                 skip := (
-                  first_is_curly ||
-                    has_top_level_curly_argument(tokens, i, right_idx) ||
-                      (
-                        paren_is_call_delimiter(&previous) &&
-                          has_direct_top_level_closure_argument(tokens, i, right_idx, &previous)
-                      )
+                  !loop_head_with_clauses_is_broken(tokens, i, right_idx, &previous, &renders_multirow_prefix) && (
+                    first_is_curly ||
+                      has_top_level_curly_argument(tokens, i, right_idx) ||
+                        (
+                          paren_is_call_delimiter(&previous) &&
+                            has_direct_top_level_closure_argument(tokens, i, right_idx, &previous)
+                        )
+                  )
                 );
                 if(!skip, {
                   multiline_indices.insert(i);
