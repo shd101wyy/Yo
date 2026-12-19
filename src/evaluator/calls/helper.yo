@@ -107,6 +107,7 @@ pragma(Pragma.AllowUnsafe);
   fn_param_is_ptr_borrow,
   is_future_value_type,
   escapable_bound_error,
+  trivial_drop_bound_error,
   type_is_sized,
   unsized_by_value_error,
   is_static_view_slot,
@@ -131,7 +132,8 @@ pragma(Pragma.AllowUnsafe);
   impl_argument_unmet_trait_message,
   judge_function_argument_markers,
   type_contains_some_type_for_codegen_param,
-  is_escapable_trait
+  is_escapable_trait,
+  _is_prelude_marker_trait
 } :: import("../trait-checking.yo");
 { is_io_async_call, is_io_await_call, is_io_state_call, is_io_spawn_call, is_io_spawn_scoped_call, is_io_task_start_call, is_scoped_join_handle_await_call, is_join_handle_await_call, is_join_handle_await_builtin, is_box_future_new_call, enter_io_async_body, leave_suspendable_body, reject_fn_pointer_future_result } :: import("../async/await-analysis.yo");
 {
@@ -7091,6 +7093,10 @@ validate_where_constraints_for_call :: (
                   // An `Escapable` bound is E0909 (decision 43, O10).
                   if(!wc_implemented && is_escapable_trait(&wce.trait_ty, callee_env), {
                     return(.Err(dyn(Box.new(escapable_bound_error(&bound_ty, &wce.lhs_label, tok)))));
+                  });
+                  // A `TrivialDrop` bound is E0949 (ZIG_STYLE_ALLOCATORS §4.3, A4).
+                  if(!wc_implemented && _is_prelude_marker_trait(&wce.trait_ty, "TrivialDrop", callee_env), {
+                    return(.Err(dyn(Box.new(trivial_drop_bound_error(&bound_ty, &wce.lhs_label, tok)))));
                   });
                   if(!wc_implemented, {
                     return(
