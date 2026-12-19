@@ -655,6 +655,26 @@ cond(
 map.clear();
 ```
 
+`entry(key)` 返回一个持有映射 `&mut` 借用的 entry，与 Rust 的 `entry` 相同；它的消耗方法只探查一次就找到键的槽位。`or_insert`、`or_insert_with` 与 `or_default` 消耗 entry，返回指向映射内部的 `&mut V`，它可以比 entry 活得更久；`and_modify` 对已存在的值运行闭包并返回 entry；`key()` 借出键。entry 或其结果在使用期间，映射不能经由其他途径使用。
+
+```yo
+{ HashMap } :: import("std/collections/hash-map");
+{ String } :: import("std/string");
+
+mut(counts) := HashMap(String, i32).new();
+// 统计单词：第一次出现时插入 0，然后加 1
+n := counts.entry(`apple`).or_insert(i32(0));
+n.* = (n.* + i32(1));
+
+// 对已存在的值运行闭包；不存在时插入
+counts.entry(`apple`).and_modify(v => {
+  v.* = (v.* + i32(1));
+}).or_insert(i32(1));
+
+// 只在键不存在时才构造值
+_ := counts.entry(`pear`).or_insert_with(() => i32(10));
+```
+
 ### HashSet
 
 用于唯一值的哈希集合。
@@ -766,6 +786,6 @@ println(`intersection: ${set.intersection(&other).debug_string()}`); // {20}
 | `sync::Weak`、`atomic::Ordering` | `ArcWeak`、`MemoryOrder` | prelude 是一个扁平的命名空间：`Weak` 和 `Ordering` 已被占用。 |
 | 基于 `u64` / `u128` 的 `Duration` | 基于 `i64` 的 `Duration`，`as_millis() -> i64` | 没有 128 位整数，并且负的时间跨度可以表示。 |
 | `serde_json::from_str`、`to_string` | `parse`、`stringify`（`json`、`toml`） | 所有文本格式使用同一对动词。 |
-| `x.sqrt()` | `import("std/math");` | 该导入会注册浮点方法；此模块不导出任何名称。 |
+| `x.sqrt()`、`f64::consts::PI`、`f64::MAX` | `import("std/math");`，然后写 `x.sqrt()`、`f64.PI`、`f64.MAX` | 该导入会注册浮点方法和常量；此模块不导出任何名称。 |
 
 无法解析的 Rust 名称（E0401）会在帮助信息中给出对应的 Yo 写法及其 import。

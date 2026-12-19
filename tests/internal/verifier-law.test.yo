@@ -28,7 +28,6 @@
 } :: import("../../src/module-manager.yo");
 { clear_module_cache } :: import("../../src/evaluator/module-loader.yo");
 {
-  set_verify_mode_override,
   set_verify_target_paths,
   take_verify_tasks
 } :: import("../../src/evaluator/builtins/contracts.yo");
@@ -67,7 +66,6 @@ _arm :: (fn(rel_path : &String, std_path : &String) -> unit)({
   targets.push(rel_path.clone());
   targets.push(mm_resolve_entry_abs(rel_path.clone(), std_path.clone()));
   take_verify_tasks();
-  set_verify_mode_override(Option(String).Some(String.from("verify")));
   set_verify_target_paths(&targets);
   clear_module_cache();
 });
@@ -323,7 +321,7 @@ test("law: an unproven law in a verify+ module fails, with no runtime-assert fal
     _first_law(&reports),
     .Some(rp) => {
       assert(rp.is_law, "a law's report carries its kind");
-      assert(rp.mode == "verify+", `the module's pragma is VerifyOrAssert, got '${rp.mode}'`);
+      assert(rp.mode == "verify+", `every verify target runs in verify+, got '${rp.mode}'`);
       assert(rp.outcome == "unproven", `the solver gives up on the law at this budget, got '${rp.outcome}'`);
       assert(verify_report_is_failure(&rp), "an unproven law fails in verify+");
       assert(!verify_report_is_degraded(&rp), "a law is never degraded: the fallback note is not printed for it");
@@ -357,15 +355,48 @@ test("no fallback: an unproven logic function's termination fails in verify+", {
   });
   reports := _verify_fixture_with_rlimit(String.from("./tests/spec/fixtures/negative/no-fallback-logic-termination-unproven.yo"), Option(usize).Some(usize(20000)), io);
   match(
-    _report_named(&reports, &String.from("logic@"), &String.from(":8")),
+    _report_named(&reports, &String.from("logic@"), &String.from(":7")),
     .Some(rp) => {
-      assert(rp.mode == "verify+", `the module's pragma is VerifyOrAssert, got '${rp.mode}'`);
+      assert(rp.mode == "verify+", `every verify target runs in verify+, got '${rp.mode}'`);
       assert(rp.outcome == "unproven", `the solver gives up on the cubic measure at this budget, got '${rp.outcome}'`);
       assert(_nf(&rp) == "logic", `the report names its kind, got '${_nf(&rp)}'`);
       assert(verify_report_is_failure(&rp), "an unproven termination fails in verify+");
       assert(!verify_report_is_degraded(&rp), "it is never told a runtime assert stays");
     },
-    .None => assert(false, "no logic@ report at row 8")
+    .None => assert(false, "no logic@ report at row 7")
+  );
+});
+// Q12 of S6a: a written `decreases` is an obligation nothing checks at run
+// time, of a recursive function or a loop, so it fails unless proved.
+test("no fallback: a decreases on a body the walk cannot enter is a subset-error, never runtime-checked", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _verify_fixture(String.from("./tests/spec/fixtures/negative/no-fallback-decreases-unwalked.yo"), io);
+  match(
+    _report_named(&reports, &String.from("fn@"), &String.from(":5")),
+    .Some(rp) => {
+      assert(rp.outcome == "subset-error", `spin's measure is never proved, got '${rp.outcome}'`);
+      assert(_nf(&rp) == "decreases", `the report names its kind, got '${_nf(&rp)}'`);
+      assert(verify_report_is_failure(&rp), "an unproved decreases fails");
+    },
+    .None => assert(false, "no fn@ report at row 5")
+  );
+});
+test("no fallback: an unproven decreases step fails, and it is never told a runtime assert stays", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _verify_fixture_with_rlimit(String.from("./tests/spec/fixtures/negative/no-fallback-decreases-walked-unproven.yo"), Option(usize).Some(usize(3000)), io);
+  match(
+    _report_named(&reports, &String.from("fn@"), &String.from(":5")),
+    .Some(rp) => {
+      assert(rp.outcome == "unproven", `the solver gives up on the nonlinear measure at this budget, got '${rp.outcome}'`);
+      assert(_nf(&rp) == "decreases", `the report names its kind, got '${_nf(&rp)}'`);
+      assert(verify_report_is_failure(&rp), "an unproven decreases fails");
+      assert(!verify_report_is_degraded(&rp), "it is never told a runtime assert stays");
+    },
+    .None => assert(false, "no fn@ report at row 5")
   );
 });
 test("no fallback: an unproven ensures that cannot run fails in verify+; one that runs keeps its assert", {
@@ -374,36 +405,36 @@ test("no fallback: an unproven ensures that cannot run fails in verify+; one tha
   });
   reports := _verify_fixture_with_rlimit(String.from("./tests/spec/fixtures/negative/no-fallback-ensures-cannot-run-unproven.yo"), Option(usize).Some(usize(20000)), io);
   match(
-    _report_named(&reports, &String.from("fn@"), &String.from(":17")),
+    _report_named(&reports, &String.from("fn@"), &String.from(":16")),
     .Some(rp) => {
       assert(rp.outcome == "unproven", `count(r) == n needs induction, got '${rp.outcome}'`);
       assert(_nf(&rp) == "ensures#0", `the clause that cannot run is named, got '${_nf(&rp)}'`);
       assert(verify_report_is_failure(&rp), "an unproven clause that cannot run fails in verify+");
       assert(!verify_report_is_degraded(&rp), "it is never told a runtime assert stays");
     },
-    .None => assert(false, "no report for ident (row 17)")
+    .None => assert(false, "no report for ident (row 16)")
   );
   match(
-    _report_named(&reports, &String.from("fn@"), &String.from(":26")),
+    _report_named(&reports, &String.from("fn@"), &String.from(":25")),
     .Some(rp) => {
       assert(rp.outcome == "unproven", `the solver gives up on the cubes at this budget, got '${rp.outcome}'`);
       assert(rp.no_fallback.is_none(), `a clause that runs has its assert, got '${_nf(&rp)}'`);
       assert(!verify_report_is_failure(&rp), "an unproven clause that runs does not fail verify+");
       assert(verify_report_is_degraded(&rp), "its runtime assert stays, and the note says so");
     },
-    .None => assert(false, "no report for no_cube_sum (row 26)")
+    .None => assert(false, "no report for no_cube_sum (row 25)")
   );
   // The logic function itself proves its termination.
   match(
-    _report_named(&reports, &String.from("logic@"), &String.from(":9")),
+    _report_named(&reports, &String.from("logic@"), &String.from(":8")),
     .Some(rp) => {
       assert(rp.outcome == "ok", `count's termination proves, got '${rp.outcome}'`);
       assert(!verify_report_is_failure(&rp), "a proved logic function passes");
     },
-    .None => assert(false, "no logic@ report at row 9")
+    .None => assert(false, "no logic@ report at row 8")
   );
 });
-test("no fallback: an assumed() report passes; the strict mode and a refutation keep their rules", {
+test("no fallback: an assumed() report passes; what nothing runs fails unless proved", {
   // The rule alone, over constructed reports (no solver): an axiom is an
   // `assumed()` lemma, trusted and counted (D14 item 2a's one exception).
   mk :: (fn(outcome : &String, mode : &String, nf : &String) -> VerifyFnReport)(
@@ -417,6 +448,7 @@ test("no fallback: an assumed() report passes; the strict mode and a refutation 
       func_id : String.from("x"),
       no_fallback : if(nf.len() == usize(0), Option(String).None, Option(String).Some(nf.clone())),
       assumes : ArrayList(String).new(),
+      runtime_checked : ArrayList(String).new(),
       probes : ArrayList(VerifyProbeReport).new(),
       trivial : ArrayList(String).new()
     )
@@ -437,43 +469,43 @@ test("no fallback (D17): an unproven call to a requires nothing checks fails in 
   });
   reports := _verify_fixture_with_rlimit(String.from("./tests/spec/fixtures/negative/no-fallback-call-requires-cannot-run.yo"), Option(usize).Some(usize(20000)), io);
   match(
-    _report_named(&reports, &String.from("fn@"), &String.from(":25")),
+    _report_named(&reports, &String.from("fn@"), &String.from(":24")),
     .Some(rp) => {
-      assert(rp.mode == "verify+", `the module's pragma is VerifyOrAssert, got '${rp.mode}'`);
+      assert(rp.mode == "verify+", `every verify target runs in verify+, got '${rp.mode}'`);
       assert(rp.outcome == "unproven", `count(n) == n needs induction, got '${rp.outcome}'`);
-      assert(_nf(&rp).starts_with("requires#0@26:"), `the call's clause is named with its position, got '${_nf(&rp)}'`);
+      assert(_nf(&rp).starts_with("requires#0@25:"), `the call's clause is named with its position, got '${_nf(&rp)}'`);
       assert(verify_report_is_failure(&rp), "an unproven call to a requires that cannot run fails in verify+");
       assert(!verify_report_is_degraded(&rp), "it is never told a runtime assert stays");
     },
-    .None => assert(false, "no report for caller (row 25)")
+    .None => assert(false, "no report for caller (row 24)")
   );
   match(
-    _report_named(&reports, &String.from("fn@"), &String.from(":27")),
+    _report_named(&reports, &String.from("fn@"), &String.from(":26")),
     .Some(rp) => {
       assert(rp.outcome == "outside-subset", `println puts the body outside the subset, got '${rp.outcome}'`);
-      assert(_nf(&rp).starts_with("requires#0@30:"), `a body the walk cannot enter owes its calls all the same, got '${_nf(&rp)}'`);
+      assert(_nf(&rp).starts_with("requires#0@29:"), `a body the walk cannot enter owes its calls all the same, got '${_nf(&rp)}'`);
       assert(verify_report_is_failure(&rp), "the unwalked caller fails, as an unproved ensures that cannot run does");
     },
-    .None => assert(false, "no report for unwalked (row 27)")
+    .None => assert(false, "no report for unwalked (row 26)")
   );
   match(
-    _report_named(&reports, &String.from("fn@"), &String.from(":50")),
+    _report_named(&reports, &String.from("fn@"), &String.from(":49")),
     .Some(rp) => {
       assert(rp.outcome == "unproven", `the solver gives up on the cubes at this budget, got '${rp.outcome}'`);
-      assert(_nf(&rp).starts_with("requires#3@53:"), `nothing runs a lemma, so its runnable clause has no check either, got '${_nf(&rp)}'`);
+      assert(_nf(&rp).starts_with("requires#3@52:"), `nothing runs a lemma, so its runnable clause has no check either, got '${_nf(&rp)}'`);
       assert(verify_report_is_failure(&rp), "an unproven call to a lemma's requires fails in verify+");
     },
-    .None => assert(false, "no report for lemma_caller (row 50)")
+    .None => assert(false, "no report for lemma_caller (row 49)")
   );
   match(
-    _report_named(&reports, &String.from("fn@"), &String.from(":71")),
+    _report_named(&reports, &String.from("fn@"), &String.from(":70")),
     .Some(rp) => {
       assert(rp.outcome == "unproven", `the solver gives up on the cubes at this budget, got '${rp.outcome}'`);
       assert(rp.no_fallback.is_none(), `the callee asserts its runnable requires at entry, got '${_nf(&rp)}'`);
       assert(!verify_report_is_failure(&rp), "an unproven call to a requires that runs does not fail verify+");
       assert(verify_report_is_degraded(&rp), "the callee's entry assert stays, and the note says so");
     },
-    .None => assert(false, "no report for cube_caller (row 71)")
+    .None => assert(false, "no report for cube_caller (row 70)")
   );
 });
 test("no fallback (D17): an unproven trait-variance obligation fails in verify+", {
@@ -484,7 +516,7 @@ test("no fallback (D17): an unproven trait-variance obligation fails in verify+"
   match(
     _report_named(&reports, &String.from("impl-variance@"), &String.from(":m")),
     .Some(rp) => {
-      assert(rp.mode == "verify+", `the module's pragma is VerifyOrAssert, got '${rp.mode}'`);
+      assert(rp.mode == "verify+", `every verify target runs in verify+, got '${rp.mode}'`);
       assert(rp.outcome == "unproven", `count(r) == n needs induction, got '${rp.outcome}'`);
       assert(_nf(&rp) == "variance", `the report names its kind, got '${_nf(&rp)}'`);
       assert(verify_report_is_failure(&rp), "an unproven variance obligation fails in verify+");
@@ -500,23 +532,23 @@ test("no fallback (D17): a coroutine's yields clause that cannot run is accepted
   });
   reports := _verify_fixture_with_rlimit(String.from("./tests/spec/fixtures/negative/no-fallback-coro-step-clause-unproven.yo"), Option(usize).Some(usize(20000)), io);
   match(
-    _report_named(&reports, &String.from("fn@"), &String.from(":18")),
+    _report_named(&reports, &String.from("fn@"), &String.from(":17")),
     .Some(rp) => {
-      assert(rp.mode == "verify+", `the module's pragma is VerifyOrAssert, got '${rp.mode}'`);
+      assert(rp.mode == "verify+", `every verify target runs in verify+, got '${rp.mode}'`);
       assert(rp.outcome == "unproven", `count(v) == v needs induction, got '${rp.outcome}'`);
       assert(_nf(&rp) == "yields#0", `the clause is named, got '${_nf(&rp)}'`);
       assert(verify_report_is_failure(&rp), "an unproven per-step clause that cannot run fails in verify+");
       assert(!verify_report_is_degraded(&rp), "it is never told a runtime assert stays");
     },
-    .None => assert(false, "no report for counted (row 18)")
+    .None => assert(false, "no report for counted (row 17)")
   );
   match(
-    _report_named(&reports, &String.from("fn@"), &String.from(":30")),
+    _report_named(&reports, &String.from("fn@"), &String.from(":29")),
     .Some(rp) => {
       assert(rp.outcome == "ok", `the quantified clause proves, got '${rp.outcome}'`);
       assert(!verify_report_is_failure(&rp), "a proved clause that cannot run passes");
     },
-    .None => assert(false, "no report for tautology (row 30)")
+    .None => assert(false, "no report for tautology (row 29)")
   );
 });
 test("no fallback (D17): an accepts clause that cannot run stays E0948 in verify+", {

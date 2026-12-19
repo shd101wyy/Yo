@@ -196,10 +196,26 @@ def split_diff(c_keep, c_erase):
             continue
         gone = lines_b[i1:i2]
         msgs = ensures_asserts(gone)
-        if tag == "delete" and msgs:
+        if msgs:
             erased += msgs
+            # A `replace` hunk pairs a guard-elided line (the same line
+            # without its guard on the erase side) with the removed ensures
+            # block, so the hunk is neither pure deletion nor one guard
+            # line: the guarded lines are guard elisions, the rest belongs
+            # to removed asserts.
+            guard_lines = [l for l in gone if guards(l)]
+            new_count = j2 - j1
+            for line in guard_lines:
+                if new_count > 0:
+                    other.append(([line], 1))
+                    new_count -= 1
+                else:
+                    inside |= guards(line)
             for line in gone:
-                inside |= guards(line)
+                if not guards(line):
+                    inside |= guards(line)
+            if new_count > 0:
+                other.append(([], new_count))
             continue
         other.append((gone, j2 - j1))
     return erased, inside, other

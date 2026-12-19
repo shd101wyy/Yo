@@ -7,7 +7,7 @@
 #
 #   1. the archive, unpacked the way scripts/install.sh unpacks it (into
 #      `<cache>/solvers/`), is found with no YO_Z3_PATH and proves an obligation;
-#   2. with an empty cache, `check` of two verify+ files and `compile` of one
+#   2. with an empty cache, `check` of two files and `compile` of one
 #      pass and print exactly one `verify:` line;
 #   3. a YO_Z3_PATH that cannot run is the same case: one line, passes;
 #   4. `--require-solver` and YO_REQUIRE_SOLVER=1 make the missing solver an error.
@@ -39,16 +39,12 @@ fail() {
 verify_lines() { tr -d '\r' < "$1" | grep -c '^verify: ' || true; }
 
 cat > proved.yo <<'EOF'
-pragma(Pragma.Verify);
-
 next_below :: (fn(x : i32, requires((x >= i32(0)) && (x < i32(100))), ensures(r > x)) -> (r : i32))(
   x + i32(1)
 );
 EOF
 for f in plus_a plus_b; do
   cat > "$f.yo" <<'EOF'
-pragma(Pragma.VerifyOrAssert);
-
 halve :: (fn(a : i32, requires(a >= i32(0)), ensures(r <= a)) -> (r : i32))(
   a / i32(2)
 );
@@ -80,14 +76,14 @@ YO_CACHE_DIR="$WORK/with-solver" "$YO" compile proved.yo --skip-c-compiler -o pr
 # 2. No solver: passes, one line for the whole run.
 YO_CACHE_DIR="$WORK/empty-cache" "$YO" check plus_a.yo plus_b.yo > nosolver-check.log 2>&1 || {
   cat nosolver-check.log
-  fail "check of verify+ files failed without a solver"
+  fail "check failed without a solver"
 }
 cat nosolver-check.log
 [ "$(verify_lines nosolver-check.log)" = 1 ] || fail "check of two files without a solver printed $(verify_lines nosolver-check.log) verify: lines, not 1"
 tr -d '\r' < nosolver-check.log | grep -q '^verify: no Z3 solver found' || fail "the line does not say the solver is missing"
 YO_CACHE_DIR="$WORK/empty-cache" "$YO" compile plus_a.yo --skip-c-compiler -o plus_a > nosolver-compile.log 2>&1 || {
   cat nosolver-compile.log
-  fail "compile of a verify+ file failed without a solver"
+  fail "compile failed without a solver"
 }
 [ "$(verify_lines nosolver-compile.log)" = 1 ] || fail "compile without a solver printed $(verify_lines nosolver-compile.log) verify: lines, not 1"
 
@@ -96,7 +92,7 @@ printf 'not a solver\n' > broken-z3
 chmod +x broken-z3 2>/dev/null || true
 YO_CACHE_DIR="$WORK/empty-cache" YO_Z3_PATH="$WORK/broken-z3" "$YO" check plus_a.yo plus_b.yo > broken.log 2>&1 || {
   cat broken.log
-  fail "check of verify+ files failed with a solver that cannot run"
+  fail "check failed with a solver that cannot run"
 }
 cat broken.log
 [ "$(verify_lines broken.log)" = 1 ] || fail "a solver that cannot run printed $(verify_lines broken.log) verify: lines, not 1"

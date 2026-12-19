@@ -1,5 +1,7 @@
 # Yo verifies Yo — the self-verification campaign
 
+> **Amended 2026-12-19 (maintainer; [`PROOF_KERNEL.md`](PROOF_KERNEL.md)):** the ladder's proofs move to the kernel path. Until its K6 a contract in `src/` is a check at run time and Z3 is CI's oracle only, so M1 to M4 have no date. The mutation gate and the distrust lane apply to the walk as before, and to the kernel when it exists.
+
 > **Amended 2026-12-11 ([`VERDICTS-111`](../verdicts/VERDICTS-111-proved-by-default.md)):** the ladder is the `src/` lane of [`PROVED_BY_DEFAULT`](PROVED_BY_DEFAULT.md); M3 and M4 are its gate PD3. D1 is replaced by RV-1's count per module, and L8 is PD4a's lever.
 
 > **Trued 2026-12-16:** no longer waiting for VBD, which closed in v0.2.82. Lever L1 landed in v0.2.88 (#2448: `str` and `String` are in the subset). The ladder is now [`PROVED_BY_DEFAULT`](PROVED_BY_DEFAULT.md)'s `src/` lane (the amendment above).
@@ -59,6 +61,14 @@ this ladder. "Verified" on this ladder means what
 it means for Dafny, SPARK and Prusti programs: no runtime errors on any
 input, and every stated contract holds. Say exactly that.
 
+*Checked 2026-12-19:* a proof assistant is one way to pay for that semantics, not the
+only split. Rattle formalizes its IR and the machine and trusts its front end, "Because
+the surface language does not currently have defined semantics" (`README.md:38`); its
+proofs end at a machine model whose match with the real one is "tested, not proved"
+(`README.md:74`). [`PROVEN_CORE.md`](PROVEN_CORE.md) takes that split for Yo: the
+compiler's output is checked against a proved core. The precedent and its price:
+[`RATTLE_ADOPTION_CANDIDATES.md`](RATTLE_ADOPTION_CANDIDATES.md) §8.
+
 **Amended 2026-11-13:** semantic preservation is no longer a non-goal of
 the project. It is the goal of a separate plan,
 [`PROVEN_CORE.md`](PROVEN_CORE.md), which reaches it by a checked core and
@@ -108,7 +118,12 @@ backend's AST and pretty-printer
 (`Source/DafnyCore/Backends/Dafny/*.dfy`), and the verification core
 (resolver, Boogie translation, Boogie, Z3) is unverified C#/C++. SPARK's
 compiler is not in SPARK; CompCert and CakeML are verified compilers,
-but in Coq and HOL4, not in themselves. M4 would be a first of its kind;
+but in Coq and HOL4, not in themselves. M4 would be a first of its kind
+(*corrected 2026-12-19:* the first for an SMT-checked one; Rattle's
+compiler is written in Rattle and its crates are proved in a proof
+assistant, the front end free of undefined behavior and the backend to a
+refinement theorem —
+[`RATTLE_ADOPTION_CANDIDATES.md`](RATTLE_ADOPTION_CANDIDATES.md) §8);
 M1–M3 are each already a stronger statement than any competitor makes
 about its toolchain.
 
@@ -120,6 +135,17 @@ compiled code because they only proves properties about DCOMP". The claim
 stands: those proofs are lemmas about the backend's identifier escaping (that
 it is invertible), and the resolver, the Boogie translation and Z3 are not verified
 ([`DAFNY_ADOPTION_CANDIDATES.md`](DAFNY_ADOPTION_CANDIDATES.md) §8).
+
+*Checked again 2026-12-19:* one compiler is written in its own contracted language and
+proved, and it is not SMT-checked. Of Rattle's, "Each crate of `compiler/` has contracts
+and a theorem, like any library, except for `pruning_selected`, `listing`, many tests and
+their harness" (`rattle/docs/THREAT_MODEL_DETAILS.md:46`). What is proved differs by part.
+The backend's source meets a refinement theorem from its IR to x86-64 bytes. "The front
+end, the prover and the command line are proved to have no undefined behavior", and none
+of their contracts "relates source to MIR, or a contract to its statement" (`:50`). The
+`rattle` binary that ships is made by no verdict (`:49`, `:52`). The front end's claim is
+the class of claim M4 makes, reached in a proof assistant
+([`RATTLE_ADOPTION_CANDIDATES.md`](RATTLE_ADOPTION_CANDIDATES.md) §8).
 
 ## Baseline — measured 2026-09-18 (pre-VBD), re-derived at V5 Generation B
 
@@ -226,12 +252,12 @@ and whether matching logic is related. The answer, per alternative:
 | Foundation | What it would give self-verification | Verdict for this campaign |
 | --- | --- | --- |
 | **SMT contracts** (Dafny, SPARK, Prusti/Verus, Why3) — the current verifier | Automation: the solver does the per-iteration and per-branch reasoning; no proofs written | **Keep as the backend.** Its two known weaknesses are exactly the two campaign risks: annotation burden (3,382 loops) and framing (mutable refs). Both have known mitigations *inside* the SMT tradition — L6 and L7 below |
-| **Dependent types / proof assistant** (Bend 2, Lean, Rocq, F*) | Full expressivity; CompCert/CakeML prove semantic preservation this way | Rejected for Yo (`reference/DEPENDENT_TYPES_POSITION.md`); the Bend comparison shows the cost (hand-written inductions). Would also *not* make M4 cheaper: every loop still needs its invariant, now proved by hand |
+| **Dependent types / proof assistant** (Bend 2, Lean, Rocq, F*) | Full expressivity; CompCert/CakeML prove semantic preservation this way | Rejected for Yo (`reference/DEPENDENT_TYPES_POSITION.md`); the Bend comparison shows the cost (hand-written inductions). Would also *not* make M4 cheaper: every loop still needs its invariant, now proved by hand (*sharpened 2026-12-19:* in Rattle the invariant is stated by hand; a tactic runs on its goals only where the proof files ask for one and closes the easy ones; the lemmas and the other answers are by hand, at 3 to 16 lines of specification and proof per line of code in its libraries — [`RATTLE_ADOPTION_CANDIDATES.md`](RATTLE_ADOPTION_CANDIDATES.md) §8, §13) |
 | **Matching logic / K** | Define Yo's semantics once in K, get a symbolic executor and a reachability-logic prover | Assessed and declined 2026-09-09 (`reference/MATCHING_LOGIC_RESEARCH.md` §6 Option A): no solver decides it, every discharge funnels back through FOL/SMT-LIB, and its selling point ("semantics once") solves a problem Yo does not have — the evaluator *is* Yo's executable semantics. **Related, not alternative**: its §7 borrowings (proofs about the program that runs, flat-heap capture of separation logic) are the design input for L6. Its §8 parked idea — a K semantics of Yo as an *external audit oracle* — is the one thing that could ever check the M4 claim from outside, and it stays parked at research-collaboration cost |
 | **Abstract interpretation** (Astrée, Frama-C EVA, Infer) | Absence of runtime errors on unannotated code, whole-program, no invariants written | **Adopt as a lever, not a foundation** (L7): an interval/octagon pass generates candidate loop invariants that the SMT verifier then *proves*, so the claim stays "verified", not "analyzed". This is how the 3,382 loops get done; it is the industry answer to AoRTE at scale |
 | **Translation validation** (Alive2 for LLVM; per-compilation equivalence checks) | Check each compilation's output instead of the compiler | Out of scope: needs C11 semantics and an equivalence checker; D2 dropped external model checkers. Differential testing (CTFE vs compiled output over the corpus) already plays the pragmatic version of this role |
 | **Ownership-based framing** (Prusti/Viper permissions from Rust ownership) | Framing for mutable heap without separation-logic annotations | **Settled by VBD, not chosen here** (2026-10-26): decisions 42/43 give permission-style framing from origins — a `&mut(T, p)` parameter names exactly the place set the callee may touch, and the alias model VBD's B14 builds havocs precisely it. L6 keeps only the singleton-vs-flat-heap question underneath |
-| **Proof certificates** (Z3 proof logs + a small checker) | Remove Z3 from the trusted base | Parked (`MATCHING_LOGIC_RESEARCH.md` §8); relevant to M3's "the verifier is verified" sentence — the checker would be the thing to verify in Yo. V8+ at the earliest. The design rules to apply when it is un-parked (what the certificate binds to, checker versioning, the check/verify split, fail-closed) are recorded with the parked route in `backlog/THEOREM_PROVING_NEXT.md` §8 |
+| **Proof certificates** (Z3 proof logs + a small checker) | Remove Z3 from the trusted base | Parked (`MATCHING_LOGIC_RESEARCH.md` §8); relevant to M3's "the verifier is verified" sentence — the checker would be the thing to verify in Yo. V8+ at the earliest. The design rules to apply when it is un-parked (what the certificate binds to, checker versioning, the check/verify split, fail-closed) are recorded with the parked route in `archive/THEOREM_PROVING_NEXT.md` §8 |
 
 So: the backend stays SMT; the *front* grows two things the current
 verifier plan does not have — invariant inference and a mutable-heap
