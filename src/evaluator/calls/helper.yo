@@ -80,7 +80,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../../env.yo");
 // dup-on-store / move for owned fn-call args. utils.yo
 // imports nothing from calls/, so this is acyclic.
-{ reject_generic_fn_item_at_slot, reject_dyn_place_by_value, set_expr_as_consumed, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, binder_read_mark, binder_read_clear, variable_is_reference_binding, deref_rule_applies, is_reference_deref_site, reject_reference_without_deref, transfer_value_into, are_values_equal, require_expr_not_consumed, adopt_never_type, reject_bare_callable_into_dyn_fn, reject_bare_callable_result, reject_second_class_escape, reject_second_class_return, require_capture_borrow_exclusivity, audit_copies_enabled, audit_record_copy_trait, generic_bounds_check_on, gbc_callee_site, reject_write_through_rc, _owning_param_binding_for_capture_move, reference_field_read_type, reject_write_through_shared_reference_field, is_reference_read, projection_body_mismatch_message, lend_place_reference_type, reference_field_read_is_place } :: import("../utils.yo");
+{ reject_generic_fn_item_at_slot, reject_dyn_place_by_value, set_expr_as_consumed, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, binder_read_mark, binder_read_clear, variable_is_reference_binding, deref_rule_applies, is_reference_deref_site, reject_reference_without_deref, transfer_value_into, are_values_equal, require_expr_not_consumed, adopt_never_type, reject_bare_callable_into_dyn_fn, reject_bare_callable_result, reject_second_class_escape, reject_second_class_return, require_capture_borrow_exclusivity, audit_copies_enabled, audit_record_copy_trait, generic_bounds_check_on, gbc_callee_site, reject_write_through_rc, _owning_param_binding_for_capture_move, reference_field_read_type, reject_write_through_shared_reference_field, is_reference_read, projection_body_mismatch_message, lend_place_reference_type, reference_field_read_is_place, type_holds_closure_loans } :: import("../utils.yo");
 { some_t_bounds, t_refine_inner, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, no_levels, no_flags, SharedList, slot_pointee_at, t_slot_pointee, t_slot, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, fn_result_is_ref, fn_result_is_mut_ref, t_slot_origin_names, is_origin_kind, t_origin_kind, t_origin_named, t_reference_with_origin, t_reference, fn_trait_base_serves, fn_trait_call_contract, fn_trait_slot_contract, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_is_binder_slot, t_value_slot, fn_result_slot } :: import("../../types/definitions.yo");
 { Token, TokenKind, intern_token_str, TokenData } :: import("../../token.yo");
 { HashMap } :: import("std/collections/hash-map");
@@ -1490,6 +1490,69 @@ closure_argument_owned_type :: (fn(arg_info : &ExprInfo, decl_pt : &TypeValue, b
     .None => Option(TypeValue).None
   )
 });
+/// The bound a slot that keeps a borrowing closure out carries (P4-1,
+/// VERDICTS-93 §4.3): `"Escapable"` (the value may outlive the places it
+/// borrows) or `"Send"` (it may cross to another thread), or `""` when the
+/// slot carries neither. Only a `SomeT`'s positive bounds are inspected; a
+/// bare `Fn(...)` trait slot has none.
+_slot_closure_loan_bound_name :: (
+  fn(
+    slot : &TypeValue,
+    env : &Environment,
+    ensures((r == "") || (r == "Escapable") || (r == "Send"))
+  ) -> (r : String)
+)({
+  match(
+    slot,
+    Rc(.SomeT({ bounds : sclb_bounds })) => {
+      req := sclb_bounds.required();
+      (si : usize) = usize(0);
+      (found : String) = String.new();
+      while((si < req.len()) && found.is_empty(), {
+        match(
+          req.get(si).cloned(),
+          .Some(b) => {
+            bname := type_to_string(&b);
+            if(is_escapable_trait(&b, env) || (bname == "Escapable"), {
+              found = String.from("Escapable");
+            }, {
+              if(bname == "Send", {
+                found = String.from("Send");
+              });
+            });
+          },
+          .None => ()
+        );
+        si = (si + usize(1));
+      });
+      found
+    },
+    _ => String.new()
+  )
+});
+/// Whether a by-value parameter slot takes a closure that holds capture-list
+/// borrows (P4-1, VERDICTS-93 §4.3): a callable or type-variable slot
+/// (`Impl(FnOnce(...))`, `Impl(Fn(...))`, `generic(F : Type)`) that carries
+/// no `Escapable` or `Send` bound. The callee is checked with the closure's
+/// concrete type, and every way to keep it (a cell, a thread, a return over a
+/// local) is an error where it happens, so the by-value move is no wall.
+slot_accepts_closure_loans :: (
+  fn(
+    slot : &TypeValue,
+    env : &Environment,
+    ensures(
+      r == (
+        (is_some_type(slot) || is_fn_trait_type(slot))
+        && _slot_closure_loan_bound_name(slot, env).is_empty()
+      )
+    )
+  ) -> (r : bool)
+)(
+  cond(
+    !(is_some_type(slot) || is_fn_trait_type(slot)) => false,
+    true => _slot_closure_loan_bound_name(slot, env).is_empty()
+  )
+);
 /// The argument-side ownership rule, one call per argument:
 ///
 /// - 4a: the argument must not already be CONSUMED (moved). Unconditional.
@@ -1520,7 +1583,13 @@ consume_argument_for_parameter :: (
     /// What the call does with a second-class argument it rejects, for the
     /// diagnostic ("boxed" for a box's operand). Empty: the parameter's own
     /// move is named.
-    (second_class_how : &(str, static)) ?= ""
+    (second_class_how : &(str, static)) ?= "",
+    /// The by-value parameter's declared slot (`Impl(FnOnce(...))`,
+    /// `Impl(Fn(...))`, `generic(F : Type)`), for the closure-loan rule
+    /// (P4-1): the blanket second-class move rejection skips a closure that
+    /// holds capture-list borrows at a slot `slot_accepts_closure_loans`
+    /// admits. `.None` where the call supplies no slot.
+    (closure_loan_slot : Option(TypeValue)) ?= Option(TypeValue).None
   ) -> Result(unit, AnyError)
 )({
   try(require_expr_not_consumed(evaled_arg, caller_env, ctx));
@@ -1534,12 +1603,36 @@ consume_argument_for_parameter :: (
   // of a future that holds a scoped task's handle (whose help is to join it
   // in its frame, so it has no "awaited where it is made").
   if(param_is_owning && !param_is_ct && !second_class_slot, {
-    second_class_text := cond(
-      (second_class_how.len() == usize(0)) => if(is_future_value_type(&arg_info.ty()), String.from("spawned or moved into a by-value parameter (a borrowing future is awaited where it is made)"), String.from("moved into a by-value parameter")),
-      type_holds_scoped_handle(&arg_info.ty()) => String.from(second_class_how),
-      true => `${second_class_how} (a borrowing future is awaited where it is made)`
+    // P4-1 (VERDICTS-93 §4.3): a closure that holds capture-list borrows fills
+    // a by-value callable or type-variable slot that carries no `Escapable`
+    // or `Send` bound; the call holds the loan (R-CALL), and the callee is
+    // checked per instantiation. Every other slot — and a slot with the
+    // bound, and a call that names its own move (`second_class_how`) — keeps
+    // the second-class move rejection.
+    closure_loan_ok := (
+      (second_class_how.len() == usize(0))
+      && type_holds_closure_loans(&arg_info.ty())
+      && match(closure_loan_slot, .Some(cls_slot) => slot_accepts_closure_loans(&cls_slot, caller_env), .None => false)
     );
-    try(reject_second_class_escape(&arg_info.ty(), &second_class_text, ast_expr_token(actual_arg), ctx));
+    if(!closure_loan_ok, {
+      closure_loan_bound := cond(
+        type_holds_closure_loans(&arg_info.ty()) => match(closure_loan_slot, .Some(cls_bs) => _slot_closure_loan_bound_name(&cls_bs, caller_env), .None => String.new()),
+        true => String.new()
+      );
+      second_class_text := cond(
+        (second_class_how.len() == usize(0)) => if(
+          is_future_value_type(&arg_info.ty()),
+          String.from("spawned or moved into a by-value parameter (a borrowing future is awaited where it is made)"),
+          cond(
+            closure_loan_bound.is_empty() => String.from("moved into a by-value parameter"),
+            true => `moved into a by-value parameter (its slot carries the bound \`${closure_loan_bound}\`)`
+          )
+        ),
+        type_holds_scoped_handle(&arg_info.ty()) => String.from(second_class_how),
+        true => `${second_class_how} (a borrowing future is awaited where it is made)`
+      );
+      try(reject_second_class_escape(&arg_info.ty(), &second_class_text, ast_expr_token(actual_arg), ctx));
+    });
   });
   // A value with nothing to transfer — no counted payload and implicitly
   // copyable, a `Copy` value — is COPIED into a by-value parameter and stays
@@ -2230,7 +2323,7 @@ check_if_function_parameter_matches_argument :: (
     },
     .None => ()
   );
-  try(consume_argument_for_parameter(&evaled_arg, &actual_arg, &arg_info, param_is_owning, is_ct_only, &caller_env_r, ctx, second_class_slot, arg_is_t9_lend, second_class_how));
+  try(consume_argument_for_parameter(&evaled_arg, &actual_arg, &arg_info, param_is_owning, is_ct_only, &caller_env_r, ctx, second_class_slot, arg_is_t9_lend, second_class_how, Option(TypeValue).Some(Rc.clone(param_type))));
   arg_info.set_ty(arg_ty_as_written);
   // Step 5b: assigned-value check — if the parameter has an assigned value,
   // check that the argument value matches it. This is used for overload
