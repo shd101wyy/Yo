@@ -102,6 +102,13 @@ terms in sight, linear integer arithmetic, and bit-vectors by a SAT solver whose
 They are not trusted, because the kernel checks what they return. An author closes what they leave with the
 proof steps Yo has or plans: a `lemma` call, `assert_by`, `calc`.
 
+**Lean's own definitions, and who needs Lean installed.** A proposition about `BitVec` or `List` names Lean
+core's declarations, so the kernel needs them in its environment. `yo` ships them: a slice of Lean core's export,
+made when a release is built, checked by the kernel once and kept in the cache as a checked environment. So
+proving a Yo program needs no Lean on the author's machine: the walk, the search and the kernel are all in `yo`.
+Lean is needed in three places, none of them a user's build: the release pipeline, which exports that slice; K3's
+job, which exports Mathlib (§10); and an author who writes new mathematics in Lean to cite it (§8, question 3).
+
 **Until then.** A clause that can run is asserted at run time. A clause that cannot run (a `forall`, an
 `exists`, a `logic` call) is counted `unchecked` in the build's summary and checked only by CI's oracle.
 
@@ -132,6 +139,21 @@ is, by *estimate*, 20,000 to 40,000 lines.
 writes SMT-LIB today. Lean source is for mathematics: Mathlib and whatever is added to it (K-D4). One bridge is
 left open (§8): citing an imported Lean theorem as a Yo `lemma`, so that a fact too hard for the search can be
 proved once in Lean.
+
+**Is it faster than Z3?** Checking is; finding is not known yet. The kernel's part is small: the fastest checkers
+in the arena go through all of Mathlib in about 50 s of CPU time. Today's cost is elsewhere: `yo verify` starts a
+fresh Z3 process for each function, and the valid fixtures take about 171 to 176 s for 225 functions
+([`DEFAULT_ON_VERIFICATION.md`](DEFAULT_ON_VERIFICATION.md) §3, the S2b row). *Judgment:* for the common obligations (an index
+in range, a divisor that is not zero) a search pass running inside `yo` should beat a process per function, and a
+proved term in the cache is checked again in milliseconds. For an obligation Z3 closes by search and a pass
+cannot, the cost moves to the author. Nothing here is measured; K5's parity count carries wall time beside it.
+
+**Is there more proof code to write?** Yes, some. The search will close fewer goals unaided than Z3 does, and
+each one it leaves is a `ghost(...)` lemma call or an `assert_by`. How much is what K5 measures: K6's gate counts
+the proof steps added to the fixtures to reach parity. The bounds are known. Below: nothing, where a pass decides
+the goal. Above: Rattle's 3 to 16 lines per line of code, which is what a weak search costs.
+
+**Does proving need Lean installed?** No (§3). Checking Mathlib does (§10).
 
 **Does the verification design change? Is `invariant` removed?** No. An invariant is owed by the rule for
 loops, not by Z3: Rattle, whose proofs a kernel checks, makes its authors write one for every loop
@@ -236,6 +258,10 @@ search aid is reopened, with the kernel still the judge.
    pinned Mathlib commit and cached by its hash; nothing in `yo build` depends on it.
 5. **Does the search write terms directly, or certificates that a small trusted step turns into terms?**
    *Recommendation:* terms. A second trusted translator is what K-D1 exists to avoid.
+6. **How large is the slice of Lean core that `yo` ships, and is it checked on every machine?**
+   *Recommendation:* only the declarations the encoder and the passes name, with what they depend on; checked
+   once per installed version and cached by its hash, so a wrong slice is refused where it is used and not only
+   where it was made.
 
 ## 9. What carries over from the two retired plans
 
@@ -276,3 +302,56 @@ imported, which is the condition the tier plan set for it); and compiler-trustin
 **What the archive keeps that this plan does not repeat:** the direction's §3, the evaluations of models writing
 proofs in Dafny, Verus and Lean, and its table of low-level languages with prover support; the tier plan's §2,
 the measured baseline of the lemma layer.
+
+## 10. Checking Mathlib: the workflow (K3)
+
+Lean compiles Mathlib's source into kernel declarations. Its exporter writes them to a file, and the kernel in Yo
+reads that file and checks every declaration again by Lean's rules, on its own. Nothing is translated.
+
+```text
+Mathlib source (.lean)
+   │  Lean's elaborator: tactics, type classes, notation. Not trusted: what it produces is checked below
+   ▼
+compiled declarations
+   │  Lean's exporter: one JSON record per line, for each name, universe level, term and declaration
+   ▼
+mathlib.ndjson
+   │  yo kernel check: for each declaration in order, is its type well formed, and does its body have that type?
+   ▼
+accepted: N declarations, on the axioms listed        or        refused: the first declaration that fails, and why
+```
+
+The steps, as the nightly job runs them:
+
+```sh
+# 1. A pinned Mathlib commit and the Lean toolchain it names.
+git clone https://github.com/leanprover-community/mathlib4 && cd mathlib4 && git checkout <pinned commit>
+# 2. Mathlib's compiled files, fetched from its cache (or built: about an hour).
+lake exe cache get
+# 3. The export of the module `Mathlib` and everything it depends on, Lean core included.
+lake env lean4export Mathlib > mathlib.ndjson
+# 4. The check. The three axioms are the ones Mathlib uses; any other is refused.
+yo kernel check mathlib.ndjson --axioms propext,Quot.sound,Classical.choice
+```
+
+Step 3's command is `lean4export`'s own README; that exporter "has been merged into core as of Lean release
+v4.35.0", so the pinned toolchain decides which of the two is called. Step 4's command and flag are this plan's
+proposal (§8, question 1).
+
+**What a pass says.** Every declaration in the file has a well-formed type, and every definition and proof has
+the type it claims, by the rules of Lean 4's theory, using only the listed axioms. A proof that Lean's own
+kernel accepted by mistake is refused here unless Yo's kernel has the same fault.
+
+**What it does not say.**
+
+- That a theorem states what its name suggests. The statement is read by a person or a model; the kernel prints
+  it from the export for that purpose.
+- That the export is the whole of Mathlib, or of the source one has in mind. The exporter is trusted to write
+  what Lean compiled. The job pins the commit and publishes the count of declarations beside Lean's own.
+- That Yo's kernel is right. Its nets are the arena's suite of invalid proofs, the same file checked by the
+  other checkers with the same verdict, and K3's rule: same verdicts as Lean's kernel, on every declaration.
+
+**The measure.** The Lean Kernel Arena runs each registered checker on the same exports (`init`, `std`,
+`mathlib` and the suites of invalid and corner-case proofs) and publishes the verdict, the time and the memory.
+A checker is registered by a file that names its build and run commands. Entering Yo's is K3's last task, and
+its row there is the public record of this step.
