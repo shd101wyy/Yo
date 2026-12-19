@@ -1,5 +1,7 @@
 # What to take from Lean: adoption candidates checked against the tree
 
+> **Amended 2026-12-19 (maintainer; [`PROOF_KERNEL.md`](PROOF_KERNEL.md)):** "the road Yo declines" (§4's row on in-kernel decision procedures) is now the road taken: a kernel for Lean 4's theory written in Yo, with Mathlib checked from Lean's export. P3 stands: compile-time evaluation is not counted as proof.
+
 > **Trued 2026-11-07 (plans audit after VBD):** Status: BACKLOG research (2026-10-14); nothing adopted. Corrected 2026-11-07: LE2 needs named assumptions in production VCs before unsat cores carry provenance (THEOREM_PROVING_DIRECTION.md §1), which also re-ranks LE1 with T1/T4.
 
 **Status: BACKLOG — research, written 2026-10-14 at the maintainer's
@@ -7,7 +9,7 @@ request.** Formal verification only: Lean-the-language candidates outside
 the verifier (the Perceus reuse calculus was already studied in
 [`../archive/PERCEUS_REUSE.md`](../archive/PERCEUS_REUSE.md);
 metaprogramming and notation are out of scope) are not audited here. The
-companion audits are [`THEOREM_PROVING_NEXT.md`](THEOREM_PROVING_NEXT.md)
+companion audits are [`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md)
 (the adoptees' home) and
 [`K_FRAMEWORK_ENGINEERING_LESSONS.md`](K_FRAMEWORK_ENGINEERING_LESSONS.md)
 (the same shape for the K ecosystem);
@@ -292,9 +294,14 @@ content-addressed verdict cache. Two consequences:
 ### P2 — Untrusted automation: why Lean can sprawl and Yo cannot
 
 Lean's kernel re-checks everything automation produces — ~10k lines of
-kernel under ~400k lines of elaborator and tactics — which is why tactic
+kernel under ~400k lines of elaborator and tactics (*counted otherwise
+2026-12-19:* AnTT's table gives Lean's kernel 5,850 lines, 20,000 with its
+runtime, under 219,000 in all —
+[`RATTLE_ADOPTION_CANDIDATES.md`](RATTLE_ADOPTION_CANDIDATES.md) §8) — which is why tactic
 sprawl is affordable there. Yo has no kernel: the trusted core is Z3 plus
-the VC walk. The equivalent discipline is already binding and this audit
+the VC walk. A kernel on trust has a public record to weigh against it, and
+AnTT's table cites Lean's: "8 soundness fixes named in the releases of August
+and September 2026" (same section). The equivalent discipline is already binding and this audit
 does not relax it: automation must be deterministic, budgeted, cache-keyed
 and annotation-first (T2's design obeys all four; LE7 keeps the last one
 true). Validation, recorded.
@@ -358,7 +365,7 @@ verdicts per pin, ghost erasure, the verifiable-subset discipline, and
 ## 7. References
 
 - In-tree:
-  [`THEOREM_PROVING_NEXT.md`](THEOREM_PROVING_NEXT.md) (T1–T4, §8
+  [`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md) (T1–T4, §8
   certificates, §9 binding non-goals),
   [`K_FRAMEWORK_ENGINEERING_LESSONS.md`](K_FRAMEWORK_ENGINEERING_LESSONS.md)
   (L1/L4 the shared report surface, L7 the daemon rejection, L8 pinning),
