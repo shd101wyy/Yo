@@ -1,5 +1,7 @@
 # Theorem proving after the lemma layer — the remaining surface
 
+> **Archived 2026-12-19: SUPERSEDED by [`PROOF_KERNEL.md`](../backlog/PROOF_KERNEL.md)** (maintainer). Tier 4, "a proof engine inside Yo", was "never" and is now decided: a kernel for Lean 4's theory, with search passes in front of it. What carries over is that plan's §9: T1 (the std lemma library), T2 (auto-induction) and T3 (`calc`). T4 (trigger observability) stops with Z3, and §8's parked certificates and audit oracle are absorbed. Kept as the record of the tier model and of the 2026-10-08 measurements.
+
 > **Trued 2026-11-07 (plans audit after VBD):** BACKLOG catalog (2026-10-08), re-checked 2026-11-07: T1–T4 are not started, and they are sequenced by `THEOREM_PROVING_DIRECTION.md` §4 (E1 landed, #1764). VBD's value enums have landed, so §7's datatype-view limitation needs re-measuring; read `ref(enum)` as a value enum.
 
 > **Status: PROPOSED 2026-10-08 — backlog (written, not started).**
@@ -14,11 +16,11 @@
 > [`ATS_STYLE_INDEXED_TYPES.md`](../archive/ATS_STYLE_INDEXED_TYPES.md); A1–A6 of
 > [`../archive/ATS_LESSONS_BEYOND_INDEXED_TYPES.md`](../archive/ATS_LESSONS_BEYOND_INDEXED_TYPES.md);
 > PRs #1075, #1106, #1107; B0–B2 of
-> [`BEND_LAWS_AND_AGENT_LOOP_LESSONS.md`](BEND_LAWS_AND_AGENT_LOOP_LESSONS.md)).
+> [`BEND_LAWS_AND_AGENT_LOOP_LESSONS.md`](../backlog/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md)).
 > This doc owns what comes **after** that: the ranked remainder, the parked
 > ideas with their revisit triggers, and the non-goals that stay binding.
 > The campaigns that *consume* the surface are elsewhere and not re-planned
-> here: [`../backlog/SELF_VERIFICATION.md`](SELF_VERIFICATION.md) (L9's CTFE↔encoding
+> here: [`../backlog/SELF_VERIFICATION.md`](../backlog/SELF_VERIFICATION.md) (L9's CTFE↔encoding
 > consistency laws, M2–M5) and B4 (the evals corpus) of the BEND doc.
 
 ---
@@ -52,7 +54,7 @@ trigger, or a no:
 | 4. A proof engine inside Yo | tactic languages, proof states, interactive stepping, a second solver, a self-hosted prover | **never** — binding non-goals (§9) |
 
 The one rule every item below obeys, unchanged from
-[`FORMAL_VERIFICATION.md`](FORMAL_VERIFICATION.md) §Non-goals: **either Z3
+[`FORMAL_VERIFICATION.md`](../backlog/FORMAL_VERIFICATION.md) §Non-goals: **either Z3
 discharges the VC or the author edits the annotations.** A lemma is an
 annotation; a library of lemmas is a library of annotations; auto-induction
 is a retry policy over the same Z3 call. Nothing in tiers 2–3 adds a proof
@@ -71,7 +73,7 @@ and the scope creep the verifier's risk table already guards against.
 | `distinct(a, b)` | proof-only `requires` clause: two list parameters are different lists (the alias frame condition) | `BF_DISTINCT` |
 | spec-transparent pure fns | an uncontracted pure runtime fn is unfoldable inside specs; a recursive one needs `decreases` | ATS lessons A3 |
 | `decreases(a, b, …)` | lexicographic measures | ATS lessons A5 |
-| `yo verify --strict` (deleted by [`DEFAULT_ON_VERIFICATION`](DEFAULT_ON_VERIFICATION.md) D13; the strict pragma `pragma(Pragma.Verify);` is the gate) | `assumed` / `outside-subset` / `unproven` fail the run; summaries always count them (a fourth class, hypothesis vacuity, is planned — FORMAL_VERIFICATION "Vacuity checking") | B0 |
+| `yo verify --strict` (deleted by [`DEFAULT_ON_VERIFICATION`](../backlog/DEFAULT_ON_VERIFICATION.md) D13; the strict pragma `pragma(Pragma.Verify);` is the gate) | `assumed` / `outside-subset` / `unproven` fail the run; summaries always count them (a fourth class, hypothesis vacuity, is planned — FORMAL_VERIFICATION "Vacuity checking") | B0 |
 
 The measurement that justifies everything below (R2 task 1 of the
 indexed-types plan; Z3 5.1.0, the verifier's own preamble): **Z3 does not
@@ -139,7 +141,7 @@ family per measure, every lemma a unit `ghost_fn` with `ensures` (+
 
 1. A lemma is an obligation, not an axiom — the library itself verifies
    under the strict pragma in the CI verify job (`--strict` is deleted,
-   [`DEFAULT_ON_VERIFICATION`](DEFAULT_ON_VERIFICATION.md) D13)
+   [`DEFAULT_ON_VERIFICATION`](../backlog/DEFAULT_ON_VERIFICATION.md) D13)
    (`tests/spec/fixtures/negative/lemma_member_frame_false.yo` already pins
    that a false lemma is refuted, and the law using it is *not* reported
    proved).
@@ -170,7 +172,7 @@ and no local lemma appears.
 discipline are the work).
 
 **Amended 2026-10-14 by the F\* audit**
-([`FSTAR_ADOPTION_CANDIDATES.md`](FSTAR_ADOPTION_CANDIDATES.md) F3): a
+([`FSTAR_ADOPTION_CANDIDATES.md`](../backlog/FSTAR_ADOPTION_CANDIDATES.md) F3): a
 library whose every lemma must be named and instantiated by the caller
 still makes the caller know the lemma's name and its instance, which is
 the burden T1 exists to remove — F\*'s `FStar.Seq` and `FStar.Math.Lemmas`
@@ -266,7 +268,7 @@ was insufficient.
 **Estimate:** (a) ~1 week; (b) unspecced, gated on (a)'s findings.
 
 **Amended 2026-10-14 by the F\* audit**
-([`FSTAR_ADOPTION_CANDIDATES.md`](FSTAR_ADOPTION_CANDIDATES.md)): (b) is
+([`FSTAR_ADOPTION_CANDIDATES.md`](../backlog/FSTAR_ADOPTION_CANDIDATES.md)): (b) is
 pulled forward to land with T1 (F3); (a) gains two cheap brittleness
 signals — a seed sweep that never changes a verdict (F5) and a recorded
 unsat core that stops replaying (F4) — and the unfolding-depth diagnostic
@@ -304,7 +306,7 @@ for recursive spec functions (F7).
 | Idea | The cheaper route, when it triggers | Trigger |
 | --- | --- | --- |
 | **Proof certificates** — remove Z3 from the trusted base | Z3 proof logs + a small independent checker, itself written and verified in Yo ([`../reference/MATCHING_LOGIC_RESEARCH.md`](../reference/MATCHING_LOGIC_RESEARCH.md) §8; SELF_VERIFICATION D5) | a certification customer needing independent assurance ("V8+ at the earliest") |
-| **An external audit oracle** — a K semantics of Yo, or exporting the deterministic SMT-LIB VCs to an external ITP (Lean/Isabelle) for a semantic-preservation-scale claim | build nothing inside Yo; export only (the SMT-LIB emitter is already golden-tested) | a semantic-preservation-scale claim anyone actually needs to make. **Fired 2026-11-13** by the maintainer's goal; the route taken is [`PROVEN_CORE.md`](PROVEN_CORE.md), which specifies a core IR in Lean and exports from it, never SMT-LIB text |
+| **An external audit oracle** — a K semantics of Yo, or exporting the deterministic SMT-LIB VCs to an external ITP (Lean/Isabelle) for a semantic-preservation-scale claim | build nothing inside Yo; export only (the SMT-LIB emitter is already golden-tested) | a semantic-preservation-scale claim anyone actually needs to make. **Fired 2026-11-13** by the maintainer's goal; the route taken is [`PROVEN_CORE.md`](../backlog/PROVEN_CORE.md), which specifies a core IR in Lean and exports from it, never SMT-LIB text |
 | **Verified unsafe std** — prove `ArrayList`'s raw-buffer bodies instead of `assumed()` | a raw-buffer model for `ArrayList` alone, not a general heap model (ATS_LESSONS §4, decided 2026-10-02) | a std bug traced to a wrong `assumed()` clause |
 
 **Design rules for the certificate route** (recorded 2026-10-18, so the
@@ -363,7 +365,7 @@ tier-2 items above must not creep toward them:
   oracle (§8) is the only route, and only on demand.
   **Amended 2026-11-13:** the maintainer made it a goal. It stays a
   non-goal *of the theorem-proving tiers in this document*: the route is
-  [`PROVEN_CORE.md`](PROVEN_CORE.md) (a Lean specification of a core IR and
+  [`PROVEN_CORE.md`](../backlog/PROVEN_CORE.md) (a Lean specification of a core IR and
   a proved checker, after VBD), which adds no tactic, no second solver and
   no proof obligation for a Yo author.
 - **Importing external theorems as trusted axioms** — anything
@@ -391,20 +393,20 @@ verifiable-subset discipline, and `--strict` as the honest gate.
 ## 11. References
 
 - In-tree:
-  [`FORMAL_VERIFICATION.md`](FORMAL_VERIFICATION.md) (the verifier, V1–V7;
+  [`FORMAL_VERIFICATION.md`](../backlog/FORMAL_VERIFICATION.md) (the verifier, V1–V7;
   §Non-goals is the line this doc enforces),
   [`ATS_STYLE_INDEXED_TYPES.md`](../archive/ATS_STYLE_INDEXED_TYPES.md) (R1/R2 — the
   landed indexed-type and lemma layers; R2 task 1's measurement table),
   [`../archive/ATS_LESSONS_BEYOND_INDEXED_TYPES.md`](../archive/ATS_LESSONS_BEYOND_INDEXED_TYPES.md)
   (A1–A6 closeout; §4's verified-unsafe-std decision),
-  [`BEND_LAWS_AND_AGENT_LOOP_LESSONS.md`](BEND_LAWS_AND_AGENT_LOOP_LESSONS.md)
+  [`BEND_LAWS_AND_AGENT_LOOP_LESSONS.md`](../backlog/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md)
   (B0–B2; B4 evals as T2's gate),
-  [`../backlog/SELF_VERIFICATION.md`](SELF_VERIFICATION.md) (the consumer
+  [`../backlog/SELF_VERIFICATION.md`](../backlog/SELF_VERIFICATION.md) (the consumer
   campaign; L6/D2 heap-model sequencing),
   [`../reference/MATCHING_LOGIC_RESEARCH.md`](../reference/MATCHING_LOGIC_RESEARCH.md)
   (§8's parked certificate route),
   [`DEPENDENT_TYPES_POSITION.md`](../reference/DEPENDENT_TYPES_POSITION.md),
-  [`FSTAR_ADOPTION_CANDIDATES.md`](FSTAR_ADOPTION_CANDIDATES.md) (the
+  [`FSTAR_ADOPTION_CANDIDATES.md`](../backlog/FSTAR_ADOPTION_CANDIDATES.md) (the
   2026-10-14 F\* audit: the T1/T4 amendments above, hint replay, split
   obligations, inferred measures, in-body `assume`).
 - External: Dafny's `lemma` / `calc` and its standard libraries (the model

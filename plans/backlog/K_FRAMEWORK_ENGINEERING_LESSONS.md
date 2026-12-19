@@ -13,7 +13,7 @@
 > at its latest release v7.1.337 (2026-06-18), the pyk 7.1.337 API docs,
 > and the `evm-semantics` and `kontrol` repositories, on 2026-10-08.
 > Adoptees land as extensions of
-> [`THEOREM_PROVING_NEXT.md`](THEOREM_PROVING_NEXT.md) items where noted.
+> [`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md) items where noted.
 
 ---
 
@@ -59,7 +59,7 @@ report carries per-obligation outcomes. There is no obligation-level
 bigger budget", "which obligations changed after my edit" are not
 expressible.
 
-**Verdict: adopt — extend [`THEOREM_PROVING_NEXT.md`](THEOREM_PROVING_NEXT.md) T4.**
+**Verdict: adopt — extend [`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md) T4.**
 Give every obligation a stable id (the mangling scheme already makes
 query names deterministic — surface them), and add `yo verify
 --obligation <fn>/<id> [--rlimit N]` re-running one obligation with an
@@ -239,7 +239,7 @@ and report work.
   [`../reference/MATCHING_LOGIC_RESEARCH.md`](../reference/MATCHING_LOGIC_RESEARCH.md)
   (the declined foundation; its §7 borrowings and §8 parked ideas are the
   prior record),
-  [`THEOREM_PROVING_NEXT.md`](THEOREM_PROVING_NEXT.md) (the adoptees'
+  [`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md) (the adoptees'
   home),
   [`ATS_STYLE_INDEXED_TYPES.md`](../archive/ATS_STYLE_INDEXED_TYPES.md) (R1's
   per-contract runtime fixture rule; §7.1's splice A/B),
