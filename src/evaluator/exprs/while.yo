@@ -14,6 +14,8 @@
   make_err_expr,
   BK_COMPTIME,
   BF_DROP,
+  BF_FORALL,
+  BF_EXISTS,
   WhileParts,
   while_parts,
   for_desugar_site_of,
@@ -143,8 +145,8 @@ _closure_param_names :: (fn(params : &AstExpr, out : &mut ArrayList(String)) -> 
 );
 /// The first read of one of `names` as a variable in the clause expression
 /// `e`. A member's name (`a.name`), a variant's (`.name`), an argument's
-/// label (`f(name : v)`) and a name a closure inside `e` binds are not reads
-/// of it.
+/// label (`f(name : v)`) and a name a closure or a quantifier inside `e`
+/// binds are not reads of it.
 _first_read_of :: (fn(e : &AstExpr, names : &ArrayList(String)) -> Option(AstExpr))(
   match(
     e,
@@ -176,6 +178,35 @@ _first_read_of :: (fn(e : &AstExpr, names : &ArrayList(String)) -> Option(AstExp
       });
       if(infix.* && ast_expr_is_atom_of(&f.*, ":") && (args.len() == usize(2)), {
         return(match(args.get(usize(1)).cloned(), .Some(v) => recur(&v, names), .None => Option(AstExpr).None));
+      });
+      // `forall((k : T), …, body)` / `exists(...)`: every argument but the
+      // last is a binder of the body.
+      if((ast_expr_is_atom_of(&f.*, BF_FORALL) || ast_expr_is_atom_of(&f.*, BF_EXISTS)) && (args.len() >= usize(2)), {
+        q_bound := ArrayList(String).new();
+        (q_found : Option(AstExpr)) = Option(AstExpr).None;
+        (qi : usize) = usize(0);
+        while(((qi + usize(1)) < args.len()) && q_found.is_none(), qi = (qi + usize(1)), {
+          match(
+            args.get(qi).cloned(),
+            .Some(binder) => {
+              _closure_param_names(&binder, &mut q_bound);
+              // The binder's type is read in the scope the quantifier stands in.
+              q_found = recur(&binder, names);
+            },
+            .None => ()
+          );
+        });
+        if(q_found.is_some(), {
+          return(q_found);
+        });
+        q_rest := ArrayList(String).new();
+        (qn : usize) = usize(0);
+        while(qn < names.len(), qn = (qn + usize(1)), {
+          match(names.get(qn).cloned(), .Some(nm) => if(!q_bound.contains(&nm), {
+            q_rest.push(nm);
+          }), .None => ());
+        });
+        return(match(args.last().cloned(), .Some(body) => recur(&body, &q_rest), .None => Option(AstExpr).None));
       });
       (found : Option(AstExpr)) = recur(&f.*, names);
       (i : usize) = usize(0);
@@ -239,7 +270,7 @@ _reject_for_clause_outer_name :: (fn(loop_expr : &AstExpr, clause : &AstExpr, en
               with_code(
                 format_error_message_with_help(
                   ast_expr_token(&use_),
-                  `\`${name}\` in this \`for\` loop's clause is the name the loop binds (\`${name} =>\`), and the enclosing scope binds a \`${name}\` too: the clause reads the loop's, and a reader going left to right reads the outer one.`,
+                  `\`${name}\` in this \`for\` loop's clause is the name the loop binds (\`${name} =>\`), and the enclosing scope binds \`${name}\` too: the clause reads the loop's, and a reader going left to right reads the outer one.`,
                   Option(String).Some(`rename the loop's binder or the outer \`${name}\`: a \`for\` clause may name what the binder binds only when nothing else in scope has that name`)
                 ),
                 E_FOR_CLAUSE_OUTER_NAME
