@@ -8,7 +8,8 @@ reports it. The spellings `__yo_slice_len(x)` (pass the reference directly) and 
 
 **Found:** 2026-12-19, on the `v0291/slices` branch (base `f40e838006`, head `a2badb31a4`), writing the
 `[T]` `chunks`/`windows` iterators (STD_RUST_ALIGNMENT §3.5): the natural body spellings for
-`extend_from_slice` hit it. Present on the base build and on the branch's build alike.
+`extend_from_slice` hit it. Present on the base build and on the branch's build alike. Reproducer:
+`issues/repros/2026-12-19-slice-lend-of-a-reference-pointee-reaches-slice-builtins.yo`.
 
 ## Reproducer
 
