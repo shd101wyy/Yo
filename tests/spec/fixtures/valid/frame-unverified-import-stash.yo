@@ -1,15 +1,14 @@
 // `frame-unverified-import.yo`'s callee: `frame-interior-mutation-stash.yo`
-// with `pragma(Pragma.Verify)`. Nothing verifies `poke` when only the
-// importing file is the target (`yo compile` verifies the targets alone), so
-// its pragma must not close its frame (review finding 3 on
-// issues/fixed/2026-10-23-the-call-site-frame-misses-a-list-reached-through-a-refcell-global.md).
+// with `pragma(Pragma.Verify)`. Nothing verifies it when only the importing
+// file is the target, and since DEFAULT_ON_VERIFICATION.D18 that changes
+// nothing at its call sites: the frame of a call is its `&mut` arguments.
 pragma(Pragma.Verify);
 { ArrayList } :: import("std/collections/array-list");
 { RefCell } :: import("std/sync/refcell");
 
 (STASH : RefCell(ArrayList(ArrayList(i32)))) = RefCell(ArrayList(ArrayList(i32))).new(ArrayList(ArrayList(i32)).new());
 
-/// Keeps a second handle to `xs`.
+/// Stashes a copy of `xs`.
 remember :: (fn(xs : ArrayList(i32)) -> unit)({
   STASH.with_mut(s => {
     s.push(xs.clone());
@@ -29,3 +28,9 @@ poke :: (fn(ensures(true)) -> unit)({
   });
 });
 export(remember, poke);
+// The both-modes sweep's expected outcomes (scripts/verify-both-modes.py):
+// `remember`'s `&RefCell` body is outside the subset, and `poke`'s trivial
+// `ensures(true)` fails the strict pragma. The importing fixtures are the
+// ones that prove.
+// expect-outcome: 11 outside-subset
+// expect-outcome: 18 subset-error

@@ -440,6 +440,8 @@ export(main);
 { assert } :: import("std/assert");
 { String } :: import("std/string");
 
+// `same_field` 比较类型参数的值：自 DEFAULT_ON_VERIFICATION.D18 起 `x.* == y.*`
+// 在验证子集之外（遍历不为 `F` 上的 `Eq` 建模）；该 `impl` 照常编译和运行。
 same_field :: (fn(generic(F : Type), acc : bool, name : &str, x : &F, y : &F, where(F <: Eq(F))) -> bool)(acc && (x.* == y.*));
 clone_field :: (fn(generic(F : Type), ctx : unit, name : &str, field : &F, where(F <: Clone)) -> F)(field.clone());
 default_field :: (fn(generic(F : Type), ctx : unit, name : &str, where(F <: Default)) -> F)(F.default());

@@ -1,0 +1,38 @@
+// The runtime-mode callee `frame-interior-mutation.yo` imports. `remember`
+// takes a list and stashes a copy of it in a RefCell global; `poke` grows the
+// stashed copy. A list is a value with one owner, so neither reaches the list
+// a caller keeps (DEFAULT_ON_VERIFICATION.D18; the 2026-10-23 reading of
+// issues/fixed/2026-10-23-the-call-site-frame-misses-a-list-reached-through-a-refcell-global.md
+// took ArrayList for a reference).
+{ ArrayList } :: import("std/collections/array-list");
+{ RefCell } :: import("std/sync/refcell");
+
+(STASH : RefCell(ArrayList(ArrayList(i32)))) = RefCell(ArrayList(ArrayList(i32))).new(ArrayList(ArrayList(i32)).new());
+
+/// Stashes a copy of `xs`.
+remember :: (fn(xs : ArrayList(i32)) -> unit)({
+  STASH.with_mut(s => {
+    s.push(xs.clone());
+  });
+});
+
+/// Pushes onto the first remembered list.
+poke :: (fn(ensures(true)) -> unit)({
+  STASH.with_mut(s => {
+    match(
+      s.get(usize(0)).cloned(),
+      .Some(mut(l)) => {
+        l.push(i32(7));
+      },
+      .None => ()
+    );
+  });
+});
+export(remember, poke);
+// The both-modes sweep's expected outcomes (scripts/verify-both-modes.py) on
+// this standalone fixture: rows shift by one because the sweep inserts a
+// pragma at the top. `remember` takes and drops a `RefCell` handle and its
+// `&self` body is outside the subset; `poke`'s `ensures(true)` is trivial and
+// its body does not walk. The importing fixtures are the ones that prove.
+// expect-outcome: 12 outside-subset
+// expect-outcome: 19 subset-error

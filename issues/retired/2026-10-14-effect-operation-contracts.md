@@ -50,7 +50,7 @@ contracted call:
 4. Framing: an effect operation may modify nothing the caller can name
    (its only channel is the ghost state of its record), so the purity frame
    rule survives unchanged; the explicit frame clause question
-   (`issues/questions/modifies-clause-for-callee-side-effects.md`) applies
+   (`issues/retired/modifies-clause-for-callee-side-effects.md`) applies
    to ordinary callees only.
 5. Order: after L2 (exceptions), before the heap model, because it needs
    no heap — it needs only ghost state on the effect record, and it is the
