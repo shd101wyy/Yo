@@ -41,12 +41,12 @@ evens :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(
 );
 
 // A local the body walks is consumed, so no borrow of a place that moves
-// with the generator is held across a `yield`.
+// with the generator is held across a `yield`. `split`'s pieces are views of
+// `text`, so the generator owns its words: it yields each `to_owned()`.
 words :: (fn(text : String) -> Impl(Iterator(Item := String)))(
   gen({ text }() => {
-    parts := text.split(" ");
-    for(parts, p => {
-      yield(p);
+    for(text.split(" "), p => {
+      yield(p.to_owned());
     });
   })
 );
