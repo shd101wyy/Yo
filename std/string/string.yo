@@ -1540,7 +1540,17 @@ impl(str, Comparable(String)(compare : ((self, key) -> str.cmp(self, key.as_str(
 /// The bytes `[start, end)` of `s` as a view with `s`'s origin. The iterators
 /// below build each piece through it, so a piece is rooted in the string the
 /// iterator borrows and never in the iterator.
-_str_view :: (fn(generic(p : Origin), s : &(str, p), start : usize, end : usize) -> &(str, p))(&s(start .. end));
+_str_view :: (
+  fn(
+    generic(p : Origin),
+    s : &(str, p),
+    start : usize,
+    end : usize,
+    requires(start <= end),
+    ensures(r.len() == (end - start)),
+    assumed()
+  ) -> (r : &(str, p))
+)(&s(start .. end));
 /// `at` must itself be a boundary and greater than zero. Used by the
 /// `next_back` half of the string iterators: UTF-8 is self-synchronising, so
 /// walking back over continuation bytes finds the previous rune's first byte
@@ -1810,7 +1820,13 @@ impl(
   /// `_pos`; `.None` when no further match cuts. A zero-width match cuts only
   /// between runes: never at the start of the current piece nor at the end
   /// of the string, so the search always advances.
-  _next_cut : (fn(self : &mut Self) -> Option(Tuple(usize, usize)))({
+  _next_cut : (
+    fn(
+      self : &mut Self,
+      ensures(self._pos <= (self._str.len() + usize(1))),
+      assumed()
+    ) -> (r : Option(Tuple(usize, usize)))
+  )({
     n := self._str.len();
     while(self._pos <= n, {
       match(
@@ -1838,7 +1854,13 @@ impl(
     .None
   }),
   /// The rest of the string after the last cut, ending the iteration.
-  _finish : (fn(self : &mut Self) -> Option(&(str, p)))(
+  _finish : (
+    fn(
+      self : &mut Self,
+      ensures(self._done),
+      assumed()
+    ) -> (r : Option(&(str, p)))
+  )(
     cond(
       self._done => .None,
       true => {
