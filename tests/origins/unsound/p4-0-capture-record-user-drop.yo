@@ -1,0 +1,23 @@
+// expect: E0911
+// P4-0 with O-4: the capture record holds a `Reader` whose `Drop` reads its root, so the closure's loan of `s` lasts
+// to the closure's scope-end drop, not its last call. Accepted, the drop reads the String `take` freed.
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+Reader :: struct(r : &String);
+impl(
+  Reader,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      println(`OUT: drop ${self.r.*}`);
+    })
+  )
+);
+take :: (fn(x : String) -> usize)(x.len());
+main :: (fn() -> unit)({
+  s := String.from("0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz");
+  (g : Impl(Fn() -> usize)) = ({ rd : Reader(r : &s) }() => rd.r.*.len());
+  a := g();
+  n := take(s);
+  println(`OUT: ${(a + n).to_string()}`);
+});
+export(main);
