@@ -1530,29 +1530,6 @@ _slot_closure_loan_bound_name :: (
     _ => String.new()
   )
 });
-/// Whether a by-value parameter slot takes a closure that holds capture-list
-/// borrows (P4-1, VERDICTS-93 §4.3): a callable or type-variable slot
-/// (`Impl(FnOnce(...))`, `Impl(Fn(...))`, `generic(F : Type)`) that carries
-/// no `Escapable` or `Send` bound. The callee is checked with the closure's
-/// concrete type, and every way to keep it (a cell, a thread, a return over a
-/// local) is an error where it happens, so the by-value move is no wall.
-slot_accepts_closure_loans :: (
-  fn(
-    slot : &TypeValue,
-    env : &Environment,
-    ensures(
-      r == (
-        (is_some_type(slot) || is_fn_trait_type(slot))
-        && _slot_closure_loan_bound_name(slot, env).is_empty()
-      )
-    )
-  ) -> (r : bool)
-)(
-  cond(
-    !(is_some_type(slot) || is_fn_trait_type(slot)) => false,
-    true => _slot_closure_loan_bound_name(slot, env).is_empty()
-  )
-);
 /// The argument-side ownership rule, one call per argument:
 ///
 /// - 4a: the argument must not already be CONSUMED (moved). Unconditional.
@@ -1587,8 +1564,9 @@ consume_argument_for_parameter :: (
     /// The by-value parameter's declared slot (`Impl(FnOnce(...))`,
     /// `Impl(Fn(...))`, `generic(F : Type)`), for the closure-loan rule
     /// (P4-1): the blanket second-class move rejection skips a closure that
-    /// holds capture-list borrows at a slot `slot_accepts_closure_loans`
-    /// admits. `.None` where the call supplies no slot.
+    /// holds capture-list borrows at a callable or type-variable slot that
+    /// carries no `Escapable` or `Send` bound. `.None` where the call
+    /// supplies no slot.
     (closure_loan_slot : Option(TypeValue)) ?= Option(TypeValue).None
   ) -> Result(unit, AnyError)
 )({
@@ -1612,11 +1590,18 @@ consume_argument_for_parameter :: (
     closure_loan_ok := (
       (second_class_how.len() == usize(0))
       && type_holds_closure_loans(&arg_info.ty())
-      && match(closure_loan_slot, .Some(cls_slot) => slot_accepts_closure_loans(&cls_slot, caller_env), .None => false)
+      && match(
+        &closure_loan_slot,
+        .Some(cls_slot) => (
+          (is_some_type(cls_slot) || is_fn_trait_type(cls_slot))
+          && _slot_closure_loan_bound_name(cls_slot, caller_env).is_empty()
+        ),
+        .None => false
+      )
     );
     if(!closure_loan_ok, {
       closure_loan_bound := cond(
-        type_holds_closure_loans(&arg_info.ty()) => match(closure_loan_slot, .Some(cls_bs) => _slot_closure_loan_bound_name(&cls_bs, caller_env), .None => String.new()),
+        type_holds_closure_loans(&arg_info.ty()) => match(&closure_loan_slot, .Some(cls_bs) => _slot_closure_loan_bound_name(cls_bs, caller_env), .None => String.new()),
         true => String.new()
       );
       second_class_text := cond(
