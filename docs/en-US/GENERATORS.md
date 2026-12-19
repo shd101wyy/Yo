@@ -45,8 +45,11 @@ evens :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(
 // `text`, so the generator owns its words: it yields each `to_owned()`.
 words :: (fn(text : String) -> Impl(Iterator(Item := String)))(
   gen({ text }() => {
-    for(text.split(" "), p => {
-      yield(p.to_owned());
+    // The split iterator borrows the capture `text`, and a suspended
+    // generator is a value that can move (E0942): own the words first.
+    parts := text.split(" ").map(w => w.to_owned()).collect(ArrayList(String));
+    for(parts, p => {
+      yield(p);
     });
   })
 );

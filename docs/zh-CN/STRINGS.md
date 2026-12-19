@@ -279,8 +279,8 @@ main :: (fn() -> unit)({
   n := count_words(s.as_str()); // 2
   for(s.split(","), piece => {}); // 每个片段都是 `s` 的一个 &str 视图
   owned := s.split_whitespace().map(w => w.to_owned()).collect(ArrayList(String));
-  t := s.trim(); // 一个 &str 视图，不是副本
   first := s.chars().next(); // 字符串仍归 `s` 所有
+  t := s.trim(); // 一个 &str 视图，不是副本
   _ := (n, owned.len(), t == "one , two", first, "7f".len(), i64.from_str_radix("7f", u32(16)), s.len());
 });
 export(main);

@@ -317,8 +317,8 @@ main :: (fn() -> unit)({
   n := count_words(s.as_str()); // 2
   for(s.split(","), piece => {}); // each piece is a &str view of `s`
   owned := s.split_whitespace().map(w => w.to_owned()).collect(ArrayList(String));
-  t := s.trim(); // a &str view, not a copy
   first := s.chars().next(); // the string is still `s`'s
+  t := s.trim(); // a &str view, not a copy
   _ := (n, owned.len(), t == "one , two", first, "7f".len(), i64.from_str_radix("7f", u32(16)), s.len());
 });
 export(main);

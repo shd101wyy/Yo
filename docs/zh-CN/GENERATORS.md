@@ -38,8 +38,11 @@ evens :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(
 // `split` 的片段是 `text` 的视图，因此生成器拥有它的词：逐个 `to_owned()` 后 yield。
 words :: (fn(text : String) -> Impl(Iterator(Item := String)))(
   gen({ text }() => {
-    for(text.split(" "), p => {
-      yield(p.to_owned());
+    // The split iterator borrows the capture `text`, and a suspended
+    // generator is a value that can move (E0942): own the words first.
+    parts := text.split(" ").map(w => w.to_owned()).collect(ArrayList(String));
+    for(parts, p => {
+      yield(p);
     });
   })
 );
