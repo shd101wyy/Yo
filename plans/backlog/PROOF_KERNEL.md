@@ -64,9 +64,10 @@ Lean's export of Mathlib ──────────────────�
 **The kernel.** A type checker for Lean 4's theory: universe levels, dependent function types, inductive types
 with their recursors, quotients, projections, proof irrelevance, and the accelerated natural-number and string
 literals. It reads the format of Lean's own exporter (`leanprover/lean4export`), which is JSON. The work is
-bounded and has a public measure. The Lean Kernel Arena lists 50 checkers, 33 of which check Mathlib, in languages from Rust to
-COBOL. Its suite has 98 invalid proofs that must be rejected, 150 valid ones and 30 corner cases. The fastest
-check Mathlib in about 50 s of virtual CPU time and 1.6 GB, and Lean's own kernel takes 33.5 min.
+bounded and has a public measure. The Lean Kernel Arena lists 50 checkers, 33 of which check Mathlib, in
+languages from Rust to COBOL. Its suite has 98 invalid proofs that must be rejected, 150 valid ones and 30 corner
+cases. The fastest check Mathlib in about 50 s of virtual CPU time and 1.6 GB, and Lean's own kernel takes
+33.5 min.
 
 **What a Yo author writes.** What they write today. A loop still owes its invariant:
 
@@ -129,7 +130,7 @@ for `bigint` and `bignum`), so they are written first.
 | Weak head normal form, type inference, definitional equality | 3,000 |
 | Inductive types and their recursors | 2,500 |
 | Quotients, literals and the accelerated primitives | 800 |
-| The driver and its diagnostics | 700 |
+| The driver, its diagnostics and a printer of statements | 1,200 |
 
 That is the kernel alone. K4's encoder replaces `src/verifier/encode.yo` (846 lines) with, by *estimate*, 2,000
 to 4,000. K5's search is the large part: AnTT's tactics are 82,756 lines of Rust, and a first useful set in Yo
@@ -143,10 +144,11 @@ proved once in Lean.
 **Is it faster than Z3?** Checking is; finding is not known yet. The kernel's part is small: the fastest checkers
 in the arena go through all of Mathlib in about 50 s of CPU time. Today's cost is elsewhere: `yo verify` starts a
 fresh Z3 process for each function, and the valid fixtures take about 171 to 176 s for 225 functions
-([`DEFAULT_ON_VERIFICATION.md`](DEFAULT_ON_VERIFICATION.md) §3, the S2b row). *Judgment:* for the common obligations (an index
-in range, a divisor that is not zero) a search pass running inside `yo` should beat a process per function, and a
-proved term in the cache is checked again in milliseconds. For an obligation Z3 closes by search and a pass
-cannot, the cost moves to the author. Nothing here is measured; K5's parity count carries wall time beside it.
+([`DEFAULT_ON_VERIFICATION.md`](DEFAULT_ON_VERIFICATION.md) §3, the S2b row). *Judgment:* for the common
+obligations (an index in range, a divisor that is not zero) a search pass running inside `yo` should beat a
+process per function, and a proved term in the cache is checked again in milliseconds. For an obligation Z3
+closes by search and a pass cannot, the cost moves to the author. Nothing here is measured; K5's parity count
+carries wall time beside it.
 
 **Is there more proof code to write?** Yes, some. The search will close fewer goals unaided than Z3 does, and
 each one it leaves is a `ghost(...)` lemma call or an `assert_by`. How much is what K5 measures: K6's gate counts
@@ -187,7 +189,7 @@ A step is a target, not a gate, as in `plans/ROADMAP.md`.
 
 **Before v0.3.0 (maintainer, 2026-12-19: "Can we plan the checker to be implemented and verified before
 v0.3.0").** K1, K2 and K3 are placed in the three releases before it. At the tree's pace of a release every two
-days or so, that is about two weeks for some 12,000 lines of Yo. *Judgment:* K2 is likely and K3 is a stretch.
+days or so, that is about two weeks for some 13,000 lines of Yo. *Judgment:* K2 is likely and K3 is a stretch.
 Three things make it reachable: the theory is fixed and documented; `nanoda_lib` and `lean4lean` are complete
 checkers to read, both under the Apache License 2.0, so a port carries their notice; and the arena's suite says
 yes or no for each of 248 exports without a person judging. Two things can break it: a program of this size and
@@ -222,13 +224,14 @@ levers), with the kernel path or without it.
 
 ## 7. Risks
 
-- **A long time with no proof in the product.** *Estimate:* K2 is about two weeks; K5 to K6 is quarters. Until K6 a
-  contract is a run-time check, and 0.3's claim says so. What is lost in between is small today: of std's 86
-  `ok` functions 81 are vacuous (VERDICTS-104 `:36`).
+- **A long time with no proof in the product.** *Estimate:* K2 is about two weeks; K5 to K6 is quarters. Until
+  K6 a contract is a run-time check, and 0.3's claim says so. What is lost in between is small today: of std's
+  86 `ok` functions 81 are vacuous (VERDICTS-104 `:36`).
 - **A new kernel has holes.** AnTT's record is 591 wrong yeses in three months, 4 of them proofs of false in the
   main kernel ([`RATTLE_ADOPTION_CANDIDATES.md`](RATTLE_ADOPTION_CANDIDATES.md) §0, §13). The answer here is that
-  the theory is not new: the arena's 98 invalid proofs, Mathlib as a corpus, and 49 other checkers of the same
-  input are the nets, and K2 and K3 are gated on them.
+  the theory is not new: the arena's 98 invalid proofs, Mathlib as a corpus, and the arena's other checkers of
+  the same input are the nets, and K2 and K3 are gated on them. The other checkers are not 49 independent
+  ones: several are ports of one another.
 - **The search is weaker than Z3.** More proof steps per function, and a proof takes more attempts. K5's parity
   count is the measure, and K6 does not happen while it is short.
 - **The walk stays trusted and loses its daily use.** Every false proof on record came from `vc.yo`. CI's oracle
@@ -326,7 +329,7 @@ The steps, as the nightly job runs them:
 ```sh
 # 1. A pinned Mathlib commit and the Lean toolchain it names.
 git clone https://github.com/leanprover-community/mathlib4 && cd mathlib4 && git checkout <pinned commit>
-# 2. Mathlib's compiled files, fetched from its cache (or built: about an hour).
+# 2. Mathlib's compiled files, fetched from its cache. Building them instead takes hours.
 lake exe cache get
 # 3. The export of the module `Mathlib` and everything it depends on, Lean core included.
 lake env lean4export Mathlib > mathlib.ndjson
@@ -334,8 +337,9 @@ lake env lean4export Mathlib > mathlib.ndjson
 yo kernel check mathlib.ndjson --axioms propext,Quot.sound,Classical.choice
 ```
 
-Step 3's command is `lean4export`'s own README; that exporter "has been merged into core as of Lean release
-v4.35.0", so the pinned toolchain decides which of the two is called. Step 4's command and flag are this plan's
+Step 3 follows `lean4export`'s README, which runs the exporter's built binary under `lake env` with the module
+names as arguments. That exporter "has been merged into core as of Lean release v4.35.0", so the pinned
+toolchain decides which of the two is called, and by what path. Step 4's command and flag are this plan's
 proposal (§8, question 1).
 
 **What a pass says.** Every declaration in the file has a well-formed type, and every definition and proof has

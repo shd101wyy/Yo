@@ -754,8 +754,8 @@ anything: the first, second and fourth keep a standing decision, and the third i
 
 > **Reversed 2026-12-19 by the maintainer** ([`PROOF_KERNEL.md`](PROOF_KERNEL.md)). The answer below is kept as
 > delivered. The decision differs from what this answer weighed in one way that matters: the kernel is for Lean
-> 4's theory, which has 49 other checkers and a public suite of invalid proofs, and not for a new one, which is
-> what AnTT's record of wrong yeses measures.
+> 4's theory, which has other checkers of the same input and a public suite of invalid proofs, and not for a new
+> one, which is what AnTT's record of wrong yeses measures.
 
 **No.** TPD's non-goal, "A self-hosted prover stays a non-goal" (TPD `:123`), and the roadmap's, "A self-hosted
 prover: SMT solvers are the backend" (`plans/ROADMAP.md:105`), stand. Five findings, in the order of their
