@@ -27,7 +27,7 @@ Families (dimensions in FAMILIES below):
   join   every-arm assignment, loop back edge                                            (audit §6 axis 4)
 
 Not generated yet (audit §6): the callee forms UFCS, `Dyn(Fn)`, `Dyn(Trait)`, a generic bound and an effect
-operation; the value positions guard, loop condition, capture-list entry and by-value capture; the early-exit join.
+operation; the value positions guard and loop condition; the early-exit join.
 
 Reproduce a run with YO_GEN_SEED=<n> (printed first), or one program with --sig <signature> (a finding's
 `// signature:` header). A signature is a function of the program alone, so a finding replays on any tree.
@@ -67,9 +67,7 @@ BORROW_CODES_YO = {"E0901", "E0909", "E0910", "E0911", "E0912", "E0919", "E0923"
 WALL_TEXTS = ("carries an origin inside a container or a cell", "Cannot re-point")
 # precision (Yo rejects, rustc accepts) patterns that are recorded rows, tagged "known: <row>" in the summary so an
 # over-freeze nobody has explained stands out in precision.tsv
-PRECISION_KNOWN = (
-    ("the borrow lasts until", "C14"),  # a bound capture-list closure holds its captures to the binding's scope end
-)
+PRECISION_KNOWN = ()
 BORROW_CODES_RS = {
     "E0499", "E0502", "E0503", "E0505", "E0506", "E0507", "E0515", "E0521", "E0597", "E0716",
     "E0382", "E0381", "E0373", "E0713", "E0594", "E0596", "E0384", "E0505", "E0510", "E0712",
@@ -651,7 +649,7 @@ def gen_args_method(d):
 VALPOS_DIMS = {
     "target": ["str", "int", "rc", "rcproj"],
     "holder": ["opt", "g1", "box"],
-    "position": ["blocktail", "condarm", "matcharm", "armbind", "scrutinee"],
+    "position": ["blocktail", "condarm", "matcharm", "armbind", "scrutinee", "capentry", "capval"],
     "readpos": ["after", "inside"],
 }
 
@@ -659,6 +657,10 @@ VALPOS_DIMS = {
 def valpos_valid(d):
     if d["holder"] == "box" and not WALLS:
         return False
+    # capentry: a capture-list entry `{ &t }` (no holder: one program per target; a capture through an `Rc` is
+    # the handle's, so `rcproj` has none); capval: a by-value capture `{ hh }` of a holder over the local
+    if d["position"] == "capentry":
+        return d["holder"] == "opt" and d["target"] != "rcproj"
     # a Copy binding is a copy; the arm-binding positions need an owned root
     return not (d["position"] in ("armbind", "scrutinee") and d["target"] == "int")
 
@@ -680,6 +682,30 @@ def gen_valpos(d):
         hv = ho.mk(T, [tg["ref"](name)], name)
         return decl, hv
 
+    if pos in ("capentry", "capval"):
+        # a closure over a local of the block that yields it, through a capture-list entry or a by-value capture
+        # of a holder (P4-0, VERDICTS-59 decision 11)
+        decl, hv = local_and_value("t")
+        pre_y, pre_r = "", ""
+        if pos == "capentry":
+            py, pyr = pr(*tg["rd"]("t", "(&t)"))
+            clo_y, clo_r = f"({{ &t }}() => {{ {py} }})", f"|| {{ {pyr} }}"
+        else:
+            rb = Builder()
+            rb.ind = 0
+            ho.read(tg, ("hh", "hh"), rb)
+            clo_y = f"({{ hh }}() => {{ {' '.join(x.strip() for x in rb.yo)} }})"
+            clo_r = f"move || {{ {' '.join(x.strip() for x in rb.rs)} }}"
+            pre_y, pre_r = f"hh := {hv[0]};", f"let hh = {hv[1]};"
+        if inside:
+            b.emit(
+                f"{{ {decl[0]} {pre_y} (cc : Impl(Fn() -> unit)) = {clo_y}; cc(); }};",
+                f"{{ {decl[1]} {pre_r} let cc = {clo_r}; cc(); }}",
+            )
+            return b.render()
+        b.emit(f"(h : Impl(Fn() -> unit)) = {{ {decl[0]} {pre_y} {clo_y} }};", f"let h = {{ {decl[1]} {pre_r} {clo_r} }};")
+        b.emit("h();", "h();")
+        return b.render()
     if pos in ("blocktail", "condarm", "matcharm"):
         decl, hv = local_and_value("t")
         if inside:
