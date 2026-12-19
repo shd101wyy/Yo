@@ -54,6 +54,7 @@ pragma(Pragma.AllowUnsafe);
   ast_expr_is_capture_mode_entry,
   make_err_expr,
   for_desugar_site_of,
+  while_parts,
   ast_rewritten_node
 } :: import("../expr.yo");
 { TokenKind } :: import("../token.yo");
@@ -5947,50 +5948,45 @@ _call_written_names :: (fn(table : &ExprInfoTable, e : &AstExpr, out : &mut Arra
     i = (i + usize(1));
   });
 });
-/// Extract the loop body's leading `invariant(...)` predicates and the
-/// optional trailing `decreases(...)` measure; every other statement is
-/// the executable body. Returns `.None` when no invariant leads the body.
+/// The clauses of the `while` call `wl`, read from its head
+/// (`while(cond, [step,] [invariant(p, …),] [decreases(m),] body)`,
+/// VERDICTS-123): the invariant's predicates, the measure of a one-argument
+/// `decreases`, and the statements of the body. `.None` when the head has no
+/// `invariant(...)`, or is not one `while_parts` reads.
 _loop_annotations :: (
-  fn(body : &AstExpr) -> Option(LoopAnnotations)
+  fn(wl : &AstExpr) -> Option(LoopAnnotations)
 )(
   match(
-    body,
-    Rc(.FnCall(_, f, Rc(stmts), _, _)) => match(
-      stmts.get(usize(0)).cloned(),
-      .Some(first) => match(
-        first,
-        Rc(.FnCall(_, invf, Rc(inv_args), _, _)) => if(ast_expr_text(&invf).* == "invariant", {
-          measure := Option(AstExpr).None;
-          rest_at := usize(1);
-          match(
-            stmts.get(usize(1)).cloned(),
-            .Some(second) => match(
-              second,
-              Rc(.FnCall(_, df, Rc(dargs), _, _)) => if((ast_expr_text(&df).* == "decreases") && (dargs.len() == usize(1)), {
-                measure = dargs.get(usize(0)).cloned();
-                rest_at = usize(2);
-              }),
-              Rc(.Atom(_, _)) => ()
-            ),
-            .None => ()
-          );
-          rest := ArrayList(AstExpr).new();
-          (i : usize) = rest_at;
-          while(i < stmts.len(), {
-            match(
-              stmts.get(i).cloned(),
-              .Some(s) => rest.push(s.clone()),
-              .None => ()
-            );
-            i = (i + usize(1));
-          });
-          Option(LoopAnnotations).Some(LoopAnnotations(invariants : inv_args.clone(), decreases : measure, body : rest))
-        }, Option(LoopAnnotations).None),
-        Rc(.Atom(_, _)) => Option(LoopAnnotations).None
-      ),
+    while_parts(wl),
+    .Ok(parts) => match(
+      parts.invariant.clone(),
+      .Some(inv) => {
+        measure := match(
+          parts.decreases.clone(),
+          .Some(dec) => {
+            dargs := _loop_body_statements(&dec);
+            if(dargs.len() == usize(1), dargs.get(usize(0)).cloned(), Option(AstExpr).None)
+          },
+          .None => Option(AstExpr).None
+        );
+        Option(LoopAnnotations).Some(LoopAnnotations(invariants : _loop_body_statements(&inv), decreases : measure, body : _loop_body_statements(&parts.body)))
+      },
       .None => Option(LoopAnnotations).None
     ),
-    Rc(.Atom(_, _)) => Option(LoopAnnotations).None
+    .Err(_) => Option(LoopAnnotations).None
+  )
+);
+/// The statements of a loop's body: a block's, or the one expression. (Also
+/// the arguments of a clause, as written.)
+_loop_body_statements :: (fn(body : &AstExpr) -> ArrayList(AstExpr))(
+  match(
+    body,
+    Rc(.FnCall(_, _, Rc(stmts), _, _)) => stmts.clone(),
+    Rc(.Atom(_, _)) => {
+      one := ArrayList(AstExpr).new();
+      one.push(Rc.clone(body.*));
+      one
+    }
   )
 );
 LoopAnnotations :: struct(invariants : ArrayList(AstExpr), decreases : Option(AstExpr), body : ArrayList(AstExpr));
@@ -6202,7 +6198,7 @@ _havoc_assigned :: (fn(ctx : &mut VcCtx, assigned : &ArrayList(String)) -> unit)
     ai = (ai + usize(1));
   });
 });
-/// The havoc-invariant encoding of `while(cond, { invariant(...); body })`:
+/// The havoc-invariant encoding of `while(cond, invariant(...), { body })`:
 ///
 /// 1. ENTRY — prove `Inv` over the current state.
 /// 2. ITERATE — assume `Inv ∧ Cond` over a HAVOCED state (every assigned
@@ -6277,7 +6273,7 @@ _for_expansion :: (fn(xp : &AstExpr) -> Option(ForExpansion))({
   (oi : usize) = usize(0);
   while((oi < outer.len()) && wl_opt.is_none(), {
     st := outer.get(oi).cloned().unwrap();
-    if(ast_expr_is_fn_call_of(&st, "while", Option(usize).Some(usize(2))), {
+    if(ast_expr_is_fn_call_of(&st, "while", Option(usize).None), {
       wl_opt = Option(AstExpr).Some(st);
     });
     oi = (oi + usize(1));
@@ -6286,26 +6282,21 @@ _for_expansion :: (fn(xp : &AstExpr) -> Option(ForExpansion))({
     return(Option(ForExpansion).None);
   });
   wl := wl_opt.unwrap();
-  wbody := _fn_call_args(&wl).get(usize(1)).cloned().unwrap();
-  (invs : ArrayList(AstExpr)) = ArrayList(AstExpr).new();
-  (stmts : ArrayList(AstExpr)) = _fn_call_args(&wbody);
-  match(
-    _loop_annotations(&wbody),
-    .Some(an) => {
-      invs = an.invariants.clone();
-      stmts = an.body.clone();
-    },
-    .None => ()
+  // The loop the desugar built: `while(true, [invariant(...),] { ... })`.
+  wparts := match(
+    while_parts(&wl),
+    .Ok(wp) => wp,
+    .Err(_) => {
+      return(Option(ForExpansion).None);
+    }
   );
+  (invs : ArrayList(AstExpr)) = match(wparts.invariant.clone(), .Some(inv) => _loop_body_statements(&inv), .None => ArrayList(AstExpr).new());
+  (stmts : ArrayList(AstExpr)) = _fn_call_args(&wparts.body);
   if(stmts.len() == usize(0), {
     return(Option(ForExpansion).None);
   });
   // The head condition of the `while` (GENERATORS G15b reads it).
-  cond_ast := match(
-    _fn_call_args(&wl).get(usize(0)).cloned(),
-    .Some(c) => c,
-    .None => make_err_expr()
-  );
+  cond_ast := Rc.clone(wparts.cond);
   // The iterator step, `tmp := it.next()`: the statement before the `match`.
   (next_call : Option(AstExpr)) = Option(AstExpr).None;
   if(stmts.len() >= usize(2), {
@@ -6364,14 +6355,16 @@ _desugared_for_call :: (fn(e : &AstExpr) -> Option(AstExpr))(
     .None => Option(AstExpr).None
   )
 );
-/// A verified `for(xs, x => { invariant(...); body })` over a list
+/// A verified `for(xs, invariant(...), x => { body })` over a list
 /// variable (R2 task 4 of plans/archive/ATS_STYLE_INDEXED_TYPES.md): the
 /// `while` rule over a ghost index from 0 while `idx < len(xs)`, with `x`
 /// bound to `xs[idx]` in the body, `idx <= len(xs)` an implicit invariant,
 /// and `produced(xs)` naming `xs[0..idx)`. The body may not change xs (the
 /// model reads its elements by index), and the invariant is optional.
 _for_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr)) -> Option(VcTerm))({
-  if(args.len() != usize(2), {
+  // `for(collection, [invariant(...),] x => body)`: the handle is last, and
+  // the clause is read from the loop the call desugared to.
+  if(args.len() < usize(2), {
     _fail_subset(ctx, String.from("for with other than (collection, x => body)"), e);
     return(Option(VcTerm).None);
   });
@@ -6382,7 +6375,7 @@ _for_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr)) -> 
     return(Option(VcTerm).None);
   });
   coll := args.get(usize(0)).cloned().unwrap();
-  lam := args.get(usize(1)).cloned().unwrap();
+  lam := args.get(args.len() - usize(1)).cloned().unwrap();
   // GENERATORS G15b: `for(f(args), x => …)` over the generator a call
   // returns (`_for_gen_term`).
   match(
@@ -6432,7 +6425,7 @@ _for_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr)) -> 
   // The body is walked in the loop the call was desugared to, or in the
   // lowering the evaluator typed (the
   // source-form arguments carry no types): `{ it := xs.into_iter();
-  // while(true, { [invariant(...);] tmp := it.next();
+  // while(true, [invariant(...),] { tmp := it.next();
   // match(tmp, .Some(x) => body, .None => { break; }) }) }`, or the read
   // walk's cursor loop (`_for_read_walk_loop`).
   a_opt := cond(
@@ -6488,12 +6481,12 @@ _hand_written_items_construct :: (fn(what : &String) -> String)(
 /// to (`tmp := it.next(); match(tmp, .Some(x) => body, .None => break)`,
 /// which is not walked: `it.next()` is a state machine's step): the item is
 /// a fresh constant each iteration, of the type `next()` returns it as, and
-/// it satisfies every clause. As for a `while`, the leading `invariant(...)`
+/// it satisfies every clause. As for a `while`, the `invariant(...)` clause
 /// is required — nothing else would be known after the loop, since a
 /// generator may run out at any item.
 _for_gen_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr), call_fid : &Option(String)) -> Option(VcTerm))({
   coll := args.get(usize(0)).cloned().unwrap();
-  lam := args.get(usize(1)).cloned().unwrap();
+  lam := args.get(args.len() - usize(1)).cloned().unwrap();
   if(!ast_expr_is_fn_call_of(&lam, "=>", Option(usize).Some(usize(2))), {
     _fail_subset(ctx, String.from("for with other than (collection, x => body)"), e);
     return(Option(VcTerm).None);
@@ -6526,7 +6519,7 @@ _for_gen_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr),
   if(fx.ann.invariants.len() == usize(0), {
     _fail_subset(
       ctx,
-      String.from("a `for` over a generator without a leading `invariant(...)` (nothing would be known after the loop: a generator may run out at any item)"),
+      String.from("a `for` over a generator without an `invariant(...)` clause (nothing would be known after the loop: a generator may run out at any item)"),
       e
     );
     return(Option(VcTerm).None);
@@ -6663,13 +6656,28 @@ _gen_next_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, info : &ExprInfo) -> Optio
   Option(Option(VcTerm)).Some(Option(VcTerm).Some(scrut))
 });
 _while_term :: (fn(ctx : &mut VcCtx, e : &AstExpr, args : &ArrayList(AstExpr)) -> Option(VcTerm))({
-  if(args.len() != usize(2), {
+  // The walk covers `while(cond, [invariant(...),] [decreases(...),] body)`:
+  // a loop with a step is outside the subset, whatever clauses it has
+  // (VERDICTS-123 ruling 7).
+  parts := match(
+    while_parts(e),
+    .Ok(wp) => wp,
+    .Err(_) => {
+      _fail_subset(ctx, String.from("while with unexpected arity"), e);
+      return(Option(VcTerm).None);
+    }
+  );
+  if(parts.step.is_some(), {
     _fail_subset(ctx, String.from("while with unexpected arity"), e);
     return(Option(VcTerm).None);
   });
-  ann := _loop_annotations(args.get(usize(1)).cloned().unwrap());
+  ann := _loop_annotations(e);
   if(ann.is_none(), {
-    _fail_subset(ctx, String.from("while loop without a leading invariant(...)"), e);
+    _fail_subset(ctx, String.from("while loop without an invariant(...) clause"), e);
+    return(Option(VcTerm).None);
+  });
+  if(match(parts.decreases.clone(), .Some(dec) => (_loop_body_statements(&dec).len() != usize(1)), .None => false), {
+    _fail_subset(ctx, String.from("a loop's decreases(...) with other than one measure"), e);
     return(Option(VcTerm).None);
   });
   a := ann.unwrap();
@@ -7689,7 +7697,7 @@ _call_term :: (
   // (`iter.next()` — an uncontracted trait call over collection state);
   // that needs the collection model of the later phases, so it stays
   // outside the subset with a precise error (the idiomatic replacement —
-  // `while(true, { invariant(...); ...; if(done, {break;}) })` —
+  // `while(true, invariant(...), { ...; if(done, {break;}) })` —
   // IS verifiable: the literal `true` head is an ordinary condition, and
   // break is the V4.2 exit-path disjunction).
   if(head.* == "while", {
@@ -7955,7 +7963,7 @@ _call_term :: (
   // The comptime/runtime barrier marker: `runtime(e)` IS `e` at runtime,
   // so a condition spelled `runtime(c)` walks exactly like `c`. (A `while`
   // condition is always a runtime expression: the infinite-loop idiom is
-  // `while(true, { invariant(...); ...; if(done, { break; }) })`.)
+  // `while(true, invariant(...), { ...; if(done, { break; }) })`.)
   if((head.* == "runtime") && (n == usize(1)), {
     return(_expr_term(ctx, args.get(usize(0)).cloned().unwrap()));
   });

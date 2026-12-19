@@ -2525,7 +2525,7 @@ _mark_no_fallback :: (fn(reports : &mut ArrayList(VerifyFnReport), tasks : &Arra
           t.fn_id.starts_with("impl-variance@") => Option(String).Some(String.from("variance")),
           is_lemma_fn(t.func_id.clone()) => Option(String).Some(String.from("lemma")),
           erased => Option(String).Some(String.from("logic")),
-          (_is_unwalked_outcome(&reports(ix).outcome) && (t.decreases_expr.is_some() || _holds_decreases_statement(&t.body))) => Option(String).Some(String.from("decreases")),
+          (_is_unwalked_outcome(&reports(ix).outcome) && (t.decreases_expr.is_some() || _holds_loop_decreases(&t.body))) => Option(String).Some(String.from("decreases")),
           true => match(
             _unproved_clause_that_cannot_run(&t, &reports(ix).obligations),
             .Some(c) => Option(String).Some(c),
@@ -2548,10 +2548,10 @@ _mark_no_fallback :: (fn(reports : &mut ArrayList(VerifyFnReport), tasks : &Arra
 _is_unwalked_outcome :: (fn(outcome : &String) -> bool)(
   (outcome.* == "runtime-checked") || (outcome.* == "outside-subset") || (outcome.* == "subset-error")
 );
-/// Does `e` hold a `decreases(...)` statement (a loop's variant)? Nothing
-/// checks it at run time (Q12 of S6a), so a body the walk did not enter owes
-/// it unproved.
-_holds_decreases_statement :: (fn(e : &AstExpr) -> bool)(
+/// Does `e` hold a loop with a `decreases(...)` clause (the loop's variant)?
+/// Nothing checks it at run time (Q12 of S6a), so a body the walk did not
+/// enter owes it unproved.
+_holds_loop_decreases :: (fn(e : &AstExpr) -> bool)(
   match(
     e,
     Rc(.Atom(_, _)) => false,
