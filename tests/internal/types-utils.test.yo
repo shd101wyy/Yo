@@ -4,7 +4,7 @@
 pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 import("std/fmt");
-{ TypeValue, TypeValueNode, shared_list, no_types, no_labels, SharedList } :: import("../../src/types/definitions.yo");
+{ TypeValue, TypeValueNode, shared_list, no_types, no_labels, SharedList, t_reference } :: import("../../src/types/definitions.yo");
 { t_i8, t_i16, t_i32, t_i64, t_u8, t_u16, t_u32, t_u64, t_usize, t_isize, t_bool, t_unit, t_f32, t_f64, t_comptime_int, t_comptime_float, t_comptime_string, t_some_t, t_array, t_dyn_simple, t_future_trait_simple, t_ptr, t_trait_simple, t_with_resolution } :: import("../../src/types/creators.yo");
 { _add_where_clause_constraint } :: import("../../src/evaluator/types/function.yo");
 { Environment, new_environment } :: import("../../src/env.yo");
@@ -28,7 +28,10 @@ import("std/fmt");
   type_prohibits_comptime_modifier,
   get_all_some_types,
   type_needs_drop,
-  type_representation_contains_raw_ptr
+  type_representation_contains_raw_ptr,
+  type_carries_origin,
+  origin_beyond_n2b,
+  note_origin_types_exist
 }
 :: import("../../src/types/utils.yo");
 // ---------------------------------------------------------------------------
@@ -710,4 +713,71 @@ test("SomeT bounds: a later stamp reaches the type built over the SomeT, never a
   // The same where clause re-validated does not append a second copy.
   _add_where_clause_constraint(&t, &t_trait_simple(&String.from("Send")), false);
   assert(_somet_required_len(&t) == usize(1), "the stamp dedups by trait id");
+});
+// R0: a raw-pointer value carries no origin; a nominal carries its type
+// arguments' origins (plans/backlog/REFERENCES_AND_ORIGINS.md O4/O6).
+_r0_struct :: (fn(name : &String, fields : &ArrayList(TypeValue), targs : &ArrayList(TypeValue)) -> TypeValue)(
+  Rc.new(TypeValueNode.Struct(String.from(""), name.clone(), shared_list(ArrayList(String).new()), shared_list(fields.clone()), false, false, false, String.from(""), shared_list(targs.clone()), false))
+);
+_r0_opt_ptr_i32 :: (fn() -> TypeValue)({
+  mut(vnames) := ArrayList(String).new();
+  vnames.push(String.from("None"));
+  vnames.push(String.from("Some"));
+  mut(vfields) := ArrayList(SharedList(TypeValue)).new();
+  vfields.push(no_types());
+  vfields.push(shared_list(_trp_types1(t_ptr(t_i32()))));
+  mut(vlabels) := ArrayList(SharedList(String)).new();
+  vlabels.push(no_labels());
+  vlabels.push(shared_list(_trp_labels1(String.from("0"))));
+  mut(discs) := ArrayList(i64).new();
+  discs.push(i64(0));
+  discs.push(i64(1));
+  Rc.new(TypeValueNode.EnumT(String.from(""), String.from("OptPtr"), shared_list(vnames), shared_list(vfields), Option(String).None, shared_list(vlabels), shared_list(discs), false, false, no_types()))
+});
+test("R0: type_carries_origin is false for a raw pointer to a reference", {
+  note_origin_types_exist();
+  ref_ty := t_reference(t_i32(), false);
+  assert(type_carries_origin(&ref_ty), "&i32 carries an origin");
+  p := t_ptr(&ref_ty);
+  assert(!type_carries_origin(&p), "*(&i32) carries no origin");
+  opt_ptr := t_ptr(&_r0_opt_ptr_i32());
+  assert(!type_carries_origin(&opt_ptr), "*(?*i32) carries no origin");
+});
+test("R0: a nominal carries its type arguments' origins, never a pointee walk", {
+  note_origin_types_exist();
+  ref_ty := t_reference(t_i32(), false);
+  mut(fields) := ArrayList(TypeValue).new();
+  fields.push(t_ptr(&ref_ty));
+  mut(targs_origin) := ArrayList(TypeValue).new();
+  targs_origin.push(Rc.clone(&ref_ty));
+  with_origin := _r0_struct(&String.from("WithOrigin"), &fields, &targs_origin);
+  assert(type_carries_origin(&with_origin), "S(&i32) carries the origin through its type argument");
+  mut(targs_plain) := ArrayList(TypeValue).new();
+  targs_plain.push(t_i32());
+  with_plain := _r0_struct(&String.from("WithPlain"), &fields, &targs_plain);
+  assert(!type_carries_origin(&with_plain), "S(i32) holding a raw pointer to &i32 carries no origin");
+});
+test("R0: origin_beyond_n2b walls a buffer container over an origin-carrying argument, not a raw pointer", {
+  note_origin_types_exist();
+  ref_ty := t_reference(t_i32(), false);
+  p := t_ptr(&ref_ty);
+  assert(!origin_beyond_n2b(&p), "*(&i32) is the unsafe boundary, not a wall");
+  mut(plain_fields) := ArrayList(TypeValue).new();
+  plain_fields.push(t_ptr(&ref_ty));
+  mut(plain_targs) := ArrayList(TypeValue).new();
+  plain_targs.push(t_i32());
+  holder := _r0_struct(&String.from("Holder"), &plain_fields, &plain_targs);
+  assert(!origin_beyond_n2b(&holder), "a struct holding a raw pointer to &i32 is no holder");
+  // A buffer container: a value struct with a `?*E` field and an
+  // origin-carrying type argument.
+  mut(buf_fields) := ArrayList(TypeValue).new();
+  buf_fields.push(_r0_opt_ptr_i32());
+  mut(buf_targs_origin) := ArrayList(TypeValue).new();
+  buf_targs_origin.push(Rc.clone(&ref_ty));
+  container_origin := _r0_struct(&String.from("List"), &buf_fields, &buf_targs_origin);
+  assert(origin_beyond_n2b(&container_origin), "ArrayList(&i32) stays walled (E0909)");
+  mut(buf_targs_plain) := ArrayList(TypeValue).new();
+  buf_targs_plain.push(t_i32());
+  container_plain := _r0_struct(&String.from("List"), &buf_fields, &buf_targs_plain);
+  assert(!origin_beyond_n2b(&container_plain), "ArrayList(i32) is not walled");
 });
