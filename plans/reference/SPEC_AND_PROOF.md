@@ -261,7 +261,7 @@ Why each choice:
 - **No `ensures` on a `logic` function.** Today it is proved and never used (`p07`). Dafny assumes it at every use, which is an ambient fact; a `lemma` states it and a caller cites it.
 - **A non-recursive `logic` function has no task.** It claims nothing. Today each one adds an `ok — no obligations` line and one to the `vacuous` count, which is the count a reader watches for real vacuity.
 - **A lemma is total.** `panic` in a proof context is an error, a loop needs `decreases`, and recursion already does. Proving "this case cannot happen" is `assert(false)` under the contradicting path.
-- **A lemma has no run-time fallback.** In `verify+` an unproven lemma reports "the runtime assert stays" today (`p24`), and nothing stays: the claim is erased. A result that rests on an unproven lemma is capped at `unproven`. This rides the capping mechanism of `DEFAULT_ON_VERIFICATION.md` S2 and must hold before S6b.
+- **A lemma has no run-time fallback.** Nothing runs a lemma and its claim is erased, so an unproven lemma fails the run in every module a command proves (an `assumed()` lemma, an axiom, is trusted); when this was decided it reported "the runtime assert stays" (`p24`). A result that rests on an unproven lemma is capped at `unproven`. This rides the capping mechanism of `DEFAULT_ON_VERIFICATION.md` S2.
 - **`ghost(...)` inside a proof or a specification is an error.** It is redundant there, and one spelling is easier to write and to read.
 - **A lemma is bound with `::`.** A `logic` function may also appear as an expression (`refine(T, logic(...))` in `std/spec`).
 
@@ -269,7 +269,7 @@ Why each choice:
 
 - Partial correctness stays the default for executable code (D12). The new totality rules apply to erased code only.
 - The modular rule, the frame rule, `old`, `invariant`, `produced`, `distinct`, `seq_of`, trait variance and generics.
-- An `assert(P)` in an executable body: checked at run time in `runtime` mode, proved in a verify mode.
+- An `assert(P)` in an executable body: always checked at run time, and proved in a module the command proves (`DEFAULT_ON_VERIFICATION.md` S6a: no verification pragma or flag).
 - `runtime` mode still proves nothing. A `logic` function or a `lemma` there is checked by the evaluator (forms, contexts, §4.2) and erased.
 
 ## 5. Diagnostics
@@ -334,7 +334,7 @@ PR 0 is not code: file the seven false proofs of §2.1 as S1 issues, each with i
 | **1a** | The three contexts (§4.1) and the call rules (§4.2) in the evaluator, with `ghost_fn` classified by today's shape in one function. `ghost(e)` takes a binding or a proof step. `law(fn-type, { proof })`, which replaces the lemma call inside a clause. Diagnostics 7–11. `ensures-call-in-and.yo` moves into a law | `r05`, `r06`, `r17`; `p22` | M, about 450 lines and 10 fixtures | none (a new arity, used in no std file) |
 | **1b** | The form rules (§4.3) under today's spelling: a value `ghost_fn` has no clause and a functional body; a `unit` one has an `ensures` and a total body. Termination of a recursive spec function without assumptions; no index or divisor obligation in its body; no task when it does not recurse. Diagnostics 1–6 and 13. The 9 fixture sites and the docs' `member` are edited | `r02`, `r03`, `r04`, `r13` | M, about 450 lines and 10 fixtures | none |
 | **2** | Generation A: `BF_LOGIC`, `BF_LEMMA`, the classifier reads the head instead of the shape, diagnostic 15 with its repair, `logic@` and `lemma@` report ids, LSP hover, both editor grammars, docs in both languages, `pack/context.md`, `yo-syntax.instructions.md`, the `AGENTS.md` row, the 40 test sites and the 16 mentions in `tests/internal` | — | M, mostly mechanical | A |
-| **3** | A lemma may return a labelled ghost value (`p20` becomes a valid fixture). A result resting on an unproven lemma is capped at `unproven` in `verify+` | `p20`, `p24` | S, about 200 lines and 5 fixtures | none (no std use) |
+| **3** | A lemma may return a labelled ghost value (`p20` becomes a valid fixture). A result resting on an unproven lemma is capped at `unproven` | `p20`, `p24` | S, about 200 lines and 5 fixtures | none (no std use) |
 | **4** | Generation B: `std/spec`'s eight lines; delete the bridge | — | XS | B, waits for `SEED_VERSION` = R |
 
 Acceptance gates, each PR:
@@ -375,9 +375,9 @@ Order against [`DEFAULT_ON_VERIFICATION.md`](../backlog/DEFAULT_ON_VERIFICATION.
 3. **A marker for spec-transparent functions**, so the definition fails instead of a distant use. Trigger: the first cross-package proof broken by a body edit.
 4. **Hiding a body** (`opaque` and `reveal`, Verus's `closed`) and **a `logic` function without a body** (an uninterpreted function). Trigger: a measured query the unfolding leaves `unknown`, or std wanting to hide a representation.
 5. **A vacuous law.** `p23`: a law about a function that never returns is `ok` under `--strict`. It is true as a statement about contracts and misleading as a green line. The feasibility probe of `DEFAULT_ON_VERIFICATION.md` S2 is the fix; the law exception of §4.2 should not outlive S2 unprobed.
-6. **`verify+` and erased code.** `p24`: under `Pragma.VerifyOrAssert` a caller that cites a lemma is a subset error today ("definition-time evaluation did not complete") and the run exits 0. This belongs to S0's both-modes sweep; PR 3's capping rule assumes S0 has made the lemma layer work in `verify+`.
+6. **Erased code in a proved module.** `p24`: when this was written, a caller that cites a lemma was a subset error in the prove-or-assert mode a pragma then selected ("definition-time evaluation did not complete") and the run exited 0. That mode is now the only one, with no pragma (`DEFAULT_ON_VERIFICATION.md` S6a), and an unproven lemma fails the run; the fixture sweep (`scripts/verify-fixtures.py`) is where such a regression shows.
 7. **Mutable ghost state.** Decided (VERDICTS-122): `ghost(mut(g) := e)` and `ghost(g = e)` are E0929 in 0.3.0. Trigger to build WY4's form, in 0.3.x: a proof in `std/` or `tests/spec/` whose loop needs a value that is not a `logic` function of the loop's variables and that an `exists` invariant leaves `unproven`.
-8. **Does diagnostic 9 apply to an `assert` predicate in a verify-mode body?** *Judgment:* yes, it is a spec context there; PR 1a confirms what the strip pass does with such an assert before deciding.
+8. **Does diagnostic 9 apply to an `assert` predicate in a body a command proves?** *Judgment:* yes, it is a spec context there; PR 1a confirms what the strip pass does with such an assert before deciding.
 
 ## 11. Probes
 

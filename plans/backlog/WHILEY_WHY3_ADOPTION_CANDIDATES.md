@@ -706,7 +706,7 @@ contracted boundary needs the `pre(f, x)` and `post(f, x, r)` terms N1 sketches.
 | `unsafe` as a valve for a proof the solver cannot find | Whiley | P6: no trusted contract off an unsafe function; the valve is a check that runs |
 | Wall-clock limits as verdicts | Whiley, Why3 | FV D7 |
 | A different signature for checked and production builds | Whiley RFC 11 | A clause that reads ghost state cannot run (D14 item 2a), so nothing needs the ghost value at run time |
-| The tick operator `'*e`; two-state `variant` properties | Whiley RFC 67, RFC 102 | `old(...)`; frames are `issues/questions/modifies-clause-for-callee-side-effects.md` |
+| The tick operator `'*e`; two-state `variant` properties | Whiley RFC 67, RFC 102 | `old(...)`; frames are `issues/retired/modifies-clause-for-callee-side-effects.md` |
 | WhyML, Coma or Boogie as an IR or a back end | Why3, Whiley | FV D4, D5; one front end; Whiley's "dead ends" (§4.2) |
 | Strategies as a language; transformations (`inline_goal`, `induction_ty_lex`, `compute`) | Why3 | TPD §5's tactic test. Split-and-retry is F9; induction is T2-lite |
 | A prover portfolio by default | Why3 | FV D2; ADA_SPARK §2. WY6 keeps only the measurement |
