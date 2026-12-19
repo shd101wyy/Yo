@@ -18,6 +18,7 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
+{ yield_now } :: import("std/async/waker");
 test("requires/ensures on a satisfying call run without panicking", {
   divide :: (
     fn(x : i32, y : i32, requires(y != i32(0)), ensures(result == (x / y))) -> (result : i32)
@@ -362,6 +363,31 @@ test("a for clause that does not read the shadowed name is not E0949", {
     m = (m + len);
   });
   assert(m == usize(1), "0+1");
+});
+
+/// Three awaiting loops with clauses in their heads: a `while`, a `while`
+/// with a step, and a `for` whose clause names the binder.
+_clauses_across_awaits :: (fn(io : Io) -> Impl(Future(i64)))(
+  io.async(e => {
+    (mut(n) : i64) = i64(0);
+    while(n < i64(3), invariant(n >= i64(0), n <= i64(3)), decreases(i64(3) - n), {
+      e.await(yield_now(e));
+      n = (n + i64(1));
+    });
+    (mut(m) : i64) = i64(0);
+    while(m < i64(2), m = (m + i64(1)), invariant(m >= i64(0)), {
+      e.await(yield_now(e));
+    });
+    for(i64(0) .. i64(2), invariant(n >= i64(3), k >= i64(0)), k => {
+      e.await(yield_now(e));
+      n = (n + k);
+    });
+    n + m
+  })
+);
+test("a loop's clauses in an awaiting loop: the state machine runs the condition, the step and the body", {
+  r := io.await(_clauses_across_awaits(io));
+  assert(r == i64(6), `three turns, then two, then the range's 0 and 1: ${r.to_string()}`);
 });
 
 test("duplicate requires(...) clauses in a signature are rejected", {
