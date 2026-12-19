@@ -252,7 +252,7 @@ test("get/first/sum2 over an ArrayList prove; an assumed concat's length ensures
   );
 });
 
-test("a caller violating get's requires and an out-of-bounds read both REFUTE (get stays ok)", {
+test("a contract-less caller keeps get's entry assert, a contracted one refutes, and an out-of-bounds read refutes", {
   if(!_have_z3(), {
     return(());
   });
@@ -262,17 +262,32 @@ test("a caller violating get's requires and an out-of-bounds read both REFUTE (g
     true
   );
   assert(
-    reports.len() == usize(3),
-    `all three functions report, got ${reports.len().to_string()}: [${_reports_dump(&reports)}]`
+    reports.len() == usize(4),
+    `all four functions report, got ${reports.len().to_string()}: [${_reports_dump(&reports)}]`
   );
   assert(
     _count_outcome(&reports, String.from("refuted")) == usize(2),
-    `bad (requires#1) and bad_sum (index-in-bounds) must refute, got: [${_reports_dump(&reports)}]`
+    `bad_contracted (requires#0) and bad_sum (index-in-bounds) must refute, got: [${_reports_dump(&reports)}]`
   );
   assert(
-    _count_outcome(&reports, String.from("ok")) == usize(1),
-    `get itself stays ok (modular), got: [${_reports_dump(&reports)}]`
+    _count_outcome(&reports, String.from("ok")) == usize(2),
+    `get itself stays ok (modular), and bad keeps get's entry assert (D6), got: [${_reports_dump(&reports)}]`
   );
+  (mut(hint) : String) = String.new();
+  for(&reports, rp => {
+    for(&rp.obligations, obl => {
+      if(obl.guarded, {
+        match(
+          &obl.requires_hint,
+          .Some(h) => {
+            hint = h.clone();
+          },
+          .None => ()
+        );
+      });
+    });
+  });
+  assert(hint == "usize(3) < xs.len()", `bad's kept requires must name 'usize(3) < xs.len()', got '${hint}'`);
 });
 
 // ---------------------------------------------------------------------------
