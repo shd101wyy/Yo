@@ -3157,6 +3157,33 @@ type_has_no_open_some :: (fn(t : &TypeValue) -> bool)({
   });
   true
 });
+/// Does `t` carry an existential `Impl(...)` (or `Impl(Future(...))`) type
+/// whose witness is not yet known — a SomeT named "Impl" whose resolution
+/// chain ends in another SomeT (`resolve_cell_chain` returns a SomeT)? A bare
+/// `Impl(Fn(...) -> i32)` parameter type is that shape: there is no later
+/// instantiation at which the witness becomes known (a generic type variable
+/// is re-judged at each instantiation), so a structural rule must answer
+/// conservatively for it. A closure value's own `Impl(Fn...)` wrapper has a
+/// resolution reaching its capture struct, so it is not flagged here.
+type_has_unresolved_impl :: (
+  fn(t : &TypeValue, ensures(!r || (get_all_some_types(t).len() > usize(0)))) -> (r : bool)
+)({
+  ui_somes := get_all_some_types(t);
+  (ui_i : usize) = usize(0);
+  while(ui_i < ui_somes.len(), {
+    match(
+      ui_somes.get(ui_i).cloned(),
+      .Some(Rc(.SomeT({ name : ui_nm }))) => {
+        if((ui_nm.* == "Impl") && is_some_type(resolve_cell_chain(&ui_somes(ui_i))), {
+          return(true);
+        });
+      },
+      _ => ()
+    );
+    ui_i = (ui_i + usize(1));
+  });
+  false
+});
 /// Return `true` if the type contains an RC-managed type (object/Dyn) or
 /// a move-only value (`type_is_move_only`): a value whose copies and drops the
 /// ownership machinery must track. `Type.contains_rc_type(T)` reads this too,
@@ -3189,18 +3216,26 @@ type_contains_rc_cell_or_move_only :: (fn(ty : &TypeValue) -> bool)({
 /// A type still carrying a genuinely open type variable (`type_has_no_open_some`
 /// is false: a `SomeT` that stays a `SomeT` through its resolution chain)
 /// answers `true`: a generic body is checked again per instantiation, where
-/// the variable is resolved. A closure value's `Impl(Fn(...))` wrapper is NOT
-/// open — its resolution reaches the capture struct and it is decided at the
-/// call — so a closure is answered structurally: `true` when every capture is
-/// plain and none is a `&mut` capture, `false` when it captures a `Box`/`Rc`
-/// and similar or holds a `&mut` capture.
+/// the variable is resolved. An existential `Impl(...)` whose witness is not
+/// yet known (`type_has_unresolved_impl`: a bare `Impl(Fn(...))` type with no
+/// resolution) answers `false` instead: there is no later instantiation at
+/// which its witness becomes known, so the arena cannot prove it may forget
+/// the value. A closure value's `Impl(Fn(...))` wrapper is NOT open — its
+/// resolution reaches the capture struct and it is decided at the call — so
+/// a closure is answered structurally: `true` when every capture is plain and
+/// none is a `&mut` capture, `false` when it captures a `Box`/`Rc` and
+/// similar or holds a `&mut` capture.
 type_is_trivial_drop :: (
   fn(
     ty : &TypeValue,
-    ensures(r == (!type_has_no_open_some(ty) || !type_contains_rc_cell_or_move_only(ty)))
+    ensures(!type_has_no_open_some(ty) || (r == !type_contains_rc_cell_or_move_only(ty)))
   ) -> (r : bool)
 )(
-  cond(!type_has_no_open_some(ty) => true, true => !type_contains_rc_cell_or_move_only(ty))
+  cond(
+    type_has_unresolved_impl(ty) => false,
+    !type_has_no_open_some(ty) => true,
+    true => !type_contains_rc_cell_or_move_only(ty)
+  )
 );
 /// Does a value of `ty` reach a NON-ATOMIC cell — a `ref(struct)`/`ref(enum)`
 /// that is not atomic (`Rc`, today's `Box`, `ArrayList`'s buffer cell, a user
