@@ -10835,6 +10835,62 @@ impl(
 impl(generic(T : ?Sized), where(T <: Send), Box(T), Send());
 impl(generic(T : ?Sized), where(T <: Sync), Box(T), Sync());
 export(Box);
+/// === UnsafeCell ===
+/// `UnsafeCell(T)`: the one interior-mutability primitive, Rust's
+/// `UnsafeCell<T>` (plans/backlog/REFERENCES_AND_ORIGINS.md, decision
+/// `unsafe-cell`).
+///
+/// A value reached through a `&` is read-only, except the payload of an
+/// `UnsafeCell`: a type whose `&self` methods write its own state (`Cell`,
+/// `RefCell`, `Mutex`, `RwLock`, `OnceLock`) holds one, and a write through a
+/// `&` path that does not pass through an `UnsafeCell` is undefined. The compiler recognizes
+/// interior mutability by this type alone, through fields, variant payloads
+/// and a `Box`'s payload, never by a cell's name:
+///
+/// - a reference inside the payload is walled (E0909) until origins under a
+///   cell are checked invariant;
+/// - a `&T` of a type holding an `UnsafeCell` in its own storage is passed
+///   as the caller's address, never a copy, so `get` reaches the caller's
+///   cell;
+/// - it is not `Sync`: a type holding one is `Sync` only by declaring its
+///   own synchronization, `impl(T, Sync())` under `pragma(Pragma.AllowUnsafe)`.
+///
+/// `get` and `raw_get` hand out a raw pointer; reading or writing through it
+/// is unsafe code, which keeps the cell's accesses exclusive. `get_mut` and
+/// `into_inner` need no unsafe code: a `&mut` or an owner excludes every
+/// other access.
+///
+/// ```yo
+/// pragma(Pragma.AllowUnsafe);
+/// c := UnsafeCell.new(i32(1));
+/// p := c.get();
+/// unsafe(consume(p.* = i32(2)));
+/// assert(c.into_inner() == i32(2), "a write through `&`");
+/// ```
+UnsafeCell :: (fn(comptime(T) : Type) -> comptime(Type))(
+  newtype(_value : T)
+);
+impl(
+  generic(T : Type),
+  UnsafeCell(T),
+  /// A new cell holding `value`.
+  new : (fn(value : T) -> UnsafeCell(T))(UnsafeCell(T)(_value : value)),
+  /// A pointer to the payload, through a shared borrow — Rust's `get`.
+  get : (fn(self : &Self) -> *T)(addr_of(self._value)),
+  /// A pointer to the payload of the cell `this` points to, with no borrow
+  /// of the cell — Rust's `raw_get`.
+  raw_get : (fn(this : *Self) -> *T)(addr_of(this.*._value)),
+  /// The payload, lent exclusively — Rust's `get_mut`.
+  get_mut : (fn(self : &mut Self) -> &mut T)(&mut self._value),
+  /// The payload, consuming the cell — Rust's `into_inner`.
+  into_inner : (fn(self : Self) -> T)(
+    match(self, { _value : v } => v)
+  )
+);
+// Copies reading one payload from several threads would race a write
+// through `get`. `Send` derives from `T`.
+impl(generic(T : Type), UnsafeCell(T), !Sync());
+export(UnsafeCell);
 /// === Arc ===
 /// Arc — an atomically reference-counted, thread-safe container for a single value.
 ///

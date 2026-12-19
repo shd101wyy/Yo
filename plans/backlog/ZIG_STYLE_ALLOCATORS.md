@@ -137,7 +137,7 @@ request: "does it fit, and how long").** *Judgment* marks an estimate.
   A4 therefore waits on three things, not one: N2c–N2f (a reference stored
   in a container or a cell is still E0909; `POST_VBD_PLAN.md` lane A,
   v0.2.80–v0.2.81), the interior-mutability question
-  (`issues/questions/2026-11-11-how-the-checker-knows-a-type-is-interior-mutable.md`),
+  (`issues/fixed/2026-11-11-how-the-checker-knows-a-type-is-interior-mutable.md`),
   and that new question. `reset`'s exclusivity is body-independent only
   from rule G (v0.2.79).
 - **Two things are called an arena** (§0 item 3): `ArenaAllocator`, whose

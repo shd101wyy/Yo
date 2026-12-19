@@ -2,7 +2,8 @@
 
 **Kind:** design question — an open decision, not a defect.
 
-**Status:** OPEN — raised 2026-11-11 by the ownership / borrowing / origin audit
+**Status:** DECIDED 2026-12-18, option 2 (`REFERENCES_AND_ORIGINS.unsafe-cell` in `plans/DECISIONS.tsv`;
+the N2 study for v0.2.91, piece U0). See "Resolution" at the end. Raised 2026-11-11 by the ownership / borrowing / origin audit
 (`plans/backlog/OWNERSHIP_BORROWING_ORIGINS_AUDIT.md` §4 D6). Nothing is unsound today: every cell over an
 origin-carrying payload is rejected (E0909, "carries an origin inside a container or a cell") until N2d lands. The
 decision is needed before N2d lifts that wall.
@@ -54,3 +55,26 @@ summary the audit found unfit to weaken a `&mut` argument.
 The same predicate answers two neighbouring questions and should be the single source for them: whether a type is
 `Sync` (an interior-mutable type is not, unless it declares its own synchronization), and whether a module-level
 binding of the type may be read through a `&` across a call (decision 18 rule 3).
+
+## Resolution (2026-12-18)
+
+Option 2, landed as U0 of the v0.2.91 N2 work:
+
+- The prelude declares `UnsafeCell(T)` (`newtype(_value : T)`, Rust's `UnsafeCell<T>`): `new`, `get(self : &Self) -> *T`,
+  `raw_get(this : *Self) -> *T`, `get_mut`, `into_inner`, and `!Sync`. The checker recognizes it as it recognizes
+  `Box` (`unsafe_cell_payload_type`, `src/types/guards.yo`); no cell is recognized by its own name.
+- A type is interior-mutable iff it holds an `UnsafeCell` in its own storage: a field, a variant payload, a tuple or
+  array element, or a unique `Box`'s payload (`type_holds_unsafe_cell`, `src/types/utils.yo`). A write through a `&`
+  path that does not pass through one is undefined.
+- An origin under an `UnsafeCell` payload is walled (E0909): the cell is one of the shapes of
+  `_origin_shape_is_handle_or_cell`, so the wall holds through any composite even once `Box` opens (B1). The
+  invariant rule of O3-3 replaces the wall at K1.
+- A `&T` of a type that holds an `UnsafeCell` inline is passed as the caller's address (`fn_param_is_ptr_borrow`),
+  so `get` reaches the caller's cell rather than a copy.
+- `std/sync/cell.yo`, `std/sync/refcell.yo` and `std/async/mutex.yo` store their state in a `Box(UnsafeCell(...))`
+  and reach it with `raw_get`, which the v0.2.90 seed compiles: the compiler's own `RefCell`s are unchanged in
+  layout and ABI.
+- `Sync` follows from the same predicate: the cell is `!Sync`, so a type holding one is `Sync` only by its own
+  declaration.
+
+Tests: `tests/unsafe-cell.test.yo`.

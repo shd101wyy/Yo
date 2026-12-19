@@ -60,7 +60,7 @@ Raw :: struct(p : ?*u8);
 
 ### 共享 `std/sync` 值
 
-`Mutex(T)`、`RawMutex`、`RwLock(T)`、`Condvar`、`Barrier`、`Semaphore`、`WaitGroup`、`Once`、`OnceLock(T)` 和 `Atomic*` 类型与 Rust 一样是只能移动的值。它们的状态（操作系统原语、C11 原子量、受保护的数据）存放在私有的 `Box` 中，每个方法都以 `self : &Self` 为接收者：类型修改的是它自己的内部。会留下两个所有者的复制是 E0901。线程通过 `Arc` 共享它（`Arc(Mutex(T))`、`Arc(AtomicUsize)`）：用 `Arc.new(...)` 创建，给每个共享者一个它自己的 `Arc.clone(...)`，并在线程闭包中按值捕获这个克隆。`mine.*` 指称共享的值，其 `&Self` 接收者借用它：`mine.*.store(...)`、`total.*.with_lock(v => ...)`、`n.*.fetch_add(...)`。
+`Mutex(T)`、`RawMutex`、`RwLock(T)`、`Condvar`、`Barrier`、`Semaphore`、`WaitGroup`、`Once`、`OnceLock(T)` 和 `Atomic*` 类型与 Rust 一样是只能移动的值。它们的状态（操作系统原语、C11 原子量、受保护的数据）存放在私有的 `Box` 中，每个方法都以 `self : &Self` 为接收者：类型修改的是它自己的内部。`Mutex(T)`、`RwLock(T)` 与 `OnceLock(T)` 的受保护数据位于 `UnsafeCell` 中——编译器据此识别内部可变性的那个原语（`MEMORY_SAFETY.md`）；宣称 `Send` 却持有引用的类型在此处会被拦住（E0909）。会留下两个所有者的复制是 E0901。线程通过 `Arc` 共享它（`Arc(Mutex(T))`、`Arc(AtomicUsize)`）：用 `Arc.new(...)` 创建，给每个共享者一个它自己的 `Arc.clone(...)`，并在线程闭包中按值捕获这个克隆。`mine.*` 指称共享的值，其 `&Self` 接收者借用它：`mine.*.store(...)`、`total.*.with_lock(v => ...)`、`n.*.fetch_add(...)`。
 
 ```yo
 { AtomicBool, MemoryOrder } :: import("std/sync/atomic");
