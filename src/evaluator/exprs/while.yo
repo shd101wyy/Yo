@@ -38,7 +38,7 @@
 { synthesized_drop_expr } :: import("../../parser.yo");
 { type_needs_drop } :: import("../../types/utils.yo");
 { Variable } :: import("../../env.yo");
-{ EvalContext, LoopBodyCtx, LoopKind, LoopFlowSnapshot, resolve_pending_definition } :: import("../context.yo");
+{ EvalContext, SpecContext, LoopBodyCtx, LoopKind, LoopFlowSnapshot, resolve_pending_definition } :: import("../context.yo");
 { EvalValue, EvalValueNode, is_unknown_val } :: import("../../value.yo");
 { t_unit } :: import("../../types/creators.yo");
 { is_bool_type, is_unit_type } :: import("../../types/guards.yo");
@@ -46,7 +46,6 @@
 { type_to_string } :: import("../../types/string.yo");
 { format_error_message, format_error_message_with_help, with_code } :: import("../../error.yo");
 { E_FOR_CLAUSE_OUTER_NAME } :: import("../../diagnostics.yo");
-{ evaluate_loop_clause } :: import("../builtins/contracts.yo");
 { evaluate_begin_expression } :: import("./begin.yo");
 { evaluate_expression_raw } :: import("./expr.yo");
 { AnyError } :: import("std/error");
@@ -252,6 +251,43 @@ _reject_for_clause_outer_name :: (fn(loop_expr : &AstExpr, clause : &AstExpr, en
     },
     .None => ()
   );
+  .Ok(())
+});
+/// A clause of a loop's head, `invariant(p1, p2, …)` or `decreases(m)`
+/// (VERDICTS-123): each argument is evaluated as a contract predicate, so
+/// its errors surface and the verifier finds its types, and the clause
+/// itself is `unit`. Every argument gets a block frame of its own, as the
+/// loop's condition does: a clause emits no code, so nothing it builds may
+/// join the scope-end drops of the block the loop stands in.
+evaluate_loop_clause :: (fn(clause : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(unit, AnyError))({
+  args := match(
+    clause,
+    Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(),
+    Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+  );
+  if(args.len() == usize(0), {
+    return(.Err(dyn(Box.new(format_error_message(ast_expr_token(clause), `'${ast_expr_token(clause).*.value.*}(...)' with zero arguments is a syntax error.`)))));
+  });
+  (i : usize) = usize(0);
+  while(i < args.len(), i = (i + usize(1)), {
+    arg := match(args.get(i).cloned(), .Some(a) => a, .None => make_err_expr());
+    // The bracket every contract predicate is evaluated in (specification
+    // context; a name with no binding is an unknown, not an error).
+    prev_pred_flag := ctx.is_evaluating_contract_predicate;
+    prev_spec_context := ctx.spec_context;
+    ctx.is_evaluating_contract_predicate = true;
+    ctx.spec_context = SpecContext.Spec;
+    result := evaluate_begin_expression(&arg, env, ctx, ArrayList(Variable).new(), false);
+    ctx.is_evaluating_contract_predicate = prev_pred_flag;
+    ctx.spec_context = prev_spec_context;
+    evaluated := try(result);
+    if(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)).is_none(), {
+      return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&arg), String.from("Failed to evaluate argument of contract clause."))))));
+    });
+  });
+  clause_info := new_expr_info(env, t_unit());
+  clause_info.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
+  expr_info_table_set(&ctx.expr_info_table, ast_expr_id(clause), &clause_info);
   .Ok(())
 });
 /// Evaluate the clauses of a loop's head. They hold at the head of the loop,
@@ -1031,4 +1067,4 @@ evaluate_while :: (
   });
   .Ok(expr)
 });
-export(evaluate_while);
+export(evaluate_while, evaluate_loop_clause);
