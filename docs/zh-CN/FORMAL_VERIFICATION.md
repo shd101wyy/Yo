@@ -245,8 +245,8 @@ sum_to :: (
     ensures(r == ((n * (n + i32(1))) / i32(2)))
   ) -> (r : i32)
 )({
-  i := i32(0);
-  acc := i32(0);
+  mut(i) := i32(0);
+  mut(acc) := i32(0);
   while(
     i < n,
     invariant(i >= i32(0), i <= n, acc == ((i * (i + i32(1))) / i32(2))),
@@ -407,10 +407,10 @@ append :: (
 ```yo
 { ArrayList } :: import("std/collections/array-list");
 
-copy :: (fn(xs : ArrayList(i32), ensures(seq_of(r) == seq_of(xs))) -> (r : ArrayList(i32)))({
+copy :: (fn(xs : &ArrayList(i32), ensures(seq_of(r) == seq_of(xs.*))) -> (r : ArrayList(i32)))({
   mut(out) := ArrayList(i32).new();
-  for(xs, invariant(out == produced(xs)), x => {
-    out.push(x);
+  for(&xs.*, invariant(out == produced(xs.*)), x => {
+    out.push(x.*);
   });
   out
 });

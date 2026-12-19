@@ -79,8 +79,8 @@ sum_to :: (
     ensures(r == ((n * (n + i32(1))) / i32(2)))
   ) -> (r : i32)
 )({
-  i := i32(0);
-  acc := i32(0);
+  mut(i) := i32(0);
+  mut(acc) := i32(0);
   while(
     i < n,
     invariant(i >= i32(0), i <= n, acc == ((i * (i + i32(1))) / i32(2))),
