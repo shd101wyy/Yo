@@ -599,10 +599,13 @@ parse :: (fn(src : &String) -> Ast)({
 ```
 
 - `Arena.alloc(self : &Self, v : T) -> &mut(T, self)` — the declared
-  origin is the arena's place. A node type that holds children spells it:
-  `Node :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(kind : Kind, kids : ArrayList(&(Node(p), p))))`.
-  Nothing allocated in the arena has a count or a header; `alloc` is a
-  bump and a copy.
+  origin is the arena's place. A node type that holds children spells them as
+  links or an arena-allocated slice, never an owning `ArrayList` (which fails
+  `T <: TrivialDrop`):
+  `Node :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(kind : Kind, kids : &(Node(p), p)))`,
+  or a child link chain `next : Option(&(Node(p), p))` / an `alloc_list`
+  slice (§4.4). Nothing allocated in the arena has a count or a header;
+  `alloc` is a bump and a copy.
 - **Lifetime is the checker's.** `reset`/`deinit` take `&mut self`, an
   access to the arena's place, so they are E0911 while any `&(T, arena)`
   is live (O3 step 2); dropping the arena with a handle live is the same
@@ -636,7 +639,19 @@ walk, generalized.
 by a bound — `alloc` requires `T <: TrivialDrop`, a structurally derived
 prelude marker (no `Drop` impl, no `Rc`/`Arc`/`Box`/buffer-owning field),
 so an arena value can hold integers, `&(T, arena)` references and
-`Copy` data, and never a `String` or an `Rc`. A second entry point,
+`Copy` data, and never a `String` or an `Rc`.
+
+**Built in v0.2.91 (lane `arena-t`, T):** the prelude declares `TrivialDrop`,
+`type_is_trivial_drop` rewrites the predicate as
+`!type_contains_rc_cell_or_move_only(T)` (decision 36's flip is not read: a
+plain non-`Copy` struct owns nothing and passes; the study's
+`!type_needs_drop(T)` was written loosely and is wrong after decision 36),
+the bound is checked at `Escapable`'s two sites with its own error E0949,
+`impl(T, TrivialDrop())` / `impl(T, !TrivialDrop)` are rejected, and
+`trivial-drop.test.yo` pins the rows. `Cell(Option(&T))` fails the bound
+today because today's `Cell(X)` is `Box`-backed; the row flips when K1-cell
+(lanes `cells-u0`/`k1`, K1 step 3) makes `Cell(T)` an inline `UnsafeCell(T)`
+newtype. A4 itself still waits on RN (the origins work) and this marker. A second entry point,
 `alloc_dropping`, records a `(type id, offset)` pair per block in a side
 list and runs the drops in a linear walk at `reset`/`deinit` — Option C′'s
 4–8-byte prefix, opt-in per allocation, so the common case stays
@@ -688,8 +703,10 @@ section, in both languages, per phase.
   arena has no `.allocator()` method.
 - **Is `TrivialDrop` a new marker or `Copy`?** `Copy` is too narrow (a
   `&mut(T, arena)` holder is not `Copy`, an arena node with a `&mut` child
-  must be allocatable). Position: a new structural marker, derived like
-  `Send`; name open.
+  must be allocatable). **Decided and built in v0.2.91 (T):** a new structural
+  prelude marker derived like `Escapable` — `!type_contains_rc_cell_or_move_only(T)`
+  — named `TrivialDrop`, its bound failure E0949,
+  `plans/DECISIONS.tsv` `ZIG_STYLE_ALLOCATORS.TrivialDrop`.
 - **Should `alloc` take the value or build in place?** Rust's `bumpalo`
   takes the value (a copy into the bump pointer). A placement form
   (`alloc_with(f)`) is a later addition if the copy shows up in A4's

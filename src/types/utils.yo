@@ -81,7 +81,7 @@ pragma(Pragma.AllowUnsafe);
 :: import("./guards.yo");
 { Token } :: import("../token.yo");
 { format_error_message, format_error_message_with_help, with_code, YoError } :: import("../error.yo");
-{ suggest_name, E_FIELD_NOT_FOUND, E_MODULE_FIELD_NOT_FOUND, E_BORROW_ESCAPES, E_UNSIZED_BY_VALUE, Diagnostic } :: import("../diagnostics.yo");
+{ suggest_name, E_FIELD_NOT_FOUND, E_MODULE_FIELD_NOT_FOUND, E_BORROW_ESCAPES, E_UNSIZED_BY_VALUE, E_TRIVIAL_DROP_BOUND, Diagnostic } :: import("../diagnostics.yo");
 { AnyError } :: import("std/error");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
@@ -1186,6 +1186,29 @@ _reaches_user_drop_inner :: (fn(ty : &TypeValue, std_path : &String, seen : &mut
 /// An unresolved type variable answers `true`: a generic body is checked
 /// again per instantiation, where the variable is resolved.
 type_is_escapable :: (fn(ty : &TypeValue) -> bool)(!type_carries_origin(ty) && !type_is_second_class(ty));
+/// The prelude's `TrivialDrop` marker
+/// (`plans/backlog/ZIG_STYLE_ALLOCATORS.md` §4.3, A4), derived structurally:
+/// `ty` owns nothing an arena's reset must release — no RC cell, no move-only
+/// value, no `Drop` impl, no buffer-owning or `Box` field, no `Dyn`, no `&mut`
+/// capture. Its predicate is `!type_contains_rc_cell_or_move_only(ty)` (the
+/// pre-decision-36 walk, `flip = false`), NOT `!type_needs_drop(ty)`: after
+/// decision 36's flip a plain non-`Copy` struct reports `type_needs_drop`
+/// while owning nothing, and it is `TrivialDrop`.
+///
+/// A type still carrying an open type variable (`type_mentions_some_type`)
+/// answers `true`: a generic body is checked again per instantiation, where
+/// the variable is resolved (the `type_is_escapable` convention). A concrete
+/// type that holds a generic nominal always resolves its arguments here
+/// (`ArrayList(T)` is a `ref` cell whatever `T` is; a user `struct(v : T)`
+/// holding `T` is walked field by field).
+type_is_trivial_drop :: (
+  fn(
+    ty : &TypeValue,
+    ensures(r == (type_mentions_some_type(ty) || !type_contains_rc_cell_or_move_only(ty)))
+  ) -> (r : bool)
+)(
+  cond(type_mentions_some_type(ty) => true, true => !type_contains_rc_cell_or_move_only(ty))
+);
 /// `Sized` (plans/reference/VALUES_AND_OWNERSHIP.md decision 49): every type except the
 /// unsized ones, which live only behind a pointer. Derived structurally, as
 /// `Escapable` is, and never implemented by hand. Unsized: `[T]`, an open
@@ -2096,6 +2119,25 @@ escapable_bound_error :: (fn(ty : &TypeValue, label : &String, tok : &Token) -> 
     &String.from("a type that holds a reference, or a closure or future that borrows, may not outlive the places it borrows, and the bound admits only types that may."),
     &String.from("pass a value that holds no reference (copy the referent out), or drop the bound where the value never outlives the call"),
     tok
+  )
+);
+/// E0949 for a failed `where(<label> <: TrivialDrop)` bound
+/// (`plans/backlog/ZIG_STYLE_ALLOCATORS.md` §4.3, A4): the type owns
+/// something an arena's reset must release.
+trivial_drop_bound_error :: (
+  fn(ty : &TypeValue, label : &String, tok : &Token, ensures(r.diagnostics.len() == usize(1))) -> (r : YoError)
+)(
+  with_code(
+    format_error_message_with_help(
+      tok,
+      `The bound \`where(${label} <: TrivialDrop)\` requires a \`TrivialDrop\` type, and \`${type_to_string(ty)}\` owns a value a reset must release: a \`Box\`, \`Rc\`, \`Arc\`, \`String\`, \`ArrayList\`, a \`Drop\` impl, a \`Dyn\` or an enum holding one.`,
+      Option(String).Some(
+        String.from(
+          "pass a type that owns nothing a reset must release (plain values, raw pointers, references, fields of these), or store the owning value outside the arena"
+        )
+      )
+    ),
+    E_TRIVIAL_DROP_BOUND
   )
 );
 /// The first `mut` capture-list borrow `ty` carries (decision 38 B: such a
@@ -4930,7 +4972,7 @@ export(note_codegen_layout_struct);
 export(SCOPED_TASK_ROOT, scoped_task_borrow, note_scoped_handle_type, is_scoped_task_borrow, type_holds_scoped_handle, is_scoped_join_handle_type);
 export(CaptureBorrow, register_capture_borrows, capture_struct_borrows, capture_borrows_exist, capture_borrow_place_string, collect_type_borrows, type_is_second_class, type_first_mut_borrow, type_pointee_second_class);
 export(future_origin_names, note_future_origins_exist, note_opaque_result_origins, is_opaque_impl_type, note_gen_drop_uses_roots, gen_drop_uses_roots, note_gen_struct, is_gen_struct_type, note_unreturnable_future, future_unreturnable_borrow);
-export(type_carries_origin, nominal_has_hidden_origin, fn_param_origin_links, fn_param_origins_narrower, type_reaches_user_drop, type_nominal_drop_uses_roots, DropUsesRootsFn, set_drop_uses_roots_fn, type_is_escapable, type_is_sized, is_static_view_slot, unsized_by_value_error, escapable_bound_error, note_origin_types_exist, origin_value_phase_message, reject_origin_carrying_signature, no_origin_position_error, origin_beyond_n2b, origin_beyond_n2b_error, static_origin_marks_differ, static_origin_marks_text, type_spells_checked_static, join_static_bit);
+export(type_carries_origin, nominal_has_hidden_origin, fn_param_origin_links, fn_param_origins_narrower, type_reaches_user_drop, type_nominal_drop_uses_roots, DropUsesRootsFn, set_drop_uses_roots_fn, type_is_escapable, type_is_trivial_drop, type_is_sized, is_static_view_slot, unsized_by_value_error, escapable_bound_error, trivial_drop_bound_error, note_origin_types_exist, origin_value_phase_message, reject_origin_carrying_signature, no_origin_position_error, origin_beyond_n2b, origin_beyond_n2b_error, static_origin_marks_differ, static_origin_marks_text, type_spells_checked_static, join_static_bit);
 export(set_target_pointer_size);
 export(is_drop_trait_name, is_drop_method_name, is_destructor_trait_member, is_clone_trait_type, dyn_type_lists_clone, type_holds_dyn_by_value);
 export(get_target_pointer_size_bits);

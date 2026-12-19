@@ -115,6 +115,7 @@ json :: import("std/encoding/json");
   E_TRY_IN_GEN_BODY,
   E_CONTRACT_ON_DECLARATION,
   E_YIELDS_FORM,
+  E_TRIVIAL_DROP_BOUND,
   E_GLOBAL_ALLOCATOR_NOT_IN_ROOT,
   E_GLOBAL_ALLOCATOR_NOT_CONSTANT,
   E_GLOBAL_ALLOCATOR_NO_IMPL,
@@ -1206,6 +1207,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "below :: (fn(limit : &mut i32, ensures(yields(g, v => (v < old(limit.*))))) -> (g : Impl(Iterator(Item := i32))))(\n  gen({ limit }() => {\n    mut(i) := i32(0);\n    while(i < limit.*, {\n      yield(i);\n      i = (i + i32(1));\n    });\n  })\n);\n",
       "`old(limit.*)` is the bound the call began with, taken once when the function is called.",
       "`old(limit.*)` 是调用开始时的上界，在调用函数时取一次。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_TRIVIAL_DROP_BOUND,
+      "a `TrivialDrop` bound is not satisfied",
+      "不满足 `TrivialDrop` 约束",
+      "A `where(T <: TrivialDrop)` bound was bound to a type that owns a value an arena reset must release.",
+      "`where(T <: TrivialDrop)` 约束绑定到了一个拥有 arena 重置时必须释放的值的类型。",
+      "`TrivialDrop` is the prelude marker for a value an arena can forget without running a destructor: `alloc` requires `T <: TrivialDrop` because the arena's `reset` and `deinit` free whole chunks and walk no values. It is derived from the type's structure — no `Drop` impl, no `Rc`/`Arc`/`Box` or buffer-owning field, no `Dyn` — and is never implemented by hand (`impl(T, TrivialDrop())` and a negative impl are errors). Plain values, raw pointers and references are `TrivialDrop`; a `Box`, `Rc`, `Arc`, `String`, `ArrayList`, an enum with such a payload, or any type with a `Drop` impl is not. A generic function states it as `where(T <: TrivialDrop)`, so a call binding `T` to an owning type is E0949 at that call.",
+      "`TrivialDrop` 是 prelude 标记，表示 arena 可以不加析构而直接遗忘的值：`alloc` 要求 `T <: TrivialDrop`，因为 arena 的 `reset` 和 `deinit` 释放整块并逐个遍历值。它由类型的结构推导——没有 `Drop` 实现、没有 `Rc`/`Arc`/`Box` 或拥有缓冲区的字段、没有 `Dyn`——且从不手写实现（`impl(T, TrivialDrop())` 与负向实现都是错误）。普通值、裸指针和引用满足 `TrivialDrop`；`Box`、`Rc`、`Arc`、`String`、`ArrayList`、带这类载荷的 enum，或任何带 `Drop` 实现的类型都不满足。泛型函数用 `where(T <: TrivialDrop)` 声明它，把 `T` 绑定为拥有堆的类型的调用在该调用处报 E0949。",
+      "{ ArrayList } :: import(\"std/collections/array-list\");\narena_alloc :: (fn(generic(T : Type), v : T, where(T <: TrivialDrop)) -> T)(v);\nmain :: (fn() -> unit)({\n  _xs := arena_alloc(ArrayList(i32).new());\n});\nexport(main);\n",
+      "arena_alloc :: (fn(generic(T : Type), v : T, where(T <: TrivialDrop)) -> T)(v);\nmain :: (fn() -> unit)({\n  _n := arena_alloc(i32(1));\n});\nexport(main);\n",
+      "`ArrayList(i32)` owns a heap buffer that a broken arena would leak; an `i32` owns nothing.",
+      "`ArrayList(i32)` 拥有堆缓冲区，不释放它的 arena 会泄漏；`i32` 不拥有任何东西。"
     )
   );
   out.push(
