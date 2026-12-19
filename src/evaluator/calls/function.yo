@@ -12006,6 +12006,33 @@ _lend_through_labels :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalCont
     .None => no_labels()
   )
 );
+/// The places a reference argument `arg` borrows, for the wall and the
+/// solve: an atom naming a reference binding (`r := &y`) carries its
+/// binding's places — `y`, or `five` for `r := &five` — not the atom's own
+/// place, which the R-LEND recorded form of `origin_of` reads for a
+/// reference read at a call. Any other argument's places are `origin_of`.
+_wall_reference_arg_roots :: (
+  fn(
+    arg : &AstExpr,
+    env : &Environment,
+    ctx : &EvalContext
+  ) -> ArrayList(OriginRootPlace)
+)({
+  a := ast_expr_strip_borrow_marker(arg);
+  if(ast_expr_is_atom(&a), {
+    match(
+      get_variables_from_env(env, ast_expr_token(&a).*.value.*.clone()).last().cloned(),
+      .Some(v) => if(variable_is_reference_binding(&v), {
+        h := variable_holder_roots(&v);
+        if(h.len() > usize(0), {
+          return(h);
+        });
+      }),
+      .None => ()
+    );
+  });
+  origin_of(arg, env, ctx)
+});
 /// `lend_through` step 3's solve: what the call's arguments other than
 /// the `wi`-th carry into the parameters that name what the `wi`-th
 /// argument's `&mut` pointees (`w_pointees`) name — their origin
@@ -12068,10 +12095,10 @@ _lend_through_solve :: (
             _ => false
           );
           if(!names_it && (x_slot_is_ref && (w_names.len() > usize(0))), {
-            x_o_names := value_origin_names(&x_arg, env, ctx);
+            x_o_roots := _wall_reference_arg_roots(&x_arg, env, ctx);
             (ok : usize) = usize(0);
-            while(ok < x_o_names.len(), {
-              if(w_names.contains(match(x_o_names.get_cloned(ok), .Some(on) => on, .None => String.new())), {
+            while(ok < x_o_roots.len(), {
+              if(w_names.contains(&x_o_roots(ok).place.root_name), {
                 names_it = true;
               });
               ok = (ok + usize(1));
@@ -12120,7 +12147,7 @@ _lend_through_solve :: (
           });
           if(names_it, {
             stored.push(x_arg.clone());
-            x_roots := origin_of(&x_arg, env, ctx);
+            x_roots := _wall_reference_arg_roots(&x_arg, env, ctx);
             // A projection call's result passed inline
             // (`put(&mut h, pick(&x.*.s))`) is a place inside its
             // root arguments, which `origin_of` does not read off
@@ -12454,10 +12481,10 @@ _wall_value_slot_outside_container :: (
             // A reference value whose type spells no origin (a local
             // binding `r := &y`, a helper result `pick(&y)`): its roots,
             // read as the binding's `bind` reads them.
-            o_names := value_origin_names(&x_arg, env, ctx);
+            o_roots := _wall_reference_arg_roots(&x_arg, env, ctx);
             (oi : usize) = usize(0);
-            while(oi < o_names.len(), {
-              o_n := match(o_names.get_cloned(oi), .Some(x) => x, .None => String.new());
+            while(oi < o_roots.len(), {
+              o_n := o_roots(oi).place.root_name.clone();
               if(!a_names.contains(&o_n), {
                 a_names.push(o_n);
               });
