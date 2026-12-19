@@ -1,6 +1,7 @@
 # A proof kernel written in Yo
 
-**Status: DECIDED 2026-12-19 (maintainer) — backlog; nothing is built. K0 is the first step, in v0.2.92.**
+**Status: DECIDED 2026-12-19 (maintainer) — backlog; nothing is built. K0 and K1 are the first steps, in v0.2.92;
+the kernel is planned to be written and validated before v0.3.0 (K2, K3: targets, not gates).**
 The maintainer decided, after the audit of Rattle
 ([`RATTLE_ADOPTION_CANDIDATES.md`](RATTLE_ADOPTION_CANDIDATES.md) §13): "implementing a theorem prover or using
 existing theorem prover is a must. And we must get rid of Z3", then "a Lean-compatible checker written in Yo is
@@ -62,8 +63,8 @@ Lean's export of Mathlib ──────────────────�
 
 **The kernel.** A type checker for Lean 4's theory: universe levels, dependent function types, inductive types
 with their recursors, quotients, projections, proof irrelevance, and the accelerated natural-number and string
-literals. It reads the format of Lean's own exporter (`leanprover/lean4export`). The work is bounded and has a
-public measure. The Lean Kernel Arena lists 50 checkers, 33 of which check Mathlib, in languages from Rust to
+literals. It reads the format of Lean's own exporter (`leanprover/lean4export`), which is JSON. The work is
+bounded and has a public measure. The Lean Kernel Arena lists 50 checkers, 33 of which check Mathlib, in languages from Rust to
 COBOL. Its suite has 98 invalid proofs that must be rejected, 150 valid ones and 30 corner cases. The fastest
 check Mathlib in about 50 s of virtual CPU time and 1.6 GB, and Lean's own kernel takes 33.5 min.
 
@@ -154,13 +155,29 @@ A step is a target, not a gate, as in `plans/ROADMAP.md`.
 | Step | What | Gate | Target |
 | --- | --- | --- | --- |
 | K0 | **Z3 leaves the product.** `check`, `compile` and `build` neither fetch nor call a solver; the release pipeline stops building Z3; the install scripts stop naming it. Every clause that can run is asserted; a clause that cannot is counted `unchecked`. `yo verify` stays a tree command that needs `YO_Z3_PATH`, for CI's `tests/spec` job on one Linux build of Z3. The manual, the pack and `AGENTS.md` say what a contract is: a run-time check | the CLI goldens; `tests/spec` green in CI; no `z3` in a release bundle | v0.2.92 |
-| K1 | Big naturals in std | property tests against a second implementation in CI | v0.2.93, as filler |
-| K2 | The kernel passes the arena's suite: every invalid proof refused, every valid one accepted | the suite, in CI | v0.3.1 to v0.3.2 |
-| K3 | Lean core, then Mathlib, checked from Lean's export; the kernel entered in the arena | a nightly job; time and memory published | v0.3.x |
+| K1 | Big naturals in std | property tests against a second implementation in CI | v0.2.92 |
+| K2 | The kernel passes the arena's suite: every invalid proof refused, every valid one accepted. The suite is a download of 8.4 MB and needs no Lean on the box | the suite, in CI | v0.2.93 |
+| K3 | Lean core, then Mathlib, checked from Lean's export; the kernel entered in the arena | a nightly job; time and memory published | v0.2.94, beside the freeze; v0.3.1 if it slips |
 | K4 | Obligations as Lean propositions; a term written by hand closes the first ones | each `tests/spec` fixture has its proposition; the kernel accepts a hand proof of the simplest | after K2 |
 | K5 | The search passes, in the order of §6's shares: arithmetic and congruence, then bit-vectors, then quantified array facts | the parity count against CI's Z3 only rises | after K4 |
 | K6 | **Parity, and Z3 is deleted.** Every valid fixture is proved by the kernel path, with added proof steps where the search needs them, and every negative one is refused. `src/verifier/z3.yo`, `encode.yo` and `solver.yml` go | the count at 100% for a week | when it holds |
 | after K6 | Erase by default (DEFAULT_ON_VERIFICATION S6b), then proved by default (PROVED_BY_DEFAULT S7), on the kernel path | their own gates | not before K6 |
+
+**Before v0.3.0 (maintainer, 2026-12-19: "Can we plan the checker to be implemented and verified before
+v0.3.0").** K1, K2 and K3 are placed in the three releases before it. At the tree's pace of a release every two
+days or so, that is about two weeks for some 12,000 lines of Yo. *Judgment:* K2 is likely and K3 is a stretch.
+Three things make it reachable: the theory is fixed and documented; `nanoda_lib` and `lean4lean` are complete
+checkers to read, both under the Apache License 2.0, so a port carries their notice; and the arena's suite says
+yes or no for each of 248 exports without a person judging. Two things can break it: a program of this size and
+shape will meet compiler bugs, each of which is filed and fixed first; and Mathlib's size is a test of memory and
+speed that the suite is not. None of the three gates the freeze or v0.3.0: the kernel adds a command and a std
+module and changes nothing that exists, so a slip moves a sentence in the release notes and no date.
+
+**What "verified" means at v0.3.0.** Validated: the arena's suite, Lean core and Mathlib checked with the same
+verdicts as Lean's own kernel, and the kernel entered in the arena beside the others. It does not mean proved
+sound. A soundness proof of the kernel is a later item of the kind [`PROVEN_CORE.md`](PROVEN_CORE.md) plans for
+its Core checker, and `lean4lean`'s formalization of the theory is where it would start. The kernel is also not
+checked by `yo verify` in that window: after K0 its own contracts are run-time checks, like the rest of `src/`.
 
 K0's order with S6a. S6a lands in v0.2.91 as planned. After it a run with no solver already passes, "with G6's
 one line" (DEFAULT_ON_VERIFICATION D17), so K0 removes the fetch and the line and changes no rule. What K0 stops
@@ -183,7 +200,7 @@ levers), with the kernel path or without it.
 
 ## 7. Risks
 
-- **A long time with no proof in the product.** *Estimate:* K2 is weeks; K5 to K6 is quarters. Until K6 a
+- **A long time with no proof in the product.** *Estimate:* K2 is about two weeks; K5 to K6 is quarters. Until K6 a
   contract is a run-time check, and 0.3's claim says so. What is lost in between is small today: of std's 86
   `ok` functions 81 are vacuous (VERDICTS-104 `:36`).
 - **A new kernel has holes.** AnTT's record is 591 wrong yeses in three months, 4 of them proofs of false in the
