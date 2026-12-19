@@ -2,7 +2,7 @@
 
 **Severity:** S2 — a valid recursive origin-parameterized struct or enum (`Node :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(v : i32, next : Option(&(Node(p), p))))`) is rejected with an evaluator internal (`check_if_function_parameter_matches_argument: arg has no ExprInfo`) or `Last expression in "begin" is not evaluated correctly` as soon as a field is read through the recursive reference. Reproduces on develop without the arena code; filed from the N2 study §5 bug 1 (RN).
 
-**Found:** 2026-12-18, inspecting the A4 / arena probes `a4c.yo`, `a4d.yo`, `rn-iso3.yo`, `rn-enum1.yo`. **Status:** OPEN.
+**Found:** 2026-12-18, inspecting the A4 / arena probes `a4c.yo`, `a4d.yo`, `rn-iso3.yo`, `rn-enum1.yo`. **Status:** FIXED in `ea931aff0c` (2026-12-19).
 
 ## Reproducer
 
@@ -55,4 +55,4 @@ Yes — the reproducer is a plain recursive origin-parameterized struct on devel
 
 ## Fix
 
-Replace the registered recursion placeholder with the finalized type in the constructor's returned struct/enum (a `_patch_recursive_placeholder` twin of `_patch_self_shell`). Test: `tests/recursive-enum.test.yo` (origin-parameterized recursive struct/enum field reads).
+`evaluate_comptime_fn_call` records in `g_recursive_placeholder_hits` any constructor whose in-progress placeholder was handed out on a recursive cache hit, then walks its returned Struct/EnumT (`_prp_go`, a body-local helper) replacing every `SomeT` whose `RecursiveTypeRef.func_id` is this constructor with its self shell (empty-field Struct / empty-variant EnumT). `update_struct_final_fields` / `update_enum_final_variant_fields` (`src/types/creators.yo`) overwrite the registered struct/enum final so `resolve_struct_shell` / `resolve_enum_shell` at use sites expand the shell to the patched types. Test: `tests/recursive-enum.test.yo` ("recursive origin-parameterized struct: reading the link type-checks", "recursive origin-parameterized enum: reading the payload type-checks").

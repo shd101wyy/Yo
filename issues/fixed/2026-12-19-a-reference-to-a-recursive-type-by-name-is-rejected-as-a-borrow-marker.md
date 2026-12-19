@@ -2,7 +2,7 @@
 
 **Severity:** S2 — `Node :: struct(v : i32, next : Option(&Node))` (the origin-elided spelling of a recursive reference type) is rejected with the misleading diagnostic "`&Node` lends a borrow … it is not an expression of its own" instead of the cyclic-definition error, and `Option(&mut Node)` reports the same borrow-marker error. A valid program written with the name instead of `Self` is rejected. Reproduces on develop without the arena code.
 
-**Found:** 2026-12-18, from the N2 study §5 bug 1 (`a4f.yo`). **Status:** OPEN.
+**Found:** 2026-12-18, from the N2 study §5 bug 1 (`a4f.yo`). **Status:** FIXED in `3d1090931d` (2026-12-19).
 
 ## Reproducer
 
@@ -41,4 +41,4 @@ When the operand names the type being defined, evaluating it raises the cyclic-d
 
 ## Fix
 
-Propagate the operand's evaluation error from the type-position probe (the 1-arg `&`/`&mut` arms and the 2-arg `&(T, o)` arm) instead of returning `false`. Test: `tests/recursive-enum.test.yo` / `tests/borrow-spelling.test.yo`.
+`_borrow_operand_is_type` and `_origin_reference_operand_is_type` (`src/evaluator/exprs/dispatch.yo`) now return `Result(bool, AnyError)` and propagate the operand evaluation's error (`try(...)` at the 1-arg `&`/`&mut` arms and the 2-arg `&(T, o)` arm) instead of returning `false`. `Option(&Node)` in `Node`'s own definition reports `cyclic definition: Node -> Node`. Test: `tests/borrow-spelling.test.yo` ("recursive type by name: `&Node` in its own definition reports the cycle, not a borrow marker").
