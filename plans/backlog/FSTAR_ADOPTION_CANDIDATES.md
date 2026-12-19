@@ -16,7 +16,7 @@ Every F\* claim cites a primary source (§8). Companions:
 this PR adds its "The F\* question" section),
 [`ATS_STYLE_INDEXED_TYPES.md`](../archive/ATS_STYLE_INDEXED_TYPES.md) (the sibling
 audit, whose shape this follows),
-[`THEOREM_PROVING_NEXT.md`](THEOREM_PROVING_NEXT.md) (T1–T4; several items
+[`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md) (T1–T4; several items
 below are amendments to it, written here with evidence and pointed to from
 there), [`FORMAL_VERIFICATION.md`](FORMAL_VERIFICATION.md) (the verifier),
 [`K_FRAMEWORK_ENGINEERING_LESSONS.md`](K_FRAMEWORK_ENGINEERING_LESSONS.md)
@@ -728,7 +728,7 @@ and `--strict` as the honest gate (F15's `assume` counts against it).
 - [`DEPENDENT_TYPES_POSITION.md`](../reference/DEPENDENT_TYPES_POSITION.md): status line
   and a "The F\* question (audited 2026-10-14)" section, the ATS
   precedent.
-- [`THEOREM_PROVING_NEXT.md`](THEOREM_PROVING_NEXT.md): T1 and T4 point at
+- [`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md): T1 and T4 point at
   F3–F5 and F7; §11 lists this doc.
 - [`README.md`](../README.md): the backlog paragraph lists this doc beside
   the Rust and Zig surveys.
