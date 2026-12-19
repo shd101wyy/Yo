@@ -342,13 +342,11 @@ test("an enum payload and an array element over a cell reference build", {
   a := Array(UnsafeCell(&i32), 1)(UnsafeCell(&i32).new(&x));
   assert(unsafe(a(usize(0)).get().*) == i32(1), "the array element's cell holds the reference");
 });
-comptime_expect_error(
-  uc_wall_option_elided :: (fn() -> unit)({
-    x := i32(1);
-    _c := UnsafeCell(Option(&i32)).new(.Some(&x));
-  }),
-  "carries an origin (it holds a reference) inside a container or a counted handle"
-);
+test("a bare cell over an Option of a reference builds and reads its referent", {
+  x := i32(1);
+  c := UnsafeCell(Option(&i32)).new(.Some(&x));
+  assert(match(c.into_inner(), .Some(r) => (r.* == i32(1)), .None => false), "the elided-origin cell holds the reference");
+});
 // A sync `Mutex`'s payload is an `UnsafeCell` now: a type that claims `Send`
 // while holding a reference is walled through it. (A bare `Mutex(&i32)` is
 // rejected earlier by `T <: Send`: a `&T` implements neither thread marker.)
