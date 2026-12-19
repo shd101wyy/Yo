@@ -1,6 +1,6 @@
 # The borrow checker's completeness: one enforcement point, five gates, Rust parity
 
-**Status: ACTIVE: O-1 … O-5 and P3 landed, and O-6's audit half: G-E runs in CI at 0 (2026-11-09; VERDICTS-30, VERDICTS-31; §11).** The design of references and origins is
+**Status: ACTIVE: O-1 … O-5 and P3 landed, O-6's audit half: G-E runs in CI at 0 (2026-11-09; VERDICTS-30, VERDICTS-31; §11), and P4-0 landed (2026-12-18; VERDICTS-59 decision 11): a bound capture-list closure's captures are ordinary loans with a last-use range, the capture-freeze side table is deleted; P4-1 and the rest of P4 follow.** The design of references and origins is
 `plans/backlog/REFERENCES_AND_ORIGINS.md` (O1–O10). This file states how the compiler enforces it in ONE place, what
 "complete, without holes" means, the gates that prove it, and the items that bring origins to Rust's expressiveness.
 Nothing here changes what the design accepts; it changes where the compiler decides.
@@ -471,3 +471,16 @@ Filed 2026-11-07 from VERDICTS-30/31; each names its repro under `issues/repros/
   removing `origin_of`'s shallow walk broke `borrow_spelling`. `yo check` evaluates only module-level expectations,
   not a `test(...)` body's, so this measures less than the rules reject: the `Allocator` rule had no module-level pin,
   and `allocator_parameter.test.yo` now has one.
+
+- 2026-12-18 (v0.2.91 lane `v91-closures`, VERDICTS-59 decision 11): P4-0 landed. A capture-list closure bound to a
+  name (or by a `match` arm pattern) registers each `&`/`&mut` capture in `g_local_borrows` through `bind` /
+  `bind_join` and `local_borrow_register_match_place` (`type_holds_closure_loans`, `capture_borrow_origin`), with
+  `local_borrow_range_of(…, to_scope_end : type_reaches_user_drop(capture record))`: the loan lasts to the
+  closure's last use (its last call), or to its scope end when the capture record's type reaches a user `Drop`
+  that reads the root (O-4). `_CaptureFreeze`, `g_capture_freezes`, `check_capture_freeze_access`,
+  `capture_freeze_access*`, `capture_freezes_active`, `CaptureFreezeConflict`, `capture_freeze_conflict`,
+  `raise_capture_freeze_conflict`, `_capture_path_overlaps` and `_d3_capture_conflict` are deleted; a conflicting
+  access is E0911 ("`g` borrows `s` with `&mut` and is still live …"). Rows: `tests/origins/unsound/p4-0-*` (two
+  positive controls run under ASan by G-B and seven must-stay-rejected shapes), `closure-mut-capture-last-use`
+  (`tests/origins/corpus.tsv` `today` = accept; its `parity` row in `tests/origins/rust/DIVERGENCES.tsv` is
+  deleted), `tests/closure-capture-list.test.yo`. Issue C14 moved to `issues/fixed/`.

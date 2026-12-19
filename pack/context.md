@@ -327,9 +327,9 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-- A capture list names every capture: `x` (by value), `&y`, `&mut z`,
-  `name : expr` (`{ h : Rc.clone(&h) }`); `{}` captures nothing. Captured
-  places stay frozen while the closure lives.
+- A capture list names every capture: `x`, `&y`, `&mut z`,
+  `name : expr` (`{ h : Rc.clone(&h) }`); `{}` captures nothing. A bound
+  closure's borrow captures are loans to last use.
 - `Fn` reads its captures, `FnMut` writes them (call it through a `mut`
   binding or `&mut`), `FnOnce` moves one out (`Thread.spawn` and `io.async`
   bodies).
@@ -404,8 +404,7 @@ export(main);
   E0623; a `&Box(T)` binding takes two stars, `b.*.*.x`). The payload is
   read-only (E0919): mutate through `RefCell(T)` (`h.*.with_mut`) or
   `Rc.make_mut(&mut h)`.
-- `Box`, `Rc`, `Arc`, tuples (2 to 4) and collections implement `Display`,
-  `Debug`, `Eq`, `Ord`, `Hash` by their elements.
+- `Box`, `Rc`, `Arc`, tuples (2 to 4), collections: `Display`/`Debug`/`Eq`/`Ord`/`Hash` by element.
 - A cycle of strong handles leaks; put a `Weak` on the back edge
   (`Rc.downgrade(&h)`, `w.upgrade()`).
 - `Rc.strong_count(&h)` (`Arc.strong_count`) reads the count.
@@ -465,10 +464,8 @@ export(main);
   `Future(Result(T, E))`, read with `try(io.await(f))`. `Dyn(Future(...))` is
   E0614: keep tasks as `ArrayList(JoinHandle(T))` (`join_all`).
 - `h.await()` waits on the task's own `Io`: `Option(T)`, `.None` if aborted.
-- `Impl(Future(T))` is one concrete future: different or recursive futures
-  are boxed, `BoxFuture.new(f)`, a `BoxFuture(T)` (E0630, E0936).
-- `io.spawn_scoped(f)`: a child that may borrow its frame; await its
-  `ScopedJoinHandle(T)` before the block ends (E0938).
+- `Impl(Future(T))` is one concrete future: differing or recursive futures are boxed, `BoxFuture.new(f)` (E0630, E0936).
+- `io.spawn_scoped(f)`: a child that may borrow its frame; await its `ScopedJoinHandle(T)` before the block ends (E0938).
 - `io : Io` is a value: `main`, a `Thread` and a pool task are handed their
   thread's one. What suspends or submits takes it (`File.open`, `sleep`,
   `std/sys` operations); blocking calls (`println`) do not. Pass `io` on;

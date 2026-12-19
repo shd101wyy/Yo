@@ -4,7 +4,12 @@
 
 **Status: BACKLOG — the design of VALUES_BY_DEFAULT decision 43, amended
 2026-10-19 by the maintainer: references become FIRST-CLASS types
-parameterized by origins.** (This file was `NON_ESCAPABLE_TYPES.md` until
+parameterized by origins.** (U0 of the v0.2.91 N2 work landed 2026-12-18:
+the prelude's `UnsafeCell(T)`, the one interior-mutability primitive —
+`REFERENCES_AND_ORIGINS.unsafe-cell` in `plans/DECISIONS.tsv`, §2 O3 step 3;
+origins under an `UnsafeCell` payload stay walled (E0909) until K1; its std
+census gate is deferred to K1,
+`issues/2026-12-18-the-std-interior-mutability-census-gate-is-not-implemented.md`.) (This file was `NON_ESCAPABLE_TYPES.md` until
 2026-10-20; the old name described the second-class design, and
 "non-escapable" is now one bound, O10. `git log --follow` carries the
 history.) An origin is a named set of places — a new

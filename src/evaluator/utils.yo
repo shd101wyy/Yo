@@ -68,6 +68,7 @@ pragma(Pragma.AllowUnsafe);
   expr_info_table_get,
   expr_info_origin_type,
   expr_info_set_origin_type,
+  expr_info_is_anonymous_function_definition,
   LocalBorrowPlace,
   OriginRootPlace,
   expr_info_origin,
@@ -177,8 +178,6 @@ _c_clone_lbl :: (fn(xs : &ArrayList(_LbLookahead)) -> ArrayList(_LbLookahead))(x
 /// through the slot and its specializations COLLAPSE across element types
 /// (see refcell.yo's filler block). Inline the literals back once
 /// `SEED_VERSION` carries the ref-spill fix.
-/// `HashMap(usize, ArrayList(_CaptureFreeze))` (1 use)
-_c_len_1 :: (fn(m : &HashMap(usize, ArrayList(_CaptureFreeze))) -> usize)(m.len());
 /// `HashMap(usize, TypeValue)` (2 uses)
 _c_len_2 :: (fn(m : &HashMap(usize, TypeValue)) -> usize)(m.len());
 /// `HashMap(usize, ArrayList(ImplicitCopyPending))` (1 use)
@@ -220,8 +219,6 @@ derive(BorrowMatchSourceDecl, Clone);
 /// place of this function" (R-READ falls back to a holder's own place only
 /// for a binding no rule registered).
 (g_bound_holders : RefCell(HashMap(usize, bool))) = RefCell(HashMap(usize, bool)).new(HashMap(usize, bool).new());
-/// Live capture-list freezes by borrowed root id (`note_second_class_binding`).
-(g_capture_freezes : RefCell(HashMap(usize, ArrayList(_CaptureFreeze)))) = RefCell(HashMap(usize, ArrayList(_CaptureFreeze))).new(HashMap(usize, ArrayList(_CaptureFreeze)).new());
 
 // Local-borrow state (see "Local borrows" below): runtime bindings, so they
 // precede every function that reads them.
@@ -4133,17 +4130,12 @@ _find_var_by_id :: (fn(env : &Environment, id : usize) -> Option(Tuple(Variable,
   });
   Option(Tuple(Variable, usize, usize)).None
 });
-/// A live capture-list freeze: while `holder` is in scope and not moved, the
-/// borrowed root is frozen (decision 18 rule 2, applied to the places a
-/// closure captures, transitively, decision 38 A). Scope-based: the freeze
-/// ends with the holder's scope, not at its last use (the last-use refinement
-/// lands with decision 18's live ranges).
-_CaptureFreeze :: struct(holder_id : usize, holder_name : String, borrow : CaptureBorrow);
-derive(_CaptureFreeze, Clone);
 /// `holder` was just bound (`:=`, `=`) to a value of type `ty`. If the value
 /// is second-class, check that every place it borrows outlives the holder
-/// (decision 38 A: a binding may not outlive any place its value borrows),
-/// and freeze those places for the holder's scope.
+/// (decision 38 A: a binding may not outlive any place its value borrows).
+/// A closure's places are loans of the holder from the binding to its last
+/// use, registered where it is bound (`bind`, `type_holds_closure_loans`;
+/// P4-0, VERDICTS-59 decision 11).
 note_second_class_binding :: (
   fn(
     holder : &Variable,
@@ -4245,15 +4237,6 @@ note_second_class_binding :: (
         )
       );
     });
-    fz := _CaptureFreeze(holder_id : holder.*.*.id(), holder_name : holder.*.*.name.clone(), borrow : b.clone());
-    // The list is a value (B8): take it out, push, and put it back, all
-    // inside one `with_mut` — a pushed copy would never reach the registry.
-    root_id := b.root_id;
-    g_capture_freezes.with_mut({ fz, root_id }(m) => {
-      mut(list) := match(m.remove(&root_id), .Some(l) => l, .None => ArrayList(_CaptureFreeze).new());
-      list.push(fz);
-      m.insert(root_id, list);
-    });
     bi = (bi + usize(1));
   });
   .Ok(())
@@ -4341,103 +4324,13 @@ reject_second_class_result_outliving :: (
   });
   .Ok(())
 });
-/// An access to the binding `v` (a read, or with `is_write` a write or a
-/// move) while a live closure borrows it: `capture_freeze_access` with the
-/// kind `is_write` names.
-check_capture_freeze_access :: (fn(v : &Variable, is_write : bool, tok : &Token, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))(
-  capture_freeze_access(v, if(is_write, LocalBorrowAccess.Write, LocalBorrowAccess.Read), tok, env, ctx)
-);
-/// Some capture-list closure borrows a place (`g_capture_freezes`).
-capture_freezes_active :: (fn() -> bool)(g_capture_freezes.with(_c_len_1) > usize(0));
-/// A live capture-list closure's borrow that an access conflicts with
-/// (`capture_freeze_conflict`): the accessed binding, the closure and the
-/// borrowed place.
-CaptureFreezeConflict :: struct(root_name : String, holder_name : String, borrow : CaptureBorrow);
-derive(CaptureFreezeConflict, Clone);
-/// The capture path `path` and the access steps `steps` (both from the root
-/// outward) overlap: one is a prefix of the other (decision 28's rule).
-_capture_path_overlaps :: (fn(path : &ArrayList(String), steps : &ArrayList(String)) -> bool)({
-  n := cond((path.len() < steps.len()) => path.len(), true => steps.len());
-  (i : usize) = usize(0);
-  while(i < n, i = (i + usize(1)), {
-    if(path(i) != steps(i), {
-      return(false);
-    });
-  });
-  true
-});
-/// The first live closure borrow an access of kind `kind` to the place
-/// `v`.`steps` conflicts with (decision 18 rule 2): a `&mut` capture freezes
-/// every access, a `&` capture every access but a read — a write, a move and
-/// a `&mut` lend. `steps` empty is `v` whole.
-capture_freeze_conflict :: (fn(v : &Variable, kind : &LocalBorrowAccess, steps : &ArrayList(String), env : &Environment) -> Option(CaptureFreezeConflict))({
-  if(!capture_freezes_active(), {
-    return(Option(CaptureFreezeConflict).None);
-  });
-  is_read := _lb_is_read(kind);
-  match(
-    g_capture_freezes.with({ v : &v.* }(m) => m.get(&v.*.*.id()).cloned()),
-    .Some(list) => {
-      (fi : usize) = usize(0);
-      while(fi < list.len(), fi = (fi + usize(1)), {
-        fz := match(list.get(fi).cloned(), .Some(x) => x, .None => return(Option(CaptureFreezeConflict).None));
-        if((fz.borrow.is_mut || !is_read) && _capture_path_overlaps(&fz.borrow.path, steps), {
-          live := match(
-            _find_var_by_id(env, fz.holder_id),
-            .Some(h_at) => h_at.0.*.consumed_at_token().is_none(),
-            .None => false
-          );
-          if(live, {
-            return(Option(CaptureFreezeConflict).Some(CaptureFreezeConflict(root_name : v.*.*.name.clone(), holder_name : fz.holder_name.clone(), borrow : fz.borrow.clone())));
-          });
-        });
-      });
-    },
-    .None => ()
-  );
-  Option(CaptureFreezeConflict).None
-});
-/// E0910 for the access `kind` at `tok` that `c` conflicts with.
-raise_capture_freeze_conflict :: (fn(c : &CaptureFreezeConflict, kind : &LocalBorrowAccess, tok : &Token, ctx : &EvalContext) -> Result(unit, AnyError))({
-  what := match(
-    kind,
-    .Read => "used",
-    .Write => "written",
-    .Move => "moved",
-    .Exclusive => "borrowed with `&mut`"
-  );
-  try(
-    raise_flow_violation(
-      with_code(
-        format_error_message_with_help(
-          tok,
-          `\`${c.root_name}\` cannot be ${what} here: the closure \`${c.holder_name}\` borrows ${_capture_borrow_note(&c.borrow)}, and the borrow lasts until \`${c.holder_name}\`'s scope ends.`,
-          Option(String).Some(`end \`${c.holder_name}\`'s scope first (put the closure and its calls in a block), or reach \`${c.root_name}\` through the closure`)
-        ),
-        E_BORROW_CONFLICT
-      ),
-      ctx
-    )
-  );
-  .Ok(())
-});
-/// An access of kind `kind` to the binding `v` whole while a live closure
-/// borrows it: E0910 (`capture_freeze_conflict`). A no-op unless some
-/// capture-list closure borrows `v`.
-capture_freeze_access :: (fn(v : &Variable, kind : &LocalBorrowAccess, tok : &Token, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))(
-  capture_freeze_access_at(v, kind, &ArrayList(String).new(), tok, env, ctx)
-);
-/// `capture_freeze_access` of the place `v`.`steps`.
-capture_freeze_access_at :: (fn(v : &Variable, kind : &LocalBorrowAccess, steps : &ArrayList(String), tok : &Token, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))(
-  match(capture_freeze_conflict(v, kind, steps, env), .Some(c) => raise_capture_freeze_conflict(&c, kind, tok, ctx), .None => .Ok(()))
-);
 // ---------------------------------------------------------------------------
 // `access(place, mode)`: one entry for every loan table (audit §9 cluster 2)
 // ---------------------------------------------------------------------------
-/// Some loan is in scope: a local borrow or flow set (`local_borrows_active`)
-/// or a closure's capture borrow (`capture_freezes_active`). The fast gate
-/// before computing a place for `access_place`.
-loans_active :: (fn() -> bool)(local_borrows_active() || capture_freezes_active());
+/// Some loan is in scope: a local borrow, a flow set or a bound closure's
+/// capture loan (`local_borrows_active`). The fast gate before computing a
+/// place for `access_place`.
+loans_active :: (fn() -> bool)(local_borrows_active());
 /// The binding `place` is rooted at, by its name and declaration token.
 local_borrow_root_variable :: (fn(place : &LocalBorrowPlace, env : &Environment) -> Option(Variable))({
   vars := get_variables_from_env(env, &place.root_name);
@@ -4456,9 +4349,8 @@ local_borrow_root_variable :: (fn(place : &LocalBorrowPlace, env : &Environment)
 });
 /// `access(place, kind)` (plans/backlog/BORROW_CHECKER_COMPLETENESS.md §3):
 /// an access of `place` in the mode the operation declares, checked against
-/// every loan the checker holds — the local borrows and flow sets (E0911,
-/// `local_borrow_access`) and the closures' capture borrows (E0910,
-/// `capture_freeze_access`). A move (`consume`, a by-value argument, an
+/// every loan the checker holds — the local borrows, the flow sets and a bound
+/// closure's capture loans (E0911, `local_borrow_access`). A move (`consume`, a by-value argument, an
 /// implicit capture), a `&mut` lend (an argument, a receiver, a local
 /// borrow, a scrutinee, a capture entry) and a capture entry's `&` lend
 /// come here with their declared mode, so no site judges a write as a read
@@ -4467,9 +4359,6 @@ access_place :: (fn(place : &LocalBorrowPlace, kind : &LocalBorrowAccess, tok : 
   if(local_borrows_active(), {
     try(local_borrow_access(place, kind, tok, ctx));
   });
-  if(capture_freezes_active(), {
-    match(local_borrow_root_variable(place, env), .Some(rv) => try(capture_freeze_access_at(&rv, kind, &place.steps, tok, env, ctx)), .None => ());
-  });
   .Ok(())
 });
 /// `access_place` of the binding `v` whole.
@@ -4477,7 +4366,6 @@ access_variable :: (fn(v : &Variable, kind : &LocalBorrowAccess, tok : &Token, e
   if(local_borrows_active(), {
     try(local_borrow_access(local_borrow_place_of_variable(v), kind, tok, ctx));
   });
-  try(capture_freeze_access(v, kind, tok, env, ctx));
   .Ok(())
 });
 /// The move of the binding `v` at `tok` (a by-value argument, `consume(v)`,
@@ -4921,7 +4809,6 @@ global_lend_location :: (fn(t : &Token) -> String)(
   `${display_module_path(&t.*.*.module_path.*)}:${(usize(t.*.*.row) + usize(1)).to_string()}:${(usize(t.*.*.column) + usize(1)).to_string()}`
 );
 derive(_ArgPlace, Clone);
-derive(_CaptureFreeze, Clone);
 /// The census key of the module-level binding `name` declared at `decl`.
 global_lend_key :: (fn(decl : &Token, name : &String) -> String)(`${global_lend_location(decl)}:${name}`);
 // ---------------------------------------------------------------------------
@@ -8442,9 +8329,9 @@ export(audit_copies_enabled, audit_record_copy_trait);
 export(ImplicitCopyPending, audit_note_match_binding, audit_take_implicit_copy_pending, audit_print_implicit_copy);
 export(attach_temp_variable_to_expr);
 export(find_variable_by_id, variable_is_borrow_parameter, variable_is_future_operand_parameter, variable_id_in_scope);
-export(capture_place_crosses_cell, is_cell_handle_deref_step, place_rc_handle, reject_write_through_rc, place_cell_hops, PlaceCellHops, handle_payload_is_read_only, reject_bare_callable_into_dyn_fn, reject_closure_literal_into_dyn_fn, reject_bare_callable_result, reject_second_class_escape, reject_scoped_handle_escape, reject_unjoined_scoped_handle, scoped_handle_exit_phrase, reject_second_class_return, note_second_class_binding, reject_second_class_result_outliving, check_capture_freeze_access, require_capture_borrow_exclusivity);
+export(capture_place_crosses_cell, is_cell_handle_deref_step, place_rc_handle, reject_write_through_rc, place_cell_hops, PlaceCellHops, handle_payload_is_read_only, reject_bare_callable_into_dyn_fn, reject_closure_literal_into_dyn_fn, reject_bare_callable_result, reject_second_class_escape, reject_scoped_handle_escape, reject_unjoined_scoped_handle, scoped_handle_exit_phrase, reject_second_class_return, note_second_class_binding, reject_second_class_result_outliving, require_capture_borrow_exclusivity);
 export(set_closure_writes_captures, reject_implicit_capture_write, reject_write_through_shared_reference_binding, shared_reborrow_binding_reason, shared_reborrow_binding_help, reference_binding_referents);
-export(CaptureFreezeConflict, local_borrow_root_variable, capture_freeze_conflict, raise_capture_freeze_conflict, capture_freeze_access_at, capture_freeze_access, capture_freezes_active, loans_active, access_place, access_variable, access_move, access_expr);
+export(local_borrow_root_variable, loans_active, access_place, access_variable, access_move, access_expr);
 export(doc_comment_lookup_key_from_token);
 export(_last_token_of);
 export(consume_case_body_temp_var, merge_and_check_envs, reject_mixed_closure_arms, reset_sibling_flow_state, keep_last_arm_moves, snapshot_loop_flow, check_loop_flow, reject_guard_moves, drop_moves_of_skippable_operand, CondConditionMove, cond_condition_moves, drop_cond_condition_moves_in_earlier_arms);
@@ -12308,7 +12195,17 @@ _origin_of_into :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, out
     _future_value_roots_into(&stripped, env, ctx, out, depth);
     return(());
   });
-  if(!holds_scoped && !type_carries_origin(&fi.ty()), {
+  // R-CLOSURE-LIT (P4-0, VERDICTS-59 decision 11): a closure that holds
+  // capture-list borrows holds the places they name, each in its entry's
+  // mode (`capture_borrow_origin`), though its capture struct stores them as
+  // pointers and its type carries no origin. The literal computes them; a
+  // name bound to one reads its registered entries (R-READ below).
+  (holds_closure_loans : bool) = type_holds_closure_loans(&fi.ty());
+  if(holds_closure_loans && !ast_expr_is_atom(&stripped) && match(expr_info_is_anonymous_function_definition(&fi), .Some(cl_lit) => cl_lit, .None => false), {
+    capture_borrow_origin(&fi.ty(), env, out);
+    return(());
+  });
+  if(!holds_scoped && !holds_closure_loans && !type_carries_origin(&fi.ty()), {
     (callee_result_may_carry : bool) = match(
       &stripped,
       Rc(.FnCall(_, _, _, cnr_infix, _)) => (
@@ -14881,6 +14778,25 @@ note_opaque_call_result :: (fn(call : &AstExpr, r : &AstExpr, ctx : &EvalContext
 /// names a local is E0912. A place read off a captured future's origin
 /// carries no site: the entry that captured that future names its places
 /// already.
+/// A value of `ty` is a closure that holds capture-list borrows (decision 38
+/// A's capture borrows, read off its capture struct), not a borrowing future
+/// and not a value holding a scoped task's handle: its places are loans of
+/// the binding that holds it (`bind`, P4-0), from the binding to its last
+/// use (VERDICTS-59 decision 11).
+type_holds_closure_loans :: (
+  fn(
+    ty : &TypeValue,
+    ensures(
+      r == (
+        type_is_second_class(ty) && (
+          capture_borrows_exist() && (!is_future_value_type(ty) && !type_holds_scoped_handle(ty))
+        )
+      )
+    )
+  ) -> (r : bool)
+)(
+  capture_borrows_exist() && (!is_future_value_type(ty) && (!type_holds_scoped_handle(ty) && type_is_second_class(ty)))
+);
 capture_borrow_origin :: (fn(capture_ty : &TypeValue, env : &Environment, out : &mut ArrayList(OriginRootPlace)) -> unit)({
   bs := ArrayList(CaptureBorrow).new();
   collect_type_borrows(capture_ty, &mut bs);
@@ -17993,7 +17909,7 @@ _origin_through_match_bindings :: (fn(roots : &ArrayList(OriginRootPlace), env :
   });
   out
 });
-export(RepointHidden, variable_holds_reference_value, field_read_binds_reference, note_repoint_hidden, repoint_hidden_of, reject_repoint_to_derived_result, reject_reference_assign_not_taken, param_field_reference_store_check, instance_field_origin_names, projection_call_mode_of, unsize_root_args, projection_body_mismatch_message, ProjectionRootArg, is_temporary_operand, is_computed_reference_operand, deref_is_owning_handle_step, origin_temporary_entry, origin_temporary_root, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, ORIGIN_LOST_ROOT, origin_scope_close, ORIGIN_SCRUTINEE_ROOT, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, projection_call_root_args, projection_call_callee_type, OriginRootPlace, origin_of, variable_holder_roots, origin_held_by, reference_value_root_held, origin_param_names_of, param_declared_origin_slot, is_body_parameter, place_write_join, rigid_param_slot, is_rigid_origin_name, origin_name_phrase, BorrowCaptureOuter, note_borrow_capture_outer, borrow_capture_outer, apply_capture_store_joins, holder_future_roots, bind, bind_join, bind_join_roots_for, return_check, _origin_through_match_bindings, note_ref_payload_source, ref_payload_source, note_ref_payload_held, note_borrow_match_source, borrow_match_source, n2b_roots_text, audit_origin_totality, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_opaque_call_result, capture_borrow_origin, note_fn_value_definition, fn_value_definition, type_var_ids_of, deref_chain_atom, deref_chain_depth, ReborrowLink, reference_reborrow_chain, store_through_mut_join, store_via_mut_reference, store_via_targets, flow_write_back_through, local_mut_borrow_of_holder, expr_is_mut_reference_value, _static_module_level, _static_slot_param, _static_offending_root, _static_origin_reject, _static_join_subset_check, _static_offending_root_of, _static_value_offense, _static_lend_offense, _static_value_roots, byvalue_param_origin_names, yield_origin_place, is_yield_origin_root);
+export(RepointHidden, variable_holds_reference_value, field_read_binds_reference, note_repoint_hidden, repoint_hidden_of, reject_repoint_to_derived_result, reject_reference_assign_not_taken, param_field_reference_store_check, instance_field_origin_names, projection_call_mode_of, unsize_root_args, projection_body_mismatch_message, ProjectionRootArg, is_temporary_operand, is_computed_reference_operand, deref_is_owning_handle_step, origin_temporary_entry, origin_temporary_root, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, ORIGIN_LOST_ROOT, origin_scope_close, ORIGIN_SCRUTINEE_ROOT, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, projection_call_root_args, projection_call_callee_type, OriginRootPlace, origin_of, variable_holder_roots, origin_held_by, reference_value_root_held, origin_param_names_of, param_declared_origin_slot, is_body_parameter, place_write_join, rigid_param_slot, is_rigid_origin_name, origin_name_phrase, BorrowCaptureOuter, note_borrow_capture_outer, borrow_capture_outer, apply_capture_store_joins, holder_future_roots, bind, bind_join, bind_join_roots_for, return_check, _origin_through_match_bindings, note_ref_payload_source, ref_payload_source, note_ref_payload_held, note_borrow_match_source, borrow_match_source, n2b_roots_text, audit_origin_totality, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_opaque_call_result, capture_borrow_origin, type_holds_closure_loans, note_fn_value_definition, fn_value_definition, type_var_ids_of, deref_chain_atom, deref_chain_depth, ReborrowLink, reference_reborrow_chain, store_through_mut_join, store_via_mut_reference, store_via_targets, flow_write_back_through, local_mut_borrow_of_holder, expr_is_mut_reference_value, _static_module_level, _static_slot_param, _static_offending_root, _static_origin_reject, _static_join_subset_check, _static_offending_root_of, _static_value_offense, _static_lend_offense, _static_value_roots, byvalue_param_origin_names, yield_origin_place, is_yield_origin_root);
 export(drop_owned_match_binding_at_arm_end, match_scrutinee_is_capture, local_borrow_register_match_place, local_borrow_note_match_place, note_consuming_match_scrutinee, consuming_match_scrutinee_at, note_consuming_destructure_source, consuming_destructure_source_at, moved_value_help, _lb_arrow_shadows, _lb_fn_literal_binds, _lb_mentions);
 export(
   LocalBorrowPlace,

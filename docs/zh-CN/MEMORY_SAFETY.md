@@ -267,7 +267,7 @@ destroy_one :: (fn(slot : *String) -> unit)({
 
 ### 经共享借用写入：`UnsafeCell`
 
-经 `&` 到达的值是只读的。唯一的例外是 prelude 的 `UnsafeCell(T)`（即 Rust 的 `UnsafeCell<T>`）的载荷。凡是 `self : &Self` 方法会改动自身状态的类型（`Cell`、`RefCell`、`Mutex`）都持有一个 `UnsafeCell`。不经过 `UnsafeCell` 而经 `&` 路径写入是未定义行为。`c.get()` 给出指向载荷的 `*T`，`UnsafeCell(T).raw_get(p)` 从 `*UnsafeCell(T)` 给出同样的指针，`get_mut()` 和 `into_inner()` 不需要不安全代码：
+经 `&` 到达的值是只读的。唯一的例外是 prelude 的 `UnsafeCell(T)`（即 Rust 的 `UnsafeCell<T>`）的载荷。凡是 `self : &Self` 方法会改动自身状态的类型（`Cell`、`RefCell`、`Mutex`、`RwLock`、`OnceLock`）都持有一个 `UnsafeCell`。不经过 `UnsafeCell` 而经 `&` 路径写入是未定义行为。`c.get()` 给出指向载荷的 `*T`，`UnsafeCell(T).raw_get(p)` 从 `*UnsafeCell(T)` 给出同样的指针，`get_mut()` 和 `into_inner()` 不需要不安全代码：
 
 ```yo
 pragma(Pragma.AllowUnsafe);
@@ -294,7 +294,7 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-编译器只凭这一个类型识别内部可变性，无论它位于字段、变体载荷、数组元素还是 `Box` 中。若某类型在自身存储中持有 `UnsafeCell`，它的 `&T` 以调用方的地址传递，因此 `get` 到达的是调用方的单元。`UnsafeCell` 不是 `Sync`，所以持有它的类型只有在为自身的同步声明 `impl(T, Sync())` 后才能跨线程共享。它的载荷不能持有引用（E0909）。
+编译器只凭这一个类型识别内部可变性，无论它位于字段、变体载荷、数组元素还是 `Box` 中。若某类型在自身存储中持有 `UnsafeCell`，它的 `&T` 以调用方的地址传递，因此 `get` 到达的是调用方的单元。`UnsafeCell` 不是 `Sync`，所以持有它的类型只有在为自身的同步声明 `impl(T, Sync())` 后才能跨线程共享。它的载荷不能持有引用（E0909）。`std/sync` 的 `Mutex(T)`、`RwLock(T)` 与 `OnceLock(T)` 也把载荷放在 `UnsafeCell` 中，因此宣称 `Send` 却持有引用的类型同样会经由它被拦住。
 
 ## `// SAFETY:` 注释
 
