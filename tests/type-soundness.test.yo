@@ -1291,10 +1291,12 @@ test("soundness: a `&mut` reference parameter lent both & and &mut to one call i
     _p5_onto_itself_generic :: (fn(xs : &mut ArrayList(i32)) -> unit)(_p5_append_generic(xs, xs));
     ()
   }, "may not overlap another argument rooted at the same value");
+  // The view form overlaps too: `&xs.*.*` carries a `&` loan of `xs` into the
+  // call whose receiver lends it exclusively.
   comptime_expect_error({
-    _p5_onto_itself_method :: (fn(xs : &mut ArrayList(i32)) -> unit)(xs.extend_cloned(xs));
+    _p5_onto_itself_method :: (fn(xs : &mut ArrayList(i32)) -> unit)(xs.extend_from_slice(&xs.*.*));
     ()
-  }, "may not overlap another argument rooted at the same value");
+  }, "carries a `&` loan");
   // Two separate borrows, or two shared lends of one, pass.
   mut(xs) := ArrayList(i32).new();
   xs.push(i32(1));

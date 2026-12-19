@@ -1399,13 +1399,20 @@ test("binary_search_by searches without constructing a T", {
   assert(match(xs.binary_search_by(s => s.len().cmp(usize(2))), .Ok(at) => (at == usize(1)), .Err(_) => false), "found by key");
   assert(match(xs.binary_search_by(s => s.len().cmp(usize(3))), .Ok(_) => false, .Err(at) => (at == usize(2))), "and reports the gap");
 });
-// ===== chunks / windows =====
-_drain_lens :: (fn(generic(I : Type), it : I, where(I <: Iterator(Item := ArrayList(i32)))) -> ArrayList(usize))({
+// ===== chunks / windows on the slice view =====
+// The iterators BORROW the source: `Chunks(T, p)` / `Windows(T, p)` hold
+// `&([T], p)` and `next` lends each piece as a `&[T]` view of it (Rust's
+// `slice::Chunks` / `slice::Windows`, STD_RUST_ALIGNMENT §3.5) — nothing is
+// copied, and binding the iterator freezes the source (a write through the
+// borrowed owner while it lives is E0911). `_chunk_lens` / `_window_lens`
+// drain an iterator and record the piece lengths; `_at` reads one element of
+// a piece (a `[T]` view has no subscript yet; this file is unsafe-capable).
+_chunk_lens :: (fn(s : &[i32], size : usize) -> ArrayList(usize))({
   mut(out) := ArrayList(usize).new();
-  mut(iter) := it;
+  mut(it) := s.chunks(size);
   while(true, {
     match(
-      iter.next(),
+      it.next(),
       .None => {
         break;
       },
@@ -1416,77 +1423,104 @@ _drain_lens :: (fn(generic(I : Type), it : I, where(I <: Iterator(Item := ArrayL
   });
   out
 });
-test("chunks splits into non-overlapping pieces with a short tail", {
-  mut(xs) := ArrayList(i32).new();
-  (mut(i) : i32) = i32(0);
-  while(i < i32(7), i = (i + i32(1)), {
-    xs.push(i);
+_window_lens :: (fn(s : &[i32], size : usize) -> ArrayList(usize))({
+  mut(out) := ArrayList(usize).new();
+  mut(it) := s.windows(size);
+  while(true, {
+    match(
+      it.next(),
+      .None => {
+        break;
+      },
+      .Some(w) => {
+        out.push(w.len());
+      }
+    );
   });
-  lens := _drain_lens(xs.chunks(usize(3)));
+  out
+});
+_at :: (fn(piece : &[i32], i : usize) -> i32)({
+  p := unsafe(__yo_slice_ptr(piece));
+  // SAFETY: callers pass `i` inside the piece.
+  unsafe(__yo_ptr_add(&p, i)).*
+});
+test("chunks splits into non-overlapping pieces with a short tail", {
+  arr := [i32(0), i32(1), i32(2), i32(3), i32(4), i32(5), i32(6)];
+  s := unsize(&arr);
+  lens := _chunk_lens(s, usize(3));
   assert(lens.len() == usize(3), "7 elements in chunks of 3 is three chunks");
   assert(lens(usize(0)) == usize(3), "first chunk is full");
   assert(lens(usize(1)) == usize(3), "second chunk is full");
   assert(lens(usize(2)) == usize(1), "the tail chunk is short");
 });
 test("chunks yields the elements in order", {
-  mut(xs) := ArrayList(i32).new();
-  (mut(i) : i32) = i32(0);
-  while(i < i32(5), i = (i + i32(1)), {
-    xs.push(i);
-  });
-  mut(it) := xs.chunks(usize(2));
-  first := match(it.next(), .Some(c) => c, .None => ArrayList(i32).new());
-  assert(first.len() == usize(2), "first chunk has two elements");
-  assert(first(usize(0)) == i32(0), "starting at the head");
-  assert(first(usize(1)) == i32(1), "in source order");
-  second := match(it.next(), .Some(c) => c, .None => ArrayList(i32).new());
-  assert(second(usize(0)) == i32(2), "the second chunk continues where the first stopped");
-});
-test("a chunk is a COPY — mutating it does not touch the source", {
-  mut(xs) := ArrayList(i32).new();
-  xs.push(i32(1));
-  xs.push(i32(2));
-  mut(it) := xs.clone().chunks(usize(2));
-  c := match(it.next(), .Some(x) => x, .None => ArrayList(i32).new());
-  c(usize(0)) = i32(99);
-  assert(xs(usize(0)) == i32(1), "the source list is unchanged");
-  assert(c(usize(0)) == i32(99), "and the chunk took the write");
+  arr := [i32(0), i32(1), i32(2), i32(3), i32(4)];
+  s := unsize(&arr);
+  mut(it) := s.chunks(usize(2));
+  match(
+    it.next(),
+    .Some(c) => {
+      assert(c.len() == usize(2), "first chunk has two elements");
+      assert(_at(c, usize(0)) == i32(0), "starting at the head");
+      assert(_at(c, usize(1)) == i32(1), "in source order");
+    },
+    .None => assert(false, "the first chunk exists")
+  );
+  match(
+    it.next(),
+    .Some(c) => assert(_at(c, usize(0)) == i32(2), "the second chunk continues where the first stopped"),
+    .None => assert(false, "the second chunk exists")
+  );
 });
 test("chunks larger than the list yield one short chunk", {
-  mut(xs) := ArrayList(i32).new();
-  xs.push(i32(1));
-  xs.push(i32(2));
-  lens := _drain_lens(xs.chunks(usize(10)));
+  arr := [i32(1), i32(2)];
+  s := unsize(&arr);
+  lens := _chunk_lens(s, usize(10));
   assert(lens.len() == usize(1), "one chunk");
   assert(lens(usize(0)) == usize(2), "holding everything");
   empty := ArrayList(i32).new();
-  assert(_drain_lens(empty.chunks(usize(3))).len() == usize(0), "an empty list yields no chunks");
+  assert(_chunk_lens(&empty.*, usize(3)).len() == usize(0), "an empty list yields no chunks");
 });
 test("windows are overlapping and always exactly the requested size", {
-  mut(xs) := ArrayList(i32).new();
-  (mut(i) : i32) = i32(0);
-  while(i < i32(5), i = (i + i32(1)), {
-    xs.push(i);
-  });
-  lens := _drain_lens(xs.clone().windows(usize(3)));
+  arr := [i32(0), i32(1), i32(2), i32(3), i32(4)];
+  s := unsize(&arr);
+  lens := _window_lens(s, usize(3));
   assert(lens.len() == usize(3), "5 elements gives 3 windows of 3");
   assert(lens(usize(0)) == usize(3), "each window is full");
   assert(lens(usize(2)) == usize(3), "including the last");
-  mut(it) := xs.windows(usize(3));
-  w0 := match(it.next(), .Some(w) => w, .None => ArrayList(i32).new());
-  w1 := match(it.next(), .Some(w) => w, .None => ArrayList(i32).new());
-  assert(w0(usize(0)) == i32(0), "the first window starts at the head");
-  assert(w1(usize(0)) == i32(1), "and the next advances by ONE, not by the size");
-  assert(w0(usize(1)) == w1(usize(0)), "so consecutive windows overlap");
+  mut(it) := s.windows(usize(3));
+  match(
+    it.next(),
+    .Some(w0) => match(
+      it.next(),
+      .Some(w1) => {
+        assert(_at(w0, usize(0)) == i32(0), "the first window starts at the head");
+        assert(_at(w1, usize(0)) == i32(1), "and the next advances by ONE, not by the size");
+        assert(_at(w0, usize(1)) == _at(w1, usize(0)), "so consecutive windows overlap");
+      },
+      .None => assert(false, "the second window exists")
+    ),
+    .None => assert(false, "the first window exists")
+  );
 });
 test("windows at or beyond the length", {
-  mut(xs) := ArrayList(i32).new();
-  xs.push(i32(1));
-  xs.push(i32(2));
-  xs.push(i32(3));
-  assert(_drain_lens(xs.clone().windows(usize(3))).len() == usize(1), "a window the size of the list yields exactly one");
-  assert(_drain_lens(xs.clone().windows(usize(4))).len() == usize(0), "a window longer than the list yields none");
-  assert(_drain_lens(xs.windows(usize(1))).len() == usize(3), "windows of one yield one per element");
+  arr := [i32(1), i32(2), i32(3)];
+  s := unsize(&arr);
+  assert(_window_lens(s, usize(3)).len() == usize(1), "a window the size of the list yields exactly one");
+  assert(_window_lens(s, usize(4)).len() == usize(0), "a window longer than the list yields none");
+  assert(_window_lens(s, usize(1)).len() == usize(3), "windows of one yield one per element");
+});
+test("a range of a slice is a view, and chunks walk it", {
+  arr := [i32(0), i32(1), i32(2), i32(3), i32(4)];
+  s := unsize(&arr);
+  w := &s(usize(1) .. usize(4));
+  assert(__yo_slice_len(w) == usize(3), "the half-open range view holds three elements");
+  assert(_at(w, usize(0)) == i32(1), "starting at `start`");
+  assert(_at(w, usize(2)) == i32(3), "ending before `end`");
+  wi := &s(usize(1) ..= usize(3));
+  assert(__yo_slice_len(wi) == usize(3), "the inclusive range view holds three elements");
+  lens := _chunk_lens(w, usize(2));
+  assert((lens(usize(0)) == usize(2)) && (lens(usize(1)) == usize(1)), "chunks of the view walk the view's elements");
 });
 // ===== Explicit allocators (plans/archive/EXPLICIT_ALLOCATORS.md P1) =====
 // A counting allocator: forwards to the global allocator and counts the
@@ -1762,7 +1796,7 @@ test("take moves the element out and leaves the default", {
   assert(s == `ada`, "the element moved out");
   assert((names.len() == usize(2)) && (names(usize(0)) == ``), "the slot holds the default");
 });
-test("extend consumes the other list; extend_cloned keeps it", {
+test("extend consumes the other list; extend_from_slice keeps it", {
   mut(a) := ArrayList(String).new();
   a.push(`a`);
   mut(b) := ArrayList(String).new();
@@ -1772,10 +1806,15 @@ test("extend consumes the other list; extend_cloned keeps it", {
   assert((a.len() == usize(3)) && (a(usize(2)) == `c`), "moved in, in order");
   mut(d) := ArrayList(String).new();
   d.push(`d`);
-  a.extend_cloned(&d);
+  a.extend_from_slice(&d.*);
   assert((a.len() == usize(4)) && (a(usize(3)) == `d`), "cloned in");
   d(usize(0)).push_str("!");
   assert((d.len() == usize(1)) && (a(usize(3)) == `d`), "the source stays and is independent");
+  // A slice source appends the same way (the elements are cloned out of the
+  // view):
+  two := [`x`, `y`];
+  a.extend_from_slice(unsize(&two));
+  assert((a.len() == usize(6)) && (a(usize(4)) == `x`), "a slice source appends clones");
   // A list another handle still shares is copied, not moved: the other
   // handle keeps its elements (lookahead D21, until B8).
   mut(e) := ArrayList(i32).new();
@@ -1797,17 +1836,17 @@ test("extend consumes the other list; extend_cloned keeps it", {
 // its `ref`-root form went with the v0.2.79 parser drop).
 // A clone extends the list with its own elements.
 _AlCell :: struct(xs : ArrayList(String));
-test("extend_cloned of a list field with itself is E0910; a copy appends", {
+test("extend_from_slice of a list field with itself is E0910; a copy appends", {
   comptime_expect_error({
     mut(o) := _AlCell(xs : ArrayList(String).with_capacity(usize(2)));
-    o.xs.extend_cloned(&o.xs)
-  }, "which overlaps it");
+    o.xs.extend_from_slice(&o.xs.*)
+  }, "carries a `&` loan");
   // Full at two, so the first appended element reallocates the buffer.
   mut(o) := _AlCell(xs : ArrayList(String).with_capacity(usize(2)));
   o.xs.push(String.from("a-yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"));
   o.xs.push(String.from("b-yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"));
   t := o.xs.clone();
-  o.xs.extend_cloned(&t);
+  o.xs.extend_from_slice(&t.*);
   assert(o.xs.len() == usize(4), "four elements");
   assert((o.xs(usize(2)) == o.xs(usize(0))) && (o.xs(usize(3)) == o.xs(usize(1))), "the appended half copies the first");
 });

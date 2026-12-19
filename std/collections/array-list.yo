@@ -1900,80 +1900,13 @@ impl(
     clone : (fn(self : &Self) -> Self)(self._clone_placed(self.allocator()))
   )
 );
-/// Iterator over non-overlapping CHUNKS of a list.
-///
-/// Yo has no slice type, so each chunk is a freshly allocated `ArrayList(T)`
-/// COPY rather than a borrowed view — the honest rendering of Rust's `chunks`,
-/// whose item is a `&[T]`. Mutating a yielded chunk does not touch the source.
-/// The iterator owns its source: `chunks` takes the list by value (lookahead
-/// D20), so `xs.clone().chunks(n)` walks a list that is read again later.
-ArrayListChunks :: (fn(comptime(T) : Type) -> comptime(Type))(
-  struct(
-    _src : ArrayList(T),
-    _index : usize,
-    _size : usize
-  )
-);
-impl(
-  generic(T : Type),
-  where(T <: Clone),
-  ArrayListChunks(T),
-  Iterator(
-    Item : ArrayList(T),
-    next : (fn(self : &mut Self) -> Option(ArrayList(T)))({
-      n := self._src.len();
-      cond(
-        (self._index >= n) => Option(ArrayList(T)).None,
-        true => {
-          end := cond(
-            ((self._index + self._size) < n) => (self._index + self._size),
-            true => n
-          );
-          out := self._src.slice_copy(self._index .. end);
-          self._index = end;
-          Option(ArrayList(T)).Some(out)
-        }
-      )
-    })
-  )
-);
-/// Iterator over overlapping WINDOWS of a list — see `ArrayListChunks` for why
-/// each window is a copy.
-ArrayListWindows :: (fn(comptime(T) : Type) -> comptime(Type))(
-  struct(
-    _src : ArrayList(T),
-    _index : usize,
-    _size : usize
-  )
-);
-impl(
-  generic(T : Type),
-  where(T <: Clone),
-  ArrayListWindows(T),
-  Iterator(
-    Item : ArrayList(T),
-    next : (fn(self : &mut Self) -> Option(ArrayList(T)))({
-      n := self._src.len();
-      cond(
-        ((self._index + self._size) > n) => Option(ArrayList(T)).None,
-        true => {
-          out := self._src.slice_copy(self._index .. (self._index + self._size));
-          self._index = (self._index + usize(1));
-          Option(ArrayList(T)).Some(out)
-        }
-      )
-    })
-  )
-);
 export(
   ArrayList,
   ArrayListError,
   ArrayListIntoIter,
   ArrayListRawIter,
   ArrayListIter,
-  ArrayListIterMut,
-  ArrayListChunks,
-  ArrayListWindows
+  ArrayListIterMut
 );
 /// Range slicing on fixed-size arrays returns an OWNED ArrayList copy
 /// (`arr(a..b)` lowers to this — plans/archive/SLICE_REWORK.md).
@@ -2141,28 +2074,6 @@ impl(
       .None => Result(usize, usize).Err(lo)
     )
   }),
-  /// Non-overlapping chunks of `size`, in order — Rust's `chunks`. The final
-  /// chunk is SHORT when the length is not a multiple of `size`.
-  ///
-  /// PANICS on `size == 0`, as Rust does.
-  /// Consumes the list (D20).
-  chunks : (fn(self : Self, size : usize) -> ArrayListChunks(T))({
-    if(size == usize(0), {
-      __yo_panic("ArrayList.chunks: size must be non-zero");
-    });
-    ArrayListChunks(T)(_src : self, _index : usize(0), _size : size)
-  }),
-  /// Overlapping windows of EXACTLY `size`, advancing one element at a time —
-  /// Rust's `windows`. Yields nothing when the list is shorter than `size`.
-  ///
-  /// PANICS on `size == 0`, as Rust does.
-  /// Consumes the list (D20).
-  windows : (fn(self : Self, size : usize) -> ArrayListWindows(T))({
-    if(size == usize(0), {
-      __yo_panic("ArrayList.windows: size must be non-zero");
-    });
-    ArrayListWindows(T)(_src : self, _index : usize(0), _size : size)
-  }),
   /// Sort by a caller-supplied comparison WITHOUT preserving the order of
   /// equal elements (heapsort). Rust's `sort_unstable_by`.
   sort_unstable_by : (fn(self : &mut Self, compare : &mut Impl(FnMut(a : &T, b : &T) -> Ordering)) -> unit)({
@@ -2213,8 +2124,8 @@ impl(
   /// Append every element of `iterable`, consuming it — Rust's
   /// `Vec::extend(iter)`. Takes anything that implements `IntoIterator` over
   /// `T`: a list, a deque, a set's entries, a `BTreeMap`'s. The elements MOVE
-  /// out of the source one by one; `extend_cloned(&other)` appends clones and
-  /// keeps `other`.
+  /// out of the source one by one; `extend_from_slice(&other.*)` appends
+  /// clones of the list's slice view and keeps `other`.
   ///
   /// An ITERATOR is not accepted, only something that yields one (the
   /// blanket `into_iter` on `Iterator` is a method, not an `IntoIterator`
@@ -2325,13 +2236,17 @@ impl(
       self(i) = value.clone();
     });
   }),
-  /// Append a clone of every element of `other`, which is left as it was.
-  /// Each element is cloned in place through `other(i)`.
-  extend_cloned : (fn(self : &mut Self, other : &ArrayList(T)) -> unit)({
+  /// Append a clone of every element of the slice view `s`, which is left as
+  /// it was. Each element is cloned in place through the view (Rust's
+  /// `Vec::extend_from_slice`; replaced `extend_cloned(&ArrayList)`,
+  /// STD_RUST_ALIGNMENT §3.5).
+  extend_from_slice : (fn(self : &mut Self, s : &[T], ensures(self.len() == (old(self.len()) + __yo_slice_len(s)))) -> unit)({
     (mut(i) : usize) = usize(0);
-    n := other.len();
+    n := s.len();
+    p := unsafe(__yo_slice_ptr(s));
     while(i < n, i = (i + usize(1)), {
-      self.push(other(i).clone());
+      // SAFETY: `i < n`, so the element is inside the slice.
+      self.push(unsafe(__yo_ptr_add(&p, i)).*.clone());
     });
   })
 );
@@ -2344,7 +2259,7 @@ impl(
     mut(out) := ArrayList(T).new();
     (mut(i) : usize) = usize(0);
     while(i < self.len(), i = (i + usize(1)), {
-      out.extend_cloned(&self(i));
+      out.extend_from_slice(&self(i).*);
     });
     out
   })
