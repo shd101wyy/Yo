@@ -872,9 +872,10 @@ main :: (fn() -> unit)({
 - Captured borrows are reference bindings: read and write them with `.*`.
 - A borrowing closure is SECOND-CLASS (E0909): bind it, call it, pass it to a plain parameter — never return,
   store, `dyn`, move into a by-value parameter, capture in `io.async`, or name it in a type argument. A `&mut` capture makes it
-  move-only; `&` captures keep it `Copy`. A non-`Copy` by-value capture makes it explicit-copy. Its places
-  are frozen until the binding's scope ends (E0910): wrap the closure and its calls in a `{ …; }` block to
-  use the place afterwards.
+  move-only; `&` captures keep it `Copy`. A non-`Copy` by-value capture makes it explicit-copy. Its borrow
+  captures are ordinary loans of the binding: each lasts from the binding to the closure's last use (its last
+  call), or to the scope end when the capture record's type reaches a user `Drop` (E0911); wrap the closure
+  and its calls in a `{ …; }` block to use the place earlier.
 - `&f` to an `f : &Impl(Fn(...))` parameter lends the closure; to a by-value one it is an error naming `f`
   (a closure argument always moves). Passing a closure bare, `apply(f, 1)`, is legal.
 - A capture list on an `io.async` body is not supported yet.
@@ -924,8 +925,10 @@ slot, is E0913. A closure literal takes the trait of its slot.
   Calling an `FnMut` closure through a `&` capture (`{ r : &f }`) is E0908.
 - An `FnMut` closure's implicit captures are owning moves: an implicit capture of a borrowed place is
   E0901. Spell `{ &p }` / `{ p }` (copies the `&T`) / `{ m : &mut m.* }` (reborrow) / `{ v : p.clone() }`.
-- While a closure's `&` capture of `x` is in scope, every `&mut` lend of `x` is E0910; a `&mut` capture
-  entry, `consume(x)` and a moving implicit capture count as accesses (E0911).
+- While a closure's `&` capture of `x` is live (to the closure's last use), every `&mut` lend of `x` is
+  E0911; a write or move of `x` is E0911 too. A `&mut` capture entry, `consume(x)` and a moving implicit
+  capture count as accesses. A call passing a closure that holds a `&mut` capture beside an argument that
+  reaches the borrowed place is E0910 (call arguments are exclusive).
 - Call it through `mut(f)`, `f : &mut Impl(FnMut(...))`, `(mut(d) : Dyn(FnMut(...)))` or a temporary; an
   unmarked binding or by-value parameter is E0917 (rebind `mut(g) := f;`), `f : &Impl(FnMut(...))` is
   E0908, a call while a borrow of it lives E0911. A literal passed to `&mut Impl(FnMut(...))` needs no
@@ -1307,9 +1310,9 @@ or `spare` is exempt (a safe-mode privilege token). Check with `yo public-safe-r
 
 ## Design-by-contract: `requires` / `ensures` / `invariant` / `ghost`
 
-Backed by the Z3 verifier (`plans/backlog/FORMAL_VERIFICATION.md`). In every mode contracts lower
-to run-time `assert(...)` (`comptime_assert(...)` in comptime fns); `yo verify <path>` discharges them
-(`docs/en-US/FORMAL_VERIFICATION.md`).
+Backed by the Z3 verifier (`plans/backlog/FORMAL_VERIFICATION.md`). Contracts always lower to
+run-time `assert(...)` (`comptime_assert(...)` in comptime fns); `yo check`, `yo compile`, `yo build` and
+`yo verify` discharge them in the modules they prove (`docs/en-US/FORMAL_VERIFICATION.md`).
 
 - **Clauses go in the parameter list in this enforced order**: `generic(...)`, parameters, `where(...)`,
   `requires(...)`, `ensures(...)`, `decreases(...)`, `assumed()`. Out of order is a syntax error ("X appears
@@ -1350,23 +1353,24 @@ while(i < n, {
   value, takes no `requires`/`ensures`/`assumed()`, and its body is one expression with a value on every path
   (`permutation :: logic((fn(a : ArrayList(i32), b : ArrayList(i32)) -> bool)( /* ... */));`).
   `lemma(fn-literal)` is a claim with its proof: it returns `unit` or a labelled ghost value (`-> (k : T)`,
-  bound at a use with `ghost(k := lemma(args));`; in `verify+` a proof resting on an unproven lemma is capped at
+  bound at a use with `ghost(k := lemma(args));`; a proof resting on an unproven lemma is capped at
   `unproven`, and the unproven lemma itself fails the run), carries an `ensures` (and usually a `requires`), and its body ends normally on every path (no `panic`, no early `return`; a `while` needs
   `decreases`); `assumed()` with the body `()` makes it an axiom. Reports name them `logic@<file>:<row>` (a
   recursive one only) and `lemma@<file>:<row>`. `ghost_fn` is no builtin: it is an ordinary unbound name.
 - Erased code (clauses, ghost bindings, `logic` and `lemma` bodies, proof steps) never calls a function with a contract,
   and a clause never calls a lemma (E0928); a law's clauses may call contracted functions, and a law cites a
   lemma in its proof block: `law(fn(..., ensures(q)) -> unit, { lemma(args); })`.
-- Pragmas: `pragma(Pragma.Verify);` is strict: every function of the module must be proved (`ok`), and any
-  other outcome, `assumed()` included, is a compile error; `pragma(Pragma.VerifyOrAssert);` proves and falls
-  back to the run-time assert when the solver budget runs out. What has no run-time assert fails in every mode
-  unless `ok` ("no fallback, no pass", DEFAULT_ON_VERIFICATION D14, D17): a `law`, a `lemma` (an `assumed()` one
-  passes), a recursive `logic` function's termination, an `ensures` that cannot run, a call's obligation for a
-  callee `requires` that cannot run (or a lemma's), an `impl-variance@` obligation, and a coroutine's `yields`
-  or `completes` clause that cannot run (accepted in either verify pragma; an `accepts` that cannot run is
-  E0948). A body the walk cannot enter still fails on such a call. No pragma removes a check: every clause that
-  can run is asserted in every mode, and only `yo compile --proved-checks erase` drops a check whose proof
-  rests on nothing unchecked (default `keep`).
+- No verification pragma exists: `pragma(Pragma.Verify);` and `pragma(Pragma.VerifyOrAssert);` are E0402
+  (`yo fix` deletes the line). Every module a command proves (`check`: each file; `compile`: the entry;
+  `build`: every module of the package; `verify`: its target) is proved in one mode: an unproven, infeasible
+  or solver-error finding keeps its runtime check and passes; `refuted` and `contradictory` fail. What has no
+  run-time assert fails unless `ok` ("no fallback, no pass", DEFAULT_ON_VERIFICATION D14, D17): a `law`, a
+  `lemma` (an `assumed()` one passes), a recursive `logic` function's termination, an `ensures` that cannot
+  run, a call's obligation for a callee `requires` that cannot run (or a lemma's), an `impl-variance@`
+  obligation, and a coroutine's `yields` or `completes` clause that cannot run (an `accepts` that cannot run
+  is E0948). A body the walk cannot enter still fails on such a call (`subset-error`). Proving removes no
+  check: every clause that can run is asserted, and only `yo compile --proved-checks erase` drops a check whose
+  proof rests on nothing unchecked (default `keep`).
 - Refinement aliases live in `std/spec/` (`NonZero`, `Bounded`, `Positive`, …); run-time gates
   (`check_non_zero`, `check_bounded`) construct them from unrefined values.
 

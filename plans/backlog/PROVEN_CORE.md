@@ -1,5 +1,7 @@
 # A proved core for Yo: end-to-end correctness without proving the compiler
 
+> **Amended 2026-12-19 (maintainer; [`PROOF_KERNEL.md`](PROOF_KERNEL.md)):** V4's "`yo verify` with the pinned Z3 stays the only proof path a Yo author uses" is reversed. The path becomes a kernel for Lean 4's theory written in Yo, and "contracts read as Lean propositions over Core" (P3) is that plan's K4. V2 (Lean 4 holds the specification) gains a second use: the kernel checks Lean's own export.
+
 **Status: DECIDED 2026-11-13 — backlog. Nothing here starts before VALUES_BY_DEFAULT
 closes (v0.2.79).** The maintainer set the goal ("Yo should be fully proven: compiler
 correctness proved end to end") and accepted the four verdicts in §1. This is a
@@ -9,7 +11,7 @@ separate lane. It does not displace lane E's phase 4
 This document reverses one recorded non-goal: *semantic preservation*. It leaves every
 other non-goal of [`FORMAL_VERIFICATION.md`](FORMAL_VERIFICATION.md),
 [`SELF_VERIFICATION.md`](SELF_VERIFICATION.md) and
-[`THEOREM_PROVING_NEXT.md`](THEOREM_PROVING_NEXT.md) standing (§9). The amendments it
+[`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md) standing (§9). The amendments it
 makes to those documents are listed in §10. Tree citations are to `origin/develop`
 `0f82f79ee`; measurements were taken with `yo 0.2.77` on 2026-11-13 (no commit touches
 `src/verifier/` or `src/evaluator/builtins/contracts.yo` between that tag and the
@@ -42,7 +44,7 @@ What stays a named premise at the end of the ladder in §6:
   the guards. Lean, GHC and Idris define their surface languages the same way.
 - **The C compiler, the linker, libc and the runtime C templates** (the async state
   machines' I/O runtimes, the parallelism runtime, the allocators).
-- **Z3**, until proof certificates are un-parked ([`THEOREM_PROVING_NEXT.md`](THEOREM_PROVING_NEXT.md) §8).
+- **Z3**, until proof certificates are un-parked ([`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md) §8).
 - **Every `unsafe(...)` body and every `assumed()` contract**, one premise each (§5.2).
 
 The re-derived-numbers rule and the phrase-to-rung table of
@@ -59,7 +61,7 @@ in `README.md` or `docs/` only once P4 is green, with the premise list beside it
   contract states what a Yo program means.
 - **Proving `src/` directly is out of reach.** `src/` is 317k lines. The measured cost
   of interactive proof is 7.5–14 proof lines per source line
-  ([`THEOREM_PROVING_DIRECTION.md`](THEOREM_PROVING_DIRECTION.md), "Fact: interactive
+  ([`THEOREM_PROVING_DIRECTION.md`](../archive/THEOREM_PROVING_DIRECTION.md), "Fact: interactive
   proof is expensive"), which is two to four million lines.
 - **`src/` is not in the provable shape.** On `0f82f79ee` it has 150 `unsafe(` sites in
   37 of 274 files, 591 `RefCell` mentions in 71 files and 382 `io.async` sites in 69
@@ -125,7 +127,7 @@ No (V4). The two layers have different jobs.
 | Shipped with `yo` | yes (Z3 is fetched on demand) | no |
 
 *Judgment:* the evidence that put the verifier on the auto-active path still holds
-([`THEOREM_PROVING_DIRECTION.md`](THEOREM_PROVING_DIRECTION.md) §3: the same
+([`THEOREM_PROVING_DIRECTION.md`](../archive/THEOREM_PROVING_DIRECTION.md) §3: the same
 specifications close at 82.2% in Dafny and 26.8% in Lean for model authors). What
 changes for the verifier is P3: its meaning gets an independent definition to be
 checked against, which it has never had.
@@ -149,7 +151,7 @@ For the programs being compiled (the compiler compiling itself included):
 - **An `unsafe(...)` body is an opaque function in the Lean model.** Its `assumed()`
   contract is its specification and a named premise. This is how every functional
   translation treats foreign and unsafe code. The premise list shrinks when a raw-buffer
-  model lands ([`THEOREM_PROVING_DIRECTION.md`](THEOREM_PROVING_DIRECTION.md) R1).
+  model lands ([`THEOREM_PROVING_DIRECTION.md`](../archive/THEOREM_PROVING_DIRECTION.md) R1).
 - **Concurrency and async are outside the first Core fragments.** The async and
   parallelism runtimes are C templates emitted by codegen
   (`src/codegen/async/`, `src/codegen/parallelism/`), so they are premises in any case.
@@ -177,7 +179,7 @@ shipped in a release bundle, and not needed to build, install or use the compile
   needs no Lean installation. *Judgment:* if a release-grade mode is ever wanted, that
   executable is fetched on demand the way the pinned Z3 is, and the rules already
   recorded for certificate checkers apply to it
-  ([`THEOREM_PROVING_NEXT.md`](THEOREM_PROVING_NEXT.md) §8: a separately versioned
+  ([`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md) §8: a separately versioned
   binary, exact-match pinning, fail closed).
 
 ### 5.4 What does a Yo user do to verify their own program?
@@ -227,7 +229,7 @@ What the author meets today, and which plan owns it:
 | --- | --- |
 | Closures, `RefCell`, `Io` and async are `outside-subset` | [`SELF_VERIFICATION.md`](SELF_VERIFICATION.md) levers L1–L6 |
 | Most std bodies are `assumed()`, so a proof that calls std rests on those contracts | [`POST_VBD_PLAN.md`](POST_VBD_PLAN.md) phase 4, item 1 |
-| Nonlinear arithmetic and un-lemma'd inductive facts come back `unknown` | [`THEOREM_PROVING_DIRECTION.md`](THEOREM_PROVING_DIRECTION.md) §4 |
+| Nonlinear arithmetic and un-lemma'd inductive facts come back `unknown` | [`THEOREM_PROVING_DIRECTION.md`](../archive/THEOREM_PROVING_DIRECTION.md) §4 |
 
 What this plan gives that author is indirect: a green `yo verify` then rests on rules
 proved sound, and on a definition of "contract" that something other than the verifier
@@ -374,9 +376,9 @@ the same audit found them.
 
 - [`SELF_VERIFICATION.md`](SELF_VERIFICATION.md): "What no milestone claims", the
   Non-goals list and D5 now point here. Its ladder and sentences are unchanged.
-- [`THEOREM_PROVING_NEXT.md`](THEOREM_PROVING_NEXT.md): the §8 external-oracle row and
+- [`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md): the §8 external-oracle row and
   the §9 semantic-preservation bullet.
-- [`THEOREM_PROVING_DIRECTION.md`](THEOREM_PROVING_DIRECTION.md): §5 and the
+- [`THEOREM_PROVING_DIRECTION.md`](../archive/THEOREM_PROVING_DIRECTION.md): §5 and the
   "verified-compiler ceiling" row of its do-not-adopt list.
 - [`FORMAL_VERIFICATION.md`](FORMAL_VERIFICATION.md): the "No verified compiler"
   non-goal.

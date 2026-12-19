@@ -1,9 +1,11 @@
 # 形式化验证
 
-Yo 拥有 Dafny/SPARK 传统的编译期验证器：带契约注解的函数（以及在
-verify 模式下**未注解**的函数）会被符号执行，其证明义务由固定版本的
+Yo 拥有 Dafny/SPARK 传统的编译期验证器：带契约注解的函数（以及
+**未注解**的函数）会被符号执行，其证明义务由固定版本的
 [Z3](https://github.com/Z3Prover/z3) SMT 求解器判定。证明会替代运行期
-检查；被驳倒则是带着具体反例的编译错误。
+检查；被驳倒则是带着具体反例的编译错误。`yo check`、`yo compile`、`yo build`
+与 `yo verify` 各自证明它们所指向的模块，没有开关，也没有 pragma
+（[哪些模块被证明](#哪些模块被证明)）。
 
 ```bash
 # 验证一个文件（或目录）—— 任何失败都以非零退出码结束
@@ -42,25 +44,24 @@ safe_div :: (fn(x : i32, y : i32, requires(y != i32(0)), ensures(r == (x / y))) 
 | 函数自己的文件 | 入口处**假设**成立 | 每条退出路径都要**证明** |
 | 任意调用点 | 在调用方路径条件下**证明** | 调用后**假设**成立 |
 
-调用方从不展开被调方的函数体 —— 只读签名。`runtime` 模式文件里的
-函数在验证调用点仍然提供可用的契约；只是它自己的函数体不被验证。
+调用方从不展开被调方的函数体 —— 只读签名。当前命令不证明的模块（std、
+依赖）中的函数，在它所证明的调用点仍然提供可用的契约；只是它自己的函数体
+不被证明。
 
 由 `extern(...)` 或 `c_include(...)` 声明的函数没有函数体，因此不带契约：写在那里的
 `requires`、`ensures`、`decreases` 或 `assumed()` 是 E0947，因为没有任何东西会检查它。
 请在于 `unsafe(...)` 中调用该声明的 Yo 函数上写契约，它的 `ensures` 会在每次返回处被断言。
 
-调用除结果之外可能改变的东西称为它的**框架（frame）**。传给 `&mut`
-参数的实参，以及契约用 `old(...)` 关联的列表实参，会被重新绑定为被调方
-返回后的值。调用方的其余状态只有在被调方的框架受检时才保持不变：
-`logic` 函数或 `lemma`、`assumed()` 契约（作者担保它就是全部事实），或函数体在
-同一次运行中以 `verify` 模式被验证、且不调用任何框架开放的被调方的函数。
-其他被调方 —— `runtime` 或 `verify+` 模式的函数、调用了这类函数的 verify
-模式函数，或位于本次运行目标之外的文件中的 verify 模式函数（`yo compile`
-只验证它的目标）—— 框架是开放的：它可以
-触及调用方持有的任何 `ArrayList`（列表是引用，第二个句柄可以存放在
-`RefCell` 全局变量里），调用之后作用域内的每个列表都只能通过 ensures
-对实参的描述来了解。在契约子句里调用这样的被调方属于子集错误
-（`issues/fixed/2026-10-23-the-call-site-frame-misses-a-list-reached-through-a-refcell-global.md`）。
+调用除结果之外可能改变的东西称为它的**框架（frame）**，调用的框架就是它的
+`&mut` 实参。传给 `&mut` 参数的实参，以及契约用 `old(...)` 关联的列表实参，
+会被重新绑定为被调方返回后的值。调用方拥有或借用的其他值都保持调用前遍历
+已知的内容：值只有一个所有者，没有收到它的被调方无法触及它。绕开这一点的
+途径都在子集之外：被遍历的函数体不读取模块级全局变量，经由闭包或函数值的
+调用不被遍历，`&mut` 实参必须是一个普通名字。不经过 `&mut` 实参到达的值 ——
+单元（cell）的负载、闭包对 `&mut` 的捕获、类型带有 origin 的按值持有者 ——
+不会被重新绑定；只有这些途径都留在子集之外时这才是可靠的；把它们纳入时，
+必须把框架扩展到它们（类型带有 origin 的按值参数，`type_carries_origin`；
+闭包的捕获位置）。
 
 重新绑定描述的是被调方退出时的 `&mut` 实参，所以结果可能保留该借用的调用
 属于子集错误：结果的 origin 写出了这个 `&mut` 参数（`-> Writer(buf)`、
@@ -153,7 +154,7 @@ twice :: (fn(c : &mut i64, requires(c.count() < i64(10)), ensures(c.count() == (
   表达式，没有循环、赋值、`return`、`panic` 和 `unsafe(...)`，不读取模块级
   `mut` 绑定，并且只调用规约可以调用的东西：运算符、字段读取、`logic` 函数、
   列表读取 `len`、`is_empty` 和 `get`、观察者，以及函数体（传递地）通过同一
-  检查、不带契约的函数（E0637，任何模式下都检查）。正是这一点使观察者成为其
+  检查、不带契约的函数（E0637，无论模块是否被证明都检查）。正是这一点使观察者成为其
   receiver 的函数。没有被 trait 的任何子句读取的
   `&Self` 成员不是观察者，其实现不受此限制。
 - **观察者会运行**：读取观察者的子句与其他子句一样在运行时断言，无论调用是
@@ -178,8 +179,9 @@ twice :: (fn(c : &mut i64, requires(c.count() < i64(10)), ensures(c.count() == (
 ### 泛型函数
 
 **泛型**函数的契约在其调用点结算 —— 仍是 Dafny 模块化模型：泛型
-函数体被抽象地验证一次（`T` 是不透明排序，只支持相等；作用在 `T` 上的
-运算符超出该抽象范围），并且每个单态化调用点会针对调用
+函数体被抽象地验证一次（`T` 是只被透传的不透明排序；作用在 `T` 上的
+`==`、`!=` 以及其他运算符都超出该抽象范围，因为实例的 `Eq` 既不必自反（如
+`f64`），也不必只取决于操作数本身（如经由共享的 cell）），并且每个单态化调用点会针对调用
 方路径条件**证明**泛型的 `requires`，并把它的 `ensures` 作为新结果
 项**假设**下来。两处机制支撑这一点：特化会把契约表再键到特化函数
 id 上；调用点会以**具体**实参类型求值签名谓词（在泛型自己的定义
@@ -191,8 +193,8 @@ pick :: (
   fn(generic(T : Type), flag : bool, a : T, b : T, where(T <: Eq(T)), ensures((result == a) || (result == b))) -> (result : T)
 )(if(flag, a, b));
 
-// 调用方自己的后条件只有通过假设的泛型 ensures 才可证明 ——
-// pick 的函数体在其自身任务中被抽象地验证一次（T 是不透明排序）。
+// pick 自己的函数体在运行时检查：它的 ensures 比较两个 T 值。
+// 调用方的后条件通过在 i32 上求值的 pick ensures 得到证明。
 caller :: (fn(ensures((r == i32(1)) || (r == i32(2)))) -> (r : i32))(
   pick(true, i32(1), i32(2))
 );
@@ -236,8 +238,6 @@ deadline_dyn :: (fn(clock : &Dyn(Clock), floor : i64, requires(floor >= i64(0)),
 分隔的谓词；其后可以跟一个只含单个测度的 `decreases(M)`：
 
 ```yo
-pragma(Pragma.Verify);
-
 sum_to :: (
   fn(
     n : i32,
@@ -370,7 +370,7 @@ half_witness :: lemma(
 );
 ```
 
-引理从不运行，因此没有运行时回退。在 `verify+` 中，未证明的函数保留其运行时断言；未证明的引理什么也不留下，所以它在每种模式下都使运行失败，与未证明的 law 相同（[没有后备就不通过](#没有后备就不通过)）。若某个证明的路径上带有本次运行未能证明的引理的 `ensures`，该证明会被降为 `unproven`（"rests on the lemma …"），该函数保留自己的运行时断言；在 `verify` 中运行失败。验证报告以 id 标明每种形式：`fn@<file>:<row>`、`lemma@<file>:<row>`，递归的逻辑函数为 `logic@<file>:<row>`。
+引理从不运行，因此没有运行时回退。未证明的函数保留其运行时断言；未证明的引理什么也不留下，所以它使运行失败，与未证明的 law 相同（[没有后备就不通过](#没有后备就不通过)）。若某个证明的路径上带有本次运行未能证明的引理的 `ensures`，该证明会被降为 `unproven`（"rests on the lemma …"），该函数保留自己的运行时断言。验证报告以 id 标明每种形式：`fn@<file>:<row>`、`lemma@<file>:<row>`，递归的逻辑函数为 `logic@<file>:<row>`。
 
 ### 列表上的序列：`seq_of`
 
@@ -396,7 +396,6 @@ append :: (
 对 `ArrayList` 变量的 `for` 像一个幽灵下标上的 `while` 那样验证。循环体开头的 `invariant(...)` 是这个循环的不变式，其中的 `produced(xs)` 表示目前已消费的元素：`xs` 截到该下标为止，与 Creusot 相同。复制循环无需自己的下标：
 
 ```yo
-pragma(Pragma.Verify);
 { ArrayList } :: import("std/collections/array-list");
 
 copy :: (fn(xs : ArrayList(i32), ensures(seq_of(r) == seq_of(xs))) -> (r : ArrayList(i32)))({
@@ -458,9 +457,9 @@ below :: (
 );
 ```
 
-在任何模式下，该子句都是每个 `yield` 处的断言，`try` 交出的 `.Err` 项处也是；`--proved-checks erase` 只移除已证明的 `ensures` 断言，从不移除 `yields` 断言。断言在交出该项之前运行，所以针对非 `Copy` 项的子句要通过借用读取它：`yields(g, r => match(&r, .Ok(d) => (d.* <= i32(9)), .Err(_) => true))`。该子句在函数体末尾的生成器中检查，函数体在它之前可以有其他语句。没有任何检查会到达的子句是 E0948：位于更大表达式之中的子句（`ensures(A && yields(...))`；应写作 `ensures(A, yields(...))`），无法运行的子句（含 `forall`、`exists` 或 `logic` 调用），以及函数体在其 `gen` 表达式之前就返回的子句。子句在 `old(...)` 之外读取 `&mut` 参数，或读取生成器没有按原样捕获的参数，也是 E0948：`{ n }`、`{ &n }` 和 `{ n : n }` 捕获的是参数 `n`，而名为 `n` 却持有其他值的捕获（`{ n : m }`）不是子句所说的那个参数。
+无论其模块是否被证明，该子句都是每个 `yield` 处的断言，`try` 交出的 `.Err` 项处也是；`--proved-checks erase` 只移除已证明的 `ensures` 断言，从不移除 `yields` 断言。断言在交出该项之前运行，所以针对非 `Copy` 项的子句要通过借用读取它：`yields(g, r => match(&r, .Ok(d) => (d.* <= i32(9)), .Err(_) => true))`。该子句在函数体末尾的生成器中检查，函数体在它之前可以有其他语句。没有任何检查会到达的子句是 E0948：位于更大表达式之中的子句（`ensures(A && yields(...))`；应写作 `ensures(A, yields(...))`），无法运行的子句（含 `forall`、`exists` 或 `logic` 调用），以及函数体在其 `gen` 表达式之前就返回的子句。子句在 `old(...)` 之外读取 `&mut` 参数，或读取生成器没有按原样捕获的参数，也是 E0948：`{ n }`、`{ &n }` 和 `{ n : n }` 捕获的是参数 `n`，而名为 `n` 却持有其他值的捕获（`{ n : m }`）不是子句所说的那个参数。
 
-有验证 pragma 时，验证器在项的两端证明该子句：
+在命令所证明的模块中，验证器在项的两端证明该子句：
 
 - **生产者**在每个 `yield(e)` 处 —— 以及 `try` 交出的每个 `.Err` 项处 —— 欠下 `P[e/v]`，义务名为 `yields#K@row:col`，`K` 是该子句在 `ensures` 中的序号。项是一个声明常量 `__yo_yield_item<n>`，等于 `e`，所以反例会指出它。生成器函数体在函数的状态中遍历：`yield` 不改变验证器的状态，因为生成器借用的位置在它存活期间被冻结，其他代码也触及不到它的局部变量（所以没有 `yield requires`，见 `plans/backlog/GENERATORS.md` §7），生成器中的 `return` 结束生成器，不欠任何义务。`P` 读取的每个参数都是调用开始时的值，也就是消费者绑定给它的值。
 - **消费者**在对该生成器的调用（或持有生成器的名字）之上的 `for(f(args), x => …)` 每次迭代的开头，以及 `next` 的 `.Some(x)` 分支中，假定 `P[x/v]`。对生成器的 `for` 需要一个开头的 `invariant(...)` —— 没有就是 `subset-error` —— 因为每次迭代的项都是新的常量：循环就是对其脱糖后的迭代器应用 havoc 规则，开头有一个隐式的 `break`（生成器可能在任意一项处结束）。`f(args).next()` 是 `Option` 数据类型的一个新值，因此 `.None` 仍然可达。
@@ -493,12 +492,14 @@ exchange :: (
 );
 ```
 
-- 每个子句都是它所属那一步发生处的断言，在任何模式下：`accepts` 在每次恢复进入之处，`yields` 在每个 `yield`
-  之前，`completes` 在每个 `return` 之前、函数体末尾以及失败的 `try` 处。`yo compile --proved-checks erase`
-  只移除已证明的 `ensures` 断言，从不移除这些。
-- 目前没有任何东西证明它们。陈述了子句的函数是 `subset-error`（“`accepts`、`yields` 和 `completes` 在运行时检查”），
-  绝不会是 `ok`；没有子句的 `coro` 体在子集之外，使用者的 `c.resume(a)` 是不透明调用，可能改变 `c` 以及它被出借的内容。
-  协程完成之后，`resume` 是一个永不被擦除的运行时陷阱。
+- 每个子句都是它所属那一步发生处的断言，无论模块是否被证明：`accepts` 在每次恢复进入之处，`yields` 在每个 `yield`
+  之前，`completes` 在每个 `return` 之前、函数体末尾以及失败的 `try` 处。在 `--proved-checks erase` 下，已证明的
+  `yields` 或 `completes` 断言会离开函数体；`accepts` 检查像 `requires` 入口守卫一样保留。
+- 在命令所证明的模块中，验证器遍历 `coro` 函数体（CV-1b）：第一次恢复的实参是新的常量，假定满足每个 `accepts`；
+  每个 `yield(e)` 欠下 `e` 的每个 `yields` 子句以及当前实参的子句，并把下一个实参重新绑定为新的常量；每个 `return`、
+  失败的 `try` 与函数体末尾欠下每个 `completes` 子句。使用者的 `c.resume(a)` 欠下 `a` 的每个 `accepts` 子句
+  （被传给另一次调用的协程欠下任意实参的 `accepts`），其结果从恢复之后起携带状态子句。没有子句的 `coro` 体在子集
+  之外，对函数并未创建的协程的 `resume` 也在子集之外。协程完成之后，`resume` 是一个永不被擦除的运行时陷阱。
 - 这些形式错误是 E0948：子句是更大谓词的一部分、所在函数的函数体不以 `coro` 表达式结尾、位于手写协程上（把契约写在
   `resume` 上），或者读取 `&mut` 实参或自有实参而不用 `old(...)`。
 
@@ -508,11 +509,11 @@ exchange :: (
 
 ### 被擦除的代码可以调用什么
 
-规约与证明从不运行。代码生成会擦除它们，已证明的 `ensures` 也会失去运行时检查。因此它们有自己的调用规则，由求值器在所有模式下检查：
+规约与证明从不运行。代码生成会擦除它们，已证明的 `ensures` 也会失去运行时检查。因此它们有自己的调用规则，由求值器在每个模块中检查：
 
 | 上下文 | 位置 |
 | --- | --- |
-| 规约 | `requires`、`ensures`、`invariant` 或 `decreases` 子句；`logic` 函数体；`ghost(name := e)` 的右侧；verify 模式文件中的 `assert`；law 的子句 |
+| 规约 | `requires`、`ensures`、`invariant` 或 `decreases` 子句；`logic` 函数体；`ghost(name := e)` 的右侧；命令所证明的模块中的 `assert`；law 的子句 |
 | 证明 | 引理体；`ghost(...)` 语句；law 的证明块 |
 
 | 被调方 | 从可执行代码 | 从规约 | 从证明 |
@@ -530,33 +531,33 @@ exchange :: (
 
 std 中 `ArrayList` 的核心操作（`new`、`with_capacity`、`push`、`insert`、`remove`、`swap_remove`、`swap`、`drain`、`assume_init`）带有标记为 `assumed()` 的契约（`get` 与 `pop` 不需要：验证器直接对它们建模）。验证器从不走查这些函数体。它们的契约是受信的：每个调用方的证明都使用它们，而凡是能在运行时检查的子句都会作为断言执行，因此错误的子句会让 std 测试套件中止，而不会悄悄通过。
 
-这是一个决定，而不是等待填补的缺口。证明这些函数体需要一个原始缓冲区模型（容量、已初始化前缀、元素所有权），对已有边界测试的代码而言，这意味着数周的验证器工作。在某个 std 缺陷被追溯到错误的 `assumed()` 子句之前，这些函数体保持受信（`issues/fixed/verified-unsafe-std-needs-a-raw-buffer-model.md`）。在带严格 pragma（`pragma(Pragma.Verify);`）的模块中，`assumed` 结果算失败，因为该 pragma 声明模块里的每个函数都已证明。所以 `std/collections/array-list.yo` 与 `hash-map.yo` 带的是 `pragma(Pragma.VerifyOrAssert);`：导入它们的程序在两种 pragma 下得到的运行时检查相同。
+这是一个决定，而不是等待填补的缺口。证明这些函数体需要一个原始缓冲区模型（容量、已初始化前缀、元素所有权），对已有边界测试的代码而言，这意味着数周的验证器工作。在某个 std 缺陷被追溯到错误的 `assumed()` 子句之前，这些函数体保持受信（`issues/fixed/verified-unsafe-std-needs-a-raw-buffer-model.md`）。
 
 ### 证明依赖什么
 
-没有任何东西证明 `assumed()` 契约，而一个任何输入都无法满足的契约，会让调用它之后的每个义务都"得证"。因此验证器向求解器提出两类可满足性问题，并报告每个证明用到了什么：
+调用方的证明假定被调方的 `ensures` 成立，而一次运行只证明其中一部分被调方：`assumed()` 契约是受信的；验证无法进入其函数体的有契约函数是 `runtime-checked`（其子句在每个返回处断言）；被调方可能以 `unproven` 结束；依赖（包括 std）中的函数从不由其使用方证明。一个任何输入都无法满足的契约，会让调用它之后的每个义务都"得证"。因此对于本次运行未证明的每个契约，验证器向求解器提出两类可满足性问题，并报告每个证明用到了什么：
 
-- **契约探测。** 对每个 `assumed()` 函数，一次查询询问：是否存在满足其 `requires` 与参数精化的输入，同时存在满足其 `ensures` 的结果。如果不存在，该函数的结果为 `contradictory`，在所有模式下都是失败。
-- **调用探测。** 每次调用 `assumed()` 函数之后，一次查询询问：加上被调方的 `ensures` 后，调用方的路径是否仍然可满足。如果不可满足、而调用之前可满足，说明该契约与调用方已知的事实矛盾。这条路径上证明的每个义务其实什么都没证明：它的判定为 `infeasible`，所在函数的结果为 `infeasible`，`verify+` 会保留其运行时断言。如果路径在调用之前就已不可满足，那是死代码，探测给出 `dead-path`，不导致任何失败。
-- **`ok` 依赖什么。** `ok` 行会列出其证明用到的 `assumed()` 契约：出现在已证明义务路径上的那些，以及（经由同一次运行中验证的每个被调方）该被调方的证明所用到的那些。
+- **契约探测。** 对本次运行未证明的每个有契约函数，一次查询询问：是否存在满足其 `requires` 与参数精化的输入，同时存在满足其 `ensures` 的结果。如果不存在，该函数的结果为 `contradictory`，这是失败。
+- **调用探测。** 每次调用一个未以 `ok` 结束的被调方之后，一次查询询问：加上被调方的 `ensures` 后，调用方的路径是否仍然可满足。如果不可满足、而调用之前可满足，说明该契约与调用方已知的事实矛盾。这条路径上证明的每个义务其实什么都没证明：它的判定为 `infeasible`，所在函数的结果为 `infeasible`，该函数保留其运行时断言。如果路径在调用之前就已不可满足，那是死代码，探测给出 `dead-path`，不导致任何失败。调用以 `ok` 结束的被调方不需要探测：它的 `ensures` 已被证明。
+- **`ok` 依赖什么。** `ok` 行会列出其证明用到的 `assumed()` 契约（`rests on assumed: …`）以及本次运行未证明的契约（`rests on run-time checked: …`）：出现在已证明义务路径上的那些，以及（经由同一次运行中已证明的每个被调方）该被调方的证明所用到的那些。
 
 ```yo
-pragma(Pragma.Verify);
-
 oracle :: (fn(x : i32, ensures(r > x, r < x), assumed()) -> (r : i32))(x);
 
 bad :: (fn(x : i32, ensures(r == i32(42))) -> (r : i32))(oracle(x));
 ```
 
 ```text
-  contradictory  fn@main.yo:2 [verify] — the assumed() contract is unsatisfiable: no input meets its requires while a result meets its ensures, so every proof that uses it is void
-  infeasible  fn@main.yo:4 [verify]
-    fn@main.yo:4/ensures#0: INFEASIBLE  proved only because the assumed() contract of fn@main.yo:2 makes the path infeasible
-    fn@main.yo:4/feasible@5:58: INFEASIBLE after the call to fn@main.yo:2: its assumed() ensures contradict the facts the path held before the call
-    rests on assumed: fn@main.yo:2
+  contradictory  fn@main.yo:0 [verify+] — its contract is unsatisfiable: no input meets its requires while a result meets its ensures, so every proof that uses it is void
+  infeasible  fn@main.yo:2 [verify+]
+    fn@main.yo:2/ensures#0: INFEASIBLE  proved only because the unproved contract of fn@main.yo:0 makes the path infeasible
+    fn@main.yo:2/feasible@3:58: INFEASIBLE after the call to fn@main.yo:0: its unproved ensures contradict the facts the path held before the call
+    rests on assumed: fn@main.yo:0
 ```
 
-若契约可满足（只有 `ensures(r > x)`），`oracle` 报告为 `assumed … ; contract satisfiable`，而一个在 `ensures(r > x)` 下返回 `oracle(x)` 的调用方报告为 `ok … — 1 obligation(s) proved; rests on assumed: fn@main.yo:2`。
+若契约可满足（只有 `ensures(r > x)`），`oracle` 报告为 `assumed … ; contract satisfiable`，而一个在 `ensures(r > x)` 下返回 `oracle(x)` 的调用方报告为 `ok … — 1 obligation(s) proved; rests on assumed: fn@main.yo:0`。
+
+不用 `assumed()` 也一样：给 `oracle` 一个验证无法进入的函数体（对区间的 `for`），矛盾的契约会以同样方式被找出；而可满足的契约让 `oracle` 成为 `runtime-checked`，其调用方报告为 `ok … ; rests on run-time checked: fn@main.yo:0`。
 
 ### 精化类型 —— `refine(T, p)`
 
@@ -612,60 +613,104 @@ SMT 调用（汇总中计入 `folded`，绝不算作查询）。折叠是保守�
 符号化。
 
 **编辑器集成。** LSP 在悬停时展示函数的契约 —— requires/ensures 子句、
-返回值标签、`logic` 或 `lemma`（仅规格）标记，以及文件的验证模式。验证运行
+返回值标签，以及 `logic` 或 `lemma`（仅规格）标记。验证运行
 驳倒义务时，反例以普通诊断的形式呈现；逐函数的判定属于
 `yo verify --explain` 查询，而非悬停计算（那需要求解器）。
 
-## 模式
+## 哪些模块被证明
 
-| 模式 | 选择方式 | 行为 |
+一个模块要么被当前命令证明，要么不被证明。由一条规则决定，没有 pragma（只有一个
+整条命令的退出开关 `yo compile --no-verify`，见下文）：
+
+| 命令 | 证明 |
+| --- | --- |
+| `yo check <file\|dir>` | 它检查的每个文件 |
+| `yo compile <entry>` | 它的入口文件 |
+| `yo build` | 它所构建的包的每个模块：包根（最近的 `yo.toml` 所在目录）下的每个模块，不含 std、依赖，以及位于自带 `yo.toml` 的嵌套包中的模块 |
+| `yo verify <path>` | 它所指向的内容 |
+
+没有任何命令证明的模块（std、依赖、目标之外被导入的模块）不由其使用方证明：
+它的契约是使用方的假设，并作为断言运行。
+
+`yo compile --no-verify` 是唯一的退出开关：它不把任何东西记录为验证目标，
+因此什么也不证明，所有契约保留其运行期断言。测试运行器（`yo test`）对每批
+编译都传入它，因为运行器检查的是运行期行为；`check`、`build` 与 `verify` 没有
+这样的开关。
+
+测试文件（`*.test.yo`）是被运行的，而不是被证明的：在 `check`、`compile` 与
+`build` 下只证明其中的 `law`、`lemma` 与 `logic` 定义，其 `test(...)` 函数体与
+辅助函数照常运行。`yo verify <file>` 则证明它所指向的文件中的一切。
+
+每个被证明的函数以一个结果结束，而仅凭结果就决定运行是否通过：
+
+| 结果 | 含义 | 通过？ |
 | --- | --- | --- |
-| `runtime`（默认） | 无 pragma | 契约降级为运行期 `assert(...)` —— 现状行为 |
-| `verify`（严格） | `pragma(Pragma.Verify);` | 模块中每个函数都必须是 `ok`，否则 `check`、`compile`、`build` 与 `verify` 都失败：被驳倒、未证明、`assumed`、子集之外的函数体等都算失败（[严格 pragma](#严格-pragma不会悄悄变绿的门禁)） |
-| `verify+` | `pragma(Pragma.VerifyOrAssert);` | 尽力证明；预算耗尽时回退到运行期断言；`assumed` 与子集之外的无契约函数体通过；没有运行期断言的东西未被证明即失败（[没有后备就不通过](#没有后备就不通过)） |
+| `ok` | 每个义务都已证明 | 是 |
+| `runtime-checked` | 带契约、但验证器进不了函数体（在可验证子集之外）的函数：每条子句都在运行期断言，通过它完成证明的调用方会注明 `rests on run-time checked: <id>` | 是 |
+| `assumed` | `assumed()` 契约：受信，函数体从不走查 | 是 |
+| `outside-subset` | 没有契约、验证器进不了函数体的函数：它什么也没承诺 | 是 |
+| `unproven` | 求解器回答 `unknown`：预算耗尽，或缺少目标所需的事实 | 是：运行期检查保留 |
+| `infeasible` | 证明之所以成立，只是因为某个本次运行未证明的契约与调用点的事实矛盾（§证明依赖什么） | 是：运行期检查保留 |
+| `solver-error` | 求解器无法运行或返回错误 | 是：运行期检查保留 |
+| `contradictory` | 没有任何输入能满足的契约 | 否 |
+| `refuted` | 求解器找到了反例 | 否 |
+| `subset-error` | 函数欠下运行期无人检查的证明，而验证器进不了它的函数体（`cannot verify: <construct>`） | 否 |
+| `load-error` | 模块加载时函数体没有通过类型检查（`the body did not load`）：无论有没有契约，都没有任何东西运行它 | 否 |
 
-没有哪种模式会移除运行期检查。每种模式都在入口断言每条 `requires`，在每个出口
-断言每条 `ensures`；验证器已证明的检查只有在构建以 `--proved-checks erase`
+`unproven`、`infeasible` 或 `solver-error` 函数的报告行后面跟着
+`(not proved: the runtime check stays)`。没有运行期检查的东西除非是 `ok`
+否则失败：`law`、`lemma`、递归 `logic` 函数的终止性、trait 变型义务，以及
+无法运行的子句（[没有后备就不通过](#没有后备就不通过)）；带 `assumed()` 的
+引理是例外，因为它受信。无契约函数中被驳倒的自动义务保留其守卫并通过
+（[自动义务](#自动义务aorte)）。
+
+证明不会移除任何运行期检查。无论是否已证明，每条 `requires` 都在入口断言，
+每条 `ensures` 都在每个出口断言；验证器已证明的检查只有在构建以 `--proved-checks erase`
 要求时才会离开二进制（[由证明移除的检查](#由证明移除的检查--proved-checks)）。
 即便如此 `requires` 也保留入口检查，因为验证器看不到的调用方（子集之外、导出符号的
 外部调用方、经函数值的调用）什么也证明不了。
 
-无法在运行期执行的子句在任何模式下都只用于证明，不会变成断言：含量词、
+无法在运行期执行的子句只用于证明，不会变成断言：含量词、
 `==>` 或 std/spec 幽灵集合（`seq_*`、`seq_of`、`ms_*`、`set_*`、`str_bytes`）、
 `distinct`，或调用 `logic` 函数的子句。`logic` 函数与 `lemma` 从不运行，因此
 也不会向其中插入任何断言。
 
 ### 没有后备就不通过
 
-`verify+` 的含义是“已证明或在运行期检查”，绝不是两者都不。没有运行期检查可以
-回退的证明必须成功，在每种证明该模块的模式下都如此，包括 `verify+`：
+被证明模块中的每个声明要么已证明，要么在运行期检查，绝不是两者都不。没有
+运行期检查可以回退的证明必须成功：
 
 - `law` 与 `lemma`，它们从不运行；
 - 递归 `logic` 函数的终止性（`decreases`），它同样从不运行；
+- 每个写出的 `decreases` 度量，无论属于递归函数还是循环：运行期没有任何东西检查
+  终止性，因此未被证明的度量，或含有度量而走查进不了的函数体，都会失败；
 - 无法在运行期执行的 `ensures` 子句（见上文）：没有为它插入任何断言；
 - 调用对被调函数 `requires` 所欠的义务，当被调函数入口处没有任何东西检查该子句时：
   该子句无法运行，或被调函数是 `lemma`；
 - impl 的契约相对其 trait 契约的变型（`impl-variance@` 报告）：没有任何运行期检查
   比较二者；
 - 协程中无法运行的 `yields` 或 `completes` 子句：它的各个位置上没有插入检查。这样的
-  子句只在验证器证明的模块中被接受；在其他地方它是 E0948，而无法运行的 `accepts`
+  子句只在命令所证明的模块中被接受，且验证器未在每个位置证明它时该命令失败；在没有任何
+  命令证明的模块（`yo test` 下的测试文件、依赖）中，它是 E0948，正如无法运行的 `accepts`
   子句在任何地方都是 E0948。
 
-它们不是 `ok` 时（`unproven`、`infeasible`、`solver-error`，或走查进不了的函数体）
-都会使运行失败。走查进不了的函数体同样欠它其中各个调用的义务：其中对 `requires`
+它们不是 `ok` 时（`unproven`、`infeasible`、`solver-error`，或走查进不了的函数体，
+即 `subset-error`）都会使运行失败。走查进不了的函数体同样欠它其中各个调用的义务：其中对 `requires`
 没有任何检查的被调函数的调用会使该函数失败，正如无法运行的 `ensures` 那样。
 无法运行的 `ensures` 只有在它就是未被证明的那条子句时才失败：
 未证明的子句可以运行的函数保留该子句的断言并通过，附带说明
-`(verify+ fallback: the runtime assert stays)`；对 `requires` 可以运行的被调函数的
+`(not proved: the runtime check stays)`；对 `requires` 可以运行的被调函数的
 未证明调用保留被调函数的入口断言。报告会给出原因：
 `(no run-time fallback: a lemma never runs, so it fails unless proved)`，JSON 条目
-带有 `"no_fallback"`（`law`、`variance`、`lemma`、`logic`、`ensures#N`、
+带有 `"no_fallback"`（`law`、`variance`、`lemma`、`logic`、`decreases`、`ensures#N`、
 `yields#N`、`completes#N`，或对位于 `row:col` 的调用为 `requires#N@row:col`）。
 带 `assumed()` 的引理（公理）是唯一的例外：它被信任，并计为 `assumed`。
 
-这条规则约束有求解器的运行。没有求解器时什么也不证明，`verify+` 模块的 `check`、
-`compile` 与 `build` 以说明这一点的那一行通过；CI 传入的 `--require-solver` 则让这样的
-运行失败。
+这条规则约束有求解器的运行。没有求解器时什么也不证明，`check`、`compile` 与
+`build` 以说明这一点的那一行通过（[求解器](#求解器)）；没有求解器的 `yo build`
+不证明任何东西，并保留全部运行期检查。`--require-solver` 则让这样的运行失败：
+CI 只把它传给两个规约基线门禁命令——`check ./std`（verify 任务）与
+`check ./src`（spec-src 任务）。
 
 运行期的 `ensures` 在每个出口上检查：函数体的值，以及每个离开该函数的
 `return(...)`（嵌套的函数或闭包字面量中的 `return` 离开的是那个字面量，
@@ -683,10 +728,6 @@ SMT 调用（汇总中计入 `folded`，绝不算作查询）。折叠是保守�
 使用它的函数以同样方式证明。在 `--proved-checks erase` 下，只有当某条 `ensures`
 子句在每个出口上的义务都得到证明时，它的断言才会被省去。
 
-`yo verify <路径>` 以 `verify+` 运行没有验证 pragma 的文件。文件自身的
-pragma 总是优先，因此没有任何调用方式能让模块变严格或变宽松。模式效果只作用于被验证的文件 —— 被导入的文件
-（标准库、`std/`）保持原有运行期行为不变。
-
 ## 只有一种退出
 
 函数只通过它自己的 `return` 离开，`try(...)` 也是一种：它的失败分支是写在该函数
@@ -698,8 +739,6 @@ pragma 总是优先，因此没有任何调用方式能让模块变严格或变�
 契约可以说明一次失败意味着什么，而错误的恢复会被反例驳倒，而不是逃出证明：
 
 ```yo
-pragma(Pragma.Verify);
-
 Odd :: enum(Odd);
 derive(Odd, Copy, Clone);
 
@@ -741,8 +780,6 @@ quarter :: (
 是另一半：关于代码的断言，写在实现碰不到的文件里。
 
 ```yo
-pragma(Pragma.Verify);
-
 { abs_value } :: import("./math.yo");
 
 // 法则：在契约限定的定义域内，绝对值加倍后仍非负。
@@ -797,8 +834,8 @@ same_members :: law(fn(
 法则以自己的 `law@<文件>:<行>:<列>` 标识报告，因此同一行上的两条法则不会混淆：
 
 ```
-  ok       law@spec/math_laws.yo:8:21 [verify] — 3 obligation(s) proved
-  refuted  law@spec/math_laws.yo:16:19 [verify]
+  ok       law@spec/math_laws.yo:8:21 [verify+] — 3 obligation(s) proved
+  refuted  law@spec/math_laws.yo:16:19 [verify+]
     law@spec/math_laws.yo:16:19/ensures#0: REFUTED  counter-example: x = #x0000000000000000
 ```
 
@@ -809,86 +846,73 @@ same_members :: law(fn(
 子集错误）：
 
 1. 把法则放在 `spec/`，由决定软件必须做什么的人来写。实现不得修改它们。
-2. 在其中每个文件里写上 `pragma(Pragma.Verify);`，并用 `yo verify ./spec`
-   作为门禁：在严格 pragma 下，运行不会因为某个契约被 `assumed()` 掉而通过。
+2. 用 `yo verify ./spec` 作为门禁：法则除非得到证明否则失败，所以运行不会在
+   无人讨还的声明上通过（[用于法则的门禁](#用于法则的门禁yo-verify-spec)）。
 3. 如果你的托管平台支持，把 `spec/` 加入 CODEOWNERS。
 
 没有任何东西会运行法则，所以它没有可退回的运行时断言：不是 `ok` 的法则
-（`unproven`、`infeasible`、`solver-error`）在每种求证模式下都失败，`verify+` 也不例外。
+（`unproven`、`infeasible`、`solver-error`）会使运行失败。
 
-在运行时模式（没有 verify pragma）下，法则是被接受的空标记，因此规约文本永远
-不会破坏普通构建。注意由此带来的后果：法则的谓词只在验证下做名字解析，所以
-引用了不存在的东西的法则由 `yo verify` 发现，而不是 `yo check`。
+在当前命令不证明的模块（依赖、目标之外被导入的模块）中，法则是被接受的空标记，
+因此别的包的规约文本永远不会破坏其使用方的构建。注意由此带来的后果：法则的谓词
+只在其模块被证明时才做名字解析，所以引用了不存在的东西的法则由证明其文件的命令
+（对它运行的 `yo check`、`yo build` 或 `yo verify`）发现，而不是由使用方发现。
 
-## 严格 pragma：不会悄悄变绿的门禁
+## 用于法则的门禁：`yo verify ./spec`
 
-在 `verify+` 模块中，函数报告 `assumed`（契约已声明，函数体从未被走查）
-或 `outside-subset`（它没有承诺任何东西，走查也进不去）时仍然通过。对于
-渐进式采用验证，这是对的；但作为门禁就错了：改代码的智能体可以加上
-`assumed()`、删掉 `ensures`，或者把函数体推出子集，而运行依旧全绿，没有
-任何信号。
-
-`pragma(Pragma.Verify);` 就是门禁。它声明所在模块的每个函数都已证明，因此在
-带它的模块中，除 `ok` 以外的每种结果都会让 `check`、`compile`、`build` 与
-`verify` 同样失败。pragma 写在源码里，所以没有任何调用方式能让模块变严格或
-变宽松，而新加入却没写它的文件也不是严格的：
+函数报告 `runtime-checked`、`assumed` 或 `outside-subset` 时仍然通过
+（[哪些模块被证明](#哪些模块被证明)）。对于渐进式采用验证，这是对的；但这也意味着
+绿色的退出码说明不了覆盖情况：改代码的智能体可以加上 `assumed()`、删掉
+`ensures`，或者把函数体推出子集，而运行依旧全绿。法则不会这样变绿：它不能是
+`assumed()`，也没有任何东西运行它，所以它除非得到证明否则失败。用下面的命令
+为 `spec/` 法则目录把关：
 
 ```bash
-yo verify ./spec          # spec/ 中的每个文件都带 pragma(Pragma.Verify);
+yo verify ./spec
 ```
 
-结果名的取值为 `ok`、`assumed`、`outside-subset`、`unproven`、`infeasible`、
-`contradictory`、`refuted`、`solver-error`、`subset-error`：
+绿色的运行意味着其中每个声明都已讨还。目标中根本没有函数时（路径拼错、文件中
+没有函数），运行同样以退出码 1 结束。若每个函数都是 `outside-subset`、`assumed`
+或空洞的，运行以退出码 0 结束（宽松默认保留运行期检查），因此请改看汇总里的
+`covered` 计数，以及在包有基线文件时看 `unspecified` 计数。
 
-| 结果 | 含义 | `verify+` 模块 | 严格模块 |
-| --- | --- | --- | --- |
-| `ok` | 每个义务都已证明 | 通过 | 通过 |
-| `assumed` | 声明了契约，函数体从未被走查 | 通过 | 失败 |
-| `outside-subset` | 没有承诺任何东西，走查也进不了函数体 | 通过 | 失败 |
-| `unproven` | 求解器回答 `unknown`：预算耗尽，或缺少目标所需的事实 | 通过（运行时断言） | 失败 |
-| `infeasible` | 某个证明之所以成立，只是因为某个 `assumed()` 契约与调用处的事实矛盾（§证明依赖什么） | 通过（运行时断言） | 失败 |
-| `contradictory` | 任何输入都无法满足的 `assumed()` 契约 | 失败 | 失败 |
-| `refuted` | 求解器找到了反例 | 失败 | 失败 |
-| `solver-error` | 求解器无法运行，或回答了错误 | 通过（运行时断言） | 失败 |
-| `subset-error` | 有契约的函数体用到了子集之外的构造（`cannot verify: <构造>`） | 通过（运行时断言） | 失败 |
-
-`law`、`lemma`、递归 `logic` 函数、trait 变型报告，以及欠下运行期无人检查的证明却未证明它的函数（无法运行的 `ensures`、`yields` 或 `completes` 子句，无法运行的被调函数 `requires`），在每个模块中都按严格一栏处理：它们没有可保留的运行时断言（[没有后备就不通过](#没有后备就不通过)）。带 `assumed()` 的引理通过。
+### 阅读报告
 
 `vacuous`（空洞）不是一种结果。它标记的是一个完全没有产生任何义务的 `ok`
 函数：没有 `ensures`，没有 `assert`，也没有除数、移位或下标守卫。什么都没证明，
 因为什么都没问。报告行写作 `ok … — no obligations`，JSON 条目带有
-`"vacuous": true`，它在每个模块中都通过。请留意汇总行里的
-`(N of the ok vacuous; M of T functions covered)` 计数（`covered` 即 `ok` 且非 vacuous）。
-
-什么都没有覆盖的运行不算通过。目标集合中没有任何可验证的函数（路径拼错、文件中
-没有函数）时，`yo verify` 以退出码 1 结束。若运行验证了
-严格模块中的函数，而它们全都是 vacuous 的 `ok`，即声称已证明的模块什么都没证明，
-同样以退出码 1 结束。已证明的函数中夹带一个 vacuous 函数仍然通过。
+`"vacuous": true`，它照常通过。请留意汇总行里的
+`(N of the ok vacuous; M of T functions covered, K inside the subset)` 计数（`covered` 即 `ok` 且非 vacuous）。
 
 对于自身没有契约、函数体里也没有任何验证器要检查之物的函数（`outside-subset`
 函数，或完全没有义务的 `ok`），`yo check` 和 `yo compile` 不打印任何行（验证器
 没能证明的守卫不算“没有东西”，仍会报告）。`yo verify` 会在文本报告和
 `--format json` 中列出每个函数。
 
-每次运行都会以一行汇总结尾 —— 九种结果的计数（包含 0，便于 grep）、其中
-有多少 `ok` 是**空洞的**（完全没有讨还任何义务）、`trivial`、`unprobed` 与
-`restated` 子句的数量、求解器查询数与缓存
+每次运行都会以一行汇总结尾 —— 十种结果的计数（包含 0，便于 grep）、其中
+有多少 `ok` 是**空洞的**（完全没有讨还任何义务）、`unspecified` 函数与基线中的
+函数（§书面规约）、`trivial`、`unprobed` 与 `restated` 子句的数量、`transparent`、
+`by trait` 与 `observers` 的计数、为被驳倒的定义域保留的守卫数、求解器查询数与缓存
 命中率、经常量折叠讨还（不经求解器）的义务数、可满足性探测发出的查询数，
 以及墙上时间：
 
 ```
-verify: 2 ok, 1 assumed, 0 outside-subset, 0 unproven, 0 infeasible, 0 contradictory, 0 refuted, 0 solver-error, 0 subset-error (1 of the ok vacuous; 1 of 3 functions covered; 0 trivial, 0 unprobed, 1 restated) — 3 queries, 2 cached (66%), 1 folded, 2 probe queries (1 cached), 46 ms
+verify: 2 ok, 0 runtime-checked, 1 assumed, 0 outside-subset, 0 unproven, 0 infeasible, 0 contradictory, 0 refuted, 0 solver-error, 0 subset-error, 0 load-error (1 of the ok vacuous; 1 of 3 functions covered, 2 inside the subset; 0 unspecified, 0 in the baseline: 0 debt, 0 waived; 0 trivial, 0 unprobed, 1 restated; 0 transparent, 0 by trait, 0 observers; 0 guards kept) — 3 queries, 2 cached (66%), 1 folded, 2 probe queries (1 cached), 46 ms
 ```
 
 `--format json` 在 `summary` 对象中给出同样的数字：
 
 ```json
-"summary": { "total": 3, "ok": 2, "assumed": 1, "outside-subset": 0,
-             "unproven": 0, "infeasible": 0, "contradictory": 0,
-             "refuted": 0, "solver-error": 0, "subset-error": 0,
-             "vacuous": 1, "covered": 1, "trivial": 0, "unprobed": 0,
-             "restated": 1, "queries": 3, "cached": 2, "folded": 1,
-             "probe_queries": 2, "probe_cached": 1, "elapsed_ms": 46 }
+"summary": { "total": 3, "ok": 2, "runtime-checked": 0, "assumed": 1,
+             "outside-subset": 0, "unproven": 0, "infeasible": 0,
+             "contradictory": 0, "refuted": 0, "solver-error": 0,
+             "subset-error": 0, "load-error": 0, "vacuous": 1, "covered": 1, "inside_subset": 2,
+             "trivial": 0,
+             "unprobed": 0, "restated": 1, "unspecified": 0,
+             "baseline_debt": 0, "baseline_waived": 0, "transparent": 0,
+             "by_trait": 0, "observers": 0, "guarded": 0, "queries": 3,
+             "cached": 2, "folded": 1, "probe_queries": 2,
+             "probe_cached": 1, "elapsed_ms": 46 }
 ```
 
 每个函数条目（`functions[]`）携带 `fn_id`、`mode`、`outcome`、
@@ -906,7 +930,7 @@ verify: 2 ok, 1 assumed, 0 outside-subset, 0 unproven, 0 infeasible, 0 contradic
 失败才可见：
 
 ```
-  ok  fn@src/my_spec.yo:12 [verify]
+  ok  fn@src/my_spec.yo:12 [verify+]
     fn@src/my_spec.yo:12/refine#1: PROVED (folded)
       goal: (not (= (_ bv5 32) (_ bv0 32)))
 ```
@@ -925,17 +949,37 @@ verify: 2 ok, 1 assumed, 0 outside-subset, 0 unproven, 0 infeasible, 0 contradic
   该函数则是 `contradictory`。
 
 平凡子句是一条警告，打印在函数那一行之下（`warning: ensures#0 (holds for any body):
-a trivial ensures claims nothing about the function`）；在带严格 pragma 的模块中，它会让
-该函数失败，即使函数是 `ok`。这些探测使用小预算、从不升级预算，其缓存键不含函数体，
+a trivial ensures claims nothing about the function`）。只有在包带有
+`spec-baseline.tsv` 而该文件没有列出该函数时（§书面规约），它才会让该函数失败，即使
+函数是 `ok`。这些探测使用小预算、从不升级预算，其缓存键不含函数体，
 所以只有修改契约才会重新求解。
 
 另有两个计数会被报告，但从不导致失败：`unprobed`，即探测无法编码的子句（它提及了子集
 之外的值，例如浮点数）；`restated`，即形如 `r == e`、而 `e` 正是函数体按原样产出的
 表达式的子句。复述的子句不算平凡，但它没有说出读函数体的人不知道的任何东西。
 
+### 书面规约
+
+每个有函数体的函数都有规约，方式有四种：
+
+- **契约：** 至少一条不平凡的 `ensures` 子句，并由求解器证明或在每个返回处断言；
+- **定义：** 它没有契约，且调用方的证明可以把函数体当作其含义来读（`transparent`：函数体在子集之内，没有循环、没有 panic，也不改变参数）；
+- **trait：** trait 的 `impl` 成员或 trait 的默认实现继承 trait 的契约（观察者的函数体按其定义检查，E0637）；
+- **规约本身：** `logic` 函数、`lemma`、`law`。
+
+以下函数不欠规约：测试文件中的函数、`main`、闭包或在函数体内绑定的函数、没有值可陈述的函数（结果为 `unit`、`Result(unit, E)` 或 `Option(unit)`，且没有 `&mut` 参数），以及结果是挂起的函数（future、生成器、协程）。其余函数都是 `unspecified`（未给出规约），泛型函数也不例外：它的契约以其约束陈述一次，写在定义上。每份报告的 JSON 带有函数的 `name`、`module` 与 `spec_class`，汇总统计 `unspecified`、`transparent`、`by trait` 与 `observers`。
+
+**基线文件。** 在 `yo.toml` 旁（std 则在 std 根目录）有 `spec-baseline.tsv` 的包受此规则约束：一个 `unspecified` 函数或带平凡子句的函数，若文件中没有一行列出它，`check`、`compile`、`build` 与 `verify` 都失败。每个函数一行，`<module>⇥<name>[⇥<reason>]`：相对于包根的模块路径、函数的限定名（`f`、`Type.method`），以及豁免的理由；没有理由的行是待还的债务。名字为 `*` 的行覆盖该模块的每个函数，以 `/` 结尾的模块覆盖该目录下的每个模块，所以一行就能豁免一个测试夹具目录。`yo verify <path> --write-baseline` 依据一次运行写出该文件，并保留其中已有的理由与 `*` 行。该文件只能缩短。
+
+```text
+src/parser.yo	Parser.peek
+src/token.yo	is_operator_char	a byte classifier: the table is its spec
+tests/	*	test programs and verifier fixtures: each states only what its test needs
+```
+
 ## 自动义务（AoRTE）
 
-在 verify 模式下，验证器会对每个函数证明**契约没有要求**的东西：
+在命令所证明的模块中，验证器会对每个函数证明**契约没有要求**的东西：
 
 - 每个 `/` 与 `%`：除数非零；
 - 每个 `<<`/`>>`：移位量不超过操作数位宽。
@@ -944,13 +988,22 @@ a trivial ensures claims nothing about the function`）；在带严格 pragma �
 抓住经典的越界/除零类错误：
 
 ```yo
-// 没有任何契约 —— 依然是编译期错误：y = 0 时除以零。
+// 没有契约，依然有发现：y = 0 时除以零。
 divide_bugged :: (fn(x : i32, y : i32) -> (r : i32))(x / y);
 ```
 
+没有契约（没有 `requires`、没有 `ensures`、没有精化参数；`decreases` 是义务而不是契约）的函数不会因此失败："某个调用方可能传入坏值"不是该函数的缺陷。它的运行期守卫保留，报告给出位置、反例，以及能让求解器证明掉该守卫的 `requires`：
+
+```text
+  ok       fn@src/math.yo:7 [verify+] — 0 obligation(s) proved; 1 guard(s) kept for a refuted domain
+    fn@src/math.yo:7/divisor-nonzero@8:56: REFUTED  counter-example: y = #x00000000 (guard kept at run time; state the domain with requires(y != i32(0)))
 ```
-refuted  fn@src/math.yo:8 [verify]
-    fn@src/math.yo:8/divisor-nonzero: REFUTED  counter-example: y = #x00000000
+
+函数只要写了任何契约，就已说明调用方可以传入什么，因此其中被驳倒的自动义务会失败。给 `divide_bugged` 加上 `requires(x > i32(0))`，同一义务就被驳倒：
+
+```text
+  refuted  fn@src/math.yo:7 [verify+]
+    fn@src/math.yo:7/divisor-nonzero@8:78: REFUTED  counter-example: x = #x00000001, y = #x00000000
 ```
 
 ### 由证明移除的检查：`--proved-checks`
@@ -958,7 +1011,7 @@ refuted  fn@src/math.yo:8 [verify]
 安全模式会给每个定长数组下标、整数除法和移位加上运行期守卫，每条能在运行期执行的
 契约子句也都会被断言。默认（`yo compile --proved-checks keep`）它们全部保留，无论
 是否已证明：一个已被验证器证明却仍然触发的检查，就是在运行期发现的验证器缺陷。
-`yo compile --proved-checks erase` 在 `verify` 或 `verify+` 入口文件中移除证明已经
+`yo compile --proved-checks erase` 在入口文件（`yo compile` 所证明的模块）中移除证明已经
 覆盖的检查：已证明的守卫直接生成为裸运算，已证明的 `ensures` 子句去掉其断言。编译会
 报告 `verify: N guard(s) elided (proved safe)` 与
 `verify: N ensures assert(s) erased (proved)`。两种检查由同一条规则决定。只有同时
@@ -990,9 +1043,10 @@ refuted  fn@src/math.yo:8 [verify]
 
 ## 可验证子集（当前状态）
 
-验证定义在一个随阶段增长的 Yo 子集上；使用了子集外构造的函数会得到
-精确的 `cannot verify: <构造>` 错误（在 `verify+` 下则回退到运行期
-断言）。
+验证定义在一个随阶段增长的 Yo 子集上；使用了子集外构造的函数，若契约可以运行
+则是 `runtime-checked`（每条子句都在运行期断言），若什么也没承诺则是
+`outside-subset`，若欠下运行期无人检查的证明则是带有精确
+`cannot verify: <构造>` 消息的 `subset-error`。
 
 | 构造 | 状态 |
 | --- | --- |
@@ -1005,23 +1059,23 @@ refuted  fn@src/math.yo:8 [verify]
 | `decreases(M)` —— 循环语句变体 + 递归度量 | ✅ 已支持（V4） |
 | `cond` 分支内赋值（phi 合并）；`continue` 作为循环体最后一条语句 | ✅ 已支持（V4.1） |
 | `break`（退出路径析取）；任意位置的 `continue`（在位点处证明）；`while(true, ...)` | ✅ 已支持（V4.2） |
-| 提前 `return(v)`：一个出口，以 `v` 作为结果满足 `ensures`（§模式）；按含义遍历的函数体（内联的 `logic` 函数、细化谓词、规格透明的被调方）中的 `return` 在子集之外 | ✅ 已支持 |
+| 提前 `return(v)`：一个出口，以 `v` 作为结果满足 `ensures`（§哪些模块被证明）；按含义遍历的函数体（内联的 `logic` 函数、细化谓词、规格透明的被调方）中的 `return` 在子集之外 | ✅ 已支持 |
 | `Box(Dyn(...))` 值（`AnyError`）：不透明，可以传递、被 `match` 绕过，但从不被读取或比较；`dyn(Box.new(e))` 在检查 `e` 之后构造一个 | ✅ 已支持 |
 | 对 `ArrayList` 变量的 `for(xs, …)` 或 `for(&xs, …)`，可选的开头 `invariant(...)` 中可用 `produced(xs)`（§可验证的 `for` 循环）；对生成器调用的 `for`，需要开头的 `invariant(...)`（§生成器的项：`yields`）；`for(&mut xs, …)` 以及对区间、映射和其他迭代器的 `for` | ✅ 已支持（R2、G15b）；其余在 `plans/backlog/VERIFIED_FOR_LOOPS.md` 落地前是子集错误 |
 | 契约中的 `forall`/`exists`/`==>`（仅限幽灵上下文；SMT 量词，MBQI 实例化） | ✅ 已支持（V5） |
 | 生成器上的 `yields(g, v => P)`（§生成器的项） | ✅ 已支持（G15b） |
-| 协程上的 `accepts`、`yields`、`completes`（§协程的步骤） | 运行时断言；`yo verify` 把该函数报告为 `subset-error`，绝不会是 `ok` |
+| 协程上的 `accepts`、`yields`、`completes`（§协程的步骤） | ✅ 已支持（CV-1b）：函数体子句已证明，每次恢复处欠 `accepts` |
 | `&mut` 参数 —— 可重赋值的双态绑定（`old(v)` 读入口快照） | ✅ 已支持（V5） |
 | `std/spec` 幽灵集合 —— Seq（`seq_unit`/`seq_append`/`seq_len`/`seq_nth`，SMT `Seq`）、Multiset（`ms_single`/`ms_add`/`ms_count`，元素→计数 `Array`）、Set（`set_single`/`set_add`/`set_contains`，成员 `Array`）、`str_bytes`（字符串内容即 `Seq(u8)`） | ✅ 已支持（V5） |
 | 定长 `Array(T, N)` 值 —— `a(i)` 读取（`select`）、`a(i) = v` 下标写（经 `store` 的 SSA 重绑定）、`index-in-bounds` AoRTE 义务，以及 `ms_of(a)`（数组元素折叠为幽灵 Multiset —— `permutation` 规格的原料） | ✅ 已支持（V5 任务 6） |
-| 元素为整数/布尔的 `ArrayList(T)` 值 —— 建模为幽灵二元组（contents, len）：`xs.len()`、`xs.is_empty()`、在 `index-in-bounds`（`i < xs.len()`）义务下的 `xs(i)` 读取、列表类型的参数与被调方返回值，因此 `requires(i < xs.len())` 与 `ensures(r.len() == (a.len() + b.len()))` 可模块化结算（ATS/DML 的长度索引列表）。通过 std 的 `assumed()` 契约建模变更（`new`/`with_capacity` 保证 `len() == 0`；`push`/`insert`/`remove`/`swap_remove`/`swap`/`drain` 把 `len()` 与 `old(len())` 关联起来；从不提及 `old(self)` 的契约即承诺列表不变）：方法调用把接收者重绑定为一个新的列表项，其与旧项的关系就是被调方的 `ensures`；该 `ensures` 里的 `old(...)` 读调用前状态；对 `push` 的循环把接收者纳入 havoc 集 —— 于是 `concat` 的函数体能证明 `r.len() == (a.len() + b.len())`。调用可能改变哪些实参由契约中的 `old(<param>)` 与 `&mut` 参数推断，框架开放的被调方（见上文 §模块化）可能改变作用域内的每个列表（`issues/questions/modifies-clause-for-callee-side-effects.md`）。`xs.get(i).copied()`（或 `.cloned()`）是全定义的读取（越界为 `None`，界内为 `Some(select)`，无义务）；`xs.pop()` 在非空时返回 `Some(末元素)` 并把接收者重绑定为长度减一，为空时返回 `None` 且不变；二者都是该调用自身的 `Option(T)` 数据类型。模型把每个名字当作独立的列表，因此只要还有第二个名字可能指向同一个列表，变更列表的函数体就是子集错误：从 `ArrayList(T).new()`/`with_capacity(n)` 以外的表达式绑定的列表类型局部变量，或与被变更参数同列表类型的另一个参数，除非 requires 为这对参数写明了 `distinct`（`issues/fixed/verifier-list-model-ignores-aliasing.md`，§两个列表）。带契约的泛型函数被抽象验证：其类型参数是只支持相等与透传的未解释排序。带 `decreases` 的 `logic` 函数可以递归：它成为由带触发器的公理定义的未解释函数，其自身任务证明度量递减（R2 第 1 片）。`lemma` 被归纳证明，并通过 `ghost(lemma(...))` 使用（§引理）。列表相等是外延的，`seq_of(xs)` 给出以列表为载体的 Seq（§列表上的序列）。在 `a ==> b` 中，以及循环不变式靠后的合取项中，遍历 `b`（或靠后的合取项）时产生的义务只在 `a`（前面的合取项）成立处才需证明。嵌套列表仍在子集之外 | ✅ 已支持（R1 第 1–3 片、R2） |
+| 元素为整数/布尔的 `ArrayList(T)` 值 —— 建模为幽灵二元组（contents, len）：`xs.len()`、`xs.is_empty()`、在 `index-in-bounds`（`i < xs.len()`）义务下的 `xs(i)` 读取、列表类型的参数与被调方返回值，因此 `requires(i < xs.len())` 与 `ensures(r.len() == (a.len() + b.len()))` 可模块化结算（ATS/DML 的长度索引列表）。通过 std 的 `assumed()` 契约建模变更（`new`/`with_capacity` 保证 `len() == 0`；`push`/`insert`/`remove`/`swap_remove`/`swap`/`drain` 把 `len()` 与 `old(len())` 关联起来；从不提及 `old(self)` 的契约即承诺列表不变）：方法调用把接收者重绑定为一个新的列表项，其与旧项的关系就是被调方的 `ensures`；该 `ensures` 里的 `old(...)` 读调用前状态；对 `push` 的循环把接收者纳入 havoc 集 —— 于是 `concat` 的函数体能证明 `r.len() == (a.len() + b.len())`。调用可能改变哪些实参由契约中的 `old(<param>)` 与 `&mut` 参数推断，其他东西都不会改变（见上文 §模块化中的框架）。`xs.get(i).copied()`（或 `.cloned()`）是全定义的读取（越界为 `None`，界内为 `Some(select)`，无义务）；`xs.pop()` 在非空时返回 `Some(末元素)` 并把接收者重绑定为长度减一，为空时返回 `None` 且不变；二者都是该调用自身的 `Option(T)` 数据类型。模型把每个名字当作独立的列表，因此只要还有第二个名字可能指向同一个列表，变更列表的函数体就是子集错误：从 `ArrayList(T).new()`/`with_capacity(n)` 以外的表达式绑定的列表类型局部变量，或与被变更参数同列表类型的另一个参数，除非 requires 为这对参数写明了 `distinct`（`issues/fixed/verifier-list-model-ignores-aliasing.md`，§两个列表）。带契约的泛型函数被抽象验证：其类型参数是只支持透传的未解释排序。带 `decreases` 的 `logic` 函数可以递归：它成为由带触发器的公理定义的未解释函数，其自身任务证明度量递减（R2 第 1 片）。`lemma` 被归纳证明，并通过 `ghost(lemma(...))` 使用（§引理）。列表相等是外延的，`seq_of(xs)` 给出以列表为载体的 Seq（§列表上的序列）。在 `a ==> b` 中，以及循环不变式靠后的合取项中，遍历 `b`（或靠后的合取项）时产生的义务只在 `a`（前面的合取项）成立处才需证明。嵌套列表仍在子集之外 | ✅ 已支持（R1 第 1–3 片、R2） |
 | `str` 与 `String` 值及其引用 —— 列表模型的字节二元组（contents, len）：`s.len()`、`s.is_empty()`、在 `index-in-bounds`（`i < s.len()`）义务下的字节读取 `s.byte_at(i)`、`s(i)` 或 `s.as_bytes()(i)`、按字节比较的 `==` 与 `!=`、`a + b`（两者的字节相接，其 `len()` 为两者之和）、字面量（解码转义后的字节），以及 `s.as_str()`、`s.clone()`、`String.from(s)` 与 `&s.*`（同样的字节）。因此 `requires(s == "match")` 推出 `s.len() == 5`，`(a.clone() + b.clone()).len()` 能证明 `ensures(r == (a.len() + b.len()))`。`<` 等排序运算符，以及上述之外的方法（除非方法带有契约）都在子集之外 | ✅ 已支持（L1） |
 | Ghost 代码（`ghost`、`logic` 与 `lemma` 擦除） | ✅ 已支持（V5 任务 3） |
 | Trait 方法契约 —— 无契约 impl 方法的**继承** + **可变性**义务（`trait.requires ⇒ impl.requires` 逆变、`impl.ensures ⇒ trait.ensures` 协变，合成为 `impl-variance@…` 任务） | ✅ 已支持（V6 任务 1） |
 | trait 子句中的观察者（§观察者）：被子句读取、不带契约的 `&Self` 成员在具体 receiver 上的含义是它的函数体，经由约束或 `Dyn` 时是 receiver 的未解释函数；每个实现都是只（传递地）调用规约可以调用的函数的单个表达式（E0637） | ✅ 已支持（LH-2） |
 | 带契约的**泛型**函数在调用点 —— 每个单态化调用点结算 `requires` 并假设 `ensures`（泛型函数体本身在其自身任务中被抽象地验证一次） | ✅ 已支持（V6 任务 2） |
 | 互递归 —— 函数组每个成员都带 `decreases(M)`；组内调用证明被调方测度在实参上递减（函数组由调用图推导） | ✅ 已支持（V6 任务 4） |
-| 泛型函数体的抽象验证：类型参数是未解释排序（相等与透传），对约束中带契约成员的调用、以及对 `&Dyn(Tr)` 上成员的调用，即该 trait 的契约（§泛型函数） | ✅ 已支持（GCM-4） |
+| 泛型函数体的抽象验证：类型参数是未解释排序（透传），对约束中带契约成员的调用、以及对 `&Dyn(Tr)` 上成员的调用，即该 trait 的契约（§泛型函数） | ✅ 已支持（GCM-4） |
 | trait 约束公理（约束陈述的、不经成员调用的定律）、`Refine` | V6 |
 | `object`/堆、字符串修改（`push_str`、`push_byte` 等）、浮点、效应、`unsafe`、FFI | 子集之外 |
 
@@ -1103,14 +1157,14 @@ havoc 状态（每个被赋值名都换成全新无约束常量）上假设
 文件或产物各一行：
 
 ```text
-verify: no Z3 solver found — verify+ contracts keep their runtime asserts, so nothing is proved. Run 'yo verify <file>' once to fetch Z3 5.1.0, or point YO_Z3_PATH at one.
+verify: no Z3 solver found — contracts keep their runtime asserts, so nothing is proved. Run 'yo verify <file>' once to fetch Z3 5.1.0, or point YO_Z3_PATH at one.
 ```
 
-此时 `verify+` 模块保留全部运行期检查，构建通过。`verify` 模块同样保留运行期
-检查，但它声明每个函数都已证明，没有求解器就无从检查这一声明，所以
-`yo compile` 与 `yo build` 失败。`--require-solver`
-（`check`、`compile`、`build` 均支持）或 `YO_REQUIRE_SOLVER=1` 让这一行在任何
-模式下都成为错误，使 CI 证明的就是发布的。求解器是否运行、运行的是哪一个，
+此时每个契约都保留其运行期断言，命令通过；没有求解器的 `yo build` 不证明任何
+东西。`--require-solver`（`check`、`compile`、`build` 均支持）或
+`YO_REQUIRE_SOLVER=1` 让这一行成为错误：CI 只把它传给两个证明门禁 `check ./std`
+与 `check ./src`，而其树内构建的 `yo build`（stage 1、stage 2、fixpoint）在没有
+求解器时运行，不证明任何东西。求解器是否运行、运行的是哪一个，
 是每个 `yo build` 产物缓存戳的一部分：没有求解器时构建的产物，在安装求解器后会
 重新构建。判定结果按义务缓存在项目内，位于
 `<project>/yo-out/verify-cache/e<EPOCH>/<key>.json`（以查询内容、求解器二进制自身的
@@ -1140,11 +1194,9 @@ verify: no Z3 solver found — verify+ contracts keep their runtime asserts, so 
 `UNPROVEN  unknown: rlimit exhausted (…)` 结束时，就调高 `--rlimit`；预算是缓存键的一部分，因此重新
 运行会再次询问求解器。
 
-在 `Pragma.VerifyOrAssert` 下，自动义务只得到这一预算的二十五分之一（默认为
-200000），且不重试。自动义务是指运行时守卫的义务（`index-in-bounds`、
+自动义务只得到这一预算的二十五分之一（默认为 200000），且不重试。自动义务是指运行时守卫的义务（`index-in-bounds`、
 `divisor-nonzero`、`shift-in-width`、溢出义务）或调用处的 `refine#N`，且所在函数
 没有写 `requires`、`ensures` 或精化参数。求解器对它放弃时，守卫保留。
-`Pragma.Verify` 为每个义务保留完整预算与重试，因为在那里 `unknown` 会使构建失败。
 
 ```bash
 yo verify ./src --solver-path /usr/bin/z3 --rlimit 20000000
@@ -1166,7 +1218,7 @@ yo verify ./src --solver-path /usr/bin/z3 --rlimit 20000000
 | `UNPROVEN  unknown: wall-clock timeout (…)` | 机器负载过高：重新运行即可（该结果没有缓存）；总是超时的目标需要拆小断言 |
 | 代码没错，法则或调用方却证不出 | 被调用者的 `ensures` 比断言所需的弱：加强契约 |
 | `ok … — no obligations` | 空洞：补上你本想写的 `ensures` |
-| `cannot verify: <构造>` | 函数体在子集之外：重构它，或改用 `verify+` 退回运行时断言 |
+| `cannot verify: <构造>` | 函数体在子集之外，且它所欠的东西没有运行期检查：重构函数体，或把声明写成可以运行的子句（函数随之成为 `runtime-checked`） |
 
 ## 试一试
 
@@ -1177,8 +1229,7 @@ yo verify ./src --solver-path /usr/bin/z3 --rlimit 20000000
 yo verify ./tests/spec/verify-straight-line.test.yo
 ```
 
-要让证明成为项目构建的一部分、而不是靠人记得去跑的命令，在 `build.yo` 里声明
-一个验证步骤 —— 见 [BUILD_SYSTEM.md § 验证步骤](BUILD_SYSTEM.md#验证步骤)。
-`yo check` 会对自身 pragma 声明为 verify/verify+ 模式的入口文件就地求证 ——
-被反驳的义务会带着反例让 check 失败，而在带严格 pragma 的模块中，除 `ok`
-以外的每种结果都会让它失败。构建步骤才是项目级开关。
+`yo check` 证明它检查的每个文件，`yo build` 证明它所构建的包的每个模块
+（[哪些模块被证明](#哪些模块被证明)）：被驳倒的义务会带着反例让它们失败。要把
+`yo verify` 作为构建 DAG 的一个步骤在某个源码根上运行，在 `build.yo` 里声明一个
+验证步骤 —— 见 [BUILD_SYSTEM.md § 验证步骤](BUILD_SYSTEM.md#验证步骤)。

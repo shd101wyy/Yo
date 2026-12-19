@@ -136,7 +136,7 @@ pragma(Pragma.AllowUnsafe);
 { add_comptime_var } :: import("../../env.yo");
 { LocalBorrowInfo, local_borrows_live_at, local_borrow_place_of, source_expr_end_byte, source_span_from_anchor, attach_temp_variable_to_expr, is_yield_origin_root, projection_call_mode_of, capture_borrow_origin } :: import("../utils.yo");
 { register_type_trait, resolve_assoc_type_for_target } :: import("../trait-checking.yo");
-{ contract_reject_not_ghost_context, contract_assert_call, contract_hoist_old, contract_synth_atom, contract_rename_names_fresh, contract_typed_binding, contract_is_step_clause, step_clause_checked_at_sites, ensures_is_runtime_checkable, resolve_verify_mode } :: import("./contracts.yo");
+{ contract_reject_not_ghost_context, contract_assert_call, contract_hoist_old, contract_synth_atom, contract_rename_names_fresh, contract_typed_binding, contract_is_step_clause, step_clause_checked_at_sites, ensures_is_runtime_checkable, resolve_verify_mode, verify_proves_bodies_in } :: import("./contracts.yo");
 { consume_argument_for_parameter } :: import("../calls/helper.yo");
 { _resolve_some_types_deep } :: import("../types/function.yo");
 { register_negative_impl, get_trait_key } :: import("../values/impl.yo");
@@ -5073,21 +5073,18 @@ splice_yields_checks :: (
   .Ok(_rebuilt_tail(body, &tail, &closure, &new_body, &snapshots))
 });
 /// COROUTINES CV-1b: a coroutine's `yields` or `completes` clause whose
-/// predicate cannot run (`coro_step_clause_cannot_run`), in a module the
-/// verifier proves (`verify` or `verify+`): it has no site check, and the
-/// verifier proves it at its sites or the build fails (DEFAULT_ON_
-/// VERIFICATION D17, "no fallback, no pass"). Anywhere else nothing would
-/// prove it, so it stays E0948.
+/// predicate cannot run (`coro_step_clause_cannot_run`) is proved instead of
+/// checked at its sites only in a module the verifier proves whole
+/// (`resolve_verify_mode` is `verify+` and `verify_proves_bodies_in`, which
+/// excludes a test file under `check`/`compile`/`build` and `yo test`, D14).
+/// Anywhere else it is E0948 (DEFAULT_ON_VERIFICATION D17, "no fallback, no
+/// pass").
 _proof_only_clause :: (fn(cl : &AstExpr, is_coro : bool, table : &ExprInfoTable) -> bool)({
-  if(!is_coro, {
+  if(!is_coro || !coro_step_clause_cannot_run(cl, table), {
     return(false);
   });
   tok := ast_expr_token(cl);
-  mode := resolve_verify_mode(&tok.*.module_path.*);
-  if((mode != "verify") && (mode != "verify+"), {
-    return(false);
-  });
-  coro_step_clause_cannot_run(cl, table)
+  (resolve_verify_mode(&tok.*.module_path.*) == "verify+") && verify_proves_bodies_in(&tok.*.module_path.*)
 });
 /// A coroutine's `yields` or `completes` clause whose predicate cannot run
 /// (a quantifier, `ghost(...)`, a `logic` call). An `accepts` clause is the

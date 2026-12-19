@@ -427,23 +427,28 @@ exchange :: (
 
 main :: (fn() -> unit)({
   mut(c) := exchange();
-  match(c.resume(i64(5)), .Yielded(v) => assert(v == i64(10), "5 doubled"), .Complete(_) => assert(false, "not done"));
-  match(c.resume(i64(7)), .Yielded(_) => assert(false, "done"), .Complete(r) => assert(r == i64(12), "5 + 7"));
+  match(c.resume(i64(5)), .Yielded(v) => assert(v == i64(10), "5 doubled"), .Complete(r) => assert(r >= i64(5), "completed at once"));
+  match(c.resume(i64(7)), .Yielded(v) => assert(v == i64(14), "7 doubled"), .Complete(r) => assert(r >= i64(7), "at least the argument"));
 });
 export(main);
 ```
 
-- **它们在任何模式下都会运行。** 每个子句都像 `ensures` 一样，是其位置上的断言，违反时程序会停止。
-  `yo compile --proved-checks erase` 只移除已证明的 `ensures` 断言，从不移除这些。
-- **验证器目前不证明它们。** 陈述了其中之一的函数会被 `yo verify` 报告为 `subset-error`，绝不会是 `ok`；
-  使用者的 `c.resume(a)` 是不透明调用，可能改变 `c` 以及它被出借的内容。
+- **它们会运行。** 每个子句都像 `ensures` 一样，是其位置上的断言，违反时程序会停止。在
+  `yo compile --proved-checks erase` 下，已证明的 `yields` 或 `completes` 断言会离开函数体；`accepts`
+  检查像 `requires` 入口守卫一样保留。
+- **验证器会证明它们**（CV-1b）：函数体在每个 `yield` 处欠 `yields`，在每个出口欠 `completes`，协程的参数被假定满足
+  `accepts`，每次 `c.resume(a)` 欠 `a` 的 `accepts` 并假定其分支看到的子句。陈述了子句的函数在证明成功时为 `ok`；
+  无法运行的 `yields` 或 `completes` 子句只在命令所证明的模块中被接受，且验证器未在每个位置证明它时该命令失败（D17）；
+  在其他地方它是 E0948。没有子句的 `coro` 体，以及对函数并未创建的
+  协程的 `resume`，仍在子集之外。
 - **读取实参。** 子句读取它所针对的那次恢复的实参。`&mut` 实参，以及函数体接过去的自有实参，要通过
   `old(...)` 读取，它在恢复进入时取一次：`old(buf.len())`。子句直接读取函数体按原样捕获的参数（`{ limit }`），
   其他参数只能通过 `old(...)` 读取。
 - **形式。** 子句是更大谓词的一部分、指明的不是带标签的结果、所在函数的函数体不以 `coro` 表达式结尾、
-  读取了不该读的内容、或者无法作为检查运行，都是 E0948。无法运行的 `yields` 或 `completes` 子句在验证器
-  证明的模块（任一 verify pragma）中是例外：没有任何位置检查它，验证器未在每个位置证明它则构建失败
-  （DEFAULT_ON_VERIFICATION D17）。无法运行的 `accepts` 子句在任何地方都是 E0948。手写协程（带
+  读取了不该读的内容、或者无法作为检查运行，都是 E0948。无法运行的 `yields` 或 `completes` 子句在
+  命令所证明的模块中是例外：没有任何位置检查它，验证器未在每个位置证明它则该命令失败
+  （DEFAULT_ON_VERIFICATION D17）。在没有任何命令证明的模块（`yo test` 下的测试文件、依赖）中，
+  它是 E0948；无法运行的 `accepts` 子句在任何地方都是 E0948。手写协程（带
   `Coroutine` impl 的结构体）上的子句也是 E0948：它的契约写在 `resume` 上。
 
 ## 选择哪种写法

@@ -19,7 +19,6 @@
 } :: import("../../src/module-manager.yo");
 { clear_module_cache } :: import("../../src/evaluator/module-loader.yo");
 {
-  set_verify_mode_override,
   set_verify_target_paths,
   take_verify_tasks
 } :: import("../../src/evaluator/builtins/contracts.yo");
@@ -47,7 +46,6 @@ _load_reports :: (
   targets.push(rel_path.clone());
   targets.push(mm_resolve_entry_abs(rel_path.clone(), std_path.clone()));
   _ := take_verify_tasks();
-  set_verify_mode_override(Option(String).None);
   set_verify_target_paths(&targets);
   clear_module_cache();
   mm_preload_prelude(std_path.clone(), true, io).expect("verifier_ghost: unexpected throw");
@@ -78,7 +76,6 @@ _load_error :: (fn(rel_path : &String, io : Io) -> String)({
   targets.push(rel_path.clone());
   targets.push(mm_resolve_entry_abs(rel_path.clone(), std_path.clone()));
   _ := take_verify_tasks();
-  set_verify_mode_override(Option(String).None);
   set_verify_target_paths(&targets);
   clear_module_cache();
   mm_preload_prelude(std_path.clone(), true, io).expect("verifier_ghost: unexpected throw");
@@ -174,7 +171,10 @@ test("reading a ghost binding from ordinary code is a LOUD gate (solver-free)", 
   reports := _load_reports(String.from("./tests/spec/fixtures/negative/ghost-escape.yo"), io, false);
   assert(reports.len() == usize(1), `one function, got ${reports.len().to_string()}: [${_reports_dump(&reports)}]`);
   rp := _first(&reports);
-  assert(rp.outcome == "subset-error", `leaky is gated, got: [${_reports_dump(&reports)}]`);
+  // Nothing runs a body that did not type-check: `load-error`, which fails
+  // the run (Q14 of S6a).
+  assert(rp.outcome == "load-error", `leaky is gated, got: [${_reports_dump(&reports)}]`);
+  assert(verify_report_is_failure(&rp), "a body that did not load fails the run");
   assert(
     rp.subset_construct.contains(String.from("ghost")),
     `the report names the ghost escape, got: ${rp.subset_construct}`
@@ -326,7 +326,7 @@ test("an uncontracted function that calls a contracted one is not spec-transpare
     rp := reports.get(i).cloned().unwrap();
     if(rp.subset_construct.contains(String.from("it calls 'spin', which has a contract")), {
       found = true;
-      assert(rp.outcome == "subset-error", `wrong must not prove through wrap, got: [${_reports_dump(&reports)}]`);
+      assert(rp.outcome == "runtime-checked", `wrong must not prove through wrap; its contract is asserted at run time, got: [${_reports_dump(&reports)}]`);
     });
     i = (i + usize(1));
   });
@@ -483,7 +483,7 @@ test("an uncontracted function that can panic is not spec-transparent", {
     rp := reports.get(i).cloned().unwrap();
     if(rp.subset_construct.contains(String.from("its body can panic")), {
       found = true;
-      assert(rp.outcome == "subset-error", `wrong must not prove through first_pos, got: [${_reports_dump(&reports)}]`);
+      assert(rp.outcome == "runtime-checked", `wrong must not prove through first_pos; its contract is asserted at run time, got: [${_reports_dump(&reports)}]`);
     });
     i = (i + usize(1));
   });

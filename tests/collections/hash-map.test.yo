@@ -54,7 +54,7 @@ test("HashMap.new allocates nothing until the first insert", {
   assert(map.capacity == usize(16), "the first insert grows to DEFAULT_CAPACITY");
   assert(map.get(i32(7)).copied() == Option(i32).Some(i32(70)));
   mut(entry_map) := HashMap(i32, i32).new();
-  assert(entry_map.get_or_insert(i32(3), i32(30)).* == i32(30), "entry API on an unallocated map inserts");
+  assert(entry_map.entry(i32(3)).or_insert(i32(30)).* == i32(30), "entry API on an unallocated map inserts");
   assert(entry_map.len() == usize(1));
   mut(keyed) := HashMap(i32, i32).with_keys(u64(1), u64(2));
   assert(keyed.capacity == usize(0), "with_keys is lazy too");
@@ -799,45 +799,6 @@ test("HashMap into_values - manual next() iteration terminates", {
   assert(steps == i32(2), "values() must terminate after yielding each value once");
   assert(val_sum == i32(31));
 });
-// ============================================================================
-// Entry-style accessors (plans/archive/STD_API_AUDIT.md §7 collections row)
-// ============================================================================
-test("get_or_insert inserts once and reads thereafter", {
-  mut(m) := HashMap(String, i32).new();
-  a := m.get_or_insert(`hits`.to_string(), i32(1));
-  assert(a.* == i32(1), "inserted default");
-  b := m.get_or_insert(`hits`.to_string(), i32(99));
-  assert(b.* == i32(1), "existing wins over default");
-  assert(m.len() == usize(1), "one entry");
-});
-test("get_or_insert's result is a place in the map", {
-  mut(m) := HashMap(String, i32).new();
-  c := m.get_or_insert(`hits`.to_string(), i32(0));
-  c.* = (c.* + i32(1));
-  assert(m.get(`hits`.to_string()).copied().unwrap() == i32(1), "the write landed in the map");
-  comptime_expect_error({
-    d := m.get_or_insert(`hits`.to_string(), i32(0));
-    _n := m.len();
-    d.* = i32(2);
-  });
-});
-test("get_or_insert_with defers construction", {
-  mut(m) := HashMap(String, String).new();
-  v := m.get_or_insert_with(`k`.to_string(), () => `built`.to_string());
-  assert(v.* == `built`, "constructed on miss");
-  v2 := m.get_or_insert_with(`k`.to_string(), () => `never`.to_string());
-  assert(v2.* == `built`, "hit skips make");
-});
-test("update_with maps present values only", {
-  mut(m) := HashMap(String, i32).new();
-  m.insert(`n`.to_string(), i32(10));
-  did := m.update_with(`n`.to_string(), v => (v.* + i32(5)));
-  assert(did, "updated");
-  assert(match(m.get(`n`.to_string()).copied(), .Some(v) => (v == i32(15)), .None => false), "value mapped");
-  did2 := m.update_with(`absent`.to_string(), v => v.*);
-  assert(!did2, "absent is a no-op");
-  assert(m.len() == usize(1), "no phantom insert");
-});
 // ===== Tombstone reclamation =====
 // issues/fixed/hash-tombstones-are-never-reclaimed.md: `remove` wrote
 // CTRL_DELETED and nothing ever counted it, so insert/remove churn filled the
@@ -897,118 +858,126 @@ test("remove_entry hands back the entry it removed", {
   assert(match(m.remove_entry(i32(2)), .Some(e) => (e.1 == i32(20)), .None => false), "the survivor removes");
   assert(m.is_empty() == true, "map is empty");
 });
-// ===== Entry API =====
-test("entry reports occupancy and hands back the key", {
-  mut(m) := HashMap(i32, i32).new();
-  m.insert(i32(1), i32(10));
-  m.entry(i32(1), e => {
-    assert(e.is_occupied() == true, "present key is occupied");
-    assert(e.is_vacant() == false, "and not vacant");
-    assert(e.key() == i32(1), "the key it was looked up with");
-    assert(match(e.value(), .Some(v) => (v == i32(10)), .None => false), "the stored value");
-  });
-  m.entry(i32(2), e => {
-    assert(e.is_occupied() == false, "absent key is vacant");
-    assert(match(e.value(), .Some(_) => false, .None => true), "a vacant entry has no value");
-  });
+// ===== Entry API (STD_RUST_ALIGNMENT P-4 row 8) =====
+test("entry.or_insert inserts once and reads thereafter", {
+  mut(m) := HashMap(String, i32).new();
+  a := m.entry(`hits`).or_insert(i32(1));
+  assert(a.* == i32(1), "vacant inserts the default");
+  b := m.entry(`hits`).or_insert(i32(99));
+  assert(b.* == i32(1), "occupied keeps the stored value");
+  assert(m.len() == usize(1), "one entry");
 });
-test("entry.or_insert returns the stored value and inserts only when vacant", {
-  mut(m) := HashMap(i32, i32).new();
-  assert(m.entry(i32(1), e => e.or_insert(i32(10))) == i32(10), "vacant inserts the default");
-  assert(m.len() == usize(1), "and grew the map");
-  assert(m.entry(i32(1), e => e.or_insert(i32(99))) == i32(10), "occupied keeps the stored value");
-  assert(m.len() == usize(1), "and did not grow the map");
-  assert(m.get(i32(1)).copied().unwrap() == i32(10), "the stored value is untouched");
+test("entry.or_insert's result is a place in the map that outlives the entry", {
+  mut(m) := HashMap(String, i32).new();
+  c := m.entry(`hits`).or_insert(i32(0));
+  c.* = (c.* + i32(1));
+  assert(m.get(`hits`).copied().unwrap() == i32(1), "the write landed in the map");
+  m.entry(`hits`).or_insert(i32(0)).* = (m.entry(`misses`).or_insert(i32(4)).* + i32(1));
+  assert(m.get(`hits`).copied().unwrap() == i32(5), "written in place through a temporary entry");
+  e := m.entry(`bound`);
+  r := e.or_insert(i32(7));
+  r.* = (r.* * i32(2));
+  assert(m.get(`bound`).copied().unwrap() == i32(14), "an entry bound to a name, then consumed");
 });
-// The recorder is a `ref` object: a closure captures a list by VALUE since B8
-// (a capture would move it), while a `ref` handle is shared.
+comptime_expect_error(
+  hm_map_read_while_entry_result_lives :: (fn() -> unit)({
+    mut(m) := HashMap(i32, i32).new();
+    d := m.entry(i32(1)).or_insert(i32(0));
+    _n := m.len();
+    d.* = i32(2);
+  }),
+  "Cannot read `m.len` here: `d` borrows `m` with `&mut`"
+);
+comptime_expect_error(
+  hm_map_read_while_entry_lives :: (fn() -> unit)({
+    mut(m) := HashMap(i32, i32).new();
+    e := m.entry(i32(1));
+    _n := m.len();
+    _ := e.or_insert(i32(0));
+  }),
+  "Cannot read `m.len` here: `e` borrows `m` with `&mut`"
+);
+comptime_expect_error(
+  hm_entry_result_outlives_the_map :: (fn() -> &mut i32)({
+    mut(m) := HashMap(i32, i32).new();
+    &mut m.entry(i32(1)).or_insert(i32(5)).*
+  }),
+  "points into `m`, a local: its storage ends with the call"
+);
 // The calls are counted in a module-level counter: the closures write it
 // without capturing it.
 (mut(g_hm_calls) : i32) = i32(0);
 test("entry.or_insert_with only calls make on the vacant path", {
   mut(m) := HashMap(i32, i32).new();
   g_hm_calls = i32(0);
-  assert(
-    m.entry(
-      i32(1),
-      e =>
-        e.or_insert_with(() => {
-          g_hm_calls = (g_hm_calls + i32(1));
-          i32(7)
-        })
-    ) == i32(7),
-    "vacant makes a value"
-  );
+  v := m.entry(i32(1)).or_insert_with(() => {
+    g_hm_calls = (g_hm_calls + i32(1));
+    i32(7)
+  });
+  assert(v.* == i32(7), "vacant makes a value");
   assert(g_hm_calls == i32(1), "make ran once");
-  assert(
-    m.entry(
-      i32(1),
-      e =>
-        e.or_insert_with(() => {
-          g_hm_calls = (g_hm_calls + i32(1));
-          i32(9)
-        })
-    ) == i32(7),
-    "occupied returns the stored value"
-  );
+  v2 := m.entry(i32(1)).or_insert_with(() => {
+    g_hm_calls = (g_hm_calls + i32(1));
+    i32(9)
+  });
+  assert(v2.* == i32(7), "occupied returns the stored value");
   assert(g_hm_calls == i32(1), "make did NOT run again");
 });
-// A consuming callee: the entry body below can call it only because the body
-// is an `FnOnce` that owns its captures.
-_hm_len_of :: (fn(x : String) -> usize)(x.len());
-test("entry's body is an FnOnce: it moves a capture out of its body", {
-  mut(m) := HashMap(i32, usize).new();
-  s := String.from("first");
-  r := m.entry(i32(1), { s }(e) => {
-    n := _hm_len_of(s);
-    e.or_insert(&n)
+test("entry.or_insert_with and and_modify take a lent closure that may write its captures", {
+  mut(m) := HashMap(i32, String).new();
+  mut(made) := i32(0);
+  m.entry(i32(1)).or_insert_with({ &mut made }() => {
+    made.* = (made.* + i32(1));
+    String.from("first")
+  }).push_str("!");
+  mut(seen) := i32(0);
+  m.entry(i32(1)).and_modify({ &mut seen }(v) => {
+    seen.* = (seen.* + i32(1));
+    v.push_str("?");
   });
-  assert(r == usize(5), "the body consumed its captured String");
-  assert(m.get(i32(1)).copied().unwrap() == usize(5), "the map holds the inserted value");
+  assert(m.get(i32(1)).cloned().unwrap() == `first!?`, "written through the result and by and_modify");
+  assert((made == i32(1)) && (seen == i32(1)), "each callback ran once and wrote its capture");
+});
+test("entry.or_default inserts the type's default", {
+  mut(m) := HashMap(String, i32).new();
+  m.entry(`a`).or_default().* = (m.entry(`b`).or_default().* + i32(3));
+  assert(m.get(`a`).copied().unwrap() == i32(3), "a");
+  assert(m.get(`b`).copied().unwrap() == i32(0), "b got i32's default");
+  mut(lists) := HashMap(i32, ArrayList(i32)).new();
+  lists.entry(i32(1)).or_default().push(i32(10));
+  lists.entry(i32(1)).or_default().push(i32(11));
+  assert(lists.get(i32(1)).unwrap().len() == usize(2), "the default list grew in place");
 });
 test("entry.and_modify updates in place and or_insert covers the first sighting", {
   mut(m) := HashMap(i32, i32).new();
-  m.entry(i32(1), e => {
-    e.and_modify(n => (n.* + i32(1)));
-    e.or_insert(i32(1));
+  (mut(k) : i32) = i32(0);
+  while(k < i32(3), k = (k + i32(1)), {
+    m.entry(i32(1)).and_modify(n => {
+      n.* = (n.* + i32(1));
+    }).or_insert(i32(1));
   });
-  assert(m.get(i32(1)).copied().unwrap() == i32(1), "first sighting inserts");
-  m.entry(i32(1), e => {
-    e.and_modify(n => (n.* + i32(1)));
-    e.or_insert(i32(1));
-  });
-  m.entry(i32(1), e => {
-    e.and_modify(n => (n.* + i32(1)));
-    e.or_insert(i32(1));
-  });
-  assert(m.get(i32(1)).copied().unwrap() == i32(3), "later sightings increment");
+  assert(m.get(i32(1)).copied().unwrap() == i32(3), "first sighting inserts, later sightings increment");
   assert(m.len() == usize(1), "the counter idiom keeps one entry");
-});
-test("entry stays coherent after its own or_insert flips the slot", {
-  mut(m) := HashMap(i32, i32).new();
-  m.entry(i32(5), e => {
-    assert(e.is_occupied() == false, "vacant before the insert");
-    assert(e.or_insert(i32(50)) == i32(50), "or_insert returns the value it wrote");
-    assert(e.is_occupied() == true, "the entry knows it is occupied now");
-    e.and_modify(n => (n.* + i32(1)));
-    assert(match(e.value(), .Some(v) => (v == i32(51)), .None => false), "value reflects and_modify");
+  m.entry(i32(9)).and_modify(n => {
+    n.* = i32(-1);
   });
-  assert(m.get(i32(5)).copied().unwrap() == i32(51), "the map agrees");
+  assert(m.contains_key(i32(9)) == false, "and_modify on a vacant entry inserts nothing");
 });
-test("entry.remove takes the entry out of the map", {
-  mut(m) := HashMap(i32, i32).new();
-  m.insert(i32(1), i32(10));
-  assert(match(m.entry(i32(1), e => e.remove()), .Some(v) => (v == i32(10)), .None => false), "returns the value");
-  assert(m.contains_key(i32(1)) == false, "the key is gone");
-  assert(match(m.entry(i32(1), e => e.remove()), .Some(_) => false, .None => true), "a vacant entry removes nothing");
+test("entry.key is the key it was looked up with", {
+  mut(m) := HashMap(String, i32).new();
+  e := m.entry(`k`);
+  assert(e.key() == `k`, "vacant");
+  _ := e.or_insert(i32(1));
+  e2 := m.entry(`k`);
+  assert(e2.key() == `k`, "occupied");
 });
 test("entry inserts correctly across the resize its own insert triggers", {
   mut(m) := HashMap(i32, i32).with_capacity(usize(16));
-  // Fill to the load factor so the NEXT vacant insert has to resize, which
-  // rehashes the table and invalidates the slot the probe found.
+  // Fill to the load factor so a later vacant insert has to resize, which
+  // rehashes the table after the probe found its slot.
   (mut(i) : i32) = i32(0);
   while(i < i32(64), i = (i + i32(1)), {
-    assert(m.entry(&i, e => e.or_insert(i * i32(2))) == (i * i32(2)), "each fresh key inserts its default");
+    assert(m.entry(i).or_insert(i * i32(2)).* == (i * i32(2)), "each fresh key inserts its default");
   });
   assert(m.len() == usize(64), "every key landed");
   (mut(j) : i32) = i32(0);
@@ -1024,10 +993,7 @@ test("entry reuses a tombstone rather than lengthening the chain", {
   m.remove(i32(2));
   before := m.tombstones();
   cap := m.capacity;
-  m.entry(i32(2), e => {
-    e.or_insert(i32(22));
-    ()
-  });
+  _ := m.entry(i32(2)).or_insert(i32(22));
   assert(m.get(i32(2)).copied().unwrap() == i32(22), "the key came back");
   assert(m.tombstones() <= before, "reusing the slot did not add a tombstone");
   assert(m.capacity == cap, "and did not force a resize");
@@ -1035,22 +1001,22 @@ test("entry reuses a tombstone rather than lengthening the chain", {
   assert(m.get(i32(1)).copied().unwrap() == i32(10), "key 1 survived");
   assert(m.get(i32(3)).copied().unwrap() == i32(30), "key 3 survived");
 });
-test("entry works with an RC key and value type", {
+test("entry works with move-only key and value types", {
   mut(m) := HashMap(String, String).new();
-  m.entry(`a`, e => {
-    e.or_insert(`one`);
-    ()
+  // Each result's last use is the statement that binds `_`; a `_` binding
+  // keeps the borrow live to the scope end (`tests/local-borrows.test.yo`).
+  {
+    _ := m.entry(`a`).or_insert(`one`);
+  };
+  m.entry(`a`).and_modify(s => {
+    s.push_str("!");
   });
-  m.entry(`a`, e => e.and_modify(s => (s.clone() + `!`)));
-  assert(m.get(`a`).cloned().unwrap() == `one!`, "and_modify replaced the value");
-  m.entry(`b`, e => {
-    e.or_insert_with(() => `two`);
-    ()
-  });
+  assert(m.get(`a`).cloned().unwrap() == `one!`, "and_modify changed the value in place");
+  {
+    _ := m.entry(`b`).or_insert_with(() => `two`);
+  };
   assert(m.get(`b`).cloned().unwrap() == `two`, "or_insert_with stored its value");
   assert(m.len() == usize(2), "two entries");
-  assert(match(m.entry(`a`, e => e.remove()), .Some(s) => (s == `one!`), .None => false), "remove hands the value back");
-  assert(m.len() == usize(1), "one entry left");
 });
 // ===== retain / extend / FromIterator =====
 test("retain keeps exactly the entries the predicate accepts", {

@@ -1,11 +1,13 @@
 # Formal Verification
 
 Yo has a compile-time verifier in the Dafny/SPARK tradition: functions
-annotated with contracts (and, in verify mode, **unannotated** functions
-too) are symbolically executed and their proof obligations are discharged
-by the pinned [Z3](https://github.com/Z3Prover/z3) SMT solver. A proof
+annotated with contracts (and **unannotated** functions too) are
+symbolically executed and their proof obligations are discharged by the
+pinned [Z3](https://github.com/Z3Prover/z3) SMT solver. A proof
 replaces runtime checks; a refutation is a compile error with a concrete
-counter-example.
+counter-example. `yo check`, `yo compile`, `yo build` and `yo verify` each
+prove the modules they are pointed at, with no flag and no pragma
+([Which modules are proved](#which-modules-are-proved)).
 
 ```bash
 # Verify a file (or directory) — non-zero exit if anything fails
@@ -47,8 +49,9 @@ Verification is **modular** (the Dafny model):
 | Any call site | **proved** under the caller's path condition | **assumed** after the call |
 
 A caller never opens the callee's body — it reads only the signature. A
-function in a `runtime`-mode file still carries usable contracts at
-verified call sites; only its own body goes unverified.
+function in a module the command does not prove (std, a dependency) still
+carries usable contracts at the call sites it proves; only its own body goes
+unproved.
 
 A function declared by `extern(...)` or `c_include(...)` has no body, so it
 carries no contract: a `requires`, `ensures`, `decreases` or `assumed()` there
@@ -56,21 +59,20 @@ is E0947, because nothing would check it. The Yo function that calls the
 declaration inside `unsafe(...)` states the contract, and its `ensures` is
 asserted at every return.
 
-What a call may change besides its result is its **frame**. An argument
-passed to a `&mut` parameter, and a list argument whose parameter the
-contract relates with `old(...)`, are rebound to the callee's post-call
-value. The rest of the caller's state is kept only when the callee's frame
-is checked: a `logic` function or a `lemma`, an `assumed()` contract (vouched as the whole
-truth), or a function whose body the same run verifies in `verify` mode and
-that calls no callee with an open frame. Every other callee — a
-`runtime`-mode or `verify+` function, a verify-mode function that calls
-one, or a verify-mode function in a file outside the run's targets (`yo
-compile` verifies only its targets) — has an open frame: it can
-reach any `ArrayList` the caller holds (a list is a reference, so a second
-handle can sit in a `RefCell` global), and after the call every list in
-scope is known only through what the ensures says about the arguments. A
-contract clause that calls such a callee is a subset error
-(`issues/fixed/2026-10-23-the-call-site-frame-misses-a-list-reached-through-a-refcell-global.md`).
+What a call may change besides its result is its **frame**, and the frame
+of a call is its `&mut` arguments. An argument passed to a `&mut`
+parameter, and a list argument whose parameter the contract relates with
+`old(...)`, are rebound to the callee's post-call value. Every other value
+the caller owns or borrows keeps what the walk knew before the call: a
+value has one owner, so a callee that is not passed it cannot reach it.
+The ways around that are outside the subset: a walked body does not read a
+module-level global, a call through a closure or a function value is not
+walked, and a `&mut` argument must be a plain name. A value reached without
+a `&mut` argument — a cell's payload, a closure's `&mut` capture, a
+by-value holder whose type carries an origin — is not rebound, and that is
+sound only while each stays outside the subset; bringing one in must extend
+the frame to it (a by-value parameter whose type carries an origin,
+`type_carries_origin`; a closure's captured places).
 
 The rebinding describes a `&mut` argument at the callee's exit, so a call
 whose result may keep that borrow is a subset error: the result's origin
@@ -176,7 +178,7 @@ twice :: (fn(c : &mut i64, requires(c.count() < i64(10)), ensures(c.count() == (
   binding and calls only what a specification may call: operators, field
   reads, `logic` functions, the list reads `len`, `is_empty` and `get`,
   observers, and functions without a contract whose bodies pass the same
-  check, transitively (E0637, in every mode). That is what makes the observer
+  check, transitively (E0637, whether or not the module is proved). That is what makes the observer
   a function of its receiver. A `&Self` member that no clause of the trait
   reads is not an observer, and its implementations are not restricted.
 - **An observer runs**: a clause that reads one is asserted at run time like
@@ -204,8 +206,10 @@ twice :: (fn(c : &mut i64, requires(c.count() < i64(10)), ensures(c.count() == (
 
 A **generic** function's contracts discharge at its call sites — the
 Dafny modular model again: the generic body is verified once, abstractly
-(`T` is an opaque sort that supports only equality; an operator over `T`
-is outside that scope), and every monomorphized call site
+(`T` is an opaque sort that is passed through; `==`, `!=` and every other
+operator over `T` are outside that scope, because an instance's `Eq` need be
+neither reflexive, as at `f64`, nor a function of its operands alone, as
+through a shared cell), and every monomorphized call site
 **proves** the generic's `requires` against the caller's path condition
 and **assumes** its `ensures` over a fresh result term. Two pieces of
 machinery make that work: the specialization re-keys the contract
@@ -220,9 +224,9 @@ pick :: (
   fn(generic(T : Type), flag : bool, a : T, b : T, where(T <: Eq(T)), ensures((result == a) || (result == b))) -> (result : T)
 )(if(flag, a, b));
 
-// The caller's own post-condition is proved THROUGH pick's ensures. The
-// pick body is verified once, abstractly (T is an opaque sort), in its own
-// task.
+// pick's own body is checked at run time: its ensures compares two values of
+// T. The caller's post-condition is proved THROUGH pick's ensures, evaluated
+// at i32.
 caller :: (fn(ensures((r == i32(1)) || (r == i32(2)))) -> (r : i32))(
   pick(true, i32(1), i32(2))
 );
@@ -273,8 +277,6 @@ loop body's first statement and takes comma-separated predicates;
 `decreases(M)` may follow it with one measure:
 
 ```yo
-pragma(Pragma.Verify);
-
 sum_to :: (
   fn(
     n : i32,
@@ -442,13 +444,13 @@ half_witness :: lemma(
 );
 ```
 
-A lemma never runs, so it has no run-time fallback. In `verify+`, an unproven
-function keeps its run-time assert; an unproven lemma leaves nothing behind, so
-it fails the run in every mode, as an unproven law does
+A lemma never runs, so it has no run-time fallback. An unproven function
+keeps its run-time assert; an unproven lemma leaves nothing behind, so it
+fails the run, as an unproven law does
 ([No fallback, no pass](#no-fallback-no-pass)). A proof whose path carries the
 `ensures` of a lemma the run did not prove is capped at `unproven` ("rests on
-the lemma …"), and the function keeps its own run-time assert; in `verify` the
-run fails. A verification report names each form by
+the lemma …"), and the function keeps its own run-time assert. A verification
+report names each form by
 its id: `fn@<file>:<row>`, `lemma@<file>:<row>`, and `logic@<file>:<row>` for a
 recursive logic function.
 
@@ -488,7 +490,6 @@ index. A leading `invariant(...)` in the body is the loop's, and
 index, as in Creusot. The copy loop needs no index of its own:
 
 ```yo
-pragma(Pragma.Verify);
 { ArrayList } :: import("std/collections/array-list");
 
 copy :: (fn(xs : ArrayList(i32), ensures(seq_of(r) == seq_of(xs))) -> (r : ArrayList(i32)))({
@@ -576,7 +577,7 @@ below :: (
 );
 ```
 
-In every mode the clause is an assert at each `yield`, and at the `.Err`
+Whether or not its module is proved, the clause is an assert at each `yield`, and at the `.Err`
 item a `try` yields; `--proved-checks erase` removes only a proved `ensures`
 assert, never a `yields` one. The assert runs before the item is yielded, so a
 clause over an item that is not `Copy` reads it through a borrow:
@@ -591,7 +592,8 @@ itself: `{ n }`, `{ &n }` and `{ n : n }` capture the parameter `n`, while a
 capture named `n` that holds another value (`{ n : m }`) is not the parameter
 the clause is about.
 
-Under a verify pragma the verifier proves the clause at both ends of the item:
+In a module a command proves, the verifier proves the clause at both ends of
+the item:
 
 - **The producer** owes `P[e/v]` at each `yield(e)` — and at each `.Err` item
   a `try` yields — as an obligation named `yields#K@row:col`, `K` being the
@@ -647,17 +649,21 @@ exchange :: (
 );
 ```
 
-- Each clause is an assert where its step happens, in every mode: `accepts`
+- Each clause is an assert where its step happens, whether or not the module is proved: `accepts`
   where each resume enters, `yields` before each `yield`, `completes` before
-  each `return`, at the body's end and at a failed `try`. `yo compile
-  --proved-checks erase` removes only a proved `ensures` assert, never one of
-  these.
-- Nothing proves them yet. A function that states a clause is a
-  `subset-error` ("`accepts`, `yields` and `completes` are checked at run
-  time"), never `ok`; a `coro` body with no clause is outside the subset, and a
-  consumer's `c.resume(a)` is an opaque call that may change `c` and what it
-  was lent. After a completed coroutine, `resume` is a run-time trap that is
-  never erased.
+  each `return`, at the body's end and at a failed `try`. Under `--proved-checks erase`
+  a proved `yields` or `completes` assert leaves the body; an `accepts` check stays, as
+  a `requires` entry guard does.
+- In a module the command proves, the verifier walks the `coro` body (CV-1b): the
+  first resume's argument is a fresh constant assumed to meet every `accepts`,
+  each `yield(e)` owes every `yields` clause of `e` and the argument in hand and
+  binds the next argument fresh, and each `return`, failed `try` and the body's
+  end owe every `completes` clause. A consumer's `c.resume(a)` owes each
+  `accepts` clause of `a` (a coroutine passed to another call owes them of an
+  arbitrary argument), and its result carries the state's clauses from the resume
+  on. A `coro` body with no clause is outside the subset, and a `resume` on a
+  coroutine the function did not create stays outside it. After a completed
+  coroutine, `resume` is a run-time trap that is never erased.
 - The forms are E0948: a clause that is part of a larger predicate, on a
   function whose body does not end in the `coro` expression, on a
   hand-written coroutine (state its contract on `resume`), or reading a
@@ -681,11 +687,11 @@ the verifier subset (...)", "... it calls itself without decreases(...)",
 
 Specifications and proofs never run. Codegen erases them, and a proved
 `ensures` loses its run-time check too. So they have call rules of their own,
-which the evaluator checks in every mode:
+which the evaluator checks in every module:
 
 | Context | Where |
 | --- | --- |
-| specification | a `requires`, `ensures`, `invariant` or `decreases` clause; a `logic` function body; the right-hand side of `ghost(name := e)`; an `assert` in a verify-mode file; a law's clauses |
+| specification | a `requires`, `ensures`, `invariant` or `decreases` clause; a `logic` function body; the right-hand side of `ghost(name := e)`; an `assert` in a module the command proves; a law's clauses |
 | proof | a lemma body; a `ghost(...)` statement; a law's proof block |
 
 | Callee | from executable code | from a specification | from a proof |
@@ -726,54 +732,60 @@ a raw-buffer model (capacity, an initialized prefix, element ownership), and
 that is weeks of verifier work for code that already has edge-case tests.
 The bodies stay trusted until a std bug is traced to a wrong `assumed()`
 clause (`issues/fixed/verified-unsafe-std-needs-a-raw-buffer-model.md`).
-In a module with the strict pragma (`pragma(Pragma.Verify);`) an `assumed`
-outcome is a failure, because that pragma claims every function of the module
-is proved. That is why `std/collections/array-list.yo` and `hash-map.yo` carry
-`pragma(Pragma.VerifyOrAssert);`: a program that imports them gets the same
-run-time checks under either pragma.
 
 ### What a proof rests on
 
-Nothing proves an `assumed()` contract, and a contract no input can meet
-would prove every obligation after a call to it. So the verifier asks the
-solver two satisfiability questions, and reports what each proof used:
+A caller's proof assumes its callee's `ensures`, and a run proves only some
+callees: an `assumed()` contract is trusted, a contracted body the walk cannot
+enter is `runtime-checked` (its clauses are asserts at every return), a callee
+may end `unproven`, and a function of a dependency (std included) is never
+proved by its consumer. A contract no input can meet would prove every
+obligation after a call to it. So for every contract the run does not prove,
+the verifier asks the solver two satisfiability questions, and reports what
+each proof used:
 
-- **The contract probe.** For every `assumed()` function, one query asks
-  whether some input meets its `requires` and parameter refinements while
-  some result meets its `ensures`. If none can, the function's outcome is
-  `contradictory`, a failure in every mode.
-- **The call probe.** After each call to an `assumed()` function, one query
-  asks whether the caller's path is still satisfiable with the callee's
+- **The contract probe.** For every contracted function the run does not
+  prove, one query asks whether some input meets its `requires` and
+  parameter refinements while some result meets its `ensures`. If none can,
+  the function's outcome is `contradictory`, a failure.
+- **The call probe.** After each call to a callee that did not end `ok`, one
+  query asks whether the caller's path is still satisfiable with the callee's
   `ensures` added. If it is not, but was before the call, the contract
   contradicts what the caller knows. Every obligation proved on that path
   proved nothing: its verdict is `infeasible`, its function's outcome is
-  `infeasible`, and `verify+` keeps its runtime assert. A path that was
+  `infeasible`, and the function keeps its runtime assert. A path that was
   already unsatisfiable before the call is dead code, and the probe says
-  `dead-path` without failing anything.
+  `dead-path` without failing anything. A call to a callee that ended `ok`
+  needs no probe: its `ensures` is proved.
 - **What `ok` rests on.** An `ok` line names the `assumed()` contracts its
-  proofs used: those on a proved obligation's path, and, through each callee
-  verified in the same run, the ones that callee's proofs used.
+  proofs used (`rests on assumed: …`) and the contracts the run did not prove
+  (`rests on run-time checked: …`): those on a proved obligation's path, and,
+  through each callee proved in the same run, the ones that callee's proofs
+  used.
 
 ```yo
-pragma(Pragma.Verify);
-
 oracle :: (fn(x : i32, ensures(r > x, r < x), assumed()) -> (r : i32))(x);
 
 bad :: (fn(x : i32, ensures(r == i32(42))) -> (r : i32))(oracle(x));
 ```
 
 ```text
-  contradictory  fn@main.yo:2 [verify] — the assumed() contract is unsatisfiable: no input meets its requires while a result meets its ensures, so every proof that uses it is void
-  infeasible  fn@main.yo:4 [verify]
-    fn@main.yo:4/ensures#0: INFEASIBLE  proved only because the assumed() contract of fn@main.yo:2 makes the path infeasible
-    fn@main.yo:4/feasible@5:58: INFEASIBLE after the call to fn@main.yo:2: its assumed() ensures contradict the facts the path held before the call
-    rests on assumed: fn@main.yo:2
+  contradictory  fn@main.yo:0 [verify+] — its contract is unsatisfiable: no input meets its requires while a result meets its ensures, so every proof that uses it is void
+  infeasible  fn@main.yo:2 [verify+]
+    fn@main.yo:2/ensures#0: INFEASIBLE  proved only because the unproved contract of fn@main.yo:0 makes the path infeasible
+    fn@main.yo:2/feasible@3:58: INFEASIBLE after the call to fn@main.yo:0: its unproved ensures contradict the facts the path held before the call
+    rests on assumed: fn@main.yo:0
 ```
 
 With a satisfiable contract, `ensures(r > x)` alone, `oracle` reports
 `assumed … ; contract satisfiable`, and a caller that returns `oracle(x)`
 under `ensures(r > x)` reports
-`ok … — 1 obligation(s) proved; rests on assumed: fn@main.yo:2`.
+`ok … — 1 obligation(s) proved; rests on assumed: fn@main.yo:0`.
+
+The same holds without `assumed()`: give `oracle` a body the walk cannot enter
+(a `for` over a range) and the contradictory contract is found the same way,
+while a satisfiable one makes `oracle` `runtime-checked` and its caller
+`ok … ; rests on run-time checked: fn@main.yo:0`.
 
 ### Refinement types — `refine(T, p)`
 
@@ -842,42 +854,90 @@ symbolic.
 
 **Editor integration.** The LSP shows a function's contracts on hover —
 requires/ensures clauses, the return label, a `logic` or `lemma` marker
-for spec-only functions, and the file's verification mode. Counter-examples
+for spec-only functions. Counter-examples
 surface as ordinary diagnostics when a verify run refutes an
 obligation; per-function verdicts are a `yo verify --explain` query, not
 a hover computation (they need the solver).
 
-## Modes
+## Which modules are proved
 
-| Mode | How to select | Behavior |
+A module is either proved by the command at hand or not. One rule decides
+which, with no pragma (and one whole-command opt-out, `yo compile
+--no-verify`, noted below):
+
+| Command | Proves |
+| --- | --- |
+| `yo check <file\|dir>` | each file it checks |
+| `yo compile <entry>` | its entry file |
+| `yo build` | every module of the package it builds: each module under the package root (the directory of the nearest `yo.toml`) that is not std, not a dependency, and not inside a nested package with its own `yo.toml` |
+| `yo verify <path>` | what it is pointed at |
+
+A module no command proves (std, a dependency, an imported module outside the
+targets) is not proved by its consumer: its contracts are the consumer's
+assumptions, and they run as asserts.
+
+`yo compile --no-verify` is the one opt-out: it records nothing as a
+verification target, so nothing is proved and every contract keeps its runtime
+assert. The test runner (`yo test`) passes it to every batch compile, because
+the runner checks runtime behavior; `check`, `build` and `verify` have no such
+flag.
+
+A test file (`*.test.yo`) is run, not proved: under `check`, `compile` and
+`build` only its `law`, `lemma` and `logic` definitions are proved, and its
+`test(...)` bodies and helper functions run. `yo verify <file>` proves
+everything in the file it is pointed at.
+
+Every proved function ends with one outcome, and the outcome alone decides
+whether the run passes:
+
+| Outcome | Meaning | Passes? |
 | --- | --- | --- |
-| `runtime` (default) | no pragma | Contracts lower to runtime `assert(...)` — today's behavior |
-| `verify` (strict) | `pragma(Pragma.Verify);` | Every function of the module is `ok`, or `check`, `compile`, `build` and `verify` fail: refuted, unproven, `assumed`, a body outside the subset and the rest all fail ([The strict pragma](#the-strict-pragma-a-gate-that-cannot-go-quietly-green)) |
-| `verify+` | `pragma(Pragma.VerifyOrAssert);` | Prove when possible; budget-exhausted falls back to the runtime assert; `assumed` and an uncontracted body outside the subset pass; what has no runtime assert fails unless proved ([No fallback, no pass](#no-fallback-no-pass)) |
+| `ok` | every obligation proved | yes |
+| `runtime-checked` | a function with a contract whose body the verifier cannot enter (outside the verifiable subset): every clause is asserted at run time, and a caller that proves through it says `rests on run-time checked: <id>` | yes |
+| `assumed` | an `assumed()` contract: trusted, its body never walked | yes |
+| `outside-subset` | a function with no contract whose body the verifier cannot enter: nothing was promised | yes |
+| `unproven` | the solver answered `unknown`: the budget ran out, or a fact the goal needs is missing | yes: the runtime check stays |
+| `infeasible` | a proof holds only because a contract the run did not prove contradicts the facts at its call (§What a proof rests on) | yes: the runtime check stays |
+| `solver-error` | the solver could not run or answered with an error | yes: the runtime check stays |
+| `contradictory` | a contract that no input satisfies | no |
+| `refuted` | the solver found a counter-example | no |
+| `subset-error` | the function owes a proof that nothing checks at run time, and the verifier cannot enter its body (`cannot verify: <construct>`) | no |
+| `load-error` | the function's body did not type-check when its module loaded (`the body did not load`): nothing runs it, contracted or not | no |
 
-No mode removes a runtime check. Every mode asserts each `requires` at entry
-and each `ensures` at every exit; a check the verifier proved leaves the
-binary only when the build asks for it with `--proved-checks erase`
+An `unproven`, `infeasible` or `solver-error` function's line is followed by
+`(not proved: the runtime check stays)`. What has no runtime check fails unless
+it is `ok`: a `law`, a `lemma`, a recursive `logic` function's termination, a
+trait-variance obligation, and a clause that cannot run
+([No fallback, no pass](#no-fallback-no-pass)); an `assumed()` lemma is the
+exception, because it is trusted. A refuted automatic obligation
+of a function with no contract keeps its guard and passes
+([Automatic obligations](#automatic-obligations-aorte)).
+
+Proving removes no runtime check. Each `requires` is asserted at entry and
+each `ensures` at every exit, proved or not; a check the verifier proved
+leaves the binary only when the build asks for it with `--proved-checks erase`
 ([Checks a proof removes](#checks-a-proof-removes---proved-checks)). A
 `requires` keeps its entry check even then, because a caller the verifier
 never sees (outside the subset, an exported symbol's foreign caller, a call
 through a function value) proves nothing.
 
-A clause that cannot run is proof-only in every mode and never becomes an
-assert: one that quantifies, uses `==>` or a std/spec ghost collection
+A clause that cannot run is proof-only and never becomes an assert: one that
+quantifies, uses `==>` or a std/spec ghost collection
 (`seq_*`, `seq_of`, `ms_*`, `set_*`, `str_bytes`), uses `distinct`, or calls
 a `logic` function. Nothing is spliced into a `logic` function or a `lemma`,
 which never run.
 
 ### No fallback, no pass
 
-`verify+` means proved or checked at run time, never neither. A proof that
-has no run-time check to fall back to must succeed, in every mode that proves
-the module, `verify+` included:
+A claim in a proved module is proved or checked at run time, never neither.
+A proof that has no run-time check to fall back to must succeed:
 
 - a `law` and a `lemma`, which never run;
 - the termination (`decreases`) of a recursive `logic` function, which never
   runs either;
+- every written `decreases` measure, of a recursive function or of a loop:
+  nothing checks termination at run time, so a measure that is not proved,
+  or a body with one that the walk cannot enter, fails;
 - an `ensures` clause that cannot run (above): no assert was spliced for it;
 - a call's obligation for its callee's `requires` when nothing checks that
   clause at the callee's entry: the clause cannot run, or the callee is a
@@ -886,27 +946,31 @@ the module, `verify+` included:
   run-time check compares them;
 - a coroutine's `yields` or `completes` clause that cannot run: no check is
   spliced at its sites. Such a clause is accepted only in a module the
-  verifier proves; anywhere else it is E0948, and an `accepts` clause that
-  cannot run is E0948 everywhere.
+  command proves, which fails unless the verifier proves it at every site;
+  in a module no command proves (a test file under `yo test`, a dependency)
+  it is E0948, as an `accepts` clause that cannot run is anywhere.
 
 Each fails the run when it is not `ok`: `unproven`, `infeasible`,
-`solver-error`, or a body the walk cannot enter. A function whose body the
+`solver-error`, or a body the walk cannot enter (`subset-error`). A function whose body the
 walk cannot enter owes the calls in it all the same: a call there to a
 callee whose `requires` nothing checks fails the function, as an `ensures`
 that cannot run does. An `ensures` that cannot run fails only when it is the
 clause that did not prove: a function whose unproved clause runs keeps that
 clause's assert and passes with the note
-`(verify+ fallback: the runtime assert stays)`, and an unproved call to a
+`(not proved: the runtime check stays)`, and an unproved call to a
 callee whose `requires` runs keeps the callee's entry assert. The report says
 why instead: `(no run-time fallback: a lemma never runs, so it fails unless
 proved)`, and the JSON entry carries `"no_fallback"` (`law`, `variance`,
-`lemma`, `logic`, `ensures#N`, `yields#N`, `completes#N`, or
+`lemma`, `logic`, `decreases`, `ensures#N`, `yields#N`, `completes#N`, or
 `requires#N@row:col` for the call at `row:col`). An `assumed()` lemma, an
 axiom, is the one exception: it is trusted and counted as `assumed`.
 
-The rule binds a run that has a solver. Without one nothing is proved, and a
-`verify+` module passes `check`, `compile` and `build` with the one line that
-says so; `--require-solver`, which CI passes, fails such a run instead.
+The rule binds a run that has a solver. Without one nothing is proved, and
+`check`, `compile` and `build` pass with the one line that says so
+([The solver](#the-solver)); a solver-less `yo build` proves nothing and
+keeps every runtime check. `--require-solver` fails such a run instead: CI
+passes it to `check ./std` (the verify job) and `check ./src` (spec-src), the
+two jobs that gate the spec baselines.
 
 A run-time `ensures` is checked on every exit: on the body's value and on
 each `return(...)` that leaves the function (a `return` inside a nested
@@ -929,11 +993,6 @@ a function using it is proved the same way. Under `--proved-checks erase`, an
 `ensures` clause's asserts are left out only when every exit's obligation for
 it proved.
 
-`yo verify <path>` runs a file with no verify pragma in `verify+`. A file's
-own pragma always wins: no invocation makes a module strict or lenient. Mode
-effects apply only to the files being verified — imported files
-(the standard library, `std/`) keep their runtime behavior untouched.
-
 ## One kind of exit
 
 A function leaves only through its own `return`, and `try(...)` is one: its
@@ -948,8 +1007,6 @@ wrong recovery is refuted with a counter-example instead of leaving the
 proof:
 
 ```yo
-pragma(Pragma.Verify);
-
 Odd :: enum(Odd);
 derive(Odd, Copy, Clone);
 
@@ -993,8 +1050,6 @@ also owns its specification. A **law** is the other half: a claim written
 *about* code, in a file the implementation does not touch.
 
 ```yo
-pragma(Pragma.Verify);
-
 { abs_value } :: import("./math.yo");
 
 // LAW: doubling an absolute value over the contracted domain stays non-negative.
@@ -1057,8 +1112,8 @@ Laws are reported under their own `law@<file>:<row>:<column>` id, so two laws on
 one line stay distinct:
 
 ```
-  ok       law@spec/math_laws.yo:8:21 [verify] — 3 obligation(s) proved
-  refuted  law@spec/math_laws.yo:16:19 [verify]
+  ok       law@spec/math_laws.yo:8:21 [verify+] — 3 obligation(s) proved
+  refuted  law@spec/math_laws.yo:16:19 [verify+]
     law@spec/math_laws.yo:16:19/ensures#0: REFUTED  counter-example: x = #x0000000000000000
 ```
 
@@ -1070,74 +1125,51 @@ law in `spec/` imports its callee, so today it reports a subset error):
 
 1. Keep laws in `spec/`, written by the people who decide what the software must
    do. The implementation may not edit them.
-2. Put `pragma(Pragma.Verify);` in each file there and gate them with
-   `yo verify ./spec`: under the strict pragma a run cannot pass because a
-   contract was `assumed()` away.
+2. Gate them with `yo verify ./spec`: a law fails unless it is proved, so a
+   run cannot pass on a claim nobody discharged
+   ([A gate for laws](#a-gate-for-laws-yo-verify-spec)).
 3. Add `spec/` to CODEOWNERS if your host supports it.
 
 Nothing runs a law, so it has no runtime assert to fall back to: a law that is
-not `ok` (`unproven`, `infeasible`, `solver-error`) fails in every mode that
-proves it, `verify+` included.
+not `ok` (`unproven`, `infeasible`, `solver-error`) fails the run.
 
-In runtime mode (no verify pragma) a law is an accepted no-op marker, so
-specification text never breaks an ordinary build. Note the consequence: a law's
-predicates are only name-resolved under verification, so a law referring to
-something that does not exist is caught by `yo verify`, not by `yo check`.
+In a module the command does not prove (a dependency, an imported module
+outside the targets) a law is an accepted no-op marker, so another package's
+specification text never breaks its consumer's build. Note the consequence: a
+law's predicates are name-resolved only where its module is proved, so a law
+referring to something that does not exist is caught by the command that
+proves its file (`yo check`, `yo build` or `yo verify` on it), not by a
+consumer.
 
-## The strict pragma: a gate that cannot go quietly green
+## A gate for laws: `yo verify ./spec`
 
-In a `verify+` module a function passes when it reports `assumed` (its
-contracts were declared, its body was never walked) or `outside-subset` (it
-promised nothing and the walk could not enter it). That is right for adopting
-verification gradually, and wrong for a gate: an agent editing the code can
-add `assumed()`, drop an `ensures`, or push a body out of the subset, and the
-run stays green with no signal.
-
-`pragma(Pragma.Verify);` is the gate. It claims that every function of its
-module is proved, so in a module that carries it every outcome but `ok` fails
-`check`, `compile`, `build` and `verify` alike. The pragma lives in the source,
-so no invocation makes a module strict or lenient, and a file added without it
-is not strict:
+A function passes when it reports `runtime-checked`, `assumed` or
+`outside-subset` ([Which modules are proved](#which-modules-are-proved)). That
+is right for adopting verification gradually, and it means a green exit code
+says nothing about coverage: an agent editing the code can add `assumed()`,
+drop an `ensures`, or push a body out of the subset, and the run stays green.
+A law cannot go green that way. It may not be `assumed()`, and nothing runs
+it, so it fails unless it is proved. Gate a `spec/` directory of laws with:
 
 ```bash
-yo verify ./spec          # every file in spec/ carries pragma(Pragma.Verify);
+yo verify ./spec
 ```
 
-The outcome vocabulary is `ok`, `assumed`, `outside-subset`, `unproven`,
-`infeasible`, `contradictory`, `refuted`, `solver-error`, `subset-error`:
+A green run means every claim in it is discharged. The run also exits 1 when
+the target holds no function at all (a mistyped path, a file with no
+function). A run whose every function is `outside-subset`, `assumed` or
+vacuous exits 0 — the lenient default keeps runtime checks — so read the
+summary's `covered` count and, where the package has a baseline file, the
+`unspecified` count instead.
 
-| Outcome | Meaning | `verify+` module | Strict module |
-| --- | --- | --- | --- |
-| `ok` | every obligation proved | passes | passes |
-| `assumed` | contracts declared, body never walked | passes | fails |
-| `outside-subset` | promised nothing, and the walk could not enter the body | passes | fails |
-| `unproven` | the solver answered `unknown`: the budget ran out, or a fact the goal needs is missing | passes (runtime assert) | fails |
-| `infeasible` | a proof holds only because an `assumed()` contract contradicts the facts at its call (§What a proof rests on) | passes (runtime assert) | fails |
-| `contradictory` | an `assumed()` contract that no input satisfies | fails | fails |
-| `refuted` | the solver found a counter-example | fails | fails |
-| `solver-error` | the solver could not run or answered with an error | passes (runtime assert) | fails |
-| `subset-error` | a contracted body uses a construct outside the subset (`cannot verify: <construct>`) | passes (runtime assert) | fails |
-
-A `law`, a `lemma`, a recursive `logic` function, a trait-variance report,
-and a function that owes a proof nothing checks at run time and did not prove
-it (an `ensures`, `yields` or `completes` clause that cannot run, a callee's
-`requires` that cannot run) follow the strict column in every module: they
-have no runtime assert to keep
-([No fallback, no pass](#no-fallback-no-pass)). An `assumed()` lemma passes.
+### Reading the report
 
 `vacuous` is not an outcome. It marks an `ok` function that generated no
 obligation at all: no `ensures`, no `assert`, no divisor, shift or index
 guard. Nothing was proved because nothing was asked. The report line reads
 `ok … — no obligations`, the JSON entry carries `"vacuous": true`, and it
-passes in every module.
- Watch the summary's `(N of the ok vacuous; M of T
-functions covered)` counts instead (`covered` is `ok` and not vacuous).
-
-A run that covered nothing is not a pass. `yo verify` exits 1 when the target
-set holds no function to verify (a mistyped path, a file with no function).
-It also exits 1 when the run verified functions of strict modules and every
-one of them is a vacuous `ok`, so a module that claims to be proved proved
-nothing. One vacuous function among proved ones stays a pass.
+passes. Watch the summary's `(N of the ok vacuous; M of T functions covered, K inside the subset)`
+counts instead (`covered` is `ok` and not vacuous).
 
 `yo check` and `yo compile` print no line for a function that has no contract
 of its own and nothing the verifier checks in its body: an `outside-subset`
@@ -1145,27 +1177,33 @@ function, or an `ok` with no obligation at all (a guard the verifier could not
 prove is not "nothing", so it is still reported). `yo verify` lists every
 function, in the text report and in `--format json`.
 
-Every run ends with a summary line — counts for all nine outcomes (zeros
+Every run ends with a summary line — counts for all ten outcomes (zeros
 included, so it is greppable), how many of the `ok` results were
-*vacuous* (they discharged no obligation at all), the `trivial`, `unprobed`
-and `restated` clauses, the number of solver
+*vacuous* (they discharged no obligation at all), the `unspecified`
+functions and those in the baseline (§Written specs), the `trivial`,
+`unprobed` and `restated` clauses, the `transparent`, `by trait` and
+`observers` counts, the guards kept for a refuted domain, the number of solver
 queries with the cache hit rate, how many obligations were discharged by
 constant folding (no solver), the queries the satisfiability probes sent,
 and the wall time:
 
 ```
-verify: 2 ok, 1 assumed, 0 outside-subset, 0 unproven, 0 infeasible, 0 contradictory, 0 refuted, 0 solver-error, 0 subset-error (1 of the ok vacuous; 1 of 3 functions covered; 0 trivial, 0 unprobed, 1 restated) — 3 queries, 2 cached (66%), 1 folded, 2 probe queries (1 cached), 46 ms
+verify: 2 ok, 0 runtime-checked, 1 assumed, 0 outside-subset, 0 unproven, 0 infeasible, 0 contradictory, 0 refuted, 0 solver-error, 0 subset-error, 0 load-error (1 of the ok vacuous; 1 of 3 functions covered, 2 inside the subset; 0 unspecified, 0 in the baseline: 0 debt, 0 waived; 0 trivial, 0 unprobed, 1 restated; 0 transparent, 0 by trait, 0 observers; 0 guards kept) — 3 queries, 2 cached (66%), 1 folded, 2 probe queries (1 cached), 46 ms
 ```
 
 `--format json` carries the same numbers under a `summary` object:
 
 ```json
-"summary": { "total": 3, "ok": 2, "assumed": 1, "outside-subset": 0,
-             "unproven": 0, "infeasible": 0, "contradictory": 0,
-             "refuted": 0, "solver-error": 0, "subset-error": 0,
-             "vacuous": 1, "covered": 1, "trivial": 0, "unprobed": 0,
-             "restated": 1, "queries": 3, "cached": 2, "folded": 1,
-             "probe_queries": 2, "probe_cached": 1, "elapsed_ms": 46 }
+"summary": { "total": 3, "ok": 2, "runtime-checked": 0, "assumed": 1,
+             "outside-subset": 0, "unproven": 0, "infeasible": 0,
+             "contradictory": 0, "refuted": 0, "solver-error": 0,
+             "subset-error": 0, "load-error": 0, "vacuous": 1, "covered": 1, "inside_subset": 2,
+             "trivial": 0,
+             "unprobed": 0, "restated": 1, "unspecified": 0,
+             "baseline_debt": 0, "baseline_waived": 0, "transparent": 0,
+             "by_trait": 0, "observers": 0, "guarded": 0, "queries": 3,
+             "cached": 2, "folded": 1, "probe_queries": 2,
+             "probe_cached": 1, "elapsed_ms": 46 }
 ```
 
 Each function entry (`functions[]`) carries `fn_id`, `mode`, `outcome`,
@@ -1204,7 +1242,7 @@ term, for `ok` functions too — the VC set of a verified function is
 inspectable, not just the failures:
 
 ```
-  ok  fn@src/my_spec.yo:12 [verify]
+  ok  fn@src/my_spec.yo:12 [verify+]
     fn@src/my_spec.yo:12/refine#1: PROVED (folded)
       goal: (not (= (_ bv5 32) (_ bv0 32)))
 ```
@@ -1228,8 +1266,9 @@ nothing:
 
 A trivial clause is a warning, printed under the function's line
 (`warning: ensures#0 (holds for any body): a trivial ensures claims nothing
-about the function`), and in a module with the strict pragma it fails the
-function, even an `ok` one. The probes run at the small budget, are never
+about the function`). It fails the function, even an `ok` one, only in a
+package that has a `spec-baseline.tsv` that does not name the function
+(§Written specs). The probes run at the small budget, are never
 escalated, and their cache keys hold no body, so only a contract edit
 re-solves them.
 
@@ -1239,10 +1278,50 @@ float), and `restated`, a clause `r == e` where `e` is, as written, the
 expression the body yields. A restated clause is not trivial, but it says
 nothing a reader of the body does not already have.
 
+### Written specs
+
+Every function with a body is specified, one of four ways:
+
+- **by a contract:** at least one `ensures` clause that is not trivial, and
+  that the solver proves or that is asserted at every return;
+- **by its definition:** it has no contract and a caller's proof can read its
+  body as its meaning (`transparent`: the body is in the subset with no loop
+  and no panic, and changes no argument);
+- **by its trait:** a trait `impl` member or a trait's default inherits the
+  trait's contract (an observer's body is checked as its definition, E0637);
+- **as specification:** a `logic` function, a `lemma`, a `law`.
+
+It owes nothing when it is a test file's, `main`, a closure or a function
+bound inside a body, when it has no value to state (a `unit`,
+`Result(unit, E)` or `Option(unit)` result and no `&mut` parameter), or when
+its result is suspended (a future, a generator, a coroutine). Any other
+function is `unspecified`, a generic one included: its contract is stated
+over its bounds once, on its definition. Each report's JSON carries the
+function's `name`, its `module` and its `spec_class`, and the summary counts
+`unspecified`, `transparent`, `by trait` and `observers`.
+
+**The baseline file.** A package that has a `spec-baseline.tsv` beside its
+`yo.toml` (std: in the std root) is under the rule: an `unspecified` function,
+or one with a trivial clause, that no line of the file names fails `check`,
+`compile`, `build` and `verify`. One line per function,
+`<module>⇥<name>[⇥<reason>]`: the module relative to the package root, the
+function's qualified name (`f`, `Type.method`), and a reason for a waiver; a
+line without one is debt. A `*` name covers every function of the module,
+and a module ending in `/` every module under that directory, so one line
+waives a directory of test fixtures. `yo verify <path> --write-baseline`
+writes the file from a run, keeping the reasons and the `*` lines it already
+holds. The file may only shrink.
+
+```text
+src/parser.yo	Parser.peek
+src/token.yo	is_operator_char	a byte classifier: the table is its spec
+tests/	*	test programs and verifier fixtures: each states only what its test needs
+```
+
 ## Automatic obligations (AoRTE)
 
-In verify modes the verifier proves things **no contract asked for**, on
-every function:
+In a module a command proves, the verifier proves things **no contract
+asked for**, on every function:
 
 - every `/` and `%`: the divisor is non-zero;
 - every `<<`/`>>`: the shift amount is within the operand width.
@@ -1251,13 +1330,28 @@ Index bounds join them as slices enter the subset. This catches the
 classic bounds/divide-by-zero bug class on completely unannotated code:
 
 ```yo
-// No contracts — and still a compile-time error: y = 0 divides by zero.
+// No contract, and still a finding: y = 0 divides by zero.
 divide_bugged :: (fn(x : i32, y : i32) -> (r : i32))(x / y);
 ```
 
+A function with no contract (no `requires`, no `ensures`, no refined
+parameter; a `decreases` is an obligation, not a contract) is not failed for it: "some caller could pass a bad value"
+is not a bug in that function. Its runtime guard stays, and the report names
+the site, the counter-example and the `requires` that would let the solver
+prove the guard away:
+
+```text
+  ok       fn@src/math.yo:7 [verify+] — 0 obligation(s) proved; 1 guard(s) kept for a refuted domain
+    fn@src/math.yo:7/divisor-nonzero@8:56: REFUTED  counter-example: y = #x00000000 (guard kept at run time; state the domain with requires(y != i32(0)))
 ```
-refuted  fn@src/math.yo:8 [verify]
-    fn@src/math.yo:8/divisor-nonzero: REFUTED  counter-example: y = #x00000000
+
+A function that writes any contract has said what its callers may pass, so a
+refuted automatic obligation there fails. Give `divide_bugged` a
+`requires(x > i32(0))` and the same obligation is refuted:
+
+```text
+  refuted  fn@src/math.yo:7 [verify+]
+    fn@src/math.yo:7/divisor-nonzero@8:78: REFUTED  counter-example: x = #x00000001, y = #x00000000
 ```
 
 ### Checks a proof removes: `--proved-checks`
@@ -1267,7 +1361,7 @@ division and shift, and every contract clause that can run is asserted. By
 default (`yo compile --proved-checks keep`) all of them stay, proved or not:
 a check the verifier proved that still fires is a verifier bug found at run
 time. `yo compile --proved-checks erase` removes the checks the proofs
-discharge, in a `verify` or `verify+` entry file: a proved guard is emitted as
+discharge, in the entry file (the module `yo compile` proves): a proved guard is emitted as
 the bare operation, and a proved `ensures` clause loses its asserts. The
 compile reports `verify: N guard(s) elided (proved safe)` and
 `verify: N ensures assert(s) erased (proved)`. One rule decides both kinds of
@@ -1311,9 +1405,10 @@ on `build.executable`, `build.static_library` and `build.shared_library`, and
 ## The verifiable subset (current state)
 
 Verification is defined over a subset of Yo that grows per phase; a
-function using anything outside it gets a precise
-`cannot verify: <construct>` error (or, in `verify+`, falls back to the
-runtime assert).
+function using anything outside it is `runtime-checked` when its contract
+can run (every clause asserted at run time), `outside-subset` when it promised
+nothing, and a `subset-error` with a precise `cannot verify: <construct>`
+message when it owes a proof that nothing checks at run time.
 
 | Construct | Status |
 | --- | --- |
@@ -1326,23 +1421,23 @@ runtime assert).
 | `decreases(M)` — loop statement variant + recursion measure | ✅ verified (V4) |
 | assignments inside `cond` arms (the phi merge); `continue` as the loop body's final statement | ✅ verified (V4.1) |
 | `break` (exit-path disjunction); `continue` at any statement (proved at the site); `while(true, ...)` | ✅ verified (V4.2) |
-| an early `return(v)`: an exit that owes the `ensures` with `v` as the result (§Modes); a `return` in a body walked for its meaning (an inlined `logic` function, a refinement predicate, a spec-transparent callee) is outside the subset | ✅ verified |
+| an early `return(v)`: an exit that owes the `ensures` with `v` as the result (§Which modules are proved); a `return` in a body walked for its meaning (an inlined `logic` function, a refinement predicate, a spec-transparent callee) is outside the subset | ✅ verified |
 | `Box(Dyn(...))` values (`AnyError`): opaque, passed on and matched around but never read or compared; `dyn(Box.new(e))` builds one after checking `e` | ✅ verified |
 | `for` over an `ArrayList` variable, `for(xs, …)` or `for(&xs, …)`, with `produced(xs)` available in an optional leading `invariant(...)` (§Verified `for` loops); `for` over a call to a generator, which needs a leading `invariant(...)` (§A generator's items: `yields`); `for(&mut xs, …)` and `for` over ranges, maps and other iterators | ✅ verified (R2, G15b); the others are subset errors until `plans/backlog/VERIFIED_FOR_LOOPS.md` |
 | `forall`/`exists`/`==>` in contracts (ghost-only; SMT quantifiers, MBQI instantiation) | ✅ verified (V5) |
 | `yields(g, v => P)` on a generator (§A generator's items) | ✅ verified (G15b) |
-| `accepts`, `yields`, `completes` on a coroutine (§A coroutine's steps) | run-time asserts; `yo verify` reports the function `subset-error`, never `ok` |
+| `accepts`, `yields`, `completes` on a coroutine (§A coroutine's steps) | ✅ verified (CV-1b): body clauses proved, `accepts` owed at each resume |
 | `&mut` params — the reassignable two-state binding (`old(v)` reads the entry snapshot) | ✅ verified (V5) |
 | `std/spec` ghost collections — Seq (`seq_unit`/`seq_append`/`seq_len`/`seq_nth`, SMT `Seq`), Multiset (`ms_single`/`ms_add`/`ms_count`, elem→count `Array`), Set (`set_single`/`set_add`/`set_contains`, membership `Array`), `str_bytes` (str content as `Seq(u8)`) | ✅ verified (V5) |
 | Fixed-length `Array(T, N)` values — `a(i)` reads (`select`), `a(i) = v` index writes (an SSA rebind through `store`), `index-in-bounds` AoRTE obligations, and `ms_of(a)` (the array's elements as a ghost Multiset — what `permutation` specs are made of) | ✅ verified (V5 task 6) |
-| `ArrayList(T)` values with an integer/bool `T` — modeled as a ghost pair (contents, len): `xs.len()`, `xs.is_empty()`, `xs(i)` reads under `index-in-bounds` (`i < xs.len()`), list-typed parameters and callee results, so `requires(i < xs.len())` and `ensures(r.len() == (a.len() + b.len()))` discharge modularly (the ATS/DML length-indexed list). Mutation through the std `assumed()` contracts (`new`/`with_capacity` ensure `len() == 0`; `push`/`insert`/`remove`/`swap_remove`/`swap`/`drain` relate `len()` to `old(len())`; a contract that never mentions `old(self)` promises the list unchanged): a method call rebinds the receiver to a fresh list term related to the old one by the callee's `ensures`, `old(...)` inside that ensures reads the pre-call state, and a loop over `push` carries the receiver in its havoc set — so `concat`'s body proves `r.len() == (a.len() + b.len())`. Which arguments a call may change is inferred from `old(<param>)` in the contract and from `&mut` parameters, and a callee with an open frame (§modular above) may change every list in scope (`issues/questions/modifies-clause-for-callee-side-effects.md`). `xs.get(i).copied()` (or `.cloned()`) is the total read (`Some(select)` in bounds, `None` past the end — no obligation) and `xs.pop()` returns `Some(last)` and rebinds the receiver to length − 1 when non-empty, `None` and unchanged when empty; both are the call's own `Option(T)` datatype. The model tracks each name as its own list, so a body that mutates a list is a subset error while a second name could be the same list: a list-typed local bound from anything but `ArrayList(T).new()`/`with_capacity(n)`, or a second parameter of the mutated parameter's list type unless the requires states `distinct` for the pair (`issues/fixed/verifier-list-model-ignores-aliasing.md`, §Two lists). A contracted GENERIC fn is verified abstractly: its type parameter is an uninterpreted sort that supports only equality and pass-through. A `logic` function with `decreases` may recurse: it becomes an uninterpreted function defined by a triggered axiom, and its own task proves the measure decreases (R2 slice 1). A `lemma` is proved by induction and used through `ghost(lemma(...))` (§Lemmas). List equality is extensional, and `seq_of(xs)` gives a list-backed Seq (§Sequences over lists). In `a ==> b`, and in a loop invariant's later conjuncts, the obligations that the walk of `b` (or of a later conjunct) emits are owed only where `a` (the earlier conjuncts) hold. Nested lists stay outside | ✅ verified (R1 slices 1–3, R2) |
+| `ArrayList(T)` values with an integer/bool `T` — modeled as a ghost pair (contents, len): `xs.len()`, `xs.is_empty()`, `xs(i)` reads under `index-in-bounds` (`i < xs.len()`), list-typed parameters and callee results, so `requires(i < xs.len())` and `ensures(r.len() == (a.len() + b.len()))` discharge modularly (the ATS/DML length-indexed list). Mutation through the std `assumed()` contracts (`new`/`with_capacity` ensure `len() == 0`; `push`/`insert`/`remove`/`swap_remove`/`swap`/`drain` relate `len()` to `old(len())`; a contract that never mentions `old(self)` promises the list unchanged): a method call rebinds the receiver to a fresh list term related to the old one by the callee's `ensures`, `old(...)` inside that ensures reads the pre-call state, and a loop over `push` carries the receiver in its havoc set — so `concat`'s body proves `r.len() == (a.len() + b.len())`. Which arguments a call may change is inferred from `old(<param>)` in the contract and from `&mut` parameters, and nothing else changes (§modular above, the frame). `xs.get(i).copied()` (or `.cloned()`) is the total read (`Some(select)` in bounds, `None` past the end — no obligation) and `xs.pop()` returns `Some(last)` and rebinds the receiver to length − 1 when non-empty, `None` and unchanged when empty; both are the call's own `Option(T)` datatype. The model tracks each name as its own list, so a body that mutates a list is a subset error while a second name could be the same list: a list-typed local bound from anything but `ArrayList(T).new()`/`with_capacity(n)`, or a second parameter of the mutated parameter's list type unless the requires states `distinct` for the pair (`issues/fixed/verifier-list-model-ignores-aliasing.md`, §Two lists). A contracted GENERIC fn is verified abstractly: its type parameter is an uninterpreted sort that supports only pass-through. A `logic` function with `decreases` may recurse: it becomes an uninterpreted function defined by a triggered axiom, and its own task proves the measure decreases (R2 slice 1). A `lemma` is proved by induction and used through `ghost(lemma(...))` (§Lemmas). List equality is extensional, and `seq_of(xs)` gives a list-backed Seq (§Sequences over lists). In `a ==> b`, and in a loop invariant's later conjuncts, the obligations that the walk of `b` (or of a later conjunct) emits are owed only where `a` (the earlier conjuncts) hold. Nested lists stay outside | ✅ verified (R1 slices 1–3, R2) |
 | `str` and `String` values, and references to them — the byte pair (contents, len) of the list model: `s.len()`, `s.is_empty()`, a byte read `s.byte_at(i)`, `s(i)` or `s.as_bytes()(i)` under `index-in-bounds` (`i < s.len()`), `==` and `!=` over the bytes, `a + b` (the bytes of both; its `len()` is the sum), a literal (its bytes, escapes decoded), and `s.as_str()`, `s.clone()`, `String.from(s)` and `&s.*` (the same bytes). So `requires(s == "match")` gives `s.len() == 5`, and `(a.clone() + b.clone()).len()` proves `ensures(r == (a.len() + b.len()))`. `<` and the other ordering operators, and every method but these, are outside the subset unless the method carries a contract | ✅ verified (L1) |
 | Ghost code (`ghost`, `logic` and `lemma` erasure) | ✅ verified (V5 task 3) |
 | Trait-method contracts — INHERITANCE onto clause-less impl methods + the VARIANCE obligations (`trait.requires ⇒ impl.requires` contravariant, `impl.ensures ⇒ trait.ensures` covariant) as synthetic `impl-variance@…` tasks | ✅ verified (V6 task 1) |
 | Observers in a trait's clauses (§Observers): a contract-free `&Self` member a clause reads means its body on a concrete receiver and an uninterpreted function of the receiver through a bound or a `Dyn`; each implementation is one expression that calls only what a specification may call, transitively (E0637) | ✅ verified (LH-2) |
 | Contracted GENERIC functions at call sites — `requires` discharged and `ensures` assumed per monomorphized call site (the generic body itself is verified once, abstractly, in its own task) | ✅ verified (V6 task 2) |
 | MUTUAL recursion — `decreases(M)` on every clique member; clique-edge calls prove the callee's measure at the actuals (cliques derived from the call graph) | ✅ verified (V6 task 4) |
-| Generic bodies verified abstractly: a type parameter is an uninterpreted sort (equality and pass-through), and a call of a bound's contracted member, or of one on a `&Dyn(Tr)`, is the trait's contract (§Generic functions) | ✅ verified (GCM-4) |
+| Generic bodies verified abstractly: a type parameter is an uninterpreted sort (pass-through), and a call of a bound's contracted member, or of one on a `&Dyn(Tr)`, is the trait's contract (§Generic functions) | ✅ verified (GCM-4) |
 | Trait-constraint axioms (laws a bound states without a member call), `Refine` | V6 |
 | `object`/heap, string mutation (`push_str`, `push_byte`, …), floats, effects, `unsafe`, FFI | outside the subset |
 
@@ -1439,15 +1534,15 @@ case. The solver is probed once per run, and `yo check`, `yo compile` and
 file or artifact:
 
 ```text
-verify: no Z3 solver found — verify+ contracts keep their runtime asserts, so nothing is proved. Run 'yo verify <file>' once to fetch Z3 5.1.0, or point YO_Z3_PATH at one.
+verify: no Z3 solver found — contracts keep their runtime asserts, so nothing is proved. Run 'yo verify <file>' once to fetch Z3 5.1.0, or point YO_Z3_PATH at one.
 ```
 
-A `verify+` module then keeps every runtime check and the build passes. A
-`verify` module keeps its runtime checks too, but it claims that every
-function is proved, and without a solver nothing checks that claim, so `yo
-compile` and `yo build` fail. `--require-solver` (on `check`, `compile` and
-`build`) or `YO_REQUIRE_SOLVER=1` turns the line into an error for every
-mode, so what CI proves is what ships. Whether a solver ran, and which one,
+Every contract then keeps its runtime assert and the command passes; a
+solver-less `yo build` proves nothing. `--require-solver` (on `check`,
+`compile` and `build`) or `YO_REQUIRE_SOLVER=1` turns the line into an error:
+CI passes it to its two proving gates, `check ./std` and `check ./src`, while
+its tree-built `yo build`s (stage 1, stage 2, the fixpoint) run without a
+solver and prove nothing. Whether a solver ran, and which one,
 is part of each `yo build` artifact's cache stamp: an artifact built without
 the solver is rebuilt once it is installed. Verdicts are cached per-obligation
 in the project, under `<project>/yo-out/verify-cache/e<EPOCH>/<key>.json`
@@ -1487,14 +1582,12 @@ it is reported `unproven`. Raise `--rlimit` for a large goal that ends
 `UNPROVEN  unknown: rlimit exhausted (…)`; the budget is part of the cache key, so the re-run
 asks the solver again.
 
-In `Pragma.VerifyOrAssert` an automatic obligation gets a twenty-fifth of
-that budget (200000 at the default) and no retry. An automatic obligation
+An automatic obligation gets a twenty-fifth of that budget (200000 at the
+default) and no retry. An automatic obligation
 is a runtime guard's (`index-in-bounds`, `divisor-nonzero`,
 `shift-in-width`, the overflow obligations) or a `refine#N` at a call, in a
 function that writes no `requires`, `ensures` or refined parameter. When the
-solver gives up on one, the guard stays. `Pragma.Verify` gives every
-obligation the full budget and the retry, because there an `unknown` fails
-the build.
+solver gives up on one, the guard stays.
 
 ```bash
 yo verify ./src --solver-path /usr/bin/z3 --rlimit 20000000
@@ -1517,7 +1610,7 @@ on `--jobs`. On Windows the queries run one at a time.
 | `UNPROVEN  unknown: wall-clock timeout (…)` | the machine was loaded: re-run (it was not cached); a goal that keeps timing out needs a smaller claim |
 | a law, or a caller, cannot prove though the code is right | the callee's `ensures` is weaker than the claim needs: strengthen the contract |
 | `ok … — no obligations` | vacuous: add the `ensures` you meant |
-| `cannot verify: <construct>` | the body is outside the subset: restructure it, or use `verify+` to fall back to the runtime assert |
+| `cannot verify: <construct>` | the body is outside the subset and what it owes has no runtime check: restructure the body, or state the claim as a clause that can run (the function is then `runtime-checked`) |
 
 ## Try it
 
@@ -1529,10 +1622,9 @@ bugged twin that must refute:
 yo verify ./tests/spec/verify-straight-line.test.yo
 ```
 
-To make proofs part of a project's build rather than a command someone
-remembers to run, declare a verification step in `build.yo` — see
+`yo check` proves each file it checks, and `yo build` every module of the
+package it builds ([Which modules are proved](#which-modules-are-proved)): a
+refuted obligation fails them with its counter-example. To run `yo verify`
+over a source root as a step of the build DAG, declare a verification step in
+`build.yo` — see
 [BUILD_SYSTEM.md § Verification steps](BUILD_SYSTEM.md#verification-steps).
-`yo check` proves the ENTRY files whose own pragma puts them in
-verify/verify+ mode inline — a refuted obligation fails the check with its
-counter-example, and in a module with the strict pragma every outcome but `ok`
-fails it. The build step is the project-level switch.

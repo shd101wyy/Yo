@@ -477,19 +477,24 @@ exchange :: (
 
 main :: (fn() -> unit)({
   mut(c) := exchange();
-  match(c.resume(i64(5)), .Yielded(v) => assert(v == i64(10), "5 doubled"), .Complete(_) => assert(false, "not done"));
-  match(c.resume(i64(7)), .Yielded(_) => assert(false, "done"), .Complete(r) => assert(r == i64(12), "5 + 7"));
+  match(c.resume(i64(5)), .Yielded(v) => assert(v == i64(10), "5 doubled"), .Complete(r) => assert(r >= i64(5), "completed at once"));
+  match(c.resume(i64(7)), .Yielded(v) => assert(v == i64(14), "7 doubled"), .Complete(r) => assert(r >= i64(7), "at least the argument"));
 });
 export(main);
 ```
 
-- **They run in every mode.** Each clause is an assert at its sites, as an
-  `ensures` is, and a violated one stops the program. `yo compile
-  --proved-checks erase` removes only a proved `ensures` assert, never one of
-  these.
-- **The verifier does not prove them yet.** A function that states one is
-  reported `subset-error` by `yo verify`, never `ok`, and a consumer's
-  `c.resume(a)` is an opaque call that may change `c` and what it was lent.
+- **They run.** Each clause is an assert at its sites, as an `ensures` is,
+  and a violated one stops the program. Under `yo compile --proved-checks
+  erase` a proved `yields` or `completes` assert leaves the body; an `accepts`
+  check stays, as a `requires` entry guard does.
+- **The verifier proves them** (CV-1b): the body owes `yields` at each `yield`
+  and `completes` at each exit, the coroutine's parameter is assumed to meet
+  `accepts`, and each `c.resume(a)` owes `accepts` of `a` and assumes the
+  clause its arm sees. A function that states one proves `ok` when it does; a
+  `yields` or `completes` clause that cannot run is accepted only in a module
+  the command proves, where it is proved at every site or the command fails
+  (D17); anywhere else it is E0948. A `coro` body with no clause, and a `resume` on a coroutine
+  the function did not create, stay outside the subset.
 - **Reading the arguments.** A clause reads the argument of the resume it is
   about. A `&mut` argument, and an owned one the body takes, is read through
   `old(...)`, taken where the resume enters: `old(buf.len())`. A clause reads a
@@ -499,9 +504,10 @@ export(main);
   than the labelled result, sits on a function whose body does not end in the
   `coro` expression, reads what it may not, or cannot run as a check is
   E0948. A `yields` or `completes` clause that cannot run is the exception in
-  a module the verifier proves (either verify pragma): no site checks it, and
-  the build fails unless the verifier proves it at every site (DEFAULT_ON_
-  VERIFICATION D17). An `accepts` clause that cannot run is E0948 everywhere.
+  a module a command proves: no site checks it, and that command fails unless
+  the verifier proves it at every site (DEFAULT_ON_VERIFICATION D17). In a
+  module no command proves (a test file under `yo test`, a dependency) it is
+  E0948, as an `accepts` clause that cannot run is anywhere.
   A clause on a hand-written coroutine (a struct with an `impl` of
   `Coroutine`) is E0948 too: it states its contract on `resume`.
 

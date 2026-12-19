@@ -1,0 +1,26 @@
+// expect: E0923
+// A holder of two loans, `a` in origin `p` and `b` in origin `q`: a result declared in `p` may
+// not return the destructured `b`, whose referent `q` may end first (here: `t` is dropped at the
+// inner block's end while `r` still points into it: heap-use-after-free).
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+long :: (fn() -> String)(String.from("0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz"));
+Two :: (fn(comptime(p) : Origin, comptime(q) : Origin) -> comptime(Type))(struct(a : &mut(String, p), b : &mut(String, q)));
+impl(
+  generic(p : Origin, q : Origin),
+  Two(p, q),
+  pick : (fn(self : Self) -> &mut(String, p))({
+    { a, b } := self;
+    &mut b.*
+  })
+);
+main :: (fn() -> unit)({
+  mut(s) := long();
+  (mut(r) : Option(&mut(String, s))) = .None;
+  {
+    mut(t) := long();
+    r = .Some(Two(s, t)(a : &mut s, b : &mut t).pick());
+  };
+  match(r, .Some(x) => println(`OUT: ${x.clone()}`), .None => ());
+});
+export(main);
