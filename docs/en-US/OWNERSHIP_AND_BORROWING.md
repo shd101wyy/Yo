@@ -1118,10 +1118,6 @@ See [THREAD_SAFETY.md](./THREAD_SAFETY.md) and
 The checker is conservative in a few places: it rejects some programs that
 are safe. Each is an open issue:
 
-- A borrow a closure captures lasts to the end of the closure binding's
-  scope, not to the closure's last use: wrap the closure and its calls in a
-  `{ …; }` block when the place is needed afterwards
-  (`issues/2026-11-13-a-closures-capture-borrow-lasts-to-the-bindings-scope-end-not-its-last-use.md`).
 - A re-point through a `match` binding keeps the binding and the cursor
   exclusive longer than needed: use the binding before the re-point, or put
   the arm that writes it before the arm that re-points
