@@ -1,0 +1,357 @@
+//! THE STD INTERIOR-MUTABILITY CENSUS GATE (K1-census, §8 of
+//! `consults/GLM-K1-DESIGN-2026-12-18.md`): every std nominal with a
+//! `&Self`-receiver method that writes `self` must hold the interior-
+//! mutability primitive or be able to carry no origin at any instantiation.
+//!
+//! RULE ON THIS TREE (intermediate state): U0's `UnsafeCell` piece is NOT
+//! merged here, so the gate is the SECOND disjunct only — a judged nominal
+//! `N` must satisfy `!nominal_may_carry_origin(&N)`. When U0's head merges,
+//! the rule becomes `type_holds_unsafe_cell(&N, false) ||
+//! !nominal_may_carry_origin(&N)` and this file's `_violates` is the one
+//! place to extend.
+//!
+//! The judged set is derived from std itself, not from a name list:
+//! - The loader walks `std_path` (std/fs/dir `read_dir`) and loads every
+//!   `*.yo` that is not `*.test.yo` with `mm_load_file` into ONE shared
+//!   ExprInfo table (`mm_set_shared_expr_info_table`) after
+//!   `mm_preload_prelude`, so every loaded method body's ExprInfo is
+//!   retained and the mutation summary can read it (a cache hit is fine:
+//!   under a shared table its recomputation is exact).
+//! - CONCRETE nominals, by mutation summary: for each
+//!   `type_trait_methods_snapshot` site whose `entry.owner` is under
+//!   `std_path` (the prelude's owner key included), whose `entry.ty` is a
+//!   function whose first slot is a shared borrow, whose pointee `N` has NO
+//!   type arguments (a pointee WITH type arguments is a specialization,
+//!   judged by its pattern below), and whose body's ExprInfo is in the
+//!   table: `param_mutation_mask_hits(&function_param_mutation_mask(...),
+//!   0)` decides that the method writes `self`.
+//! - GENERIC nominals, by pattern: for each `generic_impls_snapshot` site
+//!   under `std_path` and each member whose fn type's first slot is a shared
+//!   borrow with a `.FuncVal` value, the syntactic filter
+//!   `_potential_writer` on the unevaluated AST decides: an assignment
+//!   operator call, a `&mut` borrow-marker call, an `unsafe(...)` call, a
+//!   method call whose receiver subtree mentions `self`, or a non-infix
+//!   non-structural call (`match`, `cond`, `while`, `for`, `begin`, `.` are
+//!   structural) with an argument subtree mentioning `self`.
+//!
+//! RESIDUALS the design names, stated as designed:
+//! - a buffer container's element storage is behind a raw pointer, so a
+//!   `&Self` writer on `ArrayList(T)` or `HashMap(K, V)` is not caught
+//!   until C1 gives them origin-carrying elements;
+//! - a concrete impl on an INSTANCE of a generic nominal (an alias) is
+//!   skipped: instances are judged by their pattern;
+//! - free `fn`s taking `&T` are in no registry and are not enumerated.
+//!
+//! A nominal the gate names is a FINDING, never a test bug: the line the
+//! test prints is reported to the coordinator; the rule is never edited to
+//! quiet a finding and `std/` is never edited to make one disappear.
+
+{ assert } :: import("std/assert");
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Path } :: import("std/path");
+{ read_dir, FileType } :: import("std/fs/dir");
+{ TypeValue, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee, fn_param_slots } :: import("../../src/types/definitions.yo");
+{ type_to_string } :: import("../../src/types/string.yo");
+{ nominal_may_carry_origin } :: import("../../src/types/utils.yo");
+{ type_trait_methods_snapshot } :: import("../../src/evaluator/values/type-trait-methods.yo");
+{ generic_impls_snapshot } :: import("../../src/evaluator/values/impl.yo");
+{ mm_load_file, mm_preload_prelude, resolve_std_path, mm_set_shared_expr_info_table, _take_load_error } :: import("../../src/module-manager.yo");
+{ ExprInfoTable, expr_info_table_new, expr_info_table_get } :: import("../../src/expr-info.yo");
+{ AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_is_atom_of, ast_expr_is_fn_call_of, BF_DOT, BF_UNSAFE, BK_ASSIGN, BK_INIT_ASSIGN, BK_BORROW_MUT, BK_MATCH, BK_COND, BK_WHILE, BK_FOR, BK_BEGIN } :: import("../../src/expr.yo");
+{ function_param_mutation_mask, param_mutation_mask_hits } :: import("../../src/evaluator/effects/mutation-summary.yo");
+
+/// Does an AST subtree mention the receiver binding `self`?
+_mentions_self :: (fn(e : &AstExpr) -> bool)(
+  match(
+    e,
+    Rc(.Atom(_, _)) => ast_expr_is_atom_of(e, "self"),
+    Rc(.FnCall(_, func, Rc(args), _, _)) => cond(
+      _mentions_self(func) => true,
+      true => {
+        (mut(found) : bool) = false;
+        (mut(ai) : usize) = usize(0);
+        while(!found && (ai < args.len()), {
+          match(
+            args.get(ai).cloned(),
+            .Some(a) => if(_mentions_self(&a), {
+              found = true;
+            }),
+            .None => ()
+          );
+          ai = (ai + usize(1));
+        });
+        found
+      }
+    )
+  )
+);
+
+/// The receiver of a method call's `.` callee (`recv` of `recv.name(...)`):
+/// the dot call's first argument, `.None` for anything else.
+_method_call_receiver :: (fn(func : &AstExpr) -> Option(AstExpr))(
+  cond(
+    ast_expr_is_fn_call_of(func, BF_DOT, Option(usize).Some(usize(2))) => match(
+      func,
+      Rc(.FnCall(_, _, Rc(dargs), _, _)) => dargs.get(usize(0)).cloned(),
+      Rc(.Atom(_, _)) => Option(AstExpr).None
+    ),
+    true => Option(AstExpr).None
+  )
+);
+
+/// Any of the call's arguments mentions `self`?
+_args_mention_self :: (fn(e : &AstExpr) -> bool)(
+  match(
+    e,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => {
+      (mut(found) : bool) = false;
+      (mut(ai) : usize) = usize(0);
+      while(!found && (ai < args.len()), {
+        match(
+          args.get(ai).cloned(),
+          .Some(a) => if(_mentions_self(&a), {
+            found = true;
+          }),
+          .None => ()
+        );
+        ai = (ai + usize(1));
+      });
+      found
+    },
+    Rc(.Atom(_, _)) => false
+  )
+);
+
+/// The census's syntactic writer filter over an unevaluated body: true when
+/// the tree holds an assignment operator call (`=`, `:=`, `?=`), a `&mut`
+/// borrow-marker call, an `unsafe(...)` call, a method call whose receiver
+/// mentions `self`, or a non-infix non-structural plain call with an
+/// argument mentioning `self`. A reader can still trip it (`.get`,
+/// `__yo_ptr_read(self._ptr())`): on a nominal that can carry no origin it
+/// passes there.
+_potential_writer :: (fn(e : &AstExpr) -> bool)(
+  match(
+    e,
+    Rc(.Atom(_, _)) => false,
+    Rc(.FnCall(_, func, Rc(args), is_inf, _)) => cond(
+      // (a) an assignment operator call
+      (ast_expr_is_atom_of(func, BK_ASSIGN) || (ast_expr_is_atom_of(func, BK_INIT_ASSIGN) || ast_expr_is_atom_of(func, "?="))) => true,
+      // (b) a `&mut` borrow-marker call
+      ast_expr_is_fn_call_of(e, BK_BORROW_MUT, Option(usize).Some(usize(1))) => true,
+      // (c) an `unsafe(...)` call
+      ast_expr_is_fn_call_of(e, BF_UNSAFE, Option(usize).None) => true,
+      // (d) a method call whose receiver subtree mentions `self`
+      match(_method_call_receiver(func), .Some(recv) => _mentions_self(&recv), .None => false) => true,
+      // (e) a non-infix, non-structural plain call with an argument mentioning `self`
+      !is_inf.* => {
+        is_structural := (ast_expr_is_atom_of(func, BK_MATCH) || (ast_expr_is_atom_of(func, BK_COND) || (ast_expr_is_atom_of(func, BK_WHILE) || (ast_expr_is_atom_of(func, BK_FOR) || (ast_expr_is_atom_of(func, BK_BEGIN) || ast_expr_is_atom_of(func, BF_DOT))))));
+        cond(
+          is_structural => false,
+          true => _args_mention_self(e)
+        )
+      },
+      // otherwise keep walking: the callee and every argument
+      true => cond(
+        _potential_writer(func) => true,
+        true => {
+          (mut(found) : bool) = false;
+          (mut(ai) : usize) = usize(0);
+          while(!found && (ai < args.len()), {
+            match(
+              args.get(ai).cloned(),
+              .Some(a) => if(_potential_writer(&a), {
+                found = true;
+              }),
+              .None => ()
+            );
+            ai = (ai + usize(1));
+          });
+          found
+        }
+      )
+    )
+  )
+);
+
+/// How many type arguments a nominal carries (0 for every non-nominal
+/// shape): a pointee WITH type arguments is a specialization, and the
+/// concrete path leaves it to its pattern.
+_type_arg_count :: (fn(ty : &TypeValue) -> usize)(
+  match(
+    ty,
+    Rc(.Struct({ type_arguments : cac_ta })) => cac_ta.len(),
+    Rc(.EnumT({ type_arguments : cac_eta })) => cac_eta.len(),
+    _ => usize(0)
+  )
+);
+
+/// Is `owner` a registration key under `std_path` (the prelude's
+/// `${std_path}/prelude.yo` key included)?
+_owner_under_std :: (fn(owner : &String, std_path : &String) -> bool)(
+  match(owner.find(std_path.clone()), .Some(_) => true, .None => false)
+);
+
+/// Load one std module; a failed load prints its rendered diagnostic and
+/// fails the test (a std module must load standalone).
+_load_std_file :: (fn(path : &String, std_path : &String, io : Io) -> unit)({
+  outcome := mm_load_file(path.clone(), std_path.clone(), false, io).expect("test io failed");
+  if(!outcome.ok, {
+    rendered := match(_take_load_error(), .Some(r) => r, .None => String.from("<no rendered error>"));
+    println(`CENSUS LOADER: ${path} failed to load:`);
+    println(&rendered);
+    assert(false, `a std module failed to load: ${path}`);
+  });
+});
+
+/// Depth-first walk over `dir`, loading every `*.yo` that is not
+/// `*.test.yo`; answers how many modules were loaded.
+_walk_and_load_std :: (fn(dir : &String, std_path : &String, io : Io) -> usize)({
+  (mut(count) : usize) = usize(0);
+  entries := io.await(read_dir(Path.new(dir.as_str()), io)).expect("test io failed");
+  (mut(i) : usize) = usize(0);
+  while(i < entries.len(), {
+    match(
+      entries.get(i).cloned(),
+      .Some(e) => {
+        full := `${dir}/${e.file_name}`;
+        match(
+          e.file_type,
+          .Directory => {
+            count = (count + _walk_and_load_std(&full, std_path, io));
+          },
+          .Symlink => (),
+          _ => if(e.file_name.ends_with(`.yo`) && !e.file_name.ends_with(`.test.yo`), {
+            _load_std_file(&full, std_path, io);
+            count = (count + usize(1));
+          })
+        );
+      },
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+  count
+});
+
+test("every std nominal whose &Self method writes itself carries no origin (the primitive disjunct lands with U0)", {
+  std_path := resolve_std_path();
+  table := expr_info_table_new();
+  mm_set_shared_expr_info_table(&table);
+  assert(mm_preload_prelude(std_path.clone(), false, io).expect("test io failed"), "prelude must load");
+  violations := ArrayList(String).new();
+  loaded := _walk_and_load_std(&std_path, &std_path, io);
+  println(`STD-INTERIOR-MUTABILITY-CENSUS: loaded ${loaded.to_string()} std modules`);
+  // ---- concrete nominals, by mutation summary
+  sites := type_trait_methods_snapshot();
+  (mut(si) : usize) = usize(0);
+  while(si < sites.len(), {
+    match(
+      sites.get(si).cloned(),
+      .Some(site) => {
+        entry := site.entry;
+        if(_owner_under_std(&entry.owner, &std_path), {
+          slots := fn_param_slots(&entry.ty);
+          if(slots.len() > usize(0), {
+            match(
+              slots.get(usize(0)),
+              .Some(s0) => {
+                if(t_slot_is_borrow(&s0) && !t_slot_is_mut_ref(&s0), {
+                  n := t_slot_pointee(&s0);
+                  if(_type_arg_count(&n) == usize(0), {
+                    match(
+                      entry.value.clone(),
+                      .Some(v) => match(
+                        v,
+                        Rc(.FuncVal(fvd, _)) => {
+                          match(
+                            expr_info_table_get(&table, ast_expr_id(&fvd.*.body)),
+                            .Some(_) => {
+                              mask := function_param_mutation_mask(&fvd.*.func_id, &fvd.*.body, &table);
+                              if(param_mutation_mask_hits(&mask, usize(0)), {
+                                if(nominal_may_carry_origin(&n), {
+                                  violations.push(`${type_to_string(&n)}.${entry.label} (${entry.owner})`);
+                                });
+                              });
+                            },
+                            .None => ()
+                          );
+                        },
+                        _ => ()
+                      ),
+                      .None => ()
+                    );
+                  });
+                });
+              },
+              .None => ()
+            );
+          });
+        });
+      },
+      .None => ()
+    );
+    si = (si + usize(1));
+  });
+  // ---- generic nominals, by pattern
+  gis := generic_impls_snapshot();
+  (mut(gi) : usize) = usize(0);
+  while(gi < gis.len(), {
+    match(
+      gis.get(gi).cloned(),
+      .Some(gsite) => {
+        if(_owner_under_std(&gsite.owner, &std_path), {
+          gentry := gsite.entry;
+          (mut(fi) : usize) = usize(0);
+          while(fi < gentry.field_names.len(), {
+            match(
+              gentry.field_types.get(fi).cloned(),
+              .Some(ft) => {
+                gslots := fn_param_slots(&ft);
+                if(gslots.len() > usize(0), {
+                  match(
+                    gslots.get(usize(0)),
+                    .Some(gs0) => {
+                      if(t_slot_is_borrow(&gs0) && !t_slot_is_mut_ref(&gs0), {
+                        match(
+                          gentry.field_values.get(fi).cloned(),
+                          .Some(fv) => match(
+                            fv,
+                            Rc(.FuncVal(gfvd, _)) => {
+                              if(_potential_writer(&gfvd.*.body), {
+                                pattern := gentry.receiver_type_pattern;
+                                if(nominal_may_carry_origin(&pattern), {
+                                  mname := match(gentry.field_names.get(fi).cloned(), .Some(nm) => nm, .None => String.from("?"));
+                                  violations.push(`${type_to_string(&pattern)}.${mname} (${gsite.owner})`);
+                                });
+                              });
+                            },
+                            _ => ()
+                          ),
+                          .None => ()
+                        );
+                      });
+                    },
+                    .None => ()
+                  );
+                });
+              },
+              .None => ()
+            );
+            fi = (fi + usize(1));
+          });
+        });
+      },
+      .None => ()
+    );
+    gi = (gi + usize(1));
+  });
+  // ---- the verdict: one line per finding, then the assert
+  (mut(vi) : usize) = usize(0);
+  while(vi < violations.len(), {
+    match(violations.get(vi).cloned(), .Some(v) => println(`STD-INTERIOR-MUTABILITY-CENSUS: ${v}`), .None => ());
+    vi = (vi + usize(1));
+  });
+  assert(violations.len() == usize(0), `the census named ${violations.len().to_string()} std nominal(s) whose &Self method writes itself: see the STD-INTERIOR-MUTABILITY-CENSUS lines above (a named nominal is a FINDING, reported to the coordinator)`);
+});
