@@ -491,8 +491,9 @@ export(main);
   and `completes` at each exit, the coroutine's parameter is assumed to meet
   `accepts`, and each `c.resume(a)` owes `accepts` of `a` and assumes the
   clause its arm sees. A function that states one proves `ok` when it does; a
-  `yields` or `completes` clause that cannot run is proved or the command
-  fails (D17). A `coro` body with no clause, and a `resume` on a coroutine
+  `yields` or `completes` clause that cannot run is accepted only in a module
+  the command proves, where it is proved at every site or the command fails
+  (D17); anywhere else it is E0948. A `coro` body with no clause, and a `resume` on a coroutine
   the function did not create, stay outside the subset.
 - **Reading the arguments.** A clause reads the argument of the resume it is
   about. A `&mut` argument, and an owned one the body takes, is read through
@@ -502,10 +503,11 @@ export(main);
 - **Form.** A clause that is part of a larger predicate, names something other
   than the labelled result, sits on a function whose body does not end in the
   `coro` expression, reads what it may not, or cannot run as a check is
-  E0948. A `yields` or `completes` clause that cannot run is the exception: no
-  site checks it, so the command that proves its module fails unless the
-  verifier proves it at every site. An `accepts` clause that cannot run is
-  E0948.
+  E0948. A `yields` or `completes` clause that cannot run is the exception in
+  a module a command proves: no site checks it, and that command fails unless
+  the verifier proves it at every site (DEFAULT_ON_VERIFICATION D17). In a
+  module no command proves (a test file under `yo test`, a dependency) it is
+  E0948, as an `accepts` clause that cannot run is anywhere.
   A clause on a hand-written coroutine (a struct with an `impl` of
   `Coroutine`) is E0948 too: it states its contract on `resume`.
 
