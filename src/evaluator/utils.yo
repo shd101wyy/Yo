@@ -4061,6 +4061,13 @@ reject_second_class_return :: (fn(ty : &TypeValue, tok : &Token, env : &Environm
   if(!type_is_second_class(ty), {
     return(.Ok(()));
   });
+  // P4-1 (VERDICTS-93 §4.2): a closure that holds capture-list borrows is an
+  // origin-carrying value under the return rule, not a blanket second-class
+  // rejection: `return_check` judges its roots (a local or by-value
+  // parameter is E0912; a reference parameter's place is a legal result).
+  if(type_holds_closure_loans(ty), {
+    return(.Ok(()));
+  });
   // A borrowing future (decision 43 step 4, VERDICTS-18 §B) is returned
   // under the return rule over its origin: `return_check`
   // rejects a local in it (E0912) where the result is written.
@@ -17029,7 +17036,7 @@ return_check :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> Res
   );
   match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&stripped)),
-    .Some(ri) => if(type_carries_origin(&ri.ty()) || rc_static, {
+    .Some(ri) => if(type_carries_origin(&ri.ty()) || (rc_static || type_holds_closure_loans(&ri.ty())), {
       // A root that is a `&` match binding stands for the place it points
       // into, the scrutinee's roots: `return(.Some(items.index(i)))` inside
       // the arm is judged as the tail form of the same value is
