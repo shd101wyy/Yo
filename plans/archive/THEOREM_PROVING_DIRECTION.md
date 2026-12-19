@@ -1,5 +1,7 @@
 # Theorem proving for Yo: the direction after the audits (2026-11-04)
 
+> **Archived 2026-12-19: SUPERSEDED by [`PROOF_KERNEL.md`](../backlog/PROOF_KERNEL.md)** (maintainer). §5's "A self-hosted prover stays a non-goal" and §1's "should not own a kernel" are reversed: Yo will own a kernel, for Lean 4's theory, and Z3 leaves the product. What carries over is that plan's §9: the proof steps of §4 (E2, E7, T3, T2-lite), the lemma scoping of item 3, the test for a tactic of §5. What stops is what tuned Z3 (T4, F4, E3's `Int` query). Kept as the record of the 2026-11-04 direction and of its evidence (§3, the low-level references).
+
 > **Trued 2026-11-07 (plans audit after VBD):** PROPOSED 2026-11-04; E1 landed (#1764). Its §4 ranking is the theorem-proving sequence of record (2026-11-07); `THEOREM_PROVING_NEXT.md` is the item catalog it ranks, and the `FSTAR_`, `LEAN_`, `K_FRAMEWORK_` and `ADA_SPARK_` candidates are cited by their ids from here.
 
 **Status: PROPOSED 2026-11-04 — backlog.**
@@ -26,6 +28,7 @@ The maintainer is right about the direction but has the wrong component in mind.
 | DEPENDENT_TYPES | No universes, Eq types or dependent matching | Stands | Yes |
 | ADA_SPARK | One user-facing solver; cvc5 only as a CI oracle. "364 of the 364 provable queries" proved, but the result "needs a harder corpus" (:21, :48). | None landed | Yes |
 | DAFNY_CANDIDATES (2026-12-15) | Partial correctness stays (D12), on Yo's own ground: Dafny proves termination by default. Measured against Dafny's tutorial: a `while` with no `invariant` is a subset error (DA1), and a recursive `logic` function unfolds with no bound, so five definitions there that have a counter-example end `unproven` (DA2, the measurement FSTAR F7(iii) waited for) | None of DA1 to DA7 landed | Yes |
+| RATTLE_CANDIDATES (2026-12-19, audited twice) | No proof assistant, no second kernel and no prover of Yo's own: AnTT is 501,743 lines, its kernel (17,238 + 8,233) and elaborator (410,123) are on trust, it has no bit-vector reasoning, and Rattle's libraries cost 3 to 16 lines of specification and proof per line of code (RA13, RA14). Its §13 answers the maintainer's four questions of 2026-12-19: Z3 stays, compile-time evaluation hosts no prover, a compile-time function should be pure, D11a stands. Take the distrust programme instead: a threat-model page (RA1) and the mutation gate with a per-layer soundness record (RA2) | None of RA1 to RA17 landed | Yes |
 
 **What changed** (facts unless marked):
 
@@ -119,7 +122,7 @@ The maintainer is right about the direction but has the wrong component in mind.
 - **A second user-facing prover.** This covers Lean as a discharger, Singular `integer_ring`, and Vampire (D2).
 - **Compiler-trusting decision procedures.** `native_decide` and `bv_decide`, which rely on `ofReduceBool`, stay out of the trusted path.
 - **Mathlib.**
-- **Semantic preservation, and a self-hosted prover.** *Amended 2026-11-13:* semantic preservation left this list. It is the goal of [`PROVEN_CORE.md`](PROVEN_CORE.md), outside the theorem-proving sequence this document ranks. A self-hosted prover stays a non-goal.
+- **Semantic preservation, and a self-hosted prover.** *Amended 2026-11-13:* semantic preservation left this list. It is the goal of [`PROVEN_CORE.md`](../backlog/PROVEN_CORE.md), outside the theorem-proving sequence this document ranks. A self-hosted prover stays a non-goal.
 - **Importing external theorems** (TP_NEXT §9), except as amended by the question doc.
 
 ## 6. Open questions
@@ -142,9 +145,9 @@ The maintainer is right about the direction but has the wrong component in mind.
 | 2 | **SPARK** | Why3 + SMT; ghost lemmas; Coq only for AdaCore's lemma library | GNATprove, Why3, the solvers | Long-standing industrial use | `ghost_fn` lemmas, AoRTE | `ADA_SPARK_LESSONS.md` |
 | 3 | **CN** + Fulminate (C) | Decidable SMT; anything outside it is a `lemma` exported to Rocq, or to Lean since 2026-09-01 ([rems-project/cn](https://github.com/rems-project/cn)) | Cerberus, SMT, the ITP | pKVM buddy allocator ([POPL 2023](https://doi.org/10.1145/3571194)) | `refine`, `assume_init`'s provenance check | No |
 | 4 | **Low\*/KaRaMeL**, HACL\*, EverParse | F\* + Z3; proofs are erased; the C is the artifact | F\*, Z3, λow\* metatheory, KaRaMeL, cc | HACL\* in CPython, NSS; Hyper-V parsers ([PLDI 2022](https://fstar-lang.org/papers/EverParse3D.pdf)) | verify-once generics, guard elision | Partly: `FSTAR_ADOPTION_CANDIDATES.md` F14 (:648-657) |
-| 5 | **Aeneas**/Charon (Rust → Lean) | Borrows become values; a returned `&mut` gets a backward function | Charon, Aeneas, Lean | SymCrypt: 16,680 Rust lines, 237,160 Lean lines ([arXiv 2609.15648](https://arxiv.org/html/2609.15648v1)) | the VC walk's `&mut` state-passing | [`AENEAS_VERUS_ADOPTION_CANDIDATES.md`](AENEAS_VERUS_ADOPTION_CANDIDATES.md) (2026-12-09) |
+| 5 | **Aeneas**/Charon (Rust → Lean) | Borrows become values; a returned `&mut` gets a backward function | Charon, Aeneas, Lean | SymCrypt: 16,680 Rust lines, 237,160 Lean lines ([arXiv 2609.15648](https://arxiv.org/html/2609.15648v1)) | the VC walk's `&mut` state-passing | [`AENEAS_VERUS_ADOPTION_CANDIDATES.md`](../backlog/AENEAS_VERUS_ADOPTION_CANDIDATES.md) (2026-12-09) |
 | 6 | **VeriFast** | Symbolic heap of separation-logic chunks + Z3 | VeriFast (unverified) | Rust std challenges 5 and 19 ([arXiv 2606.17374](https://arxiv.org/abs/2606.17374)) | none | No |
-| 7 | **Creusot**, Prusti/Viper | Rust → Why3 or Viper, then SMT; prophecies, permissions | translator + SMT | research | `seq_of` + `assumed()` | Verus: [`AENEAS_VERUS_ADOPTION_CANDIDATES.md`](AENEAS_VERUS_ADOPTION_CANDIDATES.md); Creusot and Prusti only as its AV13 comparison |
+| 7 | **Creusot**, Prusti/Viper | Rust → Why3 or Viper, then SMT; prophecies, permissions | translator + SMT | research | `seq_of` + `assumed()` | Verus: [`AENEAS_VERUS_ADOPTION_CANDIDATES.md`](../backlog/AENEAS_VERUS_ADOPTION_CANDIDATES.md); Creusot and Prusti only as its AV13 comparison |
 | 8 | **hax**, **Cogent** | Translation to F\*/Rocq/Lean; Cogent proves C refinement in Isabelle | translator; Cogent's is proved | ext2/BilbyFs on seL4 | none | No |
 | 9 | RefinedC/RefinedRust, seL4/AutoCorres, VST, Bedrock2 | Coq/Iris or Isabelle, foundational | the ITP kernel + a formal semantics | seL4 | none | Tier 4 / `SELF_VERIFICATION.md:49` |
 
@@ -196,7 +199,7 @@ index_mut : (fn(self : &mut Self, idx : usize,
 
 - Effort: M. The spelling is open.
 - Gate: the first verified caller of `index_mut` or `walk_elem` (`array_list.yo:1082`, `:1350`), or N3.
-- *Amended 2026-12-09:* [`AENEAS_VERUS_ADOPTION_CANDIDATES.md`](AENEAS_VERUS_ADOPTION_CANDIDATES.md) AV6 proposes two tiers: the put-back is derived from a spec-transparent body, and this clause is the declared tier. AV13 rejects Verus's and Creusot's prophecy vocabulary.
+- *Amended 2026-12-09:* [`AENEAS_VERUS_ADOPTION_CANDIDATES.md`](../backlog/AENEAS_VERUS_ADOPTION_CANDIDATES.md) AV6 proposes two tiers: the put-back is derived from a spec-transparent body, and this clause is the declared tier. AV13 rejects Verus's and Creusot's prophecy vocabulary.
 
 **R4. If an ITP hatch is ever unparked, follow CN and Frama-C, not SPARK.**
 - Export lemma statements, not VCs.
@@ -227,6 +230,6 @@ Cheap docs follow-ups (J, XS each):
 - **Coq at the VC level**: the goals are written in the encoding and tied to code positions, so only experts can prove them and edits break them (Blanchard 2019, the JCVM).
 - **SPARK's fail-open replay**: it is "still marked as proved" when the prover is missing. Yo's certificate rule fails closed (`:324-326`).
 - **Lean as the primary proof path** (the SymCrypt model): about 14 Lean lines per source line contradicts the agent-loop thesis (J).
-- **A verified-compiler ceiling** (CompCert, Bedrock2, seL4): `SELF_VERIFICATION.md:49`. *Amended 2026-11-13:* still not adopted in that form (a compiler written and proved in a proof assistant). The claim itself is now pursued by checking the compiler's output against a proved core ([`PROVEN_CORE.md`](PROVEN_CORE.md) §4).
+- **A verified-compiler ceiling** (CompCert, Bedrock2, seL4): `SELF_VERIFICATION.md:49`. *Amended 2026-11-13:* still not adopted in that form (a compiler written and proved in a proof assistant). The claim itself is now pursued by checking the compiler's output against a proved core ([`PROVEN_CORE.md`](../backlog/PROVEN_CORE.md) §4). *Checked 2026-12-19:* Rattle pursues it in that split: its backend's source is proved to a refinement theorem over bytes, on a front end that is trusted and is itself proved only free of undefined behavior ([`RATTLE_ADOPTION_CANDIDATES.md`](../backlog/RATTLE_ADOPTION_CANDIDATES.md) §8).
 - **Cogent's restrictions** (no recursion, no loops): Yo has a subset discipline instead.
 - **Fulminate's shadow init-bitmap**: low value, since ASan and the canaries already cover those bugs (J).

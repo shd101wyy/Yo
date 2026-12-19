@@ -13,8 +13,8 @@ Companions, which this document builds on and does not repeat:
 [`FORMAL_VERIFICATION.md`](FORMAL_VERIFICATION.md) (FV),
 [`DEFAULT_ON_VERIFICATION.md`](DEFAULT_ON_VERIFICATION.md) (D11a, D13, S5 to S6c),
 [`SPEC_AND_PROOF.md`](../reference/SPEC_AND_PROOF.md), [`SELF_VERIFICATION.md`](SELF_VERIFICATION.md) (L1 to L7),
-[`THEOREM_PROVING_DIRECTION.md`](THEOREM_PROVING_DIRECTION.md) (TPD; AV6 amends its R3),
-[`THEOREM_PROVING_NEXT.md`](THEOREM_PROVING_NEXT.md) (T1 to T4),
+[`THEOREM_PROVING_DIRECTION.md`](../archive/THEOREM_PROVING_DIRECTION.md) (TPD; AV6 amends its R3),
+[`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md) (T1 to T4),
 [`AGENT_ONLY_POSITION.md`](AGENT_ONLY_POSITION.md) (RV-1 to RV-6, FL-3),
 [`ADA_SPARK_LESSONS.md`](ADA_SPARK_LESSONS.md), [`PROVEN_CORE.md`](PROVEN_CORE.md),
 [`VALUES_AND_OWNERSHIP.md`](../reference/VALUES_AND_OWNERSHIP.md) (decisions 42, 43, 46),
@@ -60,7 +60,7 @@ candidate's `Affects:` line comes from a grep over `plans/`.
 | Plan | What it says about the two tools | Gap |
 | --- | --- | --- |
 | [`SPEC_AND_PROOF.md`](../reference/SPEC_AND_PROOF.md) §2.3, §9 | Verus's `spec fn` / `proof fn` / `fn`, mode checking, `recommends`, `open`/`closed`; `spec_fn` and `proof_fn` rejected as spellings | Modes only. Nothing on `&mut`, views, `tracked`, triggers |
-| [`THEOREM_PROVING_DIRECTION.md`](THEOREM_PROVING_DIRECTION.md) §3, §4 | The Vericoding, AlgoVeri and Vermilion numbers; `broadcast use` and `group_vstd_default` as the lemma-scoping recommendation; `assert … by` for E2 | The tool itself is not audited. Row 7 of its low-level table says "Parallel Verus audit", which did not exist |
+| [`THEOREM_PROVING_DIRECTION.md`](../archive/THEOREM_PROVING_DIRECTION.md) §3, §4 | The Vericoding, AlgoVeri and Vermilion numbers; `broadcast use` and `group_vstd_default` as the lemma-scoping recommendation; `assert … by` for E2 | The tool itself is not audited. Row 7 of its low-level table says "Parallel Verus audit", which did not exist |
 | Same, "Low-level references" row 5, R3 | Aeneas in one row ("Borrows become values; a returned `&mut` gets a backward function"), marked "Audited by Yo? No"; R3 proposes release contracts | One row and one proposal |
 | [`PROVEN_CORE.md`](PROVEN_CORE.md), References | Aeneas in the reference list | A citation |
 | [`SELF_VERIFICATION.md`](SELF_VERIFICATION.md), "Foundations" | "Prusti/Verus" as members of the SMT-contract tradition; ownership-based framing "settled by VBD" | A classification |
