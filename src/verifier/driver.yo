@@ -35,13 +35,21 @@ json :: import("std/encoding/json");
   canonicalize_smt_names,
   restore_smt_names
 } :: import("./encode.yo");
-{ VerifyFnInput, verify_function_body, probe_assumed_contract, VcObligation, VcBodyResult, register_recursion_cliques, GuardSite, VcTrivialProbes, probe_ensures_trivial, ensures_clause_names_an_output, ensures_clause_restates_body, unwalked_call_without_check } :: import("./vc.yo");
+{ VerifyFnInput, verify_function_body, probe_assumed_contract, probe_spec_transparent, fn_takes_mut_ref_param, VcObligation, VcBodyResult, register_recursion_cliques, GuardSite, VcTrivialProbes, probe_ensures_trivial, ensures_clause_names_an_output, ensures_clause_restates_body, unwalked_call_without_check } :: import("./vc.yo");
 { available_parallelism } :: import("std/thread");
-{ take_verify_tasks, VerifyTask, strip_proved_ensures_asserts, verify_task_def_eval_failure, ProvedGuardSite, record_proved_guard_site, assumed_fn_site, specialized_base_of, is_erased_fn, is_lemma_fn, step_clause_checked_at_sites, contract_is_step_clause } :: import("../evaluator/builtins/contracts.yo");
+{ take_verify_tasks, take_spec_only_fns, SpecOnlyFn, contracted_fn_site, is_observer_impl_fn, VerifyTask, strip_proved_ensures_asserts, verify_task_def_eval_failure, ProvedGuardSite, record_proved_guard_site, assumed_fn_site, specialized_base_of, is_erased_fn, is_lemma_fn, step_clause_checked_at_sites, contract_is_step_clause } :: import("../evaluator/builtins/contracts.yo");
 { get_current_target } :: import("../target.yo");
 { yields_body_ends_in_gen } :: import("../evaluator/builtins/gen.yo");
-{ AstExpr, ast_expr_is_fn_call_of, ast_call_args_unmarked, BF_YIELDS, BF_ACCEPTS, BF_COMPLETES, BF_CORO, BK_BEGIN } :: import("../expr.yo");
-{ coro_step_clause_key, strip_proved_step_checks, coro_step_clause_cannot_run } :: import("../evaluator/builtins/gen.yo");
+{ AstExpr, ast_expr_is_fn_call_of, ast_expr_is_atom, ast_expr_text, ast_expr_token, ast_call_args_unmarked, BF_DECREASES, BF_YIELDS, BF_ACCEPTS, BF_COMPLETES, BF_CORO, BK_BEGIN } :: import("../expr.yo");
+{ coro_step_clause_key, strip_proved_step_checks, coro_step_clause_cannot_run, coro_body_call } :: import("../evaluator/builtins/gen.yo");
+{ parse } :: import("../parser.yo");
+{ canonical_module_path } :: import("../utils.yo");
+{ is_test_harness_module } :: import("../evaluator/memory-safety.yo");
+{ get_func_refined_params } :: import("../evaluator/types/function.yo");
+{ is_fn_unemittable } :: import("../function-value.yo");
+{ TypeValue, t_refine_inner } :: import("../types/definitions.yo");
+{ is_unit_type } :: import("../types/guards.yo");
+{ is_future_value_type } :: import("../types/utils.yo");
 {
   probe_solver,
   run_z3_script,
@@ -88,7 +96,10 @@ VerifyRunConfig :: struct(
   /// plans/backlog/DEFAULT_ON_VERIFICATION.md). Not part of the cache key:
   /// each query is its own process, so its answer does not depend on how
   /// many run beside it.
-  (jobs : usize) ?= usize(1)
+  (jobs : usize) ?= usize(1),
+  /// The std root of the run: a std module's package root, where std's
+  /// baseline file lives (D11a item 9). Not part of the cache key.
+  (std_root : Option(String)) ?= Option(String).None
 );
 /// Default run config: default encode options, no override, cache on, one
 /// solver process per hardware thread.
@@ -844,7 +855,15 @@ VerifyFnObligation :: struct(
   /// DEFAULT_ON_VERIFICATION D17: nothing checks this obligation at run
   /// time (`VcObligation.no_fallback`, `requires#N@row:col`); `.None` when
   /// its check runs.
-  (no_fallback : Option(String)) ?= Option(String).None
+  (no_fallback : Option(String)) ?= Option(String).None,
+  /// An automatic obligation of a function with no contract
+  /// (`VcObligation.automatic`).
+  (automatic : bool) ?= false,
+  /// DEFAULT_ON_VERIFICATION D6: a refuted automatic obligation of a function
+  /// with no contract, in `verify+`. Its runtime guard stays and the report
+  /// names the site and the `requires` that would prove it; it does not count
+  /// toward the outcome.
+  (guarded : bool) ?= false
 );
 derive(VerifyFnObligation, Clone);
 /// S2 of plans/backlog/DEFAULT_ON_VERIFICATION.md: one satisfiability probe
@@ -879,7 +898,7 @@ derive(VerifyProbeReport, Clone);
 /// The verification report for one function.
 VerifyFnReport :: struct(
   fn_id : String,
-  /// "verify" | "verify+" (the mode the file resolved to).
+  /// "verify+", the mode of every module a command proves.
   mode : String,
   /// "ok" | "refuted" | "unproven" | "solver-error" | "subset-error".
   outcome : String,
@@ -910,12 +929,18 @@ VerifyFnReport :: struct(
   /// syntactic reachability: a listed contract may be on the path without
   /// the proof needing it.
   assumes : ArrayList(String),
+  /// WY3 and D11a (§2.4 item 6): the report ids of the contracts this
+  /// function's proofs rest on that the run did not prove, sorted: a callee
+  /// whose body the walk cannot enter (`runtime-checked`, its clauses
+  /// asserted at run time), one that did not prove, and a dependency's
+  /// function (D10), directly and through the callees this run proved.
+  runtime_checked : ArrayList(String),
   /// S2: the satisfiability probes this function ran (`VerifyProbeReport`).
   probes : ArrayList(VerifyProbeReport),
   /// S2b: the `ensures` clauses that claim nothing, each as
   /// `ensures#N (<why>)`: the `ensures-trivial` probe proved it for any body,
   /// or it names neither the result nor a `&mut` parameter (the shape rule).
-  /// A warning, and a failure in a module with the strict pragma.
+  /// A warning, and a failure in a package with a baseline file (D11a).
   trivial : ArrayList(String),
   /// S2b: the clauses the probe could not encode (`unprobed`), and the
   /// clauses that are `r == <the body's own tail expression>` (`restated`).
@@ -928,7 +953,27 @@ VerifyFnReport :: struct(
   /// SAFE_MODE_5B §5.1 rule 5), or a proof rests on an assumption nothing
   /// checks at run time.
   (ensures_erased : usize) ?= usize(0),
-  (ensures_kept : usize) ?= usize(0)
+  (ensures_kept : usize) ?= usize(0),
+  /// D11a: the function's position-independent name, `<module>::<name>`
+  /// (the module relative to its package root; `Type.method` for an
+  /// inherent method), the key of its baseline line. `.None` for a function
+  /// no module-level binding names (a closure, a nested or generated one).
+  (name : Option(String)) ?= Option(String).None,
+  /// D11a (§2.4 items 2 and 3): how the function is specified — `contract`,
+  /// `transparent`, `trait`, `observer`, `specification` — or why it owes
+  /// nothing (`no-value`, `suspended`, `test`, `main`, `nested`), or
+  /// `unspecified`. `.None` for a report that is not a function's (a trait's
+  /// variance task, a law).
+  (spec_class : Option(String)) ?= Option(String).None,
+  /// D11a item 9, the package's baseline file: `.None` when the function's
+  /// package has none; `debt` or `waived` when a line names it (without or
+  /// with a reason); `absent` when the package has one and no line names it.
+  (baseline : Option(String)) ?= Option(String).None,
+  /// The package root that holds (or would hold) the function's baseline
+  /// file, and the module path relative to it: a baseline line's first
+  /// column (`yo verify --write-baseline`).
+  (spec_package : Option(String)) ?= Option(String).None,
+  (spec_module : Option(String)) ?= Option(String).None
 );
 derive(VerifyFnReport, Clone);
 /// True when a report passed WITHOUT proving anything: outcome `ok` and an
@@ -961,6 +1006,7 @@ verify_correctness_obligation_count :: (fn(rp : &VerifyFnReport) -> usize)({
 verify_outcome_names :: (fn() -> ArrayList(String))({
   out := ArrayList(String).new();
   out.push(String.from("ok"));
+  out.push(String.from("runtime-checked"));
   out.push(String.from("assumed"));
   out.push(String.from("outside-subset"));
   out.push(String.from("unproven"));
@@ -969,42 +1015,55 @@ verify_outcome_names :: (fn() -> ArrayList(String))({
   out.push(String.from("refuted"));
   out.push(String.from("solver-error"));
   out.push(String.from("subset-error"));
+  out.push(String.from("load-error"));
   out
 });
-/// The outcomes that pass in a `verify+` module: a proof, contracts the
-/// author declared `assumed()`, and a contract-less body the walk could not
-/// enter (infrastructure — nothing was promised).
+/// The outcomes that pass in a `verify+` module: a proof, a contract checked
+/// at run time because the walk cannot enter the body (D11a §2.4 item 6),
+/// contracts the author declared `assumed()`, and a contract-less body the
+/// walk could not enter (infrastructure — nothing was promised).
 _verify_outcome_passes_by_default :: (fn(outcome : &String) -> bool)(
-  (outcome.* == "ok") || (outcome.* == "assumed") || (outcome.* == "outside-subset")
+  (outcome.* == "ok") || (outcome.* == "runtime-checked") || (outcome.* == "assumed") || (outcome.* == "outside-subset")
+);
+/// D11a item 9: a function of a package with a baseline file that is
+/// `unspecified`, or carries a `trivial` clause, and that no line of the file
+/// names. It fails in every mode, whatever its outcome.
+verify_report_breaks_spec_rule :: (fn(rp : &VerifyFnReport) -> bool)(
+  match(
+    &rp.baseline,
+    .Some(b) => ((b.* == "absent") && (match(&rp.spec_class, .Some(c) => (c.* == "unspecified"), .None => false) || (rp.trivial.len() > usize(0)))),
+    .None => false
+  )
 );
 /// Does this report FAIL the run? One rule for `check`, `compile`, `build`
 /// and `verify`, and no invocation changes it
 /// (plans/backlog/DEFAULT_ON_VERIFICATION.md D13):
 ///
-/// - A `trivial` clause (S2b) fails a strict module, even on an `ok`
-///   function; elsewhere it is a warning.
-/// - `ok` passes everywhere else.
+/// - In a package with a baseline file (D11a item 9), an `unspecified`
+///   function or a `trivial` clause that no line names fails
+///   (`verify_report_breaks_spec_rule`).
+/// - A `trivial` clause (S2b) outside such a package is a warning.
+/// - `ok` passes.
 /// - `refuted` and `contradictory` (an `assumed()` contract no input
-///   satisfies, never intentional) fail in every mode.
-/// - In a module with the strict pragma (`verify`) every other outcome fails
-///   too: the pragma claims that every function of the module is proved.
-/// - A `law` fails unless `ok` in every mode: nothing runs it, so it has no
-///   runtime assert to fall back to.
+///   satisfies, never intentional) fail, and so does `load-error` (a body that
+///   did not type-check: nothing runs it).
+/// - A `law` fails unless `ok`: nothing runs it, so it has no runtime assert
+///   to fall back to.
 /// - "No fallback, no pass" (D14 item 2a, widened by D17): a `lemma`, a
 ///   recursive `logic` function, a trait-variance task, and a function that
 ///   owes a proof nothing checks at run time and did not prove it (an
 ///   `ensures`, `yields` or `completes` clause that cannot run, a callee's
-///   `requires` that cannot run; `VerifyFnReport.no_fallback`) fail in every
-///   mode, as a `law` does. An `assumed()` one (an axiom) is the one
-///   exception: it is trusted, and counted as `assumed`.
-/// - In a `verify+` module `assumed` and `outside-subset` pass, and the other
+///   `requires` that cannot run; `VerifyFnReport.no_fallback`) fail, as a
+///   `law` does. An `assumed()` one (an axiom) is the one exception: it is
+///   trusted, and counted as `assumed`.
+/// - `runtime-checked`, `assumed` and `outside-subset` pass, and the other
 ///   findings degrade to their runtime assert (`verify_report_is_degraded`).
 verify_report_is_failure :: (fn(rp : &VerifyFnReport) -> bool)(
   cond(
-    ((rp.mode == "verify") && (rp.trivial.len() > usize(0))) => true,
+    verify_report_breaks_spec_rule(rp) => true,
     (rp.outcome == "ok") => false,
-    ((rp.outcome == "refuted") || (rp.outcome == "contradictory")) => true,
-    ((rp.mode == "verify") || rp.is_law) => true,
+    ((rp.outcome == "refuted") || (rp.outcome == "contradictory") || (rp.outcome == "load-error")) => true,
+    rp.is_law => true,
     (rp.no_fallback.is_some() && (rp.outcome != "assumed")) => true,
     true => false
   )
@@ -1038,15 +1097,24 @@ VerifySummary :: struct(
   /// so the probes' cost reads on its own.
   (probe_queries : usize) ?= usize(0),
   (probe_cached : usize) ?= usize(0),
-  /// The reports of modules with the strict pragma (mode `verify`), and how
-  /// many of them are `ok` and not vacuous (`verify_coverage_gap`).
-  (strict : usize) ?= usize(0),
-  (strict_covered : usize) ?= usize(0),
   /// S2b: `ensures` clauses that are `trivial`, `unprobed` and `restated`,
   /// summed over the reports.
   (trivial : usize) ?= usize(0),
   (unprobed : usize) ?= usize(0),
-  (restated : usize) ?= usize(0)
+  (restated : usize) ?= usize(0),
+  /// D11a: the functions that are `unspecified`; the baseline lines that
+  /// name a function of the run, without a reason (debt) and with one
+  /// (waived); and the functions specified by their definition, by their
+  /// trait, and as observers.
+  (unspecified : usize) ?= usize(0),
+  (baseline_debt : usize) ?= usize(0),
+  (baseline_waived : usize) ?= usize(0),
+  (transparent : usize) ?= usize(0),
+  (by_trait : usize) ?= usize(0),
+  (observers : usize) ?= usize(0),
+  /// D6: the guards kept for a refuted automatic obligation of a function
+  /// with no contract.
+  (guarded : usize) ?= usize(0)
 );
 summarize_verify_reports :: (fn(reports : &ArrayList(VerifyFnReport)) -> VerifySummary)({
   names := verify_outcome_names();
@@ -1062,21 +1130,54 @@ summarize_verify_reports :: (fn(reports : &ArrayList(VerifyFnReport)) -> VerifyS
   (folded : usize) = usize(0);
   (probe_queries : usize) = usize(0);
   (probe_cached : usize) = usize(0);
-  (strict : usize) = usize(0);
-  (strict_covered : usize) = usize(0);
   (trivial : usize) = usize(0);
   (unprobed : usize) = usize(0);
   (restated : usize) = usize(0);
+  (unspecified : usize) = usize(0);
+  (baseline_debt : usize) = usize(0);
+  (baseline_waived : usize) = usize(0);
+  (transparent : usize) = usize(0);
+  (by_trait : usize) = usize(0);
+  (observers : usize) = usize(0);
+  (guarded : usize) = usize(0);
   for(&reports, rp => {
+    cls := rp.spec_class.clone().unwrap_or(String.new());
+    cond(
+      (cls == "unspecified") => {
+        unspecified = (unspecified + usize(1));
+      },
+      (cls == "transparent") => {
+        transparent = (transparent + usize(1));
+      },
+      (cls == "trait") => {
+        by_trait = (by_trait + usize(1));
+      },
+      (cls == "observer") => {
+        observers = (observers + usize(1));
+      },
+      true => ()
+    );
+    match(
+      &rp.baseline,
+      .Some(b) => cond(
+        (b.* == "debt") => {
+          baseline_debt = (baseline_debt + usize(1));
+        },
+        (b.* == "waived") => {
+          baseline_waived = (baseline_waived + usize(1));
+        },
+        true => ()
+      ),
+      .None => ()
+    );
+    for(&rp.obligations, obl => {
+      if(obl.guarded, {
+        guarded = (guarded + usize(1));
+      });
+    });
     trivial = (trivial + rp.trivial.len());
     unprobed = (unprobed + rp.unprobed);
     restated = (restated + rp.restated);
-    if(rp.mode == "verify", {
-      strict = (strict + usize(1));
-      if((rp.outcome == "ok") && !verify_report_is_vacuous(&rp.*), {
-        strict_covered = (strict_covered + usize(1));
-      });
-    });
     for(&rp.probes, pr => {
       probe_queries = (probe_queries + pr.queries);
       probe_cached = (probe_cached + pr.cached);
@@ -1117,11 +1218,16 @@ summarize_verify_reports :: (fn(reports : &ArrayList(VerifyFnReport)) -> VerifyS
     folded : folded,
     probe_queries : probe_queries,
     probe_cached : probe_cached,
-    strict : strict,
-    strict_covered : strict_covered,
     trivial : trivial,
     unprobed : unprobed,
-    restated : restated
+    restated : restated,
+    unspecified : unspecified,
+    baseline_debt : baseline_debt,
+    baseline_waived : baseline_waived,
+    transparent : transparent,
+    by_trait : by_trait,
+    observers : observers,
+    guarded : guarded
   )
 });
 /// The count recorded for `outcome` in a summary ("" / unknown name -> 0).
@@ -1146,28 +1252,25 @@ verify_summary_count :: (fn(sum : &VerifySummary, outcome : &String) -> usize)({
 verify_covered_count :: (fn(sum : &VerifySummary) -> usize)(
   verify_summary_count(sum, String.from("ok")) - sum.vacuous
 );
+/// The functions whose body the walk entered: every report but an `assumed`
+/// contract and a body outside the subset (`outside-subset`,
+/// `runtime-checked`, `subset-error`). The summary states this share so a run
+/// never reads as "verified" while most of its code is outside the subset.
+verify_inside_subset_count :: (fn(sum : &VerifySummary) -> usize)(
+  sum.total - (verify_summary_count(sum, String.from("assumed")) + verify_summary_count(sum, String.from("outside-subset")) + verify_summary_count(sum, String.from("runtime-checked")) + verify_summary_count(sum, String.from("subset-error")) + verify_summary_count(sum, String.from("load-error")))
+);
 /// How a run covered less than its exit code could say (RV-6,
 /// plans/backlog/AGENT_ONLY_POSITION.md: no green without coverage).
 VerifyCoverageGap :: enum(
   /// The target set held no function to verify: a mistyped path, or a file
   /// with no function.
-  NoFunction,
-  /// The run verified functions of modules with the strict pragma, and every
-  /// one of them that is `ok` is vacuous: not one obligation was discharged
-  /// in a module that claims to be proved.
-  NothingProved
+  NoFunction
 );
 derive(VerifyCoverageGap, Copy, Clone);
 /// The coverage floor of a run whose functions all passed: it covered at
-/// least one function, and the functions of its strict modules proved
-/// something. One vacuous function stays a pass; only strict modules made of
-/// nothing else are a gap.
+/// least one function.
 verify_coverage_gap :: (fn(sum : &VerifySummary) -> Option(VerifyCoverageGap))(
-  cond(
-    (sum.total == usize(0)) => Option(VerifyCoverageGap).Some(VerifyCoverageGap.NoFunction),
-    ((sum.strict > usize(0)) && (sum.strict_covered == usize(0))) => Option(VerifyCoverageGap).Some(VerifyCoverageGap.NothingProved),
-    true => Option(VerifyCoverageGap).None
-  )
+  if(sum.total == usize(0), Option(VerifyCoverageGap).Some(VerifyCoverageGap.NoFunction), Option(VerifyCoverageGap).None)
 );
 /// Verify every task the evaluator recorded (drains the registry). Each
 /// task symbolically executes once (`verify_function_body`), then every
@@ -1403,6 +1506,9 @@ verify_and_strip_tasks :: (
   fn(cfg : &VerifyRunConfig, binary : &String, tasks : &ArrayList(VerifyTask)) -> ArrayList(VerifyFnReport)
 )({
   reports := ArrayList(VerifyFnReport).new();
+  // Per report, the index of its task (a specification function without a
+  // task makes none, so the two lists do not align by position).
+  report_task := ArrayList(usize).new();
   // V6 task 4: compute the batch's mutual-recursion cliques BEFORE the
   // first walk — the walk's clique-edge decrease obligation consults
   // them (see g_recursion_cliques in vc.yo).
@@ -1412,6 +1518,9 @@ verify_and_strip_tasks :: (
   // `_cap_on_unproven_lemmas`, which can take a proof away.
   strip_reports := ArrayList(usize).new();
   strip_tasks := ArrayList(usize).new();
+  // The walked functions whose call probes wait until every task has an
+  // outcome (`_run_deferred_call_probes`).
+  mut(pending) := ArrayList(PendingCallProbes).new();
   // S2: a callee's report id, for the probes and `assumes` to name it.
   task_ids := HashMap(String, String).new();
   for(&tasks, t => {
@@ -1434,6 +1543,17 @@ verify_and_strip_tasks :: (
           ti = (ti + usize(1));
           continue;
         });
+        // A definition rejected after its registration (a `comptime_expect_error`
+        // argument's body that threw at definition time) is not part of the
+        // program: codegen skips it (`mark_fn_unemittable`), so it is no
+        // verification task either. Its recorded def-time failure would
+        // otherwise report `load-error` and fail the run over an expected
+        // rejection (issues/fixed/2026-12-18-a-rejected-comptime-expect-error-definition-is-a-verification-task.md).
+        if(is_fn_unemittable(t.func_id.clone()), {
+          ti = (ti + usize(1));
+          continue;
+        });
+        report_task.push(ti);
         input := _task_input(&t, cfg);
         // V6 task 5: an `assumed()` fn — its contracts gate callers, its
         // body is outside the verifiable subset (raw pointers, allocator
@@ -1444,25 +1564,11 @@ verify_and_strip_tasks :: (
         // S2: its contract is probed for satisfiability; one no input
         // satisfies is the `contradictory` outcome.
         if(t.body_assumed, {
-          probe := _probe_assumed_contract(&input, cfg, binary, &t.fn_id);
+          probe := _probe_contract(&input, cfg, binary, &t.fn_id);
           outcome := if(probe.result == "unsat", String.from("contradictory"), String.from("assumed"));
           probes := ArrayList(VerifyProbeReport).new();
           probes.push(probe);
-          reports.push(
-            VerifyFnReport(
-              fn_id : t.fn_id.clone(),
-              mode : t.mode.clone(),
-              outcome : outcome,
-              obligations : ArrayList(VerifyFnObligation).new(),
-              subset_construct : String.from("contracts assumed — body outside the verifiable subset (assumed())"),
-              subset_source : String.new(),
-              func_id : t.func_id.clone(),
-              is_law : t.is_law,
-              trivial : ArrayList(String).new(),
-              assumes : ArrayList(String).new(),
-              probes : probes
-            )
-          );
+          reports.push(_unwalked_report(&t, outcome, String.from("contracts assumed — body outside the verifiable subset (assumed())"), String.new(), probes));
           ti = (ti + usize(1));
           continue;
         });
@@ -1473,21 +1579,7 @@ verify_and_strip_tasks :: (
         match(
           _yields_clause_construct(&t),
           .Some(construct) => {
-            reports.push(
-              VerifyFnReport(
-                fn_id : t.fn_id.clone(),
-                mode : t.mode.clone(),
-                outcome : String.from("subset-error"),
-                obligations : ArrayList(VerifyFnObligation).new(),
-                subset_construct : construct,
-                subset_source : String.new(),
-                func_id : t.func_id.clone(),
-                is_law : t.is_law,
-                trivial : ArrayList(String).new(),
-                assumes : ArrayList(String).new(),
-                probes : ArrayList(VerifyProbeReport).new()
-              )
-            );
+            reports.push(_unwalked_report(&t, String.from("subset-error"), construct, String.new(), ArrayList(VerifyProbeReport).new()));
             ti = (ti + usize(1));
             continue;
           },
@@ -1496,38 +1588,18 @@ verify_and_strip_tasks :: (
         // V5 honest diagnostics: a body whose definition-time trial
         // SWALLOWED (E0902/E0401 class) reaches here hollow — report the
         // recorded CAUSE instead of walking into "untyped expression".
-        // V6 task 5: on a CONTRACT-LESS fn (no requires/ensures/decreases,
-        // not assumed) the subset failure degrades to the passing
-        // `outside-subset` outcome — nothing was promised, the body is
-        // infrastructure (raw pointers, allocator calls); the flagship
-        // (AoRTE refutations on unannotated code) is unaffected: a walk
+        // A body the walk cannot enter passes: on a contract-less fn as
+        // `outside-subset` (nothing was promised), on a contracted one as
+        // `runtime-checked` (D11a §2.4 item 6: its clauses are asserted at
+        // every return; one nothing runs is `subset-error`, below). A walk
         // that REFUTES stays a refutation whatever the fn's contracts.
-        contract_less := (
-          (t.requires_exprs.len() == usize(0)) &&
-            (t.ensures_exprs.len() == usize(0)) && t.decreases_expr.is_none()
-        );
-        degrade_outcome := cond(
-          contract_less => String.from("outside-subset"),
-          true => String.from("subset-error")
-        );
+        degrade_outcome := _unwalked_outcome(&t);
         match(
           verify_task_def_eval_failure(t.fn_id.clone()),
           .Some(msg) => {
-            reports.push(
-              VerifyFnReport(
-                fn_id : t.fn_id.clone(),
-                mode : t.mode.clone(),
-                outcome : degrade_outcome.clone(),
-                obligations : ArrayList(VerifyFnObligation).new(),
-                subset_construct : `body's definition-time evaluation failed (swallowed at load): ${msg}`,
-                subset_source : String.new(),
-                func_id : t.func_id.clone(),
-                is_law : t.is_law,
-                trivial : ArrayList(String).new(),
-                assumes : ArrayList(String).new(),
-                probes : ArrayList(VerifyProbeReport).new()
-              )
-            );
+            // Nothing runs a body that did not type-check: `load-error`,
+            // which fails the run, contracted or not (Q14 of S6a).
+            reports.push(_unwalked_report(&t, String.from("load-error"), `body's definition-time evaluation failed (swallowed at load): ${msg}`, String.new(), ArrayList(VerifyProbeReport).new()));
             ti = (ti + usize(1));
             continue;
           },
@@ -1539,18 +1611,12 @@ verify_and_strip_tasks :: (
         // with the reason.
         if(t.clause_failure.is_some(), {
           reports.push(
-            VerifyFnReport(
-              fn_id : t.fn_id.clone(),
-              mode : t.mode.clone(),
-              outcome : String.from("subset-error"),
-              obligations : ArrayList(VerifyFnObligation).new(),
-              subset_construct : `a contract clause does not evaluate at the function's own types, so it cannot be proved: ${t.clause_failure.clone().unwrap_or(String.new())}`,
-              subset_source : String.new(),
-              func_id : t.func_id.clone(),
-              is_law : t.is_law,
-              trivial : ArrayList(String).new(),
-              assumes : ArrayList(String).new(),
-              probes : ArrayList(VerifyProbeReport).new()
+            _unwalked_report(
+              &t,
+              String.from("runtime-checked"),
+              `a contract clause does not evaluate at the function's own types, so it cannot be proved: ${t.clause_failure.clone().unwrap_or(String.new())}`,
+              String.new(),
+              ArrayList(VerifyProbeReport).new()
             )
           );
           ti = (ti + usize(1));
@@ -1569,61 +1635,37 @@ verify_and_strip_tasks :: (
         match(
           &body_res.error,
           .Some(err) => {
-            reports.push(
-              VerifyFnReport(
-                fn_id : t.fn_id.clone(),
-                mode : t.mode.clone(),
-                outcome : degrade_outcome.clone(),
-                obligations : ArrayList(VerifyFnObligation).new(),
-                subset_construct : err.construct.clone(),
-                subset_source : err.source.clone(),
-                func_id : t.func_id.clone(),
-                is_law : t.is_law,
-                trivial : ArrayList(String).new(),
-                assumes : ArrayList(String).new(),
-                probes : ArrayList(VerifyProbeReport).new()
-              )
-            );
+            reports.push(_unwalked_report(&t, degrade_outcome.clone(), err.construct.clone(), err.source.clone(), ArrayList(VerifyProbeReport).new()));
           },
           .None => {
             obligations := ArrayList(VerifyFnObligation).new();
             // S2: per entry of `obligations`, its index in
             // `body_res.obligations` (the probes are not obligations).
             source_index := ArrayList(usize).new();
+            (has_probe : bool) = false;
+            // D6 reads "no contract" as nothing written: no requires, no
+            // ensures, no refined parameter (a `decreases` is an obligation,
+            // not a contract: Q12 of S6a).
+            contract_less := ((t.requires_exprs.len() == usize(0)) && (t.ensures_exprs.len() == usize(0)) && !_has_refined_params(&t.func_id));
             (bi : usize) = usize(0);
             while(bi < body_res.obligations.len(), {
               if(body_res.obligations(bi).probe.is_none(), {
                 source_index.push(bi);
                 pooled := match(pool_answers.get(bi).cloned(), .Some(a) => a, .None => Option(VerifyResult).None);
                 small := runs_small_budget(body_res.obligations(bi).automatic, &t.mode);
-                obligations.push(_discharge(&body_res.obligations(bi), cfg, binary, &t.fn_id, pooled, small));
+                d := _discharge(&body_res.obligations(bi), cfg, binary, &t.fn_id, pooled, small);
+                // D6: a refuted automatic obligation of a function with no
+                // contract keeps its guard and is reported with the
+                // `requires` that would prove it; it is not a failure ("some
+                // caller could pass a bad value" is not a bug in this
+                // function).
+                d.guarded = (contract_less && d.automatic && d.site.is_some() && match(&d.verdict, .Refuted(_) => true, _ => false));
+                obligations.push(d);
+              }, {
+                has_probe = true;
               });
               bi = (bi + usize(1));
             });
-            probes := _run_call_probes(&body_res.obligations, &source_index, &mut obligations, cfg, binary, &task_ids);
-            // 0 ok < 1 unproven < 2 infeasible < 3 solver-error < 4 refuted.
-            // A call probe answered `unsat` makes the function infeasible
-            // even when no obligation follows the call: the code after it
-            // is dead under the callee's assumed contract.
-            (worst : usize) = usize(0);
-            for(&obligations, obl => {
-              rank := _verdict_rank(&obl.verdict);
-              if((rank > worst) && !obl.elision_only, {
-                worst = rank;
-              });
-            });
-            for(&probes, pr => {
-              if((pr.result == "unsat") && (worst < usize(2)), {
-                worst = usize(2);
-              });
-            });
-            outcome := cond(
-              (worst == usize(4)) => String.from("refuted"),
-              (worst == usize(3)) => String.from("solver-error"),
-              (worst == usize(2)) => String.from("infeasible"),
-              (worst == usize(1)) => String.from("unproven"),
-              true => String.from("ok")
-            );
             // The strip pass, below, under `--proved-checks erase` and in
             // either proving mode: a clause's spliced asserts leave the body
             // when SAFE_MODE_5B §5.1 holds for it.
@@ -1631,6 +1673,11 @@ verify_and_strip_tasks :: (
               strip_reports.push(reports.len());
               strip_tasks.push(ti);
             });
+            if(has_probe, {
+              pending.push(PendingCallProbes(report : reports.len(), all : body_res.obligations.clone(), source_index : source_index, done : ArrayList(usize).new()));
+            });
+            no_probes := ArrayList(VerifyProbeReport).new();
+            outcome := _walked_outcome(&obligations, &no_probes);
             reports.push(
               VerifyFnReport(
                 fn_id : t.fn_id.clone(),
@@ -1643,7 +1690,8 @@ verify_and_strip_tasks :: (
                 is_law : t.is_law,
                 trivial : ArrayList(String).new(),
                 assumes : ArrayList(String).new(),
-                probes : probes
+                runtime_checked : ArrayList(String).new(),
+                probes : ArrayList(VerifyProbeReport).new()
               )
             );
           }
@@ -1653,10 +1701,14 @@ verify_and_strip_tasks :: (
     );
     ti = (ti + usize(1));
   });
+  _run_deferred_call_probes(&mut reports, &mut pending, cfg, binary, &task_ids);
+  _probe_unproved_contracts(&mut reports, &report_task, tasks, cfg, binary);
   _fill_assumes(&mut reports, &task_ids);
   _cap_on_unproven_lemmas(&mut reports);
   _mark_no_fallback(&mut reports, tasks);
+  _no_fallback_is_not_runtime_checked(&mut reports);
   _scan_trivial_ensures(&mut reports, tasks, cfg, binary);
+  _classify_specs(&mut reports, &report_task, tasks, cfg);
   (si : usize) = usize(0);
   while(si < strip_reports.len(), {
     match(
@@ -1684,7 +1736,569 @@ verify_and_strip_tasks :: (
     );
     si = (si + usize(1));
   });
+  // D11a: the functions the run classes without walking them (an
+  // uncontracted generic function) come last, after every walked report.
+  _append_spec_only_reports(&mut reports, cfg);
   reports
+});
+/// The report of a task whose body was not walked (assumed, outside the
+/// subset, a swallowed definition-time failure).
+_unwalked_report :: (
+  fn(t : &VerifyTask, outcome : String, construct : String, source : String, probes : ArrayList(VerifyProbeReport)) -> VerifyFnReport
+)(
+  VerifyFnReport(
+    fn_id : t.fn_id.clone(),
+    mode : t.mode.clone(),
+    outcome : outcome,
+    obligations : ArrayList(VerifyFnObligation).new(),
+    subset_construct : construct,
+    subset_source : source,
+    func_id : t.func_id.clone(),
+    is_law : t.is_law,
+    trivial : ArrayList(String).new(),
+    assumes : ArrayList(String).new(),
+    runtime_checked : ArrayList(String).new(),
+    probes : probes
+  )
+);
+/// The outcome of a task whose body the walk cannot enter: `outside-subset`
+/// with no contract (nothing was promised), `runtime-checked` with one
+/// (D11a §2.4 item 6: every clause is an assert at every return; the pass
+/// after `_mark_no_fallback` makes it `subset-error` when nothing runs it).
+_unwalked_outcome :: (fn(t : &VerifyTask) -> String)(
+  if(
+    (t.requires_exprs.len() == usize(0)) && (t.ensures_exprs.len() == usize(0)) && t.decreases_expr.is_none() && !_has_refined_params(&t.func_id),
+    String.from("outside-subset"),
+    String.from("runtime-checked")
+  )
+);
+/// A walked function's outcome from its obligations and its call probes:
+/// the worst verdict, where 0 ok < 1 unproven < 2 infeasible < 3
+/// solver-error < 4 refuted. An elision-only obligation and a guard D6 keeps
+/// do not count. A call probe answered `unsat` makes the function infeasible
+/// even when no obligation follows the call: the code after it is dead
+/// under the callee's unproved contract.
+_walked_outcome :: (fn(obligations : &ArrayList(VerifyFnObligation), probes : &ArrayList(VerifyProbeReport)) -> String)({
+  (worst : usize) = usize(0);
+  for(obligations, obl => {
+    rank := _verdict_rank(&obl.verdict);
+    if((rank > worst) && !obl.elision_only && !obl.guarded, {
+      worst = rank;
+    });
+  });
+  for(probes, pr => {
+    if((pr.result == "unsat") && (worst < usize(2)), {
+      worst = usize(2);
+    });
+  });
+  cond(
+    (worst == usize(4)) => String.from("refuted"),
+    (worst == usize(3)) => String.from("solver-error"),
+    (worst == usize(2)) => String.from("infeasible"),
+    (worst == usize(1)) => String.from("unproven"),
+    true => String.from("ok")
+  )
+});
+/// A walked function whose call probes wait for every callee's outcome: its
+/// report's index, the walk's obligations (the probes among them), each
+/// solver obligation's index in `all` (`source_index`), and the probes run.
+PendingCallProbes :: struct(report : usize, all : ArrayList(VcObligation), source_index : ArrayList(usize), done : ArrayList(usize));
+/// S2, widened by WY3 (issues/fixed/2026-12-17-a-caller-is-ok-when-its-proof-rests-on-an-unsatisfiable-contract-of-a-callee-the-walk-cannot-enter.md):
+/// run the `call-feasible` probe of every call whose callee this run did not
+/// prove — an `assumed()` one, one whose body the walk cannot enter, one that
+/// did not prove, a dependency's function (D10) — and none of a call to a
+/// callee that is `ok`. A probe can make its function `infeasible`, and then
+/// its own callers' probes are due, so it repeats until no outcome changes.
+_run_deferred_call_probes :: (
+  fn(reports : &mut ArrayList(VerifyFnReport), pending : &mut ArrayList(PendingCallProbes), cfg : &VerifyRunConfig, binary : &String, task_ids : &HashMap(String, String)) -> unit
+)({
+  index_of := HashMap(String, usize).new();
+  (ri : usize) = usize(0);
+  while(ri < reports.len(), {
+    _ := index_of.insert(reports(ri).func_id.clone(), ri);
+    ri = (ri + usize(1));
+  });
+  (changed : bool) = true;
+  while(changed, {
+    changed = false;
+    (pi : usize) = usize(0);
+    while(pi < pending.len(), {
+      rix := pending(pi).report;
+      (ran : bool) = false;
+      (oi : usize) = usize(0);
+      while(oi < pending(pi).all.len(), {
+        match(
+          pending(pi).all(oi).probe.clone(),
+          .Some(pk) => if(!pending(pi).done.contains(&oi), {
+            base := match(specialized_base_of(pk.callee.clone()), .Some(b) => b, .None => pk.callee.clone());
+            callee_ix := match(index_of.get(pk.callee.clone()).cloned(), .Some(k) => Option(usize).Some(k), .None => index_of.get(&base).cloned());
+            due := match(callee_ix, .Some(k) => (reports(k).outcome != "ok"), .None => true);
+            if(due, {
+              pr := _run_call_probe(&pending(pi).all, oi, &pending(pi).source_index, &mut reports(rix).obligations, cfg, binary, task_ids);
+              reports(rix).probes.push(pr);
+              pending(pi).done.push(oi);
+              ran = true;
+            });
+          }),
+          .None => ()
+        );
+        oi = (oi + usize(1));
+      });
+      if(ran, {
+        was_ok := (reports(rix).outcome == "ok");
+        reports(rix).outcome = _walked_outcome(&reports(rix).obligations, &reports(rix).probes);
+        if(was_ok && (reports(rix).outcome != "ok"), {
+          changed = true;
+        });
+      });
+      pi = (pi + usize(1));
+    });
+  });
+  ()
+});
+/// WY3: the contract probe (`contract-sat`) of every contracted function this
+/// run did not prove, as S2 probes an `assumed()` one: a contract no input
+/// meets while a result meets its `ensures` makes every proof that uses it
+/// void, so it is the outcome `contradictory`, a failure in every mode. A
+/// specification function and a `law` are not probed (a `lemma` may state
+/// `false`; nothing calls a law).
+_probe_unproved_contracts :: (
+  fn(reports : &mut ArrayList(VerifyFnReport), report_task : &ArrayList(usize), tasks : &ArrayList(VerifyTask), cfg : &VerifyRunConfig, binary : &String) -> unit
+)({
+  (ri : usize) = usize(0);
+  while(ri < reports.len(), {
+    oc := reports(ri).outcome.clone();
+    unproved := ((oc == "runtime-checked") || (oc == "unproven") || (oc == "solver-error") || (oc == "infeasible") || (oc == "subset-error"));
+    match(
+      tasks.get(report_task(ri)).cloned(),
+      .Some(t) => {
+        spec_fn := (t.is_law || is_erased_fn(t.func_id.clone()) || match(specialized_base_of(t.func_id.clone()), .Some(b) => is_erased_fn(b.clone()), .None => false));
+        if(unproved && !spec_fn && !t.body_assumed && (t.ensures_exprs.len() > usize(0)), {
+          probe := _probe_contract(&_task_input(&t, cfg), cfg, binary, &t.fn_id);
+          if(probe.result == "unsat", {
+            reports(ri).outcome = String.from("contradictory");
+          });
+          reports(ri).probes.push(probe);
+        });
+      },
+      .None => ()
+    );
+    ri = (ri + usize(1));
+  });
+  ()
+});
+// ============================================================================
+// D11a: written specs (§2.4 of plans/backlog/DEFAULT_ON_VERIFICATION.md)
+// ============================================================================
+/// The package's baseline file (§2.4 item 9): beside `yo.toml`, or in the std
+/// root for std. One line per function, `<module>\t<name>[\t<reason>]`: the
+/// module relative to the package root, the function's qualified name, and a
+/// reason for a waiver; a line without one is debt. `#` starts a comment.
+SPEC_BASELINE_FILENAME :: "spec-baseline.tsv";
+/// One module-level function of a module, by the row of its literal: its
+/// qualified name (`f`, `Type.method`) and how it is bound — `fn` (a
+/// `name :: (fn …)(…)` binding), `method` (an inherent `impl` member), `trait`
+/// (a trait `impl` member or a trait's default).
+SpecName :: struct(name : String, kind : String);
+derive(SpecName, Clone);
+/// The value of a `name : value` member argument, with its name.
+_member_pair :: (fn(e : &AstExpr) -> Option(Tuple(String, AstExpr)))(
+  match(
+    e,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => if(
+      ast_expr_is_fn_call_of(e, ":", Option(usize).Some(usize(2))),
+      match(
+        (args.get(usize(0)).cloned(), args.get(usize(1)).cloned()),
+        (.Some(n), .Some(v)) => if(ast_expr_is_atom(&n), Option(Tuple(String, AstExpr)).Some((ast_expr_text(&n).*.clone(), v)), Option(Tuple(String, AstExpr)).None),
+        _ => Option(Tuple(String, AstExpr)).None
+      ),
+      Option(Tuple(String, AstExpr)).None
+    ),
+    Rc(.Atom(_, _)) => Option(Tuple(String, AstExpr)).None
+  )
+);
+/// Is `e` a function literal `(fn(…) -> R)(body)` or `(fn(…))(body)`? The
+/// head `fn(…) -> R` parses as an `->` infix call whose first argument is the
+/// `fn(…)` call.
+_is_fn_literal :: (fn(e : &AstExpr) -> bool)(
+  match(
+    e,
+    Rc(.FnCall(_, f, Rc(args), _, _)) => ((args.len() == usize(1)) && (ast_expr_is_fn_call_of(f, "fn", Option(usize).None) || _is_arrow_from_fn(f))),
+    Rc(.Atom(_, _)) => false
+  )
+);
+/// Is `e` the signature `fn(…) -> R`?
+_is_arrow_from_fn :: (fn(e : &AstExpr) -> bool)(
+  ast_expr_is_fn_call_of(e, "->", Option(usize).Some(usize(2))) && match(
+    e,
+    Rc(.FnCall(_, _, Rc(arrow_args), _, _)) => match(arrow_args.get(usize(0)), .Some(lhs) => ast_expr_is_fn_call_of(lhs, "fn", Option(usize).None), .None => false),
+    Rc(.Atom(_, _)) => false
+  )
+);
+/// The head name of a type expression: `ArrayList` of `ArrayList(T)`.
+_type_head_name :: (fn(e : &AstExpr) -> String)(
+  match(
+    e,
+    Rc(.Atom(_, _)) => ast_expr_text(e).*.clone(),
+    Rc(.FnCall(_, f, _, _, _)) => recur(f)
+  )
+);
+/// Record each member of `args` that is a function literal under
+/// `<owner>.<member>` with `kind`.
+_index_members :: (fn(args : &ArrayList(AstExpr), owner : &String, kind : &(str, static), out : &mut HashMap(usize, SpecName)) -> unit)({
+  for(args, a => {
+    match(
+      _member_pair(a),
+      .Some(pair) => {
+        mname := pair.0.clone();
+        mval := pair.1.clone();
+        if(_is_fn_literal(&mval), {
+          row := usize(ast_expr_token(&mval).*.row);
+          if(out.get(&row).is_none(), {
+            _ := out.insert(row, SpecName(name : `${owner.*}.${mname}`, kind : String.from(kind)));
+          });
+        });
+      },
+      .None => ()
+    );
+  });
+  ()
+});
+/// The module-level functions of the module at `path`, by row (`SpecName`).
+/// Read from the source, so the name is the one the author wrote; an
+/// unreadable or unparsable module has none.
+_spec_name_index :: (fn(path : &String) -> HashMap(usize, SpecName))({
+  out := HashMap(usize, SpecName).new();
+  src := match(_z3_read_file_sync(path), .Some(t) => t, .None => return(out));
+  exprs := match(parse(&src, path), .Ok(es) => es, .Err(_) => return(out));
+  for(&exprs, e => {
+    match(
+      e,
+      Rc(.FnCall(_, _, Rc(args), _, _)) => cond(
+        ast_expr_is_fn_call_of(e, "::", Option(usize).Some(usize(2))) => match(
+          (args.get(usize(0)).cloned(), args.get(usize(1)).cloned()),
+          (.Some(n), .Some(v)) => if(ast_expr_is_atom(&n), {
+            nm := ast_expr_text(&n).*.clone();
+            cond(
+              _is_fn_literal(&v) => {
+                row := usize(ast_expr_token(&v).*.row);
+                if(out.get(&row).is_none(), {
+                  _ := out.insert(row, SpecName(name : nm, kind : String.from("fn")));
+                });
+              },
+              // A trait's default members are specified by the trait.
+              ast_expr_is_fn_call_of(&v, "trait", Option(usize).None) => match(
+                &v,
+                Rc(.FnCall(_, _, Rc(targs), _, _)) => _index_members(targs, &nm, "trait", &mut out),
+                Rc(.Atom(_, _)) => ()
+              ),
+              true => ()
+            );
+          }),
+          _ => ()
+        ),
+        // `impl(T, m : …)` is inherent; `impl(T, Trait(m : …))` implements a
+        // trait; `forall(…)` and `where(…)` arguments name no type.
+        ast_expr_is_fn_call_of(e, "impl", Option(usize).None) => {
+          (owner : String) = String.new();
+          for(args, a => {
+            if(_member_pair(a).is_none() && !ast_expr_is_fn_call_of(a, "forall", Option(usize).None) && !ast_expr_is_fn_call_of(a, "where", Option(usize).None), {
+              if(owner.is_empty(), {
+                owner = _type_head_name(a);
+              }, {
+                match(
+                  a,
+                  Rc(.FnCall(_, _, Rc(targs), _, _)) => _index_members(targs, &owner, "trait", &mut out),
+                  Rc(.Atom(_, _)) => ()
+                );
+              });
+            });
+          });
+          _index_members(args, &owner, "method", &mut out);
+        },
+        true => ()
+      ),
+      Rc(.Atom(_, _)) => ()
+    );
+  });
+  out
+});
+/// The row in a report id `<head>@<module>:<row>`.
+_report_id_row :: (fn(fn_id : &String) -> Option(usize))({
+  parts := fn_id.split(":");
+  last := match(parts.get(parts.len() - usize(1)).cloned(), .Some(r) => r, .None => return(Option(usize).None));
+  match(last.parse(u64).ok(), .Some(n) => Option(usize).Some(usize(n)), .None => Option(usize).None)
+});
+/// The directory of a path (`/a/b` of `/a/b/c.yo`).
+_dir_of :: (fn(p : &String) -> String)(
+  match(Path.new(p.as_str()).parent(), .Some(d) => d.to_string(), .None => String.from("."))
+);
+/// The package root of a module (§2.4 item 9): the std root for a std
+/// module, else the directory of the nearest `yo.toml`; `.None` outside a
+/// package.
+_spec_package_root :: (fn(module_abs : &String, std_root : &Option(String)) -> Option(String))({
+  match(
+    std_root,
+    .Some(sr) => {
+      canon_sr := canonical_module_path(sr);
+      if(module_abs.starts_with(`${canon_sr}/`), {
+        return(Option(String).Some(canon_sr));
+      });
+    },
+    .None => ()
+  );
+  match(find_manifest(&_dir_of(module_abs)), .Some(m) => Option(String).Some(_dir_of(&m)), .None => Option(String).None)
+});
+/// A baseline file's lines, `<module>\t<name>` → reason (empty for debt).
+/// `.None` when the file does not exist.
+read_spec_baseline :: (fn(path : &String) -> Option(HashMap(String, String)))({
+  text := match(_z3_read_file_sync(path), .Some(t) => t, .None => return(Option(HashMap(String, String)).None));
+  out := HashMap(String, String).new();
+  lines := text.split("\n");
+  for(&lines, line => {
+    l := line.trim_end();
+    if(!l.is_empty() && !l.starts_with("#"), {
+      cols := l.split("\t");
+      if(cols.len() >= usize(2), {
+        reason := if(cols.len() >= usize(3), cols(usize(2)).clone(), String.new());
+        _ := out.insert(`${cols(usize(0))}\t${cols(usize(1))}`, reason);
+      });
+    });
+  });
+  Option(HashMap(String, String)).Some(out)
+});
+/// The reason of the baseline line that names function `name` of module
+/// `module` (`""` for debt), or `.None` when no line does. A line names it by
+/// `module<TAB>name`, or covers it by `module<TAB>*` (every function of the
+/// module) or `dir/<TAB>*` (every function of every module under `dir/`): a
+/// directory of fixtures or test programs is waived by one line.
+spec_baseline_reason :: (fn(lines : &HashMap(String, String), module : &String, name : &String) -> Option(String))({
+  match(
+    lines.get(&`${module}\t${name}`),
+    .Some(r) => {
+      return(Option(String).Some(r.clone()));
+    },
+    .None => ()
+  );
+  match(
+    lines.get(&`${module}\t*`),
+    .Some(r) => {
+      return(Option(String).Some(r.clone()));
+    },
+    .None => ()
+  );
+  (i : usize) = usize(0);
+  while(i < module.len(), {
+    if(module.byte_at(i) == u8(47), {
+      prefix := module.substring(usize(0), i + usize(1));
+      match(
+        lines.get(&`${prefix}\t*`),
+        .Some(r) => {
+          return(Option(String).Some(r.clone()));
+        },
+        .None => ()
+      );
+    });
+    i = (i + usize(1));
+  });
+  Option(String).None
+});
+/// Does a function with this result and parameters have a value to state
+/// (§2.4 item 3)? Not when its result is `unit`, `Result(unit, E)` or
+/// `Option(unit)` and it takes no `&mut` parameter.
+_result_has_no_value :: (fn(t : &TypeValue) -> bool)({
+  inner := t_refine_inner(t);
+  if(is_unit_type(&inner), {
+    return(true);
+  });
+  match(
+    &inner,
+    Rc(.EnumT({ variant_names : names, variant_fields : fields })) => {
+      first := match(names.get(usize(0)), .Some(n) => n.clone(), .None => String.new());
+      second := match(names.get(usize(1)), .Some(n) => n.clone(), .None => String.new());
+      ok_at := cond(
+        ((names.len() == usize(2)) && (first == "Ok") && (second == "Err")) => Option(usize).Some(usize(0)),
+        ((names.len() == usize(2)) && (first == "None") && (second == "Some")) => Option(usize).Some(usize(1)),
+        true => Option(usize).None
+      );
+      match(
+        ok_at,
+        .Some(k) => match(fields.get(k), .Some(fs) => ((fs.len() == usize(1)) && match(fs.get(usize(0)), .Some(ft) => is_unit_type(&ft), .None => false)), .None => false),
+        .None => false
+      )
+    },
+    _ => false
+  )
+});
+/// Does a parameter of `fid` carry a `refine(T, p)` predicate (a contract, so
+/// the function is not read as its definition)?
+_has_refined_params :: (fn(fid : &String) -> bool)({
+  (hit : bool) = false;
+  preds := get_func_refined_params(fid);
+  for(&preds, p => {
+    if(!p.is_empty(), {
+      hit = true;
+    });
+  });
+  hit
+});
+/// The classes that need no name lookup, in order: a test file's function, a
+/// function no module-level binding names, `main`, a trait's member.
+_spec_class_by_place :: (fn(module_path : &String, func_id : &String, entry : &Option(SpecName)) -> Option(String))(
+  cond(
+    (module_path.ends_with(".test.yo") || is_test_harness_module(module_path)) => Option(String).Some(String.from("test")),
+    entry.is_none() => Option(String).Some(String.from("nested")),
+    true => {
+      en := entry.clone().unwrap();
+      base := match(specialized_base_of(func_id.clone()), .Some(b) => b, .None => func_id.clone());
+      cond(
+        ((en.kind == "fn") && (en.name == "main")) => Option(String).Some(String.from("main")),
+        (en.kind == "trait") => Option(String).Some(if(is_observer_impl_fn(func_id) || is_observer_impl_fn(&base), String.from("observer"), String.from("trait"))),
+        true => Option(String).None
+      )
+    }
+  )
+);
+/// The per-run state of the spec pass: each module's name index and each
+/// package root's baseline, read once.
+SpecPassState :: struct(
+  names : HashMap(String, HashMap(usize, SpecName)),
+  baselines : HashMap(String, Option(HashMap(String, String)))
+);
+/// Fill a report's name, package, module and baseline fields (§2.4 item 9).
+_place_report :: (fn(rp : &mut VerifyFnReport, module_path : &String, entry : &Option(SpecName), cfg : &VerifyRunConfig, st : &mut SpecPassState) -> unit)({
+  module_abs := canonical_module_path(module_path);
+  match(
+    entry,
+    .Some(en) => {
+      rp.name = Option(String).Some(en.name.clone());
+    },
+    .None => ()
+  );
+  match(
+    _spec_package_root(&module_abs, &cfg.std_root),
+    .Some(root) => {
+      rel := match(Path.new(module_abs.as_str()).strip_prefix(Path.new(root.as_str())), .Some(r) => r.to_string(), .None => module_abs.clone());
+      rp.spec_package = Option(String).Some(root.clone());
+      rp.spec_module = Option(String).Some(rel.clone());
+      if(st.baselines.get(&root).is_none(), {
+        _ := st.baselines.insert(root.clone(), read_spec_baseline(&`${root}/${SPEC_BASELINE_FILENAME}`));
+      });
+      fn_name := rp.name.clone().unwrap_or(String.new());
+      rp.baseline = match(
+        st.baselines.get(&root),
+        .Some(file) => match(
+          file,
+          .Some(lines) => Option(String).Some(
+            match(spec_baseline_reason(lines, &rel, &fn_name), .Some(reason) => if(reason.is_empty(), String.from("debt"), String.from("waived")), .None => String.from("absent"))
+          ),
+          .None => Option(String).None
+        ),
+        .None => Option(String).None
+      );
+    },
+    .None => ()
+  );
+  ()
+});
+/// The module-level function whose literal is at `fn_id`'s row, from the
+/// module's name index (parsed once per run).
+_name_at :: (fn(module_path : &String, fn_id : &String, st : &mut SpecPassState) -> Option(SpecName))({
+  row := match(_report_id_row(fn_id), .Some(r) => r, .None => return(Option(SpecName).None));
+  key := canonical_module_path(module_path);
+  if(st.names.get(&key).is_none(), {
+    _ := st.names.insert(key.clone(), _spec_name_index(&key));
+  });
+  match(st.names.get(&key), .Some(idx) => idx.get(&row).cloned(), .None => Option(SpecName).None)
+});
+/// D11a (§2.4 items 2 and 3): class every walked report's function, after
+/// `_scan_trivial_ensures` (a clause that does not count is `trivial`) and
+/// the outcome passes. A function with a body is specified by a contract (at
+/// least one `ensures` clause that is not trivial; one that cannot run fails
+/// unless proved by D17), by its definition (`transparent`, the walk a
+/// caller does: `probe_spec_transparent`), by its trait (an `impl` member of
+/// a trait or a trait's default; an observer's is its own class), or by
+/// being specification (`logic`, `lemma`, `law`). It owes nothing when it is
+/// a test file's, `main`, one no module-level binding names (a closure, a
+/// function bound inside a body, a generated impl), or has no value to state
+/// or a suspended result. Anything else is `unspecified`.
+_classify_specs :: (
+  fn(reports : &mut ArrayList(VerifyFnReport), report_task : &ArrayList(usize), tasks : &ArrayList(VerifyTask), cfg : &VerifyRunConfig) -> unit
+)({
+  mut(st) := SpecPassState(names : HashMap(String, HashMap(usize, SpecName)).new(), baselines : HashMap(String, Option(HashMap(String, String))).new());
+  (ri : usize) = usize(0);
+  while(ri < reports.len(), {
+    match(
+      tasks.get(report_task(ri)).cloned(),
+      .Some(t) => if(!t.fn_id.starts_with("impl-variance@") && (reports(ri).outcome != "load-error"), {
+        spec_fn := (t.is_law || is_erased_fn(t.func_id.clone()) || match(specialized_base_of(t.func_id.clone()), .Some(b) => is_erased_fn(b.clone()), .None => false));
+        entry := _name_at(&t.module_path, &t.fn_id, &mut st);
+        cls := cond(
+          spec_fn => String.from("specification"),
+          true => match(
+            _spec_class_by_place(&t.module_path, &t.func_id, &entry),
+            .Some(c) => c,
+            .None => {
+              no_contract := ((t.requires_exprs.len() == usize(0)) && (t.ensures_exprs.len() == usize(0)) && !_has_refined_params(&t.func_id));
+              cond(
+                (t.ensures_exprs.len() > reports(ri).trivial.len()) => String.from("contract"),
+                (_result_has_no_value(&t.result_type) && !fn_takes_mut_ref_param(&t.func_id)) => String.from("no-value"),
+                (is_future_value_type(&t.result_type) || yields_body_ends_in_gen(&t.body) || coro_body_call(&t.body).is_some()) => String.from("suspended"),
+                (no_contract && (reports(ri).outcome == "ok") && probe_spec_transparent(&_task_input(&t, cfg))) => String.from("transparent"),
+                true => String.from("unspecified")
+              )
+            }
+          )
+        );
+        reports(ri).spec_class = Option(String).Some(cls);
+        _place_report(&mut reports(ri), &t.module_path, &entry, cfg, &mut st);
+      }),
+      .None => ()
+    );
+    ri = (ri + usize(1));
+  });
+  ()
+});
+/// D11a: one report per function the run classes without walking it
+/// (`SpecOnlyFn`: an uncontracted generic function, whose body each instance
+/// checks). Outcome `outside-subset`, as for a contract-less body the walk
+/// cannot enter; its class says whether it owes a contract. A `logic`
+/// function or a lemma is specification itself and owes nothing: no report.
+_append_spec_only_reports :: (fn(reports : &mut ArrayList(VerifyFnReport), cfg : &VerifyRunConfig) -> unit)({
+  mut(st) := SpecPassState(names : HashMap(String, HashMap(usize, SpecName)).new(), baselines : HashMap(String, Option(HashMap(String, String))).new());
+  fns := take_spec_only_fns();
+  for(
+    &fns,
+    f => if(!is_erased_fn(f.func_id.clone()) && !is_lemma_fn(f.func_id.clone()) && !is_fn_unemittable(f.func_id.clone()), {
+      entry := _name_at(&f.module_path, &f.fn_id, &mut st);
+      cls := match(
+        _spec_class_by_place(&f.module_path, &f.func_id, &entry),
+        .Some(c) => c,
+        .None => cond(
+          (_result_has_no_value(&f.result_type) && !fn_takes_mut_ref_param(&f.func_id)) => String.from("no-value"),
+          (is_future_value_type(&f.result_type) || yields_body_ends_in_gen(&f.body) || coro_body_call(&f.body).is_some()) => String.from("suspended"),
+          true => String.from("unspecified")
+        )
+      );
+      mut(rp) := VerifyFnReport(
+        fn_id : f.fn_id.clone(),
+        mode : f.mode.clone(),
+        outcome : String.from("outside-subset"),
+        obligations : ArrayList(VerifyFnObligation).new(),
+        subset_construct : String.from("a generic function with no contract: each instance checks its body, and its definition owes a contract stated over its bounds"),
+        subset_source : String.new(),
+        func_id : f.func_id.clone(),
+        trivial : ArrayList(String).new(),
+        assumes : ArrayList(String).new(),
+        runtime_checked : ArrayList(String).new(),
+        probes : ArrayList(VerifyProbeReport).new(),
+        spec_class : Option(String).Some(cls)
+      );
+      _place_report(&mut rp, &f.module_path, &entry, cfg, &mut st);
+      reports.push(rp);
+    })
+  );
+  ()
 });
 /// S2b of plans/backlog/DEFAULT_ON_VERIFICATION.md (§2.4 items 4 and 5): an
 /// `ensures` clause that claims nothing is `trivial`. Every written clause
@@ -1903,6 +2517,7 @@ _mark_no_fallback :: (fn(reports : &mut ArrayList(VerifyFnReport), tasks : &Arra
           t.fn_id.starts_with("impl-variance@") => Option(String).Some(String.from("variance")),
           is_lemma_fn(t.func_id.clone()) => Option(String).Some(String.from("lemma")),
           erased => Option(String).Some(String.from("logic")),
+          (_is_unwalked_outcome(&reports(ix).outcome) && (t.decreases_expr.is_some() || _holds_decreases_statement(&t.body))) => Option(String).Some(String.from("decreases")),
           true => match(
             _unproved_clause_that_cannot_run(&t, &reports(ix).obligations),
             .Some(c) => Option(String).Some(c),
@@ -1918,6 +2533,66 @@ _mark_no_fallback :: (fn(reports : &mut ArrayList(VerifyFnReport), tasks : &Arra
       .None => ()
     );
     ti = (ti + usize(1));
+  });
+  ()
+});
+/// An outcome of a task whose body the walk did not enter.
+_is_unwalked_outcome :: (fn(outcome : &String) -> bool)(
+  (outcome.* == "runtime-checked") || (outcome.* == "outside-subset") || (outcome.* == "subset-error")
+);
+/// Does `e` hold a `decreases(...)` statement (a loop's variant)? Nothing
+/// checks it at run time (Q12 of S6a), so a body the walk did not enter owes
+/// it unproved.
+_holds_decreases_statement :: (fn(e : &AstExpr) -> bool)(
+  match(
+    e,
+    Rc(.Atom(_, _)) => false,
+    Rc(.FnCall(_, f, Rc(args), _, _)) => {
+      if(ast_expr_is_fn_call_of(e, BF_DECREASES, Option(usize).None), {
+        return(true);
+      });
+      if(recur(f), {
+        return(true);
+      });
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        if(recur(&args(i)), {
+          return(true);
+        });
+      });
+      false
+    }
+  )
+);
+/// A `runtime-checked` report that owes what nothing checks at run time (a
+/// lemma, a law, a `logic` function, a variance task, a clause that cannot
+/// run: `no_fallback`) is not checked at run time after all: it is the
+/// failing `subset-error` (D11a §2.4 item 6, D14 item 2a), and no caller's
+/// proof rests on it as a run-time checked callee.
+_no_fallback_is_not_runtime_checked :: (fn(reports : &mut ArrayList(VerifyFnReport)) -> unit)({
+  unchecked := ArrayList(String).new();
+  (ri : usize) = usize(0);
+  while(ri < reports.len(), {
+    if((reports(ri).outcome == "runtime-checked") && reports(ri).no_fallback.is_some(), {
+      reports(ri).outcome = String.from("subset-error");
+      unchecked.push(reports(ri).fn_id.clone());
+    });
+    ri = (ri + usize(1));
+  });
+  if(unchecked.is_empty(), {
+    return(());
+  });
+  (rj : usize) = usize(0);
+  while(rj < reports.len(), {
+    kept := ArrayList(String).new();
+    listed := reports(rj).runtime_checked.clone();
+    for(&listed, cid => {
+      if(!unchecked.contains(cid.clone()), {
+        kept.push(cid.clone());
+      });
+    });
+    reports(rj).runtime_checked = kept;
+    rj = (rj + usize(1));
   });
   ()
 });
@@ -1981,7 +2656,7 @@ _unproved_call_without_check :: (fn(t : &VerifyTask, rp : &VerifyFnReport) -> Op
   if(t.body_assumed, {
     return(Option(String).None);
   });
-  if((rp.outcome == "subset-error") || (rp.outcome == "outside-subset"), {
+  if(_is_unwalked_outcome(&rp.outcome), {
     return(unwalked_call_without_check(&t.body, &t.table));
   });
   (oi : usize) = usize(0);
@@ -2042,7 +2717,8 @@ _discharge :: (
       elidable : obl.elidable,
       elision_only : obl.elision_only,
       uses : obl.uses.clone(),
-      no_fallback : obl.no_fallback.clone()
+      no_fallback : obl.no_fallback.clone(),
+      automatic : obl.automatic
     ),
     .None => {
       r := match(
@@ -2071,7 +2747,8 @@ _discharge :: (
         elidable : obl.elidable,
         elision_only : obl.elision_only,
         uses : obl.uses.clone(),
-        no_fallback : obl.no_fallback.clone()
+        no_fallback : obl.no_fallback.clone(),
+        automatic : obl.automatic
       )
     }
   )
@@ -2089,8 +2766,9 @@ _verdict_rank :: (fn(v : &VerifyVerdict) -> usize)(
   )
 );
 /// A callee's report id: the `assumed()` site table, then the batch's
-/// tasks, each under the id as called and under its unspecialized base;
-/// the FuncVal id itself when neither knows it.
+/// tasks, then the contracted-function site table (a dependency's callee),
+/// each under the id as called and under its unspecialized base; the FuncVal
+/// id itself when none knows it.
 _callee_report_id :: (fn(fid : &String, task_ids : &HashMap(String, String)) -> String)({
   base := match(specialized_base_of(fid.clone()), .Some(b) => b, .None => fid.clone());
   match(
@@ -2114,7 +2792,14 @@ _callee_report_id :: (fn(fid : &String, task_ids : &HashMap(String, String)) -> 
     },
     .None => ()
   );
-  match(task_ids.get(base.clone()).cloned(), .Some(id) => id, .None => fid.clone())
+  match(
+    task_ids.get(base.clone()).cloned(),
+    .Some(id) => {
+      return(id);
+    },
+    .None => ()
+  );
+  match(contracted_fn_site(fid.clone()), .Some(site) => site, .None => match(contracted_fn_site(base.clone()), .Some(site) => site, .None => fid.clone()))
 });
 /// Is `fid` (or its unspecialized base) an `assumed()` function?
 _is_assumed_callee :: (fn(fid : &String) -> bool)({
@@ -2186,8 +2871,9 @@ _with_goal_false :: (fn(q : &VcQuery, name : &String) -> VcQuery)({
   out.goal = Rc.new(VcTermNode.BoolLit(false));
   out
 });
-/// The probe of an `assumed()` function's own contract (`contract-sat`).
-_probe_assumed_contract :: (
+/// The probe of a function's own contract (`contract-sat`): an `assumed()`
+/// one (S2), or one the run did not prove (WY3, `_probe_unproved_contracts`).
+_probe_contract :: (
   fn(input : &VerifyFnInput, cfg : &VerifyRunConfig, binary : &String, fn_id : &String) -> VerifyProbeReport
 )({
   res := probe_assumed_contract(input);
@@ -2236,100 +2922,91 @@ _probe_assumed_contract :: (
     cached : cached
   )
 });
-/// The `call-feasible` probes of one walked function (S2). Each asks
-/// whether the path after a call to an `assumed()` callee is satisfiable.
-/// When it is not, a second query asks about the path before the call: if
-/// that is unsatisfiable too, the path was dead already (`dead-path`, not
-/// the call's doing); otherwise the callee's contract made it infeasible
-/// (`unsat`), and every proved obligation whose path carries that call's
-/// facts is re-asked as "is my own path satisfiable?" — an `unsat` there
-/// turns its `Proved` into `Infeasible`, so neither the outcome nor the
-/// strip pass counts it.
-_run_call_probes :: (
+/// One `call-feasible` probe (S2, WY3): the obligation at `pi` of `all` asks
+/// whether the path after a call to a callee the run did not prove is
+/// satisfiable. When it is not, a second query asks about the path before the
+/// call: if that is unsatisfiable too, the path was dead already (`dead-path`,
+/// not the call's doing); otherwise the callee's contract made it infeasible
+/// (`unsat`), and every proved obligation whose path carries that call's facts
+/// is re-asked as "is my own path satisfiable?" — an `unsat` there turns its
+/// `Proved` into `Infeasible`, so neither the outcome nor the strip pass counts
+/// it.
+_run_call_probe :: (
   fn(
     all : &ArrayList(VcObligation),
+    pi : usize,
     source_index : &ArrayList(usize),
     obligations : &mut ArrayList(VerifyFnObligation),
     cfg : &VerifyRunConfig,
     binary : &String,
     task_ids : &HashMap(String, String)
-  ) -> ArrayList(VerifyProbeReport)
+  ) -> VerifyProbeReport
 )({
-  out := ArrayList(VerifyProbeReport).new();
   pcfg := small_budget_config(cfg);
-  (pi : usize) = usize(0);
-  while(pi < all.len(), {
-    match(
-      all(pi).probe.clone(),
-      .Some(pk) => {
-        p_name := all(pi).name.clone();
-        callee_id := _callee_report_id(&pk.callee, task_ids);
-        (queries : usize) = usize(1);
-        (cached : usize) = usize(0);
-        post := run_vc_query(&all(pi).query, &pcfg, binary.clone(), false);
-        if(post.cached, {
+  pk := all(pi).probe.clone().unwrap();
+  p_name := all(pi).name.clone();
+  callee_id := _callee_report_id(&pk.callee, task_ids);
+  (queries : usize) = usize(1);
+  (cached : usize) = usize(0);
+  post := run_vc_query(&all(pi).query, &pcfg, binary.clone(), false);
+  if(post.cached, {
+    cached = (cached + usize(1));
+  });
+  (result : String) = _probe_result_of(&post.verdict);
+  detail := _probe_detail_of(&post.verdict);
+  if(result == "unsat", {
+    pre_q := all(pi).query.clone();
+    pre_q.name = `${p_name}/pre`;
+    (drop_n : usize) = pk.pre_drop;
+    while((drop_n > usize(0)) && (pre_q.assumptions.len() > usize(0)), {
+      _ := pre_q.assumptions.pop();
+      drop_n = (drop_n - usize(1));
+    });
+    pre := run_vc_query(&pre_q, &pcfg, binary.clone(), false);
+    queries = (queries + usize(1));
+    if(pre.cached, {
+      cached = (cached + usize(1));
+    });
+    if(match(&pre.verdict, .Proved(_) => true, _ => false), {
+      result = String.from("dead-path");
+    });
+  });
+  if(result == "unsat", {
+    (oi : usize) = usize(0);
+    while(oi < obligations.len(), {
+      si := source_index(oi);
+      rests := all(si).after_probes.contains(p_name.clone());
+      proved := match(&obligations(oi).verdict, .Proved(_) => true, _ => false);
+      if(rests && proved && !obligations(oi).folded, {
+        recheck := run_vc_query(&_with_goal_false(&all(si).query, &`${all(si).name}/feasible`), &pcfg, binary.clone(), false);
+        queries = (queries + usize(1));
+        if(recheck.cached, {
           cached = (cached + usize(1));
         });
-        (result : String) = _probe_result_of(&post.verdict);
-        detail := _probe_detail_of(&post.verdict);
-        if(result == "unsat", {
-          pre_q := all(pi).query.clone();
-          pre_q.name = `${p_name}/pre`;
-          (drop_n : usize) = pk.pre_drop;
-          while((drop_n > usize(0)) && (pre_q.assumptions.len() > usize(0)), {
-            _ := pre_q.assumptions.pop();
-            drop_n = (drop_n - usize(1));
-          });
-          pre := run_vc_query(&pre_q, &pcfg, binary.clone(), false);
-          queries = (queries + usize(1));
-          if(pre.cached, {
-            cached = (cached + usize(1));
-          });
-          if(match(&pre.verdict, .Proved(_) => true, _ => false), {
-            result = String.from("dead-path");
-          });
+        if(match(&recheck.verdict, .Proved(_) => true, _ => false), {
+          obligations(oi).verdict = VerifyVerdict.Infeasible(callee_id.clone());
         });
-        if(result == "unsat", {
-          (oi : usize) = usize(0);
-          while(oi < obligations.len(), {
-            si := source_index(oi);
-            rests := all(si).after_probes.contains(p_name.clone());
-            proved := match(&obligations(oi).verdict, .Proved(_) => true, _ => false);
-            if(rests && proved && !obligations(oi).folded, {
-              recheck := run_vc_query(&_with_goal_false(&all(si).query, &`${all(si).name}/feasible`), &pcfg, binary.clone(), false);
-              queries = (queries + usize(1));
-              if(recheck.cached, {
-                cached = (cached + usize(1));
-              });
-              if(match(&recheck.verdict, .Proved(_) => true, _ => false), {
-                obligations(oi).verdict = VerifyVerdict.Infeasible(callee_id.clone());
-              });
-            });
-            oi = (oi + usize(1));
-          });
-        });
-        out.push(
-          VerifyProbeReport(
-            name : p_name,
-            kind : pk.kind.clone(),
-            callee : callee_id,
-            result : result,
-            detail : detail,
-            queries : queries,
-            cached : cached
-          )
-        );
-      },
-      .None => ()
-    );
-    pi = (pi + usize(1));
+      });
+      oi = (oi + usize(1));
+    });
   });
-  out
+  VerifyProbeReport(
+    name : p_name,
+    kind : pk.kind.clone(),
+    callee : callee_id,
+    result : result,
+    detail : detail,
+    queries : queries,
+    cached : cached
+  )
 });
 /// S2: fill each report's `assumes` — the `assumed()` contracts its proofs
-/// rest on. Directly: the `assumed()` callees on a proved (or infeasible)
-/// obligation's path. Transitively: the `assumes` of every other callee on
-/// such a path that this run verified, to a fixpoint (recursion closes
+/// rest on — and, by WY3 and D11a (§2.4 item 6), its `runtime_checked` — the
+/// contracts it rests on that the run did not prove: a callee whose body the
+/// walk cannot enter (it is asserted at run time), one that did not prove,
+/// and a dependency's function (D10). Directly: such callees on a proved (or
+/// infeasible) obligation's path. Transitively: both lists of every callee
+/// on such a path that this run proved, to a fixpoint (recursion closes
 /// cycles).
 _fill_assumes :: (fn(reports : &mut ArrayList(VerifyFnReport), task_ids : &HashMap(String, String)) -> unit)({
   // The report index of each FuncVal id this run verified.
@@ -2340,10 +3017,12 @@ _fill_assumes :: (fn(reports : &mut ArrayList(VerifyFnReport), task_ids : &HashM
     ri = (ri + usize(1));
   });
   direct := ArrayList(ArrayList(String)).new();
+  checked := ArrayList(ArrayList(String)).new();
   edges := ArrayList(ArrayList(usize)).new();
   (rj : usize) = usize(0);
   while(rj < reports.len(), {
     d := ArrayList(String).new();
+    c := ArrayList(String).new();
     es := ArrayList(usize).new();
     rp_j := reports.get(rj).cloned().unwrap();
     for(&rp_j.obligations, obl => {
@@ -2360,16 +3039,31 @@ _fill_assumes :: (fn(reports : &mut ArrayList(VerifyFnReport), task_ids : &HashM
             target := match(index_of.get(u.clone()).cloned(), .Some(k) => Option(usize).Some(k), .None => index_of.get(&base).cloned());
             match(
               target,
-              .Some(k) => if((k != rj) && !es.contains(&k), {
-                es.push(k);
+              .Some(k) => if(k != rj, {
+                if(reports(k).outcome == "ok", {
+                  if(!es.contains(&k), {
+                    es.push(k);
+                  });
+                }, {
+                  cid := reports(k).fn_id.clone();
+                  if(!c.contains(cid.clone()), {
+                    c.push(cid);
+                  });
+                });
               }),
-              .None => ()
+              .None => {
+                cid := _callee_report_id(u, task_ids);
+                if(!c.contains(cid.clone()), {
+                  c.push(cid);
+                });
+              }
             );
           });
         });
       });
     });
     direct.push(d);
+    checked.push(c);
     edges.push(es);
     rj = (rj + usize(1));
   });
@@ -2379,8 +3073,10 @@ _fill_assumes :: (fn(reports : &mut ArrayList(VerifyFnReport), task_ids : &HashM
     (rk : usize) = usize(0);
     while(rk < direct.len(), {
       mine := direct.get(rk).cloned().unwrap();
+      mine_checked := checked.get(rk).cloned().unwrap();
       mine_edges := edges.get(rk).cloned().unwrap();
       added := ArrayList(String).new();
+      added_checked := ArrayList(String).new();
       for(&mine_edges, k => {
         theirs := direct.get(k.*).cloned().unwrap();
         for(&theirs, cid => {
@@ -2388,10 +3084,19 @@ _fill_assumes :: (fn(reports : &mut ArrayList(VerifyFnReport), task_ids : &HashM
             added.push(cid.clone());
           });
         });
+        theirs_checked := checked.get(k.*).cloned().unwrap();
+        for(&theirs_checked, cid => {
+          if(!mine_checked.contains(cid.clone()) && !added_checked.contains(cid.clone()), {
+            added_checked.push(cid.clone());
+          });
+        });
       });
-      if(added.len() > usize(0), {
+      if((added.len() > usize(0)) || (added_checked.len() > usize(0)), {
         for(&added, a => {
           direct(rk).push(a.clone());
+        });
+        for(&added_checked, a => {
+          checked(rk).push(a.clone());
         });
         changed = true;
       });
@@ -2401,6 +3106,7 @@ _fill_assumes :: (fn(reports : &mut ArrayList(VerifyFnReport), task_ids : &HashM
   (rm : usize) = usize(0);
   while(rm < reports.len(), {
     reports(rm).assumes = _sorted_strs(&direct(rm));
+    reports(rm).runtime_checked = _sorted_strs(&checked(rm));
     rm = (rm + usize(1));
   });
   ()
@@ -2600,10 +3306,15 @@ export(
   verify_outcome_names,
   verify_report_is_failure,
   verify_report_is_degraded,
+  verify_report_breaks_spec_rule,
+  SPEC_BASELINE_FILENAME,
+  read_spec_baseline,
+  spec_baseline_reason,
   VerifySummary,
   summarize_verify_reports,
   verify_summary_count,
   verify_covered_count,
+  verify_inside_subset_count,
   VerifyCoverageGap,
   verify_coverage_gap,
   verify_registered_functions,
