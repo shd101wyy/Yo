@@ -28,7 +28,6 @@
 } :: import("../../src/module-manager.yo");
 { clear_module_cache } :: import("../../src/evaluator/module-loader.yo");
 {
-  set_verify_mode_override,
   set_verify_target_paths,
   take_verify_tasks
 } :: import("../../src/evaluator/builtins/contracts.yo");
@@ -49,16 +48,12 @@ _have_z3 :: (fn() -> bool)(
 /// Arm the harness for one fixture (runtime mode) and load it.
 _load_runtime :: (fn(rel_path : &String, io : Io) -> bool)({
   std_path := resolve_std_path();
-  mut(targets) := ArrayList(String).new();
-  targets.push(rel_path.clone());
-  targets.push(mm_resolve_entry_abs(rel_path.clone(), std_path.clone()));
+  // A module no command proves is in runtime mode: no target.
   _ := take_verify_tasks();
-  set_verify_mode_override(Option(String).Some(String.from("runtime")));
-  set_verify_target_paths(&targets);
+  set_verify_target_paths(&ArrayList(String).new());
   clear_module_cache();
   mm_preload_prelude(std_path.clone(), true, io).expect("verifier_contract_splice: unexpected throw");
   outcome := mm_load_file(rel_path.clone(), std_path.clone(), true, io).expect("verifier_contract_splice: unexpected throw");
-  set_verify_mode_override(Option(String).None);
   match(
     _take_load_error(),
     .Some(rendered) => {
@@ -77,7 +72,6 @@ _load_reports :: (
   targets.push(rel_path.clone());
   targets.push(mm_resolve_entry_abs(rel_path.clone(), std_path.clone()));
   _ := take_verify_tasks();
-  set_verify_mode_override(Option(String).None);
   set_verify_target_paths(&targets);
   clear_module_cache();
   mm_preload_prelude(std_path.clone(), true, io).expect("verifier_contract_splice: unexpected throw");

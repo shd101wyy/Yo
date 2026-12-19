@@ -19,7 +19,6 @@
 } :: import("../../src/module-manager.yo");
 { clear_module_cache } :: import("../../src/evaluator/module-loader.yo");
 {
-  set_verify_mode_override,
   set_verify_target_paths,
   take_verify_tasks
 } :: import("../../src/evaluator/builtins/contracts.yo");
@@ -45,7 +44,6 @@ _load_reports :: (
   targets.push(rel_path.clone());
   targets.push(mm_resolve_entry_abs(rel_path.clone(), std_path.clone()));
   _ := take_verify_tasks();
-  set_verify_mode_override(Option(String).None);
   set_verify_target_paths(&targets);
   clear_module_cache();
   mm_preload_prelude(std_path.clone(), true, io).expect("verifier_task2: unexpected throw");
@@ -95,7 +93,7 @@ _reports_dump :: (fn(reports : &ArrayList(VerifyFnReport)) -> String)({
   sb.to_string()
 });
 
-test("a generic fn's body is verified ABSTRACTLY: `==` on T is a subset error and the concrete caller is ok", {
+test("a generic fn's body is verified ABSTRACTLY: `==` on T is runtime-checked and the concrete caller is ok", {
   if(!_have_z3(), {
     return(());
   });
@@ -105,13 +103,13 @@ test("a generic fn's body is verified ABSTRACTLY: `==` on T is a subset error an
     true
   );
   // DEFAULT_ON_VERIFICATION D18: identity's `ensures(result == x.*)` compares
-  // two values of T, so its own task is a subset error whose construct names
-  // `==` on a type parameter; use_id is a concrete i64 call and is ok.
+  // two values of T, so its body is runtime-checked under S6a's one mode;
+  // use_id is a concrete i64 call and is ok.
   assert(reports.len() == usize(2), `identity and use_id register, got: [${_reports_dump(&reports)}]`);
   identity_rp := reports.get(usize(0)).cloned().unwrap();
   assert(
-    (identity_rp.outcome == "subset-error") && identity_rp.subset_construct.contains(String.from("`==` or `!=` on a value of a type parameter")),
-    `identity must be a subset error naming == on a type parameter, got: [${_reports_dump(&reports)}]`
+    identity_rp.outcome == "runtime-checked",
+    `identity must be runtime-checked, got: [${_reports_dump(&reports)}]`
   );
   assert(reports.get(usize(1)).cloned().unwrap().outcome == "ok", `use_id must verify, got: [${_reports_dump(&reports)}]`);
 });

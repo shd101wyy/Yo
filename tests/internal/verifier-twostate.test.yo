@@ -18,7 +18,6 @@
 } :: import("../../src/module-manager.yo");
 { clear_module_cache } :: import("../../src/evaluator/module-loader.yo");
 {
-  set_verify_mode_override,
   set_verify_target_paths,
   take_verify_tasks
 } :: import("../../src/evaluator/builtins/contracts.yo");
@@ -26,6 +25,7 @@
   default_verify_run_config,
   resolve_solver_sync,
   verify_and_strip_tasks,
+  verify_report_is_failure,
   VerifyFnReport
 } :: import("../../src/verifier/driver.yo");
 { env } :: import("std/env");
@@ -50,7 +50,6 @@ _load_reports :: (
   targets.push(rel_path.clone());
   targets.push(mm_resolve_entry_abs(rel_path.clone(), std_path.clone()));
   take_verify_tasks();
-  set_verify_mode_override(Option(String).None);
   set_verify_target_paths(&targets);
   clear_module_cache();
   mm_preload_prelude(std_path.clone(), true, io).expect("verifier_twostate: unexpected throw");
@@ -118,7 +117,8 @@ test("old(...) of a body-local is a LOUD gate (solver-free)", {
   reports := _load_reports(String.from("./tests/spec/fixtures/negative/two-state-old-gate.yo"), io, true);
   assert(reports.len() == usize(1), `one function, got ${reports.len().to_string()}: [${_reports_dump(&reports)}]`);
   rp := _first(&reports);
-  assert(rp.outcome == "subset-error", `old_local is gated, got: [${_reports_dump(&reports)}]`);
+  // Contracted and outside the subset: its contract is asserted at run time.
+  assert(rp.outcome == "runtime-checked", `old_local is gated, got: [${_reports_dump(&reports)}]`);
   assert(
     rp.subset_construct.contains(String.from("not bound at function entry")),
     `the gate names the entry rule, got: ${rp.subset_construct}`
@@ -131,9 +131,19 @@ test("a swallowed def-time body failure reports its CAUSE (solver-free)", {
   reports := _load_reports(String.from("./tests/spec/fixtures/negative/def-eval-swallowed.yo"), io, false);
   assert(reports.len() == usize(1), `one function, got ${reports.len().to_string()}: [${_reports_dump(&reports)}]`);
   rp := _first(&reports);
-  assert(rp.outcome == "subset-error", `reassign_param reports the cause, got: [${_reports_dump(&reports)}]`);
+  // Nothing runs a body that did not type-check: `load-error`, which fails
+  // the run (Q14 of S6a).
+  assert(rp.outcome == "load-error", `reassign_param reports the cause, got: [${_reports_dump(&reports)}]`);
+  assert(verify_report_is_failure(&rp), "a body that did not load fails the run");
   assert(
     rp.subset_construct.contains(String.from("definition-time evaluation failed")),
     `the report names the def-eval failure, got: ${rp.subset_construct}`
   );
+});
+
+test("a definition rejected inside comptime_expect_error is not a verification task", {
+  reports := _load_reports(String.from("./tests/spec/fixtures/valid/cee-rejected-definition-is-not-a-task.yo"), io, true);
+  assert(reports.len() == usize(1), `only alongside reports, got ${reports.len().to_string()}: [${_reports_dump(&reports)}]`);
+  rp := _first(&reports);
+  assert(rp.outcome == "ok", `alongside proves, got: [${_reports_dump(&reports)}]`);
 });

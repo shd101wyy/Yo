@@ -109,8 +109,6 @@ jobs:
           fi
           mkdir -p "$RUNNER_TEMP/proof" && cd "$RUNNER_TEMP/proof"
           cat > proved.yo <<'EOF'
-          pragma(Pragma.Verify);
-
           next_below :: (fn(x : i32, requires((x >= i32(0)) && (x < i32(100))), ensures(r > x)) -> (r : i32))(
             x + i32(1)
           );
@@ -252,8 +250,6 @@ jobs:
           New-Item -ItemType Directory -Path $dir -Force | Out-Null
           Set-Location $dir
           $src = @'
-          pragma(Pragma.Verify);
-
           next_below :: (fn(x : i32, requires((x >= i32(0)) && (x < i32(100))), ensures(r > x)) -> (r : i32))(
             x + i32(1)
           );
@@ -312,7 +308,9 @@ jobs:
 
           export(main);
           '@ | Set-Content -Path src/main.yo -Encoding UTF8
-          $out = (yo build run | Out-String)
+          # --offline: the scratch YO_CACHE_DIR holds no solver; a solver-less
+          # build would fetch Z3 into it and break the hermetic cache claim.
+          $out = (yo build run --offline | Out-String)
           Write-Host $out
           if ($LASTEXITCODE -ne 0) { throw "yo build run failed" }
           if ($out -notmatch 'installed ok') { throw "the built program did not run" }
