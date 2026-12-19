@@ -51,7 +51,7 @@ trap 'rm -rf "$OUT"' EXIT
 fail=0
 problem() { echo "  FAIL $1"; fail=$((fail + 1)); }
 
-WALL_TEXT='carries an origin inside a container or a cell'
+WALL_TEXT='carries an origin (it holds a reference) inside a container'
 
 # The Yo verdict of a twin: prints ACCEPT or REJECT, or nothing (and reports) when the Yo program is missing.
 # A walled row (see above) prints the verdict of its `expect` column and sets WALLED=1 (the caller reads it

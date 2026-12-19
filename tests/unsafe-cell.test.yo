@@ -6,11 +6,12 @@
 //!   holding an `UnsafeCell` in its own storage is passed as the caller's
 //!   address, never a copy, for a method receiver, a free function's
 //!   parameter, a generic one and a closure's.
-//! - An origin under an `UnsafeCell` payload is walled (E0909) wherever the
-//!   cell stands: bare, in a `Box`, in a user struct, in an enum's variant
-//!   payload, in an array element. `RefCell`, `Cell`, sync `Mutex`, `RwLock`,
-//!   `OnceLock` and async `Mutex` are built on it, so they are walled through
-//!   it.
+//! - An origin under an `UnsafeCell` payload is INVARIANT (O3 step 3): a
+//!   value of such a type builds (bare, in a `Box`, in a user struct, in an
+//!   enum's variant payload, in an array element), a `&` lend of a holder
+//!   fixes the origin it spells, and the no-origin positions (a module
+//!   binding, a thread, FFI) still reject it. `RefCell`, `Cell`, sync
+//!   `Mutex`, `RwLock`, `OnceLock` and async `Mutex` are built on it.
 pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
 { Cell } :: import("std/sync/cell");
@@ -313,56 +314,40 @@ test("a generic body calls a closure value with &U to the caller's cell", {
   assert(_uc_generic_closure(&c) == i32(1), "the closure wrote the caller's cell");
   assert(c.count() == i32(1), "visible to the caller");
 });
-// An origin under an `UnsafeCell` payload is walled until it is checked
-// invariant (O3-3): a covariant cell would let a callee store a shorter-lived
-// reference through a `&`.
+// An origin under an `UnsafeCell` payload is INVARIANT (O3 step 3; K1): a
+// value of a cell over a reference builds, whatever the cell's shape. The
+// origin is checked at every store: a spelled origin fixes the cells it
+// reaches, and an elided one joins what was stored (the G-B rows k1-*).
+_UcHolder :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(slot : UnsafeCell(Option(&(i32, p)))));
+_UcEnum :: enum(Hold(c : UnsafeCell(&i32)), Empty);
+test("a bare cell over a reference builds and reads its referent", {
+  x := i32(1);
+  c := UnsafeCell(&i32).new(&x);
+  assert(unsafe(c.get().*) == i32(1), "the bare UnsafeCell(&i32) holds the reference");
+});
+test("a cell in a user struct over a spelled origin builds", {
+  x := i32(1);
+  h := _UcHolder(x)(slot : UnsafeCell.new(Option(&(i32, x)).Some(&x)));
+  assert(match(h.slot.into_inner(), .Some(r) => (r.* == i32(1)), .None => false), "the user struct's cell holds the reference");
+});
+test("a RefCell over a reference builds", {
+  x := i32(1);
+  c := RefCell(&i32).new(&x);
+  assert(c.into_inner().* == i32(1), "the RefCell holds the reference");
+});
+test("an enum payload and an array element over a cell reference build", {
+  x := i32(1);
+  e := _UcEnum.Hold(c : UnsafeCell(&i32).new(&x));
+  assert(match(e, .Hold(c) => (unsafe(c.get().*) == i32(1)), .Empty => false), "the variant payload's cell holds the reference");
+  a := Array(UnsafeCell(&i32), 1)(UnsafeCell(&i32).new(&x));
+  assert(unsafe(a(usize(0)).get().*) == i32(1), "the array element's cell holds the reference");
+});
 comptime_expect_error(
-  uc_wall_bare :: (fn() -> unit)({
-    x := i32(1);
-    _c := UnsafeCell(&i32).new(&x);
-  }),
-  "A value of `UnsafeCell(&i32)` carries an origin"
-);
-comptime_expect_error(
-  uc_wall_option :: (fn() -> unit)({
+  uc_wall_option_elided :: (fn() -> unit)({
     x := i32(1);
     _c := UnsafeCell(Option(&i32)).new(.Some(&x));
   }),
-  "carries an origin (it holds a reference) inside a container or a cell"
-);
-_UcHolder :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(slot : UnsafeCell(Option(&(i32, p)))));
-comptime_expect_error(
-  uc_wall_user_struct :: (fn() -> unit)({
-    x := i32(1);
-    _h := _UcHolder(x)(slot : UnsafeCell.new(Option(&(i32, x)).Some(&x)));
-  }),
-  "carries an origin (it holds a reference) inside a container or a cell"
-);
-comptime_expect_error(
-  uc_wall_cell :: (fn() -> unit)({
-    x := i32(1);
-    _c := RefCell(&i32).new(&x);
-  }),
-  "carries an origin (it holds a reference) inside a container or a cell"
-);
-// An enum's variant payload holding an `UnsafeCell` is walked like a struct
-// field: the origin under the payload is walled wherever the method that
-// returns or names it runs.
-_UcEnum :: enum(Hold(c : UnsafeCell(&i32)), Empty);
-comptime_expect_error(
-  uc_wall_enum :: (fn() -> unit)({
-    x := i32(1);
-    _e := _UcEnum.Hold(c : UnsafeCell(&i32).new(&x));
-  }),
-  "carries an origin (it holds a reference) inside a container or a cell"
-);
-// An array element holding the cell is walked too.
-comptime_expect_error(
-  uc_wall_array :: (fn() -> unit)({
-    x := i32(1);
-    _a := Array(UnsafeCell(&i32), 1)(UnsafeCell(&i32).new(&x));
-  }),
-  "carries an origin (it holds a reference) inside a container or a cell"
+  "carries an origin (it holds a reference) inside a container or a counted handle"
 );
 // A sync `Mutex`'s payload is an `UnsafeCell` now: a type that claims `Send`
 // while holding a reference is walled through it. (A bare `Mutex(&i32)` is
