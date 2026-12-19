@@ -1372,14 +1372,20 @@ drop_at :: (fn(xs : &mut ArrayList(i32), i : usize) -> unit)({
 ```
 
 ```text
-  ok       fn@src/math.yo:7 [verify+] — 0 obligation(s) proved; 1 guard(s) kept for a refuted domain
-    fn@src/math.yo:7/requires#0: REFUTED  counter-example: i = #xffffffffffffffff (guard kept at run time in the callee; state the domain with requires(i < xs.len()))
+  ok       fn@src/math.yo:2 [verify+] — 0 obligation(s) proved; 1 guard(s) kept for a refuted domain
+    fn@src/math.yo:2/requires#0: REFUTED  counter-example: i = #xffffffffffffffff (guard kept at run time in the callee; state the domain with requires(i < xs.len()))
 ```
 
 The clause must be one the callee actually checks at entry. A `requires` that
 cannot run (one that calls a `logic` function, or a lemma's) has no entry
 assert to keep and still fails unless proved (D17); only the clause, not the
-check, is reported as a kept guard.
+check, is reported as a kept guard. A constant argument that violates the
+clause is kept the same way (the hint names the bound value, e.g.
+`requires(usize(3) < xs.len())`), and a folded goal counts as refuted here as
+any other refutation does. Two rules still fail such a function when they
+apply: in a package with a `spec-baseline.tsv` D11a's written-spec rule
+refuses an `unspecified` function (rc 1 with a solver and rc 0 without it),
+and a function that writes a contract of its own fails on the refuted call.
 
 ### Checks a proof removes: `--proved-checks`
 

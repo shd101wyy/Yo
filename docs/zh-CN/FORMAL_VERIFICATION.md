@@ -1017,11 +1017,11 @@ drop_at :: (fn(xs : &mut ArrayList(i32), i : usize) -> unit)({
 ```
 
 ```text
-  ok       fn@src/math.yo:7 [verify+] — 0 obligation(s) proved; 1 guard(s) kept for a refuted domain
-    fn@src/math.yo:7/requires#0: REFUTED  counter-example: i = #xffffffffffffffff (guard kept at run time in the callee; state the domain with requires(i < xs.len()))
+  ok       fn@src/math.yo:2 [verify+] — 0 obligation(s) proved; 1 guard(s) kept for a refuted domain
+    fn@src/math.yo:2/requires#0: REFUTED  counter-example: i = #xffffffffffffffff (guard kept at run time in the callee; state the domain with requires(i < xs.len()))
 ```
 
-该子句必须是真正的被调函数在入口检查的。无法运行的 `requires`（调用了 `logic` 函数，或属于 `lemma`）没有入口断言可保留，未证明时仍然失败（D17）；报告为保留守卫的是可运行的那一类。
+该子句必须是真正的被调函数在入口检查的。无法运行的 `requires`（调用了 `logic` 函数，或属于 `lemma`）没有入口断言可保留，未证明时仍然失败（D17）；报告为保留守卫的是可运行的那一类。违反该子句的常量参数同样被保留（提示写出绑定的值，例如 `requires(usize(3) < xs.len())`）；折叠得到的否证与其他否证一样计为否证。有两条规则仍会在适用时使这样的函数失败：在带有 `spec-baseline.tsv` 的包中，D11a 的书写规约规则拒绝 `unspecified` 函数（有求解器时 rc 为 1，没有时 rc 为 0）；写了自身契约的函数会因被驳倒的调用而失败。
 
 ### 由证明移除的检查：`--proved-checks`
 
