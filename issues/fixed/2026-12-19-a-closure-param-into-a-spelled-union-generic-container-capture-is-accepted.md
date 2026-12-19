@@ -78,7 +78,7 @@ and no E0923 is raised. The elided-origin form (`Stack(&String)`) rejects the sa
 ## Fix
 
 The same two arms as
-`issues/2026-12-19-a-generic-containers-spelled-origin-value-slot-is-not-paired-by-lend-through.md`
+`issues/fixed/2026-12-19-a-generic-containers-spelled-origin-value-slot-is-not-paired-by-lend-through.md`
 (`origin_param_names_of` in `src/evaluator/utils.yo` looks through `ValueSlot`; `_argument_origin_pairs` in
 `src/evaluator/calls/function.yo` recurses into the reference arm when the `ValueSlot` holds a reference) pair the
 value slot for a spelled holder, but this shape is still accepted by pairing alone: the specialized method slot
