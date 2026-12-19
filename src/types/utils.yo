@@ -2013,15 +2013,6 @@ type_holds_unsafe_cell :: (fn(ty : &TypeValue, inline_only : bool) -> bool)({
   seen := ArrayList(String).new();
   _holds_unsafe_cell_inner(ty, inline_only, &mut seen, u32(0))
 });
-/// The payload types of every `UnsafeCell` in `ty`'s own storage: the walk
-/// of `_holds_unsafe_cell_inner` (fields, variant payloads, tuple and array
-/// elements, a unique `Box`'s payload), pushing `unsafe_cell_payload_type(t)`
-/// and stopping at that cell (K1's flow write-back, S3: the payload of a
-/// non-generic user cell is a storable type).
-unsafe_cell_payload_types :: (fn(ty : &TypeValue, out : &mut ArrayList(TypeValue), depth : u32, ensures(out.len() >= old(out.len()))) -> unit)({
-  seen := ArrayList(String).new();
-  _unsafe_cell_payload_types_inner(ty, out, &mut seen, depth)
-});
 _unsafe_cell_payload_types_list :: (fn(ts : &SharedList(TypeValue), out : &mut ArrayList(TypeValue), seen : &mut ArrayList(String), depth : u32, ensures(out.len() >= old(out.len()))) -> unit)({
   (i : usize) = usize(0);
   while(i < ts.len(), {
@@ -2121,6 +2112,16 @@ _holds_unsafe_cell_inner :: (fn(ty : &TypeValue, inline_only : bool, seen : &mut
     _ => false
   )
 });
+/// The payload types of every `UnsafeCell` in `ty`'s own storage: the walk
+/// of `_holds_unsafe_cell_inner` (fields, variant payloads, tuple and array
+/// elements, a unique `Box`'s payload), pushing `unsafe_cell_payload_type(t)`
+/// and stopping at that cell (K1's flow write-back, S3: the payload of a
+/// non-generic user cell is a storable type).
+unsafe_cell_payload_types :: (fn(ty : &TypeValue, out : &mut ArrayList(TypeValue), depth : u32, ensures(out.len() >= old(out.len()))) -> unit)({
+  seen := ArrayList(String).new();
+  _unsafe_cell_payload_types_inner(ty, out, &mut seen, depth)
+});
+
 /// N2b's narrowed wall (decision 43 step 3), E0909 restated
 /// (plans/archive/D43_STEP3_N2_DESIGN.md T7): the origin sits in a
 /// container (N2c) or a counted handle, not an inline composite, so the
