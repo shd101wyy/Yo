@@ -47,7 +47,7 @@
 //! quiet a finding and `std/` is never edited to make one disappear.
 
 { assert } :: import("std/assert");
-{ println } :: import("std/fmt");
+{ println, eprintln } :: import("std/fmt");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { Path } :: import("std/path");
@@ -206,8 +206,11 @@ _load_std_file :: (fn(path : &String, std_path : &String, io : Io) -> unit)({
 });
 
 /// Depth-first walk over `dir`, loading every `*.yo` that is not
-/// `*.test.yo`; answers how many modules were loaded.
+/// `*.test.yo`; answers how many modules were loaded. Each entered
+/// directory is announced on stderr (unbuffered, so a crash names where it
+/// died).
 _walk_and_load_std :: (fn(dir : &String, std_path : &String, io : Io) -> usize)({
+  eprintln(`CENSUS: dir ${dir}`);
   (mut(count) : usize) = usize(0);
   entries := io.await(read_dir(Path.new(dir.as_str()), io)).expect("test io failed");
   (mut(i) : usize) = usize(0);
@@ -240,19 +243,19 @@ test("every std nominal whose &Self method writes itself carries no origin (the 
   table := expr_info_table_new();
   mm_set_shared_expr_info_table(&table);
   assert(mm_preload_prelude(std_path.clone(), false, io).expect("test io failed"), "prelude must load");
-  violations := ArrayList(String).new();
+  mut(violations) := ArrayList(String).new();
   loaded := _walk_and_load_std(&std_path, &std_path, io);
   println(`STD-INTERIOR-MUTABILITY-CENSUS: loaded ${loaded.to_string()} std modules`);
   // ---- concrete nominals, by mutation summary
   sites := type_trait_methods_snapshot();
+  eprintln(`CENSUS: judging ${sites.len().to_string()} registered method sites (concrete)`);
   (mut(si) : usize) = usize(0);
   while(si < sites.len(), {
     match(
       sites.get(si).cloned(),
       .Some(site) => {
-        entry := site.entry;
-        if(_owner_under_std(&entry.owner, &std_path), {
-          slots := fn_param_slots(&entry.ty);
+        if(_owner_under_std(&site.entry.owner, &std_path), {
+          slots := fn_param_slots(&site.entry.ty);
           if(slots.len() > usize(0), {
             match(
               slots.get(usize(0)),
@@ -261,7 +264,7 @@ test("every std nominal whose &Self method writes itself carries no origin (the 
                   n := t_slot_pointee(&s0);
                   if(_type_arg_count(&n) == usize(0), {
                     match(
-                      entry.value.clone(),
+                      site.entry.value.clone(),
                       .Some(v) => match(
                         v,
                         Rc(.FuncVal(fvd, _)) => {
@@ -271,7 +274,7 @@ test("every std nominal whose &Self method writes itself carries no origin (the 
                               mask := function_param_mutation_mask(&fvd.*.func_id, &fvd.*.body, &table);
                               if(param_mutation_mask_hits(&mask, usize(0)), {
                                 if(nominal_may_carry_origin(&n), {
-                                  violations.push(`${type_to_string(&n)}.${entry.label} (${entry.owner})`);
+                                  violations.push(`${type_to_string(&n)}.${site.entry.label} (${site.entry.owner})`);
                                 });
                               });
                             },
@@ -296,17 +299,17 @@ test("every std nominal whose &Self method writes itself carries no origin (the 
   });
   // ---- generic nominals, by pattern
   gis := generic_impls_snapshot();
+  eprintln(`CENSUS: judging ${gis.len().to_string()} generic impls (pattern)`);
   (mut(gi) : usize) = usize(0);
   while(gi < gis.len(), {
     match(
       gis.get(gi).cloned(),
       .Some(gsite) => {
         if(_owner_under_std(&gsite.owner, &std_path), {
-          gentry := gsite.entry;
           (mut(fi) : usize) = usize(0);
-          while(fi < gentry.field_names.len(), {
+          while(fi < gsite.entry.field_names.len(), {
             match(
-              gentry.field_types.get(fi).cloned(),
+              gsite.entry.field_types.get(fi).cloned(),
               .Some(ft) => {
                 gslots := fn_param_slots(&ft);
                 if(gslots.len() > usize(0), {
@@ -315,14 +318,14 @@ test("every std nominal whose &Self method writes itself carries no origin (the 
                     .Some(gs0) => {
                       if(t_slot_is_borrow(&gs0) && !t_slot_is_mut_ref(&gs0), {
                         match(
-                          gentry.field_values.get(fi).cloned(),
+                          gsite.entry.field_values.get(fi).cloned(),
                           .Some(fv) => match(
                             fv,
                             Rc(.FuncVal(gfvd, _)) => {
                               if(_potential_writer(&gfvd.*.body), {
-                                pattern := gentry.receiver_type_pattern;
+                                pattern := Rc.clone(&gsite.entry.receiver_type_pattern);
                                 if(nominal_may_carry_origin(&pattern), {
-                                  mname := match(gentry.field_names.get(fi).cloned(), .Some(nm) => nm, .None => String.from("?"));
+                                  mname := match(gsite.entry.field_names.get(fi).cloned(), .Some(nm) => nm, .None => String.from("?"));
                                   violations.push(`${type_to_string(&pattern)}.${mname} (${gsite.owner})`);
                                 });
                               });
