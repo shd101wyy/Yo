@@ -17,14 +17,15 @@ pragma(Pragma.AllowUnsafe);
 { eprintln } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
+{ HashSet } :: import("std/collections/hash-set");
 { replace, swap } :: import("std/mem");
 { AstExpr, ast_expr_token, ast_expr_id, ast_expr_to_string, ast_expr_is_atom_of, make_err_expr, clone_expr_fresh_ids, next_global_expr_id } :: import("../../expr.yo");
 { register_type_display_name, register_type_display_origin_template, DISPLAY_ORIGIN_MARK, type_shape_epoch, type_to_string } :: import("../../types/string.yo");
 { panic } :: import("std/assert");
 { ExprInfo, expr_info_table_get, register_struct_ctor_fid, register_struct_ctor_value, lookup_struct_ctor_fid, register_trait_ctor_fid, register_trait_type_args, register_trait_ctor_head, ComptimeRef, expr_info_adopt_env, expr_info_comptime_ref, purge_executed_clone_metadata } :: import("../../expr-info.yo");
 { Variable, Environment, snapshot_env } :: import("../../env.yo");
-{ TypeValue, TypeValueNode, shared_list, no_types, no_type_lists, t_slot_pointee, SharedList } :: import("../../types/definitions.yo");
-{ t_unit, t_some_t, stamp_enum_final_type_arguments, stamp_struct_final_type_arguments, ctor_phantom_flags, is_substituted_shell, resolve_enum_shell, resolve_struct_shell } :: import("../../types/creators.yo");
+{ TypeValue, TypeValueNode, shared_list, no_types, no_labels, no_type_lists, no_label_lists, no_discriminants, t_slot_pointee, SharedList } :: import("../../types/definitions.yo");
+{ t_unit, t_some_t, stamp_enum_final_type_arguments, stamp_struct_final_type_arguments, ctor_phantom_flags, is_substituted_shell, resolve_enum_shell, resolve_struct_shell, update_struct_final_fields, update_enum_final_variant_fields, mark_enum_recursive, _shell_walk_visited } :: import("../../types/creators.yo");
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { is_some_type, is_type_hierarchy_type, is_type_0, is_struct_type, is_shared_cell_type_name } :: import("../../types/guards.yo");
 { type_contains_some_type, get_all_some_types, is_bound_closure_identity, type_carries_origin, type_is_sized, unsized_by_value_error, static_origin_marks_differ, static_origin_marks_text } :: import("../../types/utils.yo");
@@ -591,6 +592,11 @@ RecursiveTypeRef :: struct(
 );
 derive(RecursiveTypeRef, Clone);
 (g_recursive_type_refs : RefCell(ArrayList(RecursiveTypeRef))) = RefCell(ArrayList(RecursiveTypeRef)).new(ArrayList(RecursiveTypeRef).new());
+/// The constructors whose in-progress recursion placeholder was handed out
+/// during their own body evaluation (this call's recursive call hit the temp
+/// cache entry). Such a call leaks the placeholder into the field types it
+/// returns unless the returned struct/enum replaces it with its shell.
+(g_recursive_placeholder_hits : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
 /// Look up the recursive-type-ref for a placeholder SomeT id, if any.
 lookup_recursive_type_ref :: (fn(some_id : &String) -> Option(RecursiveTypeRef))(
   g_recursive_type_refs.with({ some_id : &some_id.* }(xs) => {
@@ -1459,6 +1465,20 @@ evaluate_comptime_fn_call :: (
         eprintln(`[ctfe-hit] fid=${func_id_str} result=${value_to_string(&cached_val)}`);
       });
       hit_val := _restamp_instance_origins(Rc.clone(cached_val), &all_arg_vals);
+      // Record that this constructor's in-progress placeholder was handed out:
+      // the returned struct/enum then replaces it with its self shell.
+      match(
+        &cached_val,
+        Rc(.TypeVal(ph_tb)) => match(
+          &ph_tb.*,
+          Rc(.SomeT({ id : ph_sid })) => if(match(lookup_recursive_type_ref(&ph_sid.*), .Some(rr) => (rr.func_id == func_id_str), .None => false), {
+            ph_key := func_id_str.clone();
+            _ := g_recursive_placeholder_hits.with_mut({ ph_key }(s) => s.insert(ph_key));
+          }),
+          _ => ()
+        ),
+        _ => ()
+      );
       return(
         .Ok(
           ComptimeFnCallResult(
@@ -1781,7 +1801,7 @@ evaluate_comptime_fn_call :: (
       _ => ()
     );
   });
-  final_return_value := match(
+  mut(final_return_value) := match(
     Rc.clone(return_value),
     Rc(.TypeVal(rv_tb)) => match(
       rv_tb,
@@ -1838,6 +1858,277 @@ evaluate_comptime_fn_call :: (
     ),
     _ => Rc.clone(return_value)
   );
+  // A recursive type constructor's body call hits the in-progress temp cache
+  // entry and gets the `SomeT(recur_<fid>)` placeholder; an outer type built
+  // over it (`Option(&(L(p), p))`) embeds that leaf in the field types (or
+  // variant payloads) returned here. Replace every placeholder of THIS
+  // constructor with the type's self shell (an empty-field Struct with the
+  // final's id / an empty-variant EnumT with the shell id), and overwrite the
+  // struct/enum final registry entry with the patched fields so field reads
+  // through the shell resolve to the patched final. The shell scheme is the
+  // same one `_patch_self_shell` uses: the field holds a finite leaf and
+  // `resolve_struct_shell` / `resolve_enum_shell` expand it by id at use
+  // sites (issues/2026-12-19-a-recursive-origin-parameterized-constructor-leaves-a-recursion-placeholder-in-its-field-types.md).
+  if(g_recursive_placeholder_hits.with({ ph_fid : &func_id_str }(s) => s.contains(ph_fid)), {
+    _ := g_recursive_placeholder_hits.with_mut({ ph_fid : func_id_str.clone() }(s) => s.remove(&ph_fid));
+    // Recursive placeholder patcher: a body-local function (it owes no
+    // written spec). `visited` is the current path of named type ids, so a
+    // direct value cycle terminates without skipping a sibling occurrence.
+    _prp_go :: (fn(t : &TypeValue, shell : &TypeValue, fid : &String, visited : &mut ArrayList(String)) -> TypeValue)(
+      match(
+        t,
+        Rc(.SomeT({ id : ph_id })) => cond(
+          match(lookup_recursive_type_ref(&ph_id.*), .Some(rr) => (rr.func_id == fid.*), .None => false) => Rc.clone(shell),
+          true => Rc.clone(t)
+        ),
+        Rc(.Reference(inner, mutb, origin)) => Rc.new(TypeValueNode.Reference(recur(&inner.*, shell, fid, visited), mutb.*, recur(&origin.*, shell, fid, visited))),
+        Rc(.Pointer(inner)) => Rc.new(TypeValueNode.Pointer(recur(&inner.*, shell, fid, visited))),
+        Rc(.Array(el, n, lv)) => Rc.new(TypeValueNode.Array(recur(&el.*, shell, fid, visited), n.*, lv.clone())),
+        Rc(.SliceT(el)) => Rc.new(TypeValueNode.SliceT(recur(&el.*, shell, fid, visited))),
+        Rc(.ComptimeListT(el)) => Rc.new(TypeValueNode.ComptimeListT(recur(&el.*, shell, fid, visited))),
+        Rc(.ValueSlot(inner)) => Rc.new(TypeValueNode.ValueSlot(recur(&inner.*, shell, fid, visited))),
+        Rc(.RefineT(inner, pred)) => Rc.new(TypeValueNode.RefineT(recur(&inner.*, shell, fid, visited), pred.clone())),
+        Rc(.Tuple(labels, fts)) => {
+          new_fts := ArrayList(TypeValue).new();
+          (ti : usize) = usize(0);
+          while(ti < fts.len(), {
+            ft := match(fts.get(ti), .Some(x) => x, .None => t_unit());
+            new_fts.push(recur(&ft, shell, fid, visited));
+            ti = (ti + usize(1));
+          });
+          Rc.new(TypeValueNode.Tuple(Rc.clone(labels), shared_list(new_fts)))
+        },
+        Rc(.Union(name, labels, fts)) => {
+          new_fts := ArrayList(TypeValue).new();
+          (ui : usize) = usize(0);
+          while(ui < fts.len(), {
+            ft := match(fts.get(ui), .Some(x) => x, .None => t_unit());
+            new_fts.push(recur(&ft, shell, fid, visited));
+            ui = (ui + usize(1));
+          });
+          Rc.new(TypeValueNode.Union(name.clone(), Rc.clone(labels), shared_list(new_fts)))
+        },
+        Rc(.Struct({ id : st_id, name : st_name, field_labels : st_labels, field_types : st_fts, is_reference_semantics : st_ref, is_atomic_rc : st_atomic, is_newtype : st_new, constructor_func_id : st_cfid, type_arguments : st_tas, is_source_namespace : st_sns })) => {
+          tok := `S:${st_id}`;
+          cond(
+            ((st_id.len() > usize(0)) && _shell_walk_visited(visited, &tok)) => Rc.clone(t),
+            true => {
+              if(st_id.len() > usize(0), {
+                visited.push(tok);
+              });
+              new_fts := ArrayList(TypeValue).new();
+              (si : usize) = usize(0);
+              while(si < st_fts.len(), {
+                ft := match(st_fts.get(si), .Some(x) => x, .None => t_unit());
+                new_fts.push(recur(&ft, shell, fid, visited));
+                si = (si + usize(1));
+              });
+              new_tas := ArrayList(TypeValue).new();
+              (sj : usize) = usize(0);
+              while(sj < st_tas.len(), {
+                ta := match(st_tas.get(sj), .Some(x) => x, .None => t_unit());
+                new_tas.push(recur(&ta, shell, fid, visited));
+                sj = (sj + usize(1));
+              });
+              out_t := Rc.new(TypeValueNode.Struct(st_id.clone(), st_name.clone(), Rc.clone(st_labels), shared_list(new_fts), st_ref.*, st_atomic.*, st_new.*, st_cfid.clone(), shared_list(new_tas), st_sns.*));
+              if(st_id.len() > usize(0), {
+                _ := visited.pop();
+              });
+              out_t
+            }
+          )
+        },
+        Rc(.EnumT(en_id, en_name, en_vns, en_vfs, en_svn, en_vfl, en_disd, en_ref, en_atomic, en_tas)) => {
+          tok := `E:${en_id}`;
+          cond(
+            ((en_id.len() > usize(0)) && _shell_walk_visited(visited, &tok)) => Rc.clone(t),
+            true => {
+              if(en_id.len() > usize(0), {
+                visited.push(tok);
+              });
+              new_vfs := ArrayList(SharedList(TypeValue)).new();
+              (ei : usize) = usize(0);
+              while(ei < en_vfs.len(), {
+                vf := match(en_vfs.get(ei), .Some(x) => x, .None => no_types());
+                new_inner := ArrayList(TypeValue).new();
+                (ej : usize) = usize(0);
+                while(ej < vf.len(), {
+                  ft := match(vf.get(ej), .Some(x) => x, .None => t_unit());
+                  new_inner.push(recur(&ft, shell, fid, visited));
+                  ej = (ej + usize(1));
+                });
+                new_vfs.push(shared_list(new_inner));
+                ei = (ei + usize(1));
+              });
+              new_etas := ArrayList(TypeValue).new();
+              (ek : usize) = usize(0);
+              while(ek < en_tas.len(), {
+                ta := match(en_tas.get(ek), .Some(x) => x, .None => t_unit());
+                new_etas.push(recur(&ta, shell, fid, visited));
+                ek = (ek + usize(1));
+              });
+              out_t := Rc.new(TypeValueNode.EnumT(en_id.clone(), en_name.clone(), Rc.clone(en_vns), shared_list(new_vfs), en_svn.clone(), Rc.clone(en_vfl), Rc.clone(en_disd), en_ref.*, en_atomic.*, shared_list(new_etas)));
+              if(en_id.len() > usize(0), {
+                _ := visited.pop();
+              });
+              out_t
+            }
+          )
+        },
+        Rc(.Func({ forall_types : f_fts, param_types : p_fts, implicit_types : i_fts, where_types : w_fts, result : res, meta : f_meta, variadic_types : v_fts })) => {
+          new_f := ArrayList(TypeValue).new();
+          (fi : usize) = usize(0);
+          while(fi < f_fts.len(), {
+            el := match(f_fts.get(fi), .Some(x) => x, .None => t_unit());
+            new_f.push(recur(&el, shell, fid, visited));
+            fi = (fi + usize(1));
+          });
+          new_p := ArrayList(TypeValue).new();
+          (pi_f : usize) = usize(0);
+          while(pi_f < p_fts.len(), {
+            el := match(p_fts.get(pi_f), .Some(x) => x, .None => t_unit());
+            new_p.push(recur(&el, shell, fid, visited));
+            pi_f = (pi_f + usize(1));
+          });
+          new_i := ArrayList(TypeValue).new();
+          (ii_f : usize) = usize(0);
+          while(ii_f < i_fts.len(), {
+            el := match(i_fts.get(ii_f), .Some(x) => x, .None => t_unit());
+            new_i.push(recur(&el, shell, fid, visited));
+            ii_f = (ii_f + usize(1));
+          });
+          new_w := ArrayList(TypeValue).new();
+          (wi_f : usize) = usize(0);
+          while(wi_f < w_fts.len(), {
+            el := match(w_fts.get(wi_f), .Some(x) => x, .None => t_unit());
+            new_w.push(recur(&el, shell, fid, visited));
+            wi_f = (wi_f + usize(1));
+          });
+          new_v := ArrayList(TypeValue).new();
+          (vi_f : usize) = usize(0);
+          while(vi_f < v_fts.len(), {
+            el := match(v_fts.get(vi_f), .Some(x) => x, .None => t_unit());
+            new_v.push(recur(&el, shell, fid, visited));
+            vi_f = (vi_f + usize(1));
+          });
+          Rc.new(TypeValueNode.Func(shared_list(new_f), shared_list(new_p), shared_list(new_i), shared_list(new_w), recur(&res.*, shell, fid, visited), Rc.clone(f_meta), shared_list(new_v)))
+        },
+        Rc(.DynT(r_tt, r_tl, n_tt, n_tl)) => {
+          new_r := ArrayList(TypeValue).new();
+          (ri : usize) = usize(0);
+          while(ri < r_tt.len(), {
+            el := match(r_tt.get(ri), .Some(x) => x, .None => t_unit());
+            new_r.push(recur(&el, shell, fid, visited));
+            ri = (ri + usize(1));
+          });
+          new_n := ArrayList(TypeValue).new();
+          (ni : usize) = usize(0);
+          while(ni < n_tt.len(), {
+            el := match(n_tt.get(ni), .Some(x) => x, .None => t_unit());
+            new_n.push(recur(&el, shell, fid, visited));
+            ni = (ni + usize(1));
+          });
+          Rc.new(TypeValueNode.DynT(shared_list(new_r), Rc.clone(r_tl), shared_list(new_n), Rc.clone(n_tl)))
+        },
+        Rc(.FnTraitT(ft_base, ft_plabels, ft_pts, ft_res, ft_ilabels, ft_its)) => {
+          new_pts := ArrayList(TypeValue).new();
+          (fi2 : usize) = usize(0);
+          while(fi2 < ft_pts.len(), {
+            el := match(ft_pts.get(fi2), .Some(x) => x, .None => t_unit());
+            new_pts.push(recur(&el, shell, fid, visited));
+            fi2 = (fi2 + usize(1));
+          });
+          new_its := ArrayList(TypeValue).new();
+          (fi3 : usize) = usize(0);
+          while(fi3 < ft_its.len(), {
+            el := match(ft_its.get(fi3), .Some(x) => x, .None => t_unit());
+            new_its.push(recur(&el, shell, fid, visited));
+            fi3 = (fi3 + usize(1));
+          });
+          Rc.new(TypeValueNode.FnTraitT(ft_base.clone(), Rc.clone(ft_plabels), shared_list(new_pts), recur(&ft_res.*, shell, fid, visited), Rc.clone(ft_ilabels), shared_list(new_its)))
+        },
+        Rc(.FutureTraitT(fut_base, fut_out, fut_origin)) => Rc.new(TypeValueNode.FutureTraitT(fut_base.clone(), recur(&fut_out.*, shell, fid, visited), recur(&fut_origin.*, shell, fid, visited))),
+        Rc(.TypeAppT(con, targs)) => {
+          new_args := ArrayList(TypeValue).new();
+          (ai : usize) = usize(0);
+          while(ai < targs.len(), {
+            el := match(targs.get(ai), .Some(x) => x, .None => t_unit());
+            new_args.push(recur(&el, shell, fid, visited));
+            ai = (ai + usize(1));
+          });
+          Rc.new(TypeValueNode.TypeAppT(recur(&con.*, shell, fid, visited), shared_list(new_args)))
+        },
+        _ => Rc.clone(t)
+      )
+    );
+    mut(ph_visited) := ArrayList(String).new();
+    match(
+      &final_return_value,
+      Rc(.TypeVal(rv_pb)) => match(
+        rv_pb,
+        Rc(.Struct({ id : ps_id, name : ps_name, field_labels : ps_labels, field_types : ps_fts, is_reference_semantics : ps_ref, is_atomic_rc : ps_atomic, is_newtype : ps_new, constructor_func_id : ps_cfid, type_arguments : ps_tas, is_source_namespace : ps_sns })) => {
+          ps_ref_v := ps_ref.*;
+          ps_atomic_v := ps_atomic.*;
+          ps_new_v := ps_new.*;
+          ps_sns_v := ps_sns.*;
+          ps_cfid_v := ps_cfid.clone();
+          ps_shell := Rc.new(TypeValueNode.Struct(ps_id.clone(), String.from(""), no_labels(), no_types(), ps_ref_v, ps_atomic_v, ps_new_v, String.from(""), no_types(), false));
+          patched_fts := ArrayList(TypeValue).new();
+          (pi : usize) = usize(0);
+          while(pi < ps_fts.len(), {
+            ft := match(ps_fts.get(pi), .Some(x) => x, .None => t_unit());
+            patched_fts.push(_prp_go(&ft, &ps_shell, &func_id_str, &mut ph_visited));
+            pi = (pi + usize(1));
+          });
+          patched_tas := ArrayList(TypeValue).new();
+          (pj : usize) = usize(0);
+          while(pj < ps_tas.len(), {
+            ta := match(ps_tas.get(pj), .Some(x) => x, .None => t_unit());
+            patched_tas.push(_prp_go(&ta, &ps_shell, &func_id_str, &mut ph_visited));
+            pj = (pj + usize(1));
+          });
+          patched_fts_s := shared_list(patched_fts);
+          update_struct_final_fields(ps_id.clone(), &patched_fts_s);
+          patched_ret := Rc.new(EvalValueNode.TypeVal(Rc.new(TypeValueNode.Struct(ps_id.clone(), ps_name.clone(), Rc.clone(ps_labels), patched_fts_s, ps_ref_v, ps_atomic_v, ps_new_v, ps_cfid_v.clone(), shared_list(patched_tas), ps_sns_v))));
+          final_return_value = patched_ret;
+        },
+        Rc(.EnumT(pe_id, pe_name, pe_vns, pe_vfs, pe_svn, pe_vfl, pe_disd, pe_ref, pe_atomic, pe_tas)) => {
+          pe_ref_v := pe_ref.*;
+          pe_atomic_v := pe_atomic.*;
+          pe_shell_id := `${pe_id}__self_shell`;
+          pe_shell := Rc.new(TypeValueNode.EnumT(pe_shell_id.clone(), String.from(""), no_labels(), no_type_lists(), Option(String).None, no_label_lists(), no_discriminants(), pe_ref_v, pe_atomic_v, no_types()));
+          patched_vfs := ArrayList(SharedList(TypeValue)).new();
+          (pi2 : usize) = usize(0);
+          while(pi2 < pe_vfs.len(), {
+            vf := match(pe_vfs.get(pi2), .Some(x) => x, .None => no_types());
+            new_inner := ArrayList(TypeValue).new();
+            (pj2 : usize) = usize(0);
+            while(pj2 < vf.len(), {
+              ft := match(vf.get(pj2), .Some(x) => x, .None => t_unit());
+              new_inner.push(_prp_go(&ft, &pe_shell, &func_id_str, &mut ph_visited));
+              pj2 = (pj2 + usize(1));
+            });
+            patched_vfs.push(shared_list(new_inner));
+            pi2 = (pi2 + usize(1));
+          });
+          patched_etas := ArrayList(TypeValue).new();
+          (pj3 : usize) = usize(0);
+          while(pj3 < pe_tas.len(), {
+            ta := match(pe_tas.get(pj3), .Some(x) => x, .None => t_unit());
+            patched_etas.push(_prp_go(&ta, &pe_shell, &func_id_str, &mut ph_visited));
+            pj3 = (pj3 + usize(1));
+          });
+          patched_vfs_s := shared_list(patched_vfs);
+          update_enum_final_variant_fields(pe_shell_id.clone(), &patched_vfs_s);
+          mark_enum_recursive(pe_id);
+          patched_ret := Rc.new(EvalValueNode.TypeVal(Rc.new(TypeValueNode.EnumT(pe_id.clone(), pe_name.clone(), Rc.clone(pe_vns), patched_vfs_s, pe_svn.clone(), Rc.clone(pe_vfl), Rc.clone(pe_disd), pe_ref_v, pe_atomic_v, shared_list(patched_etas)))));
+          final_return_value = patched_ret;
+        },
+        _ => ()
+      ),
+      _ => ()
+    );
+  });
   // Local copy — `callee_env` is an immutable parameter; thread the updated
   // env through `out_callee_env` and return it.
   (out_callee_env : Environment) = expr_info_adopt_env(&body_info);

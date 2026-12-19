@@ -348,3 +348,28 @@ test("Two same-shaped recursive structs: each Mutex(Self) is its own instance", 
   ib := b.*.with_lock(v => v.id);
   assert((ia + ib) == i32(3), "both payloads read back");
 });
+// === A recursive origin-parameterized constructor keeps its field types ===
+// issues/2026-12-19-a-recursive-origin-parameterized-constructor-leaves-a-recursion-placeholder-in-its-field-types.md:
+// the outer call hits the in-progress temp entry of `_Node` and embeds the
+// `SomeT(recur_<fid>)` placeholder in `next`'s type; nothing replaces it with
+// the final type, so a read through the link fails with an evaluator internal
+// ("arg has no ExprInfo") or E0601 naming `recur_yo_id_…`.
+_RecNode :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(v : i32, next : Option(&(_RecNode(p), p))));
+_rec_sum :: (fn(generic(p : Origin), n : &_RecNode(p)) -> i32)(
+  match(n.next, .Some(c) => (n.v + c.v), .None => n.v)
+);
+_RecList :: (fn(comptime(p) : Origin) -> comptime(Type))(enum(End, More(v : i32, next : Option(&(_RecList(p), p)))));
+_rec_len :: (fn(generic(p : Origin), l : &_RecList(p)) -> i32)(
+  match(l, .End => i32(0), .More(_, next) => match(next, .Some(c) => (i32(1) + _rec_len(c)), .None => i32(1)))
+);
+test("recursive origin-parameterized struct: reading the link type-checks", {
+  mut(a) := _RecNode(static)(v : i32(1), next : .None);
+  mut(b) := _RecNode(a)(v : i32(2), next : .Some(&a));
+  assert(_rec_sum(&a) == i32(1), "a leaf sums to v");
+  assert(_rec_sum(&b) == i32(3), "a link sums to v + next.v");
+});
+test("recursive origin-parameterized enum: reading the payload type-checks", {
+  mut(a) := _RecList(static).End;
+  mut(b) := _RecList(a).More(v : i32(1), next : .Some(&a));
+  assert(_rec_len(&b) == i32(2), "a link and its end");
+});
