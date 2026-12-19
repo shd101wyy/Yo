@@ -1,6 +1,6 @@
 # The borrow checker's completeness: one enforcement point, five gates, Rust parity
 
-**Status: ACTIVE: O-1 … O-5 and P3 landed, O-6's audit half: G-E runs in CI at 0 (2026-11-09; VERDICTS-30, VERDICTS-31; §11), and P4-0 landed (2026-12-18; VERDICTS-59 decision 11): a bound capture-list closure's captures are ordinary loans with a last-use range, the capture-freeze side table is deleted; P4-1 and the rest of P4 follow.** The design of references and origins is
+**Status: ACTIVE: O-1 … O-5 and P3 landed, O-6's audit half: G-E runs in CI at 0 (2026-11-09; VERDICTS-30, VERDICTS-31; §11), and P4-0 landed (2026-12-18; VERDICTS-59 decision 11): a bound capture-list closure's captures are ordinary loans with a last-use range, the capture-freeze side table is deleted; P4-1 landed (2026-12-20; VERDICTS-93 §4.2–4.3): a closure fills a by-value `Impl(FnOnce(...))`, `Impl(Fn(...))` or generic `F` slot and E0909 stays only where the slot carries `Escapable` or `Send`; the rest of P4 follows.** The design of references and origins is
 `plans/backlog/REFERENCES_AND_ORIGINS.md` (O1–O10). This file states how the compiler enforces it in ONE place, what
 "complete, without holes" means, the gates that prove it, and the items that bring origins to Rust's expressiveness.
 Nothing here changes what the design accepts; it changes where the compiler decides.
@@ -484,3 +484,16 @@ Filed 2026-11-07 from VERDICTS-30/31; each names its repro under `issues/repros/
   positive controls run under ASan by G-B and seven must-stay-rejected shapes), `closure-mut-capture-last-use`
   (`tests/origins/corpus.tsv` `today` = accept; its `parity` row in `tests/origins/rust/DIVERGENCES.tsv` is
   deleted), `tests/closure-capture-list.test.yo`. Issue C14 moved to `issues/fixed/`.
+
+
+- 2026-12-20 (v0.2.91 lane `v91-closures`, VERDICTS-93 §4.2–4.3): P4-1 landed. A closure holding capture-list borrows fills a
+  by-value callable or type-variable slot (`Impl(FnOnce(...))`, `Impl(Fn(...))`, `generic(F : Type)`) that carries no
+  `Escapable` or `Send` bound: `consume_argument_for_parameter` skips its blanket second-class move rejection for it
+  (`_slot_closure_loan_bound_name` names the bound for the message), and the two call sites pass the declared slot. A
+  closure result is judged by the return rule (`reject_second_class_return` returns Ok for `type_holds_closure_loans`,
+  `return_check` enters on it): E0912 for a local root, E0923 for a spelled result outside its origins. `origin_of`'s
+  R-CALL keeps a closure-loan result's capture-record places (`capture_borrow_origin` in the caller's scope), and a
+  by-value capture of a value whose type holds closure loans records its borrow record in the wrapper's capture record
+  (`anonymous-function.yo`, listed and implicit). Rows: `tests/origins/unsound/p4-1-*` (six positive controls under
+  ASan and seven rejections: E0911 ×2, E0912 ×2, E0910, E0909 ×2), `tests/closure-capture-list.test.yo` and
+  `tests/ref-field-borrow.test.yo` flipped where the rule changed.
