@@ -1,0 +1,170 @@
+// STD_RUST_ALIGNMENT P-3 (§3.2 stage 2, decision `STD_RUST_ALIGNMENT.str-views`):
+// the `str` read family's last owned results become views (`trim*`,
+// `strip_prefix`/`strip_suffix`, `split_once`) and `split`/`splitn`/`rsplit`/
+// `split_whitespace` become lazy iterators of views. Every test borrows a
+// `String` and reads through views of it; the suite runs under
+// AddressSanitizer, so a view that read freed bytes would fail here.
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+
+// Every view below is passed through this `&str` parameter at least once,
+// which pins the view's origin to the string it borrows.
+_views_len :: (fn(s : &str) -> usize)(s.len());
+
+test("trim* lend views of the string", {
+  s := String.from("  hi  ");
+  t := s.trim();
+  assert(t == "hi", "trim is a view equal to hi");
+  assert(_views_len(t) == usize(2), "the view flows into a &str parameter");
+  assert(s.trim_start() == "hi  ", "trim_start is a view");
+  assert(s.trim_end() == "  hi", "trim_end is a view");
+  assert(s.trim().len() == usize(2), "a method on the view");
+});
+
+test("trim*_matches strip pattern matches as views", {
+  s := String.from("xxhixx");
+  assert(s.trim_matches("x") == "hi", "both sides");
+  assert(s.trim_start_matches("x") == "hixx", "the start only");
+  assert(s.trim_end_matches("x") == "xxhi", "the end only");
+  assert(_views_len(s.trim_matches("x")) == usize(2), "into a &str parameter");
+});
+
+test("strip_prefix and strip_suffix return Option views", {
+  s := String.from("std/string.yo");
+  match(
+    s.strip_prefix("std/"),
+    .Some(rest) => {
+      assert(rest == "string.yo", "the prefix is stripped");
+      assert(_views_len(rest) == usize(10), "the view reads through");
+    },
+    .None => assert(false, "the prefix was not found")
+  );
+  match(
+    s.strip_suffix(".yo"),
+    .Some(base) => assert(base == "std/string", "the suffix is stripped"),
+    .None => assert(false, "the suffix was not found")
+  );
+  assert(s.strip_prefix("nope").is_none(), "no match, no view");
+  assert(s.strip_suffix("nope").is_none(), "no match, no view");
+});
+
+test("split_once cuts at the first separator into two views", {
+  s := String.from("key=value=more");
+  match(
+    s.split_once("="),
+    .Some(kv) => {
+      assert(kv.0 == "key", "before the separator");
+      assert(kv.1 == "value=more", "after it, later separators kept");
+      assert((_views_len(kv.0) == usize(3)) && (_views_len(kv.1) == usize(10)), "both read through");
+    },
+    .None => assert(false, "the separator was not found")
+  );
+  assert(s.split_once(";").is_none(), "no separator, no pair");
+});
+
+test("split is lazy: iterate the pieces directly", {
+  s := String.from("a,b,c");
+  mut(n) := usize(0);
+  mut(joined) := String.new();
+  for(s.split(","), piece => {
+    n = (n + usize(1));
+    joined.push_str(piece);
+  });
+  assert(n == usize(3), "three pieces");
+  assert(joined == "abc", "the pieces in order");
+});
+
+test("a split piece is a &str view", {
+  s := String.from("one,two");
+  mut(total) := usize(0);
+  for(s.split(","), piece => {
+    total = (total + _views_len(piece));
+  });
+  assert(total == usize(7), "one + two");
+});
+
+test("split's pieces flow through map and count without collecting", {
+  s := String.from(" one , two , three ");
+  n := s.split(",").map(piece => piece.trim()).count();
+  assert(n == usize(3), "three trimmed pieces");
+  widest := s.split(",").map(piece => piece.trim().len()).max().unwrap_or(usize(0));
+  assert(widest == usize(5), "three");
+});
+
+test("splitn yields at most n pieces, the last the rest", {
+  s := String.from("a,b,c,d");
+  mut(n) := usize(0);
+  mut(last) := String.new();
+  for(s.splitn(usize(3), ","), piece => {
+    n = (n + usize(1));
+    last.push_str(piece);
+  });
+  assert(n == usize(3), "three pieces");
+  assert(last == "b,c,d", "the rest after two cuts");
+});
+
+test("rsplit walks from the right", {
+  s := String.from("a.b.c");
+  mut(first) := String.new();
+  mut(n) := usize(0);
+  for(s.rsplit("."), piece => {
+    if(first.is_empty(), { first.push_str(piece); });
+    n = (n + usize(1));
+  });
+  assert(first == "c", "the rightmost piece comes first");
+  assert(n == usize(3), "three pieces");
+});
+
+test("split by the empty separator cuts between runes only", {
+  s := String.from("ab");
+  mut(n) := usize(0);
+  for(s.split(""), piece => {
+    n = (n + usize(1));
+  });
+  assert(n == usize(2), "one piece per rune, none at the ends");
+});
+
+test("split_whitespace yields the words as views", {
+  s := String.from("  one  two\nthree ");
+  mut(n) := usize(0);
+  mut(total) := usize(0);
+  for(s.split_whitespace(), word => {
+    n = (n + usize(1));
+    total = (total + _views_len(word));
+  });
+  assert(n == usize(3), "three words");
+  assert(total == usize(11), "3 + 3 + 5");
+});
+
+test("lines yields the lines as views", {
+  s := String.from("alpha\nbeta\r\n");
+  mut(n) := usize(0);
+  mut(total) := usize(0);
+  for(s.lines(), line => {
+    n = (n + usize(1));
+    total = (total + _views_len(line));
+  });
+  assert(n == usize(2), "a trailing newline starts no empty line");
+  assert(total == usize(9), "alpha and beta, one CR dropped");
+});
+
+test("a view-returning call fills a &str slot", {
+  s := String.from("  hey  ");
+  assert(_views_len(s.trim()) == usize(3), "trim straight into a &str parameter");
+  assert(_views_len(s.strip_prefix("  ").unwrap_or(s.as_str())) == usize(5), "an unwrapped Option view");
+});
+
+test("a projection closure fills a generic result binder", {
+  mut(words) := ArrayList(String).new();
+  words.push(String.from("aa"));
+  words.push(String.from("bbbb"));
+  mut(total) := usize(0);
+  for(words.iter().map(w => w.as_str()), w => {
+    total = (total + w.len());
+  });
+  for(words.iter().map(w => w.trim()), w => {
+    total = (total + w.len());
+  });
+  assert(total == usize(6), "both closures lent views of the strings");
+});
