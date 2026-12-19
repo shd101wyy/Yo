@@ -1186,29 +1186,6 @@ _reaches_user_drop_inner :: (fn(ty : &TypeValue, std_path : &String, seen : &mut
 /// An unresolved type variable answers `true`: a generic body is checked
 /// again per instantiation, where the variable is resolved.
 type_is_escapable :: (fn(ty : &TypeValue) -> bool)(!type_carries_origin(ty) && !type_is_second_class(ty));
-/// The prelude's `TrivialDrop` marker
-/// (`plans/backlog/ZIG_STYLE_ALLOCATORS.md` §4.3, A4), derived structurally:
-/// `ty` owns nothing an arena's reset must release — no RC cell, no move-only
-/// value, no `Drop` impl, no buffer-owning or `Box` field, no `Dyn`, no `&mut`
-/// capture. Its predicate is `!type_contains_rc_cell_or_move_only(ty)` (the
-/// pre-decision-36 walk, `flip = false`), NOT `!type_needs_drop(ty)`: after
-/// decision 36's flip a plain non-`Copy` struct reports `type_needs_drop`
-/// while owning nothing, and it is `TrivialDrop`.
-///
-/// A type still carrying an open type variable (`type_mentions_some_type`)
-/// answers `true`: a generic body is checked again per instantiation, where
-/// the variable is resolved (the `type_is_escapable` convention). A concrete
-/// type that holds a generic nominal always resolves its arguments here
-/// (`ArrayList(T)` is a `ref` cell whatever `T` is; a user `struct(v : T)`
-/// holding `T` is walked field by field).
-type_is_trivial_drop :: (
-  fn(
-    ty : &TypeValue,
-    ensures(r == (type_mentions_some_type(ty) || !type_contains_rc_cell_or_move_only(ty)))
-  ) -> (r : bool)
-)(
-  cond(type_mentions_some_type(ty) => true, true => !type_contains_rc_cell_or_move_only(ty))
-);
 /// `Sized` (plans/reference/VALUES_AND_OWNERSHIP.md decision 49): every type except the
 /// unsized ones, which live only behind a pointer. Derived structurally, as
 /// `Escapable` is, and never implemented by hand. Unsized: `[T]`, an open
@@ -3075,6 +3052,29 @@ type_contains_rc_cell_or_move_only :: (fn(ty : &TypeValue) -> bool)({
   w := _type_walk_new();
   _type_needs_drop_inner(ty, &mut w, u32(0), false)
 });
+/// The prelude's `TrivialDrop` marker
+/// (`plans/backlog/ZIG_STYLE_ALLOCATORS.md` §4.3, A4), derived structurally:
+/// `ty` owns nothing an arena's reset must release — no RC cell, no move-only
+/// value, no `Drop` impl, no buffer-owning or `Box` field, no `Dyn`, no `&mut`
+/// capture. Its predicate is `!type_contains_rc_cell_or_move_only(ty)` (the
+/// pre-decision-36 walk, `flip = false`), NOT `!type_needs_drop(ty)`: after
+/// decision 36's flip a plain non-`Copy` struct reports `type_needs_drop`
+/// while owning nothing, and it is `TrivialDrop`.
+///
+/// A type still carrying an open type variable (`type_mentions_some_type`)
+/// answers `true`: a generic body is checked again per instantiation, where
+/// the variable is resolved (the `type_is_escapable` convention). A concrete
+/// type that holds a generic nominal always resolves its arguments here
+/// (`ArrayList(T)` is a `ref` cell whatever `T` is; a user `struct(v : T)`
+/// holding `T` is walked field by field).
+type_is_trivial_drop :: (
+  fn(
+    ty : &TypeValue,
+    ensures(r == (type_mentions_some_type(ty) || !type_contains_rc_cell_or_move_only(ty)))
+  ) -> (r : bool)
+)(
+  cond(type_mentions_some_type(ty) => true, true => !type_contains_rc_cell_or_move_only(ty))
+);
 /// Does a value of `ty` reach a NON-ATOMIC cell — a `ref(struct)`/`ref(enum)`
 /// that is not atomic (`Rc`, today's `Box`, `ArrayList`'s buffer cell, a user
 /// `ref(struct)`), or a `Dyn`'s shared box? The walk goes through value

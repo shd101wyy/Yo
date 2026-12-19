@@ -276,7 +276,6 @@ one of those, or any type with a `Drop` impl is not. A generic function states i
 with `where(T <: TrivialDrop)`, and a call binding `T` to an owning type is E0949.
 
 ```yo
-{ ArrayList } :: import("std/collections/array-list");
 arena_alloc :: (fn(generic(T : Type), v : T, where(T <: TrivialDrop)) -> T)(v);
 main :: (fn() -> unit)({
   _n := arena_alloc(i32(1)); // an i32 owns nothing

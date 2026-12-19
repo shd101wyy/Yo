@@ -230,7 +230,6 @@ export(main);
 `TrivialDrop` 是 prelude 标记，表示 arena 的 `reset` 或 `deinit` 可以不运行析构而直接遗忘的值——也就是 arena 的 `alloc` 所要求的约束。它由类型的结构推导（`!type_contains_rc_cell_or_move_only(T)`），从不手写实现（`impl(T, TrivialDrop())` 与 `impl(T, !TrivialDrop)` 都是错误；`derive` 不生成它）。普通值、裸指针和引用满足 `TrivialDrop`；`Box`、`Rc`、`Arc`、`String`、`ArrayList`、携带其中之一的 enum，或任何带 `Drop` 实现的类型都不满足。泛型函数用 `where(T <: TrivialDrop)` 声明它，把 `T` 绑定为拥有堆的类型的调用报 E0949。
 
 ```yo
-{ ArrayList } :: import("std/collections/array-list");
 arena_alloc :: (fn(generic(T : Type), v : T, where(T <: TrivialDrop)) -> T)(v);
 main :: (fn() -> unit)({
   _n := arena_alloc(i32(1)); // i32 不拥有任何东西
