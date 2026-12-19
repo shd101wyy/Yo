@@ -1,0 +1,113 @@
+//! `TrivialDrop` (plans/backlog/ZIG_STYLE_ALLOCATORS.md §4.3/A4): the
+//! compiler-derived prelude marker for a value an arena's reset can forget —
+//! `!type_contains_rc_cell_or_move_only(T)`, "a value of `T` owns nothing a
+//! reset must release". Plain values, raw pointers and references pass; a
+//! `Box`, `Rc`, `Arc`, `String`, `ArrayList`, an enum with such a payload, or a
+//! type with a `Drop` impl fails. It is structural like `Escapable`: no
+//! written `impl`, no `!TrivialDrop`, not one of `derive`'s seven traits, and
+//! a failed `where(T <: TrivialDrop)` bound is E0949.
+//
+// `Cell` row: today's `Cell(T)` is `Box`-backed, so a struct whose field is
+// `Cell(Option(&T))` owns heap and FAILS the bound. This file asserts that
+// failure TODAY; the row FLIPS to passing when K1-cell (lane `cells-u0`, K1
+// step 3) makes `Cell(T)` an inline `UnsafeCell(T)` newtype — `cells-u0` flips
+// this row.
+pragma(Pragma.AllowUnsafe);
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+{ Cell } :: import("std/sync/cell");
+
+_TdPlain :: struct(x : i32, y : i32);
+_TdHasDrop :: struct(n : i32);
+impl(_TdHasDrop, Drop(drop : (fn(self : &mut Self) -> unit)(())));
+_TdHasDropField :: struct(h : _TdHasDrop);
+_TdHasArr :: struct(xs : ArrayList(i32));
+_TdHasRc :: struct(h : Rc(i32));
+_TdHasBox :: struct(b : Box(i32));
+_TdHasString :: struct(s : String);
+_TdChoice :: enum(Num(v : i32), Text(t : String));
+_TdHasEnum :: struct(e : _TdChoice);
+_TdFnPtr :: (fn(x : i32) -> i32);
+_TdHolder :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+_TdNode :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(kind : i32, kids : &(_TdNode(p), p)));
+_TdCellNode :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(v : i32, link : Cell(Option(&(i32, p)))));
+_TdBox :: (fn(comptime(T) : Type, where(T <: TrivialDrop)) -> comptime(Type))(struct(v : T));
+
+// Generic functions that state the bound: a call binding `T` to a non-
+// `TrivialDrop` type is E0949 at the call, not inside the specialization.
+_td_take :: (fn(generic(T : Type), v : T, where(T <: TrivialDrop)) -> T)(v);
+_td_is :: (fn(generic(T : Type), _v : T, where(T <: TrivialDrop)) -> bool)(true);
+
+test("TrivialDrop holds for plain values, raw pointers and references", {
+  comptime_assert(Type.impls(i32, TrivialDrop), "a primitive owns nothing");
+  comptime_assert(Type.impls(_TdPlain, TrivialDrop), "a struct of plain fields owns nothing");
+  comptime_assert(Type.impls(Array(i32, 4), TrivialDrop), "a fixed-size array of plain values");
+  comptime_assert(Type.impls(*i32, TrivialDrop), "a raw pointer owns nothing");
+  comptime_assert(Type.impls(&(i32, static), TrivialDrop), "a reference owns nothing");
+  comptime_assert(Type.impls(_TdFnPtr, TrivialDrop), "a function pointer owns nothing");
+  comptime_assert(Type.impls(_TdNode(static), TrivialDrop), "an arena node of a kind and a link");
+  v := _td_take(_TdPlain(x : i32(1), y : i32(2)));
+  assert(v.x == i32(1), "a plain struct through the bound");
+  n := _td_take(i32(7));
+  assert(n == i32(7), "a primitive through the bound");
+});
+
+test("TrivialDrop rejects a Drop impl, an owning field or a counted handle", {
+  comptime_assert(!Type.impls(_TdHasDrop, TrivialDrop), "a type with a Drop impl owns a drop");
+  comptime_assert(!Type.impls(_TdHasDropField, TrivialDrop), "a struct with a Drop field");
+  comptime_assert(!Type.impls(_TdHasArr, TrivialDrop), "a struct with an ArrayList field");
+  comptime_assert(!Type.impls(_TdHasRc, TrivialDrop), "a struct with an Rc field");
+  comptime_assert(!Type.impls(_TdHasBox, TrivialDrop), "a struct with a Box field");
+  comptime_assert(!Type.impls(_TdHasString, TrivialDrop), "a struct with a String field");
+  comptime_assert(!Type.impls(_TdHasEnum, TrivialDrop), "a struct whose enum field holds a String");
+  comptime_assert(!Type.impls(ArrayList(i32), TrivialDrop), "ArrayList itself");
+});
+
+// TODAY it fails: `Cell(Option(&T))` is `Box`-backed. Flips at K1-cell
+// (`cells-u0`, K1 step 3), when `Cell(T)` is an inline `UnsafeCell(T)` newtype.
+test("Cell(Option(&T)) fails the bound today and flips at K1-cell", {
+  comptime_assert(
+    !Type.impls(Cell(Option(&(i32, static))), TrivialDrop),
+    "a Box-backed Cell owns heap today; flips when Cell is inline (K1-cell)"
+  );
+  comptime_assert(
+    !Type.impls(_TdCellNode(static), TrivialDrop),
+    "a struct holding that Cell owns heap today; flips at K1-cell"
+  );
+});
+
+test("TrivialDrop is never implemented by hand", {
+  comptime_expect_error(impl(_TdPlain, TrivialDrop()), "never implemented by hand");
+  comptime_expect_error(impl(_TdPlain, !TrivialDrop), "never implemented by hand");
+  comptime_expect_error(
+    {
+      impl(generic(T : Type), _TdHolder(T), TrivialDrop());
+    },
+    "never implemented by hand"
+  );
+});
+
+test("derive does not generate TrivialDrop (E0635)", {
+  comptime_expect_error(derive(_TdPlain, TrivialDrop), "`derive` does not generate `TrivialDrop`");
+});
+
+test("a failed TrivialDrop bound is E0949 at the call", {
+  comptime_expect_error(
+    _td_rejects_arr :: (fn(xs : ArrayList(i32)) -> ArrayList(i32))(_td_take(xs)),
+    "The bound `where(T <: TrivialDrop)` requires a `TrivialDrop` type"
+  );
+  comptime_expect_error(
+    _td_rejects_drop :: (fn(h : _TdHasDrop) -> _TdHasDrop)(_td_take(h)),
+    "The bound `where(T <: TrivialDrop)` requires a `TrivialDrop` type"
+  );
+  comptime_expect_error(
+    _td_rejects_rc_field :: (fn(h : _TdHasRc) -> _TdHasRc)(_td_take(h)),
+    "The bound `where(T <: TrivialDrop)` requires a `TrivialDrop` type"
+  );
+  comptime_expect_error(
+    _TdBox(ArrayList(i32)),
+    "The bound `where(T <: TrivialDrop)` requires a `TrivialDrop` type"
+  );
+  assert(_td_is(_TdPlain(x : i32(3), y : i32(4))), "a plain struct satisfies the bound");
+});
