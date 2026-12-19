@@ -1341,8 +1341,8 @@ the site, the counter-example and the `requires` that would let the solver
 prove the guard away:
 
 ```text
-  ok       fn@src/math.yo:7 [verify+] — 0 obligation(s) proved; 1 guard(s) kept for a refuted domain
-    fn@src/math.yo:7/divisor-nonzero@8:56: REFUTED  counter-example: y = #x00000000 (guard kept at run time; state the domain with requires(y != i32(0)))
+  ok       fn@src/math.yo:1 [verify+] — 0 obligation(s) proved; 1 guard(s) kept for a refuted domain
+    fn@src/math.yo:1/divisor-nonzero@2:56: REFUTED  counter-example: y = #x00000000 (guard kept at run time; state the domain with requires(y != i32(0)))
 ```
 
 A function that writes any contract has said what its callers may pass, so a
@@ -1350,9 +1350,42 @@ refuted automatic obligation there fails. Give `divide_bugged` a
 `requires(x > i32(0))` and the same obligation is refuted:
 
 ```text
-  refuted  fn@src/math.yo:7 [verify+]
-    fn@src/math.yo:7/divisor-nonzero@8:78: REFUTED  counter-example: x = #x00000001, y = #x00000000
+  refuted  fn@src/math.yo:1 [verify+]
+    fn@src/math.yo:1/divisor-nonzero@2:78: REFUTED  counter-example: x = #x00000001, y = #x00000000
 ```
+
+The same rule covers a call's `requires`. A function with no contract is not
+refused for a partial operation it does not prove — the run-time check is kept
+and the report names the `requires` that would prove it — and a call's
+`requires` is checked at run time by the callee's entry assert, so it is kept
+the same way. `drop_at` below calls `ArrayList.remove`, which requires
+`idx < self.len()`, without stating the domain; the report keeps the callee's
+entry assert and names the clause in the caller's own names, while a contract
+on `drop_at` makes the refutation a failure:
+
+```yo
+{ ArrayList } :: import("std/collections/array-list");
+
+drop_at :: (fn(xs : &mut ArrayList(i32), i : usize) -> unit)({
+  _ := xs.remove(i);
+});
+```
+
+```text
+  ok       fn@src/math.yo:2 [verify+] — 0 obligation(s) proved; 1 guard(s) kept for a refuted domain
+    fn@src/math.yo:2/requires#0: REFUTED  counter-example: i = #xffffffffffffffff, xs = (List_bv32_mk ((as const (Array (_ BitVec 64) (_ BitVec 32))) #x00000000) #xffffffffffffffff) (guard kept at run time in the callee; state the domain with requires(i < xs.len()))
+```
+
+The clause must be one the callee actually checks at entry. A `requires` that
+cannot run (one that calls a `logic` function, or a lemma's) has no entry
+assert to keep and still fails unless proved (D17); only the clause, not the
+check, is reported as a kept guard. A constant argument that violates the
+clause is kept the same way (the hint names the bound value, e.g.
+`requires(usize(3) < xs.len())`), and a folded goal counts as refuted here as
+any other refutation does. Two rules still fail such a function when they
+apply: in a package with a `spec-baseline.tsv` D11a's written-spec rule
+refuses an `unspecified` function (rc 1 with a solver and rc 0 without it),
+and a function that writes a contract of its own fails on the refuted call.
 
 ### Checks a proof removes: `--proved-checks`
 
