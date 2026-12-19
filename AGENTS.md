@@ -41,7 +41,7 @@ Detailed instructions live in `.github/instructions/`. Read the relevant file be
 | `ref_count(x)`                                                                                           | `Rc.strong_count(&x)` or `Arc.strong_count(&x)` by the receiver's type; a value has no count            |
 | `--no-guard-elision`; `pragma(Pragma.NoContracts);`; "`verify` mode never splices its `ensures` asserts" | `yo compile --proved-checks keep` (the default); `NoContracts` is deleted with no replacement; every mode splices, and only `--proved-checks erase` removes a proved check (`plans/backlog/DEFAULT_ON_VERIFICATION.md` D14) |
 | `ghost_fn(...)`                                                                                          | `logic(...)` for a function that returns a value, `lemma(...)` for a `unit` function with an `ensures` (`plans/reference/SPEC_AND_PROOF.md`) |
-| `yo verify --strict`, `yo verify --deny <outcomes>`, `build.verify`'s `strict : true` | gone: `pragma(Pragma.Verify);` in the module is the gate, and every function there is `ok` or the build fails (`plans/backlog/DEFAULT_ON_VERIFICATION.md` D13) |
+| `yo verify --strict`, `yo verify --deny <outcomes>`, `build.verify`'s `strict : true` | gone: no pragma and no flag; every module a command proves is verified, a law fails unless proved, and `yo verify ./spec` is the gate for laws (`plans/backlog/DEFAULT_ON_VERIFICATION.md` S6a) |
 | a function or line "in `src/main.yo`" (`src/main.yo:NNNN`) in a record before v0.2.88 | `src/cli.yo` (VERDICTS-113: `src/main.yo` is now the root that declares the heap) |
 | a bare `VERDICTS-N`, `~/Workspace/Yo-wt/v0273/fable/VERDICTS-N.md` | `plans/verdicts/VERDICTS-N.md` (some numbers carry a suffix, e.g. `VERDICTS-61-d49-flip-scope.md`; `ls plans/verdicts/VERDICTS-N*`) |
 | `plans/VALUES_BY_DEFAULT.md` ("VBD"), "decision N" of it, "§3.13 A1–A6" | the decision ids: `plans/reference/VALUES_AND_OWNERSHIP.md` (§10's index); the campaign record (phases V0–V5, PR logs): `plans/archive/VALUES_BY_DEFAULT.md` |
@@ -52,6 +52,7 @@ Detailed instructions live in `.github/instructions/`. Read the relevant file be
 | `View(T, p)`                                                                                             | `&[T]` / `&mut [T]` (decision 49)                                                                                |
 | `TypeInfo.Module(...)`                                                                                   | `TypeInfo.Struct(...)`: a module is a source-namespace struct and has no `TypeInfo` variant of its own                    |
 | `docs/en-US/DESIGN.md`                                                                                   | gone: each section is in the manual page for its topic (`FUNCTIONS.md`, `TRAITS.md`, `DATA_TYPES.md`, …); `ls docs/en-US` |
+| `pragma(Pragma.Verify);`, `pragma(Pragma.VerifyOrAssert);`, "`verify+`", "the strict pragma" | gone (DEFAULT_ON_VERIFICATION S6a): every module a command proves is verified in the one mode (`runtime-checked`, a kept guard and an unproven finding pass; a refutation and what has no runtime check fail); writing the pragma is E0402 and `yo fix` deletes it |
 
 ---
 
@@ -145,7 +146,7 @@ yo compile tmp/fixme.yo --emit-c --skip-c-compiler --optimize 2
 yo compile tmp/fixme.yo --optimize 2 --sanitize address -o test && ./test
 ```
 
-- A missing Z3 is a skip-with-hint for `check`, and for `compile` too unless the entry file carries `Pragma.Verify` (its claim needs the proofs) or `--require-solver` is passed. Every mode keeps its runtime asserts; only `yo compile --proved-checks erase` removes proved checks. The FV CI job owns the proofs; `yo verify <file>` installs the pinned Z3.
+- A missing Z3 is a skip-with-hint: nothing is proved and every contract keeps its runtime assert (`--require-solver` makes it an error). Only `yo compile --proved-checks erase` removes proved checks. The FV CI job owns the proofs; `yo verify <file>` installs the pinned Z3.
 - `yo compile` on a `*.test.yo` synthesizes no `main` (link fails). Extract the case into a standalone file with `main` and `export(main);`.
 - Self-hosted gate batteries (`S1=<stage-1 binary> P=<prefix>`): `scripts/bootstrap/gates_fast.sh`, `fixpoint_only.sh`; `BIN=… OUT=… hollow_sweep69.sh` runs every language test through a built binary against `known-failing.tsv`.
 - Project commands: `yo init`, `yo build [step] [--list-steps] [-Dname=value]`, `yo add|remove|install|update`, `yo cache path|clean|gc`, `yo version pin|install|list|clean`, `yo doc`, `yo explain E0xxx`, `yo fix <path>`, `yo context` (the language pack / API index). `yo <cmd> --help` for flags.

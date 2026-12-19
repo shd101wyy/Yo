@@ -81,7 +81,7 @@
 { is_function_type, is_type_0 } :: import("../../types/guards.yo");
 { t_type, t_unit, t_bool, t_i64, t_u8, builtin_type_keyword, resolve_enum_shell, resolve_struct_shell } :: import("../../types/creators.yo");
 { Token, TokenKind, TokenData } :: import("../../token.yo");
-{ file_has_pragma, is_yo_namespace_name } :: import("../memory-safety.yo");
+{ is_yo_namespace_name, is_test_harness_module } :: import("../memory-safety.yo");
 { hook_register_refine_annotation } :: import("../values/type-trait-methods.yo");
 { ArrayList } :: import("std/collections/array-list");
 // V6 task 1: the trait-method contract tables (inheritance + variance).
@@ -102,15 +102,13 @@
 { format_error_message, format_eval_failure, format_error_message_with_help, with_code } :: import("../../error.yo");
 { E_SPEC_CONTEXT_CALL, E_GHOST_STATEMENT_FORM, E_LOGIC_LEMMA_FORM, E_TRAIT_MEMBER_WITHOUT_CONTRACT, E_OBSERVER_FORM } :: import("../../diagnostics.yo");
 { display_module_path, canonical_module_path, debug_knob } :: import("../../utils.yo");
+{ find_manifest, MANIFEST_FILENAME } :: import("../../manifest.yo");
+{ Path } :: import("std/path");
 { AnyError } :: import("std/error");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { assert, panic } :: import("std/assert");
 { expr_info_adopt_env, expr_info_lowered_to, lookup_method_callee_value, note_stripped_statement, is_stripped_statement, CONTRACT_RET_PREFIX } :: import("../../expr-info.yo");
 { RefCell } :: import("std/sync/refcell");
-/// (seed window) Concrete variants of refcell.yo's fillers: a fn value
-/// generic over its element keeps the variable abstract through the slot, so
-/// uses of the result needing methods fail (see refcell.yo's filler block).
-_c_clone_opt_str :: (fn(v : &Option(String)) -> Option(String))(v.clone());
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
 /// through the slot and its specializations COLLAPSE across element types
@@ -184,11 +182,23 @@ _evaluate_contract_marker :: (
 });
 /// The file set the current command is verifying (absolute or as-given
 /// paths — matched by equality against `Token.module_path`). Empty = no
-/// verification is recording (plain `yo check`/`compile`), so registry
-/// effects are inert. Declared EARLY: the contract-marker handlers
-/// (evaluate_ghost and friends) read `_is_verify_target`, and importers
-/// can force those lazily before line 900 evaluates.
+/// verification is recording (a `yo test` batch's `--no-verify` compile),
+/// so registry effects are inert. Declared EARLY: the contract-marker
+/// handlers (evaluate_ghost and friends) read `_is_verify_target`, and
+/// importers can force those lazily before line 900 evaluates.
 (g_verify_target_paths : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
+/// The package `yo build` proves (DEFAULT_ON_VERIFICATION D10): every module
+/// under `root` is a target, except one under an `excluded` root (the std
+/// root, the dependency store: a dependency's contracts are its consumer's
+/// assumptions). `.None` outside a package build.
+(g_verify_package : RefCell(Option(VerifyPackage))) = RefCell(Option(VerifyPackage)).new(Option(VerifyPackage).None);
+/// `_is_verify_target`'s answer per module path spelling, for the current
+/// recording; `set_verify_target_paths` and `set_verify_package` reset it.
+(g_verify_target_memo : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
+/// Does this recording prove a test file's functions (D14)? `yo verify`
+/// proves what it is pointed at; `check`, `compile` and `build` run a
+/// `*.test.yo` file and prove only its `law`, `lemma` and `logic` forms.
+(mut(g_verify_prove_test_files) : bool) = false;
 /// The lemmas, by func_id (SPEC_AND_PROOF.md §3.2): written by `evaluate_lemma`,
 /// read by `is_lemma_fn`, which both the evaluator's call rules and the
 /// verifier's walk ask. Declared EARLY: `evaluate_ghost` reads it, and a
@@ -217,8 +227,33 @@ _evaluate_contract_marker :: (
 /// `index_unchecked` method of its receiver. Codegen calls it instead of
 /// `index` only when the node's `index-in-bounds` site is proved.
 (g_index_unchecked_twins : RefCell(HashMap(ExprId, EvalValue))) = RefCell(HashMap(ExprId, EvalValue)).new(HashMap(ExprId, EvalValue).new());
+/// A package `yo build` proves: its root and the roots under it that are
+/// not its own (std, the dependency store), all canonical.
+VerifyPackage :: struct(root : String, excluded : ArrayList(String));
+/// Arm every module of the package at `root` (D10), minus `excluded`.
+set_verify_package :: (fn(root : &String, excluded : &ArrayList(String)) -> unit)({
+  ex := ArrayList(String).new();
+  (k : usize) = usize(0);
+  while(k < excluded.len(), {
+    e := excluded(k).clone();
+    ex.push(canonical_module_path(&e));
+    k = (k + usize(1));
+  });
+  pk := VerifyPackage(root : canonical_module_path(root), excluded : ex);
+  g_verify_package.replace(Option(VerifyPackage).Some(pk));
+  g_verify_target_memo.with_mut(m => m.clear());
+  ()
+});
+/// `yo verify` proves a test file's functions too (D14).
+set_verify_prove_test_files :: (fn(on : bool) -> unit)({
+  g_verify_prove_test_files = on;
+});
+/// Declare the verification target file set; a package armed by an earlier
+/// recording is forgotten (`set_verify_package` arms one after this).
 set_verify_target_paths :: (fn(paths : &ArrayList(String)) -> unit)({
   g_verify_target_paths.with_mut(xs => xs.clear());
+  g_verify_package.replace(Option(VerifyPackage).None);
+  g_verify_target_memo.with_mut(m => m.clear());
   paths_owned := paths.clone();
   g_verify_target_paths.with_mut({ paths_owned }(xs) => xs.extend_cloned(&paths_owned));
   // A new verification recording starts: forget the previous compile's
@@ -229,6 +264,13 @@ set_verify_target_paths :: (fn(paths : &ArrayList(String)) -> unit)({
   ()
 });
 _is_verify_target :: (fn(module_path : &String) -> bool)({
+  match(
+    g_verify_target_memo.with({ mp : &module_path.* }(m) => m.get(mp).copied()),
+    .Some(b) => {
+      return(b);
+    },
+    .None => ()
+  );
   (found : bool) = false;
   (i : usize) = usize(0);
   while((i < g_verify_target_paths.with(_c_len_1)) && !found, {
@@ -241,8 +283,43 @@ _is_verify_target :: (fn(module_path : &String) -> bool)({
     );
     i = (i + usize(1));
   });
+  if(!found, {
+    found = g_verify_package.with({ mp : &module_path.* }(pk) => match(pk, .Some(p) => _package_has_module(p, mp), .None => false));
+  });
+  memo_key := module_path.clone();
+  g_verify_target_memo.with_mut({ memo_key, found }(m) => m.insert(memo_key, found));
   found
 });
+/// Is the module at `module_path` (any spelling) one of package `p`'s own:
+/// under its root, under no excluded root, and with no nearer `yo.toml` (a
+/// path dependency inside the root is its own package)?
+_package_has_module :: (fn(p : &VerifyPackage, module_path : &String) -> bool)({
+  abs := canonical_module_path(module_path);
+  if(!abs.starts_with(`${p.root}/`), {
+    return(false);
+  });
+  dir := match(Path.new(abs.as_str()).parent(), .Some(d) => d.to_string(), .None => p.root.clone());
+  // `.None`: a package with no manifest (its root is the build's directory).
+  own_manifest := match(find_manifest(&dir), .Some(m) => (m == `${p.root}/${MANIFEST_FILENAME}`), .None => true);
+  if(!own_manifest, {
+    return(false);
+  });
+  (k : usize) = usize(0);
+  while(k < p.excluded.len(), {
+    e := p.excluded(k).clone();
+    if((abs == e) || abs.starts_with(`${e}/`), {
+      return(false);
+    });
+    k = (k + usize(1));
+  });
+  true
+});
+/// Does this recording prove the bodies of `module_path`'s functions? Not a
+/// test file's under `check`, `compile` and `build` (D14): its `law`,
+/// `lemma` and `logic` forms register; its tests and helpers run.
+verify_proves_bodies_in :: (fn(module_path : &String) -> bool)(
+  g_verify_prove_test_files || !(module_path.ends_with(".test.yo") || is_test_harness_module(module_path))
+);
 /// `requires(...)` in expression position — no-op marker.
 /// Reject a zero-argument contract marker in expression position.
 _reject_zero_arg_marker :: (fn(expr : &AstExpr, message : &String) -> Result(unit, AnyError))({
@@ -2161,7 +2238,7 @@ VerifyTask :: struct(
   (decreases_expr : Option(AstExpr)) ?= Option(AstExpr).None,
   return_label : Option(String),
   table : ExprInfoTable,
-  /// `"verify"` | `"verify+"` — only those modes register.
+  /// `"verify+"` — the one proving mode; nothing else registers.
   mode : String,
   /// The FuncVal itself — the strip pass (`--proved-checks erase`) marks its
   /// body data in place (dropping asserts whose predicates proved).
@@ -2319,36 +2396,14 @@ record_verify_task_def_eval_failure :: (fn(fn_id : &String, msg : &String) -> un
 verify_task_def_eval_failure :: (fn(fn_id : &String) -> Option(String))(
   g_verify_def_eval_failures.with({ fn_id : &fn_id.* }(m) => m.get(fn_id).cloned())
 );
-/// The file set the current command is verifying (absolute or as-given
-/// paths — matched by equality against `Token.module_path`). Empty = no
-/// verification is recording (plain `yo check`/`compile`), so registry
-/// effects are inert.
-/// The no-pragma mode override `yo verify` arms (`verify+`); the file pragma
-/// is source of truth when present, this decides otherwise.
-// A RefCell, not a mut binding: the Option's String is move-only since the
-// flip, and a mutable module-level binding cannot lend itself to `.clone()`
-// (E0911/E0916).
-(g_verify_mode_override : RefCell(Option(String))) = RefCell(Option(String)).new(Option(String).None);
-set_verify_mode_override :: (fn(m : &Option(String)) -> unit)({
-  g_verify_mode_override.replace(m.clone());
-  ()
-});
-/// Declare the verification target file set (and reset any previous one).
-/// The verification mode for a module: `"runtime"` | `"verify"` |
-/// `"verify+"`. The FILE's pragma is the source of truth when present
-/// (plans/backlog/FORMAL_VERIFICATION.md §"Verification modes"); otherwise
-/// the `yo verify` override decides (`verify+`); outside `yo verify` the
-/// default is `runtime`.
+/// The verification mode for a module: `"verify+"` for a module the current
+/// command proves (`_is_verify_target`: the files `check` and `verify` are
+/// pointed at, `compile`'s entry, every module of the package `yo build`
+/// builds), `"runtime"` for every other one. There is one proving mode:
+/// a proof is reported, a finding keeps its runtime check, a refutation or a
+/// claim nothing checks fails (plans/backlog/DEFAULT_ON_VERIFICATION.md S6a).
 resolve_verify_mode :: (fn(module_path : &String) -> String)(
-  cond(
-    file_has_pragma(Option(String).Some(module_path.clone()), Pragma.Verify) => String.from("verify"),
-    file_has_pragma(Option(String).Some(module_path.clone()), Pragma.VerifyOrAssert) => String.from("verify+"),
-    true => match(
-      g_verify_mode_override.with(_c_clone_opt_str),
-      .Some(m) => m,
-      .None => String.from("runtime")
-    )
-  )
+  if(_is_verify_target(module_path), String.from("verify+"), String.from("runtime"))
 );
 /// Queue one function. First-wins on `fn_id`: the def site fires once per
 /// module evaluation, but a specialization re-entry would re-register the
@@ -2391,6 +2446,56 @@ evaluated_for_verify :: (
 /// pass. `yo verify` drains once after evaluating the target set.
 take_verify_tasks :: (fn() -> ArrayList(VerifyTask))({
   out := g_verify_tasks.with_mut(xs => xs.split_off(usize(0)));
+  out
+});
+/// D11a (§2.4 item 2): the FuncVal ids of the `impl` members that implement
+/// an observer (LEXICAL_HANDLERS §7.4). Each is specified by its definition,
+/// which E0637 checks, and the verify summary counts it as its own class.
+(g_observer_impl_fns : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+record_observer_impl_fn :: (fn(func_id : &String) -> unit)({
+  id_owned := func_id.clone();
+  _ := g_observer_impl_fns.with_mut({ id_owned }(s) => s.insert(id_owned.clone()));
+});
+is_observer_impl_fn :: (fn(func_id : &String) -> bool)(
+  g_observer_impl_fns.with({ func_id : &func_id.* }(s) => s.contains(func_id))
+);
+/// D11a (§2.4 of plans/backlog/DEFAULT_ON_VERIFICATION.md): a function of a
+/// verification target that the verifier does not walk and still classes. A
+/// generic function with no contract registers no task (its body is checked
+/// at each instance), yet it owes one contract on its definition, stated over
+/// its bounds (VERDICTS-104), so its report says whether it is specified.
+SpecOnlyFn :: struct(
+  fn_id : String,
+  func_id : String,
+  module_path : String,
+  /// `"verify+"`, as `VerifyTask.mode`.
+  mode : String,
+  result_type : TypeValue,
+  /// The unevaluated body: a body that ends in a `gen` or `coro` expression
+  /// has a suspended result, which owes nothing.
+  body : AstExpr
+);
+derive(SpecOnlyFn, Clone);
+(g_spec_only_fns : RefCell(ArrayList(SpecOnlyFn))) = RefCell(ArrayList(SpecOnlyFn)).new(ArrayList(SpecOnlyFn).new());
+register_spec_only_fn :: (fn(f : SpecOnlyFn) -> unit)({
+  g_spec_only_fns.with_mut({ f }(xs) => {
+    (dup : bool) = false;
+    for(&xs, x => {
+      if(x.fn_id == f.fn_id, {
+        dup = true;
+      });
+    });
+    if(!dup, {
+      xs.push(f);
+    });
+  });
+  ()
+});
+/// How many functions wait in the spec-only registry.
+pending_spec_only_fns :: (fn() -> usize)(g_spec_only_fns.with(xs => xs.len()));
+/// Drain the spec-only registry, with the tasks (`take_verify_tasks`).
+take_spec_only_fns :: (fn() -> ArrayList(SpecOnlyFn))({
+  out := g_spec_only_fns.with_mut(xs => xs.split_off(usize(0)));
   out
 });
 /// The clause nodes `inherited_contract_clauses` minted: the contract of a
@@ -2501,18 +2606,18 @@ inherited_contract_clauses :: (
 /// (issues/fixed/2026-12-06-a-lambda-impl-member-on-an-enum-or-struct-receiver-is-never-proved-against-the-trait-s-ensures.md).
 /// `body` is the literal's unwrapped body, whose nodes the definition-time
 /// trial stamped; `env` is the literal's definition env. Inert unless the
-/// module is a verification target in `verify` or `verify+` mode. The id
+/// module is a verification target in the proving mode (`verify+`). The id
 /// carries the column: two members written on one row are two tasks.
 /// `ensures_spliced` is the list the literal's contract wrapper spliced by
 /// (`ensures_spliced_flags`), carried into the task rather than recomputed.
 register_inherited_literal_verify_task :: (
   fn(func_id : &String, tok : &Token, body : &AstExpr, param_labels : &ArrayList(String), fn_ty : &TypeValue, inh : &InheritedClauses, ensures_spliced : &ArrayList(bool), func_val : &EvalValue, env : &Environment, ctx : &mut EvalContext) -> Result(unit, AnyError)
 )({
-  if(!_is_verify_target(&tok.*.*.module_path.*), {
+  if(!_is_verify_target(&tok.*.*.module_path.*) || !verify_proves_bodies_in(&tok.*.*.module_path.*), {
     return(.Ok(()));
   });
   vmode := resolve_verify_mode(&tok.*.*.module_path.*);
-  if((vmode != "verify") && (vmode != "verify+"), {
+  if(vmode != "verify+", {
     return(.Ok(()));
   });
   (param_types : ArrayList(TypeValue)) = ArrayList(TypeValue).new();
@@ -3786,6 +3891,7 @@ reject_observer_member_form :: (
   body := match(
     member_val,
     Rc(.FuncVal(__ob_fvd, _)) => {
+      record_observer_impl_fn(&__ob_fvd.*.*.func_id);
       st.in_progress.insert(__ob_fvd.*.*.func_id.clone());
       // A generic `impl`'s member is evaluated at its specializations: its
       // names resolve in the `impl`'s environment, its parameters being its
@@ -3878,6 +3984,20 @@ record_assumed_fn_site :: (fn(func_id : &String, site : &String) -> unit)({
 });
 assumed_fn_site :: (fn(func_id : &String) -> Option(String))(
   g_assumed_fn_sites.with({ func_id : &func_id.* }(m) => m.get(func_id).cloned())
+);
+/// WY3 (D11a's `runtime-checked` callees): a contracted FuncVal id → its
+/// report id, written for every contracted definition in every module, so a
+/// caller's report can name a contract its proofs rest on that the run did not
+/// prove, a dependency's included (D10: its contracts are the consumer's
+/// assumptions).
+(g_contracted_fn_sites : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
+record_contracted_fn_site :: (fn(func_id : &String, site : &String) -> unit)({
+  func_id_owned := func_id.clone();
+  site_owned := site.clone();
+  _ := g_contracted_fn_sites.with_mut({ func_id_owned, site_owned }(m) => m.insert(func_id_owned.clone(), site_owned));
+});
+contracted_fn_site :: (fn(func_id : &String) -> Option(String))(
+  g_contracted_fn_sites.with({ func_id : &func_id.* }(m) => m.get(func_id).cloned())
 );
 /// Task-registration hook: stash contract instances for every contracted
 /// callee call in the task body (see the CallsiteContracts doc).
@@ -4379,11 +4499,11 @@ register_impl_variance_task :: (
     ctx : &mut EvalContext
   ) -> Result(unit, AnyError)
 )({
-  if(!_is_verify_target(&name_tok.*.*.module_path.*), {
+  if(!_is_verify_target(&name_tok.*.*.module_path.*) || !verify_proves_bodies_in(&name_tok.*.*.module_path.*), {
     return(.Ok(()));
   });
   __mode := resolve_verify_mode(&name_tok.*.*.module_path.*);
-  if((__mode != "verify") && (__mode != "verify+"), {
+  if(__mode != "verify+", {
     return(.Ok(()));
   });
   __t_reqs := trait_method_requires(trait_id.clone(), label.clone());
@@ -5508,7 +5628,7 @@ wrap_function_body_with_contracts :: (
     sri = (sri + usize(1));
   });
   // Whether the requires-only splice may flatten a block body into its own
-  // begin. Not in `verify` or `verify+` mode: there the function is a
+  // begin. Not in the proving mode (`verify+`): there the function is a
   // VerifyTask whose UNWRAPPED body node the verifier walks, and the walk
   // needs that node's ExprInfo, which a flattened body never gets (its
   // statements are evaluated under the new begin instead, so the walk finds
@@ -5528,7 +5648,7 @@ wrap_function_body_with_contracts :: (
   // (plans/backlog/DEFAULT_ON_VERIFICATION.md D14).
   if(_is_verify_target(&body_tok.*.module_path.*), {
     mode := resolve_verify_mode(&body_tok.*.module_path.*);
-    if((mode == "verify") || (mode == "verify+"), {
+    if(mode == "verify+", {
       flatten_body = false;
     });
   });
@@ -5884,7 +6004,7 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
   // a verify target. The mode override is global, so resolve_verify_mode
   // alone would arm every law in std/ and in every dependency.
   law_mode := resolve_verify_mode(&law_tok.*.module_path.*);
-  is_registered := (_is_verify_target(&law_tok.*.module_path.*) && ((law_mode == "verify") || (law_mode == "verify+")));
+  is_registered := (_is_verify_target(&law_tok.*.module_path.*) && (law_mode == "verify+"));
   if(!is_registered && proof_block.is_none(), {
     return(.Ok(Rc.clone(expr.*)));
   });
@@ -6016,7 +6136,9 @@ export(inherited_contract_for, inherited_contract_of, InheritedClauses, inherite
 export(wrap_function_body_with_contracts, check_contracted_lowering, inherit_contracted_site, _is_contract_assert_call);
 export(
   VerifyTask,
-  set_verify_mode_override,
+  set_verify_package,
+  set_verify_prove_test_files,
+  verify_proves_bodies_in,
   set_verify_target_paths,
   _is_verify_target,
   resolve_verify_mode,
@@ -6037,6 +6159,13 @@ export(
   register_specialized_base,
   specialized_base_of,
   record_assumed_fn_site,
+  record_contracted_fn_site,
+  contracted_fn_site,
+  SpecOnlyFn,
+  register_spec_only_fn,
+  take_spec_only_fns,
+  pending_spec_only_fns,
+  is_observer_impl_fn,
   assumed_fn_site,
   register_impl_variance_task,
   record_verify_task_def_eval_failure,

@@ -29,7 +29,7 @@
 } :: import("../../src/module-manager.yo");
 { clear_module_cache } :: import("../../src/evaluator/module-loader.yo");
 {
-  set_verify_mode_override,
+  set_verify_prove_test_files,
   set_verify_target_paths,
   take_verify_tasks
 } :: import("../../src/evaluator/builtins/contracts.yo");
@@ -62,8 +62,9 @@ _verify_fixture :: (fn(rel_path : &String, io : Io) -> ArrayList(VerifyFnReport)
   // Drop anything a previous test left in the registry, arm the mode and
   // the target set, evaluate, drain.
   take_verify_tasks();
-  set_verify_mode_override(Option(String).Some(String.from("verify")));
   set_verify_target_paths(&targets);
+  // As `yo verify` does: a test file's functions are proved too.
+  set_verify_prove_test_files(true);
   clear_module_cache();
   mm_preload_prelude(std_path.clone(), true, io).expect("verifier_negative: unexpected throw");
   outcome := mm_load_file(rel_path.clone(), std_path.clone(), true, io).expect("verifier_negative: unexpected throw");
@@ -187,7 +188,7 @@ _join :: (fn(ss : &ArrayList(String), sep : &String) -> String)({
   sb.to_string()
 });
 
-test("subset error: while loop outside the V3 verifiable subset (no solver needed)", {
+test("a decreases on a body with a while loop the walk cannot enter is a subset error, naming the construct (no solver needed)", {
   reports := _verify_fixture(String.from("./tests/spec/fixtures/negative/subset-while.yo"), io);
   mut(ids) := ArrayList(String).new();
   (mut(di) : usize) = usize(0);
@@ -203,7 +204,10 @@ test("subset error: while loop outside the V3 verifiable subset (no solver neede
   });
   dump := _join(&ids, String.from(", "));
   assert(reports.len() == usize(1), `expected exactly 1 report, got ${reports.len().to_string()}: [${dump}]`);
+  // Nothing checks termination at run time, so the unproved measure fails
+  // (Q12 of S6a, D17).
   rp := _first_outcome(&reports, String.from("subset-error"), String.from("sum_to uses while"));
+  assert(match(&rp.no_fallback, .Some(k) => (k.* == "decreases"), .None => false), "the report names the measure as what nothing checks");
   assert(rp.subset_construct.contains(String.from("while")), `the subset error must name the construct, got '${rp.subset_construct}'`);
 });
 
@@ -216,12 +220,14 @@ test("refuted: wrong ensures on abs (counter-example names x)", {
   assert(_refuted_with(&rp, String.from("ensures#"), String.from("x = ")), "the counter-example must name the input x");
 });
 
-test("refuted: AoRTE divisor-nonzero on unannotated divide", {
+test("D6: an AoRTE divisor-nonzero obligation on an unannotated divide is refuted and its guard kept", {
   if(!_have_z3(), {
     return(());
   });
   reports := _verify_fixture(String.from("./tests/spec/fixtures/negative/bugged-div.yo"), io);
-  rp := _first_outcome(&reports, String.from("refuted"), String.from("divide_bugged y=0"));
+  // The function has no contract, so the refuted automatic obligation keeps
+  // its runtime guard and the function is `ok` (D6).
+  rp := _first_outcome(&reports, String.from("ok"), String.from("divide_bugged y=0"));
   assert(_refuted_with(&rp, String.from("divisor-nonzero"), String.from("y = ")), "the divisor obligation must refute naming y");
 });
 
@@ -308,7 +314,7 @@ test("the literal folder wraps: subtracting or negating a zero literal does not 
 test("obligation names are unique and guard obligations carry their site", {
   reports := _verify_fixture(String.from("./tests/spec/fixtures/valid/obligation-sites.yo"), io);
   match(
-    _fn_report_named(&reports, String.from(":10")),
+    _fn_report_named(&reports, String.from(":9")),
     .Some(rp) => {
       assert(_names_unique(&rp), "two_divs: two divisions give two distinct obligation names");
       (mut(rows) : ArrayList(usize)) = ArrayList(usize).new();
@@ -334,11 +340,11 @@ test("obligation names are unique and guard obligations carry their site", {
       assert(rows(usize(0)) != rows(usize(1)), "each division's site is its own line");
     },
     .None => {
-      assert(false, "two_divs (fn_id row 10, 0-based) must be reported");
+      assert(false, "two_divs (fn_id row 9, 0-based) must be reported");
     }
   );
   match(
-    _fn_report_named(&reports, String.from(":16")),
+    _fn_report_named(&reports, String.from(":15")),
     .Some(rp2) => {
       assert(_names_unique(&rp2), "two_calls: two calls of safe_div give two distinct requires#0 names");
       (mut(ri) : usize) = usize(0);
@@ -354,7 +360,7 @@ test("obligation names are unique and guard obligations carry their site", {
       assert(n_req == usize(2), `two_calls discharges safe_div's requires#0 twice (got ${n_req.to_string()})`);
     },
     .None => {
-      assert(false, "two_calls (fn_id row 16, 0-based) must be reported");
+      assert(false, "two_calls (fn_id row 15, 0-based) must be reported");
     }
   );
 });
@@ -369,7 +375,7 @@ test("call actuals are the caller's values even when they share the callee's par
   assert(_count_outcome(&bad_reports, String.from("refuted")) == usize(1), "differ's same(b, a) must refute");
 });
 
-test("an uncontracted pure fn is transparent to specs; one that prints is refused by name", {
+test("an uncontracted pure fn is transparent to specs; one that prints is refused by name and its caller is runtime-checked", {
   if(!_have_z3(), {
     return(());
   });
@@ -377,7 +383,7 @@ test("an uncontracted pure fn is transparent to specs; one that prints is refuse
   assert(_count_outcome(&ok_reports, String.from("ok")) == usize(4), "sq, clamp, square_small and clamped must verify");
   bad_reports := _verify_fixture(String.from("./tests/spec/fixtures/negative/transparent-pure-fn-false.yo"), io);
   assert(_count_outcome(&bad_reports, String.from("refuted")) == usize(1), "square_off must refute");
-  rp := _first_outcome(&bad_reports, String.from("subset-error"), String.from("uses_noisy"));
+  rp := _first_outcome(&bad_reports, String.from("runtime-checked"), String.from("uses_noisy"));
   assert(rp.subset_construct.contains("not spec-transparent: its body is outside the verifier subset"), `uses_noisy must name why noisy is opaque, got: ${rp.subset_construct}`);
 });
 
@@ -389,7 +395,7 @@ test("a recursive transparent callee needs decreases: is_even unfolds, spin is r
   assert(_count_outcome(&ok_reports, String.from("ok")) == usize(2), "is_even and six_is_even must verify");
   bad_reports := _verify_fixture(String.from("./tests/spec/fixtures/negative/transparent-recursive-false.yo"), io);
   assert(_count_outcome(&bad_reports, String.from("ok")) == usize(1), "only is_even may verify (liar used to, through spin's inconsistent axiom)");
-  rp := _first_outcome(&bad_reports, String.from("subset-error"), String.from("liar"));
+  rp := _first_outcome(&bad_reports, String.from("runtime-checked"), String.from("liar"));
   assert(rp.subset_construct.contains("calls itself without decreases"), `liar must name spin's missing decreases, got: ${rp.subset_construct}`);
 });
 
@@ -413,7 +419,8 @@ test("an enum payload carries its sort: a binder indexes and divides at its widt
   assert(ok_reports.len() > usize(0), "the fixture must register its functions");
   assert(_count_outcome(&ok_reports, String.from("ok")) == ok_reports.len(), "at_payload, by_payload and len_of must verify (each was a solver-error)");
   bad_reports := _verify_fixture(String.from("./tests/spec/fixtures/negative/enum-payload-index-unbounded.yo"), io);
-  rp := _first_outcome(&bad_reports, String.from("refuted"), String.from("at_payload_unbounded index"));
+  // No contract: the refuted index keeps its guard and the function is `ok` (D6).
+  rp := _first_outcome(&bad_reports, String.from("ok"), String.from("at_payload_unbounded index"));
   assert(_refuted_with(&rp, String.from("index-in-bounds"), String.from("o = ")), "the index obligation must refute naming o");
 });
 
@@ -532,8 +539,8 @@ test("G15b: a `try` before any `yield` owes the clause at the `try` and at the `
   assert(reports.len() == usize(2), `two functions in the fixture, got ${reports.len().to_string()}`);
   one := _report_at(&reports, usize(1));
   assert(one.outcome == "refuted", `one is refuted, got ${one.outcome}: ${one.subset_construct}`);
-  assert(_refuted_with(&one, String.from("/yields#0@18:"), String.from("__yo_yield_item")), "the `.Err` item is the counter-example, at the `try`");
-  assert(_count_named(&one, String.from("/yields#0@19:"), String.from("proved")) == usize(1), "the `yield` after the `try` owes the clause and proves it");
+  assert(_refuted_with(&one, String.from("/yields#0@17:"), String.from("__yo_yield_item")), "the `.Err` item is the counter-example, at the `try`");
+  assert(_count_named(&one, String.from("/yields#0@18:"), String.from("proved")) == usize(1), "the `yield` after the `try` owes the clause and proves it");
 });
 
 test("G15b: a `try` whose `.Err` the clause allows proves at the `try` and the `yield`, and the function's plain `ensures` is owed", {
@@ -572,19 +579,20 @@ test("G15b: a `next()` may return `.None`; its arm is not dead code under the `.
   assert(_refuted_with(&last_seen, String.from("ensures#"), String.from("n = ")), "with no item (`n == 0`), the `.None` arm returns what the `ensures` forbids");
 });
 
-test("G15b: a `for` over a generator without a leading `invariant(...)` is outside the subset (no solver needed)", {
+test("G15b: a `for` over a generator without a leading `invariant(...)` is outside the subset, so its contracted function is runtime-checked (no solver needed)", {
   reports := _verify_fixture(String.from("./tests/spec/fixtures/negative/yields-for-without-invariant.yo"), io);
   assert(reports.len() == usize(2), `two functions in the fixture, got ${reports.len().to_string()}`);
   total := _report_at(&reports, usize(1));
-  assert(total.outcome == "subset-error", `total is a subset-error, got ${total.outcome}: ${total.subset_construct}`);
+  assert(total.outcome == "runtime-checked", `total is runtime-checked, got ${total.outcome}: ${total.subset_construct}`);
   assert(total.subset_construct.contains(String.from("without a leading `invariant")), `the construct names the missing invariant: ${total.subset_construct}`);
 });
 
-/// The report at `i` is the subset error of a call to a generator function
-/// with the `&mut` parameter `buf` (`f`, or `h`, whose result is one).
+/// The report at `i` is a contracted function whose walk stops at a call to a
+/// generator function with the `&mut` parameter `buf` (`f`, or `h`, whose
+/// result is one): `runtime-checked`, its contract asserted at run time.
 _assert_mut_param_generator_call :: (fn(reports : &ArrayList(VerifyFnReport), i : usize) -> unit)({
   rp := _report_at(reports, i);
-  assert(rp.outcome == "subset-error", `function ${i.to_string()} is a subset-error, got ${rp.outcome}: ${rp.subset_construct}`);
+  assert(rp.outcome == "runtime-checked", `function ${i.to_string()} is runtime-checked, got ${rp.outcome}: ${rp.subset_construct}`);
   assert(
     rp.subset_construct.contains(String.from("a call to a generator function with the `&mut` parameter 'buf'")),
     `the construct names the call and the parameter: ${rp.subset_construct}`
@@ -605,18 +613,18 @@ test("G15b: a consumer of a hand-written iterator's result assumes nothing of it
   assert(reports.len() == usize(4), `the impl's next, count, first and all_nonneg, got ${reports.len().to_string()}`);
   // first returns -5, all_nonneg false.
   first := _report_at(&reports, usize(2));
-  assert(first.outcome == "subset-error", `first is a subset-error, got ${first.outcome}: ${first.subset_construct}`);
+  assert(first.outcome == "runtime-checked", `first is runtime-checked, got ${first.outcome}: ${first.subset_construct}`);
   assert(first.subset_construct.contains(String.from("`next()` on a hand-written iterator's result")), `the construct names the next: ${first.subset_construct}`);
   all_nonneg := _report_at(&reports, usize(3));
-  assert(all_nonneg.outcome == "subset-error", `all_nonneg is a subset-error, got ${all_nonneg.outcome}: ${all_nonneg.subset_construct}`);
+  assert(all_nonneg.outcome == "runtime-checked", `all_nonneg is runtime-checked, got ${all_nonneg.outcome}: ${all_nonneg.subset_construct}`);
   assert(all_nonneg.subset_construct.contains(String.from("a `for` over a hand-written iterator's result")), `the construct names the for: ${all_nonneg.subset_construct}`);
 });
 
-/// The report at `i` is the subset error of a call whose result may keep the
-/// borrow of the `&mut` parameter `buf`.
+/// The report at `i` is a contracted function whose walk stops at a call whose
+/// result may keep the borrow of the `&mut` parameter `buf`: `runtime-checked`.
 _assert_mut_param_kept_call :: (fn(reports : &ArrayList(VerifyFnReport), i : usize) -> unit)({
   rp := _report_at(reports, i);
-  assert(rp.outcome == "subset-error", `function ${i.to_string()} is a subset-error, got ${rp.outcome}: ${rp.subset_construct}`);
+  assert(rp.outcome == "runtime-checked", `function ${i.to_string()} is runtime-checked, got ${rp.outcome}: ${rp.subset_construct}`);
   assert(
     rp.subset_construct.contains(String.from("a call whose result may keep the borrow of the `&mut` parameter 'buf'")),
     `the construct names the call and the parameter: ${rp.subset_construct}`
@@ -706,8 +714,8 @@ test("CV-1b: a consumer owes `accepts` at each `resume`: the first proves, the s
   assert(_report_at(&reports, usize(0)).outcome == "ok", "summer proves");
   consumer := _report_at(&reports, usize(1));
   assert(consumer.outcome == "refuted", `main is refuted, got ${consumer.outcome}: ${consumer.subset_construct}`);
-  assert(_count_named(&consumer, String.from("/accepts#0@18:"), String.from("proved")) == usize(1), "`c.resume(1)` keeps `a >= 0`");
-  assert(_count_named(&consumer, String.from("/accepts#0@19:"), String.from("refuted")) == usize(1), "`c.resume(-1)` breaks it");
+  assert(_count_named(&consumer, String.from("/accepts#0@17:"), String.from("proved")) == usize(1), "`c.resume(1)` keeps `a >= 0`");
+  assert(_count_named(&consumer, String.from("/accepts#0@18:"), String.from("refuted")) == usize(1), "`c.resume(-1)` breaks it");
 });
 
 test("CV-1b: a coroutine handed to a generic consumer owes `accepts` of every argument where it flows (ruling 2)", {
@@ -719,7 +727,7 @@ test("CV-1b: a coroutine handed to a generic consumer owes `accepts` of every ar
   assert(_report_at(&reports, usize(0)).outcome == "ok", "positive proves");
   // The consumer resumes a coroutine it did not create: an opaque step (CV-0).
   drive := _report_at(&reports, usize(1));
-  assert(drive.outcome == "subset-error", `drive's resume is outside the subset, got ${drive.outcome}: ${drive.subset_construct}`);
+  assert(drive.outcome == "runtime-checked", `drive's resume is outside the subset, so drive is runtime-checked, got ${drive.outcome}: ${drive.subset_construct}`);
   consumer := _report_at(&reports, usize(2));
   assert(consumer.outcome == "refuted", `main is refuted, got ${consumer.outcome}: ${consumer.subset_construct}`);
   assert(_refuted_with(&consumer, String.from("/accepts#0@"), String.from("__yo_coro_any_arg")), "the counter-example is an argument `accepts` rejects");

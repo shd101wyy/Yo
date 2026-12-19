@@ -708,7 +708,7 @@ Options:
   -j, --jobs <N>         同一 DAG 层级最多同时运行 N 个节点（默认 1）
   --list-steps           列出可用的构建步骤
   --locked               若解析依赖会改动 yo.lock 则失败
-  --offline              若抓取依赖需要联网则失败
+  --offline              若抓取依赖需要联网则失败（亦可设 YO_OFFLINE=1）
   --frozen               同时 --locked 与 --offline
   --require-solver       需要证明却没有可运行的 Z3 求解器时失败（亦可设 YO_REQUIRE_SOLVER=1）
   --watch                源码变化时重新构建（产物在同一进程内重新编译）
@@ -824,7 +824,7 @@ Options:
 - `src/main.yo` — 可执行文件入口
 - `src/lib.yo` — 库代码
 - `tests/main.test.yo` — 测试文件
-- `spec/README.md`、`spec/example.yo` — 验证规约：README 说明“声明之墙”（law 是人写在此处的声明，证明是代码中的契约与不变式），种子法则让新项目的 `yo verify ./spec` 直接为绿（该文件带 `pragma(Pragma.Verify);`，其中每个法则与函数都必须得证）
+- `spec/README.md`、`spec/example.yo` — 验证规约：README 说明“声明之墙”（law 是人写在此处的声明，证明是代码中的契约与不变式），种子法则让新项目的 `yo verify ./spec` 直接为绿（法则除非得到证明否则失败，所以绿色的运行意味着每个声明都已讨还）
 - `.gitignore`、`README.md`
 
 随后会写入两个面向 AI 编码代理的入口文件，均仅在不存在时创建：
@@ -912,8 +912,9 @@ members = ["packages/*", "examples/demo"]
 
 验证步骤把编译期验证器（`yo verify <root>`，使用固定版本的 Z3，见
 [FORMAL_VERIFICATION.md](FORMAL_VERIFICATION.md)）接入构建 DAG，对一个源码根
-目录运行。它是项目级的"每次构建都证明我的契约"开关。`yo check` 按设计不依赖
-求解器：它不产出任何东西，缺少求解器只是提示，不是失败。
+目录运行，并给出 `yo verify` 完整的逐函数报告。没有验证步骤，`yo build` 也会证明
+它所构建的包的每个模块（见下文）；验证步骤则把它选定的源码根作为一个独立步骤运行。
+`yo check` 按设计不依赖求解器：它不产出任何东西，缺少求解器只是提示，不是失败。
 
 `build.verify` 注册该步骤并返回它的 `Step`：
 
@@ -931,19 +932,21 @@ install.depend_on(proofs);
 
 验证步骤是 DAG 的叶节点（它不依赖任何东西；其他步骤依赖它），像测试套件一样
 在子编译器进程中运行，逐函数流式输出报告，并按 `yo verify` 非零退出的同一规
-则让构建失败：被驳倒的义务总是失败；在带 `pragma(Pragma.Verify);` 的模块中，
-除 `ok` 以外的每种结果都失败。根目录下的每个文件都会被验证：带验证 pragma 的
-文件按其 pragma 的模式，没有的文件按 `verify+`。严格与否由模块的 pragma
-决定，从不由步骤决定（[FORMAL_VERIFICATION.md § 严格 pragma](FORMAL_VERIFICATION.md#严格-pragma不会悄悄变绿的门禁)）。
+则让构建失败：被驳倒的义务、未得证的法则或引理，以及其他每种失败的结果。根目录下
+的每个文件都会被验证，步骤中的任何设置都不改变什么算通过
+（[FORMAL_VERIFICATION.md § 哪些模块被证明](FORMAL_VERIFICATION.md#哪些模块被证明)）。
 
 ```bash
 yo build install     # 先构建 app，再证明 ./src
 yo build --dry-run   # [dry-run]   verify proofs
 ```
 
-入口文件带有上述 pragma 的产物，其自身的编译也会做证明。没有求解器时，构建只报告
-一次（`verify: no Z3 solver found — …`），保留 `verify+` 的运行期检查，并在结束时
-下载本版本发布的求解器，下一次构建即可证明；`--offline` 不下载任何东西，
+`yo build` 证明它所构建的包的每个模块：包根（最近的 `yo.toml` 所在目录）下的每个
+模块，不含 std、依赖，以及位于自带 `yo.toml` 的嵌套包中的模块。由其产物的编译来
+证明它们（每次编译都会收到 `--verify-package <root>`）。依赖不由其使用方证明：它的
+契约是本次构建的假设。没有求解器时，构建只报告
+一次（`verify: no Z3 solver found — …`），保留每个契约的运行期断言，并在结束时
+下载本版本发布的求解器，下一次构建即可证明；`--offline`（或 `YO_OFFLINE=1`）不下载任何东西，
 `--require-solver` 则让构建失败。求解器与这一行的说明见
 [FORMAL_VERIFICATION.md § 求解器](FORMAL_VERIFICATION.md#求解器)。
 
@@ -1309,7 +1312,7 @@ yo install [options]
 
 选项：
   --locked                   若 yo.lock 会改动则失败（CI）
-  --offline                  若需要联网则失败
+  --offline                  若需要联网则失败（亦可设 YO_OFFLINE=1）
   --frozen                   同时 --locked 与 --offline
   -v, --verbose              显示详细进度
 ```
@@ -1323,7 +1326,7 @@ yo update [name...] [options]
 
 选项：
   --latest                   把 yo.toml 中的每个版本范围提升到最新发布版
-  --offline                  若需要联网则失败
+  --offline                  若需要联网则失败（亦可设 YO_OFFLINE=1）
   -v, --verbose              显示详细进度
 ```
 
