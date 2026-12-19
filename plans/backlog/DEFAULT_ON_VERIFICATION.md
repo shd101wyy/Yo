@@ -1,5 +1,7 @@
 # Verification on by default
 
+> **Amended 2026-12-19 (maintainer; [`PROOF_KERNEL.md`](PROOF_KERNEL.md)):** from K0 (v0.2.92) no build fetches or calls a solver: D9 is superseded, G3 and D16's overhead work are dropped, and a contract is a check at run time. S6a and S6c stand. S6b (erase by default) and D15 (proved by default) wait for the kernel path to reach parity (K6), and have no release until then.
+
 **Status: DECIDED 2026-11-13 — backlog. Lane E's first track after VALUES_BY_DEFAULT
 closes: it starts at v0.2.80.** The maintainer accepted the staged path of §1 and asked
 for it to lead the post-VBD work. The default itself flips only when the gates of §4

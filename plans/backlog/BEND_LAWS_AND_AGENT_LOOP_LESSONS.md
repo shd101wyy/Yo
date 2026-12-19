@@ -1,5 +1,7 @@
 # What Yo can take from Bend 2 (laws, lemmas, and the agent loop)
 
+> **Amended 2026-12-19 (maintainer; [`PROOF_KERNEL.md`](PROOF_KERNEL.md)):** the addendum of 2026-11-04, "decision: keep Z3", is reversed. Its measurements (371 queries: about 63% bit-vector, about 31% quantified array invariants) are that plan's §6. Z1 to Z5 stop, except that Z3 stays CI's oracle until K6.
+
 > **Trued 2026-11-07 (plans audit after VBD):** Trued 2026-11-07: B0, B1 and B2 slice 1 landed; B3 is subsumed by `yo context`. B4 (evals), B5 and B6 slice 1 (`par2`) are unstarted, and B6 slice 2 is dropped because user macros are deleted. Addendum: Z1 is partial (the machine-load flip issue is open), and Z2–Z4 are unstarted. AGENT_LOOP_NEXT.md is folded in here.
 
 **PROPOSED 2026-09-18 — backlog.** The keep/reject audit after studying

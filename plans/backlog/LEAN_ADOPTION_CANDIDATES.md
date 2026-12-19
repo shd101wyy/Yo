@@ -1,5 +1,7 @@
 # What to take from Lean: adoption candidates checked against the tree
 
+> **Amended 2026-12-19 (maintainer; [`PROOF_KERNEL.md`](PROOF_KERNEL.md)):** "the road Yo declines" (§4's row on in-kernel decision procedures) is now the road taken: a kernel for Lean 4's theory written in Yo, with Mathlib checked from Lean's export. P3 stands: compile-time evaluation is not counted as proof.
+
 > **Trued 2026-11-07 (plans audit after VBD):** Status: BACKLOG research (2026-10-14); nothing adopted. Corrected 2026-11-07: LE2 needs named assumptions in production VCs before unsat cores carry provenance (THEOREM_PROVING_DIRECTION.md §1), which also re-ranks LE1 with T1/T4.
 
 **Status: BACKLOG — research, written 2026-10-14 at the maintainer's

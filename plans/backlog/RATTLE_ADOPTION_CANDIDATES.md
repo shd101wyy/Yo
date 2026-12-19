@@ -21,7 +21,8 @@ root; `GUIDE.md`, `REFERENCE.md`, `BY_HAND.md`, `THREAT_MODEL.md` and `THREAT_MO
 `rattle/docs/`; `SKILL.md` is `skills/rattle/SKILL.md` and `errors.md` its `references/errors.md`;
 `derivation/README.md` and `proof-terms/README.md` are in `rattle/compiler/proving/`; `overview.md`,
 `soundness-record.md`, `soundness-ledger.md` and `primer-tactics.md` are in `antt/docs/`. A Yo line number counts
-at `e32583c442`, except in the three files §8 corrects, where it counts after this document's own insertions, and
+at `e32583c442`, except in the three files §8 corrects, where it counts after this document's own insertions (and before the
+two-line amendment of 2026-12-19 that [`PROOF_KERNEL.md`](PROOF_KERNEL.md) put at the head of each), and
 in what the second audit wrote (§13, §14, RA17 and the paragraphs that name it), where it counts at `429ffd0717`. FV
 is
 [`FORMAL_VERIFICATION.md`](FORMAL_VERIFICATION.md), DoV [`DEFAULT_ON_VERIFICATION.md`](DEFAULT_ON_VERIFICATION.md),
@@ -44,6 +45,12 @@ scoping), [`THEOREM_PROVING_NEXT.md`](THEOREM_PROVING_NEXT.md) (T1, T4a),
 [`LEAN_ADOPTION_CANDIDATES.md`](LEAN_ADOPTION_CANDIDATES.md) (P2, P3),
 [`AGENT_ONLY_POSITION.md`](AGENT_ONLY_POSITION.md) (RV-2, RV-3a) and
 [`LAZY_TOPLEVEL_BINDINGS.md`](../reference/LAZY_TOPLEVEL_BINDINGS.md) (rule 7).
+
+> **Decided 2026-12-19 (maintainer), after this audit:** Yo will have a prover of its own, a kernel for Lean 4's
+> type theory written in Yo, and Z3 leaves the product ([`PROOF_KERNEL.md`](PROOF_KERNEL.md)). That reverses §13's
+> Q1 and RA13. Q1's counts stand as that plan's cost estimate and its objections as that plan's risks. Q2, Q3 and
+> Q4 stand: the kernel is compiled code, a compile-time function should be pure, and D11a holds, now as contracts
+> checked at run time. RA1 to RA4 apply to the walk and, when it exists, to the kernel.
 
 ## 0. The verdict in seven sentences
 
@@ -743,6 +750,11 @@ anything: the first, second and fourth keep a standing decision, and the third i
 | Q4 | Still a spec for every function (D11a) | **Yes.** Rattle's numbers argue for it under Z3 and against it under a kernel | 70% |
 
 ### Q1. Should Yo build a prover like AnTT and drop Z3?
+
+> **Reversed 2026-12-19 by the maintainer** ([`PROOF_KERNEL.md`](PROOF_KERNEL.md)). The answer below is kept as
+> delivered. The decision differs from what this answer weighed in one way that matters: the kernel is for Lean
+> 4's theory, which has 49 other checkers and a public suite of invalid proofs, and not for a new one, which is
+> what AnTT's record of wrong yeses measures.
 
 **No.** TPD's non-goal, "A self-hosted prover stays a non-goal" (TPD `:123`), and the roadmap's, "A self-hosted
 prover: SMT solvers are the backend" (`plans/ROADMAP.md:105`), stand. Five findings, in the order of their

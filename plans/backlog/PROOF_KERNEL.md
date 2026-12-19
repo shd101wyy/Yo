@@ -1,0 +1,221 @@
+# A proof kernel written in Yo
+
+**Status: DECIDED 2026-12-19 (maintainer) — backlog; nothing is built. K0 is the first step, in v0.2.92.**
+The maintainer decided, after the audit of Rattle
+([`RATTLE_ADOPTION_CANDIDATES.md`](RATTLE_ADOPTION_CANDIDATES.md) §13): "implementing a theorem prover or using
+existing theorem prover is a must. And we must get rid of Z3", then "a Lean-compatible checker written in Yo is
+the correct direction to go", and, of removing Z3 from the product now with the checks kept at run time, "Let's
+do that". That audit had recommended against a prover of Yo's own. Its counts are this plan's cost estimate, and
+§7 keeps its objections as the risks.
+
+Touches: DEFAULT_ON_VERIFICATION.D2, DEFAULT_ON_VERIFICATION.D9, DEFAULT_ON_VERIFICATION.D15, DEFAULT_ON_VERIFICATION.D17
+
+Fact base: `origin/develop` `2d76461848`; Rattle at `3237c1496`; the Lean Kernel Arena
+(<https://arena.lean-lang.org/>) and `ammkrn/nanoda_lib` as read on 2026-12-19. **M** marks a figure counted for
+this document, *Estimate* a figure nobody has measured, *Judgment* an assessment.
+
+## 1. The decisions
+
+| # | Decision (maintainer, 2026-12-19) |
+| --- | --- |
+| K-D1 | **Proofs are checked by a kernel for Lean 4's type theory, written in Yo.** It reads the declarations Lean exports and checks each one. It is the only trusted prover code |
+| K-D2 | **Z3 leaves the product now (K0).** No build fetches or calls a solver. Every clause that can run is asserted at run time, in every build. Z3 stays in CI as the oracle over `tests/spec` until K6, and is then deleted |
+| K-D3 | **A proof about a Yo program is written in Yo.** `requires`, `ensures`, `invariant`, `decreases`, `logic`, `lemma`, `law` and `ghost(...)` stay. The Lean proposition an obligation becomes and the Lean term that proves it are compiler output, as SMT-LIB is today |
+| K-D4 | **Mathlib is checked, not translated.** Yo's kernel checks Lean's own export of Mathlib, so a statement means what it means in Lean. New mathematics is written in Lean and elaborated by Lean, which is not trusted for it, because the kernel checks every term |
+| K-D5 | **No tactic language and no dependent types in Yo.** Dependent types are in the kernel's term language, not in Yo's type system ([`DEPENDENT_TYPES_POSITION.md`](../reference/DEPENDENT_TYPES_POSITION.md) stands). The search that finds a proof is a closed set of passes ([`THEOREM_PROVING_DIRECTION.md`](THEOREM_PROVING_DIRECTION.md) §5's test for a tactic stands) |
+| K-D6 | **A clause means what it does when it runs.** Machine integers keep their exact, wrapping meaning (FORMAL_VERIFICATION D6 stands). The kernel path models them as Lean's bit-vectors, and as integers modulo 2^w where arithmetic decides the goal |
+
+K-D6 corrects two answers given to the maintainer on 2026-12-19, which said that mathematical integers in a
+clause were required before the freeze. They are not. From K0 the run-time assert is what a clause means, and a
+proof has to be about that same meaning. The freeze at v0.2.94 owes this plan no surface change.
+
+## 2. What it reverses
+
+| Standing decision | Where | Now |
+| --- | --- | --- |
+| "A self-hosted prover stays a non-goal" | [`THEOREM_PROVING_DIRECTION.md`](THEOREM_PROVING_DIRECTION.md) §5; `plans/ROADMAP.md`, Non-goals | reversed by K-D1 |
+| "Z3 only" | [`FORMAL_VERIFICATION.md`](FORMAL_VERIFICATION.md) D2 | Z3 is a CI oracle until K6, then gone |
+| "The solver must run wherever `yo` runs" | DEFAULT_ON_VERIFICATION D9 | superseded by K-D2: no solver runs where `yo` runs |
+| "keep Z3" (2026-11-04) | [`BEND_LAWS_AND_AGENT_LOOP_LESSONS.md`](BEND_LAWS_AND_AGENT_LOOP_LESSONS.md), addendum | reversed |
+| Tier 4, "a proof engine inside Yo", is "never" | [`THEOREM_PROVING_NEXT.md`](THEOREM_PROVING_NEXT.md) | reversed |
+| "`yo verify` with the pinned Z3 stays the only proof path a Yo author uses" | [`PROVEN_CORE.md`](PROVEN_CORE.md) V4 | the path becomes the kernel's; PROVEN_CORE's "contracts read as Lean propositions over Core" is K4's target |
+| Erase by default at v0.4.0; proved by default at about v0.6.0 | DEFAULT_ON_VERIFICATION S6b, D15; [`PROVED_BY_DEFAULT.md`](PROVED_BY_DEFAULT.md) S7 | both wait for K6; D15's rule stands, with the kernel path in the solver's place |
+| The default mode's overhead is profiled and optimized | DEFAULT_ON_VERIFICATION §4 G3, D16 | dropped: no build runs a solver |
+
+What stands: D11a (written specs for every function, [`VERDICTS-104`](../verdicts/VERDICTS-104.md)), now as
+contracts checked at run time; D17's "a solver-less run passes with G6's one line"; partial correctness
+(FORMAL_VERIFICATION D12); the `unsafe(...)` boundary of PROVED_BY_DEFAULT; and the audit's answers on
+compile-time evaluation ([`RATTLE_ADOPTION_CANDIDATES.md`](RATTLE_ADOPTION_CANDIDATES.md) §13 Q2, Q3): the kernel
+is compiled code in `src/`, not a compile-time library.
+
+## 3. The design
+
+```text
+Yo source ──► evaluator ──► the walk (vc.yo) ──► obligations
+                                                     │  K4: each is a Lean proposition
+                                                     ▼
+                                    search passes (untrusted, in Yo)  ──► a Lean term, or an open goal
+                                                     │
+                                                     ▼
+Lean's export of Mathlib ──────────────────►  the kernel (trusted, in Yo)  ──► yes or no
+```
+
+**The kernel.** A type checker for Lean 4's theory: universe levels, dependent function types, inductive types
+with their recursors, quotients, projections, proof irrelevance, and the accelerated natural-number and string
+literals. It reads the format of Lean's own exporter (`leanprover/lean4export`). The work is bounded and has a
+public measure. The Lean Kernel Arena lists 50 checkers, 33 of which check Mathlib, in languages from Rust to
+COBOL. Its suite has 98 invalid proofs that must be rejected, 150 valid ones and 30 corner cases. The fastest
+check Mathlib in about 50 s of virtual CPU time and 1.6 GB, and Lean's own kernel takes 33.5 min.
+
+**What a Yo author writes.** What they write today. A loop still owes its invariant:
+
+```yo
+sum_to :: (
+  fn(
+    n : i32,
+    requires(n >= i32(0), n <= i32(1000)),
+    ensures(r == ((n * (n + i32(1))) / i32(2)))
+  ) -> (r : i32)
+)({
+  i := i32(0);
+  acc := i32(0);
+  while(i < n, {
+    invariant(i >= i32(0), i <= n, acc == ((i * (i + i32(1))) / i32(2)));
+    decreases(n - i);
+    i = (i + i32(1));
+    acc = (acc + i);
+  });
+  acc
+});
+```
+
+**Obligations (K4).** The walk stays: the havoc rule for a loop, the call rule, `old`, the frame of a call. What
+it emits changes, from SMT-LIB to a Lean proposition over Lean core's own `BitVec`, `Int`, `List` and `Array`. A
+`logic` function becomes a Lean definition by well-founded recursion on its `decreases`. A `lemma` becomes a
+theorem, and its recursive call is the induction hypothesis. `assumed()` becomes an axiom, listed on every result
+that rests on it.
+
+**Search (K5).** Passes written in Yo, each of which returns a Lean term or stops at a named limit with the open
+goal and its facts: rewriting with a lemma set, congruence closure, instantiation of a quantified fact at the
+terms in sight, linear integer arithmetic, and bit-vectors by a SAT solver whose answer comes with a certificate.
+They are not trusted, because the kernel checks what they return. An author closes what they leave with the
+proof steps Yo has or plans: a `lemma` call, `assert_by`, `calc`.
+
+**Until then.** A clause that can run is asserted at run time. A clause that cannot run (a `forall`, an
+`exists`, a `logic` call) is counted `unchecked` in the build's summary and checked only by CI's oracle.
+
+## 4. Three questions the maintainer asked
+
+**How many lines of Yo is the kernel?** *Estimate:* 10,000 to 14,000, with 2,000 to 3,000 of tests. The anchor
+is `nanoda_lib`, a checker in the arena: 10,305 lines of Rust in `src/` (M: `wc -l`), of which about 1,300 are
+tests and 1,200 are printers, and it takes its big integers from a crate. Yo's std has none (A: grepped `std/`
+for `bigint` and `bignum`), so they are written first.
+
+| Part | Lines of Yo (*Estimate*) |
+| --- | --- |
+| Big naturals in std: add, subtract, multiply, divide, remainder, power, gcd, bit operations, decimal text | 1,500 to 2,000 |
+| The export reader | 1,000 |
+| Names and universe levels | 700 |
+| Terms: a shared arena, instantiate, abstract, caches | 1,500 |
+| Environment and declarations | 500 |
+| Weak head normal form, type inference, definitional equality | 3,000 |
+| Inductive types and their recursors | 2,500 |
+| Quotients, literals and the accelerated primitives | 800 |
+| The driver and its diagnostics | 700 |
+
+That is the kernel alone. K4's encoder replaces `src/verifier/encode.yo` (846 lines) with, by *estimate*, 2,000
+to 4,000. K5's search is the large part: AnTT's tactics are 82,756 lines of Rust, and a first useful set in Yo
+is, by *estimate*, 20,000 to 40,000 lines.
+
+**Are proofs written in Lean or in Yo?** In Yo, for a Yo program (K-D3). Nobody writes the Lean term, as nobody
+writes SMT-LIB today. Lean source is for mathematics: Mathlib and whatever is added to it (K-D4). One bridge is
+left open (§8): citing an imported Lean theorem as a Yo `lemma`, so that a fact too hard for the search can be
+proved once in Lean.
+
+**Does the verification design change? Is `invariant` removed?** No. An invariant is owed by the rule for
+loops, not by Z3: Rattle, whose proofs a kernel checks, makes its authors write one for every loop
+([`RATTLE_ADOPTION_CANDIDATES.md`](RATTLE_ADOPTION_CANDIDATES.md) §3).
+
+| | Stays | Changes |
+| --- | --- | --- |
+| Clauses | `requires`, `ensures`, `invariant`, `decreases`, `old`, `forall`, `exists` | nothing |
+| Specification code | `logic`, `lemma`, `law`, `ghost(...)`, `assumed()` | nothing in the surface; `assumed()` is listed as an axiom |
+| Integers | exact width, wrapping (K-D6) | the encoding, not the meaning |
+| Termination | required of `logic` and `lemma`; a function is proved partially correct | nothing |
+| Solver knobs | | `--rlimit`, the 20× retry, `:pattern` triggers and the `unknown` reasons go with Z3; a pass has a step limit, and names it |
+| A failed proof | the obligation's id and place | a counter-example only where a pass finds one (the SAT and arithmetic passes do); otherwise the open goal and its facts, in the form [`RATTLE_ADOPTION_CANDIDATES.md`](RATTLE_ADOPTION_CANDIDATES.md) RA6 proposes |
+| Proof steps | `ghost(lemma(...))` | `assert_by` and `calc` (THEOREM_PROVING_DIRECTION E2, T3) are needed sooner: the search is weaker than Z3, so an author splits a goal more often |
+| Erasing a proved check | | none until K6: every check stays in the binary |
+
+## 5. Steps
+
+A step is a target, not a gate, as in `plans/ROADMAP.md`.
+
+| Step | What | Gate | Target |
+| --- | --- | --- | --- |
+| K0 | **Z3 leaves the product.** `check`, `compile` and `build` neither fetch nor call a solver; the release pipeline stops building Z3; the install scripts stop naming it. Every clause that can run is asserted; a clause that cannot is counted `unchecked`. `yo verify` stays a tree command that needs `YO_Z3_PATH`, for CI's `tests/spec` job on one Linux build of Z3. The manual, the pack and `AGENTS.md` say what a contract is: a run-time check | the CLI goldens; `tests/spec` green in CI; no `z3` in a release bundle | v0.2.92 |
+| K1 | Big naturals in std | property tests against a second implementation in CI | v0.2.93, as filler |
+| K2 | The kernel passes the arena's suite: every invalid proof refused, every valid one accepted | the suite, in CI | v0.3.1 to v0.3.2 |
+| K3 | Lean core, then Mathlib, checked from Lean's export; the kernel entered in the arena | a nightly job; time and memory published | v0.3.x |
+| K4 | Obligations as Lean propositions; a term written by hand closes the first ones | each `tests/spec` fixture has its proposition; the kernel accepts a hand proof of the simplest | after K2 |
+| K5 | The search passes, in the order of §6's shares: arithmetic and congruence, then bit-vectors, then quantified array facts | the parity count against CI's Z3 only rises | after K4 |
+| K6 | **Parity, and Z3 is deleted.** Every valid fixture is proved by the kernel path, with added proof steps where the search needs them, and every negative one is refused. `src/verifier/z3.yo`, `encode.yo` and `solver.yml` go | the count at 100% for a week | when it holds |
+| after K6 | Erase by default (DEFAULT_ON_VERIFICATION S6b), then proved by default (PROVED_BY_DEFAULT S7), on the kernel path | their own gates | not before K6 |
+
+K0's order with S6a. S6a lands in v0.2.91 as planned. After it a run with no solver already passes, "with G6's
+one line" (DEFAULT_ON_VERIFICATION D17), so K0 removes the fetch and the line and changes no rule. What K0 stops
+is the work that only a solver in every build needed: the G3 overhead work, solver distribution past what exists,
+PROVED_BY_DEFAULT's stage A measures of `rlimit_used` and `brittle`, and the lemma-trigger tuning of T1 and T4.
+
+## 6. What the search has to reach
+
+Of 371 real queries, about 63% were quantifier-free bit-vector problems and about 31% quantified array
+invariants ([`BEND_LAWS_AND_AGENT_LOOP_LESSONS.md`](BEND_LAWS_AND_AGENT_LOOP_LESSONS.md), addendum of
+2026-11-04). *Judgment:* most of the first share is overflow, index and division checks, which are range facts
+that integer arithmetic decides with a short term once the wrap is read as a remainder; the rest is bitwise code
+and needs the SAT pass. The second share needs instantiation and a lemma library over `List` and `Array`, which
+Lean core and Mathlib supply once K3 holds.
+
+Reach is a separate limit that this plan does not move: 95.3% of the std functions the walk enters are outside
+its subset before any query ([`VERDICTS-104.md`](../verdicts/VERDICTS-104.md) `:36`). The subset grows by the
+walk's own work ([`VERIFIED_FOR_LOOPS.md`](VERIFIED_FOR_LOOPS.md), [`SELF_VERIFICATION.md`](SELF_VERIFICATION.md)'s
+levers), with the kernel path or without it.
+
+## 7. Risks
+
+- **A long time with no proof in the product.** *Estimate:* K2 is weeks; K5 to K6 is quarters. Until K6 a
+  contract is a run-time check, and 0.3's claim says so. What is lost in between is small today: of std's 86
+  `ok` functions 81 are vacuous (VERDICTS-104 `:36`).
+- **A new kernel has holes.** AnTT's record is 591 wrong yeses in three months, 4 of them proofs of false in the
+  main kernel ([`RATTLE_ADOPTION_CANDIDATES.md`](RATTLE_ADOPTION_CANDIDATES.md) §0, §13). The answer here is that
+  the theory is not new: the arena's 98 invalid proofs, Mathlib as a corpus, and 49 other checkers of the same
+  input are the nets, and K2 and K3 are gated on them.
+- **The search is weaker than Z3.** More proof steps per function, and a proof takes more attempts. K5's parity
+  count is the measure, and K6 does not happen while it is short.
+- **The walk stays trusted and loses its daily use.** Every false proof on record came from `vc.yo`. CI's oracle
+  keeps it exercised until K4 gives it a second consumer; a change to `vc.yo` between K0 and K4 still runs
+  `tests/spec`.
+- **Bit-vector goals by certificate are large.** Lean's own procedure trusts its compiler for that step
+  (`ofReduceBool`). Yo's choice is in §8.
+- **Lean stays a tool of the build for mathematics.** Its exporter and elaborator produce what the kernel
+  checks. They are not trusted, and they are a dependency of K3's job, not of `yo`.
+
+**What would change it.** K2 failing the arena's suite after a second attempt, or Mathlib not checked within
+four times the official kernel's time and memory: then the kernel is taken from an existing checker instead of
+written. K5's parity count flat for a quarter: then the question of a certificate-producing solver as a CI-only
+search aid is reopened, with the kernel still the judge.
+
+## 8. Open questions, with recommendations
+
+1. **Where does the kernel live, and what is its command?** *Recommendation:* `src/kernel/`, with
+   `yo kernel check <export>`; the big naturals go in std, because programs want them too.
+2. **How is a bit-vector goal certified?** By a SAT certificate that the kernel checks by evaluating a checker
+   written as a Lean definition, which needs fast evaluation in the kernel, or by a checker in Yo that is
+   trusted. *Recommendation:* decide at K5 with a measurement; start with the trusted Yo checker behind a count
+   that every result prints, as `assumed()` is counted.
+3. **Can a Yo `lemma` cite an imported Lean theorem?** *Recommendation:* yes, after K4, as a `lemma` with no
+   body whose statement the compiler shows to be the theorem's; it is the one place a proof is written in Lean.
+4. **Is Lean's export of Mathlib built in CI or fetched?** *Recommendation:* built in a nightly job from a
+   pinned Mathlib commit and cached by its hash; nothing in `yo build` depends on it.
+5. **Does the search write terms directly, or certificates that a small trusted step turns into terms?**
+   *Recommendation:* terms. A second trusted translator is what K-D1 exists to avoid.

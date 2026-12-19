@@ -1,5 +1,7 @@
 # Theorem proving after the lemma layer — the remaining surface
 
+> **Amended 2026-12-19 (maintainer; [`PROOF_KERNEL.md`](PROOF_KERNEL.md)):** Tier 4, "a proof engine inside Yo", was "never" and is now decided: a kernel for Lean 4's theory, with search passes in front of it. §8's parked certificate checker is absorbed by it.
+
 > **Trued 2026-11-07 (plans audit after VBD):** BACKLOG catalog (2026-10-08), re-checked 2026-11-07: T1–T4 are not started, and they are sequenced by `THEOREM_PROVING_DIRECTION.md` §4 (E1 landed, #1764). VBD's value enums have landed, so §7's datatype-view limitation needs re-measuring; read `ref(enum)` as a value enum.
 
 > **Status: PROPOSED 2026-10-08 — backlog (written, not started).**

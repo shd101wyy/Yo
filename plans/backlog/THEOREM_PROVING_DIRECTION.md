@@ -1,5 +1,7 @@
 # Theorem proving for Yo: the direction after the audits (2026-11-04)
 
+> **Amended 2026-12-19 (maintainer; [`PROOF_KERNEL.md`](PROOF_KERNEL.md)):** §5's "A self-hosted prover stays a non-goal" is reversed, and with it §1's "should not own a kernel": Yo will own a kernel, for Lean 4's theory. §5's other non-goals stand, the tactic language first among them. Of §4's path, the proof steps an author writes (E2 `assert_by`, T3 `calc`, T2-lite) matter more, because the search will be weaker than Z3; what tunes Z3 (T1's and T4's triggers, E3's `Int` query) stops.
+
 > **Trued 2026-11-07 (plans audit after VBD):** PROPOSED 2026-11-04; E1 landed (#1764). Its §4 ranking is the theorem-proving sequence of record (2026-11-07); `THEOREM_PROVING_NEXT.md` is the item catalog it ranks, and the `FSTAR_`, `LEAN_`, `K_FRAMEWORK_` and `ADA_SPARK_` candidates are cited by their ids from here.
 
 **Status: PROPOSED 2026-11-04 — backlog.**

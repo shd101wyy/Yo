@@ -1,5 +1,7 @@
 # A proved core for Yo: end-to-end correctness without proving the compiler
 
+> **Amended 2026-12-19 (maintainer; [`PROOF_KERNEL.md`](PROOF_KERNEL.md)):** V4's "`yo verify` with the pinned Z3 stays the only proof path a Yo author uses" is reversed. The path becomes a kernel for Lean 4's theory written in Yo, and "contracts read as Lean propositions over Core" (P3) is that plan's K4. V2 (Lean 4 holds the specification) gains a second use: the kernel checks Lean's own export.
+
 **Status: DECIDED 2026-11-13 — backlog. Nothing here starts before VALUES_BY_DEFAULT
 closes (v0.2.79).** The maintainer set the goal ("Yo should be fully proven: compiler
 correctness proved end to end") and accepted the four verdicts in §1. This is a
