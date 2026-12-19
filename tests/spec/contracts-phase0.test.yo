@@ -1,7 +1,9 @@
 // Phase 0 of plans/backlog/FORMAL_VERIFICATION.md
 //
 // Covers the contract surface: requires(...), ensures(...),
-// invariant(...), ghost(...), logic(...), lemma(...), old(...).
+// invariant(...), decreases(...), ghost(...), logic(...), lemma(...), old(...).
+// A loop's clauses are arguments of its head
+// (plans/verdicts/VERDICTS-123-loop-clauses-in-the-head.md).
 //
 // In Phase 0, requires/ensures lower to runtime assert(...) (runtime
 // functions) or comptime_assert(...) (comptime functions). invariant,
@@ -13,6 +15,9 @@
 // return `-> (name : T)`. The label is an ordinary binding whose scope is
 // the contract clauses.
 { assert } :: import("std/assert");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
 test("requires/ensures on a satisfying call run without panicking", {
   divide :: (
     fn(x : i32, y : i32, requires(y != i32(0)), ensures(result == (x / y))) -> (result : i32)
@@ -55,22 +60,73 @@ test("where clause may precede requires/ensures in a signature", {
 
 test("invariant referencing loop counters does not corrupt iteration", {
   // The invariant predicate references the loop counters (i, n, acc).
-  // evaluateContractMarker evaluates each predicate and merges envs;
-  // this test confirms that does NOT disturb the loop's iteration
-  // variables — the sum is still correct after 5 iterations. (A
-  // comptime `while(comptime(...))` variant is not expressible: a
-  // comptime loop requires a non-mutating compile-time-known
-  // condition, so it cannot mutate `i`.)
+  // Each predicate is evaluated at the head of the loop; this test confirms
+  // that does NOT disturb the loop's iteration variables — the sum is still
+  // correct after 5 iterations. (A comptime `while(comptime(...))` variant is
+  // not expressible: a comptime loop requires a non-mutating
+  // compile-time-known condition, so it cannot mutate `i`.)
   mut(i) := i32(0);
   mut(acc) := i32(0);
   n := i32(5);
-  while(i < n, {
-    invariant((i >= i32(0)) && (i <= n), acc >= i32(0));
+  while(i < n, invariant((i >= i32(0)) && (i <= n), acc >= i32(0)), {
     i = (i + i32(1));
     acc = (acc + i);
   });
   // 1+2+3+4+5 = 15
   assert(acc == i32(15), "sum 1..5 == 15");
+});
+
+test("a while head takes decreases alone, and invariant with decreases", {
+  n := i32(4);
+  mut(i) := i32(0);
+  while(i < n, decreases(n - i), {
+    i = (i + i32(1));
+  });
+  assert(i == i32(4), "the loop with a measure alone ran to its bound");
+  mut(j) := i32(0);
+  mut(acc) := i32(0);
+  while(j < n, invariant(j <= n, acc >= i32(0)), decreases(n - j), {
+    j = (j + i32(1));
+    acc = (acc + j);
+  });
+  assert(acc == i32(10), "the loop with both clauses summed 1..4");
+});
+
+test("a while head with a step takes its clauses after the step", {
+  n := i32(4);
+  mut(sum) := i32(0);
+  (mut(a) : i32) = i32(0);
+  while(a < n, a = (a + i32(1)), invariant(sum >= i32(0)), {
+    sum = (sum + a);
+  });
+  assert(sum == i32(6), "step + invariant: 0+1+2+3");
+  mut(count) := i32(0);
+  (mut(b) : i32) = i32(0);
+  while(b < n, b = (b + i32(1)), decreases(n - b), {
+    count = (count + i32(1));
+  });
+  assert(count == i32(4), "step + decreases: four turns");
+  mut(evens) := i32(0);
+  (mut(c) : i32) = i32(0);
+  while(c < n, c = (c + i32(1)), invariant(evens >= i32(0), c <= n), decreases(n - c), {
+    // The step still runs on a `continue`.
+    if((c % i32(2)) == i32(1), {
+      continue;
+    });
+    evens = (evens + i32(1));
+  });
+  assert(evens == i32(2), "step + both clauses: 0 and 2");
+});
+
+test("a clause that builds a value emits no code and leaks nothing", {
+  // `label(i)` builds a String at each evaluation; the clause is erased, so
+  // nothing is built and nothing is dropped at run time.
+  label :: (fn(k : i32) -> String)(`#${k}`);
+  mut(i) := i32(0);
+  while(i < i32(3), invariant(label(i).len() >= usize(2)), {
+    i = (i + i32(1));
+  });
+  assert(i == i32(3), "the loop ran");
 });
 
 test("ghost binding evaluates as a no-op", {
@@ -106,19 +162,23 @@ test("old() is a transparent pass-through in Phase 0", {
   assert(snapshot(i32(42)) == i32(42), "old(x) == x in Phase 0");
 });
 
-test("invariant(...) misplaced as non-first loop statement is rejected", {
+test("a clause written as a statement is an error that shows the head form", {
   comptime_expect_error({
-    i := i32(0);
+    mut(i) := i32(0);
     while(i < i32(3), {
-      i = (i + i32(1));
       invariant(i >= i32(0));
+      i = (i + i32(1));
     });
-  }, "invariant");
-});
-
-test("invariant(...) inside cond branch is rejected", {
+  }, "it is written in the loop's head, `while(cond, invariant(...), decreases(...), { ... })`");
   comptime_expect_error({
-    i := i32(0);
+    mut(i) := i32(0);
+    while(i < i32(3), invariant(i >= i32(0)), {
+      decreases(i32(3) - i);
+      i = (i + i32(1));
+    });
+  }, "a loop's measure is written in its head");
+  comptime_expect_error({
+    mut(i) := i32(0);
     while(i < i32(3), {
       cond(
         (i > i32(0)) => invariant(i >= i32(0)),
@@ -126,26 +186,182 @@ test("invariant(...) inside cond branch is rejected", {
       );
       i = (i + i32(1));
     });
-  }, "invariant");
+  }, "is a loop's clause, not a statement");
+  comptime_expect_error({
+    (mut(n) : i32) = i32(0);
+    for(usize(0) .. usize(3), _k => {
+      invariant(n >= i32(0));
+      n = (n + i32(1));
+    });
+  }, "`for(source, invariant(...), x => { ... })`");
+  comptime_expect_error({
+    n := i32(0);
+    invariant(n >= i32(0));
+  }, "is a loop's clause, not a statement");
 });
 
-test("invariant(...) leading a for body is the loop's invariant", {
+test("the error for a statement-form clause names the fix", {
+  comptime_expect_error({
+    mut(i) := i32(0);
+    while(i < i32(3), {
+      invariant(i >= i32(0));
+      i = (i + i32(1));
+    });
+  }, "yo fix <path> --loop-clauses");
+});
+
+test("a while head with its clauses in another order names the right one", {
+  comptime_expect_error({
+    mut(i) := i32(0);
+    while(i < i32(3), decreases(i32(3) - i), invariant(i >= i32(0)), {
+      i = (i + i32(1));
+    });
+  }, "`invariant(...)` before `decreases(...)`");
+  comptime_expect_error({
+    mut(i) := i32(0);
+    while(i < i32(3), invariant(i >= i32(0)), i = (i + i32(1)), {
+      ()
+    });
+  }, "step comes before its clauses");
+});
+
+test("a clause is written at most once in a head", {
+  comptime_expect_error({
+    mut(i) := i32(0);
+    while(i < i32(3), invariant(i >= i32(0)), invariant(i <= i32(3)), {
+      i = (i + i32(1));
+    });
+  }, "`invariant(...)` is written at most once");
+  comptime_expect_error({
+    mut(i) := i32(0);
+    while(i < i32(3), decreases(i32(3) - i), decreases(i32(3) - i), {
+      i = (i + i32(1));
+    });
+  }, "`decreases(...)` is written at most once");
+  comptime_expect_error({
+    (mut(n) : i32) = i32(0);
+    for(usize(0) .. usize(3), invariant(n >= i32(0)), invariant(n <= i32(3)), _k => {
+      n = (n + i32(1));
+    });
+  }, "`invariant(...)` is written at most once");
+});
+
+test("a while head needs a body after its clauses", {
+  comptime_expect_error({
+    mut(i) := i32(0);
+    while(i < i32(3), invariant(i >= i32(0)));
+    i = (i + i32(1));
+  }, "has no body");
+  comptime_expect_error({
+    mut(i) := i32(0);
+    while(i < i32(3), i = (i + i32(1)), i = (i + i32(1)), {
+      ()
+    });
+  }, "one optional step");
+});
+
+test("a for clause is written between the source and the binder", {
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  xs.push(i32(2));
+  xs.push(i32(3));
+  // The read walk over a list.
+  (mut(total) : i32) = i32(0);
+  for(&xs, invariant(total >= i32(0)), x => {
+    total = (total + x.*);
+  });
+  assert(total == i32(6), "the read walk ran every element");
+  // The in-place walk.
+  for(&mut xs, invariant(total >= i32(0)), x => {
+    x.* = (x.* * i32(2));
+  });
+  assert(xs(usize(2)) == i32(6), "the in-place walk wrote every element");
+  // The value form over a range.
   (mut(n) : i32) = i32(0);
-  for(usize(0) .. usize(3), k => {
-    invariant(n >= i32(0));
+  for(usize(0) .. usize(3), invariant(n >= i32(0)), _k => {
     n = (n + i32(1));
   });
   assert(n == i32(3), "the for ran every element");
 });
 
-test("invariant(...) later in a for body is rejected with a hint to lead with it", {
+test("a for clause may name what the binder binds", {
+  // A range: the clause reads `k` before `k =>` binds it.
+  (mut(sum) : usize) = usize(0);
+  for(usize(0) .. usize(4), invariant(sum >= k, (k * usize(2)) >= k), k => {
+    sum = (sum + k);
+  });
+  assert(sum == usize(6), "0+1+2+3");
+  // A read walk: the binder is a reference.
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(4));
+  xs.push(i32(5));
+  (mut(total) : i32) = i32(0);
+  for(&xs, invariant(total >= i32(0), (x.* + i32(1)) > x.*), x => {
+    total = (total + x.*);
+  });
+  assert(total == i32(9), "4+5");
+  // A map walk: both names of the pair.
+  mut(ages) := HashMap(i32, i32).new();
+  _old := ages.insert(i32(1), i32(10));
+  (mut(seen) : i32) = i32(0);
+  for(&ages, invariant(seen >= i32(0), (k.* + v.*) >= k.*), (k, v) => {
+    seen = (seen + v.*);
+  });
+  assert(seen == i32(10), "the one entry");
+});
+
+test("decreases in a for head is an error", {
   comptime_expect_error({
-    (n : i32) = i32(0);
-    for(usize(0) .. usize(3), k => {
+    (mut(n) : i32) = i32(0);
+    for(usize(0) .. usize(3), invariant(n >= i32(0)), decreases(i32(3) - n), _k => {
       n = (n + i32(1));
-      invariant(n >= i32(0));
     });
-  }, "In a 'for(...)' loop it must be the first statement of the body");
+  }, "a `for` owes no measure and takes `invariant(...)` only");
+  comptime_expect_error({
+    (mut(n) : i32) = i32(0);
+    for(usize(0) .. usize(3), n, _k => {
+      n = (n + i32(1));
+    });
+  }, "`for(source, [invariant(...),] x => { ... })`");
+});
+
+test("a for clause that reads a name the binder and an enclosing scope both bind is E0949", {
+  comptime_expect_error({
+    k := usize(7);
+    (mut(n) : usize) = usize(0);
+    for(usize(0) .. usize(3), invariant(n >= k), k => {
+      n = (n + k);
+    });
+  }, "the enclosing scope binds `k` too");
+  // A pair's second name.
+  comptime_expect_error({
+    mut(ages) := HashMap(i32, i32).new();
+    v := i32(0);
+    (mut(seen) : i32) = i32(0);
+    for(&ages, invariant(seen >= v), (k, v) => {
+      seen = (seen + (k.* + v.*));
+    });
+  }, "rename the loop's binder or the outer `v`");
+});
+
+test("a for clause that does not read the shadowed name is not E0949", {
+  // The binder shadows `k`, and the clause reads only `n`: nothing to misread.
+  k := usize(7);
+  (mut(n) : usize) = usize(0);
+  for(usize(0) .. usize(3), invariant(n >= usize(0)), k => {
+    n = (n + k);
+  });
+  assert((n + k) == usize(10), "0+1+2, plus the outer 7");
+  // A member named like the binder, and a name a quantifier binds, are not
+  // reads of the enclosing scope's.
+  len := usize(2);
+  mut(xs) := ArrayList(usize).new();
+  xs.push(usize(1));
+  (mut(m) : usize) = usize(0);
+  for(usize(0) .. len, invariant(xs.len() == usize(1), forall(len : usize, len >= usize(0))), len => {
+    m = (m + len);
+  });
+  assert(m == usize(1), "0+1");
 });
 
 test("duplicate requires(...) clauses in a signature are rejected", {
@@ -178,10 +394,16 @@ test("ensures() with zero arguments in a signature is rejected", {
 
 test("invariant() with zero arguments is rejected", {
   comptime_expect_error({
-    while(true, {
-      invariant();
+    while(true, invariant(), {
+      break;
     });
   }, "zero arguments");
+  comptime_expect_error({
+    mut(i) := i32(0);
+    while(i < i32(3), decreases(), {
+      i = (i + i32(1));
+    });
+  }, "'decreases(...)' with zero arguments");
 });
 
 test("logic(...) and lemma(...) with the wrong arity are rejected", {
@@ -295,12 +517,11 @@ test("invariant(...) inside a comptime-unrolled while loop in a comptime functio
   // invariant is a no-op marker in Phase 0 (no comptime_assert
   // dispatch — only requires/ensures lower); this confirms it parses
   // and the comptime loop still computes correctly with the invariant
-  // as its first statement.
+  // in its head.
   count_down :: (fn(comptime(n) : i32) -> comptime(i32))({
     mut(acc) :: i32(0);
     mut(i) :: n;
-    while(comptime(i > i32(0)), {
-      invariant(i >= i32(0), acc >= i32(0));
+    while(comptime(i > i32(0)), invariant(i >= i32(0), acc >= i32(0)), {
       i = (i - i32(1));
       acc = (acc + i32(1));
     });
@@ -310,10 +531,10 @@ test("invariant(...) inside a comptime-unrolled while loop in a comptime functio
   assert(R == i32(4), "4 comptime iterations");
 });
 
-test("invariant placement rule is enforced in a comptime while loop too", {
+test("a clause written as a statement is an error in a comptime while loop too", {
   comptime_expect_error({
     bad :: (fn(comptime(n) : i32) -> comptime(i32))({
-      i :: n;
+      mut(i) :: n;
       while(comptime(i > i32(0)), {
         i = (i - i32(1));
         invariant(i >= i32(0));
@@ -321,7 +542,7 @@ test("invariant placement rule is enforced in a comptime while loop too", {
       i32(0)
     });
     bad(i32(2))
-  }, "invariant");
+  }, "is a loop's clause, not a statement");
 });
 
 test("ensures(...) on a unit-returning function with a side effect", {
