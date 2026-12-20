@@ -534,7 +534,12 @@ _cfc_entry_facts_refresh :: (fn(bi : usize, ci : usize) -> unit)({
 /// Whether memo entry `ci` of bucket `bi` holds `args` (`_ctfe_args_equal`
 /// per argument). The walks the comparison needs are read from `given` (the
 /// facts of `args`) and from the entry's own facts, each walked once per
-/// type-shape epoch instead of once per comparison. The entry is read in
+/// type-shape epoch instead of once per comparison, and only for an entry the
+/// structure alone lets through: outside YO_DEBUG_CTFE_MEMO_CHECK two type
+/// values are compared once with `pre_s`, which decides nothing, so that
+/// comparison reads no walk and answers from the structure, and an entry it
+/// rejects is refreshed for no fact (the full answer implies the structural
+/// one, so the rejection is the full comparison's own). The entry is read in
 /// place, one argument handle at a time, and no borrow of the memo is held
 /// across a comparison.
 _cfc_entry_matches :: (fn(bi : usize, ci : usize, args : &ArrayList(EvalValue), given : &mut CtfeGivenFacts) -> bool)({
@@ -546,10 +551,21 @@ _cfc_entry_matches :: (fn(bi : usize, ci : usize, args : &ArrayList(EvalValue), 
   while(ami < n, {
     cached_av := match(g_comptime_fn_caches.with({ bi, ci, ami }(xs) => xs(bi).caches(ci).arg_values.get(ami).cloned()), .Some(v) => v, .None => return(false));
     given_av := match(args.get(ami).cloned(), .Some(v) => v, .None => return(false));
-    pre := if(is_type_val(&cached_av) && is_type_val(&given_av), {
+    if(is_type_val(&cached_av) && is_type_val(&given_av), {
+      // The structure first. `pre_s` decides nothing, so the two fact tests of
+      // `_ctfe_args_equal_with` read no walk and its answer is the structure's
+      // own; an entry it rejects (the full answer implies this one) costs no
+      // fact. Under YO_DEBUG_CTFE_MEMO_CHECK the remembered facts are compared
+      // with a fresh walk for every entry, so that mode keeps the one comparison.
+      if(!ctfe_memo_check_enabled(), {
+        pre_s := CtfePre(known : true, marks_differ : false, cached_abstract : false, given_abstract : false);
+        if(!_ctfe_args_equal_with(&cached_av, &given_av, &pre_s), {
+          return(false);
+        });
+      });
       _ctfe_given_facts_refresh(given, args);
       _cfc_entry_facts_refresh(bi, ci);
-      g_comptime_fn_caches.with({ bi, ci, ami, gfs : &given.facts }(xs) => match(
+      pre := g_comptime_fn_caches.with({ bi, ci, ami, gfs : &given.facts }(xs) => match(
         xs(bi).caches(ci).arg_facts.get(ami),
         .Some(cf) => match(
           gfs.get(ami),
@@ -557,10 +573,14 @@ _cfc_entry_matches :: (fn(bi : usize, ci : usize, args : &ArrayList(EvalValue), 
           .None => _ctfe_pre_unknown()
         ),
         .None => _ctfe_pre_unknown()
-      ))
-    }, _ctfe_pre_unknown());
-    if(!_ctfe_args_equal_with(&cached_av, &given_av, &pre), {
-      return(false);
+      ));
+      if(!_ctfe_args_equal_with(&cached_av, &given_av, &pre), {
+        return(false);
+      });
+    }, {
+      if(!_ctfe_args_equal_with(&cached_av, &given_av, &_ctfe_pre_unknown()), {
+        return(false);
+      });
     });
     ami = (ami + usize(1));
   });
@@ -1474,6 +1494,12 @@ evaluate_comptime_fn_call :: (
   );
   // No cache hit.  Push a temporary "in-progress" cache entry to detect
   // recursive calls (they will hit this entry and return the UnknownVal).
+  // The facts this entry is stored with are walked only now: a lookup reads
+  // them for an entry its structure lets through, so a miss that rejected every
+  // entry by structure has not walked this call's arguments yet.
+  if(should_cache, {
+    _ctfe_given_facts_refresh(&mut given_facts, &all_arg_vals);
+  });
   temp_cache := CalledComptimeFnCache(
     func_id : func_id_str.clone(),
     arg_values : all_arg_vals.clone(),
@@ -1675,7 +1701,10 @@ evaluate_comptime_fn_call :: (
   // `Weak` and `ArcWeak` (decision 48 W3/W4) are stamped for the same
   // reason: `is_weak_handle_type` identifies them by this name plus their
   // newtype shape, so the cycle walk does not follow a weak edge.
-  ctfe_box_name := if(!(is_shared_cell_type_name(&ctfe_fn_name) || (ctfe_fn_name == "Arc") || (ctfe_fn_name == "Box") || (ctfe_fn_name == "Weak") || (ctfe_fn_name == "ArcWeak")), String.from(""), {
+  // `UnsafeCell` too: `unsafe_cell_payload_type` identifies the one
+  // interior-mutability primitive by this name plus its newtype shape, so its
+  // instantiation must carry the stamp for the wall and the `&T` ABI rule.
+  ctfe_box_name := if(!(is_shared_cell_type_name(&ctfe_fn_name) || (ctfe_fn_name == "Arc") || (ctfe_fn_name == "Box") || (ctfe_fn_name == "UnsafeCell") || (ctfe_fn_name == "Weak") || (ctfe_fn_name == "ArcWeak")), String.from(""), {
     nm := ctfe_fn_name.clone();
     nm.push_str("(");
     (cni : usize) = usize(0);

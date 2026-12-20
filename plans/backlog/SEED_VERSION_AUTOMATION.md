@@ -120,6 +120,17 @@ ArrayList(T)` (`where(T <: Clone)`, built by cloning through the view), delete `
 `_try_rewrite_range_index_to_slice_copy` (`src/evaluator/calls/function.yo`) so `xs(a .. b)` becomes the `[T]`
 range view, and update the "Range operations COPY" bullet of `docs/en-US/DATA_TYPES.md` (and its zh-CN twin).
 
+## Seed-gated follow-up (2026-12-20): the std cell accessors call `get()` on the cell value (U0 parked)
+
+**Generation A (parked, done in `v0291/cells-u0`):** `Cell._ptr`, `RefCell._slot_ptr`, `Mutex`/`RwLock`
+`_value_ptr` and async `Mutex._value_ptr` spell `self._slot.*.get()` / `self._state.*._value.get()` /
+`self._value.*.get()` instead of `UnsafeCell(T).raw_get(addr_of(...))`, so a cell access evaluates no
+`UnsafeCell(` comptime call. It passes old-stage1 `check ./std` 207/207 and the 13 cell/sync/async test files.
+The v0.2.90 seed rejects `UnsafeCell(T).get` with E0921 at `std/prelude.yo:10879` (seed `check ./std` 198/207).
+
+**Once `SEED_VERSION` is v0.2.92 or later:** respell the five accessors and state each `ensures` as
+`r == self._slot.*.get()`; `raw_get` stays in the prelude.
+
 ## Seed-gated follow-up (2026-12-16): the framer's refills bind the received bytes (COROUTINES C-4)
 
 `std/http/wire.yo` is in the compiler's own build graph (`src/version-cache.yo` → `std/http/client` →

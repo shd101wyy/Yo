@@ -4,7 +4,7 @@
 //! Phase 2b stubs (returning false) are tested to confirm they return false —
 //! so a future implementation landing out of order gets caught.
 { String } :: import("std/string");
-{ some_t_bounds, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, no_discriminants, no_type_lists, no_label_lists, SharedList } :: import("../../src/types/definitions.yo");
+{ t_slot_pointee, some_t_bounds, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, no_discriminants, no_type_lists, no_label_lists, SharedList } :: import("../../src/types/definitions.yo");
 { t_unit, t_bool, t_void, t_i32, t_u8, t_i8, t_u16, t_i16, t_u32, t_u64, t_i64, t_f32, t_f64, t_usize, t_isize, t_comptime_int, t_comptime_float, t_comptime_string, t_ptr, t_array, t_func_simple, t_trait_simple, t_module_simple, t_some_t, t_comptime_list, t_dyn_simple, t_fn_trait_simple, t_future_trait_simple } :: import("../../src/types/creators.yo");
 { is_int_type, is_float_type } :: import("../../src/types/guards.yo");
 { ArrayList } :: import("std/collections/array-list");
@@ -79,8 +79,15 @@
   is_unique_box_type,
   is_counted_handle_type,
   is_atomic_counted_handle_type,
-  can_optimize_as_nullable_pointer
+  can_optimize_as_nullable_pointer,
+  unsafe_cell_payload_type,
+  is_unsafe_cell_type
 } :: import("../../src/types/guards.yo");
+{ type_holds_unsafe_cell } :: import("../../src/types/utils.yo");
+{ ModuleLoadOutcome, mm_preload_prelude, mm_load_file, mm_invalidate_document, resolve_std_path } :: import("../../src/module-manager.yo");
+{ Path } :: import("std/path");
+{ create_dir_all } :: import("std/fs/dir");
+{ write_string } :: import("std/fs/file");
 { box_inner_type, is_pattern_cell_type, _witness_cell_name } :: import("../../src/pattern.yo");
 // Helper constructors for types not exposed by type.yo
 t_cchar :: (fn() -> TypeValue)(Rc.new(TypeValueNode.CChar));
@@ -605,4 +612,105 @@ test("the pattern helpers look through a cell handle (S5, S6)", {
   assert(match(_witness_cell_name(&a), .Some(n) => (n == "Arc"), .None => false), "S6: Arc");
   plain := _one_field_struct("Locked(i32)", "_cell", _cell_of(t_i32(), true), false, false, false, "");
   assert(!is_pattern_cell_type(&plain), "D3: a struct over a cell is not");
+});
+
+// ---------------------------------------------------------------------------
+// `UnsafeCell(T)`: the stamp and the predicates are two files
+// (`comptime-fn.yo` stamps the instantiation's name; `types/guards.yo` and
+// `types/utils.yo` read that name). A missing stamp leaves the guards
+// answering `false` for every real `UnsafeCell(...)` — the wall, the ABI rule
+// and the interior-mutability walk fail open with no compile error
+// (`issues/fixed/2026-11-11-how-the-checker-knows-a-type-is-interior-mutable.md`).
+// This test evaluates real prelude code so the stamp is exercised, not a
+// synthetic shape with the name typed by hand.
+// ---------------------------------------------------------------------------
+_UC_PREDICATE_DOC :: "_U :: UnsafeCell(i32);\n_G :: (fn(generic(T : Type), c : &UnsafeCell(T)) -> unit)(());\n_HoldS :: struct(n : UnsafeCell(i32), tag : i32);\n_HoldE :: enum(A(x : UnsafeCell(i32)), B);\n_HoldA :: Array(UnsafeCell(i32), 2);\n_HoldB :: Box(UnsafeCell(i32));\n_HoldR :: Rc(UnsafeCell(i32));\nexport(_U, _G, _HoldS, _HoldE, _HoldA, _HoldB, _HoldR);\n";
+/// The declared type of an exported field of the loaded module (`_G` is a
+/// function value, whose `Func` type is in the namespace struct's
+/// `field_types`, not in its value).
+_uc_field_type :: (fn(outcome : &ModuleLoadOutcome, name : &String) -> TypeValue)(
+  match(
+    &outcome.module_type,
+    Rc(.Struct({ field_labels : fls, field_types : fts })) => {
+      (mut(found) : Option(TypeValue)) = Option(TypeValue).None;
+      (mut(i) : usize) = usize(0);
+      while((i < fls.len()) && found.is_none(), {
+        if(match(fls.get(i), .Some(l) => (l == name.*), .None => false), {
+          match(
+            fts.get(i),
+            .Some(t) => {
+              found = Option(TypeValue).Some(t);
+            },
+            .None => ()
+          );
+        });
+        i = (i + usize(1));
+      });
+      match(found, .Some(t) => t, .None => panic(`the fixture exported field ${name} is missing`))
+    },
+    _ => panic("the fixture module type is not a namespace struct")
+  )
+);
+_uc_exported_type :: (fn(outcome : &ModuleLoadOutcome, name : &String) -> TypeValue)(
+  match(
+    &outcome.module_value,
+    Rc(.StructVal(_, labels, values)) => {
+      (mut(found) : Option(TypeValue)) = Option(TypeValue).None;
+      (mut(i) : usize) = usize(0);
+      while((i < labels.len()) && found.is_none(), {
+        if(match(labels.get(i), .Some(l) => (l == name.*), .None => false), {
+          match(
+            values.get(i),
+            .Some(Rc(.TypeVal(t))) => {
+              found = Option(TypeValue).Some(Rc.clone(t));
+            },
+            _ => ()
+          );
+        });
+        i = (i + usize(1));
+      });
+      match(found, .Some(t) => t, .None => panic(`the fixture exported type ${name} is missing`))
+    },
+    _ => panic("the fixture loaded no module value")
+  )
+);
+test("UnsafeCell predicates see the stamped instantiation (the stamp and the predicate are two files)", {
+  dir := `/tmp/yo_uc_predicate_fixture`;
+  io.await(create_dir_all(Path.new(dir.as_str()), io)).expect("test io failed");
+  doc_path := `${dir}/uc_predicate.yo`;
+  io.await(write_string(Path.new(doc_path.as_str()), _UC_PREDICATE_DOC, io)).expect("test io failed");
+  std_path := resolve_std_path();
+  _pre := mm_preload_prelude(std_path.clone(), false, io).expect("test io failed");
+  _inv := mm_invalidate_document(doc_path.clone());
+  outcome := mm_load_file(doc_path.clone(), std_path.clone(), false, io).expect("test io failed");
+  assert(outcome.ok, "the fixture loads clean");
+  // 1. The instantiated `UnsafeCell(i32)`: `unsafe_cell_payload_type` reads
+  //    the stamped name `UnsafeCell(i32)` and the newtype's `_value` field.
+  uc_i32 := _uc_exported_type(&outcome, String.from("_U"));
+  payload := match(unsafe_cell_payload_type(&uc_i32), .Some(p) => p, .None => panic("unsafe_cell_payload_type(UnsafeCell(i32)) was None: the instantiation is not stamped"));
+  assert(is_i32_type(&payload), "the payload is i32");
+  assert(is_unsafe_cell_type(&uc_i32), "is_unsafe_cell_type(UnsafeCell(i32)) is true");
+  // 2. A generic body's `UnsafeCell(T)`: `T` is the body's type variable.
+  g_ty := _uc_field_type(&outcome, String.from("_G"));
+  uc_t := match(
+    &g_ty,
+    Rc(.Func({ param_types : pts })) => match(pts.get(usize(0)), .Some(slot) => t_slot_pointee(&slot), .None => panic("the generic body has no parameter")),
+    _ => panic("_G's registered type is not a Func")
+  );
+  assert(is_unsafe_cell_type(&uc_t), "is_unsafe_cell_type(UnsafeCell(T)) is true in a generic body");
+  assert(match(unsafe_cell_payload_type(&uc_t), .Some(p) => is_some_type(&p), .None => false), "the payload is the type variable T");
+  // 3. `type_holds_unsafe_cell` walks a user struct's field, an enum variant
+  //    payload and an array element; a Box's payload only when not
+  //    `inline_only`, and a counted handle's payload never.
+  hold_s := _uc_exported_type(&outcome, String.from("_HoldS"));
+  hold_e := _uc_exported_type(&outcome, String.from("_HoldE"));
+  hold_a := _uc_exported_type(&outcome, String.from("_HoldA"));
+  hold_b := _uc_exported_type(&outcome, String.from("_HoldB"));
+  hold_r := _uc_exported_type(&outcome, String.from("_HoldR"));
+  assert(type_holds_unsafe_cell(&hold_s, false) && type_holds_unsafe_cell(&hold_s, true), "a user struct holds one inline");
+  assert(type_holds_unsafe_cell(&hold_e, false) && type_holds_unsafe_cell(&hold_e, true), "an enum variant payload holds one");
+  assert(type_holds_unsafe_cell(&hold_a, false) && type_holds_unsafe_cell(&hold_a, true), "an array element holds one");
+  assert(!type_holds_unsafe_cell(&hold_b, true), "Box(UnsafeCell(i32)) is not inline (inline_only)");
+  assert(type_holds_unsafe_cell(&hold_b, false), "Box(UnsafeCell(i32)) holds one behind the box");
+  assert(!type_holds_unsafe_cell(&hold_r, false), "Rc(UnsafeCell(i32)) is a counted handle, not walked");
 });

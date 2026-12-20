@@ -1978,7 +1978,11 @@ check_if_function_parameter_matches_argument :: (
     /// `param_type` is the `&T` slot itself, filled by an evaluated reference
     /// value (VERDICTS-75 row (b), the caller's `p_slot_value`): the parameter
     /// still binds as the `&T` reference binding it declares, over `T`.
-    (param_slot_value : bool) ?= false
+    (param_slot_value : bool) ?= false,
+    /// The parameter's declared slot is a shared borrow (`&T`): a `&T` whose
+    /// specialized pointee holds an `UnsafeCell` inline is pointer-passed
+    /// (`fn_param_is_ptr_borrow`).
+    (param_is_shared_borrow : bool) ?= false
   ) -> Result(CheckParamResult, AnyError)
 )({
   // Step 1: labels are readability-only (see `strip_argument_label`).
@@ -2481,8 +2485,8 @@ ${ast_expr_to_string(&actual_arg)}`
   // does (`is_static_view_slot`).
   bound_param_opt := match(
     &param_view_slot,
-    .Some(pvs) => if(is_ct_only, bind_parameter(&callee_env_r, param_label, &bind_pt, &arg_value, is_ct_only, param_is_ref, param_is_owning, &param_tok, param_is_ptr_borrow), bind_parameter(&callee_env_r, param_label, &pvs.*, &arg_value, false, false, true, &param_tok, false)),
-    .None => bind_parameter(&callee_env_r, param_label, &bind_pt, &arg_value, is_ct_only, param_is_ref, param_is_owning, &param_tok, param_is_ptr_borrow)
+    .Some(pvs) => if(is_ct_only, bind_parameter(&callee_env_r, param_label, &bind_pt, &arg_value, is_ct_only, param_is_ref, param_is_owning, &param_tok, param_is_ptr_borrow, param_is_shared_borrow), bind_parameter(&callee_env_r, param_label, &pvs.*, &arg_value, false, false, true, &param_tok, false)),
+    .None => bind_parameter(&callee_env_r, param_label, &bind_pt, &arg_value, is_ct_only, param_is_ref, param_is_owning, &param_tok, param_is_ptr_borrow, param_is_shared_borrow)
   );
   bound_param_opt;
   .Ok(
@@ -9100,7 +9104,10 @@ try_to_call_function_with_arguments :: (
                   Option(EvalValue).None,
                   false,
                   false,
-                  match(pt.get(pi), .Some(pvs) => if(is_static_view_slot(&pvs), Option(TypeValue).Some(pvs), Option(TypeValue).None), .None => Option(TypeValue).None)
+                  match(pt.get(pi), .Some(pvs) => if(is_static_view_slot(&pvs), Option(TypeValue).Some(pvs), Option(TypeValue).None), .None => Option(TypeValue).None),
+                  "",
+                  false,
+                  match(pt.get(pi), .Some(pvs) => (t_slot_is_borrow(&pvs) && !t_slot_is_mut_ref(&pvs)), .None => false)
                 )
               );
               callee_env_m = Rc.clone(dpr.callee_env);
@@ -9199,7 +9206,8 @@ try_to_call_function_with_arguments :: (
             // task's handle, or a borrowing one, "cannot be boxed" (the AFA-4c
             // ruling's D2), not "moved into a by-value parameter".
             if(is_box_future_new_call(expr), "boxed", ""),
-            p_slot_value
+            p_slot_value,
+            match(pt.get(pi), .Some(pvs) => (t_slot_is_borrow(&pvs) && !t_slot_is_mut_ref(&pvs)), .None => false)
           )
         );
         try(
