@@ -26,7 +26,7 @@
 { type_implements_future } :: import("../../evaluator/trait-checking.yo");
 { debug_knob } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
-{ expr_info_early_return_only_deferred_drop_expressions, scope_variables, is_fnonce_capture_drop, is_fnonce_post_call_release } :: import("../../expr-info.yo");
+{ ExprInfo, expr_info_early_return_only_deferred_drop_expressions, scope_variables, is_fnonce_capture_drop, is_fnonce_post_call_release } :: import("../../expr-info.yo");
 { is_temp_variable_name } :: import("../../utils.yo");
 { get_type_trait_methods_by_name } :: import("../../evaluator/values/type-trait-methods.yo");
 { take_short_circuit_handled, FunctionGenerationContext, sm_owns_fnonce_captures } :: import("../functions/context.yo");
@@ -642,7 +642,12 @@ generate_deferred_drop_expressions :: (
   ) -> unit
 )(
   match(
-    context.base.get_expr_info(expr),
+    cond(
+      // A held carrier (`FunctionGenerationContext.held_drop_carriers`)
+      // keeps its drops until its owner flushes it.
+      context.held_drop_carriers.contains(ast_expr_id(expr)) => Option(ExprInfo).None,
+      true => context.base.get_expr_info(expr)
+    ),
     .Some(ei) => match(
       &ei.deferred_drop_expressions(),
       .Some(drops) => {

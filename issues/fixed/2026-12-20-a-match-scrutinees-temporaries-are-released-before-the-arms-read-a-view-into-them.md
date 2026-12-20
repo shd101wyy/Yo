@@ -53,25 +53,32 @@ yo_id_4683…(&(_file____home_temp_158…));
 
 ## Root cause
 
-`_generate_match_expression_body` (`src/codegen/exprs/match.yo`) materializes a non-atom subject into its
-own temp and then, when the arms read only that temp (`subject_is_own_temp`), flushes the subject's frame
-drops at once — the temporaries the subject expression made (the issue
-`issues/fixed/2026-10-25-a-match-scrutinee-that-reads-a-field-of-a-call-result-never-releases-the-result.md`
-added the flush). The reasoning was "nothing reads those temporaries any more". That holds for a subject that
-owns its value, and fails for a subject whose value carries an origin: an `Option(&T)` or a pair of `&str`
-views points INTO those temporaries, and the arms read through it. The borrow checker accepts the program
-(Rust keeps a scrutinee's temporaries to the end of the `match`, and so does Yo's evaluator); only the C
-release came early.
+A non-place subject is a one-expression block in the evaluator: the temporaries it makes (the `String` of
+`String.from("x=42")`, the list `mk()` returns) ride the subject node's deferred drops. Two codegen points
+flushed them before the arms ran, both on the reasoning that "nothing reads those temporaries any more":
+
+- the call emitter's post-call flush (`generate_call_deferred_drops` in `src/codegen/exprs/other-fn-call.yo`),
+  because the subject node IS the call node, so its drops are the call's own;
+- `_generate_match_expression_body` (`src/codegen/exprs/match.yo`), which flushes them once it has
+  materialized the subject into its own temp (`subject_is_own_temp`; added by
+  `issues/fixed/2026-10-25-a-match-scrutinee-that-reads-a-field-of-a-call-result-never-releases-the-result.md`).
+
+That reasoning holds for a subject that owns its value, and fails for a subject whose value carries an
+origin: an `Option(&T)` or a pair of `&str` views points INTO those temporaries, and the arms read through
+it. The borrow checker accepts the program (Rust keeps a scrutinee's temporaries to the end of the `match`,
+and so does Yo's evaluator); only the C release came early.
 
 ## Fix
 
-The early flush now also requires that the subject's type carries no origin
-(`subject_is_own_temp && !type_carries_origin(&match_value_type)`). A subject that may point into its
-temporaries keeps them pending in `generate_match_expression`, which already releases them on every exit
-edge of an arm and flushes them after the construct — the path every non-temp subject takes.
+`FunctionGenerationContext` gained `held_drop_carriers`: a node-list flush
+(`generate_deferred_drop_expressions` in `src/codegen/exprs/drop-dup.yo`, which the post-call flush calls)
+of a held carrier emits nothing. `_generate_match_expression_body` holds the subject node while it renders
+the subject when the subject's type carries an origin (`type_carries_origin`), and skips its own early flush
+for such a subject. The drops stay pending in `generate_match_expression`, which already releases them on
+every exit edge of an arm and flushes them after the construct — the path every non-temp subject takes.
 
 Test: `tests/match-structs.test.yo`, "a view into a scrutinee's temporary outlives the arms that read it"
-(a `Drop` counter read inside the arm, an `Option(&i32)` and an `Option(&str)` into a temporary, and
-`split_once` over a temporary `String`). Before the fix it fails at its first assertion ("the temporary is
-alive while the arm reads it", exit code 6); after, it passes. `tests/regex/regex.test.yo`'s
-`split_once` row passes again.
+(a `Drop` counter read inside the arm, an `Option(&i32)` and an `Option(&str)` into a temporary, an arm that
+returns through the view, and `split_once` over a temporary `String`). Before the fix it fails at its first
+assertion ("the temporary is alive while the arm reads it", exit code 6); after, it passes.
+`tests/regex/regex.test.yo`'s `split_once` row passes again.

@@ -362,6 +362,16 @@ test("a scrutinee's call result is released when an arm returns, breaks or conti
 // (issues/fixed/2026-12-20-a-match-scrutinees-temporaries-are-released-before-the-arms-read-a-view-into-them.md).
 _scr_tok_n :: (fn(t : &_ScrTok) -> Option(&(i32, t)))(.Some(&t.n));
 _scr_tok_s :: (fn(t : &_ScrTok) -> Option(&(str, t)))(.Some(t.s.as_str()));
+_scr_view_return :: (fn() -> i32)({
+  match(
+    _scr_tok_n(&_scr_tok(i32(4))),
+    .Some(r) => {
+      return(r.* + i32(1));
+    },
+    .None => ()
+  );
+  i32(0)
+});
 test("a view into a scrutinee's temporary outlives the arms that read it", {
   before := g_scr_tok_drops;
   n := match(
@@ -384,6 +394,8 @@ test("a view into a scrutinee's temporary outlives the arms that read it", {
   );
   assert(len == usize(7), "the view's length");
   assert(g_scr_tok_drops == (before + i32(2)), "released once, after the match");
+  assert(_scr_view_return() == i32(5), "the returning arm read the temporary's field");
+  assert(g_scr_tok_drops == (before + i32(3)), "released once when the arm returns");
   match(
     String.from("x=42").split_once("4"),
     .Some(p) => {
