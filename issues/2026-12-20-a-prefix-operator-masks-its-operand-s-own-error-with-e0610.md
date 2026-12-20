@@ -66,3 +66,12 @@ A binary operator evaluates its operands before its candidates are trialed, so t
 ## Fix shape
 
 When every candidate failed and the trials hold one operand error that is not about matching a candidate, raise that error instead of E0610 — the rule `_moved_operand_trial_error` already applies to E0901, widened to the operand's own evaluator errors. A regression test belongs with it: `!one(i32(1), i32(2))` reports E0603 at the call, and `!ctr(x)` in a clause reports E0928.
+
+## Related
+
+Two open docs hold the same root cause with other operand errors; one dispatcher fix closes all three, and the older one's severity (S2) is the defect's:
+
+- `issues/2026-12-19-an-ordered-global-read-under-a-unary-not-is-e0610-not-e0906.md` — the operand error is an `E0906` forward reference through a lazily forced callee.
+- `issues/2026-11-03-an-error-in-a-lazily-forced-callee-under-a-unary-not-is-reported-as-e0610-at-the-caller.md` — an `E0914` two calls down.
+
+This doc adds what neither shows: the operand's error needs no lazy forcing (a plain `E0603` at the operand's own call, an `E0928` where a clause calls a contracted function), so the selector must tell "the argument expression failed to evaluate" from "the argument does not fit this candidate" in general, not by a list of forced-definition codes.
