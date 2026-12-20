@@ -1,0 +1,19 @@
+// N0 corpus row `store-widen-cell` (plans/backlog/REFERENCES_AND_ORIGINS.md §8 N0;
+// manifest tests/origins/corpus.tsv): a widening through a lent `&Cell(Option(&(T, p)))`, std's inline
+// `Cell` (O3-3; K1: an origin under an `UnsafeCell` is invariant).
+// Expected: rejected: `r` is fixed to `x` through the cell's payload.
+{ Cell } :: import("std/sync/cell");
+_store_cell :: (fn(generic(r : Origin), c : &Cell(Option(&(i32, r))), v : &(i32, r)) -> unit)({
+  c.set(.Some(v));
+});
+main :: (fn() -> unit)({
+  x := i32(1);
+  cell := Cell(Option(&(i32, x))).new(.Some(&x));
+  {
+    y := i32(2);
+    _store_cell(&cell, &y);
+  };
+  _ := cell.get().is_some();
+  ()
+});
+export(main);

@@ -140,6 +140,12 @@ request: "does it fit, and how long").** *Judgment* marks an estimate.
   (`issues/fixed/2026-11-11-how-the-checker-knows-a-type-is-interior-mutable.md`),
   and that new question. `reset`'s exclusivity is body-independent only
   from rule G (v0.2.79).
+  **K1 (v0.2.91, N2d's cell half):** a reference under an `UnsafeCell`
+  (std's inline `Cell(T)`, a user cell) is invariant, not walled, so a node
+  link `Cell(Option(&(Node(p), p)))` is accepted; the cycle gate's K1 half
+  is `tests/origins/unsound/k1-cycle-pos.yo` and `k1-cycle-reset-pos.yo` (a
+  stand-in bump arena with `&(T, self)` results; the `&mut(T, self)` form
+  waits for L).
 - **Two things are called an arena** (§0 item 3): `ArenaAllocator`, whose
   misuse is a panic, and the origin `Arena`, whose misuse is a compile
   error. *Judgment:* settle the two names so that the difference is in

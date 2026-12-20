@@ -726,17 +726,38 @@ export(main);
 Some positions accept no reference, and a value that holds one there is
 rejected:
 
-- an element of a collection or the payload of a cell: `ArrayList(&T)`,
-  `RefCell(&T)`, `Box(&T)` and an `Rc`/`Arc` payload are E0909;
+- an element of a collection or the payload of a counted handle:
+  `ArrayList(&T)`, `Box(&T)` and an `Rc`/`Arc` payload are E0909;
 - a module-level binding and an `extern` signature (E0909);
 - a value moved to another thread: a reference is never `Send`, so a
   `Thread.spawn` closure that captures one is E0909.
 
+A cell is not such a position: an origin under an `UnsafeCell` (in `Cell`,
+`RefCell`, a lock, or a type of your own) is invariant, as one under a `&mut`
+pointee is. A `&` lend of the cell fixes the origin its type spells, so a
+store from outside it is E0923; an elided origin (`Cell(Option(&i32))`) makes
+the cell's owner hold every place a store joins, so a use after one of them
+died is E0911; a returned cell must spell the origin it holds (E0923):
+
+```yo ignore
+{ Cell } :: import("std/sync/cell");
+_put :: (fn(generic(r : Origin), c : &Cell(Option(&(i32, r))), v : &(i32, r)) -> unit)(c.set(.Some(v)));
+main :: (fn() -> unit)({
+  x := Box.new(i32(1));
+  c := Cell(Option(&(i32, x))).new(.Some(&x.*));
+  {
+    y := Box.new(i32(2));
+    _put(&c, &y.*); // E0923: `r` is fixed to `x` by `&c`, and `&y.*` is outside it
+  };
+  _ := c.get();
+});
+```
+
 A raw pointer (`*T`, `?*T`) is not a reference: its value carries no origin
 and borrows nothing, so a struct holding one is not a holder and may live in
 an `Rc`. The origin of a nominal is the origins of its type arguments —
-`ArrayList(&T)`, `Box(&T)`, `RefCell(&T)` and `UnsafeCell(&T)` stay E0909
-above — never a walk through a raw pointee ([MEMORY_SAFETY.md](./MEMORY_SAFETY.md#unsafe-the-per-op-audit-marker)).
+`ArrayList(&T)` and `Box(&T)` stay E0909 above — never a walk through a raw
+pointee ([MEMORY_SAFETY.md](./MEMORY_SAFETY.md#unsafe-the-per-op-audit-marker)).
 
 ## Element access and iteration
 

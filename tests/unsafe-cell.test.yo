@@ -249,6 +249,42 @@ test("the std cells built on UnsafeCell keep their behaviour", {
   assert(log.*.with(n => n.*) == i32(1), "RefCell");
   assert(RefCell(i32).new(i32(3)).into_inner() == i32(3), "RefCell.into_inner");
 });
+// std's `Cell(T)` is a newtype over an inline `UnsafeCell(T)` (K1): a
+// `&Cell(T)` is pointer-passed, so a write through a lend reaches the
+// caller's cell, and a reference in its payload is invariant.
+test("an inline Cell over a spelled reference: get, set, replace, take, into_inner", {
+  x := i32(1);
+  y := i32(2);
+  c := Cell(Option(&(i32, (x, y)))).new(.Some(&x));
+  assert(match(c.get(), .Some(r) => (r.* == i32(1)), .None => false), "get reads the stored reference");
+  c.set(.Some(&y));
+  assert(match(c.get(), .Some(r) => (r.* == i32(2)), .None => false), "set stores another reference within the origin");
+  old_ := c.replace(.Some(&x));
+  assert(match(old_, .Some(r) => (r.* == i32(2)), .None => false), "replace returns the old reference");
+  taken := c.take();
+  assert(match(taken, .Some(r) => (r.* == i32(1)), .None => false), "take returns the stored reference");
+  assert(c.get().is_none(), "take leaves the default");
+  c.set(.Some(&y));
+  assert(match(c.into_inner(), .Some(r) => (r.* == i32(2)), .None => false), "into_inner returns the value");
+});
+test("a Cell over a &mut is rejected: the payload must be Copy", {
+  comptime_expect_error(Cell(&mut i32), "Copy");
+});
+impl(
+  Cell(i32),
+  _UcBump(
+    bump : (fn(self : &Self) -> unit)({
+      self.set(self.get() + i32(1));
+    }),
+    count : (fn(self : &Self) -> i32)(self.get())
+  )
+);
+test("a generic &T at T := Cell(i32) writes the caller's cell", {
+  c := Cell(i32).new(i32(0));
+  _uc_bump_generic(&c);
+  _uc_type_var_bump(&c);
+  assert(c.get() == i32(3), "every bump through the generic &T reached the caller's Cell");
+});
 
 // Shape (b): the specialized callee's `&U` parameter is reached through an
 // `Impl(Fn(s : &U) -> i32)` value after the specialization resolves `U`. The

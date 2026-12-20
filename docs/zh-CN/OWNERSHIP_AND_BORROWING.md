@@ -618,11 +618,27 @@ export(main);
 
 有些位置不接受引用，持有引用的值出现在那里会被拒绝：
 
-- 集合的元素或单元的载荷：`ArrayList(&T)`、`RefCell(&T)`、`Box(&T)` 以及 `Rc`/`Arc` 的载荷都是 E0909；
+- 集合的元素或计数句柄的载荷：`ArrayList(&T)`、`Box(&T)` 以及 `Rc`/`Arc` 的载荷都是 E0909；
 - 模块级绑定与 `extern` 签名（E0909）；
 - 移动到另一个线程的值：引用永远不是 `Send`，因此捕获了引用的 `Thread.spawn` 闭包是 E0909。
 
-原始指针（`*T`、`?*T`）不是引用：它的值不携带来源，也不借用任何位置，因此持有它的 struct 不是持有者，可以放进 `Rc`。名义类型的来源是其类型实参的来源——上面的 `ArrayList(&T)`、`Box(&T)`、`RefCell(&T)` 和 `UnsafeCell(&T)` 仍是 E0909——而不是穿过原始指针所指类型的遍历（见 [MEMORY_SAFETY.md](./MEMORY_SAFETY.md#unsafe逐操作审计标记)）。
+单元不是这样的位置：`UnsafeCell` 之下的来源（在 `Cell`、`RefCell`、锁或你自己的类型中）是不变的，和 `&mut` 被指向者之下的来源一样。对单元做 `&` 出借会固定其类型写出的来源，因此从该来源之外存入是 E0923；来源省略时（`Cell(Option(&i32))`），单元的所有者持有一次存储所并入的每个位置，其中某个位置死亡之后再使用是 E0911；返回的单元必须写出它持有的来源（E0923）：
+
+```yo ignore
+{ Cell } :: import("std/sync/cell");
+_put :: (fn(generic(r : Origin), c : &Cell(Option(&(i32, r))), v : &(i32, r)) -> unit)(c.set(.Some(v)));
+main :: (fn() -> unit)({
+  x := Box.new(i32(1));
+  c := Cell(Option(&(i32, x))).new(.Some(&x.*));
+  {
+    y := Box.new(i32(2));
+    _put(&c, &y.*); // E0923：`&c` 把 `r` 固定为 `x`，而 `&y.*` 在它之外
+  };
+  _ := c.get();
+});
+```
+
+原始指针（`*T`、`?*T`）不是引用：它的值不携带来源，也不借用任何位置，因此持有它的 struct 不是持有者，可以放进 `Rc`。名义类型的来源是其类型实参的来源——上面的 `ArrayList(&T)` 和 `Box(&T)` 仍是 E0909——而不是穿过原始指针所指类型的遍历（见 [MEMORY_SAFETY.md](./MEMORY_SAFETY.md#unsafe逐操作审计标记)）。
 
 ## 元素访问与迭代
 
