@@ -396,3 +396,38 @@ test("BigNat parse: FromStr is decimal", {
   assert(match(s.parse(BigNat), .Ok(v) => (v == _pow2(u32(128))), .Err(_) => false), "String.parse");
   assert(match("ff".parse(BigNat), .Ok(_) => false, .Err(e) => match(e, .InvalidDigit => true, _ => false)), "hex digits are not decimal");
 });
+test("BigNat try_into: each integer in range and one past its bound", {
+  assert(match(_n(u64(255)).try_into(u8), .Ok(v) => (v == u8(255)), _ => false), "u8 255");
+  assert(match(_n(u64(256)).try_into(u8), .Err(.OutOfRange) => true, _ => false), "u8 256");
+  assert(match(_n(u64(65535)).try_into(u16), .Ok(v) => (v == u16(65535)), _ => false), "u16 MAX");
+  assert(match(_n(u64(65536)).try_into(u16), .Err(.OutOfRange) => true, _ => false), "u16 MAX + 1");
+  assert(match(_n(u64(4294967295)).try_into(u32), .Ok(v) => (v == u32.MAX), _ => false), "u32 MAX");
+  assert(match(_n(u64(4294967296)).try_into(u32), .Err(.OutOfRange) => true, _ => false), "u32 MAX + 1");
+  assert(match(_n(u64.MAX).try_into(u64), .Ok(v) => (v == u64.MAX), _ => false), "u64 MAX");
+  assert(match(_pow2(u32(64)).try_into(u64), .Err(.OutOfRange) => true, _ => false), "u64 MAX + 1");
+  assert(match(_n(u64(127)).try_into(i8), .Ok(v) => (v == i8(127)), _ => false), "i8 MAX");
+  assert(match(_n(u64(128)).try_into(i8), .Err(.OutOfRange) => true, _ => false), "i8 MAX + 1");
+  assert(match(_n(u64(32767)).try_into(i16), .Ok(v) => (v == i16.MAX), _ => false), "i16 MAX");
+  assert(match(_n(u64(32768)).try_into(i16), .Err(.OutOfRange) => true, _ => false), "i16 MAX + 1");
+  assert(match(_n(u64(2147483647)).try_into(i32), .Ok(v) => (v == i32.MAX), _ => false), "i32 MAX");
+  assert(match(_n(u64(2147483648)).try_into(i32), .Err(.OutOfRange) => true, _ => false), "i32 MAX + 1");
+  assert(match(_n(u64(9223372036854775807)).try_into(i64), .Ok(v) => (v == i64.MAX), _ => false), "i64 MAX");
+  assert(match(_n(u64(9223372036854775808)).try_into(i64), .Err(.OutOfRange) => true, _ => false), "i64 MAX + 1");
+  assert(match(_n(u64(12345)).try_into(usize), .Ok(v) => (v == usize(12345)), _ => false), "usize");
+  assert(match(_n(u64(12345)).try_into(isize), .Ok(v) => (v == isize(12345)), _ => false), "isize");
+  assert(match(BigNat.zero().try_into(i8), .Ok(v) => (v == i8(0)), _ => false), "zero into i8");
+});
+test("BigNat T.try_from: the same answers through the integer type", {
+  assert(match(u8.try_from(_n(u64(200))), .Ok(v) => (v == u8(200)), _ => false), "u8");
+  assert(match(u8.try_from(_n(u64(300))), .Err(.OutOfRange) => true, _ => false), "u8 out of range");
+  assert(match(i64.try_from(_pow2(u32(63))), .Err(.OutOfRange) => true, _ => false), "i64 2^63");
+  assert(match(u64.try_from(_pow2(u32(63))), .Ok(v) => (v == u64(9223372036854775808)), _ => false), "u64 2^63");
+  assert(match(u16.try_from(_pow2(u32(200))), .Err(.OutOfRange) => true, _ => false), "a many-limb value");
+  assert(match((u32 <: TryFrom(BigNat)).try_from(_n(u64(7))), .Ok(v) => (v == u32(7)), _ => false), "through the trait");
+  assert(match(i16.try_from(_n(u64(5))), .Ok(v) => (v == i16(5)), _ => false), "i16");
+  assert(match(i32.try_from(_n(u64(5))), .Ok(v) => (v == i32(5)), _ => false), "i32");
+  assert(match(isize.try_from(_n(u64(5))), .Ok(v) => (v == isize(5)), _ => false), "isize");
+  assert(match(usize.try_from(_n(u64(5))), .Ok(v) => (v == usize(5)), _ => false), "usize");
+  assert(match(i8.try_from(_n(u64(5))), .Ok(v) => (v == i8(5)), _ => false), "i8");
+  assert(match(u32.try_from(_n(u64(5))), .Ok(v) => (v == u32(5)), _ => false), "u32");
+});
