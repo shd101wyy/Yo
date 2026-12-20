@@ -329,8 +329,8 @@ export(main);
 
 - A capture list names every capture: `x`, `&y`, `&mut z`,
   `name : expr` (`{ h : Rc.clone(&h) }`); `{}` captures nothing. A bound
-  closure's borrow captures are loans to last use; by-value `Impl(Fn)`/`F`
-  slots take it, other slots E0909.
+  closure's borrows are loans to last use; a by-value `Impl(Fn)`/`F` slot
+  takes it, else E0909.
 - `Fn` reads its captures, `FnMut` writes them (call it through a `mut`
   binding or `&mut`), `FnOnce` moves one out (`Thread.spawn` and `io.async`
   bodies).
