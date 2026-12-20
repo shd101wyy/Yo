@@ -13257,11 +13257,19 @@ _origin_carrying_roots_shallow :: (fn(e : &AstExpr, env : &Environment, ctx : &E
                 },
                 true => match(
                   &vi.ty(),
-                  // A reference argument: the place it lends.
+                  // A reference argument: the place it lends — or, for a
+                  // by-value binding whose value is a reference with a
+                  // recorded held set (a match arm's view,
+                  // `_is_by_value_view_binding`), the places that reference
+                  // points at, never the binding's own slot.
                   Rc(.Reference(_, vr_mut, _)) => match(
-                    local_borrow_place_of(&value_s, env, ctx),
-                    .Some(p) => out.push(OriginRootPlace(place : p, is_mut : vr_mut.*)),
-                    .None => ()
+                    _ref_payload_held_of(&value_s, env),
+                    .Some(vh) => out.extend(vh),
+                    .None => match(
+                      local_borrow_place_of(&value_s, env, ctx),
+                      .Some(p) => out.push(OriginRootPlace(place : p, is_mut : vr_mut.*)),
+                      .None => ()
+                    )
                   ),
                   // A holder passed on: its own frozen places.
                   _ => _holder_roots_into(&value_s, env, ctx, &mut out.*)
