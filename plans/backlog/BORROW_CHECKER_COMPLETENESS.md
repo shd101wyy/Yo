@@ -490,10 +490,16 @@ Filed 2026-11-07 from VERDICTS-30/31; each names its repro under `issues/repros/
   by-value callable or type-variable slot (`Impl(FnOnce(...))`, `Impl(Fn(...))`, `generic(F : Type)`) that carries no
   `Escapable` or `Send` bound: `consume_argument_for_parameter` skips its blanket second-class move rejection for it
   (`_slot_closure_loan_bound_name` names the bound for the message), and the two call sites pass the declared slot. A
-  closure result is judged by the return rule (`reject_second_class_return` returns Ok for `type_holds_closure_loans`,
-  `return_check` enters on it): E0912 for a local root, E0923 for a spelled result outside its origins. `origin_of`'s
-  R-CALL keeps a closure-loan result's capture-record places (`capture_borrow_origin` in the caller's scope), and a
-  by-value capture of a value whose type holds closure loans records its borrow record in the wrapper's capture record
-  (`anonymous-function.yo`, listed and implicit). Rows: `tests/origins/unsound/p4-1-*` (six positive controls under
-  ASan and seven rejections: E0911 ×2, E0912 ×2, E0910, E0909 ×2), `tests/closure-capture-list.test.yo` and
-  `tests/ref-field-borrow.test.yo` flipped where the rule changed.
+  generic type constructor stores such a value in a field declared over a type variable (`IterMap(Self, B, F)`) but not
+  one whose declared field is a closure's bound `Impl` identity (`type_mentions_impl_fn_or_future`). A closure result is
+  judged by the return rule (`reject_second_class_return` returns Ok for `type_holds_closure_loans`, `return_check`
+  enters on it): E0912 for a local root, E0923 for a spelled result outside its origins; a returned closure over a `&T`
+  parameter is judged at the caller's call (`note_second_class_binding` re-roots a callee-scoped record by
+  `origin_of(rhs)`, and R-CALL recurses into by-value closure-loan arguments). `origin_of`'s R-CALL keeps a closure-loan
+  result's capture-record places (`capture_borrow_origin` in the caller's scope), and a by-value capture of a value whose
+  type holds closure loans records its borrow record in the wrapper's capture record (`anonymous-function.yo`, listed and
+  implicit). Holder-root lookup at an atom (`_holder_roots_into` / `_holder_roots_named_into` /
+  `local_borrow_joins_clear`) compares the binding's declaration identity, not name and module, so a caller local named
+  like a callee parameter cannot steal its origin (S1 issue fixed). Rows: `tests/origins/unsound/p4-1-*` (six positive
+  controls under ASan and eight rejections: E0911 ×2, E0912 ×2, E0910, E0909 ×3), `tests/closure-capture-list.test.yo`
+  and `tests/ref-field-borrow.test.yo` flipped where the rule changed.
