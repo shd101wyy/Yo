@@ -60,4 +60,7 @@ with `strict : true` (`_holder_roots_named_into` and `_holder_roots_of_name` gai
 parameter; the lenient name+module match stays for an atom whose binding is no longer in scope — a match arm
 binding whose frame ended). `local_borrow_joins_clear` matches with `_lb_same_decl` too.
 Seed check of `src/evaluator/utils.yo` rc=0. The reproducer is pinned as
-`tests/origins/unsound/p4-1-caller-local-param-name-collision.yo` (`// expect: E0909`).
+`tests/origins/unsound/p4-1-caller-local-param-name-collision.yo`. Since H5 (`295140f179`: a returned closure
+over a `&T` parameter re-roots at the caller's call) the rejection moved to the caller's move: `g` borrows `s`
+through `f`, and `take(s)` is ``error[E0911]: Cannot move `s` here: `g` borrows `s` with `&` and is still live``
+(stage 1 `yo-p41d`), so the row expects E0911. With the origin stolen, `g` holds no loan and the move is accepted.
