@@ -315,27 +315,25 @@ _declared_type_parameter_depth :: (
   fn(
     t : &TypeValue,
     env : &Environment,
-    ensures(
-      {
-        (dtpd_cur : TypeValue) = Rc.clone(t);
-        while(t_slot_is_borrow(&dtpd_cur), {
-          dtpd_cur = t_slot_pointee(&dtpd_cur);
-        });
-        (dtpd_declared : bool) = match(
-          t_refine_inner(&dtpd_cur),
-          Rc(.SomeT(dtpd_id, dtpd_sname, _, _, _, _, _)) => cond(
-            dtpd_sname.is_empty() => false,
-            true => match(
-              get_variables_from_env(env, &dtpd_sname).last().cloned(),
-              .Some(dtpd_bv) => match(dtpd_bv.*.value().get(usize(0)), .Some(Rc(.TypeVal(Rc(.SomeT(dtpd_bid, _, _, _, _, _, _))))) => (dtpd_bid.clone() == dtpd_id), _ => false),
-              .None => false
-            )
-          ),
-          _ => false
-        );
-        match(&r, .Some(_) => dtpd_declared, .None => !dtpd_declared)
-      }
-    )
+    ensures({
+      (dtpd_cur : TypeValue) = Rc.clone(t);
+      while(t_slot_is_borrow(&dtpd_cur), {
+        dtpd_cur = t_slot_pointee(&dtpd_cur);
+      });
+      (dtpd_declared : bool) = match(
+        t_refine_inner(&dtpd_cur),
+        Rc(.SomeT(dtpd_id, dtpd_sname, _, _, _, _, _)) => cond(
+          dtpd_sname.is_empty() => false,
+          true => match(
+            get_variables_from_env(env, &dtpd_sname).last().cloned(),
+            .Some(dtpd_bv) => match(dtpd_bv.*.value().get(usize(0)), .Some(Rc(.TypeVal(Rc(.SomeT(dtpd_bid, _, _, _, _, _, _))))) => (dtpd_bid.clone() == dtpd_id), _ => false),
+            .None => false
+          )
+        ),
+        _ => false
+      );
+      match(&r, .Some(_) => dtpd_declared, .None => !dtpd_declared)
+    })
   ) -> (r : Option(usize))
 )({
   (cur : TypeValue) = Rc.clone(t);
@@ -1484,12 +1482,10 @@ _clone_copies_the_reference :: (
     receiver : &AstExpr,
     receiver_type : &TypeValue,
     env : &Environment,
-    ensures(
-      {
-        (ccr_site : String) = _bound_method_site(method_tok);
-        !r || _is_shared_reference_type(receiver_type) || g_type_parameter_receiver_depths.with({ ccr_key : &ccr_site }(m) => m.get(ccr_key).is_some())
-      }
-    )
+    ensures({
+      (ccr_site : String) = _bound_method_site(method_tok);
+      !r || _is_shared_reference_type(receiver_type) || g_type_parameter_receiver_depths.with({ ccr_key : &ccr_site }(m) => m.get(ccr_key).is_some())
+    })
   ) -> (r : bool)
 )({
   own := _receiver_own_reference_type(callee_id, receiver, receiver_type, env);
