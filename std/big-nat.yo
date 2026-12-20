@@ -48,7 +48,7 @@
 //! `PROOF_KERNEL.K1-bignat-surface` (the name, the two traps, radix 2..=36);
 //! the algorithms behind it are private and may change.
 { ArrayList } :: import("./collections/array-list");
-{ String } :: import("./string");
+{ String, ParseIntError, FromStr } :: import("./string");
 { Display, Debug, Formatter } :: import("./fmt");
 
 /// An unsigned integer of any size. See the module documentation.
@@ -553,6 +553,76 @@ impl(
       __yo_panic("BigNat.to_str_radix: the radix is outside 2..=36");
     });
     self._radix_digits(radix, false)
+  }),
+  /// `limbs * m + a` in place, for a canonical `limbs`: it stays canonical.
+  _mul_add_small : (fn(limbs : &mut ArrayList(u32), m : u32, a : u32, ensures(limbs.len() >= old(limbs.len()))) -> unit)({
+    (mut(carry) : u64) = u64(a);
+    n := limbs.len();
+    (mut(i) : usize) = usize(0);
+    while(i < n, i = (i + usize(1)), {
+      t := ((u64(limbs(i)) * u64(m)) + carry);
+      limbs(i) = u32(t);
+      carry = (t >> u32(32));
+    });
+    if(carry != u64(0), {
+      limbs.push(u32(carry));
+    });
+  }),
+  /// Parse `s` as a natural in `radix` (2..=36): an optional `+`, then one or
+  /// more digits `0-9`, `a-z`, `A-Z` below the radix, and nothing else, as
+  /// `u64.from_str_radix` reads. Leading zeros are accepted. `""` and `"+"`
+  /// are `Empty`; a sign `-`, whitespace, `_`, a `0x` prefix or a digit at or
+  /// above the radix is `InvalidDigit`; a radix outside 2..=36 is
+  /// `InvalidRadix`. A natural never overflows.
+  from_str_radix : (fn(s : &str, radix : u32, ensures(!((s.len() == usize(0)) && r.is_ok()))) -> (r : Result(Self, ParseIntError)))({
+    if((radix < u32(2)) || (radix > u32(36)), {
+      return(.Err(ParseIntError.InvalidRadix));
+    });
+    bytes := s.as_bytes();
+    n := bytes.len();
+    (mut(start) : usize) = usize(0);
+    if((n > usize(0)) && (bytes(usize(0)) == u8(0x2B)), {
+      start = usize(1);
+    });
+    if(start >= n, {
+      return(.Err(ParseIntError.Empty));
+    });
+    (mut(chunk) : u64) = u64(radix);
+    (mut(per) : usize) = usize(1);
+    while((chunk * u64(radix)) <= u64(4294967295), {
+      chunk = (chunk * u64(radix));
+      per = (per + usize(1));
+    });
+    mut(limbs) := ArrayList(u32).with_capacity(((((n - start) / per) + usize(1)) * usize(32)) / usize(31));
+    (mut(val) : u32) = u32(0);
+    (mut(scale) : u32) = u32(1);
+    (mut(count) : usize) = usize(0);
+    (mut(i) : usize) = start;
+    while(i < n, i = (i + usize(1)), {
+      b := bytes(i);
+      d := cond(
+        ((b >= u8(0x30)) && (b <= u8(0x39))) => u32(b - u8(0x30)),
+        ((b >= u8(0x61)) && (b <= u8(0x7A))) => (u32(b - u8(0x61)) + u32(10)),
+        ((b >= u8(0x41)) && (b <= u8(0x5A))) => (u32(b - u8(0x41)) + u32(10)),
+        true => u32(36)
+      );
+      if(d >= radix, {
+        return(.Err(ParseIntError.InvalidDigit));
+      });
+      val = ((val * radix) + d);
+      scale = (scale * radix);
+      count = (count + usize(1));
+      if(count == per, {
+        Self._mul_add_small(&mut limbs, scale, val);
+        val = u32(0);
+        scale = u32(1);
+        count = usize(0);
+      });
+    });
+    if(count > usize(0), {
+      Self._mul_add_small(&mut limbs, scale, val);
+    });
+    .Ok(Self._canon(limbs))
   })
 );
 impl(
@@ -677,6 +747,14 @@ impl(
       digits := self._radix_digits(u32(10), false);
       f.write_str(digits.as_str());
     })
+  )
+);
+/// `s.parse(BigNat)`: `from_str_radix(s, 10)`.
+impl(
+  BigNat,
+  FromStr(
+    Err : ParseIntError,
+    from_str : (fn(s : &str) -> Result(BigNat, ParseIntError))(BigNat.from_str_radix(s, u32(10)))
   )
 );
 /// Zero, as the integers' `Default` is.

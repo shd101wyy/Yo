@@ -6,6 +6,7 @@
 { BigNat } :: import("std/big-nat");
 { HashSet } :: import("std/collections/hash-set");
 { Formatter } :: import("std/fmt");
+{ ParseIntError } :: import("std/string");
 
 _n :: (fn(v : u64) -> BigNat)(BigNat.from(v));
 
@@ -330,4 +331,68 @@ test("BigNat Debug: the decimal digits", {
   mut(f) := Formatter.new();
   f.write_debug(&_pow2(u32(70)));
   assert(f.finish() == `1180591620717411303424`, "2^70");
+});
+
+/// Whether parsing `s` in `radix` fails with exactly `want`.
+_parse_err :: (fn(s : &str, radix : u32, want : ParseIntError) -> bool)(
+  match(
+    BigNat.from_str_radix(s, radix),
+    .Ok(_) => false,
+    .Err(e) => match(
+      (e, want),
+      (.Empty, .Empty) => true,
+      (.InvalidDigit, .InvalidDigit) => true,
+      (.InvalidRadix, .InvalidRadix) => true,
+      _ => false
+    )
+  )
+);
+/// The value of `s` in `radix`, which must parse.
+_parse_ok :: (fn(s : &str, radix : u32) -> BigNat)(
+  match(BigNat.from_str_radix(s, radix), .Ok(v) => v, .Err(_) => __yo_panic("a valid string did not parse"))
+);
+
+test("BigNat from_str_radix: decimal, hex, binary, base 36", {
+  assert(_parse_ok("1267650600228229401496703205376", u32(10)) == _pow2(u32(100)), "2^100 in decimal");
+  assert(_parse_ok("10000000000000000000000000", u32(16)) == _pow2(u32(100)), "2^100 in hex");
+  assert(_parse_ok("FFFFFFFFFFFFFFFF", u32(16)) == _n(u64.MAX), "upper-case hex digits");
+  assert(_parse_ok("ffffffffffffffff", u32(16)) == _n(u64.MAX), "lower-case hex digits");
+  assert(_parse_ok("10000000000000000000000000000000000000101", u32(2)) == _pow2(u32(40)).add(&_n(u64(5))), "binary");
+  assert(_parse_ok("3w5e11264sgsg", u32(36)) == _pow2(u32(64)), "base 36");
+  assert(_parse_ok("1000000000", u32(10)) == _n(u64(1000000000)), "a whole chunk");
+  assert(_parse_ok("7", u32(8)) == _n(u64(7)), "one digit");
+});
+test("BigNat from_str_radix: leading zeros and a plus sign", {
+  assert(_parse_ok("000", u32(10)).is_zero(), "000 is zero");
+  assert(_parse_ok("0", u32(10)).is_zero(), "0 is zero");
+  assert(_parse_ok("+42", u32(10)) == _n(u64(42)), "+42");
+  assert(_parse_ok("00000000000000000000000042", u32(10)) == _n(u64(42)), "many leading zeros");
+  assert(_parse_ok("+0", u32(10)).is_zero(), "+0");
+});
+test("BigNat from_str_radix: empty", {
+  assert(_parse_err("", u32(10), ParseIntError.Empty), "the empty string");
+  assert(_parse_err("+", u32(10), ParseIntError.Empty), "a plus sign alone");
+});
+test("BigNat from_str_radix: invalid digits", {
+  assert(_parse_err("-1", u32(10), ParseIntError.InvalidDigit), "a minus sign");
+  assert(_parse_err(" 1", u32(10), ParseIntError.InvalidDigit), "leading whitespace");
+  assert(_parse_err("1 ", u32(10), ParseIntError.InvalidDigit), "trailing whitespace");
+  assert(_parse_err("1_000", u32(10), ParseIntError.InvalidDigit), "an underscore");
+  assert(_parse_err("0x10", u32(16), ParseIntError.InvalidDigit), "a 0x prefix");
+  assert(_parse_err("12a", u32(10), ParseIntError.InvalidDigit), "a letter in decimal");
+  assert(_parse_err("102", u32(2), ParseIntError.InvalidDigit), "a 2 in binary");
+  assert(_parse_err("z", u32(35), ParseIntError.InvalidDigit), "z in base 35");
+  assert(_parse_err("++1", u32(10), ParseIntError.InvalidDigit), "two plus signs");
+  assert(_parse_err("1.5", u32(10), ParseIntError.InvalidDigit), "a decimal point");
+});
+test("BigNat from_str_radix: an invalid radix", {
+  assert(_parse_err("1", u32(1), ParseIntError.InvalidRadix), "radix 1");
+  assert(_parse_err("1", u32(37), ParseIntError.InvalidRadix), "radix 37");
+  assert(_parse_err("", u32(0), ParseIntError.InvalidRadix), "the radix is checked first");
+});
+test("BigNat parse: FromStr is decimal", {
+  assert(match("18446744073709551616".parse(BigNat), .Ok(v) => (v == _pow2(u32(64))), .Err(_) => false), "str.parse");
+  s := `340282366920938463463374607431768211456`;
+  assert(match(s.parse(BigNat), .Ok(v) => (v == _pow2(u32(128))), .Err(_) => false), "String.parse");
+  assert(match("ff".parse(BigNat), .Ok(_) => false, .Err(e) => match(e, .InvalidDigit => true, _ => false)), "hex digits are not decimal");
 });
