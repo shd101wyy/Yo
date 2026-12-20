@@ -264,6 +264,28 @@ export(main);
   with `drop_in_place(p)`
   ([MEMORY_SAFETY.md](./MEMORY_SAFETY.md#destroying-a-value-in-place-drop_in_place)).
 
+### `TrivialDrop`
+
+`TrivialDrop` is a prelude marker for a value an arena's `reset` or `deinit`
+may forget without running a destructor — the bound an arena's `alloc` requires.
+It is derived from the type's structure (`!type_contains_rc_cell_or_move_only(T)`),
+never implemented by hand (`impl(T, TrivialDrop())` and `impl(T, !TrivialDrop)` are
+errors; `derive` does not generate it). Plain values, raw pointers and references
+are `TrivialDrop`; a `Box`, `Rc`, `Arc`, `String`, `ArrayList`, an enum carrying
+one of those, or any type with a `Drop` impl is not. A closure type not yet
+known — a bare `Impl(...)` existential whose witness is unresolved — is not
+`TrivialDrop`: the answer is `false`, conservatively. A generic function states
+it with `where(T <: TrivialDrop)`, and a call binding `T` to an owning type is
+E0950.
+
+```yo
+arena_alloc :: (fn(generic(T : Type), v : T, where(T <: TrivialDrop)) -> T)(v);
+main :: (fn() -> unit)({
+  _n := arena_alloc(i32(1)); // an i32 owns nothing
+});
+export(main);
+```
+
 ## Functions and parameters
 
 ### Three parameter modes
@@ -1158,6 +1180,7 @@ Run tests under `--sanitize address` when a change leans on the borrow rules.
 | E0924 | a type or binding that names itself as an origin |
 | E0926 | a reference read or written as a whole value without `.*` |
 | E0927 | a local borrow of something that is not a place, such as `&xs(i)` |
+| E0950 | a `where(T <: TrivialDrop)` bound was bound to a type that owns a value a reset must release |
 
 ## Coming from Rust
 
