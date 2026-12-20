@@ -2960,7 +2960,12 @@ is_for_desugar_target :: (fn(e : &AstExpr) -> bool)(
 /// `e` is a loop clause: an `invariant(...)` or a `decreases(...)` call
 /// (VERDICTS-123). A clause is an argument of its loop, between what the
 /// loop runs over and its body.
-is_loop_clause :: (fn(e : &AstExpr) -> bool)(
+is_loop_clause :: (
+  fn(
+    e : &AstExpr,
+    ensures(r == (ast_expr_is_fn_call_of(e, BF_INVARIANT, Option(usize).None) || ast_expr_is_fn_call_of(e, BF_DECREASES, Option(usize).None)))
+  ) -> (r : bool)
+)(
   ast_expr_is_fn_call_of(e, BF_INVARIANT, Option(usize).None) || ast_expr_is_fn_call_of(e, BF_DECREASES, Option(usize).None)
 );
 /// A `while` call's arguments by role:
@@ -2974,8 +2979,25 @@ WHILE_HEAD_SHAPE :: "while(cond, [step,] [invariant(...),] [decreases(...),] { .
 /// The arguments of the `while` call `e` by role, or the first thing wrong
 /// with its head: each clause is written at most once, `invariant` before
 /// `decreases`, after the step and before the body (VERDICTS-123 rulings 1
-/// and 2).
-while_parts :: (fn(e : &AstExpr) -> Result(WhileParts, WhileHeadError))({
+/// and 2). What comes back always has the shape: a head that parses holds a
+/// body that is not a clause, and clauses of their own kinds; a head that
+/// does not comes back with a message.
+while_parts :: (
+  fn(
+    e : &AstExpr,
+    ensures(
+      match(
+        &r,
+        .Err(err) => (err.*.message.len() > usize(0)),
+        .Ok(parts) => (
+          !(ast_expr_is_fn_call_of(&parts.*.body, BF_INVARIANT, Option(usize).None) || ast_expr_is_fn_call_of(&parts.*.body, BF_DECREASES, Option(usize).None))
+          && match(&parts.*.invariant, .None => true, .Some(inv) => ast_expr_is_fn_call_of(inv, BF_INVARIANT, Option(usize).None))
+          && match(&parts.*.decreases, .None => true, .Some(dec) => ast_expr_is_fn_call_of(dec, BF_DECREASES, Option(usize).None))
+        )
+      )
+    )
+  ) -> (r : Result(WhileParts, WhileHeadError))
+)({
   args := _bs_args(e);
   n := args.len();
   if(n < usize(2), {
@@ -3022,8 +3044,18 @@ while_parts :: (fn(e : &AstExpr) -> Result(WhileParts, WhileHeadError))({
 });
 /// The arguments of the `while` call `e` that run, in order: its condition,
 /// its step when it has one, and its body. The clauses are specification:
-/// they emit no code and no liveness of their own.
-while_code_args :: (fn(e : &AstExpr) -> ArrayList(AstExpr))({
+/// they emit no code and no liveness of their own. Nothing but the clauses
+/// is left out: the list is the arguments minus clauses, so the condition
+/// comes first when anything does.
+while_code_args :: (
+  fn(
+    e : &AstExpr,
+    ensures(
+      (r.len() <= _bs_args(e).len())
+      && ((r.len() == usize(0)) || !(ast_expr_is_fn_call_of(&r(0), BF_INVARIANT, Option(usize).None) || ast_expr_is_fn_call_of(&r(0), BF_DECREASES, Option(usize).None)))
+    )
+  ) -> (r : ArrayList(AstExpr))
+)({
   all := _bs_args(e);
   out := ArrayList(AstExpr).new();
   (i : usize) = usize(0);

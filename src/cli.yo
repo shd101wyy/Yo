@@ -1255,7 +1255,9 @@ _LcEdit :: struct(start : usize, end : usize, text : String);
 derive(_LcEdit, Clone);
 /// The token index of the `(` that opens the clause `name(...)` starting at
 /// token `i`, or `_GB_NONE` when token `i` does not start one.
-_lc_clause_open :: (fn(toks : &ArrayList(_GbTok), i : usize, name : &(str, static)) -> usize)(
+_lc_clause_open :: (
+  fn(toks : &ArrayList(_GbTok), i : usize, name : &(str, static), ensures((r == _GB_NONE) || ((r == (i + usize(1))) && (toks(i).text == String.from(name))))) -> (r : usize)
+)(
   cond(
     (((i + usize(1)) < toks.len()) && (toks(i).kind == TokenKind.Identifier) && (toks(i).text == String.from(name)) && (toks(i + usize(1)).kind == TokenKind.LParen) && (toks(i + usize(1)).close != _GB_NONE)) => (i + usize(1)),
     true => _GB_NONE
@@ -1265,7 +1267,9 @@ _lc_clause_open :: (fn(toks : &ArrayList(_GbTok), i : usize, name : &(str, stati
 /// statement's first byte `from` to the byte after it, `to` (past its `;`).
 /// When nothing else is on the statement's lines the whole lines go, so the
 /// body keeps no blank line; a comment after the `;` stays where it is.
-_lc_statement_range :: (fn(src : &String, from : usize, to : usize) -> _LcEdit)({
+_lc_statement_range :: (
+  fn(src : &String, from : usize, to : usize, ensures((r.text.len() == usize(0)) && (r.start <= from) && (r.end >= to))) -> (r : _LcEdit)
+)({
   (line_start : usize) = from;
   while((line_start > usize(0)) && ((src.byte_at(line_start - usize(1)) == u8(32)) || (src.byte_at(line_start - usize(1)) == u8(9))), {
     line_start = (line_start - usize(1));
@@ -1284,16 +1288,22 @@ _lc_statement_range :: (fn(src : &String, from : usize, to : usize) -> _LcEdit)(
 /// Whether the call that closes at token `close` is a whole statement of
 /// the block that closes at `body_close`: its `;` follows, or it is the
 /// block's last expression.
-_lc_ends_statement :: (fn(toks : &ArrayList(_GbTok), close : usize, body_close : usize) -> bool)(
+_lc_ends_statement :: (
+  fn(toks : &ArrayList(_GbTok), close : usize, body_close : usize, ensures(!r || (close < body_close))) -> (r : bool)
+)(
   ((close + usize(1)) <= body_close) && ((toks(close + usize(1)).kind == TokenKind.Semicolon) || ((close + usize(1)) == body_close))
 );
 /// The token after the statement whose call closes at `close`.
-_lc_after_statement :: (fn(toks : &ArrayList(_GbTok), close : usize) -> usize)(
+_lc_after_statement :: (
+  fn(toks : &ArrayList(_GbTok), close : usize, ensures((r == (close + usize(1))) || (r == (close + usize(2))))) -> (r : usize)
+)(
   if(toks(close + usize(1)).kind == TokenKind.Semicolon, close + usize(2), close + usize(1))
 );
 /// The byte after the statement whose call closes at `close`: past its `;`
 /// when it has one.
-_lc_statement_end :: (fn(toks : &ArrayList(_GbTok), close : usize) -> usize)(
+_lc_statement_end :: (
+  fn(toks : &ArrayList(_GbTok), close : usize, ensures(r > toks(close).start)) -> (r : usize)
+)(
   if(toks(close + usize(1)).kind == TokenKind.Semicolon, toks(close + usize(1)).start + usize(1), toks(close).start + usize(1))
 );
 /// The edits that move the clauses leading the body of the loop whose head
@@ -1302,7 +1312,21 @@ _lc_statement_end :: (fn(toks : &ArrayList(_GbTok), close : usize) -> usize)(
 /// `site` is `file:` for the notes. A clause the fix leaves (a `decreases`
 /// in a `for`, a head that already has a clause) is reported in `left`.
 _lc_loop_edits :: (
-  fn(src : &String, toks : &ArrayList(_GbTok), open : usize, site : &String, edits : &mut ArrayList(_LcEdit), notes : &mut ArrayList(String), left : &mut ArrayList(String)) -> unit
+  fn(
+    src : &String,
+    toks : &ArrayList(_GbTok),
+    open : usize,
+    site : &String,
+    edits : &mut ArrayList(_LcEdit),
+    notes : &mut ArrayList(String),
+    left : &mut ArrayList(String),
+    ensures(
+      (edits.len() >= old(edits.len()))
+      && (notes.len() >= old(notes.len()))
+      && (left.len() >= old(left.len()))
+      && ((notes.len() == old(notes.len())) || (edits.len() > old(edits.len())))
+    )
+  ) -> unit
 )({
   close := toks(open).close;
   is_for := (toks(open - usize(1)).text == "for");
@@ -1399,7 +1423,9 @@ _lc_loop_edits :: (
   });
 });
 /// `src` with `edits` applied; they do not overlap.
-_lc_apply :: (fn(src : &String, edits : &mut ArrayList(_LcEdit)) -> String)({
+_lc_apply :: (
+  fn(src : &String, edits : &mut ArrayList(_LcEdit), ensures((edits.len() > usize(0)) || (r == src.*))) -> (r : String)
+)({
   edits.sort_by(&mut ((x, y) => x.start.cmp(&y.start)));
   out := String.new();
   (cur : usize) = usize(0);

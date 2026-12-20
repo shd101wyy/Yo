@@ -9,6 +9,7 @@
   ast_expr_token,
   ast_expr_id,
   ast_expr_to_string,
+  ast_expr_text,
   ast_expr_is_atom_of,
   ast_expr_is_fn_call_of,
   make_err_expr,
@@ -103,7 +104,9 @@ max_comptime_loop_iterations :: (fn() -> usize)(
 /// and what decision 42's rewrite makes of the borrowed forms). The pattern is
 /// irrefutable, so every identifier in it binds; a variant's name (`.Name`)
 /// and a field's label (`label : pattern`) do not.
-_for_binder_names :: (fn(p : &AstExpr, out : &mut ArrayList(String)) -> unit)(
+_for_binder_names :: (
+  fn(p : &AstExpr, out : &mut ArrayList(String), ensures(out.len() >= old(out.len()))) -> unit
+)(
   match(
     p,
     Rc(.Atom(_, tok)) => {
@@ -125,7 +128,9 @@ _for_binder_names :: (fn(p : &AstExpr, out : &mut ArrayList(String)) -> unit)(
 );
 /// The names the parameter list `params` of a closure written inside a clause
 /// binds: `j`, `(j : usize)`, `(a, b)`.
-_closure_param_names :: (fn(params : &AstExpr, out : &mut ArrayList(String)) -> unit)(
+_closure_param_names :: (
+  fn(params : &AstExpr, out : &mut ArrayList(String), ensures(out.len() >= old(out.len()))) -> unit
+)(
   match(
     params,
     Rc(.Atom(_, tok)) => {
@@ -147,7 +152,13 @@ _closure_param_names :: (fn(params : &AstExpr, out : &mut ArrayList(String)) -> 
 /// `e`. A member's name (`a.name`), a variant's (`.name`), an argument's
 /// label (`f(name : v)`) and a name a closure or a quantifier inside `e`
 /// binds are not reads of it.
-_first_read_of :: (fn(e : &AstExpr, names : &ArrayList(String)) -> Option(AstExpr))(
+_first_read_of :: (
+  fn(
+    e : &AstExpr,
+    names : &ArrayList(String),
+    ensures(match(&r, .None => true, .Some(found) => ((ast_expr_token(found).*.kind == TokenKind.Identifier) && names.contains(&ast_expr_text(found).*))))
+  ) -> (r : Option(AstExpr))
+)(
   match(
     e,
     Rc(.Atom(_, tok)) => cond(
@@ -298,7 +309,14 @@ _reject_for_clause_outer_name :: (fn(loop_expr : &AstExpr, clause : &AstExpr, en
 /// itself is `unit`. Every argument gets a block frame of its own, as the
 /// loop's condition does: a clause emits no code, so nothing it builds may
 /// join the scope-end drops of the block the loop stands in.
-evaluate_loop_clause :: (fn(clause : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(unit, AnyError))({
+evaluate_loop_clause :: (
+  fn(
+    clause : &AstExpr,
+    env : &Environment,
+    ctx : &mut EvalContext,
+    ensures(ctx.is_evaluating_contract_predicate == old(ctx.is_evaluating_contract_predicate))
+  ) -> Result(unit, AnyError)
+)({
   args := match(
     clause,
     Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(),
@@ -334,7 +352,15 @@ evaluate_loop_clause :: (fn(clause : &AstExpr, env : &Environment, ctx : &mut Ev
 /// no code. A `for` loop's clause is the exception: it may name what the
 /// loop's binder binds (ruling 4), so it is returned for the loop's `match`
 /// to evaluate where the binder is in scope (`LoopBodyCtx.for_clause`).
-_evaluate_head_clauses :: (fn(loop_expr : &AstExpr, parts : &WhileParts, env : &Environment, ctx : &mut EvalContext) -> Result(Option(AstExpr), AnyError))({
+_evaluate_head_clauses :: (
+  fn(
+    loop_expr : &AstExpr,
+    parts : &WhileParts,
+    env : &Environment,
+    ctx : &mut EvalContext,
+    ensures(match(&r, .Err(_) => true, .Ok(for_clause) => (for_clause.*.is_none() || parts.invariant.is_some())))
+  ) -> (r : Result(Option(AstExpr), AnyError))
+)({
   (for_clause : Option(AstExpr)) = Option(AstExpr).None;
   match(
     &parts.invariant,
