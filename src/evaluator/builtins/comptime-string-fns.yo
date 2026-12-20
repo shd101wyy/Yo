@@ -9,7 +9,7 @@
 //! Unquoted value = raw.substring(1, raw.len()-1).
 //! To create a StrLit from unquoted string s: wrap with quotes.
 { String } :: import("std/string");
-{ str_lit_unquote_bytes } :: import("../../utils.yo");
+{ str_lit_unquote_bytes, parse_raw_int } :: import("../../utils.yo");
 {
   AstExpr,
   ast_expr_token,
@@ -293,8 +293,11 @@ evaluate_yo_comptime_string_functions :: (
             .Some(sv2) => match(
               sv2,
               Rc(.IntLit(start_raw)) => {
+                // `parse_raw_int` reads a `comptime_int` above i64.MAX (its
+                // true text since VERDICTS-124) as the same 64 bits it always
+                // had; `parse(i64)` refused it and the start fell back to 0.
                 start_idx := match(
-                  start_raw.parse(i64).ok(),
+                  parse_raw_int(&start_raw),
                   .Some(n) => usize(n),
                   .None => usize(0)
                 );
@@ -305,7 +308,7 @@ evaluate_yo_comptime_string_functions :: (
                     .Some(ev) => match(
                       ev,
                       Rc(.IntLit(end_raw)) => match(
-                        end_raw.parse(i64).ok(),
+                        parse_raw_int(&end_raw),
                         .Some(n) => usize(n),
                         .None => unquoted.len()
                       ),

@@ -18,3 +18,7 @@ Options:
 ## Recommendation
 
 A for v0.2.91 (the reproducers are errors, no silent wrap of an `i64`-half chain), the two limits written into the S1 doc's status, and C as the fix. B trades one wrong answer for another.
+
+## Verdict
+
+**Option D, neither A, B nor C** ([`VERDICTS-124`](../../plans/verdicts/VERDICTS-124-comptime-int-true-sign.md), Fable 2026-12-20, adopted by the coordinator). The container is already text; the sign was lost at one line. A `comptime_int` `IntLit` now carries the canonical decimal text of its true value, and every `comptime_int` fold works on a sign and a `u64` magnitude: exact inside -9223372036854775808..=18446744073709551615, `error[E0952]` outside it. A typed slot checks the true sign (the "ambiguity left open on purpose" arm of `comptime_int_value_misfit` is deleted), an explicit cast re-encodes to the typed domain's pattern text, and the negative-literal pre-fold stores canonical text. Both rows of this question now give the true answer: `10000000000000000000 - 1000000000000000000` is 9000000000000000000, and `9223372036854775807 + 9223372036854775807 + 2` and `18446744073709551615 + 1` are E0952 "is above 18446744073709551615" (`tests/comptime-overflow.test.yo`). Landed on `v0291/fix-comptime-wrap` (v0.2.91); the bound itself stays open for K1 in the S1 doc.

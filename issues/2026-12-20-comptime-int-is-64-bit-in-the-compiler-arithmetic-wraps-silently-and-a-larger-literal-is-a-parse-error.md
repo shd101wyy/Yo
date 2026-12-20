@@ -1,20 +1,15 @@
 # `comptime_int` is 64 bits in the compiler though the manual says it is unbounded: arithmetic wraps silently and a larger literal is a parse error
 
-**Severity:** S1 — silently wrong results: a constant folded at compile time from integers above 64 bits gets the low 64 bits of the true value and the program runs with it; no diagnostic names the wrap.
+**Severity:** S2 — a compile-time integer outside -9223372036854775808..=18446744073709551615 is refused (E0952) where the manual promises an unbounded `comptime_int`. It was S1 (silently wrong results: the low 64 bits of the true value) until VERDICTS-124 (2026-12-21) made every fold inside the window exact and every fold outside it an error.
 
 - Filed: 2026-12-20 (the coordinator, on the maintainer's word that `comptime_int` is unbounded by design, while reading [`PROOF_KERNEL`](../plans/backlog/PROOF_KERNEL.md) K1's brief — big naturals in std are what this needs).
 - Status: open.
 
 ## Status
 
-2026-12-20 (v0.2.91 lane `v91-fix-comptime-wrap`, branch `v0291/fix-comptime-wrap`): the silent half
-is closed — a literal above 18446744073709551615 (decimal or prefixed) and a compile-time
-`+`/`-`/`*` on `comptime_int` whose true result leaves
--9223372036854775808..=18446744073709551615 are now `error[E0952]`
-(`E_COMPTIME_INT_ABOVE_64_BITS`), never a wrap; both reproducers of this doc report it, and every
-result inside that window keeps the exact value it had before. This doc stays open: the real fix
-removes the 64-bit bound itself — K1's `BigNat` under every compile-time integer — and with it the
-negative-pattern reading ambiguity that `comptime_int_value_misfit` documents.
+2026-12-21 (v0.2.91, `v0291/fix-comptime-wrap`, [`VERDICTS-124`](../plans/verdicts/VERDICTS-124-comptime-int-true-sign.md)): inside `-9223372036854775808..=18446744073709551615` a compile-time integer is exact. A `comptime_int` keeps its true decimal text; every fold (`+ - * / %`, unary `-`, the shifts, the bitwise operators, the comparisons) is computed on sign and magnitude; a literal of either sign or a fold whose true value leaves the window is `error[E0952]`; a typed slot checks the true sign (a negative is refused by `u64`/`usize`, a value above `i64.MAX` by `i64`). No known fold returns a value other than the true one. Open, for K1's `BigNat`: the bound itself (a true value outside the window is refused, not computed), and no reader found by the audit: every reader of an `IntLit` text outside the fold either reads the 64-bit pattern through `parse_raw_int` (the same bits as before) or ends in an error or an unknown value for a `comptime_int` above `i64.MAX`; the two that defaulted instead (`comptime_str.slice`'s start fell back to 0, `__yo_comptime_list_get`'s index to an unknown value) read through `parse_raw_int` in the same change. The untyped shift and bitwise operators resolve to `i32`'s impls, so they refuse a value above `i32` rather than fold it (`issues/questions/2026-12-21-should-comptime-int-implement-the-shift-and-bitwise-operators.md`). Re-triaged S1 → S2 in the same change: what remains is a loud refusal.
+
+2026-12-20 (the first step, same branch): a literal above 18446744073709551615 and a `comptime_int` `+`/`-`/`*` whose true result leaves the window became `error[E0952]`, on the `i64`-pattern reading that VERDICTS-124 replaced.
 
 ## What the manual promises
 

@@ -1384,7 +1384,45 @@ parse_raw_int :: (fn(raw : &String) -> Option(i64))({
     )
   )
 });
-export(parse_raw_int);
+/// The magnitude of a `comptime_int` `IntLit` text. A `comptime_int` carries
+/// the canonical decimal text of its TRUE value (VERDICTS-124): a leading `-`
+/// is the sign and only a true negative has one, and the rest is a magnitude
+/// of at most `u64.MAX`. The value lives in the window
+/// -9223372036854775808..=18446744073709551615 until std has big naturals.
+/// `.None` for a text that is not an integer of at most 64 bits of
+/// magnitude; a fold treats it as an unknown value.
+comptime_int_magnitude :: (
+  fn(
+    raw : &String,
+    ensures(match(&r, .None => true, .Some(_) => (raw.len() > usize(0))))
+  ) -> (r : Option(u64))
+)({
+  digits := cond(
+    raw.starts_with(`-`) => raw.substring(usize(1), raw.len()),
+    true => raw.clone()
+  );
+  // A magnitude with its own sign (`--5`) is no `comptime_int` text.
+  cond(
+    digits.starts_with(`-`) => Option(u64).None,
+    true => match(parse_raw_int(&digits), .Some(bits) => Option(u64).Some(u64(bits)), .None => Option(u64).None)
+  )
+});
+/// The canonical `comptime_int` text of the true value with sign `negative`
+/// and magnitude `mag` (VERDICTS-124): plain decimal digits, `-` only for a
+/// true negative, never `-0`.
+comptime_int_text :: (
+  fn(
+    negative : bool,
+    mag : u64,
+    ensures(r.starts_with(`-`) == (negative && (mag != u64(0))))
+  ) -> (r : String)
+)(
+  cond(
+    (negative && (mag != u64(0))) => `-${mag.to_string()}`,
+    true => mag.to_string()
+  )
+);
+export(parse_raw_int, comptime_int_magnitude, comptime_int_text);
 export(hex_digit_value, UnicodeEscape, scan_unicode_escape, surrogate_escape_error_message, interpolation_body_end);
 export(
   generate_temp_variable_name_prefix,

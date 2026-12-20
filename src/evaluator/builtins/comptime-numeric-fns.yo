@@ -38,7 +38,7 @@ pragma(Pragma.AllowUnsafe);
 { Token } :: import("../../token.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { parse_raw_float, f64_raw_roundtrip } :: import("../utils.yo");
-{ parse_raw_int } :: import("../../utils.yo");
+{ parse_raw_int, comptime_int_magnitude, comptime_int_text } :: import("../../utils.yo");
 { AnyError } :: import("std/error");
 // ---------------------------------------------------------------------------
 // str_lit_quote: wrap an unquoted string with double-quote chars.
@@ -203,78 +203,6 @@ _i64_op_wrapped :: (fn(a : i64, b : i64, op_s : &String) -> bool)(
   )
 );
 // ---------------------------------------------------------------------------
-// The compiler's own 64-bit limit for a `comptime_int`.
-//
-// `comptime_int` is unbounded by design, but this compiler holds a
-// compile-time integer in 64 bits until std has big naturals: the container
-// is an `i64` pattern (`parse_raw_int`), a value above `i64.MAX` legal
-// through the `u64` reading a `u64`/`usize` slot recovers, so the window is
-// -9223372036854775808..=18446744073709551615 and a fold whose TRUE result
-// leaves it has no 64-bit representation to store — it used to fold to the
-// low 64 bits and flow on silently
-// (issues/2026-12-20-comptime-int-is-64-bit-in-the-compiler-arithmetic-wraps-silently-and-a-larger-literal-is-a-parse-error.md).
-// The detection is exact on the magnitudes; the two helpers are defined
-// before `check_int_overflow`, their only caller.
-// ---------------------------------------------------------------------------
-/// The magnitude of a compile-time integer pattern: the value itself at or
-/// above zero, the `u64` negation of the pattern below zero (exact for the
-/// `i64.MIN` pattern, whose magnitude is 2^63).
-_comptime_int_pattern_magnitude :: (
-  fn(
-    n : i64,
-    ensures(r == cond((n >= i64(0)) => u64(n), true => u64(0).wrapping_sub(u64(n))))
-  ) -> (r : u64)
-)(
-  cond((n >= i64(0)) => u64(n), true => u64(0).wrapping_sub(u64(n)))
-);
-/// `true` when the TRUE result of the operation on two compile-time integers
-/// (magnitudes `ma`/`mb`, signs `sa`/`sb`) leaves the 64-bit window above:
-/// a positive result may reach `u64.MAX`, a negative one only `i64.MIN`.
-/// `mul` selects the multiplication arms; otherwise the operation is an
-/// addition of the true values — for a subtraction the caller passes `b`'s
-/// sign negated. Mixed-sign additions and subtractions can never leave
-/// (the true result's magnitude is at most the larger operand's, and 2^63).
-/// The division forms are the prelude's own `checked_mul` bound, exact by
-/// the floor-division argument; the zero-magnitude arms guard the divisors.
-_comptime_int_result_leaves_64_bits :: (
-  fn(
-    ma : u64,
-    mb : u64,
-    sa : bool,
-    sb : bool,
-    mul : bool,
-    ensures(
-      r == cond(
-        mul => cond(
-          ((ma == u64(0)) || (mb == u64(0))) => false,
-          (sa == sb) => (ma > (u64.MAX / mb)),
-          true => (ma > (u64(9223372036854775808) / mb))
-        ),
-        ((ma == u64(0)) || (mb == u64(0))) => false,
-        (sa == sb) => cond(
-          sa => (ma > (u64.MAX - mb)),
-          true => (ma > (u64(9223372036854775808) - mb))
-        ),
-        true => false
-      )
-    )
-  ) -> (r : bool)
-)(
-  cond(
-    mul => cond(
-      ((ma == u64(0)) || (mb == u64(0))) => false,
-      (sa == sb) => (ma > (u64.MAX / mb)),
-      true => (ma > (u64(9223372036854775808) / mb))
-    ),
-    ((ma == u64(0)) || (mb == u64(0))) => false,
-    (sa == sb) => cond(
-      sa => (ma > (u64.MAX - mb)),
-      true => (ma > (u64(9223372036854775808) - mb))
-    ),
-    true => false
-  )
-);
-// ---------------------------------------------------------------------------
 // check_int_overflow: reject an add/sub/mul whose result leaves `ty`'s range.
 // Types with no integer range — floats and the unbounded `comptime_int` — are
 // skipped. Without this check the value silently CLAMPED via
@@ -297,49 +225,6 @@ check_int_overflow :: (
     get_integer_type_range(ty),
     .Some(r) => r,
     .None => {
-      // The only integer type without a range is `comptime_int` (floats
-      // never reach this function — the float binary path is separate).
-      // The manual calls it unbounded, but this compiler holds a
-      // compile-time integer in 64 bits: an add/sub/mul whose true result
-      // leaves -9223372036854775808..=18446744073709551615 has no 64-bit
-      // representation to store, and used to fold to the low 64 bits
-      // silently. A result inside the window keeps the wrapped pattern the
-      // fold computed — for a value above `i64.MAX` that is the `u64`
-      // reading, the same convention `parse_raw_int` and
-      // `comptime_int_value_misfit` follow.
-      if(!is_comptime_int_type(ty), {
-        return(.Ok(()));
-      });
-      (ma : u64) = _comptime_int_pattern_magnitude(a);
-      (mb : u64) = _comptime_int_pattern_magnitude(b);
-      (sa : bool) = (a >= i64(0));
-      // `sub` is `add` of the negation: flip `b`'s sign, keep its magnitude.
-      (sb : bool) = cond((op_s.* == "sub") => !(b >= i64(0)), true => (b >= i64(0)));
-      (is_mul : bool) = (op_s.* == "mul");
-      if(_comptime_int_result_leaves_64_bits(ma, mb, sa, sb, is_mul), {
-        above := cond(is_mul => (sa == sb), true => (sa && sb));
-        op_symbol := cond(
-          (op_s.* == "mul") => String.from("*"),
-          (op_s.* == "add") => String.from("+"),
-          true => String.from("-")
-        );
-        msg := cond(
-          above => `comptime_int is unbounded, but this compiler holds a compile-time integer in 64 bits until std has big naturals: ${a.to_string()} ${op_symbol} ${b.to_string()} is above 18446744073709551615`,
-          true => `comptime_int is unbounded, but this compiler holds a compile-time integer in 64 bits until std has big naturals: ${a.to_string()} ${op_symbol} ${b.to_string()} is below -9223372036854775808`
-        );
-        return(
-          .Err(
-            dyn(
-              Box.new(
-                with_code(
-                  format_error_message(token, &msg),
-                  E_COMPTIME_INT_ABOVE_64_BITS
-                )
-              )
-            )
-          )
-        );
-      });
       return(.Ok(()));
     }
   );
@@ -423,6 +308,303 @@ make_float_val :: (fn(v : f64, ty : &TypeValue) -> EvalValue)(
     Rc.new(EvalValueNode.FloatLit(f64_raw_roundtrip(v)))
   )
 );
+// ---------------------------------------------------------------------------
+// The exact `comptime_int` fold (VERDICTS-124).
+//
+// `comptime_int` is unbounded by design; until std has big naturals this
+// compiler holds a compile-time integer in the window
+// -9223372036854775808..=18446744073709551615. Its `IntLit` carries the
+// canonical decimal text of the TRUE value (`comptime_int_text`), so a fold
+// decodes each operand to a sign and a `u64` magnitude and computes the true
+// result: exact inside the window, `error[E0952]` outside it, never the low
+// 64 bits of the true value
+// (issues/2026-12-20-comptime-int-is-64-bit-in-the-compiler-arithmetic-wraps-silently-and-a-larger-literal-is-a-parse-error.md).
+// The fixed-width types keep the `i64`-pattern path below. Both helpers are
+// defined before `evaluate_yo_comptime_numeric_functions`, their only caller.
+// ---------------------------------------------------------------------------
+/// The E0952 refusal of a `comptime_int` fold whose true result `desc` leaves
+/// the window, above it when `above`.
+_comptime_int_window_error :: (fn(desc : &String, above : bool, tok : &Token) -> Result(unit, AnyError))({
+  edge := cond(above => `is above 18446744073709551615`, true => `is below -9223372036854775808`);
+  .Err(
+    dyn(
+      Box.new(
+        with_code(
+          format_error_message(tok, `comptime_int is unbounded, but this compiler holds a compile-time integer in 64 bits until std has big naturals: ${desc} ${edge}`),
+          E_COMPTIME_INT_ABOVE_64_BITS
+        )
+      )
+    )
+  )
+});
+/// `-x` and `~x` on a `comptime_int` text, exact on sign and magnitude.
+/// `.None` when the operand is no `comptime_int` text (an unknown value).
+_comptime_int_unary_fold :: (
+  fn(
+    op_s : &String,
+    raw : &String,
+    tok : &Token,
+    ensures(match(&r, .Err(_) => true, .Ok(.None) => true, .Ok(.Some(unary_v)) => match(unary_v, Rc(.IntLit(_)) => true, _ => false)))
+  ) -> (r : Result(Option(EvalValue), AnyError))
+)({
+  mag := match(
+    comptime_int_magnitude(raw),
+    .Some(m) => m,
+    .None => {
+      return(.Ok(Option(EvalValue).None));
+    }
+  );
+  neg := (raw.starts_with(`-`) && (mag != u64(0)));
+  (res_neg : bool) = false;
+  (res_mag : u64) = u64(0);
+  (below : bool) = false;
+  cond(
+    (op_s.* == "neg") => {
+      res_neg = !neg;
+      res_mag = mag;
+    },
+    // `~x` is `-(x + 1)`: a non-negative `x` becomes the negative of
+    // `mag + 1`, a negative one the non-negative `mag - 1`.
+    neg => {
+      res_mag = (mag - u64(1));
+    },
+    true => match(
+      mag.checked_add(u64(1)),
+      .Some(s) => {
+        res_neg = true;
+        res_mag = s;
+      },
+      .None => {
+        below = true;
+      }
+    )
+  );
+  if(below || (res_neg && (res_mag > u64(9223372036854775808))), {
+    desc := cond((op_s.* == "neg") => `-(${raw})`, true => `~(${raw})`);
+    try(_comptime_int_window_error(&desc, false, tok));
+  });
+  .Ok(Option(EvalValue).Some(Rc.new(EvalValueNode.IntLit(comptime_int_text(res_neg, res_mag)))))
+});
+/// A binary operator on two `comptime_int` texts, exact on sign and
+/// magnitude: `+ - * / %`, the comparisons, the shifts and the bitwise
+/// operators. `.None` when an operand is no `comptime_int` text (an unknown
+/// value); a comparison yields a `BoolVal`, every other operator an `IntLit`.
+_comptime_int_binary_fold :: (
+  fn(
+    op_s : &String,
+    a_raw : &String,
+    b_raw : &String,
+    tok : &Token,
+    b_tok : &Token,
+    ensures(
+      match(
+        &r,
+        .Err(_) => true,
+        .Ok(.None) => true,
+        .Ok(.Some(binary_v)) => match(binary_v, Rc(.IntLit(_)) => true, Rc(.BoolVal(_)) => true, _ => false)
+      )
+    )
+  ) -> (r : Result(Option(EvalValue), AnyError))
+)({
+  a_mag := match(
+    comptime_int_magnitude(a_raw),
+    .Some(m) => m,
+    .None => {
+      return(.Ok(Option(EvalValue).None));
+    }
+  );
+  b_mag := match(
+    comptime_int_magnitude(b_raw),
+    .Some(m) => m,
+    .None => {
+      return(.Ok(Option(EvalValue).None));
+    }
+  );
+  // Zero is never negative.
+  a_neg := (a_raw.starts_with(`-`) && (a_mag != u64(0)));
+  b_neg := (b_raw.starts_with(`-`) && (b_mag != u64(0)));
+  // ---- Comparisons: the sign first, then the magnitude. ------------------
+  if(
+    (op_s.* == "eq") || (op_s.* == "neq") ||
+      (op_s.* == "lt") || (op_s.* == "lte") || (op_s.* == "gt") || (op_s.* == "gte"),
+    {
+      // -1, 0 or 1 as `a` is below, equal to or above `b`.
+      ord := cond(
+        (a_neg != b_neg) => cond(a_neg => i32(-1), true => i32(1)),
+        (a_mag == b_mag) => i32(0),
+        ((a_mag < b_mag) != a_neg) => i32(-1),
+        true => i32(1)
+      );
+      cmp_result := cond(
+        (op_s.* == "eq") => (ord == i32(0)),
+        (op_s.* == "neq") => (ord != i32(0)),
+        (op_s.* == "lt") => (ord < i32(0)),
+        (op_s.* == "lte") => (ord <= i32(0)),
+        (op_s.* == "gt") => (ord > i32(0)),
+        true => (ord >= i32(0))
+      );
+      return(.Ok(Option(EvalValue).Some(Rc.new(EvalValueNode.BoolVal(cmp_result)))));
+    }
+  );
+  symbol := cond(
+    (op_s.* == "add") => String.from("+"),
+    (op_s.* == "sub") => String.from("-"),
+    (op_s.* == "mul") => String.from("*"),
+    (op_s.* == "div") => String.from("/"),
+    (op_s.* == "mod") => String.from("%"),
+    (op_s.* == "shl") => String.from("<<"),
+    (op_s.* == "shr") => String.from(">>"),
+    (op_s.* == "bit_and") => String.from("&"),
+    (op_s.* == "bit_or") => String.from("|"),
+    (op_s.* == "bit_xor") => String.from("^"),
+    true => {
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(tok, `Unexpected binary comptime integer operation: ${op_s.*}`)
+            )
+          )
+        )
+      );
+    }
+  );
+  // A zero divisor and a shift count outside 0..64 are errors of their own,
+  // as on every integer type.
+  if(((op_s.* == "div") || (op_s.* == "mod")) && (b_mag == u64(0)), {
+    zero_msg := cond(
+      (op_s.* == "div") => `Division by zero in compile-time evaluation: ${a_raw.*} / 0`,
+      true => `Remainder by zero in compile-time evaluation: ${a_raw.*} % 0`
+    );
+    return(.Err(dyn(Box.new(with_code(format_error_message(b_tok, &zero_msg), E_COMPTIME_DIVISION_BY_ZERO)))));
+  });
+  if(((op_s.* == "shl") || (op_s.* == "shr")) && (b_neg || (b_mag >= u64(64))), {
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              tok,
+              `Integer overflow in compile-time evaluation: shift count ${b_raw.*} is out of range for comptime_int (0..64)`
+            )
+          )
+        )
+      )
+    );
+  });
+  // The true result as a sign and a magnitude; `leaves` is 1 when it is
+  // above the window, -1 when it is below.
+  (res_neg : bool) = false;
+  (res_mag : u64) = u64(0);
+  (leaves : i32) = i32(0);
+  cond(
+    ((op_s.* == "add") || (op_s.* == "sub")) => {
+      // `a - b` is `a + (-b)`.
+      bn := cond((op_s.* == "sub") => (!b_neg && (b_mag != u64(0))), true => b_neg);
+      cond(
+        (a_neg == bn) => match(
+          a_mag.checked_add(b_mag),
+          .Some(s) => {
+            res_neg = a_neg;
+            res_mag = s;
+          },
+          .None => {
+            leaves = cond(a_neg => i32(-1), true => i32(1));
+          }
+        ),
+        (a_mag >= b_mag) => {
+          res_neg = a_neg;
+          res_mag = (a_mag - b_mag);
+        },
+        true => {
+          res_neg = bn;
+          res_mag = (b_mag - a_mag);
+        }
+      );
+    },
+    (op_s.* == "mul") => {
+      p_neg := (a_neg != b_neg);
+      match(
+        a_mag.checked_mul(b_mag),
+        .Some(p) => {
+          res_neg = p_neg;
+          res_mag = p;
+        },
+        .None => {
+          leaves = cond(p_neg => i32(-1), true => i32(1));
+        }
+      );
+    },
+    // Truncating division; the remainder takes the dividend's sign.
+    (op_s.* == "div") => {
+      res_neg = (a_neg != b_neg);
+      res_mag = (a_mag / b_mag);
+    },
+    (op_s.* == "mod") => {
+      res_neg = a_neg;
+      res_mag = (a_mag % b_mag);
+    },
+    // An arithmetic shift floors: `-(((mag - 1) >> b) + 1)` for a negative.
+    (op_s.* == "shr") => cond(
+      a_neg => {
+        res_neg = true;
+        res_mag = (((a_mag - u64(1)) >> b_mag) + u64(1));
+      },
+      true => {
+        res_mag = (a_mag >> b_mag);
+      }
+    ),
+    (op_s.* == "shl") => {
+      shifted := (a_mag << b_mag);
+      cond(
+        ((shifted >> b_mag) == a_mag) => {
+          res_neg = a_neg;
+          res_mag = shifted;
+        },
+        true => {
+          leaves = cond(a_neg => i32(-1), true => i32(1));
+        }
+      );
+    },
+    // The bitwise operators in 65-bit two's complement: the low 64 bits are
+    // the pattern, the 65th bit is the sign. A negative result whose pattern
+    // has bit 63 clear is below -2^63.
+    true => {
+      lo_a := cond(a_neg => u64(0).wrapping_sub(a_mag), true => a_mag);
+      lo_b := cond(b_neg => u64(0).wrapping_sub(b_mag), true => b_mag);
+      r_lo := cond(
+        (op_s.* == "bit_and") => (lo_a & lo_b),
+        (op_s.* == "bit_or") => (lo_a | lo_b),
+        true => (lo_a ^ lo_b)
+      );
+      r_h := cond(
+        (op_s.* == "bit_and") => (a_neg && b_neg),
+        (op_s.* == "bit_or") => (a_neg || b_neg),
+        true => (a_neg != b_neg)
+      );
+      cond(
+        !r_h => {
+          res_mag = r_lo;
+        },
+        ((r_lo >> u64(63)) == u64(0)) => {
+          leaves = i32(-1);
+        },
+        true => {
+          res_neg = true;
+          res_mag = u64(0).wrapping_sub(r_lo);
+        }
+      );
+    }
+  );
+  if((leaves == i32(0)) && res_neg && (res_mag > u64(9223372036854775808)), {
+    leaves = i32(-1);
+  });
+  if(leaves != i32(0), {
+    desc := `${a_raw.*} ${symbol} ${b_raw.*}`;
+    try(_comptime_int_window_error(&desc, (leaves > i32(0)), tok));
+  });
+  .Ok(Option(EvalValue).Some(Rc.new(EvalValueNode.IntLit(comptime_int_text(res_neg, res_mag)))))
+});
 // ---------------------------------------------------------------------------
 // eval_numeric_arg: evaluate one argument expression and return its ExprInfo.
 // ---------------------------------------------------------------------------
@@ -560,6 +742,21 @@ evaluate_yo_comptime_numeric_functions :: (
     (cur_env : Environment) = expr_info_adopt_env(&lhs_info);
     (result_val : EvalValue) = Rc.new(EvalValueNode.UnitVal);
     (result_ty : TypeValue) = Rc.clone(numeric_type);
+    // A `comptime_int` negates and complements exactly on its true value
+    // (VERDICTS-124); the fixed-width types keep the pattern path below.
+    if(is_comptime_int_type(&numeric_type) && ((op_s == "neg") || (op_s == "bit_not")), {
+      ci_unary_raw := match(&lhs_val, .Some(Rc(.IntLit(raw))) => Option(String).Some(raw.clone()), _ => Option(String).None);
+      ci_unary := match(
+        ci_unary_raw,
+        .Some(raw) => try(_comptime_int_unary_fold(&op_s, &raw, ast_expr_token(expr))),
+        .None => Option(EvalValue).None
+      );
+      result_val = match(ci_unary, .Some(v) => v, .None => create_unknown_val(&numeric_type));
+      ci_unary_info := new_expr_info(&cur_env, &result_ty);
+      ci_unary_info.set_value(.Some(result_val));
+      expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &ci_unary_info);
+      return(.Ok(Rc.clone(expr.*)));
+    });
     cond(
       (op_s == "neg") => {
         if(is_unsigned_integer_type(&numeric_type), {
@@ -822,6 +1019,33 @@ evaluate_yo_comptime_numeric_functions :: (
       );
     }, {
       // ---- Integer binary path. ------------------------------------------
+      // A `comptime_int` folds exactly on its true value (VERDICTS-124); the
+      // fixed-width types keep the pattern path below.
+      if(is_comptime_int_type(&numeric_type), {
+        ci_is_cmp := (
+          (op_s == "eq") || (op_s == "neq") ||
+            (op_s == "lt") || (op_s == "lte") || (op_s == "gt") || (op_s == "gte")
+        );
+        if(ci_is_cmp, {
+          result_ty = t_bool();
+        });
+        ci_a := match(&lhs_val, .Some(Rc(.IntLit(raw))) => Option(String).Some(raw.clone()), _ => Option(String).None);
+        ci_b := match(&rhs_val, .Some(Rc(.IntLit(raw))) => Option(String).Some(raw.clone()), _ => Option(String).None);
+        ci_binary := match(
+          ci_a,
+          .Some(a_raw) => match(
+            ci_b,
+            .Some(b_raw) => try(_comptime_int_binary_fold(&op_s, &a_raw, &b_raw, ast_expr_token(expr), ast_expr_token(&arg1))),
+            .None => Option(EvalValue).None
+          ),
+          .None => Option(EvalValue).None
+        );
+        result_val = match(ci_binary, .Some(v) => v, .None => create_unknown_val(&result_ty));
+        ci_binary_info := new_expr_info(&cur_env, &result_ty);
+        ci_binary_info.set_value(.Some(result_val));
+        expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &ci_binary_info);
+        return(.Ok(Rc.clone(expr.*)));
+      });
       lhs_n := match(
         lhs_val,
         .Some(Rc(.IntLit(raw))) => parse_raw_int(&raw),

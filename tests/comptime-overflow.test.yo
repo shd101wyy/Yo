@@ -10,13 +10,14 @@
 //! any u64 value above `i64::MAX`).
 //!
 //! `comptime_int` is unbounded by design, but until std has big naturals this
-//! compiler holds a compile-time integer in 64 bits — an `i64` pattern, values
-//! above `i64.MAX` legal through the `u64` reading — so a compile-time
-//! overflow is an error at the compiler's own limit too: a literal above
-//! `u64.MAX` (18446744073709551615, decimal or prefixed) and a fold whose
-//! true result leaves -9223372036854775808..=18446744073709551615 are
-//! `error[E0952]`, never the low 64 bits of the true value
-//! (issues/2026-12-20-comptime-int-is-64-bit-in-the-compiler-arithmetic-wraps-silently-and-a-larger-literal-is-a-parse-error.md).
+//! compiler holds a compile-time integer in the window
+//! -9223372036854775808..=18446744073709551615. A `comptime_int` carries its
+//! TRUE value with its sign, and inside the window every fold (`+ - * / %`,
+//! unary `-`, the shifts, the bitwise operators, the comparisons) is exact; a
+//! literal of either sign or a fold whose true result leaves the window is
+//! `error[E0952]`, never the low 64 bits of the true value, and a typed slot
+//! checks the true sign (VERDICTS-124;
+//! issues/2026-12-20-comptime-int-is-64-bit-in-the-compiler-arithmetic-wraps-silently-and-a-larger-literal-is-a-parse-error.md).
 { assert } :: import("std/assert");
 
 test("signed overflow at the type boundary is rejected", {
@@ -85,12 +86,7 @@ test("the compiler's own 64-bit limit is E0952 — a comptime_int fold never wra
   // printed -4036030183309260923 (its low 64 bits), and the sum once surfaced
   // the wrapped 1553255926290448384 as an E1102 at the slot.
   comptime_expect_error(wrap_product :: (1234567890123456789 * 987654321), "is above 18446744073709551615");
-  // The sum's operands are the pattern -8446744073709551616 twice (10000000000000000000
-  // is above i64.MAX, so it is stored as a negative pattern); the fold reads them as
-  // negatives and names the edge it crossed on that reading, so the row matches the
-  // part of the message every E0952 shares
-  // (issues/questions/2026-12-20-the-64-bit-comptime-container-cannot-tell-a-u64-above-i64-max-from-a-negative-so-e0952-rejects-a-legal-difference-and-passes-a-wrapped-chain.md).
-  comptime_expect_error(wrap_sum :: (10000000000000000000 + 10000000000000000000), "compile-time integer in 64 bits until std has big naturals");
+  comptime_expect_error(wrap_sum :: (10000000000000000000 + 10000000000000000000), "is above 18446744073709551615");
   comptime_expect_error(below_min :: (-9223372036854775807 - 9223372036854775806), "is below -9223372036854775808");
   // A literal above u64.MAX, decimal or prefixed: E0952, not a parse failure
   // without a code (decimal) and not a silent wrap to the low 64 bits
@@ -106,6 +102,84 @@ test("the compiler's own 64-bit limit is E0952 — a comptime_int fold never wra
   comptime_expect_error(product_third_past_max :: (3 * 6148914691236517206), "is above 18446744073709551615");
   comptime_expect_error(diff_past_min :: (-9223372036854775807 - 2), "is below -9223372036854775808");
   comptime_expect_error(product_past_min :: (4294967296 * -2147483649), "is below -9223372036854775808");
+  // u64.MAX + 1 is 2^64, not the 0 the `i64` pattern -1 + 1 once folded to.
+  comptime_expect_error(max_plus_one :: (18446744073709551615 + 1), "is above 18446744073709551615");
+});
+
+test("a comptime_int folds exactly on its true value inside the window", {
+  // VERDICTS-124: the `IntLit` of a `comptime_int` keeps its true decimal text,
+  // so a value above i64.MAX is never read as the negative its `i64` pattern
+  // spells. Each row below once folded the pattern's value, or refused a
+  // legal one.
+  diff_upper :: (10000000000000000000 - 1000000000000000000);
+  comptime_assert(u64(diff_upper) == u64(9000000000000000000), "a difference of two values above i64.MAX");
+  comptime_expect_error(chain_past_max :: (9223372036854775807 + 9223372036854775807 + 2), "is above 18446744073709551615");
+  comptime_expect_error(mixed_past_min :: (0 - 9223372036854775809), "is below -9223372036854775808");
+  comptime_assert(u64((10000000000000000000 / 2)) == u64(5000000000000000000), "a quotient above i64.MAX is unsigned");
+  comptime_assert((10000000000000000000 % 7) == 3, "a remainder of a value above i64.MAX");
+  comptime_assert(10000000000000000000 > 1, "a value above i64.MAX is above 1");
+  comptime_assert(18446744073709551615 != -1, "u64.MAX is not -1");
+  upper :: 10000000000000000000;
+  comptime_expect_error(neg_upper :: -upper, "is below -9223372036854775808");
+  comptime_assert(f64(10000000000000000000) > f64(0.0), "a value above i64.MAX converts to a positive float");
+  comptime_assert(f64(u64(18446744073709551615)) > f64(0.0), "the typed u64.MAX converts to a positive float");
+  comptime_assert(comptime_int(u64(18446744073709551615)) > 0, "a typed u64 crosses into comptime_int unsigned");
+  // Results that leave i64 but not the window are legal now.
+  comptime_assert(u64(-(-9223372036854775808)) == u64(9223372036854775808), "-(i64.MIN) is 2^63");
+  comptime_assert(u64((-9223372036854775808 / -1)) == u64(9223372036854775808), "i64.MIN / -1 is 2^63");
+  comptime_expect_error(div_past_min :: (18446744073709551615 / -1), "is below -9223372036854775808");
+  comptime_assert(u64((18446744073709551615 - 10000000000000000000)) == u64(8446744073709551615), "a difference of two values above i64.MAX");
+  // Division truncates; the remainder takes the dividend's sign.
+  comptime_assert((-7 % 3) == -1, "-7 % 3");
+  comptime_assert((7 / -2) == -3, "7 / -2 truncates");
+  // The shift and bitwise operators on an untyped literal resolve to `i32`'s
+  // impls (the prelude gives `comptime_int` none,
+  // issues/questions/2026-12-21-should-comptime-int-implement-the-shift-and-bitwise-operators.md),
+  // so a value above i64.MAX there is E1102 at `i32`, never its pattern. The
+  // `comptime_int` fold itself is exact; its builtins are called directly.
+  comptime_expect_error(shr_upper :: (10000000000000000000 >> 1), "does not fit in i32");
+  comptime_assert(__yo_comptime_int_shr(10000000000000000000, 1) == 5000000000000000000, "a right shift of a value above i64.MAX");
+  comptime_assert(__yo_comptime_int_shr(-7, 1) == -4, "a right shift floors");
+  comptime_assert(u64(__yo_comptime_int_shl(1, 63)) == u64(9223372036854775808), "1 << 63 is 2^63");
+  comptime_expect_error(shl_past_max :: __yo_comptime_int_shl(3, 63), "is above 18446744073709551615");
+  comptime_expect_error(shl_count :: __yo_comptime_int_shl(1, 64), "shift count 64 is out of range for comptime_int");
+  // The bitwise operators in 65-bit two's complement.
+  comptime_assert(__yo_comptime_int_bit_and(18446744073709551615, 255) == 255, "u64.MAX & 255");
+  comptime_assert(u64(__yo_comptime_int_bit_and(-1, 18446744073709551615)) == u64(18446744073709551615), "-1 & u64.MAX");
+  comptime_assert(__yo_comptime_int_bit_or(10000000000000000000, 1) == 10000000000000000001, "an or above i64.MAX");
+  comptime_assert(__yo_comptime_int_bit_xor(-1, 5) == -6, "-1 ^ 5");
+  comptime_assert(__yo_comptime_int_bit_not(-1) == 0, "~-1");
+  comptime_assert(__yo_comptime_int_bit_not(9223372036854775807) == -9223372036854775808, "~i64.MAX is i64.MIN");
+  comptime_expect_error(not_max :: __yo_comptime_int_bit_not(18446744073709551615), "is below -9223372036854775808");
+  comptime_expect_error(xor_past_min :: __yo_comptime_int_bit_xor(-1, 18446744073709551615), "is below -9223372036854775808");
+  // A reader outside the fold reads the same 64 bits: a slice start above
+  // i64.MAX is past the end and clamps, it does not fall back to 0.
+  abc :: "abc";
+  past_end :: abc.slice(upper, 2);
+  comptime_assert(past_end == "", "a slice start above i64.MAX clamps to the end");
+});
+
+test("a typed slot checks the true sign of a comptime_int", {
+  comptime_expect_error(i64_upper :: i64(10000000000000000000), "does not fit in i64");
+  comptime_expect_error(u64_minus_one :: u64((0 - 1)), "does not fit in u64");
+  comptime_expect_error(u64_minus_five :: u64(f64(-5.0)), "does not fit in u64");
+  // An enum discriminant is an `i64`: one above i64.MAX was stored as its
+  // negative pattern
+  // (issues/fixed/2026-12-21-an-enum-discriminant-above-i64-max-is-stored-as-its-negative-pattern.md).
+  comptime_expect_error(BigDisc :: enum(A = 10000000000000000000, B = 1), "does not fit in i64");
+});
+
+test("a negative literal is read like a positive one", {
+  // `-0x10` is -16; it once folded to an unreadable `-0x10` text, an unknown
+  // value whose C did not compile
+  // (issues/fixed/2026-12-20-a-negative-integer-literal-below-i64-min-or-in-a-prefixed-base-is-an-unparseable-value-no-e0952-and-no-fold.md).
+  neg_hex :: -0x10;
+  comptime_assert((neg_hex + 1) == -15, "-0x10 + 1");
+  assert((neg_hex + 1) == -15, "-0x10 + 1 at run time");
+  neg_sep :: -1_000;
+  assert(neg_sep == -1000, "-1_000 is -1000");
+  comptime_expect_error(neg_big :: -123456789012345678901234567890, "is below -9223372036854775808");
+  comptime_expect_error(neg_past_min :: -9223372036854775809, "is below -9223372036854775808");
 });
 
 test("a compile-time value above i64.MAX is still accepted", {
@@ -118,9 +192,6 @@ test("a compile-time value above i64.MAX is still accepted", {
   comptime_assert(u64(just_past) == u64(9223372036854775808), "a comptime_int sum just past i64.MAX keeps its u64 value");
   sum_fits :: (9223372036854775807 + 9223372036854775807);
   comptime_assert(u64(sum_fits) == u64(18446744073709551614), "a sum in the container's upper half keeps its u64 value");
-  // The canonical (signed) reading folds exactly too.
-  mixed_sign :: (18446744073709551615 + 1);
-  comptime_assert(mixed_sign == 0, "the canonical signed reading of the pattern folds exactly");
   hex_max :: 0xFFFFFFFFFFFFFFFF;
   comptime_assert(u64(hex_max) == u64(18446744073709551615), "the prefixed u64.MAX literal is accepted");
   // Results landing exactly ON each edge of the window are accepted: u64.MAX
