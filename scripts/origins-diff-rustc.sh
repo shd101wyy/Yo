@@ -9,8 +9,8 @@
 # its reason; an unexplained divergence FAILS the job, and so does a listed divergence that no longer diverges
 # (the file is a ledger of what is still different, not of what once was).
 #
-# A Yo program that `yo check` rejects only because a container or cell of reference-holding elements is still
-# walled ("carries an origin inside a container or a cell", decision 43 step 3) says nothing about the rule its
+# A Yo program that `yo check` rejects only because a container or counted handle of reference-holding elements is
+# still walled ("carries an origin inside a container", decision 43 step 3) says nothing about the rule its
 # twin tests: for such a row the verdict compared is the manifest's `expect` column (what the rule will say once
 # the wall lifts), and the row is counted as walled. When the wall lifts the row compares for real.
 #
