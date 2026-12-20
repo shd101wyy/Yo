@@ -3054,6 +3054,20 @@ _throw_if_unimplementable_marker_impl :: (fn(trait_ty : &Option(TypeValue), tok 
       )
     );
   });
+  if(_resolved_trait_is(&tt, "TrivialDrop", env), {
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              tok,
+              `\`TrivialDrop\` is derived from a type's structure and is never implemented by hand: a type is \`TrivialDrop\` exactly when it owns nothing an arena reset must release.`
+            )
+          )
+        )
+      )
+    );
+  });
   is_send := _resolved_trait_is(&tt, "Send", env);
   if((is_send || _resolved_trait_is(&tt, "Sync", env)) && !is_implicitly_unsafe_capable_file(Option(String).Some(tok.*.*.module_path.*.clone())), {
     (trait_name : String) = if(is_send, String.from("Send"), String.from("Sync"));
@@ -7917,6 +7931,20 @@ evaluate_module_value :: (
                     format_error_message(
                       ast_expr_token(&field_expr),
                       `\`Escapable\` is derived from a type's structure and is never implemented by hand: a type is \`Escapable\` exactly when it holds no reference and no borrow.`
+                    )
+                  )
+                )
+              )
+            );
+          });
+          if(ast_expr_is_atom(&neg_head) && (ast_expr_text(&neg_head).* == "TrivialDrop"), {
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    format_error_message(
+                      ast_expr_token(&field_expr),
+                      `\`TrivialDrop\` is derived from a type's structure and is never implemented by hand: a type is \`TrivialDrop\` exactly when it owns nothing an arena reset must release.`
                     )
                   )
                 )

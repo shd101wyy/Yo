@@ -83,7 +83,7 @@ pragma(Pragma.AllowUnsafe);
 :: import("./guards.yo");
 { Token } :: import("../token.yo");
 { format_error_message, format_error_message_with_help, with_code, YoError } :: import("../error.yo");
-{ suggest_name, E_FIELD_NOT_FOUND, E_MODULE_FIELD_NOT_FOUND, E_BORROW_ESCAPES, E_UNSIZED_BY_VALUE, Diagnostic } :: import("../diagnostics.yo");
+{ suggest_name, E_FIELD_NOT_FOUND, E_MODULE_FIELD_NOT_FOUND, E_BORROW_ESCAPES, E_UNSIZED_BY_VALUE, E_TRIVIAL_DROP_BOUND, Diagnostic } :: import("../diagnostics.yo");
 { AnyError } :: import("std/error");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
@@ -1628,7 +1628,11 @@ _carries_origin_inner :: (fn(ty : &TypeValue, seen : &mut ArrayList(String), dep
     Rc(.Reference(co_pointee, _, co_origin)) => (!is_static_origin(&co_origin.*) || _carries_origin_inner(&co_pointee.*, seen, depth + u32(1))),
     Rc(.ValueSlot(co_vs)) => _carries_origin_inner(&co_vs.*, seen, depth + u32(1)),
     Rc(.OriginSet(_, _)) => !is_static_origin(ty),
-    Rc(.Pointer(inner)) => _carries_origin_inner(&inner.*, seen, depth + u32(1)),
+    // R0: a raw-pointer VALUE carries no origin (`*T` / `?*T` is the unsafe
+    // boundary; nothing safe reads through it, and the pointee's origins
+    // belong to the pointee, not to the pointer). A nominal over an
+    // origin-carrying type argument still carries it through `type_arguments`.
+    Rc(.Pointer(_)) => false,
     Rc(.SliceT(elem)) => _carries_origin_inner(&elem.*, seen, depth + u32(1)),
     Rc(.Array(element : elem)) => _carries_origin_inner(&elem.*, seen, depth + u32(1)),
     Rc(.RefineT(inner, _)) => _carries_origin_inner(&inner.*, seen, depth + u32(1)),
@@ -2099,12 +2103,13 @@ _origin_beyond_n2b_inner :: (fn(ty : &TypeValue, seen : &mut ArrayList(String), 
     // reference value is N1e's, reported at its own read wall).
     Rc(.Reference(_, _, _)) => false,
     Rc(.OriginSet(_, _)) => false,
-    // A pointee is storage OUTSIDE the composite: a container's element
-    // buffer (`ArrayList`'s `_ptr : ?*T` once collections are value
-    // structs) or a cell. An origin behind a pointer is N2c's or N2d's, not
-    // an inline position
-    // (issues/fixed/2026-11-03-a-value-container-over-references-passes-the-n2b-wall.md).
-    Rc(.Pointer(inner)) => type_carries_origin(&inner.*),
+    // R0: a raw pointer's pointee is the unsafe boundary — a raw-pointer
+    // VALUE carries no origin (`*T` / `?*T`), so it is no holder and walls
+    // nothing. What stays walled is a container that OWNS a buffer of an
+    // origin-carrying element (`value_type_owns_buffer`: `ArrayList`'s
+    // `_ptr : ?*T`, `Deque`'s `_buf`, `HashMap`'s `data`), decided at the
+    // nominal below (N2c), and the cells (`_origin_shape_is_handle_or_cell`).
+    Rc(.Pointer(_)) => false,
     Rc(.SliceT(elem)) => _origin_beyond_n2b_inner(&elem.*, seen, depth + u32(1)),
     Rc(.Array(element : elem)) => _origin_beyond_n2b_inner(&elem.*, seen, depth + u32(1)),
     Rc(.RefineT(inner, _)) => _origin_beyond_n2b_inner(&inner.*, seen, depth + u32(1)),
@@ -2113,6 +2118,24 @@ _origin_beyond_n2b_inner :: (fn(ty : &TypeValue, seen : &mut ArrayList(String), 
     Rc(.Struct({ id : sid, field_labels : flabels, field_types : fields, type_arguments : targs })) => cond(
       // A handle or cell over a reference-holding payload (O4 rows 3–4).
       (_origin_shape_is_handle_or_cell(ty) && type_carries_origin(ty)) => true,
+      // A buffer container over a reference-holding element (O6, N2c): it
+      // owns its elements behind `?(*(E))` (`ArrayList`'s `_ptr : ?*T`,
+      // `Deque`'s `_buf`, `HashMap`'s `data : ?*Tuple(K, V)`) and its type
+      // arguments carry the origin, so the origin sits in a container until
+      // the container's piece opens it (`ArrayList` is C1's allow-list;
+      // every other collection stays closed). A nominal with no origin in
+      // its type arguments (a user struct holding a raw pointer, nullable
+      // or not) is no buffer container: a raw pointer's pointee walls
+      // nothing.
+      (
+        value_type_owns_buffer(ty) && {
+          // A fresh `seen`: the carries-origin walk records struct ids for its
+          // own cycle guard, and sharing this walk's list would skip a nominal
+          // the beyond-walk still has to visit.
+          cseen := ArrayList(String).new();
+          _any_carries_origin(&targs.*, &mut cseen, depth)
+        }
+      ) => true,
       ((sid.len() > usize(0)) && seen.contains(&sid.*)) => false,
       true => {
         if(sid.len() > usize(0), {
@@ -2340,6 +2363,25 @@ escapable_bound_error :: (fn(ty : &TypeValue, label : &String, tok : &Token) -> 
     &String.from("a type that holds a reference, or a closure or future that borrows, may not outlive the places it borrows, and the bound admits only types that may."),
     &String.from("pass a value that holds no reference (copy the referent out), or drop the bound where the value never outlives the call"),
     tok
+  )
+);
+/// E0950 for a failed `where(<label> <: TrivialDrop)` bound
+/// (`plans/backlog/ZIG_STYLE_ALLOCATORS.md` §4.3, A4): the type owns
+/// something an arena's reset must release.
+trivial_drop_bound_error :: (
+  fn(ty : &TypeValue, label : &String, tok : &Token, ensures(r.diagnostics.len() == usize(1))) -> (r : YoError)
+)(
+  with_code(
+    format_error_message_with_help(
+      tok,
+      `The bound \`where(${label} <: TrivialDrop)\` requires a \`TrivialDrop\` type, and \`${type_to_string(ty)}\` owns a value a reset must release: a \`Box\`, \`Rc\`, \`Arc\`, \`String\`, \`ArrayList\`, a \`Drop\` impl, a \`Dyn\` or an enum holding one.`,
+      Option(String).Some(
+        String.from(
+          "pass a type that owns nothing a reset must release (plain values, raw pointers, references, fields of these), or store the owning value outside the arena"
+        )
+      )
+    ),
+    E_TRIVIAL_DROP_BOUND
   )
 );
 /// The first `mut` capture-list borrow `ty` carries (decision 38 B: such a
@@ -3257,6 +3299,33 @@ type_has_no_open_some :: (fn(t : &TypeValue) -> bool)({
   });
   true
 });
+/// Does `t` carry an existential `Impl(...)` (or `Impl(Future(...))`) type
+/// whose witness is not yet known — a SomeT named "Impl" whose resolution
+/// chain ends in another SomeT (`resolve_cell_chain` returns a SomeT)? A bare
+/// `Impl(Fn(...) -> i32)` parameter type is that shape: there is no later
+/// instantiation at which the witness becomes known (a generic type variable
+/// is re-judged at each instantiation), so a structural rule must answer
+/// conservatively for it. A closure value's own `Impl(Fn...)` wrapper has a
+/// resolution reaching its capture struct, so it is not flagged here.
+type_has_unresolved_impl :: (
+  fn(t : &TypeValue, ensures(!r || (get_all_some_types(t).len() > usize(0)))) -> (r : bool)
+)({
+  ui_somes := get_all_some_types(t);
+  (ui_i : usize) = usize(0);
+  while(ui_i < ui_somes.len(), {
+    match(
+      ui_somes.get(ui_i).cloned(),
+      .Some(Rc(.SomeT({ name : ui_nm }))) => {
+        if((ui_nm.* == "Impl") && is_some_type(resolve_cell_chain(&ui_somes(ui_i))), {
+          return(true);
+        });
+      },
+      _ => ()
+    );
+    ui_i = (ui_i + usize(1));
+  });
+  false
+});
 /// Return `true` if the type contains an RC-managed type (object/Dyn) or
 /// a move-only value (`type_is_move_only`): a value whose copies and drops the
 /// ownership machinery must track. `Type.contains_rc_type(T)` reads this too,
@@ -3277,6 +3346,39 @@ type_contains_rc_cell_or_move_only :: (fn(ty : &TypeValue) -> bool)({
   w := _type_walk_new();
   _type_needs_drop_inner(ty, &mut w, u32(0), false)
 });
+/// The prelude's `TrivialDrop` marker
+/// (`plans/backlog/ZIG_STYLE_ALLOCATORS.md` §4.3, A4), derived structurally:
+/// `ty` owns nothing an arena's reset must release — no RC cell, no move-only
+/// value, no `Drop` impl, no buffer-owning or `Box` field, no `Dyn`, no `&mut`
+/// capture. Its predicate is `!type_contains_rc_cell_or_move_only(ty)` (the
+/// pre-decision-36 walk, `flip = false`), NOT `!type_needs_drop(ty)`: after
+/// decision 36's flip a plain non-`Copy` struct reports `type_needs_drop`
+/// while owning nothing, and it is `TrivialDrop`.
+///
+/// A type still carrying a genuinely open type variable (`type_has_no_open_some`
+/// is false: a `SomeT` that stays a `SomeT` through its resolution chain)
+/// answers `true`: a generic body is checked again per instantiation, where
+/// the variable is resolved. An existential `Impl(...)` whose witness is not
+/// yet known (`type_has_unresolved_impl`: a bare `Impl(Fn(...))` type with no
+/// resolution) answers `false` instead: there is no later instantiation at
+/// which its witness becomes known, so the arena cannot prove it may forget
+/// the value. A closure value's `Impl(Fn(...))` wrapper is NOT open — its
+/// resolution reaches the capture struct and it is decided at the call — so
+/// a closure is answered structurally: `true` when every capture is plain and
+/// none is a `&mut` capture, `false` when it captures a `Box`/`Rc` and
+/// similar or holds a `&mut` capture.
+type_is_trivial_drop :: (
+  fn(
+    ty : &TypeValue,
+    ensures(!type_has_no_open_some(ty) || (r == !type_contains_rc_cell_or_move_only(ty)))
+  ) -> (r : bool)
+)(
+  cond(
+    type_has_unresolved_impl(ty) => false,
+    !type_has_no_open_some(ty) => true,
+    true => !type_contains_rc_cell_or_move_only(ty)
+  )
+);
 /// Does a value of `ty` reach a NON-ATOMIC cell — a `ref(struct)`/`ref(enum)`
 /// that is not atomic (`Rc`, today's `Box`, `ArrayList`'s buffer cell, a user
 /// `ref(struct)`), or a `Dyn`'s shared box? The walk goes through value
@@ -5174,7 +5276,7 @@ export(note_codegen_layout_struct);
 export(SCOPED_TASK_ROOT, scoped_task_borrow, note_scoped_handle_type, is_scoped_task_borrow, type_holds_scoped_handle, is_scoped_join_handle_type);
 export(CaptureBorrow, register_capture_borrows, capture_struct_borrows, capture_borrows_exist, capture_borrow_place_string, collect_type_borrows, type_is_second_class, type_first_mut_borrow, type_pointee_second_class);
 export(future_origin_names, note_future_origins_exist, note_opaque_result_origins, is_opaque_impl_type, note_gen_drop_uses_roots, gen_drop_uses_roots, note_gen_struct, is_gen_struct_type, note_unreturnable_future, future_unreturnable_borrow);
-export(type_carries_origin, nominal_may_carry_origin, nominal_has_hidden_origin, fn_param_origin_links, fn_param_origins_narrower, type_reaches_user_drop, type_nominal_drop_uses_roots, DropUsesRootsFn, set_drop_uses_roots_fn, type_is_escapable, type_is_sized, is_static_view_slot, unsized_by_value_error, escapable_bound_error, note_origin_types_exist, origin_value_phase_message, reject_origin_carrying_signature, no_origin_position_error, origin_beyond_n2b, origin_beyond_n2b_error, type_holds_unsafe_cell, static_origin_marks_differ, static_origin_marks_text, type_spells_checked_static, join_static_bit);
+export(type_carries_origin, nominal_may_carry_origin, nominal_has_hidden_origin, fn_param_origin_links, fn_param_origins_narrower, type_reaches_user_drop, type_nominal_drop_uses_roots, DropUsesRootsFn, set_drop_uses_roots_fn, type_is_escapable, type_is_sized, is_static_view_slot, unsized_by_value_error, escapable_bound_error, note_origin_types_exist, origin_value_phase_message, reject_origin_carrying_signature, no_origin_position_error, origin_beyond_n2b, origin_beyond_n2b_error, type_holds_unsafe_cell, type_is_trivial_drop, trivial_drop_bound_error, static_origin_marks_differ, static_origin_marks_text, type_spells_checked_static, join_static_bit);
 export(set_target_pointer_size);
 export(is_drop_trait_name, is_drop_method_name, is_destructor_trait_member, is_clone_trait_type, dyn_type_lists_clone, type_holds_dyn_by_value);
 export(get_target_pointer_size_bits);
