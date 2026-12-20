@@ -394,6 +394,12 @@ factorial2 :: (fn(n : i32) -> i32)({
 });
 ```
 
+A loop's proof clauses are arguments in its head, after the step and before
+the body: `while(condition, [step,] [invariant(...),] [decreases(m),] body)`,
+and `for(source, [invariant(...),] x => body)` for a `for` loop. Each is
+written at most once and in that order
+([Formal verification](./FORMAL_VERIFICATION.md#loop-invariants)).
+
 ### Iterator and for loop
 
 The `Iterator` trait defines a sequence of values. It has an associated type `Item` and a `next` method that returns `Option(Self.Item)`:

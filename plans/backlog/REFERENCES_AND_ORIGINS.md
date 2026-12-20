@@ -10,7 +10,7 @@ the prelude's `UnsafeCell(T)`, the one interior-mutability primitive —
 origins under an `UnsafeCell` payload stay walled (E0909) until K1; its std
 census gate is deferred to K1,
 `issues/2026-12-18-the-std-interior-mutability-census-gate-is-not-implemented.md`.)
-(R0 landed 2026-12-19: a raw-pointer value carries no origin — `*T`/`?*T` is
+(R0 landed 2026-12-20: a raw-pointer value carries no origin — `*T`/`?*T` is
 the unsafe boundary, O4's `extern` row — while a nominal still carries its
 type arguments' origins (O6) through `type_arguments`, never through a
 pointee walk, so buffer containers over an origin-carrying element and every

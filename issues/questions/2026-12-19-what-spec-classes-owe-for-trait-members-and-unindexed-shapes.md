@@ -1,16 +1,20 @@
-# A trait member is classed `trait` whatever its trait method carries, and a function the name index misses is `nested`
+# What do D11a's spec classes owe for a trait member whose trait method needs none, and for an unindexed top-level literal?
 
-**Severity:** S2. D11a's written-spec rule (`plans/backlog/DEFAULT_ON_VERIFICATION.md` §2.4 items 2 and 3) owes a
-contract to a trait method once (its `impl` methods and defaults inherit it), and a closure or a function bound
-inside a body owes nothing. The S6a classifier (`_spec_class_by_place`, `src/verifier/driver.yo`) does neither
-distinction: every member of a `trait(...)` and of an `impl(T, Trait(...))` is classed `trait` (owes nothing),
-whether or not the trait method carries an `ensures` or a law names it; and a function the module's name index
-does not read (a `:=`-bound function literal, an arrow `impl` member, an operator member, a `?=` default) is
-classed `nested` by row absence, so it owes nothing either. The cheapest way to add a function that owes nothing
-is a trait member or an unindexed literal. Measured on the m2 census: `std` 559 `trait`, 7 `nested`; `src` 32
-`trait`. Found by the GLM-5.4 review of S6a
-(`~/Workspace/Yo-wt/v0273/reviews/GLM-S6A-REVIEW-2026-12-18.md` S2-3, S3-1). Deferred from S6a as a design change
-beyond a small edit; the plan now says both rules are unbuilt there (§2.4 item 2 "Its trait", item 3, S6a row).
+**Kind:** design question — an open decision, not a defect. Filed 2026-12-19 by the `v91-s6a` lane from the
+GLM-5.4 review of S6a (`~/Workspace/Yo-wt/v0273/reviews/GLM-S6A-REVIEW-2026-12-18.md` S2-3, S3-1) and the
+delta review (`GLM-S6A-DELTA-REVIEW-2026-12-19.md`).
+
+## The question
+
+D11a's written-spec rule (`plans/backlog/DEFAULT_ON_VERIFICATION.md` §2.4 items 2 and 3) owes a contract to a
+trait method once (its `impl` methods and defaults inherit it), and a closure or a function bound inside a body
+owes nothing. The S6a classifier (`_spec_class_by_place`, `src/verifier/driver.yo`) does neither distinction:
+every member of a `trait(...)` and of an `impl(T, Trait(...))` is classed `trait` (owes nothing), whether or
+not the trait method carries an `ensures` or a law names it; and a function the module's name index does not
+read (a `:=`-bound function literal, an arrow `impl` member, an operator member, a `?=` default) is classed
+`nested` by row absence, so it owes nothing either. So the cheapest way to add a function that owes nothing is
+a trait member or an unindexed literal. Measured on the m2 census: `std` 559 `trait`, 7 `nested`; `src` 32
+`trait`. The plan says both rules are unbuilt in S6a (§2.4 item 2 "Its trait", item 3, S6a row); S6c owns them.
 
 ## Reproducer
 
@@ -36,7 +40,7 @@ the trait membership (`kind == "trait"`) but not whether the trait method carrie
 keyed by the trait's stable id and member label, which the driver cannot derive from a report's `func_id`; the
 language has no trait-law form (`law(...)` takes a fn-type).
 
-## Fix (not in S6a)
+## Recommendation
 
 Class a trait member `trait` only when its trait method's contract list is non-empty or a law of that trait
 names it (record `(func_id -> (trait_id, label))` in `src/evaluator/values/impl.yo` at registration, as
