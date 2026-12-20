@@ -261,9 +261,11 @@ A raw-pointer value (`*T`, `?*T`) carries no origin: it is the unsafe
 boundary, not a loan. Binding, passing, storing or returning one freezes
 nothing, and a struct that holds one is not a holder — an `Rc` around it
 is fine. What a nominal still carries is the origins of its **type
-arguments**: `ArrayList(&T)`, `HashMap(K, &T)` and `Box(&T)` are rejected
-(E0909) because the origin sits in the type argument, not in a pointee; an
-origin under an `UnsafeCell` is invariant instead (below). Dereferencing a raw pointer is unsafe code's
+arguments**: `ArrayList(&T)` and `HashMap(K, &T)` are rejected (E0909)
+because the origin sits in the type argument, not in a pointee; `Box(&T)` —
+whose `_cell : *T` is a raw pointer too — carries `T`'s origins through its
+type argument, as a field would, and an origin under an `UnsafeCell` is
+invariant (below). Dereferencing a raw pointer is unsafe code's
 promise, never the checker's.
 
 ### Destroying a value in place: `drop_in_place`

@@ -498,8 +498,7 @@ export(main);
   then panics. Park one as `Option(type_of(c))`.
 - `yield` is in the body itself (E0941); no borrow of a local or by-value
   capture lives across it (E0942): consume with `for(xs, ..)`. A
-  recursive `gen` boxes its call, or keeps an explicit stack when it borrows
-  (E0944); no `io.await`.
+  recursive `gen` boxes its call (E0944), borrowing or not; no `io.await`.
 - `R = &T` is lent for one resume: `w = yield(v)`. `accepts`/`yields`/
   `completes` in `ensures` run as asserts, proved (CV-1b).
 
@@ -507,7 +506,7 @@ export(main);
 
 Only a file declaring `pragma(Pragma.AllowUnsafe);` may hold raw pointers
 (`addr_of(x)` gives `*(T)`; `&x` never does), dereference them or call C.
-- `&` writes only via `UnsafeCell(T)` (`c.get()` is `*T`), its origins invariant; a raw pointer no origin, a nominal its type args' (`ArrayList(&T)` E0909).
+- `&` writes only via `UnsafeCell(T)` (`c.get()` is `*T`), its origins invariant; a raw pointer no origin, a nominal its type args' (`ArrayList(&T)` E0909; `Box(&T)` ok).
 Wrap each such operation in `unsafe(...)` (required for C calls) with a
 `// SAFETY:` comment: `unsafe(p.* = (p.* + i32(1)))`. Examples:
 `yo context --doc FFI`.

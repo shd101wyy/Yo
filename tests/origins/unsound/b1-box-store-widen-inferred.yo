@@ -1,0 +1,19 @@
+// expect: E0911
+// B1: the box's union is flow-inferred (`mut(slot) := Box.new(&x)` spells no origin), so
+// storing `&y` through `&mut slot` grows it to `y`, whose scope ends before `slot`'s last
+// use: the store is the write that outlives its storage. `b1-box-store-widen.yo` spells
+// the union and is O3-3's E0923.
+{ assert } :: import("std/assert");
+_store :: (fn(generic(T : Type, r : Origin), dst : &mut Box(&(T, r)), v : &(T, r)) -> unit)({
+  dst.* = Box.new(v);
+});
+main :: (fn() -> unit)({
+  x := i32(1);
+  mut(slot) := Box.new(&x);
+  {
+    y := i32(2);
+    _store(&mut slot, &y);
+  };
+  assert(slot.*.* == i32(2), "a read of `y` after its scope");
+});
+export(main);

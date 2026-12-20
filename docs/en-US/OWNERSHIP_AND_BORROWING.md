@@ -749,10 +749,19 @@ Some positions accept no reference, and a value that holds one there is
 rejected:
 
 - an element of a collection or the payload of a counted handle:
-  `ArrayList(&T)`, `Box(&T)` and an `Rc`/`Arc` payload are E0909;
+  `ArrayList(&T)` and an `Rc`/`Arc` payload are E0909;
+- the payload of a `Dyn(Trait)`, which is `Dyn(Trait, ∅)`: `dyn(Box.new(v))`
+  with `v` holding a reference is E0909 (lend it instead, `dyn(&v)`);
 - a module-level binding and an `extern` signature (E0909);
 - a value moved to another thread: a reference is never `Send`, so a
   `Thread.spawn` closure that captures one is E0909.
+
+The unique `Box(T)` is not a cell here: it carries exactly `T`'s origins, as
+a struct field would. `Box.new(&x)` is a `Box(&i32)` that holds `x` as `&x`
+does (a write to `x` while the box is used later is E0911, returning it over
+a local is E0912), and `b.*` is a field step, so `&mut Box(&(T, o))` fixes `o`
+as `&mut &(T, o)` does (E0923). A box over a generator that borrows is how a
+recursive generator walks its recursion ([GENERATORS.md](./GENERATORS.md)).
 
 A cell is not such a position: an origin under an `UnsafeCell` (in `Cell`,
 `RefCell`, a lock, or a type of your own) is invariant, as one under a `&mut`
@@ -779,8 +788,8 @@ main :: (fn() -> unit)({
 A raw pointer (`*T`, `?*T`) is not a reference: its value carries no origin
 and borrows nothing, so a struct holding one is not a holder and may live in
 an `Rc`. The origin of a nominal is the origins of its type arguments —
-`ArrayList(&T)` and `Box(&T)` stay E0909 above — never a walk through a raw
-pointee ([MEMORY_SAFETY.md](./MEMORY_SAFETY.md#unsafe-the-per-op-audit-marker)).
+`ArrayList(&T)` stays E0909 above, and `Box(&T)` carries `T`'s origins —
+never a walk through a raw pointee ([MEMORY_SAFETY.md](./MEMORY_SAFETY.md#unsafe-the-per-op-audit-marker)).
 
 ## Element access and iteration
 

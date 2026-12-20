@@ -1960,12 +1960,13 @@ type_holds_mut_ref_under_unsafe_cell :: (
 /// N2b row): `ty` carries an origin at a position O4 does not open at N2b —
 /// a buffer container (O6: a `ref`-semantics buffer over a reference-holding
 /// element — its std generic body at `T := &U` and its flow-set growth
-/// arrive with N2c) or a cell (O4 row 4: a counted handle's payload, a
-/// unique `Box` payload — N2d, with N1d's `Escapable`). Everything else
-/// `type_carries_origin` sees — a value-semantics struct or enum (a user
-/// composite, `Option`, `Result`), a tuple, an array — is an inline
-/// composite O4 row 2 opens at N2b, so its values are built from N2b on and
-/// no wall names it.
+/// arrive with N2c) or a cell (O4 row 4: a counted handle's payload, an
+/// `UnsafeCell` payload — N2d's cell half, K1, with N1d's `Escapable`).
+/// Everything else `type_carries_origin` sees — a value-semantics struct or
+/// enum (a user composite, `Option`, `Result`), a tuple, an array, the
+/// unique `Box` (N2d's `Box` half, B1: `Box(T)` carries exactly `T`'s
+/// origins, so its payload is a field step) — is an inline composite, so its
+/// values are built and no wall names it.
 origin_beyond_n2b :: (fn(ty : &TypeValue) -> bool)(
   cond(
     !g_origin_types_exist => false,
@@ -2020,21 +2021,24 @@ _any_field_beyond_n2b :: (fn(sid : &String, labels : &SharedList(String), fields
 });
 /// A handle SHAPE (O4 rows 3–4): the origin inside one waits for N2c (a
 /// container's element storage). `Rc`/`Arc`
-/// (`is_box_type`/`is_arc_type`/`is_counted_handle_value_type`) and the
-/// unique `Box` (`unique_box_payload_type`) are the shapes. A cell is an
+/// (`is_box_type`/`is_arc_type`/`is_counted_handle_value_type`), a
+/// `ref`-semantics buffer and an atomic cell are the shapes. A cell is an
 /// inline composite since K1 (REFERENCES_AND_ORIGINS O3 step 3): an origin
 /// under an `UnsafeCell` is invariant, not walled, and the field walk
 /// reaches it in a `RefCell`, a `Cell` or a `Mutex` whatever else they are
-/// built from: no cell is walled by its own name.
+/// built from (their `Box(UnsafeCell(...))` slots included): no cell is
+/// walled by its own name. The unique `Box` is no shape (decision
+/// `N2d-box`): it carries exactly its payload's origins, which the walk
+/// below reaches through its type argument.
 _origin_shape_is_handle_or_cell :: (fn(ty : &TypeValue) -> bool)(
   match(
     ty,
     // The cell predicates run for EVERY shape: a match arm that yields the
-    // ref-semantics flags alone would shadow them for a struct (the unique
-    // `Box` is a value newtype, `Rc` may be a handle view).
-    Rc(.Struct({ is_reference_semantics : is_ref, is_atomic_rc : is_atomic })) => (is_ref.* || is_atomic.* || is_box_type(ty) || is_arc_type(ty) || is_counted_handle_value_type(ty) || unique_box_payload_type(ty).is_some()),
+    // ref-semantics flags alone would shadow them for a struct (`Rc` may be a
+    // handle view).
+    Rc(.Struct({ is_reference_semantics : is_ref, is_atomic_rc : is_atomic })) => (is_ref.* || is_atomic.* || is_box_type(ty) || is_arc_type(ty) || is_counted_handle_value_type(ty)),
     Rc(.EnumT({ is_reference_semantics : is_ref })) => (is_ref.* || is_box_type(ty) || is_arc_type(ty) || is_counted_handle_value_type(ty)),
-    _ => (is_box_type(ty) || is_arc_type(ty) || is_counted_handle_value_type(ty) || unique_box_payload_type(ty).is_some())
+    _ => (is_box_type(ty) || is_arc_type(ty) || is_counted_handle_value_type(ty))
   )
 );
 _origin_beyond_n2b_inner :: (fn(ty : &TypeValue, seen : &mut ArrayList(String), depth : u32) -> bool)({
@@ -2264,10 +2268,11 @@ unsafe_cell_payload_types :: (fn(ty : &TypeValue, out : &mut ArrayList(TypeValue
 /// N2b's narrowed wall (decision 43 step 3), E0909 restated
 /// (plans/archive/D43_STEP3_N2_DESIGN.md T7): the origin sits in a
 /// container (N2c) or a counted handle, not an inline composite, so the
-/// position takes no reference until those pieces land. K1 made a cell an
-/// inline composite: an origin under an `UnsafeCell` is invariant
-/// (REFERENCES_AND_ORIGINS O3 step 3), never walled. The user text names the
-/// positions and the remedy, never the phases.
+/// position takes no reference until those pieces land. The unique `Box` is
+/// inline (decision `N2d-box`) and K1 made a cell an inline composite: an
+/// origin under an `UnsafeCell` is invariant (REFERENCES_AND_ORIGINS O3 step
+/// 3), never walled, except a `&mut` (E0909, its own text). The user text
+/// names the positions and the remedy, never the phases.
 origin_beyond_n2b_error :: (fn(ty : &TypeValue, tok : &Token) -> YoError)(
   with_code(
     cond(
@@ -2278,10 +2283,10 @@ origin_beyond_n2b_error :: (fn(ty : &TypeValue, tok : &Token) -> YoError)(
       ),
       true => format_error_message_with_help(
         tok,
-        `A value of \`${type_to_string(ty)}\` carries an origin (it holds a reference) inside a container or a counted handle, and those positions take no reference: an element of a collection (\`ArrayList(&T)\`, \`HashMap(K, &V)\`) and the payload of a counted handle (\`Box(&T)\`, \`Rc(&T)\`, \`Arc(&T)\`) must be an owned value.`,
+        `A value of \`${type_to_string(ty)}\` carries an origin (it holds a reference) inside a container or a counted handle, and those positions take no reference: an element of a collection (\`ArrayList(&T)\`, \`HashMap(K, &V)\`) and the payload of a counted handle (\`Rc(&T)\`, \`Arc(&T)\`) must be an owned value.`,
         Option(String).Some(
           String.from(
-            "store owned values (`ArrayList(T)`, cloning an element in with `.clone()`), or keep an index or key into the collection that owns them; a struct, a tuple, an `Option` or an array may hold a reference directly"
+            "store owned values (`ArrayList(T)`, cloning an element in with `.clone()`), or keep an index or key into the collection that owns them; a struct, a tuple, an `Option`, an array, a `Box` or a cell may hold a reference directly"
           )
         )
       )
@@ -5284,7 +5289,7 @@ export(note_codegen_layout_struct);
 export(SCOPED_TASK_ROOT, scoped_task_borrow, note_scoped_handle_type, is_scoped_task_borrow, type_holds_scoped_handle, is_scoped_join_handle_type);
 export(CaptureBorrow, register_capture_borrows, capture_struct_borrows, capture_borrows_exist, capture_borrow_place_string, collect_type_borrows, type_is_second_class, type_first_mut_borrow, type_pointee_second_class);
 export(future_origin_names, note_future_origins_exist, note_opaque_result_origins, is_opaque_impl_type, note_gen_drop_uses_roots, gen_drop_uses_roots, note_gen_struct, is_gen_struct_type, note_unreturnable_future, future_unreturnable_borrow);
-export(type_carries_origin, nominal_has_hidden_origin, fn_param_origin_links, fn_param_origins_narrower, type_reaches_user_drop, type_nominal_drop_uses_roots, DropUsesRootsFn, set_drop_uses_roots_fn, type_is_escapable, type_is_sized, is_static_view_slot, unsized_by_value_error, escapable_bound_error, note_origin_types_exist, origin_value_phase_message, reject_origin_carrying_signature, no_origin_position_error, origin_beyond_n2b, origin_beyond_n2b_error, type_holds_unsafe_cell, unsafe_cell_payload_types, type_is_trivial_drop, trivial_drop_bound_error, static_origin_marks_differ, static_origin_marks_text, type_spells_checked_static, join_static_bit);
+export(type_carries_origin, nominal_has_hidden_origin, fn_param_origin_links, fn_param_origins_narrower, type_reaches_user_drop, type_nominal_drop_uses_roots, DropUsesRootsFn, set_drop_uses_roots_fn, type_is_escapable, type_is_sized, is_static_view_slot, unsized_by_value_error, escapable_bound_error, note_origin_types_exist, origin_value_phase_message, reject_origin_carrying_signature, no_origin_position_error, origin_beyond_n2b, origin_beyond_n2b_error, type_holds_mut_ref_under_unsafe_cell, type_holds_unsafe_cell, unsafe_cell_payload_types, type_is_trivial_drop, trivial_drop_bound_error, static_origin_marks_differ, static_origin_marks_text, type_spells_checked_static, join_static_bit);
 export(set_target_pointer_size);
 export(is_drop_trait_name, is_drop_method_name, is_destructor_trait_member, is_clone_trait_type, dyn_type_lists_clone, type_holds_dyn_by_value);
 export(get_target_pointer_size_bits);

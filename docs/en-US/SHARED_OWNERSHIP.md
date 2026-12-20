@@ -185,7 +185,11 @@ A resource that must be released while other references to it may still be live 
 
 `Box(T)` is a heap cell with exactly one owner and no reference count, like
 Rust's `Box<T>`. Use it for a recursive type and for a value that needs a
-stable address; use `Rc` when the value is shared.
+stable address; use `Rc` when the value is shared. A box carries exactly its
+payload's origins: `Box.new(&x)` holds `x` as `&x` does, and a box over a
+generator that borrows is how a recursive generator walks itself
+([OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md#where-a-reference-may-not-go)).
+An `Rc` or `Arc` payload holds no reference (`Escapable`).
 
 ```yo
 Tree :: enum(
