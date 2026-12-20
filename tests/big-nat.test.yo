@@ -92,3 +92,59 @@ test("BigNat: Send and Sync, not Copy", {
   comptime_assert(Type.impls(BigNat, Sync), "BigNat is Sync");
   comptime_assert(!Type.impls(BigNat, Copy), "BigNat owns a buffer, so it is not Copy");
 });
+
+/// `2^k`, by doubling (needs nothing beyond `add`).
+_pow2 :: (fn(k : u32) -> BigNat)({
+  mut(v) := BigNat.one();
+  (mut(i) : u32) = u32(0);
+  while(i < k, i = (i + u32(1)), {
+    v = v.add(&v);
+  });
+  v
+});
+
+test("BigNat add: a carry out of one limb and of two", {
+  s := (_n(u64(4294967295)) + _n(u64(1)));
+  assert(s == _n(u64(4294967296)), "2^32 - 1 + 1 = 2^32");
+  t := (_n(u64.MAX) + _n(u64(1)));
+  assert(t.bits() == usize(65), "2^64 - 1 + 1 has 65 bits");
+  assert(t == _pow2(u32(64)), "2^64 - 1 + 1 = 2^64");
+});
+test("BigNat add: a carry through every limb of 2^256 - 1", {
+  ones := _pow2(u32(256)).sub(&BigNat.one());
+  assert(ones.bits() == usize(256), "2^256 - 1 has 256 bits");
+  s := ones.add(&BigNat.one());
+  assert(s == _pow2(u32(256)), "2^256 - 1 + 1 = 2^256");
+  assert(BigNat.one().add(&ones) == _pow2(u32(256)), "the shorter operand on the left");
+});
+test("BigNat add: zero is the identity, and the order of operands does not matter", {
+  a := _pow2(u32(100)).add(&_n(u64(12345)));
+  assert(a.add(&BigNat.zero()) == a, "a + 0");
+  assert(BigNat.zero().add(&a) == a, "0 + a");
+  b := _n(u64.MAX);
+  assert(a.add(&b) == b.add(&a), "commutative");
+});
+test("BigNat sub: a borrow through every limb of 2^256", {
+  d := _pow2(u32(256)).sub(&BigNat.one());
+  assert(d.bits() == usize(256), "2^256 - 1 has 256 bits");
+  e := _pow2(u32(256)).sub(&_pow2(u32(255)));
+  assert(e == _pow2(u32(255)), "2^256 - 2^255 = 2^255");
+});
+test("BigNat sub: equal operands give zero in canonical form", {
+  a := _pow2(u32(200)).add(&_n(u64(7)));
+  z := a.sub(&a);
+  assert(z.is_zero(), "a - a = 0");
+  assert(z == BigNat.zero(), "and equals zero");
+  assert(a.sub(&BigNat.zero()) == a, "a - 0 = a");
+  f := (_pow2(u32(64)) - _n(u64(1)));
+  assert(f == _n(u64.MAX), "the operator: 2^64 - 1");
+});
+test("BigNat checked_sub and saturating_sub below zero", {
+  small := _n(u64(5));
+  big := _pow2(u32(70));
+  assert(small.checked_sub(&big).is_none(), "5 - 2^70 is None");
+  assert(match(big.checked_sub(&small), .Some(d) => ((d + _n(u64(5))) == _pow2(u32(70))), .None => false), "2^70 - 5");
+  assert(small.saturating_sub(&big).is_zero(), "5 - 2^70 saturates at zero");
+  assert(big.saturating_sub(&small).add(&small) == big, "2^70 - 5 + 5");
+  assert(match(small.checked_sub(&small), .Some(d) => d.is_zero(), .None => false), "5 - 5 is Some(0)");
+});

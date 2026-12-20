@@ -137,11 +137,92 @@ impl(
       },
       true => Self(_limbs : ArrayList(u32).new())
     )
-  })
+  }),
+  /// The sum.
+  add : (fn(self : &Self, other : &Self, ensures((r >= self.*) && (r >= other.*))) -> (r : Self))({
+    la := self._limbs.len();
+    lb := other._limbs.len();
+    n := if(la >= lb, la, lb);
+    mut(out) := ArrayList(u32).with_capacity(n + usize(1));
+    (mut(carry) : u64) = u64(0);
+    (mut(i) : usize) = usize(0);
+    while(i < n, i = (i + usize(1)), {
+      x := if(i < la, u64(self._limbs(i)), u64(0));
+      y := if(i < lb, u64(other._limbs(i)), u64(0));
+      s := (x + y + carry);
+      out.push(u32(s));
+      carry = (s >> u32(32));
+    });
+    if(carry != u64(0), {
+      out.push(u32(carry));
+    });
+    Self(_limbs : out)
+  }),
+  /// `self - other` for `self >= other`: limb by limb with a borrow.
+  _sub_limbs : (fn(self : &Self, other : &Self, requires(self.* >= other.*), ensures(r <= self.*)) -> (r : Self))({
+    la := self._limbs.len();
+    lb := other._limbs.len();
+    mut(out) := ArrayList(u32).with_capacity(la);
+    (mut(borrow) : u64) = u64(0);
+    (mut(i) : usize) = usize(0);
+    while(i < la, i = (i + usize(1)), {
+      x := u64(self._limbs(i));
+      y := (if(i < lb, u64(other._limbs(i)), u64(0)) + borrow);
+      cond(
+        (x >= y) => {
+          out.push(u32(x - y));
+          borrow = u64(0);
+        },
+        true => {
+          out.push(u32((x + u64(4294967296)) - y));
+          borrow = u64(1);
+        }
+      );
+    });
+    Self._canon(out)
+  }),
+  /// The difference. It traps when `other` is larger, as `u64`'s `-` does;
+  /// `checked_sub` and `saturating_sub` are the forms that do not.
+  sub : (fn(self : &Self, other : &Self, requires(self.* >= other.*), ensures(r <= self.*)) -> (r : Self))({
+    if(self.* < other.*, {
+      __yo_panic("BigNat: subtraction below zero");
+    });
+    self._sub_limbs(other)
+  }),
+  /// The difference, or `.None` when `other` is larger.
+  checked_sub : (fn(self : &Self, other : &Self, ensures(r.is_some() == (self.* >= other.*))) -> (r : Option(Self)))(
+    cond(
+      (self.* < other.*) => .None,
+      true => .Some(self._sub_limbs(other))
+    )
+  ),
+  /// The difference, or zero when `other` is larger (Lean's `Nat.sub`).
+  saturating_sub : (fn(self : &Self, other : &Self, ensures(r <= self.*)) -> (r : Self))(
+    cond(
+      (self.* < other.*) => Self.zero(),
+      true => self._sub_limbs(other)
+    )
+  )
 );
 impl(
   BigNat,
   Clone(clone : (fn(self : &Self) -> Self)(Self(_limbs : self._limbs.clone())))
+);
+/// `a + b`: `add`, on owned operands.
+impl(
+  BigNat,
+  Add(BigNat)(
+    Output : BigNat,
+    (+) : (fn(lhs : Self, rhs : Self) -> Self.Output)(lhs.add(&rhs))
+  )
+);
+/// `a - b`: `sub`, which traps below zero.
+impl(
+  BigNat,
+  Sub(BigNat)(
+    Output : BigNat,
+    (-) : (fn(lhs : Self, rhs : Self) -> Self.Output)(lhs.sub(&rhs))
+  )
 );
 /// Zero, as the integers' `Default` is.
 impl(BigNat, Default(default : (fn() -> Self)(BigNat.zero())));

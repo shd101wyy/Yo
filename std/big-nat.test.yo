@@ -18,3 +18,15 @@ test("BigNat canonical form: construction", {
   assert(_canonical(&BigNat.from(u64.MAX)), "u64::MAX");
   assert(match(BigNat.try_from(i8(0)), .Ok(v) => v._limbs.is_empty(), _ => false), "try_from(0)");
 });
+test("BigNat canonical form: addition and subtraction", {
+  ones := BigNat.from(u64.MAX);
+  s := ones.add(&BigNat.one());
+  assert(_canonical(&s) && (s._limbs.len() == usize(3)), "2^64 is three limbs");
+  d := s.sub(&BigNat.one());
+  assert(_canonical(&d) && (d._limbs.len() == usize(2)), "2^64 - 1 is two limbs: the top zero limb is trimmed");
+  z := d.sub(&ones);
+  assert(z._limbs.is_empty(), "a - a is the empty list");
+  t := s.saturating_sub(&d);
+  assert(_canonical(&t) && (t._limbs.len() == usize(1)), "2^64 - (2^64 - 1) is one limb");
+  assert(s.saturating_sub(&s.add(&s))._limbs.is_empty(), "a saturated difference is the empty list");
+});
