@@ -799,8 +799,8 @@ chunks: 10 unit(s), 7 cached, 3 to compile (jobs=8)
 
 Units are grouped by C name by default; `--chunk-by module` groups a module's
 functions into one unit, so a body edit in one module dirties one unit.
-`--emit-chunks` pairs the units with ThinLTO at any `--optimize` level above
-0; `--no-chunk-lto` opts out. At `-O0` chunked parallel compilation is about three times faster than a
+`--emit-chunks` pairs the units with LTO at any `--optimize` level above
+0 (`-flto=thin` for clang, `-flto` for gcc; `--no-chunk-lto` opts out). At `-O0` chunked parallel compilation is about three times faster than a
 single file with identical runtime behaviour; at `-O2` the LTO link is the
 floor and chunking buys little. `YO_BUILD_NO_CACHE=1` disables the object
 cache as well.
