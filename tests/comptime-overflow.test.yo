@@ -85,13 +85,27 @@ test("the compiler's own 64-bit limit is E0952 — a comptime_int fold never wra
   // printed -4036030183309260923 (its low 64 bits), and the sum once surfaced
   // the wrapped 1553255926290448384 as an E1102 at the slot.
   comptime_expect_error(wrap_product :: (1234567890123456789 * 987654321), "is above 18446744073709551615");
-  comptime_expect_error(wrap_sum :: (10000000000000000000 + 10000000000000000000), "is above 18446744073709551615");
+  // The sum's operands are the pattern -8446744073709551616 twice (10000000000000000000
+  // is above i64.MAX, so it is stored as a negative pattern); the fold reads them as
+  // negatives and names the edge it crossed on that reading, so the row matches the
+  // part of the message every E0952 shares
+  // (issues/questions/2026-12-20-the-64-bit-comptime-container-cannot-tell-a-u64-above-i64-max-from-a-negative-so-e0952-rejects-a-legal-difference-and-passes-a-wrapped-chain.md).
+  comptime_expect_error(wrap_sum :: (10000000000000000000 + 10000000000000000000), "compile-time integer in 64 bits until std has big naturals");
   comptime_expect_error(below_min :: (-9223372036854775807 - 9223372036854775806), "is below -9223372036854775808");
   // A literal above u64.MAX, decimal or prefixed: E0952, not a parse failure
   // without a code (decimal) and not a silent wrap to the low 64 bits
   // (prefixed — 0x1FFFFFFFFFFFFFFFF once compiled to u64.MAX).
   comptime_expect_error(big_literal :: 123456789012345678901234567890, "is above 18446744073709551615");
   comptime_expect_error(hex_literal :: 0x1FFFFFFFFFFFFFFFF, "is above 18446744073709551615");
+  comptime_expect_error(octal_literal :: 0o2000000000000000000000, "is above 18446744073709551615");
+  // One past each edge of the window: u64.MAX + 1 as a literal, as a product
+  // (2^32 * 2^32 and 3 * (u64.MAX / 3 + 1)), and one below i64.MIN as a
+  // difference and as a product.
+  comptime_expect_error(literal_past_max :: 18446744073709551616, "is above 18446744073709551615");
+  comptime_expect_error(product_past_max :: (4294967296 * 4294967296), "is above 18446744073709551615");
+  comptime_expect_error(product_third_past_max :: (3 * 6148914691236517206), "is above 18446744073709551615");
+  comptime_expect_error(diff_past_min :: (-9223372036854775807 - 2), "is below -9223372036854775808");
+  comptime_expect_error(product_past_min :: (4294967296 * -2147483649), "is below -9223372036854775808");
 });
 
 test("a compile-time value above i64.MAX is still accepted", {
@@ -109,6 +123,18 @@ test("a compile-time value above i64.MAX is still accepted", {
   comptime_assert(mixed_sign == 0, "the canonical signed reading of the pattern folds exactly");
   hex_max :: 0xFFFFFFFFFFFFFFFF;
   comptime_assert(u64(hex_max) == u64(18446744073709551615), "the prefixed u64.MAX literal is accepted");
+  // Results landing exactly ON each edge of the window are accepted: u64.MAX
+  // as a sum and as a product, i64.MIN as a literal, a difference and a product.
+  sum_at_max :: (9223372036854775807 + 9223372036854775807 + 1);
+  comptime_assert(u64(sum_at_max) == u64(18446744073709551615), "a sum landing exactly on u64.MAX is accepted");
+  product_at_max :: (3 * 6148914691236517205);
+  comptime_assert(u64(product_at_max) == u64(18446744073709551615), "a product landing exactly on u64.MAX is accepted");
+  min_lit :: -9223372036854775808;
+  comptime_assert(i64(min_lit) == i64.MIN, "the i64.MIN literal is accepted");
+  diff_at_min :: (-9223372036854775807 - 1);
+  comptime_assert(i64(diff_at_min) == i64.MIN, "a difference landing exactly on i64.MIN is accepted");
+  product_at_min :: (4294967296 * -2147483648);
+  comptime_assert(i64(product_at_min) == i64.MIN, "a product landing exactly on i64.MIN is accepted");
 });
 
 test("bit_not and mul checks on 64-bit-boundary patterns", {
