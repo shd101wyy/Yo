@@ -115,14 +115,15 @@
   type_spells_checked_static,
   type_holds_scoped_handle,
   is_future_value_type,
-  type_contains_rc_cell_or_move_only
+  type_contains_rc_cell_or_move_only,
+  type_holds_unsafe_cell
 } :: import("../../types/utils.yo");
 { convert_comptime_type_to_runtime_type } :: import("../../types/env-lookup.yo");
 { type_to_string, register_type_display_name, type_display_name } :: import("../../types/string.yo");
 { is_unit_type, is_comptime_int_type, is_counted_handle_type, is_struct_type, is_tuple_type, is_enum_type, is_pointer_type } :: import("../../types/guards.yo");
 { check_comptime_int_value_fits } :: import("../values/integer.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair, format_error_messages, TokenAndError, with_code, YoError } :: import("../../error.yo");
-{ E_COMPTIME_RUNTIME_BINDING, E_LOCAL_BORROW_CONFLICT, E_ORIGIN_MISMATCH, E_BORROW_OF_NON_PLACE, E_WRITE_THROUGH_BORROW, E_INCOMPATIBLE_TYPES, E_GLOBAL_ALLOCATOR_NOT_IN_ROOT, E_GLOBAL_ALLOCATOR_NOT_CONSTANT, E_GLOBAL_ALLOCATOR_NO_IMPL } :: import("../../diagnostics.yo");
+{ E_COMPTIME_RUNTIME_BINDING, E_LOCAL_BORROW_CONFLICT, E_ORIGIN_MISMATCH, E_BORROW_OF_NON_PLACE, E_WRITE_THROUGH_BORROW, E_INCOMPATIBLE_TYPES, E_GLOBAL_ALLOCATOR_NOT_IN_ROOT, E_GLOBAL_ALLOCATOR_NOT_CONSTANT, E_GLOBAL_ALLOCATOR_NO_IMPL, E_PROJECTION_BORROWS_NO_ARGUMENT } :: import("../../diagnostics.yo");
 { generate_expr_from_code } :: import("../../parser.yo");
 { canonical_module_path, display_module_path } :: import("../../utils.yo");
 { _type_origin_names_into, reject_annotation_naming_its_binding } :: import("../types/function.yo");
@@ -1231,6 +1232,11 @@ _bind_projection_result :: (
   mut(roots) := if(view_lhs_id.is_some(), _subscript_root_args(rhs), if(chain, ArrayList(ProjectionRootArg).new(), projection_call_root_args(rhs, ctx)));
   root_labels := ArrayList(String).new();
   root_names := ArrayList(String).new();
+  // The indices into `places` of a `&mut` result's roots lent through a `&`
+  // parameter whose type holds an `UnsafeCell` (ZIG_STYLE_ALLOCATORS.A4-lend,
+  // an arena's `alloc(self : &Self, v : T) -> &mut(T, self)`): the binding
+  // writes through itself, and its loan on such a place stays shared.
+  cell_lent_places := ArrayList(usize).new();
   // The holders' own places the union adds (below): the same parameter as
   // its holder places, so not one more argument the elided-origin note
   // lists.
@@ -1437,10 +1443,27 @@ _bind_projection_result :: (
         .None => ()
       );
     });
-    if((holder_roots.len() == usize(0)) && (!is_mut || root.is_mut), {
+    // A `&mut` result rooted at a `&`-lent argument: only an argument whose
+    // type holds an `UnsafeCell` lends one (the unsafe callee promises the
+    // referent is not aliased); any other is no root, E0951 below.
+    cell_lend := (
+      is_mut && (
+        !root.is_mut && (
+          !root.by_value && match(
+            expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ast_expr_strip_borrow_marker(&root.arg))),
+            .Some(cai) => type_holds_unsafe_cell(&t_slot_pointee(&cai.ty()), false),
+            .None => false
+          )
+        )
+      )
+    );
+    if((holder_roots.len() == usize(0)) && (!is_mut || (root.is_mut || cell_lend)), {
       match(
         local_borrow_place_of(&root.arg, env, ctx),
         .Some(lp) => {
+          if(cell_lend, {
+            cell_lent_places.push(places.len());
+          });
           match(get_variables_from_env(env, lp.root_name.clone()).last().cloned(), .Some(rv) => root_vars.push(rv), .None => ());
           root_labels.push(root.label.clone());
           root_names.push(lp.root_name.clone());
@@ -1467,7 +1490,7 @@ _bind_projection_result :: (
   // A moved reference whose places are not this frame's (a consuming arm's
   // owned `&mut`) is bound with none: it borrows nothing here.
   if((places.len() == usize(0)) && ((moved_leaves.len() == usize(0)) && !reads_through_reference), {
-    return(.Err(dyn(Box.new(format_error_message(ast_expr_token(rhs), `Cannot ${verb} \`${shown}\` to \`${call_text}\`: the projection borrows no argument, so its place has no storage to borrow.`)))));
+    return(.Err(dyn(Box.new(with_code(format_error_message_with_help(ast_expr_token(rhs), `Cannot ${verb} \`${shown}\` to \`${call_text}\`: the projection borrows no argument, so its place has no storage to borrow.`, Option(String).Some(`a projection's result borrows an argument's place — for a \`&mut\` result, a \`&mut\` argument or a \`&\` one whose type holds an \`UnsafeCell\`: declare the method with a \`&mut\` receiver (\`self : &mut Self\`), or return the value instead of a borrow`)), E_PROJECTION_BORROWS_NO_ARGUMENT)))));
   });
   // A `&mut` result writes its places: each must be writable, and nothing
   // else may borrow them (E0908 / E0911).
@@ -1476,8 +1499,13 @@ _bind_projection_result :: (
     while(pi < places.len(), {
       if(!match(held_places.get(pi).copied(), .Some(h) => h, .None => false), {
         lp := places(pi).clone();
-        try(local_borrow_require_writable(&lp, local_borrow_root_is_shared_reference(&lp, env), `borrow \`${lp.text}\` with \`&mut\` through \`${call_text}\``, ast_expr_token(rhs), ctx));
-        try(access_place(&lp, LocalBorrowAccess.Exclusive, ast_expr_token(rhs), env, ctx));
+        // A cell-lent receiver is lent `&`, as its parameter declares.
+        if(cell_lent_places.contains(&pi), {
+          try(access_place(&lp, LocalBorrowAccess.Read, ast_expr_token(rhs), env, ctx));
+        }, {
+          try(local_borrow_require_writable(&lp, local_borrow_root_is_shared_reference(&lp, env), `borrow \`${lp.text}\` with \`&mut\` through \`${call_text}\``, ast_expr_token(rhs), ctx));
+          try(access_place(&lp, LocalBorrowAccess.Exclusive, ast_expr_token(rhs), env, ctx));
+        });
       });
       pi = (pi + usize(1));
     });
@@ -1523,6 +1551,10 @@ _bind_projection_result :: (
   });
   if(places.len() > usize(0), {
     info := local_borrow_register(var_name.clone(), &name_tok, is_mut, &places(usize(0)), &range, &step_pin);
+    // Every place a cell-lent receiver: the loan keeps the `&` mode.
+    if(is_mut && (cell_lent_places.len() == places.len()), {
+      info.shared_loan = true;
+    });
     // An elided result origin is the union of the reference parameters (O2):
     // every argument above is frozen. The E0911 a later access of one of them
     // raises names the parameter and the spelling that releases it (decision

@@ -8471,9 +8471,19 @@ LocalBorrowInfo :: struct(
   /// store. Zero and `.None` for a binding's own record.
   (gen_seq : usize) ?= usize(0),
   (gen_exits : usize) ?= usize(0),
-  (gen_tok : Option(Token)) ?= Option(Token).None
+  (gen_tok : Option(Token)) ?= Option(Token).None,
+  /// A `&mut` result whose places are each a `&`-lent argument whose type
+  /// holds an `UnsafeCell` (an arena's `alloc(self : &Self, …) -> &mut(T,
+  /// self)`, ZIG_STYLE_ALLOCATORS.A4-lend): the binding writes through
+  /// itself, and its loan on those places keeps the parameter's shared mode
+  /// (VERDICTS-18 §B), so two results and a read of the arena coexist and a
+  /// write, `&mut` lend or move of it conflicts (E0911).
+  (shared_loan : bool) ?= false
 );
 derive(LocalBorrowInfo, Clone);
+/// The loan `info` keeps on its places is exclusive: a `&mut` borrow that is
+/// not a shared-receiver lend (`shared_loan`).
+local_borrow_loan_is_exclusive :: (fn(info : &LocalBorrowInfo, ensures(r == (info.is_mut && !info.shared_loan))) -> (r : bool))(info.is_mut && !info.shared_loan);
 /// The call a projection-result borrow came from and the parameters its
 /// elided result origin borrows, each with the root its argument lends.
 LocalBorrowElidedOrigin :: struct(
@@ -9864,7 +9874,7 @@ _lb_live_at_activation :: (fn(info : &LocalBorrowInfo, tok : &Token, live_tok : 
   false
 });
 _lb_place_text :: (fn(p : &LocalBorrowPlace) -> String)(p.text.clone());
-_lb_mode :: (fn(info : &LocalBorrowInfo) -> &(str, static))(cond(info.is_mut => "&mut", true => "&"));
+_lb_mode :: (fn(info : &LocalBorrowInfo) -> &(str, static))(cond(local_borrow_loan_is_exclusive(info) => "&mut", true => "&"));
 _lb_verb :: (fn(kind : &LocalBorrowAccess) -> &(str, static))(
   match(
     kind,
@@ -10000,7 +10010,7 @@ _lb_raise_conflict :: (
 )({
   ftext := _lb_place_text(frozen);
   rule := cond(
-    info.is_mut => `a \`&mut\` borrow is exclusive: while it is live, \`${ftext}\`, the places inside it and the places containing it are reached only through \`${info.name}\``,
+    local_borrow_loan_is_exclusive(info) => `a \`&mut\` borrow is exclusive: while it is live, \`${ftext}\`, the places inside it and the places containing it are reached only through \`${info.name}\``,
     true => `a \`&\` borrow freezes its place: while it is live, \`${ftext}\`, the places inside it and the places containing it are not written or moved`
   );
   cell_note := cond(frozen.through_cell => " (below a reference cell the cell is the unit, so every place in it overlaps)", true => "");
@@ -10148,8 +10158,8 @@ _local_borrow_access_live :: (
   while(i > usize(0), {
     i = (i - usize(1));
     match(
-      if(g_local_borrows.with({ i, lb_read }(xs) => match(xs.get(i), .Some(li) => (li.is_mut || !lb_read), .None => false)), g_local_borrows.with(xs => xs.get(i).cloned()), Option(LocalBorrowInfo).None),
-      .Some(info) => if((info.is_mut || !_lb_is_read(kind)) && match(&activation, .Some(cs) => _lb_live_at_activation(&info, tok, live_tok, cs), .None => _lb_live_at(&info, tok)), {
+      if(g_local_borrows.with({ i, lb_read }(xs) => match(xs.get(i), .Some(li) => (local_borrow_loan_is_exclusive(li) || !lb_read), .None => false)), g_local_borrows.with(xs => xs.get(i).cloned()), Option(LocalBorrowInfo).None),
+      .Some(info) => if((local_borrow_loan_is_exclusive(&info) || !_lb_is_read(kind)) && match(&activation, .Some(cs) => _lb_live_at_activation(&info, tok, live_tok, cs), .None => _lb_live_at(&info, tok)), {
         (pi : usize) = usize(0);
         while(pi < info.places.len(), {
           match(
@@ -10171,8 +10181,8 @@ _local_borrow_access_live :: (
   while(j > usize(0), {
     j = (j - usize(1));
     match(
-      if(g_local_borrow_joins.with({ j, lb_read }(xs) => match(xs.get(j), .Some(lj) => (lj.is_mut || !lb_read), .None => false)), g_local_borrow_joins.with(xs => xs.get(j).cloned()), Option(LocalBorrowInfo).None),
-      .Some(jinfo) => if((jinfo.is_mut || !_lb_is_read(kind)) && match(&activation, .Some(cs) => _lb_live_at_activation(&jinfo, tok, live_tok, cs), .None => _lb_live_at(&jinfo, tok)), {
+      if(g_local_borrow_joins.with({ j, lb_read }(xs) => match(xs.get(j), .Some(lj) => (local_borrow_loan_is_exclusive(lj) || !lb_read), .None => false)), g_local_borrow_joins.with(xs => xs.get(j).cloned()), Option(LocalBorrowInfo).None),
+      .Some(jinfo) => if((local_borrow_loan_is_exclusive(&jinfo) || !_lb_is_read(kind)) && match(&activation, .Some(cs) => _lb_live_at_activation(&jinfo, tok, live_tok, cs), .None => _lb_live_at(&jinfo, tok)), {
         (pj : usize) = usize(0);
         while(pj < jinfo.places.len(), {
           match(
@@ -13547,7 +13557,7 @@ _holder_roots_of_name :: (fn(h_name : String, h_tok : &Token, out : &mut ArrayLi
       .Some(jinfo) => if(cond(strict => _lb_same_decl(jinfo.name.clone(), &jinfo.decl, h_name.clone(), h_tok), true => ((jinfo.name == h_name) && (jinfo.decl.*.module_path == h_tok.*.*.module_path))), {
         (pj : usize) = usize(0);
         while(pj < jinfo.places.len(), {
-          match(jinfo.places.get(pj).cloned(), .Some(jp) => _origin_push(OriginRootPlace(place : jp, is_mut : jinfo.is_mut), out), .None => ());
+          match(jinfo.places.get(pj).cloned(), .Some(jp) => _origin_push(OriginRootPlace(place : jp, is_mut : local_borrow_loan_is_exclusive(&jinfo)), out), .None => ());
           pj = (pj + usize(1));
         });
       }),
@@ -13567,7 +13577,7 @@ _holder_live_join_roots_into :: (fn(name : &String, decl : &Token, at : &Token, 
       .Some(jinfo) => if(_lb_same_decl(jinfo.name.clone(), &jinfo.decl, name.clone(), decl) && !_lb_tok_after(at, &jinfo.end), {
         (pj : usize) = usize(0);
         while(pj < jinfo.places.len(), pj = (pj + usize(1)), {
-          match(jinfo.places.get(pj).cloned(), .Some(jp) => _origin_push(OriginRootPlace(place : jp, is_mut : jinfo.is_mut), out), .None => ());
+          match(jinfo.places.get(pj).cloned(), .Some(jp) => _origin_push(OriginRootPlace(place : jp, is_mut : local_borrow_loan_is_exclusive(&jinfo)), out), .None => ());
         });
       }),
       .None => ()
@@ -13619,7 +13629,7 @@ _holder_roots_named_into :: (fn(name : String, decl : &Token, out : &mut ArrayLi
         found = true;
         (pi : usize) = usize(0);
         while(pi < info.places.len(), pi = (pi + usize(1)), {
-          match(info.places.get(pi).cloned(), .Some(p) => out.push(OriginRootPlace(place : p, is_mut : info.is_mut)), .None => ());
+          match(info.places.get(pi).cloned(), .Some(p) => out.push(OriginRootPlace(place : p, is_mut : local_borrow_loan_is_exclusive(&info))), .None => ());
         });
       }, {
         done = found;
