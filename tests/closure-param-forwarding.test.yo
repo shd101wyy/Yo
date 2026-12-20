@@ -204,3 +204,29 @@ test("a closure forwarding a captured FnMut through two generic calls calls its 
   assert(_fwd_mid(&mut ((x : &i32) => true)), "one forwarding level, first");
   assert(!_fwd_mid(&mut ((x : &i32) => false)), "one forwarding level, second");
 });
+// A `&Impl(Fn(...))` parameter of a function whose result may point into its
+// parameters (`-> &i32`) is passed by pointer (decision 34); the specialized
+// body's re-bind of the closure parameter keeps it a pointer, so a call
+// passes the closure's own capture record and `f.*` copies the closure
+// (issues/fixed/2026-12-20-a-specialized-closure-parameter-passed-by-pointer-is-read-as-its-value.md).
+_cpf_call_then_pick :: (fn(f : &Impl(Fn() -> i32), x : &i32, seen : &mut i32) -> &i32)({
+  seen.* = f();
+  x
+});
+_cpf_copy_then_pick :: (fn(f : &Impl(Fn() -> i32), x : &i32, seen : &mut i32) -> &i32)({
+  h := f.*;
+  seen.* = h();
+  x
+});
+test("a closure parameter passed by pointer is called through the caller's closure", {
+  y := i32(41);
+  (g : Impl(Fn() -> i32)) = ({ y }() => (y + i32(1)));
+  mut(seen) := i32(0);
+  r := _cpf_call_then_pick(&g, &y, &mut seen);
+  assert(seen == i32(42), "the call reads the closure's capture record, not the pointer's slot");
+  assert(r.* == i32(41), "the result is the caller's place");
+  mut(seen2) := i32(0);
+  r2 := _cpf_copy_then_pick(&g, &y, &mut seen2);
+  assert(seen2 == i32(42), "`f.*` copies the caller's closure");
+  assert(r2.* == i32(41), "the result is the caller's place");
+});
