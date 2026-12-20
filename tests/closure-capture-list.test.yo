@@ -237,7 +237,7 @@ test("capture list: a `&T` parameter's copy borrows the parameter (R-CAP-2)", {
   }, "borrows `n` with `&` and is still live");
   assert(f() == usize(3), "f still reads n");
   comptime_expect_error(
-    (fn(p : &_ClNamed) -> Box(Dyn(Fn() -> usize)))(dyn(Box.new({ p }() => p.s.len()))),
+    (fn(p : &_ClNamed) -> Box(Dyn(Fn() -> usize)))(_cl_box_dyn_usize({ p }() => p.s.len())),
     "second-class"
   );
 });
@@ -305,7 +305,7 @@ test("second-class: a borrowing closure cannot escape", {
   // P4-1: a by-value `Impl(Fn)` slot takes a borrowing closure (the call
   // holds the loan); the root stays readable after the call.
   assert(_cl_keep({ &w }() => w.*) == i32(1), "a by-value slot takes the borrow");
-  comptime_expect_error(_cl_dyn(dyn(Box.new({ &w }() => w.*))), "so it is second-class");
+  comptime_expect_error(_cl_dyn(_cl_box_dyn_i32({ &w }() => w.*)), "so it is second-class");
   comptime_expect_error(
     (fn(x : i32) -> Impl(Fn() -> i32))({ &x }() => x.*),
     "Cannot return a value holding `x`"
@@ -439,6 +439,12 @@ _cl_byv :: (fn(f : Impl(Fn() -> i32)) -> i32)(f());
 _cl_own :: (fn(generic(T : Type), x : T) -> unit)(());
 _cl_id :: (fn(generic(T : Type), x : &T) -> T)(x.*);
 _cl_keep_dyn :: (fn(d : Box(Dyn(Fn() -> i32))) -> i32)(d());
+// Named boxing helpers: a `Box.new(...)` of a borrowing closure placed directly
+// inside a `comptime_expect_error` operand reports "No method `new` on
+// recur_yo_id_..." (issues/2026-12-20-a-box-new-of-a-borrowing-closure-in-comptime-expect-error-leaves-a-recursion-placeholder.md);
+// through a helper the row reaches the intended E0909 on the heap-stored field.
+_cl_box_dyn_i32 :: (fn(f : Impl(Fn() -> i32)) -> Box(Dyn(Fn() -> i32)))(dyn(Box.new(f)));
+_cl_box_dyn_usize :: (fn(f : Impl(Fn() -> usize)) -> Box(Dyn(Fn() -> usize)))(dyn(Box.new(f)));
 _cl_take_string :: (fn(s : String) -> usize)(s.len());
 // Each is generic over its `Impl(Fn)` argument, so the rule is checked per
 // instantiation: the escape is reported at the call that lends a borrowing
@@ -576,7 +582,10 @@ test("escape: a callee cannot pass on, return or capture its `imm(f)` argument",
   assert(_cl_fwd_sink({ &w }() => w.*) == i32(1), "a forwarded `imm(f)` fills a slot");
   // Returning the lent closure `f.*` yields a temporary rooted at the
   // caller's temporary closure: E0911 at the binding.
-  comptime_expect_error(_cl_ret_imm({ &w }() => w.*), "a temporary that ends with this statement");
+  comptime_expect_error({
+    (h : Impl(Fn() -> i32)) = _cl_ret_imm({ &w }() => w.*);
+    _ := h;
+  }, "a temporary that ends with this statement");
   assert(_cl_fwd_capture({ &w }() => w.*) == i32(1), "a captured `imm(f)` fills a slot");
   (f : Impl(Fn() -> i32)) = ({ &w }() => w.*);
   assert(_cl_id(&f)() == i32(1), "an identity call keeps the closure callable");
@@ -756,21 +765,21 @@ test("second-class: a cond or match tail cannot return a borrowing closure", {
       (f : Impl(Fn() -> i32)) = ({ &x }() => x.*);
       cond(b => f, true => f)
     }),
-    "cannot be returned"
+    "Cannot return a value holding `x`"
   );
   comptime_expect_error(
     (fn(x : i32, b : bool) -> Impl(Fn() -> i32))({
       (f : Impl(Fn() -> i32)) = ({ &x }() => x.*);
       match(b, true => f, false => f)
     }),
-    "cannot be returned"
+    "Cannot return a value holding `x`"
   );
   comptime_expect_error(
     (fn(x : i32, b : bool) -> Impl(Fn() -> i32))({
       (f : Impl(Fn() -> i32)) = ({ &x }() => x.*);
       return(cond(b => f, true => f));
     }),
-    "cannot be returned"
+    "Cannot return a value holding `x`"
   );
 });
 // A by-value entry whose C spelling is its own name (a leading `_`, or the
