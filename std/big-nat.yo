@@ -202,7 +202,32 @@ impl(
       (self.* < other.*) => Self.zero(),
       true => self._sub_limbs(other)
     )
-  )
+  ),
+  /// The product, schoolbook: O(n·m) limb products. Each step
+  /// `x * y + out(i + j) + carry` is at most `(2^32 - 1)^2 + 2 * (2^32 - 1)`,
+  /// which is `2^64 - 1`, so it fits a `u64` with nothing to detect.
+  mul : (fn(self : &Self, other : &Self, ensures(r._limbs.is_empty() == (self._limbs.is_empty() || other._limbs.is_empty()))) -> (r : Self))({
+    la := self._limbs.len();
+    lb := other._limbs.len();
+    if((la == usize(0)) || (lb == usize(0)), {
+      return(Self.zero());
+    });
+    mut(out) := ArrayList(u32).with_capacity(la + lb);
+    out.resize(la + lb, &u32(0));
+    (mut(i) : usize) = usize(0);
+    while(i < la, i = (i + usize(1)), {
+      x := u64(self._limbs(i));
+      (mut(carry) : u64) = u64(0);
+      (mut(j) : usize) = usize(0);
+      while(j < lb, j = (j + usize(1)), {
+        t := ((x * u64(other._limbs(j))) + u64(out(i + j)) + carry);
+        out(i + j) = u32(t);
+        carry = (t >> u32(32));
+      });
+      out(i + lb) = u32(carry);
+    });
+    Self._canon(out)
+  })
 );
 impl(
   BigNat,
@@ -222,6 +247,14 @@ impl(
   Sub(BigNat)(
     Output : BigNat,
     (-) : (fn(lhs : Self, rhs : Self) -> Self.Output)(lhs.sub(&rhs))
+  )
+);
+/// `a * b`: `mul`, on owned operands.
+impl(
+  BigNat,
+  Mul(BigNat)(
+    Output : BigNat,
+    (*) : (fn(lhs : Self, rhs : Self) -> Self.Output)(lhs.mul(&rhs))
   )
 );
 /// Zero, as the integers' `Default` is.

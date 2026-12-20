@@ -148,3 +148,25 @@ test("BigNat checked_sub and saturating_sub below zero", {
   assert(big.saturating_sub(&small).add(&small) == big, "2^70 - 5 + 5");
   assert(match(small.checked_sub(&small), .Some(d) => d.is_zero(), .None => false), "5 - 5 is Some(0)");
 });
+test("BigNat mul: the high half of a limb product", {
+  m := _n(u64(4294967295));
+  p := (m.clone() * m.clone());
+  assert(p == _n(u64(18446744065119617025)), "(2^32 - 1)^2 = 2^64 - 2^33 + 1");
+  q := _n(u64.MAX).mul(&_n(u64.MAX));
+  assert(q == _pow2(u32(128)).sub(&_pow2(u32(65))).add(&BigNat.one()), "(2^64 - 1)^2 = 2^128 - 2^65 + 1");
+});
+test("BigNat mul: all-ones limbs, every intermediate at its bound", {
+  a := _pow2(u32(256)).sub(&BigNat.one());
+  sq := a.mul(&a);
+  want := _pow2(u32(512)).sub(&_pow2(u32(257))).add(&BigNat.one());
+  assert(sq == want, "(2^256 - 1)^2 = 2^512 - 2^257 + 1");
+});
+test("BigNat mul: zero, one and powers of two", {
+  a := _pow2(u32(77)).add(&_n(u64(99)));
+  assert(a.mul(&BigNat.zero()).is_zero(), "a * 0");
+  assert(BigNat.zero().mul(&a).is_zero(), "0 * a");
+  assert(a.mul(&BigNat.one()) == a, "a * 1");
+  assert(_pow2(u32(100)).mul(&_pow2(u32(31))) == _pow2(u32(131)), "2^100 * 2^31 = 2^131");
+  b := _n(u64(1000003));
+  assert(a.mul(&b) == b.mul(&a), "commutative");
+});
