@@ -227,6 +227,89 @@ impl(
       out(i + lb) = u32(carry);
     });
     Self._canon(out)
+  }),
+  /// `self * 2^n` (Lean's `Nat.shiftLeft`). The count has no upper bound:
+  /// the result has `self.bits() + n` bits.
+  shl : (fn(self : &Self, n : u32, ensures(r._limbs.is_empty() == self._limbs.is_empty())) -> (r : Self))({
+    la := self._limbs.len();
+    if(la == usize(0), {
+      return(Self.zero());
+    });
+    ls := usize(n / u32(32));
+    bs := (n % u32(32));
+    mut(out) := ArrayList(u32).with_capacity(la + ls + usize(1));
+    out.resize(ls, &u32(0));
+    (mut(carry) : u64) = u64(0);
+    (mut(i) : usize) = usize(0);
+    while(i < la, i = (i + usize(1)), {
+      v := ((u64(self._limbs(i)) << bs) | carry);
+      out.push(u32(v));
+      carry = (v >> u32(32));
+    });
+    out.push(u32(carry));
+    Self._canon(out)
+  }),
+  /// `self / 2^n`, rounded down (Lean's `Nat.shiftRight`): zero once `n` is
+  /// at least `self.bits()`.
+  shr : (fn(self : &Self, n : u32, ensures(r <= self.*)) -> (r : Self))({
+    la := self._limbs.len();
+    ls := usize(n / u32(32));
+    if(ls >= la, {
+      return(Self.zero());
+    });
+    bs := (n % u32(32));
+    k := (la - ls);
+    mut(out) := ArrayList(u32).with_capacity(k);
+    (mut(i) : usize) = usize(0);
+    while(i < k, i = (i + usize(1)), {
+      lo := (self._limbs(i + ls) >> bs);
+      hi := cond(
+        ((bs != u32(0)) && ((i + ls + usize(1)) < la)) => (self._limbs(i + ls + usize(1)) << (u32(32) - bs)),
+        true => u32(0)
+      );
+      out.push(lo | hi);
+    });
+    Self._canon(out)
+  }),
+  /// Bitwise and (Lean's `Nat.land`).
+  and : (fn(self : &Self, other : &Self, ensures((r <= self.*) && (r <= other.*))) -> (r : Self))({
+    la := self._limbs.len();
+    lb := other._limbs.len();
+    n := if(la <= lb, la, lb);
+    mut(out) := ArrayList(u32).with_capacity(n);
+    (mut(i) : usize) = usize(0);
+    while(i < n, i = (i + usize(1)), {
+      out.push(self._limbs(i) & other._limbs(i));
+    });
+    Self._canon(out)
+  }),
+  /// Bitwise or (Lean's `Nat.lor`).
+  or : (fn(self : &Self, other : &Self, ensures((r >= self.*) && (r >= other.*))) -> (r : Self))({
+    la := self._limbs.len();
+    lb := other._limbs.len();
+    n := if(la >= lb, la, lb);
+    mut(out) := ArrayList(u32).with_capacity(n);
+    (mut(i) : usize) = usize(0);
+    while(i < n, i = (i + usize(1)), {
+      x := if(i < la, self._limbs(i), u32(0));
+      y := if(i < lb, other._limbs(i), u32(0));
+      out.push(x | y);
+    });
+    Self._canon(out)
+  }),
+  /// Bitwise exclusive or (Lean's `Nat.xor`).
+  xor : (fn(self : &Self, other : &Self, ensures(r._limbs.is_empty() == (self.* == other.*))) -> (r : Self))({
+    la := self._limbs.len();
+    lb := other._limbs.len();
+    n := if(la >= lb, la, lb);
+    mut(out) := ArrayList(u32).with_capacity(n);
+    (mut(i) : usize) = usize(0);
+    while(i < n, i = (i + usize(1)), {
+      x := if(i < la, self._limbs(i), u32(0));
+      y := if(i < lb, other._limbs(i), u32(0));
+      out.push(x ^ y);
+    });
+    Self._canon(out)
   })
 );
 impl(
@@ -255,6 +338,46 @@ impl(
   Mul(BigNat)(
     Output : BigNat,
     (*) : (fn(lhs : Self, rhs : Self) -> Self.Output)(lhs.mul(&rhs))
+  )
+);
+/// `a << n`: `shl`; the count is a `u32`, as for the integers.
+impl(
+  BigNat,
+  Shl(u32)(
+    Output : BigNat,
+    (<<) : (fn(lhs : Self, rhs : u32) -> Self.Output)(lhs.shl(rhs))
+  )
+);
+/// `a >> n`: `shr`.
+impl(
+  BigNat,
+  Shr(u32)(
+    Output : BigNat,
+    (>>) : (fn(lhs : Self, rhs : u32) -> Self.Output)(lhs.shr(rhs))
+  )
+);
+/// `a & b`: `and`.
+impl(
+  BigNat,
+  BitAnd(BigNat)(
+    Output : BigNat,
+    (&) : (fn(lhs : Self, rhs : Self) -> Self.Output)(lhs.and(&rhs))
+  )
+);
+/// `a | b`: `or`.
+impl(
+  BigNat,
+  BitOr(BigNat)(
+    Output : BigNat,
+    (|) : (fn(lhs : Self, rhs : Self) -> Self.Output)(lhs.or(&rhs))
+  )
+);
+/// `a ^ b`: `xor`.
+impl(
+  BigNat,
+  BitXor(BigNat)(
+    Output : BigNat,
+    (^) : (fn(lhs : Self, rhs : Self) -> Self.Output)(lhs.xor(&rhs))
   )
 );
 /// Zero, as the integers' `Default` is.

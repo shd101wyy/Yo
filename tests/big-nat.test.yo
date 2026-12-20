@@ -170,3 +170,45 @@ test("BigNat mul: zero, one and powers of two", {
   b := _n(u64(1000003));
   assert(a.mul(&b) == b.mul(&a), "commutative");
 });
+test("BigNat shl: within a limb, across the limb boundary, by whole limbs", {
+  one := BigNat.one();
+  assert(one.shl(u32(0)) == one, "1 << 0");
+  assert(one.shl(u32(31)) == _n(u64(2147483648)), "1 << 31");
+  assert(one.shl(u32(32)) == _n(u64(4294967296)), "1 << 32: a whole limb");
+  assert(one.shl(u32(33)) == _n(u64(8589934592)), "1 << 33");
+  assert(_n(u64(4294967295)).shl(u32(1)) == _n(u64(8589934590)), "(2^32 - 1) << 1 carries a bit into a new limb");
+  assert(one.shl(u32(200)) == _pow2(u32(200)), "1 << 200");
+  assert(BigNat.zero().shl(u32(1000)).is_zero(), "0 << 1000");
+  s := (_n(u64(3)) << u32(64));
+  assert(s == _pow2(u32(65)).add(&_pow2(u32(64))), "the operator: 3 << 64");
+});
+test("BigNat shr: rounding down, across the limb boundary, past the top", {
+  a := _pow2(u32(100)).add(&_n(u64(5)));
+  assert(a.shr(u32(0)) == a, "a >> 0");
+  assert(a.shr(u32(100)) == BigNat.one(), "(2^100 + 5) >> 100 = 1");
+  assert(a.shr(u32(99)) == _n(u64(2)), "(2^100 + 5) >> 99 = 2");
+  assert(_n(u64.MAX).shr(u32(32)) == _n(u64(4294967295)), "(2^64 - 1) >> 32");
+  assert(_n(u64.MAX).shr(u32(33)) == _n(u64(2147483647)), "(2^64 - 1) >> 33");
+  assert(_n(u64.MAX).shr(u32(31)) == _n(u64(8589934591)), "(2^64 - 1) >> 31");
+  assert(a.shr(u32(101)).is_zero(), "a >> bits(a) is zero");
+  assert(a.shr(u32(4294967295)).is_zero(), "a >> u32::MAX is zero");
+  t := (_pow2(u32(64)) >> u32(63));
+  assert(t == _n(u64(2)), "the operator: 2^64 >> 63");
+});
+test("BigNat and, or, xor: limb-wise with the shorter side padded", {
+  a := _pow2(u32(64)).add(&_n(u64(12)));
+  b := _n(u64(10));
+  assert(a.and(&b) == _n(u64(8)), "(2^64 + 12) & 10 = 8");
+  assert(a.or(&b) == _pow2(u32(64)).add(&_n(u64(14))), "(2^64 + 12) | 10");
+  assert(a.xor(&b) == _pow2(u32(64)).add(&_n(u64(6))), "(2^64 + 12) ^ 10");
+  assert(b.and(&a) == _n(u64(8)), "and, the shorter side first");
+  assert(a.xor(&a).is_zero(), "a ^ a = 0");
+  assert(a.and(&BigNat.zero()).is_zero(), "a & 0 = 0");
+  assert(a.or(&BigNat.zero()) == a, "a | 0 = a");
+  c := (_pow2(u32(64)) & _n(u64.MAX));
+  assert(c.is_zero(), "the operator: 2^64 & (2^64 - 1) = 0");
+  d := (_pow2(u32(64)) | _n(u64.MAX));
+  assert(d == _pow2(u32(65)).sub(&BigNat.one()), "the operator: 2^64 | (2^64 - 1)");
+  e := (_n(u64(5)) ^ _n(u64(3)));
+  assert(e == _n(u64(6)), "the operator: 5 ^ 3");
+});
