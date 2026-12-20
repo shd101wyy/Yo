@@ -83,7 +83,7 @@ pragma(Pragma.AllowUnsafe);
   variable_slot_type,
   find_variable_in_env
 } :: import("../../env.yo");
-{ some_t_bounds, t_static_str_ref, TypeValue, TypeValueNode, FuncMeta, t_refine_inner, shared_list, no_types, no_labels, no_levels, SharedList, no_flags, slot_pointee_at, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_by_value, t_reference, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, t_slot_is_borrow, fn_param_slots, is_origin_kind, t_origin_kind, t_origin_named, t_origin_spelled_names, fn_result_slot } :: import("../../types/definitions.yo");
+{ some_t_bounds, t_static_str_ref, TypeValue, TypeValueNode, FuncMeta, t_refine_inner, shared_list, no_types, no_labels, no_levels, SharedList, no_flags, slot_pointee_at, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_by_value, t_reference, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, t_slot_is_borrow, fn_param_slots, is_origin_kind, t_origin_kind, t_origin_named, t_origin_spelled_names, t_slot_origin_names, fn_result_slot } :: import("../../types/definitions.yo");
 { get_func_param_defaults, get_func_param_default_exprs, default_param_eval_env, get_func_param_comptime, register_func_param_comptime, evaluate_function_return_type_again, get_func_return_type_expr, get_func_variadic_param, get_func_param_type_exprs, get_func_where_clause_exprs, evaluate_function_parameter_type_again, _collect_type_arg_somes, _resolve_some_types_deep, collect_wrapper_trait_somes, _substitute_wrapper_carriers, evaluate_origin_argument, get_func_where_constraints } :: import("../types/function.yo");
 { is_io_async_call, is_io_await_call, is_io_state_call, is_io_spawn_scoped_call, is_io_task_start_call, is_join_handle_await_call, is_scoped_join_handle_await_call, is_box_future_new_call, IO_BUILTIN_NONE, await_graph_instance_of, enter_io_async_body, leave_suspendable_body, await_graph_note_await, await_graph_note_instance, await_graph_note_function, await_graph_binding_rhs } :: import("../async/await-analysis.yo");
 { reject_await_in_gen_body, enter_anonymous_body, leave_anonymous_body, recursive_gen_result, gen_type_info_of } :: import("../builtins/gen.yo");
@@ -12546,10 +12546,19 @@ _wall_value_slot_outside_container :: (
             p_os := ArrayList(TypeValue).new();
             a_os := ArrayList(TypeValue).new();
             _argument_origin_pairs(&x_arg, &x_slot, env, ctx, &mut p_os, &mut a_os);
+            // What the slot can store: a by-value binder slot (`v : T` at
+            // `T := &U`) stores the reference value itself, whatever its
+            // slot spells. A plain reference slot stores only what its
+            // spelled origins name: the reference itself when its own origin
+            // is spelled (`v : &(i64, p)`), and otherwise only the spelled
+            // positions inside its pointee — `src : &Keep(p)` lends `&d` for
+            // the call, and `d`'s own place is not stored.
+            x_by_value := match(&x_slot, Rc(.ValueSlot(_)) => true, _ => false);
+            x_outer_spelled := (x_by_value || t_slot_origin_names(&x_slot).is_some());
             (ak : usize) = usize(0);
             while(ak < a_os.len(), {
               match(
-                t_origin_spelled_names(&a_os(ak)),
+                if(x_by_value || match(p_os.get(ak), .Some(pk) => t_origin_spelled_names(pk).is_some(), .None => false), t_origin_spelled_names(&a_os(ak)), Option(SharedList(String)).None),
                 .Some(an) => {
                   (ani : usize) = usize(0);
                   while(ani < an.len(), {
@@ -12567,7 +12576,7 @@ _wall_value_slot_outside_container :: (
             // A reference value whose type spells no origin (a local
             // binding `r := &y`, a helper result `pick(&y)`): its roots,
             // read as the binding's `bind` reads them.
-            o_roots := _wall_reference_arg_roots(&x_arg, env, ctx);
+            o_roots := if(x_outer_spelled, _wall_reference_arg_roots(&x_arg, env, ctx), ArrayList(OriginRootPlace).new());
             (oi : usize) = usize(0);
             while(oi < o_roots.len(), {
               o_n := o_roots(oi).place.root_name.clone();
