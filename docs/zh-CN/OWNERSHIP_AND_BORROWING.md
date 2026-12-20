@@ -225,6 +225,18 @@ export(main);
 - 通过裸指针拥有一个值的不安全代码，用 `drop_in_place(p)` 原地销毁它
   （[MEMORY_SAFETY.md](./MEMORY_SAFETY.md#原地销毁一个值drop_in_place)）。
 
+### `TrivialDrop`
+
+`TrivialDrop` 是 prelude 标记，表示 arena 的 `reset` 或 `deinit` 可以不运行析构而直接遗忘的值——也就是 arena 的 `alloc` 所要求的约束。它由类型的结构推导（`!type_contains_rc_cell_or_move_only(T)`），从不手写实现（`impl(T, TrivialDrop())` 与 `impl(T, !TrivialDrop)` 都是错误；`derive` 不生成它）。普通值、裸指针和引用满足 `TrivialDrop`；`Box`、`Rc`、`Arc`、`String`、`ArrayList`、携带其中之一的 enum，或任何带 `Drop` 实现的类型都不满足。尚未确定的闭包类型——见证类型尚未解析的裸 `Impl(...)` 存在类型——也不满足 `TrivialDrop`：保守地答 `false`。泛型函数用 `where(T <: TrivialDrop)` 声明它，把 `T` 绑定为拥有堆的类型的调用报 E0950。
+
+```yo
+arena_alloc :: (fn(generic(T : Type), v : T, where(T <: TrivialDrop)) -> T)(v);
+main :: (fn() -> unit)({
+  _n := arena_alloc(i32(1)); // i32 不拥有任何东西
+});
+export(main);
+```
+
 ## 函数与参数
 
 ### 三种参数模式
@@ -622,6 +634,8 @@ export(main);
 - 模块级绑定与 `extern` 签名（E0909）；
 - 移动到另一个线程的值：引用永远不是 `Send`，因此捕获了引用的 `Thread.spawn` 闭包是 E0909。
 
+原始指针（`*T`、`?*T`）不是引用：它的值不携带来源，也不借用任何位置，因此持有它的 struct 不是持有者，可以放进 `Rc`。名义类型的来源是其类型实参的来源——上面的 `ArrayList(&T)`、`Box(&T)`、`RefCell(&T)` 和 `UnsafeCell(&T)` 仍是 E0909——而不是穿过原始指针所指类型的遍历（见 [MEMORY_SAFETY.md](./MEMORY_SAFETY.md#unsafe逐操作审计标记)）。
+
 ## 元素访问与迭代
 
 `xs(i)` 是一个位置：在读取位置读取元素，在 `=` 左侧写入元素，都不拷贝容器。
@@ -1000,6 +1014,7 @@ export(main);
 | E0924 | 类型或绑定把自身作为来源 |
 | E0926 | 不写 `.*` 就把引用当作整个值读取或写入 |
 | E0927 | 对不是位置的东西做局部借用，例如 `&xs(i)` |
+| E0950 | `where(T <: TrivialDrop)` 约束绑定到了拥有重置时必须释放的值的类型 |
 
 ## 从 Rust 过来
 

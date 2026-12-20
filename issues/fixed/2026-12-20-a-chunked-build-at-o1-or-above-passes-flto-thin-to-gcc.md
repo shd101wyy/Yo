@@ -3,7 +3,7 @@
 **Severity:** S2 — a valid build fails on a mainstream toolchain: `yo compile … --optimize 2 --emit-chunks 3` with gcc as the C compiler (`--cc gcc`, or the default `cc` where that is gcc, as on Ubuntu) exits 1 with `C compiler failed (exit 1) compiling chunks`. The same program builds with gcc without chunks, and with `--no-chunk-lto`.
 
 - Filed: 2026-12-20 (the coordinator, gating the `feat/loop-clauses-in-the-head` branch: the CLI case `compile-emit-chunks` failed outside the nix shell, where `cc` is gcc).
-- Status: open.
+- Status: fixed (2026-12-20) — the chunk compile's LTO argument follows the C compiler's family (`_chunk_lto_arg`, `src/cli.yo`).
 
 ## Reproducer
 
@@ -58,3 +58,9 @@ Inside the nix shell of this repository `cc` is a clang, so the CLI case `compil
 ## Fix shape
 
 Choose the LTO argument by the selected C compiler's family — clang: `-flto=thin`; gcc: `-flto`; emcc and zig: none, as wasm has today — in the one place the chunk compile's arguments are built. A test with it: the argument list for `--cc gcc` at `--optimize 2 --emit-chunks 3` carries `-flto` and not `-flto=thin`, beside the clang one that carries `-flto=thin`; the CLI case needs no golden change on clang.
+
+## Fix
+
+`src/cli.yo` builds the LTO argument in `_chunk_lto_arg`, which owns the whole gate (chunks wanted, an optimization level above 0, no `--no-chunk-lto`, not wasm) and the family decision: `--cc clang` gets `-flto=thin`, `--cc gcc` gets `-flto`, `--cc zig` and `--cc emcc` get none. For `--cc cc` the family is learned once from `cc --version` (`_cc_probe_lto_family`, cached process-wide; `_cc_version_lto_family` reads the output: "clang" anywhere is clang, "Free Software Foundation" or "GCC" is gcc, because Ubuntu's `cc` never says "gcc") and an unlearnable family passes no flag, so the build behaves like `--no-chunk-lto` instead of gambling a spelling. The probe runs only in the branch that wants LTO, so an unoptimized or unchunked build never pays for it. All three functions carry an `ensures` (the result is exactly one of the flag spellings, or one of the three family constants). The help text (en and zh) and `docs/{en-US,zh-CN}/BUILD_SYSTEM.md` now say "LTO" where they said "ThinLTO" or `-flto=thin`; the `help-compile` golden moved by exactly those three lines.
+
+Test: `tests/internal/chunk-lto-arg.test.yo`, a 27-row argument table (compiler, optimization level, chunk count, `--no-chunk-lto`, target, and the three probed families for `cc`) and a 9-row `--version` table. Measured with the lane's stage 1 (`yo 0.2.90`, built from this branch), the four commands of the table above with the system gcc as `cc` (Ubuntu `cc 15.2.0`, outside nix): all four exit 0, the chunk compile script carries `-flto` three times and no `-flto=thin`, and the program prints `total=42`. Inside nix (clang 21.1.7): `--cc clang`, the default compiler and `--cc cc` with `cc` a clang all carry `-flto=thin` (three chunk compiles each), `--cc gcc` carries `-flto`, `--no-chunk-lto` and a build without `--optimize` carry none; every build runs `total=42`.

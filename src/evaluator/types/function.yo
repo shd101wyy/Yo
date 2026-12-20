@@ -77,6 +77,7 @@ pragma(Pragma.AllowUnsafe);
   fn_type_unrepresentable_impl_help,
   note_origin_types_exist,
   escapable_bound_error,
+  trivial_drop_bound_error,
   type_is_sized,
   unsized_by_value_error
 }
@@ -93,7 +94,7 @@ pragma(Pragma.AllowUnsafe);
 { type_to_string, bump_type_shape_epoch } :: import("../../types/string.yo");
 { generic_bounds_check_on, gbc_note_duck_clause, first_param_default, param_default_in_type_expr, unusable_param_default_error, is_valid_variable_name, check_where_clause_form, check_duck_clause, throw_if_bound_rhs_is_not_a_trait, is_bare_trait_type, trait_constructor_params_of, trait_constructor_spelling, trait_as_value_type_error, source_matching_paren_byte, source_span_from_anchor, source_operand_after } :: import("../utils.yo");
 { debug_knob } :: import("../../utils.yo");
-{ type_implements_trait, TraitCheckResult, resolve_assoc_type_for_target, is_escapable_trait, bound_origin_tie_reason } :: import("../trait-checking.yo");
+{ type_implements_trait, TraitCheckResult, resolve_assoc_type_for_target, is_escapable_trait, _is_prelude_marker_trait, bound_origin_tie_reason } :: import("../trait-checking.yo");
 { AnyError } :: import("std/error");
 { reject_fn_pointer_future_result } :: import("../async/await-analysis.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
@@ -3525,6 +3526,11 @@ validate_concrete_type_constraints :: (
           if(is_escapable_trait(&tv, env_mut), {
             esc_lhs := match(_fn_call_args(constraint_expr).get(usize(0)).cloned(), .Some(l) => ast_expr_to_string(&l), .None => type_to_string(concrete_type));
             return(.Err(dyn(Box.new(escapable_bound_error(concrete_type, &esc_lhs, ast_expr_token(constraint_expr))))));
+          });
+          // A `TrivialDrop` bound is E0950 (ZIG_STYLE_ALLOCATORS §4.3, A4).
+          if(_is_prelude_marker_trait(&tv, "TrivialDrop", env_mut), {
+            td_lhs := match(_fn_call_args(constraint_expr).get(usize(0)).cloned(), .Some(l) => ast_expr_to_string(&l), .None => type_to_string(concrete_type));
+            return(.Err(dyn(Box.new(trivial_drop_bound_error(concrete_type, &td_lhs, ast_expr_token(constraint_expr))))));
           });
           return(.Err(dyn(Box.new(format_error_message(ast_expr_token(constraint_expr), _unmet_trait_message(concrete_type, &tv, env_mut))))));
         });

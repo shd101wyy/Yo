@@ -1268,6 +1268,13 @@ _bind_projection_result :: (
         _push_projection_call_roots(&leaf, &String.from("the result"), &mut roots, ctx);
       });
       leaf_roots := _chain_leaf_roots(&leaf, env, ctx);
+      // A leaf that is a `&` reference payload's binding (`.Some(rest)` over
+      // an `Option(&str)`) reads through the reference it holds: its places
+      // are its held set's, none when the payload borrows nothing
+      // (issues/fixed/2026-12-20-a-match-arm-view-of-an-unsized-pointee-is-read-through-as-a-pointer.md).
+      if(ast_expr_is_atom(&leaf) && reference_value_root_held(&leaf, &_chain_leaf_env(&leaf, env, ctx), ctx).is_some(), {
+        reads_through_reference = true;
+      });
       (lr_i : usize) = usize(0);
       while(lr_i < leaf_roots.len(), lr_i = (lr_i + usize(1)), {
         chain_roots.push(leaf_roots(lr_i).clone());
