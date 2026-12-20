@@ -212,3 +212,63 @@ test("BigNat and, or, xor: limb-wise with the shorter side padded", {
   e := (_n(u64(5)) ^ _n(u64(3)));
   assert(e == _n(u64(6)), "the operator: 5 ^ 3");
 });
+
+/// The value with base-2^32 digits `d0` (least significant) to `d3`.
+_l4 :: (fn(d0 : u32, d1 : u32, d2 : u32, d3 : u32) -> BigNat)(
+  BigNat.from(d0).add(&BigNat.from(d1).shl(u32(32))).add(&BigNat.from(d2).shl(u32(64))).add(&BigNat.from(d3).shl(u32(96)))
+);
+/// Whether `div_rem(a, b)` gives `q * b + r == a` with `r < b`.
+_division_law :: (fn(a : &BigNat, b : &BigNat) -> bool)({
+  (q, r) := a.div_rem(b);
+  back := q.mul(b).add(&r);
+  (back == a.*) && (r < b.*)
+});
+
+test("BigNat div_rem: by one limb", {
+  a := _pow2(u32(100)).add(&_n(u64(7)));
+  (q, r) := a.div_rem(&_n(u64(10)));
+  assert(r == _n(u64(3)), "(2^100 + 7) % 10 = 3: 2^100 ends in 6");
+  assert(q.mul(&_n(u64(10))).add(&r) == a, "q * 10 + r");
+  assert(_division_law(&a, &_n(u64(4294967295))), "by 2^32 - 1");
+  assert(_division_law(&a, &BigNat.one()), "by one");
+});
+test("BigNat div_rem: Knuth D adds the divisor back", {
+  assert(_division_law(&_l4(u32(0), u32(0), u32(2147483648), u32(2147483647)), &_l4(u32(1), u32(0), u32(2147483648), u32(0))), "add back, case 1");
+  assert(_division_law(&_l4(u32(0), u32(65534), u32(0), u32(32768)), &_l4(u32(65535), u32(0), u32(32768), u32(0))), "add back, case 2");
+  assert(_division_law(&_l4(u32(0), u32(4294967294), u32(0), u32(2147483648)), &_l4(u32(4294967295), u32(0), u32(2147483648), u32(0))), "add back, case 3");
+});
+test("BigNat div_rem: Knuth D lowers its estimate twice", {
+  assert(_division_law(&_l4(u32(0), u32(0), u32(0), u32(2147483647)), &_l4(u32(4294967295), u32(4294967295), u32(2147483648), u32(0))), "two corrections");
+});
+test("BigNat div_rem: a divisor whose top limb is 0xFFFFFFFF", {
+  v := _l4(u32(1), u32(4294967295), u32(0), u32(0));
+  u := _l4(u32(4294967295), u32(4294967295), u32(4294967295), u32(4294967294));
+  assert(_division_law(&u, &v), "no normalization shift");
+  w := _pow2(u32(256)).sub(&BigNat.one());
+  assert(_division_law(&w, &v), "2^256 - 1 by it");
+  assert(_division_law(&w, &_pow2(u32(64)).sub(&BigNat.one())), "2^256 - 1 by 2^64 - 1");
+});
+test("BigNat div_rem: below, equal to and above the divisor", {
+  a := _pow2(u32(90));
+  b := _pow2(u32(91));
+  (q0, r0) := a.div_rem(&b);
+  assert(q0.is_zero() && (r0 == a), "a < b: quotient 0, remainder a");
+  (q1, r1) := b.div_rem(&b);
+  assert((q1 == BigNat.one()) && r1.is_zero(), "b / b = 1 rem 0");
+  (q2, r2) := BigNat.zero().div_rem(&b);
+  assert(q2.is_zero() && r2.is_zero(), "0 / b");
+  c := b.add(&a);
+  assert(c.div(&a) == _n(u64(3)), "(2^91 + 2^90) / 2^90 = 3");
+  assert(c.rem(&a).is_zero(), "and the remainder is 0");
+});
+test("BigNat div, rem and the checked forms", {
+  a := _pow2(u32(130)).add(&_n(u64(17)));
+  d := _pow2(u32(65)).add(&_n(u64(3)));
+  q := (a.clone() / d.clone());
+  r := (a.clone() % d.clone());
+  assert(q.mul(&d).add(&r) == a, "the operators agree with the law");
+  assert(a.checked_div(&BigNat.zero()).is_none(), "checked_div by zero");
+  assert(a.checked_rem(&BigNat.zero()).is_none(), "checked_rem by zero");
+  assert(match(a.checked_div(&d), .Some(x) => (x == q), .None => false), "checked_div");
+  assert(match(a.checked_rem(&d), .Some(x) => (x == r), .None => false), "checked_rem");
+});

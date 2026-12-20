@@ -310,7 +310,170 @@ impl(
       out.push(x ^ y);
     });
     Self._canon(out)
-  })
+  }),
+  /// `self` divided by the one-limb divisor `d`: the quotient and the
+  /// remainder, one O(n) pass from the top limb down.
+  _div_rem_limb : (fn(self : &Self, d : u32, requires(d != u32(0)), ensures((r.0 <= self.*) && (r.1 < d))) -> (r : Tuple(BigNat, u32)))({
+    la := self._limbs.len();
+    mut(q) := ArrayList(u32).with_capacity(la);
+    q.resize(la, &u32(0));
+    dd := u64(d);
+    (mut(rem) : u64) = u64(0);
+    (mut(i) : usize) = la;
+    while(i > usize(0), {
+      i = (i - usize(1));
+      cur := ((rem << u32(32)) | u64(self._limbs(i)));
+      q(i) = u32(cur / dd);
+      rem = (cur % dd);
+    });
+    (Self._canon(q), u32(rem))
+  }),
+  /// The quotient and the remainder of `self / rhs`, from one division:
+  /// `self == q * rhs + r` with `r < rhs`. It traps when `rhs` is zero;
+  /// `checked_div` and `checked_rem` are the forms that do not.
+  ///
+  /// A one-limb divisor takes one pass; a longer one is Knuth's Algorithm D
+  /// (TAOCP vol. 2, 4.3.1): normalize so the divisor's top bit is set,
+  /// estimate each quotient limb from the top two limbs, correct the estimate
+  /// at most twice, multiply and subtract, and add the divisor back in the
+  /// rare case the estimate was still one too large.
+  div_rem : (fn(self : &Self, rhs : &Self, requires(!rhs._limbs.is_empty()), ensures((r.0 <= self.*) && (r.1 < rhs.*))) -> (r : Tuple(BigNat, BigNat)))({
+    if(rhs._limbs.is_empty(), {
+      __yo_panic("BigNat: division by zero");
+    });
+    if(self.* < rhs.*, {
+      return((Self.zero(), self.clone()));
+    });
+    la := self._limbs.len();
+    n := rhs._limbs.len();
+    if(n == usize(1), {
+      (q1, r1) := self._div_rem_limb(rhs._limbs(usize(0)));
+      return((q1, Self._from_u64(u64(r1))));
+    });
+    m := (la - n);
+    b := u64(4294967296);
+    // D1: shift both so the divisor's top limb has its top bit set; the
+    // dividend gains one limb.
+    s := rhs._limbs(n - usize(1)).leading_zeros();
+    mut(vn) := ArrayList(u32).with_capacity(n);
+    (mut(i) : usize) = usize(0);
+    while(i < n, i = (i + usize(1)), {
+      lo := cond(
+        ((s != u32(0)) && (i > usize(0))) => (rhs._limbs(i - usize(1)) >> (u32(32) - s)),
+        true => u32(0)
+      );
+      vn.push((rhs._limbs(i) << s) | lo);
+    });
+    mut(un) := ArrayList(u32).with_capacity(la + usize(1));
+    i = usize(0);
+    while(i < la, i = (i + usize(1)), {
+      lo := cond(
+        ((s != u32(0)) && (i > usize(0))) => (self._limbs(i - usize(1)) >> (u32(32) - s)),
+        true => u32(0)
+      );
+      un.push((self._limbs(i) << s) | lo);
+    });
+    un.push(if(s != u32(0), self._limbs(la - usize(1)) >> (u32(32) - s), u32(0)));
+    mut(q) := ArrayList(u32).with_capacity(m + usize(1));
+    q.resize(m + usize(1), &u32(0));
+    vtop := u64(vn(n - usize(1)));
+    vsec := u64(vn(n - usize(2)));
+    (mut(jj) : usize) = (m + usize(1));
+    while(jj > usize(0), {
+      jj = (jj - usize(1));
+      j := jj;
+      // D3: the estimate from the top two limbs, at most two above the
+      // true limb; while it is provably too large, lower it.
+      num := ((u64(un(j + n)) << u32(32)) | u64(un((j + n) - usize(1))));
+      (mut(qhat) : u64) = (num / vtop);
+      (mut(rhat) : u64) = (num % vtop);
+      (mut(again) : bool) = true;
+      while(again, {
+        cond(
+          ((qhat >= b) || ((qhat * vsec) > ((rhat << u32(32)) | u64(un((j + n) - usize(2)))))) => {
+            qhat = (qhat - u64(1));
+            rhat = (rhat + vtop);
+            again = (rhat < b);
+          },
+          true => {
+            again = false;
+          }
+        );
+      });
+      // D4: subtract qhat times the divisor from the dividend's window.
+      (mut(borrow) : u64) = u64(0);
+      (mut(carry) : u64) = u64(0);
+      i = usize(0);
+      while(i < n, i = (i + usize(1)), {
+        p := ((qhat * u64(vn(i))) + carry);
+        carry = (p >> u32(32));
+        need := ((p & u64(4294967295)) + borrow);
+        cur := u64(un(i + j));
+        cond(
+          (cur >= need) => {
+            un(i + j) = u32(cur - need);
+            borrow = u64(0);
+          },
+          true => {
+            un(i + j) = u32((cur + b) - need);
+            borrow = u64(1);
+          }
+        );
+      });
+      need := (carry + borrow);
+      cur := u64(un(j + n));
+      negative := (cur < need);
+      un(j + n) = u32(if(negative, (cur + b) - need, cur - need));
+      // D6: the estimate was one too large: add the divisor back.
+      if(negative, {
+        qhat = (qhat - u64(1));
+        (mut(c2) : u64) = u64(0);
+        i = usize(0);
+        while(i < n, i = (i + usize(1)), {
+          t := (u64(un(i + j)) + u64(vn(i)) + c2);
+          un(i + j) = u32(t);
+          c2 = (t >> u32(32));
+        });
+        un(j + n) = u32(u64(un(j + n)) + c2);
+      });
+      q(j) = u32(qhat);
+    });
+    // D8: the remainder is the low n limbs of the window, shifted back.
+    mut(rem) := ArrayList(u32).with_capacity(n);
+    i = usize(0);
+    while(i < n, i = (i + usize(1)), {
+      hi := cond(
+        (s != u32(0)) => (un(i + usize(1)) << (u32(32) - s)),
+        true => u32(0)
+      );
+      rem.push((un(i) >> s) | hi);
+    });
+    (Self._canon(q), Self._canon(rem))
+  }),
+  /// The quotient, rounded down. It traps when `rhs` is zero.
+  div : (fn(self : &Self, rhs : &Self, requires(!rhs._limbs.is_empty()), ensures(r <= self.*)) -> (r : Self))({
+    (q, _) := self.div_rem(rhs);
+    q
+  }),
+  /// The remainder. It traps when `rhs` is zero.
+  rem : (fn(self : &Self, rhs : &Self, requires(!rhs._limbs.is_empty()), ensures(r < rhs.*)) -> (r : Self))({
+    (_, r2) := self.div_rem(rhs);
+    r2
+  }),
+  /// The quotient, or `.None` when `rhs` is zero.
+  checked_div : (fn(self : &Self, rhs : &Self, ensures(r.is_some() == !rhs._limbs.is_empty())) -> (r : Option(Self)))(
+    cond(
+      rhs._limbs.is_empty() => .None,
+      true => .Some(self.div(rhs))
+    )
+  ),
+  /// The remainder, or `.None` when `rhs` is zero.
+  checked_rem : (fn(self : &Self, rhs : &Self, ensures(r.is_some() == !rhs._limbs.is_empty())) -> (r : Option(Self)))(
+    cond(
+      rhs._limbs.is_empty() => .None,
+      true => .Some(self.rem(rhs))
+    )
+  )
 );
 impl(
   BigNat,
@@ -338,6 +501,22 @@ impl(
   Mul(BigNat)(
     Output : BigNat,
     (*) : (fn(lhs : Self, rhs : Self) -> Self.Output)(lhs.mul(&rhs))
+  )
+);
+/// `a / b`: `div`, which traps when `b` is zero.
+impl(
+  BigNat,
+  Div(BigNat)(
+    Output : BigNat,
+    (/) : (fn(lhs : Self, rhs : Self) -> Self.Output)(lhs.div(&rhs))
+  )
+);
+/// `a % b`: `rem`, which traps when `b` is zero.
+impl(
+  BigNat,
+  Rem(BigNat)(
+    Output : BigNat,
+    (%) : (fn(lhs : Self, rhs : Self) -> Self.Output)(lhs.rem(&rhs))
   )
 );
 /// `a << n`: `shl`; the count is a `u32`, as for the integers.
