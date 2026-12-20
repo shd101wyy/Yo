@@ -218,10 +218,8 @@ impl(
   _last_index_of_impl : (fn(self : &Self, substr : &str, (from_index : usize) ?= usize.MAX) -> Option(usize))({
     (sub_bytes : usize) = substr.len();
     (self_bytes : usize) = self.len();
-    // The empty needle matches at every offset, so the last one at or before
-    // `from_index` is `from_index` itself, clamped to the end.
     if(sub_bytes == usize(0), {
-      return(.Some(cond((from_index > self_bytes) => self_bytes, true => from_index)));
+      return(.Some(self_bytes));
     });
     if(sub_bytes > self_bytes, {
       return(.None);
@@ -1199,7 +1197,7 @@ impl(
   /// piece, so `"abc".split("")` is `["a", "b", "c"]` (JavaScript's
   /// `"abc".split("")`) and not Rust's `["", "a", "b", "c", ""]`.
   split : (fn(generic(P : ?Sized), self : &Self, separator : &P, where(P <: Pattern)) -> StringSplit(P, self, separator))(
-    StringSplit(P, self, separator)(_str : self, _pat : separator, _start : usize(0), _pos : usize(0), _done : false)
+    StringSplit(P, self, separator)(_str : self, _pat : separator, _start : usize(0), _pos : usize(0), _done : false, _no_rest : false)
   ),
   /// `split`'s pieces from the RIGHT — Rust's `rsplit`: a lazy iterator of
   /// views of `self`, so `"a.b.c".rsplit(".")` yields `"c"`, `"b"`, `"a"`.
@@ -1809,7 +1807,14 @@ StringSplit :: (fn(comptime(P) : ?Sized, comptime(p) : Origin, comptime(q) : Ori
     /// that may not cut there.
     _pos : usize,
     /// The last piece has been yielded.
-    _done : bool
+    _done : bool,
+    /// A zero-width pattern matched on an EMPTY subject: no rune lies
+    /// between two matches, so no cut ever happens and there is no rest
+    /// behind a cut either (`"".split("")` has no pieces). `next` answers
+    /// `.None` and leaves `_finish` to `splitn`, whose last piece is the
+    /// rest even here (`"".splitn(n, "")` is one empty piece for every
+    /// n >= 1).
+    _no_rest : bool
   )
 );
 impl(
@@ -1835,6 +1840,15 @@ impl(
           w := self._pat.length_in(self._str, at);
           cond(
             ((w == usize(0)) && (at >= n)) => {
+              if(n == usize(0), {
+                // The subject is EMPTY: a zero-width match cuts nothing on
+                // it, and there is no rest behind a cut either — Rust's
+                // `"".split("")` has pieces only at its ends, exactly what
+                // a zero-width match never makes here (JavaScript's shape,
+                // develop's answer, and one empty piece for
+                // `"".split(",")` through the `.None` arm below).
+                self._no_rest = true;
+              });
               self._pos = (n + usize(1));
             },
             ((w == usize(0)) && (at == self._start)) => {
@@ -1887,7 +1901,10 @@ impl(
           self._start = cut.1;
           .Some(_str_view(self._str, start, cut.0))
         },
-        .None => self._finish()
+        .None => cond(
+          self._no_rest => .None,
+          true => self._finish()
+        )
       )
     })
   )
@@ -1916,7 +1933,17 @@ impl(
         },
         true => {
           self._left = (self._left - usize(1));
-          self._inner.next()
+          r := self._inner.next();
+          cond(
+            r.is_some() => r,
+            // The inner split ran out with its rest unyielded — a
+            // zero-width pattern on an empty subject (`"".splitn(2, "")`
+            // is one empty piece, like `splitn(1, "")`, since the rest is
+            // the whole string). `_finish` yields it and ends the inner
+            // for good; for a split that already finished through its own
+            // rest it answers `.None`.
+            true => self._inner._finish()
+          )
         }
       )
     )
@@ -1946,22 +1973,36 @@ impl(
       // The highest offset a cutting match may start at. A zero-width match
       // cuts only between runes, as in `split`.
       (mut(lim) : usize) = self._end;
+      // The walk broke out on a zero-width match at the very start, so the
+      // final piece is the head [0, _end) — unless _end itself is 0, where a
+      // zero-width pattern has nothing to yield (`"".rsplit("")` has no
+      // pieces, like `"".split("")`; `"".rsplit(",")` is one empty piece
+      // through the `.None` break).
+      (mut(zero_break) : bool) = false;
       while(true, {
         match(
           self._pat.last_index_in(_str_view(self._str, usize(0), self._end), lim),
           .Some(at) => {
-            w := self._pat.length_in(_str_view(self._str, usize(0), self._end), at);
+            // `last_index_in` honors its cap for every pattern but the EMPTY
+            // needle, which answers `len()` whatever the cap (Rust's
+            // `rfind("")` is uncapped). `lim` is the highest offset this
+            // walk may cut at, so an answer past it is read at `lim`: for
+            // the empty needle, which matches at every offset, that is the
+            // last match at or before `lim`.
+            (mut(cut) : usize) = cond((at > lim) => lim, true => at);
+            w := self._pat.length_in(_str_view(self._str, usize(0), self._end), cut);
             cond(
-              ((w == usize(0)) && (at == usize(0))) => {
+              ((w == usize(0)) && (cut == usize(0))) => {
+                zero_break = true;
                 break;
               },
-              ((w == usize(0)) && (at >= self._end)) => {
+              ((w == usize(0)) && (cut >= self._end)) => {
                 lim = _prev_rune_start(self._str, self._end);
               },
               true => {
                 end := self._end;
-                self._end = at;
-                return(.Some(_str_view(self._str, at + w, end)));
+                self._end = cut;
+                return(.Some(_str_view(self._str, cut + w, end)));
               }
             );
           },
@@ -1971,7 +2012,10 @@ impl(
         );
       });
       self._done = true;
-      .Some(_str_view(self._str, usize(0), self._end))
+      cond(
+        (zero_break && (self._end == usize(0))) => .None,
+        true => .Some(_str_view(self._str, usize(0), self._end))
+      )
     })
   )
 );

@@ -98,10 +98,12 @@ test("splitn yields at most n pieces, the last the rest", {
   mut(last) := String.new();
   for(s.splitn(usize(3), ","), piece => {
     n = (n + usize(1));
+    // Keep only the piece being visited: the LAST piece is the rest.
+    last.clear();
     last.push_str(piece);
   });
   assert(n == usize(3), "three pieces");
-  assert(last == "b,c,d", "the rest after two cuts");
+  assert(last == "c,d", "the rest after two cuts");
 });
 
 test("rsplit walks from the right", {
@@ -125,6 +127,71 @@ test("split by the empty separator cuts between runes only", {
     n = (n + usize(1));
   });
   assert(n == usize(2), "one piece per rune, none at the ends");
+});
+
+test("the EMPTY string has no pieces and no rest for an empty separator", {
+  s := String.from("");
+  mut(n) := usize(0);
+  for(s.split(""), piece => {
+    n = (n + usize(1));
+  });
+  assert(n == usize(0), "empty string, empty separator: no pieces");
+  mut(r) := usize(0);
+  for(s.rsplit(""), piece => {
+    r = (r + usize(1));
+  });
+  assert(r == usize(0), "empty string, empty separator: rsplit too");
+});
+
+test("the EMPTY string against a real separator yields one empty piece", {
+  s := String.from("");
+  mut(n) := usize(0);
+  for(s.split(","), piece => {
+    n = (n + usize(1));
+  });
+  assert(n == usize(1), "empty string, comma: one piece");
+  mut(r) := usize(0);
+  for(s.rsplit(","), piece => {
+    r = (r + usize(1));
+  });
+  assert(r == usize(1), "empty string, comma: rsplit too");
+});
+
+test("splitn on the EMPTY string still ends with the rest", {
+  s := String.from("");
+  mut(k1) := usize(0);
+  for(s.splitn(usize(1), ""), piece => {
+    k1 = (k1 + usize(1));
+  });
+  assert(k1 == usize(1), "splitn(1, empty separator): the rest is the one piece");
+  mut(k2) := usize(0);
+  for(s.splitn(usize(2), ""), piece => {
+    k2 = (k2 + usize(1));
+  });
+  assert(k2 == usize(1), "splitn(2, empty separator): one piece again");
+  mut(k3) := usize(0);
+  for(s.splitn(usize(3), ","), piece => {
+    k3 = (k3 + usize(1));
+  });
+  assert(k3 == usize(1), "splitn(3, comma): the whole empty string as the rest");
+});
+
+test("split_whitespace on the EMPTY string yields nothing", {
+  s := String.from("");
+  mut(n) := usize(0);
+  for(s.split_whitespace(), word => {
+    n = (n + usize(1));
+  });
+  assert(n == usize(0), "no whitespace, no words");
+});
+
+test("rsplit by the empty separator walks the runes from the right", {
+  s := String.from("abc");
+  mut(joined) := String.new();
+  for(s.rsplit(""), piece => {
+    joined.push_str(piece);
+  });
+  assert(joined == "cba", "c, then b, then a");
 });
 
 test("split_whitespace yields the words as views", {
