@@ -44,42 +44,44 @@ pragma(Pragma.AllowUnsafe);
 { panic } :: import("../assert");
 { SIZE_MAX } :: import("../libc/stdint");
 registry :: import("./registry");
-// A chunk's header, at its start: the next older chunk, the chunk's size in
-// bytes (header included) and the bump offset from its start.
-_Chunk :: struct(next : ?*Self, cap : usize, top : usize);
+// A chunk's header, at its start: the address of the next older chunk (0 for
+// none), the chunk's size in bytes (header included) and the bump offset from
+// its start.
+_Chunk :: struct(next : usize, cap : usize, top : usize);
 // The header's size rounded up to 16, where the first value may start.
 _HDR :: (((size_of(_Chunk) + usize(15)) / usize(16)) * usize(16));
 // The alignment chunks are asked for, and the first chunk's size.
 _CHUNK_ALIGN :: usize(16);
 _FIRST_CHUNK :: usize(4096);
-// A destructor `alloc_dropping` recorded: the value's address and the
-// function that drops a value of its type in place. It sits in the chunk
-// just before its value; the records link newest first.
-_Dropper :: struct(next : ?*Self, value : *void, drop : (fn(p : *void) -> unit));
-// The state `alloc` writes through `&self`: the newest chunk, which links
-// the older ones; the bytes of every chunk; the newest destructor record.
-_State :: struct(head : ?*_Chunk, total : usize, droppers : ?*_Dropper);
-// Carve `size` bytes aligned to `align` (a power of two) from chunk `c`, or
-// `.None` when they do not fit.
+// A destructor `alloc_dropping` recorded: the address of the next older
+// record (0 for none), the value's address and the function that drops a
+// value of its type in place. It sits in the chunk just before its value.
+_Dropper :: struct(next : usize, value : *void, drop : (fn(p : *void) -> unit));
+// The state `alloc` writes through `&self`: the address of the newest chunk,
+// which links the older ones; the bytes of every chunk; the address of the
+// newest destructor record. Addresses are numbers (0 for none), so the
+// arena's type carries no raw pointer and safe code may name it.
+_State :: struct(head : usize, total : usize, droppers : usize);
+// Carve `size` bytes aligned to `align` (a power of two) from the chunk at
+// address `at`, or `.None` when they do not fit.
 _carve :: (
   fn(
-    c : *_Chunk,
+    at : usize,
     size : usize,
     align : usize,
     ensures(match(r, .Some(q) => ((registry.address_of(q) & (align - usize(1))) == usize(0)), .None => true))
   ) -> (r : ?*void)
 )({
-  base := registry.address_of((*void)(c));
+  c := unsafe(unsafe.cast(&at, *_Chunk));
   cap := unsafe(c.*.cap);
   top := unsafe(c.*.top);
-  start := (base + top);
-  pad := ((align - (start & (align - usize(1)))) & (align - usize(1)));
+  pad := ((align - ((at + top) & (align - usize(1)))) & (align - usize(1)));
   cond(
     ((pad > (cap - top)) || (size > (cap - top - pad))) => .None,
     true => {
-      at := (top + pad);
-      unsafe(c.*.top = (at + size));
-      .Some((*void)(unsafe((*u8)(c).add(at))))
+      off := (top + pad);
+      unsafe(c.*.top = (off + size));
+      .Some((*void)(unsafe((*u8)(c).add(off))))
     }
   )
 });
@@ -91,16 +93,16 @@ _grow :: (fn(backing : Allocator, s : *_State, size : usize, align : usize) -> u
   // to 16.
   cond((size > (SIZE_MAX - _HDR - align)) => panic(&"Arena: a value too large to allocate"), true => ());
   need := (_HDR + size + align);
-  prev := match(unsafe(s.*.head), .Some(h) => unsafe(h.*.cap), .None => usize(0));
+  head := unsafe(s.*.head);
+  prev := cond((head == usize(0)) => usize(0), true => unsafe(unsafe.cast(&head, *_Chunk).*.cap));
   grown := (prev + (prev / usize(2)));
   want := cond((grown > _FIRST_CHUNK) => grown, true => _FIRST_CHUNK);
   cap := cond((need > want) => need, true => want);
   match(
     backing.vtable.*.alloc(backing.ctx, cap, _CHUNK_ALIGN),
     .Some(m) => {
-      c := (*_Chunk)(m);
-      unsafe(c.* = _Chunk(next : unsafe(s.*.head), cap : cap, top : _HDR));
-      unsafe(s.*.head = .Some(c));
+      unsafe((*_Chunk)(m).* = _Chunk(next : head, cap : cap, top : _HDR));
+      unsafe(s.*.head = registry.address_of(m));
       unsafe(s.*.total = (unsafe(s.*.total) + cap));
     },
     .None => panic(&"Arena: out of memory")
@@ -117,55 +119,37 @@ _take :: (
     ensures((registry.address_of(r) & (align - usize(1))) == usize(0))
   ) -> (r : *void)
 )({
-  fits := match(unsafe(s.*.head), .Some(h) => _carve(h, size, align), .None => Option(*void).None);
+  fits := cond((unsafe(s.*.head) == usize(0)) => Option(*void).None, true => _carve(unsafe(s.*.head), size, align));
   match(
     fits,
     .Some(p) => p,
     .None => {
       _grow(backing, s, size, align);
-      // The new chunk has room for the block: `_grow` sized it so.
-      match(
-        _carve(unsafe(s.*.head).unwrap_or_else(() => panic(&"Arena: no chunk after growing")), size, align),
-        .Some(p) => p,
-        .None => panic(&"Arena: a grown chunk did not fit its block")
-      )
+      // `_grow` sized the new chunk for the block.
+      match(_carve(unsafe(s.*.head), size, align), .Some(p) => p, .None => panic(&"Arena: a grown chunk did not fit its block"))
     }
   )
 });
-// Return `from` and every chunk older than it to the backing allocator.
-_free_chunks :: (fn(backing : Allocator, from : ?*_Chunk) -> unit)({
+// Return the chunk at address `from` and every chunk older than it to the
+// backing allocator.
+_free_chunks :: (fn(backing : Allocator, from : usize) -> unit)({
   mut(at) := from;
-  mut(going) := true;
-  while(going, {
-    match(
-      at,
-      .Some(c) => {
-        at = unsafe(c.*.next);
-        backing.vtable.*.free(backing.ctx, .Some((*void)(c)), unsafe(c.*.cap), _CHUNK_ALIGN);
-      },
-      .None => {
-        going = false;
-      }
-    );
+  while(at != usize(0), {
+    c := unsafe(unsafe.cast(&at, *_Chunk));
+    cap := unsafe(c.*.cap);
+    at = unsafe(c.*.next);
+    backing.vtable.*.free(backing.ctx, .Some((*void)(c)), cap, _CHUNK_ALIGN);
   });
 });
 // Run every recorded destructor, newest first, and forget the records.
 _run_droppers :: (fn(s : *_State) -> unit)({
   mut(at) := unsafe(s.*.droppers);
-  unsafe(s.*.droppers = .None);
-  mut(going) := true;
-  while(going, {
-    match(
-      at,
-      .Some(d) => {
-        at = unsafe(d.*.next);
-        f := unsafe(d.*.drop);
-        f(unsafe(d.*.value));
-      },
-      .None => {
-        going = false;
-      }
-    );
+  unsafe(s.*.droppers = usize(0));
+  while(at != usize(0), {
+    d := unsafe(unsafe.cast(&at, *_Dropper));
+    at = unsafe(d.*.next);
+    f := unsafe(d.*.drop);
+    f(unsafe(d.*.value));
   });
 });
 // The destructor record `alloc_dropping` writes: `f` drops a value of one
@@ -182,10 +166,10 @@ impl(
   new : (
     fn(
       backing : Allocator,
-      ensures(r._backing.same(backing), unsafe(r._s.get().*.head).is_none(), (unsafe(r._s.get().*.total) == usize(0)))
+      ensures(r._backing.same(backing), (unsafe(r._s.get().*.head) == usize(0)), (unsafe(r._s.get().*.total) == usize(0)))
     ) -> (r : Self)
   )(
-    Arena(_backing : backing, _s : UnsafeCell.new(_State(head : .None, total : usize(0), droppers : .None)))
+    Arena(_backing : backing, _s : UnsafeCell.new(_State(head : usize(0), total : usize(0), droppers : usize(0))))
   ),
   /// Copy `v` into the arena. The result borrows the arena: it lives until
   /// the arena's next `reset` and never past its drop. Panics when the
@@ -197,14 +181,8 @@ impl(
       v : T,
       where(T <: TrivialDrop),
       ensures(
-        match(
-          unsafe(self._s.get().*.head),
-          .Some(h) => (
-            (registry.address_of((*void)(addr_of(r.*))) >= (registry.address_of((*void)(h)) + _HDR)) &&
-              (registry.address_of((*void)(addr_of(r.*))) <= (registry.address_of((*void)(h)) + unsafe(h.*.cap)))
-          ),
-          .None => false
-        )
+        (registry.address_of((*void)(addr_of(r.*))) >= (unsafe(self._s.get().*.head) + _HDR)),
+        (registry.address_of((*void)(addr_of(r.*))) <= (unsafe(self._s.get().*.head) + unsafe(self._s.get().*.total)))
       )
     ) -> (r : &mut(T, self))
   )({
@@ -252,14 +230,8 @@ impl(
       self : &Self,
       v : T,
       ensures(
-        match(
-          unsafe(self._s.get().*.head),
-          .Some(h) => (
-            (registry.address_of((*void)(addr_of(r.*))) >= (registry.address_of((*void)(h)) + _HDR)) &&
-              (registry.address_of((*void)(addr_of(r.*))) <= (registry.address_of((*void)(h)) + unsafe(h.*.cap)))
-          ),
-          .None => false
-        )
+        (registry.address_of((*void)(addr_of(r.*))) >= (unsafe(self._s.get().*.head) + _HDR)),
+        (registry.address_of((*void)(addr_of(r.*))) <= (unsafe(self._s.get().*.head) + unsafe(self._s.get().*.total)))
       )
     ) -> (r : &mut(T, self))
   )({
@@ -271,7 +243,7 @@ impl(
     // and the record is the only pointer to `p` the arena keeps.
     unsafe(__yo_ptr_write(p, v));
     unsafe(d.* = _Dropper(next : unsafe(s.*.droppers), value : (*void)(p), drop : dropper.f));
-    unsafe(s.*.droppers = .Some(d));
+    unsafe(s.*.droppers = registry.address_of((*void)(d)));
     &mut p.*
   }),
   /// The bytes of every chunk the arena holds, headers included: 0 before
@@ -287,23 +259,20 @@ impl(
     fn(
       self : &mut Self,
       ensures(
-        unsafe(self._s.get().*.droppers).is_none(),
+        (unsafe(self._s.get().*.droppers) == usize(0)),
         (unsafe(self._s.get().*.total) <= old(unsafe(self._s.get().*.total)))
       )
     ) -> unit
   )({
     s := self._s.get_mut();
     _run_droppers(addr_of(s.*));
-    match(
-      s.head,
-      .Some(h) => {
-        _free_chunks(self._backing, unsafe(h.*.next));
-        unsafe(h.*.next = .None);
-        unsafe(h.*.top = _HDR);
-        s.total = unsafe(h.*.cap);
-      },
-      .None => ()
-    );
+    if(s.head != usize(0), {
+      h := unsafe(unsafe.cast(&s.head, *_Chunk));
+      _free_chunks(self._backing, unsafe(h.*.next));
+      unsafe(h.*.next = usize(0));
+      unsafe(h.*.top = _HDR);
+      s.total = unsafe(h.*.cap);
+    });
   }),
   /// Runs the recorded destructors, then returns every chunk to the backing
   /// allocator.
@@ -312,7 +281,7 @@ impl(
       s := self._s.get_mut();
       _run_droppers(addr_of(s.*));
       _free_chunks(self._backing, s.head);
-      s.head = .None;
+      s.head = usize(0);
       s.total = usize(0);
     })
   )
