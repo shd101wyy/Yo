@@ -21,8 +21,9 @@ pragma(Pragma.AllowUnsafe);
 { ArrayList } :: import("../collections/array-list");
 { replace } :: import("../mem");
 
-/// A `BufReader`'s buffer and cursor, in the reader's `Box`: the methods
-/// take `self : &Self` and move the cursor inside the box.
+/// A `BufReader`'s buffer and cursor, in an `UnsafeCell` in the reader's
+/// `Box`: the methods take `self : &Self` and move the cursor inside the
+/// cell.
 _BufReaderState :: struct(
   _buf : ArrayList(u8),
   _pos : usize,
@@ -33,16 +34,17 @@ _BufReaderState :: struct(
 ///
 /// It OWNS its inner reader (`new` moves it in, as Rust's `BufReader::new`
 /// does), so a `BufReader(File)` is move-only like the `File`; `get_ref`
-/// lends the inner reader back. The buffer lives in a `Box` that the methods
-/// write through `&Self`, so a `BufReader` is never `Sync`.
+/// lends the inner reader back. The buffer lives inside an `UnsafeCell` in
+/// a `Box`, and the methods write it through `&Self`, so a `BufReader` is
+/// never `Sync`.
 BufReader :: (fn(comptime(R) : Type) -> comptime(Type))(
   struct(
     _inner : R,
-    _st : Box(_BufReaderState)
+    _st : Box(UnsafeCell(_BufReaderState))
   )
 );
 impl(generic(R : Type), BufReader(R), !Sync());
-/// A `BufWriter`'s pending bytes, in the writer's `Box`.
+/// A `BufWriter`'s pending bytes, in an `UnsafeCell` in the writer's `Box`.
 _BufWriterState :: struct(
   _buf : ArrayList(u8),
   _capacity : usize
@@ -52,7 +54,7 @@ _BufWriterState :: struct(
 BufWriter :: (fn(comptime(W) : Type) -> comptime(Type))(
   struct(
     _inner : W,
-    _st : Box(_BufWriterState)
+    _st : Box(UnsafeCell(_BufWriterState))
   )
 );
 impl(generic(W : Type), BufWriter(W), !Sync());
@@ -72,7 +74,7 @@ impl(
   ),
   /// Wrap `inner` (moved in) with a `capacity`-byte buffer.
   with_capacity : (fn(inner : R, capacity : usize) -> Self)(
-    Self(_inner : inner, _st : Box.new(_BufReaderState(_buf : _zeroed(capacity), _pos : usize(0), _filled : usize(0), _capacity : capacity)))
+    Self(_inner : inner, _st : Box.new(UnsafeCell(_BufReaderState).new(_BufReaderState(_buf : _zeroed(capacity), _pos : usize(0), _filled : usize(0), _capacity : capacity))))
   ),
   /// The inner reader, lent.
   get_ref : (fn(self : &Self) -> &R)(&self._inner),
@@ -82,12 +84,13 @@ impl(
   into_inner : (fn(self : Self) -> R)(
     match(self, Self(_inner : inner, _st : _) => inner)
   ),
-  /// The buffer state, written through `&Self`.
-  _state : (fn(self : &Self) -> *_BufReaderState)(addr_of(self._st.*)),
+  /// The buffer state's place, inside the `UnsafeCell`.
+  _state : (fn(self : &Self) -> *_BufReaderState)(UnsafeCell(_BufReaderState).raw_get(addr_of(self._st.*))),
   /// Number of buffered bytes available without touching the inner reader.
-  buffered : (fn(self : &Self) -> usize)(
-    self._st.*._filled - self._st.*._pos
-  ),
+  buffered : (fn(self : &Self) -> usize)({
+    st := self._state();
+    unsafe(st.*._filled - st.*._pos)
+  }),
   /// Refill the internal buffer from the inner reader. Resolves to the
   /// number of bytes now buffered; `.Ok(0)` means the inner reader hit EOF.
   ///
@@ -100,7 +103,7 @@ impl(
     io.async({ self : &self.* }(io : Io) => {
       st := self._state();
       mut(buf) := unsafe(replace(&mut st.*._buf, ArrayList(u8).new()));
-      buf.resize_with_byte(self._st.*._capacity, int(0));
+      buf.resize_with_byte(unsafe(st.*._capacity), int(0));
       got := io.await(self._inner.read(&mut buf.*, io));
       unsafe(consume(st.*._buf = buf));
       n := try(got);
@@ -123,10 +126,10 @@ impl(
         (mut(hit_eof) : bool) = false;
         while(!found && !hit_eof, {
           cond(
-            (self._st.*._pos < self._st.*._filled) => {
-              mut(scan) := self._st.*._pos;
-              while((scan < self._st.*._filled) && !found, {
-                b := self._st.*._buf(scan);
+            (unsafe(st.*._pos) < unsafe(st.*._filled)) => {
+              mut(scan) := unsafe(st.*._pos);
+              while((scan < unsafe(st.*._filled)) && !found, {
+                b := unsafe(st.*._buf(scan));
                 buf.push(b);
                 appended = (appended + usize(1));
                 found = (b == byte);
@@ -156,9 +159,9 @@ impl(
         size := buf.len();
         cond(
           // Buffered bytes first.
-          (self._st.*._pos < self._st.*._filled) => (),
+          (unsafe(st.*._pos) < unsafe(st.*._filled)) => (),
           // Empty buffer + large read: bypass the buffer entirely.
-          (size >= self._st.*._capacity) => {
+          (size >= unsafe(st.*._capacity)) => {
             return(io.await(self._inner.read(buf, io)));
           },
           // Empty buffer + small read: refill, then serve.
@@ -166,11 +169,11 @@ impl(
             _got := try(io.await(self._fill(io)));
           }
         );
-        available := (self._st.*._filled - self._st.*._pos);
+        available := unsafe(st.*._filled - st.*._pos);
         to_copy := cond((available < size) => available, true => size);
         (mut(i) : usize) = usize(0);
         while(i < to_copy, i = (i + usize(1)), {
-          buf(i) = self._st.*._buf(self._st.*._pos + i);
+          buf(i) = unsafe(st.*._buf(st.*._pos + i));
         });
         unsafe(consume(st.*._pos = (st.*._pos + to_copy)));
         .Ok(to_copy)
@@ -188,7 +191,7 @@ impl(
   ),
   /// Wrap `inner` (moved in) with a `capacity`-byte buffer.
   with_capacity : (fn(inner : W, capacity : usize) -> Self)(
-    Self(_inner : inner, _st : Box.new(_BufWriterState(_buf : ArrayList(u8).with_capacity(capacity), _capacity : capacity)))
+    Self(_inner : inner, _st : Box.new(UnsafeCell(_BufWriterState).new(_BufWriterState(_buf : ArrayList(u8).with_capacity(capacity), _capacity : capacity))))
   ),
   /// The inner writer, lent.
   get_ref : (fn(self : &Self) -> &W)(&self._inner),
@@ -199,22 +202,23 @@ impl(
   into_parts : (fn(self : Self) -> Tuple(W, ArrayList(u8)))(
     match(
       self,
-      Self(_inner : inner, _st : st) => match(st.into_inner(), { _buf : pending, _capacity : _ } => (inner, pending))
+      Self(_inner : inner, _st : st) => match(st.into_inner().into_inner(), { _buf : pending, _capacity : _ } => (inner, pending))
     )
   ),
-  /// The pending bytes, written through `&Self`.
-  _state : (fn(self : &Self) -> *_BufWriterState)(addr_of(self._st.*)),
+  /// The pending bytes' place, inside the `UnsafeCell`.
+  _state : (fn(self : &Self) -> *_BufWriterState)(UnsafeCell(_BufWriterState).raw_get(addr_of(self._st.*))),
   /// Number of bytes currently buffered.
-  buffered : (fn(self : &Self) -> usize)(
-    self._st.*._buf.len()
-  ),
+  buffered : (fn(self : &Self) -> usize)({
+    st := self._state();
+    unsafe(st.*._buf.len())
+  }),
   /// Deliver the buffered bytes to the inner writer (without flushing IT).
   _flush_buf : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, IoError))))(
     io.async({ self : &self.* }(io : Io) => {
       st := self._state();
       cond(
-        (self._st.*._buf.len() > usize(0)) => {
-          try(io.await(self._inner.write_all(&self._st.*._buf.*, io)));
+        (unsafe(st.*._buf.len()) > usize(0)) => {
+          try(io.await(self._inner.write_all(&unsafe(st.*._buf.*), io)));
           unsafe(st.*._buf.clear());
         },
         true => ()
@@ -234,7 +238,7 @@ impl(
         size := buf.len();
         (mut(src_pos) : usize) = usize(0);
         while(src_pos < size, {
-          space := (self._st.*._capacity - self._st.*._buf.len());
+          space := unsafe(st.*._capacity - st.*._buf.len());
           cond(
             (space == usize(0)) => {
               try(io.await(self._flush_buf(io)));
