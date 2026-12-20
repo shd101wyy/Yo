@@ -350,8 +350,7 @@ export(main);
   `String` is a value (`mut(s)` to mutate, `.clone()` to copy); indices
   are bytes. `as_str()`, `&s.*`, `&s(a..b)` lend a `&str` (never
   `&(str, static)`, E0923). Readers lend: `trim*`/`strip_*`/`split_once`
-  views; `split*`/`rsplit`/`split_whitespace` lazy view iterators
-  (`count()` not `len()`).
+  views; `split*`/`rsplit`/`split_whitespace` lazy view iterators.
 - `Option(T)` (`.Some(v)` / `.None`) is absence; `Result(T, E)` is a
   recoverable failure with an error enum, never `Result(_, String)`; an error
   type implements `Display` and `Error` (+`Clone` boxes into `AnyError`,
