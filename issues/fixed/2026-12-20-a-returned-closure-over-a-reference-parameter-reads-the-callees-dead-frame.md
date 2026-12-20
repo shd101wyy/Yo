@@ -10,7 +10,9 @@ callee's frame later holds.
   record copies a reference parameter. develop does not reproduce it: develop (`a29c73d542`-equivalent
   stage 1) rejects the reproducer with
   `error[E0909]: This value borrows \`p\` (the capture \`p : &p\` at tmp/s1/rcap.yo:5:53), so it is second-class and cannot be returned: a borrow never outlives the scope that lends it.`
-- Status: OPEN until the stage-1 build of the fix runs the reproducer clean.
+- Status: FIXED (`926ac092cb` on `v0291/closures-p41`): the stage 1 built from `b1df8829f5` (`yo-p41e`) runs the
+  reproducer and the named-function variants clean under ASan at `--optimize 0` and `1`, and
+  `tests/closure-capture-list.test.yo` passes 70/70.
 
 ## Reproducer
 
@@ -71,7 +73,7 @@ reference parameter could be returned (E0909), so the ABI never needed the case.
 signature (resolved or not), so the definition and every call site agree: the parameter is pointer-passed and
 the capture record holds the caller's pointer. A `&Impl(Fn(...))` parameter of such a function is specialized per
 closure, and the specialization's re-bind dropped the pointer flag
-(`issues/2026-12-20-a-specialized-closure-parameter-passed-by-pointer-is-read-as-its-value.md`, an S1 of its own on
+(`issues/fixed/2026-12-20-a-specialized-closure-parameter-passed-by-pointer-is-read-as-its-value.md`, an S1 of its own on
 develop, fixed first on `fix/closure-param-loan-result` and merged here): without it `_cl_ret_imm`'s `f.*` did not
 compile once its parameter became pointer-passed. Test: `tests/closure-capture-list.test.yo`, "a closure returned
 over a `&T` parameter reads the caller's place" (fails under ASan on `yo-p41c`, `stack-use-after-return` on

@@ -502,6 +502,8 @@ Filed 2026-11-07 from VERDICTS-30/31; each names its repro under `issues/repros/
   `local_borrow_joins_clear`) compares the binding's declaration identity, not name and module, so a caller local named
   like a callee parameter cannot steal its origin (S1 issue fixed). A `&T` parameter of a function whose result is a
   non-future `Impl(...)` is pointer-passed (`_result_may_point_into_params`), so a returned closure's copy of it holds the
-  caller's pointer, not the address of the callee's by-value copy (S1 stack-use-after-return, fixed). Rows: `tests/origins/unsound/p4-1-*` (six positive
+  caller's pointer, not the address of the callee's by-value copy (S1 stack-use-after-return, fixed); it needs the
+  specialized re-bind of a pointer-passed `&Impl(Fn(...))` parameter to stay a pointer (an S1 on develop, fixed on its own
+  branch `fix/closure-param-loan-result` and merged here). Rows: `tests/origins/unsound/p4-1-*` (six positive
   controls under ASan and eight rejections: E0911 ×2, E0912 ×2, E0910, E0909 ×3), `tests/closure-capture-list.test.yo`
   and `tests/ref-field-borrow.test.yo` flipped where the rule changed.
