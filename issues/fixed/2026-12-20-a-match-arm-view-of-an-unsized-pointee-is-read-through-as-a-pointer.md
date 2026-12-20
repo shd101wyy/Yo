@@ -47,6 +47,26 @@ The same binding has two more symptoms:
 
 A let-bound view (`t := s.as_str(); t == "a"`) reads right: `(__yo_str)(__yo_v_t)`. So does a `&(str, static)` payload.
 
+A `&(str, static)` payload's arm binding — the one view that already bound by value — had a checker defect of its
+own, which binding every unsized view by value would have spread (it broke `error_chain` in `std/error.yo`): passed
+bare to a reference parameter inside a loop, the call's result was rooted at the binding's own slot.
+
+```yo ignore
+_next :: (fn(e : &str) -> Option(&str))(.Some(e));
+_walk :: (fn(o : Option(&(str, static))) -> usize)({
+  mut(cur) := Option(&str).None;
+  mut(n) := usize(0);
+  while(n < usize(4), {
+    match(o, .Some(link) => { cur = _next(link); n = (n + link.len()); }, .None => { break; });
+  });
+  n
+});
+```
+
+```text
+error[E0911]: Cannot store a reference to `link` in `cur` here: `link` is declared inside the loop, so each iteration drops it at the end of the body, while `cur` is read at the next iteration before it is reassigned, so the reference would outlive the storage it points into.
+```
+
 ## Root cause
 
 1. `src/evaluator/exprs/match.yo`, `evaluate_match`: only a `&(U, static)` payload over an unsized `U` bound by value (`p_view := … is_static_view_slot(&b.ty)`). A `&(str, p)` payload of any other origin took the reference-payload branch written for a THIN `&T` (decision 43 step 3): a reference binding (`is_ref`, `is_imm_borrow`) of the pointee's type `str`.
@@ -55,12 +75,17 @@ A let-bound view (`t := s.as_str(); t == "a"`) reads right: `(__yo_str)(__yo_v_t
 
 The binding's type was the pointee `str` while its C local was the reference `&str`: the two halves disagreed for every unsized pointee.
 
+The static view's E0911: a by-value binding holding a reference records no held set, and `_origin_of_reference_arg_into` (R-CALL's root of a bare argument) followed only a reference binding's held set; any other bare atom fell through to the recorded lend, the binding's own place.
+
 ## Fix
 
 A reference payload whose pointee is UNSIZED (`&str`, `&[T]`, `&Dyn(T)`, any origin, `&mut` too) binds BY VALUE as the fat view it is (decision 49 S2), as `t := s.as_str()` and a `&(str, static)` payload bind; a SIZED pointee keeps the reference binding.
 
 - `src/types/utils.yo`: `is_unsized_view_slot` — a `&U`/`&mut U` slot over an unsized `U`, any origin.
 - `src/evaluator/exprs/match.yo`: `p_view` uses it. A non-static view registers what a reference payload's binding registered: the places `origin_held_by(scrutinee)` names are the binding's held roots (`note_ref_payload_held`, so a copy or a store of it holds them) and are frozen while it is live in the arm (`local_borrow_register_match_place`, exclusive for a `&mut` view reached through no `&`); a projection yielding a place through it is rooted at the scrutinee's arguments (`note_ref_payload_source`). Through a `&` scrutinee a `&mut` view binds as the `&` reborrow, its type `&U`. The three `!p_view` sites below the binder: the borrowed-match place marking (a `&` scrutinee) and A22/A3's scrutinee-place registration are skipped — the view is a value, not a place in the scrutinee — and the `Copy`-scrutinee copy rule's `note_ref_payload_held` is replaced by the view's own registration above (the same roots).
+- `src/evaluator/utils.yo`: `_is_by_value_view_binding` — a by-value binding whose value is a reference with a recorded held set. Passed bare to a reference parameter (`_origin_of_reference_arg_into`) or read through by a shared projection call (`reference_value_root_held`), it holds its held set, as a reference binding does, never its slot. A static view records the empty held set, so its passed-on result borrows nothing.
 - `src/codegen/exprs/match.yo`: a pattern position whose type is a reference to an unsized pointee is never a pointer slot (`ref_slot` false, no `_place_add`): the local is the pair by value and a read is its name. The async state machine reads `sm->var_…` bare already (the binding is not `is_ref`).
 
-Tests: `tests/ref-payload-binding.test.yo`, the "view payload" rows — a `&str` view as `==`'s left operand, a condition, a copy and a payload with no argument to borrow; `&[T]` and `&mut [T]` views read, passed and copied; a `&Dyn(Trait)` view copied and dispatched; a view read before and after an `await`; and three negative rows pinning that the view still borrows its source exactly as a let-bound view does (a write of the source while it is live, a store that outlives the source, the reversed `==`'s E0926).
+Tests: `tests/ref-payload-binding.test.yo`, the "view payload" rows — a `&str` view as `==`'s left operand, a condition, a copy and a payload with no argument to borrow; `&[T]` and `&mut [T]` views read, passed and copied; a `&Dyn(Trait)` view copied and dispatched; a view read before and after an `await`; a non-static and a static view passed on bare in a loop; and two negative rows pinning that the view still borrows its source exactly as a let-bound view does (a write of the source while it is live, a store that outlives the source).
+
+Binding by value makes `"ab" == rest` legal for an arm view while `"ab" == t` stays E0926 for a let-bound view or a `&str` parameter (reference bindings): `issues/questions/2026-12-20-a-non-static-str-name-is-a-reference-binding-but-an-arm-bound-view-is-a-value.md`. The test pins the by-value answer.
