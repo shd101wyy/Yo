@@ -27,7 +27,9 @@ main :: (fn() -> unit)({
   mut(ys) := ArrayList(String).new();
   ys.push(String.from("k1"));
   mut(n) := usize(0);
-  for(ys.iter().map(s => s.as_str()), p => { n = (n + p.len()); });
+  for(ys.iter().map(s => s.as_str()), p => {
+    n = (n + p.len());
+  });
   println(&n);
 });
 export(main);

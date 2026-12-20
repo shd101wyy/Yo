@@ -12,20 +12,26 @@
 ```yo
 { String } :: import("std/string");
 Split :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(rest : &(str, p), done : bool));
-impl(generic(p : Origin), Split(p), Iterator(
-  Item : &(str, p),
-  next : (fn(self : &mut Self) -> Option(&(str, p)))({
-    if(self.done, { return(.None); });
-    r := self.rest;
-    if(r.len() > usize(1), {
-      head := &r(usize(0) .. usize(1));
-      self.rest = &r(usize(1) .. r.len());
-      return(.Some(head));
-    });
-    self.done = true;
-    .Some(r)
-  })
-));
+impl(
+  generic(p : Origin),
+  Split(p),
+  Iterator(
+    Item : &(str, p),
+    next : (fn(self : &mut Self) -> Option(&(str, p)))({
+      if(self.done, {
+        return(.None);
+      });
+      r := self.rest;
+      if(r.len() > usize(1), {
+        head := &r(usize(0) .. usize(1));
+        self.rest = &r(usize(1) .. r.len());
+        return(.Some(head));
+      });
+      self.done = true;
+      .Some(r)
+    })
+  )
+);
 main :: (fn() -> unit)({
   s := String.from("abc");
   for(Split(s)(rest : s.as_str(), done : false), part => {});

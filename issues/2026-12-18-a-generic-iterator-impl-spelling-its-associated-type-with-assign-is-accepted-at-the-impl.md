@@ -12,14 +12,20 @@
 ```yo
 { String } :: import("std/string");
 Split :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(rest : &(str, p), done : bool));
-impl(generic(p : Origin), Split(p), Iterator(
-  Item := &(str, p),
-  next : (fn(self : &mut Self) -> Option(&(str, p)))({
-    if(self.done, { return(.None); });
-    self.done = true;
-    .Some(self.rest)
-  })
-));
+impl(
+  generic(p : Origin),
+  Split(p),
+  Iterator(
+    Item := &(str, p),
+    next : (fn(self : &mut Self) -> Option(&(str, p)))({
+      if(self.done, {
+        return(.None);
+      });
+      self.done = true;
+      .Some(self.rest)
+    })
+  )
+);
 main :: (fn() -> unit)({
   s := String.from("abc");
   n := Split(s)(rest : s.as_str(), done : false).map(q => q.len()).count();
@@ -39,10 +45,13 @@ The concrete-impl spelling is diagnosed at the impl:
 
 ```yo
 Ctr :: struct(i : i32);
-impl(Ctr, Iterator(
-  Item := i32,
-  next : (fn(self : &mut Self) -> Option(i32))({ .None })
-));
+impl(
+  Ctr,
+  Iterator(
+    Item := i32,
+    next : (fn(self : &mut Self) -> Option(i32))({ .None })
+  )
+);
 ```
 
 ```text

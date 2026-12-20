@@ -14,7 +14,9 @@
 main :: (fn() -> unit)({
   s := String.from("a,b");
   for(s.split(",").map(p => p), x => {
-    if(x.len() == usize(0), { return(()); });
+    if(x.len() == usize(0), {
+      return(());
+    });
   });
 });
 export(main);
@@ -32,9 +34,9 @@ help: build the result over a parameter's place, or return an owned value
 The same pass-through checks when it is not a closure literal at a bare binder:
 
 ```yo
-ident :: (fn(s : &str) -> &str)(s);                 // named function: passes
+ident :: (fn(s : &str) -> &str)(s); // named function: passes
 take :: (fn(f : Impl(FnMut(item : &String) -> &String)) -> usize)(42);
-take((x : &String) => x);                           // explicit reference slot: passes
+take((x : &String) => x); // explicit reference slot: passes
 ```
 
 ## Root cause
@@ -43,8 +45,9 @@ A closure literal's parameters are bound in `src/evaluator/values/anonymous-func
 
 ```yo
 if(fn_result_is_ref(&function_type) || fn_param_is_ptr_borrow(&function_type, rp_i), {
-  rp_vp.*.set_is_parameter(true); ...
-});
+  rp_vp.*.set_is_parameter(true);
+  ...
+  });
 ```
 
 Against `map`'s bound `F <: FnMut(item : A) -> B`, the closure's function type before its body is synthesized spells the result as the fresh `SomeT(B)` — not a reference — and the parameter slot `&(str, p)` is not a pointer borrow either, so `p` is bound without `is_parameter`. The body `p` then evaluates to the parameter's value, whose origin root is the parameter binder itself; the body's return audit (`return_check`'s roots walk in `src/evaluator/utils.yo`, ~17137) resolves `p`, sees `is_parameter() == false` and not module-level, and raises E0912 through the local-root arm — the arm whose text says the origin names "a local of this function", which is wrong for a closure's borrow-slot parameter.
