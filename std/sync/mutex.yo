@@ -167,7 +167,7 @@ _lock_core_unlock :: (fn(c : *_LockCore) -> unit)({
 _MutexState :: (fn(comptime(T) : Type) -> comptime(Type))(
   struct(
     _core : _LockCore,
-    _value : T
+    _value : UnsafeCell(T)
   )
 );
 Mutex :: (fn(comptime(T) : Type, where(T <: Send)) -> comptime(Type))(
@@ -261,7 +261,7 @@ impl(
   /// that holds it is the only allocation-time cost; there is no lazy
   /// initialization on first lock.
   new : (fn(value : T) -> Self)({
-    return(Self(_state : Box.new(_MutexState(T)(_core : _lock_core_new(), _value : value))));
+    return(Self(_state : Box.new(_MutexState(T)(_core : _lock_core_new(), _value : UnsafeCell(T).new(value)))));
   }),
   /// Take the lock, run `body` on the protected value, release the lock,
   /// and return `body`'s result — Rust's `lock().unwrap()` plus the guard's
@@ -354,7 +354,7 @@ impl(
   // Internal methods — private to std/sync (member visibility). Every lock and
   // unlock goes through the core functions, which is what keeps `_owner` exact.
   _core_ptr : (fn(self : &Self) -> *_LockCore)(addr_of(self._state.*._core)),
-  _value_ptr : (fn(self : &Self) -> *T)(addr_of(self._state.*._value)),
+  _value_ptr : (fn(self : &Self) -> *T)(UnsafeCell(T).raw_get(addr_of(self._state.*._value))),
   _raw_lock : (fn(self : &Self) -> unit)({
     c := self._core_ptr();
     cond(

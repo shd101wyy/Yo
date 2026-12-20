@@ -69,6 +69,8 @@ pragma(Pragma.AllowUnsafe);
   is_box_type,
   is_arc_type,
   unique_box_payload_type,
+  unsafe_cell_payload_type,
+  is_unsafe_cell_type,
   cell_handle_view,
   is_weak_handle_type,
   is_prelude_allocator_struct,
@@ -1927,16 +1929,19 @@ _any_field_beyond_n2b :: (fn(sid : &String, labels : &SharedList(String), fields
 /// A handle or cell SHAPE (O4 rows 3–4): the origin inside one waits for
 /// N2c (a container's element storage) or N2d (a cell payload). `Rc`/`Arc`
 /// (`is_box_type`/`is_arc_type`/`is_counted_handle_value_type`), the unique
-/// `Box` (`unique_box_payload_type`), a `ref`-semantics buffer and an
-/// atomic cell are the shapes; a `Box` nested in a value struct (a
-/// `RefCell`'s `_slot`) is caught by the field walk.
+/// `Box` (`unique_box_payload_type`), a `ref`-semantics buffer, an atomic
+/// cell and the interior-mutability primitive `UnsafeCell`
+/// (`is_unsafe_cell_type`) are the shapes. Every interior-mutable type holds
+/// an `UnsafeCell` (decision `unsafe-cell`), so the field walk reaches it in
+/// a `RefCell`, a `Cell` or a `Mutex` whatever else they are built from: no
+/// cell is walled by its own name.
 _origin_shape_is_handle_or_cell :: (fn(ty : &TypeValue) -> bool)(
   match(
     ty,
     // The cell predicates run for EVERY shape: a match arm that yields the
     // ref-semantics flags alone would shadow them for a struct (the unique
     // `Box` is a value newtype, `Rc` may be a handle view).
-    Rc(.Struct({ is_reference_semantics : is_ref, is_atomic_rc : is_atomic })) => (is_ref.* || is_atomic.* || is_box_type(ty) || is_arc_type(ty) || is_counted_handle_value_type(ty) || unique_box_payload_type(ty).is_some()),
+    Rc(.Struct({ is_reference_semantics : is_ref, is_atomic_rc : is_atomic })) => (is_ref.* || is_atomic.* || is_box_type(ty) || is_arc_type(ty) || is_counted_handle_value_type(ty) || unique_box_payload_type(ty).is_some() || is_unsafe_cell_type(ty)),
     Rc(.EnumT({ is_reference_semantics : is_ref })) => (is_ref.* || is_box_type(ty) || is_arc_type(ty) || is_counted_handle_value_type(ty)),
     _ => (is_box_type(ty) || is_arc_type(ty) || is_counted_handle_value_type(ty) || unique_box_payload_type(ty).is_some())
   )
@@ -1990,6 +1995,103 @@ _origin_beyond_n2b_inner :: (fn(ty : &TypeValue, seen : &mut ArrayList(String), 
           vi = (vi + usize(1));
         });
         beyond
+      }
+    ),
+    _ => false
+  )
+});
+/// Whether `ty` is interior-mutable: it holds the prelude's `UnsafeCell`
+/// (plans/backlog/REFERENCES_AND_ORIGINS.md, decision `unsafe-cell`), in a
+/// field, a variant payload, a tuple or array element, or a unique `Box`'s
+/// payload, the storage a value owns. A `&` path may write a value only
+/// through an `UnsafeCell`; nothing else makes a type interior-mutable, so a
+/// new cell cannot forget to opt in. A counted handle's payload, a raw
+/// pointer's target and a reference's referent are not the value's own
+/// storage and are not walked. `inline_only` stops at a `Box` too: the
+/// cells a `&T` argument's copy would split from the caller's
+/// (`fn_param_is_ptr_borrow`).
+type_holds_unsafe_cell :: (
+  fn(
+    ty : &TypeValue,
+    inline_only : bool,
+    ensures(
+      !match(
+        t_refine_inner(ty),
+        Rc(.Struct({ name, field_labels, field_types, is_reference_semantics : is_ref, is_newtype : is_nt })) => (!is_ref && is_nt && (field_labels.len() == usize(1)) && (name.starts_with("UnsafeCell(") && (match(field_labels.get(usize(0)), .Some(l) => (l == "_value"), .None => false) && match(field_types.get(usize(0)), .Some(_) => true, .None => false)))),
+        _ => false
+      ) || r
+    )
+  ) -> (r : bool)
+)({
+  seen := ArrayList(String).new();
+  _holds_unsafe_cell_inner(ty, inline_only, &mut seen, u32(0))
+});
+_any_holds_unsafe_cell :: (
+  fn(
+    ts : &SharedList(TypeValue),
+    inline_only : bool,
+    seen : &mut ArrayList(String),
+    depth : u32,
+    ensures((ts.len() > usize(0)) || !r)
+  ) -> (r : bool)
+)({
+  (i : usize) = usize(0);
+  while(i < ts.len(), {
+    if(match(ts.get(i), .Some(t) => _holds_unsafe_cell_inner(&t, inline_only, seen, depth + u32(1)), .None => false), {
+      return(true);
+    });
+    i = (i + usize(1));
+  });
+  false
+});
+_holds_unsafe_cell_inner :: (
+  fn(
+    ty : &TypeValue,
+    inline_only : bool,
+    seen : &mut ArrayList(String),
+    depth : u32,
+    ensures((depth <= u32(24)) || !r)
+  ) -> (r : bool)
+)({
+  if(depth > u32(24), {
+    return(false);
+  });
+  match(
+    ty,
+    Rc(.Array(element : elem)) => _holds_unsafe_cell_inner(&elem.*, inline_only, seen, depth + u32(1)),
+    Rc(.RefineT(inner, _)) => _holds_unsafe_cell_inner(&inner.*, inline_only, seen, depth + u32(1)),
+    Rc(.Tuple({ field_types : fields })) => _any_holds_unsafe_cell(&fields.*, inline_only, seen, depth),
+    Rc(.SomeT({ resolution : res })) => match(res, .Some(r) => _holds_unsafe_cell_inner(&r.*, inline_only, seen, depth + u32(1)), .None => false),
+    Rc(.Struct({ id : sid, field_types : fields, is_reference_semantics : is_ref })) => cond(
+      is_unsafe_cell_type(ty) => true,
+      is_ref.* => false,
+      ((sid.len() > usize(0)) && seen.contains(&sid.*)) => false,
+      true => {
+        if(sid.len() > usize(0), {
+          seen.push(sid.clone());
+        });
+        match(
+          unique_box_payload_type(ty),
+          .Some(payload) => (!inline_only && _holds_unsafe_cell_inner(&payload, inline_only, seen, depth + u32(1))),
+          .None => _any_holds_unsafe_cell(&fields.*, inline_only, seen, depth)
+        )
+      }
+    ),
+    Rc(.EnumT({ id : eid, variant_fields : vfields, is_reference_semantics : is_ref })) => cond(
+      is_ref.* => false,
+      ((eid.len() > usize(0)) && seen.contains(&eid.*)) => false,
+      true => {
+        if(eid.len() > usize(0), {
+          seen.push(eid.clone());
+        });
+        (vi : usize) = usize(0);
+        while(vi < vfields.len(), {
+          if(match(vfields.get(vi), .Some(vf) => _any_holds_unsafe_cell(&vf, inline_only, seen, depth), .None => false), {
+            return(true);
+          });
+          vi = (vi + usize(1));
+        });
+        false
       }
     ),
     _ => false
@@ -4930,7 +5032,7 @@ export(note_codegen_layout_struct);
 export(SCOPED_TASK_ROOT, scoped_task_borrow, note_scoped_handle_type, is_scoped_task_borrow, type_holds_scoped_handle, is_scoped_join_handle_type);
 export(CaptureBorrow, register_capture_borrows, capture_struct_borrows, capture_borrows_exist, capture_borrow_place_string, collect_type_borrows, type_is_second_class, type_first_mut_borrow, type_pointee_second_class);
 export(future_origin_names, note_future_origins_exist, note_opaque_result_origins, is_opaque_impl_type, note_gen_drop_uses_roots, gen_drop_uses_roots, note_gen_struct, is_gen_struct_type, note_unreturnable_future, future_unreturnable_borrow);
-export(type_carries_origin, nominal_has_hidden_origin, fn_param_origin_links, fn_param_origins_narrower, type_reaches_user_drop, type_nominal_drop_uses_roots, DropUsesRootsFn, set_drop_uses_roots_fn, type_is_escapable, type_is_sized, is_static_view_slot, unsized_by_value_error, escapable_bound_error, note_origin_types_exist, origin_value_phase_message, reject_origin_carrying_signature, no_origin_position_error, origin_beyond_n2b, origin_beyond_n2b_error, static_origin_marks_differ, static_origin_marks_text, type_spells_checked_static, join_static_bit);
+export(type_carries_origin, nominal_has_hidden_origin, fn_param_origin_links, fn_param_origins_narrower, type_reaches_user_drop, type_nominal_drop_uses_roots, DropUsesRootsFn, set_drop_uses_roots_fn, type_is_escapable, type_is_sized, is_static_view_slot, unsized_by_value_error, escapable_bound_error, note_origin_types_exist, origin_value_phase_message, reject_origin_carrying_signature, no_origin_position_error, origin_beyond_n2b, origin_beyond_n2b_error, type_holds_unsafe_cell, static_origin_marks_differ, static_origin_marks_text, type_spells_checked_static, join_static_bit);
 export(set_target_pointer_size);
 export(is_drop_trait_name, is_drop_method_name, is_destructor_trait_member, is_clone_trait_type, dyn_type_lists_clone, type_holds_dyn_by_value);
 export(get_target_pointer_size_bits);
@@ -5631,6 +5733,9 @@ _params_may_store_a_reference :: (fn(pts : &SharedList(TypeValue)) -> bool)({
 ///
 /// A `&T` of an UNSIZED `T` (decision 49) is always pointer-passed: there
 /// is no value of `T` to copy, so the argument is the fat pointer itself.
+/// So is a `&T` of a `T` holding an `UnsafeCell` inline (decision
+/// `unsafe-cell`): a write through the cell must land in the caller's place,
+/// which a copy is not (`type_holds_unsafe_cell`).
 /// A pointer to `t` is fat (decision 49): `t` is unsized and concrete. A
 /// `&Dyn` slot stays by value (the Dyn's fat struct is already what the
 /// callee reads; VERDICTS-40 amendment 5 lowers a pointer to a `Dyn` as that
@@ -5681,7 +5786,7 @@ fn_param_is_ptr_borrow :: (fn(fn_ty : &TypeValue, i : usize) -> bool)(
     Rc(.Func({ param_types : pb_pts, result : pb_r })) => match(
       pb_pts.get(i),
       .Some(pb_s) => (
-        t_slot_is_borrow(&pb_s) && !t_slot_is_mut_ref(&pb_s) && (!_dyn_pointee(&pb_s) && (_dyn_box_pointee(&pb_s) || _pointee_is_fat(&t_slot_pointee(&pb_s)) || _result_may_point_into_params(&pb_r.*) || (_params_may_store_a_reference(&pb_pts.*) || _slot_spells_static(&pb_s))))
+        t_slot_is_borrow(&pb_s) && !t_slot_is_mut_ref(&pb_s) && (!_dyn_pointee(&pb_s) && (_dyn_box_pointee(&pb_s) || _pointee_is_fat(&t_slot_pointee(&pb_s)) || type_holds_unsafe_cell(&t_slot_pointee(&pb_s), true) || _result_may_point_into_params(&pb_r.*) || (_params_may_store_a_reference(&pb_pts.*) || _slot_spells_static(&pb_s))))
       ),
       .None => false
     ),
@@ -5690,7 +5795,7 @@ fn_param_is_ptr_borrow :: (fn(fn_ty : &TypeValue, i : usize) -> bool)(
     Rc(.FnTraitT({ call_param_types : pb_cpts, call_result : pb_cr })) => match(
       pb_cpts.get(i),
       .Some(pb_cs) => (
-        t_slot_is_borrow(&pb_cs) && !t_slot_is_mut_ref(&pb_cs) && (!_dyn_pointee(&pb_cs) && (_dyn_box_pointee(&pb_cs) || _pointee_is_fat(&t_slot_pointee(&pb_cs)) || _result_may_point_into_params(&pb_cr.*) || (_params_may_store_a_reference(&pb_cpts.*) || _slot_spells_static(&pb_cs))))
+        t_slot_is_borrow(&pb_cs) && !t_slot_is_mut_ref(&pb_cs) && (!_dyn_pointee(&pb_cs) && (_dyn_box_pointee(&pb_cs) || _pointee_is_fat(&t_slot_pointee(&pb_cs)) || type_holds_unsafe_cell(&t_slot_pointee(&pb_cs), true) || _result_may_point_into_params(&pb_cr.*) || (_params_may_store_a_reference(&pb_cpts.*) || _slot_spells_static(&pb_cs))))
       ),
       .None => false
     ),
