@@ -7,6 +7,8 @@ that does not compile.
 
 - Filed: 2026-12-20, by the `v91-closures` lane, found while gating P4-1 (`v0291/closures-p41`).
 - Component: `src/evaluator/calls/helper.yo` (`create_specialized_function_inline`, the parameter re-binds).
+- Status: FIXED on `fix/closure-param-loan-result` (`abf3b42bdc`): the stage 1 built from `a926c6eaf8` prints
+  `f() = 42` for the reproducer at `--optimize 0` and `1` under ASan, and the `f.*` variant compiles and runs.
 - Reach: develop. It reproduces on the v0.2.90 release and on a develop stage 1 (`v0.2.90-65-g8568f354d4`).
   P4-1 widens it: there a `&T` parameter of a function returning `Impl(Fn(...))` is pointer-passed too (its
   fix for a returned closure over a `&T` parameter that read the callee's dead frame), so
