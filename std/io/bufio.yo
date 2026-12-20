@@ -20,15 +20,40 @@ pragma(Pragma.AllowUnsafe);
 { IoError } :: import("../sys/errors");
 { ArrayList } :: import("../collections/array-list");
 { replace } :: import("../mem");
+{ Park, Waker } :: import("../async/waker");
 
 /// A `BufReader`'s buffer and cursor, in an `UnsafeCell` in the reader's
 /// `Box`: the methods take `self : &Self` and move the cursor inside the
 /// cell.
+///
+/// `_filling` is true while a refill's inner read is in flight; `_waiters`
+/// are the tasks waiting for it to end (behind an `Rc`: a `Waker` is a raw
+/// token, and held inline it would make the reader a raw-pointer carrier that
+/// may not be lent beside a `&mut` buffer).
 _BufReaderState :: struct(
   _buf : ArrayList(u8),
   _pos : usize,
   _filled : usize,
-  _capacity : usize
+  _capacity : usize,
+  _filling : bool,
+  _waiters : Rc(UnsafeCell(ArrayList(Waker)))
+);
+/// Ends a refill when it is dropped: on its return, on an early `try`, and
+/// when the task running it is aborted. It clears `_filling` and wakes every
+/// waiter (each re-checks).
+_FillGate :: struct(_st : *_BufReaderState);
+impl(
+  _FillGate,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      st := self._st;
+      unsafe(consume(st.*._filling = false));
+      ws := UnsafeCell(ArrayList(Waker)).raw_get(addr_of(unsafe(st.*._waiters.*)));
+      while(unsafe(ws.*.len()) > usize(0), {
+        match(unsafe(ws.*.pop()), .Some(w) => w.wake(), .None => ());
+      });
+    })
+  )
 );
 /// Buffered reader over any `Read`.
 ///
@@ -45,9 +70,30 @@ BufReader :: (fn(comptime(R) : Type) -> comptime(Type))(
 );
 impl(generic(R : Type), BufReader(R), !Sync());
 /// A `BufWriter`'s pending bytes, in an `UnsafeCell` in the writer's `Box`.
+///
+/// `_flushing` is true while a flush's inner write is in flight; `_waiters`
+/// are the tasks waiting for it to end (behind an `Rc`, as the reader's).
 _BufWriterState :: struct(
   _buf : ArrayList(u8),
-  _capacity : usize
+  _capacity : usize,
+  _flushing : bool,
+  _waiters : Rc(UnsafeCell(ArrayList(Waker)))
+);
+/// Ends a flush when it is dropped (a return, an early `try`, an aborted
+/// task): it clears `_flushing` and wakes every waiter.
+_FlushGate :: struct(_st : *_BufWriterState);
+impl(
+  _FlushGate,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      st := self._st;
+      unsafe(consume(st.*._flushing = false));
+      ws := UnsafeCell(ArrayList(Waker)).raw_get(addr_of(unsafe(st.*._waiters.*)));
+      while(unsafe(ws.*.len()) > usize(0), {
+        match(unsafe(ws.*.pop()), .Some(w) => w.wake(), .None => ());
+      });
+    })
+  )
 );
 /// Buffered writer over any `Write`. It owns its inner writer, as
 /// `BufReader` owns its reader; `get_ref` lends it back.
@@ -74,7 +120,7 @@ impl(
   ),
   /// Wrap `inner` (moved in) with a `capacity`-byte buffer.
   with_capacity : (fn(inner : R, capacity : usize) -> Self)(
-    Self(_inner : inner, _st : Box.new(UnsafeCell(_BufReaderState).new(_BufReaderState(_buf : _zeroed(capacity), _pos : usize(0), _filled : usize(0), _capacity : capacity))))
+    Self(_inner : inner, _st : Box.new(UnsafeCell(_BufReaderState).new(_BufReaderState(_buf : _zeroed(capacity), _pos : usize(0), _filled : usize(0), _capacity : capacity, _filling : false, _waiters : Rc.new(UnsafeCell(ArrayList(Waker)).new(ArrayList(Waker).new()))))))
   ),
   /// The inner reader, lent.
   get_ref : (fn(self : &Self) -> &R)(&self._inner),
@@ -91,8 +137,26 @@ impl(
     st := self._state();
     unsafe(st.*._filled - st.*._pos)
   }),
+  /// Wait while another task's refill is in flight. Two tasks share one
+  /// `&BufReader` on one thread and interleave at every await: a second
+  /// refill would read past the first one's bytes and the first would then
+  /// overwrite them, and a bypassing read would take later bytes ahead of
+  /// earlier ones.
+  _await_fill : (fn(self : &Self, io : Io) -> Impl(Future(unit)))(
+    io.async({ self : &self.* }(io : Io) => {
+      st := self._state();
+      while(unsafe(st.*._filling), {
+        p := Park.new(io);
+        ws := UnsafeCell(ArrayList(Waker)).raw_get(addr_of(unsafe(st.*._waiters.*)));
+        unsafe(ws.*.push(p.waker()));
+        io.await(p.wait(io));
+      });
+    })
+  ),
   /// Refill the internal buffer from the inner reader. Resolves to the
   /// number of bytes now buffered; `.Ok(0)` means the inner reader hit EOF.
+  /// One refill runs at a time; one that waited for another serves what that
+  /// one buffered before reading again.
   ///
   /// The buffer is moved out of the box into the task for the read and put
   /// back after it: a `&mut` of the box's field may not cross the read's
@@ -102,6 +166,12 @@ impl(
   _fill : (fn(self : &Self, io : Io) -> Impl(Future(Result(usize, IoError))))(
     io.async({ self : &self.* }(io : Io) => {
       st := self._state();
+      io.await(self._await_fill(io));
+      if(unsafe(st.*._pos) < unsafe(st.*._filled), {
+        return(.Ok(unsafe(st.*._filled - st.*._pos)));
+      });
+      unsafe(consume(st.*._filling = true));
+      _gate := _FillGate(_st : st);
       mut(buf) := unsafe(replace(&mut st.*._buf, ArrayList(u8).new()));
       buf.resize_with_byte(unsafe(st.*._capacity), int(0));
       got := io.await(self._inner.read(&mut buf.*, io));
@@ -157,6 +227,8 @@ impl(
       io.async({ self : &self.*, buf : &mut buf.* }(io : Io) => {
         st := self._state();
         size := buf.len();
+        // A refill in flight comes first: its bytes precede any later read.
+        io.await(self._await_fill(io));
         cond(
           // Buffered bytes first.
           (unsafe(st.*._pos) < unsafe(st.*._filled)) => (),
@@ -191,7 +263,7 @@ impl(
   ),
   /// Wrap `inner` (moved in) with a `capacity`-byte buffer.
   with_capacity : (fn(inner : W, capacity : usize) -> Self)(
-    Self(_inner : inner, _st : Box.new(UnsafeCell(_BufWriterState).new(_BufWriterState(_buf : ArrayList(u8).with_capacity(capacity), _capacity : capacity))))
+    Self(_inner : inner, _st : Box.new(UnsafeCell(_BufWriterState).new(_BufWriterState(_buf : ArrayList(u8).with_capacity(capacity), _capacity : capacity, _flushing : false, _waiters : Rc.new(UnsafeCell(ArrayList(Waker)).new(ArrayList(Waker).new()))))))
   ),
   /// The inner writer, lent.
   get_ref : (fn(self : &Self) -> &W)(&self._inner),
@@ -202,7 +274,7 @@ impl(
   into_parts : (fn(self : Self) -> Tuple(W, ArrayList(u8)))(
     match(
       self,
-      Self(_inner : inner, _st : st) => match(st.into_inner().into_inner(), { _buf : pending, _capacity : _ } => (inner, pending))
+      Self(_inner : inner, _st : st) => match(st.into_inner().into_inner(), { _buf : pending, _capacity : _, _flushing : _, _waiters : _ } => (inner, pending))
     )
   ),
   /// The pending bytes' place, inside the `UnsafeCell`.
@@ -213,16 +285,36 @@ impl(
     unsafe(st.*._buf.len())
   }),
   /// Deliver the buffered bytes to the inner writer (without flushing IT).
+  ///
+  /// Two tasks share one `&BufWriter` on one thread and interleave at every
+  /// await, so a flush delivers exactly the bytes buffered when it starts and
+  /// drains from the front only what the inner writer took: a `write` that
+  /// appends during the inner write's suspension keeps its bytes for the next
+  /// flush. One flush runs at a time; a second waits for the first, so a
+  /// prefix in flight is never sent twice.
   _flush_buf : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, IoError))))(
     io.async({ self : &self.* }(io : Io) => {
       st := self._state();
-      cond(
-        (unsafe(st.*._buf.len()) > usize(0)) => {
-          try(io.await(self._inner.write_all(&unsafe(st.*._buf.*), io)));
-          unsafe(st.*._buf.clear());
-        },
-        true => ()
-      );
+      while(unsafe(st.*._flushing), {
+        p := Park.new(io);
+        ws := UnsafeCell(ArrayList(Waker)).raw_get(addr_of(unsafe(st.*._waiters.*)));
+        unsafe(ws.*.push(p.waker()));
+        io.await(p.wait(io));
+      });
+      unsafe(consume(st.*._flushing = true));
+      _gate := _FlushGate(_st : st);
+      // The slice handed to the inner writer stays valid across its
+      // suspension: a `write` appends only within the reserved capacity (no
+      // reallocation), and only this flush drains.
+      (mut(owed) : usize) = unsafe(st.*._buf.len());
+      while(owed > usize(0), {
+        n := try(io.await(self._inner.write(unsafe(st.*._buf.*.split_at(owed)).0, io)));
+        if(n == usize(0), {
+          return(.Err(IoError.WriteZero));
+        });
+        _sent := unsafe(st.*._buf.drain(usize(0) .. n));
+        owed = (owed - n);
+      });
       .Ok(())
     })
   )
