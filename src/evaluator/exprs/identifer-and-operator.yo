@@ -719,14 +719,25 @@ _read_after_move_is_checked :: (fn(variable : &Variable, token : &Token, env : &
 /// The row of the first line that is neither blank nor a `//` comment — where
 /// the E0401 import repair inserts its line, so `//!` module docs stay first.
 _first_code_row :: (fn(source : &String) -> usize)({
-  lines := source.split(String.from("\n"));
+  // The lines as views of the source: nothing is copied. (This runs for a name
+  // the evaluator cannot find, trials included; splitting the whole module into
+  // owned lines here was counted by the million in the evaluator's work.)
+  mut(iter) := source.lines();
   (mut(r) : usize) = usize(0);
-  while(r < lines.len(), {
-    t := match(lines.get(r).cloned(), .Some(l) => l.trim(), .None => String.new());
-    if((t.len() > usize(0)) && !t.starts_with(String.from("//")), {
-      return(r);
-    });
-    r = (r + usize(1));
+  while(true, {
+    match(
+      iter.next(),
+      .Some(l) => {
+        t := l.trim();
+        if((t.len() > usize(0)) && !t.starts_with("//"), {
+          return(r);
+        });
+        r = (r + usize(1));
+      },
+      .None => {
+        return(usize(0));
+      }
+    );
   });
   usize(0)
 });

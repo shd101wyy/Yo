@@ -35,9 +35,12 @@ evens :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(
 );
 
 // 函数体遍历的局部变量被消耗，因此不会有对随生成器移动的位置的借用跨 `yield` 存活。
+// `split` 的片段是 `text` 的视图，因此生成器拥有它的词：逐个 `to_owned()` 后 yield。
 words :: (fn(text : String) -> Impl(Iterator(Item := String)))(
   gen({ text }() => {
-    parts := text.split(" ");
+    // The split iterator borrows the capture `text`, and a suspended
+    // generator is a value that can move (E0942): own the words first.
+    parts := text.split(" ").map(w => w.to_owned()).collect(ArrayList(String));
     for(parts, p => {
       yield(p);
     });

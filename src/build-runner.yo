@@ -206,7 +206,7 @@ _git_version :: (
     cmd = cmd.arg("--always");
     out := match(e.await(cmd.output(e)), .Ok(o) => o, .Err(_e) => return(Option(String).None));
     if(!out.status.success(), return(Option(String).None));
-    v := String.from_bytes(out.stdout.clone()).trim();
+    v := String.from_bytes(out.stdout.clone()).trim().to_string();
     if(v.len() == usize(0), Option(String).None, Option(String).Some(v))
   })
 });
@@ -1540,7 +1540,7 @@ _build_solver_identity :: (fn() -> String)(
 /// and print the line the first time any compile of the build reports one:
 /// one line for the whole build, not one per artifact.
 _collect_solver_notice :: (fn(path : &String) -> unit)({
-  text := match(_z3_read_file_sync(path), .Some(t) => t.trim(), .None => String.new());
+  text := match(_z3_read_file_sync(path), .Some(t) => t.trim().to_string(), .None => String.new());
   _z3_unlink_sync(path);
   if(text.len() == usize(0), {
     return(());
@@ -1756,9 +1756,9 @@ _read_depfile :: (fn(path : &String, io : Io) -> Impl(Future(ArrayList(String)))
     // lowering emits such a match's C labels twice in one function
     // (issues/fixed/2026-10-31-a-wrapper-whose-match-is-fused-at-two-awaits-redefines-its-c-labels.md).
     text := String.from_bytes(bytes_opt.unwrap_or(ArrayList(u8).new()));
-    lines := text.split("\n");
+    lines := text.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
     for(&lines, l => {
-      trimmed := l.trim();
+      trimmed := l.trim().to_string();
       if(trimmed.len() > usize(0), {
         out.push(trimmed);
       });
