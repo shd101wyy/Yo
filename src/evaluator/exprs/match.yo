@@ -71,7 +71,7 @@ pragma(Pragma.AllowUnsafe);
   is_unknown_val,
   ValueCell
 } :: import("../../value.yo");
-{ TypeValue, TypeValueNode, no_types, t_slot_pointee, t_slot_is_borrow } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, no_types, t_slot_pointee, t_slot_is_borrow, t_reference_with_origin } :: import("../../types/definitions.yo");
 { t_unit, t_ptr, t_bool, t_never, resolve_enum_shell } :: import("../../types/creators.yo");
 {
   is_bool_type,
@@ -87,7 +87,7 @@ pragma(Pragma.AllowUnsafe);
   is_never_type,
   is_unit_type
 } :: import("../../types/guards.yo");
-{ type_contains_some_type, type_mentions_impl_fn_or_future, mark_generic_independent, type_requires_explicit_copy, type_contains_rc_cell_or_move_only, type_is_bitwise_copy, type_carries_origin, is_static_view_slot, join_static_bit } :: import("../../types/utils.yo");
+{ type_contains_some_type, type_mentions_impl_fn_or_future, mark_generic_independent, type_requires_explicit_copy, type_contains_rc_cell_or_move_only, type_is_bitwise_copy, type_carries_origin, is_unsized_view_slot, join_static_bit } :: import("../../types/utils.yo");
 { raise_flow_violation } :: import("../../types/flowability.yo");
 { E_USE_OF_MOVED_VALUE, E_WRITE_THROUGH_BORROW } :: import("../../diagnostics.yo");
 { type_implements_dispose } :: import("../trait-checking.yo");
@@ -1666,13 +1666,16 @@ evaluate_match :: (
       // flag).
       // A `mut` match's place binding of a reference payload stays the
       // payload slot itself (re-pointing it is decision 25's).
-      // A `&(str, static)` payload (`.Some(s)` over an
-      // `Option(&(str, static))`, decision 49) is the static view it is: a
-      // by-value binding that copies the reference, as `s := "abc"` and a
-      // `s : &(str, static)` parameter do. It borrows nothing, so it
-      // is neither a reference binding to an unsized place nor a pointer into
-      // the scrutinee.
-      p_view := (!b_ct_known && !mut_places && is_static_view_slot(&b.ty));
+      // A reference payload whose pointee is UNSIZED (`.Some(s)` over an
+      // `Option(&str)`, `Option(&[T])`, `Option(&Dyn(T))`, any origin;
+      // decision 49 S2) is the fat view it is: a by-value binding that
+      // copies the reference, as `t := s.as_str()`, `s := "abc"` and a
+      // `s : &(str, static)` parameter do — never a reference binding to an
+      // unsized place, whose C slot would be read through as a pointer
+      // (issues/fixed/2026-12-20-a-match-arm-view-of-an-unsized-pointee-is-read-through-as-a-pointer.md).
+      // A non-static view still borrows what the scrutinee's references
+      // borrow (`view_held` below); a static one borrows nothing.
+      p_view := (!b_ct_known && !mut_places && is_unsized_view_slot(&b.ty));
       // Through a `&` scrutinee (`ref_binds`: `match(&x, …)`, a `&T`
       // parameter or a `&` reference binding matched bare) a `&mut` payload
       // is reached through a shared borrow, so it binds as the `&` reborrow
@@ -1685,7 +1688,13 @@ evaluate_match :: (
         (b_ct_known || (mut_places || p_view)) => Option(bool).None,
         true => match(&b.ty, Rc(.Reference(_, rp_mut, _)) => Option(bool).Some(rp_mut.* && !ref_binds), _ => Option(bool).None)
       );
-      bind_ty := match(&ref_payload, .Some(_) => t_slot_pointee(&b.ty), .None => Rc.clone(b.ty));
+      // Through a `&` scrutinee a `&mut` view is the `&` reborrow, as a
+      // sized `&mut` payload's binding is (above).
+      bind_ty := cond(
+        ref_payload.is_some() => t_slot_pointee(&b.ty),
+        (p_view && ref_binds) => match(&b.ty, Rc(.Reference(vp, true, vo)) => t_reference_with_origin(&vp.*, false, &vo.*), _ => Rc.clone(b.ty)),
+        true => Rc.clone(b.ty)
+      );
       _added := add_variable_to_env(
         &env,
         b.name.clone(),
@@ -1863,10 +1872,33 @@ evaluate_match :: (
         },
         .None => ()
       );
+      // A non-static view payload (`p_view`) holds what a reference
+      // payload's binding holds, as a let-bound view holds its source: the
+      // places the scrutinee's references point at, frozen — exclusively
+      // for a `&mut` view reached through no `&` — while it is live in the
+      // arm, so the view cannot outlive or alias a write of its source. A
+      // projection that yields a place through it is rooted at the
+      // scrutinee's arguments, as through a reference payload.
+      if(p_view && type_carries_origin(&bind_ty), {
+        view_mut := match(&bind_ty, Rc(.Reference(_, vm, _)) => vm.*, _ => false);
+        view_held := origin_held_by(&scrutinee_expr, &env, ctx);
+        match(
+          &_added,
+          .Some(vw_var) => {
+            note_ref_payload_held(vw_var.*.*.id(), &view_held);
+            note_ref_payload_source(vw_var.*.*.id(), &scrutinee_expr);
+          },
+          .None => ()
+        );
+        (vwi : usize) = usize(0);
+        while(vwi < view_held.len(), vwi = (vwi + usize(1)), {
+          local_borrow_register_match_place(b.name.clone(), ast_expr_token(&b.atom), &view_held(vwi).place, &body_ast, view_mut, guard : guard_ast.clone());
+        });
+      });
       // G-E: a binding that holds an origin holds the scrutinee's; a
       // parameter scrutinee's declared type is its record, and a reference
       // payload's holding is `origin_held_by`'s computation just above.
-      if(!ct_known && ref_payload.is_none() && type_carries_origin(&b.ty) && !(ast_expr_is_atom(&scrutinee_expr) && match(get_variables_from_env(&env, ast_expr_token(&scrutinee_expr).*.value.*.clone()).last().cloned(), .Some(sv) => sv.*.is_parameter(), .None => false)), {
+      if(!ct_known && ref_payload.is_none() && !p_view && type_carries_origin(&b.ty) && !(ast_expr_is_atom(&scrutinee_expr) && match(get_variables_from_env(&env, ast_expr_token(&scrutinee_expr).*.value.*.clone()).last().cloned(), .Some(sv) => sv.*.is_parameter(), .None => false)), {
         audit_origin_totality_elided("match-binding", &scrutinee_expr, ctx);
       });
       if(mut_places && !b_ct_known && _names_contain(&own.borrowed, b.name.clone()), {
