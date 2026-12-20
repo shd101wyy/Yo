@@ -754,6 +754,12 @@ rejected:
 - a value moved to another thread: a reference is never `Send`, so a
   `Thread.spawn` closure that captures one is E0909.
 
+A raw pointer (`*T`, `?*T`) is not a reference: its value carries no origin
+and borrows nothing, so a struct holding one is not a holder and may live in
+an `Rc`. The origin of a nominal is the origins of its type arguments —
+`ArrayList(&T)`, `Box(&T)`, `RefCell(&T)` and `UnsafeCell(&T)` stay E0909
+above — never a walk through a raw pointee ([MEMORY_SAFETY.md](./MEMORY_SAFETY.md#unsafe-the-per-op-audit-marker)).
+
 ## Element access and iteration
 
 `xs(i)` is a place: it reads an element in read position and writes it on the
