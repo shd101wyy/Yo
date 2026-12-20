@@ -69,6 +69,10 @@ reference parameter could be returned (E0909), so the ABI never needed the case.
 
 `_result_may_point_into_params` is also `true` for any `Impl(...)` result that is not a future, read off the
 signature (resolved or not), so the definition and every call site agree: the parameter is pointer-passed and
-the capture record holds the caller's pointer. Test: `tests/closure-capture-list.test.yo`, "a closure returned
+the capture record holds the caller's pointer. A `&Impl(Fn(...))` parameter of such a function is specialized per
+closure, and the specialization's re-bind dropped the pointer flag
+(`issues/2026-12-20-a-specialized-closure-parameter-passed-by-pointer-is-read-as-its-value.md`, an S1 of its own on
+develop, fixed first on `fix/closure-param-loan-result` and merged here): without it `_cl_ret_imm`'s `f.*` did not
+compile once its parameter became pointer-passed. Test: `tests/closure-capture-list.test.yo`, "a closure returned
 over a `&T` parameter reads the caller's place" (fails under ASan on `yo-p41c`, `stack-use-after-return` on
 `__yo_v_p.byval`), and the R-CAP-2 row.
