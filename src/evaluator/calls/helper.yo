@@ -107,6 +107,7 @@ pragma(Pragma.AllowUnsafe);
   fn_param_is_ptr_borrow,
   is_future_value_type,
   escapable_bound_error,
+  trivial_drop_bound_error,
   type_is_sized,
   unsized_by_value_error,
   is_static_view_slot,
@@ -131,7 +132,8 @@ pragma(Pragma.AllowUnsafe);
   impl_argument_unmet_trait_message,
   judge_function_argument_markers,
   type_contains_some_type_for_codegen_param,
-  is_escapable_trait
+  is_escapable_trait,
+  _is_prelude_marker_trait
 } :: import("../trait-checking.yo");
 { is_io_async_call, is_io_await_call, is_io_state_call, is_io_spawn_call, is_io_spawn_scoped_call, is_io_task_start_call, is_scoped_join_handle_await_call, is_join_handle_await_call, is_join_handle_await_builtin, is_box_future_new_call, enter_io_async_body, leave_suspendable_body, reject_fn_pointer_future_result } :: import("../async/await-analysis.yo");
 {
@@ -4953,6 +4955,16 @@ create_specialized_function_inline :: (
               _ => String.from("")
             );
             is_closure_param := (closure_some_id.len() > usize(0));
+            // The specialization's C prototype passes a `&T` parameter by
+            // pointer where `fn_param_is_ptr_borrow` says so (decision 34: a
+            // result that may point into it, a parameter that may store it).
+            // Each re-bind below SHADOWS the parameter binding, so it carries
+            // that flag as `decl_param_is_ref` carries `&mut`; without it the
+            // body read the pointer as the value: a closure parameter's call
+            // passed `&(f)`, the address of the pointer, as the capture record
+            // (issues/fixed/2026-12-20-a-specialized-closure-parameter-passed-by-pointer-is-read-as-its-value.md).
+            rbp_ptr_borrow := fn_param_is_ptr_borrow(func_type, rbp_i);
+            rbp_shared_borrow := match(decl_param_types.get(rbp_i), .Some(rbp_s) => (t_slot_is_borrow(&rbp_s) && !t_slot_is_mut_ref(&rbp_s)), .None => false);
             // FUTURE-wrapper param (`task : Impl(Future(T))`): bind a
             // PER-SPEC REBUILD of the declared wrapper carrying the ARG's
             // wrapper as its resolution — the closure capbind's analog for
@@ -5126,7 +5138,9 @@ create_specialized_function_inline :: (
                   false,
                   match(decl_param_is_ref.get(rbp_i), .Some(b) => b, .None => false),
                   false,
-                  synthetic_token(&p_label, &callee_env.module_path().*)
+                  synthetic_token(&p_label, &callee_env.module_path().*),
+                  rbp_ptr_borrow,
+                  rbp_shared_borrow
                 );
                 _mark_value_rebind(&_fw, &func_type.*, rbp_i);
               },
@@ -5365,7 +5379,9 @@ create_specialized_function_inline :: (
                 false,
                 match(decl_param_is_ref.get(rbp_i), .Some(b) => b, .None => false),
                 false,
-                synthetic_token(&p_label, &callee_env.module_path().*)
+                synthetic_token(&p_label, &callee_env.module_path().*),
+                rbp_ptr_borrow,
+                rbp_shared_borrow
               );
               // The binding takes the call's resolved type, whose closure
               // trait is the ARGUMENT's; the slot's own trait decides how the
@@ -5396,7 +5412,9 @@ create_specialized_function_inline :: (
                     false,
                     match(decl_param_is_ref.get(rbp_i), .Some(b) => b, .None => false),
                     false,
-                    synthetic_token(&p_label, &callee_env.module_path().*)
+                    synthetic_token(&p_label, &callee_env.module_path().*),
+                    rbp_ptr_borrow,
+                    rbp_shared_borrow
                   );
                   _mark_value_rebind(&_rb, &func_type.*, rbp_i);
                 },
@@ -7091,6 +7109,10 @@ validate_where_constraints_for_call :: (
                   // An `Escapable` bound is E0909 (decision 43, O10).
                   if(!wc_implemented && is_escapable_trait(&wce.trait_ty, callee_env), {
                     return(.Err(dyn(Box.new(escapable_bound_error(&bound_ty, &wce.lhs_label, tok)))));
+                  });
+                  // A `TrivialDrop` bound is E0950 (ZIG_STYLE_ALLOCATORS §4.3, A4).
+                  if(!wc_implemented && _is_prelude_marker_trait(&wce.trait_ty, "TrivialDrop", callee_env), {
+                    return(.Err(dyn(Box.new(trivial_drop_bound_error(&bound_ty, &wce.lhs_label, tok)))));
                   });
                   if(!wc_implemented, {
                     return(

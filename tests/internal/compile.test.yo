@@ -32,6 +32,8 @@ pragma(Pragma.SkipWasm32Wasi); // no process model in WASM
 { platform, Platform, id : process_id, exit : process_exit } :: import("std/process");
 { File, write_string, copy } :: import("std/fs/file");
 { create_dir_all, remove_file } :: import("std/fs/dir");
+{ TempDir } :: import("std/fs/temp");
+{ remove_dir_all } :: import("std/fs/walker");
 { Path } :: import("std/path");
 { run_compile, windows_path_with_dir_first, code_spill_path_for, _check_code_spill, _copy_code_spill_into } :: import("../../src/cli.yo");
 { file_exists_sync, read_file_sync } :: import("../../src/manifest.yo");
@@ -171,9 +173,14 @@ test("the ASan DLL directory goes on PATH once, however many batches apply it", 
 // can only come from a drop or dup walk: one in the drop function and one in
 // the dup function, however many sites drop or copy a `Ve`.
 test("a value enum's drop and dup are one function each, not a switch per site", {
-  cwd_str := match(current_dir(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
-  scratch := `${cwd_str}/tmp-venum-drop-it`;
-  io.await(create_dir_all(Path.new(scratch.as_str()), io)).expect("unexpected error");
+  // The scratch dir is a uniquely named directory under the system temp
+  // directory, OUTSIDE the repository: a fixture compiled under the repo is
+  // governed by the repository's spec-baseline.tsv (the manifest walk up from
+  // the fixture finds it), and on a machine with a cached solver the
+  // written-spec rule rejects the fixture's unspecified `ve_make`/`ve_count`
+  // (issues/fixed/2026-12-20-a-compile-test-case-fails-on-a-machine-with-a-cached-solver.md).
+  scratch_dir := io.await(TempDir.new(io)).expect("unexpected error while creating the value-enum scratch dir");
+  scratch := scratch_dir.path().to_string();
   fixture := String.from(
     "{ ArrayList } :: import(\"std/collections/array-list\");\n{ println } :: import(\"std/fmt\");\nVe :: enum(VeNone, VeHold(p : Rc(i32)), VePair(a : Rc(i32), b : ArrayList(Self)));\nve_make :: (fn(n : i32) -> Ve)({\n  a := Ve.VeHold(p : Rc.new(n));\n  b := Ve.VeHold(p : Rc.new(n));\n  if(n > i32(3), { return(Ve.VeNone); });\n  Ve.VePair(a : Rc.new(n), b : ArrayList(Ve).new())\n});\nve_seen :: (fn(e : &Ve) -> usize)(usize(1));\nve_count :: (fn(xs : &ArrayList(Ve)) -> usize)({\n  (mut(k) : usize) = usize(0);\n  (mut(i) : usize) = usize(0);\n  while(i < xs.len(), i = (i + usize(1)), {\n    k = (k + ve_seen(&(xs(i))));\n  });\n  k\n});\nmain :: (fn() -> unit)({\n  mut(xs) := ArrayList(Ve).new();\n  xs.push(ve_make(i32(1)));\n  xs.push(ve_make(i32(5)));\n  y := ve_make(i32(2));\n  println(ve_count(&xs));\n});\nexport(main);\n"
   );
@@ -212,6 +219,9 @@ test("a value enum's drop and dup are one function each, not a switch per site",
   assert(drop_defs >= usize(1), "the value enums' drop functions are emitted");
   assert(drop_names.len() == drop_defs, `each drop function is defined once; got ${drop_defs.to_string()} definitions of ${drop_names.len().to_string()} functions`);
   assert(hold_cases <= usize(2), `only the drop and dup functions walk the variants; got ${hold_cases.to_string()} case labels`);
+  // The TempDir's Drop removes only an empty directory: clear the fixture's
+  // files explicitly so the handle's drop finds nothing left behind.
+  io.await(remove_dir_all(Path.new(scratch.as_str()), io)).expect("unexpected error while removing the value-enum scratch dir");
 });
 // A generic function's specialization id carries its full signature, and a
 // value enum's type key spells every variant field, so `Rc.new(Big.Alpha(...))`
