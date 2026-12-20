@@ -5,13 +5,13 @@
 //! `Box`, `Rc`, `Arc`, `String`, `ArrayList`, an enum with such a payload, or a
 //! type with a `Drop` impl fails. It is structural like `Escapable`: no
 //! written `impl`, no `!TrivialDrop`, not one of `derive`'s seven traits, and
-//! a failed `where(T <: TrivialDrop)` bound is E0949.
+//! a failed `where(T <: TrivialDrop)` bound is E0950.
 //
 // `Cell` row: today's `Cell(T)` is `Box`-backed, so a struct whose field is
 // `Cell(Option(&T))` owns heap and FAILS the bound. This file asserts that
 // failure TODAY; the row FLIPS to passing when K1-cell (lanes `cells-u0`/`k1`,
 // K1 step 3) makes `Cell(T)` an inline `UnsafeCell(T)` newtype — K1 flips this
-// row.
+// row. Note `Cell` now sits on `UnsafeCell` (develop's std), still `Box`-backed.
 pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
 { ArrayList } :: import("std/collections/array-list");
@@ -40,7 +40,7 @@ _TdCellNode :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(v : i32, link
 _TdBox :: (fn(comptime(T) : Type, where(T <: TrivialDrop)) -> comptime(Type))(struct(v : T));
 
 // Generic functions that state the bound: a call binding `T` to a non-
-// `TrivialDrop` type is E0949 at the call, not inside the specialization.
+// `TrivialDrop` type is E0950 at the call, not inside the specialization.
 _td_take :: (fn(generic(T : Type), v : T, where(T <: TrivialDrop)) -> T)(v);
 _td_is :: (fn(generic(T : Type), _v : T, where(T <: TrivialDrop)) -> bool)(true);
 
@@ -133,7 +133,7 @@ test("derive does not generate TrivialDrop (E0635)", {
   comptime_expect_error(derive(_TdPlain, TrivialDrop), "`derive` does not generate `TrivialDrop`");
 });
 
-test("a failed TrivialDrop bound is E0949 at the call", {
+test("a failed TrivialDrop bound is E0950 at the call", {
   comptime_expect_error(
     _td_rejects_arr :: (fn(xs : ArrayList(i32)) -> ArrayList(i32))(_td_take(xs)),
     "The bound `where(T <: TrivialDrop)` requires a `TrivialDrop` type"

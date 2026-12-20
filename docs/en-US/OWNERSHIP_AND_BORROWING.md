@@ -276,7 +276,7 @@ one of those, or any type with a `Drop` impl is not. A closure type not yet
 known — a bare `Impl(...)` existential whose witness is unresolved — is not
 `TrivialDrop`: the answer is `false`, conservatively. A generic function states
 it with `where(T <: TrivialDrop)`, and a call binding `T` to an owning type is
-E0949.
+E0950.
 
 ```yo
 arena_alloc :: (fn(generic(T : Type), v : T, where(T <: TrivialDrop)) -> T)(v);
@@ -1174,7 +1174,7 @@ Run tests under `--sanitize address` when a change leans on the borrow rules.
 | E0924 | a type or binding that names itself as an origin |
 | E0926 | a reference read or written as a whole value without `.*` |
 | E0927 | a local borrow of something that is not a place, such as `&xs(i)` |
-| E0949 | a `where(T <: TrivialDrop)` bound was bound to a type that owns a value a reset must release |
+| E0950 | a `where(T <: TrivialDrop)` bound was bound to a type that owns a value a reset must release |
 
 ## Coming from Rust
 

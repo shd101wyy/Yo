@@ -646,7 +646,7 @@ so an arena value can hold integers, `&(T, arena)` references and
 `!type_contains_rc_cell_or_move_only(T)` (decision 36's flip is not read: a
 plain non-`Copy` struct owns nothing and passes; the study's
 `!type_needs_drop(T)` was written loosely and is wrong after decision 36),
-the bound is checked at `Escapable`'s two sites with its own error E0949,
+the bound is checked at `Escapable`'s two sites with its own error E0950,
 `impl(T, TrivialDrop())` / `impl(T, !TrivialDrop)` are rejected, and
 `trivial-drop.test.yo` pins the rows. A genuinely open type variable defers to
 `true` (re-judged at its instantiation); a bare `Impl(...)` existential whose
@@ -708,7 +708,7 @@ section, in both languages, per phase.
   `&mut(T, arena)` holder is not `Copy`, an arena node with a `&mut` child
   must be allocatable). **Decided and built in v0.2.91 (T):** a new structural
   prelude marker derived like `Escapable` — `!type_contains_rc_cell_or_move_only(T)`
-  — named `TrivialDrop`, its bound failure E0949,
+  — named `TrivialDrop`, its bound failure E0950,
   `plans/DECISIONS.tsv` `ZIG_STYLE_ALLOCATORS.TrivialDrop`.
 - **Should `alloc` take the value or build in place?** Rust's `bumpalo`
   takes the value (a copy into the bump pointer). A placement form

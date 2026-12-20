@@ -100,7 +100,7 @@ Row :: struct(a : Array(i32, 3));
 impl(Row, Peek(Target : [i32], peek : (fn(self : &Self) -> &Self.Target)(&self.a.*)));
 ```
 
-标准库为 `[T]` 提供 `len`、`is_empty`、`contains`、`split_at`、`split_at_mut`、`==` 与哈希；`[T]` 没有下标，也没有迭代器。`s.split_at(mid)` 把前 `mid` 个元素与其余元素作为两个 `&[T]` 返回，`s.split_at_mut(mid)` 则作为两个同时存活的 `&mut [T]` 返回，因此函数可以写入其中一半，同时读取或写入另一半。只要任一半还存活，两半就都借用 `s` 的所有者（此时对列表 `push` 是 E0911，因为它需要 `&mut`）；`mid > s.len()` 会 panic：
+标准库为 `[T]` 提供 `len`、`is_empty`、`contains`、`split_at`、`split_at_mut`、`chunks`、`windows`、范围视图、`==` 与哈希。`[T]` 还没有元素下标，但它的范围是一个位置：`&s(a .. b)` 与 `&s(a ..= b)` 是这些元素上的 `&[T]` 视图，以 `s` 的来源借用，超出 `len()` 的端点收敛到它，起点越过终点则为空视图——与 `str` 的范围策略一致。`s.split_at(mid)` 把前 `mid` 个元素与其余元素作为两个 `&[T]` 返回，`s.split_at_mut(mid)` 则作为两个同时存活的 `&mut [T]` 返回，因此函数可以写入其中一半，同时读取或写入另一半。只要任一半还存活，两半就都借用 `s` 的所有者（此时对列表 `push` 是 E0911，因为它需要 `&mut`）；`mid > s.len()` 会 panic：
 
 ```yo
 { assert } :: import("std/assert");
@@ -115,6 +115,20 @@ main :: (fn() -> unit)({
   assert((lo.len() == usize(1)) && (hi.len() == usize(2)), "一个元素，然后两个");
 });
 export(main);
+```
+
+`s.chunks(n)` 以不重叠、至多 `n` 个元素的块遍历（最后一块可能更短），`s.windows(n)` 以恰好 `n` 个元素的重叠窗口遍历，每次起点后移一个元素——即 Rust 的 `<[T]>::chunks` 与 `<[T]>::windows`。两者都借用切片：每一块都是同一批字节上的 `&[T]` 视图（`Chunks(T, p)` / `Windows(T, p)` 持有 `&([T], p)` 借用），不复制任何东西，绑定迭代器会冻结所有者（迭代器存活期间对其写入是 E0911）。`size == 0` 会 panic，与 Rust 一致。`for(s.chunks(2), c => …)` 遍历各块：
+
+```yo
+{ ArrayList } :: import("std/collections/array-list");
+
+chunk_lens :: (fn(s : &[i32]) -> ArrayList(usize))({
+  mut(out) := ArrayList(usize).new();
+  for(s.chunks(2), c => {
+    out.push(c.len());
+  });
+  out
+});
 ```
 
 #### 值类型与共享单元

@@ -99,7 +99,7 @@
 } :: import("../values/type-trait-methods.yo");
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
-{ format_error_message, format_eval_failure, format_error_message_with_help, with_code } :: import("../../error.yo");
+{ format_error_message, format_eval_failure, format_error_message_with_help, with_code, YoError } :: import("../../error.yo");
 { E_SPEC_CONTEXT_CALL, E_GHOST_STATEMENT_FORM, E_LOGIC_LEMMA_FORM, E_TRAIT_MEMBER_WITHOUT_CONTRACT, E_OBSERVER_FORM } :: import("../../diagnostics.yo");
 { display_module_path, canonical_module_path, debug_knob } :: import("../../utils.yo");
 { find_manifest, MANIFEST_FILENAME } :: import("../../manifest.yo");
@@ -119,7 +119,7 @@ _c_len_1 :: (fn(xs : &ArrayList(String)) -> usize)(xs.len());
 /// `HashSet(String)` (1 use)
 _c_len_2 :: (fn(s : &HashSet(String)) -> usize)(s.len());
 /// Evaluate any of the no-op contract markers (`requires` / `ensures` /
-/// `invariant` / `ghost` in expression position). Each argument is evaluated
+/// `assumed` in expression position). Each argument is evaluated
 /// (so expression-level errors surface), but the call itself returns `unit`.
 ///
 _evaluate_contract_marker :: (
@@ -255,7 +255,7 @@ set_verify_target_paths :: (fn(paths : &ArrayList(String)) -> unit)({
   g_verify_package.replace(Option(VerifyPackage).None);
   g_verify_target_memo.with_mut(m => m.clear());
   paths_owned := paths.clone();
-  g_verify_target_paths.with_mut({ paths_owned }(xs) => xs.extend_cloned(&paths_owned));
+  g_verify_target_paths.with_mut({ paths_owned }(xs) => xs.extend_from_slice(&paths_owned.*));
   // A new verification recording starts: forget the previous compile's
   // container twins (watch rounds). Unlike the proved-site table, which
   // `_run_contract_verification` clears AFTER evaluation, twins are recorded
@@ -352,30 +352,42 @@ evaluate_ensures :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCont
   );
   .Ok(try(_evaluate_contract_marker(expr, env, ctx)))
 });
-/// `invariant(...)` — no-op marker (loop placement checked in `while`; SMT
-/// discharge is a later phase).
-evaluate_invariant :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
-  try(
-    _reject_zero_arg_marker(
-      expr,
-      String.from("'invariant(...)' with zero arguments is a syntax error.")
+/// The error for a loop clause written as a statement (VERDICTS-123 ruling
+/// 6): a clause is an argument of its loop's head, and the `while` evaluator
+/// reads it there (`evaluate_loop_clause`, exprs/while.yo), so a clause that reaches the
+/// expression dispatch is written anywhere else.
+_loop_clause_statement_error :: (fn(expr : &AstExpr, message : &String, ensures(r.is(YoError))) -> (r : AnyError))(
+  dyn(
+    Box.new(
+      format_error_message_with_help(
+        ast_expr_token(expr),
+        message,
+        Option(String).Some(String.from("write it between what the loop runs over and its body; `yo fix <path> --loop-clauses` moves the clauses that lead a loop's body into its head"))
+      )
     )
-  );
-  .Ok(try(_evaluate_contract_marker(expr, env, ctx)))
-});
-/// `decreases(M)` — no-op marker in expression position: the loop-body
-/// statement form (right after `invariant(...)`) is consumed by the V4
-/// verifier's loop encoding; the SIGNATURE clause is extracted by the
-/// function-type evaluator.
-evaluate_decreases :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
-  try(
-    _reject_zero_arg_marker(
+  )
+);
+/// `invariant(...)` in expression position: an error, the clause belongs in
+/// its loop's head.
+evaluate_invariant :: (fn(expr : &AstExpr, _env : &Environment, _ctx : &mut EvalContext) -> Result(AstExpr, AnyError))(
+  .Err(
+    _loop_clause_statement_error(
       expr,
-      String.from("'decreases(...)' with zero arguments is a syntax error.")
+      String.from("`invariant(...)` is a loop's clause, not a statement: it is written in the loop's head, `while(cond, invariant(...), decreases(...), { ... })` or `for(source, invariant(...), x => { ... })`.")
     )
-  );
-  .Ok(try(_evaluate_contract_marker(expr, env, ctx)))
-});
+  )
+);
+/// `decreases(...)` in expression position: an error. A loop's measure is a
+/// clause of its head; a function's is extracted from its signature by the
+/// function-type evaluator and never reaches here.
+evaluate_decreases :: (fn(expr : &AstExpr, _env : &Environment, _ctx : &mut EvalContext) -> Result(AstExpr, AnyError))(
+  .Err(
+    _loop_clause_statement_error(
+      expr,
+      String.from("`decreases(...)` is a clause, not a statement: a loop's measure is written in its head, `while(cond, invariant(...), decreases(m), { ... })`, and a function's in its signature.")
+    )
+  )
+);
 /// V6 task 5 (FORMAL_VERIFICATION.md): `assumed()` in EXPRESSION position —
 /// no-op marker, the INVERSE of the others: the zero-argument form is the
 /// only legal one (the signature extraction rejects it anywhere else); any

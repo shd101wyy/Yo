@@ -19,6 +19,7 @@
 { clear_module_cache } :: import("../../src/evaluator/module-loader.yo");
 {
   set_verify_target_paths,
+  set_verify_prove_test_files,
   take_verify_tasks
 } :: import("../../src/evaluator/builtins/contracts.yo");
 {
@@ -138,6 +139,45 @@ test("a swallowed def-time body failure reports its CAUSE (solver-free)", {
   assert(
     rp.subset_construct.contains(String.from("definition-time evaluation failed")),
     `the report names the def-eval failure, got: ${rp.subset_construct}`
+  );
+});
+
+/// Load a fixture in a module NO command proves (no verification targets,
+/// test-file bodies not proved): e.g. `yo test`'s `--no-verify` batch or a
+/// dependency. Returns the rendered load diagnostic; asserts the load fails.
+_load_unproved_error :: (fn(rel_path : &String, io : Io) -> String)({
+  std_path := resolve_std_path();
+  mut(targets) := ArrayList(String).new();
+  take_verify_tasks();
+  set_verify_target_paths(&targets);
+  set_verify_prove_test_files(false);
+  clear_module_cache();
+  mm_preload_prelude(std_path.clone(), true, io).expect("verifier_twostate: unexpected throw");
+  outcome := mm_load_file(rel_path.clone(), std_path.clone(), true, io).expect("verifier_twostate: unexpected throw");
+  rendered := match(
+    _take_load_error(),
+    .Some(r) => r,
+    .None => String.new()
+  );
+  assert(
+    !outcome.ok,
+    `fixture ${rel_path} must be REJECTED in a module nothing proves, but it loaded cleanly`
+  );
+  rendered
+});
+
+test("a coroutine clause that cannot run is E0948 in a module nothing proves (runtime mode)", {
+  // `_proof_only_clause` accepts the clause only where the verifier proves the
+  // module whole (`verify+` and `verify_proves_bodies_in`): under `yo test`
+  // (and every other runtime compilation, D14) it must be E0948, not silently
+  // accepted and left unchecked (tests/coroutines.test.yo:798).
+  rendered := _load_unproved_error(
+    String.from("./tests/spec/fixtures/negative/coro-clause-cannot-run.yo"),
+    io
+  );
+  assert(
+    rendered.contains(String.from("has no run-time meaning")),
+    `the rejection must name the clause that cannot run, got:\n${rendered}`
   );
 });
 

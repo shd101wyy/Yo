@@ -7873,7 +7873,7 @@ impl(
 /// at or past `len()` panics (safe mode checks every subscript), as on
 /// `ArrayList`. The impl is `[u8]`'s alone: a generic `[T]` impl types the
 /// element as the impl's own `T`
-/// (issues/2026-12-02-a-generic-index-impl-on-a-slice-types-the-element-as-the-impls-type-parameter.md).
+/// (issues/fixed/2026-12-02-a-generic-index-impl-on-a-slice-types-the-element-as-the-impls-type-parameter.md).
 impl(
   [u8],
   Index(usize)(
@@ -7904,6 +7904,135 @@ impl(
       // SAFETY: `idx < len`, so the element is inside the slice, which the
       // `&mut Self` receiver lends exclusively.
       unsafe(__yo_ptr_add(&p, idx))
+    })
+  )
+);
+/// The borrowing CHUNKS iterator over a slice — Rust's
+/// `slice::Chunks<'a, T>`, produced by `s.chunks(n)`. The iterator BORROWS
+/// the source: `_src` is the `&([T], p)` lend `chunks` returns it from, and
+/// each `next` lends the chunk as a `&[T]` view of the same bytes — nothing
+/// is copied (the deleted `ArrayListChunks` copied each chunk, because Yo
+/// then had no slice views). Binding the iterator freezes the source: a
+/// write through the borrowed owner while it lives is E0911.
+Chunks :: (fn(comptime(T) : Type, comptime(p) : Origin) -> comptime(Type))(
+  struct(
+    _src : &([T], p),
+    _index : usize,
+    _size : usize
+  )
+);
+impl(
+  generic(T : Type, p : Origin),
+  Chunks(T, p),
+  Iterator(
+    Item : &([T], p),
+    next : (fn(self : &mut Self) -> Option(&([T], p)))({
+      n := __yo_slice_len(&self._src.*);
+      cond(
+        (self._index >= n) => Option(&([T], p)).None,
+        true => {
+          e := cond(((self._index + self._size) < n) => (self._index + self._size), true => n);
+          // SAFETY: `[self._index, e)` lies inside the source, which `_src`
+          // keeps borrowed for the iterator's life.
+          a := unsafe(__yo_slice_from_raw_parts(__yo_slice_ptr(&self._src.*).add(self._index), e - self._index));
+          self._index = e;
+          Option(&([T], p)).Some(&a.*)
+        }
+      )
+    })
+  )
+);
+/// The borrowing WINDOWS iterator over a slice — Rust's
+/// `slice::Windows<'a, T>`, produced by `s.windows(n)`: overlapping views of
+/// exactly `n` elements, each advancing by ONE. Borrows the source as
+/// `Chunks` does, and freezes it for the iterator's life.
+Windows :: (fn(comptime(T) : Type, comptime(p) : Origin) -> comptime(Type))(
+  struct(
+    _src : &([T], p),
+    _index : usize,
+    _size : usize
+  )
+);
+impl(
+  generic(T : Type, p : Origin),
+  Windows(T, p),
+  Iterator(
+    Item : &([T], p),
+    next : (fn(self : &mut Self) -> Option(&([T], p)))({
+      n := __yo_slice_len(&self._src.*);
+      cond(
+        ((self._index + self._size) > n) => Option(&([T], p)).None,
+        true => {
+          // SAFETY: `[self._index, self._index + self._size)` lies inside the
+          // source, which `_src` keeps borrowed for the iterator's life.
+          a := unsafe(__yo_slice_from_raw_parts(__yo_slice_ptr(&self._src.*).add(self._index), self._size));
+          self._index = (self._index + usize(1));
+          Option(&([T], p)).Some(&a.*)
+        }
+      )
+    })
+  )
+);
+/// The slice's chunk and window walks (STD_RUST_ALIGNMENT §3.5, moved off
+/// `ArrayList`, whose owned copies of every piece are gone): the iterator
+/// borrows `self` with the receiver's origin, so a chunk outlives the call
+/// only as long as the borrow it came from.
+impl(
+  generic(T : Type),
+  [T],
+  /// Non-overlapping chunks of at most `size` elements, the last one short
+  /// when the length does not divide — Rust's `<[T]>::chunks`.
+  ///
+  /// PANICS on `size == 0`, as Rust does.
+  chunks : (fn(self : &Self, size : usize) -> Chunks(T, self))({
+    if(size == usize(0), {
+      __yo_panic("chunks: size must be non-zero");
+    });
+    Chunks(T, self)(_src : self, _index : usize(0), _size : size)
+  }),
+  /// Overlapping windows of exactly `size` elements, each starting one
+  /// element after the last — Rust's `<[T]>::windows`.
+  ///
+  /// PANICS on `size == 0`, as Rust does.
+  windows : (fn(self : &Self, size : usize) -> Windows(T, self))({
+    if(size == usize(0), {
+      __yo_panic("windows: size must be non-zero");
+    });
+    Windows(T, self)(_src : self, _index : usize(0), _size : size)
+  })
+);
+/// A range of a slice is the `[T]` place over those elements (Rust's
+/// `<[T]>::index::<Range<usize>>`): `&s(a .. b)` lends it with the
+/// receiver's origin, so a window of a list's view is a `&[T]` borrowed from
+/// the list. An end past `len()` clamps to it, and a start past the end
+/// gives the empty view — `str`'s range policy. (A range of an `ArrayList`
+/// or an `Array` VALUE still copies: `slice_copy`.)
+impl(
+  generic(T : Type),
+  [T],
+  Index(Range(usize))(
+    Output : [T],
+    index : (fn(self : &Self, r : Range(usize)) -> &Self.Output)({
+      n := __yo_slice_len(self);
+      e := cond((r.end > n) => n, true => r.end);
+      st := cond((r.start > e) => e, true => r.start);
+      p := unsafe(__yo_slice_ptr(self));
+      // SAFETY: `[st, e)` lies inside the slice, which the `&Self` receiver
+      // keeps alive.
+      view := unsafe(__yo_slice_from_raw_parts(__yo_ptr_add(&p, st), e - st));
+      addr_of(view.*)
+    })
+  ),
+  Index(RangeInclusive(usize))(
+    Output : [T],
+    index : (fn(self : &Self, r : RangeInclusive(usize)) -> &Self.Output)({
+      n := __yo_slice_len(self);
+      e := cond(((r.end + usize(1)) > n) => n, true => (r.end + usize(1)));
+      st := cond((r.start > e) => e, true => r.start);
+      p := unsafe(__yo_slice_ptr(self));
+      // SAFETY: as the half-open arm.
+      view := unsafe(__yo_slice_from_raw_parts(__yo_ptr_add(&p, st), e - st));
+      addr_of(view.*)
     })
   )
 );
@@ -15019,7 +15148,7 @@ export(Escapable);
 /// the answer is `false`, conservatively, because no later instantiation
 /// reveals its captures. A generic function states it with
 /// `where(T <: TrivialDrop)`, so a caller passing an owning type is rejected
-/// at the call (E0949) instead of inside the specialization.
+/// at the call (E0950) instead of inside the specialization.
 TrivialDrop :: trait(
   id := "TrivialDrop"
 );
