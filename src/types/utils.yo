@@ -1160,13 +1160,15 @@ _type_param_reaches_storage :: (
     Rc(.RefineT(tp_inner, _)) => _type_param_reaches_storage(&tp_inner.*, seen, depth + u32(1)),
     Rc(.Tuple({ field_types : tp_fields })) => _any_type_param_reaches_storage(&tp_fields.*, seen, depth),
     Rc(.SomeT({ resolution : tp_res })) => match(tp_res, .Some(r) => _type_param_reaches_storage(&r.*, seen, depth + u32(1)), .None => true),
-    // A counted handle's payload is a no-origin position (O10). The
-    // pattern's argument list is NOT judged: a generic impl's own unresolved
-    // type variables sit there, and the DEFINITION'S FIELDS say where its
-    // storage is (`_any_impl_argument_reaches` skips them; the ruling of
-    // 2026-12-20, edit 2).
+    // A counted handle's payload is a no-origin position (O10): an `object`
+    // literal carries the node flag, and the prelude's `Rc`/`Arc` (newtypes
+    // over `__yo_cell(V)`) are recognized by name, as the checker's own wall
+    // recognizes them (`_origin_shape_is_handle_or_cell`). The pattern's
+    // argument list is NOT judged: a generic impl's own unresolved type
+    // variables sit there, and the DEFINITION'S FIELDS say where its storage
+    // is (`_any_impl_argument_reaches` skips them).
     Rc(.Struct({ id : tp_sid, field_types : tp_fields, type_arguments : tp_targs, is_reference_semantics : tp_ref })) => cond(
-      tp_ref.* => false,
+      (tp_ref.* || is_counted_handle_value_type(ty)) => false,
       _any_impl_argument_reaches(&tp_targs.*, seen, depth) => true,
       ((tp_sid.len() > usize(0)) && seen.contains(&tp_sid.*)) => false,
       true => {
