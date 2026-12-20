@@ -12533,10 +12533,11 @@ _origin_of_reference_arg_into :: (fn(e : &AstExpr, is_mut : bool, env : &Environ
   if(ast_expr_is_atom(&stripped) && !is_reference_read(ast_expr_id(&stripped)), {
     match(
       get_variables_from_env(env, ast_expr_token(&stripped).*.value.*.clone()).last().cloned(),
-      // A by-value view binding passed bare (`f(link)`, `link` a match
-      // arm's static view) passes the reference it holds, as a reference
-      // binding does: its held places, never its own slot.
-      .Some(rv) => if(variable_is_reference_binding(&rv) || (ast_expr_is_atom(e) && _is_by_value_view_binding(&rv, &stripped, env)), {
+      // A by-value binding whose value is a reference with a recorded held
+      // set (`f(link)`, `link` a match arm's static view) passed bare passes
+      // the reference it holds, as a reference binding does: its held
+      // places, never its own slot.
+      .Some(rv) => if(variable_is_reference_binding(&rv) || (ast_expr_is_atom(e) && (t_slot_is_borrow(&variable_value_type(&rv)) && _ref_payload_held_of(&stripped, env).is_some())), {
         match(
           _ref_payload_held_of(&stripped, env),
           .Some(held) => {
@@ -13259,9 +13260,8 @@ _origin_carrying_roots_shallow :: (fn(e : &AstExpr, env : &Environment, ctx : &E
                   &vi.ty(),
                   // A reference argument: the place it lends — or, for a
                   // by-value binding whose value is a reference with a
-                  // recorded held set (a match arm's static view,
-                  // `_is_by_value_view_binding`), the places that reference
-                  // points at, never the binding's own slot.
+                  // recorded held set (a match arm's static view), the places
+                  // that reference points at, never the binding's own slot.
                   Rc(.Reference(_, vr_mut, _)) => match(
                     _ref_payload_held_of(&value_s, env),
                     .Some(vh) => out.extend(vh),
@@ -17809,14 +17809,6 @@ note_ref_payload_held :: (fn(var_id : usize, held : &ArrayList(OriginRootPlace))
     m.insert(var_id, rph.clone());
   });
 });
-/// `v`, named by the atom `a`, is a by-value binding whose VALUE is a
-/// reference with a recorded held set: a match arm's binding of a
-/// `&(str, static)` payload (`evaluate_match`'s `p_view`, the static view).
-/// A read of it is the reference, so it holds those places (none), never the
-/// binding's own slot.
-_is_by_value_view_binding :: (fn(v : &Variable, a : &AstExpr, env : &Environment) -> bool)(
-  !variable_is_reference_binding(v) && t_slot_is_borrow(&variable_value_type(v)) && _ref_payload_held_of(a, env).is_some()
-);
 /// The roots a read of the reference payload binding named by the atom `a`
 /// holds, or `.None` when `a` names no such binding in `env`.
 _ref_payload_held_of :: (fn(a : &AstExpr, env : &Environment) -> Option(ArrayList(OriginRootPlace)))(
