@@ -2,11 +2,12 @@
 //!
 //! Supports `while(cond, body)` (→ C `while(true){ if(!cond)break; body; }`)
 //! and `while(cond, step, body)` (→ + continue-label + step), plus
-//! comptime-unrolled loops (bodies emitted sequentially, no C loop). The file
+//! comptime-unrolled loops (bodies emitted sequentially, no C loop). A clause
+//! in the head (`invariant(...)`, `decreases(...)`) emits nothing. The file
 //! is named while-loop.yo (`while` is a keyword).
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ AstExpr, ast_expr_id, ast_expr_is_fn_call_of, ast_expr_token, BK_BEGIN, BK_COMPTIME, BK_ASSIGN } :: import("../../expr.yo");
+{ AstExpr, ast_expr_id, ast_expr_is_fn_call_of, ast_expr_token, while_code_args, BK_BEGIN, BK_COMPTIME, BK_ASSIGN } :: import("../../expr.yo");
 { take_short_circuit_handled, FunctionGenerationContext, live_block_statements } :: import("../functions/context.yo");
 { Emitter } :: import("../../emitter.yo");
 { _call_generate_expr } :: import("./dispatch.yo");
@@ -322,7 +323,9 @@ generate_while_loop :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
     ),
     .None => ()
   );
-  args := _args(expr);
+  // The loop is generated from its condition, step and body: a clause in
+  // its head (`invariant(...)`, `decreases(...)`) emits no code.
+  args := while_code_args(expr);
   inner := String.from("  ");
   mut(body_indent) := indent.clone();
   body_indent.push_str(inner.as_str());
