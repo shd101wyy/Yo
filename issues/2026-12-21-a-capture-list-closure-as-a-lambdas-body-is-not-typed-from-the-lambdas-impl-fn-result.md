@@ -17,14 +17,16 @@ written as the whole body of a lambda whose declared result is `Impl(Fn(...))` i
 
 ```yo
 main :: (fn() -> unit)({
-  (mk : Impl(Fn(x : i32) -> Impl(Fn() -> i32))) = (x => ({ x }() => x));
+  (mk : Impl(Fn(x : i32) -> Impl(Fn() -> i32))) = (
+    x => ({ x }() => x)
+  );
   f := mk(i32(41));
   _ := f();
 });
 export(main);
 ```
 
-`yo check <repro>`, verbatim:
+`yo check` on the same program written on one line (the probe `lam2.yo`, before `yo fmt` split it), verbatim:
 
 ```text
 error: Expected a function type, got:
