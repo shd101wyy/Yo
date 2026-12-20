@@ -75,7 +75,8 @@ pragma(Pragma.AllowUnsafe);
   BF_ADDRESS_OF,
   BF_DROP,
   BK_BORROW_MUT,
-  ast_expr_strip_borrow_marker
+  ast_expr_strip_borrow_marker,
+  while_code_args
 } :: import("../../expr.yo");
 {
   ExprInfo,
@@ -2833,20 +2834,22 @@ _live_before :: (fn(e : &AstExpr, after_in : HashSet(String), c : &_BodyCheck, l
         return(recur(&args(usize(0)), arms_live, c, lv, ctx));
       });
       if(ast_expr_is_fn_call_of(&x, "while", Option(usize).None) && (args.len() >= usize(2)), {
-        cond_e := Rc.clone(args(usize(0)));
-        body_e := Rc.clone(args(args.len() - usize(1)));
+        // The arguments that run: a clause in the head reads nothing at run time.
+        wargs := while_code_args(&x);
+        cond_e := Rc.clone(wargs(usize(0)));
+        body_e := Rc.clone(wargs(wargs.len() - usize(1)));
         // A loop's body and step are run for their effects.
         lv.discarded.insert(ast_expr_id(&body_e));
-        if(args.len() == usize(3), {
-          lv.discarded.insert(ast_expr_id(&args(usize(1))));
+        if(wargs.len() == usize(3), {
+          lv.discarded.insert(ast_expr_id(&wargs(usize(1))));
         });
         (head : HashSet(String)) = HashSet(String).new();
         (rounds : usize) = usize(0);
         (stable : bool) = false;
         while(!stable && (rounds < usize(64)), rounds = (rounds + usize(1)), {
           (into_body : HashSet(String)) = head.clone();
-          if(args.len() == usize(3), {
-            into_body = recur(&args(usize(1)), into_body, c, lv, ctx);
+          if(wargs.len() == usize(3), {
+            into_body = recur(&wargs(usize(1)), into_body, c, lv, ctx);
           });
           lv.loops.push(_LiveLoop(after : after.clone(), head : into_body.clone()));
           body_in := recur(&body_e, into_body, c, lv, ctx);
