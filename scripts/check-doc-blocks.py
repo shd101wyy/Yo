@@ -28,9 +28,10 @@ source it owns; a doc sample is prose. So this tool compares the
 whitespace-stripped token stream and ignores layout entirely.
 
 Usage:
-  scripts/check-doc-blocks.py [--yo PATH] [ROOT ...]     # default roots: std src
+  scripts/check-doc-blocks.py [--yo PATH] [--jobs N] [ROOT ...]   # default roots: std src
 """
 import argparse, pathlib, re, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 FENCE = re.compile(r'^(?:///|//!)\s?(.*)$')
 
@@ -62,42 +63,66 @@ def extract(root: pathlib.Path):
                 buf.append(body)
 
 
+def check_block(yo: str, workdir: pathlib.Path, index: int, item):
+    """Check one block: returns ((f, line, code) or None, (f, line) or None)."""
+    f, line, lang, src = item
+    tmp = workdir / f'block-{index}.yo'
+    tmp.write_text(src)
+    # PARSE: `yo check`, failing only on E00xx (lexer/parser).
+    # E04xx (name not found) is expected for a fragment.
+    chk = subprocess.run([yo, 'check', str(tmp)],
+                         capture_output=True, text=True)
+    blob = (chk.stdout or '') + (chk.stderr or '')
+    parse_errs = sorted(set(re.findall(r'error\[(E000\d)\]', blob)))
+    if parse_errs:
+        return (f, line, ",".join(parse_errs)), None
+    if subprocess.run([yo, 'fmt', str(tmp)],
+                      capture_output=True).returncode != 0:
+        return (f, line, "fmt-rejected"), None
+    # fmt twice: it is NOT idempotent for every shape, so the
+    # FIXED POINT is what we compare against.
+    subprocess.run([yo, 'fmt', str(tmp)], capture_output=True)
+    after = tmp.read_text()
+    if re.sub(r'\s+', '', src) != re.sub(r'\s+', '', after):
+        return None, (f, line)
+    return None, None
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument('--yo', default='yo', help='yo binary (default: yo on PATH)')
+    ap.add_argument('--jobs', type=int, default=1,
+                    help='check this many blocks concurrently (default: 1)')
     ap.add_argument('roots', nargs='*', default=['std', 'src'])
     args = ap.parse_args()
 
-    bad_parse, bad_parens, checked = [], [], 0
-    with tempfile.TemporaryDirectory() as td:
-        tmp = pathlib.Path(td) / 'block.yo'
-        for root in args.roots:
-            for f, line, lang, src in extract(pathlib.Path(root)):
-                if lang not in ('yo', 'rust'):   # only Yo samples
-                    continue
-                checked += 1
-                tmp.write_text(src)
-                # PARSE: `yo check`, failing only on E00xx (lexer/parser).
-                # E04xx (name not found) is expected for a fragment.
-                chk = subprocess.run([args.yo, 'check', str(tmp)],
-                                     capture_output=True, text=True)
-                blob = (chk.stdout or '') + (chk.stderr or '')
-                parse_errs = sorted(set(re.findall(r'error\[(E000\d)\]', blob)))
-                if parse_errs:
-                    bad_parse.append((f, line, ",".join(parse_errs)))
-                    continue
-                if subprocess.run([args.yo, 'fmt', str(tmp)],
-                                  capture_output=True).returncode != 0:
-                    bad_parse.append((f, line, "fmt-rejected"))
-                    continue
-                # fmt twice: it is NOT idempotent for every shape, so the
-                # FIXED POINT is what we compare against.
-                subprocess.run([args.yo, 'fmt', str(tmp)], capture_output=True)
-                after = tmp.read_text()
-                if re.sub(r'\s+', '', src) != re.sub(r'\s+', '', after):
-                    bad_parens.append((f, line))
+    items = [(f, line, lang, src)
+             for root in args.roots
+             for f, line, lang, src in extract(pathlib.Path(root))
+             if lang in ('yo', 'rust')]   # only Yo samples
 
-    print(f"doc blocks checked: {checked}")
+    bad_parse, bad_parens = [], []
+    with tempfile.TemporaryDirectory() as td:
+        workdir = pathlib.Path(td)
+        if args.jobs > 1:
+            # Each worker gets its own scratch file; subprocess.run releases
+            # the GIL, so threads run the `yo` children in parallel. map
+            # yields results in submission order, so the report order is the
+            # serial one.
+            with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+                results = list(pool.map(
+                    lambda b: check_block(args.yo, workdir, *b),
+                    enumerate(items)))
+        else:
+            results = [check_block(args.yo, workdir, i, item)
+                       for i, item in enumerate(items)]
+        for parse_bad, parens_bad in results:
+            if parse_bad:
+                bad_parse.append(parse_bad)
+            if parens_bad:
+                bad_parens.append(parens_bad)
+
+    print(f"doc blocks checked: {len(items)}")
     for f, line in bad_parens:
         print(f"  PARENS {f}:{line}  formatter would change the token stream "
               f"(redundant parentheses?)")

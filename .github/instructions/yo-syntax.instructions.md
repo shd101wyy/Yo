@@ -1335,14 +1335,22 @@ increment :: (fn(n : &mut i32, requires(n.* < i32(100)), ensures(n.* == (old(n.*
 });
 ```
 
-- **`invariant(...)` is the FIRST statement of a `while` body**; anywhere else (later, inside a branch or a
-  nested block) is an error. There are no type invariants.
+- **A loop's clauses are arguments in its head, never statements**:
+  `while(cond, [step,] [invariant(p, …),] [decreases(m),] body)` and `for(source, [invariant(p, …),] x => body)`.
+  Each is written at most once, `invariant` before `decreases`, the body last; a wrong order, a repeat, a
+  `decreases` in a `for` head, and `invariant(...)` or a loop's `decreases(...)` as a statement are errors that
+  show the head form (`yo fix <path> --loop-clauses` moves the clauses that lead a loop's body). A `for` clause may
+  name what the binder binds; a name in it that the binder and the enclosing scope both bind is E0949 (rename
+  one). `yo fmt` keeps a head written on one line and writes a head broken across lines one argument per line.
+  There are no type invariants.
 
 ```yo
-while(i < n, {
-  invariant((i >= i32(0)) && (i <= n), acc >= i32(0)); // must be first
+while(i < n, invariant((i >= i32(0)) && (i <= n), acc >= i32(0)), decreases(n - i), {
   i = (i + i32(1));
   acc = (acc + i);
+});
+for(usize(0) .. n, invariant(sum <= (i * n)), i => {
+  sum = (sum + i);
 });
 ```
 
