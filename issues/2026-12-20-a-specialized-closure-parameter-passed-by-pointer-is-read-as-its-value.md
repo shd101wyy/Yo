@@ -9,7 +9,7 @@ that does not compile.
 - Component: `src/evaluator/calls/helper.yo` (`create_specialized_function_inline`, the parameter re-binds).
 - Reach: develop. It reproduces on the v0.2.90 release and on a develop stage 1 (`v0.2.90-65-g8568f354d4`).
   P4-1 widens it: there a `&T` parameter of a function returning `Impl(Fn(...))` is pointer-passed too (its
-  fix for `issues/2026-12-20-a-returned-closure-over-a-reference-parameter-reads-the-callees-dead-frame.md`), so
+  fix for a returned closure over a `&T` parameter that read the callee's dead frame), so
   `tests/closure-capture-list.test.yo`'s `_cl_ret_imm :: (fn(f : &Impl(Fn() -> i32)) -> Impl(Fn() -> i32))(f.*)` stops
   compiling.
 
