@@ -9,7 +9,9 @@ to `g()` reads freed storage. Renaming either binding makes the same program rej
 - Filed: 2026-12-20, by the `v91-closures` lane (P4-1), on `v0291/closures-p41`.
 - Component: `src/evaluator/utils.yo` (`_holder_roots_into`, `_holder_roots_named_into`,
   `_holder_roots_of_name`, `local_borrow_joins_clear`).
-- Status: OPEN until the stage-1 rebuild verifies it on `v0291/closures-p41` (this lane); see Fix below.
+- Status: FIXED (`92dbcbc07d`, `v0291/closures-p41`): the stage-1 build from that head rejects the reproducer
+  (`error[E0909]`: `` `g` would outlive `f` ``) and `tests/origins/unsound/p4-1-caller-local-param-name-collision.yo`
+  passes its `// expect: E0909`; see Fix below.
 
 ## Reproducer
 
