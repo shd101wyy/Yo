@@ -4,8 +4,8 @@
 pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 import("std/fmt");
-{ TypeValue, TypeValueNode, shared_list, no_types, no_labels, SharedList, t_reference } :: import("../../src/types/definitions.yo");
-{ t_i8, t_i16, t_i32, t_i64, t_u8, t_u16, t_u32, t_u64, t_usize, t_isize, t_bool, t_unit, t_f32, t_f64, t_comptime_int, t_comptime_float, t_comptime_string, t_some_t, t_array, t_dyn_simple, t_future_trait_simple, t_ptr, t_trait_simple, t_with_resolution } :: import("../../src/types/creators.yo");
+{ TypeValue, TypeValueNode, shared_list, no_types, no_labels, SharedList, t_reference_with_origin, t_origin_static, t_reference } :: import("../../src/types/definitions.yo");
+{ t_i8, t_i16, t_i32, t_i64, t_u8, t_u16, t_u32, t_u64, t_usize, t_isize, t_bool, t_unit, t_f32, t_f64, t_comptime_int, t_comptime_float, t_comptime_string, t_some_t, t_array, t_dyn_simple, t_future_trait_simple, t_ptr, t_trait_simple, t_with_resolution, register_struct_final } :: import("../../src/types/creators.yo");
 { _add_where_clause_constraint } :: import("../../src/evaluator/types/function.yo");
 { Environment, new_environment } :: import("../../src/env.yo");
 { type_intern_key } :: import("../../src/types/intern.yo");
@@ -27,6 +27,7 @@ import("std/fmt");
   type_requires_comptime_modifier,
   type_prohibits_comptime_modifier,
   get_all_some_types,
+  static_origin_marks_text,
   type_needs_drop,
   type_representation_contains_raw_ptr,
   type_carries_origin,
@@ -713,6 +714,102 @@ test("SomeT bounds: a later stamp reaches the type built over the SomeT, never a
   // The same where clause re-validated does not append a second copy.
   _add_where_clause_constraint(&t, &t_trait_simple(&String.from("Send")), false);
   assert(_somet_required_len(&t) == usize(1), "the stamp dedups by trait id");
+});
+// The visited scan is an existence test (`_id_already_visited_type`). These
+// pin what a re-reach of a nominal node must emit: a field that is its own
+// shell resolves to the final, whose fields are walked once (the SomeT is
+// collected once); a nominal reached again by a second field re-emits its
+// type arguments' marks before the visited guard skips its fields.
+test("get_all_some_types: a struct whose field is its own shell yields the SomeT once", {
+  sid := String.from("u0fix_self");
+  mut(empty_labels) := ArrayList(String).new();
+  mut(empty_types) := ArrayList(TypeValue).new();
+  shell := Rc.new(
+    TypeValueNode.Struct(
+      id : sid.clone(),
+      name : String.from("SelfRef"),
+      field_labels : shared_list(empty_labels),
+      field_types : shared_list(empty_types),
+      is_reference_semantics : false,
+      is_atomic_rc : false,
+      is_newtype : false,
+      constructor_func_id : String.from(""),
+      type_arguments : no_types(),
+      is_source_namespace : false
+    )
+  );
+  mut(labels) := ArrayList(String).new();
+  labels.push(String.from("some"));
+  labels.push(String.from("self"));
+  mut(types) := ArrayList(TypeValue).new();
+  types.push(t_some_t(String.from("T"), usize(0)));
+  types.push(shell.clone());
+  fin := Rc.new(
+    TypeValueNode.Struct(
+      id : sid.clone(),
+      name : String.from("SelfRef"),
+      field_labels : shared_list(labels),
+      field_types : shared_list(types),
+      is_reference_semantics : false,
+      is_atomic_rc : false,
+      is_newtype : false,
+      constructor_func_id : String.from(""),
+      type_arguments : no_types(),
+      is_source_namespace : false
+    )
+  );
+  register_struct_final(&sid, &fin);
+  from_final := get_all_some_types(&fin);
+  assert(from_final.len() == usize(1), "final: one SomeT");
+  from_shell := get_all_some_types(&shell);
+  assert(from_shell.len() == usize(1), "self-shell resolves to the final: one SomeT");
+});
+test("static_origin_marks_text: a second field of one nominal emits its type arguments again", {
+  ref_static := t_reference_with_origin(&t_i32(), false, &t_origin_static());
+  mut(holder_args) := ArrayList(TypeValue).new();
+  holder_args.push(ref_static.clone());
+  mut(holder_fields) := ArrayList(TypeValue).new();
+  holder_fields.push(ref_static.clone());
+  holder := Rc.new(
+    TypeValueNode.Struct(
+      id : String.from("u0fix_holder"),
+      name : String.from("Holder"),
+      field_labels : shared_list(_trp_labels1(String.from("r"))),
+      field_types : shared_list(holder_fields),
+      is_reference_semantics : false,
+      is_atomic_rc : false,
+      is_newtype : false,
+      constructor_func_id : String.from(""),
+      type_arguments : shared_list(holder_args),
+      is_source_namespace : false
+    )
+  );
+  assert(static_origin_marks_text(&holder) == String.from("ss"), "one field's marks then its static type argument");
+  mut(pair_labels) := ArrayList(String).new();
+  pair_labels.push(String.from("a"));
+  pair_labels.push(String.from("b"));
+  mut(pair_fields) := ArrayList(TypeValue).new();
+  pair_fields.push(holder.clone());
+  pair_fields.push(holder.clone());
+  pair := Rc.new(
+    TypeValueNode.Struct(
+      id : String.from("u0fix_pair"),
+      name : String.from("Pair"),
+      field_labels : shared_list(pair_labels),
+      field_types : shared_list(pair_fields),
+      is_reference_semantics : false,
+      is_atomic_rc : false,
+      is_newtype : false,
+      constructor_func_id : String.from(""),
+      type_arguments : no_types(),
+      is_source_namespace : false
+    )
+  );
+  hmarks := static_origin_marks_text(&holder);
+  rmarks := static_origin_marks_text(&ref_static);
+  expected := hmarks.concat(rmarks.as_str());
+  assert(expected == String.from("sss"), "per-field walk: Holder marks then the type argument re-emitted");
+  assert(static_origin_marks_text(&pair) == expected, "two fields of Holder emit Holder's marks plus the re-reach's type argument");
 });
 // R0: a raw-pointer value carries no origin; a nominal carries its type
 // arguments' origins (plans/backlog/REFERENCES_AND_ORIGINS.md O4/O6).

@@ -231,14 +231,29 @@ test("D6: an AoRTE divisor-nonzero obligation on an unannotated divide is refute
   assert(_refuted_with(&rp, String.from("divisor-nonzero"), String.from("y = ")), "the divisor obligation must refute naming y");
 });
 
-test("refuted: caller does not discharge callee requires (modular: callee still ok)", {
+test("a contract-less caller keeps the callee entry assert; a contracted one REFUTES on the callee requires (modular: callee still ok)", {
   if(!_have_z3(), {
     return(());
   });
   reports := _verify_fixture(String.from("./tests/spec/fixtures/negative/caller-violates-requires.yo"), io);
-  assert(_count_outcome(&reports, String.from("ok")) == usize(1), "safe_div itself must verify");
-  rp := _first_outcome(&reports, String.from("refuted"), String.from("recip_bugged requires discharge"));
+  assert(_count_outcome(&reports, String.from("ok")) == usize(2), "safe_div itself must verify, and the contract-less recip_bugged keeps the entry assert");
+  rp := _first_outcome(&reports, String.from("refuted"), String.from("recip_bugged_contracted requires discharge"));
   assert(_refuted_with(&rp, String.from("requires#"), String.from("d = ")), "the counter-example must name the caller's d");
+  (mut(hint) : String) = String.new();
+  for(&reports, rp2 => {
+    for(&rp2.obligations, obl => {
+      if(obl.guarded, {
+        match(
+          &obl.requires_hint,
+          .Some(h) => {
+            hint = h.clone();
+          },
+          .None => ()
+        );
+      });
+    });
+  });
+  assert(hint == "d != i32(0)", `recip_bugged's kept requires must name 'd != i32(0)', got '${hint}'`);
 });
 
 test("positive battery: every function in verify_straight_line proves", {
@@ -431,7 +446,25 @@ test("a call binds a labelled argument and an omitted default as it does at run 
   ok_reports := _verify_fixture(String.from("./tests/spec/fixtures/valid/default-and-labelled-args.yo"), io);
   assert(_count_outcome(&ok_reports, String.from("ok")) == usize(5), "half, omits_default, labels_argument, above and omits_transparent_default must verify");
   bad_reports := _verify_fixture(String.from("./tests/spec/fixtures/negative/default-arg-binds-declared-value.yo"), io);
-  assert(_count_outcome(&bad_reports, String.from("refuted")) == usize(2), "omits_bad_default (k = 0) and omits_transparent_default (1 > 3) must refute");
+  // omits_bad_default has no contract, so its refuted requires keeps half's
+  // entry assert (ok, D6); its contracted twin and the falsified ensures refute.
+  assert(_count_outcome(&bad_reports, String.from("refuted")) == usize(2), "omits_bad_default_contracted (k = 0) and omits_transparent_default (1 > 3) must refute");
+  (mut(hint) : String) = String.new();
+  for(&bad_reports, rp => {
+    for(&rp.obligations, obl => {
+      if(obl.guarded, {
+        match(
+          &obl.requires_hint,
+          .Some(h) => {
+            hint = h.clone();
+          },
+          .None => ()
+        );
+      });
+    });
+  });
+  // The omitted default is the bound argument, so the clause is stated at it.
+  assert(hint == "i32(0) > i32(0)", `omits_bad_default's kept requires must name 'i32(0) > i32(0)', got '${hint}'`);
 });
 
 // GENERATORS G15b (plans/backlog/GENERATORS.md §7, §9.4): a `yields(g, v => P)`
@@ -579,12 +612,12 @@ test("G15b: a `next()` may return `.None`; its arm is not dead code under the `.
   assert(_refuted_with(&last_seen, String.from("ensures#"), String.from("n = ")), "with no item (`n == 0`), the `.None` arm returns what the `ensures` forbids");
 });
 
-test("G15b: a `for` over a generator without a leading `invariant(...)` is outside the subset, so its contracted function is runtime-checked (no solver needed)", {
+test("G15b: a `for` over a generator without an `invariant(...)` clause is outside the subset, so its contracted function is runtime-checked (no solver needed)", {
   reports := _verify_fixture(String.from("./tests/spec/fixtures/negative/yields-for-without-invariant.yo"), io);
   assert(reports.len() == usize(2), `two functions in the fixture, got ${reports.len().to_string()}`);
   total := _report_at(&reports, usize(1));
   assert(total.outcome == "runtime-checked", `total is runtime-checked, got ${total.outcome}: ${total.subset_construct}`);
-  assert(total.subset_construct.contains(String.from("without a leading `invariant")), `the construct names the missing invariant: ${total.subset_construct}`);
+  assert(total.subset_construct.contains(String.from("without an `invariant(...)` clause")), `the construct names the missing invariant: ${total.subset_construct}`);
 });
 
 /// The report at `i` is a contracted function whose walk stops at a call to a
@@ -714,8 +747,8 @@ test("CV-1b: a consumer owes `accepts` at each `resume`: the first proves, the s
   assert(_report_at(&reports, usize(0)).outcome == "ok", "summer proves");
   consumer := _report_at(&reports, usize(1));
   assert(consumer.outcome == "refuted", `main is refuted, got ${consumer.outcome}: ${consumer.subset_construct}`);
-  assert(_count_named(&consumer, String.from("/accepts#0@17:"), String.from("proved")) == usize(1), "`c.resume(1)` keeps `a >= 0`");
-  assert(_count_named(&consumer, String.from("/accepts#0@18:"), String.from("refuted")) == usize(1), "`c.resume(-1)` breaks it");
+  assert(_count_named(&consumer, String.from("/accepts#0@16:"), String.from("proved")) == usize(1), "`c.resume(1)` keeps `a >= 0`");
+  assert(_count_named(&consumer, String.from("/accepts#0@17:"), String.from("refuted")) == usize(1), "`c.resume(-1)` breaks it");
 });
 
 test("CV-1b: a coroutine handed to a generic consumer owes `accepts` of every argument where it flows (ruling 2)", {

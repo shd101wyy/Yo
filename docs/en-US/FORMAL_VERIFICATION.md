@@ -272,9 +272,10 @@ subset with the error, whatever its other clauses prove.
 
 ### Loop invariants
 
-A `while` loop is verified through an invariant. `invariant(...)` is the
-loop body's first statement and takes comma-separated predicates;
-`decreases(M)` may follow it with one measure:
+A `while` loop is verified through an invariant. A loop's clauses are
+arguments in its head, between the condition and the body: `invariant(...)`
+takes comma-separated predicates, and `decreases(M)` may follow it with one
+measure:
 
 ```yo
 sum_to :: (
@@ -284,17 +285,29 @@ sum_to :: (
     ensures(r == ((n * (n + i32(1))) / i32(2)))
   ) -> (r : i32)
 )({
-  i := i32(0);
-  acc := i32(0);
-  while(i < n, {
-    invariant(i >= i32(0), i <= n, acc == ((i * (i + i32(1))) / i32(2)));
-    decreases(n - i);
-    i = (i + i32(1));
-    acc = (acc + i);
-  });
+  mut(i) := i32(0);
+  mut(acc) := i32(0);
+  while(
+    i < n,
+    invariant(i >= i32(0), i <= n, acc == ((i * (i + i32(1))) / i32(2))),
+    decreases(n - i),
+    {
+      i = (i + i32(1));
+      acc = (acc + i);
+    }
+  );
   acc
 });
 ```
+
+The head has one shape, `while(cond, [step,] [invariant(...),]
+[decreases(M),] body)`: each clause is written at most once, `invariant`
+comes before `decreases`, and the body is the last argument. A clause is not
+a statement: an `invariant(...)` or a loop's `decreases(...)` inside a body
+is a compile error that shows the head form. A `while` with a step takes its
+clauses after the step, and such a loop is a subset error for the verifier.
+`yo fmt` keeps a head written on one line on one line, and writes a head
+that is broken across lines with one argument per line.
 
 The verifier proves the invariant on entry (`loop-invariant-entry`). It then
 **havocs** every variable the body assigns, here `i` and `acc`: each becomes
@@ -485,18 +498,18 @@ invariant prove.
 ### Verified `for` loops: `produced`
 
 A `for` over an `ArrayList` variable verifies like a `while` over a ghost
-index. A leading `invariant(...)` in the body is the loop's, and
-`produced(xs)` in it names the elements consumed so far: `xs` cut at that
-index, as in Creusot. The copy loop needs no index of its own:
+index. Its `invariant(...)` clause is written in the head, between the
+source and the binder, and `produced(xs)` in it names the elements consumed
+so far: `xs` cut at that index, as in Creusot. The copy loop needs no index
+of its own:
 
 ```yo
 { ArrayList } :: import("std/collections/array-list");
 
-copy :: (fn(xs : ArrayList(i32), ensures(seq_of(r) == seq_of(xs))) -> (r : ArrayList(i32)))({
+copy :: (fn(xs : &ArrayList(i32), ensures(seq_of(r) == seq_of(xs.*))) -> (r : ArrayList(i32)))({
   mut(out) := ArrayList(i32).new();
-  for(xs, x => {
-    invariant(out == produced(xs));
-    out.push(x);
+  for(&xs.*, invariant(out == produced(xs.*)), x => {
+    out.push(x.*);
   });
   out
 });
@@ -511,11 +524,15 @@ with the state at the break. `continue` still consumes the element, so the
 invariant is proved with one more element produced. The invariant is
 optional: a list `for` owes no invariant, index or `decreases` obligation of
 its own (an `ensures` that needs a fact about what the loop built still needs
-the invariant that states it). The read walk `for(&xs, x => …)` verifies the
+the invariant that states it). `invariant(...)` is the one clause a `for`
+takes: it owes no measure, and `decreases(...)` in its head is a compile
+error. The clause is typed with the binder's names in scope, so it may name
+what `x =>` binds; a name in it that the binder and the enclosing scope both
+bind is E0949, and the fix is to rename one of them. The read walk `for(&xs, x => …)` verifies the
 same way, the element read as `x.*`. A body that changes the list it walks,
 the in-place form `for(&mut xs, x => …)`, and a `for` over a range, a map or
 any iterator other than a list variable or a call to a generator (§A
-generator's items: `yields`, whose `for` needs a leading `invariant(...)`) are
+generator's items: `yields`, whose `for` needs an `invariant(...)` clause) are
 subset errors for now; `for` stays beside `while`, and the verifier's walk of
 more sources is planned (`plans/backlog/VERIFIED_FOR_LOOPS.md`).
 
@@ -540,8 +557,7 @@ append_all :: (
   ) -> unit
 )({
   mut(j) := usize(0);
-  while(j < src.len(), {
-    invariant(j <= src.len(), dst.len() == (old(dst.len()) + j));
+  while(j < src.len(), invariant(j <= src.len(), dst.len() == (old(dst.len()) + j)), {
     dst.push(src(j));
     j = (j + usize(1));
   });
@@ -608,7 +624,7 @@ the item:
 - **The consumer** assumes `P[x/v]` at the head of each iteration of
   `for(f(args), x => …)` over a call to the generator (or over a name that
   holds one) and in the `.Some(x)` arm of a `next`. A `for` over a generator
-  needs a leading `invariant(...)` — without one it is a `subset-error` —
+  needs an `invariant(...)` clause — without one it is a `subset-error` —
   because each iteration's item is a fresh constant: the loop is the havoc
   rule over the iterator it desugared to, with an implicit `break` at the
   head (the generator may run out at any item). `f(args).next()` is a fresh
@@ -945,10 +961,10 @@ A proof that has no run-time check to fall back to must succeed:
 - an impl's contract against its trait's (the `impl-variance@` report): no
   run-time check compares them;
 - a coroutine's `yields` or `completes` clause that cannot run: no check is
-  spliced at its sites. The command that proves the coroutine's module
-  proves such a clause at its sites; in a module no command proves (a
-  dependency), it is its consumers' assumption. An `accepts` clause that
-  cannot run is E0948.
+  spliced at its sites. Such a clause is accepted only in a module the
+  command proves, which fails unless the verifier proves it at every site;
+  in a module no command proves (a test file under `yo test`, a dependency)
+  it is E0948, as an `accepts` clause that cannot run is anywhere.
 
 Each fails the run when it is not `ok`: `unproven`, `infeasible`,
 `solver-error`, or a body the walk cannot enter (`subset-error`). A function whose body the
@@ -1341,8 +1357,8 @@ the site, the counter-example and the `requires` that would let the solver
 prove the guard away:
 
 ```text
-  ok       fn@src/math.yo:7 [verify+] — 0 obligation(s) proved; 1 guard(s) kept for a refuted domain
-    fn@src/math.yo:7/divisor-nonzero@8:56: REFUTED  counter-example: y = #x00000000 (guard kept at run time; state the domain with requires(y != i32(0)))
+  ok       fn@src/math.yo:1 [verify+] — 0 obligation(s) proved; 1 guard(s) kept for a refuted domain
+    fn@src/math.yo:1/divisor-nonzero@2:56: REFUTED  counter-example: y = #x00000000 (guard kept at run time; state the domain with requires(y != i32(0)))
 ```
 
 A function that writes any contract has said what its callers may pass, so a
@@ -1350,9 +1366,42 @@ refuted automatic obligation there fails. Give `divide_bugged` a
 `requires(x > i32(0))` and the same obligation is refuted:
 
 ```text
-  refuted  fn@src/math.yo:7 [verify+]
-    fn@src/math.yo:7/divisor-nonzero@8:78: REFUTED  counter-example: x = #x00000001, y = #x00000000
+  refuted  fn@src/math.yo:1 [verify+]
+    fn@src/math.yo:1/divisor-nonzero@2:78: REFUTED  counter-example: x = #x00000001, y = #x00000000
 ```
+
+The same rule covers a call's `requires`. A function with no contract is not
+refused for a partial operation it does not prove — the run-time check is kept
+and the report names the `requires` that would prove it — and a call's
+`requires` is checked at run time by the callee's entry assert, so it is kept
+the same way. `drop_at` below calls `ArrayList.remove`, which requires
+`idx < self.len()`, without stating the domain; the report keeps the callee's
+entry assert and names the clause in the caller's own names, while a contract
+on `drop_at` makes the refutation a failure:
+
+```yo
+{ ArrayList } :: import("std/collections/array-list");
+
+drop_at :: (fn(xs : &mut ArrayList(i32), i : usize) -> unit)({
+  _ := xs.remove(i);
+});
+```
+
+```text
+  ok       fn@src/math.yo:2 [verify+] — 0 obligation(s) proved; 1 guard(s) kept for a refuted domain
+    fn@src/math.yo:2/requires#0: REFUTED  counter-example: i = #xffffffffffffffff, xs = (List_bv32_mk ((as const (Array (_ BitVec 64) (_ BitVec 32))) #x00000000) #xffffffffffffffff) (guard kept at run time in the callee; state the domain with requires(i < xs.len()))
+```
+
+The clause must be one the callee actually checks at entry. A `requires` that
+cannot run (one that calls a `logic` function, or a lemma's) has no entry
+assert to keep and still fails unless proved (D17); only the clause, not the
+check, is reported as a kept guard. A constant argument that violates the
+clause is kept the same way (the hint names the bound value, e.g.
+`requires(usize(3) < xs.len())`), and a folded goal counts as refuted here as
+any other refutation does. Two rules still fail such a function when they
+apply: in a package with a `spec-baseline.tsv` D11a's written-spec rule
+refuses an `unspecified` function (rc 1 with a solver and rc 0 without it),
+and a function that writes a contract of its own fails on the refuted call.
 
 ### Checks a proof removes: `--proved-checks`
 
@@ -1417,13 +1466,13 @@ message when it owes a proof that nothing checks at run time.
 | `assert(P)` sites (proved, then assumed on the path after them), `panic` paths (a path that reaches `panic` owes no `ensures`), `old(...)` (two-state: the function-entry snapshot; body-locals are gated — no entry value) | ✅ verified |
 | `match` over value enums (testers, projections, constructions); an arm's body is walked where its pattern (and guard) holds and no earlier unguarded arm's pattern does | ✅ verified (V3) |
 | structs / tuples / ref enums | 🚧 in progress |
-| `while` with `invariant(...)` (the havoc rule) | ✅ verified (V4) |
-| `decreases(M)` — loop statement variant + recursion measure | ✅ verified (V4) |
+| `while` with an `invariant(...)` clause in its head (the havoc rule); a `while` with a step, `while(cond, step, …)`, is a subset error | ✅ verified (V4) |
+| `decreases(M)` — a loop's measure (a clause in its head) + recursion measure | ✅ verified (V4) |
 | assignments inside `cond` arms (the phi merge); `continue` as the loop body's final statement | ✅ verified (V4.1) |
 | `break` (exit-path disjunction); `continue` at any statement (proved at the site); `while(true, ...)` | ✅ verified (V4.2) |
 | an early `return(v)`: an exit that owes the `ensures` with `v` as the result (§Which modules are proved); a `return` in a body walked for its meaning (an inlined `logic` function, a refinement predicate, a spec-transparent callee) is outside the subset | ✅ verified |
 | `Box(Dyn(...))` values (`AnyError`): opaque, passed on and matched around but never read or compared; `dyn(Box.new(e))` builds one after checking `e` | ✅ verified |
-| `for` over an `ArrayList` variable, `for(xs, …)` or `for(&xs, …)`, with `produced(xs)` available in an optional leading `invariant(...)` (§Verified `for` loops); `for` over a call to a generator, which needs a leading `invariant(...)` (§A generator's items: `yields`); `for(&mut xs, …)` and `for` over ranges, maps and other iterators | ✅ verified (R2, G15b); the others are subset errors until `plans/backlog/VERIFIED_FOR_LOOPS.md` |
+| `for` over an `ArrayList` variable, `for(xs, …)` or `for(&xs, …)`, with `produced(xs)` available in its optional `invariant(...)` clause (§Verified `for` loops); `for` over a call to a generator, which needs an `invariant(...)` clause (§A generator's items: `yields`); `for(&mut xs, …)` and `for` over ranges, maps and other iterators | ✅ verified (R2, G15b); the others are subset errors until `plans/backlog/VERIFIED_FOR_LOOPS.md` |
 | `forall`/`exists`/`==>` in contracts (ghost-only; SMT quantifiers, MBQI instantiation) | ✅ verified (V5) |
 | `yields(g, v => P)` on a generator (§A generator's items) | ✅ verified (G15b) |
 | `accepts`, `yields`, `completes` on a coroutine (§A coroutine's steps) | ✅ verified (CV-1b): body clauses proved, `accepts` owed at each resume |
@@ -1459,7 +1508,7 @@ constructor applications.
 entry; assume `invariant ∧ condition` over a havoced state (every
 assigned name becomes a fresh unconstrained constant); execute the body
 symbolically; prove the invariant over the resulting state; the exit
-path assumes `invariant ∧ ¬condition`. A `decreases(M)` statement after
+path assumes `invariant ∧ ¬condition`. A `decreases(M)` clause after
 the invariant additionally proves the measure non-negative over the
 havoced state and strictly decreasing across the iteration; a
 `decreases(M)` clause in a function signature does the same at every
@@ -1473,7 +1522,7 @@ and everything after the loop is proved under the disjunction. A
 `continue` anywhere in the body proves the invariant (and the measure
 step) at the statement itself. A `while` condition is always a
 runtime expression, so
-`while(true, { invariant(...); ...; if(done, { break; }) })`
+`while(true, invariant(...), { ...; if(done, { break; }) })`
 is the verifiable form of "loop until done"; `runtime(e)` is the
 identity marker (a condition spelled `runtime(c)` walks like `c`).
 `forall((k : T), P)`/`exists((k : T), P)` lower to SMT

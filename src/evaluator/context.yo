@@ -226,7 +226,13 @@ LoopBodyCtx :: struct(
   /// The move state at each `break` (a way out of the loop) and each
   /// `continue` (a way back to its condition).
   break_states : ArrayList(LoopFlowSnapshot),
-  continue_states : ArrayList(LoopFlowSnapshot)
+  continue_states : ArrayList(LoopFlowSnapshot),
+  /// The `invariant(...)` clause of a `for` loop's head (VERDICTS-123 ruling
+  /// 4), `.None` for any other loop. The clause may name what the loop's
+  /// binder binds, so it is evaluated where the binder is in scope: at the
+  /// `.Some(binder)` arm of the `match` the `for` desugared to
+  /// (`evaluate_match`), over the scope the loop stands in plus the binder.
+  for_clause : Option(AstExpr)
 );
 derive(LoopBodyCtx, Clone);
 // ---------------------------------------------------------------------------
@@ -3737,6 +3743,9 @@ type_head_name_for_impl_forcing :: (fn(ty : &TypeValue) -> String)({
     // `[T]` is `Slice(T)`, the head an `impl([T], …)` is pending under
     // (decision 49).
     Rc(.SliceT(_)) => String.from("Slice"),
+    // `[T; N]` is `Array(T, N)`, the head an `impl(Array(T, N), …)` is
+    // pending under (decision 49).
+    Rc(.Array(_, _, _)) => String.from("Array"),
     _ => String.new()
   );
   match(
