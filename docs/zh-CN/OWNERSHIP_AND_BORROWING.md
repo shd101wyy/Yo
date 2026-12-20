@@ -618,11 +618,17 @@ export(main);
 
 有些位置不接受引用，持有引用的值出现在那里会被拒绝：
 
-- 集合的元素或单元的载荷：`ArrayList(&T)`、`RefCell(&T)`、`Box(&T)` 以及 `Rc`/`Arc` 的载荷都是 E0909；
+- 集合的元素或单元的载荷：`ArrayList(&T)`、`RefCell(&T)`、`UnsafeCell(&T)` 以及 `Rc`/`Arc` 的载荷都是 E0909；
+- `Dyn(Trait)` 的载荷，`Dyn(Trait)` 即 `Dyn(Trait, ∅)`：`v` 持有引用时的 `dyn(Box.new(v))` 是 E0909（请改为借出，`dyn(&v)`）；
 - 模块级绑定与 `extern` 签名（E0909）；
 - 移动到另一个线程的值：引用永远不是 `Send`，因此捕获了引用的 `Thread.spawn` 闭包是 E0909。
 
-原始指针（`*T`、`?*T`）不是引用：它的值不携带来源，也不借用任何位置，因此持有它的 struct 不是持有者，可以放进 `Rc`。名义类型的来源是其类型实参的来源——上面的 `ArrayList(&T)`、`Box(&T)`、`RefCell(&T)` 和 `UnsafeCell(&T)` 仍是 E0909——而不是穿过原始指针所指类型的遍历（见 [MEMORY_SAFETY.md](./MEMORY_SAFETY.md#unsafe逐操作审计标记)）。
+唯一所有的 `Box(T)` 在这里不算单元：它恰好携带 `T` 的来源，就像结构体字段一样。`Box.new(&x)` 是一个
+`Box(&i32)`，它像 `&x` 一样持有 `x`（在之后还要使用该 box 时写 `x` 是 E0911，把它越过局部变量返回是 E0912），
+`b.*` 是一次字段步进，因此 `&mut Box(&(T, o))` 像 `&mut &(T, o)` 一样固定 `o`（E0923）。递归的生成器正是
+通过装箱借用的生成器来遍历递归的（见 [GENERATORS.md](./GENERATORS.md)）。
+
+原始指针（`*T`、`?*T`）不是引用：它的值不携带来源，也不借用任何位置，因此持有它的 struct 不是持有者，可以放进 `Rc`。名义类型的来源是其类型实参的来源——上面的 `ArrayList(&T)`、`RefCell(&T)` 和 `UnsafeCell(&T)` 仍是 E0909，`Box(&T)` 携带 `T` 的来源——而不是穿过原始指针所指类型的遍历（见 [MEMORY_SAFETY.md](./MEMORY_SAFETY.md#unsafe逐操作审计标记)）。
 
 ## 元素访问与迭代
 
