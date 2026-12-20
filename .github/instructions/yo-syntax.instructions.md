@@ -1198,6 +1198,8 @@ q := (x + i32(1)); // runtime add: ABORTS (use x.wrapping_add(i32(1)) to wrap)
   arm, `T(x)`): `(y : u8) = 300`, `f(200 + 100)` for `a : u8`, `u8(300)` are errors; `(y : i8) = -128` and
   `k :: 3; (y : u8) = k` are fine. A conversion between two TYPED integers (`u8(some_i32)`) truncates
   unchecked. `1 << 40` fails because a bare literal receiver defaults to `i32`: write `u64(1) << u64(40)`.
+  The compiler holds a `comptime_int` exactly in -9223372036854775808..=18446744073709551615 (its true value,
+  sign included; E0952 outside it, VERDICTS-124), so `u64(0 - 1)` and `i64(10000000000000000000)` are E1102.
 
 ## `unsafe`, raw pointers and FFI
 

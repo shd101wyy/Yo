@@ -118,6 +118,7 @@ json :: import("std/encoding/json");
   E_FOR_CLAUSE_OUTER_NAME,
   E_TRIVIAL_DROP_BOUND,
   E_PROJECTION_BORROWS_NO_ARGUMENT,
+  E_COMPTIME_INT_ABOVE_64_BITS,
   E_GLOBAL_ALLOCATOR_NOT_IN_ROOT,
   E_GLOBAL_ALLOCATOR_NOT_CONSTANT,
   E_GLOBAL_ALLOCATOR_NO_IMPL,
@@ -1254,6 +1255,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "Bump :: struct(_a : i32);\nimpl(\n  Bump,\n  alloc_a : (fn(self : &mut Self, v : i32, ensures(self._a == v)) -> &mut(i32, self))({\n    self._a = v;\n    &mut self._a\n  })\n);\nmain :: (fn() -> unit)({\n  mut(b) := Bump(_a : i32(0));\n  p := b.alloc_a(i32(1));\n  p.* = i32(2);\n});\nexport(main);\n",
       "A `&Self` receiver of a type with no `UnsafeCell` lends a shared borrow, which is not storage a `&mut` result may point into; a `&mut Self` receiver supplies the place the result borrows.",
       "类型不含 `UnsafeCell` 的 `&Self` 接收者出借的是一个共享借用，不是 `&mut` 结果可以指向的存储；`&mut Self` 接收者提供结果所借用的位置。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_COMPTIME_INT_ABOVE_64_BITS,
+      "a compile-time integer above the 64 bits the compiler holds",
+      "编译期整数超出了编译器所能持有的 64 位",
+      "An integer literal of either sign, or a folded compile-time operation, whose true value leaves -9223372036854775808..=18446744073709551615 has no 64-bit representation to store.",
+      "真值落在 -9223372036854775808..=18446744073709551615 之外的整数字面量（无论正负）或折叠的编译期运算，都没有可存储的 64 位表示。",
+      "`comptime_int` is unbounded by design, and once std has big naturals every magnitude will fold exactly. Until then this compiler holds a compile-time integer in the window -9223372036854775808..=18446744073709551615 (`i64.MIN` to `u64.MAX`). Inside the window a `comptime_int` keeps its true value with its sign and every fold is exact: `+`, `-`, `*`, `/`, `%`, unary `-`, the shifts, the bitwise operators and the comparisons. A literal of either sign whose value is outside the window (decimal or `0x`/`0o`/`0b`), or a folded operation whose true result leaves it, is refused with this code instead of being folded to the low 64 bits, which read, printed and compared as the wrong number with no diagnostic. Keep every compile-time value inside the window (split the computation), or do the arithmetic in a fixed-width type whose checked operations report overflow in the type's own range (`checked_add`, `checked_mul`).",
+      "`comptime_int` 按设计是无界的，等 std 有了大整数之后，任何大小都能精确折叠。在此之前，编译器在窗口 -9223372036854775808..=18446744073709551615（从 `i64.MIN` 到 `u64.MAX`）之内持有编译期整数。窗口之内，`comptime_int` 带着符号保存它的真值，每一次折叠都是精确的：`+`、`-`、`*`、`/`、`%`、一元 `-`、移位、按位运算和比较。值落在窗口之外的字面量（无论正负，十进制或 `0x`/`0o`/`0b`），或真结果离开窗口的折叠运算，都会以此错误码拒绝，而不是折叠成低 64 位 —— 那样读出、打印、比较的都是错误的数，且没有任何诊断。请把每个编译期值保持在窗口之内（拆分计算），或改在某个定宽类型中运算，其 checked 运算会在该类型自己的范围内报告溢出（`checked_add`、`checked_mul`）。",
+      "w :: (1234567890123456789 * 987654321);\n// error[E0952]: comptime_int is unbounded, but this compiler holds a\n// compile-time integer in 64 bits until std has big naturals:\n// 1234567890123456789 * 987654321 is above 18446744073709551615\n",
+      "// Each factor and the remainder product stay inside the window:\na :: 1234567890123456789;\nb :: 987654321;\n(v : i64) = ((a % 1000000000) * (b % 1000000000));\n",
+      "An unbounded type in the manual is still a 64-bit container in this compiler until std has big naturals; refusing is honest, a silent low-64-bits fold is not.",
+      "在 std 有了大整数之前，手册里无界的类型在这个编译器中仍是 64 位的容器；拒绝是诚实的，静默折叠出低 64 位不是。"
     )
   );
   out.push(
