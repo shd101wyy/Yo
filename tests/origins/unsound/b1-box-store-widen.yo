@@ -1,0 +1,16 @@
+// expect: E0923
+// B1: a box payload is a field step, so an origin reached through `&mut Box(&(T, r))` is
+// invariant (O3-3): storing `&y` where `r` is fixed to `x` widens the slot past `y`'s scope.
+_store :: (fn(generic(T : Type, r : Origin), dst : &mut Box(&(T, r)), v : &(T, r)) -> unit)({
+  dst.* = Box.new(v);
+});
+main :: (fn() -> unit)({
+  x := i32(1);
+  mut(slot) := Box.new(&x);
+  {
+    y := i32(2);
+    _store(&mut slot, &y);
+  };
+  assert(slot.*.* == i32(2), "a read of `y` after its scope");
+});
+export(main);

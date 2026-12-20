@@ -1089,14 +1089,22 @@ comptime_expect_error(
 );
 // A reference binding at a static call infers the reference
 // (issues/fixed/2026-11-27-a-static-call-with-inferred-type-arguments-reads-a-reference-binding-as-its-referent.md):
-// `Box.new(r)` is `Box(&BsLent)`, which the cell wall names.
+// `Box.new(r)` is `Box(&BsLent)`: the unique box carries exactly its
+// payload's origin (REFERENCES_AND_ORIGINS O4 row 4, N2d-box), so it holds
+// `&x`. `Rc.new(r)` is `Rc(&BsLent)`, which the `Escapable` bound names.
+test("a reference binding at a static call infers the reference: `Box.new(r)` holds it", {
+  x := BsLent(n : i32(1));
+  r := &x;
+  (b : Box(&BsLent)) = Box.new(r);
+  assert(b.*.*.n == i32(1), "the box holds `&x`");
+});
 comptime_expect_error(
-  bs_binding_box_wall :: (fn() -> unit)({
+  bs_binding_rc_wall :: (fn() -> unit)({
     x := BsLent(n : i32(1));
     r := &x;
-    _b := Box.new(r);
+    _b := Rc.new(r);
   }),
-  "A value of `Box(&BsLent)` carries an origin"
+  "requires an `Escapable` type, and `&BsLent` carries an origin"
 );
 comptime_expect_error(
   bs_field_undeclared_origin :: (fn() -> unit)({
