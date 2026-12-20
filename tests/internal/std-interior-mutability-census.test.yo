@@ -1,90 +1,150 @@
-//! THE STD INTERIOR-MUTABILITY CENSUS GATE (K1-census, §8 of
-//! `consults/GLM-K1-DESIGN-2026-12-18.md` as corrected by the ruling of
-//! 2026-12-20, `consults/GLM-K1-CENSUS-RULING-2026-12-20.md`): every std
-//! nominal with a `&Self`-receiver method that is a potential writer of
-//! `self` must satisfy `type_holds_unsafe_cell(&N, false) ||
-//! !nominal_may_carry_origin(&N)` — it holds the interior-mutability
-//! primitive, or it can carry no origin at any instantiation. `_violates`
-//! below is the one place the rule is spelled.
+//! THE STD INTERIOR-MUTABILITY CENSUS GATE (K1-census; its design, the
+//! corrections below and the residuals are recorded in
+//! `issues/fixed/2026-12-18-the-std-interior-mutability-census-gate-is-not-implemented.md`):
+//! every std nominal with a `&Self`-receiver method that writes `self` must
+//! satisfy `type_holds_unsafe_cell(&N, false) || !nominal_may_carry_origin(&N)`
+//! — it holds the interior-mutability primitive (decision `unsafe-cell`), or
+//! it can carry no origin at any instantiation. `_violates` below is the one
+//! place the rule is spelled.
 //!
 //! The judged set is derived from std itself, not from a name list:
 //! - The loader walks `std_path` (std/fs/dir `read_dir`) and loads every
 //!   `*.yo` that is not `*.test.yo` with `mm_load_file` after
 //!   `mm_preload_prelude`.
-//! - CONCRETE nominals: for each `type_trait_methods_snapshot` site whose
-//!   `entry.owner` is under `std_path` (the prelude's owner key included),
-//!   whose `entry.ty` is a function whose first slot is a shared borrow,
-//!   whose pointee `N` has NO type arguments (a pointee WITH type arguments
-//!   is a specialization, judged by its pattern below), and whose body is a
-//!   `.FuncVal`: the reader certificate decides whether the method is a
-//!   potential writer of `self`.
-//! - GENERIC nominals: for each `generic_impls_snapshot` site under
-//!   `std_path` whose receiver pattern names a nominal and each member whose
-//!   fn type's first slot is a shared borrow with a `.FuncVal` value: the
-//!   method NAME's certificate decides (a name is a certified reader when
-//!   every std `&Self` method of that name is writer-free or cell-covered).
+//! - CONCRETE nominals: each `type_trait_methods_snapshot` site under
+//!   `std_path` (the prelude's owner key included) whose first parameter is
+//!   `self`, a shared borrow, of a pointee `N` with NO type arguments (a
+//!   pointee WITH type arguments is a specialization, judged by its pattern
+//!   below), and whose body is a `.FuncVal`.
+//! - GENERIC nominals: each member of a `generic_impls_snapshot` site under
+//!   `std_path` whose receiver pattern names a nominal, whose first
+//!   parameter is `self`, a shared borrow, with a `.FuncVal` value.
+//! Each judged site's OWN body is judged by the reader certificate.
 //!
-//! THE READER CERTIFICATE (§3 of the ruling): a method is a potential
-//! writer unless its body is certified writer-free. Pass 1 fixes the body's
-//! ROOTED names to a fixpoint (`self` and everything bound from them); pass
-//! 2 looks for a WRITE FORM anywhere in the tree — W1 an assignment of a
-//! place that writes `self`, W2 a `&mut` of a rooted operand, W3 a call
-//! handing a rooted value to any head that is not a reviewed read-only
-//! builtin, a constructor, the compiler's own form, a certified method, or
-//! the calling method itself.
+//! THE READER CERTIFICATE: a method is a writer of `self` unless its body is
+//! certified writer-free. Pass 1 fixes the body's ROOTED names to a fixpoint
+//! (the first parameter and every name bound from a rooted value); pass 2
+//! looks for a WRITE FORM anywhere in the tree — W1 an assignment of a place
+//! that writes `self`, W2 a `&mut` of such a place, W3 a call that writes
+//! `self`: `__yo_ptr_write` through a self-derived pointer, a method call on
+//! `self`'s storage whose name is not CERTIFIED, or a plain call handing a
+//! rooted value to a head that is not a reviewed read-only or runtime-header
+//! builtin, a constructor, the compiler's own form, a cast, one of the
+//! member's other parameters or a reviewed local helper. A method name is
+//! certified when every std body of its tier is writer-free, or declared on
+//! a nominal the rule passes, or a reviewed over-flag; certified by the
+//! greatest fixpoint, the cell-covered names pinned.
 //!
-//! PREDICATE CORRECTION (the coordinator's ruling of 2026-12-20, 15:42, not
-//! a quieted finding): the letter of the rule is "a `&Self`-receiver method
-//! that writes `self`", so a write whose TARGET is a local — a `MaybeUninit`
-//! under construction in a `clone` body, an alias of a local in Box's
-//! internals, an iterator cursor of a local iterator being built — does not
-//! write `self`. W1/W2 now ask `_census_place_writes_self` (the place names
-//! `self`, or dereferences a rooted pointer no `addr_of`-take
-//! re-addresses), W3 asks it of a METHOD's receiver alone through the
-//! projection spine (`_census_receiver_writes_self`: `result.push(...)` of
-//! a clone's local under construction is not a write of self;
-//! `self._buf.push(...)` is) while a PLAIN call keeps the conservative
-//! any-argument test, and `__yo_ptr_write` is judged by its target pointer
-//! only (`_census_ptr_target_writes_self`); the removed rows are counted in
-//! the 15:42 report and the correction is kept separate from any change to
-//! the letter.
+//! CORRECTIONS of the predicate to the rule's letter ("a `&Self`-receiver
+//! method that writes `self`") or of the certificate to its own
+//! specification; none changes the rule:
+//! - W-1: the walk reads the prelude's `Rc`/`Arc` as counted handles by name
+//!   (`is_counted_handle_value_type`), as the checker's wall does.
+//! - The target test: W1/W2 judge the PLACE written, W3 a method's receiver
+//!   alone, `__yo_ptr_write` its target pointer only; a write of a local is
+//!   not a write of `self`, and a `&mut` node is judged by W2 alone.
+//! - S-1: a binder's name side is read through `mut(…)` and `name : Type`,
+//!   and a destructuring binder roots every name it binds.
+//! - S-2: a static-spelled call (`Self._m(self)`) is a method call on its
+//!   first argument.
+//! - S-3: a body is rooted at its member's first parameter, and only a
+//!   member whose first parameter is `self` is a judged site.
+//! - S-4: a certified name does not exempt a call through a rooted pointer
+//!   when some std member of that name takes `&mut` first.
+//! - J-1: a generic site is judged by its own body, never by its name.
+//! - J-2: a name's bodies are its first non-empty tier: generic shared-borrow
+//!   members, else generic by-value `self` members, else concrete
+//!   shared-borrow members.
+//! - P-1: `.Some(x)` is a constructor head. P-2: `X(T, …)(…)` is one. P-3:
+//!   `(*void)(x)` and `(?*T)(x)` are casts. P-4: the scalar type names are
+//!   read-only heads. P-5: `..`, `..=`, `<<`, `>>`, `<:` are read-only and
+//!   `:`, `->` are forms. P-6: a call of a rooted head, of a field label or
+//!   of an undeclared member name is an index read. P-7: a call of the
+//!   member's other parameters is exempt. P-8: the three reviewed head lists
+//!   (read-only, form, runtime-header).
+//! - V-1: reviewed local helpers (`_census_local_helpers`). V-2: reviewed
+//!   over-flags (`_census_over_flags`, shrink-only; an entry reviews the
+//!   whole body and also certifies its name).
+//! - J-3: a fourth tier, the by-value members fitting no earlier tier,
+//!   rooted at every parameter; a `&mut`-first member never certifies a name.
+//! - J-4: the certified names are the GREATEST fixpoint: a cycle with no
+//!   write form in any of its bodies writes nothing.
+//! - J-5: a body declared on a nominal the rule passes (first parameter
+//!   `self`, a nominal receiver, not tier 4) is RULE-COVERED: its writes are
+//!   that nominal's, which the gate judges at that nominal.
+//! - C-1: the writer controls are judged by a STRICT certificate with no
+//!   coverage, so each one's chain bottoms out at an intrinsic write form.
 //!
-//! A nominal the gate names is a FINDING, never a test bug: the line the
-//! test prints is reported to the coordinator; the rule is never edited to
-//! quiet a finding and `std/` is never edited to make one disappear. An
-//! entry in `_expected` below is a real finding left in the tree with an
-//! open issue; it is deleted, never edited to fit, by the PR that fixes it.
+//! A nominal the gate names is a FINDING, never a test bug: the rule is never
+//! edited to quiet a finding. An entry in `_expected` below is a real finding
+//! left in the tree with an open issue; it is deleted, never edited to fit,
+//! by the PR that fixes it.
 //!
-//! RESIDUALS — the holes this gate leaves, each stated plainly:
+//! RESIDUALS — what this gate does not see, each with its count at this head,
+//! why it is sound today, and the step that closes it:
 //! - PER NOMINAL, NOT PER FIELD. The first disjunct passes a nominal that
-//!   holds the primitive anywhere, though one of its `&Self` methods may write
-//!   a field that is not under it (`Mutex(T)._raw_lock` writes the `_LockCore`;
-//!   the `_value` is what holds the primitive). The same holds for a method
-//!   name the certificate trusts because every nominal declaring it holds the
-//!   primitive.
-//! - A COUNTED HANDLE'S PAYLOAD. A type parameter stored only behind `Rc` or
-//!   `Arc` is judged origin-free because the checker rejects every
-//!   origin-carrying payload there (E0909). The day origin propagation through
-//!   counted cells lands, that arm must answer true; nothing here notices.
-//! - THE READ-ONLY HEADS. A compiler builtin listed as read-only is trusted
-//!   with its definition cited. A listed head that does write through its
+//!   holds the primitive anywhere, though a `&Self` method may write a field
+//!   beside it (`Mutex(T)._raw_lock` writes the `_LockCore`; the sync queue's
+//!   `_head` sits beside its `Mutex`). A method declared on a nominal the
+//!   rule passes is trusted the same way where another body calls it, and so
+//!   is a cell-covered method name. Sound: K1 makes every origin under the
+//!   primitive invariant and these fields hold none. Closes: a per-field
+//!   rule, not planned.
+//! - A COUNTED HANDLE'S PAYLOAD (7 nominals: the sync and async `Channel`,
+//!   `Sender`, `Receiver`, and `Thread`). A type parameter stored only behind
+//!   `Rc` or `Arc` is judged origin-free: the checker rejects every
+//!   origin-carrying payload there (E0909, `where(V <: Escapable)`). A method
+//!   that only calls one of theirs is judged with them. Closes: origin
+//!   propagation through counted cells (REFERENCES_AND_ORIGINS, backlog);
+//!   that change must make the walk's handle arm answer true, and these
+//!   nominals and their callers are then named.
+//! - RUNTIME-HEADER WRITES (7 heads; `Weak`/`ArcWeak` `upgrade` and `clone`,
+//!   `JoinHandle`/`ScopedJoinHandle` `abort`). A listed extern writes a count
+//!   or a task-state word in a header the runtime owns. Sound: the header
+//!   holds no reference and no `T`. Closes: never by a plan step; a new head
+//!   needs a ruling.
+//! - THE READ-ONLY HEADS. A builtin or extern listed as read-only is trusted
+//!   with its definition cited. A listed head that writes through its
 //!   argument is a hole this test cannot see.
-//! - A SAME-NAMED METHOD OF A NON-STD TYPE. A std method's call to `m` on a
-//!   receiver that is not a std nominal is judged by the std methods named `m`.
+//! - SAME-NAMED METHODS. A call of `m` is judged by the std methods named
+//!   `m`: a method of a non-std type is not consulted; a by-value or a
+//!   concrete std method is consulted only when no generic `&`-receiver one
+//!   has the name, and a static function (`new_with_keys`) only when no
+//!   method has it; a `&mut`-receiver method never certifies a name; and a
+//!   method that only calls its own name on a component (`Sender(T).send`) is
+//!   not named, the write being judged at the component's nominal. Closes:
+//!   typed bodies.
+//! - A SELF-DERIVED VALUE AS A NON-RECEIVER ARGUMENT of a method on another
+//!   value, or of a function reached through a module or type name, is not
+//!   judged (`registry.enter(self.ticket, …)`; `ArrayList._buf_free` and
+//!   `Deque._free_buf` free a pointer their caller hands them). Sound: those
+//!   two and the three heap allocators' registry calls were read at this
+//!   head, and none stores through the argument. Closes: typed bodies.
 //! - A REFERENCE THROUGH AN ERASED POINTER. Storage typed `*void` holds no
 //!   type parameter and no reference; a store of a reference through it is
 //!   invisible to the walk.
 //! - NO TYPES IN A GENERIC BODY. A generic method is judged on its unevaluated
-//!   AST. A reader that hands a self-derived value to a plain helper is a
-//!   potential writer until the helper is listed; nothing is the reverse.
+//!   AST, so a name bound from an expression that mentions `self` is treated
+//!   as an alias of `self`. Two reviewed lists hold what that over-reads:
+//!   4 module helpers that store nothing (`_census_local_helpers`) and 1
+//!   method that writes only a block it allocated (`_census_over_flags`,
+//!   shrink-only). Nothing is the reverse. Closes: typed bodies.
 //! - A CONCRETE IMPL ON AN INSTANCE OF A GENERIC NOMINAL is skipped: an
 //!   instance is judged by its pattern.
 //! - A FREE `fn` TAKING `&T` is in no registry. It is seen only at a std
 //!   method that hands it a self-derived value, never at another caller.
 //! - NOT METHODS. A function stored in a field or passed as a handler, and a
-//!   compiler-synthesized `Drop`, are in neither registry.
+//!   compiler-synthesized `Drop`, are in neither registry; a call of a field
+//!   is read as an index read.
 //! - BOUNDS ARE NOT READ. `where(T <: Send)` is judged as if `T` could carry
 //!   an origin: over-approximation, never a hole.
+//! - AN ORIGIN-FREE NOMINAL IS NOT ASKED FOR THE PRIMITIVE. The second
+//!   disjunct passes a cell-free writer on a nominal that can carry no
+//!   origin (std's atomics write a boxed C atomic), and a method that only
+//!   calls such a writer on a component is not named either: the gate guards
+//!   origins, not the primitive's letter. 18 writer controls, judged with no
+//!   body covered, pin the std cells, the channel and the three nominals
+//!   fixed with this gate.
 
 pragma(Pragma.AllowUnsafe);
 
@@ -107,9 +167,8 @@ pragma(Pragma.AllowUnsafe);
 { AstExpr, AstExprNode, BF_DOT, BF_ADDRESS_OF, BF_ADDR_OF, BF_SIZE_OF, BF_ALIGN_OF, BF_SIZE_OF_VAL, BF_ALIGN_OF_VAL, BF_TYPE_OF, BF_TYPE_ID, BF_SLICE_LEN, BF_SLICE_PTR, BF_YO_AS, BF_YO_ARRAY_INDEX, BF_YO_MAYBE_UNINIT_ASSUME_INIT, BF_YO_MAYBE_UNINIT_AS_PTR, BF_UNSAFE, BF_CONSUME, BF_YO_STR_LEN, BF_YO_STR_PTR, BF_YO_STR_BYTE, BF_YO_STR_FROM_RAW_PARTS, BF_YO_PTR_ADD, BF_YO_PTR_SUB, BF_YO_PTR_DIFF, BF_YO_PTR_EQ, BF_YO_PTR_NEQ, BF_YO_PTR_LT, BF_YO_PTR_LTE, BF_YO_PTR_GT, BF_YO_PTR_GTE, BF_PANIC, BF_YO_NOOP, BF_YO_RETURN_SELF, BF_DOWNCAST, BF_UPCAST, BF_YO_INCR_RC, BF_YO_RC_FORGET_PAYLOAD, BF_YO_CAPTURE_FIELD, BK_ASSIGN, BK_BORROW_MUT, BK_INIT_ASSIGN, BK_MATCH, BK_FOR, BK_ANON_STRUCT, BK_RETURN, BK_BEGIN, BK_COND, BK_WHILE, BF_SLICE_FROM_RAW_PARTS, BF_GEN, BF_YIELD, BK_COLON, BK_IMPLEMENTS, BK_IMM, BK_TUPLE, BF_YO_OP_EQ, BF_YO_OP_NEQ, BF_YO_OP_LT, BF_YO_OP_LTE, BF_YO_OP_GT, BF_YO_OP_GTE, BF_UNSIZE, BF_YO_ARE_TYPES_EQUAL, BF_TRY, BK_CONST } :: import("../../src/expr.yo");
 { TokenKind, Token, TokenData, empty_token_text } :: import("../../src/token.yo");
 
-/// The two AST shape predicates the certificate needs, spelled here (the
-/// ruling of 2026-12-20 deletes their src/expr.yo imports with the writers
-/// this test replaced): `e` is an `Atom`; `e` is a `FnCall` whose head
+/// The two AST shape predicates the certificate needs, spelled here (no
+/// src/ module exports them): `e` is an `Atom`; `e` is a `FnCall` whose head
 /// atom's text is `head` with `n` arguments (`.None` = any).
 _census_is_atom :: (fn(e : &AstExpr) -> bool)(
   match(e, Rc(.Atom(_, _)) => true, _ => false)
@@ -133,10 +192,10 @@ _census_is_call :: (fn(e : &AstExpr, head : &(str, static), n : Option(usize)) -
 );
 
 // ===========================================================================
-// THE READER CERTIFICATE (the ruling of 2026-12-20, §3).
+// THE READER CERTIFICATE (see the header).
 // ===========================================================================
 
-/// THE RULE (the ruling of 2026-12-20, §5), spelled here ONCE: a std
+/// THE RULE (see the header), spelled here ONCE: a std
 /// nominal `N` with a potential-writer `&Self` method passes only when it
 /// holds the primitive (`type_holds_unsafe_cell`, decision `unsafe-cell`)
 /// or carries no origin. Every judging site below calls this and nothing
@@ -174,7 +233,7 @@ _census_is_form_head :: (fn(head : &String) -> bool)(
             (head.* == BF_TRY) || (head.* == BK_CONST)
 );
 
-/// The member's SELF NAME (S-3 of the complete ruling): pass 1 seeds the
+/// The member's SELF NAME (S-3 in the header): pass 1 seeds the
 /// rooted list with the member's first parameter, so element 0 is it.
 _census_seed :: (fn(rooted : &ArrayList(String)) -> String)(
   match(rooted.get(usize(0)).cloned(), .Some(sn) => sn, .None => String.from("self"))
@@ -206,9 +265,9 @@ _census_mentions :: (fn(e : &AstExpr, rooted : &ArrayList(String)) -> bool)(
   )
 );
 
-/// PREDICATE CORRECTION helpers (the coordinator's ruling of 2026-12-20,
-/// 15:42): the letter of the rule is "a `&Self`-receiver method that writes
-/// `self`". A write whose TARGET is a LOCAL — a `MaybeUninit` under
+/// PREDICATE CORRECTION helpers (the target test in the header): the
+/// letter of the rule is "a `&Self`-receiver method that writes `self`". A
+/// write whose TARGET is a LOCAL — a `MaybeUninit` under
 /// construction in a `clone` body, an alias of a local in Box's internals,
 /// an iterator cursor of a local iterator being built — does not write
 /// `self`. W1's old clause 2 (a non-atom target that mentions a rooted name,
@@ -433,7 +492,7 @@ _census_is_binder_form :: (fn(lhs : &AstExpr) -> bool)(
   _census_is_call(lhs, "mut", Option(usize).Some(usize(1))) || _census_is_call(lhs, BK_COLON, Option(usize).Some(usize(2)))
 );
 
-/// S-1 of the complete ruling: the names a left side BINDS, pushed to
+/// S-1 in the header: the names a left side BINDS, pushed to
 /// `out`; false when the left side is a place (`self._x = v`, `p.* = v`).
 /// The name side is read through `mut(…)` and through `name : Type` (the
 /// type side is not read); under `:=` any other left side is a
@@ -670,7 +729,7 @@ _census_rooted_names_seeded :: (fn(body : &AstExpr, seeds : &ArrayList(String)) 
   rooted
 });
 
-/// THE REVIEWED HEADS (§3 of the ruling, P-4, P-5 and P-8), in three lists
+/// THE REVIEWED HEADS (P-4, P-5 and P-8 in the header), in three lists
 /// this test keeps apart. A listed head that does write through its argument
 /// is a hole the header states.
 ///
@@ -1228,7 +1287,7 @@ _census_plain_writes :: (fn(e : &AstExpr, rooted : &ArrayList(String), names : &
   )
 );
 
-/// Is this node a WRITE FORM (W1-W3 of §3)?
+/// Is this node a WRITE FORM (W1-W3 in the header)?
 _census_write_form :: (
   fn(e : &AstExpr, rooted : &ArrayList(String), names : &_CensusNames, member : &_CensusMember) -> bool
 )(
@@ -1266,8 +1325,13 @@ _census_write_form :: (
       // W3: `__yo_ptr_write` writes THROUGH its first argument, so it is
       // judged by the pointer's target (`_census_ptr_target_writes_self`),
       // never by its moved-in second argument; a method-shaped call by its
-      // receiver; a plain call by its head and arguments.
+      // receiver; a plain call by its head and arguments. A `&mut` node is
+      // W2's alone: read as a plain call it would flag every `&mut` of a
+      // rooted LOCAL (`key.hash(&mut h)` over a hasher built from
+      // `self.k0`), which W2 answers false; the call it is handed to is
+      // judged as a call.
       w3 := cond(
+        _census_is_call(e, BK_BORROW_MUT, Option(usize).Some(usize(1))) => false,
         _census_is_call(e, "__yo_ptr_write", Option(usize).Some(usize(2))) => match(
           args.get(usize(0)).cloned(),
           .Some(target) => _census_ptr_target_writes_self(&target, rooted),
@@ -2009,29 +2073,6 @@ test("every std nominal whose &Self method writes itself holds the primitive or 
   names := _census_certify(names0, &bodies, &covered, true);
   strict := _census_certify(strict0, &bodies, &covered, false);
   println(`STD-INTERIOR-MUTABILITY-CENSUS: certified ${names.certified_list.len().to_string()} method names as readers (strict: ${strict.certified_list.len().to_string()})`);
-  // CENSUS-DBG (temporary diagnostics, removed before the commit): which
-  // names certified, and for each uncertified name each body at its judged
-  // tier that is not OK, with every write form the certificate reports.
-  (mut(ci) : usize) = usize(0);
-  while(ci < names.certified_list.len(), {
-    match(names.certified_list.get(ci).cloned(), .Some(c) => println(`CENSUS-DBG: certified ${c}`), .None => ());
-    ci = (ci + usize(1));
-  });
-  dbg_tier_of := _census_tier_of(&bodies);
-  (mut(dbi) : usize) = usize(0);
-  while(dbi < bodies.len(), {
-    match(
-      bodies.get(dbi).cloned(),
-      .Some(b) => {
-        judged := match(dbg_tier_of.get(&b.name).copied(), .Some(t) => (t == b.tier), .None => false);
-        if(judged && !names.certified.contains(&b.name) && !_census_body_ok(&b, &names, true), {
-          println(`CENSUS-DBG: ${b.name} fails at ${b.member.owner} tier=${b.tier.to_string()} pattern=${b.shown} covered=${b.covered.to_string()} write=[${_census_write_desc(&b.body, &b.rooted, &names, &b.member)}]`);
-        });
-      },
-      .None => ()
-    );
-    dbi = (dbi + usize(1));
-  });
   mut(seen_sites) := ArrayList(_SiteSeen).new();
   mut(over_hit) := ArrayList(String).new();
   // ---- concrete nominals, by the certificate on the body
@@ -2330,12 +2371,12 @@ test("every std nominal whose &Self method writes itself holds the primitive or 
   });
   assert(
     (unexpected == usize(0)) && (stale == usize(0)) && (malformed == usize(0)) && (control_failures == usize(0)),
-    `the census named ${unexpected.to_string()} unexpected finding(s), ${stale.to_string()} stale entry(ies), ${malformed.to_string()} malformed entry(ies), ${control_failures.to_string()} failed control(s): see the lines above (a named nominal is a FINDING, reported to the coordinator)`
+    `the census named ${unexpected.to_string()} unexpected finding(s), ${stale.to_string()} stale entry(ies), ${malformed.to_string()} malformed entry(ies), ${control_failures.to_string()} failed control(s): see the lines above (a named nominal is a FINDING: file it under issues/)`
   );
 });
 
 // ===========================================================================
-// C1 WALK PINS (the ruling of 2026-12-20, §5): `nominal_may_carry_origin`
+// C1 WALK PINS (see the header): `nominal_may_carry_origin`
 // judges a nominal's DEFINITION FIELDS, never the pattern's argument list,
 // and a raw pointer's target is storage. The pins build synthetic
 // `TypeValue` nominals directly, so they need no registry and no load.
@@ -2459,7 +2500,7 @@ test("the census walk judges a nominal's fields, not the pattern's argument list
 });
 
 // ===========================================================================
-// C2 CERTIFICATE PINS (the ruling of 2026-12-20, §3): synthetic bodies run
+// C2 CERTIFICATE PINS (see the header): synthetic bodies run
 // through `_census_rooted_names` and `_census_writer_free`.
 // ===========================================================================
 
@@ -2529,6 +2570,8 @@ _pt_pin :: (fn(body : AstExpr, certified : &ArrayList(String), own_name : &Strin
   names.declared.insert(String.from("clone"));
   names.declared.insert(String.from("_ptr"));
   names.declared.insert(String.from("_set"));
+  names.declared.insert(String.from("hash"));
+  names.declared.insert(String.from("finish"));
   mut(params) := ArrayList(String).new();
   params.push(String.from("self"));
   member := _CensusMember(own_name : own_name.clone(), params : params, labels : ArrayList(String).new(), owner : String.from(""));
@@ -2638,5 +2681,25 @@ test("the census reader certificate pins", {
   m_args.push(_pt_ident(&String.from("v")));
   m := _pt_method(_pt_ident(&String.from("Self")), &String.from("_set"), m_args);
   _pt_pin(m, &empty_names, &String.from("put"), false, String.from("a static-spelled call of an uncertified method on self is a write"), &mut failed);
+  // (n) W2 alone judges a `&mut`: `mut(h) := Self.new_hasher(self.k0);
+  // key.hash(&mut h); h.finish()` (`HashMap._hash`'s shape) borrows a
+  // rooted LOCAL mutably and hands it to a call on another receiver —
+  // writer-free; pin (g) keeps `f(&mut self._slot)` a write
+  mut(n_certified) := ArrayList(String).new();
+  n_certified.push(String.from("new_hasher"));
+  mut(n_mut) := ArrayList(AstExpr).new();
+  n_mut.push(_pt_ident(&String.from("h")));
+  mut(n_ctor_args) := ArrayList(AstExpr).new();
+  n_ctor_args.push(_pt_dot(_pt_ident(&String.from("self")), &String.from("k0")));
+  mut(n_stmts) := ArrayList(AstExpr).new();
+  n_stmts.push(_pt_infix(&String.from(BK_INIT_ASSIGN), _pt_call(&String.from("mut"), n_mut), _pt_method(_pt_ident(&String.from("Self")), &String.from("new_hasher"), n_ctor_args)));
+  mut(n_borrow) := ArrayList(AstExpr).new();
+  n_borrow.push(_pt_ident(&String.from("h")));
+  mut(n_hash_args) := ArrayList(AstExpr).new();
+  n_hash_args.push(_pt_call(&String.from(BK_BORROW_MUT), n_borrow));
+  n_stmts.push(_pt_method(_pt_ident(&String.from("key")), &String.from("hash"), n_hash_args));
+  n_stmts.push(_pt_method(_pt_ident(&String.from("h")), &String.from("finish"), ArrayList(AstExpr).new()));
+  n := _pt_call(&String.from("begin"), n_stmts);
+  _pt_pin(n, &n_certified, &String.from("_hash"), true, String.from("a &mut of a rooted local handed to another receiver is writer-free"), &mut failed);
   assert(failed == usize(0), `the certificate pins failed: ${failed.to_string()} row(s) above`);
 });
