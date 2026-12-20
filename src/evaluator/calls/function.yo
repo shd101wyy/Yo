@@ -12447,6 +12447,8 @@ _wall_value_slot_outside_container :: (
     w_slot : &TypeValue,
     w_names : &ArrayList(String),
     callee_origins : &SharedList(String),
+    fixed_names : &ArrayList(String),
+    fixed_sets : &ArrayList(SharedList(String)),
     op_args : &ArrayList(AstExpr),
     slots : &SharedList(TypeValue),
     wi : usize,
@@ -12465,6 +12467,17 @@ _wall_value_slot_outside_container :: (
     .Some(fb) => match(&fb.func_type, .Some(Rc(.Func({ meta : wm }))) => Rc.clone(wm.*.*.forall_labels), _ => no_labels()),
     .None => no_labels()
   );
+  // The container's declared origins, read through step 1: a name a `&mut`
+  // argument fixed stands for the origins the argument's type carries there
+  // (an impl's `generic(p : Origin)` binder in `Keep(p)` at a receiver
+  // `Keep(xs)` is `xs`; a specialized method's minted `x` is `x` itself), so
+  // the argument is compared against the receiver's own origins. A name no
+  // argument fixed and no binding of this body resolves is a formal origin
+  // parameter of the callee (an impl-level binder the method's `FuncMeta`
+  // does not list, under a receiver such as `&mut Impl(...)` that does not
+  // pair with it): not ground. A name step 1 fixed to an origin no binding
+  // here resolves (a closure body's capture names its outer `x`) is ground.
+  w_decl := ArrayList(String).new();
   (ground : bool) = false;
   (wi0 : usize) = usize(0);
   while(wi0 < w_names.len(), {
@@ -12477,10 +12490,38 @@ _wall_value_slot_outside_container :: (
       });
       coi = (coi + usize(1));
     });
-    if(!fbl.*.items.contains(&wn) && !in_callee, {
-      if(match(get_variables_from_env(env, &wn).last().cloned(), .Some(wv) => (!wv.*.is_compile_time_only() && !wv.*.is_module_level()), .None => true), {
-        ground = true;
+    (fixed_at : Option(SharedList(String))) = Option(SharedList(String)).None;
+    (fni : usize) = usize(0);
+    while(fni < fixed_names.len(), {
+      if(fixed_at.is_none() && (fixed_names(fni) == wn), {
+        fixed_at = fixed_sets.get(fni).cloned();
       });
+      fni = (fni + usize(1));
+    });
+    w_actual := ArrayList(String).new();
+    match(
+      fixed_at.clone(),
+      .Some(fs) => {
+        (fsi : usize) = usize(0);
+        while(fsi < fs.len(), {
+          match(fs.get_cloned(fsi), .Some(fsn) => w_actual.push(fsn), .None => ());
+          fsi = (fsi + usize(1));
+        });
+      },
+      .None => w_actual.push(wn.clone())
+    );
+    (wa : usize) = usize(0);
+    while(wa < w_actual.len(), {
+      an0 := w_actual(wa).clone();
+      if(!w_decl.contains(&an0), {
+        w_decl.push(an0.clone());
+      });
+      if(!fbl.*.items.contains(&an0) && !in_callee, {
+        if(match(get_variables_from_env(env, &an0).last().cloned(), .Some(wv) => (!wv.*.is_compile_time_only() && !wv.*.is_module_level()), .None => fixed_at.is_some()), {
+          ground = true;
+        });
+      });
+      wa = (wa + usize(1));
     });
     wi0 = (wi0 + usize(1));
   });
@@ -12538,9 +12579,9 @@ _wall_value_slot_outside_container :: (
             (ani2 : usize) = usize(0);
             while(ani2 < a_names.len(), {
               a_name := a_names(ani2).clone();
-              if(!w_names.contains(&a_name) && !_wall_origin_name_is_static(&a_name, env), {
-                first_w := match(w_names.get(usize(0)).cloned(), .Some(n) => n, .None => String.new());
-                w_names_sh := shared_list(w_names.clone());
+              if(!w_decl.contains(&a_name) && !_wall_origin_name_is_static(&a_name, env), {
+                first_w := match(w_decl.get(usize(0)).cloned(), .Some(n) => n, .None => String.new());
+                w_names_sh := shared_list(w_decl.clone());
                 w_pointee := t_slot_pointee(w_slot);
                 try(
                   raise_flow_violation(
@@ -12906,7 +12947,7 @@ lend_through :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalContext) -> 
                 ),
                 .None => no_labels()
               );
-              try(_wall_value_slot_outside_container(&w_slot, &w_names, &callee_origins, &op_args, &slots, wi, env, ctx));
+              try(_wall_value_slot_outside_container(&w_slot, &w_names, &callee_origins, &fixed_names, &fixed_sets, &op_args, &slots, wi, env, ctx));
             });
             if(unfixed || (spelled || w_holder_is_param), {
               w_pointees := ArrayList(TypeValue).new();
