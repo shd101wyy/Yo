@@ -2254,3 +2254,14 @@ comptime_expect_error(
   }),
   "use of moved value: `a`"
 );
+// === A recursive type referenced by its own name in a field type ===
+// issues/fixed/2026-12-19-a-reference-to-a-recursive-type-by-name-is-rejected-as-a-borrow-marker.md:
+// `Option(&Node)` inside Node's own definition is a reference type whose
+// operand evaluation raises an error (the name is not bound yet during the
+// definition); the
+// borrow-marker probe swallowed that error and reported "`&Node` lends a
+// borrow" instead.
+test("recursive type by name: `&Node` in its own definition propagates the operand's error, not a borrow marker", {
+  comptime_expect_error(_RnCycNode :: struct(v : i32, next : Option(&_RnCycNode)), "Variable");
+  comptime_expect_error(_RnCycNodeM :: struct(v : i32, next : Option(&mut _RnCycNodeM)), "Variable");
+});
