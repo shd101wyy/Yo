@@ -38,6 +38,16 @@ Thread 1 (Thread 0x7ffff7dad600 (LWP 3830371) "stage1-yo"):
 
 The worker thread (`main` runs the compiler on a worker with a large stack and joins it) has returned from its body and is in mimalloc's thread-exit collection; `main` waits in `pthread_join`.
 
+## Other symptoms, same binaries
+
+Each of these depends on the path or the bytes in the same way, and reading the same file under another name gives a clean run:
+
+- `check tmp/k1r.yo` (the cycle gate's reset row, with an `alloc` after the `reset`) printed its E0911 diagnostic, then did not exit: `timeout 300` ended it with rc 124. So the hang also follows a check that fails, not only one that succeeds.
+- `check` of `tests/origins/unsound/k1-cycle-reset-pos.yo` at its own path in `~/Workspace/Yo-wt/v91-k1` died with SIGSEGV inside `mi_malloc`. The same happened with `YO_MAIN_STACK_MB=4096`, so it is not stack exhaustion.
+- `compile` of `tests/origins/unsound/k1-cycle-pos.yo` at some paths aborted with `malloc returned None (at std/collections/array-list.yo:267:22)`. That was on both the `4b2bab4999` and the `53a47ebac1` binary. The same bytes under another file name compile, and the binary runs clean under ASan.
+
+All three are seen only on inputs that exercise K1's cell lends (`Cell(Option(&(Node(p), p)))`). It is not known whether K1 or RN made the corruption, or only exposed one that was already there: develop's stage 1 cannot check these inputs, because they need K1.
+
 ## Root cause
 
 Not traced past the stack. `mi_theap_collect_ex` (`vendor/mimalloc/src/theap.c`) visits every page the thread owns (`mi_theap_visit_pages`) to free or abandon it; a visit that never ends with flat memory points at a page queue that has become a cycle, which a heap corruption (a write past an allocation, a double free) in the compiler's own run would cause, and which only some allocation layouts expose. That the trigger depends on the path string and the file's bytes, not on what the check decides, fits a corruption whose victim moves with the layout. Next step: build the stage 1 with `--sanitize address` (or against the C library's heap, `src/main-system.yo`) and check the reproducer at that path.

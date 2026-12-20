@@ -16009,7 +16009,12 @@ flow_write_back_through :: (fn(targets : &ArrayList(OriginRootPlace), own : &Str
     if((t.is_mut || (shared_cell && !t.place.module_root)) && (t.place.root_name != own.*), {
       match(
         get_variables_from_env(env, t.place.root_name.clone()).last().cloned(),
-        .Some(rv) => if(!rv.*.is_module_level() && !rv.*.is_compile_time_only(), {
+        // A shared target whose type carries no origin holds no reference
+        // the store could land in (an arena's slots are raw storage, which
+        // carries none: R0), so it takes no join: a cell store through a
+        // handle `a : &(Node(arena), arena)` must not make `arena` hold
+        // itself (issues/fixed/2026-12-20-a-cell-store-through-an-arena-handle-makes-the-arena-hold-itself.md).
+        .Some(rv) => if(!rv.*.is_module_level() && !rv.*.is_compile_time_only() && (t.is_mut || type_carries_origin(&variable_value_type(&rv)) || (variable_is_reference_binding(&rv) && type_carries_origin(&variable_slot_type(&rv)))), {
           if(debug_knob(`YO_DEBUG_N2B`).is_some(), {
             eprintln(`[n2b] write-back through ${own} -> ${rv.*.name}: roots=[${n2b_roots_text(solved)}]`);
           });
