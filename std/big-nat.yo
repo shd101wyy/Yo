@@ -473,7 +473,38 @@ impl(
       rhs._limbs.is_empty() => .None,
       true => .Some(self.rem(rhs))
     )
-  )
+  ),
+  /// `self` to the power `exp`, by squaring: O(log exp) products.
+  /// `pow(0, 0)` is one, as for the integers and Lean's `Nat.pow`. Nothing
+  /// overflows: the result has about `self.bits() * exp` bits, and an
+  /// allocation that fails is the allocator's panic.
+  pow : (fn(self : &Self, exp : u32, ensures(r._limbs.is_empty() == (self._limbs.is_empty() && (exp > u32(0))))) -> (r : Self))({
+    mut(result) := Self.one();
+    mut(base) := self.clone();
+    (mut(e) : u32) = exp;
+    while(e > u32(0), {
+      if((e & u32(1)) == u32(1), {
+        result = result.mul(&base);
+      });
+      e = (e >> u32(1));
+      if(e > u32(0), {
+        base = base.mul(&base);
+      });
+    });
+    result
+  }),
+  /// The greatest common divisor, by Euclid's remainders. `gcd(0, 0)` is
+  /// zero and `gcd(a, 0)` is `a` (Lean's `Nat.gcd`).
+  gcd : (fn(self : &Self, other : &Self, ensures((r <= self.*) || (r <= other.*))) -> (r : Self))({
+    mut(a) := self.clone();
+    mut(b) := other.clone();
+    while(!b._limbs.is_empty(), {
+      t := a.rem(&b);
+      a = b;
+      b = t;
+    });
+    a
+  })
 );
 impl(
   BigNat,
