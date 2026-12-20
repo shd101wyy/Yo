@@ -16,11 +16,14 @@ the frame that owns the arena.
 pragma(Pragma.AllowUnsafe);
 _S :: struct(a : i32);
 B :: struct(_s : UnsafeCell(_S));
-impl(B, alloc_a : (fn(self : &Self, v : i32) -> &mut(i32, self))({
+impl(
+  B,
+  alloc_a : (fn(self : &Self, v : i32) -> &mut(i32, self))({
     s := self._s.get();
     unsafe(consume(s.*.a = v));
     &mut s.*.a
-  }));
+  })
+);
 f :: (fn(b : &B) -> i32)({
   t := b.alloc_a(i32(1));
   t.*
