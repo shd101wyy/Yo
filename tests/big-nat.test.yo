@@ -1,0 +1,94 @@
+// `std/big-nat`: `BigNat`, the unsigned integer with no width
+// (plans/backlog/PROOF_KERNEL.md K1). The expected values of the arithmetic
+// come from CPython's `int` in `tests/big-nat-oracle.test.yo`; this file
+// holds the named cases and the identities that need no oracle.
+{ assert } :: import("std/assert");
+{ BigNat } :: import("std/big-nat");
+{ HashSet } :: import("std/collections/hash-set");
+
+_n :: (fn(v : u64) -> BigNat)(BigNat.from(v));
+
+test("BigNat: zero and one", {
+  z := BigNat.zero();
+  assert(z.is_zero(), "zero is zero");
+  assert(z.bits() == usize(0), "zero has no bits");
+  o := BigNat.one();
+  assert(!o.is_zero(), "one is not zero");
+  assert(o.bits() == usize(1), "one has one bit");
+  assert(BigNat.zero() == _n(u64(0)), "from(0) is zero");
+  assert(BigNat.one() == _n(u64(1)), "from(1) is one");
+  (d : BigNat) = BigNat.default();
+  assert(d.is_zero(), "Default is zero");
+  assert(BigNat.one() == (BigNat <: One).one(), "One is one");
+});
+test("BigNat: bits", {
+  assert(_n(u64(255)).bits() == usize(8), "255 has 8 bits");
+  assert(_n(u64(256)).bits() == usize(9), "256 has 9 bits");
+  assert(_n(u64(4294967295)).bits() == usize(32), "2^32 - 1 has 32 bits");
+  assert(_n(u64(4294967296)).bits() == usize(33), "2^32 has 33 bits");
+  assert(_n(u64.MAX).bits() == usize(64), "2^64 - 1 has 64 bits");
+});
+test("BigNat: from the five unsigned integers", {
+  assert(BigNat.from(u8(200)) == _n(u64(200)), "u8");
+  assert(BigNat.from(u16(60000)) == _n(u64(60000)), "u16");
+  assert(BigNat.from(u32(4000000000)) == _n(u64(4000000000)), "u32");
+  assert(BigNat.from(usize(12345)) == _n(u64(12345)), "usize");
+  assert(BigNat.from(u64.MAX) != BigNat.from(u32.MAX), "u64::MAX is not u32::MAX");
+});
+test("BigNat: try_from the ten integers, a negative one out of range", {
+  assert(match(BigNat.try_from(i8(-1)), .Err(.OutOfRange) => true, _ => false), "i8 -1");
+  assert(match(BigNat.try_from(i16(-300)), .Err(.OutOfRange) => true, _ => false), "i16 -300");
+  assert(match(BigNat.try_from(i32.MIN), .Err(.OutOfRange) => true, _ => false), "i32 MIN");
+  assert(match(BigNat.try_from(i64(-1)), .Err(.OutOfRange) => true, _ => false), "i64 -1");
+  assert(match(BigNat.try_from(isize(-7)), .Err(.OutOfRange) => true, _ => false), "isize -7");
+  assert(match(BigNat.try_from(i64.MAX), .Ok(v) => (v == _n(u64(9223372036854775807))), _ => false), "i64 MAX");
+  assert(match(BigNat.try_from(i8(0)), .Ok(v) => v.is_zero(), _ => false), "i8 0");
+  assert(match(BigNat.try_from(u8(7)), .Ok(v) => (v == _n(u64(7))), _ => false), "u8 7");
+  assert(match(BigNat.try_from(u16(7)), .Ok(v) => (v == _n(u64(7))), _ => false), "u16 7");
+  assert(match(BigNat.try_from(u32(7)), .Ok(v) => (v == _n(u64(7))), _ => false), "u32 7");
+  assert(match(BigNat.try_from(u64.MAX), .Ok(v) => (v == _n(u64.MAX)), _ => false), "u64 MAX");
+  assert(match(BigNat.try_from(usize(7)), .Ok(v) => (v == _n(u64(7))), _ => false), "usize 7");
+  assert(match(i32(-5).try_into(BigNat), .Err(.OutOfRange) => true, _ => false), "i32 -5 into");
+  assert(match(i32(5).try_into(BigNat), .Ok(v) => (v == _n(u64(5))), _ => false), "i32 5 into");
+  assert(match(u64.MAX.try_into(BigNat), .Ok(v) => (v == _n(u64.MAX)), _ => false), "u64 MAX into");
+});
+test("BigNat: equality and order", {
+  a := _n(u64(5));
+  b := _n(u64(4294967296));
+  c := _n(u64(4294967297));
+  assert(a == _n(u64(5)), "5 == 5");
+  assert(a != b, "5 != 2^32");
+  assert(a < b, "5 < 2^32: fewer limbs");
+  assert(b < c, "2^32 < 2^32 + 1: same length, low limb decides");
+  assert(c > b, ">");
+  assert(b <= b, "<= on equal");
+  assert(b >= b, ">= on equal");
+  assert(!(c <= b), "not <=");
+  assert(a.cmp(&b) == Ordering.Less, "cmp Less");
+  assert(c.cmp(&b) == Ordering.Greater, "cmp Greater");
+  assert(b.cmp(&b) == Ordering.Equal, "cmp Equal");
+  assert(BigNat.zero() < BigNat.one(), "0 < 1");
+});
+test("BigNat: a clone is a value of its own", {
+  a := _n(u64(123456789012));
+  mut(b) := a.clone();
+  assert(a == b, "the clone is equal");
+  b = _n(u64(9));
+  assert(a == _n(u64(123456789012)), "the original is unchanged");
+  assert(b == _n(u64(9)), "the clone changed alone");
+});
+test("BigNat: a HashSet finds equal values", {
+  mut(s) := HashSet(BigNat).new();
+  s.insert(_n(u64(1)));
+  s.insert(_n(u64(4294967296)));
+  s.insert(_n(u64.MAX));
+  assert(s.insert(_n(u64(4294967296))) == false, "an equal value is already there");
+  assert(s.contains(&_n(u64.MAX)), "u64::MAX is found");
+  assert(!s.contains(&_n(u64(2))), "2 is not");
+  assert(s.len() == usize(3), "three values");
+});
+test("BigNat: Send and Sync, not Copy", {
+  comptime_assert(Type.impls(BigNat, Send), "BigNat is Send");
+  comptime_assert(Type.impls(BigNat, Sync), "BigNat is Sync");
+  comptime_assert(!Type.impls(BigNat, Copy), "BigNat owns a buffer, so it is not Copy");
+});

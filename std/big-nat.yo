@@ -1,0 +1,281 @@
+//! Big naturals: `BigNat`, an unsigned integer with no width.
+//!
+//! A `BigNat` holds any natural number: zero, one, `2^65536`. The operators
+//! are the integers' (`+ - * / % & | ^ << >>`, `==`, `<`, `cmp`), and so are
+//! their failure rules: `a - b` below zero and `/`, `%` by zero trap, with
+//! `checked_sub`, `saturating_sub`, `checked_div` and `checked_rem` beside
+//! them. Nothing overflows, so there is no wrapping form; a shift count has no
+//! upper bound. There is no sign, no `~` and no unary `-`.
+//!
+//! There is no big integer literal: a value is built from an integer
+//! (`BigNat.from(u64(7))`) or read from text (`s.parse(BigNat)`,
+//! `BigNat.from_str_radix(s, radix)`), and written back with `Display` or
+//! `to_str_radix`.
+//!
+//! ```yo
+//! { BigNat } :: import("std/big-nat");
+//! { println } :: import("std/fmt");
+//!
+//! main :: (fn() -> unit)({
+//!   match(
+//!     "123456789012345678901234567890".parse(BigNat),
+//!     .Ok(n) => println(`divided by 7: ${(n / BigNat.from(u64(7)))}`),
+//!     .Err(e) => println(`not a number: ${e}`)
+//!   );
+//! });
+//! export(main);
+//! ```
+//!
+//! A `BigNat` is a value with one owner: `b := a` moves it and `a.clone()`
+//! copies its digits. The operators take their operands by value, as every
+//! operator trait does, so `(a + b) == c` consumes `a` and `b`; the named
+//! methods (`a.add(&b)`, `a.div_rem(&b)`) borrow.
+//!
+//! The representation is private: base 2^32 limbs, least significant first,
+//! with no leading zero limb, so each value has exactly one representation
+//! and `==` compares limbs. Every algorithm is schoolbook (multiplication and
+//! Knuth's Algorithm D are O(n·m)) and none recurses.
+//!
+//! The arithmetic is validated against CPython's `int`
+//! (`scripts/big-nat-oracle.py` writes `tests/fixtures/big-nat-oracle-cases.yo`,
+//! and CI checks that the fixture is the generator's output); it is not
+//! proved. It is the big-integer layer of the proof kernel
+//! (`plans/backlog/PROOF_KERNEL.md`, K1).
+//!
+//! ## Stability
+//!
+//! unstable — new in v0.2.92. The surface is `plans/DECISIONS.tsv`'s
+//! `PROOF_KERNEL.K1-bignat-surface` (the name, the two traps, radix 2..=36);
+//! the algorithms behind it are private and may change.
+{ ArrayList } :: import("./collections/array-list");
+
+/// An unsigned integer of any size. See the module documentation.
+BigNat :: newtype(
+  /// Base 2^32 digits, least significant first; the last one is never zero,
+  /// and zero is the empty list.
+  _limbs : ArrayList(u32)
+);
+impl(
+  BigNat,
+  Eq(BigNat)(
+    (==) : (fn(lhs : &Self, rhs : &Self) -> bool)(lhs._limbs == rhs._limbs),
+    (!=) : (fn(lhs : &Self, rhs : &Self) -> bool)(lhs._limbs != rhs._limbs)
+  )
+);
+/// The numeric order: a longer canonical value is larger, and two of one
+/// length compare from the most significant limb down.
+impl(
+  BigNat,
+  Ord(BigNat)(
+    (<) : (fn(lhs : &Self, rhs : &Self) -> bool)(BigNat.cmp(lhs, rhs) == Ordering.Less),
+    (<=) : (fn(lhs : &Self, rhs : &Self) -> bool)(BigNat.cmp(lhs, rhs) != Ordering.Greater),
+    (>) : (fn(lhs : &Self, rhs : &Self) -> bool)(BigNat.cmp(lhs, rhs) == Ordering.Greater),
+    (>=) : (fn(lhs : &Self, rhs : &Self) -> bool)(BigNat.cmp(lhs, rhs) != Ordering.Less),
+    cmp : (fn(lhs : &Self, rhs : &Self) -> Ordering)({
+      n := lhs._limbs.len();
+      m := rhs._limbs.len();
+      if(n != m, {
+        return(if(n < m, Ordering.Less, Ordering.Greater));
+      });
+      (mut(i) : usize) = n;
+      while(i > usize(0), {
+        i = (i - usize(1));
+        a := lhs._limbs(i);
+        b := rhs._limbs(i);
+        if(a != b, {
+          return(if(a < b, Ordering.Less, Ordering.Greater));
+        });
+      });
+      Ordering.Equal
+    })
+  )
+);
+impl(
+  BigNat,
+  /// Zero.
+  zero : (fn(ensures(r._limbs.is_empty())) -> (r : Self))(Self(_limbs : ArrayList(u32).new())),
+  /// One.
+  one : (fn(ensures(r._limbs.len() == usize(1))) -> (r : Self))({
+    mut(l) := ArrayList(u32).with_capacity(usize(1));
+    l.push(u32(1));
+    Self(_limbs : l)
+  }),
+  /// Whether the value is zero.
+  is_zero : (fn(self : &Self, ensures(r == self._limbs.is_empty())) -> (r : bool))(self._limbs.is_empty()),
+  /// The number of bits the value needs: 0 for zero, else one past the
+  /// highest set bit (`BigNat.from(u64(255)).bits()` is 8).
+  bits : (fn(self : &Self, ensures(r == usize(0) == self._limbs.is_empty())) -> (r : usize))({
+    n := self._limbs.len();
+    cond(
+      (n == usize(0)) => usize(0),
+      true => ((n * usize(32)) - usize(self._limbs(n - usize(1)).leading_zeros()))
+    )
+  }),
+  /// The value of `limbs` with its leading zero limbs removed.
+  _canon : (fn(limbs : ArrayList(u32), ensures(r._limbs.is_empty() || (r._limbs(r._limbs.len() - usize(1)) != u32(0)))) -> (r : Self))({
+    mut(l) := limbs;
+    while(!l.is_empty() && (l(l.len() - usize(1)) == u32(0)), {
+      l.pop();
+    });
+    Self(_limbs : l)
+  }),
+  /// `v` as a `BigNat`.
+  _from_u64 : (fn(v : u64, ensures(r._limbs.is_empty() == (v == u64(0)))) -> (r : Self))({
+    lo := u32(v);
+    hi := u32(v >> u32(32));
+    cond(
+      (hi != u32(0)) => {
+        mut(l) := ArrayList(u32).with_capacity(usize(2));
+        l.push(lo);
+        l.push(hi);
+        Self(_limbs : l)
+      },
+      (lo != u32(0)) => {
+        mut(l) := ArrayList(u32).with_capacity(usize(1));
+        l.push(lo);
+        Self(_limbs : l)
+      },
+      true => Self(_limbs : ArrayList(u32).new())
+    )
+  })
+);
+impl(
+  BigNat,
+  Clone(clone : (fn(self : &Self) -> Self)(Self(_limbs : self._limbs.clone())))
+);
+/// Zero, as the integers' `Default` is.
+impl(BigNat, Default(default : (fn() -> Self)(BigNat.zero())));
+/// `Iterator.product`'s seed.
+impl(BigNat, One(one : (fn() -> Self)(BigNat.one())));
+/// The limb count, then each limb: prefix-free, and equal values feed equal
+/// bytes because the representation is canonical.
+impl(
+  BigNat,
+  Hash(
+    hash : (fn(generic(H : Type), self : &Self, hasher : &mut H, where(H <: Hasher)) -> unit)({
+      n := self._limbs.len();
+      hasher.write_usize(n);
+      (mut(i) : usize) = usize(0);
+      while(i < n, i = (i + usize(1)), {
+        hasher.write_u32(self._limbs(i));
+      });
+    })
+  )
+);
+// The conversions in: `BigNat.from(v)` for the five unsigned integers, and
+// `BigNat.try_from(v)` for all ten (a negative value is `OutOfRange`). They
+// are concrete impls because a method call does not find an impl whose type
+// variable appears only in the trait's argument (the prelude's own
+// conversions say the same).
+impl(BigNat, From(u8)(from : (fn(value : u8) -> Self)(BigNat._from_u64(u64(value)))));
+impl(BigNat, From(u16)(from : (fn(value : u16) -> Self)(BigNat._from_u64(u64(value)))));
+impl(BigNat, From(u32)(from : (fn(value : u32) -> Self)(BigNat._from_u64(u64(value)))));
+impl(BigNat, From(u64)(from : (fn(value : u64) -> Self)(BigNat._from_u64(value))));
+impl(BigNat, From(usize)(from : (fn(value : usize) -> Self)(BigNat._from_u64(u64(value)))));
+impl(
+  BigNat,
+  TryFrom(u8)(Error : TryFromIntError, try_from : (fn(value : u8) -> Result(Self, Self.Error))(.Ok(BigNat._from_u64(u64(value)))))
+);
+impl(
+  BigNat,
+  TryFrom(u16)(Error : TryFromIntError, try_from : (fn(value : u16) -> Result(Self, Self.Error))(.Ok(BigNat._from_u64(u64(value)))))
+);
+impl(
+  BigNat,
+  TryFrom(u32)(Error : TryFromIntError, try_from : (fn(value : u32) -> Result(Self, Self.Error))(.Ok(BigNat._from_u64(u64(value)))))
+);
+impl(
+  BigNat,
+  TryFrom(u64)(Error : TryFromIntError, try_from : (fn(value : u64) -> Result(Self, Self.Error))(.Ok(BigNat._from_u64(value))))
+);
+impl(
+  BigNat,
+  TryFrom(usize)(Error : TryFromIntError, try_from : (fn(value : usize) -> Result(Self, Self.Error))(.Ok(BigNat._from_u64(u64(value)))))
+);
+impl(
+  BigNat,
+  TryFrom(i8)(
+    Error : TryFromIntError,
+    try_from : (fn(value : i8) -> Result(Self, Self.Error))(
+      cond((value < i8(0)) => .Err(TryFromIntError.OutOfRange), true => .Ok(BigNat._from_u64(u64(value))))
+    )
+  )
+);
+impl(
+  BigNat,
+  TryFrom(i16)(
+    Error : TryFromIntError,
+    try_from : (fn(value : i16) -> Result(Self, Self.Error))(
+      cond((value < i16(0)) => .Err(TryFromIntError.OutOfRange), true => .Ok(BigNat._from_u64(u64(value))))
+    )
+  )
+);
+impl(
+  BigNat,
+  TryFrom(i32)(
+    Error : TryFromIntError,
+    try_from : (fn(value : i32) -> Result(Self, Self.Error))(
+      cond((value < i32(0)) => .Err(TryFromIntError.OutOfRange), true => .Ok(BigNat._from_u64(u64(value))))
+    )
+  )
+);
+impl(
+  BigNat,
+  TryFrom(i64)(
+    Error : TryFromIntError,
+    try_from : (fn(value : i64) -> Result(Self, Self.Error))(
+      cond((value < i64(0)) => .Err(TryFromIntError.OutOfRange), true => .Ok(BigNat._from_u64(u64(value))))
+    )
+  )
+);
+impl(
+  BigNat,
+  TryFrom(isize)(
+    Error : TryFromIntError,
+    try_from : (fn(value : isize) -> Result(Self, Self.Error))(
+      cond((value < isize(0)) => .Err(TryFromIntError.OutOfRange), true => .Ok(BigNat._from_u64(u64(value))))
+    )
+  )
+);
+// `v.try_into(BigNat)`, for the ten integers.
+impl(
+  u8,
+  TryInto(BigNat)(Error : TryFromIntError, try_into : (fn(self : Self, (comptime(_To) : Type) = BigNat) -> Result(BigNat, Self.Error))(BigNat.try_from(self)))
+);
+impl(
+  u16,
+  TryInto(BigNat)(Error : TryFromIntError, try_into : (fn(self : Self, (comptime(_To) : Type) = BigNat) -> Result(BigNat, Self.Error))(BigNat.try_from(self)))
+);
+impl(
+  u32,
+  TryInto(BigNat)(Error : TryFromIntError, try_into : (fn(self : Self, (comptime(_To) : Type) = BigNat) -> Result(BigNat, Self.Error))(BigNat.try_from(self)))
+);
+impl(
+  u64,
+  TryInto(BigNat)(Error : TryFromIntError, try_into : (fn(self : Self, (comptime(_To) : Type) = BigNat) -> Result(BigNat, Self.Error))(BigNat.try_from(self)))
+);
+impl(
+  usize,
+  TryInto(BigNat)(Error : TryFromIntError, try_into : (fn(self : Self, (comptime(_To) : Type) = BigNat) -> Result(BigNat, Self.Error))(BigNat.try_from(self)))
+);
+impl(
+  i8,
+  TryInto(BigNat)(Error : TryFromIntError, try_into : (fn(self : Self, (comptime(_To) : Type) = BigNat) -> Result(BigNat, Self.Error))(BigNat.try_from(self)))
+);
+impl(
+  i16,
+  TryInto(BigNat)(Error : TryFromIntError, try_into : (fn(self : Self, (comptime(_To) : Type) = BigNat) -> Result(BigNat, Self.Error))(BigNat.try_from(self)))
+);
+impl(
+  i32,
+  TryInto(BigNat)(Error : TryFromIntError, try_into : (fn(self : Self, (comptime(_To) : Type) = BigNat) -> Result(BigNat, Self.Error))(BigNat.try_from(self)))
+);
+impl(
+  i64,
+  TryInto(BigNat)(Error : TryFromIntError, try_into : (fn(self : Self, (comptime(_To) : Type) = BigNat) -> Result(BigNat, Self.Error))(BigNat.try_from(self)))
+);
+impl(
+  isize,
+  TryInto(BigNat)(Error : TryFromIntError, try_into : (fn(self : Self, (comptime(_To) : Type) = BigNat) -> Result(BigNat, Self.Error))(BigNat.try_from(self)))
+);
+export(BigNat);

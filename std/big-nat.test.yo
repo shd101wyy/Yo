@@ -1,0 +1,20 @@
+// `std/big-nat`'s representation: every `BigNat` an operation returns is in
+// canonical form (no leading zero limb, zero is the empty list). This file sits
+// beside the module because only a sibling may read the private `_limbs`.
+{ assert } :: import("std/assert");
+{ BigNat } :: import("./big-nat.yo");
+
+/// Whether `v` has no leading zero limb.
+_canonical :: (fn(v : &BigNat) -> bool)(
+  v._limbs.is_empty() || (v._limbs(v._limbs.len() - usize(1)) != u32(0))
+);
+
+test("BigNat canonical form: construction", {
+  assert(BigNat.zero()._limbs.len() == usize(0), "zero is the empty list");
+  assert(BigNat.from(u64(0))._limbs.len() == usize(0), "from(0) is the empty list");
+  assert(BigNat.one()._limbs.len() == usize(1), "one is one limb");
+  assert(BigNat.from(u64(4294967295))._limbs.len() == usize(1), "2^32 - 1 is one limb");
+  assert(BigNat.from(u64(4294967296))._limbs.len() == usize(2), "2^32 is two limbs");
+  assert(_canonical(&BigNat.from(u64.MAX)), "u64::MAX");
+  assert(match(BigNat.try_from(i8(0)), .Ok(v) => v._limbs.is_empty(), _ => false), "try_from(0)");
+});
