@@ -1191,6 +1191,81 @@ shell_with_list :: (fn(t : &TypeValue, list : &SharedList(TypeValue)) -> TypeVal
   )
 );
 
+/// Overwrite the `field_types` of the struct final registered under
+/// `struct_id`, keeping its other metadata. A recursive type constructor's
+/// definition-site registration keeps the `SomeT(recur_<fid>)` placeholder
+/// its fields were built with; once the constructor's body returns the
+/// placeholder can be replaced with the finalized type's shell, and this
+/// makes that patched final the one `resolve_struct_shell` hands out
+/// (issues/fixed/2026-12-19-a-recursive-origin-parameterized-constructor-leaves-a-recursion-placeholder-in-its-field-types.md).
+update_struct_final_fields :: (fn(struct_id : &String, field_types : &SharedList(TypeValue)) -> unit)({
+  if(struct_id.len() == usize(0), {
+    return(());
+  });
+  match(
+    g_struct_finals.with({ uk : &struct_id.* }(m) => m.get(uk).cloned()),
+    .Some(cur) => match(
+      cur,
+      Rc(
+        .Struct({
+          id : uf_id,
+          name : uf_nm,
+          field_labels : uf_fl,
+          is_reference_semantics : uf_ref,
+          is_atomic_rc : uf_atomic,
+          is_newtype : uf_nt,
+          constructor_func_id : uf_cfid,
+          type_arguments : uf_tas,
+          is_source_namespace : uf_sns
+        })
+      ) => {
+        nkey := struct_id.clone();
+        nval := Rc.new(TypeValueNode.Struct(uf_id.clone(), uf_nm.clone(), Rc.clone(uf_fl), Rc.clone(field_types), uf_ref.clone(), uf_atomic.clone(), uf_nt.clone(), uf_cfid.clone(), Rc.clone(uf_tas), uf_sns.clone()));
+        g_struct_finals.with_mut({ nkey, nval }(m) => m.insert(nkey, nval));
+        bump_type_key_epoch();
+        bump_type_shape_epoch();
+      },
+      _ => ()
+    ),
+    .None => ()
+  );
+});
+/// The enum twin of `update_struct_final_fields`: overwrite the registered
+/// final's variant payload types, keeping its metadata (including the stamped
+/// type arguments and phantom positions).
+update_enum_final_variant_fields :: (fn(shell_id : &String, variant_fields : &SharedList(SharedList(TypeValue))) -> unit)({
+  if(shell_id.len() == usize(0), {
+    return(());
+  });
+  match(
+    g_enum_finals.with({ uk : &shell_id.* }(m) => m.get(uk).cloned()),
+    .Some(cur) => match(
+      cur,
+      Rc(
+        .EnumT(
+          uf_eid,
+          uf_enm,
+          uf_evns,
+          _,
+          uf_esvn,
+          uf_evfl,
+          uf_edis,
+          uf_eirs,
+          uf_eiar,
+          uf_etas
+        )
+      ) => {
+        nkey := shell_id.clone();
+        nval := Rc.new(TypeValueNode.EnumT(uf_eid.clone(), uf_enm.clone(), Rc.clone(uf_evns), Rc.clone(variant_fields), uf_esvn.clone(), Rc.clone(uf_evfl), Rc.clone(uf_edis), uf_eirs.clone(), uf_eiar.clone(), Rc.clone(uf_etas)));
+        g_enum_finals.with_mut({ nkey, nval }(m) => m.insert(nkey, nval));
+        bump_type_key_epoch();
+        bump_type_shape_epoch();
+      },
+      _ => ()
+    ),
+    .None => ()
+  );
+});
 /// The name a `X :: struct(...)` / `X :: enum(...)` binding gave a declared
 /// type, keyed by the type's id (and an enum's `__self_shell` id). The
 /// binding stamps the name on ITS copy only: the finals registered above are
@@ -1387,7 +1462,7 @@ is_env_first_c_type_name :: (fn(name : &String) -> bool)({
     true => false
   )
 });
-export(register_enum_final, resolve_enum_shell, _patch_self_shell, patch_self_shell_reporting, mark_enum_recursive);
+export(register_enum_final, resolve_enum_shell, _patch_self_shell, patch_self_shell_reporting, mark_enum_recursive, update_enum_final_variant_fields, update_struct_final_fields, _shell_walk_visited);
 export(UNFRAMED_BINDER_LEVEL);
 export(stamp_enum_final_type_arguments, enum_phantom_positions, register_ctor_phantom_positions, ctor_phantom_flags);
 export(register_struct_final, resolve_struct_shell);
