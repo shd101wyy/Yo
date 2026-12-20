@@ -771,8 +771,8 @@ chunks: 10 unit(s), 7 cached, 3 to compile (jobs=8)
 ```
 
 单元默认按 C 名称分组；`--chunk-by module` 把一个模块的函数放进同一个单元，这样
-一处函数体改动只弄脏一个单元。`--emit-chunks` 在任何高于 0 的 `--optimize` 级别下与 ThinLTO 配对；
-`--no-chunk-lto` 可以退出。在 `-O0` 下分块并行编译比单文件快约三倍，运行时行为
+一处函数体改动只弄脏一个单元。`--emit-chunks` 在任何高于 0 的 `--optimize` 级别下与 LTO 配对
+（clang 用 `-flto=thin`，gcc 用 `-flto`）；`--no-chunk-lto` 可以退出。在 `-O0` 下分块并行编译比单文件快约三倍，运行时行为
 完全一致；在 `-O2` 下 LTO 链接是下限，分块收益很小。`YO_BUILD_NO_CACHE=1` 同样
 会禁用对象缓存。
 
