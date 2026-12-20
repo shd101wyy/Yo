@@ -104,7 +104,7 @@ pragma(Pragma.AllowUnsafe);
 { type_trait_methods_snapshot, TraitMethodSite } :: import("../../src/evaluator/values/type-trait-methods.yo");
 { generic_impls_snapshot, GenericImplSite } :: import("../../src/evaluator/values/impl.yo");
 { mm_load_file, mm_preload_prelude, resolve_std_path, _take_load_error } :: import("../../src/module-manager.yo");
-{ AstExpr, AstExprNode, BF_DOT, BF_ADDRESS_OF, BF_ADDR_OF, BF_SIZE_OF, BF_ALIGN_OF, BF_SIZE_OF_VAL, BF_ALIGN_OF_VAL, BF_TYPE_OF, BF_TYPE_ID, BF_SLICE_LEN, BF_SLICE_PTR, BF_YO_AS, BF_YO_ARRAY_INDEX, BF_YO_MAYBE_UNINIT_ASSUME_INIT, BF_YO_MAYBE_UNINIT_AS_PTR, BF_UNSAFE, BF_CONSUME, BF_YO_STR_LEN, BF_YO_STR_PTR, BF_YO_STR_BYTE, BF_YO_STR_FROM_RAW_PARTS, BF_YO_PTR_ADD, BF_YO_PTR_SUB, BF_YO_PTR_DIFF, BF_YO_PTR_EQ, BF_YO_PTR_NEQ, BF_YO_PTR_LT, BF_YO_PTR_LTE, BF_YO_PTR_GT, BF_YO_PTR_GTE, BF_PANIC, BF_YO_NOOP, BF_YO_RETURN_SELF, BF_DOWNCAST, BF_UPCAST, BF_YO_INCR_RC, BF_YO_RC_FORGET_PAYLOAD, BF_YO_CAPTURE_FIELD, BK_ASSIGN, BK_BORROW_MUT, BK_INIT_ASSIGN, BK_MATCH, BK_FOR, BK_ANON_STRUCT, BK_RETURN, BK_BEGIN, BK_COND, BK_WHILE, BF_SLICE_FROM_RAW_PARTS, BF_GEN, BF_YIELD, BK_COLON, BK_IMPLEMENTS } :: import("../../src/expr.yo");
+{ AstExpr, AstExprNode, BF_DOT, BF_ADDRESS_OF, BF_ADDR_OF, BF_SIZE_OF, BF_ALIGN_OF, BF_SIZE_OF_VAL, BF_ALIGN_OF_VAL, BF_TYPE_OF, BF_TYPE_ID, BF_SLICE_LEN, BF_SLICE_PTR, BF_YO_AS, BF_YO_ARRAY_INDEX, BF_YO_MAYBE_UNINIT_ASSUME_INIT, BF_YO_MAYBE_UNINIT_AS_PTR, BF_UNSAFE, BF_CONSUME, BF_YO_STR_LEN, BF_YO_STR_PTR, BF_YO_STR_BYTE, BF_YO_STR_FROM_RAW_PARTS, BF_YO_PTR_ADD, BF_YO_PTR_SUB, BF_YO_PTR_DIFF, BF_YO_PTR_EQ, BF_YO_PTR_NEQ, BF_YO_PTR_LT, BF_YO_PTR_LTE, BF_YO_PTR_GT, BF_YO_PTR_GTE, BF_PANIC, BF_YO_NOOP, BF_YO_RETURN_SELF, BF_DOWNCAST, BF_UPCAST, BF_YO_INCR_RC, BF_YO_RC_FORGET_PAYLOAD, BF_YO_CAPTURE_FIELD, BK_ASSIGN, BK_BORROW_MUT, BK_INIT_ASSIGN, BK_MATCH, BK_FOR, BK_ANON_STRUCT, BK_RETURN, BK_BEGIN, BK_COND, BK_WHILE, BF_SLICE_FROM_RAW_PARTS, BF_GEN, BF_YIELD, BK_COLON, BK_IMPLEMENTS, BK_IMM, BK_TUPLE } :: import("../../src/expr.yo");
 { TokenKind, Token, TokenData, empty_token_text } :: import("../../src/token.yo");
 
 /// The two AST shape predicates the certificate needs, spelled here (the
@@ -710,6 +710,12 @@ _census_read_only_heads :: (fn() -> HashSet(String))({
   heads.insert(String.from("<<"));
   heads.insert(String.from(">>"));
   heads.insert(String.from(BK_IMPLEMENTS));
+  // P-5, added after census run 1: the shared-borrow form `__yo_imm(…)`
+  // (expr.yo BK_IMM: a `&x` capture or binding, rewritten by the parser;
+  // its exclusive twin BK_MUT is NOT listed) and the tuple literal
+  // `tuple(…)` (expr.yo BK_TUPLE: builds a value)
+  heads.insert(String.from(BK_IMM));
+  heads.insert(String.from(BK_TUPLE));
   // P-4: the builtin scalar type names (src/types/creators.yo
   // `builtin_type_keyword`), called as conversions
   heads.insert(String.from("usize"));
@@ -793,7 +799,9 @@ _census_read_only_heads :: (fn() -> HashSet(String))({
 
 /// RUNTIME-HEADER heads (P-8): each writes a count or a task-state word in a
 /// header the runtime owns, never a nominal's payload: `__yo_incr_rc`
-/// (expr.yo BF_YO_INCR_RC, `Rc.clone`), the weak retains and upgrades
+/// (expr.yo BF_YO_INCR_RC, `Rc.clone`) and `__yo_incr_rc_atomic`
+/// (std/prelude.yo, `Arc.clone`; added after census run 1), the weak
+/// retains and upgrades
 /// (std/prelude.yo `__yo_rc_weak_retain`, `__yo_rc_weak_upgrade`,
 /// `__yo_arc_weak_retain`, `__yo_arc_weak_upgrade`) and
 /// `__yo_join_handle_abort_raw` (std/prelude.yo, the task header's state
@@ -803,6 +811,7 @@ _RUNTIME_HEADER_MAX :: usize(8);
 _census_runtime_header_heads :: (fn() -> ArrayList(String))({
   mut(heads) := ArrayList(String).new();
   heads.push(String.from(BF_YO_INCR_RC));
+  heads.push(String.from("__yo_incr_rc_atomic"));
   heads.push(String.from("__yo_rc_weak_retain"));
   heads.push(String.from("__yo_rc_weak_upgrade"));
   heads.push(String.from("__yo_arc_weak_retain"));
@@ -822,14 +831,18 @@ _census_local_helpers :: (fn() -> ArrayList(_LocalHelper))({
   mut(xs) := ArrayList(_LocalHelper).new();
   // std/collections/hash-map.yo:79 `h1_hash :: (fn(hash : u64, capacity :
   // usize) -> usize)(usize(mix_u64(hash) >> u64(7)) % capacity)`: scalars
-  xs.push(_LocalHelper(module : String.from("collections/hash-map.yo"), head : String.from("h1_hash")));
+  xs.push(_LocalHelper(module : String.from("/collections/hash-map.yo"), head : String.from("h1_hash")));
   // std/heap/stack-fallback.yo:60 and std/heap/fixed-buffer.yo:49
   // `_record :: (fn(s : *registry.Slot) -> *_Record)((*_Record)(registry.state_of(s)))`:
   // a cast of the slot's state pointer
-  xs.push(_LocalHelper(module : String.from("heap/stack-fallback.yo"), head : String.from("_record")));
-  xs.push(_LocalHelper(module : String.from("heap/fixed-buffer.yo"), head : String.from("_record")));
+  xs.push(_LocalHelper(module : String.from("/heap/stack-fallback.yo"), head : String.from("_record")));
+  xs.push(_LocalHelper(module : String.from("/heap/fixed-buffer.yo"), head : String.from("_record")));
   // std/heap/tlsf.yo:558 `_heap :: (fn(s : *registry.Slot) -> *TlsfHeap)((*TlsfHeap)(registry.state_of(s)))`
-  xs.push(_LocalHelper(module : String.from("heap/tlsf.yo"), head : String.from("_heap")));
+  xs.push(_LocalHelper(module : String.from("/heap/tlsf.yo"), head : String.from("_heap")));
+  // std/sync/once.yo `_once_lock_value_ref :: (fn(generic(T : Type), c :
+  // &UnsafeCell(T), …) -> (r : &T))(&c.get().*)`: a borrow of the cell's
+  // value (added after census run 1)
+  xs.push(_LocalHelper(module : String.from("/sync/once.yo"), head : String.from("_once_lock_value_ref")));
   xs
 });
 
@@ -1494,7 +1507,7 @@ _expected :: (fn() -> ArrayList(_Expected))({
 
 /// The closed set of reason classes; a new class needs a ruling.
 _expected_class_ok :: (fn(class : &String) -> bool)(
-  (class.* == "boxed-state-no-cell")
+  class.* == "boxed-state-no-cell"
 );
 
 /// V-2, REVIEWED OVER-FLAGS, shrink-only like `_expected`, keyed
@@ -1512,7 +1525,7 @@ _census_over_flags :: (fn() -> ArrayList(_OverFlag))({
   // stores the owner record into the block `a.vtable.*.alloc(…)` returned
   // two statements earlier; the allocator handle was read from `self`, so
   // the block's name is rooted, but the block is the clone's, not `self`'s.
-  xs.push(_OverFlag(key : String.from("Box/1.clone"), owner : String.from("prelude.yo")));
+  xs.push(_OverFlag(key : String.from("Box/1.clone"), owner : String.from("/prelude.yo")));
   xs
 });
 
@@ -1546,39 +1559,39 @@ derive(_Control, Clone);
 _census_controls :: (fn() -> ArrayList(_Control))({
   mut(xs) := ArrayList(_Control).new();
   // readers: P-2, P-5/P-4, P-1, P-6/P-7, the receiver rule
-  xs.push(_Control(key : String.from("ArrayList/1.iter"), owner : String.from("collections/array-list.yo"), want : String.from("reader")));
-  xs.push(_Control(key : String.from("ArrayList/1.indices"), owner : String.from("collections/array-list.yo"), want : String.from("reader")));
-  xs.push(_Control(key : String.from("ArrayList/1.get"), owner : String.from("collections/array-list.yo"), want : String.from("reader")));
-  xs.push(_Control(key : String.from("ArrayList/1.is_sorted_by"), owner : String.from("collections/array-list.yo"), want : String.from("reader")));
-  xs.push(_Control(key : String.from("ArrayList/1._clone_placed"), owner : String.from("collections/array-list.yo"), want : String.from("reader")));
+  xs.push(_Control(key : String.from("ArrayList/1.iter"), owner : String.from("/collections/array-list.yo"), want : String.from("reader")));
+  xs.push(_Control(key : String.from("ArrayList/1.indices"), owner : String.from("/collections/array-list.yo"), want : String.from("reader")));
+  xs.push(_Control(key : String.from("ArrayList/1.get"), owner : String.from("/collections/array-list.yo"), want : String.from("reader")));
+  xs.push(_Control(key : String.from("ArrayList/1.is_sorted_by"), owner : String.from("/collections/array-list.yo"), want : String.from("reader")));
+  xs.push(_Control(key : String.from("ArrayList/1._clone_placed"), owner : String.from("/collections/array-list.yo"), want : String.from("reader")));
   // readers: J-2, V-1, P-8
-  xs.push(_Control(key : String.from("HashMap/2._walk_from"), owner : String.from("collections/hash-map.yo"), want : String.from("reader")));
-  xs.push(_Control(key : String.from("HashMap/2._find_bucket"), owner : String.from("collections/hash-map.yo"), want : String.from("reader")));
-  xs.push(_Control(key : String.from("HashMap/2.keys"), owner : String.from("collections/hash-map.yo"), want : String.from("reader")));
+  xs.push(_Control(key : String.from("HashMap/2._walk_from"), owner : String.from("/collections/hash-map.yo"), want : String.from("reader")));
+  xs.push(_Control(key : String.from("HashMap/2._find_bucket"), owner : String.from("/collections/hash-map.yo"), want : String.from("reader")));
+  xs.push(_Control(key : String.from("HashMap/2.keys"), owner : String.from("/collections/hash-map.yo"), want : String.from("reader")));
   // reader: P-6 (a field index)
-  xs.push(_Control(key : String.from("BTreeMap/2._find"), owner : String.from("collections/btree-map.yo"), want : String.from("reader")));
+  xs.push(_Control(key : String.from("BTreeMap/2._find"), owner : String.from("/collections/btree-map.yo"), want : String.from("reader")));
   // readers: S-2, P-3
-  xs.push(_Control(key : String.from("Box/1._payload"), owner : String.from("prelude.yo"), want : String.from("reader")));
-  xs.push(_Control(key : String.from("Box/1.allocator"), owner : String.from("prelude.yo"), want : String.from("reader")));
+  xs.push(_Control(key : String.from("Box/1._payload"), owner : String.from("/prelude.yo"), want : String.from("reader")));
+  xs.push(_Control(key : String.from("Box/1.allocator"), owner : String.from("/prelude.yo"), want : String.from("reader")));
   // readers: P-8, P-3, P-1
-  xs.push(_Control(key : String.from("Weak/1.upgrade"), owner : String.from("prelude.yo"), want : String.from("reader")));
-  xs.push(_Control(key : String.from("JoinHandle/1.is_finished"), owner : String.from("prelude.yo"), want : String.from("reader")));
-  xs.push(_Control(key : String.from("Option/1.as_ref"), owner : String.from("prelude.yo"), want : String.from("reader")));
+  xs.push(_Control(key : String.from("Weak/1.upgrade"), owner : String.from("/prelude.yo"), want : String.from("reader")));
+  xs.push(_Control(key : String.from("JoinHandle/1.is_finished"), owner : String.from("/prelude.yo"), want : String.from("reader")));
+  xs.push(_Control(key : String.from("Option/1.as_ref"), owner : String.from("/prelude.yo"), want : String.from("reader")));
   // reader: V-1 (the concrete loop)
-  xs.push(_Control(key : String.from("TlsfAllocator/0.capacity"), owner : String.from("heap/tlsf.yo"), want : String.from("reader")));
+  xs.push(_Control(key : String.from("TlsfAllocator/0.capacity"), owner : String.from("/heap/tlsf.yo"), want : String.from("reader")));
   // writers that pass because the nominal holds the primitive
-  xs.push(_Control(key : String.from("Cell/1.set"), owner : String.from("sync/cell.yo"), want : String.from("cell")));
-  xs.push(_Control(key : String.from("RefCell/1.with_mut"), owner : String.from("sync/refcell.yo"), want : String.from("cell")));
-  xs.push(_Control(key : String.from("Mutex/1.with_lock"), owner : String.from("sync/mutex.yo"), want : String.from("cell")));
-  xs.push(_Control(key : String.from("OnceLock/1.get_or_init"), owner : String.from("sync/once.yo"), want : String.from("cell")));
+  xs.push(_Control(key : String.from("Cell/1.set"), owner : String.from("/sync/cell.yo"), want : String.from("cell")));
+  xs.push(_Control(key : String.from("RefCell/1.with_mut"), owner : String.from("/sync/refcell.yo"), want : String.from("cell")));
+  xs.push(_Control(key : String.from("Mutex/1.with_lock"), owner : String.from("/sync/mutex.yo"), want : String.from("cell")));
+  xs.push(_Control(key : String.from("OnceLock/1.get_or_init"), owner : String.from("/sync/once.yo"), want : String.from("cell")));
   // writers that pass because the nominal carries no origin (W-1; S-2 and
   // S-3 through `Self._attach(&self._ch)`)
-  xs.push(_Control(key : String.from("Channel/1.send"), owner : String.from("sync/channel.yo"), want : String.from("no-origin")));
-  xs.push(_Control(key : String.from("Sender/1.clone"), owner : String.from("sync/channel.yo"), want : String.from("no-origin")));
+  xs.push(_Control(key : String.from("Channel/1.send"), owner : String.from("/sync/channel.yo"), want : String.from("no-origin")));
+  xs.push(_Control(key : String.from("Sender/1.clone"), owner : String.from("/sync/channel.yo"), want : String.from("no-origin")));
   // writers fixed with this gate: the boxed state sits in an `UnsafeCell`
-  xs.push(_Control(key : String.from("BufReader/1._fill"), owner : String.from("io/bufio.yo"), want : String.from("cell")));
-  xs.push(_Control(key : String.from("BufWriter/1._flush_buf"), owner : String.from("io/bufio.yo"), want : String.from("cell")));
-  xs.push(_Control(key : String.from("Thread/1.join"), owner : String.from("thread.yo"), want : String.from("cell")));
+  xs.push(_Control(key : String.from("BufReader/1._fill"), owner : String.from("/io/bufio.yo"), want : String.from("cell")));
+  xs.push(_Control(key : String.from("BufWriter/1._flush_buf"), owner : String.from("/io/bufio.yo"), want : String.from("cell")));
+  xs.push(_Control(key : String.from("Thread/1.join"), owner : String.from("/thread.yo"), want : String.from("cell")));
   xs
 });
 
@@ -2114,7 +2127,7 @@ test("every std nominal whose &Self method writes itself holds the primitive or 
       controls.get(coi).cloned(),
       .Some(c) => {
         (mut(hit) : bool) = false;
-        (mut(ok) : bool) = false;
+        (mut(ok) : bool) = true;
         (mut(what) : String) = String.from("");
         (mut(ssi) : usize) = usize(0);
         while(ssi < seen_sites.len(), {
@@ -2128,8 +2141,8 @@ test("every std nominal whose &Self method writes itself holds the primitive or 
                   (c.want == "cell") => (!ss.writer_free && ss.cell),
                   true => (!ss.writer_free && !ss.origin)
                 );
-                ok = verdict;
-                what = `writer_free=${ss.writer_free.to_string()} cell=${ss.cell.to_string()} origin=${ss.origin.to_string()}`;
+                ok = (ok && verdict);
+                what = `${what}[writer_free=${ss.writer_free.to_string()} cell=${ss.cell.to_string()} origin=${ss.origin.to_string()}]`;
               });
             },
             .None => ()
