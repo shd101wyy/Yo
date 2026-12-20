@@ -813,6 +813,46 @@ purge_move_only_decls_owned_by :: (fn(owner : &String) -> unit)({
     _clear_move_only_memo();
   });
 });
+/// One registered generic impl entry with the module that registered it.
+GenericImplSite :: struct(owner : String, entry : GenericImplEntry);
+derive(GenericImplSite, Clone);
+/// Every registered generic impl entry with its registering owner, across
+/// every bucket (parallel to `g_impl_registry_entry_lists` and
+/// `g_impl_registry_entry_owners`): as many sites as
+/// `generic_impl_entry_count` counts.
+generic_impls_snapshot :: (
+  fn(ensures(r.len() == generic_impl_entry_count())) -> (r : ArrayList(GenericImplSite))
+)({
+  out := ArrayList(GenericImplSite).new();
+  (ki : usize) = usize(0);
+  while(ki < g_impl_registry_entry_lists.with(_c_len_3), {
+    match(
+      g_impl_registry_entry_lists.with({ ki }(xs) => xs.get(ki).cloned()),
+      .Some(list) => {
+        owners := match(
+          g_impl_registry_entry_owners.with({ ki }(xs) => xs.get(ki).cloned()),
+          .Some(os) => os,
+          .None => ArrayList(String).new()
+        );
+        (ei : usize) = usize(0);
+        while(ei < list.len(), {
+          match(
+            list.get(ei).cloned(),
+            .Some(entry) => {
+              owner := match(owners.get(ei).cloned(), .Some(o) => o, .None => String.new());
+              out.push(GenericImplSite(owner : owner, entry : entry));
+            },
+            .None => ()
+          );
+          ei = (ei + usize(1));
+        });
+      },
+      .None => ()
+    );
+    ki = (ki + usize(1));
+  });
+  out
+});
 /// Total generic-impl entries across all buckets (LSP leak gate).
 generic_impl_entry_count :: (fn() -> usize)({
   (total : usize) = usize(0);
@@ -9282,7 +9322,7 @@ _generic_pattern_covered :: (fn(pattern : &TypeValue, trait_ty : &TypeValue, env
 });
 export(generic_pattern_implements_trait);
 export(type_has_user_clone_impl);
-export(GenericImplEntry, MethodCandidate);
+export(GenericImplEntry, GenericImplSite, generic_impls_snapshot, MethodCandidate);
 /// Entries in the injection memo (the B2 plateau test's probe).
 ifc_memo_entry_count :: (fn() -> usize)(g_ifc_memo.with(_c_len_10));
 export(purge_ifc_memo_owned_by, ifc_memo_entry_count);
