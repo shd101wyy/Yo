@@ -311,17 +311,18 @@ _bound_method_site_traits :: (fn(site : &String) -> ArrayList(String))(
 /// scope declares (`generic(F : Type)`, an impl's `forall(T)`): a binder
 /// bound in `env` by its name to this very type variable. A type variable no
 /// signature declares (a closure parameter's inferred type) is `.None`.
+/// (The clause states the one-directional property the body holds without
+/// peeling `t` — a clause cannot assign a module-level binding, E0917, nor
+/// lend a mutable one, E0916, and a peel helper would need a contract a
+/// clause may not call, E0928: a `Some` depth means `t` itself is a borrow
+/// or its top type variable is the declared one.)
 _declared_type_parameter_depth :: (
   fn(
     t : &TypeValue,
     env : &Environment,
     ensures({
-      (dtpd_cur : TypeValue) = Rc.clone(t);
-      while(t_slot_is_borrow(&dtpd_cur), {
-        dtpd_cur = t_slot_pointee(&dtpd_cur);
-      });
       (dtpd_declared : bool) = match(
-        t_refine_inner(&dtpd_cur),
+        t_refine_inner(t),
         Rc(.SomeT(dtpd_id, dtpd_sname, _, _, _, _, _)) => cond(
           dtpd_sname.is_empty() => false,
           true => match(
@@ -332,7 +333,7 @@ _declared_type_parameter_depth :: (
         ),
         _ => false
       );
-      match(&r, .Some(_) => dtpd_declared, .None => !dtpd_declared)
+      r.is_none() || t_slot_is_borrow(t) || dtpd_declared
     })
   ) -> (r : Option(usize))
 )({
@@ -1484,7 +1485,7 @@ _clone_copies_the_reference :: (
     env : &Environment,
     ensures({
       (ccr_site : String) = _bound_method_site(method_tok);
-      !r || _is_shared_reference_type(receiver_type) || g_type_parameter_receiver_depths.with({ ccr_key : &ccr_site }(m) => m.get(ccr_key).is_some())
+      !r || _is_shared_reference_type(receiver_type) || g_type_parameter_receiver_depths.with({ ccr_key : ccr_site.clone() }(m) => m.get(&ccr_key).is_some())
     })
   ) -> (r : bool)
 )({
