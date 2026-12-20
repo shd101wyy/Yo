@@ -6,7 +6,10 @@
 { BigNat } :: import("std/big-nat");
 { HashSet } :: import("std/collections/hash-set");
 { Formatter } :: import("std/fmt");
-{ ParseIntError } :: import("std/string");
+{ ParseIntError, String } :: import("std/string");
+{ Rng } :: import("std/rand");
+{ encode } :: import("std/encoding/hex");
+{ ArrayList } :: import("std/collections/array-list");
 
 _n :: (fn(v : u64) -> BigNat)(BigNat.from(v));
 
@@ -430,4 +433,224 @@ test("BigNat T.try_from: the same answers through the integer type", {
   assert(match(usize.try_from(_n(u64(5))), .Ok(v) => (v == usize(5)), _ => false), "usize");
   assert(match(i8.try_from(_n(u64(5))), .Ok(v) => (v == i8(5)), _ => false), "i8");
   assert(match(u32.try_from(_n(u64(5))), .Ok(v) => (v == u32(5)), _ => false), "u32");
+});
+
+// The identities: seeded inputs (`Rng.new(20261220)`; a seed's sequence is
+// `std/rand`'s contract) and laws that need no second implementation. A
+// failure names the law, the seed, the iteration and the operands.
+_SEED :: u64(20261220);
+
+/// A value of `limbs` base-2^32 digits, the top one non-zero; a quarter of
+/// the digits are all ones and an eighth are zero, so carries and borrows run.
+_rand_limbs :: (fn(rng : &mut Rng, limbs : u64) -> BigNat)({
+  mut(v) := BigNat.zero();
+  (mut(i) : u64) = u64(0);
+  while(i < limbs, i = (i + u64(1)), {
+    pick := rng.next_below(u64(8));
+    (mut(d) : u32) = cond((pick < u64(2)) => u32.MAX, (pick == u64(2)) => u32(0), true => rng.next_u32());
+    if((i == u64(0)) && (d == u32(0)), {
+      d = u32(1);
+    });
+    v = v.shl(u32(32)).add(&BigNat.from(d));
+  });
+  v
+});
+/// A value in one of four sizes: one limb, 2 to 4, 7 to 35, and, one time in
+/// ten, 36 to 64 (at most 2,048 bits).
+_rand_nat :: (fn(rng : &mut Rng) -> BigNat)({
+  k := rng.next_below(u64(10));
+  limbs := cond(
+    (k < u64(3)) => u64(1),
+    (k < u64(6)) => (u64(2) + rng.next_below(u64(3))),
+    (k < u64(9)) => (u64(7) + rng.next_below(u64(29))),
+    true => (u64(36) + rng.next_below(u64(29)))
+  );
+  _rand_limbs(rng, limbs)
+});
+/// A value of 1 to 8 limbs, for the laws whose cost grows fast (gcd, pow).
+_rand_small :: (fn(rng : &mut Rng) -> BigNat)({
+  k := (u64(1) + rng.next_below(u64(8)));
+  _rand_limbs(rng, k)
+});
+/// Fail with the law's name, the seed, the iteration and the operands.
+_law_failed :: (fn(name : &str, i : u64, a : &BigNat, b : &BigNat) -> unit)(
+  assert(false, `${name}: seed ${_SEED} iteration ${i}: a = ${a.*}, b = ${b.*}`)
+);
+
+test("BigNat identities: (a + b) - b == a", {
+  mut(rng) := Rng.new(_SEED);
+  (mut(i) : u64) = u64(0);
+  while(i < u64(200), i = (i + u64(1)), {
+    a := _rand_nat(&mut rng);
+    b := _rand_nat(&mut rng);
+    if(a.add(&b).sub(&b) != a, {
+      _law_failed("(a + b) - b == a", i, &a, &b);
+    });
+  });
+});
+test("BigNat identities: the division law", {
+  mut(rng) := Rng.new(_SEED + u64(1));
+  (mut(i) : u64) = u64(0);
+  while(i < u64(200), i = (i + u64(1)), {
+    a := _rand_nat(&mut rng);
+    b := _rand_nat(&mut rng);
+    (q, r) := a.div_rem(&b);
+    if((q.mul(&b).add(&r) != a) || !(r < b), {
+      _law_failed("q * b + r == a, r < b", i, &a, &b);
+    });
+    (q1, r1) := a.div_rem(&BigNat.one());
+    (qa, ra) := a.div_rem(&a);
+    (q0, r0) := BigNat.zero().div_rem(&b);
+    if((q1 != a) || !r1.is_zero() || (qa != BigNat.one()) || !ra.is_zero() || !q0.is_zero() || !r0.is_zero(), {
+      _law_failed("div_rem by 1, by itself, of 0", i, &a, &b);
+    });
+  });
+});
+test("BigNat identities: (a * b) / b == a and (a * b) % b == 0", {
+  mut(rng) := Rng.new(_SEED + u64(2));
+  (mut(i) : u64) = u64(0);
+  while(i < u64(150), i = (i + u64(1)), {
+    a := _rand_nat(&mut rng);
+    b := _rand_nat(&mut rng);
+    p := a.mul(&b);
+    if((p.div(&b) != a) || !p.rem(&b).is_zero() || (p != b.mul(&a)), {
+      _law_failed("(a * b) / b == a, (a * b) % b == 0, a * b == b * a", i, &a, &b);
+    });
+  });
+});
+test("BigNat identities: gcd", {
+  mut(rng) := Rng.new(_SEED + u64(3));
+  (mut(i) : u64) = u64(0);
+  while(i < u64(100), i = (i + u64(1)), {
+    a := _rand_small(&mut rng);
+    b := _rand_small(&mut rng);
+    kl := (u64(1) + rng.next_below(u64(2)));
+    k := _rand_limbs(&mut rng, kl);
+    g := a.gcd(&b);
+    if((a.mul(&k).gcd(&b.mul(&k)) != k.mul(&g)) || (a.gcd(&BigNat.zero()) != a) || !a.rem(&g).is_zero() || !b.rem(&g).is_zero() || (b.gcd(&a) != g), {
+      _law_failed("gcd(a k, b k) == k gcd(a, b), gcd(a, 0) == a, gcd divides both", i, &a, &b);
+    });
+  });
+});
+test("BigNat identities: pow(a, m + n) == pow(a, m) * pow(a, n)", {
+  mut(rng) := Rng.new(_SEED + u64(4));
+  (mut(i) : u64) = u64(0);
+  while(i < u64(100), i = (i + u64(1)), {
+    al := (u64(1) + rng.next_below(u64(3)));
+    a := _rand_limbs(&mut rng, al);
+    m := u32(rng.next_below(u64(20)));
+    n := u32(rng.next_below(u64(20)));
+    if(a.pow(m + n) != a.pow(m).mul(&a.pow(n)), {
+      _law_failed("pow(a, m + n) == pow(a, m) * pow(a, n)", i, &a, &BigNat.from(u64(m) + u64(n)));
+    });
+  });
+});
+test("BigNat identities: and, or, xor", {
+  mut(rng) := Rng.new(_SEED + u64(5));
+  (mut(i) : u64) = u64(0);
+  while(i < u64(200), i = (i + u64(1)), {
+    a := _rand_nat(&mut rng);
+    b := _rand_nat(&mut rng);
+    an := a.and(&b);
+    o := a.or(&b);
+    x := a.xor(&b);
+    if((an.add(&o) != a.add(&b)) || (x.xor(&b) != a) || (o.sub(&an) != x), {
+      _law_failed("(a & b) + (a | b) == a + b, (a ^ b) ^ b == a, (a | b) - (a & b) == a ^ b", i, &a, &b);
+    });
+  });
+});
+test("BigNat identities: shifts", {
+  mut(rng) := Rng.new(_SEED + u64(6));
+  (mut(i) : u64) = u64(0);
+  while(i < u64(200), i = (i + u64(1)), {
+    x := _rand_nat(&mut rng);
+    n := u32(rng.next_below(u64(300)));
+    back := x.shl(n).shr(n);
+    down := x.shr(n).shl(n);
+    if((back != x) || !(down <= x) || !(x.sub(&down) < BigNat.one().shl(n)) || (x.shl(n) != x.mul(&BigNat.from(u64(2)).pow(n))), {
+      _law_failed("(x << n) >> n == x, x - 2^n < (x >> n) << n <= x, x << n == x * 2^n", i, &x, &BigNat.from(u64(n)));
+    });
+  });
+});
+test("BigNat identities: cmp agrees with ==, < and <=", {
+  mut(rng) := Rng.new(_SEED + u64(7));
+  (mut(i) : u64) = u64(0);
+  while(i < u64(200), i = (i + u64(1)), {
+    a := _rand_nat(&mut rng);
+    b := cond(rng.next_bool() => a.clone(), true => _rand_nat(&mut rng));
+    c := a.cmp(&b);
+    ok := match(
+      c,
+      .Less => ((a < b) && (a <= b) && (a != b) && (b > a) && !(a >= b)),
+      .Equal => ((a == b) && (a <= b) && (a >= b) && !(a < b) && !(a > b)),
+      .Greater => ((a > b) && (a >= b) && (a != b) && (b < a) && !(a <= b))
+    );
+    if(!ok || (b.cmp(&a) != match(c, .Less => Ordering.Greater, .Equal => Ordering.Equal, .Greater => Ordering.Less)), {
+      _law_failed("cmp agrees with the operators and is antisymmetric", i, &a, &b);
+    });
+  });
+});
+test("BigNat identities: text round trips in every radix 2..=36", {
+  mut(rng) := Rng.new(_SEED + u64(8));
+  (mut(i) : u64) = u64(0);
+  while(i < u64(140), i = (i + u64(1)), {
+    a := _rand_nat(&mut rng);
+    radix := (u32(2) + u32(i % u64(35)));
+    t := a.to_str_radix(radix);
+    padded := `000${t}`;
+    plus := `+${t}`;
+    ok := match(BigNat.from_str_radix(t.as_str(), radix), .Ok(v) => (v == a), .Err(_) => false);
+    ok0 := match(BigNat.from_str_radix(padded.as_str(), radix), .Ok(v) => (v == a), .Err(_) => false);
+    okp := match(BigNat.from_str_radix(plus.as_str(), radix), .Ok(v) => (v == a), .Err(_) => false);
+    up := match(BigNat.from_str_radix(t.to_uppercase().as_str(), radix), .Ok(v) => (v == a), .Err(_) => false);
+    if(!(ok && ok0 && okp && up), {
+      _law_failed("from_str_radix(to_str_radix(a, r), r) == a", i, &a, &BigNat.from(radix));
+    });
+  });
+});
+/// The low 64 bits of `v`.
+_low64 :: (fn(v : &BigNat) -> u64)(
+  match(v.and(&BigNat.from(u64.MAX)).try_into(u64), .Ok(x) => x, .Err(_) => __yo_panic("the low 64 bits fit a u64"))
+);
+/// `x` in hex through `std/encoding/hex`: its eight big-endian bytes, with
+/// the leading zero digits dropped.
+_hex_of :: (fn(x : u64) -> String)({
+  mut(bytes) := ArrayList(u8).new();
+  (mut(k) : u32) = u32(0);
+  while(k < u32(8), k = (k + u32(1)), {
+    bytes.push(u8((x >> (u32(56) - (k * u32(8)))) & u64(255)));
+  });
+  h := encode(&bytes);
+  t := h.as_str().trim_start_matches("0");
+  cond((t.len() == usize(0)) => `0`, true => t)
+});
+test("BigNat identities: the u64 primitives agree below 2^64", {
+  mut(rng) := Rng.new(_SEED + u64(9));
+  (mut(i) : u64) = u64(0);
+  while(i < u64(200), i = (i + u64(1)), {
+    x := cond(((i % u64(4)) == u64(0)) => rng.next_below(u64(1000)), true => rng.next_u64());
+    y := cond(((i % u64(3)) == u64(0)) => rng.next_below(u64(1000)), true => rng.next_u64());
+    a := BigNat.from(x);
+    b := BigNat.from(y);
+    s := a.add(&b);
+    p := a.mul(&b);
+    m := match(x.checked_add(y), .Some(v) => (s == BigNat.from(v)), .None => (s.bits() == usize(65)));
+    m2 := match(x.checked_mul(y), .Some(v) => (p == BigNat.from(v)), .None => (p.bits() > usize(64)));
+    m3 := match(x.checked_sub(y), .Some(v) => match(a.checked_sub(&b), .Some(d) => (d == BigNat.from(v)), .None => false), .None => a.checked_sub(&b).is_none());
+    wrap := ((_low64(&s) == x.wrapping_add(y)) && (_low64(&p) == x.wrapping_mul(y)));
+    wsub := ((x >= y) || (_low64(&b.sub(&a).xor(&BigNat.from(u64.MAX)).add(&BigNat.one())) == x.wrapping_sub(y)));
+    dv := ((y == u64(0)) || ((a.div(&b) == BigNat.from(x / y)) && (a.rem(&b) == BigNat.from(x % y))));
+    cd := match(x.checked_div(y), .Some(v) => match(a.checked_div(&b), .Some(q) => (q == BigNat.from(v)), .None => false), .None => a.checked_div(&b).is_none());
+    cr := match(x.checked_rem(y), .Some(v) => match(a.checked_rem(&b), .Some(q) => (q == BigNat.from(v)), .None => false), .None => a.checked_rem(&b).is_none());
+    bits := ((a.and(&b) == BigNat.from(x & y)) && (a.or(&b) == BigNat.from(x | y)) && (a.xor(&b) == BigNat.from(x ^ y)));
+    n := u32(i % u64(64));
+    sh := ((a.shr(n) == BigNat.from(x >> n)) && (_low64(&a.shl(n)) == (x << n)));
+    pw := ((x > u64(15)) || (BigNat.from(x).pow(u32(16)) == match(x.checked_pow(u32(16)), .Some(v) => BigNat.from(v), .None => BigNat.from(x).pow(u32(8)).mul(&BigNat.from(x).pow(u32(8))))));
+    hx := (a.to_str_radix(u32(16)) == _hex_of(x));
+    dec := (a.to_str_radix(u32(10)) == `${x}`);
+    order := (((a < b) == (x < y)) && (a == b == (x == y)));
+    if(!(m && m2 && m3 && wrap && wsub && dv && cd && cr && bits && sh && pw && hx && dec && order), {
+      _law_failed("the u64 operations agree", i, &a, &b);
+    });
+  });
 });

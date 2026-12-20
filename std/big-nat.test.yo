@@ -3,6 +3,7 @@
 // beside the module because only a sibling may read the private `_limbs`.
 { assert } :: import("std/assert");
 { BigNat } :: import("./big-nat.yo");
+{ Rng } :: import("./rand.yo");
 
 /// Whether `v` has no leading zero limb.
 _canonical :: (fn(v : &BigNat) -> bool)(
@@ -63,4 +64,31 @@ test("BigNat canonical form: text in", {
   assert(z._limbs.is_empty(), "leading zeros parse to the empty list");
   t := match(BigNat.from_str_radix("00000000000000000000004294967296", u32(10)), .Ok(v) => v, .Err(_) => BigNat.zero());
   assert(_canonical(&t) && (t._limbs.len() == usize(2)), "2^32 with leading zeros is two limbs");
+});
+/// A value of 1 to `max` limbs, some all ones and some zero.
+_rand :: (fn(rng : &mut Rng, max : u64) -> BigNat)({
+  n := (u64(1) + rng.next_below(max));
+  mut(v) := BigNat.zero();
+  (mut(i) : u64) = u64(0);
+  while(i < n, i = (i + u64(1)), {
+    pick := rng.next_below(u64(4));
+    d := cond((pick == u64(0)) => u32.MAX, (pick == u64(1)) => u32(0), true => rng.next_u32());
+    v = v.shl(u32(32)).add(&BigNat.from(d));
+  });
+  v
+});
+test("BigNat canonical form: after every operation, on seeded inputs", {
+  mut(rng) := Rng.new(u64(20261220));
+  (mut(i) : u64) = u64(0);
+  while(i < u64(150), i = (i + u64(1)), {
+    a := _rand(&mut rng, u64(12));
+    b := _rand(&mut rng, u64(12));
+    n := u32(rng.next_below(u64(200)));
+    (q, r) := cond(b.is_zero() => (BigNat.zero(), BigNat.zero()), true => a.div_rem(&b));
+    big := cond((a >= b) => a.clone(), true => b.clone());
+    small := cond((a >= b) => b.clone(), true => a.clone());
+    t := match(BigNat.from_str_radix(a.to_str_radix(u32(10)).as_str(), u32(10)), .Ok(v) => v, .Err(_) => BigNat.one());
+    all := (_canonical(&a) && _canonical(&a.add(&b)) && _canonical(&big.sub(&small)) && _canonical(&a.saturating_sub(&b)) && _canonical(&a.mul(&b)) && _canonical(&q) && _canonical(&r) && _canonical(&a.shl(n)) && _canonical(&a.shr(n)) && _canonical(&a.and(&b)) && _canonical(&a.or(&b)) && _canonical(&a.xor(&b)) && _canonical(&a.gcd(&b)) && _canonical(&t));
+    assert(all, `an operation left a leading zero limb: seed 20261220 iteration ${i}`);
+  });
 });
