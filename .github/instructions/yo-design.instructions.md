@@ -520,6 +520,7 @@ Decided in `plans/archive/STD_API_AUDIT.md` D2: one name per concept across the 
 | `sync::Weak`, `atomic::Ordering` | `ArcWeak`, `MemoryOrder` | one flat prelude namespace: `Weak` and `Ordering` are taken |
 | `Duration` over `u64`/`u128` | `Duration` over `i64`; `as_millis() -> i64` | no 128-bit integers; a negative span is representable |
 | serde's `from_str`/`to_string` | `json`/`toml` `parse`/`stringify` | one verb pair for every text format |
+| `num_bigint::BigUint` (a crate) | `BigNat` (`std/big-nat`) | the domain's name: no sign, no width; `BigInt` stays free for a signed type |
 | `unwrap`/`expect` everywhere | E0611 outside tests and unsafe-capable files | safe mode |
 
   The compiler keeps the unresolved-name half of this table in `rust_std_name_hint` (`src/diagnostics.yo`: E0401 prints the Yo name and its import) and the float-method import help in `float_method_import_hint` (E0610 on `f32`/`f64`); a divergence added here that a model will write by its Rust name gets a row in that function.
