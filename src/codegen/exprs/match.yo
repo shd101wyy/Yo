@@ -71,9 +71,11 @@ _emit_pattern_binding_decl :: (
   // `r := &x`'s is, whatever the payload field's `const` (a `&` binding is
   // read-only in the checker, not in C).
   // A reference to an UNSIZED pointee (`&str`, `&[T]`, `&Dyn(T)`, any
-  // origin) is never a pointer slot: it is a by-value binding of the fat
-  // pair, as the evaluator binds it (`evaluate_match`'s `p_view`), and a
-  // read of it is its name.
+  // origin) is never a pointer slot: the local is the fat pair by value — a
+  // `&(str, static)` payload's by-value binding (`evaluate_match`'s
+  // `p_view`), and every other one's reference binding, whose referent the
+  // pair already reaches, as a let-bound view's `t := s.as_str()` local does
+  // — so a read of it is its name, never `(*rest)`.
   ref_slot := (t_slot_is_borrow(ty) && !is_unsized_view_slot(ty));
   tstr := if(ref_slot, pointer_c_type_string(&t_slot_pointee(ty), &mut context.base), get_type_string(ty, &mut context.base));
   // An unsized subject (a `str` scrutinee read through its `&str`, decision

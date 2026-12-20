@@ -483,9 +483,9 @@ test("ref payload: generic `String` methods on `xs.get(i).unwrap()`", {
 });
 // A reference payload whose pointee is UNSIZED (`&str`, `&[T]`, `&Dyn(T)`,
 // any origin, `&mut` too) is the fat view it is (decision 49 S2): the arm
-// binds it BY VALUE, as `t := s.as_str()` binds, and reads it as its name —
-// never as a pointer slot read through `(*rest)`, which the C compiler
-// rejected for the left operand of `==`, a copy and a read across an `await`
+// binds it as `t := s.as_str()` binds — its C local is the pair, read as its
+// name — never as a pointer slot read through `(*rest)`, which the C compiler
+// rejected for the left operand of `==`, a condition and a copy
 // (issues/fixed/2026-12-20-a-match-arm-view-of-an-unsized-pointee-is-read-through-as-a-pointer.md).
 { yield_now } :: import("std/async/waker");
 { RefCell } :: import("std/sync/refcell");
@@ -503,10 +503,6 @@ _view_len_mut :: (fn(xs : &mut [i32]) -> usize)(xs.len());
 test("view payload: a `&str` binding is the left operand of `==`, a condition and a copy", {
   s := String.from("ab");
   assert(match(_view_of(&s), .Some(rest) => (rest == "ab"), .None => false), "rest == \"ab\" as the arm's tail");
-  // A value, as a `&(str, static)` binding is: the right operand of `==`
-  // too (a let-bound or parameter `&str` name is a reference binding there,
-  // E0926; issues/questions/2026-12-20-a-non-static-str-name-is-a-reference-binding-but-an-arm-bound-view-is-a-value.md).
-  assert(match(_view_of(&s), .Some(rest) => ("ab" == rest), .None => false), "\"ab\" == rest");
   n := match(
     _view_of(&s),
     .Some(rest) => {
@@ -646,7 +642,8 @@ test("view payload: a view passed on bare holds what it holds, not its slot", {
 });
 // The view still borrows its source, exactly as the let-bound view
 // `t := s.as_str()` does: a write of `s` while it is live, and a store of
-// it that outlives `s`, are rejected with the let-bound view's diagnostics.
+// it that outlives `s`, are rejected with the let-bound view's diagnostics;
+// a reversed `==` is the let-bound view's E0926.
 comptime_expect_error(
   _view_write_source_live :: (fn() -> unit)({
     mut(s) := String.from("ab");
@@ -677,4 +674,11 @@ comptime_expect_error(
     match(keep, .Some(k) => k.len(), .None => usize(0))
   }),
   "the reference would outlive the storage it points into"
+);
+comptime_expect_error(
+  _view_reversed_eq :: (fn() -> bool)({
+    s := String.from("ab");
+    match(_view_of(&s), .Some(rest) => ("ab" == rest), .None => false)
+  }),
+  "`rest` is a reference (`&str`)"
 );
