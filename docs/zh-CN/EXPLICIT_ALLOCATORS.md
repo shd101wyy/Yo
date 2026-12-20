@@ -318,6 +318,7 @@ export(main);
 - **arena 不借用缓冲区**，因此与 `FixedBufferAllocator` 不同，句柄可以被返回、存储
   或发送到其他线程。
 - **线程安全。** 后备分配器在 arena 的锁内被调用。
+- **需要编译器检查值的生命周期时**，请改用起源 arena（[起源 arena：`Arena`](#起源-arenaarena)）。
 
 ### `TlsfAllocator`（`std/heap/tlsf`）
 
@@ -903,6 +904,72 @@ export(main);
 - **单线程。** `create` 与 `destroy` 接收 `&mut self`。当 `T` 为 `Send` 时池也是 `Send`。
 - **不是 `Allocator`。** 池没有 `allocator()` 方法，所以不能把 `Box` 或容器放置在其中。
 
+## 起源 arena：`Arena`
+
+`std/heap/bump` 的 `Arena` 是由借用检查器检查的 Rust `bumpalo`
+（`plans/backlog/ZIG_STYLE_ALLOCATORS.md` §4）。`alloc(v)` 把 `v` 复制到 arena 当前的块中，
+返回一个 `&mut(T, arena)`：借用 arena 的引用。在它存活时调用 `reset` 是编译错误，而不是
+panic；移动或析构 arena、把引用返回到拥有 arena 的栈帧之外也一样。分配只接收 `&self`，
+所以多个引用可以同时存活：
+
+```yo
+{ Arena } :: import("std/heap/bump");
+{ println } :: import("std/fmt");
+
+Token :: struct(kind : u8, len : u32, prev : Option(&Self));
+
+main :: (fn() -> unit)({
+  mut(arena) := Arena.new(Allocator.global()); // 内存块来自全局分配器
+  mut(round) := i32(0);
+  while(round < i32(3), {
+    mut(last) := Option(&Token).None;
+    mut(i) := u32(0);
+    while(i < u32(1000), {
+      t := arena.alloc(Token(kind : u8(1), len : i, prev : last)); // 一个 `&mut(Token, arena)`
+      last = .Some(&t.*);
+      i = (i + u32(1));
+    });
+    println(`round ${round}: ${arena.capacity()} bytes of chunks`); // 每一轮都是 33280
+    arena.reset(); // 所有 token 都已消失：在这一行之后使用 `last` 是 E0911
+    round = (round + i32(1));
+  });
+});
+export(main);
+```
+
+| 成员 | 作用 |
+| --- | --- |
+| `Arena.new(backing : Allocator) -> Self` | 一个空的 arena，从 `backing` 取得内存块。第一个值之前不会申请任何块。 |
+| `alloc(self : &Self, v : T) -> &mut(T, self)` | 把 `v` 复制到 arena 中。`T` 必须是 `TrivialDrop`：不拥有 reset 需要释放的东西（没有 `Drop` 实现，内部没有 `Box`、`Rc`、`String` 或 `ArrayList`）；否则为 E0950。 |
+| `alloc_list(self : &Self, n : usize, fill : T) -> &mut([T], self)` | `fill`（`T : Copy`）的 `n` 个副本，作为一段 arena 内存的切片。 |
+| `alloc_dropping(self : &Self, v : T) -> &mut(T, self)` | 把任意 `v` 移入 arena 并记录其析构函数：`reset` 与 drop 在释放内存块之前，按从新到旧的顺序运行记录的析构函数。每个值占一条三字长的记录。 |
+| `capacity(self : &Self) -> usize` | 所有内存块的字节数（含块头）。 |
+| `reset(self : &mut Self)` | 运行记录的析构函数，回到空 arena，并保留一个与所有块总和一样大的块，因此同样大小的多轮循环最终只用一个块。 |
+
+- **借用检查器管住 arena 的每个引用。** 在 `alloc` 返回的引用存活时 `reset`、移动或
+  `drop(arena)` 是 E0911（`` `t` borrows `arena` with `&` and is still live ``）；holder
+  仍持有引用而 arena 自己的作用域结束，同样如此。把引用返回到拥有 arena 的栈帧之外是返回
+  规则，E0912。运行时不做任何检查。
+- **没有块头，没有析构。** `alloc` 只是一次递增和一次复制，不计数。值之间可以相互指向，
+  `reset` 与 drop 释放内存块时不遍历它们，环也一样。
+- **内存块。** 第一个块 4096 字节；之后每块是最新块的 1.5 倍，或值所需的大小。块分配被
+  拒绝时以内存不足 panic，与 `Box.new` 相同。drop 时所有内存块都归还给后备分配器。
+- **不是 `Allocator`。** 没有 `allocator()`：把 `Box` 或容器放置在 arena 中是
+  `ArenaAllocator` 的工作，它的误用在运行时 panic。
+- **单线程。** arena 不是 `Sync`；每个线程用一个 arena。
+- **已知缺口**（未关闭的 issue）：
+  - `v` 带入 arena 的引用在 `alloc` 之后不再被追踪
+    （`issues/2026-12-21-an-arena-alloc-drops-the-origins-its-by-value-argument-carries.md`）。
+    不要分配一个借用了你随后会写入的东西的值。
+  - arena 值之间的环需要一条经由 cell 写入的链接，这要等待 K1
+    （`plans/backlog/REFERENCES_AND_ORIGINS.md`，N2d 的 cell 部分）。
+  - 在以 `&Arena` 接收 arena 的函数中绑定 `t := arena.alloc(v)` 是 E0951；请就地使用结果，
+    或在拥有 arena 的栈帧中分配
+    （`issues/2026-12-21-binding-an-arena-alloc-through-a-reference-parameter-is-e0951.md`）。
+  - 写明 arena 为起源的 holder（`Option(&(Token, arena))`）拒绝引用局部变量（E0923）；
+    不要写明起源
+    （`issues/2026-12-21-a-reference-local-stored-in-a-holder-declared-over-its-referent-is-e0923.md`）。
+
 ## 调试：泄漏报告
 
 `yo test --allocator debug` 是泄漏检查：每个测试二进制的块都被跟踪，测试体返回时若仍有
@@ -924,7 +991,7 @@ export(main);
 
 ## 限制
 
-- **std 中没有 arena 分配器。** [std 的分配器](#std-的分配器stdheap) 是那里列出的 bump、包装和系统分配器，再加上 `MemoryPool(T)`（[单一类型的对象池](#单一类型的对象池memorypool)）。
+- **两种 arena。** `ArenaAllocator`（[std 的分配器](#std-的分配器stdheap)）是一个误用时 panic 的 `Allocator`；起源 `Arena`（[起源 arena](#起源-arenaarena)）不是 `Allocator`，它的误用是编译错误。
 - **超对齐的类型。** `Allocator.alloc`、容器和 `Box.new` 会按载荷的对齐申请，所以分配器
   可以满足任意 2 的幂的对齐，对齐超过 16 的类型的全局 `Box` 由对齐分配族提供。全局的
   `Rc`/`Arc` 单元只按 16 对齐，所以这种类型的 `Rc` 或 `Arc` 必须被放置。目前没有 Yo

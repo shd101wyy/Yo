@@ -36,8 +36,9 @@
 //! - **Chunks.** The first chunk is 4096 bytes; each later one is half as
 //!   large again as the newest, or as large as the value needs. A failed
 //!   request to the backing allocator panics with out of memory, as
-//!   `Box.new` does. `reset` keeps the newest chunk, the largest, and
-//!   returns the others.
+//!   `Box.new` does. `reset` keeps one chunk as large as all of them
+//!   together (Zig's `retain_capacity`), so a loop of rounds of one size
+//!   settles on one chunk.
 //! - **One thread.** The arena is not `Sync` and its handles are not `Send`:
 //!   a per-thread arena is one arena per thread.
 pragma(Pragma.AllowUnsafe);
@@ -166,7 +167,7 @@ impl(
   new : (
     fn(
       backing : Allocator,
-      ensures(r._backing.same(backing), (unsafe(r._s.get().*.head) == usize(0)), (unsafe(r._s.get().*.total) == usize(0)))
+      ensures(r._backing.same(backing), (unsafe(UnsafeCell(_State).raw_get(addr_of(r._s)).*.head) == usize(0)), (unsafe(UnsafeCell(_State).raw_get(addr_of(r._s)).*.total) == usize(0)))
     ) -> (r : Self)
   )(
     Arena(_backing : backing, _s : UnsafeCell.new(_State(head : usize(0), total : usize(0), droppers : usize(0))))
@@ -181,12 +182,12 @@ impl(
       v : T,
       where(T <: TrivialDrop),
       ensures(
-        (registry.address_of((*void)(addr_of(r.*))) >= (unsafe(self._s.get().*.head) + _HDR)),
-        (registry.address_of((*void)(addr_of(r.*))) <= (unsafe(self._s.get().*.head) + unsafe(self._s.get().*.total)))
+        (registry.address_of((*void)(addr_of(r.*))) >= (unsafe(UnsafeCell(_State).raw_get(addr_of(self._s)).*.head) + _HDR)),
+        (registry.address_of((*void)(addr_of(r.*))) <= (unsafe(UnsafeCell(_State).raw_get(addr_of(self._s)).*.head) + unsafe(UnsafeCell(_State).raw_get(addr_of(self._s)).*.total)))
       )
     ) -> (r : &mut(T, self))
   )({
-    p := (*T)(_take(self._backing, self._s.get(), size_of(T), align_of(T)));
+    p := (*T)(_take(self._backing, UnsafeCell(_State).raw_get(addr_of(self._s)), size_of(T), align_of(T)));
     // SAFETY: `p` is a fresh, aligned block of `size_of(T)` bytes in a chunk
     // that lives until the next `reset` or the drop, which the result's
     // borrow of the arena excludes; no other result points into it.
@@ -208,7 +209,7 @@ impl(
   )({
     size := size_of(T);
     cond(((size > usize(0)) && (n > (SIZE_MAX / size))) => panic(&"Arena.alloc_list: n * size_of(T) overflows usize"), true => ());
-    p := (*T)(_take(self._backing, self._s.get(), size * n, align_of(T)));
+    p := (*T)(_take(self._backing, UnsafeCell(_State).raw_get(addr_of(self._s)), size * n, align_of(T)));
     mut(i) := usize(0);
     while(i < n, {
       // SAFETY: slot `i` of the fresh block of `n` slots.
@@ -230,12 +231,12 @@ impl(
       self : &Self,
       v : T,
       ensures(
-        (registry.address_of((*void)(addr_of(r.*))) >= (unsafe(self._s.get().*.head) + _HDR)),
-        (registry.address_of((*void)(addr_of(r.*))) <= (unsafe(self._s.get().*.head) + unsafe(self._s.get().*.total)))
+        (registry.address_of((*void)(addr_of(r.*))) >= (unsafe(UnsafeCell(_State).raw_get(addr_of(self._s)).*.head) + _HDR)),
+        (registry.address_of((*void)(addr_of(r.*))) <= (unsafe(UnsafeCell(_State).raw_get(addr_of(self._s)).*.head) + unsafe(UnsafeCell(_State).raw_get(addr_of(self._s)).*.total)))
       )
     ) -> (r : &mut(T, self))
   )({
-    s := self._s.get();
+    s := UnsafeCell(_State).raw_get(addr_of(self._s));
     d := (*_Dropper)(_take(self._backing, s, size_of(_Dropper), align_of(_Dropper)));
     p := (*T)(_take(self._backing, s, size_of(T), align_of(T)));
     dropper :: _DropFn(f : ((q : *void) -> unsafe(drop_in_place((*T)(q)))));
@@ -246,21 +247,27 @@ impl(
     unsafe(s.*.droppers = registry.address_of((*void)(d)));
     &mut p.*
   }),
+  // The state, read through the cell. A projection: its `&Self` receiver is
+  // passed by pointer on every compiler, so `addr_of(self._s)` is the
+  // caller's place.
+  _state : (fn(self : &Self, ensures((r.total == usize(0)) || (r.head != usize(0)))) -> (r : &(_State, self)))({
+    p := UnsafeCell(_State).raw_get(addr_of(self._s));
+    &p.*
+  }),
   /// The bytes of every chunk the arena holds, headers included: 0 before
   /// the first value.
-  capacity : (fn(self : &Self, ensures((r == usize(0)) || (r >= _FIRST_CHUNK))) -> (r : usize))(
-    unsafe(self._s.get().*.total)
-  ),
-  /// Run the recorded destructors and rewind to an empty arena, keeping the
-  /// newest chunk (the largest) and returning the others. Every value
-  /// allocated before is gone, which the borrow checker enforces: a
-  /// `reset` while a result of `alloc` is live is E0911.
+  capacity : (fn(self : &Self, ensures((r == usize(0)) || (r >= _FIRST_CHUNK))) -> (r : usize))(self._state().total),
+  /// Run the recorded destructors and rewind to an empty arena that keeps
+  /// one chunk as large as all of them together, so the next round of the
+  /// same size asks the backing allocator for nothing. Every value allocated
+  /// before is gone, which the borrow checker enforces: a `reset` while a
+  /// result of `alloc` is live is E0911.
   reset : (
     fn(
       self : &mut Self,
       ensures(
-        (unsafe(self._s.get().*.droppers) == usize(0)),
-        (unsafe(self._s.get().*.total) <= old(unsafe(self._s.get().*.total)))
+        (unsafe(UnsafeCell(_State).raw_get(addr_of(self._s)).*.droppers) == usize(0)),
+        (unsafe(UnsafeCell(_State).raw_get(addr_of(self._s)).*.total) <= old(unsafe(UnsafeCell(_State).raw_get(addr_of(self._s)).*.total)))
       )
     ) -> unit
   )({
@@ -268,10 +275,30 @@ impl(
     _run_droppers(addr_of(s.*));
     if(s.head != usize(0), {
       h := unsafe(unsafe.cast(&s.head, *_Chunk));
-      _free_chunks(self._backing, unsafe(h.*.next));
-      unsafe(h.*.next = usize(0));
-      unsafe(h.*.top = _HDR);
-      s.total = unsafe(h.*.cap);
+      cond(
+        // One chunk: rewind it.
+        (unsafe(h.*.next) == usize(0)) => {
+          unsafe(h.*.top = _HDR);
+        },
+        // Several: return them all and make one as large as all of them
+        // together. If the backing allocator cannot make it, the arena is
+        // left with no chunk.
+        true => {
+          total := s.total;
+          _free_chunks(self._backing, s.head);
+          s.head = usize(0);
+          s.total = usize(0);
+          match(
+            self._backing.vtable.*.alloc(self._backing.ctx, total, _CHUNK_ALIGN),
+            .Some(m) => {
+              unsafe((*_Chunk)(m).* = _Chunk(next : usize(0), cap : total, top : _HDR));
+              s.head = registry.address_of(m);
+              s.total = total;
+            },
+            .None => ()
+          );
+        }
+      );
     });
   }),
   /// Runs the recorded destructors, then returns every chunk to the backing

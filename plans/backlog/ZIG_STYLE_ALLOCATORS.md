@@ -19,8 +19,10 @@ from `unwind` to an early `return` with ERRORS_AS_VALUES E-5a (v0.2.86): the
 `heap-fixed-buffer-early-return-runs-the-drop-check`; A1 is complete. **A3 built
 2026-12-12 (v0.2.88, branch `v0288/a3`):** `std/heap/arena.yo`'s
 `ArenaAllocator` and `ResetMode`, and `std/heap/tlsf.yo`'s `TlsfHeap` and
-`TlsfAllocator`, as §3.3's and §3.9's *as built* notes read. The other
-`std/heap` allocators and the rest of the plan are not started.
+`TlsfAllocator`, as §3.3's and §3.9's *as built* notes read. **A4's std half
+built 2026-12-21 (v0.2.91, branch `v0291/arena-std`):** `std/heap/bump.yo`'s
+origin `Arena`, as §4.3's last note and §4.5 read. The other `std/heap`
+allocators and the rest of the plan are not started.
 
 **C0 Generation A built 2026-12-09 (v0.2.87, branch `v0287/c0-gen-a`):** the root
 `global_allocator` declaration, `GlobalAlloc` (`std/heap/index.yo`), `SystemAlloc`/`System`
@@ -670,8 +672,37 @@ call-site error E0951. L (`ZIG_STYLE_ALLOCATORS.A4-lend`, option 2 of
 `alloc(self : &Self, v : T) -> &mut(T, self)` is accepted when `Self` holds an
 `UnsafeCell`; each result's loan on the arena stays shared, so results
 coexist and `reset`, a move or a drop with one live is E0911; a `&mut` result
-naming a `&` parameter with no `UnsafeCell` is E0951 at the definition. A4
-itself waits on K1-cell (a cycle among arena values) and `std/heap/bump.yo`.
+naming a `&` parameter with no `UnsafeCell` is E0951 at the definition.
+
+**Built in v0.2.91 (lane `arena-std`, A4's std half):** `std/heap/bump.yo`'s
+`Arena` (`ZIG_STYLE_ALLOCATORS.A4-arena`). `new(backing : Allocator)`;
+`alloc(v)` with `T <: TrivialDrop` and `alloc_dropping(v)` for any `T`, both
+`-> &mut(T, self)`; `alloc_list(n, fill)` (§4.4); `capacity()`; `reset()`
+(`&mut self`); the drop. The state is an `UnsafeCell` over the newest chunk's
+address, the chunks' total and the newest destructor record's address, held as
+numbers so that safe code may name `&Arena` (a parameter type carrying a raw
+pointer is rejected in a safe file). Chunks are 4096 bytes first, then half as
+large again, as A3's; a refused chunk panics with out of memory. `reset` keeps
+one chunk as large as all of them (Zig's `retain_capacity`, so rounds of one
+size settle on one chunk); there are no reset modes. `alloc_dropping` writes a
+three-word record (next, value, destructor) in the chunk before the value and
+links it into the state; `reset` and the drop run the destructors newest first,
+then free the chunks. The acceptance rows, in `std/heap/bump.test.yo`: E0911
+at `reset`, at `drop(arena)`, at a move and at the arena's scope end with a
+holder live; at return the code is the return rule's E0912, not E0911 (the A4
+row's wording), since a reference into a returning frame's local is what E0912
+names. A cycle among arena values: the typed cycle (a `Cell(Option(&(N(p),
+p)))` back link) is E0950 today (`Cell` is `Box`-backed) and E0909 (an origin
+under a cell) and is pinned as an expected-error row naming K1; the property
+itself, chunks freed without a walk, is tested over a raw-pointer ring of 3000
+nodes in `bump-raw.test.yo` against a `FixedBufferAllocator` backing (every
+chunk back at the drop). Four issues found on the way are open:
+`issues/2026-12-21-an-arena-alloc-drops-the-origins-its-by-value-argument-carries.md`
+(S1: the cell-lend call does not keep the origins `v` carries, so a `&str`
+stored in an arena value outlives its `String`'s buffer: a use-after-free in
+safe code), `…-binding-an-arena-alloc-through-a-reference-parameter-is-e0951.md`,
+`…-a-reference-local-stored-in-a-holder-declared-over-its-referent-is-e0923.md`
+and `…-a-generic-functions-clause-cannot-name-its-type-parameter.md`.
 
 **Fixed in v0.2.91 (lane `v91-fix-l-origin`, `FABLE-L-ORIGIN-HOLE-RULING-2026-12-21`):** L as first built
 rooted a result at the arena only, so a reference the stored value carried was forgotten
@@ -708,6 +739,10 @@ Two shapes, both legal, deliberately different:
   arena memory with the arena's origin, no owner, no prefix. Lifetime by
   type. `View(T, p)` is RUST_ADOPTION_CANDIDATES L1's borrowed view, which
   N2 lands in std.
+  *As built (v0.2.91):* `alloc_list(n, fill) -> &mut([T], self)` with
+  `T <: Copy`: a `[T]` must be initialized, so the call takes the value its
+  `n` elements start as (Rust's `bumpalo::alloc_slice_fill_copy`). `View(T, p)`
+  is `&([T], p)` since decision 49.
 
 The first exists from phase A3; the second from A4.
 
@@ -720,7 +755,7 @@ The first exists from phase A3; the second from A4.
 | A1 | `AllocOps`, `Allocator.from` and `Allocator.from_raw` in `std/allocator.yo` first (§8, added 2026-12-02; **built 2026-12-04**, with the tests and manuals moved and the grep gate). Then `std/heap/`, one module per allocator, no re-exporting `index.yo` (VERDICTS-79 Q3), each allocator an `AllocOps` impl, in four PRs: (1) `registry.yo` + `fixed-buffer.yo` (`FixedBufferAllocator`), rows 1–14, docs, the pack (**built 2026-12-05**); (2) `stack-fallback.yo`, `failing.yo`, `logging.yo` (a slot each) (**built 2026-12-06**); (3) `system.yo` (`CAllocator`) with the `--allocator fixed` cli-case (**built 2026-12-06**); (4) `std/sys/pages.yo` + `page.yo` (`PageAllocator`), meant to be the only PR that touches codegen's runtime (**built 2026-12-06** through libc headers: no runtime change). A registry kind's ticket rides `from_raw` over a fieldless kind type; a stateless kind uses `from` (§8.6). No thread-safe variant and no `ThreadSafeAllocator` (§3.8) | A0 for page alignment | each allocator's unit tests; every existing counting-allocator test, moved to the doors; a cli-case under `--allocator fixed` using `CAllocator`; §8's gates: a local at `from` is E0923, a chunked build gives one table per implementor (TR3), no `AllocatorVTable(` literal outside `std/allocator.yo` and the one test of the raw literal. *Run 2026-12-06 on `heap/a1-catalog`, Linux x86_64 with the stage 1; the other OS legs are CI's. Row 13's test and cli-case landed with E-5a (an early `return`, since `unwind` is deleted)* |
 | A2 | `DebugAllocator`, `--allocator debug`, `yo test --allocator debug` (Z11) | Z4 for sites, optional | the leak gates in the tree switch to it; a double-free and a size-mismatch abort test |
 | A3 | `ArenaAllocator` over a backing allocator with the three reset modes; `TlsfAllocator` over a region. TLSF is written once here, in `std/heap/tlsf.yo`, constant-emittable and lazily initialized; c0b-2 adds its `GlobalAlloc` impl (VERDICTS-113). **Built 2026-12-12** (v0.2.88) | A1 | reset-while-live panics; `Arc` dropped on another thread into an arena chunk; TLSF's stress harness over a page block |
-| A4 | the real arena (§4): `std/heap/bump.yo`, `alloc` with `TrivialDrop`, `alloc_list`, `alloc_dropping` | REFERENCES_AND_ORIGINS N2 | a dangling arena handle is E0911 at `reset`, at drop and at return; a cycle among arena values frees with the chunks; a tokenizer benchmark against A3's `ArenaAllocator` and the global heap, numbers recorded here |
+| A4 | the real arena (§4): `std/heap/bump.yo`, `alloc` with `TrivialDrop`, `alloc_list`, `alloc_dropping`. **std half built 2026-12-21** (v0.2.91, branch `v0291/arena-std`; §4.3's note; the benchmark in §4.5) | REFERENCES_AND_ORIGINS N2 | a dangling arena handle is E0911 at `reset`, at drop and at return; a cycle among arena values frees with the chunks; a tokenizer benchmark against A3's `ArenaAllocator` and the global heap, numbers recorded here |
 | A5 | `SmpAllocator`, go/no-go | A3, CP0's counters | ≥ mimalloc on the compiler's allocation profile, or a freestanding target that needs it; otherwise archived with its numbers |
 | A6 | `MemoryPool(T)` (**built 2026-12-04**, `std/heap/pool.yo`) | A0 | header-free create/destroy; pool exhaustion returns `AllocError` (`std/heap/pool.test.yo`); a pool dropped with a live item panics (cli-case `heap-memory-pool-dropped-with-a-live-item-panics`) |
 

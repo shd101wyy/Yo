@@ -1,0 +1,119 @@
+// ZIG_STYLE_ALLOCATORS A4's acceptance rows for `std/heap/bump`'s origin
+// `Arena`: every reference from `alloc` borrows the arena, so the misuses
+// `ArenaAllocator` reports as panics at run time are compile errors here. The
+// run-time rows are `std/heap/bump.test.yo` and `bump-raw.test.yo`. (These
+// rows live under `tests/` because the v0.2.90 seed checks `std/` and derives
+// no `TrivialDrop`.)
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+{ Cell } :: import("std/sync/cell");
+{ Arena } :: import("std/heap/bump");
+_Link :: struct(val : i64, next : Option(&Self));
+test("references coexist, and a reset after their last use is accepted", {
+  mut(arena) := Arena.new(Allocator.global());
+  a := arena.alloc(i32(1));
+  b := arena.alloc(_Link(val : i64(2), next : .None));
+  a.* = (a.* + i32(b.val));
+  assert(a.* == i32(3), "both references are live and written");
+  arena.reset();
+  c := arena.alloc(i32(4));
+  assert(c.* == i32(4), "the arena allocates again after the reset");
+});
+comptime_expect_error(
+  _bump_reset_while_live :: (fn() -> unit)({
+    mut(arena) := Arena.new(Allocator.global());
+    p := arena.alloc(i32(1));
+    arena.reset();
+    p.* = i32(2);
+  }),
+  "Cannot write `arena` here: `p` borrows `arena` with `&` and is still live"
+);
+comptime_expect_error(
+  _bump_drop_while_live :: (fn() -> unit)({
+    arena := Arena.new(Allocator.global());
+    p := arena.alloc(i32(1));
+    drop(arena);
+    p.* = i32(2);
+  }),
+  "Cannot move `arena` here: `p` borrows `arena` with `&` and is still live"
+);
+comptime_expect_error(
+  _bump_scope_end_while_live :: (fn() -> i32)({
+    mut(q) := Option(&mut i32).None;
+    {
+      arena := Arena.new(Allocator.global());
+      q = .Some(arena.alloc(i32(1)));
+    };
+    match(q, .Some(v) => v.*, .None => i32(0))
+  }),
+  "Cannot store a reference to `arena` in `q` here: `arena`'s scope ends with its block"
+);
+comptime_expect_error(
+  _bump_move_while_live :: (fn() -> Arena)({
+    arena := Arena.new(Allocator.global());
+    p := arena.alloc(i32(1));
+    moved := arena;
+    p.* = i32(2);
+    moved
+  }),
+  "Cannot move `arena` here: `p` borrows `arena` with `&` and is still live"
+);
+// A holder of handles (the chain's `last`) freezes the arena as a handle does.
+comptime_expect_error(
+  _bump_reset_while_a_holder_is_live :: (fn() -> i64)({
+    mut(arena) := Arena.new(Allocator.global());
+    mut(last) := Option(&_Link).None;
+    n := arena.alloc(_Link(val : i64(1), next : .None));
+    last = .Some(&n.*);
+    arena.reset();
+    match(last, .Some(l) => l.val, .None => i64(0))
+  }),
+  "Cannot write `arena` here: `last` borrows `arena` with `&` and is still live"
+);
+// The return rule's code is E0912 (a reference into a local returned).
+comptime_expect_error(
+  _bump_return_handle :: (fn() -> &mut i32)({
+    arena := Arena.new(Allocator.global());
+    arena.alloc(i32(1))
+  }),
+  "and `arena` is a local: its storage ends with the call"
+);
+comptime_expect_error(
+  _bump_return_handle_early :: (fn() -> &mut i32)({
+    arena := Arena.new(Allocator.global());
+    p := arena.alloc(i32(1));
+    return(p);
+  }),
+  "and `arena` is a local: its storage ends with the call"
+);
+// `alloc` takes only a value a reset may forget (E0950); `alloc_dropping`
+// takes the rest.
+comptime_expect_error(
+  _bump_alloc_owning :: (fn() -> unit)({
+    arena := Arena.new(Allocator.global());
+    _s := arena.alloc(String.from("x"));
+  }),
+  "requires a `TrivialDrop` type, and `String` owns a value a reset must release"
+);
+// A cycle among arena values needs a link written after both nodes exist,
+// through a cell. Today that is rejected twice over, and K1 (lane `k1`,
+// REFERENCES_AND_ORIGINS N2d's cell half) lifts both: `Cell(T)` is
+// `Box`-backed, so the node fails `TrivialDrop` (E0950: "`_CycNode(...)` owns
+// a value a reset must release", what `yo check` reports first), and an
+// origin under a cell is walled (E0909: "A value of `_CycNode(...)` carries an
+// origin ... inside a container or a cell", what the test build reports
+// first). The row pins the node type both messages name. When K1 lands it
+// raises neither and fails: flip it then to a passing test that closes the
+// cycle and drops the arena. `std/heap/bump-raw.test.yo` frees a raw-pointer
+// ring with the chunks today.
+_CycNode :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(val : i32, next : Cell(Option(&(_CycNode(p), p)))));
+comptime_expect_error(
+  _bump_cycle_through_a_cell :: (fn() -> i32)({
+    arena := Arena.new(Allocator.global());
+    a := arena.alloc(_CycNode(arena)(val : i32(1), next : Cell.new(Option(&(_CycNode(arena), arena)).None)));
+    b := arena.alloc(_CycNode(arena)(val : i32(2), next : Cell.new(Option(&(_CycNode(arena), arena)).Some(&a.*))));
+    a.next.set(.Some(&b.*));
+    b.val
+  }),
+  "`_CycNode(origin(arena))`"
+);
