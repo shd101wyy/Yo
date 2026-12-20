@@ -1,6 +1,6 @@
 # VERDICTS-123 — a loop's clauses are written in its head (maintainer, with Fable 5.2, 2026-12-19)
 
-Status: **Decided 2026-12-19 by the maintainer.** Not built. It lands in v0.2.91 as one code PR (§Plan); if that PR misses the cut it lands in v0.2.92, and in either case before the freeze at v0.2.94, because it changes the surface. The registry row is `VERDICTS-123.loop-clauses-in-the-head` in `plans/DECISIONS.tsv`. It amends one sentence of [`VERDICTS-120`](VERDICTS-120-keep-for.md) ("a leading `invariant(...)` in its body is the loop's invariant") and nothing else of it: `for` stays, and what the verifier proves about a loop does not change.
+Status: **Decided 2026-12-19 by the maintainer. Landed in v0.2.91** as the one code PR of §Plan: ruling 5's error is E0949, and ruling 8's "does not fit" is read from the source, since `yo fmt` has no line width (a head broken across lines is written one argument per line; a head on one line stays). The registry row is `VERDICTS-123.loop-clauses-in-the-head` in `plans/DECISIONS.tsv`. It amends one sentence of [`VERDICTS-120`](VERDICTS-120-keep-for.md) ("a leading `invariant(...)` in its body is the loop's invariant") and nothing else of it: `for` stays, and what the verifier proves about a loop does not change.
 
 Fact base: `origin/develop` at `2d03ae27d7`. **M** marks a figure counted for this document.
 
