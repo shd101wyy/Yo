@@ -187,6 +187,12 @@ _cl_len_via_capture :: (fn(p : &_ClNamed) -> usize)({
   (h : Impl(Fn() -> usize)) = ({ p }() => p.s.len());
   h()
 });
+// A returned closure over a `&T` parameter holds the caller's pointer: an
+// `Impl(Fn(...))` result makes the parameter pointer-passed, so the capture
+// record never points into the callee's dead frame
+// (issues/2026-12-20-a-returned-closure-over-a-reference-parameter-reads-the-callees-dead-frame.md).
+_cl_mk_len :: (fn(p : &_ClNamed) -> Impl(Fn() -> usize))({ p }() => p.s.len());
+_cl_mk_len_renamed :: (fn(p : &_ClNamed) -> Impl(Fn() -> usize))({ q : p }() => q.s.len());
 test("capture list: an entry of a reference binding copies the reference", {
   x := i32(41);
   y := &x;
@@ -240,6 +246,14 @@ test("capture list: a `&T` parameter's copy borrows the parameter (R-CAP-2)", {
     (fn(p : &_ClNamed) -> Box(Dyn(Fn() -> usize)))(_cl_box_dyn_usize({ p }() => p.s.len())),
     "second-class"
   );
+});
+test("capture list: a closure returned over a `&T` parameter reads the caller's place", {
+  n := _ClNamed(s : String.from("abcd"));
+  f := _cl_mk_len(&n);
+  g := _cl_mk_len_renamed(&n);
+  assert(f() == usize(4), "the closure reads the caller's String, not the callee's copy");
+  assert(g() == usize(4), "a renamed entry reads the caller's String too");
+  assert(f() == g(), "both read the same place");
 });
 test("capture list: a `&mut` binding's by-value entry moves the reference into the closure", {
   mut(x) := i32(1);

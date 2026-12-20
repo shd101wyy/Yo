@@ -5679,9 +5679,22 @@ export(mark_generic_independent);
 /// An opaque value result (`Impl(Iterator(...))`) is one: its elided origin
 /// is every reference parameter (GENERATORS G7, §11 Q4), and a generator
 /// holds its borrowed captures' pointers, never a copy of their referents.
-_result_may_point_into_params :: (fn(r : &TypeValue) -> bool)(t_slot_is_borrow(r) || (!is_future_value_type(r) && (type_carries_origin(r) || _is_opaque_iterator_like_result(r))));
+/// So is an opaque closure result (`Impl(Fn(...))`): since P4-1 the closure
+/// it returns may copy a reference parameter into its capture record
+/// (`{ p }`), which must hold the caller's pointer, not the address of the
+/// callee's by-value copy. Any `Impl(...)` that is not a future is read off
+/// the signature, resolved or not, so the definition and every call site
+/// agree
+/// (issues/2026-12-20-a-returned-closure-over-a-reference-parameter-reads-the-callees-dead-frame.md).
+_result_may_point_into_params :: (fn(r : &TypeValue) -> bool)(
+  t_slot_is_borrow(r) || (
+    !is_future_value_type(r) && (
+      type_carries_origin(r) || match(r, Rc(.SomeT({ name : rp_nm })) => (rp_nm.* == "Impl"), _ => false)
+    )
+  )
+);
 /// An `Impl(...)` result whose bounds name neither a `Fn` trait nor
-/// `Future`, resolved or not: the ABI is read from the signature, so the
+/// `Future`, resolved or not: it is read from the signature, so the
 /// definition and every call site decide it alike.
 _is_opaque_iterator_like_result :: (fn(r : &TypeValue) -> bool)(
   match(
