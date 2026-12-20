@@ -100,6 +100,13 @@ its needle (`src/evaluator/calls/function.yo`, `x_needle`).
   plain reference slot) whose origin names — the type's spelled names and the argument's `origin_of` roots, so a
   direct lend, a local binding and a call result are judged alike — are not in `w_names` and not `static` raises
   E0909 with the N2c text naming the minted slot, the container's declared origin and the argument's origin.
+- The wall reads the container's declared origins through `lend_through` step 1's fixed map: each spelled name
+  stands for the origins the `&mut` argument's type carries at that position, so an impl's `generic(p : Origin)`
+  binder (`Keep(p)` at a receiver `Keep(xs)`) is `xs`. A name that no argument fixed and no binding of the body
+  resolves is a formal of the callee and is not walled. A plain reference slot stores the reference itself only when
+  its own origin is spelled (`v : &(i64, p)`); otherwise it stores only the spelled positions inside its pointee
+  (`src : &Keep(p)` does not store `&d`'s own root). Without these two rules the wall rejected ordinary impl-binder
+  methods with E0909 (`d.put(&xs(0))`, `c.copy_from(&d)`, `_Slot(a).put(&a)`).
 
 ## Resolution
 
