@@ -74,6 +74,7 @@ pragma(Pragma.AllowUnsafe);
   is_drop_trait_name,
   buffer_element_types,
   type_is_escapable,
+  type_is_trivial_drop,
   type_is_sized,
   dyn_type_lists_clone,
   fn_param_origins_narrower,
@@ -1870,6 +1871,12 @@ type_implements_trait :: (
   // decides it (`impl(T, Escapable())` is rejected at the impl).
   if(is_escapable_trait(trait_type, env), {
     return(TraitCheckResult(implemented : type_is_escapable(&target), env : Rc.clone(env)));
+  });
+  // `TrivialDrop` (plans/backlog/ZIG_STYLE_ALLOCATORS.md §4.3, A4) is
+  // structural and nothing else: no impl, negative impl or registry entry
+  // decides it (`impl(T, TrivialDrop())` is rejected at the impl).
+  if(_is_prelude_marker_trait(trait_type, "TrivialDrop", env), {
+    return(TraitCheckResult(implemented : type_is_trivial_drop(&target), env : Rc.clone(env)));
   });
   // `Sized` (decision 49) is structural likewise (`type_is_sized`).
   if(is_sized_trait(trait_type, env), {
@@ -3917,7 +3924,7 @@ export(type_clone_runs_no_user_code);
 
 export(type_implements_comptime, type_implements_runtime_full);
 export(begin_send_derivation, end_send_derivation);
-export(type_implements_send, type_implements_sync, type_implements_dispose, is_escapable_trait, is_sized_trait);
+export(type_implements_send, type_implements_sync, type_implements_dispose, is_escapable_trait, is_sized_trait, _is_prelude_marker_trait);
 export(deref_target_type, is_deref_handle, deref_owner_target, implements_deref_mut_without_deref, copy_structural_parts);
 export(set_flip_prelude_env, flip_prelude_env, push_copy_pending, copy_pending_mark, truncate_copy_pending);
 export(is_coroutine_trait, coroutine_bound_text);
