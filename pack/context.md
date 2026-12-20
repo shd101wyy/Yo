@@ -76,7 +76,7 @@ export(main);
   `label : value` inside one is E0007. `(a, b)` is a tuple (`Tuple(A, B)`,
   `t.0`, `(a, b) := t`; `(lo : a, hi : b)` is an error: use a struct). `[x,]`
   is a one-element array (`[x]` is a slice).
-- Control flow is calls: `cond(...)`, `match(...)`, `while(c, body)`,
+- Control flow is calls: `cond(...)`, `match(...)`, `while(c, [invariant(p),] body)`,
   `return(v)`, `return()`; `break`/`continue` are bare; `if(c, a)`
   and `if(c, a, b)` are sugar for `cond`. Sibling arms have one type (a block
   ending in `;` is `unit`). `return(...)` is the last expression of its block,
@@ -409,6 +409,7 @@ export(main);
   (`Rc.downgrade(&h)`, `w.upgrade()`).
 - `Rc.strong_count(&h)` (`Arc.strong_count`) reads the count.
 - `Mutex(T)`, `RwLock(T)`, `WaitGroup`, `Atomic*` and other `std/sync` types are move-only. Share as `Arc(Mutex(T))`: clone per thread, capture by value; `a.*.with_lock(v => ...)`. `RefCell` is single-threaded; shared `Copy` state is `Cell(T)` (`get()`, `set(v)`).
+- A `&` writes only through the prelude's `UnsafeCell(T)` (unsafe: `c.get()` is `*T`); cells hold one, payload no reference (E0909).
 - `Dyn(Trait)` lives behind `Box`, `Rc` or `&`: `dyn(Box.new(v))`.
 
 ```yo
@@ -507,7 +508,6 @@ export(main);
 
 Only a file declaring `pragma(Pragma.AllowUnsafe);` may hold raw pointers
 (`addr_of(x)` gives `*(T)`; `&x` never does), dereference them or call C.
-- `&` writes only via `UnsafeCell(T)` (`c.get()` is `*T`); a raw pointer holds no origin, a nominal its type args' (`UnsafeCell(&T)`, `ArrayList(&T)`, `Box(&T)` E0909).
 Wrap each such operation in `unsafe(...)` (required for C calls) with a
 `// SAFETY:` comment: `unsafe(p.* = (p.* + i32(1)))`. Examples:
 `yo context --doc FFI`.

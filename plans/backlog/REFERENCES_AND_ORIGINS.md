@@ -9,14 +9,7 @@ the prelude's `UnsafeCell(T)`, the one interior-mutability primitive —
 `REFERENCES_AND_ORIGINS.unsafe-cell` in `plans/DECISIONS.tsv`, §2 O3 step 3;
 origins under an `UnsafeCell` payload stay walled (E0909) until K1; its std
 census gate is deferred to K1,
-`issues/2026-12-18-the-std-interior-mutability-census-gate-is-not-implemented.md`.)
-(R0 landed 2026-12-19: a raw-pointer value carries no origin — `*T`/`?*T` is
-the unsafe boundary, O4's `extern` row — while a nominal still carries its
-type arguments' origins (O6) through `type_arguments`, never through a
-pointee walk, so buffer containers over an origin-carrying element and every
-cell stay walled (E0909);
-`REFERENCES_AND_ORIGINS.raw-pointer-no-origin` in `plans/DECISIONS.tsv`.)
-(This file was `NON_ESCAPABLE_TYPES.md` until
+`issues/2026-12-18-the-std-interior-mutability-census-gate-is-not-implemented.md`.) (This file was `NON_ESCAPABLE_TYPES.md` until
 2026-10-20; the old name described the second-class design, and
 "non-escapable" is now one bound, O10. `git log --follow` carries the
 history.) An origin is a named set of places — a new

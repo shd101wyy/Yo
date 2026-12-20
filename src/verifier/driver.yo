@@ -859,6 +859,10 @@ VerifyFnObligation :: struct(
   /// An automatic obligation of a function with no contract
   /// (`VcObligation.automatic`).
   (automatic : bool) ?= false,
+  /// D6 widened: a call's `requires#N` the callee asserts at entry, rendered
+  /// in the caller's names (`i < xs.len()`). `.None` for every other
+  /// obligation.
+  (requires_hint : Option(String)) ?= Option(String).None,
   /// DEFAULT_ON_VERIFICATION D6: a refuted automatic obligation of a function
   /// with no contract, in `verify+`. Its runtime guard stays and the report
   /// names the site and the `requires` that would prove it; it does not count
@@ -1659,7 +1663,11 @@ verify_and_strip_tasks :: (
                 // `requires` that would prove it; it is not a failure ("some
                 // caller could pass a bad value" is not a bug in this
                 // function).
-                d.guarded = (contract_less && d.automatic && d.site.is_some() && match(&d.verdict, .Refuted(_) => true, _ => false));
+                // D6 widened: a call's `requires#N` whose clause the callee
+                // asserts at entry keeps that entry check; the report names
+                // the clause. D17's clauses that cannot run keep
+                // `no_fallback` set, are not `automatic`, and still fail.
+                d.guarded = (contract_less && d.automatic && (d.site.is_some() || d.requires_hint.is_some()) && match(&d.verdict, .Refuted(_) => true, _ => false));
                 obligations.push(d);
               }, {
                 has_probe = true;
@@ -2517,7 +2525,7 @@ _mark_no_fallback :: (fn(reports : &mut ArrayList(VerifyFnReport), tasks : &Arra
           t.fn_id.starts_with("impl-variance@") => Option(String).Some(String.from("variance")),
           is_lemma_fn(t.func_id.clone()) => Option(String).Some(String.from("lemma")),
           erased => Option(String).Some(String.from("logic")),
-          (_is_unwalked_outcome(&reports(ix).outcome) && (t.decreases_expr.is_some() || _holds_decreases_statement(&t.body))) => Option(String).Some(String.from("decreases")),
+          (_is_unwalked_outcome(&reports(ix).outcome) && (t.decreases_expr.is_some() || _holds_loop_decreases(&t.body))) => Option(String).Some(String.from("decreases")),
           true => match(
             _unproved_clause_that_cannot_run(&t, &reports(ix).obligations),
             .Some(c) => Option(String).Some(c),
@@ -2540,10 +2548,15 @@ _mark_no_fallback :: (fn(reports : &mut ArrayList(VerifyFnReport), tasks : &Arra
 _is_unwalked_outcome :: (fn(outcome : &String) -> bool)(
   (outcome.* == "runtime-checked") || (outcome.* == "outside-subset") || (outcome.* == "subset-error")
 );
-/// Does `e` hold a `decreases(...)` statement (a loop's variant)? Nothing
-/// checks it at run time (Q12 of S6a), so a body the walk did not enter owes
-/// it unproved.
-_holds_decreases_statement :: (fn(e : &AstExpr) -> bool)(
+/// Does `e` hold a loop with a `decreases(...)` clause (the loop's variant)?
+/// Nothing checks it at run time (Q12 of S6a), so a body the walk did not
+/// enter owes it unproved.
+_holds_loop_decreases :: (
+  fn(
+    e : &AstExpr,
+    ensures((!ast_expr_is_atom(e) || !r) && (!ast_expr_is_fn_call_of(e, BF_DECREASES, Option(usize).None) || r))
+  ) -> (r : bool)
+)(
   match(
     e,
     Rc(.Atom(_, _)) => false,
@@ -2718,7 +2731,8 @@ _discharge :: (
       elision_only : obl.elision_only,
       uses : obl.uses.clone(),
       no_fallback : obl.no_fallback.clone(),
-      automatic : obl.automatic
+      automatic : obl.automatic,
+      requires_hint : obl.requires_hint.clone()
     ),
     .None => {
       r := match(
@@ -2748,7 +2762,8 @@ _discharge :: (
         elision_only : obl.elision_only,
         uses : obl.uses.clone(),
         no_fallback : obl.no_fallback.clone(),
-        automatic : obl.automatic
+        automatic : obl.automatic,
+        requires_hint : obl.requires_hint.clone()
       )
     }
   )

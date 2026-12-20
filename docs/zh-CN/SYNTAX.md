@@ -368,6 +368,11 @@ factorial2 :: (fn(n : i32) -> i32)({
 });
 ```
 
+循环的证明子句是循环头部的参数，写在步进之后、循环体之前：
+`while(condition, [step,] [invariant(...),] [decreases(m),] body)`；`for` 循环写作
+`for(source, [invariant(...),] x => body)`。每个子句至多写一次，并按这个顺序书写
+（[形式化验证](./FORMAL_VERIFICATION.md#循环不变式)）。
+
 ### 迭代器与 for 循环
 
 `Iterator` trait 定义了一个值序列。它有一个关联类型 `Item` 和一个 `next` 方法，返回 `Option(Self.Item)`：
