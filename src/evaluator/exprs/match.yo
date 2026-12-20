@@ -1878,15 +1878,20 @@ evaluate_match :: (
       // for a `&mut` view reached through no `&` — while it is live in the
       // arm, so the view cannot outlive or alias a write of its source. A
       // projection that yields a place through it is rooted at the
-      // scrutinee's arguments, as through a reference payload.
-      if(p_view && type_carries_origin(&bind_ty), {
+      // scrutinee's arguments, as through a reference payload. A static view
+      // holds nothing, recorded so: a read of it, or a call it is passed to
+      // bare, borrows no place (never the binding's own slot).
+      if(p_view, {
+        view_carries := type_carries_origin(&bind_ty);
         view_mut := match(&bind_ty, Rc(.Reference(_, vm, _)) => vm.*, _ => false);
-        view_held := origin_held_by(&scrutinee_expr, &env, ctx);
+        view_held := if(view_carries, origin_held_by(&scrutinee_expr, &env, ctx), ArrayList(OriginRootPlace).new());
         match(
           &_added,
           .Some(vw_var) => {
             note_ref_payload_held(vw_var.*.*.id(), &view_held);
-            note_ref_payload_source(vw_var.*.*.id(), &scrutinee_expr);
+            if(view_carries, {
+              note_ref_payload_source(vw_var.*.*.id(), &scrutinee_expr);
+            });
           },
           .None => ()
         );

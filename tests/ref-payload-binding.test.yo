@@ -503,6 +503,10 @@ _view_len_mut :: (fn(xs : &mut [i32]) -> usize)(xs.len());
 test("view payload: a `&str` binding is the left operand of `==`, a condition and a copy", {
   s := String.from("ab");
   assert(match(_view_of(&s), .Some(rest) => (rest == "ab"), .None => false), "rest == \"ab\" as the arm's tail");
+  // A value, as a `&(str, static)` binding is: the right operand of `==`
+  // too (a let-bound or parameter `&str` name is a reference binding there,
+  // E0926; issues/questions/2026-12-20-a-non-static-str-name-is-a-reference-binding-but-an-arm-bound-view-is-a-value.md).
+  assert(match(_view_of(&s), .Some(rest) => ("ab" == rest), .None => false), "\"ab\" == rest");
   n := match(
     _view_of(&s),
     .Some(rest) => {
@@ -533,7 +537,7 @@ test("view payload: `&[T]` and `&mut [T]` bindings are read, passed on and copie
     _view_first(&v.*),
     .Some(xs) => {
       w := xs;
-      (xs.len() + _view_len(xs)) + w.len()
+      xs.len() + _view_len(xs) + w.len()
     },
     .None => usize(0)
   );
@@ -555,7 +559,7 @@ test("view payload: a `&Dyn(Trait)` binding is copied and dispatches", {
     _first(&d.*),
     .Some(r) => {
       w := r;
-      (w.area() + r.area()) + _area(w)
+      w.area() + r.area() + _area(w)
     },
     .None => i32(0)
   );
@@ -595,10 +599,53 @@ test("view payload: an arm reads its view before and after an `await`", {
   io.await(task);
   assert(out.*.with(cur => cur.*) == usize(3), "both views read after the suspension");
 });
+// A view passed bare to a reference parameter passes the reference it holds,
+// as a reference binding does, never its own slot: the call's result may
+// outlive the arm binding (`error_chain`'s walk, `std/error.yo`), and a
+// static view's result borrows nothing.
+_view_next :: (fn(e : &str) -> Option(&str))(.Some(e));
+_view_walk :: (fn(s : &str) -> usize)({
+  mut(cur) := Option(&str).Some(s);
+  mut(n) := usize(0);
+  while(n < usize(4), {
+    match(
+      cur,
+      .Some(link) => {
+        cur = _view_next(link);
+        n = (n + link.len());
+      },
+      .None => {
+        break;
+      }
+    );
+  });
+  n
+});
+_view_walk_static :: (fn(o : Option(&(str, static))) -> usize)({
+  mut(cur) := Option(&str).None;
+  mut(n) := usize(0);
+  while(n < usize(4), {
+    match(
+      o,
+      .Some(link) => {
+        cur = _view_next(link);
+        n = (n + link.len());
+      },
+      .None => {
+        break;
+      }
+    );
+  });
+  n + match(cur, .Some(c) => c.len(), .None => usize(0))
+});
+test("view payload: a view passed on bare holds what it holds, not its slot", {
+  s := String.from("ab");
+  assert(_view_walk(s.as_str()) == usize(4), "a non-static view walked through a loop");
+  assert(_view_walk_static(.Some("ab")) == usize(6), "a static view's result outlives the arm");
+});
 // The view still borrows its source, exactly as the let-bound view
 // `t := s.as_str()` does: a write of `s` while it is live, and a store of
-// it that outlives `s`, are rejected with the let-bound view's diagnostics; a
-// reversed `==` is the let-bound view's E0926.
+// it that outlives `s`, are rejected with the let-bound view's diagnostics.
 comptime_expect_error(
   _view_write_source_live :: (fn() -> unit)({
     mut(s) := String.from("ab");
@@ -629,11 +676,4 @@ comptime_expect_error(
     match(keep, .Some(k) => k.len(), .None => usize(0))
   }),
   "the reference would outlive the storage it points into"
-);
-comptime_expect_error(
-  _view_reversed_eq :: (fn() -> bool)({
-    s := String.from("ab");
-    match(_view_of(&s), .Some(rest) => ("ab" == rest), .None => false)
-  }),
-  "`rest` is a reference (`&str`)"
 );
