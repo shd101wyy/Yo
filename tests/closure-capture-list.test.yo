@@ -224,17 +224,21 @@ test("capture list: a label that names the reference's own root still borrows it
   );
 });
 test("capture list: a `&T` parameter's copy borrows the parameter (R-CAP-2)", {
-  comptime_expect_error(
-    (fn(p : &_ClNamed) -> Impl(Fn() -> usize))({ p }() => p.s.len()),
-    "cannot be returned"
-  );
+  // P4-1: the result is a borrowing closure over the reference parameter;
+  // the caller's argument stays frozen while the result lives (E0911 on a
+  // write), and boxing it into a `Dyn` stays E0909.
+  mut(n) := _ClNamed(s : String.from("abc"));
+  f := (fn(p : &_ClNamed) -> Impl(Fn() -> usize))({ p }() => p.s.len())(&n);
+  assert(f() == usize(3), "the closure reads the caller's String through the parameter");
+  g := (fn(p : &_ClNamed) -> Impl(Fn() -> usize))({ q : p }() => q.s.len())(&n);
+  assert(g() == usize(3), "a renamed reference-copy borrows the parameter too");
+  comptime_expect_error({
+    n = _ClNamed(s : String.from("z"));
+  }, "borrows `n` with `&` and is still live");
+  assert(f() == usize(3), "f still reads n");
   comptime_expect_error(
     (fn(p : &_ClNamed) -> Box(Dyn(Fn() -> usize)))(dyn(Box.new({ p }() => p.s.len()))),
     "second-class"
-  );
-  comptime_expect_error(
-    (fn(p : &_ClNamed) -> Impl(Fn() -> usize))({ q : p }() => q.s.len()),
-    "cannot be returned"
   );
 });
 test("capture list: a `&mut` binding's by-value entry moves the reference into the closure", {
@@ -298,18 +302,22 @@ test("capture list: a match arm cannot be a capture-list closure", {
 // ---------------------------------------------------------------------------
 test("second-class: a borrowing closure cannot escape", {
   w := i32(1);
-  comptime_expect_error(_cl_keep({ &w }() => w.*), "moved into a by-value parameter");
+  // P4-1: a by-value `Impl(Fn)` slot takes a borrowing closure (the call
+  // holds the loan); the root stays readable after the call.
+  assert(_cl_keep({ &w }() => w.*) == i32(1), "a by-value slot takes the borrow");
   comptime_expect_error(_cl_dyn(dyn(Box.new({ &w }() => w.*))), "so it is second-class");
   comptime_expect_error(
     (fn(x : i32) -> Impl(Fn() -> i32))({ &x }() => x.*),
-    "returned"
+    "Cannot return a value holding `x`"
   );
   assert(_cl_keep({ w }() => w) == i32(1), "a by-value capture list escapes");
 });
 test("second-class: escape through a by-value capture", {
   w := i32(1);
   (f : Impl(Fn() -> i32)) = ({ &w }() => w.*);
-  comptime_expect_error(_cl_keep({ f }() => f()), "second-class");
+  // P4-1: a wrapper closure capturing `f` by value carries `f`'s borrow
+  // record, and it too fills a by-value slot (the call holds the loan).
+  assert(_cl_keep({ f }() => f()) == i32(1), "a by-value capture fills the slot");
   assert(_cl_call0({ f }() => f()) == i32(1), "a capturer that does not escape is fine");
 });
 test("second-class: a block tail may not outlive what it borrows", {
@@ -341,11 +349,11 @@ test("second-class: a copy of an `imm`-capturing closure is second-class too", {
     f2 := f;
     assert(f2() == i32(1), "the copy calls");
     assert(f() == i32(1), "the original is still usable: imm captures copy");
-    comptime_expect_error(_cl_keep(f2), "second-class");
+    // P4-1: the copy fills a by-value slot too (the call holds the loan).
+    assert(_cl_keep(f2) == i32(1), "the copy fills a by-value slot");
     comptime_expect_error({
       w = i32(2);
     }, "borrows `w` with `&` and is still live");
-    assert(f2() == i32(1), "the rejected write left w at 1");
     assert(f() == i32(1), "the original still reads 1");
   };
   w = i32(2);
@@ -445,35 +453,35 @@ comptime_expect_error(
     (f : Impl(Fn() -> i32)) = ({ &x }() => x.*);
     return(f);
   }),
-  "cannot be returned"
+  "Cannot return a value holding `x`"
 );
 comptime_expect_error(
   _cl_esc_tuple :: (fn(x : i32) -> Tuple(Impl(Fn() -> i32), i32))({
     (f : Impl(Fn() -> i32)) = ({ &x }() => x.*);
     (f, i32(1))
   }),
-  "cannot be returned"
+  "Cannot return a value holding `x`"
 );
 comptime_expect_error(
   _cl_esc_array :: (fn(x : i32) -> Array(Impl(Fn() -> i32), 1))({
     (f : Impl(Fn() -> i32)) = ({ &x }() => x.*);
     Array(type_of(f), 1)(f)
   }),
-  "cannot be returned"
+  "Cannot return a value holding `x`"
 );
 comptime_expect_error(
   _cl_esc_listed :: (fn(x : i32) -> Impl(Fn() -> i32))({
     (f : Impl(Fn() -> i32)) = ({ &x }() => x.*);
     { f }() => f()
   }),
-  "cannot be returned"
+  "Cannot return a value holding `x`"
 );
 comptime_expect_error(
   _cl_esc_implicit :: (fn(x : i32) -> Impl(Fn() -> i32))({
     (f : Impl(Fn() -> i32)) = ({ &x }() => x.*);
     () => f()
   }),
-  "cannot be returned"
+  "Cannot return a value holding `x`"
 );
 comptime_expect_error(
   _cl_esc_dyn :: (fn(x : i32) -> Box(Dyn(Fn() -> i32)))({
@@ -496,20 +504,25 @@ test("escape: a named type over `type_of(f)`: a field, `Option`, `Rc`, an outer 
   assert(f() == i32(1), "f itself stays usable");
 });
 test("escape: a by-value parameter, plain or generic, and a tuple or array argument", {
+  // P4-1: a borrowing closure fills each by-value closure-loan slot (the
+  // call holds the loan, and the root stays readable after it).
   w := i32(1);
   (f : Impl(Fn() -> i32)) = ({ &w }() => w.*);
-  comptime_expect_error(_cl_byv(f), "cannot be moved into a by-value");
-  comptime_expect_error(_cl_own(f), "cannot be moved into a by-value");
-  comptime_expect_error(_cl_own((f, i32(1))), "cannot be moved into a by-value");
-  pair := (f, i32(1));
+  assert(_cl_byv(f) == i32(1), "a by-value `Impl(Fn)` slot takes it");
+  (g : Impl(Fn() -> i32)) = ({ &w }() => w.*);
+  _cl_own(g);
+  (h : Impl(Fn() -> i32)) = ({ &w }() => w.*);
+  _cl_own((h, i32(1)));
+  (k : Impl(Fn() -> i32)) = ({ &w }() => w.*);
+  pair := (k, i32(1));
   assert(pair.0() == i32(1), "a tuple holding f is a legal local");
-  comptime_expect_error(_cl_own(pair), "cannot be moved into a by-value");
-  comptime_expect_error(_cl_own(Array(type_of(f), 1)(f)), "cannot be moved into a by-value");
+  _cl_own(pair);
+  (m : Impl(Fn() -> i32)) = ({ &w }() => w.*);
+  _cl_own(Array(type_of(m), 1)(m));
   {
     // Own state (not a `&mut` capture) makes the closure `FnMut` without
-    // borrowing anything, so the slot check (E0913) fires here, before the
-    // second-class move the shared-capturing `f` cases above pin: a
-    // borrowing `FnMut` reaches the second-class check first.
+    // borrowing anything, so the slot check (E0913) fires before the
+    // closure-loan rule: a borrowing `FnMut` is `is an \`FnMut(...)\` closure`.
     (mut(t) : Impl(FnMut() -> i32)) = ({ n : i32(0) }() => {
       n = (n + i32(1));
       n
@@ -520,7 +533,9 @@ test("escape: a by-value parameter, plain or generic, and a tuple or array argum
 test("escape: an implicit capture by an escaping closure", {
   w := i32(1);
   (f : Impl(Fn() -> i32)) = ({ &w }() => w.*);
-  comptime_expect_error(_cl_keep(() => f()), "second-class");
+  // P4-1: a wrapper closure that implicitly captures `f` carries `f`'s
+  // borrow record and fills a by-value slot.
+  assert(_cl_keep(() => f()) == i32(1), "an implicit capturer fills the slot");
   assert(_cl_call0(() => f()) == i32(1), "a non-escaping implicit capturer is fine");
   s := String.from("ab");
   y := &s;
@@ -555,12 +570,16 @@ test("escape: every route into a `Dyn` keeps the value second-class", {
   assert(outer() == i32(0), "outer keeps its first closure");
 });
 test("escape: a callee cannot pass on, return or capture its `imm(f)` argument", {
+  // P4-1: `_cl_fwd_sink` and `_cl_fwd_capture` take the closure by value at
+  // their own by-value slot (the call holds the loan), so both accept.
   w := i32(1);
-  comptime_expect_error(_cl_fwd_sink({ &w }() => w.*), "second-class");
-  comptime_expect_error(_cl_ret_imm({ &w }() => w.*), "cannot be returned");
-  comptime_expect_error(_cl_fwd_capture({ &w }() => w.*), "second-class");
+  assert(_cl_fwd_sink({ &w }() => w.*) == i32(1), "a forwarded `imm(f)` fills a slot");
+  // Returning the lent closure `f.*` yields a temporary rooted at the
+  // caller's temporary closure: E0911 at the binding.
+  comptime_expect_error(_cl_ret_imm({ &w }() => w.*), "a temporary that ends with this statement");
+  assert(_cl_fwd_capture({ &w }() => w.*) == i32(1), "a captured `imm(f)` fills a slot");
   (f : Impl(Fn() -> i32)) = ({ &w }() => w.*);
-  comptime_expect_error(_cl_id(&f), "cannot be returned");
+  assert(_cl_id(&f)() == i32(1), "an identity call keeps the closure callable");
   assert(_cl_call0({ &w }() => w.*) == i32(1), "lending it to a call is fine");
 });
 test("escape: an `io.async` body and a thread body", {
