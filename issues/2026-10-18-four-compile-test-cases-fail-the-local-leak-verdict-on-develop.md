@@ -204,3 +204,9 @@ Three cases fail on the leak verdict and nothing else:
 - "a compile splices only its own spill, by its byte count, and removes dead compiles' spills"
 
 The two ASan-probe cases now pass. Log: `~/Workspace/Yo-wt/v86-e5-logs/e5a-r3/tests_internal_compile.test.yo.log` (agent-box-local).
+
+## 2026-12-20: `types_guards.test.yo`'s UnsafeCell case (Linux x86_64, WSL2)
+
+`tests/internal/types-guards.test.yo`'s "UnsafeCell predicates see the stamped instantiation (the stamp and the predicate are two files)" fails the same way locally: `Memory leak detected:`, the file's other 41 cases pass, and with `YO_TEST_LEAK_VERDICT=0` all 42 pass. The case joined with the `UnsafeCell` change: it writes a fixture, preloads the real prelude in process (`mm_preload_prelude`) and evaluates the predicates over that module. Develop's own stage 1 — run 50528759392's `yo-stage1` (`4c83cdf097a705ae`), on develop `0b66f83e59` — passes the file's 41 cases under the same verdict (2026-12-20 08:52), so the verdict is this case's.
+
+A symbolized run of that one case (2026-12-20, the change's integration stage 1 `a1925851faee`, `YO_KEEP_BATCH=1`, `ASAN_SYMBOLIZER_PATH` at the nix `llvm-symbolizer`): `SUMMARY: AddressSanitizer: 128 byte(s) leaked in 4 allocation(s)` — two direct blocks of two 64-byte objects, each grown by `ArrayList.push` under the evaluator's expression dispatch (the frames above it are the `(expr, env, ctx)` chain, recursive). That is the class traced above: buffers an in-process compile leaves alive. Whether the 128 bytes grow per in-process run was not measured. Log: `~/Workspace/Yo-wt/coord-logs/v91/igates/leaktrace-u0-types-guards.log` (agent-box-local).

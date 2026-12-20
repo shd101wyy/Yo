@@ -6277,7 +6277,7 @@ check_tuple_element_lends :: (fn(elements : &ArrayList(AstExpr), env : &Environm
 /// overlap a place below the same reference cell another argument lends.
 /// The two places root at the same `ref` cell — the root binding itself, or
 /// a field of it that is the cell — and their paths below it overlap
-/// (`cell_rooted_places_overlap`), so `o.xs.extend_cloned(&o.xs)` and
+/// (`cell_rooted_places_overlap`), so `o.xs.extend_from_slice(&o.xs.*)` and
 /// `f(&mut o.a, &o.a.b)` are E0910, while `f(&mut o.a, &o.b)` (disjoint
 /// paths below the cell) and two `&` lends of one place (no exclusive side)
 /// pass. A `&` argument of a non-projection parameter is a bitwise copy of
@@ -16547,7 +16547,8 @@ Fix: wrap the call:
           if(p_view, {
             bind_ty = Rc.clone(fv_param_types(pi));
           });
-          var_opt := bind_parameter(&fresh_env, &pname, &bind_ty, &bind_val, is_ct, p_is_ref, p_is_own || p_view, synthetic_token(&pname, &env.module_path().*), !p_view && match(&callee_info_opt, .Some(ci) => fn_param_is_ptr_borrow(&ci.ty(), pi), .None => false));
+          p_shared_borrow := (!p_view && match(fv_param_types.get(pi), .Some(s) => (t_slot_is_borrow(&s) && !t_slot_is_mut_ref(&s)), .None => false));
+          var_opt := bind_parameter(&fresh_env, &pname, &bind_ty, &bind_val, is_ct, p_is_ref, p_is_own || p_view, synthetic_token(&pname, &env.module_path().*), !p_view && match(&callee_info_opt, .Some(ci) => fn_param_is_ptr_borrow(&ci.ty(), pi), .None => false), p_shared_borrow);
           match(
             var_opt,
             .Some(v) => {
