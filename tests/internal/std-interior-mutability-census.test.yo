@@ -1,0 +1,2705 @@
+//! THE STD INTERIOR-MUTABILITY CENSUS GATE (K1-census; its design, the
+//! corrections below and the residuals are recorded in
+//! `issues/fixed/2026-12-18-the-std-interior-mutability-census-gate-is-not-implemented.md`):
+//! every std nominal with a `&Self`-receiver method that writes `self` must
+//! satisfy `type_holds_unsafe_cell(&N, false) || !nominal_may_carry_origin(&N)`
+//! — it holds the interior-mutability primitive (decision `unsafe-cell`), or
+//! it can carry no origin at any instantiation. `_violates` below is the one
+//! place the rule is spelled.
+//!
+//! The judged set is derived from std itself, not from a name list:
+//! - The loader walks `std_path` (std/fs/dir `read_dir`) and loads every
+//!   `*.yo` that is not `*.test.yo` with `mm_load_file` after
+//!   `mm_preload_prelude`.
+//! - CONCRETE nominals: each `type_trait_methods_snapshot` site under
+//!   `std_path` (the prelude's owner key included) whose first parameter is
+//!   `self`, a shared borrow, of a pointee `N` with NO type arguments (a
+//!   pointee WITH type arguments is a specialization, judged by its pattern
+//!   below), and whose body is a `.FuncVal`.
+//! - GENERIC nominals: each member of a `generic_impls_snapshot` site under
+//!   `std_path` whose receiver pattern names a nominal, whose first
+//!   parameter is `self`, a shared borrow, with a `.FuncVal` value.
+//! Each judged site's OWN body is judged by the reader certificate.
+//!
+//! THE READER CERTIFICATE: a method is a writer of `self` unless its body is
+//! certified writer-free. Pass 1 fixes the body's ROOTED names to a fixpoint
+//! (the first parameter and every name bound from a rooted value); pass 2
+//! looks for a WRITE FORM anywhere in the tree — W1 an assignment of a place
+//! that writes `self`, W2 a `&mut` of such a place, W3 a call that writes
+//! `self`: `__yo_ptr_write` through a self-derived pointer, a method call on
+//! `self`'s storage whose name is not CERTIFIED, or a plain call handing a
+//! rooted value to a head that is not a reviewed read-only or runtime-header
+//! builtin, a constructor, the compiler's own form, a cast, one of the
+//! member's other parameters or a reviewed local helper. A method name is
+//! certified when every std body of its tier is writer-free, or declared on
+//! a nominal the rule passes, or a reviewed over-flag; certified by the
+//! greatest fixpoint, the cell-covered names pinned.
+//!
+//! CORRECTIONS of the predicate to the rule's letter ("a `&Self`-receiver
+//! method that writes `self`") or of the certificate to its own
+//! specification; none changes the rule:
+//! - W-1: the walk reads the prelude's `Rc`/`Arc` as counted handles by name
+//!   (`is_counted_handle_value_type`), as the checker's wall does.
+//! - The target test: W1/W2 judge the PLACE written, W3 a method's receiver
+//!   alone, `__yo_ptr_write` its target pointer only; a write of a local is
+//!   not a write of `self`, and a `&mut` node is judged by W2 alone.
+//! - S-1: a binder's name side is read through `mut(…)` and `name : Type`,
+//!   and a destructuring binder roots every name it binds.
+//! - S-2: a static-spelled call (`Self._m(self)`) is a method call on its
+//!   first argument.
+//! - S-3: a body is rooted at its member's first parameter, and only a
+//!   member whose first parameter is `self` is a judged site.
+//! - S-4: a certified name does not exempt a call through a rooted pointer
+//!   when some std member of that name takes `&mut` first.
+//! - J-1: a generic site is judged by its own body, never by its name.
+//! - J-2: a name's bodies are its first non-empty tier: generic shared-borrow
+//!   members, else generic by-value `self` members, else concrete
+//!   shared-borrow members.
+//! - P-1: `.Some(x)` is a constructor head. P-2: `X(T, …)(…)` is one. P-3:
+//!   `(*void)(x)` and `(?*T)(x)` are casts. P-4: the scalar type names are
+//!   read-only heads. P-5: `..`, `..=`, `<<`, `>>`, `<:` are read-only and
+//!   `:`, `->` are forms. P-6: a call of a rooted head, of a field label or
+//!   of an undeclared member name is an index read. P-7: a call of the
+//!   member's other parameters is exempt. P-8: the three reviewed head lists
+//!   (read-only, form, runtime-header).
+//! - V-1: reviewed local helpers (`_census_local_helpers`). V-2: reviewed
+//!   over-flags (`_census_over_flags`, shrink-only; an entry reviews the
+//!   whole body and also certifies its name).
+//! - J-3: a fourth tier, the by-value members fitting no earlier tier,
+//!   rooted at every parameter; a `&mut`-first member never certifies a name.
+//! - J-4: the certified names are the GREATEST fixpoint: a cycle with no
+//!   write form in any of its bodies writes nothing.
+//! - J-5: a body declared on a nominal the rule passes (first parameter
+//!   `self`, a nominal receiver, not tier 4) is RULE-COVERED: its writes are
+//!   that nominal's, which the gate judges at that nominal.
+//! - C-1: the writer controls are judged by a STRICT certificate with no
+//!   coverage, so each one's chain bottoms out at an intrinsic write form.
+//!
+//! A nominal the gate names is a FINDING, never a test bug: the rule is never
+//! edited to quiet a finding. An entry in `_expected` below is a real finding
+//! left in the tree with an open issue; it is deleted, never edited to fit,
+//! by the PR that fixes it.
+//!
+//! RESIDUALS — what this gate does not see, each with its count at this head,
+//! why it is sound today, and the step that closes it:
+//! - PER NOMINAL, NOT PER FIELD. The first disjunct passes a nominal that
+//!   holds the primitive anywhere, though a `&Self` method may write a field
+//!   beside it (`Mutex(T)._raw_lock` writes the `_LockCore`; the sync queue's
+//!   `_head` sits beside its `Mutex`). A method declared on a nominal the
+//!   rule passes is trusted the same way where another body calls it, and so
+//!   is a cell-covered method name. Sound: K1 makes every origin under the
+//!   primitive invariant and these fields hold none. Closes: a per-field
+//!   rule, not planned.
+//! - A COUNTED HANDLE'S PAYLOAD (7 nominals: the sync and async `Channel`,
+//!   `Sender`, `Receiver`, and `Thread`). A type parameter stored only behind
+//!   `Rc` or `Arc` is judged origin-free: the checker rejects every
+//!   origin-carrying payload there (E0909, `where(V <: Escapable)`). A method
+//!   that only calls one of theirs is judged with them. Closes: origin
+//!   propagation through counted cells (REFERENCES_AND_ORIGINS, backlog);
+//!   that change must make the walk's handle arm answer true, and these
+//!   nominals and their callers are then named.
+//! - RUNTIME-HEADER WRITES (7 heads; `Weak`/`ArcWeak` `upgrade` and `clone`,
+//!   `JoinHandle`/`ScopedJoinHandle` `abort`). A listed extern writes a count
+//!   or a task-state word in a header the runtime owns. Sound: the header
+//!   holds no reference and no `T`. Closes: never by a plan step; a new head
+//!   needs a ruling.
+//! - THE READ-ONLY HEADS. A builtin or extern listed as read-only is trusted
+//!   with its definition cited. A listed head that writes through its
+//!   argument is a hole this test cannot see.
+//! - SAME-NAMED METHODS. A call of `m` is judged by the std methods named
+//!   `m`: a method of a non-std type is not consulted; a by-value or a
+//!   concrete std method is consulted only when no generic `&`-receiver one
+//!   has the name, and a static function (`new_with_keys`) only when no
+//!   method has it; a `&mut`-receiver method never certifies a name; and a
+//!   method that only calls its own name on a component (`Sender(T).send`) is
+//!   not named, the write being judged at the component's nominal. Closes:
+//!   typed bodies.
+//! - A SELF-DERIVED VALUE AS A NON-RECEIVER ARGUMENT of a method on another
+//!   value, or of a function reached through a module or type name, is not
+//!   judged (`registry.enter(self.ticket, …)`; `ArrayList._buf_free` and
+//!   `Deque._free_buf` free a pointer their caller hands them). Sound: those
+//!   two and the three heap allocators' registry calls were read at this
+//!   head, and none stores through the argument. Closes: typed bodies.
+//! - A REFERENCE THROUGH AN ERASED POINTER. Storage typed `*void` holds no
+//!   type parameter and no reference; a store of a reference through it is
+//!   invisible to the walk.
+//! - NO TYPES IN A GENERIC BODY. A generic method is judged on its unevaluated
+//!   AST, so a name bound from an expression that mentions `self` is treated
+//!   as an alias of `self`. Two reviewed lists hold what that over-reads:
+//!   4 module helpers that store nothing (`_census_local_helpers`) and 1
+//!   method that writes only a block it allocated (`_census_over_flags`,
+//!   shrink-only). Nothing is the reverse. Closes: typed bodies.
+//! - A CONCRETE IMPL ON AN INSTANCE OF A GENERIC NOMINAL is skipped: an
+//!   instance is judged by its pattern.
+//! - A FREE `fn` TAKING `&T` is in no registry. It is seen only at a std
+//!   method that hands it a self-derived value, never at another caller.
+//! - NOT METHODS. A function stored in a field or passed as a handler, and a
+//!   compiler-synthesized `Drop`, are in neither registry; a call of a field
+//!   is read as an index read.
+//! - BOUNDS ARE NOT READ. `where(T <: Send)` is judged as if `T` could carry
+//!   an origin: over-approximation, never a hole.
+//! - AN ORIGIN-FREE NOMINAL IS NOT ASKED FOR THE PRIMITIVE. The second
+//!   disjunct passes a cell-free writer on a nominal that can carry no
+//!   origin (std's atomics write a boxed C atomic), and a method that only
+//!   calls such a writer on a component is not named either: the gate guards
+//!   origins, not the primitive's letter. 18 writer controls, judged with no
+//!   body covered, pin the std cells, the channel and the three nominals
+//!   fixed with this gate.
+
+pragma(Pragma.AllowUnsafe);
+
+{ assert } :: import("std/assert");
+{ println, eprintln } :: import("std/fmt");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashSet } :: import("std/collections/hash-set");
+{ HashMap } :: import("std/collections/hash-map");
+{ Path } :: import("std/path");
+{ read_dir, FileType } :: import("std/fs/dir");
+{ TypeValue, TypeValueNode, shared_list, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee, fn_param_slots } :: import("../../src/types/definitions.yo");
+{ type_to_string, type_display_name } :: import("../../src/types/string.yo");
+{ t_some_t, t_ptr, t_usize } :: import("../../src/types/creators.yo");
+{ nominal_may_carry_origin, type_holds_unsafe_cell } :: import("../../src/types/utils.yo");
+{ try_exists } :: import("std/fs/file");
+{ type_trait_methods_snapshot, TraitMethodSite } :: import("../../src/evaluator/values/type-trait-methods.yo");
+{ generic_impls_snapshot, GenericImplSite } :: import("../../src/evaluator/values/impl.yo");
+{ mm_load_file, mm_preload_prelude, resolve_std_path, _take_load_error } :: import("../../src/module-manager.yo");
+{ AstExpr, AstExprNode, BF_DOT, BF_ADDRESS_OF, BF_ADDR_OF, BF_SIZE_OF, BF_ALIGN_OF, BF_SIZE_OF_VAL, BF_ALIGN_OF_VAL, BF_TYPE_OF, BF_TYPE_ID, BF_SLICE_LEN, BF_SLICE_PTR, BF_YO_AS, BF_YO_ARRAY_INDEX, BF_YO_MAYBE_UNINIT_ASSUME_INIT, BF_YO_MAYBE_UNINIT_AS_PTR, BF_UNSAFE, BF_CONSUME, BF_YO_STR_LEN, BF_YO_STR_PTR, BF_YO_STR_BYTE, BF_YO_STR_FROM_RAW_PARTS, BF_YO_PTR_ADD, BF_YO_PTR_SUB, BF_YO_PTR_DIFF, BF_YO_PTR_EQ, BF_YO_PTR_NEQ, BF_YO_PTR_LT, BF_YO_PTR_LTE, BF_YO_PTR_GT, BF_YO_PTR_GTE, BF_PANIC, BF_YO_NOOP, BF_YO_RETURN_SELF, BF_DOWNCAST, BF_UPCAST, BF_YO_INCR_RC, BF_YO_RC_FORGET_PAYLOAD, BF_YO_CAPTURE_FIELD, BK_ASSIGN, BK_BORROW_MUT, BK_INIT_ASSIGN, BK_MATCH, BK_FOR, BK_ANON_STRUCT, BK_RETURN, BK_BEGIN, BK_COND, BK_WHILE, BF_SLICE_FROM_RAW_PARTS, BF_GEN, BF_YIELD, BK_COLON, BK_IMPLEMENTS, BK_IMM, BK_TUPLE, BF_YO_OP_EQ, BF_YO_OP_NEQ, BF_YO_OP_LT, BF_YO_OP_LTE, BF_YO_OP_GT, BF_YO_OP_GTE, BF_UNSIZE, BF_YO_ARE_TYPES_EQUAL, BF_TRY, BK_CONST } :: import("../../src/expr.yo");
+{ TokenKind, Token, TokenData, empty_token_text } :: import("../../src/token.yo");
+
+/// The two AST shape predicates the certificate needs, spelled here (no
+/// src/ module exports them): `e` is an `Atom`; `e` is a `FnCall` whose head
+/// atom's text is `head` with `n` arguments (`.None` = any).
+_census_is_atom :: (fn(e : &AstExpr) -> bool)(
+  match(e, Rc(.Atom(_, _)) => true, _ => false)
+);
+_census_is_call :: (fn(e : &AstExpr, head : &(str, static), n : Option(usize)) -> bool)(
+  match(
+    e,
+    Rc(.Atom(_, _)) => false,
+    Rc(.FnCall(_, func_box, Rc(cargs), _, _)) => {
+      head_matches := match(
+        func_box,
+        Rc(.Atom(_, htok)) => (htok.*.*.value.* == head),
+        Rc(.FnCall(_, _, _, _, _)) => false
+      );
+      if(!head_matches, {
+        return(false);
+      });
+      match(n, .None => true, .Some(k) => (cargs.len() == k))
+    }
+  )
+);
+
+// ===========================================================================
+// THE READER CERTIFICATE (see the header).
+// ===========================================================================
+
+/// THE RULE (see the header), spelled here ONCE: a std
+/// nominal `N` with a potential-writer `&Self` method passes only when it
+/// holds the primitive (`type_holds_unsafe_cell`, decision `unsafe-cell`)
+/// or carries no origin. Every judging site below calls this and nothing
+/// else; the residuals at the top of this file state what it cannot see.
+_violates :: (fn(n : &TypeValue) -> bool)(
+  !(type_holds_unsafe_cell(n, false) || !nominal_may_carry_origin(n))
+);
+
+/// Is `text` in `rooted`?
+_census_is_rooted :: (fn(text : &String, rooted : &ArrayList(String)) -> bool)(
+  rooted.contains(text)
+);
+
+/// THE COMPILER'S OWN FORMS (W3 exempts them; the walk still recurses into
+/// every one, so a write form inside them condemns the body): the binding
+/// `:=` (pass 1's) and the assignment `=` (W1's own head), the binder arm
+/// `=>` of `cond`/`match`/`for` (parser.yo binds with it like `:=`),
+/// `return` (hands the value to the caller, writes nothing),
+/// `begin`/`cond`/`match`/`while`/`for` (control forms; scrutinee, arms,
+/// head and body are walked), `unsafe`/`consume` (expr.yo BF_UNSAFE /
+/// BF_CONSUME), and the group `_` (BK_ANON_STRUCT: a record value or a
+/// closure literal — its captures and body are walked), the type
+/// ascription `:` (expr.yo BK_COLON) and the arrow `->` of a type (P-5), and
+/// `gen`/`yield` (expr.yo BF_GEN/BF_YIELD: a generator literal and its
+/// suspension, P-8), `try` (expr.yo BF_TRY: a binding and a `match` whose
+/// failure arm is a `return`) and the `::` binding (expr.yo BK_CONST, read
+/// by pass 1 as `:=` is; both added by the addendum, A1.6). No user call can
+/// have one of these heads: each is a keyword form the parser mints.
+_census_is_form_head :: (fn(head : &String) -> bool)(
+  (head.* == BK_INIT_ASSIGN) || (head.* == BK_ASSIGN) || (head.* == "=>") ||
+    (head.* == BK_RETURN) || (head.* == BK_BEGIN) || (head.* == BK_COND) ||
+      (head.* == BK_MATCH) || (head.* == BK_WHILE) || (head.* == BK_FOR) ||
+        (head.* == BF_UNSAFE) || (head.* == BF_CONSUME) || (head.* == BK_ANON_STRUCT) ||
+          (head.* == BK_COLON) || (head.* == "->") || (head.* == BF_GEN) || (head.* == BF_YIELD) ||
+            (head.* == BF_TRY) || (head.* == BK_CONST)
+);
+
+/// The member's SELF NAME (S-3 in the header): pass 1 seeds the
+/// rooted list with the member's first parameter, so element 0 is it.
+_census_seed :: (fn(rooted : &ArrayList(String)) -> String)(
+  match(rooted.get(usize(0)).cloned(), .Some(sn) => sn, .None => String.from("self"))
+);
+
+/// Does the subtree mention a rooted name?
+_census_mentions :: (fn(e : &AstExpr, rooted : &ArrayList(String)) -> bool)(
+  match(
+    e,
+    Rc(.Atom(_, cme_tok)) => _census_is_rooted(&cme_tok.*.*.value.*, rooted),
+    Rc(.FnCall(_, func, Rc(args), _, _)) => cond(
+      _census_mentions(func, rooted) => true,
+      true => {
+        (mut(found) : bool) = false;
+        (mut(i) : usize) = usize(0);
+        while(!found && (i < args.len()), {
+          match(
+            args.get(i).cloned(),
+            .Some(a) => if(_census_mentions(&a, rooted), {
+              found = true;
+            }),
+            .None => ()
+          );
+          i = (i + usize(1));
+        });
+        found
+      }
+    )
+  )
+);
+
+/// PREDICATE CORRECTION helpers (the target test in the header): the
+/// letter of the rule is "a `&Self`-receiver method that writes `self`". A
+/// write whose TARGET is a LOCAL — a `MaybeUninit` under
+/// construction in a `clone` body, an alias of a local in Box's internals,
+/// an iterator cursor of a local iterator being built — does not write
+/// `self`. W1's old clause 2 (a non-atom target that mentions a rooted name,
+/// or a rooted right side) and W3's any-argument test over-flagged exactly
+/// those; the tests below replace them. This is a correction of the
+/// certificate to match the letter, not a quieted finding: every removed
+/// row's target names no `self` and dereferences no rooted pointer.
+
+/// Does the subtree contain an atom with exactly this text?
+_census_contains_atom_named :: (fn(e : &AstExpr, name : &String) -> bool)(
+  match(
+    e,
+    Rc(.Atom(_, ca_tok)) => (ca_tok.*.*.value.* == name.*),
+    Rc(.FnCall(_, func, Rc(args), _, _)) => cond(
+      _census_contains_atom_named(func, name) => true,
+      true => {
+        (mut(found) : bool) = false;
+        (mut(i) : usize) = usize(0);
+        while(!found && (i < args.len()), {
+          match(
+            args.get(i).cloned(),
+            .Some(a) => if(_census_contains_atom_named(&a, name), {
+              found = true;
+            }),
+            .None => ()
+          );
+          i = (i + usize(1));
+        });
+        found
+      }
+    )
+  )
+);
+
+/// Does the subtree take an address (`&x` / `addr_of(x)`)? A target built
+/// through an address-take writes the TAKEN place's bytes (a local), never
+/// a place reached through `self` unless the taken place itself names it.
+_census_contains_addr_of :: (fn(e : &AstExpr) -> bool)(
+  match(
+    e,
+    Rc(.Atom(_, _)) => false,
+    Rc(.FnCall(_, func, Rc(args), _, _)) => cond(
+      _census_is_call(e, BF_ADDRESS_OF, Option(usize).Some(usize(1))) => true,
+      _census_is_call(e, BF_ADDR_OF, Option(usize).Some(usize(1))) => true,
+      _census_contains_addr_of(func) => true,
+      true => {
+        (mut(found) : bool) = false;
+        (mut(i) : usize) = usize(0);
+        while(!found && (i < args.len()), {
+          match(
+            args.get(i).cloned(),
+            .Some(a) => if(_census_contains_addr_of(&a), {
+              found = true;
+            }),
+            .None => ()
+          );
+          i = (i + usize(1));
+        });
+        found
+      }
+    )
+  )
+);
+
+/// Does the subtree dereference (`x.*`, spelled as a dot-call whose field
+/// atom is `*`) a ROOTED pointer that no `addr_of`-take re-addresses? A
+/// rooted local pointer aliases `self`'s storage — writing through it
+/// writes `self`; `unsafe.cast(addr_of(p), …).*` re-addresses a local, so
+/// its deref is not a write of `self`. (Whether the target names `self` is
+/// `_census_place_writes_self`'s first question, over the whole tree.)
+_census_derefs_rooted :: (fn(e : &AstExpr, rooted : &ArrayList(String)) -> bool)(
+  match(
+    e,
+    Rc(.Atom(_, _)) => false,
+    Rc(.FnCall(_, func, Rc(args), _, _)) => {
+      deref_here := cond(
+        _census_is_call(e, BF_DOT, Option(usize).Some(usize(2))) => match(
+          args.get(usize(1)).cloned(),
+          .Some(field) => match(
+            field,
+            Rc(.Atom(_, ft)) => (ft.*.value.* == "*"),
+            _ => false
+          ),
+          _ => false
+        ),
+        true => false
+      );
+      cond(
+        deref_here => match(
+          args.get(usize(0)).cloned(),
+          .Some(op) => cond(
+            _census_mentions(&op, rooted) => !_census_contains_addr_of(&op),
+            true => _census_derefs_rooted(&op, rooted)
+          ),
+          .None => false
+        ),
+        true => {
+          (mut(found) : bool) = _census_derefs_rooted(func, rooted);
+          (mut(i) : usize) = usize(0);
+          while(!found && (i < args.len()), {
+            match(
+              args.get(i).cloned(),
+              .Some(a) => if(_census_derefs_rooted(&a, rooted), {
+                found = true;
+              }),
+              .None => ()
+            );
+            i = (i + usize(1));
+          });
+          found
+        }
+      )
+    }
+  )
+);
+
+/// Does the receiver chain reach `self` through PROJECTIONS only (the
+/// spine of `.` field nodes and `.*` derefs)? `self._buf.push(...)` — the
+/// receiver is a projection of `self` — writes `self`'s storage;
+/// `self.iter().map(...)` — the `self` value passes through a method
+/// RESULT, a fresh value — does not; `self(i)` is an index CALL, judged by
+/// W1/W2's lvalue test instead. This is W3's receiver test.
+_census_reaches_self :: (fn(e : &AstExpr, self_name : &String) -> bool)(
+  match(
+    e,
+    Rc(.Atom(_, rs_tok)) => (rs_tok.*.*.value.* == self_name.*),
+    Rc(.FnCall(_, func, Rc(args), _, _)) => cond(
+      _census_is_call(e, BF_DOT, Option(usize).Some(usize(2))) => match(
+        args.get(usize(0)).cloned(),
+        .Some(op) => _census_reaches_self(&op, self_name),
+        .None => false
+      ),
+      true => false
+    )
+  )
+);
+
+/// W1/W2's target test after the correction: the place writes `self` when
+/// it names `self` anywhere in its chain (lvalue chains name self only
+/// where they reach self's storage), or dereferences a rooted pointer no
+/// addr_of-take re-addresses. A bare local (`cursor = …`) and an
+/// addr_of-of-local chain write the LOCAL: pass 1 roots them, and W2/W3
+/// guard the hand-offs.
+_census_place_writes_self :: (fn(target : &AstExpr, rooted : &ArrayList(String)) -> bool)(
+  cond(
+    _census_contains_atom_named(target, &_census_seed(rooted)) => true,
+    _census_derefs_rooted(target, rooted) => true,
+    true => false
+  )
+);
+
+/// W3-method's receiver test after the correction: a method call writes
+/// its receiver and nothing else, so the receiver must BE self's storage —
+/// a projection chain from `self`, or a deref of a rooted alias of it.
+_census_receiver_writes_self :: (fn(recv : &AstExpr, rooted : &ArrayList(String)) -> bool)(
+  cond(
+    _census_reaches_self(recv, &_census_seed(rooted)) => true,
+    _census_derefs_rooted(recv, rooted) => true,
+    true => false
+  )
+);
+
+/// W3's target test for `__yo_ptr_write` after the correction: the builtin
+/// writes THROUGH its first argument (the pointer value), so the write is
+/// `self`'s exactly when that argument mentions a rooted name or `self`
+/// with no addr_of-take in between (`p.add(i)` of a local `MaybeUninit`'s
+/// pointer does not; `p` bound from `self._ptr()` does). Its second
+/// argument is moved in, not written through.
+_census_ptr_target_writes_self :: (fn(target : &AstExpr, rooted : &ArrayList(String)) -> bool)(
+  cond(
+    _census_contains_addr_of(target) => false,
+    _census_mentions(target, rooted) => true,
+    _census_contains_atom_named(target, &_census_seed(rooted)) => true,
+    true => false
+  )
+);
+
+/// Every lowercase-LETTER-initial identifier atom in the subtree: the
+/// over-approximate BINDERS of a rooted pattern (an upper-case head is a
+/// type or a variant name, a symbol head is an operator, `_` alone is the
+/// group form — none binds). A guard's locals are collected too: an
+/// over-approximation, the safe direction (over-rooting only over-flags).
+_census_collect_binders :: (fn(e : &AstExpr, out : &mut ArrayList(String)) -> unit)({
+  match(
+    e,
+    Rc(.Atom(_, ccb_tok)) => {
+      text := ccb_tok.*.*.value.*.clone();
+      if(text.len() > usize(0), {
+        first := text.substring(usize(0), usize(1));
+        if(first != first.to_uppercase(), {
+          out.push(text);
+        });
+      });
+    },
+    Rc(.FnCall(_, func, Rc(args), _, _)) => {
+      _census_collect_binders(func, out);
+      (mut(i) : usize) = usize(0);
+      while(i < args.len(), {
+        match(args.get(i).cloned(), .Some(a) => _census_collect_binders(&a, out), .None => ());
+        i = (i + usize(1));
+      });
+    }
+  )
+});
+
+/// The names a PATTERN side binds: the pattern of a `x => body` arrow or a
+/// match arm — the arrow's first argument, not its body.
+_census_pattern_binders :: (fn(arm : &AstExpr, out : &mut ArrayList(String)) -> unit)({
+  cond(
+    _census_is_call(arm, "=>", Option(usize).Some(usize(2))) => match(
+      arm,
+      Rc(.FnCall(_, _, Rc(eargs), _, _)) => match(eargs.get(usize(0)).cloned(), .Some(pat) => _census_collect_binders(&pat, out), .None => ()),
+      _ => ()
+    ),
+    true => _census_collect_binders(arm, out)
+  )
+});
+
+/// Is this left side a BINDER form rather than a place: `mut(p)` or
+/// `p : T` (expr.yo BK_COLON)? W1 never judges one as a place (S-1).
+_census_is_binder_form :: (fn(lhs : &AstExpr) -> bool)(
+  _census_is_call(lhs, "mut", Option(usize).Some(usize(1))) || _census_is_call(lhs, BK_COLON, Option(usize).Some(usize(2)))
+);
+
+/// S-1 in the header: the names a left side BINDS, pushed to
+/// `out`; false when the left side is a place (`self._x = v`, `p.* = v`).
+/// The name side is read through `mut(…)` and through `name : Type` (the
+/// type side is not read); under `:=` any other left side is a
+/// destructuring binder and roots every name it binds.
+_census_binder_names :: (fn(lhs : &AstExpr, is_binding : bool, out : &mut ArrayList(String)) -> bool)(
+  cond(
+    _census_is_atom(lhs) => {
+      match(lhs, Rc(.Atom(_, bn_tok)) => out.push(bn_tok.*.*.value.*.clone()), _ => ());
+      true
+    },
+    _census_is_binder_form(lhs) => match(
+      lhs,
+      Rc(.FnCall(_, _, Rc(bargs), _, _)) => match(bargs.get(usize(0)).cloned(), .Some(nm) => _census_binder_names(&nm, true, out), .None => false),
+      _ => false
+    ),
+    is_binding => {
+      _census_collect_binders(lhs, out);
+      true
+    },
+    true => false
+  )
+);
+
+/// One application of pass 1's rules over the subtree, recursing
+/// everywhere; the caller repeats it to a fixpoint:
+/// - a binding `x := e` or a reassignment `x = e` whose `e` mentions a
+///   rooted name adds every name the left side binds (S-1:
+///   `_census_binder_names` reads `mut(p)`, `p : T` and a destructuring
+///   binder; a place on the left binds nothing);
+/// - a `match` whose scrutinee mentions a rooted name adds every name its
+///   arm patterns bind (over-approximated as every lowercase-initial atom
+///   of the arm);
+/// - a `for` whose source mentions a rooted name adds every name its arrow
+///   binds (over-approximated the same way);
+/// - a capture list whose entry mentions a rooted name adds the captured
+///   names.
+_census_root_walk :: (fn(e : &AstExpr, rooted : &mut ArrayList(String), changed : &mut bool) -> unit)({
+  match(
+    e,
+    Rc(.Atom(_, _)) => (),
+    Rc(.FnCall(_, func, Rc(args), _, _)) => {
+      // a binding or a reassignment (`:=` and `=` are INFIX calls:
+      // parser.yo binds with them like every binary head, so no is_infix
+      // guard here); S-1: every name the left side binds
+      {
+        // a `::` binding is read exactly as a `:=` one (A1.6)
+        is_binding := (_census_is_call(e, BK_INIT_ASSIGN, Option(usize).Some(usize(2))) || _census_is_call(e, BK_CONST, Option(usize).Some(usize(2))));
+        is_assign := _census_is_call(e, BK_ASSIGN, Option(usize).Some(usize(2)));
+        if(is_binding || is_assign, {
+          match(
+            args.get(usize(0)).cloned(),
+            .Some(lhs) => {
+              mut(bound) := ArrayList(String).new();
+              if(_census_binder_names(&lhs, is_binding, &mut bound) && match(args.get(usize(1)).cloned(), .Some(rhs) => _census_mentions(&rhs, rooted), .None => false), {
+                (mut(bni) : usize) = usize(0);
+                while(bni < bound.len(), {
+                  match(
+                    bound.get(bni).cloned(),
+                    .Some(b) => {
+                      if(!_census_is_rooted(&b, rooted), {
+                        rooted.push(b);
+                        changed.* = true;
+                      });
+                    },
+                    .None => ()
+                  );
+                  bni = (bni + usize(1));
+                });
+              });
+            },
+            .None => ()
+          );
+        });
+      };
+      // a rooted `match` scrutinee arms its patterns
+      if(_census_is_call(e, BK_MATCH, Option(usize).None), {
+        match(
+          args.get(usize(0)).cloned(),
+          .Some(scrut) => {
+            if(_census_mentions(&scrut, rooted), {
+              (mut(i) : usize) = usize(1);
+              while(i < args.len(), {
+                match(
+                  args.get(i).cloned(),
+                  .Some(arm) => {
+                    mut(binders) := ArrayList(String).new();
+                    _census_pattern_binders(&arm, &mut binders);
+                    (mut(bi) : usize) = usize(0);
+                    while(bi < binders.len(), {
+                      match(
+                        binders.get(bi).cloned(),
+                        .Some(b) => {
+                          if(!_census_is_rooted(&b, rooted), {
+                            rooted.push(b);
+                            changed.* = true;
+                          });
+                        },
+                        .None => ()
+                      );
+                      bi = (bi + usize(1));
+                    });
+                  },
+                  .None => ()
+                );
+                i = (i + usize(1));
+              });
+            });
+          },
+          .None => ()
+        );
+      });
+      // a rooted `for` source arms its arrow's names
+      if(_census_is_call(e, BK_FOR, Option(usize).None), {
+        match(
+          args.get(usize(0)).cloned(),
+          .Some(src) => {
+            if(_census_mentions(&src, rooted), {
+              match(
+                args.get(usize(1)).cloned(),
+                .Some(arrow) => {
+                  mut(binders) := ArrayList(String).new();
+                  _census_pattern_binders(&arrow, &mut binders);
+                  (mut(bi) : usize) = usize(0);
+                  while(bi < binders.len(), {
+                    match(
+                      binders.get(bi).cloned(),
+                      .Some(b) => {
+                        if(!_census_is_rooted(&b, rooted), {
+                          rooted.push(b);
+                          changed.* = true;
+                        });
+                      },
+                      .None => ()
+                    );
+                    bi = (bi + usize(1));
+                  });
+                },
+                .None => ()
+              );
+            });
+          },
+          .None => ()
+        );
+      });
+      // a capture list whose entry mentions a rooted name
+      match(
+        func,
+        Rc(.FnCall(_, cl_func, Rc(cl_args), _, _)) => {
+          if(_census_is_call(e, BK_ANON_STRUCT, Option(usize).None), {
+            (mut(ci) : usize) = usize(0);
+            while(ci < cl_args.len(), {
+              match(
+                cl_args.get(ci).cloned(),
+                .Some(entry) => {
+                  if(_census_mentions(&entry, rooted), {
+                    mut(binders) := ArrayList(String).new();
+                    // the entry's NAME side: `x : e` binds x, `x` alone binds x
+                    cond(
+                      _census_is_call(&entry, ":", Option(usize).Some(usize(2))) => match(
+                        entry,
+                        Rc(.FnCall(_, _, Rc(eargs), _, _)) => match(eargs.get(usize(0)).cloned(), .Some(nm) => _census_collect_binders(&nm, &mut binders), .None => ()),
+                        _ => ()
+                      ),
+                      true => _census_collect_binders(&entry, &mut binders)
+                    );
+                    (mut(bi) : usize) = usize(0);
+                    while(bi < binders.len(), {
+                      match(
+                        binders.get(bi).cloned(),
+                        .Some(b) => {
+                          if(!_census_is_rooted(&b, rooted), {
+                            rooted.push(b);
+                            changed.* = true;
+                          });
+                        },
+                        .None => ()
+                      );
+                      bi = (bi + usize(1));
+                    });
+                  });
+                },
+                .None => ()
+              );
+              ci = (ci + usize(1));
+            });
+          });
+        },
+        Rc(.Atom(_, _)) => ()
+      );
+      // keep walking
+      _census_root_walk(func, rooted, changed);
+      (mut(i) : usize) = usize(0);
+      while(i < args.len(), {
+        match(args.get(i).cloned(), .Some(a) => _census_root_walk(&a, rooted, changed), .None => ());
+        i = (i + usize(1));
+      });
+    }
+  )
+});
+
+/// PASS 1: the body's ROOTED names, to a fixpoint, seeded with the
+/// member's FIRST PARAMETER (S-3: `_attach(ch : &Channel(T))` is rooted at
+/// `ch`, not at a `self` it does not have).
+_census_rooted_names :: (fn(body : &AstExpr, self_name : &String) -> ArrayList(String))({
+  mut(seeds) := ArrayList(String).new();
+  seeds.push(self_name.clone());
+  _census_rooted_names_seeded(body, &seeds)
+});
+
+/// PASS 1 with several seeds, the first one first (so `_census_seed` is the
+/// first parameter): J-3 roots a tier-4 body at EVERY parameter, since S-2
+/// judges `X.f(a, b)` as a call of `f` on `a` only and a callee certified on
+/// its first parameter alone could store through `b`.
+_census_rooted_names_seeded :: (fn(body : &AstExpr, seeds : &ArrayList(String)) -> ArrayList(String))({
+  mut(rooted) := ArrayList(String).new();
+  (mut(sdi) : usize) = usize(0);
+  while(sdi < seeds.len(), {
+    match(
+      seeds.get(sdi).cloned(),
+      .Some(sd) => {
+        if(!rooted.contains(&sd), {
+          rooted.push(sd);
+        });
+      },
+      .None => ()
+    );
+    sdi = (sdi + usize(1));
+  });
+  (mut(changed) : bool) = true;
+  while(changed, {
+    changed = false;
+    _census_root_walk(body, &mut rooted, &mut changed);
+  });
+  rooted
+});
+
+/// THE REVIEWED HEADS (P-4, P-5 and P-8 in the header), in three lists
+/// this test keeps apart. A listed head that does write through its argument
+/// is a hole the header states.
+///
+/// READ-ONLY: compiler builtins and borrow markers that write nothing, each
+/// citing its definition: `&`/`addr_of` (expr.yo BF_ADDRESS_OF/BF_ADDR_OF,
+/// decision 33's address-of), the field projection `.` and `.*` (parser.yo's
+/// Dot), `__yo_ptr_read` (prelude.yo: the raw read), the casts
+/// `__yo_as`/`__yo_maybe_uninit_as_ptr`/`__yo_maybe_uninit_assume_init` and
+/// `__yo_array_index` (expr.yo BF_*), the size/align/type/length builtins
+/// (expr.yo BF_SIZE_OF, BF_ALIGN_OF, BF_SIZE_OF_VAL, BF_ALIGN_OF_VAL,
+/// BF_TYPE_OF, BF_TYPE_ID, BF_SLICE_LEN, BF_SLICE_PTR, BF_SLICE_FROM_RAW_PARTS),
+/// the pure operator heads (parser.yo's operator table, with `..`, `..=`,
+/// `<<`, `>>` and expr.yo BK_IMPLEMENTS `<:`, P-5), the builtin scalar type
+/// names used as conversions (src/types/creators.yo `builtin_type_keyword`,
+/// P-4), `assert` (std/assert.yo: panics or returns) and `panic`, the
+/// remaining compiler builtins the compiler's own non-writing-head test
+/// lists (src/evaluator/effects/mutation-summary.yo), and the pure reads of
+/// std's runtime externs (the atomic LOADS of std/sync/atomic.yo, the weak
+/// counts of std/prelude.yo, `__yo_join_handle_state_raw`: "read without
+/// blocking"). `__yo_ptr_write` and `&mut` are deliberately absent: they are
+/// what W2 and W3 guard. `__yo_decr_rc` is absent: a decrement can drop.
+_census_read_only_heads :: (fn() -> HashSet(String))({
+  mut(heads) := HashSet(String).new();
+  heads.insert(String.from(BF_ADDRESS_OF));
+  heads.insert(String.from(BF_ADDR_OF));
+  heads.insert(String.from(BF_DOT));
+  heads.insert(String.from(".*"));
+  heads.insert(String.from("__yo_ptr_read"));
+  heads.insert(String.from(BF_YO_AS));
+  heads.insert(String.from(BF_YO_MAYBE_UNINIT_AS_PTR));
+  heads.insert(String.from(BF_YO_MAYBE_UNINIT_ASSUME_INIT));
+  heads.insert(String.from(BF_YO_ARRAY_INDEX));
+  heads.insert(String.from(BF_SIZE_OF));
+  heads.insert(String.from(BF_ALIGN_OF));
+  heads.insert(String.from(BF_SIZE_OF_VAL));
+  heads.insert(String.from(BF_ALIGN_OF_VAL));
+  heads.insert(String.from(BF_TYPE_OF));
+  heads.insert(String.from(BF_TYPE_ID));
+  heads.insert(String.from(BF_SLICE_LEN));
+  heads.insert(String.from(BF_SLICE_PTR));
+  heads.insert(String.from(BF_SLICE_FROM_RAW_PARTS));
+  heads.insert(String.from("=="));
+  heads.insert(String.from("!="));
+  heads.insert(String.from("<"));
+  heads.insert(String.from(">"));
+  heads.insert(String.from("<="));
+  heads.insert(String.from(">="));
+  heads.insert(String.from("+"));
+  heads.insert(String.from("-"));
+  heads.insert(String.from("*"));
+  heads.insert(String.from("/"));
+  heads.insert(String.from("%"));
+  heads.insert(String.from("&&"));
+  heads.insert(String.from("||"));
+  heads.insert(String.from("!"));
+  heads.insert(String.from("^"));
+  heads.insert(String.from("|"));
+  heads.insert(String.from("~"));
+  heads.insert(String.from("&"));
+  heads.insert(String.from("?"));
+  heads.insert(String.from(".."));
+  heads.insert(String.from("..="));
+  heads.insert(String.from("<<"));
+  heads.insert(String.from(">>"));
+  heads.insert(String.from(BK_IMPLEMENTS));
+  // P-5, added after census run 1: the shared-borrow form `__yo_imm(…)`
+  // (expr.yo BK_IMM: a `&x` capture or binding, rewritten by the parser;
+  // its exclusive twin BK_MUT is NOT listed) and the tuple literal
+  // `tuple(…)` (expr.yo BK_TUPLE: builds a value)
+  heads.insert(String.from(BK_IMM));
+  heads.insert(String.from(BK_TUPLE));
+  // P-5, added by the addendum (A1.6): the comparison builtins
+  // (expr.yo BF_YO_OP_EQ…BF_YO_OP_GTE), `unsize` (BF_UNSIZE), the comptime
+  // list reads `__yo_comptime_list_car`/`__yo_comptime_list_cdr`
+  // (BF_YO_COMPTIME_LIST_CAR/CDR) and `__yo_are_types_equal`
+  // (BF_YO_ARE_TYPES_EQUAL); P-8: `not` (std/prelude.yo, the function
+  // spelling of `!` over a by-value `bool`)
+  heads.insert(String.from(BF_YO_OP_EQ));
+  heads.insert(String.from(BF_YO_OP_NEQ));
+  heads.insert(String.from(BF_YO_OP_LT));
+  heads.insert(String.from(BF_YO_OP_LTE));
+  heads.insert(String.from(BF_YO_OP_GT));
+  heads.insert(String.from(BF_YO_OP_GTE));
+  heads.insert(String.from(BF_UNSIZE));
+  heads.insert(String.from("__yo_comptime_list_car"));
+  heads.insert(String.from("__yo_comptime_list_cdr"));
+  heads.insert(String.from(BF_YO_ARE_TYPES_EQUAL));
+  heads.insert(String.from("not"));
+  // P-4: the builtin scalar type names (src/types/creators.yo
+  // `builtin_type_keyword`), called as conversions
+  heads.insert(String.from("usize"));
+  heads.insert(String.from("isize"));
+  heads.insert(String.from("u8"));
+  heads.insert(String.from("u16"));
+  heads.insert(String.from("u32"));
+  heads.insert(String.from("u64"));
+  heads.insert(String.from("i8"));
+  heads.insert(String.from("i16"));
+  heads.insert(String.from("i32"));
+  heads.insert(String.from("i64"));
+  heads.insert(String.from("f32"));
+  heads.insert(String.from("f64"));
+  heads.insert(String.from("bool"));
+  heads.insert(String.from("char"));
+  heads.insert(String.from("int"));
+  heads.insert(String.from("uint"));
+  heads.insert(String.from("long"));
+  heads.insert(String.from("ulong"));
+  heads.insert(String.from("short"));
+  heads.insert(String.from("ushort"));
+  heads.insert(String.from("longlong"));
+  heads.insert(String.from("ulonglong"));
+  heads.insert(String.from("longdouble"));
+  // P-8: `assert` (std/assert.yo) and `panic` abort or return, writing
+  // nothing
+  heads.insert(String.from("assert"));
+  heads.insert(String.from("panic"));
+  // the compiler builtins of src/evaluator/effects/mutation-summary.yo's
+  // non-writing-head test: the string builtins (expr.yo BF_YO_STR_*), the
+  // pointer arithmetic and comparisons (BF_YO_PTR_ADD/SUB/DIFF/EQ/NEQ/LT/
+  // LTE/GT/GTE), `__yo_panic` (BF_PANIC), `__yo_noop`/`__yo_return_self`,
+  // the casts `downcast`/`upcast`, and `__yo_rc_forget_payload`/
+  // `__yo_capture_field` (a leak and a field read)
+  heads.insert(String.from(BF_YO_STR_LEN));
+  heads.insert(String.from(BF_YO_STR_PTR));
+  heads.insert(String.from(BF_YO_STR_BYTE));
+  heads.insert(String.from(BF_YO_STR_FROM_RAW_PARTS));
+  heads.insert(String.from(BF_YO_PTR_ADD));
+  heads.insert(String.from(BF_YO_PTR_SUB));
+  heads.insert(String.from(BF_YO_PTR_DIFF));
+  heads.insert(String.from(BF_YO_PTR_EQ));
+  heads.insert(String.from(BF_YO_PTR_NEQ));
+  heads.insert(String.from(BF_YO_PTR_LT));
+  heads.insert(String.from(BF_YO_PTR_LTE));
+  heads.insert(String.from(BF_YO_PTR_GT));
+  heads.insert(String.from(BF_YO_PTR_GTE));
+  heads.insert(String.from(BF_PANIC));
+  heads.insert(String.from(BF_YO_NOOP));
+  heads.insert(String.from(BF_YO_RETURN_SELF));
+  heads.insert(String.from(BF_DOWNCAST));
+  heads.insert(String.from(BF_UPCAST));
+  heads.insert(String.from(BF_YO_RC_FORGET_PAYLOAD));
+  heads.insert(String.from(BF_YO_CAPTURE_FIELD));
+  // the pure reads of std's runtime externs: the comptime list length (the
+  // `__yo_comptime_` family is pure by the same compiler rule), the atomic
+  // LOADS (std/sync/atomic.yo's `load` bodies), the weak counts
+  // (std/prelude.yo `__yo_rc_weak_strong_count`, `__yo_rc_weak_weak_count`,
+  // `__yo_arc_weak_strong_count`, `__yo_arc_weak_weak_count`) and the
+  // task-state read `__yo_join_handle_state_raw` (std/prelude.yo)
+  heads.insert(String.from("__yo_comptime_list_length"));
+  heads.insert(String.from("atomic_load_explicit"));
+  heads.insert(String.from("__yo_atomic_load_int"));
+  heads.insert(String.from("__yo_atomic_load_llong"));
+  heads.insert(String.from("__yo_atomic_load_ptrdiff"));
+  heads.insert(String.from("__yo_atomic_load_schar"));
+  heads.insert(String.from("__yo_atomic_load_short"));
+  heads.insert(String.from("__yo_atomic_load_size_t"));
+  heads.insert(String.from("__yo_atomic_load_uchar"));
+  heads.insert(String.from("__yo_atomic_load_uint"));
+  heads.insert(String.from("__yo_atomic_load_ullong"));
+  heads.insert(String.from("__yo_atomic_load_ushort"));
+  heads.insert(String.from("__yo_rc_weak_strong_count"));
+  heads.insert(String.from("__yo_rc_weak_weak_count"));
+  heads.insert(String.from("__yo_arc_weak_strong_count"));
+  heads.insert(String.from("__yo_arc_weak_weak_count"));
+  heads.insert(String.from("__yo_join_handle_state_raw"));
+  heads
+});
+
+/// RUNTIME-HEADER heads (P-8): each writes a count or a task-state word in a
+/// header the runtime owns, never a nominal's payload: `__yo_incr_rc`
+/// (expr.yo BF_YO_INCR_RC, `Rc.clone`) and `__yo_incr_rc_atomic`
+/// (std/prelude.yo, `Arc.clone`; added after census run 1), the weak
+/// retains and upgrades
+/// (std/prelude.yo `__yo_rc_weak_retain`, `__yo_rc_weak_upgrade`,
+/// `__yo_arc_weak_retain`, `__yo_arc_weak_upgrade`) and
+/// `__yo_join_handle_abort_raw` (std/prelude.yo, the task header's state
+/// word). The header holds no reference and no `T`. Cap
+/// `_RUNTIME_HEADER_MAX`; a head that stores anything else is not one.
+_RUNTIME_HEADER_MAX :: usize(8);
+_census_runtime_header_heads :: (fn() -> ArrayList(String))({
+  mut(heads) := ArrayList(String).new();
+  heads.push(String.from(BF_YO_INCR_RC));
+  heads.push(String.from("__yo_incr_rc_atomic"));
+  heads.push(String.from("__yo_rc_weak_retain"));
+  heads.push(String.from("__yo_rc_weak_upgrade"));
+  heads.push(String.from("__yo_arc_weak_retain"));
+  heads.push(String.from("__yo_arc_weak_upgrade"));
+  heads.push(String.from("__yo_join_handle_abort_raw"));
+  heads
+});
+
+/// V-1, REVIEWED LOCAL HELPERS, keyed (owner module suffix, head): a
+/// module-level function of the same std module that stores nothing through
+/// its parameters and frees nothing, each citing its definition. Cap
+/// `_LOCAL_HELPERS_MAX`.
+_LocalHelper :: struct(module : String, head : String);
+derive(_LocalHelper, Clone);
+_LOCAL_HELPERS_MAX :: usize(8);
+_census_local_helpers :: (fn() -> ArrayList(_LocalHelper))({
+  mut(xs) := ArrayList(_LocalHelper).new();
+  // std/collections/hash-map.yo:79 `h1_hash :: (fn(hash : u64, capacity :
+  // usize) -> usize)(usize(mix_u64(hash) >> u64(7)) % capacity)`: scalars
+  xs.push(_LocalHelper(module : String.from("/collections/hash-map.yo"), head : String.from("h1_hash")));
+  // std/heap/stack-fallback.yo:60 and std/heap/fixed-buffer.yo:49
+  // `_record :: (fn(s : *registry.Slot) -> *_Record)((*_Record)(registry.state_of(s)))`:
+  // a cast of the slot's state pointer
+  xs.push(_LocalHelper(module : String.from("/heap/stack-fallback.yo"), head : String.from("_record")));
+  xs.push(_LocalHelper(module : String.from("/heap/fixed-buffer.yo"), head : String.from("_record")));
+  // std/heap/tlsf.yo:558 `_heap :: (fn(s : *registry.Slot) -> *TlsfHeap)((*TlsfHeap)(registry.state_of(s)))`
+  xs.push(_LocalHelper(module : String.from("/heap/tlsf.yo"), head : String.from("_heap")));
+  xs
+});
+
+/// What the certificate knows about std's method names: the CERTIFIED
+/// readers (a set, and the same names in certification order for the
+/// report), the names some std member declares with a `&mut` first slot
+/// (S-4), every name some std member declares (P-6), and the three reviewed
+/// head lists.
+_CensusNames :: struct(
+  certified : HashSet(String),
+  certified_list : ArrayList(String),
+  mut_names : HashSet(String),
+  declared : HashSet(String),
+  read_only : HashSet(String),
+  runtime_header : ArrayList(String),
+  helpers : ArrayList(_LocalHelper)
+);
+_census_names_new :: (fn() -> _CensusNames)(
+  _CensusNames(
+    certified : HashSet(String).new(),
+    certified_list : ArrayList(String).new(),
+    mut_names : HashSet(String).new(),
+    declared : HashSet(String).new(),
+    read_only : _census_read_only_heads(),
+    runtime_header : _census_runtime_header_heads(),
+    helpers : _census_local_helpers()
+  )
+);
+
+/// The member being judged: its own name (the own-name clause), its
+/// parameter names (S-3's seed is the first; P-7 exempts calls of the
+/// others), the judged nominal's field labels (P-6) and its owner module
+/// (V-1).
+_CensusMember :: struct(own_name : String, params : ArrayList(String), labels : ArrayList(String), owner : String);
+derive(_CensusMember, Clone);
+
+/// S-3: the member's self name, its first parameter (`self` when it has
+/// none, which no judged member is).
+_census_member_self :: (fn(member : &_CensusMember) -> String)(
+  match(member.params.get(usize(0)).cloned(), .Some(p0) => p0, .None => String.from("self"))
+);
+
+/// A function value's parameters, its `generic(…)` names and evidence
+/// parameters left out: element 0 is the receiver.
+_census_params_of :: (fn(foralls : &ArrayList(String), evidence : &ArrayList(String), params : &ArrayList(String)) -> ArrayList(String))({
+  mut(out) := ArrayList(String).new();
+  (mut(i) : usize) = usize(0);
+  while(i < params.len(), {
+    match(
+      params.get(i).cloned(),
+      .Some(pn) => {
+        if(!foralls.contains(&pn) && !evidence.contains(&pn), {
+          out.push(pn);
+        });
+      },
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+  out
+});
+
+/// The field labels of a nominal (none for an enum or any other shape).
+_census_labels :: (fn(ty : &TypeValue) -> ArrayList(String))({
+  mut(out) := ArrayList(String).new();
+  match(
+    ty,
+    Rc(.Struct({ field_labels : cl_labels })) => {
+      (mut(i) : usize) = usize(0);
+      while(i < cl_labels.len(), {
+        match(cl_labels.get(i), .Some(l) => out.push(l.clone()), .None => ());
+        i = (i + usize(1));
+      });
+    },
+    _ => ()
+  );
+  out
+});
+
+_census_runtime_header_contains :: (fn(head : &String, names : &_CensusNames) -> bool)(
+  names.runtime_header.contains(head)
+);
+
+/// V-1's test: the head is a reviewed helper of the member's own module.
+_census_is_local_helper :: (fn(head : &String, member : &_CensusMember, names : &_CensusNames) -> bool)({
+  (mut(found) : bool) = false;
+  (mut(i) : usize) = usize(0);
+  while(!found && (i < names.helpers.len()), {
+    match(
+      names.helpers.get(i).cloned(),
+      .Some(lh) => {
+        if((lh.head == head.*) && member.owner.ends_with(lh.module.as_str()), {
+          found = true;
+        });
+      },
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+  found
+});
+
+/// P-7's test: the head is one of the member's own parameters other than
+/// the first (`compare(…)`, `prefix(i)`): the callee is the caller's value,
+/// and handing it a self-derived value is a return.
+_census_is_other_param :: (fn(head : &String, member : &_CensusMember) -> bool)({
+  (mut(found) : bool) = false;
+  (mut(i) : usize) = usize(1);
+  while(!found && (i < member.params.len()), {
+    match(
+      member.params.get(i).cloned(),
+      .Some(pn) => {
+        if(pn == head.*, {
+          found = true;
+        });
+      },
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+  found
+});
+
+/// Does `t` begin a TYPE NAME (an upper-case letter, or `_` followed by
+/// one)? `Self` is one.
+_census_text_begins_type_name :: (fn(t : &String) -> bool)(
+  cond(
+    (t.len() == usize(0)) => false,
+    (t.* == String.from("Self")) => true,
+    true => {
+      first := t.substring(usize(0), usize(1));
+      cond(
+        (first != first.to_lowercase()) => true,
+        (first == String.from("_")) => cond(
+          (t.len() > usize(1)) => {
+            second := t.substring(usize(1), usize(2));
+            second != second.to_lowercase()
+          },
+          true => false
+        ),
+        true => false
+      )
+    }
+  )
+);
+
+/// The innermost head atom's text of a node: an atom's own text, else the
+/// innermost head of its callee (`Box(T)` is `Box`, `X(T)(…)` is `X`,
+/// `self.f()` is `.`).
+_census_innermost_head :: (fn(e : &AstExpr) -> String)(
+  match(
+    e,
+    Rc(.Atom(_, ih_tok)) => ih_tok.*.*.value.*.clone(),
+    Rc(.FnCall(_, ih_func, _, _, _)) => _census_innermost_head(ih_func)
+  )
+);
+
+/// A TYPE EXPRESSION (S-2): an atom that begins a type name, a call whose
+/// innermost head does (`Box(T)`), or a `<:` witness (expr.yo
+/// BK_IMPLEMENTS).
+_census_is_type_expr :: (fn(e : &AstExpr) -> bool)(
+  cond(
+    _census_is_call(e, BK_IMPLEMENTS, Option(usize).Some(usize(2))) => true,
+    true => {
+      ih := _census_innermost_head(e);
+      _census_text_begins_type_name(&ih)
+    }
+  )
+);
+
+/// P-1: a callee that is a one-argument dot call on an atom beginning a type
+/// name (`.Some(x)`, parser.yo's context-typed dot) is a constructor head,
+/// in a pattern or an expression.
+_census_is_variant_head :: (fn(f : &AstExpr) -> bool)(
+  cond(
+    _census_is_call(f, BF_DOT, Option(usize).Some(usize(1))) => match(
+      f,
+      Rc(.FnCall(_, _, Rc(vargs), _, _)) => match(
+        vargs.get(usize(0)).cloned(),
+        .Some(v) => match(
+          v,
+          Rc(.Atom(_, vt)) => {
+            vtext := vt.*.value.*.clone();
+            _census_text_begins_type_name(&vtext)
+          },
+          _ => false
+        ),
+        .None => false
+      ),
+      _ => false
+    ),
+    true => false
+  )
+);
+
+/// P-3: a callee that is a one-argument prefix `*` or `?` call
+/// (`(*void)(x)`, `(?*T)(x)`) is a cast: read-only.
+_census_is_cast_head :: (fn(f : &AstExpr) -> bool)(
+  _census_is_call(f, "*", Option(usize).Some(usize(1))) || _census_is_call(f, "?", Option(usize).Some(usize(1)))
+);
+
+/// S-2's receiver: the first argument with one leading `&` stripped.
+_census_strip_address :: (fn(a : &AstExpr) -> AstExpr)(
+  cond(
+    _census_is_call(a, BF_ADDRESS_OF, Option(usize).Some(usize(1))) => match(
+      a,
+      Rc(.FnCall(_, _, Rc(sargs), _, _)) => match(sargs.get(usize(0)).cloned(), .Some(x) => x, .None => Rc.clone(a)),
+      _ => Rc.clone(a)
+    ),
+    true => Rc.clone(a)
+  )
+);
+
+/// A certified name exempts a method call, except (S-4) when the receiver
+/// dereferences a rooted pointer and some std member of that name takes a
+/// `&mut` first slot: the call may be that member, not its `&Self` namesake.
+_census_certified_exempts :: (fn(mn : &String, recv : &AstExpr, rooted : &ArrayList(String), names : &_CensusNames) -> bool)(
+  names.certified.contains(mn) && !(_census_derefs_rooted(recv, rooted) && names.mut_names.contains(mn))
+);
+
+/// W3 for a METHOD-SHAPED call (the callee is a two-argument dot): a method
+/// call writes its RECEIVER and nothing else — the arguments are inputs,
+/// moved or lent in (an `&mut` argument is W2's own node).
+/// - A member name that begins a type name is a variant constructor
+///   (`Option(&T).Some(v)`); the calling method's own name is exempt.
+/// - S-2: when the dot's left side is a TYPE expression (`Self._m(self)`,
+///   `Box(T)._payload(self)`, `Sender(T)._attach(&self._ch)`), the call is a
+///   method call of that name on its FIRST ARGUMENT, one leading `&`
+///   stripped.
+/// - P-6: a call of a field label of the judged nominal, or of a name no std
+///   member declares (`self._entries(mid)`), is an index read: a call of
+///   `index` on the called place.
+/// - Otherwise the receiver is the dot's left side. A certified name exempts
+///   (subject to S-4); else the call writes when the receiver is `self`'s
+///   storage (`_census_receiver_writes_self`).
+_census_method_writes :: (fn(e : &AstExpr, rooted : &ArrayList(String), names : &_CensusNames, member : &_CensusMember) -> bool)(
+  match(
+    e,
+    Rc(.FnCall(_, mw_func, Rc(mw_args), _, _)) => match(
+      mw_func,
+      Rc(.FnCall(_, _, Rc(dargs), _, _)) => {
+        mn := match(
+          dargs.get(usize(1)).cloned(),
+          .Some(ma) => match(ma, Rc(.Atom(_, mt)) => mt.*.value.*.clone(), _ => String.from("")),
+          .None => String.from("")
+        );
+        is_static := match(dargs.get(usize(0)).cloned(), .Some(dl) => _census_is_type_expr(&dl), .None => false);
+        cond(
+          _census_text_begins_type_name(&mn) => false,
+          (mn == member.own_name) => false,
+          is_static => match(
+            mw_args.get(usize(0)).cloned(),
+            .Some(a0) => {
+              recv := _census_strip_address(&a0);
+              cond(
+                _census_certified_exempts(&mn, &recv, rooted, names) => false,
+                true => _census_receiver_writes_self(&recv, rooted)
+              )
+            },
+            .None => false
+          ),
+          (member.labels.contains(&mn) || !names.declared.contains(&mn)) => cond(
+            names.certified.contains(&String.from("index")) => false,
+            true => _census_receiver_writes_self(mw_func, rooted)
+          ),
+          true => match(
+            dargs.get(usize(0)).cloned(),
+            .Some(recv) => cond(
+              _census_certified_exempts(&mn, &recv, rooted, names) => false,
+              true => _census_receiver_writes_self(&recv, rooted)
+            ),
+            .None => false
+          )
+        )
+      },
+      _ => false
+    ),
+    _ => false
+  )
+);
+
+/// W3 for a PLAIN call (the callee is not a two-argument dot). Exempt: a
+/// reviewed read-only or runtime-header head, a constructor head (an atom
+/// beginning a type name; P-1 `.Some(x)`; P-2 `ArrayListIter(T, self)(…)`),
+/// the compiler's own forms, P-3's casts, P-7's other parameters and V-1's
+/// local helpers. P-6: a head that is the self name or a rooted name
+/// (`self(i)`) is an index read, a call of `index` on that head. Any other
+/// plain call has no receiver: what an unlisted free fn does with any
+/// argument is unknowable from the AST (the residual "a free fn taking `&T`
+/// is in no registry"), so it writes when any argument mentions a rooted
+/// name.
+_census_plain_writes :: (fn(e : &AstExpr, rooted : &ArrayList(String), names : &_CensusNames, member : &_CensusMember) -> bool)(
+  match(
+    e,
+    Rc(.FnCall(_, pw_func, Rc(pw_args), _, _)) => {
+      exempt := match(
+        pw_func,
+        Rc(.Atom(_, pw_tok)) => {
+          h := pw_tok.*.*.value.*.clone();
+          cond(
+            names.read_only.contains(&h) => true,
+            _census_runtime_header_contains(&h, names) => true,
+            _census_text_begins_type_name(&h) => true,
+            _census_is_form_head(&h) => true,
+            _census_is_other_param(&h, member) => true,
+            _census_is_local_helper(&h, member, names) => true,
+            true => false
+          )
+        },
+        Rc(.FnCall(_, _, _, _, _)) => cond(
+          _census_is_variant_head(pw_func) => true,
+          _census_is_cast_head(pw_func) => true,
+          true => {
+            ih := _census_innermost_head(pw_func);
+            _census_text_begins_type_name(&ih)
+          }
+        )
+      );
+      index_head := match(pw_func, Rc(.Atom(_, ix_tok)) => _census_is_rooted(&ix_tok.*.*.value.*, rooted), _ => false);
+      cond(
+        exempt => false,
+        index_head => cond(
+          names.certified.contains(&String.from("index")) => false,
+          true => _census_receiver_writes_self(pw_func, rooted)
+        ),
+        true => {
+          (mut(found) : bool) = false;
+          (mut(i) : usize) = usize(0);
+          while(!found && (i < pw_args.len()), {
+            match(
+              pw_args.get(i).cloned(),
+              .Some(a) => if(_census_mentions(&a, rooted), {
+                found = true;
+              }),
+              .None => ()
+            );
+            i = (i + usize(1));
+          });
+          found
+        }
+      )
+    },
+    _ => false
+  )
+);
+
+/// Is this node a WRITE FORM (W1-W3 in the header)?
+_census_write_form :: (
+  fn(e : &AstExpr, rooted : &ArrayList(String), names : &_CensusNames, member : &_CensusMember) -> bool
+)(
+  match(
+    e,
+    Rc(.Atom(_, _)) => false,
+    Rc(.FnCall(_, func, Rc(args), _, _)) => {
+      // W1: an assignment whose PLACE writes `self` (the predicate
+      // correction: the letter of the rule is "a `&Self`-receiver method
+      // that writes `self`", so the target must be `self` or be reached
+      // through `self`). `=` is the only body assignment head: Yo has no
+      // compound assignment (parser.yo E0010), `:=` is a binding (pass 1)
+      // and `?=` is a binder default. A binder form on the left
+      // (`(p : *T) = e`, `mut(p) = e`) is pass 1's, never a place (S-1).
+      w1 := cond(
+        _census_is_call(e, BK_ASSIGN, Option(usize).Some(usize(2))) => match(
+          args.get(usize(0)).cloned(),
+          .Some(lhs) => cond(
+            _census_is_binder_form(&lhs) => false,
+            true => _census_place_writes_self(&lhs, rooted)
+          ),
+          .None => false
+        ),
+        true => false
+      );
+      // W2: a `&mut` of a place that writes `self` (the correction: the
+      // borrowed place is what the callee may write; `&mut p` of a rooted
+      // POINTER local mutates the pointer variable, not the pointee, and
+      // `&mut result` of a clone's local under construction is not self —
+      // `&mut self._slot` and `&mut p.*` of a rooted alias are)
+      w2 := cond(
+        _census_is_call(e, BK_BORROW_MUT, Option(usize).Some(usize(1))) => match(args.get(usize(0)).cloned(), .Some(op) => _census_place_writes_self(&op, rooted), .None => false),
+        true => false
+      );
+      // W3: `__yo_ptr_write` writes THROUGH its first argument, so it is
+      // judged by the pointer's target (`_census_ptr_target_writes_self`),
+      // never by its moved-in second argument; a method-shaped call by its
+      // receiver; a plain call by its head and arguments. A `&mut` node is
+      // W2's alone: read as a plain call it would flag every `&mut` of a
+      // rooted LOCAL (`key.hash(&mut h)` over a hasher built from
+      // `self.k0`), which W2 answers false; the call it is handed to is
+      // judged as a call.
+      w3 := cond(
+        _census_is_call(e, BK_BORROW_MUT, Option(usize).Some(usize(1))) => false,
+        _census_is_call(e, "__yo_ptr_write", Option(usize).Some(usize(2))) => match(
+          args.get(usize(0)).cloned(),
+          .Some(target) => _census_ptr_target_writes_self(&target, rooted),
+          .None => false
+        ),
+        _census_is_call(func, BF_DOT, Option(usize).Some(usize(2))) => _census_method_writes(e, rooted, names, member),
+        true => _census_plain_writes(e, rooted, names, member)
+      );
+      w1 || (w2 || w3)
+    },
+    _ => false
+  )
+);
+
+/// PASS 2: is the tree writer-free, given the certified method names? Every
+/// node is visited (operands, callees, arguments, arms, blocks, closures).
+_census_writer_free :: (
+  fn(e : &AstExpr, rooted : &ArrayList(String), names : &_CensusNames, member : &_CensusMember) -> bool
+)(
+  match(
+    e,
+    Rc(.Atom(_, _)) => true,
+    Rc(.FnCall(_, func, Rc(args), _, _)) => cond(
+      _census_write_form(e, rooted, names, member) => false,
+      _census_writer_free(func, rooted, names, member) => {
+        (mut(all) : bool) = true;
+        (mut(i) : usize) = usize(0);
+        while(all && (i < args.len()), {
+          match(
+            args.get(i).cloned(),
+            .Some(a) => if(!_census_writer_free(&a, rooted, names, member), {
+              all = false;
+            }),
+            .None => ()
+          );
+          i = (i + usize(1));
+        });
+        all
+      },
+      true => false
+    )
+  )
+);
+
+/// A node's head text (an atom's own text, a FnCall's head atom's text),
+/// for the finding report's write-statement column.
+_census_head_text :: (fn(e : &AstExpr) -> String)(
+  match(
+    e,
+    Rc(.Atom(_, ht_tok)) => ht_tok.*.*.value.*.clone(),
+    Rc(.FnCall(_, hf, _, _, _)) => match(hf, Rc(.Atom(_, ha)) => ha.*.*.value.*.clone(), _ => String.from("?"))
+  )
+);
+
+/// The description of ONE write-form node, for the report's write column.
+_census_form_desc :: (fn(e : &AstExpr) -> String)(
+  match(
+    e,
+    Rc(.Atom(_, _)) => String.from("?"),
+    Rc(.FnCall(_, func, Rc(args), _, _)) => cond(
+      _census_is_call(e, BK_ASSIGN, Option(usize).Some(usize(2))) => match(
+        args.get(usize(0)).cloned(),
+        .Some(lhs) => {
+          rhs_txt := match(args.get(usize(1)).cloned(), .Some(r) => _census_head_text(&r), .None => String.from("?"));
+          `W1 assign ${_census_head_text(&lhs)} = ${rhs_txt}`
+        },
+        .None => String.from("W1 assign")
+      ),
+      _census_is_call(e, BK_BORROW_MUT, Option(usize).Some(usize(1))) => match(
+        args.get(usize(0)).cloned(),
+        .Some(op) => `W2 &mut ${_census_head_text(&op)}`,
+        .None => String.from("W2 &mut")
+      ),
+      _census_is_call(e, "__yo_ptr_write", Option(usize).Some(usize(2))) => match(
+        args.get(usize(0)).cloned(),
+        .Some(t) => `W3 __yo_ptr_write(${_census_head_text(&t)}, _)`,
+        .None => String.from("W3 __yo_ptr_write")
+      ),
+      _census_is_call(func, BF_DOT, Option(usize).Some(usize(2))) => match(
+        func,
+        Rc(.FnCall(_, _, Rc(margs), _, _)) => {
+          recv_txt := match(margs.get(usize(0)).cloned(), .Some(r0) => _census_head_text(&r0), .None => String.from("?"));
+          match(
+            margs.get(usize(1)).cloned(),
+            .Some(ma) => match(ma, Rc(.Atom(_, mt)) => `W3 ${recv_txt}.${mt.*.value.*.clone()}(...)`, _ => String.from("W3 method(...)")),
+            _ => String.from("W3 method(...)")
+          )
+        },
+        _ => String.from("W3 call(...)")
+      ),
+      true => `W3 ${_census_innermost_head(func)}(...)`
+    )
+  )
+);
+
+/// Every DISTINCT write form in the tree, in walk order (the addendum's
+/// all-forms write column: one run shows every layer, not the first).
+_census_collect_forms :: (
+  fn(e : &AstExpr, rooted : &ArrayList(String), names : &_CensusNames, member : &_CensusMember, out : &mut ArrayList(String)) -> unit
+)({
+  match(
+    e,
+    Rc(.Atom(_, _)) => (),
+    Rc(.FnCall(_, func, Rc(args), _, _)) => {
+      if(_census_write_form(e, rooted, names, member), {
+        d := _census_form_desc(e);
+        if(!out.contains(&d), {
+          out.push(d);
+        });
+      });
+      _census_collect_forms(func, rooted, names, member, out);
+      (mut(i) : usize) = usize(0);
+      while(i < args.len(), {
+        match(args.get(i).cloned(), .Some(a) => _census_collect_forms(&a, rooted, names, member, out), .None => ());
+        i = (i + usize(1));
+      });
+    }
+  )
+});
+
+/// The report's write column: every distinct write form of the body, joined
+/// with `; ` and cut at eight; the empty string means writer-free.
+_census_write_desc :: (
+  fn(e : &AstExpr, rooted : &ArrayList(String), names : &_CensusNames, member : &_CensusMember) -> String
+)({
+  mut(forms) := ArrayList(String).new();
+  _census_collect_forms(e, rooted, names, member, &mut forms);
+  (mut(out) : String) = String.from("");
+  (mut(i) : usize) = usize(0);
+  while((i < forms.len()) && (i < usize(8)), {
+    match(
+      forms.get(i).cloned(),
+      .Some(f) => {
+        if(i > usize(0), {
+          out = `${out}; `;
+        });
+        out = `${out}${f}`;
+      },
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+  if(forms.len() > usize(8), {
+    out = `${out}; … (${forms.len().to_string()} forms)`;
+  });
+  out
+});
+
+/// One body the name certificate judges: the method name, its tier, the
+/// body, the member it belongs to, the judged nominal's printed pattern (for
+/// the report), its site key (`<nominal>/<arity>.<method>`), whether it is
+/// RULE-COVERED (J-5) and whether its site is a V-2 reviewed over-flag, and
+/// its rooted names (pass 1 does not depend on the certified set, so they are
+/// computed once).
+_CensusBody :: struct(
+  name : String,
+  tier : usize,
+  body : AstExpr,
+  member : _CensusMember,
+  shown : String,
+  key : String,
+  covered : bool,
+  over_flag : bool,
+  rooted : ArrayList(String)
+);
+derive(_CensusBody, Clone);
+
+/// The tier each name is judged at (J-2, J-3): the least tier among its
+/// bodies.
+_census_tier_of :: (fn(bodies : &ArrayList(_CensusBody)) -> HashMap(String, usize))({
+  mut(tier_of) := HashMap(String, usize).new();
+  (mut(bi) : usize) = usize(0);
+  while(bi < bodies.len(), {
+    match(
+      bodies.get(bi).cloned(),
+      .Some(b) => {
+        lower := match(tier_of.get(&b.name).copied(), .Some(t) => (b.tier < t), .None => true);
+        if(lower, {
+          tier_of.insert(b.name.clone(), b.tier);
+        });
+      },
+      .None => ()
+    );
+    bi = (bi + usize(1));
+  });
+  tier_of
+});
+
+/// Is the body OK under the current set (J-5): writer-free, or (with
+/// coverage) rule-covered, or a V-2 reviewed over-flag?
+_census_body_ok :: (fn(b : &_CensusBody, names : &_CensusNames, use_coverage : bool) -> bool)(
+  b.over_flag || (use_coverage && b.covered) || _census_writer_free(&b.body, &b.rooted, names, &b.member)
+);
+
+/// THE CERTIFICATE: the GREATEST fixpoint of "every body of the name's tier
+/// is OK given the certified set" (J-4). A name's bodies are those of its
+/// FIRST non-empty tier (J-2, J-3): (1) the generic members whose first slot
+/// is a shared borrow, (2) else the generic members that take `self` by
+/// value, (3) else the concrete registry's shared-borrow members, (4) else
+/// the by-value members of any first parameter name (rooted at every
+/// parameter); a `&mut`-first member never certifies a name. The start set
+/// is every name with a body at its tier, plus, with coverage, the
+/// CELL-COVERED names, which are pinned; a pass drops each unpinned name one
+/// of whose bodies is not OK, until a pass drops nothing. A cycle with no
+/// write form in any of its bodies writes nothing, so it stays certified.
+/// Without coverage (C-1's STRICT set) no name is pinned and no body is
+/// rule-covered; V-2 entries still count.
+_census_certify :: (fn(start : _CensusNames, bodies : &ArrayList(_CensusBody), cell_covered : &ArrayList(String), use_coverage : bool) -> _CensusNames)({
+  mut(names) := start;
+  tier_of := _census_tier_of(bodies);
+  mut(pinned) := HashSet(String).new();
+  mut(order) := ArrayList(String).new();
+  if(use_coverage, {
+    (mut(ci) : usize) = usize(0);
+    while(ci < cell_covered.len(), {
+      match(
+        cell_covered.get(ci).cloned(),
+        .Some(cn) => {
+          if(!names.certified.contains(&cn), {
+            names.certified.insert(cn.clone());
+            order.push(cn.clone());
+          });
+          pinned.insert(cn);
+        },
+        .None => ()
+      );
+      ci = (ci + usize(1));
+    });
+  });
+  (mut(si) : usize) = usize(0);
+  while(si < bodies.len(), {
+    match(
+      bodies.get(si).cloned(),
+      .Some(b) => {
+        if(!names.certified.contains(&b.name), {
+          names.certified.insert(b.name.clone());
+          order.push(b.name.clone());
+        });
+      },
+      .None => ()
+    );
+    si = (si + usize(1));
+  });
+  (mut(changed) : bool) = true;
+  while(changed, {
+    changed = false;
+    (mut(j) : usize) = usize(0);
+    while(j < bodies.len(), {
+      match(
+        bodies.get(j).cloned(),
+        .Some(b) => {
+          judged_tier := match(tier_of.get(&b.name).copied(), .Some(t) => (t == b.tier), .None => false);
+          if(judged_tier && names.certified.contains(&b.name) && !pinned.contains(&b.name), {
+            ok := _census_body_ok(&b, &names, use_coverage);
+            if(!ok, {
+              names.certified.remove(&b.name);
+              changed = true;
+            });
+          });
+        },
+        .None => ()
+      );
+      j = (j + usize(1));
+    });
+  });
+  (mut(oi) : usize) = usize(0);
+  while(oi < order.len(), {
+    match(
+      order.get(oi).cloned(),
+      .Some(nm) => {
+        if(names.certified.contains(&nm), {
+          names.certified_list.push(nm);
+        });
+      },
+      .None => ()
+    );
+    oi = (oi + usize(1));
+  });
+  names
+});
+
+/// How many type arguments a nominal carries (0 for every non-nominal
+/// shape): a pointee WITH type arguments is a specialization, and the
+/// concrete path leaves it to its pattern.
+_type_arg_count :: (fn(ty : &TypeValue) -> usize)(
+  match(
+    ty,
+    Rc(.Struct({ type_arguments : cac_ta })) => cac_ta.len(),
+    Rc(.EnumT({ type_arguments : cac_eta })) => cac_eta.len(),
+    _ => usize(0)
+  )
+);
+
+/// The pattern's nominal head (`Struct` or `EnumT`): the node's own name,
+/// falling back to the registered display name (a struct made inside a
+/// comptime fn carries an empty node name and its binding's display name);
+/// `.None` for a bare type variable, a reference to one, or anything else.
+_pattern_nominal :: (fn(pattern : &TypeValue) -> Option(String))(
+  match(
+    pattern,
+    Rc(.Struct({ id : pn_id, name : pn_name })) => cond(
+      (pn_name.len() > usize(0)) => Option(String).Some(pn_name.clone()),
+      true => type_display_name(pn_id)
+    ),
+    Rc(.EnumT({ id : pn_eid, name : pn_ename })) => cond(
+      (pn_ename.len() > usize(0)) => Option(String).Some(pn_ename.clone()),
+      true => type_display_name(pn_eid)
+    ),
+    _ => Option(String).None
+  )
+);
+
+/// Is `owner` a registration key under `std_path` (the prelude's
+/// `${std_path}/prelude.yo` key included)?
+_owner_under_std :: (fn(owner : &String, std_path : &String) -> bool)(
+  match(owner.find(std_path.clone()), .Some(_) => true, .None => false)
+);
+
+// ===========================================================================
+// EXPECTED FINDINGS, shrink-only. An entry is a real `&Self` writer on a
+// nominal that may carry an origin and holds no `UnsafeCell`, left in the
+// tree with an open issue. It is added only with that issue; it is deleted,
+// never edited to fit, by the PR that fixes it and moves the issue to
+// `issues/fixed/`.
+// ===========================================================================
+
+_Expected :: struct(nominal : String, method : String, class : String, issue : String);
+derive(_Expected, Clone);
+
+/// The most entries the list may hold; lowered whenever the list shrinks.
+_EXPECTED_MAX :: usize(0);
+
+_expected :: (fn() -> ArrayList(_Expected))({
+  xs := ArrayList(_Expected).new();
+  xs
+});
+
+/// The closed set of reason classes; a new class needs a ruling.
+_expected_class_ok :: (fn(class : &String) -> bool)(
+  class.* == "boxed-state-no-cell"
+);
+
+/// V-2, REVIEWED OVER-FLAGS, shrink-only like `_expected`, keyed
+/// `<nominal>/<arity>.<method>`: a row whose reported write targets a block
+/// the body itself allocated or a local it declared, each citing the
+/// statement and one line of reason. An entry the run does not report is
+/// stale and fails. Cap `_OVER_FLAGS_MAX`.
+_OverFlag :: struct(key : String, owner : String);
+derive(_OverFlag, Clone);
+_OVER_FLAGS_MAX :: usize(4);
+_census_over_flags :: (fn() -> ArrayList(_OverFlag))({
+  mut(xs) := ArrayList(_OverFlag).new();
+  // std/prelude.yo:10846-10898, `Box(T : CloneInto).clone`, reviewed as a
+  // WHOLE body (an entry also certifies the name, A1.4): it reads `self`'s
+  // payload and allocator; every store targets the block it allocates
+  // (`unsafe(consume((*_BoxOwner)(payload.sub(_BOX_OWNER_SIZE)).* = …))`
+  // writes the owner record into the block `a.vtable.*.alloc(…)` returned,
+  // `clone_into(src_ref, dst)` fills the fresh payload) or a local pointer
+  // (`unsafe.cast(addr_of(dst), *usize).* = addr`). The allocator handle was
+  // read from `self`, so the block's name is rooted, but the block is the
+  // clone's, not `self`'s.
+  xs.push(_OverFlag(key : String.from("Box/1.clone"), owner : String.from("/prelude.yo")));
+  xs
+});
+
+_census_is_over_flag :: (fn(flags : &ArrayList(_OverFlag), key : &String, owner : &String) -> bool)({
+  (mut(hit) : bool) = false;
+  (mut(i) : usize) = usize(0);
+  while(!hit && (i < flags.len()), {
+    match(
+      flags.get(i).cloned(),
+      .Some(f) => {
+        if((f.key == key.*) && owner.ends_with(f.owner.as_str()), {
+          hit = true;
+        });
+      },
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+  hit
+});
+
+/// THE CONTROLS: a real-body pin for every rule of the certificate. A
+/// control names `(nominal/arity.method, owner suffix)` and what it must
+/// show: `reader` — the own body certifies writer-free under the main set;
+/// `cell` — the own body is a writer under the STRICT set (C-1: certified
+/// with no coverage, so every writer chain bottoms out at an intrinsic write
+/// form) and the nominal holds the primitive; `no-origin` — the own body is a
+/// strict writer and the nominal carries no origin. A missing site fails the
+/// test; a failing writer control is a soundness defect, never deleted.
+_Control :: struct(key : String, owner : String, want : String);
+derive(_Control, Clone);
+_census_controls :: (fn() -> ArrayList(_Control))({
+  mut(xs) := ArrayList(_Control).new();
+  // readers: P-2, P-5/P-4, P-1, P-6/P-7, the receiver rule
+  xs.push(_Control(key : String.from("ArrayList/1.iter"), owner : String.from("/collections/array-list.yo"), want : String.from("reader")));
+  xs.push(_Control(key : String.from("ArrayList/1.indices"), owner : String.from("/collections/array-list.yo"), want : String.from("reader")));
+  xs.push(_Control(key : String.from("ArrayList/1.get"), owner : String.from("/collections/array-list.yo"), want : String.from("reader")));
+  xs.push(_Control(key : String.from("ArrayList/1.is_sorted_by"), owner : String.from("/collections/array-list.yo"), want : String.from("reader")));
+  xs.push(_Control(key : String.from("ArrayList/1._clone_placed"), owner : String.from("/collections/array-list.yo"), want : String.from("reader")));
+  // readers: J-2, V-1, P-8
+  xs.push(_Control(key : String.from("HashMap/2._walk_from"), owner : String.from("/collections/hash-map.yo"), want : String.from("reader")));
+  xs.push(_Control(key : String.from("HashMap/2._find_bucket"), owner : String.from("/collections/hash-map.yo"), want : String.from("reader")));
+  xs.push(_Control(key : String.from("HashMap/2.keys"), owner : String.from("/collections/hash-map.yo"), want : String.from("reader")));
+  // reader: P-6 (a field index)
+  xs.push(_Control(key : String.from("BTreeMap/2._find"), owner : String.from("/collections/btree-map.yo"), want : String.from("reader")));
+  // readers: S-2, P-3
+  xs.push(_Control(key : String.from("Box/1._payload"), owner : String.from("/prelude.yo"), want : String.from("reader")));
+  xs.push(_Control(key : String.from("Box/1.allocator"), owner : String.from("/prelude.yo"), want : String.from("reader")));
+  // readers: P-8, P-3, P-1
+  xs.push(_Control(key : String.from("Weak/1.upgrade"), owner : String.from("/prelude.yo"), want : String.from("reader")));
+  xs.push(_Control(key : String.from("JoinHandle/1.is_finished"), owner : String.from("/prelude.yo"), want : String.from("reader")));
+  xs.push(_Control(key : String.from("Option/1.as_ref"), owner : String.from("/prelude.yo"), want : String.from("reader")));
+  // reader: V-1 (the concrete loop)
+  xs.push(_Control(key : String.from("TlsfAllocator/0.capacity"), owner : String.from("/heap/tlsf.yo"), want : String.from("reader")));
+  // writers that pass because the nominal holds the primitive
+  xs.push(_Control(key : String.from("Cell/1.set"), owner : String.from("/sync/cell.yo"), want : String.from("cell")));
+  xs.push(_Control(key : String.from("RefCell/1.with_mut"), owner : String.from("/sync/refcell.yo"), want : String.from("cell")));
+  xs.push(_Control(key : String.from("Mutex/1.with_lock"), owner : String.from("/sync/mutex.yo"), want : String.from("cell")));
+  xs.push(_Control(key : String.from("OnceLock/1.get_or_init"), owner : String.from("/sync/once.yo"), want : String.from("cell")));
+  // writers that pass because the nominal carries no origin (W-1; S-2 and
+  // S-3 through `Self._attach(&self._ch)`)
+  xs.push(_Control(key : String.from("Channel/1.send"), owner : String.from("/sync/channel.yo"), want : String.from("no-origin")));
+  xs.push(_Control(key : String.from("Sender/1.clone"), owner : String.from("/sync/channel.yo"), want : String.from("no-origin")));
+  // writers fixed with this gate: the boxed state sits in an `UnsafeCell`
+  // (the eleven rows the gate's first run named, A1.5)
+  xs.push(_Control(key : String.from("BufReader/1._fill"), owner : String.from("/io/bufio.yo"), want : String.from("cell")));
+  xs.push(_Control(key : String.from("BufReader/1.read_until"), owner : String.from("/io/bufio.yo"), want : String.from("cell")));
+  xs.push(_Control(key : String.from("BufReader/1.read"), owner : String.from("/io/bufio.yo"), want : String.from("cell")));
+  xs.push(_Control(key : String.from("BufReader/1.read_line"), owner : String.from("/io/bufio.yo"), want : String.from("cell")));
+  xs.push(_Control(key : String.from("BufReader/1.read_to_end"), owner : String.from("/io/bufio.yo"), want : String.from("cell")));
+  xs.push(_Control(key : String.from("BufReader/1.read_to_string"), owner : String.from("/io/bufio.yo"), want : String.from("cell")));
+  xs.push(_Control(key : String.from("BufReader/1.read_exact"), owner : String.from("/io/bufio.yo"), want : String.from("cell")));
+  xs.push(_Control(key : String.from("BufWriter/1._flush_buf"), owner : String.from("/io/bufio.yo"), want : String.from("cell")));
+  xs.push(_Control(key : String.from("BufWriter/1.write"), owner : String.from("/io/bufio.yo"), want : String.from("cell")));
+  xs.push(_Control(key : String.from("BufWriter/1.flush"), owner : String.from("/io/bufio.yo"), want : String.from("cell")));
+  xs.push(_Control(key : String.from("BufWriter/1.write_all"), owner : String.from("/io/bufio.yo"), want : String.from("cell")));
+  xs.push(_Control(key : String.from("Thread/1.join"), owner : String.from("/thread.yo"), want : String.from("cell")));
+  xs
+});
+
+/// What a judged site showed, kept for the controls.
+_SiteSeen :: struct(key : String, owner : String, writer_free : bool, strict_free : bool, strict_desc : String, cell : bool, origin : bool);
+derive(_SiteSeen, Clone);
+
+/// Does some control name this site?
+_census_is_control_site :: (fn(controls : &ArrayList(_Control), key : &String, owner : &String) -> bool)({
+  (mut(i) : usize) = usize(0);
+  (mut(hit) : bool) = false;
+  while(!hit && (i < controls.len()), {
+    match(
+      controls.get(i).cloned(),
+      .Some(c) => {
+        if((c.key == key.*) && owner.ends_with(c.owner.as_str()), {
+          hit = true;
+        });
+      },
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+  hit
+});
+
+/// Record a judged site some control names: its verdict under the main set
+/// and under the STRICT set (C-1), with the strict write column.
+_census_note_site :: (fn(seen : &mut ArrayList(_SiteSeen), controls : &ArrayList(_Control), key : &String, owner : &String, body : &AstExpr, rooted : &ArrayList(String), strict : &_CensusNames, member : &_CensusMember, writer_free : bool, cell : bool, origin : bool) -> unit)({
+  if(_census_is_control_site(controls, key, owner), {
+    strict_free := _census_writer_free(body, rooted, strict, member);
+    strict_desc := _census_write_desc(body, rooted, strict, member);
+    seen.push(_SiteSeen(key : key.clone(), owner : owner.clone(), writer_free : writer_free, strict_free : strict_free, strict_desc : strict_desc, cell : cell, origin : origin));
+  });
+});
+
+/// The `<nominal>/<arity>` key of a judged nominal: the pattern's own name
+/// up to its first `(` (the printed parameters and bounds dropped), then the
+/// number of type arguments.
+_nominal_key :: (fn(ty : &TypeValue) -> String)({
+  nm := match(_pattern_nominal(ty), .Some(n) => n, .None => String.from("?"));
+  base := match(nm.find(String.from("(")), .Some(at) => nm.substring(usize(0), at), .None => nm.clone());
+  `${base}/${_type_arg_count(ty).to_string()}`
+});
+
+/// Load one std module; a failed load prints its rendered diagnostic and
+/// fails the test (a std module must load standalone).
+_load_std_file :: (fn(path : &String, std_path : &String, io : Io) -> unit)({
+  outcome := mm_load_file(path.clone(), std_path.clone(), false, io).expect("test io failed");
+  if(!outcome.ok, {
+    rendered := match(_take_load_error(), .Some(r) => r, .None => String.from("<no rendered error>"));
+    println(`CENSUS LOADER: ${path} failed to load:`);
+    println(&rendered);
+    assert(false, `a std module failed to load: ${path}`);
+  });
+});
+
+/// Depth-first walk over `dir`, loading every `*.yo` that is not
+/// `*.test.yo`; answers how many modules were loaded. Each entered
+/// directory is announced on stderr (unbuffered, so a crash names where it
+/// died).
+_walk_and_load_std :: (fn(dir : &String, std_path : &String, io : Io) -> usize)({
+  eprintln(`CENSUS: dir ${dir}`);
+  (mut(count) : usize) = usize(0);
+  entries := io.await(read_dir(Path.new(dir.as_str()), io)).expect("test io failed");
+  (mut(i) : usize) = usize(0);
+  while(i < entries.len(), {
+    match(
+      entries.get(i).cloned(),
+      .Some(e) => {
+        full := `${dir}/${e.file_name}`;
+        match(
+          e.file_type,
+          .Directory => {
+            count = (count + _walk_and_load_std(&full, std_path, io));
+          },
+          .Symlink => (),
+          _ => if(e.file_name.ends_with(`.yo`) && !e.file_name.ends_with(`.test.yo`), {
+            _load_std_file(&full, std_path, io);
+            count = (count + usize(1));
+          })
+        );
+      },
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+  count
+});
+
+test("every std nominal whose &Self method writes itself holds the primitive or carries no origin", {
+  std_path := resolve_std_path();
+  assert(mm_preload_prelude(std_path.clone(), false, io).expect("test io failed"), "prelude must load");
+  mut(violations) := ArrayList(String).new();
+  mut(found) := ArrayList(String).new();
+  loaded := _walk_and_load_std(&std_path, &std_path, io);
+  println(`STD-INTERIOR-MUTABILITY-CENSUS: loaded ${loaded.to_string()} std modules`);
+  // ---- the std sites of both registries
+  mut(std_gis) := ArrayList(GenericImplSite).new();
+  gis_all := generic_impls_snapshot();
+  (mut(gi0) : usize) = usize(0);
+  while(gi0 < gis_all.len(), {
+    match(
+      gis_all.get(gi0).cloned(),
+      .Some(gsite) => {
+        if(_owner_under_std(&gsite.owner, &std_path), {
+          std_gis.push(gsite);
+        });
+      },
+      .None => ()
+    );
+    gi0 = (gi0 + usize(1));
+  });
+  mut(std_cs) := ArrayList(TraitMethodSite).new();
+  cs_all := type_trait_methods_snapshot();
+  (mut(cs0) : usize) = usize(0);
+  while(cs0 < cs_all.len(), {
+    match(
+      cs_all.get(cs0).cloned(),
+      .Some(csite) => {
+        if(_owner_under_std(&csite.entry.owner, &std_path), {
+          std_cs.push(csite);
+        });
+      },
+      .None => ()
+    );
+    cs0 = (cs0 + usize(1));
+  });
+  // ---- the name universe (J-2's and J-3's four tiers, S-4's `&mut` names,
+  // P-6's declared names) and the cell-covered names
+  controls := _census_controls();
+  over_flags := _census_over_flags();
+  mut(names0) := _census_names_new();
+  mut(bodies) := ArrayList(_CensusBody).new();
+  mut(cover) := HashMap(String, bool).new();
+  mut(cover_order) := ArrayList(String).new();
+  (mut(ub) : usize) = usize(0);
+  while(ub < std_gis.len(), {
+    match(
+      std_gis.get(ub).cloned(),
+      .Some(gsite) => {
+        pattern := Rc.clone(&gsite.entry.receiver_type_pattern);
+        pattern_cell := type_holds_unsafe_cell(&pattern, false);
+        pattern_passes := match(_pattern_nominal(&pattern), .Some(_) => !_violates(&pattern), .None => false);
+        labels := _census_labels(&pattern);
+        shown := type_to_string(&pattern);
+        (mut(fi) : usize) = usize(0);
+        while(fi < gsite.entry.field_names.len(), {
+          name := match(gsite.entry.field_names.get(fi).cloned(), .Some(nm) => nm, .None => String.from("?"));
+          names0.declared.insert(name.clone());
+          prev_cover := cover.get(&name).copied();
+          match(
+            prev_cover,
+            .Some(pc) => {
+              cover.insert(name.clone(), pc && pattern_cell);
+            },
+            .None => {
+              cover.insert(name.clone(), pattern_cell);
+              cover_order.push(name.clone());
+            }
+          );
+          match(
+            gsite.entry.field_types.get(fi).cloned(),
+            .Some(ft) => {
+              slots := fn_param_slots(&ft);
+              if(slots.len() > usize(0), {
+                match(
+                  slots.get(usize(0)),
+                  .Some(s0) => {
+                    if(t_slot_is_mut_ref(&s0), {
+                      names0.mut_names.insert(name.clone());
+                    });
+                    match(
+                      gsite.entry.field_values.get(fi).cloned(),
+                      .Some(fv) => match(
+                        fv,
+                        Rc(.FuncVal(gfvd, _)) => {
+                          params := _census_params_of(&gfvd.*.forall_names, &gfvd.*.evidence_params, &gfvd.*.params);
+                          first_is_self := match(params.get(usize(0)).cloned(), .Some(p0) => (p0 == "self"), .None => false);
+                          tier := cond(
+                            (t_slot_is_borrow(&s0) && !t_slot_is_mut_ref(&s0)) => usize(1),
+                            (!t_slot_is_borrow(&s0) && first_is_self) => usize(2),
+                            (!t_slot_is_borrow(&s0) && (params.len() > usize(0))) => usize(4),
+                            true => usize(0)
+                          );
+                          if(tier > usize(0), {
+                            key := `${_nominal_key(&pattern)}.${name}`;
+                            seeds := cond(
+                              (tier == usize(4)) => params.clone(),
+                              true => {
+                                mut(one) := ArrayList(String).new();
+                                one.push(match(params.get(usize(0)).cloned(), .Some(p0) => p0, .None => String.from("self")));
+                                one
+                              }
+                            );
+                            body_rooted := _census_rooted_names_seeded(&gfvd.*.body, &seeds);
+                            bodies.push(_CensusBody(name : name.clone(), tier : tier, body : Rc.clone(&gfvd.*.body), member : _CensusMember(own_name : name.clone(), params : params, labels : labels.clone(), owner : gsite.owner.clone()), shown : shown.clone(), key : key.clone(), covered : (first_is_self && (tier != usize(4)) && pattern_passes), over_flag : _census_is_over_flag(&over_flags, &key, &gsite.owner), rooted : body_rooted));
+                          });
+                        },
+                        _ => ()
+                      ),
+                      .None => ()
+                    );
+                  },
+                  .None => ()
+                );
+              });
+            },
+            .None => ()
+          );
+          fi = (fi + usize(1));
+        });
+      },
+      .None => ()
+    );
+    ub = (ub + usize(1));
+  });
+  (mut(uc) : usize) = usize(0);
+  while(uc < std_cs.len(), {
+    match(
+      std_cs.get(uc).cloned(),
+      .Some(site) => {
+        names0.declared.insert(site.entry.label.clone());
+        slots := fn_param_slots(&site.entry.ty);
+        if(slots.len() > usize(0), {
+          match(
+            slots.get(usize(0)),
+            .Some(s0) => {
+              if(t_slot_is_mut_ref(&s0), {
+                names0.mut_names.insert(site.entry.label.clone());
+              });
+              match(
+                site.entry.value.clone(),
+                .Some(v) => match(
+                  v,
+                  Rc(.FuncVal(fvd, _)) => {
+                    params := _census_params_of(&fvd.*.forall_names, &fvd.*.evidence_params, &fvd.*.params);
+                    tier := cond(
+                      (t_slot_is_borrow(&s0) && !t_slot_is_mut_ref(&s0)) => usize(3),
+                      (!t_slot_is_borrow(&s0) && (params.len() > usize(0))) => usize(4),
+                      true => usize(0)
+                    );
+                    if(tier > usize(0), {
+                      n := cond((tier == usize(3)) => t_slot_pointee(&s0), true => t_usize());
+                      first_is_self := match(params.get(usize(0)).cloned(), .Some(p0) => (p0 == "self"), .None => false);
+                      n_passes := ((tier == usize(3)) && match(_pattern_nominal(&n), .Some(_) => !_violates(&n), .None => false));
+                      key := cond((tier == usize(3)) => `${_nominal_key(&n)}.${site.entry.label}`, true => `?.${site.entry.label}`);
+                      seeds := cond(
+                        (tier == usize(4)) => params.clone(),
+                        true => {
+                          mut(one) := ArrayList(String).new();
+                          one.push(match(params.get(usize(0)).cloned(), .Some(p0) => p0, .None => String.from("self")));
+                          one
+                        }
+                      );
+                      body_rooted := _census_rooted_names_seeded(&fvd.*.body, &seeds);
+                      shown := cond((tier == usize(3)) => type_to_string(&n), true => String.from("(static)"));
+                      labels := cond((tier == usize(3)) => _census_labels(&n), true => ArrayList(String).new());
+                      bodies.push(_CensusBody(name : site.entry.label.clone(), tier : tier, body : Rc.clone(&fvd.*.body), member : _CensusMember(own_name : site.entry.label.clone(), params : params, labels : labels, owner : site.entry.owner.clone()), shown : shown, key : key.clone(), covered : (first_is_self && n_passes), over_flag : _census_is_over_flag(&over_flags, &key, &site.entry.owner), rooted : body_rooted));
+                    });
+                  },
+                  _ => ()
+                ),
+                .None => ()
+              );
+            },
+            .None => ()
+          );
+        });
+      },
+      .None => ()
+    );
+    uc = (uc + usize(1));
+  });
+  mut(covered) := ArrayList(String).new();
+  (mut(cv) : usize) = usize(0);
+  while(cv < cover_order.len(), {
+    match(
+      cover_order.get(cv).cloned(),
+      .Some(cn) => {
+        if(match(cover.get(&cn).copied(), .Some(c) => c, .None => false), {
+          covered.push(cn);
+        });
+      },
+      .None => ()
+    );
+    cv = (cv + usize(1));
+  });
+  println(`STD-INTERIOR-MUTABILITY-CENSUS: ${bodies.len().to_string()} certificate bodies, ${covered.len().to_string()} cell-covered names`);
+  // C-1: the STRICT set is certified with no coverage, from the same universe
+  strict0 := _CensusNames(
+    certified : HashSet(String).new(),
+    certified_list : ArrayList(String).new(),
+    mut_names : names0.mut_names.clone(),
+    declared : names0.declared.clone(),
+    read_only : _census_read_only_heads(),
+    runtime_header : _census_runtime_header_heads(),
+    helpers : _census_local_helpers()
+  );
+  names := _census_certify(names0, &bodies, &covered, true);
+  strict := _census_certify(strict0, &bodies, &covered, false);
+  println(`STD-INTERIOR-MUTABILITY-CENSUS: certified ${names.certified_list.len().to_string()} method names as readers (strict: ${strict.certified_list.len().to_string()})`);
+  mut(seen_sites) := ArrayList(_SiteSeen).new();
+  mut(over_hit) := ArrayList(String).new();
+  // ---- concrete nominals, by the certificate on the body
+  eprintln(`CENSUS: judging ${std_cs.len().to_string()} registered std method sites (concrete)`);
+  (mut(si) : usize) = usize(0);
+  while(si < std_cs.len(), {
+    match(
+      std_cs.get(si).cloned(),
+      .Some(site) => {
+        slots := fn_param_slots(&site.entry.ty);
+        if(slots.len() > usize(0), {
+          match(
+            slots.get(usize(0)),
+            .Some(s0) => {
+              if(t_slot_is_borrow(&s0) && !t_slot_is_mut_ref(&s0), {
+                n := t_slot_pointee(&s0);
+                if(_type_arg_count(&n) == usize(0), {
+                  match(
+                    site.entry.value.clone(),
+                    .Some(v) => match(
+                      v,
+                      Rc(.FuncVal(fvd, _)) => {
+                        params := _census_params_of(&fvd.*.forall_names, &fvd.*.evidence_params, &fvd.*.params);
+                        // S-3: a judged site's first parameter is `self`
+                        if(match(params.get(usize(0)).cloned(), .Some(p0) => (p0 == "self"), .None => false), {
+                          member := _CensusMember(own_name : site.entry.label.clone(), params : params, labels : _census_labels(&n), owner : site.entry.owner.clone());
+                          rooted := _census_rooted_names(&fvd.*.body, &String.from("self"));
+                          free := _census_writer_free(&fvd.*.body, &rooted, &names, &member);
+                          key := `${_nominal_key(&n)}.${site.entry.label}`;
+                          n_cell := type_holds_unsafe_cell(&n, false);
+                          n_origin := nominal_may_carry_origin(&n);
+                          _census_note_site(&mut seen_sites, &controls, &key, &site.entry.owner, &fvd.*.body, &rooted, &strict, &member, free, n_cell, n_origin);
+                          if(!free && _violates(&n), {
+                            line := `CENSUS-FINDING: ${type_to_string(&n)}.${site.entry.label} (${site.entry.owner}) | recv=&Self | write=[${_census_write_desc(&fvd.*.body, &rooted, &names, &member)}] | cell=${n_cell.to_string()} origin=${n_origin.to_string()}`;
+                            if(_census_is_over_flag(&over_flags, &key, &site.entry.owner), {
+                              println(`REVIEWED OVER-FLAG: ${line}`);
+                              over_hit.push(key.clone());
+                            }, {
+                              violations.push(`${type_to_string(&n)}.${site.entry.label} (${site.entry.owner})`);
+                              found.push(key.clone());
+                              println(&line);
+                            });
+                          });
+                        });
+                      },
+                      _ => ()
+                    ),
+                    .None => ()
+                  );
+                });
+              });
+            },
+            .None => ()
+          );
+        });
+      },
+      .None => ()
+    );
+    si = (si + usize(1));
+  });
+  // ---- generic nominals, each site by its OWN body (J-1)
+  eprintln(`CENSUS: judging ${std_gis.len().to_string()} std generic impls (pattern)`);
+  (mut(gi) : usize) = usize(0);
+  while(gi < std_gis.len(), {
+    match(
+      std_gis.get(gi).cloned(),
+      .Some(gsite) => {
+        pattern := Rc.clone(&gsite.entry.receiver_type_pattern);
+        match(
+          _pattern_nominal(&pattern),
+          .Some(_) => {
+            labels := _census_labels(&pattern);
+            p_cell := type_holds_unsafe_cell(&pattern, false);
+            p_origin := nominal_may_carry_origin(&pattern);
+            (mut(fi) : usize) = usize(0);
+            while(fi < gsite.entry.field_names.len(), {
+              match(
+                gsite.entry.field_types.get(fi).cloned(),
+                .Some(ft) => {
+                  gslots := fn_param_slots(&ft);
+                  if(gslots.len() > usize(0), {
+                    match(
+                      gslots.get(usize(0)),
+                      .Some(gs0) => {
+                        if(t_slot_is_borrow(&gs0) && !t_slot_is_mut_ref(&gs0), {
+                          match(
+                            gsite.entry.field_values.get(fi).cloned(),
+                            .Some(fv) => match(
+                              fv,
+                              Rc(.FuncVal(gfvd, _)) => {
+                                mname := match(gsite.entry.field_names.get(fi).cloned(), .Some(nm) => nm, .None => String.from("?"));
+                                params := _census_params_of(&gfvd.*.forall_names, &gfvd.*.evidence_params, &gfvd.*.params);
+                                // S-3: a judged site's first parameter is `self`
+                                if(match(params.get(usize(0)).cloned(), .Some(p0) => (p0 == "self"), .None => false), {
+                                  member := _CensusMember(own_name : mname.clone(), params : params, labels : labels.clone(), owner : gsite.owner.clone());
+                                  rootedg := _census_rooted_names(&gfvd.*.body, &String.from("self"));
+                                  free := _census_writer_free(&gfvd.*.body, &rootedg, &names, &member);
+                                  key := `${_nominal_key(&pattern)}.${mname}`;
+                                  _census_note_site(&mut seen_sites, &controls, &key, &gsite.owner, &gfvd.*.body, &rootedg, &strict, &member, free, p_cell, p_origin);
+                                  if(!free && _violates(&pattern), {
+                                    line := `CENSUS-FINDING: ${type_to_string(&pattern)}.${mname} (${gsite.owner}) | recv=&Self pattern | write=[${_census_write_desc(&gfvd.*.body, &rootedg, &names, &member)}] | cell=${p_cell.to_string()} origin=${p_origin.to_string()}`;
+                                    if(_census_is_over_flag(&over_flags, &key, &gsite.owner), {
+                                      println(`REVIEWED OVER-FLAG: ${line}`);
+                                      over_hit.push(key.clone());
+                                    }, {
+                                      violations.push(`${type_to_string(&pattern)}.${mname} (${gsite.owner})`);
+                                      found.push(key.clone());
+                                      println(&line);
+                                    });
+                                  });
+                                });
+                              },
+                              _ => ()
+                            ),
+                            .None => ()
+                          );
+                        });
+                      },
+                      .None => ()
+                    );
+                  });
+                },
+                .None => ()
+              );
+              fi = (fi + usize(1));
+            });
+          },
+          .None => ()
+        );
+      },
+      .None => ()
+    );
+    gi = (gi + usize(1));
+  });
+  // ---- the verdict: one line per finding, then the assertions
+  (mut(vi) : usize) = usize(0);
+  while(vi < violations.len(), {
+    match(violations.get(vi).cloned(), .Some(v) => println(`STD-INTERIOR-MUTABILITY-CENSUS: ${v}`), .None => ());
+    vi = (vi + usize(1));
+  });
+  expected := _expected();
+  (mut(unexpected) : usize) = usize(0);
+  (mut(stale) : usize) = usize(0);
+  (mut(malformed) : usize) = usize(0);
+  (mut(control_failures) : usize) = usize(0);
+  // (1) every printed finding equals some entry (a NEW finding fails)
+  (mut(ai) : usize) = usize(0);
+  while(ai < found.len(), {
+    match(
+      found.get(ai).cloned(),
+      .Some(k) => {
+        (mut(hit) : bool) = false;
+        (mut(ei) : usize) = usize(0);
+        while(!hit && (ei < expected.len()), {
+          match(
+            expected.get(ei).cloned(),
+            .Some(e) => {
+              if(`${e.nominal}.${e.method}` == k, {
+                hit = true;
+              });
+            },
+            .None => ()
+          );
+          ei = (ei + usize(1));
+        });
+        if(!hit, {
+          println(`UNEXPECTED FINDING: ${k} — file its issue doc and add the _expected entry, never edit the rule`);
+          unexpected = (unexpected + usize(1));
+        });
+      },
+      .None => ()
+    );
+    ai = (ai + usize(1));
+  });
+  // (2) every entry equals some printed finding (a STALE entry fails: delete it)
+  (mut(ei) : usize) = usize(0);
+  while(ei < expected.len(), {
+    match(
+      expected.get(ei).cloned(),
+      .Some(e) => {
+        if(!found.contains(&`${e.nominal}.${e.method}`), {
+          println(`STALE ENTRY: ${e.nominal}.${e.method} — the fix landed: delete the entry and move the issue to issues/fixed/`);
+          stale = (stale + usize(1));
+        });
+      },
+      .None => ()
+    );
+    ei = (ei + usize(1));
+  });
+  // (3) every class is in the closed set and every issue names a file
+  // under `issues/` that exists and is not under `issues/fixed/`
+  (mut(ei2) : usize) = usize(0);
+  while(ei2 < expected.len(), {
+    match(
+      expected.get(ei2).cloned(),
+      .Some(e) => {
+        if(!_expected_class_ok(&e.class), {
+          println(`BAD CLASS: ${e.class} on ${e.nominal}.${e.method} — the closed set needs a ruling to grow`);
+          malformed = (malformed + usize(1));
+        });
+        if(!e.issue.starts_with("issues/"), {
+          println(`BAD ISSUE PATH: ${e.issue} on ${e.nominal}.${e.method} — must be under issues/`);
+          malformed = (malformed + usize(1));
+        });
+        if(e.issue.starts_with("issues/fixed/"), {
+          println(`FIXED ISSUE CITED: ${e.issue} on ${e.nominal}.${e.method} — a stale entry's issue moved: delete the entry`);
+          malformed = (malformed + usize(1));
+        });
+        exists := io.await(try_exists(Path.new(e.issue.as_str()), io)).expect("test io failed");
+        if(!exists, {
+          println(`MISSING ISSUE FILE: ${e.issue} on ${e.nominal}.${e.method}`);
+          malformed = (malformed + usize(1));
+        });
+      },
+      .None => ()
+    );
+    ei2 = (ei2 + usize(1));
+  });
+  // (4) the list's length is at most _EXPECTED_MAX, lowered whenever it shrinks
+  if(expected.len() > _EXPECTED_MAX, {
+    println(`EXPECTED LIST TOO LONG: ${expected.len().to_string()} > ${_EXPECTED_MAX.to_string()} — lower it as the list shrinks`);
+    malformed = (malformed + usize(1));
+  });
+  // (5) the reviewed over-flags: every entry still reported (a STALE entry
+  // fails), and the caps of the three reviewed lists
+  (mut(oi) : usize) = usize(0);
+  while(oi < over_flags.len(), {
+    match(
+      over_flags.get(oi).cloned(),
+      .Some(of) => {
+        if(!over_hit.contains(&of.key), {
+          println(`STALE OVER-FLAG: ${of.key} — the run no longer reports it: delete the entry`);
+          stale = (stale + usize(1));
+        });
+      },
+      .None => ()
+    );
+    oi = (oi + usize(1));
+  });
+  if(over_flags.len() > _OVER_FLAGS_MAX, {
+    println(`OVER-FLAG LIST TOO LONG: ${over_flags.len().to_string()} > ${_OVER_FLAGS_MAX.to_string()} — a reviewed list's cap needs a ruling to rise`);
+    malformed = (malformed + usize(1));
+  });
+  if(names.helpers.len() > _LOCAL_HELPERS_MAX, {
+    println(`LOCAL-HELPER LIST TOO LONG: ${names.helpers.len().to_string()} > ${_LOCAL_HELPERS_MAX.to_string()}`);
+    malformed = (malformed + usize(1));
+  });
+  if(names.runtime_header.len() > _RUNTIME_HEADER_MAX, {
+    println(`RUNTIME-HEADER LIST TOO LONG: ${names.runtime_header.len().to_string()} > ${_RUNTIME_HEADER_MAX.to_string()}`);
+    malformed = (malformed + usize(1));
+  });
+  // (6) the controls
+  (mut(coi) : usize) = usize(0);
+  while(coi < controls.len(), {
+    match(
+      controls.get(coi).cloned(),
+      .Some(c) => {
+        (mut(hit) : bool) = false;
+        (mut(ok) : bool) = true;
+        (mut(what) : String) = String.from("");
+        (mut(ssi) : usize) = usize(0);
+        while(ssi < seen_sites.len(), {
+          match(
+            seen_sites.get(ssi).cloned(),
+            .Some(ss) => {
+              if((ss.key == c.key) && ss.owner.ends_with(c.owner.as_str()), {
+                hit = true;
+                verdict := cond(
+                  (c.want == "reader") => ss.writer_free,
+                  (c.want == "cell") => (!ss.strict_free && ss.cell),
+                  true => (!ss.strict_free && !ss.origin)
+                );
+                ok = (ok && verdict);
+                what = `${what}[writer_free=${ss.writer_free.to_string()} strict_writer_free=${ss.strict_free.to_string()} cell=${ss.cell.to_string()} origin=${ss.origin.to_string()} strict_write=[${ss.strict_desc}]]`;
+              });
+            },
+            .None => ()
+          );
+          ssi = (ssi + usize(1));
+        });
+        cond(
+          !hit => {
+            println(`CONTROL MISSING: ${c.key} (${c.owner}) — no judged site; a control is never deleted`);
+            control_failures = (control_failures + usize(1));
+          },
+          !ok => {
+            println(`CONTROL FAILED: ${c.key} (${c.owner}) wants ${c.want}: ${what}`);
+            control_failures = (control_failures + usize(1));
+          },
+          true => println(`CONTROL OK: ${c.key} (${c.owner}) ${c.want}: ${what}`)
+        );
+      },
+      .None => ()
+    );
+    coi = (coi + usize(1));
+  });
+  assert(
+    (unexpected == usize(0)) && (stale == usize(0)) && (malformed == usize(0)) && (control_failures == usize(0)),
+    `the census named ${unexpected.to_string()} unexpected finding(s), ${stale.to_string()} stale entry(ies), ${malformed.to_string()} malformed entry(ies), ${control_failures.to_string()} failed control(s): see the lines above (a named nominal is a FINDING: file it under issues/)`
+  );
+});
+
+// ===========================================================================
+// C1 WALK PINS (see the header): `nominal_may_carry_origin`
+// judges a nominal's DEFINITION FIELDS, never the pattern's argument list,
+// and a raw pointer's target is storage. The pins build synthetic
+// `TypeValue` nominals directly, so they need no registry and no load.
+// ===========================================================================
+
+/// A synthetic nominal for the walk pins: a `Struct` node named `name` with
+/// `labels`/`fields`, the impl's own unresolved variables `targs`,
+/// `is_ref` its counted-handle mark, `is_nt` its newtype mark.
+_pin_nominal :: (fn(name : &String, labels : ArrayList(String), fields : ArrayList(TypeValue), targs : ArrayList(TypeValue), is_ref : bool, is_nt : bool) -> TypeValue)(
+  Rc.new(TypeValueNode.Struct(String.from(""), name.clone(), shared_list(labels), shared_list(fields), is_ref, false, is_nt, String.from(""), shared_list(targs), false))
+);
+
+_pin_check :: (fn(actual : bool, want : bool, label : &String, failed : &mut usize) -> unit)({
+  if(actual != want, {
+    println(`WALK-PIN FAILED: ${label}: nominal_may_carry_origin answered ${actual.to_string()}, wanted ${want.to_string()}`);
+    failed.* = (failed.* + usize(1));
+  });
+});
+
+test("the census walk judges a nominal's fields, not the pattern's argument list; a raw pointer's target is storage", {
+  (mut(failed) : usize) = usize(0);
+  // (1) a parameter stored only behind a counted handle: the handle is
+  // reference-semantics, its payload a no-origin position (O10) — false.
+  some1 := t_some_t(`T`, usize(0));
+  mut(rc_labels) := ArrayList(String).new();
+  rc_labels.push(String.from("_handle"));
+  mut(rc_fields) := ArrayList(TypeValue).new();
+  rc_fields.push(some1.clone());
+  mut(rc_targs) := ArrayList(TypeValue).new();
+  rc_targs.push(some1.clone());
+  rc_ty := _pin_nominal(String.from("Rc(T)"), rc_labels, rc_fields, rc_targs, true, false);
+  mut(shared_labels) := ArrayList(String).new();
+  shared_labels.push(String.from("_s"));
+  mut(shared_fields) := ArrayList(TypeValue).new();
+  shared_fields.push(rc_ty);
+  mut(shared_targs) := ArrayList(TypeValue).new();
+  shared_targs.push(some1.clone());
+  shared := _pin_nominal(String.from("CensusSharedPin"), shared_labels, shared_fields, shared_targs, false, false);
+  _pin_check(nominal_may_carry_origin(&shared), false, String.from("a counted handle's payload is a no-origin position"), &mut failed);
+  // (2) a raw pointer's target is storage (edit 1; the `_park(T)` hole) — true.
+  some2 := t_some_t(`T`, usize(0));
+  mut(ptr_fields) := ArrayList(TypeValue).new();
+  ptr_fields.push(t_ptr(&some2));
+  mut(ptr_targs) := ArrayList(TypeValue).new();
+  ptr_targs.push(some2.clone());
+  mut(ptr_labels) := ArrayList(String).new();
+  ptr_labels.push(String.from("_p"));
+  ptr_pin := _pin_nominal(String.from("CensusPtrPin"), ptr_labels, ptr_fields, ptr_targs, false, false);
+  _pin_check(nominal_may_carry_origin(&ptr_pin), true, String.from("a raw pointer's target is storage"), &mut failed);
+  // (3) a `Box` payload is owned storage — true.
+  some3 := t_some_t(`T`, usize(0));
+  mut(box_fields) := ArrayList(TypeValue).new();
+  box_fields.push(t_ptr(&some3));
+  mut(box_targs) := ArrayList(TypeValue).new();
+  box_targs.push(some3.clone());
+  box_ty := _pin_nominal(String.from("Box(T)"), {
+    mut(ls) := ArrayList(String).new();
+    ls.push(String.from("_cell"));
+    ls
+  }, box_fields, box_targs, false, true);
+  mut(boxed_fields) := ArrayList(TypeValue).new();
+  boxed_fields.push(box_ty);
+  mut(boxed_targs) := ArrayList(TypeValue).new();
+  boxed_targs.push(some3.clone());
+  mut(boxed_labels) := ArrayList(String).new();
+  boxed_labels.push(String.from("_b"));
+  boxed := _pin_nominal(String.from("CensusBoxedPin"), boxed_labels, boxed_fields, boxed_targs, false, false);
+  _pin_check(nominal_may_carry_origin(&boxed), true, String.from("a Box payload is owned storage"), &mut failed);
+  // (4) an inline field is storage — true.
+  some4 := t_some_t(`T`, usize(0));
+  mut(inline_fields) := ArrayList(TypeValue).new();
+  inline_fields.push(some4.clone());
+  mut(inline_targs) := ArrayList(TypeValue).new();
+  inline_targs.push(some4.clone());
+  mut(inline_labels) := ArrayList(String).new();
+  inline_labels.push(String.from("_v"));
+  inline := _pin_nominal(String.from("CensusInlinePin"), inline_labels, inline_fields, inline_targs, false, false);
+  _pin_check(nominal_may_carry_origin(&inline), true, String.from("an inline field is storage"), &mut failed);
+  // (5) a concrete nominal of usize, no type arguments: carries none — false.
+  mut(plain_fields) := ArrayList(TypeValue).new();
+  plain_fields.push(t_usize());
+  mut(plain_labels) := ArrayList(String).new();
+  plain_labels.push(String.from("_n"));
+  plain := _pin_nominal(String.from("CensusPlainPin"), plain_labels, plain_fields, ArrayList(TypeValue).new(), false, false);
+  _pin_check(nominal_may_carry_origin(&plain), false, String.from("a concrete struct of usize carries no origin"), &mut failed);
+  // (6) the pattern's argument list is not the judge (edit 2): the impl's
+  // own unresolved variable in the argument list answers false — with no
+  // fields there is no storage at all: false.
+  some6 := t_some_t(`T`, usize(0));
+  mut(own_arg_targs) := ArrayList(TypeValue).new();
+  own_arg_targs.push(some6.clone());
+  own_arg := _pin_nominal(String.from("CensusArgOwnPin"), ArrayList(String).new(), ArrayList(TypeValue).new(), own_arg_targs, false, false);
+  _pin_check(nominal_may_carry_origin(&own_arg), false, String.from("the impl's own variable in the argument list is not storage"), &mut failed);
+  // (7) any OTHER argument is walked (edit 2): a pointer to the unresolved
+  // variable in the argument list is a storage position — true.
+  some7 := t_some_t(`T`, usize(0));
+  mut(ptr_arg_targs) := ArrayList(TypeValue).new();
+  ptr_arg_targs.push(t_ptr(&some7));
+  ptr_arg := _pin_nominal(String.from("CensusArgPtrPin"), ArrayList(String).new(), ArrayList(TypeValue).new(), ptr_arg_targs, false, false);
+  _pin_check(nominal_may_carry_origin(&ptr_arg), true, String.from("a pointer argument is walked like storage"), &mut failed);
+  // (8) the primitive itself (U0's piece): a nominal holding `UnsafeCell(T)`
+  // is interior-mutable, and the rule's FIRST disjunct passes it even
+  // though it carries an origin.
+  some8 := t_some_t(`T`, usize(0));
+  mut(cell_value_fields) := ArrayList(TypeValue).new();
+  cell_value_fields.push(some8.clone());
+  mut(cell_value_labels) := ArrayList(String).new();
+  cell_value_labels.push(String.from("_value"));
+  cell_ty := _pin_nominal(String.from("UnsafeCell(T)"), cell_value_labels, cell_value_fields, ArrayList(TypeValue).new(), false, true);
+  mut(cell_fields) := ArrayList(TypeValue).new();
+  cell_fields.push(cell_ty);
+  mut(cell_targs) := ArrayList(TypeValue).new();
+  cell_targs.push(some8.clone());
+  mut(cell_labels) := ArrayList(String).new();
+  cell_labels.push(String.from("_c"));
+  cell_pin := _pin_nominal(String.from("CensusCellPin"), cell_labels, cell_fields, cell_targs, false, false);
+  _pin_check(type_holds_unsafe_cell(&cell_pin, false), true, String.from("a nominal holding UnsafeCell holds the primitive"), &mut failed);
+  _pin_check(nominal_may_carry_origin(&cell_pin), true, String.from("the cell-holding nominal still carries an origin"), &mut failed);
+  _pin_check(_violates(&cell_pin), false, String.from("the first disjunct passes a cell-holding nominal"), &mut failed);
+  assert(failed == usize(0), `the walk pins failed: ${failed.to_string()} row(s) above`);
+});
+
+// ===========================================================================
+// C2 CERTIFICATE PINS (see the header): synthetic bodies run
+// through `_census_rooted_names` and `_census_writer_free`.
+// ===========================================================================
+
+_pt_token :: (fn(kind : TokenKind, v : &String) -> Token)(
+  Rc.new(TokenData(kind : kind, value : Rc.new(v.clone()), row : u32(0), column : u32(0), character : u32(0), module_path : empty_token_text(), input : empty_token_text()))
+);
+_pt_ident :: (fn(v : &String) -> AstExpr)(
+  Rc.new(AstExprNode.Atom(usize(0), _pt_token(TokenKind.Identifier, v)))
+);
+_pt_call :: (fn(head : &String, args : ArrayList(AstExpr)) -> AstExpr)(
+  Rc.new(AstExprNode.FnCall(usize(0), _pt_ident(head), Rc.new(args), false, _pt_token(TokenKind.Identifier, head)))
+);
+_pt_infix :: (fn(head : &String, lhs : AstExpr, rhs : AstExpr) -> AstExpr)(
+  Rc.new(
+    AstExprNode.FnCall(
+      usize(0),
+      _pt_ident(head),
+      Rc.new({
+        mut(xs) := ArrayList(AstExpr).new();
+        xs.push(lhs);
+        xs.push(rhs);
+        xs
+      }),
+      true,
+      _pt_token(TokenKind.Identifier, head)
+    )
+  )
+);
+_pt_dot :: (fn(recv : AstExpr, name : &String) -> AstExpr)({
+  dot_text := String.from(BF_DOT);
+  Rc.new(
+    AstExprNode.FnCall(
+      usize(0),
+      Rc.new(AstExprNode.Atom(usize(0), _pt_token(TokenKind.Dot, &dot_text))),
+      Rc.new({
+        mut(xs) := ArrayList(AstExpr).new();
+        xs.push(recv);
+        xs.push(_pt_ident(name));
+        xs
+      }),
+      true,
+      _pt_token(TokenKind.Dot, &dot_text)
+    )
+  )
+});
+_pt_method :: (fn(recv : AstExpr, name : &String, args : ArrayList(AstExpr)) -> AstExpr)({
+  Rc.new(AstExprNode.FnCall(usize(0), _pt_dot(recv, name), Rc.new(args), false, _pt_token(TokenKind.Identifier, name)))
+});
+_pt_pin :: (fn(body : AstExpr, certified : &ArrayList(String), own_name : &String, want_free : bool, label : &String, failed : &mut usize) -> unit)({
+  mut(names) := _census_names_new();
+  (mut(ci) : usize) = usize(0);
+  while(ci < certified.len(), {
+    match(
+      certified.get(ci).cloned(),
+      .Some(c) => {
+        names.certified.insert(c.clone());
+        names.certified_list.push(c);
+      },
+      .None => ()
+    );
+    ci = (ci + usize(1));
+  });
+  // the pins' method names are declared by some member, as in std (P-6
+  // reads an undeclared name as an index read)
+  names.declared.insert(String.from("len"));
+  names.declared.insert(String.from("send"));
+  names.declared.insert(String.from("clone"));
+  names.declared.insert(String.from("_ptr"));
+  names.declared.insert(String.from("_set"));
+  names.declared.insert(String.from("hash"));
+  names.declared.insert(String.from("finish"));
+  mut(params) := ArrayList(String).new();
+  params.push(String.from("self"));
+  member := _CensusMember(own_name : own_name.clone(), params : params, labels : ArrayList(String).new(), owner : String.from(""));
+  rooted := _census_rooted_names(&body, &String.from("self"));
+  got := _census_writer_free(&body, &rooted, &names, &member);
+  if(got != want_free, {
+    println(`CERT-PIN FAILED: ${label}: writer_free answered ${got.to_string()}, wanted ${want_free.to_string()}`);
+    failed.* = (failed.* + usize(1));
+  });
+});
+
+test("the census reader certificate pins", {
+  (mut(failed) : usize) = usize(0);
+  mut(empty_names) := ArrayList(String).new();
+  // (a) a field projection is a read
+  a := _pt_dot(_pt_ident(&String.from("self")), &String.from("_n"));
+  _pt_pin(a, &empty_names, &String.from("len"), true, String.from("a field projection is writer-free"), &mut failed);
+  // (b) `__yo_ptr_read(self._ptr)`: the read builtin over a projection
+  mut(b_args) := ArrayList(AstExpr).new();
+  b_args.push(_pt_dot(_pt_ident(&String.from("self")), &String.from("_ptr")));
+  b := _pt_call(&String.from("__yo_ptr_read"), b_args);
+  _pt_pin(b, &empty_names, &String.from("first"), true, String.from("__yo_ptr_read of a projection is writer-free"), &mut failed);
+  // (c) a BLOCK is walked: `begin return(self._n)` stays writer-free
+  mut(c_ret) := ArrayList(AstExpr).new();
+  c_ret.push(_pt_dot(_pt_ident(&String.from("self")), &String.from("_n")));
+  mut(c_inner) := ArrayList(AstExpr).new();
+  c_inner.push(_pt_call(&String.from("return"), c_ret));
+  c := _pt_call(&String.from("begin"), c_inner);
+  _pt_pin(c, &empty_names, &String.from("len"), true, String.from("a block body is walked and stays writer-free"), &mut failed);
+  // (d) the own-name clause: a constructor call and a same-named method
+  mut(d_args) := ArrayList(AstExpr).new();
+  d_args.push(_pt_method(_pt_ident(&String.from("self")), &String.from("clone"), ArrayList(AstExpr).new()));
+  d := _pt_call(&String.from("Self"), d_args);
+  _pt_pin(d, &empty_names, &String.from("clone"), true, String.from("a constructor and the method's own name are exempt"), &mut failed);
+  // (e) W1: an assignment of a rooted compound place is a write
+  e := _pt_infix(&String.from("="), _pt_dot(_pt_ident(&String.from("self")), &String.from("_v")), _pt_ident(&String.from("v")));
+  _pt_pin(e, &empty_names, &String.from("set"), false, String.from("an assignment of self._v is a write"), &mut failed);
+  // (f) W3: `p := self._ptr(); __yo_ptr_write(p, v)` — the alias is rooted
+  // by pass 1, so the write builtin's rooted argument is a write
+  mut(f_stmts) := ArrayList(AstExpr).new();
+  f_stmts.push(_pt_infix(&String.from(BK_INIT_ASSIGN), _pt_ident(&String.from("p")), _pt_method(_pt_ident(&String.from("self")), &String.from("_ptr"), ArrayList(AstExpr).new())));
+  mut(f_wargs) := ArrayList(AstExpr).new();
+  f_wargs.push(_pt_ident(&String.from("p")));
+  f_wargs.push(_pt_ident(&String.from("v")));
+  f_stmts.push(_pt_call(&String.from("__yo_ptr_write"), f_wargs));
+  f := _pt_call(&String.from("begin"), f_stmts);
+  _pt_pin(f, &empty_names, &String.from("put"), false, String.from("a write through a self-aliased pointer is a write"), &mut failed);
+  // (g) W2: `&mut` of a rooted operand is a write
+  mut(g_mut) := ArrayList(AstExpr).new();
+  g_mut.push(_pt_dot(_pt_ident(&String.from("self")), &String.from("_slot")));
+  mut(g_args) := ArrayList(AstExpr).new();
+  g_args.push(_pt_call(&String.from(BK_BORROW_MUT), g_mut));
+  g := _pt_call(&String.from("f"), g_args);
+  _pt_pin(g, &empty_names, &String.from("with"), false, String.from("a &mut of a rooted operand is a write"), &mut failed);
+  // (h) a plain-atom left side is pass 1's rooting, never a write: after a
+  // rooted `for` over `self._xs`, `t = (t + x)` stays writer-free
+  mut(h_stmts) := ArrayList(AstExpr).new();
+  h_stmts.push(_pt_infix(&String.from(BK_INIT_ASSIGN), _pt_ident(&String.from("t")), _pt_call(&String.from("usize"), ArrayList(AstExpr).new())));
+  mut(h_for_args) := ArrayList(AstExpr).new();
+  h_for_args.push(_pt_dot(_pt_ident(&String.from("self")), &String.from("_xs")));
+  mut(h_arm) := ArrayList(AstExpr).new();
+  h_arm.push(_pt_infix(&String.from(BK_ASSIGN), _pt_ident(&String.from("t")), _pt_infix(&String.from("+"), _pt_ident(&String.from("t")), _pt_ident(&String.from("x")))));
+  h_for_args.push(_pt_infix(&String.from("=>"), _pt_ident(&String.from("x")), _pt_call(&String.from("begin"), h_arm)));
+  h_stmts.push(_pt_call(&String.from("for"), h_for_args));
+  h := _pt_call(&String.from("begin"), h_stmts);
+  _pt_pin(h, &empty_names, &String.from("total"), true, String.from("a plain-atom left side is pass 1's, not a write"), &mut failed);
+  // (i) an UNCERTIFIED method call on a rooted receiver is a write
+  mut(i_args) := ArrayList(AstExpr).new();
+  i_args.push(_pt_ident(&String.from("v")));
+  i := _pt_method(_pt_ident(&String.from("self")), &String.from("send"), i_args);
+  _pt_pin(i, &empty_names, &String.from("put"), false, String.from("an uncertified method call on a rooted receiver is a write"), &mut failed);
+  // (j) a CERTIFIED method call is a read
+  mut(j_certified) := ArrayList(String).new();
+  j_certified.push(String.from("len"));
+  j := _pt_method(_pt_ident(&String.from("self")), &String.from("len"), ArrayList(AstExpr).new());
+  _pt_pin(j, &j_certified, &String.from("count"), true, String.from("a certified method call is writer-free"), &mut failed);
+  // (k) S-1: `(p : *T) = self._ptr(); __yo_ptr_write(p, v)` — `_ptr` is
+  // certified, so the only write is through `p`, which the ascribed binder
+  // roots
+  mut(kl_certified) := ArrayList(String).new();
+  kl_certified.push(String.from("_ptr"));
+  mut(k_ty) := ArrayList(AstExpr).new();
+  k_ty.push(_pt_ident(&String.from("T")));
+  mut(k_stmts) := ArrayList(AstExpr).new();
+  k_stmts.push(_pt_infix(&String.from(BK_ASSIGN), _pt_infix(&String.from(BK_COLON), _pt_ident(&String.from("p")), _pt_call(&String.from("*"), k_ty)), _pt_method(_pt_ident(&String.from("self")), &String.from("_ptr"), ArrayList(AstExpr).new())));
+  mut(k_wargs) := ArrayList(AstExpr).new();
+  k_wargs.push(_pt_ident(&String.from("p")));
+  k_wargs.push(_pt_ident(&String.from("v")));
+  k_stmts.push(_pt_call(&String.from("__yo_ptr_write"), k_wargs));
+  k := _pt_call(&String.from("begin"), k_stmts);
+  _pt_pin(k, &kl_certified, &String.from("put"), false, String.from("a write through an ascribed binder of a self pointer is a write"), &mut failed);
+  // (l) S-1: `mut(p) := self._ptr(); __yo_ptr_write(p, v)`
+  mut(l_mut) := ArrayList(AstExpr).new();
+  l_mut.push(_pt_ident(&String.from("p")));
+  mut(l_stmts) := ArrayList(AstExpr).new();
+  l_stmts.push(_pt_infix(&String.from(BK_INIT_ASSIGN), _pt_call(&String.from("mut"), l_mut), _pt_method(_pt_ident(&String.from("self")), &String.from("_ptr"), ArrayList(AstExpr).new())));
+  mut(l_wargs) := ArrayList(AstExpr).new();
+  l_wargs.push(_pt_ident(&String.from("p")));
+  l_wargs.push(_pt_ident(&String.from("v")));
+  l_stmts.push(_pt_call(&String.from("__yo_ptr_write"), l_wargs));
+  l := _pt_call(&String.from("begin"), l_stmts);
+  _pt_pin(l, &kl_certified, &String.from("put"), false, String.from("a write through a mut binder of a self pointer is a write"), &mut failed);
+  // (m) S-2: `Self._set(self, v)` with `_set` uncertified is a write — the
+  // static spelling is a method call on its first argument
+  mut(m_args) := ArrayList(AstExpr).new();
+  m_args.push(_pt_ident(&String.from("self")));
+  m_args.push(_pt_ident(&String.from("v")));
+  m := _pt_method(_pt_ident(&String.from("Self")), &String.from("_set"), m_args);
+  _pt_pin(m, &empty_names, &String.from("put"), false, String.from("a static-spelled call of an uncertified method on self is a write"), &mut failed);
+  // (n) W2 alone judges a `&mut`: `mut(h) := Self.new_hasher(self.k0);
+  // key.hash(&mut h); h.finish()` (`HashMap._hash`'s shape) borrows a
+  // rooted LOCAL mutably and hands it to a call on another receiver —
+  // writer-free; pin (g) keeps `f(&mut self._slot)` a write. The binder is
+  // the bare name, as the parser leaves it: `mut(h)` is lowered to `h` with
+  // the marker in a side table (src/expr.yo `register_mut_binding`).
+  mut(n_certified) := ArrayList(String).new();
+  n_certified.push(String.from("new_hasher"));
+  mut(n_ctor_args) := ArrayList(AstExpr).new();
+  n_ctor_args.push(_pt_dot(_pt_ident(&String.from("self")), &String.from("k0")));
+  mut(n_stmts) := ArrayList(AstExpr).new();
+  n_stmts.push(_pt_infix(&String.from(BK_INIT_ASSIGN), _pt_ident(&String.from("h")), _pt_method(_pt_ident(&String.from("Self")), &String.from("new_hasher"), n_ctor_args)));
+  mut(n_borrow) := ArrayList(AstExpr).new();
+  n_borrow.push(_pt_ident(&String.from("h")));
+  mut(n_hash_args) := ArrayList(AstExpr).new();
+  n_hash_args.push(_pt_call(&String.from(BK_BORROW_MUT), n_borrow));
+  n_stmts.push(_pt_method(_pt_ident(&String.from("key")), &String.from("hash"), n_hash_args));
+  n_stmts.push(_pt_method(_pt_ident(&String.from("h")), &String.from("finish"), ArrayList(AstExpr).new()));
+  n := _pt_call(&String.from("begin"), n_stmts);
+  _pt_pin(n, &n_certified, &String.from("_hash"), true, String.from("a &mut of a rooted local handed to another receiver is writer-free"), &mut failed);
+  assert(failed == usize(0), `the certificate pins failed: ${failed.to_string()} row(s) above`);
+});
