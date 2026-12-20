@@ -580,19 +580,26 @@ _origin_reference_position_message :: (fn(e : &AstExpr) -> String)(
   `\`${ast_expr_to_string(e)}\` is not a reference type: the two-argument form \`&mut(T, o)\` takes a type and an origin. \`&mut x\` alone lends one place.`
 );
 /// The first argument of a two-argument `&(A, B)` is a type (a soft trial).
-_origin_reference_operand_is_type :: (fn(e : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> bool)(
+/// An error the operand's evaluation raises is returned: the probe cannot
+/// judge an operand it could not evaluate, and swallowing the error turned
+/// every such type position into "`&T` lends a borrow" (e.g.
+/// `Node :: struct(v : i32, next : Option(&Node))`, whose operand reports
+/// `cyclic definition: Node -> Node`).
+_origin_reference_operand_is_type :: (fn(e : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(bool, AnyError))(
   match(
     e,
-    Rc(.FnCall(_, _, Rc(oa_args), _, _)) => match(oa_args.get(usize(0)).cloned(), .Some(a0) => _borrow_operand_is_type(&a0, env, ctx), .None => false),
-    Rc(.Atom(_, _)) => false
+    Rc(.FnCall(_, _, Rc(oa_args), _, _)) => match(oa_args.get(usize(0)).cloned(), .Some(a0) => _borrow_operand_is_type(&a0, env, ctx), .None => .Ok(false)),
+    Rc(.Atom(_, _)) => .Ok(false)
   )
 );
 /// `&T` / `&mut T` whose operand is a TYPE: decision 42's "a borrow mode,
 /// not a type" (Generation A). The operand is trial-evaluated; the caller
-/// throws either way.
-_borrow_operand_is_type :: (fn(operand : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> bool)({
-  ev := match(_evaluate_expression(operand, env, ctx), .Ok(v) => v, .Err(_err) => return(false));
-  match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ev)), .Some(ti) => is_type_value(&ti.value()), .None => false)
+/// throws either way. An operand whose evaluation errors (a name being
+/// defined, an undefined name) propagates that error to the caller instead
+/// of reading as "not a type".
+_borrow_operand_is_type :: (fn(operand : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(bool, AnyError))({
+  ev := try(_evaluate_expression(operand, env, ctx));
+  .Ok(match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ev)), .Some(ti) => is_type_value(&ti.value()), .None => false))
 });
 _evaluate_expression :: (
   fn(
@@ -985,7 +992,7 @@ _evaluate_expression :: (
           (__dk_len == usize(1)) &&
             ast_expr_is_fn_call_of(expr, BF_ADDRESS_OF, .Some(usize(2))) &&
               !ast_expr_is_infix_op_fn_call(expr) &&
-                _origin_reference_operand_is_type(expr, env, ctx)
+                try(_origin_reference_operand_is_type(expr, env, ctx))
         ) => .Ok(try(evaluate_reference_type(expr, env, ctx, false))),
         // `&x` is only a borrow marker (decision 33, V3b Generation B step
         // 3): a call argument lending to an `imm` parameter is peeled before
@@ -994,7 +1001,7 @@ _evaluate_expression :: (
           amp_place := ast_place_text(ast_expr_strip_borrow_marker(expr));
           // `&T` whose operand is a type: a reference type (decision 43
           // step 3, N2a).
-          if(_borrow_operand_is_type(ast_expr_strip_borrow_marker(expr), env, ctx), {
+          if(try(_borrow_operand_is_type(ast_expr_strip_borrow_marker(expr), env, ctx)), {
             return(.Ok(try(evaluate_reference_type(expr, env, ctx, false))));
           });
           // A lend at a leaf of a `:=` initializer's result chain is a
@@ -1037,12 +1044,12 @@ _evaluate_expression :: (
           // With a type as its first operand it is a reference type in a
           // type position (decision 43 step 3, N2a).
           if(!ast_expr_is_fn_call_of(expr, BK_BORROW_MUT, .Some(usize(1))), {
-            if(ast_expr_is_fn_call_of(expr, BK_BORROW_MUT, .Some(usize(2))) && _origin_reference_operand_is_type(expr, env, ctx), {
+            if(ast_expr_is_fn_call_of(expr, BK_BORROW_MUT, .Some(usize(2))) && try(_origin_reference_operand_is_type(expr, env, ctx)), {
               return(.Ok(try(evaluate_reference_type(expr, env, ctx, true))));
             });
             return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), _origin_reference_position_message(expr))))));
           });
-          if(_borrow_operand_is_type(ast_expr_strip_borrow_marker(expr), env, ctx), {
+          if(try(_borrow_operand_is_type(ast_expr_strip_borrow_marker(expr), env, ctx)), {
             return(.Ok(try(evaluate_reference_type(expr, env, ctx, true))));
           });
           if(chain_ref_leaf_at(ast_expr_token(expr), ast_expr_id(expr)), {

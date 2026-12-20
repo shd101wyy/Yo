@@ -133,7 +133,7 @@ request: "does it fit, and how long").** *Judgment* marks an estimate.
   results live at once; `reset` beside a live result is E0911). The planned
   `alloc(self : &Self, v : T) -> &mut(T, self)` does not: the definition is
   accepted and every call is rejected
-  (`issues/questions/2026-11-15-how-an-arena-lends-a-mut-reference-through-a-shared-receiver.md`).
+  (`issues/fixed/2026-11-15-how-an-arena-lends-a-mut-reference-through-a-shared-receiver.md`).
   A4 therefore waits on three things, not one: N2c–N2f (a reference stored
   in a container or a cell is still E0909; `POST_VBD_PLAN.md` lane A,
   v0.2.80–v0.2.81), the interior-mutability question
@@ -660,7 +660,20 @@ witness is unresolved answers `false` (there is no later instantiation at which
 its captures become known). `Cell(Option(&T))` fails the bound
 today because today's `Cell(X)` is `Box`-backed; the row flips when K1-cell
 (lanes `cells-u0`/`k1`, K1 step 3) makes `Cell(T)` an inline `UnsafeCell(T)`
-newtype. A4 itself still waits on RN (the origins work) and this marker. A second entry point,
+newtype.
+
+**Built in v0.2.91 (lane `arena-c`, RN and L):** RN fixed the two origin bugs
+a recursive `Node(p)` hit (a type constructor's leaked recursion placeholder,
+and `&Node` in its own definition reported as a borrow marker) and coded the
+call-site error E0951. L (`ZIG_STYLE_ALLOCATORS.A4-lend`, option 2 of
+`issues/fixed/2026-11-15-how-an-arena-lends-a-mut-reference-through-a-shared-receiver.md`):
+`alloc(self : &Self, v : T) -> &mut(T, self)` is accepted when `Self` holds an
+`UnsafeCell`; each result's loan on the arena stays shared, so results
+coexist and `reset`, a move or a drop with one live is E0911; a `&mut` result
+naming a `&` parameter with no `UnsafeCell` is E0951 at the definition. A4
+itself waits on K1-cell (a cycle among arena values) and `std/heap/bump.yo`.
+
+A second entry point,
 `alloc_dropping`, records a `(type id, offset)` pair per block in a side
 list and runs the drops in a linear walk at `reset`/`deinit` — Option C′'s
 4–8-byte prefix, opt-in per allocation, so the common case stays

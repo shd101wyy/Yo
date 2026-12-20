@@ -4955,6 +4955,16 @@ create_specialized_function_inline :: (
               _ => String.from("")
             );
             is_closure_param := (closure_some_id.len() > usize(0));
+            // The specialization's C prototype passes a `&T` parameter by
+            // pointer where `fn_param_is_ptr_borrow` says so (decision 34: a
+            // result that may point into it, a parameter that may store it).
+            // Each re-bind below SHADOWS the parameter binding, so it carries
+            // that flag as `decl_param_is_ref` carries `&mut`; without it the
+            // body read the pointer as the value: a closure parameter's call
+            // passed `&(f)`, the address of the pointer, as the capture record
+            // (issues/fixed/2026-12-20-a-specialized-closure-parameter-passed-by-pointer-is-read-as-its-value.md).
+            rbp_ptr_borrow := fn_param_is_ptr_borrow(func_type, rbp_i);
+            rbp_shared_borrow := match(decl_param_types.get(rbp_i), .Some(rbp_s) => (t_slot_is_borrow(&rbp_s) && !t_slot_is_mut_ref(&rbp_s)), .None => false);
             // FUTURE-wrapper param (`task : Impl(Future(T))`): bind a
             // PER-SPEC REBUILD of the declared wrapper carrying the ARG's
             // wrapper as its resolution — the closure capbind's analog for
@@ -5128,7 +5138,9 @@ create_specialized_function_inline :: (
                   false,
                   match(decl_param_is_ref.get(rbp_i), .Some(b) => b, .None => false),
                   false,
-                  synthetic_token(&p_label, &callee_env.module_path().*)
+                  synthetic_token(&p_label, &callee_env.module_path().*),
+                  rbp_ptr_borrow,
+                  rbp_shared_borrow
                 );
                 _mark_value_rebind(&_fw, &func_type.*, rbp_i);
               },
@@ -5367,7 +5379,9 @@ create_specialized_function_inline :: (
                 false,
                 match(decl_param_is_ref.get(rbp_i), .Some(b) => b, .None => false),
                 false,
-                synthetic_token(&p_label, &callee_env.module_path().*)
+                synthetic_token(&p_label, &callee_env.module_path().*),
+                rbp_ptr_borrow,
+                rbp_shared_borrow
               );
               // The binding takes the call's resolved type, whose closure
               // trait is the ARGUMENT's; the slot's own trait decides how the
@@ -5398,7 +5412,9 @@ create_specialized_function_inline :: (
                     false,
                     match(decl_param_is_ref.get(rbp_i), .Some(b) => b, .None => false),
                     false,
-                    synthetic_token(&p_label, &callee_env.module_path().*)
+                    synthetic_token(&p_label, &callee_env.module_path().*),
+                    rbp_ptr_borrow,
+                    rbp_shared_borrow
                   );
                   _mark_value_rebind(&_rb, &func_type.*, rbp_i);
                 },
