@@ -4061,6 +4061,13 @@ reject_second_class_return :: (fn(ty : &TypeValue, tok : &Token, env : &Environm
   if(!type_is_second_class(ty), {
     return(.Ok(()));
   });
+  // P4-1 (VERDICTS-93 §4.2): a closure that holds capture-list borrows is an
+  // origin-carrying value under the return rule, not a blanket second-class
+  // rejection: `return_check` judges its roots (a local or by-value
+  // parameter is E0912; a reference parameter's place is a legal result).
+  if(type_holds_closure_loans(ty), {
+    return(.Ok(()));
+  });
   // A borrowing future (decision 43 step 4, VERDICTS-18 §B) is returned
   // under the return rule over its origin: `return_check`
   // rejects a local in it (E0912) where the result is written.
@@ -4146,7 +4153,12 @@ note_second_class_binding :: (
     /// The holder is a `:=` binding: a borrowing future bound there freezes
     /// the places of its origin (`bind`, decision
     /// 43 step 4), so it is not rejected.
-    (bound_by_init : bool) ?= false
+    (bound_by_init : bool) ?= false,
+    /// The bound value's expression: a capture record whose root is a
+    /// binding of the callee's scope (a call returning a closure over a
+    /// reference parameter, P4-1) is judged at the call's own places
+    /// (`origin_of(rhs)`), not rejected as an escaped block local.
+    (rhs : Option(AstExpr)) ?= .None
   ) -> Result(unit, AnyError)
 )({
   if(!type_is_second_class(ty), {
@@ -4218,9 +4230,50 @@ note_second_class_binding :: (
         .Some(h_at) => ((root_at.1 > h_at.1) || ((root_at.1 == h_at.1) && (root_at.2 > h_at.2))),
         .None => false
       ),
-      // The borrowed binding is no longer in scope where the value lands:
-      // a block or arm result carried it out of the scope that owns it.
-      .None => true
+      // The borrowed binding is no longer in scope where the value lands.
+      // A capture record rooted at a binding of the CALLEE's scope (a call
+      // returning a closure over a reference parameter, P4-1) is judged by
+      // the places the call's own origin names (`origin_of(rhs)`, R-CALL):
+      // accepted when the call's origin is non-empty and every place it
+      // names is in scope and outlives the holder (what the call froze).
+      // Any other value carried out of its scope (a block or arm result over
+      // a local) is the escaped-local case: rejected.
+      .None => if(!type_holds_closure_loans(ty), {
+        true
+      }, match(
+        &rhs,
+        .Some(rhs_e) => {
+          rts := origin_of(rhs_e, env, ctx);
+          (cl_bad : bool) = (rts.len() == usize(0));
+          (cl_i : usize) = usize(0);
+          while(cl_i < rts.len(), {
+            match(
+              get_variables_from_env(env, rts(cl_i).place.root_name.clone()).last().cloned(),
+              .Some(rv) => match(
+                _find_var_by_id(env, rv.*.id()),
+                .Some(root_at2) => match(
+                  &holder_at,
+                  .Some(h_at2) => if((root_at2.1 > h_at2.1) || ((root_at2.1 == h_at2.1) && (root_at2.2 > h_at2.2)), {
+                    cl_bad = true;
+                  }),
+                  .None => {
+                    cl_bad = true;
+                  }
+                ),
+                .None => {
+                  cl_bad = true;
+                }
+              ),
+              .None => {
+                cl_bad = true;
+              }
+            );
+            cl_i = (cl_i + usize(1));
+          });
+          cl_bad
+        },
+        .None => true
+      ))
     );
     if(outlives, {
       try(
@@ -12406,6 +12459,38 @@ _origin_of_into :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, out
         );
         ri = (ri + usize(1));
       });
+      // P4-1 (VERDICTS-93 §4.2): a call whose result type holds capture-list
+      // borrows (a generic callee returning or wrapping the closure parameter
+      // it was given, `IterMap(Self, B, F)` over a borrowing `F`) holds the
+      // places its capture record names, resolved in this scope: the same
+      // places the closure literal's own origin names (R-CLOSURE-LIT). The
+      // result is typed over the callee's scope, so a record rooted at a
+      // binding only the callee has names nothing here.
+      if(holds_closure_loans, {
+        capture_borrow_origin(&fi.ty(), env, out);
+        // A call returning a closure-loan value that took another one by
+        // value (`keep(make_it(&s))`) holds the argument's places too: the
+        // result's capture record names the callee's bindings, which resolve
+        // only at the argument's own origin (P4-1, VERDICTS-93 §4.2).
+        (cli : usize) = usize(0);
+        while(cli < fc_args.len(), {
+          match(
+            fc_args.get(cli).cloned(),
+            .Some(cl_arg) => {
+              cl_arg_v := _unlabeled_value(&cl_arg);
+              match(
+                expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&_strip_lend(&cl_arg_v))),
+                .Some(cl_ai) => if(type_holds_closure_loans(&cl_ai.ty()) && (ast_expr_id(&cl_arg_v) != ast_expr_id(&stripped)), {
+                  _origin_of_into(&cl_arg_v, env, ctx, out, depth + u32(1));
+                }),
+                .None => ()
+              );
+            },
+            .None => ()
+          );
+          cli = (cli + usize(1));
+        });
+      });
       // A constructor whose callee type is not one of the projection shapes
       // (an enum payload, a struct constructor): every component's origin
       // joins (R-COMP; over-approximation is sound — §4's propagation) — an
@@ -13408,7 +13493,19 @@ _method_call_receiver :: (fn(call : &AstExpr, ctx : &EvalContext) -> Option(AstE
 _holder_roots_into :: (fn(a : &AstExpr, env : &Environment, ctx : &EvalContext, out : &mut ArrayList(OriginRootPlace)) -> unit)({
   h_name := ast_expr_token(a).*.value.*.clone();
   h_tok := ast_expr_token(a);
-  _holder_roots_of_name(h_name, &h_tok, out);
+  // Resolve the atom's BINDING in `env` and read its declaration token:
+  // inside a callee body evaluated under the caller's lexical state, a
+  // same-named local of the caller (its borrow entry is still live in the
+  // program-wide table) must not be adopted as this atom's origin, or the
+  // callee's closure literal loses its capture borrow
+  // (issues/fixed/2026-12-20-a-caller-local-named-like-a-callee-parameter-steals-its-origin.md).
+  // An atom whose binding is no longer in scope (a match arm binding whose
+  // frame ended) falls back to the name-and-module lookup.
+  match(
+    get_variables_from_env(env, h_name.clone()).last().cloned(),
+    .Some(hv) => _holder_roots_of_name(h_name, &hv.*.token, out, strict : true),
+    .None => _holder_roots_of_name(h_name, &h_tok, out, strict : false)
+  );
 });
 /// The places the reference binding `v` refers to, `origin_of(v)` read as a
 /// reference value (R-READ): a lend binding's or holder's entries
@@ -13445,11 +13542,11 @@ reference_binding_referents :: (fn(v : &Variable, env : &Environment, ctx : &Eva
 /// by value without an expression to read (R-CLOSURE-LIT's by-value clause).
 variable_holder_roots :: (fn(v : &Variable) -> ArrayList(OriginRootPlace))({
   out := ArrayList(OriginRootPlace).new();
-  _holder_roots_of_name(v.*.*.name.clone(), &v.*.*.token, &mut out);
+  _holder_roots_of_name(v.*.*.name.clone(), &v.*.*.token, &mut out, strict : true);
   out
 });
-_holder_roots_of_name :: (fn(h_name : String, h_tok : &Token, out : &mut ArrayList(OriginRootPlace)) -> unit)({
-  _holder_roots_named_into(h_name.clone(), h_tok, out);
+_holder_roots_of_name :: (fn(h_name : String, h_tok : &Token, out : &mut ArrayList(OriginRootPlace), (strict : bool) ?= true) -> unit)({
+  _holder_roots_named_into(h_name.clone(), h_tok, out, strict : strict);
   // The holder's flow set (O-1's `=` join, §7): what its assignments joined
   // since its last kill, kept in the joins table for the whole body.
   (j : usize) = g_local_borrow_joins.with(_c_len_5);
@@ -13457,7 +13554,7 @@ _holder_roots_of_name :: (fn(h_name : String, h_tok : &Token, out : &mut ArrayLi
     j = (j - usize(1));
     match(
       g_local_borrow_joins.with(xs => xs.get(j).cloned()),
-      .Some(jinfo) => if((jinfo.name == h_name) && (jinfo.decl.*.module_path == h_tok.*.*.module_path), {
+      .Some(jinfo) => if(cond(strict => _lb_same_decl(jinfo.name.clone(), &jinfo.decl, h_name.clone(), h_tok), true => ((jinfo.name == h_name) && (jinfo.decl.*.module_path == h_tok.*.*.module_path))), {
         (pj : usize) = usize(0);
         while(pj < jinfo.places.len(), {
           match(jinfo.places.get(pj).cloned(), .Some(jp) => _origin_push(OriginRootPlace(place : jp, is_mut : local_borrow_loan_is_exclusive(&jinfo)), out), .None => ());
@@ -13511,11 +13608,13 @@ _lb_extend_holder_joins :: (fn(name : &String, decl : &Token, at : &Token, end :
   });
 });
 /// The frozen places of the binding named `name` declared at `decl`
-/// (`_holder_roots_into` by name, for the `=` join's dedup). The lookup is
-/// by name and module: `decl` may be a USAGE token (R-READ reads the atom
-/// where it is used, and no shadowing exists — a name identifies its
-/// binding inside a module).
-_holder_roots_named_into :: (fn(name : String, decl : &Token, out : &mut ArrayList(OriginRootPlace)) -> unit)({
+/// (`_holder_roots_into`). `strict`: the match is the binding's declaration
+/// identity (`_lb_same_decl`: name, declaration character and module), so a
+/// same-named binding of another frame — the caller's local of a callee
+/// parameter's name — is not adopted. A lenient call (an atom whose binding
+/// is no longer in scope, a match arm binding's frame ended) matches by name
+/// and module, as the historical lookup.
+_holder_roots_named_into :: (fn(name : String, decl : &Token, out : &mut ArrayList(OriginRootPlace), (strict : bool) ?= true) -> unit)({
   a_name := name;
   hv_name := a_name.clone();
   hv_decl := decl.clone();
@@ -13526,7 +13625,7 @@ _holder_roots_named_into :: (fn(name : String, decl : &Token, out : &mut ArrayLi
     i = (i - usize(1));
     match(
       g_local_borrows.with(xs => xs.get(i).cloned()),
-      .Some(info) => if((info.name == hv_name) && (info.decl.*.module_path == hv_decl.*.module_path), {
+      .Some(info) => if(cond(strict => _lb_same_decl(info.name.clone(), &info.decl, hv_name.clone(), &hv_decl), true => ((info.name == hv_name) && (info.decl.*.module_path == hv_decl.*.module_path))), {
         found = true;
         (pi : usize) = usize(0);
         while(pi < info.places.len(), pi = (pi + usize(1)), {
@@ -16396,7 +16495,7 @@ bind_join_roots_for :: (fn(variable : &Variable, roots : &ArrayList(OriginRootPl
 /// pops by length.
 local_borrow_joins_clear :: (fn(name : &String, decl : &Token) -> unit)({
   clear_name := name.clone();
-  clear_path := decl.*.*.module_path.*.clone();
+  clear_decl := decl.clone();
   since := local_borrow_flow_region_start();
   exits := g_lb_flow_exits;
   g_local_borrow_joins.with_mut(xs => {
@@ -16405,7 +16504,7 @@ local_borrow_joins_clear :: (fn(name : &String, decl : &Token) -> unit)({
       i = (i - usize(1));
       match(
         xs.get(i).cloned(),
-        .Some(info) => if((info.name == clear_name) && (info.decl.*.module_path.* == clear_path) && (info.gen_seq >= since) && (info.gen_exits == exits), {
+        .Some(info) => if(_lb_same_decl(info.name.clone(), &info.decl, clear_name.clone(), &clear_decl) && (info.gen_seq >= since) && (info.gen_exits == exits), {
           _ := xs.remove(i);
           ()
         }, ()),
@@ -17075,7 +17174,7 @@ return_check :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> Res
   );
   match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&stripped)),
-    .Some(ri) => if(type_carries_origin(&ri.ty()) || rc_static, {
+    .Some(ri) => if(type_carries_origin(&ri.ty()) || (rc_static || type_holds_closure_loans(&ri.ty())), {
       // A root that is a `&` match binding stands for the place it points
       // into, the scrutinee's roots: `return(.Some(items.index(i)))` inside
       // the arm is judged as the tail form of the same value is
