@@ -396,8 +396,10 @@ region solver:
    outside it is E0923); a holder whose origin is elided takes the flow
    write-back, so the caller's holder holds every place the call's other
    storable arguments carried (a later use after one died is E0911); a
-   returned cell must spell the origin it holds (E0923); the no-origin
-   positions still reject it (E0909). A `&T` of a type holding one inline is
+   returned cell must spell the origin it holds (E0923); a `&mut` under a
+   cell is walled (E0909) until
+   `issues/2026-12-20-a-mut-reborrow-stored-through-another-mut-parameter-leaves-the-original-usable.md`
+   is fixed; the no-origin positions still reject it (E0909). A `&T` of a type holding one inline is
    passed as the caller's address; the cell is not `Sync`
    (`issues/fixed/2026-11-11-how-the-checker-knows-a-type-is-interior-mutable.md`).
 4. **Liveness** is decision 18's, unchanged: freezes end at last use,

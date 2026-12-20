@@ -267,6 +267,28 @@ test("an inline Cell over a spelled reference: get, set, replace, take, into_inn
   c.set(.Some(&y));
   assert(match(c.into_inner(), .Some(r) => (r.* == i32(2)), .None => false), "into_inner returns the value");
 });
+// A cell reached through a shared reference (`r.c` with `r : &_UcH`, a
+// `const` pointer in C) is passed to the cell's pointer-passed `&Self`
+// (issues/fixed/2026-12-20-a-cell-reached-through-a-shared-reference-is-passed-as-a-const-pointer-to-a-non-const-parameter.md).
+_UcH :: struct(tag : i32, c : _UcCounter);
+test("a cell reached through a shared reference is the caller's cell", {
+  h := _UcH(tag : i32(0), c : _UcCounter.new(i32(4)));
+  o := Option(&_UcH).Some(&h);
+  r := o.unwrap();
+  r.c.bump();
+  assert(h.c.count() == i32(1), "the bump through the stored reference reached h.c");
+  assert(h.c.tag == i32(4), "the counter's other field is untouched");
+});
+// A `&mut` under an `UnsafeCell` is walled (E0909): a store through the
+// cell's `&` path would leave the exclusive borrow and its source both
+// usable.
+comptime_expect_error(
+  uc_wall_mut_ref :: (fn() -> unit)({
+    mut(x) := i32(1);
+    _c := UnsafeCell(&mut i32).new(&mut x);
+  }),
+  "holds a `&mut` reference under an `UnsafeCell`"
+);
 test("a Cell over a &mut is rejected: the payload must be Copy", {
   comptime_expect_error(Cell(&mut i32), "Copy");
 });
@@ -359,7 +381,7 @@ _UcEnum :: enum(Hold(c : UnsafeCell(&i32)), Empty);
 test("a bare cell over a reference builds and reads its referent", {
   x := i32(1);
   c := UnsafeCell(&i32).new(&x);
-  assert(unsafe(c.get().*) == i32(1), "the bare UnsafeCell(&i32) holds the reference");
+  assert(unsafe(c.get().*.*) == i32(1), "the bare UnsafeCell(&i32) holds the reference");
 });
 test("a cell in a user struct over a spelled origin builds", {
   x := i32(1);
@@ -374,9 +396,9 @@ test("a RefCell over a reference builds", {
 test("an enum payload and an array element over a cell reference build", {
   x := i32(1);
   e := _UcEnum.Hold(c : UnsafeCell(&i32).new(&x));
-  assert(match(e, .Hold(c) => (unsafe(c.get().*) == i32(1)), .Empty => false), "the variant payload's cell holds the reference");
+  assert(match(e, .Hold(c) => (unsafe(c.get().*.*) == i32(1)), .Empty => false), "the variant payload's cell holds the reference");
   a := Array(UnsafeCell(&i32), 1)(UnsafeCell(&i32).new(&x));
-  assert(unsafe(a(usize(0)).get().*) == i32(1), "the array element's cell holds the reference");
+  assert(unsafe(a(usize(0)).get().*.*) == i32(1), "the array element's cell holds the reference");
 });
 test("a bare cell over an Option of a reference builds and reads its referent", {
   x := i32(1);

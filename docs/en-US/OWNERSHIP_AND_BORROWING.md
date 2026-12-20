@@ -759,7 +759,8 @@ A cell is not such a position: an origin under an `UnsafeCell` (in `Cell`,
 pointee is. A `&` lend of the cell fixes the origin its type spells, so a
 store from outside it is E0923; an elided origin (`Cell(Option(&i32))`) makes
 the cell's owner hold every place a store joins, so a use after one of them
-died is E0911; a returned cell must spell the origin it holds (E0923):
+died is E0911; a returned cell must spell the origin it holds (E0923); a
+`&mut` in a cell's payload is E0909:
 
 ```yo ignore
 { Cell } :: import("std/sync/cell");
