@@ -399,7 +399,7 @@ verdict_of_response :: (fn(response : &String) -> VerifyVerdict)({
         .None => VerifyVerdict.Unproven(v)
       )
     ),
-    .None => VerifyVerdict.SolverError(response.trim())
+    .None => VerifyVerdict.SolverError(response.trim().to_string())
   )
 });
 /// Cache lookup for one obligation under its key: `.Some(verdict)` on a
@@ -2033,7 +2033,7 @@ _spec_name_index :: (fn(path : &String) -> HashMap(usize, SpecName))({
 });
 /// The row in a report id `<head>@<module>:<row>`.
 _report_id_row :: (fn(fn_id : &String) -> Option(usize))({
-  parts := fn_id.split(":");
+  parts := fn_id.split(":").map(piece => piece.to_string()).collect(ArrayList(String));
   last := match(parts.get(parts.len() - usize(1)).cloned(), .Some(r) => r, .None => return(Option(usize).None));
   match(last.parse(u64).ok(), .Some(n) => Option(usize).Some(usize(n)), .None => Option(usize).None)
 });
@@ -2062,11 +2062,11 @@ _spec_package_root :: (fn(module_abs : &String, std_root : &Option(String)) -> O
 read_spec_baseline :: (fn(path : &String) -> Option(HashMap(String, String)))({
   text := match(_z3_read_file_sync(path), .Some(t) => t, .None => return(Option(HashMap(String, String)).None));
   out := HashMap(String, String).new();
-  lines := text.split("\n");
+  lines := text.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
   for(&lines, line => {
     l := line.trim_end();
     if(!l.is_empty() && !l.starts_with("#"), {
-      cols := l.split("\t");
+      cols := l.split("\t").map(piece => piece.to_string()).collect(ArrayList(String));
       if(cols.len() >= usize(2), {
         reason := if(cols.len() >= usize(3), cols(usize(2)).clone(), String.new());
         _ := out.insert(`${cols(usize(0))}\t${cols(usize(1))}`, reason);

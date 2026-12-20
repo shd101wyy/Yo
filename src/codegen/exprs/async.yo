@@ -518,10 +518,10 @@ _block_site :: (fn(e : &AstExpr) -> String)({
 /// The non-empty lines of `text`.
 _split_nonempty_lines :: (fn(text : &String) -> ArrayList(String))({
   out := ArrayList(String).new();
-  parts := text.split("\n");
+  parts := text.split("\n").map(cut_piece => cut_piece.to_string()).collect(ArrayList(String));
   (mut(i) : usize) = usize(0);
   while(i < parts.len(), i = (i + usize(1)), {
-    if(parts(i).trim().len() > usize(0), {
+    if(parts(i).trim().to_string().len() > usize(0), {
       out.push(parts(i).clone());
     });
   });
@@ -715,10 +715,10 @@ _emit_sync_frame :: (
       iind := String.from("  ");
       _emit_lent_param_installs(&ict.*, &ism, &ival, &iind, context);
       mut(iem) := replace(&mut context.base.emitter, saved_em);
-      ilines := iem.print().split("\n");
+      ilines := iem.print().split("\n").map(cut_piece => cut_piece.to_string()).collect(ArrayList(String));
       (mut(ili) : usize) = usize(0);
       while(ili < ilines.len(), ili = (ili + usize(1)), {
-        if(ilines(ili).trim().len() > usize(0), {
+        if(ilines(ili).trim().to_string().len() > usize(0), {
           context.base.emitter.emit_declaration_string_line(&ilines(ili));
         });
       });
@@ -1025,14 +1025,14 @@ _inline_rc_field_drop_line :: (fn(field_ref : &String, field_type : &TypeValue, 
   code := generate_drop_code_for_value(field_ref.clone(), field_type, context);
   mut(scratch) := replace(&mut context.base.emitter, saved);
   mut(out) := String.from("");
-  pre := scratch.print().trim();
+  pre := scratch.print().trim().to_string();
   if(pre.len() > usize(0), {
-    plines := pre.split("\n");
+    plines := pre.split("\n").map(cut_piece => cut_piece.to_string()).collect(ArrayList(String));
     (mut(pi) : usize) = usize(0);
     while(pi < plines.len(), pi = (pi + usize(1)), {
       match(
         plines.get(pi).cloned(),
-        .Some(l) => if(l.trim().len() > usize(0), {
+        .Some(l) => if(l.trim().to_string().len() > usize(0), {
           if(out.len() > usize(0), {
             out.push_str("\n");
           });
@@ -1956,7 +1956,7 @@ fused_await_site :: (fn(await_expr : &AstExpr, report : bool, context : &Functio
   // prefix in force. A wrapper already on that chain is recursive through the
   // fused path (§3.1 rule 5), and the chain stops at depth 4.
   own_segment := `${ast_expr_id(&io_call).to_string()}_`;
-  chain := context.fusion_field_prefix.split("__fz");
+  chain := context.fusion_field_prefix.split("__fz").map(cut_piece => cut_piece.to_string()).collect(ArrayList(String));
   (mut(depth) : usize) = usize(0);
   (mut(ci) : usize) = usize(0);
   while(ci < chain.len(), ci = (ci + usize(1)), {
@@ -3274,7 +3274,7 @@ frame_cross_boundary :: (fn(body_expr : &AstExpr, analysis : &AwaitAnalysisResul
         match(
           slots.get(psi).cloned(),
           .Some(sl) => if(sl.decl_site.len() > usize(0), {
-            parts := sl.decl_site.split("|");
+            parts := sl.decl_site.split("|").map(cut_piece => cut_piece.to_string()).collect(ArrayList(String));
             (mut(ppi) : usize) = usize(0);
             while(ppi < parts.len(), ppi = (ppi + usize(1)), {
               match(
@@ -4083,7 +4083,7 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
     mut(temp_em) := replace(&mut context.base.emitter, saved_em);
     result_inline_side = temp_em.print();
   });
-  has_result_inline := ((result_inline_stmt.len() > usize(0)) || (result_inline_side.trim().len() > usize(0)));
+  has_result_inline := ((result_inline_stmt.len() > usize(0)) || (result_inline_side.trim().to_string().len() > usize(0)));
   // Inline capture drops: one statement per RC-bearing field, through the same inline
   // generator, side lines captured the same way. The future OWNS its capture
   // (the closure's capture temp is installed below), so this runs in
@@ -4102,10 +4102,10 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
             cap_saved := replace(&mut context.base.emitter, Emitter.new());
             cap_stmt := generate_drop_code_for_value(`sm->__capture.${sanitize_for_c_identifier(cf.label.clone(), false)}`, &cf.ty, context);
             mut(cap_em) := replace(&mut context.base.emitter, cap_saved);
-            cap_side := cap_em.print().split("\n");
+            cap_side := cap_em.print().split("\n").map(cut_piece => cut_piece.to_string()).collect(ArrayList(String));
             (csi : usize) = usize(0);
             while(csi < cap_side.len(), {
-              cs_line := match(cap_side.get(csi).cloned(), .Some(l) => l.trim(), .None => String.from(""));
+              cs_line := match(cap_side.get(csi).cloned(), .Some(l) => l.trim().to_string(), .None => String.from(""));
               if(cs_line.len() > usize(0), {
                 capture_inline_lines.push(cs_line);
               });
@@ -4147,10 +4147,10 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
     });
     if(has_result_inline, {
       context.base.emitter.emit_declaration_line("  if (sm->state == -1) {");
-      side_lines := result_inline_side.split("\n");
+      side_lines := result_inline_side.split("\n").map(cut_piece => cut_piece.to_string()).collect(ArrayList(String));
       (sli : usize) = usize(0);
       while(sli < side_lines.len(), {
-        sline := match(side_lines.get(sli).cloned(), .Some(l) => l.trim(), .None => String.from(""));
+        sline := match(side_lines.get(sli).cloned(), .Some(l) => l.trim().to_string(), .None => String.from(""));
         if(sline.len() > usize(0), {
           context.base.emitter.emit_declaration_string_line(`    ${sline}`);
         });
@@ -4189,10 +4189,10 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
       ctor_indent := String.from("  ");
       _emit_lent_param_installs(&inst_cap_ty.*, &ctor_sm, &ctor_value, &ctor_indent, context);
       mut(ctor_em) := replace(&mut context.base.emitter, saved_ctor_em);
-      ctor_lines := ctor_em.print().split("\n");
+      ctor_lines := ctor_em.print().split("\n").map(cut_piece => cut_piece.to_string()).collect(ArrayList(String));
       (mut(cli) : usize) = usize(0);
       while(cli < ctor_lines.len(), cli = (cli + usize(1)), {
-        if(ctor_lines(cli).trim().len() > usize(0), {
+        if(ctor_lines(cli).trim().to_string().len() > usize(0), {
           context.base.emitter.emit_declaration_string_line(&ctor_lines(cli));
         });
       });
