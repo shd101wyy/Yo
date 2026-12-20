@@ -4360,6 +4360,120 @@ _chunk_write_stamp :: (fn(path : &String, stamp : &String, io : Io) -> unit)({
 _chunk_obj_path :: (fn(cf : &String) -> String)(
   `${cf.substring(usize(0), cf.len() - usize(2))}.o`
 );
+// ----- the chunked compile's LTO argument, by C-compiler family -----------
+// `-flto=thin` is CLANG's spelling. gcc rejects it at `-c` time
+// (`cc1: error: unrecognized argument to '-flto=' option: 'thin'`), so a
+// chunked build at -O1 or above failed outright wherever `cc` is gcc —
+// every chunk died before the link
+// (issues/2026-12-20-a-chunked-build-at-o1-or-above-passes-flto-thin-to-gcc.md).
+// The flag therefore follows the selected C compiler's FAMILY:
+// `-flto=thin` for clang, `-flto` for gcc (ThinLTO has no gcc spelling and
+// plain `-flto` restores the cross-module inlining the chunk split
+// externalizes), and NO flag for zig and emcc (as wasm had already; their
+// LTO story is separate). For `--cc cc` — a driver whose backend is
+// whatever the OS points `cc` at — the family is learned ONCE from
+// `cc --version` and cached process-wide (`_cc_probe_lto_family`). When the
+// family cannot be learned (the probe fails, or the version output names
+// neither), NO flag is passed: the chunked build then behaves like
+// `--no-chunk-lto` instead of gambling a spelling the compiler may reject.
+_CC_LTO_FAMILY_NONE :: u8(0);
+_CC_LTO_FAMILY_GCC :: u8(1);
+_CC_LTO_FAMILY_CLANG :: u8(2);
+/// The LTO argument a chunked optimized compile carries, decided from the
+/// selected C compiler and its family; "" when none. The full gate (chunks
+/// wanted, an optimization level, no `--no-chunk-lto`, not wasm) is checked
+/// here and not only at the call site, so the internal table test
+/// (chunk-lto-arg.test.yo) exercises it whole. Pure: the `cc --version`
+/// probe for `--cc cc` runs at the call site and arrives as `probed_family`
+/// (meaningful only when `cc` is "cc").
+_chunk_lto_arg :: (
+  fn(
+    cc : &String,
+    probed_family : u8,
+    optimize : &String,
+    emit_chunks : usize,
+    chunk_no_lto : bool,
+    target : &TargetInfo,
+    ensures(((r == String.from("-flto")) || (r == String.from("-flto=thin"))) || (r == String.from("")))
+  ) -> (r : String)
+)({
+  chunk_lto_wanted := ((optimize.* != "") && (optimize.* != "0"));
+  if((emit_chunks >= usize(1)) && chunk_lto_wanted && (!chunk_no_lto && !is_target_wasm(target)), {
+    cond(
+      (cc.* == "clang") => {
+        return(String.from("-flto=thin"));
+      },
+      (cc.* == "gcc") => {
+        return(String.from("-flto"));
+      },
+      (cc.* == "cc") => {
+        cond(
+          (probed_family == _CC_LTO_FAMILY_CLANG) => {
+            return(String.from("-flto=thin"));
+          },
+          (probed_family == _CC_LTO_FAMILY_GCC) => {
+            return(String.from("-flto"));
+          },
+          true => ()
+        );
+      },
+      true => () // zig, emcc: no LTO flag at all
+    );
+  });
+  String.from("")
+});
+/// A C compiler's LTO family, parsed from its `--version` output. "clang"
+/// anywhere in the output names a clang (Apple's first line included); gcc
+/// names the Free Software Foundation on its copyright line even where the
+/// driver is named `cc` (`cc (Ubuntu …) 15.2.0` never says "gcc"). Anything
+/// else is NONE.
+_cc_version_lto_family :: (
+  fn(version_output : &String, ensures(((r == _CC_LTO_FAMILY_GCC) || (r == _CC_LTO_FAMILY_CLANG)) || (r == _CC_LTO_FAMILY_NONE))) -> (r : u8)
+)({
+  cond(
+    version_output.contains("clang") => {
+      return(_CC_LTO_FAMILY_CLANG);
+    },
+    (version_output.contains("Free Software Foundation") || version_output.contains("GCC")) => {
+      return(_CC_LTO_FAMILY_GCC);
+    },
+    true => ()
+  );
+  _CC_LTO_FAMILY_NONE
+});
+(mut(g_cc_lto_family) : Option(u8)) = Option(u8).None;
+/// The LTO family of the driver literally named `cc` (the `--cc cc` case),
+/// learned once from `cc --version` and cached process-wide. Any probe or
+/// spawn failure is NONE — a build then runs without the chunk LTO flag
+/// rather than with a guess.
+_cc_probe_lto_family :: (
+  fn(cc : &String, io : Io, ensures(((r == _CC_LTO_FAMILY_GCC) || (r == _CC_LTO_FAMILY_CLANG)) || (r == _CC_LTO_FAMILY_NONE))) -> (r : u8)
+)({
+  match(
+    g_cc_lto_family,
+    .Some(f) => {
+      return(f);
+    },
+    .None => ()
+  );
+  (family : u8) = _CC_LTO_FAMILY_NONE;
+  mut(probe) := Command.new(cc.as_str());
+  probe = probe.arg("--version");
+  out := match(
+    io.await(probe.output(io)),
+    .Ok(v) => v,
+    .Err(_e) => {
+      g_cc_lto_family = Option(u8).Some(_CC_LTO_FAMILY_NONE);
+      return(_CC_LTO_FAMILY_NONE);
+    }
+  );
+  if(out.status.raw == i32(0), {
+    ver := String.from_bytes(out.stdout.clone());
+    family = _cc_version_lto_family(&ver);
+  });
+  g_cc_lto_family = Option(u8).Some(family);
+  family
+});
 _compile_chunks_parallel :: (
   fn(
     cc : &String,
@@ -6672,7 +6786,7 @@ run_compile :: (
       cmd.arg("-O0");
     }
   );
-  // Chunked emission needs ThinLTO **at -O1 and above**, and there it is NOT an
+  // Chunked emission needs LTO **at -O1 and above**, and there it is NOT an
   // optional tuning knob (plans/reference/CHUNKED_C_EMISSION.md). Splitting the program
   // into N translation units externalizes every generated function, so an
   // optimizing build can no longer internalize or dead-strip them: MEASURED on
@@ -6687,10 +6801,20 @@ run_compile :: (
   // is 3.3x faster (5.5s vs 18.2s). Paying for a thin-link at -O0 would spend
   // that win on nothing, so LTO tracks the OPTIMIZATION LEVEL rather than the
   // chunk flag. The condition matches the -O selection above exactly.
-  // Not for wasm: emcc's LTO story is separate and chunked wasm is out of scope.
+  // The flag's SPELLING follows the selected C compiler's family, decided in
+  // `_chunk_lto_arg` (clang `-flto=thin`, gcc `-flto`, zig/emcc none; the
+  // `cc --version` probe for `--cc cc` runs only inside this branch — an
+  // unoptimized or unchunked build never pays for it).
   chunk_lto_wanted := ((optimize != "") && (optimize != "0"));
   if((emit_chunks >= usize(1)) && chunk_lto_wanted && (!chunk_no_lto && !is_target_wasm(&target)), {
-    cmd.arg("-flto=thin");
+    probed_family := cond(
+      (cc == "cc") => _cc_probe_lto_family(&cc, io),
+      true => _CC_LTO_FAMILY_NONE
+    );
+    lto_arg := _chunk_lto_arg(&cc, probed_family, &optimize, emit_chunks, chunk_no_lto, &target);
+    if(lto_arg.len() > usize(0), {
+      cmd.arg(lto_arg.as_str());
+    });
   });
   if(debug_symbols, {
     cmd.arg("-g");
@@ -11639,7 +11763,7 @@ Examples:
   $ yo compile main.yo --optimize 2 -s --cflags='-march=native' -o app
   $ yo compile main.yo --optimize 2 --emit-chunks 16 -o app
                                  Split the emitted C into 16 translation units
-                                 (opt-in; implies -flto=thin, --no-chunk-lto opts out)
+                                 (opt-in; implies LTO, --no-chunk-lto opts out)
 
 yo build [steps] [options]       Build project using build.yo
 Examples:
@@ -11740,7 +11864,7 @@ yo compile <file> [options]      编译 '.yo' 文件
   $ yo compile main.yo --optimize 2 -s --cflags='-march=native' -o app
   $ yo compile main.yo --optimize 2 --emit-chunks 16 -o app
                                  把生成的 C 拆成 16 个翻译单元
-                                 （可选；隐含 -flto=thin，--no-chunk-lto 可退出）
+                                 （可选；隐含 LTO，--no-chunk-lto 可退出）
 
 yo build [steps] [options]       使用 build.yo 构建项目
 示例：
@@ -11984,7 +12108,7 @@ Options:
   -o <path>                 Output binary path
   --optimize <level>        C optimization level (0|1|2|3|s); default is -O0.
                             Use 2 for real builds, s to optimize for size.
-                            Any level above 0 also enables the ThinLTO
+                            Any level above 0 also enables the LTO
                             pairing that --emit-chunks requires.
   -g, --debug-symbols       Emit debug symbols
   -s, --strip               Strip the output binary
@@ -12014,11 +12138,11 @@ Options:
                             binary, unless its proof rests on something unchecked
   --require-solver          Fail when proofs are due and no Z3 solver runs (also YO_REQUIRE_SOLVER=1)
   --skip-codegen            Evaluate only (no C generation)
-  --emit-chunks <n|auto>    Split emitted C into n translation units (implies -flto=thin);
+  --emit-chunks <n|auto>    Split emitted C into n translation units (implies LTO);
                             auto picks n from emitted size and core count (YO_JOBS overrides)
   --chunk-by <name|module>  Group chunked units by C name (default) or by defining module
                             (an edit then dirties only the edited module's units)
-  --no-chunk-lto            Opt out of ThinLTO for chunked builds
+  --no-chunk-lto            Opt out of LTO for chunked builds
   --jobs <n>                Parallel C compiles for chunked builds
   --line-directives         Emit #line directives mapping the C back to .yo
                             sources, so a C debugger steps through Yo and C
@@ -12048,7 +12172,7 @@ Examples:
   -o <path>                 输出二进制路径
   --optimize <level>        C 优化级别（0|1|2|3|s）；默认 -O0。
                             真实构建请用 2，s 为优化体积。大于 0 的级别
-                            还会启用 --emit-chunks 所依赖的 ThinLTO 配对。
+                            还会启用 --emit-chunks 所依赖的 LTO 配对。
   -g, --debug-symbols       生成调试符号
   -s, --strip               剥离输出二进制
   --cc, --c-compiler <cc>   使用的 C 编译器（clang|gcc|zig|emcc）
@@ -12076,11 +12200,11 @@ Examples:
                             守卫或 ensures 断言从二进制中移除，除非其证明依赖未检查的前提
   --require-solver          需要证明却没有可运行的 Z3 求解器时失败（亦可设 YO_REQUIRE_SOLVER=1）
   --skip-codegen            只做求值（不生成 C）
-  --emit-chunks <n|auto>    把生成的 C 拆成 n 个翻译单元（隐含 -flto=thin）；
+  --emit-chunks <n|auto>    把生成的 C 拆成 n 个翻译单元（隐含 LTO）；
                             auto 按产物大小与核数选 n（可用 YO_JOBS 覆盖）
   --chunk-by <name|module>  分块按 C 名字（默认）或按定义模块分组
                             （按模块时一次编辑只使被改模块所在的单元失效）
-  --no-chunk-lto            分块构建时退出 ThinLTO
+  --no-chunk-lto            分块构建时退出 LTO
   --jobs <n>                分块构建的并行 C 编译数
   --line-directives         生成 #line 指令，把 C 映射回 .yo 源码 ——
                             C 调试器可以按 Yo 单步，C 诊断带 .yo 位置
