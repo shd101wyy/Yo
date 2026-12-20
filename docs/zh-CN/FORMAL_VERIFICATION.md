@@ -234,8 +234,8 @@ deadline_dyn :: (fn(clock : &Dyn(Clock), floor : i64, requires(floor >= i64(0)),
 
 ### 循环不变式
 
-`while` 循环通过不变式来验证。`invariant(...)` 是循环体的第一条语句，接受以逗号
-分隔的谓词；其后可以跟一个只含单个测度的 `decreases(M)`：
+`while` 循环通过不变式来验证。循环的子句是循环头部的参数，写在条件与循环体之间：
+`invariant(...)` 接受以逗号分隔的谓词；其后可以跟一个只含单个测度的 `decreases(M)`：
 
 ```yo
 sum_to :: (
@@ -245,17 +245,26 @@ sum_to :: (
     ensures(r == ((n * (n + i32(1))) / i32(2)))
   ) -> (r : i32)
 )({
-  i := i32(0);
-  acc := i32(0);
-  while(i < n, {
-    invariant(i >= i32(0), i <= n, acc == ((i * (i + i32(1))) / i32(2)));
-    decreases(n - i);
-    i = (i + i32(1));
-    acc = (acc + i);
-  });
+  mut(i) := i32(0);
+  mut(acc) := i32(0);
+  while(
+    i < n,
+    invariant(i >= i32(0), i <= n, acc == ((i * (i + i32(1))) / i32(2))),
+    decreases(n - i),
+    {
+      i = (i + i32(1));
+      acc = (acc + i);
+    }
+  );
   acc
 });
 ```
+
+头部只有一种形状：`while(cond, [step,] [invariant(...),] [decreases(M),] body)`。
+每个子句至多写一次，`invariant` 在 `decreases` 之前，循环体是最后一个参数。子句不是
+语句：写在循环体里的 `invariant(...)` 或循环的 `decreases(...)` 是编译错误，错误信息
+给出头部的写法。带步进的 `while` 把子句写在步进之后，这样的循环对验证器是子集错误。
+写在一行的头部，`yo fmt` 保持一行；跨行书写的头部，`yo fmt` 排成每行一个参数。
 
 验证器先证明不变式在入口处成立（`loop-invariant-entry`），然后**抹除（havoc）**
 循环体赋值的每个变量，这里是 `i` 与 `acc`：每个都变成一个新值，除了不变式和
@@ -393,16 +402,15 @@ append :: (
 
 ### 可验证的 `for` 循环：`produced`
 
-对 `ArrayList` 变量的 `for` 像一个幽灵下标上的 `while` 那样验证。循环体开头的 `invariant(...)` 是这个循环的不变式，其中的 `produced(xs)` 表示目前已消费的元素：`xs` 截到该下标为止，与 Creusot 相同。复制循环无需自己的下标：
+对 `ArrayList` 变量的 `for` 像一个幽灵下标上的 `while` 那样验证。它的 `invariant(...)` 子句写在头部，位于来源与绑定之间，其中的 `produced(xs)` 表示目前已消费的元素：`xs` 截到该下标为止，与 Creusot 相同。复制循环无需自己的下标：
 
 ```yo
 { ArrayList } :: import("std/collections/array-list");
 
-copy :: (fn(xs : ArrayList(i32), ensures(seq_of(r) == seq_of(xs))) -> (r : ArrayList(i32)))({
+copy :: (fn(xs : &ArrayList(i32), ensures(seq_of(r) == seq_of(xs.*))) -> (r : ArrayList(i32)))({
   mut(out) := ArrayList(i32).new();
-  for(xs, x => {
-    invariant(out == produced(xs));
-    out.push(x);
+  for(&xs.*, invariant(out == produced(xs.*)), x => {
+    out.push(x.*);
   });
   out
 });
@@ -411,7 +419,7 @@ copy :: (fn(xs : ArrayList(i32), ensures(seq_of(r) == seq_of(xs))) -> (r : Array
 `copy` 可以证出：std 的 `push` 写明了追加的元素，并保持旧元素不变
 （§列表上的序列），这正是不变式所需要的。
 
-`produced(xs).len() <= xs.len()` 是隐式不变式。`break` 以 break 处的状态退出。`continue` 仍会消费当前元素，因此不变式在多产出一个元素的状态上证明。不变式是可选的：对列表的 `for` 自身不欠任何不变式、下标或 `decreases` 义务（若 `ensures` 需要一条关于循环所构建内容的事实，仍需写出陈述它的不变式）。读遍历 `for(&xs, x => …)` 以同样方式验证，元素以 `x.*` 读取。改变所遍历列表的循环体、原地形式 `for(&mut xs, x => …)`，以及对区间、映射或列表变量与生成器调用以外的任何迭代器的 `for`（生成器调用的 `for` 见 §生成器的项：`yields`，它需要开头的 `invariant(...)`），目前都是子集错误；`for` 与 `while` 并存，验证器遍历更多来源在计划中（`plans/backlog/VERIFIED_FOR_LOOPS.md`）。
+`produced(xs).len() <= xs.len()` 是隐式不变式。`break` 以 break 处的状态退出。`continue` 仍会消费当前元素，因此不变式在多产出一个元素的状态上证明。不变式是可选的：对列表的 `for` 自身不欠任何不变式、下标或 `decreases` 义务（若 `ensures` 需要一条关于循环所构建内容的事实，仍需写出陈述它的不变式）。`invariant(...)` 是 `for` 唯一接受的子句：`for` 不欠测度，头部写 `decreases(...)` 是编译错误。该子句在绑定的名字可见的作用域中做类型检查，因此可以使用 `x =>` 绑定的名字；子句中的某个名字若同时被绑定和外层作用域绑定，则是 E0949，改法是给其中一个改名。读遍历 `for(&xs, x => …)` 以同样方式验证，元素以 `x.*` 读取。改变所遍历列表的循环体、原地形式 `for(&mut xs, x => …)`，以及对区间、映射或列表变量与生成器调用以外的任何迭代器的 `for`（生成器调用的 `for` 见 §生成器的项：`yields`，它需要 `invariant(...)` 子句），目前都是子集错误；`for` 与 `while` 并存，验证器遍历更多来源在计划中（`plans/backlog/VERIFIED_FOR_LOOPS.md`）。
 
 ### 两个列表：`distinct`
 
@@ -429,8 +437,7 @@ append_all :: (
   ) -> unit
 )({
   mut(j) := usize(0);
-  while(j < src.len(), {
-    invariant(j <= src.len(), dst.len() == (old(dst.len()) + j));
+  while(j < src.len(), invariant(j <= src.len(), dst.len() == (old(dst.len()) + j)), {
     dst.push(src(j));
     j = (j + usize(1));
   });
@@ -462,7 +469,7 @@ below :: (
 在命令所证明的模块中，验证器在项的两端证明该子句：
 
 - **生产者**在每个 `yield(e)` 处 —— 以及 `try` 交出的每个 `.Err` 项处 —— 欠下 `P[e/v]`，义务名为 `yields#K@row:col`，`K` 是该子句在 `ensures` 中的序号。项是一个声明常量 `__yo_yield_item<n>`，等于 `e`，所以反例会指出它。生成器函数体在函数的状态中遍历：`yield` 不改变验证器的状态，因为生成器借用的位置在它存活期间被冻结，其他代码也触及不到它的局部变量（所以没有 `yield requires`，见 `plans/backlog/GENERATORS.md` §7），生成器中的 `return` 结束生成器，不欠任何义务。`P` 读取的每个参数都是调用开始时的值，也就是消费者绑定给它的值。
-- **消费者**在对该生成器的调用（或持有生成器的名字）之上的 `for(f(args), x => …)` 每次迭代的开头，以及 `next` 的 `.Some(x)` 分支中，假定 `P[x/v]`。对生成器的 `for` 需要一个开头的 `invariant(...)` —— 没有就是 `subset-error` —— 因为每次迭代的项都是新的常量：循环就是对其脱糖后的迭代器应用 havoc 规则，开头有一个隐式的 `break`（生成器可能在任意一项处结束）。`f(args).next()` 是 `Option` 数据类型的一个新值，因此 `.None` 仍然可达。
+- **消费者**在对该生成器的调用（或持有生成器的名字）之上的 `for(f(args), x => …)` 每次迭代的开头，以及 `next` 的 `.Some(x)` 分支中，假定 `P[x/v]`。对生成器的 `for` 需要 `invariant(...)` 子句 —— 没有就是 `subset-error` —— 因为每次迭代的项都是新的常量：循环就是对其脱糖后的迭代器应用 havoc 规则，开头有一个隐式的 `break`（生成器可能在任意一项处结束）。`f(args).next()` 是 `Option` 数据类型的一个新值，因此 `.None` 仍然可达。
 
 以下每一种都是 `subset-error`，绝不会成为无人证明的假设：
 
@@ -1072,13 +1079,13 @@ drop_at :: (fn(xs : &mut ArrayList(i32), i : usize) -> unit)({
 | `assert(P)` 位点（先证明，之后的路径假设它成立）、`panic` 路径（到达 `panic` 的路径无需满足 `ensures`）、`old(...)`（双态：函数入口快照；函数体内局部名被拦截——无入口值） | ✅ 已支持 |
 | 值枚举上的 `match`（测试器、投影、构造）；分支体在其模式（及守卫）成立、且之前无守卫分支的模式都不成立处遍历 | ✅ 已支持（V3） |
 | 结构体 / 元组 / 引用枚举 | 🚧 进行中 |
-| 带 `invariant(...)` 的 `while`（havoc 规则） | ✅ 已支持（V4） |
-| `decreases(M)` —— 循环语句变体 + 递归度量 | ✅ 已支持（V4） |
+| 头部带 `invariant(...)` 子句的 `while`（havoc 规则）；带步进的 `while`，即 `while(cond, step, …)`，是子集错误 | ✅ 已支持（V4） |
+| `decreases(M)` —— 循环的度量（头部的子句）+ 递归度量 | ✅ 已支持（V4） |
 | `cond` 分支内赋值（phi 合并）；`continue` 作为循环体最后一条语句 | ✅ 已支持（V4.1） |
 | `break`（退出路径析取）；任意位置的 `continue`（在位点处证明）；`while(true, ...)` | ✅ 已支持（V4.2） |
 | 提前 `return(v)`：一个出口，以 `v` 作为结果满足 `ensures`（§哪些模块被证明）；按含义遍历的函数体（内联的 `logic` 函数、细化谓词、规格透明的被调方）中的 `return` 在子集之外 | ✅ 已支持 |
 | `Box(Dyn(...))` 值（`AnyError`）：不透明，可以传递、被 `match` 绕过，但从不被读取或比较；`dyn(Box.new(e))` 在检查 `e` 之后构造一个 | ✅ 已支持 |
-| 对 `ArrayList` 变量的 `for(xs, …)` 或 `for(&xs, …)`，可选的开头 `invariant(...)` 中可用 `produced(xs)`（§可验证的 `for` 循环）；对生成器调用的 `for`，需要开头的 `invariant(...)`（§生成器的项：`yields`）；`for(&mut xs, …)` 以及对区间、映射和其他迭代器的 `for` | ✅ 已支持（R2、G15b）；其余在 `plans/backlog/VERIFIED_FOR_LOOPS.md` 落地前是子集错误 |
+| 对 `ArrayList` 变量的 `for(xs, …)` 或 `for(&xs, …)`，可选的 `invariant(...)` 子句中可用 `produced(xs)`（§可验证的 `for` 循环）；对生成器调用的 `for`，需要 `invariant(...)` 子句（§生成器的项：`yields`）；`for(&mut xs, …)` 以及对区间、映射和其他迭代器的 `for` | ✅ 已支持（R2、G15b）；其余在 `plans/backlog/VERIFIED_FOR_LOOPS.md` 落地前是子集错误 |
 | 契约中的 `forall`/`exists`/`==>`（仅限幽灵上下文；SMT 量词，MBQI 实例化） | ✅ 已支持（V5） |
 | 生成器上的 `yields(g, v => P)`（§生成器的项） | ✅ 已支持（G15b） |
 | 协程上的 `accepts`、`yields`、`completes`（§协程的步骤） | ✅ 已支持（CV-1b）：函数体子句已证明，每次恢复处欠 `accepts` |
@@ -1111,7 +1118,7 @@ drop_at :: (fn(xs : &mut ArrayList(i32), i : usize) -> unit)({
 `while` 降级为 **havoc-不变式规则**：入口处证明不变式；在
 havoc 状态（每个被赋值名都换成全新无约束常量）上假设
 `不变式 ∧ 条件` 并符号执行循环体；在结果状态上重新证明不变
-式；退出路径假设 `不变式 ∧ ¬条件`。`decreases(M)` 语句额外
+式；退出路径假设 `不变式 ∧ ¬条件`。循环头部的 `decreases(M)` 子句额外
 在 havoc 状态上证明度量非负、跨迭代严格递减；签名中的
 `decreases(M)` 子句在每个递归自调用处做同样的事 —— 这正是递归
 可验证的根基。退出状态是**全新一代 havoc 常量** ——
@@ -1121,7 +1128,7 @@ havoc 状态（每个被赋值名都换成全新无约束常量）上假设
 条件）做选择，循环之后的代码在析取下证明。任意位置的
 `continue` 在该语句处就地证明不变式（和度量步）。
 `while` 的条件总是运行时表达式，因此 `while(true,
-{ invariant(...); ...; if(done, { break; }) })` 是"循环直到
+invariant(...), { ...; if(done, { break; }) })` 是"循环直到
 完成"的可验证写法；`runtime(e)` 是恒等标记（写成 `runtime(c)`
 的条件与 `c` 走法相同）。
 `forall((k : T), P)`/`exists((k : T), P)` 降级为带注解

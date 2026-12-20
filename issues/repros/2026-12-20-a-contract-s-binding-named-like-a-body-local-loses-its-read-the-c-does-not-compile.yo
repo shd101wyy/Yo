@@ -1,0 +1,56 @@
+//! A contract clause whose pattern binding shares a name with a local of the
+//! function's body (`inv`, `dec`) compiles to C that does not type-check: see
+//! ../2026-12-20-a-contract-s-binding-named-like-a-body-local-loses-its-read-the-c-does-not-compile.md.
+//! Rename the two clause bindings and the C compiles.
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+
+T :: struct(x : i32);
+E :: struct(message : String);
+S :: struct(invariant : Option(Rc(T)), decreases : Option(Rc(T)));
+
+/// Its parameter is a reference to a cell handle: C passes the handle.
+h :: (fn(v : &Rc(T)) -> bool)(v.*.*.x > i32(0));
+
+/// Four return sites after the body's `inv` and `dec` exist: the check at each
+/// passes the renamed bindings' ADDRESS to `h`.
+g :: (
+  fn(
+    k : usize,
+    ensures(
+      match(
+        &r,
+        .Err(err) => (err.*.message.len() > usize(0)),
+        .Ok(parts) => (
+          match(&parts.*.invariant, .None => true, .Some(inv) => h(inv))
+          && match(&parts.*.decreases, .None => true, .Some(dec) => h(dec))
+        )
+      )
+    )
+  ) -> (r : Result(S, E))
+)({
+  if(k == usize(0), {
+    return(.Err(E(message : String.from("zero"))));
+  });
+  (inv : Option(Rc(T))) = Option(Rc(T)).None;
+  (dec : Option(Rc(T))) = Option(Rc(T)).None;
+  mut(i) := usize(0);
+  while(i < k, i = (i + usize(1)), {
+    cond(
+      (i == usize(2)) => {
+        return(.Err(E(message : String.from("two"))));
+      },
+      true => {
+        return(.Err(E(message : String.from("later"))));
+      }
+    );
+  });
+  .Ok(S(invariant : inv, decreases : dec))
+});
+
+main :: (fn() -> unit)({
+  println(g(usize(0)).is_ok().to_string());
+  println(g(usize(3)).is_ok().to_string());
+  println(g(usize(9)).is_ok().to_string());
+});
+export(main);
