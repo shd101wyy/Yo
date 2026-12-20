@@ -311,7 +311,33 @@ _bound_method_site_traits :: (fn(site : &String) -> ArrayList(String))(
 /// scope declares (`generic(F : Type)`, an impl's `forall(T)`): a binder
 /// bound in `env` by its name to this very type variable. A type variable no
 /// signature declares (a closure parameter's inferred type) is `.None`.
-_declared_type_parameter_depth :: (fn(t : &TypeValue, env : &Environment) -> Option(usize))({
+_declared_type_parameter_depth :: (
+  fn(
+    t : &TypeValue,
+    env : &Environment,
+    ensures(
+      {
+        (dtpd_cur : TypeValue) = Rc.clone(t);
+        while(t_slot_is_borrow(&dtpd_cur), {
+          dtpd_cur = t_slot_pointee(&dtpd_cur);
+        });
+        (dtpd_declared : bool) = match(
+          t_refine_inner(&dtpd_cur),
+          Rc(.SomeT(dtpd_id, dtpd_sname, _, _, _, _, _)) => cond(
+            dtpd_sname.is_empty() => false,
+            true => match(
+              get_variables_from_env(env, &dtpd_sname).last().cloned(),
+              .Some(dtpd_bv) => match(dtpd_bv.*.value().get(usize(0)), .Some(Rc(.TypeVal(Rc(.SomeT(dtpd_bid, _, _, _, _, _, _))))) => (dtpd_bid.clone() == dtpd_id), _ => false),
+              .None => false
+            )
+          ),
+          _ => false
+        );
+        match(&r, .Some(_) => dtpd_declared, .None => !dtpd_declared)
+      }
+    )
+  ) -> (r : Option(usize))
+)({
   (cur : TypeValue) = Rc.clone(t);
   (n : usize) = usize(0);
   while(t_slot_is_borrow(&cur), {
@@ -334,7 +360,13 @@ _declared_type_parameter_depth :: (fn(t : &TypeValue, env : &Environment) -> Opt
 /// concrete: `own_ty`, the receiver's own type, with the recorded references
 /// taken off. `.None` at any other site, or while the receiver is still a type
 /// variable.
-_type_parameter_self :: (fn(site : &String, own_ty : &TypeValue) -> Option(TypeValue))({
+_type_parameter_self :: (
+  fn(
+    site : &String,
+    own_ty : &TypeValue,
+    ensures(match(&r, .Some(tps_self) => !_is_type_parameter_receiver(tps_self), .None => true))
+  ) -> (r : Option(TypeValue))
+)({
   depth := match(g_type_parameter_receiver_depths.with({ site : &site.* }(m) => m.get(site.clone()).copied()), .Some(d) => d, .None => return(Option(TypeValue).None));
   (cur : TypeValue) = Rc.clone(own_ty);
   (i : usize) = usize(0);
@@ -349,7 +381,13 @@ _type_parameter_self :: (fn(site : &String, own_ty : &TypeValue) -> Option(TypeV
 });
 /// The entries of `hits` whose trait is one of `bound_traits` (all of them
 /// when `bound_traits` is empty).
-_hits_of_bound_traits :: (fn(hits : &ArrayList(MethodEntry), bound_traits : &ArrayList(String)) -> ArrayList(MethodEntry))({
+_hits_of_bound_traits :: (
+  fn(
+    hits : &ArrayList(MethodEntry),
+    bound_traits : &ArrayList(String),
+    ensures(r.len() <= hits.len())
+  ) -> (r : ArrayList(MethodEntry))
+)({
   if(bound_traits.len() == usize(0), {
     return(hits.clone());
   });
@@ -1440,7 +1478,19 @@ _is_shared_reference_type :: (fn(t : &TypeValue) -> bool)(
 /// `U`'s `clone`: `clone` takes one reference off (VERDICTS-122 rule 2), so a
 /// `U` that is not `Clone` is E0610, never the copy of the reference.
 _clone_copies_the_reference :: (
-  fn(callee_id : usize, method_tok : &Token, receiver : &AstExpr, receiver_type : &TypeValue, env : &Environment) -> bool
+  fn(
+    callee_id : usize,
+    method_tok : &Token,
+    receiver : &AstExpr,
+    receiver_type : &TypeValue,
+    env : &Environment,
+    ensures(
+      {
+        (ccr_site : String) = _bound_method_site(method_tok);
+        !r || _is_shared_reference_type(receiver_type) || g_type_parameter_receiver_depths.with({ ccr_key : &ccr_site }(m) => m.get(ccr_key).is_some())
+      }
+    )
+  ) -> (r : bool)
 )({
   own := _receiver_own_reference_type(callee_id, receiver, receiver_type, env);
   own_ty := match(&own, .Some(o) => Rc.clone(o), .None => Rc.clone(receiver_type));
