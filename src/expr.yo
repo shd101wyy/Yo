@@ -2985,14 +2985,18 @@ WHILE_HEAD_SHAPE :: "while(cond, [step,] [invariant(...),] [decreases(...),] { .
 while_parts :: (
   fn(
     e : &AstExpr,
+    // The clause's bindings are `inv_clause` and `dec_clause`, not the body's
+    // `inv` and `dec`: a clause binding that shares a name with a local of the
+    // body loses the read of its reference at the returns after that local, and
+    // the emitted C does not compile (issues/2026-12-20-a-contract-s-binding-named-like-a-body-local-loses-its-read-the-c-does-not-compile.md).
     ensures(
       match(
         &r,
         .Err(err) => (err.*.message.len() > usize(0)),
         .Ok(parts) => (
           !(ast_expr_is_fn_call_of(&parts.*.body, BF_INVARIANT, Option(usize).None) || ast_expr_is_fn_call_of(&parts.*.body, BF_DECREASES, Option(usize).None))
-          && match(&parts.*.invariant, .None => true, .Some(inv) => ast_expr_is_fn_call_of(inv, BF_INVARIANT, Option(usize).None))
-          && match(&parts.*.decreases, .None => true, .Some(dec) => ast_expr_is_fn_call_of(dec, BF_DECREASES, Option(usize).None))
+          && match(&parts.*.invariant, .None => true, .Some(inv_clause) => ast_expr_is_fn_call_of(inv_clause, BF_INVARIANT, Option(usize).None))
+          && match(&parts.*.decreases, .None => true, .Some(dec_clause) => ast_expr_is_fn_call_of(dec_clause, BF_DECREASES, Option(usize).None))
         )
       )
     )
