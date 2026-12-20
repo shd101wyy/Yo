@@ -806,10 +806,13 @@ jobs:
       # changes the language migrates them (E0917 applies outside src),
       # and the seed cannot parse the result. #1440's `mut(x) :=` turned
       # this job red on develop (`Invalid binding to "mut"`). The
-      # `yo verify` steps below stay on the seed: std/collections and
-      # tests/spec are inputs it can still read. The std/spec harness step
-      # and the laws gate run stage 1: they assert the tree's exit-code rule
-      # and the tree's strict pragma.
+      # `yo verify ./std/collections` step below stays on the seed: the
+      # seed compiles std, so std is an input it reads by construction.
+      # Every step over tests/spec runs stage 1: those files are in the
+      # tree's syntax (a loop's clauses in its head, VERDICTS-123), which
+      # a seed older than the change cannot parse. The std/spec harness
+      # step and the laws gate run stage 1 too: they assert the tree's
+      # exit-code rule and the tree's strict pragma.
       - name: "Stage 1: download the self-hosted compiler (built once by the `stage1` job)"
         uses: actions/download-artifact@v8
         with:
@@ -936,17 +939,16 @@ jobs:
         if: matrix.part == 'harness'
         run: /tmp/yo-stage1 check ./std --std-path ./std --require-solver
 
-      # The straight-line positive battery end-to-end. Under a V2-era seed
-      # this is a smoke (self-test only, exit 0); once the seed carries the
-      # V3 pass it genuinely proves every function in the battery — the
-      # step becomes a real gate by itself.
+      # The straight-line positive battery end-to-end: every function in
+      # the battery is proved. Stage 1, not the seed: tests/spec is in the
+      # tree's syntax.
       - name: yo verify end-to-end (straight-line battery)
         if: matrix.part == 'harness'
         run: |
           # pipefail: without it the step's status is tee's, and a failing
           # verify goes green (the default `bash -e` has no pipefail).
           set -o pipefail
-          yo verify ./tests/spec/verify-straight-line.test.yo --format json | tee verify-battery.json
+          /tmp/yo-stage1 verify ./tests/spec/verify-straight-line.test.yo --format json | tee verify-battery.json
 
       # The laws gate: a law has no runtime check, so it fails unless it is
       # proved, and no flag decides it. Stage 1, not the seed: the battery's
