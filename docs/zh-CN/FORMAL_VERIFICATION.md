@@ -995,16 +995,33 @@ divide_bugged :: (fn(x : i32, y : i32) -> (r : i32))(x / y);
 没有契约（没有 `requires`、没有 `ensures`、没有精化参数；`decreases` 是义务而不是契约）的函数不会因此失败："某个调用方可能传入坏值"不是该函数的缺陷。它的运行期守卫保留，报告给出位置、反例，以及能让求解器证明掉该守卫的 `requires`：
 
 ```text
-  ok       fn@src/math.yo:7 [verify+] — 0 obligation(s) proved; 1 guard(s) kept for a refuted domain
-    fn@src/math.yo:7/divisor-nonzero@8:56: REFUTED  counter-example: y = #x00000000 (guard kept at run time; state the domain with requires(y != i32(0)))
+  ok       fn@src/math.yo:1 [verify+] — 0 obligation(s) proved; 1 guard(s) kept for a refuted domain
+    fn@src/math.yo:1/divisor-nonzero@2:56: REFUTED  counter-example: y = #x00000000 (guard kept at run time; state the domain with requires(y != i32(0)))
 ```
 
 函数只要写了任何契约，就已说明调用方可以传入什么，因此其中被驳倒的自动义务会失败。给 `divide_bugged` 加上 `requires(x > i32(0))`，同一义务就被驳倒：
 
 ```text
-  refuted  fn@src/math.yo:7 [verify+]
-    fn@src/math.yo:7/divisor-nonzero@8:78: REFUTED  counter-example: x = #x00000001, y = #x00000000
+  refuted  fn@src/math.yo:1 [verify+]
+    fn@src/math.yo:1/divisor-nonzero@2:78: REFUTED  counter-example: x = #x00000001, y = #x00000000
 ```
+
+同一规则也覆盖调用的 `requires`。没有契约的函数不会因为一个它未能证明的部分操作而被拒绝——运行期检查会保留，报告给出能证明它的 `requires`——而调用的 `requires` 由被调函数的入口断言在运行期检查，因此同样保留。下面的 `drop_at` 调用 `ArrayList.remove`（其 `requires` 为 `idx < self.len()`）却没有声明该定义域；报告会保留被调函数的入口断言，并用调用方自己的名字写出该子句，而如果 `drop_at` 写了契约，该反驳就是失败：
+
+```yo
+{ ArrayList } :: import("std/collections/array-list");
+
+drop_at :: (fn(xs : &mut ArrayList(i32), i : usize) -> unit)({
+  _ := xs.remove(i);
+});
+```
+
+```text
+  ok       fn@src/math.yo:2 [verify+] — 0 obligation(s) proved; 1 guard(s) kept for a refuted domain
+    fn@src/math.yo:2/requires#0: REFUTED  counter-example: i = #xffffffffffffffff, xs = (List_bv32_mk ((as const (Array (_ BitVec 64) (_ BitVec 32))) #x00000000) #xffffffffffffffff) (guard kept at run time in the callee; state the domain with requires(i < xs.len()))
+```
+
+该子句必须是真正的被调函数在入口检查的。无法运行的 `requires`（调用了 `logic` 函数，或属于 `lemma`）没有入口断言可保留，未证明时仍然失败（D17）；报告为保留守卫的是可运行的那一类。违反该子句的常量参数同样被保留（提示写出绑定的值，例如 `requires(usize(3) < xs.len())`）；折叠得到的否证与其他否证一样计为否证。有两条规则仍会在适用时使这样的函数失败：在带有 `spec-baseline.tsv` 的包中，D11a 的书写规约规则拒绝 `unspecified` 函数（有求解器时 rc 为 1，没有时 rc 为 0）；写了自身契约的函数会因被驳倒的调用而失败。
 
 ### 由证明移除的检查：`--proved-checks`
 

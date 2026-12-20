@@ -3125,6 +3125,16 @@ _verify_fn_report_json :: (fn(rp : &VerifyFnReport) -> JsonValue)({
       ks.push(String.from("guarded"));
       vs.push(JsonValue.Bool(true));
     });
+    // D6 widened: a call's `requires#N` the callee asserts at entry, as a
+    // clause the caller can write in its own names.
+    match(
+      &obl.requires_hint,
+      .Some(rh) => {
+        ks.push(String.from("requires_hint"));
+        vs.push(JsonValue.Str(rh.clone()));
+      },
+      .None => ()
+    );
     // S2: present only on an infeasible obligation — the report id of the
     // assumed() contract that made its path infeasible.
     match(
@@ -3502,12 +3512,17 @@ _verify_guarded_count :: (fn(rp : &VerifyFnReport) -> usize)({
   n
 });
 /// D6: the suffix of a kept guard's line — it stays, and the `requires` that
-/// would let the solver prove it away.
+/// would let the solver prove it away. A call's `requires#N` is checked by
+/// the callee's entry assert, so its hint says where it is kept.
 _verify_guard_hint_text :: (fn(obl : &VerifyFnObligation) -> String)(
   match(
     &obl.site,
     .Some(gs) => if(gs.hint.len() > usize(0), ` (guard kept at run time; state the domain with requires(${gs.hint}))`, String.from(" (guard kept at run time)")),
-    .None => String.from(" (guard kept at run time)")
+    .None => match(
+      &obl.requires_hint,
+      .Some(rh) => if(rh.len() > usize(0), ` (guard kept at run time in the callee; state the domain with requires(${rh}))`, String.from(" (guard kept at run time in the callee)")),
+      .None => String.from(" (guard kept at run time)")
+    )
   )
 );
 /// D6: one line per guard an `ok` function keeps for a refuted automatic

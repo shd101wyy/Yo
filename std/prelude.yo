@@ -7873,7 +7873,7 @@ impl(
 /// at or past `len()` panics (safe mode checks every subscript), as on
 /// `ArrayList`. The impl is `[u8]`'s alone: a generic `[T]` impl types the
 /// element as the impl's own `T`
-/// (issues/2026-12-02-a-generic-index-impl-on-a-slice-types-the-element-as-the-impls-type-parameter.md).
+/// (issues/fixed/2026-12-02-a-generic-index-impl-on-a-slice-types-the-element-as-the-impls-type-parameter.md).
 impl(
   [u8],
   Index(usize)(
@@ -7904,6 +7904,135 @@ impl(
       // SAFETY: `idx < len`, so the element is inside the slice, which the
       // `&mut Self` receiver lends exclusively.
       unsafe(__yo_ptr_add(&p, idx))
+    })
+  )
+);
+/// The borrowing CHUNKS iterator over a slice — Rust's
+/// `slice::Chunks<'a, T>`, produced by `s.chunks(n)`. The iterator BORROWS
+/// the source: `_src` is the `&([T], p)` lend `chunks` returns it from, and
+/// each `next` lends the chunk as a `&[T]` view of the same bytes — nothing
+/// is copied (the deleted `ArrayListChunks` copied each chunk, because Yo
+/// then had no slice views). Binding the iterator freezes the source: a
+/// write through the borrowed owner while it lives is E0911.
+Chunks :: (fn(comptime(T) : Type, comptime(p) : Origin) -> comptime(Type))(
+  struct(
+    _src : &([T], p),
+    _index : usize,
+    _size : usize
+  )
+);
+impl(
+  generic(T : Type, p : Origin),
+  Chunks(T, p),
+  Iterator(
+    Item : &([T], p),
+    next : (fn(self : &mut Self) -> Option(&([T], p)))({
+      n := __yo_slice_len(&self._src.*);
+      cond(
+        (self._index >= n) => Option(&([T], p)).None,
+        true => {
+          e := cond(((self._index + self._size) < n) => (self._index + self._size), true => n);
+          // SAFETY: `[self._index, e)` lies inside the source, which `_src`
+          // keeps borrowed for the iterator's life.
+          a := unsafe(__yo_slice_from_raw_parts(__yo_slice_ptr(&self._src.*).add(self._index), e - self._index));
+          self._index = e;
+          Option(&([T], p)).Some(&a.*)
+        }
+      )
+    })
+  )
+);
+/// The borrowing WINDOWS iterator over a slice — Rust's
+/// `slice::Windows<'a, T>`, produced by `s.windows(n)`: overlapping views of
+/// exactly `n` elements, each advancing by ONE. Borrows the source as
+/// `Chunks` does, and freezes it for the iterator's life.
+Windows :: (fn(comptime(T) : Type, comptime(p) : Origin) -> comptime(Type))(
+  struct(
+    _src : &([T], p),
+    _index : usize,
+    _size : usize
+  )
+);
+impl(
+  generic(T : Type, p : Origin),
+  Windows(T, p),
+  Iterator(
+    Item : &([T], p),
+    next : (fn(self : &mut Self) -> Option(&([T], p)))({
+      n := __yo_slice_len(&self._src.*);
+      cond(
+        ((self._index + self._size) > n) => Option(&([T], p)).None,
+        true => {
+          // SAFETY: `[self._index, self._index + self._size)` lies inside the
+          // source, which `_src` keeps borrowed for the iterator's life.
+          a := unsafe(__yo_slice_from_raw_parts(__yo_slice_ptr(&self._src.*).add(self._index), self._size));
+          self._index = (self._index + usize(1));
+          Option(&([T], p)).Some(&a.*)
+        }
+      )
+    })
+  )
+);
+/// The slice's chunk and window walks (STD_RUST_ALIGNMENT §3.5, moved off
+/// `ArrayList`, whose owned copies of every piece are gone): the iterator
+/// borrows `self` with the receiver's origin, so a chunk outlives the call
+/// only as long as the borrow it came from.
+impl(
+  generic(T : Type),
+  [T],
+  /// Non-overlapping chunks of at most `size` elements, the last one short
+  /// when the length does not divide — Rust's `<[T]>::chunks`.
+  ///
+  /// PANICS on `size == 0`, as Rust does.
+  chunks : (fn(self : &Self, size : usize) -> Chunks(T, self))({
+    if(size == usize(0), {
+      __yo_panic("chunks: size must be non-zero");
+    });
+    Chunks(T, self)(_src : self, _index : usize(0), _size : size)
+  }),
+  /// Overlapping windows of exactly `size` elements, each starting one
+  /// element after the last — Rust's `<[T]>::windows`.
+  ///
+  /// PANICS on `size == 0`, as Rust does.
+  windows : (fn(self : &Self, size : usize) -> Windows(T, self))({
+    if(size == usize(0), {
+      __yo_panic("windows: size must be non-zero");
+    });
+    Windows(T, self)(_src : self, _index : usize(0), _size : size)
+  })
+);
+/// A range of a slice is the `[T]` place over those elements (Rust's
+/// `<[T]>::index::<Range<usize>>`): `&s(a .. b)` lends it with the
+/// receiver's origin, so a window of a list's view is a `&[T]` borrowed from
+/// the list. An end past `len()` clamps to it, and a start past the end
+/// gives the empty view — `str`'s range policy. (A range of an `ArrayList`
+/// or an `Array` VALUE still copies: `slice_copy`.)
+impl(
+  generic(T : Type),
+  [T],
+  Index(Range(usize))(
+    Output : [T],
+    index : (fn(self : &Self, r : Range(usize)) -> &Self.Output)({
+      n := __yo_slice_len(self);
+      e := cond((r.end > n) => n, true => r.end);
+      st := cond((r.start > e) => e, true => r.start);
+      p := unsafe(__yo_slice_ptr(self));
+      // SAFETY: `[st, e)` lies inside the slice, which the `&Self` receiver
+      // keeps alive.
+      view := unsafe(__yo_slice_from_raw_parts(__yo_ptr_add(&p, st), e - st));
+      addr_of(view.*)
+    })
+  ),
+  Index(RangeInclusive(usize))(
+    Output : [T],
+    index : (fn(self : &Self, r : RangeInclusive(usize)) -> &Self.Output)({
+      n := __yo_slice_len(self);
+      e := cond(((r.end + usize(1)) > n) => n, true => (r.end + usize(1)));
+      st := cond((r.start > e) => e, true => r.start);
+      p := unsafe(__yo_slice_ptr(self));
+      // SAFETY: as the half-open arm.
+      view := unsafe(__yo_slice_from_raw_parts(__yo_ptr_add(&p, st), e - st));
+      addr_of(view.*)
     })
   )
 );
@@ -10835,6 +10964,62 @@ impl(
 impl(generic(T : ?Sized), where(T <: Send), Box(T), Send());
 impl(generic(T : ?Sized), where(T <: Sync), Box(T), Sync());
 export(Box);
+/// === UnsafeCell ===
+/// `UnsafeCell(T)`: the one interior-mutability primitive, Rust's
+/// `UnsafeCell<T>` (plans/backlog/REFERENCES_AND_ORIGINS.md, decision
+/// `unsafe-cell`).
+///
+/// A value reached through a `&` is read-only, except the payload of an
+/// `UnsafeCell`: a type whose `&self` methods write its own state (`Cell`,
+/// `RefCell`, `Mutex`, `RwLock`, `OnceLock`) holds one, and a write through a
+/// `&` path that does not pass through an `UnsafeCell` is undefined. The compiler recognizes
+/// interior mutability by this type alone, through fields, variant payloads
+/// and a `Box`'s payload, never by a cell's name:
+///
+/// - a reference inside the payload is walled (E0909) until origins under a
+///   cell are checked invariant;
+/// - a `&T` of a type holding an `UnsafeCell` in its own storage is passed
+///   as the caller's address, never a copy, so `get` reaches the caller's
+///   cell;
+/// - it is not `Sync`: a type holding one is `Sync` only by declaring its
+///   own synchronization, `impl(T, Sync())` under `pragma(Pragma.AllowUnsafe)`.
+///
+/// `get` and `raw_get` hand out a raw pointer; reading or writing through it
+/// is unsafe code, which keeps the cell's accesses exclusive. `get_mut` and
+/// `into_inner` need no unsafe code: a `&mut` or an owner excludes every
+/// other access.
+///
+/// ```yo
+/// pragma(Pragma.AllowUnsafe);
+/// c := UnsafeCell.new(i32(1));
+/// p := c.get();
+/// unsafe(consume(p.* = i32(2)));
+/// assert(c.into_inner() == i32(2), "a write through `&`");
+/// ```
+UnsafeCell :: (fn(comptime(T) : Type) -> comptime(Type))(
+  newtype(_value : T)
+);
+impl(
+  generic(T : Type),
+  UnsafeCell(T),
+  /// A new cell holding `value`.
+  new : (fn(value : T) -> UnsafeCell(T))(UnsafeCell(T)(_value : value)),
+  /// A pointer to the payload, through a shared borrow — Rust's `get`.
+  get : (fn(self : &Self) -> *T)(addr_of(self._value)),
+  /// A pointer to the payload of the cell `this` points to, with no borrow
+  /// of the cell — Rust's `raw_get`.
+  raw_get : (fn(this : *Self) -> *T)(addr_of(this.*._value)),
+  /// The payload, lent exclusively — Rust's `get_mut`.
+  get_mut : (fn(self : &mut Self) -> &mut T)(&mut self._value),
+  /// The payload, consuming the cell — Rust's `into_inner`.
+  into_inner : (fn(self : Self) -> T)(
+    match(self, { _value : v } => v)
+  )
+);
+// Copies reading one payload from several threads would race a write
+// through `get`. `Send` derives from `T`.
+impl(generic(T : Type), UnsafeCell(T), !Sync());
+export(UnsafeCell);
 /// === Arc ===
 /// Arc — an atomically reference-counted, thread-safe container for a single value.
 ///
