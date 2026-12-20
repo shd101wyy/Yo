@@ -4153,7 +4153,12 @@ note_second_class_binding :: (
     /// The holder is a `:=` binding: a borrowing future bound there freezes
     /// the places of its origin (`bind`, decision
     /// 43 step 4), so it is not rejected.
-    (bound_by_init : bool) ?= false
+    (bound_by_init : bool) ?= false,
+    /// The bound value's expression: a capture record whose root is a
+    /// binding of the callee's scope (a call returning a closure over a
+    /// reference parameter, P4-1) is judged at the call's own places
+    /// (`origin_of(rhs)`), not rejected as an escaped block local.
+    (rhs : Option(AstExpr)) ?= .None
   ) -> Result(unit, AnyError)
 )({
   if(!type_is_second_class(ty), {
@@ -4225,9 +4230,50 @@ note_second_class_binding :: (
         .Some(h_at) => ((root_at.1 > h_at.1) || ((root_at.1 == h_at.1) && (root_at.2 > h_at.2))),
         .None => false
       ),
-      // The borrowed binding is no longer in scope where the value lands:
-      // a block or arm result carried it out of the scope that owns it.
-      .None => true
+      // The borrowed binding is no longer in scope where the value lands.
+      // A capture record rooted at a binding of the CALLEE's scope (a call
+      // returning a closure over a reference parameter, P4-1) is judged by
+      // the places the call's own origin names (`origin_of(rhs)`, R-CALL):
+      // accepted when the call's origin is non-empty and every place it
+      // names is in scope and outlives the holder (what the call froze).
+      // Any other value carried out of its scope (a block or arm result over
+      // a local) is the escaped-local case: rejected.
+      .None => if(!type_holds_closure_loans(ty), {
+        true
+      }, match(
+        &rhs,
+        .Some(rhs_e) => {
+          rts := origin_of(rhs_e, env, ctx);
+          (cl_bad : bool) = (rts.len() == usize(0));
+          (cl_i : usize) = usize(0);
+          while(cl_i < rts.len(), {
+            match(
+              get_variables_from_env(env, rts(cl_i).place.root_name.clone()).last().cloned(),
+              .Some(rv) => match(
+                _find_var_by_id(env, rv.*.id()),
+                .Some(root_at2) => match(
+                  &holder_at,
+                  .Some(h_at2) => if((root_at2.1 > h_at2.1) || ((root_at2.1 == h_at2.1) && (root_at2.2 > h_at2.2)), {
+                    cl_bad = true;
+                  }),
+                  .None => {
+                    cl_bad = true;
+                  }
+                ),
+                .None => {
+                  cl_bad = true;
+                }
+              ),
+              .None => {
+                cl_bad = true;
+              }
+            );
+            cl_i = (cl_i + usize(1));
+          });
+          cl_bad
+        },
+        .None => true
+      ))
     );
     if(outlives, {
       try(
@@ -12393,6 +12439,28 @@ _origin_of_into :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, out
       // binding only the callee has names nothing here.
       if(holds_closure_loans, {
         capture_borrow_origin(&fi.ty(), env, out);
+        // A call returning a closure-loan value that took another one by
+        // value (`keep(make_it(&s))`) holds the argument's places too: the
+        // result's capture record names the callee's bindings, which resolve
+        // only at the argument's own origin (P4-1, VERDICTS-93 §4.2).
+        (cli : usize) = usize(0);
+        while(cli < fc_args.len(), {
+          match(
+            fc_args.get(cli).cloned(),
+            .Some(cl_arg) => {
+              cl_arg_v := _unlabeled_value(&cl_arg);
+              match(
+                expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&_strip_lend(&cl_arg_v))),
+                .Some(cl_ai) => if(type_holds_closure_loans(&cl_ai.ty()) && (ast_expr_id(&cl_arg_v) != ast_expr_id(&stripped)), {
+                  _origin_of_into(&cl_arg_v, env, ctx, out, depth + u32(1));
+                }),
+                .None => ()
+              );
+            },
+            .None => ()
+          );
+          cli = (cli + usize(1));
+        });
       });
       // A constructor whose callee type is not one of the projection shapes
       // (an enum payload, a struct constructor): every component's origin
