@@ -287,6 +287,13 @@ With no slot, a `comptime_int` defaults to `i32` (and a `comptime_float` to `f64
 a runtime value. In a `cond` or `match`, a comptime arm joins at its concrete sibling's type in
 either order: `cond(c => 1, true => i64(2))` is an `i64`.
 
+Until std has big naturals, the compiler holds a compile-time integer in 64 bits (an `i64`
+pattern, where values up to `18446744073709551615` are legal through the `u64` reading a
+`u64`/`usize` slot recovers) and reports `error[E0952]` above it: an integer literal above
+`18446744073709551615`, or a folded `+`/`-`/`*` whose true result leaves
+`-9223372036854775808..=18446744073709551615`, is an error rather than a silent fold to the
+low 64 bits.
+
 A conversion that reports a value that does not fit is `try_into(T)` (or `TryFrom`), which returns `Result(T, TryFromIntError)`: `i32(300).try_into(u8)` is `Err(TryFromIntError.OutOfRange)`, `i32(200).try_into(u8)` is `Ok(u8(200))`, and `i64(-1).try_into(usize)` is `Err` too. Every ordered pair of the ten integer types converts. `u8.try_from(n)` is the same conversion from the target's side, and `(u8 <: TryFrom(i32)).try_from(n)` names the trait for generic code.
 
 ## Arithmetic and Failure Semantics

@@ -9,7 +9,14 @@
 //! regression guards for that (a signed-domain test reports a false overflow on
 //! any u64 value above `i64::MAX`).
 //!
-//! `comptime_int` itself is unbounded and is deliberately NOT range-checked.
+//! `comptime_int` is unbounded by design, but until std has big naturals this
+//! compiler holds a compile-time integer in 64 bits — an `i64` pattern, values
+//! above `i64.MAX` legal through the `u64` reading — so a compile-time
+//! overflow is an error at the compiler's own limit too: a literal above
+//! `u64.MAX` (18446744073709551615, decimal or prefixed) and a fold whose
+//! true result leaves -9223372036854775808..=18446744073709551615 are
+//! `error[E0952]`, never the low 64 bits of the true value
+//! (issues/2026-12-20-comptime-int-is-64-bit-in-the-compiler-arithmetic-wraps-silently-and-a-larger-literal-is-a-parse-error.md).
 { assert } :: import("std/assert");
 
 test("signed overflow at the type boundary is rejected", {
@@ -67,6 +74,41 @@ test("values in range are accepted — including 64-bit unsigned above i64::MAX"
   // comptime_int is unbounded — no range to exceed.
   big_ct :: (1000000 * 1000000);
   comptime_assert(big_ct > 0, "comptime_int multiplication is unchecked");
+});
+
+test("the compiler's own 64-bit limit is E0952 — a comptime_int fold never wraps", {
+  // comptime_int is unbounded by design; until std has big naturals this
+  // compiler holds a compile-time integer in 64 bits, so a fold whose true
+  // result leaves -9223372036854775808..=18446744073709551615 is an error,
+  // never the low 64 bits of the true value. The product and the sum are the
+  // two reproducers of the issue named in the file header: the product once
+  // printed -4036030183309260923 (its low 64 bits), and the sum once surfaced
+  // the wrapped 1553255926290448384 as an E1102 at the slot.
+  comptime_expect_error(wrap_product :: (1234567890123456789 * 987654321), "is above 18446744073709551615");
+  comptime_expect_error(wrap_sum :: (10000000000000000000 + 10000000000000000000), "is above 18446744073709551615");
+  comptime_expect_error(below_min :: (-9223372036854775807 - 9223372036854775806), "is below -9223372036854775808");
+  // A literal above u64.MAX, decimal or prefixed: E0952, not a parse failure
+  // without a code (decimal) and not a silent wrap to the low 64 bits
+  // (prefixed — 0x1FFFFFFFFFFFFFFFF once compiled to u64.MAX).
+  comptime_expect_error(big_literal :: 123456789012345678901234567890, "is above 18446744073709551615");
+  comptime_expect_error(hex_literal :: 0x1FFFFFFFFFFFFFFFF, "is above 18446744073709551615");
+});
+
+test("a compile-time value above i64.MAX is still accepted", {
+  // The window the compiler holds is -9223372036854775808..=18446744073709551615:
+  // everything inside it keeps its exact value, and a value in
+  // (i64.MAX, u64.MAX] reaches a u64/usize slot through its 64-bit pattern.
+  big_lit :: 18446744073709551615;
+  comptime_assert(u64(big_lit) == u64(18446744073709551615), "the u64.MAX literal round-trips through comptime_int");
+  just_past :: (9223372036854775807 + 1);
+  comptime_assert(u64(just_past) == u64(9223372036854775808), "a comptime_int sum just past i64.MAX keeps its u64 value");
+  sum_fits :: (9223372036854775807 + 9223372036854775807);
+  comptime_assert(u64(sum_fits) == u64(18446744073709551614), "a sum in the container's upper half keeps its u64 value");
+  // The canonical (signed) reading folds exactly too.
+  mixed_sign :: (18446744073709551615 + 1);
+  comptime_assert(mixed_sign == 0, "the canonical signed reading of the pattern folds exactly");
+  hex_max :: 0xFFFFFFFFFFFFFFFF;
+  comptime_assert(u64(hex_max) == u64(18446744073709551615), "the prefixed u64.MAX literal is accepted");
 });
 
 test("bit_not and mul checks on 64-bit-boundary patterns", {

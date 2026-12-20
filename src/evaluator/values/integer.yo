@@ -32,7 +32,8 @@ import("std/fmt");
   is_float_type
 } :: import("../../types/guards.yo");
 { AnyError } :: import("std/error");
-{ format_error_message } :: import("../../error.yo");
+{ format_error_message, with_code } :: import("../../error.yo");
+{ E_COMPTIME_INT_ABOVE_64_BITS } :: import("../../diagnostics.yo");
 { parse_raw_int } :: import("../../utils.yo");
 /// Throw E1102 when the integer literal spelled `text` (optionally with a
 /// leading `-`) does not fit the fixed-width integer type `ty`. No-op for a
@@ -148,7 +149,11 @@ evaluate_integer_literal :: (
       )
     );
   });
-  // Parse to i64, normalize to decimal string
+  // Parse to the 64-bit pattern, normalize to decimal string. `.None` — a
+  // magnitude above `u64.MAX`, decimal or prefixed — is E0952: the compiler
+  // holds a compile-time integer in 64 bits until std has big naturals, and
+  // this used to be a plain message on a branch commented `// unreachable`
+  // (issues/2026-12-20-comptime-int-is-64-bit-in-the-compiler-arithmetic-wraps-silently-and-a-larger-literal-is-a-parse-error.md).
   parsed := match(
     parse_raw_int(&tok.*.value.*),
     .Some(n) => n,
@@ -157,14 +162,17 @@ evaluate_integer_literal :: (
         .Err(
           dyn(
             Box.new(
-              format_error_message(
-                &tok,
-                `Failed to parse integer literal: ${tok.*.value.*}`
+              with_code(
+                format_error_message(
+                  &tok,
+                  `comptime_int is unbounded, but this compiler holds a compile-time integer in 64 bits until std has big naturals: the literal ${tok.*.value.*} is above 18446744073709551615`
+                ),
+                E_COMPTIME_INT_ABOVE_64_BITS
               )
             )
           )
         )
-      ) // unreachable
+      );
     }
   );
   raw := parsed.to_string();

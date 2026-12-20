@@ -32,7 +32,7 @@ pragma(Pragma.AllowUnsafe);
   is_comptime_int_type
 } :: import("../../types/guards.yo");
 { format_error_message, with_code } :: import("../../error.yo");
-{ E_COMPTIME_DIVISION_BY_ZERO } :: import("../../diagnostics.yo");
+{ E_COMPTIME_DIVISION_BY_ZERO, E_COMPTIME_INT_ABOVE_64_BITS } :: import("../../diagnostics.yo");
 { type_to_string } :: import("../../types/string.yo");
 { get_integer_type_range, get_integer_type_bits, target_integer_type_range, get_target_pointer_size_bits } :: import("../../types/utils.yo");
 { Token } :: import("../../token.yo");
@@ -203,6 +203,78 @@ _i64_op_wrapped :: (fn(a : i64, b : i64, op_s : &String) -> bool)(
   )
 );
 // ---------------------------------------------------------------------------
+// The compiler's own 64-bit limit for a `comptime_int`.
+//
+// `comptime_int` is unbounded by design, but this compiler holds a
+// compile-time integer in 64 bits until std has big naturals: the container
+// is an `i64` pattern (`parse_raw_int`), a value above `i64.MAX` legal
+// through the `u64` reading a `u64`/`usize` slot recovers, so the window is
+// -9223372036854775808..=18446744073709551615 and a fold whose TRUE result
+// leaves it has no 64-bit representation to store — it used to fold to the
+// low 64 bits and flow on silently
+// (issues/2026-12-20-comptime-int-is-64-bit-in-the-compiler-arithmetic-wraps-silently-and-a-larger-literal-is-a-parse-error.md).
+// The detection is exact on the magnitudes; the two helpers are defined
+// before `check_int_overflow`, their only caller.
+// ---------------------------------------------------------------------------
+/// The magnitude of a compile-time integer pattern: the value itself at or
+/// above zero, the `u64` negation of the pattern below zero (exact for the
+/// `i64.MIN` pattern, whose magnitude is 2^63).
+_comptime_int_pattern_magnitude :: (
+  fn(
+    n : i64,
+    ensures(r == cond((n >= i64(0)), u64(n), u64(0).wrapping_sub(u64(n))))
+  ) -> (r : u64)
+)(
+  cond((n >= i64(0)), u64(n), u64(0).wrapping_sub(u64(n)))
+);
+/// `true` when the TRUE result of the operation on two compile-time integers
+/// (magnitudes `ma`/`mb`, signs `sa`/`sb`) leaves the 64-bit window above:
+/// a positive result may reach `u64.MAX`, a negative one only `i64.MIN`.
+/// `mul` selects the multiplication arms; otherwise the operation is an
+/// addition of the true values — for a subtraction the caller passes `b`'s
+/// sign negated. Mixed-sign additions and subtractions can never leave
+/// (the true result's magnitude is at most the larger operand's, and 2^63).
+/// The division forms are the prelude's own `checked_mul` bound, exact by
+/// the floor-division argument; the zero-magnitude arms guard the divisors.
+_comptime_int_result_leaves_64_bits :: (
+  fn(
+    ma : u64,
+    mb : u64,
+    sa : bool,
+    sb : bool,
+    mul : bool,
+    ensures(
+      r == cond(
+        mul => cond(
+          ((ma == u64(0)) || (mb == u64(0))) => false,
+          (sa == sb) => (ma > (u64.MAX / mb)),
+          true => (ma > (u64(9223372036854775808) / mb))
+        ),
+        ((ma == u64(0)) || (mb == u64(0))) => false,
+        (sa == sb) => cond(
+          sa => (ma > (u64.MAX - mb)),
+          true => (ma > (u64(9223372036854775808) - mb))
+        ),
+        true => false
+      )
+    )
+  ) -> (r : bool)
+)(
+  cond(
+    mul => cond(
+      ((ma == u64(0)) || (mb == u64(0))) => false,
+      (sa == sb) => (ma > (u64.MAX / mb)),
+      true => (ma > (u64(9223372036854775808) / mb))
+    ),
+    ((ma == u64(0)) || (mb == u64(0))) => false,
+    (sa == sb) => cond(
+      sa => (ma > (u64.MAX - mb)),
+      true => (ma > (u64(9223372036854775808) - mb))
+    ),
+    true => false
+  )
+);
+// ---------------------------------------------------------------------------
 // check_int_overflow: reject an add/sub/mul whose result leaves `ty`'s range.
 // Types with no integer range — floats and the unbounded `comptime_int` — are
 // skipped. Without this check the value silently CLAMPED via
@@ -225,6 +297,49 @@ check_int_overflow :: (
     get_integer_type_range(ty),
     .Some(r) => r,
     .None => {
+      // The only integer type without a range is `comptime_int` (floats
+      // never reach this function — the float binary path is separate).
+      // The manual calls it unbounded, but this compiler holds a
+      // compile-time integer in 64 bits: an add/sub/mul whose true result
+      // leaves -9223372036854775808..=18446744073709551615 has no 64-bit
+      // representation to store, and used to fold to the low 64 bits
+      // silently. A result inside the window keeps the wrapped pattern the
+      // fold computed — for a value above `i64.MAX` that is the `u64`
+      // reading, the same convention `parse_raw_int` and
+      // `comptime_int_value_misfit` follow.
+      if(!is_comptime_int_type(ty), {
+        return(.Ok(()));
+      });
+      (ma : u64) = _comptime_int_pattern_magnitude(a);
+      (mb : u64) = _comptime_int_pattern_magnitude(b);
+      (sa : bool) = (a >= i64(0));
+      // `sub` is `add` of the negation: flip `b`'s sign, keep its magnitude.
+      (sb : bool) = cond((op_s.* == "sub"), !(b >= i64(0)), (b >= i64(0)));
+      (is_mul : bool) = (op_s.* == "mul");
+      if(_comptime_int_result_leaves_64_bits(ma, mb, sa, sb, is_mul), {
+        above := cond(is_mul => (sa == sb), true => (sa && sb));
+        op_symbol := cond(
+          (op_s.* == "mul") => String.from("*"),
+          (op_s.* == "add") => String.from("+"),
+          true => String.from("-")
+        );
+        msg := cond(
+          above => `comptime_int is unbounded, but this compiler holds a compile-time integer in 64 bits until std has big naturals: ${a.to_string()} ${op_symbol} ${b.to_string()} is above 18446744073709551615`,
+          true => `comptime_int is unbounded, but this compiler holds a compile-time integer in 64 bits until std has big naturals: ${a.to_string()} ${op_symbol} ${b.to_string()} is below -9223372036854775808`
+        );
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                with_code(
+                  format_error_message(token, &msg),
+                  E_COMPTIME_INT_ABOVE_64_BITS
+                )
+              )
+            )
+          )
+        );
+      });
       return(.Ok(()));
     }
   );

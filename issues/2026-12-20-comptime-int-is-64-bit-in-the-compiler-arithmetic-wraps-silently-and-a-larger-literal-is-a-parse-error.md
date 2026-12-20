@@ -5,6 +5,17 @@
 - Filed: 2026-12-20 (the coordinator, on the maintainer's word that `comptime_int` is unbounded by design, while reading [`PROOF_KERNEL`](../plans/backlog/PROOF_KERNEL.md) K1's brief — big naturals in std are what this needs).
 - Status: open.
 
+## Status
+
+2026-12-20 (v0.2.91 lane `v91-fix-comptime-wrap`, branch `v0291/fix-comptime-wrap`): the silent half
+is closed — a literal above 18446744073709551615 (decimal or prefixed) and a compile-time
+`+`/`-`/`*` on `comptime_int` whose true result leaves
+-9223372036854775808..=18446744073709551615 are now `error[E0952]`
+(`E_COMPTIME_INT_ABOVE_64_BITS`), never a wrap; both reproducers of this doc report it, and every
+result inside that window keeps the exact value it had before. This doc stays open: the real fix
+removes the 64-bit bound itself — K1's `BigNat` under every compile-time integer — and with it the
+negative-pattern reading ambiguity that `comptime_int_value_misfit` documents.
+
 ## What the manual promises
 
 `docs/en-US/SYNTAX.md`, "Integer literals and compile-time integers": "An integer literal, a `::` constant and a folded constant expression have type `comptime_int`, which is unbounded. It takes a fixed-width type only when it enters a slot of that type … and it must fit that type". The maintainer confirmed the intent on 2026-12-20: `comptime_int` is unbounded.
