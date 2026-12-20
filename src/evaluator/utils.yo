@@ -16054,11 +16054,14 @@ local_mut_borrow_of_holder :: (fn(v : &Variable) -> bool)(
 );
 /// The local shared borrow `v` points into a cell holder (`rp := &c`), not
 /// at a reference (K1 §2b S4: a later read of the holder sees what a store
-/// through the binding stored).
+/// through the binding stored). The contract is a `cond`, not the body's
+/// `&&`: a run-time `ensures` whose `&&` right operand makes owning
+/// temporaries drops them twice
+/// (issues/2026-12-21-a-run-time-ensures-drops-the-temporaries-of-a-short-circuit-right-operand-twice.md).
 local_shared_borrow_of_holder :: (
   fn(
     v : &Variable,
-    ensures(r == (match(local_borrow_info_of_variable(v), .Some(i) => !i.is_mut, .None => false) && !t_slot_is_borrow(&t_slot_pointee(&variable_slot_type(v)))))
+    ensures(r == cond(match(local_borrow_info_of_variable(v), .Some(i) => !i.is_mut, .None => false) => !t_slot_is_borrow(&t_slot_pointee(&variable_slot_type(v))), true => false))
   ) -> (r : bool)
 )(
   match(local_borrow_info_of_variable(v), .Some(i) => !i.is_mut, .None => false) && !t_slot_is_borrow(&t_slot_pointee(&variable_slot_type(v)))
