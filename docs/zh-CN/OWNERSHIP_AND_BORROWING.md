@@ -237,6 +237,27 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
+### 通过共享接收者返回的 `&mut` 结果
+
+arena 从 `&self` 接收者交出 `&mut` 引用，这样一次分配不会把 arena 冻结，妨碍下一次分配。当参数 `p` 的类型在自身存储中含有 `UnsafeCell` 时，`&mut(T, p)` 结果可以指出 `&` 参数 `p`：arena 通过该单元写入它的内存块，方法体在 unsafe 代码中保证每个结果都没有别名。结果在 arena 上保留的借用仍是共享的，因此两个结果与对 arena 的读取可以共存，而在某个结果存活时对 arena 执行 `reset`（`&mut self` 方法）、移动或 drop 会报 E0911。
+
+```yo ignore
+Slots :: struct(a : i32, b : i32);
+Bump :: struct(_s : UnsafeCell(Slots));
+impl(
+  Bump,
+  alloc_a : (fn(self : &Self, v : i32) -> &mut(i32, self))({
+    s := self._s.get();
+    unsafe(consume(s.*.a = v));
+    &mut s.*.a
+  })
+);
+// p := arena.alloc_a(i32(1)); q := arena.alloc_b(i32(2)); 两者同时存活并被写入；
+// p 存活时调用 arena.reset() 报 E0911。
+```
+
+`&mut(T, p)` 结果若指出类型不含 `UnsafeCell` 的 `&` 参数，在定义处报 E0951：任何调用都无法绑定它。
+
 ## 函数与参数
 
 ### 三种参数模式
@@ -1009,6 +1030,7 @@ export(main);
 | E0926 | 不写 `.*` 就把引用当作整个值读取或写入 |
 | E0927 | 对不是位置的东西做局部借用，例如 `&xs(i)` |
 | E0950 | `where(T <: TrivialDrop)` 约束绑定到了拥有重置时必须释放的值的类型 |
+| E0951 | 投影的结果不借用任何实参：`&mut(T, p)` 结果指出了不含 `UnsafeCell` 的 `&` 参数，或调用的结果没有可绑定的位置 |
 
 ## 从 Rust 过来
 

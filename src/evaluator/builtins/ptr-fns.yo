@@ -7,7 +7,7 @@ pragma(Pragma.AllowUnsafe);
 { ArrayList } :: import("std/collections/array-list");
 { AstExpr, AstExprNode, ast_expr_token, ast_expr_id, make_err_expr, ast_expr_is_fn_call_of, ast_expr_is_atom_of, ast_expr_to_string, ast_place_text, BF_DOT, projection_tail_mode, projection_call_tail_mode, value_tail_mode, projection_tail_is_read, ast_expr_is_auto_ref_receiver, ast_rewritten_node, ast_expr_strip_borrow_marker, ast_expr_strip_unsafe } :: import("../../expr.yo");
 { is_array_type, is_struct_type, is_tuple_type, is_union_type, is_reference_struct_type } :: import("../../types/guards.yo");
-{ fn_param_is_ptr_borrow, type_carries_origin } :: import("../../types/utils.yo");
+{ fn_param_is_ptr_borrow, type_carries_origin, type_holds_unsafe_cell } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
 { E_ADDR_OF_BORROW_PARAM, E_LOCAL_BORROW_ESCAPES, E_ORIGIN_MISMATCH } :: import("../../diagnostics.yo");
 {
@@ -39,7 +39,7 @@ pragma(Pragma.AllowUnsafe);
   ValueCell,
   value_cell_new
 } :: import("../../value.yo");
-{ TypeValue, SharedList, fn_param_is_mut_ref, fn_param_is_by_value, fn_result_origin_names, fn_param_in_result_origin, t_slot_origin_names, origin_names_contain, t_slot_is_mut_ref, t_reference } :: import("../../types/definitions.yo");
+{ TypeValue, SharedList, fn_param_is_mut_ref, fn_param_is_by_value, fn_result_origin_names, fn_param_in_result_origin, t_slot_origin_names, origin_names_contain, t_slot_is_mut_ref, t_slot_pointee, t_reference } :: import("../../types/definitions.yo");
 { t_ptr } :: import("../../types/creators.yo");
 { format_error_message, format_error_message_with_help, with_code } :: import("../../error.yo");
 { attach_temp_variable_to_expr, projection_call_mode_of, projection_call_root_args, is_temporary_operand, reference_field_read_type, ref_payload_source, borrow_match_source, origin_of, OriginRootPlace, variable_is_reference_binding, local_borrow_info_of_variable, lend_place_reference_type, deref_is_owning_handle_step, is_yield_origin_root } :: import("../utils.yo");
@@ -379,7 +379,9 @@ _local_borrow_root_error :: (fn(name : &String, v : &Variable, is_mut : bool, en
         )
       );
     });
-    match(_projection_root_name_error(&lp.root_name, is_mut, env, ctx), .Some(e) => return(Option(_ProjRootError).Some(e)), .None => ());
+    // A shared-receiver lend (`shared_loan`, ZIG_STYLE_ALLOCATORS.A4-lend)
+    // roots the `&mut` result at a `&` parameter, as its loan does.
+    match(_projection_root_name_error(&lp.root_name, is_mut && !info.shared_loan, env, ctx), .Some(e) => return(Option(_ProjRootError).Some(e)), .None => ());
   });
   if(info.places.len() == usize(0), {
     // A reference that borrows no place of this frame and whose type spells
@@ -485,7 +487,20 @@ _projection_call_root_error :: (fn(call : &AstExpr, is_mut : bool, env : &Enviro
     }, if(!inner_mut || roots(i).is_mut, {
       match(_projection_root_error(&root_arg, is_mut, env, ctx), .Some(e) => return(Option(_ProjRootError).Some(e)), .None => ());
       checked = (checked + usize(1));
-    }));
+    }, if(
+      !roots(i).by_value && match(
+        expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ast_expr_strip_borrow_marker(&root_arg))),
+        .Some(cri) => type_holds_unsafe_cell(&t_slot_pointee(&cri.ty()), false),
+        .None => false
+      ),
+      {
+        // A `&` argument whose type holds an `UnsafeCell` lends the inner
+        // `&mut` result (ZIG_STYLE_ALLOCATORS.A4-lend): it is rooted where a
+        // `&` root is, at one of this projection's borrow parameters.
+        match(_projection_root_error(&root_arg, false, env, ctx), .Some(e) => return(Option(_ProjRootError).Some(e)), .None => ());
+        checked = (checked + usize(1));
+      }
+    )));
     i = (i + usize(1));
   });
   cond(
