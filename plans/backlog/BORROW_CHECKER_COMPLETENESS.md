@@ -1,6 +1,6 @@
 # The borrow checker's completeness: one enforcement point, five gates, Rust parity
 
-**Status: ACTIVE: O-1 … O-5 and P3 landed, O-6's audit half: G-E runs in CI at 0 (2026-11-09; VERDICTS-30, VERDICTS-31; §11), and P4-0 landed (2026-12-18; VERDICTS-59 decision 11): a bound capture-list closure's captures are ordinary loans with a last-use range, the capture-freeze side table is deleted; P4-1 and the rest of P4 follow.** The design of references and origins is
+**Status: ACTIVE: O-1 … O-5 and P3 landed, O-6's audit half: G-E runs in CI at 0 (2026-11-09; VERDICTS-30, VERDICTS-31; §11), and P4-0 landed (2026-12-18; VERDICTS-59 decision 11): a bound capture-list closure's captures are ordinary loans with a last-use range, the capture-freeze side table is deleted; P4-1 landed (2026-12-20; VERDICTS-93 §4.2–4.3): a closure fills a by-value `Impl(FnOnce(...))`, `Impl(Fn(...))` or generic `F` slot and E0909 stays only where the slot carries `Escapable` or `Send`; the rest of P4 follows.** The design of references and origins is
 `plans/backlog/REFERENCES_AND_ORIGINS.md` (O1–O10). This file states how the compiler enforces it in ONE place, what
 "complete, without holes" means, the gates that prove it, and the items that bring origins to Rust's expressiveness.
 Nothing here changes what the design accepts; it changes where the compiler decides.
@@ -484,3 +484,26 @@ Filed 2026-11-07 from VERDICTS-30/31; each names its repro under `issues/repros/
   positive controls run under ASan by G-B and seven must-stay-rejected shapes), `closure-mut-capture-last-use`
   (`tests/origins/corpus.tsv` `today` = accept; its `parity` row in `tests/origins/rust/DIVERGENCES.tsv` is
   deleted), `tests/closure-capture-list.test.yo`. Issue C14 moved to `issues/fixed/`.
+
+
+- 2026-12-20 (v0.2.91 lane `v91-closures`, VERDICTS-93 §4.2–4.3): P4-1 landed. A closure holding capture-list borrows fills a
+  by-value callable or type-variable slot (`Impl(FnOnce(...))`, `Impl(Fn(...))`, `generic(F : Type)`) that carries no
+  `Escapable` or `Send` bound: `consume_argument_for_parameter` skips its blanket second-class move rejection for it
+  (`_slot_closure_loan_bound_name` names the bound for the message), and the two call sites pass the declared slot. A
+  generic type constructor stores such a value in a field declared over a type variable (`IterMap(Self, B, F)`) but not
+  one whose declared field is a closure's bound `Impl` identity (`type_mentions_impl_fn_or_future`). A closure result is
+  judged by the return rule (`reject_second_class_return` returns Ok for `type_holds_closure_loans`, `return_check`
+  enters on it): E0912 for a local root, E0923 for a spelled result outside its origins; a returned closure over a `&T`
+  parameter is judged at the caller's call (`note_second_class_binding` re-roots a callee-scoped record by
+  `origin_of(rhs)`, and R-CALL recurses into by-value closure-loan arguments). `origin_of`'s R-CALL keeps a closure-loan
+  result's capture-record places (`capture_borrow_origin` in the caller's scope), and a by-value capture of a value whose
+  type holds closure loans records its borrow record in the wrapper's capture record (`anonymous-function.yo`, listed and
+  implicit). Holder-root lookup at an atom (`_holder_roots_into` / `_holder_roots_named_into` /
+  `local_borrow_joins_clear`) compares the binding's declaration identity, not name and module, so a caller local named
+  like a callee parameter cannot steal its origin (S1 issue fixed). A `&T` parameter of a function whose result is a
+  non-future `Impl(...)` is pointer-passed (`_result_may_point_into_params`), so a returned closure's copy of it holds the
+  caller's pointer, not the address of the callee's by-value copy (S1 stack-use-after-return, fixed); it needs the
+  specialized re-bind of a pointer-passed `&Impl(Fn(...))` parameter to stay a pointer (an S1 on develop, fixed on its own
+  branch `fix/closure-param-loan-result` and merged here). Rows: `tests/origins/unsound/p4-1-*` (six positive
+  controls under ASan and eight rejections: E0911 ×2, E0912 ×2, E0910, E0909 ×3), `tests/closure-capture-list.test.yo`
+  and `tests/ref-field-borrow.test.yo` flipped where the rule changed.

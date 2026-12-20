@@ -31,4 +31,4 @@ which `elide_callee_origin_names` does not elide (its scope is the callee's para
 
 ## Status
 
-Open. The corpus row `impl-origin-name-collides-with-local` records `today = -|the projection borrows no argument`.
+Open. The corpus row `impl-origin-name-collides-with-local` records `today = E0951|the projection borrows no argument` (the projection-borrows-no-argument error is E0951 since 2026-12-19).
