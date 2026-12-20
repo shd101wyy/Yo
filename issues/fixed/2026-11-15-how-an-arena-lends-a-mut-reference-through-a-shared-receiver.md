@@ -2,7 +2,8 @@
 
 **Kind:** design question — an open decision, not a defect.
 
-**Status:** OPEN — raised 2026-11-15 while checking
+**Status:** DECIDED 2026-12-18, option 2 (`ZIG_STYLE_ALLOCATORS.A4-lend` in `plans/DECISIONS.tsv`; the N2 study for
+v0.2.91, piece L), built 2026-12-20. See "Resolution" at the end. Raised 2026-11-15 while checking
 [`plans/backlog/ZIG_STYLE_ALLOCATORS.md`](../../plans/backlog/ZIG_STYLE_ALLOCATORS.md)
 §4 (the real arena, phase A4) against the checker as built. Measured with
 `yo 0.2.77` and with a build of `origin/develop` merged into `fix/sig-1`
@@ -69,3 +70,22 @@ question, as a stated prerequisite of A4. Until it lands, reject the
 signature at its definition, with a message that names the receiver's mode,
 in place of the call-site error. If A4 is wanted before N2d, option 1 is a
 sound first version: it already checks.
+
+## Resolution (2026-12-20)
+
+Option 2, built as L of the v0.2.91 N2 work, on U0's `UnsafeCell`:
+
+- A `&mut(T, p)` result may name a `&` parameter `p` whose type holds an `UnsafeCell` in its own storage
+  (`type_holds_unsafe_cell`). At a call, the argument lent to `p` is a root of the result
+  (`_bind_projection_result`, `src/evaluator/exprs/initialization-assignment.yo`); the binding writes through
+  itself, and the loan it keeps on the argument stays shared (`LocalBorrowInfo.shared_loan`): two results and a
+  read of the arena coexist, and a `&mut` lend (`reset`), a move or a drop of the arena while one is live is E0911.
+  The referent's uniqueness is the unsafe callee's promise, as for Rust's `bumpalo`.
+- A projection that forwards such a call (`fn(a : &Arena, …) -> &mut(T, a)`) is rooted at its `&` parameter by the
+  same rule (`_projection_call_root_error`, `src/evaluator/builtins/ptr-fns.yo`).
+- A `&mut(T, p)` result naming a `&` parameter whose type holds no `UnsafeCell` (and is not an open type variable)
+  is E0951 at the definition; the call-site error this document records ("the projection borrows no argument")
+  is E0951 too, for a call whose result origin names no argument it can borrow.
+
+Tests: `tests/unsafe-cell.test.yo` (the A4-lend rows), the cli-case
+`tests/cli-cases/a-projection-borrowing-no-argument-is-e0951/`.
