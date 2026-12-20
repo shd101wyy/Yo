@@ -5,6 +5,7 @@
 { assert } :: import("std/assert");
 { BigNat } :: import("std/big-nat");
 { HashSet } :: import("std/collections/hash-set");
+{ Formatter } :: import("std/fmt");
 
 _n :: (fn(v : u64) -> BigNat)(BigNat.from(v));
 
@@ -297,4 +298,36 @@ test("BigNat gcd: the edges and common factors", {
   p := _n(u64(1000000007));
   q := _n(u64(998244353));
   assert(p.gcd(&q) == BigNat.one(), "two primes");
+});
+test("BigNat to_str_radix: 2, 8, 10, 16 and 36", {
+  p := _pow2(u32(100));
+  assert(p.to_str_radix(u32(10)) == `1267650600228229401496703205376`, "2^100 in decimal");
+  assert(p.to_str_radix(u32(16)) == `10000000000000000000000000`, "2^100 in hex");
+  assert(p.to_str_radix(u32(8)) == `2000000000000000000000000000000000`, "2^100 in octal");
+  assert(_pow2(u32(40)).add(&_n(u64(5))).to_str_radix(u32(2)) == `10000000000000000000000000000000000000101`, "2^40 + 5 in binary");
+  assert(_pow2(u32(64)).to_str_radix(u32(36)) == `3w5e11264sgsg`, "2^64 in base 36");
+  assert(BigNat.zero().to_str_radix(u32(10)) == `0`, "zero is 0");
+  assert(BigNat.zero().to_str_radix(u32(2)) == `0`, "zero is 0 in binary");
+  assert(_n(u64(1000000000)).to_str_radix(u32(10)) == `1000000000`, "a chunk boundary: 10^9");
+  assert(_n(u64(10000000000000000000)).to_str_radix(u32(10)) == `10000000000000000000`, "zeros inside a chunk: 10^19");
+});
+test("BigNat Display: the plain digits and a spec", {
+  p := _pow2(u32(64));
+  assert(`${p}` == `18446744073709551616`, "decimal");
+  assert(p.to_string() == `18446744073709551616`, "to_string");
+  assert(`${p:x}` == `10000000000000000`, "x");
+  assert(`${p:#X}` == `0x10000000000000000`, "#X: upper-case digits, the integers' 0x prefix");
+  assert(`${_n(u64(255)):X}` == `FF`, "X writes upper-case letters");
+  assert(`${_n(u64(5)):#b}` == `0b101`, "#b");
+  assert(`${_n(u64(8)):#o}` == `0o10`, "#o");
+  assert(`${p:+}` == `+18446744073709551616`, "+");
+  assert(`${p:>30}` == `          18446744073709551616`, "width");
+  assert(`${p:030}` == `000000000018446744073709551616`, "zero fill");
+  assert(`${BigNat.zero()}` == `0`, "zero");
+  assert(`[${_n(u64(42)):<5}]` == `[42   ]`, "left-aligned");
+});
+test("BigNat Debug: the decimal digits", {
+  mut(f) := Formatter.new();
+  f.write_debug(&_pow2(u32(70)));
+  assert(f.finish() == `1180591620717411303424`, "2^70");
 });
