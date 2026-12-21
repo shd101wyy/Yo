@@ -1,6 +1,6 @@
 # Formal Verification — Dafny-style compile-time verification for Yo
 
-> **Amended 2026-12-19 (maintainer; [`PROOF_KERNEL.md`](PROOF_KERNEL.md)):** D2, "Z3 only", is reversed: proofs will be checked by a kernel for Lean 4's type theory written in Yo, and Z3 leaves the product at K0 and stays CI's oracle until K6. D6 stands for what a clause means (exact width, wrapping); D7's `rlimit` budgets lapse with the solver. The walk, the clauses and the fixtures described here stay.
+> **Amended 2026-12-19 (maintainer; [`PROOF_KERNEL.md`](PROOF_KERNEL.md)):** D2, "Z3 only", is reversed: proofs will be checked by a kernel for Lean 4's type theory written in Yo, and Z3 leaves the product at K0 with `yo verify`, and stays CI's oracle, as tests only, until K4 (amended 2026-12-21, PROOF_KERNEL K-D2 and K-D7). D6 stands for what a clause means (exact width, wrapping); D7's `rlimit` budgets lapse with the solver. The walk, the clauses and the fixtures described here stay.
 
 > **Amended 2026-12-19 (maintainer; [`VERDICTS-123`](../verdicts/VERDICTS-123-loop-clauses-in-the-head.md)):** a loop's clauses move from the body into the loop's head, `while(c, invariant(…), decreases(…), body)` and `for(src, invariant(…), x => body)`. Where this document says "a leading `invariant(...)`" or "the first statement of the body", read the head form once that change lands (v0.2.91). What is proved about a loop does not change.
 

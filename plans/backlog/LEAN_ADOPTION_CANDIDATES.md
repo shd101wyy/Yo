@@ -2,6 +2,8 @@
 
 > **Amended 2026-12-19 (maintainer; [`PROOF_KERNEL.md`](PROOF_KERNEL.md)):** "the road Yo declines" (§4's row on in-kernel decision procedures) is now the road taken: a kernel for Lean 4's theory written in Yo, with Mathlib checked from Lean's export. P3 stands: compile-time evaluation is not counted as proof.
 
+> **Amended 2026-12-21 (issue #2597, finding 7):** four more statements below predate PROOF_KERNEL and are not this tree's position: filter 1 ("no second solver — decision D2, 'Z3 only'") and filter 2 ("Either Z3 discharges the VC or the author edits the annotations"), since Z3 leaves the product at K0 and the tree at K4; P2 ("Yo has no kernel"), since K2 writes one; and the rejected rows on CIC and proof terms and on importing Lean's theorems, which K-D1 and PROOF_KERNEL §8 question 3 reopen. The rejected row on trust tiers such as `native_decide` stands (PROOF_KERNEL §8 question 2).
+
 > **Trued 2026-11-07 (plans audit after VBD):** Status: BACKLOG research (2026-10-14); nothing adopted. Corrected 2026-11-07: LE2 needs named assumptions in production VCs before unsat cores carry provenance (THEOREM_PROVING_DIRECTION.md §1), which also re-ranks LE1 with T1/T4.
 
 **Status: BACKLOG — research, written 2026-10-14 at the maintainer's

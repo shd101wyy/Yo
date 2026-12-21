@@ -154,8 +154,8 @@ reproducer, the `cond`-block twin and the early-return twin, and it passes the n
   `v0291/sc-drop-census-sites` states each clause as a `cond`, as K1 did.
 - One hit that is not a contract: `try_to_call_function_with_arguments` (`src/evaluator/calls/helper.yo`).
   It is a different bug, filed as
-  issues/2026-12-21-an-early-return-in-a-match-arm-that-keeps-a-value-a-sibling-arm-moves-drops-it-twice.md.
-  This fix does not cover it.
+  issues/fixed/2026-12-21-an-early-return-in-a-match-arm-that-keeps-a-value-a-sibling-arm-moves-drops-it-twice.md.
+  Fixed by `v0291/fix-arm-early-return-drop`.
 
 ## Workaround in K1
 

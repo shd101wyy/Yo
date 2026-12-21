@@ -94,6 +94,20 @@ getters_lend_first_is_a :: (fn(values : &ArrayList(&(str, static))) -> bool)({
   v := match(values.get(usize(0)), .Some(s) => s.*, .None => "none");
   v == "a"
 });
+// A projection call's result passed straight into a reference payload at
+// `T := &U` is the `&&U` the callee returns, not the `&U` its place reads
+// (issues/fixed/2026-12-21-a-projection-call-at-a-reference-type-argument-collapses-into-a-reference-payload.md):
+// `ArrayListIter.next`'s `.Some(self._list.index(at))` over a list of
+// references is this shape (`tests/string/collect-views.test.yo` walks one).
+test("a projection call fills a reference payload at T := &str", {
+  s := String.from("hi");
+  mut(xs) := ArrayList(&str).new();
+  xs.push(s.as_str());
+  o := Option(& &str).Some(xs.index(usize(0)));
+  assert(match(o, .Some(r) => (r.*.len() == usize(2)), .None => false), "the payload is the &&str index returns");
+  mut(it) := xs.iter();
+  assert(match(it.next(), .Some(r) => (r.*.len() == usize(2)), .None => false), "ArrayListIter.next yields the &&str");
+});
 test("ArrayList(&str).get lends a `&&str`", {
   mut(words) := ArrayList(&(str, static)).new();
   words.push("a");
