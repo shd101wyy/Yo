@@ -1208,7 +1208,8 @@ find_associated_const_usize :: (
 });
 /// Decimal `IntLit` text -> `usize`. Local rather than imported: this module is
 /// below `evaluator/utils.yo` in the import order, and an associated constant
-/// used as a length is always a plain non-negative decimal literal.
+/// used as a length is always a plain non-negative decimal literal. `.None`
+/// for a text above `usize.MAX`.
 _parse_usize_literal :: (fn(raw : &String) -> Option(usize))({
   if(raw.len() == usize(0), {
     return(Option(usize).None);
@@ -1220,7 +1221,21 @@ _parse_usize_literal :: (fn(raw : &String) -> Option(usize))({
     if((c < u8(48)) || (c > u8(57)), {
       return(Option(usize).None);
     });
-    acc = (acc.wrapping_mul(usize(10)) + usize(c - u8(48)));
+    // A text wider than `usize` (a `comptime_int` has no width since
+    // VERDICTS-126) is no length; it used to wrap.
+    acc = match(
+      acc.checked_mul(usize(10)),
+      .Some(m) => match(
+        m.checked_add(usize(c - u8(48))),
+        .Some(v) => v,
+        .None => {
+          return(Option(usize).None);
+        }
+      ),
+      .None => {
+        return(Option(usize).None);
+      }
+    );
     i = (i + usize(1));
   });
   Option(usize).Some(acc)
