@@ -12886,9 +12886,10 @@ _origin_field_into :: (fn(node : &AstExpr, fi : &ExprInfo, env : &Environment, c
 /// registered entries) and the joins live at the read, each in its own
 /// entry's mode. A referent rooted at a parameter is the caller's storage
 /// and holds nothing of this function's; a referent with no entries is
-/// kept itself. A reference parameter with no referents refers to the
-/// caller's storage too. `false`: `r`'s referents are unknown (a local
-/// with no entries), and the caller reads `r` as before.
+/// kept itself. `false`: `r` has no known referents (a reference parameter,
+/// whose referent is the caller's, or a local with no entries), and the
+/// caller reads `r` as before: its own place, which a parameter's slot
+/// names for the store checks (`bind` gives such a binding no freeze).
 _deref_read_held_into :: (
   fn(
     r : &AstExpr,
@@ -12909,7 +12910,7 @@ _deref_read_held_into :: (
     }
   );
   if(referents.len() == usize(0), {
-    return(match(get_variables_from_env(env, ast_expr_token(r).*.value.*.clone()).last().cloned(), .Some(rv) => rv.*.is_parameter(), .None => false));
+    return(false);
   });
   (ri : usize) = usize(0);
   while(ri < referents.len(), ri = (ri + usize(1)), {
@@ -14079,7 +14080,23 @@ bind :: (fn(binding : &AstExpr, rhs : &AstExpr, var_name : &String, name_tok : &
   );
   // O-4: a holder whose drop uses its roots keeps them to its scope end.
   holder_drops := ((roots.len() > usize(0)) && match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(rhs)), .Some(ri0) => type_reaches_user_drop(&ri0.ty(), &ctx.std_path), .None => false));
-  range := local_borrow_range_of(binding, var_name.clone(), name_tok, to_scope_end : holder_drops);
+  // A read through a reference parameter `a.*` (N1e-1's deref-site atom)
+  // copies what the parameter's referent holds: the caller's storage, which
+  // no write in this body frees, so it freezes nothing here (the swap `t :=
+  // a.*; a.* = b.*; b.* = t` re-points `a`'s referent while `t` lives). Its
+  // root is the parameter, whose slot names the store checks of a later
+  // `b.* = t` read (E0923), so it is registered with the statement's own
+  // range, as an unarmed binding's.
+  rhs_s := ast_expr_strip_borrow_marker(rhs);
+  rp_name := ast_expr_token(&rhs_s).*.value.*.clone();
+  (reads_param : bool) = (ast_expr_is_atom(&rhs_s) && is_reference_deref_site(ast_expr_token(&rhs_s)) && (roots.len() > usize(0)) && match(get_variables_from_env(env, rp_name.clone()).last().cloned(), .Some(pv) => pv.*.is_parameter(), .None => false));
+  (rpi : usize) = usize(0);
+  while(reads_param && (rpi < roots.len()), rpi = (rpi + usize(1)), {
+    if(roots(rpi).place.root_name != rp_name, {
+      reads_param = false;
+    });
+  });
+  range := if(reads_param, LocalBorrowRange(last_use : Rc.clone(name_tok.*), end : _last_token_of(binding, name_tok), has_repoint : false), local_borrow_range_of(binding, var_name.clone(), name_tok, to_scope_end : holder_drops));
   (ri : usize) = usize(0);
   while(ri < roots.len(), {
     // No access check HERE: the lend itself was checked where it was made
