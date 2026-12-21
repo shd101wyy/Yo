@@ -58,10 +58,11 @@ Lane `v91-fix-k1-origins`, branch `v0291/fix-handle-origin` (`src/evaluator/util
    - a place chain rooted at a local (`n.link`, `a.link` with `a := &n`, `n.inner.link`) is walked from the binding's type, a constructor parameter resolved to the instance's argument at each field step (`_pos_type_path_names`, factored out of `_pos_place_names`);
    - any other receiver (a call's result, an index, a `match` payload binding) is read at its own type through its references, by-value slots and a resolved type parameter (`instance_field_origin_names`);
    - a name that is an elided argument's position-name names no place: the value holds what the receiver holds (`_field_read_receiver_held_into`); a name bound to nothing here is an enclosing generic's origin parameter, the caller's storage.
+3. R-READ reads a reference binding's `r.*` (N1e-1 rewrites it to the atom `r` at a deref site) as what `r`'s referents hold (`_deref_read_held_into`): each referent's entries and the joins live at the read, a referent rooted at a parameter holding nothing of this function's (the caller's storage), a referent with no entries kept itself. It used to read `r`'s referent itself: `t := a.*` of `a : &mut &(i32, r)` held `a`, so the swap `a.* = b.*` was a false E0911 once step 1 armed the binding (`tests/ref-of-ref.test.yo`, `tests/origins/reference-read-rule.test.yo`), and `t := h.*` through `h := &mut p` held `p`, not the `xs` that `p` points into.
 
 The hypothesis above, grounding the read at the handle's roots, is what the elided case does; a spelled origin names the place directly.
 
 ## Test
 
-- `tests/origins/unsound/`: `h1-field-read-elided-holder`, `h1-field-read-spelled-origin`, `h1-field-read-through-handle`, `h1-field-read-through-deref` (E0911, each a heap-use-after-free under ASan before the fix) and their `-pos` controls; `k1-cycle-reset-live` (the cell form, back from `issues/repros/`); `h1-param-receiver-caller-names-pos` (`Path.new`, the specialized-body shape).
+- `tests/origins/unsound/`: `h1-field-read-elided-holder`, `h1-field-read-spelled-origin`, `h1-field-read-through-handle`, `h1-field-read-through-deref`, `h1-deref-read-of-reference` (E0911, each a heap-use-after-free under ASan before the fix) and their `-pos` controls; `k1-cycle-reset-live` (the cell form, back from `issues/repros/`); `h1-param-receiver-caller-names-pos` (`Path.new`, the specialized-body shape).
 - `tests/borrow-spelling.test.yo`: three `comptime_expect_error` rows (elided, spelled, through a handle) and a positive test.

@@ -12467,6 +12467,14 @@ _origin_of_into :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, out
   // lend binding's, a holder's, a copy's), or, unread, the place its own
   // reference slot lends (a parameter passed bare).
   if(ast_expr_is_atom(&stripped), {
+    // R-DEREF of a reference binding read through `r.*` (N1e-1 rewrites it
+    // to the atom `r` at a deref site): the value is what `r` refers to, so
+    // it holds what those places hold, never `r`'s referent itself — `t :=
+    // a.*` of `a : &mut &(T, o)` copies the inner reference, which points
+    // where `*a`'s does, not into `*a`.
+    if(is_reference_deref_site(ast_expr_token(&stripped)) && _deref_read_held_into(&stripped, env, ctx, out), {
+      return(());
+    });
     // A by-value binding of a consuming `match` (C13): a part of the
     // scrutinee's value, holding what the scrutinee held, never its own place.
     match(
@@ -12863,6 +12871,55 @@ _origin_field_into :: (fn(node : &AstExpr, fi : &ExprInfo, env : &Environment, c
     ),
     Rc(.Atom(_, _)) => ()
   );
+});
+/// What the value read through the reference binding `r` (`r.*`, the atom
+/// `r` at a deref site) holds, when its referents are known: the entries of
+/// each place `r` refers to (its reference payload's held set, else its
+/// registered entries) and the joins live at the read, each in its own
+/// entry's mode. A referent rooted at a parameter is the caller's storage
+/// and holds nothing of this function's; a referent with no entries is
+/// kept itself. A reference parameter with no referents refers to the
+/// caller's storage too. `false`: `r`'s referents are unknown (a local
+/// with no entries), and the caller reads `r` as before.
+_deref_read_held_into :: (
+  fn(
+    r : &AstExpr,
+    env : &Environment,
+    ctx : &EvalContext,
+    out : &mut ArrayList(OriginRootPlace),
+    // `out` only grows.
+    ensures(out.len() >= old(out.len()))
+  ) -> bool
+)({
+  referents := match(
+    _ref_payload_held_of(r, env),
+    .Some(held) => held,
+    .None => {
+      entries := ArrayList(OriginRootPlace).new();
+      _holder_roots_into(r, env, ctx, &mut entries);
+      entries
+    }
+  );
+  if(referents.len() == usize(0), {
+    return(match(get_variables_from_env(env, ast_expr_token(r).*.value.*.clone()).last().cloned(), .Some(rv) => rv.*.is_parameter(), .None => false));
+  });
+  (ri : usize) = usize(0);
+  while(ri < referents.len(), ri = (ri + usize(1)), {
+    match(
+      referents.get(ri).cloned(),
+      .Some(rp) => {
+        before := out.len();
+        _holder_roots_named_into(rp.place.root_name.clone(), &rp.place.root_decl, out);
+        _holder_live_join_roots_into(&rp.place.root_name, &rp.place.root_decl, &ast_expr_token(r), out);
+        rp_param := match(get_variables_from_env(env, rp.place.root_name.clone()).last().cloned(), .Some(pv) => pv.*.is_parameter(), .None => false);
+        if((out.len() == before) && !rp_param, {
+          _origin_push(rp.clone(), out);
+        });
+      },
+      .None => ()
+    );
+  });
+  true
 });
 /// What the field read `node` (`recv.f`) holds when its receiver's names say
 /// nothing: what the receiver holds. A place chain (`n`, `a.*.inner`) holds
