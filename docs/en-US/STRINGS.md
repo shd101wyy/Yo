@@ -318,10 +318,10 @@ main :: (fn() -> unit)({
   s := String.from("  one , two  ");
   n := count_words(s.as_str()); // 2
   for(s.split(","), piece => {}); // each piece is a &str view of `s`
-  parts := s.split(",").collect(ArrayList(&str)); // views of `s`: parts(1) == " two  "
   owned := s.split_whitespace().map(w => w.to_owned()).collect(ArrayList(String));
   first := s.chars().next(); // the string is still `s`'s
   t := s.trim(); // a &str view, not a copy
+  parts := s.split(",").collect(ArrayList(&str)); // views of `s`: parts(1) == " two  "
   _ := (n, parts.len(), owned.len(), t == "one , two", first, "7f".len(), i64.from_str_radix("7f", u32(16)), s.len());
 });
 export(main);
