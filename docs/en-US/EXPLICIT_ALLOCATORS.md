@@ -1072,8 +1072,10 @@ export(main);
   frame that owns the arena is the return rule, E0912. A reference the value
   carries in (`arena.alloc(H(r : s.as_str()))`) is held by the result, so
   `s` is not written while the result lives, and a reborrow of a reference
-  stored in a holder (`last = .Some(&a.*)`) pins `a` (E0911). Nothing is
-  checked at run time.
+  stored in a holder (`last = .Some(&a.*)`) pins `a` (E0911). A reference
+  copied out of an arena value through a handle (`o := b.next`, a
+  `cell.get()`) borrows the arena too, after the handle's last use. Nothing
+  is checked at run time.
 - **No headers, no destructors.** `alloc` is a bump and a copy; nothing is
   counted. Values may point at one another, and `reset` and the drop free the
   chunks without walking them, cycles included.
@@ -1086,18 +1088,10 @@ export(main);
   time.
 - **One thread.** The arena is not `Sync`; use one arena per thread.
 - **Known gaps** (open issues):
-  - A reference copied out of an arena value through a reference
-    (`o := b.next`, a `cell.get()`) is not held once that reference's last use
-    has passed, so one kept across `reset` is read after free. Do not keep
-    such a copy across `reset`
-    (`issues/2026-12-21-a-reference-read-out-through-a-reference-handle-does-not-keep-its-origin-borrowed.md`).
   - Binding `t := arena.alloc(v)` in a function that takes the arena as
     `&Arena` is E0951; use the result inline or allocate in the frame that
     owns the arena
     (`issues/2026-12-21-binding-an-arena-alloc-through-a-reference-parameter-is-e0951.md`).
-  - A holder that spells the arena as its origin (`Option(&(Token, arena))`)
-    rejects a reference local (E0923); leave the origin unspelled
-    (`issues/2026-12-21-a-reference-local-stored-in-a-holder-declared-over-its-referent-is-e0923.md`).
 
 ## Debugging: the leak report
 

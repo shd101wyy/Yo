@@ -1,5 +1,6 @@
 pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
+{ String } :: import("std/string");
 /// Positive end-to-end coverage for the `pragma(Pragma.AllowUnsafe);`
 /// privilege gate (Phase C of plans/reference/MEMORY_SAFETY.md).
 ///
@@ -95,3 +96,55 @@ test("Phase F: manual Send impl on valid atomic object passes re-verification", 
 // via comptime_expect_error in the structural gates test file.
 // The struct-definition-time check (struct.ts) catches the common case
 // of a non-Send field at type creation time.
+// ============================================================================
+// The pragma does not turn the borrow check off: a reborrow through a
+// reference binding (`&a.*`, `&mut a.*`, `&a.*.s`) registers a borrow of
+// `a` as in safe code; only a `*` hop over a raw pointer is exempt
+// (issues/fixed/2026-12-21-in-an-allow-unsafe-file-a-reborrow-of-a-reference-binding-registers-no-borrow.md).
+// ============================================================================
+_PpPair :: struct(s : String, n : i64);
+comptime_expect_error(
+  _pp_reborrow_of_a_reference_binding_is_a_borrow :: (fn() -> unit)({
+    mut(x) := Option(String).Some(String.from("hello"));
+    a := &mut x;
+    r := &a.*;
+    match(
+      r,
+      .Some(s) => {
+        a.* = .None;
+        _n := s.len();
+      },
+      .None => ()
+    );
+  }),
+  "Cannot write `a` here"
+);
+comptime_expect_error(
+  _pp_mut_reborrow_of_a_reference_binding_is_a_borrow :: (fn() -> unit)({
+    mut(x) := String.from("hello");
+    a := &mut x;
+    r := &mut a.*;
+    a.push_str("!");
+    r.push_str("?");
+  }),
+  "`r` borrows `a` with `&mut` and is still live"
+);
+comptime_expect_error(
+  _pp_reborrow_of_a_field_through_a_reference_is_a_borrow :: (fn() -> unit)({
+    mut(x) := _PpPair(s : String.from("hello"), n : i64(1));
+    a := &mut x;
+    r := &a.*.s;
+    a.s.push_str("!");
+    _n := r.len();
+  }),
+  "Cannot write `a.s` here: `r` borrows `a.s`"
+);
+test("AllowUnsafe: a reborrow through a reference binding is free after its last use", {
+  mut(x) := Option(String).Some(String.from("hello"));
+  a := &mut x;
+  r := &a.*;
+  n := match(r, .Some(s) => s.len(), .None => usize(0));
+  a.* = .None;
+  assert(n == usize(5), "read through the reborrow before the write");
+  assert(x.is_none(), "the write through `a` landed");
+});

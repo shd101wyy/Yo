@@ -49,5 +49,12 @@ freezes a place of the frame (`_is_frame_place`):
 
 ## Fix
 
-Open. The regression tests are the two corpus rows, deferred in
-`scripts/generators-corpus.sh` to this doc until they hold.
+**The `Box`-local half holds since #2588 (2026-12-21).** STD_RUST_ALIGNMENT P-3 made `split` a lazy iterator of
+`&str` views. The `for`'s hidden iterator is now an origin-carrying view of `src.*`, and its borrow is tracked
+live across the `yield`, so G6 reports E0942. The row's program yields `w.to_owned()`: a `&str` view has no
+`to_string` unless `Display` is in scope, and the row tests G6, not that. The row is no longer deferred:
+`tests/generators/corpus.tsv` records `E0942` today. Root cause 1 above (an untracked hidden iterator) is gone for
+`split`. It still applies to an iterator that carries no origin, which no corpus row exercises.
+
+**The `&mut`-capture half is open.** Its regression test is `gen-walk-mut-capture-twice`, deferred in
+`scripts/generators-corpus.sh` to this doc until it holds.
