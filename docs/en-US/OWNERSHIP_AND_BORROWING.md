@@ -528,6 +528,10 @@ then. A few more rules decide liveness:
 
 - A loop that uses a reference keeps it live for the whole loop, because the
   next iteration uses it again.
+- A value the loop body takes from a holder before it stores into that holder
+  (`n := last;` at the top, `last = .Some(s.as_str())` at the bottom) holds,
+  from the second iteration on, what the store put there: writing `s` while
+  `n` is live is E0911.
 - A reference made from another reference keeps its source live as long as
   itself.
 - A value that holds a reference (a struct, a tuple, an `Option`, a closure)
