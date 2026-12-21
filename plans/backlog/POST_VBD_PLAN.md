@@ -156,7 +156,7 @@ battery takes the next lane-F item.
     plus COMPTIME_METAPROGRAMMING_AUDIT's C5 (bigint `comptime_int`) and C6
     (`source_location`).
   - Move `REFERENCES_AND_ORIGINS.md` to `reference/` once G3 has landed.
-  - Brace groups ([`BRACE_BLOCKS.md`](BRACE_BLOCKS.md)) return here
+  - Brace groups ([`BRACE_BLOCKS.md`](../reference/BRACE_BLOCKS.md)) return here
     (Generation A v0.2.81, Generation B v0.2.82, ahead of K7) only if both
     in-campaign attempts missed (the schedule's §5f decision 38).
 - **Lane B:**
@@ -325,7 +325,7 @@ features.
 (DOV is [`DEFAULT_ON_VERIFICATION`](DEFAULT_ON_VERIFICATION.md), dropped as a
 release-two item on 2026-12-01: verification reaches new projects through its
 S6a. ZSA is [`ZIG_STYLE_ALLOCATORS`](ZIG_STYLE_ALLOCATORS.md), AKC
-[`AGENT_KNOWLEDGE_CONSOLIDATION`](AGENT_KNOWLEDGE_CONSOLIDATION.md), P-n and
+[`AGENT_KNOWLEDGE_CONSOLIDATION`](../reference/AGENT_KNOWLEDGE_CONSOLIDATION.md), P-n and
 S-n [`STD_RUST_ALIGNMENT`](STD_RUST_ALIGNMENT.md)'s PRs, and G-n and C-n the
 PRs of [`GENERATORS`](GENERATORS.md) §10 and [`COROUTINES`](COROUTINES.md) §10.)
 
