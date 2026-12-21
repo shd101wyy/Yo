@@ -1393,7 +1393,7 @@ parse_raw_int :: (fn(raw : &String) -> Option(i64))({
 COMPTIME_INT_MAX_BITS :: usize(65536);
 /// The radix of an integer literal token (`0x`, `0o`, `0b` or decimal) and
 /// the offset of its first digit.
-_int_literal_radix :: (fn(raw : &String) -> Tuple(u32, usize))(
+_int_literal_radix :: (fn(raw : &String, ensures(r.0 == u32(10) == (r.1 == usize(0)))) -> (r : Tuple(u32, usize)))(
   cond(
     (raw.starts_with(`0x`) || raw.starts_with(`0X`)) => (u32(16), usize(2)),
     (raw.starts_with(`0o`) || raw.starts_with(`0O`)) => (u32(8), usize(2)),
@@ -1407,7 +1407,7 @@ _int_literal_radix :: (fn(raw : &String) -> Tuple(u32, usize))(
 /// hex, 21,847 octal or 65,537 binary. A literal under the count may still
 /// be over the limit; the fold's post-check catches it after the parse. This
 /// test only spares the parse of a literal that is certainly too large.
-int_literal_certainly_too_large :: (fn(raw : &String) -> bool)({
+int_literal_certainly_too_large :: (fn(raw : &String, ensures(!r || (raw.len() >= usize(16385)))) -> (r : bool))({
   rp := _int_literal_radix(raw);
   radix := rp.0;
   limit := cond(
@@ -1434,7 +1434,7 @@ int_literal_certainly_too_large :: (fn(raw : &String) -> bool)({
 /// The magnitude of the integer literal token `raw` (decimal or
 /// `0x`/`0o`/`0b`, `_` separators, no sign) at any size. `.None` when the
 /// text is no integer literal.
-int_literal_magnitude :: (fn(raw : &String) -> Option(BigNat))({
+int_literal_magnitude :: (fn(raw : &String, ensures(r.is_none() || (raw.len() > usize(0)))) -> (r : Option(BigNat)))({
   rp := _int_literal_radix(raw);
   digits := raw.substring(rp.1, raw.len()).replace(`_`, "");
   BigNat.from_str_radix(digits.as_str(), rp.0).ok()
@@ -1447,7 +1447,12 @@ ComptimeIntValue :: struct(negative : bool, mag : BigNat);
 /// VERDICTS-126): a leading `-` is the sign and only a true negative has one,
 /// and the rest is plain decimal digits. `.None` for any other text; a fold
 /// treats it as an unknown value.
-comptime_int_parts :: (fn(raw : &String) -> Option(ComptimeIntValue))({
+comptime_int_parts :: (
+  fn(
+    raw : &String,
+    ensures(match(&r, .None => true, .Some(v) => (!v.negative || raw.starts_with(`-`))))
+  ) -> (r : Option(ComptimeIntValue))
+)({
   negative := raw.starts_with(`-`);
   digits := cond(
     negative => raw.substring(usize(1), raw.len()),
@@ -1467,13 +1472,6 @@ comptime_int_parts :: (fn(raw : &String) -> Option(ComptimeIntValue))({
     .Err(_) => Option(ComptimeIntValue).None
   )
 });
-/// The magnitude as a `u64` when it has one, else `.None`.
-comptime_int_mag_u64 :: (fn(mag : &BigNat) -> Option(u64))(
-  cond(
-    (mag.bits() > usize(64)) => Option(u64).None,
-    true => u64.try_from(mag.clone()).ok()
-  )
-);
 /// The canonical `comptime_int` text of the true value with sign `negative`
 /// and magnitude `mag`: plain decimal digits, `-` only for a true negative,
 /// never `-0`.
@@ -1494,7 +1492,7 @@ comptime_int_text :: (
 /// shows it: in full up to 40 digits, else its sign, its first 12 digits,
 /// `…` and the digit count, so an E0952 or E1102 line stays one line
 /// (VERDICTS-126 A5).
-comptime_int_display :: (fn(text : &String) -> String)({
+comptime_int_display :: (fn(text : &String, ensures(r.len() <= text.len())) -> (r : String))({
   negative := text.starts_with(`-`);
   digits := cond(
     negative => text.substring(usize(1), text.len()),
@@ -1515,7 +1513,6 @@ export(
   int_literal_magnitude,
   ComptimeIntValue,
   comptime_int_parts,
-  comptime_int_mag_u64,
   comptime_int_text,
   comptime_int_display
 );

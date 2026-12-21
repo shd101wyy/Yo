@@ -31,7 +31,7 @@ pragma(Pragma.AllowUnsafe);
   is_comptime_float_type,
   is_comptime_int_type
 } :: import("../../types/guards.yo");
-{ format_error_message, with_code } :: import("../../error.yo");
+{ format_error_message, with_code, YoError } :: import("../../error.yo");
 { E_COMPTIME_DIVISION_BY_ZERO } :: import("../../diagnostics.yo");
 { type_to_string } :: import("../../types/string.yo");
 { get_integer_type_range, get_integer_type_bits, target_integer_type_range, get_target_pointer_size_bits } :: import("../../types/utils.yo");
@@ -43,7 +43,6 @@ pragma(Pragma.AllowUnsafe);
   COMPTIME_INT_MAX_BITS,
   ComptimeIntValue,
   comptime_int_parts,
-  comptime_int_mag_u64,
   comptime_int_text,
   comptime_int_display
 } :: import("../../utils.yo");
@@ -333,7 +332,9 @@ make_float_val :: (fn(v : f64, ty : &TypeValue) -> EvalValue)(
 // defined before `evaluate_yo_comptime_numeric_functions`, their only caller.
 // ---------------------------------------------------------------------------
 /// The E0952 refusal of the `comptime_int` operation `a_raw <symbol> b_raw`.
-_comptime_int_binary_too_large :: (fn(a_raw : &String, symbol : &String, b_raw : &String, tok : &Token) -> AnyError)({
+_comptime_int_binary_too_large :: (
+  fn(a_raw : &String, symbol : &String, b_raw : &String, tok : &Token, ensures(r.is(YoError))) -> (r : AnyError)
+)({
   desc := `${comptime_int_display(a_raw)} ${symbol.*} ${comptime_int_display(b_raw)}`;
   comptime_int_too_large_error(&desc, tok)
 });
@@ -382,7 +383,20 @@ _comptime_int_unary_fold :: (
 /// integers given as sign and magnitude, in infinite two's complement:
 /// a negative `x` is `~(|x| - 1)`, so each sign case is a natural operation
 /// on `|x| - 1` (VERDICTS-126 fact 9).
-_comptime_int_bitwise :: (fn(op_s : &String, a : &ComptimeIntValue, b : &ComptimeIntValue) -> ComptimeIntValue)({
+_comptime_int_bitwise :: (
+  fn(
+    op_s : &String,
+    a : &ComptimeIntValue,
+    b : &ComptimeIntValue,
+    ensures(
+      r.negative == cond(
+        (op_s.* == "bit_and") => (a.negative && b.negative),
+        (op_s.* == "bit_or") => (a.negative || b.negative),
+        true => (a.negative != b.negative)
+      )
+    )
+  ) -> (r : ComptimeIntValue)
+)({
   one := BigNat.one();
   cond(
     (!a.negative && !b.negative) => ComptimeIntValue(
@@ -529,10 +543,9 @@ _comptime_int_binary_fold :: (
   });
   // A shift count with no `u32` reading: past the size limit for `<<` on a
   // non-zero value, past every bit for `>>`.
-  count := match(
-    comptime_int_mag_u64(&b.mag),
-    .Some(c) => if(c <= u64(4294967295), Option(u32).Some(u32(c)), Option(u32).None),
-    .None => Option(u32).None
+  count := cond(
+    (b.mag.bits() > usize(32)) => Option(u32).None,
+    true => u32.try_from(b.mag.clone()).ok()
   );
   one := BigNat.one();
   (res_neg : bool) = false;

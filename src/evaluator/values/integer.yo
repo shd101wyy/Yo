@@ -36,7 +36,7 @@ import("std/fmt");
   is_f32_type
 } :: import("../../types/guards.yo");
 { AnyError } :: import("std/error");
-{ format_error_message, with_code } :: import("../../error.yo");
+{ format_error_message, with_code, YoError } :: import("../../error.yo");
 { E_COMPTIME_INT_TOO_LARGE } :: import("../../diagnostics.yo");
 {
   parse_raw_int,
@@ -81,20 +81,13 @@ check_literal_fits :: (fn(text : &String, ty : &TypeValue, tok : &Token) -> Resu
   );
   .Ok(())
 });
-/// The largest finite value of the float type `ty` as an integer:
-/// `(2^53 - 1) << 971` for `f64` and `comptime_float` (held as an `f64`),
-/// `(2^24 - 1) << 104` for `f32`. Built from `u64` pieces.
-_float_max_finite :: (fn(ty : &TypeValue) -> BigNat)(
-  cond(
-    is_f32_type(ty) => BigNat.from(u64(16777215)).shl(u32(104)),
-    true => BigNat.from(u64(9007199254740991)).shl(u32(971))
-  )
-);
 /// The E1102 message when the `comptime_int` text `raw` converted into the
 /// float type `ty` (`f32`, `f64`, `comptime_float`) is above the type's
 /// largest finite value in magnitude: an integer has no infinity
 /// (VERDICTS-126). An integer inside the range converts by round-to-nearest.
-_comptime_int_float_misfit :: (fn(raw : &String, ty : &TypeValue) -> Option(String))({
+_comptime_int_float_misfit :: (
+  fn(raw : &String, ty : &TypeValue, ensures(r.is_none() || (raw.len() >= usize(20)))) -> (r : Option(String))
+)({
   negative := raw.starts_with(`-`);
   digits := if(negative, raw.substring(usize(1), raw.len()), raw.clone());
   // A 64-bit magnitude is far inside every float's range.
@@ -104,7 +97,13 @@ _comptime_int_float_misfit :: (fn(raw : &String, ty : &TypeValue) -> Option(Stri
   match(
     comptime_int_parts(raw),
     .Some(v) => {
-      max := _float_max_finite(ty);
+      // The largest finite value of the type as an integer, built from `u64`
+      // pieces: `(2^53 - 1) << 971` for `f64` and `comptime_float` (held as
+      // an `f64`), `(2^24 - 1) << 104` for `f32`.
+      max := cond(
+        is_f32_type(ty) => BigNat.from(u64(16777215)).shl(u32(104)),
+        true => BigNat.from(u64(9007199254740991)).shl(u32(971))
+      );
       cond(
         (v.mag > max) => {
           max_text := cond(is_f32_type(ty) => String.from("3.4028234663852886e38"), true => String.from("1.7976931348623157e308"));
@@ -146,7 +145,7 @@ comptime_int_value_misfit :: (fn(raw : &String, ty : &TypeValue) -> Option(Strin
 /// The E0952 error of a compile-time integer `desc` (a literal or an
 /// operation, already shown through `comptime_int_display`) whose magnitude
 /// is `2^65536` or more (VERDICTS-126).
-comptime_int_too_large_error :: (fn(desc : &String, tok : &Token) -> AnyError)(
+comptime_int_too_large_error :: (fn(desc : &String, tok : &Token, ensures(r.is(YoError))) -> (r : AnyError))(
   dyn(
     Box.new(
       with_code(
@@ -163,7 +162,14 @@ comptime_int_too_large_error :: (fn(desc : &String, tok : &Token) -> AnyError)(
 /// `comptime_int` at any size, negated when `negative`: E0952 when its
 /// magnitude is `2^65536` or more (VERDICTS-126 A3: the count of significant
 /// digits spares the parse of a literal that is certainly too large).
-comptime_int_literal_text :: (fn(text : &String, negative : bool, tok : &Token) -> Result(String, AnyError))({
+comptime_int_literal_text :: (
+  fn(
+    text : &String,
+    negative : bool,
+    tok : &Token,
+    ensures(match(&r, .Err(_) => true, .Ok(t) => (!t.starts_with(`-`) || negative)))
+  ) -> (r : Result(String, AnyError))
+)({
   shown := cond(negative => `-${comptime_int_display(text)}`, true => comptime_int_display(text));
   desc := `the literal ${shown}`;
   if(int_literal_certainly_too_large(text), {
