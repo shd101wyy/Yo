@@ -195,9 +195,9 @@ _evaluate_contract_marker :: (
 /// `_is_verify_target`'s answer per module path spelling, for the current
 /// recording; `set_verify_target_paths` and `set_verify_package` reset it.
 (g_verify_target_memo : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
-/// Does this recording prove a test file's functions (D14)? `yo verify`
-/// proves what it is pointed at; `check`, `compile` and `build` run a
-/// `*.test.yo` file and prove only its `law`, `lemma` and `logic` forms.
+/// Does this recording register a test file's functions (D14)? The verifier's
+/// tests turn it on to prove what they load; `check`, `compile` and `build` run
+/// a `*.test.yo` file and register only its `law`, `lemma` and `logic` forms.
 (mut(g_verify_prove_test_files) : bool) = false;
 /// The lemmas, by func_id (SPEC_AND_PROOF.md §3.2): written by `evaluate_lemma`,
 /// read by `is_lemma_fn`, which both the evaluator's call rules and the
@@ -244,7 +244,7 @@ set_verify_package :: (fn(root : &String, excluded : &ArrayList(String)) -> unit
   g_verify_target_memo.with_mut(m => m.clear());
   ()
 });
-/// `yo verify` proves a test file's functions too (D14).
+/// The verifier's tests prove a test file's functions too (D14).
 set_verify_prove_test_files :: (fn(on : bool) -> unit)({
   g_verify_prove_test_files = on;
 });
@@ -2455,7 +2455,7 @@ evaluated_for_verify :: (
   .Ok(out)
 });
 /// Drain the registry (move the tasks out and reset it) for the verifier
-/// pass. `yo verify` drains once after evaluating the target set.
+/// pass, or for the `unchecked` count of a build (PROOF_KERNEL K0).
 take_verify_tasks :: (fn() -> ArrayList(VerifyTask))({
   out := g_verify_tasks.with_mut(xs => xs.split_off(usize(0)));
   out
@@ -3986,8 +3986,8 @@ specialized_base_of :: (fn(id : &String) -> Option(String))(
 /// → its report id (`fn@<module>:<row>`, the `VerifyTask.fn_id` spelling).
 /// Written for every `assumed()` definition in every module, so a caller's
 /// report can name the assumed contracts its proofs rest on even when the
-/// callee's module is not a verification target (std's, under `yo verify`
-/// of a user file).
+/// callee's module is not a verification target (std's, when a user file is
+/// verified).
 (g_assumed_fn_sites : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
 record_assumed_fn_site :: (fn(func_id : &String, site : &String) -> unit)({
   func_id_owned := func_id.clone();
@@ -5648,16 +5648,16 @@ wrap_function_body_with_contracts :: (
   (flatten_body : bool) = true;
   // V3 mode dispatch (plans/backlog/FORMAL_VERIFICATION.md §"The
   // assert-splice interaction"). Effects apply only when this module is a
-  // VERIFICATION TARGET (the `yo verify` file set): a non-target file — the
+  // VERIFICATION TARGET (the files the command checks): a non-target file — the
   // prelude, an imported dependency — keeps today's runtime behavior even
   // under a CLI override, so its un-verified contracts never lose their
   // asserts.
   //
   // Every mode splices the same asserts. Whether a proved `ensures` assert
-  // is left out of the emitted code is the build's decision
-  // (`yo compile --proved-checks erase`), made after the proofs by the strip
-  // pass (`verify_and_strip_tasks`) under one rule for every proving mode
-  // (plans/backlog/DEFAULT_ON_VERIFICATION.md D14).
+  // is left out of the emitted code is the build's decision, made after the
+  // proofs by the strip pass (`verify_and_strip_tasks`) under one rule for
+  // every proving mode (plans/backlog/DEFAULT_ON_VERIFICATION.md D14); no
+  // build proves after PROOF_KERNEL K0, so none is left out until S6b.
   if(_is_verify_target(&body_tok.*.module_path.*), {
     mode := resolve_verify_mode(&body_tok.*.module_path.*);
     if(mode == "verify+", {
