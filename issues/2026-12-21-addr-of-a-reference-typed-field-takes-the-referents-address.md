@@ -4,6 +4,8 @@
 
 **Found:** 2026-12-21, by lane `v91-k1`. `UnsafeCell(&i32).get()` (the prelude's `addr_of(self._value)`) is this shape, and K1's rows over a bare reference payload in `tests/unsafe-cell.test.yo` would not compile. The user-newtype form below needs no cell. It is reachable on develop since R0 (#2579): a raw pointer carries no origin, so `*&i32` is no longer walled. v0.2.90 stops it at E0909 instead.
 
+Also met on 2026-12-22 by lane `v91-fix-k1-origins` (H2), once a `&mut` under an `UnsafeCell` is no longer E0909: `UnsafeCell(&mut i32).get()` and `.get_mut()` (`&mut self._value`) fail their C the same way (`returning 'int *' from a function with result type 'int32_t **'`). `tests/unsafe-cell.test.yo`'s cell-over-`&mut` row wraps the `&mut` in a struct instead.
+
 ## Reproducer
 
 `issues/repros/2026-12-21-addr-of-a-reference-typed-field.yo`:

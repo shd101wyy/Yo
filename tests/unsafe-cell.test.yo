@@ -286,11 +286,17 @@ test("a cell reached through a shared reference is the caller's cell", {
 // holder's last use for a local cell, to the body's end when the cell is a
 // parameter's referent (the caller's storage)
 // (issues/fixed/2026-12-20-a-mut-reborrow-stored-through-another-mut-parameter-leaves-the-original-usable.md).
+// The `&mut` sits in a struct: `get()` over a bare reference payload emits
+// the referent's address
+// (issues/2026-12-21-addr-of-a-reference-typed-field-takes-the-referents-address.md),
+// and `into_inner()` at `T := &mut i32` is E0901
+// (issues/2026-12-22-a-by-value-match-binding-returned-at-a-mut-reference-type-is-e0901.md).
+_UcMutBox :: struct(r : &mut i32);
 test("a cell over a `&mut` holds an exclusive borrow", {
   mut(x) := i32(1);
-  c := UnsafeCell(&mut i32).new(&mut x);
-  r := unsafe(c.get().*);
-  r.* = i32(2);
+  c := UnsafeCell(_UcMutBox).new(_UcMutBox(r : &mut x));
+  p := c.get();
+  unsafe(p.*.r.* = i32(2));
   assert(x == i32(2), "the write through the cell's `&mut` landed in x");
 });
 UcSlot :: (fn(comptime(T) : Type) -> comptime(Type))(newtype(_value : UnsafeCell(T)));
