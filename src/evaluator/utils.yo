@@ -153,7 +153,7 @@ pragma(Pragma.AllowUnsafe);
 :: import("../utils.yo");
 { eprintln } :: import("std/fmt");
 { EvalValue, EvalValueNode, is_unknown_val, is_type_value, is_var_ref, is_func_val, lookup_type_ctor_value, lookup_enum_cfid } :: import("../value.yo");
-{ is_origin_kind, fn_trait_base_serves, TypeValue, TypeValueNode, t_refine_inner, SharedList, no_flags, no_types, fn_param_mut_ref_flags, fn_param_by_value_flags, fn_param_slots, fn_result_is_ref, fn_result_is_mut_ref, fn_result_origin_names, fn_result_composite_origin_names, fn_param_in_result_origin, fn_param_pointee_in_result_origin, fn_result_slot, fn_result_spells_static, shared_list, t_slot_is_mut_ref, t_slot_is_borrow, t_slot_pointee, t_reference, t_reference_with_origin, t_origin_named, t_origin_spelled_names, t_origin_elided, is_static_origin, origin_names_contain } :: import("../types/definitions.yo");
+{ is_origin_kind, fn_trait_base_serves, TypeValue, TypeValueNode, t_refine_inner, SharedList, no_flags, no_types, fn_param_mut_ref_flags, fn_param_by_value_flags, fn_param_is_by_value, fn_param_slots, fn_result_is_ref, fn_result_is_mut_ref, fn_result_origin_names, fn_result_composite_origin_names, fn_param_in_result_origin, fn_param_pointee_in_result_origin, fn_result_slot, fn_result_spells_static, shared_list, t_slot_is_mut_ref, t_slot_is_borrow, t_slot_pointee, t_reference, t_reference_with_origin, t_origin_named, t_origin_spelled_names, t_origin_elided, is_static_origin, origin_names_contain } :: import("../types/definitions.yo");
 { is_never_type, is_cell_primitive_type, is_unit_type, is_function_type, is_function_type_and_returns_comptime_value, is_box_type, is_dyn_type, is_reference_struct_type, is_atomic_reference_struct_type, is_reference_enum_type, is_primitive_type, is_pointer_type, is_bool_type, is_array_type, is_struct_type, is_tuple_type, is_some_type, is_type_kind, is_type_parameter_type, cell_handle_view, is_atomic_counted_handle_type, is_counted_cell_type, is_arc_type, is_counted_handle_value_type, unique_box_payload_type, is_fn_trait_type, is_trait_type, is_comptime_string_type, is_str_reference_type } :: import("../types/guards.yo");
 { get_func_type, is_fn_ctfe_clone, is_closure_fn, is_io_async_sm_closure } :: import("../function-value.yo");
 { are_types_compatible, are_types_compatible_exact, impl_dispatch_hint } :: import("../types/compatibility.yo");
@@ -11623,10 +11623,44 @@ projection_call_root_args :: (fn(call : &AstExpr, ctx : &EvalContext) -> ArrayLi
     p_via_impl_origin := (!p_raw && (!p_named && (unmatched && p_carries)));
     p_in := (p_named || p_via_impl_origin);
     p_holder := (p_own && !p_ref && p_carries);
-    p_root := ((p_ref || (!p_own || p_holder)) && p_in);
-    if(p_root, {
-      match(args.get(i).cloned(), .Some(a) => out.push(ProjectionRootArg(arg : _strip_lend(&a), is_mut : p_ref, label : _param_label_at(&meta_ty, i), by_value : (p_holder || p_via_impl_origin))), .None => ());
-    });
+    // A LEND at a by-value slot (`Box.new(&y)` at `value : T`, `T := &i32`):
+    // the slot receives the reference, so the value carries the lent place
+    // whatever the place's own type (`p_carries` reads the place). When the
+    // result holds that slot — a binder the result holds (O-3), an origin
+    // the specialized result spells, or one no parameter matches (an impl's,
+    // or the caller's expected type's: `-> Box(&(i32, xs))`) — the lent
+    // place is a root in the lend's mode, as at a reference slot. Without it
+    // `Box.new(&y)` returned over a local held nothing (B1, decision
+    // `N2d-box`; issues/fixed/2026-12-20-a-box-over-a-locals-reference-returned-under-a-spelled-result-origin-is-accepted.md).
+    p_lend := cond(
+      (p_raw || p_type_arg || !p_own || p_ref) => Option(bool).None,
+      true => match(
+        args.get(i).cloned(),
+        .Some(la) => cond(
+          ast_expr_is_fn_call_of(&la, BK_BORROW_MUT, Option(usize).Some(usize(1))) => Option(bool).Some(true),
+          ast_expr_is_fn_call_of(&la, BF_ADDRESS_OF, Option(usize).Some(usize(1))) => Option(bool).Some(false),
+          true => match(
+            expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&_strip_lend(&la))),
+            .Some(lai) => match(expr_info_converted_runtime_type(&lai), .Some(Rc(.Reference(_, lm, _))) => Option(bool).Some(lm), _ => Option(bool).None),
+            .None => Option(bool).None
+          )
+        ),
+        .None => Option(bool).None
+      )
+    );
+    p_lend_held := (match(&res_names, .Some(rn) => (fn_param_in_result_origin(&meta_ty, i, &rn.*) || unmatched), .None => false) || (_binder_mode_at(&binder_modes, i) == u8(1)));
+    (p_root : bool) = false;
+    match(
+      p_lend,
+      .Some(lend_mut) => if(p_lend_held, {
+        match(args.get(i).cloned(), .Some(a) => out.push(ProjectionRootArg(arg : _strip_lend(&a), is_mut : lend_mut, label : _param_label_at(&meta_ty, i), by_value : false)), .None => ());
+        p_root = true;
+      }),
+      .None => if((p_ref || (!p_own || p_holder)) && p_in, {
+        match(args.get(i).cloned(), .Some(a) => out.push(ProjectionRootArg(arg : _strip_lend(&a), is_mut : p_ref, label : _param_label_at(&meta_ty, i), by_value : (p_holder || p_via_impl_origin))), .None => ());
+        p_root = true;
+      })
+    );
     p_lender := (result_is_mut && (p_named && (!p_ref && (!p_own && match(args.get(i).cloned(), .Some(la) => cell_lend_argument(&la, ctx), .None => false)))));
     if(p_lender, {
       cell_lend = true;
@@ -13320,6 +13354,11 @@ _origin_carrying_roots_shallow :: (fn(e : &AstExpr, env : &Environment, ctx : &E
   // A generic callee's by-value result holds what every argument typed over
   // its binders holds (O-3), whatever its specialization spells.
   oc_binder_modes := generic_result_binder_modes(&stripped, &oc_ft, match(&oc_ft, .Some(oc_t) => fn_param_slots(oc_t).len(), .None => usize(0)), ctx);
+  // The result spells an origin no parameter matches (an impl's origin
+  // parameter, or the caller's expected type's: `Box.new(&y)` returned as
+  // `Box(&(i32, xs))`): a LEND argument is then carried as
+  // `projection_call_root_args`' `p_lend` carries it, at its own place (B1).
+  oc_unmatched := match(&oc_ft, .Some(oc_t) => match(&oc_names, .Some(on) => _result_names_unmatched(oc_t, &on.*, fn_param_slots(oc_t).len()), .None => false), .None => false);
   // A method call's receiver is its first parameter (`m.entry(k)` with
   // `entry(self : &mut Self, key : K) -> HashMapEntry(K, V, self)`): the
   // place it lends is a root like a written `&mut m`, and the written
@@ -13375,7 +13414,12 @@ _origin_carrying_roots_shallow :: (fn(e : &AstExpr, env : &Environment, ctx : &E
       (i : usize) = usize(0);
       while(i < fc_args.*.len(), {
         arg := match(fc_args.*.get(i).cloned(), .Some(a) => a, .None => make_err_expr());
-        (oc_mode : u8) = _with_binder_mode(&oc_binder_modes, i + oc_offset, _call_origin_mode(&oc_ft, &oc_names, i + oc_offset));
+        oc_arg_value := _unlabeled_value(&arg);
+        oc_arg_lends := (ast_expr_is_fn_call_of(&oc_arg_value, BK_BORROW_MUT, Option(usize).Some(usize(1))) || ast_expr_is_fn_call_of(&oc_arg_value, BF_ADDRESS_OF, Option(usize).Some(usize(1))));
+        (oc_mode : u8) = cond(
+          (oc_unmatched && (oc_arg_lends && match(&oc_ft, .Some(oc_t) => fn_param_is_by_value(oc_t, i + oc_offset), .None => false))) => u8(0),
+          true => _with_binder_mode(&oc_binder_modes, i + oc_offset, _call_origin_mode(&oc_ft, &oc_names, i + oc_offset))
+        );
         if(oc_mode == u8(1), {
           i = (i + usize(1));
           continue;

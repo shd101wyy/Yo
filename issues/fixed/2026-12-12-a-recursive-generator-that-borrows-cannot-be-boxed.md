@@ -7,9 +7,10 @@ that carries an origin. A recursive generator over a shared (`Rc`) or owned
 source, or one that walks with an explicit stack, works.
 
 - Filed: 2026-12-12 by lane `gen23` (v0.2.88, GENERATORS G-2).
-- Status: open; waits for cells that carry origins
-  ([`REFERENCES_AND_ORIGINS`](../plans/backlog/REFERENCES_AND_ORIGINS.md)
-  O4's table, `Box(&(T, p))` legal where `p` is in scope; N2d, post-VBD).
+- Status: fixed 2026-12-20 (v0.2.91, branch `v0291/cells-b1`): N2d's `Box`
+  half, B1
+  ([`REFERENCES_AND_ORIGINS`](../../plans/backlog/REFERENCES_AND_ORIGINS.md)
+  O4's table, `Box(&(T, p))` legal where `p` is in scope).
 - No duplicate: `plans/reference/VALUES_AND_OWNERSHIP.md` §4 states the
   wall ("A reference as a collection element or a cell payload
   (`ArrayList(&T)`, `Box(&T)`) is E0909 today; that is open parity work"),
@@ -50,6 +51,21 @@ names the explicit stack and an `Rc`-shared source for one that does.
 
 ## Fix
 
-Lands with cells that carry origins (N2d). The test is the reproducer, and
-GENERATORS §4's `walk`, which then compile; `tests/generators.test.yo`'s
-`in_order` can go back to a `&ArrayList` parameter.
+B1 (decision `REFERENCES_AND_ORIGINS.N2d-box`, v0.2.91): the unique `Box(T)`
+carries exactly `T`'s origins. `_origin_shape_is_handle_or_cell`
+(`src/types/utils.yo`) no longer counts the unique `Box` as a cell, so the
+beyond-N2b walk reaches its payload through its type argument: a box over a
+generator that borrows is an inline position, and its loan is the
+generator's, kept by the frame that holds the box. E0944's box repair
+(`_box_repair`, `src/evaluator/builtins/gen.yo`) is offered for a generator
+that borrows as for any other, so `yo fix` boxes the reproducer and the result
+checks. `dyn(Box.new(g))` over such a generator stays E0909 at the erasure
+(`Dyn(Trait)` is `Dyn(Trait, ∅)`, `src/evaluator/values/dyn.yo`).
+
+Tests: `tests/generators.test.yo`'s `in_order` borrows its tree again
+(`t : &ArrayList(TreeNode)`, run under the language suite);
+`tests/generators/corpus/gen-boxed-recursion.yo` (no longer deferred in
+`scripts/generators-corpus.sh`); the cli-case
+`fix-boxes-a-recursive-generator-that-borrows` (was
+`check-a-recursive-generator-that-borrows-is-e0944-with-the-explicit-stack`);
+the G-B rows `tests/origins/unsound/b1-*.yo`.

@@ -81,7 +81,6 @@ declare -A RULE_CODES=([YIELD_PLACEMENT]="E0941" [LIVE_ACROSS_YIELD]="E0942" [BO
 # The rows whose verdict a later PR lands (GENERATORS.md §10 and COROUTINES.md
 # §10), by id.
 declare -A DEFERRED=(
-  [gen-boxed-recursion]="cells that carry origins (N2d): issues/2026-12-12-a-recursive-generator-that-borrows-cannot-be-boxed.md"
   [gen-box-source-borrowed]="G6: issues/2026-12-10-g6-misses-a-borrow-through-a-box-local-and-a-reborrow-through-a-mut-capture.md"
   [gen-walk-mut-capture-twice]="G6: issues/2026-12-10-g6-misses-a-borrow-through-a-box-local-and-a-reborrow-through-a-mut-capture.md"
   [coro-capture-stored-in-arg-holder]="E0912 for a captured reference: issues/2026-12-13-a-captured-reference-stored-through-a-closure-parameter-is-called-a-local.md"
