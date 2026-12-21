@@ -175,7 +175,7 @@ guards it; `plans/archive/FMT_PAREN_ELISION.md`). Write the bare forms directly.
   rejected (no list of minted names). A program the compiler synthesizes and lexes itself is
   exempt (`auto-generated://`); so is the `main` `yo test` appends to a test file it compiles with
   `--test-harness` (`__yo_test_env`, `__yo_test_idx`, `__yo_test_io`). Uses are legal: calling a builtin by name without
-  declaring it, or `externs.__yo_async_send_start(…)` through a module value; destructuring such a name into a
+  declaring it, or `externs.__yo_file_open(…)` through a module value; destructuring such a name into a
   binding is not (`{ __yo_x } :: externs`). errno is `std/libc/errno`'s `last_errno()`, the I/O backend teardown
   `std/sys/process`'s `reset_io_backend()`; a white-box runtime test lives beside its std module.
 - `size_of`, `align_of`, `type_of`, `type_id` are the only spellings (there is no `sizeof`).

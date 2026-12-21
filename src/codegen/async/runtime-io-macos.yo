@@ -518,7 +518,7 @@ static int64_t __yo_file_size(int32_t fd) {
 }
 
 // Fill a stat buffer from an OPEN DESCRIPTOR instead of a path — the fd form
-// of __yo_async_statx_start, for a handle whose path is unknown or has since
+// of __yo_async_statx_op, for a handle whose path is unknown or has since
 // been renamed/unlinked. macOS has no AT_EMPTY_PATH (fstatat with an empty
 // path is ENOENT), so this is a plain fstat(2) into the same struct stat
 // the accessors below read. Returns 0 on success, -errno on failure.
@@ -948,7 +948,7 @@ static __yo_io_pending_op_t* __yo_kq_park(__yo_io_op_type op, __yo_io_future_t* 
 // still waiting on that (fd, filter) could never be delivered — the waiters
 // are WOKEN (they read the error like any failed operation) instead of staying
 // suspended forever. This also keeps a reused descriptor number from
-// inheriting a stale registration. Reached from __yo_async_close_start and,
+// inheriting a stale registration. Reached from __yo_async_close_op and,
 // through __yo_kq_close_hook, from __yo_file_close and __yo_sync_dup2 — std's
 // Drop paths close synchronously, which is exactly the abort-and-drop
 // timing where an operation is likeliest to still be pending.
@@ -1843,11 +1843,6 @@ static void __yo_async_read_op(__yo_io_future_t* future, int32_t fd, void* buffe
   ASYNC_DEBUG("[Io] Started async read: fd=%d size=%u offset=%llu (pending=%zu)\\n",
               fd, size, (unsigned long long)offset, __yo_pending_io_count);
 }
-static __yo_io_future_t* __yo_async_read_start(int32_t fd, void* buffer, uint32_t size, uint64_t offset) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_read_op(future, fd, buffer, size, offset);
-  return future;
-}
 
 // Write. An O_APPEND descriptor writes at end-of-file whatever offset is
 // supplied: macOS pwrite honors the offset even there (unlike Linux), so
@@ -1886,11 +1881,6 @@ static void __yo_async_write_op(__yo_io_future_t* future, int32_t fd, const void
   ASYNC_DEBUG("[Io] Started async write: fd=%d size=%u offset=%llu (pending=%zu)\\n",
               fd, size, (unsigned long long)offset, __yo_pending_io_count);
 }
-static __yo_io_future_t* __yo_async_write_start(int32_t fd, const void* buffer, uint32_t size, uint64_t offset) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_write_op(future, fd, buffer, size, offset);
-  return future;
-}
 // Async openat - synchronous open wrapped in immediately-completed future
 static void __yo_async_openat_op(__yo_io_future_t* future, int32_t dirfd, const char* path, int32_t flags, int32_t mode) {
   __yo_io_init();
@@ -1914,11 +1904,6 @@ static void __yo_async_openat_op(__yo_io_future_t* future, int32_t dirfd, const 
   
   ASYNC_DEBUG("[Io] openat completed: path=%s result=%d\\n", path, future->result);
 }
-static __yo_io_future_t* __yo_async_openat_start(int32_t dirfd, const char* path, int32_t flags, int32_t mode) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_openat_op(future, dirfd, path, flags, mode);
-  return future;
-}
 
 // Async close
 static void __yo_async_close_op(__yo_io_future_t* future, int32_t fd) {
@@ -1932,11 +1917,6 @@ static void __yo_async_close_op(__yo_io_future_t* future, int32_t fd) {
   atomic_store(&future->state, -1);
   
   ASYNC_DEBUG("[Io] close completed: fd=%d result=%d\\n", fd, future->result);
-}
-static __yo_io_future_t* __yo_async_close_start(int32_t fd) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_close_op(future, fd);
-  return future;
 }
 
 // Async stat - uses synchronous fstatat on macOS
@@ -1967,11 +1947,6 @@ static void __yo_async_statx_op(__yo_io_future_t* future, int32_t dirfd, const c
   
   ASYNC_DEBUG("[Io] stat completed: path=%s result=%d\\n", path, future->result);
 }
-static __yo_io_future_t* __yo_async_statx_start(int32_t dirfd, const char* path, int32_t flags, uint32_t mask, void* statxbuf) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_statx_op(future, dirfd, path, flags, mask, statxbuf);
-  return future;
-}
 
 // Async mkdirat
 static void __yo_async_mkdirat_op(__yo_io_future_t* future, int32_t dirfd, const char* path, int32_t mode) {
@@ -1988,11 +1963,6 @@ static void __yo_async_mkdirat_op(__yo_io_future_t* future, int32_t dirfd, const
   atomic_store(&future->state, -1);
   
   ASYNC_DEBUG("[Io] mkdirat completed: path=%s result=%d\\n", path, future->result);
-}
-static __yo_io_future_t* __yo_async_mkdirat_start(int32_t dirfd, const char* path, int32_t mode) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_mkdirat_op(future, dirfd, path, mode);
-  return future;
 }
 
 // Async unlinkat
@@ -2015,11 +1985,6 @@ static void __yo_async_unlinkat_op(__yo_io_future_t* future, int32_t dirfd, cons
   
   ASYNC_DEBUG("[Io] unlinkat completed: path=%s result=%d\\n", path, future->result);
 }
-static __yo_io_future_t* __yo_async_unlinkat_start(int32_t dirfd, const char* path, int32_t flags) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_unlinkat_op(future, dirfd, path, flags);
-  return future;
-}
 
 // Async renameat
 static void __yo_async_renameat_op(__yo_io_future_t* future, int32_t olddirfd, const char* oldpath, int32_t newdirfd, const char* newpath) {
@@ -2036,11 +2001,6 @@ static void __yo_async_renameat_op(__yo_io_future_t* future, int32_t olddirfd, c
   atomic_store(&future->state, -1);
   
   ASYNC_DEBUG("[Io] renameat completed: %s -> %s result=%d\\n", oldpath, newpath, future->result);
-}
-static __yo_io_future_t* __yo_async_renameat_start(int32_t olddirfd, const char* oldpath, int32_t newdirfd, const char* newpath) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_renameat_op(future, olddirfd, oldpath, newdirfd, newpath);
-  return future;
 }
 
 // Async symlinkat
@@ -2059,11 +2019,6 @@ static void __yo_async_symlinkat_op(__yo_io_future_t* future, const char* target
   
   ASYNC_DEBUG("[Io] symlinkat completed: %s -> %s result=%d\\n", target, linkpath, future->result);
 }
-static __yo_io_future_t* __yo_async_symlinkat_start(const char* target, int32_t newdirfd, const char* linkpath) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_symlinkat_op(future, target, newdirfd, linkpath);
-  return future;
-}
 
 // Async linkat
 static void __yo_async_linkat_op(__yo_io_future_t* future, int32_t olddirfd, const char* oldpath, int32_t newdirfd, const char* newpath, int32_t flags) {
@@ -2081,11 +2036,6 @@ static void __yo_async_linkat_op(__yo_io_future_t* future, int32_t olddirfd, con
   
   ASYNC_DEBUG("[Io] linkat completed: %s -> %s result=%d\\n", oldpath, newpath, future->result);
 }
-static __yo_io_future_t* __yo_async_linkat_start(int32_t olddirfd, const char* oldpath, int32_t newdirfd, const char* newpath, int32_t flags) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_linkat_op(future, olddirfd, oldpath, newdirfd, newpath, flags);
-  return future;
-}
 
 // Async fsync
 static void __yo_async_fsync_op(__yo_io_future_t* future, int32_t fd) {
@@ -2097,22 +2047,12 @@ static void __yo_async_fsync_op(__yo_io_future_t* future, int32_t fd) {
   
   ASYNC_DEBUG("[Io] fsync completed: fd=%d result=%d\\n", fd, future->result);
 }
-static __yo_io_future_t* __yo_async_fsync_start(int32_t fd) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_fsync_op(future, fd);
-  return future;
-}
 
 // Async fdatasync - macOS doesn't have fdatasync, use fsync
 static void __yo_async_fdatasync_op(__yo_io_future_t* future, int32_t fd) {
   // macOS: fdatasync is not available, fall back to fsync
   // F_FULLFSYNC is even stronger than fsync on macOS
   __yo_async_fsync_op(future, fd);
-}
-static __yo_io_future_t* __yo_async_fdatasync_start(int32_t fd) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_fdatasync_op(future, fd);
-  return future;
 }
 
 // Async ftruncate
@@ -2125,11 +2065,6 @@ static void __yo_async_ftruncate_op(__yo_io_future_t* future, int32_t fd, int64_
   
   ASYNC_DEBUG("[Io] ftruncate completed: fd=%d length=%lld result=%d\\n",
               fd, (long long)length, future->result);
-}
-static __yo_io_future_t* __yo_async_ftruncate_start(int32_t fd, int64_t length) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_ftruncate_op(future, fd, length);
-  return future;
 }
 
 // ============================================================================
@@ -2159,11 +2094,6 @@ static void __yo_async_socket_op(__yo_io_future_t* future, int32_t domain, int32
               domain, type, protocol, result);
   __yo_io_op_complete(future, (result < 0) ? -errno : result);
 }
-static __yo_io_future_t* __yo_async_socket_start(int32_t domain, int32_t type, int32_t protocol) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_socket_op(future, domain, type, protocol);
-  return future;
-}
 
 // Async bind - bind socket to address
 static void __yo_async_bind_op(__yo_io_future_t* future, int32_t sockfd, const void* addr, uint32_t addrlen) {
@@ -2175,11 +2105,6 @@ static void __yo_async_bind_op(__yo_io_future_t* future, int32_t sockfd, const v
   
   ASYNC_DEBUG("[Io] bind completed: sockfd=%d result=%d\\n", sockfd, future->result);
 }
-static __yo_io_future_t* __yo_async_bind_start(int32_t sockfd, const void* addr, uint32_t addrlen) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_bind_op(future, sockfd, addr, addrlen);
-  return future;
-}
 
 // Async listen - mark socket as listening
 static void __yo_async_listen_op(__yo_io_future_t* future, int32_t sockfd, int32_t backlog) {
@@ -2190,11 +2115,6 @@ static void __yo_async_listen_op(__yo_io_future_t* future, int32_t sockfd, int32
   atomic_store(&future->state, -1);
   
   ASYNC_DEBUG("[Io] listen completed: sockfd=%d backlog=%d result=%d\\n", sockfd, backlog, future->result);
-}
-static __yo_io_future_t* __yo_async_listen_start(int32_t sockfd, int32_t backlog) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_listen_op(future, sockfd, backlog);
-  return future;
 }
 
 // Async accept - accept incoming connection using kqueue for true async. The
@@ -2223,11 +2143,6 @@ static void __yo_async_accept_op(__yo_io_future_t* future, int32_t sockfd, void*
   }
   ASYNC_DEBUG("[Io] accept waiting via kqueue: sockfd=%d\\n", sockfd);
 }
-static __yo_io_future_t* __yo_async_accept_start(int32_t sockfd, void* addr, uint32_t* addrlen) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_accept_op(future, sockfd, addr, addrlen);
-  return future;
-}
 
 // Async connect - connect to remote address using kqueue for true async
 static void __yo_async_connect_op(__yo_io_future_t* future, int32_t sockfd, const void* addr, uint32_t addrlen) {
@@ -2246,18 +2161,13 @@ static void __yo_async_connect_op(__yo_io_future_t* future, int32_t sockfd, cons
   if (p) p->connect.fd = sockfd;
   ASYNC_DEBUG("[Io] connect waiting via kqueue: sockfd=%d\\n", sockfd);
 }
-static __yo_io_future_t* __yo_async_connect_start(int32_t sockfd, const void* addr, uint32_t addrlen) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_connect_op(future, sockfd, addr, addrlen);
-  return future;
-}
 
 // Stream write: write(2) on a connected stream socket that std/net owns.
 // std makes its sockets non-blocking and sets SO_NOSIGPIPE on them when it
 // creates them, so write() can neither block the loop nor raise SIGPIPE, and
 // it is the cheaper entry point: 1.40 us a call against 1.46-1.51 us for
 // send(2) on TCP loopback (plans/reference/MACOS_ASYNC_IO_PERFORMANCE.md).
-// That precondition is the caller's; __yo_async_send_start is the op for a
+// That precondition is the caller's; __yo_async_send_op is the op for a
 // socket nobody configured. A would-block write parks as a WRITE, which
 // retries with write() too, behind any write already parked on the socket.
 static void __yo_async_stream_write_op(__yo_io_future_t* future, int32_t sockfd, const void* buf, size_t len) {
@@ -2276,11 +2186,6 @@ static void __yo_async_stream_write_op(__yo_io_future_t* future, int32_t sockfd,
     p->write.buf = buf;
     p->write.size = size;
   }
-}
-static __yo_io_future_t* __yo_async_stream_write_start(int32_t sockfd, const void* buf, size_t len) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_stream_write_op(future, sockfd, buf, len);
-  return future;
 }
 
 // Async send - send data on socket using kqueue for true async. Inline first,
@@ -2303,11 +2208,6 @@ static void __yo_async_send_op(__yo_io_future_t* future, int32_t sockfd, const v
     p->send.flags = flags;
   }
   ASYNC_DEBUG("[Io] send waiting via kqueue: sockfd=%d\\n", sockfd);
-}
-static __yo_io_future_t* __yo_async_send_start(int32_t sockfd, const void* buf, size_t len, int32_t flags) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_send_op(future, sockfd, buf, len, flags);
-  return future;
 }
 
 // Async recv - receive data from socket using kqueue for true async. Inline
@@ -2337,11 +2237,6 @@ static void __yo_async_recv_op(__yo_io_future_t* future, int32_t sockfd, void* b
   }
   ASYNC_DEBUG("[Io] recv waiting via kqueue: sockfd=%d\\n", sockfd);
 }
-static __yo_io_future_t* __yo_async_recv_start(int32_t sockfd, void* buf, size_t len, int32_t flags) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_recv_op(future, sockfd, buf, len, flags);
-  return future;
-}
 
 // Async sendto - send data to specific address (UDP) using kqueue for true async
 static void __yo_async_sendto_op(__yo_io_future_t* future, int32_t sockfd, const void* buf, size_t len, int32_t flags,
@@ -2364,11 +2259,6 @@ static void __yo_async_sendto_op(__yo_io_future_t* future, int32_t sockfd, const
     p->sendto.addrlen = addrlen;
   }
   ASYNC_DEBUG("[Io] sendto waiting via kqueue: sockfd=%d\\n", sockfd);
-}
-static __yo_io_future_t* __yo_async_sendto_start(int32_t sockfd, const void* buf, size_t len, int32_t flags, const void* dest_addr, uint32_t addrlen) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_sendto_op(future, sockfd, buf, len, flags, dest_addr, addrlen);
-  return future;
 }
 
 // Async recvfrom - receive data with source address (UDP) using kqueue for true async
@@ -2393,11 +2283,6 @@ static void __yo_async_recvfrom_op(__yo_io_future_t* future, int32_t sockfd, voi
   }
   ASYNC_DEBUG("[Io] recvfrom waiting via kqueue: sockfd=%d\\n", sockfd);
 }
-static __yo_io_future_t* __yo_async_recvfrom_start(int32_t sockfd, void* buf, size_t len, int32_t flags, void* src_addr, uint32_t* addrlen) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_recvfrom_op(future, sockfd, buf, len, flags, src_addr, addrlen);
-  return future;
-}
 
 // Async shutdown - shutdown socket
 static void __yo_async_shutdown_op(__yo_io_future_t* future, int32_t sockfd, int32_t how) {
@@ -2408,11 +2293,6 @@ static void __yo_async_shutdown_op(__yo_io_future_t* future, int32_t sockfd, int
   atomic_store(&future->state, -1);
   
   ASYNC_DEBUG("[Io] shutdown completed: sockfd=%d how=%d result=%d\\n", sockfd, how, future->result);
-}
-static __yo_io_future_t* __yo_async_shutdown_start(int32_t sockfd, int32_t how) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_shutdown_op(future, sockfd, how);
-  return future;
 }
 
 // Async setsockopt - set socket option
@@ -2427,11 +2307,6 @@ static void __yo_async_setsockopt_op(__yo_io_future_t* future, int32_t sockfd, i
   ASYNC_DEBUG("[Io] setsockopt completed: sockfd=%d level=%d optname=%d result=%d\\n",
               sockfd, level, optname, future->result);
 }
-static __yo_io_future_t* __yo_async_setsockopt_start(int32_t sockfd, int32_t level, int32_t optname, const void* optval, uint32_t optlen) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_setsockopt_op(future, sockfd, level, optname, optval, optlen);
-  return future;
-}
 
 // Async getsockopt - get socket option
 static void __yo_async_getsockopt_op(__yo_io_future_t* future, int32_t sockfd, int32_t level, int32_t optname,
@@ -2444,11 +2319,6 @@ static void __yo_async_getsockopt_op(__yo_io_future_t* future, int32_t sockfd, i
   
   ASYNC_DEBUG("[Io] getsockopt completed: sockfd=%d level=%d optname=%d result=%d\\n",
               sockfd, level, optname, future->result);
-}
-static __yo_io_future_t* __yo_async_getsockopt_start(int32_t sockfd, int32_t level, int32_t optname, void* optval, uint32_t* optlen) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_getsockopt_op(future, sockfd, level, optname, optval, optlen);
-  return future;
 }
 
 `
