@@ -6,8 +6,8 @@ write of that loan's place between the copy and a read of `n` is accepted.
 
 - Filed: 2026-12-21, by lane `v91-fix-l-origin` (the ruling `FABLE-L-ORIGIN-HOLE-RULING-2026-12-21` §5 probe
   5: "not L's; file it if it reproduces").
-- Status: open. Present on develop `425e1e8ea3` and `5332db3a3a` and in the published v0.2.89 and v0.2.90;
-  independent of the arena lend.
+- Status: fixed on branch `v0291/fix-l-open` (lane `v91-fix-l-open`). Present on develop `425e1e8ea3` and
+  `5332db3a3a` and in the published v0.2.89 and v0.2.90; independent of the arena lend.
 
 ## Reproducer
 
