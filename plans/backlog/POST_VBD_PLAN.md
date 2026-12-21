@@ -244,8 +244,8 @@ SELF_VERIFICATION M1 all wait on it.
 The order is the one THEOREM_PROVING_DIRECTION §4 ranks:
 1. Verified std bodies.
 2. 5b Phase 3.
-3. SELF_VERIFICATION M1, the semantic kernel. Re-record its census and
-   baseline first, because V5 part B made the evaluator's context a value.
+3. SELF_VERIFICATION M1, the semantic kernel, once PROOF_KERNEL K6 puts a prover in the
+   builds. The ladder is suspended until then, and its census is re-taken on the kernel path.
 4. Strict mode.
 5. FORMAL_VERIFICATION's open tail: vacuity probes, `paranoid`, the mutation
    gate, `--blame`.
