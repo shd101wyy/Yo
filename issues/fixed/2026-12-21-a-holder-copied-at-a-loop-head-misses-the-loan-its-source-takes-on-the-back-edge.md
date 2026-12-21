@@ -72,3 +72,18 @@ error[E0911]: Cannot write `s` here: `n` took what `last` held, which from the l
 The logs are truncated with the loop's accesses (at the outermost loop's end, and by `local_borrow_flow_restore`
 through `LocalBorrowMark`). A loop GENs no entry into an outer holder in most code, and the check returns at
 once then.
+
+## Verification
+
+Rows: eight G-B programs `tests/origins/unsound/loop-head-copy-*.yo` (binding, lend, outer join, field write,
+wrapped, chain, `unwrap_or`, closure capture), three positive twins, and four `comptime_expect_error` rows and one
+test in `tests/local-borrows.test.yo`.
+
+- Before (`bin-f1`, L's 0440ccd4d1): every negative is accepted and fails under ASan with a heap-use-after-free;
+  the twins run clean; `tests/local-borrows.test.yo` fails to compile at the first new row.
+- After (stage 1 `bin-h4c`, built from `af00e6d33a`, the branch rebased on develop `e8945b56ac`; the head
+  `5647e0bdd4` on develop `33d37c0599` has the same `src/` and `std/`): 8/8 negatives E0911, 3/3 twins RUN-OK.
+  `check ./src` and `check ./std --require-solver` rc=0; 21 borrow and origin language files rc=0, with
+  `tests/local-borrows.test.yo` 39 passed and `tests/unsafe-cell.test.yo` 29 passed (re-run after develop's
+  #2594); `origins-unsound.sh` 4 shards, 828 passed, 0 failed; `origins-corpus.sh today` 152 passed, 0 failed;
+  seven `tests/internal` files rc=0.
