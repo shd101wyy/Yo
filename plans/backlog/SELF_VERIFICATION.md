@@ -1,6 +1,6 @@
 # Yo verifies Yo — the self-verification campaign
 
-> **Amended 2026-12-19 (maintainer; [`PROOF_KERNEL.md`](PROOF_KERNEL.md)):** the ladder's proofs move to the kernel path. Until its K6 a contract in `src/` is a check at run time and Z3 is CI's oracle only, so M1 to M4 have no date. The mutation gate and the distrust lane apply to the walk as before, and to the kernel when it exists.
+> **Amended 2026-12-19 (maintainer; [`PROOF_KERNEL.md`](PROOF_KERNEL.md)):** the ladder's proofs move to the kernel path. Until its K6 a contract in `src/` is a check at run time and Z3 is CI's oracle only, so M1 to M4 have no date. M0's sweep is deleted at K0 with the command it ran (the `verify-src` job, `scripts/verify-src-sweep.sh`, `scripts/bootstrap/verify-src-baseline.tsv`; PROOF_KERNEL K-D7, 2026-12-21): the ladder is measured again on the kernel path. The mutation gate and the distrust lane apply to the walk as before, and to the kernel when it exists.
 
 > **Amended 2026-12-11 ([`VERDICTS-111`](../verdicts/VERDICTS-111-proved-by-default.md)):** the ladder is the `src/` lane of [`PROVED_BY_DEFAULT`](PROVED_BY_DEFAULT.md); M3 and M4 are its gate PD3. D1 is replaced by RV-1's count per module, and L8 is PD4a's lever.
 
