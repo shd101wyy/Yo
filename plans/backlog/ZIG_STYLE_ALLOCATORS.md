@@ -769,14 +769,16 @@ allocation:
 
 | Mode | What a round allocates and frees | ns/token | vs `heap` |
 | --- | --- | --- | --- |
-| `heap` | a `Box` per token from the program's default heap, the boxes in an `ArrayList`; the list's drop frees each box | 91.311 | 1.00 |
-| `arena` | the same boxes and list placed in A3's `ArenaAllocator`; the drops give the blocks back, then `reset(ResetMode.RetainCapacity)` | 53.220 | 0.58 |
-| `bump` | `Arena.alloc` per token, each linking the one before by an arena reference (no list); `reset()` | 14.745 | 0.16 |
+| `heap` | a `Box` per token from the program's default heap, the boxes in an `ArrayList`; the list's drop frees each box | 89.010 | 1.00 |
+| `arena` | the same boxes and list placed in A3's `ArenaAllocator`; the drops give the blocks back, then `reset(ResetMode.RetainCapacity)` | 47.246 | 0.53 |
+| `bump` | `Arena.alloc` per token, each linking the one before by an arena reference (no list); `reset()` | 13.177 | 0.15 |
 
-Measured once with stage 1 `bin-b0` (built from develop `425e1e8ea3`) on branch
-`v0291/arena-std` at `7ff5500fd7`, x86_64 Linux, 32 cores shared with other
-jobs (load average 8.7 to 8.8 during the run), the default C compiler inside
-`nix develop`. Wall clock on a shared box, so the ratios are the reading, not
+Measured once with stage 1 `bin-r2` (built from branch `v0291/arena-std` at
+`ec0fdcdc10`, on develop with K1 and the L fix) on the branch at `fb0f626bbf`,
+x86_64 Linux, 32 cores shared with other jobs, among them this branch's
+cli-diff run (load average 6.8 to 7.3 during the run), the default C compiler
+inside `nix develop`. (The first run, with a stage 1 from develop `425e1e8ea3`
+before K1, read 91.311, 53.220 and 14.745: ratios 0.58 and 0.16.) Wall clock on a shared box, so the ratios are the reading, not
 the nanoseconds. The `bump` mode also skips the list's buffer and the per-box
 owner prefix, which is part of what the origin arena saves; the A4 gate asks
 for the numbers, not a threshold. §6's "build in place" question stays open:
