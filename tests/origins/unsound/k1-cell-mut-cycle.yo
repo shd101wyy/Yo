@@ -1,0 +1,20 @@
+// expect: E0909
+// (c) the `&mut` cycle: after the store `a` holds `&mut` into `b`'s node and `b.*.v = 3` writes through `b`.
+// A `&mut` under an `UnsafeCell` is walled (E0909, at `_link`'s signature): the checker accepted the store
+// and the write, and the hole is not the cell's (the plain-field twin is accepted too):
+// issues/2026-12-20-a-mut-reborrow-stored-through-another-mut-parameter-leaves-the-original-usable.md
+pragma(Pragma.AllowUnsafe);
+Link :: (fn(comptime(T) : Type) -> comptime(Type))(newtype(_value : UnsafeCell(T)));
+Node :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(v : i32, next : Link(Option(&mut(Node(p), p)))));
+impl(
+  generic(T : Type),
+  Link(T),
+  new : (fn(value : T) -> Self)(Self(_value : UnsafeCell(T).new(value))),
+  set : (fn(self : &Self, value : T) -> unit)(__yo_ptr_write(self._value.get(), value))
+);
+_link :: (fn(generic(p : Origin), a : &mut(Node(p), p), b : &mut(Node(p), p)) -> unit)({
+  a.next.set(Option(&mut(Node(p), p)).Some(&mut b.*));
+  b.*.v = i32(3);
+});
+main :: (fn() -> unit)(());
+export(main);

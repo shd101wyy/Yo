@@ -26,6 +26,12 @@
 # 2026-12-20 (N2d's `Box` half, B1: the unique `Box(T)` carries exactly `T`'s origins): the five box-* rows
 # re-recorded from the cell wall to their expected verdicts; spawn-box-origin still meets E0909 at the spawn (the
 # box is not `Escapable`), now from the spawn's own check instead of the wall at `Box.new`.
+# 2026-12-20 (K1, an origin under an `UnsafeCell` is invariant; std's `Cell(T)` inline over it): store-widen-cell and
+# store-same-cell added, spelled origins only; store-widen-refcell re-recorded from the cell wall to its E0923 (its store
+# is now `c.replace(.Some(v))`: the `with_mut` closure's capture of `v` met an unrelated E0912,
+# issues/2026-12-20-a-reference-parameter-captured-by-copy-is-a-local-when-stored-through-the-callbacks-mut-parameter.md,
+# and `s = …` lacked its `.*`);
+# thread-send-origin's closure reads `r.*.*` (a typo the wall masked) and meets the spawn's E0909.
 # 2026-12-21 (N2c's C1: `ArrayList(T)` carries its element's origins, decision `N2c-arraylist`): the eighteen
 # `ArrayList(&…)` rows re-recorded from the container wall; every one now meets its `expect` verdict except
 # closure-param-into-capture and push-outside-union (C1's conservative E0909 store wall, VERDICTS-37's E0923
@@ -46,9 +52,11 @@ cursor-two-items	O3 step 2	pos	N2	ACCEPT	accept
 copy-mut-holder	§5 route 3	neg	N2	E0901	E0901|use of moved value: `it`
 call-arg-overlap	O3 step 2, decision 28	neg	N1	E0910	E0910
 drop-root-while-borrowed	§5 route 6	neg	N1	E0911	E0911|Cannot move `x` here
-store-widen-mut-pointee	O3-3, §5 route 2	neg	N2	ORIGIN_MISMATCH	E0923|an origin reached through a `&mut` pointee is invariant
+store-widen-mut-pointee	O3-3, §5 route 2	neg	N2	ORIGIN_MISMATCH	E0923|an origin reached through a `&mut` pointee or under an `UnsafeCell` is invariant
 store-same-origin	O3-3	pos	N2	ACCEPT	accept
-store-widen-refcell	O3-3, §5 route 2	neg	N2	ORIGIN_MISMATCH	E0909|carries an origin
+store-widen-refcell	O3-3, §5 route 2	neg	N2	ORIGIN_MISMATCH	E0923|is invariant
+store-widen-cell	O3-3, K1	neg	N2	ORIGIN_MISMATCH	E0923|is invariant
+store-same-cell	O3-3, K1	pos	N2	ACCEPT	accept
 swap-different-origins	O7 swap	neg	N1	ORIGIN_MISMATCH	E0923|carries origin `y`, outside `x`
 swap-inferred-locals	O2 x O3-3 (§7 flow inference at a &mut lend)	pos	N1	ACCEPT	accept
 swap-declared-union	O7 swap	pos	N1	ACCEPT	accept
@@ -63,7 +71,7 @@ loop-join-push-after	hole: control-flow joins	pos	N2	ACCEPT	accept
 drop-order-user-drop	hole: drop order x may_dangle	neg	N2	E0911	E0615|does not match the parameter
 drop-order-may-dangle	hole: drop order x may_dangle	pos	N2	ACCEPT	accept
 spawn-box-origin	O4, O10	neg	N2	E0909	E0909|second-class and cannot be spawned
-thread-send-origin	O4, O8, O10	neg	N2	E0909	E0909|carries an origin
+thread-send-origin	O4, O8, O10	neg	N2	E0909	E0909|a borrow cannot cross threads
 global-refcell-origin	O4, O10, §7 module-level origins	neg	N2	E0909	E0909|carries an origin
 extern-box-origin	O4, O10	neg	N2	E0909	E0909|carries an origin
 box-then-write	O4 row 4 (the unique Box), O3 step 2	neg	N2	E0911	E0911|Cannot write `x` here

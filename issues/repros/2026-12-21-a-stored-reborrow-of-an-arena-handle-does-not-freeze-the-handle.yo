@@ -1,0 +1,29 @@
+// A reborrow of a cell-lent `&mut` handle (ZIG_STYLE_ALLOCATORS.A4-lend)
+// stored in a holder does not freeze the handle: a write through the handle
+// while the stored `&` is live is accepted, so `&` is not immutable.
+pragma(Pragma.AllowUnsafe);
+{ GlobalAllocator } :: import("std/allocator");
+{ println } :: import("std/fmt");
+_Slot :: struct(count : usize);
+Store :: struct(_s : UnsafeCell(_Slot));
+Tok :: struct(val : i64, prev : Option(&Self));
+impl(
+  Store,
+  new : (fn() -> Self)(Store(_s : UnsafeCell.new(_Slot(count : usize(0))))),
+  put : (fn(generic(T : Type), self : &Self, v : T) -> &mut(T, self))({
+    s := self._s.get();
+    unsafe(s.*.count = (unsafe(s.*.count) + usize(1)));
+    p := (*T)(GlobalAllocator.malloc(size_of(T)).unwrap());
+    unsafe(__yo_ptr_write(p, v));
+    &mut p.*
+  })
+);
+main :: (fn() -> unit)({
+  store := Store.new();
+  a := store.put(Tok(val : i64(1), prev : .None));
+  mut(last) := Option(&Tok).None;
+  last = .Some(&a.*);
+  a.val = i64(99);
+  match(last, .Some(r) => println(&r.val), .None => ());
+});
+export(main);

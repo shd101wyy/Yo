@@ -544,8 +544,10 @@ main :: (fn() -> unit)({
   tuple, an array, a unique `Box` (`Box.new(&x)` is a `Box(&i32)`; decision `N2d-box`). A constructor call lends each reference field's place (`at : &x`), freezing the lent roots
   (E0911); returning one whose origin names a local is E0912. A `&T` field is `Copy`; a `&mut T` field makes
   the holder move-only unless it derives `Copy, Clone`. An `ArrayList(&T)` carries its element's origins
-  (`s.split(",").collect(ArrayList(&str))` borrows `s`); a reference inside another container or a cell
-  (`HashMap(K, &V)`, `Deque(&T)`, `Rc`, `RefCell`, `UnsafeCell`) or erased into a `Dyn` (`dyn(Box.new(v))`) is E0909.
+  (`s.split(",").collect(ArrayList(&str))` borrows `s`), and a cell over `&T` (`RefCell(&T)`, `UnsafeCell(&T)`)
+  carries it invariant (E0923; decision `N2d-cell`). A reference inside another container or a counted handle
+  (`HashMap(K, &V)`, `Deque(&T)`, `Rc`, `Arc`), a `&mut` under a cell (`UnsafeCell(&mut T)`, also as an
+  `ArrayList` element) or one erased into a `Dyn` (`dyn(Box.new(v))`) is E0909.
 
 ## Values: moves, `Copy`, `Clone`, `Drop`
 

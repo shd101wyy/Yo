@@ -1,0 +1,26 @@
+// expect: E0911
+// (b) through a non-generic user cell holding an inline `UnsafeCell(Option(&i32))` ($2b S3: the payload
+// types of an `UnsafeCell` in the lent pointee are the storable types).
+pragma(Pragma.AllowUnsafe);
+{ println } :: import("std/fmt");
+_UcBoxed :: struct(slot : UnsafeCell(Option(&i32)));
+impl(
+  _UcBoxed,
+  new : (fn() -> Self)(Self(slot : UnsafeCell.new(Option(&i32).None))),
+  set : (fn(self : &Self, v : Option(&i32)) -> unit)({
+    p := self.slot.get();
+    unsafe(consume(p.* = v));
+  }),
+  get : (fn(self : &Self) -> Option(&i32))(unsafe(self.slot.get().*))
+);
+main :: (fn() -> unit)({
+  x := Box.new(i32(1));
+  s := _UcBoxed(slot : UnsafeCell(Option(&i32)).new(.Some(&x.*)));
+  {
+    y := Box.new(i32(2));
+    s.set(.Some(&y.*));
+  };
+  r := s.get();
+  match(r, .Some(rr) => println(`OUT: ${rr.*}`), .None => ());
+});
+export(main);

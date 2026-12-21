@@ -241,6 +241,8 @@ export(main);
 
 arena 从 `&self` 接收者交出 `&mut` 引用，这样一次分配不会把 arena 冻结，妨碍下一次分配。当参数 `p` 的类型在自身存储中含有 `UnsafeCell` 时，`&mut(T, p)` 结果可以指出 `&` 参数 `p`：arena 通过该单元写入它的内存块，方法体在 unsafe 代码中保证每个结果都没有别名。结果在 arena 上保留的借用仍是共享的，因此两个结果与对 arena 的读取可以共存，而在某个结果存活时对 arena 执行 `reset`（`&mut self` 方法）、移动或 drop 会报 E0911。
 
+被调用方可能把其余任何参数存放到结果所指之处，因此结果还持有这些参数所持有的东西，各按其自身的模式：`h := arena.alloc(H(r : s.as_str()))` 在 `h` 存活期间冻结 `s`；临时值参数会被拒绝（它随语句结束）；在函数中用自身的局部变量转发 `arena.alloc(…)` 会报 E0912。通过 `=` 把 `&mut` 引用的再借用存入持有者（`last = .Some(&a.*)`，无论 `a` 是 arena 的结果还是任意 `a := &mut x`）时，持有者保存的是 `a` 所借用的东西，而不是 `a` 本身，因此会钉住 `a`：从存入处到 `a` 所在块结束，不能通过 `a` 写入、移动或以 `&mut` 出借 `a`（存入的是 `&mut` 再借用时，完全不能使用 `a`）。方法体在其 unsafe 代码中保证：被指对象没有别名，它只持有调用参数所携带的东西，并且调用返回后 arena 不再读取它，除非是为 `Escapable` 值运行析构函数。
+
 ```yo ignore
 Slots :: struct(a : i32, b : i32);
 Bump :: struct(_s : UnsafeCell(Slots));
@@ -651,7 +653,7 @@ export(main);
 
 有些位置不接受引用，持有引用的值出现在那里会被拒绝：
 
-- `ArrayList` 以外集合的元素或单元的载荷：`HashMap(K, &T)`、`Deque(&T)`、`RefCell(&T)`、`UnsafeCell(&T)` 以及 `Rc`/`Arc` 的载荷都是 E0909；
+- `ArrayList` 以外集合的元素或计数句柄的载荷：`HashMap(K, &T)`、`Deque(&T)` 以及 `Rc`/`Arc` 的载荷都是 E0909；
 - `Dyn(Trait)` 的载荷，`Dyn(Trait)` 即 `Dyn(Trait, ∅)`：`v` 持有引用时的 `dyn(Box.new(v))` 是 E0909（请改为借出，`dyn(&v)`）；
 - 模块级绑定与 `extern` 签名（E0909）；
 - 移动到另一个线程的值：引用永远不是 `Send`，因此捕获了引用的 `Thread.spawn` 闭包是 E0909。
@@ -666,7 +668,23 @@ export(main);
 `b.*` 是一次字段步进，因此 `&mut Box(&(T, o))` 像 `&mut &(T, o)` 一样固定 `o`（E0923）。递归的生成器正是
 通过装箱借用的生成器来遍历递归的（见 [GENERATORS.md](./GENERATORS.md)）。
 
-原始指针（`*T`、`?*T`）不是引用：它的值不携带来源，也不借用任何位置，因此持有它的 struct 不是持有者，可以放进 `Rc`。名义类型的来源是其类型实参的来源——上面的 `HashMap(K, &T)`、`RefCell(&T)` 和 `UnsafeCell(&T)` 仍是 E0909，`ArrayList(&T)` 与 `Box(&T)` 携带 `T` 的来源——而不是穿过原始指针所指类型的遍历（见 [MEMORY_SAFETY.md](./MEMORY_SAFETY.md#unsafe逐操作审计标记)）。
+单元不是这样的位置：`UnsafeCell` 之下的来源（在 `Cell`、`RefCell`、锁或你自己的类型中）是不变的，和 `&mut` 被指向者之下的来源一样。对单元做 `&` 出借会固定其类型写出的来源，因此从该来源之外存入是 E0923；来源省略时（`Cell(Option(&i32))`），单元的所有者持有一次存储所并入的每个位置，其中某个位置死亡之后再使用是 E0911；返回的单元必须写出它持有的来源（E0923）；单元载荷中的 `&mut` 是 E0909：
+
+```yo ignore
+{ Cell } :: import("std/sync/cell");
+_put :: (fn(generic(r : Origin), c : &Cell(Option(&(i32, r))), v : &(i32, r)) -> unit)(c.set(.Some(v)));
+main :: (fn() -> unit)({
+  x := Box.new(i32(1));
+  c := Cell(Option(&(i32, x))).new(.Some(&x.*));
+  {
+    y := Box.new(i32(2));
+    _put(&c, &y.*); // E0923：`&c` 把 `r` 固定为 `x`，而 `&y.*` 在它之外
+  };
+  _ := c.get();
+});
+```
+
+原始指针（`*T`、`?*T`）不是引用：它的值不携带来源，也不借用任何位置，因此持有它的 struct 不是持有者，可以放进 `Rc`。名义类型的来源是其类型实参的来源——上面的 `HashMap(K, &T)` 仍是 E0909，`ArrayList(&T)` 与 `Box(&T)` 携带 `T` 的来源——而不是穿过原始指针所指类型的遍历（见 [MEMORY_SAFETY.md](./MEMORY_SAFETY.md#unsafe逐操作审计标记)）。
 
 ## 元素访问与迭代
 

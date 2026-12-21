@@ -1,0 +1,30 @@
+// expect: E0923
+// A returned cell may not widen the origin it holds: `_widen` returns `Slot(Option(&(i32, (p, q))))`.
+pragma(Pragma.AllowUnsafe);
+{ println } :: import("std/fmt");
+Slot :: (fn(comptime(T) : Type, where(T <: Copy)) -> comptime(Type))(newtype(_value : UnsafeCell(T)));
+impl(
+  generic(T : Type),
+  where(T <: Copy),
+  Slot(T),
+  new : (fn(value : T) -> Self)(Self(_value : UnsafeCell(T).new(value))),
+  get : (fn(self : &Self) -> T)(__yo_ptr_read(self._value.get())),
+  set : (fn(self : &Self, value : T) -> unit)(__yo_ptr_write(self._value.get(), value)),
+  replace : (fn(self : &Self, value : T) -> T)({
+    p := self._value.get();
+    old_ := __yo_ptr_read(p);
+    __yo_ptr_write(p, value);
+    old_
+  }),
+  into_inner : (fn(self : Self) -> T)(
+    match(self, { _value : v } => v.into_inner())
+  )
+);
+_widen :: (fn(generic(p : Origin, q : Origin), s : Slot(Option(&(i32, p)))) -> Slot(Option(&(i32, (p, q)))))(s);
+main :: (fn() -> unit)({
+  a := Box.new(i32(1));
+  s0 := Slot(Option(&(i32, a))).new(.Some(&a.*));
+  w := _widen(s0);
+  match(w.get(), .Some(rr) => println(`OUT: ${rr.*}`), .None => ());
+});
+export(main);
