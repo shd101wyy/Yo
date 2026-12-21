@@ -8539,8 +8539,8 @@ local_borrows_mark :: (fn() -> LocalBorrowMark)(
     regions : g_lb_flow_regions.with(_c_len_usizes),
     loops : g_lb_loops.with(_c_len_lb_loops),
     loop_accesses : g_lb_loop_accesses.with(_c_len_lb_loop_accesses),
-    loop_reads : g_lb_loop_reads.with(_c_len_lb_loop_reads),
-    loop_sinks : g_lb_loop_sinks.with(_c_len_lb_loop_sinks)
+    loop_reads : g_lb_loop_reads.with(xs => xs.len()),
+    loop_sinks : g_lb_loop_sinks.with(xs => xs.len())
   )
 );
 /// Restore cluster 4's flow state to `mark` (a function body's end, or a
@@ -16789,8 +16789,6 @@ LbLoopRecord :: struct(start_seq : usize, access_start : usize, read_start : usi
 derive(LbLoopRecord, Copy, Clone);
 _c_len_lb_loops :: (fn(xs : &ArrayList(LbLoopRecord)) -> usize)(xs.len());
 _c_len_lb_loop_accesses :: (fn(xs : &ArrayList(LbLoopAccess)) -> usize)(xs.len());
-_c_len_lb_loop_reads :: (fn(xs : &ArrayList(LbLoopRead)) -> usize)(xs.len());
-_c_len_lb_loop_sinks :: (fn(xs : &ArrayList(LbLoopSink)) -> usize)(xs.len());
 _lb_access_code :: (fn(kind : &LocalBorrowAccess) -> u8)(match(kind, .Read => u8(0), .Write => u8(1), .Move => u8(2), .Exclusive => u8(3)));
 _lb_access_of :: (fn(code : u8) -> LocalBorrowAccess)(
   cond((code == u8(0)) => LocalBorrowAccess.Read, (code == u8(1)) => LocalBorrowAccess.Write, (code == u8(2)) => LocalBorrowAccess.Move, true => LocalBorrowAccess.Exclusive)
@@ -16854,11 +16852,11 @@ lb_loop_note_repoint :: (fn(variable : &Variable, place : &LocalBorrowPlace, at 
 });
 /// Drop the holder reads and sinks recorded past the given lengths.
 _lb_loop_logs_truncate :: (fn(reads : usize, sinks : usize) -> unit)({
-  while(g_lb_loop_reads.with(_c_len_lb_loop_reads) > reads, {
+  while(g_lb_loop_reads.with(xs => xs.len()) > reads, {
     g_lb_loop_reads.with_mut(xs => xs.pop());
     ()
   });
-  while(g_lb_loop_sinks.with(_c_len_lb_loop_sinks) > sinks, {
+  while(g_lb_loop_sinks.with(xs => xs.len()) > sinks, {
     g_lb_loop_sinks.with_mut(xs => xs.pop());
     ()
   });
@@ -16870,8 +16868,8 @@ local_borrow_loop_begin :: (fn() -> usize)({
   rec := LbLoopRecord(
     start_seq : g_lb_flow_seq,
     access_start : g_lb_loop_accesses.with(_c_len_lb_loop_accesses),
-    read_start : g_lb_loop_reads.with(_c_len_lb_loop_reads),
-    sink_start : g_lb_loop_sinks.with(_c_len_lb_loop_sinks)
+    read_start : g_lb_loop_reads.with(xs => xs.len()),
+    sink_start : g_lb_loop_sinks.with(xs => xs.len())
   );
   g_lb_loops.with_mut({ rec }(xs) => xs.push(rec));
   depth
@@ -17006,7 +17004,7 @@ _lb_live_via_back_edge :: (fn(name : &String, at : &Token, head : &ArrayList(Ast
   match(_lb_scan_liveness(stmts, usize(0), ia, name), .Some(live) => live, .None => true)
 });
 /// `tok` lies in the loop whose first and last tokens are `first` and `last`.
-_lb_in_loop :: (fn(tok : &Token, first : &Token, last : &Token) -> bool)(
+_lb_in_loop :: (fn(tok : &Token, first : &Token, last : &Token, ensures(!r || (tok.*.*.character >= first.*.*.character))) -> (r : bool))(
   (tok.*.*.module_path == first.*.*.module_path) && ((tok.*.*.character >= first.*.*.character) && (tok.*.*.character <= last.*.*.character))
 );
 /// A copy a runtime loop's body made: the holder `name`, declared at
