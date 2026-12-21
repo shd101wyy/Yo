@@ -746,6 +746,31 @@ Two shapes, both legal, deliberately different:
 
 The first exists from phase A3; the second from A4.
 
+### 4.5 The benchmark (A4's gate, measured 2026-12-21)
+
+`scripts/bench-arena-tokenizer.sh` builds `scripts/bench/arena-tokenizer.yo` at
+`--optimize 2` and runs each mode 7 times, interleaved; the figure is the
+median wall-clock ns per token of a round, which tokenizes a 1 MiB source
+(248,822 tokens: identifiers, numbers, a string literal, punctuation), keeps
+every token alive to the round's end, walks them once for a checksum, then
+frees them. The tokenizing is the same in every mode; what differs is the
+allocation:
+
+| Mode | What a round allocates and frees | ns/token | vs `heap` |
+| --- | --- | --- | --- |
+| `heap` | a `Box` per token from the program's default heap, the boxes in an `ArrayList`; the list's drop frees each box | 91.311 | 1.00 |
+| `arena` | the same boxes and list placed in A3's `ArenaAllocator`; the drops give the blocks back, then `reset(ResetMode.RetainCapacity)` | 53.220 | 0.58 |
+| `bump` | `Arena.alloc` per token, each linking the one before by an arena reference (no list); `reset()` | 14.745 | 0.16 |
+
+Measured once with stage 1 `bin-b0` (built from develop `425e1e8ea3`) on branch
+`v0291/arena-std` at `7ff5500fd7`, x86_64 Linux, 32 cores shared with other
+jobs (load average 8.7 to 8.8 during the run), the default C compiler inside
+`nix develop`. Wall clock on a shared box, so the ratios are the reading, not
+the nanoseconds. The `bump` mode also skips the list's buffer and the per-box
+owner prefix, which is part of what the origin arena saves; the A4 gate asks
+for the numbers, not a threshold. §6's "build in place" question stays open:
+the copy into the arena is not separated out here.
+
 ## 5. Phases
 
 | Phase | Lands | Needs | Gate |
