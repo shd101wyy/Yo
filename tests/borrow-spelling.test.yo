@@ -351,6 +351,79 @@ test("`r = h.r` re-points to the reference a field holds, and `a := h.r` copies 
   });
   assert(r.y == i32(20), "re-pointed around a loop");
 });
+// A reference or a holder copied out of a value by a field read holds what
+// the value held, to the copy's own last use: the read is no statement-local
+// value, and a field type's origin parameter names the instance's argument
+// (`n.link` of `n : BsH1Link(x)` holds `x`), read through a reference handle
+// too (`a := &n; a.link`)
+// (issues/fixed/2026-12-21-a-reference-read-out-through-a-reference-handle-does-not-keep-its-origin-borrowed.md).
+BsH1Link :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(n : i32, link : Option(&(i32, p))));
+test("a reference copied out of a field is read before its place is written (H1)", {
+  mut(x) := i32(1);
+  pt := Point(x : i32(1), y : i32(10));
+  h := BsRaHolder(r : &pt, n : i32(0));
+  a := h.r;
+  assert(a.y == i32(10), "the copied field reference");
+  n := BsH1Link(x)(n : i32(0), link : Option(&(i32, x)).Some(&x));
+  hn := &n;
+  o := hn.link;
+  assert(match(o, .Some(v) => (v.* == i32(1)), .None => false), "the link's referent");
+  x = i32(2);
+  assert(x == i32(2), "written after the copy's last use");
+});
+// A reference local stored in a holder whose type spells its referent's
+// origin holds that referent: `.Some(r)` with `r := &x` fits `Option(&(i32,
+// x))`, and a write to `x` while the holder is live stays E0911
+// (issues/fixed/2026-12-21-a-reference-local-stored-in-a-holder-declared-over-its-referent-is-e0923.md).
+test("a reference local fits a holder spelled over its referent", {
+  x := i32(1);
+  mut(h) := Option(&(i32, x)).None;
+  r := &x;
+  h = .Some(r);
+  assert(match(h, .Some(v) => v.*, .None => i32(0)) == i32(1), "h holds r's referent");
+});
+comptime_expect_error(
+  bs_spelled_holder_of_a_reference_local_freezes :: (fn() -> i32)({
+    mut(x) := i32(1);
+    mut(h) := Option(&(i32, x)).None;
+    r := &x;
+    h = .Some(r);
+    x = i32(2);
+    match(h, .Some(v) => v.*, .None => i32(0))
+  }),
+  "Cannot write `x` here"
+);
+comptime_expect_error(
+  bs_h1_elided_field_copy_freezes :: (fn() -> i32)({
+    mut(p) := Point(x : i32(1), y : i32(10));
+    h := BsRaHolder(r : &p, n : i32(0));
+    o := h.r;
+    p = Point(x : i32(2), y : i32(20));
+    o.y
+  }),
+  "Cannot write `p` here: `o` borrows `p`"
+);
+comptime_expect_error(
+  bs_h1_spelled_field_copy_freezes :: (fn() -> bool)({
+    mut(x) := i32(1);
+    n := BsH1Link(x)(n : i32(0), link : Option(&(i32, x)).Some(&x));
+    o := n.link;
+    x = i32(2);
+    o.is_some()
+  }),
+  "Cannot write `x` here: `o` borrows `x`"
+);
+comptime_expect_error(
+  bs_h1_field_copy_through_handle_freezes :: (fn() -> bool)({
+    mut(x) := i32(1);
+    n := BsH1Link(x)(n : i32(0), link : Option(&(i32, x)).Some(&x));
+    hn := &n;
+    o := hn.link;
+    x = i32(2);
+    o.is_some()
+  }),
+  "Cannot write `x` here: `o` borrows `x`"
+);
 // A reference to an unsized pointee is the fat pair itself: its re-point
 // stores the new pair, from a reference value, a projection call, or a lend
 // of a place
