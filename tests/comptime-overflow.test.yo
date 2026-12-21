@@ -189,6 +189,33 @@ test("a negative literal is read like a positive one", {
   comptime_expect_error(neg_past_min :: -9223372036854775809, "is below -9223372036854775808");
 });
 
+test("a comptime_int folds exactly past 64 bits", {
+  // comptime_int is unbounded: every fold computes on PROOF_KERNEL K1's
+  // `BigNat` and a sign, so a value outside -2^63..=2^64-1 is a value, not an
+  // error (issues/fixed/2026-12-20-comptime-int-is-64-bit-in-the-compiler-arithmetic-wraps-silently-and-a-larger-literal-is-a-parse-error.md).
+  big :: 1234567890123456789012345;
+  comptime_assert((big % 1000) == 345, "a 25-digit literal keeps its low digits");
+  comptime_assert((big / 1000000000000) == 1234567890123, "a 25-digit literal keeps its high digits");
+  comptime_assert((18446744073709551615 + 2) == 18446744073709551617, "2^64 + 1 as a sum");
+  comptime_assert(((4294967296 * 4294967296) + 1) == 18446744073709551617, "2^64 + 1 as a product");
+  comptime_assert((1180591620717411303424 / 64) == 18446744073709551616, "(2^70) / (2^6) is 2^64");
+  comptime_assert(__yo_comptime_int_shl(1, 70) == 1180591620717411303424, "1 << 70 is 2^70");
+  comptime_assert(u64((1180591620717411303424 / 64) - 1) == u64(18446744073709551615), "back inside u64");
+  assert(u64((1180591620717411303424 / 64) - 1) == u64(18446744073709551615), "back inside u64 at run time");
+  comptime_assert((-9223372036854775807 - 2) == -9223372036854775809, "one below -2^63");
+  comptime_assert((-123456789012345678901234567890 + 123456789012345678901234567890) == 0, "a negative below -2^63 cancels");
+  // The issue's two reproducers, as values.
+  comptime_assert((1234567890123456789 * 987654321) == 1219326311248285321112635269, "the product is exact");
+  comptime_assert((10000000000000000000 + 10000000000000000000) == 20000000000000000000, "the sum is exact");
+});
+
+test("a comptime_int wider than 64 bits does not fit a fixed-width slot", {
+  comptime_expect_error(u64_past_max :: u64(18446744073709551616), "does not fit in u64");
+  comptime_expect_error(u64_product :: u64(4294967296 * 4294967296), "does not fit in u64");
+  comptime_expect_error(i64_past_min :: i64(-9223372036854775809), "does not fit in i64");
+  comptime_expect_error(WideDisc :: enum(A = 18446744073709551616, B = 1), "does not fit in i64");
+});
+
 test("a compile-time value above i64.MAX is still accepted", {
   // The window the compiler holds is -9223372036854775808..=18446744073709551615:
   // everything inside it keeps its exact value, and a value in
