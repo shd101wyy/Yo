@@ -41,7 +41,12 @@ What is rejected, correctly:
 
 ## Root cause
 
-Not traced in the code. In each accepted form the read's root is the handle binding (`a`), a local reference whose own loan of `arena` ends at its last use. The read value's type names the origin `arena`, but the value is not grounded to the places `a` borrows. A method whose result type spells the origin is grounded through its signature, which is why the method form is rejected. The fix is to ground a reference read through a reference handle, whether a field read whole or a call whose result's origin is the receiver's type argument, at the handle's roots, as `_origin_ground_roots` does for a registered borrow.
+Traced on 2026-12-21 (lane `v91-fix-k1-origins`). The handle is not the cause: the direct read `o := n.link` and an elided holder's `o := h.r` (`h := H(r : &x)`) are accepted too, without the pragma, on K1's stage 1 and the v0.2.90 seed. Two defects in `src/evaluator/utils.yo` combine:
+
+1. **A field read gets no look-ahead.** `local_borrow_may_bind_projection_stmt` arms the look-ahead only for a `:=` whose right-hand side is an atom or a non-infix call. A field read (`h.r`, `a.link`, `a.*`) is an infix `.`, so `bind` registers `o`'s roots with the statement-local range (`last_use` is the binding itself): `o` freezes nothing past its own statement, whatever its roots. (`YO_DEBUG_N2B`: `bind o: roots=[x(imm)]`, then `registered; range last_use=<decl>`.)
+2. **A field's spelled origin is resolved in the wrong scope.** R-FIELD (`_origin_field_into`) reads the field type's origin names and resolves them in the reader's environment. A field type keeps its constructor's origin parameter (`link : Option(&(i32, p))`), which the receiver's instance binds (`n : _N(arena)` binds `p` to `arena`). Resolved as written, `p` names nothing in `main`, so `origin_of(n.link)` and `origin_of(a.link.get())` are empty (renaming the local to `p` makes the root appear). The cell form is a call, so it is armed; this half alone accepts it.
+
+The method form is rejected because its result type spells the origin in the method's signature, which the call substitutes.
 
 ## Test
 
