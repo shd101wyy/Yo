@@ -159,7 +159,7 @@ pragma(Pragma.AllowUnsafe);
 { are_types_compatible, are_types_compatible_exact, impl_dispatch_hint } :: import("../types/compatibility.yo");
 { type_to_string, type_to_string_for_message, type_key_epoch } :: import("../types/string.yo");
 { type_identity_slot, type_identity_slot_holds, TYPE_IDENTITY_CACHE_CAP } :: import("../types/type-key.yo");
-{ type_is_bitwise_copy, type_needs_drop, type_contains_rc_cell_or_move_only, type_is_move_only, type_requires_explicit_copy, type_holds_counted_handle, type_lacks_clone, move_only_reason, CaptureBorrow, collect_type_borrows, type_is_second_class, capture_borrow_place_string, capture_borrows_exist, type_first_mut_borrow, is_bound_closure_identity, is_closure_capture_struct, resolve_cell_chain, is_future_value_type, is_bare_callable_into_dyn_fn, type_holds_dyn_by_value, dyn_type_lists_clone, fn_trait_call_func_type, type_carries_origin, nominal_has_hidden_origin, type_reaches_user_drop, type_nominal_drop_uses_roots, note_origin_types_exist, type_is_typed_fnmut_closure, capture_struct_is_fnmut, future_unreturnable_borrow, future_origin_names, note_opaque_result_origins, get_all_some_types, type_is_sized, type_spells_checked_static, closure_fn_trait_of, is_scoped_task_borrow, type_holds_scoped_handle } :: import("../types/utils.yo");
+{ type_is_bitwise_copy, type_needs_drop, type_contains_rc_cell_or_move_only, type_is_move_only, type_requires_explicit_copy, type_holds_counted_handle, type_lacks_clone, move_only_reason, CaptureBorrow, collect_type_borrows, type_is_second_class, capture_borrow_place_string, capture_borrows_exist, type_first_mut_borrow, is_bound_closure_identity, is_closure_capture_struct, resolve_cell_chain, is_future_value_type, is_bare_callable_into_dyn_fn, type_holds_dyn_by_value, dyn_type_lists_clone, fn_trait_call_func_type, type_carries_origin, nominal_has_hidden_origin, type_reaches_user_drop, type_nominal_drop_uses_roots, note_origin_types_exist, type_is_typed_fnmut_closure, capture_struct_is_fnmut, future_unreturnable_borrow, future_origin_names, note_opaque_result_origins, get_all_some_types, type_is_sized, type_spells_checked_static, closure_fn_trait_of, is_scoped_task_borrow, type_holds_scoped_handle, type_holds_unsafe_cell } :: import("../types/utils.yo");
 { expr_info_table_set, is_mut_global, is_thread_local, lookup_lowering, is_reference_self_place, unsize_reference_mode, yield_reference_mode, yield_reference_decl, mark_fnonce_capture_drop, mark_arm_keep_drop } :: import("../expr-info.yo");
 { is_global_mut_rule_exempt } :: import("./memory-safety.yo");
 // The scope-end drops build + evaluate `__yo_drop(name)` calls.
@@ -8478,7 +8478,15 @@ LocalBorrowInfo :: struct(
   /// itself, and its loan on those places keeps the parameter's shared mode
   /// (VERDICTS-18 §B), so two results and a read of the arena coexist and a
   /// write, `&mut` lend or move of it conflicts (E0911).
-  (shared_loan : bool) ?= false
+  (shared_loan : bool) ?= false,
+  /// Rule P (FABLE-L-ORIGIN-HOLE-RULING-2026-12-21 §3): the pin a join or a
+  /// capture store took on a `&mut` reference binding whose entries it read
+  /// in place of the binding (`last = .Some(&a.*)` holds what `a` borrows,
+  /// not `a`). Its one place is the binding, in the stored reborrow's mode,
+  /// from the store to the binding's scope end: no write, move or `&mut`
+  /// lend through it while a `&` reborrow may be stored, no use at all while
+  /// a `&mut` one may. Its name is hidden, so no holder's set contains it.
+  (handle_pin : bool) ?= false
 );
 derive(LocalBorrowInfo, Clone);
 /// The loan `info` keeps on its places is exclusive: a `&mut` borrow that is
@@ -10015,6 +10023,19 @@ _lb_raise_conflict :: (
   );
   cell_note := cond(frozen.through_cell => " (below a reference cell the cell is the unit, so every place in it overlaps)", true => "");
   entries := ArrayList(TokenAndError).new();
+  if(info.handle_pin, {
+    pin_mode := if(info.is_mut, "`&mut`", "`&`");
+    pin_rule := if(info.is_mut, `while it may be stored, \`${ftext}\` is not used`, `while it may be stored, \`${ftext}\` is not written, moved or lent \`&mut\``);
+    entries.push(
+      TokenAndError(
+        token : Rc.clone(tok.*),
+        error_message : `Cannot ${_lb_verb(kind)} \`${_lb_place_text(place)}\` here: a ${pin_mode} reborrow through \`${ftext}\` was stored, and the holder it went into keeps what \`${ftext}\` borrows, not \`${ftext}\` itself, so ${pin_rule}.`
+      )
+    );
+    entries.push(TokenAndError(token : Rc.clone(info.start), error_message : `the reborrow through \`${ftext}\` is stored here:`));
+    try(raise_flow_violation(with_code(format_error_messages_with_help(&entries, Option(String).Some(`store an owned copy (\`${ftext}.*.clone()\`), or make the access before the store; the pin lasts to the end of \`${ftext}\`'s block`)), E_LOCAL_BORROW_CONFLICT), ctx));
+    return(.Ok(()));
+  });
   entries.push(
     TokenAndError(
       token : Rc.clone(tok.*),
@@ -10222,7 +10243,9 @@ local_borrows_live_at :: (fn(tok : &Token) -> ArrayList(LocalBorrowInfo))({
     j = (j - usize(1));
     match(
       g_local_borrow_joins.with(xs => xs.get(j).cloned()),
-      .Some(jinfo) => if(_lb_live_at(&jinfo, tok), {
+      // A rule-P pin freezes a binding; the loan the stored reborrow holds
+      // is the holder's own entry.
+      .Some(jinfo) => if(!jinfo.handle_pin && _lb_live_at(&jinfo, tok), {
         out.push(jinfo);
       }),
       .None => ()
@@ -11438,9 +11461,29 @@ ProjectionRootArg :: struct(
   /// root only through an impl's origin parameter its type carries: the
   /// result points where its references do, never into the argument
   /// itself, so a temporary argument is no root (R-TEMP).
-  by_value : bool
+  by_value : bool,
+  /// An argument of a cell-lend call (`cell_lend_argument`) other than the
+  /// lender: the callee may store it in the memory the `&mut` result points
+  /// at, so the result holds what it holds (`origin_of`), each place in its
+  /// own mode (ZIG_STYLE_ALLOCATORS.A4-lend, rule U;
+  /// issues/2026-12-21-an-arena-alloc-drops-the-origins-its-by-value-argument-carries.md).
+  (stored : bool) ?= false
 );
 derive(ProjectionRootArg, Clone);
+/// The argument `arg` (evaluated) is passed to a `&` parameter and its type
+/// holds an `UnsafeCell`: it can lend a `&mut` result (ZIG_STYLE_ALLOCATORS.A4-lend,
+/// an arena's `alloc(self : &Self, v : T) -> &mut(T, self)`), whose referent
+/// the unsafe callee promises is unaliased.
+cell_lend_argument :: (fn(arg : &AstExpr, ctx : &EvalContext) -> bool)(
+  match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ast_expr_strip_borrow_marker(arg))),
+    .Some(cai) => type_holds_unsafe_cell(&t_slot_pointee(&cai.ty()), false),
+    .None => false
+  )
+);
+/// A value of `ty` holds a loan a call may store: an origin, a closure's
+/// capture borrows, a scoped task's handle or a borrowing future.
+_type_holds_storable_loan :: (fn(ty : &TypeValue) -> bool)(type_carries_origin(ty) || (type_holds_closure_loans(ty) || (type_holds_scoped_handle(ty) || is_future_value_type(ty))));
 _strip_lend :: (fn(e : &AstExpr) -> AstExpr)(
   cond(
     ast_expr_is_fn_call_of(e, BF_ADDR_OF, Option(usize).Some(usize(1))) => match(
@@ -11516,6 +11559,16 @@ projection_call_root_args :: (fn(call : &AstExpr, ctx : &EvalContext) -> ArrayLi
   // A generic callee's by-value result holds what every argument typed over
   // its binders holds, whatever the specialization spells (O-3).
   binder_modes := generic_result_binder_modes(call, &mc_ft, fn_param_slots(&meta_ty).len(), ctx);
+  // A cell-lend call (`cell_lend_argument`): a `&mut` result whose origin
+  // names an argument lent to a `&` parameter of a type holding an
+  // `UnsafeCell`. The callee may write any other argument into the memory
+  // the result points at, so every one of them is a root (`stored`, below).
+  result_is_mut := match(projection_call_mode_of(call, ctx), .Some(m) => m, .None => false);
+  (cell_lend : bool) = false;
+  // Per argument: the lender, and a candidate for a stored root (neither a
+  // raw pointer nor a type argument, and not already a root).
+  lenders := ArrayList(bool).new();
+  candidates := ArrayList(bool).new();
   (i : usize) = usize(0);
   while(i < args.len(), {
     p_ref := match(param_is_ref.get(i), .Some(b) => b, .None => false);
@@ -11556,10 +11609,41 @@ projection_call_root_args :: (fn(call : &AstExpr, ctx : &EvalContext) -> ArrayLi
     p_via_impl_origin := (!p_raw && (!p_named && (unmatched && p_carries)));
     p_in := (p_named || p_via_impl_origin);
     p_holder := (p_own && !p_ref && p_carries);
-    if((p_ref || (!p_own || p_holder)) && p_in, {
+    p_root := ((p_ref || (!p_own || p_holder)) && p_in);
+    if(p_root, {
       match(args.get(i).cloned(), .Some(a) => out.push(ProjectionRootArg(arg : _strip_lend(&a), is_mut : p_ref, label : _param_label_at(&meta_ty, i), by_value : (p_holder || p_via_impl_origin))), .None => ());
     });
+    p_lender := (result_is_mut && (p_named && (!p_ref && (!p_own && match(args.get(i).cloned(), .Some(la) => cell_lend_argument(&la, ctx), .None => false)))));
+    if(p_lender, {
+      cell_lend = true;
+    });
+    lenders.push(p_lender);
+    candidates.push(!p_raw && (!p_type_arg && !p_root));
     i = (i + usize(1));
+  });
+  // Rule U (FABLE-L-ORIGIN-HOLE-RULING-2026-12-21 §3, U1): the result of a
+  // cell-lend call holds what every other argument holds. A reference
+  // argument is a root as a named one is (R-TEMP rejects a temporary); one
+  // passed by value is a root when it holds a loan the callee may store.
+  if(cell_lend, {
+    (si : usize) = usize(0);
+    while(si < args.len(), si = (si + usize(1)), {
+      if(!match(lenders.get(si).copied(), .Some(b) => b, .None => true) && match(candidates.get(si).copied(), .Some(b) => b, .None => false), {
+        s_ref := match(param_is_ref.get(si), .Some(b) => b, .None => false);
+        s_own := match(param_is_owning.get(si), .Some(b) => b, .None => true);
+        match(
+          args.get(si).cloned(),
+          .Some(sa) => {
+            s_by_value := (s_own && !s_ref);
+            s_holds := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&_strip_lend(&sa))), .Some(sai) => _type_holds_storable_loan(&sai.ty()), .None => false);
+            if(!s_by_value || s_holds, {
+              out.push(ProjectionRootArg(arg : _strip_lend(&sa), is_mut : s_ref, label : _param_label_at(&meta_ty, si), by_value : s_by_value, stored : true));
+            });
+          },
+          .None => ()
+        );
+      });
+    });
   });
   out
 });
@@ -16797,8 +16881,9 @@ local_borrow_loop_end :: (fn(depth : usize, loop_expr : &AstExpr, head : &ArrayL
     gen_tok := match(e.gen_tok.clone(), .Some(t) => t, .None => loop_tok.clone());
     live_after := _lb_tok_after(&e.end, &loop_last);
     // A19a: the entry outlives the body (no kill shortened it inside), and its
-    // root is the body's.
-    if(!_lb_tok_after(&body_last, &e.end), {
+    // root is the body's. A rule-P pin is a binding declared before the loop
+    // (the filter above), never a reference into the body.
+    if(!e.handle_pin && !_lb_tok_after(&body_last, &e.end), {
       (pi : usize) = usize(0);
       while(pi < e.places.len(), {
         match(
@@ -16841,7 +16926,10 @@ local_borrow_loop_end :: (fn(depth : usize, loop_expr : &AstExpr, head : &ArrayL
           );
           qi = (qi + usize(1));
         });
-        if(overlaps && _lb_live_via_back_edge(&e.name, &a.tok, head, &stmts, live_after), {
+        // A rule-P pin of a binding declared before the loop is live around
+        // the back edge whatever the holder does: the stored reborrow may have
+        // been handed on.
+        if(overlaps && (e.handle_pin || _lb_live_via_back_edge(&e.name, &a.tok, head, &stmts, live_after)), {
           try(_local_borrow_access_live(&a.place, &kind, &a.tok, &a.tok, Option(ArrayList(AstExpr)).None, ctx, back_edge : Option(LocalBorrowInfo).Some(e.clone())));
         });
       });
@@ -16902,6 +16990,15 @@ _origin_ground_root :: (fn(root : OriginRootPlace, out : &mut ArrayList(OriginRo
   if(!through_reference, {
     _origin_push(root.clone(), out);
   });
+  // Rule P: the join keeps what a `&mut` reference binding borrows, not the
+  // binding, so the binding is pinned while the stored reborrow may live.
+  match(
+    get_variables_from_env(env, root.place.root_name.clone()).last().cloned(),
+    .Some(pv) => if(variable_is_reference_binding(&pv) && for_desugar_site_of(&pv.*.token).is_none(), {
+      _pin_reference_handle(&pv, root.is_mut, at);
+    }),
+    .None => ()
+  );
   (ei : usize) = usize(0);
   while(ei < entries.len(), {
     match(
@@ -16912,6 +17009,65 @@ _origin_ground_root :: (fn(root : OriginRootPlace, out : &mut ArrayList(OriginRo
     ei = (ei + usize(1));
   });
 });
+/// Rule P (FABLE-L-ORIGIN-HOLE-RULING-2026-12-21 §3): a reborrow through the
+/// `&mut` reference binding `v` (a plain `a := &mut x`, a `&mut` projection
+/// binding, an arena handle lent through a cell) is stored at `at` by a join
+/// that keeps `v`'s entries, not `v`. A write through `v` is an access of the
+/// place `v` by name, which no such entry names, so `v` is pinned in the
+/// stored reborrow's mode (`is_mut`) from `at` to `v`'s scope end: the sound
+/// over-approximation of "frozen while the reborrow lives", since the holder
+/// may hand its value on. A `&` binding is read-only already. The pin lives
+/// in the joins table (it must outlive the joining block), under a hidden name
+/// no holder lookup matches
+/// (issues/2026-12-21-a-stored-reborrow-of-an-arena-handle-does-not-freeze-the-handle.md,
+/// issues/2026-12-21-a-stored-reborrow-through-a-mut-reference-binding-does-not-freeze-the-binding.md).
+_pin_reference_handle :: (fn(v : &Variable, is_mut : bool, at : &Token) -> unit)({
+  handle_mut := match(local_borrow_info_of(v.*.*.name.clone(), &v.*.*.token), .Some(hi) => hi.is_mut, .None => false);
+  if(!handle_mut, {
+    return(());
+  });
+  scope_end := match(_lb_binding_site_of(v), .Some(site) => Rc.clone(site.scope_end), .None => return(()));
+  pin_name := `${HANDLE_PIN_PREFIX}${v.*.*.name}`;
+  // A body evaluated again (a trial pass, a loop's re-walk) pins once.
+  (k : usize) = g_local_borrow_joins.with(_c_len_5);
+  while(k > usize(0), {
+    k = (k - usize(1));
+    match(
+      g_local_borrow_joins.with(xs => xs.get(k).cloned()),
+      .Some(pe) => if(pe.handle_pin && ((pe.is_mut == is_mut) && (_lb_same_decl(pe.name.clone(), &pe.decl, pin_name.clone(), &v.*.*.token) && ((pe.start.*.module_path == at.*.*.module_path) && (pe.start.*.character == at.*.*.character)))), {
+        return(());
+      }),
+      .None => ()
+    );
+  });
+  places := ArrayList(LocalBorrowPlace).new();
+  places.push(local_borrow_place_of_variable(v));
+  entry := LocalBorrowInfo(
+    name : pin_name,
+    decl : Rc.clone(v.*.*.token),
+    start : at.clone(),
+    desugar_site : Option(Token).None,
+    is_mut : is_mut,
+    places : places,
+    last_use : Rc.clone(scope_end),
+    end : scope_end,
+    parents : ArrayList(LocalBorrowInfo).new(),
+    crosses_cell : false,
+    module_root : v.*.*.is_module_level(),
+    step_pin : Option(Variable).None,
+    gen_seq : _lb_flow_next_seq(),
+    gen_exits : g_lb_flow_exits,
+    gen_tok : Option(Token).Some(at.clone()),
+    handle_pin : true
+  );
+  g_local_borrow_joins.with_mut({ entry }(xs) => {
+    xs.push(entry);
+    ()
+  });
+});
+/// The hidden name of a rule-P pin (`_pin_reference_handle`): no binding is
+/// spelled with it.
+HANDLE_PIN_PREFIX :: "<pin>";
 /// The path of the place `e` names, root first: its name, then each `.f` step
 /// and `.*`. `.None` for any other shape (an index, a call).
 _place_path_segments :: (fn(e0 : &AstExpr) -> Option(ArrayList(String)))({
@@ -18054,7 +18210,7 @@ _origin_through_match_bindings :: (fn(roots : &ArrayList(OriginRootPlace), env :
   });
   out
 });
-export(RepointHidden, variable_holds_reference_value, field_read_binds_reference, note_repoint_hidden, repoint_hidden_of, reject_repoint_to_derived_result, reject_reference_assign_not_taken, param_field_reference_store_check, instance_field_origin_names, projection_call_mode_of, unsize_root_args, projection_body_mismatch_message, ProjectionRootArg, is_temporary_operand, is_computed_reference_operand, deref_is_owning_handle_step, origin_temporary_entry, origin_temporary_root, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, ORIGIN_LOST_ROOT, origin_scope_close, ORIGIN_SCRUTINEE_ROOT, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, projection_call_root_args, projection_call_callee_type, OriginRootPlace, origin_of, variable_holder_roots, origin_held_by, reference_value_root_held, origin_param_names_of, param_declared_origin_slot, is_body_parameter, place_write_join, rigid_param_slot, is_rigid_origin_name, origin_name_phrase, BorrowCaptureOuter, note_borrow_capture_outer, borrow_capture_outer, apply_capture_store_joins, holder_future_roots, bind, bind_join, bind_join_roots_for, return_check, _origin_through_match_bindings, note_ref_payload_source, ref_payload_source, note_ref_payload_held, note_borrow_match_source, borrow_match_source, n2b_roots_text, audit_origin_totality, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_opaque_call_result, capture_borrow_origin, type_holds_closure_loans, note_fn_value_definition, fn_value_definition, type_var_ids_of, deref_chain_atom, deref_chain_depth, ReborrowLink, reference_reborrow_chain, store_through_mut_join, store_via_mut_reference, store_via_targets, flow_write_back_through, local_mut_borrow_of_holder, expr_is_mut_reference_value, _static_module_level, _static_slot_param, _static_offending_root, _static_origin_reject, _static_join_subset_check, _static_offending_root_of, _static_value_offense, _static_lend_offense, _static_value_roots, byvalue_param_origin_names, yield_origin_place, is_yield_origin_root);
+export(RepointHidden, variable_holds_reference_value, field_read_binds_reference, note_repoint_hidden, repoint_hidden_of, reject_repoint_to_derived_result, reject_reference_assign_not_taken, param_field_reference_store_check, instance_field_origin_names, projection_call_mode_of, unsize_root_args, projection_body_mismatch_message, ProjectionRootArg, is_temporary_operand, is_computed_reference_operand, deref_is_owning_handle_step, origin_temporary_entry, origin_temporary_root, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, ORIGIN_LOST_ROOT, origin_scope_close, ORIGIN_SCRUTINEE_ROOT, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, projection_call_root_args, cell_lend_argument, projection_call_callee_type, OriginRootPlace, origin_of, variable_holder_roots, origin_held_by, reference_value_root_held, origin_param_names_of, param_declared_origin_slot, is_body_parameter, place_write_join, rigid_param_slot, is_rigid_origin_name, origin_name_phrase, BorrowCaptureOuter, note_borrow_capture_outer, borrow_capture_outer, apply_capture_store_joins, holder_future_roots, bind, bind_join, bind_join_roots_for, return_check, _origin_through_match_bindings, note_ref_payload_source, ref_payload_source, note_ref_payload_held, note_borrow_match_source, borrow_match_source, n2b_roots_text, audit_origin_totality, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_opaque_call_result, capture_borrow_origin, type_holds_closure_loans, note_fn_value_definition, fn_value_definition, type_var_ids_of, deref_chain_atom, deref_chain_depth, ReborrowLink, reference_reborrow_chain, store_through_mut_join, store_via_mut_reference, store_via_targets, flow_write_back_through, local_mut_borrow_of_holder, expr_is_mut_reference_value, _static_module_level, _static_slot_param, _static_offending_root, _static_origin_reject, _static_join_subset_check, _static_offending_root_of, _static_value_offense, _static_lend_offense, _static_value_roots, byvalue_param_origin_names, yield_origin_place, is_yield_origin_root);
 export(drop_owned_match_binding_at_arm_end, match_scrutinee_is_capture, local_borrow_register_match_place, local_borrow_note_match_place, note_consuming_match_scrutinee, consuming_match_scrutinee_at, note_consuming_destructure_source, consuming_destructure_source_at, moved_value_help, _lb_arrow_shadows, _lb_fn_literal_binds, _lb_mentions);
 export(
   LocalBorrowPlace,
