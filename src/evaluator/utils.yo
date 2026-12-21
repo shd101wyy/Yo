@@ -249,6 +249,11 @@ derive(BorrowMatchSourceDecl, Clone);
 (mut(g_lb_flow_seq) : usize) = usize(0);
 (mut(g_lb_flow_exits) : usize) = usize(0);
 (g_lb_flow_regions : RefCell(ArrayList(usize))) = RefCell(ArrayList(usize)).new(ArrayList(usize).new());
+/// The last token of each function body being evaluated, innermost last
+/// (`local_borrow_body_begin`): a value stored into a parameter's referent
+/// outlives the body, so what it borrows of the body's parameters stays
+/// borrowed to here (`bind_join_roots_for`).
+(g_lb_body_ends : RefCell(ArrayList(Token))) = RefCell(ArrayList(Token)).new(ArrayList(Token).new());
 (g_lb_loops : RefCell(ArrayList(LbLoopRecord))) = RefCell(ArrayList(LbLoopRecord)).new(ArrayList(LbLoopRecord).new());
 (g_lb_loop_accesses : RefCell(ArrayList(LbLoopAccess))) = RefCell(ArrayList(LbLoopAccess)).new(ArrayList(LbLoopAccess).new());
 (g_local_borrow_patterns : RefCell(ArrayList(LocalBorrowPatternBinding))) = RefCell(ArrayList(LocalBorrowPatternBinding)).new(ArrayList(LocalBorrowPatternBinding).new());
@@ -8525,7 +8530,7 @@ local_borrows_active :: (fn() -> bool)((g_local_borrows.with(_c_len_5) > usize(0
 /// body that joined it, so its entries die with the body, not the block).
 /// The last three are cluster 4's flow state (`local_borrow_flow_restore`):
 /// the region stack, the loop stack and the loops' recorded accesses.
-LocalBorrowMark :: struct(borrows : usize, patterns : usize, match_places : usize, joins : usize, regions : usize, loops : usize, loop_accesses : usize);
+LocalBorrowMark :: struct(borrows : usize, patterns : usize, match_places : usize, joins : usize, regions : usize, loops : usize, loop_accesses : usize, body_ends : usize);
 derive(LocalBorrowMark, Copy, Clone);
 local_borrows_mark :: (fn() -> LocalBorrowMark)(
   LocalBorrowMark(
@@ -8535,7 +8540,8 @@ local_borrows_mark :: (fn() -> LocalBorrowMark)(
     joins : g_local_borrow_joins.with(_c_len_5),
     regions : g_lb_flow_regions.with(_c_len_usizes),
     loops : g_lb_loops.with(_c_len_lb_loops),
-    loop_accesses : g_lb_loop_accesses.with(_c_len_lb_loop_accesses)
+    loop_accesses : g_lb_loop_accesses.with(_c_len_lb_loop_accesses),
+    body_ends : g_lb_body_ends.with(_c_len_body_ends)
   )
 );
 /// Restore cluster 4's flow state to `mark` (a function body's end, or a
@@ -8543,6 +8549,7 @@ local_borrows_mark :: (fn() -> LocalBorrowMark)(
 /// the failed evaluation pushed is dropped.
 local_borrow_flow_restore :: (fn(mark : LocalBorrowMark) -> unit)({
   local_borrow_flow_region_end(mark.regions);
+  local_borrow_body_end(mark);
   while(g_lb_loops.with(_c_len_lb_loops) > mark.loops, {
     g_lb_loops.with_mut(xs => xs.pop());
     ()
@@ -16908,6 +16915,18 @@ bind_join_roots_for :: (fn(variable : &Variable, roots : &ArrayList(OriginRootPl
   // which later kill lies on every path from it (cluster 4).
   gen_seq := _lb_flow_next_seq();
   gen_exits := g_lb_flow_exits;
+  // The reborrow rule for a store into a parameter's storage
+  // (issues/2026-12-20-a-mut-reborrow-stored-through-another-mut-parameter-leaves-the-original-usable.md):
+  // a holder that is a parameter of this body has no binding site, and what
+  // it holds outlives its last mention: a reference parameter's referent and
+  // a by-value parameter's reference fields are the caller's storage, and
+  // its own slot lives to the body's end at most. A ground place rooted at
+  // another parameter of this body (`a.* = .Some(&mut b.*)`) is a reborrow
+  // through it for the origin the holder's type spells, which outlives the
+  // call, so that parameter stays borrowed from the store to the body's end
+  // (Rust's "reborrowed for `'p`"): exclusive for a `&mut` reborrow, frozen
+  // for a `&` one.
+  escape_end := if(site.is_none() && is_body_parameter(variable, env), g_lb_body_ends.with(_c_last_body_end), Option(Token).None);
   (ri : usize) = usize(0);
   while(ri < ground.len(), {
     match(
@@ -16933,6 +16952,15 @@ bind_join_roots_for :: (fn(variable : &Variable, roots : &ArrayList(OriginRootPl
             e_end = Rc.clone(e_last_use);
             e_site = .Some(for_tok);
           },
+          .None => ()
+        );
+        match(
+          &escape_end,
+          .Some(be) => if((root.place.root_name != variable.*.*.name) && (_lb_root_is_body_parameter(&root, env) && _lb_tok_after(be, &e_end)), {
+            e_start = at.clone();
+            e_last_use = be.clone();
+            e_end = be.clone();
+          }),
           .None => ()
         );
         entry := LocalBorrowInfo(
@@ -16963,6 +16991,15 @@ bind_join_roots_for :: (fn(variable : &Variable, roots : &ArrayList(OriginRootPl
   });
   .Ok(())
 });
+/// The ground place `root` is rooted at a parameter of the body being
+/// evaluated (a reborrow through it).
+_lb_root_is_body_parameter :: (fn(root : &OriginRootPlace, env : &Environment) -> bool)(
+  match(
+    get_variables_from_env(env, root.place.root_name.clone()).last().cloned(),
+    .Some(rv) => (!root.place.module_root && (is_body_parameter(&rv, env) && _lb_same_decl(rv.*.name.clone(), &rv.*.token, root.place.root_name.clone(), &root.place.root_decl))),
+    .None => false
+  )
+);
 /// Drop the holder's flow-set entries (a whole-holder assignment replaced
 /// its value — kill, before the new set's gen).
 ///
@@ -17018,6 +17055,23 @@ local_borrow_flow_region_begin :: (fn() -> usize)({
 local_borrow_flow_region_end :: (fn(depth : usize) -> unit)({
   while(g_lb_flow_regions.with(_c_len_usizes) > depth, {
     g_lb_flow_regions.with_mut(xs => xs.pop());
+    ()
+  });
+});
+_c_len_body_ends :: (fn(xs : &ArrayList(Token)) -> usize)(xs.len());
+_c_last_body_end :: (fn(xs : &ArrayList(Token)) -> Option(Token))(xs.last().cloned());
+/// A function body begins (`evaluate_begin_expression`): its last token is
+/// where a parameter's referent outlives it (`g_lb_body_ends`).
+local_borrow_body_begin :: (fn(body : &AstExpr) -> unit)({
+  tok := ast_expr_token(body);
+  end := _last_token_of(body, &tok);
+  g_lb_body_ends.with_mut({ end }(xs) => xs.push(end));
+});
+/// The function bodies begun since `mark` have ended, on every path out of
+/// them (an error included).
+local_borrow_body_end :: (fn(mark : LocalBorrowMark) -> unit)({
+  while(g_lb_body_ends.with(_c_len_body_ends) > mark.body_ends, {
+    g_lb_body_ends.with_mut(xs => xs.pop());
     ()
   });
 });
@@ -18769,6 +18823,8 @@ export(
   local_borrows_mark,
   local_borrows_truncate,
   local_borrow_joins_truncate,
+  local_borrow_body_begin,
+  local_borrow_body_end,
   local_borrow_flow_restore,
   local_borrow_flow_region_begin,
   local_borrow_flow_region_end,

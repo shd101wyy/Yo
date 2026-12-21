@@ -1,0 +1,29 @@
+// expect: accept
+// param-store-mut-reborrow-stored-through-mut-param with `b`'s own read before the store: after the store only the stored
+// alias is used.
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+_ok :: (fn(generic(p : Origin, q : Origin), a : &mut(Option(&mut(ArrayList(i32), p)), q), b : &mut(ArrayList(i32), p)) -> i32)({
+  n := b.index(usize(0)).*;
+  a.* = Option(&mut(ArrayList(i32), p)).Some(&mut b.*);
+  match(
+    a,
+    .Some(m) => {
+      mut(i) := usize(0);
+      while(i < usize(1000), {
+        m.push(i32(7));
+        i = (i + usize(1));
+      });
+    },
+    .None => ()
+  );
+  n
+});
+main :: (fn() -> unit)({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(7));
+  mut(slot) := Option(&mut ArrayList(i32)).None;
+  n := _ok(&mut slot, &mut xs);
+  println(&n);
+});
+export(main);
