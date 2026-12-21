@@ -9417,16 +9417,18 @@ local_borrow_is_binding_stmt :: (fn(stmt : &AstExpr) -> bool)(
 /// a plain value leaves it unused.
 /// A destructuring `(p, q) := call(...)` is handed it too: each name whose
 /// element carries an origin freezes what the call lent until its own last
-/// use (N2b's binding freeze).
+/// use (N2b's binding freeze). So is a field read (`o := h.r`, `o := a.*`,
+/// an infix `.`): a reference or a holder copied out of a value holds what
+/// the value held, to its own last use, not to its binding statement
+/// (issues/2026-12-21-a-reference-read-out-through-a-reference-handle-does-not-keep-its-origin-borrowed.md).
 local_borrow_may_bind_projection_stmt :: (fn(stmt : &AstExpr) -> bool)(
   ast_expr_is_fn_call_of(stmt, BK_INIT_ASSIGN, Option(usize).Some(usize(2))) && match(
     stmt,
     Rc(.FnCall(_, _, Rc(sargs), _, _)) => (
       match(sargs.get(usize(0)).cloned(), .Some(l) => (ast_expr_is_atom(&l) || ast_expr_is_fn_call(&l)), .None => false) && match(
         sargs.get(usize(1)).cloned(),
-        .Some(Rc(.FnCall(_, _, _, r_infix, _))) => !r_infix,
-        .Some(Rc(.Atom(_, _))) => true,
-        _ => false
+        .Some(r) => (ast_expr_is_atom(&r) || (ast_expr_is_fn_call_of(&r, BF_DOT, Option(usize).Some(usize(2))) || match(&r, Rc(.FnCall(_, _, _, r_infix, _)) => !r_infix.*, _ => false))),
+        .None => false
       )
     ),
     Rc(.Atom(_, _)) => false
@@ -12824,9 +12826,20 @@ _origin_field_into :: (fn(node : &AstExpr, fi : &ExprInfo, env : &Environment, c
   });
   f_names := ArrayList(String).new();
   origin_param_names_of(&f_ty, &mut f_names, u32(0));
+  // A field type keeps its constructor's origin parameters (`link :
+  // Option(&(i32, p))` in `S :: (fn(comptime(p) : Origin) -> …)`), which the
+  // receiver's instance binds (`n : S(x)` names `x`): the names are read
+  // through the instance, never resolved as written in this scope, where `p`
+  // names nothing, or another binding
+  // (issues/2026-12-21-a-reference-read-out-through-a-reference-handle-does-not-keep-its-origin-borrowed.md).
+  // A name that resolves to no binding here (an elided argument's
+  // position-name, a name of another scope) leaves the value's place
+  // unknown: the receiver's origin joins, as for a field that spells none.
   if(f_names.len() > usize(0), {
-    _origin_names_into(&f_names, t_slot_is_mut_ref(&f_ty), env, out);
-    return(());
+    names := match(_field_read_instance_names(node, ctx), .Some(ins) => ins, .None => f_names);
+    if(_origin_bound_names_into(&names, t_slot_is_mut_ref(&f_ty), env, out), {
+      return(());
+    });
   });
   match(
     node,
@@ -12837,6 +12850,65 @@ _origin_field_into :: (fn(node : &AstExpr, fi : &ExprInfo, env : &Environment, c
     ),
     Rc(.Atom(_, _)) => ()
   );
+});
+/// The origin names of the field `node` reads (`recv.f`), resolved through
+/// the receiver's struct instance (`instance_field_origin_names`): a field
+/// type's constructor parameter maps to the instance's type argument. The
+/// receiver is read through its references (`a.f` with `a : &S(x)`).
+/// `.None` when the receiver is no struct instance or `node` no field read.
+_field_read_instance_names :: (
+  fn(
+    node : &AstExpr,
+    ctx : &EvalContext,
+    // Only a field read has a field's names.
+    ensures(match(&r, .Some(_) => ast_expr_is_fn_call_of(node, BF_DOT, Option(usize).Some(usize(2))), .None => true))
+  ) -> (r : Option(ArrayList(String)))
+)({
+  if(!ast_expr_is_fn_call_of(node, BF_DOT, Option(usize).Some(usize(2))), {
+    return(Option(ArrayList(String)).None);
+  });
+  fr_args := match(node, Rc(.FnCall(_, _, Rc(fa), _, _)) => fa.clone(), Rc(.Atom(_, _)) => return(Option(ArrayList(String)).None));
+  recv := match(fr_args.get(usize(0)).cloned(), .Some(r) => r, .None => return(Option(ArrayList(String)).None));
+  label := match(fr_args.get(usize(1)).cloned(), .Some(l) => l, .None => return(Option(ArrayList(String)).None));
+  if(!ast_expr_is_atom(&label) || ast_expr_is_atom_of(&label, "*"), {
+    return(Option(ArrayList(String)).None);
+  });
+  r_ty := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ast_expr_strip_borrow_marker(&recv))), .Some(ri) => Rc.clone(ri.ty()), .None => return(Option(ArrayList(String)).None));
+  (inst : TypeValue) = _pos_unslot(&t_refine_inner(&r_ty));
+  while(match(&inst, Rc(.Reference(_, _, _)) => true, _ => false), {
+    inst = match(_pos_deref(&inst), .Some(pointee) => _pos_unslot(&t_refine_inner(&pointee)), .None => return(Option(ArrayList(String)).None));
+  });
+  instance_field_origin_names(&inst, &ast_expr_token(&label).*.value.*.clone(), false)
+});
+/// `_origin_names_into` that reports whether every name is bound here: a
+/// runtime binding's place joins `out`, an origin parameter (a compile-time
+/// binding: the caller's storage) contributes none, and a name bound to
+/// nothing in `env` makes the answer false.
+_origin_bound_names_into :: (
+  fn(
+    names : &ArrayList(String),
+    is_mut : bool,
+    env : &Environment,
+    out : &mut ArrayList(OriginRootPlace),
+    // No name, nothing unbound; and `out` only grows.
+    ensures(cond(names.len() == usize(0) => r, true => true)),
+    ensures(out.len() >= old(out.len()))
+  ) -> (r : bool)
+)({
+  (all_bound : bool) = true;
+  (ni : usize) = usize(0);
+  while(ni < names.len(), ni = (ni + usize(1)), {
+    match(
+      get_variables_from_env(env, names(ni).clone()).last().cloned(),
+      .Some(nv) => if(!nv.*.is_compile_time_only(), {
+        _origin_push(OriginRootPlace(place : local_borrow_place_of_variable(&nv), is_mut : is_mut), out);
+      }),
+      .None => {
+        all_bound = false;
+      }
+    );
+  });
+  all_bound
 });
 /// Spelled origin names as roots: a name naming a RUNTIME binding is that
 /// binding's place; an origin parameter (a compile-time `Origin` binding)

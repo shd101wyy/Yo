@@ -1,0 +1,21 @@
+// expect: E0911
+// The issue's field form: `o := a.link` through the reference handle `a := &n` holds `xs` (the instance's argument
+// for the field's origin parameter) after `a`'s last use, so the pushes while `o` is live are rejected
+// (issues/2026-12-21-a-reference-read-out-through-a-reference-handle-does-not-keep-its-origin-borrowed.md).
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+_S :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(n : i32, link : Option(&(i32, p))));
+main :: (fn() -> unit)({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(7));
+  n := _S(xs)(n : i32(0), link : Option(&(i32, xs)).Some(xs.index(usize(0))));
+  a := &n;
+  o := a.link;
+  mut(i) := usize(0);
+  while(i < usize(1000), {
+    xs.push(i32(1));
+    i = (i + usize(1));
+  });
+  match(o, .Some(v) => println(v), .None => ());
+});
+export(main);
