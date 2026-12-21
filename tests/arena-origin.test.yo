@@ -34,6 +34,20 @@ comptime_expect_error(
   }),
   "Cannot write `arena` here: `p` borrows `arena` with `&` and is still live"
 );
+// A reference copied out of an arena value through a handle borrows the
+// arena after the handle's last use
+// (issues/fixed/2026-12-21-a-reference-read-out-through-a-reference-handle-does-not-keep-its-origin-borrowed.md).
+comptime_expect_error(
+  _bump_reset_while_read_out_live :: (fn() -> i64)({
+    mut(arena) := Arena.new(Allocator.global());
+    a := arena.alloc(_Link(val : i64(1), next : .None));
+    b := arena.alloc(_Link(val : i64(2), next : .Some(&a.*)));
+    o := b.next;
+    arena.reset();
+    match(o, .Some(n) => n.val, .None => i64(0))
+  }),
+  "Cannot write `arena` here: `o` borrows `arena` with `&` and is still live"
+);
 comptime_expect_error(
   _bump_drop_while_live :: (fn() -> unit)({
     arena := Arena.new(Allocator.global());

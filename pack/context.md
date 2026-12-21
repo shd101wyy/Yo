@@ -350,7 +350,7 @@ export(main);
   `String` is a value (`mut(s)` to mutate, `.clone()` to copy); indices
   are bytes. `as_str()`, `&s.*`, `&s(a..b)` lend a `&str` (never
   `&(str, static)`, E0923). Readers lend: `trim*`/`strip_*`/`split_once`
-  views; `split*`/`rsplit`/`split_whitespace` lazy view iterators.
+  views; `split*`/`rsplit` lazy views (`collect(ArrayList(&str))`).
 - `Option(T)` (`.Some(v)` / `.None`) is absence; `Result(T, E)` is a
   recoverable failure with an error enum, never `Result(_, String)`; an error
   type implements `Display` and `Error` (+`Clone` boxes into `AnyError`,
@@ -505,7 +505,7 @@ export(main);
 
 Only a file declaring `pragma(Pragma.AllowUnsafe);` may hold raw pointers
 (`addr_of(x)` gives `*(T)`; `&x` never does), dereference them or call C.
-- `&` writes only via `UnsafeCell(T)` (`c.get()` is `*T`), its origins invariant; a raw pointer no origin, a nominal its type args' (`ArrayList(&T)` E0909; `Box(&T)` ok).
+- `&` writes only via `UnsafeCell(T)` (`c.get()` is `*T`), its origins invariant; a raw pointer no origin, a nominal its type args' (`Deque(&T)` E0909; `Box(&T)`/`ArrayList(&T)` ok).
 Wrap each such operation in `unsafe(...)` (required for C calls) with a
 `// SAFETY:` comment: `unsafe(p.* = (p.* + i32(1)))`. Examples:
 `yo context --doc FFI`.
