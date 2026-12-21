@@ -109,8 +109,10 @@ right operand's temporaries twice inside a block condition. A run-time `ensures`
 condition (issues/fixed/2026-12-21-a-run-time-ensures-drops-the-temporaries-of-a-short-circuit-right-operand-twice.md).
 The compiler's own contracts still run in a stage 1 that the seed emits, so a clause in `src/` or `std/` whose
 `&&`/`||` right operand makes an owning temporary keeps its `cond` form until the seed carries the fix. Today
-that is K1's `local_shared_borrow_of_holder` (`src/evaluator/utils.yo`), plus any site the H3 census rewrote
-(the issue's "Census" section).
+that is K1's `local_shared_borrow_of_holder` (`src/evaluator/utils.yo`) and the five clauses the H3 census
+rewrote (the issue's "Census" section): `type_has_unresolved_impl` (`src/types/utils.yo`),
+`_wall_reference_arg_roots` (`src/evaluator/calls/function.yo`), `while_code_args` (`src/expr.yo`),
+`_chunk_lto_arg` and `_lc_clause_open` (`src/cli.yo`).
 
 **Once `SEED_VERSION` carries the fix (v0.2.91 or later, if this lands in v0.2.91):** state each of those
 clauses with `&&`/`||` again and drop the comment that cites the issue.

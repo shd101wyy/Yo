@@ -6,7 +6,7 @@ try(_g(v)); … }`). The `match` sits in a block that ends in `continue`. The ea
 twice. With an `Rc` local, the second decrement frees the cell, and the next read of it is a use after free.
 
 **Found:** 2026-12-21, by lane `v91-fix-sc-drop`, in the H3 census
-(issues/2026-12-21-a-run-time-ensures-drops-the-temporaries-of-a-short-circuit-right-operand-twice.md). The
+(issues/fixed/2026-12-21-a-run-time-ensures-drops-the-temporaries-of-a-short-circuit-right-operand-twice.md). The
 census scans the v0.2.90 seed's C for `src/main.yo` for a variable dropped twice on one straight-line path.
 This was its one hit that is not a contract clause: `try_to_call_function_with_arguments`
 (`src/evaluator/calls/helper.yo`) dropped `ptype` (a `TypeValue`) twice before the `try` that evaluates an
