@@ -112,6 +112,28 @@ K1's `cond` in `local_shared_borrow_of_holder` stays. That `ensures` runs in the
 emitted by the seed, whose code generator still drops twice. The `&&` form can come back once `SEED_VERSION`
 carries this fix.
 
+## Census of `src/` and `std/` (the cut ruling's H3 census)
+
+Grep misses multi-line clauses and the left-operand case, so the census uses the emitted C. The v0.2.90 seed
+emits the C of `src/main.yo` and of the 18 `yo test ./std -k` batches at `d24d007546`. A detector,
+`dupdrop.py` (kept in the lane's logs, `~/Workspace/Yo-wt/v91-fix-sc-drop-logs/census/`), flags a variable
+that is passed to a drop twice on one straight-line path, with no write to it in between. A sibling branch,
+code after an exit, and a label or `case` all reset the path. The detector's controls: it flags this issue's
+reproducer, the `cond`-block twin and the early-return twin, and it passes the no-`&&` variant and a loop
+`invariant`.
+
+- `std/`: no hit.
+- `src/`: 22 hits in five contract clauses. They are `type_has_unresolved_impl` (`src/types/utils.yo`),
+  `_wall_reference_arg_roots` (`src/evaluator/calls/function.yo`), `while_code_args` (`src/expr.yo`),
+  `_chunk_lto_arg` and `_lc_clause_open` (`src/cli.yo`). In `while_code_args` the doubled temporary is the
+  LEFT operand's (`_bs_args(e)`): the first operand's fall-through flush reads the pending list too. So every
+  owning temporary of a short circuit inside the check is exposed, not only the right operand's. Branch
+  `v0291/sc-drop-census-sites` states each clause as a `cond`, as K1 did.
+- One hit that is not a contract: `try_to_call_function_with_arguments` (`src/evaluator/calls/helper.yo`).
+  It is a different bug, filed as
+  issues/2026-12-21-an-early-return-in-a-match-arm-that-keeps-a-value-a-sibling-arm-moves-drops-it-twice.md.
+  This fix does not cover it.
+
 ## Workaround in K1
 
 `local_shared_borrow_of_holder` states its `ensures` as a `cond`, and a comment cites this issue. The K1 rows `k1-cycle-pos`, `k1-cycle-reset-pos` and `k1-cycle-reset-live` were crashing or hanging in `check`; they are the regression check for the workaround. A test for this issue (the reproducer under ASan) lands with the codegen fix.
