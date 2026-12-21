@@ -2,7 +2,7 @@
 
 **Severity:** S1 — `yo check` accepts a write to a place while a reference into it is still live. The reference was copied out of a field (or a cell) reached through another reference: once the handle's last use has passed, nothing keeps the origin's place frozen. With an arena whose `reset` frees or reuses its slots, or a `String` field in place of the `i32`, the later read is a use-after-free.
 
-**Found:** 2026-12-21, by lane `v91-k1`, through K1's cycle-gate guard `k1-cycle-reset-live` (now `issues/repros/2026-12-21-k1-cycle-reset-live.yo`): `arena.reset()` while `nb := a.link.get().unwrap()` is read afterwards was accepted. The field form reproduces on develop, with the v0.2.90 seed and without cells or K1.
+**Found:** 2026-12-21, by lane `v91-k1`, through K1's cycle-gate guard `k1-cycle-reset-live` (now `tests/origins/unsound/k1-cycle-reset-live.yo`, first parked as a repro): `arena.reset()` while `nb := a.link.get().unwrap()` is read afterwards was accepted. The field form reproduces on develop, with the v0.2.90 seed and without cells or K1.
 
 ## Reproducer
 
