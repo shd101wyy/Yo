@@ -51,7 +51,7 @@ pragma(Pragma.AllowUnsafe);
 { Environment, make_environment, Variable, get_variables_from_env, add_variable_to_env, add_where_clause_constraint_for_type_application, snapshot_env, copy_env_frames, env_adopt, variable_value_type } :: import("../../env.yo");
 { EvalContext, ExpectedTypeCtx, force_pending_impls_for_type_name, type_head_name_for_impl_forcing, call_function_value_marker } :: import("../context.yo");
 { EvalValue, EvalValueNode, create_type_value, create_unknown_val, is_type_value, is_runtime_only_unknown_val } :: import("../../value.yo");
-{ t_binder_slot, some_t_bounds, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, SharedList, t_maybe_sized_kind, is_maybe_sized_kind, t_slot, t_slot_pointee, slot_pointee_at, t_origin_named, t_origin_elided, t_origin_kind, t_reference_with_origin, is_origin_kind, t_reference, t_slot_is_borrow, type_spells_origin, t_value_slot, is_static_origin } :: import("../../types/definitions.yo");
+{ t_binder_slot, some_t_bounds, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, SharedList, t_maybe_sized_kind, is_maybe_sized_kind, t_slot, t_slot_pointee, slot_pointee_at, t_origin_named, t_origin_elided, t_origin_kind, t_reference_with_origin, is_origin_kind, t_reference, t_slot_is_borrow, t_slot_is_mut_ref, type_spells_origin, t_value_slot, is_static_origin } :: import("../../types/definitions.yo");
 { t_some_t, t_some_t_with_kind, t_some_t_of_kind, t_type, t_unit, type_has_computed_array_len } :: import("../../types/creators.yo");
 { type_key } :: import("../../types/type-key.yo");
 { is_some_type, is_trait_type, is_function_type, is_type_0, is_type_kind, is_unit_type } :: import("../../types/guards.yo");
@@ -65,6 +65,7 @@ pragma(Pragma.AllowUnsafe);
   type_requires_comptime_modifier,
   type_prohibits_comptime_modifier,
   type_contains_some_type,
+  type_holds_unsafe_cell,
   parameter_type_contains_raw_ptr,
   get_all_some_types,
   enum_phantom_type_arg_somes,
@@ -90,7 +91,7 @@ pragma(Pragma.AllowUnsafe);
   convert_comptime_type_to_runtime_type_with_expected
 } :: import("../../types/env-lookup.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code, YoError } :: import("../../error.yo");
-{ Span, E_COMPTIME_PARAM_DEFAULT, E_ORIGIN_NAMES_ITSELF, E_LOCAL_BORROW_ESCAPES, E_TRAIT_BOUND_FORM, E_MACRO_SIGNATURE } :: import("../../diagnostics.yo");
+{ Span, E_COMPTIME_PARAM_DEFAULT, E_ORIGIN_NAMES_ITSELF, E_LOCAL_BORROW_ESCAPES, E_TRAIT_BOUND_FORM, E_MACRO_SIGNATURE, E_PROJECTION_BORROWS_NO_ARGUMENT } :: import("../../diagnostics.yo");
 { type_to_string, bump_type_shape_epoch } :: import("../../types/string.yo");
 { generic_bounds_check_on, gbc_note_duck_clause, first_param_default, param_default_in_type_expr, unusable_param_default_error, is_valid_variable_name, check_where_clause_form, check_duck_clause, throw_if_bound_rhs_is_not_a_trait, is_bare_trait_type, trait_constructor_params_of, trait_constructor_spelling, trait_as_value_type_error, source_matching_paren_byte, source_span_from_anchor, source_operand_after } :: import("../utils.yo");
 { debug_knob } :: import("../../utils.yo");
@@ -1545,6 +1546,56 @@ _result_origin_names_into :: (fn(e : &AstExpr, params : &FuncParamsResult, env :
       )
     )
   );
+});
+/// A `&mut(T, o)` result whose origin names a `&` parameter: allowed only
+/// when the parameter's type holds an `UnsafeCell` in its own storage
+/// (ZIG_STYLE_ALLOCATORS.A4-lend, an arena's `alloc(self : &Self, v : T) ->
+/// &mut(T, self)`), whose writes through `&self` are the cell's. Any other
+/// `&` parameter lends nothing a `&mut` result may point into, so the
+/// signature is E0951 here instead of at every call. A type still open (a
+/// type parameter) is judged at the call, which reads the argument's type.
+_reject_mut_result_through_shared_param :: (fn(e : &AstExpr, params : &FuncParamsResult) -> Result(unit, AnyError))({
+  if(ast_expr_is_fn_call_of(e, BK_TUPLE, Option(usize).None), {
+    m_args := _fn_call_args(e);
+    (mi : usize) = usize(0);
+    while(mi < m_args.len(), mi = (mi + usize(1)), {
+      match(m_args.get(mi).cloned(), .Some(ma) => try(_reject_mut_result_through_shared_param(&ma, params)), .None => ());
+    });
+    return(.Ok(()));
+  });
+  if(!ast_expr_is_atom(e), {
+    return(.Ok(()));
+  });
+  m_name := ast_expr_text(e).*.clone();
+  (pi : usize) = usize(0);
+  while(pi < params.params.len(), pi = (pi + usize(1)), {
+    match(
+      params.params.get(pi).cloned(),
+      .Some(mp) => if((mp.label == m_name) && (t_slot_is_borrow(&mp.ty) && !t_slot_is_mut_ref(&mp.ty)), {
+        pointee := t_slot_pointee(&mp.ty);
+        if(!type_contains_some_type(&pointee) && !type_holds_unsafe_cell(&pointee, false), {
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  with_code(
+                    format_error_message_with_help(
+                      ast_expr_token(e),
+                      `The \`&mut\` result borrows from \`${m_name}\`, a \`&\` parameter whose type holds no \`UnsafeCell\`: a shared borrow lends no place a \`&mut\` may write, so every call of this function would have no storage to bind.`,
+                      Option(String).Some(`take it as \`${m_name} : &mut T\`, return \`-> &(T, ${m_name})\`, or keep the state the result points into in an \`UnsafeCell\` field (an arena's shared receiver)`)
+                    ),
+                    E_PROJECTION_BORROWS_NO_ARGUMENT
+                  )
+                )
+              )
+            )
+          );
+        });
+      }),
+      .None => ()
+    );
+  });
+  .Ok(())
 });
 /// The origin a result type `-> &(T, o)` spells, as an `OriginSet` of names.
 evaluate_result_origin :: (fn(e : &AstExpr, params : &FuncParamsResult, env : &Environment, std_path : &String) -> Result(TypeValue, AnyError))({
@@ -5314,6 +5365,9 @@ evaluate_function_type :: (
       is_return_type_mut_ref = ast_expr_is_fn_call_of(&return_type_expr, BK_BORROW_MUT, Option(usize).None);
       ro_args := _fn_call_args(&return_type_expr);
       return_origin = Option(TypeValue).Some(try(evaluate_result_origin(match(ro_args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr()), &params_result, &env_mut, &ctx.std_path)));
+      if(is_return_type_mut_ref, {
+        try(_reject_mut_result_through_shared_param(&match(ro_args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr()), &params_result));
+      });
       return_type_expr = match(ro_args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
     });
     // comptime modifier
@@ -5388,6 +5442,9 @@ evaluate_function_type :: (
       is_return_type_mut_ref = ast_expr_is_fn_call_of(&return_type_expr, BK_BORROW_MUT, Option(usize).None);
       ro_args2 := _fn_call_args(&return_type_expr);
       return_origin = Option(TypeValue).Some(try(evaluate_result_origin(match(ro_args2.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr()), &params_result, &env_mut, &ctx.std_path)));
+      if(is_return_type_mut_ref, {
+        try(_reject_mut_result_through_shared_param(&match(ro_args2.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr()), &params_result));
+      });
       return_type_expr = match(ro_args2.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
     });
     if(ast_expr_is_fn_call_of(&return_type_expr, BK_COMPTIME, Option(usize).None), {

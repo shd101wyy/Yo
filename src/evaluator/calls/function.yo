@@ -91,7 +91,7 @@ pragma(Pragma.AllowUnsafe);
 { t_unit, t_type, t_usize, t_comptime_int, t_type_app, generate_some_type_id, resolve_enum_shell, resolve_struct_shell, UNFRAMED_BINDER_LEVEL, t_with_resolution, enum_phantom_positions } :: import("../../types/creators.yo");
 { Token, TokenKind, string_is_operator, intern_token_str, TokenData } :: import("../../token.yo");
 { EvalValue, EvalValueNode, FuncValData, type_of_eval_value, is_type_val, is_unknown_val, is_func_val, is_module_val, create_runtime_unknown_val_with_name, lookup_enum_cfid, shared_values, value_cell_new } :: import("../../value.yo");
-{ stable_module_id, stable_func_id, private_member_blocked, debug_knob, parse_raw_int, is_temp_variable_name } :: import("../../utils.yo");
+{ stable_module_id, stable_func_id, private_member_blocked, debug_knob, parse_raw_int, is_temp_variable_name, comptime_int_text } :: import("../../utils.yo");
 { trait_written_text, dyn_written_text, generic_bounds_check_on, gbc_member_site, gbc_unprovided_site, gbc_callee_site, gbc_duck_site, gbc_is_duck_binder, gbc_trace_call, gbc_mark, gbc_rollback_to, gbc_raised_since } :: import("../utils.yo");
 { type_key, stable_type_identity } :: import("../../types/type-key.yo");
 { record_await_fusion_candidate, note_io_async_body_site, is_io_async_body_site } :: import("../../expr-traversal.yo");
@@ -203,7 +203,7 @@ _call_result_unknown :: (fn(ty : &TypeValue, env : &Environment) -> EvalValue)({
   create_runtime_unknown_val_with_name(ty, &nm)
 });
 { format_error_message, format_error_message_with_help, format_error_message_with_repair, format_error_message_with_repair_at, YoError, primary_diagnostic_path, primary_diagnostic_code, reanchor_primary_at, with_notes_at, with_code, _with_primary_help, _with_primary_subject, primary_is_at_token, with_primary_message } :: import("../../error.yo");
-{ E_DYN_UNCALLABLE, E_EXPLICIT_DESTRUCTOR_CALL, E_WRITE_THROUGH_BORROW, E_TRAIT_NOT_IMPLEMENTED, E_INCOMPATIBLE_TYPES, E_GLOBAL_LENT_TO_CALL, E_NOT_CALLABLE, float_method_import_hint, E_NO_MATCHING_CALL, E_AMBIGUOUS_METHOD, E_CANNOT_INFER, E_USE_OF_MOVED_VALUE, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_ORIGIN_MISMATCH, E_TRAIT_MEMBER_UNQUALIFIED, E_ALLOC_OF_A_BLOCK, E_SPAWN_SCOPED_OUTSIDE_TASK, Span } :: import("../../diagnostics.yo");
+{ E_DYN_UNCALLABLE, E_EXPLICIT_DESTRUCTOR_CALL, E_WRITE_THROUGH_BORROW, E_TRAIT_NOT_IMPLEMENTED, E_INCOMPATIBLE_TYPES, E_GLOBAL_LENT_TO_CALL, E_NOT_CALLABLE, float_method_import_hint, E_NO_MATCHING_CALL, E_AMBIGUOUS_METHOD, E_CANNOT_INFER, E_USE_OF_MOVED_VALUE, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_ORIGIN_MISMATCH, E_TRAIT_MEMBER_UNQUALIFIED, E_ALLOC_OF_A_BLOCK, E_SPAWN_SCOPED_OUTSIDE_TASK, E_COMPTIME_INT_ABOVE_64_BITS, Span } :: import("../../diagnostics.yo");
 { require_ref_own_argument_exclusivity, require_valid_ref_argument_places, take_deferred_sibling_rules, raise_flow_violation, flow_violation_error, flag_flow_violation } :: import("../../types/flowability.yo");
 { AnyError } :: import("std/error");
 { SynthesizeOptions, TypePair, synthesize_types } :: import("../types/synthesizer.yo");
@@ -13539,6 +13539,22 @@ _evaluate_function_call_unanchored :: (
       Rc(.Atom(_, atok)) => {
         if(atok.*.kind == TokenKind.Integer, {
           neg_raw := `-${atok.*.value.*}`;
+          // The magnitude is read like a positive literal's, prefixed forms
+          // and `_` separators included (`-0x10` is -16). It used to be the
+          // token text behind a `-`, which `parse_raw_int` cannot read for a
+          // prefixed literal or anything below `i64.MIN`: every fold saw an
+          // unknown value and the C did not compile
+          // (issues/fixed/2026-12-20-a-negative-integer-literal-below-i64-min-or-in-a-prefixed-base-is-an-unparseable-value-no-e0952-and-no-fold.md).
+          // A magnitude above `u64.MAX`, and for a `comptime_int` one above
+          // 2^63, is below the window the compiler holds (VERDICTS-124).
+          neg_too_low_msg := `comptime_int is unbounded, but this compiler holds a compile-time integer in 64 bits until std has big naturals: the literal ${neg_raw} is below -9223372036854775808`;
+          neg_mag := match(
+            parse_raw_int(&atok.*.value.*),
+            .Some(neg_bits) => u64(neg_bits),
+            .None => {
+              return(.Err(dyn(Box.new(with_code(format_error_message(&atok, &neg_too_low_msg), E_COMPTIME_INT_ABOVE_64_BITS)))));
+            }
+          );
           // A negative literal in a fixed-width integer context takes that
           // type once it fits, exactly like a positive literal
           // (values/integer.yo): `(y : i8) = -128` is an `i8`, and
@@ -13551,9 +13567,15 @@ _evaluate_function_call_unanchored :: (
             .Some(neg_et) => if(target_integer_type_range(&neg_et.ty).is_some(), Rc.clone(neg_et.ty), t_comptime_int()),
             .None => t_comptime_int()
           );
+          if(is_comptime_int_type(&neg_ty) && (neg_mag > u64(9223372036854775808)), {
+            return(.Err(dyn(Box.new(with_code(format_error_message(&atok, &neg_too_low_msg), E_COMPTIME_INT_ABOVE_64_BITS)))));
+          });
           try(check_literal_fits(neg_raw.clone(), &neg_ty, &atok));
+          // The canonical text: `-0x10` is `-16`, `-0` is `0`, `-1_000` is
+          // `-1000`. A typed literal that fits its type is inside `i64`, so
+          // the true text is also the typed domain's pattern text.
           out_neg := new_expr_info(env, &neg_ty);
-          out_neg.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.IntLit(neg_raw))));
+          out_neg.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.IntLit(comptime_int_text(true, neg_mag)))));
           expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_neg);
           return(.Ok(Rc.clone(expr.*)));
         });
@@ -16212,7 +16234,9 @@ Fix: wrap the call:
                     match(&fv_callee_ty, Rc(.Func({ forall_types : fv_ft_sc })) => (fv_ft_sc.len() > usize(0)), _ => false),
                     ctx
                   ),
-                  fv_t9_ty.is_some()
+                  fv_t9_ty.is_some(),
+                  "",
+                  slot_pointee_at(&fv_param_types, ai)
                 )
               );
               arg_info.set_ty(fv_arg_ty_as_written);

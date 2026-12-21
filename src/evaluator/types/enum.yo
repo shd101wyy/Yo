@@ -42,7 +42,8 @@ import("std/fmt");
 { EvalContext } :: import("../context.yo");
 { EvalValue, create_type_value, is_type_value } :: import("../../value.yo");
 { TypeValue, TypeValueNode, shared_list, no_types, no_labels, no_type_lists, no_label_lists, SharedList, slot_pointee_at } :: import("../../types/definitions.yo");
-{ t_unit, register_enum_final, patch_self_shell_reporting, mark_enum_recursive } :: import("../../types/creators.yo");
+{ t_unit, t_i64, register_enum_final, patch_self_shell_reporting, mark_enum_recursive } :: import("../../types/creators.yo");
+{ check_comptime_int_value_fits } :: import("../values/integer.yo");
 { fields_have_incompatible_contexts, type_is_sized, unsized_by_value_error } :: import("../../types/utils.yo");
 {
   is_comptime_int_type,
@@ -294,6 +295,13 @@ _evaluate_discriminant :: (
     .Some(v) => match(v, Rc(.IntLit(r)) => r.clone(), _ => String.from("0")),
     .None => String.from("0")
   );
+  // A discriminant is an `i64`. A `comptime_int` above `i64.MAX` (its text
+  // is the true value, VERDICTS-124) does not fit, and was stored as its
+  // `i64` pattern: `i64(E.A)` read a negative for `A = 10000000000000000000`
+  // (issues/fixed/2026-12-21-an-enum-discriminant-above-i64-max-is-stored-as-its-negative-pattern.md).
+  if(is_comptime_int_type(&disc_info.ty()), {
+    try(check_comptime_int_value_fits(&raw, &t_i64(), ast_expr_token(discriminant_expr)));
+  });
   match(
     parse_raw_int(&raw),
     .Some(n) => .Ok(n),

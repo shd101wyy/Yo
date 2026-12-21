@@ -395,3 +395,85 @@ comptime_expect_error(
   }),
   "carries an origin"
 );
+// === A `&mut` result through a `&` receiver whose type holds an `UnsafeCell` ===
+// ZIG_STYLE_ALLOCATORS.A4-lend (issues/fixed/2026-11-15-how-an-arena-lends-a-mut-reference-through-a-shared-receiver.md,
+// option 2): an arena's `alloc(self : &Self, v : T) -> &mut(T, self)`. The
+// loan each result keeps on the arena stays shared: two results and a read of
+// the arena coexist, and a `&mut` lend (`reset`), a move or a drop of the
+// arena while one is live is E0911. A `&` parameter of a type with no
+// `UnsafeCell` lends no `&mut` result: E0951 at the definition.
+_UcSlots :: struct(a : i32, b : i32);
+_UcBumpArena :: struct(_s : UnsafeCell(_UcSlots), tag : i32);
+impl(
+  _UcBumpArena,
+  new : (fn() -> Self)(Self(_s : UnsafeCell.new(_UcSlots(a : i32(0), b : i32(0))), tag : i32(7))),
+  alloc_a : (fn(self : &Self, v : i32) -> &mut(i32, self))({
+    s := self._s.get();
+    unsafe(consume(s.*.a = v));
+    &mut s.*.a
+  }),
+  alloc_b : (fn(self : &Self, v : i32) -> &mut(i32, self))({
+    s := self._s.get();
+    unsafe(consume(s.*.b = v));
+    &mut s.*.b
+  }),
+  reset : (fn(self : &mut Self) -> unit)({
+    s := self._s.get();
+    unsafe(consume(s.*.a = i32(0)));
+    unsafe(consume(s.*.b = i32(0)));
+  }),
+  sum : (fn(self : &Self) -> i32)(unsafe(self._s.get().*.a + self._s.get().*.b))
+);
+_uc_alloc_through :: (fn(arena : &_UcBumpArena, v : i32) -> &mut(i32, arena))(arena.alloc_a(v));
+test("a `&mut` result through a `&` receiver holding an UnsafeCell: two results coexist and write", {
+  mut(arena) := _UcBumpArena.new();
+  p := arena.alloc_a(i32(1));
+  q := arena.alloc_b(i32(2));
+  assert(arena.tag == i32(7), "a read of the arena while both results are live");
+  p.* = i32(3);
+  q.* = i32(4);
+  assert((p.* + q.*) == i32(7), "each result writes its own slot");
+  assert(arena.sum() == i32(7), "the writes land in the arena's cell");
+  arena.reset();
+  assert(arena.sum() == i32(0), "reset after the results' last use");
+  r := _uc_alloc_through(&arena, i32(5));
+  r.* = (r.* + i32(1));
+  assert(arena.sum() == i32(6), "a free function forwards the shared lend");
+});
+comptime_expect_error(
+  uc_lend_reset_while_live :: (fn() -> unit)({
+    mut(arena) := _UcBumpArena.new();
+    p := arena.alloc_a(i32(1));
+    arena.reset();
+    p.* = i32(2);
+  }),
+  "`p` borrows `arena` with `&` and is still live"
+);
+comptime_expect_error(
+  uc_lend_move_while_live :: (fn() -> _UcBumpArena)({
+    arena := _UcBumpArena.new();
+    p := arena.alloc_a(i32(1));
+    moved := arena;
+    p.* = i32(2);
+    moved
+  }),
+  "`p` borrows `arena` with `&` and is still live"
+);
+comptime_expect_error(
+  uc_lend_mut_borrow_while_live :: (fn() -> unit)({
+    mut(arena) := _UcBumpArena.new();
+    p := arena.alloc_a(i32(1));
+    m := &mut arena;
+    m.tag = i32(1);
+    p.* = i32(2);
+  }),
+  "`p` borrows `arena` with `&` and is still live"
+);
+_UcPlainSlots :: struct(a : i32);
+comptime_expect_error(
+  uc_lend_plain :: (fn(s : &_UcPlainSlots) -> &mut(i32, s))({
+    p := addr_of(s.a);
+    &mut p.*
+  }),
+  "a `&` parameter whose type holds no `UnsafeCell`"
+);

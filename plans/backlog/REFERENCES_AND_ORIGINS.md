@@ -8,8 +8,8 @@ parameterized by origins.** (U0 of the v0.2.91 N2 work landed 2026-12-18:
 the prelude's `UnsafeCell(T)`, the one interior-mutability primitive —
 `REFERENCES_AND_ORIGINS.unsafe-cell` in `plans/DECISIONS.tsv`, §2 O3 step 3;
 origins under an `UnsafeCell` payload stay walled (E0909) until K1; its std
-census gate is deferred to K1,
-`issues/2026-12-18-the-std-interior-mutability-census-gate-is-not-implemented.md`.)
+census gate landed with K1, `tests/internal/std-interior-mutability-census.test.yo`
+(`issues/fixed/2026-12-18-the-std-interior-mutability-census-gate-is-not-implemented.md`).)
 (R0 landed 2026-12-20: a raw-pointer value carries no origin — `*T`/`?*T` is
 the unsafe boundary, O4's `extern` row — while a nominal still carries its
 type arguments' origins (O6) through `type_arguments`, never through a
