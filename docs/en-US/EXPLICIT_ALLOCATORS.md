@@ -366,6 +366,8 @@ export(main);
 - **The arena owns no buffer**, so unlike `FixedBufferAllocator` the handle may
   be returned, stored or sent to a thread.
 - **Thread-safe.** The backing allocator is called under the arena's lock.
+- **For values whose lifetime the compiler should check**, use the origin
+  arena instead ([The origin arena: `Arena`](#the-origin-arena-arena)).
 
 ### `TlsfAllocator` (`std/heap/tlsf`)
 
@@ -1020,6 +1022,83 @@ export(main);
 - **Not an `Allocator`.** A pool has no `allocator()` method, so a `Box` or a
   container cannot be placed in it.
 
+## The origin arena: `Arena`
+
+`std/heap/bump`'s `Arena` is Rust's `bumpalo` checked by the borrow checker
+(`plans/backlog/ZIG_STYLE_ALLOCATORS.md` §4). `alloc(v)` copies `v` into the
+arena's current chunk and returns a `&mut(T, arena)`: a reference that borrows
+the arena. A `reset` while one is live is a compile error, not a panic, and so
+are a move or a drop of the arena and returning a reference past the frame
+that owns it. Allocation takes `&self`, so many references are live at once:
+
+```yo
+{ Arena } :: import("std/heap/bump");
+{ println } :: import("std/fmt");
+
+Token :: struct(kind : u8, len : u32, prev : Option(&Self));
+
+main :: (fn() -> unit)({
+  mut(arena) := Arena.new(Allocator.global()); // chunks come from the global allocator
+  mut(round) := i32(0);
+  while(round < i32(3), {
+    mut(last) := Option(&Token).None;
+    mut(i) := u32(0);
+    while(i < u32(1000), {
+      t := arena.alloc(Token(kind : u8(1), len : i, prev : last)); // a `&mut(Token, arena)`
+      last = .Some(&t.*);
+      i = (i + u32(1));
+    });
+    println(`round ${round}: ${arena.capacity()} bytes of chunks`); // 33280 in every round
+    arena.reset(); // every token is gone: using `last` after this line is E0911
+    round = (round + i32(1));
+  });
+});
+export(main);
+```
+
+| Member | What it does |
+| --- | --- |
+| `Arena.new(backing : Allocator) -> Self` | An empty arena that takes its chunks from `backing`. It asks for no chunk before the first value. |
+| `alloc(self : &Self, v : T) -> &mut(T, self)` | Copies `v` into the arena. `T` must be `TrivialDrop`: it owns nothing a reset must release (no `Drop` impl, no `Box`, `Rc`, `String` or `ArrayList` inside); otherwise E0950. |
+| `alloc_list(self : &Self, n : usize, fill : T) -> &mut([T], self)` | `n` copies of `fill` (`T : Copy`) as one slice of arena memory. |
+| `alloc_dropping(self : &Self, v : T) -> &mut(T, self)` | Moves `v` into the arena and records its destructor: `reset` and the drop run the recorded destructors, newest first, before they free the chunks. `T` may own anything but must be `Escapable` (it holds no borrow: the destructor runs after the call returned). A three-word record per value. |
+| `capacity(self : &Self) -> usize` | The bytes of every chunk, headers included. |
+| `reset(self : &mut Self)` | Runs the recorded destructors and rewinds to an empty arena that keeps one chunk as large as all of them together, so a loop of rounds of one size settles on one chunk. |
+
+- **The borrow checker holds every reference to the arena.** A `reset`, a
+  move or a `drop(arena)` while a reference from `alloc` is live is E0911
+  (`` `t` borrows `arena` with `&` and is still live ``), and so is the
+  arena's own scope ending while a holder keeps one. Returning one past the
+  frame that owns the arena is the return rule, E0912. A reference the value
+  carries in (`arena.alloc(H(r : s.as_str()))`) is held by the result, so
+  `s` is not written while the result lives, and a reborrow of a reference
+  stored in a holder (`last = .Some(&a.*)`) pins `a` (E0911). Nothing is
+  checked at run time.
+- **No headers, no destructors.** `alloc` is a bump and a copy; nothing is
+  counted. Values may point at one another, and `reset` and the drop free the
+  chunks without walking them, cycles included.
+- **Chunks.** The first is 4096 bytes; each later one is half as large again
+  as the newest, or as large as the value needs. A refused chunk panics with
+  out of memory, as `Box.new` does. The drop returns every chunk to the
+  backing allocator.
+- **Not an `Allocator`.** There is no `allocator()`: a `Box` or a container
+  placed in an arena is `ArenaAllocator`'s job, whose misuse panics at run
+  time.
+- **One thread.** The arena is not `Sync`; use one arena per thread.
+- **Known gaps** (open issues):
+  - A reference copied out of an arena value through a reference
+    (`o := b.next`, a `cell.get()`) is not held once that reference's last use
+    has passed, so one kept across `reset` is read after free. Do not keep
+    such a copy across `reset`
+    (`issues/2026-12-21-a-reference-read-out-through-a-reference-handle-does-not-keep-its-origin-borrowed.md`).
+  - Binding `t := arena.alloc(v)` in a function that takes the arena as
+    `&Arena` is E0951; use the result inline or allocate in the frame that
+    owns the arena
+    (`issues/2026-12-21-binding-an-arena-alloc-through-a-reference-parameter-is-e0951.md`).
+  - A holder that spells the arena as its origin (`Option(&(Token, arena))`)
+    rejects a reference local (E0923); leave the origin unspelled
+    (`issues/2026-12-21-a-reference-local-stored-in-a-holder-declared-over-its-referent-is-e0923.md`).
+
 ## Debugging: the leak report
 
 `yo test --allocator debug` is the leak check: each test binary's blocks are
@@ -1045,9 +1124,10 @@ bytes (the owner and the cell's extent), and a placed container buffer's is
 
 ## Limits
 
-- **No arena allocator in std.** [The std allocators](#the-std-allocators-stdheap)
-  are the bump, wrapper and system allocators listed there, and `MemoryPool(T)`
-  ([A pool for one type](#a-pool-for-one-type-memorypool)).
+- **Two arenas.** `ArenaAllocator` ([The std allocators](#the-std-allocators-stdheap))
+  is an `Allocator` whose misuse panics; the origin `Arena`
+  ([The origin arena](#the-origin-arena-arena)) is not an `Allocator`, and its
+  misuse is a compile error.
 - **Over-aligned types.** `Allocator.alloc`, the containers and `Box.new` ask for
   the payload's alignment, so an allocator can serve any power of two, and a
   global `Box` of a type aligned above 16 comes from the aligned family. A
