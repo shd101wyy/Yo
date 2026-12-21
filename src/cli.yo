@@ -109,15 +109,8 @@ pragma(Pragma.AllowUnsafe);
 { generate_unsafe_report, format_unsafe_report, unsafe_report_to_json } :: import("./unsafe-report.yo");
 { generate_public_safe_report, format_public_safe_report, public_safe_report_to_json } :: import("./public-safe-report.yo");
 { HashMap } :: import("std/collections/hash-map");
-{ remove_store_tree, gc_store, gc_verify_cache } :: import("./fetch.yo");
-{
-  verify_cache_root_override,
-  verify_global_cache_root,
-  verify_cache_epoch_dir_name,
-  VERIFY_CACHE_MAX_AGE_DAYS,
-  unchecked_clause_ids,
-  unchecked_clauses_line
-} :: import("./verifier/driver.yo");
+{ remove_store_tree, gc_store } :: import("./fetch.yo");
+{ verify_global_cache_root, unchecked_clause_ids, unchecked_clauses_line } :: import("./verifier/driver.yo");
 { set_verify_package, set_verify_target_paths, take_verify_tasks, take_spec_only_fns, verify_task_def_eval_failure } :: import("./evaluator/builtins/contracts.yo");
 { Environment, new_environment } :: import("./env.yo");
 // The demand-driven module loader, the cached prelude env, the shared codegen
@@ -9184,10 +9177,7 @@ run_cache :: (
   cond(
     (action == "path") => println(&cache_dir),
     (action == "clean") => try(_cache_clean(&cache_dir, io)),
-    (action == "gc") => {
-      try(_cache_gc(&cache_dir, io));
-      try(_cache_gc_verify(io));
-    },
+    (action == "gc") => try(_cache_gc(&cache_dir, io)),
     true => {
       return(.Err(dyn(Box.new(`cache: unknown action '${action}'. ${usage}`))));
     }
@@ -9240,34 +9230,6 @@ _cache_clean :: (
     });
   });
   println(`Removed the dependency store under ${cache_dir} (store/, git/, index/) and the global verify cache (verify-cache/). versions/ is kept — 'yo version clean' removes it.`);
-  .Ok(())
-});
-/// `yo cache gc`'s verify-cache sweep: the global `<cache>/verify-cache`, and
-/// `YO_VERIFY_CACHE_DIR` when it names a directory (CI's shared one) —
-/// every old-epoch directory, every flat entry from before the epoch
-/// directories, and the current epoch's entries unused for
-/// `VERIFY_CACHE_MAX_AGE_DAYS`. A project's own `yo-out/verify-cache` goes
-/// with its `yo-out/`. Silent for a root that does not exist.
-_cache_gc_verify :: (fn(io : Io) -> Result(unit, AnyError))({
-  roots := ArrayList(String).new();
-  roots.push(verify_global_cache_root());
-  match(
-    verify_cache_root_override(),
-    .Some(d) => if(!roots.contains(&d), {
-      roots.push(d);
-    }),
-    .None => ()
-  );
-  epoch := verify_cache_epoch_dir_name();
-  (i : usize) = usize(0);
-  while(i < roots.len(), {
-    root := roots(i).clone();
-    i = (i + usize(1));
-    if(io.await(exists(Path.new(root.as_str()), io)), {
-      r := try(io.await(gc_verify_cache(&root, &epoch, VERIFY_CACHE_MAX_AGE_DAYS, io)));
-      println(`Verify cache ${root}: kept ${r.entries_kept.to_string()} entr(ies); removed ${r.entries_expired.to_string()} expired, ${r.epochs_removed.to_string()} old-epoch dir(s), ${r.legacy_removed.to_string()} flat file(s).`);
-    });
-  });
   .Ok(())
 });
 /// `yo cache gc`: drop every store tree, mirror and tag list no recorded
@@ -11538,9 +11500,7 @@ Actions:
                             mirror and tag list) and the global verify cache;
                             cached Yo versions are kept
   gc                        Remove the trees, mirrors and tag lists no recorded
-                            project's yo.lock references, and the verify cache's
-                            old-epoch directories and entries unused for 30 days
-                            (the global one and YO_VERIFY_CACHE_DIR)
+                            project's yo.lock references
 
 Examples:
   $ yo cache path
@@ -11553,9 +11513,7 @@ Examples:
 动作：
   path                      打印全局缓存目录
   clean                     删除依赖存储（所有包树、镜像和标签列表）和全局验证缓存；已缓存的 Yo 版本保留
-  gc                        删除没有任何已记录项目的 yo.lock 引用的包树、镜像和标签列表，
-                            以及验证缓存中旧纪元的目录和 30 天未使用的条目
-                            （全局缓存和 YO_VERIFY_CACHE_DIR）
+  gc                        删除没有任何已记录项目的 yo.lock 引用的包树、镜像和标签列表
 
 示例：
   $ yo cache path
