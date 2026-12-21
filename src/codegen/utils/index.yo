@@ -2487,6 +2487,73 @@ get_deferred_drop_target_atom_name :: (fn(drop_expr : &AstExpr) -> Option(String
     }
   )
 );
+/// The pending deferred-drop list of a nested emission scope: `current`'s
+/// drops, then `prev`'s. A drop `prev` already holds is not added again, so
+/// the pending list holds each drop expression once. Two emitters can open
+/// the same node's list: a `cond` condition, a `while` condition and a
+/// `match` guard push the condition node's drops, and when that node is a
+/// block `generate_begin` pushes the same list again. The consumers that
+/// emit every matching pending entry in one pass (a short circuit's branch,
+/// an early exit) dropped each such value twice
+/// (issues/fixed/2026-12-21-a-run-time-ensures-drops-the-temporaries-of-a-short-circuit-right-operand-twice.md).
+/// `prev` stays the list's suffix, so a loop's `loop_body_drops_baseline_count`
+/// still splits the list where it did.
+concat_pending_drops :: (fn(current : &Option(ArrayList(AstExpr)), prev : &Option(ArrayList(AstExpr))) -> ArrayList(AstExpr))({
+  out := ArrayList(AstExpr).new();
+  prev_ids := HashSet(usize).new();
+  match(
+    prev,
+    .Some(pp) => {
+      (i : usize) = usize(0);
+      while(i < pp.len(), {
+        match(
+          pp.get(i).cloned(),
+          .Some(e) => {
+            prev_ids.insert(ast_expr_id(&e));
+          },
+          .None => ()
+        );
+        i = (i + usize(1));
+      });
+    },
+    .None => ()
+  );
+  match(
+    current,
+    .Some(cd) => {
+      (i : usize) = usize(0);
+      while(i < cd.len(), {
+        match(
+          cd.get(i).cloned(),
+          .Some(e) => if(!prev_ids.contains(ast_expr_id(&e)), {
+            out.push(e);
+          }),
+          .None => ()
+        );
+        i = (i + usize(1));
+      });
+    },
+    .None => ()
+  );
+  match(
+    prev,
+    .Some(pp) => {
+      (i : usize) = usize(0);
+      while(i < pp.len(), {
+        match(
+          pp.get(i).cloned(),
+          .Some(e) => {
+            out.push(e);
+          },
+          .None => ()
+        );
+        i = (i + usize(1));
+      });
+    },
+    .None => ()
+  );
+  out
+});
 /// True if a deferred drop targets a variable captured by the current
 /// closure: the closure, not its body, owns the capture. The one exception is
 /// a drop the evaluator scheduled for an `FnOnce` closure's own capture frame
@@ -2929,6 +2996,7 @@ export(
   get_variable_name_for_codegen,
   get_variable_name_for_codegen_at,
   get_deferred_drop_target_atom_name,
+  concat_pending_drops,
   is_deferred_drop_for_closure_capture,
   find_returned_async_block,
   mark_needs_intel_asm_syntax,
