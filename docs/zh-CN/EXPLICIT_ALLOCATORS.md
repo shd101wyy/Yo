@@ -964,9 +964,6 @@ export(main);
   - 在以 `&Arena` 接收 arena 的函数中绑定 `t := arena.alloc(v)` 是 E0951；请就地使用结果，
     或在拥有 arena 的栈帧中分配
     （`issues/2026-12-21-binding-an-arena-alloc-through-a-reference-parameter-is-e0951.md`）。
-  - 写明 arena 为起源的 holder（`Option(&(Token, arena))`）拒绝引用局部变量（E0923）；
-    不要写明起源
-    （`issues/2026-12-21-a-reference-local-stored-in-a-holder-declared-over-its-referent-is-e0923.md`）。
 
 ## 调试：泄漏报告
 

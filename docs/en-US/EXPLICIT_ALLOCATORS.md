@@ -1092,9 +1092,6 @@ export(main);
     `&Arena` is E0951; use the result inline or allocate in the frame that
     owns the arena
     (`issues/2026-12-21-binding-an-arena-alloc-through-a-reference-parameter-is-e0951.md`).
-  - A holder that spells the arena as its origin (`Option(&(Token, arena))`)
-    rejects a reference local (E0923); leave the origin unspelled
-    (`issues/2026-12-21-a-reference-local-stored-in-a-holder-declared-over-its-referent-is-e0923.md`).
 
 ## Debugging: the leak report
 

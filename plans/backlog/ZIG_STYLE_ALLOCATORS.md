@@ -709,10 +709,11 @@ inline `UnsafeCell(T)`, and `tests/arena-origin.test.yo` walks it and checks
 the `FixedBufferAllocator` backing gets every chunk back at the drop; chunks
 freed without a walk are also tested over a raw-pointer ring of 3000 nodes in
 `bump-raw.test.yo`. Found on the way: the L holes (fixed by the
-next note), and three still open:
-`issues/2026-12-21-binding-an-arena-alloc-through-a-reference-parameter-is-e0951.md`,
-`…-a-reference-local-stored-in-a-holder-declared-over-its-referent-is-e0923.md`
-and `…-a-generic-functions-clause-cannot-name-its-type-parameter.md`.
+next note), two still open
+(`issues/2026-12-21-binding-an-arena-alloc-through-a-reference-parameter-is-e0951.md`
+and `…-a-generic-functions-clause-cannot-name-its-type-parameter.md`), and
+`issues/fixed/2026-12-21-a-reference-local-stored-in-a-holder-declared-over-its-referent-is-e0923.md`,
+fixed with H1.
 
 **Fixed in v0.2.91 (lane `v91-fix-l-origin`, `FABLE-L-ORIGIN-HOLE-RULING-2026-12-21`):** L as first built
 rooted a result at the arena only, so a reference the stored value carried was forgotten
