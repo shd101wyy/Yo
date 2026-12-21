@@ -2,18 +2,17 @@
 
 pack-version: 4 — shipped with the toolchain; `yo context` prints this file.
 It covers the LANGUAGE only. APIs come from `yo context --list` (modules),
-`yo context <module> [name]` (signatures, docs) and
-`yo context --search <query>`. Every example is a complete
-program that compiles and runs.
+`yo context <module> [name]` (signatures, docs) and `yo context --search
+<query>`. Every example compiles and runs.
 
 ## What Yo is
 
 A statically typed, expression-oriented language compiled to C11, with no
-garbage collector: every value has one owner, the last use moves it, copies
-are explicit (`.clone()`) except for `Copy` types, and a borrow checker checks
-every reference (`&T`, `&mut T`). `Rc(T)` and `Arc(T)` are the only shared
-handles. Async runs one event loop per thread. No operator precedence, no
-overloading; diagnostics carry repairs.
+garbage collector: one owner per value, the last use moves it, copies are
+explicit (`.clone()`) unless `Copy`; a borrow checker checks every reference
+(`&T`, `&mut T`). `Rc(T)`/`Arc(T)` are the shared handles. Async runs one
+event loop per thread. No operator precedence, no overloading; diagnostics
+carry repairs.
 
 ## The toolchain loop
 
@@ -49,13 +48,13 @@ main :: (fn() -> unit)({
   b := i32(3);
   y := ((a + b) * i32(4)); // no precedence: group mixed operators
   z := (a - b - i32(1)); // one operator chains left: ((a - b) - 1)
-  r := .{ x : a, y : b }; // `.{ ... }` is a record value
+  r := .{ x : a, y : b }; // `.{ ... }` is a record
   mut(s) := r; // no `...`: move, then assign
   s.x = a;
   { x, y : ry } := s; // `{ names }` on a binding side picks fields
   v := {
     t := (x + ry);
-    t * i32(2) // any other `{ ... }` is a block; it yields its tail
+    t * i32(2) // any other `{ ... }` is a block yielding its tail
   };
   if(z < i32(0), assert((v == i32(10)) && (grade(y) == "F"), "cond"));
 });
@@ -73,7 +72,7 @@ export(main);
   `**x` is two `*`s (a power is `x.pow(n)`). No compound assignment: `x += 1`
   is E0010, written `x = (x + 1)`.
 - A bare `{ ... }` in expression position is a block (`{}` is unit); a `,` or
-  `label : value` inside one is E0007. `(a, b)` is a tuple (`Tuple(A, B)`,
+  `label : value` inside is E0007. `(a, b)` is a tuple (`Tuple(A, B)`,
   `t.0`, `(a, b) := t`; `(lo : a, hi : b)` is an error: use a struct). `[x,]`
   is a one-element array (`[x]` is a slice).
 - Control flow is calls: `cond(...)`, `match(...)`, `while(c, [invariant(p),] body)`,
@@ -157,11 +156,11 @@ export(main);
 - **Three kinds of type.** `Copy` (integers, floats, `bool`, `&T` and
   types you `derive(T, Copy, Clone)`) copies bit for bit. Explicit-copy
   (`String`, collections, `Box`, `Rc`, `Arc` and types holding them) copies
-  only through `x.clone()`. Move-only (no `Clone`, or a `Drop` impl: files,
+  only through `x.clone()`. Move-only (no `Clone`, or `Drop` impl: files,
   locks, `&mut T`) never copies.
 - **The last use moves.** `y := x`, a by-value argument, a store, a capture
-  and a return move a non-`Copy` value; a later use is E0901. There are no
-  partial moves: copy the field, borrow it, or move the whole value apart
+  and a return move a non-`Copy` value; a later use is E0901. No partial
+  moves: copy the field, borrow it, or move the whole value apart
   (`{ a, b } := x` consumes an owned `x`, as
   `match(x, …)` does; `{ a, b } := &x` lends each field, read with `a.*`).
 - **Bindings are immutable** unless declared `mut(x) := v` /
@@ -204,7 +203,7 @@ export(main);
 - **Parameters**: `x : T` by value (copy or move), `x : &T` read-only,
   `x : &mut T` exclusive. The call site repeats the sigil, `f(&x)`,
   `f(&mut x)` (a mismatch is E0914); receivers, temporaries and a reference
-  passed whole take none. `&p` on a `&T` place (`h.r`, `s : &str`) is a `&&T`.
+  passed whole take none. `&p` on a `&T` place (`h.r`, `s : &str`) is `&&T`.
 - **`.*` names the referent**: `r.*` reads, `r.* = v` writes. Operators do not
   look through references (`n + 1` with `n : &i32` is E0926); fields, methods
   and indexing do (`r.x`, `r.len()`, `r(i)`; `r.clone()` is a `T`).
@@ -212,7 +211,7 @@ export(main);
   its last use and freezes its place meanwhile: no write or move under `&`,
   no access at all except through it under `&mut` (E0911). `&T` is `Copy`; a
   `&mut T` moves (`a := m`, then a use of `m` is E0901), and `a := &mut m.*`
-  reborrows instead.
+  reborrows.
 - Writing through `&` is E0908. A later argument may read what an earlier one
   lends (`xs.push(xs.len())`) but not move or `&mut`-lend it; overlapping
   lends with a `&mut` (`f(&mut s, &s)`) are E0910.
@@ -301,8 +300,8 @@ export(main);
   ranges `(0 .. 10)`, guards `(p && (cond))`, `(whole := p)`, tuples.
 - A variant pattern has parentheses exactly when the variant has fields:
   `.Empty`, `.Rect(w, h)`, `.Rect(w : p)`, and `.Rect(..)` for "any payload"
-  (`..` alone; elsewhere it is E0609). A bare `.Rect`, `.Rect()` or
-  `.Empty(..)` is E0626, which `yo fix` repairs.
+  (`..` alone is E0609). A bare `.Rect`, `.Rect()` or `.Empty(..)` is E0626,
+  which `yo fix` repairs.
 - Exhaustiveness is checked (E0607 names the missing case); an arm that can
   never run is E0608. A bare name binds unless it is a `::` constant in scope.
 
@@ -345,7 +344,7 @@ export(main);
 
 - `"..."` is a reference to static UTF-8 bytes, `&(str, static)`: a
   parameter takes `s : &str`; a function, field or element that keeps a
-  literal is typed `&(str, static)` (a bare `str` there is E0619). A
+  literal is typed `&(str, static)` (bare `str` there is E0619). A
   backtick literal is an owned `String` with `${expr}` interpolation (`Display`);
   `${x:>8}`, `${f:.2}`: Rust format specs (E0931); `${x:?}`: `Debug`.
   `String` is a value (`mut(s)` to mutate, `.clone()` to copy); indices
@@ -441,28 +440,26 @@ export(main);
 ## Capabilities, async, threads
 
 - A function uses only what it is handed: `io : Io`, an allocator argument, a
-  `Result` for failure (`yo effects` lists them). It leaves only through its
-  own `return` (`try` is one). A handler is a trait value passed as a
-  parameter (`out : &mut H` with `where(H <: Emit)`, `Impl(Emit)` or
-  `&mut Dyn(Emit)`); `out.emit(v)` returns to the call and cannot end its
-  caller. A handler that must wait is a `coro` its holder resumes
-  (`--doc CAPABILITIES`).
+  `Result` for failure (`yo effects` lists them); it leaves only by its own
+  `return` (`try` is one). A handler is a trait value parameter
+  (`out : &mut H` with `where(H <: Emit)`, `Impl(Emit)` or `&mut Dyn(Emit)`):
+  `out.emit(v)` returns to the call, never ends its caller; one that must wait
+  is a `coro` its holder resumes (`--doc CAPABILITIES`).
 
 - Async runs on ONE event-loop thread per thread and a task never migrates:
   async state needs no mutexes or atomics. `io.async((io : Io) => body)`
-  builds a lazy future that `io.await(f)` runs once or `io.spawn(f)`
-  starts. `io.await` suspends only when written in the `io.async` body
-  itself; in a function the task calls, it blocks. A future's type is
-  `Impl(Future(T))`; a fallible one is
-  `Future(Result(T, E))`, read with `try(io.await(f))`. `Dyn(Future(...))` is
-  E0614: keep tasks as `ArrayList(JoinHandle(T))` (`join_all`).
+  builds a lazy future that `io.await(f)` runs or `io.spawn(f)` starts.
+  `io.await` suspends only in the `io.async` body itself; in a function the
+  task calls, it blocks. A future's type is `Impl(Future(T))`; a fallible one
+  is `Future(Result(T, E))`, read with
+  `try(io.await(f))`. `Dyn(Future(...))` is E0614: keep tasks as
+  `ArrayList(JoinHandle(T))` (`join_all`).
 - `h.await()` waits on the task's own `Io`: `Option(T)`, `.None` if aborted.
 - `Impl(Future(T))` is one concrete future: differing or recursive futures are boxed, `BoxFuture.new(f)` (E0630, E0936).
 - `io.spawn_scoped(f)`: a child that may borrow its frame; await its `ScopedJoinHandle(T)` before the block ends (E0938).
 - `io : Io` is a value: `main`, a `Thread` and a pool task are handed their
-  thread's one. What suspends or submits takes it (`File.open`, `sleep`,
-  `std/sys` operations); blocking calls (`println`) do not. Pass `io` on;
-  never build one.
+  thread's one. What suspends/submits takes it (`File.open`, `sleep`,
+  `std/sys`); blocking calls (`println`) do not. Pass `io` on; never build it.
 
 ```yo
 { assert } :: import("std/assert");
@@ -518,8 +515,9 @@ Wrap each such operation in `unsafe(...)` (required for C calls) with a
   binds nothing. The prelude is implicit.
 - File, directory and package names are kebab-case
   (`std/collections/array-list`); identifiers are `snake_case`/`PascalCase`.
-- A field or method named `_x` is private to its module and its
-  same-directory siblings (E0405).
+- A `_x` field or method is private to its module and same-dir siblings
+  (E0405); a `_x` enum variant or payload label is E0409 (opaque enum:
+  `newtype(_v : Repr)` over an unexported `Repr`).
 - Dependencies live in `yo.toml` (`yo add user/repo`); `yo install` fetches
   them, and `import("dep/...")` resolves through the nearest manifest.
 - Tests live in `*.test.yo` files (`unwrap` is allowed there). `assert` is not
@@ -558,6 +556,7 @@ gets a help line with the Yo spelling.
 
 - `yo context --docs` lists manuals, `--doc INDEX` maps topics,
   `--doc STRINGS` prints one. Contracts (`requires`, `ensures`) are proved by
-  `yo check` and `yo build` (`--doc FORMAL_VERIFICATION`).
+  `yo check` and `yo build` (`--doc FORMAL_VERIFICATION`); a `requires` over
+  compile-time values only decides at the call (`false`: E1109).
 - A spec-only function is `logic((fn(...) -> T)(body))`; a proved claim is
   `lemma(...)` (a `unit` fn with an `ensures`), cited as `ghost(name(args));`.

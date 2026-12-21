@@ -126,6 +126,17 @@ comptime_assert(fib0 == 0, "fib(0) = 0");
 comptime_assert(fib10 == 55, "fib(10) = 55");
 ```
 
+A `requires` clause that names only compile-time values is a `comptime_assert` at each call: it is decided when the
+call is compiled, and `false` refuses that call (E1109), quoting the clause and the values.
+
+```yo
+pow2 :: (fn(comptime(n) : i32, requires(n >= i32(0))) -> i32)(i32(1) << n);
+main :: (fn() -> unit)({
+  _eight := pow2(i32(3)); // OK
+  // pow2(i32(-1)) is error[E1109]: The `requires` clause `n >= i32(0)` of `pow2` is false at this call with n = -1.
+});
+```
+
 ### 5. Compile-Time Parameters
 
 Use `comptime` to require compile-time known parameters:

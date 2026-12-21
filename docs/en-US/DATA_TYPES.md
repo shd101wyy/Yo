@@ -554,8 +554,23 @@ The rules that follow from this:
 - The static form `Counter._bump(c, i32(1))` is checked exactly like the instance call, and methods provided by a generic `impl(generic(T), ...)` count as declared where that impl is written.
 - Names starting with `___` are reserved for compiler-synthesized members and are never private, and positional labels `_0`, `_1`, … (tuple-shaped structs) are not private either.
 - Module-level bindings are unaffected: `export(...)` remains the only control over what a module publishes, whatever the binding is called. Trait *signatures* are not members of a type and are not checked either.
+- An enum has no private part. A variant or a payload label named `_x` is E0409; to hide an enum's cases, export a `newtype` over it:
 
-Run `yo explain E0405` for the diagnostic.
+```yo
+// level.yo
+Repr :: enum(Low, High);
+Level :: newtype(_v : Repr);
+impl(
+  Level,
+  low : (fn() -> Self)(Self(_v : Repr.Low)),
+  is_low : (fn(self : &Self) -> bool)(match(&self._v, .Low => true, .High => false))
+);
+export(Level);
+```
+
+Other modules build a `Level` with `Level.low()` and ask `l.is_low()`; `l._v` outside the directory is E0405, and `Repr` is not exported.
+
+Run `yo explain E0405` and `yo explain E0409` for the diagnostics.
 
 ## Collections
 
