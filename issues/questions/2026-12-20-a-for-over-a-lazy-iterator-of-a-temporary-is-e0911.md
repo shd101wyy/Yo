@@ -38,9 +38,9 @@ E0911 fires at type-check time, which is the safe side. The current
 workarounds are both fine to write:
 
 ```yo
-for(items.split(","), s => out.push(s.to_owned()));   // borrow the owner directly
+for(items.split(","), s => out.push(s.to_owned())); // borrow the owner directly
 src := String.from(items);
-for(src.split(","), s => out.push(s.to_owned()));     // bind the owner to a local first
+for(src.split(","), s => out.push(s.to_owned())); // bind the owner to a local first
 ```
 
 ## Recommendation
