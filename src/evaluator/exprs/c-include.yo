@@ -112,11 +112,13 @@ FfiCensusEntry :: struct(kind : String, name : String, ty : TypeValue, header : 
 derive(FfiCensusEntry, Clone);
 (g_ffi_census : RefCell(ArrayList(FfiCensusEntry))) = RefCell(ArrayList(FfiCensusEntry)).new(ArrayList(FfiCensusEntry).new());
 /// Whether `YO_DEBUG_FFI_CHECK` asks for a checker per declaration (`all`).
-ffi_census_all :: (fn() -> bool)(match(debug_knob(`YO_DEBUG_FFI_CHECK`), .Some(v) => (v == "all"), .None => false));
+ffi_census_all :: (fn(ensures(!census_all || debug_knob(`YO_DEBUG_FFI_CHECK`).is_some())) -> (census_all : bool))(match(debug_knob(`YO_DEBUG_FFI_CHECK`), .Some(v) => (v == "all"), .None => false));
 /// Whether `YO_DEBUG_FFI_CHECK` asks for header checkers at all (`all` or `used`).
-ffi_check_on :: (fn() -> bool)(match(debug_knob(`YO_DEBUG_FFI_CHECK`), .Some(v) => ((v == "all") || (v == "used")), .None => false));
+ffi_check_on :: (fn(ensures(!check_on || debug_knob(`YO_DEBUG_FFI_CHECK`).is_some())) -> (check_on : bool))(match(debug_knob(`YO_DEBUG_FFI_CHECK`), .Some(v) => ((v == "all") || (v == "used")), .None => false));
 /// Every census entry recorded so far.
-ffi_census_entries :: (fn() -> ArrayList(FfiCensusEntry))(g_ffi_census.with(xs => xs.clone()));
+ffi_census_entries :: (
+  fn(ensures((census.len() == usize(0)) || debug_knob(`YO_DEBUG_FFI_CHECK`).is_some())) -> (census : ArrayList(FfiCensusEntry))
+)(g_ffi_census.with(xs => xs.clone()));
 /// The FIRST C header a `c_include`d extern symbol was declared under, if any
 /// (the registration slot of `register_extern_function` holds one header).
 get_c_include_for_extern :: (fn(name : &String) -> Option(String))(

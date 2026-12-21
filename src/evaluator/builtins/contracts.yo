@@ -2026,8 +2026,9 @@ _build_staged_assert_call :: (
     label_pred : &AstExpr,
     label : &String,
     is_comptime_fn : bool,
-    decided : bool
-  ) -> AstExpr
+    decided : bool,
+    ensures(ast_expr_is_fn_call_of(&staged_guard, BK_COND, Option(usize).Some(usize(2))))
+  ) -> (staged_guard : AstExpr)
 )({
   pred_tok := ast_expr_token(pred);
   msg := `${label}: ${ast_expr_to_string(label_pred)}`;
@@ -5139,7 +5140,9 @@ requires_is_runtime_checkable :: (fn(pred : &AstExpr, table : &ExprInfoTable) ->
 /// and `true` leaves no run-time check (`_build_staged_assert_call`). Any
 /// atom spelled as a run-time parameter counts, a field or label name
 /// included, so a doubtful clause stays a run-time check.
-requires_names_runtime_value :: (fn(pred : &AstExpr, runtime_names : &ArrayList(String)) -> bool)(
+requires_names_runtime_value :: (
+  fn(pred : &AstExpr, runtime_names : &ArrayList(String), ensures((runtime_names.len() > usize(0)) || !names_runtime)) -> (names_runtime : bool)
+)(
   match(
     pred,
     Rc(.Atom(_, at)) => runtime_names.contains(at.*.*.value.*.clone()),
@@ -5166,7 +5169,13 @@ requires_names_runtime_value :: (fn(pred : &AstExpr, runtime_names : &ArrayList(
 /// off, and every evidence parameter. A compile-time function (its result is
 /// `comptime(...)`) has none: it runs while the program is compiled.
 requires_runtime_names :: (
-  fn(params : &ArrayList(String), param_is_comptime : &ArrayList(bool), evidence : &ArrayList(String), result_is_comptime : bool) -> ArrayList(String)
+  fn(
+    params : &ArrayList(String),
+    param_is_comptime : &ArrayList(bool),
+    evidence : &ArrayList(String),
+    result_is_comptime : bool,
+    ensures((rt_names.len() <= (params.len() + evidence.len())) && (!result_is_comptime || (rt_names.len() == usize(0))))
+  ) -> (rt_names : ArrayList(String))
 )({
   out := ArrayList(String).new();
   if(result_is_comptime, {

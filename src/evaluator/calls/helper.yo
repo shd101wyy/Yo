@@ -20,6 +20,7 @@ pragma(Pragma.AllowUnsafe);
   AstExpr,
   AstExprNode,
   ast_expr_token,
+  ast_expr_first_token,
   ast_expr_id,
   ast_expr_is_fn_call_of,
   ast_expr_is_fn_call,
@@ -7333,7 +7334,8 @@ check_decided_requires_for_call :: (
     callee_env : &Environment,
     callee_label : &String,
     tok : &Token,
-    ctx : &mut EvalContext
+    ctx : &mut EvalContext,
+    ensures(ctx.expected_type.is_some() == old(ctx.expected_type.is_some()))
   ) -> Result(unit, AnyError)
 )({
   reqs := get_func_requires_exprs(func_id.clone());
@@ -7370,7 +7372,15 @@ check_decided_requires_for_call :: (
 /// comes first: it is a walk of the clause, while
 /// `requires_is_runtime_checkable` reads the module's definitions for each
 /// call head, and most clauses name a run-time parameter.
-_requires_decided_false :: (fn(req : &AstExpr, runtime_names : &ArrayList(String), callee_env : &Environment, ctx : &mut EvalContext) -> bool)({
+_requires_decided_false :: (
+  fn(
+    req : &AstExpr,
+    runtime_names : &ArrayList(String),
+    callee_env : &Environment,
+    ctx : &mut EvalContext,
+    ensures(ctx.expected_type.is_some() == old(ctx.expected_type.is_some()))
+  ) -> bool
+)({
   if(requires_names_runtime_value(req, runtime_names) || !requires_is_runtime_checkable(req, &ctx.expr_info_table), {
     return(false);
   });
@@ -7390,7 +7400,16 @@ _requires_decided_false :: (fn(req : &AstExpr, runtime_names : &ArrayList(String
 });
 /// E1109 for the decided clause `req` at the call `tok`: the clause, the
 /// compile-time values among `ct_names` it reads, and a note at the clause.
-_decided_requires_error :: (fn(req : &AstExpr, ct_names : &ArrayList(String), callee_env : &Environment, callee_label : &String, tok : &Token) -> YoError)({
+_decided_requires_error :: (
+  fn(
+    req : &AstExpr,
+    ct_names : &ArrayList(String),
+    callee_env : &Environment,
+    callee_label : &String,
+    tok : &Token,
+    ensures(e1109.diagnostics.len() == usize(2))
+  ) -> (e1109 : YoError)
+)({
   // The compile-time names the clause reads, each once, with its value.
   seen := ArrayList(String).new();
   _collect_clause_names(req, ct_names, &mut seen);
@@ -7425,20 +7444,13 @@ _decided_requires_error :: (fn(req : &AstExpr, ct_names : &ArrayList(String), ca
     E_COMPTIME_REQUIRES_FALSE
   );
   notes := ArrayList(Tuple(Token, String)).new();
-  notes.push((_clause_start_token(req), String.from("the clause is declared here")));
+  notes.push((ast_expr_first_token(req), String.from("the clause is declared here")));
   with_notes_at(&err, &notes)
 });
-/// The first token of the clause `e`: an infix call's token is its
-/// operator, so the walk descends into its left operand.
-_clause_start_token :: (fn(e : &AstExpr) -> Token)(
-  match(
-    e,
-    Rc(.FnCall(_, _, Rc(args), true, _)) => match(args.get(usize(0)), .Some(lhs) => _clause_start_token(lhs), .None => ast_expr_token(e)),
-    _ => ast_expr_token(e)
-  )
-);
 /// The atoms of `e` spelled as one of `names`, each once, in order.
-_collect_clause_names :: (fn(e : &AstExpr, names : &ArrayList(String), out : &mut ArrayList(String)) -> unit)(
+_collect_clause_names :: (
+  fn(e : &AstExpr, names : &ArrayList(String), out : &mut ArrayList(String), ensures(out.len() >= old(out.len()))) -> unit
+)(
   match(
     e,
     Rc(.Atom(_, at)) => {
