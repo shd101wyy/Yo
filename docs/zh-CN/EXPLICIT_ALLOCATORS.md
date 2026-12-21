@@ -950,8 +950,9 @@ export(main);
   `drop(arena)` 是 E0911（`` `t` borrows `arena` with `&` and is still live ``）；holder
   仍持有引用而 arena 自己的作用域结束，同样如此。把引用返回到拥有 arena 的栈帧之外是返回
   规则，E0912。值带入的引用（`arena.alloc(H(r : s.as_str()))`）由结果持有，所以结果存活时
-  `s` 不能被写入；存进 holder 的重借用（`last = .Some(&a.*)`）会钉住 `a`（E0911）。运行时
-  不做任何检查。
+  `s` 不能被写入；存进 holder 的重借用（`last = .Some(&a.*)`）会钉住 `a`（E0911）。经由句柄
+  从 arena 值中复制出来的引用（`o := b.next`、`cell.get()`）在句柄最后一次使用之后同样借用
+  arena。运行时不做任何检查。
 - **没有块头，没有析构。** `alloc` 只是一次递增和一次复制，不计数。值之间可以相互指向，
   `reset` 与 drop 释放内存块时不遍历它们，环也一样。
 - **内存块。** 第一个块 4096 字节；之后每块是最新块的 1.5 倍，或值所需的大小。块分配被
@@ -960,16 +961,9 @@ export(main);
   `ArenaAllocator` 的工作，它的误用在运行时 panic。
 - **单线程。** arena 不是 `Sync`；每个线程用一个 arena。
 - **已知缺口**（未关闭的 issue）：
-  - 经由引用从 arena 值中复制出来的引用（`o := b.next`、`cell.get()`）在该引用最后一次使用
-    之后不再被持有，所以跨越 `reset` 保留的这种副本会在释放后被读取。不要跨越 `reset` 保留
-    这种副本
-    （`issues/2026-12-21-a-reference-read-out-through-a-reference-handle-does-not-keep-its-origin-borrowed.md`）。
   - 在以 `&Arena` 接收 arena 的函数中绑定 `t := arena.alloc(v)` 是 E0951；请就地使用结果，
     或在拥有 arena 的栈帧中分配
     （`issues/2026-12-21-binding-an-arena-alloc-through-a-reference-parameter-is-e0951.md`）。
-  - 写明 arena 为起源的 holder（`Option(&(Token, arena))`）拒绝引用局部变量（E0923）；
-    不要写明起源
-    （`issues/2026-12-21-a-reference-local-stored-in-a-holder-declared-over-its-referent-is-e0923.md`）。
 
 ## 调试：泄漏报告
 
