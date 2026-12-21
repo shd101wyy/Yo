@@ -182,7 +182,10 @@ export(main);
 ## Box：唯一所有的单元
 
 `Box(T)` 是只有一个所有者、没有引用计数的堆单元，类似 Rust 的 `Box<T>`。递归类型和
-需要稳定地址的值使用它；值需要共享时使用 `Rc`。
+需要稳定地址的值使用它；值需要共享时使用 `Rc`。box 恰好携带其载荷的来源：`Box.new(&x)` 像 `&x`
+一样持有 `x`，递归的生成器正是通过装箱借用的生成器来遍历自身的
+（见 [OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md#引用不能去的地方)）。`Rc` 或 `Arc`
+的载荷不持有引用（`Escapable`）。
 
 ```yo
 Tree :: enum(

@@ -1,0 +1,25 @@
+// expect: E0909
+// A store outside a spelled union through a generic container's method: `b : Box3(&(i32, x))` is
+// fixed to `x` by the receiver, and `&y` (a different root) is not in the declared union. The
+// specialized method slot `v : T` at `T := &U` mints its origin from the ARGUMENT, so before the
+// wall `b.put(&y)` paired the argument against itself and was accepted (the container then ran as
+// `Box3(&(i32, y))`). N2c's conservative wall rejects it E0909 naming the minted slot and the two
+// origins.
+Box3 :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : Option(T)));
+impl(
+  generic(T : Type),
+  Box3(T),
+  put : (fn(self : &mut Self, v : T) -> unit)({
+    self.v = .Some(v);
+  })
+);
+main :: (fn() -> unit)({
+  x := i32(1);
+  mut(y) := i32(2);
+  mut(b) := Box3(&(i32, x))(v : .None);
+  b.put(&y);
+  y = i32(9);
+  _ := b.v.is_some();
+  ()
+});
+export(main);

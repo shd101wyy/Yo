@@ -1,0 +1,32 @@
+// expect: E0909
+// A closure literal stores its per-call parameter `v` into a `&mut` capture `s : &mut st`
+// whose generic container carries a SPELLED union `Stack(&(String, x))`: `s.push(v)` is
+// `closure-param-into-capture`'s shape through the method's by-value value slot. The container's
+// declared origin is `x`, `v`'s origin is the closure parameter's; N2c's conservative wall rejects
+// it E0909 naming the minted slot and the two origins. Before the wall it was accepted and the
+// closure's freed `k` was read after `each` returned (ASan heap-use-after-free).
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+Stack :: (fn(comptime(T) : Type) -> comptime(Type))(struct(top : Option(T), n : usize));
+impl(
+  generic(T : Type),
+  Stack(T),
+  push : (fn(self : &mut Self, v : T) -> unit)({
+    self.top = .Some(v);
+    self.n = (self.n + usize(1));
+  })
+);
+_each :: (fn(f : &mut Impl(FnMut(v : &String) -> unit)) -> unit)({
+  k := String.from("0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz");
+  f(&k);
+});
+main :: (fn() -> unit)({
+  x := String.from("x");
+  mut(st) := Stack(&(String, x))(top : .None, n : usize(0));
+  _each({ s : &mut st }(v : &String) => {
+    s.push(v);
+  });
+  match(&st.top, .Some(r) => println(`OUT: ${r.*.as_str()}`), .None => println("none"));
+  ()
+});
+export(main);

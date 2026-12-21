@@ -541,10 +541,10 @@ main :: (fn() -> unit)({
   signature or module-level binding whose type carries an origin is E0909. Origins are erased from identity
   (`View(x)` and `View(y)` are one C type).
 - INLINE COMPOSITES over reference types have values: a value struct/enum (`Option(&mut i32).None`), a
-  tuple, an array. A constructor call lends each reference field's place (`at : &x`), freezing the lent roots
+  tuple, an array, a unique `Box` (`Box.new(&x)` is a `Box(&i32)`; decision `N2d-box`). A constructor call lends each reference field's place (`at : &x`), freezing the lent roots
   (E0911); returning one whose origin names a local is E0912. A `&T` field is `Copy`; a `&mut T` field makes
   the holder move-only unless it derives `Copy, Clone`. A reference inside a container or cell
-  (`ArrayList(&T)`, `Rc`, `RefCell`) is an error naming N2c/N2d.
+  (`ArrayList(&T)`, `Rc`, `RefCell`, `UnsafeCell`) or erased into a `Dyn` (`dyn(Box.new(v))`) is E0909.
 
 ## Values: moves, `Copy`, `Clone`, `Drop`
 
