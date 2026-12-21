@@ -162,14 +162,11 @@ env:
   # stalled download, and the step had no time limit
   # (issues/fixed/ci-apt-update-stalls-for-hours-on-a-mirror-transfer.md).
   APT_OPTS: "-o DPkg::Lock::Timeout=600 -o Acquire::Retries=3"
-  # The pinned solver, used by the formal-verification job — which OWNS the
-  # proofs, including the dogfooded `yo verify ./std/collections` step. The
-  # tier-1 gates job deliberately has no solver: since #760 a missing one is a
-  # skip-with-hint for `check` (which ships nothing) and stays a hard failure
-  # for `compile` of a `verify`-mode module (which claims proofs nothing
-  # checks without the solver; its runtime asserts stay). Kept at
-  # workflow level so the pin consistency guard below has ONE value to check
-  # against src/verifier/z3.yo.
+  # The pinned solver, used only by the formal-verification job: its
+  # `tests/internal/verifier*.test.yo` call Z3 in process under YO_TEST_Z3=1.
+  # No command of `yo` calls a solver (PROOF_KERNEL K-D2, K-D7), so no other
+  # job installs one. Kept at workflow level so the pin consistency guard
+  # below has ONE value to check against src/verifier/z3.yo.
   Z3_VERSION: "5.1.0"
 
 jobs:
@@ -657,11 +654,12 @@ jobs:
 
   # Formal verification (V2 of plans/backlog/FORMAL_VERIFICATION.md): the
   # verifier harness against the REAL pinned Z3 — the hermetic layers of
-  # tests/internal/verifier.test.yo run in the ordinary `test` job; this job
-  # flips YO_TEST_Z3=1 so the real-solver obligations execute, and produces
-  # the `yo verify` JSON report as an artifact for inspection. NOT a
-  # required check until V3 lands (the plan's CI section); a red job here
-  # is a solver-harness regression, not a language regression.
+  # tests/internal/verifier*.test.yo run in the differential shards; this job
+  # flips YO_TEST_Z3=1 so the real-solver obligations execute. Since
+  # PROOF_KERNEL K0 it is the only place a solver runs: `yo verify` and its CI
+  # steps are deleted (K-D7), and the `oracle` leg runs what they asserted
+  # (verifier-fixtures, verifier-std). A red job here is a solver-harness
+  # regression, not a language regression.
   verify:
     name: Formal verification (pinned Z3, ${{ matrix.part }}${{ matrix.shards && format(' {0}/{1}', matrix.shard, matrix.shards) || '' }})
     needs: [changes, tree-hygiene, stage1]
@@ -670,9 +668,10 @@ jobs:
     # Six legs on six runners (plans/CI_ONE_HOUR.md phase 1). Until 2026-11-26
     # there were two: `harness` ran four verifier files back to back (5 + 33 +
     # 20 + 24 min) and `list-model` ran verifier-list-len alone (85-128 min,
-    # the battery's slowest job). Now `harness` keeps the unit tests, the
-    # assumed-contract tests and the `yo verify` steps; `negative` and
-    # `refine` run one file each; and verifier-list-len's 39 tests (each one
+    # the battery's slowest job). Now `harness` keeps the unit tests and the
+    # assumed-contract tests; `negative` and `refine` run one file each;
+    # `oracle` runs the two files that replaced the `yo verify` steps at
+    # PROOF_KERNEL K0; and verifier-list-len's 39 tests (each one
     # 1-4 min of in-process evaluation after a ~10 min batch compile) are
     # striped three ways by scripts/test-name-shard.sh, which checks that its
     # pattern selects exactly its stripe. Same files, same tests, same flags.
@@ -683,6 +682,7 @@ jobs:
           - part: harness
           - part: negative
           - part: refine
+          - part: oracle
           - { part: list-model, shard: 0, shards: 3 }
           - { part: list-model, shard: 1, shards: 3 }
           - { part: list-model, shard: 2, shards: 3 }
@@ -762,57 +762,17 @@ jobs:
       - name: Fetch the project's Yo dependencies
         uses: ./.github/actions/install-deps
 
-      # THE VERIFY CACHE (issues/fixed/2026-12-08-ci-re-solves-every-verify-query-on-every-run.md).
-      # A verdict is valid on any machine (its key is the epoch, the solver's
-      # `--version`, the budget and the position-free query), and only
-      # reproducible verdicts are stored, so a restored entry can never answer
-      # differently from a fresh solve. The `harness` leg's `yo verify` steps
-      # restore it; `develop` pushes save it (a PR reads develop's cache and
-      # evicts nothing). Two directories, because the SEED runs those steps and
-      # a seed from before the project-local cache still writes the per-user
-      # `~/.cache/yo/verify-cache` (drop that path once SEED_VERSION carries it,
-      # plans/backlog/SEED_VERSION_AUTOMATION.md); the tree-built binaries use
-      # `yo-out/verify-cache`, where the checkout's `yo.toml` puts it.
-      #
-      # THE AUDIT: no test that must exercise Z3 may be answered by this cache.
-      # The `YO_TEST_Z3=1` tests run the verifier IN PROCESS and assert on
-      # verdicts it computes; a restored verdict would turn a solver-harness
+      # THE AUDIT: no test that must exercise Z3 may be answered by a verify
+      # cache. The `YO_TEST_Z3=1` tests run the verifier IN PROCESS and assert
+      # on verdicts it computes; a cached verdict would turn a solver-harness
       # regression (an encoder or parser bug) into a hit. So every `yo test`
-      # step of this job sets `YO_VERIFY_CACHE_DIR` to its own directory, which
-      # is empty on the runner and never restored. The `yo verify` steps are
-      # the CLI end of the same pipeline: a hit there proves the same thing a
-      # solve would, and the report's `cached` count says which it was.
-      - name: Verify cache key
-        if: matrix.part == 'harness'
-        id: vcache
-        run: |
-          epoch=$(sed -n 's/^VERIFIER_CACHE_EPOCH :: "\(.*\)";.*/\1/p' src/verifier/driver.yo)
-          [ -n "$epoch" ] || { echo "::error::VERIFIER_CACHE_EPOCH not found in src/verifier/driver.yo"; exit 1; }
-          echo "epoch=$epoch" >> "$GITHUB_OUTPUT"
-
-      - name: Restore the verify cache
-        if: matrix.part == 'harness'
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            ~/.cache/yo/verify-cache
-            ${{ github.workspace }}/yo-out/verify-cache
-          key: verify-cache-harness-${{ runner.os }}-z3${{ env.Z3_VERSION }}-e${{ steps.vcache.outputs.epoch }}-${{ github.run_id }}
-          restore-keys: |
-            verify-cache-harness-${{ runner.os }}-z3${{ env.Z3_VERSION }}-e${{ steps.vcache.outputs.epoch }}-
-
-      # The five `yo test` steps run STAGE 1, not the seed. Their files are
+      # step of this job sets `YO_VERIFY_CACHE_DIR` to its own empty directory
+      # (issues/fixed/2026-12-08-ci-re-solves-every-verify-query-on-every-run.md).
+      # The `yo test` steps run STAGE 1, not the seed. Their files are
       # tests/internal sources in the tree's syntax: a Generation A that
       # changes the language migrates them (E0917 applies outside src),
       # and the seed cannot parse the result. #1440's `mut(x) :=` turned
-      # this job red on develop (`Invalid binding to "mut"`). The
-      # `yo verify ./std/collections` step below stays on the seed: the
-      # seed compiles std, so std is an input it reads by construction.
-      # Every step over tests/spec runs stage 1: those files are in the
-      # tree's syntax (a loop's clauses in its head, VERDICTS-123), which
-      # a seed older than the change cannot parse. The std/spec harness
-      # step and the laws gate run stage 1 too: they assert the tree's
-      # exit-code rule and the tree's strict pragma.
+      # this job red on develop (`Invalid binding to "mut"`).
       - name: "Stage 1: download the self-hosted compiler (built once by the `stage1` job)"
         uses: actions/download-artifact@v8
         with:
@@ -883,389 +843,26 @@ jobs:
           pattern=$(bash scripts/test-name-shard.sh /tmp/yo-stage1 "$f" ${{ matrix.shard }} ${{ matrix.shards }})
           /tmp/yo-stage1 test "$f" --test-name-pattern "$pattern" --bail -v --compile-timeout-ms 1200000
 
-      - name: yo verify harness report (JSON)
-        if: matrix.part == 'harness'
-        run: |
-          # std/spec is the verification vocabulary: it declares no `verify`
-          # function, so this run covers no function BY DESIGN and `yo verify`
-          # exits 1 ("no function was verified"). What the step reads is the
-          # solver harness self-test in the report. The rule is explicit rather
-          # than a swallowed exit code: the harness must be healthy, and the
-          # exit code must agree with the report (1 for zero functions, 0
-          # once the vocabulary gains a verified function).
-          #
-          # Stage 1, not the seed: that exit-code rule is RV-6's (#2387), so
-          # it is this tree's, and a seed from before it exits 0 over zero
-          # functions (develop run 48458761476).
-          rc=0
-          /tmp/yo-stage1 verify ./std/spec --format json > verify-report.json || rc=$?
-          cat verify-report.json
-          python3 -I - "$rc" <<'PY'
-          import json, sys
-          rc = int(sys.argv[1])
-          rep = None
-          for line in open("verify-report.json", encoding="utf-8"):
-              if line.startswith('{"solver"'):
-                  rep = json.loads(line)
-          assert rep is not None, "no JSON report from yo verify ./std/spec"
-          assert rep["harness_ok"] is True, "the solver harness self-test failed"
-          total = rep["summary"]["total"]
-          want = 1 if total == 0 else 0
-          assert rc == want, f"yo verify ./std/spec exited {rc} with {total} function(s) covered (expected {want})"
-          print(f"verify harness: ok ({total} function(s) covered, rc {rc})")
-          PY
-
-      # Task 5 slice 2 (FORMAL_VERIFICATION.md): the dogfooded
-      # std/collections annotations — assumed() on the ArrayList core ops,
-      # the contract-less outside-subset degrade elsewhere; every outcome
-      # here is a passing one and the step is the plan's exit criterion.
-      - name: yo verify std/collections (dogfooded annotations)
-        if: matrix.part == 'harness'
-        run: |
-          # pipefail: without it the step's status is tee's, and a failing
-          # verify goes green (the default `bash -e` has no pipefail).
-          set -o pipefail
-          yo verify ./std/collections --format json | tee verify-collections.json
-
-      # S6a (DEFAULT_ON_VERIFICATION D11a): std passes the default mode
-      # against its baseline, with a solver required (`--require-solver`, as
-      # in spec-src's `check ./src`): `check` proves every module it checks,
-      # so an unspecified function std/spec-baseline.tsv does not name, a
-      # refuted obligation in a contracted function or an unproved law fails
-      # here, and a missing solver fails the step too. The tree-built `yo
-      # build`s (stage 1, stage 2, the fixpoint) install no solver: a
-      # solver-less `yo build` proves nothing and keeps every runtime check.
-      - name: check ./std in the default mode (spec baseline)
-        if: matrix.part == 'harness'
-        run: /tmp/yo-stage1 check ./std --std-path ./std --require-solver
-
-      # The straight-line positive battery end-to-end: every function in
-      # the battery is proved. Stage 1, not the seed: tests/spec is in the
-      # tree's syntax.
-      - name: yo verify end-to-end (straight-line battery)
-        if: matrix.part == 'harness'
-        run: |
-          # pipefail: without it the step's status is tee's, and a failing
-          # verify goes green (the default `bash -e` has no pipefail).
-          set -o pipefail
-          /tmp/yo-stage1 verify ./tests/spec/verify-straight-line.test.yo --format json | tee verify-battery.json
-
-      # The laws gate: a law has no runtime check, so it fails unless it is
-      # proved, and no flag decides it. Stage 1, not the seed: the battery's
-      # outcomes are this tree's verifier's.
-      - name: yo verify (the laws gate)
-        if: matrix.part == 'harness'
-        run: /tmp/yo-stage1 verify ./tests/spec/verify-straight-line.test.yo
-
-      # Every fixture of tests/spec/fixtures/valid proves, or reports the
-      # outcome its `// expect-outcome:` header names, with the exit code those
-      # outcomes call for. Stage 1, not the seed: the sweep checks this tree's
-      # verifier. A miss fails unless tests/spec/verify-fixtures-known.tsv
-      # names its open issue.
-      - name: Verify the valid fixtures (expected outcomes)
-        if: matrix.part == 'harness'
-        run: python3 -I scripts/verify-fixtures.py --bin /tmp/yo-stage1 --std-path "$YO_STD" --jobs 4
-
-      # Save from `develop` only. Pruned first so the cache stays bounded: an
-      # entry no run has asked for in 30 days goes (a hit rewrites its entry
-      # for a tree-built binary), and so does every epoch directory but the
-      # current one.
-      - name: Prune the verify cache
-        if: always() && matrix.part == 'harness' && github.event_name == 'push' && github.ref == 'refs/heads/develop'
-        run: |
-          epoch="${{ steps.vcache.outputs.epoch }}"
-          for d in "$HOME/.cache/yo/verify-cache" "$GITHUB_WORKSPACE/yo-out/verify-cache"; do
-            [ -d "$d" ] || continue
-            find "$d" -mindepth 1 -maxdepth 1 -type d ! -name "e$epoch" -exec rm -rf {} +
-            find "$d" -type f -name '*.json' -mtime +30 -delete
-            echo "$d: $(find "$d" -type f -name '*.json' | wc -l) entries kept"
-          done
-
-      - name: Save the verify cache
-        if: always() && matrix.part == 'harness' && github.event_name == 'push' && github.ref == 'refs/heads/develop'
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            ~/.cache/yo/verify-cache
-            ${{ github.workspace }}/yo-out/verify-cache
-          key: verify-cache-harness-${{ runner.os }}-z3${{ env.Z3_VERSION }}-e${{ steps.vcache.outputs.epoch }}-${{ github.run_id }}
-
-      - name: Upload the verify report
-        if: always() && matrix.part == 'harness'
-        uses: actions/upload-artifact@v4
-        with:
-          name: verify-report
-          path: |
-            verify-report.json
-            verify-battery.json
-            verify-collections.json
-          retention-days: 7
-
-  # 5b's C-diff oracle (plans/backlog/SAFE_MODE_5B_VERIFIED_GUARD_ELISION.md
-  # §5.3), for guards and `ensures` asserts (DEFAULT_ON_VERIFICATION G1a):
-  # `--proved-checks erase` against `keep`, every guard the verifier removed
-  # has a proof naming its site, every removed `ensures` assert is in an `ok`
-  # function, no other line of the C changed, the elision fixtures remove
-  # exactly what their `expect-*` headers say, and the kept twins that must
-  # stop at run time do. It needs the TREE's compiler (the seed has no
-  # `--proved-checks`), hence stage 1 rather than the verify job.
-  # NOTE: add to branch protection's required checks by hand (manual list).
-  guard-elision:
-    name: Verified guard elision oracle (pinned Z3)
-    needs: [changes, tree-hygiene, stage1]
-    if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    env:
-      YO_Z3_PATH: /usr/local/bin/z3
-      YO_STD: ${{ github.workspace }}/std
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-      - name: Install the pinned Z3
-        run: |
-          set -euo pipefail
-          # Drop the runner image's third-party apt sources first — see APT_OPTS.
-          sudo rm -f /etc/apt/sources.list.d/*google*.list /etc/apt/sources.list.d/*google*.sources /etc/apt/sources.list.d/*microsoft*.list /etc/apt/sources.list.d/*microsoft*.sources
-          { sudo timeout 300 apt-get $APT_OPTS update || sudo timeout 300 apt-get $APT_OPTS update || sudo timeout 300 apt-get $APT_OPTS update; }
-          sudo apt-get $APT_OPTS install -y unzip
-          curl -fsSL -o /tmp/z3.zip \
-            "https://github.com/Z3Prover/z3/releases/download/z3-${Z3_VERSION}/z3-${Z3_VERSION}-x64-glibc-2.39.zip"
-          unzip -o /tmp/z3.zip -d /tmp/z3-install
-          sudo cp "/tmp/z3-install/z3-${Z3_VERSION}-x64-glibc-2.39/bin/z3" /usr/local/bin/z3
-          z3 --version
-      - name: Download stage 1
-        uses: actions/download-artifact@v8
-        with:
-          name: yo-stage1
-      - name: Make the candidate executable
-        run: chmod +x yo-stage1
-      - name: C-diff oracle over the elision and valid fixtures
-        run: python3 scripts/check-guard-elision.py --bin "$PWD/yo-stage1"
-
-  # The SELF-VERIFICATION sweep (plans/backlog/SELF_VERIFICATION.md, milestone M0):
-  # `yo verify` over the whole compiler tree, scored into outcomes.tsv and
-  # ratcheted against scripts/bootstrap/verify-src-baseline.tsv. It fails on a
-  # DROP in the number of functions that discharge at least one obligation, and
-  # on any refutation; a rise is reported and re-recorded deliberately.
-  #
-  # A separate job from `verify` on purpose: that one gates the verifier's own
-  # test suite, this one measures the compiler as a verified program, and a
-  # campaign metric must never be able to block an unrelated PR. NOT a required
-  # check — add it to branch protection only after it has been green for a week
-  # (the required-check list is maintained by hand).
-  #
-  # It runs the SEED compiler, like the verify job's `yo verify` steps: the
-  # numbers therefore reflect the seed's verifier reading the PR's source. A
-  # verifier improvement (a subset lever) only moves them after the next seed
-  # bump; a SOURCE annotation moves them immediately, which is what the ratchet
-  # is for.
-  #
-  # SCOPE — why this is not `./src`. Verifying the whole compiler in one
-  # process peaks at 9.3 GB (measured 2026-09-18; src/verifier alone is 8.2 GB,
-  # so chunking is not a cure — a chunk pays for its whole import closure).
-  # A hosted runner cannot hold that: the first run of this job died at 11
-  # minutes with "The runner has received a shutdown signal" and exit 143.
-  # CI therefore sweeps the FRONT END (~1.9 GB, seconds), which is exactly the
-  # set milestone M2 annotates; the whole-tree number is taken deliberately,
-  # locally or on a bigger machine, with `scripts/verify-src-sweep.sh`. The
-  # ratchet only compares modules the sweep actually covered, so narrowing the
-  # scope can never fake a regression. Widening this list is what makes the
-  # campaign's later milestones gate themselves.
-  verify-src:
-    name: Self-verification sweep (front end, ratcheted)
-    # suite-candidate: the sweep must run under a TREE-BUILT binary. This job
-    # swept with the installed SEED, which can never observe a tree-side
-    # evaluator fix — measured on the v0.2.79 campaign: #2001 fixed the
-    # dropped callsite-ensures restore (`yo verify ./src/parser.yo` rc=0 under
-    # a tree-built stage-1, rc=1 under the v0.2.78 seed on the same tip), yet
-    # this job stayed red on the FIXED tip because the seed's evaluator still
-    # carries the defect — and it would stay red until a seed PAST the fix
-    # shipped, a catch-22 for any release that fixes an evaluator bug its own
-    # front end triggers. The candidate is already built for every full
-    # battery (the cross-emit chain consumes it), so this costs one artifact
-    # download, not a build.
-    needs: [changes, tree-hygiene, suite-candidate]
-    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.full == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    env:
-      YO_Z3_PATH: /usr/local/bin/z3
-      YO_STD: ${{ github.workspace }}/std
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Install the pinned Z3
-        run: |
-          set -euo pipefail
-          sudo rm -f /etc/apt/sources.list.d/*google*.list /etc/apt/sources.list.d/*google*.sources /etc/apt/sources.list.d/*microsoft*.list /etc/apt/sources.list.d/*microsoft*.sources
-          { sudo timeout 300 apt-get $APT_OPTS update || sudo timeout 300 apt-get $APT_OPTS update || sudo timeout 300 apt-get $APT_OPTS update; }
-          sudo apt-get $APT_OPTS install -y unzip
-          curl -fsSL -o /tmp/z3.zip \
-            "https://github.com/Z3Prover/z3/releases/download/z3-${Z3_VERSION}/z3-${Z3_VERSION}-x64-glibc-2.39.zip"
-          unzip -o /tmp/z3.zip -d /tmp/z3-install
-          sudo cp "/tmp/z3-install/z3-${Z3_VERSION}-x64-glibc-2.39/bin/z3" /usr/local/bin/z3
-          z3 --version
-
-      - name: Install OpenSSL dev (for std/http in the compiler closure)
-        run: |
-          sudo rm -f /etc/apt/sources.list.d/*google*.list /etc/apt/sources.list.d/*google*.sources /etc/apt/sources.list.d/*microsoft*.list /etc/apt/sources.list.d/*microsoft*.sources
-          { sudo timeout 300 apt-get $APT_OPTS update || sudo timeout 300 apt-get $APT_OPTS update || sudo timeout 300 apt-get $APT_OPTS update; }
-          sudo apt-get $APT_OPTS install -y libssl-dev pkg-config
-
-      - name: Install the seed compiler
-        uses: ./.github/actions/install-seed
-        with:
-          version: ${{ env.SEED_VERSION }}
-
-      - name: Fetch the project's Yo dependencies
-        uses: ./.github/actions/install-deps
-
-      # The verify cache (the `verify` job's comment explains the design and
-      # the audit). This job runs the TREE-BUILT candidate, which keeps the
-      # cache in the checkout's `yo-out/verify-cache`; the sweep proves the
-      # same front-end modules on every run, so a push that touches no contract
-      # re-solves nothing. No test asserts on a solver call here: the sweep
-      # scores outcomes, and a restored verdict is the one a solve returns.
-      - name: Verify cache key
-        id: vcache
-        run: |
-          epoch=$(sed -n 's/^VERIFIER_CACHE_EPOCH :: "\(.*\)";.*/\1/p' src/verifier/driver.yo)
-          [ -n "$epoch" ] || { echo "::error::VERIFIER_CACHE_EPOCH not found in src/verifier/driver.yo"; exit 1; }
-          echo "epoch=$epoch" >> "$GITHUB_OUTPUT"
-
-      - name: Restore the verify cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ github.workspace }}/yo-out/verify-cache
-          key: verify-cache-verify-src-${{ runner.os }}-z3${{ env.Z3_VERSION }}-e${{ steps.vcache.outputs.epoch }}-${{ github.run_id }}
-          restore-keys: |
-            verify-cache-verify-src-${{ runner.os }}-z3${{ env.Z3_VERSION }}-e${{ steps.vcache.outputs.epoch }}-
-
-      - name: Signature census (which lever unblocks how much)
-        run: python3 scripts/verify_src_census.py
-
-      - name: Download the tree-built candidate
-        uses: actions/download-artifact@v8
-        with:
-          name: suite-candidate
-
-      - name: Make the candidate executable
-        run: chmod +x yo-candidate && ./yo-candidate --version
-
-      - name: Sweep the front end and ratchet
+      # PROOF_KERNEL K0 (K-D7): what CI's `yo verify` steps asserted, in
+      # process. verifier-fixtures sweeps tests/spec/fixtures/valid against
+      # each fixture's `// expect-outcome:` headers (a miss fails unless
+      # tests/spec/verify-fixtures-known.tsv names its open issue);
+      # verifier-std runs the harness self-test, std/spec, std/collections
+      # (every outcome a passing one) and the straight-line battery (every
+      # function and law `ok`).
+      - name: Verifier fixture sweep (expected outcomes)
+        if: matrix.part == 'oracle'
         env:
-          YO: ./yo-candidate
-        run: |
-          bash scripts/verify-src-sweep.sh \
-            --path ./src/lexer.yo \
-            --path ./src/token.yo \
-            --path ./src/parser.yo \
-            --path ./src/expr.yo \
-            --path ./src/formatter.yo
+          YO_TEST_LEAK_VERDICT: "0"
+          YO_VERIFY_CACHE_DIR: /tmp/yo-verify-cache-tests
+        run: /tmp/yo-stage1 test ./tests/internal/verifier-fixtures.test.yo --bail -v --compile-timeout-ms 1200000
 
-      # Gate G3 of plans/backlog/DEFAULT_ON_VERIFICATION.md §4: a warm
-      # default-on `yo check` of the same five modules after a one-function
-      # edit does at most 1.25x the unverified run's work (user+sys here: the
-      # runner has no `perf`) and peaks at most 1.25x its RSS. Four checks of
-      # the five modules, about a minute each; its verify cache is its own.
-      - name: G3 — the overhead of default-on verification on the front end
+      - name: Verifier over std/spec, std/collections and the laws battery
+        if: matrix.part == 'oracle'
         env:
-          YO: ./yo-candidate
-        run: |
-          [ -x /usr/bin/time ] || sudo apt-get $APT_OPTS install -y time
-          bash scripts/verify-overhead-g3.sh
-
-      - name: Prune the verify cache
-        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/develop'
-        run: |
-          d="$GITHUB_WORKSPACE/yo-out/verify-cache"
-          [ -d "$d" ] || exit 0
-          find "$d" -mindepth 1 -maxdepth 1 -type d ! -name "e${{ steps.vcache.outputs.epoch }}" -exec rm -rf {} +
-          find "$d" -type f -name '*.json' -mtime +30 -delete
-          echo "$d: $(find "$d" -type f -name '*.json' | wc -l) entries kept"
-
-      - name: Save the verify cache
-        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/develop'
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ github.workspace }}/yo-out/verify-cache
-          key: verify-cache-verify-src-${{ runner.os }}-z3${{ env.Z3_VERSION }}-e${{ steps.vcache.outputs.epoch }}-${{ github.run_id }}
-
-      - name: Upload the sweep
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: verify-src-sweep
-          path: |
-            yo-out/verify-sweep/outcomes.tsv
-            yo-out/verify-sweep/report.json
-          retention-days: 7
-
-  # S6a (DEFAULT_ON_VERIFICATION D11a): the compiler passes the default mode
-  # against its baseline. `check` proves every module it checks, so an
-  # unspecified function spec-baseline.tsv does not name, a refuted
-  # obligation in a contracted function or an unproved law fails the job.
-  # Measured locally (2026-12-18, x86_64 Linux, stage 1): 47 min, 4.25 GB
-  # peak RSS; the 9.3 GB of the verify-src comment above was 2026-09.
-  spec-src:
-    name: check ./src in the default mode (spec baseline)
-    needs: [changes, tree-hygiene, suite-candidate]
-    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.full == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    env:
-      YO_Z3_PATH: /usr/local/bin/z3
-      YO_STD: ${{ github.workspace }}/std
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Install the pinned Z3
-        run: |
-          set -euo pipefail
-          sudo rm -f /etc/apt/sources.list.d/*google*.list /etc/apt/sources.list.d/*google*.sources /etc/apt/sources.list.d/*microsoft*.list /etc/apt/sources.list.d/*microsoft*.sources
-          { sudo timeout 300 apt-get $APT_OPTS update || sudo timeout 300 apt-get $APT_OPTS update || sudo timeout 300 apt-get $APT_OPTS update; }
-          sudo apt-get $APT_OPTS install -y unzip
-          curl -fsSL -o /tmp/z3.zip \
-            "https://github.com/Z3Prover/z3/releases/download/z3-${Z3_VERSION}/z3-${Z3_VERSION}-x64-glibc-2.39.zip"
-          unzip -o /tmp/z3.zip -d /tmp/z3-install
-          sudo cp "/tmp/z3-install/z3-${Z3_VERSION}-x64-glibc-2.39/bin/z3" /usr/local/bin/z3
-          z3 --version
-
-      - name: Install OpenSSL dev (for std/http in the compiler closure)
-        run: |
-          sudo rm -f /etc/apt/sources.list.d/*google*.list /etc/apt/sources.list.d/*google*.sources /etc/apt/sources.list.d/*microsoft*.list /etc/apt/sources.list.d/*microsoft*.sources
-          { sudo timeout 300 apt-get $APT_OPTS update || sudo timeout 300 apt-get $APT_OPTS update || sudo timeout 300 apt-get $APT_OPTS update; }
-          sudo apt-get $APT_OPTS install -y libssl-dev pkg-config
-
-      - name: Install the seed compiler
-        uses: ./.github/actions/install-seed
-        with:
-          version: ${{ env.SEED_VERSION }}
-
-      - name: Fetch the project's Yo dependencies
-        uses: ./.github/actions/install-deps
-
-      - name: Download the tree-built candidate
-        uses: actions/download-artifact@v8
-        with:
-          name: suite-candidate
-
-      - name: Make the candidate executable
-        run: chmod +x yo-candidate && ./yo-candidate --version
-
-      - name: check ./src
-        run: ./yo-candidate check ./src --std-path ./std --require-solver
+          YO_TEST_LEAK_VERDICT: "0"
+          YO_VERIFY_CACHE_DIR: /tmp/yo-verify-cache-tests
+        run: /tmp/yo-stage1 test ./tests/internal/verifier-std.test.yo --bail -v --compile-timeout-ms 1200000
 
   # The ubuntu-latest checks that need the tree-built STAGE 2 but not a build
   # of their own: fmt, the doc-import spelling and the build-system smoke. Until
@@ -3369,9 +2966,6 @@ jobs:
       - docs-site
       - docs-checks
       - verify
-      - guard-elision
-      - verify-src
-      - spec-src
       - test
       - test-suite
       - suite-candidate
