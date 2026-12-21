@@ -11466,7 +11466,7 @@ ProjectionRootArg :: struct(
   /// lender: the callee may store it in the memory the `&mut` result points
   /// at, so the result holds what it holds (`origin_of`), each place in its
   /// own mode (ZIG_STYLE_ALLOCATORS.A4-lend, rule U;
-  /// issues/2026-12-21-an-arena-alloc-drops-the-origins-its-by-value-argument-carries.md).
+  /// issues/fixed/2026-12-21-an-arena-alloc-drops-the-origins-its-by-value-argument-carries.md).
   (stored : bool) ?= false
 );
 derive(ProjectionRootArg, Clone);
@@ -11474,7 +11474,14 @@ derive(ProjectionRootArg, Clone);
 /// holds an `UnsafeCell`: it can lend a `&mut` result (ZIG_STYLE_ALLOCATORS.A4-lend,
 /// an arena's `alloc(self : &Self, v : T) -> &mut(T, self)`), whose referent
 /// the unsafe callee promises is unaliased.
-cell_lend_argument :: (fn(arg : &AstExpr, ctx : &EvalContext) -> bool)(
+cell_lend_argument :: (
+  fn(
+    arg : &AstExpr,
+    ctx : &EvalContext,
+    // Only an evaluated argument lends: its type is read off its `ExprInfo`.
+    ensures(!r || match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ast_expr_strip_borrow_marker(arg))), .Some(_) => true, .None => false))
+  ) -> (r : bool)
+)(
   match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ast_expr_strip_borrow_marker(arg))),
     .Some(cai) => type_holds_unsafe_cell(&t_slot_pointee(&cai.ty()), false),
@@ -11483,7 +11490,12 @@ cell_lend_argument :: (fn(arg : &AstExpr, ctx : &EvalContext) -> bool)(
 );
 /// A value of `ty` holds a loan a call may store: an origin, a closure's
 /// capture borrows, a scoped task's handle or a borrowing future.
-_type_holds_storable_loan :: (fn(ty : &TypeValue) -> bool)(type_carries_origin(ty) || (type_holds_closure_loans(ty) || (type_holds_scoped_handle(ty) || is_future_value_type(ty))));
+_type_holds_storable_loan :: (
+  fn(
+    ty : &TypeValue,
+    ensures(r == (type_carries_origin(ty) || (type_holds_closure_loans(ty) || (type_holds_scoped_handle(ty) || is_future_value_type(ty)))))
+  ) -> (r : bool)
+)(type_carries_origin(ty) || (type_holds_closure_loans(ty) || (type_holds_scoped_handle(ty) || is_future_value_type(ty))));
 _strip_lend :: (fn(e : &AstExpr) -> AstExpr)(
   cond(
     ast_expr_is_fn_call_of(e, BF_ADDR_OF, Option(usize).Some(usize(1))) => match(
@@ -17019,8 +17031,8 @@ _origin_ground_root :: (fn(root : OriginRootPlace, out : &mut ArrayList(OriginRo
 /// may hand its value on. A `&` binding is read-only already. The pin lives
 /// in the joins table (it must outlive the joining block), under a hidden name
 /// no holder lookup matches
-/// (issues/2026-12-21-a-stored-reborrow-of-an-arena-handle-does-not-freeze-the-handle.md,
-/// issues/2026-12-21-a-stored-reborrow-through-a-mut-reference-binding-does-not-freeze-the-binding.md).
+/// (issues/fixed/2026-12-21-a-stored-reborrow-of-an-arena-handle-does-not-freeze-the-handle.md,
+/// issues/fixed/2026-12-21-a-stored-reborrow-through-a-mut-reference-binding-does-not-freeze-the-binding.md).
 _pin_reference_handle :: (fn(v : &Variable, is_mut : bool, at : &Token) -> unit)({
   handle_mut := match(local_borrow_info_of(v.*.*.name.clone(), &v.*.*.token), .Some(hi) => hi.is_mut, .None => false);
   if(!handle_mut, {

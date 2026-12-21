@@ -6,9 +6,9 @@ through the binding (`a.push_str(…)`) frees what the holder points into while 
 
 - Filed: 2026-12-21, by lane `v91-fix-l-origin`: the ruling `FABLE-L-ORIGIN-HOLE-RULING-2026-12-21` §5 probe 2,
   the plain-reference twin of the arena-handle hole
-  (`issues/2026-12-21-a-stored-reborrow-of-an-arena-handle-does-not-freeze-the-handle.md`).
-- Status: open. Older than ZIG_STYLE_ALLOCATORS.A4-lend: present on develop `425e1e8ea3` and `5332db3a3a`, and
-  in the published v0.2.89 and v0.2.90 (both accept the reproducer).
+  (`issues/fixed/2026-12-21-a-stored-reborrow-of-an-arena-handle-does-not-freeze-the-handle.md`).
+- Status: fixed on branch `fix/l-origin-holes` (v0.2.91). Older than ZIG_STYLE_ALLOCATORS.A4-lend: present
+  on develop `425e1e8ea3` and `5332db3a3a`, and in the published v0.2.89 and v0.2.90 (both accept the reproducer).
 
 ## Reproducer
 
@@ -44,9 +44,19 @@ and `a`'s own exclusive loan on `x` is the one the write goes through, so nothin
 the same value keeps a borrow of `a` itself (`bind` registers the root before grounding), which is why it is
 rejected.
 
-## Decided fix
+## Fix
 
-The ruling's rule P, applied to every `&mut` reference binding (§5 probe 2): a `&mut` reference binding
-whose entries a join or a capture reborrow reads in its place is pinned, from that token to the binding's
-scope end, in the stored reborrow's mode. Rows in `tests/unsafe-cell.test.yo`, and the ASan pair in
-`tests/origins/unsound/`.
+Rule P, applied to every `&mut` reference binding (the ruling's §5 probe 2): see
+`issues/fixed/2026-12-21-a-stored-reborrow-of-an-arena-handle-does-not-freeze-the-handle.md`. The write
+through `a` now meets the pin `last = .Some(a.as_str())` took on `a`:
+
+```text
+error[E0911]: Cannot write `a` here: a `&` reborrow through `a` was stored, and the holder it went into keeps what `a` borrows, not `a` itself, so while it may be stored, `a` is not written, moved or lent `&mut`.
+```
+
+## Verification
+
+`tests/unsafe-cell.test.yo`: `uc_p_plain_mut_binding` and `uc_p_plain_mut_binding_call` are accepted by
+develop `5332db3a3a` and rejected after. The ASan pair
+`tests/origins/unsound/l-origin-join-reborrow-of-a-mut-binding{,-pos}.yo`: the negative is a
+heap-use-after-free before and E0911 after; the control runs clean.

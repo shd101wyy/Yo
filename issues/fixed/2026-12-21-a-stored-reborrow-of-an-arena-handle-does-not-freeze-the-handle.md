@@ -6,10 +6,10 @@ a write, which every rule built on `&` (no `&mut` alias, `Sync` reads) assumes c
 
 - Filed: 2026-12-21, by lane `v91-fix-l-origin` (the ruling `FABLE-L-ORIGIN-HOLE-RULING-2026-12-21`, §8: hole
   2, filed on its own). Found by lane `v91-arena-std` as the second shape of
-  `issues/2026-12-21-an-arena-alloc-drops-the-origins-its-by-value-argument-carries.md`.
-- Status: open, on develop since ZIG_STYLE_ALLOCATORS.A4-lend (#2582, `425e1e8ea3`; still on `5332db3a3a`); not in a release. Its
-  plain-reference twin (`a := &mut x`) is older and is its own issue:
-  `issues/2026-12-21-a-stored-reborrow-through-a-mut-reference-binding-does-not-freeze-the-binding.md`.
+  `issues/fixed/2026-12-21-an-arena-alloc-drops-the-origins-its-by-value-argument-carries.md`.
+- Status: fixed on branch `fix/l-origin-holes` (v0.2.91), before L shipped in a release. Its plain-reference
+  twin (`a := &mut x`) was older and is fixed by the same rule:
+  `issues/fixed/2026-12-21-a-stored-reborrow-through-a-mut-reference-binding-does-not-freeze-the-binding.md`.
 
 ## Reproducer
 
@@ -41,8 +41,18 @@ exclusive loan guarantees and the cell lend's `shared_loan` does not: the write 
 the place `a` by name (`local_borrow_place_of` stops at `.*`), and no live entry names `a`. Keeping `a` in
 the join instead trips the scope check when `a` is a loop body's local (the loop-built chain).
 
-## Decided fix
+## Fix
 
-The ruling's rule P: a cell-lent `&mut` handle whose entries are read in place of the handle (a join, a
-capture reborrow) is pinned, from that token to the handle's scope end, in the stored reborrow's mode. Rows in
-`tests/unsafe-cell.test.yo`.
+Rule P of `plans/backlog/ZIG_STYLE_ALLOCATORS.md` §4.3: `_origin_ground_root` (`src/evaluator/utils.yo`), where a
+join reads a `&mut` reference binding's entries in place of the binding, calls `_pin_reference_handle`. The pin
+is a `LocalBorrowInfo` with `handle_pin` set, in `g_local_borrow_joins` under a hidden `<pin>` name that no
+holder lookup matches, whose one place is the binding, in the stored reborrow's mode, from the store to the
+binding's scope end. A19b judges it as live around the back edge when the binding is declared before the loop;
+the yield check skips it; the E0911 names the store.
+
+## Verification
+
+`tests/unsafe-cell.test.yo`: `uc_p_stored_shared_reborrow`, `uc_p_stored_mut_reborrow`,
+`uc_p_link_in_a_second_handle` and `uc_p_handle_before_a_loop` are accepted by develop `5332db3a3a` and rejected
+after; `uc_p_capture_reborrow` was rejected before and after; the test "P: a chain of handles linked in a loop
+walks back" (each node written, then linked) passes before and after.

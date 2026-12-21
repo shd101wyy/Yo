@@ -7,10 +7,8 @@ stays writable and movable while the result reads through it.
 
 - Filed: 2026-12-21, by lane `v91-arena-std` while writing `std/heap/bump.yo` (A4's std half); copied onto
   develop by lane `v91-fix-l-origin` the same day (the ruling `FABLE-L-ORIGIN-HOLE-RULING-2026-12-21`, §8).
-- Status: open. Present on develop `425e1e8ea3` (lane arena-c's stage 1 `bin-l1`, built from `f7267d516f`, and
-  lane arena-std's stage 1 `bin-b0`, built from `425e1e8ea3`) and `5332db3a3a`. No std module had the shape
-  before `std/heap/bump.yo`'s `Arena.alloc`; any user type of A4-lend's shape has it. L has not shipped in a
-  release (v0.2.90 predates it).
+- Status: fixed on branch `fix/l-origin-holes` (v0.2.91), before L shipped in a release. Present on develop
+  `425e1e8ea3` and `5332db3a3a`.
 
 ## Reproducer
 
@@ -62,7 +60,7 @@ READ of size 5 at 0x734e9d1e0010 thread T1
 `h.r` points into `s`'s buffer, and `s.push_str` reallocates it while `h` is live. The same program with
 `std/heap/bump.yo`'s `arena.alloc(H(r : s.as_str()))` fails the same way. The second shape first reported
 here (`b` links `&a.*`, then `a.val = …` while `b.prev` is read) stores no argument: it is its own issue,
-`issues/2026-12-21-a-stored-reborrow-of-an-arena-handle-does-not-freeze-the-handle.md`.
+`issues/fixed/2026-12-21-a-stored-reborrow-of-an-arena-handle-does-not-freeze-the-handle.md`.
 
 ## Routes into the cell
 
@@ -96,7 +94,31 @@ wall (E0909, an origin under an `UnsafeCell` payload) reads the cell's payload t
 `std/heap/bump.yo`'s `_State`, which never names `T`. The same holds where the call is not bound by `:=`
 (R-CALL's result origin, a holder store `last = .Some(store.put(…))`).
 
-## Decided fix
+## Fix
 
-Decided by `FABLE-L-ORIGIN-HOLE-RULING-2026-12-21` (rule U): the result of a cell-lend call holds what
-every other argument holds, each in its own mode. The rows are in `tests/unsafe-cell.test.yo`.
+Rule U of `plans/backlog/ZIG_STYLE_ALLOCATORS.md` §4.3 (the coordinator's ruling
+`FABLE-L-ORIGIN-HOLE-RULING-2026-12-21`): the result of a cell-lend call holds what every other argument holds,
+each in its own mode.
+
+- `projection_call_root_args` (`src/evaluator/utils.yo`): a cell-lend call (a `&mut` result whose origin names
+  an argument passed to a `&` parameter whose type holds an `UnsafeCell`; one helper, `cell_lend_argument`, now
+  also used by `_bind_projection_result` and the return rule) makes every other argument a root marked
+  `ProjectionRootArg.stored`: a reference argument always, a by-value one when its type holds an origin, closure
+  loans, a scoped handle or a future. Every reader of the list gets them: R-CALL (an unbound result), call
+  operands and chain leaves.
+- `_bind_projection_result` (`src/evaluator/exprs/initialization-assignment.yo`): a stored root contributes
+  `origin_of(arg)`, each place registered as its own entry under the binding's name before the cell-lent entry
+  (which must stay the newest); a temporary among them is E0911 (R-TEMP).
+- `_projection_call_root_error` (`src/evaluator/builtins/ptr-fns.yo`): a stored root's held places are judged
+  in every mode; a place of the forwarder's frame is E0912, a parameter's passes (its caller holds it).
+
+## Verification
+
+`tests/unsafe-cell.test.yo` ("What a cell-lent `&mut` result holds"): `uc_u_generic_by_value` (the
+reproducer), `uc_u_plain_by_value`, `uc_u_reference_arg`, `uc_u_reference_arg_temporary`,
+`uc_u_after_another_arg`, `uc_u_unbound_result`, `uc_u_forwarder_own_local`, `uc_u_forwarder_caller`,
+`uc_u_mut_payload` and `uc_u_handle_payload` are accepted by develop `5332db3a3a` and rejected after; the two
+`U:` tests (the write after the result's last use, a second result beside a `&mut` payload, a forwarder over a
+`&` parameter, a loop-local root that dies with its result) pass before and after. The ASan pair
+`tests/origins/unsound/l-origin-cell-lend-stores-a-by-value-argument{,-pos}.yo`: the negative is a
+heap-use-after-free before and E0911 after; the control runs clean.
