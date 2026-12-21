@@ -297,6 +297,20 @@ keeps on the arena stays shared, so two results and a read of the arena
 coexist, and a `reset` (a `&mut self` method), a move or a drop of the arena
 while a result is live is E0911.
 
+The callee may store any other argument where the result points, so the
+result also holds what those arguments hold, each in its own mode:
+`h := arena.alloc(H(r : s.as_str()))` keeps `s` frozen while `h` lives, a
+temporary argument is rejected (it ends with the statement), and a function
+that forwards `arena.alloc(…)` over one of its own locals is E0912. A
+reborrow of a `&mut` reference stored into a holder by `=`
+(`last = .Some(&a.*)`, for an arena result or any `a := &mut x`) keeps what
+`a` borrows, not `a`, so it pins `a`: from the store to the end of `a`'s
+block, `a` is not written, moved or lent `&mut` (after a stored `&mut`
+reborrow, not used at all). The method body promises, in its unsafe code,
+that the referent is unaliased, that it holds nothing but what the call's
+arguments carry, and that the arena does not read it after the call returns,
+except to run the destructor of an `Escapable` value.
+
 ```yo ignore
 Slots :: struct(a : i32, b : i32);
 Bump :: struct(_s : UnsafeCell(Slots));

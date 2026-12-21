@@ -7,7 +7,7 @@ a write, which every rule built on `&` (no `&mut` alias, `Sync` reads) assumes c
 - Filed: 2026-12-21, by lane `v91-fix-l-origin` (the ruling `FABLE-L-ORIGIN-HOLE-RULING-2026-12-21`, §8: hole
   2, filed on its own). Found by lane `v91-arena-std` as the second shape of
   `issues/2026-12-21-an-arena-alloc-drops-the-origins-its-by-value-argument-carries.md`.
-- Status: open, on develop since ZIG_STYLE_ALLOCATORS.A4-lend (#2582, `425e1e8ea3`); not in a release. Its
+- Status: open, on develop since ZIG_STYLE_ALLOCATORS.A4-lend (#2582, `425e1e8ea3`; still on `5332db3a3a`); not in a release. Its
   plain-reference twin (`a := &mut x`) is older and is its own issue:
   `issues/2026-12-21-a-stored-reborrow-through-a-mut-reference-binding-does-not-freeze-the-binding.md`.
 

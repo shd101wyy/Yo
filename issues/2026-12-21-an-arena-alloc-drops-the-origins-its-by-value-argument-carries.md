@@ -8,7 +8,7 @@ stays writable and movable while the result reads through it.
 - Filed: 2026-12-21, by lane `v91-arena-std` while writing `std/heap/bump.yo` (A4's std half); copied onto
   develop by lane `v91-fix-l-origin` the same day (the ruling `FABLE-L-ORIGIN-HOLE-RULING-2026-12-21`, §8).
 - Status: open. Present on develop `425e1e8ea3` (lane arena-c's stage 1 `bin-l1`, built from `f7267d516f`, and
-  lane arena-std's stage 1 `bin-b0`, built from `425e1e8ea3`). No std module had the shape
+  lane arena-std's stage 1 `bin-b0`, built from `425e1e8ea3`) and `5332db3a3a`. No std module had the shape
   before `std/heap/bump.yo`'s `Arena.alloc`; any user type of A4-lend's shape has it. L has not shipped in a
   release (v0.2.90 predates it).
 

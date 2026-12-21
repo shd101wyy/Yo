@@ -7,7 +7,7 @@ through the binding (`a.push_str(…)`) frees what the holder points into while 
 - Filed: 2026-12-21, by lane `v91-fix-l-origin`: the ruling `FABLE-L-ORIGIN-HOLE-RULING-2026-12-21` §5 probe 2,
   the plain-reference twin of the arena-handle hole
   (`issues/2026-12-21-a-stored-reborrow-of-an-arena-handle-does-not-freeze-the-handle.md`).
-- Status: open. Older than ZIG_STYLE_ALLOCATORS.A4-lend: present on develop `425e1e8ea3`, and
+- Status: open. Older than ZIG_STYLE_ALLOCATORS.A4-lend: present on develop `425e1e8ea3` and `5332db3a3a`, and
   in the published v0.2.89 and v0.2.90 (both accept the reproducer).
 
 ## Reproducer

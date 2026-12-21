@@ -6,7 +6,7 @@ No `unsafe` block is involved: the pragma alone turns the check off.
 
 - Filed: 2026-12-21, by lane `v91-fix-l-origin` while probing rule P of `FABLE-L-ORIGIN-HOLE-RULING-2026-12-21`
   (the probes' store needs the pragma, and `r := &a.*` there registered nothing).
-- Status: open. Present on develop `425e1e8ea3`; not part of the A4-lend fix.
+- Status: open. Present on develop `425e1e8ea3` and `5332db3a3a`; not part of the A4-lend fix.
 
 ## Reproducer
 

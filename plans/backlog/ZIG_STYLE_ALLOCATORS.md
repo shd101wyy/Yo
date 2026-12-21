@@ -667,6 +667,23 @@ coexist and `reset`, a move or a drop with one live is E0911; a `&mut` result
 naming a `&` parameter with no `UnsafeCell` is E0951 at the definition. A4
 itself waits on K1-cell (a cycle among arena values) and `std/heap/bump.yo`.
 
+**Fixed in v0.2.91 (lane `v91-fix-l-origin`, `FABLE-L-ORIGIN-HOLE-RULING-2026-12-21`):** L as first built
+rooted a result at the arena only, so a reference the stored value carried was forgotten
+(`issues/fixed/2026-12-21-an-arena-alloc-drops-the-origins-its-by-value-argument-carries.md`), and a reborrow
+of a handle stored in a holder (`last = .Some(&a.*)`) did not freeze the handle
+(`issues/fixed/2026-12-21-a-stored-reborrow-of-an-arena-handle-does-not-freeze-the-handle.md`; its plain
+`a := &mut x` twin was older,
+`issues/fixed/2026-12-21-a-stored-reborrow-through-a-mut-reference-binding-does-not-freeze-the-binding.md`).
+The rule now has three parts. **U:** the result of a cell-lend call holds what every other argument holds, each
+in its own mode (`projection_call_root_args` marks them `stored`; a temporary is R-TEMP; a forwarder passing
+its own local is E0912). **P:** a `&mut` reference binding whose entries a join keeps in its place is pinned
+in the stored reborrow's mode from the store to the binding's scope end. **D:** `alloc_dropping` takes
+`T <: Escapable`, since the arena reads the value again at `reset` (the arena-std branch). The callee's
+promise: the referent is unaliased; it holds nothing but what the call's arguments carry; the callee does not
+read it after returning, except in the destructor of an `Escapable` value. Accepted limits: the union
+freezes an argument the callee never stores, and a pin lasts to the handle's scope end and survives a
+re-point; a referent place per allocation would give Rust's precision (a v0.2.92 question).
+
 A second entry point,
 `alloc_dropping`, records a `(type id, offset)` pair per block in a side
 list and runs the drops in a linear walk at `reset`/`deinit` — Option C′'s
