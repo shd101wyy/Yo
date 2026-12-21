@@ -291,8 +291,10 @@ of the string they read; `strip_prefix` and `strip_suffix` return
 `Option(&str)`; `split_once` returns `Option(Tuple(&str, &str))`; and `split`,
 `splitn`, `rsplit` and `split_whitespace` are lazy — each is an iterator whose
 items are `&str` views of the string, so nothing is copied and nothing is
-collected until you ask: a `for` walks the pieces directly, and
-`.map(piece => piece.to_owned()).collect(ArrayList(String))` owns them. The
+collected until you ask: a `for` walks the pieces directly,
+`.collect(ArrayList(&str))` keeps the views in a list (Rust's
+`.collect::<Vec<&str>>()`; the list borrows the string as each view does),
+and `.map(piece => piece.to_owned()).collect(ArrayList(String))` owns them. The
 methods that build text keep their owned `String` results (`replace`,
 `replacen`, `to_uppercase`, `to_lowercase`, `repeat`). A view or a lazy
 iterator borrows the string: the string stays frozen while it lives and is
@@ -319,7 +321,8 @@ main :: (fn() -> unit)({
   owned := s.split_whitespace().map(w => w.to_owned()).collect(ArrayList(String));
   first := s.chars().next(); // the string is still `s`'s
   t := s.trim(); // a &str view, not a copy
-  _ := (n, owned.len(), t == "one , two", first, "7f".len(), i64.from_str_radix("7f", u32(16)), s.len());
+  parts := s.split(",").collect(ArrayList(&str)); // views of `s`: parts(1) == " two  "
+  _ := (n, parts.len(), owned.len(), t == "one , two", first, "7f".len(), i64.from_str_radix("7f", u32(16)), s.len());
 });
 export(main);
 ```
