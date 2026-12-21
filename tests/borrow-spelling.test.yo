@@ -370,6 +370,28 @@ test("a reference copied out of a field is read before its place is written (H1)
   x = i32(2);
   assert(x == i32(2), "written after the copy's last use");
 });
+// A reference local stored in a holder whose type spells its referent's
+// origin holds that referent: `.Some(r)` with `r := &x` fits `Option(&(i32,
+// x))`, and a write to `x` while the holder is live stays E0911
+// (issues/fixed/2026-12-21-a-reference-local-stored-in-a-holder-declared-over-its-referent-is-e0923.md).
+test("a reference local fits a holder spelled over its referent", {
+  x := i32(1);
+  mut(h) := Option(&(i32, x)).None;
+  r := &x;
+  h = .Some(r);
+  assert(match(h, .Some(v) => v.*, .None => i32(0)) == i32(1), "h holds r's referent");
+});
+comptime_expect_error(
+  bs_spelled_holder_of_a_reference_local_freezes :: (fn() -> i32)({
+    mut(x) := i32(1);
+    mut(h) := Option(&(i32, x)).None;
+    r := &x;
+    h = .Some(r);
+    x = i32(2);
+    match(h, .Some(v) => v.*, .None => i32(0))
+  }),
+  "Cannot write `x` here"
+);
 comptime_expect_error(
   bs_h1_elided_field_copy_freezes :: (fn() -> i32)({
     mut(p) := Point(x : i32(1), y : i32(10));

@@ -15506,24 +15506,7 @@ _bind_join_subset_check :: (fn(variable : &Variable, holder_ty : &TypeValue, hol
       roots.get(ri).cloned(),
       .Some(rt) => if(rt.place.root_name != variable.*.*.name, {
         rt_names := ArrayList(String).new();
-        (rt_is_local : bool) = false;
-        match(
-          get_variables_from_env(env, rt.place.root_name.clone()).last().cloned(),
-          .Some(rv) => cond(
-            is_body_parameter(&rv, env) => origin_param_names_of(&match(param_declared_origin_slot(&rv, env, ctx), .Some(ds) => ds, .None => variable_slot_type(&rv)), &mut rt_names, u32(0)),
-            !rv.*.is_module_level() => match(
-              borrow_capture_outer(rv.*.id()),
-              // A capture-list borrow holds the enclosing scope's place.
-              .Some(rco) => rt_names.push(rco.place.root_name.clone()),
-              .None => {
-                rt_names.push(rv.*.name.clone());
-                rt_is_local = true;
-              }
-            ),
-            true => ()
-          ),
-          .None => ()
-        );
+        (rt_is_local : bool) = _subset_root_names_into(&rt.place.root_name, env, ctx, &mut rt_names, u32(0));
         (ni : usize) = usize(0);
         while(ni < rt_names.len(), {
           v_name := match(rt_names.get(ni).cloned(), .Some(n) => n, .None => String.new());
@@ -15538,6 +15521,53 @@ _bind_join_subset_check :: (fn(variable : &Variable, holder_ty : &TypeValue, hol
     ri = (ri + usize(1));
   });
   .Ok(())
+});
+/// The names a value rooted at the binding `name` holds, for a holder's
+/// containment check: a parameter's slot names; a capture-list borrow's
+/// outer place; a local reference binding's referents, each named the same
+/// way (`r := &x` holds `x`: a holder declared over `x` accepts `.Some(r)`);
+/// else the local itself. `true` when a local of this function is among
+/// them (a store through a parameter is E0912 then).
+_subset_root_names_into :: (
+  fn(
+    name : &String,
+    env : &Environment,
+    ctx : &EvalContext,
+    names : &mut ArrayList(String),
+    depth : u32,
+    // `names` only grows.
+    ensures(names.len() >= old(names.len()))
+  ) -> bool
+)({
+  (is_local : bool) = false;
+  match(
+    get_variables_from_env(env, name.clone()).last().cloned(),
+    .Some(rv) => cond(
+      is_body_parameter(&rv, env) => origin_param_names_of(&match(param_declared_origin_slot(&rv, env, ctx), .Some(ds) => ds, .None => variable_slot_type(&rv)), names, u32(0)),
+      !rv.*.is_module_level() => match(
+        borrow_capture_outer(rv.*.id()),
+        // A capture-list borrow holds the enclosing scope's place.
+        .Some(rco) => names.push(rco.place.root_name.clone()),
+        .None => {
+          referents := if(variable_is_reference_binding(&rv) && (depth < u32(8)), reference_binding_referents(&rv, env, ctx), ArrayList(OriginRootPlace).new());
+          if(referents.len() == usize(0), {
+            names.push(rv.*.name.clone());
+            is_local = true;
+          }, {
+            (ri : usize) = usize(0);
+            while(ri < referents.len(), ri = (ri + usize(1)), {
+              if((referents(ri).place.root_name != name.*) && recur(&referents(ri).place.root_name, env, ctx, names, depth + u32(1)), {
+                is_local = true;
+              });
+            });
+          });
+        }
+      ),
+      true => ()
+    ),
+    .None => ()
+  );
+  is_local
 });
 /// `a, b, c`.
 _join_comma :: (fn(parts : &ArrayList(String)) -> String)({
