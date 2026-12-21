@@ -703,11 +703,11 @@ accepted and reads after free;
 the hole is
 `issues/2026-12-21-a-reference-read-out-through-a-reference-handle-does-not-keep-its-origin-borrowed.md`
 (H1). A cycle among arena values: the typed cycle (a `Cell(Option(&(N(p),
-p)))` back link) is E0950 (`Cell` is `Box`-backed) and E0909 (an origin under
-a cell) before K1 and is pinned as an expected-error row naming K1; the
-property itself, chunks freed without a walk, is tested over a raw-pointer ring
-of 3000 nodes in `bump-raw.test.yo` against a `FixedBufferAllocator` backing
-(every chunk back at the drop). Found on the way: the L holes (fixed by the
+p)))` back link, closed with `set`) is accepted since K1 made `Cell(T)` an
+inline `UnsafeCell(T)`, and `tests/arena-origin.test.yo` walks it and checks
+the `FixedBufferAllocator` backing gets every chunk back at the drop; chunks
+freed without a walk are also tested over a raw-pointer ring of 3000 nodes in
+`bump-raw.test.yo`. Found on the way: the L holes (fixed by the
 next note), and three still open:
 `issues/2026-12-21-binding-an-arena-alloc-through-a-reference-parameter-is-e0951.md`,
 `…-a-reference-local-stored-in-a-holder-declared-over-its-referent-is-e0923.md`

@@ -1091,8 +1091,6 @@ export(main);
     has passed, so one kept across `reset` is read after free. Do not keep
     such a copy across `reset`
     (`issues/2026-12-21-a-reference-read-out-through-a-reference-handle-does-not-keep-its-origin-borrowed.md`).
-  - A cycle among arena values needs a link written through a cell, which
-    waits for K1 (`plans/backlog/REFERENCES_AND_ORIGINS.md`, N2d's cell half).
   - Binding `t := arena.alloc(v)` in a function that takes the arena as
     `&Arena` is E0951; use the result inline or allocate in the frame that
     owns the arena

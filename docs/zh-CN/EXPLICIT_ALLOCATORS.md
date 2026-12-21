@@ -964,8 +964,6 @@ export(main);
     之后不再被持有，所以跨越 `reset` 保留的这种副本会在释放后被读取。不要跨越 `reset` 保留
     这种副本
     （`issues/2026-12-21-a-reference-read-out-through-a-reference-handle-does-not-keep-its-origin-borrowed.md`）。
-  - arena 值之间的环需要一条经由 cell 写入的链接，这要等待 K1
-    （`plans/backlog/REFERENCES_AND_ORIGINS.md`，N2d 的 cell 部分）。
   - 在以 `&Arena` 接收 arena 的函数中绑定 `t := arena.alloc(v)` 是 E0951；请就地使用结果，
     或在拥有 arena 的栈帧中分配
     （`issues/2026-12-21-binding-an-arena-alloc-through-a-reference-parameter-is-e0951.md`）。

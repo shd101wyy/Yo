@@ -8,6 +8,7 @@
 { String } :: import("std/string");
 { Cell } :: import("std/sync/cell");
 { Arena } :: import("std/heap/bump");
+{ FixedBufferAllocator } :: import("std/heap/fixed-buffer");
 _Link :: struct(val : i64, next : Option(&Self));
 _H :: struct(r : &str);
 _HC :: struct(r : &str);
@@ -223,25 +224,27 @@ comptime_expect_error(
   }),
   "requires an `Escapable` type, and `_G` carries an origin"
 );
-// A cycle among arena values needs a link written after both nodes exist,
-// through a cell. Today that is rejected twice over, and K1 (lane `k1`,
-// REFERENCES_AND_ORIGINS N2d's cell half) lifts both: `Cell(T)` is
-// `Box`-backed, so the node fails `TrivialDrop` (E0950: "`_CycNode(...)` owns
-// a value a reset must release", what `yo check` reports first), and an
-// origin under a cell is walled (E0909: "A value of `_CycNode(...)` carries an
-// origin ... inside a container or a cell", what the test build reports
-// first). The row pins the node type both messages name. When K1 lands it
-// raises neither and fails: flip it then to a passing test that closes the
-// cycle and drops the arena. `std/heap/bump-raw.test.yo` frees a raw-pointer
-// ring with the chunks today.
+// A cycle among arena values: the back link is written after both nodes exist,
+// through a cell (K1 made `Cell(T)` an inline `UnsafeCell(T)`, so the node is
+// `TrivialDrop` and its origin may sit under the cell).
 _CycNode :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(val : i32, next : Cell(Option(&(_CycNode(p), p)))));
-comptime_expect_error(
-  _bump_cycle_through_a_cell :: (fn() -> i32)({
-    arena := Arena.new(Allocator.global());
-    a := arena.alloc(_CycNode(arena)(val : i32(1), next : Cell.new(Option(&(_CycNode(arena), arena)).None)));
-    b := arena.alloc(_CycNode(arena)(val : i32(2), next : Cell.new(Option(&(_CycNode(arena), arena)).Some(&a.*))));
+test("a cycle among arena values, linked through a cell, frees with the chunks", {
+  mut(buf) := Array(u8, 16384).fill(u8(0));
+  fba := FixedBufferAllocator.new(&mut buf.*);
+  {
+    arena := Arena.new(fba.allocator());
+    a := arena.alloc(_CycNode(arena)(val : i32(1), next : Cell(Option(&(_CycNode(arena), arena))).new(.None)));
+    b := arena.alloc(_CycNode(arena)(val : i32(2), next : Cell(Option(&(_CycNode(arena), arena))).new(.Some(&a.*))));
     a.next.set(.Some(&b.*));
-    b.val
-  }),
-  "`_CycNode(origin(arena))`"
-);
+    mut(sum) := i32(0);
+    mut(at) := Option(&(_CycNode(arena), arena)).Some(&a.*);
+    mut(k) := i32(0);
+    while(k < i32(4), {
+      match(at, .Some(n) => { sum = (sum + n.val); at = n.next.get(); }, .None => ());
+      k = (k + i32(1));
+    });
+    assert(sum == i32(6), "twice round the two-node cycle");
+    assert(fba.live_blocks() == usize(1), "one chunk holds both nodes");
+  };
+  assert(fba.live_blocks() == usize(0), "the drop returned the chunk: nothing counted, nothing walked");
+});
