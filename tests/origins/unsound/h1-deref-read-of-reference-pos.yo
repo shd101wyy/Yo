@@ -1,0 +1,25 @@
+// expect: accept
+// h1-deref-read-of-reference's copy `t := h.*` holds what `p` held, not `p`: re-pointing `p` through `h`
+// while `t` is live writes no place `t` reads, and a swap through two `&mut &T` parameters copies the
+// caller's references, which point into no place of the swap.
+{ println } :: import("std/fmt");
+_swap :: (fn(generic(r : Origin), a : &mut&(i32, r), b : &mut&(i32, r)) -> unit)({
+  t := a.*;
+  a.* = b.*;
+  b.* = t;
+});
+main :: (fn() -> unit)({
+  x := i32(1);
+  y := i32(2);
+  mut(p) := &x;
+  mut(q) := &y;
+  _swap(&mut p, &mut q);
+  z := i32(3);
+  h := &mut p;
+  t := h.*;
+  h.* = &z;
+  println(t);
+  println(p);
+  println(q);
+});
+export(main);

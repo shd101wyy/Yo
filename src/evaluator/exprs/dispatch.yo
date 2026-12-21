@@ -227,7 +227,7 @@ import("std/fmt");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair, with_code, note_eval_attempt, note_swallowed_error } :: import("../../error.yo");
 { E_DELETED_SPELLING } :: import("../../diagnostics.yo");
 { TypeValue, t_reference, t_slot_is_borrow } :: import("../../types/definitions.yo");
-{ projection_call_mode_of, binder_read_take, reference_read_wanted, reference_field_read_type, note_reference_read, chain_ref_leaf_at, is_projection_result_value } :: import("../utils.yo");
+{ projection_call_mode_of, binder_read_take, reference_read_wanted, reference_field_read_type, note_reference_read, is_reference_read, chain_ref_leaf_at, is_projection_result_value } :: import("../utils.yo");
 { t_unit } :: import("../../types/creators.yo");
 { type_of_type } :: import("../../types/hierarchy.yo");
 { is_some_type } :: import("../../types/guards.yo");
@@ -1445,6 +1445,14 @@ _projection_result_as_reference :: (fn(expr : &AstExpr, result : &AstExpr, ctx :
     return(());
   });
   at_binder := binder_read_take(expr);
+  // Already the reference value: an inner evaluation of the same node (a
+  // one-expression block shares its tail's id) made it one in this
+  // evaluation. For a projection call the type alone cannot tell: at
+  // `T := &U` its place is itself typed `&U` (`ArrayListIter.next`'s
+  // `.Some(self._list.index(at))` over an `ArrayList(&str)`), and that place
+  // still becomes the `&&U` value. A reference field's read is the field's
+  // reference already when its type is a borrow.
+  pr_marked := is_reference_read(ast_expr_id(result));
   note_reference_read(ast_expr_id(result), false);
   if(!reference_read_wanted(ast_expr_token(result), ast_expr_id(expr), at_binder, ctx) && !chain_ref_leaf_at(ast_expr_token(result), ast_expr_id(result)), {
     return(());
@@ -1458,7 +1466,7 @@ _projection_result_as_reference :: (fn(expr : &AstExpr, result : &AstExpr, ctx :
   );
   match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(result)),
-    .Some(pr_info) => if(!t_slot_is_borrow(&pr_info.ty()), {
+    .Some(pr_info) => if(!(t_slot_is_borrow(&pr_info.ty()) && (pr_marked || pr_ref_ty.is_some())), {
       (pr_new_ty : Option(TypeValue)) = match(
         pr_ref_ty,
         .Some(rf_ty) => Option(TypeValue).Some(Rc.clone(rf_ty)),
@@ -1493,6 +1501,9 @@ _evaluate_expression_raw_wrapper :: (
     return(.Ok(Rc.clone(expr.*)));
   });
   record_node_eval(ast_expr_id(expr), ast_expr_token(expr));
+  // A mark left by an earlier evaluation of this node (another specialization
+  // of a generic body) is stale: this evaluation recomputes its type.
+  note_reference_read(ast_expr_id(expr), false);
   result := try(_evaluate_expression(expr, env, ctx));
   _bridge_expr_info(expr, &result, ctx);
   _projection_result_as_reference(expr, &result, ctx);

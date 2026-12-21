@@ -26,6 +26,13 @@ exactly `T`'s origins, an inline position like a struct field (O4 row 4's
 bindings and `extern` stay no-origin positions (O10), and a `Box` over a
 cell or a container that holds a reference stays walled through what it
 holds; `REFERENCES_AND_ORIGINS.N2d-box` in `plans/DECISIONS.tsv`.)
+(C1, N2c's first collection, landed with v0.2.91: `ArrayList(T)` carries its
+element's origins (O6), so `ArrayList(&(T, p))` and
+`s.split(",").collect(ArrayList(&str))` are values whose flow set freezes
+what their elements point into; the allow-list is the std `ArrayList` shape,
+every other buffer container stays walled (E0909) until its own rows land, and
+a store outside a spelled union keeps C1's conservative E0909;
+`REFERENCES_AND_ORIGINS.N2c-arraylist` in `plans/DECISIONS.tsv`.)
 (This file was `NON_ESCAPABLE_TYPES.md` until
 2026-10-20; the old name described the second-class design, and
 "non-escapable" is now one bound, O10. `git log --follow` carries the

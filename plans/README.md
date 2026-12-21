@@ -83,6 +83,11 @@ their writing dates. The 2026-11-07 audit archived these, among others:
 2026-12-19, superseded by [`PROOF_KERNEL`](backlog/PROOF_KERNEL.md), whose §9
 lists what carries over from them.
 
+`SELF_VERIFICATION` as written for the Z3 path was archived on 2026-12-21
+(`archive/SELF_VERIFICATION.md`): the sweep, the levers' encodings, the milestone
+estimates and D1 to D5. [`backlog/SELF_VERIFICATION.md`](backlog/SELF_VERIFICATION.md)
+is its successor, the claim ladder suspended until PROOF_KERNEL K6.
+
 The VALUES_BY_DEFAULT campaign was archived at v0.2.82: the plan
 (`VALUES_BY_DEFAULT`, whose decisions live on in
 `reference/VALUES_AND_OWNERSHIP.md`), its seventeen handover records (the

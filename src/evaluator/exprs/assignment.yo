@@ -159,6 +159,7 @@ pragma(Pragma.AllowUnsafe);
   reference_reborrow_chain,
   audit_origin_totality,
   audit_origin_totality_elided,
+  _lend_crosses_raw_pointer,
   local_borrow_info_of_variable,
   local_borrow_mark_receiver,
   local_borrow_clear_receiver,
@@ -2595,7 +2596,13 @@ evaluate_assignment :: (
     if(ctx.is_evaluating_function_body_or_async_block.is_some(), {
       try(_join_through_reborrow_chain(&evaluated_lhs, &prop_rhs, &env, ctx));
     });
-    if(type_carries_origin(&prop_rhs_info.ty()), {
+    // A place behind a raw pointer (`target_ptr.* = value`) is R0's unsafe
+    // boundary (decision `raw-pointer-no-origin`): no binding of this function
+    // is its root, so no flow set takes the value's origin, and unsafe code
+    // vouches for where it lands (`ArrayList.push` at `T := &U` stores into
+    // the buffer `self`'s type argument types; the caller's argument join
+    // records the origin, decision `N2c-arraylist`).
+    if(type_carries_origin(&prop_rhs_info.ty()) && !_lend_crosses_raw_pointer(&evaluated_lhs, ctx), {
       audit_origin_totality("place-write", &prop_rhs, ctx);
     });
     // Step 4 — Type compatibility check

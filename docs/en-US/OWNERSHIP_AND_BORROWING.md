@@ -528,6 +528,10 @@ then. A few more rules decide liveness:
 
 - A loop that uses a reference keeps it live for the whole loop, because the
   next iteration uses it again.
+- A value the loop body takes from a holder before it stores into that holder
+  (`n := last;` at the top, `last = .Some(s.as_str())` at the bottom) holds,
+  from the second iteration on, what the store put there: writing `s` while
+  `n` is live is E0911.
 - A reference made from another reference keeps its source live as long as
   itself.
 - A value that holds a reference (a struct, a tuple, an `Option`, a closure)
@@ -791,13 +795,22 @@ export(main);
 Some positions accept no reference, and a value that holds one there is
 rejected:
 
-- an element of a collection or the payload of a counted handle:
-  `ArrayList(&T)` and an `Rc`/`Arc` payload are E0909;
+- an element of a collection other than `ArrayList`, or the payload of a
+  counted handle: `HashMap(K, &T)`, `Deque(&T)` and an `Rc`/`Arc` payload are
+  E0909;
 - the payload of a `Dyn(Trait)`, which is `Dyn(Trait, ∅)`: `dyn(Box.new(v))`
   with `v` holding a reference is E0909 (lend it instead, `dyn(&v)`);
 - a module-level binding and an `extern` signature (E0909);
 - a value moved to another thread: a reference is never `Send`, so a
   `Thread.spawn` closure that captures one is E0909.
+
+An `ArrayList(T)` carries its element's origins, as a struct field would:
+`ArrayList(&str)` holds the places its elements point into, so
+`s.split(",").collect(ArrayList(&str))` is a list of views that borrows `s` —
+a write to `s` while the list is used later is E0911, and returning it over a
+local `s` is E0912. It is indexed, walked (`for(&parts, p => …)`, each `p` a
+`&&str`) and lent (`parts : &ArrayList(&str)`) like any list. The other
+collections stay E0909 until each opens.
 
 The unique `Box(T)` is not a cell here: it carries exactly `T`'s origins, as
 a struct field would. `Box.new(&x)` is a `Box(&i32)` that holds `x` as `&x`
@@ -831,8 +844,8 @@ main :: (fn() -> unit)({
 A raw pointer (`*T`, `?*T`) is not a reference: its value carries no origin
 and borrows nothing, so a struct holding one is not a holder and may live in
 an `Rc`. The origin of a nominal is the origins of its type arguments —
-`ArrayList(&T)` stays E0909 above, and `Box(&T)` carries `T`'s origins —
-never a walk through a raw pointee ([MEMORY_SAFETY.md](./MEMORY_SAFETY.md#unsafe-the-per-op-audit-marker)).
+`HashMap(K, &T)` stays E0909 above, and `ArrayList(&T)` and `Box(&T)` carry
+`T`'s origins — never a walk through a raw pointee ([MEMORY_SAFETY.md](./MEMORY_SAFETY.md#unsafe-the-per-op-audit-marker)).
 
 ## Element access and iteration
 
