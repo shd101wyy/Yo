@@ -165,9 +165,10 @@ There are three kinds of type:
 - **`&T` and `&mut T` are types** (decision 43), parameterized by an origin: `&(T, p)` and `&mut(T, p)`, where `p` is a
   named set of places (`generic(p : Origin)`). A reference, and any type containing one, stands where its origin's
   places are in scope: in a local, a parameter, a result, a struct field, a tuple, an `Option` payload, a unique `Box`
-  (`Box(&T)` carries exactly `T`'s origins: REFERENCES_AND_ORIGINS decision `N2d-box`, v0.2.91). A reference as a
-  collection element or a cell payload (`ArrayList(&T)`, `RefCell(&T)`, `UnsafeCell(&T)`) is E0909 today; that is open
-  parity work (BORROW_CHECKER_COMPLETENESS). Origins are explicit in signatures and type declarations and elided only to
+  (`Box(&T)` carries exactly `T`'s origins: REFERENCES_AND_ORIGINS decision `N2d-box`, v0.2.91), an `ArrayList`
+  element (decision `N2c-arraylist`, v0.2.91). A reference as another collection's element or a cell payload
+  (`HashMap(K, &V)`, `Deque(&T)`, `RefCell(&T)`, `UnsafeCell(&T)`) is E0909 today; that is open parity work
+  (BORROW_CHECKER_COMPLETENESS). Origins are explicit in signatures and type declarations and elided only to
   defaults the checker verifies. There are no region lifetimes. The calculus is REFERENCES_AND_ORIGINS O1–O10.
 - **The freeze model.** While a `&` reference is live, its places are neither written nor moved; while a `&mut` is live,
   they are not accessed except through it. A conflict with a local borrow is E0911; a reference that would outlive its
