@@ -3315,7 +3315,7 @@ _clause_calls_in :: (
 /// The clauses of `tasks` that nothing checks at run time, one id each
 /// (`<fn_id> <clause>`), for the build's `unchecked` count
 /// (plans/backlog/PROOF_KERNEL.md K-D2; DEFAULT_ON_VERIFICATION D17's list).
-/// A law, a lemma, a `logic` function and a trait-variance task never run,
+/// A law, a lemma, a recursive `logic` function and a trait-variance task never run,
 /// so each counts once as a whole. Any other function counts each `ensures`
 /// clause with no assert (`VerifyTask.ensures_spliced`; a per-step clause is
 /// checked at its steps instead), each `yields` or `completes` clause of a
@@ -3331,70 +3331,74 @@ unchecked_clause_ids :: (
 )({
   out := ArrayList(String).new();
   for(tasks, t => {
-    erased := (is_erased_fn(t.func_id.clone()) || match(specialized_base_of(t.func_id.clone()), .Some(b) => is_erased_fn(b.clone()), .None => false));
-    whole := cond(
-      t.is_law => Option(String).Some(String.from("law")),
-      t.fn_id.starts_with("impl-variance@") => Option(String).Some(String.from("variance")),
-      is_lemma_fn(t.func_id.clone()) => Option(String).Some(String.from("lemma")),
-      erased => Option(String).Some(String.from("logic")),
-      true => Option(String).None
-    );
-    match(
-      whole,
-      .Some(w) => out.push(`${t.fn_id} ${w}`),
-      .None => {
-        (k : usize) = usize(0);
-        while(k < t.ensures_exprs.len(), k = (k + usize(1)), {
-          spliced := match(t.ensures_spliced.get(k).copied(), .Some(b) => b, .None => false);
-          if(!spliced && !contract_is_step_clause(&t.ensures_exprs(k)), {
-            out.push(`${t.fn_id} ensures#${k.to_string()}`);
-          });
-        });
-        if(_tail_is_coro(&t.body), {
-          (j : usize) = usize(0);
-          while(j < t.ensures_exprs.len(), j = (j + usize(1)), {
-            clause := t.ensures_exprs(j).clone();
-            if(coro_step_clause_cannot_run(&clause, &t.table), {
-              kind := if(ast_expr_is_fn_call_of(&clause, BF_COMPLETES, Option(usize).None), String.from("completes"), String.from("yields"));
-              out.push(`${t.fn_id} ${kind}#${j.to_string()}`);
+    // A `logic` function that does not recurse is a definition and claims
+    // nothing (`_is_spec_fn_without_task`).
+    if(!_is_spec_fn_without_task(t), {
+      erased := (is_erased_fn(t.func_id.clone()) || match(specialized_base_of(t.func_id.clone()), .Some(b) => is_erased_fn(b.clone()), .None => false));
+      whole := cond(
+        t.is_law => Option(String).Some(String.from("law")),
+        t.fn_id.starts_with("impl-variance@") => Option(String).Some(String.from("variance")),
+        is_lemma_fn(t.func_id.clone()) => Option(String).Some(String.from("lemma")),
+        erased => Option(String).Some(String.from("logic")),
+        true => Option(String).None
+      );
+      match(
+        whole,
+        .Some(w) => out.push(`${t.fn_id} ${w}`),
+        .None => {
+          (k : usize) = usize(0);
+          while(k < t.ensures_exprs.len(), k = (k + usize(1)), {
+            spliced := match(t.ensures_spliced.get(k).copied(), .Some(b) => b, .None => false);
+            if(!spliced && !contract_is_step_clause(&t.ensures_exprs(k)), {
+              out.push(`${t.fn_id} ensures#${k.to_string()}`);
             });
           });
-        });
-        if(!t.body_assumed, {
-          mut(calls) := ArrayList(String).new();
-          _calls_without_check_into(&t.body, &t.table, &mut calls);
-          mut(seen_calls) := ArrayList(String).new();
-          for(&calls, c => {
-            if(!seen_calls.contains(c.clone()), {
-              seen_calls.push(c.clone());
-              out.push(`${t.fn_id} ${c}`);
+          if(_tail_is_coro(&t.body), {
+            (j : usize) = usize(0);
+            while(j < t.ensures_exprs.len(), j = (j + usize(1)), {
+              clause := t.ensures_exprs(j).clone();
+              if(coro_step_clause_cannot_run(&clause, &t.table), {
+                kind := if(ast_expr_is_fn_call_of(&clause, BF_COMPLETES, Option(usize).None), String.from("completes"), String.from("yields"));
+                out.push(`${t.fn_id} ${kind}#${j.to_string()}`);
+              });
             });
           });
-        });
-        // A refined parameter's predicate is a `logic` function: it never
-        // runs, at the callee's entry or at a call (refine(T, p) erases).
-        refined := get_func_refined_params(t.func_id.clone());
-        (rp : usize) = usize(0);
-        while(rp < refined.len(), rp = (rp + usize(1)), {
-          if(refined(rp).len() > usize(0), {
-            out.push(`${t.fn_id} refine#${rp.to_string()}`);
+          if(!t.body_assumed, {
+            mut(calls) := ArrayList(String).new();
+            _calls_without_check_into(&t.body, &t.table, &mut calls);
+            mut(seen_calls) := ArrayList(String).new();
+            for(&calls, c => {
+              if(!seen_calls.contains(c.clone()), {
+                seen_calls.push(c.clone());
+                out.push(`${t.fn_id} ${c}`);
+              });
+            });
           });
-        });
-        if(t.decreases_expr.is_some(), {
-          out.push(`${t.fn_id} decreases`);
-        });
-        loop_variants := _clause_calls_in(&t.body, BF_DECREASES);
-        (lv : usize) = usize(0);
-        while(lv < loop_variants, lv = (lv + usize(1)), {
-          out.push(`${t.fn_id} loop-decreases#${lv.to_string()}`);
-        });
-        invariants := _clause_calls_in(&t.body, BF_INVARIANT);
-        (iv : usize) = usize(0);
-        while(iv < invariants, iv = (iv + usize(1)), {
-          out.push(`${t.fn_id} invariant#${iv.to_string()}`);
-        });
-      }
-    );
+          // A refined parameter's predicate is a `logic` function: it never
+          // runs, at the callee's entry or at a call (refine(T, p) erases).
+          refined := get_func_refined_params(t.func_id.clone());
+          (rp : usize) = usize(0);
+          while(rp < refined.len(), rp = (rp + usize(1)), {
+            if(refined(rp).len() > usize(0), {
+              out.push(`${t.fn_id} refine#${rp.to_string()}`);
+            });
+          });
+          if(t.decreases_expr.is_some(), {
+            out.push(`${t.fn_id} decreases`);
+          });
+          loop_variants := _clause_calls_in(&t.body, BF_DECREASES);
+          (lv : usize) = usize(0);
+          while(lv < loop_variants, lv = (lv + usize(1)), {
+            out.push(`${t.fn_id} loop-decreases#${lv.to_string()}`);
+          });
+          invariants := _clause_calls_in(&t.body, BF_INVARIANT);
+          (iv : usize) = usize(0);
+          while(iv < invariants, iv = (iv + usize(1)), {
+            out.push(`${t.fn_id} invariant#${iv.to_string()}`);
+          });
+        }
+      );
+    });
   });
   out
 });
