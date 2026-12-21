@@ -46,7 +46,7 @@ pragma(Pragma.AllowUnsafe);
 (g_capture_borrows : RefCell(HashMap(String, ArrayList(CaptureBorrow)))) = RefCell(HashMap(String, ArrayList(CaptureBorrow))).new(HashMap(String, ArrayList(CaptureBorrow)).new());
 { TypeValue, TypeValueNode, FuncMeta, no_labels, t_refine_inner, no_types, SharedList, shared_list, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_borrow, fn_result_is_ref, t_origin_spelled_names, is_maybe_sized_kind, is_static_origin, fn_param_slots, is_origin_kind, t_static_str_ref, t_origin_elided } :: import("./definitions.yo");
 { type_intern_key } :: import("./intern.yo");
-{ type_to_string, type_to_string_for_message } :: import("./string.yo");
+{ type_to_string, type_to_string_for_message, type_display_name } :: import("./string.yo");
 { type_value_tag, resolve_enum_shell, resolve_struct_shell, enum_phantom_positions } :: import("./creators.yo");
 { TypeTag } :: import("./tags.yo");
 {
@@ -2095,6 +2095,33 @@ _origin_shape_is_handle_or_cell :: (fn(ty : &TypeValue) -> bool)(
     _ => (is_box_type(ty) || is_arc_type(ty) || is_counted_handle_value_type(ty))
   )
 );
+/// C1's allow-list (N2c, one collection at a time): the buffer containers
+/// that carry their element's origins and so take an origin-carrying element.
+/// `ArrayList(T)` — the std struct named `ArrayList` with one type argument and
+/// exactly the fields `_ptr`, `_length`, `_capacity` — is the one open today;
+/// every other collection stays walled at the nominal until its rows land.
+/// Its type argument is still walked, so `ArrayList(Rc(&T))` stays walled by
+/// the handle it holds.
+_n2c_open_container :: (
+  fn(
+    ty : &TypeValue,
+    ensures(!r || match(ty, Rc(.Struct({ field_labels : e_labels, type_arguments : e_targs })) => ((e_targs.len() == usize(1)) && (e_labels.len() == usize(3))), _ => false))
+  ) -> (r : bool)
+)(
+  match(
+    ty,
+    Rc(.Struct({ id, name, field_labels : labels, type_arguments : targs })) => {
+      display := cond(
+        (name.len() > usize(0)) => name.clone(),
+        true => match(type_display_name(id), .Some(d) => d, .None => String.new())
+      );
+      head_ok := ((display == "ArrayList") || display.starts_with("ArrayList("));
+      fields_ok := ((labels.len() == usize(3)) && match(labels.get(usize(0)), .Some(l0) => (l0 == "_ptr"), .None => false) && match(labels.get(usize(1)), .Some(l1) => (l1 == "_length"), .None => false) && match(labels.get(usize(2)), .Some(l2) => (l2 == "_capacity"), .None => false));
+      ((targs.len() == usize(1)) && head_ok && fields_ok)
+    },
+    _ => false
+  )
+);
 _origin_beyond_n2b_inner :: (fn(ty : &TypeValue, seen : &mut ArrayList(String), depth : u32) -> bool)({
   if(depth > u32(24), {
     return(false);
@@ -2131,7 +2158,7 @@ _origin_beyond_n2b_inner :: (fn(ty : &TypeValue, seen : &mut ArrayList(String), 
       // or not) is no buffer container: a raw pointer's pointee walls
       // nothing.
       (
-        value_type_owns_buffer(ty) && {
+        value_type_owns_buffer(ty) && !_n2c_open_container(ty) && {
           // A fresh `seen`: the carries-origin walk records struct ids for its
           // own cycle guard, and sharing this walk's list would skip a nominal
           // the beyond-walk still has to visit.
