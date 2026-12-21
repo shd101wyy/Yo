@@ -350,7 +350,7 @@ export(main);
   `String` is a value (`mut(s)` to mutate, `.clone()` to copy); indices
   are bytes. `as_str()`, `&s.*`, `&s(a..b)` lend a `&str` (never
   `&(str, static)`, E0923). Readers lend: `trim*`/`strip_*`/`split_once`
-  views; `split*`/`rsplit`/`split_whitespace` lazy view iterators.
+  views; `split*`/`rsplit` lazy views (`collect(ArrayList(&str))`).
 - `Option(T)` (`.Some(v)` / `.None`) is absence; `Result(T, E)` is a
   recoverable failure with an error enum, never `Result(_, String)`; an error
   type implements `Display` and `Error` (+`Clone` boxes into `AnyError`,
@@ -503,7 +503,7 @@ export(main);
 
 Only a file declaring `pragma(Pragma.AllowUnsafe);` may hold raw pointers
 (`addr_of(x)` gives `*(T)`; `&x` never does), dereference them or call C.
-- `&` writes only via `UnsafeCell(T)` (`c.get()` is `*T`), its origins invariant; a raw pointer no origin, a nominal its type args' (`ArrayList(&T)` E0909; `Box(&T)` ok).
+- `&` writes only via `UnsafeCell(T)` (`c.get()` is `*T`), its origins invariant; a raw pointer no origin, a nominal its type args' (`Deque(&T)` E0909; `Box(&T)`/`ArrayList(&T)` ok).
 Wrap each such operation in `unsafe(...)` (required for C calls) with a
 `// SAFETY:` comment: `unsafe(p.* = (p.* + i32(1)))`. Examples:
 `yo context --doc FFI`.
@@ -516,8 +516,8 @@ Wrap each such operation in `unsafe(...)` (required for C calls) with a
 - File, directory and package names are kebab-case
   (`std/collections/array-list`); identifiers are `snake_case`/`PascalCase`.
 - A `_x` field or method is private to its module and same-dir siblings
-  (E0405); a `_x` enum variant or payload label is E0409 (opaque enum:
-  `newtype(_v : Repr)` over an unexported `Repr`).
+  (E0405); a `_x` enum variant or payload label is E0409 (opaque: a
+  `newtype(_v : Repr)` over an unexported enum).
 - Dependencies live in `yo.toml` (`yo add user/repo`); `yo install` fetches
   them, and `import("dep/...")` resolves through the nearest manifest.
 - Tests live in `*.test.yo` files (`unwrap` is allowed there). `assert` is not
@@ -556,7 +556,7 @@ gets a help line with the Yo spelling.
 
 - `yo context --docs` lists manuals, `--doc INDEX` maps topics,
   `--doc STRINGS` prints one. Contracts (`requires`, `ensures`) are proved by
-  `yo check` and `yo build` (`--doc FORMAL_VERIFICATION`); a `requires` over
-  compile-time values only decides at the call (`false`: E1109).
+  `yo check` and `yo build` (`--doc FORMAL_VERIFICATION`); a `requires` on
+  compile-time values alone is decided per call (`false`: E1109).
 - A spec-only function is `logic((fn(...) -> T)(body))`; a proved claim is
   `lemma(...)` (a `unit` fn with an `ensures`), cited as `ghost(name(args));`.

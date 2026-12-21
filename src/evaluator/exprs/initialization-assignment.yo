@@ -161,6 +161,7 @@
   local_borrow_range_of,
   local_borrow_register,
   local_borrow_update,
+  lb_loop_note_repoint,
   local_borrow_place_text,
   local_borrow_info_of_variable,
   local_borrow_pattern_source,
@@ -450,29 +451,20 @@ _evaluate_inout_local_binding :: (
       return(.Err(dyn(Box.new(with_code(format_error_message_with_help(ast_expr_token(rhs), &place_recipe, Option(String).Some(place_help.clone())), E_BORROW_OF_NON_PLACE)))))
     }
   );
-  // A `*` hop is a pointer dereference — an interior place with no owner the
-  // binding could pin (§2 P5). Element borrows are the `for` macro's job.
-  // …except in privileged code (`pragma(Pragma.AllowUnsafe)` files and
-  // compiler-synthesized expansions): the prelude's borrowed `for` binds the
-  // element as `x := &mut ptr.*` while the collection is pinned by a hidden
-  // local and guarded by the runtime borrow flag (§8 C2/C3). No pin is taken
-  // for a deref place — the pointer has no owner the binding could hold.
+  // A `*` hop over a raw pointer is a pointer dereference — an interior
+  // place with no owner the binding could pin (§2 P5). Element borrows are
+  // the `for` macro's job. …except in privileged code
+  // (`pragma(Pragma.AllowUnsafe)` files and compiler-synthesized
+  // expansions): the prelude's borrowed `for` binds the element as
+  // `x := &mut ptr.*` while the collection is pinned by a hidden local and
+  // guarded by the runtime borrow flag (§8 C2/C3). No pin is taken for such
+  // a place — the pointer has no owner the binding could hold — and it is
+  // not tracked for exclusivity (`place_has_deref`). Every other `*` hop
+  // (a reference binding's own, a reference field's, a handle's, a
+  // forwarding step) is judged as in safe code, privileged or not
+  // (issues/fixed/2026-12-21-in-an-allow-unsafe-file-a-reborrow-of-a-reference-binding-registers-no-borrow.md).
   rhs_is_privileged := is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(rhs).*.module_path.*.clone()));
-  // A place through a pointer dereference (the borrowed `for`'s element) is
-  // not tracked for exclusivity: its root is the pointer, which the runtime
-  // borrow flag on the collection guards.
   (place_has_deref : bool) = false;
-  (hi : usize) = usize(0);
-  while(hi < hops.len(), {
-    match(
-      hops.get(hi).cloned(),
-      .Some(hop) => if(ast_expr_is_atom_of(&hop.field, "*") && rhs_is_privileged, {
-        place_has_deref = true;
-      }),
-      .None => ()
-    );
-    hi = (hi + usize(1));
-  });
   root_tok := ast_expr_token(&root_atom);
   root_vars := get_variables_from_env(env, root_tok.*.value.*.clone());
   if(root_vars.len() == usize(0), {
@@ -544,11 +536,12 @@ _evaluate_inout_local_binding :: (
   // legal too, written or not (`_forwarding_admitted_steps`: `&b.*.x`
   // through a `Box`, `&n.*.*.next` through a `&mut Box`), so spelling it
   // does not change the verdict. Any other dereference has no owner the
-  // borrow could keep alive.
+  // borrow could keep alive: a raw pointer's, which only privileged code
+  // reaches through (`place_has_deref`).
   // The reference fields a `*` hop reads through (row 12): the binding also
   // borrows the places they refer to.
   field_deref_recvs := ArrayList(AstExpr).new();
-  if(!rhs_is_privileged, {
+  {
     forwarding_steps := _forwarding_admitted_steps(&hops, &root_var, env, ctx);
     (dk : usize) = usize(0);
     while(dk < hops.len(), {
@@ -591,7 +584,11 @@ _evaluate_inout_local_binding :: (
             field_deref_recvs.push(Rc.clone(&d_recv));
           });
           d_is_forwarding_step := match(forwarding_steps.get(dk).cloned(), .Some(b) => b, .None => false);
-          if(!d_is_reference_deref && !d_is_reference_field_deref && (!handle_payload_is_read_only(&d_recv_ty) && !d_is_forwarding_step), {
+          // Privileged code may reach through the raw pointer the hop reads.
+          if(!d_is_reference_deref && !d_is_reference_field_deref && (!handle_payload_is_read_only(&d_recv_ty) && !d_is_forwarding_step) && rhs_is_privileged, {
+            place_has_deref = true;
+          });
+          if(!d_is_reference_deref && !d_is_reference_field_deref && (!handle_payload_is_read_only(&d_recv_ty) && !d_is_forwarding_step) && !rhs_is_privileged, {
             return(
               .Err(
                 dyn(
@@ -610,7 +607,7 @@ _evaluate_inout_local_binding :: (
       );
       dk = (dk + usize(1));
     });
-  });
+  };
   // Decision 47 step 2: `y := &mut place` lends the place exclusively, so the
   // binding at its root needs `mut(name)`. A place through a dereference in
   // privileged code has no such binding (its root is the pointer), but the
@@ -2028,6 +2025,7 @@ evaluate_local_borrow_repoint :: (fn(expr : &AstExpr, env_in : &Environment, ctx
   // `info` is a copy of the registry entry (`LocalBorrowInfo` is a value):
   // the re-point's facts reach the rules through the registry.
   local_borrow_update(&info);
+  lb_loop_note_repoint(&cur_var, &place, ast_expr_token(&rhs));
   if(unrelated, {
     // The join (BCC §3 `bind`): `cur`'s loans are the reaching
     // definitions'. This one KILLs what an earlier re-point on every path to
