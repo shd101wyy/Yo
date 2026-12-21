@@ -102,6 +102,16 @@ Hardening (branch `ci/release-tail-hardening`): bump moved to its own
 lever added, v0.2.14→v0.2.15 pins bumped manually via PR. Remaining USER
 ACTION: add the Workflows permission to `RELEASE_PAT`.
 
+## Seed-gated follow-up (2026-12-21): `try_to_call_function_with_arguments` moves `ptype` again once the seed drops a keeping arm's value once
+
+**Generation A (landed, branch `v0291/fix-arm-early-return-drop`):** the code generator no longer drops a value
+twice at an exit inside a `match`/`cond` arm that keeps it while a sibling arm moves it
+(issues/fixed/2026-12-21-an-early-return-in-a-match-arm-that-keeps-a-value-a-sibling-arm-moves-drops-it-twice.md).
+The compiler runs in a stage 1 that the seed emits, so `try_to_call_function_with_arguments`
+(`src/evaluator/calls/helper.yo`) keeps `arg_type : Rc.clone(ptype)` in its omitted-default `ArgEntry`.
+
+**Once `SEED_VERSION` carries the fix:** move `ptype` there again and drop the comment that cites the issue.
+
 ## Seed-gated follow-up (2026-12-19): `to_owned` on `[T]` and the `slice`/`slice_copy*` deletion (STD_RUST_ALIGNMENT §3.5)
 
 The v0291/slices branch landed the parts of §3.5 the v0.2.90 seed loads: `[T]`'s borrowing `Chunks(T, p)` /
