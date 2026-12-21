@@ -39,10 +39,11 @@ Detailed instructions live in `.github/instructions/`. Read the relevant file be
 | `quote`, `unquote`, `gensym`, `Expr`, `derive_rule`, `DeriveContext`, `comptime_eval`, `s.to_expr()`, `Type.join_fields` | deleted (RM-3, `plans/reference/REMOVE_MACROS.md`): write the trait's `impl`; `derive` covers seven std traits |
 | `ExprInfo.macro_expansion`, `g_macro_expansions`, `record_`/`lookup_macro_expansion`, `LocalBorrowInfo.macro_site`, `mark_`/`is_macro_pattern_binding`, `check_contracted_macro_expansion`, `follow_macro_expansions` | `ExprInfo.lowered_to`, `g_lowerings`, `record_`/`lookup_lowering`, `desugar_site`, `mark_`/`is_desugar_pattern_binding`, `check_contracted_lowering`, `follow_lowerings` (RM-4: the channel records what a node was rewritten to; it never carried only macros) |
 | `ref_count(x)`                                                                                           | `Rc.strong_count(&x)` or `Arc.strong_count(&x)` by the receiver's type; a value has no count            |
-| `--no-guard-elision`; `pragma(Pragma.NoContracts);`; "`verify` mode never splices its `ensures` asserts" | `yo compile --proved-checks keep` (the default); `NoContracts` is deleted with no replacement; every mode splices, and only `--proved-checks erase` removes a proved check (`plans/backlog/DEFAULT_ON_VERIFICATION.md` D14) |
+| `--no-guard-elision`; `pragma(Pragma.NoContracts);`; "`verify` mode never splices its `ensures` asserts" | gone: `NoContracts` is deleted with no replacement, and every clause that can run is asserted in every build (`plans/backlog/PROOF_KERNEL.md` K-D2) |
 | `ghost_fn(...)`                                                                                          | `logic(...)` for a function that returns a value, `lemma(...)` for a `unit` function with an `ensures` (`plans/reference/SPEC_AND_PROOF.md`) |
 | `while(c, { invariant(p); decreases(m); … })`, `for(xs, x => { invariant(p); … })` (a clause leading a loop's body) | the head form: `while(c, invariant(p), decreases(m), { … })`, `for(xs, invariant(p), x => { … })`; the statement is an error and `yo fix <path> --loop-clauses` moves it (`plans/verdicts/VERDICTS-123-loop-clauses-in-the-head.md`) |
-| `yo verify --strict`, `yo verify --deny <outcomes>`, `build.verify`'s `strict : true` | gone: no pragma and no flag; every module a command proves is verified, a law fails unless proved, and `yo verify ./spec` is the gate for laws (`plans/backlog/DEFAULT_ON_VERIFICATION.md` S6a) |
+| `yo verify --strict`, `yo verify --deny <outcomes>`, `build.verify`'s `strict : true` | gone: no pragma and no flag (`plans/backlog/DEFAULT_ON_VERIFICATION.md` S6a); `yo verify` itself is gone too (next row) |
+| `yo verify`, `build.verify`, `--proved-checks`, `proved_checks`, `--require-solver`, `--solver-path`, `scripts/verify-fixtures.py`, "proved", "`ok`", "`runtime-checked`" as a build's report | gone at PROOF_KERNEL K0: no command proves, a contract is a run-time check, and `yo check` counts the clauses nothing checks (`unchecked`). Z3 is reached only by `tests/internal/verifier*.test.yo` under `YO_TEST_Z3=1`, until K4. Proofs return in `yo check` and `yo build` at K6 (`plans/backlog/PROOF_KERNEL.md` K-D2, K-D7) |
 | a function or line "in `src/main.yo`" (`src/main.yo:NNNN`) in a record before v0.2.88 | `src/cli.yo` (VERDICTS-113: `src/main.yo` is now the root that declares the heap) |
 | a bare `VERDICTS-N`, `~/Workspace/Yo-wt/v0273/fable/VERDICTS-N.md` | `plans/verdicts/VERDICTS-N.md` (some numbers carry a suffix, e.g. `VERDICTS-61-d49-flip-scope.md`; `ls plans/verdicts/VERDICTS-N*`) |
 | `plans/VALUES_BY_DEFAULT.md` ("VBD"), "decision N" of it, "§3.13 A1–A6" | the decision ids: `plans/reference/VALUES_AND_OWNERSHIP.md` (§10's index); the campaign record (phases V0–V5, PR logs): `plans/archive/VALUES_BY_DEFAULT.md` |
@@ -53,7 +54,7 @@ Detailed instructions live in `.github/instructions/`. Read the relevant file be
 | `View(T, p)`                                                                                             | `&[T]` / `&mut [T]` (decision 49)                                                                                |
 | `TypeInfo.Module(...)`                                                                                   | `TypeInfo.Struct(...)`: a module is a source-namespace struct and has no `TypeInfo` variant of its own                    |
 | `docs/en-US/DESIGN.md`                                                                                   | gone: each section is in the manual page for its topic (`FUNCTIONS.md`, `TRAITS.md`, `DATA_TYPES.md`, …); `ls docs/en-US` |
-| `pragma(Pragma.Verify);`, `pragma(Pragma.VerifyOrAssert);`, "`verify+`", "the strict pragma" | gone (DEFAULT_ON_VERIFICATION S6a): every module a command proves is verified in the one mode (`runtime-checked`, a kept guard and an unproven finding pass; a refutation and what has no runtime check fail); writing the pragma is E0402 and `yo fix` deletes it |
+| `pragma(Pragma.Verify);`, `pragma(Pragma.VerifyOrAssert);`, "`verify+`", "the strict pragma" | gone (DEFAULT_ON_VERIFICATION S6a): no module opts in or out of its contracts; writing the pragma is E0402 and `yo fix` deletes it |
 
 ---
 
@@ -65,8 +66,6 @@ The compiler is **written in Yo**, lives in `src/`, and is self-hosting. It comp
 Yo source → Lexer → Parser → AST (expr.yo)
                                   ↓
                              Evaluator   ← compile-time evaluation, type checking, CTFE
-                                  ↓
-                             Verifier    ← optional: Z3-backed contract proofs (src/verifier/)
                                   ↓
                              Codegen     ← emits C11 code
                                   ↓
@@ -84,7 +83,7 @@ Building it needs an existing `yo`: a **seed release** (`SEED_VERSION` in `.gith
 | `src/lexer.yo`, `src/token.yo`, `src/parser.yo`, `src/expr.yo`                                                        | Tokens → AST; `expr.yo` holds the node types and builtin keyword constants                                                 |
 | `src/expr-info.yo`                                                                                                    | `ExprInfo`: the per-expression side table the evaluator fills and codegen reads                                            |
 | `src/evaluator/`                                                                                                      | Type checking, CTFE, trait resolution; `exprs/` per node, `calls/` specialization and dispatch, `effects/`, `builtins/`    |
-| `src/verifier/`                                                                                                       | Formal verifier: `terms.yo` (VC IR), `vc.yo`, `encode.yo` (SMT-LIB 2), `z3.yo`, `driver.yo` (`plans/backlog/FORMAL_VERIFICATION.md`) |
+| `src/verifier/`                                                                                                       | Formal verifier, reached only by `tests/internal/verifier*.test.yo` since PROOF_KERNEL K0: `terms.yo` (VC IR), `vc.yo`, `encode.yo` (SMT-LIB 2), `z3.yo`, `driver.yo` (`plans/backlog/FORMAL_VERIFICATION.md`) |
 | `src/codegen/`                                                                                                        | C11 emission; `exprs/`, `async/` (state machines, per-platform I/O runtimes), `functions/`, `parallelism/`, `c/allocator-debug.yo` (`yo test --allocator debug`) |
 | `src/emitter.yo`                                                                                                      | The header / declaration / code buffers                                                                                    |
 | `src/types/`                                                                                                          | Type values and compatibility helpers                                                                                      |
@@ -94,7 +93,7 @@ Building it needs an existing `yo`: a **seed release** (`SEED_VERSION` in `.gith
 | `src/formatter.yo`, `src/lsp/`, `src/doc/`, `src/doc-command.yo`                                                      | `yo fmt`, `yo lsp`, `yo doc`                                                                                               |
 | `src/init.yo`, `src/cli-lang.yo`, `src/version.yo`, `src/version-cache.yo`, `src/pkg-config.yo`, `src/target.yo`      | `yo init`, `--lang`/`YO_LANG` (en, zh-CN), `.yo-version`, release-bundle cache, pkg-config, target triples                 |
 | `std/`                                                                                                                | Standard library; `std/build.yo` is the build API; `std/spec/` the verification vocabulary                                 |
-| `tests/`                                                                                                              | Language tests (`*.test.yo`); `tests/spec/` the verifier's; `tests/internal/` the compiler's own (each file compiles the compiler); build-system and CLI subsystems are tested there |
+| `tests/`                                                                                                              | Language tests (`*.test.yo`); `tests/spec/` the verifier's fixtures (its tests reach Z3 in CI only, under `YO_TEST_Z3=1`); `tests/internal/` the compiler's own (each file compiles the compiler); build-system and CLI subsystems are tested there |
 | `tests/cli-cases/`, `scripts/cli-diff-test.sh`                                                                        | CLI goldens, each case sandboxed (own project dir and `HOME`), comparing rc + stdout + trees; `--record` writes goldens     |
 | `scripts/bootstrap/`                                                                                                  | Gate batteries: `gates_fast.sh`, `fixpoint_only.sh`, `hollow_sweep69.sh`, `known-failing.tsv`                              |
 | `plans/`                                                                                                              | Design docs: root = active, `reference/` = landed (authoritative), `backlog/` = not started, `archive/` = closed. `plans/README.md`, `plans/ROADMAP.md` |
@@ -116,7 +115,7 @@ The linked doc is authoritative.
 - **The root module's `global_allocator :: <value>;` chooses the heap**, no compile flag does: `std/heap`'s `System`, `Mimalloc`, `Tlsf` (TLSF over a root `::` static region) or `Debug` (`plans/backlog/ZIG_STYLE_ALLOCATORS.md`).
 - **Dependencies live in `yo.toml`, not `build.yo`**; `import("dep")` resolves through the nearest manifest; only `yo build` fetches, so other commands need `yo install` first on a fresh clone (`plans/archive/BUILD_AND_DEPENDENCY_SYSTEM_REDESIGN.md`).
 - **No runtime dependent types**; runtime properties go through the verifier (`plans/reference/DEPENDENT_TYPES_POSITION.md`).
-- **Proofs: a kernel for Lean 4's type theory written in Yo, and no SMT solver in the product** (`plans/backlog/PROOF_KERNEL.md`, decided 2026-12-19, not built). Until its K0 lands (v0.2.92) `yo verify` still runs the pinned Z3; after it a contract is a check at run time and Z3 is CI's oracle over `tests/spec`. Do not add work that only a solver in every build needs. The clauses (`requires`, `ensures`, `invariant`, `decreases`, `logic`, `lemma`) do not change.
+- **Proofs: a kernel for Lean 4's type theory written in Yo, and no SMT solver in the product** (`plans/backlog/PROOF_KERNEL.md`, decided 2026-12-19). Since K0 (v0.2.92) no command proves: a contract is a check at run time, a clause that cannot run is counted `unchecked`, and Z3 is CI's oracle over `tests/spec`, `std/spec` and `std/collections` until K4. Do not add work that only a solver in every build needs. The clauses (`requires`, `ensures`, `invariant`, `decreases`, `logic`, `lemma`) do not change.
 - **`match` is real pattern matching** (`plans/reference/MATCH_PATTERN_MATCHING.md`): exhaustiveness is usefulness (integer constants and ranges are intervals); an arm covered only collectively by earlier arms is a warning, single-arm subsumption an error; every infix pattern is parenthesized (`(p && (g))`, `(x := p)`); a bare identifier binds unless it names a literal/enum `::` constant.
 - **No backward-compatibility scaffolding** (no external users): no deprecation windows, aliases or shims; the only gate is the seed (`plans/backlog/SEED_VERSION_AUTOMATION.md`).
 - **One kind of exit** (`plans/reference/ERRORS_AS_VALUES.md`, E-5): a function leaves only through its own `return` (`try` is one), so its `ensures` covers every value a caller receives; a failure is a `Result`, and a handler is a trait value passed as a parameter that cannot end its caller (`docs/en-US/CAPABILITIES.md`). `ctl` and `unwind` are ordinary unbound names (registry: `ERRORS_AS_VALUES.no-handlers`). An aborted async task (`JoinHandle.abort()`) enters `FutureState.Aborted`, state -2; C's `abort()` (process termination on panic) is unrelated. A panic ends the process in every thread and task; no join returns one.
@@ -140,14 +139,12 @@ yo test ./tests/try.test.yo --test-name-pattern "try in a closure" --parallel 1
 yo test ./tests --exclude tests/internal --exclude tests/cli-cases --bail          # language suite (both excludes required)
 yo test ./std --bail
 yo test ./tests/internal/parser.test.yo --parallel 1   # internal tests: ONE file at a time, never the whole directory
-yo verify ./std/collections --format json              # verifier; verify tests/spec per path, not as one directory
 
 yo check ./tmp/fixme.yo                                # tmp/ is the gitignored scratch area
 yo compile tmp/fixme.yo --emit-c --skip-c-compiler --optimize 2
 yo compile tmp/fixme.yo --optimize 2 --sanitize address -o test && ./test
 ```
 
-- A missing Z3 is a skip-with-hint: nothing is proved and every contract keeps its runtime assert (`--require-solver` makes it an error). Only `yo compile --proved-checks erase` removes proved checks. The FV CI job owns the proofs; `yo verify <file>` installs the pinned Z3.
 - `yo compile` on a `*.test.yo` synthesizes no `main` (link fails). Extract the case into a standalone file with `main` and `export(main);`.
 - Self-hosted gate batteries (`S1=<stage-1 binary> P=<prefix>`): `scripts/bootstrap/gates_fast.sh`, `fixpoint_only.sh`; `BIN=… OUT=… hollow_sweep69.sh` runs every language test through a built binary against `known-failing.tsv`.
 - Project commands: `yo init`, `yo build [step] [--list-steps] [-Dname=value]`, `yo add|remove|install|update`, `yo cache path|clean|gc`, `yo version pin|install|list|clean`, `yo doc`, `yo explain E0xxx`, `yo fix <path>`, `yo context` (the language pack / API index). `yo <cmd> --help` for flags.
@@ -272,7 +269,6 @@ The question is always: does the battery I am about to trust cover the code I am
 ## Common pitfalls
 
 - **`ExprInfo.value == .None`** is a runtime value; `EvalValue.UnknownVal` is a known type with an unknown value.
-- **`assumed()` and `outside-subset` pass `yo verify`** by design; a green `yo verify` is not "everything proved". Read the per-fn outcomes.
 - **Never compare module paths with `==`**: entry-module tokens carry the path as typed, demand-loaded ones the `file://<abs>` cache key. Canonicalize (`_canonical_module_path`) first.
 - **A `-O0` binary that SIGSEGVs (rc=139) on deep recursion is stack exhaustion**, not heap corruption: `main` runs on a worker thread with a 1 GiB stack and `-O0` evaluator frames are multi-MB. Use `--optimize 2`, or `YO_MAIN_STACK_MB=4096 <binary> check ./src`.
 - **gcc and clang disagree on emitted-C warnings**: CI builds with clang; `-Werror=return-type` stays load-bearing under gcc, so C clean under clang can fail a gcc build. `--cc` takes only `cc|gcc|clang|zig|emcc`.
