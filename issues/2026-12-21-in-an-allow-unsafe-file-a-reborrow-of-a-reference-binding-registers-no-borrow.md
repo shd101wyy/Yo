@@ -38,3 +38,26 @@ registers no local borrow (`lb_place` is `.None`). The exemption exists for the 
 which binds `x := &mut ptr.*` through a raw pointer guarded by the runtime borrow flag. A reference binding's
 own deref (`&a.*` with `a` a reference binding, `d_is_reference_deref` a few lines below) is not a raw pointer:
 its place is `a`, which the safe rule tracks. The exemption should cover a `*` hop over a raw pointer only.
+
+The same exemption covered every `*` hop of a local borrow in a privileged file, so `r := &mut a.*`, a field
+through a reference binding (`r := &a.*.s`) and a reborrow through a `&mut` parameter (`r := &a.*` in
+`f(a : &mut Option(String))`) were accepted too, all probed on `bin-f1`; each is E0911 without the pragma.
+
+## Fix
+
+`_evaluate_inout_local_binding` (`src/evaluator/exprs/initialization-assignment.yo`) runs its `*`-hop
+classification in privileged code as in safe code. A hop safe code admits (a reference binding's own deref,
+a reference field's, a read-only handle's, a deref-forwarding step) is now tracked as in safe code: the
+binding registers its borrow of the place (`lb_place`). Only a hop safe code rejects, a raw pointer's, keeps
+the privilege: in safe code it is still an error, in a privileged file it sets `place_has_deref`, so the
+prelude's borrowed `for` (`x := &mut ptr.*`, guarded by the runtime borrow flag) is unchanged.
+
+### Census (FABLE-PREEXISTING-S1-CUT-RULING-2026-12-21 §5)
+
+Every privileged file is re-checked by the change. With the census stage 1 (`bin-h5b`, built from
+`f80cebb75b`, this branch over the loop-head fix), `check ./std --require-solver` and `check ./src
+--require-solver` report **no new E0911**: the only errors in either are the loop-head branch's three D11a
+spec errors, identical with that branch's own stage 1 and fixed there. std and `src/` do reborrow through
+reference bindings in privileged code (`std/fs/walker.yo` `bs := &pattern.*`, `std/string/unicode.yo`
+`bytes := &input.*`, `src/evaluator/calls/helper.yo` `input := &tok.*.input.*`, the async codegen's
+`&b.*.*.analysis…`); each now registers its borrow and none conflicts.
