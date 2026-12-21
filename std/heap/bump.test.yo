@@ -1,0 +1,98 @@
+// The origin arena from a safe file (no pragma). `bump-raw.test.yo` holds
+// the rows that link values by raw pointers; the compile-error rows (E0911 at
+// reset, at drop and at a move, E0912 at return, E0950), the typed cycle and
+// the `alloc_dropping` rows are in `tests/arena-origin.test.yo`, which the seed
+// does not check (it derives no `TrivialDrop`, and it rejects std's inline
+// `Cell(T)` at a concrete type with E0921).
+{ assert } :: import("../assert");
+{ Arena } :: import("./bump");
+{ FixedBufferAllocator } :: import("./fixed-buffer");
+_Pt :: struct(x : i32, y : i32);
+test("alloc hands out handles that coexist and write, and asks for no chunk before the first value", {
+  arena := Arena.new(Allocator.global());
+  assert(arena.capacity() == usize(0), "a new arena holds no chunk");
+  a := arena.alloc(i32(1));
+  b := arena.alloc(i32(2));
+  p := arena.alloc(_Pt(x : i32(3), y : i32(4)));
+  assert(arena.capacity() == usize(4096), "the first value made the first chunk");
+  a.* = (a.* + b.*);
+  p.x = (p.x + p.y);
+  assert((a.* == i32(3)) && (b.* == i32(2)), "each handle writes its own value");
+  assert((p.x == i32(7)) && (p.y == i32(4)), "a struct's fields through its handle");
+});
+// A singly linked chain: each node links the one allocated before it, by a
+// reference into the arena (`TrivialDrop`: a reference owns nothing). The
+// link's origin is left to the flow inference; a holder that spells it
+// (`Option(&(_Node(arena), arena))`) is E0923 today
+// (issues/2026-12-21-a-reference-local-stored-in-a-holder-declared-over-its-referent-is-e0923.md).
+_Link :: struct(val : i64, next : Option(&Self));
+test("a chain of nodes linked by arena references spans chunks and walks back", {
+  arena := Arena.new(Allocator.global());
+  mut(last) := Option(&_Link).None;
+  mut(i) := i64(1);
+  while(i <= i64(10000), {
+    n := arena.alloc(_Link(val : i, next : last));
+    last = .Some(&n.*);
+    i = (i + i64(1));
+  });
+  assert(arena.capacity() > usize(160000), "10000 nodes of 16 bytes took more chunks");
+  mut(sum) := i64(0);
+  mut(count) := i64(0);
+  mut(at) := last;
+  mut(going) := true;
+  while(going, {
+    match(
+      at,
+      .Some(n) => {
+        sum = (sum + n.val);
+        count = (count + i64(1));
+        at = n.next;
+      },
+      .None => {
+        going = false;
+      }
+    );
+  });
+  assert((count == i64(10000)) && (sum == i64(50005000)), "every node survived the growth");
+});
+test("chunks come from the backing allocator, reset keeps one as large as all, and the drop returns every one", {
+  mut(buf) := Array(u8, 65536).fill(u8(0));
+  fba := FixedBufferAllocator.new(&mut buf.*);
+  {
+    mut(arena) := Arena.new(fba.allocator());
+    {
+      mut(i) := usize(0);
+      while(i < usize(2000), {
+        _v := arena.alloc(i64(7));
+        i = (i + usize(1));
+      });
+    };
+    assert(fba.live_blocks() > usize(1), "each chunk is a block of the backing allocator");
+    before := arena.capacity();
+    arena.reset();
+    assert(fba.live_blocks() == usize(1), "reset left one chunk");
+    assert(arena.capacity() == before, "as large as all of them together");
+    {
+      mut(i) := usize(0);
+      while(i < usize(2000), {
+        _v := arena.alloc(i64(7));
+        i = (i + usize(1));
+      });
+    };
+    assert((fba.live_blocks() == usize(1)) && (arena.capacity() == before), "the same round again fits the kept chunk");
+  };
+  assert(fba.live_blocks() == usize(0), "the arena's drop returned every chunk");
+});
+test("alloc_list is n copies of the fill, written through the slice", {
+  arena := Arena.new(Allocator.global());
+  xs := arena.alloc_list(usize(10), i32(7));
+  assert(xs.len() == usize(10), "ten elements");
+  assert(xs.contains(&i32(7)) && !xs.contains(&i32(8)), "every element is the fill");
+  bs := arena.alloc_list(usize(5), u8(1));
+  bs(usize(3)) = u8(9);
+  assert((bs(usize(0)) == u8(1)) && (bs(usize(3)) == u8(9)), "an element written by index");
+  none := arena.alloc_list(usize(0), u8(0));
+  assert(none.is_empty(), "a zero-length slice");
+  (lo, hi) := xs.split_at_mut(usize(4));
+  assert((lo.len() == usize(4)) && (hi.len() == usize(6)), "a slice method on the arena's slice");
+});

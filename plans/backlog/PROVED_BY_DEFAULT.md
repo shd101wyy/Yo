@@ -2,6 +2,8 @@
 
 > **Amended 2026-12-19 (maintainer; [`PROOF_KERNEL.md`](PROOF_KERNEL.md)):** the rule stands and its prover changes. S7 waits for the kernel path (K6), not for about v0.6.0. P7's "solver give-up" reads as a search pass stopping at its limit. Stage A keeps RV-1's counts and drops the solver measures (`rlimit_used`, `brittle`). UW, UA-A and UA-B are untouched.
 
+> **Amended 2026-12-21 (maintainer; PROOF_KERNEL K-D7):** `yo verify` and `--proved-checks` are deleted at K0. A report this plan attributes to `yo verify` is `yo check`'s from K6, and `keep` and `erase` return with S6b.
+
 **Status: DECIDED 2026-12-11 — backlog; UW before the 0.3 freeze, stage A at v0.3.1.**
 The maintainer asked on 2026-12-11 whether proving every function should be the default
 ("I want it the default in the future. … But I am also not sure about its performance
