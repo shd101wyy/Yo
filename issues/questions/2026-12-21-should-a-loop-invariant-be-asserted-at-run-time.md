@@ -20,7 +20,7 @@ the head form only. So no reader is told the clause is checked when it runs, and
 
 After K0 no build calls a solver, so an invariant is checked nowhere in a build. K0 counts each one
 `unchecked` (`unchecked_clause_ids`, `src/verifier/driver.yo`): the run's one
-`verify: N clause(s) unchecked …` line includes it.
+`contracts: N clause(s) unchecked …` line includes it.
 
 ## Options
 

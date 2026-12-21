@@ -1,0 +1,192 @@
+//! The verifier over std and the straight-line battery, in process against the
+//! pinned Z3. PROOF_KERNEL K0 deleted `yo verify` (K-D7), and with it CI's
+//! steps that ran it: the `std/spec` report, `std/collections`, the
+//! straight-line battery and the laws gate. This file asserts what they did:
+//!
+//!  - the solver harness self-test proves `1 + 1 == 2` and refutes
+//!    `1 + 1 == 3` with a counter-example;
+//!  - `std/spec`, the verification vocabulary, loads as a verification target
+//!    and no function of it fails;
+//!  - every outcome of `std/collections` is a passing one (`assumed()` on the
+//!    ArrayList core operations, a contract-less body outside the subset);
+//!  - every function of `tests/spec/verify-straight-line.test.yo` proves
+//!    (`ok`), its laws included: a law has no run-time check to fall back to.
+//!
+//! Until K4 the verifier is reached only by the `tests/internal/verifier*.test.yo`
+//! files, under `YO_TEST_Z3=1`, in CI's one job that installs Z3. Without it
+//! every test here skips, as the other verifier files do.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+{ env } :: import("std/env");
+{ println } :: import("std/fmt");
+{ Path } :: import("std/path");
+{ read_dir } :: import("std/fs/dir");
+{
+  mm_load_file,
+  mm_preload_prelude,
+  mm_resolve_entry_abs,
+  resolve_std_path,
+  _take_load_error
+} :: import("../../src/module-manager.yo");
+{ clear_module_cache } :: import("../../src/evaluator/module-loader.yo");
+{
+  set_verify_prove_test_files,
+  set_verify_target_paths,
+  take_verify_tasks
+} :: import("../../src/evaluator/builtins/contracts.yo");
+{
+  default_verify_run_config,
+  resolve_solver_sync,
+  verifier_harness_self_test,
+  verify_registered_functions,
+  verify_report_is_failure,
+  VerifyFnReport
+} :: import("../../src/verifier/driver.yo");
+
+_have_z3 :: (fn() -> bool)(
+  match(
+    env.var("YO_TEST_Z3"),
+    .Ok(v) => (v == String.from("1")),
+    .Err(_) => false
+  )
+);
+/// The pinned solver this run uses; the test fails when there is none.
+_solver :: (fn() -> String)({
+  cfg := default_verify_run_config();
+  binary := match(resolve_solver_sync(&cfg), .Resolved(p) => p, _ => String.new());
+  assert(binary.len() > usize(0), "YO_TEST_Z3=1 needs a solver: set YO_Z3_PATH or install the pinned z3 into the solver cache");
+  binary
+});
+/// The `.yo` files directly under `dir` (test files included, as the
+/// deleted `yo verify <dir>` took them), sorted.
+_yo_files_in :: (fn(dir : &String, io : Io) -> ArrayList(String))({
+  entries := io.await(read_dir(Path.new(dir.as_str()), io)).expect("the directory must be readable");
+  mut(out) := ArrayList(String).new();
+  for(&entries, ent => {
+    if(ent.file_name.ends_with(String.from(".yo")), {
+      out.push(`${dir}/${ent.file_name}`);
+    });
+  });
+  out.sort();
+  out
+});
+/// Arm every file of `files` as a verification target from the start, load
+/// each (it must load), and verify what registered.
+_verify_files :: (fn(files : &ArrayList(String), prove_test_files : bool, io : Io) -> ArrayList(VerifyFnReport))({
+  std_path := resolve_std_path();
+  mut(targets) := ArrayList(String).new();
+  for(files, f => {
+    targets.push(f.clone());
+    targets.push(mm_resolve_entry_abs(f.clone(), std_path.clone()));
+  });
+  _ := take_verify_tasks();
+  set_verify_prove_test_files(prove_test_files);
+  set_verify_target_paths(&targets);
+  clear_module_cache();
+  mm_preload_prelude(std_path.clone(), true, io).expect("the prelude must load");
+  for(files, f => {
+    outcome := mm_load_file(f.clone(), std_path.clone(), true, io).expect("the loader must answer an outcome");
+    match(
+      _take_load_error(),
+      .Some(rendered) => {
+        assert(outcome.ok, `${f} must evaluate cleanly:\n${rendered}`);
+      },
+      .None => {
+        assert(outcome.ok, `${f} must evaluate cleanly`);
+      }
+    );
+  });
+  // The std root, as the deleted command set it: a std module's report is
+  // read against std/spec-baseline.tsv (`verify_report_is_failure`).
+  mut(cfg) := default_verify_run_config();
+  cfg.std_root = Option(String).Some(std_path.clone());
+  binary := _solver();
+  reports := verify_registered_functions(&cfg, &binary);
+  set_verify_prove_test_files(false);
+  reports
+});
+/// One line per report whose outcome fails the run (`verify_report_is_failure`).
+_failures :: (fn(reports : &ArrayList(VerifyFnReport)) -> ArrayList(String))({
+  mut(out) := ArrayList(String).new();
+  for(reports, rp => {
+    if(verify_report_is_failure(rp), {
+      out.push(`${rp.fn_id} is ${rp.outcome}`);
+    });
+  });
+  out
+});
+test("the solver harness self-test proves 1+1==2 and refutes 1+1==3 (YO_TEST_Z3=1)", {
+  if(!_have_z3(), {
+    println(String.from("  (skipped: set YO_TEST_Z3=1 to run the real-solver tests)"));
+    return(());
+  });
+  cfg := default_verify_run_config();
+  binary := _solver();
+  results := verifier_harness_self_test(&cfg, &binary);
+  assert(results.len() == usize(2), "the self-test asks two queries");
+  (mut(i) : usize) = usize(0);
+  for(&results, r => {
+    cond(
+      (i == usize(0)) => match(
+        &r.verdict,
+        .Proved(_) => (),
+        _ => assert(false, "1+1==2 must prove")
+      ),
+      true => match(
+        &r.verdict,
+        .Refuted(ce) => assert(ce.len() > usize(0), "the refutation of 1+1==3 names a counter-example"),
+        _ => assert(false, "1+1==3 must refute")
+      )
+    );
+    i = (i + usize(1));
+  });
+});
+test("std/spec loads as a verification target and no function of it fails (YO_TEST_Z3=1)", {
+  if(!_have_z3(), {
+    println(String.from("  (skipped: set YO_TEST_Z3=1 to run the real-solver tests)"));
+    return(());
+  });
+  files := _yo_files_in(&String.from("./std/spec"), io);
+  assert(files.len() > usize(0), "std/spec holds modules");
+  reports := _verify_files(&files, false, io);
+  failures := _failures(&reports);
+  println(`  std/spec: ${files.len().to_string()} file(s), ${reports.len().to_string()} function(s) verified`);
+  assert(failures.len() == usize(0), `std/spec: ${failures.join("; ")}`);
+});
+test("every outcome of std/collections is a passing one (YO_TEST_Z3=1)", {
+  if(!_have_z3(), {
+    println(String.from("  (skipped: set YO_TEST_Z3=1 to run the real-solver tests)"));
+    return(());
+  });
+  files := _yo_files_in(&String.from("./std/collections"), io);
+  assert(files.len() > usize(0), "std/collections holds modules");
+  reports := _verify_files(&files, true, io);
+  assert(reports.len() > usize(0), "std/collections registers functions to verify");
+  failures := _failures(&reports);
+  println(`  std/collections: ${reports.len().to_string()} function(s) verified, ${failures.len().to_string()} failing`);
+  assert(failures.len() == usize(0), `std/collections: ${failures.join("; ")}`);
+});
+test("every function of the straight-line battery proves, its laws included (YO_TEST_Z3=1)", {
+  if(!_have_z3(), {
+    println(String.from("  (skipped: set YO_TEST_Z3=1 to run the real-solver tests)"));
+    return(());
+  });
+  mut(files) := ArrayList(String).new();
+  files.push(String.from("./tests/spec/verify-straight-line.test.yo"));
+  reports := _verify_files(&files, true, io);
+  assert(reports.len() > usize(0), "the battery registers functions to verify");
+  mut(not_ok) := ArrayList(String).new();
+  (mut(laws) : usize) = usize(0);
+  for(&reports, rp => {
+    if(rp.is_law, {
+      laws = (laws + usize(1));
+    });
+    if(rp.outcome != "ok", {
+      not_ok.push(`${rp.fn_id} is ${rp.outcome}`);
+    });
+  });
+  println(`  straight-line battery: ${reports.len().to_string()} function(s), ${laws.to_string()} law(s)`);
+  assert(laws > usize(0), "the battery carries laws");
+  assert(not_ok.len() == usize(0), `every function of the battery must prove: ${not_ok.join("; ")}`);
+});
