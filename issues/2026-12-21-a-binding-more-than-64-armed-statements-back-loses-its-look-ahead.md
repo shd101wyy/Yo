@@ -2,7 +2,7 @@
 
 **Severity:** S1 — `yo check` accepts a write to a place while a reference re-pointed into it is still live, once more than 64 binding statements separate the reference's `mut(r) :=` from the re-point. The reproducer is a heap-use-after-free under ASan.
 
-**Found:** 2026-12-21, by lane `v91-fix-k1-origins` while tracing H1 (`issues/2026-12-21-a-reference-read-out-through-a-reference-handle-does-not-keep-its-origin-borrowed.md`). Reproduces with K1's stage 1 (develop `e33331c36f`'s code) and with the v0.2.90 seed.
+**Found:** 2026-12-21, by lane `v91-fix-k1-origins` while tracing H1 (`issues/fixed/2026-12-21-a-reference-read-out-through-a-reference-handle-does-not-keep-its-origin-borrowed.md`). Reproduces with K1's stage 1 (develop `e33331c36f`'s code) and with the v0.2.90 seed.
 
 ## Reproducer
 

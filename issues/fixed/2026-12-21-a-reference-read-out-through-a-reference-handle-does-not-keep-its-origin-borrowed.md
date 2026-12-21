@@ -48,6 +48,20 @@ Traced on 2026-12-21 (lane `v91-fix-k1-origins`). The handle is not the cause: t
 
 The method form is rejected because its result type spells the origin in the method's signature, which the call substitutes.
 
+## Fix
+
+Lane `v91-fix-k1-origins`, branch `v0291/fix-handle-origin` (`src/evaluator/utils.yo`):
+
+1. `local_borrow_may_bind_projection_stmt` arms the look-ahead for a `:=` whose right-hand side is a field read (an infix `.`): `o := h.r`, `o := a.link`, `o := a.*` hold their roots to their own last use.
+2. R-FIELD (`_origin_field_into`) reads a field type's spelled origin names through the receiver, by the receiver's shape:
+   - a place chain rooted at a parameter of the body (`self._str`, `a.*.link` with `a` a parameter) holds what the parameter holds (`_origin_held_into`: its registered entries, never its own place). Its type's names are the caller's: in a specialized generic body they are the names the caller spelled, which may name a binding of the callee (`self` in `StringSplit._finish` under `Path.new`);
+   - a place chain rooted at a local (`n.link`, `a.link` with `a := &n`, `n.inner.link`) is walked from the binding's type, a constructor parameter resolved to the instance's argument at each field step (`_pos_type_path_names`, factored out of `_pos_place_names`);
+   - any other receiver (a call's result, an index, a `match` payload binding) is read at its own type through its references, by-value slots and a resolved type parameter (`instance_field_origin_names`);
+   - a name that is an elided argument's position-name names no place: the value holds what the receiver holds (`_field_read_receiver_held_into`); a name bound to nothing here is an enclosing generic's origin parameter, the caller's storage.
+
+The hypothesis above, grounding the read at the handle's roots, is what the elided case does; a spelled origin names the place directly.
+
 ## Test
 
-`issues/repros/2026-12-21-k1-cycle-reset-live.yo` expects E0911. It moves back to `tests/origins/unsound/k1-cycle-reset-live.yo` with the fix, together with a row for the field form above.
+- `tests/origins/unsound/`: `h1-field-read-elided-holder`, `h1-field-read-spelled-origin`, `h1-field-read-through-handle`, `h1-field-read-through-deref` (E0911, each a heap-use-after-free under ASan before the fix) and their `-pos` controls; `k1-cycle-reset-live` (the cell form, back from `issues/repros/`); `h1-param-receiver-caller-names-pos` (`Path.new`, the specialized-body shape).
+- `tests/borrow-spelling.test.yo`: three `comptime_expect_error` rows (elided, spelled, through a handle) and a positive test.
