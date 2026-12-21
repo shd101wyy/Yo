@@ -73,7 +73,11 @@ codegen reads the window too.
 - `tests/try-in-a-cond-arm-drop.test.yo` gains two tests, `_arm_loop_try` (the reproducer's shape, leaving
   through `try`) and `_arm_loop_continue` (leaving through `continue`). Each counts `Drop`s of an `_ArmTok`.
   The v0.2.90 seed emits two drops for each shape (the census detector flags both), and the binary aborts in
-  glibc (`tcache_thread_shutdown(): unaligned tcache chunk detected`). VERIFICATION_PLACEHOLDER
+  glibc (`tcache_thread_shutdown(): unaligned tcache chunk detected`). Under the seed both tests fail: `yo test`
+  reports 9 passed and 2 failed. With the stage 1 of this fix the file passes 11/11.
+- The reproducer and a probe of both shapes, built with the stage 1 under `--sanitize address`, run clean.
+  The probe counts 2, 3, 3 and 3 `Drop`s, the exact values.
+- The census detector over the stage 1's C of `src/main.yo`: 0 hits.
 
 ## Workaround in `src/` (kept)
 
