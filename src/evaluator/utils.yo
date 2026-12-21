@@ -12855,9 +12855,17 @@ _origin_field_into :: (fn(node : &AstExpr, fi : &ExprInfo, env : &Environment, c
     _field_read_receiver_held_into(node, env, ctx, out, depth);
     return(());
   });
+  // A receiver whose instance this walk cannot read (an arena handle whose
+  // slot is the allocator's generic result) leaves the names as the field
+  // type wrote them, the constructor's own, which name nothing here: the
+  // value holds what the receiver holds, as for an elided argument. So does
+  // a name bound to nothing in this scope.
   if(f_names.len() > usize(0), {
-    names := match(_field_read_instance_names(node, env, ctx), .Some(ins) => ins, .None => f_names);
-    if(!_origin_bound_names_into(&names, t_slot_is_mut_ref(&f_ty), env, out), {
+    ins_names := _field_read_instance_names(node, env, ctx);
+    if(debug_knob(`YO_DEBUG_ORIGIN`).is_some(), {
+      eprintln(`[origin-field] ${ast_expr_to_string(node)}: field names [${_join_comma(&f_names)}], instance names ${match(&ins_names, .Some(ins) => `[${_join_comma(ins)}]`, .None => String.from("unread"))}`);
+    });
+    if(!match(&ins_names, .Some(ins) => _origin_bound_names_into(ins, t_slot_is_mut_ref(&f_ty), env, out), .None => false), {
       _field_read_receiver_held_into(node, env, ctx, out, depth);
     });
     return(());
@@ -13033,11 +13041,12 @@ _field_read_receiver_instance :: (
   )
 );
 /// `_origin_names_into` that reports whether every name is known: a runtime
-/// binding's place joins `out`, and an origin parameter (bound at compile
-/// time, or an enclosing generic's, unbound here: the caller's storage)
-/// contributes none. An elided origin's position-name
-/// (`instance_field_origin_names` writes `#@<path>` for an instance
-/// argument written `_`) names no place, so it makes the answer false.
+/// binding's place joins `out`, and an origin parameter (a compile-time
+/// binding: the caller's storage) or `static` contributes none. A name
+/// bound to nothing here names no place it is known to hold: an elided
+/// origin's position-name (`instance_field_origin_names` writes `#@<path>`
+/// for an instance argument written `_`), or a constructor's own parameter
+/// the instance did not resolve. It makes the answer false.
 _origin_bound_names_into :: (
   fn(
     names : &ArrayList(String),
@@ -13056,7 +13065,7 @@ _origin_bound_names_into :: (
       .Some(nv) => if(!nv.*.is_compile_time_only(), {
         _origin_push(OriginRootPlace(place : local_borrow_place_of_variable(&nv), is_mut : is_mut), out);
       }),
-      .None => if(names(ni).starts_with("#@"), {
+      .None => if(!(names(ni) == "static"), {
         all_bound = false;
       })
     );
