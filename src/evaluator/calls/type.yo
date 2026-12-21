@@ -46,7 +46,7 @@ pragma(Pragma.AllowUnsafe);
 { lend_needs_place_error } :: import("./helper.yo");
 { is_comptime_string_type } :: import("../../types/guards.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ same_name_note, origin_beyond_n2b, origin_beyond_n2b_error } :: import("../../types/utils.yo");
+{ same_name_note, origin_beyond_n2b, origin_beyond_n2b_error, type_mentions_impl_fn_or_future } :: import("../../types/utils.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { raise_flow_violation } :: import("../../types/flowability.yo");
 { raise_function_value_origin_mismatch } :: import("../trait-checking.yo");
@@ -55,7 +55,7 @@ pragma(Pragma.AllowUnsafe);
 { is_std_module_path } :: import("../memory-safety.yo");
 { EvalValue, value_to_string } :: import("../../value.yo");
 { TypeField } :: import("../types/field.yo");
-{ transfer_value_into, reject_second_class_escape, reject_bare_callable_into_dyn_fn, is_reference_read, lend_place_reference_type, local_borrows_active, loans_active, local_borrow_place_of, access_place, LocalBorrowAccess, local_borrow_place_text, local_borrow_require_writable, local_borrow_root_is_shared_reference, legacy_box_dyn_lend, shared_reborrow_binding_reason, shared_reborrow_binding_help, reject_generic_fn_item_at_slot, deref_rule_applies, reference_field_read_is_place } :: import("../utils.yo");
+{ transfer_value_into, reject_second_class_escape, reject_bare_callable_into_dyn_fn, is_reference_read, lend_place_reference_type, type_holds_closure_loans, local_borrows_active, loans_active, local_borrow_place_of, access_place, LocalBorrowAccess, local_borrow_place_text, local_borrow_require_writable, local_borrow_root_is_shared_reference, legacy_box_dyn_lend, shared_reborrow_binding_reason, shared_reborrow_binding_help, reject_generic_fn_item_at_slot, deref_rule_applies, reference_field_read_is_place } :: import("../utils.yo");
 { shared_borrow_param_root_of_place, reject_write_through_shared_borrow_param } :: import("../exprs/assignment.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { format_error_message, format_error_message_with_help, with_code, record_spread_error } :: import("../../error.yo");
@@ -518,7 +518,15 @@ try_to_call_type_with_arguments :: (
     });
     // Decision 44: a callable into a `Dyn(Fn(...))` field is `dyn(f)`.
     try(reject_bare_callable_into_dyn_fn(&member_element.ty, &arg_info.ty(), &actual_arg_expr, `field "${member_element.label}"`, ctx));
-    try(reject_second_class_escape(&arg_info.ty(), String.from("stored in a field of a named type"), ast_expr_token(&actual_arg_expr), ctx));
+    // P4-1 (VERDICTS-93 §4.2-4.4): a closure holding capture-list borrows
+    // fills a generic type-variable slot by value (`IterMap(Self, B, F)`'s
+    // `_f : F`, `Wrap(F)`'s `v : F`): the composite holds the closure's loans
+    // and its binding freezes them (`bind`), its return judged by the return
+    // rule (E0912). A field whose declared type is a closure's bound `Impl`
+    // identity (`type_of(f)`) stays a type-position E0909.
+    if(!(type_holds_closure_loans(&arg_info.ty()) && !type_mentions_impl_fn_or_future(&member_element.ty)), {
+      try(reject_second_class_escape(&arg_info.ty(), String.from("stored in a field of a named type"), ast_expr_token(&actual_arg_expr), ctx));
+    });
     // A reference field stores the place's address (T9): no ownership is
     // copied, so no dup
     // (issues/fixed/2026-11-03-a-place-lent-into-a-reference-field-is-never-dropped.md).

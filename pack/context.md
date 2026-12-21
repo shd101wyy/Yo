@@ -66,12 +66,12 @@ export(main);
   `::` binds at compile time, `:=` at run time; module-level `::`, `impl` and
   `derive` are order-independent. Only `export`ed names leave a module;
   `main` returns `unit` and is exported.
-- A parameter default is `(k : T) ?= v`, fixed at the definition (`--doc FUNCTIONS`).
+- A parameter default is `(k : T) ?= v` (`--doc FUNCTIONS`).
 - Parenthesize wherever two different operators meet, including the right side
   of `:=`, `=`, a field's `:` and an arm's or closure's `=>` (`x := (a + b);`,
   `.Some(q) => (q != u8(0))`), or it is E0003. The operator set is closed:
-  `**x` is two `*`s (a power is `x.pow(n)`). Yo has no compound assignment:
-  `x += 1` is E0010, written `x = (x + 1)`.
+  `**x` is two `*`s (a power is `x.pow(n)`). No compound assignment: `x += 1`
+  is E0010, written `x = (x + 1)`.
 - A bare `{ ... }` in expression position is a block (`{}` is unit); a `,` or
   `label : value` inside one is E0007. `(a, b)` is a tuple (`Tuple(A, B)`,
   `t.0`, `(a, b) := t`; `(lo : a, hi : b)` is an error: use a struct). `[x,]`
@@ -295,8 +295,8 @@ export(main);
 
 - A match takes its scrutinee like a parameter: an owned non-`Copy` value is
   consumed, `match(&x, ...)` borrows, `match(&mut x, ...)` binds writable
-  places (`v.* = ...`), a reference scrutinee binds references. Through a `&`
-  scrutinee a `&mut` payload binds as `&`: a write through it is E0908.
+  places (`v.* = ...`), a reference scrutinee binds references. Through `&`,
+  a `&mut` payload binds as `&`: a write through it is E0908.
 - Forms: literals, `_`, bindings, nested variants, or-patterns `(a | b)`,
   ranges `(0 .. 10)`, guards `(p && (cond))`, `(whole := p)`, tuples.
 - A variant pattern has parentheses exactly when the variant has fields:
@@ -329,7 +329,8 @@ export(main);
 
 - A capture list names every capture: `x`, `&y`, `&mut z`,
   `name : expr` (`{ h : Rc.clone(&h) }`); `{}` captures nothing. A bound
-  closure's borrow captures are loans to last use.
+  closure's borrows are loans to last use; a by-value `Impl(Fn)`/`F` slot
+  takes it, else E0909.
 - `Fn` reads its captures, `FnMut` writes them (call it through a `mut`
   binding or `&mut`), `FnOnce` moves one out (`Thread.spawn` and `io.async`
   bodies).
@@ -484,7 +485,7 @@ main :: (fn(io : Io) -> unit)({
 export(main);
 ```
 
-- Threads (`Thread` and `ThreadPool` in `std/thread`, `Channel` in
+- Threads (`Thread`, `ThreadPool` in `std/thread`; `Channel` in
   `std/sync/channel`) are for CPU parallelism; only `Send` values cross.
 
 ## Suspendable bodies: `gen` and `coro`

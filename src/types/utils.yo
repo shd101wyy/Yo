@@ -1096,6 +1096,148 @@ type_carries_origin :: (fn(ty : &TypeValue) -> bool)(
     }
   )
 );
+/// True if `ty` may carry an origin at some instantiation: either it
+/// already carries one (`type_carries_origin`) or a type parameter sits in
+/// storage the DEFINITION owns or points to — inline, in a `Box`, behind a
+/// raw pointer, in an array, a slice or a tuple — a counted handle's
+/// payload being the one exception (O10). The pattern's own argument list
+/// is not the judge: a generic impl's receiver pattern carries its own
+/// unresolved variables there. The internal test
+/// `tests/internal/std-interior-mutability-census.test.yo` reads it for its
+/// "can carry no origin at any instantiation" disjunct.
+nominal_may_carry_origin :: (
+  fn(ty : &TypeValue, ensures(!type_carries_origin(ty) || r)) -> (r : bool)
+)(
+  cond(
+    type_carries_origin(ty) => true,
+    true => {
+      seen := ArrayList(String).new();
+      _type_param_reaches_storage(ty, &mut seen, u32(0))
+    }
+  )
+);
+_any_type_param_reaches_storage :: (
+  fn(
+    ts : &SharedList(TypeValue),
+    seen : &mut ArrayList(String),
+    depth : u32,
+    ensures((depth <= u32(24)) || !r)
+  ) -> (r : bool)
+)({
+  (i : usize) = usize(0);
+  while(i < ts.len(), {
+    if(match(ts.get(i), .Some(t) => _type_param_reaches_storage(&t, seen, depth + u32(1)), .None => false), {
+      return(true);
+    });
+    i = (i + usize(1));
+  });
+  false
+});
+_type_param_reaches_storage :: (
+  fn(
+    ty : &TypeValue,
+    seen : &mut ArrayList(String),
+    depth : u32,
+    ensures((depth <= u32(24)) || !r)
+  ) -> (r : bool)
+)({
+  if(depth > u32(24), {
+    return(false);
+  });
+  match(
+    ty,
+    Rc(.Reference(tp_pointee, _, _)) => _type_param_reaches_storage(&tp_pointee.*, seen, depth + u32(1)),
+    Rc(.ValueSlot(tp_vs)) => _type_param_reaches_storage(&tp_vs.*, seen, depth + u32(1)),
+    Rc(.OriginSet(_, _)) => false,
+    // R0 is about the pointer VALUE; this walk asks where a parameter's
+    // storage is: the target of a raw pointer is storage, recursed like a
+    // `Box` payload (`struct(_p : *T)` with a `&self` writer of `*self._p`
+    // is the shape the gate exists to catch — the ruling of 2026-12-20,
+    // edit 1).
+    Rc(.Pointer(tp_target)) => _type_param_reaches_storage(&tp_target.*, seen, depth + u32(1)),
+    Rc(.SliceT(tp_elem)) => _type_param_reaches_storage(&tp_elem.*, seen, depth + u32(1)),
+    Rc(.Array(element : tp_elem)) => _type_param_reaches_storage(&tp_elem.*, seen, depth + u32(1)),
+    Rc(.RefineT(tp_inner, _)) => _type_param_reaches_storage(&tp_inner.*, seen, depth + u32(1)),
+    Rc(.Tuple({ field_types : tp_fields })) => _any_type_param_reaches_storage(&tp_fields.*, seen, depth),
+    Rc(.SomeT({ resolution : tp_res })) => match(tp_res, .Some(r) => _type_param_reaches_storage(&r.*, seen, depth + u32(1)), .None => true),
+    // A counted handle's payload is a no-origin position (O10): an `object`
+    // literal carries the node flag, and the prelude's `Rc`/`Arc` (newtypes
+    // over `__yo_cell(V)`) are recognized by name, as the checker's own wall
+    // recognizes them (`_origin_shape_is_handle_or_cell`). The pattern's
+    // argument list is NOT judged: a generic impl's own unresolved type
+    // variables sit there, and the DEFINITION'S FIELDS say where its storage
+    // is (`_any_impl_argument_reaches` skips them).
+    Rc(.Struct({ id : tp_sid, field_types : tp_fields, type_arguments : tp_targs, is_reference_semantics : tp_ref })) => cond(
+      (tp_ref.* || is_counted_handle_value_type(ty)) => false,
+      _any_impl_argument_reaches(&tp_targs.*, seen, depth) => true,
+      ((tp_sid.len() > usize(0)) && seen.contains(&tp_sid.*)) => false,
+      true => {
+        if(tp_sid.len() > usize(0), {
+          seen.push(tp_sid.clone());
+        });
+        match(
+          unique_box_payload_type(ty),
+          .Some(payload) => _type_param_reaches_storage(&payload, seen, depth + u32(1)),
+          .None => _any_type_param_reaches_storage(&tp_fields.*, seen, depth)
+        )
+      }
+    ),
+    Rc(.EnumT({ id : tp_eid, variant_fields : tp_vfields, type_arguments : tp_etargs, is_reference_semantics : tp_eref })) => cond(
+      tp_eref.* => false,
+      _any_impl_argument_reaches(&tp_etargs.*, seen, depth) => true,
+      ((tp_eid.len() > usize(0)) && seen.contains(&tp_eid.*)) => false,
+      true => {
+        if(tp_eid.len() > usize(0), {
+          seen.push(tp_eid.clone());
+        });
+        (tp_vi : usize) = usize(0);
+        while(tp_vi < tp_vfields.len(), {
+          if(match(tp_vfields.get(tp_vi), .Some(vf) => _any_type_param_reaches_storage(&vf, seen, depth), .None => false), {
+            return(true);
+          });
+          tp_vi = (tp_vi + usize(1));
+        });
+        false
+      }
+    ),
+    _ => false
+  )
+});
+/// The type arguments of a generic impl's receiver PATTERN: the impl's own
+/// unresolved type variable (`SomeT` with no resolution) says nothing about
+/// where storage is — the definition's fields say it — so it answers false;
+/// any other argument (a resolved type, an `OriginSet`, an origin variable)
+/// is walked.
+_any_impl_argument_reaches :: (
+  fn(
+    ts : &SharedList(TypeValue),
+    seen : &mut ArrayList(String),
+    depth : u32,
+    ensures((depth <= u32(24)) || !r)
+  ) -> (r : bool)
+)({
+  (mut(i) : usize) = usize(0);
+  while(i < ts.len(), {
+    match(
+      ts.get(i),
+      .Some(t) => {
+        own_var := match(
+          &t,
+          Rc(.SomeT({ resolution : aia_res })) => match(aia_res, .None => true, .Some(_) => false),
+          _ => false
+        );
+        if(!own_var, {
+          if(_type_param_reaches_storage(&t, seen, depth + u32(1)), {
+            return(true);
+          });
+        });
+      },
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+  false
+});
 /// D1's per-nominal answer, installed at init (the impl registries live above
 /// this module): the value nominal `ty` declares a `Drop` whose `drop` may
 /// read the places `ty`'s origins name (`nominal_drop_uses_roots`).
@@ -5289,7 +5431,7 @@ export(note_codegen_layout_struct);
 export(SCOPED_TASK_ROOT, scoped_task_borrow, note_scoped_handle_type, is_scoped_task_borrow, type_holds_scoped_handle, is_scoped_join_handle_type);
 export(CaptureBorrow, register_capture_borrows, capture_struct_borrows, capture_borrows_exist, capture_borrow_place_string, collect_type_borrows, type_is_second_class, type_first_mut_borrow, type_pointee_second_class);
 export(future_origin_names, note_future_origins_exist, note_opaque_result_origins, is_opaque_impl_type, note_gen_drop_uses_roots, gen_drop_uses_roots, note_gen_struct, is_gen_struct_type, note_unreturnable_future, future_unreturnable_borrow);
-export(type_carries_origin, nominal_has_hidden_origin, fn_param_origin_links, fn_param_origins_narrower, type_reaches_user_drop, type_nominal_drop_uses_roots, DropUsesRootsFn, set_drop_uses_roots_fn, type_is_escapable, type_is_sized, is_static_view_slot, unsized_by_value_error, escapable_bound_error, note_origin_types_exist, origin_value_phase_message, reject_origin_carrying_signature, no_origin_position_error, origin_beyond_n2b, origin_beyond_n2b_error, type_holds_mut_ref_under_unsafe_cell, type_holds_unsafe_cell, unsafe_cell_payload_types, type_is_trivial_drop, trivial_drop_bound_error, static_origin_marks_differ, static_origin_marks_text, type_spells_checked_static, join_static_bit);
+export(type_carries_origin, nominal_may_carry_origin, nominal_has_hidden_origin, fn_param_origin_links, fn_param_origins_narrower, type_reaches_user_drop, type_nominal_drop_uses_roots, DropUsesRootsFn, set_drop_uses_roots_fn, type_is_escapable, type_is_sized, is_static_view_slot, unsized_by_value_error, escapable_bound_error, note_origin_types_exist, origin_value_phase_message, reject_origin_carrying_signature, no_origin_position_error, origin_beyond_n2b, origin_beyond_n2b_error, type_holds_mut_ref_under_unsafe_cell, type_holds_unsafe_cell, unsafe_cell_payload_types, type_is_trivial_drop, trivial_drop_bound_error, static_origin_marks_differ, static_origin_marks_text, type_spells_checked_static, join_static_bit);
 export(set_target_pointer_size);
 export(is_drop_trait_name, is_drop_method_name, is_destructor_trait_member, is_clone_trait_type, dyn_type_lists_clone, type_holds_dyn_by_value);
 export(get_target_pointer_size_bits);
@@ -5936,9 +6078,22 @@ export(mark_generic_independent);
 /// An opaque value result (`Impl(Iterator(...))`) is one: its elided origin
 /// is every reference parameter (GENERATORS G7, §11 Q4), and a generator
 /// holds its borrowed captures' pointers, never a copy of their referents.
-_result_may_point_into_params :: (fn(r : &TypeValue) -> bool)(t_slot_is_borrow(r) || (!is_future_value_type(r) && (type_carries_origin(r) || _is_opaque_iterator_like_result(r))));
+/// So is an opaque closure result (`Impl(Fn(...))`): since P4-1 the closure
+/// it returns may copy a reference parameter into its capture record
+/// (`{ p }`), which must hold the caller's pointer, not the address of the
+/// callee's by-value copy. Any `Impl(...)` that is not a future is read off
+/// the signature, resolved or not, so the definition and every call site
+/// agree
+/// (issues/fixed/2026-12-20-a-returned-closure-over-a-reference-parameter-reads-the-callees-dead-frame.md).
+_result_may_point_into_params :: (fn(r : &TypeValue) -> bool)(
+  t_slot_is_borrow(r) || (
+    !is_future_value_type(r) && (
+      type_carries_origin(r) || match(r, Rc(.SomeT({ name : rp_nm })) => (rp_nm.* == "Impl"), _ => false)
+    )
+  )
+);
 /// An `Impl(...)` result whose bounds name neither a `Fn` trait nor
-/// `Future`, resolved or not: the ABI is read from the signature, so the
+/// `Future`, resolved or not: it is read from the signature, so the
 /// definition and every call site decide it alike.
 _is_opaque_iterator_like_result :: (fn(r : &TypeValue) -> bool)(
   match(

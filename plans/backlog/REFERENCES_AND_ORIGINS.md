@@ -9,8 +9,9 @@ the prelude's `UnsafeCell(T)`, the one interior-mutability primitive —
 `REFERENCES_AND_ORIGINS.unsafe-cell` in `plans/DECISIONS.tsv`, §2 O3 step 3;
 K1, N2d's cell half, landed in v0.2.91: an origin under an `UnsafeCell` payload
 is invariant, not walled (O3 step 3, `REFERENCES_AND_ORIGINS.N2d-cell`), and
-std's `Cell(T)` is inline over it; the std census gate is lane `k1-census`'s,
-`issues/2026-12-18-the-std-interior-mutability-census-gate-is-not-implemented.md`.)
+std's `Cell(T)` is inline over it; the std census gate landed with lane
+`k1-census`, `tests/internal/std-interior-mutability-census.test.yo`
+(`issues/fixed/2026-12-18-the-std-interior-mutability-census-gate-is-not-implemented.md`).)
 (R0 landed 2026-12-20: a raw-pointer value carries no origin — `*T`/`?*T` is
 the unsafe boundary, O4's `extern` row — while a nominal still carries its
 type arguments' origins (O6) through `type_arguments`, never through a

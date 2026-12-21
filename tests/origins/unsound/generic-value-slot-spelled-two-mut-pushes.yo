@@ -1,0 +1,25 @@
+// expect: E0911
+// A generic container `Stack(T)` at a SPELLED reference value type `&mut(i32, x)`:
+// the first `push(&mut x)` stores a `&mut x` (a `ValueSlot(&mut(i32, x))`
+// parameter); the second `&mut x` lend while `st` is live must be E0911
+// (`list-mut-two-pushes`'s shape). Before the fix `lend_through` paired
+// nothing for the `ValueSlot` value argument, wrote nothing back to `st`, and
+// the program was accepted.
+Stack :: (fn(comptime(T) : Type) -> comptime(Type))(struct(top : Option(T), n : usize));
+impl(
+  generic(T : Type),
+  Stack(T),
+  push : (fn(self : &mut Self, v : T) -> unit)({
+    self.top = .Some(v);
+    self.n = (self.n + usize(1));
+  })
+);
+main :: (fn() -> unit)({
+  mut(x) := i32(1);
+  mut(st) := Stack(&mut(i32, x))(top : .None, n : usize(0));
+  st.push(&mut x);
+  st.push(&mut x);
+  _ := st.n;
+  ()
+});
+export(main);

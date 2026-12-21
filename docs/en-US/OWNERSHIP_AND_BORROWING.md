@@ -964,15 +964,17 @@ export(main);
   module-level items. `{}()` captures nothing.
 - A capture-list reference is judged as the same `&y` / `&mut z` argument
   would be: a `&mut` capture needs a `mut` place, and the places a closure
-  borrows are frozen while the closure lives (E0910 for an access that
+  borrows are frozen while the closure lives (E0911 for an access that
   conflicts with a capture).
 - Without a list, a closure captures the locals its body names. Spell the
   list when the closure should borrow (`{ &y }`, `{ &mut z }`) or when a
   copy should be explicit (`{ s2 : s.clone() }`).
 - A closure that holds a reference is checked like any value that holds one:
-  it may be bound, called and lent, and returned only when what it borrows
-  outlives the function. Returning it over a local, storing it in a `Dyn`,
-  moving it into a by-value parameter that keeps it, or spawning it is E0909.
+  it may be bound, called, lent, and passed by value to an `Impl(FnOnce(...))`,
+  `Impl(Fn(...))` or generic `F` slot, and returned only when what it borrows
+  outlives the function. Returning it over a local is E0912; storing it in a
+  field or a `Dyn`, naming it as a type argument, or passing it to a slot
+  carrying `Escapable` or `Send` is E0909.
 - A `&mut` capture makes the closure move-only.
 
 ### `Fn`, `FnMut`, `FnOnce`
@@ -1027,7 +1029,9 @@ export(main);
   `Mutex.with_lock`, the `Option` and `Result` combinators) take
   `&mut Impl(FnMut(…))`, so they accept closures that hold references. APIs a
   closure escapes into (`Thread.spawn`, the `io.async` body) take an `FnOnce`
-  by value.
+  by value; a closure that holds a reference fills a by-value
+  `Impl(FnOnce(...))`, `Impl(Fn(...))` or generic `F` slot, and the call holds
+  the loan (the slot rejects it only with `Escapable` or `Send`).
 
 ## Heap and sharing
 
