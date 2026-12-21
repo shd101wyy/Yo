@@ -42,6 +42,11 @@ evaluator schedules on an arm that keeps a value a sibling arm moves. The other 
 scope-end drop. `_pending_drops_to_emit` checks the emitted-once guard against drops emitted before the exit,
 but nothing makes two entries for one target into one release.
 
+It is not the first issue's duplicate entry. That issue's fix (`concat_pending_drops`, branch
+`v0291/fix-sc-drop`) makes the pending list hold each drop expression once. A stage 1 built with that fix
+(`8735b2fb5d`) still emits the reproducer's two drops, so the two entries are different drop expressions for
+the same variable.
+
 ## Workaround in `src/`
 
 `try_to_call_function_with_arguments` builds the omitted-default `ArgEntry` with
