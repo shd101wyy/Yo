@@ -32,13 +32,23 @@ pragma(Pragma.AllowUnsafe);
   is_comptime_int_type
 } :: import("../../types/guards.yo");
 { format_error_message, with_code } :: import("../../error.yo");
-{ E_COMPTIME_DIVISION_BY_ZERO, E_COMPTIME_INT_ABOVE_64_BITS } :: import("../../diagnostics.yo");
+{ E_COMPTIME_DIVISION_BY_ZERO } :: import("../../diagnostics.yo");
 { type_to_string } :: import("../../types/string.yo");
 { get_integer_type_range, get_integer_type_bits, target_integer_type_range, get_target_pointer_size_bits } :: import("../../types/utils.yo");
 { Token } :: import("../../token.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { parse_raw_float, f64_raw_roundtrip } :: import("../utils.yo");
-{ parse_raw_int, comptime_int_magnitude, comptime_int_text } :: import("../../utils.yo");
+{
+  parse_raw_int,
+  COMPTIME_INT_MAX_BITS,
+  ComptimeIntValue,
+  comptime_int_parts,
+  comptime_int_mag_u64,
+  comptime_int_text,
+  comptime_int_display
+} :: import("../../utils.yo");
+{ comptime_int_too_large_error } :: import("../values/integer.yo");
+{ BigNat } :: import("std/big-nat");
 { AnyError } :: import("std/error");
 // ---------------------------------------------------------------------------
 // str_lit_quote: wrap an unquoted string with double-quote chars.
@@ -309,33 +319,23 @@ make_float_val :: (fn(v : f64, ty : &TypeValue) -> EvalValue)(
   )
 );
 // ---------------------------------------------------------------------------
-// The exact `comptime_int` fold (VERDICTS-124).
+// The exact `comptime_int` fold (VERDICTS-124, VERDICTS-126).
 //
-// `comptime_int` is unbounded by design; until std has big naturals this
-// compiler holds a compile-time integer in the window
-// -9223372036854775808..=18446744073709551615. Its `IntLit` carries the
-// canonical decimal text of the TRUE value (`comptime_int_text`), so a fold
-// decodes each operand to a sign and a `u64` magnitude and computes the true
-// result: exact inside the window, `error[E0952]` outside it, never the low
-// 64 bits of the true value
-// (issues/2026-12-20-comptime-int-is-64-bit-in-the-compiler-arithmetic-wraps-silently-and-a-larger-literal-is-a-parse-error.md).
+// `comptime_int` is unbounded. Its `IntLit` carries the canonical decimal
+// text of the TRUE value at any size (`comptime_int_text`), so a fold decodes
+// each operand to a sign and a `BigNat` magnitude (PROOF_KERNEL K1), computes
+// the true result and re-encodes it. A result whose magnitude needs more than
+// `COMPTIME_INT_MAX_BITS` bits is `error[E0952]`, the compiler's size limit:
+// the check runs on EVERY result, and `*`, `<<` and a literal check before
+// the work only to spare it
+// (issues/fixed/2026-12-20-comptime-int-is-64-bit-in-the-compiler-arithmetic-wraps-silently-and-a-larger-literal-is-a-parse-error.md).
 // The fixed-width types keep the `i64`-pattern path below. Both helpers are
 // defined before `evaluate_yo_comptime_numeric_functions`, their only caller.
 // ---------------------------------------------------------------------------
-/// The E0952 refusal of a `comptime_int` fold whose true result `desc` leaves
-/// the window, above it when `above`.
-_comptime_int_window_error :: (fn(desc : &String, above : bool, tok : &Token) -> Result(unit, AnyError))({
-  edge := cond(above => `is above 18446744073709551615`, true => `is below -9223372036854775808`);
-  .Err(
-    dyn(
-      Box.new(
-        with_code(
-          format_error_message(tok, `comptime_int is unbounded, but this compiler holds a compile-time integer in 64 bits until std has big naturals: ${desc} ${edge}`),
-          E_COMPTIME_INT_ABOVE_64_BITS
-        )
-      )
-    )
-  )
+/// The E0952 refusal of the `comptime_int` operation `a_raw <symbol> b_raw`.
+_comptime_int_binary_too_large :: (fn(a_raw : &String, symbol : &String, b_raw : &String, tok : &Token) -> AnyError)({
+  desc := `${comptime_int_display(a_raw)} ${symbol.*} ${comptime_int_display(b_raw)}`;
+  comptime_int_too_large_error(&desc, tok)
 });
 /// `-x` and `~x` on a `comptime_int` text, exact on sign and magnitude.
 /// `.None` when the operand is no `comptime_int` text (an unknown value).
@@ -347,43 +347,79 @@ _comptime_int_unary_fold :: (
     ensures(match(&r, .Err(_) => true, .Ok(.None) => true, .Ok(.Some(unary_v)) => match(unary_v, Rc(.IntLit(_)) => true, _ => false)))
   ) -> (r : Result(Option(EvalValue), AnyError))
 )({
-  mag := match(
-    comptime_int_magnitude(raw),
-    .Some(m) => m,
+  v := match(
+    comptime_int_parts(raw),
+    .Some(p) => p,
     .None => {
       return(.Ok(Option(EvalValue).None));
     }
   );
-  neg := (raw.starts_with(`-`) && (mag != u64(0)));
+  one := BigNat.one();
+  // `~x` is `-(x + 1)`: a non-negative `x` becomes the negative of
+  // `mag + 1`, a negative one the non-negative `mag - 1`.
   (res_neg : bool) = false;
-  (res_mag : u64) = u64(0);
-  (below : bool) = false;
+  (res_mag : BigNat) = BigNat.zero();
   cond(
     (op_s.* == "neg") => {
-      res_neg = !neg;
-      res_mag = mag;
+      res_neg = !v.negative;
+      res_mag = v.mag.clone();
     },
-    // `~x` is `-(x + 1)`: a non-negative `x` becomes the negative of
-    // `mag + 1`, a negative one the non-negative `mag - 1`.
-    neg => {
-      res_mag = (mag - u64(1));
+    v.negative => {
+      res_mag = v.mag.sub(&one);
     },
-    true => match(
-      mag.checked_add(u64(1)),
-      .Some(s) => {
-        res_neg = true;
-        res_mag = s;
-      },
-      .None => {
-        below = true;
-      }
-    )
+    true => {
+      res_neg = true;
+      res_mag = v.mag.add(&one);
+    }
   );
-  if(below || (res_neg && (res_mag > u64(9223372036854775808))), {
-    desc := cond((op_s.* == "neg") => `-(${raw})`, true => `~(${raw})`);
-    try(_comptime_int_window_error(&desc, false, tok));
+  if(res_mag.bits() > COMPTIME_INT_MAX_BITS, {
+    desc := cond((op_s.* == "neg") => `-(${comptime_int_display(raw)})`, true => `~(${comptime_int_display(raw)})`);
+    return(.Err(comptime_int_too_large_error(&desc, tok)));
   });
-  .Ok(Option(EvalValue).Some(Rc.new(EvalValueNode.IntLit(comptime_int_text(res_neg, res_mag)))))
+  .Ok(Option(EvalValue).Some(Rc.new(EvalValueNode.IntLit(comptime_int_text(res_neg, &res_mag)))))
+});
+/// A bitwise operator (`"bit_and"`, `"bit_or"`, `"bit_xor"`) on two
+/// integers given as sign and magnitude, in infinite two's complement:
+/// a negative `x` is `~(|x| - 1)`, so each sign case is a natural operation
+/// on `|x| - 1` (VERDICTS-126 fact 9).
+_comptime_int_bitwise :: (fn(op_s : &String, a : &ComptimeIntValue, b : &ComptimeIntValue) -> ComptimeIntValue)({
+  one := BigNat.one();
+  cond(
+    (!a.negative && !b.negative) => ComptimeIntValue(
+      negative : false,
+      mag : cond(
+        (op_s.* == "bit_and") => a.mag.and(&b.mag),
+        (op_s.* == "bit_or") => a.mag.or(&b.mag),
+        true => a.mag.xor(&b.mag)
+      )
+    ),
+    (a.negative && b.negative) => {
+      ap := a.mag.sub(&one);
+      bp := b.mag.sub(&one);
+      cond(
+        // ~A' & ~B' = ~(A' | B')
+        (op_s.* == "bit_and") => ComptimeIntValue(negative : true, mag : ap.or(&bp).add(&one)),
+        // ~A' | ~B' = ~(A' & B')
+        (op_s.* == "bit_or") => ComptimeIntValue(negative : true, mag : ap.and(&bp).add(&one)),
+        // ~A' ^ ~B' = A' ^ B'
+        true => ComptimeIntValue(negative : false, mag : ap.xor(&bp))
+      )
+    },
+    true => {
+      // One operand is negative; the operators commute.
+      p := cond(a.negative => b.mag.clone(), true => a.mag.clone());
+      np := cond(a.negative => a.mag.sub(&one), true => b.mag.sub(&one));
+      common := p.and(&np);
+      cond(
+        // P & ~N' = P ^ (P & N')
+        (op_s.* == "bit_and") => ComptimeIntValue(negative : false, mag : p.xor(&common)),
+        // P | ~N' = ~(N' & ~P) = ~(N' ^ (N' & P))
+        (op_s.* == "bit_or") => ComptimeIntValue(negative : true, mag : np.xor(&common).add(&one)),
+        // P ^ ~N' = ~(P ^ N')
+        true => ComptimeIntValue(negative : true, mag : p.xor(&np).add(&one))
+      )
+    }
+  )
 });
 /// A binary operator on two `comptime_int` texts, exact on sign and
 /// magnitude: `+ - * / %`, the comparisons, the shifts and the bitwise
@@ -406,32 +442,34 @@ _comptime_int_binary_fold :: (
     )
   ) -> (r : Result(Option(EvalValue), AnyError))
 )({
-  a_mag := match(
-    comptime_int_magnitude(a_raw),
-    .Some(m) => m,
+  a := match(
+    comptime_int_parts(a_raw),
+    .Some(p) => p,
     .None => {
       return(.Ok(Option(EvalValue).None));
     }
   );
-  b_mag := match(
-    comptime_int_magnitude(b_raw),
-    .Some(m) => m,
+  b := match(
+    comptime_int_parts(b_raw),
+    .Some(p) => p,
     .None => {
       return(.Ok(Option(EvalValue).None));
     }
   );
-  // Zero is never negative.
-  a_neg := (a_raw.starts_with(`-`) && (a_mag != u64(0)));
-  b_neg := (b_raw.starts_with(`-`) && (b_mag != u64(0)));
   // ---- Comparisons: the sign first, then the magnitude. ------------------
   if((op_s.* == "eq") || (op_s.* == "neq") ||
     (op_s.* == "lt") || (op_s.* == "lte") || (op_s.* == "gt") || (op_s.* == "gte"), {
     // -1, 0 or 1 as `a` is below, equal to or above `b`.
+    mag_ord := match(
+      a.mag.cmp(&b.mag),
+      .Less => i32(-1),
+      .Equal => i32(0),
+      .Greater => i32(1)
+    );
     ord := cond(
-      (a_neg != b_neg) => cond(a_neg => i32(-1), true => i32(1)),
-      (a_mag == b_mag) => i32(0),
-      ((a_mag < b_mag) != a_neg) => i32(-1),
-      true => i32(1)
+      (a.negative != b.negative) => cond(a.negative => i32(-1), true => i32(1)),
+      a.negative => (i32(0) - mag_ord),
+      true => mag_ord
     );
     cmp_result := cond(
       (op_s.* == "eq") => (ord == i32(0)),
@@ -466,141 +504,118 @@ _comptime_int_binary_fold :: (
       );
     }
   );
-  // A zero divisor and a shift count outside 0..64 are errors of their own,
-  // as on every integer type.
-  if(((op_s.* == "div") || (op_s.* == "mod")) && (b_mag == u64(0)), {
+  // A zero divisor and a negative shift count are errors of their own, as
+  // on every integer type.
+  if(((op_s.* == "div") || (op_s.* == "mod")) && b.mag.is_zero(), {
     zero_msg := cond(
-      (op_s.* == "div") => `Division by zero in compile-time evaluation: ${a_raw.*} / 0`,
-      true => `Remainder by zero in compile-time evaluation: ${a_raw.*} % 0`
+      (op_s.* == "div") => `Division by zero in compile-time evaluation: ${comptime_int_display(a_raw)} / 0`,
+      true => `Remainder by zero in compile-time evaluation: ${comptime_int_display(a_raw)} % 0`
     );
     return(.Err(dyn(Box.new(with_code(format_error_message(b_tok, &zero_msg), E_COMPTIME_DIVISION_BY_ZERO)))));
   });
-  if(((op_s.* == "shl") || (op_s.* == "shr")) && (b_neg || (b_mag >= u64(64))), {
+  if(((op_s.* == "shl") || (op_s.* == "shr")) && b.negative, {
     return(
       .Err(
         dyn(
           Box.new(
             format_error_message(
               tok,
-              `Integer overflow in compile-time evaluation: shift count ${b_raw.*} is out of range for comptime_int (0..64)`
+              `Integer overflow in compile-time evaluation: shift count ${b_raw.*} is negative`
             )
           )
         )
       )
     );
   });
-  // The true result as a sign and a magnitude; `leaves` is 1 when it is
-  // above the window, -1 when it is below.
+  // A shift count with no `u32` reading: past the size limit for `<<` on a
+  // non-zero value, past every bit for `>>`.
+  count := match(
+    comptime_int_mag_u64(&b.mag),
+    .Some(c) => if(c <= u64(4294967295), Option(u32).Some(u32(c)), Option(u32).None),
+    .None => Option(u32).None
+  );
+  one := BigNat.one();
   (res_neg : bool) = false;
-  (res_mag : u64) = u64(0);
-  (leaves : i32) = i32(0);
+  (res_mag : BigNat) = BigNat.zero();
   cond(
     ((op_s.* == "add") || (op_s.* == "sub")) => {
       // `a - b` is `a + (-b)`.
-      bn := cond((op_s.* == "sub") => (!b_neg && (b_mag != u64(0))), true => b_neg);
+      bn := cond((op_s.* == "sub") => (!b.negative && !b.mag.is_zero()), true => b.negative);
       cond(
-        (a_neg == bn) => match(
-          a_mag.checked_add(b_mag),
-          .Some(s) => {
-            res_neg = a_neg;
-            res_mag = s;
-          },
-          .None => {
-            leaves = cond(a_neg => i32(-1), true => i32(1));
-          }
-        ),
-        (a_mag >= b_mag) => {
-          res_neg = a_neg;
-          res_mag = (a_mag - b_mag);
+        (a.negative == bn) => {
+          res_neg = a.negative;
+          res_mag = a.mag.add(&b.mag);
+        },
+        (a.mag >= b.mag) => {
+          res_neg = a.negative;
+          res_mag = a.mag.sub(&b.mag);
         },
         true => {
           res_neg = bn;
-          res_mag = (b_mag - a_mag);
+          res_mag = b.mag.sub(&a.mag);
         }
       );
     },
     (op_s.* == "mul") => {
-      p_neg := (a_neg != b_neg);
-      match(
-        a_mag.checked_mul(b_mag),
-        .Some(p) => {
-          res_neg = p_neg;
-          res_mag = p;
-        },
-        .None => {
-          leaves = cond(p_neg => i32(-1), true => i32(1));
-        }
-      );
+      // The product has `bits(a) + bits(b) - 1` or `bits(a) + bits(b)` bits.
+      if(!a.mag.is_zero() && !b.mag.is_zero() && (((a.mag.bits() + b.mag.bits()) - usize(1)) > COMPTIME_INT_MAX_BITS), {
+        return(.Err(_comptime_int_binary_too_large(a_raw, &symbol, b_raw, tok)));
+      });
+      res_neg = (a.negative != b.negative);
+      res_mag = a.mag.mul(&b.mag);
     },
     // Truncating division; the remainder takes the dividend's sign.
     (op_s.* == "div") => {
-      res_neg = (a_neg != b_neg);
-      res_mag = (a_mag / b_mag);
+      res_neg = (a.negative != b.negative);
+      res_mag = a.mag.div(&b.mag);
     },
     (op_s.* == "mod") => {
-      res_neg = a_neg;
-      res_mag = (a_mag % b_mag);
+      res_neg = a.negative;
+      res_mag = a.mag.rem(&b.mag);
     },
-    // An arithmetic shift floors: `-(((mag - 1) >> b) + 1)` for a negative.
-    (op_s.* == "shr") => cond(
-      a_neg => {
-        res_neg = true;
-        res_mag = (((a_mag - u64(1)) >> b_mag) + u64(1));
-      },
-      true => {
-        res_mag = (a_mag >> b_mag);
-      }
-    ),
-    (op_s.* == "shl") => {
-      shifted := (a_mag << b_mag);
-      cond(
-        ((shifted >> b_mag) == a_mag) => {
-          res_neg = a_neg;
-          res_mag = shifted;
-        },
-        true => {
-          leaves = cond(a_neg => i32(-1), true => i32(1));
-        }
-      );
-    },
-    // The bitwise operators in 65-bit two's complement: the low 64 bits are
-    // the pattern, the 65th bit is the sign. A negative result whose pattern
-    // has bit 63 clear is below -2^63.
-    true => {
-      lo_a := cond(a_neg => u64(0).wrapping_sub(a_mag), true => a_mag);
-      lo_b := cond(b_neg => u64(0).wrapping_sub(b_mag), true => b_mag);
-      r_lo := cond(
-        (op_s.* == "bit_and") => (lo_a & lo_b),
-        (op_s.* == "bit_or") => (lo_a | lo_b),
-        true => (lo_a ^ lo_b)
-      );
-      r_h := cond(
-        (op_s.* == "bit_and") => (a_neg && b_neg),
-        (op_s.* == "bit_or") => (a_neg || b_neg),
-        true => (a_neg != b_neg)
-      );
-      cond(
-        !r_h => {
-          res_mag = r_lo;
-        },
-        ((r_lo >> u64(63)) == u64(0)) => {
-          leaves = i32(-1);
-        },
-        true => {
+    // An arithmetic shift floors: `-(((mag - 1) >> n) + 1)` for a negative.
+    (op_s.* == "shr") => match(
+      count,
+      .Some(n) => cond(
+        a.negative => {
           res_neg = true;
-          res_mag = u64(0).wrapping_sub(r_lo);
+          res_mag = a.mag.sub(&one).shr(n).add(&one);
+        },
+        true => {
+          res_mag = a.mag.shr(n);
+        }
+      ),
+      // Every bit is shifted out: 0, or -1 for a negative.
+      .None => if(a.negative, {
+        res_neg = true;
+        res_mag = one.clone();
+      })
+    ),
+    (op_s.* == "shl") => if(!a.mag.is_zero(), {
+      n := match(
+        count,
+        .Some(c) => c,
+        .None => {
+          return(.Err(_comptime_int_binary_too_large(a_raw, &symbol, b_raw, tok)));
         }
       );
+      if((a.mag.bits() + usize(n)) > COMPTIME_INT_MAX_BITS, {
+        return(.Err(_comptime_int_binary_too_large(a_raw, &symbol, b_raw, tok)));
+      });
+      res_neg = a.negative;
+      res_mag = a.mag.shl(n);
+    }),
+    true => {
+      bw := _comptime_int_bitwise(op_s, &a, &b);
+      res_neg = bw.negative;
+      res_mag = bw.mag;
     }
   );
-  if((leaves == i32(0)) && res_neg && (res_mag > u64(9223372036854775808)), {
-    leaves = i32(-1);
+  // The size limit, on every result (VERDICTS-126 A2).
+  if(res_mag.bits() > COMPTIME_INT_MAX_BITS, {
+    return(.Err(_comptime_int_binary_too_large(a_raw, &symbol, b_raw, tok)));
   });
-  if(leaves != i32(0), {
-    desc := `${a_raw.*} ${symbol} ${b_raw.*}`;
-    try(_comptime_int_window_error(&desc, leaves > i32(0), tok));
-  });
-  .Ok(Option(EvalValue).Some(Rc.new(EvalValueNode.IntLit(comptime_int_text(res_neg, res_mag)))))
+  .Ok(Option(EvalValue).Some(Rc.new(EvalValueNode.IntLit(comptime_int_text(res_neg, &res_mag)))))
 });
 // ---------------------------------------------------------------------------
 // eval_numeric_arg: evaluate one argument expression and return its ExprInfo.

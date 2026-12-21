@@ -31,7 +31,8 @@ pragma(Pragma.AllowUnsafe);
 { TypeValue } :: import("../../types/definitions.yo");
 { is_float_type, is_numeric_type, is_some_type, is_unit_type, is_bool_type, is_unsigned_integer_type } :: import("../../types/guards.yo");
 { get_integer_type_bits } :: import("../../types/utils.yo");
-{ parse_raw_int } :: import("../../utils.yo");
+{ parse_raw_int, comptime_int_text } :: import("../../utils.yo");
+{ BigNat } :: import("std/big-nat");
 {
   is_comptime_int_type,
   is_comptime_float_type,
@@ -149,6 +150,23 @@ _float_raw_to_int_raw :: (fn(raw : &String, target_type : &TypeValue, tok : &Tok
       return(.Err(dyn(Box.new(format_error_message(tok, `Cannot read the float value ${raw} to convert it to ${type_to_string(target_type)}`)))))
     }
   );
+  // A `comptime_int` holds every finite float exactly (VERDICTS-126): a value
+  // of 2^63 or more is an integer, halved (exactly) until it is below 2^63
+  // and shifted back as a `BigNat`. NaN and the infinities have no integer.
+  if(is_comptime_int_type(target_type), {
+    if(!(v == v) || (v > f64(1.7976931348623157e308)) || (v < f64(-1.7976931348623157e308)), {
+      return(.Err(dyn(Box.new(format_error_message(tok, `The value ${raw} is outside the range of ${type_to_string(target_type)}: converting it is undefined`)))))
+    });
+    negative := (v < f64(0.0));
+    (mut(m) : f64) = if(negative, f64(0.0) - v, v);
+    (mut(k) : u32) = u32(0);
+    while(m >= f64(9223372036854775808.0), {
+      m = (m / f64(2.0));
+      k = (k + u32(1));
+    });
+    mag := BigNat.from(u64(m)).shl(k);
+    return(.Ok(comptime_int_text(negative, &mag)));
+  });
   // NaN compares unequal to itself; an infinity is beyond every bound below.
   if(!(v == v) || (v >= f64(18446744073709551616.0)) || (v <= f64(-9223372036854775809.0)), {
     return(.Err(dyn(Box.new(format_error_message(tok, `The value ${raw} is outside the range of ${type_to_string(target_type)}: converting it is undefined`)))))

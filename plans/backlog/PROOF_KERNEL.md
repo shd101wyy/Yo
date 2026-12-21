@@ -222,6 +222,10 @@ runs them, and CI's `tree-hygiene` job reruns `--check`, so every battery recomp
 `sub`, the high half of a limb product, Knuth D's add-back, the leading-zero trim or the limb-boundary shift each
 fails the named oracle test.
 
+The compiler is `BigNat`'s first user: every `comptime_int` fold computes on it, so a compile-time integer is exact
+at any size below `2^65536` ([`VERDICTS-126`](../verdicts/VERDICTS-126-comptime-int-unbounded.md), branch
+`v0292/comptime-int`, stacked on K1).
+
 The arithmetic is validated, not proved. Each inherent function carries one cheap `ensures`, a run-time assert
 (`yo verify std/big-nat.yo`: 30 `runtime-checked`, 69 trait members, none unspecified). The clauses are stated on the
 limb list and the `Eq`/`Ord` operators, because an observer over `&BigNat` such as `is_zero` is outside the

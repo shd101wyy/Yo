@@ -236,6 +236,19 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
       // — `_i64_op_wrapped`'s `a < (i64.MIN + b)` then returned TRUE for
       // `isize(3) - isize(1)`, making the self-hosted binary reject EVERY
       // comptime signed subtraction. Emit the portable INT64_MIN idiom.
+      // A `comptime_int` coerced into a FLOAT slot keeps its `IntLit`
+      // (`(f : f64) = 3`): emit a C floating constant, not an integer one,
+      // which above `u64.MAX` would not compile and above 2^53 relied on C's
+      // integer-to-double conversion. The evaluator has refused an integer
+      // beyond the float's finite range (VERDICTS-126).
+      if(match(ty, Rc(.Float(_)) => true, _ => false), {
+        fl := raw.clone();
+        fl.push_str(".0");
+        if(_is_f32(ty), {
+          fl.push_str("f");
+        });
+        return(fl);
+      });
       suffix := _int_suffix(ty);
       if((suffix == "LL") && (raw.* == "-9223372036854775808"), {
         return(String.from("(-9223372036854775807LL - 1)"));

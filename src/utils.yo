@@ -13,6 +13,7 @@
 { Path } :: import("std/path");
 { current_dir, env } :: import("std/env");
 { RefCell } :: import("std/sync/refcell");
+{ BigNat } :: import("std/big-nat");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
 /// through the slot and its specializations COLLAPSE across element types
@@ -1384,45 +1385,140 @@ parse_raw_int :: (fn(raw : &String) -> Option(i64))({
     )
   )
 });
-/// The magnitude of a `comptime_int` `IntLit` text. A `comptime_int` carries
-/// the canonical decimal text of its TRUE value (VERDICTS-124): a leading `-`
-/// is the sign and only a true negative has one, and the rest is a magnitude
-/// of at most `u64.MAX`. The value lives in the window
-/// -9223372036854775808..=18446744073709551615 until std has big naturals.
-/// `.None` for a text that is not an integer of at most 64 bits of
-/// magnitude; a fold treats it as an unknown value.
-comptime_int_magnitude :: (
-  fn(
-    raw : &String,
-    ensures(match(&r, .None => true, .Some(_) => (raw.len() > usize(0))))
-  ) -> (r : Option(u64))
-)({
+/// The compiler's size limit on a compile-time integer (VERDICTS-126): a
+/// `comptime_int` whose magnitude is `2^65536` or more, more than 65536 bits,
+/// is E0952. `comptime_int` is unbounded in the language; this bound is the
+/// compiler's, as the comptime loop budget is, and it keeps every decimal
+/// conversion of an `IntLit` text below 19,729 digits.
+COMPTIME_INT_MAX_BITS :: usize(65536);
+/// The radix of an integer literal token (`0x`, `0o`, `0b` or decimal) and
+/// the offset of its first digit.
+_int_literal_radix :: (fn(raw : &String) -> Tuple(u32, usize))(
+  cond(
+    (raw.starts_with(`0x`) || raw.starts_with(`0X`)) => (u32(16), usize(2)),
+    (raw.starts_with(`0o`) || raw.starts_with(`0O`)) => (u32(8), usize(2)),
+    (raw.starts_with(`0b`) || raw.starts_with(`0B`)) => (u32(2), usize(2)),
+    true => (u32(10), usize(0))
+  )
+);
+/// Whether the integer literal token `raw` (no sign) spells a magnitude of
+/// `2^COMPTIME_INT_MAX_BITS` or more by its count of SIGNIFICANT digits alone
+/// (`_` and leading zeros are not counted): 19,730 decimal digits, 16,385
+/// hex, 21,847 octal or 65,537 binary. A literal under the count may still
+/// be over the limit; the fold's post-check catches it after the parse. This
+/// test only spares the parse of a literal that is certainly too large.
+int_literal_certainly_too_large :: (fn(raw : &String) -> bool)({
+  rp := _int_literal_radix(raw);
+  radix := rp.0;
+  limit := cond(
+    (radix == u32(16)) => usize(16385),
+    (radix == u32(8)) => usize(21847),
+    (radix == u32(2)) => usize(65537),
+    true => usize(19730)
+  );
+  bytes := raw.as_bytes();
+  (mut(i) : usize) = rp.1;
+  (mut(count) : usize) = usize(0);
+  (mut(leading) : bool) = true;
+  while(i < bytes.len(), i = (i + usize(1)), {
+    b := bytes(i);
+    if(b != u8(0x5F), {
+      if(!leading || (b != u8(0x30)), {
+        leading = false;
+        count = (count + usize(1));
+      });
+    });
+  });
+  count >= limit
+});
+/// The magnitude of the integer literal token `raw` (decimal or
+/// `0x`/`0o`/`0b`, `_` separators, no sign) at any size. `.None` when the
+/// text is no integer literal.
+int_literal_magnitude :: (fn(raw : &String) -> Option(BigNat))({
+  rp := _int_literal_radix(raw);
+  digits := raw.substring(rp.1, raw.len()).replace(`_`, "");
+  BigNat.from_str_radix(digits.as_str(), rp.0).ok()
+});
+/// A `comptime_int` value decoded from its `IntLit` text: a sign and a
+/// magnitude. Zero is never negative.
+ComptimeIntValue :: struct(negative : bool, mag : BigNat);
+/// The value of a `comptime_int` `IntLit` text. A `comptime_int` carries the
+/// canonical decimal text of its TRUE value at any size (VERDICTS-124,
+/// VERDICTS-126): a leading `-` is the sign and only a true negative has one,
+/// and the rest is plain decimal digits. `.None` for any other text; a fold
+/// treats it as an unknown value.
+comptime_int_parts :: (fn(raw : &String) -> Option(ComptimeIntValue))({
+  negative := raw.starts_with(`-`);
   digits := cond(
-    raw.starts_with(`-`) => raw.substring(usize(1), raw.len()),
+    negative => raw.substring(usize(1), raw.len()),
     true => raw.clone()
   );
-  // A magnitude with its own sign (`--5`) is no `comptime_int` text.
-  cond(
-    digits.starts_with(`-`) => Option(u64).None,
-    true => match(parse_raw_int(&digits), .Some(bits) => Option(u64).Some(u64(bits)), .None => Option(u64).None)
+  // `from_str_radix` refuses `_`, a prefix and a second `-`, but reads a
+  // leading `+`, which no canonical text has.
+  if(digits.starts_with(`+`), {
+    return(Option(ComptimeIntValue).None);
+  });
+  match(
+    BigNat.from_str_radix(digits.as_str(), u32(10)),
+    .Ok(m) => {
+      is_neg := (negative && !m.is_zero());
+      Option(ComptimeIntValue).Some(ComptimeIntValue(negative : is_neg, mag : m))
+    },
+    .Err(_) => Option(ComptimeIntValue).None
   )
 });
+/// The magnitude as a `u64` when it has one, else `.None`.
+comptime_int_mag_u64 :: (fn(mag : &BigNat) -> Option(u64))(
+  cond(
+    (mag.bits() > usize(64)) => Option(u64).None,
+    true => u64.try_from(mag.clone()).ok()
+  )
+);
 /// The canonical `comptime_int` text of the true value with sign `negative`
-/// and magnitude `mag` (VERDICTS-124): plain decimal digits, `-` only for a
-/// true negative, never `-0`.
+/// and magnitude `mag`: plain decimal digits, `-` only for a true negative,
+/// never `-0`.
 comptime_int_text :: (
   fn(
     negative : bool,
-    mag : u64,
-    ensures(r.starts_with(`-`) == (negative && (mag != u64(0))))
+    mag : &BigNat,
+    ensures(!r.starts_with(`-`) || negative)
   ) -> (r : String)
-)(
+)({
+  digits := mag.to_str_radix(u32(10));
   cond(
-    (negative && (mag != u64(0))) => `-${mag.to_string()}`,
-    true => mag.to_string()
+    (negative && !mag.is_zero()) => `-${digits}`,
+    true => digits
   )
+});
+/// An integer's text (a `comptime_int` text or a literal) as a diagnostic
+/// shows it: in full up to 40 digits, else its sign, its first 12 digits,
+/// `…` and the digit count, so an E0952 or E1102 line stays one line
+/// (VERDICTS-126 A5).
+comptime_int_display :: (fn(text : &String) -> String)({
+  negative := text.starts_with(`-`);
+  digits := cond(
+    negative => text.substring(usize(1), text.len()),
+    true => text.clone()
+  );
+  cond(
+    (digits.len() <= usize(40)) => text.clone(),
+    true => {
+      sign := cond(negative => String.from("-"), true => String.new());
+      `${sign}${digits.substring(usize(0), usize(12))}…(${digits.len()} digits)`
+    }
+  )
+});
+export(
+  parse_raw_int,
+  COMPTIME_INT_MAX_BITS,
+  int_literal_certainly_too_large,
+  int_literal_magnitude,
+  ComptimeIntValue,
+  comptime_int_parts,
+  comptime_int_mag_u64,
+  comptime_int_text,
+  comptime_int_display
 );
-export(parse_raw_int, comptime_int_magnitude, comptime_int_text);
 export(hex_digit_value, UnicodeEscape, scan_unicode_escape, surrogate_escape_error_message, interpolation_body_end);
 export(
   generate_temp_variable_name_prefix,

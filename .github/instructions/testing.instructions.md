@@ -89,7 +89,9 @@ both numbers are equal.
 - **Build stage-1 the way CI does: `YO_MAIN_STACK_MB=4096 yo build --std-path ./std`.** Plain
   `yo build` gives the seed its own bundled std, so a std change the seed cannot lower passes every
   local gate and turns every CI job red at "Build stage 1 once" (#996). A std feature that needs new
-  codegen or runtime lands in two steps across a `SEED_VERSION` bump.
+  codegen or runtime lands in two steps across a `SEED_VERSION` bump. `src/utils.yo` imports
+  `std/big-nat` (VERDICTS-126), which no seed's bundled std has, so `yo check ./src` without
+  `--std-path ./std` fails under the seed.
 - **gcc and clang disagree on emitted-C warnings.** The driver's optimized arm passes clang-only
   `-Wno-everything`, while `-Werror=return-type` stays load-bearing under gcc, so C that is clean under
   clang can fail a gcc build. CI builds with clang. For a matching local clang use the nix shell, and run
