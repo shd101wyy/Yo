@@ -12837,14 +12837,20 @@ _origin_field_into :: (fn(node : &AstExpr, fi : &ExprInfo, env : &Environment, c
   // whose slot's origins are elided) names no place: the value holds what
   // the receiver holds (`_origin_held_into`: a parameter's registered
   // entries, never its own place).
+  // A receiver rooted at a parameter of this body is the caller's value: its
+  // type's origin names are the caller's (a specialized generic body's
+  // receiver carries the names its caller spelled, which may name a binding
+  // of this body, `self` among them), so they are not resolved here. The
+  // value holds what the parameter holds: its registered entries, none
+  // unless the body stored into it.
+  if((f_names.len() > usize(0)) && _field_read_rooted_at_parameter(node, env), {
+    _field_read_receiver_held_into(node, env, ctx, out, depth);
+    return(());
+  });
   if(f_names.len() > usize(0), {
-    names := match(_field_read_instance_names(node, ctx), .Some(ins) => ins, .None => f_names);
+    names := match(_field_read_instance_names(node, env, ctx), .Some(ins) => ins, .None => f_names);
     if(!_origin_bound_names_into(&names, t_slot_is_mut_ref(&f_ty), env, out), {
-      match(
-        node,
-        Rc(.FnCall(_, _, Rc(fh_args), _, _)) => match(fh_args.get(usize(0)).cloned(), .Some(fh_recv) => _origin_held_into(&fh_recv, env, ctx, out, depth + u32(1)), .None => ()),
-        Rc(.Atom(_, _)) => ()
-      );
+      _field_read_receiver_held_into(node, env, ctx, out, depth);
     });
     return(());
   });
@@ -12858,14 +12864,63 @@ _origin_field_into :: (fn(node : &AstExpr, fi : &ExprInfo, env : &Environment, c
     Rc(.Atom(_, _)) => ()
   );
 });
+/// What the field read `node` (`recv.f`) holds when its receiver's names say
+/// nothing: what the receiver holds. A place chain (`n`, `a.*.inner`) holds
+/// its root's registered entries (`_origin_held_into`: a parameter's, never
+/// its own place); any other receiver (a call's result) holds its own
+/// origin (R-CALL's roots).
+_field_read_receiver_held_into :: (
+  fn(
+    node : &AstExpr,
+    env : &Environment,
+    ctx : &EvalContext,
+    out : &mut ArrayList(OriginRootPlace),
+    depth : u32,
+    // `out` only grows.
+    ensures(out.len() >= old(out.len()))
+  ) -> unit
+)(
+  match(
+    node,
+    Rc(.FnCall(_, _, Rc(fh_args), _, _)) => match(
+      fh_args.get(usize(0)).cloned(),
+      .Some(fh_recv) => {
+        fh_steps := ArrayList(String).new();
+        if(_pos_place_path(&fh_recv, &mut fh_steps).is_some(), _origin_held_into(&fh_recv, env, ctx, out, depth + u32(1)), _origin_of_into(&fh_recv, env, ctx, out, depth + u32(1)));
+      },
+      .None => ()
+    ),
+    Rc(.Atom(_, _)) => ()
+  )
+);
+/// The field read `node` (`recv.f`) is a place chain (fields and `.*` steps)
+/// rooted at a parameter of the body being evaluated.
+_field_read_rooted_at_parameter :: (
+  fn(
+    node : &AstExpr,
+    env : &Environment,
+    // Only a field read has a receiver.
+    ensures(!r || ast_expr_is_fn_call_of(node, BF_DOT, Option(usize).Some(usize(2))))
+  ) -> (r : bool)
+)(
+  ast_expr_is_fn_call_of(node, BF_DOT, Option(usize).Some(usize(2))) && match(
+    _pos_place_path(node, &mut ArrayList(String).new()),
+    .Some(root) => match(get_variables_from_env(env, ast_expr_token(&root).*.value.*.clone()).last().cloned(), .Some(rv) => is_body_parameter(&rv, env), .None => false),
+    .None => false
+  )
+);
 /// The origin names of the field `node` reads (`recv.f`), resolved through
-/// the receiver's struct instance (`instance_field_origin_names`): a field
-/// type's constructor parameter maps to the instance's type argument. The
-/// receiver is read through its references (`a.f` with `a : &S(x)`).
+/// the receiver's struct instance: a field type's constructor parameter maps
+/// to the instance's type argument. A place path rooted at a binding
+/// (`n.inner.link`, `a.*.link`) is walked from the binding's type, resolving
+/// at every field step (a field's own type keeps its constructor's
+/// parameters); any other receiver (a call's result, an index) is read at
+/// its own type through its references (`instance_field_origin_names`).
 /// `.None` when the receiver is no struct instance or `node` no field read.
 _field_read_instance_names :: (
   fn(
     node : &AstExpr,
+    env : &Environment,
     ctx : &EvalContext,
     // Only a field read has a field's names.
     ensures(match(&r, .Some(_) => ast_expr_is_fn_call_of(node, BF_DOT, Option(usize).Some(usize(2))), .None => true))
@@ -12880,6 +12935,20 @@ _field_read_instance_names :: (
   if(!ast_expr_is_atom(&label) || ast_expr_is_atom_of(&label, "*"), {
     return(Option(ArrayList(String)).None);
   });
+  steps := ArrayList(String).new();
+  match(
+    _pos_place_path(node, &mut steps),
+    .Some(root) => match(
+      get_variables_from_env(env, ast_expr_token(&root).*.value.*.clone()).last().cloned(),
+      .Some(rv) => match(
+        _pos_type_path_names(&variable_slot_type(&rv), &String.new(), &steps),
+        .Some(walked) => return(Option(ArrayList(String)).Some(walked.names.clone())),
+        .None => ()
+      ),
+      .None => ()
+    ),
+    .None => ()
+  );
   r_ty := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ast_expr_strip_borrow_marker(&recv))), .Some(ri) => Rc.clone(ri.ty()), .None => return(Option(ArrayList(String)).None));
   instance_field_origin_names(&_field_read_receiver_instance(&r_ty, u32(0)), &ast_expr_token(&label).*.value.*.clone(), false)
 });
@@ -14738,8 +14807,22 @@ _PosPlaceNames :: struct(names : ArrayList(String), crossed : bool);
 derive(_PosPlaceNames, Clone);
 _pos_place_names :: (fn(v : &Variable, steps : &ArrayList(String), env : &Environment, ctx : &EvalContext) -> Option(_PosPlaceNames))({
   slot := match(_param_declared_slot(v, env, ctx), .Some(s) => s, .None => return(Option(_PosPlaceNames).None));
-  pname := v.*.*.name.clone();
-  (ty : TypeValue) = Rc.clone(&slot);
+  _pos_type_path_names(&slot, &v.*.*.name.clone(), steps)
+});
+/// `_pos_place_names`' walk from the type `start` of the binding a place
+/// path is rooted at: the names of the part `steps` reaches, a constructor
+/// parameter resolved to the instance's argument at every field step, an
+/// elided origin named by its position under `pname`.
+_pos_type_path_names :: (
+  fn(
+    start : &TypeValue,
+    pname : &String,
+    steps : &ArrayList(String),
+    // A reference crossed below a field takes a field step and a later one.
+    ensures(match(&r, .Some(pn) => (!pn.crossed || (steps.len() > usize(1))), .None => true))
+  ) -> (r : Option(_PosPlaceNames))
+)({
+  (ty : TypeValue) = Rc.clone(start);
   (path : String) = String.from("");
   (sub_names : ArrayList(String)) = ArrayList(String).new();
   (sub_resolved : ArrayList(ArrayList(String))) = ArrayList(ArrayList(String)).new();
@@ -14768,7 +14851,7 @@ _pos_place_names :: (fn(v : &Variable, steps : &ArrayList(String), env : &Enviro
       });
       inner_names := ArrayList(String).new();
       inner_resolved := ArrayList(ArrayList(String)).new();
-      _pos_instance_sub(&ty, &pname, &path, &sub_names, &sub_resolved, &mut inner_names, &mut inner_resolved, &mut junk, &mut seen, u32(0));
+      _pos_instance_sub(&ty, pname, &path, &sub_names, &sub_resolved, &mut inner_names, &mut inner_resolved, &mut junk, &mut seen, u32(0));
       (next : Option(TypeValue)) = match(
         &ty,
         Rc(.Struct({ field_labels : pp_fl, field_types : pp_ft })) => {
@@ -14803,7 +14886,7 @@ _pos_place_names :: (fn(v : &Variable, steps : &ArrayList(String), env : &Enviro
     });
   });
   names := ArrayList(String).new();
-  _pos_origin_names_into(&ty, &pname, &path, &sub_names, &sub_resolved, &mut names, &mut seen, u32(0));
+  _pos_origin_names_into(&ty, pname, &path, &sub_names, &sub_resolved, &mut names, &mut seen, u32(0));
   Option(_PosPlaceNames).Some(_PosPlaceNames(names : names, crossed : crossed))
 });
 /// The binding a place expression is rooted at and its path from it: field
