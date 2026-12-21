@@ -285,12 +285,21 @@ one-line method of the same name that forwards to `s.as_str()`: `is_empty`,
 `parse`, `to_owned` and `as_bytes`. So a literal and a `&str` parameter take
 them as a `String` does: `"a,b".split(",")`, `v.trim()`, `"42".parse(i32)`.
 
-A method that builds text still returns an owned `String` (`trim`, `replace`,
-`to_uppercase`), and `split`, `lines` and `split_whitespace` give owned pieces;
-views (`&str` results) come later. The `Pattern` trait matches against a `&str`
-haystack, and `parse(T)` needs `T <: FromStr`, whose `from_str(s : &str)` is
-Rust's. `i64.from_str_radix(s, radix)` and `u64.from_str_radix(s, radix)` parse
-in a radix from 2 to 36.
+The methods that only read return views or lazy iterators of views:
+`trim`, `trim_start`, `trim_end` and the `trim*_matches` family lend a `&str`
+of the string they read; `strip_prefix` and `strip_suffix` return
+`Option(&str)`; `split_once` returns `Option(Tuple(&str, &str))`; and `split`,
+`splitn`, `rsplit` and `split_whitespace` are lazy — each is an iterator whose
+items are `&str` views of the string, so nothing is copied and nothing is
+collected until you ask: a `for` walks the pieces directly, and
+`.map(piece => piece.to_owned()).collect(ArrayList(String))` owns them. The
+methods that build text keep their owned `String` results (`replace`,
+`replacen`, `to_uppercase`, `to_lowercase`, `repeat`). A view or a lazy
+iterator borrows the string: the string stays frozen while it lives and is
+still there afterwards. The `Pattern` trait matches against a `&str` haystack,
+and `parse(T)` needs `T <: FromStr`, whose `from_str(s : &str)` is Rust's.
+`i64.from_str_radix(s, radix)` and `u64.from_str_radix(s, radix)` parse in a
+radix from 2 to 36.
 
 `chars()`, `bytes()`, `char_indices()` and `lines()` borrow the string, as
 Rust's do: the iterator holds a `&str`, so the string stays frozen while it
@@ -299,14 +308,18 @@ lives and is still there afterwards. `s.as_bytes()` lends the bytes as a
 
 ```yo
 { String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
 
-count_words :: (fn(text : &str) -> usize)(text.split_whitespace().len());
+count_words :: (fn(text : &str) -> usize)(text.split_whitespace().count());
 
 main :: (fn() -> unit)({
-  s := String.from("  one two  ");
+  s := String.from("  one , two  ");
   n := count_words(s.as_str()); // 2
+  for(s.split(","), piece => {}); // each piece is a &str view of `s`
+  owned := s.split_whitespace().map(w => w.to_owned()).collect(ArrayList(String));
   first := s.chars().next(); // the string is still `s`'s
-  _ := (n, first, " x ".trim() == "x", "7f".len(), i64.from_str_radix("7f", u32(16)), s.len());
+  t := s.trim(); // a &str view, not a copy
+  _ := (n, owned.len(), t == "one , two", first, "7f".len(), i64.from_str_radix("7f", u32(16)), s.len());
 });
 export(main);
 ```

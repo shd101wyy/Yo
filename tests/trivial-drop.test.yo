@@ -7,11 +7,9 @@
 //! written `impl`, no `!TrivialDrop`, not one of `derive`'s seven traits, and
 //! a failed `where(T <: TrivialDrop)` bound is E0950.
 //
-// `Cell` row: today's `Cell(T)` is `Box`-backed, so a struct whose field is
-// `Cell(Option(&T))` owns heap and FAILS the bound. This file asserts that
-// failure TODAY; the row FLIPS to passing when K1-cell (lanes `cells-u0`/`k1`,
-// K1 step 3) makes `Cell(T)` an inline `UnsafeCell(T)` newtype — K1 flips this
-// row. Note `Cell` now sits on `UnsafeCell` (develop's std), still `Box`-backed.
+// `Cell` row: `Cell(T)` is an inline newtype over `UnsafeCell(T)` (K1), so a
+// struct whose field is `Cell(Option(&T))` owns nothing and PASSES the bound
+// (it failed while `Cell(T)` was `Box`-backed).
 pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
 { ArrayList } :: import("std/collections/array-list");
@@ -108,16 +106,15 @@ test("closure types are TrivialDrop only when their captures are trivial", {
   };
 });
 
-// TODAY it fails: `Cell(Option(&T))` is `Box`-backed. Flips at K1-cell
-// (`cells-u0`, K1 step 3), when `Cell(T)` is an inline `UnsafeCell(T)` newtype.
-test("Cell(Option(&T)) fails the bound today and flips at K1-cell", {
+// `Cell(T)` stores its value inline (K1 step 3): nothing to release.
+test("Cell(Option(&T)) and a struct holding it pass the bound", {
   comptime_assert(
-    !Type.impls(Cell(Option(&(i32, static))), TrivialDrop),
-    "a Box-backed Cell owns heap today; flips when Cell is inline (K1-cell)"
+    Type.impls(Cell(Option(&(i32, static))), TrivialDrop),
+    "an inline Cell owns nothing"
   );
   comptime_assert(
-    !Type.impls(_TdCellNode(static), TrivialDrop),
-    "a struct holding that Cell owns heap today; flips at K1-cell"
+    Type.impls(_TdCellNode(static), TrivialDrop),
+    "a struct holding an inline Cell owns nothing"
   );
 });
 

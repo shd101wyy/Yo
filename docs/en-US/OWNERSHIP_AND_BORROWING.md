@@ -791,8 +791,8 @@ export(main);
 Some positions accept no reference, and a value that holds one there is
 rejected:
 
-- an element of a collection or the payload of a cell: `ArrayList(&T)`,
-  `RefCell(&T)`, `UnsafeCell(&T)` and an `Rc`/`Arc` payload are E0909;
+- an element of a collection or the payload of a counted handle:
+  `ArrayList(&T)` and an `Rc`/`Arc` payload are E0909;
 - the payload of a `Dyn(Trait)`, which is `Dyn(Trait, ∅)`: `dyn(Box.new(v))`
   with `v` holding a reference is E0909 (lend it instead, `dyn(&v)`);
 - a module-level binding and an `extern` signature (E0909);
@@ -806,11 +806,33 @@ a local is E0912), and `b.*` is a field step, so `&mut Box(&(T, o))` fixes `o`
 as `&mut &(T, o)` does (E0923). A box over a generator that borrows is how a
 recursive generator walks its recursion ([GENERATORS.md](./GENERATORS.md)).
 
+A cell is not such a position: an origin under an `UnsafeCell` (in `Cell`,
+`RefCell`, a lock, or a type of your own) is invariant, as one under a `&mut`
+pointee is. A `&` lend of the cell fixes the origin its type spells, so a
+store from outside it is E0923; an elided origin (`Cell(Option(&i32))`) makes
+the cell's owner hold every place a store joins, so a use after one of them
+died is E0911; a returned cell must spell the origin it holds (E0923); a
+`&mut` in a cell's payload is E0909:
+
+```yo ignore
+{ Cell } :: import("std/sync/cell");
+_put :: (fn(generic(r : Origin), c : &Cell(Option(&(i32, r))), v : &(i32, r)) -> unit)(c.set(.Some(v)));
+main :: (fn() -> unit)({
+  x := Box.new(i32(1));
+  c := Cell(Option(&(i32, x))).new(.Some(&x.*));
+  {
+    y := Box.new(i32(2));
+    _put(&c, &y.*); // E0923: `r` is fixed to `x` by `&c`, and `&y.*` is outside it
+  };
+  _ := c.get();
+});
+```
+
 A raw pointer (`*T`, `?*T`) is not a reference: its value carries no origin
 and borrows nothing, so a struct holding one is not a holder and may live in
 an `Rc`. The origin of a nominal is the origins of its type arguments —
-`ArrayList(&T)`, `RefCell(&T)` and `UnsafeCell(&T)` stay E0909 above, and
-`Box(&T)` carries `T`'s origins — never a walk through a raw pointee ([MEMORY_SAFETY.md](./MEMORY_SAFETY.md#unsafe-the-per-op-audit-marker)).
+`ArrayList(&T)` stays E0909 above, and `Box(&T)` carries `T`'s origins —
+never a walk through a raw pointee ([MEMORY_SAFETY.md](./MEMORY_SAFETY.md#unsafe-the-per-op-audit-marker)).
 
 ## Element access and iteration
 

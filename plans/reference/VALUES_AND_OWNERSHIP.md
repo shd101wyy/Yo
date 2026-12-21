@@ -120,10 +120,17 @@ There are three kinds of type:
   | Yo | Meaning | C |
   | --- | --- | --- |
   | `x : T` | by value: a copy for a `Copy` type, a move otherwise | `T x` |
-  | `x : &T` | shared borrow | `const T* x` |
+  | `x : &T` | shared borrow | `T x` (a copy of the caller's value); `const T* x` for the exceptions below |
   | `x : &mut T` | exclusive borrow | `T* x` |
   | an `extern` C parameter | exactly the declared C type | as declared |
 
+  A `&T` is passed by copy unless an address must reach the caller's storage. It is passed as the caller's address
+  when `T` holds an `UnsafeCell` in its own storage (inline, not behind a `Box`; decision
+  `REFERENCES_AND_ORIGINS.unsafe-cell`), when the pointee is unsized (`&[T]`, `&str`, a `Box` of an unsized payload),
+  when the function's result may point into its parameters (a projection), when another parameter may store a
+  reference, and when the slot spells `static`; a `&Dyn(Trait)` takes its fat pair by value
+  (`fn_param_is_ptr_borrow`, `src/types/utils.yo`). A generic `x : &T` is decided at the type `T` binds. The checker's
+  rules read the Yo slot alone, never this choice.
   Receivers are written the same way: `self : &Self`, `self : &mut Self`, and a plain `self` that consumes. There is
   no separate consuming mode: `x : T` is it, and the deleted `sink(x) : T` is E0009
   (`VALUES_AND_OWNERSHIP.30-sink-deleted`; `yo fix <path> --sink` rewrites it).

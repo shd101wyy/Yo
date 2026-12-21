@@ -261,11 +261,11 @@ A raw-pointer value (`*T`, `?*T`) carries no origin: it is the unsafe
 boundary, not a loan. Binding, passing, storing or returning one freezes
 nothing, and a struct that holds one is not a holder — an `Rc` around it
 is fine. What a nominal still carries is the origins of its **type
-arguments**: `ArrayList(&T)`, `HashMap(K, &T)`, `RefCell(&T)` and
-`UnsafeCell(&T)` are rejected (E0909) because the origin sits in the type
-argument, not in a pointee, and `Box(&T)` — whose `_cell : *T` is a raw
-pointer too — carries `T`'s origins through its type argument, as a field
-would. Dereferencing a raw pointer is unsafe code's
+arguments**: `ArrayList(&T)` and `HashMap(K, &T)` are rejected (E0909)
+because the origin sits in the type argument, not in a pointee; `Box(&T)` —
+whose `_cell : *T` is a raw pointer too — carries `T`'s origins through its
+type argument, as a field would, and an origin under an `UnsafeCell` is
+invariant (below). Dereferencing a raw pointer is unsafe code's
 promise, never the checker's.
 
 ### Destroying a value in place: `drop_in_place`
@@ -314,7 +314,7 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-The compiler knows interior mutability by this type alone, wherever it stands: in a field, a variant payload, an array element or a `Box`. A `&T` of a type that holds an `UnsafeCell` in its own storage is passed as the caller's address, so `get` reaches the caller's cell. An `UnsafeCell` is not `Sync`, so a type holding one is shared across threads only by declaring `impl(T, Sync())` for its own synchronization. Its payload may not hold a reference (E0909). `Mutex(T)`, `RwLock(T)` and `OnceLock(T)` (`std/sync`) keep their payload in an `UnsafeCell` too, so a `Send`-claimed type holding a reference is walled through it.
+The compiler knows interior mutability by this type alone, wherever it stands: in a field, a variant payload, an array element or a `Box`. A `&T` of a type that holds an `UnsafeCell` in its own storage is passed as the caller's address, so `get` reaches the caller's cell. An `UnsafeCell` is not `Sync`, so a type holding one is shared across threads only by declaring `impl(T, Sync())` for its own synchronization. A reference in its payload is checked, not walled: the origin it carries is invariant, as one under a `&mut` pointee is. A `&` lend of a value holding the cell fixes the origin its type spells, so storing a reference from outside that origin is E0923, and when the origin is elided (`Cell(Option(&i32))`) the places a store joins are held by the cell's owner, so a use after one of them died is E0911. A returned cell must spell the origin it holds (E0923), a `&mut` in a cell's payload is rejected (E0909), and the positions that take no origin (a module-level binding, a thread, `extern`) still reject it (E0909). `Cell(T)` (`std/sync/cell`) is a newtype over an inline `UnsafeCell(T)`, and `Mutex(T)`, `RwLock(T)` and `OnceLock(T)` (`std/sync`) keep their payload in an `UnsafeCell` too, so a reference in any of them is invariant in the same way.
 
 ## `// SAFETY:` Comments
 

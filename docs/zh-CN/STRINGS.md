@@ -253,10 +253,16 @@ export(main);
 `as_bytes`。因此字面量和 `&str` 参数与 `String` 一样可以调用它们：`"a,b".split(",")`、`v.trim()`、
 `"42".parse(i32)`。
 
-构造文本的方法仍然返回拥有所有权的 `String`（`trim`、`replace`、`to_uppercase`），`split`、`lines` 与
-`split_whitespace` 给出拥有所有权的片段；视图（`&str` 结果）以后再引入。`Pattern` trait 在 `&str`
-被搜索串上匹配，`parse(T)` 要求 `T <: FromStr`，其 `from_str(s : &str)` 与 Rust 相同。
-`i64.from_str_radix(s, radix)` 与 `u64.from_str_radix(s, radix)` 按 2 到 36 的进制解析。
+只读取文本的方法返回视图或视图的惰性迭代器：`trim`、`trim_start`、`trim_end` 与 `trim*_matches`
+家族借出所读字符串的一个 `&str`；`strip_prefix` 与 `strip_suffix` 返回 `Option(&str)`；
+`split_once` 返回 `Option(Tuple(&str, &str))`；`split`、`splitn`、`rsplit` 与 `split_whitespace`
+是惰性的——每一个都是迭代器，其元素是字符串的 `&str` 视图，因此什么也不复制、什么也不收集，
+直到你提出要求：`for` 直接遍历片段，`.map(piece => piece.to_owned()).collect(ArrayList(String))`
+把它们变成拥有所有权的。构造文本的方法保留拥有所有权的 `String` 结果（`replace`、`replacen`、
+`to_uppercase`、`to_lowercase`、`repeat`）。视图或惰性迭代器借用字符串：它存活期间字符串被冻结，
+之后字符串仍然存在。`Pattern` trait 在 `&str` 被搜索串上匹配，`parse(T)` 要求 `T <: FromStr`，
+其 `from_str(s : &str)` 与 Rust 相同。`i64.from_str_radix(s, radix)` 与
+`u64.from_str_radix(s, radix)` 按 2 到 36 的进制解析。
 
 `chars()`、`bytes()`、`char_indices()` 与 `lines()` 借用字符串，与 Rust 一致：迭代器持有一个 `&str`，
 因此迭代器存活期间字符串被冻结，之后字符串仍然存在。`s.as_bytes()` 以 `&[u8]` 借出字节，
@@ -264,14 +270,18 @@ export(main);
 
 ```yo
 { String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
 
-count_words :: (fn(text : &str) -> usize)(text.split_whitespace().len());
+count_words :: (fn(text : &str) -> usize)(text.split_whitespace().count());
 
 main :: (fn() -> unit)({
-  s := String.from("  one two  ");
+  s := String.from("  one , two  ");
   n := count_words(s.as_str()); // 2
+  for(s.split(","), piece => {}); // 每个片段都是 `s` 的一个 &str 视图
+  owned := s.split_whitespace().map(w => w.to_owned()).collect(ArrayList(String));
   first := s.chars().next(); // 字符串仍归 `s` 所有
-  _ := (n, first, " x ".trim() == "x", "7f".len(), i64.from_str_radix("7f", u32(16)), s.len());
+  t := s.trim(); // 一个 &str 视图，不是副本
+  _ := (n, owned.len(), t == "one , two", first, "7f".len(), i64.from_str_radix("7f", u32(16)), s.len());
 });
 export(main);
 ```

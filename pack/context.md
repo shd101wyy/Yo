@@ -347,12 +347,11 @@ export(main);
   parameter takes `s : &str`; a function, field or element that keeps a
   literal is typed `&(str, static)` (a bare `str` there is E0619). A
   backtick literal is an owned `String` with `${expr}` interpolation (`Display`);
-  `${x:>8}`, `${f:.2}` take a Rust format spec (E0931), and
-  `${x:?}` writes `Debug`.
-  `String` is a value (`mut(s)` to `push_str`, `.clone()` to copy); indices
-  are bytes. `s.as_str()`, `&s.*`, `&s(a .. b)` lend it as a `&str` (not
-  `&(str, static)`, E0923); the owned copy is `s.substring(a, b)`. Reads
-  (`split`, `trim`, `parse`) are `str`'s.
+  `${x:>8}`, `${f:.2}`: Rust format specs (E0931); `${x:?}`: `Debug`.
+  `String` is a value (`mut(s)` to mutate, `.clone()` to copy); indices
+  are bytes. `as_str()`, `&s.*`, `&s(a..b)` lend a `&str` (never
+  `&(str, static)`, E0923). Readers lend: `trim*`/`strip_*`/`split_once`
+  views; `split*`/`rsplit`/`split_whitespace` lazy view iterators.
 - `Option(T)` (`.Some(v)` / `.None`) is absence; `Result(T, E)` is a
   recoverable failure with an error enum, never `Result(_, String)`; an error
   type implements `Display` and `Error` (+`Clone` boxes into `AnyError`,
@@ -507,7 +506,7 @@ export(main);
 
 Only a file declaring `pragma(Pragma.AllowUnsafe);` may hold raw pointers
 (`addr_of(x)` gives `*(T)`; `&x` never does), dereference them or call C.
-- `&` writes only via `UnsafeCell(T)` (`c.get()` is `*T`); a raw pointer no origin, a nominal its type args' (`UnsafeCell(&T)`, `ArrayList(&T)` E0909; `Box(&T)` ok).
+- `&` writes only via `UnsafeCell(T)` (`c.get()` is `*T`), its origins invariant; a raw pointer no origin, a nominal its type args' (`ArrayList(&T)` E0909; `Box(&T)` ok).
 Wrap each such operation in `unsafe(...)` (required for C calls) with a
 `// SAFETY:` comment: `unsafe(p.* = (p.* + i32(1)))`. Examples:
 `yo context --doc FFI`.
