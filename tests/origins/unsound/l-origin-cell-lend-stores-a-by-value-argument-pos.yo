@@ -1,0 +1,35 @@
+// expect: accept
+// Positive control: `h` is read before `s` is written, so the stored reference is dead by then.
+pragma(Pragma.AllowUnsafe);
+{ GlobalAllocator } :: import("std/allocator");
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+_Slot :: struct(base : *u8, top : usize);
+Store :: struct(_s : UnsafeCell(_Slot));
+impl(
+  Store,
+  new : (fn() -> Self)(Store(_s : UnsafeCell.new(_Slot(base : (*u8)(GlobalAllocator.malloc(usize(4096)).unwrap()), top : usize(0))))),
+  put : (fn(generic(T : Type), self : &Self, v : T) -> &mut(T, self))({
+    s := self._s.get();
+    top := unsafe(s.*.top);
+    unsafe(s.*.top = (top + (((size_of(T) + usize(15)) / usize(16)) * usize(16))));
+    p := (*T)((*void)(unsafe(unsafe(s.*.base).add(top))));
+    unsafe(__yo_ptr_write(p, v));
+    &mut p.*
+  })
+);
+impl(Store, Drop(drop : (fn(self : &mut Self) -> unit)(GlobalAllocator.free(.Some((*void)(unsafe(self._s.get().*.base)))))));
+H :: struct(r : &str);
+main :: (fn() -> unit)({
+  store := Store.new();
+  mut(s) := String.from("hello");
+  h := store.put(H(r : s.as_str()));
+  println(`OUT: ${h.r}`);
+  mut(i) := i32(0);
+  while(i < i32(40), {
+    s.push_str("0123456789abcdef");
+    i = (i + i32(1));
+  });
+  println(`OUT: ${s.len()}`);
+});
+export(main);
