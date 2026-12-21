@@ -23,15 +23,11 @@
 //!   one cannot be returned past the frame that owns the arena. Allocation
 //!   takes `&self`, so handles coexist. A reference that a value carries in
 //!   (`alloc(H(r : s.as_str()))`) is held by the result, so `s` stays frozen
-//!   while it lives. There is no `allocator()`: an `Allocator` value placed
+//!   while it lives, and so does a reference copied out of an arena value
+//!   through a handle (`o := b.next`, a `cell.get()`), after the handle's
+//!   last use. There is no `allocator()`: an `Allocator` value placed
 //!   here would be a counted owner block, which `ArenaAllocator`
 //!   (`std/heap/arena`) is for.
-//! - **Not checked yet: a reference read out through a handle.** A reference
-//!   copied out of an arena value through a handle (`o := b.next`, a
-//!   `cell.get()`) is not held once the handle's last use has passed, so one
-//!   kept across `reset` is read after free. Do not keep such a copy across
-//!   `reset`
-//!   (`issues/2026-12-21-a-reference-read-out-through-a-reference-handle-does-not-keep-its-origin-borrowed.md`).
 //! - **No destructors, no headers.** `alloc` requires `T <: TrivialDrop`: a
 //!   value that owns nothing a reset must release (no `Drop` impl, no `Box`,
 //!   `Rc`, `String` or `ArrayList` inside). Nothing is counted, so values may
@@ -274,11 +270,9 @@ impl(
   /// Run the recorded destructors and rewind to an empty arena that keeps
   /// one chunk as large as all of them together, so the next round of the
   /// same size asks the backing allocator for nothing. Every value allocated
-  /// before is gone: a `reset` while a result of `alloc` is live is E0911.
-  /// Not yet checked: a reference copied out of an arena value through a
-  /// handle (`o := b.next`) is not held after the handle's last use, so one
-  /// kept across `reset` is read after free
-  /// (`issues/2026-12-21-a-reference-read-out-through-a-reference-handle-does-not-keep-its-origin-borrowed.md`).
+  /// before is gone: a `reset` while a result of `alloc` is live is E0911,
+  /// and so is one while a reference copied out of an arena value through a
+  /// handle (`o := b.next`) is live.
   reset : (
     fn(
       self : &mut Self,

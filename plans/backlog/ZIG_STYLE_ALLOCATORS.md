@@ -697,14 +697,13 @@ until `SEED_VERSION` carries K1): E0911 at `reset`, at `drop(arena)`, at a move 
 arena's scope end with a holder live; at return the code is the return rule's
 E0912, not E0911 (the A4 row's wording), since a reference into a returning
 frame's local is what E0912 names; and the rules U, P and D rows of the
-L-origin ruling's §4 over `Arena`. One acceptance row is parked under G1
-(`FABLE-PREEXISTING-S1-CUT-RULING-2026-12-21` §3): `reset` while a reference
-copied out of an arena value through a handle (`o := b.next`) is live is
-accepted and reads after free;
-`issues/repros/2026-12-21-arena-reset-live-read-out.yo` expects E0911, and
-the hole is
-`issues/2026-12-21-a-reference-read-out-through-a-reference-handle-does-not-keep-its-origin-borrowed.md`
-(H1). A cycle among arena values: the typed cycle (a `Cell(Option(&(N(p),
+L-origin ruling's §4 over `Arena`. `reset` while a reference copied out of
+an arena value through a handle (`o := b.next`) is live is E0911 since H1's
+fix
+(`issues/fixed/2026-12-21-a-reference-read-out-through-a-reference-handle-does-not-keep-its-origin-borrowed.md`;
+the row is `tests/origins/unsound/h1-arena-reset-live-read-out.yo` and
+`tests/arena-origin.test.yo`); it was parked under G1
+(`FABLE-PREEXISTING-S1-CUT-RULING-2026-12-21` §3) until then. A cycle among arena values: the typed cycle (a `Cell(Option(&(N(p),
 p)))` back link, closed with `set`) is accepted since K1 made `Cell(T)` an
 inline `UnsafeCell(T)`, and `tests/arena-origin.test.yo` walks it and checks
 the `FixedBufferAllocator` backing gets every chunk back at the drop; chunks
@@ -794,7 +793,7 @@ the copy into the arena is not separated out here.
 | A1 | `AllocOps`, `Allocator.from` and `Allocator.from_raw` in `std/allocator.yo` first (§8, added 2026-12-02; **built 2026-12-04**, with the tests and manuals moved and the grep gate). Then `std/heap/`, one module per allocator, no re-exporting `index.yo` (VERDICTS-79 Q3), each allocator an `AllocOps` impl, in four PRs: (1) `registry.yo` + `fixed-buffer.yo` (`FixedBufferAllocator`), rows 1–14, docs, the pack (**built 2026-12-05**); (2) `stack-fallback.yo`, `failing.yo`, `logging.yo` (a slot each) (**built 2026-12-06**); (3) `system.yo` (`CAllocator`) with the `--allocator fixed` cli-case (**built 2026-12-06**); (4) `std/sys/pages.yo` + `page.yo` (`PageAllocator`), meant to be the only PR that touches codegen's runtime (**built 2026-12-06** through libc headers: no runtime change). A registry kind's ticket rides `from_raw` over a fieldless kind type; a stateless kind uses `from` (§8.6). No thread-safe variant and no `ThreadSafeAllocator` (§3.8) | A0 for page alignment | each allocator's unit tests; every existing counting-allocator test, moved to the doors; a cli-case under `--allocator fixed` using `CAllocator`; §8's gates: a local at `from` is E0923, a chunked build gives one table per implementor (TR3), no `AllocatorVTable(` literal outside `std/allocator.yo` and the one test of the raw literal. *Run 2026-12-06 on `heap/a1-catalog`, Linux x86_64 with the stage 1; the other OS legs are CI's. Row 13's test and cli-case landed with E-5a (an early `return`, since `unwind` is deleted)* |
 | A2 | `DebugAllocator`, `--allocator debug`, `yo test --allocator debug` (Z11) | Z4 for sites, optional | the leak gates in the tree switch to it; a double-free and a size-mismatch abort test |
 | A3 | `ArenaAllocator` over a backing allocator with the three reset modes; `TlsfAllocator` over a region. TLSF is written once here, in `std/heap/tlsf.yo`, constant-emittable and lazily initialized; c0b-2 adds its `GlobalAlloc` impl (VERDICTS-113). **Built 2026-12-12** (v0.2.88) | A1 | reset-while-live panics; `Arc` dropped on another thread into an arena chunk; TLSF's stress harness over a page block |
-| A4 | the real arena (§4): `std/heap/bump.yo`, `alloc` with `TrivialDrop`, `alloc_list`, `alloc_dropping`. **std half built 2026-12-21** (v0.2.91, branch `v0291/arena-std`; §4.3's note; the benchmark in §4.5). Open acceptance row: E0911 at `reset` while a reference read out through a handle is live, parked as `issues/repros/2026-12-21-arena-reset-live-read-out.yo` on H1 (`issues/2026-12-21-a-reference-read-out-through-a-reference-handle-does-not-keep-its-origin-borrowed.md`) | REFERENCES_AND_ORIGINS N2 | a dangling arena handle is E0911 at `reset`, at drop and at return; a cycle among arena values frees with the chunks; a tokenizer benchmark against A3's `ArenaAllocator` and the global heap, numbers recorded here |
+| A4 | the real arena (§4): `std/heap/bump.yo`, `alloc` with `TrivialDrop`, `alloc_list`, `alloc_dropping`. **std half built 2026-12-21** (v0.2.91, branch `v0291/arena-std`; §4.3's note; the benchmark in §4.5). E0911 at `reset` while a reference read out through a handle is live landed with H1's fix (`tests/origins/unsound/h1-arena-reset-live-read-out.yo`) | REFERENCES_AND_ORIGINS N2 | a dangling arena handle is E0911 at `reset`, at drop and at return; a cycle among arena values frees with the chunks; a tokenizer benchmark against A3's `ArenaAllocator` and the global heap, numbers recorded here |
 | A5 | `SmpAllocator`, go/no-go | A3, CP0's counters | ≥ mimalloc on the compiler's allocation profile, or a freestanding target that needs it; otherwise archived with its numbers |
 | A6 | `MemoryPool(T)` (**built 2026-12-04**, `std/heap/pool.yo`) | A0 | header-free create/destroy; pool exhaustion returns `AllocError` (`std/heap/pool.test.yo`); a pool dropped with a live item panics (cli-case `heap-memory-pool-dropped-with-a-live-item-panics`) |
 
