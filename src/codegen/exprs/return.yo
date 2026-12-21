@@ -136,7 +136,8 @@ _variable_was_consumed_before_cleanup_point :: (fn(consumed_at_token : &Token, c
 ///
 /// `arm_keep_drop`: the drop asked about is the own drop of a branch arm that
 /// keeps `v` (`is_arm_keep_drop`), pending while that arm is generated, so the
-/// cleanup point is inside the arm. A move the branch's join recorded at its
+/// cleanup point is inside the arm. Any other drop of `v` at a point inside
+/// such an arm is the second release: the arm's window counts as a move for it. A move the branch's join recorded at its
 /// end (`variable_consumed_at_branch_end`) is not on that path, though its
 /// token can be at or before the exit's: the join's token is the branch's last
 /// token, inside a `return` in its last arm, and a `try`'s `return` sits past
@@ -147,7 +148,11 @@ _variable_moved_before_cleanup_point :: (fn(v : &Variable, cleanup_expr : &AstEx
   if(!join_move_off_path && match(v.*.*.consumed_at_token(), .Some(ct) => (_variable_was_consumed_before_cleanup_point(&ct, cleanup_expr) && !arg_move_region_holds(v.*.*.id(), cleanup_expr)), .None => false), {
     return(true);
   });
-  variable_moved_at_cleanup_point(v, _get_last_comparable_token_in_expr(cleanup_expr, ast_expr_token(cleanup_expr)))
+  // Inside an arm that keeps `v` while a sibling arm moves it, the arm's own
+  // drop rides the pending list and releases `v` at this point: every other
+  // drop of `v` (its scope's) counts the arm as a move
+  // (issues/fixed/2026-12-21-an-early-return-in-a-match-arm-that-keeps-a-value-a-sibling-arm-moves-drops-it-twice.md).
+  variable_moved_at_cleanup_point(v, _get_last_comparable_token_in_expr(cleanup_expr, ast_expr_token(cleanup_expr)), !arm_keep_drop)
 });
 /// Resolve which in-scope variable a pending drop targets at a cleanup point.
 /// Prefer the id match; on absence decide by declaration position (a target

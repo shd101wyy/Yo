@@ -1,0 +1,24 @@
+// expect: E0911
+// The `Arena` form of k1-cycle-reset-live (G1, FABLE-PREEXISTING-S1-CUT-RULING-2026-12-21 §3): `o` is a
+// reference copied out of an arena value through the handle `b`, and `arena.reset()` after `b`'s last use is
+// accepted, so the read of `o` after it reads a chunk the reset returned (ASan: heap-use-after-free).
+// Expected: E0911 at the reset ("`o` borrows `arena` ... and is still live"). Accepted today:
+// issues/2026-12-21-a-reference-read-out-through-a-reference-handle-does-not-keep-its-origin-borrowed.md
+{ Arena } :: import("std/heap/bump");
+{ println } :: import("std/fmt");
+_Link :: struct(val : i64, next : Option(&Self));
+main :: (fn() -> unit)({
+  mut(arena) := Arena.new(Allocator.global());
+  a := arena.alloc(_Link(val : i64(1), next : .None));
+  b := arena.alloc(_Link(val : i64(2), next : .Some(&a.*)));
+  // Fill past the first chunk, so `reset` returns the one `a` lives in.
+  mut(i) := i32(0);
+  while(i < i32(1000), {
+    _f := arena.alloc(i64(0));
+    i = (i + i32(1));
+  });
+  o := b.next;
+  arena.reset();
+  match(o, .Some(n) => println(&n.val), .None => ());
+});
+export(main);

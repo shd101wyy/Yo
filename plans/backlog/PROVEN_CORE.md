@@ -2,6 +2,8 @@
 
 > **Amended 2026-12-19 (maintainer; [`PROOF_KERNEL.md`](PROOF_KERNEL.md)):** V4's "`yo verify` with the pinned Z3 stays the only proof path a Yo author uses" is reversed. The path becomes a kernel for Lean 4's theory written in Yo, and "contracts read as Lean propositions over Core" (P3) is that plan's K4. V2 (Lean 4 holds the specification) gains a second use: the kernel checks Lean's own export.
 
+> **Amended 2026-12-21 (maintainer; PROOF_KERNEL K-D2, K-D7):** `yo verify`, the verification pragmas and Z3 in the product are gone at PROOF_KERNEL K0. V4, the premise list of §2, §5.1, §5.4, P3, §7's last row and §9 are rewritten for that: a contract is a run-time check until K6, and then `yo check` and `yo build` prove on the kernel path. The architecture of §4 and the rungs P0 to P4 stand. P3 no longer builds an encoder: PROOF_KERNEL K4 owns it.
+
 **Status: DECIDED 2026-11-13 — backlog. Nothing here starts before VALUES_BY_DEFAULT
 closes (v0.2.79).** The maintainer set the goal ("Yo should be fully proven: compiler
 correctness proved end to end") and accepted the four verdicts in §1. This is a
@@ -24,7 +26,7 @@ cited commit). *Judgment* marks an assessment.
 | V1 | Is semantic preservation still a non-goal? | **No. It is a goal, reached by a checked core, never by proving `src/`.** The compiler stays untrusted; a small checker, proved sound in a proof assistant, re-validates what the compiler produced (§4) |
 | V2 | Which proof assistant holds the specification? | **Lean 4.** K stays declined as a foundation ([`../reference/MATCHING_LOGIC_RESEARCH.md`](../reference/MATCHING_LOGIC_RESEARCH.md) §6); the external-oracle role that document parked is taken by the Lean reference evaluator (P1) |
 | V3 | When does it start? | **After VBD.** No rung starts before v0.2.80, and P0 is first |
-| V4 | Does the Dafny-style verifier go away? | **No.** `yo verify` with the pinned Z3 stays the only proof path a Yo author uses. Lean is where the language's meaning and the checker's soundness are stated; no user ever needs it (§5) |
+| V4 | Does the Dafny-style verifier go away? | **The contracts stay; their prover changes (amended 2026-12-21).** A proof about a Yo program is written in Yo, as contracts (PROOF_KERNEL K-D3). Until PROOF_KERNEL K6 a contract is a run-time check and no command proves. From K6 `yo check` and `yo build` prove on the kernel path: the walk states each obligation as a Lean proposition, search passes written in Yo find a term, and a kernel for Lean 4's theory, written in Yo, checks it. Lean is where the language's meaning and the checker's soundness are stated; no user ever needs it installed (§5). *It read: "**No.** `yo verify` with the pinned Z3 stays the only proof path a Yo author uses. Lean is where the language's meaning and the checker's soundness are stated; no user ever needs it (§5)"* |
 
 ## 2. The claim, and what it does not claim
 
@@ -44,19 +46,22 @@ What stays a named premise at the end of the ladder in §6:
   the guards. Lean, GHC and Idris define their surface languages the same way.
 - **The C compiler, the linker, libc and the runtime C templates** (the async state
   machines' I/O runtimes, the parallelism runtime, the allocators).
-- **Z3**, until proof certificates are un-parked ([`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md) §8).
+- **The proof kernel and the walk** ([`PROOF_KERNEL.md`](PROOF_KERNEL.md)). The kernel written in Yo is validated
+  against the Lean Kernel Arena's suite and Mathlib, not proved sound. The walk and the encoder that state each
+  obligation are trusted until P3 checks them against Core. The search passes are not a premise: the kernel
+  checks every term they return. *It read "Z3, until proof certificates are un-parked": Z3 leaves the product
+  at PROOF_KERNEL K0 and the tree at K4.*
 - **Every `unsafe(...)` body and every `assumed()` contract**, one premise each (§5.2).
 
 The re-derived-numbers rule and the phrase-to-rung table of
-[`SELF_VERIFICATION.md`](SELF_VERIFICATION.md) ("The claim ladder") apply unchanged: a
+[`SELF_VERIFICATION.md`](SELF_VERIFICATION.md) ("The honesty rules") apply unchanged: a
 published sentence cites only numbers a gate re-derives, and "fully proven" may appear
 in `README.md` or `docs/` only once P4 is green, with the premise list beside it.
 
 ## 3. Why the contract route cannot reach it
 
-- **The verifier is part of the compiler it would vouch for.** A green
-  `yo verify ./src` over modules that all carry the strict pragma (`--strict` is deleted,
-  [`DEFAULT_ON_VERIFICATION`](DEFAULT_ON_VERIFICATION.md) D13) says the compiler has no runtime errors and meets its
+- **The verifier is part of the compiler it would vouch for.** Every function of `src/` proved
+  ([`SELF_VERIFICATION.md`](SELF_VERIFICATION.md) M4) says the compiler has no runtime errors and meets its
   stated contracts. It cannot say the emitted C means what the source means, because no
   contract states what a Yo program means.
 - **Proving `src/` directly is out of reach.** `src/` is 317k lines. The measured cost
@@ -115,32 +120,32 @@ binary
 
 ## 5. Three questions this plan must answer
 
-### 5.1 Is the Dafny-style verifier abandoned?
+### 5.1 Are contracts abandoned?
 
-No (V4). The two layers have different jobs.
+No (V4). The contracts stay and their prover changes. The two layers have different jobs.
 
-| | `yo verify` (Z3 contracts) | The Lean layer |
+| | Contracts (the kernel path of PROOF_KERNEL) | The Lean specification (this plan) |
 | --- | --- | --- |
-| Who writes for it | every Yo author and agent | whoever works on the language's specification |
-| What it proves | this function has no runtime error and meets its contract | the rules of the language are sound; the checker enforces them; a contract means what the verifier assumes it means |
-| Where it runs | `yo check` / `yo compile` / `yo verify` | one CI job; optionally a release-grade checker binary |
-| Shipped with `yo` | yes (Z3 is fetched on demand) | no |
+| Who writes for it | every Yo author and agent, in Yo | whoever works on the language's specification |
+| What it establishes | until K6: each clause that can run held on every run that reached it. From K6: this function has no runtime error and meets its contract, by a term the kernel checked | the rules of the language are sound; the Core checker enforces them; a contract means what the walk states (P3) |
+| Where it runs | `yo check`, `yo compile`, `yo build` | one CI job; optionally a release-grade checker binary |
+| Shipped with `yo` | yes: the walk, the search and the kernel are in `yo`, with a checked slice of Lean core's export; no solver and no Lean | no |
 
 *Judgment:* the evidence that put the verifier on the auto-active path still holds
 ([`THEOREM_PROVING_DIRECTION.md`](../archive/THEOREM_PROVING_DIRECTION.md) §3: the same
-specifications close at 82.2% in Dafny and 26.8% in Lean for model authors). What
-changes for the verifier is P3: its meaning gets an independent definition to be
-checked against, which it has never had.
+specifications close at 82.2% in Dafny and 26.8% in Lean for model authors), and K-D3 keeps
+it: an author writes contracts and never Lean. What changes for the verifier is P3: its
+meaning gets an independent definition to be checked against, which it has never had.
 
 ### 5.2 `unsafe` code and concurrency cannot be translated. How can Yo verify itself?
 
 Two different claims are involved, and neither needs the compiler translated to Lean.
 
-- **"Yo verifies Yo"** is the [`SELF_VERIFICATION.md`](SELF_VERIFICATION.md) ladder. It
-  runs `yo verify` over `src/` with Z3. `unsafe(...)` bodies sit behind `assumed()`
-  contracts, and M4's sentence already says so: green "except the N functions at the
-  FFI boundary, listed here". `Io`-taking functions are outside it by design. That
-  ladder is unchanged.
+- **"Yo verifies Yo"** is the [`SELF_VERIFICATION.md`](SELF_VERIFICATION.md) ladder: every
+  function of `src/` proved by Yo's own prover. It is suspended until PROOF_KERNEL K6 puts
+  a prover in the builds. An `unsafe(...)` function is not proved; its contract is asserted
+  at run time, and M4's sentence says so: proved "except the N unsafe functions listed
+  here". `Io`-taking functions are outside it by design.
 - **"The compiler is correct end to end"** is this plan, and here the compiler is
   *untrusted*. Its `unsafe` sites, its `RefCell`s and its thread pool are not proof
   subjects. What is proved is the Core checker and the rules it enforces, and what is
@@ -177,68 +182,44 @@ shipped in a release bundle, and not needed to build, install or use the compile
   the compiler stays self-hosted and needs nothing extra. The reference copy is the Lean
   definition the proof is about; Lean compiles it to a standalone native executable that
   needs no Lean installation. *Judgment:* if a release-grade mode is ever wanted, that
-  executable is fetched on demand the way the pinned Z3 is, and the rules already
+  executable is fetched on demand, and the rules already
   recorded for certificate checkers apply to it
   ([`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md) §8: a separately versioned
   binary, exact-match pinning, fail closed).
 
 ### 5.4 What does a Yo user do to verify their own program?
 
-They use `yo verify`, and nothing else. This works today and this plan does not change
-it. No rung adds a step, a file or an install for a Yo author.
+They write contracts and run `yo check` or `yo build`. There is no other command, no
+pragma and no flag, and no rung of this plan adds a step, a file or an install.
 
 1. **Write the specification in the source:** `requires(...)` and `ensures(...)` on
-   functions, `invariant(...)` on loops, ghost lemmas for inductive facts.
-2. **Opt the module in** with `pragma(Pragma.Verify);` (or
-   `pragma(Pragma.VerifyOrAssert);`, which keeps a runtime check for what the solver
-   cannot decide within its budget).
-3. **Run `yo verify <path>`.** `yo check` and `yo compile` run the same proofs for a
-   module that carries the pragma. The pinned Z3 is downloaded on first use.
+   functions, `invariant(...)` in a loop's head, a `lemma` for an inductive fact.
+2. **Until PROOF_KERNEL K6, build and run.** Every clause that can run is asserted in the
+   program, in every build: a violated one stops it with the clause's place. `yo check`
+   counts the clauses nothing checks (a quantifier, a `logic` call, a `lemma`, a `law`) as
+   `unchecked`. Nothing is proved in this window, and the manual says so.
+3. **From K6, the same two commands prove.** Each function of the package is proved, or
+   keeps its run-time check. A failure is a counter-example where a search pass finds one,
+   and otherwise the open goal with its facts. Bounds, division and shift obligations need
+   no annotation. A caller is proved against its callee's contract, never its body.
 
-Measured 2026-11-13 with `yo 0.2.77`:
-
-```yo
-pragma(Pragma.Verify);
-{ ArrayList } :: import("std/collections/array_list");
-
-get_unchecked :: (fn(xs : &ArrayList(i32), i : usize) -> (r : i32))(xs(i));
-
-get :: (fn(xs : &ArrayList(i32), i : usize, requires(i < xs.len())) -> (r : i32))(xs(i));
-
-first :: (fn(xs : &ArrayList(i32), requires(!xs.is_empty())) -> (r : i32))(get(xs, usize(0)));
-```
-
-```text
-  refuted  fn@user_demo.yo:3 [verify]
-    fn@user_demo.yo:3/index-in-bounds@4:69: REFUTED  counter-example: i = #xffffffffffffffff, xs = (List_bv32_mk …)
-  ok       fn@user_demo.yo:5 [verify] — 1 obligation(s) proved
-  ok       fn@user_demo.yo:7 [verify] — 1 obligation(s) proved
-```
-
-- **Safety obligations need no annotation.** Bounds, division by zero and shift widths
-  are generated automatically: `get_unchecked` carries no contract and is still caught.
-- **A failure is a counter-example**, which the author or their agent acts on.
-- **Callers are checked against callees:** `first` is proved because its precondition
-  implies `get`'s.
-- **`--strict` is the gate that means what it says:** it also fails on `assumed`,
-  `unproven` and `outside-subset`.
-
-What the author meets today, and which plan owns it:
+What the author meets, and which plan owns it:
 
 | Limit | Owner |
 | --- | --- |
-| Closures, `RefCell`, `Io` and async are `outside-subset` | [`SELF_VERIFICATION.md`](SELF_VERIFICATION.md) levers L1–L6 |
-| Most std bodies are `assumed()`, so a proof that calls std rests on those contracts | [`POST_VBD_PLAN.md`](POST_VBD_PLAN.md) phase 4, item 1 |
-| Nonlinear arithmetic and un-lemma'd inductive facts come back `unknown` | [`THEOREM_PROVING_DIRECTION.md`](../archive/THEOREM_PROVING_DIRECTION.md) §4 |
+| Closures, `RefCell`, `Io` and async are outside what the walk enters | [`SELF_VERIFICATION.md`](SELF_VERIFICATION.md), "The levers, by name"; [`PROVED_BY_DEFAULT.md`](PROVED_BY_DEFAULT.md)'s stages |
+| Most std bodies are unsafe or `assumed()`, so a proof that calls std rests on those contracts | [`PROVED_BY_DEFAULT.md`](PROVED_BY_DEFAULT.md), the std sweep |
+| A goal the search cannot close: nonlinear arithmetic, an inductive fact with no lemma | [`PROOF_KERNEL.md`](PROOF_KERNEL.md) K5; the author splits it with a `lemma` call, `assert_by` or `calc` |
 
-What this plan gives that author is indirect: a green `yo verify` then rests on rules
-proved sound, and on a definition of "contract" that something other than the verifier
-states (P3). The only way Lean could ever reach an author is the parked hatch for an
-obligation Z3 cannot close, which is optional, unbuilt and behind its own trigger
-(`issues/questions/2026-11-04-should-yo-check-externally-proved-lean-theorems-for-obligations-z3-cannot-close.md`).
+What this plan gives that author is indirect: a proved function then rests on rules proved
+sound, and on a definition of "contract" that something other than the walk states (P3).
+Lean reaches an author in one place only, and by choice: a Yo `lemma` may cite a theorem
+written in Lean, which Yo's kernel checks from Lean's export (PROOF_KERNEL §8, question 3).
 
-Whether verification should be *on by default* is a separate decision, taken the same
-day: [`DEFAULT_ON_VERIFICATION.md`](DEFAULT_ON_VERIFICATION.md).
+The example this section carried (a `Pragma.Verify` module run through `yo verify`,
+measured 2026-11-13 with `yo 0.2.77` and Z3) is in this file's history before 2026-12-21.
+Verification by default is [`DEFAULT_ON_VERIFICATION.md`](DEFAULT_ON_VERIFICATION.md) and
+[`PROVED_BY_DEFAULT.md`](PROVED_BY_DEFAULT.md).
 
 ## 6. The ladder
 
@@ -250,7 +231,7 @@ exit gate. All rungs are after VBD.
 | **P0** | The ownership and origin rules as Lean judgments on a small calculus, a reference checker, and a reference evaluator that is stuck on a use of freed or dead memory | "Yo's borrow rules have an executable specification, and the compiler agrees with it on N generated programs." | none |
 | **P1** | `--emit-core` for the verifier's subset; the Lean evaluator run against the compiled binary in CI | "For the programs in the Core fragment, the compiled binary and the reference evaluator agree on every observed result." | a Core printer beside codegen |
 | **P2** | The Core checker (in Yo, in the compiler) and the soundness proof of its Lean definition | "Every accepted program in the fragment has a Core form validated by a checker proved memory-safe." | the checker pass |
-| **P3** | A contract's meaning as a Lean proposition over Core; a functional export of Core functions to Lean | "`yo verify`'s verdicts are cross-checked against an independent definition of what a contract means." | an exporter |
+| **P3** | The Core-level statement of a contract, by a functional export of Core functions to Lean, and PROOF_KERNEL K4's propositions checked against it. K4 owns the encoder; this rung builds none | "The propositions Yo proves are cross-checked against an independent definition of what a contract means." | an exporter |
 | **P4** | Validation of the emitted C against Core, per compilation | the sentence of §2 | a validator |
 
 ### P0 — the borrow rules, specified (first rung, v0.2.80 or later)
@@ -295,20 +276,31 @@ exit gate. All rungs are after VBD.
 - **Exit:** the proof is checked by the Lean kernel with no `sorry`, no `native_decide`
   and only the three standard axioms; the in-compiler checker and the reference checker
   agree on the corpus and on the generator's output.
+- **Checked twice, once by Yo's own kernel.** `spec/` is a Lean project, so its proofs
+  have an export like any other Lean code. Once PROOF_KERNEL K2 and K3 hold, the
+  specification's CI job also runs `yo kernel check` on that export, with the three axioms
+  as its allow-list. The soundness proof of Yo's checker is then checked by Lean's kernel
+  and by the kernel written in Yo. It is K-D4's rule applied to Yo's own specification:
+  Lean elaborates and is not trusted for it. This adds a consumer for the kernel and no
+  premise, and it does not make the statement right: a person still reads what was proved.
 
-### P3 — what a contract means
+### P3 — what a contract means (after PROOF_KERNEL K4)
 
-- A Core function with `requires`/`ensures` is exported as a Lean function plus a Lean
-  theorem statement. After VBD the translation is direct, because values are the default
-  and references are scoped: only a returned `&mut` projection needs the backward-function
-  treatment (`THEOREM_PROVING_DIRECTION.md` R3).
-- First use: cross-check `vc.yo`. For a sample corpus, a function the verifier reports
-  `ok` must have a provable Lean statement, and a refuted one must have a replayable
-  counter-example. This is the "diverse oracle" role
-  (`THEOREM_PROVING_DIRECTION.md` R4), not a user proof path.
-- The obligation hatch (a committed Lean proof for an obligation Z3 cannot close) keeps
-  its own trigger and its own question document; this rung builds the exporter it would
-  need and nothing else.
+- **One owner for the encoder: PROOF_KERNEL K4.** The Lean proposition an obligation
+  becomes, and the export format it is written in, are K4's. This rung builds no second
+  encoder. It owns what K4 leaves trusted: that the proposition is the right one for the
+  program ("the walk and K4's encoder stay trusted", PROOF_KERNEL §4).
+- A Core function with `requires`/`ensures` is exported as a Lean function over Core's
+  semantics, with the theorem statement its contract means there. After VBD the
+  translation is direct, because values are the default and references are scoped: only a
+  returned `&mut` projection needs the backward-function treatment
+  (`THEOREM_PROVING_DIRECTION.md` R3).
+- The check, on a sample corpus: a function the kernel path reports proved must have a
+  provable Core-level statement, and a refused negative fixture a counter-example the
+  reference evaluator replays. A disagreement is a fault in the walk or in K4's encoder.
+  Nothing else checks those two once Z3 has left the tree (PROOF_KERNEL §5).
+- Citing a Lean theorem from a Yo `lemma` is PROOF_KERNEL §8 question 3. This rung builds
+  nothing for it.
 
 ### P4 — Core to C
 
@@ -326,7 +318,7 @@ exit gate. All rungs are after VBD.
 | The language specification | `spec/` at the repository root: a Lean project importing nothing from the compiler. `spec/YoSpec/Spec/` holds the readable definitions and examples; `spec/YoSpec/Proofs/` holds the proofs, which nobody needs to read to learn a rule | yes |
 | Proofs about the compiler | with the specification, and they are about Core and the checker, never about `src/*.yo` | yes |
 | Lean generated from Yo (P3) | build output under `yo-out/` | never |
-| Hand-written Lean proofs about a Yo program, if the hatch ever opens | a `proofs/` directory in that package, bound to the function by a hash of its signature, contracts, body and toolchain; a stale proof fails closed and reports in its own column | yes |
+| A Lean theorem that a Yo `lemma` cites (PROOF_KERNEL §8 question 3, after K4) | a Lean file in that package. Its export is checked by Yo's kernel, and the lemma is bound to the theorem by its statement, so a stale one fails closed. *It read "Hand-written Lean proofs about a Yo program, if the hatch ever opens", a hatch for an obligation Z3 could not close* | yes |
 
 - **One repository, one SHA.** The conformance gates compare the compiler with the
   specification, so both must be pinned by one commit.
@@ -339,7 +331,9 @@ exit gate. All rungs are after VBD.
 ## 8. Verifier honesty items found on the way (no Lean needed)
 
 These are independent of the ladder. They belong to lane E and are listed here because
-the same audit found them.
+the same audit found them. They were written for the Z3 path. After PROOF_KERNEL K0 items 1
+to 3 describe gates that no longer run; each applies to the kernel path's gates when they
+exist ([`SELF_VERIFICATION.md`](SELF_VERIFICATION.md), "The vacuity gate" and "Trust").
 
 1. **A proved result is capped by what it rests on.** Measured: a caller of a function
    whose `assumed()` contract is contradictory is reported `ok — 1 obligation(s) proved`
@@ -364,12 +358,16 @@ the same audit found them.
 ## 9. What stays a non-goal
 
 - A tactic language, proof states or interactive stepping inside Yo.
-- Lean as a proof path for Yo authors, and Mathlib.
+- Lean as a proof path for Yo authors: a proof about a Yo program is written in Yo
+  (PROOF_KERNEL K-D3), and citing a Lean theorem is the one exception (its §8, question 3).
+  *It read "and Mathlib": Mathlib is checked from Lean's export, not translated (K-D4).*
 - Rewriting the compiler in a proof assistant, and proving `src/*.yo` line by line.
-- A second user-facing solver (D2).
-- Replaying one obligation in several kernels: they all check the formula one generator
-  produced, so agreement adds no independence.
-- Mandatory termination (D12), and removing the solver from admission.
+- A second prover for an author to learn (PROOF_KERNEL §9).
+- Replaying one obligation in several kernels as evidence that the obligation is right:
+  they all check the proposition one generator produced. PROOF_KERNEL K4 does re-check
+  exported terms with a second kernel, for a different purpose: to find a hole in Yo's.
+- Mandatory termination (D12). *It read "and removing the solver from admission": the
+  solver left the product at PROOF_KERNEL K0.*
 - A native backend. Core validates against C.
 
 ## 10. Amendments made with this document
@@ -406,4 +404,4 @@ the same audit found them.
 - Translation validation: Pnueli, Siegel and Singerman, TACAS 1998.
 - A Clight semantics in Lean 4 (experimental): <https://github.com/Certora/clean>.
 - In-tree: `scripts/origins-gen.py`, `scripts/origins-diff-rustc.sh`,
-  `src/verifier/vc.yo`, `scripts/verify-src-sweep.sh`.
+  `src/verifier/vc.yo`.

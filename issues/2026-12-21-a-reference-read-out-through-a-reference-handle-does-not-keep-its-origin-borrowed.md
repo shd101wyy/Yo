@@ -34,6 +34,8 @@ export(main);
 
 The cell form (K1): `o := a.link.get()` with `a : &(Node(arena), arena)` and `link : Cell(Option(&(Node(arena), arena)))`, then `arena.reset()`, then a read of `o`. It is also accepted.
 
+The `std/heap/bump` `Arena` form (lane `v91-arena-std`, parked under G1 of `FABLE-PREEXISTING-S1-CUT-RULING-2026-12-21` §3): `b := arena.alloc(_Link(val : i64(2), next : .Some(&a.*)))`, enough further allocations to need a second chunk, `o := b.next`, `arena.reset()`, then a read of `o`. It is accepted, and the read is a heap-use-after-free under ASan, since `reset` returned the chunk `a` lives in. Reproducer: `issues/repros/2026-12-21-arena-reset-live-read-out.yo`. `std/heap/bump.yo`'s module doc, its `reset` doc and the Known gaps of `docs/*/EXPLICIT_ALLOCATORS.md` state the gap until the fix.
+
 What is rejected, correctly:
 - The same read through a `&self` method that spells the origin in its result (`get_link : (fn(self : &Self) -> Option(&(Node(p), p)))`).
 - A read out of a LOCAL cell (`c := Cell(Option(&(i32, x))).new(...)`, `r := c.get().unwrap()`, then `x = 2`).
@@ -45,4 +47,4 @@ Not traced in the code. In each accepted form the read's root is the handle bind
 
 ## Test
 
-`issues/repros/2026-12-21-k1-cycle-reset-live.yo` expects E0911. It moves back to `tests/origins/unsound/k1-cycle-reset-live.yo` with the fix, together with a row for the field form above.
+`issues/repros/2026-12-21-k1-cycle-reset-live.yo` expects E0911. It moves back to `tests/origins/unsound/k1-cycle-reset-live.yo` with the fix, together with a row for the field form above. `issues/repros/2026-12-21-arena-reset-live-read-out.yo` expects E0911 too; with the fix it becomes a `comptime_expect_error` row in `tests/arena-origin.test.yo`, and the gap text in `std/heap/bump.yo` and both manuals goes.

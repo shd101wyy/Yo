@@ -1,0 +1,189 @@
+//! arena-tokenizer — ZIG_STYLE_ALLOCATORS A4's benchmark: a tokenizer that
+//! allocates one record per token, over the global heap, A3's
+//! `ArenaAllocator` and A4's origin `Arena`. `scripts/bench-arena-tokenizer.sh`
+//! builds it at `--optimize 2` and prints the medians.
+//!
+//! The source is a line of identifiers, numbers, a string literal and
+//! punctuation repeated to `BENCH_KB` KiB. A round tokenizes it, keeping every
+//! token alive until the round's end (as a parser's tree would), walks the
+//! tokens once for a checksum, then frees them all:
+//!
+//!   heap   one `Box` per token from the global heap, the boxes held in an
+//!          `ArrayList`; the round's end drops the list (one free per token)
+//!   arena  the same boxes and list placed in an `ArenaAllocator`
+//!          (`alloc : .Some(a)`); the drops give the blocks back to it, then
+//!          `reset(ResetMode.RetainCapacity)`
+//!   bump   `Arena.alloc` per token, each token linking the one before it
+//!          by an arena reference (no list); the round's end is `reset()`
+//!
+//! Environment: `BENCH_MODE` (heap, arena, bump), `BENCH_KB` (default 1024),
+//! `BENCH_ROUNDS` (default 20). Prints `<mode> ns <total> items <rounds x
+//! tokens> tokens <per round> checksum <c>`.
+{ println } :: import("std/fmt");
+{ env } :: import("std/env");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Instant } :: import("std/time/instant");
+{ black_box } :: import("std/testing/bench");
+{ ArenaAllocator, ResetMode } :: import("std/heap/arena");
+{ Arena } :: import("std/heap/bump");
+
+_env_i64 :: (fn(name : &str, deflt : i64) -> i64)(
+  match(
+    env.var(name),
+    .Ok(c) => match(c.parse(i64), .Ok(n) => n, .Err(_) => deflt),
+    .Err(_) => deflt
+  )
+);
+
+// A token's kind.
+K_IDENT :: u8(1);
+K_NUMBER :: u8(2);
+K_STRING :: u8(3);
+K_PUNCT :: u8(4);
+
+// The token record of the heap and ArenaAllocator modes.
+TokBox :: struct(kind : u8, start : u32, len : u32);
+// The token record of the bump mode: the token before it, by an arena
+// reference.
+TokLink :: struct(kind : u8, start : u32, len : u32, prev : Option(&Self));
+
+_source :: (fn(kb : usize) -> String)({
+  mut(s) := String.new();
+  while(s.len() < (kb * usize(1024)), {
+    s.push_str("let total_42 = compute(alpha, 1234) + \"a string\" * beta_7;\n");
+  });
+  s
+});
+
+_is_space :: (fn(c : u8) -> bool)((c == u8(32)) || (c == u8(10)) || (c == u8(9)));
+_is_digit :: (fn(c : u8) -> bool)((c >= u8(48)) && (c <= u8(57)));
+_is_ident :: (fn(c : u8) -> bool)(
+  ((c >= u8(97)) && (c <= u8(122))) || ((c >= u8(65)) && (c <= u8(90))) || (c == u8(95)) || _is_digit(c)
+);
+
+// The kind of the token starting at `i` (not a space) and the index past its
+// end.
+_scan :: (fn(b : &[u8], i : usize) -> Tuple(u8, usize))({
+  n := b.len();
+  c := b(i);
+  mut(j) := (i + usize(1));
+  cond(
+    _is_digit(c) => {
+      while((j < n) && _is_digit(b(j)), {
+        j = (j + usize(1));
+      });
+      (K_NUMBER, j)
+    },
+    _is_ident(c) => {
+      while((j < n) && _is_ident(b(j)), {
+        j = (j + usize(1));
+      });
+      (K_IDENT, j)
+    },
+    (c == u8(34)) => {
+      while((j < n) && (b(j) != u8(34)), {
+        j = (j + usize(1));
+      });
+      (K_STRING, cond((j < n) => (j + usize(1)), true => j))
+    },
+    true => (K_PUNCT, j)
+  )
+});
+
+// The index of the next non-space byte at or after `i`.
+_skip :: (fn(b : &[u8], i : usize) -> usize)({
+  n := b.len();
+  mut(j) := i;
+  while((j < n) && _is_space(b(j)), {
+    j = (j + usize(1));
+  });
+  j
+});
+
+// One round over a list of boxes placed by `alloc`: the token count plus the
+// checksum.
+_round_boxes :: (fn(b : &[u8], alloc : Option(Allocator)) -> Tuple(i64, i64))({
+  mut(toks) := ArrayList(Box(TokBox)).new(alloc : alloc);
+  n := b.len();
+  mut(i) := _skip(b, usize(0));
+  while(i < n, {
+    (kind, end) := _scan(b, i);
+    toks.push(Box.new(TokBox(kind : kind, start : u32(i), len : u32(end - i)), alloc : alloc));
+    i = _skip(b, end);
+  });
+  mut(sum) := i64(0);
+  for(&toks, t => {
+    sum = (sum + i64(t.*.*.len) + i64(t.*.*.kind));
+  });
+  (i64(toks.len()), sum)
+});
+
+// The bump round's walk: the token count plus the checksum. (The round
+// itself is in `main`, the frame that owns the arena: binding `t :=
+// arena.alloc(...)` through a `&Arena` parameter is E0951 today,
+// issues/2026-12-21-binding-an-arena-alloc-through-a-reference-parameter-is-e0951.md.)
+_walk :: (fn(last : Option(&TokLink)) -> Tuple(i64, i64))({
+  mut(count) := i64(0);
+  mut(sum) := i64(0);
+  mut(at) := last;
+  mut(going) := true;
+  while(going, {
+    match(
+      at,
+      .Some(t) => {
+        sum = (sum + i64(t.len) + i64(t.kind));
+        count = (count + i64(1));
+        at = t.prev;
+      },
+      .None => {
+        going = false;
+      }
+    );
+  });
+  (count, sum)
+});
+
+main :: (fn() -> unit)({
+  mode := match(env.var("BENCH_MODE"), .Ok(m) => m, .Err(_) => String.from("bump"));
+  kb := usize(_env_i64("BENCH_KB", i64(1024)));
+  rounds := _env_i64("BENCH_ROUNDS", i64(20));
+  src := _source(kb);
+  b := src.as_bytes();
+  mut(tokens) := i64(0);
+  mut(check) := i64(0);
+  mut(arena) := Arena.new(Allocator.global());
+  mut(aa) := ArenaAllocator.new(Allocator.global());
+  start := Instant.now();
+  mut(r) := i64(0);
+  while(r < rounds, {
+    (t, c) := cond(
+      (mode == "heap") => _round_boxes(b, .None),
+      (mode == "arena") => {
+        tc := _round_boxes(b, .Some(aa.allocator()));
+        _ok := aa.reset(ResetMode.RetainCapacity);
+        tc
+      },
+      true => {
+        n := b.len();
+        mut(last) := Option(&TokLink).None;
+        mut(i) := _skip(b, usize(0));
+        while(i < n, {
+          (kind, end) := _scan(b, i);
+          t := arena.alloc(TokLink(kind : kind, start : u32(i), len : u32(end - i), prev : last));
+          last = .Some(&t.*);
+          i = _skip(b, end);
+        });
+        tc := _walk(last);
+        arena.reset();
+        tc
+      }
+    );
+    tokens = t;
+    check = (check + black_box(&c));
+    r = (r + i64(1));
+  });
+  ns := start.elapsed().as_nanos();
+  println(`${mode} ns ${ns} items ${rounds * tokens} tokens ${tokens} checksum ${check}`);
+});
+export(main);
