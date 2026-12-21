@@ -10071,10 +10071,18 @@ _callee_requires_without_check :: (fn(fid : &String, ri : usize, req : &AstExpr,
 /// when there is none: the parity an `ensures#N` that cannot run has, its
 /// body walked or not. The callee of each call is resolved as
 /// `_callee_call_term` resolves it, a lowered call through its lowering.
-unwalked_call_without_check :: (fn(e : &AstExpr, table : &ExprInfoTable) -> Option(String))(
+unwalked_call_without_check :: (fn(e : &AstExpr, table : &ExprInfoTable) -> Option(String))({
+  mut(found) := ArrayList(String).new();
+  _calls_without_check_into(e, table, &mut found);
+  found.get(usize(0)).cloned()
+});
+/// Every call-site clause of `e` that `unwalked_call_without_check` would name
+/// first, in the same walk order, appended to `out`: the `unchecked` count
+/// (PROOF_KERNEL K0) counts each call, not only the first.
+_calls_without_check_into :: (fn(e : &AstExpr, table : &ExprInfoTable, out : &mut ArrayList(String)) -> unit)(
   match(
     e,
-    Rc(.Atom(_, _)) => Option(String).None,
+    Rc(.Atom(_, _)) => (),
     Rc(.FnCall(_, f, Rc(args), _, _)) => {
       cv := _call_callee_value(table, e);
       match(
@@ -10086,10 +10094,7 @@ unwalked_call_without_check :: (fn(e : &AstExpr, table : &ExprInfoTable) -> Opti
             reqs := match(callsite_contracts_for(ast_expr_id(e).to_string()), .Some(cs) => cs.reqs.clone(), .None => get_func_requires_exprs(fid.clone()));
             (ri : usize) = usize(0);
             while(ri < reqs.len(), ri = (ri + usize(1)), {
-              nf := _callee_requires_without_check(&fid, ri, &reqs(ri), e, table);
-              if(nf.is_some(), {
-                return(nf);
-              });
+              match(_callee_requires_without_check(&fid, ri, &reqs(ri), e, table), .Some(nf) => out.push(nf), .None => ());
             });
           });
         },
@@ -10097,7 +10102,8 @@ unwalked_call_without_check :: (fn(e : &AstExpr, table : &ExprInfoTable) -> Opti
           match(
             _recorded_lowering(table, e),
             .Some(xp) => {
-              return(recur(&xp, table));
+              recur(&xp, table, out);
+              return(());
             },
             .None => ()
           );
@@ -10106,34 +10112,18 @@ unwalked_call_without_check :: (fn(e : &AstExpr, table : &ExprInfoTable) -> Opti
             (.Some(_), .Some(cs)) => {
               (bi : usize) = usize(0);
               while(bi < cs.reqs.len(), bi = (bi + usize(1)), {
-                nf := _callee_requires_without_check(&String.new(), bi, &cs.reqs(bi), e, table);
-                if(nf.is_some(), {
-                  return(nf);
-                });
+                match(_callee_requires_without_check(&String.new(), bi, &cs.reqs(bi), e, table), .Some(nf) => out.push(nf), .None => ());
               });
             },
             _ => ()
           );
         }
       );
-      match(
-        recur(&f.*, table),
-        .Some(hf) => {
-          return(Option(String).Some(hf));
-        },
-        .None => ()
-      );
+      recur(&f.*, table, out);
       (ai : usize) = usize(0);
       while(ai < args.len(), ai = (ai + usize(1)), {
-        match(
-          recur(&args(ai), table),
-          .Some(af) => {
-            return(Option(String).Some(af));
-          },
-          .None => ()
-        );
+        recur(&args(ai), table, out);
       });
-      Option(String).None
     }
   )
 );
@@ -12278,5 +12268,6 @@ export(
   ensures_clause_names_an_output,
   ensures_clause_restates_body,
   register_recursion_cliques,
-  unwalked_call_without_check
+  unwalked_call_without_check,
+  _calls_without_check_into
 );
