@@ -218,6 +218,8 @@ pragma(Pragma.AllowUnsafe);
 
 Opt-in is **per file**, not per function or per block. The granularity is deliberate: a file with `pragma(...)` accepts audit responsibility for everything in it; you don't sprinkle unsafe through otherwise-safe code. If you find yourself wanting only a small unsafe region, that region usually belongs in its own file (often a thin stdlib-style wrapper).
 
+The pragma adds the raw operations; it does not turn the borrow checker off. A reference made through a raw pointer (`x := &mut p.*`) is not tracked, since the pointer has no owner the checker could hold. Every other reference is checked as in safe code: a reborrow through a reference (`r := &a.*`, `r := &mut a.*`, `r := &a.*.field`) borrows `a`, and a write through `a` while `r` is live is E0911.
+
 Within a privileged file you still write the operations explicitly:
 
 ```yo

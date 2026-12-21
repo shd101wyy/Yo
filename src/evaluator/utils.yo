@@ -256,6 +256,8 @@ derive(BorrowMatchSourceDecl, Clone);
 (g_lb_body_ends : RefCell(ArrayList(Token))) = RefCell(ArrayList(Token)).new(ArrayList(Token).new());
 (g_lb_loops : RefCell(ArrayList(LbLoopRecord))) = RefCell(ArrayList(LbLoopRecord)).new(ArrayList(LbLoopRecord).new());
 (g_lb_loop_accesses : RefCell(ArrayList(LbLoopAccess))) = RefCell(ArrayList(LbLoopAccess)).new(ArrayList(LbLoopAccess).new());
+(g_lb_loop_reads : RefCell(ArrayList(LbLoopRead))) = RefCell(ArrayList(LbLoopRead)).new(ArrayList(LbLoopRead).new());
+(g_lb_loop_sinks : RefCell(ArrayList(LbLoopSink))) = RefCell(ArrayList(LbLoopSink)).new(ArrayList(LbLoopSink).new());
 (g_local_borrow_patterns : RefCell(ArrayList(LocalBorrowPatternBinding))) = RefCell(ArrayList(LocalBorrowPatternBinding)).new(ArrayList(LocalBorrowPatternBinding).new());
 /// The `mut` places `match` arms bind over a local borrow (decision 25's
 /// cursor), with their live ranges: rule 4 checks them at an `await`.
@@ -8528,9 +8530,10 @@ local_borrows_active :: (fn() -> bool)((g_local_borrows.with(_c_len_5) > usize(0
 /// and the flow-set table's length a FUNCTION BODY restores when it ends
 /// (`local_borrow_joins_truncate`: a holder is a local or a parameter of the
 /// body that joined it, so its entries die with the body, not the block).
-/// The last three are cluster 4's flow state (`local_borrow_flow_restore`):
-/// the region stack, the loop stack and the loops' recorded accesses.
-LocalBorrowMark :: struct(borrows : usize, patterns : usize, match_places : usize, joins : usize, regions : usize, loops : usize, loop_accesses : usize, body_ends : usize);
+/// The last six are cluster 4's flow state (`local_borrow_flow_restore`):
+/// the region stack, the loop stack and the loops' recorded accesses, holder
+/// reads and sinks, and the function bodies' ends.
+LocalBorrowMark :: struct(borrows : usize, patterns : usize, match_places : usize, joins : usize, regions : usize, loops : usize, loop_accesses : usize, loop_reads : usize, loop_sinks : usize, body_ends : usize);
 derive(LocalBorrowMark, Copy, Clone);
 local_borrows_mark :: (fn() -> LocalBorrowMark)(
   LocalBorrowMark(
@@ -8541,6 +8544,8 @@ local_borrows_mark :: (fn() -> LocalBorrowMark)(
     regions : g_lb_flow_regions.with(_c_len_usizes),
     loops : g_lb_loops.with(_c_len_lb_loops),
     loop_accesses : g_lb_loop_accesses.with(_c_len_lb_loop_accesses),
+    loop_reads : g_lb_loop_reads.with(xs => xs.len()),
+    loop_sinks : g_lb_loop_sinks.with(xs => xs.len()),
     body_ends : g_lb_body_ends.with(_c_len_body_ends)
   )
 );
@@ -8558,6 +8563,7 @@ local_borrow_flow_restore :: (fn(mark : LocalBorrowMark) -> unit)({
     g_lb_loop_accesses.with_mut(xs => xs.pop());
     ()
   });
+  _lb_loop_logs_truncate(mark.loop_reads, mark.loop_sinks);
 });
 derive(LocalBorrowMatchPlace, Clone);
 derive(LocalBorrowPatternBinding, Clone);
@@ -11021,6 +11027,10 @@ local_borrow_range_of :: (fn(binding : &AstExpr, name : &String, decl : &Token, 
 local_borrow_register :: (
   fn(name : &String, decl : &Token, is_mut : bool, place : &LocalBorrowPlace, range : &LocalBorrowRange, step_pin : &Option(Variable)) -> LocalBorrowInfo
 )({
+  // A borrow of a holder's place reaches what the holder holds, which a
+  // runtime loop's back edge may make more than it holds here
+  // (`_lb_loop_check_copies`).
+  _lb_loop_note_sink(name, decl, Option(AstExpr).None, Option(LbLoopRead).Some(LbLoopRead(name : place.root_name.clone(), decl : Rc.clone(place.root_decl), at : Rc.clone(decl.*))), Option(Token).Some(Rc.clone(range.end)));
   parents := ArrayList(LocalBorrowInfo).new();
   (crosses : bool) = place.through_cell;
   (module_root : bool) = place.module_root;
@@ -13888,8 +13898,14 @@ _holder_roots_into :: (fn(a : &AstExpr, env : &Environment, ctx : &EvalContext, 
   // frame ended) falls back to the name-and-module lookup.
   match(
     get_variables_from_env(env, h_name.clone()).last().cloned(),
-    .Some(hv) => _holder_roots_of_name(h_name, &hv.*.token, out, strict : true),
-    .None => _holder_roots_of_name(h_name, &h_tok, out, strict : false)
+    .Some(hv) => {
+      _lb_loop_note_read(&h_name, &hv.*.token, &h_tok);
+      _holder_roots_of_name(h_name, &hv.*.token, out, strict : true)
+    },
+    .None => {
+      _lb_loop_note_read(&h_name, &h_tok, &h_tok);
+      _holder_roots_of_name(h_name, &h_tok, out, strict : false)
+    }
   );
 });
 /// The places the reference binding `v` refers to, `origin_of(v)` read as a
@@ -14105,6 +14121,9 @@ bind :: (fn(binding : &AstExpr, rhs : &AstExpr, var_name : &String, name_tok : &
     });
   });
   range := if(reads_param, LocalBorrowRange(last_use : Rc.clone(name_tok.*), end : _last_token_of(binding, name_tok), has_repoint : false), local_borrow_range_of(binding, var_name.clone(), name_tok, to_scope_end : holder_drops));
+  // A runtime loop's back edge may bring the holders `rhs` read more than
+  // they hold here (`_lb_loop_check_copies`).
+  _lb_loop_note_sink(var_name, name_tok, Option(AstExpr).Some(rhs.clone()), Option(LbLoopRead).None, Option(Token).Some(Rc.clone(range.end)));
   (ri : usize) = usize(0);
   while(ri < roots.len(), {
     // No access check HERE: the lend itself was checked where it was made
@@ -16163,6 +16182,7 @@ _capture_store_param_origins :: (fn(variable : &Variable, holder_names : &ArrayL
 /// value holding a place the spelled origin does not name is E0923 at the
 /// assignment (O3's place writes).
 bind_join :: (fn(variable : &Variable, value : &AstExpr, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))({
+  lb_loop_note_join_sink(variable, value);
   // A bare lend RHS (`r = &y`, `r = &mut y`) is the RE-POINT, which has its
   // own machinery (decision 25: the declared place stays frozen, the set is
   // the union over re-points) — not a holder join. Either way the holder's
@@ -16440,6 +16460,7 @@ apply_capture_store_joins :: (fn(cap_ids : &ArrayList(usize), env : &Environment
 /// origins the root holder's type spells. A root that is a `&mut`
 /// capture is the outer place (VERDICTS-37 Q3, `_capture_store`).
 place_write_join :: (fn(root : &Variable, value : &AstExpr, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))({
+  lb_loop_note_join_sink(root, value);
   roots := origin_of(value, env, ctx);
   pv_names := byvalue_param_origin_names(value, env, ctx);
   if((roots.len() == usize(0)) && (pv_names.len() == usize(0)), {
@@ -17103,9 +17124,22 @@ _lb_flow_next_seq :: (fn() -> usize)({
 /// the body's own locals.
 LbLoopAccess :: struct(place : LocalBorrowPlace, kind : u8, tok : Token);
 derive(LbLoopAccess, Clone);
+/// A holder read while a runtime loop evaluates: an origin computation
+/// (`_holder_roots_into`) read what the holder `name`, declared at `decl`,
+/// holds, at the token `at`.
+LbLoopRead :: struct(name : String, decl : Token, at : Token);
+derive(LbLoopRead, Clone);
+/// A sink a runtime loop's evaluation passed: the holder `name`, declared at
+/// `decl`, took what `value` holds (a `:=` binding, an `=` join, a place
+/// write, a `&mut` argument's write-back), or, for a borrow registered
+/// without a value (a lend binding, `r := &h`), what the place rooted at
+/// `src` holds, from `src.at`. `end` is the end of the holder's live range
+/// when the sink knew it.
+LbLoopSink :: struct(name : String, decl : Token, value : Option(AstExpr), src : Option(LbLoopRead), end : Option(Token));
+derive(LbLoopSink, Clone);
 /// A runtime loop being evaluated: the flow sequence at its start and the
-/// index of its first recorded access.
-LbLoopRecord :: struct(start_seq : usize, access_start : usize);
+/// index of its first recorded access, holder read and sink.
+LbLoopRecord :: struct(start_seq : usize, access_start : usize, read_start : usize, sink_start : usize);
 derive(LbLoopRecord, Copy, Clone);
 _c_len_lb_loops :: (fn(xs : &ArrayList(LbLoopRecord)) -> usize)(xs.len());
 _c_len_lb_loop_accesses :: (fn(xs : &ArrayList(LbLoopAccess)) -> usize)(xs.len());
@@ -17120,11 +17154,77 @@ _lb_loop_note_access :: (fn(place : &LocalBorrowPlace, kind : &LocalBorrowAccess
     g_lb_loop_accesses.with_mut({ rec }(xs) => xs.push(rec));
   });
 });
+/// Record, while a runtime loop evaluates, that an origin computation read
+/// the holder `name` (declared at `decl`) at `at`: a sink whose value spans
+/// `at` took what the holder held there (`local_borrow_loop_end`).
+_lb_loop_note_read :: (fn(name : &String, decl : &Token, at : &Token) -> unit)({
+  if(g_lb_loops.with(_c_len_lb_loops) > usize(0), {
+    rec := LbLoopRead(name : name.clone(), decl : Rc.clone(decl.*), at : Rc.clone(at.*));
+    g_lb_loop_reads.with_mut({ rec }(xs) => xs.push(rec));
+  });
+});
+/// Record, while a runtime loop evaluates, a sink: the holder `name`
+/// (declared at `decl`) takes what `value` holds, or what `src`'s place
+/// holds (`LbLoopSink`).
+_lb_loop_note_sink :: (fn(name : &String, decl : &Token, value : Option(AstExpr), src : Option(LbLoopRead), end : Option(Token)) -> unit)({
+  if(g_lb_loops.with(_c_len_lb_loops) > usize(0), {
+    rec := LbLoopSink(name : name.clone(), decl : Rc.clone(decl.*), value : value, src : src, end : end);
+    g_lb_loop_sinks.with_mut({ rec }(xs) => xs.push(rec));
+  });
+});
+/// `_lb_loop_note_sink` for a join into the holder `variable` (an `=`
+/// join, a place write, a write-back): its live range is its binding's.
+lb_loop_note_join_sink :: (fn(variable : &Variable, value : &AstExpr) -> unit)({
+  if(g_lb_loops.with(_c_len_lb_loops) > usize(0), {
+    v_tok := Rc.clone(variable.*.*.token);
+    end := match(
+      _lb_binding_site_of(variable),
+      .Some(site) => {
+        range := local_borrow_range_of(&site.stmt, variable.*.*.name.clone(), &v_tok);
+        Option(Token).Some(Rc.clone(range.end))
+      },
+      .None => Option(Token).None
+    );
+    _lb_loop_note_sink(&variable.*.*.name, &v_tok, Option(AstExpr).Some(value.clone()), Option(LbLoopRead).None, end);
+  });
+});
+/// `_lb_loop_note_sink` for the re-point of the reference binding
+/// `variable` to `place` at `at`: it reaches what `place`'s root holds.
+lb_loop_note_repoint :: (fn(variable : &Variable, place : &LocalBorrowPlace, at : &Token) -> unit)({
+  if(g_lb_loops.with(_c_len_lb_loops) > usize(0), {
+    v_tok := Rc.clone(variable.*.*.token);
+    end := match(
+      _lb_binding_site_of(variable),
+      .Some(site) => {
+        range := local_borrow_range_of(&site.stmt, variable.*.*.name.clone(), &v_tok);
+        Option(Token).Some(Rc.clone(range.end))
+      },
+      .None => Option(Token).None
+    );
+    _lb_loop_note_sink(&variable.*.*.name, &v_tok, Option(AstExpr).None, Option(LbLoopRead).Some(LbLoopRead(name : place.root_name.clone(), decl : Rc.clone(place.root_decl), at : Rc.clone(at.*))), end);
+  });
+});
+/// Drop the holder reads and sinks recorded past the given lengths.
+_lb_loop_logs_truncate :: (fn(reads : usize, sinks : usize) -> unit)({
+  while(g_lb_loop_reads.with(xs => xs.len()) > reads, {
+    g_lb_loop_reads.with_mut(xs => xs.pop());
+    ()
+  });
+  while(g_lb_loop_sinks.with(xs => xs.len()) > sinks, {
+    g_lb_loop_sinks.with_mut(xs => xs.pop());
+    ()
+  });
+});
 /// A runtime loop begins (before its condition): returns the depth that
 /// `local_borrow_loop_end` takes.
 local_borrow_loop_begin :: (fn() -> usize)({
   depth := g_lb_loops.with(_c_len_lb_loops);
-  rec := LbLoopRecord(start_seq : g_lb_flow_seq, access_start : g_lb_loop_accesses.with(_c_len_lb_loop_accesses));
+  rec := LbLoopRecord(
+    start_seq : g_lb_flow_seq,
+    access_start : g_lb_loop_accesses.with(_c_len_lb_loop_accesses),
+    read_start : g_lb_loop_reads.with(xs => xs.len()),
+    sink_start : g_lb_loop_sinks.with(xs => xs.len())
+  );
   g_lb_loops.with_mut({ rec }(xs) => xs.push(rec));
   depth
 });
@@ -17257,6 +17357,159 @@ _lb_live_via_back_edge :: (fn(name : &String, at : &Token, head : &ArrayList(Ast
   });
   match(_lb_scan_liveness(stmts, usize(0), ia, name), .Some(live) => live, .None => true)
 });
+/// `tok` lies in the loop whose first and last tokens are `first` and `last`.
+_lb_in_loop :: (fn(tok : &Token, first : &Token, last : &Token, ensures(!r || (tok.*.*.character >= first.*.*.character))) -> (r : bool))(
+  (tok.*.*.module_path == first.*.*.module_path) && ((tok.*.*.character >= first.*.*.character) && (tok.*.*.character <= last.*.*.character))
+);
+/// A copy a runtime loop's body made: the holder `name`, declared at
+/// `decl`, took at `at` what the holder `src_name` (declared at `src_decl`)
+/// held. `end` is the end of the holder's live range when its sink knew it;
+/// `outside`: the holder is declared before the loop.
+LbLoopCopy :: struct(name : String, decl : Token, src_name : String, src_decl : Token, at : Token, end : Option(Token), outside : bool);
+derive(LbLoopCopy, Clone);
+/// The back edge into a copy (issues/fixed/2026-12-21-a-holder-copied-at-a-loop-head-misses-the-loan-its-source-takes-on-the-back-edge.md).
+/// The evaluator walks a loop's body once, so a holder that took what the
+/// holder `h` holds before the body stores into `h` (`n := last;` at the
+/// head, `last = .Some(s.as_str())` at the bottom) took `h`'s set as the
+/// first iteration has it, without the store's entry, which the back edge
+/// carries to every later iteration. Every sink the loop evaluated
+/// (`LbLoopSink`) whose value read `h` (an `LbLoopRead` whose token lies in
+/// the value) or whose place is rooted at `h` is such a copy, and so is a
+/// copy of a copy made after it. From the copy on, the copy holds the
+/// entry: an access the loop made that conflicts with the entry's places is
+/// E0911 where the copy is live (a holder declared before the loop by
+/// `_lb_live_via_back_edge`, a body local from the copy to the end of its
+/// live range).
+_lb_loop_check_copies :: (
+  fn(entries : &ArrayList(LocalBorrowInfo), reads : &ArrayList(LbLoopRead), sinks : &ArrayList(LbLoopSink), accesses : &ArrayList(LbLoopAccess), loop_first : &Token, loop_last : &Token, head : &ArrayList(AstExpr), stmts : &ArrayList(AstExpr), loop_tok : &Token, ctx : &EvalContext) -> Result(unit, AnyError)
+)({
+  if((entries.len() == usize(0)) || (sinks.len() == usize(0)), {
+    return(.Ok(()));
+  });
+  copies := ArrayList(LbLoopCopy).new();
+  (si : usize) = usize(0);
+  while(si < sinks.len(), si = (si + usize(1)), {
+    sk := sinks(si).clone();
+    outside := _lb_tok_after(loop_first, &sk.decl);
+    match(
+      sk.src.clone(),
+      .Some(src) => if(_lb_in_loop(&src.at, loop_first, loop_last) && !_lb_same_decl(&sk.name, &sk.decl, &src.name, &src.decl), {
+        copies.push(LbLoopCopy(name : sk.name.clone(), decl : Rc.clone(sk.decl), src_name : src.name.clone(), src_decl : Rc.clone(src.decl), at : Rc.clone(src.at), end : sk.end.clone(), outside : outside));
+      }),
+      .None => match(
+        sk.value.clone(),
+        .Some(v) => {
+          v_tok := ast_expr_token(&v);
+          lo := _first_token_of(&v, &v_tok);
+          hi := _last_token_of(&v, &v_tok);
+          (ri : usize) = usize(0);
+          while(ri < reads.len(), ri = (ri + usize(1)), {
+            r := reads(ri).clone();
+            if(_lb_in_loop(&r.at, loop_first, loop_last) && _lb_in_loop(&r.at, &lo, &hi) && !_lb_same_decl(&sk.name, &sk.decl, &r.name, &r.decl), {
+              copies.push(LbLoopCopy(name : sk.name.clone(), decl : Rc.clone(sk.decl), src_name : r.name.clone(), src_decl : Rc.clone(r.decl), at : Rc.clone(r.at), end : sk.end.clone(), outside : outside));
+            });
+          });
+        },
+        .None => ()
+      )
+    );
+  });
+  if(copies.len() == usize(0), {
+    return(.Ok(()));
+  });
+  (ei : usize) = usize(0);
+  while(ei < entries.len(), ei = (ei + usize(1)), {
+    e := entries(ei).clone();
+    if(!e.handle_pin, {
+      gen_tok := match(e.gen_tok.clone(), .Some(t) => t, .None => loop_tok.clone());
+      // The copies holding `e`: first those of `e`'s holder made before its
+      // store, then, transitively, those of a copy made after it (or
+      // anywhere, for a copy declared before the loop, whose value the back
+      // edge keeps). Each copy is taken once.
+      taken := ArrayList(bool).new();
+      (ti : usize) = usize(0);
+      while(ti < copies.len(), ti = (ti + usize(1)), {
+        taken.push(false);
+      });
+      work := ArrayList(usize).new();
+      (ci : usize) = usize(0);
+      while(ci < copies.len(), ci = (ci + usize(1)), {
+        c := copies(ci).clone();
+        if(_lb_same_decl(&c.src_name, &c.src_decl, &e.name, &e.decl) && _lb_tok_after(&gen_tok, &c.at), {
+          taken(ci) = true;
+          work.push(ci);
+        });
+      });
+      (wi : usize) = usize(0);
+      while(wi < work.len(), wi = (wi + usize(1)), {
+        c := copies(work(wi)).clone();
+        try(_lb_loop_judge_copy(&e, &gen_tok, &c, accesses, loop_first, loop_last, head, stmts, ctx));
+        (cj : usize) = usize(0);
+        while(cj < copies.len(), cj = (cj + usize(1)), {
+          c2 := copies(cj).clone();
+          if(!taken(cj) && _lb_same_decl(&c2.src_name, &c2.src_decl, &c.name, &c.decl) && (c.outside || _lb_tok_after(&c2.at, &c.at)), {
+            taken(cj) = true;
+            work.push(cj);
+          });
+        });
+      });
+    });
+  });
+  .Ok(())
+});
+/// One copy `c` holding the loop's entry `e` (stored at `gen_tok`): each
+/// access the loop made that conflicts with `e`'s places where `c` is live is
+/// E0911 (`_lb_loop_check_copies`).
+_lb_loop_judge_copy :: (
+  fn(e : &LocalBorrowInfo, gen_tok : &Token, c : &LbLoopCopy, accesses : &ArrayList(LbLoopAccess), loop_first : &Token, loop_last : &Token, head : &ArrayList(AstExpr), stmts : &ArrayList(AstExpr), ctx : &EvalContext) -> Result(unit, AnyError)
+)({
+  live_after := match(&c.end, .Some(t) => _lb_tok_after(t, loop_last), .None => true);
+  (ak : usize) = usize(0);
+  while(ak < accesses.len(), ak = (ak + usize(1)), {
+    a := accesses(ak).clone();
+    kind := _lb_access_of(a.kind);
+    if((local_borrow_loan_is_exclusive(e) || !_lb_is_read(&kind)) && _lb_in_loop(&a.tok, loop_first, loop_last), {
+      live := cond(
+        c.outside => _lb_live_via_back_edge(&c.name, &a.tok, head, stmts, live_after),
+        true => (_lb_tok_after(&a.tok, &c.at) && match(&c.end, .Some(t) => !_lb_tok_after(&a.tok, t), .None => true))
+      );
+      if(live, {
+        (qi : usize) = usize(0);
+        while(qi < e.places.len(), qi = (qi + usize(1)), {
+          fp := e.places(qi).clone();
+          if(local_borrow_places_overlap(&fp, &a.place), {
+            try(_lb_raise_copy_conflict(e, gen_tok, c, &fp, &a.place, &kind, &a.tok, ctx));
+          });
+        });
+      });
+    });
+  });
+  .Ok(())
+});
+/// E0911 at `tok`, an access of `place` that conflicts with the place
+/// `frozen` of the loop entry `e` (stored at `gen_tok`), which the copy `c`
+/// holds from the loop's second iteration on.
+_lb_raise_copy_conflict :: (
+  fn(e : &LocalBorrowInfo, gen_tok : &Token, c : &LbLoopCopy, frozen : &LocalBorrowPlace, place : &LocalBorrowPlace, kind : &LocalBorrowAccess, tok : &Token, ctx : &EvalContext) -> Result(unit, AnyError)
+)({
+  ftext := _lb_place_text(frozen);
+  rule := cond(
+    local_borrow_loan_is_exclusive(e) => `a \`&mut\` borrow is exclusive: while it is live, \`${ftext}\`, the places inside it and the places containing it are reached only through \`${c.name}\``,
+    true => `a \`&\` borrow freezes its place: while it is live, \`${ftext}\`, the places inside it and the places containing it are not written or moved`
+  );
+  entries := ArrayList(TokenAndError).new();
+  entries.push(
+    TokenAndError(
+      token : Rc.clone(tok.*),
+      error_message : `Cannot ${_lb_verb(kind)} \`${_lb_place_text(place)}\` here: \`${c.name}\` took what \`${c.src_name}\` held, which from the loop's second iteration on includes the \`${_lb_mode(e)}\` borrow of \`${ftext}\` the body stores into \`${e.name}\`; \`${c.name}\` is still live, and ${rule}.`
+    )
+  );
+  entries.push(TokenAndError(token : Rc.clone(c.at), error_message : `\`${c.name}\` takes what \`${c.src_name}\` holds here:`));
+  entries.push(TokenAndError(token : Rc.clone(gen_tok.*), error_message : `\`${e.name}\` stores the borrow of \`${ftext}\` here, and the loop's back edge carries it to the next iteration:`));
+  help := `make the access after \`${c.name}\`'s last use, or take the copy after the access`;
+  try(raise_flow_violation(with_code(format_error_messages_with_help(&entries, Option(String).Some(help)), E_LOCAL_BORROW_CONFLICT), ctx));
+  .Ok(())
+});
 /// A runtime loop's evaluation ended (`depth` from `local_borrow_loop_begin`):
 /// judge what its back edge carries. `head` holds the condition (and the
 /// step), `body` the body, `loop_expr` the whole loop.
@@ -17290,6 +17543,7 @@ local_borrow_loop_end :: (fn(depth : usize, loop_expr : &AstExpr, head : &ArrayL
           ()
         });
       });
+      _lb_loop_logs_truncate(rec.read_start, rec.sink_start);
     });
     return(.Ok(()));
   });
@@ -17319,6 +17573,22 @@ local_borrow_loop_end :: (fn(depth : usize, loop_expr : &AstExpr, head : &ArrayL
     });
     out
   });
+  reads := g_lb_loop_reads.with(xs => {
+    out := ArrayList(LbLoopRead).new();
+    (ri : usize) = rec.read_start;
+    while(ri < xs.len(), ri = (ri + usize(1)), {
+      match(xs.get(ri).cloned(), .Some(r) => out.push(r), .None => ());
+    });
+    out
+  });
+  sinks := g_lb_loop_sinks.with(xs => {
+    out := ArrayList(LbLoopSink).new();
+    (si : usize) = rec.sink_start;
+    while(si < xs.len(), si = (si + usize(1)), {
+      match(xs.get(si).cloned(), .Some(sk) => out.push(sk), .None => ());
+    });
+    out
+  });
   if(depth == usize(0), {
     g_lb_loop_accesses.with_mut({ rec }(xs) => {
       while(xs.len() > rec.access_start, {
@@ -17326,7 +17596,9 @@ local_borrow_loop_end :: (fn(depth : usize, loop_expr : &AstExpr, head : &ArrayL
         ()
       });
     });
+    _lb_loop_logs_truncate(rec.read_start, rec.sink_start);
   });
+  try(_lb_loop_check_copies(&entries, &reads, &sinks, &accesses, &loop_first, &loop_last, head, &stmts, &loop_tok, ctx));
   (ei : usize) = usize(0);
   while(ei < entries.len(), {
     e := entries(ei).clone();
@@ -18835,6 +19107,8 @@ export(
   local_borrow_flow_note_exit,
   local_borrow_loop_begin,
   local_borrow_loop_end,
+  lb_loop_note_repoint,
+  lb_loop_note_join_sink,
   local_borrow_mark_receiver,
   local_borrow_clear_receiver,
   local_borrow_take_receiver,
