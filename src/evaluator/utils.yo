@@ -16925,8 +16925,12 @@ bind_join_roots_for :: (fn(variable : &Variable, roots : &ArrayList(OriginRootPl
   // through it for the origin the holder's type spells, which outlives the
   // call, so that parameter stays borrowed from the store to the body's end
   // (Rust's "reborrowed for `'p`"): exclusive for a `&mut` reborrow, frozen
-  // for a `&` one.
+  // for a `&` one. A value that is a read through a reference parameter
+  // (`a.* = b.*`, N1e-1's deref-site atom `b`) is no reborrow: it copies the
+  // reference `b`'s referent holds, which points into the caller's storage,
+  // so `b` is not kept borrowed (the swap `t := a.*; a.* = b.*; b.* = t`).
   escape_end := if(site.is_none() && is_body_parameter(variable, env), g_lb_body_ends.with(_c_last_body_end), Option(Token).None);
+  deref_read := if(is_reference_deref_site(at), Option(String).Some(at.*.*.value.*.clone()), Option(String).None);
   (ri : usize) = usize(0);
   while(ri < ground.len(), {
     match(
@@ -16956,7 +16960,7 @@ bind_join_roots_for :: (fn(variable : &Variable, roots : &ArrayList(OriginRootPl
         );
         match(
           &escape_end,
-          .Some(be) => if((root.place.root_name != variable.*.*.name) && (_lb_root_is_body_parameter(&root, env) && _lb_tok_after(be, &e_end)), {
+          .Some(be) => if((root.place.root_name != variable.*.*.name) && (_lb_root_is_body_parameter(&root, env) && (_lb_tok_after(be, &e_end) && !match(&deref_read, .Some(dn) => (dn.* == root.place.root_name), .None => false))), {
             e_start = at.clone();
             e_last_use = be.clone();
             e_end = be.clone();
