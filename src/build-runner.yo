@@ -9,6 +9,8 @@ pragma(Pragma.AllowUnsafe);
 _(env : warm_dbg_env) :: import("std/env");
 { println, eprintln } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
+{ HashSet } :: import("std/collections/hash-set");
+{ unchecked_clauses_line } :: import("./verifier/driver.yo");
 { HashMap } :: import("std/collections/hash-map");
 { AnyError } :: import("std/error");
 { Path } :: import("std/path");
@@ -35,8 +37,6 @@ _(env : warm_dbg_env) :: import("std/env");
 { exit } :: import("std/libc/stdlib");
 { Instant } :: import("std/time/instant");
 {
-  probe_solver,
-  solver_required,
   _z3_read_file_sync,
   _z3_unlink_sync
 } :: import("./verifier/z3.yo");
@@ -1513,35 +1513,33 @@ _manifest_stamp_entries :: (
   paths.push(Path.new(project_dir.as_str()).join(Path.new("yo.lock")).to_string());
   _file_stamp_entries(&paths, io)
 });
-/// The solver every compile of this build would use, for the stamp: its
-/// `--version` line, or what is wrong with it. Probed once per process.
-_build_solver_identity :: (fn() -> String)(
-  match(
-    probe_solver(&Option(String).None),
-    .Usable(_, identity) => identity.clone(),
-    .Missing => String.from("none"),
-    .NotFound(path) => `not-found ${path}`,
-    .Unusable(path, _) => `unusable ${path}`
-  )
-);
 // ---------------------------------------------------------------------------
-// A missing solver: one line per build
+// The unchecked clauses: one line per build
 // ---------------------------------------------------------------------------
-/// Set once a compile of this build had proofs to run and no usable solver.
-(mut(g_build_solver_needed) : bool) = false;
-/// Read what a compile wrote to its `--solver-notice` file, delete the file,
-/// and print the line the first time any compile of the build reports one:
-/// one line for the whole build, not one per artifact.
-_collect_solver_notice :: (fn(path : &String) -> unit)({
-  text := match(_z3_read_file_sync(path), .Some(t) => t.trim().to_string(), .None => String.new());
-  _z3_unlink_sync(path);
-  if(text.len() == usize(0), {
-    return(());
+/// The ids of the clauses this build's compiles left unchecked
+/// (`--verify-notice`), each once, so a clause of a module that several
+/// artifacts import counts once.
+(mut(g_build_unchecked) : ArrayList(String)) = ArrayList(String).new();
+(mut(g_build_unchecked_seen) : HashSet(String)) = HashSet(String).new();
+/// Add the clause ids a compile wrote to its `--verify-notice` file. The file
+/// stays beside the artifact, so a cached artifact's clauses count too.
+_collect_verify_notice :: (fn(path : &String) -> unit)({
+  text := match(_z3_read_file_sync(path), .Some(t) => t, .None => String.new());
+  lines := text.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
+  for(&lines, l => {
+    id := l.trim().to_string();
+    if((id.len() > usize(0)) && g_build_unchecked_seen.insert(id.clone()), g_build_unchecked.push(id));
   });
-  if(!g_build_solver_needed, {
-    eprintln(&text);
+});
+/// Print the build's one line when any clause is unchecked, after its last
+/// step or before a failed step ends it, then forget the ids (a `--watch`
+/// round starts over).
+_report_build_unchecked_clauses :: (fn() -> unit)({
+  if(g_build_unchecked.len() > usize(0), {
+    eprintln(unchecked_clauses_line(g_build_unchecked.len()));
   });
-  g_build_solver_needed = true;
+  g_build_unchecked = ArrayList(String).new();
+  g_build_unchecked_seen = HashSet(String).new();
 });
 /// The artifact's input stamp, or "" when stamping failed or the cache is off.
 ///
@@ -1588,11 +1586,6 @@ artifact_input_stamp :: (
     _stamp_push_str(&mut acc, `yo-version ${CURRENT_YO_VERSION}`);
     compiler_id := try(e.await(_compiler_identity(e)));
     _stamp_push_str(&mut acc, `yo-binary ${compiler_id}`);
-    // The solver is an input of every compile that verifies: an artifact
-    // built without it (its proofs skipped, its runtime checks kept) is not
-    // served once a solver is installed, nor one built with a solver after it
-    // is replaced (plans/backlog/DEFAULT_ON_VERIFICATION.md §5 item 8).
-    _stamp_push_str(&mut acc, `solver ${_build_solver_identity()}`);
     sep := String.from(" ");
     _stamp_push_str(&mut acc, `argv ${owned_argv.join(sep.as_str())}`);
     // §5.4: every `build.env` read the build file made. The invoking shell is
@@ -1875,15 +1868,13 @@ compile_artifact :: (
     // same artifact.
     cmd = cmd.arg("--emit-deps");
     cmd = cmd.arg(`${output_path.to_string()}.deps`.as_str());
-    // The missing-solver line goes to this file and the build prints it once
-    // (`_collect_solver_notice`); like the depfile, its path is a pure
-    // function of `output_path`, so it never changes the stamp between builds.
-    solver_notice_path := `${output_path.to_string()}.solver-notice`;
-    cmd = cmd.arg("--solver-notice");
-    cmd = cmd.arg(solver_notice_path.as_str());
-    if(solver_required(), {
-      cmd = cmd.arg("--require-solver");
-    });
+    // The compile writes its unchecked clauses' ids to this file and the
+    // build prints one line for all of them (`_collect_verify_notice`); like
+    // the depfile, its path is a pure function of `output_path`, so it never
+    // changes the stamp between builds.
+    verify_notice_path := `${output_path.to_string()}.verify-notice`;
+    cmd = cmd.arg("--verify-notice");
+    cmd = cmd.arg(verify_notice_path.as_str());
     // The build proves every module of the package it builds, not only the
     // entry (DEFAULT_ON_VERIFICATION D10): a dependency's artifact is not
     // proved by its consumer, so its compile arms no verification target at
@@ -2236,13 +2227,13 @@ compile_artifact :: (
     use_cache := (cache_enabled && (stamp.len() > usize(0)) && out_exists && stamp_matches);
     if(use_cache, {
       println(`  (cached: inputs unchanged, skipping compile)`);
+      _collect_verify_notice(&verify_notice_path);
       return(.Ok(Result(unit, String).Ok(())));
     });
     (compile_ok : bool) = false;
     (fail_code : i32) = i32(-1);
-    // A notice left by a compile that died before this build is not this
-    // compile's.
-    _z3_unlink_sync(&solver_notice_path);
+    // A notice left by an earlier compile is not this compile's.
+    _z3_unlink_sync(&verify_notice_path);
     if(ctx.*.in_process_compile_fn.is_some(), {
       // §7 step 2: run the artifact compile IN PROCESS against the warm
       // evaluator universe. The argv is the child's exact command line, so
@@ -2297,7 +2288,7 @@ compile_artifact :: (
         fail_code = st.code().unwrap_or(i32(-1));
       });
     });
-    _collect_solver_notice(&solver_notice_path);
+    _collect_verify_notice(&verify_notice_path);
     // §4.9: record from the depfile the child just wrote, rather than the
     // stamp computed before it ran.
     //
@@ -3189,6 +3180,7 @@ execute_step :: (
       // issues/warm-compile-selfcheck.md), so without this the watch driver
       // could never survive long enough to observe a fix landing.
       if(!ctx.*.watch_round, {
+        _report_build_unchecked_clauses();
         unsafe(exit(int(1)));
       });
     });
@@ -3557,6 +3549,7 @@ run_build :: (
       try(e.await(execute_step(&step_name, Rc.clone(ctx), owned_options.dry_run, e)));
       i = (i + usize(1));
     });
+    _report_build_unchecked_clauses();
     .Ok(())
   })
 });

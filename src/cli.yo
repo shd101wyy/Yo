@@ -121,8 +121,6 @@ pragma(Pragma.AllowUnsafe);
   SolverResolution,
   verifier_harness_self_test,
   verify_registered_functions,
-  verify_and_strip_tasks,
-  record_elidable_guard_sites,
   VerifyResult,
   VerifyFnReport,
   VerifyFnObligation,
@@ -133,6 +131,8 @@ pragma(Pragma.AllowUnsafe);
   verify_report_is_degraded,
   verify_report_breaks_spec_rule,
   SPEC_BASELINE_FILENAME,
+  unchecked_clause_ids,
+  unchecked_clauses_line,
   read_spec_baseline,
   spec_baseline_reason,
   VerifySummary,
@@ -143,15 +143,10 @@ pragma(Pragma.AllowUnsafe);
   VerifyCoverageGap,
   verify_coverage_gap
 } :: import("./verifier/driver.yo");
-{ set_verify_prove_test_files, set_verify_package, set_verify_target_paths, take_verify_tasks, take_spec_only_fns, pending_spec_only_fns, clear_proved_guard_sites, elided_guard_count, verify_task_def_eval_failure } :: import("./evaluator/builtins/contracts.yo");
+{ set_verify_prove_test_files, set_verify_package, set_verify_target_paths, take_verify_tasks, take_spec_only_fns, elided_guard_count, verify_task_def_eval_failure } :: import("./evaluator/builtins/contracts.yo");
 {
   Z3_VERSION,
-  probe_solver,
-  set_require_solver,
-  solver_required,
-  set_solver_notice_file,
-  solver_unavailable_line,
-  report_solver_unavailable
+  _z3_write_file_sync
 } :: import("./verifier/z3.yo");
 json :: import("std/encoding/json");
 { JsonValue } :: import("std/encoding/json");
@@ -878,6 +873,57 @@ collect_check_files :: (
 _verify_cache_root_of_entry :: (fn(entry : &String) -> String)(
   verify_cache_root_for(&_mn_parent(&_resolve_for_match(&entry.replace(String.from("file://"), ""))))
 );
+/// The clauses this process's checks and compiles left unchecked
+/// (`unchecked_clause_ids`): a set, so a module that several files of one
+/// `check` reach counts its clauses once.
+(mut(g_unchecked_clause_ids) : ArrayList(String)) = ArrayList(String).new();
+(mut(g_unchecked_clause_seen) : HashSet(String)) = HashSet(String).new();
+/// Drain the VerifyTask registry after an evaluation whose entry file was
+/// armed as a verification target. No build proves anything and none calls a
+/// solver (plans/backlog/PROOF_KERNEL.md K-D2): every clause that can run
+/// keeps its run-time assert, and the clauses nothing checks at run time are
+/// added to `g_unchecked_clause_ids`, which the command reports in one line.
+/// `false` when a body's definition-time evaluation failed (`load-error`,
+/// D11a §2.4 item 5): nothing runs that body.
+_run_contract_verification :: (fn() -> bool)({
+  tasks := take_verify_tasks();
+  // The written-spec rule is `yo verify`'s alone (PROOF_KERNEL K0, §8 Q2).
+  _ := take_spec_only_fns();
+  (mut(load_error_lines) : ArrayList(String)) = ArrayList(String).new();
+  for(&tasks, t => {
+    match(
+      verify_task_def_eval_failure(t.fn_id.clone()),
+      .Some(msg) => if(!is_fn_unemittable(t.func_id.clone()), {
+        load_error_lines.push(`  load     ${t.fn_id} [${t.mode}] — the body did not load, so nothing runs it: body's definition-time evaluation failed (swallowed at load): ${msg}`);
+      }),
+      .None => ()
+    );
+  });
+  for(&unchecked_clause_ids(&tasks), id => {
+    if(g_unchecked_clause_seen.insert(id.clone()), g_unchecked_clause_ids.push(id.clone()));
+  });
+  if(load_error_lines.len() > usize(0), {
+    for(&load_error_lines, l => eprintln(l.as_str()));
+    return(false);
+  });
+  true
+});
+/// Report the unchecked clauses collected so far, then forget them: one line
+/// on stderr when there are any, or, when `yo build` runs this compile
+/// (`--verify-notice <path>`), their ids into `path`, one per line, so the
+/// build counts each clause once over all its artifacts.
+_report_unchecked_clauses :: (fn(notice_to : &Option(String)) -> unit)({
+  n := g_unchecked_clause_ids.len();
+  match(
+    notice_to,
+    .Some(path) => {
+      _ := _z3_write_file_sync(path, &g_unchecked_clause_ids.join("\n"));
+    },
+    .None => if(n > usize(0), eprintln(unchecked_clauses_line(n)))
+  );
+  g_unchecked_clause_ids = ArrayList(String).new();
+  g_unchecked_clause_seen = HashSet(String).new();
+});
 /// Run the evaluator against a single `.yo` file. Returns `true` on
 /// success; on any thrown evaluator error, `mm_load_file`'s local exception
 /// handler catches it and the outcome comes back not-ok, so a directory walk
@@ -887,120 +933,6 @@ _verify_cache_root_of_entry :: (fn(entry : &String) -> String)(
 ///
 /// The loading itself lives in `module-manager.yo` — `check` is one caller of
 /// that service, not its owner.
-/// V3 (plan task 6, the check/compile integration): drain the VerifyTask
-/// registry after an evaluation whose entry file was armed as a
-/// verification target, discharge the obligations, and, under
-/// `erase_proved_checks` (`yo compile --proved-checks erase`), strip the
-/// proved `ensures` asserts and record the elidable guards, both by
-/// SAFE_MODE_5B §5.1. Prints one line per function report; the
-/// failure policy is `verify_report_is_failure`: a refutation, a
-/// contradiction and a claim nothing checks at run time fail, every other
-/// finding keeps its runtime check.
-///
-/// Without a solver nothing is proved: every contract keeps its runtime
-/// assert, so the command passes with one line naming the remedy
-/// (plans/backlog/FORMAL_VERIFICATION.md §"Acquisition";
-/// plans/backlog/DEFAULT_ON_VERIFICATION.md §5 item 8), unless
-/// `--require-solver` (`YO_REQUIRE_SOLVER=1`) asks for one.
-_run_contract_verification :: (
-  fn(io : Io, erase_proved_checks : bool, jobs : usize, entry : &String) -> bool
-)({
-  // 5b: every compile starts with an empty proved-site table (watch rounds).
-  clear_proved_guard_sites();
-  tasks := take_verify_tasks();
-  if((tasks.len() == usize(0)) && (pending_spec_only_fns() == usize(0)), {
-    return(true);
-  });
-  cfg := default_verify_run_config();
-  cfg.cache_root = Option(String).Some(_verify_cache_root_of_entry(entry));
-  cfg.std_root = Option(String).Some(resolve_std_path());
-  // 5b Phase 2: the elision-only obligations are generated only where a
-  // proof can remove a guard.
-  cfg.elision_obligations = erase_proved_checks;
-  cfg.erase_proved_checks = erase_proved_checks;
-  // S4-2: the solver pool is as wide as the command's `--jobs`.
-  cfg.jobs = jobs;
-  // A missing solver, a dangling YO_Z3_PATH and one that cannot run are one
-  // case: probed once per process, reported in one line per run (`yo build`
-  // collects its compiles' lines and prints one), never once per function or
-  // file (plans/backlog/DEFAULT_ON_VERIFICATION.md §5 item 8).
-  required := solver_required();
-  binary := match(
-    resolve_solver_sync(&cfg),
-    .Resolved(p) => p,
-    _ => {
-      // A body whose definition-time evaluation failed is a `load-error`
-      // and needs no solver to tell (Q14; D11a §2.4 item 5): report each
-      // one that is not an unemittable definition before a solver-less run
-      // drops the tasks. What a solver would prove or class is still lost
-      // without one.
-      (mut(load_error_lines) : ArrayList(String)) = ArrayList(String).new();
-      for(&tasks, t => {
-        match(
-          verify_task_def_eval_failure(t.fn_id.clone()),
-          .Some(msg) => if(!is_fn_unemittable(t.func_id.clone()), {
-            load_error_lines.push(`  load     ${t.fn_id} [${t.mode}] — the body did not load, so nothing runs it: body's definition-time evaluation failed (swallowed at load): ${msg}`);
-          }),
-          .None => ()
-        );
-      });
-      // Nothing is proved or classed without a solver (G6: one line); the
-      // functions the run would have classed are dropped with the tasks.
-      _ := take_spec_only_fns();
-      probe := probe_solver(&cfg.solver_path);
-      report_solver_unavailable(&solver_unavailable_line(&probe, required));
-      if(load_error_lines.len() > usize(0), {
-        for(&load_error_lines, l => eprintln(l.as_str()));
-        return(false);
-      });
-      if(required, {
-        return(false);
-      });
-      return(true);
-    }
-  );
-  reports := verify_and_strip_tasks(&cfg, &binary, &tasks);
-  // 5b: license codegen to drop the guards these proofs discharge
-  // (plans/backlog/SAFE_MODE_5B_VERIFIED_GUARD_ELISION.md).
-  if(erase_proved_checks, {
-    _ := record_elidable_guard_sites(&reports);
-    // The `ensures` asserts the strip pass left out, and those it kept
-    // although their clause proved, so a test can assert both.
-    (n_erased : usize) = usize(0);
-    (n_kept : usize) = usize(0);
-    for(&reports, rp => {
-      n_erased = (n_erased + rp.ensures_erased);
-      n_kept = (n_kept + rp.ensures_kept);
-    });
-    if((n_erased > usize(0)) || (n_kept > usize(0)), {
-      kept_note := if(n_kept > usize(0), `; ${n_kept.to_string()} proved but kept (its function is not ok, its generic body was verified abstractly, or the proof rests on an assumption nothing checks at run time)`, String.new());
-      eprintln(`verify: ${n_erased.to_string()} ensures assert(s) erased (proved)${kept_note}`);
-    });
-  });
-  (all_ok : bool) = true;
-  for(&reports, rp => {
-    if(!_verify_report_is_quiet(&rp.*), {
-      _print_verify_fn_report(&rp.*, false);
-      _print_verify_trivial_notes(&rp.*);
-      _print_verify_no_fallback_note(&rp.*);
-      _print_verify_spec_note(&rp.*);
-    });
-    // The pass/fail rule lives in the driver so this site, `yo verify`
-    // and the self-verification sweep cannot disagree: the report's outcome
-    // and class decide it (DEFAULT_ON_VERIFICATION.md D11a, D14).
-    if(verify_report_is_failure(&rp.*), {
-      all_ok = false;
-    }, {
-      // A lemma, a `logic` function and a clause that cannot run have no
-      // runtime assert, so they never reach this note: they fail instead
-      // (D14 item 2a, `VerifyFnReport.no_fallback`).
-      if(verify_report_is_degraded(&rp.*), {
-        eprintln(`           (not proved: the runtime check stays)`);
-      });
-    });
-  });
-  all_ok
-});
 check_single_file :: (
   fn(
     input_path : &String,
@@ -1026,9 +958,9 @@ check_single_file :: (
     );
     return(.Ok(false));
   });
-  // check measures evaluator coverage — solver-less environments pass the
-  // verify-mode files with the loud hint (see the header comment).
-  .Ok(_run_contract_verification(io, false, available_parallelism(), input_path))
+  // check measures evaluator coverage; the run's unchecked clauses are
+  // reported once, after the last file (`run_check`).
+  .Ok(_run_contract_verification())
 });
 /// The verification targets of a `check` run: every file it checks, in both
 /// path spellings (Token.module_path is the path exactly as passed in,
@@ -1062,8 +994,8 @@ _arg_val_req :: (
   return(.Err(dyn(Box.new(`compile: option '${flag}' requires a value`))))
 });
 /// `YO_OFFLINE` set to `1`: `yo build`, `yo install`, `yo update` and
-/// `yo version` fetch nothing, as with `--offline` (neither a dependency, a
-/// release bundle nor the solver a build needs on first use).
+/// `yo version` fetch nothing, as with `--offline` (neither a dependency nor a
+/// release bundle).
 _yo_offline_env :: (fn() -> bool)(
   match(proc_env.var("YO_OFFLINE"), .Ok(v) => (v == "1"), .Err(_) => false)
 );
@@ -2660,17 +2592,13 @@ run_check :: (
         test_bodies = true;
         ai = (ai + usize(1));
       },
-      (a == "--require-solver") => {
-        set_require_solver(true);
-        ai = (ai + usize(1));
-      },
       (a == "--poll-ms") => {
         pv := try(_arg_val_req(argv, ai, String.from("--poll-ms")));
         poll_ms = match(pv.parse(u64).ok(), .Some(n) => n, .None => u64(200));
         ai = (ai + usize(2));
       },
       a.starts_with(String.from("-")) => {
-        return(.Err(dyn(Box.new(`check: unknown option '${a}'. Usage: yo check <input.yo | dir>... [--exclude PATH] [--test-bodies] [--require-solver] [--watch | --watch-once] [--poll-ms N]`))));
+        return(.Err(dyn(Box.new(`check: unknown option '${a}'. Usage: yo check <input.yo | dir>... [--exclude PATH] [--test-bodies] [--watch | --watch-once] [--poll-ms N]`))));
       },
       true => {
         target_paths.push(a.clone());
@@ -2763,6 +2691,7 @@ run_check :: (
     );
     fi = (fi + usize(1));
   });
+  _report_unchecked_clauses(&Option(String).None);
   if(total > usize(1), {
     passed := (total - failed);
     emit_chatter(`check: ${passed.to_string()}/${total.to_string()} file(s) passed`);
@@ -5630,9 +5559,9 @@ run_compile :: (
   // runner hashes exactly that list on the next build instead of walking the
   // whole project and the whole std tree per artifact. "" = unset.
   (emit_deps_to : String) = String.new();
-  // `--solver-notice <path>`: where the one missing-solver line goes when
-  // `yo build` runs this compile (it prints the line once per build).
-  (solver_notice_to : Option(String)) = Option(String).None;
+  // `--verify-notice <path>`: where the unchecked clauses' ids go when
+  // `yo build` runs this compile (it prints one line per build).
+  (verify_notice_to : Option(String)) = Option(String).None;
   // `--emcc-environment <web|node>`: sets the emcc environment codegen option.
   // It needs a CLI flag because build_runner SHELLS OUT to `compile` instead of
   // calling codegen in-process, so the value needs a flag to travel on.
@@ -5653,9 +5582,9 @@ run_compile :: (
   // paths) for diffing across commits.
   (profile : bool) = false;
   (profile_json : String) = String.new();
-  // V3: opt OUT of the post-eval contract verification (the test runner's
-  // batch compiles — a runtime harness; legs without Z3 could not compile
-  // verify-pragma fixtures otherwise).
+  // `--no-verify`: arm no verification target, so the compile counts no
+  // unchecked clause (the test runner's batch compiles — a runtime harness
+  // whose report is the tests', not the contracts').
   (no_verify : bool) = false;
   (verify_package : Option(String)) = Option(String).None;
   // `--test-harness <ordinals>`: compile the entry as one `yo test` batch, the
@@ -5932,16 +5861,11 @@ run_compile :: (
         );
         ai = (ai + _opt_step(&a_val));
       },
-      // `--require-solver`: a verification with no usable solver fails the
-      // compile instead of reporting one line (also YO_REQUIRE_SOLVER=1).
-      (a_name == "--require-solver") => {
-        set_require_solver(true);
-        ai = (ai + usize(1));
-      },
-      // `--solver-notice <path>` (`yo build`'s compiles): write the missing-
-      // solver line to <path> instead of stderr; the build prints it once.
-      (a_name == "--solver-notice") => {
-        solver_notice_to = Option(String).Some(try(_opt_value(argv, ai, a_name.clone(), a_val.clone())));
+      // `--verify-notice <path>` (`yo build`'s compiles): write the ids of
+      // the unchecked clauses to <path> instead of a line on stderr; the
+      // build counts them over all its artifacts and prints one line.
+      (a_name == "--verify-notice") => {
+        verify_notice_to = Option(String).Some(try(_opt_value(argv, ai, a_name.clone(), a_val.clone())));
         ai = (ai + _opt_step(&a_val));
       },
       // Internal to `--warm-selfcheck` (never user-facing): skip the
@@ -6489,12 +6413,13 @@ run_compile :: (
     if(emit_deps_to.len() > usize(0), {
       try(io.await(_write_depfile(emit_deps_to.clone(), input_file_entries(), io)));
     });
-    // V3: contract verification runs BEFORE codegen (under `erase` the strip
-    // pass marks the proved `ensures` asserts codegen leaves out); a failure
-    // exits 1 — the per-function lines are already printed by the helper.
+    // The contracts' tasks are drained BEFORE codegen: a body that did not
+    // load exits 1 (its line is already printed), and the clauses nothing
+    // checks at run time are reported in one line.
     prof_verify_t0 := Instant.now();
-    set_solver_notice_file(solver_notice_to.clone());
-    if(!_run_contract_verification(io, erase_proved_checks, jobs, &input_path), {
+    contracts_ok := _run_contract_verification();
+    _report_unchecked_clauses(&verify_notice_to);
+    if(!contracts_ok, {
       _compile_fail(watch_mode, int(1));
       return(.Ok(()));
     });
@@ -8856,11 +8781,8 @@ run_test :: (
         if(verbose, {
           cargv.push(String.from("--verbose"));
         });
-        // The test runner is a RUNTIME harness: verification is a static
-        // gate (yo check / yo compile / yo verify), and legs without Z3
-        // could not run verify-pragma fixtures at all if the batch compile
-        // armed their targets (a `verify`-mode module's claim would go
-        // unchecked without a solver, which fails the compile). Opt the
+        // The test runner is a RUNTIME harness: the unchecked count is
+        // check's, compile's and build's report, not a test batch's. Opt the
         // batch out.
         cargv.push(String.from("--no-verify"));
         // WASI batch binaries embed the whole evaluator, whose `evaluate()`
@@ -10932,9 +10854,6 @@ run_build_cmd :: (
         locked = true;
         offline = true;
       },
-      (arg == "--require-solver") => {
-        set_require_solver(true);
-      },
       (arg == "--watch") => {
         watch = true;
       },
@@ -10969,7 +10888,7 @@ run_build_cmd :: (
         );
       },
       arg.starts_with(String.from("-")) => {
-        return(.Err(dyn(Box.new(`build: unknown option '${arg}'. Usage: yo build [steps..] [--build-file <path>] [--list-steps] [--list-options] [-p <member>] [-j N] [--dry-run] [--locked] [--offline] [--require-solver] [--verbose] [--summary] [-- <run args>]`))));
+        return(.Err(dyn(Box.new(`build: unknown option '${arg}'. Usage: yo build [steps..] [--build-file <path>] [--list-steps] [--list-options] [-p <member>] [-j N] [--dry-run] [--locked] [--offline] [--verbose] [--summary] [-- <run args>]`))));
       },
       true => {
         steps.push(arg);
@@ -12139,14 +12058,12 @@ Options:
   --emit-c                  Print the generated C to stdout and stop
   --emit-c-to <path>        Write the generated C to <path> instead of <output>.c
   --emit-deps <path>        Write the files this compile read, one per line
-  --solver-notice <path>    Write the missing-solver line to <path>, not stderr (yo build prints it once)
-  --verify-package <root>   Prove every module of the package at <root> (not std, not a dependency), not only the entry (yo build passes it)
+  --verify-notice <path>    Write the unchecked clauses to <path>, not a line on stderr (yo build prints one line)
+  --verify-package <root>   Count the unchecked clauses of every module of the package at <root> (not std, not a dependency), not only the entry's (yo build passes it)
   --skip-c-compiler         Generate C but skip the C compile
   --proved-checks <keep|erase>
-                            keep (default): every runtime check stays. erase: a
-                            guard or ensures assert the verifier proved leaves the
-                            binary, unless its proof rests on something unchecked
-  --require-solver          Fail when proofs are due and no Z3 solver runs (also YO_REQUIRE_SOLVER=1)
+                            keep (default): every runtime check stays. No build
+                            proves a check, so erase builds what keep builds
   --skip-codegen            Evaluate only (no C generation)
   --emit-chunks <n|auto>    Split emitted C into n translation units (implies LTO);
                             auto picks n from emitted size and core count (YO_JOBS overrides)
@@ -12202,13 +12119,12 @@ Examples:
   --emit-c                  把生成的 C 打印到 stdout 然后停止
   --emit-c-to <path>        把生成的 C 写到 <path>，代替 <output>.c
   --emit-deps <path>        把本次编译读取的文件逐行写入该文件
-  --solver-notice <path>    把缺少求解器的那一行写入该文件而非 stderr（yo build 只打印一次）
-  --verify-package <root>   证明 <root> 处包的每个模块（不含 std 与依赖），而不只是入口（yo build 会传入）
+  --verify-notice <path>    把未检查的子句写入该文件而非在 stderr 打印一行（yo build 只打印一行）
+  --verify-package <root>   统计 <root> 处包的每个模块（不含 std 与依赖）中未检查的子句，而不只是入口的（yo build 会传入）
   --skip-c-compiler         只生成 C，跳过 C 编译
   --proved-checks <keep|erase>
-                            keep（默认）：保留所有运行期检查。erase：验证器已证明的
-                            守卫或 ensures 断言从二进制中移除，除非其证明依赖未检查的前提
-  --require-solver          需要证明却没有可运行的 Z3 求解器时失败（亦可设 YO_REQUIRE_SOLVER=1）
+                            keep（默认）：保留所有运行期检查。没有任何构建会证明
+                            检查，所以 erase 与 keep 构建出同样的程序
   --skip-codegen            只做求值（不生成 C）
   --emit-chunks <n|auto>    把生成的 C 拆成 n 个翻译单元（隐含 LTO）；
                             auto 按产物大小与核数选 n（可用 YO_JOBS 覆盖）
@@ -12257,7 +12173,6 @@ Options:
   --locked                  Fail if resolving dependencies would change yo.lock
   --offline                 Fail if fetching dependencies would need the network (also YO_OFFLINE=1)
   --frozen                  --locked and --offline
-  --require-solver          Fail when proofs are due and no Z3 solver runs (also YO_REQUIRE_SOLVER=1)
   --watch                   Rebuild on source changes (artifacts recompile in-process)
   --poll-ms <ms>            Watch poll interval (default 200)
   --max-rss-mb <N>          Watch only: restart the resident process once it exceeds N MB
@@ -12289,7 +12204,6 @@ Examples:
   --locked                  若解析依赖会改动 yo.lock 则失败
   --offline                 若抓取依赖需要联网则失败（亦可设 YO_OFFLINE=1）
   --frozen                  同时 --locked 与 --offline
-  --require-solver          需要证明却没有可运行的 Z3 求解器时失败（亦可设 YO_REQUIRE_SOLVER=1）
   --watch                   源码变化时重新构建（产物在同一进程内重新编译）
   --poll-ms <ms>            监听轮询间隔（默认 200）
   --max-rss-mb <N>          仅监听模式：常驻进程超过 N MB 时重启
@@ -12506,7 +12420,6 @@ over them — use 'yo compile --skip-c-compiler' to catch that class.
 
 Options:
   --exclude <path>          Exclude a directory/file (repeatable)
-  --require-solver          Fail when proofs are due and no Z3 solver runs (also YO_REQUIRE_SOLVER=1)
   --watch                   Re-check on source changes
   --watch-once              One watch iteration (for scripting)
   --poll-ms <ms>            Watch poll interval
@@ -12525,7 +12438,6 @@ Examples:
 
 选项：
   --exclude <path>          排除目录/文件（可重复）
-  --require-solver          需要证明却没有可运行的 Z3 求解器时失败（亦可设 YO_REQUIRE_SOLVER=1）
   --watch                   源码变化时重新检查
   --watch-once              只做一轮监听检查（供脚本使用）
   --poll-ms <ms>            监听轮询间隔

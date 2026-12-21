@@ -13,11 +13,11 @@
 { VcSort, VcSortNode, VcOp, VcTerm, VcTermNode, VcQuantKind, VcQuery, new_vc_query, vc_eq, vc_and, vc_or, vc_not, vc_imp, vc_distinct } :: import("../../src/verifier/terms.yo");
 { mangle_vc_name, encode_sort, encode_term, encode_content, encode_script, encode_fundecl, default_encode_options } :: import("../../src/verifier/encode.yo");
 { Z3Sexpr, parse_z3_sexprs, z3_sexpr_to_string, z3_check_sat_of, z3_unsat_core_of, z3_value_pairs_of, run_z3_script, run_z3_scripts } :: import("../../src/verifier/z3.yo");
-{ default_verify_run_config, verify_cache_key, verdict_of_response, solver_answer_of_response, VerifyVerdict, VerifyRunConfig, resolve_solver_sync, SolverResolution, verifier_harness_self_test, VerifyFnReport, VerifyProbeReport, VerifyFnObligation, verify_report_is_vacuous, verify_outcome_names, verify_report_is_failure, verify_report_is_degraded, summarize_verify_reports, verify_summary_count, verify_covered_count, VerifyCoverageGap, verify_coverage_gap } :: import("../../src/verifier/driver.yo");
+{ default_verify_run_config, verify_cache_key, verdict_of_response, solver_answer_of_response, VerifyVerdict, VerifyRunConfig, resolve_solver_sync, SolverResolution, verifier_harness_self_test, VerifyFnReport, VerifyProbeReport, VerifyFnObligation, verify_report_is_vacuous, verify_outcome_names, verify_report_is_failure, verify_report_is_degraded, summarize_verify_reports, verify_summary_count, verify_covered_count, VerifyCoverageGap, verify_coverage_gap, unchecked_clauses_line } :: import("../../src/verifier/driver.yo");
 { display_module_path, canonical_module_path } :: import("../../src/utils.yo");
 { _pointer_width } :: import("../../src/verifier/vc.yo");
 { run_vc_query, verify_cache_dir, _cache_lookup, _cache_store, verify_cache_epoch_dir_name } :: import("../../src/verifier/driver.yo");
-{ _z3_exists_sync, _z3_temp_path, _z3_read_file_sync, z3_version_of_binary, SolverProbe, probe_solver_at, solver_unavailable_line, z3_host_triple, z3_binary_path, Z3_VERSION } :: import("../../src/verifier/z3.yo");
+{ _z3_exists_sync, _z3_temp_path, _z3_read_file_sync, z3_version_of_binary, SolverProbe, probe_solver_at, z3_host_triple, z3_binary_path, Z3_VERSION } :: import("../../src/verifier/z3.yo");
 { set_current_target, parse_target, host_target } :: import("../../src/target.yo");
 { current_dir } :: import("std/env");
 { Path } :: import("std/path");
@@ -469,15 +469,11 @@ test("probe_solver_at: a dangling path, a binary that cannot answer, one that ca
     _ => assert(false, "a binary that answers --version is Usable")
   );
 });
-test("solver_unavailable_line: one line naming the case, the consequence and the fix", {
-  missing := solver_unavailable_line(&SolverProbe.Missing, false);
-  assert(missing.starts_with("verify: no Z3 solver found — contracts keep their runtime asserts, so nothing is proved"), &missing);
-  assert(missing.contains(Z3_VERSION), "the remedy names the pinned version");
-  assert(!missing.contains("\n"), "one line");
-  broken := solver_unavailable_line(&SolverProbe.Unusable(path : String.from("/x/z3"), detail : String.from("not found")), false);
-  assert(broken.starts_with("verify: the Z3 solver at '/x/z3' cannot run (not found) — contracts keep their runtime asserts"), &broken);
-  required := solver_unavailable_line(&SolverProbe.NotFound(path : String.from("/x/z3")), true);
-  assert(required.starts_with("verify: error: solver path '/x/z3' does not exist, and --require-solver"), &required);
+test("unchecked_clauses_line: one line naming the count and that nothing checks them", {
+  line := unchecked_clauses_line(usize(3));
+  assert(line == "verify: 3 clause(s) unchecked — nothing checks them at run time in this build", &line);
+  assert(!line.contains("\n"), "one line");
+  assert(!line.contains("Z3") && !line.contains("solver"), "no build names a solver");
 });
 test("z3_binary_path: the solver cache's directory is named by the pin and this host's triple", {
   triple := z3_host_triple();

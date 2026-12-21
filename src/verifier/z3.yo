@@ -33,7 +33,6 @@
 //!              wall-clock backstop stopped it
 pragma(Pragma.AllowUnsafe);
 { String, StringBuilder } :: import("std/string");
-{ eprintln } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 { env, temp_dir } :: import("std/env");
 { host_target, is_target_windows, is_target_linux, is_target_macos, arch_triple_str } :: import("../target.yo");
@@ -298,59 +297,6 @@ probe_solver :: (fn(explicit : &Option(String)) -> SolverProbe)({
 forget_solver_probe :: (fn() -> unit)({
   g_solver_probe_key = Option(String).None;
   g_solver_probe = Option(SolverProbe).None;
-});
-// ----------------------------------------------------------------------------
-// Reporting a solver that is missing or cannot run
-// ----------------------------------------------------------------------------
-/// `--require-solver` (compile, check, build): a verification that cannot run
-/// for want of a solver fails instead of reporting one line.
-(mut(g_require_solver) : bool) = false;
-set_require_solver :: (fn(on : bool) -> unit)({
-  g_require_solver = on;
-});
-/// `--require-solver` or `YO_REQUIRE_SOLVER=1`.
-solver_required :: (fn() -> bool)(
-  g_require_solver || match(env.var("YO_REQUIRE_SOLVER"), .Ok(v) => (v == "1"), .Err(_) => false)
-);
-/// `--solver-notice <file>` (set by `yo build` on its compiles): write the
-/// solver line to this file instead of printing it, and the build prints it
-/// once for the whole build.
-(mut(g_solver_notice_file) : Option(String)) = Option(String).None;
-set_solver_notice_file :: (fn(path : Option(String)) -> unit)({
-  g_solver_notice_file = path;
-});
-(mut(g_solver_notice_printed) : bool) = false;
-/// The one line for a verification that has tasks and no usable solver;
-/// `required`: `solver_required()`.
-solver_unavailable_line :: (fn(probe : &SolverProbe, required : bool) -> String)({
-  what := match(
-    probe,
-    .Missing => String.from("no Z3 solver found"),
-    .NotFound(path) => `solver path '${path}' does not exist`,
-    .Unusable(path, detail) => `the Z3 solver at '${path}' cannot run (${detail})`,
-    .Usable(path, _) => `the Z3 solver at '${path}' was not used`
-  );
-  remedy := `Run 'yo verify <file>' once to fetch Z3 ${Z3_VERSION}, or point YO_Z3_PATH at one.`;
-  cond(
-    required => `verify: error: ${what}, and --require-solver (or YO_REQUIRE_SOLVER=1) requires one. ${remedy}`,
-    true => `verify: ${what} — contracts keep their runtime asserts, so nothing is proved. ${remedy}`
-  )
-});
-/// Report `line` once per process: on stderr, or into the `--solver-notice`
-/// file when `yo build` asked for it (every compile writes its own file).
-report_solver_unavailable :: (fn(line : &String) -> unit)({
-  match(
-    g_solver_notice_file.clone(),
-    .Some(path) => {
-      _ := _z3_write_file_sync(&path, line);
-    },
-    .None => {
-      if(!g_solver_notice_printed, {
-        eprintln(line);
-        g_solver_notice_printed = true;
-      });
-    }
-  );
 });
 // ============================================================================
 // The query protocol
@@ -930,11 +876,6 @@ export(
   probe_solver_at,
   probe_solver,
   forget_solver_probe,
-  set_require_solver,
-  solver_required,
-  set_solver_notice_file,
-  solver_unavailable_line,
-  report_solver_unavailable,
   run_z3_script,
   run_z3_scripts,
   _z3_exists_sync,

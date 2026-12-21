@@ -22,7 +22,6 @@ import("std/fmt");
 { platform, Platform, id : process_id } :: import("std/process");
 { exit } :: import("std/libc/stdlib");
 { BuildRegistry, BuildArtifact, ArtifactKind, BuildVerifyConfig, ResolvedDep } :: import("../../src/evaluator/builtins/build.yo");
-{ forget_solver_probe } :: import("../../src/verifier/z3.yo");
 _mk_artifact :: (fn(kind : ArtifactKind, name : &String, root : &String) -> BuildArtifact)(
   BuildArtifact(
     kind : kind,
@@ -328,12 +327,11 @@ test("artifact stamp: a different compiler binary is a different stamp", {
   assert(!(a1 == b), "a different compiler binary must not match the recorded stamp");
   assert(a1 == a2, "the same compiler and inputs reproduce the stamp");
 });
-test("artifact stamp: installing or replacing the solver is a different stamp", {
-  /// An artifact compiled with no solver kept its runtime checks unproved; once
-  /// a solver is installed the cached artifact must not be served, nor one
-  /// proved by another solver (plans/backlog/DEFAULT_ON_VERIFICATION.md §5
-  /// item 8). `/bin/echo --version` prints a line and exits 0, so the probe
-  /// takes it for a solver.
+test("artifact stamp: no solver is an input of a build", {
+  /// No build calls a solver (plans/backlog/PROOF_KERNEL.md K-D2), so what
+  /// `YO_Z3_PATH` names does not move the stamp: a dangling path, a binary
+  /// that answers `--version` (`/bin/echo`) and no setting at all give one
+  /// stamp.
   dir := `/tmp/yo_build_stamp_solver_fixture`;
   io.await(create_dir_all(Path.new(dir.as_str()), io)).expect("test io failed");
   depfile := `${dir}/app.deps`;
@@ -344,27 +342,21 @@ test("artifact stamp: installing or replacing the solver is a different stamp", 
   set_compiler_identity(String.from("compiler-A"));
   saved_z3_path := env.var("YO_Z3_PATH");
   _ := env.set_var("YO_Z3_PATH", "/nonexistent/yo-stamp-z3");
-  forget_solver_probe();
-  without1 := io.await(artifact_input_stamp(argv.clone(), dir.clone(), depfile.clone(), true, true, ArrayList(String).new(), io)).expect("test io failed");
+  dangling := io.await(artifact_input_stamp(argv.clone(), dir.clone(), depfile.clone(), true, true, ArrayList(String).new(), io)).expect("test io failed");
   _ := env.set_var("YO_Z3_PATH", "/bin/echo");
-  forget_solver_probe();
-  with_solver := io.await(artifact_input_stamp(argv.clone(), dir.clone(), depfile.clone(), true, true, ArrayList(String).new(), io)).expect("test io failed");
-  _ := env.set_var("YO_Z3_PATH", "/nonexistent/yo-stamp-z3");
-  forget_solver_probe();
-  without2 := io.await(artifact_input_stamp(argv.clone(), dir.clone(), depfile.clone(), true, true, ArrayList(String).new(), io)).expect("test io failed");
+  answering := io.await(artifact_input_stamp(argv.clone(), dir.clone(), depfile.clone(), true, true, ArrayList(String).new(), io)).expect("test io failed");
+  _ := env.remove_var("YO_Z3_PATH");
+  unset := io.await(artifact_input_stamp(argv.clone(), dir.clone(), depfile.clone(), true, true, ArrayList(String).new(), io)).expect("test io failed");
   match(
     saved_z3_path,
     .Ok(p) => {
       _ := env.set_var("YO_Z3_PATH", p.as_str());
     },
-    .Err(_) => {
-      _ := env.remove_var("YO_Z3_PATH");
-    }
+    .Err(_) => ()
   );
-  forget_solver_probe();
-  assert(without1.len() > usize(0), "the record pass produced a stamp");
-  assert(!(without1 == with_solver), "installing a solver must not match a stamp recorded without one");
-  assert(without1 == without2, "the same solver state reproduces the stamp");
+  assert(dangling.len() > usize(0), "the record pass produced a stamp");
+  assert(dangling == answering, "a solver on the machine must not change the stamp");
+  assert(dangling == unset, "no YO_Z3_PATH gives the same stamp");
 });
 test("artifact stamp: an input the depfile names that is gone disables the cache", {
   /// The DECISION pass re-hashes every input the last depfile names; one that
