@@ -102,6 +102,20 @@ Hardening (branch `ci/release-tail-hardening`): bump moved to its own
 lever added, v0.2.14→v0.2.15 pins bumped manually via PR. Remaining USER
 ACTION: add the Workflows permission to `RELEASE_PAT`.
 
+## Seed-gated follow-up (2026-12-21): the artifact builtins drop the held `proved_checks` position (PROOF_KERNEL K-D7)
+
+**Generation A (branch `v0292/k0`):** `proved_checks` and `--proved-checks` are deleted at PROOF_KERNEL K0. The
+seed evaluates the tree's `std/build.yo`, and its `__yo_build_executable` still takes eight arguments and its
+`__yo_build_static_library`/`__yo_build_shared_library` five, the last being `proved_checks`. So `std/build.yo`
+passes the literal `"keep"` there, and the tree's builtins accept that position absent or `"keep"` and reject any
+other value (`_build_check_kept_position`, `src/evaluator/builtins/build.yo`). A build that runs the seed still
+fetches Z3 on a build with no solver, so the workflows' seed-run `yo build` steps keep `--offline`, and their comments
+say why.
+
+**Once `SEED_VERSION` carries K0 (v0.2.92 or later):** `std/build.yo` passes seven and four arguments, the builtins
+take exactly that many, `_build_check_kept_position` is deleted, and the seed-run steps' `--offline` comments drop
+the Z3 reason.
+
 ## Seed-gated follow-up (2026-12-21): contract clauses go back to `&&`/`||` once the seed drops their temporaries once
 
 **Generation A (landed, branch `v0291/fix-sc-drop`):** the code generator no longer drops a short-circuit
@@ -248,6 +262,9 @@ and a seed from before VCACHE-1 still writes the flat per-user directory.
 
 **Generation B (once `SEED_VERSION` is v0.2.87):** drop `~/.cache/yo/verify-cache` from that job's `Restore` /
 `Prune` / `Save the verify cache` steps; the seed's `yo verify` then writes `yo-out/verify-cache` like the rest.
+
+**Moot at PROOF_KERNEL K0 (branch `v0292/k0`):** the `yo verify` steps and the verify cache's `Restore`, `Prune` and
+`Save` steps are deleted with the command.
 
 ## Seed-gated follow-up (2026-12-09): the executor operations start in place (ALLOCATION_FREE_ASYNC AFA-8)
 
