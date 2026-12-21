@@ -1663,7 +1663,9 @@ evaluate_match :: (
       // pointee's type and its C slot holds the pointer (`is_ref`), so
       // `r.f`, `r.m()`, `r.*` and a lend of `r` read through it. A `&`
       // payload is read-only (`is_imm_borrow`, a `r : &T` parameter's
-      // flag).
+      // flag). Over an UNSIZED pointee (`&str`, `&[T]`, `&Dyn(T)`) the slot
+      // holds the fat pair itself, as a let-bound view's (`t := s.as_str()`)
+      // does: codegen never makes it a pointer slot read through.
       // A `mut` match's place binding of a reference payload stays the
       // payload slot itself (re-pointing it is decision 25's).
       // A `&(str, static)` payload (`.Some(s)` over an
@@ -1863,6 +1865,13 @@ evaluate_match :: (
         },
         .None => ()
       );
+      // A static view (`p_view`) borrows nothing, recorded so: a read of it,
+      // and a call it is passed to bare, hold no place — never the binding's
+      // own slot, which ends with the arm
+      // (issues/fixed/2026-12-20-a-match-arm-view-of-an-unsized-pointee-is-read-through-as-a-pointer.md).
+      if(p_view, {
+        match(&_added, .Some(sv_var) => note_ref_payload_held(sv_var.*.*.id(), &ArrayList(OriginRootPlace).new()), .None => ());
+      });
       // G-E: a binding that holds an origin holds the scrutinee's; a
       // parameter scrutinee's declared type is its record, and a reference
       // payload's holding is `origin_held_by`'s computation just above.

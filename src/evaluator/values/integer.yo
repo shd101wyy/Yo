@@ -1,7 +1,9 @@
 //! evaluate_integer_literal — evaluates integer literal expressions.
 //!
 //! Integer literals are stored as `IntLit(raw)` where `raw` is the decimal
-//! string of the parsed value. The type is determined from `ctx.expected_type`:
+//! string of the parsed value: the true value for a `comptime_int`, the `i64`
+//! bit pattern for a fixed-width type (VERDICTS-124). The type is determined
+//! from `ctx.expected_type`:
 //! if the expected type is a specific integer size, that type is used;
 //! otherwise `t_comptime_int()` is the default.
 { String } :: import("std/string");
@@ -32,7 +34,8 @@ import("std/fmt");
   is_float_type
 } :: import("../../types/guards.yo");
 { AnyError } :: import("std/error");
-{ format_error_message } :: import("../../error.yo");
+{ format_error_message, with_code } :: import("../../error.yo");
+{ E_COMPTIME_INT_ABOVE_64_BITS } :: import("../../diagnostics.yo");
 { parse_raw_int } :: import("../../utils.yo");
 /// Throw E1102 when the integer literal spelled `text` (optionally with a
 /// leading `-`) does not fit the fixed-width integer type `ty`. No-op for a
@@ -68,22 +71,12 @@ check_literal_fits :: (fn(text : &String, ty : &TypeValue, tok : &Token) -> Resu
 /// The E1102 message when a `comptime_int` VALUE (raw decimal, as `IntLit`
 /// carries it) converted into the fixed-width integer type `ty` does not fit — a
 /// comptime integer constant or a folded `comptime_int` expression flowing
-/// into a typed slot (`(y : u8) = (200 + 100)`, `u8(big_constant)`). One
-/// ambiguity is left open on purpose: a comptime integer above `i64::MAX` is
-/// carried as its i64 bit pattern, so a NEGATIVE raw value bound for a
-/// 64-bit unsigned target may be that bit pattern (`u64(18446744073709551615)`)
-/// and is accepted. Narrower targets are exact either way: neither reading of
-/// a negative raw fits them.
+/// into a typed slot (`(y : u8) = (200 + 100)`, `u8(big_constant)`). The text
+/// is the TRUE value with its sign (VERDICTS-124), so the check is exact for
+/// every target: a negative is refused by `u64`/`usize` (`u64(0 - 1)`), and a
+/// value above `i64.MAX` by `i64` (`i64(10000000000000000000)`).
 comptime_int_value_misfit :: (fn(raw : &String, ty : &TypeValue) -> Option(String))({
   negative := raw.starts_with(`-`);
-  unsigned64 := match(
-    target_integer_type_range(ty),
-    .Some(r) => ((r.min == i64(0)) && (r.max == u64(18446744073709551615))),
-    .None => false
-  );
-  if(negative && unsigned64, {
-    return(Option(String).None);
-  });
   digits := if(negative, raw.substring(usize(1), raw.len()), raw.clone());
   match(
     parse_raw_int(&digits),
@@ -148,7 +141,11 @@ evaluate_integer_literal :: (
       )
     );
   });
-  // Parse to i64, normalize to decimal string
+  // Parse to the 64-bit pattern, normalize to decimal string. `.None` — a
+  // magnitude above `u64.MAX`, decimal or prefixed — is E0952: the compiler
+  // holds a compile-time integer in 64 bits until std has big naturals, and
+  // this used to be a plain message on a branch commented `// unreachable`
+  // (issues/2026-12-20-comptime-int-is-64-bit-in-the-compiler-arithmetic-wraps-silently-and-a-larger-literal-is-a-parse-error.md).
   parsed := match(
     parse_raw_int(&tok.*.value.*),
     .Some(n) => n,
@@ -157,17 +154,19 @@ evaluate_integer_literal :: (
         .Err(
           dyn(
             Box.new(
-              format_error_message(
-                &tok,
-                `Failed to parse integer literal: ${tok.*.value.*}`
+              with_code(
+                format_error_message(
+                  &tok,
+                  `comptime_int is unbounded, but this compiler holds a compile-time integer in 64 bits until std has big naturals: the literal ${tok.*.value.*} is above 18446744073709551615`
+                ),
+                E_COMPTIME_INT_ABOVE_64_BITS
               )
             )
           )
         )
-      ) // unreachable
+      );
     }
   );
-  raw := parsed.to_string();
   // Determine the type from the expected_type context.
   ty := match(
     &ctx.expected_type,
@@ -193,7 +192,16 @@ evaluate_integer_literal :: (
   // The magnitude comes from the TOKEN, not `parsed`: a literal above
   // `i64::MAX` is carried as its i64 bit pattern.
   try(check_literal_fits(tok.*.value.*.clone(), &ty, &tok));
-  val := Rc.new(EvalValueNode.IntLit(raw.clone()));
+  // A `comptime_int` keeps the canonical decimal text of its TRUE value,
+  // `10000000000000000000` and not its `i64` pattern `-8446744073709551616`,
+  // so every fold reads the sign it has (VERDICTS-124). A typed literal keeps
+  // the `i64` pattern text the typed domain uses (`u64` 18446744073709551615
+  // is `-1`), which a typed slot's C literal and every pattern reader expect.
+  raw := cond(
+    is_comptime_int_type(&ty) => u64(parsed).to_string(),
+    true => parsed.to_string()
+  );
+  val := Rc.new(EvalValueNode.IntLit(raw));
   info := new_expr_info(env, &ty);
   info.set_value(.Some(val));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &info);

@@ -61,7 +61,7 @@ pragma(Pragma.AllowUnsafe);
 { lookup_method_callee_value, lookup_lowering, ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to, expr_info_adopt_env } :: import("../expr-info.yo");
 { TypeValue, TypeValueNode, t_refine_inner, no_types, no_labels, SharedList, t_slot_is_mut_ref, fn_param_slots, fn_result_slot, t_slot_is_borrow, t_slot_pointee } :: import("../types/definitions.yo");
 { _result_origin_roots } :: import("../evaluator/values/impl.yo");
-{ canonical_module_path, debug_knob } :: import("../utils.yo");
+{ canonical_module_path, debug_knob, parse_raw_int } :: import("../utils.yo");
 { eprintln } :: import("std/fmt");
 { unique_box_payload_type } :: import("../types/guards.yo");
 { get_current_target } :: import("../target.yo");
@@ -2441,9 +2441,12 @@ _rename_vars :: (fn(t : &VcTerm, map : &HashMap(String, String)) -> VcTerm)(
 // Literal folding
 // ============================================================================
 /// IntLit raw text ("-5", "42", "0xFF") → two's-complement bit pattern.
+/// `parse_raw_int` reads every text an `IntLit` carries: the typed domain's
+/// `i64` pattern and a `comptime_int`'s true value above `i64.MAX`
+/// (VERDICTS-124), which `i64.from_str_radix` gave no literal term.
 _int_lit_bits :: (fn(raw : &String) -> Option(u64))(
   match(
-    i64.from_str_radix(raw.as_str(), u32(10)).ok(),
+    parse_raw_int(raw),
     .Some(n) => Option(u64).Some(u64(n)),
     .None => Option(u64).None
   )

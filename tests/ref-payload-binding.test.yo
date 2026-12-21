@@ -481,3 +481,204 @@ test("ref payload: generic `String` methods on `xs.get(i).unwrap()`", {
   line := xs.get(usize(0)).unwrap();
   assert(line.find(`/`) == Option(usize).Some(usize(4)), "find on a binding of the reference");
 });
+// A reference payload whose pointee is UNSIZED (`&str`, `&[T]`, `&Dyn(T)`,
+// any origin, `&mut` too) is the fat view it is (decision 49 S2): the arm
+// binds it as `t := s.as_str()` binds — its C local is the pair, read as its
+// name — never as a pointer slot read through `(*rest)`, which the C compiler
+// rejected for the left operand of `==`, a condition and a copy
+// (issues/fixed/2026-12-20-a-match-arm-view-of-an-unsized-pointee-is-read-through-as-a-pointer.md).
+{ yield_now } :: import("std/async/waker");
+{ RefCell } :: import("std/sync/refcell");
+_view_of :: (fn(s : &String) -> Option(&str))(.Some(s.as_str()));
+_view_pick :: (fn(k : usize) -> Option(&str))(
+  cond(
+    (k == usize(0)) => .Some("a"),
+    true => .None
+  )
+);
+_view_first :: (fn(xs : &[i32]) -> Option(&[i32]))(.Some(xs));
+_view_first_mut :: (fn(xs : &mut [i32]) -> Option(&mut [i32]))(.Some(xs));
+_view_len :: (fn(xs : &[i32]) -> usize)(xs.len());
+_view_len_mut :: (fn(xs : &mut [i32]) -> usize)(xs.len());
+test("view payload: a `&str` binding is the left operand of `==`, a condition and a copy", {
+  s := String.from("ab");
+  assert(match(_view_of(&s), .Some(rest) => (rest == "ab"), .None => false), "rest == \"ab\" as the arm's tail");
+  n := match(
+    _view_of(&s),
+    .Some(rest) => {
+      b := (rest == "ab");
+      c := if(rest == "ab", usize(1), usize(0));
+      w := rest;
+      cond(b => (c + w.len()), true => usize(0))
+    },
+    .None => usize(0)
+  );
+  assert(n == usize(3), "the comparison, the condition and the copy");
+  assert(match(_view_pick(usize(0)), .Some(rest) => (rest == "a"), .None => false), "a payload with no argument to borrow");
+  k := match(
+    _view_pick(usize(0)),
+    .Some(rest) => {
+      b := rest;
+      b.len()
+    },
+    .None => usize(0)
+  );
+  assert(k == usize(1), "`b := rest` copies the view");
+});
+test("view payload: `&[T]` and `&mut [T]` bindings are read, passed on and copied", {
+  mut(v) := ArrayList(i32).new();
+  v.push(i32(1));
+  v.push(i32(2));
+  n := match(
+    _view_first(&v.*),
+    .Some(xs) => {
+      w := xs;
+      xs.len() + _view_len(xs) + w.len()
+    },
+    .None => usize(0)
+  );
+  assert(n == usize(6), "a `&[i32]` view read as a receiver, passed and copied");
+  m := match(
+    _view_first_mut(&mut v.*),
+    .Some(xs) => {
+      a := _view_len_mut(xs);
+      w := xs;
+      a + w.len()
+    },
+    .None => usize(0)
+  );
+  assert(m == usize(4), "a `&mut [i32]` view passed and moved");
+});
+test("view payload: a `&Dyn(Trait)` binding is copied and dispatches", {
+  (d : Box(Dyn(_Shape))) = dyn(Box.new(_Sq(s : i32(3))));
+  a := match(
+    _first(&d.*),
+    .Some(r) => {
+      w := r;
+      w.area() + r.area() + _area(w)
+    },
+    .None => i32(0)
+  );
+  assert(a == i32(27), "the copy and the binding dispatch through the vtable");
+});
+test("view payload: an arm reads its view before and after an `await`", {
+  out := Rc.new(RefCell(usize).new(usize(0)));
+  task := io.async({ out : Rc.clone(out) }(io : Io) => {
+    s := String.from("ab");
+    r := match(
+      _view_of(&s),
+      .Some(rest) => {
+        a := (rest == "ab");
+        io.await(yield_now(io));
+        b := (rest == "ab");
+        w := rest;
+        cond((a && b) => w.len(), true => usize(0))
+      },
+      .None => usize(0)
+    );
+    mut(v) := ArrayList(i32).new();
+    v.push(i32(7));
+    q := match(
+      _view_first(&v.*),
+      .Some(xs) => {
+        d := xs;
+        io.await(yield_now(io));
+        c := xs;
+        c.len() + (d.len() - usize(1))
+      },
+      .None => usize(0)
+    );
+    out.*.with_mut(cur => {
+      cur.* = (r + q);
+    });
+  });
+  io.await(task);
+  assert(out.*.with(cur => cur.*) == usize(3), "both views read after the suspension");
+});
+// A view passed bare to a reference parameter passes the reference it holds,
+// as a reference binding does, never its own slot: the call's result may
+// outlive the arm binding (`error_chain`'s walk, `std/error.yo`), and a
+// static view's result borrows nothing.
+_view_next :: (fn(e : &str) -> Option(&str))(.Some(e));
+_view_walk :: (fn(s : &str) -> usize)({
+  mut(cur) := Option(&str).Some(s);
+  mut(n) := usize(0);
+  while(n < usize(4), {
+    match(
+      cur,
+      .Some(link) => {
+        cur = _view_next(link);
+        n = (n + link.len());
+      },
+      .None => {
+        break;
+      }
+    );
+  });
+  n
+});
+_view_walk_static :: (fn(o : Option(&(str, static))) -> usize)({
+  mut(cur) := Option(&str).None;
+  mut(n) := usize(0);
+  while(n < usize(4), {
+    match(
+      o,
+      .Some(link) => {
+        nx := _view_next(link);
+        cur = nx;
+        n = (n + link.len());
+      },
+      .None => {
+        break;
+      }
+    );
+  });
+  n + match(cur, .Some(c) => c.len(), .None => usize(0))
+});
+test("view payload: a view passed on bare holds what it holds, not its slot", {
+  s := String.from("ab");
+  assert(_view_walk(s.as_str()) == usize(4), "a non-static view walked through a loop");
+  assert(_view_walk_static(.Some("ab")) == usize(6), "a static view's result outlives the arm");
+});
+// The view still borrows its source, exactly as the let-bound view
+// `t := s.as_str()` does: a write of `s` while it is live, and a store of
+// it that outlives `s`, are rejected with the let-bound view's diagnostics;
+// a reversed `==` is the let-bound view's E0926.
+comptime_expect_error(
+  _view_write_source_live :: (fn() -> unit)({
+    mut(s) := String.from("ab");
+    match(
+      _view_of(&s),
+      .Some(rest) => {
+        s.push_str("c");
+        _ := rest.len();
+      },
+      .None => ()
+    );
+  }),
+  "`rest` borrows `s` with `&` and is still live"
+);
+comptime_expect_error(
+  _view_outlives_source :: (fn() -> usize)({
+    mut(keep) := Option(&str).None;
+    {
+      s := String.from("ab");
+      match(
+        _view_of(&s),
+        .Some(rest) => {
+          keep = .Some(rest);
+        },
+        .None => ()
+      );
+    };
+    match(keep, .Some(k) => k.len(), .None => usize(0))
+  }),
+  "the reference would outlive the storage it points into"
+);
+comptime_expect_error(
+  _view_reversed_eq :: (fn() -> bool)({
+    s := String.from("ab");
+    match(_view_of(&s), .Some(rest) => ("ab" == rest), .None => false)
+  }),
+  "`rest` is a reference (`&str`)"
+);

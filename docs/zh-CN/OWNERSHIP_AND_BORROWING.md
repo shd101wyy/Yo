@@ -237,6 +237,27 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
+### 通过共享接收者返回的 `&mut` 结果
+
+arena 从 `&self` 接收者交出 `&mut` 引用，这样一次分配不会把 arena 冻结，妨碍下一次分配。当参数 `p` 的类型在自身存储中含有 `UnsafeCell` 时，`&mut(T, p)` 结果可以指出 `&` 参数 `p`：arena 通过该单元写入它的内存块，方法体在 unsafe 代码中保证每个结果都没有别名。结果在 arena 上保留的借用仍是共享的，因此两个结果与对 arena 的读取可以共存，而在某个结果存活时对 arena 执行 `reset`（`&mut self` 方法）、移动或 drop 会报 E0911。
+
+```yo ignore
+Slots :: struct(a : i32, b : i32);
+Bump :: struct(_s : UnsafeCell(Slots));
+impl(
+  Bump,
+  alloc_a : (fn(self : &Self, v : i32) -> &mut(i32, self))({
+    s := self._s.get();
+    unsafe(consume(s.*.a = v));
+    &mut s.*.a
+  })
+);
+// p := arena.alloc_a(i32(1)); q := arena.alloc_b(i32(2)); 两者同时存活并被写入；
+// p 存活时调用 arena.reset() 报 E0911。
+```
+
+`&mut(T, p)` 结果若指出类型不含 `UnsafeCell` 的 `&` 参数，在定义处报 E0951：任何调用都无法绑定它。
+
 ## 函数与参数
 
 ### 三种参数模式
@@ -771,11 +792,13 @@ export(main);
 
 - 列表是穷尽的：函数体只能提到列出的捕获和模块级项。`{}()` 不捕获任何东西。
 - 捕获列表中的引用按同样的 `&y` / `&mut z` 实参来判断：`&mut` 捕获需要 `mut` 位置，闭包存活期间
-  它借用的位置被冻结（与捕获冲突的访问是 E0910）。
+  它借用的位置被冻结（与捕获冲突的访问是 E0911）。
 - 没有列表时，闭包捕获其函数体提到的局部变量。当闭包应该借用（`{ &y }`、`{ &mut z }`），
   或拷贝应当显式（`{ s2 : s.clone() }`）时，请写出列表。
-- 持有引用的闭包和任何持有引用的值一样受检查：它可以被绑定、调用和借出，只有在它借用的东西比函数活得更久时
-  才能被返回。越过局部变量返回它、把它存入 `Dyn`、把它移入会保留它的按值参数，或派生它，都是 E0909。
+- 持有引用的闭包和任何持有引用的值一样受检查：它可以被绑定、调用、借出，并移入按值的
+  `Impl(FnOnce(...))`、`Impl(Fn(...))` 或泛型 `F` 形参，只有在它借用的东西比函数活得更久时才能被返回。
+  越过局部变量返回它是 E0912；把它存入字段或 `Dyn`、用作类型实参，或传入带 `Escapable` 或 `Send`
+  约束的形参，都是 E0909。
 - `&mut` 捕获使闭包只能移动。
 
 ### `Fn`、`FnMut`、`FnOnce`
@@ -825,7 +848,9 @@ export(main);
 
 - std 中不逃逸的回调（`for_each`、`retain`、`RefCell.with`、`Mutex.with_lock`、`Option` 与 `Result`
   的组合子）接受 `&mut Impl(FnMut(…))`，因此可以接受持有引用的闭包。闭包会逃逸进去的 API
-  （`Thread.spawn`、`io.async` 的函数体）按值接受 `FnOnce`。
+  （`Thread.spawn`、`io.async` 的函数体）按值接受 `FnOnce`；持有引用的闭包可以填入按值的
+  `Impl(FnOnce(...))`、`Impl(Fn(...))` 或泛型 `F` 形参，调用持有该借用（只有带 `Escapable` 或
+  `Send` 约束的形参才拒绝它）。
 
 ## 堆与共享
 
@@ -1017,6 +1042,7 @@ export(main);
 | E0926 | 不写 `.*` 就把引用当作整个值读取或写入 |
 | E0927 | 对不是位置的东西做局部借用，例如 `&xs(i)` |
 | E0950 | `where(T <: TrivialDrop)` 约束绑定到了拥有重置时必须释放的值的类型 |
+| E0951 | 投影的结果不借用任何实参：`&mut(T, p)` 结果指出了不含 `UnsafeCell` 的 `&` 参数，或调用的结果没有可绑定的位置 |
 
 ## 从 Rust 过来
 

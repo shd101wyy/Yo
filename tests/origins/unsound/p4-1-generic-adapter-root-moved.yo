@@ -1,0 +1,16 @@
+// expect: E0911
+// P4-1: `Iterator.map` stores the closure in its adapter, which then holds the closure's loan of `s`; moving `s`
+// while the adapter lives conflicts. Accepted, `next` reads the String `take` freed.
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+take :: (fn(x : String) -> usize)(x.len());
+main :: (fn() -> unit)({
+  s := String.from("0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz");
+  mut(xs) := ArrayList(usize).new();
+  xs.push(usize(1));
+  mut(it) := xs.iter().map({ &s }(x) => (x.* + s.len()));
+  n := take(s);
+  match(it.next(), .Some(v) => println(`OUT: ${(v + n).to_string()}`), .None => ());
+});
+export(main);

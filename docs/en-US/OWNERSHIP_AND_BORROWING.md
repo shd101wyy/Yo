@@ -286,6 +286,35 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
+### A `&mut` result through a shared receiver
+
+An arena hands out `&mut` references from a `&self` receiver, so that one
+allocation does not freeze the arena against the next. A `&mut(T, p)` result
+may name a `&` parameter `p` when `p`'s type holds an `UnsafeCell` in its own
+storage: the arena writes its chunks through the cell, and the method body
+promises, inside unsafe code, that each result is unaliased. The loan a result
+keeps on the arena stays shared, so two results and a read of the arena
+coexist, and a `reset` (a `&mut self` method), a move or a drop of the arena
+while a result is live is E0911.
+
+```yo ignore
+Slots :: struct(a : i32, b : i32);
+Bump :: struct(_s : UnsafeCell(Slots));
+impl(
+  Bump,
+  alloc_a : (fn(self : &Self, v : i32) -> &mut(i32, self))({
+    s := self._s.get();
+    unsafe(consume(s.*.a = v));
+    &mut s.*.a
+  })
+);
+// p := arena.alloc_a(i32(1)); q := arena.alloc_b(i32(2)); both live and written;
+// arena.reset() while p is live is E0911.
+```
+
+A `&mut(T, p)` result naming a `&` parameter whose type holds no `UnsafeCell`
+is E0951 at the definition: no call could bind it.
+
 ## Functions and parameters
 
 ### Three parameter modes
@@ -913,15 +942,17 @@ export(main);
   module-level items. `{}()` captures nothing.
 - A capture-list reference is judged as the same `&y` / `&mut z` argument
   would be: a `&mut` capture needs a `mut` place, and the places a closure
-  borrows are frozen while the closure lives (E0910 for an access that
+  borrows are frozen while the closure lives (E0911 for an access that
   conflicts with a capture).
 - Without a list, a closure captures the locals its body names. Spell the
   list when the closure should borrow (`{ &y }`, `{ &mut z }`) or when a
   copy should be explicit (`{ s2 : s.clone() }`).
 - A closure that holds a reference is checked like any value that holds one:
-  it may be bound, called and lent, and returned only when what it borrows
-  outlives the function. Returning it over a local, storing it in a `Dyn`,
-  moving it into a by-value parameter that keeps it, or spawning it is E0909.
+  it may be bound, called, lent, and passed by value to an `Impl(FnOnce(...))`,
+  `Impl(Fn(...))` or generic `F` slot, and returned only when what it borrows
+  outlives the function. Returning it over a local is E0912; storing it in a
+  field or a `Dyn`, naming it as a type argument, or passing it to a slot
+  carrying `Escapable` or `Send` is E0909.
 - A `&mut` capture makes the closure move-only.
 
 ### `Fn`, `FnMut`, `FnOnce`
@@ -976,7 +1007,9 @@ export(main);
   `Mutex.with_lock`, the `Option` and `Result` combinators) take
   `&mut Impl(FnMut(…))`, so they accept closures that hold references. APIs a
   closure escapes into (`Thread.spawn`, the `io.async` body) take an `FnOnce`
-  by value.
+  by value; a closure that holds a reference fills a by-value
+  `Impl(FnOnce(...))`, `Impl(Fn(...))` or generic `F` slot, and the call holds
+  the loan (the slot rejects it only with `Escapable` or `Send`).
 
 ## Heap and sharing
 
@@ -1190,6 +1223,7 @@ Run tests under `--sanitize address` when a change leans on the borrow rules.
 | E0926 | a reference read or written as a whole value without `.*` |
 | E0927 | a local borrow of something that is not a place, such as `&xs(i)` |
 | E0950 | a `where(T <: TrivialDrop)` bound was bound to a type that owns a value a reset must release |
+| E0951 | a projection's result borrows no argument: a `&mut(T, p)` result naming a `&` parameter with no `UnsafeCell`, or a call whose result has no place to bind |
 
 ## Coming from Rust
 
