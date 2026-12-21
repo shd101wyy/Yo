@@ -66,12 +66,12 @@ export(main);
   `::` binds at compile time, `:=` at run time; module-level `::`, `impl` and
   `derive` are order-independent. Only `export`ed names leave a module;
   `main` returns `unit` and is exported.
-- A parameter default is `(k : T) ?= v`, fixed at the definition (`--doc FUNCTIONS`).
+- A parameter default is `(k : T) ?= v` (`--doc FUNCTIONS`).
 - Parenthesize wherever two different operators meet, including the right side
   of `:=`, `=`, a field's `:` and an arm's or closure's `=>` (`x := (a + b);`,
   `.Some(q) => (q != u8(0))`), or it is E0003. The operator set is closed:
-  `**x` is two `*`s (a power is `x.pow(n)`). Yo has no compound assignment:
-  `x += 1` is E0010, written `x = (x + 1)`.
+  `**x` is two `*`s (a power is `x.pow(n)`). No compound assignment: `x += 1`
+  is E0010, written `x = (x + 1)`.
 - A bare `{ ... }` in expression position is a block (`{}` is unit); a `,` or
   `label : value` inside one is E0007. `(a, b)` is a tuple (`Tuple(A, B)`,
   `t.0`, `(a, b) := t`; `(lo : a, hi : b)` is an error: use a struct). `[x,]`
@@ -294,8 +294,8 @@ export(main);
 
 - A match takes its scrutinee like a parameter: an owned non-`Copy` value is
   consumed, `match(&x, ...)` borrows, `match(&mut x, ...)` binds writable
-  places (`v.* = ...`), a reference scrutinee binds references. Through a `&`
-  scrutinee a `&mut` payload binds as `&`: a write through it is E0908.
+  places (`v.* = ...`), a reference scrutinee binds references. Through `&`,
+  a `&mut` payload binds as `&`: a write through it is E0908.
 - Forms: literals, `_`, bindings, nested variants, or-patterns `(a | b)`,
   ranges `(0 .. 10)`, guards `(p && (cond))`, `(whole := p)`, tuples.
 - A variant pattern has parentheses exactly when the variant has fields:
@@ -328,7 +328,8 @@ export(main);
 
 - A capture list names every capture: `x`, `&y`, `&mut z`,
   `name : expr` (`{ h : Rc.clone(&h) }`); `{}` captures nothing. A bound
-  closure's borrow captures are loans to last use.
+  closure's borrows are loans to last use; a by-value `Impl(Fn)`/`F` slot
+  takes it, else E0909.
 - `Fn` reads its captures, `FnMut` writes them (call it through a `mut`
   binding or `&mut`), `FnOnce` moves one out (`Thread.spawn` and `io.async`
   bodies).
@@ -345,12 +346,11 @@ export(main);
   parameter takes `s : &str`; a function, field or element that keeps a
   literal is typed `&(str, static)` (a bare `str` there is E0619). A
   backtick literal is an owned `String` with `${expr}` interpolation (`Display`);
-  `${x:>8}`, `${f:.2}` take a Rust format spec (E0931), and
-  `${x:?}` writes `Debug`.
-  `String` is a value (`mut(s)` to `push_str`, `.clone()` to copy); indices
-  are bytes. `s.as_str()`, `&s.*`, `&s(a .. b)` lend it as a `&str` (not
-  `&(str, static)`, E0923); the owned copy is `s.substring(a, b)`. Reads
-  (`split`, `trim`, `parse`) are `str`'s.
+  `${x:>8}`, `${f:.2}`: Rust format specs (E0931); `${x:?}`: `Debug`.
+  `String` is a value (`mut(s)` to mutate, `.clone()` to copy); indices
+  are bytes. `as_str()`, `&s.*`, `&s(a..b)` lend a `&str` (never
+  `&(str, static)`, E0923). Readers lend: `trim*`/`strip_*`/`split_once`
+  views; `split*`/`rsplit`/`split_whitespace` lazy view iterators.
 - `Option(T)` (`.Some(v)` / `.None`) is absence; `Result(T, E)` is a
   recoverable failure with an error enum, never `Result(_, String)`; an error
   type implements `Display` and `Error` (+`Clone` boxes into `AnyError`,
@@ -483,7 +483,7 @@ main :: (fn(io : Io) -> unit)({
 export(main);
 ```
 
-- Threads (`Thread` and `ThreadPool` in `std/thread`, `Channel` in
+- Threads (`Thread`, `ThreadPool` in `std/thread`; `Channel` in
   `std/sync/channel`) are for CPU parallelism; only `Send` values cross.
 
 ## Suspendable bodies: `gen` and `coro`
@@ -497,8 +497,7 @@ export(main);
   then panics. Park one as `Option(type_of(c))`.
 - `yield` is in the body itself (E0941); no borrow of a local or by-value
   capture lives across it (E0942): consume with `for(xs, ..)`. A
-  recursive `gen` boxes its call, or keeps an explicit stack when it borrows
-  (E0944); no `io.await`.
+  recursive `gen` boxes its call (E0944), borrowing or not; no `io.await`.
 - `R = &T` is lent for one resume: `w = yield(v)`. `accepts`/`yields`/
   `completes` in `ensures` run as asserts, proved (CV-1b).
 
@@ -506,7 +505,7 @@ export(main);
 
 Only a file declaring `pragma(Pragma.AllowUnsafe);` may hold raw pointers
 (`addr_of(x)` gives `*(T)`; `&x` never does), dereference them or call C.
-- `&` writes only via `UnsafeCell(T)` (`c.get()` is `*T`); a raw pointer no origin, a nominal its type args' (`UnsafeCell(&T)`, `ArrayList(&T)` E0909).
+- `&` writes only via `UnsafeCell(T)` (`c.get()` is `*T`), its origins invariant; a raw pointer no origin, a nominal its type args' (`ArrayList(&T)` E0909; `Box(&T)` ok).
 Wrap each such operation in `unsafe(...)` (required for C calls) with a
 `// SAFETY:` comment: `unsafe(p.* = (p.* + i32(1)))`. Examples:
 `yo context --doc FFI`.

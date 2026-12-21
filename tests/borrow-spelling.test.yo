@@ -549,7 +549,7 @@ comptime_expect_error(
   bs_type_argument :: (fn() -> unit)({
     _xs := ArrayList(&i32).new();
   }),
-  "carries an origin (it holds a reference) inside a container or a cell"
+  "carries an origin (it holds a reference) inside a container or a counted handle"
 );
 // A value `HashMap` holds its entries behind `data : ?*Tuple(K, V)`, so
 // the wall reaches it through the pointer, as for `ArrayList`
@@ -558,7 +558,7 @@ comptime_expect_error(
   bs_map_value_argument :: (fn() -> unit)({
     _m := HashMap(i32, &i32).new();
   }),
-  "carries an origin (it holds a reference) inside a container or a cell"
+  "carries an origin (it holds a reference) inside a container or a counted handle"
 );
 test("an inline composite over a reference type builds (N2b)", {
   x := i32(1);
@@ -630,7 +630,7 @@ comptime_expect_error(
     y := i32(2);
     bs_store(&mut slot, &y);
   }),
-  "an origin reached through a `&mut` pointee is invariant"
+  "an origin reached through a `&mut` pointee or under an `UnsafeCell` is invariant"
 );
 // A call's result type names its callee's parameter (`-> BsH(a)`): the value
 // holds what the argument lent, never a caller binding that happens to be
@@ -659,7 +659,7 @@ comptime_expect_error(
     };
     _ := slot.is_some();
   }),
-  "an origin reached through a `&mut` pointee is invariant"
+  "an origin reached through a `&mut` pointee or under an `UnsafeCell` is invariant"
 );
 // A tuple literal's element `&place` / `&mut place` is a lend, as a struct
 // constructor's reference field is (decision 43 step 3, T9): the element
@@ -1089,14 +1089,22 @@ comptime_expect_error(
 );
 // A reference binding at a static call infers the reference
 // (issues/fixed/2026-11-27-a-static-call-with-inferred-type-arguments-reads-a-reference-binding-as-its-referent.md):
-// `Box.new(r)` is `Box(&BsLent)`, which the cell wall names.
+// `Box.new(r)` is `Box(&BsLent)`: the unique box carries exactly its
+// payload's origin (REFERENCES_AND_ORIGINS O4 row 4, N2d-box), so it holds
+// `&x`. `Rc.new(r)` is `Rc(&BsLent)`, which the `Escapable` bound names.
+test("a reference binding at a static call infers the reference: `Box.new(r)` holds it", {
+  x := BsLent(n : i32(1));
+  r := &x;
+  (b : Box(&BsLent)) = Box.new(r);
+  assert(b.*.*.n == i32(1), "the box holds `&x`");
+});
 comptime_expect_error(
-  bs_binding_box_wall :: (fn() -> unit)({
+  bs_binding_rc_wall :: (fn() -> unit)({
     x := BsLent(n : i32(1));
     r := &x;
-    _b := Box.new(r);
+    _b := Rc.new(r);
   }),
-  "A value of `Box(&BsLent)` carries an origin"
+  "requires an `Escapable` type, and `&BsLent` carries an origin"
 );
 comptime_expect_error(
   bs_field_undeclared_origin :: (fn() -> unit)({
@@ -2254,3 +2262,14 @@ comptime_expect_error(
   }),
   "use of moved value: `a`"
 );
+// === A recursive type referenced by its own name in a field type ===
+// issues/fixed/2026-12-19-a-reference-to-a-recursive-type-by-name-is-rejected-as-a-borrow-marker.md:
+// `Option(&Node)` inside Node's own definition is a reference type whose
+// operand evaluation raises an error (the name is not bound yet during the
+// definition); the
+// borrow-marker probe swallowed that error and reported "`&Node` lends a
+// borrow" instead.
+test("recursive type by name: `&Node` in its own definition propagates the operand's error, not a borrow marker", {
+  comptime_expect_error(_RnCycNode :: struct(v : i32, next : Option(&_RnCycNode)), "Variable");
+  comptime_expect_error(_RnCycNodeM :: struct(v : i32, next : Option(&mut _RnCycNodeM)), "Variable");
+});

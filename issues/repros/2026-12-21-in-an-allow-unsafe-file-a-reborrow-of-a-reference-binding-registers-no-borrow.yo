@@ -1,0 +1,21 @@
+// In a file with `pragma(Pragma.AllowUnsafe)` (and in std), `r := &a.*` of a
+// reference binding `a` registers no borrow: the write `a.* = .None` drops the
+// `String` that `s`, read through `r`, still points at. Without the pragma the
+// write is E0911.
+pragma(Pragma.AllowUnsafe);
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+main :: (fn() -> unit)({
+  mut(x) := Option(String).Some(String.from("hello, a string long enough to live on the heap"));
+  a := &mut x;
+  r := &a.*;
+  match(
+    r,
+    .Some(s) => {
+      a.* = .None;
+      println(s.as_str());
+    },
+    .None => ()
+  );
+});
+export(main);

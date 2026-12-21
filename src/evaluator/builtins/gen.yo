@@ -111,7 +111,7 @@ pragma(Pragma.AllowUnsafe);
 { TypeValue, TypeValueNode, TraitTBody, no_types, no_labels, t_slot_pointee, t_slot_is_borrow, t_slot_is_mut_ref, t_reference, t_origin_elided, shared_list } :: import("../../types/definitions.yo");
 { t_unit, t_type, t_bool, t_with_resolution, t_some_t } :: import("../../types/creators.yo");
 { is_unit_type, is_never_type, is_some_type } :: import("../../types/guards.yo");
-{ type_contains_some_type, type_needs_drop, type_requires_explicit_copy, type_contains_rc_cell_or_move_only, resolve_cell_chain, type_carries_origin, type_is_second_class, type_reaches_user_drop, note_gen_drop_uses_roots, note_gen_struct, note_origin_types_exist, type_contains_some_type_deep, type_somes_all_resolve_concrete, note_codegen_layout_struct } :: import("../../types/utils.yo");
+{ type_contains_some_type, type_needs_drop, type_requires_explicit_copy, type_contains_rc_cell_or_move_only, type_carries_origin, type_is_second_class, type_reaches_user_drop, note_gen_drop_uses_roots, note_gen_struct, note_origin_types_exist, type_contains_some_type_deep, type_somes_all_resolve_concrete, note_codegen_layout_struct } :: import("../../types/utils.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { convert_comptime_type_to_runtime_type } :: import("../../types/env-lookup.yo");
 { stable_type_identity } :: import("../../types/type-key.yo");
@@ -1185,26 +1185,15 @@ _BoxRepair :: struct(tok : Token, text : String, span : Span);
 /// when there is none or it is not written on one line.
 _box_repair :: (fn(e : &AstExpr, ctx : &EvalContext) -> Option(_BoxRepair))({
   call := match(_innermost_gen_call(e, ctx), .Some(c) => c, .None => return(.None));
-  // A box takes no value that carries an origin (E0909) until cells carry
-  // origins: the box would not repair a generator that borrows
-  // (issues/2026-12-12-a-recursive-generator-that-borrows-cannot-be-boxed.md).
-  if(match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&call)), .Some(ci) => type_carries_origin(&resolve_cell_chain(&ci.ty())), .None => true), {
-    return(.None);
-  });
+  // A generator that borrows is boxed as one that owns: the unique `Box`
+  // carries exactly its payload's origins (REFERENCES_AND_ORIGINS O4 row 4,
+  // decision `N2d-box`;
+  // issues/fixed/2026-12-12-a-recursive-generator-that-borrows-cannot-be-boxed.md).
   tok := ast_expr_first_token(&call);
   start := usize(tok.*.byte_offset);
   text := match(source_expr_end_byte(&tok.*.input.*, start), .Some(end) => tok.*.input.*.substring(start, end), .None => return(.None));
   match(source_span_from_anchor(&tok, start, start + text.len()), .Some(sp) => Option(_BoxRepair).Some(_BoxRepair(tok : tok, text : text, span : sp)), .None => .None)
 });
-/// The recursive call a held local is bound from carries an origin (the
-/// generator borrows through a reference it captured), so no box repairs it.
-_recursive_call_borrows :: (fn(e : &AstExpr, ctx : &EvalContext) -> bool)(
-  match(
-    _innermost_gen_call(e, ctx),
-    .Some(call) => match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&call)), .Some(ci) => type_carries_origin(&resolve_cell_chain(&ci.ty())), .None => false),
-    .None => false
-  )
-);
 /// The innermost call of a named function in `e` whose value holds a
 /// generator by value: the recursive call a held local is bound from.
 _innermost_gen_call :: (fn(e : &AstExpr, ctx : &EvalContext) -> Option(AstExpr))({
@@ -1280,14 +1269,8 @@ _check_frame_cycle :: (fn(struct_id : &String, ctx : &EvalContext) -> Result(uni
               Option(String).Some(
                 if(
                   is_coro,
-                  String.from("keep the recursion's state in one coroutine (an explicit stack), or box the inner coroutine, `inner := Box.new(depth(...))`, so each level's frame is its own allocation (a box holds no coroutine that borrows)"),
-                  if(
-                    _recursive_call_borrows(&held(hi).init, ctx),
-                    // A box takes no value that carries an origin (E0909):
-                    // the explicit stack is the repair, written out.
-                    String.from("this generator borrows through a reference it captured, and a box holds no value that borrows: walk the recursion with an explicit stack in one generator, `mut(stack) := ArrayList(...).new();` in the body, pushing what is left to visit, then popping and yielding"),
-                    String.from("walk the recursion with an explicit stack in one generator, or box the recursive generator, `for(Box.new(walk(...)), v => yield(v))`, so each level's frame is its own allocation (a box holds no generator that borrows: share the source by `Rc` instead)")
-                  )
+                  String.from("keep the recursion's state in one coroutine (an explicit stack), or box the inner coroutine, `inner := Box.new(depth(...))`, so each level's frame is its own allocation"),
+                  String.from("walk the recursion with an explicit stack in one generator, or box the recursive generator, `for(Box.new(walk(...)), v => yield(v))`, so each level's frame is its own allocation")
                 )
               ),
               E_GEN_FRAME_CYCLE

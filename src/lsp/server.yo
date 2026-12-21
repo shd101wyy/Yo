@@ -171,7 +171,7 @@ _related_json :: (fn(related : &ArrayList(RelatedInfo), lines : &ArrayList(Strin
           same_doc => j_range_in(lines, r.row, r.col, r.row, r.end_col),
           true => match(
             mm_module_source(uri_to_fs_path(r.path.clone())),
-            .Some(src) => j_range_in(src.split(String.from("\n")), r.row, r.col, r.row, r.end_col),
+            .Some(src) => j_range_in(src.split("\n").map(piece => piece.to_string()).collect(ArrayList(String)), r.row, r.col, r.row, r.end_col),
             .None => j_range(r.row, r.col, r.row, r.end_col)
           )
         );
@@ -202,7 +202,7 @@ _analyze_and_publish :: (
   _inv := mm_invalidate_document(fs_path.clone());
   out_state := ArrayList(AnalyzeOutcome).new();
   diags := analyze_document(fs_path.clone(), text.clone(), std_path, io, &mut out_state);
-  lines := text.split(String.from("\n"));
+  lines := text.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
   match(
     out_state.get(usize(0)).cloned(),
     .Some(oc) => {
@@ -290,7 +290,7 @@ _note_document_change :: (
         uri.clone(),
         DocState(
           text : text.clone(),
-          lines : text.split(String.from("\n")),
+          lines : text.split("\n").map(piece => piece.to_string()).collect(ArrayList(String)),
           entry_abs : st.entry_abs.clone(),
           outcome : st.outcome.clone(),
           diags : st.diags.clone()
@@ -568,7 +568,7 @@ _format_document :: (fn(text : &String, doc_abs : &String) -> JsonValue)({
   if(formatted == text.*, {
     return(JsonValue.Array(items : ArrayList(JsonValue).new()));
   });
-  lines := text.split(String.from("\n"));
+  lines := text.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
   line_count := lines.len();
   edits := ArrayList(JsonValue).new();
   edits.push(

@@ -7,15 +7,25 @@
 parameterized by origins.** (U0 of the v0.2.91 N2 work landed 2026-12-18:
 the prelude's `UnsafeCell(T)`, the one interior-mutability primitive —
 `REFERENCES_AND_ORIGINS.unsafe-cell` in `plans/DECISIONS.tsv`, §2 O3 step 3;
-origins under an `UnsafeCell` payload stay walled (E0909) until K1; its std
-census gate is deferred to K1,
-`issues/2026-12-18-the-std-interior-mutability-census-gate-is-not-implemented.md`.)
+K1, N2d's cell half, landed in v0.2.91: an origin under an `UnsafeCell` payload
+is invariant, not walled (O3 step 3, `REFERENCES_AND_ORIGINS.N2d-cell`), and
+std's `Cell(T)` is inline over it; the std census gate landed with lane
+`k1-census`, `tests/internal/std-interior-mutability-census.test.yo`
+(`issues/fixed/2026-12-18-the-std-interior-mutability-census-gate-is-not-implemented.md`).)
 (R0 landed 2026-12-20: a raw-pointer value carries no origin — `*T`/`?*T` is
 the unsafe boundary, O4's `extern` row — while a nominal still carries its
 type arguments' origins (O6) through `type_arguments`, never through a
 pointee walk, so buffer containers over an origin-carrying element and every
 cell stay walled (E0909);
 `REFERENCES_AND_ORIGINS.raw-pointer-no-origin` in `plans/DECISIONS.tsv`.)
+(B1, N2d's `Box` half, landed with v0.2.91: the unique `Box(T)` carries
+exactly `T`'s origins, an inline position like a struct field (O4 row 4's
+`Box` clause; `b.*` is a field step, O3-3 invariance under `&mut Box`), so
+`Box(&(T, p))` is legal wherever `p` is in scope; `Rc`/`Arc` payloads,
+`Dyn(Trait)` = `Dyn(Trait, ∅)` at `dyn(Box.new(v))`, spawn, module-level
+bindings and `extern` stay no-origin positions (O10), and a `Box` over a
+cell or a container that holds a reference stays walled through what it
+holds; `REFERENCES_AND_ORIGINS.N2d-box` in `plans/DECISIONS.tsv`.)
 (This file was `NON_ESCAPABLE_TYPES.md` until
 2026-10-20; the old name described the second-class design, and
 "non-escapable" is now one bound, O10. `git log --follow` carries the
@@ -389,9 +399,17 @@ region solver:
    iff it holds one in its own storage (a field, a variant payload, a
    tuple or array element, a unique `Box`'s payload), and a write through
    a `&` path that does not pass through one is undefined. An origin under
-   an `UnsafeCell` payload is walled (E0909) until N2d's cell half (K1)
-   checks it invariant here; a `&T` of a type holding one inline is passed
-   as the caller's address; the cell is not `Sync`
+   an `UnsafeCell` payload is invariant (K1, N2d's cell half,
+   `REFERENCES_AND_ORIGINS.N2d-cell`): a `&` lend of a value holding one
+   fixes the origin the cell spells exactly at the call (another argument
+   outside it is E0923); a holder whose origin is elided takes the flow
+   write-back, so the caller's holder holds every place the call's other
+   storable arguments carried (a later use after one died is E0911); a
+   returned cell must spell the origin it holds (E0923); a `&mut` under a
+   cell is walled (E0909) until
+   `issues/2026-12-20-a-mut-reborrow-stored-through-another-mut-parameter-leaves-the-original-usable.md`
+   is fixed; the no-origin positions still reject it (E0909). A `&T` of a type holding one inline is
+   passed as the caller's address; the cell is not `Sync`
    (`issues/fixed/2026-11-11-how-the-checker-knows-a-type-is-interior-mutable.md`).
 4. **Liveness** is decision 18's, unchanged: freezes end at last use,
    re-pointing is decision 25's, moves and drops are accesses.
@@ -767,8 +785,8 @@ consequences, one relaxed on 2026-10-20 (review round 2) to Rust's rule:
   describing a `borrow()`/`borrow_mut()` API std does not have). A guard
   API would rest on the reborrow rule of O3 — a `&` read through the
   guard's `&mut` field carries the UNION of the field's origin and the
-  guard's place — which the built checker does not apply to a holder's
-  `&mut` field yet (audit A31): guards must not ship before that does.
+  guard's place — which the built checker applies to a holder's `&mut`
+  field since #1906 (audit A31, both forms fixed).
 - **Mutable cycles** stay `Rc(RefCell(Node))` with the runtime check, as
   in Rust and as today; an immutable cycle of plain `Rc` handles leaks
   unless a `Weak` breaks it (decision 48 W6b deleted the collector). The `Rc(T, p)` extension that would have made cycles

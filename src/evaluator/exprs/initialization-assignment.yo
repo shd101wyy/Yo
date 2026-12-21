@@ -122,7 +122,7 @@
 { is_unit_type, is_comptime_int_type, is_counted_handle_type, is_struct_type, is_tuple_type, is_enum_type, is_pointer_type } :: import("../../types/guards.yo");
 { check_comptime_int_value_fits } :: import("../values/integer.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair, format_error_messages, TokenAndError, with_code, YoError } :: import("../../error.yo");
-{ E_COMPTIME_RUNTIME_BINDING, E_LOCAL_BORROW_CONFLICT, E_ORIGIN_MISMATCH, E_BORROW_OF_NON_PLACE, E_WRITE_THROUGH_BORROW, E_INCOMPATIBLE_TYPES, E_GLOBAL_ALLOCATOR_NOT_IN_ROOT, E_GLOBAL_ALLOCATOR_NOT_CONSTANT, E_GLOBAL_ALLOCATOR_NO_IMPL } :: import("../../diagnostics.yo");
+{ E_COMPTIME_RUNTIME_BINDING, E_LOCAL_BORROW_CONFLICT, E_ORIGIN_MISMATCH, E_BORROW_OF_NON_PLACE, E_WRITE_THROUGH_BORROW, E_INCOMPATIBLE_TYPES, E_GLOBAL_ALLOCATOR_NOT_IN_ROOT, E_GLOBAL_ALLOCATOR_NOT_CONSTANT, E_GLOBAL_ALLOCATOR_NO_IMPL, E_PROJECTION_BORROWS_NO_ARGUMENT } :: import("../../diagnostics.yo");
 { generate_expr_from_code } :: import("../../parser.yo");
 { canonical_module_path, display_module_path } :: import("../../utils.yo");
 { _type_origin_names_into, reject_annotation_naming_its_binding } :: import("../types/function.yo");
@@ -184,6 +184,7 @@
   chain_ref_leaf_forget,
   ref_chain_leaves_of,
   projection_call_root_args,
+  cell_lend_argument,
   ProjectionRootArg,
   is_temporary_operand,
   is_computed_reference_operand,
@@ -1045,7 +1046,7 @@ _push_projection_call_roots :: (fn(e : &AstExpr, label : &String, roots : &mut A
   (i : usize) = usize(0);
   while(i < inner.len(), i = (i + usize(1)), {
     ra := inner(i).clone();
-    roots.push(ProjectionRootArg(arg : ra.arg.clone(), is_mut : ra.is_mut, label : label.clone(), by_value : ra.by_value));
+    roots.push(ProjectionRootArg(arg : ra.arg.clone(), is_mut : ra.is_mut, label : label.clone(), by_value : ra.by_value, stored : ra.stored));
   });
 });
 /// The run-time `ensures` check's binding of a projection's result
@@ -1231,10 +1232,17 @@ _bind_projection_result :: (
   mut(roots) := if(view_lhs_id.is_some(), _subscript_root_args(rhs), if(chain, ArrayList(ProjectionRootArg).new(), projection_call_root_args(rhs, ctx)));
   root_labels := ArrayList(String).new();
   root_names := ArrayList(String).new();
+  // The indices into `places` of a `&mut` result's roots lent through a `&`
+  // parameter whose type holds an `UnsafeCell` (ZIG_STYLE_ALLOCATORS.A4-lend,
+  // an arena's `alloc(self : &Self, v : T) -> &mut(T, self)`): the binding
+  // writes through itself, and its loan on such a place stays shared.
+  cell_lent_places := ArrayList(usize).new();
   // The holders' own places the union adds (below): the same parameter as
   // its holder places, so not one more argument the elided-origin note
   // lists.
   (holder_self_roots : usize) = usize(0);
+  // What the arguments a cell-lend call may store hold (rule U).
+  stored_roots := ArrayList(OriginRootPlace).new();
   // A result chain's roots are the union over its leaves (decision 38 A's
   // join, `origin_of`'s R-ARM): a lend's place, a projection call's
   // arguments. A temporary root ends with this statement (R-TEMP); a root
@@ -1315,6 +1323,25 @@ _bind_projection_result :: (
     // ends with this statement.
     if(!root.by_value && is_temporary_operand(&root.arg, env, ctx), {
       return(.Err(dyn(Box.new(with_code(format_error_message(ast_expr_token(&root.arg), _projection_temporary_message(&var_name, &call_text, &root.arg)), E_LOCAL_BORROW_CONFLICT)))));
+    });
+    // Rule U (ZIG_STYLE_ALLOCATORS.A4-lend): an argument a cell-lend call
+    // may store in the memory its result points at. The binding holds what
+    // the argument holds (`origin_of`), each place in its own mode, as
+    // entries of its own registered below, beside the cell-lent one: never
+    // borrowed through the call, so the `&mut` result's writable test and
+    // its shared-loan mode do not apply to them. A temporary among them ends
+    // with this statement (R-TEMP).
+    if(root.stored, {
+      sr_roots := origin_of(&root.arg, env, ctx);
+      (sri : usize) = usize(0);
+      while(sri < sr_roots.len(), sri = (sri + usize(1)), {
+        if(sr_roots(sri).place.root_name == ORIGIN_TEMPORARY_ROOT, {
+          return(.Err(dyn(Box.new(with_code(format_error_message_with_help(ast_expr_token(&root.arg), `Cannot ${verb} \`${shown}\` to \`${call_text}\`: the call may store \`${ast_expr_to_string(&root.arg)}\` where \`${shown}\` points, and it holds a reference into \`${sr_roots(sri).place.text}\`, a temporary that ends with this statement, while \`${shown}\` lives on.`, Option(String).Some(`bind \`${sr_roots(sri).place.text}\` to a local first and lend the local`)), E_LOCAL_BORROW_CONFLICT)))));
+        });
+        stored_roots.push(sr_roots(sri).clone());
+      });
+      ri = (ri + usize(1));
+      continue;
     });
     // A COMPUTED reference passed on to a reference parameter — an inner
     // projection call's result (`id(c.borrow_mut().get())`, `id(id(&x))`,
@@ -1437,10 +1464,17 @@ _bind_projection_result :: (
         .None => ()
       );
     });
-    if((holder_roots.len() == usize(0)) && (!is_mut || root.is_mut), {
+    // A `&mut` result rooted at a `&`-lent argument: only an argument whose
+    // type holds an `UnsafeCell` lends one (the unsafe callee promises the
+    // referent is not aliased); any other is no root, E0951 below.
+    cell_lend := (is_mut && (!root.is_mut && (!root.by_value && cell_lend_argument(&root.arg, ctx))));
+    if((holder_roots.len() == usize(0)) && (!is_mut || (root.is_mut || cell_lend)), {
       match(
         local_borrow_place_of(&root.arg, env, ctx),
         .Some(lp) => {
+          if(cell_lend, {
+            cell_lent_places.push(places.len());
+          });
           match(get_variables_from_env(env, lp.root_name.clone()).last().cloned(), .Some(rv) => root_vars.push(rv), .None => ());
           root_labels.push(root.label.clone());
           root_names.push(lp.root_name.clone());
@@ -1467,7 +1501,7 @@ _bind_projection_result :: (
   // A moved reference whose places are not this frame's (a consuming arm's
   // owned `&mut`) is bound with none: it borrows nothing here.
   if((places.len() == usize(0)) && ((moved_leaves.len() == usize(0)) && !reads_through_reference), {
-    return(.Err(dyn(Box.new(format_error_message(ast_expr_token(rhs), `Cannot ${verb} \`${shown}\` to \`${call_text}\`: the projection borrows no argument, so its place has no storage to borrow.`)))));
+    return(.Err(dyn(Box.new(with_code(format_error_message_with_help(ast_expr_token(rhs), `Cannot ${verb} \`${shown}\` to \`${call_text}\`: the projection borrows no argument, so its place has no storage to borrow.`, Option(String).Some(`a projection's result borrows an argument's place — for a \`&mut\` result, a \`&mut\` argument or a \`&\` one whose type holds an \`UnsafeCell\`: declare the method with a \`&mut\` receiver (\`self : &mut Self\`), or return the value instead of a borrow`)), E_PROJECTION_BORROWS_NO_ARGUMENT)))));
   });
   // A `&mut` result writes its places: each must be writable, and nothing
   // else may borrow them (E0908 / E0911).
@@ -1476,8 +1510,13 @@ _bind_projection_result :: (
     while(pi < places.len(), {
       if(!match(held_places.get(pi).copied(), .Some(h) => h, .None => false), {
         lp := places(pi).clone();
-        try(local_borrow_require_writable(&lp, local_borrow_root_is_shared_reference(&lp, env), `borrow \`${lp.text}\` with \`&mut\` through \`${call_text}\``, ast_expr_token(rhs), ctx));
-        try(access_place(&lp, LocalBorrowAccess.Exclusive, ast_expr_token(rhs), env, ctx));
+        // A cell-lent receiver is lent `&`, as its parameter declares.
+        if(cell_lent_places.contains(&pi), {
+          try(access_place(&lp, LocalBorrowAccess.Read, ast_expr_token(rhs), env, ctx));
+        }, {
+          try(local_borrow_require_writable(&lp, local_borrow_root_is_shared_reference(&lp, env), `borrow \`${lp.text}\` with \`&mut\` through \`${call_text}\``, ast_expr_token(rhs), ctx));
+          try(access_place(&lp, LocalBorrowAccess.Exclusive, ast_expr_token(rhs), env, ctx));
+        });
       });
       pi = (pi + usize(1));
     });
@@ -1521,8 +1560,21 @@ _bind_projection_result :: (
     step_pin = add_variable_to_env(env, &sp_name, t_unit(), Option(EvalValue).None, false, true, true, false, &name_tok);
     match(&step_pin, .Some(spv) => record_local_borrow_step_pin(match(view_lhs_id, .Some(vid) => vid, .None => ast_expr_id(name_expr)), &spv.*), .None => ());
   });
+  // Rule U's entries, each in its own mode and registered before the
+  // binding's own record, so the newest entry of the name stays the
+  // cell-lent one (`local_borrow_info_of`, `local_borrow_update`). No
+  // access check, as `bind`'s: the arguments were accessed where the call
+  // evaluated them.
+  (sti : usize) = usize(0);
+  while(sti < stored_roots.len(), sti = (sti + usize(1)), {
+    _st_info := local_borrow_register(var_name.clone(), &name_tok, stored_roots(sti).is_mut, &stored_roots(sti).place, &range, &step_pin);
+  });
   if(places.len() > usize(0), {
     info := local_borrow_register(var_name.clone(), &name_tok, is_mut, &places(usize(0)), &range, &step_pin);
+    // Every place a cell-lent receiver: the loan keeps the `&` mode.
+    if(is_mut && (cell_lent_places.len() == places.len()), {
+      info.shared_loan = true;
+    });
     // An elided result origin is the union of the reference parameters (O2):
     // every argument above is frozen. The E0911 a later access of one of them
     // raises names the parameter and the spelling that releases it (decision
@@ -3777,7 +3829,7 @@ Use \`::\` for compile-time definitions inside impl.`
         // to a local that does not outlive what it borrows, and freezes those
         // places while the local lives (decision 38 A).
         if(!is_module_level && !effective_is_compile_time_only, {
-          try(note_second_class_binding(&new_var, &final_lhs_type, &actual_lhs_tok, &env, ctx, bound_by_init : true));
+          try(note_second_class_binding(&new_var, &final_lhs_type, &actual_lhs_tok, &env, ctx, bound_by_init : true, rhs : Option(AstExpr).Some(rhs.clone())));
         });
         // Set is_owning_the_same_rc_value_as when applicable.
         match(

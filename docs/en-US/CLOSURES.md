@@ -128,9 +128,9 @@ count := i32(0);
   origin by value (a holder `h`, a reference copy) carries that origin: it
   cannot be returned over the local the origin names, and that local is frozen
   while the closure lives. A copied `&T` parameter (`{ p }`, `{ self }`) carries
-  the parameter's origin, so until a closure's type carries its origin the
-  closure is second-class: it is called where it is made, and returning it or
-  boxing it into a `Dyn(Fn(...))` is E0909.
+  the parameter's origin, so the closure is a borrowing closure: it is called
+  where it is made, and returning it over the local the origin names is E0912;
+  boxing it into a `Dyn(Fn(...))` is E0909 (a `Dyn` payload may not borrow).
 - **The list is exhaustive.** With a list the body may read only the listed
   captures and module-level items; `{}()` captures nothing. Without a list,
   capture stays implicit.
@@ -139,13 +139,16 @@ count := i32(0);
   pointer dereference) — capture the handle instead,
   `{ &r }() => r.*.items.len()`. A `&mut` place must be writable. A `&`
   capture is read-only in the body.
-- **A borrowing closure is second-class**, and so is anything built from it (a
-  copy, a tuple or record holding it, a closure capturing it). It may be bound
-  to a local, called, and passed to a parameter, but never returned, stored in
-  a field or a `Dyn`, moved into a by-value parameter, captured by an `io.async`
-  body or used as a type argument (`ArrayList(type_of(f))`), and it may not
-  outlive what it borrows (E0909). A `&mut` capture also makes the closure
-  move-only (E0901 on a copy).
+- **A borrowing closure is an origin-carrying value**, and so is anything built
+  from it (a copy, a tuple or record holding it, a closure capturing it). It may
+  be bound to a local, called, lent, moved into a by-value `Impl(FnOnce(...))`,
+  `Impl(Fn(...))` or generic `F` slot, and returned under the return rule: a
+  result rooted at a local or by-value parameter is E0912, one rooted at a
+  reference parameter's place is accepted when the result names it. It may not
+  be stored in a field, a `Dyn`, a generic argument of a type constructor
+  (`ArrayList(type_of(f))`), an `io.async` body or a slot carrying `Escapable`
+  or `Send` (E0909), and it may not outlive what it borrows (E0911/E0912). A
+  `&mut` capture also makes the closure move-only (E0901 on a copy).
 - **`Copy` and `Clone` follow the capture record**, as in Rust: a closure is
   `Copy` (`Clone`) exactly when every by-value capture is. A closure whose
   captures are all `&` is `Copy`; one that owns a `String`, an `Rc` or a
@@ -198,11 +201,13 @@ run_once(add); // an `Fn` serves for one call
   `FnOnce` closure passed where `Fn(...)` or `FnMut(...)` is required is E0913.
 - **Only an API the closure escapes into can call it once.** Take it by value,
   `f : Impl(FnOnce(...))`; calling an `FnOnce` closure through a
-  borrowed parameter is E0901. A closure that holds a reference cannot be
-  moved into a by-value parameter (E0909), so a non-escaping callback is lent,
-  `f : &mut Impl(FnMut(...))`. Like every owned value, a by-value closure called
-  on some arms of a `cond`/`match` is dropped, uncalled, at the end of the
-  others.
+  borrowed parameter is E0901. A closure that holds a reference fills a
+  by-value `Impl(FnOnce(...))`, `Impl(Fn(...))` or generic `F` slot: the call
+  holds the loan, and the callee is checked with the closure's concrete type.
+  A slot carrying `Escapable` or `Send` keeps E0909 at the call. A
+  non-escaping callback in std is still lent, `f : &mut Impl(FnMut(...))`.
+  Like every owned value, a by-value closure called on some arms of a
+  `cond`/`match` is dropped, uncalled, at the end of the others.
 - **Moving a capture out needs `FnOnce` and a capture list.** Against
   `Fn(...)`, whose call borrows the captures so the closure can run again, a
   move out is E0913 at the moving line. An implicit capture

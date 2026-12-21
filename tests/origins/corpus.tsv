@@ -23,6 +23,15 @@
 # column names (the cell wall at `Box(&i32)`, the `Escapable` bound at `&i32`).
 # 2026-12-07 (ERRORS_AS_VALUES E-5, `ctl` deleted): the four effect-* rows are gone with the handler lowering;
 # closure-returns-param and closure-returns-capture cover the same origins through a closure.
+# 2026-12-20 (N2d's `Box` half, B1: the unique `Box(T)` carries exactly `T`'s origins): the five box-* rows
+# re-recorded from the cell wall to their expected verdicts; spawn-box-origin still meets E0909 at the spawn (the
+# box is not `Escapable`), now from the spawn's own check instead of the wall at `Box.new`.
+# 2026-12-20 (K1, an origin under an `UnsafeCell` is invariant; std's `Cell(T)` inline over it): store-widen-cell and
+# store-same-cell added, spelled origins only; store-widen-refcell re-recorded from the cell wall to its E0923 (its store
+# is now `c.replace(.Some(v))`: the `with_mut` closure's capture of `v` met an unrelated E0912,
+# issues/2026-12-20-a-reference-parameter-captured-by-copy-is-a-local-when-stored-through-the-callbacks-mut-parameter.md,
+# and `s = …` lacked its `.*`);
+# thread-send-origin's closure reads `r.*.*` (a typo the wall masked) and meets the spawn's E0909.
 # id	anchor	kind	phase	expect	today
 wf-self-binding	O1 well-formedness	neg	N2	WF_SELF	E0924|names the binding being declared
 wf-self-field	O1 well-formedness, O5	neg	N2	WF_SELF	E0924|names the value being defined
@@ -39,9 +48,11 @@ cursor-two-items	O3 step 2	pos	N2	ACCEPT	accept
 copy-mut-holder	§5 route 3	neg	N2	E0901	E0901|use of moved value: `it`
 call-arg-overlap	O3 step 2, decision 28	neg	N1	E0910	E0910
 drop-root-while-borrowed	§5 route 6	neg	N1	E0911	E0911|Cannot move `x` here
-store-widen-mut-pointee	O3-3, §5 route 2	neg	N2	ORIGIN_MISMATCH	E0923|an origin reached through a `&mut` pointee is invariant
+store-widen-mut-pointee	O3-3, §5 route 2	neg	N2	ORIGIN_MISMATCH	E0923|an origin reached through a `&mut` pointee or under an `UnsafeCell` is invariant
 store-same-origin	O3-3	pos	N2	ACCEPT	accept
-store-widen-refcell	O3-3, §5 route 2	neg	N2	ORIGIN_MISMATCH	E0909|carries an origin
+store-widen-refcell	O3-3, §5 route 2	neg	N2	ORIGIN_MISMATCH	E0923|is invariant
+store-widen-cell	O3-3, K1	neg	N2	ORIGIN_MISMATCH	E0923|is invariant
+store-same-cell	O3-3, K1	pos	N2	ACCEPT	accept
 swap-different-origins	O7 swap	neg	N1	ORIGIN_MISMATCH	E0923|carries origin `y`, outside `x`
 swap-inferred-locals	O2 x O3-3 (§7 flow inference at a &mut lend)	pos	N1	ACCEPT	accept
 swap-declared-union	O7 swap	pos	N1	ACCEPT	accept
@@ -55,10 +66,15 @@ loop-join-push	hole: control-flow joins	neg	N2	E0911	E0909|carries an origin
 loop-join-push-after	hole: control-flow joins	pos	N2	ACCEPT	E0909|carries an origin
 drop-order-user-drop	hole: drop order x may_dangle	neg	N2	E0911	E0909|carries an origin
 drop-order-may-dangle	hole: drop order x may_dangle	pos	N2	ACCEPT	E0909|carries an origin
-spawn-box-origin	O4, O10	neg	N2	E0909	E0909|carries an origin
-thread-send-origin	O4, O8, O10	neg	N2	E0909	E0909|carries an origin
+spawn-box-origin	O4, O10	neg	N2	E0909	E0909|second-class and cannot be spawned
+thread-send-origin	O4, O8, O10	neg	N2	E0909	E0909|a borrow cannot cross threads
 global-refcell-origin	O4, O10, §7 module-level origins	neg	N2	E0909	E0909|carries an origin
 extern-box-origin	O4, O10	neg	N2	E0909	E0909|carries an origin
+box-then-write	O4 row 4 (the unique Box), O3 step 2	neg	N2	E0911	E0911|Cannot write `x` here
+box-read-then-write	O4 row 4 (the unique Box), O3 step 2	pos	N2	ACCEPT	accept
+box-ret-local	O4 row 4 (the unique Box), O3 return rule	neg	N2	E0912	E0912|Cannot return a value holding `y`
+box-ret-param	O4 row 4 (the unique Box), O3 return rule	pos	N2	ACCEPT	accept
+box-store-widen-mut-pointee	O4 row 4 (the unique Box), O3-3, §5 route 2	neg	N2	ORIGIN_MISMATCH	E0923|`&y` carries origin `y`, outside `x`
 rc-mut-through-deref	O9, decision 46	neg	N1	E0919	E0919|Cannot lend `h.*.x` as `&mut`
 rc-handle-dropped	O9	neg	N1	E0911	E0911|Cannot move `h` here
 rc-handle-reassigned	O9	neg	N1	E0911	E0911|Cannot write `h` here
@@ -136,7 +152,7 @@ closure-captures-ref-binding	O7 closures, VERDICTS-44 R-CAP-1: `{ y }` copies a 
 closure-captures-self-ref	O7 closures, VERDICTS-44: a `&T` parameter of a move-only type captured	pos	N2	ACCEPT	accept
 closure-ref-capture-outlives-binding	O7 closures, VERDICTS-44 R-CAP-2: the origin is what the reference refers to	pos	N2	ACCEPT	accept
 closure-ref-capture-write-root	O7 closures, VERDICTS-44 R-CAP-2: the root is frozen while the closure lives	neg	N2	E0910	E0911|Cannot write `x` here: `g` borrows `x`
-closure-ref-capture-returned-over-local	O7 closures, VERDICTS-44 R-CAP-2: returned over a local	neg	N2	E0912	E0909|but `x` is declared inside the block or arm the result leaves
+closure-ref-capture-returned-over-local	O7 closures, VERDICTS-44 R-CAP-2: returned over a local	neg	N2	E0912	E0912|Cannot return a value holding `x`: the origin names a local of this function
 closure-holder-capture-write-root	R-CLOSURE-LIT by-value clause, VERDICTS-44 c1	neg	N2	E0910	E0911|Cannot write `x` here: `g` borrows `x`
 closure-holder-capture-returned-over-local	R-CLOSURE-LIT by-value clause, VERDICTS-44 d2 (a heap-use-after-free)	neg	N2	E0912	E0912|Cannot return a value holding `x.*`
 async-captures-ref-param	O7 closures, O8, VERDICTS-44: an io.async body copies a `&P` parameter	pos	N3	ACCEPT	accept
@@ -147,7 +163,7 @@ method-store-widen-named-holder	O-6, §5 call row: the receiver counts as an arg
 qualified-method-store-widen-named-holder	O-6, §5 call row: a qualified method call binds the definition's slots	neg	N1	ORIGIN_MISMATCH	E0923|outside `a`
 fn-value-store-widen-named-holder	O-6, §5 call row: a local bound to a fn value remembers its definition	neg	N1	ORIGIN_MISMATCH	E0923|outside `a`
 bare-reference-store-widen	O-6 G-E, a reference binding passed bare to a store	neg	N1	ORIGIN_MISMATCH	E0923|carries origin `yb`, outside `x`
-impl-origin-name-collides-with-local	O-6, #1846 impl origin vs a caller local of the same name	pos	N1	ACCEPT	-|the projection borrows no argument
+impl-origin-name-collides-with-local	O-6, #1846 impl origin vs a caller local of the same name	pos	N1	ACCEPT	E0951|the projection borrows no argument
 block-tail-projection	P2, R-TAIL (VERDICTS-41 Q1)	pos	N1	ACCEPT	accept
 block-tail-projection-local	P2, R-TAIL, a block-local root is E0911 (VERDICTS-41 Q1 item 3)	neg	N1	E0911	E0911|Cannot end this block while its result borrows `w`
 cond-arm-projection-join	P2, R-TAIL, the join over arm projections (decision 38 A)	neg	N1	E0911	E0911|`z` borrows `y` with `&` and is still live

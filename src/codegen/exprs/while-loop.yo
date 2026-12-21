@@ -13,7 +13,7 @@
 { _call_generate_expr } :: import("./dispatch.yo");
 { _looks_like_minted_temp, generate_deferred_drop_expressions, has_pending_emittable_drop } :: import("./drop-dup.yo");
 { _flush_stmt_lent_temp_drops } :: import("./begin.yo");
-{ get_deferred_drop_target_atom_name, sanitize_for_c_identifier, note_line_position, fresh_local_name } :: import("../utils/index.yo");
+{ concat_pending_drops, get_deferred_drop_target_atom_name, sanitize_for_c_identifier, note_line_position, fresh_local_name } :: import("../utils/index.yo");
 { is_temp_variable_name, stable_label_id } :: import("../../utils.yo");
 { expr_info_comptime_unrolled_bodies } :: import("../../expr-info.yo");
 { replace } :: import("std/mem");
@@ -76,47 +76,6 @@ generate_step_expression :: (fn(step_expr : &AstExpr, indent : &String, context 
     true => _call_generate_expr(step_expr, indent.clone(), context)
   )
 );
-/// Concatenate `current` then `prev` (cloned) into a fresh drop list.
-_concat_drops :: (fn(current : &Option(ArrayList(AstExpr)), prev : &Option(ArrayList(AstExpr))) -> ArrayList(AstExpr))({
-  mut(out) := ArrayList(AstExpr).new();
-  match(
-    current,
-    .Some(cd) => {
-      n := cd.len();
-      (mut(i) : usize) = usize(0);
-      while(i < n, {
-        match(
-          cd.get(i).cloned(),
-          .Some(e) => {
-            out.push(e);
-          },
-          .None => ()
-        );
-        i = (i + usize(1));
-      });
-    },
-    .None => ()
-  );
-  match(
-    prev,
-    .Some(pp) => {
-      n := pp.len();
-      (mut(i) : usize) = usize(0);
-      while(i < n, {
-        match(
-          pp.get(i).cloned(),
-          .Some(e) => {
-            out.push(e);
-          },
-          .None => ()
-        );
-        i = (i + usize(1));
-      });
-    },
-    .None => ()
-  );
-  out
-});
 /// Emit a loop body. begin blocks emit their statements directly (with
 /// pending-drop bookkeeping for early-exit drops); other expressions emit
 /// normally.
@@ -126,7 +85,7 @@ generate_loop_body :: (fn(body_expr : &AstExpr, indent : &String, context : &mut
       ei_opt := context.base.get_expr_info(body_expr);
       current_drops := match(&ei_opt, .Some(ei) => ei.deferred_drop_expressions(), .None => .None);
       prev_pending := replace(&mut context.pending_deferred_drops, Option(ArrayList(AstExpr)).None);
-      context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(_concat_drops(&current_drops, &prev_pending));
+      context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(concat_pending_drops(&current_drops, &prev_pending));
       // Scope-marker: C block for begin-local variables (as in begin.yo:137).
       // Required so deferred drops of locals declared here scope-clean.
       mut(hdr) := indent.clone();
@@ -261,7 +220,7 @@ generate_loop_body :: (fn(body_expr : &AstExpr, indent : &String, context : &mut
       bei_opt := context.base.get_expr_info(body_expr);
       body_drops := match(&bei_opt, .Some(ei) => ei.deferred_drop_expressions(), .None => .None);
       prev_pending := replace(&mut context.pending_deferred_drops, Option(ArrayList(AstExpr)).None);
-      context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(_concat_drops(&body_drops, &prev_pending));
+      context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(concat_pending_drops(&body_drops, &prev_pending));
       note_line_position(&mut context.base.emitter, body_expr);
       code := _call_generate_expr(body_expr, indent.clone(), context);
       context.pending_deferred_drops = prev_pending;
@@ -289,7 +248,7 @@ generate_loop_body :: (fn(body_expr : &AstExpr, indent : &String, context : &mut
 _emit_while_cond_break :: (fn(cond_expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> unit)({
   cnd_drops := match(context.base.get_expr_info(cond_expr), .Some(cnd_ei) => cnd_ei.deferred_drop_expressions(), .None => Option(ArrayList(AstExpr)).None);
   cnd_prev := replace(&mut context.pending_deferred_drops, Option(ArrayList(AstExpr)).None);
-  context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(_concat_drops(&cnd_drops, &cnd_prev));
+  context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(concat_pending_drops(&cnd_drops, &cnd_prev));
   cc := _call_generate_expr(cond_expr, indent.clone(), context);
   context.pending_deferred_drops = cnd_prev;
   test_ := if(has_pending_emittable_drop(cond_expr, context), {
@@ -383,7 +342,7 @@ generate_while_loop :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
       if(!step_is_block, {
         step_drops := match(context.base.get_expr_info(&step_expr), .Some(st_ei) => st_ei.deferred_drop_expressions(), .None => Option(ArrayList(AstExpr)).None);
         step_prev = replace(&mut context.pending_deferred_drops, Option(ArrayList(AstExpr)).None);
-        context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(_concat_drops(&step_drops, &step_prev));
+        context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(concat_pending_drops(&step_drops, &step_prev));
       });
       step_code := generate_step_expression(&step_expr, body_indent.clone(), context);
       if(!step_is_block, {

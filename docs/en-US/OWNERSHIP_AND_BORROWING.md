@@ -286,6 +286,49 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
+### A `&mut` result through a shared receiver
+
+An arena hands out `&mut` references from a `&self` receiver, so that one
+allocation does not freeze the arena against the next. A `&mut(T, p)` result
+may name a `&` parameter `p` when `p`'s type holds an `UnsafeCell` in its own
+storage: the arena writes its chunks through the cell, and the method body
+promises, inside unsafe code, that each result is unaliased. The loan a result
+keeps on the arena stays shared, so two results and a read of the arena
+coexist, and a `reset` (a `&mut self` method), a move or a drop of the arena
+while a result is live is E0911.
+
+The callee may store any other argument where the result points, so the
+result also holds what those arguments hold, each in its own mode:
+`h := arena.alloc(H(r : s.as_str()))` keeps `s` frozen while `h` lives, a
+temporary argument is rejected (it ends with the statement), and a function
+that forwards `arena.alloc(…)` over one of its own locals is E0912. A
+reborrow of a `&mut` reference stored into a holder by `=`
+(`last = .Some(&a.*)`, for an arena result or any `a := &mut x`) keeps what
+`a` borrows, not `a`, so it pins `a`: from the store to the end of `a`'s
+block, `a` is not written, moved or lent `&mut` (after a stored `&mut`
+reborrow, not used at all). The method body promises, in its unsafe code,
+that the referent is unaliased, that it holds nothing but what the call's
+arguments carry, and that the arena does not read it after the call returns,
+except to run the destructor of an `Escapable` value.
+
+```yo ignore
+Slots :: struct(a : i32, b : i32);
+Bump :: struct(_s : UnsafeCell(Slots));
+impl(
+  Bump,
+  alloc_a : (fn(self : &Self, v : i32) -> &mut(i32, self))({
+    s := self._s.get();
+    unsafe(consume(s.*.a = v));
+    &mut s.*.a
+  })
+);
+// p := arena.alloc_a(i32(1)); q := arena.alloc_b(i32(2)); both live and written;
+// arena.reset() while p is live is E0911.
+```
+
+A `&mut(T, p)` result naming a `&` parameter whose type holds no `UnsafeCell`
+is E0951 at the definition: no call could bind it.
+
 ## Functions and parameters
 
 ### Three parameter modes
@@ -748,17 +791,48 @@ export(main);
 Some positions accept no reference, and a value that holds one there is
 rejected:
 
-- an element of a collection or the payload of a cell: `ArrayList(&T)`,
-  `RefCell(&T)`, `Box(&T)` and an `Rc`/`Arc` payload are E0909;
+- an element of a collection or the payload of a counted handle:
+  `ArrayList(&T)` and an `Rc`/`Arc` payload are E0909;
+- the payload of a `Dyn(Trait)`, which is `Dyn(Trait, ∅)`: `dyn(Box.new(v))`
+  with `v` holding a reference is E0909 (lend it instead, `dyn(&v)`);
 - a module-level binding and an `extern` signature (E0909);
 - a value moved to another thread: a reference is never `Send`, so a
   `Thread.spawn` closure that captures one is E0909.
 
+The unique `Box(T)` is not a cell here: it carries exactly `T`'s origins, as
+a struct field would. `Box.new(&x)` is a `Box(&i32)` that holds `x` as `&x`
+does (a write to `x` while the box is used later is E0911, returning it over
+a local is E0912), and `b.*` is a field step, so `&mut Box(&(T, o))` fixes `o`
+as `&mut &(T, o)` does (E0923). A box over a generator that borrows is how a
+recursive generator walks its recursion ([GENERATORS.md](./GENERATORS.md)).
+
+A cell is not such a position: an origin under an `UnsafeCell` (in `Cell`,
+`RefCell`, a lock, or a type of your own) is invariant, as one under a `&mut`
+pointee is. A `&` lend of the cell fixes the origin its type spells, so a
+store from outside it is E0923; an elided origin (`Cell(Option(&i32))`) makes
+the cell's owner hold every place a store joins, so a use after one of them
+died is E0911; a returned cell must spell the origin it holds (E0923); a
+`&mut` in a cell's payload is E0909:
+
+```yo ignore
+{ Cell } :: import("std/sync/cell");
+_put :: (fn(generic(r : Origin), c : &Cell(Option(&(i32, r))), v : &(i32, r)) -> unit)(c.set(.Some(v)));
+main :: (fn() -> unit)({
+  x := Box.new(i32(1));
+  c := Cell(Option(&(i32, x))).new(.Some(&x.*));
+  {
+    y := Box.new(i32(2));
+    _put(&c, &y.*); // E0923: `r` is fixed to `x` by `&c`, and `&y.*` is outside it
+  };
+  _ := c.get();
+});
+```
+
 A raw pointer (`*T`, `?*T`) is not a reference: its value carries no origin
 and borrows nothing, so a struct holding one is not a holder and may live in
 an `Rc`. The origin of a nominal is the origins of its type arguments —
-`ArrayList(&T)`, `Box(&T)`, `RefCell(&T)` and `UnsafeCell(&T)` stay E0909
-above — never a walk through a raw pointee ([MEMORY_SAFETY.md](./MEMORY_SAFETY.md#unsafe-the-per-op-audit-marker)).
+`ArrayList(&T)` stays E0909 above, and `Box(&T)` carries `T`'s origins —
+never a walk through a raw pointee ([MEMORY_SAFETY.md](./MEMORY_SAFETY.md#unsafe-the-per-op-audit-marker)).
 
 ## Element access and iteration
 
@@ -904,15 +978,17 @@ export(main);
   module-level items. `{}()` captures nothing.
 - A capture-list reference is judged as the same `&y` / `&mut z` argument
   would be: a `&mut` capture needs a `mut` place, and the places a closure
-  borrows are frozen while the closure lives (E0910 for an access that
+  borrows are frozen while the closure lives (E0911 for an access that
   conflicts with a capture).
 - Without a list, a closure captures the locals its body names. Spell the
   list when the closure should borrow (`{ &y }`, `{ &mut z }`) or when a
   copy should be explicit (`{ s2 : s.clone() }`).
 - A closure that holds a reference is checked like any value that holds one:
-  it may be bound, called and lent, and returned only when what it borrows
-  outlives the function. Returning it over a local, storing it in a `Dyn`,
-  moving it into a by-value parameter that keeps it, or spawning it is E0909.
+  it may be bound, called, lent, and passed by value to an `Impl(FnOnce(...))`,
+  `Impl(Fn(...))` or generic `F` slot, and returned only when what it borrows
+  outlives the function. Returning it over a local is E0912; storing it in a
+  field or a `Dyn`, naming it as a type argument, or passing it to a slot
+  carrying `Escapable` or `Send` is E0909.
 - A `&mut` capture makes the closure move-only.
 
 ### `Fn`, `FnMut`, `FnOnce`
@@ -967,7 +1043,9 @@ export(main);
   `Mutex.with_lock`, the `Option` and `Result` combinators) take
   `&mut Impl(FnMut(…))`, so they accept closures that hold references. APIs a
   closure escapes into (`Thread.spawn`, the `io.async` body) take an `FnOnce`
-  by value.
+  by value; a closure that holds a reference fills a by-value
+  `Impl(FnOnce(...))`, `Impl(Fn(...))` or generic `F` slot, and the call holds
+  the loan (the slot rejects it only with `Escapable` or `Send`).
 
 ## Heap and sharing
 
@@ -1181,6 +1259,7 @@ Run tests under `--sanitize address` when a change leans on the borrow rules.
 | E0926 | a reference read or written as a whole value without `.*` |
 | E0927 | a local borrow of something that is not a place, such as `&xs(i)` |
 | E0950 | a `where(T <: TrivialDrop)` bound was bound to a type that owns a value a reset must release |
+| E0951 | a projection's result borrows no argument: a `&mut(T, p)` result naming a `&` parameter with no `UnsafeCell`, or a call whose result has no place to bind |
 
 ## Coming from Rust
 

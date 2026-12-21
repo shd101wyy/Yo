@@ -1096,6 +1096,148 @@ type_carries_origin :: (fn(ty : &TypeValue) -> bool)(
     }
   )
 );
+/// True if `ty` may carry an origin at some instantiation: either it
+/// already carries one (`type_carries_origin`) or a type parameter sits in
+/// storage the DEFINITION owns or points to — inline, in a `Box`, behind a
+/// raw pointer, in an array, a slice or a tuple — a counted handle's
+/// payload being the one exception (O10). The pattern's own argument list
+/// is not the judge: a generic impl's receiver pattern carries its own
+/// unresolved variables there. The internal test
+/// `tests/internal/std-interior-mutability-census.test.yo` reads it for its
+/// "can carry no origin at any instantiation" disjunct.
+nominal_may_carry_origin :: (
+  fn(ty : &TypeValue, ensures(!type_carries_origin(ty) || r)) -> (r : bool)
+)(
+  cond(
+    type_carries_origin(ty) => true,
+    true => {
+      seen := ArrayList(String).new();
+      _type_param_reaches_storage(ty, &mut seen, u32(0))
+    }
+  )
+);
+_any_type_param_reaches_storage :: (
+  fn(
+    ts : &SharedList(TypeValue),
+    seen : &mut ArrayList(String),
+    depth : u32,
+    ensures((depth <= u32(24)) || !r)
+  ) -> (r : bool)
+)({
+  (i : usize) = usize(0);
+  while(i < ts.len(), {
+    if(match(ts.get(i), .Some(t) => _type_param_reaches_storage(&t, seen, depth + u32(1)), .None => false), {
+      return(true);
+    });
+    i = (i + usize(1));
+  });
+  false
+});
+_type_param_reaches_storage :: (
+  fn(
+    ty : &TypeValue,
+    seen : &mut ArrayList(String),
+    depth : u32,
+    ensures((depth <= u32(24)) || !r)
+  ) -> (r : bool)
+)({
+  if(depth > u32(24), {
+    return(false);
+  });
+  match(
+    ty,
+    Rc(.Reference(tp_pointee, _, _)) => _type_param_reaches_storage(&tp_pointee.*, seen, depth + u32(1)),
+    Rc(.ValueSlot(tp_vs)) => _type_param_reaches_storage(&tp_vs.*, seen, depth + u32(1)),
+    Rc(.OriginSet(_, _)) => false,
+    // R0 is about the pointer VALUE; this walk asks where a parameter's
+    // storage is: the target of a raw pointer is storage, recursed like a
+    // `Box` payload (`struct(_p : *T)` with a `&self` writer of `*self._p`
+    // is the shape the gate exists to catch — the ruling of 2026-12-20,
+    // edit 1).
+    Rc(.Pointer(tp_target)) => _type_param_reaches_storage(&tp_target.*, seen, depth + u32(1)),
+    Rc(.SliceT(tp_elem)) => _type_param_reaches_storage(&tp_elem.*, seen, depth + u32(1)),
+    Rc(.Array(element : tp_elem)) => _type_param_reaches_storage(&tp_elem.*, seen, depth + u32(1)),
+    Rc(.RefineT(tp_inner, _)) => _type_param_reaches_storage(&tp_inner.*, seen, depth + u32(1)),
+    Rc(.Tuple({ field_types : tp_fields })) => _any_type_param_reaches_storage(&tp_fields.*, seen, depth),
+    Rc(.SomeT({ resolution : tp_res })) => match(tp_res, .Some(r) => _type_param_reaches_storage(&r.*, seen, depth + u32(1)), .None => true),
+    // A counted handle's payload is a no-origin position (O10): an `object`
+    // literal carries the node flag, and the prelude's `Rc`/`Arc` (newtypes
+    // over `__yo_cell(V)`) are recognized by name, as the checker's own wall
+    // recognizes them (`_origin_shape_is_handle_or_cell`). The pattern's
+    // argument list is NOT judged: a generic impl's own unresolved type
+    // variables sit there, and the DEFINITION'S FIELDS say where its storage
+    // is (`_any_impl_argument_reaches` skips them).
+    Rc(.Struct({ id : tp_sid, field_types : tp_fields, type_arguments : tp_targs, is_reference_semantics : tp_ref })) => cond(
+      (tp_ref.* || is_counted_handle_value_type(ty)) => false,
+      _any_impl_argument_reaches(&tp_targs.*, seen, depth) => true,
+      ((tp_sid.len() > usize(0)) && seen.contains(&tp_sid.*)) => false,
+      true => {
+        if(tp_sid.len() > usize(0), {
+          seen.push(tp_sid.clone());
+        });
+        match(
+          unique_box_payload_type(ty),
+          .Some(payload) => _type_param_reaches_storage(&payload, seen, depth + u32(1)),
+          .None => _any_type_param_reaches_storage(&tp_fields.*, seen, depth)
+        )
+      }
+    ),
+    Rc(.EnumT({ id : tp_eid, variant_fields : tp_vfields, type_arguments : tp_etargs, is_reference_semantics : tp_eref })) => cond(
+      tp_eref.* => false,
+      _any_impl_argument_reaches(&tp_etargs.*, seen, depth) => true,
+      ((tp_eid.len() > usize(0)) && seen.contains(&tp_eid.*)) => false,
+      true => {
+        if(tp_eid.len() > usize(0), {
+          seen.push(tp_eid.clone());
+        });
+        (tp_vi : usize) = usize(0);
+        while(tp_vi < tp_vfields.len(), {
+          if(match(tp_vfields.get(tp_vi), .Some(vf) => _any_type_param_reaches_storage(&vf, seen, depth), .None => false), {
+            return(true);
+          });
+          tp_vi = (tp_vi + usize(1));
+        });
+        false
+      }
+    ),
+    _ => false
+  )
+});
+/// The type arguments of a generic impl's receiver PATTERN: the impl's own
+/// unresolved type variable (`SomeT` with no resolution) says nothing about
+/// where storage is — the definition's fields say it — so it answers false;
+/// any other argument (a resolved type, an `OriginSet`, an origin variable)
+/// is walked.
+_any_impl_argument_reaches :: (
+  fn(
+    ts : &SharedList(TypeValue),
+    seen : &mut ArrayList(String),
+    depth : u32,
+    ensures((depth <= u32(24)) || !r)
+  ) -> (r : bool)
+)({
+  (mut(i) : usize) = usize(0);
+  while(i < ts.len(), {
+    match(
+      ts.get(i),
+      .Some(t) => {
+        own_var := match(
+          &t,
+          Rc(.SomeT({ resolution : aia_res })) => match(aia_res, .None => true, .Some(_) => false),
+          _ => false
+        );
+        if(!own_var, {
+          if(_type_param_reaches_storage(&t, seen, depth + u32(1)), {
+            return(true);
+          });
+        });
+      },
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+  false
+});
 /// D1's per-nominal answer, installed at init (the impl registries live above
 /// this module): the value nominal `ty` declares a `Drop` whose `drop` may
 /// read the places `ty`'s origins name (`nominal_drop_uses_roots`).
@@ -1868,22 +2010,111 @@ _rebuild_enum_args :: (fn(a : &TypeValue, args : &SharedList(TypeValue)) -> Type
 origin_value_phase_message :: (fn(ty : &TypeValue) -> String)(
   `A value of \`${type_to_string(ty)}\`, a type holding a reference, arrives with the next piece of first-class storage: a reference type may be named in a type definition, a type argument or an alias, but no value of one is built yet.`
 );
+_any_mut_ref_under_cell :: (
+  fn(
+    ts : &SharedList(TypeValue),
+    under_cell : bool,
+    seen : &mut ArrayList(String),
+    depth : u32,
+    ensures((ts.len() > usize(0)) || !r)
+  ) -> (r : bool)
+)({
+  (i : usize) = usize(0);
+  while(i < ts.len(), {
+    if(match(ts.get(i), .Some(t) => _mut_ref_under_cell_inner(&t, under_cell, seen, depth + u32(1)), .None => false), {
+      return(true);
+    });
+    i = (i + usize(1));
+  });
+  false
+});
+_mut_ref_under_cell_inner :: (
+  fn(
+    ty : &TypeValue,
+    under_cell : bool,
+    seen : &mut ArrayList(String),
+    depth : u32,
+    ensures((depth <= u32(24)) || !r)
+  ) -> (r : bool)
+)({
+  if(depth > u32(24), {
+    return(false);
+  });
+  match(
+    ty,
+    // A reference's referent is not the value's own storage: a `&mut`
+    // reached through a `&` is read-only, so the walk stops at any reference.
+    Rc(.Reference(_, mr_mut, _)) => (under_cell && mr_mut.*),
+    Rc(.Array(element : mr_elem)) => _mut_ref_under_cell_inner(&mr_elem.*, under_cell, seen, depth + u32(1)),
+    Rc(.RefineT(mr_inner, _)) => _mut_ref_under_cell_inner(&mr_inner.*, under_cell, seen, depth + u32(1)),
+    Rc(.Tuple({ field_types : mr_tfs })) => _any_mut_ref_under_cell(&mr_tfs.*, under_cell, seen, depth),
+    Rc(.SomeT({ resolution : mr_res })) => match(mr_res, .Some(r) => _mut_ref_under_cell_inner(&r.*, under_cell, seen, depth + u32(1)), .None => false),
+    Rc(.Struct({ id : mr_sid, field_types : mr_fields, is_reference_semantics : mr_ref })) => cond(
+      is_unsafe_cell_type(ty) => match(unsafe_cell_payload_type(ty), .Some(p) => _mut_ref_under_cell_inner(&p, true, seen, depth + u32(1)), .None => false),
+      mr_ref.* => false,
+      ((mr_sid.len() > usize(0)) && seen.contains(&mr_sid.*)) => false,
+      true => {
+        if(mr_sid.len() > usize(0), {
+          seen.push(mr_sid.clone());
+        });
+        match(
+          unique_box_payload_type(ty),
+          .Some(payload) => _mut_ref_under_cell_inner(&payload, under_cell, seen, depth + u32(1)),
+          .None => _any_mut_ref_under_cell(&mr_fields.*, under_cell, seen, depth)
+        )
+      }
+    ),
+    Rc(.EnumT({ id : mr_eid, variant_fields : mr_vfs, is_reference_semantics : mr_eref })) => cond(
+      mr_eref.* => false,
+      ((mr_eid.len() > usize(0)) && seen.contains(&mr_eid.*)) => false,
+      true => {
+        if(mr_eid.len() > usize(0), {
+          seen.push(mr_eid.clone());
+        });
+        (vi : usize) = usize(0);
+        while(vi < mr_vfs.len(), {
+          if(match(mr_vfs.get(vi), .Some(vf) => _any_mut_ref_under_cell(&vf, under_cell, seen, depth), .None => false), {
+            return(true);
+          });
+          vi = (vi + usize(1));
+        });
+        false
+      }
+    ),
+    _ => false
+  )
+});
+/// Does `ty` hold a `&mut` reference under an `UnsafeCell` in its own storage
+/// (a field, a variant payload, an element, a unique `Box`'s payload)? Such a
+/// value is walled (E0909, K1): a store through the cell's `&` path would put
+/// an exclusive borrow where the checker does not end its source's use
+/// (`issues/2026-12-20-a-mut-reborrow-stored-through-another-mut-parameter-leaves-the-original-usable.md`).
+type_holds_mut_ref_under_unsafe_cell :: (
+  fn(
+    ty : &TypeValue,
+    ensures(!r || !match(ty, Rc(.Reference(_, _, _)) => true, _ => false))
+  ) -> (r : bool)
+)({
+  seen := ArrayList(String).new();
+  _mut_ref_under_cell_inner(ty, false, &mut seen, u32(0))
+});
 /// N2b (decision 43 step 3; plans/archive/D43_STEP3_N2_DESIGN.md §3, the
 /// N2b row): `ty` carries an origin at a position O4 does not open at N2b —
 /// a buffer container (O6: a `ref`-semantics buffer over a reference-holding
 /// element — its std generic body at `T := &U` and its flow-set growth
-/// arrive with N2c) or a cell (O4 row 4: a counted handle's payload, a
-/// unique `Box` payload — N2d, with N1d's `Escapable`). Everything else
-/// `type_carries_origin` sees — a value-semantics struct or enum (a user
-/// composite, `Option`, `Result`), a tuple, an array — is an inline
-/// composite O4 row 2 opens at N2b, so its values are built from N2b on and
-/// no wall names it.
+/// arrive with N2c) or a cell (O4 row 4: a counted handle's payload, an
+/// `UnsafeCell` payload — N2d's cell half, K1, with N1d's `Escapable`).
+/// Everything else `type_carries_origin` sees — a value-semantics struct or
+/// enum (a user composite, `Option`, `Result`), a tuple, an array, the
+/// unique `Box` (N2d's `Box` half, B1: `Box(T)` carries exactly `T`'s
+/// origins, so its payload is a field step) — is an inline composite, so its
+/// values are built and no wall names it.
 origin_beyond_n2b :: (fn(ty : &TypeValue) -> bool)(
   cond(
     !g_origin_types_exist => false,
     true => {
       seen := ArrayList(String).new();
-      _origin_beyond_n2b_inner(ty, &mut seen, u32(0))
+      _origin_beyond_n2b_inner(ty, &mut seen, u32(0)) || type_holds_mut_ref_under_unsafe_cell(ty)
     }
   )
 );
@@ -1930,24 +2161,26 @@ _any_field_beyond_n2b :: (fn(sid : &String, labels : &SharedList(String), fields
   });
   false
 });
-/// A handle or cell SHAPE (O4 rows 3–4): the origin inside one waits for
-/// N2c (a container's element storage) or N2d (a cell payload). `Rc`/`Arc`
-/// (`is_box_type`/`is_arc_type`/`is_counted_handle_value_type`), the unique
-/// `Box` (`unique_box_payload_type`), a `ref`-semantics buffer, an atomic
-/// cell and the interior-mutability primitive `UnsafeCell`
-/// (`is_unsafe_cell_type`) are the shapes. Every interior-mutable type holds
-/// an `UnsafeCell` (decision `unsafe-cell`), so the field walk reaches it in
-/// a `RefCell`, a `Cell` or a `Mutex` whatever else they are built from: no
-/// cell is walled by its own name.
+/// A handle SHAPE (O4 rows 3–4): the origin inside one waits for N2c (a
+/// container's element storage). `Rc`/`Arc`
+/// (`is_box_type`/`is_arc_type`/`is_counted_handle_value_type`), a
+/// `ref`-semantics buffer and an atomic cell are the shapes. A cell is an
+/// inline composite since K1 (REFERENCES_AND_ORIGINS O3 step 3): an origin
+/// under an `UnsafeCell` is invariant, not walled, and the field walk
+/// reaches it in a `RefCell`, a `Cell` or a `Mutex` whatever else they are
+/// built from (their `Box(UnsafeCell(...))` slots included): no cell is
+/// walled by its own name. The unique `Box` is no shape (decision
+/// `N2d-box`): it carries exactly its payload's origins, which the walk
+/// below reaches through its type argument.
 _origin_shape_is_handle_or_cell :: (fn(ty : &TypeValue) -> bool)(
   match(
     ty,
     // The cell predicates run for EVERY shape: a match arm that yields the
-    // ref-semantics flags alone would shadow them for a struct (the unique
-    // `Box` is a value newtype, `Rc` may be a handle view).
-    Rc(.Struct({ is_reference_semantics : is_ref, is_atomic_rc : is_atomic })) => (is_ref.* || is_atomic.* || is_box_type(ty) || is_arc_type(ty) || is_counted_handle_value_type(ty) || unique_box_payload_type(ty).is_some() || is_unsafe_cell_type(ty)),
+    // ref-semantics flags alone would shadow them for a struct (`Rc` may be a
+    // handle view).
+    Rc(.Struct({ is_reference_semantics : is_ref, is_atomic_rc : is_atomic })) => (is_ref.* || is_atomic.* || is_box_type(ty) || is_arc_type(ty) || is_counted_handle_value_type(ty)),
     Rc(.EnumT({ is_reference_semantics : is_ref })) => (is_ref.* || is_box_type(ty) || is_arc_type(ty) || is_counted_handle_value_type(ty)),
-    _ => (is_box_type(ty) || is_arc_type(ty) || is_counted_handle_value_type(ty) || unique_box_payload_type(ty).is_some())
+    _ => (is_box_type(ty) || is_arc_type(ty) || is_counted_handle_value_type(ty))
   )
 );
 _origin_beyond_n2b_inner :: (fn(ty : &TypeValue, seen : &mut ArrayList(String), depth : u32) -> bool)({
@@ -2049,6 +2282,50 @@ type_holds_unsafe_cell :: (
   seen := ArrayList(String).new();
   _holds_unsafe_cell_inner(ty, inline_only, &mut seen, u32(0))
 });
+_unsafe_cell_payload_types_list :: (fn(ts : &SharedList(TypeValue), out : &mut ArrayList(TypeValue), seen : &mut ArrayList(String), depth : u32, ensures(out.len() >= old(out.len()))) -> unit)({
+  (i : usize) = usize(0);
+  while(i < ts.len(), {
+    match(ts.get(i), .Some(t) => _unsafe_cell_payload_types_inner(&t, out, seen, depth + u32(1)), .None => ());
+    i = (i + usize(1));
+  });
+});
+_unsafe_cell_payload_types_inner :: (fn(ty : &TypeValue, out : &mut ArrayList(TypeValue), seen : &mut ArrayList(String), depth : u32, ensures(out.len() >= old(out.len()))) -> unit)({
+  if(depth > u32(24), {
+    return(());
+  });
+  match(
+    ty,
+    Rc(.Struct({ id : up_sid, field_types : up_fields, is_reference_semantics : up_ref })) => cond(
+      is_unsafe_cell_type(ty) => match(unsafe_cell_payload_type(ty), .Some(p) => out.push(p), .None => ()),
+      up_ref.* => (),
+      ((up_sid.len() > usize(0)) && seen.contains(&up_sid.*)) => (),
+      true => {
+        if(up_sid.len() > usize(0), {
+          seen.push(up_sid.clone());
+        });
+        match(
+          unique_box_payload_type(ty),
+          .Some(payload) => _unsafe_cell_payload_types_inner(&payload, out, seen, depth + u32(1)),
+          .None => _unsafe_cell_payload_types_list(&up_fields.*, out, seen, depth)
+        )
+      }
+    ),
+    Rc(.EnumT({ id : up_eid, variant_fields : up_vfs, is_reference_semantics : up_ref })) => if(!up_ref.* && ((up_eid.len() == usize(0)) || !seen.contains(&up_eid.*)), {
+      if(up_eid.len() > usize(0), {
+        seen.push(up_eid.clone());
+      });
+      (vi : usize) = usize(0);
+      while(vi < up_vfs.len(), vi = (vi + usize(1)), {
+        match(up_vfs.get(vi), .Some(vf) => _unsafe_cell_payload_types_list(&vf, out, seen, depth), .None => ());
+      });
+    }),
+    Rc(.Tuple({ field_types : up_tfs })) => _unsafe_cell_payload_types_list(&up_tfs.*, out, seen, depth),
+    Rc(.Array(element : up_elem)) => _unsafe_cell_payload_types_inner(&up_elem.*, out, seen, depth + u32(1)),
+    Rc(.RefineT(up_inner, _)) => _unsafe_cell_payload_types_inner(&up_inner.*, out, seen, depth + u32(1)),
+    Rc(.SomeT({ resolution : up_res })) => match(up_res, .Some(r) => _unsafe_cell_payload_types_inner(&r.*, out, seen, depth + u32(1)), .None => ()),
+    _ => ()
+  )
+});
 _any_holds_unsafe_cell :: (
   fn(
     ts : &SharedList(TypeValue),
@@ -2120,19 +2397,39 @@ _holds_unsafe_cell_inner :: (
     _ => false
   )
 });
+/// The payload types of every `UnsafeCell` in `ty`'s own storage: the walk
+/// of `_holds_unsafe_cell_inner` (fields, variant payloads, tuple and array
+/// elements, a unique `Box`'s payload), pushing `unsafe_cell_payload_type(t)`
+/// and stopping at that cell (K1's flow write-back, S3: the payload of a
+/// non-generic user cell is a storable type).
+unsafe_cell_payload_types :: (fn(ty : &TypeValue, out : &mut ArrayList(TypeValue), depth : u32, ensures(out.len() >= old(out.len()))) -> unit)({
+  seen := ArrayList(String).new();
+  _unsafe_cell_payload_types_inner(ty, out, &mut seen, depth)
+});
+
 /// N2b's narrowed wall (decision 43 step 3), E0909 restated
 /// (plans/archive/D43_STEP3_N2_DESIGN.md T7): the origin sits in a
-/// container (N2c) or a cell (N2d, N1d's `Escapable`), not an inline
-/// composite, so the position takes no reference until those pieces land.
-/// The user text names the positions and the remedy, never the phases.
+/// container (N2c) or a counted handle, not an inline composite, so the
+/// position takes no reference until those pieces land. The unique `Box` is
+/// inline (decision `N2d-box`) and K1 made a cell an inline composite: an
+/// origin under an `UnsafeCell` is invariant (REFERENCES_AND_ORIGINS O3 step
+/// 3), never walled, except a `&mut` (E0909, its own text). The user text
+/// names the positions and the remedy, never the phases.
 origin_beyond_n2b_error :: (fn(ty : &TypeValue, tok : &Token) -> YoError)(
   with_code(
-    format_error_message_with_help(
-      tok,
-      `A value of \`${type_to_string(ty)}\` carries an origin (it holds a reference) inside a container or a cell, and those positions take no reference: an element of a collection (\`ArrayList(&T)\`, \`HashMap(K, &V)\`) and the payload of a cell or a counted handle (\`RefCell(&T)\`, \`Box(&T)\`, \`Rc(&T)\`, \`Arc(&T)\`) must be an owned value.`,
-      Option(String).Some(
-        String.from(
-          "store owned values (`ArrayList(T)`, cloning an element in with `.clone()`), or keep an index or key into the collection that owns them; a struct, a tuple, an `Option` or an array may hold a reference directly"
+    cond(
+      type_holds_mut_ref_under_unsafe_cell(ty) => format_error_message_with_help(
+        tok,
+        `A value of \`${type_to_string(ty)}\` holds a \`&mut\` reference under an \`UnsafeCell\`, and a cell's payload takes no exclusive borrow: a store through the cell's \`&\` path would leave the \`&mut\` and its source both usable.`,
+        Option(String).Some(String.from("store a `&` reference in the cell (`Cell(Option(&(T, p)))`), or keep the `&mut` in a plain field or an `Option(&mut T)` written through a `&mut` path"))
+      ),
+      true => format_error_message_with_help(
+        tok,
+        `A value of \`${type_to_string(ty)}\` carries an origin (it holds a reference) inside a container or a counted handle, and those positions take no reference: an element of a collection (\`ArrayList(&T)\`, \`HashMap(K, &V)\`) and the payload of a counted handle (\`Rc(&T)\`, \`Arc(&T)\`) must be an owned value.`,
+        Option(String).Some(
+          String.from(
+            "store owned values (`ArrayList(T)`, cloning an element in with `.clone()`), or keep an index or key into the collection that owns them; a struct, a tuple, an `Option`, an array, a `Box` or a cell may hold a reference directly"
+          )
         )
       )
     ),
@@ -2140,9 +2437,9 @@ origin_beyond_n2b_error :: (fn(ty : &TypeValue, tok : &Token) -> YoError)(
   )
 );
 /// The wall at a run-time function's signature: a parameter or result whose
-/// type carries an origin BEYOND N2b (a container or a cell — inline
-/// composites are N2b's values; the `&T` / `-> &T` slots are N1's) would
-/// hold a value the remaining pieces build.
+/// type carries an origin BEYOND N2b (a container — inline composites,
+/// a cell included since K1, are N2b's values; the `&T` / `-> &T` slots are
+/// N1's) would hold a value the remaining pieces build.
 reject_origin_carrying_signature :: (fn(ft : &TypeValue, tok : &Token) -> Result(unit, AnyError))(
   match(
     ft,
@@ -3165,8 +3462,12 @@ type_has_no_open_some :: (fn(t : &TypeValue) -> bool)({
 /// is re-judged at each instantiation), so a structural rule must answer
 /// conservatively for it. A closure value's own `Impl(Fn...)` wrapper has a
 /// resolution reaching its capture struct, so it is not flagged here.
+/// The contract is a `cond`, not a `||`/`&&`: a run-time `ensures` whose
+/// short circuit makes an owning temporary drops it twice in a stage 1
+/// emitted by the seed
+/// (issues/fixed/2026-12-21-a-run-time-ensures-drops-the-temporaries-of-a-short-circuit-right-operand-twice.md).
 type_has_unresolved_impl :: (
-  fn(t : &TypeValue, ensures(!r || (get_all_some_types(t).len() > usize(0)))) -> (r : bool)
+  fn(t : &TypeValue, ensures(cond(r => (get_all_some_types(t).len() > usize(0)), true => true))) -> (r : bool)
 )({
   ui_somes := get_all_some_types(t);
   (ui_i : usize) = usize(0);
@@ -5134,7 +5435,7 @@ export(note_codegen_layout_struct);
 export(SCOPED_TASK_ROOT, scoped_task_borrow, note_scoped_handle_type, is_scoped_task_borrow, type_holds_scoped_handle, is_scoped_join_handle_type);
 export(CaptureBorrow, register_capture_borrows, capture_struct_borrows, capture_borrows_exist, capture_borrow_place_string, collect_type_borrows, type_is_second_class, type_first_mut_borrow, type_pointee_second_class);
 export(future_origin_names, note_future_origins_exist, note_opaque_result_origins, is_opaque_impl_type, note_gen_drop_uses_roots, gen_drop_uses_roots, note_gen_struct, is_gen_struct_type, note_unreturnable_future, future_unreturnable_borrow);
-export(type_carries_origin, nominal_has_hidden_origin, fn_param_origin_links, fn_param_origins_narrower, type_reaches_user_drop, type_nominal_drop_uses_roots, DropUsesRootsFn, set_drop_uses_roots_fn, type_is_escapable, type_is_sized, is_static_view_slot, unsized_by_value_error, escapable_bound_error, note_origin_types_exist, origin_value_phase_message, reject_origin_carrying_signature, no_origin_position_error, origin_beyond_n2b, origin_beyond_n2b_error, type_holds_unsafe_cell, type_is_trivial_drop, trivial_drop_bound_error, static_origin_marks_differ, static_origin_marks_text, type_spells_checked_static, join_static_bit);
+export(type_carries_origin, nominal_may_carry_origin, nominal_has_hidden_origin, fn_param_origin_links, fn_param_origins_narrower, type_reaches_user_drop, type_nominal_drop_uses_roots, DropUsesRootsFn, set_drop_uses_roots_fn, type_is_escapable, type_is_sized, is_static_view_slot, unsized_by_value_error, escapable_bound_error, note_origin_types_exist, origin_value_phase_message, reject_origin_carrying_signature, no_origin_position_error, origin_beyond_n2b, origin_beyond_n2b_error, type_holds_mut_ref_under_unsafe_cell, type_holds_unsafe_cell, unsafe_cell_payload_types, type_is_trivial_drop, trivial_drop_bound_error, static_origin_marks_differ, static_origin_marks_text, type_spells_checked_static, join_static_bit);
 export(set_target_pointer_size);
 export(is_drop_trait_name, is_drop_method_name, is_destructor_trait_member, is_clone_trait_type, dyn_type_lists_clone, type_holds_dyn_by_value);
 export(get_target_pointer_size_bits);
@@ -5781,9 +6082,22 @@ export(mark_generic_independent);
 /// An opaque value result (`Impl(Iterator(...))`) is one: its elided origin
 /// is every reference parameter (GENERATORS G7, §11 Q4), and a generator
 /// holds its borrowed captures' pointers, never a copy of their referents.
-_result_may_point_into_params :: (fn(r : &TypeValue) -> bool)(t_slot_is_borrow(r) || (!is_future_value_type(r) && (type_carries_origin(r) || _is_opaque_iterator_like_result(r))));
+/// So is an opaque closure result (`Impl(Fn(...))`): since P4-1 the closure
+/// it returns may copy a reference parameter into its capture record
+/// (`{ p }`), which must hold the caller's pointer, not the address of the
+/// callee's by-value copy. Any `Impl(...)` that is not a future is read off
+/// the signature, resolved or not, so the definition and every call site
+/// agree
+/// (issues/fixed/2026-12-20-a-returned-closure-over-a-reference-parameter-reads-the-callees-dead-frame.md).
+_result_may_point_into_params :: (fn(r : &TypeValue) -> bool)(
+  t_slot_is_borrow(r) || (
+    !is_future_value_type(r) && (
+      type_carries_origin(r) || match(r, Rc(.SomeT({ name : rp_nm })) => (rp_nm.* == "Impl"), _ => false)
+    )
+  )
+);
 /// An `Impl(...)` result whose bounds name neither a `Fn` trait nor
-/// `Future`, resolved or not: the ABI is read from the signature, so the
+/// `Future`, resolved or not: it is read from the signature, so the
 /// definition and every call site decide it alike.
 _is_opaque_iterator_like_result :: (fn(r : &TypeValue) -> bool)(
   match(

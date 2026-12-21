@@ -153,8 +153,8 @@ pragma(Pragma.AllowUnsafe);
 { in_suspendable_body } :: import("../builtins/gen.yo");
 { get_all_some_types, type_needs_drop, type_contains_some_type_deep, type_is_bitwise_copy, mark_fnmut_capture_struct } :: import("../../types/utils.yo");
 { attach_temp_variable_to_expr, local_borrow_place_of, access_expr, LocalBorrowAccess, set_closure_writes_captures, BorrowCaptureOuter, note_borrow_capture_outer, apply_capture_store_joins, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, variable_is_reference_binding, deref_rule_applies, reject_reference_without_deref, is_reference_deref_site, is_valid_variable_name, require_expr_not_consumed, transfer_value_into, reject_second_class_return, capture_place_crosses_cell, reject_bare_callable_result, projection_body_mismatch_message, reject_closure_literal_into_dyn_fn, place_require_mut, audit_copies_enabled, set_expr_as_consumed } :: import("../utils.yo");
-{ CaptureBorrow, register_capture_borrows, fn_param_is_ptr_borrow, reject_origin_carrying_signature } :: import("../../types/utils.yo");
-{ OriginRootPlace, origin_of, variable_holder_roots, reference_binding_referents, binder_read_mark, binder_read_clear, reference_binding_read_type } :: import("../utils.yo");
+{ CaptureBorrow, collect_type_borrows, register_capture_borrows, fn_param_is_ptr_borrow, reject_origin_carrying_signature } :: import("../../types/utils.yo");
+{ OriginRootPlace, origin_of, variable_holder_roots, reference_binding_referents, binder_read_mark, binder_read_clear, reference_binding_read_type, type_holds_closure_loans } :: import("../utils.yo");
 { type_carries_origin, is_dyn_fn_slot, is_future_value_type } :: import("../../types/utils.yo");
 { with_code } :: import("../../error.yo");
 { E_ORIGIN_MISMATCH, E_FN_DEFINITION_CAPTURES } :: import("../../diagnostics.yo");
@@ -1177,10 +1177,17 @@ _evaluate_capture_list :: (
       val_ty := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ev_val)), .Some(vi) => Rc.clone(vi.ty()), .None => t_unit());
       // R-CLOSURE-LIT's by-value clause: a captured value whose type carries
       // an origin (a holder, a borrowing closure) puts that origin in the
-      // closure (VERDICTS-44 R-CAP-2).
+      // closure (VERDICTS-44 R-CAP-2). P4-1: a captured closure whose type
+      // holds capture-list borrows (a borrowing closure, or a generic
+      // adapter over one) puts its borrow record in the closure too, which
+      // keeps the value second-class and its root frozen through the
+      // wrapper (VERDICTS-93 §4.2).
       val_borrows := ArrayList(CaptureBorrow).new();
       if(type_carries_origin(&val_ty), {
         _capture_origin_borrows(&label, &origin_of(&ev_val, env, ctx), &name_tok, env, &mut val_borrows);
+      });
+      if(type_holds_closure_loans(&val_ty), {
+        collect_type_borrows(&val_ty, &mut val_borrows);
       });
       // The field owns its value: the store above decided it (an owning temp
       // or a value that is not implicitly copyable moves, any other value is
@@ -3181,13 +3188,15 @@ evaluate_anonymous_function_implementation :: (
                     },
                     .Some(ic_name) => match(
                       icv.get(ic_name.clone()).cloned(),
-                      .Some(ic_info) => if(type_carries_origin(&ic_info.ty), {
+                      .Some(ic_info) => if(type_holds_closure_loans(&ic_info.ty), {
+                        collect_type_borrows(&ic_info.ty, &mut cbs);
+                      }, if(type_carries_origin(&ic_info.ty), {
                         match(
                           get_variables_from_env(env, ic_name.clone()).last().cloned(),
                           .Some(ic_var) => _capture_origin_borrows(&ic_name, &variable_holder_roots(&ic_var), &ic_info.token, env, &mut cbs),
                           .None => ()
                         );
-                      }),
+                      })),
                       .None => ()
                     )
                   );
