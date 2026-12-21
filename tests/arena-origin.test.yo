@@ -9,6 +9,10 @@
 { Cell } :: import("std/sync/cell");
 { Arena } :: import("std/heap/bump");
 _Link :: struct(val : i64, next : Option(&Self));
+_H :: struct(r : &str);
+_HC :: struct(r : &str);
+derive(_HC, Copy, Clone);
+_G :: struct(r : &String);
 test("references coexist, and a reset after their last use is accepted", {
   mut(arena) := Arena.new(Allocator.global());
   a := arena.alloc(i32(1));
@@ -94,6 +98,130 @@ comptime_expect_error(
     _s := arena.alloc(String.from("x"));
   }),
   "requires a `TrivialDrop` type, and `String` owns a value a reset must release"
+);
+// === What a stored value carries is held (A4-lend's rules U and P, FABLE-L-ORIGIN-HOLE-RULING-2026-12-21 §4,
+// over `Arena`; the same rows over a user-written store are in `tests/unsafe-cell.test.yo`) ===
+test("U: a reference a value carries in is released at the result's last use", {
+  arena := Arena.new(Allocator.global());
+  mut(s) := String.from("ab");
+  h := arena.alloc(_H(r : s.as_str()));
+  n := h.r.len();
+  s.push_str("c");
+  assert((n == usize(2)) && (s.len() == usize(3)), "the write after `h`'s last use is accepted");
+});
+test("U: a result built in a loop holds a loop-local root that dies with it", {
+  mut(arena) := Arena.new(Allocator.global());
+  mut(total) := usize(0);
+  mut(i) := i32(0);
+  while(i < i32(3), {
+    line := String.from("abc");
+    t := arena.alloc(_H(r : line.as_str()));
+    total = (total + t.r.len());
+    i = (i + i32(1));
+  });
+  arena.reset();
+  assert(total == usize(9), "each round's root dies with its handle");
+});
+// R1: the issue's repro over `Arena`.
+comptime_expect_error(
+  _bump_u_owner_written :: (fn() -> usize)({
+    arena := Arena.new(Allocator.global());
+    mut(s) := String.from("ab");
+    h := arena.alloc(_H(r : s.as_str()));
+    s.push_str("c");
+    h.r.len()
+  }),
+  "`h` borrows `s` with `&` and is still live"
+);
+// R5: `alloc_list`'s fill.
+comptime_expect_error(
+  _bump_u_list_fill :: (fn() -> usize)({
+    arena := Arena.new(Allocator.global());
+    mut(s) := String.from("ab");
+    xs := arena.alloc_list(usize(2), _HC(r : s.as_str()));
+    s.push_str("c");
+    xs.len()
+  }),
+  "`xs` borrows `s` with `&` and is still live"
+);
+// R6: the call unbound, stored straight into a holder.
+comptime_expect_error(
+  _bump_u_unbound :: (fn() -> usize)({
+    arena := Arena.new(Allocator.global());
+    mut(s) := String.from("ab");
+    mut(last) := Option(&mut _H).None;
+    last = .Some(arena.alloc(_H(r : s.as_str())));
+    s.push_str("c");
+    match(last, .Some(h) => h.r.len(), .None => usize(0))
+  }),
+  "`last` borrows `s` with `&` and is still live"
+);
+// R12: an `alloc_dropping` value's buffer, lent into another arena value.
+comptime_expect_error(
+  _bump_u_dropping_owner :: (fn() -> usize)({
+    arena := Arena.new(Allocator.global());
+    a := arena.alloc_dropping(String.from("x"));
+    b := arena.alloc(_H(r : a.as_str()));
+    a.push_str("y");
+    b.r.len()
+  }),
+  "`b` borrows `a` with `&` and is still live"
+);
+// R10: a reborrow of a handle stored in a holder pins the handle.
+comptime_expect_error(
+  _bump_p_stored_reborrow :: (fn() -> i64)({
+    arena := Arena.new(Allocator.global());
+    a := arena.alloc(_Link(val : i64(1), next : .None));
+    mut(last) := Option(&_Link).None;
+    last = .Some(&a.*);
+    a.val = i64(99);
+    match(last, .Some(l) => l.val, .None => i64(0))
+  }),
+  "a `&` reborrow through `a` was stored"
+);
+// R11: a node linking `&a.*`, then a write through `a` while a reference read from the link is live.
+comptime_expect_error(
+  _bump_p_linked_write :: (fn() -> i64)({
+    arena := Arena.new(Allocator.global());
+    a := arena.alloc(_Link(val : i64(1), next : .None));
+    b := arena.alloc(_Link(val : i64(2), next : .Some(&a.*)));
+    match(
+      b.next,
+      .Some(r) => {
+        before := r.val;
+        a.val = i64(99);
+        before + r.val
+      },
+      .None => i64(0)
+    )
+  }),
+  "`r` borrows `a` with `&` and is still live"
+);
+// R14: a handle declared before a loop, written at the top of the body and stored at the bottom.
+comptime_expect_error(
+  _bump_p_loop :: (fn() -> i64)({
+    arena := Arena.new(Allocator.global());
+    a := arena.alloc(_Link(val : i64(1), next : .None));
+    mut(last) := Option(&_Link).None;
+    mut(i) := i32(0);
+    while(i < i32(2), {
+      a.val = (a.val + i64(1));
+      last = .Some(&a.*);
+      i = (i + i32(1));
+    });
+    match(last, .Some(l) => l.val, .None => i64(0))
+  }),
+  "a `&` reborrow through `a` was stored"
+);
+// R15, rule D: `alloc_dropping` runs the destructor after the call returned, so its value holds no borrow.
+comptime_expect_error(
+  _bump_d_dropping_borrow :: (fn() -> usize)({
+    arena := Arena.new(Allocator.global());
+    s := String.from("ab");
+    g := arena.alloc_dropping(_G(r : &s));
+    g.r.len()
+  }),
+  "requires an `Escapable` type, and `_G` carries an origin"
 );
 // A cycle among arena values needs a link written after both nodes exist,
 // through a cell. Today that is rejected twice over, and K1 (lane `k1`,

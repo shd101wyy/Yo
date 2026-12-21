@@ -942,14 +942,16 @@ export(main);
 | `Arena.new(backing : Allocator) -> Self` | 一个空的 arena，从 `backing` 取得内存块。第一个值之前不会申请任何块。 |
 | `alloc(self : &Self, v : T) -> &mut(T, self)` | 把 `v` 复制到 arena 中。`T` 必须是 `TrivialDrop`：不拥有 reset 需要释放的东西（没有 `Drop` 实现，内部没有 `Box`、`Rc`、`String` 或 `ArrayList`）；否则为 E0950。 |
 | `alloc_list(self : &Self, n : usize, fill : T) -> &mut([T], self)` | `fill`（`T : Copy`）的 `n` 个副本，作为一段 arena 内存的切片。 |
-| `alloc_dropping(self : &Self, v : T) -> &mut(T, self)` | 把任意 `v` 移入 arena 并记录其析构函数：`reset` 与 drop 在释放内存块之前，按从新到旧的顺序运行记录的析构函数。每个值占一条三字长的记录。 |
+| `alloc_dropping(self : &Self, v : T) -> &mut(T, self)` | 把 `v` 移入 arena 并记录其析构函数：`reset` 与 drop 在释放内存块之前，按从新到旧的顺序运行记录的析构函数。`T` 可以拥有任何东西，但必须是 `Escapable`（不持有借用：析构函数在调用返回之后才运行）。每个值占一条三字长的记录。 |
 | `capacity(self : &Self) -> usize` | 所有内存块的字节数（含块头）。 |
 | `reset(self : &mut Self)` | 运行记录的析构函数，回到空 arena，并保留一个与所有块总和一样大的块，因此同样大小的多轮循环最终只用一个块。 |
 
 - **借用检查器管住 arena 的每个引用。** 在 `alloc` 返回的引用存活时 `reset`、移动或
   `drop(arena)` 是 E0911（`` `t` borrows `arena` with `&` and is still live ``）；holder
   仍持有引用而 arena 自己的作用域结束，同样如此。把引用返回到拥有 arena 的栈帧之外是返回
-  规则，E0912。运行时不做任何检查。
+  规则，E0912。值带入的引用（`arena.alloc(H(r : s.as_str()))`）由结果持有，所以结果存活时
+  `s` 不能被写入；存进 holder 的重借用（`last = .Some(&a.*)`）会钉住 `a`（E0911）。运行时
+  不做任何检查。
 - **没有块头，没有析构。** `alloc` 只是一次递增和一次复制，不计数。值之间可以相互指向，
   `reset` 与 drop 释放内存块时不遍历它们，环也一样。
 - **内存块。** 第一个块 4096 字节；之后每块是最新块的 1.5 倍，或值所需的大小。块分配被
@@ -958,9 +960,10 @@ export(main);
   `ArenaAllocator` 的工作，它的误用在运行时 panic。
 - **单线程。** arena 不是 `Sync`；每个线程用一个 arena。
 - **已知缺口**（未关闭的 issue）：
-  - `v` 带入 arena 的引用在 `alloc` 之后不再被追踪
-    （`issues/2026-12-21-an-arena-alloc-drops-the-origins-its-by-value-argument-carries.md`）。
-    不要分配一个借用了你随后会写入的东西的值。
+  - 经由引用从 arena 值中复制出来的引用（`o := b.next`、`cell.get()`）在该引用最后一次使用
+    之后不再被持有，所以跨越 `reset` 保留的这种副本会在释放后被读取。不要跨越 `reset` 保留
+    这种副本
+    （`issues/2026-12-21-a-reference-read-out-through-a-reference-handle-does-not-keep-its-origin-borrowed.md`）。
   - arena 值之间的环需要一条经由 cell 写入的链接，这要等待 K1
     （`plans/backlog/REFERENCES_AND_ORIGINS.md`，N2d 的 cell 部分）。
   - 在以 `&Arena` 接收 arena 的函数中绑定 `t := arena.alloc(v)` 是 E0951；请就地使用结果，

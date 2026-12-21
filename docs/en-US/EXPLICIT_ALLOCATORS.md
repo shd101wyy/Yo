@@ -1061,7 +1061,7 @@ export(main);
 | `Arena.new(backing : Allocator) -> Self` | An empty arena that takes its chunks from `backing`. It asks for no chunk before the first value. |
 | `alloc(self : &Self, v : T) -> &mut(T, self)` | Copies `v` into the arena. `T` must be `TrivialDrop`: it owns nothing a reset must release (no `Drop` impl, no `Box`, `Rc`, `String` or `ArrayList` inside); otherwise E0950. |
 | `alloc_list(self : &Self, n : usize, fill : T) -> &mut([T], self)` | `n` copies of `fill` (`T : Copy`) as one slice of arena memory. |
-| `alloc_dropping(self : &Self, v : T) -> &mut(T, self)` | Moves any `v` into the arena and records its destructor: `reset` and the drop run the recorded destructors, newest first, before they free the chunks. A three-word record per value. |
+| `alloc_dropping(self : &Self, v : T) -> &mut(T, self)` | Moves `v` into the arena and records its destructor: `reset` and the drop run the recorded destructors, newest first, before they free the chunks. `T` may own anything but must be `Escapable` (it holds no borrow: the destructor runs after the call returned). A three-word record per value. |
 | `capacity(self : &Self) -> usize` | The bytes of every chunk, headers included. |
 | `reset(self : &mut Self)` | Runs the recorded destructors and rewinds to an empty arena that keeps one chunk as large as all of them together, so a loop of rounds of one size settles on one chunk. |
 
@@ -1069,8 +1069,11 @@ export(main);
   move or a `drop(arena)` while a reference from `alloc` is live is E0911
   (`` `t` borrows `arena` with `&` and is still live ``), and so is the
   arena's own scope ending while a holder keeps one. Returning one past the
-  frame that owns the arena is the return rule, E0912. Nothing is checked at
-  run time.
+  frame that owns the arena is the return rule, E0912. A reference the value
+  carries in (`arena.alloc(H(r : s.as_str()))`) is held by the result, so
+  `s` is not written while the result lives, and a reborrow of a reference
+  stored in a holder (`last = .Some(&a.*)`) pins `a` (E0911). Nothing is
+  checked at run time.
 - **No headers, no destructors.** `alloc` is a bump and a copy; nothing is
   counted. Values may point at one another, and `reset` and the drop free the
   chunks without walking them, cycles included.
@@ -1083,9 +1086,11 @@ export(main);
   time.
 - **One thread.** The arena is not `Sync`; use one arena per thread.
 - **Known gaps** (open issues):
-  - A reference that `v` carries into the arena is not tracked after `alloc`
-    (`issues/2026-12-21-an-arena-alloc-drops-the-origins-its-by-value-argument-carries.md`).
-    Do not allocate a value that borrows something you then write.
+  - A reference copied out of an arena value through a reference
+    (`o := b.next`, a `cell.get()`) is not held once that reference's last use
+    has passed, so one kept across `reset` is read after free. Do not keep
+    such a copy across `reset`
+    (`issues/2026-12-21-a-reference-read-out-through-a-reference-handle-does-not-keep-its-origin-borrowed.md`).
   - A cycle among arena values needs a link written through a cell, which
     waits for K1 (`plans/backlog/REFERENCES_AND_ORIGINS.md`, N2d's cell half).
   - Binding `t := arena.alloc(v)` in a function that takes the arena as

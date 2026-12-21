@@ -1,6 +1,7 @@
 //! `Arena`: the origin arena. Values bump-allocated in chunks from a backing
 //! allocator, handed out as `&mut(T, arena)` references whose lifetime the
-//! borrow checker holds to the arena's.
+//! borrow checker holds to the arena's (one gap, below: a reference read out
+//! through a handle).
 //!
 //! ```yo
 //! { Arena } :: import("std/heap/bump");
@@ -20,9 +21,17 @@
 //!   and returns a `&mut(T, arena)`: a reference that borrows the arena. A
 //!   `reset`, a move or a drop of the arena while one is live is E0911, and
 //!   one cannot be returned past the frame that owns the arena. Allocation
-//!   takes `&self`, so handles coexist. There is no `allocator()`: an
-//!   `Allocator` value placed here would be a counted owner block, which
-//!   `ArenaAllocator` (`std/heap/arena`) is for.
+//!   takes `&self`, so handles coexist. A reference that a value carries in
+//!   (`alloc(H(r : s.as_str()))`) is held by the result, so `s` stays frozen
+//!   while it lives. There is no `allocator()`: an `Allocator` value placed
+//!   here would be a counted owner block, which `ArenaAllocator`
+//!   (`std/heap/arena`) is for.
+//! - **Not checked yet: a reference read out through a handle.** A reference
+//!   copied out of an arena value through a handle (`o := b.next`, a
+//!   `cell.get()`) is not held once the handle's last use has passed, so one
+//!   kept across `reset` is read after free. Do not keep such a copy across
+//!   `reset`
+//!   (`issues/2026-12-21-a-reference-read-out-through-a-reference-handle-does-not-keep-its-origin-borrowed.md`).
 //! - **No destructors, no headers.** `alloc` requires `T <: TrivialDrop`: a
 //!   value that owns nothing a reset must release (no `Drop` impl, no `Box`,
 //!   `Rc`, `String` or `ArrayList` inside). Nothing is counted, so values may
@@ -224,12 +233,15 @@ impl(
   /// Move `v` into the arena and record its destructor, which `reset` and
   /// the drop run, newest first, before they free the chunks. For a value
   /// that owns something (a `String`, a `Box`, a `Drop` type); `alloc` is
-  /// for the rest. Each such value costs a three-word record in the chunk.
+  /// for the rest. `T` must be `Escapable`: it holds no borrow, since the
+  /// arena runs its destructor after the call has returned. Each such value
+  /// costs a three-word record in the chunk.
   alloc_dropping : (
     fn(
       generic(T : Type),
       self : &Self,
       v : T,
+      where(T <: Escapable),
       ensures(
         registry.address_of((*void)(addr_of(r.*))) >= (unsafe(UnsafeCell(_State).raw_get(addr_of(self._s)).*.head) + _HDR),
         registry.address_of((*void)(addr_of(r.*))) <= (unsafe(UnsafeCell(_State).raw_get(addr_of(self._s)).*.head) + unsafe(UnsafeCell(_State).raw_get(addr_of(self._s)).*.total))
@@ -262,8 +274,11 @@ impl(
   /// Run the recorded destructors and rewind to an empty arena that keeps
   /// one chunk as large as all of them together, so the next round of the
   /// same size asks the backing allocator for nothing. Every value allocated
-  /// before is gone, which the borrow checker enforces: a `reset` while a
-  /// result of `alloc` is live is E0911.
+  /// before is gone: a `reset` while a result of `alloc` is live is E0911.
+  /// Not yet checked: a reference copied out of an arena value through a
+  /// handle (`o := b.next`) is not held after the handle's last use, so one
+  /// kept across `reset` is read after free
+  /// (`issues/2026-12-21-a-reference-read-out-through-a-reference-handle-does-not-keep-its-origin-borrowed.md`).
   reset : (
     fn(
       self : &mut Self,
