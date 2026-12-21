@@ -11,7 +11,7 @@ Spelling (what parses) lives in `yo-syntax.instructions.md`; this file holds sem
 
 - Lowercase for value types (non-reference-counted): `rune`, `i32`, `u32`, `bool`.
 - Use `struct(...)` for value types; `newtype(...)` when the type has a single field (`FilePermission :: newtype(mode : u32)`).
-- Shared ownership is `Rc(S)` (`Rc(RefCell(S))` when handles mutate the payload, `Rc(Cell(T))` for a `Copy` one that is only read and replaced), atomic shared ownership `Arc(S)`. A single-owner record is a plain `struct(...)` with `self : &mut Self` mutators. The `ref(...)` / `atomic(...)` declaration forms are deleted (E0009).
+- Shared ownership is `Rc(S)` (`Rc(RefCell(S))` when handles mutate the payload, `Rc(Cell(T))` for a `Copy` one that is only read and replaced; `Cell(T)` is inline over `UnsafeCell(T)`, `T <: Copy`), atomic shared ownership `Arc(S)`. A single-owner record is a plain `struct(...)` with `self : &mut Self` mutators. The `ref(...)` / `atomic(...)` declaration forms are deleted (E0009).
 - Imported source-file namespaces are structs. Do not introduce `module(...)`, `Module` or `SelfModule` syntax; use `struct(...)`, `Type` and `Self`.
 - Inside a type's own definition and its `impl`s, name it `Self` (the name is not bound yet); see yo-syntax "Functions".
 

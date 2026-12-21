@@ -1,0 +1,34 @@
+// expect: accept
+// The cycle gate's K1 half (ZIG_STYLE_ALLOCATORS A4): two arena nodes link each other through std's inline
+// `Cell(Option(&(Node(p), p)))`; the origin under the cell is the arena's, so the link stores are within it.
+// The stand-in arena hands out `&(T, self)` (the `&mut(T, self)` form waits for L).
+pragma(Pragma.AllowUnsafe);
+{ assert } :: import("std/assert");
+{ Cell } :: import("std/sync/cell");
+Node :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(v : i32, link : Cell(Option(&(Node(p), p)))));
+Bump :: struct(_n : Cell(usize), _mem : UnsafeCell(Array(u64, 8)));
+impl(
+  Bump,
+  new : (fn() -> Self)(Self(_n : Cell(usize).new(usize(0)), _mem : UnsafeCell(Array(u64, 8)).new(Array(u64, 8)(u64(0), u64(0), u64(0), u64(0), u64(0), u64(0), u64(0), u64(0))))),
+  alloc : (fn(generic(T : Type), self : &Self, v : T) -> &(T, self))({
+    n := self._n.get();
+    assert(n < usize(2), "two slots");
+    self._n.set(n + usize(1));
+    base := self._mem.get();
+    word := unsafe(addr_of(base.*(n * usize(4))));
+    slot := unsafe(unsafe.cast(&word, *T));
+    __yo_ptr_write(slot, v);
+    unsafe(addr_of(slot.*))
+  })
+);
+main :: (fn() -> unit)({
+  arena := Bump.new();
+  a := arena.alloc(Node(arena)(v : i32(1), link : Cell(Option(&(Node(arena), arena))).new(.None)));
+  b := arena.alloc(Node(arena)(v : i32(2), link : Cell(Option(&(Node(arena), arena))).new(.Some(a))));
+  a.link.set(.Some(b));
+  nb := a.link.get().unwrap();
+  assert(nb.v == i32(2), "a links to b");
+  na := nb.link.get().unwrap();
+  assert(na.v == i32(1), "around the cycle back to a");
+});
+export(main);

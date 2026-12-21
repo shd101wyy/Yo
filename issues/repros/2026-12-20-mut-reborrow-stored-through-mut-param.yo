@@ -1,0 +1,28 @@
+// issues/2026-12-20-a-mut-reborrow-stored-through-another-mut-parameter-leaves-the-original-usable.md
+// Accepted by `yo check`; under --sanitize address the read of `r` is a heap-use-after-free.
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+_evil :: (fn(generic(p : Origin, q : Origin), a : &mut(Option(&mut(ArrayList(i32), p)), q), b : &mut(ArrayList(i32), p)) -> i32)({
+  a.* = Option(&mut(ArrayList(i32), p)).Some(&mut b.*);
+  r := b.index(usize(0));
+  match(
+    a,
+    .Some(m) => {
+      mut(i) := usize(0);
+      while(i < usize(1000), {
+        m.push(i32(7));
+        i = (i + usize(1));
+      });
+    },
+    .None => ()
+  );
+  r.*
+});
+main :: (fn() -> unit)({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(7));
+  mut(slot) := Option(&mut ArrayList(i32)).None;
+  n := _evil(&mut slot, &mut xs);
+  println(&n);
+});
+export(main);

@@ -154,7 +154,7 @@ pragma(Pragma.AllowUnsafe);
 { eprintln } :: import("std/fmt");
 { EvalValue, EvalValueNode, is_unknown_val, is_type_value, is_var_ref, is_func_val, lookup_type_ctor_value, lookup_enum_cfid } :: import("../value.yo");
 { is_origin_kind, fn_trait_base_serves, TypeValue, TypeValueNode, t_refine_inner, SharedList, no_flags, no_types, fn_param_mut_ref_flags, fn_param_by_value_flags, fn_param_is_by_value, fn_param_slots, fn_result_is_ref, fn_result_is_mut_ref, fn_result_origin_names, fn_result_composite_origin_names, fn_param_in_result_origin, fn_param_pointee_in_result_origin, fn_result_slot, fn_result_spells_static, shared_list, t_slot_is_mut_ref, t_slot_is_borrow, t_slot_pointee, t_reference, t_reference_with_origin, t_origin_named, t_origin_spelled_names, t_origin_elided, is_static_origin, origin_names_contain } :: import("../types/definitions.yo");
-{ is_never_type, is_cell_primitive_type, is_unit_type, is_function_type, is_function_type_and_returns_comptime_value, is_box_type, is_dyn_type, is_reference_struct_type, is_atomic_reference_struct_type, is_reference_enum_type, is_primitive_type, is_pointer_type, is_bool_type, is_array_type, is_struct_type, is_tuple_type, is_some_type, is_type_kind, is_type_parameter_type, cell_handle_view, is_atomic_counted_handle_type, is_counted_cell_type, is_arc_type, is_counted_handle_value_type, unique_box_payload_type, is_fn_trait_type, is_trait_type, is_comptime_string_type, is_str_reference_type } :: import("../types/guards.yo");
+{ is_never_type, is_cell_primitive_type, is_unit_type, is_function_type, is_function_type_and_returns_comptime_value, is_box_type, is_dyn_type, is_reference_struct_type, is_atomic_reference_struct_type, is_reference_enum_type, is_primitive_type, is_pointer_type, is_bool_type, is_array_type, is_struct_type, is_tuple_type, is_some_type, is_type_kind, is_type_parameter_type, cell_handle_view, is_atomic_counted_handle_type, is_counted_cell_type, is_arc_type, is_counted_handle_value_type, unique_box_payload_type, is_fn_trait_type, is_trait_type, is_comptime_string_type, is_str_reference_type, is_unsafe_cell_type } :: import("../types/guards.yo");
 { get_func_type, is_fn_ctfe_clone, is_closure_fn, is_io_async_sm_closure } :: import("../function-value.yo");
 { are_types_compatible, are_types_compatible_exact, impl_dispatch_hint } :: import("../types/compatibility.yo");
 { type_to_string, type_to_string_for_message, type_key_epoch } :: import("../types/string.yo");
@@ -16121,14 +16121,23 @@ store_through_mut_join :: (fn(targets : &ArrayList(OriginRootPlace), own : &Stri
 /// `sp := &mut slot`, A11's `put(slot(&mut s), v)`): the solved set GENs into
 /// each target's root holder, as a store through the reference would
 /// (`store_through_mut_join`). `own` is the reference's own binding.
-flow_write_back_through :: (fn(targets : &ArrayList(OriginRootPlace), own : &String, solved : &ArrayList(OriginRootPlace), at : &Token, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))({
+flow_write_back_through :: (fn(targets : &ArrayList(OriginRootPlace), own : &String, solved : &ArrayList(OriginRootPlace), at : &Token, env : &Environment, ctx : &EvalContext, (shared_cell : bool) ?= false) -> Result(unit, AnyError))({
   (ti : usize) = usize(0);
   while(ti < targets.len(), {
     t := targets(ti).clone();
-    if(t.is_mut && !t.place.module_root && (t.place.root_name != own.*), {
+    // A `&mut` target joins as before. A SHARED target joins only for a
+    // cell lend (K1 §2b S2/S4): the store went through an `UnsafeCell`, so
+    // a place borrowed read-only (`rp := &c`, `_slot(&s)`) is a place the
+    // store lands in too. `shared_cell` is false for every non-cell call.
+    if((t.is_mut || (shared_cell && !t.place.module_root)) && (t.place.root_name != own.*), {
       match(
         get_variables_from_env(env, t.place.root_name.clone()).last().cloned(),
-        .Some(rv) => if(!rv.*.is_module_level() && !rv.*.is_compile_time_only(), {
+        // A shared target whose type carries no origin holds no reference
+        // the store could land in (an arena's slots are raw storage, which
+        // carries none: R0), so it takes no join: a cell store through a
+        // handle `a : &(Node(arena), arena)` must not make `arena` hold
+        // itself (issues/fixed/2026-12-20-a-cell-store-through-an-arena-handle-makes-the-arena-hold-itself.md).
+        .Some(rv) => if(!rv.*.is_module_level() && !rv.*.is_compile_time_only() && (t.is_mut || type_carries_origin(&variable_value_type(&rv)) || (variable_is_reference_binding(&rv) && type_carries_origin(&variable_slot_type(&rv)))), {
           if(debug_knob(`YO_DEBUG_N2B`).is_some(), {
             eprintln(`[n2b] write-back through ${own} -> ${rv.*.name}: roots=[${n2b_roots_text(solved)}]`);
           });
@@ -16146,10 +16155,39 @@ flow_write_back_through :: (fn(targets : &ArrayList(OriginRootPlace), own : &Str
 expr_is_mut_reference_value :: (fn(e : &AstExpr, ctx : &EvalContext) -> bool)(
   match(projection_call_mode_of(e, ctx), .Some(m) => m, .None => false) || match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)), .Some(ci) => match(&ci.ty(), Rc(.Reference(_, true, _)) => true, _ => false), .None => false)
 );
+/// `e` is a shared reference VALUE: a `&` projection call, or a node typed
+/// `&T` (a call result, a reference field read whole) (K1 §2b S2).
+expr_is_reference_value :: (
+  fn(
+    e : &AstExpr,
+    ctx : &EvalContext,
+    ensures(
+      r == (
+        match(projection_call_mode_of(e, ctx), .Some(m) => !m, .None => false) || match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)), .Some(ci) => match(&ci.ty(), Rc(.Reference(_, false, _)) => true, _ => false), .None => false)
+      )
+    )
+  ) -> (r : bool)
+)(
+  match(projection_call_mode_of(e, ctx), .Some(m) => !m, .None => false) || match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)), .Some(ci) => match(&ci.ty(), Rc(.Reference(_, false, _)) => true, _ => false), .None => false)
+);
 /// The local `&mut` borrow `v` points into a holder (`sp := &mut slot`), not
 /// at a reference (`rp := &mut r`, the re-borrow chain's case).
 local_mut_borrow_of_holder :: (fn(v : &Variable) -> bool)(
   match(local_borrow_info_of_variable(v), .Some(i) => i.is_mut, .None => false) && !t_slot_is_borrow(&t_slot_pointee(&variable_slot_type(v)))
+);
+/// The local shared borrow `v` points into a cell holder (`rp := &c`), not
+/// at a reference (K1 §2b S4: a later read of the holder sees what a store
+/// through the binding stored). The contract is a `cond`, not the body's
+/// `&&`: a run-time `ensures` whose `&&` right operand makes owning
+/// temporaries drops them twice
+/// (issues/2026-12-21-a-run-time-ensures-drops-the-temporaries-of-a-short-circuit-right-operand-twice.md).
+local_shared_borrow_of_holder :: (
+  fn(
+    v : &Variable,
+    ensures(r == cond(match(local_borrow_info_of_variable(v), .Some(i) => !i.is_mut, .None => false) => !t_slot_is_borrow(&t_slot_pointee(&variable_slot_type(v))), true => false))
+  ) -> (r : bool)
+)(
+  match(local_borrow_info_of_variable(v), .Some(i) => !i.is_mut, .None => false) && !t_slot_is_borrow(&t_slot_pointee(&variable_slot_type(v)))
 );
 _variables_contain :: (fn(vs : &ArrayList(Variable), name : &String) -> bool)({
   (i : usize) = usize(0);
@@ -17517,7 +17555,7 @@ _return_check_invariant_origins :: (fn(e : &AstExpr, result : &TypeValue, value 
               with_code(
                 format_error_message_with_help(
                   ast_expr_token(e),
-                  `Cannot return this value as \`${type_to_string(result)}\`: its origin \`${_origin_list_text(&vn)}\` sits under a \`&mut\` pointee, where the declared result spells \`${_origin_list_text(&rn)}\`. An origin reached through a \`&mut\` pointee is invariant: a result that changed it would let the caller store, through the \`&mut\`, a reference the place it points into was never typed to hold.`,
+                  `Cannot return this value as \`${type_to_string(result)}\`: its origin \`${_origin_list_text(&vn)}\` sits under a \`&mut\` pointee or an \`UnsafeCell\`, where the declared result spells \`${_origin_list_text(&rn)}\`. An origin reached through a \`&mut\` pointee or an \`UnsafeCell\` is invariant: a result that changed it would let the caller store a reference the place it points into was never typed to hold.`,
                   Option(String).Some(`declare the result over exactly \`${_origin_list_text(&vn)}\` at that position, or build a new value over the wider origin instead of converting this one`)
                 ),
                 E_ORIGIN_MISMATCH
@@ -17621,11 +17659,12 @@ _invariant_origin_pairs :: (
     Rc(.Struct({ id : ip_rid, field_types : ip_rfs, type_arguments : ip_rtas })) => match(
       v,
       Rc(.Struct({ field_types : ip_vfs, type_arguments : ip_vtas })) => {
-        _invariant_type_argument_pairs(r, &ip_rtas.*, &ip_vtas.*, under_mut, out_r, out_v, seen, depth);
-        ip_tag := if(under_mut, usize(1), usize(0));
+        ip_inv := (under_mut || is_unsafe_cell_type(r));
+        _invariant_type_argument_pairs(r, &ip_rtas.*, &ip_vtas.*, ip_inv, out_r, out_v, seen, depth);
+        ip_tag := if(ip_inv, usize(1), usize(0));
         if(!_nominal_seen_has(seen, &ip_rid.*, ip_tag), {
           _nominal_seen_push(seen, r, ip_tag);
-          _invariant_origin_pairs_list(&ip_rfs.*, &ip_vfs.*, under_mut, out_r, out_v, seen, depth);
+          _invariant_origin_pairs_list(&ip_rfs.*, &ip_vfs.*, ip_inv, out_r, out_v, seen, depth);
           _nominal_seen_pop(seen);
         });
       },
@@ -17634,13 +17673,14 @@ _invariant_origin_pairs :: (
     Rc(.EnumT({ id : ip_eid, variant_fields : ip_rvf, type_arguments : ip_retas })) => match(
       v,
       Rc(.EnumT({ variant_fields : ip_vvf, type_arguments : ip_vetas })) => {
-        _invariant_type_argument_pairs(r, &ip_retas.*, &ip_vetas.*, under_mut, out_r, out_v, seen, depth);
-        ip_etag := if(under_mut, usize(1), usize(0));
+        ip_inv := (under_mut || is_unsafe_cell_type(r));
+        _invariant_type_argument_pairs(r, &ip_retas.*, &ip_vetas.*, ip_inv, out_r, out_v, seen, depth);
+        ip_etag := if(ip_inv, usize(1), usize(0));
         if(!_nominal_seen_has(seen, &ip_eid.*, ip_etag) && (ip_rvf.len() == ip_vvf.len()), {
           _nominal_seen_push(seen, r, ip_etag);
           (vi : usize) = usize(0);
           while(vi < ip_rvf.len(), vi = (vi + usize(1)), {
-            match(ip_rvf.get(vi), .Some(rf) => match(ip_vvf.get(vi), .Some(vf) => _invariant_origin_pairs_list(&rf, &vf, under_mut, out_r, out_v, seen, depth), .None => ()), .None => ());
+            match(ip_rvf.get(vi), .Some(rf) => match(ip_vvf.get(vi), .Some(vf) => _invariant_origin_pairs_list(&rf, &vf, ip_inv, out_r, out_v, seen, depth), .None => ()), .None => ());
           });
           _nominal_seen_pop(seen);
         });
@@ -17720,11 +17760,110 @@ _ctor_arg_is_invariant :: (fn(inst : &TypeValue, i : usize, seen : &mut _Nominal
   if(depth > u32(16), {
     return(false);
   });
+  if(is_unsafe_cell_type(inst), {
+    return(true);
+  });
   // The parameter's name is read in place from the constructor (a copy of
   // it per question was most of `_ctor_param_name_at`'s allocations).
   match(
     _ctor_value_of(inst),
     .Some(Rc(.FuncVal(ci_fv, _))) => match(ci_fv.*.params.get(i), .Some(n) => _ctor_arg_is_invariant_named(inst, i, n, seen, depth), .None => false),
+    _ => false
+  )
+});
+/// The `_NominalSeen` tag `_type_arg_in_invariant_position` uses for its
+/// own in-progress set (a constructor position tag is its parameter index).
+TYPE_ARG_WALK_SEEN_TAG :: usize(1000000);
+/// Does the type `ta` occur at an invariant position of `t`: below a `&mut`
+/// pointee or an `UnsafeCell`, or at a type argument whose constructor's
+/// fields place that parameter there? A generic instance's fields are
+/// substituted, so the constructor's parameter name `T` no longer occurs in
+/// them (`Slot(Option(&(i32, p)))`'s field is
+/// `UnsafeCell(Option(&(i32, p)))`), while the argument itself does; this
+/// answers `_ctor_arg_is_invariant`'s question for a CONCRETE type argument.
+_type_arg_in_invariant_position :: (
+  fn(t : &TypeValue, ta : &TypeValue, under_inv : bool, seen : &mut _NominalSeen, depth : u32, ensures(!r || (depth <= u32(16)))) -> (r : bool)
+)({
+  if(depth > u32(16), {
+    return(false);
+  });
+  if(under_inv && are_types_compatible_exact(t, ta), {
+    return(true);
+  });
+  match(
+    t,
+    Rc(.Reference(ip_p, ip_m, _)) => _type_arg_in_invariant_position(&ip_p.*, ta, under_inv || ip_m.*, seen, depth + u32(1)),
+    Rc(.ValueSlot(ip_v)) => _type_arg_in_invariant_position(&ip_v.*, ta, under_inv, seen, depth + u32(1)),
+    Rc(.Struct({ field_types : ip_fts, type_arguments : ip_tas })) => {
+      if(_nominal_seen_has_type(seen, t, TYPE_ARG_WALK_SEEN_TAG), {
+        return(false);
+      });
+      _nominal_seen_push(seen, t, TYPE_ARG_WALK_SEEN_TAG);
+      inv_here := (under_inv || is_unsafe_cell_type(t));
+      (hit : bool) = false;
+      (ti : usize) = usize(0);
+      while(!hit && (ti < ip_tas.len()), {
+        ta_inv := (inv_here || _ctor_arg_is_invariant(t, ti, seen, depth + u32(1)));
+        if(match(ip_tas.get(ti), .Some(arg) => _type_arg_in_invariant_position(&arg, ta, ta_inv, seen, depth + u32(1)), .None => false), {
+          hit = true;
+        });
+        ti = (ti + usize(1));
+      });
+      (fi : usize) = usize(0);
+      while(!hit && (fi < ip_fts.len()), {
+        if(match(ip_fts.get(fi), .Some(ft) => _type_arg_in_invariant_position(&ft, ta, inv_here, seen, depth + u32(1)), .None => false), {
+          hit = true;
+        });
+        fi = (fi + usize(1));
+      });
+      _nominal_seen_pop(seen);
+      hit
+    },
+    Rc(.EnumT({ variant_fields : ip_vfs, type_arguments : ip_tas })) => {
+      if(_nominal_seen_has_type(seen, t, TYPE_ARG_WALK_SEEN_TAG), {
+        return(false);
+      });
+      _nominal_seen_push(seen, t, TYPE_ARG_WALK_SEEN_TAG);
+      (hit : bool) = false;
+      (ti : usize) = usize(0);
+      while(!hit && (ti < ip_tas.len()), {
+        ta_inv := (under_inv || _ctor_arg_is_invariant(t, ti, seen, depth + u32(1)));
+        if(match(ip_tas.get(ti), .Some(arg) => _type_arg_in_invariant_position(&arg, ta, ta_inv, seen, depth + u32(1)), .None => false), {
+          hit = true;
+        });
+        ti = (ti + usize(1));
+      });
+      (vi : usize) = usize(0);
+      while(!hit && (vi < ip_vfs.len()), {
+        match(
+          ip_vfs.get(vi),
+          .Some(vf) => {
+            (fi : usize) = usize(0);
+            while(!hit && (fi < vf.len()), {
+              if(match(vf.get(fi), .Some(ft) => _type_arg_in_invariant_position(&ft, ta, under_inv, seen, depth + u32(1)), .None => false), {
+                hit = true;
+              });
+              fi = (fi + usize(1));
+            });
+          },
+          .None => ()
+        );
+        vi = (vi + usize(1));
+      });
+      _nominal_seen_pop(seen);
+      hit
+    },
+    Rc(.Tuple({ field_types : ip_tfs })) => {
+      (hit : bool) = false;
+      (fi : usize) = usize(0);
+      while(!hit && (fi < ip_tfs.len()), {
+        if(match(ip_tfs.get(fi), .Some(ft) => _type_arg_in_invariant_position(&ft, ta, under_inv, seen, depth + u32(1)), .None => false), {
+          hit = true;
+        });
+        fi = (fi + usize(1));
+      });
+      hit
+    },
     _ => false
   )
 });
@@ -17735,18 +17874,69 @@ _ctor_arg_is_invariant_named :: (fn(inst : &TypeValue, i : usize, n : &String, s
     return(false);
   });
   _nominal_seen_push(seen, inst, i);
-  match(
+  by_name := match(
     inst,
     Rc(.Struct({ field_types : ci_fts })) => _name_occurs_invariant_list(&ci_fts.*, n, false, seen, depth),
     Rc(.EnumT({ variant_fields : ci_vfs })) => {
       (vi : usize) = usize(0);
-      while(vi < ci_vfs.len(), vi = (vi + usize(1)), {
+      (name_hit : bool) = false;
+      while(!name_hit && (vi < ci_vfs.len()), {
         if(match(ci_vfs.get(vi), .Some(vf) => _name_occurs_invariant_list(&vf, n, false, seen, depth), .None => false), {
-          return(true);
+          name_hit = true;
         });
+        vi = (vi + usize(1));
       });
-      false
+      name_hit
     },
+    _ => false
+  );
+  if(by_name, {
+    return(true);
+  });
+  // A concrete type argument was substituted into the fields, so the
+  // constructor's parameter name is gone: ask whether the ARGUMENT occurs at
+  // an invariant position of the instance's fields. Only an argument that
+  // carries an origin (or a type variable) can be paired at all.
+  match(
+    inst,
+    Rc(.Struct({ field_types : ci_sfts, type_arguments : ci_stas })) => match(
+      ci_stas.get(i),
+      .Some(ta) => if(type_carries_origin(&ta), {
+        (si : usize) = usize(0);
+        while(si < ci_sfts.len(), {
+          if(match(ci_sfts.get(si), .Some(ft) => _type_arg_in_invariant_position(&ft, &ta, false, seen, depth + u32(1)), .None => false), {
+            return(true);
+          });
+          si = (si + usize(1));
+        });
+        false
+      }, false),
+      .None => false
+    ),
+    Rc(.EnumT({ variant_fields : ci_svfs, type_arguments : ci_setas })) => match(
+      ci_setas.get(i),
+      .Some(ta) => if(type_carries_origin(&ta), {
+        (vi : usize) = usize(0);
+        while(vi < ci_svfs.len(), {
+          match(
+            ci_svfs.get(vi),
+            .Some(vf) => {
+              (fi : usize) = usize(0);
+              while(fi < vf.len(), {
+                if(match(vf.get(fi), .Some(ft) => _type_arg_in_invariant_position(&ft, &ta, false, seen, depth + u32(1)), .None => false), {
+                  return(true);
+                });
+                fi = (fi + usize(1));
+              });
+            },
+            .None => ()
+          );
+          vi = (vi + usize(1));
+        });
+        false
+      }, false),
+      .None => false
+    ),
     _ => false
   )
 });
@@ -17764,7 +17954,7 @@ _name_occurs_invariant :: (fn(t : &TypeValue, n : &String, under_mut : bool, see
     Rc(.ValueSlot(no_vs)) => _name_occurs_invariant(&no_vs.*, n, under_mut, seen, depth + u32(1)),
     Rc(.OriginSet(_, _)) => (under_mut && match(t_origin_spelled_names(t), .Some(ns) => origin_names_contain(&ns, n), .None => false)),
     Rc(.SomeT({ name : no_sn })) => (under_mut && (no_sn.* == n.*)),
-    Rc(.Struct({ type_arguments : no_tas })) => _name_occurs_invariant_args(t, &no_tas.*, n, under_mut, seen, depth),
+    Rc(.Struct({ type_arguments : no_tas })) => _name_occurs_invariant_args(t, &no_tas.*, n, under_mut || is_unsafe_cell_type(t), seen, depth),
     Rc(.EnumT({ type_arguments : no_etas })) => _name_occurs_invariant_args(t, &no_etas.*, n, under_mut, seen, depth),
     Rc(.Tuple({ field_types : no_fts })) => _name_occurs_invariant_list(&no_fts.*, n, under_mut, seen, depth),
     _ => false
@@ -17841,7 +18031,7 @@ _may_reach_mut_reference :: (fn(ty : &TypeValue, budget : &mut u32, depth : u32)
     ty,
     Rc(.Reference(mr_p, mr_m, _)) => (mr_m.* || recur(&mr_p.*, budget, depth + u32(1))),
     Rc(.ValueSlot(mr_v)) => recur(&mr_v.*, budget, depth + u32(1)),
-    Rc(.Struct({ field_types : mr_fts, type_arguments : mr_tas })) => (_may_reach_mut_reference_list(&mr_fts.*, budget, depth) || _may_reach_mut_reference_list(&mr_tas.*, budget, depth)),
+    Rc(.Struct({ field_types : mr_fts, type_arguments : mr_tas })) => (is_unsafe_cell_type(ty) || _may_reach_mut_reference_list(&mr_fts.*, budget, depth) || _may_reach_mut_reference_list(&mr_tas.*, budget, depth)),
     Rc(.EnumT({ variant_fields : mr_vfs, type_arguments : mr_etas })) => {
       (vi : usize) = usize(0);
       while(vi < mr_vfs.len(), vi = (vi + usize(1)), {
@@ -18096,7 +18286,7 @@ _origin_through_match_bindings :: (fn(roots : &ArrayList(OriginRootPlace), env :
   });
   out
 });
-export(RepointHidden, variable_holds_reference_value, field_read_binds_reference, note_repoint_hidden, repoint_hidden_of, reject_repoint_to_derived_result, reject_reference_assign_not_taken, param_field_reference_store_check, instance_field_origin_names, projection_call_mode_of, unsize_root_args, projection_body_mismatch_message, ProjectionRootArg, is_temporary_operand, is_computed_reference_operand, deref_is_owning_handle_step, origin_temporary_entry, origin_temporary_root, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, ORIGIN_LOST_ROOT, origin_scope_close, ORIGIN_SCRUTINEE_ROOT, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, projection_call_root_args, projection_call_callee_type, OriginRootPlace, origin_of, variable_holder_roots, origin_held_by, reference_value_root_held, origin_param_names_of, param_declared_origin_slot, is_body_parameter, place_write_join, rigid_param_slot, is_rigid_origin_name, origin_name_phrase, BorrowCaptureOuter, note_borrow_capture_outer, borrow_capture_outer, apply_capture_store_joins, holder_future_roots, bind, bind_join, bind_join_roots_for, return_check, _origin_through_match_bindings, note_ref_payload_source, ref_payload_source, note_ref_payload_held, note_borrow_match_source, borrow_match_source, n2b_roots_text, audit_origin_totality, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_opaque_call_result, capture_borrow_origin, type_holds_closure_loans, note_fn_value_definition, fn_value_definition, type_var_ids_of, deref_chain_atom, deref_chain_depth, ReborrowLink, reference_reborrow_chain, store_through_mut_join, store_via_mut_reference, store_via_targets, flow_write_back_through, local_mut_borrow_of_holder, expr_is_mut_reference_value, _static_module_level, _static_slot_param, _static_offending_root, _static_origin_reject, _static_join_subset_check, _static_offending_root_of, _static_value_offense, _static_lend_offense, _static_value_roots, byvalue_param_origin_names, yield_origin_place, is_yield_origin_root);
+export(RepointHidden, variable_holds_reference_value, field_read_binds_reference, note_repoint_hidden, repoint_hidden_of, reject_repoint_to_derived_result, reject_reference_assign_not_taken, param_field_reference_store_check, instance_field_origin_names, projection_call_mode_of, unsize_root_args, projection_body_mismatch_message, ProjectionRootArg, is_temporary_operand, is_computed_reference_operand, deref_is_owning_handle_step, origin_temporary_entry, origin_temporary_root, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, ORIGIN_LOST_ROOT, origin_scope_close, ORIGIN_SCRUTINEE_ROOT, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, projection_call_root_args, projection_call_callee_type, OriginRootPlace, origin_of, variable_holder_roots, origin_held_by, reference_value_root_held, origin_param_names_of, param_declared_origin_slot, is_body_parameter, place_write_join, rigid_param_slot, is_rigid_origin_name, origin_name_phrase, BorrowCaptureOuter, note_borrow_capture_outer, borrow_capture_outer, apply_capture_store_joins, holder_future_roots, bind, bind_join, bind_join_roots_for, return_check, _origin_through_match_bindings, note_ref_payload_source, ref_payload_source, note_ref_payload_held, note_borrow_match_source, borrow_match_source, n2b_roots_text, audit_origin_totality, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_opaque_call_result, type_holds_closure_loans, capture_borrow_origin, note_fn_value_definition, fn_value_definition, type_var_ids_of, deref_chain_atom, deref_chain_depth, ReborrowLink, reference_reborrow_chain, store_through_mut_join, store_via_mut_reference, store_via_targets, flow_write_back_through, local_mut_borrow_of_holder, local_shared_borrow_of_holder, expr_is_mut_reference_value, expr_is_reference_value, _static_module_level, _static_slot_param, _static_offending_root, _static_origin_reject, _static_join_subset_check, _static_offending_root_of, _static_value_offense, _static_lend_offense, _static_value_roots, byvalue_param_origin_names, yield_origin_place, is_yield_origin_root);
 export(drop_owned_match_binding_at_arm_end, match_scrutinee_is_capture, local_borrow_register_match_place, local_borrow_note_match_place, note_consuming_match_scrutinee, consuming_match_scrutinee_at, note_consuming_destructure_source, consuming_destructure_source_at, moved_value_help, _lb_arrow_shadows, _lb_fn_literal_binds, _lb_mentions);
 export(
   LocalBorrowPlace,
