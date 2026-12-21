@@ -62,7 +62,55 @@ The body's emission of the same `&&`, just above in the same function, drops eac
 
 ## Root cause
 
-Not yet traced in the code. `_emit_drops_for_conditional_branch` (`src/codegen/exprs/and-or.yo`) emits a branch's temporary drops from two sources: the pending deferred drops, and the node's own list. Its emitted-targets set (`_mark_sc_target_emitted`) and the handled set should keep the second source from emitting a target that the first already dropped. In the contract's emission that dedupe does not hold. The likely cause is that the `ensures` is emitted with its own generation state (the emitted-targets set, `short_circuit_root_node` or the pending list), so both sources see the targets as fresh. The next step is to emit the reproducer's C (`--emit-c --skip-c-compiler`) and trace which two calls write the duplicated lines.
+Traced on the reproducer's emitted C (v0.2.90 seed, `--emit-c --skip-c-compiler`). The bug is not specific to
+contracts. A contract clause is spliced as `cond({ runtime(P) } => (), true => __yo_panic(msg))`
+(`_build_assert_call`, `src/evaluator/builtins/contracts.yo`), so its condition is a block. A block condition
+reaches the pending deferred-drop list twice:
+
+1. `_emit_cond_if_head` (`src/codegen/exprs/cond.yo`) pushes the condition node's deferred drops onto
+   `pending_deferred_drops`, so that a short circuit in a bare condition drops its operand temporaries in its
+   branch.
+2. The condition is a block, so `generate_begin` (`src/codegen/exprs/begin.yo`) pushes its own list, which is
+   the same node's list, again.
+
+Each drop is then on the pending list twice, with the same expression id. Two consumers emit every matching
+pending entry in one pass, and neither checked the emitted-once guard (`emitted_deferred_drop_ids`) between
+the two copies:
+
+- `_emit_drops_for_conditional_branch` (`src/codegen/exprs/and-or.yo`), the `&&`/`||` in-branch flush. Its
+  pending source never checked the guard. That gives the reproducer's four lines.
+- `generate_pending_deferred_drops` (`src/codegen/exprs/return.yo`), an early exit. It checks the guard, but
+  only against drops emitted before the exit, not against the other copy in the same selection.
+
+The body's `&&` and a plain `assert(a && f(...))` take neither path, so they drop each temporary once. The
+`cond` workaround puts the call in a `cond` arm, which is not a block condition.
+
+The same seed reproduces the bug without a contract:
+
+- `cond({ r == (a && !_small(&_wrap(&_mk(k)))) } => (), true => panic("x"))` drops both temporaries twice.
+- `while({ (n < 1) && a && f(&g(&h(k))) }, …)` does the same.
+- `cond({ s := String.from("abc"); if(c, { return(false); }); s.len() > 1 } => …, …)` drops `s` twice
+  before the early `return`.
+
+`requires` has the same shape as `ensures`, and so does the `||` form. A loop `invariant(...)` is not checked
+at run time (the emitted C has no code for it), so it is not affected.
+
+## Fix
+
+- One shared `concat_pending_drops` (`src/codegen/utils/index.yo`) replaces the four identical private
+  `_concat_drops` copies in `begin.yo`, `cond.yo`, `match.yo` and `while-loop.yo`. It does not add a drop
+  that the enclosing list (`prev`) already holds, so the pending list holds each drop expression once. `prev`
+  stays the list's suffix, so `loop_body_drops_baseline_count` (the `break`/`continue` drop window) still
+  splits the list at the same place.
+- `_emit_drops_for_conditional_branch`'s pending source checks the emitted-once guard, as every other flush
+  does. A drop skipped by the guard is still noted as handled and removed from the pending list.
+
+There is no special case for contracts. The fix covers every emitter that opens a node's list on top of a list
+that already holds it.
+
+K1's `cond` in `local_shared_borrow_of_holder` stays. That `ensures` runs in the stage 1, and the stage 1 is
+emitted by the seed, whose code generator still drops twice. The `&&` form can come back once `SEED_VERSION`
+carries this fix.
 
 ## Workaround in K1
 
