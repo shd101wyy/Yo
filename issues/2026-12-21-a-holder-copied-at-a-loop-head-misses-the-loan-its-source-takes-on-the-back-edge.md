@@ -38,3 +38,37 @@ accesses against the join entries the bottom's `last = .Some(s.as_str())` makes,
 receives them: the copy is a second holder whose set is computed once, on the forward path. A copy of a holder
 inside a loop needs its source's set at the back edge too (the reaching definitions of `last` at the head are
 the initializer's and the bottom's).
+
+The same hole holds for every way a holder takes what `last` holds before the store, all probed and accepted
+on `bin-f1`: a lend `r := &last`, a join `m = last` into a holder declared before the loop, a field write
+`w.o = last`, a wrapping literal `W(o : last)`, a copy of the copy (`k := n`), a call whose result holds its
+receiver's origin (`last.unwrap_or("x")`) and a closure capturing `last` by value (`{ last }() => …`). A
+`match` on `last` and a join made after the write were already E0911 (A19b sees `last` mentioned there).
+
+## Fix
+
+`local_borrow_loop_end` judges a third thing the back edge carries (`_lb_loop_check_copies`,
+`src/evaluator/utils.yo`). While a runtime loop evaluates, two logs record:
+
+- every holder an origin computation reads (`_holder_roots_into` → `_lb_loop_note_read`: the holder, its
+  declaration, the read's token);
+- every sink: `bind` (`n := v`), `bind_join` (`m = v`), `place_write_join` (`w.o = v`), a `&mut`
+  argument's write-back (`_lend_write_back_into`), a borrow registration (`local_borrow_register`, a lend
+  `r := &h` rooted at `h`) and a re-point (`lb_loop_note_repoint`), each with the holder, the value (or the
+  borrowed place's root) and the holder's live-range end.
+
+At the loop's end, a sink whose value spans a read of `h` (or whose place is rooted at `h`) is a copy of `h`.
+For each entry the loop GEN'd into a holder `h` declared before the loop, every copy of `h` made earlier in
+the text than the store holds that entry from the second iteration on, and so does, transitively, a copy of
+such a copy made after it (or anywhere, for a copy declared before the loop). Each access the loop recorded
+that conflicts with the entry's places is E0911 where the copy is live: a body local from the copy to the end
+of its live range, a holder declared before the loop by `_lb_live_via_back_edge`. The message names the copy,
+the holder it took from, and the store the back edge carries:
+
+```text
+error[E0911]: Cannot write `s` here: `n` took what `last` held, which from the loop's second iteration on includes the `&` borrow of `s` the body stores into `last`; `n` is still live, and a `&` borrow freezes its place: …
+```
+
+The logs are truncated with the loop's accesses (at the outermost loop's end, and by `local_borrow_flow_restore`
+through `LocalBorrowMark`). A loop GENs no entry into an outer holder in most code, and the check returns at
+once then.
