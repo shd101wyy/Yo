@@ -22,7 +22,7 @@ reproducer needs no collection:
 
 ```yo
 pragma(Pragma.AllowUnsafe);
-_put :: (fn(p : *(&i32), v : &i32) -> unit)({
+_put :: (fn(p : *&i32, v : &i32) -> unit)({
   p.* = v;
 });
 main :: (fn() -> unit)({
