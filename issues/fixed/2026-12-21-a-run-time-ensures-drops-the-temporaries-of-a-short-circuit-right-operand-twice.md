@@ -112,6 +112,29 @@ K1's `cond` in `local_shared_borrow_of_holder` stays. That `ensures` runs in the
 emitted by the seed, whose code generator still drops twice. The `&&` form can come back once `SEED_VERSION`
 carries this fix.
 
+## Verification
+
+- Test: six rows in `tests/short-circuit-drops.test.yo`, each counting `Drop`s:
+  - an `ensures` with `&&`, and one with `||`;
+  - a `requires` with `&&`;
+  - a `cond` block condition, and a `while` block condition, each with `&&`;
+  - an early `return` inside a `cond` block condition.
+
+  Under the v0.2.90 seed all six fail: `yo test` reports a heap-use-after-free under ASan. With the stage 1
+  of this fix the file passes 27/27.
+- The reproducer under `--sanitize address --optimize 1 --cc clang` (stage 1): prints `15`, rc 0, no ASan
+  report.
+- The census detector over the stage 1's C of `src/main.yo` (`compile --emit-c --skip-c-compiler`, after
+  #2590's rewrites): 0 hits.
+- The three census clause shapes, written with `&&`/`||` in a probe file outside the repository:
+  - `_chunk_lto_arg`'s `String.from` comparisons under `||`;
+  - `while_code_args`'s owning temporary in the left operand;
+  - `type_has_unresolved_impl`'s `!r || (owning().len() > 0)`.
+
+  The detector finds 5 duplicate drops in the seed's C and 0 in the stage 1's. The stage-1 binary runs clean
+  under ASan.
+- A loop `invariant(...)` emits no run-time check, so it has nothing to drop.
+
 ## Census of `src/` and `std/` (the cut ruling's H3 census)
 
 Grep misses multi-line clauses and the left-operand case, so the census uses the emitted C. The v0.2.90 seed
