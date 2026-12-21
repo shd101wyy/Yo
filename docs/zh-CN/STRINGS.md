@@ -257,7 +257,8 @@ export(main);
 家族借出所读字符串的一个 `&str`；`strip_prefix` 与 `strip_suffix` 返回 `Option(&str)`；
 `split_once` 返回 `Option(Tuple(&str, &str))`；`split`、`splitn`、`rsplit` 与 `split_whitespace`
 是惰性的——每一个都是迭代器，其元素是字符串的 `&str` 视图，因此什么也不复制、什么也不收集，
-直到你提出要求：`for` 直接遍历片段，`.map(piece => piece.to_owned()).collect(ArrayList(String))`
+直到你提出要求：`for` 直接遍历片段，`.collect(ArrayList(&str))` 把视图放进列表（即 Rust 的
+`.collect::<Vec<&str>>()`；列表像每个视图一样借用字符串），`.map(piece => piece.to_owned()).collect(ArrayList(String))`
 把它们变成拥有所有权的。构造文本的方法保留拥有所有权的 `String` 结果（`replace`、`replacen`、
 `to_uppercase`、`to_lowercase`、`repeat`）。视图或惰性迭代器借用字符串：它存活期间字符串被冻结，
 之后字符串仍然存在。`Pattern` trait 在 `&str` 被搜索串上匹配，`parse(T)` 要求 `T <: FromStr`，
@@ -278,10 +279,11 @@ main :: (fn() -> unit)({
   s := String.from("  one , two  ");
   n := count_words(s.as_str()); // 2
   for(s.split(","), piece => {}); // 每个片段都是 `s` 的一个 &str 视图
+  parts := s.split(",").collect(ArrayList(&str)); // `s` 的视图：parts(1) == " two  "
   owned := s.split_whitespace().map(w => w.to_owned()).collect(ArrayList(String));
   first := s.chars().next(); // 字符串仍归 `s` 所有
   t := s.trim(); // 一个 &str 视图，不是副本
-  _ := (n, owned.len(), t == "one , two", first, "7f".len(), i64.from_str_radix("7f", u32(16)), s.len());
+  _ := (n, parts.len(), owned.len(), t == "one , two", first, "7f".len(), i64.from_str_radix("7f", u32(16)), s.len());
 });
 export(main);
 ```
