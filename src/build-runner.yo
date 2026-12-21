@@ -37,14 +37,9 @@ _(env : warm_dbg_env) :: import("std/env");
 { exit } :: import("std/libc/stdlib");
 { Instant } :: import("std/time/instant");
 {
-  _z3_read_file_sync,
-  _z3_unlink_sync
-} :: import("./verifier/z3.yo");
-{
   ArtifactKind,
   BuildArtifact,
   BuildTestSuite,
-  BuildVerifyConfig,
   BuildRegistry,
   BuildSystemLibrary,
   take_build_registry,
@@ -63,6 +58,7 @@ _(env : warm_dbg_env) :: import("std/env");
   read_lock_text,
   dependency_dir,
   file_exists_sync,
+  read_file_sync,
   abs_under,
   LOCK_FILENAME
 } :: import("./manifest.yo");
@@ -115,7 +111,7 @@ derive(BuildOptions, Clone);
 // ---------------------------------------------------------------------------
 // DAG types
 // ---------------------------------------------------------------------------
-DAGNodeKind :: enum(Artifact, Test, Run, Step, Doc, Verify);
+DAGNodeKind :: enum(Artifact, Test, Run, Step, Doc);
 derive(DAGNodeKind, Copy, Clone);
 DAGNode :: struct(
   name : String,
@@ -714,8 +710,7 @@ _evaluate_dependency_builds :: (
             linked_artifacts : ArrayList(String).new(),
             linked_system_libs : art.linked_system_libs.clone(),
             package_dir : dir.clone(),
-            package_name : r.dependency_name.clone(),
-            erase_proved_checks : art.erase_proved_checks
+            package_name : r.dependency_name.clone()
           )
         );
         match(link_err, .Some(m) => return(.Err(dyn(Box.new(m)))), .None => ());
@@ -988,9 +983,6 @@ _walk_dag :: (
       },
       .Doc(_d) => {
         nodes.insert(name.clone(), DAGNode(name : name.clone(), kind : DAGNodeKind.Doc, depends_on : ArrayList(String).new()));
-      },
-      .Verify(_v) => {
-        nodes.insert(name.clone(), DAGNode(name : name.clone(), kind : DAGNodeKind.Verify, depends_on : ArrayList(String).new()));
       },
       .Step(step) => {
         deps := ArrayList(String).new();
@@ -1517,19 +1509,25 @@ _manifest_stamp_entries :: (
 // The unchecked clauses: one line per build
 // ---------------------------------------------------------------------------
 /// The ids of the clauses this build's compiles left unchecked
-/// (`--verify-notice`), each once, so a clause of a module that several
+/// (`--contracts-notice`), each once, so a clause of a module that several
 /// artifacts import counts once.
 (mut(g_build_unchecked) : ArrayList(String)) = ArrayList(String).new();
 (mut(g_build_unchecked_seen) : HashSet(String)) = HashSet(String).new();
-/// Add the clause ids a compile wrote to its `--verify-notice` file. The file
-/// stays beside the artifact, so a cached artifact's clauses count too.
-_collect_verify_notice :: (fn(path : &String) -> unit)({
-  text := match(_z3_read_file_sync(path), .Some(t) => t, .None => String.new());
+/// Add the clause ids a compile wrote to its `--contracts-notice` file. The
+/// file stays beside the artifact, so a cached artifact's clauses count too;
+/// a compile that wrote none (it failed first) adds nothing.
+_collect_contracts_notice :: (fn(path : &String) -> unit)({
+  text := match(read_file_sync(path), .Ok(bytes) => String.from_bytes(bytes), .Err(_) => String.new());
   lines := text.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
+  // Copied out and written back: a mutable global lends no `&mut` (E0916).
+  mut(ids) := g_build_unchecked.clone();
+  mut(seen) := g_build_unchecked_seen.clone();
   for(&lines, l => {
     id := l.trim().to_string();
-    if((id.len() > usize(0)) && g_build_unchecked_seen.insert(id.clone()), g_build_unchecked.push(id));
+    if((id.len() > usize(0)) && seen.insert(id.clone()), ids.push(id));
   });
+  g_build_unchecked = ids;
+  g_build_unchecked_seen = seen;
 });
 /// Print the build's one line when any clause is unchecked, after its last
 /// step or before a failed step ends it, then forget the ids (a `--watch`
@@ -1770,14 +1768,6 @@ export(optimize_level_for);
 /// stay lean.
 level_wants_debug_symbols :: (fn(level : &String) -> bool)(level.* == "debug");
 export(level_wants_debug_symbols);
-/// The child compile's `--proved-checks` value for an artifact: `erase` when
-/// its build file asked for it (`proved_checks`), else `keep`
-/// (plans/backlog/DEFAULT_ON_VERIFICATION.md D14). Passed unconditionally, so
-/// the value is in the argv the stamp hashes.
-proved_checks_value_for :: (fn(artifact : &BuildArtifact) -> String)(
-  if(artifact.erase_proved_checks, String.from("erase"), String.from("keep"))
-);
-export(proved_checks_value_for);
 compile_artifact :: (
   fn(
     artifact : BuildArtifact,
@@ -1869,17 +1859,17 @@ compile_artifact :: (
     cmd = cmd.arg("--emit-deps");
     cmd = cmd.arg(`${output_path.to_string()}.deps`.as_str());
     // The compile writes its unchecked clauses' ids to this file and the
-    // build prints one line for all of them (`_collect_verify_notice`); like
-    // the depfile, its path is a pure function of `output_path`, so it never
-    // changes the stamp between builds.
-    verify_notice_path := `${output_path.to_string()}.verify-notice`;
-    cmd = cmd.arg("--verify-notice");
-    cmd = cmd.arg(verify_notice_path.as_str());
-    // The build proves every module of the package it builds, not only the
-    // entry (DEFAULT_ON_VERIFICATION D10): a dependency's artifact is not
-    // proved by its consumer, so its compile arms no verification target at
-    // all (the entry included), while a root-package artifact proves the
-    // whole package.
+    // build prints one line for all of them (`_collect_contracts_notice`);
+    // like the depfile, its path is a pure function of `output_path`, so it
+    // never changes the stamp between builds.
+    contracts_notice_path := `${output_path.to_string()}.contracts-notice`;
+    cmd = cmd.arg("--contracts-notice");
+    cmd = cmd.arg(contracts_notice_path.as_str());
+    // The build reaches every module of the package it builds, not only the
+    // entry (DEFAULT_ON_VERIFICATION D10, dormant until PROOF_KERNEL K6: no
+    // build proves): a dependency's artifact arms no verification target at
+    // all (the entry included), so its clauses are not counted, while a
+    // root-package artifact counts the whole package's unchecked clauses.
     if(artifact.package_name.len() == usize(0), {
       cmd = cmd.arg("--verify-package");
       cmd = cmd.arg(verify_package_root(&ctx.*.project_dir).as_str());
@@ -2047,8 +2037,6 @@ compile_artifact :: (
     if(level_wants_debug_symbols(artifact.optimize.clone()), {
       cmd = cmd.arg("--debug-symbols");
     });
-    cmd = cmd.arg("--proved-checks");
-    cmd = cmd.arg(proved_checks_value_for(&artifact).as_str());
     // `emit_c_to` redirects the generated C file. "" means unset (comptime_str
     // has no None). Resolved against the project dir, matching how `root` is
     // resolved: a path in build.yo means "relative to the project", not to
@@ -2227,13 +2215,15 @@ compile_artifact :: (
     use_cache := (cache_enabled && (stamp.len() > usize(0)) && out_exists && stamp_matches);
     if(use_cache, {
       println(`  (cached: inputs unchanged, skipping compile)`);
-      _collect_verify_notice(&verify_notice_path);
+      _collect_contracts_notice(&contracts_notice_path);
       return(.Ok(Result(unit, String).Ok(())));
     });
     (compile_ok : bool) = false;
     (fail_code : i32) = i32(-1);
     // A notice left by an earlier compile is not this compile's.
-    _z3_unlink_sync(&verify_notice_path);
+    if(e.await(exists(Path.new(contracts_notice_path.as_str()), e)), {
+      try(e.await(remove_file(Path.new(contracts_notice_path.as_str()), e)));
+    });
     if(ctx.*.in_process_compile_fn.is_some(), {
       // §7 step 2: run the artifact compile IN PROCESS against the warm
       // evaluator universe. The argv is the child's exact command line, so
@@ -2288,7 +2278,7 @@ compile_artifact :: (
         fail_code = st.code().unwrap_or(i32(-1));
       });
     });
-    _collect_verify_notice(&verify_notice_path);
+    _collect_contracts_notice(&contracts_notice_path);
     // §4.9: record from the depfile the child just wrote, rather than the
     // stamp computed before it ran.
     //
@@ -2412,44 +2402,6 @@ run_executable :: (
     })
   })
 });
-// ---------------------------------------------------------------------------
-// Verify step
-// ---------------------------------------------------------------------------
-/// `build.verify(...)`: run `yo verify <root>` (this binary, like the test
-/// suite); a file's verification mode is its own pragma, and a file with
-/// none verifies in `verify+`. The project-level "every compile proves my
-/// contracts" policy lives here, as a build step, and never inside `yo check`
-/// (issues/fixed/verify-by-default-for-a-project.md).
-run_verify_step :: (
-  fn(
-    cfg : BuildVerifyConfig,
-    ctx : Rc(ExecutionContext),
-    io : Io
-  ) -> Impl(Future(Result(Result(unit, String), AnyError)))
-)(
-  io.async((e : Io) => {
-    target := Path.new(ctx.*.project_dir.as_str()).join(Path.new(cfg.root.as_str()));
-    mut(cmd) := Command.new(_self_exe().as_str());
-    cmd = cmd.arg("verify");
-    // `--std-path` is a global flag the child strips before dispatch (the
-    // compile_artifact forwarding above has the rationale).
-    match(
-      get_std_path_override(),
-      .Some(sp) => {
-        cmd = cmd.arg("--std-path");
-        cmd = cmd.arg(sp.as_str());
-      },
-      .None => ()
-    );
-    cmd = cmd.arg(target.to_string().as_str());
-    // Streamed, not captured — the per-function report is the point.
-    st := try(e.await(cmd.status(e)));
-    if(st.success(), .Ok(Result(unit, String).Ok(())), {
-      code := st.code().unwrap_or(i32(-1));
-      .Ok(Result(unit, String).Err(`Verification failed (exit ${code})`))
-    })
-  })
-);
 // ---------------------------------------------------------------------------
 // Test suite
 // ---------------------------------------------------------------------------
@@ -2643,24 +2595,6 @@ execute_node :: (
         );
       },
       .Step => (),
-      .Verify => {
-        match(
-          ctx.*.registry.find_verify(node.name.clone()),
-          .None => (),
-          .Some(vcfg) => {
-            description = `verify ${vcfg.name}`;
-            result := try(e.await(run_verify_step(vcfg.clone(), Rc.clone(ctx), e)));
-            match(
-              result,
-              .Ok(_) => (),
-              .Err(msg) => {
-                eprintln(`Error: ${msg}`);
-                success = false;
-              }
-            );
-          }
-        );
-      },
       .Doc => {
         match(
           ctx.*.registry.find_documentation(node.name.clone()),
@@ -3094,11 +3028,8 @@ _plan_step :: (
   .Ok(dag)
 });
 /// Print a resolved graph, one node per line in dependency order — what
-/// `--dry-run` shows instead of building. An artifact whose build file asked
-/// for `proved_checks : Erase` says so: it is the one compile flag the plan
-/// shows, because without a solver an erased build and a kept one are the
-/// same program (DEFAULT_ON_VERIFICATION D14).
-_print_plan :: (fn(step_name : &String, dag : &ArrayList(DAGNode), registry : &BuildRegistry) -> unit)({
+/// `--dry-run` shows instead of building.
+_print_plan :: (fn(step_name : &String, dag : &ArrayList(DAGNode)) -> unit)({
   println(`[dry-run] step "${step_name}" resolves to ${dag.len().to_string()} node(s):`);
   (i : usize) = usize(0);
   while(i < dag.len(), {
@@ -3109,7 +3040,6 @@ _print_plan :: (fn(step_name : &String, dag : &ArrayList(DAGNode), registry : &B
       .Test => "test",
       .Run => "run",
       .Doc => "doc",
-      .Verify => "verify",
       .Step => "step"
     );
     // The separator is bound first ON PURPOSE: a template nested inside an
@@ -3118,16 +3048,7 @@ _print_plan :: (fn(step_name : &String, dag : &ArrayList(DAGNode), registry : &B
     // and the SEED builds this file.
     sep := String.from(", ");
     deps := if(node.depends_on.len() == usize(0), String.new(), ` <- ${node.depends_on.join(sep.as_str())}`);
-    erase_note := match(
-      node.kind,
-      .Artifact => match(
-        registry.find_artifact(&node.name),
-        .Some(a) => if(a.erase_proved_checks, String.from(" (--proved-checks erase)"), String.new()),
-        .None => String.new()
-      ),
-      _ => String.new()
-    );
-    println(`[dry-run]   ${kind_label} ${node.name}${erase_note}${deps}`);
+    println(`[dry-run]   ${kind_label} ${node.name}${deps}`);
     i = (i + usize(1));
   });
 });
@@ -3149,7 +3070,7 @@ execute_step :: (
     // (issues/retired/async-await-nested-if-lost-continuation.md).
     dag := try(_plan_step(owned_step_name.clone(), &ctx.*));
     if(dry_run, {
-      _print_plan(owned_step_name.clone(), &dag, &ctx.*.registry);
+      _print_plan(owned_step_name.clone(), &dag);
       return(.Ok(()));
     });
     results := try(e.await(execute_dag(&dag, Rc.clone(ctx), e)));
