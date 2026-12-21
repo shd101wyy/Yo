@@ -347,12 +347,11 @@ export(main);
   parameter takes `s : &str`; a function, field or element that keeps a
   literal is typed `&(str, static)` (a bare `str` there is E0619). A
   backtick literal is an owned `String` with `${expr}` interpolation (`Display`);
-  `${x:>8}`, `${f:.2}` take a Rust format spec (E0931), and
-  `${x:?}` writes `Debug`.
-  `String` is a value (`mut(s)` to `push_str`, `.clone()` to copy); indices
-  are bytes. `s.as_str()`, `&s.*`, `&s(a .. b)` lend it as a `&str` (not
-  `&(str, static)`, E0923); the owned copy is `s.substring(a, b)`. Reads
-  (`split`, `trim`, `parse`) are `str`'s.
+  `${x:>8}`, `${f:.2}`: Rust format specs (E0931); `${x:?}`: `Debug`.
+  `String` is a value (`mut(s)` to mutate, `.clone()` to copy); indices
+  are bytes. `as_str()`, `&s.*`, `&s(a..b)` lend a `&str` (never
+  `&(str, static)`, E0923). Readers lend: `trim*`/`strip_*`/`split_once`
+  views; `split*`/`rsplit`/`split_whitespace` lazy view iterators.
 - `Option(T)` (`.Some(v)` / `.None`) is absence; `Result(T, E)` is a
   recoverable failure with an error enum, never `Result(_, String)`; an error
   type implements `Display` and `Error` (+`Clone` boxes into `AnyError`,

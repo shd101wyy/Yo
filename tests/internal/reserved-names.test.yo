@@ -17,16 +17,21 @@ _read :: (fn(path : &(str, static)) -> String)(
 /// The `BF_`/`BK_` constants of src/expr.yo, by name: `BF_LAW :: "law";`.
 _constants :: (fn() -> HashMap(String, String))({
   mut(out) := HashMap(String, String).new();
-  for(&_read("src/expr.yo").split("\n"), line => {
+  // The pieces borrow the owned text, so the text outlives the loop: a
+  // `for` over `_read(...).split("\n")` directly would lend views of a
+  // temporary that ends with the `for`'s hidden statement (E0911).
+  src := _read("src/expr.yo");
+  for(src.split("\n"), line => {
     if(line.starts_with("BF_") || line.starts_with("BK_"), {
+      line_s := line.to_string();
       match(
-        line.find(" :: \""),
+        line_s.find(" :: \""),
         .Some(at) => {
-          rest := line.substring(at + usize(5), line.len());
+          rest := line_s.substring(at + usize(5), line_s.len());
           match(
             rest.find("\""),
             .Some(q) => {
-              out.insert(line.substring(usize(0), at), rest.substring(usize(0), q));
+              out.insert(line_s.substring(usize(0), at), rest.substring(usize(0), q));
             },
             .None => ()
           );

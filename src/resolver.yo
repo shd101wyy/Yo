@@ -161,7 +161,7 @@ parse_semver :: (fn(tag : &String) -> Option(SemVer))({
     .None => String.new()
   );
   if(pre.len() > usize(0), {
-    ids := pre.split(".");
+    ids := pre.split(".").map(piece => piece.to_string()).collect(ArrayList(String));
     (pi : usize) = usize(0);
     while(pi < ids.len(), {
       if(!_is_identifier(&ids(pi)), return(Option(SemVer).None));
@@ -169,7 +169,7 @@ parse_semver :: (fn(tag : &String) -> Option(SemVer))({
     });
   });
   if((without_build.len() > usize(0)) && without_build.ends_with("-"), return(Option(SemVer).None));
-  parts := core.split(".");
+  parts := core.split(".").map(piece => piece.to_string()).collect(ArrayList(String));
   if(!(parts.len() == usize(3)), return(Option(SemVer).None));
   major_str := parts(usize(0)).clone();
   minor_str := parts(usize(1)).clone();
@@ -191,8 +191,8 @@ _compare_pre :: (fn(a : &String, b : &String) -> i32)({
   // A release is HIGHER than any pre-release of the same version.
   if(a.len() == usize(0), return(i32(1)));
   if(b.len() == usize(0), return(i32(-1)));
-  ia := a.split(".");
-  ib := b.split(".");
+  ia := a.split(".").map(piece => piece.to_string()).collect(ArrayList(String));
+  ib := b.split(".").map(piece => piece.to_string()).collect(ArrayList(String));
   (i : usize) = usize(0);
   while((i < ia.len()) && (i < ib.len()), {
     x := ia(i).clone();
@@ -231,14 +231,14 @@ compare_semver :: (fn(a : &SemVer, b : &SemVer) -> i32)(
 /// Every semver tag in `git ls-remote --tags` output (`<sha>\trefs/tags/<tag>`
 /// lines; `^{}` peeled entries and non-semver tags are skipped).
 semver_tags_from_ls_remote :: (fn(text : &String) -> ArrayList(SemVer))({
-  lines := text.split("\n");
+  lines := text.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
   tags := ArrayList(SemVer).new();
   n := lines.len();
   i := usize(0);
   while(i < n, {
-    trimmed := lines(i).trim();
+    trimmed := lines(i).trim().to_string();
     if((trimmed.len() > usize(0)) && !trimmed.ends_with("^{}"), {
-      parts := trimmed.split("\t");
+      parts := trimmed.split("\t").map(piece => piece.to_string()).collect(ArrayList(String));
       match(
         parts.get(usize(1)).cloned(),
         .None => (),
@@ -298,7 +298,7 @@ _wildcard_all :: (fn() -> _Comparator)(
   _Comparator(op : _CmpOp.Wildcard, major : i32(-1), minor : Option(i32).None, patch : Option(i32).None, pre : String.new())
 );
 _parse_comparator :: (fn(raw : &String) -> Result(_Comparator, String))({
-  s := raw.trim();
+  s := raw.trim().to_string();
   if(s.len() == usize(0), {
     return(Result(_Comparator, String).Err(`empty comparator in "${raw}"`));
   });
@@ -335,7 +335,7 @@ _parse_comparator :: (fn(raw : &String) -> Result(_Comparator, String))({
     },
     true => ()
   );
-  rest = rest.trim();
+  rest = rest.trim().to_string();
   if(rest.starts_with("v") || rest.starts_with("V"), {
     rest = rest.substring(usize(1), rest.len());
   });
@@ -345,7 +345,7 @@ _parse_comparator :: (fn(raw : &String) -> Result(_Comparator, String))({
   });
   core := match(rest.find("-"), .Some(k) => rest.substring(usize(0), k), .None => rest.clone());
   pre := match(rest.find("-"), .Some(k) => rest.substring(k + usize(1), rest.len()), .None => String.new());
-  parts := core.split(".");
+  parts := core.split(".").map(piece => piece.to_string()).collect(ArrayList(String));
   if((parts.len() == usize(0)) || (parts.len() > usize(3)), {
     return(Result(_Comparator, String).Err(`"${s}" is not a version requirement`));
   });
@@ -406,7 +406,7 @@ _parse_comparator :: (fn(raw : &String) -> Result(_Comparator, String))({
     if(parts.len() != usize(3), {
       return(Result(_Comparator, String).Err(`"${s}": a pre-release needs a full major.minor.patch`));
     });
-    ids := pre.split(".");
+    ids := pre.split(".").map(piece => piece.to_string()).collect(ArrayList(String));
     (ii : usize) = usize(0);
     while(ii < ids.len(), {
       if(!_is_identifier(&ids(ii)), {
@@ -448,11 +448,11 @@ _parse_comparator :: (fn(raw : &String) -> Result(_Comparator, String))({
 });
 /// Parse a requirement string. Errors describe the offending comparator.
 parse_version_req :: (fn(text : &String) -> Result(VersionReq, String))({
-  trimmed := text.trim();
+  trimmed := text.trim().to_string();
   if(trimmed.len() == usize(0), {
     return(Result(VersionReq, String).Err(String.from("empty version requirement")));
   });
-  parts := trimmed.split(",");
+  parts := trimmed.split(",").map(piece => piece.to_string()).collect(ArrayList(String));
   comparators := ArrayList(_Comparator).new();
   (i : usize) = usize(0);
   while(i < parts.len(), {
@@ -646,8 +646,8 @@ resolve_default_branch :: (
     // spawn failure (git missing) is the outer `.Err`.
     out := try(e.await(git_remote_output(&owned_url, &args, e)));
     if(!out.status.success(), return(.Ok(String.from("main"))));
-    text := String.from_bytes(out.stdout.clone()).trim();
-    lines := text.split(String.from("\n"));
+    text := String.from_bytes(out.stdout.clone()).trim().to_string();
+    lines := text.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
     prefix := String.from("ref: refs/heads/");
     result := String.from("main");
     n := lines.len();

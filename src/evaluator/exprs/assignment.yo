@@ -1496,26 +1496,51 @@ _is_dispose_receiver :: (fn(v : &Variable, tok : &Token) -> bool)({
   if(!(v.*.*.is_parameter() && (v.*.*.name == "self")), {
     return(false);
   });
-  lines := tok.*.*.input.*.split(String.from("\n"));
+  // The lines above the write as views of the input, found by byte offset:
+  // nothing is copied: this runs for every write to a `self` parameter, trials
+  // included, and need not split the whole module into owned lines each time.
+  text := tok.*.*.input.*.as_str();
+  (mut(start) : usize) = usize(0);
+  (mut(skipped) : usize) = usize(0);
   (row : usize) = usize(tok.*.*.row);
-  (steps : usize) = usize(0);
-  while(steps < usize(400), {
+  // The start of line `row`: one past the `row`-th newline. A row past the last
+  // line starts at the end, where the split's missing line was.
+  while(skipped < row, {
     match(
-      lines.get(row).cloned(),
-      .Some(l) => {
-        if(l.contains(" drop : (") || l.contains("(drop : ("), {
-          return(true);
-        });
-        if(l.contains(" : (fn(") || l.ends_with(" : ("), {
-          return(false);
-        });
+      text.find("\n", start),
+      .Some(k) => {
+        start = (k + usize(1));
+        skipped = (skipped + usize(1));
       },
-      .None => ()
+      .None => {
+        skipped = row;
+        start = text.len();
+      }
     );
-    if(row == usize(0), {
+  });
+  (mut(steps) : usize) = usize(0);
+  while(steps < usize(400), {
+    stop := match(text.find("\n", start), .Some(k) => k, .None => text.len());
+    l := &text(start .. stop);
+    if(l.contains(" drop : (") || l.contains("(drop : ("), {
+      return(true);
+    });
+    if(l.contains(" : (fn(") || l.ends_with(" : ("), {
       return(false);
     });
-    row = (row - usize(1));
+    if(start == usize(0), {
+      return(false);
+    });
+    // The previous line starts one past the newline before the one this line
+    // starts after; with none it is the first line.
+    start = cond(
+      (start > usize(1)) => match(
+        text.rfind("\n", start - usize(2)),
+        .Some(k) => (k + usize(1)),
+        .None => usize(0)
+      ),
+      true => usize(0)
+    );
     steps = (steps + usize(1));
   });
   false
