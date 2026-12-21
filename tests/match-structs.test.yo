@@ -354,6 +354,57 @@ test("a scrutinee's call result is released when an arm returns, breaks or conti
   assert(t == i32(3));
   assert(g_scr_tok_drops == (before2 + i32(5)), "one release per evaluation, on every exit edge");
 });
+// A subject whose value carries a reference into one of its own temporaries
+// (an `Option(&T)` read through the temporary, a pair of `&str` views of a
+// temporary `String`) keeps those temporaries until the construct ends: the
+// arms read through the view. The release right after the subject read freed
+// the temporary first, so the arm read freed memory
+// (issues/fixed/2026-12-20-a-match-scrutinees-temporaries-are-released-before-the-arms-read-a-view-into-them.md).
+_scr_tok_n :: (fn(t : &_ScrTok) -> Option(&(i32, t)))(.Some(&t.n));
+_scr_tok_s :: (fn(t : &_ScrTok) -> Option(&(str, t)))(.Some(t.s.as_str()));
+_scr_view_return :: (fn() -> i32)({
+  match(
+    _scr_tok_n(&_scr_tok(i32(4))),
+    .Some(r) => {
+      return(r.* + i32(1));
+    },
+    .None => ()
+  );
+  i32(0)
+});
+test("a view into a scrutinee's temporary outlives the arms that read it", {
+  before := g_scr_tok_drops;
+  n := match(
+    _scr_tok_n(&_scr_tok(i32(9))),
+    .Some(r) => {
+      assert(g_scr_tok_drops == before, "the temporary is alive while the arm reads it");
+      r.*
+    },
+    .None => i32(0)
+  );
+  assert(n == i32(9), "the arm read the temporary's field");
+  assert(g_scr_tok_drops == (before + i32(1)), "released once, after the match");
+  len := match(
+    _scr_tok_s(&_scr_tok(i32(1))),
+    .Some(v) => {
+      assert(g_scr_tok_drops == (before + i32(1)), "alive while the view is read");
+      v.len()
+    },
+    .None => usize(0)
+  );
+  assert(len == usize(7), "the view's length");
+  assert(g_scr_tok_drops == (before + i32(2)), "released once, after the match");
+  assert(_scr_view_return() == i32(5), "the returning arm read the temporary's field");
+  assert(g_scr_tok_drops == (before + i32(3)), "released once when the arm returns");
+  match(
+    String.from("x=42").split_once("4"),
+    .Some(p) => {
+      assert(p.0 == "x=", "the view before the separator");
+      assert(p.1 == "2", "the view after the separator");
+    },
+    .None => assert(false, "the separator occurs")
+  );
+});
 // A field read of a struct value with a runtime field: a literal
 // (`Point(x : f(), y : 1).x`) or a `match` binding over an inline literal. The
 // evaluator knows the value's shape, so codegen read the field like a module

@@ -27,7 +27,7 @@
 } :: import("../../expr-info.yo");
 { is_unit_type, is_never_type, is_pointer_type, is_reference_struct_type, is_reference_enum_type, is_enum_type, is_float_type, is_unique_box_type, is_box_type, is_newtype_type, cell_handle_view } :: import("../../types/guards.yo");
 { Environment } :: import("../../env.yo");
-{ type_is_sized } :: import("../../types/utils.yo");
+{ type_is_sized, type_carries_origin } :: import("../../types/utils.yo");
 { note_state_machine_binding_id, FunctionGenerationContext, sm_lowering_note_binding_source, shadow_binding_decl_name, shadow_binding_c_name, shadow_binding_push, shadow_binding_pop, live_block_statements } :: import("../functions/context.yo");
 { _call_generate_expr, chain_leaf_pointer_code } :: import("./dispatch.yo");
 { Token } :: import("../../token.yo");
@@ -2619,7 +2619,25 @@ _generate_match_expression_body :: (fn(expr : &AstExpr, indent : &String, contex
   subject := match(args.get(usize(0)).cloned(), .Some(s) => s, .None => return(codegen_fatal_expr(String.from("\"match\" expression requires a subject"))));
   subject_ei := match(context.base.get_expr_info(&subject), .Some(e) => e, .None => return(codegen_fatal_expr(String.from("\"match\" expression requires a valid type"))));
   (match_value_type : TypeValue) = Rc.clone(subject_ei.ty());
+  // A subject whose value carries an origin (`Option(&T)`, a pair of `&str`
+  // views) may point INTO the temporaries its own frame made — the `String`
+  // of `match(String.from("x=42").split_once("4"), …)`, the list of
+  // `match(mk().first(), …)` — and those ride the subject node, which the
+  // call emitter flushes right after the call. Hold the node while the
+  // subject renders: its drops then run on an arm's exit and after the
+  // construct (`generate_match_expression`), as Rust keeps a scrutinee's
+  // temporaries to the end of the `match`
+  // (issues/fixed/2026-12-20-a-match-scrutinees-temporaries-are-released-before-the-arms-read-a-view-into-them.md).
+  subject_carries_origin := type_carries_origin(&match_value_type);
+  subject_id := ast_expr_id(&subject);
+  hold_subject := (subject_carries_origin && !context.held_drop_carriers.contains(&subject_id));
+  if(hold_subject, {
+    context.held_drop_carriers.insert(subject_id);
+  });
   (matched_value_code : String) = _call_generate_expr(&subject, indent.clone(), context);
+  if(hold_subject, {
+    context.held_drop_carriers.remove(&subject_id);
+  });
   // Materialize the subject into its temp var when the evaluator assigned one
   // — for a NON-atom subject (a call, a field read) whose value the arms then
   // destructure. An ATOM subject is never materialized: its code already
@@ -2686,7 +2704,9 @@ _generate_match_expression_body :: (fn(expr : &AstExpr, indent : &String, contex
   // temporary, a subject with no temp) keeps them until the construct ends
   // (`generate_match_expression`)
   // (issues/fixed/2026-10-25-a-match-scrutinee-that-reads-a-field-of-a-call-result-never-releases-the-result.md).
-  if(subject_is_own_temp, {
+  // A subject that carries an origin keeps them until the construct ends
+  // (held above).
+  if(subject_is_own_temp && !subject_carries_origin, {
     generate_deferred_drop_expressions(&subject, indent.clone(), context);
   });
   // A consuming match on a state-machine slot moves the slot's value out

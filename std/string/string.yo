@@ -1,11 +1,13 @@
-//! Growable UTF-8 strings: `String`, the read API on `str`, the four string
+//! Growable UTF-8 strings: `String`, the read API on `str`, the string
 //! iterators, and the `Pattern` and `FromStr` traits.
 //!
 //! `String` owns heap bytes and is MUTABLE — `push_str` /
 //! `push_byte` / `push` / `insert` / `insert_str` / `remove` / `pop` /
 //! `truncate` / `reserve` / `clear` take `self : &mut Self` and change the value in
-//! place. Everything else (the operators, `trim*`, `to_*case`, `replace*`,
-//! `substring`, …) returns a new string. For a mutable text buffer that
+//! place. The methods that cut text (`trim*`, `strip_*`, `split*`, `lines`)
+//! return views of it (`&str`, or a lazy iterator of `&str`), and the rest
+//! (the operators, `to_*case`, `replace*`, `substring`, …) return a new
+//! string. For a mutable text buffer that
 //! several owners share, use `StringBuilder` (a reference-semantics type).
 //! An empty `String` allocates nothing.
 //!
@@ -95,10 +97,11 @@ _release_bytes :: (fn(_b : ArrayList(u8)) -> unit)(());
 String :: newtype(
   _bytes : ArrayList(u8)
 );
-/// The read API on `str` (plans/backlog/STD_RUST_ALIGNMENT.md §3.2, stage 1):
-/// the bodies live here and `String`'s methods of the same names forward to
-/// `self.as_str()`. A method that builds text returns an owned `String`, as
-/// `String`'s did; the views (`&str` results) are stage 2.
+/// The read API on `str` (plans/backlog/STD_RUST_ALIGNMENT.md §3.2): the
+/// bodies live here and `String`'s methods of the same names forward to
+/// `self.as_str()`. A method that cuts text (`trim*`, `strip_*`, `split*`,
+/// `lines`) returns views of `self`; one that builds text returns an owned
+/// `String`.
 ///
 /// **Every index is a BYTE offset**, as on `String`.
 impl(
@@ -260,41 +263,6 @@ impl(
       true => self._bytes_equal_at(effective_end - suffix_bytes, suffix, suffix_bytes)
     )
   }),
-  /// The pieces between occurrences of `separator`, in order. The EMPTY
-  /// separator splits into runes (a byte split would hand back fragments that
-  /// are not UTF-8); splitting the empty string gives one empty piece.
-  _split_impl : (fn(self : &Self, separator : &str) -> ArrayList(String))({
-    mut(result) := ArrayList(String).new();
-    total := self.len();
-    if(separator.is_empty(), {
-      bs := self.as_bytes();
-      (mut(pos) : usize) = usize(0);
-      while(pos < total, {
-        (w : usize) = utf8.step_len(bs(pos));
-        (stop : usize) = cond(((pos + w) > total) => total, true => (pos + w));
-        result.push(self._owned(pos, stop));
-        pos = stop;
-      });
-      return(result);
-    });
-    (sep_bytes : usize) = separator.len();
-    (mut(start) : usize) = usize(0);
-    (mut(at) : usize) = usize(0);
-    while((at + sep_bytes) <= total, {
-      cond(
-        self._bytes_equal_at(at, separator, sep_bytes) => {
-          result.push(self._owned(start, at));
-          at = (at + sep_bytes);
-          start = at;
-        },
-        true => {
-          at = (at + usize(1));
-        }
-      );
-    });
-    result.push(self._owned(start, total));
-    result
-  }),
   /// Uppercase using the full Unicode 15.1 case mapping (all scripts, plus the
   /// one-to-many expansions such as `ß` → `SS` and `ﬁ` → `FI`). Locale-independent
   /// (never consults the C locale). Context-sensitive rules (Greek final sigma,
@@ -359,36 +327,29 @@ impl(
     while((i > floor) && Self._is_whitespace_byte(bs(i - usize(1))), i = (i - usize(1)), ());
     i
   }),
-  /// Remove ASCII whitespace from both ends — Rust's `trim` (ASCII whitespace
-  /// only).
-  trim : (fn(self : &Self) -> String)({
+  /// `self` without its leading and trailing ASCII whitespace — Rust's
+  /// `trim` (ASCII whitespace only). A view of `self`: nothing is copied, and
+  /// `.to_string()` makes an owned copy.
+  trim : (fn(self : &Self) -> &str)({
     start := self._skip_whitespace(usize(0));
-    self._owned(start, self._skip_whitespace_back(start, self.len()))
+    &self(start .. self._skip_whitespace_back(start, self.len()))
   }),
-  /// Remove ASCII whitespace from the start — Rust's `trim_start`.
-  trim_start : (fn(self : &Self) -> String)(
-    self._owned(self._skip_whitespace(usize(0)), self.len())
+  /// `self` without its leading ASCII whitespace — Rust's `trim_start`. A
+  /// view of `self`.
+  trim_start : (fn(self : &Self) -> &str)(
+    &self(self._skip_whitespace(usize(0)) .. self.len())
   ),
-  /// Remove ASCII whitespace from the end — Rust's `trim_end`.
-  trim_end : (fn(self : &Self) -> String)(
-    self._owned(usize(0), self._skip_whitespace_back(usize(0), self.len()))
+  /// `self` without its trailing ASCII whitespace — Rust's `trim_end`. A view
+  /// of `self`.
+  trim_end : (fn(self : &Self) -> &str)(
+    &self(usize(0) .. self._skip_whitespace_back(usize(0), self.len()))
   ),
-  /// Split on runs of ASCII whitespace, discarding empty pieces — Rust's
-  /// `split_whitespace`. Leading and trailing whitespace produce no empty
-  /// entries, which is what separates this from `split(" ")`.
-  split_whitespace : (fn(self : &Self) -> ArrayList(String))({
-    mut(out) := ArrayList(String).new();
-    n := self.len();
-    (mut(i) : usize) = self._skip_whitespace(usize(0));
-    while(i < n, {
-      (mut(end) : usize) = i;
-      bs := self.as_bytes();
-      while((end < n) && !Self._is_whitespace_byte(bs(end)), end = (end + usize(1)), ());
-      out.push(self._owned(i, end));
-      i = self._skip_whitespace(end);
-    });
-    out
-  }),
+  /// The pieces between runs of ASCII whitespace — Rust's `split_whitespace`.
+  /// A lazy iterator of views of `self`; leading and trailing whitespace
+  /// produce no empty pieces, which is what separates this from `split(" ")`.
+  split_whitespace : (fn(self : &Self) -> StringSplitWhitespace(self))(
+    StringSplitWhitespace(self)(_str : self, _pos : usize(0))
+  ),
   /// `n` copies of `self` — Rust's `repeat`. Empty when `n == 0` or `self` is
   /// empty.
   ///
@@ -757,14 +718,14 @@ impl(
   to_ascii_uppercase : (fn(self : &Self) -> Self)(self.as_str().to_ascii_uppercase()),
   /// ASCII a-z lowercased — `str`'s `to_ascii_lowercase`.
   to_ascii_lowercase : (fn(self : &Self) -> Self)(self.as_str().to_ascii_lowercase()),
-  /// ASCII whitespace removed from both ends — `str`'s `trim`.
-  trim : (fn(self : &Self) -> Self)(self.as_str().trim()),
-  /// ASCII whitespace removed from the start — `str`'s `trim_start`.
-  trim_start : (fn(self : &Self) -> Self)(self.as_str().trim_start()),
-  /// ASCII whitespace removed from the end — `str`'s `trim_end`.
-  trim_end : (fn(self : &Self) -> Self)(self.as_str().trim_end()),
+  /// The text without ASCII whitespace at either end — `str`'s `trim`.
+  trim : (fn(self : &Self) -> &str)(self.as_str().trim()),
+  /// The text without leading ASCII whitespace — `str`'s `trim_start`.
+  trim_start : (fn(self : &Self) -> &str)(self.as_str().trim_start()),
+  /// The text without trailing ASCII whitespace — `str`'s `trim_end`.
+  trim_end : (fn(self : &Self) -> &str)(self.as_str().trim_end()),
   /// The pieces between runs of ASCII whitespace — `str`'s `split_whitespace`.
-  split_whitespace : (fn(self : &Self) -> ArrayList(String))(self.as_str().split_whitespace()),
+  split_whitespace : (fn(self : &Self) -> StringSplitWhitespace(self))(self.as_str().split_whitespace()),
   /// Whether every byte is ASCII — `str`'s `is_ascii`.
   is_ascii : (fn(self : &Self) -> bool)(self.as_str().is_ascii()),
   /// ASCII-case-insensitive equality — `str`'s `eq_ignore_ascii_case`.
@@ -994,13 +955,7 @@ Pattern :: trait(
   /// — 0 when no match starts there. `replace`, `replacen`, `split_once`
   /// and `strip_prefix` cut the haystack by it; a zero-width pattern (empty
   /// string, empty-matching regex) legitimately answers 0.
-  length_in : (fn(self : &Self, haystack : &str, at : usize) -> usize),
-  /// Every piece of `haystack` between occurrences of this pattern, in order.
-  /// The only `Pattern` method with no offset argument — it always covers the
-  /// whole haystack — and the only one an implementation may give a shape of
-  /// its own: `String` / `str` treat an EMPTY pattern as "split into runes"
-  /// (see `str.split`), which no offset-based method can express.
-  split_of : (fn(self : &Self, haystack : &str) -> ArrayList(String))
+  length_in : (fn(self : &Self, haystack : &str, at : usize) -> usize)
 );
 impl(
   str,
@@ -1025,9 +980,6 @@ impl(
         haystack._has_prefix(self, at) => self.len(),
         true => usize(0)
       )
-    ),
-    split_of : (fn(self : &Self, haystack : &str) -> ArrayList(String))(
-      haystack._split_impl(self)
     )
   )
 );
@@ -1052,9 +1004,6 @@ impl(
     ),
     length_in : (fn(self : &Self, haystack : &str, at : usize) -> usize)(
       self.as_str().length_in(haystack, at)
-    ),
-    split_of : (fn(self : &Self, haystack : &str) -> ArrayList(String))(
-      self.as_str().split_of(haystack)
     )
   )
 );
@@ -1140,28 +1089,7 @@ impl(
         ),
         true => usize(0)
       )
-    ),
-    split_of : (fn(self : Self, haystack : &str) -> ArrayList(String))({
-      mut(parts) := ArrayList(String).new();
-      n := haystack.len();
-      mut(seg_start) := usize(0);
-      mut(pos) := usize(0);
-      while(pos < n, {
-        d := utf8.decode_str_lossy(haystack, pos);
-        cond(
-          (d.code == self) => {
-            parts.push(haystack._owned(seg_start, pos));
-            pos = (pos + d.width);
-            seg_start = pos;
-          },
-          true => {
-            pos = (pos + d.width);
-          }
-        );
-      });
-      parts.push(haystack._owned(seg_start, n));
-      parts
-    })
+    )
   )
 );
 /// The pattern-search methods — ONE generic method each over `Pattern` (Rust's
@@ -1199,66 +1127,45 @@ impl(
   rfind : (fn(generic(P : ?Sized), self : &Self, substr : &P, (from_index : usize) ?= usize.MAX, where(P <: Pattern)) -> Option(usize))(
     substr.last_index_in(self, from_index)
   ),
-  /// Split on `separator`, at most `n` pieces — the final piece keeps the rest
-  /// of the string, separators included. Rust's `splitn`. `n == 0` yields
-  /// nothing, as in Rust.
+  /// The pieces of `self` cut at `separator`, at most `n` of them — Rust's
+  /// `splitn`: the final piece keeps the rest of the string, separators
+  /// included, and `n == 0` yields nothing. A lazy iterator of views of
+  /// `self`, cut as `split` cuts.
   splitn : (
-    fn(generic(P : ?Sized), self : &Self, n : usize, separator : &P, where(P <: Pattern)) -> ArrayList(String)
-  )({
-    mut(out) := ArrayList(String).new();
-    if(n == usize(0), {
-      return(out);
-    });
-    (mut(start) : usize) = usize(0);
-    (mut(made) : usize) = usize(1);
-    while(made < n, {
-      rest := &self(start .. self.len());
-      match(
-        separator.index_in(rest, usize(0)),
-        .Some(at) => {
-          out.push(rest._owned(usize(0), at));
-          start = (start + (at + separator.length_in(rest, at)));
-          made = (made + usize(1));
-        },
-        .None => {
-          made = n;
-        }
-      );
-    });
-    out.push(self._owned(start, self.len()));
-    out
-  }),
+    fn(generic(P : ?Sized), self : &Self, n : usize, separator : &P, where(P <: Pattern)) -> StringSplitN(P, self, separator)
+  )(
+    StringSplitN(P, self, separator)(_inner : self.split(separator), _left : n)
+  ),
   /// `self` with every leading occurrence of `pat` removed — Rust's
   /// `trim_start_matches`. Repeats, so `"aaab".trim_start_matches("a")` is
-  /// `"b"`, unlike the single-shot `strip_prefix`.
+  /// `"b"`, unlike the single-shot `strip_prefix`. A view of `self`.
   ///
   /// A ZERO-WIDTH pattern (the empty string, a regex matching empty) strips
   /// nothing and terminates rather than spinning.
-  trim_start_matches : (fn(generic(P : ?Sized), self : &Self, pat : &P, where(P <: Pattern)) -> String)({
+  trim_start_matches : (fn(generic(P : ?Sized), self : &Self, pat : &P, where(P <: Pattern)) -> &(str, self))({
     (mut(start) : usize) = usize(0);
     while(true, {
-      rest := &self(start .. self.len());
-      if(!pat.is_prefix_of(rest, usize(0)), {
+      if(!pat.is_prefix_of(_str_view(self, start, self.len()), usize(0)), {
         break;
       });
-      w := pat.length_in(rest, usize(0));
+      w := pat.length_in(_str_view(self, start, self.len()), usize(0));
       if(w == usize(0), {
         break;
       });
       start = (start + w);
     });
-    self._owned(start, self.len())
+    &self(start .. self.len())
   }),
   /// `self` with every trailing occurrence of `pat` removed — Rust's
-  /// `trim_end_matches`. Repeats, and terminates on a zero-width pattern.
-  trim_end_matches : (fn(generic(P : ?Sized), self : &Self, pat : &P, where(P <: Pattern)) -> String)({
+  /// `trim_end_matches`. Repeats, and terminates on a zero-width pattern. A
+  /// view of `self`.
+  trim_end_matches : (fn(generic(P : ?Sized), self : &Self, pat : &P, where(P <: Pattern)) -> &(str, self))({
     (mut(end) : usize) = self.len();
     while(true, {
-      head := &self(usize(0) .. end);
       match(
-        pat.last_index_in(head, usize.MAX),
+        pat.last_index_in(_str_view(self, usize(0), end), usize.MAX),
         .Some(at) => {
-          if(((at + pat.length_in(head, at)) != end) || (at == end), {
+          if(((at + pat.length_in(_str_view(self, usize(0), end), at)) != end) || (at == end), {
             break;
           });
           end = at;
@@ -1268,16 +1175,16 @@ impl(
         }
       );
     });
-    self._owned(usize(0), end)
+    &self(usize(0) .. end)
   }),
   /// `self` with every leading AND trailing occurrence of `pat` removed —
-  /// Rust's `trim_matches`.
-  trim_matches : (fn(generic(P : ?Sized), self : &Self, pat : &P, where(P <: Pattern)) -> String)(
-    self.trim_start_matches(pat).as_str().trim_end_matches(pat)
+  /// Rust's `trim_matches`. A view of `self`.
+  trim_matches : (fn(generic(P : ?Sized), self : &Self, pat : &P, where(P <: Pattern)) -> &(str, self))(
+    self.trim_start_matches(pat).trim_end_matches(pat)
   ),
-  /// `self` cut at every occurrence of `separator` — Rust's `str::split`,
-  /// but EAGER: the pieces come back as an `ArrayList(String)`, not a lazy
-  /// iterator.
+  /// The pieces of `self` between occurrences of `separator` — Rust's
+  /// `str::split`: a lazy iterator of views of `self`, so nothing is copied
+  /// (`.map(p => p.to_string())` makes owned pieces).
   ///
   /// `separator` is any `Pattern` (a `str`, a `String`, a single `rune`, or a
   /// compiled `Regex`). Separators are consumed, so `n` matches yield `n + 1`
@@ -1285,56 +1192,49 @@ impl(
   /// yields `self` alone, and splitting the empty string yields one empty
   /// piece.
   ///
-  /// DIVERGENCE from Rust: an EMPTY separator means "split into runes"
-  /// (JavaScript's `"abc".split("")`), so `"abc".split("")` is
-  /// `["a", "b", "c"]` — not Rust's `["", "a", "b", "c", ""]`. It is pinned to
-  /// the rune vocabulary on purpose: a byte-wise split would hand back
-  /// fragments that are not valid UTF-8.
-  split : (fn(generic(P : ?Sized), self : &Self, separator : &P, where(P <: Pattern)) -> ArrayList(String))(
-    separator.split_of(self)
+  /// DIVERGENCE from Rust: a ZERO-WIDTH match (an EMPTY separator, a regex
+  /// that matches empty) cuts only between runes, never at either end of a
+  /// piece, so `"abc".split("")` is `["a", "b", "c"]` (JavaScript's
+  /// `"abc".split("")`) and not Rust's `["", "a", "b", "c", ""]`.
+  split : (fn(generic(P : ?Sized), self : &Self, separator : &P, where(P <: Pattern)) -> StringSplit(P, self, separator))(
+    StringSplit(P, self, separator)(_str : self, _pat : separator, _start : usize(0), _pos : usize(0), _done : false, _no_rest : false)
   ),
-  /// `split`'s pieces from the RIGHT — Rust's `rsplit`: the same pieces in
-  /// reverse order, so `"a.b.c".rsplit(".")` is `["c", "b", "a"]`.
-  rsplit : (fn(generic(P : ?Sized), self : &Self, separator : &P, where(P <: Pattern)) -> ArrayList(String))({
-    mut(parts) := self.split(separator);
-    parts.reverse();
-    parts
-  }),
-  /// Split at the FIRST occurrence of `separator`: `.Some((before; after))`
+  /// `split`'s pieces from the RIGHT — Rust's `rsplit`: a lazy iterator of
+  /// views of `self`, so `"a.b.c".rsplit(".")` yields `"c"`, `"b"`, `"a"`.
+  rsplit : (fn(generic(P : ?Sized), self : &Self, separator : &P, where(P <: Pattern)) -> StringRSplit(P, self, separator))(
+    StringRSplit(P, self, separator)(_str : self, _pat : separator, _end : self.len(), _done : false)
+  ),
+  /// Split at the FIRST occurrence of `separator`: `.Some((before, after))`
   /// with the separator itself removed, or `.None` when it never occurs.
-  /// Rust's `str::split_once`. A zero-width separator (empty string pattern,
-  /// regex matching empty) splits before the first rune.
+  /// Rust's `str::split_once`. Both halves are views of `self`. A zero-width
+  /// separator (empty string pattern, regex matching empty) splits before the
+  /// first rune.
   split_once : (
-    fn(generic(P : ?Sized), self : &Self, separator : &P, where(P <: Pattern)) -> Option(
-      (
-        String;
-        String
-      )
-    )
+    fn(generic(P : ?Sized), self : &Self, separator : &P, where(P <: Pattern)) -> Option(Tuple(&(str, self), &(str, self)))
   )(
     match(
       separator.index_in(self, usize(0)),
-      .Some(at) => .Some((self._owned(usize(0), at), self._owned(at + separator.length_in(self, at), self.len()))),
+      .Some(at) => .Some((&self(usize(0) .. at), &self((at + separator.length_in(self, at)) .. self.len()))),
       .None => .None
     )
   ),
   /// `self` without `prefix`, or `.None` when `self` does not start with it.
-  /// Rust's `str::strip_prefix`.
-  strip_prefix : (fn(generic(P : ?Sized), self : &Self, prefix : &P, where(P <: Pattern)) -> Option(String))(
+  /// Rust's `str::strip_prefix`. A view of `self`.
+  strip_prefix : (fn(generic(P : ?Sized), self : &Self, prefix : &P, where(P <: Pattern)) -> Option(&(str, self)))(
     cond(
-      prefix.is_prefix_of(self, usize(0)) => .Some(self._owned(prefix.length_in(self, usize(0)), self.len())),
+      prefix.is_prefix_of(self, usize(0)) => .Some(&self(prefix.length_in(self, usize(0)) .. self.len())),
       true => .None
     )
   ),
   /// `self` without `suffix`, or `.None` when `self` does not end with it.
   /// Rust's `str::strip_suffix`. The LAST starting occurrence of the suffix
   /// is the one stripped (so `"aaa".strip_suffix("aa")` is `.Some("a")`,
-  /// like Rust).
-  strip_suffix : (fn(generic(P : ?Sized), self : &Self, suffix : &P, where(P <: Pattern)) -> Option(String))(
+  /// like Rust). A view of `self`.
+  strip_suffix : (fn(generic(P : ?Sized), self : &Self, suffix : &P, where(P <: Pattern)) -> Option(&(str, self)))(
     match(
       suffix.last_index_in(self, usize.MAX),
       .Some(at) => cond(
-        ((at + suffix.length_in(self, at)) == self.len()) => .Some(self._owned(usize(0), at)),
+        ((at + suffix.length_in(self, at)) == self.len()) => .Some(&self(usize(0) .. at)),
         true => .None
       ),
       .None => .None
@@ -1453,38 +1353,35 @@ impl(
   rfind : (fn(generic(P : ?Sized), self : &Self, substr : &P, (from_index : usize) ?= usize.MAX, where(P <: Pattern)) -> Option(usize))(
     self.as_str().rfind(substr, from_index)
   ),
-  splitn : (fn(generic(P : ?Sized), self : &Self, n : usize, separator : &P, where(P <: Pattern)) -> ArrayList(String))(
+  splitn : (
+    fn(generic(P : ?Sized), self : &Self, n : usize, separator : &P, where(P <: Pattern)) -> StringSplitN(P, self, separator)
+  )(
     self.as_str().splitn(n, separator)
   ),
-  trim_start_matches : (fn(generic(P : ?Sized), self : &Self, pat : &P, where(P <: Pattern)) -> Self)(
+  trim_start_matches : (fn(generic(P : ?Sized), self : &Self, pat : &P, where(P <: Pattern)) -> &(str, self))(
     self.as_str().trim_start_matches(pat)
   ),
-  trim_end_matches : (fn(generic(P : ?Sized), self : &Self, pat : &P, where(P <: Pattern)) -> Self)(
+  trim_end_matches : (fn(generic(P : ?Sized), self : &Self, pat : &P, where(P <: Pattern)) -> &(str, self))(
     self.as_str().trim_end_matches(pat)
   ),
-  trim_matches : (fn(generic(P : ?Sized), self : &Self, pat : &P, where(P <: Pattern)) -> Self)(
+  trim_matches : (fn(generic(P : ?Sized), self : &Self, pat : &P, where(P <: Pattern)) -> &(str, self))(
     self.as_str().trim_matches(pat)
   ),
-  split : (fn(generic(P : ?Sized), self : &Self, separator : &P, where(P <: Pattern)) -> ArrayList(String))(
+  split : (fn(generic(P : ?Sized), self : &Self, separator : &P, where(P <: Pattern)) -> StringSplit(P, self, separator))(
     self.as_str().split(separator)
   ),
-  rsplit : (fn(generic(P : ?Sized), self : &Self, separator : &P, where(P <: Pattern)) -> ArrayList(String))(
+  rsplit : (fn(generic(P : ?Sized), self : &Self, separator : &P, where(P <: Pattern)) -> StringRSplit(P, self, separator))(
     self.as_str().rsplit(separator)
   ),
   split_once : (
-    fn(generic(P : ?Sized), self : &Self, separator : &P, where(P <: Pattern)) -> Option(
-      (
-        String;
-        String
-      )
-    )
+    fn(generic(P : ?Sized), self : &Self, separator : &P, where(P <: Pattern)) -> Option(Tuple(&(str, self), &(str, self)))
   )(
     self.as_str().split_once(separator)
   ),
-  strip_prefix : (fn(generic(P : ?Sized), self : &Self, prefix : &P, where(P <: Pattern)) -> Option(Self))(
+  strip_prefix : (fn(generic(P : ?Sized), self : &Self, prefix : &P, where(P <: Pattern)) -> Option(&(str, self)))(
     self.as_str().strip_prefix(prefix)
   ),
-  strip_suffix : (fn(generic(P : ?Sized), self : &Self, suffix : &P, where(P <: Pattern)) -> Option(Self))(
+  strip_suffix : (fn(generic(P : ?Sized), self : &Self, suffix : &P, where(P <: Pattern)) -> Option(&(str, self)))(
     self.as_str().strip_suffix(suffix)
   ),
   replace : (fn(generic(P : ?Sized), self : &Self, search_value : &P, new_value : &str, where(P <: Pattern)) -> Self)(
@@ -1635,6 +1532,20 @@ impl(str, Equivalent(String)(equivalent : ((self, key) -> (self == key.as_str())
 /// A `&str` looks up a `String` key of a `BTreeMap`, in `String`'s byte order.
 impl(str, Comparable(String)(compare : ((self, key) -> str.cmp(self, key.as_str()))));
 // === Iterator support ===
+/// The bytes `[start, end)` of `s` as a view with `s`'s origin. The iterators
+/// below build each piece through it, so a piece is rooted in the string the
+/// iterator borrows and never in the iterator.
+_str_view :: (
+  fn(
+    generic(p : Origin),
+    s : &(str, p),
+    start : usize,
+    end : usize,
+    requires(start <= end),
+    ensures(r.len() == (end - start)),
+    assumed()
+  ) -> (r : &(str, p))
+)(&s(start .. end));
 /// Byte index of the rune boundary immediately BEFORE `at` — the start of the
 /// rune that ENDS at `at`.
 ///
@@ -1804,9 +1715,8 @@ impl(
 );
 /// Line iterator over a borrowed `str` — Rust's `Lines<'a>`: one line at a
 /// time, split on `\n`, without the newline and without ONE trailing `\r`
-/// (so a Windows `\r\n` ends a line as `\n` does). Each line is an owned
-/// `String` until stage 2 (plans/backlog/STD_RUST_ALIGNMENT.md §3.2).
-/// Produced by `lines()`.
+/// (so a Windows `\r\n` ends a line as `\n` does). Each line is a view of
+/// the string. Produced by `lines()`.
 StringLines :: (fn(comptime(p) : Origin) -> comptime(Type))(
   struct(
     _str : &(str, p),
@@ -1817,19 +1727,18 @@ StringLines :: (fn(comptime(p) : Origin) -> comptime(Type))(
 );
 /// A line's content, with ONE trailing `\r` dropped: only one goes, since
 /// `"a\r\r\n"` really does end with a `\r`.
-_line_slice :: (fn(s : &str, start : usize, stop : usize) -> String)({
-  (mut(cut) : usize) = stop;
-  if((cut > start) && (s.as_bytes()(cut - usize(1)) == u8(13)), {
-    cut = (cut - usize(1));
-  });
-  s._owned(start, cut)
-});
+_line_slice :: (fn(generic(p : Origin), s : &(str, p), start : usize, stop : usize) -> &(str, p))(
+  cond(
+    ((stop > start) && (s.as_bytes()(stop - usize(1)) == u8(13))) => &s(start .. (stop - usize(1))),
+    true => &s(start .. stop)
+  )
+);
 impl(
   generic(p : Origin),
   StringLines(p),
   Iterator(
-    Item : String,
-    next : (fn(self : &mut Self) -> Option(String))({
+    Item : &(str, p),
+    next : (fn(self : &mut Self) -> Option(&(str, p)))({
       stop := self._end;
       if(self._byte_index >= stop, {
         return(.None);
@@ -1855,8 +1764,8 @@ impl(
   generic(p : Origin),
   StringLines(p),
   DoubleEndedIterator(
-    Item : String,
-    next_back : (fn(self : &mut Self) -> Option(String))({
+    Item : &(str, p),
+    next_back : (fn(self : &mut Self) -> Option(&(str, p)))({
       if(self._end <= self._byte_index, {
         return(.None);
       });
@@ -1884,6 +1793,261 @@ impl(
     })
   )
 );
+/// The pieces of a borrowed `str` between matches of a `Pattern` — Rust's
+/// `Split<'a, P>`, produced by `split`. Each piece is a view of the string
+/// (origin `p`); the iterator also borrows the separator (origin `q`), which
+/// the pieces do not.
+StringSplit :: (fn(comptime(P) : ?Sized, comptime(p) : Origin, comptime(q) : Origin) -> comptime(Type))(
+  struct(
+    _str : &(str, p),
+    _pat : &(P, q),
+    /// Where the next piece starts.
+    _start : usize,
+    /// Where the next search starts: past `_start` after a zero-width match
+    /// that may not cut there.
+    _pos : usize,
+    /// The last piece has been yielded.
+    _done : bool,
+    /// A zero-width pattern matched on an EMPTY subject: no rune lies
+    /// between two matches, so no cut ever happens and there is no rest
+    /// behind a cut either (`"".split("")` has no pieces). `next` answers
+    /// `.None` and leaves `_finish` to `splitn`, whose last piece is the
+    /// rest even here (`"".splitn(n, "")` is one empty piece for every
+    /// n >= 1).
+    _no_rest : bool
+  )
+);
+impl(
+  generic(P : ?Sized, p : Origin, q : Origin),
+  StringSplit(P, p, q),
+  where(P <: Pattern),
+  /// The next separator match `(start, end)` that cuts the string, advancing
+  /// `_pos`; `.None` when no further match cuts. A zero-width match cuts only
+  /// between runes: never at the start of the current piece nor at the end
+  /// of the string, so the search always advances.
+  _next_cut : (
+    fn(
+      self : &mut Self,
+      ensures(self._pos <= (self._str.len() + usize(1))),
+      assumed()
+    ) -> (r : Option(Tuple(usize, usize)))
+  )({
+    n := self._str.len();
+    while(self._pos <= n, {
+      match(
+        self._pat.index_in(self._str, self._pos),
+        .Some(at) => {
+          w := self._pat.length_in(self._str, at);
+          cond(
+            ((w == usize(0)) && (at >= n)) => {
+              if(n == usize(0), {
+                // The subject is EMPTY: a zero-width match cuts nothing on
+                // it, and there is no rest behind a cut either — Rust's
+                // `"".split("")` has pieces only at its ends, exactly what
+                // a zero-width match never makes here (JavaScript's shape,
+                // develop's answer, and one empty piece for
+                // `"".split(",")` through the `.None` arm below).
+                self._no_rest = true;
+              });
+              self._pos = (n + usize(1));
+            },
+            ((w == usize(0)) && (at == self._start)) => {
+              self._pos = (at + utf8.decode_str_lossy(self._str, at).width);
+            },
+            true => {
+              self._pos = (at + w);
+              return(.Some((at, at + w)));
+            }
+          );
+        },
+        .None => {
+          self._pos = (n + usize(1));
+        }
+      );
+    });
+    .None
+  }),
+  /// The rest of the string after the last cut, ending the iteration.
+  _finish : (
+    fn(
+      self : &mut Self,
+      ensures(self._done),
+      assumed()
+    ) -> (r : Option(&(str, p)))
+  )(
+    cond(
+      self._done => .None,
+      true => {
+        self._done = true;
+        .Some(_str_view(self._str, self._start, self._str.len()))
+      }
+    )
+  )
+);
+impl(
+  generic(P : ?Sized, p : Origin, q : Origin),
+  StringSplit(P, p, q),
+  where(P <: Pattern),
+  Iterator(
+    Item : &(str, p),
+    next : (fn(self : &mut Self) -> Option(&(str, p)))({
+      if(self._done, {
+        return(.None);
+      });
+      match(
+        self._next_cut(),
+        .Some(cut) => {
+          start := self._start;
+          self._start = cut.1;
+          .Some(_str_view(self._str, start, cut.0))
+        },
+        .None => cond(
+          self._no_rest => .None,
+          true => self._finish()
+        )
+      )
+    })
+  )
+);
+/// `split`'s pieces, at most `n` of them — Rust's `SplitN<'a, P>`, produced
+/// by `splitn`. The last piece is the rest of the string.
+StringSplitN :: (fn(comptime(P) : ?Sized, comptime(p) : Origin, comptime(q) : Origin) -> comptime(Type))(
+  struct(
+    _inner : StringSplit(P, p, q),
+    /// How many pieces may still be yielded.
+    _left : usize
+  )
+);
+impl(
+  generic(P : ?Sized, p : Origin, q : Origin),
+  StringSplitN(P, p, q),
+  where(P <: Pattern),
+  Iterator(
+    Item : &(str, p),
+    next : (fn(self : &mut Self) -> Option(&(str, p)))(
+      cond(
+        (self._left == usize(0)) => .None,
+        (self._left == usize(1)) => {
+          self._left = usize(0);
+          self._inner._finish()
+        },
+        true => {
+          self._left = (self._left - usize(1));
+          r := self._inner.next();
+          cond(
+            r.is_some() => r,
+            // The inner split ran out with its rest unyielded — a
+            // zero-width pattern on an empty subject (`"".splitn(2, "")`
+            // is one empty piece, like `splitn(1, "")`, since the rest is
+            // the whole string). `_finish` yields it and ends the inner
+            // for good; for a split that already finished through its own
+            // rest it answers `.None`.
+            true => self._inner._finish()
+          )
+        }
+      )
+    )
+  )
+);
+/// `split`'s pieces from the right — Rust's `RSplit<'a, P>`, produced by
+/// `rsplit`. Each piece is a view of the string.
+StringRSplit :: (fn(comptime(P) : ?Sized, comptime(p) : Origin, comptime(q) : Origin) -> comptime(Type))(
+  struct(
+    _str : &(str, p),
+    _pat : &(P, q),
+    /// One past the last byte of the next piece.
+    _end : usize,
+    _done : bool
+  )
+);
+impl(
+  generic(P : ?Sized, p : Origin, q : Origin),
+  StringRSplit(P, p, q),
+  where(P <: Pattern),
+  Iterator(
+    Item : &(str, p),
+    next : (fn(self : &mut Self) -> Option(&(str, p)))({
+      if(self._done, {
+        return(.None);
+      });
+      // The highest offset a cutting match may start at. A zero-width match
+      // cuts only between runes, as in `split`.
+      (mut(lim) : usize) = self._end;
+      // The walk broke out on a zero-width match at the very start, so the
+      // final piece is the head [0, _end) — unless _end itself is 0, where a
+      // zero-width pattern has nothing to yield (`"".rsplit("")` has no
+      // pieces, like `"".split("")`; `"".rsplit(",")` is one empty piece
+      // through the `.None` break).
+      (mut(zero_break) : bool) = false;
+      while(true, {
+        match(
+          self._pat.last_index_in(_str_view(self._str, usize(0), self._end), lim),
+          .Some(at) => {
+            // `last_index_in` honors its cap for every pattern but the EMPTY
+            // needle, which answers `len()` whatever the cap (Rust's
+            // `rfind("")` is uncapped). `lim` is the highest offset this
+            // walk may cut at, so an answer past it is read at `lim`: for
+            // the empty needle, which matches at every offset, that is the
+            // last match at or before `lim`.
+            (mut(cut) : usize) = cond((at > lim) => lim, true => at);
+            w := self._pat.length_in(_str_view(self._str, usize(0), self._end), cut);
+            cond(
+              ((w == usize(0)) && (cut == usize(0))) => {
+                zero_break = true;
+                break;
+              },
+              ((w == usize(0)) && (cut >= self._end)) => {
+                lim = _prev_rune_start(self._str, self._end);
+              },
+              true => {
+                end := self._end;
+                self._end = cut;
+                return(.Some(_str_view(self._str, cut + w, end)));
+              }
+            );
+          },
+          .None => {
+            break;
+          }
+        );
+      });
+      self._done = true;
+      cond(
+        (zero_break && (self._end == usize(0))) => .None,
+        true => .Some(_str_view(self._str, usize(0), self._end))
+      )
+    })
+  )
+);
+/// The pieces of a borrowed `str` between runs of ASCII whitespace — Rust's
+/// `SplitWhitespace<'a>`, produced by `split_whitespace`. Each piece is a
+/// view of the string; no piece is empty.
+StringSplitWhitespace :: (fn(comptime(p) : Origin) -> comptime(Type))(
+  struct(
+    _str : &(str, p),
+    _pos : usize
+  )
+);
+impl(
+  generic(p : Origin),
+  StringSplitWhitespace(p),
+  Iterator(
+    Item : &(str, p),
+    next : (fn(self : &mut Self) -> Option(&(str, p)))({
+      start := self._str._skip_whitespace(self._pos);
+      n := self._str.len();
+      if(start >= n, {
+        self._pos = n;
+        return(.None);
+      });
+      bs := self._str.as_bytes();
+      (mut(end) : usize) = start;
+      while((end < n) && !str._is_whitespace_byte(bs(end)), end = (end + usize(1)), ());
+      self._pos = end;
+      .Some(_str_view(self._str, start, end))
+    })
+  )
+);
 impl(
   str,
   /// The runes, decoded — Rust's `chars()`. The iterator borrows the string.
@@ -1902,14 +2066,14 @@ impl(
     StringCharIndices(self)(_str : self, _byte_index : usize(0), _end : self.len())
   ),
   /// The lines — Rust's `lines()`: split on `\n`, each without its newline
-  /// and without one trailing `\r`. The iterator borrows the string.
+  /// and without one trailing `\r`. Each line is a view of the string.
   ///
   /// ## Example
   /// ```yo
   /// s := `hello\nworld`;
   /// mut(iter) := s.lines();
-  /// assert(iter.next() == .Some(`hello`), "first line");
-  /// assert(iter.next() == .Some(`world`), "second line");
+  /// assert(iter.next() == .Some("hello"), "first line");
+  /// assert(iter.next() == .Some("world"), "second line");
   /// assert(iter.next() == .None, "done");
   /// ```
   lines : (fn(self : &Self) -> StringLines(self))(
@@ -2730,6 +2894,10 @@ export(
   StringCharIndices,
   StringBytes,
   StringLines,
+  StringSplit,
+  StringSplitN,
+  StringRSplit,
+  StringSplitWhitespace,
   Pattern,
   FromStr,
   ParseIntError,
