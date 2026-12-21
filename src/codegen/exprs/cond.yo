@@ -24,7 +24,7 @@ import("std/fmt");
 { _call_generate_expr, chain_leaf_pointer_code } :: import("./dispatch.yo");
 { generate_deferred_drop_expressions, has_pending_emittable_drop } :: import("./drop-dup.yo");
 { _flush_stmt_lent_temp_drops } :: import("./begin.yo");
-{ declare_c_var_name, get_type_string, fresh_local_name, note_line_position, push_declared_scope, scope_stack_contains } :: import("../utils/index.yo");
+{ concat_pending_drops, declare_c_var_name, get_type_string, fresh_local_name, note_line_position, push_declared_scope, scope_stack_contains } :: import("../utils/index.yo");
 { replace } :: import("std/mem");
 /// True for an ASCII word byte ([A-Za-z0-9_]).
 _is_word_byte :: (fn(b : u8) -> bool)(
@@ -153,47 +153,6 @@ _maybe_address_of :: (fn(value_expr : &AstExpr, code : String, cond_outer_is_ptr
 _is_cf_code :: (fn(value_expr : &AstExpr, code : &String, context : &FunctionGenerationContext) -> bool)(
   (code.* == "continue") || (code.* == "break") || code.starts_with("goto") || ast_expr_is_fn_call_of(value_expr, BK_RETURN, Option(usize).None) || _contains_word_return(code)
 );
-/// Concatenate `current` then `prev` (both optional) into a fresh drop list.
-_concat_drops :: (fn(current : &Option(ArrayList(AstExpr)), prev : &Option(ArrayList(AstExpr))) -> ArrayList(AstExpr))({
-  mut(out) := ArrayList(AstExpr).new();
-  match(
-    current,
-    .Some(cd) => {
-      n := cd.len();
-      (mut(i) : usize) = usize(0);
-      while(i < n, {
-        match(
-          cd.get(i).cloned(),
-          .Some(e) => {
-            out.push(e);
-          },
-          .None => ()
-        );
-        i = (i + usize(1));
-      });
-    },
-    .None => ()
-  );
-  match(
-    prev,
-    .Some(pp) => {
-      n := pp.len();
-      (mut(i) : usize) = usize(0);
-      while(i < n, {
-        match(
-          pp.get(i).cloned(),
-          .Some(e) => {
-            out.push(e);
-          },
-          .None => ()
-        );
-        i = (i + usize(1));
-      });
-    },
-    .None => ()
-  );
-  out
-});
 /// Emit the rendered code of a cond arm whose value is not assigned to a
 /// result temp (a unit arm, or a cond without one) as a statement. Some
 /// generators RETURN their statement instead of emitting it —
@@ -232,7 +191,7 @@ _emit_value_arm :: (fn(value : &AstExpr, value_indent : &String, temp_var_opt : 
   vei_pending := context.base.get_expr_info(value);
   cur_drops := match(&vei_pending, .Some(vei) => vei.deferred_drop_expressions(), .None => Option(ArrayList(AstExpr)).None);
   prev_pending := replace(&mut context.pending_deferred_drops, Option(ArrayList(AstExpr)).None);
-  context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(_concat_drops(&cur_drops, &prev_pending));
+  context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(concat_pending_drops(&cur_drops, &prev_pending));
   note_line_position(&mut context.base.emitter, value);
   _emit_value_arm_body(value, value_indent.clone(), temp_var_opt, is_unit, cond_outer_is_ptr, context);
   // A call nested under an operator in the arm value (`c => (f(tmp) > 0)`)
@@ -287,7 +246,7 @@ _emit_begin_arm :: (fn(value : &AstExpr, value_indent : &String, temp_var_opt : 
   vei_opt := context.base.get_expr_info(value);
   cur_drops := match(&vei_opt, .Some(vei) => vei.deferred_drop_expressions(), .None => Option(ArrayList(AstExpr)).None);
   prev_pending := replace(&mut context.pending_deferred_drops, Option(ArrayList(AstExpr)).None);
-  context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(_concat_drops(&cur_drops, &prev_pending));
+  context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(concat_pending_drops(&cur_drops, &prev_pending));
   n := begin_args.len();
   if(n > usize(0), {
     // All statements except the last.
@@ -379,7 +338,7 @@ _emit_begin_arm :: (fn(value : &AstExpr, value_indent : &String, temp_var_opt : 
 _emit_cond_if_head :: (fn(condition : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> unit)({
   cnd_drops := match(context.base.get_expr_info(condition), .Some(cnd_ei) => cnd_ei.deferred_drop_expressions(), .None => Option(ArrayList(AstExpr)).None);
   cnd_prev := replace(&mut context.pending_deferred_drops, Option(ArrayList(AstExpr)).None);
-  context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(_concat_drops(&cnd_drops, &cnd_prev));
+  context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(concat_pending_drops(&cnd_drops, &cnd_prev));
   cc := _call_generate_expr(condition, indent.clone(), context);
   context.pending_deferred_drops = cnd_prev;
   if(has_pending_emittable_drop(condition, context), {

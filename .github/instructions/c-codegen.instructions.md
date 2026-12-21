@@ -317,6 +317,8 @@ Arguments and operands are ordered only by the statements they emit: an argument
 - `_generate_match_expression_body` flushes the scrutinee's drops once the arms read only the subject's materialized temp; a `mut` match, a pointer subject or a subject with no temp flushes after the construct.
 - A new construct that evaluates a sub-expression through `evaluate_begin_expression` must flush that node itself.
 
+**The pending list holds each drop once.** A scope opens its node's list on top of the pending list with `concat_pending_drops` (`src/codegen/utils/index.yo`), which skips a drop already there. Two emitters can open one node's list: a `cond`/`while` condition or a `match` guard pushes the condition's drops, and when the condition is a block `generate_begin` pushes the same list. A run-time `ensures`/`requires` is spliced as `cond({ P } => (), true => panic)`, so it has this shape. A consumer that emits every matching pending entry in one pass (a short circuit's in-branch flush, an early exit's) emitted a duplicate entry twice (issues/fixed/2026-12-21-a-run-time-ensures-drops-the-temporaries-of-a-short-circuit-right-operand-twice.md). A new emitter that pushes a list goes through `concat_pending_drops`, and a new consumer also checks `emitted_deferred_drop_ids`.
+
 An exit (`break`/`continue`) between a flush and the end of the enclosing scope consults `emitted_deferred_drop_ids` before re-emitting a pending drop (`_emit_loop_body_drops_before_exit`). Consult only: an exit path never records into the set, or the normal path's scope-end flush would skip its own release.
 
 ### A zero-sized field's argument is still generated

@@ -102,6 +102,21 @@ Hardening (branch `ci/release-tail-hardening`): bump moved to its own
 lever added, v0.2.14→v0.2.15 pins bumped manually via PR. Remaining USER
 ACTION: add the Workflows permission to `RELEASE_PAT`.
 
+## Seed-gated follow-up (2026-12-21): contract clauses go back to `&&`/`||` once the seed drops their temporaries once
+
+**Generation A (landed, branch `v0291/fix-sc-drop`):** the code generator no longer drops a short-circuit
+right operand's temporaries twice inside a block condition. A run-time `ensures`/`requires` is such a
+condition (issues/fixed/2026-12-21-a-run-time-ensures-drops-the-temporaries-of-a-short-circuit-right-operand-twice.md).
+The compiler's own contracts still run in a stage 1 that the seed emits, so a clause in `src/` or `std/` whose
+`&&`/`||` right operand makes an owning temporary keeps its `cond` form until the seed carries the fix. Today
+that is K1's `local_shared_borrow_of_holder` (`src/evaluator/utils.yo`) and the five clauses the H3 census
+rewrote (the issue's "Census" section): `type_has_unresolved_impl` (`src/types/utils.yo`),
+`_wall_reference_arg_roots` (`src/evaluator/calls/function.yo`), `while_code_args` (`src/expr.yo`),
+`_chunk_lto_arg` and `_lc_clause_open` (`src/cli.yo`).
+
+**Once `SEED_VERSION` carries the fix (v0.2.91 or later, if this lands in v0.2.91):** state each of those
+clauses with `&&`/`||` again and drop the comment that cites the issue.
+
 ## Seed-gated follow-up (2026-12-19): `to_owned` on `[T]` and the `slice`/`slice_copy*` deletion (STD_RUST_ALIGNMENT §3.5)
 
 The v0291/slices branch landed the parts of §3.5 the v0.2.90 seed loads: `[T]`'s borrowing `Chunks(T, p)` /
