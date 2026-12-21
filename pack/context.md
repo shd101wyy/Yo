@@ -500,7 +500,7 @@ export(main);
   capture lives across it (E0942): consume with `for(xs, ..)`. A
   recursive `gen` boxes its call (E0944), borrowing or not; no `io.await`.
 - `R = &T` is lent for one resume: `w = yield(v)`. `accepts`/`yields`/
-  `completes` in `ensures` run as asserts, proved (CV-1b).
+  `completes` in `ensures` run as asserts.
 
 ## Unsafe code and FFI
 
@@ -557,7 +557,7 @@ gets a help line with the Yo spelling.
 ## Where to look next
 
 - `yo context --docs` lists manuals, `--doc INDEX` maps topics,
-  `--doc STRINGS` prints one. Contracts (`requires`, `ensures`) are proved by
-  `yo check` and `yo build` (`--doc FORMAL_VERIFICATION`).
+  `--doc STRINGS` prints one. A contract is a run-time check; nothing proves
+  it, and a clause that cannot run is `unchecked` (`--doc FORMAL_VERIFICATION`).
 - A spec-only function is `logic((fn(...) -> T)(body))`; a proved claim is
   `lemma(...)` (a `unit` fn with an `ensures`), cited as `ghost(name(args));`.
