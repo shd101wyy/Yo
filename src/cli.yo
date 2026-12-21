@@ -145,7 +145,6 @@ pragma(Pragma.AllowUnsafe);
 } :: import("./verifier/driver.yo");
 { set_verify_prove_test_files, set_verify_package, set_verify_target_paths, take_verify_tasks, take_spec_only_fns, pending_spec_only_fns, clear_proved_guard_sites, elided_guard_count, verify_task_def_eval_failure } :: import("./evaluator/builtins/contracts.yo");
 {
-  ensure_z3,
   Z3_VERSION,
   probe_solver,
   set_require_solver,
@@ -2788,8 +2787,9 @@ run_check :: (
 /// Run the `verify` subcommand — the compile-time verifier driver
 /// (V2+V3 of plans/backlog/FORMAL_VERIFICATION.md).
 ///
-/// Resolve the pinned Z3 (YO_Z3_PATH → `<yo cache>/solvers/…`, fetched
-/// from this release's assets on miss), run the harness SELF-TEST obligations through
+/// Resolve the pinned Z3 (`--solver-path` → YO_Z3_PATH → `<yo cache>/solvers/…`;
+/// nothing is fetched, so a machine with none fails here), run the harness
+/// SELF-TEST obligations through
 /// the full encode → spawn → parse → cache pipeline, then evaluate the
 /// target file set with the mode override armed — the evaluator records
 /// one VerifyTask per verifiable function — and discharge every task's
@@ -2941,15 +2941,14 @@ run_verify_cmd :: (
     },
     .None => ()
   );
-  // Sync resolution first (discovery / explicit path); only a discovery MISS
-  // runs the async one-time download install — the rest of the harness is
-  // synchronous by design (see src/verifier/z3.yo's header note).
+  // Sync resolution (an explicit path, then discovery). Nothing is fetched:
+  // `yo verify` needs a Z3 already on the machine (PROOF_KERNEL K-D2).
   binary := match(
     resolve_solver_sync(&cfg),
     .Resolved(path) => path,
     .InvalidPath(path) => return(.Err(dyn(Box.new(`verify: solver path '${path}' does not exist`)))),
-    .Unusable(path, detail) => return(.Err(dyn(Box.new(`verify: the Z3 solver at '${path}' cannot run (${detail}). Point YO_Z3_PATH at a working z3, or remove it and run 'yo verify' again to fetch Z3 ${Z3_VERSION}.`)))),
-    .Installable => try(io.await(ensure_z3(io)))
+    .Unusable(path, detail) => return(.Err(dyn(Box.new(`verify: the Z3 solver at '${path}' cannot run (${detail}). Point YO_Z3_PATH at a working z3 (the pin is Z3 ${Z3_VERSION}).`)))),
+    .Installable => return(.Err(dyn(Box.new(`verify: no Z3 solver found. yo verify needs one: point YO_Z3_PATH at a z3 binary (the pin is Z3 ${Z3_VERSION}).`))))
   );
   results := verifier_harness_self_test(&cfg, binary.clone());
   // Harness health: obligation 1 must PROVE, obligation 2 must REFUTE with
@@ -12555,9 +12554,9 @@ passes). Every other finding keeps its runtime check and passes. In a package
 with a spec-baseline.tsv beside its yo.toml, a function with no written spec
 that the file does not name fails too. The summary counts every outcome.
 
-The solver is resolved from YO_Z3_PATH, then the pinned install in the
-solver cache (<yo cache>/solvers/), and is downloaded from this release's
-assets when neither exists.
+The solver is resolved from --solver-path, then YO_Z3_PATH, then the
+pinned install in the solver cache (<yo cache>/solvers/). Nothing is
+downloaded: without a Z3 the command fails. No other command runs a solver.
 
 Options:
   --solver-path <path>      Use this z3 binary (overrides discovery)
@@ -12591,8 +12590,8 @@ assumed() 的 lemma 通过）。其余发现保留运行时检查并通过。在
 spec-baseline.tsv 的包中，没有书面规约且未被该文件列出的函数也失败。摘要行
 统计每种结果的数量。
 
-求解器依次从 YO_Z3_PATH、求解器缓存（<yo 缓存>/solvers/）中的固定安装解析，
-都不存在时从本版本的发布资产下载。
+求解器依次从 --solver-path、YO_Z3_PATH、求解器缓存（<yo 缓存>/solvers/）中的
+固定安装解析。不会下载任何东西：没有 Z3 时该命令失败。其他命令都不运行求解器。
 
 选项：
   --solver-path <路径>     使用指定的 z3 二进制（覆盖自动发现）

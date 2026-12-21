@@ -35,11 +35,8 @@ _(env : warm_dbg_env) :: import("std/env");
 { exit } :: import("std/libc/stdlib");
 { Instant } :: import("std/time/instant");
 {
-  Z3_VERSION,
   probe_solver,
   solver_required,
-  z3_release_asset_url,
-  try_fetch_z3_release,
   _z3_read_file_sync,
   _z3_unlink_sync
 } :: import("./verifier/z3.yo");
@@ -177,9 +174,7 @@ ExecutionContext :: struct(
   /// NOT `exit(1)` — the watch loop's contract is that a failing round is
   /// reported and the loop continues (the round reads run_build's `.Err`),
   /// and a hard exit here killed the process on the first failed round.
-  watch_round : bool,
-  /// `--offline`: the build fetches nothing, the solver included.
-  offline : bool
+  watch_round : bool
 );
 /// `git describe --tags --always` in the project dir, or `.None` when that fails
 /// for any reason (not a repo, no git, non-zero exit, empty output) — the
@@ -1530,12 +1525,10 @@ _build_solver_identity :: (fn() -> String)(
   )
 );
 // ---------------------------------------------------------------------------
-// A missing solver: one line per build, and the fetch on first need
+// A missing solver: one line per build
 // ---------------------------------------------------------------------------
 /// Set once a compile of this build had proofs to run and no usable solver.
 (mut(g_build_solver_needed) : bool) = false;
-/// The first-need fetch runs at most once per process.
-(mut(g_build_solver_fetch_tried) : bool) = false;
 /// Read what a compile wrote to its `--solver-notice` file, delete the file,
 /// and print the line the first time any compile of the build reports one:
 /// one line for the whole build, not one per artifact.
@@ -1550,38 +1543,6 @@ _collect_solver_notice :: (fn(path : &String) -> unit)({
   });
   g_build_solver_needed = true;
 });
-/// `yo build` fetches the pinned solver on first need (§5 item 8): after a
-/// step in which a compile had proofs to run and found NO solver at all, it
-/// downloads this release's solver asset into the solver cache. That build
-/// keeps its runtime checks; the solver is part of every artifact's stamp, so
-/// the next build recompiles and proves them. A dangling `YO_Z3_PATH` or a
-/// solver that cannot run is not replaced, and `--offline` (`YO_OFFLINE=1`)
-/// fetches nothing.
-_fetch_solver_on_first_need :: (fn(offline : bool, io : Io) -> Impl(Future(Result(unit, AnyError))))(
-  io.async((e : Io) => {
-    if(!g_build_solver_needed || g_build_solver_fetch_tried, {
-      return(.Ok(()));
-    });
-    g_build_solver_fetch_tried = true;
-    is_missing := match(probe_solver(&Option(String).None), .Missing => true, _ => false);
-    if(!is_missing, {
-      return(.Ok(()));
-    });
-    if(offline, {
-      eprintln(`verify: offline, so Z3 ${Z3_VERSION} is not fetched`);
-      return(.Ok(()));
-    });
-    version := String.from(CURRENT_YO_VERSION);
-    eprintln(`verify: fetching Z3 ${Z3_VERSION} from ${z3_release_asset_url(&version)}`);
-    fetched := e.await(try_fetch_z3_release(&version, e));
-    match(
-      fetched,
-      .Ok(path) => eprintln(`verify: installed ${path}; the next build proves these modules`),
-      .Err(why) => eprintln(`verify: could not fetch Z3 ${Z3_VERSION}: ${why}`)
-    );
-    .Ok(())
-  })
-);
 /// The artifact's input stamp, or "" when stamping failed or the cache is off.
 ///
 /// Two modes, and the difference is the whole point of
@@ -3201,7 +3162,6 @@ execute_step :: (
       return(.Ok(()));
     });
     results := try(e.await(execute_dag(&dag, Rc.clone(ctx), e)));
-    try(e.await(_fetch_solver_on_first_need(ctx.*.offline, e)));
     if(ctx.*.summary, print_build_summary(&results, &dag, &owned_step_name));
     // A failed step must fail the build. execute_node folds per-step errors
     // into StepResult.success so the DAG finishes and the summary can show
@@ -3576,8 +3536,7 @@ run_build :: (
         run_args : owned_options.run_args.clone(),
         jobs : owned_options.jobs,
         in_process_compile_fn : g_in_process_compile_fn,
-        watch_round : owned_options.watch_in_process,
-        offline : owned_options.offline
+        watch_round : owned_options.watch_in_process
       )
     );
     requested := if(owned_options.steps.len() == usize(0), {

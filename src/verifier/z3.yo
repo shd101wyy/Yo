@@ -1,5 +1,8 @@
-//! verifier/z3 — the Z3 solver harness (V2): pin, discovery, acquisition,
-//! and the request/response protocol.
+//! verifier/z3 — the Z3 solver harness (V2): pin, discovery and the
+//! request/response protocol. Only `yo verify` calls it: no build fetches or
+//! calls a solver (plans/backlog/PROOF_KERNEL.md K-D2), and nothing fetches
+//! one — `yo verify` finds a Z3 at `--solver-path`, `YO_Z3_PATH` or the
+//! solver cache, or fails.
 //!
 //! One solver, pinned and versioned (decision D2). Same source + same
 //! compiler + same pin ⇒ byte-identical verdicts:
@@ -15,9 +18,8 @@
 //! async CLI tasks, where async `std/fs` compiles to a blocking poll loop
 //! that drives the event loop from inside a task (C37/C42 — the runtime
 //! guard aborts under YO_ASYNC_STRICT=1). Script I/O and the solver spawn
-//! use libc directly (`system(3)` + open/read/fopen); the ONLY async path
-//! is the one-time download (`fetch_z3_release` — std/http has no sync
-//! form), which mirrors `src/version-cache.yo`'s release-fetch shape.
+//! use libc directly (`system(3)` + open/read/fopen); the harness has no
+//! async path.
 //!
 //! The query protocol (plan §"The query protocol"): each obligation runs as
 //! a complete SMT-LIB script passed as a FILE argument (`z3 -smt2 <file>`)
@@ -34,13 +36,8 @@ pragma(Pragma.AllowUnsafe);
 { eprintln } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 { env, temp_dir } :: import("std/env");
-{ AnyError } :: import("std/error");
-{ FetchOptions, fetch_with } :: import("std/http/client");
-{ Command } :: import("std/process/command");
 { host_target, is_target_windows, is_target_linux, is_target_macos, arch_triple_str } :: import("../target.yo");
 { get_global_cache_dir } :: import("../cache.yo");
-{ CURRENT_YO_VERSION, yo_releases_download_url } :: import("../version.yo");
-{ tls_available } :: import("std/crypto/tls");
 { Instant } :: import("std/time/instant");
 stat :: import("std/libc/sys/stat");
 fcntl :: import("std/libc/fcntl");
@@ -53,15 +50,14 @@ stdlib :: import("std/libc/stdlib");
 // Pin manifest
 // ============================================================================
 /// The one pinned Z3 version (bumped 4.13.3 → 5.1.0, 2026-09-08). Bumps are
-/// deliberate release-note events, never a side effect. The release builds
-/// this version from source for every target it publishes
-/// (`scripts/build-static-z3.sh`, `.github/workflows/solver.yml`).
+/// deliberate release-note events, never a side effect. CI's `tests/spec`
+/// job installs upstream's release of this version (`.github/workflows/test.yml`'s
+/// `Z3_VERSION`, which must match).
 Z3_VERSION :: "5.1.0";
-/// The canonical target triple of this host's solver build: the triple the
-/// release names the asset by and the solver directory carries. Linux is
-/// always the static musl build, which runs on glibc and musl systems alike
-/// (plans/backlog/DEFAULT_ON_VERIFICATION.md §2.3). `""` for a host the
-/// release publishes no solver for.
+/// The canonical target triple the solver cache's directory carries
+/// (`z3-<pin>-<triple>`). Linux is the musl triple, as the static build
+/// earlier releases published was named (plans/backlog/DEFAULT_ON_VERIFICATION.md
+/// §2.3). `""` for a host with no such directory name.
 z3_host_triple :: (fn() -> String)({
   t := host_target();
   arch := String.from(arch_triple_str(t.arch));
@@ -75,8 +71,8 @@ z3_host_triple :: (fn() -> String)({
     true => String.from("")
   )
 });
-/// Where fetched solvers live: `<yo cache>/solvers` (`src/cache.yo`'s root,
-/// the same one the installers compute).
+/// Where a cached solver lives: `<yo cache>/solvers` (`src/cache.yo`'s root).
+/// No command writes it; an earlier release's installer or a user may have.
 z3_solvers_root :: (fn() -> String)(`${get_global_cache_dir()}/solvers`);
 /// The solver binary's path inside the solver cache:
 /// `<solvers>/z3-<pin>-<triple>/bin/z3[.exe]`.
@@ -87,14 +83,6 @@ z3_binary_path :: (fn() -> String)({
   );
   `${z3_solvers_root()}/z3-${Z3_VERSION}-${z3_host_triple()}/bin/${exe}`
 });
-/// The release asset that carries Yo `yo_version`'s solver for this host:
-/// `yo-v<version>-<triple>-z3.tar.gz`, whose one top-level directory is
-/// `z3-<pin>-<triple>/` (`bin/z3`, `LICENSE.txt`). Named by the Yo version so
-/// an installer needs no copy of the pin.
-z3_release_asset_name :: (fn(yo_version : &String) -> String)(`yo-v${yo_version}-${z3_host_triple()}-z3.tar.gz`);
-z3_release_asset_url :: (fn(yo_version : &String) -> String)(
-  `${yo_releases_download_url()}/v${yo_version}/${z3_release_asset_name(yo_version)}`
-);
 // ============================================================================
 // Sync file shims (the module-manager.yo comptime-file-IO idiom)
 // ============================================================================
@@ -229,7 +217,7 @@ _z3_temp_path :: (fn(ext : &String) -> String)({
   p
 });
 // ============================================================================
-// Discovery & acquisition
+// Discovery
 // ============================================================================
 /// Discovery order (plan §"Acquisition"): `YO_Z3_PATH` env override → the
 /// pinned install in the cache. `.None` when neither exists.
@@ -364,119 +352,6 @@ report_solver_unavailable :: (fn(line : &String) -> unit)({
     }
   );
 });
-/// Download Yo release `yo_version`'s solver asset and unpack it into the
-/// solver cache. `.Ok(binary)` once the pinned binary is in place (`.Ok(the
-/// solvers root)` for another release's asset, whose pin this compiler does
-/// not know); `.Err(why)`
-/// for every expected failure (no asset for this host, no TLS, an HTTP error,
-/// an extraction failure). A transport failure inside `fetch_with` throws
-/// through `e.exn`, as every std/http call does; `try_fetch_z3_release` turns
-/// that into an `.Err` too. The one async path of the harness (std/http has no
-/// sync form): straight-line awaits on String values, the shape of
-/// `src/version-cache.yo`'s release fetch.
-fetch_z3_release :: (
-  fn(yo_version : &String, io : Io) -> Impl(Future(Result(Result(String, String), AnyError)))
-)({
-  owned_version := yo_version.clone();
-  io.async((e : Io) => {
-    triple := z3_host_triple();
-    if(triple.len() == usize(0), {
-      return(.Ok(Result(String, String).Err(`no Yo release publishes a Z3 build for this host (${host_target().triple})`)));
-    });
-    if(!tls_available(), {
-      return(.Ok(Result(String, String).Err(String.from("TLS is unavailable in this build, and the download needs HTTPS"))));
-    });
-    root := z3_solvers_root();
-    _z3_ensure_dir_sync(&root);
-    archive := _z3_temp_path(String.from("tar.gz"));
-    url := z3_release_asset_url(&owned_version);
-    opts := FetchOptions.new();
-    opts = opts.with_header("User-Agent", "yo-verifier");
-    opts = opts.with_max_redirects(usize(5));
-    opts = opts.with_max_response_bytes(usize(268435456));
-    resp := try(e.await(fetch_with(url.as_str(), &opts, e)));
-    if(resp.status.is_error(), {
-      return(.Ok(Result(String, String).Err(`HTTP ${resp.status.to_string()} fetching ${url}`)));
-    });
-    if(!_z3_write_file_sync(archive.clone(), &resp.body), {
-      return(.Ok(Result(String, String).Err(`could not write ${archive}`)));
-    });
-    // The archive's one top-level directory is `z3-<pin>-<triple>/`, so it
-    // unpacks straight into the solvers root.
-    mut(tc) := Command.new("tar");
-    tc = tc.arg("-xzf");
-    tc = tc.arg(archive.as_str());
-    tc = tc.arg("-C");
-    tc = tc.arg(root.as_str());
-    tout := try(e.await(tc.output(e)));
-    _z3_unlink_sync(archive.clone());
-    if(!tout.status.success(), {
-      return(.Ok(Result(String, String).Err(`'tar' could not unpack ${url}`)));
-    });
-    forget_solver_probe();
-    // Another release's asset may carry another pin (`yo version install`):
-    // it unpacked under its own `z3-<pin>-<triple>/`, which is where that
-    // release's compiler looks.
-    if(owned_version != CURRENT_YO_VERSION, {
-      return(.Ok(Result(String, String).Ok(root)));
-    });
-    bin := z3_binary_path();
-    if(!_z3_exists_sync(bin.clone()), {
-      return(.Ok(Result(String, String).Err(`${url} does not hold ${bin}`)));
-    });
-    .Ok(Result(String, String).Ok(bin))
-  })
-});
-/// `fetch_z3_release` as a task with its own swallow handler, so a transport
-/// failure reads as `.Err` instead of failing the caller (`yo build`'s
-/// first-need fetch and `yo version install` must not fail over the solver).
-_z3_fetch_task :: (
-  fn(version : String, io : Io) -> Impl(Future(Result(String, String)))
-)(
-  io.async((e : Io) => {
-    match(e.await(fetch_z3_release(&version, e)), .Ok(v) => v, .Err(_e) => return(Result(String, String).Err(String.new())))
-  })
-);
-try_fetch_z3_release :: (
-  fn(yo_version : &String, io : Io) -> Impl(Future(Result(String, String)))
-)({
-  owned_version := yo_version.clone();
-  io.async((e : Io) => {
-    url := z3_release_asset_url(&owned_version);
-    // Spawned and JOINED: `join` reads the task's abort as `.None`.
-    t := e.spawn(_z3_fetch_task(owned_version.clone(), e));
-    out_opt := e.await(t.join(e));
-    match(
-      out_opt,
-      .Some(r) => r,
-      .None => Result(String, String).Err(`could not download ${url}`)
-    )
-  })
-});
-/// Resolve the solver for `yo verify`: discovery first, then this compiler's
-/// own release asset.
-ensure_z3 :: (
-  fn(io : Io) -> Impl(Future(Result(String, AnyError)))
-)(
-  io.async((e : Io) => {
-    found := discover_z3();
-    match(
-      found,
-      .Some(p) => {
-        return(.Ok(p));
-      },
-      .None => ()
-    );
-    version := String.from(CURRENT_YO_VERSION);
-    eprintln(`verify: fetching Z3 ${Z3_VERSION} from ${z3_release_asset_url(&version)}`);
-    fetched := try(e.await(fetch_z3_release(&version, e)));
-    match(
-      fetched,
-      .Ok(p) => .Ok(p),
-      .Err(why) => return(.Err(dyn(Box.new(`verify: could not fetch Z3 ${Z3_VERSION}: ${why}. Set YO_Z3_PATH to an existing z3 binary.`))))
-    )
-  })
-);
 // ============================================================================
 // The query protocol
 // ============================================================================
@@ -1050,8 +925,6 @@ export(
   z3_host_triple,
   z3_solvers_root,
   z3_binary_path,
-  z3_release_asset_name,
-  z3_release_asset_url,
   discover_z3,
   SolverProbe,
   probe_solver_at,
@@ -1062,9 +935,6 @@ export(
   set_solver_notice_file,
   solver_unavailable_line,
   report_solver_unavailable,
-  fetch_z3_release,
-  try_fetch_z3_release,
-  ensure_z3,
   run_z3_script,
   run_z3_scripts,
   _z3_exists_sync,
