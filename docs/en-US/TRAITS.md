@@ -240,9 +240,9 @@ interface: `self : &mut Self` changes the handler's state and lends it
 exclusively for the call, `self : &Self` may be called by several holders. An
 operation answers by returning; one that can fail returns a `Result`.
 
-A member's `requires` and `ensures` are the interface's contract. A caller is
-proved from the contract, never from an implementation, and each `impl` is
-proved against it once ([FORMAL_VERIFICATION.md](./FORMAL_VERIFICATION.md#trait-contracts-variance--inheritance)).
+A member's `requires` and `ensures` are the interface's contract. A caller
+relies on the contract, never on an implementation, and each `impl` answers
+for it: its member asserts the clauses at run time ([FORMAL_VERIFICATION.md](./FORMAL_VERIFICATION.md#trait-contracts-variance--inheritance)).
 
 ```yo
 { assert } :: import("std/assert");
@@ -288,7 +288,7 @@ export(main);
   Each implementation of one is a single expression with a value on every path
   (E0637 otherwise).
 - A trait object (`&Dyn(Counter)`) and a bounded type variable are called the
-  same way: the member's contract, once, for every handler.
+  same way: the member's contract holds for every handler.
 
 ## Impl Types
 
