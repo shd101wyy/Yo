@@ -1,0 +1,31 @@
+// expect: accept
+// Positive twin of generic-value-slot-spelled-closure-capture-outside-union: the closure's
+// capture-list borrow `ry : &y` is stored through the captured `s : &mut st` into
+// `Stack(&(String, y))`, whose declared origin IS the captured borrow's outer place `y`, so
+// the store is inside the declared bound.
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+Stack :: (fn(comptime(T) : Type) -> comptime(Type))(struct(top : Option(T), n : usize));
+impl(
+  generic(T : Type),
+  Stack(T),
+  push : (fn(self : &mut Self, v : T) -> unit)({
+    self.top = .Some(v);
+    self.n = (self.n + usize(1));
+  })
+);
+_each :: (fn(f : &mut Impl(FnMut(v : &String) -> unit)) -> unit)({
+  k := String.from("0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz");
+  f(&k);
+});
+main :: (fn() -> unit)({
+  mut(y) := String.from("y");
+  mut(st) := Stack(&(String, y))(top : .None, n : usize(0));
+  _each({ s : &mut st, ry : &y }(v : &String) => {
+    _ := v.len();
+    s.push(ry);
+  });
+  match(&st.top, .Some(r) => println(`OUT: ${r.*.as_str()}`), .None => println("none"));
+  ()
+});
+export(main);

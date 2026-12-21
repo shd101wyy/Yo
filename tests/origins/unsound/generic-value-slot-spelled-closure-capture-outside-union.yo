@@ -1,0 +1,35 @@
+// expect: E0909
+// A closure's capture-list borrow `ry : &y` stored into a generic container
+// `Stack(&(String, x))` whose declared origin is `x`: the captured borrow's
+// origin `y` is outside the container's declared origin, and a write to `y`
+// (`bump_y`) after the call would invalidate the stored reference. The wall
+// reads a capture binding's outer place (`y`), not the capture name. Expected
+// E0909.
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+Stack :: (fn(comptime(T) : Type) -> comptime(Type))(struct(top : Option(T), n : usize));
+impl(
+  generic(T : Type),
+  Stack(T),
+  push : (fn(self : &mut Self, v : T) -> unit)({
+    self.top = .Some(v);
+    self.n = (self.n + usize(1));
+  })
+);
+_each :: (fn(f : &mut Impl(FnMut(v : &String) -> unit)) -> unit)({
+  k := String.from("0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz");
+  f(&k);
+});
+main :: (fn() -> unit)({
+  x := String.from("x");
+  mut(y) := String.from("y");
+  mut(st) := Stack(&(String, x))(top : .None, n : usize(0));
+  _each({ s : &mut st, ry : &y }(v : &String) => {
+    _ := v.len();
+    s.push(ry);
+  });
+  y = String.from("z");
+  match(&st.top, .Some(r) => println(`OUT: ${r.*.as_str()}`), .None => println("none"));
+  ()
+});
+export(main);
