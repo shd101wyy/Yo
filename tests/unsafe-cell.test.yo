@@ -527,6 +527,9 @@ impl(
 );
 impl(_UcStore, Drop(drop : (fn(self : &mut Self) -> unit)(GlobalAllocator.free(.Some((*void)(unsafe(self._s.get().*.base)))))));
 _uc_put_via :: (fn(a : &_UcStore, s : &str) -> &mut(_UcH, a))(a.put(_UcH(r : s)));
+// A forwarder that stores its by-value holder parameter: the holder's origin is
+// the caller's, so the forwarder is accepted and its caller holds it.
+_uc_put_holder :: (fn(a : &_UcStore, h : _UcH) -> &mut(_UcH, a))(a.put(h));
 _uc_set_r :: (fn(generic(p : Origin), slot : &mut&(str, p), v : &(str, p)) -> unit)({
   slot.* = v;
 });
@@ -620,6 +623,16 @@ comptime_expect_error(
   "`h` borrows `s` with `&` and is still live"
 );
 comptime_expect_error(
+  uc_u_forwarder_holder_caller :: (fn() -> unit)({
+    store := _UcStore.new();
+    mut(s) := String.from("hello");
+    h := _uc_put_holder(&store, _UcH(r : s.as_str()));
+    s.push_str("0123456789");
+    assert(h.r.len() > usize(0), "reads `s`'s old buffer");
+  }),
+  "`h` borrows `s` with `&` and is still live"
+);
+comptime_expect_error(
   uc_u_mut_payload :: (fn() -> unit)({
     store := _UcStore.new();
     mut(x) := i64(1);
@@ -654,6 +667,8 @@ test("U: a stored argument is held while the result lives, and released at its l
   t := store.put_after(usize(8), _UcH(r : "static"));
   r := _uc_put_via(&store, t.r);
   assert(r.r == "static", "a forwarder over a `&` parameter");
+  q := _uc_put_holder(&store, _UcH(r : s.as_str()));
+  assert(q.r == "hello world", "a forwarder over a by-value holder parameter");
 });
 test("U: a result built in a loop holds a loop-local root that dies with it", {
   store := _UcStore.new();

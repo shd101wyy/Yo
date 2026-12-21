@@ -115,10 +115,10 @@ each in its own mode.
 ## Verification
 
 `tests/unsafe-cell.test.yo` ("What a cell-lent `&mut` result holds"): `uc_u_generic_by_value` (the
-reproducer), `uc_u_plain_by_value`, `uc_u_reference_arg`, `uc_u_reference_arg_temporary`,
+reproducer), `uc_u_plain_by_value`, `uc_u_reference_arg`, `uc_u_reference_arg_temporary`, `uc_u_forwarder_holder_caller`,
 `uc_u_after_another_arg`, `uc_u_unbound_result`, `uc_u_forwarder_own_local`, `uc_u_forwarder_caller`,
 `uc_u_mut_payload` and `uc_u_handle_payload` are accepted by develop `5332db3a3a` and rejected after; the two
 `U:` tests (the write after the result's last use, a second result beside a `&mut` payload, a forwarder over a
-`&` parameter, a loop-local root that dies with its result) pass before and after. The ASan pair
+`&` parameter or a by-value holder parameter, a loop-local root that dies with its result) pass before and after. The ASan pair
 `tests/origins/unsound/l-origin-cell-lend-stores-a-by-value-argument{,-pos}.yo`: the negative is a
 heap-use-after-free before and E0911 after; the control runs clean.
