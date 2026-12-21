@@ -62,3 +62,16 @@ spec errors, identical with that branch's own stage 1 and fixed there. std and `
 reference bindings in privileged code (`std/fs/walker.yo` `bs := &pattern.*`, `std/string/unicode.yo`
 `bytes := &input.*`, `src/evaluator/calls/helper.yo` `input := &tok.*.input.*`, the async codegen's
 `&b.*.*.analysis…`); each now registers its borrow and none conflicts.
+
+## Verification
+
+Rows: four G-B programs `tests/origins/unsound/allow-unsafe-*.yo` (`&a.*`, `&mut a.*`, `&a.*.s`, a `&mut`
+parameter) with a positive twin, and three `comptime_expect_error` rows and one test in
+`tests/privilege-pragma.test.yo`.
+
+- Before (`bin-f1`): every negative is accepted (the two drop rows print an empty line); the twin runs clean.
+- After (stage 1 `bin-h5d`, built from `b07c20875b` on develop `e8945b56ac`; the head on develop `33d37c0599`
+  has the same `src/` and `std/`): 4/4 negatives E0911, twin RUN-OK. `check ./src` and `check ./std
+  --require-solver` rc=0; 21 borrow and origin language files rc=0, with `tests/privilege-pragma.test.yo` 8
+  passed and `tests/unsafe-cell.test.yo` 29 passed (re-run after develop's #2594); `origins-unsound.sh` 4 shards,
+  833 passed, 0 failed; `origins-corpus.sh today` 152 passed, 0 failed; seven `tests/internal` files rc=0.
