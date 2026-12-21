@@ -12832,14 +12832,21 @@ _origin_field_into :: (fn(node : &AstExpr, fi : &ExprInfo, env : &Environment, c
   // through the instance, never resolved as written in this scope, where `p`
   // names nothing, or another binding
   // (issues/2026-12-21-a-reference-read-out-through-a-reference-handle-does-not-keep-its-origin-borrowed.md).
-  // An elided instance argument (a position-name, no binding) leaves the
-  // value's place unknown: the receiver's origin joins, as for a field that
-  // spells none.
+  // An elided instance argument (a position-name, no binding: a local
+  // whose type was written `S(_)`, a parameter of a specialized generic body,
+  // whose slot's origins are elided) names no place: the value holds what
+  // the receiver holds (`_origin_held_into`: a parameter's registered
+  // entries, never its own place).
   if(f_names.len() > usize(0), {
     names := match(_field_read_instance_names(node, ctx), .Some(ins) => ins, .None => f_names);
-    if(_origin_bound_names_into(&names, t_slot_is_mut_ref(&f_ty), env, out), {
-      return(());
+    if(!_origin_bound_names_into(&names, t_slot_is_mut_ref(&f_ty), env, out), {
+      match(
+        node,
+        Rc(.FnCall(_, _, Rc(fh_args), _, _)) => match(fh_args.get(usize(0)).cloned(), .Some(fh_recv) => _origin_held_into(&fh_recv, env, ctx, out, depth + u32(1)), .None => ()),
+        Rc(.Atom(_, _)) => ()
+      );
     });
+    return(());
   });
   match(
     node,
