@@ -791,6 +791,46 @@ test("extern-box-origin", {
   verdict("extern-box-origin", case2(entry(none()), ext), "E0909");
 });
 // ---------------------------------------------------------------------------
+// The unique `Box(T)` carries exactly `T`'s origins (O4 row 4, N2d's `Box` half, B1)
+// ---------------------------------------------------------------------------
+box_of :: (fn(e : Node) -> Node)(Rc.new(NodeE.Make(Kind.Boxed, e)));
+test("box-then-write", {
+  main := entry(al4(let_(X, lit()), let_(B, box_of(Rc.new(NodeE.Borrow(false, X)))), Rc.new(NodeE.Assign(X, lit())), use_(Rc.new(NodeE.Var(B)))));
+  verdict("box-then-write", case1(main), "E0911");
+});
+test("box-read-then-write", {
+  main := entry(al4(let_(X, lit()), let_(B, box_of(Rc.new(NodeE.Borrow(false, X)))), use_(Rc.new(NodeE.Var(B))), Rc.new(NodeE.Assign(X, lit()))));
+  verdict("box-read-then-write", case1(main), "ACCEPT");
+});
+test("box-ret-local", {
+  f := fun(u64(0), al1(prm(XS, shr(int(), ELIDED))), wrap(Kind.Boxed, shr(int(), o(XS))), al2(let_(Y, lit()), Rc.new(NodeE.Return(box_of(Rc.new(NodeE.Borrow(false, Y)))))));
+  verdict("box-ret-local", case2(entry(none()), f), "E0912");
+});
+test("box-ret-param", {
+  f := fun(u64(0), al1(prm(XS, shr(int(), ELIDED))), wrap(Kind.Boxed, shr(int(), o(XS))), al1(Rc.new(NodeE.Return(box_of(Rc.new(NodeE.Reborrow(XS)))))));
+  main := entry(al3(let_(X, lit()), let_(B, call(usize(1), al1(Rc.new(NodeE.Borrow(false, X))))), use_(Rc.new(NodeE.Var(B)))));
+  verdict("box-ret-param", case2(main, f), "ACCEPT");
+});
+/// `store(generic(T, r), dst : &mut Box(&(T, r)), v : &(T, r))`: a box
+/// payload is a field step, so `r` is fixed through the `&mut` pointee.
+test("box-store-widen-mut-pointee", {
+  store_box := fun(
+    P,
+    al2(prm(DST, exc(wrap(Kind.Boxed, shr(int(), P)), ELIDED)), prm(V, shr(int(), P))),
+    int(),
+    al1(Rc.new(NodeE.WriteThrough(DST, box_of(Rc.new(NodeE.Var(V))))))
+  );
+  main := entry(
+    al4(
+      let_(X, lit()),
+      let_d(SLOT, box_of(Rc.new(NodeE.Borrow(false, X))), wrap(Kind.Boxed, shr(int(), o(X)))),
+      Rc.new(NodeE.Block(al2(let_(Y, lit()), use_(call(usize(1), al2(Rc.new(NodeE.Borrow(true, SLOT)), Rc.new(NodeE.Borrow(false, Y)))))))),
+      use_(Rc.new(NodeE.Var(SLOT)))
+    )
+  );
+  verdict("box-store-widen-mut-pointee", case2(main, store_box), "ORIGIN_MISMATCH");
+});
+// ---------------------------------------------------------------------------
 // `Rc`: the handle-origin rule (O9) and the `Escapable` payload (O10)
 // ---------------------------------------------------------------------------
 test("rc-mut-through-deref", {

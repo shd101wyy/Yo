@@ -16,6 +16,14 @@ type arguments' origins (O6) through `type_arguments`, never through a
 pointee walk, so buffer containers over an origin-carrying element and every
 cell stay walled (E0909);
 `REFERENCES_AND_ORIGINS.raw-pointer-no-origin` in `plans/DECISIONS.tsv`.)
+(B1, N2d's `Box` half, landed with v0.2.91: the unique `Box(T)` carries
+exactly `T`'s origins, an inline position like a struct field (O4 row 4's
+`Box` clause; `b.*` is a field step, O3-3 invariance under `&mut Box`), so
+`Box(&(T, p))` is legal wherever `p` is in scope; `Rc`/`Arc` payloads,
+`Dyn(Trait)` = `Dyn(Trait, ∅)` at `dyn(Box.new(v))`, spawn, module-level
+bindings and `extern` stay no-origin positions (O10), and a `Box` over a
+cell or a container that holds a reference stays walled through what it
+holds; `REFERENCES_AND_ORIGINS.N2d-box` in `plans/DECISIONS.tsv`.)
 (This file was `NON_ESCAPABLE_TYPES.md` until
 2026-10-20; the old name described the second-class design, and
 "non-escapable" is now one bound, O10. `git log --follow` carries the

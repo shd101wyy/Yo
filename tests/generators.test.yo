@@ -742,18 +742,18 @@ _tree5 :: (fn() -> ArrayList(TreeNode))({
 });
 /// In-order by recursion: each level walks its children through a box, so
 /// a frame holds a pointer to the next level's frame, not the frame itself.
-/// The tree is shared by count: a box of a generator that borrows is E0909
-/// until cells carry origins
-/// (issues/2026-12-12-a-recursive-generator-that-borrows-cannot-be-boxed.md).
-in_order :: (fn(t : Rc(ArrayList(TreeNode)), at : i32) -> Impl(Iterator(Item := i32)))(
+/// The generator borrows the tree, and the box carries that borrow: a box
+/// carries exactly its payload's origins (REFERENCES_AND_ORIGINS O4 row 4;
+/// issues/fixed/2026-12-12-a-recursive-generator-that-borrows-cannot-be-boxed.md).
+in_order :: (fn(t : &ArrayList(TreeNode), at : i32) -> Impl(Iterator(Item := i32)))(
   gen({ t, at }() => {
     if(at < i32(0), {
       return();
     });
-    n := t.*(usize(at));
-    for(Box.new(in_order(Rc.clone(&t), n.left)), v => yield(v));
+    n := t(usize(at));
+    for(Box.new(in_order(t, n.left)), v => yield(v));
     yield(n.value);
-    for(Box.new(in_order(Rc.clone(&t), n.right)), v => yield(v));
+    for(Box.new(in_order(t, n.right)), v => yield(v));
   })
 );
 /// Two generator functions that walk each other, each through a box.
@@ -791,15 +791,15 @@ subtree_size :: (fn(t : &ArrayList(TreeNode), at : i32) -> Impl(Iterator(Item :=
   })
 );
 test("a recursive generator walks its recursive call through a box", {
-  t := Rc.new(_tree5());
-  got := _collect_i32(in_order(Rc.clone(&t), i32(0)));
+  t := _tree5();
+  got := _collect_i32(in_order(&t, i32(0)));
   assert(got.len() == usize(5), "five nodes");
   mut(k) := usize(0);
   while(k < got.len(), k = (k + usize(1)), {
     assert(got(k) == i32(k + usize(1)), "in order");
   });
   // Stopped early, the boxes it holds are dropped with it (ASan checks).
-  mut(it) := in_order(t, i32(0));
+  mut(it) := in_order(&t, i32(0));
   assert(match(it.next(), .Some(v) => (v == i32(1)), .None => false), "the leftmost first");
 });
 test("two generators walk each other through boxes", {
