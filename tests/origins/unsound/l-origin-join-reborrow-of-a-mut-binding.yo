@@ -1,0 +1,18 @@
+// expect: E0911
+// `last = .Some(a.as_str())` joins what `a := &mut x` borrows (`x`), not `a`; a write through
+// `a` while `last` is live reallocates `x`'s buffer, a heap-use-after-free (rule P).
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+main :: (fn() -> unit)({
+  mut(x) := String.from("hello");
+  a := &mut x;
+  mut(last) := Option(&str).None;
+  last = .Some(a.as_str());
+  mut(i) := i32(0);
+  while(i < i32(40), {
+    a.push_str("0123456789abcdef");
+    i = (i + i32(1));
+  });
+  match(last, .Some(r) => println(`OUT: ${r}`), .None => ());
+});
+export(main);
