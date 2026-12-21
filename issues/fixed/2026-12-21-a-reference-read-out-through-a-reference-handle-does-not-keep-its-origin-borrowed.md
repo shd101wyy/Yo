@@ -69,3 +69,12 @@ The hypothesis above, grounding the read at the handle's roots, is what the elid
 - `tests/origins/unsound/`: `h1-field-read-elided-holder`, `h1-field-read-spelled-origin`, `h1-field-read-through-handle`, `h1-field-read-through-deref`, `h1-deref-read-of-reference`, `h1-arena-reset-live-read-out` (the `Arena` form, from `issues/repros/`) (E0911, each a heap-use-after-free under ASan before the fix) and their `-pos` controls; `k1-cycle-reset-live` (the cell form, back from `issues/repros/`); `h1-param-receiver-caller-names-pos` (`Path.new`, the specialized-body shape).
 - `tests/borrow-spelling.test.yo`: three `comptime_expect_error` rows (elided, spelled, through a handle) and a positive test.
 - `tests/arena-origin.test.yo`: `_bump_reset_while_read_out_live`, the `Arena` form as a `comptime_expect_error` row.
+
+## Verification
+
+Stage 1 of `6599710dfd` (v0.2.90 seed, nix, `--cc clang`; develop `a3cf004aca` merged):
+- `check ./src` and `check ./std` (`--require-solver`) rc 0, and rc 0 with the seed.
+- The `h1-*`, `k1-*` and `l-origin-*` rows match 38/38, and their 16 `-pos` controls run clean under ASan.
+- `origins-unsound.sh`: 830 passed, 0 failed over 4 shards. `origins-corpus.sh today`: 152/0. `target` N2: the same 21 container and closure failures as before. `generators-corpus.sh`: 410/0.
+- `check-origin-sinks.sh` and its `--totality` audit: 0 findings.
+- 20 language test files and 7 `tests/internal` files pass, as does `cli-diff-test.sh`.
