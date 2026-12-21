@@ -12,7 +12,7 @@ Cell1 :: (fn(comptime(T) : Type) -> comptime(Type))(struct(x : T));
 impl(generic(T : Type), Cell1(T), get : (fn(self : &Self) -> &T)(&self.x));
 main :: (fn() -> unit)({
   c := Cell1(&(str, static))(x : "hi");
-  o := Option(&(&(str, static))).Some(c.get());
+  o := Option(& &(str, static)).Some(c.get());
   _ := o;
 });
 export(main);
