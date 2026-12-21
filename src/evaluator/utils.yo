@@ -12832,9 +12832,9 @@ _origin_field_into :: (fn(node : &AstExpr, fi : &ExprInfo, env : &Environment, c
   // through the instance, never resolved as written in this scope, where `p`
   // names nothing, or another binding
   // (issues/2026-12-21-a-reference-read-out-through-a-reference-handle-does-not-keep-its-origin-borrowed.md).
-  // A name that resolves to no binding here (an elided argument's
-  // position-name, a name of another scope) leaves the value's place
-  // unknown: the receiver's origin joins, as for a field that spells none.
+  // An elided instance argument (a position-name, no binding) leaves the
+  // value's place unknown: the receiver's origin joins, as for a field that
+  // spells none.
   if(f_names.len() > usize(0), {
     names := match(_field_read_instance_names(node, ctx), .Some(ins) => ins, .None => f_names);
     if(_origin_bound_names_into(&names, t_slot_is_mut_ref(&f_ty), env, out), {
@@ -12874,16 +12874,37 @@ _field_read_instance_names :: (
     return(Option(ArrayList(String)).None);
   });
   r_ty := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ast_expr_strip_borrow_marker(&recv))), .Some(ri) => Rc.clone(ri.ty()), .None => return(Option(ArrayList(String)).None));
-  (inst : TypeValue) = _pos_unslot(&t_refine_inner(&r_ty));
-  while(match(&inst, Rc(.Reference(_, _, _)) => true, _ => false), {
-    inst = match(_pos_deref(&inst), .Some(pointee) => _pos_unslot(&t_refine_inner(&pointee)), .None => return(Option(ArrayList(String)).None));
-  });
-  instance_field_origin_names(&inst, &ast_expr_token(&label).*.value.*.clone(), false)
+  instance_field_origin_names(&_field_read_receiver_instance(&r_ty, u32(0)), &ast_expr_token(&label).*.value.*.clone(), false)
 });
-/// `_origin_names_into` that reports whether every name is bound here: a
-/// runtime binding's place joins `out`, an origin parameter (a compile-time
-/// binding: the caller's storage) contributes none, and a name bound to
-/// nothing in `env` makes the answer false.
+/// The struct instance a field read's receiver of type `ty` reads: through
+/// its references, by-value slots, refinements and a resolved type
+/// parameter (a `match` payload binding of `Option(S(x))` is `T := S(x)`).
+_field_read_receiver_instance :: (
+  fn(
+    ty : &TypeValue,
+    depth : u32,
+    // A struct receiver is its own instance.
+    ensures(match(ty, Rc(.Struct({ id : _ })) => match(&r, Rc(.Struct({ id : _ })) => true, _ => false), _ => true))
+  ) -> (r : TypeValue)
+)(
+  cond(
+    (depth > u32(16)) => Rc.clone(ty),
+    true => match(
+      ty,
+      Rc(.Reference(fr_p, _, _)) => recur(&fr_p.*, depth + u32(1)),
+      Rc(.ValueSlot(fr_in)) => recur(&fr_in.*, depth + u32(1)),
+      Rc(.RefineT(fr_in, _)) => recur(&fr_in.*, depth + u32(1)),
+      Rc(.SomeT({ resolution : fr_rc })) => match(fr_rc, .Some(fr_r) => recur(&fr_r.*, depth + u32(1)), .None => Rc.clone(ty)),
+      _ => Rc.clone(ty)
+    )
+  )
+);
+/// `_origin_names_into` that reports whether every name is known: a runtime
+/// binding's place joins `out`, and an origin parameter (bound at compile
+/// time, or an enclosing generic's, unbound here: the caller's storage)
+/// contributes none. An elided origin's position-name
+/// (`instance_field_origin_names` writes `#@<path>` for an instance
+/// argument written `_`) names no place, so it makes the answer false.
 _origin_bound_names_into :: (
   fn(
     names : &ArrayList(String),
@@ -12902,9 +12923,9 @@ _origin_bound_names_into :: (
       .Some(nv) => if(!nv.*.is_compile_time_only(), {
         _origin_push(OriginRootPlace(place : local_borrow_place_of_variable(&nv), is_mut : is_mut), out);
       }),
-      .None => {
+      .None => if(names(ni).starts_with("#@"), {
         all_bound = false;
-      }
+      })
     );
   });
   all_bound
