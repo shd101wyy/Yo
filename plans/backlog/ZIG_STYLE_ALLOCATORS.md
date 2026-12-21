@@ -689,9 +689,11 @@ half as large again, as A3's; a refused chunk panics with out of memory.
 rounds of one size settle on one chunk); there are no reset modes.
 `alloc_dropping` writes a three-word record (next, value, destructor) in the
 chunk before the value and links it into the state; `reset` and the drop run
-the destructors newest first, then free the chunks. The acceptance rows are in
-`tests/arena-origin.test.yo` (the seed checks `std/` and derives no
-`TrivialDrop`): E0911 at `reset`, at `drop(arena)`, at a move and at the
+the destructors newest first, then free the chunks. The acceptance rows, the
+typed cycle and the `alloc_dropping` rows are in `tests/arena-origin.test.yo`
+(the seed checks `std/`, derives no `TrivialDrop`, and rejects K1's inline
+`Cell(T)` at a concrete type with E0921, so no std file may name `Cell(i32)`
+until `SEED_VERSION` carries K1): E0911 at `reset`, at `drop(arena)`, at a move and at the
 arena's scope end with a holder live; at return the code is the return rule's
 E0912, not E0911 (the A4 row's wording), since a reference into a returning
 frame's local is what E0912 names; and the rules U, P and D rows of the

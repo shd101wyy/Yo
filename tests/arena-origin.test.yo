@@ -1,9 +1,10 @@
 // ZIG_STYLE_ALLOCATORS A4's acceptance rows for `std/heap/bump`'s origin
 // `Arena`: every reference from `alloc` borrows the arena, so the misuses
 // `ArenaAllocator` reports as panics at run time are compile errors here. The
-// run-time rows are `std/heap/bump.test.yo` and `bump-raw.test.yo`. (These
-// rows live under `tests/` because the v0.2.90 seed checks `std/` and derives
-// no `TrivialDrop`.)
+// run-time rows are `std/heap/bump.test.yo` and `bump-raw.test.yo`, but for
+// the typed cycle and the `alloc_dropping` rows below. (These rows live under
+// `tests/` because the v0.2.90 seed checks `std/`, derives no `TrivialDrop`
+// and rejects std's inline `Cell(T)` at a concrete type, E0921.)
 { assert } :: import("std/assert");
 { String } :: import("std/string");
 { Cell } :: import("std/sync/cell");
@@ -254,4 +255,42 @@ test("a cycle among arena values, linked through a cell, frees with the chunks",
     assert(fba.live_blocks() == usize(1), "one chunk holds both nodes");
   };
   assert(fba.live_blocks() == usize(0), "the drop returned the chunk: nothing counted, nothing walked");
+});
+// A value that owns something: its drop appends its id, as a decimal digit,
+// to a shared log.
+_Noisy :: struct(id : i32, log : Rc(Cell(i32)));
+impl(
+  _Noisy,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      self.log.*.set((self.log.*.get() * i32(10)) + self.id);
+    })
+  )
+);
+test("alloc_dropping runs the recorded destructors, newest first, at reset and at the drop", {
+  log := Rc.new(Cell.new(i32(0)));
+  {
+    mut(arena) := Arena.new(Allocator.global());
+    a := arena.alloc_dropping(_Noisy(id : i32(1), log : log.clone()));
+    b := arena.alloc_dropping(_Noisy(id : i32(2), log : log.clone()));
+    assert((a.id == i32(1)) && (b.id == i32(2)), "both values are live");
+    assert(Rc.strong_count(&log) == usize(3), "each value holds a count");
+    arena.reset();
+    assert(log.*.get() == i32(21), "reset ran both destructors, newest first");
+    assert(Rc.strong_count(&log) == usize(1), "the counts came back");
+    _c := arena.alloc_dropping(_Noisy(id : i32(3), log : log.clone()));
+    s := arena.alloc_dropping(String.from("arena"));
+    s.push_str("!");
+    assert(s.len() == usize(6), "a String grows in its own heap block");
+  };
+  assert(log.*.get() == i32(213), "the drop ran the last destructor");
+  assert(Rc.strong_count(&log) == usize(1), "nothing holds a count after the drop");
+});
+test("alloc and alloc_dropping mix in one arena", {
+  arena := Arena.new(Allocator.global());
+  counter := Rc.new(Cell.new(i32(0)));
+  n := arena.alloc(i32(5));
+  r := arena.alloc_dropping(counter.clone());
+  r.*.*.set(n.*);
+  assert(counter.*.get() == i32(5), "the Rc in the arena shares the cell");
 });
