@@ -774,7 +774,8 @@ allocation:
 | `bump` | `Arena.alloc` per token, each linking the one before by an arena reference (no list); `reset()` | 13.177 | 0.15 |
 
 Measured once with stage 1 `bin-r2` (built from branch `v0291/arena-std` at
-`ec0fdcdc10`, on develop with K1 and the L fix) on the branch at `fb0f626bbf`,
+`ec0fdcdc10`, on develop with K1 and the L fix) on the branch at `fb0f626bbf`
+(both replayed later onto develop's `_UcH` fix, `src/` and `std/` unchanged),
 x86_64 Linux, 32 cores shared with other jobs, among them this branch's
 cli-diff run (load average 6.8 to 7.3 during the run), the default C compiler
 inside `nix develop`. (The first run, with a stage 1 from develop `425e1e8ea3`
