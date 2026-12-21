@@ -34,4 +34,4 @@ The read rule for a projection's result (`_projection_result_as_reference`, `src
 
 The guard reads whether the node was retyped in this evaluation: `_projection_result_as_reference` takes the node's reference-read mark before it clears it, and skips only a node that is both marked and borrow-typed. `_evaluate_expression_raw_wrapper` clears the mark of the node it is about to evaluate, so a mark left by an earlier evaluation (another specialization of a generic body) is not read as this one's.
 
-Test: `tests/collections/getters-lend.test.yo`, "a projection call fills a reference payload at T := &(str, static)" (E0601 before, passes after); the read walks of `tests/string/collect-views.test.yo`.
+Test: `tests/collections/getters-lend.test.yo`, "a projection call fills a reference payload at T := &str" (E0601 before, passes after); the read walks of `tests/string/collect-views.test.yo`.

@@ -1449,10 +1449,12 @@ _projection_result_as_reference :: (fn(expr : &AstExpr, result : &AstExpr, ctx :
   at_binder := binder_read_take(expr);
   // Already the reference value: an inner evaluation of the same node (a
   // one-expression block shares its tail's id) made it one in this
-  // evaluation. The type alone cannot tell: at `T := &U` a projection's place
-  // is itself typed `&U` (`ArrayListIter.next`'s `.Some(self._list.index(at))`
-  // over an `ArrayList(&str)`), and that place still becomes the `&&U` value.
-  pr_already := is_reference_read(ast_expr_id(result));
+  // evaluation. For a projection call the type alone cannot tell: at
+  // `T := &U` its place is itself typed `&U` (`ArrayListIter.next`'s
+  // `.Some(self._list.index(at))` over an `ArrayList(&str)`), and that place
+  // still becomes the `&&U` value. A reference field's read is the field's
+  // reference already when its type is a borrow.
+  pr_marked := is_reference_read(ast_expr_id(result));
   note_reference_read(ast_expr_id(result), false);
   if(!reference_read_wanted(ast_expr_token(result), ast_expr_id(expr), at_binder, ctx) && !chain_ref_leaf_at(ast_expr_token(result), ast_expr_id(result)), {
     return(());
@@ -1466,7 +1468,7 @@ _projection_result_as_reference :: (fn(expr : &AstExpr, result : &AstExpr, ctx :
   );
   match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(result)),
-    .Some(pr_info) => if(!(pr_already && t_slot_is_borrow(&pr_info.ty())), {
+    .Some(pr_info) => if(!(t_slot_is_borrow(&pr_info.ty()) && (pr_marked || pr_ref_ty.is_some())), {
       (pr_new_ty : Option(TypeValue)) = match(
         pr_ref_ty,
         .Some(rf_ty) => Option(TypeValue).Some(Rc.clone(rf_ty)),
