@@ -6551,6 +6551,53 @@ _without_static :: (fn(names : &ArrayList(String), ensures(r.len() <= names.len(
   });
   out
 });
+/// The associated type `label` that a generic impl of the trait `trait_key`
+/// gives `receiver`, itself a pattern (`W(p)` inside an impl over `p`, which
+/// `try_match_generic_impl` does not match): the impl over the same type
+/// constructor, its binders read as `receiver`'s arguments by position.
+_abstract_associated_type :: (fn(receiver : &TypeValue, label : &String, trait_key : &String, ensures(r.is_none() || (generic_impl_entry_count() > usize(0)))) -> (r : Option(TypeValue)))({
+  ctor := struct_effective_ctor_fid(receiver);
+  args := match(receiver, Rc(.Struct({ type_arguments : ra })) => _shared_types_list(&ra.*), _ => ArrayList(TypeValue).new());
+  (bucket : ArrayList(GenericImplEntry)) = match(
+    _impl_bucket_index(trait_key),
+    .Some(bi) => g_impl_registry_entry_lists.with({ bi }(xs) => xs.get(bi).cloned()).unwrap_or(ArrayList(GenericImplEntry).new()),
+    .None => ArrayList(GenericImplEntry).new()
+  );
+  if(ctor.is_empty(), {
+    return(Option(TypeValue).None);
+  });
+  (i : usize) = usize(0);
+  while(i < bucket.len(), i = (i + usize(1)), {
+    pattern := Rc.clone(bucket(i).receiver_type_pattern);
+    params := match(&pattern, Rc(.Struct({ type_arguments : pa })) => _shared_types_list(&pa.*), _ => ArrayList(TypeValue).new());
+    (covers : bool) = ((struct_effective_ctor_fid(&pattern) == ctor) && (params.len() == args.len()));
+    mut(spec) := subst_new();
+    (k : usize) = usize(0);
+    while(covers && (k < params.len()), k = (k + usize(1)), {
+      match(
+        &params(k),
+        Rc(.SomeT({ name : pn, frame_level : pl })) => subst_add(&mut spec, &pn.*, pl.*, &args(k)),
+        _ => {
+          covers = (type_key(&params(k)) == type_key(&args(k)));
+        }
+      );
+    });
+    (f : usize) = usize(0);
+    while(covers && (f < bucket(i).field_names.len()), f = (f + usize(1)), {
+      if(bucket(i).field_names(f) == label.*, {
+        match(
+          bucket(i).field_values.get(f).cloned(),
+          .Some(Rc(.TypeVal(at))) => {
+            subst_set_self(&mut spec, &pattern, receiver);
+            return(Option(TypeValue).Some(substitute(&mut spec, &at)));
+          },
+          _ => ()
+        );
+      });
+    });
+  });
+  Option(TypeValue).None
+});
 /// The associated type `label` of a supertrait of `trait_ty` (a trait its
 /// `where(Self <: …)` names), as `receiver` implements THAT trait: the
 /// registry the label alone keys answers with the first impl that has one.
@@ -6565,16 +6612,32 @@ _supertrait_associated_type :: (fn(receiver : &TypeValue, trait_ty : &TypeValue,
     if(_trait_field_type_by_label(Option(TypeValue).Some(Rc.clone(sup)), label).is_some(), {
       // The impl that covers `receiver` first: its origin names come back as
       // `receiver`'s, where the registry keeps the ones that impl wrote.
-      found := _find_associated_type_in_impls(receiver, label, Option(String).Some(get_base_trait_key(&sup)), env);
+      key := get_base_trait_key(&sup);
+      found := _find_associated_type_in_impls(receiver, label, Option(String).Some(key.clone()), env);
       if(found.is_some(), {
         return(found);
+      });
+      renamed := _abstract_associated_type(receiver, label, &key);
+      if(renamed.is_some(), {
+        return(renamed);
       });
       sup_id := type_id_or_empty(&sup);
       entries := get_assoc_type_entries(receiver, label);
       (ei : usize) = usize(0);
       while(ei < entries.len(), ei = (ei + usize(1)), {
         if(entries(ei).source_trait_id == sup_id, {
-          match(&entries(ei).value, .Some(Rc(.TypeVal(et))) => return(Option(TypeValue).Some(Rc.clone(et))), _ => ());
+          match(
+            &entries(ei).value,
+            .Some(Rc(.TypeVal(et))) => {
+              // A name here would be the other impl's, not this one's.
+              names := ArrayList(String).new();
+              _o7b_all_names_into(et, &mut names, u32(0));
+              if(_without_static(&names).is_empty(), {
+                return(Option(TypeValue).Some(Rc.clone(et)));
+              });
+            },
+            _ => ()
+          );
         });
       });
     });
