@@ -5,10 +5,11 @@
 //! generator knew the variable of a pending drop by its name only, so the drop
 //! of the later local released the earlier binding:
 //!
-//! - a short circuit (`&&`, `||`) whose operand reads a reference binding
+//! - a short circuit (`&&`, `||`) whose operand reads a reference binding, or
+//!   runs a closure that borrows a local (then no name is reused at all)
 //!   (issues/fixed/2026-12-22-a-short-circuit-drops-a-binding-that-a-later-local-is-named-like.md);
 //! - an exit (`return`, `try`, `break`, `continue`) inside the initializer of
-//!   the later local, from an arm that binds the name
+//!   the later local, or a loop exit before it, from an arm that binds the name
 //!   (issues/fixed/2026-12-22-an-exit-inside-a-binding-s-initializer-drops-the-pattern-binding-of-the-same-name.md).
 //!
 //! Each value logs its birth (`+id`) and its drop (`-id`), so a double drop, a
@@ -90,6 +91,45 @@ test("a short circuit over a borrow in a block leaves the later local's drop alo
   assert(_sc_block(&l, u32(0)) == u32(21), "the later local");
   t := _text(&l);
   assert(t == "+20 +21 -21 -20 ", &t);
+});
+/// The operand's closure borrows the local; the local is used after it.
+_sc_capture :: (fn(l : &Rc(Log), cell : &RefCell(u32), a : bool) -> bool)({
+  cn := _mk(l, u32(20));
+  b := (
+    a && !cell.with({ &cn }(v) => (v.* == cn.*.id))
+  );
+  _note(l, `use${cn.id} `);
+  b
+});
+_sc_capture_last :: (fn(l : &Rc(Log), cell : &RefCell(u32), a : bool) -> bool)({
+  cn := _mk(l, u32(21));
+  a || cell.with({ &cn }(v) => (v.* == cn.*.id))
+});
+/// No short circuit: only the name is that of the captured locals above.
+_plain_cn :: (fn(l : &Rc(Log)) -> u32)({
+  cn := _mk(l, u32(22));
+  cn.id
+});
+_sc_capture_string :: (fn(cell : &RefCell(u32), a : bool) -> String)({
+  name := String.from("a name long enough to live on the heap");
+  _b := (
+    a && !cell.with({ &name }(v) => (usize(v.*) == name.*.len()))
+  );
+  `<${name}>`
+});
+test("a local an operand's closure borrows lives to its own scope's end", {
+  l := _log();
+  cell := RefCell(u32).new(u32(3));
+  assert(_sc_capture(&l, &cell, true), "the operand runs");
+  assert(!_sc_capture(&l, &cell, false), "the operand is skipped");
+  assert(!_sc_capture_last(&l, &cell, false), "last: the operand runs");
+  assert(_sc_capture_last(&l, &cell, true), "last: the operand is skipped");
+  assert(_plain_cn(&l) == u32(22), "another function");
+  t := _text(&l);
+  assert(t == "+20 use20 -20 +20 use20 -20 +21 -21 +21 -21 +22 -22 ", &t);
+  want := String.from("<a name long enough to live on the heap>");
+  assert(_sc_capture_string(&cell, true) == want, "a String, the operand runs");
+  assert(_sc_capture_string(&cell, false) == want, "a String, the operand is skipped");
 });
 // ── the run-time check of an `ensures` is such a short circuit ─────────────
 _ens :: (fn(l : &Rc(Log), a : u32, ensures(match(&r, .Ok(x) => ((x.*.id == u32(9)) || (a > u32(0))), .Err(_) => true))) -> (r : Result(T, u32)))({
