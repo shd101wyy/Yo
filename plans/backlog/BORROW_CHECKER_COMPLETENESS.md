@@ -512,7 +512,7 @@ Filed 2026-11-07 from VERDICTS-30/31; each names its repro under `issues/repros/
   without the marker. `_find_lent_place_access` and `_find_value_loan_access` count a `&mut` reference passed whole
   (`_is_bare_mut_lend`: a place at a `&mut` slot, or a `&mut` reference the call's value carries on) and a block's
   `y := &mut place` (`_mut_borrow_binding_place`). Before, `x.xs(usize(0)).n(inner(x))` passed `yo check` and read freed
-  memory. The two-phase shape `f(ctx, g(ctx))` is E0910 in both spellings; a census found ten in `src/` and none in
-  `std/`. Rows: `tests/origins/unsound/arg-excl-*` (18 E0910, one accept). Issue moved to `issues/fixed/`.
+  memory. The two-phase shape `f(ctx, g(ctx))` is E0910 in both spellings; a census found ten in `src/`, none in `std/` and
+  eleven in the two corpus models under `tests/`. Rows: `tests/origins/unsound/arg-excl-*` (18 E0910, one accept). Issue moved to `issues/fixed/`.
   Still open: a call's `&T` result written as a tuple element
   (`issues/2026-12-22-a-call-result-reference-in-a-tuple-is-emitted-as-its-referent.md`).

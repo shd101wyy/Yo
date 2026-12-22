@@ -76,7 +76,8 @@ place of a `&mut` binding or re-point. The bare and the marked spelling now get 
 `x.xs.push(count(x))` are E0910 as `f(x, count(&mut x.*))` was. A helper `(fn(x : &mut P) -> &mut T)` lends all of `x`,
 because its signature names no field.
 
-The compiler had ten such calls and std had none. None freed memory. Nine compute the argument first now, and the
-tenth passed a `&mut` to a function that only reads (`_msp_param_index` takes a `&`).
+The compiler had ten such calls, std none, and the tests eleven, all in the two corpus models. None was seen to free
+memory. Twenty compute the argument first now; one compiler site passed a `&mut` to a function that only reads
+(`_msp_param_index` takes a `&`).
 
 Tests: `tests/origins/unsound/arg-excl-*.yo`, 18 programs that must be E0910 and one that must be accepted.
