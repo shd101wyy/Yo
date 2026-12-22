@@ -41,8 +41,9 @@ whole file.
 
 ## Fix
 
-markdown-yo, no solver, cold cache, the two binaries run at the same time: v0.2.90 248.7 s, fixed 149.1 s.
-`entities.yo` 41.1 s, `emoji-data.yo` 47.6 s.
+User CPU, no solver, cold cache. markdown-yo's `./src`, both at the same time: v0.2.90 249 s, fixed 149 s. `entities.yo`,
+back to back: v0.2.90 76 s, v0.2.91 785 s, fixed 40 s. (The machine was busy, and one command's user CPU varied by up to
+2x between runs, as the table above shows for the same file.)
 
 A body walk evaluates one instance for each distinct one and gives it to every call that needs it. (The second factor
 went with
