@@ -41,6 +41,9 @@ whole file.
 
 ## Fix
 
+markdown-yo, no solver, cold cache, the two binaries run at the same time: v0.2.90 248.7 s, fixed 149.1 s.
+`entities.yo` 41.1 s, `emoji-data.yo` 47.6 s.
+
 A body walk evaluates one instance for each distinct one and gives it to every call that needs it. (The second factor
 went with
 `2026-12-22-a-contract-clause-naming-an-imported-constant-is-resolved-in-the-callers-scope.md`: a clause is
@@ -83,8 +86,10 @@ emitted, so several calls may hold the same nodes.
 ## Tests
 
 - `tests/internal/verifier-generics.test.yo` counts the instances of two bodies that call `push` 2 and 24 times. The
-  count does not depend on the machine: it was 26 and more before.
+  count does not depend on the machine. One instance per call would make it at least 26.
 - `tests/spec/fixtures/valid/clause-instances.yo` calls one callee twice, the calls differing in one thing (argument
   type, static receiver, array length, explicit binder), and claims what the second call's clause says.
-  `negative/clause-instances-false.yo` claims what the first call's says and must refute. A key without that thing
-  fails both.
+  `negative/clause-instances-false.yo` claims what the first call's says and must refute. They pass without sharing
+  too: they guard the key. In these rows the callee is specialized, so its function id or its captures already tell
+  the two calls apart; the types in the key are there because the instance reads them, and no row fails for the
+  want of them alone.
