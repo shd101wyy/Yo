@@ -11856,6 +11856,54 @@ _nested_mut_pointees :: (fn(ty : &TypeValue, out : &mut ArrayList(TypeValue), se
     _ => _nested_mut_pointees_list(&origin_parts(ty), out, seen, depth)
   );
 });
+/// The origins that the pointees of the `&mut` references nested in the
+/// by-value slot `ty` name, as the slot's own type arguments bind them: `s :
+/// Slot(p)` over `Slot :: struct(dst : &mut &(T, z))` lists `p`, where
+/// `_nested_mut_pointees` keeps the constructor's `z`. An enum's payloads are
+/// not told apart: all the names its instance has.
+_nested_mut_origin_names :: (fn(ty : &TypeValue, out : &mut ArrayList(String), depth : u32, ensures(out.len() >= old(out.len()))) -> unit)({
+  pts := ArrayList(TypeValue).new();
+  seen := ArrayList(String).new();
+  _nested_mut_pointees(ty, &mut pts, &mut seen, u32(0));
+  if((pts.len() == usize(0)) || (depth > u32(8)), {
+    return(());
+  });
+  match(
+    ty,
+    Rc(.Struct({ field_labels : ns_fl, field_types : ns_ft })) => {
+      (i : usize) = usize(0);
+      while(i < ns_ft.len(), i = (i + usize(1)), {
+        f_pts := ArrayList(TypeValue).new();
+        f_seen := ArrayList(String).new();
+        ft := match(ns_ft.get(i), .Some(t) => t, .None => t_unit());
+        _nested_mut_pointees(&ft, &mut f_pts, &mut f_seen, u32(0));
+        if(f_pts.len() > usize(0), {
+          is_mut_field := match(&ft, Rc(.Reference(_, ns_m, _)) => ns_m.*, _ => false);
+          match(
+            instance_field_origin_names(ty, &match(ns_fl.get_cloned(i), .Some(l) => l, .None => String.new()), is_mut_field),
+            .Some(ns) => {
+              (k : usize) = usize(0);
+              while(k < ns.len(), k = (k + usize(1)), {
+                if(!out.contains(&ns(k)), {
+                  out.push(ns(k).clone());
+                });
+              });
+            },
+            .None => ()
+          );
+        });
+      });
+    },
+    Rc(.EnumT({ id : _ })) => origin_param_names_of(ty, out, u32(0)),
+    _ => {
+      parts := origin_parts(ty);
+      (pi : usize) = usize(0);
+      while(pi < parts.len(), pi = (pi + usize(1)), {
+        match(parts.get(pi), .Some(pt) => recur(&pt, out, depth + u32(1)), .None => ());
+      });
+    }
+  );
+});
 _nested_mut_pointees_list :: (fn(tys : &SharedList(TypeValue), out : &mut ArrayList(TypeValue), seen : &mut ArrayList(String), depth : u32) -> unit)({
   (i : usize) = usize(0);
   while(i < tys.len(), i = (i + usize(1)), {
@@ -13056,6 +13104,7 @@ lend_through :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalContext) -> 
                 n_carries = true;
               });
             });
+            _nested_mut_origin_names(&n_slot, &mut n_names, u32(0));
             n_by_type_argument := ((n_names.len() == usize(0)) && ((n_tvars.len() == usize(0)) && n_carries));
             (n_unfixed : bool) = ((n_tvars.len() > usize(0)) || n_by_type_argument);
             (nn : usize) = usize(0);

@@ -12622,15 +12622,11 @@ _origin_of_into :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, out
             // A reference root: the reference the parameter receives
             // (`_origin_of_reference_arg_into`).
             // A stored root (rule U) reaches the result whatever its type says.
-            if(
-              ra.by_value && !ra.stored,
-              {
-                ra_held := ArrayList(OriginRootPlace).new();
-                _origin_held_into(&ra.arg, env, ctx, &mut ra_held, depth + u32(1));
-                _push_reached_by_result(&ra_held, &stripped, &call_ft, &ra.label, &ra.arg, env, ctx, out);
-              },
-              if(ra.by_value, _origin_held_into(&ra.arg, env, ctx, out, depth + u32(1)), _origin_of_reference_arg_into(&ra.arg, ra.is_mut, env, ctx, out, depth + u32(1)))
-            );
+            if(ra.by_value && !ra.stored, {
+              ra_held := ArrayList(OriginRootPlace).new();
+              _origin_held_into(&ra.arg, env, ctx, &mut ra_held, depth + u32(1));
+              _push_reached_by_result(&ra_held, &stripped, &call_ft, &ra.label, &ra.arg, env, ctx, out);
+            }, if(ra.by_value, _origin_held_into(&ra.arg, env, ctx, out, depth + u32(1)), _origin_of_reference_arg_into(&ra.arg, ra.is_mut, env, ctx, out, depth + u32(1))));
           },
           .None => ()
         );
@@ -13797,24 +13793,21 @@ _origin_carrying_roots_shallow :: (fn(e : &AstExpr, env : &Environment, ctx : &E
       recv_slot := match(&oc_ft, .Some(oc_t) => fn_param_slots(oc_t).get(usize(0)), .None => Option(TypeValue).None);
       recv_place := ast_expr_strip_borrow_marker(&recv);
       if(recv_mode == u8(2), {
-        if(
-          ast_expr_is_atom(&recv_place),
-          {
-            _holder_roots_into(&recv_place, env, ctx, out);
-            recv_held := ArrayList(OriginRootPlace).new();
-            _param_place_held_into(&recv_place, &ArrayList(String).new(), env, ctx, &mut recv_held);
-            _push_reached_by_result(&recv_held, &stripped, &oc_ft, &match(&oc_ft, .Some(oc_t) => _param_label_at(oc_t, usize(0)), .None => String.new()), &recv_place, env, ctx, out);
-          },
-          // A pointee-carrying receiver that is no atom — a temporary
-          // cursor, `(&xs).into_iter().next()`, an adapter's
-          // `.skip(…).next()` — contributes what the receiver EXPRESSION
-          // holds: the cursor a call made holds the places that call lent
-          // (R-CALL over the receiver), exactly as a bound cursor's
-          // registered entries do (audit A14; without this the item
-          // `next()` returns froze nothing and the collection could be
-          // reallocated under it).
-          _origin_of_into(&recv_place, env, ctx, out, u32(1))
-        );
+        if(ast_expr_is_atom(&recv_place), {
+          _holder_roots_into(&recv_place, env, ctx, out);
+          recv_held := ArrayList(OriginRootPlace).new();
+          _param_place_held_into(&recv_place, &ArrayList(String).new(), env, ctx, &mut recv_held);
+          _push_reached_by_result(&recv_held, &stripped, &oc_ft, &match(&oc_ft, .Some(oc_t) => _param_label_at(oc_t, usize(0)), .None => String.new()), &recv_place, env, ctx, out);
+        }, 
+        // A pointee-carrying receiver that is no atom — a temporary
+        // cursor, `(&xs).into_iter().next()`, an adapter's
+        // `.skip(…).next()` — contributes what the receiver EXPRESSION
+        // holds: the cursor a call made holds the places that call lent
+        // (R-CALL over the receiver), exactly as a bound cursor's
+        // registered entries do (audit A14; without this the item
+        // `next()` returns froze nothing and the collection could be
+        // reallocated under it).
+        _origin_of_into(&recv_place, env, ctx, out, u32(1)));
       });
       // A receiver the result's spelled origin names (`-> H(T, self)`) is a
       // root at its own place even when its pointee also reaches a binder
@@ -15329,9 +15322,13 @@ body_definition_type :: (
       fb.kind,
       .FunctionBody => {
         ft = fb.func_type.clone();
-        match(&fb.func_value, .Some(Rc(.FuncVal(fv, _))) => {
-          func_id = fv.*.*.func_id.clone();
-        }, _ => ());
+        match(
+          &fb.func_value,
+          .Some(Rc(.FuncVal(fv, _))) => {
+            func_id = fv.*.*.func_id.clone();
+          },
+          _ => ()
+        );
       },
       _ => ()
     ),
