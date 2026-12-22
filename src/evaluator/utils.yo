@@ -15966,10 +15966,13 @@ _bind_join_subset_check :: (fn(variable : &Variable, holder_ty : &TypeValue, hol
       .Some(rt) => if(rt.place.root_name != variable.*.*.name, {
         rt_names := ArrayList(String).new();
         (rt_is_local : bool) = _subset_root_names_into(&rt.place.root_name, env, ctx, &mut rt_names, u32(0));
+        // A held-origin entry is the one origin that was read, whatever name the
+        // value's type kept from a field's or a callee's own declaration.
+        exact := is_held_origin_root(&rt.place.root_name);
         (ni : usize) = usize(0);
         while(ni < rt_names.len(), {
           v_name := match(rt_names.get(ni).cloned(), .Some(n) => n, .None => String.new());
-          if(!holder_names.contains(&v_name) && (!val_spelled || val_names.contains(&v_name)), {
+          if(!holder_names.contains(&v_name) && (exact || !val_spelled || val_names.contains(&v_name)), {
             try(_bind_join_reject(variable, is_body_parameter(variable, env), holder_ty, holder_names, &v_name, &rt.place.root_name, rt_is_local, value, ctx));
           });
           ni = (ni + usize(1));
