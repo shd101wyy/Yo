@@ -6576,11 +6576,15 @@ _trait_with_rigid_arguments :: (
   count := if(exprs.is_empty(), recorded.len(), exprs.len());
   while(n < count, n = (n + usize(1)), {
     // `Pull(E : &i32)`: the argument is what follows its label.
-    label := if(exprs.is_empty(), Option(AstExpr).None, match(
-      &exprs(n),
-      Rc(.FnCall(_, _, Rc(la), _, _)) => if(ast_expr_is_fn_call_of(&exprs(n), BK_COLON, .Some(usize(2))), la.get(usize(0)).cloned(), Option(AstExpr).None),
-      Rc(.Atom(_, _)) => Option(AstExpr).None
-    ));
+    label := if(
+      exprs.is_empty(),
+      Option(AstExpr).None,
+      match(
+        &exprs(n),
+        Rc(.FnCall(_, _, Rc(la), _, _)) => if(ast_expr_is_fn_call_of(&exprs(n), BK_COLON, .Some(usize(2))), la.get(usize(0)).cloned(), Option(AstExpr).None),
+        Rc(.Atom(_, _)) => Option(AstExpr).None
+      )
+    );
     (arg : Option(TypeValue)) = if(exprs.is_empty(), Option(TypeValue).Some(recorded(n).clone()), {
       written := match(
         &exprs(n),
@@ -6612,16 +6616,18 @@ _trait_with_rigid_arguments :: (
           info.set_value(Option(EvalValue).Some(create_type_value(&rigid)));
           expr_info_table_set(&ctx.expr_info_table, id, &info);
           atom := Rc.new(AstExprNode.Atom(id, synthetic_token(String.from("__yo_impl_trait_arg"), &env.module_path().*)));
-          call_args.push(match(
-            &label,
-            .Some(l) => {
-              pair_args := ArrayList(AstExpr).new();
-              pair_args.push(Rc.clone(l));
-              pair_args.push(atom);
-              Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), Rc.new(AstExprNode.Atom(alloc_global_expr_id(), synthetic_token(String.from(BK_COLON), &env.module_path().*))), Rc.new(pair_args), false, ast_expr_token(l)))
-            },
-            .None => atom
-          ));
+          call_args.push(
+            match(
+              &label,
+              .Some(l) => {
+                pair_args := ArrayList(AstExpr).new();
+                pair_args.push(Rc.clone(l));
+                pair_args.push(atom);
+                Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), Rc.new(AstExprNode.Atom(alloc_global_expr_id(), synthetic_token(String.from(BK_COLON), &env.module_path().*))), Rc.new(pair_args), false, ast_expr_token(l)))
+              },
+              .None => atom
+            )
+          );
           fresh_ids.push(id);
         }, {
           call_args.push(Rc.clone(exprs(n)));
@@ -6981,7 +6987,8 @@ _c3_eval_colon_pair :: (
             });
             try(_impl_member_origin_checks(&fi.ty(), &conf_exp, &st.receiver_ty, &conf_tt.*, &method_name, &name_tok));
             if(is_function_type(&fi.ty()) && is_function_type(&conf_exp), {
-              try(_impl_member_header_origin_check(&fi.ty(), &st.receiver_ty, match(&st.trait_at_impl, .Some(rt) => rt, .None => &conf_tt.*), &st.trait_at_impl_args, &ctx.current_impl_trait_field_labels, &ctx.current_impl_trait_field_types, &method_name, &name_tok, &st.env));
+              at_impl := match(&st.trait_at_impl, .Some(rt) => Rc.clone(rt), .None => Rc.clone(conf_tt));
+              try(_impl_member_header_origin_check(&fi.ty(), &st.receiver_ty, &at_impl, &st.trait_at_impl_args, &ctx.current_impl_trait_field_labels, &ctx.current_impl_trait_field_types, &method_name, &name_tok, &st.env));
             });
             if(_receiver_writes_where_trait_reads(&fi.ty(), &conf_exp), {
               return(
@@ -7413,7 +7420,8 @@ _c2_eval_inner_field :: (
           &g_expected,
           .Some(g_exp) => if(is_function_type(&gfi.ty()) && is_function_type(g_exp), {
             try(_impl_member_origin_checks(&gfi.ty(), g_exp, &st.receiver_ty, g_tt, &g_mname, ast_expr_token(&g_name_expr)));
-            try(_impl_member_header_origin_check(&gfi.ty(), &st.receiver_ty, match(&st.trait_at_impl, .Some(rt) => rt, .None => g_tt), &st.trait_at_impl_args, &ctx.current_impl_trait_field_labels, &ctx.current_impl_trait_field_types, &g_mname, ast_expr_token(&g_name_expr), &st.env));
+            g_at_impl := match(&st.trait_at_impl, .Some(rt) => Rc.clone(rt), .None => Rc.clone(g_tt));
+            try(_impl_member_header_origin_check(&gfi.ty(), &st.receiver_ty, &g_at_impl, &st.trait_at_impl_args, &ctx.current_impl_trait_field_labels, &ctx.current_impl_trait_field_types, &g_mname, ast_expr_token(&g_name_expr), &st.env));
           }),
           .None => ()
         ),
