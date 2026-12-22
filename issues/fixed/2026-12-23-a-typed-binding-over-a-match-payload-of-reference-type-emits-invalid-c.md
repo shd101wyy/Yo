@@ -26,7 +26,7 @@ The same for a `&mut T` payload, and for an arm that names a parameter (`.None =
 
 ## Root cause
 
-A name read as the reference it holds is emitted as its place, `(*v)`, and a chain that yields it takes the pointer instead when the name is noted as a chain leaf (`note_chain_ref_leaves`). `evaluate_annotated_reference_binding` (`src/evaluator/exprs/initialization-assignment.yo`) noted the leaves only when a walk before the evaluation knew every one of them to be a reference. A `match` payload's name has no binding yet at that point, so nothing was noted, although the declared type makes each leaf read as a reference.
+A name read as the reference it holds is emitted as its place, `(*v)`, and a chain that yields it takes the pointer instead when the name is noted as a chain leaf (`note_chain_ref_leaves`). The typed declaration (`evaluate_assignment`, `src/evaluator/exprs/assignment.yo`) noted the leaves only when a walk before the evaluation knew every one of them to be a reference. A `match` payload's name has no binding yet at that point, so nothing was noted, although the declared type makes each leaf read as a reference.
 
 ## Fix
 
