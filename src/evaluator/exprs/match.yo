@@ -71,7 +71,7 @@ pragma(Pragma.AllowUnsafe);
   is_unknown_val,
   ValueCell
 } :: import("../../value.yo");
-{ TypeValue, TypeValueNode, no_types, t_slot_pointee, t_slot_is_borrow } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, no_types, shared_list, t_slot_pointee, t_slot_is_borrow } :: import("../../types/definitions.yo");
 { t_unit, t_ptr, t_bool, t_never, resolve_enum_shell } :: import("../../types/creators.yo");
 {
   is_bool_type,
@@ -103,7 +103,7 @@ pragma(Pragma.AllowUnsafe);
 { format_error_message, format_error_message_with_help, warning_diagnostic_of_token } :: import("../../error.yo");
 { emit_warning } :: import("../../diagnostics.yo");
 { owning_param_binding_beside, move_through_sink_shadow, note_ref_payload_source, note_ref_payload_held, note_borrow_match_source, origin_held_by, capture_borrow_origin, type_holds_closure_loans, audit_copies_enabled, audit_origin_totality_elided } :: import("../utils.yo");
-{ origin_of, variable_holder_roots, origin_scope_close, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, is_temporary_operand, local_borrow_place_of_variable, local_borrow_access_at, _last_token_of } :: import("../utils.yo");
+{ origin_of, origin_held_by_payload, variable_holder_roots, origin_scope_close, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, is_temporary_operand, local_borrow_place_of_variable, local_borrow_access_at, _last_token_of } :: import("../utils.yo");
 { reject_mixed_future_arms } :: import("../async/await-analysis.yo");
 { reject_dyn_place_by_value, reject_guard_moves, merge_and_check_envs, reject_mixed_closure_arms, consume_case_body_temp_var, attach_temp_variable_to_expr, adopt_never_type, reset_sibling_flow_state, keep_last_arm_moves, audit_note_match_binding, LocalBorrowInfo, local_borrows_active, local_borrow_scrutinee_source, local_borrow_note_pattern_binding, note_second_class_binding, reject_malformed_pattern_mut_markers, reject_malformed_mut_marker, place_require_mut, reject_write_through_rc, local_borrow_flow_region_begin, local_borrow_flow_region_end } :: import("../utils.yo");
 { throw_if_mut_lend_through_atomic_object } :: import("./assignment.yo");
@@ -267,6 +267,83 @@ _all_literal_vals :: (fn(vals : &ValueCell) -> bool)({
   });
   ok
 });
+/// The place path from a scrutinee to what the pattern `p` binds as `name`
+/// (`origin_held_by_payload`): `Some.0` for a variant's payload, a tuple's
+/// index, a struct's field, `*` for a cell. Up to an or-pattern, whose
+/// alternatives bind the name at different parts.
+_binding_path :: (fn(p : &Pattern, name : &String, ensures(match(p, .Bind(_, _, _) => (r.len() == usize(0)), _ => true))) -> (r : ArrayList(String)))({
+  steps := ArrayList(String).new();
+  _ := _binding_path_into(p, name, &mut steps);
+  steps
+});
+_binding_path_into :: (
+  fn(
+    p : &Pattern,
+    name : &String,
+    steps : &mut ArrayList(String),
+    // No step is left of a pattern that does not bind the name.
+    ensures(r || (steps.len() == old(steps.len())))
+  ) -> (r : bool)
+)(
+  match(
+    p,
+    .Bind(bn, _, _) => (bn.* == name.*),
+    .At(an, _, _, a_sub) => ((an.* == name.*) || recur(&a_sub.*, name, steps)),
+    .Variant(vn, _, v_idx, v_subs, _, _, _) => {
+      (i : usize) = usize(0);
+      while(i < v_subs.len(), i = (i + usize(1)), {
+        steps.push(`${vn}.${match(v_idx.get(i).copied(), .Some(k) => k, .None => i).to_string()}`);
+        if(recur(&v_subs(i), name, steps), {
+          return(true);
+        });
+        _ := steps.pop();
+      });
+      false
+    },
+    .Or(alts) => {
+      (i : usize) = usize(0);
+      while(i < alts.len(), i = (i + usize(1)), {
+        if(_binding_path(&alts(i), name).len() > usize(0), {
+          return(true);
+        });
+      });
+      false
+    },
+    .ThroughBox(_, _, b_sub) => {
+      steps.push(String.from("*"));
+      if(recur(&b_sub.*, name, steps), {
+        return(true);
+      });
+      _ := steps.pop();
+      false
+    },
+    .Tuple(t_subs, _) => {
+      (i : usize) = usize(0);
+      while(i < t_subs.len(), i = (i + usize(1)), {
+        steps.push(i.to_string());
+        if(recur(&t_subs(i), name, steps), {
+          return(true);
+        });
+        _ := steps.pop();
+      });
+      false
+    },
+    .Struct(s_ty, s_idx, s_subs, _) => {
+      labels := match(s_ty, Rc(.Struct({ field_labels : s_fl })) => Rc.clone(s_fl), _ => shared_list(ArrayList(String).new()));
+      (i : usize) = usize(0);
+      while(i < s_subs.len(), i = (i + usize(1)), {
+        fi := match(s_idx.get(i).copied(), .Some(k) => k, .None => i);
+        steps.push(match(labels.get_cloned(fi), .Some(l) => l, .None => fi.to_string()));
+        if(recur(&s_subs(i), name, steps), {
+          return(true);
+        });
+        _ := steps.pop();
+      });
+      false
+    },
+    _ => false
+  )
+);
 /// True when `p` is a variant pattern with at least one literal (`Const`)
 /// payload sub-pattern — the arm shape the classic `case TAG:` emitter guards
 /// with an `if` inside the case block. Such a group of arms is only soundly
@@ -1853,7 +1930,7 @@ evaluate_match :: (
       match(
         ref_payload,
         .Some(rf_is_mut) => {
-          rf_roots := origin_held_by(&scrutinee_expr, &env, ctx);
+          rf_roots := origin_held_by_payload(&scrutinee_expr, &_binding_path(&pat, &b.name), &env, ctx);
           // The binding's VALUE is that reference: a read of it holds these
           // roots, never the binding's own place (R-DEREF).
           match(&_added, .Some(rf_var) => note_ref_payload_held(rf_var.*.*.id(), &rf_roots), .None => ());
@@ -1897,7 +1974,7 @@ evaluate_match :: (
               // C13: the part holds what the moved scrutinee held (R-READ
               // reads it back), never its own place.
               if(!b_ct_known && type_carries_origin(&bind_ty), {
-                note_ref_payload_held(av.*.*.id(), &origin_held_by(&scrutinee_expr, &env, ctx));
+                note_ref_payload_held(av.*.*.id(), &origin_held_by_payload(&scrutinee_expr, &_binding_path(&pat, &b.name), &env, ctx));
               });
             });
             if(mut_places, {
@@ -1919,7 +1996,7 @@ evaluate_match :: (
       // walked lists, so `loop_result = .Some(item)` stores no borrow of
       // `item` (issues/fixed/2026-11-17-a-copied-match-binding-is-its-own-origin-so-filter-over-zip-is-e0923.md).
       if(!consuming && (!mut_places && (!ref_binds && (!b_ct_known && (ref_payload.is_none() && (!p_view && (type_carries_origin(&bind_ty) && !_names_contain(&own.borrowed, b.name.clone()))))))), {
-        match(&_added, .Some(cv) => note_ref_payload_held(cv.*.*.id(), &origin_held_by(&scrutinee_expr, &env, ctx)), .None => ());
+        match(&_added, .Some(cv) => note_ref_payload_held(cv.*.*.id(), &origin_held_by_payload(&scrutinee_expr, &_binding_path(&pat, &b.name), &env, ctx)), .None => ());
       });
     });
     unbound_vars := _add_hidden_bindings(&own.unbound, &env, ctx);

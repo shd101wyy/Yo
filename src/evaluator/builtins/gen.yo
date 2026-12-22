@@ -135,7 +135,7 @@ pragma(Pragma.AllowUnsafe);
 { evaluate_expression_raw, evaluate_expression_guarded } :: import("../exprs/expr.yo");
 { pattern_name_is_constant } :: import("../exprs/pattern-compile.yo");
 { add_comptime_var } :: import("../../env.yo");
-{ LocalBorrowInfo, local_borrows_live_at, local_borrow_place_of, source_expr_end_byte, source_span_from_anchor, attach_temp_variable_to_expr, is_yield_origin_root, projection_call_mode_of, capture_borrow_origin } :: import("../utils.yo");
+{ LocalBorrowInfo, local_borrows_live_at, local_borrow_place_of, source_expr_end_byte, source_span_from_anchor, attach_temp_variable_to_expr, is_yield_origin_root, is_held_origin_root, projection_call_mode_of, capture_borrow_origin } :: import("../utils.yo");
 { register_type_trait, resolve_assoc_type_for_target } :: import("../trait-checking.yo");
 { contract_reject_not_ghost_context, contract_assert_call, contract_hoist_old, contract_synth_atom, contract_rename_names_fresh, contract_typed_binding, contract_is_step_clause, step_clause_checked_at_sites, ensures_is_runtime_checkable, resolve_verify_mode, verify_proves_bodies_in } :: import("./contracts.yo");
 { consume_argument_for_parameter } :: import("../calls/helper.yo");
@@ -604,7 +604,8 @@ _is_frame_place :: (fn(p : &LocalBorrowPlace, f : &GenBodyFrame, env : &Environm
   // A coroutine's `yield` borrows the next resume's argument: a place of
   // the consumer's, outside the frame. C16 keeps a borrow of it from
   // crossing a `yield` (E0942) and C2 from leaving the body (E0923).
-  if(is_yield_origin_root(&p.root_name), {
+  // So is what a parameter of the enclosing function holds (a held origin).
+  if(is_yield_origin_root(&p.root_name) || is_held_origin_root(&p.root_name), {
     return(false);
   });
   declared_in_body := ((p.root_decl.*.module_path.* == f.module_path) && (p.root_decl.*.character >= f.start) && (p.root_decl.*.character <= f.end));

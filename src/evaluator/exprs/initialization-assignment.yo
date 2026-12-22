@@ -174,6 +174,7 @@
   projection_call_mode_of,
   is_projection_result_value,
   yield_origin_place,
+  origins_without_held,
   chain_ref_leaf_register,
   chain_ref_leaf_register_node,
   chain_ref_leaf_forget_node,
@@ -1349,7 +1350,9 @@ _bind_projection_result :: (
     // callee's place (`c`), skipping the temporary, whose drop at the
     // statement's end then frees what the binding reads.
     if(!root.by_value && is_computed_reference_operand(&root.arg, ctx), {
-      cr_roots := origin_of(&root.arg, env, ctx);
+      // A `&mut` result borrows places; an origin the caller's references
+      // carry is none (`origins_without_held`).
+      cr_roots := if(is_mut, origins_without_held(&origin_of(&root.arg, env, ctx)), origin_of(&root.arg, env, ctx));
       (cri : usize) = usize(0);
       while(cri < cr_roots.len(), cri = (cri + usize(1)), {
         if(cr_roots(cri).place.root_name == ORIGIN_TEMPORARY_ROOT, {
@@ -1428,6 +1431,9 @@ _bind_projection_result :: (
       origin_of(&root.arg, env, ctx),
       ArrayList(OriginRootPlace).new()
     );
+    if(is_mut, {
+      holder_roots = origins_without_held(&holder_roots);
+    });
     for(&holder_roots, hr => {
       if(!is_mut || hr.is_mut, {
         match(get_variables_from_env(env, hr.place.root_name.clone()).last().cloned(), .Some(rv) => root_vars.push(rv), .None => ());
