@@ -83,7 +83,7 @@ pragma(Pragma.AllowUnsafe);
 { is_valid_variable_name } :: import("../utils.yo");
 { format_error_message, render_any_error, stash_error_diagnostics, with_code } :: import("../../error.yo");
 { E_MODULE_FIELD_NOT_FOUND } :: import("../../diagnostics.yo");
-{ is_overload_set_capable_file } :: import("../memory-safety.yo");
+{ is_overload_set_capable_file, judge_pending_unsafe_wraps } :: import("../memory-safety.yo");
 { AnyError } :: import("std/error");
 /// Result type for `evaluate_anonymous_module_begin_exprs`.
 AnonModuleResult :: struct(
@@ -1169,6 +1169,12 @@ evaluate_anonymous_module_begin_exprs :: (
     },
     .None => ()
   );
+  // E1002 for a wrap evaluated in this walk that no gate used: a module
+  // file's walk has evaluated every function body and judged each result and
+  // store (VERDICTS-112).
+  if(defer_definitions, {
+    match(judge_pending_unsafe_wraps(), .Some(e1002) => return(.Err(e1002)), .None => ());
+  });
   .Ok(result)
 });
 export(AnonModuleResult);

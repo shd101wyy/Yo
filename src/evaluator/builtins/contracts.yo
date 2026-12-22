@@ -2002,12 +2002,18 @@ _synth_string_token_value :: (fn(s : &String) -> String)({
 /// any import.
 /// COMPTIME shape — `comptime_assert(pred, "<label>: <src>")` (a builtin,
 /// also import-free).
+///
+/// `caller_site` names the function's parameter defaulted to
+/// `caller_location()`, for a `requires`: the precondition is the caller's
+/// to keep, so its runtime panic reports the call's site
+/// (`__yo_panic(msg, loc)`), as the std panics of C6 do.
 _build_assert_call :: (
   fn(
     pred : &AstExpr,
     label_pred : &AstExpr,
     label : &String,
-    is_comptime_fn : bool
+    is_comptime_fn : bool,
+    caller_site : &Option(String)
   ) -> AstExpr
 )({
   pred_tok := ast_expr_token(pred);
@@ -2078,11 +2084,16 @@ _build_assert_call :: (
       pred_tok.clone()
     )
   );
+  panic_args := match(
+    caller_site,
+    .Some(site) => single2(&msg_expr, &_synth_atom(site.clone(), TokenKind.Identifier, pred_tok.clone())),
+    .None => single1(&msg_expr)
+  );
   panic_call := Rc.new(
     AstExprNode.FnCall(
       alloc_global_expr_id(),
       _synth_atom(String.from(BF_PANIC), TokenKind.Identifier, pred_tok.clone()),
-      Rc.new(single1(&msg_expr)),
+      Rc.new(panic_args),
       false,
       pred_tok.clone()
     )
@@ -5064,7 +5075,7 @@ _guard_panic_is :: (fn(pc : &AstExpr, prefix : &String) -> bool)(
     Rc(.FnCall(_, ph, Rc(pargs), _, _)) => cond(
       (
         match(ph, Rc(.Atom(_, pt)) => (pt.*.*.value.* == BF_PANIC), Rc(.FnCall(_, _, _, _, _)) => false) &&
-          (pargs.len() == usize(1))
+          (pargs.len() >= usize(1))
       ) =>
         match(
           pargs.get(usize(0)).cloned(),
@@ -5399,7 +5410,7 @@ _checked_exit :: (fn(value : Option(AstExpr), tok : &Token, s : &_ReturnEnsures)
       _note_unlabeled_ensures_atoms(&pred);
     });
     // The message shows the predicate as written (`old(...)` included).
-    stmts.push(_build_assert_call(&pred, &s.written(i), String.from("ensures failed"), s.is_comptime_fn));
+    stmts.push(_build_assert_call(&pred, &s.written(i), String.from("ensures failed"), s.is_comptime_fn, &Option(String).None));
     i = (i + usize(1));
   });
   if(s.returns_unit, {
@@ -5597,7 +5608,11 @@ wrap_function_body_with_contracts :: (
     /// every mode). The caller hands the same list to the function's
     /// `VerifyTask.ensures_spliced`, so the strip pass maps each proof onto
     /// exactly the asserts spliced here.
-    ensures_spliced : &ArrayList(bool)
+    ensures_spliced : &ArrayList(bool),
+    /// The parameter defaulted to `caller_location()`, if the function has
+    /// one: a failed `requires` panics at the call's site
+    /// (`_build_assert_call`).
+    caller_site : Option(String)
   ) -> AstExpr
 )({
   if((requires_exprs.len() == usize(0)) && (ensures_exprs.len() == usize(0)), {
@@ -5685,7 +5700,8 @@ wrap_function_body_with_contracts :: (
             &spliced_req,
             &p,
             String.from("requires failed"),
-            is_comptime_fn
+            is_comptime_fn,
+            &caller_site
           )
         );
       },
@@ -6223,7 +6239,7 @@ export(
 /// (GENERATORS G15, `src/evaluator/builtins/gen.yo`): the splice's own
 /// assert, `old(...)` hoisting, binding and renaming.
 contract_reject_not_ghost_context :: (fn(expr : &AstExpr, ctx : &EvalContext) -> Result(unit, AnyError))(_reject_not_ghost_context(expr, ctx));
-contract_assert_call :: (fn(pred : &AstExpr, label_pred : &AstExpr, label : &String) -> AstExpr)(_build_assert_call(pred, label_pred, label, false));
+contract_assert_call :: (fn(pred : &AstExpr, label_pred : &AstExpr, label : &String) -> AstExpr)(_build_assert_call(pred, label_pred, label, false, &Option(String).None));
 contract_hoist_old :: (fn(e : &AstExpr, snapshots : &mut ArrayList(AstExpr)) -> AstExpr)(_hoist_old_in(e, snapshots, &String.from(":=")));
 contract_synth_atom :: (fn(value : &String, src_tok : &Token) -> AstExpr)(_synth_atom(value, TokenKind.Identifier, src_tok));
 contract_rename_names_fresh :: (fn(e : &AstExpr, from : &ArrayList(String), to : &ArrayList(String)) -> AstExpr)(_rename_names_fresh(e, from, to));

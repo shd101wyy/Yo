@@ -44,7 +44,7 @@ pragma(Pragma.AllowUnsafe);
 { format_error_message, format_error_message_with_help, with_code } :: import("../../error.yo");
 { attach_temp_variable_to_expr, projection_call_mode_of, projection_call_root_args, cell_lend_argument, ORIGIN_TEMPORARY_ROOT, is_temporary_operand, reference_field_read_type, ref_payload_source, borrow_match_source, origin_of, OriginRootPlace, variable_is_reference_binding, local_borrow_info_of_variable, lend_place_reference_type, deref_is_owning_handle_step, is_yield_origin_root } :: import("../utils.yo");
 { evaluate_expression_guarded } :: import("../exprs/expr.yo");
-{ is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
+{ unsafe_gate, raw_operation_error } :: import("../memory-safety.yo");
 { call_promote_index_places_for_write } :: import("../context.yo");
 { AnyError } :: import("std/error");
 /// A fresh single-element PtrVal cell.
@@ -720,19 +720,19 @@ evaluate_address_call :: (
   if(ast_expr_is_atom_of(&arg_expr, "global_allocator"), {
     allow_global_allocator_address(ast_expr_id(&arg_expr));
   });
-  // Phase C structural gate: `addr_of(expr)` produces a raw pointer value
-  // (`*(T)`). In safe code that value would have type `*(T)`, which the
-  // surrounding rules forbid. Reject at the construction site so the
-  // diagnostic points at `addr_of(...)` rather than some downstream use.
+  // `addr_of(x)` makes a raw pointer from a place: the point where the
+  // origin checker stops seeing the place. It is a raw operation
+  // (VERDICTS-112), written inside `unsafe(...)`.
   ptok := ast_expr_token(expr);
-  if(!ctx.unsafe_context && !is_implicitly_unsafe_capable_file(Option(String).Some(ptok.*.module_path.*.clone())), {
+  if(!unsafe_gate(&ptok, expr, &String.from("taking an address with addr_of"), false), {
     return(
       .Err(
         dyn(
           Box.new(
-            format_error_message(
+            raw_operation_error(
               &ptok,
-              `Taking an address with 'addr_of(...)' produces a raw pointer ('*(T)'), which is not available in safe code.\n\nFor in-place mutation of a value, use a 'name : &mut T' parameter on the receiving function (the caller lends with '&mut x'); to read without copying, a 'name : &T' parameter (the caller lends with '&x'). For collections, the safe types (Slice(T), ArrayList(T), HashMap(K, V)) own their interior pointers — don't take an address of an element manually. If this file genuinely needs raw pointers, add 'pragma(Pragma.AllowUnsafe);' at the top.`
+              &`Taking the address of \`${ast_expr_to_string(&arg_expr)}\` with 'addr_of(...)'`,
+              &String.from("The raw pointer it makes carries no origin, so the compiler cannot see when the place it points at moves or dies. To lend a value, pass '&x' or '&mut x' to a 'name : &T' or 'name : &mut T' parameter.")
             )
           )
         )

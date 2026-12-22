@@ -2,7 +2,7 @@
 
 **Severity:** S2 — a file without `pragma(Pragma.AllowUnsafe);` can contain a raw-pointer dereference or a union-member read inside a generic function body, and `yo check` accepts it whenever a pragma'd caller invokes that function inside `unsafe(...)`, so the "a safe file holds no unsafe operation" promise depends on who calls it.
 
-**Status:** open. Found 2026-10-22 in review of `feat/drop-in-place`, whose `___drop` gate had the same shape and was fixed there (`issues/fixed/2026-10-21-the-drop-builtin-is-callable-outside-unsafe.md`). Pre-existing: the v0.2.67 seed accepts both reproducers.
+**Status:** fixed in v0.2.92 by PROVED_BY_DEFAULT UA-A (VERDICTS-112): the `unsafe(...)` region is lexical. A raw operation is admitted when its token lies between the parentheses of an `unsafe(` written in its own module (`unsafe_region_admits`, `src/evaluator/memory-safety.yo`); the dynamic `ctx.unsafe_context` is deleted, so a caller's wrap admits nothing in a generic body written elsewhere. Test: `tests/safe-code-structural-gates.test.yo` ("a caller's unsafe(...) does not admit a raw operation in a generic body"). Found 2026-10-22 in review of `feat/drop-in-place`, whose `___drop` gate had the same shape and was fixed there (`issues/fixed/2026-10-21-the-drop-builtin-is-callable-outside-unsafe.md`). Pre-existing: the v0.2.67 seed accepts both reproducers.
 
 ## Reproducer
 

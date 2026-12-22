@@ -14,11 +14,12 @@
 //! ## Stability
 //!
 //! unstable — the shape is settled (D9's infallible `insert` + `try_insert`,
-//! `iter()` lending and `iter_raw()` walking pointers, the single-probe `entry` API), but four fields of
-//! the backing struct — `ctrl`, `data`, `capacity`, `size` — are still PUBLIC,
+//! `iter()` lending and `iter_raw()` walking pointers, the single-probe `entry` API), but two fields of
+//! the backing struct — `capacity`, `size` — are still PUBLIC,
 //! and `plans/archive/STD_API_STABILIZATION.md` §4 lists making them private as open
 //! work in this group: `HashSet` already took that change (`capacity()` and
-//! friends became accessors) and this map has not. §5 also has one undecided
+//! friends became accessors) and this map has not (its pointer fields `_ctrl`
+//! and `_data` are private: VERDICTS-112 rule P). §5 also has one undecided
 //! question here: `new()` stays deterministically keyed because the bootstrap
 //! fixpoint gate needs byte-identical emitted C, so a `with_random_keys()`
 //! convenience over `with_keys` may still be added. Freezing follows the field
@@ -103,13 +104,11 @@ HashMap :: (
   struct(
     /// Control bytes, one per bucket: `CTRL_EMPTY`, `CTRL_DELETED`, or the
     /// key's 7-bit `h2`. `.None` only before the first allocation.
-    ///
-    /// An implementation detail that is public by accident — see the
-    /// module's `## Stability` note.
-    ctrl : ?*u8,
-    /// The bucket array itself, parallel to `ctrl`. An implementation
-    /// detail that is public by accident.
-    data : ?*Tuple(K, V),
+    /// Private: a public pointer field would make every `HashMap` call a
+    /// raw operation (VERDICTS-112 rule P).
+    _ctrl : ?*u8,
+    /// The bucket array itself, parallel to `_ctrl`.
+    _data : ?*Tuple(K, V),
     /// Number of buckets — always a power of two, because bucket selection
     /// masks the hash. An implementation detail that is public by accident.
     capacity : usize,
@@ -166,7 +165,7 @@ impl(
   _alloc_of : (fn(self : &Self) -> Option(Allocator))(
     cond(
       self._owned() => match(
-        self.ctrl,
+        self._ctrl,
         .Some(p) => .Some(Allocator.owner_of((*void)(p))),
         .None => .None
       ),
@@ -219,8 +218,8 @@ impl(
             });
             .Ok(
               Self(
-                ctrl : .Some(ctrl_ptr),
-                data : .Some(data_ptr),
+                _ctrl : .Some(ctrl_ptr),
+                _data : .Some(data_ptr),
                 capacity : capacity,
                 size : usize(0),
                 _tombstones : cond(owned => _OWNED_TAG, true => usize(0)),
@@ -261,8 +260,8 @@ impl(
       alloc,
       .None =>
         Self(
-          ctrl : .None,
-          data : .None,
+          _ctrl : .None,
+          _data : .None,
           capacity : usize(0),
           size : usize(0),
           _tombstones : usize(0),
@@ -355,7 +354,7 @@ impl(
   /// Get ctrl pointer (unwrapped for internal use)
   _ctrl_ptr : (fn(self : &Self) -> *u8)(
     match(
-      self.ctrl,
+      self._ctrl,
       .Some(ptr) => ptr,
       .None => __yo_panic("HashMap ctrl pointer is null")
     )
@@ -363,7 +362,7 @@ impl(
   /// Get data pointer (unwrapped for internal use)
   _data_ptr : (fn(self : &Self) -> *Tuple(K, V))(
     match(
-      self.data,
+      self._data,
       .Some(ptr) => ptr,
       .None => __yo_panic("HashMap data pointer is null")
     )
@@ -537,21 +536,21 @@ impl(
     });
     owned := self._owned();
     match(
-      self.ctrl,
+      self._ctrl,
       .Some(ptr) => Self._free_buf(owned, (*void)(ptr), self.capacity, align_of(u8)),
       .None => ()
     );
     match(
-      self.data,
+      self._data,
       .Some(ptr) => Self._free_buf(owned, (*void)(ptr), self.capacity * size_of(Tuple(K, V)), align_of(Tuple(K, V))),
       .None => ()
     );
-    self.ctrl = new_map.ctrl;
-    self.data = new_map.data;
+    self._ctrl = new_map._ctrl;
+    self._data = new_map._data;
     self.capacity = new_map.capacity;
     self._set_tombstones(usize(0));
-    new_map.ctrl = .None;
-    new_map.data = .None;
+    new_map._ctrl = .None;
+    new_map._data = .None;
     .Ok(())
   }),
   /// Insert or overwrite, reporting allocation failure instead of panicking:
@@ -1009,10 +1008,10 @@ impl(
       cond(
         (Type.contains_rc_type(K) || Type.contains_rc_type(V)) => {
           match(
-            self.ctrl,
+            self._ctrl,
             .Some(ctrl_ptr) => {
               match(
-                self.data,
+                self._data,
                 .Some(data_ptr) => {
                   mut(i) := usize(0);
                   while(i < self.capacity, i = (i + usize(1)), {
@@ -1036,12 +1035,12 @@ impl(
       );
       owned := self._owned();
       match(
-        self.ctrl,
+        self._ctrl,
         .Some(ptr) => Self._free_buf(owned, (*void)(ptr), self.capacity, align_of(u8)),
         .None => ()
       );
       match(
-        self.data,
+        self._data,
         .Some(ptr) => Self._free_buf(owned, (*void)(ptr), self.capacity * size_of(Tuple(K, V)), align_of(Tuple(K, V))),
         .None => ()
       );
@@ -1157,8 +1156,8 @@ impl(
       cond(
         (self._map.capacity == usize(0)) => .None,
         true => {
-          ctrl_ptr := self._map.ctrl.unwrap();
-          data_ptr := self._map.data.unwrap();
+          ctrl_ptr := self._map._ctrl.unwrap();
+          data_ptr := self._map._data.unwrap();
           mut(result) := Option(Tuple(K, V)).None;
           while((self._index < self._map.capacity) && result.is_none(), self._index = (self._index + usize(1)), {
             ctrl_byte := (ctrl_ptr.add(self._index)).*;
@@ -1256,7 +1255,7 @@ impl(
   /// walk. Do not insert or remove during it: a rehash invalidates every
   /// pointer already yielded.
   iter_raw : (fn(self : &Self) -> HashMapRawIter(K, V))(
-    HashMapRawIter(K, V)(_ctrl : self.ctrl, _data : self.data, _capacity : self.capacity, _index : usize(0))
+    HashMapRawIter(K, V)(_ctrl : self._ctrl, _data : self._data, _capacity : self.capacity, _index : usize(0))
   ),
   /// The first occupied bucket at or after `i`, or `capacity` when there is
   /// none: the borrowed `for`'s cursor step.
@@ -1265,7 +1264,7 @@ impl(
     cond(
       (self.capacity == usize(0)) => usize(0),
       true => {
-        ctrl_ptr := self.ctrl.unwrap();
+        ctrl_ptr := self._ctrl.unwrap();
         while(j < self.capacity, {
           ctrl_byte := (ctrl_ptr.add(j)).*;
           if((ctrl_byte != CTRL_EMPTY) && (ctrl_byte != CTRL_DELETED), {
@@ -1303,8 +1302,8 @@ impl(
       cond(
         (self._map.capacity == usize(0)) => .None,
         true => {
-          ctrl_ptr := self._map.ctrl.unwrap();
-          data_ptr := self._map.data.unwrap();
+          ctrl_ptr := self._map._ctrl.unwrap();
+          data_ptr := self._map._data.unwrap();
           mut(result) := Option(K).None;
           while((self._index < self._map.capacity) && result.is_none(), self._index = (self._index + usize(1)), {
             ctrl_byte := (ctrl_ptr.add(self._index)).*;
@@ -1358,8 +1357,8 @@ impl(
       cond(
         (self._map.capacity == usize(0)) => .None,
         true => {
-          ctrl_ptr := self._map.ctrl.unwrap();
-          data_ptr := self._map.data.unwrap();
+          ctrl_ptr := self._map._ctrl.unwrap();
+          data_ptr := self._map._data.unwrap();
           mut(result) := Option(V).None;
           while((self._index < self._map.capacity) && result.is_none(), self._index = (self._index + usize(1)), {
             ctrl_byte := (ctrl_ptr.add(self._index)).*;

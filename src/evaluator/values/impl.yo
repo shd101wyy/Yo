@@ -36,6 +36,7 @@ pragma(Pragma.AllowUnsafe);
   ast_expr_to_string,
   make_err_expr,
   clone_expr_fresh_ids,
+  ast_expr_strip_unsafe,
   BK_BEGIN,
   BK_GENERIC,
   BK_COLON,
@@ -101,9 +102,9 @@ pragma(Pragma.AllowUnsafe);
 { t_unit, t_type, t_some_t, t_some_t_of_kind, t_usize, register_some_binder_kind, clear_some_binder_kind, generate_some_type_id, enum_phantom_positions } :: import("../../types/creators.yo");
 { is_some_type, is_function_type, is_type_hierarchy_type, is_future_trait_type, is_fn_trait_type, cell_handle_view, is_type_parameter_type } :: import("../../types/guards.yo");
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
-{ is_implicitly_unsafe_capable_file, is_prelude_or_generated_file, is_std_module_path } :: import("../memory-safety.yo");
+{ unsafe_gate, raw_operation_error, is_std_module, require_unsafe_wrap_used, check_rule_t, note_trait_impl_members, is_prelude_or_generated_file, is_std_module_path, enter_shared_text, leave_shared_text } :: import("../memory-safety.yo");
 { Substitution, subst_new, subst_add, subst_add_len_var, subst_set_self, substitute, _subst_clone } :: import("../../types/substitution.yo");
-{ get_all_some_types, gen_drop_uses_roots, is_gen_struct_type, fn_param_origins_narrower, type_mentions_some_type, type_mentions_some_type_named, is_bound_closure_identity, is_opaque_value_type, resolve_cell_chain, is_value_nominal_type, note_move_only_possible, bump_trait_impl_epoch, trait_impl_epoch, fn_param_is_ptr_borrow, type_is_sized, type_carries_origin, nominal_has_hidden_origin, static_origin_marks_text } :: import("../../types/utils.yo");
+{ get_all_some_types, gen_drop_uses_roots, is_gen_struct_type, fn_param_origins_narrower, type_mentions_some_type, type_mentions_some_type_named, is_bound_closure_identity, is_opaque_value_type, resolve_cell_chain, is_value_nominal_type, note_move_only_possible, bump_trait_impl_epoch, trait_impl_epoch, fn_param_is_ptr_borrow, type_is_sized, type_carries_origin, nominal_has_hidden_origin, static_origin_marks_text, type_exposes_raw_pointer } :: import("../../types/utils.yo");
 { type_key, _tk_resolve_arg_slot, TYPE_IDENTITY_CACHE_CAP, type_identity_slot, type_identity_slot_holds, type_identity_cacheable, type_key_memo_check_enabled } :: import("../../types/type-key.yo");
 { stable_func_id, debug_knob, display_module_path, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, parse_raw_int } :: import("../../utils.yo");
 { register_func_type, get_func_type } :: import("../../function-value.yo");
@@ -2916,13 +2917,13 @@ _impl_site_string :: (fn(tok : &Token) -> String)(
 /// and an open type variable (a `?Sized` one included) are rejected (E0622).
 /// Checked on the RESOLVED trait — its nominal key against the prelude
 /// trait's — so an alias is caught too. The prelude and a cell handle
-/// (`cell_handle_view`, the shape V5 gives `Rc` and `Arc`) in a
-/// `pragma(Pragma.AllowUnsafe)` file (V5 decision D2) are not checked.
+/// (`cell_handle_view`, the shape V5 gives `Rc` and `Arc`) in std (V5
+/// decision D2) are not checked.
 _throw_if_deref_impl_outside_prelude :: (fn(trait_ty : &Option(TypeValue), receiver_ty : &TypeValue, trait_ctor : &AstExpr, tok : &Token, env : &Environment, ctx : &mut EvalContext) -> Result(unit, AnyError))({
   if(is_prelude_or_generated_file(Option(String).Some(tok.*.*.module_path.*.clone()), ctx.std_path.clone()), {
     return(.Ok(()));
   });
-  if(cell_handle_view(receiver_ty).is_some() && is_implicitly_unsafe_capable_file(Option(String).Some(tok.*.*.module_path.*.clone())), {
+  if(cell_handle_view(receiver_ty).is_some() && is_std_module_path(&tok.*.*.module_path.*, &ctx.std_path), {
     return(.Ok(()));
   });
   _is_prelude_trait :: (fn(tt : &TypeValue, name : &(str, static), env : &Environment) -> bool)(
@@ -3030,12 +3031,13 @@ _resolved_trait_is :: (fn(trait_ty : &TypeValue, name : &(str, static), env : &E
 /// The marker traits no impl claims freely, checked on the RESOLVED trait of
 /// every positive trait field, concrete or generic: `Sized` and `Escapable`
 /// are derived from a type's structure and never implemented by hand
-/// (decision 49, decision 43 O10); a manual `Send` or `Sync` needs
-/// `pragma(Pragma.AllowUnsafe)` in the file the impl is written in, because a
-/// wrong claim is a data race (THREAD_SAFETY Phase A). The trait's written
-/// name decides nothing: a generic header and an alias reach the same check
+/// (decision 49, decision 43 O10); a manual `Send` or `Sync` is a claim the
+/// compiler cannot check, a raw operation written inside `unsafe(...)`
+/// (`impl(T, unsafe(Send()))`, VERDICTS-112), because a wrong claim is a data
+/// race (THREAD_SAFETY Phase A). The trait's written name decides nothing: a
+/// generic header and an alias reach the same check
 /// (issues/fixed/2026-11-25-a-generic-or-aliased-send-impl-skips-the-allow-unsafe-gate.md).
-_throw_if_unimplementable_marker_impl :: (fn(trait_ty : &Option(TypeValue), tok : &Token, env : &Environment) -> Result(unit, AnyError))({
+_throw_if_unimplementable_marker_impl :: (fn(trait_ty : &Option(TypeValue), tok : &Token, site : &AstExpr, env : &Environment) -> Result(unit, AnyError))({
   tt := match(trait_ty, .Some(t) => Rc.clone(t), .None => return(.Ok(())));
   if(_resolved_trait_is(&tt, "Sized", env), {
     return(.Err(dyn(Box.new(format_error_message(tok, String.from(_SIZED_IS_DERIVED))))));
@@ -3069,16 +3071,17 @@ _throw_if_unimplementable_marker_impl :: (fn(trait_ty : &Option(TypeValue), tok 
     );
   });
   is_send := _resolved_trait_is(&tt, "Send", env);
-  if((is_send || _resolved_trait_is(&tt, "Sync", env)) && !is_implicitly_unsafe_capable_file(Option(String).Some(tok.*.*.module_path.*.clone())), {
+  if((is_send || _resolved_trait_is(&tt, "Sync", env)) && !unsafe_gate(tok, site, &String.from("claiming Send or Sync"), false), {
     (trait_name : String) = if(is_send, String.from("Send"), String.from("Sync"));
     suffix := if(is_send, String.from("send across threads"), String.from("share across threads"));
     return(
       .Err(
         dyn(
           Box.new(
-            format_error_message(
+            raw_operation_error(
               tok,
-              `Manual 'impl(..., ${trait_name}())' requires pragma(Pragma.AllowUnsafe). Add a '// SAFETY:' comment explaining why the type is safe to ${suffix}.`
+              &`A manual '${trait_name}' claim`,
+              &`The compiler derives '${trait_name}' from a type's structure; a hand-written claim is one it cannot check, and a wrong one is a data race. Write it as 'impl(T, unsafe(${trait_name}()))', with a '// SAFETY:' comment explaining why the type is safe to ${suffix}.`
             )
           )
         )
@@ -7341,7 +7344,10 @@ evaluate_module_value :: (
     });
     (fj : usize) = (receiver_arg_idx + usize(1));
     while(fj < n_args, {
-      mf_expr := match(args.get(fj).cloned(), .None => make_err_expr(), .Some(e) => e);
+      // `unsafe(Send())`: a claim written inside `unsafe(...)` is the same
+      // trait field (VERDICTS-112, `_throw_if_unimplementable_marker_impl`).
+      mf_written := match(args.get(fj).cloned(), .None => make_err_expr(), .Some(e) => e);
+      mf_expr := ast_expr_strip_unsafe(&mf_written);
       fj = (fj + usize(1));
       _mutate_impl_in_flight_at(c2_stack_i, r => {
         r.current_top_index = (fj - usize(1));
@@ -7451,7 +7457,14 @@ evaluate_module_value :: (
         g_trait_ty_opt := try(_try_lookup_trait_type(&trait_fn_expr2, &forall_env, ctx));
         try(_throw_if_deref_impl_outside_prelude(&g_trait_ty_opt, &receiver_type_pattern, &mf_expr, ast_expr_token(&mf_expr), &forall_env, ctx));
         try(_throw_if_acyclic_impl(&g_trait_ty_opt, ast_expr_token(&mf_expr), &forall_env));
-        try(_throw_if_unimplementable_marker_impl(&g_trait_ty_opt, ast_expr_token(&mf_expr), &forall_env));
+        try(_throw_if_unimplementable_marker_impl(&g_trait_ty_opt, ast_expr_token(&mf_expr), &mf_expr, &forall_env));
+        match(require_unsafe_wrap_used(&mf_written), .Some(uw_err) => return(.Err(dyn(Box.new(uw_err)))), .None => ());
+        match(
+          check_rule_t(&mf_expr, type_exposes_raw_pointer(&receiver_type_pattern, &ArrayList(TypeValue).new()), &type_to_string(&receiver_type_pattern)),
+          .Some(rt_err) => return(.Err(dyn(Box.new(rt_err)))),
+          .None => ()
+        );
+        note_trait_impl_members(&mf_expr);
         g_trait_ty := match(&g_trait_ty_opt, .Some(t) => Rc.clone(t), .None => t_unit());
         // `Drop` only on the receivers it accepts, as
         // Case 3 checks through `g_check_self_constraints_fn`; a blanket
@@ -7893,7 +7906,10 @@ evaluate_module_value :: (
     match(
       args.get(field_idx).cloned(),
       .None => (),
-      .Some(field_expr) => {
+      .Some(field_expr_written) => {
+        // `unsafe(Send())`: a claim written inside `unsafe(...)` is the same
+        // trait field (VERDICTS-112, `_throw_if_unimplementable_marker_impl`).
+        field_expr := ast_expr_strip_unsafe(&field_expr_written);
         _mutate_impl_in_flight_at(c3_stack_i, r => {
           r.current_top_index = field_idx;
         });
@@ -8021,7 +8037,14 @@ evaluate_module_value :: (
           current_trait_ty = try(_try_lookup_trait_type(&trait_fn_expr, &local_env, ctx));
           try(_throw_if_deref_impl_outside_prelude(&current_trait_ty, &receiver_ty, &field_expr, ast_expr_token(&field_expr), &local_env, ctx));
           try(_throw_if_acyclic_impl(&current_trait_ty, ast_expr_token(&field_expr), &local_env));
-          try(_throw_if_unimplementable_marker_impl(&current_trait_ty, ast_expr_token(&field_expr), &local_env));
+          try(_throw_if_unimplementable_marker_impl(&current_trait_ty, ast_expr_token(&field_expr), &field_expr, &local_env));
+          match(require_unsafe_wrap_used(&field_expr_written), .Some(uw_err) => return(.Err(dyn(Box.new(uw_err)))), .None => ());
+          match(
+            check_rule_t(&field_expr, type_exposes_raw_pointer(&receiver_ty, &ArrayList(TypeValue).new()), &type_to_string(&receiver_ty)),
+            .Some(rt_err) => return(.Err(dyn(Box.new(rt_err)))),
+            .None => ()
+          );
+          note_trait_impl_members(&field_expr);
           // Record that this type implements the trait (by its base id) in the
           // type's trait list, so `Type.impls(T, Trait)` resolves by identity at
           // trait-checking step 4 — the impl'd trait is pushed onto the
@@ -8424,7 +8447,9 @@ evaluate_module_value :: (
                           d_out := ArrayList(AstExpr).new();
                           d_depths := forcing_depths();
                           g_mat_default_err.with_mut(xs => xs.clear());
+                          enter_shared_text();
                           _materialize_default_body(&d_body_clone, d_sub_ty.clone(), d_fresh_id.clone(), &d_env, ctx, &mut d_out);
+                          leave_shared_text();
                           truncate_forcing_depths(d_depths);
                           d_env.pop_frame();
                           ctx.self_type = d_saved_self;
@@ -8996,7 +9021,7 @@ _clear_move_only_memo :: (fn() -> unit)({
   g_move_only_fast.with_mut(xs => xs.clear());
   g_move_only_fast_answers.with_mut(xs => xs.clear());
 });
-/// Rule D1: may some value's destructor run code outside a pragma'd file?
+/// Rule D1: may some value's destructor run code outside std?
 d1_drop_accounting_needed :: (fn() -> bool)(g_unaudited_drop_impl_exists);
 /// `written`: the impl is written in source, not the compiler's `Drop` of a
 /// generator or coroutine type (`is_gen_struct_type`), which opens no D1 gate
@@ -9005,7 +9030,7 @@ _add_move_only_decl :: (fn(d : &MoveOnlyDecl, written : bool) -> unit)({
   g_move_only_decls.with_mut({ d : d.clone() }(xs) => xs.push(d.clone()));
   _clear_move_only_memo();
   note_move_only_possible();
-  if(written && !is_implicitly_unsafe_capable_file(Option(String).Some(d.owner.clone())), {
+  if(written && !is_std_module(&d.owner), {
     g_unaudited_drop_impl_exists = true;
   });
 });

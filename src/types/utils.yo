@@ -75,7 +75,6 @@ pragma(Pragma.AllowUnsafe);
   is_weak_handle_type,
   is_prelude_allocator_struct,
   is_prelude_io_struct,
-  is_prelude_join_handle_struct,
   is_counted_handle_value_type,
   is_fn_trait_type,
   is_box_future_type
@@ -5018,10 +5017,6 @@ derive(_ReprMemoEntry, Clone);
 /// computed under a cut depends on the path, so it is not memoized. A `true`
 /// is exact either way.
 (mut(g_repr_cut) : bool) = false;
-/// Set by `parameter_type_contains_raw_ptr` for one walk: the prelude's
-/// `Allocator` and `Io` are opaque handles there, not raw views, and so are
-/// the task handles (`is_prelude_join_handle_struct`).
-(mut(g_repr_allocator_opaque) : bool) = false;
 _repr_path_contains :: (fn(ty : &TypeValue) -> bool)({
   (i : usize) = usize(0);
   while(i < g_repr_path.with(_c_len_4), {
@@ -5054,16 +5049,11 @@ _repr_memo_store :: (fn(key : &String, ty : &TypeValue, answer : bool) -> unit)(
   bucket_owned := bucket.clone();
   _ := g_repr_memo.with_mut({ key_owned, bucket_owned }(m) => m.insert(key_owned.clone(), bucket_owned));
 });
-/// Start a top-level predicate call: an empty memo, no cut, no opaque
-/// handle. Clearing `g_repr_allocator_opaque` here (not only in the wrapper's
-/// epilogue) keeps a walk that died mid-flight from leaking the flag into the
-/// next plain-predicate call — the resident `check --watch` evaluator relies
-/// on that.
+/// Start a top-level predicate call: an empty memo, no cut.
 _repr_memo_reset :: (fn() -> unit)({
   g_repr_memo.with_mut(m => m.clear());
   g_repr_path.with_mut(xs => xs.clear());
   g_repr_cut = false;
-  g_repr_allocator_opaque = false;
 });
 /// Internal: does `ty`'s representation transitively contain a raw pointer
 /// (`Ptr`)? `object`/`Dyn` short-circuit to `false` (Rc keeps their
@@ -5080,29 +5070,6 @@ _type_repr_contains_raw_ptr :: (fn(ty : &TypeValue, depth : usize) -> bool)(
     },
     is_reference_struct_type(ty) => false,
     is_dyn_type(ty) => false,
-    // The parameter gate's opaque handles: safe code can hold and pass on an
-    // `Allocator` or an `Io` but not dereference their words (`a.alloc(n)`,
-    // `io.vtable`, stay gated by the raw-value rule). The interface-shaped
-    // `Io` is two raw words like `Allocator`
-    // (plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md §2), and every async
-    // signature takes one.
-    (g_repr_allocator_opaque && (is_prelude_allocator_struct(ty) || is_prelude_io_struct(ty))) => false,
-    // A task handle (`JoinHandle(T)`, `ScopedJoinHandle(T)`) holds one
-    // reference to a task block its own methods manage: safe code holds it,
-    // passes it on and awaits it, but cannot reach the pointer. What the task
-    // returns (`T`) is the only thing it can expose.
-    (g_repr_allocator_opaque && is_prelude_join_handle_struct(ty)) => match(
-      ty,
-      Rc(.Struct({ type_arguments : jh_tas })) => {
-        (jh_i : usize) = usize(0);
-        (jh_found : bool) = false;
-        while((jh_i < jh_tas.len()) && !jh_found, jh_i = (jh_i + usize(1)), {
-          jh_found = match(jh_tas.get(jh_i), .Some(ta) => recur(&ta, depth - usize(1)), .None => false);
-        });
-        jh_found
-      },
-      _ => false
-    ),
     // The unique `Box`'s cell pointer is an owned cell, not a raw view: it
     // carries what its payload carries.
     unique_box_payload_type(ty).is_some() => match(unique_box_payload_type(ty), .Some(payload) => recur(&payload, depth - usize(1)), .None => false),
@@ -5233,17 +5200,114 @@ type_representation_contains_raw_ptr :: (fn(ty : &TypeValue) -> bool)({
   _repr_memo_reset();
   _type_repr_contains_raw_ptr(ty, usize(1024))
 });
-/// The safe-code parameter gate's question: `type_representation_contains_raw_ptr`
-/// with the prelude's `Allocator` as an opaque handle, so `Allocator`,
-/// `Option(Allocator)` and a struct holding one may be parameter types in a
-/// safe file (plans/reference/ALLOCATOR_PLACEMENT.md, step A2). Every other
-/// caller keeps the plain predicate.
-parameter_type_contains_raw_ptr :: (fn(ty : &TypeValue) -> bool)({
-  _repr_memo_reset();
-  g_repr_allocator_opaque = true;
-  found := _type_repr_contains_raw_ptr(ty, usize(1024));
-  g_repr_allocator_opaque = false;
-  found
+/// Rule P of VERDICTS-112: does a caller holding a `ty` name a raw pointer?
+/// A pointer does, and so does a reference, `Option`, tuple, array, slice,
+/// union or enum payload of one, and a struct with such a field that is not
+/// `_`-private. It is decided by what a caller can name, never by layout: a
+/// struct whose pointer fields are all private (`ArrayList(T)`,
+/// `JoinHandle(T)`) exposes nothing, and the unique `Box` exposes what its
+/// payload exposes. A component whose type is one of `opaque`, the type
+/// arguments a signature spelled as type parameters, exposes nothing:
+/// generic code exposes nothing, whatever it is instantiated with. The
+/// prelude's `Io` and `Allocator` expose nothing for one release (UA-A); UA-B
+/// makes their fields private behind `from_raw`.
+type_exposes_raw_pointer :: (fn(ty : &TypeValue, opaque : &ArrayList(TypeValue)) -> bool)({
+  seen := HashSet(String).new();
+  opaque_keys := HashSet(String).new();
+  for(opaque, o => {
+    _ := opaque_keys.insert(type_to_string(o));
+  });
+  _type_exposes_raw_pointer(ty, &opaque_keys, &mut seen, usize(16), true)
+});
+/// Does a holder of `ty` name a raw pointer, the `Io` and `Allocator` handles
+/// included? The flow-rooting gates leave such a value alone (VERDICTS-112: a
+/// pointer a caller can name is held, stored and returned freely) and guard
+/// only a private-pointer view (an iterator, a slice).
+type_holds_nameable_pointer :: (fn(ty : &TypeValue) -> bool)({
+  seen := HashSet(String).new();
+  opaque_keys := HashSet(String).new();
+  _type_exposes_raw_pointer(ty, &opaque_keys, &mut seen, usize(16), false)
+});
+_type_exposes_raw_pointer :: (fn(ty : &TypeValue, opaque : &HashSet(String), seen : &mut HashSet(String), depth : usize, exempt : bool) -> bool)({
+  if(depth == usize(0), {
+    return(false);
+  });
+  if((opaque.len() > usize(0)) && opaque.contains(&type_to_string(ty)), {
+    return(false);
+  });
+  if(exempt && (is_prelude_allocator_struct(ty) || is_prelude_io_struct(ty)), {
+    return(false);
+  });
+  match(
+    unique_box_payload_type(ty),
+    .Some(payload) => {
+      return(recur(&payload, opaque, seen, depth - usize(1), exempt));
+    },
+    .None => ()
+  );
+  match(
+    &t_refine_inner(ty),
+    Rc(.Pointer(_)) => true,
+    Rc(.Reference(rp, _, _)) => recur(rp, opaque, seen, depth - usize(1), exempt),
+    Rc(.Struct({ id : sid, field_labels : fls, field_types : fts, is_source_namespace : ns })) => {
+      if(ns.* || seen.contains(&`s:${sid}`), {
+        return(false);
+      });
+      _ := seen.insert(`s:${sid}`);
+      (i : usize) = usize(0);
+      while(i < fts.len(), i = (i + usize(1)), {
+        label := match(fls.get(i), .Some(l) => l, .None => String.new());
+        if(!label.starts_with("_"), {
+          ft := match(fts.get(i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
+          if(recur(&ft, opaque, seen, depth - usize(1), exempt), {
+            return(true);
+          });
+        });
+      });
+      false
+    },
+    Rc(.EnumT({ id : eid, variant_fields : vfs })) => {
+      if(seen.contains(&`e:${eid}`), {
+        return(false);
+      });
+      _ := seen.insert(`e:${eid}`);
+      (vi : usize) = usize(0);
+      while(vi < vfs.len(), vi = (vi + usize(1)), {
+        vf := match(vfs.get(vi), .Some(f) => f, .None => no_types());
+        (fi : usize) = usize(0);
+        while(fi < vf.len(), fi = (fi + usize(1)), {
+          ft := match(vf.get(fi), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
+          if(recur(&ft, opaque, seen, depth - usize(1), exempt), {
+            return(true);
+          });
+        });
+      });
+      false
+    },
+    Rc(.Tuple({ field_types : fts })) => {
+      (i : usize) = usize(0);
+      while(i < fts.len(), i = (i + usize(1)), {
+        ft := match(fts.get(i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
+        if(recur(&ft, opaque, seen, depth - usize(1), exempt), {
+          return(true);
+        });
+      });
+      false
+    },
+    Rc(.Union({ field_types : fts })) => {
+      (i : usize) = usize(0);
+      while(i < fts.len(), i = (i + usize(1)), {
+        ft := match(fts.get(i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
+        if(recur(&ft, opaque, seen, depth - usize(1), exempt), {
+          return(true);
+        });
+      });
+      false
+    },
+    Rc(.SliceT(el)) => recur(&el.*, opaque, seen, depth - usize(1), exempt),
+    Rc(.Array({ element : el })) => recur(&el.*, opaque, seen, depth - usize(1), exempt),
+    _ => false
+  )
 });
 /// Internal: sibling of `_type_repr_contains_raw_ptr` that ALSO treats
 /// `object`/`Dyn` as a "yes" leaf — used by the slice-flowability arg-source
@@ -5430,7 +5494,7 @@ export(type_contains_some_type_deep);
 export(type_mentions_impl_fn_or_future, is_future_value_type);
 export(fn_type_unrepresentable_impl, fn_type_unrepresentable_impl_message, fn_type_unrepresentable_impl_help);
 export(get_size_of_type, get_alignment_of_type);
-export(type_representation_contains_raw_ptr, parameter_type_contains_raw_ptr, type_may_provide_slice_source);
+export(type_representation_contains_raw_ptr, type_exposes_raw_pointer, type_holds_nameable_pointer, type_may_provide_slice_source);
 /// Does `ty` mention a trait's `Self` (a SomeT named `Self`)?
 _mentions_trait_self :: (fn(ty : &TypeValue) -> bool)({
   somes := get_all_some_types(ty);

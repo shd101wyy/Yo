@@ -31,6 +31,7 @@
 { t_unit } :: import("../../types/creators.yo");
 { set_propagate_def_time_errors, propagate_def_time_errors, set_cee_observed_error, clear_cee_observed_error, cee_observed_error, record_cee_error_message, cee_observed_messages } :: import("../../types/flowability.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
+{ pending_unsafe_wraps_mark, drop_pending_unsafe_wraps_since, judge_pending_unsafe_wraps_since } :: import("../memory-safety.yo");
 /// Evaluate `arg_expr` and report whether it FAILED with a compile error:
 /// `evaluate_expression_raw` returns the error, and this helper returns `true`
 /// for it. If the eval succeeds, control reaches the final `false`.
@@ -38,14 +39,26 @@ _comptime_expect_error_arg_threw :: (
   fn(arg_expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> bool
 )({
   clear_cee_observed_error();
+  wraps_mark := pending_unsafe_wraps_mark();
   _r := match(
     evaluate_expression_raw(arg_expr, env, ctx),
     .Ok(v) => v,
     .Err(_err) => {
+      drop_pending_unsafe_wraps_since(wraps_mark);
       // The text too, for the expected-text check.
       record_cee_error_message(error_message_text(&_err));
       return(true);
     }
+  );
+  // An `unsafe(...)` the argument evaluated is judged here (E1002), not when
+  // the module walk ends.
+  match(
+    judge_pending_unsafe_wraps_since(wraps_mark),
+    .Some(e1002) => {
+      record_cee_error_message(error_message_text(&e1002));
+      return(true);
+    },
+    .None => ()
   );
   // The non-raw wrapper swallows errors raised beneath it (it returns no
   // error); in propagate mode it records them on the observation channel —
@@ -204,7 +217,6 @@ evaluate_comptime_expect_error :: (
   saved_receiver := ctx.receiver_type.clone();
   saved_eval_fn_type := ctx.is_evaluating_function_type;
   saved_unsafe_fn_type := ctx.is_unsafe_function_type;
-  saved_unsafe_ctx := ctx.unsafe_context;
   saved_where := ctx.is_inside_where_clause;
   saved_lhs := ctx.is_lhs_of_assignment;
   saved_ret_impl := ctx.function_return_impl_concrete_type.clone();
@@ -272,7 +284,6 @@ evaluate_comptime_expect_error :: (
   ctx.receiver_type = saved_receiver;
   ctx.is_evaluating_function_type = saved_eval_fn_type;
   ctx.is_unsafe_function_type = saved_unsafe_fn_type;
-  ctx.unsafe_context = saved_unsafe_ctx;
   ctx.is_inside_where_clause = saved_where;
   ctx.is_lhs_of_assignment = saved_lhs;
   ctx.function_return_impl_concrete_type = saved_ret_impl;

@@ -52,6 +52,21 @@ note_borrowed_match_site :: (fn(tok : &Token, kind : u8) -> unit)({
   ()
 });
 export(borrowed_match_scrutinee_kind, note_borrowed_match_site);
+/// The `unsafe(...)` wraps written around a borrow's value (`y := unsafe(&p.*)`,
+/// `(y : &T) = unsafe(&p.*)`, `y = unsafe(&p.*)`; VERDICTS-112), by the
+/// lent place's token position: the desugar peels the wrap as it builds the
+/// local borrow, since every consumer of `__yo_imm(y) := place` reads its
+/// right side as the place. The region is lexical (read from the module's
+/// text), so the place's raw operation is still admitted; the evaluator
+/// judges the peeled wrap (E1002) and `yo unsafe-report` counts it through
+/// this table. Keyed by position, which a cloned node keeps.
+(g_peeled_unsafe_wraps : RefCell(HashMap(String, Token))) = RefCell(HashMap(String, Token)).new(HashMap(String, Token).new());
+/// The `unsafe` word of the wrap peeled from around the borrow of `place`.
+peeled_unsafe_wrap_of :: (fn(place : &AstExpr) -> Option(Token))({
+  key := _borrowed_match_site_key(&ast_expr_token(place));
+  g_peeled_unsafe_wraps.with({ key }(m) => m.get(&key).cloned())
+});
+export(peeled_unsafe_wrap_of);
 /// The bindings declared mutable with `mut(name)` (decision 47 step 2,
 /// plans/reference/VALUES_AND_OWNERSHIP.md): locals, pattern and destructuring bindings,
 /// `mut(x) ::`, `comptime(mut(x)) :=` and the module-level `static mut`
@@ -2048,6 +2063,28 @@ _borrow_sigil_of :: (fn(e : &AstExpr) -> Option(_BorrowSigil))(
     Rc(.Atom(_, _)) => Option(_BorrowSigil).None
   )
 );
+/// A borrow's value: a sigil, or a sigil wrapped in `unsafe(...)`, whose wrap
+/// is peeled and recorded (`g_peeled_unsafe_wraps`).
+_value_sigil_of :: (fn(e : &AstExpr) -> Option(_BorrowSigil))(
+  match(
+    _borrow_sigil_of(e),
+    .Some(s) => Option(_BorrowSigil).Some(s),
+    .None => if(ast_expr_is_fn_call_of(e, BF_UNSAFE, Option(usize).Some(usize(1))), match(
+      _borrow_sigil_of(&_bs_arg(e, usize(0))),
+      .Some(us) => {
+        key := _borrowed_match_site_key(&ast_expr_token(&us.inner));
+        head := match(e, Rc(.FnCall(_, Rc(.Atom(_, ht)), _, _, _)) => Rc.clone(ht.*), _ => ast_expr_token(e));
+        _old := g_peeled_unsafe_wraps.with_mut({ key, head }(m) => m.insert(key, head));
+        Option(_BorrowSigil).Some(us)
+      },
+      .None => Option(_BorrowSigil).None
+    ), Option(_BorrowSigil).None)
+  )
+);
+/// `e` is a borrow's value as `_value_sigil_of` reads it (allocation-free).
+_bs_is_value_sigil :: (fn(e : &AstExpr) -> bool)(
+  _bs_is_sigil(e) || (ast_expr_is_fn_call_of(e, BF_UNSAFE, Option(usize).Some(usize(1))) && _bs_is_sigil(&_bs_arg(e, usize(0))))
+);
 /// `__yo_imm(args...)` / `__yo_mut(args...)`, its head synthesized at the sigil `at`.
 _borrow_mode_call :: (fn(is_mut : bool, args : &ArrayList(AstExpr), at : &Token) -> AstExpr)({
   mtok := _synth_desugar_tok(TokenKind.Identifier, cond(is_mut => BK_MUT, true => BK_IMM), at);
@@ -2339,7 +2376,7 @@ _bs_local_borrow_stmt :: (fn(s : &AstExpr, reg : bool) -> Option(AstExpr))(
   match(
     _bs_infix_pair(s, BK_INIT_ASSIGN),
     .Some(ip) => match(
-      _borrow_sigil_of(&ip.rhs),
+      if(_bs_local_borrow_name(&ip.lhs, false).is_some(), _value_sigil_of(&ip.rhs), _borrow_sigil_of(&ip.rhs)),
       .Some(sg) => match(
         _bs_local_borrow_name(&ip.lhs, reg),
         .Some(n) => Option(AstExpr).Some(_bs_with_operands(s, _borrow_mode_call1(sg.is_mut, &n, &sg.tok), &sg.inner)),
@@ -2357,7 +2394,7 @@ _bs_any_local_borrow_stmt :: (fn(stmts : &ArrayList(AstExpr)) -> bool)({
   while(i < stmts.len(), i = (i + usize(1)), {
     hit := match(
       stmts.get(i).cloned(),
-      .Some(a) => (_bs_is_infix_of(&a, BK_INIT_ASSIGN) && _bs_is_sigil(_bs_arg(&a, usize(1))) && _bs_local_borrow_name(_bs_arg(&a, usize(0)), false).is_some()),
+      .Some(a) => (_bs_is_infix_of(&a, BK_INIT_ASSIGN) && _bs_is_value_sigil(_bs_arg(&a, usize(1))) && _bs_local_borrow_name(_bs_arg(&a, usize(0)), false).is_some()),
       .None => false
     );
     if(hit, {
@@ -2397,7 +2434,7 @@ _is_borrow_spelling_target :: (fn(e : &AstExpr) -> bool)(
       },
       ast_expr_is_fn_call_of(e, BK_BEGIN, Option(usize).None) => _bs_any_local_borrow_stmt(&args.*),
       _bs_is_infix_of(e, BK_ASSIGN) => (
-        _bs_is_sigil(_bs_arg(e, usize(1))) && (_bs_is_name(_bs_arg(e, usize(0))) || (_bs_is_infix_of(_bs_arg(e, usize(0)), BK_COLON) && _bs_is_name(_bs_arg(_bs_arg(e, usize(0)), usize(0))) && (_bs_is_sigil(_bs_arg(_bs_arg(e, usize(0)), usize(1))) || _bs_is_origin_sigil(_bs_arg(_bs_arg(e, usize(0)), usize(1))))))
+        _bs_is_value_sigil(_bs_arg(e, usize(1))) && (_bs_is_name(_bs_arg(e, usize(0))) || (_bs_is_infix_of(_bs_arg(e, usize(0)), BK_COLON) && _bs_is_name(_bs_arg(_bs_arg(e, usize(0)), usize(0))) && (_bs_is_sigil(_bs_arg(_bs_arg(e, usize(0)), usize(1))) || _bs_is_origin_sigil(_bs_arg(_bs_arg(e, usize(0)), usize(1))))))
       ),
       is_for_desugar_target(e) => _bs_is_sigil(_bs_arg(e, usize(0))),
       true => false
@@ -2479,7 +2516,7 @@ _borrow_spelling_rewrite :: (fn(e : &AstExpr) -> Option(AstExpr))({
   match(
     _bs_infix_pair(e, BK_ASSIGN),
     .Some(sp) => {
-      rs := _borrow_sigil_of(&sp.rhs);
+      rs := _value_sigil_of(&sp.rhs);
       if(_bs_is_name(&sp.lhs), {
         return(
           match(
@@ -3893,6 +3930,13 @@ _projection_tail :: (fn(e : &AstExpr, is_mut : bool, value : bool, mismatches : 
         ret_arg := _bs_arg(e, usize(0));
         new_ret := _projection_tail(&ret_arg, is_mut, value, mismatches);
         _with_arg(e, usize(0), &new_ret)
+      },
+      // `unsafe(&p.*)`: the wrap is transparent, so the place it yields is
+      // the result position (VERDICTS-112: the deref is the raw operation).
+      ast_expr_is_fn_call_of(e, BF_UNSAFE, Option(usize).Some(usize(1))) => {
+        un_arg := _bs_arg(e, usize(0));
+        new_un := _projection_tail(&un_arg, is_mut, value, mismatches);
+        _with_arg(e, usize(0), &new_un)
       },
       match(e, Rc(.Atom(_, pa_tok)) => (pa_tok.*.*.kind == TokenKind.Identifier), _ => false) => _projection_read_tail(e, is_mut, value),
       // A call (P8b): the reference a projection call returns is lent on.

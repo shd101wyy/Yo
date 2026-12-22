@@ -363,8 +363,9 @@ export(main);
   `impl(E, From(A)(from : (e -> .A(e))), From(B)(…));`.
 - `opt == .None` needs `Eq` on the payload (E0610); `is_none()` and `match`
   work for every `T`.
-- `unwrap`/`expect` are E0611 outside unsafe and test files: `match`,
-  `unwrap_or`, `map`, ... (`assert`/`panic` are for bugs; a panic ends the process).
+- `unwrap`/`expect` carry `requires(self.is_some())` (`is_ok()`/`is_err()`):
+  a caller that cannot show it writes `match`, `unwrap_or`, `map`, ...
+  (`assert`/`panic` are for bugs; a panic ends the process).
 
 ```yo
 { assert } :: import("std/assert");
@@ -503,12 +504,16 @@ export(main);
 
 ## Unsafe code and FFI
 
-Only a file declaring `pragma(Pragma.AllowUnsafe);` may hold raw pointers
-(`addr_of(x)` gives `*(T)`; `&x` never does), dereference them or call C.
+Any file may hold, store, return and compare a raw pointer (`*(T)`;
+`&x` never makes one). Every raw operation goes inside `unsafe(...)` with a
+`// SAFETY:` comment, else E1001: `addr_of(x)`, `p.*`, a union member read,
+a C call, and a call whose signature takes a type exposing a `*(T)` (a
+`_`-private field or a type parameter exposes nothing):
+`unsafe(p.* = (p.* + i32(1)))`, `r := unsafe(&p.*)`. A wrap with no raw
+operation is E1002; a trait impl for a type exposing a pointer holds none
+(E1003). `yo fix <path> --unsafe-wraps` places the wraps; `yo unsafe-report`
+lists the functions that hold one. Examples: `yo context --doc FFI`.
 - `&` writes only via `UnsafeCell(T)` (`c.get()` is `*T`), its origins invariant; a raw pointer no origin, a nominal its type args' (`Deque(&T)` E0909; `Box(&T)`/`ArrayList(&T)` ok).
-Wrap each such operation in `unsafe(...)` (required for C calls) with a
-`// SAFETY:` comment: `unsafe(p.* = (p.* + i32(1)))`. Examples:
-`yo context --doc FFI`.
 
 ## Modules, projects, tests
 
@@ -521,8 +526,7 @@ Wrap each such operation in `unsafe(...)` (required for C calls) with a
   same-directory siblings (E0405).
 - Dependencies live in `yo.toml` (`yo add user/repo`); `yo install` fetches
   them, and `import("dep/...")` resolves through the nearest manifest.
-- Tests live in `*.test.yo` files (`unwrap` is allowed there). `assert` is not
-  in the prelude:
+- Tests live in `*.test.yo` files. `assert` is not in the prelude:
 
 ```yo
 { assert } :: import("std/assert");
