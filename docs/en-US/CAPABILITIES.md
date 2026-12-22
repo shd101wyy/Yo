@@ -296,15 +296,15 @@ export(main);
   statement after the call, and the failure of a step is the coroutine's
   `Return`, a `Result`, so the one-kind-of-exit rule holds on both sides.
 
-## Proving against a handler's contract
+## A handler's contract
 
-A call through a handler is a trait call, and the verifier proves the caller
-from the contract the trait declares, never from an implementation. The
-handler's trait states what an operation needs (`requires`) and promises
-(`ensures`); a function that takes the handler as `Impl(Tr)`, as a bounded type
-variable or as `&Dyn(Tr)` is proved once for every handler. Each `impl` is
-proved against the same contract in its own tasks, and an `impl` member that
-declares no clause inherits the trait's and asserts it at run time. A trait
+A call through a handler is a trait call: the caller relies on the contract
+the trait declares, never on an implementation. The handler's trait states
+what an operation needs (`requires`) and promises (`ensures`); a function that
+takes the handler as `Impl(Tr)`, as a bounded type variable or as `&Dyn(Tr)`
+relies on it for every handler. Each `impl` answers for the same contract, and
+an `impl` member that declares no clause inherits the trait's and asserts it at
+run time. A trait
 whose contract speaks about the state behind `self` names that state through
 an observer, a `self : &Self` member the contract reads. The rules and
 examples are in

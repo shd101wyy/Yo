@@ -1323,9 +1323,8 @@ or `spare` is exempt (a safe-mode privilege token). Check with `yo public-safe-r
 
 ## Design-by-contract: `requires` / `ensures` / `invariant` / `ghost`
 
-Backed by the Z3 verifier (`plans/backlog/FORMAL_VERIFICATION.md`). Contracts always lower to
-run-time `assert(...)` (`comptime_assert(...)` in comptime fns); `yo check`, `yo compile`, `yo build` and
-`yo verify` discharge them in the modules they prove (`docs/en-US/FORMAL_VERIFICATION.md`).
+Contracts lower to run-time `assert(...)` (`comptime_assert(...)` in comptime fns); no command proves them in
+this release (PROOF_KERNEL K0; `docs/en-US/FORMAL_VERIFICATION.md`).
 
 - **Clauses go in the parameter list in this enforced order**: `generic(...)`, parameters, `where(...)`,
   `requires(...)`, `ensures(...)`, `decreases(...)`, `assumed()`. Out of order is a syntax error ("X appears
@@ -1382,16 +1381,10 @@ for(usize(0) .. n, invariant(sum <= (i * n)), i => {
   and a clause never calls a lemma (E0928); a law's clauses may call contracted functions, and a law cites a
   lemma in its proof block: `law(fn(..., ensures(q)) -> unit, { lemma(args); })`.
 - No verification pragma exists: `pragma(Pragma.Verify);` and `pragma(Pragma.VerifyOrAssert);` are E0402
-  (`yo fix` deletes the line). Every module a command proves (`check`: each file; `compile`: the entry;
-  `build`: every module of the package; `verify`: its target) is proved in one mode: an unproven, infeasible
-  or solver-error finding keeps its runtime check and passes; `refuted` and `contradictory` fail. What has no
-  run-time assert fails unless `ok` ("no fallback, no pass", DEFAULT_ON_VERIFICATION D14, D17): a `law`, a
-  `lemma` (an `assumed()` one passes), a recursive `logic` function's termination, an `ensures` that cannot
-  run, a call's obligation for a callee `requires` that cannot run (or a lemma's), an `impl-variance@`
-  obligation, and a coroutine's `yields` or `completes` clause that cannot run (an `accepts` that cannot run
-  is E0948). A body the walk cannot enter still fails on such a call (`subset-error`). Proving removes no
-  check: every clause that can run is asserted, and only `yo compile --proved-checks erase` drops a check whose
-  proof rests on nothing unchecked (default `keep`).
+  (`yo fix` deletes the line). Every clause that can run is asserted at run time in every build. One that
+  cannot run (a quantifier, `==>`, a std/spec ghost collection, `distinct`, a `logic` call; every `law`,
+  `lemma`, `decreases` and loop `invariant`) is type-checked and counted in the run's one
+  `contracts: N clause(s) unchecked` report, which names the first five (an `accepts` that cannot run is E0948).
 - Refinement aliases live in `std/spec/` (`NonZero`, `Bounded`, `Positive`, …); run-time gates
   (`check_non_zero`, `check_bounded`) construct them from unrefined values.
 
