@@ -419,6 +419,10 @@ Tagged :: (fn(comptime(T) : Type) -> comptime(Type))(
   `peek(&p.s, { p = q; k })`, `peek(&p.s, reset(&mut p))` are errors. A read or `&` relend later is fine
   (`xs.push(xs.len())`), as is a write to a disjoint field. Move a copy (`eat(a.clone())`) or compute the
   later argument first (`k := reset(&mut p); peek(&p.s, k)`).
+- The spelling of the later lend does not matter: with `x : &mut P`, a bare `count(x)`, `.Some(x)`, `H(x)(r : x)`
+  or a block's `y := &mut x.xs` lends `x` as `count(&mut x.*)` does, so `f(x, count(x))` and
+  `x.xs.push(count(x))` are E0910 whatever `count` returns. A helper `(fn(x : &mut P) -> &mut T)` lends all of `x`
+  (its signature names no field); write a disjoint `&mut x.ys` in place.
 - Two lends of one call may not overlap when one is `&mut` and both are rooted at the same value local
   (either order): `s.push_str(s.as_str())`, `f(&mut p, &p.name)`, `f(&mut p.name, &p)` — copy one side first
   (`t := s.clone(); s.push_str(t.as_str())`). Two `&` lends and disjoint fields pass; an `Rc` root is not a value
@@ -1202,8 +1206,10 @@ q := (x + i32(1)); // runtime add: ABORTS (use x.wrapping_add(i32(1)) to wrap)
   arm, `T(x)`): `(y : u8) = 300`, `f(200 + 100)` for `a : u8`, `u8(300)` are errors; `(y : i8) = -128` and
   `k :: 3; (y : u8) = k` are fine. A conversion between two TYPED integers (`u8(some_i32)`) truncates
   unchecked. `1 << 40` fails because a bare literal receiver defaults to `i32`: write `u64(1) << u64(40)`.
-  The compiler holds a `comptime_int` exactly in -9223372036854775808..=18446744073709551615 (its true value,
-  sign included; E0952 outside it, VERDICTS-124), so `u64(0 - 1)` and `i64(10000000000000000000)` are E1102.
+  A `comptime_int` is exact at any size (true value and sign, folded on `BigNat`, VERDICTS-126), so
+  `u64(0 - 1)`, `i64(10000000000000000000)` and a 25-digit value into any integer type are E1102, and one above
+  a float's largest finite value into that float is E1102. A magnitude of `2^65536` or more is E0952. `src/`
+  and `std/` spell no literal above `u64.MAX` until `SEED_VERSION` carries v0.2.92 (the seed refuses it).
 
 ## `unsafe`, raw pointers and FFI
 
@@ -1317,9 +1323,8 @@ or `spare` is exempt (a safe-mode privilege token). Check with `yo public-safe-r
 
 ## Design-by-contract: `requires` / `ensures` / `invariant` / `ghost`
 
-Backed by the Z3 verifier (`plans/backlog/FORMAL_VERIFICATION.md`). Contracts always lower to
-run-time `assert(...)` (`comptime_assert(...)` in comptime fns); `yo check`, `yo compile`, `yo build` and
-`yo verify` discharge them in the modules they prove (`docs/en-US/FORMAL_VERIFICATION.md`).
+Contracts lower to run-time `assert(...)` (`comptime_assert(...)` in comptime fns); no command proves them in
+this release (PROOF_KERNEL K0; `docs/en-US/FORMAL_VERIFICATION.md`).
 
 - **Clauses go in the parameter list in this enforced order**: `generic(...)`, parameters, `where(...)`,
   `requires(...)`, `ensures(...)`, `decreases(...)`, `assumed()`. Out of order is a syntax error ("X appears
@@ -1376,16 +1381,10 @@ for(usize(0) .. n, invariant(sum <= (i * n)), i => {
   and a clause never calls a lemma (E0928); a law's clauses may call contracted functions, and a law cites a
   lemma in its proof block: `law(fn(..., ensures(q)) -> unit, { lemma(args); })`.
 - No verification pragma exists: `pragma(Pragma.Verify);` and `pragma(Pragma.VerifyOrAssert);` are E0402
-  (`yo fix` deletes the line). Every module a command proves (`check`: each file; `compile`: the entry;
-  `build`: every module of the package; `verify`: its target) is proved in one mode: an unproven, infeasible
-  or solver-error finding keeps its runtime check and passes; `refuted` and `contradictory` fail. What has no
-  run-time assert fails unless `ok` ("no fallback, no pass", DEFAULT_ON_VERIFICATION D14, D17): a `law`, a
-  `lemma` (an `assumed()` one passes), a recursive `logic` function's termination, an `ensures` that cannot
-  run, a call's obligation for a callee `requires` that cannot run (or a lemma's), an `impl-variance@`
-  obligation, and a coroutine's `yields` or `completes` clause that cannot run (an `accepts` that cannot run
-  is E0948). A body the walk cannot enter still fails on such a call (`subset-error`). Proving removes no
-  check: every clause that can run is asserted, and only `yo compile --proved-checks erase` drops a check whose
-  proof rests on nothing unchecked (default `keep`).
+  (`yo fix` deletes the line). Every clause that can run is asserted at run time in every build. One that
+  cannot run (a quantifier, `==>`, a std/spec ghost collection, `distinct`, a `logic` call; every `law`,
+  `lemma`, `decreases` and loop `invariant`) is type-checked and counted in the run's one
+  `contracts: N clause(s) unchecked` report, which names the first five (an `accepts` that cannot run is E0948).
 - Refinement aliases live in `std/spec/` (`NonZero`, `Bounded`, `Positive`, …); run-time gates
   (`check_non_zero`, `check_bounded`) construct them from unrefined values.
 

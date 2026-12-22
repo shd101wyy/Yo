@@ -7,6 +7,8 @@
   parse_package_specifier,
   dependency_value_text,
   load_project_manifest,
+  ManifestEdit,
+  apply_manifest_edits,
   ParsedPackage
 } :: import("../../src/install-command.yo");
 { DependencySource, GitRequirement } :: import("../../src/manifest.yo");
@@ -216,6 +218,35 @@ test("dependency_value_text: every source shape", {
 // handler is capture-free by design, and YO_ORIGINAL_CWD is left pointing at
 // the fixture — nothing else in this batch process reads it.
 // ---------------------------------------------------------------------------
+test("apply_manifest_edits: every edit lands, an existing entry is replaced, comments stay", {
+  text := String.from("[package]\nname = \"p\"\n\n[dependencies]\n# kept\nrepo = { path = \"old\" }\n");
+  path := String.from("/p/yo.toml");
+  none := ArrayList(ManifestEdit).new();
+  match(
+    apply_manifest_edits(&text, &path, &none),
+    .Ok(t) => assert(t == text, "no edit, no change"),
+    .Err(_) => panic("no edit must not fail")
+  );
+  mut(edits) := ArrayList(ManifestEdit).new();
+  edits.push(ManifestEdit(table : String.from("dependencies"), name : String.from("repo"), value : String.from("{ path = \"new\" }"), note : String.new()));
+  edits.push(ManifestEdit(table : String.from("dev-dependencies"), name : String.from("tool"), value : String.from("{ path = \"tool\" }"), note : String.new()));
+  match(
+    apply_manifest_edits(&text, &path, &edits),
+    .Ok(t) => {
+      assert(t.contains(String.from("# kept\nrepo = { path = \"new\" }")), t.clone());
+      assert(!t.contains(String.from("\"old\"")), "the old entry is replaced");
+      assert(t.contains(String.from("[dev-dependencies]\ntool = { path = \"tool\" }")), t.clone());
+    },
+    .Err(_) => panic("both edits are valid")
+  );
+  mut(bad) := ArrayList(ManifestEdit).new();
+  bad.push(ManifestEdit(table : String.from("dependencies"), name : String.from("repo"), value : String.from("{ path = "), note : String.new()));
+  match(
+    apply_manifest_edits(&text, &path, &bad),
+    .Ok(_) => panic("an invalid value must fail"),
+    .Err(err) => assert(err.*.to_string().starts_with("Error: /p/yo.toml: "), "names the file")
+  );
+});
 test("load_project_manifest outside a project fails as error[E1502]", {
   root := temp_dir().join(Path.new("yo_e1502_nomanifest"));
   io.await(create_dir_all(root.clone(), io)).expect("fixture io failed");

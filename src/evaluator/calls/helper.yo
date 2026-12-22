@@ -162,6 +162,7 @@ pragma(Pragma.AllowUnsafe);
   ArgEntry,
   VarArgEntry,
   ExpectedTypeCtx,
+  CallerSelf,
   LoopBodyCtx,
   CapturedVarInfo,
   SpecializingFunctionInfo,
@@ -2023,6 +2024,29 @@ check_argument_for_parameter :: (
   );
   .Ok(lowered)
 });
+/// Evaluate the argument expression `arg` of a call. `caller_self` is what
+/// `Self` means at the call when `ctx.self_type` is the callee's receiver
+/// already (an operator's call), else `.None`.
+_evaluate_argument :: (
+  fn(
+    arg : &AstExpr,
+    caller_env : &Environment,
+    ctx : &mut EvalContext,
+    caller_self : &Option(CallerSelf),
+    ensures(caller_self.is_none() || (ctx.self_type.is_some() == old(ctx.self_type.is_some())))
+  ) -> Result(AstExpr, AnyError)
+)(
+  match(
+    caller_self,
+    .Some(cs) => {
+      callee_self := replace(&mut ctx.self_type, cs.self_type.clone());
+      evaluated := evaluate_expression_raw(arg, caller_env, ctx);
+      ctx.self_type = callee_self;
+      evaluated
+    },
+    .None => evaluate_expression_raw(arg, caller_env, ctx)
+  )
+);
 /// Check that one function parameter matches its argument expression.
 /// Evaluates the arg, synthesizes type bindings into callee_env, and adds
 /// the parameter variable to callee_env.
@@ -2064,7 +2088,9 @@ check_if_function_parameter_matches_argument :: (
     /// The parameter's declared slot is a shared borrow (`&T`): a `&T` whose
     /// specialized pointee holds an `UnsafeCell` inline is pointer-passed
     /// (`fn_param_is_ptr_borrow`).
-    (param_is_shared_borrow : bool) ?= false
+    (param_is_shared_borrow : bool) ?= false,
+    /// `_evaluate_argument`'s.
+    (caller_self : &Option(CallerSelf)) ?= Option(CallerSelf).None
   ) -> Result(CheckParamResult, AnyError)
 )({
   // Step 1: labels are readability-only (see `strip_argument_label`).
@@ -2131,7 +2157,7 @@ check_if_function_parameter_matches_argument :: (
   evaled_arg0 := if(
     is_ct_only && is_origin_kind(&resolved_pt),
     try(evaluate_origin_argument(&actual_arg, caller_env, ctx)),
-    try(evaluate_expression_raw(&actual_arg, caller_env, ctx))
+    try(_evaluate_argument(&actual_arg, caller_env, ctx, caller_self))
   );
   deref_exempt_clear();
   binder_read_clear();
@@ -5745,7 +5771,10 @@ create_specialized_function_inline :: (
                   Option(HashMap(String, FuncCapturedVarInfo)).Some(enr_caps),
                   callee_env,
                   synthetic_token(specialized_func_id.clone(), &callee_env.module_path().*),
-                  &specialized_func_id
+                  &specialized_func_id,
+                  // That id names the closure's own specialization, so it
+                  // tells two enclosing instances apart already.
+                  &String.new()
                 );
                 match(
                   &spec_cap_res.capture_type,
@@ -8141,6 +8170,9 @@ try_to_call_function_with_arguments :: (
   callee_expr.*;
   skip_ctfe_execution;
   tok := ast_expr_token(expr);
+  // Read and cleared before anything is evaluated: a nested call has a
+  // caller of its own.
+  caller_self := ctx.pending_caller_self.take();
   // Normalize a closure-trait callee type (`Impl(Fn(...))` SomeT or a bare
   // FnTraitT) to its Func signature so the `.Func` arm below types the call.
   // A specialized closure param `cb` is bound to its declared SomeT(Impl(Fn))
@@ -9469,7 +9501,8 @@ try_to_call_function_with_arguments :: (
             // ruling's D2), not "moved into a by-value parameter".
             if(is_box_future_new_call(expr), "boxed", ""),
             p_slot_value,
-            match(pt.get(pi), .Some(pvs) => (t_slot_is_borrow(&pvs) && !t_slot_is_mut_ref(&pvs)), .None => false)
+            match(pt.get(pi), .Some(pvs) => (t_slot_is_borrow(&pvs) && !t_slot_is_mut_ref(&pvs)), .None => false),
+            &caller_self
           )
         );
         try(
@@ -9542,7 +9575,7 @@ try_to_call_function_with_arguments :: (
         while(vai < n_args, {
           varg := match(adjusted_args.get(vai).cloned(), .Some(a) => a, .None => make_err_expr());
           v_saved_expected := replace(&mut ctx.expected_type, Option(ExpectedTypeCtx).None);
-          v_evaled := try(evaluate_expression_raw(&varg, &caller_env_m, ctx));
+          v_evaled := try(_evaluate_argument(&varg, &caller_env_m, ctx, &caller_self));
           ctx.expected_type = v_saved_expected;
           match(
             expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&v_evaled)),

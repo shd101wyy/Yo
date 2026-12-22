@@ -95,6 +95,42 @@ Hardening (branch `ci/release-tail-hardening`): bump moved to its own
 lever added, v0.2.14→v0.2.15 pins bumped manually via PR. Remaining USER
 ACTION: add the Workflows permission to `RELEASE_PAT`.
 
+## Seed-gated follow-up (2026-12-21): `src/` and `std/` may spell a `comptime_int` wider than 64 bits (VERDICTS-126)
+
+**Generation A (branch `v0292/comptime-int`):** a `comptime_int` is exact at any size on
+`BigNat`, so a literal above `u64.MAX` and a fold outside -9223372036854775808..=18446744073709551615 are values.
+Stage 1 is built by the seed, which refuses both with E0952, so `src/` and `std/` spell no literal above
+`u64.MAX` and rely on no fold outside that window. The seed's `check ./src` and `check ./std` (Tier 1) catch a
+slip. Until then a docs-only PR that edits `docs/*/SYNTAX.md`'s 25-digit example after a stage-1 cache eviction
+checks it with the seed and fails (`.github/workflows/test.yml`'s docs job); rerun once develop's stage 1 is cached.
+
+**Once `SEED_VERSION` carries v0.2.92 (or the release this lands in):** `src/` and `std/` may spell such literals
+and folds. Nothing to rewrite; delete this entry.
+
+## Seed-gated follow-up (2026-12-21): the artifact builtins drop the held `proved_checks` position (PROOF_KERNEL K-D7)
+
+**Generation A (branch `v0292/k0`):** `proved_checks` and `--proved-checks` are deleted at PROOF_KERNEL K0. The
+seed evaluates the tree's `std/build.yo`, and its `__yo_build_executable` still takes eight arguments and its
+`__yo_build_static_library`/`__yo_build_shared_library` five, the last being `proved_checks`. So `std/build.yo`
+passes the literal `"keep"` there, and the tree's builtins accept that position absent or `"keep"` and reject any
+other value (`_build_check_kept_position`, `src/evaluator/builtins/build.yo`). A build that runs the seed still
+fetches Z3 on a build with no solver, so the workflows' seed-run `yo build` steps keep `--offline`, and their comments
+say why.
+
+**Once `SEED_VERSION` carries K0 (v0.2.92 or later):** `std/build.yo` passes seven and four arguments, the builtins
+take exactly that many, `_build_check_kept_position` is deleted, and the seed-run steps' `--offline` comments drop
+the Z3 reason.
+
+## Seed-gated follow-up (2026-12-22): `_clause_calls_in` states what it counts at a match
+
+**Generation A (branch `v0292/k0`):** `_clause_calls_in` (`src/verifier/driver.yo`) keeps one `ensures`. Its second
+clause, `!ast_expr_is_fn_call_of(e, name, Option(usize).None) || (r >= usize(1))`, is left out, because the v0.2.91
+seed refuses it twice over: it resolves a clause's imported names in the caller's scope, and it binds a
+`&(str, static)` parameter with its own origin
+(`issues/fixed/2026-12-22-a-static-str-parameter-is-bound-with-its-own-origin-in-the-proving-pass.md`).
+
+**Once `SEED_VERSION` carries `v0292/clause-scope` (v0.2.92 or later):** write the clause back.
+
 ## Seed-gated follow-up (2026-12-22): contract clauses in `src/` name imported constants
 
 **Generation A (branch `v0292/clause-scope`):** a contract clause is evaluated in the scope that declares it
@@ -136,15 +172,6 @@ The v0.2.90 seed rejects `UnsafeCell(T).get` with E0921 at `std/prelude.yo:10879
 
 **Once `SEED_VERSION` is v0.2.92 or later:** respell the five accessors and state each `ensures` as
 `r == self._slot.*.get()`; `raw_get` stays in the prelude.
-
-## Seed-gated follow-up (2026-12-09): the verify cache lives in the project (VCACHE-1, v0.2.87)
-
-**Generation A (v0.2.87):** `test.yml`'s `verify` job (`harness` leg) restores and saves the verify cache at two paths:
-`yo-out/verify-cache` (the tree-built binaries) and `~/.cache/yo/verify-cache`, because its `yo verify` steps run the seed,
-and a seed from before VCACHE-1 still writes the flat per-user directory.
-
-**Generation B (once `SEED_VERSION` is v0.2.87):** drop `~/.cache/yo/verify-cache` from that job's `Restore` /
-`Prune` / `Save the verify cache` steps; the seed's `yo verify` then writes `yo-out/verify-cache` like the rest.
 
 ## Seed-gated follow-up (2026-12-04): the repository's `yo.lock` moves to format 3 and the v2 reading goes
 

@@ -1,0 +1,96 @@
+//! The closures two instances of a generic function return are two closures
+//! with two bodies, although neither the captures nor the signature name the
+//! parameter that tells them apart
+//! (issues/fixed/2026-12-22-a-closure-two-instances-of-a-generic-function-return-is-one-closure.md).
+{ assert } :: import("std/assert");
+import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+lent :: (fn(f : &Impl(Fn() -> usize)) -> usize)(f());
+lent_g :: (fn(generic(F : Type), f : &F, where(F <: (Fn() -> usize))) -> usize)(f());
+twice_mut :: (fn(f : &mut Impl(FnMut() -> usize)) -> usize)({
+  _a := f();
+  f()
+});
+/// No capture; the body reads a `comptime` type parameter.
+size_c :: (fn(comptime(U) : Type) -> Impl(Fn() -> usize))(() => size_of(U));
+/// A `generic` type parameter.
+size_g :: (fn(generic(U : Type), t : U) -> Impl(Fn() -> usize))(() => size_of(U));
+/// A `comptime` value parameter, and a capture that does not name it.
+plus :: (fn(comptime(N) : usize, d : usize) -> Impl(Fn() -> usize))({ d }() => (d + N));
+helper :: (fn(comptime(U) : Type) -> usize)(size_of(U) + size_of(U));
+/// The parameter is read by a nested call only.
+size_n :: (fn(generic(U : Type), t : U) -> Impl(Fn() -> usize))(() => helper(U));
+/// A counter that keeps state.
+counter :: (fn(generic(U : Type), t : U) -> Impl(FnMut() -> usize))({
+  n := usize(0);
+  { n }() => {
+    n = (n + size_of(U));
+    n
+  }
+});
+/// A closure handed to a std adapter inside the generic function.
+scaled :: (fn(generic(U : Type), t : U, xs : &ArrayList(usize)) -> usize)({
+  mut(s) := usize(0);
+  for(xs.iter().map(x => (x.* * size_of(U))), v => {
+    s = (s + v);
+  });
+  s
+});
+test("a closure a std adapter keeps", {
+  mut(xs) := ArrayList(usize).new();
+  xs.push(usize(1));
+  xs.push(usize(2));
+  assert(scaled(u8(1), &xs) == usize(3));
+  assert(scaled(u64(1), &xs) == usize(24));
+});
+test("a closure over a comptime type parameter", {
+  a := size_c(u8);
+  b := size_c(u64);
+  c := size_c(u16);
+  assert(a() == usize(1));
+  assert(b() == usize(8));
+  assert(c() == usize(2));
+  assert(lent(&a) == usize(1));
+  assert(lent(&b) == usize(8));
+  assert(lent(&c) == usize(2));
+  assert(lent_g(&a) == usize(1));
+  assert(lent_g(&b) == usize(8));
+});
+test("a closure over a generic type parameter", {
+  a := size_g(u8(1));
+  b := size_g(u64(1));
+  assert(a() == usize(1));
+  assert(b() == usize(8));
+  assert(lent(&a) == usize(1));
+  assert(lent(&b) == usize(8));
+});
+test("a closure over a comptime value parameter and a capture", {
+  a := plus(usize(1), usize(10));
+  b := plus(usize(5), usize(10));
+  assert(a() == usize(11));
+  assert(b() == usize(15));
+  assert(lent(&a) == usize(11));
+  assert(lent(&b) == usize(15));
+});
+test("the parameter is read by a nested call", {
+  a := size_n(u8(1));
+  b := size_n(u64(1));
+  assert(a() == usize(2));
+  assert(b() == usize(16));
+  assert(lent(&a) == usize(2));
+  assert(lent(&b) == usize(16));
+});
+test("a counter over a generic type parameter", {
+  mut(a) := counter(u8(1));
+  mut(b) := counter(u64(1));
+  assert(twice_mut(&mut a) == usize(2));
+  assert(twice_mut(&mut b) == usize(16));
+  assert(a() == usize(3));
+  assert(b() == usize(24));
+});
+test("one instance called twice is one type", {
+  mut(a) := plus(usize(1), usize(10));
+  assert(a() == usize(11));
+  a = plus(usize(1), usize(20));
+  assert(a() == usize(21));
+});
