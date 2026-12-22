@@ -821,7 +821,9 @@ collections stay E0909 until each opens.
 An array and a slice carry their element's origins the same way: `xs(i)` of
 `xs : &Array(&(T, q), n)` has origin `q`, so storing it under another origin is
 E0923, and `l.extend_from_slice(parts)` makes `l` hold what `parts : &[&T]`
-points into.
+points into. A method of a container that takes an element, alone or
+inside another value (`l.push(r)`, `l.append(&mut other)`), makes the
+container hold what that value points into.
 
 The unique `Box(T)` is not a cell here: it carries exactly `T`'s origins, as
 a struct field would. `Box.new(&x)` is a `Box(&i32)` that holds `x` as `&x`

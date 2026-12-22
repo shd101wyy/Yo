@@ -666,7 +666,8 @@ export(main);
 `&&str`）和借出（`parts : &ArrayList(&str)`）。其他集合在各自开放之前仍是 E0909。
 
 数组和切片以同样的方式携带其元素的来源：`xs : &Array(&(T, q), n)` 的 `xs(i)` 来源为 `q`，因此把它存到
-另一个来源之下是 E0923；`l.extend_from_slice(parts)` 使 `l` 持有 `parts : &[&T]` 所指向的位置。
+另一个来源之下是 E0923；`l.extend_from_slice(parts)` 使 `l` 持有 `parts : &[&T]` 所指向的位置。容器的方法若接收元素，
+无论单独接收还是放在另一个值之中（`l.push(r)`、`l.append(&mut other)`），都使容器持有该值所指向的位置。
 
 唯一所有的 `Box(T)` 在这里不算单元：它恰好携带 `T` 的来源，就像结构体字段一样。`Box.new(&x)` 是一个
 `Box(&i32)`，它像 `&x` 一样持有 `x`（在之后还要使用该 box 时写 `x` 是 E0911，把它越过局部变量返回是 E0912），

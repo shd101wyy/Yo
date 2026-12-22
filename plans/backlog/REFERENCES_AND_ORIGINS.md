@@ -476,6 +476,11 @@ Around them:
   so `Array(&(T, q), n)` named no origin
   (`issues/fixed/2026-12-22-the-origins-of-an-arrays-element-type-are-named-nowhere.md`).
   An array lent as a slice pairs with it, element with element.
+  A method of a generic container writes no origin, so what its call stores
+  is found by type: every part of an argument's type that is one of the
+  container's type arguments joins it, whether the argument is the element,
+  an `Option` of it, or a reference to another list
+  (`issues/fixed/2026-12-22-a-method-that-takes-a-containers-element-inside-another-value-does-not-join-what-it-stores.md`).
 - **Containers declare their unions** (O6): a push outside the declared set
   is a local error naming both sets; `yo fix` widens the declaration.
 - **`mut` markers stay orthogonal** (decision 47): writing through a
