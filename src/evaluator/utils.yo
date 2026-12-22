@@ -18962,7 +18962,7 @@ return_check :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> Res
                   cr_labels := match(cr_t, Rc(.Func({ meta : cr_m })) => Rc.clone(cr_m.*.*.param_labels), _ => shared_list(ArrayList(String).new()));
                   (cr_i : usize) = usize(0);
                   while(cr_i < cr_labels.len(), {
-                    if(match(cr_labels.get(cr_i), .Some(l) => (l == rv.*.name), .None => false) && !fn_param_in_result_origin(&cr_t.*, cr_i, &cr_n.*), {
+                    if(match(cr_labels.get(cr_i), .Some(l) => (l == rv.*.name), .None => false) && (!fn_param_in_result_origin(&cr_t.*, cr_i, &cr_n.*) && !match(body_definition_type(ctx), .Some(cr_dt) => _binder_value_in_result(&cr_dt, &rv.*.name), .None => false)), {
                       try(
                         raise_flow_violation(
                           with_code(
@@ -19064,6 +19064,33 @@ return_check :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> Res
   );
   try(_return_check_drop_param(e, env, ctx));
   .Ok(())
+});
+/// The result of a function whose definition has type `ft` holds the value of
+/// its by-value parameter `label` through a type binder: `Array(E, n)` holds
+/// the reference `e : E` is at `E := &T`, though the definition writes no
+/// origin for it. A binder under a reference of the result (`&(E, p)`) holds a
+/// place of type `E`, not the parameter's value, and does not count.
+_binder_value_in_result :: (
+  fn(ft : &TypeValue, label : &String, ensures((label.len() > usize(0)) || !r)) -> (r : bool)
+)({
+  wanted := ArrayList(String).new();
+  type_var_ids_of(&fn_result_slot(ft), &mut wanted, u32(0), false);
+  labels := _func_param_labels(ft);
+  slots := fn_param_slots(ft);
+  (i : usize) = usize(0);
+  while((label.len() > usize(0)) && (i < slots.len()), i = (i + usize(1)), {
+    if(match(labels.get_cloned(i), .Some(l) => (l == label.*), .None => false), {
+      own := ArrayList(String).new();
+      match(slots.get(i), .Some(sl) => if(!t_slot_is_borrow(&sl), type_var_ids_of(&sl, &mut own, u32(0), false)), .None => ());
+      (j : usize) = usize(0);
+      while(j < own.len(), j = (j + usize(1)), {
+        if(wanted.contains(&own(j)), {
+          return(true);
+        });
+      });
+    });
+  });
+  false
 });
 /// `return_check` for a held-origin entry `p`: a result whose type spells its
 /// origins must list it, and one over `static` holds none. An elided result
