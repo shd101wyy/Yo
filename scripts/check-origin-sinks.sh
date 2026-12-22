@@ -159,7 +159,7 @@ place write access|$EV/exprs/assignment.yo|local_borrow_access\(
 call, method call, operator pair (lend_through)|$EV/calls/function.yo|lend_through\(
 call result origin (R-CALL)|$EV/utils.yo|projection_call_root_args\(
 match arm bindings of a borrowed scrutinee|$EV/exprs/match.yo|local_borrow_register_match_place\(
-match reference payload bindings|$EV/exprs/match.yo|origin_held_by\(
+match reference payload bindings|$EV/exprs/match.yo|origin_held_by_payload_into\(
 return and body tail|$EV/exprs/begin.yo|return_check\(
 closure literal capture stores|$EV/values/anonymous-function.yo|apply_capture_store_joins\(
 io.async captures (R-ASYNC)|$EV/calls/function.yo|note_future_roots\(

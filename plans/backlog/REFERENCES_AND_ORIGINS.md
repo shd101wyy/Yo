@@ -449,6 +449,18 @@ Around them:
   is `&mut`); `v.xs = ys` with `ys : ArrayList(T)` is a type error (a
   reference is a value; only `.field`/`.method()` auto-deref, decision
   43). No tracker state: the type of `v` is the whole contract.
+- **What is read out of a parameter keeps its origin** (2026-12-22,
+  `REFERENCES_AND_ORIGINS.param-held-origin`). The references a parameter
+  holds point into the caller's places, which the body cannot name; their
+  origins are the ones the parameter's declared type spells at the part read
+  (rigid where elided, O2). A value made from them carries those origins
+  wherever it goes: through a lend (`&b.*.*`), a wrapper (`.Some(b.*)`), a
+  field, a payload, an element (`xs(i)`), a call's result, a local, a
+  capture. A store, a result and a call compare them as they compare a named
+  parameter's own origin (E0923), and nothing is frozen by them. The written
+  side is read by its part too: `a.r = v` with `a : &mut S(p, q)` is checked
+  against what the field `r` names
+  (`issues/fixed/2026-12-22-a-reference-read-out-of-a-parameters-referent-is-stored-under-another-origin.md`).
 - **Containers declare their unions** (O6): a push outside the declared set
   is a local error naming both sets; `yo fix` widens the declaration.
 - **`mut` markers stay orthogonal** (decision 47): writing through a

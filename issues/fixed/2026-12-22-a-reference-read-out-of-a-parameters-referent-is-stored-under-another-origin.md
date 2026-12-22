@@ -4,9 +4,11 @@
 
 **Found:** 2026-12-22, by lane `v91-fix-k1-origins` while probing H2's exemption for a read through a reference parameter. It predates the lane: the v0.2.90 seed and H2's stage 1 (`66bf555783`, develop `9b0d753442` merged) both accept it.
 
+**Fixed:** 2026-12-22, by `REFERENCES_AND_ORIGINS.param-held-origin` (see Fix).
+
 ## Reproducer
 
-`issues/repros/2026-12-22-a-reference-read-out-of-a-parameters-referent-is-stored-under-another-origin.yo`, in short:
+`tests/origins/unsound/param-origin-lend.yo`, in short:
 
 ```yo ignore
 _put :: (fn(generic(p : Origin, q : Origin), a : &mut&(ArrayList(i32), p), b : &mut&(ArrayList(i32), q)) -> unit)({
@@ -46,10 +48,14 @@ Refused over both `q` and `p`: `a.* = &s.r.*` and the result `&s.r.*`. The `p` h
 
 `place_write_join` (`src/evaluator/utils.yo`) returns before `_bind_join_subset_check` when the value has no roots and no by-value parameter names. The bare read `b.*` keeps the parameter `b` as its root, whose slot names `q`. `origin_of(&b.*.*)` and `origin_of(.Some(b.*))` are both empty (`YO_DEBUG_ORIGIN`: `&(((b.(*)).(*))) -> []`, `.Some((b.(*))) -> []`): what `*b` holds is the caller's storage, which has no root here. An empty set reads as "borrows nothing", so the origin `q` in the value's type is never compared with `p`.
 
-## Fix direction
+## Fix
 
-An origin parameter the value holds must reach the containment check even when the value has no root of this body: compare the origin parameters the value's own type spells with the holder's, or give both forms the parameter root the bare read has. The second must not freeze the parameter (`bind`'s and `bind_join_roots_for`'s exemptions for the bare read).
+What a value read out of a parameter holds is known by the origins the parameter's declared type spells at the part read, rigid where they are elided. `origin_of` now carries each of them as an entry whose root is `#held:<origin>` (`_held_origin_entry`, `_param_held_into`). No binding has that name, so nothing is frozen by it. The entry goes wherever the value goes: through a lend, a wrapper, a field, a `match` payload, an element, a call's result, a local, a capture. Every check that compares origins reads the name back: a store (`_subset_root_names_into`), a result (`return_check`, and the place rule in `src/evaluator/builtins/ptr-fns.yo`), a call's parameters (`value_origin_names`), a `static` slot. A value with no root of this body is no longer an empty set, so the early returns on an empty set are right again: they mean "holds no reference".
+
+The written side is read by its part as well: `a.r = v` with `a : &mut S(p, q)` is checked against what the field `r` names. Before, any origin of `S(p, q)` would do.
+
+The same rule closes `issues/fixed/2026-12-22-a-by-value-holder-parameter-is-returned-under-an-origin-it-does-not-have.md` (a by-value parameter returned under another origin) and gives an element read its origins (`issues/fixed/2026-12-22-an-element-reference-read-out-of-a-local-list-escapes-the-lists-loans.md`).
 
 ## Test
 
-The reproducer moves to `tests/origins/unsound/` with `// expect: E0923` with the fix. The list above is the acceptance set: a row for each of the 19 shapes, and its `p` twin as a positive control.
+`tests/origins/unsound/param-origin-*.yo`: the 19 shapes above and the ones the audit added (locals, `match` payloads, element reads, call and method results, `push`, captures, the written part), each with a `-pos` twin over `p` that is accepted and runs clean under ASan.

@@ -2,7 +2,7 @@
 
 **Severity:** S2 — a valid program passes `yo check` and fails in the C compiler.
 
-**Found:** 2026-12-22, by lane `v91-fix-k1-origins` while probing `issues/2026-12-22-a-reference-read-out-of-a-parameters-referent-is-stored-under-another-origin.md`. The v0.2.90 seed and H2's stage 1 (`66bf555783`) both fail with `--cc clang`.
+**Found:** 2026-12-22, by lane `v91-fix-k1-origins` while probing `issues/fixed/2026-12-22-a-reference-read-out-of-a-parameters-referent-is-stored-under-another-origin.md`. The v0.2.90 seed and H2's stage 1 (`66bf555783`) both fail with `--cc clang`.
 
 ## Reproducer
 
