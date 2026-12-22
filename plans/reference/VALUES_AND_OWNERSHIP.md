@@ -346,8 +346,8 @@ There are three kinds of type:
 - **Views.** A range of a slice or a string is a projection with the receiver's origin: `&xs(a..b)` is a `&[T]`, and a
   range of a `str` is a `&str`.
 - **`static` is a checked origin** (VERDICTS-74). `&(T, static)` is a reference whose places live for the whole
-  program: string literals, and module-level immutable bindings. A non-static reference flowing into a `static` slot is
-  E0923.
+  program: string literals, module-level immutable bindings, and a lend of a `::` constant or a `comptime` parameter
+  (one static object per value, 2026-12-22). A non-static reference flowing into a `static` slot is E0923.
 
 - **`str` has no value spelling.** A string view is `&str`, or `&(str, static)` for a literal; a parameter, result,
   field, element or type argument spelled `str` is E0619. A range of a `str` (`&s(a..b)`) is a `&str` projection that

@@ -689,6 +689,10 @@ local, lend the local and write it back. A local reference to a module-level
 place may not be live across a call, and a reference through a module-level
 place or a reference cell may not be live across an `await`.
 
+A `::` constant or a `comptime` parameter lent with `&` (`f(&C)`, `.Some(&C)`)
+is an object that lives for the whole program, so the reference can be returned
+or stored anywhere. `f(&mut C)` is E0917.
+
 ## Returning and storing references: origins
 
 An **origin** is the set of places a reference may point into. Every

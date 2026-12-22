@@ -5485,8 +5485,10 @@ place_root_require_writable :: (fn(root : &Option(Variable), tok : &Token, how :
 /// storage through a `ref` handle (a `ref` object, today's collections, a
 /// dereference), or is such a handle itself and `handle_ok` (a `&mut self`
 /// call or `&mut` lend of the handle writes what it points to, not the
-/// binding). A module-level root is judged by the globals step at its own
-/// sites, and a compile-time root holds no runtime storage to lend.
+/// binding). A module-level run-time root is judged by the globals step at its
+/// own sites. A `::` constant or a `comptime` parameter is an immutable
+/// binding like any other: a lend of it is one static object (VERDICTS-74),
+/// which a write would change for every reader.
 /// `lent_by_marker`: the place is lent by a written `&mut`
 /// (`reject_write_through_shared_reference_field`).
 place_require_mut :: (fn(place : &AstExpr, tok : &Token, how : &String, handle_ok : bool, lent_by_marker : bool, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))({
@@ -5497,7 +5499,7 @@ place_require_mut :: (fn(place : &AstExpr, tok : &Token, how : &String, handle_o
     return(.Ok(()));
   });
   rv := match(root, .Some(v) => Rc.clone(v), .None => return(.Ok(())));
-  if(rv.*.is_module_level() || (handle_ok && rv.*.is_compile_time_only()), {
+  if(rv.*.is_module_level() && !rv.*.is_compile_time_only(), {
     return(.Ok(()));
   });
   if(handle_ok, {
