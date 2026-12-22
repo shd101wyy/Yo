@@ -239,29 +239,27 @@ impl(
 /// backing array, in key order. This is what `iter_raw()` returns (D14): nothing
 /// is dup'd, and `p.*.1` can be written in place.
 ///
-/// A raw view (decision 39, B7b): it holds the entry array's buffer pointer
-/// and the length `iter_raw()` saw, NOT the map, so it keeps nothing alive and is
-/// meant for `pragma(Pragma.AllowUnsafe)` code. The map must outlive the
-/// walk; an `insert` or `remove` during it shifts or reallocates that array
-/// and invalidates every pointer already yielded.
-BTreeMapRawIter :: (fn(comptime(K) : Type, comptime(V) : Type) -> comptime(Type))(
+/// The iterator borrows the map: while it lives, a write to the map, a move
+/// or a drop of it is E0911. A yielded pointer carries no borrow. Reading
+/// through it is `unsafe(...)`, and it dangles once an `insert` or `remove` shifts or
+/// reallocates that array.
+BTreeMapRawIter :: (fn(comptime(K) : Type, comptime(V) : Type, comptime(p) : Origin) -> comptime(Type))(
   struct(
-    _ptr : ?*Tuple(K, V),
-    _len : usize,
+    _coll : &(BTreeMap(K, V), p),
     _index : usize
   )
 );
 impl(
-  generic(K : Type, V : Type),
-  BTreeMapRawIter(K, V),
+  generic(K : Type, V : Type, p : Origin),
+  BTreeMapRawIter(K, V, p),
   Iterator(
     Item : *Tuple(K, V),
     next : (fn(self : &mut Self) -> Option(*Tuple(K, V)))(
       cond(
-        (self._index >= self._len) => .None,
+        (self._index >= self._coll._entries.len()) => .None,
         true =>
           match(
-            self._ptr,
+            self._coll._entries._ptr,
             .Some(ptr) => {
               element_ptr := unsafe(ptr.add(self._index));
               self._index = (self._index + usize(1));
@@ -278,10 +276,9 @@ impl(
   BTreeMap(K, V),
   /// Raw walk in key order: yields a `*(Tuple(K, V))` into the backing
   /// array and leaves the map intact (D14). Safe code reads entries with
-  /// `for(&map, (k, v) => ...)`; this is the `pragma(Pragma.AllowUnsafe)`
-  /// form, whose iterator holds the array's buffer, not the map (B7b).
-  iter_raw : (fn(self : &Self) -> BTreeMapRawIter(K, V))(
-    BTreeMapRawIter(K, V)(_ptr : self._entries._ptr, _len : self._entries.len(), _index : usize(0))
+  /// `for(&map, (k, v) => ...)`. The map is borrowed while the iterator lives.
+  iter_raw : (fn(self : &Self) -> BTreeMapRawIter(K, V, self))(
+    BTreeMapRawIter(K, V, self)(_coll : self, _index : usize(0))
   )
 );
 /// Iterator over a BTreeMap's keys in ascending order — what `into_keys()`

@@ -1152,53 +1152,49 @@ impl(
 /// costs no refcount traffic and writing through the pointer mutates the list
 /// in place. `HashMapRawIter` established the shape.
 ///
-/// A raw view (decision 39, B7b): it holds the buffer pointer and the length
-/// `iter_raw()` saw, NOT the list, so it keeps nothing alive and is meant for
-/// `pragma(Pragma.AllowUnsafe)` code. The list must outlive the walk and keep
-/// its length: any operation that REALLOCATES the buffer (`push` past
-/// capacity, `reserve`, `shrink_to_fit`) invalidates every pointer, and a
-/// shrink leaves the walk reading past the live elements.
-ArrayListRawIter :: (fn(comptime(T) : Type) -> comptime(Type))(
+/// The iterator borrows the list: while it lives, a write to the list, a move
+/// or a drop of it is E0911. A yielded pointer carries no borrow. Reading
+/// through it is `unsafe(...)`, and it dangles once the buffer is reallocated or freed.
+ArrayListRawIter :: (fn(comptime(T) : Type, comptime(p) : Origin) -> comptime(Type))(
   struct(
-    _ptr : ?*T,
-    _len : usize,
+    _list : &(ArrayList(T), p),
     _index : usize,
-    /// See ArrayListIntoIter._back_taken — a COUNTER off the end of `_len`.
+    /// See ArrayListIntoIter._back_taken: a COUNTER off the list's end.
     _back_taken : usize
   )
 );
 impl(
-  generic(T : Type),
-  ArrayListRawIter(T),
+  generic(T : Type, p : Origin),
+  ArrayListRawIter(T, p),
   Iterator(
     Item : *T,
     next : (fn(self : &mut Self) -> Option(*T))(
       cond(
-        ((self._index + self._back_taken) >= self._len) => .None,
+        ((self._index + self._back_taken) >= self._list._length) => .None,
         true => {
-          // The guard above proves `_len > _index >= 0`, so the buffer was
-          // allocated and `_ptr` is `.Some`.
-          base := self._ptr.unwrap();
-          p := unsafe(base.add(self._index));
-          self._index = (self._index + usize(1));
-          .Some(p)
+          // The guard above proves the list holds an element, so its buffer
+          // was allocated and `_ptr` is `.Some`.
+          base := self._list._ptr.unwrap();
+          at := self._index;
+          self._index = (at + usize(1));
+          .Some(unsafe(base.add(at)))
         }
       )
     )
   )
 );
 impl(
-  generic(T : Type),
-  ArrayListRawIter(T),
+  generic(T : Type, p : Origin),
+  ArrayListRawIter(T, p),
   DoubleEndedIterator(
     Item : *T,
     next_back : (fn(self : &mut Self) -> Option(*T))(
       cond(
-        ((self._index + self._back_taken) >= self._len) => .None,
+        ((self._index + self._back_taken) >= self._list._length) => .None,
         true => {
-          base := self._ptr.unwrap();
+          base := self._list._ptr.unwrap();
           self._back_taken = (self._back_taken + usize(1));
-          .Some(unsafe(base.add(self._len - self._back_taken)))
+          .Some(unsafe(base.add(self._list._length - self._back_taken)))
         }
       )
     )
@@ -1209,15 +1205,10 @@ impl(
   ArrayList(T),
   /// Raw walk over the buffer: yields a `*(T)` into the list's buffer and
   /// leaves the list intact — `for(list.iter_raw(), ptr => ...)`. Safe code
-  /// reads elements with `list.iter()` or `for(&list, x => ...)`; this is the
-  /// `pragma(Pragma.AllowUnsafe)` form (decision 39).
-  ///
-  /// The iterator holds the buffer pointer and the current length, not the
-  /// list (B7b), so the list must outlive the walk, and must not grow or
-  /// shrink during it: a reallocation invalidates the pointers already
-  /// yielded.
-  iter_raw : (fn(self : &Self) -> ArrayListRawIter(T))(
-    ArrayListRawIter(T)(_ptr : self._ptr, _len : self._length, _index : usize(0), _back_taken : usize(0))
+  /// reads elements with `list.iter()` or `for(&list, x => ...)`; a pointer is
+  /// read inside `unsafe(...)`. The list is borrowed while the iterator lives.
+  iter_raw : (fn(self : &Self) -> ArrayListRawIter(T, self))(
+    ArrayListRawIter(T, self)(_list : self, _index : usize(0), _back_taken : usize(0))
   ),
   /// The positions `0 .. len()`, a `Range(usize)` that holds no handle to the
   /// list: the index cursor of decision 39 (plans/reference/VALUES_AND_OWNERSHIP.md).

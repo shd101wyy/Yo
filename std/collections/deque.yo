@@ -421,35 +421,28 @@ impl(
 /// logical order. This is what `iter_raw()` returns (D14): nothing is dup'd and
 /// writing through the pointer updates the element in place.
 ///
-/// A raw view (decision 39, B7b): it holds the ring's buffer pointer, its
-/// capacity and the head and length `iter_raw()` saw, NOT the deque, so it keeps
-/// nothing alive and is meant for `pragma(Pragma.AllowUnsafe)` code. A
-/// yielded pointer dies with the buffer, so the deque must outlive the walk,
-/// and a push, pop or growth during it leaves the walk reading stale slots.
-DequeRawIter :: (fn(comptime(T) : Type) -> comptime(Type))(
+/// The iterator borrows the deque: while it lives, a write to the deque, a move
+/// or a drop of it is E0911. A yielded pointer carries no borrow. Reading
+/// through it is `unsafe(...)`, and it dangles once the element is popped or the ring is
+/// reallocated or freed.
+DequeRawIter :: (fn(comptime(T) : Type, comptime(p) : Origin) -> comptime(Type))(
   struct(
-    _buf : ?*T,
-    _head : usize,
-    _cap : usize,
-    _pos : usize,
-    _remaining : usize
+    _coll : &(Deque(T), p),
+    _pos : usize
   )
 );
 impl(
-  generic(T : Type),
-  DequeRawIter(T),
+  generic(T : Type, p : Origin),
+  DequeRawIter(T, p),
   Iterator(
     Item : *T,
     next : (fn(self : &mut Self) -> Option(*T))(
       cond(
-        (self._remaining == usize(0)) => .None,
+        (self._pos >= self._coll._len) => .None,
         true => {
-          idx := ((self._head + self._pos) % self._cap);
-          buf := self._buf.unwrap();
-          element_ptr := unsafe(buf.add(idx));
+          idx := ((self._coll._head + self._pos) % self._coll._cap());
           self._pos = (self._pos + usize(1));
-          self._remaining = (self._remaining - usize(1));
-          .Some(element_ptr)
+          .Some(unsafe(self._coll._buf.unwrap().add(idx)))
         }
       )
     )
@@ -459,11 +452,10 @@ impl(
   generic(T : Type),
   Deque(T),
   /// Raw walk from the front: yields a `*(T)` into the ring and leaves the
-  /// deque intact (D14). Safe code reads elements with `for(&dq, x => ...)`;
-  /// this is the `pragma(Pragma.AllowUnsafe)` form, whose iterator holds the
-  /// buffer, not the deque (decision 39, B7b).
-  iter_raw : (fn(self : &Self) -> DequeRawIter(T))(
-    DequeRawIter(T)(_buf : self._buf, _head : self._head, _cap : self._cap(), _pos : usize(0), _remaining : self._len)
+  /// deque intact (D14). Safe code reads elements with `for(&dq, x => ...)`.
+  /// The deque is borrowed while the iterator lives.
+  iter_raw : (fn(self : &Self) -> DequeRawIter(T, self))(
+    DequeRawIter(T, self)(_coll : self, _pos : usize(0))
   ),
   /// The logical positions `0 .. len()` (front first), a `Range(usize)` that
   /// holds no handle to the deque: decision 39's index cursor

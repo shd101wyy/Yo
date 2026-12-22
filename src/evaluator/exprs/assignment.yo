@@ -102,7 +102,7 @@ pragma(Pragma.AllowUnsafe);
 { judge_function_argument_markers, function_value_slot_mismatch, raise_function_value_origin_mismatch } :: import("../trait-checking.yo");
 { is_flowable_expr, FlowOptions, flag_flow_violation, raise_flow_violation }
 :: import("../../types/flowability.yo");
-{ CaptureBorrow, is_opaque_impl_type, collect_type_borrows, type_representation_contains_raw_ptr, type_exposes_raw_pointer, type_needs_drop, dyn_upcast_note, mark_generic_independent, type_carries_origin, closure_fn_trait_of, no_origin_position_error, type_is_sized, unsized_by_value_error, type_spells_checked_static, type_holds_scoped_handle } :: import("../../types/utils.yo");
+{ CaptureBorrow, is_opaque_impl_type, collect_type_borrows, flow_rule_judges, type_exposes_raw_pointer, type_needs_drop, dyn_upcast_note, mark_generic_independent, type_carries_origin, closure_fn_trait_of, no_origin_position_error, type_is_sized, unsized_by_value_error, type_spells_checked_static, type_holds_scoped_handle } :: import("../../types/utils.yo");
 { format_error_message, format_error_message_with_help, format_error_messages, format_error_messages_with_help, TokenAndError, with_code } :: import("../../error.yo");
 { E_VARIABLE_NOT_FOUND, E_WRITE_THROUGH_BORROW, E_COMPTIME_BINDING_RUNTIME_WRITE } :: import("../../diagnostics.yo");
 { call_promote_index_places_for_write, call_is_index_place } :: import("../context.yo");
@@ -1061,7 +1061,7 @@ require_raw_ptr_arguments_outlive_written_places :: (
     sa := _raw_store_unlabeled(&args(si));
     match(
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ast_expr_strip_borrow_marker(&sa))),
-      .Some(sinfo) => if(type_representation_contains_raw_ptr(&t_slot_pointee(&sinfo.ty())), {
+      .Some(sinfo) => if(flow_rule_judges(&t_slot_pointee(&sinfo.ty())), {
         sources.push(si);
       }),
       .None => ()
@@ -2471,7 +2471,7 @@ evaluate_assignment :: (
     // refers to (`r.* = v` writes `r`'s referent, not `r`)
     // (`_raw_store_place_options`). Throws directly
     // (this path runs at module/test level — not behind the def-eval swallow).
-    if(type_representation_contains_raw_ptr(&expected_ty) && !type_exposes_raw_pointer(&expected_ty, &ArrayList(TypeValue).new()), {
+    if(flow_rule_judges(&expected_ty) && !type_exposes_raw_pointer(&expected_ty, &ArrayList(TypeValue).new()), {
       prop_flow_opts := _raw_store_place_options(&evaluated_lhs, &env, ctx);
       // A write written inside `unsafe(...)` vouches for the root (VERDICTS-112).
       if(!is_flowable_expr(&prop_rhs, ctx, &prop_flow_opts) && !unsafe_gate(&ast_expr_token(&rhs), &rhs, &String.from("storing a raw-pointer-carrying value the flow rule cannot root"), false), {
@@ -3333,7 +3333,7 @@ comptime(${variable_name}) : ${dgc_ty_str}`
   // the sibling return-position gate. Same rule as at the binding site, but
   // `:=` is always innermost so only `=` reassignment
   // can invert scope.
-  if(type_representation_contains_raw_ptr(&variable_value_type(&variable)) && !type_exposes_raw_pointer(&variable_value_type(&variable), &ArrayList(TypeValue).new()), {
+  if(flow_rule_judges(&variable_value_type(&variable)) && !type_exposes_raw_pointer(&variable_value_type(&variable), &ArrayList(TypeValue).new()), {
     assign_flow_opts := _raw_store_binding_options(&variable, &env, ctx, u32(0));
     if(!is_flowable_expr(&rhs_evaled, ctx, &assign_flow_opts) && !unsafe_gate(&ast_expr_token(&rhs), &rhs, &String.from("storing a raw-pointer-carrying value the flow rule cannot root"), false), {
       viol_msg := `Assigning to '${variable_name}' (type '${type_to_string(&variable_value_type(&variable))}') a value that carries a raw pointer in its representation; the value must be rooted in storage that outlives '${variable_name}'. The assigned expression is not flowable:\n  ${ast_expr_to_string(&rhs)}`;

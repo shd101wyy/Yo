@@ -1197,34 +1197,37 @@ impl(
 /// Pointer iterator over a HashMap — yields `*(Tuple(K, V))` into the
 /// map's own bucket array. This is what `iter_raw()` returns (D14).
 ///
-/// A raw view (decision 39, B7b): it holds the control and bucket arrays and
-/// the capacity `iter_raw()` saw, NOT the map, so it keeps nothing alive and is
-/// meant for `pragma(Pragma.AllowUnsafe)` code. The map must outlive the
-/// walk, and a yielded pointer stays valid only while the table is not
-/// rehashed: an `insert` that grows the map, a `remove` or a `clear` during
-/// the walk leaves it dangling.
-HashMapRawIter :: (fn(comptime(K) : Type, comptime(V) : Type) -> comptime(Type))(
+/// The iterator borrows the map: while it lives, a write to the map, a move
+/// or a drop of it is E0911. A yielded pointer carries no borrow. Reading
+/// through it is `unsafe(...)`, and it dangles once the entry is removed or the table is
+/// rehashed or freed.
+HashMapRawIter :: (
+  fn(
+    comptime(K) : Type,
+    comptime(V) : Type,
+    comptime(p) : Origin,
+    where(K <: (Eq(K), Hash))
+  ) -> comptime(Type)
+)(
   struct(
-    _ctrl : ?*u8,
-    _data : ?*Tuple(K, V),
-    _capacity : usize,
+    _coll : &(HashMap(K, V), p),
     _index : usize
   )
 );
 impl(
-  generic(K : Type, V : Type),
+  generic(K : Type, V : Type, p : Origin),
   where(K <: (Eq(K), Hash)),
-  HashMapRawIter(K, V),
+  HashMapRawIter(K, V, p),
   Iterator(
     Item : *Tuple(K, V),
     next : (fn(self : &mut Self) -> Option(*Tuple(K, V)))(
       cond(
-        (self._capacity == usize(0)) => .None,
+        (self._coll.capacity == usize(0)) => .None,
         true => {
-          ctrl_ptr := self._ctrl.unwrap();
-          data_ptr := self._data.unwrap();
+          ctrl_ptr := self._coll._ctrl.unwrap();
+          data_ptr := self._coll._data.unwrap();
           mut(result) := Option(*Tuple(K, V)).None;
-          while((self._index < self._capacity) && result.is_none(), self._index = (self._index + usize(1)), {
+          while((self._index < self._coll.capacity) && result.is_none(), self._index = (self._index + usize(1)), {
             ctrl_byte := unsafe((ctrl_ptr.add(self._index)).*);
             cond(
               ((ctrl_byte != CTRL_EMPTY) && (ctrl_byte != CTRL_DELETED)) => {
@@ -1250,12 +1253,10 @@ impl(
   /// entries in place with `for(&map, (k, v) => ...)`.
   ///
   /// Order follows the bucket array, so it is arbitrary but reproducible for
-  /// a map built with `new()`'s fixed keys. The iterator holds the bucket
-  /// arrays, not the map (decision 39, B7b), so the map must outlive the
-  /// walk. Do not insert or remove during it: a rehash invalidates every
-  /// pointer already yielded.
-  iter_raw : (fn(self : &Self) -> HashMapRawIter(K, V))(
-    HashMapRawIter(K, V)(_ctrl : self._ctrl, _data : self._data, _capacity : self.capacity, _index : usize(0))
+  /// a map built with `new()`'s fixed keys. The map is borrowed
+  /// while the iterator lives, so nothing inserts or removes during the walk.
+  iter_raw : (fn(self : &Self) -> HashMapRawIter(K, V, self))(
+    HashMapRawIter(K, V, self)(_coll : self, _index : usize(0))
   ),
   /// The first occupied bucket at or after `i`, or `capacity` when there is
   /// none: the borrowed `for`'s cursor step.
