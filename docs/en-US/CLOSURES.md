@@ -134,6 +134,10 @@ count := i32(0);
 - **The list is exhaustive.** With a list the body may read only the listed
   captures and module-level items; `{}()` captures nothing. Without a list,
   capture stays implicit.
+- **Lending a literal.** A borrow marker in front of a literal lends the whole
+  literal: `&mut { &mut z }(x) => …` is `&mut ({ &mut z }(x) => …)`, and
+  `&x => …`, `&() => …` and `&(x, y) => …` are lent closures. A by-value slot
+  takes the literal without the marker (E0914).
 - **What a borrow may name.** A place rooted at a named local binding: not a
   temporary, not a module-level binding, and not through an `Rc`/`Arc` (or any
   pointer dereference) — capture the handle instead,
