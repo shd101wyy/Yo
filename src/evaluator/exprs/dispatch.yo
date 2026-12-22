@@ -233,7 +233,8 @@ import("std/fmt");
 { type_of_type } :: import("../../types/hierarchy.yo");
 { is_some_type } :: import("../../types/guards.yo");
 { EvalValue, EvalValueNode } :: import("../../value.yo");
-{ expr_info_table_get, expr_info_table_set, record_node_eval, node_is_preevaluated } :: import("../../expr-info.yo");
+{ expr_info_table_get, expr_info_table_set, record_node_eval, node_is_preevaluated, is_reference_slot_lend } :: import("../../expr-info.yo");
+{ are_types_compatible } :: import("../../types/compatibility.yo");
 { set_evaluate_expression_fn, set_evaluate_expression_raw_fn } :: import("./expr.yo");
 { evaluate_binding } :: import("./binding.yo");
 { register_rerun_pending_def_evals } :: import("../calls/function-type.yo");
@@ -1436,6 +1437,17 @@ _surfaces_raw_pointer :: (fn(ty : &TypeValue) -> bool)({
     _ => false
   )
 });
+/// The argument `e` is lent to a slot over a reference `A`
+/// (`is_reference_slot_lend`) and names a place that already has type `A`
+/// (`place_ty`): `&xs.index(i)` over an `ArrayList(&Foo)` at a `&(&Foo)` slot
+/// lends the element, not the `&(&Foo)` the call returns.
+_lends_the_place_it_names :: (fn(e : &AstExpr, place_ty : &TypeValue, ctx : &EvalContext, ensures(!r || ctx.expected_type.is_some())) -> (r : bool))(
+  match(
+    &ctx.expected_type,
+    .Some(lp_et) => (is_reference_slot_lend(ast_expr_id(e)) && are_types_compatible(place_ty, &lp_et.ty)),
+    .None => false
+  )
+);
 /// The read rule for a projection's result (decision 43 step 2 N1e-2b,
 /// VERDICTS-23 R1): where the call's position expects a reference
 /// (`reference_read_wanted`: a `&T` slot, payload, field or element, or a
@@ -1470,7 +1482,7 @@ _projection_result_as_reference :: (fn(expr : &AstExpr, result : &AstExpr, ctx :
   );
   match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(result)),
-    .Some(pr_info) => if(!(t_slot_is_borrow(&pr_info.ty()) && (pr_marked || pr_ref_ty.is_some())), {
+    .Some(pr_info) => if(!(t_slot_is_borrow(&pr_info.ty()) && (pr_marked || pr_ref_ty.is_some() || _lends_the_place_it_names(expr, &pr_info.ty(), ctx))), {
       (pr_new_ty : Option(TypeValue)) = match(
         pr_ref_ty,
         .Some(rf_ty) => Option(TypeValue).Some(Rc.clone(rf_ty)),
