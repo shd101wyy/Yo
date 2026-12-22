@@ -8028,16 +8028,16 @@ _test_timeout_message :: (
   `Test timed out after ${limit_s.to_string()} s: "${name}" in ${file} ${what}. Raise the limit with --timeout <seconds> (0 = no limit).`
 });
 // Signal handlers: they only store the number; the wait loop acts on it.
-_on_test_sighup :: (fn(data : *u8) -> unit)({
+_on_test_sighup :: (fn(data : *u8, ensures(g_test_signal == i32(1))) -> unit)({
   g_test_signal = i32(1);
 });
-_on_test_sigint :: (fn(data : *u8) -> unit)({
+_on_test_sigint :: (fn(data : *u8, ensures(g_test_signal == i32(2))) -> unit)({
   g_test_signal = i32(2);
 });
-_on_test_sigquit :: (fn(data : *u8) -> unit)({
+_on_test_sigquit :: (fn(data : *u8, ensures(g_test_signal == i32(3))) -> unit)({
   g_test_signal = i32(3);
 });
-_on_test_sigterm :: (fn(data : *u8) -> unit)({
+_on_test_sigterm :: (fn(data : *u8, ensures(g_test_signal == i32(15))) -> unit)({
   g_test_signal = i32(15);
 });
 /// Catch `signum` while a test runs, unless the runner ignores it (`nohup`, a
@@ -9552,12 +9552,11 @@ run_test :: (
           run := try(io.await(_run_test_binary(&tcmd, test_timeout_s, io)));
           (timed_out : bool) = run.timed_out;
           (outlived_exit : bool) = run.exited;
-          tout := run.out;
-          (combined : String) = String.from_bytes(tout.stdout.clone());
-          combined.push_str(String.from_bytes(tout.stderr.clone()).as_str());
-          (t_status : i32) = tout.status.raw;
+          (combined : String) = String.from_bytes(run.out.stdout.clone());
+          combined.push_str(String.from_bytes(run.out.stderr.clone()).as_str());
+          (t_status : i32) = run.out.status.raw;
           // The decoded exit code (`t_status` is the raw wait status).
-          (t_exit : Option(i32)) = tout.status.code();
+          (t_exit : Option(i32)) = run.out.status.code();
           // Older ASan runtimes: "detect_leaks is not supported" → retry once
           // without leak detection.
           if(use_asan && combined.contains("detect_leaks is not supported"), {
@@ -9566,11 +9565,10 @@ run_test :: (
             run2 := try(io.await(_run_test_binary(&tcmd2, test_timeout_s, io)));
             timed_out = run2.timed_out;
             outlived_exit = run2.exited;
-            tout2 := run2.out;
-            combined = String.from_bytes(tout2.stdout.clone());
-            combined.push_str(String.from_bytes(tout2.stderr.clone()).as_str());
-            t_status = tout2.status.raw;
-            t_exit = tout2.status.code();
+            combined = String.from_bytes(run2.out.stdout.clone());
+            combined.push_str(String.from_bytes(run2.out.stderr.clone()).as_str());
+            t_status = run2.out.status.raw;
+            t_exit = run2.out.status.code();
             _sv_asan3 := proc_env.set_var("ASAN_OPTIONS", if(leak_verdict, "detect_leaks=1", "detect_leaks=0"));
           });
           // A leak is a FAILURE even at exit 0 —
