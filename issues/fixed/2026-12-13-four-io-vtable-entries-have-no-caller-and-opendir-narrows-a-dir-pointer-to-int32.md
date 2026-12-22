@@ -2,7 +2,8 @@
 
 **Severity:** S3 — internal cleanliness: dead runtime code behind the public `Io` interface (no caller anywhere in the tree), and one of the four entries cannot work on a 64-bit target because it truncates a `DIR*` into the io cell's `int32_t` result.
 
-- Status (2026-12-16): half fixed by AFA-9 Generation B (`v0291/afa9-gen-b`): the prelude's four fields are deleted, so no Yo code can reach the entries or the truncation any more (`io.vtable.*.opendir` is an unknown field). The 16 runtime functions, the fill's four labels and the test's label list remain until Generation C, which closes this issue.
+- Status (2026-12-18): **fixed** by AFA-9 Generation C (`v0292/afa9c`): the 16 runtime functions and IOCP's `__yo_win_opendir_state_t` are deleted, `native_io_entry_c_name` maps none of the four labels, and `tests/internal/io-native-runtime.test.yo` asserts both (the four labels name no entry; no backend emits `__yo_async_<label>_start` for them or any other operation). The test fails on the base, whose runtimes still emit `__yo_async_opendir_start`.
+- Status (2026-12-16): half fixed by AFA-9 Generation B (`v0291/afa9-gen-b`): the prelude's four fields are deleted, so no Yo code can reach the entries or the truncation any more (`io.vtable.*.opendir` is an unknown field).
 - Filed: 2026-12-13. Found by the AFA-9 design lane while probing (VERDICTS-119, "Found while probing", item 3, F12); the census re-run and the truncation reproduced for this doc on develop `cf636d473` (a stage-1 binary of that commit built by the v0.2.87 seed).
 
 ## Symptom

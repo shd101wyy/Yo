@@ -3,15 +3,18 @@
 //! technique of tests/internal/uring-runtime.test.yo):
 //!
 //! 1. the executor entries the native `IoVTable` calls (`spawn`, `run_until`,
-//!    `now`) and `IoFuture.completed`'s future born completed;
+//!    `now`);
 //! 2. the native table's operation map (`native_io_entry_c_name`): every
 //!    operation it names is defined by every backend, because the table
 //!    references each entry an `IoVTable` field names on every target.
-//!    `sleep`, `park` and `yield_now` have only the in-place entry: AFA-8
-//!    Generation C deleted the cell ones. Every live backend operation has
-//!    both: its in-place body `__yo_async_<label>_op` and the cell entry that
-//!    wraps it (AFA-9 Generation A, plans/verdicts/VERDICTS-119-afa9.md); the
-//!    four entries no caller uses (F12) keep only the cell entry.
+//!    Every operation has only its in-place entry `__yo_async_<label>_op`:
+//!    AFA-8 Generation C deleted the executor operations' cell entries, and
+//!    AFA-9 Generation C the backend's (plans/verdicts/VERDICTS-119-afa9.md),
+//!    with the four entries no caller used (F12);
+//! 3. no backend makes an operation cell: no `__yo_async_<label>_start`, no
+//!    completed-future constructor, no `__yo_io_cell_new()` call. The only
+//!    cells left are the core's `__yo_io_op_new()` outside a body and
+//!    `__yo_join_wait_new`.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { Emitter } :: import("../../src/emitter.yo");
@@ -60,27 +63,24 @@ emit_wasm :: (fn() -> String)({
   generate_async_runtime_io_wasm(&mut em, host_target());
   em.print()
 });
-/// The backend operations with no caller, split.
-callerless_labels :: (fn() -> ArrayList(String))({
-  s := String.from(CALLERLESS_OP_LABELS);
+/// The deleted backend operations, split.
+deleted_labels :: (fn() -> ArrayList(String))({
+  s := String.from(DELETED_OP_LABELS);
   labels_of(&s)
 });
-/// Whether `l` is a live backend operation: one that returns an `IoFuture`
-/// today (not an executor operation, not a watch registration, not `spawn`,
-/// `run_until` or `now`) and has a caller.
-is_live_backend_op :: (fn(l : &String, exec : &ArrayList(String), callerless : &ArrayList(String)) -> bool)(
-  native_io_entry_c_name(l, false).is_some() && !exec.contains(l) && !callerless.contains(l) && !(l.* == "spawn") && !(l.* == "run_until") && !(l.* == "now") && !l.starts_with("poll_") && !l.starts_with("fs_event_")
+/// Whether `l` is an operation: an entry of the in-place shape (not `spawn`,
+/// `run_until` or `now`, not a watch registration).
+is_operation :: (fn(l : &String) -> bool)(
+  !(l.* == "spawn") && !(l.* == "run_until") && !(l.* == "now") && !l.starts_with("poll_") && !l.starts_with("fs_event_")
 );
-/// Every operation label the native table offers (the field names an
-/// `IoVTable` may declare).
-NATIVE_IO_LABELS :: "spawn run_until now sleep park yield_now spawn_cwd read write openat close statx mkdirat unlinkat renameat symlinkat linkat fsync fdatasync ftruncate getdents scandir opendir readdir closedir socket bind listen accept connect send stream_write recv sendto recvfrom shutdown setsockopt getsockopt waitpid getaddrinfo getnameinfo poll_init poll_start poll_stop poll_close fs_event_init fs_event_start fs_event_stop fs_event_close";
-/// The executor operations: only the in-place entry exists (AFA-8 Generation C
-/// deleted the cell ones).
+/// Every label the native table offers (the field names an `IoVTable` may
+/// declare).
+NATIVE_IO_LABELS :: "spawn run_until now sleep park yield_now spawn_cwd read write openat close statx mkdirat unlinkat renameat symlinkat linkat fsync fdatasync ftruncate getdents socket bind listen accept connect send stream_write recv sendto recvfrom shutdown setsockopt getsockopt waitpid getaddrinfo getnameinfo poll_init poll_start poll_stop poll_close fs_event_init fs_event_start fs_event_stop fs_event_close";
+/// The executor operations (AFA-8); every other operation is the backend's.
 EXECUTOR_OP_LABELS :: "sleep park yield_now";
-/// The backend operations no caller uses (VERDICTS-119 F12): only the cell
-/// entry. Their fields left the prelude in AFA-9 Generation B; the entries
-/// go in Generation C.
-CALLERLESS_OP_LABELS :: "scandir opendir readdir closedir";
+/// The backend operations no caller used (VERDICTS-119 F12): their fields left
+/// the prelude in AFA-9 Generation B, their entries in Generation C.
+DELETED_OP_LABELS :: "scandir opendir readdir closedir";
 /// The labels of a space-separated list, split.
 labels_of :: (fn(list : &String) -> ArrayList(String))({
   mut(out) := ArrayList(String).new();
@@ -113,12 +113,6 @@ executor_labels :: (fn() -> ArrayList(String))({
 defines :: (fn(c : &String, name : &String) -> bool)(
   c.contains(`${name.*}(`) && (c.contains(`* ${name.*}(`) || c.contains(` ${name.*}(void`) || c.contains(`int32_t ${name.*}(`) || c.contains(`void ${name.*}(`) || c.contains(`uint64_t ${name.*}(`) || c.contains(`int ${name.*}(`))
 );
-test("entries: IoFuture.completed builds a future born completed", {
-  c := emit_entries();
-  assert(c.contains(String.from("static __yo_io_future_t* __yo_io_future_completed(int32_t result) {")), "the completed-future constructor");
-  assert(c.contains(String.from("atomic_init(&f->state, -1);")), "born completed (-1)");
-  assert(c.contains(String.from("f->result = result;")), "carrying its result");
-});
 test("entries: spawn cold-starts a future and takes the task's reference", {
   c := emit_entries();
   assert(c.contains(String.from("static void __yo_io_spawn_task(void* fut) {")), "the spawn entry");
@@ -138,35 +132,34 @@ test("entries: now reads the monotonic clock in nanoseconds", {
 test("map: every native label names an entry, an unknown label none", {
   labels := native_labels();
   exec := executor_labels();
-  callerless := callerless_labels();
-  (mut(live) : usize) = usize(0);
+  (mut(backend_ops) : usize) = usize(0);
   (mut(i) : usize) = usize(0);
   while(i < labels.len(), {
     l := labels(i).clone();
-    if(exec.contains(&l), {
+    if(is_operation(&l), {
+      // AFA-8 Generation C (the executor's) and AFA-9 Generation C (the
+      // backend's): an operation has only its in-place entry.
       assert(native_io_entry_c_name(&l, true).is_some(), `the native table offers ${l} in place`);
-      assert(native_io_entry_c_name(&l, false).is_none(), `the cell entry of ${l} is deleted (AFA-8 Generation C)`);
+      assert(native_io_entry_c_name(&l, false).is_none(), `the cell entry of ${l} is deleted`);
+      if(!exec.contains(&l), {
+        backend_ops = (backend_ops + usize(1));
+      });
     }, {
       assert(native_io_entry_c_name(&l, false).is_some(), `the native table offers ${l}`);
-    });
-    // AFA-9 Generation A: a live backend operation also has its in-place
-    // entry; a caller-less one has none.
-    if(is_live_backend_op(&l, &exec, &callerless), {
-      live = (live + usize(1));
-      assert(native_io_entry_c_name(&l, true).is_some(), `the native table offers ${l} in place (AFA-9 Generation A)`);
-    });
-    if(callerless.contains(&l), {
-      assert(native_io_entry_c_name(&l, true).is_none(), `the caller-less ${l} has no in-place entry`);
+      assert(native_io_entry_c_name(&l, true).is_none(), `${l} has no in-place entry`);
     });
     i = (i + usize(1));
   });
-  assert(live == usize(31), `31 live backend operations (VERDICTS-119 F10, F12), not ${live.to_string()}`);
+  assert(backend_ops == usize(31), `31 backend operations (VERDICTS-119 F10, F12), not ${backend_ops.to_string()}`);
+  deleted := deleted_labels();
+  (mut(d) : usize) = usize(0);
+  while(d < deleted.len(), {
+    l := deleted(d).clone();
+    assert(native_io_entry_c_name(&l, true).is_none() && native_io_entry_c_name(&l, false).is_none(), `the caller-less ${l} names no entry (AFA-9 Generation C)`);
+    d = (d + usize(1));
+  });
   assert(native_io_entry_c_name(&String.from("no_such_op"), false).is_none(), "an unknown label");
-  assert(native_io_entry_c_name(&String.from("openat"), false) == Option(String).Some(String.from("__yo_async_openat_start")), "an operation keeps its _start entry");
-  assert(native_io_entry_c_name(&String.from("spawn_cwd"), false) == Option(String).Some(String.from("__yo_async_spawn_start_cwd")), "spawn_cwd");
   assert(native_io_entry_c_name(&String.from("poll_start"), false) == Option(String).Some(String.from("__yo_poll_start")), "a watch registration");
-  // The in-place shape (AFA-8 for the executor operations, AFA-9 Generation A
-  // for the backend's).
   assert(native_io_entry_c_name(&String.from("sleep"), true) == Option(String).Some(String.from("__yo_async_sleep_op")), "sleep in place");
   assert(native_io_entry_c_name(&String.from("park"), true) == Option(String).Some(String.from("__yo_async_park_op")), "park in place");
   assert(native_io_entry_c_name(&String.from("yield_now"), true) == Option(String).Some(String.from("__yo_async_yield_op")), "yield_now in place");
@@ -175,49 +168,79 @@ test("map: every native label names an entry, an unknown label none", {
   assert(native_io_entry_c_name(&String.from("openat"), true) == Option(String).Some(String.from("__yo_async_openat_op")), "openat in place");
   assert(native_io_entry_c_name(&String.from("recvfrom"), true) == Option(String).Some(String.from("__yo_async_recvfrom_op")), "recvfrom in place");
   assert(native_io_entry_c_name(&String.from("spawn_cwd"), true) == Option(String).Some(String.from("__yo_async_spawn_cwd_op")), "spawn_cwd in place");
-  assert(native_io_entry_c_name(&String.from("opendir"), true).is_none(), "a caller-less operation has no in-place entry");
-  assert(native_io_entry_c_name(&String.from("poll_start"), true).is_none(), "a watch registration has no in-place entry");
-  assert(native_io_entry_c_name(&String.from("spawn"), true).is_none(), "spawn has no in-place entry");
 });
-test("map: every backend defines every native entry", {
-  core := emit_core();
-  entries := emit_entries();
-  labels := native_labels();
-  exec := executor_labels();
-  callerless := callerless_labels();
+/// The emitted runtime of backend `b`.
+backend_text :: (fn(b : &String) -> String)(
+  if(b.* == "wasm", emit_wasm(), emit_with_common(b.clone()))
+);
+/// Every backend, by the name `backend_text` takes.
+all_backends :: (fn() -> ArrayList(String))({
   mut(backends) := ArrayList(String).new();
   backends.push(String.from("linux"));
   backends.push(String.from("macos"));
   backends.push(String.from("windows"));
   backends.push(String.from("wasm"));
+  backends
+});
+test("map: every backend defines every native entry", {
+  core := emit_core();
+  entries := emit_entries();
+  labels := native_labels();
+  backends := all_backends();
   (mut(bi) : usize) = usize(0);
   while(bi < backends.len(), {
     b := backends(bi).clone();
-    text := if(b == "wasm", emit_wasm(), emit_with_common(b.clone()));
+    text := backend_text(&b);
     (mut(i) : usize) = usize(0);
     while(i < labels.len(), {
       l := labels(i).clone();
-      // An executor operation's entry is the in-place one; every other label
-      // names its cell-shaped operation (the backend set until AFA-9).
       entry := match(
-        native_io_entry_c_name(&l, exec.contains(&l)),
+        native_io_entry_c_name(&l, is_operation(&l)),
         .Some(e) => e,
         .None => String.new()
       );
-      assert(defines(&text, &entry) || defines(&core, &entry) || defines(&entries, &entry), `${b} defines ${entry} (IoVTable.${l})`);
-      // AFA-9 Generation A: every live backend operation's in-place body,
-      // `__yo_async_<label>_op`, on every backend, beside its cell entry.
-      if(is_live_backend_op(&l, &exec, &callerless), {
-        op := match(
-          native_io_entry_c_name(&l, true),
-          .Some(e) => e,
-          .None => String.new()
-        );
-        assert(op.ends_with("_op"), `${l}'s in-place entry is an _op body (${op})`);
-        assert(defines(&text, &op), `${b} defines ${op} (IoVTable.${l} in place)`);
+      if(is_operation(&l), {
+        assert(entry.ends_with("_op"), `${l}'s entry is an _op body (${entry})`);
       });
+      assert(defines(&text, &entry) || defines(&core, &entry) || defines(&entries, &entry), `${b} defines ${entry} (IoVTable.${l})`);
       i = (i + usize(1));
     });
     bi = (bi + usize(1));
   });
+});
+test("cells: no backend emits a cell entry or makes an operation cell (AFA-9 Generation C)", {
+  core := emit_core();
+  entries := emit_entries();
+  mut(labels) := native_labels();
+  deleted := deleted_labels();
+  (mut(d) : usize) = usize(0);
+  while(d < deleted.len(), {
+    labels.push(deleted(d).clone());
+    d = (d + usize(1));
+  });
+  backends := all_backends();
+  (mut(bi) : usize) = usize(0);
+  while(bi < backends.len(), {
+    b := backends(bi).clone();
+    text := backend_text(&b);
+    (mut(i) : usize) = usize(0);
+    while(i < labels.len(), {
+      l := labels(i).clone();
+      if(is_operation(&l), {
+        assert(!text.contains(`__yo_async_${l}_start(`), `${b} emits the cell entry __yo_async_${l}_start`);
+      });
+      i = (i + usize(1));
+    });
+    assert(!text.contains(String.from("__yo_async_spawn_start_cwd")), `${b} emits the cell entry of spawn_cwd`);
+    assert(!text.contains(String.from("__yo_io_cell_new(")), `${b} makes an operation cell (__yo_io_cell_new)`);
+    assert(!text.contains(String.from("__yo_io_cell_alloc(")), `${b} allocates a cell (__yo_io_cell_alloc)`);
+    assert(!text.contains(String.from("__yo_wasm_io_completed")), `${b} emits a completed-future constructor`);
+    bi = (bi + usize(1));
+  });
+  assert(!entries.contains(String.from("__yo_io_future_completed")), "the native entries emit no completed-future constructor");
+  assert(!core.contains(String.from("__yo_io_future_completed")), "the core emits no completed-future constructor");
+  // The two cells left: an operation started outside an `io.async` body and
+  // the wait on several tasks.
+  assert(core.contains(String.from("static __yo_io_future_t* __yo_io_op_new(void) {\n  return __yo_io_cell_new();")), "__yo_io_op_new() outside a body is a cell");
+  assert(core.contains(String.from("static __yo_io_future_t* __yo_join_wait_new(void) {")), "the several-task join wait");
 });
