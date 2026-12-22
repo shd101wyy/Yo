@@ -1,0 +1,42 @@
+---
+description: "Use when cutting, resuming or publishing a Yo release: the green-battery condition, a cancelled Release run, the ROADMAP update and the release notes."
+---
+
+# Releases
+
+- **Cut only when develop's `test.yml` battery AND its `native.yml` run are green on the exact tip** (release.yml's gate checks both). Diff the code directories against each run's head; do not reason from run ordering. Empty ⇒ covered; otherwise wait for a battery on the new tip:
+
+  ```bash
+  git diff --stat <battery-head-sha>..origin/develop -- src/ std/ tests/ .github/ scripts/ build.yo
+  ```
+
+- **NEVER cancel a `Release` run; check the workflow name before every cancel.** A Release cancelled after its `release` job (version bump pushed, draft created) leaves a half-released repo: a draft with no tag, `src/version.yo` bumped, `SEED_VERSION` not.
+  - **Resume** by dispatching Release with `bump=none` (re-releases the version already in `src/version.yo`), not by a re-run.
+  - **Then fix the draft's target before the publish job runs**: GitHub keeps the dead run's `target_commitish` (the bump commit), so the tag would land on a commit the bundles were not built from. A draft's target is mutable until tagged:
+
+    ```bash
+    gh api -X PATCH repos/:owner/:repo/releases/<draft-id> \
+      -f tag_name=v<version> -f target_commitish=$(git rev-parse origin/develop) \
+      --jq '{tag_name,target_commitish,draft}'
+    ```
+
+    Send `tag_name` on every draft PATCH (a body-only PATCH resets it to `untagged-…`, and the publish job finds the draft by `tag_name == "v<version>" and .draft`). Re-read it and confirm `draft: true`.
+- **Update `plans/ROADMAP.md` right after publishing, in a docs PR.**
+  - Remove the release's row from the "Now" table and update the `Last published:` line (version, date, release-notes link); the roadmap keeps no table of shipped releases.
+  - Move each item that slipped to the next release's row, and update its plan doc's status line in the same PR.
+  - Bump the `**Updated**` date.
+  - Keep the table in one piece: a blank line under its header ends it, and the rows render as text.
+  - A release is not finished until its row is gone and `Last published:` names it.
+- **Curate the release notes right after publishing.** The workflow writes line 1 (`Patch|Minor release vX.Y.Z`), a `## Changes` holding only the last squash commit's raw message, and the fixed `## Native bundles (bootstrap seed chain)` section. Rewrite only `## Changes` (model: `gh release view v0.2.38 --json body --jq .body`):
+
+  ```bash
+  gh release view vX.Y.Z --json body --jq .body > /tmp/old-body.md   # keep the original
+  gh release edit vX.Y.Z --notes-file /tmp/new-body.md
+  gh api repos/:owner/:repo/compare/vPREV...vX.Y.Z --jq '.commits[] | .sha[0:9] + " " + (.commit.message | split("\n")[0])'
+  gh pr list --state merged --limit 60 --json number,title,body,mergedAt   # filter on the two tags' publish times
+  ```
+
+  - Line 1 and `## Native bundles` stay byte-for-byte.
+  - `###` sections by audience, dropping empty ones: Type checking; Toolchain for agents (CLI, LSP, test runner, diagnostics); Compile and codegen; Async runtime; Build system and verification; Compiler performance and memory (always measured before → after); then `### Retracted claims` (an earlier published sentence, badge or number that was wrong: what it said, what is true, which PR fixed it) and `### Known open issues filed this cycle` (backticked `issues/<name>.md` paths open at the tag, no PR refs).
+  - One bullet per user-visible change: what a user observes first, the mechanism after a dash, then `(#NNN)`. Omit plans-only and CI-only PRs; a research PR appears only through what it made observable.
+  - No `*` commit bullets, no `Co-Authored-By` trailers, no AI attribution.

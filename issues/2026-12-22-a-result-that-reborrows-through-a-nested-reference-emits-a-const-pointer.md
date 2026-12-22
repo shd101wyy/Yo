@@ -1,0 +1,32 @@
+# A result that reborrows through a nested reference emits a `const` pointer that fails the C build
+
+**Severity:** S2 — a valid program passes `yo check` and fails in the C compiler.
+
+**Found:** 2026-12-22, by lane `v91-fix-k1-origins` while probing `issues/2026-12-22-a-reference-read-out-of-a-parameters-referent-is-stored-under-another-origin.md`. The v0.2.90 seed and H2's stage 1 (`66bf555783`) both fail with `--cc clang`.
+
+## Reproducer
+
+```yo
+{ assert } :: import("std/assert");
+_g :: (fn(generic(q : Origin), b : &mut&(i32, q)) -> &(i32, q))({
+  &b.*.*
+});
+main :: (fn() -> unit)({
+  mut(x) := i32(3);
+  mut(r) := &x;
+  assert(_g(&mut r) == i32(3), "read");
+});
+export(main);
+```
+
+```text
+error: returning 'const int32_t *' (aka 'const int *') from a function with result type 'int32_t *' (aka 'int *') discards qualifiers [-Werror,-Wincompatible-pointer-types-discards-qualifiers]
+```
+
+`b : & &(i32, q)` fails the same way, and `return(&b.*.*);` fails at the initialization of the return temporary.
+
+## Root cause
+
+The emitted function returns `int32_t*`, and the body returns `(&(*(*__yo_v_b)))`. The inner reference `&(i32, q)` is stored as `const int32_t*`, so the address of its pointee is a `const` pointer. The place that emits the result does not cast it to the function's result type.
+
+`issues/fixed/2026-12-20-a-cell-reached-through-a-shared-reference-is-passed-as-a-const-pointer-to-a-non-const-parameter.md` and `issues/fixed/2026-12-16-an-element-read-through-a-shared-reference-values-star-passes-a-const-pointer.md` are the same C error at a call argument.

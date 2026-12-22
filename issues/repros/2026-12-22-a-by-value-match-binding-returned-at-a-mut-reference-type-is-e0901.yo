@@ -1,0 +1,21 @@
+// expect: accept
+// A generic `-> T` returning a `match` binding of `self` at `T := &mut i32` is E0901 (the value tail reads the
+// binding as a copy); `UnsafeCell(&mut i32).into_inner()` is the same shape in std.
+// issues/2026-12-22-a-by-value-match-binding-returned-at-a-mut-reference-type-is-e0901.md
+{ assert } :: import("std/assert");
+_B :: (fn(comptime(T) : Type) -> comptime(Type))(struct(_v : T));
+impl(
+  generic(T : Type),
+  _B(T),
+  into : (fn(self : Self) -> T)(
+    match(self, { _v : v } => v)
+  )
+);
+main :: (fn() -> unit)({
+  mut(x) := i32(1);
+  b := _B(&mut i32)(_v : &mut x);
+  r := b.into();
+  r.* = i32(2);
+  assert(x == i32(2), "x");
+});
+export(main);
