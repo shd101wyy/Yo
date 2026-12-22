@@ -109,6 +109,7 @@ pragma(Pragma.AllowUnsafe);
   env_candidate_names,
   find_variable_in_env,
   make_err_variable,
+  renew_variable_id,
   generate_variable_id,
   add_variable_to_begin_block_frame,
   find_live_inout_borrowers,
@@ -3053,9 +3054,9 @@ consume_called_fnonce_closure :: (fn(callee : &AstExpr, v : &Variable, env : &En
         // shadow for a sibling arm as it does the owner.
         o := match(owner, .Some(x) => Rc.clone(x), .None => Rc.clone(v));
         _log_user_move(&o, &tok, env);
-        o.*.set_consumed_at_token(Option(Token).Some(tok.clone()));
+        o.set_consumed_at_token(Option(Token).Some(tok.clone()));
         _log_user_move(v, &tok, env);
-        v.*.*.set_consumed_at_token(Option(Token).Some(tok.clone()));
+        v.*.set_consumed_at_token(Option(Token).Some(tok.clone()));
       },
       true => try(set_expr_as_consumed(callee, env, false, ctx))
     )
@@ -3149,12 +3150,12 @@ move_captured_explicit_copy_variable :: (fn(v : &Variable, tok : &Token, env : &
       // borrow (audit A34).
       try(access_variable(&moved, LocalBorrowAccess.Move, tok, env, ctx));
       _log_user_move(&moved, tok, env);
-      moved.*.set_consumed_at_token(Option(Token).Some(tok.clone()));
+      moved.set_consumed_at_token(Option(Token).Some(tok.clone()));
       // Mark the shadow too, so a re-evaluation of the same site against the
       // same bindings takes the `same_site` branch instead of finding every
       // owning binding consumed and raising E0901.
       if(owner.is_some(), {
-        v.*.*.set_consumed_at_token(Option(Token).Some(tok.clone()));
+        v.*.set_consumed_at_token(Option(Token).Some(tok.clone()));
       });
     }
   );
@@ -3468,9 +3469,9 @@ _move_through_sink_shadow :: (fn(v : &Variable, rhs : &AstExpr, env : &Environme
       tok := ast_expr_token(rhs);
       try(access_move(v, &tok, env, ctx));
       _log_user_move(&o, &tok, env);
-      o.*.set_consumed_at_token(Option(Token).Some(tok.clone()));
+      o.set_consumed_at_token(Option(Token).Some(tok.clone()));
       _log_user_move(v, &tok, env);
-      v.*.*.set_consumed_at_token(Option(Token).Some(tok.clone()));
+      v.*.set_consumed_at_token(Option(Token).Some(tok.clone()));
       .Ok(true)
     },
     .None => .Ok(false)
@@ -3515,7 +3516,7 @@ transfer_explicit_copy_value :: (fn(rhs : &AstExpr, ei : &ExprInfo, variable_nam
       is_temp_variable_name(&ei.env().module_path().*, variable_name) => {
         if(v.*.is_owning_the_rc_value(), {
           if(v.*.consumed_at_token().is_none(), {
-            v.*.set_consumed_at_token(Option(Token).Some(ast_expr_token(rhs)));
+            v.set_consumed_at_token(Option(Token).Some(ast_expr_token(rhs)));
           });
         }, {
           // A `&mut` reference field read whole (`a := s.r`, which P1b-1b
@@ -4714,14 +4715,14 @@ _consume_variable :: (fn(var : &Variable, name : &String, expr : &AstExpr, env :
     // full-env scan on the hot consumed-marking path (see consume.yo).
     .None => {
       _log_user_move(&v, ast_expr_token(expr), env);
-      v.*.set_consumed_at_token(Option(Token).Some(ast_expr_token(expr)));
+      v.set_consumed_at_token(Option(Token).Some(ast_expr_token(expr)));
       lb_holder_moved(&v, ast_expr_token(expr));
     },
     .Some(consumed_tok) => cond(
       // Allowed to re-consume — overwrite the consumption point.
       allow_consume_again => {
         _log_user_move(&v, ast_expr_token(expr), env);
-        v.*.set_consumed_at_token(Option(Token).Some(ast_expr_token(expr)));
+        v.set_consumed_at_token(Option(Token).Some(ast_expr_token(expr)));
       },
       // Step 4: throw `use of moved value`.
       true => {
@@ -4840,7 +4841,7 @@ restore_move_states :: (fn(saved : &SavedMoveStates) -> unit)({
     match(
       saved.vars.get(ri).cloned(),
       .Some(v) => {
-        v.*.set_consumed_at_token(match(saved.moves.get(ri).cloned(), .Some(m) => m, .None => Option(Token).None));
+        v.set_consumed_at_token(match(saved.moves.get(ri).cloned(), .Some(m) => m, .None => Option(Token).None));
       },
       .None => ()
     );
@@ -5967,7 +5968,7 @@ transfer_value_into :: (
         match(
           find_variable_in_env(&ei.env(), &variable_name),
           .Some(v) => if(v.*.is_owning_the_rc_value() && v.*.consumed_at_token().is_none(), {
-            v.*.set_consumed_at_token(Option(Token).Some(ast_expr_token(rhs)));
+            v.set_consumed_at_token(Option(Token).Some(ast_expr_token(rhs)));
           }),
           .None => ()
         );
@@ -6019,7 +6020,7 @@ consume_case_body_temp_var :: (
       v := match(vars.last().cloned(), .Some(x) => x, .None => make_err_variable(env));
       if(v.*.consumed_at_token().is_none(), {
         // Variable is an RC object; mutation is in-place and visible through env.
-        v.*.set_consumed_at_token(Option(Token).Some(ast_expr_token(evaluated_body)));
+        v.set_consumed_at_token(Option(Token).Some(ast_expr_token(evaluated_body)));
       });
     }
   );
@@ -6065,7 +6066,7 @@ reset_sibling_flow_state :: (fn(env : &Environment, prev_arm : &Option(AstExpr))
       .Some(v) => {
         match(prev_arm, .Some(pa) => _keep_undone_move(&v, &r.before_consumed, &pa.*), .None => ());
         v.*.set_initialized_at_token(r.before_init.clone());
-        v.*.set_consumed_at_token(match(r.before_consumed.clone(), .Some(bc) => Option(Token).Some(Rc.clone(bc)), .None => Option(Token).None));
+        v.set_consumed_at_token(match(r.before_consumed.clone(), .Some(bc) => Option(Token).Some(Rc.clone(bc)), .None => Option(Token).None));
       },
       .None => ()
     );
@@ -6492,7 +6493,7 @@ _mark_moved_at_loop_end :: (fn(v : &Variable, site : &Token, loop_expr : &AstExp
       input : Rc.clone(last.*.input)
     )
   );
-  v.*.*.set_consumed_at_token(Option(Token).Some(end.clone()));
+  v.*.set_consumed_at_token(Option(Token).Some(end.clone()));
   variable_note_arm_move(v, &end, &Option(Token).Some(note));
 });
 /// Keep the move `ct` the loop body's end still shows (the body never
@@ -6658,7 +6659,7 @@ check_loop_flow :: (
         });
         final := match(exit_moved.get(usize(0)).cloned(), .Some(t) => Option(Token).Some(t), .None => Option(Token).None);
         if((exit_moved.len() > usize(0)) || (exit_live.len() > usize(0)), {
-          v.*.set_consumed_at_token(match(final.clone(), .Some(ft) => Option(Token).Some(Rc.clone(ft)), .None => Option(Token).None));
+          v.set_consumed_at_token(match(final.clone(), .Some(ft) => Option(Token).Some(Rc.clone(ft)), .None => Option(Token).None));
         });
         if(pre.is_none() && (exit_live.len() == usize(0)) && final.is_some(), {
           match(
@@ -6865,7 +6866,7 @@ _drop_in_arms_that_keep :: (
   // The drop is evaluated with the value still owned, as the scope-end drop
   // of an unmoved local is; the join marks it moved afterwards.
   saved_consumed := v.*.*.consumed_at_token();
-  v.*.*.set_consumed_at_token(Option(Token).None);
+  v.*.set_consumed_at_token(Option(Token).None);
   // A by-value capture of the `FnOnce(...)` closure whose body this is: the
   // body owns it like a local (decision 37), but codegen skips every drop
   // of a capture name in a closure body except one tagged as the body's own
@@ -6890,7 +6891,7 @@ _drop_in_arms_that_keep :: (
               mark_fnonce_capture_drop(ast_expr_id(&evaluated));
             });
             mark_arm_keep_drop(ast_expr_id(&evaluated));
-            v.*.*.set_consumed_at_token(Option(Token).None);
+            v.*.set_consumed_at_token(Option(Token).None);
             drops := match(&bi.deferred_drop_expressions(), .Some(l) => l.clone(), .None => ArrayList(AstExpr).new());
             drops.push(evaluated);
             bi.set_deferred_drop_expressions(Option(ArrayList(AstExpr)).Some(drops));
@@ -6908,7 +6909,7 @@ _drop_in_arms_that_keep :: (
     });
     i = (i + usize(1));
   });
-  v.*.*.set_consumed_at_token(saved_consumed);
+  v.*.set_consumed_at_token(saved_consumed);
   .Ok(true)
 });
 /// `YO_DEBUG_SC_SKIP_DROPS=1` prints each value a skippable short-circuit
@@ -6949,7 +6950,7 @@ drop_moves_of_skippable_operand :: (
           // Evaluated with the value still owned, as the scope-end drop of
           // an unmoved local is (`_drop_in_arms_that_keep`).
           moved_at := v.*.consumed_at_token();
-          v.*.set_consumed_at_token(Option(Token).None);
+          v.set_consumed_at_token(Option(Token).None);
           drop_expr := try(synthesized_drop_expr(&v.*.name));
           sc_drop := try(evaluate_expression_raw(&drop_expr, env, ctx));
           // An `FnOnce` closure's own capture: tagged as `_drop_in_arms_that_keep` does.
@@ -6957,7 +6958,7 @@ drop_moves_of_skippable_operand :: (
             mark_fnonce_capture_drop(ast_expr_id(&sc_drop));
           });
           drops.push(sc_drop);
-          v.*.set_consumed_at_token(moved_at);
+          v.set_consumed_at_token(moved_at);
           record_flow_event(v.*.id(), Rc.new(TypeValueNode.Unit), Option(TypeValue).None, FlowEventKind.Join, &v.*.token, &r.before_init, &r.before_consumed, &v.*.initialized_at_token(), match(v.*.consumed_at_token(), .Some(jc) => Option(Token).Some(jc), .None => Option(Token).None));
           if(g_debug_sc_skip_drops, {
             op_tok := ast_expr_token(operand_expr);
@@ -7593,7 +7594,7 @@ Conflicting initialization: ${type_to_string(&cb_cur_ty)}`
               });
               // The joined state is decided below from the pre-branch state.
               base_var.*.set_initialized_at_token(flow_pre_init.clone());
-              base_var.*.set_consumed_at_token(match(flow_pre_consumed.clone(), .Some(pc) => Option(Token).Some(Rc.clone(pc)), .None => Option(Token).None));
+              base_var.set_consumed_at_token(match(flow_pre_consumed.clone(), .Some(pc) => Option(Token).Some(Rc.clone(pc)), .None => Option(Token).None));
             },
             .None => ()
           );
@@ -7668,7 +7669,7 @@ Conflicting initialization: ${type_to_string(&cb_cur_ty)}`
                 match(
                   base_var.*.consumed_at_token(),
                   .None => {
-                    base_var.*.set_consumed_at_token(Option(Token).Some(ct.clone()));
+                    base_var.set_consumed_at_token(Option(Token).Some(ct.clone()));
                   },
                   .Some(_) => ()
                 );
@@ -7709,7 +7710,7 @@ Conflicting initialization: ${type_to_string(&cb_cur_ty)}`
               match(
                 end_tok,
                 .Some(t) => {
-                  base_var.*.set_consumed_at_token(Option(Token).Some(t.clone()));
+                  base_var.set_consumed_at_token(Option(Token).Some(t.clone()));
                   variable_note_arm_move(&base_var, &t, &first_tok);
                 },
                 .None => ()
@@ -7737,7 +7738,7 @@ Conflicting initialization: ${type_to_string(&cb_cur_ty)}`
               match(
                 end_ct,
                 .Some(t) => {
-                  base_var.*.set_consumed_at_token(Option(Token).Some(t.clone()));
+                  base_var.set_consumed_at_token(Option(Token).Some(t.clone()));
                   variable_note_arm_move(&base_var, &t, &first_ct);
                 },
                 .None => ()
@@ -7778,7 +7779,7 @@ Conflicting initialization: ${type_to_string(&cb_cur_ty)}`
               });
             });
             if(all_reinit, {
-              base_var.*.set_consumed_at_token(Option(Token).None);
+              base_var.set_consumed_at_token(Option(Token).None);
             });
           });
           // The branch's net effect, for an enclosing arm or loop.
@@ -7851,7 +7852,7 @@ Conflicting initialization: ${type_to_string(&cb_cur_ty)}`
           });
           if(has_reassignment, {
             new_id := generate_variable_id(&env.module_path().*, &base_var.*.name);
-            base_var.*.set_id(new_id);
+            renew_variable_id(&base_var, new_id);
             base_var.*.set_value(value_cell_of(Option(EvalValue).None));
             base_var.*.set_is_owning_the_same_rc_value_as(Option(Variable).None);
           });
