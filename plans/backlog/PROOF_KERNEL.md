@@ -217,7 +217,7 @@ Every algorithm is a loop; nothing recurses. Nothing the kernel needs is private
 the kernel.
 
 The gate is property tests against a second implementation. `scripts/big-nat-oracle.py` (stdlib only, seeded
-`getrandbits`) writes `tests/fixtures/big-nat-oracle-cases.yo`: 1,550 rows of operands and CPython's answers,
+`getrandbits`) writes `tests/fixtures/big-nat-oracle-cases.yo`: 1,568 rows of operands and CPython's answers,
 covering edge values, Knuth D's add-back inputs and seeded pairs of up to 2,048 bits. `tests/big-nat-oracle.test.yo`
 runs them, and CI's `tree-hygiene` job reruns `--check`, so every battery recomputes the expected values.
 `tests/big-nat.test.yo` holds the named cases and about 1,700 seeded identities that need no oracle.
