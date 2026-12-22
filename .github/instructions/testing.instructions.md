@@ -16,6 +16,11 @@ Every command here is the self-hosted compiler `yo` (a release bundle on `PATH`,
   `<file>\t<name>` for the selection without compiling; `--json` emits one `test` event per test
   (`file`, `name`, `status`, `duration_ms`, plus `message`/`output` on failure) and a `summary`
   event: read it instead of scraping `✓`/`✗`.
+- **`--timeout <seconds>` bounds each test's run (default 60, `0` = none); the batch compile is not
+  counted.** `tests/internal` needs `--timeout 3600`: its tests run the evaluator and take minutes
+  (`std-interior-mutability-census` about 20 minutes on a CI runner, `verifier-list-len` and
+  `check-watch` about 4 minutes a test). CI passes it in the verifier and differential steps of
+  `test.yml`. The language suite and `./std` stay far under the default.
 - **Always save verbose output to a file**: `yo test ./tests/x.test.yo --bail -v --parallel 1 &> out.txt`.
   Without `-v` a FAILING test loses its own `println` lines and its assert message (only
   `Test failed with exit code 6` remains). CI passes `--verbose`, so a missing expected

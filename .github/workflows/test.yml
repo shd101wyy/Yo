@@ -838,7 +838,7 @@ jobs:
         if: matrix.part == 'harness'
         env:
           YO_VERIFY_CACHE_DIR: /tmp/yo-verify-cache-tests
-        run: /tmp/yo-stage1 test ./tests/internal/verifier.test.yo --bail -v --compile-timeout-ms 1200000
+        run: /tmp/yo-stage1 test ./tests/internal/verifier.test.yo --bail -v --compile-timeout-ms 1200000 --timeout 3600
 
       # V3: the per-function pass over the negative fixtures (subset
       # errors run solver-free; refutations need the Z3 above). Stage 1
@@ -854,7 +854,7 @@ jobs:
         env:
           YO_TEST_LEAK_VERDICT: "0"
           YO_VERIFY_CACHE_DIR: /tmp/yo-verify-cache-tests
-        run: /tmp/yo-stage1 test ./tests/internal/verifier-negative.test.yo --bail -v --compile-timeout-ms 1200000
+        run: /tmp/yo-stage1 test ./tests/internal/verifier-negative.test.yo --bail -v --compile-timeout-ms 1200000 --timeout 3600
 
       # V6 task 5 (plans/backlog/FORMAL_VERIFICATION.md): the `assumed()`
       # marker — contracts gate callers, subset-external bodies are not
@@ -864,7 +864,7 @@ jobs:
         env:
           YO_TEST_LEAK_VERDICT: "0"
           YO_VERIFY_CACHE_DIR: /tmp/yo-verify-cache-tests
-        run: /tmp/yo-stage1 test ./tests/internal/verifier-assumed.test.yo --bail -v --compile-timeout-ms 1200000
+        run: /tmp/yo-stage1 test ./tests/internal/verifier-assumed.test.yo --bail -v --compile-timeout-ms 1200000 --timeout 3600
 
       # V6 task 3 slice 1 (plans/backlog/FORMAL_VERIFICATION.md §7): the
       # refine(T, p) refinement annotations — modular VCs (callee assumes,
@@ -874,7 +874,7 @@ jobs:
         env:
           YO_TEST_LEAK_VERDICT: "0"
           YO_VERIFY_CACHE_DIR: /tmp/yo-verify-cache-tests
-        run: /tmp/yo-stage1 test ./tests/internal/verifier-refine.test.yo --bail -v --compile-timeout-ms 1200000
+        run: /tmp/yo-stage1 test ./tests/internal/verifier-refine.test.yo --bail -v --compile-timeout-ms 1200000 --timeout 3600
 
       # The ArrayList list model (R1 slice 1 of ATS_STYLE_INDEXED_TYPES.md):
       # len/is_empty/index reads over a runtime collection, modular length
@@ -888,7 +888,7 @@ jobs:
           f=./tests/internal/verifier-list-len.test.yo
           # No pipe and no `|| true`: a failing selection must fail the step.
           pattern=$(bash scripts/test-name-shard.sh /tmp/yo-stage1 "$f" ${{ matrix.shard }} ${{ matrix.shards }})
-          /tmp/yo-stage1 test "$f" --test-name-pattern "$pattern" --bail -v --compile-timeout-ms 1200000
+          /tmp/yo-stage1 test "$f" --test-name-pattern "$pattern" --bail -v --compile-timeout-ms 1200000 --timeout 3600
 
       - name: yo verify harness report (JSON)
         if: matrix.part == 'harness'
@@ -2693,9 +2693,12 @@ jobs:
           # (issues/fixed/compile-test-hits-the-600-second-batch-deadline-in-the-differential-job.md).
           # 20 min keeps a real evaluator hang caught well inside the job's
           # 150 min limit.
+          # --timeout: a test's run is bounded at 60 s by default, and a
+          # tests/internal test runs the evaluator for minutes
+          # (std-interior-mutability-census about 20).
           for f in $files; do
             echo "::group::$f"
-            if /tmp/yo-stage1 test "$f" --parallel 1 --verbose --compile-timeout-ms 1200000; then
+            if /tmp/yo-stage1 test "$f" --parallel 1 --verbose --compile-timeout-ms 1200000 --timeout 3600; then
               echo "::endgroup::"
             else
               echo "::endgroup::"

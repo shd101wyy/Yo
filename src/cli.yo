@@ -8105,8 +8105,7 @@ _run_test_posix :: (
   { read } :: c_include("<unistd.h>", read : (fn(fd : int, buf : *void, count : usize) -> isize));
   { EINTR } :: import("std/libc/errno");
   { pipe } :: import("std/sys/pipe");
-  { FD_CLOEXEC } :: import("std/libc/fcntl");
-  { __yo_sync_fcntl_setfd } :: import("std/sys/externs.yo");
+  { setfd, FD_CLOEXEC } :: import("std/sys/fcntl");
   if(limit_ms <= i64(0), {
     return(.Err(IoError.InvalidInput));
   });
@@ -8125,7 +8124,7 @@ _run_test_posix :: (
   });
   (mut(fi) : usize) = usize(0);
   while(fi < usize(4), {
-    _rc := __yo_sync_fcntl_setfd(fds(fi), i32(FD_CLOEXEC));
+    _rc := setfd(fds(fi), i32(FD_CLOEXEC));
     fi = (fi + usize(1));
   });
   // argv: program, args, NULL. `storage` owns the bytes the pointers name.
@@ -8264,7 +8263,7 @@ _run_test_posix :: (
           pi = (pi + usize(1));
         });
       },
-      !reaped => sleep_blocking(Duration.from_millis(u64(1))),
+      !reaped => sleep_blocking(Duration.from_millis(i64(1))),
       true => ()
     );
     if(!reaped, {
@@ -9551,9 +9550,9 @@ run_test :: (
           );
           test_t0 := Instant.now();
           run := try(io.await(_run_test_binary(&tcmd, test_timeout_s, io)));
-          tout := run.out.clone();
           (timed_out : bool) = run.timed_out;
           (outlived_exit : bool) = run.exited;
+          tout := run.out;
           (combined : String) = String.from_bytes(tout.stdout.clone());
           combined.push_str(String.from_bytes(tout.stderr.clone()).as_str());
           (t_status : i32) = tout.status.raw;
@@ -9565,9 +9564,9 @@ run_test :: (
             _sv_asan2 := proc_env.set_var("ASAN_OPTIONS", "detect_leaks=0");
             tcmd2 := Command.new(tmp_bin.as_str());
             run2 := try(io.await(_run_test_binary(&tcmd2, test_timeout_s, io)));
-            tout2 := run2.out.clone();
             timed_out = run2.timed_out;
             outlived_exit = run2.exited;
+            tout2 := run2.out;
             combined = String.from_bytes(tout2.stdout.clone());
             combined.push_str(String.from_bytes(tout2.stderr.clone()).as_str());
             t_status = tout2.status.raw;

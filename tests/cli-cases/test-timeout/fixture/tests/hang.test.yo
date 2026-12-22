@@ -1,0 +1,31 @@
+{ assert } :: import("std/assert");
+{ Command } :: import("std/process/command");
+
+spin :: (fn(n : i32) -> i32)({
+  mut(i) := n;
+  while(i != i32(-1), {
+    i = cond((i > i32(1000)) => i32(0), true => (i + i32(1)));
+  });
+  i
+});
+
+test("a hangs", {
+  assert(spin(i32(0)) == i32(-1), "never returns");
+});
+
+test("b passes", {
+  assert(i32(1) == i32(1), "one");
+});
+
+test("c hangs with a child process", {
+  _child := io.await(Command.new("sleep").arg("31337").spawn(io)).expect("spawn sleep");
+  assert(spin(i32(0)) == i32(-1), "never returns");
+});
+
+test("d leaves a child that holds its output open", {
+  _child := io.await(Command.new("sleep").arg("31337").spawn(io)).expect("spawn sleep");
+});
+
+test("e passes after them", {
+  assert(i32(2) == i32(2), "two");
+});
