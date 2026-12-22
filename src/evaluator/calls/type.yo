@@ -54,7 +54,7 @@ pragma(Pragma.AllowUnsafe);
 { EvalContext, ExpectedTypeCtx, TypeCallResult, in_def_time_trial } :: import("../context.yo");
 { is_std_module_path } :: import("../memory-safety.yo");
 { EvalValue, value_to_string } :: import("../../value.yo");
-{ TypeField } :: import("../types/field.yo");
+{ TypeField, instantiate_field_default } :: import("../types/field.yo");
 { transfer_value_into, reject_second_class_escape, reject_bare_callable_into_dyn_fn, is_reference_read, lend_place_reference_type, type_holds_closure_loans, local_borrows_active, loans_active, local_borrow_place_of, access_place, LocalBorrowAccess, local_borrow_place_text, local_borrow_require_writable, local_borrow_root_is_shared_reference, legacy_box_dyn_lend, shared_reborrow_binding_reason, shared_reborrow_binding_help, reject_generic_fn_item_at_slot, deref_rule_applies, reference_field_read_is_place } :: import("../utils.yo");
 { shared_borrow_param_root_of_place, reject_write_through_shared_borrow_param } :: import("../exprs/assignment.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
@@ -79,6 +79,7 @@ _is_comptime_only_type_approx :: (fn(t : &TypeValue) -> bool)(
 ///
 /// `type_fields`  — the TypeField descriptors for the target type (from field registry).
 /// `is_union_type` — when `true`, exactly one argument is expected.
+/// `self_ty`        — the type being built.
 ///
 ///
 try_to_call_type_with_arguments :: (
@@ -88,7 +89,8 @@ try_to_call_type_with_arguments :: (
     arg_exprs : &ArrayList(AstExpr),
     caller_env : &Environment,
     ctx : &mut EvalContext,
-    is_union_type : bool
+    is_union_type : bool,
+    self_ty : &TypeValue
   ) -> Result(TypeCallResult, AnyError)
 )({
   n_fields := type_fields.len();
@@ -619,7 +621,7 @@ try_to_call_type_with_arguments :: (
         match(
           field_opt2,
           .Some(field) => {
-            has_default := field.default_value.is_some();
+            has_default := field.default_value_expr.is_some();
             has_assigned := field.assigned_value.is_some();
             if(!(has_default || has_assigned), {
               // C18: a missing required field is ALWAYS a hard error (never a
@@ -634,6 +636,22 @@ try_to_call_type_with_arguments :: (
               mf_msg := `Missing field "${field.label}" in the call to ${ast_expr_to_string(function_callee_expr)}: the field has no default value.`;
               try(raise_flow_violation(with_code(format_error_message(ast_expr_token(function_callee_expr), &mf_msg), E_ARGUMENT_COUNT_MISMATCH), ctx));
             }, {
+              // A default evaluated for this struct.
+              match(
+                &field.default_env,
+                .Some(de) => match(
+                  &field.default_value_expr,
+                  .Some(dve) => {
+                    made := try(instantiate_field_default(&field, dve, de, self_ty, ctx));
+                    values(ci) = made.info.value();
+                    runtime_arg_exprs_in_order(ci) = made.expr;
+                    ci = (ci + usize(1));
+                    continue;
+                  },
+                  .None => ()
+                ),
+                .None => ()
+              );
               // Use default or assigned value.
               default_val := cond(
                 has_default => field.default_value.clone(),
