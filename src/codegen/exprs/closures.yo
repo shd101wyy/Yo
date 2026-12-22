@@ -3,12 +3,12 @@
 { ArrayList } :: import("std/collections/array-list");
 { AstExpr, ExprId, ast_expr_id, ast_expr_token } :: import("../../expr.yo");
 { TypeValue, TypeValueNode, no_labels } :: import("../../types/definitions.yo");
-{ is_some_type, is_dyn_type, is_function_type } :: import("../../types/guards.yo");
+{ is_some_type, is_dyn_type, is_function_type, is_struct_type, is_unit_type } :: import("../../types/guards.yo");
 { type_to_string } :: import("../../types/string.yo");
 { type_implements_fn, extract_fn_trait_from_type } :: import("../../evaluator/trait-checking.yo");
 { ExprInfo, expr_info_closure_function_value, expr_info_capture_type, expr_info_capture_field_inits, some_resolution, scope_variables } :: import("../../expr-info.yo");
 { resolution_chain_end } :: import("../../types/utils.yo");
-{ declare_c_var_name, type_key, get_variable_name_for_codegen_at, ImplClosureCallInfo, get_type_string, sanitize_for_c_identifier, scope_stack_contains, c_field_name, fresh_local_name, unsized_place_fat_code, borrow_capture_place_is_fat } :: import("../utils/index.yo");
+{ declare_c_var_name, type_key, get_variable_name_for_codegen_at, ImplClosureCallInfo, get_type_string, sanitize_for_c_identifier, scope_stack_contains, c_field_name, fresh_local_name, unsized_place_fat_code, borrow_capture_stores_pair } :: import("../utils/index.yo");
 { _call_generate_expr } :: import("./dispatch.yo");
 { sm_slot_of, sm_move_flag_of } :: import("../async/state-machine-naming.yo");
 { FunctionGenerationContext, sm_owns_fnonce_captures, shadow_binding_c_name } :: import("../functions/context.yo");
@@ -266,6 +266,15 @@ _capture_address_as_field :: (fn(capture_ty : &TypeValue, fi : usize, addr : Str
     _ => addr
   )
 );
+/// The type of field `fi` of the capture struct `capture_ty`; unit for a
+/// closure that captures nothing.
+_capture_field_type :: (fn(capture_ty : &TypeValue, fi : usize, ensures(is_struct_type(capture_ty) || is_unit_type(&r))) -> (r : TypeValue))(
+  match(
+    capture_ty,
+    Rc(.Struct({ field_types : cf_fts })) => match(cf_fts.get(fi), .Some(cf_t) => cf_t, .None => Rc.new(TypeValueNode.Unit)),
+    _ => Rc.new(TypeValueNode.Unit)
+  )
+);
 generate_closure_construction :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
   ei := match(context.base.get_expr_info(expr), .Some(e) => e, .None => return(codegen_fatal_expr(String.from("Missing closure metadata"))));
   // A capture-record rebuild (a closure's clone) has no function value: its
@@ -332,7 +341,7 @@ generate_closure_construction :: (fn(expr : &AstExpr, indent : &String, context 
                     // The address of an unsized place (`v` with
                     // `v : &[T]` or `&str` captured as `{ v }`) is the fat
                     // pointer the place was read through, not `&` of it.
-                    if(match(context.base.get_expr_info(&cfi.init), .Some(cb_ei) => borrow_capture_place_is_fat(&cb_ei.ty()), .None => false), unsized_place_fat_code(&init_code), _capture_address_as_field(&capture_ty, fi, `(&(${init_code}))`, context)),
+                    if(match(context.base.get_expr_info(&cfi.init), .Some(cb_ei) => borrow_capture_stores_pair(&cb_ei.ty(), &_capture_field_type(&capture_ty, fi)), .None => false), unsized_place_fat_code(&init_code), _capture_address_as_field(&capture_ty, fi, `(&(${init_code}))`, context)),
                     init_code.clone()
                   )
                 );
