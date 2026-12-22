@@ -1,0 +1,30 @@
+// expect: accept
+// Control: the place is not written while the reborrow is stored.
+// issues/fixed/2026-12-22-a-mutable-pattern-binding-has-no-live-range-so-a-join-into-it-holds-nothing.md
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+grow :: (fn(xs : &mut ArrayList(i32)) -> unit)({
+  mut(i) := usize(0);
+  while(i < usize(1000), {
+    xs.push(i32(1));
+    i = (i + usize(1));
+  });
+});
+mk :: (fn(v : i32) -> ArrayList(i32))({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(v);
+  xs
+});
+P :: struct(a : ArrayList(i32), b : i32);
+run :: (fn() -> unit)({
+  mut(q) := P(a : mk(i32(5)), b : i32(1));
+  { a, b } := &mut q;
+  mut(h) := Option(&i32).None;
+  h = .Some(a.index(usize(0)));
+  match(h, .Some(v) => println(v), .None => ());
+  println(b);
+});
+main :: (fn() -> unit)({
+  run();
+});
+export(main);
