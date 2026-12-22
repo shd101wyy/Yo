@@ -4212,6 +4212,17 @@ take_pending_impl_force_error :: (fn() -> Option(String))({
 /// import cycle; these accessors remain the public API.
 in_def_time_trial :: (fn() -> bool)(trial_flag_get());
 set_in_def_time_trial :: (fn(v : bool) -> bool)(trial_flag_set(v));
+/// The id of the function specialization being evaluated, `""` outside one: a
+/// body may depend on a type or `comptime` parameter that neither its captures
+/// nor its signature mention (`() => size_of(U)`, `yield(size_of(U))`), so two
+/// specializations of one closure, `gen` or `coro` literal are two types, each
+/// with its own body. The verifier's trial of a generic function's body is no
+/// specialization and makes a type of its own
+/// (issues/fixed/2026-12-22-two-instances-of-a-generic-generator-function-share-one-body.md,
+/// issues/fixed/2026-12-22-a-closure-two-instances-of-a-generic-function-return-is-one-closure.md).
+enclosing_instance :: (fn(ctx : &EvalContext, ensures(ctx.currently_specializing_function.is_some() || (id.len() == usize(0)))) -> (id : String))(
+  match(&ctx.currently_specializing_function, .Some(si) => si.specialized_func_id.clone(), .None => String.new())
+);
 /// Creates a fresh evaluation context for function body evaluation.
 /// Whether the expression being evaluated is ghost (a spec or a proof): the
 /// code never runs.
@@ -4517,6 +4528,7 @@ export(
   set_closure_capture_marker_fn,
   call_closure_capture_marker,
   copy_eval_context,
+  enclosing_instance,
   begin_module_walk,
   register_module_anchors,
   mark_dot_callee,
