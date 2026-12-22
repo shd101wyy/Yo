@@ -21,6 +21,7 @@
   ast_expr_text,
   ast_expr_id,
   ast_expr_to_string,
+  ast_call_args_unmarked,
   ast_expr_is_fn_call_of,
   ast_expr_is_atom,
   BF_YO_CLAUSE_SCOPE,
@@ -2505,25 +2506,16 @@ bind_clause_names :: (fn(env : &Environment, names : &ArrayList(String), slots :
 /// measure is the `decreases(M1, M2, ...)` call itself (see the signature
 /// parser): each component is evaluated for its ExprInfo and the call node
 /// is kept, so the verifier reads the components back.
-evaluated_measure_for_verify :: (fn(dm : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))(
-  cond(
-    ast_expr_is_fn_call_of(dm, BF_DECREASES, Option(usize).None) => {
-      match(
-        dm,
-        Rc(.FnCall(_, _, Rc(comps), _, _)) => {
-          (mci : usize) = usize(0);
-          while(mci < comps.len(), {
-            _ := try(evaluated_for_verify(comps.get(mci).cloned().unwrap(), env, ctx));
-            mci = (mci + usize(1));
-          });
-        },
-        Rc(.Atom(_, _)) => ()
-      );
-      .Ok(Rc.clone(dm.*))
-    },
-    true => .Ok(try(evaluated_for_verify(dm, env, ctx)))
-  )
-);
+evaluated_measure_for_verify :: (fn(dm : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
+  if(!ast_expr_is_fn_call_of(dm, BF_DECREASES, Option(usize).None), {
+    return(evaluated_for_verify(dm, env, ctx));
+  });
+  components := ast_call_args_unmarked(dm);
+  for(&components, c => {
+    _ := try(evaluated_for_verify(c, env, ctx));
+  });
+  .Ok(Rc.clone(dm.*))
+});
 /// Drain the registry (move the tasks out and reset it) for the verifier
 /// pass. `yo verify` drains once after evaluating the target set.
 take_verify_tasks :: (fn() -> ArrayList(VerifyTask))({
