@@ -5,7 +5,8 @@
 //! runs stop at `ensures failed` (tests/cli-cases/contracts-runtime-*-return*).
 //! Here the same shapes keep their contracts and run. F10 (a bare variant at a block tail under an `ensures`) is here
 //! too: the wrapper binds the body at the declared result type.
-{ assert } :: import("std/assert");
+{ assert, panic } :: import("std/assert");
+{ exit } :: import("std/process");
 { ArrayList } :: import("std/collections");
 { String } :: import("std/string");
 
@@ -323,3 +324,61 @@ comptime_expect_error(
   }),
   "Cannot write `xs` here"
 );
+
+// issues/fixed/2026-12-22-a-runtime-ensures-rejects-a-body-that-only-panics.md:
+// the exit of a body that only panics is never reached, so it binds no value.
+test("a body that is only a panic compiles under an ensures, for a Copy, an owned, a reference and a generic result", {
+  is_prime :: (fn(n : u32, ensures(r == (n == u32(2)))) -> (r : bool))({
+    panic("todo")
+  });
+  name_of :: (fn(n : i32, ensures(r.len() > usize(0))) -> (r : String))({
+    m := (n + i32(1));
+    assert(m > i32(0), "m");
+    panic("todo")
+  });
+  first :: (fn(xs : &ArrayList(i32), ensures(r.* >= i32(0))) -> (r : &i32))({
+    panic("todo")
+  });
+  same :: (fn(generic(T : Type), x : T, ensures(true)) -> (r : T))({
+    panic("todo")
+  });
+  nothing :: (fn(n : i32, ensures(n > i32(0))) -> unit)({
+    panic("todo")
+  });
+  (stub : bool) = false;
+  if(stub, {
+    xs := ArrayList(i32).new();
+    _ := is_prime(u32(2));
+    _ := name_of(i32(2));
+    _ := first(&xs).*;
+    _ := same(i32(2));
+    nothing(i32(2));
+  });
+  assert(!stub, "the stubs are compiled, not run");
+});
+
+test("a return whose argument is a panic or an exit compiles with and without an ensures", {
+  checked :: (fn(n : i32, ensures(r == n)) -> (r : i32))({
+    if(n < i32(0), {
+      return(panic("negative"));
+    });
+    if(n > i32(100), {
+      return(exit(usize(3)));
+    });
+    n
+  });
+  plain :: (fn(n : i32) -> i32)({
+    if(n < i32(0), {
+      return(panic("negative"));
+    });
+    if(n > i32(100), {
+      return({
+        code := usize(3);
+        exit(code)
+      });
+    });
+    n
+  });
+  assert(checked(i32(5)) == i32(5), "checked(5)");
+  assert(plain(i32(5)) == i32(5), "plain(5)");
+});
