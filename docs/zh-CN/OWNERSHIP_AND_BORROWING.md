@@ -651,6 +651,47 @@ export(main);
 - 类型永远不能把自己的字段作为来源（E0924）：值不能包含指向自身的引用，因此移动一个值永远不会让引用悬空，
   也不需要固定（pinning）。请改为存储索引或偏移量。
 
+### impl 可以借出什么
+
+trait 的关联类型与类型实参属于 impl，而不属于某一次成员调用。写在那里的引用指名 impl 头部的一个来源：
+来源参数、类型参数内部的来源，或 `static`。
+
+```yo
+{ assert } :: import("std/assert");
+
+// 交出它所借用的东西：元素写出 `p`，而不是迭代器自身。
+Slots :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(first : &(i32, p), done : bool));
+impl(
+  generic(p : Origin),
+  Slots(p),
+  Iterator(
+    Item : &(i32, p),
+    next : (fn(self : &mut Self) -> Option(&(i32, p)))(
+      cond(self.done => .None, true => {
+        self.done = true;
+        .Some(self.first)
+      })
+    )
+  )
+);
+
+main :: (fn() -> unit)({
+  x := i32(5);
+  mut(it) := Slots(x)(first : &x, done : false);
+  r := it.next().unwrap_or(&x);
+  assert(it.next().is_none(), "只有一个元素");
+  assert(r.* == i32(5), "r 借用 x，而不是 it");
+});
+export(main);
+```
+
+- 把 impl 的关联类型与 trait 实参代入之后，成员的结果只能持有 trait 的成员所写出的来源。若上面写成
+  `Item : &(i32, static)`，或 `next` 返回对 `self` 某个字段的借用，该成员是 E0923。各项的书写顺序无关紧要。
+- 关联类型中省略来源的引用（`Item : &i32`）代表 `Self` 与 trait 实参所携带的来源；它们不携带任何来源时即为
+  `static`。trait 实参中省略来源的引用（`Tr(&i32)`）是一个独立的来源，成员的任何结果都不能从它借用。
+- 要借出接收者自身存储的成员，需要一个由成员自己写出引用的 trait，如
+  `Index.index(self : &Self, i) -> &Output`。否则请返回一个值。
+
 ### 引用不能去的地方
 
 有些位置不接受引用，持有引用的值出现在那里会被拒绝：
