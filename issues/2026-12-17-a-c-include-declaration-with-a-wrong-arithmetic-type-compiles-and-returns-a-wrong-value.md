@@ -2,7 +2,7 @@
 
 **Severity:** S2 — a wrong number from a line an agent writes from memory: the declaration is accepted by `yo check` and by the C compiler, and the program computes with converted values; at `--optimize 2` the build prints no warning at all.
 
-- Filed: 2026-12-17 from the Mojo study (`plans/backlog/MOJO_ADOPTION_CANDIDATES.md` §5.5, §8 F7, MJ42) and the ruling [VERDICTS-121](../plans/verdicts/VERDICTS-121.md) Q4, which decides the fix: the C compiler checks every used declaration against its header through a per-declaration checker, a failure is E0638 at the Yo declaration, slot census v0.2.92 and rule on v0.2.93. The design question that preceded it is `issues/questions/2026-12-17-who-checks-a-c-include-declaration-against-the-c-header.md`.
+- Filed: 2026-12-17 from the Mojo study (`plans/backlog/MOJO_ADOPTION_CANDIDATES.md` §5.5, §8 F7, MJ42) and the ruling [VERDICTS-121](../plans/verdicts/VERDICTS-121.md) Q4, which decides the fix: the C compiler checks every used declaration against its header through a per-declaration checker, a failure is E0638 at the Yo declaration, slot census v0.2.92 and rule on v0.2.93. The design question that preceded it is `issues/fixed/2026-12-17-who-checks-a-c-include-declaration-against-the-c-header.md`.
 - Status: open. Reproduced on `yo 0.2.89` (a stage 1 of `92858b5c8`) with this tree's `std`.
 
 ## Reproducers

@@ -20,6 +20,7 @@ pragma(Pragma.AllowUnsafe);
   AstExpr,
   AstExprNode,
   ast_expr_token,
+  ast_expr_first_token,
   ast_expr_id,
   ast_expr_is_fn_call_of,
   ast_expr_is_fn_call,
@@ -213,7 +214,7 @@ pragma(Pragma.AllowUnsafe);
   are_types_compatible,
   are_types_compatible_exact
 } :: import("../../types/compatibility.yo");
-{ register_specialized_base, record_call_default_arg, own_spec_context_of } :: import("../builtins/contracts.yo");
+{ register_specialized_base, record_call_default_arg, own_spec_context_of, requires_is_runtime_checkable, requires_names_runtime_value, requires_runtime_names } :: import("../builtins/contracts.yo");
 { instantiate_param_default } :: import("../../expr.yo");
 {
   evaluate_function_parameter_type_again,
@@ -223,6 +224,7 @@ pragma(Pragma.AllowUnsafe);
   default_param_eval_env,
   get_func_param_type_exprs,
   get_func_param_comptime,
+  get_func_requires_exprs,
   get_func_param_assigned_values,
   get_func_return_type_expr,
   get_func_where_constraints,
@@ -239,9 +241,9 @@ pragma(Pragma.AllowUnsafe);
 { evaluate_begin_expression } :: import("../exprs/begin.yo");
 { D3PendingInout, d3_record_inout_place, d3_check_pending, d3_check_pending_unresolved_callee, require_no_inout_write_through_borrow, require_raw_ptr_arguments_outlive_written_places } :: import("../exprs/assignment.yo");
 { synthesized_drop_expr } :: import("../../parser.yo");
-{ format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code, YoError, note_diagnostic_of_token } :: import("../../error.yo");
+{ format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code, with_notes_at, YoError, note_diagnostic_of_token } :: import("../../error.yo");
 { is_std_module_path, is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
-{ E_ARGUMENT_LABEL_MISMATCH, E_CLOSURE_TRAIT_TOO_WEAK, E_BORROW_MARKER_MISMATCH, E_INCOMPATIBLE_TYPES, E_SPECIALIZATION_DEPTH, Diagnostic, Span } :: import("../../diagnostics.yo");
+{ E_ARGUMENT_LABEL_MISMATCH, E_CLOSURE_TRAIT_TOO_WEAK, E_BORROW_MARKER_MISMATCH, E_INCOMPATIBLE_TYPES, E_SPECIALIZATION_DEPTH, E_COMPTIME_REQUIRES_FALSE, Diagnostic, Span } :: import("../../diagnostics.yo");
 { require_ref_own_argument_exclusivity, require_valid_ref_argument_places, flag_flow_violation, flow_violation_pending, flow_violation_error, propagate_def_time_errors, raise_flow_violation } :: import("../../types/flowability.yo");
 {
   get_closure_body_type,
@@ -7312,6 +7314,160 @@ reapply_where_clause_exprs_for_call :: (
   });
   .Ok(())
 });
+/// MJ20 (VERDICTS-121 Q3, `MOJO_ADOPTION_CANDIDATES.MJ20`): decide, at this
+/// call, each `requires` clause of the callee that names no run-time value.
+/// Run where the call's compile-time arguments are bound in `callee_env` (the
+/// two call paths that validate where-clauses), so every call is judged, not
+/// only the first to make the instance. A clause that folds to `false` is
+/// E1109 at the call, quoting the clause and the compile-time values it
+/// names, with a note at the clause. A clause that names a run-time
+/// parameter, that only the verifier can read (`requires_is_runtime_checkable`),
+/// or that does not fold here (an unbound binder in a definition-time trial,
+/// a run-time global) is left to the body's entry guard.
+check_decided_requires_for_call :: (
+  fn(
+    func_id : &String,
+    params : &ArrayList(String),
+    forall_names : &ArrayList(String),
+    evidence : &ArrayList(String),
+    func_type : &TypeValue,
+    callee_env : &Environment,
+    callee_label : &String,
+    tok : &Token,
+    ctx : &mut EvalContext,
+    ensures(ctx.expected_type.is_some() == old(ctx.expected_type.is_some()))
+  ) -> Result(unit, AnyError)
+)({
+  reqs := get_func_requires_exprs(func_id.clone());
+  if(reqs.len() == usize(0), {
+    return(.Ok(()));
+  });
+  ct_flags := get_func_param_comptime(func_id.clone());
+  result_is_comptime := match(func_type, Rc(.Func({ meta : dr_m })) => dr_m.*.*.result_is_comptime_only, _ => false);
+  runtime_names := requires_runtime_names(params, &ct_flags, evidence, result_is_comptime);
+  // The compile-time names a report lists: the binders and the `comptime`
+  // parameters (every parameter of a compile-time function).
+  ct_names := forall_names.clone();
+  (cn_i : usize) = usize(0);
+  while(cn_i < params.len(), cn_i = (cn_i + usize(1)), {
+    if(result_is_comptime || match(ct_flags.get(cn_i).copied(), .Some(c) => c, .None => false), {
+      match(params.get(cn_i).cloned(), .Some(p) => ct_names.push(p), .None => ());
+    });
+  });
+  // The loop body ends in an `if`, not in the `return`: a `while` step is
+  // not emitted when the body ends in `return`, even if a `continue` reaches
+  // it (issues/fixed/2026-12-18-a-while-step-is-dropped-when-the-body-ends-in-return.md),
+  // and the seed that builds stage 1 has that defect.
+  (ri : usize) = usize(0);
+  while(ri < reqs.len(), ri = (ri + usize(1)), {
+    req := match(reqs.get(ri).cloned(), .Some(r) => r, .None => make_err_expr());
+    if(_requires_decided_false(&req, &runtime_names, callee_env, ctx), {
+      return(.Err(dyn(Box.new(_decided_requires_error(&req, &ct_names, callee_env, callee_label, tok)))));
+    });
+  });
+  .Ok(())
+});
+/// Whether the `requires` clause `req` names no run-time value and folds to
+/// `false` in `callee_env` (`check_decided_requires_for_call`). The name test
+/// comes first: it is a walk of the clause, while
+/// `requires_is_runtime_checkable` reads the module's definitions for each
+/// call head, and most clauses name a run-time parameter.
+_requires_decided_false :: (
+  fn(
+    req : &AstExpr,
+    runtime_names : &ArrayList(String),
+    callee_env : &Environment,
+    ctx : &mut EvalContext,
+    ensures(ctx.expected_type.is_some() == old(ctx.expected_type.is_some()))
+  ) -> bool
+)({
+  if(requires_names_runtime_value(req, runtime_names) || !requires_is_runtime_checkable(req, &ctx.expr_info_table), {
+    return(false);
+  });
+  probe := clone_expr_fresh_ids(req);
+  saved_expected := ctx.expected_type.take();
+  evaluated := evaluate_expression_raw(&probe, callee_env, ctx);
+  ctx.expected_type = saved_expected;
+  match(
+    evaluated,
+    .Ok(ev) => match(
+      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ev)),
+      .Some(ei) => match(ei.value(), .Some(Rc(.BoolVal(b))) => !b, _ => false),
+      .None => false
+    ),
+    .Err(_) => false
+  )
+});
+/// E1109 for the decided clause `req` at the call `tok`: the clause, the
+/// compile-time values among `ct_names` it reads, and a note at the clause.
+_decided_requires_error :: (
+  fn(
+    req : &AstExpr,
+    ct_names : &ArrayList(String),
+    callee_env : &Environment,
+    callee_label : &String,
+    tok : &Token,
+    ensures(e1109.diagnostics.len() == usize(2))
+  ) -> (e1109 : YoError)
+)({
+  // The compile-time names the clause reads, each once, with its value.
+  seen := ArrayList(String).new();
+  _collect_clause_names(req, ct_names, &mut seen);
+  values := String.new();
+  (vi : usize) = usize(0);
+  while(vi < seen.len(), vi = (vi + usize(1)), {
+    nm := match(seen.get(vi).cloned(), .Some(n) => n, .None => String.new());
+    match(
+      get_variables_from_env(callee_env, &nm).last().cloned(),
+      .Some(nv) => match(
+        nv.*.value().get(usize(0)),
+        .Some(val) => {
+          values.push_str(if(values.len() == usize(0), " with ", ", "));
+          values.push_str(nm.as_str());
+          values.push_str(" = ");
+          values.push_str(value_to_string(&val).as_str());
+        },
+        .None => ()
+      ),
+      .None => ()
+    );
+  });
+  clause_text := ast_expr_to_string(req);
+  err := with_code(
+    &format_error_message_with_help(
+      tok,
+      `The \`requires\` clause \`${clause_text}\` of \`${callee_label}\` is false at this call${values}.`,
+      Option(String).Some(
+        String.from("The clause names only compile-time values, so it is decided when the call is compiled. Pass arguments that satisfy it, or guard the call on the compile-time value: a run-time guard does not keep the call from being compiled.")
+      )
+    ),
+    E_COMPTIME_REQUIRES_FALSE
+  );
+  notes := ArrayList(Tuple(Token, String)).new();
+  notes.push((ast_expr_first_token(req), String.from("the clause is declared here")));
+  with_notes_at(&err, &notes)
+});
+/// The atoms of `e` spelled as one of `names`, each once, in order.
+_collect_clause_names :: (
+  fn(e : &AstExpr, names : &ArrayList(String), out : &mut ArrayList(String), ensures(out.len() >= old(out.len()))) -> unit
+)(
+  match(
+    e,
+    Rc(.Atom(_, at)) => {
+      v := at.*.*.value.*.clone();
+      if(names.contains(v.clone()) && !out.contains(v.clone()), {
+        out.push(v);
+      });
+    },
+    Rc(.FnCall(_, head, Rc(args), _, _)) => {
+      _collect_clause_names(&head.*, names, out);
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        match(args.get(i), .Some(a) => _collect_clause_names(a, names, out), .None => ());
+      });
+    }
+  )
+);
 /// Resolve a function's parameter types by synthesizing its `generic` parameters
 /// from the expected return type. For the FuncVal-arm call path (`function.yo`),
 /// which sets each argument's expected type from the DECLARED parameter type —
@@ -9610,6 +9766,19 @@ try_to_call_function_with_arguments :: (
         .Some(Rc(.FuncVal(__fvd12, _))) => {
           try(validate_where_constraints_for_call(__fvd12.*.*.func_id.clone(), &callee_env_m, &tok, ctx));
           try(reapply_where_clause_exprs_for_call(__fvd12.*.*.func_id.clone(), &callee_env_m, ctx));
+          try(
+            check_decided_requires_for_call(
+              &__fvd12.*.*.func_id,
+              &__fvd12.*.*.params,
+              &__fvd12.*.*.forall_names,
+              &__fvd12.*.*.evidence_params,
+              func_type,
+              &callee_env_m,
+              &ast_expr_to_string(callee_expr),
+              &tok,
+              ctx
+            )
+          );
         },
         .Some(_) => (),
         .None => ()
@@ -10446,7 +10615,7 @@ export(specialization_recording_begin, specialization_recording_take, purge_spec
 export(reject_runtime_comptime_arguments, runtime_value_for_comptime_param);
 export(resolve_param_types_from_expected);
 export(check_if_function_parameter_matches_argument, reference_argument_as_referent, as_str_view_error);
-export(validate_where_constraints_for_call);
+export(validate_where_constraints_for_call, check_decided_requires_for_call);
 export(_somes_are_closure_forall_args);
 export(reapply_where_clause_exprs_for_call);
 
