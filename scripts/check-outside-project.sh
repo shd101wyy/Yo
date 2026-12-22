@@ -59,7 +59,8 @@ rm -f .yo-version
 unset YO_VERSION_DISPATCHED YO_ORIGINAL_CWD
 export YO_STD
 export YO_CACHE_DIR=$work/cache
-# No solver: nothing is fetched, and Z3's time is not in the measurement.
+# The tree's compiler calls no solver. A release before v0.2.92, measured for
+# comparison, would fetch Z3 and count its time; this keeps it from both.
 export YO_Z3_PATH=/nonexistent/z3
 export YO_MAIN_STACK_MB="${YO_MAIN_STACK_MB:-4096}"
 

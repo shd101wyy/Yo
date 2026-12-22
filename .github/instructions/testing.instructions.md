@@ -663,7 +663,7 @@ CI compiles Yo's own tree, and a cost that only another program's shape reaches 
 shipped with `yo check ./src` about ten times slower on markdown-yo with every job green. The job (in
 `test.yml`, on `merge-gate`) runs `scripts/check-outside-project.sh` with stage 1 on
 [markdown-yo](https://github.com/shd101wyy/markdown-yo) at a pinned commit: `yo check ./src`,
-`yo compile src/main.yo` (and one render with the result) and `yo test ./tests`, with no solver and a
+`yo compile src/main.yo` (and one render with the result) and `yo test ./tests`, with a
 cold cache. It takes about 4 minutes and fails on an error or a cost regression.
 
 ```bash
