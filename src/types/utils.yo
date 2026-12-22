@@ -44,7 +44,7 @@ pragma(Pragma.AllowUnsafe);
 (mut(g_future_origins_exist) : bool) = false;
 /// Capture-list borrow entries by capture-struct id (`register_capture_borrows`).
 (g_capture_borrows : RefCell(HashMap(String, ArrayList(CaptureBorrow)))) = RefCell(HashMap(String, ArrayList(CaptureBorrow))).new(HashMap(String, ArrayList(CaptureBorrow)).new());
-{ origin_parts, TypeValue, TypeValueNode, FuncMeta, no_labels, t_refine_inner, no_types, SharedList, shared_list, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_borrow, fn_result_is_ref, t_origin_spelled_names, is_maybe_sized_kind, is_static_origin, fn_param_slots, is_origin_kind, t_static_str_ref, t_origin_elided } :: import("./definitions.yo");
+{ origin_parts, with_origin_parts, TypeValue, TypeValueNode, FuncMeta, no_labels, t_refine_inner, no_types, SharedList, shared_list, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_borrow, fn_result_is_ref, t_origin_spelled_names, is_maybe_sized_kind, is_static_origin, fn_param_slots, is_origin_kind, t_static_str_ref, t_origin_elided } :: import("./definitions.yo");
 { type_intern_key } :: import("./intern.yo");
 { type_to_string, type_to_string_for_message, type_display_name } :: import("./string.yo");
 { type_value_tag, resolve_enum_shell, resolve_struct_shell, enum_phantom_positions } :: import("./creators.yo");
@@ -1946,7 +1946,7 @@ join_static_bit :: (fn(a : &TypeValue, b : &TypeValue, depth : u32) -> TypeValue
       b,
       Rc(.Struct({ id : jsb_bsid, type_arguments : jsb_btas })) => if((jsb_sid == jsb_bsid) && (jsb_tas.len() == jsb_btas.len()), {
         jsb_args := _join_static_bit_list(&jsb_tas.*, &jsb_btas.*, depth);
-        cond(__yo_ptr_eq(&jsb_args, &jsb_tas.*) => a.clone(), true => _rebuild_struct_args(a, &jsb_args))
+        cond(__yo_ptr_eq(&jsb_args, &jsb_tas.*) => a.clone(), true => with_origin_parts(a, &jsb_args))
       }, {
         a.clone()
       }),
@@ -1956,7 +1956,7 @@ join_static_bit :: (fn(a : &TypeValue, b : &TypeValue, depth : u32) -> TypeValue
       b,
       Rc(.EnumT({ id : jsb_beid, type_arguments : jsb_betas })) => if((jsb_eid == jsb_beid) && (jsb_etas.len() == jsb_betas.len()), {
         jsb_args := _join_static_bit_list(&jsb_etas.*, &jsb_betas.*, depth);
-        cond(__yo_ptr_eq(&jsb_args, &jsb_etas.*) => a.clone(), true => _rebuild_enum_args(a, &jsb_args))
+        cond(__yo_ptr_eq(&jsb_args, &jsb_etas.*) => a.clone(), true => with_origin_parts(a, &jsb_args))
       }, {
         a.clone()
       }),
@@ -1976,27 +1976,6 @@ _join_static_bit_list :: (fn(as_ : &SharedList(TypeValue), bs : &SharedList(Type
   });
   shared_list(out)
 });
-/// One node of `join_static_bit`'s nominal rebuild: an instance with its
-/// type arguments replaced. The shared fields keep their nodes (a nominal's
-/// fields follow its arguments).
-_rebuild_struct_args :: (fn(a : &TypeValue, args : &SharedList(TypeValue)) -> TypeValue)(
-  match(
-    a,
-    Rc(.Struct({ id : rsa_id, name : rsa_n, field_labels : rsa_fl, field_types : rsa_ft, is_reference_semantics : rsa_rs, is_atomic_rc : rsa_ar, is_newtype : rsa_nt, constructor_func_id : rsa_ctor, is_source_namespace : rsa_ns })) => Rc.new(
-      TypeValueNode.Struct(id : rsa_id.clone(), name : rsa_n.clone(), field_labels : Rc.clone(rsa_fl), field_types : Rc.clone(rsa_ft), is_reference_semantics : rsa_rs.*, is_atomic_rc : rsa_ar.*, is_newtype : rsa_nt.*, constructor_func_id : rsa_ctor.clone(), type_arguments : args.clone(), is_source_namespace : rsa_ns.*)
-    ),
-    _ => a.clone()
-  )
-);
-_rebuild_enum_args :: (fn(a : &TypeValue, args : &SharedList(TypeValue)) -> TypeValue)(
-  match(
-    a,
-    Rc(.EnumT({ id : rea_id, name : rea_n, variant_names : rea_vn, variant_fields : rea_vf, selected_variant_name : rea_sel, variant_field_labels : rea_vfl, variant_discriminants : rea_ds, is_reference_semantics : rea_rs, is_atomic_rc : rea_ar })) => Rc.new(
-      TypeValueNode.EnumT(id : rea_id.clone(), name : rea_n.clone(), variant_names : Rc.clone(rea_vn), variant_fields : Rc.clone(rea_vf), selected_variant_name : rea_sel.clone(), variant_field_labels : Rc.clone(rea_vfl), variant_discriminants : Rc.clone(rea_ds), is_reference_semantics : rea_rs.*, is_atomic_rc : rea_ar.*, type_arguments : args.clone())
-    ),
-    _ => a.clone()
-  )
-);
 /// N2a's wall (decision 43 step 3; plans/archive/D43_STEP3_N2_DESIGN.md §4):
 /// a type holding a reference may be named — a field's type, a type
 /// argument, an alias — but no value of one is built until N2b, so no build
