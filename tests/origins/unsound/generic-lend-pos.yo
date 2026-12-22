@@ -11,14 +11,15 @@ impl(
   take_from : (fn(self : &mut Self, o : &Self) -> unit)({
     self.v = o.v;
   }),
+  through_local : (fn(self : &mut Self, o : &Self) -> unit)({
+    k := o.v;
+    self.v = k;
+  }),
   twice : (fn(self : &mut Self, o : &Self) -> unit)({
     self.take_from(o);
     self.take_from(o);
   })
 );
-_take :: (fn(generic(E : Type), self : &mut Bx(E), o : &Bx(E), where(E <: Copy)) -> unit)({
-  self.v = o.v;
-});
 main :: (fn() -> unit)({
   mut(base) := T.new();
   base.push(i32(1));
@@ -31,16 +32,16 @@ main :: (fn() -> unit)({
   };
   assert(dst.v(usize(0)) == i32(7), "method");
   {
-    src := Bx(&T)(v : &base);
-    _take(&mut dst, &src);
-  };
-  assert(dst.v(usize(0)) == i32(1), "free function");
-  {
     src := Bx(&T)(v : &xs);
     s := &src;
     dst.twice(s);
   };
   assert(dst.v(usize(0)) == i32(7), "through a method and a local reference");
+  {
+    src := Bx(&T)(v : &base);
+    dst.through_local(&src);
+  };
+  assert(dst.v(usize(0)) == i32(1), "through a local");
   mut(l) := ArrayList(&T).new();
   {
     mut(z) := ArrayList(&T).new();

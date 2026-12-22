@@ -35,7 +35,7 @@
   branch_init_log_len
 } :: import("../../expr-info.yo");
 { check_loop_flow, snapshot_loop_flow, local_borrow_loop_begin, local_borrow_loop_end, local_borrow_flow_region_begin, local_borrow_flow_region_end } :: import("../utils.yo");
-{ expr_contains_loop_terminator } :: import("../../expr-traversal.yo");
+{ expr_contains_loop_terminator, expr_contains_own_continue } :: import("../../expr-traversal.yo");
 { Environment, env_adopt, variable_value_type, find_variable_in_env } :: import("../../env.yo");
 { get_variables_from_env } :: import("../../env.yo");
 { synthesized_drop_expr } :: import("../../parser.yo");
@@ -777,6 +777,24 @@ evaluate_while :: (
     // The body never completes normally: its back edges are the `continue`s.
     if(is_runtime_loop, {
       try(check_loop_flow(&loop_ctx, &cond_exit, false, loop_has_normal_exit, &env, expr));
+    });
+    // A `continue` reaches the step even when the body ends in `return` or
+    // `break`: the step is evaluated here, so codegen emits it after the
+    // continue label; without its ExprInfo it emitted nothing and the loop
+    // never advanced
+    // (issues/fixed/2026-12-18-a-while-step-is-dropped-when-the-body-ends-in-return.md).
+    // A `continue` under a branch sets no flag on the body, so the tree is
+    // asked. A body that only continues reaches the `continue` arm below,
+    // which evaluates the step itself.
+    if((has_control_flow(body_info.control_flow(), .Return) || has_control_flow(body_info.control_flow(), .Break)) && (has_control_flow(body_info.control_flow(), .Continue) || expr_contains_own_continue(&body_expr)), {
+      match(
+        &step_expr_opt,
+        .Some(step_expr_rb) => {
+          eval_step_rb := try(evaluate_begin_expression(step_expr_rb, &expr_info_adopt_env(&body_info), ctx, ArrayList(Variable).new(), false));
+          try(_append_step_save_drop(&eval_step_rb, ctx));
+        },
+        .None => ()
+      );
     });
     // --- return ---
     if(has_control_flow(body_info.control_flow(), .Return), {

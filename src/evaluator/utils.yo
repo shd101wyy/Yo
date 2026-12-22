@@ -108,6 +108,7 @@ pragma(Pragma.AllowUnsafe);
   env_candidate_names,
   find_variable_in_env,
   make_err_variable,
+  renew_variable_id,
   generate_variable_id,
   add_variable_to_begin_block_frame,
   find_live_inout_borrowers,
@@ -174,7 +175,7 @@ pragma(Pragma.AllowUnsafe);
 /// (seed window) Concrete variants of refcell.yo's fillers: a fn value
 /// generic over its element keeps the variable abstract through the slot, so
 /// uses of the result needing methods fail (see refcell.yo's filler block).
-_c_clone_lb_blocks :: (fn(xs : &ArrayList(AstExpr), ensures(r.len() == xs.len())) -> (r : ArrayList(AstExpr)))(xs.clone());
+_c_clone_lb_blocks :: (fn(xs : &ArrayList(_LbScope), ensures(r.len() == xs.len())) -> (r : ArrayList(_LbScope)))(xs.clone());
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
 /// through the slot and its specializations COLLAPSE across element types
@@ -198,7 +199,15 @@ _c_len_9 :: (fn(xs : &ArrayList(RefPayloadSource)) -> usize)(xs.len());
 /// (R-DEREF), never into the binding's own place or the scrutinee's. A
 /// consuming `match`'s by-value binding whose type carries an origin is
 /// recorded the same way: a part of the moved scrutinee holds what it held.
-(g_ref_payload_held : RefCell(HashMap(usize, ArrayList(OriginRootPlace)))) = RefCell(HashMap(usize, ArrayList(OriginRootPlace))).new(HashMap(usize, ArrayList(OriginRootPlace)).new());
+/// It is what the pattern GEN'd (cluster 4's `gen_seq`, `gen_exits`): a
+/// `mut` binding's later stores join it, or replace it on every path to them.
+PayloadHeld :: struct(
+  held : ArrayList(OriginRootPlace),
+  gen_seq : usize,
+  gen_exits : usize
+);
+derive(PayloadHeld, Clone);
+(g_ref_payload_held : RefCell(HashMap(usize, PayloadHeld))) = RefCell(HashMap(usize, PayloadHeld)).new(HashMap(usize, PayloadHeld).new());
 /// A `match` pattern binding of a reference payload (decision 43 step 3):
 /// the binding's variable id and the scrutinee its reference came out of.
 /// The projection root rule follows a returned payload binding to that
@@ -360,14 +369,21 @@ derive(RepointHidden, Clone);
 /// holds (O3's return rule, O8 forwarding): a call site maps them to its
 /// arguments (`_note_future_producing_call`).
 (g_fn_future_result_origins : RefCell(HashMap(String, ArrayList(String)))) = RefCell(HashMap(String, ArrayList(String))).new(HashMap(String, ArrayList(String)).new());
-/// The begin blocks being evaluated, outermost first: `evaluate_begin_expression`
-/// pushes a block before its first statement and pops it on every path out,
-/// an error included (`local_borrow_block_begin`, `local_borrow_block_end`). A
-/// binding's live range and its scope's end are read from the statements of
-/// its block (`_lb_block_stmt_of`, `_lb_binding_site_of`), so every binding in
-/// scope finds them, however many statements or nested bodies were evaluated
-/// since. A block is held by its own node: an entry shares the statement list.
-(g_lb_blocks : RefCell(ArrayList(AstExpr))) = RefCell(ArrayList(AstExpr)).new(ArrayList(AstExpr).new());
+/// A scope whose bindings are live over its statements: a begin block, or a
+/// `match` arm (`pattern => body`), whose pattern's names are bound over the
+/// arm's guard and body. `node` is the block's or the arm's own node.
+_LbScope :: struct(node : AstExpr, is_arm : bool);
+derive(_LbScope, Clone);
+/// The scopes being evaluated, outermost first: `evaluate_begin_expression`
+/// pushes a block before its first statement and `evaluate_match` an arm
+/// before its pattern, and each pops what it pushed on every path out, an
+/// error included (`local_borrow_block_begin`, `local_borrow_arm_begin`,
+/// `local_borrow_block_end`). A binding's live range and its scope's end are
+/// read from the statements of its scope (`_lb_block_stmt_of`,
+/// `_lb_binding_site_of`), so every binding in scope finds them, however many
+/// statements or nested bodies were evaluated since. A scope is held by its
+/// own node: an entry shares the statement list.
+(g_lb_blocks : RefCell(ArrayList(_LbScope))) = RefCell(ArrayList(_LbScope)).new(ArrayList(_LbScope).new());
 /// A binding the evaluator builds for a statement (a lending destructuring's
 /// `a := &x.a`, VERDICTS-76 Q2) has no node in the block: it reads the
 /// block position of the statement it stands for (`local_borrow_alias_statement`).
@@ -3065,9 +3081,9 @@ consume_called_fnonce_closure :: (fn(callee : &AstExpr, v : &Variable, env : &En
         // shadow for a sibling arm as it does the owner.
         o := match(owner, .Some(x) => Rc.clone(x), .None => Rc.clone(v));
         _log_user_move(&o, &tok, env);
-        o.*.set_consumed_at_token(Option(Token).Some(tok.clone()));
+        o.set_consumed_at_token(Option(Token).Some(tok.clone()));
         _log_user_move(v, &tok, env);
-        v.*.*.set_consumed_at_token(Option(Token).Some(tok.clone()));
+        v.*.set_consumed_at_token(Option(Token).Some(tok.clone()));
       },
       true => try(set_expr_as_consumed(callee, env, false, ctx))
     )
@@ -3161,12 +3177,12 @@ move_captured_explicit_copy_variable :: (fn(v : &Variable, tok : &Token, env : &
       // borrow (audit A34).
       try(access_variable(&moved, LocalBorrowAccess.Move, tok, env, ctx));
       _log_user_move(&moved, tok, env);
-      moved.*.set_consumed_at_token(Option(Token).Some(tok.clone()));
+      moved.set_consumed_at_token(Option(Token).Some(tok.clone()));
       // Mark the shadow too, so a re-evaluation of the same site against the
       // same bindings takes the `same_site` branch instead of finding every
       // owning binding consumed and raising E0901.
       if(owner.is_some(), {
-        v.*.*.set_consumed_at_token(Option(Token).Some(tok.clone()));
+        v.*.set_consumed_at_token(Option(Token).Some(tok.clone()));
       });
     }
   );
@@ -3480,9 +3496,9 @@ _move_through_sink_shadow :: (fn(v : &Variable, rhs : &AstExpr, env : &Environme
       tok := ast_expr_token(rhs);
       try(access_move(v, &tok, env, ctx));
       _log_user_move(&o, &tok, env);
-      o.*.set_consumed_at_token(Option(Token).Some(tok.clone()));
+      o.set_consumed_at_token(Option(Token).Some(tok.clone()));
       _log_user_move(v, &tok, env);
-      v.*.*.set_consumed_at_token(Option(Token).Some(tok.clone()));
+      v.*.set_consumed_at_token(Option(Token).Some(tok.clone()));
       .Ok(true)
     },
     .None => .Ok(false)
@@ -3527,7 +3543,7 @@ transfer_explicit_copy_value :: (fn(rhs : &AstExpr, ei : &ExprInfo, variable_nam
       is_temp_variable_name(&ei.env().module_path().*, variable_name) => {
         if(v.*.is_owning_the_rc_value(), {
           if(v.*.consumed_at_token().is_none(), {
-            v.*.set_consumed_at_token(Option(Token).Some(ast_expr_token(rhs)));
+            v.set_consumed_at_token(Option(Token).Some(ast_expr_token(rhs)));
           });
         }, {
           // A `&mut` reference field read whole (`a := s.r`, which P1b-1b
@@ -4726,14 +4742,14 @@ _consume_variable :: (fn(var : &Variable, name : &String, expr : &AstExpr, env :
     // full-env scan on the hot consumed-marking path (see consume.yo).
     .None => {
       _log_user_move(&v, ast_expr_token(expr), env);
-      v.*.set_consumed_at_token(Option(Token).Some(ast_expr_token(expr)));
+      v.set_consumed_at_token(Option(Token).Some(ast_expr_token(expr)));
       lb_holder_moved(&v, ast_expr_token(expr));
     },
     .Some(consumed_tok) => cond(
       // Allowed to re-consume — overwrite the consumption point.
       allow_consume_again => {
         _log_user_move(&v, ast_expr_token(expr), env);
-        v.*.set_consumed_at_token(Option(Token).Some(ast_expr_token(expr)));
+        v.set_consumed_at_token(Option(Token).Some(ast_expr_token(expr)));
       },
       // Step 4: throw `use of moved value`.
       true => {
@@ -4852,7 +4868,7 @@ restore_move_states :: (fn(saved : &SavedMoveStates) -> unit)({
     match(
       saved.vars.get(ri).cloned(),
       .Some(v) => {
-        v.*.set_consumed_at_token(match(saved.moves.get(ri).cloned(), .Some(m) => m, .None => Option(Token).None));
+        v.set_consumed_at_token(match(saved.moves.get(ri).cloned(), .Some(m) => m, .None => Option(Token).None));
       },
       .None => ()
     );
@@ -5979,7 +5995,7 @@ transfer_value_into :: (
         match(
           find_variable_in_env(&ei.env(), &variable_name),
           .Some(v) => if(v.*.is_owning_the_rc_value() && v.*.consumed_at_token().is_none(), {
-            v.*.set_consumed_at_token(Option(Token).Some(ast_expr_token(rhs)));
+            v.set_consumed_at_token(Option(Token).Some(ast_expr_token(rhs)));
           }),
           .None => ()
         );
@@ -6031,7 +6047,7 @@ consume_case_body_temp_var :: (
       v := match(vars.last().cloned(), .Some(x) => x, .None => make_err_variable(env));
       if(v.*.consumed_at_token().is_none(), {
         // Variable is an RC object; mutation is in-place and visible through env.
-        v.*.set_consumed_at_token(Option(Token).Some(ast_expr_token(evaluated_body)));
+        v.set_consumed_at_token(Option(Token).Some(ast_expr_token(evaluated_body)));
       });
     }
   );
@@ -6077,7 +6093,7 @@ reset_sibling_flow_state :: (fn(env : &Environment, prev_arm : &Option(AstExpr))
       .Some(v) => {
         match(prev_arm, .Some(pa) => _keep_undone_move(&v, &r.before_consumed, &pa.*), .None => ());
         v.*.set_initialized_at_token(r.before_init.clone());
-        v.*.set_consumed_at_token(match(r.before_consumed.clone(), .Some(bc) => Option(Token).Some(Rc.clone(bc)), .None => Option(Token).None));
+        v.set_consumed_at_token(match(r.before_consumed.clone(), .Some(bc) => Option(Token).Some(Rc.clone(bc)), .None => Option(Token).None));
       },
       .None => ()
     );
@@ -6504,7 +6520,7 @@ _mark_moved_at_loop_end :: (fn(v : &Variable, site : &Token, loop_expr : &AstExp
       input : Rc.clone(last.*.input)
     )
   );
-  v.*.*.set_consumed_at_token(Option(Token).Some(end.clone()));
+  v.*.set_consumed_at_token(Option(Token).Some(end.clone()));
   variable_note_arm_move(v, &end, &Option(Token).Some(note));
 });
 /// Keep the move `ct` the loop body's end still shows (the body never
@@ -6670,7 +6686,7 @@ check_loop_flow :: (
         });
         final := match(exit_moved.get(usize(0)).cloned(), .Some(t) => Option(Token).Some(t), .None => Option(Token).None);
         if((exit_moved.len() > usize(0)) || (exit_live.len() > usize(0)), {
-          v.*.set_consumed_at_token(match(final.clone(), .Some(ft) => Option(Token).Some(Rc.clone(ft)), .None => Option(Token).None));
+          v.set_consumed_at_token(match(final.clone(), .Some(ft) => Option(Token).Some(Rc.clone(ft)), .None => Option(Token).None));
         });
         if(pre.is_none() && (exit_live.len() == usize(0)) && final.is_some(), {
           match(
@@ -6877,7 +6893,7 @@ _drop_in_arms_that_keep :: (
   // The drop is evaluated with the value still owned, as the scope-end drop
   // of an unmoved local is; the join marks it moved afterwards.
   saved_consumed := v.*.*.consumed_at_token();
-  v.*.*.set_consumed_at_token(Option(Token).None);
+  v.*.set_consumed_at_token(Option(Token).None);
   // A by-value capture of the `FnOnce(...)` closure whose body this is: the
   // body owns it like a local (decision 37), but codegen skips every drop
   // of a capture name in a closure body except one tagged as the body's own
@@ -6902,7 +6918,7 @@ _drop_in_arms_that_keep :: (
               mark_fnonce_capture_drop(ast_expr_id(&evaluated));
             });
             mark_arm_keep_drop(ast_expr_id(&evaluated));
-            v.*.*.set_consumed_at_token(Option(Token).None);
+            v.*.set_consumed_at_token(Option(Token).None);
             drops := match(&bi.deferred_drop_expressions(), .Some(l) => l.clone(), .None => ArrayList(AstExpr).new());
             drops.push(evaluated);
             bi.set_deferred_drop_expressions(Option(ArrayList(AstExpr)).Some(drops));
@@ -6920,7 +6936,7 @@ _drop_in_arms_that_keep :: (
     });
     i = (i + usize(1));
   });
-  v.*.*.set_consumed_at_token(saved_consumed);
+  v.*.set_consumed_at_token(saved_consumed);
   .Ok(true)
 });
 /// `YO_DEBUG_SC_SKIP_DROPS=1` prints each value a skippable short-circuit
@@ -6961,7 +6977,7 @@ drop_moves_of_skippable_operand :: (
           // Evaluated with the value still owned, as the scope-end drop of
           // an unmoved local is (`_drop_in_arms_that_keep`).
           moved_at := v.*.consumed_at_token();
-          v.*.set_consumed_at_token(Option(Token).None);
+          v.set_consumed_at_token(Option(Token).None);
           drop_expr := try(synthesized_drop_expr(&v.*.name));
           sc_drop := try(evaluate_expression_raw(&drop_expr, env, ctx));
           // An `FnOnce` closure's own capture: tagged as `_drop_in_arms_that_keep` does.
@@ -6969,7 +6985,7 @@ drop_moves_of_skippable_operand :: (
             mark_fnonce_capture_drop(ast_expr_id(&sc_drop));
           });
           drops.push(sc_drop);
-          v.*.set_consumed_at_token(moved_at);
+          v.set_consumed_at_token(moved_at);
           record_flow_event(v.*.id(), Rc.new(TypeValueNode.Unit), Option(TypeValue).None, FlowEventKind.Join, &v.*.token, &r.before_init, &r.before_consumed, &v.*.initialized_at_token(), match(v.*.consumed_at_token(), .Some(jc) => Option(Token).Some(jc), .None => Option(Token).None));
           if(g_debug_sc_skip_drops, {
             op_tok := ast_expr_token(operand_expr);
@@ -7605,7 +7621,7 @@ Conflicting initialization: ${type_to_string(&cb_cur_ty)}`
               });
               // The joined state is decided below from the pre-branch state.
               base_var.*.set_initialized_at_token(flow_pre_init.clone());
-              base_var.*.set_consumed_at_token(match(flow_pre_consumed.clone(), .Some(pc) => Option(Token).Some(Rc.clone(pc)), .None => Option(Token).None));
+              base_var.set_consumed_at_token(match(flow_pre_consumed.clone(), .Some(pc) => Option(Token).Some(Rc.clone(pc)), .None => Option(Token).None));
             },
             .None => ()
           );
@@ -7680,7 +7696,7 @@ Conflicting initialization: ${type_to_string(&cb_cur_ty)}`
                 match(
                   base_var.*.consumed_at_token(),
                   .None => {
-                    base_var.*.set_consumed_at_token(Option(Token).Some(ct.clone()));
+                    base_var.set_consumed_at_token(Option(Token).Some(ct.clone()));
                   },
                   .Some(_) => ()
                 );
@@ -7721,7 +7737,7 @@ Conflicting initialization: ${type_to_string(&cb_cur_ty)}`
               match(
                 end_tok,
                 .Some(t) => {
-                  base_var.*.set_consumed_at_token(Option(Token).Some(t.clone()));
+                  base_var.set_consumed_at_token(Option(Token).Some(t.clone()));
                   variable_note_arm_move(&base_var, &t, &first_tok);
                 },
                 .None => ()
@@ -7749,7 +7765,7 @@ Conflicting initialization: ${type_to_string(&cb_cur_ty)}`
               match(
                 end_ct,
                 .Some(t) => {
-                  base_var.*.set_consumed_at_token(Option(Token).Some(t.clone()));
+                  base_var.set_consumed_at_token(Option(Token).Some(t.clone()));
                   variable_note_arm_move(&base_var, &t, &first_ct);
                 },
                 .None => ()
@@ -7790,7 +7806,7 @@ Conflicting initialization: ${type_to_string(&cb_cur_ty)}`
               });
             });
             if(all_reinit, {
-              base_var.*.set_consumed_at_token(Option(Token).None);
+              base_var.set_consumed_at_token(Option(Token).None);
             });
           });
           // The branch's net effect, for an enclosing arm or loop.
@@ -7863,7 +7879,7 @@ Conflicting initialization: ${type_to_string(&cb_cur_ty)}`
           });
           if(has_reassignment, {
             new_id := generate_variable_id(&env.module_path().*, &base_var.*.name);
-            base_var.*.set_id(new_id);
+            renew_variable_id(&base_var, new_id);
             base_var.*.set_value(value_cell_of(Option(EvalValue).None));
             base_var.*.set_is_owning_the_same_rc_value_as(Option(Variable).None);
           });
@@ -9430,11 +9446,17 @@ reject_reference_assign_not_taken :: (fn(v : &Variable, tok : &Token, ctx : &Eva
 /// The statements of `block` begin (`evaluate_begin_expression`): its bindings
 /// read their live ranges from it (`g_lb_blocks`).
 local_borrow_block_begin :: (fn(block : &AstExpr) -> unit)({
-  entry := Rc.clone(block.*);
+  entry := _LbScope(node : Rc.clone(block.*), is_arm : false);
   g_lb_blocks.with_mut({ entry }(xs) => xs.push(entry));
 });
-/// The blocks begun since `mark` have ended, on every path out of them (an
-/// error included).
+/// The `match` arm `arm` (`pattern => body`) begins (`evaluate_match`): the
+/// names its pattern binds read their live ranges from its guard and body.
+local_borrow_arm_begin :: (fn(arm : &AstExpr) -> unit)({
+  entry := _LbScope(node : Rc.clone(arm.*), is_arm : true);
+  g_lb_blocks.with_mut({ entry }(xs) => xs.push(entry));
+});
+/// The blocks and arms begun since `mark` have ended, on every path out of
+/// them (an error included).
 local_borrow_block_end :: (fn(mark : LocalBorrowMark) -> unit)({
   while(g_lb_blocks.with(xs => xs.len()) > mark.blocks, {
     g_lb_blocks.with_mut(xs => xs.pop());
@@ -9467,14 +9489,16 @@ _lb_block_stmt_of :: (fn(id : usize, ensures(match(&r, .Some(b) => ((b.index < b
   (bi : usize) = blocks.len();
   while(bi > usize(0), {
     bi = (bi - usize(1));
-    stmts := _lb_body_stmts(&blocks(bi));
-    match(
-      _lb_stmt_index_of(&stmts, id),
-      .Some(index) => {
-        return(Option(_LbBlockStmt).Some(_LbBlockStmt(stmts : stmts, index : index)));
-      },
-      .None => ()
-    );
+    if(!blocks(bi).is_arm, {
+      stmts := _lb_body_stmts(&blocks(bi).node);
+      match(
+        _lb_stmt_index_of(&stmts, id),
+        .Some(index) => {
+          return(Option(_LbBlockStmt).Some(_LbBlockStmt(stmts : stmts, index : index)));
+        },
+        .None => ()
+      );
+    });
   });
   Option(_LbBlockStmt).None
 });
@@ -10936,9 +10960,6 @@ _lb_has_repoint :: (fn(e : &AstExpr, name : &String, (in_cond_arm : bool) ?= fal
 /// the last token of its block — not only to its last mention.
 LocalBorrowRange :: struct(last_use : Token, end : Token, has_repoint : bool);
 local_borrow_range_of :: (fn(binding : &AstExpr, name : &String, decl : &Token, (to_scope_end : bool) ?= false) -> LocalBorrowRange)({
-  (last : Token) = Rc.clone(decl.*);
-  (end : Token) = _last_token_of(binding, decl);
-  (repoint : bool) = false;
   if(debug_knob(`YO_DEBUG_N2B`).is_some(), {
     eprintln(`[n2b] range_of ${name}: want=${ast_expr_id(binding)} blocks=${g_lb_blocks.with(xs => xs.len()).to_string()}`);
   });
@@ -10946,44 +10967,51 @@ local_borrow_range_of :: (fn(binding : &AstExpr, name : &String, decl : &Token, 
   // evaluated in between.
   own_id := ast_expr_id(binding);
   bid := match(g_lb_statement_aliases.with({ own_id }(m) => m.get(&own_id).copied()), .Some(sid) => sid, .None => own_id);
+  bound_end := _last_token_of(binding, decl);
   match(
     _lb_block_stmt_of(bid),
-    .Some(frame) => {
-      stmts := frame.stmts.clone();
-      (j : usize) = stmts.len();
-      (found : bool) = false;
-      while((j > (frame.index + usize(1))) && !found, {
-        j = (j - usize(1));
-        st := match(stmts.get(j).cloned(), .Some(s) => s, .None => make_err_expr());
-        if(_lb_mentions(&st, name.clone()), {
-          found = true;
-          last = match(_lb_last_mention(&st, name.clone(), Option(Token).None), .Some(t) => t, .None => Rc.clone(decl.*));
-          end = _lb_region_end(&st, name.clone(), decl);
+    .Some(frame) => _lb_range_after(&frame.stmts, frame.index + usize(1), &bound_end, name, decl, to_scope_end),
+    .None => LocalBorrowRange(last_use : Rc.clone(decl.*), end : bound_end, has_repoint : false)
+  )
+});
+/// The live range of a borrow named `name`, declared at `decl` by a binding
+/// that ends at `bound_end`, over the statements of its scope that follow the
+/// binding, `stmts` from index `first` (`local_borrow_range_of`).
+_lb_range_after :: (fn(stmts : &ArrayList(AstExpr), first : usize, bound_end : &Token, name : &String, decl : &Token, to_scope_end : bool, ensures(!r.has_repoint || (first < stmts.len()))) -> (r : LocalBorrowRange))({
+  (last : Token) = Rc.clone(decl.*);
+  (end : Token) = Rc.clone(bound_end.*);
+  (repoint : bool) = false;
+  (j : usize) = stmts.len();
+  (found : bool) = false;
+  while((j > first) && !found, {
+    j = (j - usize(1));
+    st := match(stmts.get(j).cloned(), .Some(s) => s, .None => make_err_expr());
+    if(_lb_mentions(&st, name.clone()), {
+      found = true;
+      last = match(_lb_last_mention(&st, name.clone(), Option(Token).None), .Some(t) => t, .None => Rc.clone(decl.*));
+      end = _lb_region_end(&st, name.clone(), decl);
+    });
+  });
+  (k : usize) = first;
+  while((k < stmts.len()) && !repoint, {
+    repoint = match(stmts.get(k).cloned(), .Some(s) => _lb_has_repoint(&s, name.clone()), .None => false);
+    k = (k + usize(1));
+  });
+  if(to_scope_end, {
+    match(
+      stmts.last().cloned(),
+      .Some(last_stmt) => {
+        scope_end := _last_token_of(&last_stmt, decl);
+        if(_lb_tok_after(&scope_end, &end), {
+          end = Rc.clone(scope_end);
         });
-      });
-      (k : usize) = (frame.index + usize(1));
-      while((k < stmts.len()) && !repoint, {
-        repoint = match(stmts.get(k).cloned(), .Some(s) => _lb_has_repoint(&s, name.clone()), .None => false);
-        k = (k + usize(1));
-      });
-      if(to_scope_end, {
-        match(
-          stmts.get(stmts.len() - usize(1)).cloned(),
-          .Some(last_stmt) => {
-            scope_end := _last_token_of(&last_stmt, decl);
-            if(_lb_tok_after(&scope_end, &end), {
-              end = Rc.clone(scope_end);
-            });
-            if(_lb_tok_after(&scope_end, &last), {
-              last = scope_end;
-            });
-          },
-          .None => ()
-        );
-      });
-    },
-    .None => ()
-  );
+        if(_lb_tok_after(&scope_end, &last), {
+          last = scope_end;
+        });
+      },
+      .None => ()
+    );
+  });
   LocalBorrowRange(last_use : last, end : end, has_repoint : repoint)
 });
 /// Register the local borrow `name` (declared at `decl`) of `place`, live as
@@ -11850,8 +11878,29 @@ _callee_definition_type :: (
 /// The result of `ft` elides an origin, a nominal's hidden one included: it may
 /// point into any reference parameter (O2).
 _result_leaves_an_origin_open :: (fn(ft : &TypeValue, ensures(r || (!t_slot_is_borrow(&fn_result_slot(ft)) || fn_result_origin_names(ft).is_some()))) -> (r : bool))(
-  fn_result_elides_origin(ft) || nominal_has_hidden_origin(&t_slot_pointee(&fn_result_slot(ft)))
+  fn_result_elides_origin(ft) || _type_has_hidden_origin(&t_slot_pointee(&fn_result_slot(ft)), u32(0))
 );
+/// A nominal with a hidden origin (`nominal_has_hidden_origin`) is `ty` or a
+/// part of it: `Option(H)`, `(H, i32)`, `&H`.
+_type_has_hidden_origin :: (fn(ty : &TypeValue, depth : u32, ensures(r || !nominal_has_hidden_origin(ty))) -> (r : bool))(
+  nominal_has_hidden_origin(ty) || (
+    (depth < u32(16)) && match(
+      ty,
+      Rc(.Reference(hp, _, _)) => recur(&hp.*, depth + u32(1)),
+      Rc(.ValueSlot(hv)) => recur(&hv.*, depth + u32(1)),
+      _ => _any_type_has_hidden_origin(&origin_parts(ty), depth)
+    )
+  )
+);
+_any_type_has_hidden_origin :: (fn(tys : &SharedList(TypeValue), depth : u32, ensures(!r || (tys.len() > usize(0)))) -> (r : bool))({
+  (i : usize) = usize(0);
+  while(i < tys.len(), i = (i + usize(1)), {
+    if(match(tys.get(i), .Some(t) => _type_has_hidden_origin(&t, depth + u32(1)), .None => false), {
+      return(true);
+    });
+  });
+  false
+});
 /// How each parameter of the generic callee of `call` (`n` parameters after
 /// its specialization) reaches the type binders its by-value result holds
 /// (O-3: a type parameter's instantiation carries one origin into all its
@@ -12429,6 +12478,13 @@ _origin_of_into :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, out
         ),
         _ => false
       );
+      // A by-value local whose value IS a reference (`k := o.v` at `E := &T`)
+      // is read, not lent, where a `&T` is wanted: it holds what `bind`
+      // registered, nothing when that is empty, never its own place.
+      if(_is_bound_reference_value(&stripped, rec_mut, env), {
+        _holder_roots_into(&stripped, env, ctx, out);
+        return(());
+      });
       if(!callee_is_value && (!is_computed_reference_operand(&stripped, ctx) && local_borrow_place_of(&stripped, env, ctx).is_some()), {
         _origin_push_place(&stripped, rec_mut, env, ctx, out);
         return(());
@@ -13880,16 +13936,20 @@ _origin_carrying_roots_shallow :: (fn(e : &AstExpr, env : &Environment, ctx : &E
           recv_held := ArrayList(OriginRootPlace).new();
           _param_place_held_into(&recv_place, &ArrayList(String).new(), env, ctx, &mut recv_held);
           _push_reached_by_result(&recv_held, &stripped, &oc_ft, &match(&oc_ft, .Some(oc_t) => _param_label_at(oc_t, usize(0)), .None => String.new()), &recv_place, env, ctx, out);
-        }, 
-        // A pointee-carrying receiver that is no atom — a temporary
-        // cursor, `(&xs).into_iter().next()`, an adapter's
-        // `.skip(…).next()` — contributes what the receiver EXPRESSION
-        // holds: the cursor a call made holds the places that call lent
-        // (R-CALL over the receiver), exactly as a bound cursor's
-        // registered entries do (audit A14; without this the item
-        // `next()` returns froze nothing and the collection could be
-        // reallocated under it).
-        _origin_of_into(&recv_place, env, ctx, out, u32(1)));
+        }, {
+          // A pointee-carrying receiver that is no atom — a temporary
+          // cursor, `(&xs).into_iter().next()`, an adapter's
+          // `.skip(…).next()` — contributes what the receiver EXPRESSION
+          // holds: the cursor a call made holds the places that call lent
+          // (R-CALL over the receiver), exactly as a bound cursor's
+          // registered entries do (audit A14; without this the item
+          // `next()` returns froze nothing and the collection could be
+          // reallocated under it). A field of a parameter
+          // (`self.inner.next()`) gives only the origins the result names.
+          recv_held := ArrayList(OriginRootPlace).new();
+          _origin_of_into(&recv_place, env, ctx, &mut recv_held, u32(1));
+          _push_reached_by_result(&recv_held, &stripped, &oc_ft, &match(&oc_ft, .Some(oc_t) => _param_label_at(oc_t, usize(0)), .None => String.new()), &recv_place, env, ctx, out);
+        });
       });
       // A receiver the result's spelled origin names (`-> H(T, self)`) is a
       // root at its own place even when its pointee also reaches a binder
@@ -14140,7 +14200,8 @@ _method_call_receiver :: (fn(call : &AstExpr, ctx : &EvalContext) -> Option(AstE
 /// entries' places, each with its own entry's mode. An N2b holder binding
 /// registers one entry per root, all together
 /// (`bind`), so the holder's roots are the run of
-/// its entries ending at its latest one, plus what its `=` joins added.
+/// its entries ending at its latest one, plus what its `=` joins added. A
+/// name a pattern bound holds what the pattern gave it.
 _holder_roots_into :: (fn(a : &AstExpr, env : &Environment, ctx : &EvalContext, out : &mut ArrayList(OriginRootPlace)) -> unit)({
   h_name := ast_expr_token(a).*.value.*.clone();
   h_tok := ast_expr_token(a);
@@ -14156,7 +14217,8 @@ _holder_roots_into :: (fn(a : &AstExpr, env : &Environment, ctx : &EvalContext, 
     get_variables_from_env(env, h_name.clone()).last().cloned(),
     .Some(hv) => {
       _lb_loop_note_read(&h_name, &hv.*.token, &h_tok);
-      _holder_roots_of_name(h_name, &hv.*.token, out, strict : true)
+      _holder_roots_of_name(h_name, &hv.*.token, out, strict : true);
+      _is_payload := _payload_gen_held_into(hv.*.id(), out);
     },
     .None => {
       _lb_loop_note_read(&h_name, &h_tok, &h_tok);
@@ -14174,44 +14236,35 @@ reference_binding_referents :: (fn(v : &Variable, env : &Environment, ctx : &Eva
   if(out.len() > usize(0), {
     return(out);
   });
-  v_id := v.*.*.id();
   match(
-    g_ref_payload_held.with({ v_id }(m) => m.get(&v_id).cloned()),
-    .Some(held) => {
-      (hi : usize) = usize(0);
-      while(hi < held.len(), hi = (hi + usize(1)), {
-        _origin_push(held(hi).clone(), &mut out);
-      });
-    },
-    .None => ()
-  );
-  if(out.len() > usize(0), {
-    return(out);
-  });
-  match(
-    borrow_match_source(v_id),
+    borrow_match_source(v.*.*.id()),
     .Some(scr) => origin_of(&scr, env, ctx),
     .None => out
   )
 });
 /// The frozen places of the binding `v` (a holder: `_holder_roots_into` by
-/// the variable's own name and declaration), for a capture the closure takes
-/// by value without an expression to read (R-CLOSURE-LIT's by-value clause).
+/// the variable's own name and declaration, with what its payload holds when
+/// a pattern bound it), for a capture the closure takes by value without an
+/// expression to read (R-CLOSURE-LIT's by-value clause).
 variable_holder_roots :: (fn(v : &Variable) -> ArrayList(OriginRootPlace))({
   out := ArrayList(OriginRootPlace).new();
   _holder_roots_of_name(v.*.*.name.clone(), &v.*.*.token, &mut out, strict : true);
+  _is_payload := _payload_gen_held_into(v.*.*.id(), &mut out);
   out
 });
 _holder_roots_of_name :: (fn(h_name : String, h_tok : &Token, out : &mut ArrayList(OriginRootPlace), (strict : bool) ?= true) -> unit)({
   _holder_roots_named_into(h_name.clone(), h_tok, out, strict : strict);
-  // The holder's flow set (O-1's `=` join, §7): what its assignments joined
-  // since its last kill, kept in the joins table for the whole body.
+  _holder_join_roots_into(&h_name, h_tok, out, strict : strict);
+});
+/// The holder's flow set (O-1's `=` join, §7): what its assignments joined
+/// since its last kill, kept in the joins table for the whole body.
+_holder_join_roots_into :: (fn(h_name : &String, h_tok : &Token, out : &mut ArrayList(OriginRootPlace), (strict : bool) ?= true, ensures(out.len() >= old(out.len()))) -> unit)({
   (j : usize) = g_local_borrow_joins.with(_c_len_5);
   while(j > usize(0), {
     j = (j - usize(1));
     match(
       g_local_borrow_joins.with(xs => xs.get(j).cloned()),
-      .Some(jinfo) => if(cond(strict => _lb_same_decl(jinfo.name.clone(), &jinfo.decl, h_name.clone(), h_tok), true => ((jinfo.name == h_name) && (jinfo.decl.*.module_path == h_tok.*.*.module_path))), {
+      .Some(jinfo) => if(cond(strict => _lb_same_decl(jinfo.name.clone(), &jinfo.decl, h_name.clone(), h_tok), true => ((jinfo.name == h_name.*) && (jinfo.decl.*.module_path == h_tok.*.*.module_path))), {
         (pj : usize) = usize(0);
         while(pj < jinfo.places.len(), {
           match(jinfo.places.get(pj).cloned(), .Some(jp) => _origin_push(OriginRootPlace(place : jp, is_mut : local_borrow_loan_is_exclusive(&jinfo)), out), .None => ());
@@ -14394,11 +14447,75 @@ bind :: (fn(binding : &AstExpr, rhs : &AstExpr, var_name : &String, name_tok : &
   });
   .Ok(())
 });
-/// A binding statement in its block: the `:=` that bound the variable, and
-/// the block's scope end (its last statement's last token) — past it the
-/// binding's storage is gone (the `=` join's §7 scope check). `stmts` are the
-/// block's statements, `index` the binding's among them.
-LbBindingSite :: struct(stmt : AstExpr, scope_end : Token, stmts : ArrayList(AstExpr), index : usize);
+/// Where a variable was bound: its scope's end (the last token of the scope's
+/// last statement) — past it the binding's storage is gone (the `=` join's §7
+/// scope check) — and `stmts` from index `first`, the statements it is live
+/// over. A `:=` statement, a typed declaration or a destructuring is live over
+/// the statements after it in its block; a `match` arm's pattern binding over
+/// the arm's guard and body. `bound_end` is the last token of the binding.
+LbBindingSite :: struct(scope_end : Token, stmts : ArrayList(AstExpr), first : usize, bound_end : Token);
+/// The live range of the variable `name`, declared at `decl` and bound at
+/// `site`.
+_lb_site_range :: (fn(site : &LbBindingSite, name : &String, decl : &Token, (to_scope_end : bool) ?= false, ensures(!r.has_repoint || (site.first < site.stmts.len()))) -> (r : LocalBorrowRange))(
+  _lb_range_after(&site.stmts, site.first, &site.bound_end, name, decl, to_scope_end)
+);
+/// The pattern `e` (a `match` arm's, or a destructuring's left side) binds the
+/// name `name` at `decl`: an atom of it is that declaration. A spread's `...`
+/// binds each field it takes at its own token.
+_lb_pattern_binds :: (fn(e : &AstExpr, name : &String, decl : &Token, ensures(!r || !ast_expr_is_atom(e) || (ast_expr_token(e).*.character == decl.*.*.character))) -> (r : bool))(
+  match(
+    e,
+    Rc(.Atom(_, t)) => (_lb_same_decl(&t.*.*.value.*, t, name, decl) || ((t.*.*.value.* == "...") && _lb_same_decl(name, t, name, decl))),
+    Rc(.FnCall(_, callee, Rc(args), _, _)) => {
+      if(_lb_pattern_binds(&callee.*, name, decl), {
+        return(true);
+      });
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        if(_lb_pattern_binds(&args(i), name, decl), {
+          return(true);
+        });
+      });
+      false
+    }
+  )
+);
+/// The site of the variable `name`, declared at `decl`, when the pattern of the
+/// `match` arm `arm` binds it. The arm's statements are its guard, then its
+/// body's.
+_lb_arm_site :: (fn(arm : &AstExpr, name : &String, decl : &Token, ensures(match(&r, .Some(s) => (s.first == usize(0)), .None => true))) -> (r : Option(LbBindingSite)))({
+  arm_args := match(arm, Rc(.FnCall(_, _, Rc(aa), _, _)) => aa.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  if(arm_args.len() != usize(2), {
+    return(Option(LbBindingSite).None);
+  });
+  (pattern : AstExpr) = Rc.clone(arm_args(usize(0)));
+  stmts := ArrayList(AstExpr).new();
+  if(ast_expr_is_fn_call_of(&pattern, "&&", Option(usize).Some(usize(2))), {
+    guarded := match(Rc.clone(pattern), Rc(.FnCall(_, _, Rc(ga), _, _)) => ga.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+    pattern = Rc.clone(guarded(usize(0)));
+    stmts.push(Rc.clone(guarded(usize(1))));
+  });
+  if(!_lb_pattern_binds(&pattern, name, decl), {
+    return(Option(LbBindingSite).None);
+  });
+  for(_lb_body_stmts(&arm_args(usize(1))), st => stmts.push(st));
+  scope_end := match(stmts.last().cloned(), .Some(st) => _last_token_of(&st, decl), .None => _last_token_of(arm, decl));
+  Option(LbBindingSite).Some(LbBindingSite(scope_end : scope_end, stmts : stmts, first : usize(0), bound_end : Rc.clone(decl.*)))
+});
+/// The end of the live range of `variable`, a holder with no binding site,
+/// into which `at` stores. A parameter's own range is the store itself (what
+/// its referent keeps borrowed is `bind_join_roots_for`'s reborrow rule); any
+/// other binding is taken to live to the end of the body, never to be dead.
+_lb_unsited_end :: (fn(variable : &Variable, at : &Token, env : &Environment, ensures((r.*.character == at.*.*.character) || _lb_tok_after(&r, at))) -> (r : Token))(
+  cond(
+    is_body_parameter(variable, env) => at.clone(),
+    true => match(
+      g_lb_body_ends.with(_c_last_body_end),
+      .Some(be) => cond(_lb_tok_after(&be, at) => be, true => at.clone()),
+      .None => at.clone()
+    )
+  )
+);
 /// `(name : T) = v` / `(mut(name) : T) = v`: a typed declaration, whose `=`
 /// binds `name` as `:=` does — its `bind` and its `=` joins recompute the
 /// live range from this statement.
@@ -14492,7 +14609,7 @@ lb_holder_moved :: (fn(variable : &Variable, tok : &Token) -> unit)({
   match(
     _lb_binding_site_of(variable),
     .Some(site) => {
-      (k : usize) = (site.index + usize(1));
+      (k : usize) = site.first;
       while(k < site.stmts.len(), k = (k + usize(1)), {
         st := Rc.clone(site.stmts(k));
         if(_span_holds(&st, tok), {
@@ -14522,7 +14639,7 @@ _lb_join_root_end :: (fn(variable : &Variable, root_name : &String, end : &Token
         if(!_lb_tok_after(end, &root_site.scope_end), {
           return(end.clone());
         });
-        (k : usize) = (root_site.index + usize(1));
+        (k : usize) = root_site.first;
         while(k < root_site.stmts.len(), k = (k + usize(1)), {
           st := Rc.clone(root_site.stmts(k));
           st_tok := ast_expr_token(&st);
@@ -14585,66 +14702,69 @@ _lb_shorten_holder_entries :: (fn(name : &String, decl : &Token, end : &Token) -
     });
   });
 });
-/// The `:=` statement (or typed `=` declaration) that bound `variable`, in the blocks being
-/// evaluated, with its block's scope end (the whole-holder `=` join recomputes
-/// the holder's live range from its binding, so the joined entries live to
-/// the holder's last use).
+/// Where `variable` was bound, in the scopes being evaluated: by a `:=`
+/// statement, a typed `=` declaration, a destructuring, or a `match` arm's
+/// pattern (the whole-holder `=` join recomputes the holder's live range from
+/// its binding, so the joined entries live to the holder's last use). `.None`
+/// for a binding no scope declares, a parameter above all.
 _lb_binding_site_of :: (fn(variable : &Variable) -> Option(LbBindingSite))({
+  v_name := variable.*.*.name.clone();
   v_tok := Rc.clone(variable.*.*.token);
   blocks := g_lb_blocks.with(_c_clone_lb_blocks);
   (bi : usize) = blocks.len();
   while(bi > usize(0), {
     bi = (bi - usize(1));
-    stmts := _lb_body_stmts(&blocks(bi));
-    (si : usize) = usize(0);
-    while(si < stmts.len(), si = (si + usize(1)), {
-      stmt := Rc.clone(stmts(si));
-      if(ast_expr_is_fn_call_of(&stmt, BK_INIT_ASSIGN, Option(usize).Some(usize(2))) || _lb_is_typed_decl(&stmt), {
-        match(
-          Rc.clone(stmt),
-          Rc(.FnCall(_, _, Rc(bs_args), _, _)) => match(
-            bs_args.get(usize(0)).cloned(),
-            .Some(lhs_cand) => {
-              // A typed declaration `(name : T) = v` / `(mut(name) : T) =
-              // v` names its binding by the annotation's first operand.
-              lhs := ast_expr_strip_borrow_marker(&_lb_typed_decl_binder(&lhs_cand));
-              // `mut(name) := …` keeps the binder call; its operand
-              // names it, and the binder's token is `mut`'s, so the
-              // name's own token is the operand's.
-              is_plain := ast_expr_is_atom(&lhs);
-              // A local borrow's `__yo_imm(r)` / `__yo_mut(r)`, with the
-              // annotation's type and origin (`I(r, T, o)`, §7 P3), names
-              // `r` by its first operand, as the `mut(name)` binder does.
-              is_mut_binder := (ast_expr_is_fn_call_of(&lhs, BK_MUT, Option(usize).Some(usize(1))) || ast_expr_is_local_borrow_mode_call(&lhs, Option(usize).Some(usize(1))));
-              lhs_name := cond(
-                is_mut_binder => match(
-                  Rc.clone(lhs),
-                  Rc(.FnCall(_, _, Rc(mut_args), _, _)) => match(mut_args.get(usize(0)).cloned(), .Some(ma) => ast_expr_token(&ma).*.value.*.clone(), .None => String.new()),
-                  Rc(.Atom(_, _)) => String.new()
-                ),
-                true => ast_expr_token(&lhs).*.value.*.clone()
-              );
-              lhs_tok := cond(
-                is_mut_binder => match(
-                  Rc.clone(lhs),
-                  Rc(.FnCall(_, _, Rc(mut_args), _, _)) => match(mut_args.get(usize(0)).cloned(), .Some(ma) => ast_expr_token(&ma).clone(), .None => ast_expr_token(&lhs).clone()),
-                  Rc(.Atom(_, _)) => ast_expr_token(&lhs).clone()
-                ),
-                true => ast_expr_token(&lhs).clone()
-              );
-              if((is_plain || is_mut_binder) && _lb_same_decl(lhs_name.clone(), &lhs_tok, variable.*.*.name.clone(), &v_tok), {
-                scope_end := _last_token_of(&stmts(stmts.len() - usize(1)), &v_tok);
-                return(Option(LbBindingSite).Some(LbBindingSite(stmt : stmt, scope_end : scope_end, stmts : stmts, index : si)));
-              });
-            },
-            .None => ()
-          ),
-          Rc(.Atom(_, _)) => ()
-        );
+    if(blocks(bi).is_arm, {
+      arm_site := _lb_arm_site(&blocks(bi).node, &v_name, &v_tok);
+      if(arm_site.is_some(), {
+        return(arm_site);
+      });
+    }, {
+      stmts := _lb_body_stmts(&blocks(bi).node);
+      (si : usize) = usize(0);
+      while(si < stmts.len(), si = (si + usize(1)), {
+        stmt := Rc.clone(stmts(si));
+        if(_lb_stmt_binds(&stmt, &v_name, &v_tok), {
+          scope_end := _last_token_of(&stmts(stmts.len() - usize(1)), &v_tok);
+          return(Option(LbBindingSite).Some(LbBindingSite(scope_end : scope_end, stmts : stmts, first : (si + usize(1)), bound_end : _last_token_of(&stmt, &v_tok))));
+        });
       });
     });
   });
   Option(LbBindingSite).None
+});
+/// The block statement `stmt` binds the variable `name` at `decl`: `name := v`,
+/// `(name : T) = v`, or a destructuring whose pattern has the name.
+_lb_stmt_binds :: (fn(stmt : &AstExpr, name : &String, decl : &Token, ensures(!r || ast_expr_is_fn_call_of(stmt, BK_INIT_ASSIGN, Option(usize).Some(usize(2))) || _lb_is_typed_decl(stmt))) -> (r : bool))({
+  if(!(ast_expr_is_fn_call_of(stmt, BK_INIT_ASSIGN, Option(usize).Some(usize(2))) || _lb_is_typed_decl(stmt)), {
+    return(false);
+  });
+  match(
+    stmt,
+    Rc(.FnCall(_, _, Rc(bs_args), _, _)) => match(
+      bs_args.get(usize(0)).cloned(),
+      .Some(lhs_cand) => {
+        // A typed declaration `(name : T) = v` / `(mut(name) : T) = v` names
+        // its binding by the annotation's first operand.
+        lhs := ast_expr_strip_borrow_marker(&_lb_typed_decl_binder(&lhs_cand));
+        // `mut(name) := …` keeps the binder call, whose operand names it, and
+        // a local borrow's `__yo_imm(r)` / `__yo_mut(r)`, with the
+        // annotation's type and origin (`I(r, T, o)`, §7 P3), names `r` by its
+        // first operand: the operands after it are no binders.
+        binder := cond(
+          (ast_expr_is_fn_call_of(&lhs, BK_MUT, Option(usize).Some(usize(1))) || ast_expr_is_local_borrow_mode_call(&lhs, Option(usize).Some(usize(1)))) => match(
+            Rc.clone(lhs),
+            Rc(.FnCall(_, _, Rc(mut_args), _, _)) => match(mut_args.get(usize(0)).cloned(), .Some(ma) => ma, .None => lhs),
+            Rc(.Atom(_, _)) => lhs
+          ),
+          true => lhs
+        );
+        _lb_pattern_binds(&binder, name, decl)
+      },
+      .None => false
+    ),
+    Rc(.Atom(_, _)) => false
+  )
 });
 /// The origin names a type names, at every origin position (a reference's
 /// origin, a type constructor's origin argument), spelled ones only — for
@@ -14869,6 +14989,18 @@ param_held_slot :: (
     (!v.*.*.is_parameter() || (v.*.*.is_compile_time_only() || v.*.*.is_module_level())) => Option(TypeValue).None,
     _param_declared_slot(v, env, ctx).is_some() => param_declared_origin_slot(v, env, ctx),
     true => Option(TypeValue).Some(rigid_param_slot(&variable_slot_type(v), &v.*.*.name))
+  )
+);
+/// The slot whose origins bound what a store through `v` may put there: the
+/// declared one of a reference parameter, and for a capture-list copy of one
+/// (`{ a }() => { a.* = … }`) that parameter's. `.None` when it names none.
+written_holder_slot :: (
+  fn(v : &Variable, env : &Environment, ctx : &EvalContext, ensures(match(&r, .Some(s) => (t_slot_is_borrow(s) || is_body_parameter(v, env)), .None => true))) -> (r : Option(TypeValue))
+)(
+  match(
+    param_capture_slot(v.*.*.id()),
+    .Some(cs) => if(t_slot_is_borrow(&cs), Option(TypeValue).Some(cs), Option(TypeValue).None),
+    .None => param_declared_origin_slot(v, env, ctx)
   )
 );
 /// The path `path` from a parameter of slot `slot` to the value it reads: the
@@ -17171,7 +17303,7 @@ bind_join :: (fn(variable : &Variable, value : &AstExpr, env : &Environment, ctx
   // old flow set is gone: the assignment replaced its value (kill).
   value_bare := _unlabeled_value(value);
   if(ast_expr_is_fn_call_of(&value_bare, BF_ADDRESS_OF, Option(usize).Some(usize(1))) || ast_expr_is_fn_call_of(&value_bare, BK_BORROW_MUT, Option(usize).Some(usize(1))), {
-    local_borrow_joins_clear(variable.*.*.name.clone(), &variable.*.*.token);
+    local_borrow_joins_clear(variable);
     return(.Ok(()));
   });
   roots := origin_of(value, env, ctx);
@@ -17185,7 +17317,7 @@ bind_join :: (fn(variable : &Variable, value : &AstExpr, env : &Environment, ctx
   // by what it holds. In a generic body the origin parameters are RIGID
   // (O2): `p` and `q` are distinct names whatever a caller binds them to.
   try(_type_variable_store_check(variable, &Option(AstExpr).None, &roots, value, env, ctx));
-  hv_ty := match(param_declared_origin_slot(variable, env, ctx), .Some(ds) => ds, .None => variable_slot_type(variable));
+  hv_ty := match(written_holder_slot(variable, env, ctx), .Some(ds) => ds, .None => variable_slot_type(variable));
   holder_ty := cond(
     t_slot_is_borrow(&hv_ty) => t_slot_pointee(&hv_ty),
     true => variable_value_type(variable)
@@ -17213,7 +17345,7 @@ bind_join :: (fn(variable : &Variable, value : &AstExpr, env : &Environment, ctx
     try(_static_join_subset_check(variable, &holder_ty, &sj_roots, &pv_names, value, env, ctx));
   });
   if((roots.len() == usize(0)) && (pv_names.len() == usize(0)), {
-    local_borrow_joins_clear(variable.*.*.name.clone(), &variable.*.*.token);
+    local_borrow_joins_clear(variable);
     return(.Ok(()));
   });
   if(debug_knob(`YO_DEBUG_N2B`).is_some(), {
@@ -17225,7 +17357,7 @@ bind_join :: (fn(variable : &Variable, value : &AstExpr, env : &Environment, ctx
     try(_byvalue_param_subset_check(variable, &holder_ty, &holder_names, &pv_names, value, env, ctx));
   });
   if(roots.len() == usize(0), {
-    local_borrow_joins_clear(variable.*.*.name.clone(), &variable.*.*.token);
+    local_borrow_joins_clear(variable);
     return(.Ok(()));
   });
   // The flow join: register each root not already in the holder's set, with
@@ -17481,7 +17613,7 @@ place_write_join :: (
   // reference) is judged by its referent's type, as `bind_join` reads it.
   root_slot := variable_slot_type(root);
   holder_ty := match(
-    param_declared_origin_slot(root, env, ctx),
+    written_holder_slot(root, env, ctx),
     .Some(ds) => t_slot_pointee(&ds),
     .None => if(t_slot_is_borrow(&root_slot) && (variable_holder_roots(root).len() == usize(0)), t_slot_pointee(&root_slot), t_slot_pointee(&variable_value_type(root)))
   );
@@ -17544,7 +17676,11 @@ _param_read_names_no_origin :: (
 _type_variable_store_check :: (
   fn(root : &Variable, lhs : &Option(AstExpr), roots : &ArrayList(OriginRootPlace), value : &AstExpr, env : &Environment, ctx : &EvalContext, ensures((roots.len() > usize(0)) || r.is_ok())) -> (r : Result(unit, AnyError))
 )({
-  slot := match(_param_declared_slot(root, env, ctx), .Some(sl) => rigid_param_slot(&sl, &root.*.*.name), .None => return(.Ok(())));
+  slot := match(
+    param_capture_slot(root.*.*.id()),
+    .Some(cs) => cs,
+    .None => match(_param_declared_slot(root, env, ctx), .Some(sl) => rigid_param_slot(&sl, &root.*.*.name), .None => return(.Ok(())))
+  );
   steps := ArrayList(String).new();
   match(
     lhs,
@@ -17959,8 +18095,11 @@ bind_join_roots_for :: (fn(variable : &Variable, roots : &ArrayList(OriginRootPl
   holder_drops := (holder_may_drop && ((roots.len() > usize(0)) && type_reaches_user_drop(&variable_value_type(variable), &ctx.std_path)));
   range := match(
     &site,
-    .Some(s) => local_borrow_range_of(&s.stmt, variable.*.*.name.clone(), &v_tok, to_scope_end : holder_drops),
-    .None => LocalBorrowRange(last_use : Rc.clone(v_tok), end : at.clone(), has_repoint : false)
+    .Some(s) => _lb_site_range(s, &variable.*.*.name, &v_tok, to_scope_end : holder_drops),
+    .None => {
+      unsited_end := _lb_unsited_end(variable, at, env);
+      LocalBorrowRange(last_use : cond(_lb_tok_after(&unsited_end, at) => Rc.clone(unsited_end), true => Rc.clone(v_tok)), end : unsited_end, has_repoint : false)
+    }
   );
   // The roots as GROUND places: a root rooted at a registered borrow (the
   // hidden `for` local, a projection binding) resolves to the places IT
@@ -17974,7 +18113,7 @@ bind_join_roots_for :: (fn(variable : &Variable, roots : &ArrayList(OriginRootPl
   // capture store joined at its literal only GENs: the closure may never
   // run, and then the holder still holds what it held.
   if(kill, {
-    local_borrow_joins_clear(variable.*.*.name.clone(), &v_tok);
+    local_borrow_joins_clear(variable);
   });
   // A desugared `for`'s HIDDEN locals (the cursor, the guard) have
   // compiler-minted names: no user code can reach them, so a root left AT one by the
@@ -18176,12 +18315,21 @@ _lb_root_is_body_parameter :: (fn(root : &OriginRootPlace, env : &Environment, e
 /// an enclosing arm or loop body reaches the code after it on the paths that
 /// skip this assignment (A18), and one GEN'd before a `break`, `continue` or
 /// `return` leaves on that exit. Order is kept: a function body's truncation
-/// pops by length.
-local_borrow_joins_clear :: (fn(name : &String, decl : &Token) -> unit)({
-  clear_name := name.clone();
-  clear_decl := decl.clone();
+/// pops by length. What the pattern that binds the holder gave it
+/// (`g_ref_payload_held`) is GEN'd at the binding and killed by the same rule.
+local_borrow_joins_clear :: (fn(variable : &Variable) -> unit)({
+  clear_name := variable.*.*.name.clone();
+  clear_decl := Rc.clone(variable.*.*.token);
+  clear_id := variable.*.*.id();
   since := local_borrow_flow_region_start();
   exits := g_lb_flow_exits;
+  g_ref_payload_held.with_mut({ clear_id, since, exits }(m) => match(
+    m.get_mut(&clear_id),
+    .Some(ph) => if((ph.gen_seq >= since) && (ph.gen_exits == exits), {
+      ph.held.clear();
+    }),
+    .None => ()
+  ));
   g_local_borrow_joins.with_mut(xs => {
     (i : usize) = xs.len();
     while(i > usize(0), {
@@ -18321,7 +18469,7 @@ lb_loop_note_join_sink :: (fn(variable : &Variable, value : &AstExpr) -> unit)({
     end := match(
       _lb_binding_site_of(variable),
       .Some(site) => {
-        range := local_borrow_range_of(&site.stmt, variable.*.*.name.clone(), &v_tok);
+        range := _lb_site_range(&site, &variable.*.*.name, &v_tok);
         Option(Token).Some(Rc.clone(range.end))
       },
       .None => Option(Token).None
@@ -18337,7 +18485,7 @@ lb_loop_note_repoint :: (fn(variable : &Variable, place : &LocalBorrowPlace, at 
     end := match(
       _lb_binding_site_of(variable),
       .Some(site) => {
-        range := local_borrow_range_of(&site.stmt, variable.*.*.name.clone(), &v_tok);
+        range := _lb_site_range(&site, &variable.*.*.name, &v_tok);
         Option(Token).Some(Rc.clone(range.end))
       },
       .None => Option(Token).None
@@ -18860,7 +19008,7 @@ _origin_ground_root :: (fn(root : OriginRootPlace, out : &mut ArrayList(OriginRo
   match(
     get_variables_from_env(env, root.place.root_name.clone()).last().cloned(),
     .Some(pv) => if(variable_is_reference_binding(&pv) && for_desugar_site_of(&pv.*.token).is_none(), {
-      _pin_reference_handle(&pv, root.is_mut, at);
+      _pin_reference_handle(&pv, root.is_mut, at, env);
     }),
     .None => ()
   );
@@ -18886,12 +19034,12 @@ _origin_ground_root :: (fn(root : OriginRootPlace, out : &mut ArrayList(OriginRo
 /// no holder lookup matches
 /// (issues/fixed/2026-12-21-a-stored-reborrow-of-an-arena-handle-does-not-freeze-the-handle.md,
 /// issues/fixed/2026-12-21-a-stored-reborrow-through-a-mut-reference-binding-does-not-freeze-the-binding.md).
-_pin_reference_handle :: (fn(v : &Variable, is_mut : bool, at : &Token) -> unit)({
+_pin_reference_handle :: (fn(v : &Variable, is_mut : bool, at : &Token, env : &Environment) -> unit)({
   handle_mut := match(local_borrow_info_of(v.*.*.name.clone(), &v.*.*.token), .Some(hi) => hi.is_mut, .None => false);
   if(!handle_mut, {
     return(());
   });
-  scope_end := match(_lb_binding_site_of(v), .Some(site) => Rc.clone(site.scope_end), .None => return(()));
+  scope_end := match(_lb_binding_site_of(v), .Some(site) => Rc.clone(site.scope_end), .None => _lb_unsited_end(v, at, env));
   pin_name := `${HANDLE_PIN_PREFIX}${v.*.*.name}`;
   // A body evaluated again (a trial pass, a loop's re-walk) pins once.
   (k : usize) = g_local_borrow_joins.with(_c_len_5);
@@ -19401,7 +19549,7 @@ _return_check_held_origin :: (
   rt := match(body_definition_type(ctx), .Some(t) => t, .None => return(.Ok(())));
   is_static := (fn_result_spells_static(&rt) || type_spells_checked_static(&fn_result_slot(&rt)));
   names := match(fn_result_origin_names(&rt), .Some(on) => Option(SharedList(String)).Some(on), .None => fn_result_composite_origin_names(&rt));
-  listed := match(&names, .Some(ns) => held_origin_in_result(&rt, ns, p), .None => _result_leaves_an_origin_open(&rt));
+  listed := (_result_leaves_an_origin_open(&rt) || match(&names, .Some(ns) => held_origin_in_result(&rt, ns, p), .None => false));
   if(listed && !is_static, {
     return(.Ok(()));
   });
@@ -20175,25 +20323,58 @@ ref_payload_source :: (fn(var_id : usize) -> Option(AstExpr))({
   });
   Option(AstExpr).None
 });
+/// `e` names a by-value local that `bind` registered and whose value is
+/// itself a `&T` (`k := o.v` at `E := &T`), wanted as that `&T`.
+_is_bound_reference_value :: (fn(e : &AstExpr, wanted_mut : bool, env : &Environment, ensures(!r || (ast_expr_is_atom(e) && !wanted_mut))) -> (r : bool))(
+  if(
+    ast_expr_is_atom(e) && !wanted_mut,
+    match(
+      get_variables_from_env(env, ast_expr_token(e).*.value.*.clone()).last().cloned(),
+      .Some(v) => (!v.*.is_parameter() && (!variable_is_reference_binding(&v) && (_is_bound_holder(v.*.id()) && t_slot_is_borrow(&variable_value_type(&v))))),
+      .None => false
+    ),
+    false
+  )
+);
 /// Whether `bind` registered the by-value holder `var_id`.
 _is_bound_holder :: (fn(var_id : usize) -> bool)(
   g_bound_holders.with({ var_id }(m) => m.get(&var_id).cloned().is_some())
 );
 /// Record the roots the reference payload binding `var_id` holds.
 note_ref_payload_held :: (fn(var_id : usize, held : &ArrayList(OriginRootPlace)) -> unit)({
-  rph := held.clone();
+  rph := PayloadHeld(held : held.clone(), gen_seq : _lb_flow_next_seq(), gen_exits : g_lb_flow_exits);
   g_ref_payload_held.with_mut({ var_id, rph }(m) => {
     m.insert(var_id, rph.clone());
   });
 });
+/// The part of what the payload binding `var_id` holds that its pattern gave
+/// it and no later store replaced. `false` when it is no such binding.
+_payload_gen_held_into :: (fn(var_id : usize, out : &mut ArrayList(OriginRootPlace), ensures(out.len() >= old(out.len()))) -> bool)(
+  match(
+    g_ref_payload_held.with({ var_id }(m) => m.get(&var_id).cloned()),
+    .Some(ph) => {
+      (hi : usize) = usize(0);
+      while(hi < ph.held.len(), hi = (hi + usize(1)), {
+        _origin_push(ph.held(hi).clone(), out);
+      });
+      true
+    },
+    .None => false
+  )
+);
 /// The roots a read of the reference payload binding named by the atom `a`
-/// holds, or `.None` when `a` names no such binding in `env`.
+/// holds, or `.None` when `a` names no such binding in `env`: what its
+/// pattern gave it, and what the stores into it joined since.
 _ref_payload_held_of :: (fn(a : &AstExpr, env : &Environment) -> Option(ArrayList(OriginRootPlace)))(
   match(
     get_variables_from_env(env, ast_expr_token(a).*.value.*.clone()).last().cloned(),
     .Some(v) => {
-      v_id := v.*.id();
-      g_ref_payload_held.with({ v_id }(m) => m.get(&v_id).cloned())
+      held := ArrayList(OriginRootPlace).new();
+      if(!_payload_gen_held_into(v.*.id(), &mut held), {
+        return(Option(ArrayList(OriginRootPlace)).None);
+      });
+      _holder_join_roots_into(&v.*.name, &v.*.token, &mut held);
+      Option(ArrayList(OriginRootPlace)).Some(held)
     },
     .None => Option(ArrayList(OriginRootPlace)).None
   )
@@ -20294,7 +20475,7 @@ _origin_through_match_bindings :: (fn(roots : &ArrayList(OriginRootPlace), env :
   });
   out
 });
-export(is_element_read, HELD_ORIGIN_ROOT_PREFIX, is_held_origin_root, held_origin_name, held_origin_in_result, origins_without_held, origin_held_by_payload_into, lent_value_held_into, body_definition_type, callee_definition_id, callee_written_type, RepointHidden, variable_holds_reference_value, field_read_binds_reference, note_repoint_hidden, repoint_hidden_of, reject_repoint_to_derived_result, reject_reference_assign_not_taken, param_field_reference_store_check, instance_field_origin_names, projection_call_mode_of, unsize_root_args, projection_body_mismatch_message, ProjectionRootArg, is_temporary_operand, is_computed_reference_operand, deref_is_owning_handle_step, origin_temporary_entry, origin_temporary_root, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, ORIGIN_LOST_ROOT, origin_scope_close, ORIGIN_SCRUTINEE_ROOT, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, projection_call_root_args, cell_lend_argument, projection_call_callee_type, OriginRootPlace, origin_of, variable_holder_roots, origin_held_by, reference_value_root_held, origin_param_names_of, param_declared_origin_slot, is_body_parameter, place_write_join, rigid_param_slot, is_rigid_origin_name, origin_name_phrase, BorrowCaptureOuter, note_borrow_capture_outer, note_param_capture, param_held_slot, borrow_capture_outer, apply_capture_store_joins, holder_future_roots, bind, bind_join, bind_join_roots_for, return_check, _origin_through_match_bindings, note_ref_payload_source, ref_payload_source, note_ref_payload_held, note_borrow_match_source, borrow_match_source, n2b_roots_text, audit_origin_totality, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_opaque_call_result, type_holds_closure_loans, capture_borrow_origin, note_fn_value_definition, fn_value_definition, type_var_ids_of, deref_chain_atom, deref_chain_depth, ReborrowLink, reference_reborrow_chain, store_through_mut_join, store_via_mut_reference, store_via_targets, flow_write_back_through, local_mut_borrow_of_holder, local_shared_borrow_of_holder, expr_is_mut_reference_value, expr_is_reference_value, _static_module_level, _static_slot_param, _static_offending_root, _static_origin_reject, _static_join_subset_check, _static_offending_root_of, _static_value_offense, _static_lend_offense, _static_value_roots, byvalue_param_origin_names, yield_origin_place, is_yield_origin_root);
+export(is_element_read, HELD_ORIGIN_ROOT_PREFIX, written_holder_slot, is_held_origin_root, held_origin_name, held_origin_in_result, origins_without_held, origin_held_by_payload_into, lent_value_held_into, body_definition_type, callee_definition_id, callee_written_type, RepointHidden, variable_holds_reference_value, field_read_binds_reference, note_repoint_hidden, repoint_hidden_of, reject_repoint_to_derived_result, reject_reference_assign_not_taken, param_field_reference_store_check, instance_field_origin_names, projection_call_mode_of, unsize_root_args, projection_body_mismatch_message, ProjectionRootArg, is_temporary_operand, is_computed_reference_operand, deref_is_owning_handle_step, origin_temporary_entry, origin_temporary_root, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, ORIGIN_LOST_ROOT, origin_scope_close, ORIGIN_SCRUTINEE_ROOT, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, projection_call_root_args, cell_lend_argument, projection_call_callee_type, OriginRootPlace, origin_of, variable_holder_roots, origin_held_by, reference_value_root_held, origin_param_names_of, param_declared_origin_slot, is_body_parameter, place_write_join, rigid_param_slot, is_rigid_origin_name, origin_name_phrase, BorrowCaptureOuter, note_borrow_capture_outer, note_param_capture, param_held_slot, borrow_capture_outer, apply_capture_store_joins, holder_future_roots, bind, bind_join, bind_join_roots_for, return_check, _origin_through_match_bindings, note_ref_payload_source, ref_payload_source, note_ref_payload_held, note_borrow_match_source, borrow_match_source, n2b_roots_text, audit_origin_totality, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_opaque_call_result, type_holds_closure_loans, capture_borrow_origin, note_fn_value_definition, fn_value_definition, type_var_ids_of, deref_chain_atom, deref_chain_depth, ReborrowLink, reference_reborrow_chain, store_through_mut_join, store_via_mut_reference, store_via_targets, flow_write_back_through, local_mut_borrow_of_holder, local_shared_borrow_of_holder, expr_is_mut_reference_value, expr_is_reference_value, _static_module_level, _static_slot_param, _static_offending_root, _static_origin_reject, _static_join_subset_check, _static_offending_root_of, _static_value_offense, _static_lend_offense, _static_value_roots, byvalue_param_origin_names, yield_origin_place, is_yield_origin_root);
 export(drop_owned_match_binding_at_arm_end, match_scrutinee_is_capture, local_borrow_register_match_place, local_borrow_note_match_place, note_consuming_match_scrutinee, consuming_match_scrutinee_at, note_consuming_destructure_source, consuming_destructure_source_at, moved_value_help, _lb_arrow_shadows, _lb_fn_literal_binds, _lb_mentions);
 export(
   LocalBorrowPlace,
@@ -20358,6 +20539,7 @@ export(
   forget_binder_value_read,
   reject_reference_without_deref,
   local_borrow_block_begin,
+  local_borrow_arm_begin,
   local_borrow_block_end,
   local_borrow_alias_statement,
   local_borrow_place_of,

@@ -175,6 +175,7 @@
   is_projection_result_value,
   yield_origin_place,
   origins_without_held,
+  is_held_origin_root,
   chain_ref_leaf_register,
   chain_ref_leaf_register_node,
   chain_ref_leaf_forget_node,
@@ -1501,6 +1502,22 @@ _bind_projection_result :: (
     places.push(yp);
     held_places.push(true);
   });
+  // A `&` result whose every root is an origin the caller's references carry
+  // (`s := self.xs.index(i)` over `xs : &(ArrayList(T), p)`) borrows no place
+  // of this function: the binding holds those origins and is read as the
+  // reference the call returned.
+  held_only := ArrayList(OriginRootPlace).new();
+  if(!is_mut, {
+    (hoi : usize) = usize(0);
+    while((hoi < places.len()) && is_held_origin_root(&places(hoi).root_name), hoi = (hoi + usize(1)), {
+      held_only.push(OriginRootPlace(place : places(hoi).clone(), is_mut : false));
+    });
+    if((places.len() > usize(0)) && (held_only.len() == places.len()), {
+      reads_through_reference = true;
+      places.clear();
+      held_places.clear();
+    });
+  });
   // A moved reference whose places are not this frame's (a consuming arm's
   // owned `&mut`) is bound with none: it borrows nothing here.
   if((places.len() == usize(0)) && ((moved_leaves.len() == usize(0)) && !reads_through_reference), {
@@ -1550,7 +1567,7 @@ _bind_projection_result :: (
       // rooted at the call's arguments (`ref_payload_source`, decision 24's
       // root rule). Its borrow record (below) has no place.
       if(reads_through_reference && (places.len() == usize(0)), {
-        note_ref_payload_held(bound.*.id(), &ArrayList(OriginRootPlace).new());
+        note_ref_payload_held(bound.*.id(), &held_only);
         note_ref_payload_source(bound.*.id(), rhs);
       });
     },
@@ -1819,7 +1836,7 @@ evaluate_local_borrow_repoint :: (fn(expr : &AstExpr, env_in : &Environment, ctx
       rp_through_cur := match(_inout_place_chain(&rhs, &mut rp_hops), .Some(rp_root) => (ast_expr_token(&rp_root).*.value.* == name), .None => false);
       if(!rp_through_cur, {
         record_branch_init(cur_var.*.id(), &variable_value_type(&cur_var), &Option(TypeValue).None, &name_tok, &cur_var.*.initialized_at_token(), &Option(Token).Some(rp_moved_at));
-        cur_var.*.set_consumed_at_token(Option(Token).None);
+        cur_var.set_consumed_at_token(Option(Token).None);
       });
     },
     .None => ()
@@ -2155,7 +2172,7 @@ evaluate_reference_repoint_by_move :: (fn(expr : &AstExpr, env_in : &Environment
     cur_var.*.consumed_at_token(),
     .Some(rp_moved_at) => {
       record_branch_init(cur_var.*.id(), &variable_value_type(&cur_var), &Option(TypeValue).None, &lhs_tok, &cur_var.*.initialized_at_token(), &Option(Token).Some(rp_moved_at));
-      cur_var.*.set_consumed_at_token(Option(Token).None);
+      cur_var.set_consumed_at_token(Option(Token).None);
     },
     .None => ()
   );

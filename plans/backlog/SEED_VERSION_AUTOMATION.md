@@ -102,6 +102,19 @@ Hardening (branch `ci/release-tail-hardening`): bump moved to its own
 lever added, v0.2.14→v0.2.15 pins bumped manually via PR. Remaining USER
 ACTION: add the Workflows permission to `RELEASE_PAT`.
 
+## Seed-gated follow-up (2026-12-22): contract clauses in `src/` name imported constants
+
+**Generation A (branch `v0292/clause-scope`):** a contract clause is evaluated in the scope that declares it
+(issues/fixed/2026-12-22-a-contract-clause-naming-an-imported-constant-is-resolved-in-the-callers-scope.md).
+The compiler's own source is checked and built by the seed. With Z3 in the solver cache, the v0.2.91 seed evaluates
+a callee's clause in the caller's scope: with `BK_CONTINUE` in `expr_contains_own_continue`'s `ensures`
+(`src/expr-traversal.yo`), both `yo check ./src` (21 files) and `yo build` stop with E0601 (`Expected: "str"`,
+`Given: "unit"`).
+The clause spells `"continue"` instead.
+
+**Once `SEED_VERSION` carries the fix (v0.2.92 or later):** name `BK_CONTINUE` there and drop the comment that cites
+this section.
+
 ## Seed-gated follow-up (2026-12-21): contract clauses go back to `&&`/`||` once the seed drops their temporaries once
 
 **Generation A (landed, branch `v0291/fix-sc-drop`):** the code generator no longer drops a short-circuit

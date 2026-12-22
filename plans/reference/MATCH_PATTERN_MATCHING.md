@@ -721,6 +721,17 @@ cannot match"); a guard whose value is unknown at comptime makes the arm
 "possibly executed" (no elimination). `matched_body_idx`, the env merge and the
 single-body direct-env path are unchanged.
 
+A known scrutinee selects the arm and nothing else (2026-12-22). In code that
+runs, the names the arm binds are run-time bindings, as `v := i32(7)` is: an
+immutable one keeps its known value (`Array(T, v)` reads it), a `mut` one has
+none, and the write, borrow, move and drop rules see both. A name stays a
+compile-time binding where the `match` is compile-time code (a module-level
+value, a function that returns a compile-time value, a compile-time execution)
+and where its type has no run-time form (`_payload_stays_compile_time`,
+`src/evaluator/exprs/match.yo`). Before that, every known payload was a
+compile-time binding, so a write in a loop, a branch or a callee was lost
+(`issues/fixed/2026-12-22-a-mut-payload-of-a-compile-time-known-scrutinee-loses-its-writes.md`).
+
 ### 4.8 Lowering
 
 Two strategies, chosen per match by `pattern_matrix_is_switch_shaped`:

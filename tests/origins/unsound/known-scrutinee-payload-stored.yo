@@ -1,0 +1,20 @@
+// expect: E0911
+// A payload of a scrutinee known at compile time, lent into a holder that
+// outlives the `match`: the payload's scope ends with the arm. v0.2.91 bound
+// it as a compile-time value and tracked no borrow of it (a use after scope).
+{ println } :: import("std/fmt");
+Foo :: struct(n : i32);
+show :: (fn(o : Option(&Foo)) -> unit)(println(match(o, .Some(z) => z.n, .None => i32(0)).to_string()));
+main :: (fn() -> unit)({
+  a := Foo(n : i32(41));
+  mut(o) := Option(&Foo).Some(&a);
+  match(
+    Option(Foo).Some(Foo(n : i32(7))),
+    .Some(v) => {
+      o = .Some(&v);
+    },
+    .None => ()
+  );
+  show(o);
+});
+export(main);

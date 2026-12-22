@@ -55,7 +55,7 @@ A lookup can only be for a binding in scope, whose block is by definition still 
 
 The eviction also failed in the other direction: a holder with a `Drop` moved out more than 64 statements after its binding stayed live to its scope's end, a false E0911 (`far-drop-holder-moved-pos`).
 
-Two holes of other causes that this lane's sweep found stay open: `issues/2026-12-22-a-mutable-pattern-binding-has-no-live-range-so-a-join-into-it-holds-nothing.md` and `issues/2026-12-22-the-origin-walks-stop-at-a-fixed-depth-and-drop-the-loans-below-it.md`.
+Two holes of other causes that this lane's sweep found have their own issues: `issues/fixed/2026-12-22-a-mutable-pattern-binding-has-no-live-range-so-a-join-into-it-holds-nothing.md` and `issues/2026-12-22-the-origin-walks-stop-at-a-fixed-depth-and-drop-the-loans-below-it.md`.
 
 ## Verification
 

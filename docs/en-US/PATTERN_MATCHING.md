@@ -269,6 +269,12 @@ The rules of a consuming `match`:
   An or-pattern may not leave a part with a drop unbound (its alternatives
   would drop different parts): split the arm or bind the part.
 
+A scrutinee whose value is known at compile time (`Option(i32).Some(i32(7))`, a
+`::` constant) selects its arm at compile time, and that is all it changes. In a
+function body the arm's names are run-time bindings: `mut(v)` keeps every
+write, and a borrow of `v` ends with the arm. An immutable binding keeps its
+known value, so it can still be an array length.
+
 A `mut` place is exclusive while it is live: the arm reads, writes or moves the
 scrutinee only through it (E0911), and `&mut` needs a writable place (an `imm`
 binding is E0908, a temporary is an error). Inside an `io.async` body a place
