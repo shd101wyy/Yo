@@ -73,15 +73,15 @@
 } :: import("../../expr.yo");
 { ExprInfo, ExprInfoTable, new_expr_info, expr_info_table_get, expr_info_table_set }
 :: import("../../expr-info.yo");
-{ snapshot_env, make_environment, copy_env_frames, make_frame, generate_variable_id, get_variables_from_frame, capture_env_for, Frame, Environment, Variable, find_variable_in_env, variable_value_type, add_variable_to_env, variable_set_is_ref, variable_set_is_imm_borrow } :: import("../../env.yo");
+{ snapshot_env, make_environment, copy_env_frames, make_frame, generate_variable_id, get_variables_from_frame, capture_env_for, Frame, Environment, Variable, find_variable_in_env, variable_value_type, add_variable_to_env, variable_set_is_ref, variable_set_is_imm_borrow, ClauseScope, register_clause_scope, clause_scope_of, trait_clause_scope_id } :: import("../../env.yo");
 { EvalContext, SpecContext, InheritedContract, in_ghost_context, note_unlabeled_ensures_atom, is_module_erased_fn_def, finished_walk_for, module_walk_force_env } :: import("../context.yo");
-{ EvalValue, EvalValueNode, FuncValData, create_unknown_val, lookup_enum_cfid, enum_cfid_has_variant } :: import("../../value.yo");
-{ TypeValue, TypeValueNode, t_refine_inner, t_slot_pointee, t_slot_is_borrow, t_slot_is_mut_ref, t_reference_with_origin, fn_result_slot } :: import("../../types/definitions.yo");
-{ is_static_view_slot } :: import("../../types/utils.yo");
+{ EvalValue, EvalValueNode, FuncValData, create_unknown_val, create_type_value, lookup_enum_cfid, enum_cfid_has_variant } :: import("../../value.yo");
+{ TypeValue, TypeValueNode, t_refine_inner, t_slot_pointee, t_slot_is_borrow, t_slot_is_mut_ref, t_reference_with_origin, fn_result_slot, t_origin_kind, t_origin_named, shared_list } :: import("../../types/definitions.yo");
+{ is_static_view_slot, get_all_some_types } :: import("../../types/utils.yo");
 { get_func_type } :: import("../../function-value.yo");
 { type_display_name } :: import("../../types/string.yo");
-{ is_function_type, is_type_0 } :: import("../../types/guards.yo");
-{ t_type, t_unit, t_bool, t_i64, t_u8, builtin_type_keyword, resolve_enum_shell, resolve_struct_shell } :: import("../../types/creators.yo");
+{ is_function_type, is_type_0, is_type_kind } :: import("../../types/guards.yo");
+{ t_type, t_some_t, t_unit, t_bool, t_i64, t_u8, builtin_type_keyword, resolve_enum_shell, resolve_struct_shell } :: import("../../types/creators.yo");
 { Token, TokenKind, TokenData } :: import("../../token.yo");
 { is_yo_namespace_name, is_test_harness_module } :: import("../memory-safety.yo");
 { hook_register_refine_annotation } :: import("../values/type-trait-methods.yo");
@@ -97,15 +97,11 @@
   hook_func_requires,
   hook_func_ensures,
   hook_func_return_label,
-  trait_member_is_observer,
-  ClauseScope,
-  register_clause_scope,
-  clause_scope_of,
-  trait_clause_scope_id
+  trait_member_is_observer
 } :: import("../values/type-trait-methods.yo");
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
-{ format_error_message, format_eval_failure, format_error_message_with_help, with_code, YoError } :: import("../../error.yo");
+{ format_error_message, format_eval_failure, format_error_message_with_help, with_code, primary_diagnostic_code, YoError } :: import("../../error.yo");
 { E_VARIABLE_NOT_FOUND, E_SPEC_CONTEXT_CALL, E_GHOST_STATEMENT_FORM, E_LOGIC_LEMMA_FORM, E_TRAIT_MEMBER_WITHOUT_CONTRACT, E_OBSERVER_FORM } :: import("../../diagnostics.yo");
 { display_module_path, canonical_module_path, debug_knob } :: import("../../utils.yo");
 { find_manifest, MANIFEST_FILENAME } :: import("../../manifest.yo");
@@ -4374,6 +4370,67 @@ _callee_self_type :: (fn(ctx : &EvalContext, f : &AstExpr, params : &ArrayList(S
     Rc(.Atom(_, _)) => Option(TypeValue).None
   )
 });
+/// The type the call `e` passes for its `i`-th parameter, a
+/// `comptime(T) : Type`.
+_callsite_type_arg :: (fn(ctx : &EvalContext, e : &AstExpr, i : usize) -> Option(EvalValue))({
+  arg := match(callsite_bound_arg(e, i, i), .Some(a) => a, .None => return(Option(EvalValue).None));
+  match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&arg)),
+    .Some(ai) => match(ai.value(), .Some(v) => if(match(&v, Rc(.TypeVal(_)) => true, _ => false), Option(EvalValue).Some(v), Option(EvalValue).None), .None => Option(EvalValue).None),
+    .None => Option(EvalValue).None
+  )
+});
+/// Bind in `env` the `generic(...)` binders of the callee type `fty` that its
+/// definition scope does not: an origin binder as the origin naming itself,
+/// as the signature binds it, and a type or value binder this call does not
+/// fix as the unknown it is there. A call's own instance
+/// (`create_specialized_function_inline`) closes over the ones it fixes.
+_bind_callee_binders :: (fn(env : &Environment, fty : &TypeValue, tok : &Token) -> unit)(
+  match(
+    fty,
+    Rc(.Func({ meta : fm, forall_types, param_types })) => {
+      match(
+        &fm.*.*.origin_labels,
+        .Some(labels) => {
+          (oi : usize) = usize(0);
+          while(oi < labels.len(), oi = (oi + usize(1)), {
+            name := match(labels.get_cloned(oi), .Some(n) => n, .None => continue);
+            names := ArrayList(String).new();
+            names.push(name.clone());
+            _bound := add_variable_to_env(env, &name, &t_origin_kind(), Option(EvalValue).Some(create_type_value(t_origin_named(&shared_list(names)))), true, false, false, false, tok.clone());
+          });
+        },
+        .None => ()
+      );
+      (fi : usize) = usize(0);
+      while(fi < fm.*.*.forall_labels.len(), fi = (fi + usize(1)), {
+        name := match(fm.*.*.forall_labels.get_cloned(fi), .Some(n) => n, .None => continue);
+        if(name.is_empty() || find_variable_in_env(env, &name).is_some(), {
+          continue;
+        });
+        kind := match(forall_types.get(fi), .Some(t) => t, .None => t_unit());
+        value := if(is_type_kind(&kind), create_type_value(_signature_type_variable(&name, &param_types.*.*.items, env.frames_len() - usize(1))), create_unknown_val(&kind));
+        _bound := add_variable_to_env(env, &name, &kind, Option(EvalValue).Some(value), true, false, false, false, tok.clone());
+      });
+    },
+    _ => ()
+  )
+);
+/// The type variable `name` as the parameter `slots` spell it, or a new one of
+/// that name when none does.
+_signature_type_variable :: (fn(name : &String, slots : &ArrayList(TypeValue), level : usize) -> TypeValue)({
+  (i : usize) = usize(0);
+  while(i < slots.len(), i = (i + usize(1)), {
+    found := get_all_some_types(&slots(i));
+    (k : usize) = usize(0);
+    while(k < found.len(), k = (k + usize(1)), {
+      if(match(&found(k), Rc(.SomeT(_, n, _, _, _, _, _)) => (n.* == name.*), _ => false), {
+        return(Rc.clone(found(k)));
+      });
+    });
+  });
+  t_some_t(name, level)
+});
 /// The clauses `raw_reqs` and `raw_enss` of a callee with parameters
 /// `params` (slots from `fty`) and return label `ret_label`, evaluated as
 /// fresh-id clones for the call `e`, in `scope_env`, the scope that declares
@@ -4411,9 +4468,16 @@ _contract_instance :: (
     __pn := match(fvd_params.get(bi).cloned(), .Some(x) => x, .None => String.new());
     __pt := match(_callsite_param_type(ctx, e, &recv_expr, bi), .Some(at) => at, .None => t_unit());
     __ps := match(_callee_param_slot(fty, &__pn), .Some(sl) => sl, .None => Rc.clone(__pt));
-    bind_clause_name(&site_env, &__pn, &__pt, &__ps, &ast_expr_token(e));
+    match(
+      if(is_type_kind(&t_slot_pointee(&__ps)), _callsite_type_arg(ctx, e, bi), Option(EvalValue).None),
+      .Some(tv) => {
+        _bound := add_variable_to_env(&site_env, &__pn, &__pt, Option(EvalValue).Some(tv), true, false, false, false, ast_expr_token(e));
+      },
+      .None => bind_clause_name(&site_env, &__pn, &__pt, &__ps, &ast_expr_token(e))
+    );
     bi = (bi + usize(1));
   });
+  _bind_callee_binders(&site_env, fty, &ast_expr_token(e));
   match(ret_label, .Some(rl) => bind_clause_name(&site_env, &rl, &ret_ty, &fn_result_slot(fty), &ast_expr_token(e)), .None => ());
   prev_self := replace(&mut ctx.self_type, self_type.clone());
   ev_reqs := ArrayList(AstExpr).new();

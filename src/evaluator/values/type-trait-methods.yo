@@ -45,7 +45,6 @@
 { bump_trait_impl_epoch } :: import("../../types/utils.yo");
 { set_lookup_assoc_const } :: import("../../types/substitution.yo");
 { EvalValue } :: import("../../value.yo");
-{ Environment } :: import("../../env.yo");
 { AstExpr } :: import("../../expr.yo");
 { canonical_module_path, debug_knob, set_current_owner, owner_logs_enabled, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
@@ -1020,40 +1019,10 @@ get_trait_default :: (fn(trait_id : &String, label : &String) -> Option(EvalValu
 (_trait_method_requires : RefCell(HashMap(String, ArrayList(AstExpr)))) = RefCell(HashMap(String, ArrayList(AstExpr))).new(HashMap(String, ArrayList(AstExpr)).new());
 (_trait_method_ensures : RefCell(HashMap(String, ArrayList(AstExpr)))) = RefCell(HashMap(String, ArrayList(AstExpr))).new(HashMap(String, ArrayList(AstExpr)).new());
 (_trait_method_return_labels : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
-/// The scope a contract was declared in, for a contract that is read outside
-/// it: a clause's free names mean what they mean where the clause is written,
-/// never what an implementing or a calling module binds to the same name
-/// (issues/fixed/2026-12-22-a-contract-clause-naming-an-imported-constant-is-resolved-in-the-callers-scope.md).
-/// `env` is the declaration's environment; `names` are the names the clause
-/// takes from the function it is spliced into, its parameters.
-ClauseScope :: struct(env : Environment, names : ArrayList(String));
-derive(ClauseScope, Clone);
-/// Keyed by `trait_clause_scope_id` for a trait member's contract, and by the
-/// function's contract key and FuncVal ids for a literal that inherited one.
-/// A function that states its own contract has no entry: its captures are its
-/// declaring scope.
-(_clause_scopes : RefCell(HashMap(String, ClauseScope))) = RefCell(HashMap(String, ClauseScope)).new(HashMap(String, ClauseScope).new());
-register_clause_scope :: (fn(id : &String, env : &Environment, names : &ArrayList(String)) -> unit)({
-  cs_key := id.clone();
-  cs_scope := ClauseScope(env : Rc.clone(env.*), names : names.clone());
-  _ := _clause_scopes.with_mut({ cs_key, cs_scope }(m) => m.insert(cs_key, cs_scope));
-});
-clause_scope_of :: (fn(id : &String) -> Option(ClauseScope))(
-  _clause_scopes.with({ id : &id.* }(m) => m.get(id).cloned())
-);
-/// The function `to` carries the contract of `from`, and its scope.
-copy_clause_scope :: (fn(from : &String, to : &String) -> unit)(
-  match(clause_scope_of(from), .Some(s) => register_clause_scope(to, &s.env, &s.names), .None => ())
-);
-drop_clause_scope :: (fn(id : &String) -> unit)({
-  _ := _clause_scopes.with_mut({ id : &id.* }(m) => m.remove(id));
-});
-trait_clause_scope_id :: (fn(trait_id : &String, label : &String) -> String)(trait_id.clone() + String.from("::") + label.clone());
 register_trait_method_contracts :: (
-  fn(trait_id : &String, label : &String, reqs : &ArrayList(AstExpr), enss : &ArrayList(AstExpr), ret : &Option(String), scope : &Environment) -> unit
+  fn(trait_id : &String, label : &String, reqs : &ArrayList(AstExpr), enss : &ArrayList(AstExpr), ret : &Option(String)) -> unit
 )({
-  key := trait_clause_scope_id(trait_id, label);
-  register_clause_scope(&key, scope, &ArrayList(String).new());
+  key := (trait_id.clone() + String.from("::") + label.clone());
   // Owned captures (`with_mut`'s callback is a by-value parameter).
   tmc_key := key.clone();
   tmc_reqs := reqs.clone();
@@ -1308,12 +1277,6 @@ export(
   register_trait_default,
   get_trait_default,
   register_trait_method_contracts,
-  ClauseScope,
-  register_clause_scope,
-  clause_scope_of,
-  copy_clause_scope,
-  drop_clause_scope,
-  trait_clause_scope_id,
   note_trait_observer_shaped,
   note_trait_clause_read,
   trait_member_is_observer,
