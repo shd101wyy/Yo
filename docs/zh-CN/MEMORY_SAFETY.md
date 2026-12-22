@@ -70,16 +70,30 @@ main :: (fn() -> unit)({
 
 **编译器不跟踪原始指针，无论它是否私有。** 写下 `unsafe(...)` 的模块承诺：不含 `unsafe(...)` 的代码无论以什么顺序调用它的公开 API，都不会让它透过一个目标已经消失的指针去读、写或释放。因此，指向不属于自己的存储的值要做到以下三点之一：
 
-- 持有对所有者的引用：`_owner : &Owner` 字段让它带上所有者的 origin，由借用检查器判断它去的每一个位置。
+- 持有对所有者的引用：`_owner : &(Owner, p)`，其中 `p` 是该类型的 origin 参数（或写 `_owner : &Owner`），由借用检查器判断它去的每一个位置。
 - 每次使用时检查代号（generation）。
 - 由接收原始指针的函数构造，这样由调用者的 `unsafe(...)` 作出承诺。
 
+**写一个带私有原始指针而没有 origin 的类型，就把它放在了借用检查之外。** 没有任何东西会警告它的使用者。要让类型留在检查之内，给它一个 origin 参数和一个对所有者的引用：
+
 ```yo
-Pool :: struct(v : i32);
-// `_pool` 让句柄带上 pool 的 origin：把它存到比 pool 活得更久的位置是 E0911，
-// 赋值、`keep.push(h)` 和 `cell.set(h)` 都一样。
-Handle :: struct(_pool : &Pool);
-impl(Pool, handle : (fn(self : &Self) -> Handle)(Handle(_pool : self)));
+Num :: struct(_v : Box(i32));
+
+// 在检查之外。`View` 有一个私有原始指针而没有 origin，所以把 `View` 存储或返回到
+// 比它的 `Num` 活得更久的位置可以编译，并会读取已释放的内存。
+View :: struct(_p : *i32);
+impl(View, get : (fn(self : &Self) -> i32)(unsafe(self._p.*)));
+
+// 在检查之内。`p` 是它读取的 `Num` 的 origin，所以把 `NumRef` 存到比该 `Num`
+// 活得更久的位置是 E0911 或 E0923，返回它是 E0912。
+NumRef :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(_num : &(Num, p)));
+impl(generic(p : Origin), NumRef(p), get : (fn(self : &Self) -> i32)(self._num._v.*));
+
+impl(
+  Num,
+  view : (fn(self : &Self) -> View)(unsafe(View(_p : addr_of(self._v.*)))),
+  lend : (fn(self : &Self) -> NumRef(self))(NumRef(self)(_num : self))
+);
 ```
 
 ## `unwrap` 和 `expect` 写明了它们的前提
