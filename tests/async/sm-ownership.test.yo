@@ -918,9 +918,10 @@ _hold_future :: (fn(generic(T : Type), x : T) -> _FutHolder(T))(_FutHolder(T)(r 
 // The store, a borrowing read, the move out, and the drop of a cold future with
 // its holder are what the lowering bug broke.
 test("an io.async future stored in a generic struct's Option field is read from it", {
-  mut(h) := _hold_future(io.async((io2 : Io) => i32(8)));
+  h := _hold_future(io.async((io2 : Io) => i32(8)));
   assert(match(&h.r, .Some(_) => true, .None => false), "the holder holds the future");
-  got := match(h.r.take(), .Some(task) => io.await(task), .None => i32(-1));
+  { r } := h;
+  got := match(r, .Some(task) => io.await(task), .None => i32(-1));
   assert(got == i32(8), "the future taken out of the field runs");
   _dropped_cold := _hold_future(io.async((io2 : Io) => i32(9)));
 });
