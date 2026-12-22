@@ -1,10 +1,10 @@
-//! await — io.await / io.state / JoinHandle.await codegen (Phase 5).
+//! await — io.await / JoinHandle.await codegen (Phase 5).
 //!
 //! `generate_await` emits a synchronous blocking wait for an `io.await` OUTSIDE a
 //! state machine (cold-start the future, poll the event loop until completed /
 //! aborted, extract the result); inside a state machine it returns "" (the FSM
-//! resume generator handles the suspension). `generate_state` reads a Future's
-//! raw state. `generate_join_handle_await` polls a spawned task → Option(T).
+//! resume generator handles the suspension). `generate_join_handle_await` polls
+//! a spawned task → Option(T).
 //!
 //! A future started here (`io.await(f)`, `io.spawn(f)`) is given the `Io` of
 //! the call (`emit_io_injection`).
@@ -232,39 +232,6 @@ generate_await :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
   context.base.emitter.emit_string_line(`${indent.clone()}${release_code}`);
   String.from("")
 });
-/// `io.state` — read a Future's raw state, mapped to the FutureState enum
-/// (Cold=0, Running=1, Completed=-1, Aborted=-2; Aborting -4 reads as Aborted). A raw I/O future (no vtable)
-/// is submitted when it is created, so its pending state 0 reads as Running,
-/// never Cold (plans/archive/ASYNC_IO_API_AUDIT.md F4).
-generate_state :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
-  args := match(expr, Rc(.FnCall(_, _, _, _, _)) => ast_call_args_unmarked(expr), _ => return(codegen_fatal_expr(String.from("io.state requires exactly 1 argument"))));
-  future_arg := match(args.get(usize(0)).cloned(), .Some(a) => a, .None => return(codegen_fatal_expr(String.from("io.state requires exactly 1 argument"))));
-  future_type := match(context.base.get_expr_info(&future_arg), .Some(ei) => Rc.clone(ei.ty()), .None => return(codegen_fatal_expr(String.from("io.state argument must be a Future type"))));
-  if(!type_implements_future(&future_type), {
-    return(codegen_fatal_expr(String.from("io.state argument must be a Future type")));
-  });
-  future_code := _call_generate_expr(&future_arg, indent.clone(), context);
-  expr_ei := match(context.base.get_expr_info(expr), .Some(e) => e, .None => return(codegen_fatal_expr(String.from("io.state missing ExprInfo"))));
-  name_suffix := match(&expr_ei.variable_name(), .Some(n) => n.clone(), .None => String.from(""));
-  raw_var := if(name_suffix.len() > usize(0), `__raw_state_${name_suffix.clone()}`, String.from("__raw_state"));
-  result_var := match(&expr_ei.variable_name(), .Some(n) => sanitize_for_c_identifier(&n.*, false), .None => String.from("__io_state_result"));
-  fut_var := if(name_suffix.len() > usize(0), `__state_future_${name_suffix.clone()}`, String.from("__state_future"));
-  // An `io.async` future's value has no cell until it starts, and starting
-  // consumes it: a value is always Cold (AFA-2).
-  if(future_value_info(&future_type, &mut context.base).is_some(), {
-    context.base.emitter.emit_string_line(`${indent.clone()}(void)(${future_code});`);
-    context.base.emitter.emit_string_line(`${indent.clone()}int32_t ${result_var.clone()} = 0;  // Cold`);
-    return(result_var);
-  });
-  emit_text1 := `${indent.clone()}${get_type_string(&future_type, &mut context.base)} ${fut_var.clone()} = ${future_code};`;
-  context.base.emitter.emit_string_line(&emit_text1);
-  // -4 (Aborting: an aborted task whose in-flight operation has not retired,
-  // runtime-core.yo `__yo_future_abort`) reads as Aborted.
-  context.base.emitter.emit_string_line(`${indent.clone()}int ${raw_var.clone()} = ${fut_var.clone()}->state;`);
-  context.base.emitter.emit_string_line(`${indent.clone()}if (${raw_var.clone()} == -4) ${raw_var.clone()} = -2;`);
-  context.base.emitter.emit_string_line(`${indent.clone()}int32_t ${result_var.clone()} = ((${raw_var.clone()} > 0) || ((${raw_var.clone()} == 0) && (((__yo_future_header_t*)(void*)${fut_var.clone()})->vt == NULL))) ? 1 : ${raw_var.clone()};`);
-  result_var
-});
 /// The `.Some` variant's first field type of an `Option(T)` enum, if present.
 _option_some_field_type :: (fn(option_type : &TypeValue) -> Option(TypeValue))(
   match(
@@ -429,7 +396,6 @@ generate_join_handle_await :: (fn(expr : &AstExpr, indent : &String, context : &
 });
 export(
   generate_await,
-  generate_state,
   generate_join_handle_await,
   join_handle_is_value_struct,
   join_handle_future_field_c_type,

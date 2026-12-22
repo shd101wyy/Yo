@@ -2514,17 +2514,17 @@ test("Test a generic impl awaits its bound's future-returning method on a field,
   assert(io.await(d.ping(io)) == i32(41), "a concrete receiver calls the inherent ping");
 });
 // ---------------------------------------------------------------------------
-// 69. io.state — query a Future's state without awaiting
+// 69. JoinHandle.state — a spawned task's state, read without awaiting
 // ---------------------------------------------------------------------------
-test("Test io.state pending", {
-  // A cold (not yet started) Future should be Pending
-  task := io.async((io : Io) => {
-    io.await(yield_now(io));
-    return(i32(42));
-  });
-  s := io.state(&task);
-  assert(s == FutureState.Cold, "cold future should be Cold");
-  io.await(task);
+test("Test a cold future has no state query", {
+  comptime_expect_error(
+    _state_of_a_cold_future :: (fn(io : Io) -> i32)({
+      task := io.async((io : Io) => i32(42));
+      _s := io.state(&task);
+      io.await(task)
+    }),
+    "No method \"state\" on Io"
+  );
 });
 test("Test a spawned task's handle reads Completed after it ends", {
   task := io.async((io : Io) => {
@@ -2543,7 +2543,7 @@ test("Test a spawned task's handle reads Completed after it ends", {
   assert(h.state() == FutureState.Completed, "the handle reads Completed");
   assert(h.await() == .Some(i32(7)), "the task's result");
 });
-test("Test io.state completed after spawn", {
+test("Test two spawned tasks' handles read Completed", {
   // After spawn + await, both tasks should be Completed
   counter := Rc.new(RefCell(i32).new(0));
   task_a := io.async({ counter : Rc.clone(counter) }(io : Io) => {
@@ -2572,17 +2572,6 @@ test("Test io.state completed after spawn", {
   handle_a.await();
   handle_b.await();
   assert(counter.*.with(cur => cur.*) == i32(2), "counter should be 2 after both tasks complete");
-});
-test("Test io.state consistency", {
-  // Multiple io.state calls on the same future return consistent results
-  task := io.async((io : Io) => {
-    return(i32(99));
-  });
-  s1 := io.state(&task);
-  s2 := io.state(&task);
-  assert(s1 == s2, "multiple state calls should return same result");
-  assert(s1 == FutureState.Cold, "cold future should be Cold");
-  assert(io.await(task) == i32(99), "the await consumes it");
 });
 // ============================================================================
 // JoinHandle Tests — verify handle := io.spawn(task) + handle.await()
@@ -7348,14 +7337,12 @@ test("a destructuring of an await result inside a task binds its slots", {
 _FutHolder :: (fn(comptime(T) : Type) -> comptime(Type))(struct(r : Option(T)));
 _hold_fut :: (fn(generic(T : Type), x : T) -> _FutHolder(T))(_FutHolder(T)(r : .Some(x)));
 test("an io.async future in a generic struct field and in an Option", {
-  // Awaiting the field's future would move it out of the field, which needs
-  // decision 19's `take` (not landed): the field is read through a borrow.
-  h := _hold_fut(io.async((io : Io) => i32(8)));
-  a := match(&h.r, .Some(task) => if(io.state(&task.*) == FutureState.Cold, i32(8), i32(-2)), .None => i32(-1));
+  mut(h) := _hold_fut(io.async((io : Io) => i32(8)));
+  a := match(h.r.take(), .Some(task) => io.await(task), .None => i32(-1));
   f := io.async((io : Io) => i32(9));
   o := Option(type_of(f)).Some(f);
   b := match(o, .Some(task) => io.await(task), .None => i32(-1));
-  assert((a == i32(8)) && (b == i32(9)), "the field's future is held cold, the Option's is awaited");
+  assert((a == i32(8)) && (b == i32(9)), "both futures are awaited");
 });
 // ---------------------------------------------------------------------------
 // An io.async body's captures are fields of its capture struct and its state
