@@ -14124,7 +14124,7 @@ _lb_site_range :: (fn(site : &LbBindingSite, name : &String, decl : &Token, (to_
 /// The pattern `e` (a `match` arm's, or a destructuring's left side) binds the
 /// name `name` at `decl`: an atom of it is that declaration. A spread's `...`
 /// binds each field it takes at its own token.
-_lb_pattern_binds :: (fn(e : &AstExpr, name : &String, decl : &Token) -> bool)(
+_lb_pattern_binds :: (fn(e : &AstExpr, name : &String, decl : &Token, ensures(!r || !ast_expr_is_atom(e) || (ast_expr_token(e).*.character == decl.*.*.character))) -> (r : bool))(
   match(
     e,
     Rc(.Atom(_, t)) => (_lb_same_decl(&t.*.*.value.*, t, name, decl) || ((t.*.*.value.* == "...") && _lb_same_decl(name, t, name, decl))),
@@ -14168,7 +14168,7 @@ _lb_arm_site :: (fn(arm : &AstExpr, name : &String, decl : &Token, ensures(match
 /// into which `at` stores. A parameter's own range is the store itself (what
 /// its referent keeps borrowed is `bind_join_roots_for`'s reborrow rule); any
 /// other binding is taken to live to the end of the body, never to be dead.
-_lb_unsited_end :: (fn(variable : &Variable, at : &Token, env : &Environment) -> Token)(
+_lb_unsited_end :: (fn(variable : &Variable, at : &Token, env : &Environment, ensures((r.*.character == at.*.*.character) || _lb_tok_after(&r, at))) -> (r : Token))(
   cond(
     is_body_parameter(variable, env) => at.clone(),
     true => match(
@@ -14397,7 +14397,7 @@ _lb_binding_site_of :: (fn(variable : &Variable) -> Option(LbBindingSite))({
 });
 /// The block statement `stmt` binds the variable `name` at `decl`: `name := v`,
 /// `(name : T) = v`, or a destructuring whose pattern has the name.
-_lb_stmt_binds :: (fn(stmt : &AstExpr, name : &String, decl : &Token) -> bool)({
+_lb_stmt_binds :: (fn(stmt : &AstExpr, name : &String, decl : &Token, ensures(!r || ast_expr_is_fn_call_of(stmt, BK_INIT_ASSIGN, Option(usize).Some(usize(2))) || _lb_is_typed_decl(stmt))) -> (r : bool))({
   if(!(ast_expr_is_fn_call_of(stmt, BK_INIT_ASSIGN, Option(usize).Some(usize(2))) || _lb_is_typed_decl(stmt)), {
     return(false);
   });
