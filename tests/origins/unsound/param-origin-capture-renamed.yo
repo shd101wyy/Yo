@@ -1,0 +1,24 @@
+// expect: E0923
+// `param-origin-capture-elided` under new labels, with a reborrow.
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+T :: ArrayList(i32);
+_run :: (fn(f : Impl(FnOnce() -> unit)) -> unit)(f());
+_put :: (fn(a : &mut&T, b : &mut&T) -> unit)({
+  _run({ c : a, d : b }() => {
+    c.* = &d.*.*;
+  });
+});
+main :: (fn() -> unit)({
+  mut(base) := T.new();
+  base.push(i32(1));
+  mut(o) := &base;
+  {
+    mut(xs) := T.new();
+    xs.push(i32(7));
+    mut(r) := &xs;
+    _put(&mut o, &mut r);
+  };
+  assert(o(usize(0)) == i32(1), "o points at base");
+});
+export(main);

@@ -1,0 +1,29 @@
+// expect: E0923
+// `param-origin-capture-elided` with a payload of a captured by-value holder.
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+T :: ArrayList(i32);
+_run :: (fn(f : Impl(FnOnce() -> unit)) -> unit)(f());
+_put :: (fn(a : &mut&T, b : Option(&T)) -> unit)({
+  _run({ a, b }() => {
+    match(
+      b,
+      .Some(w) => {
+        a.* = w;
+      },
+      .None => ()
+    );
+  });
+});
+main :: (fn() -> unit)({
+  mut(base) := T.new();
+  base.push(i32(1));
+  mut(o) := &base;
+  {
+    mut(xs) := T.new();
+    xs.push(i32(7));
+    _put(&mut o, .Some(&xs));
+  };
+  assert(o(usize(0)) == i32(1), "o points at base");
+});
+export(main);
