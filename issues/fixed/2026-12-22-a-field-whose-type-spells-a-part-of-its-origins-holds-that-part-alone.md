@@ -25,6 +25,8 @@ _see(h);
 
 The type of `s.dst` has two origins: the outer reference's, elided, and the inner one's, `z`. `_origin_field_into` (`src/evaluator/utils.yo`) answered a field read with the places the type's spelled names bind to and asked the receiver only when there were none. So `s.dst` pointed into `xs` and not into `h`, and the store joined `xs`.
 
+The holder passed by value to a call had a second cause. `_put(Slot(xs)(dst : &mut h), &xs)`, with `_put : fn(generic(p : Origin), s : Slot(p), v : &(T, p))`, stores through the `&mut` inside `s`. `lend_through` (`src/evaluator/calls/function.yo`) paired the names of that `&mut`'s pointee with the other parameters' names, and the pointee, read from the field's type, still spelled the constructor's `z` where the slot says `p`. No parameter names `z`, so `v` joined nothing.
+
 ## Fix
 
-A field type that spells one origin and elides another adds what the receiver holds.
+A field type that spells one origin and elides another adds what the receiver holds. A `&mut` nested in a by-value argument also names the origins its slot's instance binds (`_nested_mut_origin_names`).
