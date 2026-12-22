@@ -80,8 +80,9 @@ executor of §7),
   (`std/prelude.yo`). The executor entries of `IoVTable` are `spawn`,
   `run_until`, `now`, `sleep`, `park` and `yield_now`; `sleep`, `park` and
   `yield_now` start in the caller's `op : *IoOp` and return nothing (AFA-8;
-  the cell entries are deleted, Generation C). 43 operation and watch
-  entries follow.
+  the cell entries are deleted, Generation C). 31 backend operations, in the
+  same in-place shape and with no cell entry since AFA-9 Generation C
+  (VERDICTS-119), and 8 watch registrations follow.
 - **The compiler calls the table in two lowerings**: `io.spawn` calls `spawn`,
   and a sync-context `io.await` or `JoinHandle.await` calls `run_until`
   (`io_vtable_lowering_code`, `src/codegen/exprs/await.yo`). An `io.await`

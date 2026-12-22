@@ -402,19 +402,18 @@ NO_LIBC's std-only P3 and P7 are unaffected and may run at any time.
   entries exist and in what order.
   - The labels the native Io offers are `native_io_entry_c_name`
     (`src/codegen/async/runtime-core.yo`):
-    - `spawn`, `run_until`, `now`, `sleep`, `park` and `yield_now`;
-    - every `__yo_async_<op>_start` as `<op>` (`openat`, `read`, …,
-      `getnameinfo`), with `__yo_async_spawn_start_cwd` as `spawn_cwd`;
+    - `spawn`, `run_until` and `now`;
     - for a field of the in-place shape (`op : *IoOp` after `ctx`, no
-      result), every live backend operation's in-place body
-      `__yo_async_<op>_op` (`__yo_async_spawn_cwd_op`), which the cell entry
-      above wraps (AFA-9 Generation A,
-      [`VERDICTS-119`](../verdicts/VERDICTS-119-afa9.md)); `scandir`,
-      `opendir`, `readdir` and `closedir`, which nothing calls, have none.
-      Since AFA-9 Generation B the prelude declares every backend operation
-      in the in-place shape, so the table is filled from the `_op` bodies
-      alone, and those four are no longer fields; their cell entries and the
-      `_start` arm go in Generation C;
+      result), every operation's in-place body `__yo_async_<op>_op` as
+      `<op>`: `sleep`, `park`, `yield_now` (`__yo_async_yield_op`) and the
+      31 backend operations (`openat`, `read`, …, `getnameinfo`, with
+      `__yo_async_spawn_cwd_op` as `spawn_cwd`). That is an operation's only
+      shape: AFA-9 Generation C
+      ([`VERDICTS-119`](../verdicts/VERDICTS-119-afa9.md)) deleted the
+      backend's cell entries `__yo_async_<op>_start`, as AFA-8 Generation C
+      did the executor's, and with them `scandir`, `opendir`, `readdir` and
+      `closedir`, which nothing called. A field of the cell shape names no
+      entry;
     - the watch registrations `poll_init`/`poll_start`/`poll_stop`/
       `poll_close` and `fs_event_init`/`fs_event_start`/`fs_event_stop`/
       `fs_event_close`.
@@ -423,8 +422,6 @@ NO_LIBC's std-only P3 and P7 are unaffected and may run at any time.
   - An unknown label is an internal compiler error.
 - **The externs IO-1b declares:**
   - `__yo_io_native : (fn() -> Io)`, behind `Io.native()`;
-  - `__yo_io_future_completed : (fn(result : i32) -> IoFuture)`, behind
-    `IoFuture.completed`;
   - `__yo_io_native_vtable : IoVTable`, the table.
 - **The prelude's `Io` is an opaque handle in safe code**, like `Allocator`
   (`parameter_type_contains_raw_ptr`). A safe file can take and pass an
