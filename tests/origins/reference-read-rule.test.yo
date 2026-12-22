@@ -7,6 +7,7 @@
 { assert } :: import("std/assert");
 { ArrayList } :: import("std/collections/array-list");
 { String } :: import("std/string");
+{ Display } :: import("std/fmt");
 { yield_now } :: import("std/async/waker");
 // A projection's result into a reference payload: `.Some(self.xs.index(self.i))`.
 // VERDICTS-25's cursor, generic over the element type: `T` is inferred through
@@ -1627,4 +1628,31 @@ test("A match payload of reference type at a typed binding is the reference", {
   mut(ns) := ArrayList(i32).new();
   ns.push(i32(1));
   assert(rr_set_at(&mut ns, usize(0)).is_some() && (ns(usize(0)) == i32(9)), "a `&mut`");
+});
+// A `&str` name lent bare to a generic `v : &T` binds `T := str`: the
+// instance takes the pair, and passes it on as the `&str` it is
+// (issues/fixed/2026-12-23-a-str-reference-name-at-a-generic-reference-slot-emits-an-instance-that-takes-a-pointer.md).
+rr_shown :: (fn(generic(T : ?Sized), v : &T, where(T <: Display)) -> String)(v.to_string());
+rr_shown_both :: (fn(generic(T : ?Sized), a : &T, b : &T, where(T <: Display)) -> String)(`${a.to_string()}${b.to_string()}`);
+rr_field_shown :: (fn(h : &RrText) -> String)({
+  r := h.r;
+  rr_shown(r)
+});
+test("A str reference name at a generic reference slot is the str it refers to", {
+  s := String.from("hello");
+  h := RrText(r : s.as_str(), n : i32(1));
+  r := h.r;
+  assert(rr_shown(r) == "hello", "a binding of a field");
+  (q : &str) = h.r;
+  assert(rr_shown(q) == "hello", "a typed binding of a field");
+  t := (s.as_str(), i32(1));
+  p := t.0;
+  assert(rr_shown(p) == "hello", "a binding of a tuple component");
+  a := [s.as_str(), "ab"];
+  assert(rr_shown(a(usize(0))) == "hello", "an array element");
+  assert((rr_shown(h.r) == "hello") && (rr_shown(&r) == "hello"), "the field itself, and the name lent as a `&&str`");
+  assert(rr_shown_both(r, "x") == "hellox", "beside a literal at the same binder");
+  assert(rr_field_shown(&h) == "hello", "through a reference to the holder");
+  k := "static";
+  assert((rr_shown(k) == "static") && (rr_shown("lit") == "lit"), "a static string and a literal");
 });
