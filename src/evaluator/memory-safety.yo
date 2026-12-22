@@ -165,10 +165,13 @@ derive(_UnsafeRegion, Clone);
 /// read from: an edited document (the LSP) is read again.
 _ModuleUnsafeRegions :: struct(input_len : usize, regions : ArrayList(_UnsafeRegion));
 derive(_ModuleUnsafeRegions, Clone);
-_is_trivia_token_kind :: (fn(k : TokenKind,
+_is_trivia_token_kind :: (
+  fn(
+    k : TokenKind,
     // A word is code.
     ensures(!r || (k != TokenKind.Identifier))
-) -> (r : bool))(
+  ) -> (r : bool)
+)(
   (k == TokenKind.Whitespace) || (k == TokenKind.SingleLineComment) || (k == TokenKind.MultiLineComment) || (k == TokenKind.DocLineComment) || (k == TokenKind.InnerDocLineComment) || (k == TokenKind.DocBlockComment) || (k == TokenKind.InnerDocBlockComment)
 );
 /// An open bracket of the scan `_read_unsafe_regions` makes.
@@ -199,10 +202,14 @@ _is_called_word :: (
 /// The `unsafe(...)` calls written in `input`, in source order: the word
 /// `unsafe` (not a member, `x.unsafe`) directly followed by `(`, up to the
 /// matching `)`. A text that does not lex has none.
-_read_unsafe_regions :: (fn(input : &String, path : &String,
+_read_unsafe_regions :: (
+  fn(
+    input : &String,
+    path : &String,
     // Each region starts at its own `unsafe` word.
     ensures(r.len() <= input.len())
-) -> (r : ArrayList(_UnsafeRegion)))({
+  ) -> (r : ArrayList(_UnsafeRegion))
+)({
   out := ArrayList(_UnsafeRegion).new();
   all := match(tokenize(input, path), .Ok(v) => v, .Err(_e) => return(out));
   code := ArrayList(Token).new();
@@ -259,10 +266,14 @@ _read_unsafe_regions :: (fn(input : &String, path : &String,
   out
 });
 /// The innermost region of `regions` around byte `off`.
-_innermost_unsafe_region :: (fn(regions : &ArrayList(_UnsafeRegion), off : u32,
+_innermost_unsafe_region :: (
+  fn(
+    regions : &ArrayList(_UnsafeRegion),
+    off : u32,
     // The region lies around the byte.
     ensures(match(&r, .Some(hit) => ((hit.open < off) && (off < hit.close)), .None => true))
-) -> (r : Option(_UnsafeRegion)))({
+  ) -> (r : Option(_UnsafeRegion))
+)({
   (best : Option(_UnsafeRegion)) = .None;
   for(regions, r => {
     if((r.open < off) && (off < r.close), {
@@ -272,10 +283,13 @@ _innermost_unsafe_region :: (fn(regions : &ArrayList(_UnsafeRegion), off : u32,
   best
 });
 /// The innermost `unsafe(...)` region written around `tok` in its module.
-_unsafe_region_around :: (fn(tok : &Token,
+_unsafe_region_around :: (
+  fn(
+    tok : &Token,
     // The region lies around the token.
     ensures(match(&r, .Some(hit) => ((hit.open < tok.*.*.byte_offset) && (tok.*.*.byte_offset < hit.close)), .None => true))
-) -> (r : Option(_UnsafeRegion)))({
+  ) -> (r : Option(_UnsafeRegion))
+)({
   off := tok.*.*.byte_offset;
   if(off == u32(0), {
     return(.None);
@@ -293,19 +307,25 @@ _unsafe_region_around :: (fn(tok : &Token,
 /// Is `tok` inside an `unsafe(...)` written in its module, or in code the
 /// compiler synthesized (`auto-generated://`)? Answers without marking the
 /// region: for the trust questions (D1's walk), which are no raw operation.
-in_unsafe_region :: (fn(tok : &Token,
+in_unsafe_region :: (
+  fn(
+    tok : &Token,
     // Synthesized code is always admitted.
     ensures(r || !tok.*.*.module_path.*.starts_with("auto-generated://"))
-) -> (r : bool))(
+  ) -> (r : bool)
+)(
   tok.*.*.module_path.*.starts_with(String.from("auto-generated://")) || _unsafe_region_around(tok).is_some()
 );
 /// Is the raw operation at `tok` admitted? It is inside an `unsafe(...)`
 /// written in its module (that region is marked used: it wraps a raw
 /// operation), or in compiler-synthesized code.
-unsafe_region_admits :: (fn(tok : &Token,
+unsafe_region_admits :: (
+  fn(
+    tok : &Token,
     // Synthesized code is always admitted.
     ensures(r || !tok.*.*.module_path.*.starts_with("auto-generated://"))
-) -> (r : bool))({
+  ) -> (r : bool)
+)({
   if(tok.*.*.module_path.*.starts_with(String.from("auto-generated://")), {
     return(true);
   });
@@ -323,10 +343,13 @@ unsafe_region_admits :: (fn(tok : &Token,
 });
 /// Did the `unsafe(...)` whose `unsafe` word is `head_tok` admit a raw
 /// operation (`unsafe_region_admits`)?
-unsafe_region_was_used :: (fn(head_tok : &Token,
+unsafe_region_was_used :: (
+  fn(
+    head_tok : &Token,
     // A used region has been recorded.
     ensures(!r || (g_unsafe_regions_used.with(s => s.len()) > usize(0)))
-) -> (r : bool))({
+  ) -> (r : bool)
+)({
   key := `${head_tok.*.*.module_path.*}#${head_tok.*.*.byte_offset.to_string()}`;
   g_unsafe_regions_used.with({ key : &key }(s) => s.contains(key))
 });
@@ -361,14 +384,18 @@ derive(UnsafeWrapSite, Clone);
 set_unsafe_wrap_fix_mode :: (fn(on : bool) -> unit)({
   g_unsafe_wrap_fix_mode = on;
 });
-is_unsafe_wrap_fix_mode :: (fn(
+is_unsafe_wrap_fix_mode :: (
+  fn(
     ensures(r == g_unsafe_wrap_fix_mode)
-) -> (r : bool))(g_unsafe_wrap_fix_mode);
+  ) -> (r : bool)
+)(g_unsafe_wrap_fix_mode);
 /// The recorded sites, emptied.
-take_unsafe_wrap_sites :: (fn(
+take_unsafe_wrap_sites :: (
+  fn(
     // The record is emptied.
     ensures(r.len() >= g_unsafe_wrap_sites.with(xs => xs.len()))
-) -> (r : ArrayList(UnsafeWrapSite)))(
+  ) -> (r : ArrayList(UnsafeWrapSite))
+)(
   g_unsafe_wrap_sites.with_mut(xs => {
     out := xs.clone();
     xs.clear();
@@ -377,10 +404,17 @@ take_unsafe_wrap_sites :: (fn(
 );
 /// The byte extent of the tokens of `e` written in `input` (the site's own
 /// text: a lowering may hold nodes of other modules).
-_ast_byte_extent :: (fn(e : &AstExpr, mp : &String, input_len : usize, lo : &mut u32, hi : &mut u32,
+_ast_byte_extent :: (
+  fn(
+    e : &AstExpr,
+    mp : &String,
+    input_len : usize,
+    lo : &mut u32,
+    hi : &mut u32,
     // The extent only widens.
     ensures(lo.* <= old(lo.*), hi.* >= old(hi.*))
-) -> unit)({
+  ) -> unit
+)({
   t := ast_expr_token(e);
   if((t.*.byte_offset > u32(0)) && ((t.*.module_path.* == mp.*) && (t.*.input.*.len() == input_len)), {
     if(t.*.byte_offset < lo.*, {
@@ -414,10 +448,16 @@ _record_unsafe_wrap_site :: (fn(tok : &Token, site : &AstExpr, what : &String, p
 /// `site` the expression `yo fix --unsafe-wraps` wraps, `what` names the
 /// operation. True when the operation is admitted (`unsafe_region_admits`),
 /// or when the fix run recorded it; false when the caller reports it.
-unsafe_gate :: (fn(tok : &Token, site : &AstExpr, what : &String, place : bool,
+unsafe_gate :: (
+  fn(
+    tok : &Token,
+    site : &AstExpr,
+    what : &String,
+    place : bool,
     // The fix run rejects no written operation.
     ensures(r || (!g_unsafe_wrap_fix_mode || (tok.*.*.byte_offset == u32(0))))
-) -> (r : bool))({
+  ) -> (r : bool)
+)({
   if(unsafe_region_admits(tok), {
     return(true);
   });
@@ -430,10 +470,13 @@ unsafe_gate :: (fn(tok : &Token, site : &AstExpr, what : &String, place : bool,
 /// The `unsafe(...)` at `call` (its `unsafe` word `head_tok`) wraps no raw
 /// operation. In the fix run it is recorded for removal and the answer is
 /// true (go on); otherwise false (the caller reports E1002).
-unsafe_empty_wrap_recorded :: (fn(head_tok : &Token,
+unsafe_empty_wrap_recorded :: (
+  fn(
+    head_tok : &Token,
     // Only the fix run records.
     ensures(!r || g_unsafe_wrap_fix_mode)
-) -> (r : bool))({
+  ) -> (r : bool)
+)({
   if(!g_unsafe_wrap_fix_mode || (head_tok.*.*.byte_offset == u32(0)), {
     return(false);
   });
@@ -448,10 +491,13 @@ unsafe_empty_wrap_recorded :: (fn(head_tok : &Token,
   )
 });
 /// The region whose `unsafe` word is `head_tok`.
-_unsafe_region_around_head :: (fn(head_tok : &Token,
+_unsafe_region_around_head :: (
+  fn(
+    head_tok : &Token,
     // The region starts at the word.
     ensures(match(&r, .Some(hit) => (hit.head == head_tok.*.*.byte_offset), .None => true))
-) -> (r : Option(_UnsafeRegion)))({
+  ) -> (r : Option(_UnsafeRegion))
+)({
   // The region's `(` follows its head, so a token just past the head lies
   // inside it unless the region is empty; ask with the head's own offset and
   // pick the region that starts there.
@@ -494,16 +540,20 @@ defer_unsafe_wrap_judgment :: (fn(head_tok : &Token, arg_expr : &AstExpr) -> uni
 /// E1002 for the first wrap evaluated since the last judgment that no gate
 /// admitted a raw operation through; in the fix run each is recorded for
 /// removal instead. Called when a module walk ends.
-judge_pending_unsafe_wraps :: (fn(
+judge_pending_unsafe_wraps :: (
+  fn(
     // Only a waiting wrap is judged.
     ensures(r.is_none() || (old(g_pending_wraps.with(xs => xs.len())) > usize(0)))
-) -> (r : Option(AnyError)))(judge_pending_unsafe_wraps_since(usize(0)));
+  ) -> (r : Option(AnyError))
+)(judge_pending_unsafe_wraps_since(usize(0)));
 /// The number of wraps waiting for judgment: `comptime_expect_error` judges
 /// the ones its argument evaluated (`judge_pending_unsafe_wraps_since`), or
 /// drops them when the argument failed (`drop_pending_unsafe_wraps_since`).
-pending_unsafe_wraps_mark :: (fn(
+pending_unsafe_wraps_mark :: (
+  fn(
     ensures(r == g_pending_wraps.with(xs => xs.len()))
-) -> (r : usize))(g_pending_wraps.with(xs => xs.len()));
+  ) -> (r : usize)
+)(g_pending_wraps.with(xs => xs.len()));
 drop_pending_unsafe_wraps_since :: (fn(mark : usize) -> unit)({
   g_pending_wraps.with_mut({ mark }(xs) => {
     while(xs.len() > mark, {
@@ -512,10 +562,13 @@ drop_pending_unsafe_wraps_since :: (fn(mark : usize) -> unit)({
   });
 });
 /// `judge_pending_unsafe_wraps` for the wraps evaluated after `mark`.
-judge_pending_unsafe_wraps_since :: (fn(mark : usize,
+judge_pending_unsafe_wraps_since :: (
+  fn(
+    mark : usize,
     // Only a wrap evaluated after `mark` is judged.
     ensures(r.is_none() || (old(g_pending_wraps.with(xs => xs.len())) > mark))
-) -> (r : Option(AnyError)))({
+  ) -> (r : Option(AnyError))
+)({
   pending := g_pending_wraps.with_mut({ mark }(xs) => {
     out := ArrayList(_PendingWrap).new();
     (i : usize) = mark;
@@ -553,10 +606,13 @@ The token marks its function as unsafe: the function is not proved, and \`yo uns
 /// `call` is an `unsafe(...)` that a construct reads through instead of
 /// evaluating (`impl(T, unsafe(Send()))`): E1002 when it admitted no raw
 /// operation, like `evaluate_unsafe`'s check.
-require_unsafe_wrap_used :: (fn(call : &AstExpr,
+require_unsafe_wrap_used :: (
+  fn(
+    call : &AstExpr,
     // Only an `unsafe(...)` call is judged.
     ensures(r.is_none() || ast_expr_is_fn_call_of(call, BF_UNSAFE, Option(usize).Some(usize(1))))
-) -> (r : Option(YoError)))({
+  ) -> (r : Option(YoError))
+)({
   head_tok := match(call, Rc(.FnCall(_, Rc(.Atom(_, ht)), _, _, _)) => Rc.clone(ht.*), _ => return(.None));
   if(!ast_expr_is_fn_call_of(call, BF_UNSAFE, .Some(usize(1))) || is_compiler_synthesized_code(Option(String).Some(head_tok.*.module_path.*.clone())) || unsafe_region_was_used(&head_tok) || unsafe_empty_wrap_recorded(&head_tok), {
     return(.None);
@@ -573,20 +629,26 @@ require_unsafe_wrap_used :: (fn(call : &AstExpr,
   )
 });
 // ── Trait impl members (rules P and T of VERDICTS-112) ──
-_body_position_key :: (fn(body : &AstExpr,
+_body_position_key :: (
+  fn(
+    body : &AstExpr,
     // The module, `#` and an offset.
     ensures(r.len() > (ast_expr_token(body).*.module_path.*.len() + usize(1)))
-) -> (r : String))({
+  ) -> (r : String)
+)({
   t := ast_expr_token(body);
   `${t.*.module_path.*}#${t.*.byte_offset.to_string()}`
 });
 /// The body a member's right-hand side defines: the last argument of a
 /// function literal (`(fn(...) -> T)(body)`) or a lambda (`x -> body`); a
 /// member that names a function defined elsewhere has none of its own.
-_member_body_of :: (fn(rhs : &AstExpr,
+_member_body_of :: (
+  fn(
+    rhs : &AstExpr,
     // A name defines no body here.
     ensures(match(rhs, Rc(.Atom(_, _)) => r.is_none(), Rc(.FnCall(_, _, _, _, _)) => true))
-) -> (r : Option(AstExpr)))(
+  ) -> (r : Option(AstExpr))
+)(
   match(
     rhs,
     Rc(.FnCall(_, _, Rc(args), _, _)) => args.last().cloned(),
@@ -595,10 +657,13 @@ _member_body_of :: (fn(rhs : &AstExpr,
 );
 /// The members of the trait constructor `trait_ctor` (`Trait(name : rhs, ...)`),
 /// as their right-hand sides.
-_trait_member_rhss :: (fn(trait_ctor : &AstExpr,
+_trait_member_rhss :: (
+  fn(
+    trait_ctor : &AstExpr,
     // One member an argument at most.
     ensures(match(trait_ctor, Rc(.FnCall(_, _, Rc(ctor_args), _, _)) => (r.len() <= ctor_args.len()), Rc(.Atom(_, _)) => (r.len() == usize(0))))
-) -> (r : ArrayList(AstExpr)))({
+  ) -> (r : ArrayList(AstExpr))
+)({
   out := ArrayList(AstExpr).new();
   match(
     trait_ctor,
@@ -631,17 +696,23 @@ note_trait_impl_members :: (fn(trait_ctor : &AstExpr) -> unit)({
   });
 });
 /// Is `body` the body of a member written in a trait `impl`?
-is_trait_impl_member_body :: (fn(body : &AstExpr,
+is_trait_impl_member_body :: (
+  fn(
+    body : &AstExpr,
     // A member body has been recorded.
     ensures(!r || (g_trait_member_bodies.with(st => st.len()) > usize(0)))
-) -> (r : bool))({
+  ) -> (r : bool)
+)({
   key := _body_position_key(body);
   g_trait_member_bodies.with({ key : &key }(st) => st.contains(key))
 });
 /// The first `unsafe(...)` call written in `e`.
-_first_unsafe_call :: (fn(e : &AstExpr,
+_first_unsafe_call :: (
+  fn(
+    e : &AstExpr,
     ensures(match(&r, .Some(hit) => ast_expr_is_fn_call_of(hit, BF_UNSAFE, Option(usize).Some(usize(1))), .None => true))
-) -> (r : Option(AstExpr)))(
+  ) -> (r : Option(AstExpr))
+)(
   match(
     e,
     Rc(.FnCall(_, f, Rc(args), _, _)) => {
@@ -659,10 +730,15 @@ _first_unsafe_call :: (fn(e : &AstExpr,
 );
 /// Rule T (E1003): a member of a trait `impl` for a type that exposes `*(T)`
 /// (`receiver_exposes`) contains no `unsafe(...)`.
-check_rule_t :: (fn(trait_ctor : &AstExpr, receiver_exposes : bool, receiver_text : &String,
+check_rule_t :: (
+  fn(
+    trait_ctor : &AstExpr,
+    receiver_exposes : bool,
+    receiver_text : &String,
     // A type that exposes no pointer owes nothing.
     ensures(r.is_none() || receiver_exposes)
-) -> (r : Option(YoError)))({
+  ) -> (r : Option(YoError))
+)({
   if(!receiver_exposes, {
     return(.None);
   });
@@ -691,10 +767,15 @@ check_rule_t :: (fn(trait_ctor : &AstExpr, receiver_exposes : bool, receiver_tex
 /// E1001: the raw operation at `tok` is written outside `unsafe(...)`.
 /// `what` names it ("reading through a raw pointer"); `why` says what it can
 /// do that the compiler cannot check.
-raw_operation_error :: (fn(tok : &Token, what : &String, why : &String,
+raw_operation_error :: (
+  fn(
+    tok : &Token,
+    what : &String,
+    why : &String,
     // One diagnostic.
     ensures(r.diagnostics.len() == usize(1))
-) -> (r : YoError))(
+  ) -> (r : YoError)
+)(
   with_code(
     &format_error_message_with_help(
       tok,
@@ -705,17 +786,24 @@ raw_operation_error :: (fn(tok : &Token, what : &String, why : &String,
   )
 );
 /// The message of a union member read outside `unsafe(...)`.
-union_member_read_why :: (fn(member : &String, union_type : &String,
+union_member_read_why :: (
+  fn(
+    member : &String,
+    union_type : &String,
     // The text names both.
     ensures(r.len() > (member.len() + union_type.len()))
-) -> (r : String))(
+  ) -> (r : String)
+)(
   `Reading union member \`${member}\` of \`${union_type}\` may reinterpret another member's bytes: a union does not record which member was written last, and the read is undefined behavior for a \`bool\`, an enum or a reference. For a checked sum type use an \`enum\` and \`match\` on its variants.`
 );
 /// Why a destroying builtin is raw: it destroys `place` in place.
-destroying_builtin_why :: (fn(place : &String,
+destroying_builtin_why :: (
+  fn(
+    place : &String,
     // The text names the place.
     ensures(r.len() > place.len())
-) -> (r : String))(
+  ) -> (r : String)
+)(
   `It destroys '${place}' in place without moving it out, so the place stays usable after what it owns is freed. To end a value early, call 'drop(x)': it moves 'x' in, and a later use is an error.`
 );
 /// The diagnostic `__yo_drop(...)` raises in any code the compiler did not
@@ -729,10 +817,13 @@ To end a value early, call 'drop(x)': it moves 'x' in, and a later use is an err
 );
 /// Why an ownership-accounting builtin (`__yo_capture_field`, `__yo_incr_rc`,
 /// `__yo_incr_rc_atomic`) is raw: it adds an owner the compiler does not record.
-ownership_builtin_why :: (fn(place : &String,
+ownership_builtin_why :: (
+  fn(
+    place : &String,
     // The text names the place.
     ensures(r.len() > place.len())
-) -> (r : String))(
+  ) -> (r : String)
+)(
   `It adds an owner or a reference count to '${place}' that the compiler does not record, so the value is freed twice, used after it is freed, or leaked. To share a value, call 'Rc.clone(h)' or 'x.clone()'.`
 );
 /// Is this module path a compiler-synthesized expansion (a derive rule's
@@ -842,10 +933,13 @@ note_std_root :: (fn(std_path : &String) -> unit)({
 /// Is `mp` a module of the standard library this process runs against? The
 /// parallelism rules' audited base (D1's reach walk) is std's own code: the
 /// threading runtime and the collections it hands out.
-is_std_module :: (fn(mp : &String,
+is_std_module :: (
+  fn(
+    mp : &String,
     // No module is std before the root is known.
     ensures(!r || (g_std_root.with(root_text => root_text.len()) > usize(0)))
-) -> (r : bool))({
+  ) -> (r : bool)
+)({
   root := g_std_root.with(r => r.clone());
   (root.len() > usize(0)) && is_std_module_path(mp, &root)
 });

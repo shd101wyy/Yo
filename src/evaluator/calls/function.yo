@@ -10839,22 +10839,28 @@ _is_lowered_async_builtin_type :: (fn(ty : &TypeValue) -> bool)(
   )
 );
 /// `e` with its `&` / `&mut` reference markers read through.
-_rule_p_strip_ref :: (fn(e : &AstExpr,
+_rule_p_strip_ref :: (
+  fn(
+    e : &AstExpr,
     // No `&` marker is left.
     ensures(!ast_expr_is_fn_call_of(&r, "&", Option(usize).Some(usize(1))))
-) -> (r : AstExpr))({
+  ) -> (r : AstExpr)
+)({
   (mut(cur) : AstExpr) = Rc.clone(e.*);
-  while((ast_expr_is_fn_call_of(&cur, "&", .Some(usize(1))) || ast_expr_is_fn_call_of(&cur, "&mut", .Some(usize(1)))), {
+  while(ast_expr_is_fn_call_of(&cur, "&", .Some(usize(1))) || ast_expr_is_fn_call_of(&cur, "&mut", .Some(usize(1))), {
     cur = match(Rc.clone(cur), Rc(.FnCall(_, _, Rc(ra), _, _)) => match(ra.get(usize(0)).cloned(), .Some(a) => a, .None => return(cur)), Rc(.Atom(_, _)) => return(cur));
   });
   cur
 });
 /// Does the type expression `e` spell a raw pointer: a prefix `*` (in `*T`,
 /// `?*T`, `Option(*T)`, `(i32, *T)`, ...)?
-_rule_p_spells_pointer :: (fn(e : &AstExpr,
+_rule_p_spells_pointer :: (
+  fn(
+    e : &AstExpr,
     // A name spells no `*`.
     ensures(!r || match(e, Rc(.FnCall(_, _, _, _, _)) => true, Rc(.Atom(_, _)) => false))
-) -> (r : bool))(
+  ) -> (r : bool)
+)(
   match(
     e,
     Rc(.FnCall(_, f, Rc(args), _, _)) => {
@@ -10875,10 +10881,13 @@ _rule_p_spells_pointer :: (fn(e : &AstExpr,
   )
 );
 /// The type arguments of a struct or enum instance; none for another type.
-_rule_p_type_args :: (fn(t : &TypeValue,
+_rule_p_type_args :: (
+  fn(
+    t : &TypeValue,
     // A pointer has no type arguments.
     ensures(match(t, Rc(.Pointer(_)) => (r.len() == usize(0)), _ => true))
-) -> (r : ArrayList(TypeValue)))(
+  ) -> (r : ArrayList(TypeValue))
+)(
   match(
     t_refine_inner(t),
     Rc(.Struct({ type_arguments : tas })) => tas.*.items.clone(),
@@ -10887,10 +10896,14 @@ _rule_p_type_args :: (fn(t : &TypeValue,
   )
 );
 /// Is `t` one of `ts` (by its printed type)?
-_rule_p_is_one_of :: (fn(t : &TypeValue, ts : &ArrayList(TypeValue),
+_rule_p_is_one_of :: (
+  fn(
+    t : &TypeValue,
+    ts : &ArrayList(TypeValue),
     // No list, no match.
     ensures(!r || (ts.len() > usize(0)))
-) -> (r : bool))({
+  ) -> (r : bool)
+)({
   key := type_to_string(t);
   for(ts, x => {
     if(type_to_string(x) == key, {
@@ -10905,10 +10918,16 @@ _rule_p_is_one_of :: (fn(t : &TypeValue, ts : &ArrayList(TypeValue),
 /// (a `generic(...)` name, or one of the receiver's type arguments) exposes
 /// nothing; another named type exposes what that type exposes, the arguments
 /// it was given as type parameters aside.
-_rule_p_param_exposes :: (fn(decl : &Option(AstExpr), slot : &TypeValue, forall_names : &ArrayList(String), param_args : &ArrayList(TypeValue),
+_rule_p_param_exposes :: (
+  fn(
+    decl : &Option(AstExpr),
+    slot : &TypeValue,
+    forall_names : &ArrayList(String),
+    param_args : &ArrayList(TypeValue),
     // A slot that is a pointer with no declaration exposes it.
     ensures(r || match(decl, .Some(_) => true, .None => match(slot, Rc(.Pointer(_)) => false, _ => true)))
-) -> (r : bool))({
+  ) -> (r : bool)
+)({
   ty := t_slot_pointee(slot);
   d := match(decl, .Some(dd) => Rc.clone(dd.*), .None => return(type_exposes_raw_pointer(&ty, &ArrayList(TypeValue).new())));
   if(_rule_p_spells_pointer(&d), {
@@ -10933,9 +10952,13 @@ _rule_p_param_exposes :: (fn(decl : &Option(AstExpr), slot : &TypeValue, forall_
       while(ci < cargs.len(), ci = (ci + usize(1)), {
         match(
           cargs.get(ci).cloned(),
-          .Some(Rc(.Atom(_, cat))) => match(targs.get(ci).cloned(), .Some(ta) => if(forall_names.contains(&cat.*.value.*) || _rule_p_is_one_of(&ta, param_args), {
-            opaque.push(ta);
-          }), .None => ()),
+          .Some(Rc(.Atom(_, cat))) => match(
+            targs.get(ci).cloned(),
+            .Some(ta) => if(forall_names.contains(&cat.*.value.*) || _rule_p_is_one_of(&ta, param_args), {
+              opaque.push(ta);
+            }),
+            .None => ()
+          ),
           _ => ()
         );
       });
@@ -10947,10 +10970,14 @@ _rule_p_param_exposes :: (fn(decl : &Option(AstExpr), slot : &TypeValue, forall_
 /// parameter or receiver of a type that exposes `*(T)`? A member written in a
 /// trait `impl` is reached through the trait and is never marked (rule T
 /// keeps it from reading through a pointer instead).
-_rule_p_takes_raw_pointer :: (fn(callee_ty : &TypeValue, callee_value : &Option(EvalValue),
+_rule_p_takes_raw_pointer :: (
+  fn(
+    callee_ty : &TypeValue,
+    callee_value : &Option(EvalValue),
     // Only a function type with a parameter takes one.
     ensures(!r || match(callee_ty, Rc(.Func({ param_types : spec_pts })) => (spec_pts.*.*.items.len() > usize(0)), _ => false))
-) -> (r : bool))({
+  ) -> (r : bool)
+)({
   (slots, meta) := match(callee_ty, Rc(.Func({ param_types : pts, meta : m })) => (pts.*.*.items.clone(), Rc.clone(m)), _ => return(false));
   if(slots.len() == usize(0), {
     return(false);
@@ -17835,27 +17862,24 @@ _evaluate_function_call_unanchored :: (
           // trait's signature, with no value to read a body from.
           m_tok := ast_expr_token(expr);
           m_is_trait_member := match(method_info.all_hits.get(usize(0)).cloned(), .Some(mh) => (mh.source_trait_id.len() > usize(0)), .None => false);
-          if(
-            !m_is_trait_member &&
-              !is_auto_generated_expansion(Option(String).Some(m_tok.*.module_path.*.clone())) &&
+          if(!m_is_trait_member &&
+            !is_auto_generated_expansion(Option(String).Some(m_tok.*.module_path.*.clone())) &&
               _rule_p_takes_raw_pointer(&method_info.method_ty, &method_info.method_val_opt) &&
-                !unsafe_gate(&m_tok, expr, &String.from("passing a raw pointer to a function that may read through it"), false),
-            {
-              return(
-                .Err(
-                  dyn(
-                    Box.new(
-                      raw_operation_error(
-                        &m_tok,
-                        &`The call \`${ast_expr_to_string(expr)}\``,
-                        &`Its callee's signature (${type_to_string(&method_info.method_ty)}) takes a raw pointer, which the callee may read or write through; the caller is the code that knows whether the pointer is still valid.`
-                      )
+                !unsafe_gate(&m_tok, expr, &String.from("passing a raw pointer to a function that may read through it"), false), {
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    raw_operation_error(
+                      &m_tok,
+                      &`The call \`${ast_expr_to_string(expr)}\``,
+                      &`Its callee's signature (${type_to_string(&method_info.method_ty)}) takes a raw pointer, which the callee may read or write through; the caller is the code that knows whether the pointer is still valid.`
                     )
                   )
                 )
-              );
-            }
-          );
+              )
+            );
+          });
           // Per-call identity for the METHOD's own forall binders — the same
           // surgery the FuncVal arm does above, for the same reason. The
           // method arm already pins its result per call through the
