@@ -113,11 +113,8 @@ pragma(Pragma.AllowUnsafe);
   local_borrow_flow_restore,
   local_borrow_flow_region_begin,
   local_borrow_flow_note_exit,
-  local_borrow_is_binding_stmt,
-  local_borrow_may_bind_projection_stmt,
-  local_borrow_is_mut_binding_stmt,
-  local_borrow_is_typed_decl_stmt,
-  local_borrow_set_lookahead,
+  local_borrow_block_begin,
+  local_borrow_block_end,
   local_borrow_result_borrow_of,
   local_borrow_reject_result_borrow,
   LocalBorrowInfo,
@@ -617,7 +614,7 @@ _drop_unused_old_value_now :: (fn(stmt : &AstExpr, env : &Environment, ctx : &mu
           if(tv.*.is_owning_the_rc_value() && tv.*.consumed_at_token().is_none() && type_requires_explicit_copy(&variable_value_type(&tv)), {
             drop_expr := try(synthesized_drop_expr(tname));
             evaluated := try(evaluate_expression_raw(&drop_expr, env, ctx));
-            tv.*.set_consumed_at_token(Option(Token).Some(ast_expr_token(stmt)));
+            tv.set_consumed_at_token(Option(Token).Some(ast_expr_token(stmt)));
             record_immediate_old_value_drop(ast_expr_id(stmt), &evaluated);
           });
           .Ok(())
@@ -1825,6 +1822,10 @@ evaluate_begin_expression :: (
     _ := local_borrow_flow_region_begin();
     local_borrow_body_begin(expr);
   });
+  // The block's bindings read their live ranges from its statements (decision
+  // 18): it is on the block stack while they evaluate, and leaves it on every
+  // path out, an error included (a definition-time trial swallows one).
+  local_borrow_block_begin(expr);
   if(scope_release_active() && is_evaluating_function_body_begin_block && (ctx.ctfe_depth == usize(0)), {
     sr_saved_depth := scope_release_depth();
     sr_mark := scope_release_mark();
@@ -1832,6 +1833,7 @@ evaluate_begin_expression :: (
     scope_release_set_depth(sr_saved_depth + usize(1));
     // The body's end is popped on every path out of it, an error included.
     sr_res := _evaluate_begin_expression_impl(expr, env_in, ctx, variables_to_add, is_evaluating_function_body_begin_block);
+    local_borrow_block_end(lb_mark);
     local_borrow_body_end(lb_mark);
     sr_r := try(sr_res);
     match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&sr_r)), .Some(sr_info) => try(_reject_brace_block_for_struct(expr, Option(TypeValue).Some(sr_info.ty()), ctx)), .None => ());
@@ -1846,6 +1848,7 @@ evaluate_begin_expression :: (
     return(.Ok(sr_r));
   });
   lb_res := _evaluate_begin_expression_impl(expr, env_in, ctx, variables_to_add, is_evaluating_function_body_begin_block);
+  local_borrow_block_end(lb_mark);
   if(is_evaluating_function_body_begin_block, {
     local_borrow_body_end(lb_mark);
   });
@@ -2381,11 +2384,6 @@ _evaluate_begin_expression_impl :: (
         // function's result type as a one-shot hint
         // (plans/archive/LLM_AUTHORING_AUDIT_2026-09-19.md §2.2).
         ctx.local_variant_hint = _variant_local_hint(&expr_to_eval, &begin_args, loop_i, is_evaluating_function_body_begin_block, &env, ctx);
-        // A local borrow's live range ends at its last use in this block
-        // (decision 18): hand the binding the statements after it.
-        if(local_borrow_is_binding_stmt(&expr_to_eval) || local_borrow_may_bind_projection_stmt(&expr_to_eval) || (local_borrow_is_mut_binding_stmt(&expr_to_eval) || local_borrow_is_typed_decl_stmt(&expr_to_eval)), {
-          local_borrow_set_lookahead(&begin_args, loop_i, &expr_to_eval);
-        });
         // The result chain's tail (decision 18 rule 1, decision 38 A): when
         // a chain block's last statement names a local borrow as the body's
         // result expression — the bare binding or a place reached from it —
@@ -2849,7 +2847,7 @@ _evaluate_begin_expression_impl :: (
                 if(!is_temp_variable_name(&env.module_path().*, &rv.*.name), {
                   record_branch_consume(rv.*.id(), ast_expr_token(&last_expr), &rv.*.initialized_at_token(), Option(Token).None);
                 });
-                rv.*.set_consumed_at_token(Option(Token).Some(ast_expr_token(&last_expr)));
+                rv.set_consumed_at_token(Option(Token).Some(ast_expr_token(&last_expr)));
               }, {
                 // A borrow or an outer frame's local: a store into the result.
                 try(transfer_value_into(&return_value_expr, ctx, "return"));

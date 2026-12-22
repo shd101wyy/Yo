@@ -249,6 +249,11 @@ BF_VA_START :: "va_start";
 /// builtins appear in EXPRESSION position. `logic`/`lemma`/`old` are
 /// transparent pass-throughs.
 BF_REQUIRES :: "requires";
+/// `__yo_clause_scope("<id>", e)`: `e`, a part of a contract clause the
+/// compiler spliced into a body of another scope, evaluated in the scope the
+/// clause was declared in (`evaluate_clause_scope`, builtins/contracts.yo).
+/// It prints as `e` (`ast_expr_to_string`).
+BF_YO_CLAUSE_SCOPE :: "__yo_clause_scope";
 BF_ENSURES :: "ensures";
 BF_INVARIANT :: "invariant";
 BF_DECREASES :: "decreases";
@@ -447,7 +452,6 @@ BF_YO_BUILD_MODULE_LINK :: "__yo_build_module_link";
 BF_YO_BUILD_ADD_CFLAGS :: "__yo_build_add_cflags";
 BF_YO_BUILD_DEP_MODULE :: "__yo_build_dep_module";
 BF_YO_BUILD_DOC :: "__yo_build_doc";
-BF_YO_BUILD_VERIFY :: "__yo_build_verify";
 /// `__yo_build_env(name, default)` — an environment variable, or `default` when
 /// unset; `__yo_build_env_is_set(name)` — whether it is set at all. Both answer
 /// only under `yo build` (§5.4).
@@ -1068,7 +1072,13 @@ ast_expr_to_string :: (fn(e : &AstExpr) -> String)(
         Rc(.Atom(_, ftok)) => (ftok.*.*.value.* == BK_TUPLE),
         Rc(.FnCall(_, _, _, _, _)) => false
       );
+      func_is_clause_scope := match(
+        func_box,
+        Rc(.Atom(_, ftok)) => ((n == usize(2)) && (ftok.*.*.value.* == BF_YO_CLAUSE_SCOPE)),
+        Rc(.FnCall(_, _, _, _, _)) => false
+      );
       cond(
+        func_is_clause_scope => recur(match(args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr())),
         func_is_op_or_dot => {
           func_tok_val := ast_expr_text(&func_box.*).*.clone();
           cond(
@@ -1799,7 +1809,7 @@ export(BK_OP_AND, BK_OP_OR, BK_COMPTIME_LIST_VAL, BK_REF, BK_OWN, BK_SINK, BK_YO
 export(BF_COMPTIME_ASSERT, BF_COMPTIME_FN, BF_COMPTIME_PRINT, BF_COMPTIME_EXPECT_ERROR, BF_COMPTIME_READ_FILE, BF_COMPTIME_JSON_PARSE, BF_COMPTIME_TOML_PARSE);
 export(BF_TRY, BF_TRY_MATCH, BF_GEN, BF_CORO, BF_YIELD, BF_YO_GEN_NEXT, BF_YO_GEN_DROP, BF_YO_CORO_RESUME, BF_YO_CORO_ARG);
 export(BF_PANIC, BF_SOURCE_LOCATION, BF_CALLER_LOCATION, BF_ASM, BF_GLOBAL_ASM, BF_CONSUME, BF_DROP, DROP_GLUE_METHOD_LABEL, synthesized_drop_code, BF_VA_START);
-export(BF_REQUIRES, BF_ENSURES, BF_INVARIANT, BF_DECREASES, BF_ASSUMED, BF_LAW, BF_REFINE, BF_GHOST, BF_LOGIC, BF_LEMMA, BF_OLD, BF_FORALL, BF_EXISTS, BF_IMPLIES, BF_SEQ_UNIT, BF_SEQ_APPEND, BF_SEQ_LEN, BF_SEQ_NTH, BF_SEQ_OF, BF_PRODUCED, BF_YIELDS, BF_ACCEPTS, BF_COMPLETES, BF_DISTINCT, BF_STR_BYTES, BF_MS_SINGLE, BF_MS_ADD, BF_MS_COUNT, BF_MS_OF, BF_SET_SINGLE, BF_SET_ADD, BF_SET_CONTAINS);
+export(BF_YO_CLAUSE_SCOPE, BF_REQUIRES, BF_ENSURES, BF_INVARIANT, BF_DECREASES, BF_ASSUMED, BF_LAW, BF_REFINE, BF_GHOST, BF_LOGIC, BF_LEMMA, BF_OLD, BF_FORALL, BF_EXISTS, BF_IMPLIES, BF_SEQ_UNIT, BF_SEQ_APPEND, BF_SEQ_LEN, BF_SEQ_NTH, BF_SEQ_OF, BF_PRODUCED, BF_YIELDS, BF_ACCEPTS, BF_COMPLETES, BF_DISTINCT, BF_STR_BYTES, BF_MS_SINGLE, BF_MS_ADD, BF_MS_COUNT, BF_MS_OF, BF_SET_SINGLE, BF_SET_ADD, BF_SET_CONTAINS);
 export(BF_UNSAFE, BF_PRAGMA);
 export(BF_ADDRESS_OF, BF_ARRAY_FILL, BF_DERIVE, BF_THE, BF_DOWNCAST, BF_UPCAST);
 export(BF_YO_DECR_RC, BF_YO_INCR_RC, BF_YO_DECR_RC_ATOMIC, BF_YO_INCR_RC_ATOMIC, BF_YO_DROP_IN_PLACE);
@@ -1833,7 +1843,7 @@ export(BF_YO_BUILD_SYSTEM_LIBRARY, BF_YO_BUILD_LINK);
 export(BF_YO_BUILD_LINK_SYSTEM_LIBRARY, BF_YO_BUILD_OPTION, BF_YO_BUILD_DEP_ARTIFACT);
 export(BF_YO_BUILD_ENV, BF_YO_BUILD_ENV_IS_SET);
 export(BF_YO_BUILD_MODULE, BF_YO_BUILD_MODULE_LINK);
-export(BF_YO_BUILD_ADD_CFLAGS, BF_YO_BUILD_DEP_MODULE, BF_YO_BUILD_DOC, BF_YO_BUILD_VERIFY);
+export(BF_YO_BUILD_ADD_CFLAGS, BF_YO_BUILD_DEP_MODULE, BF_YO_BUILD_DOC);
 export(BF_YO_BUILD_MANIFEST_FIELD);
 export(BF_COMPTIME_BOOL_AND, BF_COMPTIME_BOOL_OR, BF_COMPTIME_BOOL_EQ, BF_COMPTIME_BOOL_NEQ);
 export(BF_COMPTIME_BOOL_NOT, BF_COMPTIME_BOOL_TO_COMPTIME_STRING);

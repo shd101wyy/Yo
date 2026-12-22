@@ -13,7 +13,7 @@ import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { assert, panic } :: import("std/assert");
-{ DAGNode, DAGNodeKind, build_dag, detect_cycle, artifact_input_stamp, set_compiler_identity, optimize_level_for, level_wants_debug_symbols, proved_checks_value_for, _resolve_c_compiler } :: import("../../src/build-runner.yo");
+{ DAGNode, DAGNodeKind, build_dag, detect_cycle, artifact_input_stamp, set_compiler_identity, optimize_level_for, level_wants_debug_symbols, _resolve_c_compiler } :: import("../../src/build-runner.yo");
 { Path } :: import("std/path");
 { create_dir_all } :: import("std/fs/dir");
 { remove_dir_all } :: import("std/fs/walker");
@@ -21,8 +21,7 @@ import("std/fmt");
 { args, env, current_dir } :: import("std/env");
 { platform, Platform, id : process_id } :: import("std/process");
 { exit } :: import("std/libc/stdlib");
-{ BuildRegistry, BuildArtifact, ArtifactKind, BuildVerifyConfig, ResolvedDep } :: import("../../src/evaluator/builtins/build.yo");
-{ forget_solver_probe } :: import("../../src/verifier/z3.yo");
+{ BuildRegistry, BuildArtifact, ArtifactKind, ResolvedDep } :: import("../../src/evaluator/builtins/build.yo");
 _mk_artifact :: (fn(kind : ArtifactKind, name : &String, root : &String) -> BuildArtifact)(
   BuildArtifact(
     kind : kind,
@@ -116,35 +115,6 @@ test("child compile flags: Debug forwards --debug-symbols, the release levels do
   assert(!level_wants_debug_symbols(String.from("release-fast")), "release-fast stays lean");
   assert(!level_wants_debug_symbols(String.from("release-small")), "release-small stays lean");
 });
-test("child compile flags: an artifact's proved_checks reaches the child as --proved-checks", {
-  /// DEFAULT_ON_VERIFICATION D14: `proved_checks` rides the artifact from its
-  /// builtin to the child compile. Without a solver nothing is proved, so an
-  /// erased build and a kept one are the same program and no cli case can
-  /// tell them apart (build-executable-eight-arguments-takes-proved-checks
-  /// only shows the argument is accepted). This pins the rest of the path: a
-  /// missed copy in a register_* site, or a dropped value in the argv, would
-  /// build `erase` as `keep`.
-  mut(reg) := BuildRegistry.new();
-  mut(exe) := _mk_artifact(ArtifactKind.Executable, String.from("app"), String.from("./src/main.yo"));
-  exe.erase_proved_checks = true;
-  assert(reg.register_executable(&exe).is_none(), "unexpected registry error");
-  mut(st) := _mk_artifact(ArtifactKind.StaticLibrary, String.from("st"), String.from("./src/st.yo"));
-  st.erase_proved_checks = true;
-  assert(reg.register_static_library(&st).is_none(), "unexpected registry error");
-  mut(sh) := _mk_artifact(ArtifactKind.SharedLibrary, String.from("sh"), String.from("./src/sh.yo"));
-  sh.erase_proved_checks = true;
-  assert(reg.register_shared_library(&sh).is_none(), "unexpected registry error");
-  kept := _mk_artifact(ArtifactKind.Executable, String.from("kept"), String.from("./src/kept.yo"));
-  assert(reg.register_executable(&kept).is_none(), "unexpected registry error");
-  got0 := reg.artifacts(usize(0)).clone();
-  assert(proved_checks_value_for(&got0) == `erase`, "an executable's erase is copied on registration and passed");
-  got1 := reg.artifacts(usize(1)).clone();
-  assert(proved_checks_value_for(&got1) == `erase`, "a static library's erase is copied on registration and passed");
-  got2 := reg.artifacts(usize(2)).clone();
-  assert(proved_checks_value_for(&got2) == `erase`, "a shared library's erase is copied on registration and passed");
-  got3 := reg.artifacts(usize(3)).clone();
-  assert(proved_checks_value_for(&got3) == `keep`, "the default is keep");
-});
 test("build_dag: step with artifact dependencies", {
   mut(reg) := BuildRegistry.new();
   assert(reg.register_executable(_mk_artifact(ArtifactKind.Executable, String.from("app"), String.from("./src/main.yo"))).is_none(), "unexpected registry error");
@@ -186,48 +156,6 @@ test("build_dag: run step depends on its artifact", {
     },
     .None => assert(false, "run:app node missing")
   );
-});
-test("build_dag: a verify step is a leaf Verify node a step can depend on", {
-  mut(reg) := BuildRegistry.new();
-  assert(reg.register_verify(BuildVerifyConfig(name : String.from("proofs"), root : String.from("./src"))).is_none(), "unexpected registry error");
-  assert(reg.register_step(String.from("install"), String.from("Build all")).is_none(), "unexpected registry error");
-  reg.add_step_dependency(String.from("install"), String.from("proofs"));
-  match(
-    reg.resolve_dependency(String.from("proofs")),
-    .Some(dep) => match(
-      dep,
-      .Verify(v) => {
-        assert((v.name == `proofs`) && (v.root == `./src`), "the step's name and root travel");
-      },
-      _ => assert(false, "resolves as a verify step")
-    ),
-    .None => assert(false, "registered")
-  );
-  dag := build_dag(&reg, String.from("install"));
-  assert(dag.len() == usize(2), "verify node plus the step");
-  (mut(found) : bool) = false;
-  (mut(i) : usize) = usize(0);
-  while(i < dag.len(), {
-    node := dag(i).clone();
-    if(node.name == `proofs`, {
-      found = true;
-      assert(match(node.kind, .Verify => true, _ => false), "Verify kind");
-      assert(node.depends_on.len() == usize(0), "a verify step is a leaf");
-    });
-    i = (i + usize(1));
-  });
-  assert(found, "verify node present");
-});
-/// Returns true iff registering a verify step named `name` on `reg` is
-/// rejected (the registration returns its error).
-_register_verify_throws :: (fn(reg : &mut BuildRegistry, name : &String) -> bool)(
-  reg.register_verify(BuildVerifyConfig(name : name.clone(), root : String.from("./src"))).is_some()
-);
-test("register_verify: the one build namespace rejects a reused name", {
-  mut(reg) := BuildRegistry.new();
-  assert(reg.register_step(String.from("verify"), String.from("A custom step")).is_none(), "unexpected registry error");
-  assert(_register_verify_throws(&mut reg, String.from("verify")), "a verify step cannot reuse a step's name");
-  assert(!_register_verify_throws(&mut reg, String.from("proofs")), "a fresh name registers");
 });
 test("build_dag: nested steps are walked transitively", {
   mut(reg) := BuildRegistry.new();
@@ -328,12 +256,11 @@ test("artifact stamp: a different compiler binary is a different stamp", {
   assert(!(a1 == b), "a different compiler binary must not match the recorded stamp");
   assert(a1 == a2, "the same compiler and inputs reproduce the stamp");
 });
-test("artifact stamp: installing or replacing the solver is a different stamp", {
-  /// An artifact compiled with no solver kept its runtime checks unproved; once
-  /// a solver is installed the cached artifact must not be served, nor one
-  /// proved by another solver (plans/backlog/DEFAULT_ON_VERIFICATION.md §5
-  /// item 8). `/bin/echo --version` prints a line and exits 0, so the probe
-  /// takes it for a solver.
+test("artifact stamp: no solver is an input of a build", {
+  /// No build calls a solver (plans/backlog/PROOF_KERNEL.md K-D2), so what
+  /// `YO_Z3_PATH` names does not move the stamp: a dangling path, a binary
+  /// that answers `--version` (`/bin/echo`) and no setting at all give one
+  /// stamp.
   dir := `/tmp/yo_build_stamp_solver_fixture`;
   io.await(create_dir_all(Path.new(dir.as_str()), io)).expect("test io failed");
   depfile := `${dir}/app.deps`;
@@ -344,27 +271,21 @@ test("artifact stamp: installing or replacing the solver is a different stamp", 
   set_compiler_identity(String.from("compiler-A"));
   saved_z3_path := env.var("YO_Z3_PATH");
   _ := env.set_var("YO_Z3_PATH", "/nonexistent/yo-stamp-z3");
-  forget_solver_probe();
-  without1 := io.await(artifact_input_stamp(argv.clone(), dir.clone(), depfile.clone(), true, true, ArrayList(String).new(), io)).expect("test io failed");
+  dangling := io.await(artifact_input_stamp(argv.clone(), dir.clone(), depfile.clone(), true, true, ArrayList(String).new(), io)).expect("test io failed");
   _ := env.set_var("YO_Z3_PATH", "/bin/echo");
-  forget_solver_probe();
-  with_solver := io.await(artifact_input_stamp(argv.clone(), dir.clone(), depfile.clone(), true, true, ArrayList(String).new(), io)).expect("test io failed");
-  _ := env.set_var("YO_Z3_PATH", "/nonexistent/yo-stamp-z3");
-  forget_solver_probe();
-  without2 := io.await(artifact_input_stamp(argv.clone(), dir.clone(), depfile.clone(), true, true, ArrayList(String).new(), io)).expect("test io failed");
+  answering := io.await(artifact_input_stamp(argv.clone(), dir.clone(), depfile.clone(), true, true, ArrayList(String).new(), io)).expect("test io failed");
+  _ := env.remove_var("YO_Z3_PATH");
+  unset := io.await(artifact_input_stamp(argv.clone(), dir.clone(), depfile.clone(), true, true, ArrayList(String).new(), io)).expect("test io failed");
   match(
     saved_z3_path,
     .Ok(p) => {
       _ := env.set_var("YO_Z3_PATH", p.as_str());
     },
-    .Err(_) => {
-      _ := env.remove_var("YO_Z3_PATH");
-    }
+    .Err(_) => ()
   );
-  forget_solver_probe();
-  assert(without1.len() > usize(0), "the record pass produced a stamp");
-  assert(!(without1 == with_solver), "installing a solver must not match a stamp recorded without one");
-  assert(without1 == without2, "the same solver state reproduces the stamp");
+  assert(dangling.len() > usize(0), "the record pass produced a stamp");
+  assert(dangling == answering, "a solver on the machine must not change the stamp");
+  assert(dangling == unset, "no YO_Z3_PATH gives the same stamp");
 });
 test("artifact stamp: an input the depfile names that is gone disables the cache", {
   /// The DECISION pass re-hashes every input the last depfile names; one that

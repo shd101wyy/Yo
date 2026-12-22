@@ -47,7 +47,7 @@ pragma(Pragma.AllowUnsafe);
   is_function_type_and_returns_comptime_value,
   is_never_type
 } :: import("../../types/guards.yo");
-{ check_comptime_int_value_fits } :: import("../values/integer.yo");
+{ check_comptime_int_expr_fits } :: import("../values/integer.yo");
 { type_contains_some_type_deep, type_mentions_impl_fn_or_future, type_requires_comptime_modifier, join_static_bit } :: import("../../types/utils.yo");
 { convert_comptime_type_to_runtime_type } :: import("../../types/env-lookup.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
@@ -713,24 +713,6 @@ evaluate_cond :: (
           value_type = Option(ValueTypeState).Some(ValueTypeState(ty : t_unit(), env : Rc.clone(env)));
         });
         vts := match(&value_type, .Some(vt) => vt.clone(), .None => ValueTypeState(ty : t_unit(), env : Rc.clone(env)));
-        // A `comptime_int` arm joined at a fixed-width integer type must fit
-        // it: `cond(c => 300, true => u8(1))` would emit a truncated constant.
-        (ci_bi : usize) = usize(0);
-        while(ci_bi < bodies.len(), {
-          ci_body := match(bodies.get(ci_bi).cloned(), .Some(b) => b, .None => make_err_expr());
-          match(
-            expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ci_body)),
-            .Some(ci_info) => if(is_comptime_int_type(&ci_info.ty()) && !has_any_control_flow(ci_info.control_flow()), {
-              match(
-                ci_info.value(),
-                .Some(ci_v) => match(ci_v, Rc(.IntLit(ci_raw)) => try(check_comptime_int_value_fits(&ci_raw, &vts.ty, ast_expr_token(&ci_body))), _ => ()),
-                .None => ()
-              );
-            }),
-            .None => ()
-          );
-          ci_bi = (ci_bi + usize(1));
-        });
         // Merge environments from arms that don't return.
         filtered_bodies := ArrayList(AstExpr).new();
         filtered_arms := ArrayList(usize).new();
@@ -810,6 +792,17 @@ evaluate_cond :: (
           (result_val.is_none() && !ctx.is_analyzing_ctfe_capability) => convert_comptime_type_to_runtime_type(&vts.ty, &env),
           true => Rc.clone(vts.ty)
         );
+        // A `comptime_int` arm must fit the type the arms join at
+        // (`cond(c => 300, true => u8(1))` would emit a truncated constant)
+        // and the type the `cond` takes, the expected one or the default
+        // `i32` (`x := cond(c => K, true => K)`).
+        (ci_bi : usize) = usize(0);
+        while(ci_bi < bodies.len(), {
+          ci_body := match(bodies.get(ci_bi).cloned(), .Some(b) => b, .None => make_err_expr());
+          try(check_comptime_int_expr_fits(&ci_body, &vts.ty, ctx));
+          try(check_comptime_int_expr_fits(&ci_body, &result_ty, ctx));
+          ci_bi = (ci_bi + usize(1));
+        });
         (nb_ai : usize) = usize(0);
         while(nb_ai < never_bodies.len(), {
           match(never_bodies.get(nb_ai).cloned(), .Some(nb) => adopt_never_type(&nb, &result_ty, ctx), .None => ());

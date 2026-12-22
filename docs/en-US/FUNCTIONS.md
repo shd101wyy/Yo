@@ -201,7 +201,7 @@ A call through a function value, a field or a function-typed parameter passes
 every argument. A default written where no call can use it is error E1107: in
 the `fn` type of a parameter or a field, on a parameter of a trait method
 requirement, and in a variadic signature (a variadic call cannot tell an
-omitted argument from a variadic one). To the verifier an omitted argument
+omitted argument from a variadic one). To a contract an omitted argument
 is the default too: a callee's `requires` and `ensures` see its value.
 
 ### The caller's location
@@ -353,6 +353,18 @@ function that recurses at a growing instantiation never reaches one in progress 
 `up(generic(N + 1), …)`, or `grow` at `T` calling `grow(Option(T).Some(v))`), so after 128 nested specializations of one function the call is E1106, naming the
 first and the current instantiation. The count is per function, mutual recursion included, and has no flag. Recurse
 at the same `T`, erase the growing part behind `Box(Dyn(Tr))`, or make a deep count a run-time parameter.
+
+A `requires` clause that names only compile-time values (a `generic` binder, a `comptime` parameter, a `::` constant)
+is decided when the call is compiled: `false` refuses the call (E1109), and `true` leaves no run-time check in the
+instance. A clause that names a run-time parameter is checked at entry.
+
+```yo
+second :: (fn(generic(N : usize), a : &Array(i32, N), requires(N > usize(1))) -> i32)(a(usize(1)));
+a := [i32(7), i32(8)];
+second(&a); // OK: N = 2
+b := [i32(7),];
+second(&b); // error[E1109]: The `requires` clause `N > usize(1)` of `second` is false at this call with N = 1.
+```
 
 ## Type constraints
 
