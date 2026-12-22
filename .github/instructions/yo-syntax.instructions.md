@@ -419,6 +419,10 @@ Tagged :: (fn(comptime(T) : Type) -> comptime(Type))(
   `peek(&p.s, { p = q; k })`, `peek(&p.s, reset(&mut p))` are errors. A read or `&` relend later is fine
   (`xs.push(xs.len())`), as is a write to a disjoint field. Move a copy (`eat(a.clone())`) or compute the
   later argument first (`k := reset(&mut p); peek(&p.s, k)`).
+- The spelling of the later lend does not matter: with `x : &mut P`, a bare `count(x)`, `.Some(x)`, `H(x)(r : x)`
+  or a block's `y := &mut x.xs` lends `x` as `count(&mut x.*)` does, so `f(x, count(x))` and
+  `x.xs.push(count(x))` are E0910 whatever `count` returns. A helper `(fn(x : &mut P) -> &mut T)` lends all of `x`
+  (its signature names no field); write a disjoint `&mut x.ys` in place.
 - Two lends of one call may not overlap when one is `&mut` and both are rooted at the same value local
   (either order): `s.push_str(s.as_str())`, `f(&mut p, &p.name)`, `f(&mut p.name, &p)` — copy one side first
   (`t := s.clone(); s.push_str(t.as_str())`). Two `&` lends and disjoint fields pass; an `Rc` root is not a value
