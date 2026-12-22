@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Stage E-b's gate run of the authorship eval (plans/backlog/GENERATORS.md §9.3, merge gate
+# Stage E-b's gate run of the authorship eval (plans/reference/GENERATORS.md §9.3, merge gate
 # M2), on a compiler that builds `gen` (the G-1 branch build). Arm H writes the six tasks of
 # e-b/task.md as hand-written `Iterator`s, arm K as `gen` blocks, each from a one-page guide
 # (e-b/guide-H.md, e-b/guide-K.md: the same worked example, lengths within 10% in words).

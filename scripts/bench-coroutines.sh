@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The coroutine benchmarks of plans/backlog/COROUTINES.md §5 on a compiler with `coro`
+# The coroutine benchmarks of plans/reference/COROUTINES.md §5 on a compiler with `coro`
 # (C-1): scripts/bench/coroutines.yo holds workload P (a frame decoder fed in chunks)
 # and workload M (a running mean), each as a hand-written type implementing
 # `Coroutine(R)` and as a `coro` block, both built by YO at `--optimize 2` with each C

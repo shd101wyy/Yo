@@ -1,4 +1,4 @@
-// The C model of the coroutine lowering (plans/backlog/COROUTINES.md §5; C-0b). A model
+// The C model of the coroutine lowering (plans/reference/COROUTINES.md §5; C-0b). A model
 // written by hand, not compiler output: VERDICTS-98 §4.1's m3_coro.c, moved here by C-0b
 // so that its table is a benchmark.
 //

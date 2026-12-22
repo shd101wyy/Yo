@@ -174,7 +174,7 @@ _is_builtin_call :: (fn(expr : &AstExpr, marker : &(str, static), spelled : bool
   )
 );
 /// Checks if an expression is a `BoxFuture.new(f)` call, the erased future's
-/// builtin `__yo_box_future_new` (plans/backlog/ALLOCATION_FREE_ASYNC.md §2).
+/// builtin `__yo_box_future_new` (plans/reference/ALLOCATION_FREE_ASYNC.md §2).
 /// Only the recorded marker names it.
 is_box_future_new_call :: (fn(expr : &AstExpr) -> bool)(
   _is_builtin_call(expr, "__yo_box_future_new", false)
@@ -196,7 +196,7 @@ is_io_spawn_call :: (fn(expr : &AstExpr) -> bool)(
   _is_builtin_call(expr, "__yo_io_spawn", _is_dot_access(expr, "io", "spawn"))
 );
 /// Checks if an expression is an `io.spawn_scoped(future)` call: a scoped
-/// child (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, AFA-4). Only the
+/// child (plans/reference/ALLOCATION_FREE_ASYNC.md §2, AFA-4). Only the
 /// recorded marker names it: the seed's prelude has no such method.
 is_io_spawn_scoped_call :: (fn(expr : &AstExpr) -> bool)(
   _is_builtin_call(expr, "__yo_io_spawn_scoped", false)
@@ -619,7 +619,7 @@ analyze_yield_points_in_table :: (fn(body : &AstExpr, table : &ExprInfoTable) ->
   tp := addr_of(t);
   analyze_yield_points(body, (e : &AstExpr) => expr_info_table_get(&tp.*, ast_expr_id(e)))
 });
-/// The suspension points of a `gen` body (plans/backlog/GENERATORS.md §6):
+/// The suspension points of a `gen` body (plans/reference/GENERATORS.md §6):
 /// the shared walk with a detector that tags each `yield(v)` call `Yield`.
 /// The points keep their kind in the result's one list (ASYNC_GENERATORS §5,
 /// K1), each with a `unit` result (a `gen` body's resume type), so the
@@ -735,7 +735,7 @@ get_closure_await_analysis :: (fn(func_id : &String) -> Option(AwaitAnalysisResu
   g_closure_await_analysis.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).cloned())
 );
 // ---------------------------------------------------------------------------
-// The await graph (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, §3; AFA-1)
+// The await graph (plans/reference/ALLOCATION_FREE_ASYNC.md §2, §3; AFA-1)
 // ---------------------------------------------------------------------------
 /// One evaluated `io.await`: its source position, the type of the future it
 /// awaits and, when that future is the result of a call, the called
@@ -764,7 +764,7 @@ derive(AwaitGraphNode, Clone);
 SuspendableBody :: struct(
   facts : SuspendableBodyFacts,
   /// The body's `(resume_type, yield_type, return_type)`
-  /// (plans/backlog/GENERATORS.md §6, "The general body", item 1).
+  /// (plans/reference/GENERATORS.md §6, "The general body", item 1).
   resume_type : TypeValue,
   yield_type : TypeValue,
   /// `.None` while the body's own type is still being inferred (an
@@ -914,7 +914,7 @@ await_graph_instance_of :: (fn(t : &TypeValue) -> Option(String))({
   Option(String).None
 });
 /// The concrete future a future of type `t` is, for the one-future-per-slot
-/// rule (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, rejection 2), following
+/// rule (plans/reference/ALLOCATION_FREE_ASYNC.md §2, rejection 2), following
 /// its resolution chain: `instance:<key>` for an `io.async` instance,
 /// `erased` for a box, `extern:<C name>` for an extern future (`IoFuture`).
 /// `.None` when `t` is not a future, or when its future is not known yet (a
@@ -959,7 +959,7 @@ _future_output_text :: (fn(t : &TypeValue) -> String)(
     _ => String.from("T")
   )
 );
-/// Rejection 2 (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, E0630): a future
+/// Rejection 2 (plans/reference/ALLOCATION_FREE_ASYNC.md §2, E0630): a future
 /// of type `t` flows, at `tok`, into an `Impl(Future(...))` slot that already
 /// holds another future. `Impl(Future(T))` is one concrete future, as every
 /// `Impl(Trait)` is one type; the erased future that holds either is
@@ -984,13 +984,13 @@ raise_two_futures_in_one_slot :: (fn(tok : &Token, t : &TypeValue) -> Result(uni
 /// The result of `t` when it is an `Impl(Future(...))` that names no one
 /// future (no `io.async` instance, extern future or box): the result a `Dyn`
 /// slot or a function-pointer type cannot have (rejection 4 of
-/// plans/backlog/ALLOCATION_FREE_ASYNC.md §2).
+/// plans/reference/ALLOCATION_FREE_ASYNC.md §2).
 erased_future_result_of :: (fn(result : &TypeValue) -> Option(TypeValue))(
   if((type_implements_future(result) && future_slot_identity(result).is_none()) || impl_iterator_item_of(result).is_some() || impl_coroutine_bound_of(result).is_some(), Option(TypeValue).Some(Rc.clone(result)), Option(TypeValue).None)
 );
 /// The bound, as written, of `t` when it is an `Impl(Coroutine(R)(...))`
 /// that names no one coroutine: a coroutine's type cannot be written either
-/// (plans/backlog/COROUTINES.md C11), so a struct field, a `Dyn` slot or a
+/// (plans/reference/COROUTINES.md C11), so a struct field, a `Dyn` slot or a
 /// function-pointer type cannot have it.
 impl_coroutine_bound_of :: (fn(t : &TypeValue) -> Option(String))(
   match(
@@ -1021,7 +1021,7 @@ impl_coroutine_bound_of :: (fn(t : &TypeValue) -> Option(String))(
 /// iterator (an unresolved written `Impl` bounded by `Iterator`): like an
 /// `Impl(Future(...))`, a generator's type cannot be written, so a struct
 /// field, a `Dyn` slot or a function-pointer type cannot have it
-/// (plans/backlog/GENERATORS.md G11). `.Some(unit)` when the bound spells no
+/// (plans/reference/GENERATORS.md G11). `.Some(unit)` when the bound spells no
 /// `Item`.
 impl_iterator_item_of :: (fn(t : &TypeValue) -> Option(TypeValue))(
   match(
@@ -1332,7 +1332,7 @@ await_graph_cycles :: (fn() -> ArrayList(ArrayList(String)))({
   out
 });
 /// An unboxed cycle of the await graph, for rejection 1
-/// (plans/backlog/ALLOCATION_FREE_ASYNC.md §2): the await that closes it,
+/// (plans/reference/ALLOCATION_FREE_ASYNC.md §2): the await that closes it,
 /// its operand, the callees around the cycle (`fib -> fib`,
 /// `pong -> ping -> pong`), whether the closing edge is an
 /// `io.spawn_scoped` (`scoped`), and the local it goes through (`local`,

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Grade one solution of the authorship eval (plans/backlog/GENERATORS.md §9.3, stage E-a).
+"""Grade one solution of the authorship eval (plans/reference/GENERATORS.md §9.3, stage E-a).
 
 Usage: grade.py <H|K> <solution.yo> <workdir>      (YO: the yo binary, default `yo` on PATH;
        GRADE_RECORD=1 with a reference solution records expected/<task>.txt)

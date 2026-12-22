@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The corpus of the suspendable body (plans/backlog/GENERATORS.md §9.1, G-0c;
-# plans/backlog/COROUTINES.md §8 and §9 row 1, C-0b). Each row of
+# The corpus of the suspendable body (plans/reference/GENERATORS.md §9.1, G-0c;
+# plans/reference/COROUTINES.md §8 and §9 row 1, C-0b). Each row of
 # tests/generators/corpus.tsv names a Yo program, tests/generators/corpus/<id>.yo,
 # spelled in the syntax G-1 and C-1 will land, and the same row encoded in the
 # reference checker's toy language (tests/generators/model-corpus.test.yo, which

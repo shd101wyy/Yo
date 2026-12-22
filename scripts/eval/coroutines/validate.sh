@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The eval arm's tasks (plans/backlog/COROUTINES.md §9, row 3): three push programs (task.md),
+# The eval arm's tasks (plans/reference/COROUTINES.md §9, row 3): three push programs (task.md),
 # each a PRODUCER the caller resumes and a CONSUMER that drives it. Arm S writes the producer as
 # a state struct implementing `Coroutine(R)` by hand (guide-S.md); arm C writes it as a `coro`
 # (guide-C.md). The consumers are the same protocol in both arms. The arm runs as stage E-a

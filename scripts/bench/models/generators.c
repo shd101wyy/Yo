@@ -1,4 +1,4 @@
-// The C model of the generator lowering (plans/backlog/GENERATORS.md §6 and §9.2; G-0c).
+// The C model of the generator lowering (plans/reference/GENERATORS.md §6 and §9.2; G-0c).
 // Each workload twice: as the Iterator a Yo user writes by hand today (`hand`) and as the
 // proposed lowering (`gen`: a struct { state; captures; locals live across a yield; embedded
 // children } and a next() that is a switch on the state), with the drop glue a compiler

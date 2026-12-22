@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Instructions per iteration of the allocation-free async benchmarks
-# (plans/backlog/ALLOCATION_FREE_ASYNC.md, AFA-0; scripts/bench/async-chain.yo).
+# (plans/reference/ALLOCATION_FREE_ASYNC.md, AFA-0; scripts/bench/async-chain.yo).
 # Each mode runs at N = 0 and at N = COUNT; the figure is
 # (instructions(N) - instructions(0)) / N, user-space instructions only, so it
 # is deterministic on a shared machine (a count, not a clock). Uses

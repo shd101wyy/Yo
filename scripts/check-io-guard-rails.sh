@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The Io interface's guard rails in std (plans/backlog/ALLOCATION_FREE_ASYNC.md
+# The Io interface's guard rails in std (plans/reference/ALLOCATION_FREE_ASYNC.md
 # §4, plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md §3). The allocation-free
 # async plan later starts every operation in a slot its caller owns (AFA-8),
 # which rewrites `std/sys` and the two files named below; these rails keep

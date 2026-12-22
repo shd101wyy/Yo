@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The generator benchmarks of plans/backlog/GENERATORS.md §9.2 (merge gate M1) on a
+# The generator benchmarks of plans/reference/GENERATORS.md §9.2 (merge gate M1) on a
 # compiler: scripts/bench/generators.yo holds each workload of §6 as a hand-written
 # `Iterator` and as a `gen` block. Both arms are Yo source, built by YO at
 # `--optimize 2` with each C compiler of CCS.

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The C models of the generator and coroutine lowerings as a benchmark
-# (plans/backlog/GENERATORS.md §9.2's model column, G-0c; COROUTINES.md §5's table,
+# (plans/reference/GENERATORS.md §9.2's model column, G-0c; COROUTINES.md §5's table,
 # C-0b). scripts/bench/models/generators.c and coroutines.c are written by hand, not
 # compiler output: each workload as the hand-written iterator or state machine and as
 # the proposed lowering. They are built with gcc and clang at -O2, with every step free

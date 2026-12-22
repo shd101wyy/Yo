@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The cost of colouring (plans/backlog/GENERATORS.md §12), run on every release.
+"""The cost of colouring (plans/reference/GENERATORS.md §12), run on every release.
 
 A colour twin is one higher-order operation that std exports in more than one colour.
 The four counts come from `yo context`'s index of the binary's bundled std (signatures,

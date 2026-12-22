@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Hand-written resumable machines (plans/backlog/COROUTINES.md §9, row 2).
+"""Hand-written resumable machines (plans/reference/COROUTINES.md §9, row 2).
 
 A machine is a struct with a state tag and a step method: a field whose type is an enum
 defined in the same file, and a method in an `impl` of the struct whose body both

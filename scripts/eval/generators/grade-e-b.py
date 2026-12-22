@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Grade one solution of the authorship eval's gate run (plans/backlog/GENERATORS.md §9.3, E-b, M2).
+"""Grade one solution of the authorship eval's gate run (plans/reference/GENERATORS.md §9.3, E-b, M2).
 
 Usage: grade-e-b.py <solution.yo> <workdir>     (YO: the yo binary, default `yo` on PATH;
        YO_STD: a std directory passed as --std-path; EB_KIT: the kit directory, default e-b

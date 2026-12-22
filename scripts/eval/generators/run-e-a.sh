@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Stage E-a of the authorship eval (plans/backlog/GENERATORS.md §9.3): arm H writes the
+# Stage E-a of the authorship eval (plans/reference/GENERATORS.md §9.3): arm H writes the
 # four tasks as hand-written `Iterator`s, arm K as `gen` blocks, each from a one-page guide
 # (guide-H.md, guide-K.md) and the task (task.md). Arm K runs on a released compiler through
 # prepass.py and the eager shim gen-shim.yo, so this stage cannot see G6, the box rule or

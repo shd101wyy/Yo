@@ -63,7 +63,7 @@ static inline void* __yo_io_cell_alloc(size_t size) {
 }
 // An operation's fields, pending and with no continuation, leaving its header
 // alone: a cell's header is a fresh count of 1, an in-place operation's the
-// one its placement wrote (__yo_io_op_place, plans/backlog/ALLOCATION_FREE_ASYNC.md
+// one its placement wrote (__yo_io_op_place, plans/reference/ALLOCATION_FREE_ASYNC.md
 // AFA-8).
 static inline void __yo_io_op_init(__yo_io_future_t* f) {
   atomic_init(&f->state, 0);
@@ -163,7 +163,7 @@ typedef struct __yo_waker_token_t {
   // so a token stays one live waker for the loop however many handles it has.
   // Atomic because a clone or a release may run on a worker thread.
   _Atomic int handles;
-  // A park token (plans/backlog/ALLOCATION_FREE_ASYNC.md AFA-8): the token is
+  // A park token (plans/reference/ALLOCATION_FREE_ASYNC.md AFA-8): the token is
   // the park's state, and the operation that waits on it is started in place,
   // in the waiting frame, only when the task awaits (__yo_async_park_op). The
   // token cannot hold that operation's reference from the start: 'op' is the
@@ -176,7 +176,7 @@ typedef struct __yo_waker_token_t {
   _Atomic int pstate;
 } __yo_waker_token_t;
 
-// This thread's recycled park tokens (plans/backlog/ALLOCATION_FREE_ASYNC.md
+// This thread's recycled park tokens (plans/reference/ALLOCATION_FREE_ASYNC.md
 // AFA-9a), like the continuation free list: __yo_waker_park_new takes one and
 // re-fills every field, the owner loop gives one back when it drops the last
 // reference on its own thread, and __yo_async_free_cont_pool drains the list.
@@ -1135,7 +1135,7 @@ static void __yo_waker_release(void* p) {
 // polling I/O (issues/fixed/build-smoke-hangs-registry-perturbation.md).
 // Start a yield in \`f\`: pending now, completed by the next drain. The
 // IoVTable entry \`yield_now(ctx, op)\` starts it in the caller's operation
-// (plans/backlog/ALLOCATION_FREE_ASYNC.md AFA-8; the cell entry is deleted,
+// (plans/reference/ALLOCATION_FREE_ASYNC.md AFA-8; the cell entry is deleted,
 // Generation C). No cancel path: an aborted task's yield is completed by the
 // next drain, and the task lingers until then (an in-place yield holds its
 // task's block).
@@ -1552,7 +1552,7 @@ static void __yo_abort_walk_io_local(void* fut) {
 }
 
 // Run, or continue, the abort walk of the task \`task\`, whose root frame is
-// \`frame\` (plans/backlog/ALLOCATION_FREE_ASYNC.md §3: the walk drops the
+// \`frame\` (plans/reference/ALLOCATION_FREE_ASYNC.md §3: the walk drops the
 // frame's locals and those of every child frame embedded in it). True when
 // every live local has been dropped. False when a drop lingered: the task is
 // Aborting (-4), and its gate, stored in \`*gate_slot\`, resumes it once what
@@ -1597,7 +1597,7 @@ static void __yo_sm_drop_locals(void* sm, bool (*walk)(void*)) {
 }
 
 // The end of a task cell a sync-context await built in its own C frame
-// (plans/backlog/ALLOCATION_FREE_ASYNC.md §3, AFA-3): \`run_until\` returned,
+// (plans/reference/ALLOCATION_FREE_ASYNC.md §3, AFA-3): \`run_until\` returned,
 // so the task is terminal and its own reference is gone; the awaiter's is the
 // last. Its dispose runs here instead of the pool's, and the stack bytes the
 // frames poisoned are handed back to the C frame.
@@ -1616,7 +1616,7 @@ static void __yo_sm_stack_release(void* sm, void (*dispose)(void*), size_t size)
 }
 
 // A scoped child's task block embedded in its parent's frame
-// (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, AFA-6). \`io.spawn_scoped\`
+// (plans/reference/ALLOCATION_FREE_ASYNC.md §2, AFA-6). \`io.spawn_scoped\`
 // places the child's cell in a field of the frame that starts it, laid out
 // as an explicit allocator places a cell (__yo_rc_alloc_in): the extent and
 // the owner prefix in front, the header's tag bit set. Its last release,
@@ -1652,7 +1652,7 @@ static inline void* __yo_scoped_slot_place(void* slot, size_t size, size_t align
   return obj;
 }
 
-// An operation started in place (plans/backlog/ALLOCATION_FREE_ASYNC.md
+// An operation started in place (plans/reference/ALLOCATION_FREE_ASYNC.md
 // AFA-8): the in-place IoVTable entries (\`yield\`, \`park\`, \`sleep\`) and the
 // join wait start their operation in a field of the frame that awaits it,
 // \`__yo_op\` (one per frame: a frame awaits one operation at a time), laid
@@ -1921,7 +1921,7 @@ static void __yo_join_wait_add(__yo_io_future_t* w, void* task) {
 // operation registered as a waiter of each, which __yo_join_wait_add takes.
 // A run-time number of registrations cannot be unlinked from a frame, so this
 // wait is a cell of its own, a park no waker fires, and a stale entry fires it
-// harmlessly after it was cancelled (plans/backlog/ALLOCATION_FREE_ASYNC.md
+// harmlessly after it was cancelled (plans/reference/ALLOCATION_FREE_ASYNC.md
 // AFA-8: the "where possible" limit).
 static __yo_io_future_t* __yo_join_wait_new(void) {
   __yo_io_future_t* f = __yo_io_cell_new();
@@ -1943,7 +1943,7 @@ static bool __yo_join_op_cancel(__yo_io_future_t* w) {
 }
 
 // Start a join wait on \`task\` in the operation \`w\`, in place in the
-// joining frame (plans/backlog/ALLOCATION_FREE_ASYNC.md AFA-8). The same wait
+// joining frame (plans/reference/ALLOCATION_FREE_ASYNC.md AFA-8). The same wait
 // as __yo_join_wait_add's, with no park cell: a terminal task completes it at
 // once, and a running one fires it from its waiters. The waiter entry holds
 // a reference to the wait, so the joining task's block lingers until the
@@ -2045,7 +2045,7 @@ static uint64_t __yo_io_now_ns(void) {
 ///
 /// `in_place`: the field has the in-place shape, an operation the caller owns
 /// after `ctx` and no result (`sleep : (fn(ctx, op : *IoOp, ms : u64) -> unit)`,
-/// plans/backlog/ALLOCATION_FREE_ASYNC.md AFA-8). Every operation has that
+/// plans/reference/ALLOCATION_FREE_ASYNC.md AFA-8). Every operation has that
 /// form ONLY, `__yo_async_<label>_op` (`__yo_async_spawn_cwd_op`): the executor
 /// operations `sleep`, `park` and `yield_now` since AFA-8 Generation C, and
 /// the backend operations since AFA-9 Generation C
@@ -2054,7 +2054,7 @@ static uint64_t __yo_io_now_ns(void) {
 /// entry, and the fill reports it as an internal compiler error.
 ///
 /// The executor's yield is `yield_now`: `yield` is the `gen` body's builtin
-/// (plans/backlog/GENERATORS.md G-1).
+/// (plans/reference/GENERATORS.md G-1).
 native_io_entry_c_name :: (fn(label_in : &String, in_place : bool) -> Option(String))({
   label := label_in.clone();
   cond(

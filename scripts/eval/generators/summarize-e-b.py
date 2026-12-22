@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The tables and gates of the E-b gate run (plans/backlog/GENERATORS.md §9.3, M2).
+"""The tables and gates of the E-b gate run (plans/reference/GENERATORS.md §9.3, M2).
 
 Usage: summarize-e-b.py <OUT of run-e-b.sh> [G6 code, e.g. E0950]
        (EB_KIT: the kit directory, default e-b; its tasks.txt, if any, lists the tasks)

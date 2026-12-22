@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Generic-bounds census (plans/backlog/GENERIC_CONTRACT_MODEL.md, GCM-1c; the
+# Generic-bounds census (plans/reference/GENERIC_CONTRACT_MODEL.md, GCM-1c; the
 # numbers GCM-2's sweep is sized with).
 #
 # `YO_DEBUG_GENERIC_BOUNDS=census` makes the evaluator print one stderr line per
