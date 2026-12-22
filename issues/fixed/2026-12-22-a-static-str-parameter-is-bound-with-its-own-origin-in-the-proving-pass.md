@@ -54,8 +54,6 @@ Which declared origins were affected (each with a control that has no clause and
 | --- | --- |
 | `&(str, static)`, also in a generic function | E0923, or E0610 under `!` |
 | `&(i32, static)` | E0923 |
-| `ensures(r == s)` with a `&(str, static)` result | E0926 |
-| a `&(str, static)` result passed on, `is_x(r)` | E0914, from the run-time check's binding |
 | `v.*` on a `&i32` parameter in a `law`, or in an `impl-variance` task | E0621 |
 | a named origin, `&mut`, a slice, a holder `Option(&(str, p))` or `Option(&(str, static))` | accepted |
 
@@ -63,8 +61,10 @@ Which declared origins were affected (each with a control that has no clause and
 
 One binder, `bind_clause_name` (`src/evaluator/builtins/contracts.yo`), binds a clause's parameters and result label
 from their declared slots, for every environment a clause is evaluated in: the function's own proof, an inherited
-contract's, a law's, `impl-variance` and a call. A `&(str, static)` result is bound as a value at a contracted
-function's exits.
+contract's, a law's, `impl-variance` and a call.
+
+A `&(str, static)` **result** read in an `ensures` is still refused, by the run-time check's binding of it:
+`issues/2026-12-22-an-ensures-that-reads-a-static-str-result-is-refused.md`.
 
 ## Verification
 
