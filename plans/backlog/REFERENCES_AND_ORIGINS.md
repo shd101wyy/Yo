@@ -689,7 +689,11 @@ parameter):
 
   As built (v0.2.93): points 1 to 3 and 5, `_impl_member_header_origin_check`
   (`src/evaluator/values/impl.yo`), beside the older whole-result check. Point 4 is
-  the call side and lands after it. Two elided origins inside `Self` itself still
+  the call side and lands after it. Under a reference the trait's member writes itself, over a
+  receiver that alone carries an origin (`index : fn(self : &Self, i : usize) -> &Self.Output`,
+  `Output : Option(&String)`), an elided origin in the member's result is read as the header's: the place
+  lent lies in the receiver, so it holds what the receiver's type carries. Below a `&mut` this needs a header
+  with at most one origin. Two elided origins inside `Self` itself still
   compare equal (`issues/2026-12-22-a-member-that-returns-self-may-lend-its-receivers-own-storage.md`).
 - **Closures.** A capture-list entry spells origins like a field:
   `{ y : &(T, y), z : &mut(T, z) }` — the closure's type carries them; a
