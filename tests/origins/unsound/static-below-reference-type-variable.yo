@@ -1,0 +1,24 @@
+// expect: E0923
+// `s : &Option(A)` says nothing of what an `A` holds, so it is no holder of static references.
+T :: struct(n : i32, m : i32);
+_see :: (fn(t : &T) -> unit)(
+  if(t.n != i32(7), {
+    __yo_panic("x");
+  })
+);
+keep :: (fn(s : &Option(&(T, static)), h : &mut Option(&(T, static))) -> unit)({
+  h.* = s.*;
+});
+pass :: (fn(generic(A : Type), s : &Option(A), h : &mut Option(&(T, static)), where(A <: Copy)) -> unit)({
+  keep(s, h);
+});
+main :: (fn() -> unit)({
+  (mut(h) : Option(&(T, static))) = .None;
+  {
+    xs := T(n : i32(7), m : i32(0));
+    (z : Option(&T)) = .Some(&xs);
+    pass(&z, &mut h);
+  };
+  match(h, .Some(v) => _see(v), .None => __yo_panic("none"));
+});
+export(main);

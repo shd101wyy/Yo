@@ -1,0 +1,28 @@
+// expect: E0923
+// `&[&(T, static)]` takes no slice of a local's reference, also out of a method whose specialization is shared with the instance over `static`.
+{ ArrayList } :: import("std/collections/array-list");
+pragma(Pragma.AllowUnsafe);
+T :: struct(n : i32, m : i32);
+_see :: (fn(t : &T) -> unit)(
+  if(t.n != i32(7), {
+    __yo_panic("x");
+  })
+);
+(g : T) = T(n : i32(7), m : i32(4));
+keep :: (fn(s : &[&(T, static)], h : &mut Option(&(T, static))) -> unit)({
+  h.* = .Some(unsafe(__yo_slice_ptr(s).*));
+});
+main :: (fn() -> unit)({
+  (mut(h) : Option(&(T, static))) = .None;
+  {
+    xs := T(n : i32(7), m : i32(0));
+    (mut(k) : ArrayList(&(T, static))) = ArrayList(&(T, static)).new();
+    k.push(&g);
+    _n := k.as_slice().len();
+    mut(z) := ArrayList(&T).new();
+    z.push(&xs);
+    keep(z.as_slice(), &mut h);
+  };
+  match(h, .Some(v) => _see(v), .None => __yo_panic("none"));
+});
+export(main);

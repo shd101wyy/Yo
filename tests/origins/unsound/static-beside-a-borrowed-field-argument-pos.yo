@@ -1,0 +1,25 @@
+// expect: accept
+// The control: the part is static, the other one borrows a local.
+T :: struct(n : i32, m : i32);
+_see :: (fn(t : &T) -> unit)(
+  if(t.n != i32(7), {
+    __yo_panic("x");
+  })
+);
+(g : T) = T(n : i32(7), m : i32(4));
+Pair :: (fn(comptime(K) : Type, comptime(V) : Type) -> comptime(Type))(struct(k : K, v : V));
+keep :: (fn(p : Pair(&(T, static), &i32), h : &mut Option(&(T, static))) -> unit)({
+  h.* = .Some(p.k);
+});
+main :: (fn() -> unit)({
+  o := i32(7);
+  (mut(h) : Option(&(T, static))) = .None;
+  {
+    x := i32(1);
+    m := Pair(&(T, static), &i32)(k : &g, v : &x);
+    keep(m, &mut h);
+    keep(Pair(&(T, static), &i32)(k : &g, v : &x), &mut h);
+  };
+  match(h, .Some(v) => _see(v), .None => __yo_panic("none"));
+});
+export(main);

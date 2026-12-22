@@ -1,0 +1,24 @@
+// expect: E0923
+// A by-value parameter with one `static` part compares that part.
+T :: struct(n : i32, m : i32);
+_see :: (fn(t : &T) -> unit)(
+  if(t.n != i32(7), {
+    __yo_panic("x");
+  })
+);
+(g : T) = T(n : i32(7), m : i32(4));
+Pair :: (fn(comptime(K) : Type, comptime(V) : Type) -> comptime(Type))(struct(k : K, v : V));
+keep :: (fn(p : Pair(&(T, static), &i32), h : &mut Option(&(T, static))) -> unit)({
+  h.* = .Some(p.k);
+});
+main :: (fn() -> unit)({
+  o := i32(7);
+  (mut(h) : Option(&(T, static))) = .None;
+  {
+    xs := T(n : i32(7), m : i32(0));
+    m := Pair(&T, &i32)(k : &xs, v : &o);
+    keep(m, &mut h);
+  };
+  match(h, .Some(v) => _see(v), .None => __yo_panic("none"));
+});
+export(main);
