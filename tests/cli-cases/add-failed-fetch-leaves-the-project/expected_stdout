@@ -1,0 +1,60 @@
+$ yo install
+Found 1 dependency(ies) in <PROJ>/yo.toml:
+  - repo (path mylib)
+Resolving dependencies...
+Wrote yo.lock (1 package(s)).
+  repo → mylib
+Done.
+rc=0
+$ ! cp yo.toml yo.toml.was; cp yo.lock yo.lock.was
+rc=0
+$ ! for spec in "" @v1.0.0 @^1.0.0 "--branch main" "--rev <SHA1>"; do case $spec in -*) set -- file:///nonexistent/owner/repo.git $spec ;; *) set -- "file:///nonexistent/owner/repo.git$spec" ;; esac; echo "# yo add $*"; "$YO_SELF_BIN" add "$@"; echo "exit $?"; cmp yo.toml yo.toml.was && cmp yo.lock yo.lock.was && echo unchanged; done
+# yo add file:///nonexistent/owner/repo.git
+Resolving latest version for repo...
+error[E1501]: Repository not found or not accessible: file:///nonexistent/owner/repo.git (fatal: '/nonexistent/owner/repo.git' does not appear to be a git repository)
+help: run `yo explain E1501` for more information
+exit 1
+unchanged
+# yo add file:///nonexistent/owner/repo.git@v1.0.0
+error[E1501]: git ls-remote failed for file:///nonexistent/owner/repo.git: fatal: '/nonexistent/owner/repo.git' does not appear to be a git repository
+help: run `yo explain E1501` for more information
+exit 1
+unchanged
+# yo add file:///nonexistent/owner/repo.git@^1.0.0
+error[E1501]: Repository not found or not accessible: file:///nonexistent/owner/repo.git (fatal: '/nonexistent/owner/repo.git' does not appear to be a git repository)
+help: run `yo explain E1501` for more information
+exit 1
+unchanged
+# yo add file:///nonexistent/owner/repo.git --branch main
+error[E1501]: git ls-remote failed for file:///nonexistent/owner/repo.git: fatal: '/nonexistent/owner/repo.git' does not appear to be a git repository
+help: run `yo explain E1501` for more information
+exit 1
+unchanged
+# yo add file:///nonexistent/owner/repo.git --rev <SHA1>
+error[E1501]: git ls-remote failed for file:///nonexistent/owner/repo.git: fatal: '/nonexistent/owner/repo.git' does not appear to be a git repository
+help: run `yo explain E1501` for more information
+exit 1
+unchanged
+rc=0
+$ ! echo "# yo add ./badlib"; "$YO_SELF_BIN" add ./badlib; echo "exit $?"; cmp yo.toml yo.toml.was && cmp yo.lock yo.lock.was && echo unchanged
+# yo add ./badlib
+error[E1501]: git ls-remote failed for file:///nonexistent/owner/deep.git: fatal: '/nonexistent/owner/deep.git' does not appear to be a git repository
+help: run `yo explain E1501` for more information
+exit 1
+unchanged
+rc=0
+$ ! rm yo.lock yo.lock.was; "$YO_SELF_BIN" add file:///nonexistent/owner/new.git@v1.0.0; echo "exit $?"; cmp yo.toml yo.toml.was && test ! -e yo.lock && echo unchanged
+error[E1501]: git ls-remote failed for file:///nonexistent/owner/new.git: fatal: '/nonexistent/owner/new.git' does not appear to be a git repository
+help: run `yo explain E1501` for more information
+exit 1
+unchanged
+rc=0
+$ ! rm yo.toml.was
+rc=0
+$ yo add ./other
+Wrote yo.lock (2 package(s)).
+  repo → mylib
+  other → other
+Added other = { path = "other" } to [dependencies] in yo.toml
+Done. Import it with import("other").
+rc=0

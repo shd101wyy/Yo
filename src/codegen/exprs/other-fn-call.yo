@@ -1373,12 +1373,16 @@ _apply_ref_amp :: (fn(args : &ArrayList(String), param_is_ref : &ArrayList(bool)
     // a pair: its lend is `p`.
     tp_arg_ty := match(runtime_args.get(i).cloned(), .Some(tp_a) => match(context.base.get_expr_info(&tp_a), .Some(tp_ei) => tp_ei.ty(), .None => t_unit()), .None => t_unit());
     thin_place_at_thin_slot := (thin_place_pointer_code(&c, &tp_arg_ty).is_some() && match(slots.get(i), .Some(tp_slot) => (t_slot_is_borrow(&tp_slot) && type_is_sized(&t_slot_pointee(&tp_slot))), .None => false));
+    // A `&&str` slot is a pointer to a fat pair, so a `&str` argument there
+    // (`&a(i)` over an `Array(&str, n)`, `r` with `r := h.r`) is the place
+    // that holds the pair: its address, never the pair.
+    slot_takes_reference_place := match(slots.get(i), .Some(rp_slot) => (t_slot_is_borrow(&rp_slot) && t_slot_is_borrow(&t_slot_pointee(&rp_slot))), .None => false);
     fat_arg := (
       pref && !thin_place_at_thin_slot && match(
         runtime_args.get(i).cloned(),
         .Some(fa) => match(
           context.base.get_expr_info(&fa),
-          .Some(fei) => (match(expr_info_converted_runtime_type(&fei), .Some(fct) => !type_is_sized(&fct), .None => (!type_is_sized(&fei.ty()) || is_comptime_string_type(&fei.ty()))) || (t_slot_is_borrow(&fei.ty()) && !type_is_sized(&t_slot_pointee(&fei.ty())) && !is_reference_self_place(ast_expr_id(&fa)))),
+          .Some(fei) => (match(expr_info_converted_runtime_type(&fei), .Some(fct) => !type_is_sized(&fct), .None => (!type_is_sized(&fei.ty()) || is_comptime_string_type(&fei.ty()))) || (t_slot_is_borrow(&fei.ty()) && !type_is_sized(&t_slot_pointee(&fei.ty())) && !is_reference_self_place(ast_expr_id(&fa)) && !slot_takes_reference_place)),
           .None => false
         ),
         .None => false
