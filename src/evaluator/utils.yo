@@ -13039,7 +13039,7 @@ _deref_read_held_into :: (
     if(is_body_parameter(&rt_v, env), {
       return(false);
     });
-    return(_type_held_origins_into(&variable_value_type(&rt_v), r, env, out));
+    return(_type_held_origins_into(&t_slot_pointee(&variable_slot_type(&rt_v)), r, env, out));
   });
   (ri : usize) = usize(0);
   while(ri < referents.len(), ri = (ri + usize(1)), {
@@ -17043,6 +17043,16 @@ place_write_join :: (fn(root : &Variable, value : &AstExpr, env : &Environment, 
   holder_names := _written_part_origin_names(root, &lhs, env, ctx);
   if(holder_names.len() == usize(0), {
     origin_param_names_of(&holder_ty, &mut holder_names, u32(0));
+  });
+  // A lend stored whole through a reference whose pointee spells only
+  // `static` (`a.* = &b.*.*`): only a static value may flow into it, as at a
+  // field write, which checks this before it comes here (VERDICTS-74 rule 2).
+  if(lhs.is_none() && ((holder_names.len() == usize(0)) && type_spells_checked_static(&holder_ty)), {
+    match(
+      _static_value_offense(value, env, ctx),
+      .Some(what) => try(_static_origin_reject(&root.*.*.name, &holder_ty, &what, &ast_expr_token(value), ctx)),
+      .None => ()
+    );
   });
   if(holder_names.len() > usize(0), {
     try(_bind_join_subset_check(root, &holder_ty, &holder_names, &roots, value, env, ctx));
