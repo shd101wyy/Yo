@@ -43,10 +43,16 @@ With `mut(h) := …` in place of the pattern, all of them are E0911.
 - `_pin_reference_handle` returns without a pin, so the `&mut` handle `a` stays usable while a reborrow through it is stored (the fourth);
 - the scope check of `bind_join_roots_for`, `_lb_join_root_end`, `lb_holder_moved` and the loop logs (`lb_loop_note_join_sink`, `lb_loop_note_repoint`) skip the variable.
 
-## Fix direction
+## Fix
 
-Give every binding form a site: a tuple destructuring's names have their statement's block and index; a pattern's payload names have the arm's body (its statements, from index 0, and its last token as the scope's end). A variable with no site at all (a parameter) then is the only `.None` left, and `bind_join_roots_for` should treat it as live to the end of the body, not as dead at the join.
+Every binding form has a site now. The stack of scopes being evaluated (`g_lb_blocks`) holds the `match` arms beside the begin blocks: `evaluate_match` pushes each arm before its pattern (`local_borrow_arm_begin`) and pops it on every path out, an error included.
 
-## Test
+- `_lb_binding_site_of` finds a name in a begin block by the statement that binds it, a destructuring's pattern included (`_lb_stmt_binds`, `_lb_pattern_binds`), and in an arm by its pattern. An arm's statements are its guard and then its body's, so a store in the guard is live into the body, and the arm's last token is the scope's end.
+- A site is the statements after the binding, not the binding statement, so one function (`_lb_range_after`) computes the range for a block's binding and for an arm's.
+- A holder that still has no site and is no parameter is taken to be live to the end of the body, where it was dead at once (`_lb_unsited_end`); a `&mut` handle without a site is pinned to there, where it was not pinned.
 
-The four functions become rows of `tests/origins/unsound/` (`// expect: E0911`), each with a `-pos` twin that reads before the write.
+Each reader of a site gains the pattern names with it: the join's live range, the scope check of a stored root (a name a pattern bound inside a block may not be stored in a holder that outlives the block), the rule-P pin of a `&mut` handle, the shortening of a moved holder's range, and the loop logs. With the scope's end, a payload whose type reaches a `Drop` keeps what it holds borrowed to the end of its arm.
+
+## Verification
+
+@@VERIFY@@
