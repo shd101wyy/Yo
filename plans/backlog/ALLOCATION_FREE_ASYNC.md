@@ -60,7 +60,10 @@ about 1% of a call's time). AFA-9a (the timer node and the park token stop alloc
 Generation A in v0.2.90, B in v0.2.91, C in v0.2.92 (§5, "AFA-9, measured"). Generation B was built on
 2026-12-16 (lane `v0291/afa9-gen-b`, parked for v0.2.91): every std I/O call starts its operation in place, and
 the mallocs per call read 0 on io_uring and on epoll, from a task, from `main` and from a plain function (§5,
-"AFA-9 Generation B, built").** The fact base is `origin/develop`
+"AFA-9 Generation B, built"). Generation C was built on 2026-12-18 (lane `v0292/afa9c`, stacked on Generation B, for
+v0.2.92): the backend operations' cell entries, the four caller-less entries and the completed-future constructors are
+deleted, so an I/O operation exists only in place and no backend makes an operation cell. AFA-9 ends (§5, "AFA-9
+Generation C, built").** The fact base is `origin/develop`
 `1ce232268`. The probes ran on a develop binary carrying the E0614 rider
 (VERDICTS-80), with its own std; their sources and logs are the
 `v81-probes/` directory of the verdict (`MEASURED.txt`).
@@ -463,7 +466,7 @@ argument, `IoOp`) lands as a compiler builtin one release before std uses it.
 | **AFA-9a** | v0.2.89 | no | Two per-thread free lists: the timer node (`__yo_timer_arm`) and the park token (`__yo_waker_park_new`) | The malloc column of the benchmark table reads 0 in every mode (a counting `malloc` shim; [`VERDICTS-119`](../verdicts/VERDICTS-119-afa9.md) F7). Before: `timeout` 1, `pingpong` 2, `mutex` 2; built in v0.2.89: 0, 0, 0 (`tests/cli-cases/afa9a-sleep-and-park-recycle-their-nodes` pins a sleep's expiry and a park woken before its wait) |
 | **AFA-9 A** | v0.2.90 | no | The in-place body of every backend operation on every runtime, the cell shape kept as its wrapper; the fill's in-place arm; the ring's datagram record; IOCP's pipe-read record, wide path and socket registry | `tests/internal/io-native-runtime.test.yo`: every backend defines `__yo_async_<label>_op`. The async suites on every leg. Built 2026-12-14 (lane `v0290/afa9-gen-a`, parked for v0.2.90): 31 live entries in place on all five runtimes, plus the 19 Linux twins, and a pool for IOCP's pipe-write FIFO ([`issues/fixed/2026-12-14-a-write-to-an-idle-pipe-allocates-its-fifo-on-iocp.md`](../../issues/fixed/2026-12-14-a-write-to-an-idle-pipe-allocates-its-fifo-on-iocp.md)). Measured on the lane's stage 1 (malloc shim, N = 10,000), on io_uring and on epoll: a datagram `send` + `recvfrom` per iteration on a socketpair, both completing inline, 2.00 mallocs per iteration through std's cell entries (unchanged by design) and 0.00 started in place; two tasks ping-ponging over two datagram socketpairs, so that every `recvfrom` parks (io_uring: `RECVMSG` with its datagram record), 4.00 through the cells and 0.00 in place (3 blocks for the whole run on io_uring, the records and the fd bucket, recycled after). macOS, Windows and wasm compile-checked only (cross-emitted C). Notes for B below the measurements ("AFA-9 Generation A, built") |
 | **AFA-9 B** | v0.2.91 | A (the seed carries A) | The prelude's 31 operation fields take `op : *IoOp` and its four caller-less fields (`scandir`, `opendir`, `readdir`, `closedir`) are deleted; the 50 `std/sys` sites start their operation in place; `completed` deleted; the seven tests | **Mallocs per std I/O call 1 → 0**, both Linux backends, a task and `main`. `bench-vs-libuv.sh` within noise. `std-vs-raw` no worse. Built 2026-12-16 (lane `v0291/afa9-gen-b`, parked for v0.2.91): 1.00 → 0.00 mallocs per call in all 48 measured rows (8 operations, 3 contexts, 2 backends) and for a parked datagram `recvfrom`; `tests/cli-cases/afa9b-std-io-calls-allocate-nothing` pins it on a TLSF heap. Instructions per one-byte send: 457.6 → 335.5 awaiting `std/sys/tcp` directly, 560.3 → 450.2 through `TcpStream.write` (the ratio std/raw 1.224 → 1.342, because the direct await saved more). Needs a seed that carries Generation A: the v0.2.89 seed stops at the table fill. Measurements below ("AFA-9 Generation B, built") |
-| **AFA-9 C** | v0.2.92 | none (stage 1 does not depend on it) | The cell twins, the four caller-less entries and the cell constructors deleted | The emitted C has none of them |
+| **AFA-9 C** | v0.2.92 | none (stage 1 does not depend on it) | The cell twins, the four caller-less entries and the cell constructors deleted | The emitted C has none of them. Built 2026-12-18 (lane `v0292/afa9c`, stacked on B; stage 1 built by the v0.2.90 seed): the emitted C of the `afa9b` probe has no `__yo_async_<label>_start`, no completed-future constructor and two `__yo_io_cell_new()` calls (`__yo_io_op_new()` and the join wait) on all four targets, down from 33 to 47; `tests/internal/io-native-runtime.test.yo` pins it. Below ("AFA-9 Generation C, built") |
 
 ### Benchmark table (filled in per stage)
 
@@ -848,6 +851,30 @@ Both paths lose the cell's malloc and free (about 110 to 122 instructions). `Tcp
 | `file` | 2.03, 4.82 | 2.07, 4.23 | 2.36, 4.29 | 2.12, 5.30 | 2.12, 4.86 |
 
 Every after ratio lies within the spread of the before runs or above it, except `echo_conc` in two of the three after runs (io_uring 1.03 and 1.09 against 1.11 and 1.14; epoll 1.00 and 0.90 against 1.04 and 1.09); the third after run reads 1.13 and 1.12. Within noise, as VERDICTS-119 expected (no row was predicted to move). The before arm needed `scripts/bench/io-bench.yo` fixed first ([`issues/fixed/2026-12-16-the-io-benchmark-fails-e0917-with-a-std-outside-its-checkout.md`](../../issues/fixed/2026-12-16-the-io-benchmark-fails-e0917-with-a-std-outside-its-checkout.md)).
+
+### AFA-9 Generation C, built
+
+Built 2026-12-18 on `v0292/afa9c` (for v0.2.92), stacked on Generation B (`0fe41d2c5`). What it deleted, on all five runtimes:
+
+- **The 31 cell twins** `__yo_async_<label>_start` (`__yo_async_spawn_start_cwd`): each was the three-line wrapper Generation A left, a `__yo_io_cell_new()` cell with the in-place body run on it. Windows' forward declaration of the `send` twin went with them.
+- **The four caller-less entries** (`scandir`, `opendir`, `readdir`, `closedir`; Q9-2 (a), F12): 16 functions (Linux and macOS share one copy, wasm has two arms, Windows its own) and IOCP's `__yo_win_opendir_state_t`. The `int32_t` narrowing of a `DIR*` is gone with them ([`issues/fixed/2026-12-13-four-io-vtable-entries-have-no-caller-and-opendir-narrows-a-dir-pointer-to-int32.md`](../../issues/fixed/2026-12-13-four-io-vtable-entries-have-no-caller-and-opendir-narrows-a-dir-pointer-to-int32.md)).
+- **The completed-future constructors** `__yo_io_future_completed` (the native entries) and `__yo_wasm_io_completed` (wasm's caller-less entries).
+- **The fill's cell arm**: `native_io_entry_c_name` maps an operation only in the in-place shape, so an `IoVTable` field of the cell shape names no entry and the fill reports it as an internal compiler error. `__yo_io_future_completed` leaves the async-runtime extern list (`is_async_runtime_extern_name`).
+
+What stays a cell: `__yo_io_op_new()` outside an `io.async` body (the C-stack path) and the wait on several tasks (`__yo_join_wait_new`), both `__yo_io_cell_new()` in the core runtime. No backend calls `__yo_io_cell_new` or `__yo_io_cell_alloc`.
+
+`src/` loses 1,044 lines and gains 45 (comments). The seed: stage 1 was built by the v0.2.90 seed, which carries Generation A, against the tree's std, which is Generation B's; stage 1 does not depend on C, as the verdict predicted, because a compiler emits its own runtime.
+
+**The emitted C of one probe** (`tests/cli-cases/afa9b-std-io-calls-allocate-nothing/fixture/main.yo`, `--emit-c`, the tree's std). Before is Generation B's stage 1 (`e5e9cff71`); after is this branch's (`492b31822`). Between the two the C differs only by deleted lines and 12 to 15 changed comment lines.
+
+| Target | Lines before → after | `__yo_async_<label>_start` | completed-future constructor | `__yo_io_cell_new()` calls |
+| --- | --- | --- | --- | --- |
+| `x86_64-unknown-linux-gnu` | 18,322 → **18,077** | 35 → **0** | 1 → **0** | 33 → **2** |
+| `x86_64-apple-darwin` | 16,902 → **16,660** | 35 → **0** | 1 → **0** | 33 → **2** |
+| `x86_64-pc-windows-gnu` | 19,123 → **18,788** | 36 → **0** (one is a declaration) | 1 → **0** | 33 → **2** |
+| `wasm32-wasip1` | 14,600 → **14,307** | 53 → **0** (both arms) | 10 → **0** | 47 → **2** |
+
+Cross-compiled with `zig cc -c` (zig 0.16), before and after: darwin 0 errors and the same 41 warnings, windows-gnu 0 errors and the same 43 warnings, wasm32-wasip1 the same 12 errors (the pre-existing wasi-libc `signal.h` mismatch). macOS, Windows and wasm are compile-checked only. Nothing that runs changed, so the mallocs stay at Generation B's 0 (the cli-case `afa9b-std-io-calls-allocate-nothing` passes unchanged).
 
 ## 6. Rejected
 
