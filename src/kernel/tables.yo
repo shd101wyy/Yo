@@ -1,0 +1,161 @@
+//! The two tables under the proof kernel: `Chains`, the hash chains that make
+//! an arena hash-consed, and `Memo`, a map from two ids to one that is emptied
+//! in constant time.
+{ ArrayList } :: import("std/collections/array-list");
+/// "No such id". Every arena of the kernel is indexed by a `u32` and refuses
+/// to grow to this many entries.
+NONE :: u32(4294967295);
+/// Mixes two words into a hash.
+mix :: (fn(a : u32, b : u32, ensures((a != u32(0)) || (b != u32(0)) || (r == u32(0)))) -> (r : u32))({
+  (mut(x) : u64) = ((u64(a) ^ u64(b).wrapping_mul(u64(11400714819323198485))).wrapping_mul(u64(13787848793156543929)));
+  x = (x ^ (x >> u32(32)));
+  u32(x & u64(4294967295))
+});
+/// The hash chains of one arena. Entry `i` of the arena has entry `i` here:
+/// its hash, and the entry before it in the same bucket. A chain is newest
+/// first, so `truncate` can pop the newest entries and leave the rest as they
+/// were.
+Chains :: struct(
+  _heads : ArrayList(u32),
+  _next : ArrayList(u32),
+  _hash : ArrayList(u32)
+);
+impl(
+  Chains,
+  new : (fn(ensures(r._next.is_empty())) -> (r : Self))({
+    mut(h) := ArrayList(u32).new();
+    h.resize(usize(1024), &NONE);
+    Self(_heads : h, _next : ArrayList(u32).new(), _hash : ArrayList(u32).new())
+  }),
+  /// How many entries the arena has.
+  len : (fn(self : &Self, ensures(r == self._hash.len())) -> (r : usize))(self._next.len()),
+  /// The newest entry in the bucket of `h`, or `NONE`.
+  first : (fn(self : &Self, h : u32, ensures((r == NONE) || (usize(r) < self._next.len()))) -> (r : u32))(
+    self._heads(usize(h) & (self._heads.len() - usize(1)))
+  ),
+  /// The next older entry in the bucket of entry `i`, or `NONE`.
+  next : (fn(self : &Self, i : u32, ensures((r == NONE) || (r < i))) -> (r : u32))(self._next(usize(i))),
+  /// The hash entry `i` was added with.
+  hash : (fn(self : &Self, i : u32, ensures(r == self._hash(usize(i)))) -> (r : u32))(self._hash(usize(i))),
+  /// Adds the arena's next entry under the hash `h` and returns its id.
+  add : (fn(self : &mut Self, h : u32, ensures(usize(r) == (self._next.len() - usize(1)))) -> (r : u32))({
+    if(self._next.len() >= self._heads.len(), self._grow());
+    i := u32(self._next.len());
+    b := (usize(h) & (self._heads.len() - usize(1)));
+    self._next.push(self._heads(b));
+    self._hash.push(h);
+    self._heads(b) = i;
+    i
+  }),
+  /// Doubles the buckets and threads every entry again, oldest first.
+  _grow : (fn(self : &mut Self, ensures(self._heads.len() > self._next.len())) -> unit)({
+    n := (self._heads.len() * usize(2));
+    self._heads.clear();
+    self._heads.resize(n, &NONE);
+    (mut(i) : usize) = usize(0);
+    while(i < self._hash.len(), i = (i + usize(1)), {
+      b := (usize(self._hash(i)) & (n - usize(1)));
+      self._next(i) = self._heads(b);
+      self._heads(b) = u32(i);
+    });
+  }),
+  /// Forgets every entry from `n` on.
+  truncate : (fn(self : &mut Self, n : usize, ensures(self._next.len() <= n)) -> unit)({
+    mask := (self._heads.len() - usize(1));
+    while(self._next.len() > n, {
+      i := (self._next.len() - usize(1));
+      self._heads(usize(self._hash(i)) & mask) = self._next(i);
+      self._next.pop();
+      self._hash.pop();
+    });
+  })
+);
+/// A map from a pair of ids to an id. `clear` starts a new epoch, so emptying
+/// a large map costs nothing; a slot of an older epoch reads as empty.
+Memo :: struct(
+  _key : ArrayList(u64),
+  _val : ArrayList(u32),
+  _epoch : ArrayList(u32),
+  _now : u32,
+  _count : usize
+);
+_MEMO_START :: usize(64);
+impl(
+  Memo,
+  new : (fn(ensures(r._count == usize(0))) -> (r : Self))({
+    mut(k) := ArrayList(u64).new();
+    k.resize(_MEMO_START, &u64(0));
+    mut(v) := ArrayList(u32).new();
+    v.resize(_MEMO_START, &u32(0));
+    mut(e) := ArrayList(u32).new();
+    e.resize(_MEMO_START, &u32(0));
+    Self(_key : k, _val : v, _epoch : e, _now : u32(1), _count : usize(0))
+  }),
+  /// How many pairs the map holds.
+  len : (fn(self : &Self, ensures(r <= self._key.len())) -> (r : usize))(self._count),
+  /// Empties the map.
+  clear : (fn(self : &mut Self, ensures(self._count == usize(0))) -> unit)({
+    self._count = usize(0);
+    if(self._now == u32(4294967295), {
+      n := self._epoch.len();
+      self._epoch.clear();
+      self._epoch.resize(n, &u32(0));
+      self._now = u32(0);
+    });
+    self._now = (self._now + u32(1));
+  }),
+  /// The slot that holds `k`, or the empty one where it belongs.
+  _slot : (fn(self : &Self, k : u64, ensures((self._epoch(r) != self._now) || (self._key(r) == k))) -> (r : usize))({
+    mask := (self._key.len() - usize(1));
+    h := mix(u32(k >> u32(32)), u32(k & u64(4294967295)));
+    (mut(i) : usize) = (usize(h) & mask);
+    while((self._epoch(i) == self._now) && (self._key(i) != k), {
+      i = ((i + usize(1)) & mask);
+    });
+    i
+  }),
+  /// The id stored for `(a, b)`, or `NONE`.
+  get : (fn(self : &Self, a : u32, b : u32, ensures((self._count > usize(0)) || (r == NONE))) -> (r : u32))({
+    i := self._slot((u64(a) << u32(32)) | u64(b));
+    if(self._epoch(i) == self._now, self._val(i), NONE)
+  }),
+  /// Stores `v` for `(a, b)`.
+  put : (fn(self : &mut Self, a : u32, b : u32, v : u32, ensures(self._count > usize(0))) -> unit)({
+    if(((self._count + usize(1)) * usize(2)) > self._key.len(), self._grow());
+    k := ((u64(a) << u32(32)) | u64(b));
+    i := self._slot(k);
+    if(self._epoch(i) != self._now, {
+      self._epoch(i) = self._now;
+      self._key(i) = k;
+      self._count = (self._count + usize(1));
+    });
+    self._val(i) = v;
+  }),
+  _grow : (fn(self : &mut Self, ensures(self._key.len() > self._count)) -> unit)({
+    n := (self._key.len() * usize(2));
+    mut(ok) := ArrayList(u64).new();
+    mut(ov) := ArrayList(u32).new();
+    (mut(i) : usize) = usize(0);
+    while(i < self._key.len(), i = (i + usize(1)), {
+      if(self._epoch(i) == self._now, {
+        ok.push(self._key(i));
+        ov.push(self._val(i));
+      });
+    });
+    self._key.clear();
+    self._key.resize(n, &u64(0));
+    self._val.clear();
+    self._val.resize(n, &u32(0));
+    self._epoch.clear();
+    self._epoch.resize(n, &u32(0));
+    self._now = u32(1);
+    i = usize(0);
+    while(i < ok.len(), i = (i + usize(1)), {
+      j := self._slot(ok(i));
+      self._epoch(j) = self._now;
+      self._key(j) = ok(i);
+      self._val(j) = ov(i);
+    });
+  })
+);
+export(NONE, mix, Chains, Memo);

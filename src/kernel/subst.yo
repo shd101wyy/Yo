@@ -1,0 +1,464 @@
+//! Replacement in terms: bound variables by terms (`instantiate`), free
+//! variables by bound ones (`abstract_`), universe parameters by levels
+//! (`subst_levels`), and the binders built from free variables.
+//!
+//! A term is a graph with sharing, so each walk keeps what it computed for a
+//! node at an offset in a `Memo`; without it a small shared term would cost
+//! its size as a tree.
+{ ArrayList } :: import("std/collections/array-list");
+{ NONE, Memo } :: import("./tables.yo");
+{
+  Store,
+  Term,
+  ANONYMOUS,
+  NO_LEVELS,
+  T_BVAR,
+  T_FVAR,
+  T_SORT,
+  T_CONST,
+  T_APP,
+  T_LAM,
+  T_PI,
+  T_LET,
+  T_PROJ
+} :: import("./store.yo");
+{ subst_level } :: import("./level.yo");
+/// The tables the walks reuse, so that a replacement allocates nothing.
+Scratch :: struct(
+  inst : Memo,
+  lift : Memo,
+  abst : Memo,
+  lev : Memo
+);
+impl(
+  Scratch,
+  new : (fn(ensures(r.inst.len() == usize(0))) -> (r : Self))(
+    Self(inst : Memo.new(), lift : Memo.new(), abst : Memo.new(), lev : Memo.new())
+  )
+);
+/// Rebuilds the node `t` (which is `n`) over new children `a`, `b` and `c`.
+_rebuild :: (fn(st : &mut Store, t : u32, n : Term, a : u32, b : u32, c : u32, ensures(((a != n.a) || (b != n.b) || (c != n.c)) || (r == t))) -> (r : u32))(
+  cond(
+    ((a == n.a) && (b == n.b) && (c == n.c)) => t,
+    (n.kind == T_APP) => st.app(a, b),
+    (n.kind == T_LAM) => st.lam(n.d, n.info, a, b),
+    (n.kind == T_PI) => st.pi(n.d, n.info, a, b),
+    (n.kind == T_LET) => st.let_(n.d, a, b, c),
+    true => st.proj(n.a, n.b, c)
+  )
+);
+/// `t` with the loose bound variables from `from` on raised by `by`.
+_lift :: (fn(st : &mut Store, memo : &mut Memo, t : u32, from : u32, by : u32, ensures((st.term(t).lbr > from) || (r == t))) -> (r : u32))({
+  n := st.term(t);
+  if(n.lbr <= from, {
+    return(t);
+  });
+  if(n.kind == T_BVAR, {
+    return(st.bvar(n.a + by));
+  });
+  hit := memo.get(t, from);
+  if(hit != NONE, {
+    return(hit);
+  });
+  out := cond(
+    (n.kind == T_PROJ) => {
+      c := _lift(st, memo, n.c, from, by);
+      _rebuild(st, t, n, n.a, n.b, c)
+    },
+    (n.kind == T_APP) => {
+      a := _lift(st, memo, n.a, from, by);
+      b := _lift(st, memo, n.b, from, by);
+      _rebuild(st, t, n, a, b, n.c)
+    },
+    (n.kind == T_LET) => {
+      a := _lift(st, memo, n.a, from, by);
+      b := _lift(st, memo, n.b, from, by);
+      c := _lift(st, memo, n.c, from + u32(1), by);
+      _rebuild(st, t, n, a, b, c)
+    },
+    true => {
+      a := _lift(st, memo, n.a, from, by);
+      b := _lift(st, memo, n.b, from + u32(1), by);
+      _rebuild(st, t, n, a, b, n.c)
+    }
+  );
+  memo.put(t, from, out);
+  out
+});
+/// `t` with every loose bound variable raised by `by`.
+lift :: (fn(st : &mut Store, sc : &mut Scratch, t : u32, by : u32, ensures((by != u32(0)) || (r == t))) -> (r : u32))({
+  if((by == u32(0)) || (st.term(t).lbr == u32(0)), {
+    return(t);
+  });
+  sc.lift.clear();
+  _lift(st, &mut sc.lift, t, u32(0), by)
+});
+_inst :: (
+  fn(
+    st : &mut Store,
+    sc : &mut Scratch,
+    t : u32,
+    off : u32,
+    args : &ArrayList(u32),
+    lo : usize,
+    hi : usize,
+    ensures((st.term(t).lbr > off) || (r == t))
+  ) -> (r : u32)
+)({
+  n := st.term(t);
+  if(n.lbr <= off, {
+    return(t);
+  });
+  if(n.kind == T_BVAR, {
+    // `n.a >= off` here: the variable is loose at this depth.
+    k := usize(n.a - off);
+    if(k < (hi - lo), {
+      return(lift(st, sc, args((hi - usize(1)) - k), off));
+    });
+    return(st.bvar(n.a - u32(hi - lo)));
+  });
+  hit := sc.inst.get(t, off);
+  if(hit != NONE, {
+    return(hit);
+  });
+  out := cond(
+    (n.kind == T_APP) => {
+      a := _inst(st, sc, n.a, off, args, lo, hi);
+      b := _inst(st, sc, n.b, off, args, lo, hi);
+      _rebuild(st, t, n, a, b, n.c)
+    },
+    (n.kind == T_PROJ) => {
+      c := _inst(st, sc, n.c, off, args, lo, hi);
+      _rebuild(st, t, n, n.a, n.b, c)
+    },
+    (n.kind == T_LET) => {
+      a := _inst(st, sc, n.a, off, args, lo, hi);
+      b := _inst(st, sc, n.b, off, args, lo, hi);
+      c := _inst(st, sc, n.c, off + u32(1), args, lo, hi);
+      _rebuild(st, t, n, a, b, c)
+    },
+    true => {
+      a := _inst(st, sc, n.a, off, args, lo, hi);
+      b := _inst(st, sc, n.b, off + u32(1), args, lo, hi);
+      _rebuild(st, t, n, a, b, n.c)
+    }
+  );
+  sc.inst.put(t, off, out);
+  out
+});
+/// `t` under the binders whose arguments are `args(lo) .. args(hi - 1)`,
+/// outermost first: the innermost bound variable 0 becomes `args(hi - 1)`, and
+/// the loose variables beyond them drop by `hi - lo`.
+instantiate_range :: (
+  fn(
+    st : &mut Store,
+    sc : &mut Scratch,
+    t : u32,
+    args : &ArrayList(u32),
+    lo : usize,
+    hi : usize,
+    requires((lo <= hi) && (hi <= args.len())),
+    ensures((st.term(t).lbr != u32(0)) || (r == t))
+  ) -> (r : u32)
+)({
+  if((st.term(t).lbr == u32(0)) || (lo == hi), {
+    return(t);
+  });
+  sc.inst.clear();
+  _inst(st, sc, t, u32(0), args, lo, hi)
+});
+/// `instantiate_range` over all of `args`.
+instantiate :: (fn(st : &mut Store, sc : &mut Scratch, t : u32, args : &ArrayList(u32), ensures((st.term(t).lbr != u32(0)) || (r == t))) -> (r : u32))(
+  instantiate_range(st, sc, t, args, usize(0), args.len())
+);
+/// The body `t` of one binder with `x` for its variable.
+instantiate1 :: (fn(st : &mut Store, sc : &mut Scratch, t : u32, x : u32, ensures((st.term(t).lbr != u32(0)) || (r == t))) -> (r : u32))({
+  if(st.term(t).lbr == u32(0), {
+    return(t);
+  });
+  args := ArrayList(u32).from([x,]);
+  instantiate_range(st, sc, t, &args, usize(0), usize(1))
+});
+_abstract :: (
+  fn(
+    st : &mut Store,
+    memo : &mut Memo,
+    t : u32,
+    off : u32,
+    fvs : &ArrayList(u32),
+    n_fvs : usize,
+    ensures(st.term(t).has_fvar || (r == t))
+  ) -> (r : u32)
+)({
+  n := st.term(t);
+  if(!n.has_fvar, {
+    return(t);
+  });
+  if(n.kind == T_FVAR, {
+    // The newest binders are looked up most.
+    (mut(i) : usize) = n_fvs;
+    while(i > usize(0), {
+      i = (i - usize(1));
+      if(fvs(i) == t, {
+        return(st.bvar(off + u32((n_fvs - usize(1)) - i)));
+      });
+    });
+    return(t);
+  });
+  hit := memo.get(t, off);
+  if(hit != NONE, {
+    return(hit);
+  });
+  out := cond(
+    (n.kind == T_APP) => {
+      a := _abstract(st, memo, n.a, off, fvs, n_fvs);
+      b := _abstract(st, memo, n.b, off, fvs, n_fvs);
+      _rebuild(st, t, n, a, b, n.c)
+    },
+    (n.kind == T_PROJ) => {
+      c := _abstract(st, memo, n.c, off, fvs, n_fvs);
+      _rebuild(st, t, n, n.a, n.b, c)
+    },
+    (n.kind == T_LET) => {
+      a := _abstract(st, memo, n.a, off, fvs, n_fvs);
+      b := _abstract(st, memo, n.b, off, fvs, n_fvs);
+      c := _abstract(st, memo, n.c, off + u32(1), fvs, n_fvs);
+      _rebuild(st, t, n, a, b, c)
+    },
+    true => {
+      a := _abstract(st, memo, n.a, off, fvs, n_fvs);
+      b := _abstract(st, memo, n.b, off + u32(1), fvs, n_fvs);
+      _rebuild(st, t, n, a, b, n.c)
+    }
+  );
+  memo.put(t, off, out);
+  out
+});
+/// `t` with the first `n` free variables of `fvs` turned into bound ones, the
+/// last of them the innermost. `t` has no loose bound variable.
+abstract_n :: (
+  fn(st : &mut Store, sc : &mut Scratch, t : u32, fvs : &ArrayList(u32), n : usize, requires((n <= fvs.len()) && (st.term(t).lbr == u32(0))), ensures(usize(st.term(r).lbr) <= n)) -> (r : u32)
+)({
+  if((n == usize(0)) || !st.term(t).has_fvar, {
+    return(t);
+  });
+  sc.abst.clear();
+  _abstract(st, &mut sc.abst, t, u32(0), fvs, n)
+});
+_loose :: (fn(st : &Store, seen : &mut Memo, t : u32, k : u32, ensures(!r || (st.term(t).lbr > k))) -> (r : bool))({
+  n := st.term(t);
+  if((n.lbr <= k) || (seen.get(t, k) != NONE), {
+    return(false);
+  });
+  found := cond(
+    (n.kind == T_BVAR) => (n.a == k),
+    (n.kind == T_APP) => (_loose(st, seen, n.a, k) || _loose(st, seen, n.b, k)),
+    (n.kind == T_PROJ) => _loose(st, seen, n.c, k),
+    (n.kind == T_LET) => (_loose(st, seen, n.a, k) || _loose(st, seen, n.b, k) || _loose(st, seen, n.c, k + u32(1))),
+    true => (_loose(st, seen, n.a, k) || _loose(st, seen, n.b, k + u32(1)))
+  );
+  if(!found, {
+    seen.put(t, k, u32(0));
+  });
+  found
+});
+/// Whether bound variable `k` is loose in `t`.
+has_loose_bvar :: (fn(st : &Store, sc : &mut Scratch, t : u32, k : u32, ensures(!r || (st.term(t).lbr > k))) -> (r : bool))({
+  sc.abst.clear();
+  _loose(st, &mut sc.abst, t, k)
+});
+/// `body` under binders for the free variables `fvs`, as products when
+/// `kind` is `T_PI` and as functions when it is `T_LAM`. A `let` variable gives
+/// a `let`, or nothing when `body` does not use it and `drop_let` is set.
+bind :: (
+  fn(
+    st : &mut Store,
+    sc : &mut Scratch,
+    kind : u8,
+    fvs : &ArrayList(u32),
+    body : u32,
+    drop_let : bool,
+    requires(((kind == T_PI) || (kind == T_LAM)) && (st.term(body).lbr == u32(0))),
+    ensures(st.term(r).lbr == u32(0))
+  ) -> (r : u32)
+)({
+  (mut(out) : u32) = abstract_n(st, sc, body, fvs, fvs.len());
+  (mut(i) : usize) = fvs.len();
+  while(i > usize(0), {
+    i = (i - usize(1));
+    v := st.fvar_of(fvs(i));
+    cond(
+      (v.value == NONE) => {
+        ty := abstract_n(st, sc, v.ty, fvs, i);
+        out = if(kind == T_PI, st.pi(v.name, v.info, ty, out), st.lam(v.name, v.info, ty, out));
+      },
+      (drop_let && !has_loose_bvar(&st.*, sc, out, u32(0))) => {
+        // Nothing refers to the variable, so any closed term may stand for it.
+        dummy := st.constant(ANONYMOUS, NO_LEVELS);
+        out = instantiate1(st, sc, out, dummy);
+      },
+      true => {
+        ty := abstract_n(st, sc, v.ty, fvs, i);
+        value := abstract_n(st, sc, v.value, fvs, i);
+        out = st.let_(v.name, ty, value, out);
+      }
+    );
+  });
+  out
+});
+_levels :: (fn(st : &mut Store, memo : &mut Memo, t : u32, params : &ArrayList(u32), args : &ArrayList(u32), ensures(st.term(t).has_param || (r == t))) -> (r : u32))({
+  n := st.term(t);
+  if(!n.has_param, {
+    return(t);
+  });
+  hit := memo.get(t, u32(0));
+  if(hit != NONE, {
+    return(hit);
+  });
+  out := cond(
+    (n.kind == T_SORT) => {
+      l := subst_level(st, n.a, params, args);
+      st.sort(l)
+    },
+    (n.kind == T_CONST) => {
+      ls := subst_level_list(st, n.b, params, args);
+      st.constant(n.a, ls)
+    },
+    (n.kind == T_APP) => {
+      a := _levels(st, memo, n.a, params, args);
+      b := _levels(st, memo, n.b, params, args);
+      _rebuild(st, t, n, a, b, n.c)
+    },
+    (n.kind == T_PROJ) => {
+      c := _levels(st, memo, n.c, params, args);
+      _rebuild(st, t, n, n.a, n.b, c)
+    },
+    (n.kind == T_LET) => {
+      a := _levels(st, memo, n.a, params, args);
+      b := _levels(st, memo, n.b, params, args);
+      c := _levels(st, memo, n.c, params, args);
+      _rebuild(st, t, n, a, b, c)
+    },
+    true => {
+      a := _levels(st, memo, n.a, params, args);
+      b := _levels(st, memo, n.b, params, args);
+      _rebuild(st, t, n, a, b, n.c)
+    }
+  );
+  memo.put(t, u32(0), out);
+  out
+});
+/// The level list `ls` with each parameter `params(i)` replaced by `args(i)`.
+subst_level_list :: (fn(st : &mut Store, ls : u32, params : &ArrayList(u32), args : &ArrayList(u32), requires(params.len() == args.len()), ensures(st.list_len(r) == st.list_len(ls))) -> (r : u32))({
+  mut(out) := ArrayList(u32).new();
+  (mut(i) : usize) = usize(0);
+  while(i < st.list_len(ls), i = (i + usize(1)), {
+    l := st.list_at(ls, i);
+    out.push(subst_level(st, l, params, args));
+  });
+  st.level_list(&out)
+});
+/// `t` with each universe parameter `params(i)` replaced by the `i`-th level of
+/// the list `ls`.
+subst_levels :: (fn(st : &mut Store, sc : &mut Scratch, t : u32, params : &ArrayList(u32), ls : u32, requires(params.len() == st.list_len(ls)), ensures(st.term(t).has_param || (r == t))) -> (r : u32))({
+  if(!st.term(t).has_param || params.is_empty(), {
+    return(t);
+  });
+  mut(args) := ArrayList(u32).new();
+  (mut(i) : usize) = usize(0);
+  while(i < st.list_len(ls), i = (i + usize(1)), {
+    args.push(st.list_at(ls, i));
+  });
+  sc.lev.clear();
+  _levels(st, &mut sc.lev, t, params, &args)
+});
+// ── Applications ──────────────────────────────────────────────────────────
+/// The function under the arguments of `t`, which are appended to `out`, first
+/// argument first.
+spine :: (fn(st : &Store, t : u32, out : &mut ArrayList(u32), ensures((st.term(r).kind != T_APP) && (out.len() >= old(out.len())))) -> (r : u32))({
+  from := out.len();
+  (mut(f) : u32) = t;
+  while(st.term(f).kind == T_APP, {
+    out.push(st.term(f).b);
+    f = st.term(f).a;
+  });
+  (mut(i) : usize) = from;
+  (mut(j) : usize) = out.len();
+  while((i + usize(1)) < j, {
+    j = (j - usize(1));
+    x := out(i);
+    out(i) = out(j);
+    out(j) = x;
+    i = (i + usize(1));
+  });
+  f
+});
+/// The function under the arguments of `t`.
+head :: (fn(st : &Store, t : u32, ensures(st.term(r).kind != T_APP)) -> (r : u32))({
+  (mut(f) : u32) = t;
+  while(st.term(f).kind == T_APP, {
+    f = st.term(f).a;
+  });
+  f
+});
+/// How many arguments `t` is applied to.
+arg_count :: (fn(st : &Store, t : u32, ensures((r == usize(0)) == (st.term(t).kind != T_APP))) -> (r : usize))({
+  (mut(f) : u32) = t;
+  (mut(n) : usize) = usize(0);
+  while(st.term(f).kind == T_APP, {
+    f = st.term(f).a;
+    n = (n + usize(1));
+  });
+  n
+});
+/// `f` applied to `args(lo) .. args(hi - 1)`.
+apply_range :: (fn(st : &mut Store, f : u32, args : &ArrayList(u32), lo : usize, hi : usize, requires(hi <= args.len()), ensures((lo < hi) || (r == f))) -> (r : u32))({
+  (mut(out) : u32) = f;
+  (mut(i) : usize) = lo;
+  while(i < hi, i = (i + usize(1)), {
+    out = st.app(out, args(i));
+  });
+  out
+});
+/// `f` applied to all of `args`.
+apply :: (fn(st : &mut Store, f : u32, args : &ArrayList(u32), ensures(!args.is_empty() || (r == f))) -> (r : u32))(
+  apply_range(st, f, args, usize(0), args.len())
+);
+/// Whether a constant named in `names` occurs in `t`. `seen` holds the subterms
+/// already known not to have one; the caller empties it when `names` changes.
+mentions :: (fn(st : &Store, seen : &mut Memo, t : u32, names : &ArrayList(u32), ensures(!names.is_empty() || !r)) -> (r : bool))({
+  if(seen.get(t, u32(0)) != NONE, {
+    return(false);
+  });
+  n := st.term(t);
+  found := cond(
+    (n.kind == T_CONST) => names.contains(&n.a),
+    (n.kind == T_APP) => (mentions(st, seen, n.a, names) || mentions(st, seen, n.b, names)),
+    ((n.kind == T_LAM) || (n.kind == T_PI)) => (mentions(st, seen, n.a, names) || mentions(st, seen, n.b, names)),
+    (n.kind == T_LET) => (mentions(st, seen, n.a, names) || mentions(st, seen, n.b, names) || mentions(st, seen, n.c, names)),
+    (n.kind == T_PROJ) => mentions(st, seen, n.c, names),
+    true => false
+  );
+  if(!found, {
+    seen.put(t, u32(0), u32(0));
+  });
+  found
+});
+export(
+  Scratch,
+  lift,
+  instantiate,
+  instantiate1,
+  instantiate_range,
+  abstract_n,
+  has_loose_bvar,
+  bind,
+  subst_levels,
+  subst_level_list,
+  spine,
+  head,
+  arg_count,
+  apply,
+  apply_range,
+  mentions
+);
