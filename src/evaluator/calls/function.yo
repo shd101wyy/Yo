@@ -41,6 +41,8 @@ pragma(Pragma.AllowUnsafe);
   BK_COND,
   BK_MATCH,
   BK_ASSIGN,
+  BK_INIT_ASSIGN,
+  ast_expr_is_inout_mode_call,
   is_function_boundary_arrow,
   BF_YO_AS,
   ast_expr_strip_borrow_marker,
@@ -5940,8 +5942,30 @@ _closure_capture_lends :: (fn(e : &AstExpr) -> ArrayList(Tuple(AstExpr, bool, As
   });
   out
 });
+/// How a later argument's bare `&mut` lend is named in an E0910.
+BARE_MUT_LEND_ACCESS :: "lends `&mut` (passed bare to a `&mut` parameter)";
+/// The place `y := &mut place`, or the re-point `y = &mut place`, borrows: the
+/// parser reads both into `__yo_mut(y) := place` / `__yo_mut(y) = place`
+/// (decision 42), so no `&mut` node is left on the right side.
+_mut_borrow_binding_place :: (
+  fn(
+    e : &AstExpr,
+    ensures(r.is_none() || (ast_expr_is_fn_call_of(e, BK_INIT_ASSIGN, Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(e, BK_ASSIGN, Option(usize).Some(usize(2)))))
+  ) -> (r : Option(AstExpr))
+)(
+  if(
+    ast_expr_is_fn_call_of(e, BK_INIT_ASSIGN, Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(e, BK_ASSIGN, Option(usize).Some(usize(2))),
+    match(
+      e,
+      Rc(.FnCall(_, _, Rc(mb_args), _, _)) => if(match(mb_args.get(usize(0)), .Some(lhs) => ast_expr_is_inout_mode_call(lhs, Option(usize).None), .None => false), mb_args.get(usize(1)).cloned(), Option(AstExpr).None),
+      Rc(.Atom(_, _)) => Option(AstExpr).None
+    ),
+    Option(AstExpr).None
+  )
+);
 /// The first access in `e` that writes or lends `&mut` a place overlapping
-/// `lent`: an assignment to it, a `&mut` of it, or a call of a `&mut self`
+/// `lent`: an assignment to it, a `&mut` of it, a borrow of it passed bare to
+/// a `&mut` parameter (`inner(x)` of an `x : &mut P`), or a call of a `&mut self`
 /// method on it. Reads, `&` borrows and code that never names the place pass.
 _find_lent_place_access :: (fn(e : &AstExpr, lent : &_LentPlace, ctx : &EvalContext) -> Option(Tuple(AstExpr, String)))({
   match(
@@ -5965,6 +5989,9 @@ _find_lent_place_access :: (fn(e : &AstExpr, lent : &_LentPlace, ctx : &EvalCont
     (ast_expr_is_fn_call_of(e, "&mut", Option(usize).Some(usize(1))) && _lent_place_touched(&first, lent, ctx)) => {
       return(Option(Tuple(AstExpr, String)).Some((Rc.clone(e.*), String.from("lends `&mut`"))));
     },
+    match(_mut_borrow_binding_place(e), .Some(bp) => _lent_place_touched(&bp, lent, ctx), .None => false) => {
+      return(Option(Tuple(AstExpr, String)).Some((Rc.clone(e.*), String.from("lends `&mut`"))));
+    },
     (ast_expr_is_fn_call_of(e, BK_ASSIGN, Option(usize).Some(usize(2))) && _lent_place_touched(&first, lent, ctx)) => {
       return(Option(Tuple(AstExpr, String)).Some((Rc.clone(e.*), String.from("overwrites"))));
     },
@@ -5984,7 +6011,16 @@ _find_lent_place_access :: (fn(e : &AstExpr, lent : &_LentPlace, ctx : &EvalCont
   match(recur(&callee, lent, ctx), .Some(hit) => return(Option(Tuple(AstExpr, String)).Some(hit)), .None => ());
   (ci : usize) = usize(0);
   while(ci < c_args.len(), ci = (ci + usize(1)), {
-    match(c_args.get(ci).cloned(), .Some(a) => match(recur(&a, lent, ctx), .Some(hit) => return(Option(Tuple(AstExpr, String)).Some(hit)), .None => ()), .None => ());
+    match(
+      c_args.get(ci).cloned(),
+      .Some(a) => {
+        if(_lent_place_touched(&_unlabeled_argument(&a), lent, ctx) && _is_bare_mut_lend(e, &a, ci, ctx), {
+          return(Option(Tuple(AstExpr, String)).Some((a, BARE_MUT_LEND_ACCESS.to_string())));
+        });
+        match(recur(&a, lent, ctx), .Some(hit) => return(Option(Tuple(AstExpr, String)).Some(hit)), .None => ());
+      },
+      .None => ()
+    );
   });
   Option(Tuple(AstExpr, String)).None
 });
@@ -6457,19 +6493,7 @@ _call_lends :: (fn(call : &AstExpr, ctx : &EvalContext) -> ArrayList(_CallLend))
     });
   });
   operand_is_lent := _operator_operand_is_lent(call, ctx);
-  // The parameter slots the written arguments bind: a method call's
-  // receiver is its first parameter, so its first written argument binds
-  // slot 1.
-  is_method_call := (ast_expr_is_fn_call_of(&op_callee, BF_DOT, Option(usize).Some(usize(2))) && lookup_method_callee_value(ast_expr_id(call)).is_some());
-  (slot_offset : usize) = if(is_method_call, usize(1), usize(0));
-  (arg_slots : SharedList(TypeValue)) = cond(
-    is_method_call => match(
-      lookup_method_callee_value(ast_expr_id(call)),
-      .Some(Rc(.FuncVal(sfv, _))) => fn_param_slots(&get_func_type(&sfv.*.func_id)),
-      _ => match(lookup_method_callee_type(ast_expr_id(call)), .Some(smt) => fn_param_slots(&smt), .None => no_types())
-    ),
-    true => match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&op_callee)), .Some(sci) => _callee_param_slots(&sci.ty()), .None => no_types())
-  );
+  arg_slots := _written_argument_slots(call, ctx);
   (ai : usize) = usize(0);
   while(ai < op_args.len(), ai = (ai + usize(1)), {
     // A `dyn(&v)` / `dyn(&mut v)` argument lends `v` as the bare `&v` /
@@ -6489,7 +6513,7 @@ _call_lends :: (fn(call : &AstExpr, ctx : &EvalContext) -> ArrayList(_CallLend))
           out.push(_CallLend(place : lent.clone(), lent_arg : lent, from : (ai + usize(1)), marked : false, exclusive : false, form : String.from("an operand its operator borrows"), tag : String.from("operand")));
         },
         true => match(
-          _bare_borrow_argument_lend(&lent, &arg_slots, ai + slot_offset, ctx),
+          _bare_borrow_argument_lend(&lent, &arg_slots.0, ai + arg_slots.1, ctx),
           .Some(is_mut) => {
             out.push(
               _CallLend(
@@ -6517,6 +6541,39 @@ _call_lends :: (fn(call : &AstExpr, ctx : &EvalContext) -> ArrayList(_CallLend))
     });
   });
   out
+});
+/// The parameter slots `call`'s callee declares, and the slot its first
+/// written argument binds: a method call's receiver is its first parameter, so
+/// its first written argument binds slot 1.
+_written_argument_slots :: (fn(call : &AstExpr, ctx : &EvalContext, ensures(r.1 <= usize(1))) -> (r : Tuple(SharedList(TypeValue), usize)))({
+  (op_callee : AstExpr) = match(call, Rc(.FnCall(_, c, _, _, _)) => Rc.clone(c.*), Rc(.Atom(_, _)) => return((no_types(), usize(0))));
+  if(ast_expr_is_fn_call_of(&op_callee, BF_DOT, Option(usize).Some(usize(2))) && lookup_method_callee_value(ast_expr_id(call)).is_some(), {
+    return(
+      (
+        match(
+          lookup_method_callee_value(ast_expr_id(call)),
+          .Some(Rc(.FuncVal(sfv, _))) => fn_param_slots(&get_func_type(&sfv.*.func_id)),
+          _ => match(lookup_method_callee_type(ast_expr_id(call)), .Some(smt) => fn_param_slots(&smt), .None => no_types())
+        ),
+        usize(1)
+      )
+    );
+  });
+  (match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&op_callee)), .Some(sci) => _callee_param_slots(&sci.ty()), .None => no_types()), usize(0))
+});
+/// The written argument `arg` of `call`, at position `i`, is a `&mut`
+/// reference handed on bare, which lends the place it refers to exclusively
+/// as the written `&mut x.*` does: a place at a `&mut` parameter (`inner(x)`
+/// of an `x : &mut P`, `inner(h.r)` of a field `r : &mut(P, p)`), or a `&mut`
+/// reference the value of `call` carries on (`.Some(x)`, `H(x)(r : x)`). The
+/// receiver of a `.` step hands nothing on.
+_is_bare_mut_lend :: (fn(call : &AstExpr, arg : &AstExpr, i : usize, ctx : &EvalContext, ensures(!r || !ast_expr_is_fn_call_of(call, BF_DOT, Option(usize).Some(usize(2))))) -> (r : bool))({
+  value := _unlabeled_argument(arg);
+  if(ast_expr_is_fn_call_of(call, BF_DOT, Option(usize).Some(usize(2))) || (_lent_argument_place(call).is_some() || !_is_unmarked_lent_place(&value, ctx)), {
+    return(false);
+  });
+  slots := _written_argument_slots(call, ctx);
+  match(slots.0.get(i + slots.1), .Some(s) => t_slot_is_mut_ref(&s), .None => false) || (expr_is_mut_reference_value(&value, ctx) && _operand_value_hands_origin(call, ctx))
 });
 /// The parameter slots of a callee of type `t`: a `Func`'s, a `Fn` trait's,
 /// or those of the `Fn` trait a `some` type is bounded by; empty otherwise.
@@ -6793,6 +6850,9 @@ _find_value_loan_access :: (fn(e : &AstExpr, lp : &LocalBorrowPlace, exclusive :
     (ast_expr_is_fn_call_of(e, "&mut", Option(usize).Some(usize(1))) && _value_loan_touched(&first, lp, env, ctx)) => {
       return(Option(Tuple(AstExpr, String)).Some((e.clone(), String.from("lends `&mut`"))));
     },
+    match(_mut_borrow_binding_place(e), .Some(bp) => _value_loan_touched(&bp, lp, env, ctx), .None => false) => {
+      return(Option(Tuple(AstExpr, String)).Some((e.clone(), String.from("lends `&mut`"))));
+    },
     (exclusive && (ast_expr_is_fn_call_of(e, "&", Option(usize).Some(usize(1))) && _value_loan_touched(&first, lp, env, ctx))) => {
       return(Option(Tuple(AstExpr, String)).Some((e.clone(), String.from("lends `&`"))));
     },
@@ -6816,7 +6876,16 @@ _find_value_loan_access :: (fn(e : &AstExpr, lp : &LocalBorrowPlace, exclusive :
       });
       (mi : usize) = usize(0);
       while(mi < c_args.len(), mi = (mi + usize(1)), {
-        match(c_args.get(mi).cloned(), .Some(a) => match(recur(&a, lp, exclusive, env, ctx), .Some(hit) => return(Option(Tuple(AstExpr, String)).Some(hit)), .None => ()), .None => ());
+        match(
+          c_args.get(mi).cloned(),
+          .Some(a) => {
+            if(!exclusive && (_value_loan_touched(&_unlabeled_argument(&a), lp, env, ctx) && _is_bare_mut_lend(e, &a, mi, ctx)), {
+              return(Option(Tuple(AstExpr, String)).Some((a, BARE_MUT_LEND_ACCESS.to_string())));
+            });
+            match(recur(&a, lp, exclusive, env, ctx), .Some(hit) => return(Option(Tuple(AstExpr, String)).Some(hit)), .None => ());
+          },
+          .None => ()
+        );
       });
       return(Option(Tuple(AstExpr, String)).None);
     },
@@ -6825,7 +6894,16 @@ _find_value_loan_access :: (fn(e : &AstExpr, lp : &LocalBorrowPlace, exclusive :
   match(recur(&callee, lp, exclusive, env, ctx), .Some(hit) => return(Option(Tuple(AstExpr, String)).Some(hit)), .None => ());
   (ci : usize) = usize(0);
   while(ci < c_args.len(), ci = (ci + usize(1)), {
-    match(c_args.get(ci).cloned(), .Some(a) => match(recur(&a, lp, exclusive, env, ctx), .Some(hit) => return(Option(Tuple(AstExpr, String)).Some(hit)), .None => ()), .None => ());
+    match(
+      c_args.get(ci).cloned(),
+      .Some(a) => {
+        if(!exclusive && (_value_loan_touched(&_unlabeled_argument(&a), lp, env, ctx) && _is_bare_mut_lend(e, &a, ci, ctx)), {
+          return(Option(Tuple(AstExpr, String)).Some((a, BARE_MUT_LEND_ACCESS.to_string())));
+        });
+        match(recur(&a, lp, exclusive, env, ctx), .Some(hit) => return(Option(Tuple(AstExpr, String)).Some(hit)), .None => ());
+      },
+      .None => ()
+    );
   });
   Option(Tuple(AstExpr, String)).None
 });

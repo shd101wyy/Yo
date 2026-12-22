@@ -1,0 +1,28 @@
+// expect: E0910
+// A later block argument borrows the list with `y := &mut x.xs`, which the parser reads as `__yo_mut(y) := x.xs`: the lend is the same.
+{ System } :: import("std/heap/system");
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+global_allocator :: System;
+Foo :: struct(s : ArrayList(i32));
+P :: struct(xs : ArrayList(Foo), ys : ArrayList(Foo));
+one :: (fn(v : i32) -> ArrayList(Foo))({
+  mut(a) := ArrayList(i32).new();
+  a.push(v);
+  mut(l) := ArrayList(Foo).new();
+  l.push(Foo(s : a));
+  l
+});
+impl(Foo, k : (fn(self : &Self, n : usize) -> i32)(self.s(usize(0)) + i32(n)));
+run :: (fn(x : &mut P) -> i32)(
+  x.xs(usize(0)).k({
+    y := &mut x.xs;
+    y.clear();
+    usize(1)
+  })
+);
+main :: (fn() -> unit)({
+  mut(p) := P(xs : one(i32(41)), ys : one(i32(43)));
+  println(run(&mut p).to_string());
+});
+export(main);
