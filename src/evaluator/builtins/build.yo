@@ -62,6 +62,7 @@
 { t_unit, t_bool, t_comptime_string } :: import("../../types/creators.yo");
 { host_target, parse_target } :: import("../../target.yo");
 { format_error_message } :: import("../../error.yo");
+{ comptime_int_display } :: import("../../utils.yo");
 // ---------------------------------------------------------------------------
 // Data types
 // ---------------------------------------------------------------------------
@@ -838,16 +839,26 @@ _build_extract_bool :: (
     .None => false
   )
 );
-/// Arg `idx` as a `usize` when it is a compile-time integer literal, else
-/// `fallback`. Mirrors `_build_extract_bool`'s shape; used for
-/// `Executable.emit_chunks`, whose comptime_int arrives as `IntLit(raw)`.
+/// Arg `idx` as a `usize` when it is a compile-time integer, `fallback` when
+/// it is absent or not an integer. Mirrors `_build_extract_bool`'s shape;
+/// used for `Executable.emit_chunks`, whose comptime_int arrives as
+/// `IntLit(raw)`. A negative integer or one wider than 64 bits (VERDICTS-126)
+/// is an error naming `what`; it silently became `fallback`.
 _build_extract_usize_or :: (
-  fn(args : &ArrayList(AstExpr), idx : usize, fallback : usize, ctx : &EvalContext) -> usize
+  fn(args : &ArrayList(AstExpr), idx : usize, what : &(str, static), fallback : usize, expr : &AstExpr, ctx : &EvalContext) -> Result(usize, AnyError)
 )(
   match(
     _build_arg_value(args, idx, ctx),
-    .Some(v) => match(v, Rc(.IntLit(raw)) => match(raw.parse(u64).ok(), .Some(n) => usize(n), .None => fallback), _ => fallback),
-    .None => fallback
+    .Some(v) => match(
+      v,
+      Rc(.IntLit(raw)) => match(
+        raw.parse(u64).ok(),
+        .Some(n) => .Ok(usize(n)),
+        .None => .Err(dyn(Box.new(format_error_message(ast_expr_token(expr), `${what} must be a non-negative integer of at most 64 bits, got ${comptime_int_display(&raw)}`))))
+      ),
+      _ => .Ok(fallback)
+    ),
+    .None => .Ok(fallback)
   )
 );
 /// The variant name of arg `idx` when it is an enum value, else `.None`.
@@ -1203,7 +1214,7 @@ evaluate_yo_build_functions :: (
       try(_build_extract_string_or(&args, usize(3), "optimize", String.from("debug"), expr, ctx)),
       try(_build_extract_string_or(&args, usize(4), "sanitize", String.from("none"), expr, ctx)),
       try(_build_extract_string_or(&args, usize(5), "emit_c_to", String.new(), expr, ctx)),
-      _build_extract_usize_or(&args, usize(6), usize(0), ctx),
+      try(_build_extract_usize_or(&args, usize(6), "emit_chunks", usize(0), expr, ctx)),
       try(_build_extract_proved_checks(&args, usize(7), expr, ctx))
     );
     reg_err := g_build_registry.with_mut({ new_artifact }(reg) => reg.register_executable(&new_artifact));
@@ -1290,7 +1301,7 @@ evaluate_yo_build_functions :: (
       // forwarded them (the plan's B13).
       verbose : _build_extract_bool(&args, usize(4), ctx),
       bail : _build_extract_bool(&args, usize(5), ctx),
-      parallel : i32(_build_extract_usize_or(&args, usize(6), usize(1), ctx)),
+      parallel : i32(try(_build_extract_usize_or(&args, usize(6), "parallel", usize(1), expr, ctx))),
       exclude : exclude_list
     );
     reg_err := g_build_registry.with_mut({ new_entry }(reg) => reg.register_test(new_entry));
