@@ -3379,23 +3379,26 @@ evaluate_initialization_assignment :: (
           )
         );
       });
-      // A `comptime_int` VALUE (a folded `(200 + 100)`, a `::` constant)
-      // bound to a fixed-width integer must fit it; the widening above is
-      // value-blind, and the C constant truncated silently
-      // (issues/fixed/context-typed-integer-literal-is-not-range-checked.md).
-      match(
-        &rhs_info_opt,
-        .Some(ri_ct) => if(is_comptime_int_type(&ri_ct.ty()), {
-          match(
-            ri_ct.value(),
-            .Some(ri_ctv) => match(ri_ctv, Rc(.IntLit(ri_raw)) => try(check_comptime_int_value_fits(&ri_raw, &pre_type, ast_expr_token(&rhs))), _ => ()),
-            .None => ()
-          );
-        }),
-        .None => ()
-      );
       lhs_type = pre_type;
     });
+    // A `comptime_int` VALUE (a folded `(200 + 100)`, a `::` constant, an
+    // unannotated literal) bound to a fixed-width integer or a float must fit
+    // it, whether the program wrote the type or the binding defaulted to
+    // `i32`: both conversions above are value-blind, and the C constant
+    // truncated silently
+    // (issues/fixed/context-typed-integer-literal-is-not-range-checked.md,
+    // issues/fixed/2026-12-22-a-compile-time-integer-with-no-typed-slot-is-truncated-to-i32.md).
+    match(
+      &rhs_info_opt,
+      .Some(ri_ct) => if(is_comptime_int_type(&ri_ct.ty()), {
+        match(
+          ri_ct.value(),
+          .Some(ri_ctv) => match(ri_ctv, Rc(.IntLit(ri_raw)) => try(check_comptime_int_value_fits(&ri_raw, &lhs_type, ast_expr_token(&rhs))), _ => ()),
+          .None => ()
+        );
+      }),
+      .None => ()
+    );
     // Check comptime modifier requirements. The tag-only helper misses
     // COMPOUND comptime-only types (a struct whose fields are all
     // comptime_int, e.g. basic.test.yo's Point2); use the env-aware

@@ -487,6 +487,86 @@ test("the compiler's size limit: a magnitude of 2^65536 or more is E0952", {
 
 _CW_F64_MAX :: __yo_comptime_int_shl(9007199254740991, 971);
 _cw_take_u8 :: (fn(x : u8) -> u8)(x);
+// A constant reaches a slot by a type, never by its C conversion: each of
+// these truncated silently (5000000000 as 705032704, 300 as 44).
+_CW_5G :: 5000000000;
+_CW_300 :: 300;
+
+test("an unannotated binding checks a compile-time integer against i32", {
+  comptime_expect_error({
+    x := 5000000000;
+  }, "the compile-time value 5000000000 does not fit in i32");
+  comptime_expect_error({
+    x := _CW_5G;
+  }, "the compile-time value 5000000000 does not fit in i32");
+  comptime_expect_error({
+    mut(x) := -2147483649;
+  }, "does not fit in i32");
+  comptime_expect_error({
+    x := 18446744073709551619;
+  }, "does not fit in i32");
+  comptime_expect_error({
+    x := runtime(_CW_5G);
+  }, "does not fit in i32");
+  comptime_expect_error({
+    t := (_CW_5G, true);
+  }, "does not fit in i32");
+  comptime_expect_error({
+    g := gen({}() => {
+      yield(_CW_5G);
+    });
+  }, "does not fit in i32");
+  lo := -2147483648;
+  hi := 2147483647;
+  (wide : i64) = _CW_5G;
+  assert((lo == i32.MIN) && (hi == i32.MAX) && (wide == i64(5000000000)), "the i32 bounds and an annotated i64");
+});
+
+test("a cond or match of compile-time integers checks each arm against its type", {
+  (flag : bool) = runtime(true);
+  comptime_expect_error({
+    x := cond(flag => _CW_5G, true => 1);
+  }, "does not fit in i32");
+  comptime_expect_error({
+    x := match(flag, true => 1, false => _CW_5G);
+  }, "does not fit in i32");
+  comptime_expect_error({
+    (x : u8) = cond(flag => _CW_300, true => _CW_300);
+  }, "does not fit in u8");
+  comptime_expect_error({
+    (x : u8) = match(flag, true => _CW_300, false => _CW_300);
+  }, "does not fit in u8");
+  (x : i64) = cond(flag => _CW_5G, true => 1);
+  (y : i64) = match(flag, true => _CW_5G, false => 1);
+  assert((x == i64(5000000000)) && (y == i64(5000000000)), "an i64 result holds the arm's value");
+});
+
+test("an array or tuple literal checks each compile-time integer against its element type", {
+  comptime_expect_error({
+    (a : Array(u8, 2)) = [_CW_300, _CW_300];
+  }, "the compile-time value 300 does not fit in u8");
+  comptime_expect_error({
+    (a : Array(u8, 2)) = [u8(1), _CW_300];
+  }, "does not fit in u8");
+  comptime_expect_error({
+    a := [u8(1), _CW_300];
+  }, "does not fit in u8");
+  comptime_expect_error({
+    (a : Array(u64, 1)) = [_CW_F64_MAX];
+  }, "does not fit in u64");
+  comptime_expect_error({
+    (a : Array(f64, 1)) = [_CW_F64_MAX + 1];
+  }, "does not fit in f64");
+  comptime_expect_error({
+    (t : Tuple(u8, bool)) = (_CW_300, true);
+  }, "does not fit in u8");
+  (a : Array(u16, 2)) = [_CW_300, 1];
+  (f : Array(f64, 1)) = [_CW_300];
+  (t : Tuple(u16, i64)) = (_CW_300, _CW_5G);
+  assert((a(usize(0)) == u16(300)) && (f(usize(0)) == f64(300.0)), "a constant element inside the element type");
+  assert((t.0 == u16(300)) && (t.1 == i64(5000000000)), "a constant element takes the tuple field's type");
+});
+
 _cw_take_f32 :: (fn(x : f32) -> f32)(x);
 _cw_take_f64 :: (fn(x : f64) -> f64)(x);
 

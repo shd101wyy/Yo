@@ -10,7 +10,7 @@
 { String } :: import("std/string");
 import("std/fmt");
 { AstExpr, ast_expr_token, ast_expr_id } :: import("../../expr.yo");
-{ new_expr_info, expr_info_table_set } :: import("../../expr-info.yo");
+{ new_expr_info, expr_info_table_get, expr_info_table_set, has_any_control_flow } :: import("../../expr-info.yo");
 { Environment } :: import("../../env.yo");
 { EvalContext } :: import("../context.yo");
 { EvalValue, EvalValueNode } :: import("../../value.yo");
@@ -195,6 +195,30 @@ check_comptime_int_value_fits :: (fn(raw : &String, ty : &TypeValue, tok : &Toke
     .None => .Ok(())
   )
 );
+/// The same check for the evaluated expression `e` that becomes a value of the
+/// type `ty`: its value is a `comptime_int` constant which the conversion to
+/// `ty` (a written type, or the default `i32`) would carry over by its type
+/// alone. Any other expression passes, and so does an arm that exits.
+check_comptime_int_expr_fits :: (
+  fn(
+    e : &AstExpr,
+    ty : &TypeValue,
+    ctx : &EvalContext,
+    ensures(r.is_ok() || !is_comptime_int_type(ty))
+  ) -> (r : Result(unit, AnyError))
+)(
+  match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)),
+    .Some(info) => if(is_comptime_int_type(&info.ty()) && !has_any_control_flow(info.control_flow()), {
+      match(
+        info.value(),
+        .Some(v) => match(v, Rc(.IntLit(raw)) => check_comptime_int_value_fits(&raw, ty, ast_expr_token(e)), _ => .Ok(())),
+        .None => .Ok(())
+      )
+    }, .Ok(())),
+    .None => .Ok(())
+  )
+);
 /// The type a comptime NUMERIC value (`comptime_int` / `comptime_float`)
 /// takes in a slot of type `slot_ty`, when the slot coerces it: a fixed-width
 /// integer slot (the value must fit — E1102) or a float slot. `.None` for any
@@ -306,6 +330,7 @@ export(
   check_literal_fits,
   comptime_int_value_misfit,
   check_comptime_int_value_fits,
+  check_comptime_int_expr_fits,
   comptime_numeric_slot_type,
   comptime_int_too_large_error,
   comptime_int_literal_text

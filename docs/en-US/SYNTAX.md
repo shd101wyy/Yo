@@ -284,7 +284,8 @@ g := u8(i32(300)); // OK: a conversion between TYPED integers truncates (g == 44
 ```
 
 With no slot, a `comptime_int` defaults to `i32` (and a `comptime_float` to `f64`) when it becomes
-a runtime value. In a `cond` or `match`, a comptime arm joins at its concrete sibling's type in
+a runtime value, and it must fit that type as it must fit a written one: `x := 5000000000` is
+`error[E1102]`, and `(x : i64) = 5000000000` is the fix. In a `cond` or `match`, a comptime arm joins at its concrete sibling's type in
 either order: `cond(c => 1, true => i64(2))` is an `i64`.
 
 A `comptime_int` keeps its true value with its sign at any size, and every fold is exact: the
