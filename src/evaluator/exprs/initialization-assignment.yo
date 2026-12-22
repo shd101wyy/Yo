@@ -38,6 +38,7 @@
   ast_expr_strip_borrow_marker,
   alloc_global_expr_id,
   ast_expr_is_atom_of,
+  BF_TRY,
   is_projection_call_leaf
 } :: import("../../expr.yo");
 {
@@ -151,7 +152,6 @@
   variable_is_mut_borrow,
   set_expr_as_consumed,
   result_chain_leaves_into,
-  result_chain_names,
   chain_leaf_moved_variable,
   consume_moved_chain_leaf_list,
   is_reference_deref_site,
@@ -2376,8 +2376,8 @@ evaluate_reference_assign :: (fn(expr : &AstExpr, env_in : &Environment, ctx : &
 });
 /// `(name : T) = e` in user code inside a body, where `e` may be a reference
 /// expression: a call that may call a projection (`is_projection_call_leaf`),
-/// a result chain whose every leaf is a reference (`ref_chain_leaves_of`),
-/// or a reference binding. Whether `T` is a reference type is read once it
+/// a result chain whose every leaf is a reference (`ref_chain_leaves_of`), a
+/// `try`, or a reference binding. Whether `T` is a reference type is read once it
 /// is evaluated (`evaluate_annotated_reference_binding`).
 is_annotated_reference_binding_candidate :: (fn(expr : &AstExpr, env : &Environment, ctx : &EvalContext) -> bool)({
   if(ctx.is_evaluating_function_body_or_async_block.is_none() || ctx.force_compile_time_bindings, {
@@ -2402,6 +2402,7 @@ is_annotated_reference_binding_candidate :: (fn(expr : &AstExpr, env : &Environm
       )
     ),
     is_result_chain_node(&rhs) => ref_chain_leaves_of(&rhs, env, true).is_some(),
+    ast_expr_is_fn_call_of(&rhs, BF_TRY, Option(usize).Some(usize(1))) => true,
     true => is_projection_call_leaf(&rhs)
   )
 });
@@ -2481,11 +2482,7 @@ evaluate_annotated_reference_binding :: (fn(expr : &AstExpr, env_in : &Environme
   rhs_info := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&rhs_ev)), .Some(ri) => ri, .None => return(_annotated_binding_as_written(expr, &ann, &Option(AstExpr).Some(rhs.clone()), &env, ctx)));
   rhs_ty := Rc.clone(rhs_info.ty());
   proj_mode := projection_call_mode_of(&rhs_ev, ctx);
-  is_chain := (chain_leaves.is_some() && t_slot_is_borrow(&rhs_ty));
-  // A `match` payload's name is known to be a reference only now.
-  if(chain_leaves.is_none() && t_slot_is_borrow(&rhs_ty) && ast_expr_is_fn_call(&rhs), {
-    note_chain_ref_leaves(&result_chain_names(&rhs, ctx));
-  });
+  is_chain := ((chain_leaves.is_some() || ast_expr_is_fn_call_of(&rhs, BF_TRY, Option(usize).Some(usize(1)))) && t_slot_is_borrow(&rhs_ty));
   rhs_is_mut := match(proj_mode, .Some(pm) => pm, .None => t_slot_is_mut_ref(&rhs_ty));
   place_ty := if(is_chain || (t_slot_is_borrow(&rhs_ty) && is_reference_read(ast_expr_id(&rhs_ev))), t_slot_pointee(&rhs_ty), Rc.clone(rhs_ty));
   if((proj_mode.is_none() && !is_chain) || (rhs_is_mut != ann_mut) || !are_types_compatible(&t_slot_pointee(&ref_ty), &place_ty), {
@@ -2503,7 +2500,7 @@ evaluate_annotated_reference_binding :: (fn(expr : &AstExpr, env_in : &Environme
   init_args.push(Rc.clone(&rhs_ev));
   init := Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), _lend_atom(&String.from(BK_INIT_ASSIGN), TokenKind.Operator, &eq_tok), Rc.new(init_args), true, Rc.clone(&eq_tok)));
   if(is_chain, {
-    match(&chain_leaves, .Some(cbr_leaves) => note_chain_ref_binding(ast_expr_token(&name), cbr_leaves), .None => ());
+    note_chain_ref_binding(ast_expr_token(&name), &match(&chain_leaves, .Some(cbr_leaves) => cbr_leaves.clone(), .None => ArrayList(AstExpr).new()));
   });
   // The origin the annotation spells (`&(U, o)`, `&(U, static)`); `.None`
   // for an elided one.
@@ -3206,9 +3203,11 @@ evaluate_initialization_assignment :: (
   // A runtime function evaluated at compile time (`force_compile_time_bindings`)
   // binds the value, as every `:=` there does.
   // A result chain of references binds the reference too (R-TAIL).
-  chain_binds_reference := (chain_leaves.is_some() && match(&rhs_info_opt, .Some(cri) => t_slot_is_borrow(&cri.ty()), .None => false));
+  // So does a `try` whose payload is a reference: it lowers to a `match` that
+  // yields the payload.
+  chain_binds_reference := ((chain_leaves.is_some() || (ast_expr_is_fn_call_of(&rhs, BF_TRY, Option(usize).Some(usize(1))) && ctx.is_evaluating_function_body_or_async_block.is_some() && !is_const && !is_implicit)) && match(&rhs_info_opt, .Some(cri) => t_slot_is_borrow(&cri.ty()), .None => false));
   if(chain_binds_reference && (ast_expr_is_atom(&actual_lhs) && !ctx.force_compile_time_bindings), {
-    match(&chain_leaves, .Some(cbr_leaves) => note_chain_ref_binding(ast_expr_token(&actual_lhs), cbr_leaves), .None => ());
+    note_chain_ref_binding(ast_expr_token(&actual_lhs), &match(&chain_leaves, .Some(cbr_leaves) => cbr_leaves.clone(), .None => ArrayList(AstExpr).new()));
   });
   // An untyped tuple literal's reference-binding components (`(k, i32(3))`)
   // read as the reference, which codegen emits as the place `(*k)`.
