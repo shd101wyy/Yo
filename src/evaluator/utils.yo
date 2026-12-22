@@ -12988,7 +12988,11 @@ _origin_field_into :: (fn(node : &AstExpr, fi : &ExprInfo, env : &Environment, c
     if(debug_knob(`YO_DEBUG_ORIGIN`).is_some(), {
       eprintln(`[origin-field] ${ast_expr_to_string(node)}: field names [${_join_comma(&f_names)}], instance names ${match(&ins_names, .Some(ins) => `[${_join_comma(ins)}]`, .None => String.from("unread"))}`);
     });
-    if(!match(&ins_names, .Some(ins) => _origin_bound_names_into(ins, t_slot_is_mut_ref(&f_ty), &ast_expr_token(node), env, out), .None => false), {
+    // A field type that spells one origin and elides another (`dst : &mut
+    // &(T, z)`: the outer reference's) names only a part of what it holds;
+    // the rest is what the receiver holds.
+    bound := match(&ins_names, .Some(ins) => _origin_bound_names_into(ins, t_slot_is_mut_ref(&f_ty), &ast_expr_token(node), env, out), .None => false);
+    if(!bound || _type_has_elided_origin(&f_ty, u32(0)), {
       _field_read_receiver_held_into(node, env, ctx, out, depth);
     });
     return(());
