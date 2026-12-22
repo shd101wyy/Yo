@@ -76,7 +76,7 @@
 { snapshot_env, new_environment, make_environment, make_frame, generate_variable_id, capture_env_for, Frame, Environment, Variable, find_variable_in_env, variable_value_type, add_variable_to_env, variable_set_is_ref, variable_set_is_imm_borrow, ClauseScope, register_clause_scope, clause_scope_of, trait_clause_scope_id } :: import("../../env.yo");
 { EvalContext, SpecContext, InheritedContract, in_ghost_context, note_unlabeled_ensures_atom, is_module_erased_fn_def, finished_walk_for, module_walk_force_env } :: import("../context.yo");
 { EvalValue, EvalValueNode, FuncValData, create_unknown_val, create_type_value, lookup_enum_cfid, enum_cfid_has_variant } :: import("../../value.yo");
-{ TypeValue, TypeValueNode, t_refine_inner, t_slot_pointee, t_slot_is_borrow, t_reference_with_origin, fn_result_slot, t_origin_kind, t_origin_named, shared_list } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, t_refine_inner, t_slot_pointee, t_slot_is_borrow, t_reference_with_origin, fn_result_slot, is_static_origin, t_origin_kind, t_origin_named, shared_list } :: import("../../types/definitions.yo");
 { is_static_view_slot, get_all_some_types } :: import("../../types/utils.yo");
 { get_func_type } :: import("../../function-value.yo");
 { type_display_name } :: import("../../types/string.yo");
@@ -2475,7 +2475,10 @@ bind_clause_name :: (fn(env : &Environment, name : &String, ty : &TypeValue, slo
   match(
     slot,
     Rc(.Reference(_, is_mut, origin)) => {
-      v.*.set_is_parameter(true);
+      // What passes a name on as `static` reads a parameter's declared slot.
+      // Any other clause name is no parameter of the code that reads it:
+      // `addr_of(r.*)` in a clause names the caller's place (not E0921).
+      v.*.set_is_parameter(is_static_origin(&origin.*));
       if(!view, {
         if(is_mut.*, {
           variable_set_is_ref(&v, true);
