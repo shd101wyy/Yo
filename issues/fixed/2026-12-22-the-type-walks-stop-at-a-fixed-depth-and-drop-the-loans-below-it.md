@@ -24,12 +24,11 @@ At 3 levels both are E0911. Two rules lose their check the same way:
 
 About 36 walks over a type (`type_carries_origin`, `type_reaches_user_drop`, `_spelled_origins_into`, `_invariant_origin_pairs` and their kin in `src/types/definitions.yo`, `src/types/utils.yo`, `src/evaluator/utils.yo`, `src/evaluator/calls/function.yo` and `src/evaluator/builtins/gen.yo`) return "no origin" past a depth of 8 to 32.
 
-## Fix direction
+## Fix
 
-The branch `v0293/type-walk-bounds` gives them one bound of 1024 levels and the stricter answer there. All four shapes are then rejected, but the check of the compiler becomes many times slower: `yo check src/evaluator/utils.yo` had not finished after 31 minutes of CPU time. Half of that is `_invariant_origin_pairs`. Its `seen` list holds the definitions on the current path only, so without the low bound it enumerates every path through a recursive type.
-
-So the walks need to visit a type once: a set of the handles already answered (by identity, with the walk's mode), as `_TypeWalk` in `src/types/utils.yo` does, before the bound can go.
+- The walks share one bound, `TYPE_WALK_MAX_DEPTH` (1024, `src/types/definitions.yo`), a backstop for the stack. A walk that answers yes or no gives the stricter answer there. A walk that collects names stops there; the assignment rule still rejects a reference stored 1100 tuples down (E0923, checked by hand: that check takes 3 minutes, so it is not a row).
+- With the higher bound alone, `yo check src/evaluator/utils.yo` had not finished after 31 minutes of CPU time. `_invariant_origin_pairs` and `_type_arg_in_invariant_position` remembered only the definitions on the current path, so they enumerated every path through a recursive type. `_NominalSeen` now also keeps the instances that a walk has finished, by identity and per mode, and each is walked once. The same check takes 327 s of user time, against 378 s before the change, and `src/evaluator/builtins/gen.yo` 628 s against 722 s.
 
 ## Test
 
-The four shapes are rows on that branch (`tests/origins/unsound/origin-depth-{stored-tuples,struct-fields,drop-field,invariant}.yo`, each with a `-pos` twin).
+`tests/origins/unsound/origin-depth-{stored-tuples,struct-fields,drop-field,invariant}.yo`, each with a `-pos` twin.
