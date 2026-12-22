@@ -6034,7 +6034,7 @@ _elided_origins_of :: (fn(ft : &TypeValue, pair : &_OriginPair, ensures((fn_para
     shown := match(labels.get(i), .Some(l) => l, .None => String.from("?"));
     // A reference parameter's own origin, or all a by-value one spells.
     names := match(
-      slot,
+      &slot,
       Rc(.Reference(_, _, eo_o)) => _o7b_origin_names(&eo_o.*),
       _ => {
         all := ArrayList(String).new();
@@ -6279,11 +6279,15 @@ _type_origin_excess :: (fn(given : &TypeValue, wanted : &TypeValue, at : _Origin
     return(if(!pair.static_only && type_carries_origin(given), Option(String).Some(type_to_string(given)), Option(String).None));
   });
   match(
-    (&g, &w),
-    (Rc(.Reference(gr_p, gr_m, gr_o)), Rc(.Reference(wr_p, wr_m, wr_o))) => {
-      own := _origin_position_excess(&gr_o.*, &wr_o.*, here, pair);
-      return(if(own.is_some(), own, _type_origin_excess(&gr_p.*, &wr_p.*, _origin_at_deeper(here, gr_m.* || wr_m.*), pair)));
-    },
+    &g,
+    Rc(.Reference(gr_p, gr_m, gr_o)) => match(
+      &w,
+      Rc(.Reference(wr_p, wr_m, wr_o)) => {
+        own := _origin_position_excess(&gr_o.*, &wr_o.*, here, pair);
+        return(if(own.is_some(), own, _type_origin_excess(&gr_p.*, &wr_p.*, _origin_at_deeper(here, gr_m.* || wr_m.*), pair)));
+      },
+      _ => ()
+    ),
     _ => ()
   );
   if(_is_origin(&g) && _is_origin(&w), {
@@ -6296,8 +6300,8 @@ _type_origin_excess :: (fn(given : &TypeValue, wanted : &TypeValue, at : _Origin
   });
   // A call's own parameters and a trait's arguments are exact; a type
   // constructor's argument is as its fields place it.
-  all_exact := match(w, Rc(.TraitT({ id : _ })) => true, _ => false);
-  is_callable := match(w, Rc(.Func({ meta : _ })) => true, Rc(.FnTraitT({ base_name : _ })) => true, _ => false);
+  all_exact := match(&w, Rc(.TraitT({ id : _ })) => true, _ => false);
+  is_callable := match(&w, Rc(.Func({ meta : _ })) => true, Rc(.FnTraitT({ base_name : _ })) => true, _ => false);
   (i : usize) = usize(0);
   while(i < gs.len(), i = (i + usize(1)), {
     exact := (all_exact || (is_callable && (i > usize(0))) || type_argument_is_invariant(&w, i));
@@ -6324,7 +6328,7 @@ _signature_origin_excess :: (fn(pair : &_OriginPair, ensures(match(&r, .Some(x) 
   );
   gs := fn_param_slots(&pair.given);
   ws := fn_param_slots(&pair.wanted);
-  labels := match(pair.given, Rc(.Func({ meta : se_m })) => Rc.clone(se_m.*.*.param_labels), _ => no_labels());
+  labels := match(&pair.given, Rc(.Func({ meta : se_m })) => Rc.clone(se_m.*.*.param_labels), _ => no_labels());
   (i : usize) = usize(0);
   while((i < gs.len()) && (i < ws.len()), i = (i + usize(1)), {
     g := match(gs.get(i), .Some(t) => t, .None => t_unit());
