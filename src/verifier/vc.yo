@@ -27,6 +27,7 @@ pragma(Pragma.AllowUnsafe);
   AstExprNode,
   ExprId,
   BK_TUPLE,
+  BK_GENERIC,
   BK_BEGIN,
   BK_RETURN,
   BK_DYN_LOWER,
@@ -11236,22 +11237,25 @@ _method_effective_args :: (
 /// as the call binds them (rule 3 of the default-parameter ruling,
 /// issues/fixed/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md):
 /// `eff` is the written arguments in parameter order (`[receiver] ++ args`
-/// for a method), each taken without its label (labels never reorder a call),
+/// for a method), each taken without its label (labels never reorder a call)
+/// and without a `generic(...)` group, which is no parameter's argument,
 /// followed by the default the call bound to each omitted parameter. A
 /// parameter with no recorded default leaves the list short, which the
 /// caller reports.
 _call_bound_args :: (fn(e : &AstExpr, eff : &ArrayList(AstExpr), n_params : usize) -> ArrayList(AstExpr))({
   out := ArrayList(AstExpr).new();
   (i : usize) = usize(0);
-  while(i < eff.len(), {
+  while(i < eff.len(), i = (i + usize(1)), {
     a := eff.get(i).cloned().unwrap();
+    if(ast_expr_is_fn_call_of(&a, BK_GENERIC, Option(usize).None), {
+      continue;
+    });
     out.push(
       cond(
         ast_expr_is_fn_call_of(&a, ":", Option(usize).Some(usize(2))) => _fn_call_args(&a).get(usize(1)).cloned().unwrap(),
         true => a
       )
     );
-    i = (i + usize(1));
   });
   (go : bool) = true;
   while(go && (out.len() < n_params), {
