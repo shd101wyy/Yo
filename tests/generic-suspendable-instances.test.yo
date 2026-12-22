@@ -70,6 +70,18 @@ impl(
     })
   )
 );
+/// A recursion at another instance: its generator is that instance's, not the
+/// one being built.
+down :: (fn(comptime(N) : usize, stop : bool) -> Impl(Iterator(Item := usize)))(
+  gen({ stop }() => {
+    yield(N);
+    if(!stop, {
+      for(Box.new(down(usize(9), true)), v => {
+        yield(v);
+      });
+    });
+  })
+);
 test("a comptime type parameter only the gen body reads", {
   mut(a) := sizes_c(u8, usize(10));
   mut(b) := sizes_c(u64, usize(10));
@@ -136,4 +148,10 @@ test("one instance called twice is one type", {
   mut(c) := coro_g(u64(1), usize(0));
   c = coro_g(u64(2), usize(1));
   assert(both(&mut c) == usize(109208));
+});
+test("a recursion at another instance", {
+  mut(a) := down(usize(1), false);
+  assert(first(&mut a) == usize(1));
+  assert(first(&mut a) == usize(9));
+  assert(a.next().is_none());
 });
