@@ -42,6 +42,7 @@
   BF_ACCEPTS,
   BF_COMPLETES,
   BK_BEGIN,
+  BK_GENERIC,
   BK_TUPLE,
   BK_FN,
   BK_UNSAFE_FN,
@@ -2915,6 +2916,11 @@ CallsiteContracts :: struct(
   enss : ArrayList(AstExpr)
 );
 derive(CallsiteContracts, Clone);
+/// How many clause instances have been evaluated: what a body's calls cost the
+/// verifier's evaluation, which grows with the distinct instances and not with
+/// the calls (tests/internal/verifier-generics.test.yo).
+(mut(g_contract_instances) : usize) = usize(0);
+contract_instance_count :: (fn() -> usize)(g_contract_instances);
 (g_callsite_contracts : RefCell(HashMap(String, CallsiteContracts))) = RefCell(HashMap(String, CallsiteContracts)).new(HashMap(String, CallsiteContracts).new());
 register_callsite_contracts :: (
   fn(call_id : &String, reqs : &ArrayList(AstExpr), enss : &ArrayList(AstExpr)) -> unit
@@ -4124,12 +4130,14 @@ _prepare_callsite_contracts :: (
 /// The argument a call binds to its parameter `param_index`, whose written
 /// argument would be the call's `i`-th: that argument without its label
 /// (labels document a call and never reorder it), else the default the call
-/// bound to the omitted parameter (`call_default_arg`).
+/// bound to the omitted parameter (`call_default_arg`). A leading
+/// `generic(...)` group fixes binders and is no parameter's argument
+/// (issues/fixed/2026-12-22-a-contracted-call-with-an-explicit-generic-argument-is-e0601.md).
 callsite_bound_arg :: (fn(e : &AstExpr, i : usize, param_index : usize) -> Option(AstExpr))(
   match(
     e,
     Rc(.FnCall(_, _, Rc(args), _, _)) => match(
-      args.get(i).cloned(),
+      args.get(if((args.len() > usize(0)) && ast_expr_is_fn_call_of(&args(usize(0)), BK_GENERIC, .None), i + usize(1), i)).cloned(),
       .Some(a) => cond(
         ast_expr_is_fn_call_of(&a, BK_COLON, .Some(usize(2))) => match(
           Rc.clone(a),
@@ -4311,11 +4319,15 @@ _stash_callsite_contracts :: (
   site := _clause_site(ctx, e, f, &fvd_params, &fty);
   key := _clause_instance_key(&fid, &callee, &site);
   match(
-    key.as_ref().and_then(k => instances.get(k).cloned()),
-    .Some(ev) => {
-      register_callsite_contracts(ast_expr_id(e).to_string(), &ev.reqs, &ev.enss);
-      return(.Ok(()));
-    },
+    &key,
+    .Some(k) => match(
+      instances.get(k).cloned(),
+      .Some(shared) => {
+        register_callsite_contracts(ast_expr_id(e).to_string(), &shared.reqs, &shared.enss);
+        return(.Ok(()));
+      },
+      .None => ()
+    ),
     .None => ()
   );
   ev := try(_contract_instance(&site, &ast_expr_token(e), &_callee_clause_env(&fid, &callee, &raw_reqs, &raw_enss), ctx, &raw_reqs, &raw_enss, &fvd_params, &fty, hook_func_return_label(fid.clone())));
@@ -4540,11 +4552,6 @@ _clause_instance_key :: (fn(fid : &String, callee : &EvalValue, site : &ClauseSi
   });
   Option(String).Some(key)
 });
-/// How many clause instances have been evaluated: what a body's calls cost the
-/// verifier's evaluation, which grows with the distinct instances and not with
-/// the calls (tests/internal/verifier-generics.test.yo).
-(mut(g_contract_instances) : usize) = usize(0);
-contract_instance_count :: (fn() -> usize)(g_contract_instances);
 /// The clauses `raw_reqs` and `raw_enss` of a callee with parameters
 /// `params` (slots from `fty`) and return label `ret_label`, evaluated as
 /// fresh-id clones for a call at `site` (its token `tok`), in `scope_env`, the
@@ -4579,7 +4586,7 @@ _contract_instance :: (
     match(
       site.type_args(bi).clone(),
       .Some(tv) => {
-        _bound := add_variable_to_env(&site_env, &__pn, &__pt, Option(EvalValue).Some(tv), true, false, false, false, tok.*);
+        _bound := add_variable_to_env(&site_env, &__pn, &__pt, Option(EvalValue).Some(tv), true, false, false, false, tok);
       },
       .None => bind_clause_name(&site_env, &__pn, &__pt, &__ps, tok)
     );

@@ -20,7 +20,8 @@
 { clear_module_cache } :: import("../../src/evaluator/module-loader.yo");
 {
   set_verify_target_paths,
-  take_verify_tasks
+  take_verify_tasks,
+  contract_instance_count
 } :: import("../../src/evaluator/builtins/contracts.yo");
 {
   default_verify_run_config,
@@ -300,4 +301,42 @@ test("a claim that holds only with the caller's constant of the same name refute
   // The seven callers, i32's q, u32's impl-variance task and from_bound; u32's q itself, main and `_big` prove.
   assert(_count_outcome(&reports, String.from("refuted")) == usize(10), `ten refuted, got: [${_reports_dump(&reports)}]`);
   assert(_count_outcome(&reports, String.from("ok")) == usize(3), `three proved, got: [${_reports_dump(&reports)}]`);
+});
+
+// One body's calls share a callee's evaluated clauses when nothing the clauses
+// depend on differs, and only then. Without the sharing `yo check` of a body
+// with thousands of `push` calls evaluated `push`'s clauses thousands of times
+// (issues/fixed/2026-12-22-yo-check-evaluates-a-callees-clauses-again-at-every-call.md).
+test("a body evaluates a callee's clauses once, however often it calls it", {
+  before := contract_instance_count();
+  reports := _load_reports(
+    String.from("./tests/spec/fixtures/valid/clause-instance-reuse.yo"),
+    io,
+    true
+  );
+  // `push` in each body, and `len` in each body's clause where it has one.
+  made := (contract_instance_count() - before);
+  assert(made > usize(0), "the calls' clauses are evaluated");
+  assert(made <= usize(6), `26 calls of one method at one type evaluate its clauses once per body, got ${made.to_string()} instances`);
+  if(_have_z3(), {
+    assert(_count_outcome(&reports, String.from("ok")) == usize(2), `both bodies prove, got: [${_reports_dump(&reports)}]`);
+  });
+});
+
+test("calls that differ in one type, receiver, length or binder do not share clauses", {
+  if(!_have_z3(), {
+    return(());
+  });
+  good := _load_reports(
+    String.from("./tests/spec/fixtures/valid/clause-instances.yo"),
+    io,
+    true
+  );
+  assert(_count_outcome(&good, String.from("ok")) == usize(4), `each claim about the second call proves, got: [${_reports_dump(&good)}]`);
+  false_claims := _load_reports(
+    String.from("./tests/spec/fixtures/negative/clause-instances-false.yo"),
+    io,
+    true
+  );
+  assert(_count_outcome(&false_claims, String.from("refuted")) == usize(4), `each claim taken from the first call refutes, got: [${_reports_dump(&false_claims)}]`);
 });
