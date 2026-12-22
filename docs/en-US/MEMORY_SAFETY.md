@@ -70,16 +70,30 @@ The principle: **code outside `unsafe(...)` can hold a pointer but never look th
 
 **The compiler does not follow a raw pointer, private or not.** A module that writes `unsafe(...)` promises that no sequence of calls from code without `unsafe(...)` makes its public API read, write or free through a pointer whose target is gone. A value that points into storage it does not own therefore does one of three things:
 
-- It holds a reference to its owner: a `_owner : &Owner` field gives it the owner's origin, and the borrow checker judges every place it goes.
+- It holds a reference to its owner, `_owner : &(Owner, p)` with `p` an origin parameter of the type (or `_owner : &Owner`), and the borrow checker judges every place it goes.
 - It checks a generation on every use.
 - It is built by a function that takes the raw pointer, so that the caller's `unsafe(...)` makes the promise.
 
+**Writing a type with a private raw pointer and no origin puts it outside the borrow check.** Nothing warns its user. To keep the type inside, give it an origin parameter and a reference to its owner:
+
 ```yo
-Pool :: struct(v : i32);
-// `_pool` gives the handle the pool's origin: storing one where it outlives
-// the pool is E0911, by assignment, `keep.push(h)` and `cell.set(h)` alike.
-Handle :: struct(_pool : &Pool);
-impl(Pool, handle : (fn(self : &Self) -> Handle)(Handle(_pool : self)));
+Num :: struct(_v : Box(i32));
+
+// Outside the check. `View` has a private raw pointer and no origin, so a
+// `View` stored or returned past its `Num` compiles and reads freed memory.
+View :: struct(_p : *i32);
+impl(View, get : (fn(self : &Self) -> i32)(unsafe(self._p.*)));
+
+// Inside the check. `p` is the origin of the `Num` it reads, so storing a
+// `NumRef` past that `Num` is E0911 or E0923, and returning one is E0912.
+NumRef :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(_num : &(Num, p)));
+impl(generic(p : Origin), NumRef(p), get : (fn(self : &Self) -> i32)(self._num._v.*));
+
+impl(
+  Num,
+  view : (fn(self : &Self) -> View)(unsafe(View(_p : addr_of(self._v.*)))),
+  lend : (fn(self : &Self) -> NumRef(self))(NumRef(self)(_num : self))
+);
 ```
 
 ## `unwrap` and `expect` State What They Need
