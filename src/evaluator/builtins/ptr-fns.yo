@@ -393,6 +393,15 @@ _projection_root_error :: (fn(place : &AstExpr, is_mut : bool, env : &Environmen
 /// A place below a reference cell is the cell's storage, never a parameter's.
 _local_borrow_root_error :: (fn(name : &String, v : &Variable, is_mut : bool, env : &Environment, ctx : &EvalContext) -> Option(_ProjRootError))({
   info := match(local_borrow_info_of_variable(v), .Some(i) => i, .None => return(Option(_ProjRootError).None));
+  // A binding that holds only origins the caller's references carry
+  // (`{ _map, _key } := self`) borrows no place of this frame.
+  (hi : usize) = usize(0);
+  while((hi < info.places.len()) && is_held_origin_root(&info.places(hi).root_name), {
+    hi = (hi + usize(1));
+  });
+  if(hi == info.places.len(), {
+    match(_spelled_reference_binding_error(v, ctx), .Some(fo_err) => return(fo_err), .None => ());
+  });
   if(is_mut && !info.is_mut, {
     return(_proj_err(`A \`&mut\` projection yields a place reached from a \`&mut\` parameter, and \`${name}\` is a shared borrow (\`&T\`).`, Option(&(str, static)).None));
   });
@@ -422,7 +431,6 @@ _local_borrow_root_error :: (fn(name : &String, v : &Variable, is_mut : bool, en
     // refers into the places that origin names, as the holder's field did:
     // the result's spelled origin must list them, as for `self._map.*`
     // (`_field_origin_error`).
-    match(_spelled_reference_binding_error(v, ctx), .Some(fo_err) => return(fo_err), .None => ());
     return(_proj_err(`A projection yields a place reached from one of its \`&\`/\`&mut\` parameters, and \`${name}\` is a local: its storage ends with the call.`, Option(&(str, static)).Some(E_LOCAL_BORROW_ESCAPES)));
   });
   Option(_ProjRootError).None

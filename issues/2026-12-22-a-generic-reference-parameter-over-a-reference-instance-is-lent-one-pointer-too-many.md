@@ -28,6 +28,8 @@ error: incompatible pointer types passing 'H **' (aka 'struct H_struct **') to p
 At `T = i32` (`H(i32)(v : a)`) the program compiles and prints 3. Other shapes that fail:
 
 - `xs : &ArrayList(T)` with `xs.len()` in the body, at `T = &i32`.
+- A field read, `_take(generic(E : Type), a : &mut H(E), o : &H(E), where(E <: Copy))` with `a.v = o.v` at `E = &X`: the C
+  reads `o.v` where `o` is a pointer. The same body as a method over `o : &Self` compiles and runs (v0.2.93's stage 1).
 - `x : &H(T)` with a field read `x.v` in the body: the C reads a member of a pointer with `.`.
 - `match(o.*, ...)` on `o : &Option(F)` at `F = &Foo`: the C reads `(__yo_v_o).tag`, where `__yo_v_o` is a pointer.
 
