@@ -2170,12 +2170,13 @@ _origin_beyond_n2b_inner :: (fn(ty : &TypeValue, seen : &mut ArrayList(String), 
 });
 /// Whether `ty` is interior-mutable: it holds the prelude's `UnsafeCell`
 /// (plans/backlog/REFERENCES_AND_ORIGINS.md, decision `unsafe-cell`), in a
-/// field, a variant payload, a tuple or array element, or a unique `Box`'s
-/// payload, the storage a value owns. A `&` path may write a value only
+/// field, a variant payload, an element of a tuple, an array, a slice or an
+/// `ArrayList`, or a unique `Box`'s payload, the storage a value owns. A `&` path may write a value only
 /// through an `UnsafeCell`; nothing else makes a type interior-mutable, so a
 /// new cell cannot forget to opt in. A counted handle's payload, a raw
 /// pointer's target and a reference's referent are not the value's own
-/// storage and are not walked. `inline_only` stops at a `Box` too: the
+/// storage and are not walked. `inline_only` stops at a `Box`, a slice and an
+/// `ArrayList` too: the
 /// cells a `&T` argument's copy would split from the caller's
 /// (`fn_param_is_ptr_borrow`).
 type_holds_unsafe_cell :: (
@@ -2194,6 +2195,12 @@ type_holds_unsafe_cell :: (
   seen := ArrayList(String).new();
   _holds_unsafe_cell_inner(ty, inline_only, &mut seen, u32(0))
 });
+/// Where the values a value of the struct `ty` stores are typed: its `fields`,
+/// but an `ArrayList`'s element (`_n2c_open_container`), which its fields hold
+/// behind a raw pointer.
+_cell_search_fields :: (
+  fn(ty : &TypeValue, fields : &SharedList(TypeValue), ensures(_n2c_open_container(ty) || (r.len() == fields.len()))) -> (r : SharedList(TypeValue))
+)(if(_n2c_open_container(ty), origin_parts(ty), fields.clone()));
 _unsafe_cell_payload_types_list :: (fn(ts : &SharedList(TypeValue), out : &mut ArrayList(TypeValue), seen : &mut ArrayList(String), depth : u32, ensures(out.len() >= old(out.len()))) -> unit)({
   (i : usize) = usize(0);
   while(i < ts.len(), {
@@ -2218,7 +2225,8 @@ _unsafe_cell_payload_types_inner :: (fn(ty : &TypeValue, out : &mut ArrayList(Ty
         match(
           unique_box_payload_type(ty),
           .Some(payload) => _unsafe_cell_payload_types_inner(&payload, out, seen, depth + u32(1)),
-          .None => _unsafe_cell_payload_types_list(&up_fields.*, out, seen, depth)
+          // An `ArrayList`'s elements lie behind its raw pointer.
+          .None => _unsafe_cell_payload_types_list(&_cell_search_fields(ty, up_fields), out, seen, depth)
         )
       }
     ),
@@ -2233,6 +2241,7 @@ _unsafe_cell_payload_types_inner :: (fn(ty : &TypeValue, out : &mut ArrayList(Ty
     }),
     Rc(.Tuple({ field_types : up_tfs })) => _unsafe_cell_payload_types_list(&up_tfs.*, out, seen, depth),
     Rc(.Array(element : up_elem)) => _unsafe_cell_payload_types_inner(&up_elem.*, out, seen, depth + u32(1)),
+    Rc(.SliceT(up_elem)) => _unsafe_cell_payload_types_inner(&up_elem.*, out, seen, depth + u32(1)),
     Rc(.RefineT(up_inner, _)) => _unsafe_cell_payload_types_inner(&up_inner.*, out, seen, depth + u32(1)),
     Rc(.SomeT({ resolution : up_res })) => match(up_res, .Some(r) => _unsafe_cell_payload_types_inner(&r.*, out, seen, depth + u32(1)), .None => ()),
     _ => ()
@@ -2271,6 +2280,8 @@ _holds_unsafe_cell_inner :: (
   match(
     ty,
     Rc(.Array(element : elem)) => _holds_unsafe_cell_inner(&elem.*, inline_only, seen, depth + u32(1)),
+    // A `&[T]` is copied with its pointer: its elements are not inline.
+    Rc(.SliceT(elem)) => (!inline_only && _holds_unsafe_cell_inner(&elem.*, inline_only, seen, depth + u32(1))),
     Rc(.RefineT(inner, _)) => _holds_unsafe_cell_inner(&inner.*, inline_only, seen, depth + u32(1)),
     Rc(.Tuple({ field_types : fields })) => _any_holds_unsafe_cell(&fields.*, inline_only, seen, depth),
     Rc(.SomeT({ resolution : res })) => match(res, .Some(r) => _holds_unsafe_cell_inner(&r.*, inline_only, seen, depth + u32(1)), .None => false),
@@ -2285,7 +2296,7 @@ _holds_unsafe_cell_inner :: (
         match(
           unique_box_payload_type(ty),
           .Some(payload) => (!inline_only && _holds_unsafe_cell_inner(&payload, inline_only, seen, depth + u32(1))),
-          .None => _any_holds_unsafe_cell(&fields.*, inline_only, seen, depth)
+          .None => if(inline_only, _any_holds_unsafe_cell(&fields.*, inline_only, seen, depth), _any_holds_unsafe_cell(&_cell_search_fields(ty, fields), inline_only, seen, depth))
         )
       }
     ),
