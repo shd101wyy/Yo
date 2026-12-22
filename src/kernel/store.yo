@@ -35,6 +35,8 @@ L_PARAM :: u8(4);
 /// `size` counts the nodes of the level written out as a tree, up to 2^32 - 1.
 Level :: struct(kind : u8, has_param : bool, a : u32, b : u32, depth : u32, size : u32);
 derive(Level, Copy, Clone);
+/// What `level_raw` works out from the children of a level.
+_LevelInfo :: struct(has_param : bool, depth : u32, size : u32);
 /// Kinds of term.
 T_BVAR :: u8(0); // a: index
 T_FVAR :: u8(1); // a: free variable
@@ -264,23 +266,23 @@ impl(
         return(i);
       });
     });
-    { has_param, depth, size } := cond(
-      (kind == L_PARAM) => .{ has_param : true, depth : u32(0), size : u32(1) },
+    info := cond(
+      (kind == L_PARAM) => _LevelInfo(has_param : true, depth : u32(0), size : u32(1)),
       (kind == L_SUCC) => {
         x := self._levels(usize(a));
-        .{ has_param : x.has_param, depth : (x.depth + u32(1)), size : x.size.saturating_add(u32(1)) }
+        _LevelInfo(has_param : x.has_param, depth : (x.depth + u32(1)), size : x.size.saturating_add(u32(1)))
       },
       true => {
         x := self._levels(usize(a));
         y := self._levels(usize(b));
-        .{
+        _LevelInfo(
           has_param : (x.has_param || y.has_param),
           depth : (_max(x.depth, y.depth) + u32(1)),
           size : x.size.saturating_add(y.size).saturating_add(u32(1))
-        }
+        )
       }
     );
-    self._levels.push(Level(kind : kind, has_param : has_param, a : a, b : b, depth : depth, size : size));
+    self._levels.push(Level(kind : kind, has_param : info.has_param, a : a, b : b, depth : info.depth, size : info.size));
     self._level_ix.add(h)
   }),
   level_param : (fn(self : &mut Self, name : u32, ensures(self._levels(usize(r)).kind == L_PARAM)) -> (r : u32))(self.level_raw(L_PARAM, name, NONE)),
