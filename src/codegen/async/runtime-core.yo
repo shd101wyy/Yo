@@ -54,8 +54,9 @@ static __thread __yo_continuation_t* __yo_cont_free_list = NULL;`
   // Per-thread flags. has_io is always true.
   emitter.emit_string_line(
     `
-// One heap cell of an I/O-class future (an operation, a park, a yield, a join
-// wait, a completed future), counted in a -DYO_ASYNC_STATS build.
+// One heap cell of an I/O-class future (an operation started outside an
+// \`io.async\` body, a wait on several tasks), counted in a -DYO_ASYNC_STATS
+// build.
 static inline void* __yo_io_cell_alloc(size_t size) {
   __YO_ASYNC_STAT(__YO_AS_IO_CELLS);
   return __yo_rc_alloc(size);
@@ -74,10 +75,9 @@ static inline void __yo_io_op_init(__yo_io_future_t* f) {
   f->backend_link = NULL;
 }
 // An operation as its own heap cell: what \`__yo_io_op_new()\` returns outside
-// an \`io.async\` body, a wait on several tasks (\`__yo_join_wait_new\`), and
-// the cell entry of a backend operation: \`__yo_async_<label>_start\` runs the
-// operation's in-place body \`__yo_async_<label>_op\` on one and returns it
-// (plans/verdicts/VERDICTS-119-afa9.md, AFA-9 Generation A).
+// an \`io.async\` body, and a wait on several tasks (\`__yo_join_wait_new\`).
+// Nothing else makes one: every operation entry starts in the caller's
+// operation (plans/verdicts/VERDICTS-119-afa9.md, AFA-9 Generation C).
 static inline __yo_io_future_t* __yo_io_cell_new(void) {
   __yo_io_future_t* f = (__yo_io_future_t*)__yo_io_cell_alloc(sizeof(__yo_io_future_t));
   memset(f, 0, sizeof(__yo_io_future_t));
@@ -1720,8 +1720,8 @@ static inline __yo_io_future_t* __yo_io_op_future(__yo_io_future_t* op) {
   return op;
 }
 // A Yo-written \`Io\` that knows an operation's answer at once completes it
-// inline, from the entry that started it, instead of returning
-// \`IoFuture.completed(result)\`: the await reads -1 and takes the fast path.
+// inline, from the entry that started it: the await reads -1 and takes the
+// fast path.
 static inline void __yo_io_op_complete(__yo_io_future_t* op, int32_t result) {
   op->result = result;
   atomic_store(&op->state, -1);
@@ -1971,9 +1971,8 @@ static void __yo_join_wait_op(__yo_io_future_t* w, void* task) {
   );
 });
 /// The native `Io`'s executor primitives (plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md
-/// §2, §3): what the `IoVTable` entries `spawn`, `run_until` and `now` call,
-/// and the future a Yo-written `Io` builds an answered operation from
-/// (`IoFuture.completed`). Emitted after the target's backend, so every
+/// §2, §3): what the `IoVTable` entries `spawn`, `run_until` and `now` call.
+/// Emitted after the target's backend, so every
 /// `__yo_async_*` entry the native table's `__yo_io_vt_*` wrappers call is
 /// defined above them (`emit_io_native_definitions`, functions/generation.yo).
 generate_async_runtime_io_entries :: (
@@ -1992,20 +1991,6 @@ generate_async_runtime_io_entries :: (
 // thread's loop (__yo_async_loop_self_ptr) and is valid only on that thread;
 // every entry below runs on it, so the per-thread runtime state the entries
 // reach is the loop ctx names.
-
-// IoFuture.completed(result): a future born completed. A Yo-written Io
-// answers an operation it can answer at once with one; an await reads -1
-// and takes the inline fast path, so nothing ever schedules it.
-static __yo_io_future_t* __yo_io_future_completed(int32_t result) {
-  __yo_io_future_t* f = (__yo_io_future_t*)__yo_io_cell_alloc(sizeof(__yo_io_future_t));
-  memset(f, 0, sizeof(__yo_io_future_t));
-  f->header.ref_count = 1;
-  atomic_init(&f->state, -1);
-  f->result = result;
-  atomic_init(&f->continuation_fn, NULL);
-  atomic_init(&f->continuation_sm, NULL);
-  return f;
-}
 
 // IoVTable.spawn: start a cold future as a task on this loop. It runs
 // inline to its first suspension; the reference taken here is the task's
@@ -2052,26 +2037,21 @@ static uint64_t __yo_io_now_ns(void) {
 });
 /// The native C entry an `IoVTable` field named `label` calls, or `.None`
 /// when the native Io has no such operation. This is the whole native table
-/// (plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md §2): the executor entries,
-/// the reactor's `__yo_async_*_start` operations under their names without
-/// the `__yo_async_`/`_start` affixes (`__yo_async_spawn_start_cwd` is
-/// `spawn_cwd`), and the watch registrations (`poll_*`, `fs_event_*`). Every
-/// backend defines each of them. A field's generated `__yo_io_vt_<label>`
+/// (plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md §2): the executor entries
+/// `spawn`, `run_until` and `now`, the operations, and the watch registrations
+/// (`poll_*`, `fs_event_*`). Every backend defines each of them. A field's generated `__yo_io_vt_<label>`
 /// wrapper takes the field's own parameters and passes all but the leading
 /// `ctx` on to the entry.
 ///
 /// `in_place`: the field has the in-place shape, an operation the caller owns
 /// after `ctx` and no result (`sleep : (fn(ctx, op : *IoOp, ms : u64) -> unit)`,
-/// plans/backlog/ALLOCATION_FREE_ASYNC.md AFA-8). The executor operations
-/// `sleep`, `park` and `yield_now` have that form ONLY, `__yo_async_<label>_op`
-/// (the cell entries were deleted in AFA-8 Generation C). Every live backend
-/// operation has it too, `__yo_async_<label>_op` (`__yo_async_spawn_cwd_op`),
-/// beside its cell entry, which is now a wrapper over it (AFA-9 Generation A,
-/// plans/verdicts/VERDICTS-119-afa9.md). Since Generation B the prelude
-/// declares every backend operation in the in-place shape, so the table is
-/// filled from the `_op` bodies; the cell arm below and the four entries no
-/// caller uses (`scandir`, `opendir`, `readdir`, `closedir`; VERDICTS-119
-/// F12), no longer prelude fields, are deleted in Generation C.
+/// plans/backlog/ALLOCATION_FREE_ASYNC.md AFA-8). Every operation has that
+/// form ONLY, `__yo_async_<label>_op` (`__yo_async_spawn_cwd_op`): the executor
+/// operations `sleep`, `park` and `yield_now` since AFA-8 Generation C, and
+/// the backend operations since AFA-9 Generation C
+/// (plans/verdicts/VERDICTS-119-afa9.md), which deleted their cell entries
+/// `__yo_async_<label>_start`. An operation label of the other shape names no
+/// entry, and the fill reports it as an internal compiler error.
 ///
 /// The executor's yield is `yield_now`: `yield` is the `gen` body's builtin
 /// (plans/backlog/GENERATORS.md G-1).
@@ -2097,18 +2077,6 @@ native_io_entry_c_name :: (fn(label_in : &String, in_place : bool) -> Option(Str
     (label == "spawn") => Option(String).Some(String.from("__yo_io_spawn_task")),
     (label == "run_until") => Option(String).Some(String.from("__yo_io_run_until")),
     (label == "now") => Option(String).Some(String.from("__yo_io_now_ns")),
-    (label == "spawn_cwd") => Option(String).Some(String.from("__yo_async_spawn_start_cwd")),
-    (
-      (label == "read") || (label == "write") || (label == "openat") || (label == "close")
-      || (label == "statx") || (label == "mkdirat") || (label == "unlinkat") || (label == "renameat")
-      || (label == "symlinkat") || (label == "linkat") || (label == "fsync") || (label == "fdatasync")
-      || (label == "ftruncate") || (label == "getdents") || (label == "scandir") || (label == "opendir")
-      || (label == "readdir") || (label == "closedir") || (label == "socket") || (label == "bind")
-      || (label == "listen") || (label == "accept") || (label == "connect") || (label == "send")
-      || (label == "stream_write") || (label == "recv") || (label == "sendto") || (label == "recvfrom")
-      || (label == "shutdown") || (label == "setsockopt") || (label == "getsockopt") || (label == "waitpid")
-      || (label == "getaddrinfo") || (label == "getnameinfo")
-    ) => Option(String).Some(`__yo_async_${label}_start`),
     (
       (label == "poll_init") || (label == "poll_start") || (label == "poll_stop") || (label == "poll_close")
       || (label == "fs_event_init") || (label == "fs_event_start") || (label == "fs_event_stop") || (label == "fs_event_close")

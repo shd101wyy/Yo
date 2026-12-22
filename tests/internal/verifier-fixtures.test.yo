@@ -288,6 +288,7 @@ _sweep :: (fn(stripe : usize, io : Io) -> unit)({
   mut(details) := ArrayList(String).new();
   (mut(inconclusive) : usize) = usize(0);
   (mut(functions) : usize) = usize(0);
+  (mut(proved) : usize) = usize(0);
   (mut(swept) : ArrayList(String)) = ArrayList(String).new();
   (mut(at) : usize) = usize(0);
   for(&names, name => {
@@ -309,6 +310,11 @@ _sweep :: (fn(stripe : usize, io : Io) -> unit)({
       &first_reports,
       .Some(rps) => {
         functions = (functions + rps.len());
+        for(rps, rp => {
+          if(rp.outcome == "ok", {
+            proved = (proved + usize(1));
+          });
+        });
         verdicts := rps.iter().map(rp => `${rp.fn_id}=${rp.outcome}`).collect(ArrayList(String));
         println(`  ${name}: ${verdicts.join(" ")}`);
       },
@@ -356,7 +362,7 @@ _sweep :: (fn(stripe : usize, io : Io) -> unit)({
       failures.push(`${name} is listed in ${KNOWN_FILE} but no longer misses: delete its row`);
     });
   });
-  println(`  verifier-fixtures stripe ${stripe.to_string()}/${STRIPES.to_string()}: ${swept.len().to_string()} fixtures, ${functions.to_string()} functions; ${missed.len().to_string()} missing, ${inconclusive.to_string()} inconclusive`);
+  println(`  verifier-fixtures stripe ${stripe.to_string()}/${STRIPES.to_string()}: ${swept.len().to_string()} fixtures, ${functions.to_string()} functions, ${proved.to_string()} proved; ${missed.len().to_string()} missing, ${inconclusive.to_string()} inconclusive`);
   for(&details, d => println(`  MISSES ${d}`));
   assert(failures.len() == usize(0), `fixtures that miss their expected outcomes: ${failures.join(", ")}`);
 });

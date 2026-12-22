@@ -800,6 +800,50 @@ println(`intersection: ${set.intersection(&other).debug_string()}`); // {20}
 | `sync::Weak`、`atomic::Ordering` | `ArcWeak`、`MemoryOrder` | prelude 是一个扁平的命名空间：`Weak` 和 `Ordering` 已被占用。 |
 | 基于 `u64` / `u128` 的 `Duration` | 基于 `i64` 的 `Duration`，`as_millis() -> i64` | 没有 128 位整数，并且负的时间跨度可以表示。 |
 | `serde_json::from_str`、`to_string` | `parse`、`stringify`（`json`、`toml`） | 所有文本格式使用同一对动词。 |
+| `num_bigint::BigUint`（一个 crate） | `BigNat`（`std/big-nat`） | 用值域命名：没有符号、没有宽度的自然数；`BigInt` 留给有符号类型。 |
 | `x.sqrt()`、`f64::consts::PI`、`f64::MAX` | `import("std/math");`，然后写 `x.sqrt()`、`f64.PI`、`f64.MAX` | 该导入会注册浮点方法和常量；此模块不导出任何名称。 |
 
 无法解析的 Rust 名称（E0401）会在帮助信息中给出对应的 Yo 写法及其 import。
+
+## 大自然数
+
+`BigNat`（`std/big-nat`）是没有宽度的无符号整数：0、1、`2^65536` 都能表示。它的运算符和失败规则与整数相同，
+而且不会溢出。
+
+```yo
+{ BigNat } :: import("std/big-nat");
+{ println } :: import("std/fmt");
+
+main :: (fn() -> unit)({
+  match(
+    "123456789012345678901234567890".parse(BigNat),
+    .Ok(n) => println(`divided by 7: ${(n / BigNat.from(u64(7)))}`),
+    .Err(e) => println(`not a number: ${e}`)
+  );
+});
+export(main);
+```
+
+没有大整数字面量。值可以来自整数：五种无符号类型用 `BigNat.from(v)`，十种整数类型都可以用
+`BigNat.try_from(v)` 或 `v.try_into(BigNat)`（负值得到 `.Err(TryFromIntError.OutOfRange)`）。也可以来自文本：
+`s.parse(BigNat)` 或 `BigNat.from_str_radix(s, radix)`。常量是 `BigNat.zero()`、`BigNat.one()` 和
+`BigNat.default()`。
+
+| 运算 | 写法 | 无法给出结果时 |
+| --- | --- | --- |
+| 算术 | `a + b`、`a - b`、`a * b`、`a / b`、`a % b`；`a.add(&b)`、`a.sub(&b)`、`a.mul(&b)`、`a.div(&b)`、`a.rem(&b)`、`a.div_rem(&b)` | 减到零以下的 `-` 和除数为零的 `/`、`%` 会陷入（trap），与 `u64` 相同 |
+| checked 与 saturating 形式 | `a.checked_sub(&b)`、`a.saturating_sub(&b)`、`a.checked_div(&b)`、`a.checked_rem(&b)` | 得到 `.None`；`saturating_sub` 得到零 |
+| 位运算 | `a & b`、`a \| b`、`a ^ b`、`a << n`、`a >> n`（`n : u32`）；`a.and(&b)`、`a.or(&b)`、`a.xor(&b)`、`a.shl(n)`、`a.shr(n)`、`a.bits()` | 移位次数没有上限；没有 `~` |
+| 幂与最大公约数 | `a.pow(exp)`（`exp : u32`，`pow(0, 0)` 为 1）、`a.gcd(&b)`（`gcd(0, 0)` 为 0） | |
+| 比较 | `==`、`!=`、`<`、`<=`、`>`、`>=`、`a.cmp(&b)`、`a.is_zero()` | |
+| 输出文本 | `${a}`、`a.to_string()`、`a.to_str_radix(radix)`（2..=36，小写）；`${a:x}`、`${a:#X}`、`${a:b}`、`${a:o}`、`${a:+}`、`${a:>40}`、`${a:020}` 与整数相同 | 基数不在 2..=36 内时陷入 |
+| 读入文本 | `s.parse(BigNat)`、`BigNat.from_str_radix(s, radix)`：可选的 `+`，然后是小于基数的数字 | `ParseIntError`：`Empty`、`InvalidDigit`、`InvalidRadix` |
+| 转为整数 | 十种整数类型都可以用 `a.try_into(u8)`、`u8.try_from(a)` | `.Err(TryFromIntError.OutOfRange)` |
+
+`BigNat` 拥有它的数字。`b := a` 会移动它，`a.clone()` 会复制它：它不是 `Copy`。它实现了 `Eq`、`Ord`、
+`Hash`（可作为 `HashMap` 的键）、`Display`、`Debug`（十进制数字）、`Default`、`One`、`Send` 和 `Sync`。
+运算符按值接受操作数（所有运算符 trait 都是如此），所以 `(a + b) == c` 会用掉 `a` 和 `b`。要保留操作数，
+可以调用借用参数的具名方法（`a.add(&b)`），或者先克隆（`a.clone() + b.clone()`）。
+
+算法都是教科书算法：乘法和 Knuth 除法的代价是 32 位 limb 个数的 O(n·m)，与文本之间的转换是数字位数的平方级。
+`scripts/big-nat-oracle.py` 在每次 CI 运行时用 CPython 的 `int` 检查这些运算。它没有经过证明。

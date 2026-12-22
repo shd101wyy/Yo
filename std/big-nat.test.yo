@@ -1,0 +1,94 @@
+// `std/big-nat`'s representation: every `BigNat` an operation returns is in
+// canonical form (no leading zero limb, zero is the empty list). This file sits
+// beside the module because only a sibling may read the private `_limbs`.
+{ assert } :: import("std/assert");
+{ BigNat } :: import("./big-nat.yo");
+{ Rng } :: import("./rand.yo");
+
+/// Whether `v` has no leading zero limb.
+_canonical :: (fn(v : &BigNat) -> bool)(
+  v._limbs.is_empty() || (v._limbs(v._limbs.len() - usize(1)) != u32(0))
+);
+
+test("BigNat canonical form: construction", {
+  assert(BigNat.zero()._limbs.len() == usize(0), "zero is the empty list");
+  assert(BigNat.from(u64(0))._limbs.len() == usize(0), "from(0) is the empty list");
+  assert(BigNat.one()._limbs.len() == usize(1), "one is one limb");
+  assert(BigNat.from(u64(4294967295))._limbs.len() == usize(1), "2^32 - 1 is one limb");
+  assert(BigNat.from(u64(4294967296))._limbs.len() == usize(2), "2^32 is two limbs");
+  assert(_canonical(&BigNat.from(u64.MAX)), "u64::MAX");
+  assert(match(BigNat.try_from(i8(0)), .Ok(v) => v._limbs.is_empty(), _ => false), "try_from(0)");
+});
+test("BigNat canonical form: addition and subtraction", {
+  ones := BigNat.from(u64.MAX);
+  s := ones.add(&BigNat.one());
+  assert(_canonical(&s) && (s._limbs.len() == usize(3)), "2^64 is three limbs");
+  d := s.sub(&BigNat.one());
+  assert(_canonical(&d) && (d._limbs.len() == usize(2)), "2^64 - 1 is two limbs: the top zero limb is trimmed");
+  z := d.sub(&ones);
+  assert(z._limbs.is_empty(), "a - a is the empty list");
+  t := s.saturating_sub(&d);
+  assert(_canonical(&t) && (t._limbs.len() == usize(1)), "2^64 - (2^64 - 1) is one limb");
+  assert(s.saturating_sub(&s.add(&s))._limbs.is_empty(), "a saturated difference is the empty list");
+});
+test("BigNat canonical form: multiplication", {
+  a := BigNat.from(u64(4294967296));
+  p := a.mul(&BigNat.one());
+  assert(_canonical(&p) && (p._limbs.len() == usize(2)), "a product whose top limb is zero is trimmed");
+  assert(a.mul(&BigNat.zero())._limbs.is_empty(), "a * 0 is the empty list");
+  q := a.mul(&a);
+  assert(_canonical(&q) && (q._limbs.len() == usize(3)), "2^64 is three limbs");
+});
+test("BigNat canonical form: shifts and bitwise operations", {
+  a := BigNat.from(u64.MAX);
+  r := a.shr(u32(40));
+  assert(_canonical(&r) && (r._limbs.len() == usize(1)), "a right shift that empties the top limb trims it");
+  l := BigNat.from(u64(1)).shl(u32(31));
+  assert(_canonical(&l) && (l._limbs.len() == usize(1)), "a left shift with no carry out adds no zero limb");
+  h := BigNat.from(u64(4294967296)).and(&BigNat.from(u64(1)));
+  assert(h._limbs.is_empty(), "an and of disjoint values is the empty list");
+  x := a.xor(&BigNat.from(u64(18446744069414584320)));
+  assert(_canonical(&x) && (x._limbs.len() == usize(1)), "an xor that clears the top limb trims it");
+});
+test("BigNat canonical form: division", {
+  a := BigNat.from(u64.MAX).mul(&BigNat.from(u64.MAX));
+  d := BigNat.from(u64.MAX);
+  (q, r) := a.div_rem(&d);
+  assert(_canonical(&q) && (q._limbs.len() == usize(2)), "the quotient's top zero limb is trimmed");
+  assert(r._limbs.is_empty(), "an exact division leaves the empty list");
+  (q1, r1) := BigNat.from(u64(4294967296)).div_rem(&BigNat.from(u64(3)));
+  assert(_canonical(&q1) && _canonical(&r1), "the one-limb path is canonical");
+});
+test("BigNat canonical form: text in", {
+  z := match(BigNat.from_str_radix("0000000000000000000000", u32(10)), .Ok(v) => v, .Err(_) => BigNat.one());
+  assert(z._limbs.is_empty(), "leading zeros parse to the empty list");
+  t := match(BigNat.from_str_radix("00000000000000000000004294967296", u32(10)), .Ok(v) => v, .Err(_) => BigNat.zero());
+  assert(_canonical(&t) && (t._limbs.len() == usize(2)), "2^32 with leading zeros is two limbs");
+});
+/// A value of 1 to `max` limbs, some all ones and some zero.
+_rand :: (fn(rng : &mut Rng, max : u64) -> BigNat)({
+  n := (u64(1) + rng.next_below(max));
+  mut(v) := BigNat.zero();
+  (mut(i) : u64) = u64(0);
+  while(i < n, i = (i + u64(1)), {
+    pick := rng.next_below(u64(4));
+    d := cond((pick == u64(0)) => u32.MAX, (pick == u64(1)) => u32(0), true => rng.next_u32());
+    v = v.shl(u32(32)).add(&BigNat.from(d));
+  });
+  v
+});
+test("BigNat canonical form: after every operation, on seeded inputs", {
+  mut(rng) := Rng.new(u64(20261220));
+  (mut(i) : u64) = u64(0);
+  while(i < u64(150), i = (i + u64(1)), {
+    a := _rand(&mut rng, u64(12));
+    b := _rand(&mut rng, u64(12));
+    n := u32(rng.next_below(u64(200)));
+    (q, r) := cond(b.is_zero() => (BigNat.zero(), BigNat.zero()), true => a.div_rem(&b));
+    big := cond((a >= b) => a.clone(), true => b.clone());
+    small := cond((a >= b) => b.clone(), true => a.clone());
+    t := match(BigNat.from_str_radix(a.to_str_radix(u32(10)).as_str(), u32(10)), .Ok(v) => v, .Err(_) => BigNat.one());
+    all := (_canonical(&a) && _canonical(&a.add(&b)) && _canonical(&big.sub(&small)) && _canonical(&a.saturating_sub(&b)) && _canonical(&a.mul(&b)) && _canonical(&q) && _canonical(&r) && _canonical(&a.shl(n)) && _canonical(&a.shr(n)) && _canonical(&a.and(&b)) && _canonical(&a.or(&b)) && _canonical(&a.xor(&b)) && _canonical(&a.gcd(&b)) && _canonical(&t));
+    assert(all, `an operation left a leading zero limb: seed 20261220 iteration ${i}`);
+  });
+});

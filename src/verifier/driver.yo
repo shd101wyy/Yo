@@ -82,12 +82,12 @@ VerifyRunConfig :: struct(
   /// `YO_VERIFY_CACHE_DIR` override, else the global `<cache>/verify-cache`.
   /// Not part of the cache key: where an entry lives is not what it says.
   (cache_root : Option(String)) ?= Option(String).None,
-  /// 5b Phase 2: also generate the elision-only obligations (`yo compile`
-  /// when it records guard sites, `yo verify --elision`). Not part of the
-  /// cache key: each obligation is its own query.
+  /// 5b Phase 2: also generate the elision-only obligations (guard
+  /// elision). No command sets it since PROOF_KERNEL K0; the verifier's own
+  /// tests do. Not part of the cache key: each obligation is its own query.
   (elision_obligations : bool) ?= false,
-  /// `yo compile --proved-checks erase` (plans/backlog/DEFAULT_ON_VERIFICATION.md
-  /// D14): the strip pass leaves a proved `ensures` assert out of the emitted
+  /// plans/backlog/DEFAULT_ON_VERIFICATION.md D14 (no command sets it since
+  /// PROOF_KERNEL K0): the strip pass leaves a proved `ensures` assert out of the emitted
   /// code when SAFE_MODE_5B §5.1 holds for it, as guard elision does for a
   /// guard. Off, no proof removes anything. Not part of the cache key: it
   /// decides what a verdict does, not what it is.
@@ -972,7 +972,7 @@ VerifyFnReport :: struct(
   (baseline : Option(String)) ?= Option(String).None,
   /// The package root that holds (or would hold) the function's baseline
   /// file, and the module path relative to it: a baseline line's first
-  /// column (`yo verify --write-baseline`).
+  /// column.
   (spec_package : Option(String)) ?= Option(String).None,
   (spec_module : Option(String)) ?= Option(String).None
 );
@@ -1671,7 +1671,7 @@ verify_and_strip_tasks :: (
               });
               bi = (bi + usize(1));
             });
-            // The strip pass, below, under `--proved-checks erase` and in
+            // The strip pass, below, under `erase_proved_checks` and in
             // either proving mode: a clause's spliced asserts leave the body
             // when SAFE_MODE_5B §5.1 holds for it.
             if(cfg.erase_proved_checks, {
@@ -3236,7 +3236,7 @@ _yields_clause_construct :: (fn(t : &VerifyTask) -> Option(String))({
   });
   Option(String).Some(String.from("a `yields` clause on a function whose body does not end in a `gen` expression (a hand-written iterator's result)"))
 });
-/// COROUTINES CV-1b: under `--proved-checks erase`, the run-time checks of
+/// COROUTINES CV-1b: under `erase_proved_checks`, the run-time checks of
 /// each `yields` and `completes` clause of a function whose body ends in a
 /// `coro` expression leave the body when the verifier proved the clause at
 /// every site it owed it (`yields#K@row:col`, `completes#K@row:col`) with no
