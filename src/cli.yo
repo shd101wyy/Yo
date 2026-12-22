@@ -1490,10 +1490,11 @@ _run_fix_unsafe_wraps :: (
           }, {
             e0 := _uw_token_before(&toks, usize(st.hi));
             (s1, e1) := _uw_balance(&toks, s0, _uw_call_end(&toks, if(e0 < s0, s0, e0)));
-            // A place read through a pointer (`p.*`, a union member) that is
-            // lent (`&p.*`) or reached further (`p.*.f`, `p.*.m()`) stays a
+            // A place read through a pointer (`p.*`, a union member) or
+            // yielded by a call (`Arc.make_mut(&mut a)`) that is lent
+            // (`&p.*`) or reached further (`p.*.f`, `p.*.m()`) stays a
             // place only outside the wrap: its statement is wrapped instead.
-            place_site := (st.place || (((st.what == "reading or writing through a raw pointer") || (st.what == "reading a union member")) && _uw_lent_or_chained(&toks, s1, e1)));
+            place_site := (st.place || (((st.what == "reading or writing through a raw pointer") || ((st.what == "reading a union member") || (st.what == "writing through an atomic object"))) && _uw_lent_or_chained(&toks, s1, e1)));
             (s2, e2) := if(place_site, _uw_statement(&toks, s1, e1, _uw_lent(&toks, s1)), (s1, e1));
             (seen : bool) = false;
             for(&wraps, w => {
