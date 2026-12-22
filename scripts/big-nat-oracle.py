@@ -232,9 +232,12 @@ def cases():
     out.append(("from_str_radix", from_text))
 
     # The ten integers: into BigNat (the bounds and -1), and out of it (0,
-    # MAX and MAX + 1), each answer `err` or the value.
-    widths = [("u8", 8, False), ("u16", 16, False), ("u32", 32, False), ("u64", 64, False), ("usize", 64, False),
-              ("i8", 8, True), ("i16", 16, True), ("i32", 32, True), ("i64", 64, True), ("isize", 64, True)]
+    # MAX and MAX + 1), each answer `err` or the value. `usize` and `isize`
+    # have a row set for each word size; the test runs the target's.
+    widths = [("u8", 8, False), ("u16", 16, False), ("u32", 32, False), ("u64", 64, False), ("usize32", 32, False),
+              ("usize64", 64, False),
+              ("i8", 8, True), ("i16", 16, True), ("i32", 32, True), ("i64", 64, True), ("isize32", 32, True),
+              ("isize64", 64, True)]
     ints_in, ints_out = [], []
     for name, w, signed in widths:
         lo = -(1 << (w - 1)) if signed else 0

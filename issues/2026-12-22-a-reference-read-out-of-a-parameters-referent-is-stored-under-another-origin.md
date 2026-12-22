@@ -1,0 +1,55 @@
+# A reference read out of a parameter's referent is stored under another origin
+
+**Severity:** S1 — `yo check` accepts a function that stores a reference of origin `q` into storage declared over an unrelated origin `p`. The caller trusts the signature, so the stored reference outlives what it points into: the reproducer is a stack-use-after-scope under ASan, in safe code.
+
+**Found:** 2026-12-22, by lane `v91-fix-k1-origins` while probing H2's exemption for a read through a reference parameter. It predates the lane: the v0.2.90 seed and H2's stage 1 (`66bf555783`, develop `9b0d753442` merged) both accept it.
+
+## Reproducer
+
+`issues/repros/2026-12-22-a-reference-read-out-of-a-parameters-referent-is-stored-under-another-origin.yo`, in short:
+
+```yo ignore
+_put :: (fn(generic(p : Origin, q : Origin), a : &mut&(ArrayList(i32), p), b : &mut&(ArrayList(i32), q)) -> unit)({
+  a.* = &b.*.*;
+});
+```
+
+`main` calls it with an `o` that outlives the block and an `r := &xs` of a block-local list, then reads `o`. Compiled with `--sanitize address`:
+
+```text
+==43059==ERROR: AddressSanitizer: stack-use-after-scope on address 0x7bffb36ff068 at pc 0x5555556cd0c1 bp 0x7bfff3ffecd0 sp 0x7bfff3ffecc8
+READ of size 8 at 0x7bffb36ff068 thread T1
+```
+
+The wrapped form is accepted too: `a.* = .Some(b.*)` with `a : &mut(Option(&(ArrayList(i32), p)))`. Its later read aborts with "ArrayList: index out of bounds" on a list that holds one element.
+
+### Every shape probed
+
+Each shape was checked twice with `yo check`: with the source over `q` (must be refused) and over `p` (must be accepted). The v0.2.90 seed and H2's stage 1 give the same verdicts. Below, `a : &mut &(i32, p)`, `b : &mut &(i32, Q)`, `s : &(S(Q))` with `S(z)` holding `r : &(i32, z)`, `o : &(Option(&(i32, Q)))`, and `Q` is `q` or `p`; a wrapped store has `a : &mut(Option(&(i32, p)))` or `a : &mut(S(p))`.
+
+Accepted over `q`, which is this bug (19):
+
+- lends: `a.* = &b.*.*` (also with `b : & &(i32, q)`), `a.* = .Some(&b.*.*)`, `a.r = &b.*.*`, `a.* = .Some(&mut b.*.*)` over `&mut` payloads;
+- wrapped reads: `a.* = .Some(b.*)`, `a.* = S(p)(r : b.*, …)`;
+- field reads: `a.* = s.r`, `a.* = .Some(s.r)`, `t := s.r; a.* = t`;
+- a `match` payload of `o.*`, and `h = .Some(&b.*.*)` followed by a store of `h`'s payload;
+- `cond(c => b.*, true => a.*)` and `cond(c => .Some(b.*), true => .None)`;
+- results: `&b.*.*` as `&(i32, p)`; `.Some(b.*)`, `.Some(&b.*.*)` and `.Some(s.r)` as `Option(&(i32, p))`; `S(p)(r : s.r, …)` as `S(p)`.
+
+Four of these, besides the reproducer, were compiled with H2's stage 1 and run under ASan, over `ArrayList(i32)`: `a.* = s.r`, the `match` payload, `a.* = S(p)(r : b.*, …)` and the result `.Some(b.*)`. Each is a stack-use-after-scope.
+
+Refused over `q`, correctly (E0923): `a.* = b.*`, `t := b.*; a.* = t`, `a.r = b.*`, a by-value `s`'s `a.* = s.r`, and the elided form (`a : &mut &i32, b : &mut &i32`, `a.* = b.*`).
+
+Refused over both `q` and `p`: `a.* = &s.r.*` and the result `&s.r.*`. The `p` half is a separate bug, `issues/2026-12-22-a-shared-reborrow-through-a-reference-field-is-held-to-the-holders-origin.md`. `a.* = .Some(&mut s.m.*)` is refused over both too, and that is right: an exclusive reborrow through `s` cannot outlive the borrow of `s`.
+
+## Root cause
+
+`place_write_join` (`src/evaluator/utils.yo`) returns before `_bind_join_subset_check` when the value has no roots and no by-value parameter names. The bare read `b.*` keeps the parameter `b` as its root, whose slot names `q`. `origin_of(&b.*.*)` and `origin_of(.Some(b.*))` are both empty (`YO_DEBUG_ORIGIN`: `&(((b.(*)).(*))) -> []`, `.Some((b.(*))) -> []`): what `*b` holds is the caller's storage, which has no root here. An empty set reads as "borrows nothing", so the origin `q` in the value's type is never compared with `p`.
+
+## Fix direction
+
+An origin parameter the value holds must reach the containment check even when the value has no root of this body: compare the origin parameters the value's own type spells with the holder's, or give both forms the parameter root the bare read has. The second must not freeze the parameter (`bind`'s and `bind_join_roots_for`'s exemptions for the bare read).
+
+## Test
+
+The reproducer moves to `tests/origins/unsound/` with `// expect: E0923` with the fix. The list above is the acceptance set: a row for each of the 19 shapes, and its `p` twin as a positive control.

@@ -190,6 +190,10 @@ test("oracle: from_str_radix", {
 _shown :: (fn(generic(T : Type), r : Result(T, TryFromIntError), where(T <: Display)) -> String)(
   match(r, .Ok(v) => v.to_string(), .Err(_) => `err`)
 );
+/// Is `t` a `usize` or `isize` of the other word size (`usize64` on wasm32)?
+_other_word :: (fn(t : &str) -> bool)(
+  cond((size_of(usize) == usize(4)) => ((t == "usize64") || (t == "isize64")), true => ((t == "usize32") || (t == "isize32")))
+);
 /// `BigNat.try_from` of the integer type `t` holding the decimal `s`.
 _into :: (fn(s : &str, t : &str) -> String)({
   wide := match(s.parse(i64), .Ok(v) => v, .Err(_) => i64(0));
@@ -199,12 +203,12 @@ _into :: (fn(s : &str, t : &str) -> String)({
     (t == "u16") => _shown(BigNat.try_from(u16(big))),
     (t == "u32") => _shown(BigNat.try_from(u32(big))),
     (t == "u64") => _shown(BigNat.try_from(big)),
-    (t == "usize") => _shown(BigNat.try_from(usize(big))),
+    ((t == "usize32") || (t == "usize64")) => _shown(BigNat.try_from(usize(big))),
     (t == "i8") => _shown(BigNat.try_from(i8(wide))),
     (t == "i16") => _shown(BigNat.try_from(i16(wide))),
     (t == "i32") => _shown(BigNat.try_from(i32(wide))),
     (t == "i64") => _shown(BigNat.try_from(wide)),
-    (t == "isize") => _shown(BigNat.try_from(isize(wide))),
+    ((t == "isize32") || (t == "isize64")) => _shown(BigNat.try_from(isize(wide))),
     true => `no such type`
   )
 });
@@ -215,12 +219,12 @@ _out_of :: (fn(v : BigNat, t : &str) -> String)(
     (t == "u16") => _shown(v.try_into(u16)),
     (t == "u32") => _shown(v.try_into(u32)),
     (t == "u64") => _shown(v.try_into(u64)),
-    (t == "usize") => _shown(v.try_into(usize)),
+    ((t == "usize32") || (t == "usize64")) => _shown(v.try_into(usize)),
     (t == "i8") => _shown(v.try_into(i8)),
     (t == "i16") => _shown(v.try_into(i16)),
     (t == "i32") => _shown(v.try_into(i32)),
     (t == "i64") => _shown(v.try_into(i64)),
-    (t == "isize") => _shown(v.try_into(isize)),
+    ((t == "isize32") || (t == "isize64")) => _shown(v.try_into(isize)),
     true => `no such type`
   )
 );
@@ -229,7 +233,7 @@ test("oracle: the ten integers into BigNat", {
   (mut(i) : usize) = usize(0);
   while(i < cases.len(), i = (i + usize(1)), {
     got := _into(cases(i).a, cases(i).b);
-    if(got != cases(i).out0, {
+    if(!_other_word(cases(i).b) && (got != cases(i).out0), {
       _row_failed("int_in", i, cases(i).a, cases(i).b, &got);
     });
   });
@@ -239,7 +243,7 @@ test("oracle: BigNat into the ten integers", {
   (mut(i) : usize) = usize(0);
   while(i < cases.len(), i = (i + usize(1)), {
     got := _out_of(_a(cases(i).a), cases(i).b);
-    if(got != cases(i).out0, {
+    if(!_other_word(cases(i).b) && (got != cases(i).out0), {
       _row_failed("int_out", i, cases(i).a, cases(i).b, &got);
     });
   });
