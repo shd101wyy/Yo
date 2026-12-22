@@ -2090,7 +2090,10 @@ check_if_function_parameter_matches_argument :: (
     /// (`fn_param_is_ptr_borrow`).
     (param_is_shared_borrow : bool) ?= false,
     /// `_evaluate_argument`'s.
-    (caller_self : &Option(CallerSelf)) ?= Option(CallerSelf).None
+    (caller_self : &Option(CallerSelf)) ?= Option(CallerSelf).None,
+    /// The argument is the parameter's default, and the parameter is by
+    /// value: nothing is moved out of the call, and the parameter owns it.
+    (param_owns_default : bool) ?= false
   ) -> Result(CheckParamResult, AnyError)
 )({
   // Step 1: labels are readability-only (see `strip_argument_label`).
@@ -2589,12 +2592,13 @@ ${ast_expr_to_string(&actual_arg)}`
   if(param_slot_value && t_slot_is_borrow(&bind_pt), {
     bind_pt = t_slot_pointee(&bind_pt);
   });
+  binds_owning := (param_is_owning || param_owns_default);
   // A `&(str, static)` view binds as the value it is, as the def-time binder
   // does (`is_static_view_slot`).
   bound_param_opt := match(
     &param_view_slot,
-    .Some(pvs) => if(is_ct_only, bind_parameter(&callee_env_r, param_label, &bind_pt, &arg_value, is_ct_only, param_is_ref, param_is_owning, &param_tok, param_is_ptr_borrow, param_is_shared_borrow), bind_parameter(&callee_env_r, param_label, &pvs.*, &arg_value, false, false, true, &param_tok, false)),
-    .None => bind_parameter(&callee_env_r, param_label, &bind_pt, &arg_value, is_ct_only, param_is_ref, param_is_owning, &param_tok, param_is_ptr_borrow, param_is_shared_borrow)
+    .Some(pvs) => if(is_ct_only, bind_parameter(&callee_env_r, param_label, &bind_pt, &arg_value, is_ct_only, param_is_ref, binds_owning, &param_tok, param_is_ptr_borrow, param_is_shared_borrow), bind_parameter(&callee_env_r, param_label, &pvs.*, &arg_value, false, false, true, &param_tok, false)),
+    .None => bind_parameter(&callee_env_r, param_label, &bind_pt, &arg_value, is_ct_only, param_is_ref, binds_owning, &param_tok, param_is_ptr_borrow, param_is_shared_borrow)
   );
   bound_param_opt;
   .Ok(
@@ -9355,7 +9359,8 @@ try_to_call_function_with_arguments :: (
         // explicit arg: the default is evaluated in the CALLEE
         // env, the caller env is NOT updated from the
         // match result, and the move-ownership step never runs — pass
-        // param_is_owning=false.
+        // param_is_owning=false; the parameter still owns the value it binds
+        // (`param_owns_default`).
         if(pi >= n_args, {
           (default_expr : Option(AstExpr)) = Option(AstExpr).None;
           match(
@@ -9401,7 +9406,9 @@ try_to_call_function_with_arguments :: (
                   match(pt.get(pi), .Some(pvs) => if(is_static_view_slot(&pvs), Option(TypeValue).Some(pvs), Option(TypeValue).None), .None => Option(TypeValue).None),
                   "",
                   false,
-                  match(pt.get(pi), .Some(pvs) => (t_slot_is_borrow(&pvs) && !t_slot_is_mut_ref(&pvs)), .None => false)
+                  match(pt.get(pi), .Some(pvs) => (t_slot_is_borrow(&pvs) && !t_slot_is_mut_ref(&pvs)), .None => false),
+                  Option(CallerSelf).None,
+                  p_owning
                 )
               );
               callee_env_m = Rc.clone(dpr.callee_env);
