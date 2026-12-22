@@ -1,0 +1,33 @@
+// Contracts whose clauses name this module's own constants and functions.
+{ LIMIT, SIZE } :: import("./consts.yo");
+_big :: (fn(x : i32) -> bool)(x > i32(10));
+above :: logic((fn(x : i32) -> bool)(x > LIMIT));
+cap :: (fn(x : i32, ensures(r == LIMIT)) -> (r : i32))(LIMIT);
+need :: (fn(x : i32, requires(x > LIMIT), ensures(r == x)) -> (r : i32))(x);
+need_fn :: (fn(x : i32, requires(_big(x)), ensures(r == x)) -> (r : i32))(x);
+need_logic :: (fn(x : i32, requires(above(x)), ensures(r == x)) -> (r : i32))(x);
+cap_of :: (fn(generic(T : Type), t : T, ensures(r == LIMIT)) -> (r : i32))(LIMIT);
+need_of :: (fn(generic(T : Type), t : T, x : i32, requires(x > LIMIT), ensures(r == x)) -> (r : i32))(x);
+ones :: (fn(n : i32, ensures(yields(g, v => (v == LIMIT)))) -> (g : Impl(Iterator(Item := i32))))(
+  gen({ n }() => {
+    mut(i) := i32(0);
+    while(i < n, invariant(true), {
+      yield(LIMIT);
+      i = (i + i32(1));
+    });
+  })
+);
+halve :: (
+  fn(ensures(accepts(c, a => (a >= LIMIT)), yields(c, (a, v) => (v == LIMIT)))) -> (c : Impl(Coroutine(i32)(Yield := i32, Return := unit)))
+)(
+  coro((first : i32) => {
+    mut(x) := first;
+    while(true, invariant(true), {
+      x = yield(LIMIT);
+    });
+  })
+);
+Q :: trait(
+  q : (fn(self : &Self, x : i32, requires(x > LIMIT), ensures(r == LIMIT)) -> (r : i32))
+);
+export(cap, need, need_fn, need_logic, cap_of, need_of, ones, halve, Q, SIZE);
