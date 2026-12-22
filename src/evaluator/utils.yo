@@ -196,7 +196,15 @@ _c_len_9 :: (fn(xs : &ArrayList(RefPayloadSource)) -> usize)(xs.len());
 /// (R-DEREF), never into the binding's own place or the scrutinee's. A
 /// consuming `match`'s by-value binding whose type carries an origin is
 /// recorded the same way: a part of the moved scrutinee holds what it held.
-(g_ref_payload_held : RefCell(HashMap(usize, ArrayList(OriginRootPlace)))) = RefCell(HashMap(usize, ArrayList(OriginRootPlace))).new(HashMap(usize, ArrayList(OriginRootPlace)).new());
+/// It is what the pattern GEN'd (cluster 4's `gen_seq`, `gen_exits`): a
+/// `mut` binding's later stores join it, or replace it on every path to them.
+PayloadHeld :: struct(
+  held : ArrayList(OriginRootPlace),
+  gen_seq : usize,
+  gen_exits : usize
+);
+derive(PayloadHeld, Clone);
+(g_ref_payload_held : RefCell(HashMap(usize, PayloadHeld))) = RefCell(HashMap(usize, PayloadHeld)).new(HashMap(usize, PayloadHeld).new());
 /// A `match` pattern binding of a reference payload (decision 43 step 3):
 /// the binding's variable id and the scrutinee its reference came out of.
 /// The projection root rule follows a returned payload binding to that
@@ -13855,7 +13863,8 @@ _method_call_receiver :: (fn(call : &AstExpr, ctx : &EvalContext) -> Option(AstE
 /// entries' places, each with its own entry's mode. An N2b holder binding
 /// registers one entry per root, all together
 /// (`bind`), so the holder's roots are the run of
-/// its entries ending at its latest one, plus what its `=` joins added.
+/// its entries ending at its latest one, plus what its `=` joins added. A
+/// name a pattern bound holds what the pattern gave it.
 _holder_roots_into :: (fn(a : &AstExpr, env : &Environment, ctx : &EvalContext, out : &mut ArrayList(OriginRootPlace)) -> unit)({
   h_name := ast_expr_token(a).*.value.*.clone();
   h_tok := ast_expr_token(a);
@@ -13871,7 +13880,8 @@ _holder_roots_into :: (fn(a : &AstExpr, env : &Environment, ctx : &EvalContext, 
     get_variables_from_env(env, h_name.clone()).last().cloned(),
     .Some(hv) => {
       _lb_loop_note_read(&h_name, &hv.*.token, &h_tok);
-      _holder_roots_of_name(h_name, &hv.*.token, out, strict : true)
+      _holder_roots_of_name(h_name, &hv.*.token, out, strict : true);
+      _is_payload := _payload_gen_held_into(hv.*.id(), out);
     },
     .None => {
       _lb_loop_note_read(&h_name, &h_tok, &h_tok);
@@ -13889,44 +13899,35 @@ reference_binding_referents :: (fn(v : &Variable, env : &Environment, ctx : &Eva
   if(out.len() > usize(0), {
     return(out);
   });
-  v_id := v.*.*.id();
   match(
-    g_ref_payload_held.with({ v_id }(m) => m.get(&v_id).cloned()),
-    .Some(held) => {
-      (hi : usize) = usize(0);
-      while(hi < held.len(), hi = (hi + usize(1)), {
-        _origin_push(held(hi).clone(), &mut out);
-      });
-    },
-    .None => ()
-  );
-  if(out.len() > usize(0), {
-    return(out);
-  });
-  match(
-    borrow_match_source(v_id),
+    borrow_match_source(v.*.*.id()),
     .Some(scr) => origin_of(&scr, env, ctx),
     .None => out
   )
 });
 /// The frozen places of the binding `v` (a holder: `_holder_roots_into` by
-/// the variable's own name and declaration), for a capture the closure takes
-/// by value without an expression to read (R-CLOSURE-LIT's by-value clause).
+/// the variable's own name and declaration, with what its payload holds when
+/// a pattern bound it), for a capture the closure takes by value without an
+/// expression to read (R-CLOSURE-LIT's by-value clause).
 variable_holder_roots :: (fn(v : &Variable) -> ArrayList(OriginRootPlace))({
   out := ArrayList(OriginRootPlace).new();
   _holder_roots_of_name(v.*.*.name.clone(), &v.*.*.token, &mut out, strict : true);
+  _is_payload := _payload_gen_held_into(v.*.*.id(), &mut out);
   out
 });
 _holder_roots_of_name :: (fn(h_name : String, h_tok : &Token, out : &mut ArrayList(OriginRootPlace), (strict : bool) ?= true) -> unit)({
   _holder_roots_named_into(h_name.clone(), h_tok, out, strict : strict);
-  // The holder's flow set (O-1's `=` join, §7): what its assignments joined
-  // since its last kill, kept in the joins table for the whole body.
+  _holder_join_roots_into(&h_name, h_tok, out, strict : strict);
+});
+/// The holder's flow set (O-1's `=` join, §7): what its assignments joined
+/// since its last kill, kept in the joins table for the whole body.
+_holder_join_roots_into :: (fn(h_name : &String, h_tok : &Token, out : &mut ArrayList(OriginRootPlace), (strict : bool) ?= true, ensures(out.len() >= old(out.len()))) -> unit)({
   (j : usize) = g_local_borrow_joins.with(_c_len_5);
   while(j > usize(0), {
     j = (j - usize(1));
     match(
       g_local_borrow_joins.with(xs => xs.get(j).cloned()),
-      .Some(jinfo) => if(cond(strict => _lb_same_decl(jinfo.name.clone(), &jinfo.decl, h_name.clone(), h_tok), true => ((jinfo.name == h_name) && (jinfo.decl.*.module_path == h_tok.*.*.module_path))), {
+      .Some(jinfo) => if(cond(strict => _lb_same_decl(jinfo.name.clone(), &jinfo.decl, h_name.clone(), h_tok), true => ((jinfo.name == h_name.*) && (jinfo.decl.*.module_path == h_tok.*.*.module_path))), {
         (pj : usize) = usize(0);
         while(pj < jinfo.places.len(), {
           match(jinfo.places.get(pj).cloned(), .Some(jp) => _origin_push(OriginRootPlace(place : jp, is_mut : local_borrow_loan_is_exclusive(&jinfo)), out), .None => ());
@@ -16182,7 +16183,7 @@ bind_join :: (fn(variable : &Variable, value : &AstExpr, env : &Environment, ctx
   // old flow set is gone: the assignment replaced its value (kill).
   value_bare := _unlabeled_value(value);
   if(ast_expr_is_fn_call_of(&value_bare, BF_ADDRESS_OF, Option(usize).Some(usize(1))) || ast_expr_is_fn_call_of(&value_bare, BK_BORROW_MUT, Option(usize).Some(usize(1))), {
-    local_borrow_joins_clear(variable.*.*.name.clone(), &variable.*.*.token);
+    local_borrow_joins_clear(variable);
     return(.Ok(()));
   });
   roots := origin_of(value, env, ctx);
@@ -16223,7 +16224,7 @@ bind_join :: (fn(variable : &Variable, value : &AstExpr, env : &Environment, ctx
     try(_static_join_subset_check(variable, &holder_ty, &sj_roots, &pv_names, value, env, ctx));
   });
   if((roots.len() == usize(0)) && (pv_names.len() == usize(0)), {
-    local_borrow_joins_clear(variable.*.*.name.clone(), &variable.*.*.token);
+    local_borrow_joins_clear(variable);
     return(.Ok(()));
   });
   if(debug_knob(`YO_DEBUG_N2B`).is_some(), {
@@ -16235,7 +16236,7 @@ bind_join :: (fn(variable : &Variable, value : &AstExpr, env : &Environment, ctx
     try(_byvalue_param_subset_check(variable, &holder_ty, &holder_names, &pv_names, value, env, ctx));
   });
   if(roots.len() == usize(0), {
-    local_borrow_joins_clear(variable.*.*.name.clone(), &variable.*.*.token);
+    local_borrow_joins_clear(variable);
     return(.Ok(()));
   });
   // The flow join: register each root not already in the holder's set, with
@@ -16829,7 +16830,7 @@ bind_join_roots_for :: (fn(variable : &Variable, roots : &ArrayList(OriginRootPl
   // capture store joined at its literal only GENs: the closure may never
   // run, and then the holder still holds what it held.
   if(kill, {
-    local_borrow_joins_clear(variable.*.*.name.clone(), &v_tok);
+    local_borrow_joins_clear(variable);
   });
   // A desugared `for`'s HIDDEN locals (the cursor, the guard) have
   // compiler-minted names: no user code can reach them, so a root left AT one by the
@@ -17031,12 +17032,21 @@ _lb_root_is_body_parameter :: (fn(root : &OriginRootPlace, env : &Environment, e
 /// an enclosing arm or loop body reaches the code after it on the paths that
 /// skip this assignment (A18), and one GEN'd before a `break`, `continue` or
 /// `return` leaves on that exit. Order is kept: a function body's truncation
-/// pops by length.
-local_borrow_joins_clear :: (fn(name : &String, decl : &Token) -> unit)({
-  clear_name := name.clone();
-  clear_decl := decl.clone();
+/// pops by length. What the pattern that binds the holder gave it
+/// (`g_ref_payload_held`) is GEN'd at the binding and killed by the same rule.
+local_borrow_joins_clear :: (fn(variable : &Variable) -> unit)({
+  clear_name := variable.*.*.name.clone();
+  clear_decl := Rc.clone(variable.*.*.token);
+  clear_id := variable.*.*.id();
   since := local_borrow_flow_region_start();
   exits := g_lb_flow_exits;
+  g_ref_payload_held.with_mut({ clear_id }(m) => match(
+    m.get_mut(&clear_id),
+    .Some(ph) => if((ph.gen_seq >= since) && (ph.gen_exits == exits), {
+      ph.held.clear();
+    }),
+    .None => ()
+  ));
   g_local_borrow_joins.with_mut(xs => {
     (i : usize) = xs.len();
     while(i > usize(0), {
@@ -18969,19 +18979,39 @@ _is_bound_holder :: (fn(var_id : usize) -> bool)(
 );
 /// Record the roots the reference payload binding `var_id` holds.
 note_ref_payload_held :: (fn(var_id : usize, held : &ArrayList(OriginRootPlace)) -> unit)({
-  rph := held.clone();
+  rph := PayloadHeld(held : held.clone(), gen_seq : _lb_flow_next_seq(), gen_exits : g_lb_flow_exits);
   g_ref_payload_held.with_mut({ var_id, rph }(m) => {
     m.insert(var_id, rph.clone());
   });
 });
+/// The part of what the payload binding `var_id` holds that its pattern gave
+/// it and no later store replaced. `false` when it is no such binding.
+_payload_gen_held_into :: (fn(var_id : usize, out : &mut ArrayList(OriginRootPlace), ensures(out.len() >= old(out.len()))) -> bool)(
+  match(
+    g_ref_payload_held.with({ var_id }(m) => m.get(&var_id).cloned()),
+    .Some(ph) => {
+      (hi : usize) = usize(0);
+      while(hi < ph.held.len(), hi = (hi + usize(1)), {
+        _origin_push(ph.held(hi).clone(), out);
+      });
+      true
+    },
+    .None => false
+  )
+);
 /// The roots a read of the reference payload binding named by the atom `a`
-/// holds, or `.None` when `a` names no such binding in `env`.
+/// holds, or `.None` when `a` names no such binding in `env`: what its
+/// pattern gave it, and what the stores into it joined since.
 _ref_payload_held_of :: (fn(a : &AstExpr, env : &Environment) -> Option(ArrayList(OriginRootPlace)))(
   match(
     get_variables_from_env(env, ast_expr_token(a).*.value.*.clone()).last().cloned(),
     .Some(v) => {
-      v_id := v.*.id();
-      g_ref_payload_held.with({ v_id }(m) => m.get(&v_id).cloned())
+      held := ArrayList(OriginRootPlace).new();
+      if(!_payload_gen_held_into(v.*.id(), &mut held), {
+        return(Option(ArrayList(OriginRootPlace)).None);
+      });
+      _holder_join_roots_into(&v.*.name, &v.*.token, &mut held);
+      Option(ArrayList(OriginRootPlace)).Some(held)
     },
     .None => Option(ArrayList(OriginRootPlace)).None
   )
