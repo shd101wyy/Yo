@@ -9,6 +9,8 @@ import("std/libc/stdio");
 { sleep } :: import("std/sys/timer");
 { RefCell } :: import("std/sync/refcell");
 { AllocOps, GlobalAllocator } :: import("std/allocator");
+{ Mutex } :: import("std/async/mutex");
+{ Channel } :: import("std/async/channel");
 
 // ---------------------------------------------------------------------------
 // 1. state() on a completed task reads Completed without blocking
@@ -174,8 +176,14 @@ test("abort of a directly spawned sleep task stays Aborted after the operation's
 });
 test("aborting a task aborts the named child future it awaits", {
   ran := Rc.new(RefCell(bool).new(false));
-  child := io.async({ ran : Rc.clone(ran) }(io : Io) => {
+  // Behind its timer the child also needs the gate, so it cannot finish before
+  // the abort however late the timer is reaped.
+  gate := Rc.new(Mutex(i32).new(i32(0)));
+  assert(gate.*.try_lock(), "the gate starts closed");
+  child := io.async({ gate : Rc.clone(gate), ran : Rc.clone(ran) }(io : Io) => {
     io.await(sleep(u64(50), io));
+    io.await(gate.*.lock(io));
+    gate.*.unlock();
     ran.*.with_mut(cur => {
       cur.* = true;
     });
@@ -189,16 +197,24 @@ test("aborting a task aborts the named child future it awaits", {
   io.await(yield_now(io));
   hp.abort();
   io.await(sleep(u64(80), io));
+  // Open the gate and queue behind whoever still waits for it.
+  gate.*.unlock();
+  io.await(gate.*.lock(io));
   assert(!ran.*.with(cur => cur.*), "and its body never resumed past its sleep");
   assert(hp.await().is_none(), "the parent reads .None");
 });
 test("aborting a task leaves a task it joins running", {
   ran := Rc.new(RefCell(bool).new(false));
-  shared := io.async({ ran : Rc.clone(ran) }(io : Io) => {
+  // The task signals its end. An aborted task drops the sender instead, and the
+  // receive below answers `Disconnected`.
+  rx := Channel(i32).receiver(usize(1));
+  tx := rx.sender();
+  shared := io.async({ ran : Rc.clone(ran), tx }(io : Io) => {
     io.await(sleep(u64(20), io));
     ran.*.with_mut(cur => {
       cur.* = true;
     });
+    assert(tx.try_send(i32(1)).is_ok(), "the signal is sent");
     i32(5)
   });
   hs := io.spawn(shared);
@@ -210,7 +226,7 @@ test("aborting a task leaves a task it joins running", {
   // Aborting the waiter aborted its join, which dropped the handle: the
   // joined task is detached and keeps running.
   assert(hw.await().is_none(), "the waiter reads .None");
-  io.await(sleep(u64(60), io));
+  assert(io.await(rx.recv(io)).is_ok(), "the joined task ran to its end");
   assert(ran.*.with(cur => cur.*), "the joined task's body ran to the end");
 });
 // ---------------------------------------------------------------------------
@@ -313,19 +329,22 @@ test("awaiting a handle moves a move-only result out; a dropped handle releases 
 });
 test("a dropped handle detaches its task, which runs to the end", {
   ran := Rc.new(RefCell(bool).new(false));
+  rx := Channel(i32).receiver(usize(1));
+  tx := rx.sender();
   {
     _h := io.spawn(
-      io.async({ ran : Rc.clone(ran) }(io : Io) => {
+      io.async({ ran : Rc.clone(ran), tx }(io : Io) => {
         io.await(sleep(u64(10), io));
         ran.*.with_mut(cur => {
           cur.* = true;
         });
+        assert(tx.try_send(i32(1)).is_ok(), "the signal is sent");
         ()
       })
     );
   };
-  io.await(sleep(u64(40), io));
-  assert(ran.*.with(cur => cur.*), "the detached task finished on its own");
+  assert(io.await(rx.recv(io)).is_ok(), "the detached task finished on its own");
+  assert(ran.*.with(cur => cur.*), "and did its work");
 });
 // issues/fixed/a-method-call-on-a-move-only-element-disposes-a-copy-of-it.md:
 // a method call on an element of a handle list borrowed it through a copy
