@@ -1202,8 +1202,10 @@ q := (x + i32(1)); // runtime add: ABORTS (use x.wrapping_add(i32(1)) to wrap)
   arm, `T(x)`): `(y : u8) = 300`, `f(200 + 100)` for `a : u8`, `u8(300)` are errors; `(y : i8) = -128` and
   `k :: 3; (y : u8) = k` are fine. A conversion between two TYPED integers (`u8(some_i32)`) truncates
   unchecked. `1 << 40` fails because a bare literal receiver defaults to `i32`: write `u64(1) << u64(40)`.
-  The compiler holds a `comptime_int` exactly in -9223372036854775808..=18446744073709551615 (its true value,
-  sign included; E0952 outside it, VERDICTS-124), so `u64(0 - 1)` and `i64(10000000000000000000)` are E1102.
+  A `comptime_int` is exact at any size (true value and sign, folded on `BigNat`, VERDICTS-126), so
+  `u64(0 - 1)`, `i64(10000000000000000000)` and a 25-digit value into any integer type are E1102, and one above
+  a float's largest finite value into that float is E1102. A magnitude of `2^65536` or more is E0952. `src/`
+  and `std/` spell no literal above `u64.MAX` until `SEED_VERSION` carries v0.2.92 (the seed refuses it).
 
 ## `unsafe`, raw pointers and FFI
 

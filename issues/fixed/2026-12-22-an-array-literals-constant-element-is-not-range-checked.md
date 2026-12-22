@@ -3,11 +3,11 @@
 **Severity:** S1 — a program that type-checks holds a wrong number, with no Yo diagnostic. The only sign is a C compiler warning (`-Wconstant-conversion`) in the build output.
 
 - Filed: 2026-12-22 (lane `v92-comptime-int`, a probe of every slot a wide `comptime_int` can reach). An old defect of the 64-bit domain, present in v0.2.91.
-- Status: open.
+- Status: fixed 2026-12-22 on `v0292/comptime-int`.
 
 ## Symptom
 
-The reproducer is [`issues/repros/2026-12-22-an-array-literals-constant-element-is-not-range-checked.yo`](repros/2026-12-22-an-array-literals-constant-element-is-not-range-checked.yo):
+The reproducer is [`issues/repros/2026-12-22-an-array-literals-constant-element-is-not-range-checked.yo`](../repros/2026-12-22-an-array-literals-constant-element-is-not-range-checked.yo):
 
 ```yo
 { println } :: import("std/fmt");
@@ -35,16 +35,18 @@ The constructor form, `Array(u8, 2)(K, K)`, holds 44 the same way, and so does a
 
 A bare literal in the same place, `[300, 1]`, is rejected with E1102: the literal reads the element type as its context. A constant, or a folded expression, does not.
 
-With an unbounded `comptime_int` ([`VERDICTS-126`](../plans/verdicts/VERDICTS-126-comptime-int-unbounded.md)) a value wider than 64 bits reaches the same unchecked path: a `u64` element fails in the C compiler, and an `f64` element of `10^400` prints `inf`.
+With an unbounded `comptime_int` ([`VERDICTS-126`](../../plans/verdicts/VERDICTS-126-comptime-int-unbounded.md)) a value wider than 64 bits reaches the same unchecked path: a `u64` element fails in the C compiler, and an `f64` element of `10^400` prints `inf`.
 
 ## Root cause
 
 `evaluate_array_value` (`src/evaluator/values/array.yo`) takes the element type from the expected array type and accepts each element by `are_types_compatible`, under which a `comptime_int` is compatible with every integer and float type. Nothing compares the element's value with the element type, unlike a binding, an assignment, a field and a join. `try_to_implement_array_by_array_type` (`src/evaluator/calls/array-type.yo`) does the same for the constructor form, and the run-time index of `src/evaluator/calls/index-trait.yo` converts the element type `comptime_int` to `i32` without a look at the elements.
 
-## Fix shape
+## Fix
 
-Once the element type is known, check every element whose type is `comptime_int` and whose value is known with `check_comptime_int_value_fits`.
+The array literal and the constructor form check each element with `check_comptime_int_expr_fits` (`src/evaluator/values/integer.yo`) once the element type is known. A run-time index into an array of untyped constants checks every element against the element type the array is emitted with, because the index picks one at run time. Each is E1102.
+
+A named array constant that enters a typed array slot whole is another path and is open: [`issues/2026-12-22-an-array-constant-of-untyped-integers-keeps-its-i32-elements-in-a-typed-array-slot.md`](../2026-12-22-an-array-constant-of-untyped-integers-keeps-its-i32-elements-in-a-typed-array-slot.md).
 
 ## Test
 
-Rows in `tests/comptime-overflow.test.yo` for `u8`, `u64` and `f64` elements, each failing before the fix.
+`tests/comptime-overflow.test.yo`: "an array or tuple literal checks each compile-time integer against its element type" and "a run-time index into an array of compile-time integers checks every element against i32".
