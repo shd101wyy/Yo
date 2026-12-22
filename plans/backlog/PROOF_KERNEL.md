@@ -377,7 +377,19 @@ version, time and memory on the same pinned export, measured in K3's job and pub
 
 7. **What do the asserts cost, and does every build keep every one?** K0 publishes what can be counted without
    a timing: the assert sites in the compiler's own C by kind of clause, and the size of the C and of the binary
-   with and without them. The run-time cost is not measured at K0 (maintainer, 2026-12-20: performance and
+   with and without them. **Measured 2026-12-22 (partial: sizes and site counts)**, on the K0 branch at
+   `0bdea77a56`, x86-64 Linux, `clang -O2`, one stage 2 against another built by a compiler that splices no
+   `requires` or `ensures` assert:
+
+   | | with the asserts | without | difference |
+   | --- | --- | --- | --- |
+   | assert sites, `requires` | 111 | 0 | |
+   | assert sites, `ensures` | 1,098 | 0 | |
+   | assert sites, `yields`, `accepts`, `completes` | 0 | 0 | |
+   | the compiler's C, bytes | 126,096,793 | 125,046,085 | +1,050,708 (0.84%) |
+   | the binary, bytes | 22,192,824 | 22,135,216 | +57,608 (0.26%) |
+
+   A site is one emitted check; a generic function's clause counts once per instance. The run-time cost is not measured at K0 (maintainer, 2026-12-20: performance and
    memory are optimized later), and a measurement there would mislead: std has 9 `ensures` and `src/` few, just
    before a spec becomes mandatory for 8,541 functions (issue #2597, finding 4). It is owed during the sweep of
    std, on a hot module specified at full density, split by kind (`requires`, `ensures`, the copies `old`
