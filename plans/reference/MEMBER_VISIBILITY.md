@@ -12,6 +12,18 @@ so `std/` adopts it without waiting for a seed release. What shipped:
   `___` are compiler-reserved (the synthesized RC hooks) and never private.
   Trait-declared signatures and module exports are untouched — `export(...)`
   is still the only control over module-level bindings.
+- **Enums** (VERDICTS-121 Q2, `MEMBER_VISIBILITY.enum-has-no-private-part`,
+  v0.2.92). An enum has no private part: a variant name or a variant payload
+  label that starts with `_` is `E0409` at the declaration
+  (`evaluate_enum_type`, `src/evaluator/types/enum.yo`), so the spelling never
+  promises a privacy nothing enforces. Positional `_0`, `_1`, … labels and the
+  compiler's `___` names are excepted, as they are for struct fields. An opaque
+  enum is a `newtype` with a `_` field over an unexported enum
+  (`Repr :: enum(Low, High); Level :: newtype(_v : Repr);`, methods reading
+  `match(&self._v, …)`). Census at the ruling: 562 `enum(...)` definitions in
+  `src`, `std` and `tests`, none with a `_` variant or payload label. Tests:
+  `tests/cli-cases/check-an-underscore-name-in-an-enum-is-e0409`,
+  `tests/member-visibility.test.yo`.
 - **Enforced at** property access (read and write), method resolution
   (instance and `Type._m(...)` static forms, inherent and generic-impl
   methods — generic-impl candidates carry their impl's declaring module),

@@ -35,6 +35,8 @@ pragma(Pragma.AllowUnsafe);
   BK_MATCH,
   BK_BEGIN,
   BK_WHILE,
+  BK_FOR,
+  BK_CONTINUE,
   BF_YIELD,
   BF_GEN,
   BF_CORO
@@ -111,6 +113,58 @@ expr_tree_contains_return :: (fn(e : &AstExpr) -> bool)(
         if(recur(&arg), {
           found = true;
         });
+        i = (i + usize(1));
+      });
+      found
+    }
+  )
+);
+/// Whether `expr`, a loop's body, holds a `continue` of that loop: a nested
+/// `while` or `for` owns the `continue`s in it, and a function or closure
+/// body is a boundary. A `continue` under a branch makes no control-flow flag
+/// on the body (a branch that falls through clears it), so the three-argument
+/// `while` asks the tree whether its step is reachable
+/// (issues/fixed/2026-12-18-a-while-step-is-dropped-when-the-body-ends-in-return.md).
+///
+/// The clause spells the keyword until the seed reads a clause in the scope
+/// that declares it: a v0.2.91 seed that has a solver refuses `BK_CONTINUE`
+/// here with E0601 at the calls in `while.yo`, which does not bind the name
+/// (plans/backlog/SEED_VERSION_AUTOMATION.md, "contract clauses in `src/`
+/// name imported constants").
+expr_contains_own_continue :: (
+  fn(e : &AstExpr, ensures(!ast_expr_is_fn_call_of(e, "continue", Option(usize).None) || r)) -> (r : bool)
+)(
+  match(
+    e,
+    Rc(.Atom(_, tok)) => (tok.*.*.value.*.clone() == BK_CONTINUE),
+    Rc(.FnCall(_, func_box, Rc(args), _, _)) => {
+      if(ast_expr_is_fn_call_of(e, BK_CONTINUE, .None), {
+        return(true);
+      });
+      if(ast_expr_is_fn_call_of(e, BK_WHILE, .None) || ast_expr_is_fn_call_of(e, BK_FOR, .None) || is_function_boundary_arrow(e), {
+        return(false);
+      });
+      is_branching := (ast_expr_is_fn_call_of(e, BK_COND, .None) || ast_expr_is_fn_call_of(e, BK_MATCH, .None));
+      if(recur(&func_box.*), {
+        return(true);
+      });
+      n := args.len();
+      (i : usize) = usize(0);
+      (found : bool) = false;
+      while((i < n) && !found, {
+        arg := match(args.get(i).cloned(), .Some(a) => a, .None => make_err_expr());
+        // A `cond`/`match` arm's `=>` is a branch, not a closure: walk its
+        // two sides.
+        found = if(is_branching && ast_expr_is_fn_call_of(&arg, "=>", .None), {
+          arm := match(arg, Rc(.FnCall(_, _, Rc(arm_args), _, _)) => arm_args.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+          (j : usize) = usize(0);
+          (in_arm : bool) = false;
+          while((j < arm.len()) && !in_arm, {
+            in_arm = recur(&match(arm.get(j).cloned(), .Some(a) => a, .None => make_err_expr()));
+            j = (j + usize(1));
+          });
+          in_arm
+        }, recur(&arg));
         i = (i + usize(1));
       });
       found
@@ -679,6 +733,7 @@ export(
   is_io_async_body_site,
   expr_tree_contains_return,
   expr_contains_loop_terminator,
+  expr_contains_own_continue,
   expr_contains_await,
   expr_contains_yield,
   expr_contains_while_with_await,
