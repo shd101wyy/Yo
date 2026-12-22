@@ -1,0 +1,73 @@
+# TEMPORARY (lane v93-outside-project): measure the outside-project job's cost
+# on GitHub runners. Deleted before the branch is merged.
+name: tmp outside-project calibration
+
+on:
+  push:
+    branches: [v0293/outside-project]
+
+env:
+  SEED_VERSION: v0.2.91
+  # origin/v0292/slow-check: the fix for the slow `check`.
+  FIXED_SHA: 023443b28b1696e2f873709b3f289b7231a075e7
+
+jobs:
+  fixed-stage1:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.FIXED_SHA }}
+          submodules: recursive
+      - name: Add swap space
+        run: |
+          sudo fallocate -l 8G /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile
+          sudo swapon /mnt/swapfile
+      - name: Install OpenSSL dev
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/*google*.list /etc/apt/sources.list.d/*google*.sources /etc/apt/sources.list.d/*microsoft*.list /etc/apt/sources.list.d/*microsoft*.sources
+          sudo timeout 300 apt-get -o DPkg::Lock::Timeout=600 update
+          sudo apt-get -o DPkg::Lock::Timeout=600 install -y libssl-dev pkg-config
+      - uses: ./.github/actions/stage1-cached
+        with:
+          seed-version: ${{ env.SEED_VERSION }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yo-stage1-fixed
+          path: yo-stage1
+          retention-days: 3
+          if-no-files-found: error
+
+  measure:
+    needs: fixed-stage1
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        rep: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.FIXED_SHA }}
+          path: fixed
+      - uses: actions/download-artifact@v8
+        with:
+          name: yo-stage1-fixed
+      - name: Calibration (fixed clang workload)
+        run: |
+          lscpu | grep -E 'Model name|^CPU\(s\)'
+          awk 'BEGIN{for(i=0;i<1500;i++)printf "int f%d(int *a,int n){int s=%d;for(int i=0;i<n;i++){s+=a[i]*%d;if(s&1)s^=a[(i*7)%%n];else s-=i;}switch(s&7){case 0:s+=1;break;case 1:s*=3;break;case 2:s^=5;break;default:s-=2;}return s;}\n",i,i,i+1}' > /tmp/cal.c
+          clang --version | head -1
+          for _ in 1 2 3; do
+            TIMEFORMAT='calibration user=%U sys=%S real=%R'
+            time clang -O2 -c /tmp/cal.c -o /tmp/cal.o
+          done
+      - name: Measure the fixed compiler
+        run: |
+          chmod +x yo-stage1
+          YO="$PWD/yo-stage1" YO_STD="$PWD/fixed/std" bash scripts/check-outside-project.sh --measure
