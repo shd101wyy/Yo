@@ -377,6 +377,18 @@ judge_block :: (fn(ck : &mut Checker, d : InductiveDecl, ensures(match(&r, .Ok(o
   if(d.types.is_empty(), {
     return(.Err(.BadInductive(`a block without a type`)));
   });
+  // The copies are made before anything is checked, so what is taken apart for
+  // them has to be closed already.
+  (mut(open) : bool) = false;
+  for(&d.types, t => {
+    open = (open || (ck.st.term(t.ty).lbr != u32(0)));
+  });
+  for(&d.ctors, c => {
+    open = (open || (ck.st.term(c.ty).lbr != u32(0)));
+  });
+  if(open, {
+    return(.Err(.LooseBoundVariable));
+  });
   m := ck.env.mark();
   out := _judge(ck, d);
   ck.env.release(m);
