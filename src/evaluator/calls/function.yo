@@ -2317,6 +2317,29 @@ _find_receiver_method_of :: (
     // (the miss path below).
     tp_own := _receiver_type_above_parameter(callee_id, &receiver_expr_r, &receiver_type, env);
     if(recv_is_type_param, {
+      // TEMPORARY (v122q2, removed before READY): the type variable's identity.
+      if(debug_knob(`YO_DEBUG_TPID`).is_some(), {
+        (dbg_t : TypeValue) = Rc.clone(tp_own);
+        while(t_slot_is_borrow(&dbg_t), {
+          dbg_t = t_slot_pointee(&dbg_t);
+        });
+        match(
+          t_refine_inner(&dbg_t),
+          Rc(.SomeT(dbg_id, dbg_name, dbg_level, _, _, _, _)) => {
+            eprintln(`[tpid] ${bound_site} ${method_name} receiver name=${dbg_name} id=${dbg_id} level=${dbg_level.to_string()}`);
+            match(
+              get_variables_from_env(env, &dbg_name).last().cloned(),
+              .Some(dbg_v) => match(
+                dbg_v.*.value().get(usize(0)),
+                .Some(Rc(.TypeVal(Rc(.SomeT(dbg_bid, dbg_bname, dbg_blevel, _, _, _, _))))) => eprintln(`[tpid]   binder name=${dbg_bname} id=${dbg_bid} level=${dbg_blevel.to_string()}`),
+                _ => eprintln("[tpid]   binder is no type variable")
+              ),
+              .None => eprintln("[tpid]   no binder of that name")
+            );
+          },
+          _ => ()
+        );
+      });
       match(
         _declared_type_parameter_depth(&tp_own, env),
         .Some(tp_depth) => {
