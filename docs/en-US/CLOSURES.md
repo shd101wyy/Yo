@@ -206,8 +206,9 @@ run_once(add); // an `Fn` serves for one call
   holds the loan, and the callee is checked with the closure's concrete type.
   A slot carrying `Escapable` or `Send` keeps E0909 at the call. The
   `Option`/`Result` combinators take their callback this way, so a named
-  closure is passed bare (`opt.map(g)`) and `{ name }(x) => name` may give its
-  capture away. A callback that std may call again is lent,
+  closure moves in bare (`opt.map(g)`; `&mut g` is E0914, a reference to a
+  closure is not callable at a by-value slot) and `{ name }(x) => name` may give
+  its capture away. A callback that std may call again is lent,
   `f : &mut Impl(FnMut(...))`.
   Like every owned value, a by-value closure called on some arms of a
   `cond`/`match` is dropped, uncalled, at the end of the others.

@@ -445,14 +445,14 @@ test("a combinator's closure may read self or a borrowed parameter", {
 test("a named closure is passed by value", {
   k := i32(3);
   (add : Impl(Fn(v : i32) -> i32)) = (v => (v + k));
-  assert(Option(i32).Some(i32(1)).map(add) == Option(i32).Some(i32(4)), "a Copy closure is copied in");
-  assert(Option(i32).Some(i32(2)).map(add) == Option(i32).Some(i32(5)), "and is still usable");
+  assert(Option(i32).Some(i32(1)).map(add.clone()) == Option(i32).Some(i32(4)), "a clone of the closure moves in");
+  assert(Option(i32).Some(i32(2)).map(add) == Option(i32).Some(i32(5)), "then the closure itself");
   mut(total) := i32(0);
   (count : Impl(FnMut(v : &i32) -> unit)) = ({ &mut total }(v) => {
     total.* = (total.* + v.*);
   });
   kept := Option(i32).Some(i32(6)).inspect(count);
-  assert((kept == Option(i32).Some(i32(6))) && (total == i32(6)), "a move-only closure is moved in");
+  assert((kept == Option(i32).Some(i32(6))) && (total == i32(6)), "a move-only closure moves in");
   comptime_expect_error({
     mut(n) := i32(0);
     (bump : Impl(FnMut(v : &i32) -> unit)) = ({ &mut n }(v) => {
