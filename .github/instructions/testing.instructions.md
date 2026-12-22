@@ -657,6 +657,55 @@ Plan and measurements: `plans/CI_ONE_HOUR.md`.
   `scripts/bootstrap/hollow_sweep69.sh`, `cli-diff-test.sh --shard I/N`,
   `SIDE=single|chunked|compare` for `scripts/bootstrap/chunked_gate.sh`.
 
+## The outside project (`outside-project` job)
+
+CI compiles Yo's own tree, and a cost that only another program's shape reaches passes it: v0.2.91
+shipped with `yo check ./src` about ten times slower on markdown-yo with every job green. The job (in
+`test.yml`, on `merge-gate`) runs `scripts/check-outside-project.sh` with stage 1 on
+[markdown-yo](https://github.com/shd101wyy/markdown-yo) at a pinned commit: `yo check ./src`,
+`yo compile src/main.yo` (and one render with the result) and `yo test ./tests`, with no solver and a
+cold cache. It takes about 4 minutes and fails on an error or a cost regression.
+
+```bash
+YO=<compiler> YO_STD=<its std/> bash scripts/check-outside-project.sh            # as CI
+YO=<compiler> YO_STD=<its std/> bash scripts/check-outside-project.sh --measure  # no budget
+```
+
+**The compiler under test must be the one that runs.** markdown-yo's `.yo-version` makes a `yo` of
+another version download that release and run it instead. The script deletes the file, requires
+`yo version` to report no pin, and fails if `$YO_CACHE_DIR/versions` exists afterwards. Any new step
+that runs `yo` in another repository needs the same.
+
+**The budget is in calibration units**: a step's user+sys CPU seconds divided by the CPU seconds of one
+`clang -O2` compile of a fixed generated C file, timed by the script on the same machine. It fails above
+200% of the baseline, so at 2.2x or more; `check` is also stopped by `ulimit -t` at its budget.
+Measured on five `ubuntu-latest` runners (2026-12-22, the compiler with the slow `check` fixed):
+
+| runner CPU   | unit (s) | check s / units | compile s / units | test s / units |
+| ------------ | -------- | --------------- | ----------------- | -------------- |
+| EPYC 9V45    | 4.07     | 19 / 4.7        | 24 / 5.9          | 79 / 19.4      |
+| EPYC 9V74    | 5.00     | 27 / 5.4        | 33 / 6.6          | 109 / 21.8     |
+| EPYC 9V74    | 4.98     | 27 / 5.4        | 33 / 6.6          | 109 / 21.9     |
+| EPYC 7763    | 6.64     | 33 / 5.0        | 41 / 6.2          | 136 / 20.5     |
+| Xeon 8573C   | 6.52     | 31 / 4.8        | 39 / 6.0          | 128 / 19.6     |
+
+Raw seconds spread 1.7x across these runners, so a budget in seconds cannot both pass the slow ones
+and fail a 3x regression on the fast ones. The units spread 1.16x. Three later runs of the job itself
+read 4.8–5.4, 6.0–6.8 and 19.6–22.4 units, at most 55% of each budget. On v0.2.91, the compiler with
+the regression, `check` was stopped at its budget (10.1 units) after 51 CPU s.
+
+**Re-baselining** (a deliberate cost change, or a new clang on the runner image): read the units in the
+job summaries of several green runs, take the median per step, and set `BASE_CHECK`, `BASE_COMPILE` and
+`BASE_TEST` in the script. Say in the PR what made the cost change. Do not raise a baseline to pass a
+regression you have not explained: profile the compiler on the project first
+(`debugging.instructions.md`, "Measuring and profiling evaluator work").
+
+**Moving the pinned commit** (the project needs a source change for the tree's compiler, or has grown):
+set `PROJECT_COMMIT` to a commit on markdown-yo's `master` (never a branch name) and
+`PROJECT_MIN_TESTS` to its test count, then re-baseline from that PR's runs (`--measure` shows the
+numbers without enforcing). A breaking language or std change lands the markdown-yo fix first, then the
+new pin in the Yo PR.
+
 ## Choosing a Tier 1 gate: select by what the diff touches
 
 Tier 1 (AGENTS.md, "Gating: three tiers") is targeted at the diff; develop's battery runs everything.

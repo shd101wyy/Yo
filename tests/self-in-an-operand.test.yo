@@ -1,0 +1,144 @@
+//! `Self` in an operand of an operator is the `Self` where the operator is
+//! written. In the right operand it was the left operand's type
+//! (issues/fixed/2026-12-23-self-in-an-operators-right-operand-is-the-left-operands-type.md).
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+id :: (fn(n : usize) -> usize)(n);
+/// Every member reads `Self` in one operand; the expected value is given the
+/// receiver's own size.
+Probe :: trait(
+  width : (fn(self : &Self) -> usize),
+  right : (fn(self : &Self) -> usize),
+  left : (fn(self : &Self) -> usize),
+  /// A default: its body runs per implementation.
+  (twice : (fn(self : &Self) -> usize)) ?= (self -> (size_of(Self) + size_of(Self)))
+);
+Small :: struct(a : u8);
+Wide :: struct(a : u64);
+impl(
+  Small,
+  LIMIT : i32(5),
+  under : (fn(x : i32) -> bool)(x < Self.LIMIT),
+  over : (fn(x : i32) -> bool)(Self.LIMIT < x),
+  capped : (fn(x : i32, requires(x <= Self.LIMIT), ensures(r >= Self.LIMIT)) -> (r : i32))(Self.LIMIT + (Self.LIMIT - x))
+);
+impl(
+  Small,
+  Probe(
+    width : (fn(self : &Self) -> usize)(usize(1)),
+    right : (fn(self : &Self) -> usize)(usize(0) + size_of(Self)),
+    left : (fn(self : &Self) -> usize)(size_of(Self) + usize(0))
+  )
+);
+impl(
+  Wide,
+  Probe(
+    width : (fn(self : &Self) -> usize)(usize(8)),
+    right : (fn(self : &Self) -> usize)(usize(0) + size_of(Self)),
+    left : (fn(self : &Self) -> usize)(size_of(Self) + usize(0))
+  )
+);
+CellOf :: (fn(comptime(U) : Type) -> comptime(Type))(struct(cell : U));
+impl(
+  generic(U : Type),
+  CellOf(U),
+  Probe(
+    width : (fn(self : &Self) -> usize)(size_of(U)),
+    right : (fn(self : &Self) -> usize)(usize(0) + size_of(Self)),
+    left : (fn(self : &Self) -> usize)(size_of(Self) + usize(0))
+  )
+);
+check_probe :: (fn(generic(P : Type), p : &P, where(P <: Probe)) -> bool)(
+  (p.right() == p.width()) && (p.left() == p.width()) && (p.twice() == (p.width() * usize(2)))
+);
+impl(
+  Small,
+  every_operator : (fn(self : &Self) -> unit)({
+    // An operand of eight bytes on the left of each, a receiver of one.
+    assert((usize(9) - size_of(Self)) == usize(8), "-");
+    assert((usize(3) * size_of(Self)) == usize(3), "*");
+    assert((usize(7) / size_of(Self)) == usize(7), "/");
+    assert((usize(9) % size_of(Self)) == usize(0), "%");
+    assert((usize(0) | size_of(Self)) == usize(1), "|");
+    assert((usize(9) & size_of(Self)) == usize(1), "&");
+    assert((usize(9) ^ size_of(Self)) == usize(8), "^");
+    assert((usize(1) << size_of(Self)) == usize(2), "<<");
+    assert((usize(4) >> size_of(Self)) == usize(2), ">>");
+    assert(usize(1) == size_of(Self), "==");
+    assert(!(usize(1) != size_of(Self)), "!=");
+    assert(usize(2) > size_of(Self), ">");
+    assert(usize(1) >= size_of(Self), ">=");
+    assert(!(usize(1) < size_of(Self)), "<");
+    assert(usize(1) <= size_of(Self), "<=");
+  }),
+  nested : (fn(self : &Self) -> unit)({
+    assert((usize(0) + id(size_of(Self))) == usize(1), "a call in the operand");
+    assert((usize(0) + self.right()) == usize(1), "a method call in the operand");
+    assert((usize(0) + usize(0) + size_of(Self)) == usize(1), "a chain");
+    assert((usize(0) + (usize(0) + size_of(Self))) == usize(1), "an operator in the operand");
+    f :: (fn(z : usize) -> usize)(z + size_of(Self));
+    assert(f(usize(0)) == usize(1), "a local function");
+    mut(n) := usize(0);
+    for(usize(0) .. size_of(Self), _ => {
+      n = (n + usize(1));
+    });
+    assert(n == usize(1), "a range's end");
+  }),
+  arguments : (fn(self : &Self) -> unit)({
+    e := Wide(a : u64(1));
+    assert(e.pick(size_of(Self)) == usize(1), "a method's argument");
+    assert(Wide.make(size_of(Self)) == usize(1), "a static member's argument");
+    mut(xs) := ArrayList(usize).new();
+    xs.push(usize(70));
+    xs.push(usize(71));
+    assert(xs(size_of(Self)) == usize(71), "an index");
+  })
+);
+impl(
+  Wide,
+  pick : (fn(self : &Self, n : usize) -> usize)(n),
+  make : (fn(n : usize) -> usize)(n)
+);
+/// Equal when the size of the implementing type divides the sum: the operator
+/// body and its `!=` default read `Self`, which stays the receiver's.
+Weight :: struct(v : u32);
+impl(
+  Weight,
+  Eq(Weight)(
+    (==) : (fn(lhs : &Self, rhs : &Self) -> bool)(((usize(lhs.v) + usize(rhs.v)) % size_of(Self)) == usize(0))
+  )
+);
+Scale :: struct(a : u64);
+impl(
+  Scale,
+  same : (fn(self : &Self, x : &Weight, y : &Weight) -> bool)(x.* == y.*),
+  differ : (fn(self : &Self, x : &Weight, y : &Weight) -> bool)(x.* != y.*)
+);
+test("either operand reads the enclosing Self", {
+  assert(check_probe(&Small(a : u8(1))), "one byte");
+  assert(check_probe(&Wide(a : u64(1))), "eight bytes");
+  assert(check_probe(&CellOf(u8)(cell : u8(1))), "generic, one byte");
+  assert(check_probe(&CellOf(u64)(cell : u64(1))), "generic, eight bytes");
+});
+test("an associated constant in the right operand", {
+  assert(Small.under(i32(3)) && !Small.under(i32(7)));
+  assert(Small.over(i32(7)) && !Small.over(i32(3)));
+  assert(Small.capped(i32(2)) == i32(8));
+});
+test("every operator", {
+  Small(a : u8(1)).every_operator();
+});
+test("what an operand contains", {
+  Small(a : u8(1)).nested();
+});
+test("arguments of other calls", {
+  Small(a : u8(1)).arguments();
+});
+test("an operator's own body keeps the receiver", {
+  h := Scale(a : u64(1));
+  x := Weight(v : u32(1));
+  y := Weight(v : u32(3));
+  z := Weight(v : u32(2));
+  assert(h.same(&x, &y) && !h.differ(&x, &y));
+  assert(!h.same(&x, &z) && h.differ(&x, &z));
+});

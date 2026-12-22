@@ -1327,6 +1327,29 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+  # The tree's compiler on a project OUTSIDE this repository (markdown-yo at a
+  # pinned commit): `check ./src`, `compile` and the unit tests, each held to a
+  # CPU-time budget. Every other job compiles Yo's own tree, and v0.2.91
+  # shipped with `yo check` ten times slower on this project while they were
+  # all green (testing.instructions.md, "The outside project").
+  outside-project:
+    name: Outside project (markdown-yo, with a CPU budget)
+    needs: [changes, tree-hygiene, stage1]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Download stage 1
+        uses: actions/download-artifact@v8
+        with:
+          name: yo-stage1
+      - name: Check, compile and test markdown-yo with the tree's compiler
+        run: |
+          chmod +x yo-stage1
+          YO="$PWD/yo-stage1" YO_STD="$PWD/std" bash scripts/check-outside-project.sh
+
   io-budgets:
     # DROP_LIBURING Phase 6 (G3): the deterministic syscall/behavior budgets
     # — counts, not clocks, so a shared runner can enforce them. Echo
@@ -3023,6 +3046,7 @@ jobs:
       - chunked-gate-compare
       - stage1
       - io-budgets
+      - outside-project
       - origins-corpus
       - epoll-corpus
       - docker-seccomp-epoll

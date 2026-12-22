@@ -106,7 +106,7 @@ pragma(Pragma.AllowUnsafe);
 { fnv1a64, debug_knob, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, is_any_temp_variable_name } :: import("../../utils.yo");
 { Environment, Variable, clause_scope_of, snapshot_env, push_env_frame, get_variables_from_env, variable_slot_type, add_variable_to_env, variable_set_is_ref, variable_set_is_imm_borrow, variable_moved_at_cleanup_point } :: import("../../env.yo");
 { _m3_last_comparable_token_in_expr } :: import("../exprs/begin.yo");
-{ EvalContext, ExpectedTypeCtx } :: import("../context.yo");
+{ EvalContext, ExpectedTypeCtx, enclosing_instance } :: import("../context.yo");
 { EvalValue, EvalValueNode, create_unknown_val } :: import("../../value.yo");
 { TypeValue, TypeValueNode, TraitTBody, no_types, no_labels, t_slot_pointee, t_slot_is_borrow, t_slot_is_mut_ref, t_reference, t_origin_elided, shared_list } :: import("../../types/definitions.yo");
 { t_unit, t_type, t_bool, t_with_resolution, t_some_t } :: import("../../types/creators.yo");
@@ -345,7 +345,8 @@ GenTypeInfo :: struct(
   /// The evaluated closure literal (its captures' initializers) and its body.
   closure : AstExpr,
   body : AstExpr,
-  /// The instance key: the call's position, the capture struct and the item.
+  /// The instance key: the call's position, the function specialization that
+  /// evaluated it (`enclosing_instance`), the capture struct and the item.
   key : String
 );
 derive(GenTypeInfo, Clone);
@@ -1394,7 +1395,7 @@ recursive_gen_result :: (fn(fn_id : &String, ret : &TypeValue, env : &Environmen
     &p.ty,
     .Some(t) => Rc.clone(t),
     .None => {
-      key := `${p.pos}|recursive|${p.fn_id}|${_shape_identity(&p.shape)}`;
+      key := `${p.pos}|recursive|${p.fn_id}|${enclosing_instance(ctx)}|${_shape_identity(&p.shape)}`;
       sid := `${_shape_prefix(&p.shape)}${fnv1a64(&key).to_string()}`;
       t := try(_new_gen_type(&sid, &p.pos, &p.shape, _may_capture_borrow(&p.closure, &p.env), &p.env, ctx));
       g_pending_gens.with_mut({ pi, t : Rc.clone(t) }(ps) => {
@@ -1797,7 +1798,7 @@ evaluate_gen :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
     .None => ()
   );
   cap_key := match(get_closure_capture_info(&closure_fid), .Some(cci) => stable_type_identity(&cci.capture_type), .None => String.new());
-  key := `${pos}|${cap_key}|${stable_type_identity(&item)}`;
+  key := `${pos}|${enclosing_instance(ctx)}|${cap_key}|${stable_type_identity(&item)}`;
   frame_types := _frame_types(&closure_fid, &body, ctx);
   gen_ty := try(_gen_type_for(&key, &pos, &_gen_shape(&item), &closure_fid, &evaluated, &body, &frame_types, &made, &cur_env, ctx));
   // G12: the locals the frame keeps, and the slot the generator fills.
@@ -2829,9 +2830,9 @@ _live_before :: (fn(e : &AstExpr, after_in : HashSet(String), c : &_BodyCheck, l
           lv.discarded.insert(ast_expr_id(&wargs(usize(1))));
         });
         (head : HashSet(String)) = HashSet(String).new();
-        (rounds : usize) = usize(0);
+        // To the fixpoint: the head's set only grows, within the body's names.
         (stable : bool) = false;
-        while(!stable && (rounds < usize(64)), rounds = (rounds + usize(1)), {
+        while(!stable, {
           (into_body : HashSet(String)) = head.clone();
           if(wargs.len() == usize(3), {
             into_body = recur(&wargs(usize(1)), into_body, c, lv, ctx);
@@ -2839,7 +2840,7 @@ _live_before :: (fn(e : &AstExpr, after_in : HashSet(String), c : &_BodyCheck, l
           lv.loops.push(_LiveLoop(after : after.clone(), head : into_body.clone()));
           body_in := recur(&body_e, into_body, c, lv, ctx);
           _popped := lv.loops.pop();
-          next_head := recur(&cond_e, _set_union(&after, &body_in), c, lv, ctx);
+          next_head := _set_union(&head, &recur(&cond_e, _set_union(&after, &body_in), c, lv, ctx));
           stable = (next_head.len() == head.len());
           head = next_head;
         });
@@ -3050,9 +3051,11 @@ _check_coro_body :: (fn(closure : &AstExpr, body : &AstExpr, resume : &TypeValue
   (initially_live : HashSet(String)) = HashSet(String).new();
   if(c.resume_borrows, {
     match(&param, .Some(t) => _note_rho(&mut c, match(&c.param_key, .Some(k) => k.clone(), .None => _decl_key(t)), t.*.*.value.*.clone(), _drop_reads(resume)), .None => ());
-    (rounds : usize) = usize(0);
+    // To the fixpoint: a round only adds to the finite sets of the body's
+    // bindings, so the rounds end, and a cut short would leave a binding that
+    // holds the argument out of the check.
     c.changed = true;
-    while(c.changed && (rounds < usize(16)), rounds = (rounds + usize(1)), {
+    while(c.changed, {
       c.changed = false;
       _taint_walk(body, &mut c, ctx);
     });
@@ -3581,7 +3584,7 @@ evaluate_coro :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext
   try(_check_coro_body(&closure, &body, &resume, &item, &ret, match(&param, .Some(p) => Option(Token).Some(Rc.clone(p.name)), .None => Option(Token).None), ctx));
   shape := _BodyShape(is_coro : true, resume : Rc.clone(resume), item : Rc.clone(item), ret : Rc.clone(ret));
   cap_key := match(get_closure_capture_info(&closure_fid), .Some(cci) => stable_type_identity(&cci.capture_type), .None => String.new());
-  key := `${pos}|${cap_key}|${_shape_identity(&shape)}`;
+  key := `${pos}|${enclosing_instance(ctx)}|${cap_key}|${_shape_identity(&shape)}`;
   frame_types := _frame_types(&closure_fid, &body, ctx);
   coro_ty := try(_gen_type_for(&key, &pos, &shape, &closure_fid, &evaluated, &body, &frame_types, &made, &cur_env, ctx));
   // C12: the locals the frame keeps, and the slot the coroutine fills.

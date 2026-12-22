@@ -35,10 +35,17 @@ The first two were probed, the others read only.
 - `_msp` mask fixpoint (64 rounds): sets `mask.all` on overflow, the conservative side. `_may_reach_mut_reference`'s node budget answers `true`, also conservative.
 - `_is_dispose_receiver`'s 400 lines, `_flowable_binding`'s 8 and `_raw_store_*`'s 8: at the bound they answer with the stricter rule.
 
-## Fix direction
+## Fix
 
-A bound must fail closed. The coroutine fixpoint is over a finite, growing set and needs none. The recursive walks need a visited set, or a far larger bound that pushes `_origin_lost_entry` (the entry that already rejects a name whose origin was lost) instead of returning nothing.
+No walk of this family gives up and answers "no loan" any more.
 
-## Test
+- **The expression walks** (`origin_of` and the walks beside it in `src/evaluator/utils.yo`, `src/evaluator/calls/function.yo` and `src/evaluator/exprs/`) have no bound. A step of such a walk goes to a part of its node, so it ends. The one step that could cycle goes to a recorded lowering (`lookup_lowering`); the lowerings the walk is inside of are on a stack (`g_origin_lowerings`), and meeting one again pushes `_origin_lost_entry`, which rejects.
+- **The binding walk** (`_origin_ground_root`) keeps the list of the bindings it has visited, so each is walked once.
+- **The coroutine loops** (the resume taint and the liveness of `src/evaluator/builtins/gen.yo`) run to their fixpoint: the sets only grow and are finite.
+- **A record's `parents`** are one flat list. Each level used to copy the records of the level below it, which doubled them per level and made a chain of 20 reborrows time out.
 
-Each function becomes a row of `tests/origins/unsound/` with the code the table gives, with a `-pos` twin of the same depth that reads before the write.
+The **type walks** listed above keep their bounds, and past them the loan is still lost: `issues/2026-12-22-the-type-walks-stop-at-a-fixed-depth-and-drop-the-loans-below-it.md`.
+
+## Tests
+
+`tests/origins/unsound/origin-depth-*.yo`: 9 shapes, each with a `-pos` twin of the same depth.

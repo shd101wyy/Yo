@@ -105,6 +105,7 @@ pragma(Pragma.AllowUnsafe);
 {
   EvalContext,
   ExpectedTypeCtx,
+  CallerSelf,
   FuncOrAsyncBlockCtx,
   FuncOrAsyncBlockKind,
   TypeCallResult,
@@ -5265,7 +5266,7 @@ _note_future_producing_call :: (fn(expr : &AstExpr, out_expr : &AstExpr, env : &
   // The caller's places the future holds, with the mode each was lent in:
   // a binding of it freezes them, and the return rule judges them.
   lends := ArrayList(_FutureLend).new();
-  _future_call_lends_into(&op_callee, &op_args, &bs, expr, env, ctx, &mut lends, u32(0));
+  _future_call_lends_into(&op_callee, &op_args, &bs, expr, env, ctx, &mut lends);
   roots := ArrayList(FutureRoot).new();
   (li : usize) = usize(0);
   while(li < lends.len(), li = (li + usize(1)), {
@@ -5500,10 +5501,7 @@ _borrows_root_named_mut :: (fn(bs : &ArrayList(CaptureBorrow), name : &String) -
 /// lent arguments and receiver (a call's future carries borrows rooted at its
 /// callee's parameters, which the call's arguments name here), recursively
 /// through a future operand, and an `io.async` written in place.
-_future_lends_into :: (fn(e : &AstExpr, via : &AstExpr, env : &Environment, ctx : &EvalContext, out : &mut ArrayList(_FutureLend), depth : u32) -> unit)({
-  if(depth > u32(16), {
-    return(());
-  });
+_future_lends_into :: (fn(e : &AstExpr, via : &AstExpr, env : &Environment, ctx : &EvalContext, out : &mut ArrayList(_FutureLend)) -> unit)({
   leaves := ArrayList(AstExpr).new();
   _future_value_leaves(e, &mut leaves);
   (li : usize) = usize(0);
@@ -5533,7 +5531,7 @@ _future_lends_into :: (fn(e : &AstExpr, via : &AstExpr, env : &Environment, ctx 
       },
       true => match(
         Rc.clone(leaf),
-        Rc(.FnCall(_, leaf_callee, Rc(leaf_args), _, _)) => _future_call_lends_into(&leaf_callee, &leaf_args, &leaf_bs, via, env, ctx, out, depth),
+        Rc(.FnCall(_, leaf_callee, Rc(leaf_args), _, _)) => _future_call_lends_into(&leaf_callee, &leaf_args, &leaf_bs, via, env, ctx, out),
         // A bound borrowing future: the places its binding froze.
         Rc(.Atom(_, _)) => {
           tok := ast_expr_token(&leaf);
@@ -5558,7 +5556,7 @@ _future_lends_into :: (fn(e : &AstExpr, via : &AstExpr, env : &Environment, ctx 
 /// `_future_lends_into` for one call `leaf_callee(leaf_args)` whose future
 /// carries `leaf_bs`.
 _future_call_lends_into :: (
-  fn(leaf_callee : &AstExpr, leaf_args : &ArrayList(AstExpr), leaf_bs : &ArrayList(CaptureBorrow), via : &AstExpr, env : &Environment, ctx : &EvalContext, out : &mut ArrayList(_FutureLend), depth : u32) -> unit
+  fn(leaf_callee : &AstExpr, leaf_args : &ArrayList(AstExpr), leaf_bs : &ArrayList(CaptureBorrow), via : &AstExpr, env : &Environment, ctx : &EvalContext, out : &mut ArrayList(_FutureLend)) -> unit
 )({
   labels := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(leaf_callee)),
@@ -5592,7 +5590,7 @@ _future_call_lends_into :: (
         ),
         .None => {
           before := out.len();
-          _future_lends_into(&lent, via, env, ctx, out, depth + u32(1));
+          _future_lends_into(&lent, via, env, ctx, out);
           // A by-value argument that carries an origin and is no borrowing
           // future (`mk(H(x)(r : &x), io)` for `h : H(p)`): the future's
           // origin names its parameter, so the call lends the argument's
@@ -5670,7 +5668,7 @@ _check_future_operand_lends :: (fn(op_callee : &AstExpr, op_args : &ArrayList(As
         .None => if(match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&lent)), .Some(li) => (is_future_value_type(&li.ty()) && type_is_second_class(&li.ty())), .None => false), {
           operand = true;
           any_operand = true;
-          _future_lends_into(&lent, &lent, env, ctx, &mut arg_lends, u32(0));
+          _future_lends_into(&lent, &lent, env, ctx, &mut arg_lends);
         })
       );
     });
@@ -6683,7 +6681,7 @@ _call_value_loans :: (fn(slots : &ArrayList(Option(AstExpr)), env : &Environment
           value = vl_call;
         });
         entries := ArrayList(OriginRootPlace).new();
-        _value_loan_entries_into(&value, env, ctx, &mut entries, u32(0));
+        _value_loan_entries_into(&value, env, ctx, &mut entries);
         if(entries.len() > usize(0), {
           own := if(_is_unmarked_lent_place(&value, ctx), local_borrow_place_of(&value, env, ctx), Option(LocalBorrowPlace).None);
           (ei : usize) = usize(0);
@@ -6708,10 +6706,7 @@ _call_value_loans :: (fn(slots : &ArrayList(Option(AstExpr)), env : &Environment
 /// a holder, what that root holds; a root passed by value contributes only
 /// what it holds. Any other origin-carrying value contributes its
 /// `origin_of`.
-_value_loan_entries_into :: (fn(value : &AstExpr, env : &Environment, ctx : &EvalContext, out : &mut ArrayList(OriginRootPlace), depth : u32) -> unit)({
-  if(depth > u32(8), {
-    return(());
-  });
+_value_loan_entries_into :: (fn(value : &AstExpr, env : &Environment, ctx : &EvalContext, out : &mut ArrayList(OriginRootPlace)) -> unit)({
   // `f(x).*` over a handle referent (`w.head().*` on a `&Rc(W)`) keeps the
   // payload reading and is not recorded as the call
   // (`note_projection_call_deref`), but the payload is still reached through
@@ -6721,7 +6716,7 @@ _value_loan_entries_into :: (fn(value : &AstExpr, env : &Environment, ctx : &Eva
   match(
     _projection_call_under_stars(value, ctx),
     .Some(pc) => {
-      recur(&pc, env, ctx, out, depth + u32(1));
+      recur(&pc, env, ctx, out);
       return(());
     },
     .None => ()
@@ -6745,7 +6740,7 @@ _value_loan_entries_into :: (fn(value : &AstExpr, env : &Environment, ctx : &Eva
             });
           });
         },
-        projection_call_mode_of(&inner, ctx).is_some() => recur(&inner, env, ctx, out, depth + u32(1)),
+        projection_call_mode_of(&inner, ctx).is_some() => recur(&inner, env, ctx, out),
         true => {
           match(local_borrow_place_of(&inner, env, ctx), .Some(rp) => out.push(OriginRootPlace(place : rp, is_mut : root.is_mut)), .None => ());
           if(_operand_value_hands_origin(&inner, ctx), {
@@ -12268,7 +12263,7 @@ _lend_through_solve :: (
             // the call (G-D's 2026-11-13 finding; G-B row
             // `gd-inline-ref-result-store`).
             if((x_roots.len() == usize(0)) && projection_call_mode_of(&ast_expr_strip_borrow_marker(&x_arg), ctx).is_some(), {
-              _value_loan_entries_into(&ast_expr_strip_borrow_marker(&x_arg), env, ctx, &mut x_roots, u32(0));
+              _value_loan_entries_into(&ast_expr_strip_borrow_marker(&x_arg), env, ctx, &mut x_roots);
             });
             // A reference binding passed bare whose read carries
             // no recorded origin (a capture `rx : &x`): the
@@ -13934,7 +13929,11 @@ _evaluate_function_call_unanchored :: (
       // create_specialized only reconstructs `ctx.self_type` from a param NAMED
       // `self` (helper.yo); the `!=` lambda's first param is `lhs`, so without
       // this its body emits "// Failed to transpile Self.(==)".
+      // The operands are the caller's expressions: `Self` in one is the
+      // caller's, and in a nested call's argument too
+      // (issues/fixed/2026-12-23-self-in-an-operators-right-operand-is-the-left-operands-type.md).
       saved_op_self := ctx.self_type.clone();
+      ctx.pending_caller_self = Option(CallerSelf).Some(CallerSelf(self_type : saved_op_self.clone()));
       ctx.self_type = Option(TypeValue).Some(Rc.clone(receiver_ty));
       // Trapped: the restores below must run on EVERY exit. A matched
       // operator whose specialized body throws (Rc's `==` on a payload
