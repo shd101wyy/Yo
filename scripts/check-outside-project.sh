@@ -9,7 +9,7 @@
 #   ... --measure     report the CPU seconds, enforce no budget (re-baselining)
 #
 # Fails when `check`, `compile` or `test` fails, or when one of them needs more
-# than BUDGET_PERCENT of its baseline CPU seconds. Linux; needs git and clang.
+# than BUDGET_PERCENT of its baseline CPU time. Linux; needs git and clang.
 set -euo pipefail
 
 PROJECT_URL=https://github.com/shd101wyy/markdown-yo
@@ -19,11 +19,16 @@ PROJECT_COMMIT=9da8fd80239c18fcb222484e48f549422e13cedd
 # `test(...)` cases at PROJECT_COMMIT: a run that collected none must not pass.
 PROJECT_MIN_TESTS=16
 
-# Baselines: user+sys CPU seconds on a GitHub `ubuntu-latest` runner.
-BASE_CHECK=0
-BASE_COMPILE=0
-BASE_TEST=0
-# The budget, as a percentage of the baseline.
+# Baselines, in CALIBRATION UNITS: the CPU time of a step divided by the CPU
+# time clang needs for a fixed C file on the same machine (`calibrate` below).
+# GitHub's `ubuntu-latest` runners differ by 1.7x in speed; the quotient
+# differs by 1.16x. Medians of five runners, 2026-12-22 (testing.instructions.md,
+# "The outside project", has the table and how to re-measure).
+BASE_CHECK=5.0
+BASE_COMPILE=6.2
+BASE_TEST=20.5
+# The budget, as a percentage of the baseline: passes runner noise, fails
+# anything that costs 2.2x or more.
 BUDGET_PERCENT=200
 
 measure=0
@@ -39,7 +44,8 @@ trap 'rm -rf "$work"' EXIT
 src=$work/project
 
 git init -q "$src"
-git -C "$src" fetch -q --depth 1 "$PROJECT_URL" "$PROJECT_COMMIT"
+fetch() { git -C "$src" fetch -q --depth 1 "$PROJECT_URL" "$PROJECT_COMMIT"; }
+fetch || { sleep 10; fetch; } || { sleep 30; fetch; }
 git -C "$src" -c advice.detachedHead=false checkout -q FETCH_HEAD
 cd "$src"
 
@@ -69,33 +75,52 @@ esac
 
 ulimit -c 0
 
-# step <name> <baseline seconds> <command...>: run it, print its CPU seconds
+# calibrate: CPU seconds (user+sys) of one `clang -O2` compile of 1500 small
+# generated functions, the mean of three runs. It measures the machine and
+# nothing of this repository, so a slower runner raises every budget with it.
+calibrate() {
+  awk 'BEGIN { for (i = 0; i < 1500; i++) printf "int f%d(int *a,int n){int s=%d;for(int i=0;i<n;i++){s+=a[i]*%d;if(s&1)s^=a[(i*7)%%n];else s-=i;}switch(s&7){case 0:s+=1;break;case 1:s*=3;break;case 2:s^=5;break;default:s-=2;}return s;}\n", i, i, i + 1 }' >"$work/calibration.c"
+  (
+    TIMEFORMAT='%U %S'
+    { time for _ in 1 2 3; do clang -O2 -c "$work/calibration.c" -o "$work/calibration.o"; done; } 2>"$work/calibration.time"
+  )
+  awk '{ printf "%.2f", ($1 + $2) / 3 }' <(tail -n 1 "$work/calibration.time")
+}
+
+unit=$(calibrate)
+clang --version | head -n 1
+grep -m1 'model name' /proc/cpuinfo || true
+summary="calibration: $unit CPU s per unit"
+echo "$summary"
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then echo "- $summary" >>"$GITHUB_STEP_SUMMARY"; fi
+
+# step <name> <baseline units> <command...>: run it, print its CPU seconds
 # (children included: `compile` and `test` run clang), and hold it to the
-# budget. `ulimit -t` is a CPU limit per process, so a runner that is merely
-# slow to schedule does not count against it, and a regression is stopped at
-# the budget and not after the half hour it would take.
+# budget. CPU time, so a runner that is merely slow to schedule does not count
+# against it; `ulimit -t` (a limit per process) stops a regression at the
+# budget and not after the half hour it would take.
 step() {
-  local name=$1 base=$2 budget rc=0 user sys real cpu
+  local name=$1 base=$2 budget rc=0 user sys real cpu ratio report
   shift 2
-  budget=$((base * BUDGET_PERCENT / 100))
+  budget=$(awk -v b="$base" -v u="$unit" -v p="$BUDGET_PERCENT" 'BEGIN { printf "%d", b * u * p / 100 + 1 }')
   echo "== $name: $*"
   (
     if [ "$measure" = 0 ]; then ulimit -S -t "$budget"; fi
     TIMEFORMAT='%U %S %R'
     { time "$@" >"$work/$name.log" 2>&1; } 2>"$work/$name.time"
   ) || rc=$?
-  read -r user sys real <"$work/$name.time"
-  cpu=$(awk -v u="$user" -v s="$sys" 'BEGIN { printf "%d", u + s + 0.5 }')
+  # The last line: a shell may report a killed command above the timing.
+  read -r user sys real < <(tail -n 1 "$work/$name.time")
+  cpu=$(awk -v u="$user" -v s="$sys" 'BEGIN { printf "%.1f", u + s }')
+  ratio=$(awk -v c="$cpu" -v u="$unit" 'BEGIN { printf "%.1f", c / u }')
   tail -n 40 "$work/$name.log"
-  if [ "$measure" = 0 ]; then
-    report="$name: $cpu CPU s (user $user, sys $sys, wall $real); baseline $base, budget $budget"
-  else
-    report="$name: $cpu CPU s (user $user, sys $sys, wall $real)"
-  fi
+  report="$name: $cpu CPU s = $ratio units (wall ${real} s)"
+  if [ "$measure" = 0 ]; then report="$report; baseline $base units, budget $budget CPU s"; fi
   echo "$report"
   if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then echo "- $report" >>"$GITHUB_STEP_SUMMARY"; fi
-  if [ "$measure" = 0 ] && { [ "$rc" = 152 ] || [ "$cpu" -gt "$budget" ]; }; then
-    echo "::error::cost regression: '$name' on markdown-yo needs more than $budget CPU s (${BUDGET_PERCENT}% of $base). Profile the compiler on the project; see testing.instructions.md, 'The outside project'."
+  # 152 is SIGXCPU: `ulimit -t` stopped it.
+  if [ "$measure" = 0 ] && { [ "$rc" = 152 ] || awk -v c="$cpu" -v b="$budget" 'BEGIN { exit !(c > b) }'; }; then
+    echo "::error::cost regression: '$name' on markdown-yo needs more than $budget CPU s (${BUDGET_PERCENT}% of $base units of $unit s). Profile the compiler on the project: testing.instructions.md, 'The outside project'."
     exit 1
   fi
   if [ "$rc" != 0 ]; then

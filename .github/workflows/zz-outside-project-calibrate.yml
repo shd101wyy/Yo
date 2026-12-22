@@ -41,14 +41,15 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
-  measure:
+  # The job as test.yml runs it, on the fixed compiler: must PASS.
+  fixed:
     needs: fixed-stage1
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        rep: [1, 2, 3, 4, 5]
+        rep: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -58,16 +59,20 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: yo-stage1-fixed
-      - name: Calibration (fixed clang workload)
-        run: |
-          lscpu | grep -E 'Model name|^CPU\(s\)'
-          awk 'BEGIN{for(i=0;i<1500;i++)printf "int f%d(int *a,int n){int s=%d;for(int i=0;i<n;i++){s+=a[i]*%d;if(s&1)s^=a[(i*7)%%n];else s-=i;}switch(s&7){case 0:s+=1;break;case 1:s*=3;break;case 2:s^=5;break;default:s-=2;}return s;}\n",i,i,i+1}' > /tmp/cal.c
-          clang --version | head -1
-          for _ in 1 2 3; do
-            TIMEFORMAT='calibration user=%U sys=%S real=%R'
-            time clang -O2 -c /tmp/cal.c -o /tmp/cal.o
-          done
-      - name: Measure the fixed compiler
+      - name: Check, compile and test markdown-yo with the fixed compiler
         run: |
           chmod +x yo-stage1
-          YO="$PWD/yo-stage1" YO_STD="$PWD/fixed/std" bash scripts/check-outside-project.sh --measure
+          YO="$PWD/yo-stage1" YO_STD="$PWD/fixed/std" bash scripts/check-outside-project.sh
+
+  # The same on the released v0.2.91, the compiler with the regression: must FAIL.
+  slow-v0291:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/install-seed
+        with:
+          version: v0.2.91
+      - name: Check, compile and test markdown-yo with v0.2.91
+        run: |
+          YO="$(command -v yo)" YO_STD="$RUNNER_TEMP/yo-seed/std" bash scripts/check-outside-project.sh
