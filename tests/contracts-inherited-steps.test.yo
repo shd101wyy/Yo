@@ -122,3 +122,37 @@ test("accepts, yields and completes on an arrow member", {
   _first := f.resume(i32(1));
   assert(match(f.resume(i32(200)), .Yielded(_) => false, .Complete(r) => match(r, .Some(x) => (x == i32(200)), .None => false)));
 });
+/// The failure arm of a `try` checks what it yields or completes with, inside
+/// the item or the result that is being checked
+/// (issues/fixed/2026-12-23-a-try-in-a-checked-yields-item-is-a-shadowing-error.md).
+read_all :: (fn(d : i32, ensures(yields(g, v => match(&v, .Ok(x) => (x.* >= i32(0)), .Err(_) => (d == i32(3)))))) -> (g : Impl(Iterator(Item := Result(i32, ReadError)))))(
+  gen({ d }() => {
+    yield(.Ok(try(read(i32(1))) + try(read(d))));
+    yield(.Ok(i32(7)));
+  })
+);
+read_last :: (fn(d : i32, ensures(completes(c, (a, r) => match(&r, .Ok(x) => (x.* >= a), .Err(_) => (d == i32(3)))))) -> (c : Impl(Coroutine(i32)(Yield := i32, Return := Result(i32, ReadError)))))(
+  coro({ d }(a : i32) => {
+    b := yield(a);
+    if(b > i32(5), {
+      return(.Ok(b + try(read(d))));
+    });
+    .Ok(try(read(b)))
+  })
+);
+last_of :: (fn(d : i32, b : i32) -> i32)({
+  mut(c) := read_last(d);
+  _first := c.resume(i32(1));
+  match(c.resume(b), .Complete(.Ok(x)) => x, .Complete(.Err(_)) => i32(-1), .Yielded(_) => i32(-2))
+});
+test("a try inside a checked item and a checked result", {
+  mut(a) := read_all(i32(2));
+  assert(match(a.next(), .Some(.Ok(x)) => (x == i32(3)), _ => false));
+  assert(match(a.next(), .Some(.Ok(x)) => (x == i32(7)), _ => false));
+  mut(b) := read_all(i32(3));
+  assert(match(b.next(), .Some(.Err(_)) => true, _ => false));
+  assert(b.next().is_none());
+  assert(last_of(i32(2), i32(9)) == i32(11));
+  assert(last_of(i32(3), i32(9)) == i32(-1));
+  assert(last_of(i32(2), i32(1)) == i32(1));
+});

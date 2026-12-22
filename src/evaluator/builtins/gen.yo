@@ -4346,26 +4346,34 @@ _mark_binders :: (fn(e : &AstExpr, names : &ArrayList(String), env : &Environmen
     }
   )
 );
-/// `e` with every marked name `m` renamed `m_<copy>`.
-_rename_marked :: (fn(e : &AstExpr, copy : &String) -> AstExpr)(
+/// `e` with every marked name `m` renamed `m_<copy>`, and the checked value's
+/// name `from` renamed `to` (an empty `from` renames nothing).
+_rename_marked :: (fn(e : &AstExpr, copy : &String, from : &String, to : &String) -> AstExpr)(
   match(
     e,
-    Rc(.Atom(_, t)) => if(t.*.*.value.*.starts_with(_YIELDS_BINDER), contract_synth_atom(&`${t.*.*.value.*}_${copy.*}`, &t.*), clone_expr_fresh_ids(e)),
+    Rc(.Atom(_, t)) => cond(
+      t.*.*.value.*.starts_with(_YIELDS_BINDER) => contract_synth_atom(&`${t.*.*.value.*}_${copy.*}`, &t.*),
+      (t.*.*.value.* == from.*) => contract_synth_atom(to, &t.*),
+      true => clone_expr_fresh_ids(e)
+    ),
     Rc(.FnCall(_, f, Rc(args), infix, tok)) => {
       new_args := ArrayList(AstExpr).new();
       (i : usize) = usize(0);
       while(i < args.len(), i = (i + usize(1)), {
-        new_args.push(recur(&args(i), copy));
+        new_args.push(recur(&args(i), copy, from, to));
       });
-      Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), recur(&f.*, copy), Rc.new(new_args), infix.*, Rc.clone(tok.*)))
+      Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), recur(&f.*, copy, from, to), Rc.new(new_args), infix.*, Rc.clone(tok.*)))
     }
   )
 );
 /// One copy of the check `c`, with names of its own.
-_fresh_check :: (fn(c : &AstExpr) -> AstExpr)({
+_fresh_check :: (fn(c : &AstExpr) -> AstExpr)(_fresh_check_of(c, &String.new(), &String.new()));
+/// `_fresh_check(c)`, reading the checked value under the name `to` in place
+/// of `from`.
+_fresh_check_of :: (fn(c : &AstExpr, from : &String, to : &String) -> AstExpr)({
   g_yields_copy_counter = (g_yields_copy_counter + usize(1));
   copy := g_yields_copy_counter;
-  fresh := _rename_marked(c, &copy.to_string());
+  fresh := _rename_marked(c, &copy.to_string(), from, to);
   // A copy of a `coro` body's `yields` or `completes` check is recorded
   // under its clause, for `--proved-checks erase` (CV-1b).
   match(
@@ -4959,6 +4967,22 @@ splice_yields_checks :: (
           )
         );
       });
+      // A `gen` the body hands to `return` is one whose steps could be
+      // checked, and would not be: it is not the expression the body ends in.
+      match(
+        _return_with_value(body),
+        .Some(r) => if(ast_expr_is_fn_call_of(&ast_call_args_unmarked(&r)(usize(0)), BF_GEN, Option(usize).Some(usize(1))), {
+          nm_r := _step_clause_name(&clauses(usize(0)));
+          try(
+            _yields_err(
+              &ast_expr_token(&r),
+              `This body hands its \`gen\` expression to \`return\`: the \`${nm_r}\` clause is checked at each step of the generator the body ends in, so nothing would check this one.`,
+              String.from("end the body in the `gen` expression, without `return`")
+            )
+          );
+        }),
+        .None => ()
+      );
       return(.Ok(Rc.clone(body.*)));
     }
   );
@@ -5433,30 +5457,33 @@ _with_captures :: (fn(lhs : &AstExpr, snapshots : &ArrayList(AstExpr)) -> AstExp
 });
 /// `e` (a `try`'s placed expansion) with the statement `placeholder`
 /// (`__yo_yields_checks`, `__yo_cv_checks`) replaced by fresh copies of
-/// `checks`, and the binding of `binding` (`__yo_yields_item`,
-/// `__yo_cv_ret`) given the type `ty`.
-fill_yields_checks :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), ty : &Option(AstExpr), placeholder : &String, binding : &String) -> AstExpr)(
+/// `checks`, and the binding of `binding` given the type `ty`. The checks read
+/// the value as `checked` (`__yo_yields_item`, `__yo_cv_ret`); the expansion
+/// has a name of its own for it, `binding`, because it can stand in the item
+/// of a checked `yield` or `return`, whose binding of `checked` is in scope
+/// (issues/fixed/2026-12-23-a-try-in-a-checked-yields-item-is-a-shadowing-error.md).
+fill_yields_checks :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), ty : &Option(AstExpr), placeholder : &String, checked : &String, binding : &String) -> AstExpr)(
   match(
     e,
     Rc(.Atom(_, t)) => if(t.*.*.value.* == placeholder.*, {
       stmts := ArrayList(AstExpr).new();
       (i : usize) = usize(0);
       while(i < checks.len(), i = (i + usize(1)), {
-        stmts.push(_fresh_check(&checks(i)));
+        stmts.push(_fresh_check_of(&checks(i), checked, binding));
       });
       Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), contract_synth_atom(&String.from(BK_BEGIN), &t.*), Rc.new(stmts), false, Rc.clone(t.*)))
     }, Rc.clone(e.*)),
     Rc(.FnCall(id, callee, Rc(args), infix, tok)) => {
       // The checked value is bound at its declared type.
       if(ty.is_some() && ast_expr_is_fn_call_of(e, ":=", Option(usize).Some(usize(2))) && match(&args(usize(0)), Rc(.Atom(_, at)) => (at.*.*.value.* == binding.*), Rc(.FnCall(_, _, _, _, _)) => false), {
-        return(contract_typed_binding(binding, ty, &recur(&args(usize(1)), checks, ty, placeholder, binding), &tok.*));
+        return(contract_typed_binding(binding, ty, &recur(&args(usize(1)), checks, ty, placeholder, checked, binding), &tok.*));
       });
       new_args := ArrayList(AstExpr).new();
       (i : usize) = usize(0);
       while(i < args.len(), i = (i + usize(1)), {
-        new_args.push(recur(&args(i), checks, ty, placeholder, binding));
+        new_args.push(recur(&args(i), checks, ty, placeholder, checked, binding));
       });
-      Rc.new(AstExprNode.FnCall(id.*, recur(&callee.*, checks, ty, placeholder, binding), Rc.new(new_args), infix.*, Rc.clone(tok.*)))
+      Rc.new(AstExprNode.FnCall(id.*, recur(&callee.*, checks, ty, placeholder, checked, binding), Rc.new(new_args), infix.*, Rc.clone(tok.*)))
     }
   )
 );
