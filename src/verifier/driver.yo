@@ -3314,8 +3314,27 @@ _clause_calls_in :: (
     }
   )
 );
+/// A report id (`fn@<file>.yo:<row>`, `law@<file>.yo:<row>:<column>`) with its
+/// position counted from 1, as every diagnostic counts it; the id itself
+/// counts from 0.
+_fn_id_as_read :: (fn(fn_id : &String, ensures((fn_id.len() == usize(0)) || (r.len() > usize(0)))) -> (r : String))({
+  marker := String.from(".yo:");
+  start := match(
+    fn_id.rfind(marker.clone()),
+    .Some(k) => (k + marker.len()),
+    .None => {
+      return(fn_id.clone());
+    }
+  );
+  position := fn_id.substring(start, fn_id.len());
+  mut(out) := ArrayList(String).new();
+  for(position.split(":"), piece => {
+    out.push(match(piece.parse(usize), .Ok(n) => (n + usize(1)).to_string(), .Err(_) => piece.to_string()));
+  });
+  `${fn_id.substring(usize(0), start)}${out.join(":")}`
+});
 /// The clauses of `tasks` that nothing checks at run time, one id each
-/// (`<fn_id> <clause>`), for the build's `unchecked` count
+/// (`<fn_id> <clause>`, the position counted from 1), for the build's `unchecked` count
 /// (plans/backlog/PROOF_KERNEL.md K-D2; DEFAULT_ON_VERIFICATION D17's list).
 /// A law, a lemma, a recursive `logic` function and a trait-variance task never run,
 /// so each counts once as a whole. Any other function counts each `ensures`
@@ -3333,6 +3352,7 @@ unchecked_clause_ids :: (
 )({
   out := ArrayList(String).new();
   for(tasks, t => {
+    at := _fn_id_as_read(&t.fn_id);
     // A `logic` function that does not recurse is a definition and claims
     // nothing (`_is_spec_fn_without_task`).
     if(!_is_spec_fn_without_task(t), {
@@ -3346,13 +3366,13 @@ unchecked_clause_ids :: (
       );
       match(
         whole,
-        .Some(w) => out.push(`${t.fn_id} ${w}`),
+        .Some(w) => out.push(`${at} ${w}`),
         .None => {
           (k : usize) = usize(0);
           while(k < t.ensures_exprs.len(), k = (k + usize(1)), {
             spliced := match(t.ensures_spliced.get(k).copied(), .Some(b) => b, .None => false);
             if(!spliced && !contract_is_step_clause(&t.ensures_exprs(k)), {
-              out.push(`${t.fn_id} ensures#${k.to_string()}`);
+              out.push(`${at} ensures#${k.to_string()}`);
             });
           });
           if(_tail_is_coro(&t.body), {
@@ -3361,7 +3381,7 @@ unchecked_clause_ids :: (
               clause := t.ensures_exprs(j).clone();
               if(coro_step_clause_cannot_run(&clause, &t.table), {
                 kind := if(ast_expr_is_fn_call_of(&clause, BF_COMPLETES, Option(usize).None), String.from("completes"), String.from("yields"));
-                out.push(`${t.fn_id} ${kind}#${j.to_string()}`);
+                out.push(`${at} ${kind}#${j.to_string()}`);
               });
             });
           });
@@ -3372,7 +3392,7 @@ unchecked_clause_ids :: (
             for(&calls, c => {
               if(!seen_calls.contains(c.clone()), {
                 seen_calls.push(c.clone());
-                out.push(`${t.fn_id} ${c}`);
+                out.push(`${at} ${c}`);
               });
             });
           });
@@ -3382,21 +3402,21 @@ unchecked_clause_ids :: (
           (rp : usize) = usize(0);
           while(rp < refined.len(), rp = (rp + usize(1)), {
             if(refined(rp).len() > usize(0), {
-              out.push(`${t.fn_id} refine#${rp.to_string()}`);
+              out.push(`${at} refine#${rp.to_string()}`);
             });
           });
           if(t.decreases_expr.is_some(), {
-            out.push(`${t.fn_id} decreases`);
+            out.push(`${at} decreases`);
           });
           loop_variants := _clause_calls_in(&t.body, BF_DECREASES);
           (lv : usize) = usize(0);
           while(lv < loop_variants, lv = (lv + usize(1)), {
-            out.push(`${t.fn_id} loop-decreases#${lv.to_string()}`);
+            out.push(`${at} loop-decreases#${lv.to_string()}`);
           });
           invariants := _clause_calls_in(&t.body, BF_INVARIANT);
           (iv : usize) = usize(0);
           while(iv < invariants, iv = (iv + usize(1)), {
-            out.push(`${t.fn_id} invariant#${iv.to_string()}`);
+            out.push(`${at} invariant#${iv.to_string()}`);
           });
         }
       );
@@ -3408,20 +3428,17 @@ unchecked_clause_ids :: (
 UNCHECKED_NAMED :: usize(5);
 /// What a run prints when the clauses `ids` (`unchecked_clause_ids`) are
 /// unchecked: one line with their count, then the first `UNCHECKED_NAMED` of
-/// them, one per line, and how many more there are. The ids are sorted,
-/// because a build collects them in the order its artifacts finish.
+/// them, one per line, and how many more there are.
 unchecked_clauses_report :: (
   fn(ids : &ArrayList(String), ensures(r.contains(ids.len().to_string()))) -> (r : String)
 )({
-  mut(sorted) := ids.clone();
-  sorted.sort();
   mut(out) := `contracts: ${ids.len().to_string()} clause(s) unchecked — nothing checks them at run time, and no command proves them in this release`;
   (mut(i) : usize) = usize(0);
-  while((i < sorted.len()) && (i < UNCHECKED_NAMED), i = (i + usize(1)), {
-    out.push_str(`\n  ${sorted(i)}`.as_str());
+  while((i < ids.len()) && (i < UNCHECKED_NAMED), i = (i + usize(1)), {
+    out.push_str(`\n  ${ids(i)}`.as_str());
   });
-  if(sorted.len() > UNCHECKED_NAMED, {
-    out.push_str(`\n  and ${(sorted.len() - UNCHECKED_NAMED).to_string()} more`.as_str());
+  if(ids.len() > UNCHECKED_NAMED, {
+    out.push_str(`\n  and ${(ids.len() - UNCHECKED_NAMED).to_string()} more`.as_str());
   });
   out
 });

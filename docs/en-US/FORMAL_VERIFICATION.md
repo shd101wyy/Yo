@@ -673,7 +673,7 @@ never runs: a `law`, a `lemma`, a recursive `logic` function's termination, a
 `decreases` measure, a loop's `invariant`, and an impl's contract against its
 trait's. A call whose callee's `requires` cannot run owes that clause
 unchecked too. Each of these is type-checked, and the run counts it and
-names the first five by function (file and row) and clause:
+names the first five by function (file and line) and clause:
 
 ```text
 contracts: 3 clause(s) unchecked — nothing checks them at run time, and no command proves them in this release
