@@ -1176,7 +1176,14 @@ ast_expr_to_string :: (fn(e : &AstExpr) -> String)(
         true => {
           // General function call
           func_str0 := recur(&func_box.*);
+          // `a.b` prints as `(a.b)`; as a callee it is written bare, `a.b(x)`.
+          callee_is_member := match(
+            func_box,
+            Rc(.FnCall(_, Rc(.Atom(_, dtok)), Rc(dargs), d_infix, _)) => d_infix.* && (dtok.*.*.kind == TokenKind.Dot) && (dargs.len() == usize(2)),
+            _ => false
+          );
           func_str := cond(
+            callee_is_member => func_str0.substring(usize(1), func_str0.len() - usize(1)),
             (ast_expr_is_infix_op_fn_call(&func_box.*) || ast_expr_is_atom_and_operator(&func_box.*)) => `(${func_str0})`,
             true => func_str0.clone()
           );
