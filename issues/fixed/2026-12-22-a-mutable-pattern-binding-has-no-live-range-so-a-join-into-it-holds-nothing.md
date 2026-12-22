@@ -60,4 +60,7 @@ Each reader of a site gains the pattern names with it: the join's live range, th
 
 ## Verification
 
-@@VERIFY@@
+Rows: `tests/origins/unsound/pattern-binding-*.yo`, 66 programs, and in `tests/local-borrows.test.yo` two rejections and a test.
+
+- Before (stage 1 of the look-ahead fix, `b43122fb14`'s checker): 25 of the 30 negatives are accepted. 22 of them are a use after free that ASan reports, `in-a-generic-body` prints freed memory without a report, `tuple-root-escapes` aborts, and `drop-payload-write-under` ran clean. The 5 that were rejected already (`copied`, `wrapped`, `captured`, `destructured-copy`, `repointed-on-one-path-old`) guard shapes that worked. One control, `copy-after-replace-pos`, was a false E0911: the checker held the list that the store had replaced.
+- After (stage 1 of `efabf2bc9d`): all 66 match, and the controls run clean under ASan.
