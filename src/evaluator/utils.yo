@@ -15148,6 +15148,41 @@ _body_param_labels :: (fn(ft : &TypeValue, ctx : &EvalContext) -> SharedList(Str
   )
 });
 _func_param_labels :: (fn(ft : &TypeValue) -> SharedList(String))(match(ft, Rc(.Func({ meta : pl_m })) => Rc.clone(pl_m.*.*.param_labels), _ => shared_list(ArrayList(String).new())));
+/// The type of the function whose body is being evaluated, as its DEFINITION
+/// writes it. A specialization re-evaluates the body with a `Self` that spells
+/// the caller's origins, while the result and the other parameters keep the
+/// definition's: origins are compared under the definition's names alone.
+body_definition_type :: (
+  fn(ctx : &EvalContext, ensures(r.is_none() || ctx.is_evaluating_function_body_or_async_block.is_some())) -> (r : Option(TypeValue))
+)({
+  (ft : Option(TypeValue)) = Option(TypeValue).None;
+  (func_id : String) = String.new();
+  match(
+    &ctx.is_evaluating_function_body_or_async_block,
+    .Some(fb) => match(
+      fb.kind,
+      .FunctionBody => {
+        ft = fb.func_type.clone();
+        match(&fb.func_value, .Some(Rc(.FuncVal(fv, _))) => {
+          func_id = fv.*.*.func_id.clone();
+        }, _ => ());
+      },
+      _ => ()
+    ),
+    .None => ()
+  );
+  match(
+    (&ft, &ctx.currently_specializing_function),
+    (.Some(t), .Some(cs)) => if(cs.original_func_id == func_id, {
+      def_ft := get_func_type(&func_id);
+      if((fn_param_slots(&def_ft).len() > usize(0)) && (fn_param_slots(&def_ft).len() == fn_param_slots(t).len()), {
+        return(Option(TypeValue).Some(def_ft));
+      });
+    }),
+    _ => ()
+  );
+  ft
+});
 /// The slot the body's own function type declares for `v`, a parameter of
 /// the function body being evaluated, as written: the env's slot of a
 /// parameter has its origins elided, the function type keeps them. `.None`
@@ -15156,11 +15191,7 @@ _param_declared_slot :: (fn(v : &Variable, env : &Environment, ctx : &EvalContex
   if(!is_body_parameter(v, env), {
     return(Option(TypeValue).None);
   });
-  ft := match(
-    &ctx.is_evaluating_function_body_or_async_block,
-    .Some(fb) => match(fb.kind, .FunctionBody => match(&fb.func_type, .Some(t) => Rc.clone(t), .None => return(Option(TypeValue).None)), _ => return(Option(TypeValue).None)),
-    .None => return(Option(TypeValue).None)
-  );
+  ft := match(body_definition_type(ctx), .Some(t) => t, .None => return(Option(TypeValue).None));
   slots := fn_param_slots(&ft);
   labels := _body_param_labels(&ft, ctx);
   (i : usize) = usize(0);
@@ -18808,7 +18839,7 @@ return_check :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> Res
           // R-ARM's scope rule: a result over a binding of the block or arm
           // that produced it (its own local, gone before the caller reads).
           .None => if(is_held_origin_root(&roots(oi).place.root_name), {
-            try(_return_check_held_origin(&roots(oi).place, &rc_ft, &cr_names, rc_static, ast_expr_token(e), ctx));
+            try(_return_check_held_origin(&roots(oi).place, ast_expr_token(e), ctx));
           }, if(roots(oi).place.root_name == ORIGIN_LOST_ROOT, {
             try(_reject_lost_root(&String.from("the result"), &roots(oi), ast_expr_token(e), ctx));
           }, if(roots(oi).place.root_name == ORIGIN_SCOPED_ROOT, {
@@ -18857,21 +18888,14 @@ return_check :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> Res
   .Ok(())
 });
 /// `return_check` for a held-origin entry `p`: a result whose type spells its
-/// origins (`names`) must list it, and one over `static` holds none.
+/// origins must list it, and one over `static` holds none. An elided result
+/// origin admits every parameter's.
 _return_check_held_origin :: (
-  fn(
-    p : &LocalBorrowPlace,
-    ft : &Option(TypeValue),
-    names : &Option(SharedList(String)),
-    is_static : bool,
-    at : &Token,
-    ctx : &EvalContext,
-    // An elided result origin admits every parameter's.
-    ensures(is_static || (names.is_some() || r.is_ok()))
-  ) -> (r : Result(unit, AnyError))
+  fn(p : &LocalBorrowPlace, at : &Token, ctx : &EvalContext, ensures(p.root_name.starts_with(HELD_ORIGIN_ROOT_PREFIX) || r.is_ok())) -> (r : Result(unit, AnyError))
 )({
-  rt := match(ft, .Some(t) => t.clone(), .None => return(.Ok(())));
-  listed := match(names, .Some(ns) => held_origin_in_result(&rt, ns, p), .None => true);
+  rt := match(body_definition_type(ctx), .Some(t) => t, .None => return(.Ok(())));
+  is_static := (fn_result_spells_static(&rt) || type_spells_checked_static(&fn_result_slot(&rt)));
+  listed := match(fn_result_composite_origin_names(&rt), .Some(ns) => held_origin_in_result(&rt, &ns, p), .None => true);
   if(listed && !is_static, {
     return(.Ok(()));
   });
@@ -19764,7 +19788,7 @@ _origin_through_match_bindings :: (fn(roots : &ArrayList(OriginRootPlace), env :
   });
   out
 });
-export(HELD_ORIGIN_ROOT_PREFIX, is_held_origin_root, held_origin_name, held_origin_in_result, origins_without_held, origin_held_by_payload_into, RepointHidden, variable_holds_reference_value, field_read_binds_reference, note_repoint_hidden, repoint_hidden_of, reject_repoint_to_derived_result, reject_reference_assign_not_taken, param_field_reference_store_check, instance_field_origin_names, projection_call_mode_of, unsize_root_args, projection_body_mismatch_message, ProjectionRootArg, is_temporary_operand, is_computed_reference_operand, deref_is_owning_handle_step, origin_temporary_entry, origin_temporary_root, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, ORIGIN_LOST_ROOT, origin_scope_close, ORIGIN_SCRUTINEE_ROOT, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, projection_call_root_args, cell_lend_argument, projection_call_callee_type, OriginRootPlace, origin_of, variable_holder_roots, origin_held_by, reference_value_root_held, origin_param_names_of, param_declared_origin_slot, is_body_parameter, place_write_join, rigid_param_slot, is_rigid_origin_name, origin_name_phrase, BorrowCaptureOuter, note_borrow_capture_outer, borrow_capture_outer, apply_capture_store_joins, holder_future_roots, bind, bind_join, bind_join_roots_for, return_check, _origin_through_match_bindings, note_ref_payload_source, ref_payload_source, note_ref_payload_held, note_borrow_match_source, borrow_match_source, n2b_roots_text, audit_origin_totality, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_opaque_call_result, type_holds_closure_loans, capture_borrow_origin, note_fn_value_definition, fn_value_definition, type_var_ids_of, deref_chain_atom, deref_chain_depth, ReborrowLink, reference_reborrow_chain, store_through_mut_join, store_via_mut_reference, store_via_targets, flow_write_back_through, local_mut_borrow_of_holder, local_shared_borrow_of_holder, expr_is_mut_reference_value, expr_is_reference_value, _static_module_level, _static_slot_param, _static_offending_root, _static_origin_reject, _static_join_subset_check, _static_offending_root_of, _static_value_offense, _static_lend_offense, _static_value_roots, byvalue_param_origin_names, yield_origin_place, is_yield_origin_root);
+export(HELD_ORIGIN_ROOT_PREFIX, is_held_origin_root, held_origin_name, held_origin_in_result, origins_without_held, origin_held_by_payload_into, body_definition_type, RepointHidden, variable_holds_reference_value, field_read_binds_reference, note_repoint_hidden, repoint_hidden_of, reject_repoint_to_derived_result, reject_reference_assign_not_taken, param_field_reference_store_check, instance_field_origin_names, projection_call_mode_of, unsize_root_args, projection_body_mismatch_message, ProjectionRootArg, is_temporary_operand, is_computed_reference_operand, deref_is_owning_handle_step, origin_temporary_entry, origin_temporary_root, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, ORIGIN_LOST_ROOT, origin_scope_close, ORIGIN_SCRUTINEE_ROOT, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, projection_call_root_args, cell_lend_argument, projection_call_callee_type, OriginRootPlace, origin_of, variable_holder_roots, origin_held_by, reference_value_root_held, origin_param_names_of, param_declared_origin_slot, is_body_parameter, place_write_join, rigid_param_slot, is_rigid_origin_name, origin_name_phrase, BorrowCaptureOuter, note_borrow_capture_outer, borrow_capture_outer, apply_capture_store_joins, holder_future_roots, bind, bind_join, bind_join_roots_for, return_check, _origin_through_match_bindings, note_ref_payload_source, ref_payload_source, note_ref_payload_held, note_borrow_match_source, borrow_match_source, n2b_roots_text, audit_origin_totality, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_opaque_call_result, type_holds_closure_loans, capture_borrow_origin, note_fn_value_definition, fn_value_definition, type_var_ids_of, deref_chain_atom, deref_chain_depth, ReborrowLink, reference_reborrow_chain, store_through_mut_join, store_via_mut_reference, store_via_targets, flow_write_back_through, local_mut_borrow_of_holder, local_shared_borrow_of_holder, expr_is_mut_reference_value, expr_is_reference_value, _static_module_level, _static_slot_param, _static_offending_root, _static_origin_reject, _static_join_subset_check, _static_offending_root_of, _static_value_offense, _static_lend_offense, _static_value_roots, byvalue_param_origin_names, yield_origin_place, is_yield_origin_root);
 export(drop_owned_match_binding_at_arm_end, match_scrutinee_is_capture, local_borrow_register_match_place, local_borrow_note_match_place, note_consuming_match_scrutinee, consuming_match_scrutinee_at, note_consuming_destructure_source, consuming_destructure_source_at, moved_value_help, _lb_arrow_shadows, _lb_fn_literal_binds, _lb_mentions);
 export(
   LocalBorrowPlace,
