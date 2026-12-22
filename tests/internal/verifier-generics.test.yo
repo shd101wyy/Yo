@@ -268,3 +268,36 @@ test("a generic performer claiming more than its bound's observer contract refut
   // `claims_three` and `claims_three_dyn` claim three steps for two; `no_headroom` breaks `tick`'s requires.
   assert(_count_outcome(&reports, String.from("refuted")) == usize(3), `the three performers refute, got: [${_reports_dump(&reports)}]`);
 });
+
+// A clause is read in the scope that declares it, by every consumer: a call
+// (its constants, functions and `logic` predicates), a generic instance, a
+// coroutine's resume, a bound's member, an inheriting implementation's body
+// and the variance of one that states its own
+// (issues/fixed/2026-12-22-a-contract-clause-naming-an-imported-constant-is-resolved-in-the-callers-scope.md).
+test("a clause proves with the constants of the module that declares it", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _load_reports(
+    String.from("./tests/spec/fixtures/valid/clause-scope/use.yo"),
+    io,
+    true
+  );
+  // The seven callers, i32's q, u32's q with its impl-variance task, from_bound, main and `_big`.
+  assert(_count_outcome(&reports, String.from("ok")) == reports.len(), `every task proves, got: [${_reports_dump(&reports)}]`);
+  assert(reports.len() == usize(13), `thirteen tasks, got: [${_reports_dump(&reports)}]`);
+});
+
+test("a claim that holds only with the caller's constant of the same name refutes", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _load_reports(
+    String.from("./tests/spec/fixtures/negative/clause-scope.yo"),
+    io,
+    true
+  );
+  // The seven callers, i32's q, u32's impl-variance task and from_bound; u32's q itself, main and `_big` prove.
+  assert(_count_outcome(&reports, String.from("refuted")) == usize(10), `ten refuted, got: [${_reports_dump(&reports)}]`);
+  assert(_count_outcome(&reports, String.from("ok")) == usize(3), `three proved, got: [${_reports_dump(&reports)}]`);
+});

@@ -1,0 +1,57 @@
+{ assert } :: import("std/assert");
+// A value binder and a type binder, in a `requires` and in an `ensures`.
+at :: (fn(generic(N : usize), a : &Array(i32, N), i : usize, requires(i < N)) -> i32)(a(i));
+sz :: (fn(generic(T : Type), x : T, requires(size_of(T) <= usize(4))) -> T)(x);
+last :: (fn(generic(N : usize), a : &Array(i32, N), requires(N > usize(0)), ensures(r < N)) -> (r : usize))(N - usize(1));
+width :: (fn(generic(T : Type), x : T, ensures(r == size_of(T))) -> (r : usize))(size_of(T));
+// The binders of an enclosing `impl`, and `Self`.
+Ring :: (fn(comptime(T) : Type, comptime(N) : usize) -> comptime(Type))(struct(items : Array(T, N), used : usize));
+impl(
+  generic(T : Type, N : usize),
+  Ring(T, N),
+  cell : (fn(self : &Self, i : usize, requires(i < N, size_of(T) > usize(0)), ensures(r < N)) -> (r : usize))(i),
+  room : (fn(self : &Self, requires(self.used <= N), ensures(r <= N)) -> (r : usize))(N - self.used)
+);
+P :: struct(a : i32, b : i32);
+impl(
+  P,
+  bytes : (fn(self : &Self, ensures(r == size_of(Self))) -> (r : usize))(size_of(Self)),
+  make : (fn(a : i32, requires(size_of(Self) > usize(0)), ensures(r.a == a)) -> (r : Self))(Self(a : a, b : a))
+);
+// An origin binder.
+same :: (fn(generic(p : Origin), s : &(str, p), ensures(r == s.len())) -> (r : usize))(s.len());
+// Compile-time parameters.
+scaled :: (fn(comptime(K) : i32, x : i32, requires(K > i32(0), x < i32(100), x >= i32(0))) -> i32)(x);
+sized :: (fn(comptime(T) : Type, n : usize, requires(size_of(T) > usize(0))) -> usize)(n * size_of(T));
+// Through a trait bound.
+Cap :: trait(cap : (fn(self : &Self, n : usize, requires(size_of(Self) > usize(0)), ensures(r <= n)) -> (r : usize)));
+impl(P, Cap(cap : (fn(self : &Self, n : usize) -> (r : usize))(n)));
+through :: (fn(generic(T : Type), v : &T, where(T <: Cap)) -> usize)(v.cap(usize(3)));
+main :: (fn() -> unit)({
+  (a : Array(i32, usize(3))) = [i32(7), i32(8), i32(9)];
+  v1 := at(&a, usize(1));
+  assert(v1 == i32(8), "at");
+  v2 := sz(i32(1));
+  assert(v2 == i32(1), "sz");
+  v3 := last(&a);
+  assert(v3 == usize(2), "last");
+  v4 := width(i32(1));
+  assert(v4 == usize(4), "width");
+  ring := Ring(i32, usize(3))(items : [i32(1), i32(2), i32(3)], used : usize(1));
+  v5 := ring.cell(usize(2));
+  assert(v5 == usize(2), "cell");
+  v6 := ring.room();
+  assert(v6 == usize(2), "room");
+  p := P.make(i32(3));
+  v7 := p.bytes();
+  assert(v7 == usize(8), "bytes");
+  v8 := same("abc");
+  assert(v8 == usize(3), "same");
+  v9 := scaled(i32(2), i32(5));
+  assert(v9 == i32(5), "scaled");
+  v10 := sized(i32, usize(2));
+  assert(v10 == usize(8), "sized");
+  v11 := through(&p);
+  assert(v11 == usize(3), "through");
+});
+export(main);
