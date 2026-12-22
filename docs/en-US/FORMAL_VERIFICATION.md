@@ -960,6 +960,11 @@ leaves the binary only when the build asks for it with `--proved-checks erase`
 never sees (outside the subset, an exported symbol's foreign caller, a call
 through a function value) proves nothing.
 
+A clause that names only compile-time values (`generic` binders, `comptime`
+parameters, `::` constants) has no run-time value to check: it is decided when
+the call is compiled (E1109). `false` refuses the call, and `true` leaves no
+check in that instance.
+
 A clause that cannot run is proof-only and never becomes an assert: one that
 quantifies, uses `==>` or a std/spec ghost collection
 (`seq_*`, `seq_of`, `ms_*`, `set_*`, `str_bytes`), uses `distinct`, or calls
