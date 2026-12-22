@@ -948,10 +948,11 @@ slot, is E0913. A closure literal takes the trait of its slot.
   E0913.
 - An `FnMut` closure (and `Dyn(FnMut(...))`) is move-only. A `Sync` slot (`Impl(Fn(...), Sync)`) rejects a
   closure that writes a `&mut` capture or its state.
-- The `Option`/`Result` combinators take `f : Impl(FnOnce(...))` by value: a named closure is passed bare
-  (`opt.map(g)`; `&mut g` is an error) and may move a capture out. std's other non-escaping callbacks take
-  `&mut Impl(FnMut(...))` or `&mut F` (`for_each`, `fold`, `RefCell.with`, `with_lock` bodies,
-  `Once.call_once`, the `*_lazy` loggers), where a named closure is `&mut g`. A closure
+- The `Option`/`Result` combinators take `f : Impl(FnOnce(...))` by value, and the `Iterator` consumers
+  (`for_each`, `fold`, `any`, `reduce`, …) `f : F` with `F <: FnMut(...)`: a named closure is passed bare
+  (`opt.map(g)`, `it.for_each(g)`; `&mut g` is an error), and an `FnOnce` one may move a capture out. std's
+  other non-escaping callbacks take `&mut Impl(FnMut(...))` (`retain`, `sort_by`, `RefCell.with`, `with_lock`
+  bodies, `Once.call_once`, the `*_lazy` loggers), where a named closure is `&mut g`. A closure
   that holds a reference fills a by-value `Impl(FnOnce(...))`, `Impl(Fn(...))` or generic `F` slot; a slot
   carrying `Escapable` or `Send` keeps E0909 at the call. `Fn` remains only where the callback is shared,
   stored, or called from another thread (`thread.spawn_blocking`'s `cb`, the http `handler`).

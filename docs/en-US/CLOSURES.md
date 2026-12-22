@@ -209,10 +209,11 @@ run_once(add); // an `Fn` serves for one call
   by-value `Impl(FnOnce(...))`, `Impl(Fn(...))` or generic `F` slot: the call
   holds the loan, and the callee is checked with the closure's concrete type.
   A slot carrying `Escapable` or `Send` keeps E0909 at the call. The
-  `Option`/`Result` combinators take their callback this way, so a named
+  `Option`/`Result` combinators and the `Iterator` consumers (`for_each`,
+  `fold`, `any`, …) take their callback this way, so a named
   closure moves in bare (`opt.map(g)`; `&mut g` is E0914, a reference to a
   closure is not callable at a by-value slot) and `{ name }(x) => name` may give
-  its capture away. To call `g` again afterwards, pass a closure that calls it:
+  its capture away where the callback runs once. To call `g` again afterwards, pass a closure that calls it:
   `opt.map({ &mut g }(v) => g.*(v))`. A callback that std may call again is lent,
   `f : &mut Impl(FnMut(...))`.
   Like every owned value, a by-value closure called on some arms of a
@@ -280,9 +281,9 @@ twice({ n : i32(10) }() => {
   its own state is rejected there, naming `FnMut`.
 - **A `&mut`-capturing literal at an `Fn(...)` slot is E0913.** A literal
   that holds a `&mut` capture is `FnMut(...)` by its captures alone. It fills
-  the by-value `Impl(FnOnce(...))` slot of an `Option`/`Result` combinator, and
-  the `f : &mut Impl(FnMut(...))` slot of std's other non-escaping callbacks
-  (`for_each`, `retain`, `sort_by`, the `with_lock` bodies, `RefCell.with`,
+  the by-value slot of an `Option`/`Result` combinator or an `Iterator`
+  consumer, and the `f : &mut Impl(FnMut(...))` slot of std's other
+  non-escaping callbacks (`retain`, `sort_by`, the `with_lock` bodies, `RefCell.with`,
   `Once.call_once`, the `*_lazy` loggers). std takes an `Fn` only where the
   callback is shared, stored beyond the call, or called from another thread.
 
