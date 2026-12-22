@@ -17,7 +17,7 @@ A mechanism that convincingly explains a symptom is wrong about half the time: f
 
 - Print helpers: `type_to_string` (`src/types/string.yo`), `ast_expr_to_string` (`src/expr.yo`), `value_to_string` (`src/value.yo`); `are_types_compatible` (`src/types/compatibility.yo`).
 - `ExprInfo.value == .None` is a runtime value; `EvalValue.UnknownVal(ty, is_runtime_only)` is a compile-time value whose type is known but whose value is not.
-- Use `yo check <path>` for type-error loops (evaluator only, no C).
+- Use `yo check <path>` for type-error loops (no C is emitted).
 - Faster debug-trace builds of the compiler: `yo compile src/main.yo --emit-chunks auto --jobs 16 --optimize 1 -o /tmp/yo-dbg` (host: a stage 1). Gate on a real `yo build --std-path ./std`.
 
 ## Swallowed definition-time errors (`YO_DEBUG_SWALLOW=1`)
