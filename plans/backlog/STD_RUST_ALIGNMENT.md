@@ -229,6 +229,7 @@ The doc named the traits and their methods; the shapes not named are Rust's, and
 | `ArcWeak`, `MemoryOrder` | `sync::Weak`, `atomic::Ordering` | One flat prelude namespace: `Weak` and `Ordering` are taken |
 | `Duration` over signed `i64`; `as_millis() -> i64` | `u64` seconds, `u128` millis | No 128-bit integers (S6); a negative span is representable |
 | `json`/`toml` `parse`/`stringify` | serde's `from_str`/`to_string` | D2: one verb pair for every text format |
+| `BigNat`, `std/big-nat` | `num_bigint::BigUint` (a crate) | The domain's name: a natural has no sign and no width (`Uint` names a storage convention); `BigInt` stays free for a signed type, `Nat` for the proof kernel's declarations (PROOF_KERNEL K1) |
 | `BTreeMap` | `BTreeMap` | Same name and order; it is a sorted array today (O(n) insert). Say so in its doc until it is a tree |
 | `f : &mut Impl(FnMut(...))` on the `Option`/`Result` combinators and the iterator consumers; a named closure is passed `&mut g`; the closure cannot move a capture out | `F: FnOnce` by value | A closure that holds a reference cannot be moved into a by-value slot (E0909) until closures are first-class (P4). Inline call sites read as Rust's. Temporary: PR P-5 |
 
