@@ -1,0 +1,28 @@
+//! The author's side of each probe: values with a private raw pointer into a
+//! local, handed out by a function that wrote `unsafe(...)`.
+pragma(Pragma.AllowUnsafe);
+IO_future :: import("std/sys/future");
+_Counted :: struct(inner : Io, sleeps : i32);
+_sleep :: (fn(ctx : ?*void, op : *IoOp, milliseconds : u64) -> unit)({
+  c := (*_Counted)(ctx.unwrap());
+  unsafe(c.*.sleeps = (c.*.sleeps + i32(1)));
+  unsafe(IO_future.complete(op, i32(0)));
+});
+/// A Yo-written `Io`: its context is this box.
+Loop :: struct(_c : Box(_Counted), _vt : Box(IoVTable));
+impl(
+  Loop,
+  new : (fn(native : Io) -> Self)({
+    mut(vt) := unsafe(native.vtable.*);
+    vt.sleep = _sleep;
+    Self(_c : Box.new(_Counted(inner : native, sleeps : i32(0))), _vt : Box.new(vt))
+  }),
+  io : (fn(self : &Self) -> Io)(unsafe(Io(ctx : .Some((*void)(addr_of(self._c.*))), vtable : addr_of(self._vt.*))))
+);
+/// A view with a private pointer and no origin.
+View :: struct(_p : *i32);
+derive(View, Copy, Clone);
+Cell :: struct(_v : Box(i32));
+impl(Cell, new : (fn(v : i32) -> Self)(Self(_v : Box.new(v))), view : (fn(self : &Self) -> View)(unsafe(View(_p : addr_of(self._v.*)))));
+impl(View, read : (fn(self : &Self) -> i32)(unsafe(self._p.*)));
+export(Loop, View, Cell);
