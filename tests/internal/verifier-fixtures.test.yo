@@ -25,6 +25,7 @@
 { read_dir } :: import("std/fs/dir");
 { read_to_string } :: import("std/fs/file");
 {
+  mm_invalidate_document,
   mm_load_file,
   mm_preload_prelude,
   mm_resolve_entry_abs,
@@ -107,15 +108,24 @@ _row_of :: (fn(fn_id : &String) -> Option(usize))({
   )
 });
 /// Load `path` with only it armed as a verification target and verify what
-/// registered; `.None` when the file did not load.
-_verify_file :: (fn(path : &String, io : Io) -> Option(ArrayList(VerifyFnReport)))({
+/// registered; `.None` when the file did not load. The std modules an earlier
+/// fixture loaded stay cached (they are no target, so nothing of theirs is
+/// verified), and the fixture itself is invalidated, with what it registered:
+/// another fixture may have imported it as an unarmed module. `fresh` drops
+/// every cached module instead.
+_verify_file :: (fn(path : &String, fresh : bool, io : Io) -> Option(ArrayList(VerifyFnReport)))({
   std_path := resolve_std_path();
   mut(targets) := ArrayList(String).new();
   targets.push(path.clone());
-  targets.push(mm_resolve_entry_abs(path.clone(), std_path.clone()));
+  abs := mm_resolve_entry_abs(path.clone(), std_path.clone());
+  targets.push(abs.clone());
   _ := take_verify_tasks();
   set_verify_target_paths(&targets);
-  clear_module_cache();
+  if(fresh, {
+    clear_module_cache();
+  }, {
+    _ := mm_invalidate_document(abs.replace(String.from("file://"), ""));
+  });
   mm_preload_prelude(std_path.clone(), true, io).expect("the prelude must load");
   outcome := mm_load_file(path.clone(), std_path.clone(), true, io).expect("the loader must answer an outcome");
   match(
@@ -246,6 +256,7 @@ test("every valid fixture reports the outcome its header names (YO_TEST_Z3=1)", 
   mut(missed) := ArrayList(String).new();
   mut(details) := ArrayList(String).new();
   (mut(inconclusive) : usize) = usize(0);
+  (mut(functions) : usize) = usize(0);
   for(&names, name => {
     path := `${FIXTURE_DIR}/${name}`;
     text := io.await(read_to_string(Path.new(path.as_str()), io)).expect("a fixture must be readable");
@@ -253,12 +264,19 @@ test("every valid fixture reports the outcome its header names (YO_TEST_Z3=1)", 
     mut(outcomes) := ArrayList(String).new();
     _expected(&text, &mut rows, &mut outcomes);
     (mut(first_only_unproven) : bool) = true;
-    first_reports := _verify_file(&path, io);
+    first_reports := _verify_file(&path, false, io);
+    match(
+      &first_reports,
+      .Some(rps) => {
+        functions = (functions + rps.len());
+      },
+      .None => ()
+    );
     first := _misses(&first_reports, &rows, &outcomes, &mut first_only_unproven);
     if(first.len() > usize(0), {
-      // Once more, alone: a load-dependent answer may settle.
+      // Once more, from an empty module cache: a load-dependent answer may settle.
       (mut(only_unproven) : bool) = true;
-      again := _verify_file(&path, io);
+      again := _verify_file(&path, true, io);
       problems := _misses(&again, &rows, &outcomes, &mut only_unproven);
       cond(
         (problems.len() == usize(0)) => {
@@ -289,7 +307,7 @@ test("every valid fixture reports the outcome its header names (YO_TEST_Z3=1)", 
       failures.push(`${name} is listed in ${KNOWN_FILE} but no longer misses: delete its row`);
     });
   });
-  println(`  verifier-fixtures: ${names.len().to_string()} fixtures; ${missed.len().to_string()} missing, ${inconclusive.to_string()} inconclusive`);
+  println(`  verifier-fixtures: ${names.len().to_string()} fixtures, ${functions.to_string()} functions; ${missed.len().to_string()} missing, ${inconclusive.to_string()} inconclusive`);
   for(&details, d => println(`  MISSES ${d}`));
   assert(failures.len() == usize(0), `fixtures that miss their expected outcomes: ${failures.join(", ")}`);
 });
