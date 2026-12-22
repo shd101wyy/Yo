@@ -31,7 +31,7 @@ Yo source → Lexer → Parser → AST (expr.yo)
                                   ↓
                              Evaluator   ← compile-time evaluation, type checking, CTFE
                                   ↓
-                             Verifier    ← optional: Z3-backed contract proofs (src/verifier/)
+                             Verifier    ← contract proofs with Z3; skipped when no solver is installed (src/verifier/)
                                   ↓
                              Codegen     ← emits C11 code
                                   ↓
@@ -82,7 +82,7 @@ The linked doc is authoritative.
 `yo` on `PATH` is the seed (`scripts/install.sh`, `--no-deps` on nix boxes; Windows: `scripts/install.ps1`, Git Bash needs `yo.cmd`). **Use the latest published release** (`yo --version`): the tree can need runtime symbols only the newest seed emits. Detail, timings and the incremental loop: `testing.instructions.md`.
 
 ```bash
-yo check ./src --std-path ./std    # run FIRST; evaluator only. --std-path: without it the seed resolves its BUNDLED std
+yo check ./src --std-path ./std    # run FIRST: evaluates and proves contracts, no codegen. --std-path: without it the seed resolves its BUNDLED std
 yo check ./std --std-path ./std
 yo build --std-path ./std          # → yo-out/<target>/bin/yo; --std-path is load-bearing (CI builds stage 1 with the tree's std)
 yo compile src/main.yo --skip-c-compiler --std-path ./std   # catches what check cannot: a hollow `io.async` body (E0905) fires in codegen
@@ -112,9 +112,9 @@ yo compile tmp/fixme.yo --optimize 2 --sanitize address -o test && ./test
 ### Every change
 
 - Run `yo check ./src` before any longer command, and `yo compile src/main.yo --skip-c-compiler --std-path ./std` when async code changed.
-- Make commands succeed yourself; do not ask the user to run them, and do not stop until they pass. If you have not modified code, do not re-run commands.
+- Run commands yourself instead of asking the user to. When one fails, fix the cause and run it again; if something outside the task blocks it, report the command and its error. If you have not modified code, do not re-run commands.
 - No hardcoding, shortcuts or simplifications in the evaluator or codegen. A refactor covers everything: no placeholders, no TODOs.
-- Do not create new `.yo` files unless told to.
+- Create a new `.yo` file only for a test, a reproducer, or a module the task needs.
 - **Every bug you find gets filed**, never skipped: `issues/YYYY-MM-DD-<name>.md` (filing date) with a `**Severity:**` line (S1–S3, `issues/README.md`), a minimal reproducer (`tmp/fixme.yo`), the verbatim error and the root cause, plus a test in `tests/` that fails before the fix and passes after. When fixed, move the doc to `issues/fixed/`. An open design/API/policy decision is not a bug: `issues/questions/` with a `## Recommendation`. `scripts/check-issue-refs.sh` enforces both (CI `tree-hygiene`, which also rejects committed `<<<<<<<` markers).
 - `issues/TRIAGE.md` is generated locally (`python scripts/gen-issue-triage.py`) and gitignored; never `git add` it.
 - **`yo fmt` every `.yo` file you create or modify.** Verify with the tree-built binary (`yo-out/<target>/bin/yo fmt --check <files>`), not the seed: the formatter changes between releases and CI's fmt gate uses the tree binary. A `cancelled` battery means fmt is unverified, not green.
@@ -171,8 +171,8 @@ The question is always: does the battery I am about to trust cover the code I am
 
 - **Triggers.** A push to `develop` runs the full battery; the docs-only fast path (`code=false`: every changed file is Markdown, under `docs/`, or under `issues/` and named by no code) is PR-only. PRs run only when their base is `develop`. A skip count is not a diagnosis: read the `changes` job's log (`classification: code=…`). A PR with `mergeable=CONFLICTING` gets no runs: rebase. A `cancelled` PR run with no newer run means no verdict: `gh run rerun <id>`.
 - **The one required check is `merge-gate`** ("Merge gate (all checks)"): skipped dependencies satisfy it, failed or cancelled ones fail it. "Require branches up to date" is OFF: a PR green on its own head may merge behind develop. Add every new CI job to merge-gate's `needs:` in `test.yml` (a `native.yml` job to `native-gate`'s), not to the ruleset. Build jobs restore compiler binaries from a cache keyed on the compiler's inputs (`.github/actions/compiler-cache-key`); the repository variable `YO_CI_NO_BUILD_CACHE=1` turns it off.
-- **Do not merge to `develop` while a battery you are waiting on is in flight**: the push supersedes the pending run. Park work by pushing the branch without opening a PR (an open PR runs on every push, draft or not).
-- **Cancel runs a merge made pointless** (a squash-merged branch's runs gate nothing). Keep every open PR's runs, the newest running `develop` run of `test.yml` and of `native.yml`, **every `Release` run**, and every `ubsan.yml` and `fixpoint-arm64.yml` run (scheduled/dispatched on `develop`; 1–2 h to redo). Cancellation is asynchronous: re-list instead of cancelling twice. When in doubt about someone else's branch, leave it.
+- **A push to `develop` replaces the `pending` run of each workflow and leaves a running one alone** (each tests its own commit). Do not hold a merge for a running battery; hold it only when the verdict you need, such as a release's, is on the pending run or on the exact tip. Park work by pushing the branch without opening a PR (an open PR runs on every push, draft or not).
+- **Cancel runs a merge made pointless** (a squash-merged branch's runs gate nothing). Keep every open PR's runs, every running `develop` run of `test.yml` and of `native.yml`, **every `Release` run**, and every `ubsan.yml` and `fixpoint-arm64.yml` run (scheduled/dispatched on `develop`; 1–2 h to redo). Cancellation is asynchronous: re-list instead of cancelling twice. When in doubt about someone else's branch, leave it.
 
   ```bash
   # workflowName is NOT optional: a Release run's headBranch is `develop`.
@@ -211,9 +211,9 @@ The question is always: does the battery I am about to trust cover the code I am
 
 ## Karpathy-inspired coding guidelines
 
-From [andrej-karpathy-skills](https://github.com/multica-ai/andrej-karpathy-skills); they bias toward caution over speed. For trivial tasks, use judgment.
+From [andrej-karpathy-skills](https://github.com/multica-ai/andrej-karpathy-skills). For trivial tasks, use judgment.
 
 1. **Think before coding.** State assumptions; if several interpretations exist, present them instead of picking silently; if a simpler approach exists, say so; if something is unclear, stop and ask.
 2. **Simplicity first.** Minimum code that solves the problem: no speculative features, no abstractions for single-use code, no unrequested configurability, no error handling for impossible cases. If 200 lines could be 50, rewrite.
 3. **Surgical changes.** Touch only what you must; match existing style; do not "improve" adjacent code; mention unrelated dead code instead of deleting it. Remove imports/variables your change orphaned. Every changed line should trace to the request.
-4. **Goal-driven execution.** Turn tasks into verifiable goals ("fix the bug" → "write a failing test, make it pass"; "refactor X" → "tests pass before and after"), state a short plan with a check per step, and loop until verified.
+4. **Goal-driven execution.** Turn tasks into verifiable goals ("fix the bug" → "write a failing test, make it pass"; "refactor X" → "tests pass before and after") and work until each one is verified.
