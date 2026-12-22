@@ -14175,10 +14175,16 @@ _origin_carrying_roots_shallow :: (fn(e : &AstExpr, env : &Environment, ctx : &E
                   Rc(.Reference(_, vr_mut, _)) => match(
                     _ref_payload_held_of(&value_s, env),
                     .Some(vh) => out.extend(vh),
-                    .None => match(
-                      local_borrow_place_of(&value_s, env, ctx),
-                      .Some(p) => out.push(OriginRootPlace(place : p, is_mut : vr_mut.*)),
-                      .None => ()
+                    // A by-value local that holds a reference (`t := b.*`)
+                    // passes that reference: what `bind` registered.
+                    .None => if(
+                      _is_bound_reference_value(&value_s, vr_mut.*, env),
+                      _holder_roots_into(&value_s, env, ctx, &mut out.*),
+                      match(
+                        local_borrow_place_of(&value_s, env, ctx),
+                        .Some(p) => out.push(OriginRootPlace(place : p, is_mut : vr_mut.*)),
+                        .None => ()
+                      )
                     )
                   ),
                   // A holder passed on: its own frozen places.
