@@ -6,6 +6,28 @@
 
 ```yo
 { println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+total :: (fn(generic(U : Type), t : U, xs : &ArrayList(usize)) -> usize)({
+  mut(s) := usize(0);
+  for(xs.iter().map(x => (x.* * size_of(U))), v => {
+    s = (s + v);
+  });
+  s
+});
+main :: (fn() -> unit)({
+  mut(xs) := ArrayList(usize).new();
+  xs.push(usize(1));
+  xs.push(usize(2));
+  println(`${total(u8(1), &xs)} ${total(u64(1), &xs)}`);
+});
+export(main);
+```
+
+`3 24` is right; both calls compute with one instance's `U`. A closure a
+generic function returns does the same:
+
+```yo
+{ println } :: import("std/fmt");
 mk :: (fn(generic(U : Type), t : U) -> Impl(Fn() -> usize))(() => size_of(U));
 ap :: (fn(f : &Impl(Fn() -> usize)) -> usize)(f());
 main :: (fn() -> unit)({
@@ -19,8 +41,7 @@ export(main);
 It prints `1 1 8 8`; `1 8 1 8` is right. A `comptime(U)` parameter prints
 `8 8 8 8`. A closure with a capture list that holds no `U` does the same, and
 so does an `Impl(FnMut() -> usize)` counter lent to an `&mut Impl(FnMut)`
-parameter, and a closure a std adapter keeps (`xs.iter().map(x => (x.* *
-size_of(U)))` in a generic function sums with the other instance's size).
+parameter.
 
 These siblings were right: a closure lent to a call inside the generic
 function, an `io.async` body that reads `U`, a local function of the generic
