@@ -1,0 +1,139 @@
+//! Two instances of a generic function that ends in a `gen` or `coro`
+//! expression are two types with two bodies, although neither the captures
+//! nor the item name the parameter that tells them apart
+//! (issues/fixed/2026-12-22-two-instances-of-a-generic-generator-function-share-one-body.md).
+{ assert } :: import("std/assert");
+import("std/fmt");
+first :: (fn(generic(I : Type), it : &mut I, where(I <: Iterator(Item := usize))) -> usize)(match(it.next(), .Some(v) => v, .None => usize(999)));
+/// A `comptime` type parameter that only the body reads.
+sizes_c :: (fn(comptime(U) : Type, d : usize) -> Impl(Iterator(Item := usize)))(
+  gen({ d }() => {
+    yield(d + size_of(U));
+  })
+);
+/// A `generic` type parameter, no capture.
+sizes_g :: (fn(generic(U : Type), t : U) -> Impl(Iterator(Item := usize)))(
+  gen(() => {
+    yield(size_of(U));
+  })
+);
+/// A `comptime` value parameter.
+nth :: (fn(comptime(N) : usize) -> Impl(Iterator(Item := usize)))(
+  gen(() => {
+    yield(N);
+    yield(N + usize(1));
+  })
+);
+size_twice :: (fn(comptime(U) : Type) -> usize)(size_of(U) + size_of(U));
+/// The parameter is read by a nested call only.
+sizes_n :: (fn(generic(U : Type), t : U, d : usize) -> Impl(Iterator(Item := usize)))(
+  gen({ d }() => {
+    yield(d + size_twice(U));
+  })
+);
+/// A generator over another instance's generator.
+sizes_o :: (fn(generic(U : Type), t : U, d : usize) -> Impl(Iterator(Item := usize)))(
+  gen({ d }() => {
+    for(sizes_c(U, d), v => {
+      yield(v);
+    });
+    for(nth(size_of(U)), v => {
+      yield(v);
+    });
+  })
+);
+coro_c :: (fn(comptime(U) : Type, d : usize) -> Impl(Coroutine(usize)(Yield := usize, Return := usize)))(
+  coro({ d }(a : usize) => {
+    b := yield(d + a + size_of(U));
+    b + size_of(U)
+  })
+);
+coro_g :: (fn(generic(U : Type), t : U, d : usize) -> Impl(Coroutine(usize)(Yield := usize, Return := usize)))(
+  coro({ d }(a : usize) => {
+    b := yield(d + a + size_of(U));
+    b + size_of(U)
+  })
+);
+both :: (fn(generic(C : Type), c : &mut C, where(C <: Coroutine(usize)(Yield := usize, Return := usize))) -> usize)({
+  y := match(c.resume(usize(100)), .Yielded(v) => v, .Complete(_) => usize(0));
+  z := match(c.resume(usize(200)), .Yielded(_) => usize(0), .Complete(v) => v);
+  (y * usize(1000)) + z
+});
+/// A method of a generic type whose parameter no field mentions.
+Tagged :: (fn(comptime(U) : Type) -> comptime(Type))(struct(d : usize));
+impl(
+  generic(U : Type),
+  Tagged(U),
+  sizes : (fn(self : &Self, n : usize) -> Impl(Iterator(Item := usize)))(
+    gen({ n }() => {
+      yield(n + size_of(U));
+    })
+  )
+);
+test("a comptime type parameter only the gen body reads", {
+  mut(a) := sizes_c(u8, usize(10));
+  mut(b) := sizes_c(u64, usize(10));
+  mut(c) := sizes_c(u16, usize(10));
+  assert(first(&mut a) == usize(11));
+  assert(first(&mut b) == usize(18));
+  assert(first(&mut c) == usize(12));
+});
+test("a generic type parameter only the gen body reads", {
+  mut(a) := sizes_g(u8(1));
+  mut(b) := sizes_g(u64(1));
+  assert(first(&mut a) == usize(1));
+  assert(first(&mut b) == usize(8));
+});
+test("a comptime value parameter only the gen body reads", {
+  mut(a) := nth(usize(3));
+  mut(b) := nth(usize(7));
+  assert(first(&mut a) == usize(3));
+  assert(first(&mut b) == usize(7));
+  assert(first(&mut a) == usize(4));
+  assert(first(&mut b) == usize(8));
+});
+test("the parameter is read by a nested call", {
+  mut(a) := sizes_n(u8(1), usize(0));
+  mut(b) := sizes_n(u64(1), usize(0));
+  assert(first(&mut a) == usize(2));
+  assert(first(&mut b) == usize(16));
+});
+test("a generator over another generic generator", {
+  mut(a) := sizes_o(u8(1), usize(0));
+  mut(b) := sizes_o(u64(1), usize(0));
+  assert(first(&mut a) == usize(1));
+  assert(first(&mut b) == usize(8));
+  assert(first(&mut a) == usize(1));
+  assert(first(&mut b) == usize(8));
+  assert(first(&mut a) == usize(2));
+  assert(first(&mut b) == usize(9));
+});
+test("a method of a generic type whose parameter no field mentions", {
+  x := Tagged(u8)(d : usize(0));
+  y := Tagged(u64)(d : usize(0));
+  mut(a) := x.sizes(usize(0));
+  mut(b) := y.sizes(usize(0));
+  assert(first(&mut a) == usize(1));
+  assert(first(&mut b) == usize(8));
+});
+test("a coro body reads a comptime and a generic type parameter", {
+  mut(a) := coro_c(u8, usize(0));
+  mut(b) := coro_c(u64, usize(0));
+  mut(c) := coro_c(u16, usize(0));
+  assert(both(&mut a) == usize(101201));
+  assert(both(&mut b) == usize(108208));
+  assert(both(&mut c) == usize(102202));
+  mut(d) := coro_g(u8(1), usize(0));
+  mut(e) := coro_g(u64(1), usize(0));
+  assert(both(&mut d) == usize(101201));
+  assert(both(&mut e) == usize(108208));
+});
+test("one instance called twice is one type", {
+  mut(a) := sizes_c(u8, usize(10));
+  assert(first(&mut a) == usize(11));
+  a = sizes_c(u8, usize(20));
+  assert(first(&mut a) == usize(21));
+  mut(c) := coro_g(u64(1), usize(0));
+  c = coro_g(u64(2), usize(1));
+  assert(both(&mut c) == usize(109208));
+});
