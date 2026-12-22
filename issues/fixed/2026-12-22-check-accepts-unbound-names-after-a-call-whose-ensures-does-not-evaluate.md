@@ -78,5 +78,5 @@ the field set for the code after it:
 Each now binds the result, restores, and then uses `try`. The clause evaluators for `requires`, `ensures`, `invariant`,
 `decreases` and `assert` already did.
 
-Test: `tests/cli-cases/check-a-caught-clause-error-does-not-change-the-code-after-it`, one file per form and the
-reproducer above.
+Tests: `tests/cli-cases/check-valid-code-after-a-caught-clause-error-is-accepted` and
+`tests/cli-cases/check-invalid-code-after-a-caught-clause-error-is-rejected`, one file per form and the reproducer above.
