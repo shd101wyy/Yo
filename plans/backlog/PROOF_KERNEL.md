@@ -389,8 +389,8 @@ version, time and memory on the same pinned export, measured in K3's job and pub
    | the compiler's C, bytes | 126,096,793 | 125,046,085 | +1,050,708 (0.84%) |
    | the binary, bytes | 22,192,824 | 22,135,216 | +57,608 (0.26%) |
 
-   A site is one emitted check; a generic function's clause counts once per instance. The run-time cost is not measured at K0 (maintainer, 2026-12-20: performance and
-   memory are optimized later), and a measurement there would mislead: std has 9 `ensures` and `src/` few, just
+   A site is one check in the emitted C. The run-time cost is not measured at K0 (maintainer, 2026-12-20:
+   performance and memory are optimized later), and a measurement there would mislead: std has 9 `ensures` and `src/` few, just
    before a spec becomes mandatory for 8,541 functions (issue #2597, finding 4). It is owed during the sweep of
    std, on a hot module specified at full density, split by kind (`requires`, `ensures`, the copies `old`
    keeps). *Recommendation:* no setting that drops a kind of check is decided before the freeze. K-D2 stands:
