@@ -752,6 +752,22 @@ is_auto_generated_expansion :: (fn(module_path : &Option(String)) -> bool)(
 is_compiler_synthesized_code :: (fn(module_path : &Option(String)) -> bool)(
   is_auto_generated_expansion(module_path)
 );
+/// The entry module `yo test` compiles as a batch (`--test-harness`), as an
+/// absolute path; empty in any other compile.
+(g_test_harness_module : RefCell(String)) = RefCell(String).new(String.new());
+/// Record the entry `yo test` compiles as a batch (`""` for any other
+/// compile).
+set_test_harness_module :: (fn(path : &String) -> unit)({
+  abs := if(path.len() == usize(0), String.new(), _lex_abs_path(path));
+  g_test_harness_module.with_mut({ abs }(m) => {
+    m.* = abs.clone();
+  });
+});
+/// Is `mp` (any spelling) the module `yo test` compiles as a batch?
+is_test_harness_module :: (fn(mp : &String) -> bool)({
+  harness := g_test_harness_module.with(m => m.clone());
+  (harness.len() > usize(0)) && (_lex_abs_path(mp) == harness)
+});
 /// Lexically absolutize a path for the std-prefix comparison below: strip a
 /// `file://` scheme, then absolutize. Purely lexical — no symlink
 /// resolution — matching how the loaders build std module URIs (a join on
@@ -1158,6 +1174,8 @@ is_prelude_or_generated_file :: (fn(module_path : &Option(String), std_path : &S
 );
 export(
   register_file_pragma,
+  set_test_harness_module,
+  is_test_harness_module,
   file_has_pragma,
   _clear_pragma_registry,
   _clear_pragma_for_module,
