@@ -773,7 +773,7 @@ _MspCtx :: struct(
   touched : ArrayList(String),
   changed : bool
 );
-_msp_param_index :: (fn(ctx : &mut _MspCtx, name : &String) -> Option(usize))({
+_msp_param_index :: (fn(ctx : &_MspCtx, name : &String) -> Option(usize))({
   (i : usize) = usize(0);
   while(i < ctx.labels.len(), {
     match(
@@ -2179,7 +2179,14 @@ impl(
         Rc(.FnCall(_, rlf, Rc(rlargs), _, _)) => if(match(rlf, Rc(.Atom(_, rlft)) => ((rlft.*.value.* == BK_MUT) || (rlft.*.value.* == BK_IMM)), _ => false), {
           match(
             rlargs.get(usize(0)).cloned(),
-            .Some(rla) => match(rla, Rc(.Atom(_, rlat)) => _msp_def(ctx, rlat.*.value.*.clone(), _MsP.classify(&rhs, ctx)), _ => ()),
+            .Some(rla) => match(
+              rla,
+              Rc(.Atom(_, rlat)) => {
+                pointed := _MsP.classify(&rhs, ctx);
+                _msp_def(ctx, rlat.*.value.*.clone(), pointed);
+              },
+              _ => ()
+            ),
             .None => ()
           );
           return(());
