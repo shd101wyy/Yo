@@ -1,0 +1,24 @@
+{ assert } :: import("std/assert");
+{ HashMap } :: import("std/collections/hash-map");
+{ String } :: import("std/string");
+GcEnt :: (fn(comptime(K) : Type, comptime(V) : Type, comptime(p) : Origin, where(K <: (Eq(K), Hash))) -> comptime(Type))(
+  struct(_map : &mut(HashMap(K, V), p), _key : K)
+);
+impl(
+  generic(K : Type, V : Type, p : Origin),
+  where(K <: (Hash, Eq(K))),
+  GcEnt(K, V, p),
+  or_insert : (fn(self : Self, default : V) -> &mut(V, p))({
+    { _map, _key } := self;
+    &mut _map.entry(_key).or_insert(default).*
+  })
+);
+gc_entry :: (fn(generic(K : Type, V : Type), m : &mut HashMap(K, V), key : K, where(K <: (Hash, Eq(K)))) -> GcEnt(K, V, m))(
+  GcEnt(K, V, m)(_map : m, _key : key)
+);
+main :: (fn() -> unit)({
+  mut(m) := HashMap(i32, i32).new();
+  r := gc_entry(&mut m, i32(1)).or_insert(i32(2));
+  r.* = i32(3);
+});
+export(main);

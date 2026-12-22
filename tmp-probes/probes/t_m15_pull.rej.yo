@@ -1,0 +1,26 @@
+// expect: E0911
+{ ArrayList } :: import("std/collections/array-list");
+T :: struct(n : i32, m : i32);
+_see :: (fn(t : &T) -> unit)(if(t.n == i32(99), { __yo_panic("x"); }));
+Bx :: (fn(comptime(E) : Type) -> comptime(Type))(struct(v : E));
+Pull :: (fn(comptime(E) : Type) -> comptime(Trait))(trait(pull : (fn(self : &Self) -> E)));
+impl(generic(E : Type), where(E <: Copy), Bx(E), Pull(E)(pull : (fn(self : &Self) -> E)(self.v)));
+Sink :: (fn(comptime(E) : Type) -> comptime(Trait))(trait(sink : (fn(self : &mut Self, o : Option(E)) -> unit)));
+impl(generic(E : Type), where(E <: Copy), Bx(E), Sink(E)(sink : (fn(self : &mut Self, o : Option(E)) -> unit)({ match(o, .Some(v) => { self.v = v; }, .None => ()); })));
+impl(generic(E : Type), where(E <: Copy), Bx(E),
+  from_pull : (fn(generic(S : Type), self : &mut Self, s : &S, where(S <: Pull(E))) -> unit)({ self.v = s.pull(); }),
+  from_iter1 : (fn(generic(I : Type), self : &mut Self, it : I, where(I <: Iterator(Item := E))) -> unit)({ mut(i) := it; match(i.next(), .Some(v) => { self.v = v; }, .None => ()); }),
+  from_fn : (fn(self : &mut Self, f : Impl(Fn() -> E)) -> unit)({ self.v = f(); })
+);
+_via :: (fn(generic(E : Type, S : Type), a : &mut S, o : Option(E), where(S <: Sink(E))) -> unit)({ a.sink(o); });
+_pullf :: (fn(generic(E : Type, S : Type), a : &mut Bx(E), s : &S, where(E <: Copy, S <: Pull(E))) -> unit)({ a.v = s.pull(); });
+main :: (fn() -> unit)({
+  base := T(n : i32(1), m : i32(0));
+  mut(h) := Bx(&T)(v : &base);
+  {
+    xs := T(n : i32(7), m : i32(0)); r := &xs;
+    z := Bx(&T)(v : r); h.from_pull(&z);
+  };
+  _see(h.v);
+});
+export(main);
