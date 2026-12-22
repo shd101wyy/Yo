@@ -418,6 +418,31 @@ take_unsafe_wrap_sites :: (
     out
   })
 );
+/// The number of recorded sites, before `comptime_expect_error` evaluates its
+/// argument (`drop_unsafe_wrap_sites_since`).
+unsafe_wrap_sites_mark :: (
+  fn(
+    ensures(r == g_unsafe_wrap_sites.with(xs => xs.len()))
+  ) -> (r : usize)
+)(g_unsafe_wrap_sites.with(xs => xs.len()));
+/// Forget the sites recorded after `mark`: a `comptime_expect_error` whose
+/// argument raised no error of its own expected the very error the fix run
+/// recorded, so its text stays as written. True when there were any.
+drop_unsafe_wrap_sites_since :: (
+  fn(
+    mark : usize,
+    // Only the sites recorded after `mark` go.
+    ensures(r == (old(g_unsafe_wrap_sites.with(xs => xs.len())) > mark))
+  ) -> (r : bool)
+)(
+  g_unsafe_wrap_sites.with_mut({ mark }(xs) => {
+    any := (xs.len() > mark);
+    while(xs.len() > mark, {
+      _s := xs.pop();
+    });
+    any
+  })
+);
 /// The byte extent of the tokens of `e` written in `input` (the site's own
 /// text: a lowering may hold nodes of other modules).
 _ast_byte_extent :: (
@@ -1288,6 +1313,8 @@ export(
   defer_unsafe_wrap_judgment,
   judge_pending_unsafe_wraps,
   pending_unsafe_wraps_mark,
+  unsafe_wrap_sites_mark,
+  drop_unsafe_wrap_sites_since,
   drop_pending_unsafe_wraps_since,
   judge_pending_unsafe_wraps_since,
   raw_operation_error,

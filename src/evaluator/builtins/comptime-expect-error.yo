@@ -31,7 +31,7 @@
 { t_unit } :: import("../../types/creators.yo");
 { set_propagate_def_time_errors, propagate_def_time_errors, set_cee_observed_error, clear_cee_observed_error, cee_observed_error, record_cee_error_message, cee_observed_messages } :: import("../../types/flowability.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
-{ pending_unsafe_wraps_mark, drop_pending_unsafe_wraps_since, judge_pending_unsafe_wraps_since } :: import("../memory-safety.yo");
+{ pending_unsafe_wraps_mark, drop_pending_unsafe_wraps_since, judge_pending_unsafe_wraps_since, unsafe_wrap_sites_mark, drop_unsafe_wrap_sites_since } :: import("../memory-safety.yo");
 /// Evaluate `arg_expr` and report whether it FAILED with a compile error:
 /// `evaluate_expression_raw` returns the error, and this helper returns `true`
 /// for it. If the eval succeeds, control reaches the final `false`.
@@ -258,6 +258,7 @@ evaluate_comptime_expect_error :: (
   // evaluated) pushed; truncate back so no later lookup forces a member of the
   // abandoned impl (issues/fixed/abandoned-impl-members-survive-the-error.md).
   saved_depths := forcing_depths();
+  sites_mark := unsafe_wrap_sites_mark();
   arg_threw := _comptime_expect_error_arg_threw(arg_expr.clone(), env, ctx);
   observed_msgs := cee_observed_messages();
   clear_cee_observed_error();
@@ -402,7 +403,9 @@ evaluate_comptime_expect_error :: (
           });
           mi = (mi + usize(1));
         });
-        if(!matched, {
+        // `yo fix --unsafe-wraps` recorded a site here instead of raising the
+        // error this argument expects; the later error is not the expected one.
+        if(!matched && !drop_unsafe_wrap_sites_since(sites_mark), {
           got := match(observed_msgs.get(usize(0)).cloned(), .Some(m) => m, .None => String.from("(an error whose text was not recorded)"));
           return(
             .Err(
@@ -423,6 +426,14 @@ evaluate_comptime_expect_error :: (
     out_unit := new_expr_info(env, t_unit());
     out_unit.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_unit);
+    return(.Ok(Rc.clone(expr.*)));
+  });
+  // `yo fix --unsafe-wraps` recorded a site here instead of raising the error
+  // this argument expects.
+  if(drop_unsafe_wrap_sites_since(sites_mark), {
+    fix_unit := new_expr_info(env, t_unit());
+    fix_unit.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
+    expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &fix_unit);
     return(.Ok(Rc.clone(expr.*)));
   });
   // No error was thrown — evaluate optional message argument for a better diagnostic.
