@@ -41,6 +41,13 @@ As a specification a contract is **modular** (the Dafny model):
 
 A caller never opens the callee's body — it reads only the signature.
 
+A clause means what it means where it is **declared**, at every one of those
+sites. It may name the function's parameters, its result label, its
+`generic(...)` binders and those of the enclosing `impl`, `Self`, and whatever
+the declaring module binds. A constant or a function of the same name in the
+calling module, or in the module that implements the trait, is never read
+instead, and a name the declaring scope does not bind is E0401.
+
 A function declared by `extern(...)` or `c_include(...)` has no body, so it
 carries no contract: a `requires`, `ensures`, `decreases` or `assumed()` there
 is E0947, because nothing would check it. The Yo function that calls the

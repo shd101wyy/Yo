@@ -709,9 +709,10 @@ inline `UnsafeCell(T)`, and `tests/arena-origin.test.yo` walks it and checks
 the `FixedBufferAllocator` backing gets every chunk back at the drop; chunks
 freed without a walk are also tested over a raw-pointer ring of 3000 nodes in
 `bump-raw.test.yo`. Found on the way: the L holes (fixed by the
-next note), two still open
-(`issues/2026-12-21-binding-an-arena-alloc-through-a-reference-parameter-is-e0951.md`
-and `…-a-generic-functions-clause-cannot-name-its-type-parameter.md`), and
+next note), one still open
+(`issues/2026-12-21-binding-an-arena-alloc-through-a-reference-parameter-is-e0951.md`),
+`issues/fixed/2026-12-21-a-generic-functions-clause-cannot-name-its-type-parameter.md`
+(fixed in v0.2.92), and
 `issues/fixed/2026-12-21-a-reference-local-stored-in-a-holder-declared-over-its-referent-is-e0923.md`,
 fixed with H1.
 
