@@ -29,11 +29,9 @@ base64 :: import("std/encoding/base64");
 { flock, LOCK_EX, LOCK_NB, LOCK_UN } :: import("std/sys/lock");
 { EWOULDBLOCK } :: import("std/libc/errno");
 { Rng } :: import("std/rand");
-{ Sha256, sha256_hex } :: import("std/crypto/sha256");
-hex :: import("std/encoding/hex");
+{ sha256_hex } :: import("std/crypto/sha256");
 {
   INTEGRITY_PREFIX,
-  is_v2_integrity,
   integrity_hex,
   get_store_dir,
   get_context_dir,
@@ -60,11 +58,10 @@ hex :: import("std/encoding/hex");
 FetchedPackage :: struct(
   /// The commit the package's tree is at.
   commit : String,
-  /// `yo1-sha256-…` of the tree (`compute_content_hash`; a v2 lock's
-  /// `sha256-…` when the tree was verified against one) — the lock's
+  /// `yo1-sha256-…` of the tree (`compute_content_hash`) — the lock's
   /// `integrity` and the tree's name in the store.
   integrity : String,
-  /// The hashed contents' total size in bytes (0 for a v2 integrity).
+  /// The hashed contents' total size in bytes.
   size : i64,
   /// The store directory holding the tree.
   dir : String
@@ -72,97 +69,6 @@ FetchedPackage :: struct(
 // ---------------------------------------------------------------------------
 // Utilities
 // ---------------------------------------------------------------------------
-/// Selection-sort a list of DirEntry values by name (ascending ASCII order).
-sort_dir_entries :: (fn(entries : &ArrayList(DirEntry)) -> ArrayList(DirEntry))({
-  n := entries.len();
-  result := ArrayList(DirEntry).with_capacity(n);
-  // Track which entries have been moved to result
-  added := ArrayList(bool).with_capacity(n);
-  i := usize(0);
-  while(i < n, {
-    added.push(false);
-    i = (i + usize(1));
-  });
-  selected := usize(0);
-  while(selected < n, {
-    // Find the minimum-name entry not yet added
-    min_idx := usize(0);
-    found := false;
-    j := usize(0);
-    while(j < n, {
-      flag := match(added.get(j).copied(), .None => true, .Some(f) => f);
-      if(!flag, {
-        if(!found, {
-          min_idx = j;
-          found = true;
-        }, {
-          j_name := match(entries.get(j).cloned(), .None => String.new(), .Some(e) => e.file_name.clone());
-          min_name := match(entries.get(min_idx).cloned(), .None => String.new(), .Some(e) => e.file_name.clone());
-          if(j_name < min_name, {
-            min_idx = j;
-          });
-        });
-      });
-      j = (j + usize(1));
-    });
-    match(
-      entries.get(min_idx).cloned(),
-      .None => (),
-      .Some(e) => {
-        result.push(e);
-      }
-    );
-    // Mark min_idx as added via raw pointer (bool is a primitive, safe to write)
-    match(
-      added.ptr(),
-      .None => (),
-      .Some(p) => {
-        (p.add(min_idx)).* = true;
-      }
-    );
-    selected = (selected + usize(1));
-  });
-  result
-});
-/// Strip `\r` from `\r\n` sequences — ensures cross-platform hash stability.
-normalize_line_endings :: (fn(bytes : &ArrayList(u8)) -> ArrayList(u8))({
-  // Quick path: no CR in input
-  has_cr := false;
-  i := usize(0);
-  while((i < bytes.len()) && !has_cr, {
-    match(
-      bytes.get(i).copied(),
-      .None => (),
-      .Some(b) => if(b == u8(13), {
-        has_cr = true;
-      })
-    );
-    i = (i + usize(1));
-  });
-  if(!has_cr, bytes.clone(), {
-    out := ArrayList(u8).with_capacity(bytes.len());
-    j := usize(0);
-    while(j < bytes.len(), {
-      match(
-        bytes.get(j).copied(),
-        .None => (),
-        .Some(b) => {
-          is_cr := (b == u8(13));
-          next_is_lf := match(
-            bytes.get(j + usize(1)).copied(),
-            .None => false,
-            .Some(next) => (next == u8(10))
-          );
-          if(!(is_cr && next_is_lf), {
-            out.push(b);
-          });
-        }
-      );
-      j = (j + usize(1));
-    });
-    out
-  })
-});
 /// Push a str literal as bytes into an ArrayList(u8).
 _push_str_bytes :: (fn(buf : &mut ArrayList(u8), s : &(str, static)) -> unit)({
   p := s.ptr();
@@ -190,153 +96,6 @@ _push_string_bytes :: (fn(buf : &mut ArrayList(u8), s : &String) -> unit)({
     );
     k = (k + usize(1));
   });
-});
-/// Internal item type for the iterative DFS hash stack.
-_HashWorkItem :: struct(
-  abs_path : String,
-  rel_path : String,
-  is_dir : bool
-);
-/// The lock v2 tree hash, `"sha256-<hex>"`: `file:<path>\n` and `dir:<path>\n`
-/// headers streamed with the CR-LF-folded contents, dot-directories skipped.
-/// It gives one value to different trees (no lengths, so content imitates a
-/// header; CR-LF folded in binary files; dot-directories unhashed), so it only
-/// VERIFIES the trees a v2 lock names, and only until the seed reads lock v3
-/// (the repository's own `yo.lock` stays v2 until then); every tree lands
-/// under `compute_content_hash` (plans/backlog/PACKAGE_SOURCES_AND_MIRRORS.md,
-/// stage 1 item 1).
-compute_v2_content_hash :: (
-  fn(
-    dir_path : &String,
-    io : Io
-  ) -> Impl(Future(Result(String, AnyError)))
-)({
-  owned_dir_path := dir_path.clone();
-  io.async((e : Io) => {
-    mut(hasher) := Sha256.new();
-    // Bootstrap: push root entries in reversed sorted order so LIFO pop gives forward order
-    root_entries := try(e.await(read_dir(Path.new(owned_dir_path.as_str()), e)));
-    root_sorted := sort_dir_entries(&root_entries);
-    stack := ArrayList(_HashWorkItem).new();
-    // Push root entries in reversed sorted order
-    ri := root_sorted.len();
-    while(ri > usize(0), {
-      ri = (ri - usize(1));
-      match(
-        root_sorted.get(ri).cloned(),
-        .None => (),
-        .Some(de) => {
-          is_dir := match(de.file_type, .Directory => true, _ => false);
-          {
-            stack.push(
-              _HashWorkItem(
-                abs_path : owned_dir_path.clone(),
-                rel_path : de.file_name.clone(),
-                is_dir : is_dir
-              )
-            );
-          };
-        }
-      );
-    });
-    while(stack.len() > usize(0), {
-      item := match(
-        stack.pop(),
-        .None => {
-          return(.Ok(String.new()));
-        },
-        .Some(it) => it
-      );
-      // Compute entry name from rel_path (last segment)
-      entry_name := {
-        slash_idx := item.rel_path.rfind(String.from("/"));
-        match(
-          slash_idx,
-          .None => item.rel_path.clone(),
-          .Some(idx) => item.rel_path.substring(idx + usize(1), item.rel_path.len())
-        )
-      };
-      if(item.is_dir, {
-        // Check for hidden directory (starts with '.')
-        first_byte := entry_name.get_byte(usize(0));
-        is_hidden := match(
-          first_byte,
-          .None => false,
-          .Some(c) => (c == u8(46)) // '.'
-        );
-        if(!is_hidden, {
-          // Hash "dir:rel_path\n"
-          prefix_bytes := ArrayList(u8).new();
-          _push_str_bytes(&mut prefix_bytes, "dir:");
-          _push_string_bytes(&mut prefix_bytes, &item.rel_path);
-          prefix_bytes.push(u8(10)); // '\n'
-          hasher.update(&prefix_bytes);
-          // Read and sort subdir entries, push in reversed order
-          abs_sub := item.abs_path.clone();
-          abs_sub.push_str("/");
-          abs_sub.push_str(entry_name.as_str());
-          sub_entries := try(e.await(read_dir(Path.new(abs_sub.as_str()), e)));
-          sub_sorted := sort_dir_entries(&sub_entries);
-          si := sub_sorted.len();
-          while(si > usize(0), {
-            si = (si - usize(1));
-            match(
-              sub_sorted.get(si).cloned(),
-              .None => (),
-              .Some(de) => {
-                sub_rel := item.rel_path.clone();
-                sub_rel.push_str("/");
-                sub_rel.push_str(de.file_name.as_str());
-                is_subdir := match(de.file_type, .Directory => true, _ => false);
-                {
-                  stack.push(
-                    _HashWorkItem(
-                      abs_path : abs_sub.clone(),
-                      rel_path : sub_rel,
-                      is_dir : is_subdir
-                    )
-                  );
-                };
-              }
-            );
-          });
-        });
-      }, {
-        // File entry. The statements sit DIRECTLY in the arm: a nested bare
-        // block `{ …await…; }` as an arm's statement inside an async loop is
-        // silently dropped by the async lowering of the SEED compiler (the
-        // file bytes never reached the hasher and every tree hashed alike —
-        // issues/fixed/async-nested-bare-block-in-loop-arm-dropped.md). Fixed
-        // in this tree's emitter; the flat shape stays until the seed
-        // carries the fix.
-        // Hash "file:rel_path\n"
-        prefix_bytes := ArrayList(u8).new();
-        _push_str_bytes(&mut prefix_bytes, "file:");
-        _push_string_bytes(&mut prefix_bytes, &item.rel_path);
-        prefix_bytes.push(u8(10)); // '\n'
-        hasher.update(&prefix_bytes);
-        // Read file content, normalize line endings, then hash
-        abs_file := item.abs_path.clone();
-        abs_file.push_str("/");
-        abs_file.push_str(entry_name.as_str());
-        content := try(e.await(read(Path.new(abs_file.as_str()), e)));
-        normalized := normalize_line_endings(&content);
-        hasher.update(&normalized);
-      });
-    });
-    // Produce "sha256-<hex>"
-    digest := hasher.finish();
-    hex_bytes := ArrayList(u8).with_capacity(usize(32));
-    k := usize(0);
-    while(k < usize(32), {
-      hex_bytes.push(digest(k));
-      k = (k + usize(1));
-    });
-    hex_str := hex.encode(&hex_bytes);
-    result := String.from("sha256-");
-    result.push_str(hex_str.as_str());
-    .Ok(result)
-  })
 });
 /// A tree's identity: its `yo1-sha256-…` hash and the bytes it hashed.
 TreeHash :: struct(
@@ -426,26 +185,6 @@ compute_content_hash :: (
     integrity := String.from(INTEGRITY_PREFIX);
     integrity.push_str(sha256_hex(&lines).as_str());
     .Ok(TreeHash(integrity : integrity, size : size))
-  })
-});
-/// The hash `integrity` is written in, computed over `dir`: the v2 hash for a
-/// v2 value (`cache.is_v2_integrity`), else the yo1 hash.
-_tree_hash_like :: (
-  fn(
-    dir : &String,
-    integrity : &String,
-    io : Io
-  ) -> Impl(Future(Result(TreeHash, AnyError)))
-)({
-  owned_dir := dir.clone();
-  v2 := is_v2_integrity(integrity);
-  io.async((e : Io) => {
-    if(v2, {
-      h := try(e.await(compute_v2_content_hash(&owned_dir, e)));
-      return(.Ok(TreeHash(integrity : h, size : i64(0))));
-    });
-    t := try(e.await(compute_content_hash(&owned_dir, e)));
-    .Ok(t)
   })
 });
 // ---------------------------------------------------------------------------
@@ -1410,7 +1149,7 @@ fetch_package :: (
     (actual_hash : String) = String.new();
     (actual_size : i64) = i64(0);
     if(have_tree, {
-      actual := try(e.await(_tree_hash_like(known_dir.clone(), expected.clone(), e)));
+      actual := try(e.await(compute_content_hash(&known_dir, e)));
       actual_hash = actual.integrity.clone();
       actual_size = actual.size;
       rehash_matches = (actual_hash == expected);
@@ -1475,8 +1214,7 @@ fetch_package :: (
     tmp := `${store_staging_prefix(&owned_cache_root)}${commit.substring(usize(0), if(commit.len() < usize(12), commit.len(), usize(12)))}-${_random_suffix()}`;
     try(e.await(_extract_tree(mirror.clone(), commit.clone(), tmp.clone(), e)));
     try(e.await(release_store_lock(&remote_lock, e)));
-    // A v2 lock's tree is checked with the v2 hash; anything else is yo1.
-    landed_hash := try(e.await(_tree_hash_like(tmp.clone(), expected.clone(), e)));
+    landed_hash := try(e.await(compute_content_hash(&tmp, e)));
     integrity := landed_hash.integrity.clone();
     mismatch := ((expected.len() > usize(0)) && (expected != integrity));
     if(mismatch, {
@@ -1801,11 +1539,8 @@ export(
   set_tree_writable,
   remove_store_tree,
   FetchedPackage,
-  normalize_line_endings,
-  sort_dir_entries,
   TreeHash,
   compute_content_hash,
-  compute_v2_content_hash,
   git_command,
   GitAuth,
   https_authority,
