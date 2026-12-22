@@ -1585,3 +1585,46 @@ test("A str reference lent to a slot of a reference to a reference, before an aw
   });
   io.await(f);
 });
+// A `match` arm's payload name, at a typed binding, is the reference it holds
+// (issues/fixed/2026-12-23-a-typed-binding-over-a-match-payload-of-reference-type-emits-invalid-c.md).
+rr_at_len :: (fn(xs : &ArrayList(String), i : usize) -> Option(usize))({
+  (r : &String) = match(xs.get(i), .Some(v) => v, .None => return(.None));
+  .Some(r.len())
+});
+rr_or_other :: (fn(o : Option(&i32), other : &i32) -> i32)({
+  (r : &i32) = match(o, .Some(v) => v, .None => other);
+  (b : &i32) = match(
+    o,
+    .Some(v) => {
+      s := v;
+      s
+    },
+    .None => other
+  );
+  r.* + b.*
+});
+rr_text_or :: (fn(o : Option(&str)) -> usize)({
+  (r : &str) = match(o, .Some(v) => v, .None => "none");
+  r.len()
+});
+rr_set_at :: (fn(xs : &mut ArrayList(i32), i : usize) -> Option(unit))({
+  (r : &mut i32) = match(xs.get_mut(i), .Some(v) => v, .None => return(.None));
+  r.* = i32(9);
+  .Some(())
+});
+test("A match payload of reference type at a typed binding is the reference", {
+  xs := ArrayList(String).new();
+  assert(rr_at_len(&xs, usize(0)).is_none(), "no element");
+  mut(ys) := ArrayList(String).new();
+  ys.push(String.from("abc"));
+  assert(rr_at_len(&ys, usize(0)) == Option(usize).Some(usize(3)), "a payload beside a return");
+  a := i32(1);
+  b := i32(2);
+  assert(rr_or_other(.Some(&a), &b) == i32(2), "a payload beside a parameter");
+  assert(rr_or_other(.None, &b) == i32(4), "the parameter");
+  s := String.from("hello");
+  assert((rr_text_or(.Some(s.as_str())) + rr_text_or(.None)) == usize(9), "a `&str`");
+  mut(ns) := ArrayList(i32).new();
+  ns.push(i32(1));
+  assert(rr_set_at(&mut ns, usize(0)).is_some() && (ns(usize(0)) == i32(9)), "a `&mut`");
+});
