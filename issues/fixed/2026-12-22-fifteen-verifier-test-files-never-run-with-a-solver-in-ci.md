@@ -46,10 +46,9 @@ local run with `YO_TEST_Z3=1` failed.
 
 ## Fix
 
-- Run the fifteen files with the solver, as further parts of the formal-verification job. It already has Z3 and the stage-1
-  compiler.
-- Make a skip visible: a solver test without a solver should say so in the runner's output and not count as passed, so that
-  a green line means the test ran.
+FIXED with PROOF_KERNEL K0 (branch `v0292/k0`). The verify job of `.github/workflows/test.yml` has five more legs, `rest`
+0/5 to 4/5, which run the fifteen files with `YO_TEST_Z3=1`. A leg selects its files with grep: every
+`tests/internal/verifier*.test.yo` that names `YO_TEST_Z3` and has no leg of its own, so a new file runs without an edit.
 
-`yo verify` leaves the product at PROOF_KERNEL K0 and Z3 stays in CI until K4
-(`plans/backlog/PROOF_KERNEL.md`), so these tests matter for that whole time.
+The second half, a skip that is visible, is open:
+`issues/2026-12-22-a-verifier-test-without-a-solver-is-reported-as-passed.md`.
