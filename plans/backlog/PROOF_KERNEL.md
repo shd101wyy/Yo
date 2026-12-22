@@ -117,7 +117,8 @@ Lean is needed in three places, none of them a user's build: the release pipelin
 job, which exports Mathlib (§10); and an author who writes new mathematics in Lean to cite it (§8, question 3).
 
 **Until then.** A clause that can run is asserted at run time. A clause that cannot run (a `forall`, an
-`exists`, a `logic` call) is counted `unchecked` in the build's summary. The full list is the manual's: a clause
+`exists`, a `logic` call) is counted `unchecked` in the build's summary, which names the first five by function and
+line. The full list is the manual's: a clause
 that quantifies, uses `==>` or a std/spec ghost collection (`seq_*`, `seq_of`, `ms_*`, `set_*`, `str_bytes`),
 uses `distinct` or calls a `logic` function, and every `lemma`, `law`, `decreases` and `invariant`. Until K4,
 CI's tests check the ones in `tests/spec`, `std/spec` and `std/collections` with Z3. Anywhere else, and
