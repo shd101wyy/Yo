@@ -1,6 +1,6 @@
 # `try` refuses a `Result` whose type was given a name (`R :: Result(T, E)`)
 
-**Severity:** S3 — a valid program is refused with a message that names no way out; writing `Result(T, E)` in the callee's signature works.
+**Severity:** S2 — a valid program is refused, and the message names no way out; writing `Result(T, E)` in the callee's signature works.
 
 - Filed 2026-12-22 by lane `v92-ensures-drop`, from a probe. Status: open.
 - v0.2.85 and the tree (ceb5e0feef) both refuse it.
