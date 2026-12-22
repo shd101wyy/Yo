@@ -1,0 +1,22 @@
+// expect: E0910
+// The call stands in a generic body, over a list of the type parameter.
+{ System } :: import("std/heap/system");
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+global_allocator :: System;
+Q :: (fn(comptime(T) : Type) -> comptime(Type))(struct(xs : ArrayList(T)));
+inner :: (fn(generic(T : Type), x : &mut Q(T)) -> &mut ArrayList(T))(&mut x.xs);
+dup :: (fn(generic(T : Type), a : &T, other : &mut ArrayList(T), where(T <: Clone)) -> T)({
+  other.clear();
+  a.clone()
+});
+run :: (fn(generic(T : Type), x : &mut Q(T), where(T <: Clone)) -> T)(dup(&x.xs(usize(0)), inner(x)));
+main :: (fn() -> unit)({
+  mut(a) := ArrayList(i32).new();
+  a.push(i32(41));
+  mut(l) := ArrayList(ArrayList(i32)).new();
+  l.push(a);
+  mut(q) := Q(ArrayList(i32))(xs : l);
+  println(run(&mut q)(usize(0)).to_string());
+});
+export(main);

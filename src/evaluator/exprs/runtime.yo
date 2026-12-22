@@ -27,6 +27,7 @@ import("std/fmt");
 { AnyError } :: import("std/error");
 { evaluate_expression_raw } :: import("./expr.yo");
 { expr_info_adopt_env } :: import("../../expr-info.yo");
+{ check_comptime_int_expr_fits } :: import("../values/integer.yo");
 /// Evaluate `runtime(expr)`. Side-effects only: writes an `ExprInfo` for the
 /// outer call into `ctx.expr_info_table` with `value = .None` (runtime value)
 /// and `ty = convert_comptime_type_to_runtime_type(arg.ty, env)`.
@@ -108,6 +109,7 @@ evaluate_runtime :: (
   // Convert comptime type to runtime type and emit a runtime ExprInfo.
   next_env := expr_info_adopt_env(&arg_info);
   runtime_type := convert_comptime_type_to_runtime_type(&arg_info.ty(), &next_env);
+  try(check_comptime_int_expr_fits(&evaluated, &runtime_type, ctx));
   out_info := new_expr_info(&next_env, &runtime_type);
   // value stays .None — `runtime(_)` always yields a runtime value.
   // The wrapper is transparent for ownership: codegen emits the inner node,

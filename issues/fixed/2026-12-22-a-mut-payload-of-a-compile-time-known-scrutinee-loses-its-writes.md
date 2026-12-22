@@ -40,7 +40,7 @@ Workaround on v0.2.91: rebind the payload, `.Some(v0) => { mut(v) := v0; … }`.
 
 A known scrutinee selects the arm and nothing else. In code that runs, a payload is a run-time binding (`_payload_stays_compile_time`); an immutable one keeps its known value, so it can still be an array length or a type argument, and a `mut` one has none. A payload stays a compile-time binding where the `match` is compile-time code itself (a module-level value, a function that returns a compile-time value, a compile-time execution) and where its type has no run-time form.
 
-One form is still accepted: a borrow of a payload whose type is `Copy` (`Option(i32)`), stored in a holder that outlives the `match`. It is not about a known scrutinee: a run-time `Option(i32)` does the same, because the names of a pattern over a `Copy` value have no scope end. Lane `v0292/binding-ranges` adds it.
+One form was still accepted by this fix alone: a borrow of a payload whose type is `Copy` (`Option(i32)`), stored in a holder that outlives the `match`. It is not about a known scrutinee: a run-time `Option(i32)` did the same, because the names of a pattern had no scope end. `issues/fixed/2026-12-22-a-mutable-pattern-binding-has-no-live-range-so-a-join-into-it-holds-nothing.md` gave them one, and with both fixes it is E0911 for a run-time and for a known scrutinee (`tests/origins/unsound/pattern-binding-copy-payload-{lent,known-lent}.yo`, each with a control).
 
 ## Tests
 
