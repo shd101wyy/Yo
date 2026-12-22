@@ -105,7 +105,7 @@ pragma(Pragma.AllowUnsafe);
 { owning_param_binding_beside, move_through_sink_shadow, note_ref_payload_source, note_ref_payload_held, note_borrow_match_source, origin_held_by, capture_borrow_origin, type_holds_closure_loans, audit_copies_enabled, audit_origin_totality_elided } :: import("../utils.yo");
 { origin_of, variable_holder_roots, origin_scope_close, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, is_temporary_operand, local_borrow_place_of_variable, local_borrow_access_at, _last_token_of } :: import("../utils.yo");
 { reject_mixed_future_arms } :: import("../async/await-analysis.yo");
-{ reject_dyn_place_by_value, reject_guard_moves, merge_and_check_envs, reject_mixed_closure_arms, consume_case_body_temp_var, attach_temp_variable_to_expr, adopt_never_type, reset_sibling_flow_state, keep_last_arm_moves, audit_note_match_binding, LocalBorrowInfo, local_borrows_active, local_borrow_scrutinee_source, local_borrow_note_pattern_binding, note_second_class_binding, reject_malformed_pattern_mut_markers, reject_malformed_mut_marker, place_require_mut, reject_write_through_rc, local_borrow_flow_region_begin, local_borrow_flow_region_end } :: import("../utils.yo");
+{ reject_dyn_place_by_value, reject_guard_moves, merge_and_check_envs, reject_mixed_closure_arms, consume_case_body_temp_var, attach_temp_variable_to_expr, adopt_never_type, reset_sibling_flow_state, keep_last_arm_moves, audit_note_match_binding, LocalBorrowInfo, local_borrows_active, local_borrow_scrutinee_source, local_borrow_note_pattern_binding, note_second_class_binding, reject_malformed_pattern_mut_markers, reject_malformed_mut_marker, place_require_mut, reject_write_through_rc, local_borrow_flow_region_begin, local_borrow_flow_region_end, local_borrows_mark, local_borrow_arm_begin, local_borrow_block_end } :: import("../utils.yo");
 { throw_if_mut_lend_through_atomic_object } :: import("./assignment.yo");
 { set_expr_as_consumed, deref_exempt_mark, deref_exempt_clear, variable_is_reference_binding, deref_rule_applies, reject_reference_without_deref, drop_owned_match_binding_at_arm_end, match_scrutinee_is_capture, local_borrow_register_match_place, local_borrow_note_match_place, note_consuming_match_scrutinee, note_consuming_destructure_source, LocalBorrowPlace, LocalBorrowAccess, local_borrow_place_of, access_place, local_borrow_require_writable, local_borrow_root_is_shared_reference, variable_is_mut_borrow, variable_is_imm_borrow, deref_operand_is_raw_pointer } :: import("../utils.yo");
 { evaluate_begin_expression, attach_consumed_binding_exit_drops, audit_judge_arm_copies, audit_commit_arm_copies } :: import("./begin.yo");
@@ -1198,6 +1198,20 @@ evaluate_match :: (
     ctx : &mut EvalContext
   ) -> Result(AstExpr, AnyError)
 )({
+  // An arm is on the scope stack while it evaluates (`local_borrow_arm_begin`)
+  // and leaves it on every path out, an error included.
+  scopes := local_borrows_mark();
+  result := _evaluate_match_impl(expr, env_in, ctx);
+  local_borrow_block_end(scopes);
+  result
+});
+_evaluate_match_impl :: (
+  fn(
+    expr : &AstExpr,
+    env_in : &Environment,
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
+)({
   (env : Environment) = Rc.clone(env_in);
   if(!ast_expr_is_fn_call_of(expr, BK_MATCH, .None), {
     return(
@@ -1538,6 +1552,8 @@ evaluate_match :: (
   // Each arm (its pattern, guard and body) runs on some paths only: cluster
   // 4's region, begun afresh per arm and ended after the last.
   match_region := local_borrow_flow_region_begin();
+  // The names an arm's pattern binds are live over its guard and body.
+  match_scopes := local_borrows_mark();
   while(arm_i < all_args.len(), {
     arm_expr := match(
       all_args.get(arm_i).cloned(),
@@ -1549,6 +1565,8 @@ evaluate_match :: (
     );
     local_borrow_flow_region_end(match_region);
     _ := local_borrow_flow_region_begin();
+    local_borrow_block_end(match_scopes);
+    local_borrow_arm_begin(&arm_expr);
     arm_i = (arm_i + usize(1));
     if(!ast_expr_is_fn_call_of(&arm_expr, "=>", .Some(usize(2))), {
       return(
@@ -2420,6 +2438,7 @@ evaluate_match :: (
     });
   });
   local_borrow_flow_region_end(match_region);
+  local_borrow_block_end(match_scopes);
   match(prev_arm_body, .Some(lab) => keep_last_arm_moves(&env, &lab, group_log_start), .None => ());
   truncate_branch_group_stack(bg_depth);
   // A consuming match over a type with drops, or a `mut` match that binds a
