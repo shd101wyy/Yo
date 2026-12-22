@@ -525,3 +525,4 @@ Filed 2026-11-07 from VERDICTS-30/31; each names its repro under `issues/repros/
   ledger: five kind `polonius` (`tests/origins/unsound/polonius-*`, `// expect: accept`, run under ASan) and four kind
   `parity` (`tests/origins/corpus/`, `expect` ACCEPT, `today` E0911), among them `repoint-call-mut-self-derived`, which
   P1b-2's row had named before it existed.
+  (`issues/fixed/2026-12-22-a-call-result-reference-in-a-tuple-is-emitted-as-its-referent.md`).
