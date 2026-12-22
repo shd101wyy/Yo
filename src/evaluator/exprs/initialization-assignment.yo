@@ -1717,6 +1717,12 @@ _repoint_unadmitted_star :: (
   });
   Option(AstExpr).None
 });
+/// The `unsafe(...)` the desugar peeled from around the borrow of `place`
+/// (`y := unsafe(&p.*)`, `peeled_unsafe_wrap_of`) is judged (E1002) like any
+/// wrap, when the module walk ends.
+_note_peeled_unsafe_wrap :: (fn(place : &AstExpr) -> unit)(
+  match(peeled_unsafe_wrap_of(place), .Some(ut) => defer_unsafe_wrap_judgment(&ut, place), .None => ())
+);
 /// `cur = &place` / `cur = &mut place`: re-point the local borrow `cur`
 /// to `place` (plans/reference/VALUES_AND_OWNERSHIP.md decision 25, the cursor walk).
 ///
@@ -1742,22 +1748,11 @@ _repoint_unadmitted_star :: (
 /// `mut(cur)` node's ExprInfo carries the step: `source_variable` = the step
 /// pin, `lowered_to` = the cell expression it takes.
 evaluate_local_borrow_repoint :: (fn(expr : &AstExpr, env_in : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
-  out := try(_evaluate_local_borrow_repoint(expr, env_in, ctx));
-  rp_place := match(expr, Rc(.FnCall(_, _, Rc(ra), _, _)) => match(ra.get(usize(1)).cloned(), .Some(r) => r, .None => make_err_expr()), Rc(.Atom(_, _)) => make_err_expr());
-  _note_peeled_unsafe_wrap(&rp_place);
-  .Ok(out)
-});
-/// The `unsafe(...)` the desugar peeled from around the borrow of `place`
-/// (`y := unsafe(&p.*)`, `peeled_unsafe_wrap_of`) is judged (E1002) like any
-/// wrap, once the place was evaluated.
-_note_peeled_unsafe_wrap :: (fn(place : &AstExpr) -> unit)(
-  match(peeled_unsafe_wrap_of(place), .Some(ut) => defer_unsafe_wrap_judgment(&ut, place), .None => ())
-);
-_evaluate_local_borrow_repoint :: (fn(expr : &AstExpr, env_in : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
   (env : Environment) = Rc.clone(env_in);
   args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
   lhs := match(args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
   rhs := match(args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr());
+  _note_peeled_unsafe_wrap(&rhs);
   lhs_tok := ast_expr_token(&lhs);
   is_mut := ast_expr_is_inout_mode_call(&lhs, .None);
   sig := if(is_mut, String.from("&mut "), String.from("&"));
