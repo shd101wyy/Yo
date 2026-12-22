@@ -1,0 +1,27 @@
+// expect: E0923
+// An element read out of a slice parameter over `q`, stored under `p`.
+pragma(Pragma.AllowUnsafe);
+_at :: (fn(generic(E : Type), xs : &[E], where(E <: Copy)) -> E)(unsafe(__yo_slice_ptr(xs).*));
+T :: struct(n : i32, m : i32);
+_see :: (fn(t : &T) -> unit)(
+  if(t.n == i32(99), {
+    __yo_panic("x");
+  })
+);
+_mk :: (fn(generic(E : Type), e : E) -> Array(E, usize(1)))(Array(E, usize(1))(e));
+_put :: (fn(generic(p : Origin, q : Origin), a : &mut&(T, p), xs : &[&(T, q)]) -> unit)({
+  a.* = _at(xs);
+});
+main :: (fn() -> unit)({
+  base := T(n : i32(1), m : i32(0));
+  mut(o) := &base;
+  {
+    xs := T(n : i32(7), m : i32(0));
+    r := &xs;
+    d := _mk(r);
+    c := unsize(&d);
+    _put(&mut o, c);
+  };
+  _see(o);
+});
+export(main);

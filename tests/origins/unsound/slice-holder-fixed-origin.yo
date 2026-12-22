@@ -1,0 +1,27 @@
+// expect: E0923
+// An array over `base` lent as `&mut [&(T, p)]`: the slice fixes `p` to `base`.
+pragma(Pragma.AllowUnsafe);
+T :: struct(n : i32, m : i32);
+_see :: (fn(t : &T) -> unit)(
+  if(t.n == i32(99), {
+    __yo_panic("x");
+  })
+);
+_mk :: (fn(generic(E : Type), e : E) -> Array(E, usize(1)))(Array(E, usize(1))(e));
+_put :: (fn(generic(p : Origin), a : &mut [&(T, p)], v : &(T, p)) -> unit)({
+  q := unsafe(__yo_slice_ptr(a));
+  unsafe(q.* = v);
+});
+main :: (fn() -> unit)({
+  base := T(n : i32(1), m : i32(0));
+  rb := &base;
+  (mut(h) : Array(&(T, base), usize(1))) = _mk(rb);
+  {
+    xs := T(n : i32(7), m : i32(0));
+    r := &xs;
+    _put(unsize(&mut h), r);
+  };
+  v__ := h(usize(0));
+  _see(v__);
+});
+export(main);
