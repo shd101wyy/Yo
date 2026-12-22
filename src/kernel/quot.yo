@@ -7,7 +7,7 @@
 { ANONYMOUS, ZERO, EMPTY, T_PI } :: import("./store.yo");
 { mk_max } :: import("./level.yo");
 { bind, apply } :: import("./subst.yo");
-{ Header, C_INDUCTIVE, Q_TYPE, Q_MK, Q_LIFT } :: import("./env.yo");
+{ Header, C_INDUCTIVE, C_QUOT, Q_TYPE, Q_MK, Q_LIFT } :: import("./env.yo");
 { Checker } :: import("./check.yo");
 _var :: (fn(ck : &mut Checker, ty : u32, ensures(r != ty)) -> (r : u32))(ck.st.fvar(ANONYMOUS, u8(0), ty, NONE));
 /// `xs → body`.
@@ -50,6 +50,10 @@ _eq_is_equality :: (fn(ck : &mut Checker, ensures(!r || !ck.env.inductives.is_em
   rc := ck.env.consts(usize(ck.env.find(ck.st.list_at(ind.ctors, usize(0)))));
   (c.ty == ty) && (rc.ty == refl) && (rc.params == c.params)
 });
+_is_quot :: (fn(ck : &Checker, name : u32, kind : u32, ensures(!r || !ck.env.consts.is_empty())) -> (r : bool))({
+  i := ck.env.find(name);
+  (i != NONE) && (ck.env.consts(usize(i)).kind == C_QUOT) && (ck.env.consts(usize(i)).data == kind)
+});
 /// Checks the quotient constant `h` of kind `kind`: its name, its universe
 /// parameters and its type are the ones it has in the theory.
 check_quot :: (fn(ck : &mut Checker, h : Header, kind : u32, ensures(r.is_err() || (h.params != EMPTY))) -> (r : Result(unit, KernelError)))({
@@ -70,6 +74,14 @@ check_quot :: (fn(ck : &mut Checker, h : Header, kind : u32, ensures(r.is_err() 
   quot_r := _apps(ck, qc, [alpha, rel]);
   a := _var(ck, alpha);
   one_u := ck.st.list1(un);
+  // The later three mean something only over the first two, and those must be
+  // the theory's own constants: a definition that is called `Quot` is not.
+  if((kind != Q_TYPE) && !_is_quot(&ck.*, quot, Q_TYPE), {
+    return(.Err(.BadQuotient(`'Quot' is not the quotient type`)));
+  });
+  if((kind != Q_TYPE) && (kind != Q_MK) && !_is_quot(&ck.*, mk, Q_MK), {
+    return(.Err(.BadQuotient(`'Quot.mk' is not the quotient's constructor`)));
+  });
   (mut(name) : u32) = quot;
   (mut(params) : u32) = one_u;
   ty := cond(

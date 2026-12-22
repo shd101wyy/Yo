@@ -11,7 +11,7 @@
 //! (`KernelError`), so it ends the check and is never taken for a "no".
 { ArrayList } :: import("std/collections/array-list");
 { BigNat } :: import("std/big-nat");
-{ KernelError } :: import("./error.yo");
+{ KernelError, Verdict } :: import("./error.yo");
 { NONE, Memo } :: import("./tables.yo");
 {
   Store,
@@ -72,7 +72,15 @@ Known :: struct(
   bool_true : u32,
   bool_false : u32,
   string : u32,
+  string_of_list : u32,
+  char : u32,
+  char_of_nat : u32,
   byte_array : u32,
+  uint8 : u32,
+  uint8_of_nat : u32,
+  array_mk : u32,
+  list_nil : u32,
+  list_cons : u32,
   eager : u32,
   // The definitions that only annotate their first argument.
   out_param : u32,
@@ -88,14 +96,27 @@ _known :: (fn(st : &mut Store, ensures(r.nat != ANONYMOUS)) -> (r : Known))({
   bool_ := st.name_lit(ANONYMOUS, "Bool");
   true_ := st.name_lit(bool_, "true");
   false_ := st.name_lit(bool_, "false");
+  string := st.name_lit(ANONYMOUS, "String");
+  char := st.name_lit(ANONYMOUS, "Char");
+  uint8 := st.name_lit(ANONYMOUS, "UInt8");
+  array_ := st.name_lit(ANONYMOUS, "Array");
+  list := st.name_lit(ANONYMOUS, "List");
   Known(
     nat : nat,
     nat_zero : st.constant(zero, EMPTY),
     nat_succ : st.constant(succ, EMPTY),
     bool_true : st.constant(true_, EMPTY),
     bool_false : st.constant(false_, EMPTY),
-    string : st.name_lit(ANONYMOUS, "String"),
+    string : string,
+    string_of_list : st.name_lit(string, "ofList"),
+    char : char,
+    char_of_nat : st.name_lit(char, "ofNat"),
     byte_array : st.name_lit(ANONYMOUS, "ByteArray"),
+    uint8 : uint8,
+    uint8_of_nat : st.name_lit(uint8, "ofNat"),
+    array_mk : st.name_lit(array_, "mk"),
+    list_nil : st.name_lit(list, "nil"),
+    list_cons : st.name_lit(list, "cons"),
     eager : st.name_lit(ANONYMOUS, "eagerReduce"),
     out_param : st.name_lit(ANONYMOUS, "outParam"),
     semi_out_param : st.name_lit(ANONYMOUS, "semiOutParam"),
@@ -121,11 +142,12 @@ Checker :: struct(
   sc : Scratch,
   env : Env,
   known : Known,
-  /// Whether `Nat` is the inductive type its literals need, and likewise for
-  /// strings and byte arrays.
+  /// Whether `Nat` is the inductive type its literals need, and whether byte
+  /// arrays are.
   nat_ok : bool,
-  string_ok : bool,
   bytes_ok : bool,
+  /// The byte strings that have been shown to be string literals.
+  _strings : Memo,
   /// The operations computed in one step: from a constant's term to its `OP_*`.
   ops : Memo,
   /// The universe parameters of the declaration being checked.
@@ -152,7 +174,7 @@ impl(
       env : Env.new(),
       known : k,
       nat_ok : false,
-      string_ok : false,
+      _strings : Memo.new(),
       bytes_ok : false,
       ops : Memo.new(),
       _params : EMPTY,
@@ -237,7 +259,7 @@ impl(
       (k == T_PI) => try(self._infer_pi(t, only)),
       (k == T_LET) => try(self._infer_let(t, only)),
       (k == T_PROJ) => try(self._infer_proj(n, only)),
-      true => try(self._infer_literal(t))
+      true => try(self._infer_literal(t, only))
     );
     self._leave();
     self._types.put(t, only, ty);
@@ -407,7 +429,7 @@ impl(
     w := try(self.whnf(t));
     if(self.st.term(w).kind == T_PI, .Ok(w), .Err(.BadProjection))
   }),
-  _infer_literal : (fn(self : &mut Self, t : u32, ensures(r.is_err() || (self.st.term(t).kind >= T_NAT))) -> (r : Result(u32, KernelError)))({
+  _infer_literal : (fn(self : &mut Self, t : u32, only : u32, ensures(r.is_err() || (self.st.term(t).kind >= T_NAT))) -> (r : Result(u32, KernelError)))({
     k := self.st.term(t).kind;
     cond(
       ((k == T_NAT) || (k == T_BIGNAT)) => {
@@ -417,10 +439,137 @@ impl(
         if(k == T_BIGNAT, try(fits(self.st.nat_value(t).bits())));
         .Ok(self.st.constant(self.known.nat, EMPTY))
       },
-      (k == T_STR) => if(self.string_ok, .Ok(self.st.constant(self.known.string, EMPTY)), .Err(.StringLiteralWithoutString)),
-      (k == T_BYTES) => if(self.bytes_ok, .Ok(self.st.constant(self.known.byte_array, EMPTY)), .Err(.BytesLiteralWithoutByteArray)),
+      (k == T_BYTES) => {
+        if(only == u32(0), try(self._grant_bytes()));
+        .Ok(self.st.constant(self.known.byte_array, EMPTY))
+      },
+      (k == T_STR) => {
+        if(only == u32(0), try(self._grant_string(t)));
+        .Ok(self.st.constant(self.known.string, EMPTY))
+      },
       true => .Err(.LooseBoundVariable)
     )
+  }),
+  /// `[UInt8.ofNat b₁, …]` in an `Array`, for the bytes `b`: what the field of a
+  /// byte-array literal is.
+  _byte_data : (fn(self : &mut Self, b : u32, ensures(self.st.term(r).kind == T_APP)) -> (r : u32))({
+    zero := self.st.list1(ZERO);
+    byte := self.st.constant(self.known.uint8, EMPTY);
+    nil := self.st.constant(self.known.list_nil, zero);
+    cons := self.st.constant(self.known.list_cons, zero);
+    cons_b := self.st.app(cons, byte);
+    of := self.st.constant(self.known.uint8_of_nat, EMPTY);
+    (mut(l) : u32) = self.st.app(nil, byte);
+    (mut(i) : usize) = self.st.bytes_len(b);
+    while(i > usize(0), {
+      i = (i - usize(1));
+      n := self.st.nat_small(u64(self.st.byte_at(b, i)));
+      x := self.st.app(of, n);
+      cx := self.st.app(cons_b, x);
+      l = self.st.app(cx, l);
+    });
+    mk := self.st.constant(self.known.array_mk, zero);
+    mk_b := self.st.app(mk, byte);
+    self.st.app(mk_b, l)
+  }),
+  /// Checks, once, that a byte-array literal means something: `ByteArray` is an
+  /// inductive type with one constructor, and that constructor takes the data
+  /// such a literal stands for. So each literal is a name for a value that can
+  /// be written without it.
+  _grant_bytes : (fn(self : &mut Self, ensures(r.is_err() || self.bytes_ok)) -> (r : Result(unit, KernelError)))({
+    if(self.bytes_ok, {
+      return(.Ok(()));
+    });
+    i := self.env.find(self.known.byte_array);
+    if(!self.nat_ok || (i == NONE) || (self.env.consts(usize(i)).kind != C_INDUCTIVE), {
+      return(.Err(.BytesLiteralWithoutByteArray));
+    });
+    ind := self.env.inductives(usize(self.env.consts(usize(i)).data));
+    if((ind.num_params != u32(0)) || (self.st.list_len(ind.ctors) != usize(1)), {
+      return(.Err(.BytesLiteralWithoutByteArray));
+    });
+    c := self.st.list_at(ind.ctors, usize(0));
+    if(self.env.ctors(usize(self.env.consts(usize(self.env.find(c))).data)).num_fields != u32(1), {
+      return(.Err(.BytesLiteralWithoutByteArray));
+    });
+    // Two elements use `nil`, `cons` and `UInt8.ofNat` in every way there is.
+    two := ArrayList(u8).from([u8(1), u8(2)]);
+    b := self.st.bytes(&two);
+    d := self._byte_data(b);
+    k := self.st.constant(c, EMPTY);
+    v := self.st.app(k, d);
+    ty := self.st.constant(self.known.byte_array, EMPTY);
+    match(
+      self._infer(v, u32(0)),
+      .Ok(t) => {
+        if(!try(self.def_eq(t, ty)), {
+          return(.Err(.BytesLiteralWithoutByteArray));
+        });
+      },
+      .Err(e) => return(.Err(if(e.verdict() == Verdict.NotJudged, e, .BytesLiteralWithoutByteArray)))
+    );
+    self.bytes_ok = true;
+    .Ok(())
+  }),
+  /// Checks that the string literal `t` means something: the characters it
+  /// shows, given to `String.ofList`, are a `String` whose first field is the
+  /// literal's bytes. The other field is a proof, and the literal's is that one.
+  _grant_string : (fn(self : &mut Self, t : u32, ensures(r.is_err() || (self._strings.len() > usize(0)))) -> (r : Result(unit, KernelError)))({
+    b := self.st.term(t).a;
+    if(self._strings.get(b, u32(0)) != NONE, {
+      return(.Ok(()));
+    });
+    i := self.env.find(self.known.string);
+    if((i == NONE) || (self.env.consts(usize(i)).kind != C_INDUCTIVE), {
+      return(.Err(.StringLiteralWithoutString));
+    });
+    try(self._grant_bytes());
+    zero := self.st.list1(ZERO);
+    char := self.st.constant(self.known.char, EMPTY);
+    nil := self.st.constant(self.known.list_nil, zero);
+    cons := self.st.constant(self.known.list_cons, zero);
+    cons_c := self.st.app(cons, char);
+    of := self.st.constant(self.known.char_of_nat, EMPTY);
+    (mut(l) : u32) = self.st.app(nil, char);
+    (mut(at) : usize) = self.st.bytes_len(b);
+    // The text is UTF-8: the reader takes no other. Read it backwards.
+    (mut(code) : u32) = u32(0);
+    (mut(shift) : u32) = u32(0);
+    while(at > usize(0), {
+      at = (at - usize(1));
+      x := u32(self.st.byte_at(b, at));
+      if((x & u32(192)) == u32(128), {
+        code = (code | ((x & u32(63)) << shift));
+        shift = (shift + u32(6));
+      }, {
+        lead := cond(
+          (shift == u32(0)) => x,
+          (shift == u32(6)) => (x & u32(31)),
+          (shift == u32(12)) => (x & u32(15)),
+          true => (x & u32(7))
+        );
+        n := self.st.nat_small(u64(code | (lead << shift)));
+        c := self.st.app(of, n);
+        cc := self.st.app(cons_c, c);
+        l = self.st.app(cc, l);
+        code = u32(0);
+        shift = u32(0);
+      });
+    });
+    ol := self.st.constant(self.known.string_of_list, EMPTY);
+    v := self.st.app(ol, l);
+    ty := self.st.constant(self.known.string, EMPTY);
+    first := self.st.proj(self.known.string, u32(0), v);
+    lit := self.st.bytes_lit(b);
+    vt := match(self._infer(first, u32(0)), .Ok(_) => try(self.infer(v)), .Err(e) => return(.Err(if(e.verdict() == Verdict.NotJudged, e, .StringLiteralWithoutString))));
+    if(!try(self.def_eq(vt, ty)), {
+      return(.Err(.StringLiteralWithoutString));
+    });
+    if(!try(self.def_eq(first, lit)), {
+      return(.Err(.StringLiteralWithoutString));
+    });
+    self._strings.put(b, u32(0), u32(1));
+    .Ok(())
   }),
   /// The universe the type `t` lives in.
   _universe : (fn(self : &mut Self, t : u32, only : u32, ensures(match(&r, .Ok(l_out) => (usize(l_out.*) < self.st.level_count()), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
@@ -560,6 +709,12 @@ impl(
   _field : (fn(self : &mut Self, c : u32, sname : u32, idx : u32, ensures((r == NONE) || (self.st.term(r).lbr <= self.st.term(c).lbr))) -> (r : u32))({
     mut(args) := ArrayList(u32).new();
     h := self.st.term(spine(&self.st, c, &mut args));
+    if((h.kind == T_STR) && (sname == self.known.string) && (idx == u32(0)), {
+      return(self.st.bytes_lit(h.a));
+    });
+    if((h.kind == T_BYTES) && (sname == self.known.byte_array) && (idx == u32(0)), {
+      return(self._byte_data(h.a));
+    });
     if(h.kind != T_CONST, {
       return(NONE);
     });

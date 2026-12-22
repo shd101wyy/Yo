@@ -21,7 +21,7 @@
 { Reader } :: import("./reader.yo");
 { declare_block, block_names, block_is_unsafe } :: import("./block.yo");
 { check_quot } :: import("./quot.yo");
-{ settle } :: import("./native.yo");
+{ Native } :: import("./native.yo");
 /// The name `id` as Lean writes it, but without `«»`.
 name_text :: (fn(st : &Store, id : u32, ensures(r.len() > usize(0))) -> (r : String))({
   if(id == ANONYMOUS, {
@@ -51,6 +51,8 @@ Report :: struct(
   opaques : usize,
   inductives : usize,
   quotients : usize,
+  /// The operations on naturals that were computed in one step.
+  native : ArrayList(String),
   /// `unsafe` and `partial` declarations, of which nothing is claimed.
   skipped : usize,
   exporter : String,
@@ -70,6 +72,7 @@ impl(
       opaques : usize(0),
       inductives : usize(0),
       quotients : usize(0),
+      native : ArrayList(String).new(),
       skipped : usize(0),
       exporter : String.new(),
       lean : String.new(),
@@ -117,7 +120,7 @@ _skip :: (fn(ck : &mut Checker, h : Header, ensures(r.is_err() || ck.env.taken(h
 });
 /// Judges `d` and adds it to the environment. `allowed` is `.Some` with the
 /// names of the axioms an export may state, or `.None` for any.
-_declare :: (fn(ck : &mut Checker, rep : &mut Report, d : &Decl, allowed : &Option(ArrayList(String)), ensures(r.is_err() || (ck.env.consts.len() >= old(ck.env.consts.len())))) -> (r : Result(unit, KernelError)))(
+_declare :: (fn(ck : &mut Checker, nat : &Native, rep : &mut Report, d : &Decl, allowed : &Option(ArrayList(String)), ensures(r.is_err() || (ck.env.consts.len() >= old(ck.env.consts.len())))) -> (r : Result(unit, KernelError)))(
   match(
     d,
     (.Axiom(h, true) | .Def(h, _, _, true) | .Opaque(h, _, true)) => {
@@ -139,6 +142,7 @@ _declare :: (fn(ck : &mut Checker, rep : &mut Report, d : &Decl, allowed : &Opti
       try(_header(ck, h.*));
       try(_value(ck, h.*, v.*));
       ck.env.add(_const(C_DEF, h.*, v.*, hint.*));
+      try(nat.settle(ck, h.name));
       rep.definitions = (rep.definitions + usize(1));
       .Ok(())
     },
@@ -183,7 +187,9 @@ _declare :: (fn(ck : &mut Checker, rep : &mut Report, d : &Decl, allowed : &Opti
         try(_header(ck, t.head));
       });
       try(declare_block(ck, b));
-      settle(ck);
+      for(&b.types, t => {
+        try(nat.settle(ck, t.head.name));
+      });
       rep.inductives = (rep.inductives + b.types.len());
       .Ok(())
     }
@@ -201,6 +207,7 @@ _decl_name :: (fn(st : &Store, d : &Decl, ensures(r.len() > usize(0))) -> (r : S
 check_export :: (fn(src : &ArrayList(u8), allowed : &Option(ArrayList(String)), ensures((r.line == usize(0)) || !src.is_empty())) -> (r : Report))({
   mut(rep) := Report.new();
   mut(ck) := Checker.new(Store.new());
+  nat := Native.new(&mut ck);
   mut(rd) := Reader.new();
   (mut(from) : usize) = usize(0);
   (mut(line) : usize) = usize(0);
@@ -219,7 +226,7 @@ check_export :: (fn(src : &ArrayList(u8), allowed : &Option(ArrayList(String)), 
         // What the check builds is dropped; the file's own terms stay.
         m := ck.st.mark();
         match(
-          _declare(&mut ck, &mut rep, &d, allowed),
+          _declare(&mut ck, &nat, &mut rep, &d, allowed),
           .Ok(_) => (),
           .Err(e) => {
             rep.error = .Some(e);
@@ -237,6 +244,7 @@ check_export :: (fn(src : &ArrayList(u8), allowed : &Option(ArrayList(String)), 
   if(rep.error.is_none() && rd.format.is_empty(), {
     rep.error = .Some(.NoHeader);
   });
+  rep.native = nat.granted(&ck);
   rep.exporter = rd.exporter.clone();
   rep.lean = rd.lean.clone();
   rep.format = rd.format.clone();
