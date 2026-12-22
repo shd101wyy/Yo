@@ -18,9 +18,6 @@ Requires VS Code 1.82+ (the language client library's own floor).
 
 The extension contributes workspace tasks — **Terminal → Run Task…**:
 
-- **yo verify** — formal verification: prove every verify-mode function
-  (contracts, AoRTE obligations) with the pinned Z3. Counter-examples
-  print inline; the Problems panel collects each failure's location.
 - **yo check** — type-check the workspace (evaluator only, no codegen).
 - **yo test** — run the test suite.
 

@@ -1,0 +1,33 @@
+// expect: accept
+// A name destructured from a `for` element points into the list, which outlives the holder.
+// issues/fixed/2026-12-22-a-mutable-pattern-binding-has-no-live-range-so-a-join-into-it-holds-nothing.md
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+grow :: (fn(xs : &mut ArrayList(i32)) -> unit)({
+  mut(i) := usize(0);
+  while(i < usize(1000), {
+    xs.push(i32(1));
+    i = (i + usize(1));
+  });
+});
+mk :: (fn(v : i32) -> ArrayList(i32))({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(v);
+  xs
+});
+run :: (fn() -> unit)({
+  mut(ls) := ArrayList(Tuple(ArrayList(i32), i32)).new();
+  ls.push((mk(i32(5)), i32(1)));
+  mut(h) := Option(&i32).None;
+  for(&ls, t => {
+    (a, b) := t;
+    if(b.* == i32(1), {
+      h = .Some(a.index(usize(0)));
+    });
+  });
+  match(h, .Some(v) => println(v), .None => ());
+});
+main :: (fn() -> unit)({
+  run();
+});
+export(main);

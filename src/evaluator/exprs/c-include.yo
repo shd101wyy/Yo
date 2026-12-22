@@ -29,7 +29,7 @@ pragma(Pragma.AllowUnsafe);
   BK_C_INCLUDE
 } :: import("../../expr.yo");
 { new_expr_info, expr_info_table_set, expr_info_table_get, register_extern_c_global, register_extern_c_module_id } :: import("../../expr-info.yo");
-{ stable_module_id, fnv1a64 } :: import("../../utils.yo");
+{ stable_module_id, fnv1a64, debug_knob } :: import("../../utils.yo");
 { Environment, Frame, new_frame, add_variable_to_env, get_variables_from_env, frame_truncate_variables, env_adopt } :: import("../../env.yo");
 { EvalContext } :: import("../context.yo");
 { EvalValue, EvalValueNode, create_unknown_val_with_name, create_runtime_unknown_val_with_name, value_cell_new } :: import("../../value.yo");
@@ -95,6 +95,30 @@ record_c_include_for_extern :: (fn(name : &String, header : &String) -> unit)({
     }
   );
 });
+// ---------------------------------------------------------------------------
+// The header-checker census (VERDICTS-121 Q4, `MOJO_ADOPTION_CANDIDATES.MJ42`):
+// with `YO_DEBUG_FFI_CHECK=all`, every `c_include` function and global of every
+// module the program loads is recorded here, and codegen emits a header
+// checker for each (`emit_ffi_header_checkers`,
+// src/codegen/functions/declarations.yo), used or not. With `=used` only the
+// declarations the program calls or reads are checked, which is the rule
+// v0.2.93 turns on. Unset, nothing is recorded or emitted.
+// ---------------------------------------------------------------------------
+/// One `c_include` member for the census: `kind` is `fn`, `global` or
+/// `struct` (a Yo struct the block adopts), then its C name, its declared
+/// type (a function's carries the FFI marker) and the header it was declared
+/// under.
+FfiCensusEntry :: struct(kind : String, name : String, ty : TypeValue, header : String);
+derive(FfiCensusEntry, Clone);
+(g_ffi_census : RefCell(ArrayList(FfiCensusEntry))) = RefCell(ArrayList(FfiCensusEntry)).new(ArrayList(FfiCensusEntry).new());
+/// Whether `YO_DEBUG_FFI_CHECK` asks for a checker per declaration (`all`).
+ffi_census_all :: (fn(ensures(!census_all || debug_knob(`YO_DEBUG_FFI_CHECK`).is_some())) -> (census_all : bool))(match(debug_knob(`YO_DEBUG_FFI_CHECK`), .Some(v) => (v == "all"), .None => false));
+/// Whether `YO_DEBUG_FFI_CHECK` asks for header checkers at all (`all` or `used`).
+ffi_check_on :: (fn(ensures(!check_on || debug_knob(`YO_DEBUG_FFI_CHECK`).is_some())) -> (check_on : bool))(match(debug_knob(`YO_DEBUG_FFI_CHECK`), .Some(v) => ((v == "all") || (v == "used")), .None => false));
+/// Every census entry recorded so far.
+ffi_census_entries :: (
+  fn(ensures((census.len() == usize(0)) || debug_knob(`YO_DEBUG_FFI_CHECK`).is_some())) -> (census : ArrayList(FfiCensusEntry))
+)(g_ffi_census.with(xs => xs.clone()));
 /// The FIRST C header a `c_include`d extern symbol was declared under, if any
 /// (the registration slot of `register_extern_function` holds one header).
 get_c_include_for_extern :: (fn(name : &String) -> Option(String))(
@@ -408,6 +432,17 @@ User code should normally call stdlib wrappers (e.g. functions in
       ),
       _ => Rc.clone(result.field_type)
     );
+    // The census records each function and global; a `Type` field
+    // declares a C type and has nothing to convert.
+    if(ffi_census_all() && !match(&result.field_type, Rc(.TypeUni(_)) => true, _ => false), {
+      entry := FfiCensusEntry(
+        kind : if(is_function_type(&field_ty_with_extern), String.from("fn"), String.from("global")),
+        name : result.label.clone(),
+        ty : Rc.clone(field_ty_with_extern),
+        header : c_header_file.clone()
+      );
+      g_ffi_census.with_mut({ entry }(xs) => xs.push(entry));
+    });
     field_labels.push(result.label.clone());
     field_types.push(Rc.clone(field_ty_with_extern));
     env_adopt(&env, &result.env);
@@ -440,6 +475,10 @@ User code should normally call stdlib wrappers (e.g. functions in
                 &c_spelling,
                 c_header_file.clone()
               );
+              if(ffi_census_all(), {
+                entry := FfiCensusEntry(kind : String.from("struct"), name : c_spelling.clone(), ty : Rc.clone(existing_ty), header : c_header_file.clone());
+                g_ffi_census.with_mut({ entry }(xs) => xs.push(entry));
+              });
               Rc.new(EvalValueNode.TypeVal(existing_ty))
             },
             // A `c_include` type declaration (`pid_t : Type`) that adopts no
@@ -538,3 +577,4 @@ User code should normally call stdlib wrappers (e.g. functions in
 });
 export(evaluate_c_include);
 export(get_c_include_for_extern, get_c_includes_for_extern);
+export(FfiCensusEntry, ffi_census_all, ffi_check_on, ffi_census_entries);

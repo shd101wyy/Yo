@@ -8,7 +8,7 @@
 { is_unit_type, is_some_type } :: import("../../types/guards.yo");
 { generate_call_deferred_drops } :: import("./return.yo");
 { codegen_fatal_expr } :: import("../constants.yo");
-{ _apply_ref_amp, _projection_place_type } :: import("./other-fn-call.yo");
+{ _apply_ref_amp, lent_operand, _projection_place_type } :: import("./other-fn-call.yo");
 { fn_abi_param_is_ptr, resolution_chain_end, type_is_sized } :: import("../../types/utils.yo");
 { TypeValue, fn_param_slots, no_types, t_refine_inner } :: import("../../types/definitions.yo");
 { ArrayList } :: import("std/collections/array-list");
@@ -37,11 +37,14 @@ generate_recur :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
       arg_codes := ArrayList(String).new();
       n := arg_exprs.len();
       (i : usize) = usize(0);
+      abi_is_ptr := match(&context.current_function_type, .Some(ft) => fn_abi_param_is_ptr(&ft.*), .None => ArrayList(bool).new());
+      slots := match(&context.current_function_type, .Some(rft) => fn_param_slots(&rft.*), .None => no_types());
       while(i < n, {
         match(
           arg_exprs.get(i).cloned(),
           .Some(arg) => {
-            arg_codes.push(_call_generate_expr(&arg, indent.clone(), context));
+            arg_code := _call_generate_expr(&arg, indent.clone(), context);
+            arg_codes.push(lent_operand(&arg, arg_code, &slots.get(i), match(abi_is_ptr.get(i).copied(), .Some(b) => b, .None => false), indent, context));
           },
           .None => ()
         );
@@ -53,8 +56,7 @@ generate_recur :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
       // `(*p)` read folds to `p`, an lvalue chain such as a field reached
       // through a `match` binding's pointer is addressed
       // (issues/fixed/2026-11-05-recur-of-a-mut-borrowed-field-of-a-match-binding-passes-the-value-not-its-address.md).
-      abi_is_ptr := match(&context.current_function_type, .Some(ft) => fn_abi_param_is_ptr(&ft.*), .None => ArrayList(bool).new());
-      amped := _apply_ref_amp(&arg_codes, &abi_is_ptr, &match(&context.current_function_type, .Some(rft) => fn_param_slots(&rft.*), .None => no_types()), &arg_exprs.*, indent.clone(), context);
+      amped := _apply_ref_amp(&arg_codes, &abi_is_ptr, &slots, &arg_exprs.*, indent.clone(), context);
       args_list := String.from("");
       (ai : usize) = usize(0);
       while(ai < amped.len(), {
