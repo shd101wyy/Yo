@@ -2047,6 +2047,19 @@ _evaluate_argument :: (
     .None => evaluate_expression_raw(arg, caller_env, ctx)
   )
 );
+/// The type `Self` is bound to in `env`, a callee's environment: a method
+/// call's receiver, or the instance a generic `impl`'s member captured.
+bound_self_type :: (fn(env : &Environment, ensures(t.is_none() || (env.frames_len() > usize(0)))) -> (t : Option(TypeValue)))(
+  match(
+    get_variables_from_env(env, String.from("Self")).last().cloned(),
+    .Some(self_var) => match(
+      self_var.*.value().get(usize(0)),
+      .Some(Rc(.TypeVal(self_ty))) => Option(TypeValue).Some(Rc.clone(self_ty)),
+      _ => Option(TypeValue).None
+    ),
+    .None => Option(TypeValue).None
+  )
+);
 /// Check that one function parameter matches its argument expression.
 /// Evaluates the arg, synthesizes type bindings into callee_env, and adds
 /// the parameter variable to callee_env.
@@ -4278,15 +4291,11 @@ create_specialized_function_inline :: (
         });
         if(!has_self_param && fv_capture_has_name(__fvm2.as_ref(), String.from("Self")), {
           match(
-            get_variables_from_env(callee_env, String.from("Self")).last().cloned(),
-            .Some(self_var) => match(
-              self_var.*.value().get(usize(0)),
-              .Some(Rc(.TypeVal(self_ty))) => {
-                self_sig_ty = Option(TypeValue).Some(Rc.clone(self_ty));
-                compile_time_args.push(Rc.new(EvalValueNode.TypeVal(Rc.clone(self_ty))));
-              },
-              _ => ()
-            ),
+            bound_self_type(callee_env),
+            .Some(self_ty) => {
+              self_sig_ty = Option(TypeValue).Some(Rc.clone(self_ty));
+              compile_time_args.push(Rc.new(EvalValueNode.TypeVal(self_ty)));
+            },
             .None => ()
           );
         });
@@ -7356,7 +7365,7 @@ reapply_where_clause_exprs_for_call :: (
 /// names, with a note at the clause. A clause that names a run-time
 /// parameter, that only the verifier can read (`requires_is_runtime_checkable`),
 /// or that does not fold here (an unbound binder in a definition-time trial,
-/// a run-time global) is left to the body's entry guard.
+/// a run-time global, `Self` when the call does not tell it) is left to the body's entry guard.
 check_decided_requires_for_call :: (
   fn(
     func_id : &String,
@@ -7367,6 +7376,8 @@ check_decided_requires_for_call :: (
     callee_env : &Environment,
     callee_label : &String,
     tok : &Token,
+    /// What `Self` means in the callee's clauses.
+    callee_self : &CallerSelf,
     ctx : &mut EvalContext,
     ensures(ctx.expected_type.is_some() == old(ctx.expected_type.is_some()))
   ) -> Result(unit, AnyError)
@@ -7394,7 +7405,7 @@ check_decided_requires_for_call :: (
   (ri : usize) = usize(0);
   while(ri < reqs.len(), ri = (ri + usize(1)), {
     req := match(reqs.get(ri).cloned(), .Some(r) => r, .None => make_err_expr());
-    if(_requires_decided_false(&req, &runtime_names, callee_env, ctx), {
+    if(_requires_decided_false(&req, &runtime_names, callee_env, callee_self, ctx), {
       return(.Err(dyn(Box.new(_decided_requires_error(&req, &ct_names, callee_env, callee_label, tok)))));
     });
   });
@@ -7410,6 +7421,7 @@ _requires_decided_false :: (
     req : &AstExpr,
     runtime_names : &ArrayList(String),
     callee_env : &Environment,
+    callee_self : &CallerSelf,
     ctx : &mut EvalContext,
     ensures(ctx.expected_type.is_some() == old(ctx.expected_type.is_some()))
   ) -> bool
@@ -7419,7 +7431,7 @@ _requires_decided_false :: (
   });
   probe := clone_expr_fresh_ids(req);
   saved_expected := ctx.expected_type.take();
-  evaluated := evaluate_expression_raw(&probe, callee_env, ctx);
+  evaluated := _evaluate_argument(&probe, callee_env, ctx, &Option(CallerSelf).Some(callee_self.clone()));
   ctx.expected_type = saved_expected;
   match(
     evaluated,
@@ -9816,6 +9828,8 @@ try_to_call_function_with_arguments :: (
               &callee_env_m,
               &ast_expr_to_string(callee_expr),
               &tok,
+              // An operator's call has set `ctx.self_type` to the receiver.
+              &CallerSelf(self_type : if(caller_self.is_some(), ctx.self_type.clone(), bound_self_type(&callee_env_m))),
               ctx
             )
           );
@@ -10645,6 +10659,7 @@ try_to_call_function_with_arguments :: (
     }
   )
 });
+export(bound_self_type);
 export(try_to_call_function_with_arguments, fn_literal_arg_is_deferred, collect_somes_with_fn_sigs, unresolved_own_binder);
 export(_try_call_fn_with_args_trapped);
 /// Public name of `_forall_binding_now` for the inline FuncVal arm.
