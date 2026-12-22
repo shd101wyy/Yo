@@ -233,6 +233,17 @@ the name `BigNat`, the two traps, the exponent `u32` with no cap, radix 2..=36, 
 its own, and no `FromIntLiteral` (registry row `PROOF_KERNEL.K1-bignat-surface`). The E0401 hint for `BigUint`,
 `BigInt` and `BigInteger` is a small lane of its own after K1 lands, because it changes `src/`.
 
+**K2 as built so far (branch `v0293/k2`, 2026-12-22).** The reader, universe levels, substitution, typing,
+reduction and conversion, and `yo kernel check <export>` (exit 0 accepted, 1 refused, 2 not judged). Inductive types
+and quotients are not checked yet: an export that declares one is "not judged".
+
+Two facts differ from the row above, read from the arena on 2026-12-22. The suite and `lean4export` moved to format
+3.2.0 and to the theory of Lean v4.38.0-rc1 (Lean issue #14977): each inductive type carries five flags that a kernel
+validates, byte arrays have literals, two unit-like values are equal, and `Acc` no longer eliminates into `Type`.
+The tarball of 2026-12-21 (sha256 `c409eb8119054fc76bf4bd2606f20fc73f775c7c2a560e8783a2836644555d8f`, 12,435,985
+bytes) holds 248 valid and 218 invalid exports, and not the 11 corner cases. The rule book is `src/kernel/*.cpp` at
+that Lean tag. A limit of this kernel (depth, steps, the size of a numeral) is "not judged" and never a yes.
+
 **Before v0.3.0 (maintainer, 2026-12-19: "Can we plan the checker to be implemented and verified before
 v0.3.0").** K1, K2, KS and K3 are placed in the three releases before it. At the tree's pace of a release every
 two days or so, that is about two weeks for some 13,000 lines of Yo. *Judgment:* K2 is likely. KS and K3 do not
