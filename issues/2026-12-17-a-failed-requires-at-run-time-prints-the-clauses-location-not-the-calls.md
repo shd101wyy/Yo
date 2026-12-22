@@ -17,7 +17,7 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-`yo check` accepts it (the constant violates the clause, which is the verifier's to prove, and the question about deciding such a clause at the call is `issues/questions/2026-12-17-should-a-requires-over-compile-time-values-be-decided-at-the-call.md`). `yo compile tmp/fixme.yo --std-path ./std -o fixme && ./fixme`:
+`yo check` accepts it (the constant violates the clause, which is the verifier's to prove, and the question about deciding such a clause at the call is `issues/fixed/2026-12-17-should-a-requires-over-compile-time-values-be-decided-at-the-call.md`). `yo compile tmp/fixme.yo --std-path ./std -o fixme && ./fixme`:
 
 ```text
 requires failed: x > i32(0) (at tmp/mojo/m2.yo:2:33)

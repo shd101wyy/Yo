@@ -1,0 +1,34 @@
+// expect: accept
+// Control: the last read comes before the write.
+// issues/fixed/2026-12-22-a-mutable-pattern-binding-has-no-live-range-so-a-join-into-it-holds-nothing.md
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+grow :: (fn(xs : &mut ArrayList(i32)) -> unit)({
+  mut(i) := usize(0);
+  while(i < usize(1000), {
+    xs.push(i32(1));
+    i = (i + usize(1));
+  });
+});
+mk :: (fn(v : i32) -> ArrayList(i32))({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(v);
+  xs
+});
+run :: (fn() -> unit)({
+  mut(xs) := mk(i32(7));
+  mut(ys) := mk(i32(8));
+  mut(os) := ArrayList(Option(&i32)).new();
+  os.push(.Some(xs.index(usize(0))));
+  os.push(.Some(xs.index(usize(0))));
+  for(os, o => {
+    (mut(h), z) := (o, i32(0));
+    h = .Some(ys.index(usize(0)));
+    match(h, .Some(v) => println(v), .None => ());
+    grow(&mut ys);
+  });
+});
+main :: (fn() -> unit)({
+  run();
+});
+export(main);
