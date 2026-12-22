@@ -106,7 +106,7 @@ variable is used prints one line:
   `generic(T : Type)` binder's bounds since GCM-2, and its `duck` binders off the SomeTs of its
   registered function type.
 - `owner` is the site of the outermost trial on the stack: the signature a `duck` clause goes on.
-- With the knob off and the check off (`yo verify`, `yo doc`, `yo fix` without `--generic-bounds`) nothing is
+- With the knob off and the check off (`yo doc`, `yo fix` without `--generic-bounds`) nothing is
   computed, printed or changed: every hook reads one module-level bool.
 - `YO=<stage-1> OUT=<dir> bash scripts/soundness/generic-bounds-census.sh [./std ./src ./tests]` runs
   the census (the tests as `check --test-bodies`, 25 files per process) and prints the table: sites by

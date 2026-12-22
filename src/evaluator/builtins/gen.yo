@@ -142,6 +142,7 @@ pragma(Pragma.AllowUnsafe);
 { consume_argument_for_parameter } :: import("../calls/helper.yo");
 { _resolve_some_types_deep } :: import("../types/function.yo");
 { register_negative_impl, get_trait_key } :: import("../values/impl.yo");
+{ check_comptime_int_expr_fits } :: import("../values/integer.yo");
 { type_implements_trait_bool, is_coroutine_trait } :: import("../trait-checking.yo");
 { function_reaches_non_send_global, GenStepBody, GenStepBodyFn, set_gen_step_body_fn } :: import("../effects/mutation-summary.yo");
 {
@@ -390,7 +391,7 @@ derive(GenTypeInfo, Clone);
 /// `coro` body, by their clause (`coro_step_clause_key`): each template
 /// `_splice_coro_checks` builds (`g_coro_check_templates`, by the template's
 /// id) and every copy `_fresh_check` makes of one (`g_coro_step_checks`).
-/// `--proved-checks erase` strips a clause's copies when the verifier proved
+/// `erase_proved_checks` strips a clause's copies when the verifier proved
 /// it at every site (`strip_proved_step_checks`, SAFE_MODE_5B §5.1). An
 /// `accepts` check is never recorded: it is a resume's entry guard.
 (g_coro_check_templates : RefCell(HashMap(usize, String))) = RefCell(HashMap(usize, String)).new(HashMap(usize, String).new());
@@ -812,6 +813,7 @@ evaluate_yield :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContex
   );
   cur_env := expr_info_adopt_env(&info);
   place_ty := convert_comptime_type_to_runtime_type(&info.ty(), &cur_env);
+  try(check_comptime_int_expr_fits(&evaluated, &place_ty, ctx));
   ty := if(lends, t_reference(&place_ty, lends_mut), place_ty);
   match(
     &frame.item,
@@ -2837,9 +2839,9 @@ _live_before :: (fn(e : &AstExpr, after_in : HashSet(String), c : &_BodyCheck, l
           lv.discarded.insert(ast_expr_id(&wargs(usize(1))));
         });
         (head : HashSet(String)) = HashSet(String).new();
-        (rounds : usize) = usize(0);
+        // To the fixpoint: the head's set only grows, within the body's names.
         (stable : bool) = false;
-        while(!stable && (rounds < usize(64)), rounds = (rounds + usize(1)), {
+        while(!stable, {
           (into_body : HashSet(String)) = head.clone();
           if(wargs.len() == usize(3), {
             into_body = recur(&wargs(usize(1)), into_body, c, lv, ctx);
@@ -2847,7 +2849,7 @@ _live_before :: (fn(e : &AstExpr, after_in : HashSet(String), c : &_BodyCheck, l
           lv.loops.push(_LiveLoop(after : after.clone(), head : into_body.clone()));
           body_in := recur(&body_e, into_body, c, lv, ctx);
           _popped := lv.loops.pop();
-          next_head := recur(&cond_e, _set_union(&after, &body_in), c, lv, ctx);
+          next_head := _set_union(&head, &recur(&cond_e, _set_union(&after, &body_in), c, lv, ctx));
           stable = (next_head.len() == head.len());
           head = next_head;
         });
@@ -3058,9 +3060,11 @@ _check_coro_body :: (fn(closure : &AstExpr, body : &AstExpr, resume : &TypeValue
   (initially_live : HashSet(String)) = HashSet(String).new();
   if(c.resume_borrows, {
     match(&param, .Some(t) => _note_rho(&mut c, match(&c.param_key, .Some(k) => k.clone(), .None => _decl_key(t)), t.*.*.value.*.clone(), _drop_reads(resume)), .None => ());
-    (rounds : usize) = usize(0);
+    // To the fixpoint: a round only adds to the finite sets of the body's
+    // bindings, so the rounds end, and a cut short would leave a binding that
+    // holds the argument out of the check.
     c.changed = true;
-    while(c.changed && (rounds < usize(16)), rounds = (rounds + usize(1)), {
+    while(c.changed, {
       c.changed = false;
       _taint_walk(body, &mut c, ctx);
     });
@@ -4375,7 +4379,7 @@ _fresh_check_of :: (fn(c : &AstExpr, from : &String, to : &String) -> AstExpr)({
   copy := g_yields_copy_counter;
   fresh := _rename_marked(c, &copy.to_string(), from, to);
   // A copy of a `coro` body's `yields` or `completes` check is recorded
-  // under its clause, for `--proved-checks erase` (CV-1b).
+  // under its clause, for `erase_proved_checks` (CV-1b).
   match(
     g_coro_check_templates.with({ id : ast_expr_id(c) }(m) => m.get(&id).cloned()),
     .Some(key) => {
@@ -4875,7 +4879,7 @@ _result_is_coro :: (fn(slot : &Option(_CoroSlot), result_ty : &TypeValue, env : 
 ///   in every mode: the verifier proves the same `P` the sites check (G15b
 ///   for a generator's `yields`; a `coro` body's clauses are CV-1b).
 /// In every mode the clause is an assert at each of its sites, as an
-/// `ensures` is; `--proved-checks erase` removes only a proved `ensures`
+/// `ensures` is; `erase_proved_checks` removes only a proved `ensures`
 /// assert, never a `yields` one. Where the clause is checked
 /// (`step_clause_checked_at_sites`):
 /// - `yields`: at each `yield` of the body, on its item, before it leaves;
@@ -5092,7 +5096,7 @@ splice_yields_checks :: (
     );
   });
   // Every mode asserts the clauses, as it asserts an `ensures`; a proof
-  // removes no per-step assert (`--proved-checks erase` strips only proved
+  // removes no per-step assert (`erase_proved_checks` strips only proved
   // `ensures` asserts).
   checked := ArrayList(AstExpr).new();
   checked_idx := ArrayList(usize).new();

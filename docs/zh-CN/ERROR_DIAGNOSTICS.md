@@ -132,7 +132,7 @@ help: rename it `string-util.yo`: `yo fix . --module-names` renames every such f
 
 | 错误码 | 失败 |
 | --- | --- |
-| E1501 | 依赖无法获取（`--offline` 且缓存为空、仓库不可达、clone 失败） |
+| E1501 | 依赖无法获取（`--offline` 且缓存为空、仓库不可达、不存在或是私有的、`PATH` 中没有 `git`） |
 | E1502 | 工作目录及其上级目录中没有 `yo.toml` |
 | E1503 | `yo.lock` 与 `yo.toml` 不一致（`--locked` 下过期、缺失或不可用） |
 | E1504 | 依赖树（刚获取的，或存储中的）哈希与 `yo.lock` 记录不符 |
