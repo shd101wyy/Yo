@@ -882,8 +882,9 @@ main :: (fn() -> unit)({
   captures are ordinary loans of the binding: each lasts from the binding to the closure's last use (its last
   call), or to the scope end when the capture record's type reaches a user `Drop` (E0911).
 - `&f` to an `f : &Impl(Fn(...))` parameter lends the closure; to a by-value callable one (`Impl(Fn*(...))`, or
-  `F` bounded by a call trait) `&f`/`&mut f` is E0914 naming `f`, which `yo fix` applies: a reference to a closure
-  has no call trait (Rust's `&mut F: FnMut` has no counterpart), and a closure argument always moves. Passing a closure bare, `apply(f, 1)`, is legal.
+  `F` bounded by a call trait) `&f`/`&mut f` is E0914: a reference to a closure has no call trait (Rust's `&mut F: FnMut` has no
+  counterpart), and a closure argument always moves, a `Copy` one too. Pass `f` at its last use (`yo fix`
+  writes it there); to use `f` again afterwards, pass `{ &mut f }(v) => f.*(v)`. Passing a closure bare, `apply(f, 1)`, is legal.
 - A capture list on an `io.async` body is not supported yet.
 
 ```yo

@@ -208,7 +208,8 @@ run_once(add); // an `Fn` serves for one call
   `Option`/`Result` combinators take their callback this way, so a named
   closure moves in bare (`opt.map(g)`; `&mut g` is E0914, a reference to a
   closure is not callable at a by-value slot) and `{ name }(x) => name` may give
-  its capture away. A callback that std may call again is lent,
+  its capture away. To call `g` again afterwards, pass a closure that calls it:
+  `opt.map({ &mut g }(v) => g.*(v))`. A callback that std may call again is lent,
   `f : &mut Impl(FnMut(...))`.
   Like every owned value, a by-value closure called on some arms of a
   `cond`/`match` is dropped, uncalled, at the end of the others.

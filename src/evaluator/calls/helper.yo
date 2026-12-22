@@ -80,7 +80,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../../env.yo");
 // dup-on-store / move for owned fn-call args. utils.yo
 // imports nothing from calls/, so this is acyclic.
-{ reject_generic_fn_item_at_slot, reject_dyn_place_by_value, set_expr_as_consumed, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, binder_read_mark, binder_read_clear, variable_is_reference_binding, deref_rule_applies, is_reference_deref_site, reject_reference_without_deref, transfer_value_into, are_values_equal, require_expr_not_consumed, adopt_never_type, reject_bare_callable_into_dyn_fn, reject_bare_callable_result, reject_second_class_escape, reject_second_class_return, require_capture_borrow_exclusivity, audit_copies_enabled, audit_record_copy_trait, generic_bounds_check_on, gbc_callee_site, reject_write_through_rc, _owning_param_binding_for_capture_move, reference_field_read_type, reject_write_through_shared_reference_field, is_reference_read, projection_body_mismatch_message, lend_place_reference_type, reference_field_read_is_place, type_holds_closure_loans } :: import("../utils.yo");
+{ lend_is_last_use, callable_lend_wrapper, reject_generic_fn_item_at_slot, reject_dyn_place_by_value, set_expr_as_consumed, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, binder_read_mark, binder_read_clear, variable_is_reference_binding, deref_rule_applies, is_reference_deref_site, reject_reference_without_deref, transfer_value_into, are_values_equal, require_expr_not_consumed, adopt_never_type, reject_bare_callable_into_dyn_fn, reject_bare_callable_result, reject_second_class_escape, reject_second_class_return, require_capture_borrow_exclusivity, audit_copies_enabled, audit_record_copy_trait, generic_bounds_check_on, gbc_callee_site, reject_write_through_rc, _owning_param_binding_for_capture_move, reference_field_read_type, reject_write_through_shared_reference_field, is_reference_read, projection_body_mismatch_message, lend_place_reference_type, reference_field_read_is_place, type_holds_closure_loans } :: import("../utils.yo");
 { some_t_bounds, t_refine_inner, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, no_levels, no_flags, SharedList, slot_pointee_at, t_slot_pointee, t_slot, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, fn_result_is_ref, fn_result_is_mut_ref, t_slot_origin_names, is_origin_kind, t_origin_kind, t_origin_named, t_reference_with_origin, t_reference, fn_trait_base_serves, fn_trait_call_contract, fn_trait_slot_contract, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_is_binder_slot, t_value_slot, fn_result_slot } :: import("../../types/definitions.yo");
 { Token, TokenKind, intern_token_str, TokenData } :: import("../../token.yo");
 { HashMap } :: import("std/collections/hash-map");
@@ -1195,19 +1195,31 @@ lend_needs_place_error :: (fn(marker : &AstExpr, p_label : &String, ctx : &EvalC
 });
 /// E0914 at a lend of a closure or function to a by-value callable slot
 /// (`f : Impl(FnOnce(...))`, `f : F` with `F <: FnMut(...)`): `&C` and
-/// `&mut C` implement no call trait, so the one fix is the closure itself,
-/// which `yo fix` writes.
+/// `&mut C` implement no call trait. `movable`: the value itself fits there
+/// and nothing uses it later (`lend_is_last_use`, or a `fn` value, which is
+/// copied), so passing it is the one fix and `yo fix` writes it. Otherwise
+/// moving it would only trade this error for E0901 at the later use, and the
+/// message names the closure that calls it instead.
 _callable_value_lend_error :: (
-  fn(is_mut_marker : bool, p_label : &String, marker : &AstExpr, place_text : &String, slot : &TypeValue, ensures(match(r.diagnostics.get(usize(0)), .Some(d) => (d.code == Option(String).Some(E_BORROW_MARKER_MISMATCH.to_owned())), .None => false))) -> (r : YoError)
+  fn(is_mut_marker : bool, p_label : &String, marker : &AstExpr, place_text : &String, slot : &TypeValue, movable : bool, ensures(match(r.diagnostics.get(usize(0)), .Some(d) => (d.code == Option(String).Some(E_BORROW_MARKER_MISMATCH.to_owned())), .None => false))) -> (r : YoError)
 )({
   tok := ast_expr_token(marker);
-  msg := `\`${if(is_mut_marker, "&mut ", "&")}${place_text}\` lends a closure, but parameter "${p_label}" takes one by value (\`${type_to_string(slot)}\`), and a reference to a closure is not callable there: pass \`${place_text}\`.`;
-  help := Option(String).Some(`write \`${place_text}\`: the closure moves into the call (\`yo fix\` applies this)`);
-  err := match(
-    _argument_source_span(&ast_expr_strip_borrow_marker(marker), place_text),
-    .Some(sp) => format_error_message_with_repair_at(&tok, &msg, &help, &sp, place_text, &`pass the closure by value: ${place_text}`),
-    .None => format_error_message_with_help(&tok, &msg, &help)
-  );
+  place := ast_expr_strip_borrow_marker(marker);
+  wrapper := callable_lend_wrapper(is_mut_marker, place_text, ast_expr_is_atom(&place), slot);
+  why := `\`${if(is_mut_marker, "&mut ", "&")}${place_text}\` lends a closure, but parameter "${p_label}" takes one by value (\`${type_to_string(slot)}\`), and a reference to a closure is not callable there`;
+  err := if(movable, {
+    msg := `${why}: pass \`${place_text}\`.`;
+    help := Option(String).Some(`write \`${place_text}\`: the closure moves into the call (\`yo fix\` applies this). To call it again afterwards, pass \`${wrapper}\` instead`);
+    match(
+      _argument_source_span(&place, place_text),
+      .Some(sp) => format_error_message_with_repair_at(&tok, &msg, &help, &sp, place_text, &`pass the closure by value: ${place_text}`),
+      .None => format_error_message_with_help(&tok, &msg, &help)
+    )
+  }, format_error_message_with_help(
+    &tok,
+    &`${why}: pass \`${wrapper}\`, a closure that calls it.`,
+    &if(ast_expr_is_atom(&place), Option(String).Some(`\`${place_text}\` itself moves into the call, so pass it only where nothing uses it afterwards`), Option(String).None)
+  ));
   with_code(&err, E_BORROW_MARKER_MISMATCH)
 });
 /// VERDICTS-90 R2/R3: the slot a lend `marker` peeled at a by-value parameter
@@ -1221,13 +1233,13 @@ _callable_value_lend_error :: (
 /// mismatch; a non-reference takes its argument by value (E0914), named with
 /// the binder and its source when the declared slot was a binder (`source`).
 judge_lend_at_solved_slot :: (
-  fn(marker : &AstExpr, p_label : &String, solved : &TypeValue, place_ty : &TypeValue, source : &Option(LendSlotSource)) -> Result(TypeValue, AnyError)
+  fn(marker : &AstExpr, p_label : &String, solved : &TypeValue, place_ty : &TypeValue, source : &Option(LendSlotSource), env : &Environment) -> Result(TypeValue, AnyError)
 )({
   is_mut_marker := ast_expr_is_fn_call_of(marker, BK_BORROW_MUT, .Some(usize(1)));
   place_text := ast_place_text(ast_expr_strip_borrow_marker(marker));
   if(is_some_type(solved), {
     if(fn_constrained_param_requires_callable(solved) && type_is_callable_shaped(place_ty), {
-      return(.Err(dyn(Box.new(_callable_value_lend_error(is_mut_marker, p_label, marker, &place_text, solved)))));
+      return(.Err(dyn(Box.new(_callable_value_lend_error(is_mut_marker, p_label, marker, &place_text, solved, is_function_type(place_ty) || lend_is_last_use(marker, env))))));
     });
     return(.Ok(t_reference(place_ty, is_mut_marker)));
   });
@@ -2232,7 +2244,7 @@ check_if_function_parameter_matches_argument :: (
         t9_binder := match(&resolved_pt, Rc(.SomeT({ name : t9_bn })) => Option(String).Some(t9_bn.clone()), _ => Option(String).None);
         t9_solved := match(&t9_binder, .Some(_) => get_value_of_some_type_from_env(&callee_env_r, &resolved_pt), .None => Rc.clone(resolved_pt));
         t9_source := match(t9_binder, .Some(t9_b) => Option(LendSlotSource).Some(LendSlotSource(binder : t9_b, from : String.from("an earlier argument or the receiver"))), .None => Option(LendSlotSource).None);
-        t9_slot = try(judge_lend_at_solved_slot(t9_m, param_label, &t9_solved, &arg_info.ty(), &t9_source));
+        t9_slot = try(judge_lend_at_solved_slot(t9_m, param_label, &t9_solved, &arg_info.ty(), &t9_source, &caller_env_r));
         // The lend solved the binder: a bound or a wall that then fails
         // explains it (VERDICTS-90 §5).
         if(is_some_type(&t9_solved), {

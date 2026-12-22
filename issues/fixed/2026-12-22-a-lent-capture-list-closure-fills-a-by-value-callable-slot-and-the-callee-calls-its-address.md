@@ -49,7 +49,8 @@ argument whose `ExprInfo` carries a capture record, and a lent argument's info i
 ## Fix
 
 - `judge_lend_at_solved_slot` rejects a lent closure or function at a slot whose bound is a call trait: E0914, "pass `g`",
-  with the repair `yo fix` applies.
+  with the repair `yo fix` applies, where the call is the last use of `g`. Elsewhere (a later use, a loop, a parameter) `g`
+  would only become E0901 there, so the message names the closure that calls it, `{ &mut g }(v) => g.*(v)`, with no repair.
 - The callable check reads the capture record only for an argument that is no reference.
 
 Tests: "FnMut: a lent closure does not fill a by-value callable slot" in `tests/fn-mut.test.yo`;
