@@ -1,0 +1,386 @@
+//! Nested inductive types: `Tree` with a field of type `List Tree`.
+//!
+//! The rules of `inductive.yo` are for blocks in which no type being declared
+//! occurs inside the parameters of another inductive type. So, as Lean's kernel
+//! does, each such occurrence `J Ds` is replaced by a new type of the block, a
+//! copy of `J` at `Ds`; that block is checked and its recursors are derived;
+//! and in what was derived the copies are turned back into `J Ds`. The result
+//! is then checked again, in an environment that has never seen the copies.
+//!
+//! A copy has a name whose root is not the anonymous name, so no export can
+//! write it.
+{ ArrayList } :: import("std/collections/array-list");
+{ KernelError } :: import("./error.yo");
+{ NONE, Memo } :: import("./tables.yo");
+{ Term, EMPTY, T_CONST, T_APP, T_LAM, T_PI, T_LET, T_PROJ } :: import("./store.yo");
+{ instantiate, instantiate1, instantiate_range, abstract_n, bind, subst_levels, spine, head, apply, apply_range, mentions, rebuild } :: import("./subst.yo");
+{ Inductive, Rule, Flags, C_INDUCTIVE } :: import("./env.yo");
+{ Checker } :: import("./check.yo");
+{
+  BlockType,
+  BlockCtor,
+  InductiveDecl,
+  Derived,
+  Result_,
+  derive_block,
+  add_type,
+  add_ctor,
+  add_rec
+} :: import("./inductive.yo");
+/// A copy: the type `name` of the block stands for `nested`, whose head is the
+/// inductive type `of`. `nested` is over the variables `_Elim.params`.
+_Copy :: struct(name : u32, nested : u32, of : u32);
+derive(_Copy, Copy, Clone);
+/// The block with its copies.
+_Elim :: struct(
+  decl : InductiveDecl,
+  names : ArrayList(u32),
+  params : ArrayList(u32),
+  copies : ArrayList(_Copy),
+  /// From a copy's name, and from a copied constructor's name, to its entry of
+  /// `copies`.
+  type_copy : Memo,
+  ctor_copy : Memo,
+  /// From a copied constructor's name to the name it has in `of`.
+  ctor_name : Memo,
+  /// From the name of a copy's recursor to the name it gets.
+  rec_name : Memo
+);
+/// `n` binders of `t` taken off, with a free variable for each added to `xs`.
+_open :: (fn(ck : &mut Checker, t : u32, n : usize, xs : &mut ArrayList(u32), ensures(r.is_err() || (xs.len() == (old(xs.len()) + n)))) -> (r : Result(u32, KernelError)))({
+  (mut(e) : u32) = t;
+  (mut(i) : usize) = usize(0);
+  while(i < n, i = (i + usize(1)), {
+    p := ck.st.term(e);
+    if((p.kind != T_PI) && (p.kind != T_LAM), {
+      return(.Err(.BadInductive(`fewer binders than the block has parameters`)));
+    });
+    x := ck.st.fvar(p.d, p.info, p.a, NONE);
+    xs.push(x);
+    e = instantiate1(&mut ck.st, &mut ck.sc, p.b, x);
+  });
+  .Ok(e)
+});
+/// `t` over the variables `from` as a term over the variables `to`.
+_rename :: (fn(ck : &mut Checker, t : u32, from : &ArrayList(u32), to : &ArrayList(u32), requires(from.len() == to.len()), ensures(ck.st.term(r).lbr == u32(0))) -> (r : u32))({
+  a := abstract_n(&mut ck.st, &mut ck.sc, t, from, from.len());
+  instantiate(&mut ck.st, &mut ck.sc, a, to)
+});
+/// The type `ty` of an inductive type or constructor of `J`, at the parameters
+/// `args(0 .. n)`, as a product over the block's parameters `xs`.
+_copy_type :: (fn(ck : &mut Checker, ty : u32, n : usize, args : &ArrayList(u32), xs : &ArrayList(u32), ensures(match(&r, .Ok(t_out) => (ck.st.term(t_out.*).lbr == u32(0)), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
+  (mut(e) : u32) = ty;
+  (mut(i) : usize) = usize(0);
+  while(i < n, i = (i + usize(1)), {
+    if(ck.st.term(e).kind != T_PI, {
+      return(.Err(.BadInductive(`a nested type with fewer parameters than it declares`)));
+    });
+    e = ck.st.term(e).b;
+  });
+  e = instantiate_range(&mut ck.st, &mut ck.sc, e, args, usize(0), n);
+  .Ok(bind(&mut ck.st, &mut ck.sc, T_PI, xs, e, false))
+});
+/// `t` when it is `J Ds is` with a type of the block in `Ds`: `C xs is` for the
+/// copy `C` of `J Ds`, which is made when it is not there yet. Else `NONE`.
+_replace_app :: (fn(ck : &mut Checker, el : &mut _Elim, xs : &ArrayList(u32), t : u32, ensures(match(&r, .Ok(x_out) => ((x_out.* == NONE) || !el.copies.is_empty()), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
+  mut(args) := ArrayList(u32).new();
+  f := spine(&ck.st, t, &mut args);
+  h := ck.st.term(f);
+  at := if((h.kind == T_CONST) && !args.is_empty(), ck.env.find(h.a), NONE);
+  if((at == NONE) || (ck.env.consts(usize(at)).kind != C_INDUCTIVE), {
+    return(.Ok(NONE));
+  });
+  ind := ck.env.inductives(usize(ck.env.consts(usize(at)).data));
+  n := usize(ind.num_params);
+  if(n > args.len(), {
+    return(.Ok(NONE));
+  });
+  (mut(nested) : bool) = false;
+  (mut(loose) : bool) = false;
+  (mut(i) : usize) = usize(0);
+  ck.sc.abst.clear();
+  while(i < n, i = (i + usize(1)), {
+    if(ck.st.term(args(i)).lbr != u32(0), {
+      loose = true;
+    });
+    if(mentions(&ck.st, &mut ck.sc.abst, args(i), &el.names), {
+      nested = true;
+    });
+  });
+  if(!nested, {
+    return(.Ok(NONE));
+  });
+  if(loose, {
+    return(.Err(.BadInductive(`a nested type whose parameters depend on a local variable`)));
+  });
+  jd := apply_range(&mut ck.st, f, &args, usize(0), n);
+  key := _rename(ck, jd, xs, &el.params);
+  (mut(copy) : u32) = NONE;
+  for(&el.copies, c => {
+    if(c.nested == key, {
+      copy = c.name;
+    });
+  });
+  if(copy == NONE, {
+    // Every type of `J`'s own block gets a copy, since they refer to each
+    // other.
+    first := el.decl.types(usize(0)).flags;
+    i = usize(0);
+    while(i < ck.st.list_len(ind.all), i = (i + usize(1)), {
+      jn := ck.st.list_at(ind.all, i);
+      jc := ck.env.consts(usize(ck.env.find(jn)));
+      ji := ck.env.inductives(usize(jc.data));
+      j := ck.st.constant(jn, h.b);
+      jds := apply_range(&mut ck.st, j, &args, usize(0), n);
+      k := u32(el.copies.len());
+      name := ck.st.name_of_num(NONE, u64(k));
+      jt := subst_levels(&mut ck.st, &mut ck.sc, jc.ty, jc.params, h.b);
+      ty := try(_copy_type(ck, jt, n, &args, xs));
+      of := _rename(ck, jds, xs, &el.params);
+      el.copies.push(_Copy(name : name, nested : of, of : jn));
+      el.type_copy.put(name, u32(0), k);
+      if(jn == h.a, {
+        copy = name;
+      });
+      from := el.decl.ctors.len();
+      (mut(c) : usize) = usize(0);
+      while(c < ck.st.list_len(ji.ctors), c = (c + usize(1)), {
+        cn := ck.st.list_at(ji.ctors, c);
+        cc := ck.env.consts(usize(ck.env.find(cn)));
+        ct := subst_levels(&mut ck.st, &mut ck.sc, cc.ty, cc.params, h.b);
+        // It still names `J`: it is replaced when its turn comes.
+        cty := try(_copy_type(ck, ct, n, &args, xs));
+        cname := ck.st.name_of_num(name, u64(c));
+        el.decl.ctors.push(BlockCtor(name : cname, ty : cty));
+        el.ctor_copy.put(cname, u32(0), k);
+        el.ctor_name.put(cname, u32(0), cn);
+      });
+      flags := Flags(
+        impredicative : first.impredicative,
+        k : ji.flags.k,
+        projections : ji.flags.projections,
+        // Eta is for types that are not recursive, and a copy may be.
+        eta : false,
+        large_elim : first.large_elim
+      );
+      el.names.push(name);
+      el.decl.types.push(BlockType(name : name, ty : ty, flags : flags, from : from, to : el.decl.ctors.len()));
+    });
+  });
+  if(copy == NONE, {
+    return(.Err(.BadInductive(`a nested type that is not in its own block`)));
+  });
+  ls := ck.st.term(_own_const(ck, el)).b;
+  c0 := ck.st.constant(copy, ls);
+  c1 := apply(&mut ck.st, c0, xs);
+  .Ok(apply_range(&mut ck.st, c1, &args, n, args.len()))
+});
+/// The first type of the block at the block's own universe parameters.
+_own_const :: (fn(ck : &mut Checker, el : &_Elim, ensures(ck.st.term(r).kind == T_CONST)) -> (r : u32))({
+  mut(ls) := ArrayList(u32).new();
+  (mut(i) : usize) = usize(0);
+  while(i < ck.st.list_len(el.decl.params), i = (i + usize(1)), {
+    n := ck.st.list_at(el.decl.params, i);
+    l := ck.st.level_param(n);
+    ls.push(l);
+  });
+  us := ck.st.list(&ls);
+  ck.st.constant(el.decl.types(usize(0)).name, us)
+});
+/// `t` with every nested occurrence replaced.
+_replace :: (fn(ck : &mut Checker, el : &mut _Elim, memo : &mut Memo, xs : &ArrayList(u32), t : u32, ensures(r.is_err() || (memo.len() >= old(memo.len())))) -> (r : Result(u32, KernelError)))({
+  n := ck.st.term(t);
+  if((n.kind != T_APP) && (n.kind != T_LAM) && (n.kind != T_PI) && (n.kind != T_LET) && (n.kind != T_PROJ), {
+    return(.Ok(t));
+  });
+  hit := memo.get(t, u32(0));
+  if(hit != NONE, {
+    return(.Ok(hit));
+  });
+  (mut(out) : u32) = if(n.kind == T_APP, try(_replace_app(ck, el, xs, t)), NONE);
+  if(out == NONE, {
+    a := if(n.kind == T_PROJ, n.a, try(_replace(ck, el, memo, xs, n.a)));
+    b := if(n.kind == T_PROJ, n.b, try(_replace(ck, el, memo, xs, n.b)));
+    c := if((n.kind == T_PROJ) || (n.kind == T_LET), try(_replace(ck, el, memo, xs, n.c)), n.c);
+    out = rebuild(&mut ck.st, t, n, a, b, c);
+  });
+  memo.put(t, u32(0), out);
+  .Ok(out)
+});
+/// The block `d` with a copy for each nested occurrence.
+_eliminate :: (fn(ck : &mut Checker, d : InductiveDecl, ensures(match(&r, .Ok(e_out) => (e_out.names.len() == e_out.decl.types.len()), .Err(_) => true))) -> (r : Result(_Elim, KernelError)))({
+  mut(names) := ArrayList(u32).new();
+  for(&d.types, t => names.push(t.name));
+  mut(params) := ArrayList(u32).new();
+  try(_open(ck, d.types(usize(0)).ty, d.num_params, &mut params));
+  n := d.num_params;
+  mut(el) := _Elim(
+    decl : d,
+    names : names,
+    params : params,
+    copies : ArrayList(_Copy).new(),
+    type_copy : Memo.new(),
+    ctor_copy : Memo.new(),
+    ctor_name : Memo.new(),
+    rec_name : Memo.new()
+  );
+  mut(memo) := Memo.new();
+  // The list grows while it is walked: a copy's constructors may nest again.
+  (mut(i) : usize) = usize(0);
+  while(i < el.decl.ctors.len(), i = (i + usize(1)), {
+    mut(xs) := ArrayList(u32).new();
+    e := try(_open(ck, el.decl.ctors(i).ty, n, &mut xs));
+    memo.clear();
+    e2 := try(_replace(ck, &mut el, &mut memo, &xs, e));
+    ty := bind(&mut ck.st, &mut ck.sc, T_PI, &xs, e2, false);
+    name := el.decl.ctors(i).name;
+    el.decl.ctors(i) = BlockCtor(name : name, ty : ty);
+  });
+  .Ok(el)
+});
+/// `t`, which is over the parameters `xs`, with every copy turned back.
+_restore_walk :: (fn(ck : &mut Checker, el : &_Elim, memo : &mut Memo, xs : &ArrayList(u32), t : u32, ensures(r.is_err() || (memo.len() >= old(memo.len())))) -> (r : Result(u32, KernelError)))({
+  n := ck.st.term(t);
+  if((n.kind != T_CONST) && (n.kind != T_APP) && (n.kind != T_LAM) && (n.kind != T_PI) && (n.kind != T_LET) && (n.kind != T_PROJ), {
+    return(.Ok(t));
+  });
+  hit := memo.get(t, u32(0));
+  if(hit != NONE, {
+    return(.Ok(hit));
+  });
+  if(n.kind == T_CONST, {
+    to := el.rec_name.get(n.a, u32(0));
+    if(to != NONE, {
+      return(.Ok(ck.st.constant(to, n.b)));
+    });
+  });
+  h := ck.st.term(head(&ck.st, t));
+  (mut(k) : u32) = NONE;
+  (mut(ctor) : u32) = NONE;
+  if(h.kind == T_CONST, {
+    k = el.type_copy.get(h.a, u32(0));
+    if(k == NONE, {
+      k = el.ctor_copy.get(h.a, u32(0));
+      ctor = el.ctor_name.get(h.a, u32(0));
+    });
+  });
+  (mut(out) : u32) = NONE;
+  if(k != NONE, {
+    mut(args) := ArrayList(u32).new();
+    spine(&ck.st, t, &mut args);
+    if(args.len() < xs.len(), {
+      return(.Err(.BadInductive(`a nested type that is not applied to the block's parameters`)));
+    });
+    (mut(f) : u32) = _rename(ck, el.copies(usize(k)).nested, &el.params, xs);
+    if(ctor != NONE, {
+      // `J Ds` becomes `J.ctor Ds`.
+      mut(ds) := ArrayList(u32).new();
+      j := ck.st.term(spine(&ck.st, f, &mut ds));
+      c := ck.st.constant(ctor, j.b);
+      f = apply(&mut ck.st, c, &ds);
+    });
+    out = apply_range(&mut ck.st, f, &args, xs.len(), args.len());
+  }, {
+    a := if((n.kind == T_PROJ) || (n.kind == T_CONST), n.a, try(_restore_walk(ck, el, memo, xs, n.a)));
+    b := if((n.kind == T_PROJ) || (n.kind == T_CONST), n.b, try(_restore_walk(ck, el, memo, xs, n.b)));
+    c := if((n.kind == T_PROJ) || (n.kind == T_LET), try(_restore_walk(ck, el, memo, xs, n.c)), n.c);
+    out = if(n.kind == T_CONST, t, rebuild(&mut ck.st, t, n, a, b, c));
+  });
+  memo.put(t, u32(0), out);
+  .Ok(out)
+});
+/// `t`, a product or function over the parameters, with every copy turned back.
+_restore :: (fn(ck : &mut Checker, el : &_Elim, memo : &mut Memo, t : u32, ensures(match(&r, .Ok(t_out) => (ck.st.term(t_out.*).lbr == u32(0)), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
+  kind := if(ck.st.term(t).kind == T_LAM, T_LAM, T_PI);
+  mut(xs) := ArrayList(u32).new();
+  e := try(_open(ck, t, el.decl.num_params, &mut xs));
+  memo.clear();
+  e2 := try(_restore_walk(ck, el, memo, &xs, e));
+  .Ok(bind(&mut ck.st, &mut ck.sc, kind, &xs, e2, false))
+});
+/// What a block gives, and the types of its constructors as they were derived.
+Outcome :: struct(result : Result_, ctor_types : ArrayList(u32));
+/// Checks the block `d` and derives what it gives, nested or not. The
+/// environment is as it was.
+judge_block :: (fn(ck : &mut Checker, d : InductiveDecl, requires(!d.types.is_empty()), ensures(match(&r, .Ok(o_out) => (o_out.ctor_types.len() == o_out.result.ctors.len()), .Err(_) => true))) -> (r : Result(Outcome, KernelError)))({
+  num_types := d.types.len();
+  num_ctors := d.ctors.len();
+  mut(el) := try(_eliminate(ck, d));
+  m := ck.env.mark();
+  mut(out) := try(derive_block(ck, &el.decl, el.copies.len()));
+  ck.env.release(m);
+  mut(ctor_types) := ArrayList(u32).new();
+  if(el.copies.is_empty(), {
+    for(&el.decl.ctors, c => ctor_types.push(c.ty));
+    return(.Ok(Outcome(result : out, ctor_types : ctor_types)));
+  });
+  // The names of the copies' recursors: `<first type>.rec_1`, `.rec_2`, …
+  (mut(i) : usize) = usize(0);
+  while(i < el.copies.len(), i = (i + usize(1)), {
+    s := `rec_${i + usize(1)}`;
+    n := ck.st.name_lit(el.decl.types(usize(0)).name, s.as_str());
+    el.rec_name.put(out.recs(num_types + i).name, u32(0), n);
+  });
+  mut(own) := ArrayList(u32).new();
+  i = usize(0);
+  while(i < num_types, i = (i + usize(1)), own.push(el.decl.types(i).name));
+  all := ck.st.list(&own);
+  mut(memo) := Memo.new();
+  out.infos.truncate(num_types);
+  out.ctors.truncate(num_ctors);
+  i = usize(0);
+  while(i < num_types, i = (i + usize(1)), {
+    out.infos(i).all = all;
+  });
+  i = usize(0);
+  while(i < num_ctors, i = (i + usize(1)), {
+    t := try(_restore(ck, &el, &mut memo, el.decl.ctors(i).ty));
+    ctor_types.push(t);
+  });
+  i = usize(0);
+  while(i < out.rules.len(), i = (i + usize(1)), {
+    rule := out.rules(i);
+    rhs := try(_restore(ck, &el, &mut memo, rule.rhs));
+    of := el.ctor_name.get(rule.ctor, u32(0));
+    out.rules(i) = Rule(ctor : if(of == NONE, rule.ctor, of), num_fields : rule.num_fields, rhs : rhs);
+  });
+  i = usize(0);
+  while(i < out.recs.len(), i = (i + usize(1)), {
+    (mut(x) : Derived) = out.recs(i);
+    x.ty = try(_restore(ck, &el, &mut memo, x.ty));
+    x.info.all = all;
+    if(i >= num_types, {
+      x.name = el.rec_name.get(x.name, u32(0));
+      x.info.induct = el.copies(i - num_types).of;
+    });
+    out.recs(i) = x;
+  });
+  // All of it again, where the copies are not known. The parameters `Ds` of a
+  // nested occurrence have not been checked before: the copies left them out.
+  params := el.decl.params;
+  i = usize(0);
+  while(i < num_types, i = (i + usize(1)), try(add_type(ck, el.decl.types(i).name, params, el.decl.types(i).ty, out.infos(i))));
+  ck.start(params);
+  for(&el.copies, c => {
+    try(ck.check(c.nested));
+  });
+  i = usize(0);
+  while(i < num_ctors, i = (i + usize(1)), {
+    try(ck.universe(ctor_types(i)));
+  });
+  i = usize(0);
+  while(i < num_ctors, i = (i + usize(1)), try(add_ctor(ck, el.decl.ctors(i).name, params, ctor_types(i), out.ctors(i))));
+  for(&out.recs, x => {
+    try(add_rec(ck, x.*, &out.rules));
+  });
+  ck.start(out.recs(usize(0)).params);
+  for(&out.recs, x => {
+    try(ck.universe(x.ty));
+  });
+  for(&out.rules, x => {
+    try(ck.check(x.rhs));
+  });
+  ck.env.release(m);
+  .Ok(Outcome(result : out, ctor_types : ctor_types))
+});
+export(Outcome, judge_block);

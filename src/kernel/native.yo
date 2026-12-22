@@ -1,0 +1,38 @@
+//! The constants the kernel treats specially, and what earns them that.
+//!
+//! Lean's kernel trusts names: whatever a file calls `Nat.add` is computed as
+//! addition. Here a name earns nothing. A literal has a type only once the file
+//! has declared the inductive type the literal means.
+{ ArrayList } :: import("std/collections/array-list");
+{ KernelError } :: import("./error.yo");
+{ NONE } :: import("./tables.yo");
+{ ANONYMOUS, ZERO, EMPTY, T_CONST } :: import("./store.yo");
+{ C_INDUCTIVE } :: import("./env.yo");
+{ Checker } :: import("./check.yo");
+/// Whether `Nat` is the inductive type `zero : Nat | succ : Nat → Nat` in
+/// `Type`.
+_nat_is_nat :: (fn(ck : &mut Checker, ensures(!r || (ck.env.find(ck.known.nat) != NONE))) -> (r : bool))({
+  i := ck.env.find(ck.known.nat);
+  if((i == NONE) || (ck.env.consts(usize(i)).kind != C_INDUCTIVE), {
+    return(false);
+  });
+  c := ck.env.consts(usize(i));
+  ind := ck.env.inductives(usize(c.data));
+  one := ck.st.level_succ(ZERO);
+  type_ := ck.st.sort(one);
+  if((c.ty != type_) || (c.params != EMPTY) || (ck.st.list_len(ind.ctors) != usize(2)), {
+    return(false);
+  });
+  zero := ck.st.list_at(ind.ctors, usize(0));
+  succ := ck.st.list_at(ind.ctors, usize(1));
+  nat := ck.st.constant(ck.known.nat, EMPTY);
+  arrow := ck.st.pi(ANONYMOUS, u8(0), nat, nat);
+  (zero == ck.st.term(ck.known.nat_zero).a) && (succ == ck.st.term(ck.known.nat_succ).a) && (ck.env.consts(usize(ck.env.find(zero))).ty == nat) && (ck.env.consts(usize(ck.env.find(succ))).ty == arrow)
+});
+/// Called after a declaration has been added: grants what it completes.
+settle :: (fn(ck : &mut Checker, ensures(ck.nat_ok || !old(ck.nat_ok))) -> unit)({
+  if(!ck.nat_ok, {
+    ck.nat_ok = _nat_is_nat(ck);
+  });
+});
+export(settle);

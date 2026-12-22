@@ -1,0 +1,130 @@
+//! The four constants of quotient types: `Quot`, `Quot.mk`, `Quot.lift` and
+//! `Quot.ind`. They are part of the theory, so each has one type, which is
+//! built here and compared with the export's.
+{ ArrayList } :: import("std/collections/array-list");
+{ KernelError } :: import("./error.yo");
+{ NONE } :: import("./tables.yo");
+{ ANONYMOUS, ZERO, EMPTY, T_PI } :: import("./store.yo");
+{ mk_max } :: import("./level.yo");
+{ bind, apply } :: import("./subst.yo");
+{ Header, C_INDUCTIVE, Q_TYPE, Q_MK, Q_LIFT } :: import("./env.yo");
+{ Checker } :: import("./check.yo");
+_var :: (fn(ck : &mut Checker, ty : u32, ensures(r != ty)) -> (r : u32))(ck.st.fvar(ANONYMOUS, u8(0), ty, NONE));
+/// `xs → body`.
+_all :: (fn(generic(N : usize), ck : &mut Checker, xs : Array(u32, N), body : u32, ensures(ck.st.term(r).lbr == u32(0))) -> (r : u32))({
+  l := ArrayList(u32).from(xs);
+  bind(&mut ck.st, &mut ck.sc, T_PI, &l, body, false)
+});
+_apps :: (fn(generic(N : usize), ck : &mut Checker, f : u32, xs : Array(u32, N), ensures((r == f) == (N == usize(0)))) -> (r : u32))({
+  l := ArrayList(u32).from(xs);
+  apply(&mut ck.st, f, &l)
+});
+/// `a → b`.
+_arrow :: (fn(ck : &mut Checker, a : u32, b : u32, ensures(ck.st.term(r).kind == T_PI)) -> (r : u32))(ck.st.pi(ANONYMOUS, u8(0), a, b));
+/// Whether `Eq` is the inductive type `Quot.lift`'s type means: `Eq.{u} :
+/// {α : Sort u} → α → α → Prop` with the one constructor `refl : Eq a a`.
+_eq_is_equality :: (fn(ck : &mut Checker, ensures(!r || !ck.env.inductives.is_empty())) -> (r : bool))({
+  eq := ck.st.name_lit(ANONYMOUS, "Eq");
+  i := ck.env.find(eq);
+  if((i == NONE) || (ck.env.consts(usize(i)).kind != C_INDUCTIVE), {
+    return(false);
+  });
+  c := ck.env.consts(usize(i));
+  ind := ck.env.inductives(usize(c.data));
+  if((ck.st.list_len(c.params) != usize(1)) || (ck.st.list_len(ind.ctors) != usize(1)), {
+    return(false);
+  });
+  u := ck.st.level_param(ck.st.list_at(c.params, usize(0)));
+  su := ck.st.sort(u);
+  prop := ck.st.sort(ZERO);
+  alpha := _var(ck, su);
+  t1 := _arrow(ck, alpha, prop);
+  t2 := _arrow(ck, alpha, t1);
+  ty := _all(ck, [alpha,], t2);
+  a := _var(ck, alpha);
+  us := ck.st.list1(u);
+  ec := ck.st.constant(eq, us);
+  eaa := _apps(ck, ec, [alpha, a, a]);
+  refl := _all(ck, [alpha, a], eaa);
+  // The constructor has the type's universe parameters.
+  rc := ck.env.consts(usize(ck.env.find(ck.st.list_at(ind.ctors, usize(0)))));
+  (c.ty == ty) && (rc.ty == refl) && (rc.params == c.params)
+});
+/// Checks the quotient constant `h` of kind `kind`: its name, its universe
+/// parameters and its type are the ones it has in the theory.
+check_quot :: (fn(ck : &mut Checker, h : Header, kind : u32, ensures(r.is_err() || (h.params != EMPTY))) -> (r : Result(unit, KernelError)))({
+  un := ck.st.name_lit(ANONYMOUS, "u");
+  vn := ck.st.name_lit(ANONYMOUS, "v");
+  u := ck.st.level_param(un);
+  v := ck.st.level_param(vn);
+  quot := ck.st.name_lit(ANONYMOUS, "Quot");
+  mk := ck.st.name_lit(quot, "mk");
+  us := ck.st.list1(u);
+  su := ck.st.sort(u);
+  prop := ck.st.sort(ZERO);
+  alpha := _var(ck, su);
+  r0 := _arrow(ck, alpha, prop);
+  rel_ty := _arrow(ck, alpha, r0);
+  rel := _var(ck, rel_ty);
+  qc := ck.st.constant(quot, us);
+  quot_r := _apps(ck, qc, [alpha, rel]);
+  a := _var(ck, alpha);
+  one_u := ck.st.list1(un);
+  (mut(name) : u32) = quot;
+  (mut(params) : u32) = one_u;
+  ty := cond(
+    (kind == Q_TYPE) => {
+      one := ck.st.level_succ(ZERO);
+      m := mk_max(&mut ck.st, one, u);
+      s := ck.st.sort(m);
+      _all(ck, [alpha, rel], s)
+    },
+    (kind == Q_MK) => {
+      name = mk;
+      _all(ck, [alpha, rel, a], quot_r)
+    },
+    (kind == Q_LIFT) => {
+      if(!_eq_is_equality(ck), {
+        return(.Err(.BadQuotient(`'Eq' is not the inductive equality, which 'Quot.lift' needs`)));
+      });
+      name = ck.st.name_lit(quot, "lift");
+      params = ck.st.list(&ArrayList(u32).from([un, vn]));
+      sv := ck.st.sort(v);
+      beta := _var(ck, sv);
+      f_ty := _arrow(ck, alpha, beta);
+      f := _var(ck, f_ty);
+      b := _var(ck, alpha);
+      rab := _apps(ck, rel, [a, b]);
+      eq := ck.st.name_lit(ANONYMOUS, "Eq");
+      vs := ck.st.list1(v);
+      ec := ck.st.constant(eq, vs);
+      fa := ck.st.app(f, a);
+      fb := ck.st.app(f, b);
+      e := _apps(ck, ec, [beta, fa, fb]);
+      re := _arrow(ck, rab, e);
+      sound := _all(ck, [a, b], re);
+      qb := _arrow(ck, quot_r, beta);
+      sqb := _arrow(ck, sound, qb);
+      _all(ck, [alpha, rel, beta, f], sqb)
+    },
+    true => {
+      name = ck.st.name_lit(quot, "ind");
+      b_ty := _arrow(ck, quot_r, prop);
+      beta := _var(ck, b_ty);
+      mc := ck.st.constant(mk, us);
+      ma := _apps(ck, mc, [alpha, rel, a]);
+      bm := ck.st.app(beta, ma);
+      each := _all(ck, [a,], bm);
+      q := _var(ck, quot_r);
+      bq := ck.st.app(beta, q);
+      goal := _all(ck, [q,], bq);
+      eg := _arrow(ck, each, goal);
+      _all(ck, [alpha, rel, beta], eg)
+    }
+  );
+  if((h.name != name) || (h.params != params) || (h.ty != ty), {
+    return(.Err(.BadQuotient(`a quotient constant that is not the theory's`)));
+  });
+  .Ok(())
+});
+export(check_quot);

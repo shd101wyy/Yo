@@ -1,0 +1,663 @@
+//! Inductive types: whether a declaration is allowed, and the recursors it
+//! gives.
+//!
+//! An export states an inductive type together with everything Lean derived
+//! from it: the counts, the flags, the constructors' numbers, the recursors
+//! and their computation rules. None of it is believed. The declaration is
+//! checked, the rest is derived again here, and a difference is a refusal.
+//!
+//! The rules are those of Lean v4.38's `src/kernel/inductive.cpp`, in its
+//! order. A type that occurs inside another one's parameters (`List Tree` in
+//! `Tree`) is handled as there: `nested.yo` turns the block into one without
+//! such occurrences, and this file checks that one.
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+{ KernelError } :: import("./error.yo");
+{ NONE, Memo } :: import("./tables.yo");
+{
+  Store,
+  Term,
+  ANONYMOUS,
+  ZERO,
+  EMPTY,
+  L_PARAM,
+  T_BVAR,
+  T_SORT,
+  T_CONST,
+  T_APP,
+  T_LAM,
+  T_PI,
+  T_LET,
+  T_PROJ,
+  T_FVAR
+} :: import("./store.yo");
+{ level_eq, level_le, level_is_zero, level_never_zero } :: import("./level.yo");
+{ instantiate, instantiate1, bind, spine, head, apply, apply_range, mentions } :: import("./subst.yo");
+{
+  Const,
+  Ctor,
+  Flags,
+  Inductive,
+  Rec,
+  Rule,
+  C_AXIOM,
+  C_CTOR,
+  C_INDUCTIVE,
+  C_REC,
+  HINT_OPAQUE
+} :: import("./env.yo");
+{ Checker } :: import("./check.yo");
+/// One type of a block: its constructors are `ctors(from .. to)` of the block.
+BlockType :: struct(name : u32, ty : u32, flags : Flags, from : usize, to : usize);
+derive(BlockType, Copy, Clone);
+BlockCtor :: struct(name : u32, ty : u32);
+derive(BlockCtor, Copy, Clone);
+/// A mutual block as it is declared: what a person writes, with the flags.
+InductiveDecl :: struct(
+  params : u32,
+  num_params : usize,
+  types : ArrayList(BlockType),
+  ctors : ArrayList(BlockCtor)
+);
+/// A derived recursor; its rules are `rules(from .. to)` of the result.
+Derived :: struct(name : u32, params : u32, ty : u32, info : Rec);
+derive(Derived, Copy, Clone);
+/// What a block gives: `infos(i)` for its type `i`, a `Ctor` for each
+/// constructor, and a recursor for each type.
+Result_ :: struct(
+  infos : ArrayList(Inductive),
+  ctors : ArrayList(Ctor),
+  recs : ArrayList(Derived),
+  rules : ArrayList(Rule),
+  /// The free variables that stand for the parameters.
+  params : ArrayList(u32)
+);
+/// What is known of one type while its recursor is built.
+_Target :: struct(motive : u32, major : u32, indices : ArrayList(u32));
+/// The state of the check of one block.
+_Work :: struct(
+  levels : u32,
+  names : ArrayList(u32),
+  consts : ArrayList(u32),
+  params : ArrayList(u32),
+  num_indices : ArrayList(usize),
+  /// The universe the types live in, and the one their recursors may map to.
+  universe : u32,
+  elim : u32,
+  impredicative : bool,
+  large : bool,
+  k : bool
+);
+_bad :: (fn(generic(T : Type), what : String, ensures(r.is_err())) -> (r : Result(T, KernelError)))(.Err(.BadInductive(what)));
+/// Whether `t` contains one of the types being declared.
+_occurs :: (fn(ck : &mut Checker, w : &_Work, t : u32, ensures(!r || !w.names.is_empty())) -> (r : bool))({
+  ck.sc.abst.clear();
+  mentions(&ck.st, &mut ck.sc.abst, t, &w.names)
+});
+/// `t` without `outParam`, `optParam` and the like around it. They are
+/// definitions that unfold to their argument, and Lean leaves them out of what
+/// it derives.
+_plain :: (fn(ck : &Checker, t : u32, ensures((ck.st.term(t).kind == T_APP) || (r == t))) -> (r : u32))({
+  n := ck.st.term(t);
+  if(n.kind != T_APP, {
+    return(t);
+  });
+  f := ck.st.term(n.a);
+  if(f.kind == T_CONST, {
+    return(if((f.a == ck.known.out_param) || (f.a == ck.known.semi_out_param), _plain(ck, n.b), t));
+  });
+  if(f.kind != T_APP, {
+    return(t);
+  });
+  g := ck.st.term(f.a);
+  if((g.kind == T_CONST) && ((g.a == ck.known.opt_param) || (g.a == ck.known.auto_param)), _plain(ck, f.b), t)
+});
+/// A free variable for the binder of the product `p`.
+_local :: (fn(ck : &mut Checker, p : Term, requires(p.kind == T_PI), ensures(ck.st.term(r).kind == T_FVAR)) -> (r : u32))({
+  ty := _plain(&ck.*, p.a);
+  ck.st.fvar(p.d, p.info, ty, NONE)
+});
+/// The body of the product `p` at `x`.
+_at :: (fn(ck : &mut Checker, p : Term, x : u32, requires(p.kind == T_PI), ensures(ck.st.term(r).lbr <= ck.st.term(p.b).lbr)) -> (r : u32))(
+  instantiate1(&mut ck.st, &mut ck.sc, p.b, x)
+);
+/// The type `i` with `t = Iᵢ params indices`, where no index contains a type
+/// being declared; the indices are added to `out`. `.None` when `t` is not of
+/// that form.
+_type_of_block :: (fn(ck : &mut Checker, w : &_Work, t : u32, out : &mut ArrayList(u32), ensures(match(&r, .Some(i_out) => (i_out.* < w.consts.len()), .None => true))) -> (r : Option(usize)))({
+  mut(args) := ArrayList(u32).new();
+  h := spine(&ck.st, t, &mut args);
+  i := match(w.consts.index_of(&h), .Some(i) => i, .None => return(.None));
+  n := w.params.len();
+  if(args.len() != (n + w.num_indices(i)), {
+    return(.None);
+  });
+  (mut(j) : usize) = usize(0);
+  while(j < n, j = (j + usize(1)), {
+    if(args(j) != w.params(j), {
+      return(.None);
+    });
+  });
+  while(j < args.len(), j = (j + usize(1)), {
+    if(_occurs(ck, w, args(j)), {
+      return(.None);
+    });
+    out.push(args(j));
+  });
+  .Some(i)
+});
+/// Checks the types of the block: each is a product over the block's parameters
+/// and its own indices into one common universe. Fills `w`.
+_check_types :: (fn(ck : &mut Checker, d : &InductiveDecl, w : &mut _Work, ensures(r.is_err() || (w.params.len() == d.num_params))) -> (r : Result(unit, KernelError)))({
+  (mut(i) : usize) = usize(0);
+  while(i < d.types.len(), i = (i + usize(1)), {
+    t := d.types(i);
+    try(ck.universe(t.ty));
+    (mut(n) : usize) = usize(0);
+    (mut(e) : u32) = try(ck.whnf(t.ty));
+    while(ck.st.term(e).kind == T_PI, {
+      p := ck.st.term(e);
+      x := cond(
+        (n >= d.num_params) => _local(ck, p),
+        (i == usize(0)) => {
+          x := _local(ck, p);
+          w.params.push(x);
+          x
+        },
+        true => {
+          x := w.params(n);
+          if(!try(ck.def_eq(p.a, ck.st.fvar_of(x).ty)), {
+            return(_bad(`the types of a mutual block have different parameters`));
+          });
+          x
+        }
+      );
+      e = _at(ck, p, x);
+      e = try(ck.whnf(e));
+      n = (n + usize(1));
+    });
+    if(n < d.num_params, {
+      return(_bad(`a type with fewer parameters than it declares`));
+    });
+    if(ck.st.term(e).kind != T_SORT, {
+      return(.Err(.TypeExpected));
+    });
+    l := ck.st.term(e).a;
+    f := t.flags;
+    if(i == usize(0), {
+      w.universe = l;
+      w.impredicative = f.impredicative;
+      w.large = f.large_elim;
+      if(f.impredicative && !level_is_zero(&ck.st, l), {
+        return(_bad(`a type marked impredicative that is not a proposition`));
+      });
+    }, {
+      if(!try(level_eq(&mut ck.st, l, w.universe)), {
+        return(_bad(`the types of a mutual block live in different universes`));
+      });
+      if((f.impredicative != w.impredicative) || (f.large_elim != w.large), {
+        return(_bad(`the types of a mutual block have different flags`));
+      });
+    });
+    w.num_indices.push(n - d.num_params);
+    c := ck.st.constant(t.name, w.levels);
+    w.consts.push(c);
+  });
+  .Ok(())
+});
+/// Whether a constructor has an argument that contains a type of the block.
+_is_recursive :: (fn(ck : &mut Checker, d : &InductiveDecl, w : &_Work, ensures(!r || !d.ctors.is_empty())) -> (r : bool))({
+  (mut(i) : usize) = usize(0);
+  while(i < d.ctors.len(), i = (i + usize(1)), {
+    (mut(e) : u32) = d.ctors(i).ty;
+    while(ck.st.term(e).kind == T_PI, {
+      if(_occurs(ck, w, ck.st.term(e).a), {
+        return(true);
+      });
+      e = ck.st.term(e).b;
+    });
+  });
+  false
+});
+/// How many products `t` starts with.
+_arity :: (fn(ck : &Checker, t : u32, ensures((r == usize(0)) == (ck.st.term(t).kind != T_PI))) -> (r : usize))({
+  (mut(n) : usize) = usize(0);
+  (mut(e) : u32) = t;
+  while(ck.st.term(e).kind == T_PI, {
+    e = ck.st.term(e).b;
+    n = (n + usize(1));
+  });
+  n
+});
+/// Checks the flags of the block: each may only be set for a type it is sound
+/// for. A flag that is not set needs no reason.
+_check_flags :: (fn(ck : &mut Checker, d : &InductiveDecl, w : &mut _Work, ensures(r.is_err() || (w.k == d.types(usize(0)).flags.k))) -> (r : Result(unit, KernelError)))({
+  rec := _is_recursive(ck, d, w);
+  (mut(i) : usize) = usize(0);
+  while(i < d.types.len(), i = (i + usize(1)), {
+    t := d.types(i);
+    if(t.flags.projections, {
+      cond(
+        ((t.to - t.from) != usize(1)) => return(_bad(`a type with projections that does not have exactly one constructor`)),
+        (w.num_indices(i) != usize(0)) => return(_bad(`a type with projections that has indices`)),
+        w.impredicative => return(_bad(`an impredicative type with projections`)),
+        true => ()
+      );
+    });
+    if(t.flags.eta && (!t.flags.projections || rec), {
+      return(_bad(`a type with eta that is recursive or has no projections`));
+    });
+    if(t.flags.k != d.types(usize(0)).flags.k, {
+      return(_bad(`the types of a mutual block have different flags`));
+    });
+  });
+  first := d.types(usize(0));
+  count := (first.to - first.from);
+  w.k = first.flags.k;
+  if(w.k, {
+    cond(
+      (d.types.len() != usize(1)) => return(_bad(`a mutual type marked K-like`)),
+      !level_is_zero(&ck.st, w.universe) => return(_bad(`a type marked K-like that is not always a proposition`)),
+      (count != usize(1)) => return(_bad(`a type marked K-like that does not have exactly one constructor`)),
+      (_arity(&ck.*, d.ctors(first.from).ty) != d.num_params) => return(_bad(`a type marked K-like whose constructor has fields`)),
+      true => ()
+    );
+  });
+  // Large elimination: the recursor may map a proof to data only when the
+  // proof carries none.
+  if(w.large, {
+    cond(
+      w.impredicative => return(_bad(`an impredicative type with large elimination`)),
+      level_never_zero(&ck.st, w.universe) => (),
+      (d.types.len() != usize(1)) => return(_bad(`mutual propositions with large elimination`)),
+      (count == usize(0)) => (),
+      ((count == usize(1)) && (first.flags.eta || w.k)) => (),
+      true => return(_bad(`a type that may be a proposition with large elimination, and neither eta nor K`))
+    );
+  });
+  .Ok(())
+});
+/// Checks that the types of the block occur in the argument type `t0` only as
+/// the result of a function, applied to the block's parameters.
+_check_positive :: (fn(ck : &mut Checker, w : &_Work, t0 : u32, ensures(r.is_err() || (ck.st.term(t0).lbr == u32(0)))) -> (r : Result(unit, KernelError)))({
+  (mut(e) : u32) = try(ck.whnf(t0));
+  while(_occurs(ck, w, e), {
+    p := ck.st.term(e);
+    if(p.kind != T_PI, {
+      mut(xs) := ArrayList(u32).new();
+      return(if(_type_of_block(ck, w, e, &mut xs).is_some(), .Ok(()), _bad(`an invalid occurrence of a type being declared`)));
+    });
+    if(_occurs(ck, w, p.a), {
+      return(_bad(`a type being declared occurs to the left of an arrow`));
+    });
+    x := _local(ck, p);
+    e = _at(ck, p, x);
+    e = try(ck.whnf(e));
+  });
+  .Ok(())
+});
+/// Checks the constructors, in an environment where the types are axioms: what
+/// is said of them may not depend on what they become.
+_check_ctors :: (fn(ck : &mut Checker, d : &InductiveDecl, w : &_Work, ensures(r.is_err() || (w.consts.len() == d.types.len()))) -> (r : Result(unit, KernelError)))({
+  (mut(i) : usize) = usize(0);
+  while(i < d.types.len(), i = (i + usize(1)), {
+    (mut(c) : usize) = d.types(i).from;
+    while(c < d.types(i).to, c = (c + usize(1)), {
+      (mut(e) : u32) = d.ctors(c).ty;
+      try(ck.universe(e));
+      (mut(n) : usize) = usize(0);
+      while(ck.st.term(e).kind == T_PI, {
+        p := ck.st.term(e);
+        x := if(n < d.num_params, {
+          x := w.params(n);
+          if(!try(ck.def_eq(p.a, ck.st.fvar_of(x).ty)), {
+            return(_bad(`a constructor whose parameters are not the type's`));
+          });
+          x
+        }, {
+          l := try(ck.universe(p.a));
+          if(!w.impredicative, {
+            if(!try(level_le(&mut ck.st, l, w.universe)), {
+              return(_bad(`a constructor with a field in too large a universe`));
+            });
+          });
+          try(_check_positive(ck, w, p.a));
+          _local(ck, p)
+        });
+        e = _at(ck, p, x);
+        n = (n + usize(1));
+      });
+      mut(xs) := ArrayList(u32).new();
+      if((n < d.num_params) || (_type_of_block(ck, w, e, &mut xs) != Option(usize).Some(i)), {
+        return(_bad(`a constructor that does not build its type`));
+      });
+    });
+  });
+  .Ok(())
+});
+/// Adds `c`, unless its name is taken.
+add_const :: (fn(ck : &mut Checker, c : Const, ensures(r.is_err() || (ck.env.find(c.name) != NONE))) -> (r : Result(unit, KernelError)))({
+  if(ck.env.taken(c.name), {
+    return(.Err(.AlreadyDeclared));
+  });
+  ck.env.add(c);
+  .Ok(())
+});
+/// Adds an inductive type to the environment.
+add_type :: (fn(ck : &mut Checker, name : u32, params : u32, ty : u32, info : Inductive, ensures(r.is_err() || (ck.env.find(name) != NONE))) -> (r : Result(unit, KernelError)))({
+  ck.env.inductives.push(info);
+  add_const(ck, Const(kind : C_INDUCTIVE, name : name, params : params, ty : ty, value : NONE, hint : HINT_OPAQUE, data : u32(ck.env.inductives.len() - usize(1))))
+});
+add_ctor :: (fn(ck : &mut Checker, name : u32, params : u32, ty : u32, info : Ctor, ensures(r.is_err() || (ck.env.find(name) != NONE))) -> (r : Result(unit, KernelError)))({
+  ck.env.ctors.push(info);
+  add_const(ck, Const(kind : C_CTOR, name : name, params : params, ty : ty, value : NONE, hint : HINT_OPAQUE, data : u32(ck.env.ctors.len() - usize(1))))
+});
+/// Adds the recursor `r0`, whose rules are in `rules`.
+add_rec :: (fn(ck : &mut Checker, r0 : Derived, rules : &ArrayList(Rule), ensures(r.is_err() || (ck.env.find(r0.name) != NONE))) -> (r : Result(unit, KernelError)))({
+  (mut(info) : Rec) = r0.info;
+  info.rule_from = u32(ck.env.rules.len());
+  (mut(i) : u32) = u32(0);
+  while(i < info.num_rules, i = (i + u32(1)), ck.env.rules.push(rules(usize(r0.info.rule_from + i))));
+  ck.env.recs.push(info);
+  add_const(ck, Const(kind : C_REC, name : r0.name, params : r0.params, ty : r0.ty, value : NONE, hint : HINT_OPAQUE, data : u32(ck.env.recs.len() - usize(1))))
+});
+/// A constructor type taken apart: a variable for each field, those of them
+/// that are recursive, and the type it builds.
+_Opened :: struct(fields : ArrayList(u32), recursive : ArrayList(u32), result : u32);
+_open_ctor :: (fn(ck : &mut Checker, d : &InductiveDecl, w : &_Work, ty : u32, ensures(match(&r, .Ok(o_out) => (o_out.recursive.len() <= o_out.fields.len()), .Err(_) => true))) -> (r : Result(_Opened, KernelError)))({
+  mut(fields) := ArrayList(u32).new();
+  mut(recursive) := ArrayList(u32).new();
+  (mut(e) : u32) = ty;
+  (mut(n) : usize) = usize(0);
+  while(ck.st.term(e).kind == T_PI, n = (n + usize(1)), {
+    p := ck.st.term(e);
+    if(n < d.num_params, {
+      e = _at(ck, p, w.params(n));
+    }, {
+      x := _local(ck, p);
+      fields.push(x);
+      // Recursive: a function into a type of the block.
+      (mut(a) : u32) = try(ck.whnf(p.a));
+      while(ck.st.term(a).kind == T_PI, {
+        q := ck.st.term(a);
+        y := _local(ck, q);
+        a = _at(ck, q, y);
+        a = try(ck.whnf(a));
+      });
+      mut(xs) := ArrayList(u32).new();
+      if(_type_of_block(ck, w, a, &mut xs).is_some(), recursive.push(x));
+      e = _at(ck, p, x);
+    });
+  });
+  .Ok(_Opened(fields : fields, recursive : recursive, result : e))
+});
+/// A recursive field `x` taken apart: `x xs : Iᵢ params indices`.
+_Field :: struct(xs : ArrayList(u32), type_ : usize, indices : ArrayList(u32), value : u32);
+_open_field :: (fn(ck : &mut Checker, w : &_Work, x : u32, ensures(match(&r, .Ok(f_out) => (f_out.type_ < w.consts.len()), .Err(_) => true))) -> (r : Result(_Field, KernelError)))({
+  mut(xs) := ArrayList(u32).new();
+  t0 := try(ck.infer(x));
+  (mut(e) : u32) = try(ck.whnf(t0));
+  while(ck.st.term(e).kind == T_PI, {
+    p := ck.st.term(e);
+    y := _local(ck, p);
+    xs.push(y);
+    e = _at(ck, p, y);
+    e = try(ck.whnf(e));
+  });
+  mut(indices) := ArrayList(u32).new();
+  i := match(_type_of_block(ck, w, e, &mut indices), .Some(i) => i, .None => return(_bad(`an invalid occurrence of a type being declared`)));
+  v := apply(&mut ck.st, x, &xs);
+  .Ok(_Field(xs : xs, type_ : i, indices : indices, value : v))
+});
+/// Adds the entries of `xs` to `to`.
+_extend :: (fn(to : &mut ArrayList(u32), xs : &ArrayList(u32), ensures(to.len() == (old(to.len()) + xs.len()))) -> unit)(
+  for(xs, x => to.push(x.*))
+);
+/// The constructor `c` of the block at the parameters and `fields`.
+_built :: (fn(ck : &mut Checker, d : &InductiveDecl, w : &_Work, c : usize, fields : &ArrayList(u32), ensures(ck.st.term(r).lbr == u32(0))) -> (r : u32))({
+  k := ck.st.constant(d.ctors(c).name, w.levels);
+  kp := apply(&mut ck.st, k, &w.params);
+  apply(&mut ck.st, kp, fields)
+});
+/// The first universe parameter of the recursors: `u`, or `u_1`, `u_2`, … when
+/// the block has that parameter.
+_elim_name :: (fn(ck : &mut Checker, params : u32, ensures(!ck.st.list_has(params, r))) -> (r : u32))({
+  (mut(u) : u32) = ck.st.name_lit(ANONYMOUS, "u");
+  (mut(i) : usize) = usize(1);
+  while(ck.st.list_has(params, u), i = (i + usize(1)), {
+    s := `u_${i}`;
+    u = ck.st.name_lit(ANONYMOUS, s.as_str());
+  });
+  u
+});
+/// The motive, the indices and the major premise of the recursor of type `i`.
+_target :: (fn(ck : &mut Checker, d : &InductiveDecl, w : &_Work, i : usize, ensures(r.is_err() || (i < w.consts.len()))) -> (r : Result(_Target, KernelError)))({
+  mut(indices) := ArrayList(u32).new();
+  (mut(e) : u32) = try(ck.whnf(d.types(i).ty));
+  (mut(n) : usize) = usize(0);
+  while(ck.st.term(e).kind == T_PI, n = (n + usize(1)), {
+    p := ck.st.term(e);
+    x := if(n < d.num_params, w.params(n), {
+      x := _local(ck, p);
+      indices.push(x);
+      x
+    });
+    e = _at(ck, p, x);
+    e = try(ck.whnf(e));
+  });
+  ip := apply(&mut ck.st, w.consts(i), &w.params);
+  it := apply(&mut ck.st, ip, &indices);
+  major := ck.st.fvar(ANONYMOUS, u8(0), it, NONE);
+  mut(xs) := indices.clone();
+  xs.push(major);
+  s := ck.st.sort(w.elim);
+  mt := bind(&mut ck.st, &mut ck.sc, T_PI, &xs, s, false);
+  motive := ck.st.fvar(ANONYMOUS, u8(1), mt, NONE);
+  .Ok(_Target(motive : motive, major : major, indices : indices))
+});
+/// The type of the minor premise for the constructor `c`: at its fields and an
+/// inductive hypothesis for each recursive one, the motive of what it builds.
+_minor :: (fn(ck : &mut Checker, d : &InductiveDecl, w : &_Work, targets : &ArrayList(_Target), c : usize, ensures(match(&r, .Ok(t_out) => (ck.st.term(t_out.*).lbr == u32(0)), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
+  o := try(_open_ctor(ck, d, w, d.ctors(c).ty));
+  mut(indices) := ArrayList(u32).new();
+  i := match(_type_of_block(ck, w, o.result, &mut indices), .Some(i) => i, .None => return(_bad(`a constructor that does not build its type`)));
+  m := apply(&mut ck.st, targets(i).motive, &indices);
+  v := _built(ck, d, w, c, &o.fields);
+  goal := ck.st.app(m, v);
+  mut(xs) := o.fields.clone();
+  (mut(j) : usize) = usize(0);
+  while(j < o.recursive.len(), j = (j + usize(1)), {
+    f := try(_open_field(ck, w, o.recursive(j)));
+    fm := apply(&mut ck.st, targets(f.type_).motive, &f.indices);
+    fg := ck.st.app(fm, f.value);
+    ty := bind(&mut ck.st, &mut ck.sc, T_PI, &f.xs, fg, false);
+    ih := ck.st.fvar(ANONYMOUS, u8(0), ty, NONE);
+    xs.push(ih);
+  });
+  .Ok(bind(&mut ck.st, &mut ck.sc, T_PI, &xs, goal, false))
+});
+/// Checks the block `d` and derives its recursors. The types, constructors and
+/// recursors are in the environment afterwards. `num_nested` of the types were
+/// added by `nested.yo`.
+derive_block :: (fn(ck : &mut Checker, d : &InductiveDecl, num_nested : usize, ensures(match(&r, .Ok(o_out) => (o_out.recs.len() == d.types.len()), .Err(_) => true))) -> (r : Result(Result_, KernelError)))({
+  if(d.types.is_empty(), {
+    return(_bad(`a block without a type`));
+  });
+  mut(ls) := ArrayList(u32).new();
+  (mut(i) : usize) = usize(0);
+  while(i < ck.st.list_len(d.params), i = (i + usize(1)), {
+    n := ck.st.list_at(d.params, i);
+    l := ck.st.level_param(n);
+    ls.push(l);
+  });
+  mut(names) := ArrayList(u32).new();
+  for(&d.types, t => names.push(t.name));
+  mut(w) := _Work(
+    levels : ck.st.list(&ls),
+    names : names,
+    consts : ArrayList(u32).new(),
+    params : ArrayList(u32).new(),
+    num_indices : ArrayList(usize).new(),
+    universe : ZERO,
+    elim : ZERO,
+    impredicative : false,
+    large : false,
+    k : false
+  );
+  ck.start(d.params);
+  try(_check_types(ck, d, &mut w));
+  try(_check_flags(ck, d, &mut w));
+  m := ck.env.mark();
+  for(&d.types, t => {
+    try(add_const(ck, Const(kind : C_AXIOM, name : t.name, params : d.params, ty : t.ty, value : NONE, hint : HINT_OPAQUE, data : NONE)));
+  });
+  ck.start(d.params);
+  try(_check_ctors(ck, d, &w));
+  ck.env.release(m);
+  // The types and constructors as what they are.
+  rec := _is_recursive(ck, d, &w);
+  all := ck.st.list(&w.names);
+  mut(infos) := ArrayList(Inductive).new();
+  mut(ctors) := ArrayList(Ctor).new();
+  i = usize(0);
+  while(i < d.types.len(), i = (i + usize(1)), {
+    t := d.types(i);
+    mut(cs) := ArrayList(u32).new();
+    (mut(c) : usize) = t.from;
+    while(c < t.to, c = (c + usize(1)), cs.push(d.ctors(c).name));
+    cl := ck.st.list(&cs);
+    info := Inductive(num_params : u32(d.num_params), num_indices : u32(w.num_indices(i)), num_nested : u32(num_nested), all : all, ctors : cl, is_rec : rec, flags : t.flags);
+    infos.push(info);
+    try(add_type(ck, t.name, d.params, t.ty, info));
+    c = t.from;
+    while(c < t.to, c = (c + usize(1)), {
+      fields := (_arity(&ck.*, d.ctors(c).ty) - d.num_params);
+      ci := Ctor(induct : t.name, cidx : u32(c - t.from), num_params : u32(d.num_params), num_fields : u32(fields));
+      ctors.push(ci);
+      try(add_ctor(ck, d.ctors(c).name, d.params, d.ctors(c).ty, ci));
+    });
+  });
+  ck.start(d.params);
+  // The recursors.
+  (mut(rec_params) : u32) = d.params;
+  (mut(rec_levels) : u32) = w.levels;
+  if(w.large, {
+    u := _elim_name(ck, d.params);
+    w.elim = ck.st.level_param(u);
+    mut(ps) := ArrayList(u32).new();
+    ps.push(u);
+    i = usize(0);
+    while(i < ck.st.list_len(d.params), i = (i + usize(1)), ps.push(ck.st.list_at(d.params, i)));
+    rec_params = ck.st.list(&ps);
+    mut(rs) := ArrayList(u32).new();
+    rs.push(w.elim);
+    _extend(&mut rs, &ls);
+    rec_levels = ck.st.list(&rs);
+  });
+  mut(targets) := ArrayList(_Target).new();
+  mut(shared) := w.params.clone();
+  i = usize(0);
+  while(i < d.types.len(), i = (i + usize(1)), {
+    t := try(_target(ck, d, &w, i));
+    shared.push(t.motive);
+    targets.push(t);
+  });
+  mut(minors) := ArrayList(u32).new();
+  i = usize(0);
+  while(i < d.ctors.len(), i = (i + usize(1)), {
+    ty := try(_minor(ck, d, &w, &targets, i));
+    x := ck.st.fvar(ANONYMOUS, u8(0), ty, NONE);
+    minors.push(x);
+    shared.push(x);
+  });
+  mut(recs) := ArrayList(Derived).new();
+  mut(rules) := ArrayList(Rule).new();
+  mut(rec_consts) := ArrayList(u32).new();
+  mut(rec_names) := ArrayList(u32).new();
+  i = usize(0);
+  while(i < d.types.len(), i = (i + usize(1)), {
+    n := ck.st.name_lit(d.types(i).name, "rec");
+    rec_names.push(n);
+    c := ck.st.constant(n, rec_levels);
+    // The recursor at the parameters, the motives and the minor premises.
+    cs := apply(&mut ck.st, c, &shared);
+    rec_consts.push(cs);
+  });
+  i = usize(0);
+  while(i < d.types.len(), i = (i + usize(1)), {
+    t := d.types(i);
+    from := rules.len();
+    if(w.large, {
+      (mut(c) : usize) = t.from;
+      while(c < t.to, c = (c + usize(1)), {
+        o := try(_open_ctor(ck, d, &w, d.ctors(c).ty));
+        (mut(v) : u32) = apply(&mut ck.st, minors(c), &o.fields);
+        (mut(j) : usize) = usize(0);
+        while(j < o.recursive.len(), j = (j + usize(1)), {
+          f := try(_open_field(ck, &w, o.recursive(j)));
+          ri := apply(&mut ck.st, rec_consts(f.type_), &f.indices);
+          rv := ck.st.app(ri, f.value);
+          ih := bind(&mut ck.st, &mut ck.sc, T_LAM, &f.xs, rv, false);
+          v = ck.st.app(v, ih);
+        });
+        mut(xs) := shared.clone();
+        _extend(&mut xs, &o.fields);
+        rhs := bind(&mut ck.st, &mut ck.sc, T_LAM, &xs, v, false);
+        rules.push(Rule(ctor : d.ctors(c).name, num_fields : u32(o.fields.len()), rhs : rhs));
+      });
+    });
+    g0 := apply(&mut ck.st, targets(i).motive, &targets(i).indices);
+    goal := ck.st.app(g0, targets(i).major);
+    mut(xs) := shared.clone();
+    _extend(&mut xs, &targets(i).indices);
+    xs.push(targets(i).major);
+    ty := bind(&mut ck.st, &mut ck.sc, T_PI, &xs, goal, false);
+    recs.push(
+      Derived(
+        name : rec_names(i),
+        params : rec_params,
+        ty : ty,
+        info : Rec(
+          num_params : u32(d.num_params),
+          num_indices : u32(w.num_indices(i)),
+          num_motives : u32(d.types.len()),
+          num_minors : u32(minors.len()),
+          all : all,
+          k : w.k,
+          induct : t.name,
+          rule_from : u32(from),
+          num_rules : u32(rules.len() - from)
+        )
+      )
+    );
+  });
+  for(&recs, x => {
+    try(add_rec(ck, x.*, &rules));
+  });
+  // What was derived is checked like anything else: the type of each recursor,
+  // and that each rule keeps the type.
+  ck.start(rec_params);
+  i = usize(0);
+  while(i < recs.len(), i = (i + usize(1)), {
+    try(ck.universe(recs(i).ty));
+    (mut(c) : usize) = d.types(i).from;
+    while(c < d.types(i).to, c = (c + usize(1)), {
+      o := try(_open_ctor(ck, d, &w, d.ctors(c).ty));
+      mut(indices) := ArrayList(u32).new();
+      if(_type_of_block(ck, &w, o.result, &mut indices).is_none(), {
+        return(_bad(`a constructor that does not build its type`));
+      });
+      r1 := apply(&mut ck.st, rec_consts(i), &indices);
+      v := _built(ck, d, &w, c, &o.fields);
+      redex := ck.st.app(r1, v);
+      expected := try(ck.infer(redex));
+      reduct := try(ck.whnf(redex));
+      actual := try(ck.infer(reduct));
+      if(!try(ck.def_eq(actual, expected)), {
+        return(_bad(`a derived computation rule changes the type`));
+      });
+    });
+  });
+  .Ok(Result_(infos : infos, ctors : ctors, recs : recs, rules : rules, params : w.params.clone()))
+});
+export(BlockType, BlockCtor, InductiveDecl, Derived, Result_, derive_block, add_const, add_type, add_ctor, add_rec);

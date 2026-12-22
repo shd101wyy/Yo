@@ -13,11 +13,15 @@
   C_DEF,
   C_THEOREM,
   C_OPAQUE,
+  C_QUOT,
   HINT_OPAQUE
 } :: import("./env.yo");
 { level_is_zero } :: import("./level.yo");
 { Checker } :: import("./check.yo");
 { Reader } :: import("./reader.yo");
+{ declare_block, block_names, block_is_unsafe } :: import("./block.yo");
+{ check_quot } :: import("./quot.yo");
+{ settle } :: import("./native.yo");
 /// The name `id` as Lean writes it, but without `«»`.
 name_text :: (fn(st : &Store, id : u32, ensures(r.len() > usize(0))) -> (r : String))({
   if(id == ANONYMOUS, {
@@ -156,8 +160,33 @@ _declare :: (fn(ck : &mut Checker, rep : &mut Report, d : &Decl, allowed : &Opti
       rep.opaques = (rep.opaques + usize(1));
       .Ok(())
     },
-    .Quot(_, _) => .Err(.NotYet(`quotients are not checked yet`)),
-    .Inductives(_) => .Err(.NotYet(`inductive types are not checked yet`))
+    .Quot(h, kind) => {
+      try(_header(ck, h.*));
+      try(check_quot(ck, h.*, kind.*));
+      ck.env.add(Const(kind : C_QUOT, name : h.name, params : h.params, ty : h.ty, value : NONE, hint : HINT_OPAQUE, data : kind.*));
+      rep.quotients = (rep.quotients + usize(1));
+      .Ok(())
+    },
+    .Inductives(b) => {
+      if(try(block_is_unsafe(b)), {
+        names := block_names(b);
+        for(&names, n => {
+          if(ck.env.taken(n.*), {
+            return(.Err(.AlreadyDeclared));
+          });
+          ck.env.skip(n.*);
+        });
+        rep.skipped = (rep.skipped + b.types.len());
+        return(.Ok(()));
+      });
+      for(&b.types, t => {
+        try(_header(ck, t.head));
+      });
+      try(declare_block(ck, b));
+      settle(ck);
+      rep.inductives = (rep.inductives + b.types.len());
+      .Ok(())
+    }
   )
 );
 /// The name a declaration states first.
