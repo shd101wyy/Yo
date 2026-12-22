@@ -1505,8 +1505,17 @@ _run_fix_unsafe_wraps :: (
   });
   (n_failed : usize) = usize(0);
   for(files, f => {
-    outcome := try(mm_load_file(f, &std_path, false, io));
-    if(!outcome.ok, {
+    // A file that cannot be loaded at all, for the manifest above it say, is
+    // one that does not evaluate: the others are still fixed.
+    ok := match(
+      mm_load_file(f, &std_path, false, io),
+      .Ok(outcome) => outcome.ok,
+      .Err(err) => {
+        eprintln(`error: ${err.*.to_string()}`);
+        false
+      }
+    );
+    if(!ok, {
       n_failed = (n_failed + usize(1));
       match(_take_load_error(), .Some(rendered) => emit_rendered_text(&rendered), .None => ());
       println(`fix: unsafe-wraps: ${f} does not evaluate; its sites up to the error are wrapped, run \`yo check ${f}\` for the rest`);
