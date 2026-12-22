@@ -413,9 +413,10 @@ region solver:
    write-back, so the caller's holder holds every place the call's other
    storable arguments carried (a later use after one died is E0911); a
    returned cell must spell the origin it holds (E0923); a `&mut` under a
-   cell is walled (E0909) until
-   `issues/2026-12-20-a-mut-reborrow-stored-through-another-mut-parameter-leaves-the-original-usable.md`
-   is fixed; the no-origin positions still reject it (E0909). A `&T` of a type holding one inline is
+   cell is a borrow like any other (its wall went with the reborrow rule
+   for a store into a parameter's storage,
+   `REFERENCES_AND_ORIGINS.param-store-reborrow`); the no-origin positions
+   still reject it (E0909). A `&T` of a type holding one inline is
    passed as the caller's address; the cell is not `Sync`
    (`issues/fixed/2026-11-11-how-the-checker-knows-a-type-is-interior-mutable.md`).
 4. **Liveness** is decision 18's, unchanged: freezes end at last use,
@@ -476,6 +477,14 @@ Around them:
   element while the reborrow lived). The union is what keeps the holder
   frozen while the reborrow lives; the first text asserted that in prose,
   the type now carries it.
+  A reborrow STORED into a parameter's storage (`a.* = .Some(&mut b.*)`,
+  a field store `a.r = …`, a store through a cell's `&` path) lands in the
+  caller's storage and is for the origin the holder's type spells (`p`),
+  which outlives the call: the parameter it reborrows is exclusive (a
+  `&mut` reborrow) or frozen (a `&` one) from the store to the end of the
+  body, Rust's "reborrowed for `'p`" (`REFERENCES_AND_ORIGINS.param-store-reborrow`,
+  2026-12-21;
+  `issues/fixed/2026-12-20-a-mut-reborrow-stored-through-another-mut-parameter-leaves-the-original-usable.md`).
 - **Drops that use no root** (R4's `may_dangle` obligation; restated
   transitively 2026-11-07, VERDICTS-30 D1): a drop uses its roots iff the
   dropped type reaches, through fields, payloads, elements and cell

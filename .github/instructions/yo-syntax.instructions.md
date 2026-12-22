@@ -175,7 +175,7 @@ guards it; `plans/archive/FMT_PAREN_ELISION.md`). Write the bare forms directly.
   rejected (no list of minted names). A program the compiler synthesizes and lexes itself is
   exempt (`auto-generated://`); so is the `main` `yo test` appends to a test file it compiles with
   `--test-harness` (`__yo_test_env`, `__yo_test_idx`, `__yo_test_io`). Uses are legal: calling a builtin by name without
-  declaring it, or `externs.__yo_async_send_start(…)` through a module value; destructuring such a name into a
+  declaring it, or `externs.__yo_file_open(…)` through a module value; destructuring such a name into a
   binding is not (`{ __yo_x } :: externs`). errno is `std/libc/errno`'s `last_errno()`, the I/O backend teardown
   `std/sys/process`'s `reset_io_backend()`; a white-box runtime test lives beside its std module.
 - `size_of`, `align_of`, `type_of`, `type_id` are the only spellings (there is no `sizeof`).
@@ -544,10 +544,11 @@ main :: (fn() -> unit)({
   tuple, an array, a unique `Box` (`Box.new(&x)` is a `Box(&i32)`; decision `N2d-box`). A constructor call lends each reference field's place (`at : &x`), freezing the lent roots
   (E0911); returning one whose origin names a local is E0912. A `&T` field is `Copy`; a `&mut T` field makes
   the holder move-only unless it derives `Copy, Clone`. An `ArrayList(&T)` carries its element's origins
-  (`s.split(",").collect(ArrayList(&str))` borrows `s`), and a cell over `&T` (`RefCell(&T)`, `UnsafeCell(&T)`)
-  carries it invariant (E0923; decision `N2d-cell`). A reference inside another container or a counted handle
-  (`HashMap(K, &V)`, `Deque(&T)`, `Rc`, `Arc`), a `&mut` under a cell (`UnsafeCell(&mut T)`, also as an
-  `ArrayList` element) or one erased into a `Dyn` (`dyn(Box.new(v))`) is E0909.
+  (`s.split(",").collect(ArrayList(&str))` borrows `s`), and a cell over a reference (`RefCell(&T)`,
+  `UnsafeCell(&mut T)`) carries it invariant (E0923; decision `N2d-cell`); a reborrow stored through a cell or
+  a parameter keeps its source borrowed (`param-store-reborrow`). A reference inside another container or a
+  counted handle (`HashMap(K, &V)`, `Deque(&T)`, `Rc`, `Arc`) or one erased into a `Dyn` (`dyn(Box.new(v))`)
+  is E0909.
 
 ## Values: moves, `Copy`, `Clone`, `Drop`
 

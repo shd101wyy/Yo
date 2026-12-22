@@ -834,6 +834,52 @@ The standard library keeps Rust's method names (`push`, `pop`, `len`, `insert`, 
 | `sync::Weak`, `atomic::Ordering` | `ArcWeak`, `MemoryOrder` | One flat prelude namespace: `Weak` and `Ordering` are taken. |
 | `Duration` over `u64` / `u128` | `Duration` over `i64`, `as_millis() -> i64` | There are no 128-bit integers, and a negative span is representable. |
 | `serde_json::from_str`, `to_string` | `parse`, `stringify` (`json`, `toml`) | One verb pair for every text format. |
+| `num_bigint::BigUint` (a crate) | `BigNat` (`std/big-nat`) | The name of the domain, a natural number with no sign and no width; `BigInt` is left for a signed type. |
 | `x.sqrt()`, `f64::consts::PI`, `f64::MAX` | `import("std/math");`, then `x.sqrt()`, `f64.PI`, `f64.MAX` | The import registers the float methods and constants; the module exports no names. |
 
 A Rust name that does not resolve (E0401) prints the Yo spelling and its import as help.
+
+## Big naturals
+
+`BigNat` (`std/big-nat`) is an unsigned integer with no width: zero, one, `2^65536`. It has the integers'
+operators and the integers' failure rules, and nothing overflows.
+
+```yo
+{ BigNat } :: import("std/big-nat");
+{ println } :: import("std/fmt");
+
+main :: (fn() -> unit)({
+  match(
+    "123456789012345678901234567890".parse(BigNat),
+    .Ok(n) => println(`divided by 7: ${(n / BigNat.from(u64(7)))}`),
+    .Err(e) => println(`not a number: ${e}`)
+  );
+});
+export(main);
+```
+
+There is no big integer literal. A value comes from an integer, `BigNat.from(v)` for the five unsigned
+types and `BigNat.try_from(v)` or `v.try_into(BigNat)` for all ten (a negative value is
+`.Err(TryFromIntError.OutOfRange)`). It can also come from text, `s.parse(BigNat)` or
+`BigNat.from_str_radix(s, radix)`. `BigNat.zero()`, `BigNat.one()` and `BigNat.default()` are the
+constants.
+
+| Operation | Spelling | When it cannot answer |
+| --- | --- | --- |
+| arithmetic | `a + b`, `a - b`, `a * b`, `a / b`, `a % b`; `a.add(&b)`, `a.sub(&b)`, `a.mul(&b)`, `a.div(&b)`, `a.rem(&b)`, `a.div_rem(&b)` | `-` below zero and `/`, `%` by zero trap, as for `u64` |
+| checked and saturating forms | `a.checked_sub(&b)`, `a.saturating_sub(&b)`, `a.checked_div(&b)`, `a.checked_rem(&b)` | `.None`, or zero for `saturating_sub` |
+| bits | `a & b`, `a \| b`, `a ^ b`, `a << n`, `a >> n` (`n : u32`); `a.and(&b)`, `a.or(&b)`, `a.xor(&b)`, `a.shl(n)`, `a.shr(n)`, `a.bits()` | no count is too large; there is no `~` |
+| power and gcd | `a.pow(exp)` (`exp : u32`, `pow(0, 0)` is 1), `a.gcd(&b)` (`gcd(0, 0)` is 0) | |
+| order | `==`, `!=`, `<`, `<=`, `>`, `>=`, `a.cmp(&b)`, `a.is_zero()` | |
+| text out | `${a}`, `a.to_string()`, `a.to_str_radix(radix)` (2..=36, lower-case); `${a:x}`, `${a:#X}`, `${a:b}`, `${a:o}`, `${a:+}`, `${a:>40}`, `${a:020}` as for the integers | a radix outside 2..=36 traps |
+| text in | `s.parse(BigNat)`, `BigNat.from_str_radix(s, radix)`: an optional `+`, then digits below the radix | `ParseIntError`: `Empty`, `InvalidDigit`, `InvalidRadix` |
+| integers out | `a.try_into(u8)`, `u8.try_from(a)`, for the ten integer types | `.Err(TryFromIntError.OutOfRange)` |
+
+A `BigNat` owns its digits. `b := a` moves it, and `a.clone()` copies it: it is not `Copy`. It is `Eq`, `Ord`,
+`Hash` (a `HashMap` key), `Display`, `Debug` (the decimal digits), `Default`, `One`, `Send` and `Sync`. The
+operators take their operands by value, as every operator trait does, so `(a + b) == c` uses up `a` and `b`.
+To keep the operands, call the named methods, which borrow (`a.add(&b)`), or clone (`a.clone() + b.clone()`).
+
+The algorithms are schoolbook: multiplication and Knuth's division are O(n·m) in the number of 32-bit
+limbs, and conversion to and from text is quadratic in the number of digits. `scripts/big-nat-oracle.py`
+checks the arithmetic against CPython's `int` on every CI run. It is not proved.

@@ -108,6 +108,8 @@ pragma(Pragma.AllowUnsafe);
   local_borrows_mark,
   local_borrows_truncate,
   local_borrow_joins_truncate,
+  local_borrow_body_begin,
+  local_borrow_body_end,
   local_borrow_flow_restore,
   local_borrow_flow_region_begin,
   local_borrow_flow_note_exit,
@@ -1821,13 +1823,17 @@ evaluate_begin_expression :: (
   // and its end drops the flow state it pushed (`local_borrow_flow_restore`).
   if(is_evaluating_function_body_begin_block, {
     _ := local_borrow_flow_region_begin();
+    local_borrow_body_begin(expr);
   });
   if(scope_release_active() && is_evaluating_function_body_begin_block && (ctx.ctfe_depth == usize(0)), {
     sr_saved_depth := scope_release_depth();
     sr_mark := scope_release_mark();
     sr_entry := snapshot_env(env_in);
     scope_release_set_depth(sr_saved_depth + usize(1));
-    sr_r := try(_evaluate_begin_expression_impl(expr, env_in, ctx, variables_to_add, is_evaluating_function_body_begin_block));
+    // The body's end is popped on every path out of it, an error included.
+    sr_res := _evaluate_begin_expression_impl(expr, env_in, ctx, variables_to_add, is_evaluating_function_body_begin_block);
+    local_borrow_body_end(lb_mark);
+    sr_r := try(sr_res);
     match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&sr_r)), .Some(sr_info) => try(_reject_brace_block_for_struct(expr, Option(TypeValue).Some(sr_info.ty()), ctx)), .None => ());
     scope_release_set_depth(sr_saved_depth);
     if(sr_saved_depth == usize(0), {
@@ -1839,7 +1845,11 @@ evaluate_begin_expression :: (
     local_borrow_flow_restore(lb_mark);
     return(.Ok(sr_r));
   });
-  lb_r := try(_evaluate_begin_expression_impl(expr, env_in, ctx, variables_to_add, is_evaluating_function_body_begin_block));
+  lb_res := _evaluate_begin_expression_impl(expr, env_in, ctx, variables_to_add, is_evaluating_function_body_begin_block);
+  if(is_evaluating_function_body_begin_block, {
+    local_borrow_body_end(lb_mark);
+  });
+  lb_r := try(lb_res);
   match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&lb_r)), .Some(lb_info) => try(_reject_brace_block_for_struct(expr, Option(TypeValue).Some(lb_info.ty()), ctx)), .None => ());
   local_borrows_truncate(lb_mark);
   if(is_evaluating_function_body_begin_block, {

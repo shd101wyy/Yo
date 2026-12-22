@@ -83,6 +83,7 @@ export(main);
 - Integer literals take their type from the slot; otherwise write `i32(1)`.
   Distinct integer types never mix implicitly; `usize(n)` converts. Overflow,
   division by zero and out-of-bounds indexing trap (`wrapping_add` wraps).
+  `BigNat` (`std/big-nat`) has no width and no literal: `s.parse(BigNat)`.
 
 ## Types, traits, generics
 
@@ -93,7 +94,6 @@ export(main);
 
 Point :: struct(x : i32, y : i32);
 derive(Point, Copy, Clone, Eq(Point), Debug);
-// Display is written by hand: `fmt` writes into the Formatter.
 impl(
   Point,
   Display(
@@ -134,7 +134,7 @@ export(main);
 - Constructors take named fields. Variants are declared without a dot
   (`enum(Leaf, Node(v : i32))`) and built or matched with one (`.Some(v)`). A
   type names itself `Self` in its definition (`next : Option(Box(Self))`).
-- No overloading; operators are trait methods (`Eq`, `Ord`, `Add`, ...).
+- Operators are trait methods (`Eq`, `Ord`, `Add`, ...).
 - Derivable: `Copy` (with `Clone`), `Clone`, `Eq(T)`, `Ord(T)`, `Hash`,
   `Default`, `Debug` (import `std/fmt`); other traits, `Display` (`println`,
   `${x}`) included, are written `impl`s (E0635). `to_string()` and
@@ -229,7 +229,6 @@ export(main);
 
 Grid :: struct(a : i32, b : i32);
 
-// A returned reference is rooted at a reference parameter.
 larger :: (fn(g : &mut Grid) -> &mut i32)(
   cond((g.a >= g.b) => &mut g.a, true => &mut g.b)
 );
@@ -551,6 +550,7 @@ gets a help line with the Yo spelling.
 | `thread::spawn`, `JoinHandle<T>` | `Thread(T).spawn((io : Io) => ..)`, `t.join()` |
 | `expr?` | `try(expr)`: a builtin, not an operator |
 | `sync::Weak`, `atomic::Ordering` | `ArcWeak`, `MemoryOrder` |
+| `num_bigint::BigUint` | `BigNat` (`std/big-nat`) |
 
 ## Where to look next
 

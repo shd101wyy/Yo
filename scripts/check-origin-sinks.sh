@@ -34,7 +34,7 @@
 # Usage (from the repository root):
 #   bash scripts/check-origin-sinks.sh
 #   YO=<yo binary> bash scripts/check-origin-sinks.sh --totality
-# The totality run is about ten `yo check` calls; ./src dominates (a few
+# The totality run is about twenty `yo check` calls; ./src dominates (a few
 # minutes, a heavy step locally).
 
 set -uo pipefail
@@ -62,11 +62,20 @@ totality() {
   out=$(mktemp -d)
   trap 'rm -rf "$out"' RETURN
   local targets=(./src ./std tests/origins/corpus)
-  local t
-  for t in tests/ref_*.test.yo tests/local_borrows*.test.yo tests/impl_ref*.test.yo \
-           tests/origin_*.test.yo tests/for_macro_borrow*.test.yo tests/async-await.test.yo \
-           tests/origins/*.test.yo; do
-    [ -f "$t" ] && targets+=("$t")
+  local t g
+  local -a matched
+  # A glob that matches nothing is an error: these were snake_case names, and a
+  # rename left thirteen files unaudited with the gate green
+  # (issues/fixed/2026-12-22-the-origin-totality-audit-skips-thirteen-test-files-renamed-to-kebab-case.md).
+  for g in 'tests/ref-*.test.yo' 'tests/local-borrows*.test.yo' 'tests/impl-ref*.test.yo' \
+           'tests/origin-*.test.yo' 'tests/for-macro-borrow*.test.yo' 'tests/async-await.test.yo' \
+           'tests/origins/*.test.yo'; do
+    mapfile -t matched < <(compgen -G "$g" | sort)
+    if [ "${#matched[@]}" -eq 0 ]; then
+      echo "origin totality: no file matches $g, so what it names is not audited"
+      return 1
+    fi
+    targets+=("${matched[@]}")
   done
   local i=0 rc unchecked=0
   for t in "${targets[@]}"; do

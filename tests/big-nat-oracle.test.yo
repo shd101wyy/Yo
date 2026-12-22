@@ -1,0 +1,250 @@
+// `std/big-nat` against CPython's `int`: every row of
+// `tests/fixtures/big-nat-oracle-cases.yo` holds operands and the answers
+// Python computed (`scripts/big-nat-oracle.py`), and each test runs one
+// operation's rows. A failure names the operation, the row's index in the
+// generated file and the operands; `--test-name-pattern "oracle: div_rem"`
+// reruns one operation.
+{ assert } :: import("std/assert");
+{ BigNat } :: import("std/big-nat");
+{ String, ParseIntError } :: import("std/string");
+{ Display } :: import("std/fmt");
+{ add_cases, checked_sub_cases, saturating_sub_cases, mul_cases, div_rem_cases, gcd_cases, and_cases, or_cases, xor_cases, cmp_cases, shl_cases, shr_cases, pow_cases, to_str_radix_cases, from_str_radix_cases, int_in_cases, int_out_cases } :: import("./fixtures/big-nat-oracle-cases.yo");
+
+/// The decimal operand `s`, which must parse.
+_a :: (fn(s : &str) -> BigNat)(
+  match(s.parse(BigNat), .Ok(v) => v, .Err(_) => __yo_panic("an oracle operand did not parse"))
+);
+/// The decimal `s` as a `u32` (a shift count, an exponent, a radix).
+_count :: (fn(s : &str) -> u32)(
+  match(s.parse(u32), .Ok(v) => v, .Err(_) => __yo_panic("an oracle count did not parse"))
+);
+/// Fail with the operation, the row and its operands.
+_row_failed :: (fn(op : &str, i : usize, a : &str, b : &str, got : &String) -> unit)(
+  assert(false, `${op} #${i}: a = ${a}, b = ${b}: got ${got.*}`)
+);
+
+test("oracle: add", {
+  cases := add_cases();
+  (mut(i) : usize) = usize(0);
+  while(i < cases.len(), i = (i + usize(1)), {
+    r := _a(cases(i).a).add(&_a(cases(i).b));
+    if(r != _a(cases(i).out0), {
+      _row_failed("add", i, cases(i).a, cases(i).b, &r.to_string());
+    });
+  });
+});
+test("oracle: checked_sub", {
+  cases := checked_sub_cases();
+  (mut(i) : usize) = usize(0);
+  while(i < cases.len(), i = (i + usize(1)), {
+    r := _a(cases(i).a).checked_sub(&_a(cases(i).b));
+    ok := match(&r, .Some(d) => ((cases(i).out0 != "none") && (d.* == _a(cases(i).out0))), .None => (cases(i).out0 == "none"));
+    if(!ok, {
+      _row_failed("checked_sub", i, cases(i).a, cases(i).b, &match(r, .Some(d) => d.to_string(), .None => `none`));
+    });
+  });
+});
+test("oracle: saturating_sub", {
+  cases := saturating_sub_cases();
+  (mut(i) : usize) = usize(0);
+  while(i < cases.len(), i = (i + usize(1)), {
+    r := _a(cases(i).a).saturating_sub(&_a(cases(i).b));
+    if(r != _a(cases(i).out0), {
+      _row_failed("saturating_sub", i, cases(i).a, cases(i).b, &r.to_string());
+    });
+  });
+});
+test("oracle: mul", {
+  cases := mul_cases();
+  (mut(i) : usize) = usize(0);
+  while(i < cases.len(), i = (i + usize(1)), {
+    r := _a(cases(i).a).mul(&_a(cases(i).b));
+    if(r != _a(cases(i).out0), {
+      _row_failed("mul", i, cases(i).a, cases(i).b, &r.to_string());
+    });
+  });
+});
+test("oracle: div_rem", {
+  cases := div_rem_cases();
+  (mut(i) : usize) = usize(0);
+  while(i < cases.len(), i = (i + usize(1)), {
+    (q, r) := _a(cases(i).a).div_rem(&_a(cases(i).b));
+    if((q != _a(cases(i).out0)) || (r != _a(cases(i).out1)), {
+      _row_failed("div_rem", i, cases(i).a, cases(i).b, &`${q} rem ${r}`);
+    });
+  });
+});
+test("oracle: gcd", {
+  cases := gcd_cases();
+  (mut(i) : usize) = usize(0);
+  while(i < cases.len(), i = (i + usize(1)), {
+    r := _a(cases(i).a).gcd(&_a(cases(i).b));
+    if(r != _a(cases(i).out0), {
+      _row_failed("gcd", i, cases(i).a, cases(i).b, &r.to_string());
+    });
+  });
+});
+test("oracle: and", {
+  cases := and_cases();
+  (mut(i) : usize) = usize(0);
+  while(i < cases.len(), i = (i + usize(1)), {
+    r := _a(cases(i).a).and(&_a(cases(i).b));
+    if(r != _a(cases(i).out0), {
+      _row_failed("and", i, cases(i).a, cases(i).b, &r.to_string());
+    });
+  });
+});
+test("oracle: or", {
+  cases := or_cases();
+  (mut(i) : usize) = usize(0);
+  while(i < cases.len(), i = (i + usize(1)), {
+    r := _a(cases(i).a).or(&_a(cases(i).b));
+    if(r != _a(cases(i).out0), {
+      _row_failed("or", i, cases(i).a, cases(i).b, &r.to_string());
+    });
+  });
+});
+test("oracle: xor", {
+  cases := xor_cases();
+  (mut(i) : usize) = usize(0);
+  while(i < cases.len(), i = (i + usize(1)), {
+    r := _a(cases(i).a).xor(&_a(cases(i).b));
+    if(r != _a(cases(i).out0), {
+      _row_failed("xor", i, cases(i).a, cases(i).b, &r.to_string());
+    });
+  });
+});
+test("oracle: cmp", {
+  cases := cmp_cases();
+  (mut(i) : usize) = usize(0);
+  while(i < cases.len(), i = (i + usize(1)), {
+    c := _a(cases(i).a).cmp(&_a(cases(i).b));
+    got := match(c, .Less => "less", .Equal => "equal", .Greater => "greater");
+    if(got != cases(i).out0, {
+      _row_failed("cmp", i, cases(i).a, cases(i).b, &got.to_owned());
+    });
+  });
+});
+test("oracle: shl", {
+  cases := shl_cases();
+  (mut(i) : usize) = usize(0);
+  while(i < cases.len(), i = (i + usize(1)), {
+    r := _a(cases(i).a).shl(_count(cases(i).b));
+    if(r != _a(cases(i).out0), {
+      _row_failed("shl", i, cases(i).a, cases(i).b, &r.to_string());
+    });
+  });
+});
+test("oracle: shr", {
+  cases := shr_cases();
+  (mut(i) : usize) = usize(0);
+  while(i < cases.len(), i = (i + usize(1)), {
+    r := _a(cases(i).a).shr(_count(cases(i).b));
+    if(r != _a(cases(i).out0), {
+      _row_failed("shr", i, cases(i).a, cases(i).b, &r.to_string());
+    });
+  });
+});
+test("oracle: pow", {
+  cases := pow_cases();
+  (mut(i) : usize) = usize(0);
+  while(i < cases.len(), i = (i + usize(1)), {
+    r := _a(cases(i).a).pow(_count(cases(i).b));
+    if(r != _a(cases(i).out0), {
+      _row_failed("pow", i, cases(i).a, cases(i).b, &r.to_string());
+    });
+  });
+});
+test("oracle: to_str_radix", {
+  cases := to_str_radix_cases();
+  (mut(i) : usize) = usize(0);
+  while(i < cases.len(), i = (i + usize(1)), {
+    t := _a(cases(i).a).to_str_radix(_count(cases(i).b));
+    if(t != cases(i).out0, {
+      _row_failed("to_str_radix", i, cases(i).a, cases(i).b, &t);
+    });
+  });
+});
+/// The variant's name, as the fixture spells it.
+_err_name :: (fn(e : ParseIntError) -> String)(
+  match(
+    e,
+    .Empty => `err:Empty`,
+    .InvalidDigit => `err:InvalidDigit`,
+    .PosOverflow => `err:PosOverflow`,
+    .NegOverflow => `err:NegOverflow`,
+    .InvalidRadix => `err:InvalidRadix`
+  )
+);
+test("oracle: from_str_radix", {
+  cases := from_str_radix_cases();
+  (mut(i) : usize) = usize(0);
+  while(i < cases.len(), i = (i + usize(1)), {
+    got := match(BigNat.from_str_radix(cases(i).a, _count(cases(i).b)), .Ok(v) => v.to_string(), .Err(e) => _err_name(e));
+    if(got != cases(i).out0, {
+      _row_failed("from_str_radix", i, cases(i).a, cases(i).b, &got);
+    });
+  });
+});
+/// `r` as the fixture writes a conversion's answer.
+_shown :: (fn(generic(T : Type), r : Result(T, TryFromIntError), where(T <: Display)) -> String)(
+  match(r, .Ok(v) => v.to_string(), .Err(_) => `err`)
+);
+/// Is `t` a `usize` or `isize` of the other word size (`usize64` on wasm32)?
+_other_word :: (fn(t : &str) -> bool)(
+  cond((size_of(usize) == usize(4)) => ((t == "usize64") || (t == "isize64")), true => ((t == "usize32") || (t == "isize32")))
+);
+/// `BigNat.try_from` of the integer type `t` holding the decimal `s`.
+_into :: (fn(s : &str, t : &str) -> String)({
+  wide := match(s.parse(i64), .Ok(v) => v, .Err(_) => i64(0));
+  big := match(s.parse(u64), .Ok(v) => v, .Err(_) => u64(0));
+  cond(
+    (t == "u8") => _shown(BigNat.try_from(u8(big))),
+    (t == "u16") => _shown(BigNat.try_from(u16(big))),
+    (t == "u32") => _shown(BigNat.try_from(u32(big))),
+    (t == "u64") => _shown(BigNat.try_from(big)),
+    ((t == "usize32") || (t == "usize64")) => _shown(BigNat.try_from(usize(big))),
+    (t == "i8") => _shown(BigNat.try_from(i8(wide))),
+    (t == "i16") => _shown(BigNat.try_from(i16(wide))),
+    (t == "i32") => _shown(BigNat.try_from(i32(wide))),
+    (t == "i64") => _shown(BigNat.try_from(wide)),
+    ((t == "isize32") || (t == "isize64")) => _shown(BigNat.try_from(isize(wide))),
+    true => `no such type`
+  )
+});
+/// `v.try_into(t)` for the integer type named `t`.
+_out_of :: (fn(v : BigNat, t : &str) -> String)(
+  cond(
+    (t == "u8") => _shown(v.try_into(u8)),
+    (t == "u16") => _shown(v.try_into(u16)),
+    (t == "u32") => _shown(v.try_into(u32)),
+    (t == "u64") => _shown(v.try_into(u64)),
+    ((t == "usize32") || (t == "usize64")) => _shown(v.try_into(usize)),
+    (t == "i8") => _shown(v.try_into(i8)),
+    (t == "i16") => _shown(v.try_into(i16)),
+    (t == "i32") => _shown(v.try_into(i32)),
+    (t == "i64") => _shown(v.try_into(i64)),
+    ((t == "isize32") || (t == "isize64")) => _shown(v.try_into(isize)),
+    true => `no such type`
+  )
+);
+test("oracle: the ten integers into BigNat", {
+  cases := int_in_cases();
+  (mut(i) : usize) = usize(0);
+  while(i < cases.len(), i = (i + usize(1)), {
+    got := _into(cases(i).a, cases(i).b);
+    if(!_other_word(cases(i).b) && (got != cases(i).out0), {
+      _row_failed("int_in", i, cases(i).a, cases(i).b, &got);
+    });
+  });
+});
+test("oracle: BigNat into the ten integers", {
+  cases := int_out_cases();
+  (mut(i) : usize) = usize(0);
+  while(i < cases.len(), i = (i + usize(1)), {
+    got := _out_of(_a(cases(i).a), cases(i).b);
+    if(!_other_word(cases(i).b) && (got != cases(i).out0), {
+      _row_failed("int_out", i, cases(i).a, cases(i).b, &got);
+    });
+  });
+});
