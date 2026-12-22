@@ -104,7 +104,7 @@ ACTION: add the Workflows permission to `RELEASE_PAT`.
 
 ## Seed-gated follow-up (2026-12-21): `src/` and `std/` may spell a `comptime_int` wider than 64 bits (VERDICTS-126)
 
-**Generation A (branch `v0292/comptime-int`, stacked on K1):** a `comptime_int` is exact at any size on
+**Generation A (branch `v0292/comptime-int`):** a `comptime_int` is exact at any size on
 `BigNat`, so a literal above `u64.MAX` and a fold outside -9223372036854775808..=18446744073709551615 are values.
 Stage 1 is built by the seed, which refuses both with E0952, so `src/` and `std/` spell no literal above
 `u64.MAX` and rely on no fold outside that window. The seed's `check ./src` and `check ./std` (Tier 1) catch a
