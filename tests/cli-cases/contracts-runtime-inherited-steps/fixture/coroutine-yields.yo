@@ -1,0 +1,137 @@
+//! `yields` on a coroutine: the first value it yields breaks the clause.
+{ println } :: import("std/fmt");
+{ env } :: import("std/env");
+{ String } :: import("std/string");
+/// The implementations state no clause: each inherits the member's.
+T :: trait(m : (fn(self : &Self, d : i32, ensures(yields(c, (a, v) => (v > a)))) -> (c : Impl(Coroutine(i32)(Yield := i32, Return := i32)))));
+Arrow :: struct(a : i32);
+impl(
+  Arrow,
+  T(
+    m : (
+      (self, d) -> coro({ d }(a : i32) => {
+        b := yield(d);
+        b
+      })
+    )
+  )
+);
+Literal :: struct(a : i32);
+impl(
+  Literal,
+  T(
+    m : (fn(self : &Self, d : i32) -> (c : Impl(Coroutine(i32)(Yield := i32, Return := i32))))(
+      coro({ d }(a : i32) => {
+        b := yield(d);
+        b
+      })
+    )
+  )
+);
+Renamed :: struct(a : i32);
+impl(
+  Renamed,
+  T(
+    m : (
+      (self, lo) -> coro({ lo }(a : i32) => {
+        b := yield(lo);
+        b
+      })
+    )
+  )
+);
+ArrowOf :: (fn(comptime(U) : Type) -> comptime(Type))(struct(a : U));
+impl(
+  generic(U : Type),
+  ArrowOf(U),
+  T(
+    m : (
+      (self, d) -> coro({ d }(a : i32) => {
+        b := yield(d);
+        b
+      })
+    )
+  )
+);
+LiteralOf :: (fn(comptime(U) : Type) -> comptime(Type))(struct(a : U));
+impl(
+  generic(U : Type),
+  LiteralOf(U),
+  T(
+    m : (fn(self : &Self, d : i32) -> (c : Impl(Coroutine(i32)(Yield := i32, Return := i32))))(
+      coro({ d }(a : i32) => {
+        b := yield(d);
+        b
+      })
+    )
+  )
+);
+ArrowDefault :: trait(
+  tag : (fn(self : &Self) -> i32),
+  (m : (fn(self : &Self, d : i32, ensures(yields(c, (a, v) => (v > a)))) -> (c : Impl(Coroutine(i32)(Yield := i32, Return := i32))))) ?= (
+    (self, d) -> coro({ d }(a : i32) => {
+      b := yield(d);
+      b
+    })
+  )
+);
+ByArrow :: struct(a : i32);
+impl(ByArrow, ArrowDefault(tag : (fn(self : &Self) -> i32)(self.a)));
+LiteralDefault :: trait(
+  tag : (fn(self : &Self) -> i32),
+  (m : (fn(self : &Self, d : i32, ensures(yields(c, (a, v) => (v > a)))) -> (c : Impl(Coroutine(i32)(Yield := i32, Return := i32))))) ?= (fn(self : &Self, d : i32) -> (c : Impl(Coroutine(i32)(Yield := i32, Return := i32))))(
+    coro({ d }(a : i32) => {
+      b := yield(d);
+      b
+    })
+  )
+);
+ByLiteral :: struct(a : i32);
+impl(ByLiteral, LiteralDefault(tag : (fn(self : &Self) -> i32)(self.a)));
+through :: (fn(generic(H : Type), x : &H, where(H <: T)) -> i32)({
+  mut(it) := x.m(i32(0));
+  match(it.resume(i32(0)), .Yielded(z) => z, .Complete(z) => z)
+});
+main :: (fn() -> unit)({
+  form := match(env.var("FORM"), .Ok(v) => v, .Err(_) => String.new());
+  if(form == String.from("arrow"), {
+    x := Arrow(a : i32(1));
+    mut(it) := x.m(i32(0));
+    println(`not checked: ${match(it.resume(i32(0)), .Yielded(z) => z, .Complete(z) => z)}`);
+  });
+  if(form == String.from("literal"), {
+    x := Literal(a : i32(1));
+    mut(it) := x.m(i32(0));
+    println(`not checked: ${match(it.resume(i32(0)), .Yielded(z) => z, .Complete(z) => z)}`);
+  });
+  if(form == String.from("renamed"), {
+    x := Renamed(a : i32(1));
+    mut(it) := x.m(i32(0));
+    println(`not checked: ${match(it.resume(i32(0)), .Yielded(z) => z, .Complete(z) => z)}`);
+  });
+  if(form == String.from("arrow-of"), {
+    x := ArrowOf(i32)(a : i32(1));
+    mut(it) := x.m(i32(0));
+    println(`not checked: ${match(it.resume(i32(0)), .Yielded(z) => z, .Complete(z) => z)}`);
+  });
+  if(form == String.from("literal-of"), {
+    x := LiteralOf(i32)(a : i32(1));
+    mut(it) := x.m(i32(0));
+    println(`not checked: ${match(it.resume(i32(0)), .Yielded(z) => z, .Complete(z) => z)}`);
+  });
+  if(form == String.from("arrow-default"), {
+    x := ByArrow(a : i32(1));
+    mut(it) := x.m(i32(0));
+    println(`not checked: ${match(it.resume(i32(0)), .Yielded(z) => z, .Complete(z) => z)}`);
+  });
+  if(form == String.from("literal-default"), {
+    x := ByLiteral(a : i32(1));
+    mut(it) := x.m(i32(0));
+    println(`not checked: ${match(it.resume(i32(0)), .Yielded(z) => z, .Complete(z) => z)}`);
+  });
+  if(form == String.from("bound"), {
+    x := Arrow(a : i32(1));
+    println(`not checked: ${through(&x)}`);
+  });
+});
+export(main);
