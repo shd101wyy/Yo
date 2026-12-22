@@ -85,12 +85,11 @@ async function restartClient() {
   }
 }
 
-// V7 task 6 (plans/backlog/FORMAL_VERIFICATION.md): `yo verify` in the task
-// list. Static tasks for verify/check/test, run with the workspace root as
+// Static tasks for `yo check` and `yo test`, run with the workspace root as
 // the target; failures parse into the Problems panel through the "yo"
 // problem matcher declared in package.json (the compiler's two-line
 // `error[Exxxx]: message` + `--> path:line:col` shape).
-const YO_TASK_COMMANDS = ["verify", "check", "test"];
+const YO_TASK_COMMANDS = ["check", "test"];
 
 function yoBinPath() {
   const config = vscode.workspace.getConfiguration("yo");
@@ -114,11 +113,9 @@ function makeYoTask(command) {
     task.group = vscode.TaskGroup.Test;
   }
   task.detail =
-    command === "verify"
-      ? "Formal verification: prove every verify-mode function (pinned Z3)"
-      : command === "check"
-        ? "Type-check the workspace (evaluator only, no codegen)"
-        : "Run the test suite";
+    command === "check"
+      ? "Type-check the workspace (evaluator only, no codegen)"
+      : "Run the test suite";
   return task;
 }
 

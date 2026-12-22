@@ -284,16 +284,28 @@ g := u8(i32(300)); // OK: a conversion between TYPED integers truncates (g == 44
 ```
 
 With no slot, a `comptime_int` defaults to `i32` (and a `comptime_float` to `f64`) when it becomes
-a runtime value. In a `cond` or `match`, a comptime arm joins at its concrete sibling's type in
+a runtime value, and it must fit that type as it must fit a written one: `x := 5000000000` is
+`error[E1102]`, and `(x : i64) = 5000000000` is the fix. In a `cond` or `match`, a comptime arm joins at its concrete sibling's type in
 either order: `cond(c => 1, true => i64(2))` is an `i64`.
 
-Until std has big naturals, the compiler holds a compile-time integer in the window
-`-9223372036854775808..=18446744073709551615`. Inside the window every fold is exact: a
-`comptime_int` keeps its true value with its sign, so `18446744073709551615 != -1` and
-`10000000000000000000 - 1000000000000000000` is `9000000000000000000`. A literal of either sign
-or a folded operation whose true result leaves the window is `error[E0952]` rather than a silent
-fold to the low 64 bits, and a typed slot checks the true sign: `u64(0 - 1)` and
-`i64(10000000000000000000)` are E1102.
+A `comptime_int` keeps its true value with its sign at any size, and every fold is exact: the
+compiler computes on std's big naturals (`std/big-nat`). A value takes a fixed-width type only
+where it fits, so a value wider than 64 bits fits no integer type, and a value above a float
+type's largest finite value fits no float type (an integer has no infinity; a float literal
+out of range is still `inf`):
+
+```yo
+big :: 1234567890123456789012345; // a 25-digit comptime_int
+(q : u64) = (big / 100000000); // OK: 12345678901234567
+(r : u64) = big; // error[E1102]: does not fit in u64
+(s : f64) = 18446744073709551617; // OK: the nearest f64, 18446744073709551616.0
+```
+
+The compiler bounds one value's size, as it bounds a compile-time loop's iterations: a
+magnitude of `2^65536` or more (more than 65536 bits, about 19,729 decimal digits) is
+`error[E0952]`. Until the prelude gives `comptime_int` its own shift and bitwise operators,
+`<<`, `>>`, `&`, `|`, `^` and `~` on untyped constants are still `i32`'s, so `(1 << 40)` is
+E1102; write a typed operand (`u64(1) << 40`).
 
 A conversion that reports a value that does not fit is `try_into(T)` (or `TryFrom`), which returns `Result(T, TryFromIntError)`: `i32(300).try_into(u8)` is `Err(TryFromIntError.OutOfRange)`, `i32(200).try_into(u8)` is `Ok(u8(200))`, and `i64(-1).try_into(usize)` is `Err` too. Every ordered pair of the ten integer types converts. `u8.try_from(n)` is the same conversion from the target's side, and `(u8 <: TryFrom(i32)).try_from(n)` names the trait for generic code.
 
@@ -304,7 +316,7 @@ operation can fail falls into one of three tiers:
 
 | Tier | Mechanism | Examples |
 | --- | --- | --- |
-| Proven | a contract the verifier discharges | `requires(i < self.len())` at a call site |
+| Contracted | a contract, asserted at run time (no command proves one in this release) | `requires(i < self.len())` at the callee's entry |
 | Typed | the failure is in the return type, and the caller must handle it | `list.get(i) -> Option(&T)`, `checked_add`, `Result` |
 | Trapped | a deterministic abort with `file:line:col` | the rows of the table below |
 

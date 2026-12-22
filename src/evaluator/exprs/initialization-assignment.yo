@@ -863,9 +863,9 @@ _join_labels :: (fn(xs : &ArrayList(String)) -> String)({
 /// `begin`, each arm value of a `cond`/`match`), each read in the environment
 /// its own evaluation recorded: a root declared inside the block is in scope
 /// there, and not in the binding's environment once the block has ended.
-_chain_leaf_origins :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, out : &mut ArrayList(OriginRootPlace), depth : u32) -> unit)({
+_chain_leaf_origins :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, out : &mut ArrayList(OriginRootPlace)) -> unit)({
   leaves := ArrayList(AstExpr).new();
-  result_chain_leaves_into(e, &mut leaves, depth, deref_rule_applies(ast_expr_token(e), ctx), ctx);
+  result_chain_leaves_into(e, &mut leaves, deref_rule_applies(ast_expr_token(e), ctx), ctx);
   (i : usize) = usize(0);
   while(i < leaves.len(), i = (i + usize(1)), {
     leaf_roots := _chain_leaf_roots(&leaves(i), env, ctx);
@@ -943,7 +943,7 @@ _chain_block_local_error :: (fn(rhs : &AstExpr, root_name : &String, var_name : 
 /// none of them.
 _reject_chain_block_local_roots :: (fn(rhs : &AstExpr, var_name : &String, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))({
   roots := ArrayList(OriginRootPlace).new();
-  _chain_leaf_origins(rhs, env, ctx, &mut roots, u32(0));
+  _chain_leaf_origins(rhs, env, ctx, &mut roots);
   match(_chain_block_local_root(rhs, &roots), .Some(root_name) => return(.Err(dyn(Box.new(_chain_block_local_error(rhs, &root_name, var_name))))), .None => ());
   .Ok(())
 });
@@ -1257,7 +1257,7 @@ _bind_projection_result :: (
   (reads_through_reference : bool) = false;
   if(chain, {
     chain_leaves := ArrayList(AstExpr).new();
-    result_chain_leaves_into(rhs, &mut chain_leaves, u32(0), deref_rule_applies(ast_expr_token(rhs), ctx), ctx);
+    result_chain_leaves_into(rhs, &mut chain_leaves, deref_rule_applies(ast_expr_token(rhs), ctx), ctx);
     chain_roots := ArrayList(OriginRootPlace).new();
     chain_held := ArrayList(bool).new();
     // A leaf walked as a direct call (`_projection_call_walkable`) adds its
@@ -3391,23 +3391,26 @@ evaluate_initialization_assignment :: (
           )
         );
       });
-      // A `comptime_int` VALUE (a folded `(200 + 100)`, a `::` constant)
-      // bound to a fixed-width integer must fit it; the widening above is
-      // value-blind, and the C constant truncated silently
-      // (issues/fixed/context-typed-integer-literal-is-not-range-checked.md).
-      match(
-        &rhs_info_opt,
-        .Some(ri_ct) => if(is_comptime_int_type(&ri_ct.ty()), {
-          match(
-            ri_ct.value(),
-            .Some(ri_ctv) => match(ri_ctv, Rc(.IntLit(ri_raw)) => try(check_comptime_int_value_fits(&ri_raw, &pre_type, ast_expr_token(&rhs))), _ => ()),
-            .None => ()
-          );
-        }),
-        .None => ()
-      );
       lhs_type = pre_type;
     });
+    // A `comptime_int` VALUE (a folded `(200 + 100)`, a `::` constant, an
+    // unannotated literal) bound to a fixed-width integer or a float must fit
+    // it, whether the program wrote the type or the binding defaulted to
+    // `i32`: both conversions above are value-blind, and the C constant
+    // truncated silently
+    // (issues/fixed/context-typed-integer-literal-is-not-range-checked.md,
+    // issues/fixed/2026-12-22-a-compile-time-integer-with-no-typed-slot-is-truncated-to-i32.md).
+    match(
+      &rhs_info_opt,
+      .Some(ri_ct) => if(is_comptime_int_type(&ri_ct.ty()), {
+        match(
+          ri_ct.value(),
+          .Some(ri_ctv) => match(ri_ctv, Rc(.IntLit(ri_raw)) => try(check_comptime_int_value_fits(&ri_raw, &lhs_type, ast_expr_token(&rhs))), _ => ()),
+          .None => ()
+        );
+      }),
+      .None => ()
+    );
     // Check comptime modifier requirements. The tag-only helper misses
     // COMPOUND comptime-only types (a struct whose fields are all
     // comptime_int, e.g. basic.test.yo's Point2); use the env-aware

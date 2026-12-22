@@ -209,12 +209,13 @@ export(main);
   and indexing do (`r.x`, `r.len()`, `r(i)`; `r.clone()` is a `T`).
 - **Local borrows**: `y := &place`, `y := &mut place`. A borrow is live until
   its last use and freezes its place meanwhile: no write or move under `&`,
-  no access at all except through it under `&mut` (E0911). `&T` is `Copy`; a
+  no access except through it under `&mut` (E0911). `&T` is `Copy`; a
   `&mut T` moves (`a := m`, then a use of `m` is E0901), and `a := &mut m.*`
   reborrows.
 - Writing through `&` is E0908. A later argument may read what an earlier one
   lends (`xs.push(xs.len())`) but not move or `&mut`-lend it; overlapping
-  lends with a `&mut` (`f(&mut s, &s)`) are E0910.
+  lends with a `&mut` (`f(&mut s, &s)`, or `f(x, g(x))` if both lend `&mut`)
+  are E0910.
 - A function may return `&T`/`&mut T` rooted at a reference parameter (the
   argument stays frozen while the result lives); a reference to a local cannot
   escape (E0912).
@@ -237,13 +238,13 @@ main :: (fn() -> unit)({
   mut(g) := Grid(a : i32(1), b : i32(2));
   r := larger(&mut g); // g is frozen until r's last use
   r.* = i32(20); // `.*` reads and writes the referent
-  assert(g.b == i32(20), "written through the reference");
+  assert(g.b == i32(20), "written through r");
 
   mut(xs) := ArrayList(i32).new();
   xs.push(i32(1));
-  xs.push(i32(xs.len())); // a later argument may read xs
+  xs.push(i32(xs.len()));
   for(&mut xs, x => {
-    x.* = (x.* + i32(1)); // each element in place
+    x.* = (x.* + i32(1)); // in place
   });
   xs(usize(0)) = i32(100); // indexing is a place
   assert((xs(usize(0)) + xs(usize(1))) == i32(102), "walked");
@@ -362,8 +363,7 @@ export(main);
   `impl(E, From(A)(from : (e -> .A(e))), From(B)(…));`.
 - `opt == .None` needs `Eq` on the payload (E0610); `is_none()` and `match`
   work for every `T`.
-- `unwrap`/`expect` carry `requires(self.is_some())` (`is_ok()`/`is_err()`):
-  a caller that cannot show it writes `match`, `unwrap_or`, `map`, ...
+- `unwrap`/`expect` panic: prefer `match`, `unwrap_or`, `map`, ...
   (`assert`/`panic` are for bugs; a panic ends the process).
 
 ```yo
@@ -497,19 +497,17 @@ export(main);
   capture lives across it (E0942): consume with `for(xs, ..)`. A
   recursive `gen` boxes its call (E0944), borrowing or not; no `io.await`.
 - `R = &T` is lent for one resume: `w = yield(v)`. `accepts`/`yields`/
-  `completes` in `ensures` run as asserts, proved (CV-1b).
+  `completes` in `ensures` run as asserts.
 
 ## Unsafe code and FFI
 
-Any file may hold a raw pointer (`*(T)`; `&x` never makes one). Every raw
-operation goes inside `unsafe(...)` with a `// SAFETY:` comment, else E1001:
-`addr_of(x)`, `p.*`, a union member read, a C call, a call whose signature
-takes a type exposing a `*(T)` (a `_`-private field or a type parameter
-exposes nothing): `unsafe(p.* = i32(1))`, `r := unsafe(&p.*)`. An empty wrap
-is E1002; a trait impl for a type exposing a pointer holds none (E1003).
-`yo fix <path> --unsafe-wraps` places wraps. Examples: `yo context --doc FFI`.
+Any file may hold a raw pointer (`*(T)`). A raw operation goes inside
+`unsafe(...)`, with a `// SAFETY:` comment, else E1001: `addr_of(x)`, `p.*`,
+a union member read, a C call, a call whose signature takes a type exposing
+`*(T)` (a `_` field exposes none). `unsafe(p.* = i32(1))`; an empty wrap is
+E1002 (`--doc FFI`).
 - Raw pointers are not tracked: a handle to storage it does not own holds a
-  `_owner : &Owner`, else its use after the owner is freed compiles.
+  `_owner : &Owner`.
 - `&` writes only via `UnsafeCell(T)` (`c.get()` is `*T`), its origins invariant; a raw pointer no origin, a nominal its type args' (`Deque(&T)` E0909; `Box(&T)`/`ArrayList(&T)` ok).
 
 ## Modules, projects, tests
@@ -559,8 +557,8 @@ gets a help line with the Yo spelling.
 ## Where to look next
 
 - `yo context --docs` lists manuals, `--doc INDEX` maps topics,
-  `--doc STRINGS` prints one. Contracts (`requires`, `ensures`) are proved by
-  `yo check` and `yo build` (`--doc FORMAL_VERIFICATION`); a `requires` on
+  `--doc STRINGS` prints one. A contract is checked at run time; no command
+  proves one in this release (`--doc FORMAL_VERIFICATION`). A `requires` on
   compile-time values alone is decided per call (`false`: E1109).
 - A spec-only function is `logic((fn(...) -> T)(body))`; a proved claim is
   `lemma(...)` (a `unit` fn with an `ensures`), cited as `ghost(name(args));`.

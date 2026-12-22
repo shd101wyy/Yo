@@ -56,6 +56,7 @@ import("std/fmt");
   transfer_value_into,
   attach_temp_variable_to_expr,
   lend_place_reference_type,
+  settle_literal_component,
   loans_active,
   local_borrow_place_of,
   access_place,
@@ -66,6 +67,7 @@ import("std/fmt");
 { AnyError } :: import("std/error");
 { check_tuple_element_lends } :: import("../calls/function.yo");
 { evaluate_expression_guarded } :: import("../exprs/expr.yo");
+{ comptime_numeric_slot_type, check_comptime_int_expr_fits } :: import("./integer.yo");
 // Local comptime-only check covering the primitive cases the evaluator
 // actually hits for tuple element types today.
 is_comptime_only_type_local :: (fn(t : &TypeValue) -> bool)(
@@ -206,6 +208,7 @@ evaluate_tuple_element_value :: (
   // The field takes its value as a store does (`transfer_value_into`). A
   // lend stores the place's address and copies no ownership.
   if(!is_lend, {
+    try(settle_literal_component(&evaluated_rhs, "the tuple element", ctx));
     try(transfer_value_into(&evaluated_rhs, ctx, "field-store"));
   });
   // Look up the resulting ExprInfo for the rhs.
@@ -276,14 +279,28 @@ evaluate_tuple_element_value :: (
   child_type := match(
     lend_ty,
     .Some(lt) => Rc.clone(lt),
-    .None => match(
-      expected_field_type_opt,
-      .Some(et) => cond(
-        is_comptime_only_type_local(&et) => Rc.clone(rhs_info.ty()),
-        true => convert_comptime_type_to_runtime_type(&rhs_info.ty(), &env)
-      ),
-      .None => convert_comptime_type_to_runtime_type(&rhs_info.ty(), &env)
-    )
+    .None => {
+      // A comptime numeric element takes the expected field's type and its
+      // value must fit it (E1102), the rule every slot applies; without an
+      // expected type the default (`i32`) is checked the same way.
+      slot_type := match(
+        expected_field_type_opt,
+        .Some(et) => cond(
+          is_comptime_only_type_local(&et) => Option(TypeValue).Some(Rc.clone(rhs_info.ty())),
+          true => try(comptime_numeric_slot_type(&rhs_info.ty(), &rhs_info.value(), &et, ast_expr_token(&evaluated_rhs)))
+        ),
+        .None => Option(TypeValue).None
+      );
+      match(
+        slot_type,
+        .Some(st) => st,
+        .None => {
+          default_type := convert_comptime_type_to_runtime_type(&rhs_info.ty(), &env);
+          try(check_comptime_int_expr_fits(&evaluated_rhs, &default_type, ctx));
+          default_type
+        }
+      )
+    }
   );
   runtime_arg_exprs_in_order.push(evaluated_rhs);
   .Ok(

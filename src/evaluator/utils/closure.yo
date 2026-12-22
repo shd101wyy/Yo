@@ -62,8 +62,9 @@
 // produced DIFFERENT ids for one closure (e.g. construction `..._5638` vs a
 // specialized callee's eval-time param `..._5654`), breaking the
 // impl_closure_call_map lookup that links a capture struct to its closure impl fn
-// (Thread.spawn). The key is unique per closure source AND per capture-type
-// instantiation, so distinct closures never collide.
+// (Thread.spawn). The key is unique per closure source, per capture-type
+// instantiation AND per specialization of the enclosing function, so distinct
+// closures never collide.
 (g_capture_struct_ids : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
 /// Reverse map (id → cap_key) for the hash-collision backstop below — a
 /// silent 64-bit collision would merge two capture structs in the emitted C.
@@ -1152,7 +1153,11 @@ create_capture_type_and_value :: (
     env : &Environment,
     closure_tok : &Token,
     /// `closure_signature_key` of the closure's own function type.
-    closure_signature : &String
+    closure_signature : &String,
+    /// The function specialization that evaluates the literal
+    /// (`enclosing_instance`): its body may read a parameter that neither the
+    /// signature nor a capture mentions.
+    instance : &String
   ) -> CaptureTypeAndValueResult
 )(
   // Phase 4: explicit capture struct type check.
@@ -1224,6 +1229,8 @@ create_capture_type_and_value :: (
       cap_key.push_str(usize(closure_tok.*.*.character).to_string().as_str());
       cap_key.push_str("|sig:");
       cap_key.push_str(closure_signature.as_str());
+      cap_key.push_str("|in:");
+      cap_key.push_str(instance.as_str());
       cap_key.push_str("|");
       (csi : usize) = usize(0);
       while(csi < field_labels.len(), {
