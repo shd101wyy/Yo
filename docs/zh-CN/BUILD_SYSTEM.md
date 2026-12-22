@@ -1048,7 +1048,7 @@ yo add ./libs/mylib               # 本地路径依赖
 yo add user/snapshot-yo --dev     # 写入 [dev-dependencies]
 ```
 
-`yo add` 原地编辑 `yo.toml`（保留注释与格式），然后解析并抓取全部 git 依赖并写入 `yo.lock`。不带 `@…` 时用 `git ls-remote --tags` 查找最新发布标签并写成 caret 范围；没有发布标签的仓库按名字锁定到默认分支。导入名默认是仓库（或目录）名——用 `--name` 覆盖。
+`yo add` 连同新依赖一起解析并抓取全部 git 依赖，写入 `yo.lock`，再把条目原地写入 `yo.toml`（保留注释与格式）。解析或抓取失败时，两个文件都保持原样。不带 `@…` 时用 `git ls-remote --tags` 查找最新发布标签并写成 caret 范围；没有发布标签的仓库按名字锁定到默认分支。导入名默认是仓库（或目录）名——用 `--name` 覆盖。
 
 `yo remove <name>` 删除条目并剪除 `yo.lock`。
 
@@ -1078,7 +1078,7 @@ Error: no tag of https://github.com/user/utils satisfies every requirement on "u
 | `--locked` | 若解析会改动 `yo.lock` 则失败（rc 1，打印差异）——用于 CI，锁的漂移应当被评审，而不是静默更新 |
 | `--offline` | 若解析需要联网（标签列表、提交、缓存缺失的克隆）则失败 |
 | `--frozen` | 两者兼有 |
-| `yo update --latest` | 解析前查找每个指名依赖的最新发布版，若在当前 `version` 范围之外，则把 `yo.toml` 中的范围改写为 `^X.Y.Z` |
+| `yo update --latest` | 解析前查找每个指名依赖的最新发布版，若在当前 `version` 范围之外，则把 `yo.toml` 中的范围提升为 `^X.Y.Z`；解析或抓取失败时该文件保持原样 |
 
 `yo build` 也接受 `--locked`、`--offline` 和 `--frozen`，含义相同：`yo.lock` 不再满足 `yo.toml` 时，`yo build --locked` 以 E1503 失败，与 `yo install --locked` 完全一致。
 
@@ -1086,14 +1086,14 @@ Error: no tag of https://github.com/user/utils satisfies every requirement on "u
 
 #### 认证与重试
 
-`yo` 运行 `git` 时禁用了交互提示，因此要求登录的远端会直接失败，而不是等待输入。对于 HTTPS 远端，只要环境中设置了令牌，`yo` 就会发送它：
+git 依赖需要 `PATH` 中有 `git`；路径依赖不需要。`yo` 运行 `git` 时禁用了交互提示，因此要求登录的远端会直接失败，而不是等待输入。对于 HTTPS 远端，只要环境中设置了令牌，`yo` 就会发送它：
 
 | 变量 | 发送给 |
 | --- | --- |
 | `YO_GIT_TOKEN_<HOST>` | 该主机；`<HOST>` 是主机名的大写形式，其余字符都写作 `_`（`codeberg.org` 对应 `YO_GIT_TOKEN_CODEBERG_ORG`） |
 | `GITHUB_TOKEN`，其次 `GH_TOKEN` | `github.com`（在 GitHub Actions 中，于该步骤的 `env` 写 `GITHUB_TOKEN: ${{ github.token }}`） |
 
-令牌以 `Authorization` 请求头经由环境变量交给 `git`，从不出现在命令行上，任何消息都不会打印它。仍然要求登录的远端会以 E1501 失败，并说明应设置哪个变量，或说明远端拒绝了所给的令牌；ssh 地址（`git@github.com:user/repo.git`）则改用你的 ssh 密钥。你自己的 git 配置（凭据助手、`url.<base>.insteadOf`）仍然生效。因其他原因失败的网络抓取会在两秒后再试一次。
+令牌以 `Authorization` 请求头经由环境变量交给 `git`，从不出现在命令行上，任何消息都不会打印它。仍然要求登录的远端会以 E1501 失败。未发送令牌时，消息会说明仓库不存在或是私有的，以及应设置哪个变量：对于匿名请求，GitHub 在这两种情况下的回答相同。已发送令牌时，消息会说明远端拒绝了它。ssh 地址（`git@github.com:user/repo.git`）则改用你的 ssh 密钥。你自己的 git 配置（凭据助手、`url.<base>.insteadOf`）仍然生效。因其他原因失败的网络抓取会在两秒后再试一次。
 
 #### CI 中的依赖
 
@@ -1295,7 +1295,7 @@ yo add <spec> [options]
   -v, --verbose              显示详细进度
 ```
 
-原地编辑 `yo.toml`，然后运行 `yo install`。需要当前目录或其上级存在 `yo.toml`（`yo init` 会创建）。
+加入新条目后执行与 `yo install` 相同的操作，再把条目原地写入 `yo.toml`；失败时 `yo.toml` 与 `yo.lock` 保持原样。需要当前目录或其上级存在 `yo.toml`（`yo init` 会创建）。
 
 ## `yo remove` 参考
 
