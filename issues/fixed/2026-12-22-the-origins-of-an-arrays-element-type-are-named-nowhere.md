@@ -23,10 +23,10 @@ The same function over `xs : &ArrayList(&(T, q))` is E0923, as it should be (`te
 
 The walks that name a type's origins go into references, a nominal's type arguments and tuples, and have no arm for `Array(element, …)` or for a slice: `origin_param_names_of`, `_pos_origin_names_into`, `_rigidify_elided_origins` and `_type_has_elided_origin` in `src/evaluator/utils.yo`, `_spelled_origins_into` and `_type_spells_origin_at` in `src/types/definitions.yo`. (`type_carries_origin` has both arms.) The parameter `xs` names no origin, so the element read holds nothing.
 
-The six named above were not all of them. Of the compiler's recursive walks over a type, 28 name, compare or rebuild origins, and 20 of those had no arm for an array, a slice or both.
+The six named above were not all of them. 28 of the compiler's recursive walks over a type name, compare or rebuild its origins or look for a cell in it. 25 of those had no arm for an array or a slice, and the two that look for a cell had none for a slice (`issues/fixed/2026-12-22-a-cell-in-an-element-of-a-list-or-a-slice-is-not-seen-as-one.md`).
 
 ## Fix
 
-A type's origin parts are listed in one place, `origin_parts` in `src/types/definitions.yo`: a nominal's type arguments, a tuple's fields, an array's or a slice's element, a refinement's inner type. `with_origin_parts` rebuilds a type from them and `origin_parts_pair` walks two types side by side (an array lent as a slice pairs with it). The 20 walks take their parts from that list in one `_ =>` arm in place of an arm per constructor, so a new constructor is added once. A walk that goes field by field (`_pos_origin_names_into`, whose element step is written `<0>`) or that stops at a constructor on purpose keeps its own arms.
+A type's origin parts are listed in one place, `origin_parts` in `src/types/definitions.yo`: a nominal's type arguments, a tuple's fields, an array's or a slice's element, a refinement's inner type. `with_origin_parts` rebuilds a type from them and `origin_parts_pair` walks two types side by side (an array lent as a slice pairs with it). 23 of the walks take their parts from that list in one `_ =>` arm in place of an arm per constructor, so a new constructor is added once. A walk that goes field by field (`_pos_origin_names_into`, whose element step is written `<0>`) or that treats a constructor in its own way keeps its own arms.
 
 Rows: `tests/origins/unsound/array-*.yo` and `slice-*.yo`, each with its accepted control `-pos.yo`.
