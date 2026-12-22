@@ -31,4 +31,4 @@ The frames are gone: a binding's range is read from the statements of its block 
 
 ## Verification
 
-@@VERIFY@@
+`tests/origins/unsound/operator-result-holder.yo` is accepted before (develop `9b0d753442`'s checker) and E0911 after (stage 1 of `a38197ec4c`); its `-pos` twin compiles and runs clean under ASan. `check ./std` and `check ./src` with `--require-solver` rc=0 (no new E0911 in the tree); 35 borrow, origin, async and std test files rc=0; `origins-unsound.sh` 4 shards, 888 passed, 0 failed; `origins-corpus.sh today` and `generators-corpus.sh today` rc=0.

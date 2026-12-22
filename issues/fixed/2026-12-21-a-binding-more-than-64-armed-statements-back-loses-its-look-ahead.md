@@ -59,4 +59,7 @@ Two holes of other causes that this lane's sweep found stay open: `issues/2026-1
 
 ## Verification
 
-@@VERIFY@@
+Rows: `tests/origins/unsound/far-*.yo`, 29 programs (63, 64, 65 and 70 statements; nested blocks; a loop and its back edge; closure, `io.async`, `gen` and generic bodies; an early exit; the statements inside the binding's own value; a root in an inner block; a `Drop` holder's move), and in `tests/local-borrows.test.yo` a rejection and a test for an error caught in a nested block.
+
+- Before (develop `9b0d753442`'s checker): 12 of the 15 negatives are accepted (`far-binding-repoint-63`, `far-binding-loop-back-edge` and `far-drop-holder-maybe-moved` were rejected already), and `far-drop-holder-moved-pos` is a false E0911. The filed reproducer is a heap-use-after-free under ASan.
+- After (stage 1 of `a38197ec4c`): all 29 match, and the positive twins run clean under ASan. `check ./std` and `check ./src` with `--require-solver` rc=0 (no new E0911 in the tree); 35 borrow, origin, async and std test files rc=0; `origins-unsound.sh` 4 shards, 888 passed, 0 failed; `origins-corpus.sh today` and `generators-corpus.sh today` rc=0.
