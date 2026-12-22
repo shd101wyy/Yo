@@ -51,6 +51,11 @@ Every binding form has a site now. The stack of scopes being evaluated (`g_lb_bl
 - A site is the statements after the binding, not the binding statement, so one function (`_lb_range_after`) computes the range for a block's binding and for an arm's.
 - A holder that still has no site and is no parameter is taken to be live to the end of the body, where it was dead at once (`_lb_unsited_end`); a `&mut` handle without a site is pinned to there, where it was not pinned.
 
+What a pattern's name *holds* had the same gap: a read of it answered with what the scrutinee held at the `match` and stopped there, or, where the name was matched again or passed to a call, with nothing.
+
+- The held set the pattern gives (`g_ref_payload_held`) is a definition like a store: it records its place in the flow (`PayloadHeld`), a later store on every path replaces it (`local_borrow_joins_clear`), and a store on one path joins it.
+- Every read of the name's holdings takes both parts (`_holder_roots_into`, `variable_holder_roots`, `_ref_payload_held_of`). So `g := h` after `h = .Some(ys.index(0))` holds `ys`, and `match(h, .Some(v) => …)` or `g := idh(h)` holds what the payload held, with or without a store. The last two were a use after free without any `mut`.
+
 Each reader of a site gains the pattern names with it: the join's live range, the scope check of a stored root (a name a pattern bound inside a block may not be stored in a holder that outlives the block), the rule-P pin of a `&mut` handle, the shortening of a moved holder's range, and the loop logs. With the scope's end, a payload whose type reaches a `Drop` keeps what it holds borrowed to the end of its arm.
 
 ## Verification
