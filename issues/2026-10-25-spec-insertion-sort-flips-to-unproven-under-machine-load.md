@@ -35,8 +35,33 @@ and the harness maps that `unknown` to `Unproven` like a budget exhaustion.
 Not yet confirmed: the harness does not record Z3's `:reason-unknown`, which
 would tell a `timeout` from a `max. resource limit exceeded` / `canceled`.
 
-## Next step
+## Update, 2026-12-23: the wall clock is the cause, and the tests no longer depend on it
 
-Record `(get-info :reason-unknown)` for an `unknown` answer and surface a
-wall-clock timeout as its own outcome (or retry it), so a load-dependent
-`unknown` is not reported as an unproven obligation.
+`run_vc_query` now tells a wall-clock stop from a spent rlimit, asks again with four times the backstop (120 s) and 20
+times the rlimit, and does not cache a wall-clock `unknown`
+(`issues/fixed/2026-11-04-the-verify-cache-stores-wall-clock-unknown-verdicts-and-keys-on-the-pinned-z3-version-not-the-binary.md`).
+On a loaded machine even the second answer can stop at the clock.
+
+`tests/internal/verifier-insertion-sort.test.yo` loads this fixture with the default backstop. No CI job ran it with a
+solver until PROOF_KERNEL K0. Run with `YO_TEST_Z3=1` on 2026-12-23 (9697226e56, load 37 to 39), its first test failed:
+`insertion_sort proves, got: [...spec-insertion-sort.yo:21=unproven []]`. The verdict cache of that run holds an answer
+for every query of the function but `loop-invariant-iterate~2`, so that one stopped at the clock.
+
+Measured directly the same day with v0.2.91 and a timing wrapper around Z3, over the 252 fixtures the verifier tests load
+(2,015 queries, load about 28): the second answer to one query of this fixture stopped after 120 s of wall clock and 117 s
+of CPU with `unknown`.
+
+The test now sets `timeout_ms` to 300000, ten times the default, as `verifier-fixtures.test.yo` does. The rlimit, which
+decides the verdict, is the same. So do the other files that ask a query of more than 5 s of CPU:
+
+- `verifier-list-len.test.yo`: `dml-append-seq.yo` and `dml-append-seq-false.yo`, 19 s, proved;
+- `verifier-ghost.test.yo`: `verifyplus-unproven-lemma-caps.yo`, 81 s, `unknown`, which the test expects;
+- `verifier-negative.test.yo`: `transparent-recursive-false.yo`, 38 s, `unknown`.
+
+`verifier-law.test.yo` loads six more fixtures with such queries, but at an rlimit of 3,000 to 20,000 of its own, where they
+end early.
+
+## What is left
+
+`default_verify_run_config` keeps the 30 s backstop, so another test with a query this long would flip the same way. The
+prover has no user-facing command since PROOF_KERNEL K0, so only CI's tests are affected, and they go with Z3 at K4.
