@@ -52,7 +52,6 @@
   BF_YO_BUILD_MODULE_LINK,
   BF_YO_BUILD_ADD_CFLAGS,
   BF_YO_BUILD_DOC,
-  BF_YO_BUILD_VERIFY,
   BF_YO_BUILD_MANIFEST_FIELD
 } :: import("../../expr.yo");
 { new_expr_info, expr_info_table_get, expr_info_table_set } :: import("../../expr-info.yo");
@@ -102,11 +101,7 @@ BuildArtifact :: struct(
   /// cannot set these — the runner stamps them when it merges a
   /// dependency's `build.yo` artifacts into this registry.
   package_dir : String,
-  package_name : String,
-  /// `--proved-checks erase` for this artifact's compile: a check the
-  /// verifier proved leaves the binary (plans/backlog/DEFAULT_ON_VERIFICATION.md
-  /// D14). Off (`keep`), every runtime check stays.
-  (erase_proved_checks : bool) ?= false
+  package_name : String
 );
 derive(BuildArtifact, Clone);
 BuildTestSuite :: struct(
@@ -165,14 +160,6 @@ BuildDocConfig :: struct(
   version : String
 );
 derive(BuildDocConfig, Clone);
-/// A `build.verify(...)` step: `yo verify <root>`; a file's verification
-/// mode is its own pragma, and a file with none verifies in `verify+`
-/// (issues/fixed/verify-by-default-for-a-project.md).
-BuildVerifyConfig :: struct(
-  name : String,
-  root : String
-);
-derive(BuildVerifyConfig, Clone);
 /// A `-D<name>=<value>` option declared by `build.option(...)`.
 BuildDeclaredOption :: struct(
   description : String,
@@ -185,7 +172,6 @@ ResolvedDep :: enum(
   Test(value : BuildTestSuite),
   Run(value : BuildRunStep),
   Doc(value : BuildDocConfig),
-  Verify(value : BuildVerifyConfig),
   Step(value : BuildStep)
 );
 // ---------------------------------------------------------------------------
@@ -204,7 +190,6 @@ BuildRegistry :: struct(
   dependency_artifacts : ArrayList(DependencyArtifactRef),
   modules : ArrayList(BuildModuleEntry),
   doc_configs : ArrayList(BuildDocConfig),
-  verify_configs : ArrayList(BuildVerifyConfig),
   cli_options : HashMap(String, String),
   declared_options : HashMap(String, BuildDeclaredOption),
   /// The project's `yo.toml` `[package]` table, keyed by field name — what
@@ -227,7 +212,6 @@ impl(
       dependency_artifacts : ArrayList(DependencyArtifactRef).new(),
       modules : ArrayList(BuildModuleEntry).new(),
       doc_configs : ArrayList(BuildDocConfig).new(),
-      verify_configs : ArrayList(BuildVerifyConfig).new(),
       cli_options : HashMap(String, String).new(),
       declared_options : HashMap(String, BuildDeclaredOption).new(),
       manifest_fields : HashMap(String, String).new()
@@ -257,8 +241,7 @@ impl(
         linked_artifacts : artifact.linked_artifacts.clone(),
         linked_system_libs : artifact.linked_system_libs.clone(),
         package_dir : artifact.package_dir.clone(),
-        package_name : artifact.package_name.clone(),
-        erase_proved_checks : artifact.erase_proved_checks
+        package_name : artifact.package_name.clone()
       )
     );
     Option(String).None
@@ -287,8 +270,7 @@ impl(
         linked_artifacts : artifact.linked_artifacts.clone(),
         linked_system_libs : artifact.linked_system_libs.clone(),
         package_dir : artifact.package_dir.clone(),
-        package_name : artifact.package_name.clone(),
-        erase_proved_checks : artifact.erase_proved_checks
+        package_name : artifact.package_name.clone()
       )
     );
     Option(String).None
@@ -317,8 +299,7 @@ impl(
         linked_artifacts : artifact.linked_artifacts.clone(),
         linked_system_libs : artifact.linked_system_libs.clone(),
         package_dir : artifact.package_dir.clone(),
-        package_name : artifact.package_name.clone(),
-        erase_proved_checks : artifact.erase_proved_checks
+        package_name : artifact.package_name.clone()
       )
     );
     Option(String).None
@@ -449,11 +430,6 @@ impl(
     self.doc_configs.push(config);
     Option(String).None
   }),
-  register_verify : (fn(self : &mut Self, config : BuildVerifyConfig) -> Option(String))({
-    match(Self._check_name_taken(self, config.name.clone(), "a verify step"), .Some(m) => return(Option(String).Some(m)), .None => ());
-    self.verify_configs.push(config);
-    Option(String).None
-  }),
   /// Attach a system library to a registered module. No-op when the module is
   /// unknown or the library is already attached.
   register_module_link : (fn(self : &mut Self, module_name : &String, system_library_name : &String) -> unit)({
@@ -519,14 +495,6 @@ impl(
     });
     Option(BuildDocConfig).None
   }),
-  find_verify : (fn(self : &Self, name : &String) -> Option(BuildVerifyConfig))({
-    for(&self.verify_configs, v => {
-      if(v.name == name.*, {
-        return(Option(BuildVerifyConfig).Some(v.clone()));
-      });
-    });
-    Option(BuildVerifyConfig).None
-  }),
   find_module : (fn(self : &Self, name : &String) -> Option(BuildModuleEntry))({
     for(&self.modules, m => {
       if(m.name == name.*, {
@@ -583,13 +551,6 @@ impl(
       .None => ()
     );
     match(
-      self.find_verify(name),
-      .Some(v) => {
-        return(Option(ResolvedDep).Some(ResolvedDep.Verify(v)));
-      },
-      .None => ()
-    );
-    match(
       self.find_step(name),
       .Some(s) => {
         return(Option(ResolvedDep).Some(ResolvedDep.Step(s)));
@@ -608,7 +569,6 @@ impl(
     self.dependency_artifacts = ArrayList(DependencyArtifactRef).new();
     self.modules = ArrayList(BuildModuleEntry).new();
     self.doc_configs = ArrayList(BuildDocConfig).new();
-    self.verify_configs = ArrayList(BuildVerifyConfig).new();
     self.cli_options = HashMap(String, String).new();
     self.declared_options = HashMap(String, BuildDeclaredOption).new();
   }),
@@ -623,7 +583,6 @@ impl(
       self.find_test(name.clone()).is_some() => "a test suite",
       self.find_run_step(name.clone()).is_some() => "a run step",
       self.find_documentation(name.clone()).is_some() => "a documentation step",
-      self.find_verify(name.clone()).is_some() => "a verify step",
       self.find_step(name.clone()).is_some() => "a step",
       true => ""
     );
@@ -965,8 +924,7 @@ _build_new_artifact :: (
     optimize : &String,
     sanitize : &String,
     emit_c_to : &String,
-    emit_chunks : usize,
-    erase_proved_checks : bool
+    emit_chunks : usize
   ) -> BuildArtifact
 )(
   BuildArtifact(
@@ -989,19 +947,20 @@ _build_new_artifact :: (
     linked_artifacts : ArrayList(String).new(),
     linked_system_libs : ArrayList(String).new(),
     package_dir : String.new(),
-    package_name : String.new(),
-    erase_proved_checks : erase_proved_checks
+    package_name : String.new()
   )
 );
-/// The `proved_checks` argument of an artifact builtin at `idx`: `"keep"`
-/// (the default when absent) or `"erase"`; true for `erase`.
-_build_extract_proved_checks :: (fn(args : &ArrayList(AstExpr), idx : usize, expr : &AstExpr, ctx : &EvalContext) -> Result(bool, AnyError))({
+/// The argument position an artifact builtin kept for `proved_checks`, which
+/// PROOF_KERNEL K0 deleted (K-D7): the seed's builtins still take it, so
+/// std/build.yo passes `"keep"` there until SEED_VERSION carries K0
+/// (plans/backlog/SEED_VERSION_AUTOMATION.md). Absent or `"keep"`; anything
+/// else is an error, since no build erases a check.
+_build_check_kept_position :: (fn(args : &ArrayList(AstExpr), idx : usize, expr : &AstExpr, ctx : &EvalContext) -> Result(unit, AnyError))({
   v := try(_build_extract_string_or(args, idx, "proved_checks", String.from("keep"), expr, ctx));
-  cond(
-    (v == "keep") => .Ok(false),
-    (v == "erase") => .Ok(true),
-    true => .Err(dyn(Box.new(format_error_message(ast_expr_token(expr), `Build function: "proved_checks" expects "keep" or "erase", got "${v}"`))))
-  )
+  if(v != "keep", {
+    return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), `Build function: argument ${(idx + usize(1)).to_string()} is held for the seed and takes only "keep", got "${v}"`)))));
+  });
+  .Ok(())
 });
 /// Attach `library_name` to `artifact_name`'s system-library list, if the
 /// artifact exists and does not already link it. Shared by `__yo_build_link`
@@ -1202,10 +1161,9 @@ evaluate_yo_build_functions :: (
     try(_build_require_args(&args, usize(2), String.from("__yo_build_executable expects at least 2 arguments (name, root)"), expr));
     // The heap is the root module's `global_allocator`, not a build setting
     // (plans/backlog/ZIG_STYLE_ALLOCATORS.md §7.1), so there is no allocator
-    // argument. `proved_checks` is an optional eighth argument
-    // (DEFAULT_ON_VERIFICATION D14).
+    // argument. The eighth position is held for the seed (`_build_check_kept_position`).
     if(args.len() > usize(8), {
-      return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), `__yo_build_executable takes at most 8 arguments (name, root, target, optimize, sanitize, emit_c_to, emit_chunks, proved_checks), got ${args.len()}`)))));
+      return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), `__yo_build_executable takes at most 8 arguments (name, root, target, optimize, sanitize, emit_c_to, emit_chunks, "keep"), got ${args.len()}`)))));
     });
     new_artifact := _build_new_artifact(
       try(_build_extract_string(&args, usize(0), "name", expr, ctx)),
@@ -1214,9 +1172,9 @@ evaluate_yo_build_functions :: (
       try(_build_extract_string_or(&args, usize(3), "optimize", String.from("debug"), expr, ctx)),
       try(_build_extract_string_or(&args, usize(4), "sanitize", String.from("none"), expr, ctx)),
       try(_build_extract_string_or(&args, usize(5), "emit_c_to", String.new(), expr, ctx)),
-      try(_build_extract_usize_or(&args, usize(6), "emit_chunks", usize(0), expr, ctx)),
-      try(_build_extract_proved_checks(&args, usize(7), expr, ctx))
+      try(_build_extract_usize_or(&args, usize(6), "emit_chunks", usize(0), expr, ctx))
     );
+    try(_build_check_kept_position(&args, usize(7), expr, ctx));
     reg_err := g_build_registry.with_mut({ new_artifact }(reg) => reg.register_executable(&new_artifact));
     match(reg_err, .Some(m) => return(.Err(dyn(Box.new(m)))), .None => ());
     return(.Ok(_build_unit_result(expr, env, ctx)));
@@ -1230,9 +1188,9 @@ evaluate_yo_build_functions :: (
       try(_build_extract_string_or(&args, usize(3), "optimize", String.from("debug"), expr, ctx)),
       String.from("none"),
       String.new(),
-      usize(0),
-      try(_build_extract_proved_checks(&args, usize(4), expr, ctx))
+      usize(0)
     );
+    try(_build_check_kept_position(&args, usize(4), expr, ctx));
     reg_err := g_build_registry.with_mut({ new_artifact }(reg) => reg.register_static_library(&new_artifact));
     match(reg_err, .Some(m) => return(.Err(dyn(Box.new(m)))), .None => ());
     return(.Ok(_build_unit_result(expr, env, ctx)));
@@ -1246,9 +1204,9 @@ evaluate_yo_build_functions :: (
       try(_build_extract_string_or(&args, usize(3), "optimize", String.from("debug"), expr, ctx)),
       String.from("none"),
       String.new(),
-      usize(0),
-      try(_build_extract_proved_checks(&args, usize(4), expr, ctx))
+      usize(0)
     );
+    try(_build_check_kept_position(&args, usize(4), expr, ctx));
     reg_err := g_build_registry.with_mut({ new_artifact }(reg) => reg.register_shared_library(&new_artifact));
     match(reg_err, .Some(m) => return(.Err(dyn(Box.new(m)))), .None => ());
     return(.Ok(_build_unit_result(expr, env, ctx)));
@@ -1336,32 +1294,6 @@ evaluate_yo_build_functions :: (
       version : try(_build_extract_string(&args, usize(9), "version", expr, ctx))
     );
     reg_err := g_build_registry.with_mut({ new_entry }(reg) => reg.register_doc(new_entry));
-    match(reg_err, .Some(m) => return(.Err(dyn(Box.new(m)))), .None => ());
-    return(.Ok(_build_unit_result(expr, env, ctx)));
-  });
-  if(ast_expr_is_fn_call_of(expr, BF_YO_BUILD_VERIFY, Option(usize).None), {
-    // Exactly two arguments (name, root). A module's verification mode is
-    // its own pragma, never the step's (DEFAULT_ON_VERIFICATION.md D14; SE
-    // Generation B dropped the third argument the v0.2.88 seed required).
-    if(args.len() != usize(2), {
-      return(
-        .Err(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(expr),
-                `__yo_build_verify expects 2 arguments (name, root), got ${args.len()}`
-              )
-            )
-          )
-        )
-      );
-    });
-    new_entry := BuildVerifyConfig(
-      name : try(_build_extract_string(&args, usize(0), "name", expr, ctx)),
-      root : try(_build_extract_string(&args, usize(1), "root", expr, ctx))
-    );
-    reg_err := g_build_registry.with_mut({ new_entry }(reg) => reg.register_verify(new_entry));
     match(reg_err, .Some(m) => return(.Err(dyn(Box.new(m)))), .None => ());
     return(.Ok(_build_unit_result(expr, env, ctx)));
   });
@@ -1463,7 +1395,6 @@ export(
   DependencyArtifactRef,
   BuildModuleEntry,
   BuildDocConfig,
-  BuildVerifyConfig,
   BuildDeclaredOption,
   ResolvedDep,
   BuildRegistry,
