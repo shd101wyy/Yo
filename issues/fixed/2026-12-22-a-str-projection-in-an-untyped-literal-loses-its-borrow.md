@@ -34,7 +34,7 @@ A call whose function returns `&T` is evaluated as the place it names, of type `
 
 ## Fix
 
-`settle_literal_component` (`src/evaluator/utils.yo`), called by the three evaluators before the component is stored: a projection call over an unsized place reads as the reference it returns, as `r := s.as_str()` binds it, so the literal's type and its origins are those of the written type. Any other unsized component (`r.*`, an index range) is E0619; the range is lent with `&s.as_str()(a .. b)`.
+`settle_literal_component` (`src/evaluator/utils.yo`), called by the three evaluators before the component is stored: a projection call over an unsized place reads as the reference it returns, as `r := s.as_str()` binds it, so the literal's type and its origins are those of the written type. Any other unsized component (`r.*`, an index range) is E0619; the lend of a named string's range is a component, `(&s(a .. b), i32(1))`.
 
 ## Verification
 

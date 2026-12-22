@@ -1521,6 +1521,9 @@ test("a method call through a copied & payload is rooted at the reference's orig
 // the call returns, so the literal's type is the written one
 // (issues/fixed/2026-12-22-a-str-projection-in-an-untyped-literal-loses-its-borrow.md;
 // the must-reject rows are tests/origins/unsound/literal-str-*).
+RrText :: struct(r : &str, n : i32);
+rr_len_generic :: (fn(generic(T : Type), _v : &T) -> usize)(usize(1));
+rr_len_of_ref :: (fn(s : & &str) -> usize)(s.len());
 rr_pair :: (fn(s : &String) -> Tuple(&str, i32))({
   t := (s.as_str(), i32(1));
   t
@@ -1534,8 +1537,20 @@ test("A str projection in an untyped tuple, array or record literal is a &str", 
   assert(rr_pair(&s).0.len() == usize(5), "returned as a `Tuple(&str, i32)`");
   a := [s.as_str(), "ab"];
   assert((a(usize(0)).len() + a(usize(1)).len()) == usize(7), "an array element beside a static string");
+  assert(rr_len_of_ref(&a(usize(0))) == usize(5), "an element lent as a `&&str`");
   rec := .{ n : i32(3), r : s.as_str() };
   assert((rec.r.len() == usize(5)) && (rec.n == i32(3)), "a record's last field");
   arm := cond((t.1 == i32(1)) => (s.as_str(), i32(1)), true => ("b", i32(2)));
   assert(arm.0.len() == usize(5), "a `cond` arm beside a static string");
+});
+// (issues/fixed/2026-12-22-a-str-reference-lent-to-a-reference-slot-is-passed-as-the-fat-pair.md)
+test("A str reference lent to a slot of a reference to a reference is its own place", {
+  s := String.from("hello");
+  (a : Array(&str, usize(2))) = [s.as_str(), "ab"];
+  assert(rr_len_of_ref(&a(usize(0))) == usize(5), "a written array type");
+  h := RrText(r : s.as_str(), n : i32(1));
+  r := h.r;
+  assert(rr_len_generic(r) == usize(1), "a binding of a field, through a type binder");
+  grid := [[s.as_str(), "ab"], ["abc", s.as_str()]];
+  assert(rr_len_of_ref(&grid(usize(1))(usize(0))) == usize(3), "an element of an element");
 });
