@@ -83,6 +83,7 @@ pragma(Pragma.AllowUnsafe);
 { type_contains_some_type_for_codegen_param, impl_param_unmet_trait, judge_function_argument_markers } :: import("../trait-checking.yo");
 {
   is_flowable_expr,
+  unwrap_begin_blocks,
   flow_options_default,
   FlowOptions,
   clear_flow_violation,
@@ -2432,7 +2433,7 @@ try_to_implement_function_by_function_type :: (
             );
             // The value the body yields: a block's final expression, which is
             // what `unsafe(...)` wraps and what the region is read at.
-            seb_tail := _block_final_expr(&seb);
+            seb_tail := unwrap_begin_blocks(&seb);
             slice_flow_opts := FlowOptions(
               allow_same_frame_local : false,
               allow_parameter_source : true,
@@ -2836,25 +2837,6 @@ try_to_implement_function_by_function_type :: (
         )
       )
     }
-  )
-);
-/// The final expression of a block (`{ ...; e }` yields `e`), read through
-/// nested blocks; any other expression is its own.
-_block_final_expr :: (
-  fn(
-    e : &AstExpr,
-    // A name is its own.
-    ensures(match(e, Rc(.Atom(eid, _)) => (ast_expr_id(&r) == eid.*), Rc(.FnCall(_, _, _, _, _)) => true))
-  ) -> (r : AstExpr)
-)(
-  match(
-    e,
-    Rc(.FnCall(_, _, Rc(args), _, _)) => if(
-      ast_expr_is_fn_call_of(e, BK_BEGIN, .None) && (args.len() > usize(0)),
-      match(args.last().cloned(), .Some(l) => recur(&l), .None => Rc.clone(e.*)),
-      Rc.clone(e.*)
-    ),
-    Rc(.Atom(_, _)) => Rc.clone(e.*)
   )
 );
 export(try_to_implement_function_by_function_type, register_rerun_pending_def_evals);

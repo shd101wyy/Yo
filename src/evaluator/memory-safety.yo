@@ -389,8 +389,8 @@ _clear_unsafe_regions_for :: (fn(module_path : &String) -> unit)({
   g_unsafe_regions_used.with_mut({ prefix }(s) => s.retain(k => !k.starts_with(&prefix)));
 });
 // ── `yo fix --unsafe-wraps`: the sites a run would reject ──
-/// One edit `yo fix --unsafe-wraps` makes: wrap the bytes `[lo, hi)` of
-/// `path` in `unsafe(...)` (`place`: the site is a place being written or
+/// One edit `yo fix --unsafe-wraps` makes: wrap the tokens of `path` that start
+/// in `[lo, hi)` in `unsafe(...)` (`place`: the site is a place being written or
 /// lent, so the enclosing statement is wrapped instead), or, for `remove`,
 /// unwrap the `unsafe(...)` that starts at `lo` and ends at `hi`.
 UnsafeWrapSite :: struct(path : String, lo : u32, hi : u32, row : u32, col : u32, what : String, place : bool, remove : bool);
@@ -443,8 +443,12 @@ drop_unsafe_wrap_sites_since :: (
     any
   })
 );
-/// The byte extent of the tokens of `e` written in `input` (the site's own
-/// text: a lowering may hold nodes of other modules).
+/// The extent of the tokens of `e` written in `input` (the site's own text: a
+/// lowering may hold nodes of other modules): from the first token's first byte
+/// to just past the last token's first byte. A token's own length says nothing
+/// about the text when the compiler renamed it in place
+/// (`__yo_contract_ret_K` for a result label), so the last token is named by
+/// where it starts.
 _ast_byte_extent :: (
   fn(
     e : &AstExpr,
@@ -461,7 +465,7 @@ _ast_byte_extent :: (
     if(t.*.byte_offset < lo.*, {
       lo.* = t.*.byte_offset;
     });
-    end := (t.*.byte_offset + u32(t.*.value.*.len()));
+    end := (t.*.byte_offset + u32(1));
     if(end > hi.*, {
       hi.* = end;
     });
@@ -480,7 +484,7 @@ _ast_byte_extent :: (
 _record_unsafe_wrap_site :: (fn(tok : &Token, site : &AstExpr, what : &String, place : bool) -> unit)({
   mp := tok.*.*.module_path.*.clone();
   (lo : u32) = tok.*.*.byte_offset;
-  (hi : u32) = (tok.*.*.byte_offset + u32(tok.*.*.value.*.len()));
+  (hi : u32) = (tok.*.*.byte_offset + u32(1));
   _ast_byte_extent(site, &mp, tok.*.*.input.*.len(), &mut lo, &mut hi);
   s := UnsafeWrapSite(path : mp, lo : lo, hi : hi, row : tok.*.*.row, col : tok.*.*.column, what : what.clone(), place : place, remove : false);
   g_unsafe_wrap_sites.with_mut({ s }(xs) => xs.push(s));

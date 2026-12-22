@@ -179,6 +179,30 @@ test("unsafe(...) around a returned private-pointer value is not E1002", {
     _b := bad(&z);
   }, "carries a raw pointer in its representation");
 });
+// The same with an `ensures`: the checked exit yields its binding of the value,
+// and the value written there is what the wrap vouches for.
+rooted_with_ensures :: (fn(x : &i32, ensures(read_private(r) == x.*)) -> (r : Private))({
+  s := Private(_p : unsafe(addr_of(x.*)));
+  unsafe(s)
+});
+returned_with_ensures :: (fn(x : &i32, ensures(read_private(r) == x.*)) -> (r : Private))({
+  s := Private(_p : unsafe(addr_of(x.*)));
+  return(unsafe(s));
+});
+// A reference result whose lend is written inside `unsafe(...)`.
+PlaceHolder :: struct(_at : *(i32));
+lent_with_ensures :: (fn(h : &PlaceHolder, ensures(r.* >= i32(0))) -> (r : &(i32, h)))(unsafe(&h._at.*));
+returned_lend :: (fn(h : &PlaceHolder, ensures(r.* >= i32(0))) -> (r : &(i32, h)))({
+  return(unsafe(&h._at.*));
+});
+test("unsafe(...) around a contracted function's result", {
+  x := i32(6);
+  assert(read_private(rooted_with_ensures(&x)) == i32(6), "a tail value");
+  assert(read_private(returned_with_ensures(&x)) == i32(6), "a returned value");
+  h := PlaceHolder(_at : unsafe(addr_of(x)));
+  assert(lent_with_ensures(&h).* == i32(6), "a tail lend");
+  assert(returned_lend(&h).* == i32(6), "a returned lend");
+});
 // ============================================================================
 // E1003 (rule T): a trait impl for a type that exposes a raw pointer.
 // ============================================================================

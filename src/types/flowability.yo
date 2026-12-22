@@ -38,7 +38,7 @@
   ast_expr_to_string,
   io_call_args
 } :: import("../expr.yo");
-{ ExprInfo, expr_info_table_get, has_any_control_flow, lookup_method_callee_type, expr_info_closure_function_value }
+{ ExprInfo, expr_info_table_get, is_contract_exit_name, has_any_control_flow, lookup_method_callee_type, expr_info_closure_function_value }
 :: import("../expr-info.yo");
 { Variable, Environment, get_variables_from_env, snapshot_env, variable_value_type, variable_inout_borrow_root_id, is_closure_param_frame } :: import("../env.yo");
 { format_error_message, error_message_text, YoError } :: import("../error.yo");
@@ -223,9 +223,44 @@ FlowableUnsafeMarkFn :: (fn(tok : &Token) -> unit);
 set_flowable_unsafe_mark_fn :: (fn(f : FlowableUnsafeMarkFn) -> unit)({
   g_flowable_unsafe_mark_fn = Option(FlowableUnsafeMarkFn).Some(f);
 });
-/// Strip outer `begin(...)` wrapper(s) — single-expression bodies after
-/// evaluation often appear as `begin((expr))`.
-_unwrap_begin_blocks :: (fn(expr : &AstExpr) -> AstExpr)({
+/// The value a checked exit `{ (__yo_contract_ret_K : T) = v; ...;
+/// __yo_contract_ret_K }` (`_checked_exit`, evaluator/builtins/contracts.yo)
+/// hands on: `v`, as it is written at the exit. `.None` for another block.
+_contract_exit_value :: (
+  fn(
+    stmts : &ArrayList(AstExpr),
+    // An exit binds its value before it yields it.
+    ensures(r.is_none() || (stmts.len() > usize(1)))
+  ) -> (r : Option(AstExpr))
+)({
+  name := match(stmts.last().cloned(), .Some(Rc(.Atom(_, nt))) => if(is_contract_exit_name(&nt), nt.*.value.*.clone(), return(.None)), _ => return(.None));
+  if(stmts.len() < usize(2), {
+    return(.None);
+  });
+  for(stmts, st => {
+    match(
+      st,
+      Rc(.FnCall(_, _, Rc(parts), true, _)) => if(parts.len() == usize(2), {
+        lhs := match(&parts(usize(0)), Rc(.FnCall(_, _, Rc(typed), true, _)) => if(typed.len() == usize(2), Rc.clone(typed(usize(0))), Rc.clone(parts(usize(0)))), _ => Rc.clone(parts(usize(0))));
+        if(match(&lhs, Rc(.Atom(_, lt)) => (lt.*.*.value.* == name), _ => false), {
+          return(.Some(Rc.clone(parts(usize(1)))));
+        });
+      }),
+      _ => ()
+    );
+  });
+  .None
+});
+/// The value a block yields: strip outer `begin(...)` wrapper(s) (a
+/// single-expression body after evaluation often appears as `begin((expr))`),
+/// and read a checked exit's binding through to the value written there.
+unwrap_begin_blocks :: (
+  fn(
+    expr : &AstExpr,
+    // A name yields itself.
+    ensures(match(expr, Rc(.Atom(eid, _)) => (ast_expr_id(&r) == eid.*), Rc(.FnCall(_, _, _, _, _)) => true))
+  ) -> (r : AstExpr)
+)({
   (current : AstExpr) = Rc.clone(expr.*);
   (go : bool) = true;
   while(go, {
@@ -234,7 +269,7 @@ _unwrap_begin_blocks :: (fn(expr : &AstExpr) -> AstExpr)({
       if(args.len() == usize(0), {
         go = false;
       }, {
-        current = match(args.last().cloned(), .Some(a) => a, .None => current);
+        current = match(_contract_exit_value(&args), .Some(v) => v, .None => match(args.last().cloned(), .Some(a) => a, .None => current));
       });
     }, {
       go = false;
@@ -319,7 +354,7 @@ _variable_with_id :: (fn(env : &Environment, id : usize) -> Option(Variable))({
 /// Walk `expr` and return `true` iff it satisfies R1–R4. `expr` must already be
 /// evaluated (so its `ExprInfo` and bindings are available).
 is_flowable_expr :: (fn(expr_in : &AstExpr, ctx : &EvalContext, opts : &FlowOptions) -> bool)({
-  expr := _unwrap_begin_blocks(expr_in);
+  expr := unwrap_begin_blocks(expr_in);
   // Strip a `label : value` wrapper — labeled arguments (constructor fields
   // `Identifier(name : "x")`, named call args) are transparent for flow
   // purposes; the VALUE side is what flows.
@@ -1553,6 +1588,7 @@ export(
   FlowOptions,
   flow_options_default,
   is_flowable_expr,
+  unwrap_begin_blocks,
   flag_flow_violation,
   clear_flow_violation,
   flow_violation_pending,
