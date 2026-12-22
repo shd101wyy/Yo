@@ -1,8 +1,8 @@
-//! A SAFE file (no `pragma(Pragma.AllowUnsafe)`) passes placement on: the
-//! prelude's `Allocator` is an opaque handle to the raw-view parameter gate,
-//! so `Allocator`, `Option(Allocator)` and a struct holding one are parameter
-//! types here (plans/reference/ALLOCATOR_PLACEMENT.md, step A2). Using the
-//! handle's raw words stays gated: `a.alloc(n)` is still rejected.
+//! A file with no `unsafe(...)` passes placement on: the prelude's
+//! `Allocator` is an opaque handle, so `Allocator`, `Option(Allocator)` and a
+//! struct holding one are parameter types with no wrap
+//! (plans/reference/ALLOCATOR_PLACEMENT.md, step A2). Its raw words are used
+//! only inside `unsafe(...)`.
 { assert } :: import("std/assert");
 { ArrayList } :: import("std/collections/array-list");
 { counting_allocator, counting_live, RawHolder, Counting } :: import("./fixtures/counting-allocator.yo");
@@ -40,11 +40,15 @@ test("an Allocator parameter and a struct holding one pass placement on", {
   };
   assert(counting_live() == base, `both cells went back: ${counting_live()}`);
 });
-test("the handle's raw words stay gated in a safe file", {
-  comptime_expect_error(Allocator.global().alloc(usize(8), usize(8)), "Raw pointer values are not available in safe code");
-  // The opaque handle is the prelude's `Allocator` only: any other struct
-  // carrying a raw pointer is still rejected as a parameter type.
-  comptime_expect_error((fn(h : RawHolder) -> unit)(()), "Raw-pointer-carrying types ('RawHolder')");
+_take_holder :: (fn(h : RawHolder) -> bool)(h.p.is_none());
+test("the handle's raw words are used only inside unsafe(...)", {
+  comptime_expect_error({
+    p := Allocator.global().alloc(usize(8), usize(8)).unwrap();
+    _v := (*u8)(p).*;
+  }, "is a raw operation");
+  // `Allocator` passes through a signature with no wrap; a struct whose raw
+  // pointer a caller can name does not (rule P).
+  comptime_expect_error(_take_holder(RawHolder(p : .None)), "takes a raw pointer");
   // A2 opens parameters only: a fn RETURNING one is still gated by the
   // return-rooting rule (the plain predicate side; over-restrictive by plan
   // §6 A2's scope, pinned here so widening it is a visible change).
