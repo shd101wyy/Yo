@@ -102,6 +102,18 @@ Hardening (branch `ci/release-tail-hardening`): bump moved to its own
 lever added, v0.2.14→v0.2.15 pins bumped manually via PR. Remaining USER
 ACTION: add the Workflows permission to `RELEASE_PAT`.
 
+## Seed-gated follow-up (2026-12-21): `src/` and `std/` may spell a `comptime_int` wider than 64 bits (VERDICTS-126)
+
+**Generation A (branch `v0292/comptime-int`):** a `comptime_int` is exact at any size on
+`BigNat`, so a literal above `u64.MAX` and a fold outside -9223372036854775808..=18446744073709551615 are values.
+Stage 1 is built by the seed, which refuses both with E0952, so `src/` and `std/` spell no literal above
+`u64.MAX` and rely on no fold outside that window. The seed's `check ./src` and `check ./std` (Tier 1) catch a
+slip. Until then a docs-only PR that edits `docs/*/SYNTAX.md`'s 25-digit example after a stage-1 cache eviction
+checks it with the seed and fails (`.github/workflows/test.yml`'s docs job); rerun once develop's stage 1 is cached.
+
+**Once `SEED_VERSION` carries v0.2.92 (or the release this lands in):** `src/` and `std/` may spell such literals
+and folds. Nothing to rewrite; delete this entry.
+
 ## Seed-gated follow-up (2026-12-22): contract clauses in `src/` name imported constants
 
 **Generation A (branch `v0292/clause-scope`):** a contract clause is evaluated in the scope that declares it

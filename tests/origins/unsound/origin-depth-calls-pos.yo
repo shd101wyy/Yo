@@ -1,0 +1,28 @@
+// expect: accept
+// Control: the write is after the last use. The loan is under 20 nested calls that return their argument.
+// issues/fixed/2026-12-22-the-origin-walks-stop-at-a-fixed-depth-and-drop-the-loans-below-it.md
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+grow :: (fn(xs : &mut ArrayList(i32)) -> unit)({
+  mut(i) := usize(0);
+  while(i < usize(1000), {
+    xs.push(i32(1));
+    i = (i + usize(1));
+  });
+});
+idh :: (fn(generic(T : Type), h : T) -> T)(h);
+mk :: (fn(v : i32) -> ArrayList(i32))({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(v);
+  xs
+});
+run :: (fn() -> unit)({
+  mut(ys) := mk(i32(8));
+  h := idh(idh(idh(idh(idh(idh(idh(idh(idh(idh(idh(idh(idh(idh(idh(idh(idh(idh(idh(idh(Option(&i32).Some(ys.index(usize(0)))))))))))))))))))))));
+  match(h, .Some(v) => println(v), .None => ());
+  grow(&mut ys);
+});
+main :: (fn() -> unit)({
+  run();
+});
+export(main);

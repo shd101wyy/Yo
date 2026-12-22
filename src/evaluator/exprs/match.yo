@@ -99,7 +99,7 @@ pragma(Pragma.AllowUnsafe);
 { convert_comptime_type_to_runtime_type } :: import("../../types/env-lookup.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { get_gadt_variant_args, get_gadt_type_constructor_args } :: import("../types/gadt-registry.yo");
-{ check_comptime_int_value_fits } :: import("../values/integer.yo");
+{ check_comptime_int_expr_fits } :: import("../values/integer.yo");
 { type_to_string } :: import("../../types/string.yo");
 { format_error_message, format_error_message_with_help, warning_diagnostic_of_token } :: import("../../error.yo");
 { emit_warning } :: import("../../diagnostics.yo");
@@ -2713,24 +2713,6 @@ _evaluate_match_impl :: (
       });
     });
     rt_em := match(result_type_em, .Some(t) => Rc.clone(t), .None => t_unit());
-    // A `comptime_int` arm joined at a fixed-width integer type must fit it
-    // (the cond twin in exprs/cond.yo).
-    (ci_mi : usize) = usize(0);
-    while(ci_mi < bodies.len(), {
-      ci_mb := match(bodies.get(ci_mi).cloned(), .Some(b2) => b2, .None => make_err_expr());
-      match(
-        expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ci_mb)),
-        .Some(ci_mbi) => if(is_comptime_int_type(&ci_mbi.ty()) && !has_any_control_flow(ci_mbi.control_flow()), {
-          match(
-            ci_mbi.value(),
-            .Some(ci_mv) => match(ci_mv, Rc(.IntLit(ci_mraw)) => try(check_comptime_int_value_fits(&ci_mraw, &rt_em, ast_expr_token(&ci_mb))), _ => ()),
-            .None => ()
-          );
-        }),
-        .None => ()
-      );
-      ci_mi = (ci_mi + usize(1));
-    });
     // Select environment: concrete CT scrutinee → use matched body's env
     non_return_em := ArrayList(AstExpr).new();
     (nrem_i : usize) = usize(0);
@@ -2873,6 +2855,15 @@ _evaluate_match_impl :: (
       is_gadt_match_em => match(gadt_exp_em.clone(), .Some(ge_fin) => Rc.clone(ge_fin.ty), .None => rt_val_em),
       true => _arm_result_type(ctx, &rt_val_em)
     );
+    // A `comptime_int` arm must fit the type the arms join at and the type the
+    // `match` takes (the cond twin in exprs/cond.yo).
+    (ci_mi : usize) = usize(0);
+    while(ci_mi < bodies.len(), {
+      ci_mb := match(bodies.get(ci_mi).cloned(), .Some(b2) => b2, .None => make_err_expr());
+      try(check_comptime_int_expr_fits(&ci_mb, &rt_em, ctx));
+      try(check_comptime_int_expr_fits(&ci_mb, &result_ty_final_em, ctx));
+      ci_mi = (ci_mi + usize(1));
+    });
     (nb_mi : usize) = usize(0);
     while(nb_mi < never_bodies_em.len(), {
       match(never_bodies_em.get(nb_mi).cloned(), .Some(nb) => adopt_never_type(&nb, &result_ty_final_em, ctx), .None => ());
