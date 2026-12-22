@@ -1202,8 +1202,10 @@ _reject_explicit_ref_receiver_slot_of :: (
 /// 3): the winner is an `impl(&C, Tr)` method whose trait fixes `self : &Self`,
 /// so its slot is a reference to a reference. A receiver that is a reference
 /// BINDING `r : &C` lends its own storage, as `(&r).m()` does (the forced self
-/// place, §7 P3); any other receiver (an owned place, a call result, a field,
-/// an explicit `(&x)`) has no storage to lend and is an error at the call.
+/// place, §7 P3), and so does a reference FIELD `h.r`, bare or written
+/// `(&h.r)`, as the argument `&h.r` does in the qualified call; any other
+/// receiver (an owned place, a call result, an explicit `(&x)`) has no storage
+/// to lend and is an error at the call.
 _lend_reference_receiver_at_double_slot :: (
   fn(mi_opt : &Option(ReceiverMethodResult), callee : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(unit, AnyError)
 )(
@@ -1236,7 +1238,7 @@ _lend_reference_receiver_at_double_slot :: (
       if(t_slot_is_borrow(&recv_ty) && t_slot_is_borrow(&t_slot_pointee(&recv_ty)), {
         return(.Ok(()));
       });
-      if(!mi.probe_explicit && match(mi.probe_ref, .Some(_) => true, .None => false) && ast_expr_is_atom(&mi.receiver_expr), {
+      if((!mi.probe_explicit && match(mi.probe_ref, .Some(_) => true, .None => false) && ast_expr_is_atom(&mi.receiver_expr)) || is_reference_field_read(recv_id), {
         note_self_lend_operand(recv_id, t_slot_is_mut_ref(&slot));
         note_self_lend_forced(recv_id);
         // The receiver was evaluated when the callee was resolved and is not
@@ -1492,7 +1494,7 @@ _clone_copies_the_reference :: (
   ) -> (r : bool)
 )({
   own := _receiver_own_reference_type(callee_id, receiver, receiver_type, env);
-  own_ty := match(&own, .Some(o) => Rc.clone(o), .None => Rc.clone(receiver_type));
+  own_ty := _receiver_type_above_parameter(callee_id, receiver, receiver_type, env);
   match(
     _type_parameter_self(&_bound_method_site(method_tok), &own_ty),
     .Some(tps) => _is_shared_reference_type(&tps),
@@ -1781,6 +1783,27 @@ _receiver_own_reference_type :: (
     )
   )
 );
+/// The receiver's own type, counted from a type parameter
+/// (`g_type_parameter_receiver_depths`): `_receiver_own_reference_type`, or its
+/// evaluated type when it has none. An explicit `(&h.r)` over a reference
+/// field is a reference to the FIELD, one more than the reference over its
+/// read, which is already the referent.
+_receiver_type_above_parameter :: (
+  fn(
+    callee_id : usize,
+    receiver : &AstExpr,
+    receiver_type : &TypeValue,
+    env : &Environment,
+    ensures(g_explicit_ref_receivers.with({ callee_id }(m) => m.get(&callee_id).is_none()) || t_slot_is_borrow(&r))
+  ) -> (r : TypeValue)
+)({
+  explicit := g_explicit_ref_receivers.with(m => m.get(&callee_id).copied());
+  match(
+    (explicit, reference_field_read_type(ast_expr_id(receiver))),
+    (.Some(own_mut), .Some(field_ty)) => t_reference(&field_ty, own_mut),
+    _ => match(_receiver_own_reference_type(callee_id, receiver, receiver_type, env), .Some(own) => own, .None => Rc.clone(receiver_type))
+  )
+});
 /// The probe step of a method for a receiver of reference mode `ref_mode`
 /// (`.None` owned) whose PLACE is `base`: the position of the method's
 /// receiver slot (its first parameter's slot, `Self` substituted) in the
@@ -2292,7 +2315,7 @@ _find_receiver_method_of :: (
     // receiver. Only a miss keeps that probe, which reads through `F`; a
     // `clone` on an `F = &U` that no impl answers is `&U`'s own, the copy
     // (the miss path below).
-    tp_own := match(&probe_own, .Some(tpo) => Rc.clone(tpo), .None => Rc.clone(receiver_type));
+    tp_own := _receiver_type_above_parameter(callee_id, &receiver_expr_r, &receiver_type, env);
     if(recv_is_type_param, {
       match(
         _declared_type_parameter_depth(&tp_own, env),
