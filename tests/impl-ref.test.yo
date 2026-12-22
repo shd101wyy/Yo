@@ -823,3 +823,76 @@ test("a by-value bound method on a receiver typed F is F's impl at F = Bv and F 
   assert(pt_tag(b) == i32(3), "F = _PtBv runs impl(_PtBv, _PtTag)");
   assert(pt_tag(&b) == i32(200), "F = &_PtBv runs impl(&_PtBv, _PtTag)");
 });
+// Which receivers rule 5 reaches (VERDICTS-122): a BINDING typed by the
+// parameter, here through a closure's capture, a trait's default method, a
+// local copy and a nested generic call.
+_PtTw :: trait(
+  one : (fn(self : &Self) -> i32),
+  (twice : (fn(self : &Self) -> i32)) ?= (self -> (self.one() * i32(2)))
+);
+impl(_PtFoo, _PtTw(one : (fn(self : &Self) -> i32)(self.n)));
+impl(&_PtFoo, _PtTw(one : (fn(self : &Self) -> i32)(i32(100))));
+pt_cap :: (fn(generic(F : Type), v : F, where(F <: _PtRd)) -> i32)({
+  (g : Impl(Fn() -> i32)) = ({ v }() => v.rd());
+  g()
+});
+pt_twice :: (fn(generic(F : Type), v : F, where(F <: _PtTw)) -> i32)(v.twice());
+pt_nest :: (fn(generic(F : Type), v : F, where(F <: _PtTw)) -> i32)(pt_twice(v));
+pt_loc :: (fn(generic(F : Type), v : F, where(F <: (_PtRd, Clone))) -> i32)({
+  w := v.clone();
+  u := &w;
+  w.rd() + u.rd()
+});
+test("rule 5 reaches a capture, a default method, a local and a nested call typed F", {
+  a := _PtFoo(n : i32(1));
+  assert(pt_cap(&a) == i32(100), "a capture at F = &_PtFoo");
+  assert(pt_twice(&a) == i32(200), "a default method's self at Self = &_PtFoo");
+  assert(pt_nest(&a) == i32(200), "a nested generic call at F = &_PtFoo");
+  assert(pt_loc(&a) == i32(200), "a local, and a reference to it, at F = &_PtFoo");
+  assert(pt_cap(a.clone()) == i32(1), "a capture at F = _PtFoo");
+  assert(pt_nest(a.clone()) == i32(2), "a nested generic call at F = _PtFoo");
+  assert(pt_loc(a.clone()) == i32(2), "a local, and a reference to it, at F = _PtFoo");
+});
+test("a list of references clones to a list of the same references", {
+  a := _PtFoo(n : i32(1));
+  mut(xs) := ArrayList(&_PtFoo).new();
+  xs.push(&a);
+  ys := xs.clone();
+  assert(ys.len() == usize(1), "the clone holds the element");
+  assert(ys(usize(0)).n == i32(1), "the element is the reference to a");
+});
+// A FIELD or a CALL RESULT typed by the parameter is not reached yet: at
+// `F = &_PtFoo` it has no storage of its own to lend at the slot `&&_PtFoo`,
+// and is E0610
+// (issues/2026-12-22-a-field-or-call-result-typed-by-a-type-parameter-is-e0610-at-a-reference-type.md).
+// The fix flips the two expected errors below to `== i32(100)`.
+_PtHold :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+impl(
+  generic(T : Type),
+  where(T <: _PtRd),
+  _PtHold(T),
+  bare : (fn(self : &Self) -> i32)(self.v.rd()),
+  qualified : (fn(self : &Self) -> i32)((T <: _PtRd).rd(&self.v)),
+  bound_first : (fn(self : &Self) -> i32)({
+    r := &self.v;
+    r.rd()
+  })
+);
+pt_same :: (fn(generic(F : Type), v : F) -> F)(v);
+pt_call :: (fn(generic(F : Type), v : F, where(F <: _PtRd)) -> i32)(pt_same(v).rd());
+pt_call_bound :: (fn(generic(F : Type), v : F, where(F <: _PtRd)) -> i32)({
+  r := pt_same(v);
+  r.rd()
+});
+test("a field or call result typed F is E0610 at F = &Foo; the qualified and the bound spellings run F's impl", {
+  a := _PtFoo(n : i32(1));
+  h := _PtHold(&_PtFoo)(v : &a);
+  comptime_expect_error(h.bare(), "is not a reference binding whose own storage the call could lend");
+  comptime_expect_error(pt_call(&a), "is not a reference binding whose own storage the call could lend");
+  assert(h.qualified() == i32(100), "(T <: _PtRd).rd(&self.v) runs impl(&_PtFoo, _PtRd)");
+  assert(h.bound_first() == i32(100), "r := &self.v; r.rd() runs impl(&_PtFoo, _PtRd)");
+  assert(pt_call_bound(&a) == i32(100), "r := pt_same(v); r.rd() runs impl(&_PtFoo, _PtRd)");
+  o := _PtHold(_PtFoo)(v : a.clone());
+  assert(o.bare() == i32(1), "a field at F = _PtFoo runs impl(_PtFoo, _PtRd)");
+  assert(pt_call(a.clone()) == i32(1), "a call result at F = _PtFoo runs impl(_PtFoo, _PtRd)");
+});
