@@ -1866,7 +1866,7 @@ join_static_bit :: (fn(a : &TypeValue, b : &TypeValue, depth : u32) -> TypeValue
         jsb_inner := join_static_bit(&jsb_p.*, &jsb_bp.*, depth + u32(1));
         jsb_origin := if(is_static_origin(&jsb_o.*) && !is_static_origin(&jsb_o2.*), t_origin_elided(), Rc.clone(jsb_o));
         cond(
-          (__yo_ptr_eq(&jsb_inner, &jsb_p.*) && __yo_ptr_eq(&jsb_origin, &jsb_o.*)) => a.clone(),
+          (unsafe(__yo_ptr_eq(&jsb_inner, &jsb_p.*)) && unsafe(__yo_ptr_eq(&jsb_origin, &jsb_o.*))) => a.clone(),
           true => Rc.new(TypeValueNode.Reference(pointee : jsb_inner, mutable : jsb_m.*, origin : jsb_origin))
         )
       },
@@ -1876,7 +1876,7 @@ join_static_bit :: (fn(a : &TypeValue, b : &TypeValue, depth : u32) -> TypeValue
       b,
       Rc(.ValueSlot(jsb_bvs)) => {
         jsb_inner := join_static_bit(&jsb_vs.*, &jsb_bvs.*, depth + u32(1));
-        cond(__yo_ptr_eq(&jsb_inner, &jsb_vs.*) => a.clone(), true => Rc.new(TypeValueNode.ValueSlot(jsb_inner)))
+        cond(unsafe(__yo_ptr_eq(&jsb_inner, &jsb_vs.*)) => a.clone(), true => Rc.new(TypeValueNode.ValueSlot(jsb_inner)))
       },
       _ => a.clone()
     ),
@@ -1885,7 +1885,7 @@ join_static_bit :: (fn(a : &TypeValue, b : &TypeValue, depth : u32) -> TypeValue
       b,
       Rc(.Pointer(jsb_bi)) => {
         jsb_j := join_static_bit(&jsb_inner.*, &jsb_bi.*, depth + u32(1));
-        cond(__yo_ptr_eq(&jsb_j, &jsb_inner.*) => a.clone(), true => Rc.new(TypeValueNode.Pointer(jsb_j)))
+        cond(unsafe(__yo_ptr_eq(&jsb_j, &jsb_inner.*)) => a.clone(), true => Rc.new(TypeValueNode.Pointer(jsb_j)))
       },
       _ => a.clone()
     ),
@@ -1893,7 +1893,7 @@ join_static_bit :: (fn(a : &TypeValue, b : &TypeValue, depth : u32) -> TypeValue
       b,
       Rc(.SliceT(jsb_bi)) => {
         jsb_j := join_static_bit(&jsb_inner.*, &jsb_bi.*, depth + u32(1));
-        cond(__yo_ptr_eq(&jsb_j, &jsb_inner.*) => a.clone(), true => Rc.new(TypeValueNode.SliceT(jsb_j)))
+        cond(unsafe(__yo_ptr_eq(&jsb_j, &jsb_inner.*)) => a.clone(), true => Rc.new(TypeValueNode.SliceT(jsb_j)))
       },
       _ => a.clone()
     ),
@@ -1901,7 +1901,7 @@ join_static_bit :: (fn(a : &TypeValue, b : &TypeValue, depth : u32) -> TypeValue
       b,
       Rc(.Array(element : jsb_bi, _, _)) => {
         jsb_j := join_static_bit(&jsb_inner.*, &jsb_bi.*, depth + u32(1));
-        cond(__yo_ptr_eq(&jsb_j, &jsb_inner.*) => a.clone(), true => Rc.new(TypeValueNode.Array(element : jsb_j, length : jsb_len.*, length_var : jsb_lv.clone())))
+        cond(unsafe(__yo_ptr_eq(&jsb_j, &jsb_inner.*)) => a.clone(), true => Rc.new(TypeValueNode.Array(element : jsb_j, length : jsb_len.*, length_var : jsb_lv.clone())))
       },
       _ => a.clone()
     ),
@@ -1909,7 +1909,7 @@ join_static_bit :: (fn(a : &TypeValue, b : &TypeValue, depth : u32) -> TypeValue
       b,
       Rc(.RefineT(jsb_bi, _)) => {
         jsb_j := join_static_bit(&jsb_inner.*, &jsb_bi.*, depth + u32(1));
-        cond(__yo_ptr_eq(&jsb_j, &jsb_inner.*) => a.clone(), true => Rc.new(TypeValueNode.RefineT(jsb_j, jsb_pred.clone())))
+        cond(unsafe(__yo_ptr_eq(&jsb_j, &jsb_inner.*)) => a.clone(), true => Rc.new(TypeValueNode.RefineT(jsb_j, jsb_pred.clone())))
       },
       _ => a.clone()
     ),
@@ -1923,7 +1923,7 @@ join_static_bit :: (fn(a : &TypeValue, b : &TypeValue, depth : u32) -> TypeValue
           jsb_ai := match(jsb_fs.get(jsb_i), .Some(t) => Rc.clone(t), .None => Rc.new(TypeValueNode.Unit));
           jsb_bi2 := match(jsb_bfs.get(jsb_i), .Some(t) => Rc.clone(t), .None => Rc.new(TypeValueNode.Unit));
           jsb_j := join_static_bit(&jsb_ai, &jsb_bi2, depth + u32(1));
-          if(!__yo_ptr_eq(&jsb_j, &jsb_ai), {
+          if(!unsafe(__yo_ptr_eq(&jsb_j, &jsb_ai)), {
             jsb_changed = true;
           });
           jsb_out.push(jsb_j);
@@ -1941,7 +1941,7 @@ join_static_bit :: (fn(a : &TypeValue, b : &TypeValue, depth : u32) -> TypeValue
         jsb_o2 := if(is_static_origin(&jsb_fo.*) && !is_static_origin(&jsb_bfo.*), t_origin_elided(), Rc.clone(jsb_fo));
         jsb_inner := join_static_bit(&jsb_out.*, &jsb_bo.*, depth + u32(1));
         cond(
-          (__yo_ptr_eq(&jsb_o2, &jsb_fo.*) && __yo_ptr_eq(&jsb_inner, &jsb_out.*)) => a.clone(),
+          (unsafe(__yo_ptr_eq(&jsb_o2, &jsb_fo.*)) && unsafe(__yo_ptr_eq(&jsb_inner, &jsb_out.*))) => a.clone(),
           true => Rc.new(TypeValueNode.FutureTraitT(base_name : jsb_bn.clone(), output : jsb_inner, origin : jsb_o2))
         )
       },
@@ -1951,7 +1951,7 @@ join_static_bit :: (fn(a : &TypeValue, b : &TypeValue, depth : u32) -> TypeValue
       b,
       Rc(.Struct({ id : jsb_bsid, type_arguments : jsb_btas })) => if((jsb_sid == jsb_bsid) && (jsb_tas.len() == jsb_btas.len()), {
         jsb_args := _join_static_bit_list(&jsb_tas.*, &jsb_btas.*, depth);
-        cond(__yo_ptr_eq(&jsb_args, &jsb_tas.*) => a.clone(), true => _rebuild_struct_args(a, &jsb_args))
+        cond(unsafe(__yo_ptr_eq(&jsb_args, &jsb_tas.*)) => a.clone(), true => _rebuild_struct_args(a, &jsb_args))
       }, {
         a.clone()
       }),
@@ -1961,7 +1961,7 @@ join_static_bit :: (fn(a : &TypeValue, b : &TypeValue, depth : u32) -> TypeValue
       b,
       Rc(.EnumT({ id : jsb_beid, type_arguments : jsb_betas })) => if((jsb_eid == jsb_beid) && (jsb_etas.len() == jsb_betas.len()), {
         jsb_args := _join_static_bit_list(&jsb_etas.*, &jsb_betas.*, depth);
-        cond(__yo_ptr_eq(&jsb_args, &jsb_etas.*) => a.clone(), true => _rebuild_enum_args(a, &jsb_args))
+        cond(unsafe(__yo_ptr_eq(&jsb_args, &jsb_etas.*)) => a.clone(), true => _rebuild_enum_args(a, &jsb_args))
       }, {
         a.clone()
       }),
@@ -2772,7 +2772,7 @@ _type_walk_enter :: (fn(w : &mut _TypeWalk, ty : &TypeValue, depth : u32) -> Opt
   while(i < w.memo.len(), {
     match(
       w.memo.get(i).cloned(),
-      .Some(e) => if(__yo_ptr_eq(&e.ty, ty), {
+      .Some(e) => if(unsafe(__yo_ptr_eq(&e.ty, ty)), {
         return(Option(bool).Some(e.answer));
       }),
       .None => ()
@@ -2783,7 +2783,7 @@ _type_walk_enter :: (fn(w : &mut _TypeWalk, ty : &TypeValue, depth : u32) -> Opt
   while(pi < w.path.len(), {
     match(
       w.path.get(pi).cloned(),
-      .Some(f) => if(__yo_ptr_eq(&f.ty, ty), {
+      .Some(f) => if(unsafe(__yo_ptr_eq(&f.ty, ty)), {
         w.cut = true;
         return(Option(bool).Some(false));
       }),
@@ -5020,7 +5020,7 @@ derive(_ReprMemoEntry, Clone);
 _repr_path_contains :: (fn(ty : &TypeValue) -> bool)({
   (i : usize) = usize(0);
   while(i < g_repr_path.with(_c_len_4), {
-    if(match(g_repr_path.with({ i }(xs) => xs.get(i).cloned()), .Some(p) => __yo_ptr_eq(&p, ty), .None => false), {
+    if(match(g_repr_path.with({ i }(xs) => xs.get(i).cloned()), .Some(p) => unsafe(__yo_ptr_eq(&p, ty)), .None => false), {
       return(true);
     });
     i = (i + usize(1));
@@ -5033,7 +5033,7 @@ _repr_memo_lookup :: (fn(key : &String, ty : &TypeValue) -> Option(bool))({
   while(i < bucket.len(), {
     match(
       bucket.get(i).cloned(),
-      .Some(e) => if(__yo_ptr_eq(&e.ty, ty), {
+      .Some(e) => if(unsafe(__yo_ptr_eq(&e.ty, ty)), {
         return(Option(bool).Some(e.answer));
       }),
       .None => ()

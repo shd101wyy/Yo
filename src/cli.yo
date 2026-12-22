@@ -8204,18 +8204,18 @@ _current_rss_mb_windows :: (fn() -> usize)({
 _exec_argv :: (fn(exec_cstrs : &ArrayList(ArrayList(u8))) -> unit)({
   argc := exec_cstrs.len();
   argv_bytes := (size_of(?*u8) * (argc + usize(1)));
-  argv_raw := valve_malloc(argv_bytes).unwrap();
+  argv_raw := unsafe(valve_malloc(argv_bytes)).unwrap();
   exec_buf := (*?*u8)(argv_raw);
   (xj : usize) = usize(0);
   while(xj < argc, {
     // The leaked C-string storage must outlive execve: read the argument
     // in place (a get_cloned clone is a temporary whose buffer the argv
     // pointers would dangle into — `issues/retired/2026-10-27-cloned-accessors-migration-clones-a-list-whose-pointer-must-outlive-the-call.md`).
-    (exec_buf.add(xj)).* = exec_cstrs(xj).ptr();
+    unsafe((exec_buf.add(xj)).* = exec_cstrs(xj).ptr());
     xj = (xj + usize(1));
   });
-  (exec_buf.add(argc)).* = .None;
-  prog_slot := (exec_buf.add(usize(0))).*;
+  unsafe((exec_buf.add(argc)).* = .None);
+  prog_slot := unsafe((exec_buf.add(usize(0))).*);
   match(
     prog_slot,
     .Some(prog) => {
@@ -8315,8 +8315,8 @@ _test_fork_redirect :: (fn(base : &String) -> unit)({
   { O_WRONLY, O_CREAT, O_TRUNC, DEFAULT_FILE_MODE } :: import("std/sys/constants");
   out_c := `${base}.out`.to_cstr();
   err_c := `${base}.err`.to_cstr();
-  ofd := open_sync(out_c.ptr().unwrap(), O_WRONLY | O_CREAT | O_TRUNC, i32(DEFAULT_FILE_MODE));
-  efd := open_sync(err_c.ptr().unwrap(), O_WRONLY | O_CREAT | O_TRUNC, i32(DEFAULT_FILE_MODE));
+  ofd := unsafe(open_sync(out_c.ptr().unwrap(), O_WRONLY | O_CREAT | O_TRUNC, i32(DEFAULT_FILE_MODE)));
+  efd := unsafe(open_sync(err_c.ptr().unwrap(), O_WRONLY | O_CREAT | O_TRUNC, i32(DEFAULT_FILE_MODE)));
   if((ofd < i32(0)) || (efd < i32(0)), {
     unsafe(_exit(int(3)));
   });
@@ -8334,9 +8334,9 @@ _test_fork_finish :: (fn(base : &String, v : _TestForkVerdict) -> unit)({
   { O_WRONLY, O_CREAT, O_TRUNC, DEFAULT_FILE_MODE } :: import("std/sys/constants");
   text := `${v.passed.to_string()} ${v.failed.to_string()} ${if(v.bailed, String.from("1"), String.from("0"))}\n`;
   res_c := `${base}.res`.to_cstr();
-  fd := open_sync(res_c.ptr().unwrap(), O_WRONLY | O_CREAT | O_TRUNC, i32(DEFAULT_FILE_MODE));
+  fd := unsafe(open_sync(res_c.ptr().unwrap(), O_WRONLY | O_CREAT | O_TRUNC, i32(DEFAULT_FILE_MODE)));
   if(fd >= i32(0), {
-    _w := write_sync(fd, text.ptr().unwrap(), u32(text.len()), u64(0));
+    _w := unsafe(write_sync(fd, text.ptr().unwrap(), u32(text.len()), u64(0)));
     close_sync(fd);
   });
   unsafe(fflush(.Some(stdout)));
