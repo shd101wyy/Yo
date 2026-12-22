@@ -1220,7 +1220,7 @@ q := (x + i32(1)); // runtime add: ABORTS (use x.wrapping_add(i32(1)) to wrap)
     `Allocator` are exempt (`_rule_p_takes_raw_pointer`, `src/evaluator/calls/function.yo`);
   - the destroying and ownership builtins (`__yo_drop_in_place`, the RC release/incr forms,
     `__yo_capture_field`), the cell primitives, and a manual `Send`/`Sync` claim, written
-    `impl(T, unsafe(Send()))`.
+    `unsafe(impl(T, Send()))`.
 - **The region is lexical**: the operation's token lies between the parentheses of an `unsafe(` in the same
   module (`unsafe_region_admits`). A caller's wrap never admits anything in a callee or a generic body.
 - An `unsafe(...)` that admits no raw operation is **E1002**; text evaluated once per instance (a generic

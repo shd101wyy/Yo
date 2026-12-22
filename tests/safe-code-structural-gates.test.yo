@@ -195,7 +195,7 @@ test("a trait impl for a type that exposes a raw pointer holds no unsafe(...)", 
   assert(c.peek() == i32(9), "a private pointer field may be read in a trait member");
 });
 // ============================================================================
-// A `Send` or `Sync` claim is written `impl(T, unsafe(Send()))`.
+// A `Send` or `Sync` claim is written `unsafe(impl(T, Send()))`.
 // ============================================================================
 test("a manual Send claim is written inside unsafe(...)", {
   comptime_expect_error({
@@ -204,8 +204,23 @@ test("a manual Send claim is written inside unsafe(...)", {
   }, "A manual 'Send' claim is a raw operation");
   Wrapper :: newtype(inner : i32);
   // SAFETY: Wrapper is a newtype over i32 with no heap allocations.
-  impl(Wrapper, unsafe(Send()));
+  unsafe(impl(Wrapper, Send()));
   comptime_assert(Type.impls(Wrapper, Send), "a wrapped Send claim registers");
+  // The wrap goes around the `impl`, not inside it.
+  comptime_expect_error({
+    Inner :: newtype(inner : i32);
+    impl(Inner, unsafe(Send()));
+  }, "is not a member of an `impl`");
+  // It admits the claim only: a member body wraps its own raw operations.
+  comptime_expect_error({
+    Cursor :: struct(_at : *(i32));
+    unsafe(impl(Cursor, Send(), Peek(peek : (fn(self : &Self) -> i32)(self._at.*))));
+  }, "is a raw operation");
+  // A trait the compiler checks needs no wrap.
+  comptime_expect_error({
+    Checked :: newtype(inner : i32);
+    unsafe(impl(Checked, Peek(peek : (fn(self : &Self) -> i32)(i32(1)))));
+  }, "wraps no raw operation");
 });
 // A manual impl(T, Acyclic()) is rejected: the marker is derived from the
 // type's structure (decision 48 W6b, plans/archive/WEAK_AND_UNCOLLECTED_RC.md

@@ -8177,7 +8177,7 @@ impl(
     // SAFETY: a `str` is `len()` initialized bytes at `ptr()`, and the view
     // borrows `self` (the elided origin of `-> &[u8]`).
     view := unsafe(__yo_slice_from_raw_parts(__yo_str_ptr(self), __yo_str_len(self)));
-    &view.*
+    unsafe(addr_of(view.*))
   })
 );
 /// A range of a `str` is the `str` place over the same bytes (byte offsets,
@@ -10891,8 +10891,10 @@ impl(
       // the call records no ExprInfo of its own and codegen marks it; a
       // binding's initializer evaluates it (the params-only shape worked
       // from the start).
-      (src_ref : &T) = &src.*;
-      unsafe((T <: CloneInto).clone_into(src_ref, dst));
+      unsafe({
+        (src_ref : &T) = &src.*;
+        (T <: CloneInto).clone_into(src_ref, dst);
+      });
       (mut(out) : *T) = dst;
       (tagged : usize) = cond(placed => (addr | _BOX_PLACED), true => addr);
       unsafe(consume(unsafe.cast(addr_of(out), *usize).* = tagged));

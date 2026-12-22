@@ -66,12 +66,12 @@ value moves when it is `Send`.
 ### Manual Send and Sync Claims Go Inside `unsafe(...)`
 
 A hand-written claim is one the compiler cannot check, so it is written
-`impl(MyType, unsafe(Send()))` or `impl(MyType, unsafe(Sync()))`, with a `// SAFETY:` comment
+`unsafe(impl(MyType, Send()))` or `unsafe(impl(MyType, Sync()))`, with a `// SAFETY:` comment
 explaining why the type is safe to move or share across threads. This
 is how a type holding a raw pointer opts in (std's `Channel`, `Waker`), and it keeps
 every such claim auditable. The rule covers every impl form: a generic impl
-(`impl(generic(T : Type), Holder(T), unsafe(Send()))`) and an impl through another name for the
-trait (`S :: Send; impl(MyType, unsafe(S()))`) alike.
+(`unsafe(impl(generic(T : Type), Holder(T), Send()))`) and an impl through another name for the
+trait (`S :: Send; unsafe(impl(MyType, S()))`) alike.
 
 ## Atomic Objects vs Regular Cells
 

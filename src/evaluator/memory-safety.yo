@@ -158,8 +158,10 @@ _clear_pragma_for_module :: (fn(module_path : &String) -> unit)({
 // wrap. `pragma(Pragma.AllowUnsafe);` is accepted and decides nothing.
 /// One `unsafe(...)` call written in a module: byte offsets of its `unsafe`
 /// word, its `(` and the matching `)`, and whether it is written in shared
-/// text (`_OpenGroup.shared`).
-_UnsafeRegion :: struct(head : u32, open : u32, close : u32, shared : bool);
+/// text (`_OpenGroup.shared`). `claim`: it wraps an `impl(...)`
+/// (`unsafe(impl(T, Send()))`), so it admits the `Send` and `Sync` claims of
+/// that `impl` and no raw operation inside it: a member body writes its own.
+_UnsafeRegion :: struct(head : u32, open : u32, close : u32, shared : bool, claim : bool);
 derive(_UnsafeRegion, Clone);
 /// A module's regions, in source order, and the length of the text they were
 /// read from: an edited document (the LSP) is read again.
@@ -236,7 +238,7 @@ _read_unsafe_regions :: (
       opens_region := _is_called_word(&code, before, BF_UNSAFE);
       stack.push(_OpenGroup(region : if(opens_region, out.len(), none), shared : shared, is_fn : _is_called_word(&code, i + usize(1), BK_FN), per_instance : false));
       if(opens_region, {
-        out.push(_UnsafeRegion(head : code(before).*.byte_offset, open : code(i).*.byte_offset, close : u32(4294967295), shared : shared));
+        out.push(_UnsafeRegion(head : code(before).*.byte_offset, open : code(i).*.byte_offset, close : u32(4294967295), shared : shared, claim : _is_called_word(&code, i + usize(1), BK_IMPL_LOWER)));
       });
       closed = .None;
     }, {
@@ -265,27 +267,31 @@ _read_unsafe_regions :: (
   });
   out
 });
-/// The innermost region of `regions` around byte `off`.
+/// The innermost region of `regions` around byte `off`; a claim region only
+/// when `claims`.
 _innermost_unsafe_region :: (
   fn(
     regions : &ArrayList(_UnsafeRegion),
     off : u32,
+    claims : bool,
     // The region lies around the byte.
-    ensures(match(&r, .Some(hit) => ((hit.open < off) && (off < hit.close)), .None => true))
+    ensures(match(&r, .Some(hit) => ((hit.open < off) && ((off < hit.close) && (claims || !hit.claim))), .None => true))
   ) -> (r : Option(_UnsafeRegion))
 )({
   (best : Option(_UnsafeRegion)) = .None;
   for(regions, r => {
-    if((r.open < off) && (off < r.close), {
+    if((r.open < off) && ((off < r.close) && (claims || !r.claim)), {
       best = Option(_UnsafeRegion).Some(r.clone());
     });
   });
   best
 });
-/// The innermost `unsafe(...)` region written around `tok` in its module.
+/// The innermost `unsafe(...)` region written around `tok` in its module; a
+/// claim region only when `claims`.
 _unsafe_region_around :: (
   fn(
     tok : &Token,
+    claims : bool,
     // The region lies around the token.
     ensures(match(&r, .Some(hit) => ((hit.open < tok.*.*.byte_offset) && (tok.*.*.byte_offset < hit.close)), .None => true))
   ) -> (r : Option(_UnsafeRegion))
@@ -302,7 +308,7 @@ _unsafe_region_around :: (
     entry := _ModuleUnsafeRegions(input_len : input_len, regions : regions);
     g_unsafe_regions.with_mut({ key : mp.clone(), entry }(m) => m.insert(key, entry));
   });
-  g_unsafe_regions.with({ mp : &mp, off }(m) => match(m.get(mp), .Some(e) => _innermost_unsafe_region(&e.regions, off), .None => .None))
+  g_unsafe_regions.with({ mp : &mp, off, claims }(m) => match(m.get(mp), .Some(e) => _innermost_unsafe_region(&e.regions, off, claims), .None => .None))
 });
 /// Is `tok` inside an `unsafe(...)` written in its module, or in code the
 /// compiler synthesized (`auto-generated://`)? Answers without marking the
@@ -314,7 +320,7 @@ in_unsafe_region :: (
     ensures(r || !tok.*.*.module_path.*.starts_with("auto-generated://"))
   ) -> (r : bool)
 )(
-  tok.*.*.module_path.*.starts_with(String.from("auto-generated://")) || _unsafe_region_around(tok).is_some()
+  tok.*.*.module_path.*.starts_with(String.from("auto-generated://")) || _unsafe_region_around(tok, false).is_some()
 );
 /// Is the raw operation at `tok` admitted? It is inside an `unsafe(...)`
 /// written in its module (that region is marked used: it wraps a raw
@@ -325,12 +331,22 @@ unsafe_region_admits :: (
     // Synthesized code is always admitted.
     ensures(r || !tok.*.*.module_path.*.starts_with("auto-generated://"))
   ) -> (r : bool)
+)(_region_admits(tok, false));
+/// `unsafe_region_admits`, or for `claims` the same question for a `Send` or
+/// `Sync` claim, which a claim region admits too.
+_region_admits :: (
+  fn(
+    tok : &Token,
+    claims : bool,
+    // Synthesized code is always admitted.
+    ensures(r || !tok.*.*.module_path.*.starts_with("auto-generated://"))
+  ) -> (r : bool)
 )({
   if(tok.*.*.module_path.*.starts_with(String.from("auto-generated://")), {
     return(true);
   });
   match(
-    _unsafe_region_around(tok),
+    _unsafe_region_around(tok, claims),
     .Some(r) => {
       key := `${tok.*.*.module_path.*}#${r.head.to_string()}`;
       g_unsafe_regions_used.with_mut({ key }(s) => {
@@ -467,6 +483,17 @@ unsafe_gate :: (
   });
   false
 });
+/// The gate of a `Send` or `Sync` claim at `tok`, made by the `impl(...)`
+/// `site`: `unsafe_gate`, but a region around the `impl` admits it
+/// (`unsafe(impl(T, Send()))`).
+unsafe_claim_gate :: (
+  fn(
+    tok : &Token,
+    site : &AstExpr,
+    // The fix run rejects no written claim.
+    ensures(r || (!g_unsafe_wrap_fix_mode || (tok.*.*.byte_offset == u32(0))))
+  ) -> (r : bool)
+)(_region_admits(tok, true) || unsafe_gate(tok, site, &String.from("claiming Send or Sync"), false));
 /// The `unsafe(...)` at `call` (its `unsafe` word `head_tok`) wraps no raw
 /// operation. In the fix run it is recorded for removal and the answer is
 /// true (go on); otherwise false (the caller reports E1002).
@@ -502,7 +529,7 @@ _unsafe_region_around_head :: (
   // inside it unless the region is empty; ask with the head's own offset and
   // pick the region that starts there.
   mp := head_tok.*.*.module_path.*.clone();
-  _r := _unsafe_region_around(head_tok);
+  _r := _unsafe_region_around(head_tok, true);
   head := head_tok.*.*.byte_offset;
   g_unsafe_regions.with({ mp : &mp, head }(m) => match(
     m.get(mp),
@@ -527,7 +554,7 @@ _unsafe_region_around_head :: (
 /// `yo unsafe-report`), so one that wraps no raw operation would only skip a
 /// proof. Code the compiler synthesized is not judged, nor text evaluated once
 /// per instance (`_OpenGroup.shared`), which one instance does not decide.
-/// Also asked for a wrap the desugar peeled from a borrow's value
+/// Also asked for a wrap the desugar peeled from a borrow's value or an `impl`
 /// (`peeled_unsafe_wrap_of`).
 defer_unsafe_wrap_judgment :: (fn(head_tok : &Token, arg_expr : &AstExpr) -> unit)({
   shared := match(_unsafe_region_around_head(head_tok), .Some(r) => r.shared, .None => false);
@@ -602,31 +629,6 @@ The token marks its function as unsafe: the function is not proved, and \`yo uns
     });
   });
   first
-});
-/// `call` is an `unsafe(...)` that a construct reads through instead of
-/// evaluating (`impl(T, unsafe(Send()))`): E1002 when it admitted no raw
-/// operation, like `evaluate_unsafe`'s check.
-require_unsafe_wrap_used :: (
-  fn(
-    call : &AstExpr,
-    // Only an `unsafe(...)` call is judged.
-    ensures(r.is_none() || ast_expr_is_fn_call_of(call, BF_UNSAFE, Option(usize).Some(usize(1))))
-  ) -> (r : Option(YoError))
-)({
-  head_tok := match(call, Rc(.FnCall(_, Rc(.Atom(_, ht)), _, _, _)) => Rc.clone(ht.*), _ => return(.None));
-  if(!ast_expr_is_fn_call_of(call, BF_UNSAFE, .Some(usize(1))) || is_compiler_synthesized_code(Option(String).Some(head_tok.*.module_path.*.clone())) || unsafe_region_was_used(&head_tok) || unsafe_empty_wrap_recorded(&head_tok), {
-    return(.None);
-  });
-  Option(YoError).Some(
-    with_code(
-      &format_error_message_with_help(
-        &head_tok,
-        &String.from("This `unsafe(...)` wraps no raw operation: the trait it wraps is one the compiler checks. Only a `Send` or `Sync` claim is written inside `unsafe(...)`."),
-        &Option(String).Some(String.from("remove the `unsafe(...)` and keep its argument; `yo fix <path> --unsafe-wraps` removes every such wrap"))
-      ),
-      E_EMPTY_UNSAFE
-    )
-  )
 });
 // ── Trait impl members (rules P and T of VERDICTS-112) ──
 _body_position_key :: (
@@ -1281,6 +1283,7 @@ export(
   is_unsafe_wrap_fix_mode,
   take_unsafe_wrap_sites,
   unsafe_gate,
+  unsafe_claim_gate,
   unsafe_empty_wrap_recorded,
   defer_unsafe_wrap_judgment,
   judge_pending_unsafe_wraps,
@@ -1288,7 +1291,6 @@ export(
   drop_pending_unsafe_wraps_since,
   judge_pending_unsafe_wraps_since,
   raw_operation_error,
-  require_unsafe_wrap_used,
   note_trait_impl_members,
   is_trait_impl_member_body,
   check_rule_t,

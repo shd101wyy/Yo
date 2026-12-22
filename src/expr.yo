@@ -52,27 +52,41 @@ note_borrowed_match_site :: (fn(tok : &Token, kind : u8) -> unit)({
   ()
 });
 export(borrowed_match_scrutinee_kind, note_borrowed_match_site);
-/// The `unsafe(...)` wraps written around a borrow's value (`y := unsafe(&p.*)`,
-/// `(y : &T) = unsafe(&p.*)`, `y = unsafe(&p.*)`; VERDICTS-112), by the
-/// lent place's token position: the desugar peels the wrap as it builds the
-/// local borrow, since every consumer of `__yo_imm(y) := place` reads its
-/// right side as the place. The region is lexical (read from the module's
-/// text), so the place's raw operation is still admitted; the evaluator
-/// judges the peeled wrap (E1002) and `yo unsafe-report` counts it through
-/// this table. Keyed by position, which a cloned node keeps.
+/// The `unsafe(...)` wraps the desugar peels (VERDICTS-112), by the token
+/// position of what they wrap:
+///
+/// - around a borrow's value (`y := unsafe(&p.*)`, `(y : &T) = unsafe(&p.*)`,
+///   `y = unsafe(&p.*)`), by the lent place: every consumer of
+///   `__yo_imm(y) := place` reads its right side as the place;
+/// - around an `impl` that claims `Send` or `Sync`
+///   (`unsafe(impl(T, Send()))`), by the `impl`: it is a statement of its
+///   module like any other `impl`, registered in whatever order it is written.
+///
+/// The region is lexical (read from the module's text), so the raw operation
+/// is still admitted; the evaluator judges the peeled wrap (E1002) and `yo
+/// unsafe-report` counts it through this table. A cloned node keeps its
+/// position.
 (g_peeled_unsafe_wraps : RefCell(HashMap(String, Token))) = RefCell(HashMap(String, Token)).new(HashMap(String, Token).new());
-/// The `unsafe` word of the wrap peeled from around the borrow of `place`.
+/// The `unsafe` word of the wrap peeled from around `inner`: a lent place or
+/// an `impl`.
 peeled_unsafe_wrap_of :: (
   fn(
-    place : &AstExpr,
-    // The wrap is written in the place's module.
-    ensures(match(&r, .Some(head) => (head.*.*.module_path == ast_expr_token(place).*.module_path), .None => true))
+    inner : &AstExpr,
+    // The wrap is written in the module of what it wraps.
+    ensures(match(&r, .Some(head) => (head.*.*.module_path == ast_expr_token(inner).*.module_path), .None => true))
   ) -> (r : Option(Token))
 )({
-  key := _borrowed_match_site_key(&ast_expr_token(place));
+  key := _borrowed_match_site_key(&ast_expr_token(inner));
   g_peeled_unsafe_wraps.with({ key }(m) => m.get(&key).cloned())
 });
 export(peeled_unsafe_wrap_of);
+/// Record the wrap `wrap` (an `unsafe(...)` call) as peeled from around
+/// `inner`.
+_note_peeled_unsafe_wrap :: (fn(wrap : &AstExpr, inner : &AstExpr) -> unit)({
+  key := _borrowed_match_site_key(&ast_expr_token(inner));
+  head := match(wrap, Rc(.FnCall(_, Rc(.Atom(_, ht)), _, _, _)) => Rc.clone(ht.*), _ => ast_expr_token(wrap));
+  _old := g_peeled_unsafe_wraps.with_mut({ key, head }(m) => m.insert(key, head));
+});
 /// The bindings declared mutable with `mut(name)` (decision 47 step 2,
 /// plans/reference/VALUES_AND_OWNERSHIP.md): locals, pattern and destructuring bindings,
 /// `mut(x) ::`, `comptime(mut(x)) :=` and the module-level `static mut`
@@ -2069,6 +2083,21 @@ _borrow_sigil_of :: (fn(e : &AstExpr) -> Option(_BorrowSigil))(
     Rc(.Atom(_, _)) => Option(_BorrowSigil).None
   )
 );
+/// `unsafe(impl(...))`: an `impl` that claims a trait the compiler cannot
+/// check (`Send`, `Sync`), Rust's `unsafe impl` (allocation-free).
+_is_unsafe_impl :: (
+  fn(
+    e : &AstExpr,
+    // Only an `unsafe(...)` call is one.
+    ensures(!r || ast_expr_is_fn_call_of(e, BF_UNSAFE, Option(usize).Some(usize(1))))
+  ) -> (r : bool)
+)(
+  match(
+    e,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => (ast_expr_is_fn_call_of(e, BF_UNSAFE, Option(usize).Some(usize(1))) && ast_expr_is_fn_call_of(&args(usize(0)), BK_IMPL_LOWER, Option(usize).None)),
+    Rc(.Atom(_, _)) => false
+  )
+);
 /// A borrow's value: a sigil, or a sigil wrapped in `unsafe(...)`, whose wrap
 /// is peeled and recorded (`g_peeled_unsafe_wraps`).
 _value_sigil_of :: (
@@ -2086,9 +2115,7 @@ _value_sigil_of :: (
       match(
         _borrow_sigil_of(&_bs_arg(e, usize(0))),
         .Some(us) => {
-          key := _borrowed_match_site_key(&ast_expr_token(&us.inner));
-          head := match(e, Rc(.FnCall(_, Rc(.Atom(_, ht)), _, _, _)) => Rc.clone(ht.*), _ => ast_expr_token(e));
-          _old := g_peeled_unsafe_wraps.with_mut({ key, head }(m) => m.insert(key, head));
+          _note_peeled_unsafe_wrap(e, &us.inner);
           Option(_BorrowSigil).Some(us)
         },
         .None => Option(_BorrowSigil).None
@@ -2882,6 +2909,9 @@ _contains_desugar_target :: (fn(e : &AstExpr) -> bool)(
       if(_is_borrow_spelling_target(e), {
         return(true);
       });
+      if(_is_unsafe_impl(e), {
+        return(true);
+      });
       if(_strip_mut_binders(e, false).is_some(), {
         return(true);
       });
@@ -3415,6 +3445,12 @@ _desugar_walk :: (fn(e : &AstExpr) -> AstExpr)(
       // (issues/desugar-token-clones-evaluator-regression.md).
       if(!_contains_desugar_target(e), {
         return(Rc.clone(e.*));
+      });
+      // `unsafe(impl(T, Send()))`: the `impl` statement, its wrap recorded.
+      if(_is_unsafe_impl(e), {
+        ui_impl := _bs_arg(e, usize(0));
+        _note_peeled_unsafe_wrap(e, &ui_impl);
+        return(recur(&ui_impl));
       });
       // `&T` / `&mut T` in a declaration slot (decision 42): rewritten into
       // the internal mode form, then desugared as usual.

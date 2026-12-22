@@ -24,7 +24,7 @@ fs_walker :: import("std/fs/walker");
 { AnyError } :: import("std/error");
 { current_dir : env_cwd } :: import("std/env");
 { parse } :: import("./parser.yo");
-{ AstExpr, BF_UNSAFE, ast_expr_is_fn_call_of, ast_expr_to_string, ast_expr_token, ast_expr_is_local_borrow_mode_call, peeled_unsafe_wrap_of } :: import("./expr.yo");
+{ AstExpr, BF_UNSAFE, BK_IMPL_LOWER, ast_expr_is_fn_call_of, ast_expr_to_string, ast_expr_token, ast_expr_is_local_borrow_mode_call, peeled_unsafe_wrap_of } :: import("./expr.yo");
 { Token } :: import("./token.yo");
 /// Sub-classification for `unsafe(...)` sites: "extern-call", "deref",
 /// "arith", "addr-of", or "other". Plain `String` here so the JSON
@@ -105,6 +105,10 @@ _count_unsafe_calls :: (
     e,
     Rc(.FnCall(_, f, Rc(args), _, _)) => {
       (n : usize) = if(ast_expr_is_fn_call_of(e, BF_UNSAFE, .Some(usize(1))), usize(1), usize(0));
+      // `unsafe(impl(T, Send()))`: the desugar peeled the wrap.
+      if(ast_expr_is_fn_call_of(e, BK_IMPL_LOWER, .None) && peeled_unsafe_wrap_of(e).is_some(), {
+        n = (n + usize(1));
+      });
       // `y := unsafe(&p.*)`: the desugar peeled the wrap into the local
       // borrow `__yo_imm(y) := p.*` (`peeled_unsafe_wrap_of`).
       if((args.len() == usize(2)) && ast_expr_is_local_borrow_mode_call(&args(usize(0)), .None) && peeled_unsafe_wrap_of(&args(usize(1))).is_some(), {
@@ -326,10 +330,10 @@ parse_unsafe_baseline :: (
   ) -> (r : HashMap(String, usize))
 )({
   out := HashMap(String, usize).new();
-  for(&text.split("\n"), raw => {
-    line := raw.trim();
+  for(text.split("\n"), raw => {
+    line := raw.trim().to_string();
     if((line.len() > usize(0)) && !line.starts_with("#"), {
-      cols := line.split("\t");
+      cols := line.split("\t").map(piece => piece.to_string()).collect(ArrayList(String));
       if(cols.len() >= usize(2), {
         match(
           cols(usize(1)).trim().parse(usize).ok(),

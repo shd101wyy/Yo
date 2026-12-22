@@ -62,7 +62,7 @@ A raw pointer (`*(T)`) is a value like any other: any file may name the type, ho
 | A C call | `abs(int(-2))` declared by `extern "c"` or `c_include` | a stdlib wrapper (`std/sys`, `std/fs`) |
 | Inline assembly | `asm("nop")` | none |
 | Reading a union member | `u.x`, `{ x } := u` | an `enum` with `match`: a union does not record which member was written, and reading another member's bytes as a `bool`, enum or reference is undefined. Constructing a union and writing a member stay legal |
-| Claiming `Send` or `Sync` by hand | `impl(T, unsafe(Send()))` | the compiler derives both from the type's structure |
+| Claiming `Send` or `Sync` by hand | `unsafe(impl(T, Send()))` | the compiler derives both from the type's structure |
 
 The principle: **code outside `unsafe(...)` can hold a pointer but never look through it.** So every path from a pointer's origin to a read crosses a marked place, in a function that can vouch for the pointer.
 
@@ -232,7 +232,7 @@ Its callers wrap the call too, because its signature takes raw pointers: `unsafe
 | Extern "c" function call    | `unsafe(strlen(cstr))`, `unsafe(memcpy(dst, src, n))`              |
 | Taking an address           | `unsafe(addr_of(x))`                                               |
 | Passing a pointer on        | `unsafe(read_at(p, n))`                                            |
-| A `Send` or `Sync` claim    | `impl(T, unsafe(Send()))`                                          |
+| A `Send` or `Sync` claim    | `unsafe(impl(T, Send()))`                                          |
 
 The wrap is a **compile-time marker only** — it lowers to its inner expression at codegen time, so there's no runtime cost. `yo unsafe-report` points at the exact line where unsafety happens, and reviewers grep for `unsafe(` and see every site that can cause undefined behavior.
 

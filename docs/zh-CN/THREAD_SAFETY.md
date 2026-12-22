@@ -48,7 +48,7 @@ Raw :: struct(p : ?*u8);
 
 ### 手动的 Send 与 Sync 声明写在 `unsafe(...)` 里
 
-手写的声明是编译器无法检查的，因此写作 `impl(MyType, unsafe(Send()))` 或 `impl(MyType, unsafe(Sync()))`，并附上解释该类型为何可以安全地跨线程移动或共享的 `// SAFETY:` 注释。持有裸指针的类型就是这样选择加入的（std 的 `Channel`、`Waker`），这也让每个这样的声明都可审计。该规则覆盖所有 impl 形式：泛型 impl（`impl(generic(T : Type), Holder(T), unsafe(Send()))`）以及通过 trait 的另一个名字写出的 impl（`S :: Send; impl(MyType, unsafe(S()))`）都是如此。
+手写的声明是编译器无法检查的，因此写作 `unsafe(impl(MyType, Send()))` 或 `unsafe(impl(MyType, Sync()))`，并附上解释该类型为何可以安全地跨线程移动或共享的 `// SAFETY:` 注释。持有裸指针的类型就是这样选择加入的（std 的 `Channel`、`Waker`），这也让每个这样的声明都可审计。该规则覆盖所有 impl 形式：泛型 impl（`unsafe(impl(generic(T : Type), Holder(T), Send()))`）以及通过 trait 的另一个名字写出的 impl（`S :: Send; unsafe(impl(MyType, S()))`）都是如此。
 
 ## 原子对象 vs 普通单元
 
