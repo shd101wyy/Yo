@@ -724,14 +724,23 @@ evaluate_address_call :: (
   // origin checker stops seeing the place. It is a raw operation
   // (VERDICTS-112), written inside `unsafe(...)`.
   ptok := ast_expr_token(expr);
-  if(!unsafe_gate(&ptok, expr, &String.from("taking an address with addr_of"), false), {
+  // The address a method call takes of its receiver (`self : *Self`) has no
+  // text of its own: the receiver goes on into the call, so the call is what
+  // `unsafe(...)` wraps, as for a place.
+  auto_ref := ast_expr_is_auto_ref_receiver(expr);
+  gate_what := if(auto_ref, String.from("calling a method that takes its receiver's address"), String.from("taking an address with addr_of"));
+  if(!unsafe_gate(&ptok, expr, &gate_what, auto_ref), {
     return(
       .Err(
         dyn(
           Box.new(
             raw_operation_error(
               &ptok,
-              &`Taking the address of \`${ast_expr_to_string(&arg_expr)}\` with 'addr_of(...)'`,
+              &if(
+                auto_ref,
+                `Calling a method whose \`self\` is a raw pointer, which takes the address of \`${ast_expr_to_string(&arg_expr)}\`,`,
+                `Taking the address of \`${ast_expr_to_string(&arg_expr)}\` with 'addr_of(...)'`
+              ),
               &String.from("The raw pointer it makes carries no origin, so the compiler cannot see when the place it points at moves or dies. To lend a value, pass '&x' or '&mut x' to a 'name : &T' or 'name : &mut T' parameter.")
             )
           )
