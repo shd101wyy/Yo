@@ -11,11 +11,17 @@
 //! so the list only shrinks. A solver query can answer `unknown` because the
 //! wall-clock backstop fired on a loaded machine before the rlimit was spent
 //! (issues/2026-10-25-spec-insertion-sort-flips-to-unproven-under-machine-load.md),
-//! so a fixture that misses is verified once more; a miss that is still only
-//! `unproven` where `ok` is expected, with every `unproven` obligation naming
-//! the wall clock, is reported as inconclusive and does not fail.
+//! so a miss that is only `unproven` against `ok`, with every `unproven`
+//! obligation naming the wall clock, is verified once more from an empty
+//! process; if it stays so it is reported as inconclusive and does not fail.
+//! Every other miss fails at once.
 //!
-//! Without `YO_TEST_Z3=1` the test skips, as the other verifier files do.
+//! The sweep is four tests, each over every fourth fixture, so CI can run them
+//! side by side. Inside one test only std modules stay cached between fixtures
+//! (`_drop_state`); a loaded fixture that registers no function must say so
+//! with a `// expect-no-function` header, so an empty report is never a pass.
+//!
+//! Without `YO_TEST_Z3=1` nothing is verified, and each test prints that.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { assert } :: import("std/assert");
@@ -28,11 +34,12 @@
   mm_invalidate_document,
   mm_load_file,
   mm_preload_prelude,
+  mm_reset,
   mm_resolve_entry_abs,
   resolve_std_path,
   _take_load_error
 } :: import("../../src/module-manager.yo");
-{ clear_module_cache } :: import("../../src/evaluator/module-loader.yo");
+{ module_cache_keys } :: import("../../src/evaluator/module-loader.yo");
 {
   set_verify_target_paths,
   take_verify_tasks
@@ -46,6 +53,11 @@
 
 FIXTURE_DIR :: "./tests/spec/fixtures/valid";
 KNOWN_FILE :: "./tests/spec/verify-fixtures-known.tsv";
+/// How many fixtures the directory holds: a file that goes missing fails the
+/// sweep. Adding a fixture raises it.
+FIXTURE_COUNT :: usize(127);
+/// The tests the sweep is split into.
+STRIPES :: usize(4);
 
 _have_z3 :: (fn() -> bool)(
   match(
@@ -107,25 +119,35 @@ _row_of :: (fn(fn_id : &String) -> Option(usize))({
     }
   )
 });
+/// Forget what the fixtures before this one left: every cached module outside
+/// std goes, with what it registered (the LSP's `mm_invalidate_document`), and
+/// so do the untaken verify tasks and the last load error. std modules stay:
+/// none is a verification target, and evaluating them again beside the cached
+/// prelude declares `std/string`'s types twice
+/// (issues/2026-12-19-two-module-loads-in-one-process-after-clear-module-cache-redeclare-std-string.md).
+_drop_state :: (fn(std_path : &String) -> unit)({
+  std_prefix := `${std_path.replace(String.from("file://"), "")}/`;
+  keys := module_cache_keys();
+  for(&keys, key => {
+    file := key.replace(String.from("file://"), "");
+    if(!file.starts_with(std_prefix.clone()), {
+      _ := mm_invalidate_document(file);
+    });
+  });
+  _ := take_verify_tasks();
+  _ := _take_load_error();
+});
 /// Load `path` with only it armed as a verification target and verify what
-/// registered; `.None` when the file did not load. The std modules an earlier
-/// fixture loaded stay cached (they are no target, so nothing of theirs is
-/// verified), and the fixture itself is invalidated, with what it registered:
-/// another fixture may have imported it as an unarmed module. `fresh` drops
-/// every cached module instead.
+/// registered; `.None` when the file did not load. `fresh` starts from an
+/// empty process state (`mm_reset`), the prelude included.
 _verify_file :: (fn(path : &String, fresh : bool, io : Io) -> Option(ArrayList(VerifyFnReport)))({
   std_path := resolve_std_path();
   mut(targets) := ArrayList(String).new();
   targets.push(path.clone());
-  abs := mm_resolve_entry_abs(path.clone(), std_path.clone());
-  targets.push(abs.clone());
-  _ := take_verify_tasks();
+  targets.push(mm_resolve_entry_abs(path.clone(), std_path.clone()));
+  _drop_state(&std_path);
+  if(fresh, mm_reset());
   set_verify_target_paths(&targets);
-  if(fresh, {
-    clear_module_cache();
-  }, {
-    _ := mm_invalidate_document(abs.replace(String.from("file://"), ""));
-  });
   mm_preload_prelude(std_path.clone(), true, io).expect("the prelude must load");
   outcome := mm_load_file(path.clone(), std_path.clone(), true, io).expect("the loader must answer an outcome");
   match(
@@ -139,19 +161,22 @@ _verify_file :: (fn(path : &String, fresh : bool, io : Io) -> Option(ArrayList(V
     _ := take_verify_tasks();
     return(Option(ArrayList(VerifyFnReport)).None);
   });
-  cfg := default_verify_run_config();
+  mut(cfg) := default_verify_run_config();
+  // Every query is asked: no verdict comes from an earlier fixture or run.
+  cfg.no_cache = true;
   binary := match(resolve_solver_sync(&cfg), .Resolved(p) => p, _ => String.new());
   assert(binary.len() > usize(0), "YO_TEST_Z3=1 needs a solver: set YO_Z3_PATH or install the pinned z3 into the solver cache");
   Option(ArrayList(VerifyFnReport)).Some(verify_registered_functions(&cfg, &binary))
 });
 /// What one run of a fixture missed, one line each; empty when every outcome
 /// is the expected one. `only_unproven` is set false by a miss other than
-/// `ok` against `unproven`.
+/// `unproven` where `ok` is expected.
 _misses :: (
   fn(
     reports : &Option(ArrayList(VerifyFnReport)),
     rows : &ArrayList(usize),
     outcomes : &ArrayList(String),
+    no_function : bool,
     only_unproven : &mut bool
   ) -> ArrayList(String)
 )({
@@ -163,6 +188,10 @@ _misses :: (
       only_unproven.* = false;
     },
     .Some(rps) => {
+      if((rps.len() == usize(0)) != no_function, {
+        problems.push(`${rps.len().to_string()} function(s) registered, and the header ${if(no_function, "says none does", "does not say `// expect-no-function`")}`);
+        only_unproven.* = false;
+      });
       mut(seen) := ArrayList(usize).new();
       for(rps, rp => {
         row := _row_of(&rp.fn_id);
@@ -182,8 +211,8 @@ _misses :: (
         );
         if(rp.outcome != want, {
           problems.push(`${rp.fn_id} is ${rp.outcome}, expected ${want}`);
-          pair_is_unproven := (((rp.outcome == "ok") && (want == "unproven")) || ((rp.outcome == "unproven") && (want == "ok")));
-          if(!pair_is_unproven, {
+          // `ok` is a proof whatever the load was, so only this direction.
+          if(!((rp.outcome == "unproven") && (want == "ok")), {
             only_unproven.* = false;
           });
         });
@@ -239,9 +268,11 @@ _known :: (fn(io : Io) -> ArrayList(String))({
   });
   out
 });
-test("every valid fixture reports the outcome its header names (YO_TEST_Z3=1)", {
+/// Verify the fixtures whose position in the sorted directory is `stripe`
+/// modulo `STRIPES`.
+_sweep :: (fn(stripe : usize, io : Io) -> unit)({
   if(!_have_z3(), {
-    println(String.from("  (skipped: set YO_TEST_Z3=1 to run the real-solver tests)"));
+    println(`  NOT VERIFIED: stripe ${stripe.to_string()} of the fixture sweep did nothing, because YO_TEST_Z3=1 is not set (it needs the pinned Z3); this pass says nothing about any fixture`);
     return(());
   });
   entries := io.await(read_dir(Path.new(FIXTURE_DIR), io)).expect("the fixture directory must be readable");
@@ -252,35 +283,53 @@ test("every valid fixture reports the outcome its header names (YO_TEST_Z3=1)", 
     });
   });
   names.sort();
-  assert(names.len() > usize(0), "the fixture directory holds fixtures");
+  assert(names.len() == FIXTURE_COUNT, `${FIXTURE_DIR} holds ${names.len().to_string()} fixtures, FIXTURE_COUNT says ${FIXTURE_COUNT.to_string()}`);
   mut(missed) := ArrayList(String).new();
   mut(details) := ArrayList(String).new();
   (mut(inconclusive) : usize) = usize(0);
   (mut(functions) : usize) = usize(0);
+  (mut(swept) : ArrayList(String)) = ArrayList(String).new();
+  (mut(at) : usize) = usize(0);
   for(&names, name => {
+    if((at % STRIPES) == stripe, {
+      swept.push(name.clone());
+    });
+    at = (at + usize(1));
+  });
+  for(&swept, name => {
     path := `${FIXTURE_DIR}/${name}`;
     text := io.await(read_to_string(Path.new(path.as_str()), io)).expect("a fixture must be readable");
     mut(rows) := ArrayList(usize).new();
     mut(outcomes) := ArrayList(String).new();
     _expected(&text, &mut rows, &mut outcomes);
+    no_function := text.contains(String.from("// expect-no-function"));
     (mut(first_only_unproven) : bool) = true;
     first_reports := _verify_file(&path, false, io);
     match(
       &first_reports,
       .Some(rps) => {
         functions = (functions + rps.len());
+        verdicts := rps.iter().map(rp => `${rp.fn_id}=${rp.outcome}`).collect(ArrayList(String));
+        println(`  ${name}: ${verdicts.join(" ")}`);
       },
       .None => ()
     );
-    first := _misses(&first_reports, &rows, &outcomes, &mut first_only_unproven);
-    if(first.len() > usize(0), {
-      // Once more, from an empty module cache: a load-dependent answer may settle.
+    first := _misses(&first_reports, &rows, &outcomes, no_function, &mut first_only_unproven);
+    load_dependent := (first_only_unproven && _unproven_by_wall_clock_only(&first_reports));
+    if((first.len() > usize(0)) && !load_dependent, {
+      missed.push(name.clone());
+      details.push(`${name}: ${first.join("; ")}`);
+    });
+    if((first.len() > usize(0)) && load_dependent, {
+      // The wall clock decided, not the rlimit: once more, from an empty
+      // process. No other miss is retried, so a verdict that changes with
+      // what ran before it fails.
       (mut(only_unproven) : bool) = true;
       again := _verify_file(&path, true, io);
-      problems := _misses(&again, &rows, &outcomes, &mut only_unproven);
+      problems := _misses(&again, &rows, &outcomes, no_function, &mut only_unproven);
       cond(
         (problems.len() == usize(0)) => {
-          println(`  ${name}: settled on a second run (the first missed: ${first.join("; ")})`);
+          println(`  ${name}: settled on a second run (the first timed out: ${first.join("; ")})`);
         },
         (only_unproven && _unproven_by_wall_clock_only(&again)) => {
           inconclusive = (inconclusive + usize(1));
@@ -303,11 +352,15 @@ test("every valid fixture reports the outcome its header names (YO_TEST_Z3=1)", 
     });
   });
   for(&known, name => {
-    if(names.contains(name.clone()) && !missed.contains(name.clone()), {
+    if(swept.contains(name.clone()) && !missed.contains(name.clone()), {
       failures.push(`${name} is listed in ${KNOWN_FILE} but no longer misses: delete its row`);
     });
   });
-  println(`  verifier-fixtures: ${names.len().to_string()} fixtures, ${functions.to_string()} functions; ${missed.len().to_string()} missing, ${inconclusive.to_string()} inconclusive`);
+  println(`  verifier-fixtures stripe ${stripe.to_string()}/${STRIPES.to_string()}: ${swept.len().to_string()} fixtures, ${functions.to_string()} functions; ${missed.len().to_string()} missing, ${inconclusive.to_string()} inconclusive`);
   for(&details, d => println(`  MISSES ${d}`));
   assert(failures.len() == usize(0), `fixtures that miss their expected outcomes: ${failures.join(", ")}`);
 });
+test("every valid fixture reports the outcome its header names, stripe 0 of 4 (YO_TEST_Z3=1)", _sweep(usize(0), io));
+test("every valid fixture reports the outcome its header names, stripe 1 of 4 (YO_TEST_Z3=1)", _sweep(usize(1), io));
+test("every valid fixture reports the outcome its header names, stripe 2 of 4 (YO_TEST_Z3=1)", _sweep(usize(2), io));
+test("every valid fixture reports the outcome its header names, stripe 3 of 4 (YO_TEST_Z3=1)", _sweep(usize(3), io));
