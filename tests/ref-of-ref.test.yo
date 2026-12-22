@@ -417,16 +417,16 @@ test("clone takes one reference off", {
 // (`&(&T)`): the reference is a temporary of the statement, and the slot
 // takes the address of the local that holds it, never the reference itself
 // (R-TEMP; issues/fixed/2026-12-22-a-call-returning-a-reference-lent-to-a-spelled-reference-to-a-reference-slot-is-passed-as-its-own-address.md).
-rr_lend_n :: (fn(x : &(&_RrFoo)) -> i32)(x.*.n);
-rr_lend_two :: (fn(x : &(&_RrFoo), k : i32, y : &(&_RrFoo)) -> i32)((x.*.n * i32(100)) + (y.*.n * i32(10)) + k);
-rr_lend_mut :: (fn(x : &mut(&mut _RrFoo)) -> i32)({
+rr_lend_n :: (fn(x : & &_RrFoo) -> i32)(x.*.n);
+rr_lend_two :: (fn(x : & &_RrFoo, k : i32, y : & &_RrFoo) -> i32)((x.*.n * i32(100)) + (y.*.n * i32(10)) + k);
+rr_lend_mut :: (fn(x : &mut &mut _RrFoo) -> i32)({
   x.*.n = (x.*.n + i32(1));
   x.*.n
 });
 rr_idm :: (fn(x : &mut _RrFoo) -> &mut _RrFoo)(x);
 rr_first :: (fn(xs : &ArrayList(_RrFoo)) -> &_RrFoo)(xs.index(usize(0)));
 rr_ids :: (fn(s : &str) -> &str)(s);
-rr_lend_len :: (fn(x : &(&str)) -> usize)(x.*.len());
+rr_lend_len :: (fn(x : & &str) -> usize)(x.*.len());
 rr_val :: (fn(generic(T : Type), v : T) -> T)(v);
 _RrRead :: trait(rr_n : (fn(self : &Self) -> i32));
 impl(&_RrFoo, _RrRead(rr_n : (fn(self : &Self) -> i32)(self.*.n)));
@@ -446,7 +446,7 @@ test("a call returning a reference, lent to a & &T slot", {
   n := rr_hold2(&rr_idf(&a)).r.*.n;
   assert(n == i32(4), "a callee returning a holder of the slot");
   assert(rr_generic_lend(&a, &b) == i32(7), "inside a generic body");
-  assert(((rr_lend_n(&rr_idf(&a)) == i32(4)) && (rr_lend_n(&rr_idf(&b)) == i32(7))), "in a short circuit's right operand");
+  assert((rr_lend_n(&rr_idf(&a)) == i32(4)) && (rr_lend_n(&rr_idf(&b)) == i32(7)), "in a short circuit's right operand");
   (mut(i) : i32) = i32(0);
   while(rr_lend_two(&rr_idf(&a), i, &rr_idf(&a)) < i32(443), {
     i = (i + i32(1));
@@ -470,7 +470,7 @@ test("a call returning a &str, lent to a & &str slot", {
   assert(rr_lend_len(&rr_ids("abc")) == usize(3), "the marked call");
   assert(rr_lend_len(rr_ids("abcd")) == usize(4), "the bare call");
   assert(rr_lend_len(&s.as_str()) == usize(5), "a method returning a &str");
-  assert(rr_lend_len(&{ rr_ids("ab") }) == usize(2), "a block's &str");
+  assert(rr_lend_len(& { rr_ids("ab") }) == usize(2), "a block's &str");
   assert(rr_lend_len(&rr_val("a")) == usize(1), "a generic call's &str");
 });
 // The neighbours, which lend a place or a temporary that already has storage.
@@ -481,7 +481,7 @@ test("the same call at a &T slot, and the other & &T operands", {
   assert(rr_get_n(&rr_idf(&a)) == i32(4), "a &T slot takes the place the call names");
   assert(rr_get_n(rr_idf(&a)) == i32(4), "bare");
   assert(rr_lend_n(&r) == i32(4), "a reference binding");
-  assert(rr_lend_n(&{ rr_idf(&a) }) == i32(4), "a block");
+  assert(rr_lend_n(& { rr_idf(&a) }) == i32(4), "a block");
   assert(rr_lend_n(&cond((a.n > i32(0)) => rr_idf(&a), true => rr_idf(&a))) == i32(4), "a cond");
   assert(rr_lend_n(&rr_val(&a)) == i32(4), "a generic call's reference");
   assert(rr_idg(&rr_idf(&a)).n == i32(4), "a generic slot");
@@ -499,9 +499,9 @@ rr_one_later :: (fn(io : Io) -> Impl(Future(i32)))(
     i32(1)
   })
 );
-rr_lend_k :: (fn(x : &(&_RrFoo), k : i32) -> i32)(x.*.n + k);
-rr_lend_len_k :: (fn(x : &(&str), k : i32) -> usize)(x.*.len() + usize(k));
-rr_lend_later :: (fn(x : &(&_RrFoo), io : Io) -> Impl(Future(i32)))(
+rr_lend_k :: (fn(x : & &_RrFoo, k : i32) -> i32)(x.*.n + k);
+rr_lend_len_k :: (fn(x : & &str, k : i32) -> usize)(x.*.len() + usize(k));
+rr_lend_later :: (fn(x : & &_RrFoo, io : Io) -> Impl(Future(i32)))(
   io.async({ x : &x.* }(io : Io) => {
     io.await(yield_now(io));
     x.*.n + i32(1)
@@ -549,7 +549,7 @@ test("a temporary with nothing to drop, lent before an await in a later operand"
     n2 := rr_bump_k(&mut i32(5), io.await(rr_one_later(io)));
     n3 := rr_bump_k(&mut rr_five_foo().n, io.await(rr_one_later(io)));
     n6 := rr_bump_k(&mut rr_named().n, io.await(rr_one_later(io)));
-    n4 := rr_lend_k(&{ rr_idf(&a) }, io.await(rr_one_later(io)));
+    n4 := rr_lend_k(& { rr_idf(&a) }, io.await(rr_one_later(io)));
     n5 := rr_lend_k(&rr_val(&a), io.await(rr_one_later(io)));
     assert(n1 == i32(6), "a call's result");
     assert(n2 == i32(6), "a conversion's result");
@@ -564,7 +564,7 @@ test("a temporary with nothing to drop, lent to a future that suspends", {
   f := io.async((io : Io) => {
     a := _RrFoo(n : i32(4));
     n1 := io.await(rr_bump_later(&mut i32(5), io));
-    n2 := io.await(rr_lend_later(&{ rr_idf(&a) }, io));
+    n2 := io.await(rr_lend_later(& { rr_idf(&a) }, io));
     n3 := io.await(rr_lend_later(&cond((n1 > i32(0)) => rr_idf(&a), true => rr_idf(&a)), io));
     n4 := io.await(rr_lend_later(&rr_val(&a), io));
     assert(n1 == i32(6), "a conversion's result");

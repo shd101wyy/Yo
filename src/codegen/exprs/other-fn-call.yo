@@ -1170,7 +1170,7 @@ _reference_value_at_own_slot :: (fn(slots : &SharedList(TypeValue), i : usize, r
 );
 /// The comptime PAYLOAD-FREE enum value `arg` renders as its C tag constant
 /// (`__YO_T0_B`, an int rvalue), which only looks like an addressable name.
-_operand_is_tag_constant :: (fn(arg : &AstExpr, context : &FunctionGenerationContext, ensures((!r) || context.base.get_expr_info(arg).is_some())) -> (r : bool))(
+_operand_is_tag_constant :: (fn(arg : &AstExpr, context : &FunctionGenerationContext, ensures(!r || context.base.get_expr_info(arg).is_some())) -> (r : bool))(
   match(
     context.base.get_expr_info(arg),
     .Some(tei) => match(tei.value(), .Some(Rc(.EnumVal(_, tv_fields))) => (tv_fields.len() == usize(0)), _ => false),
@@ -1187,7 +1187,7 @@ _operand_is_tag_constant :: (fn(arg : &AstExpr, context : &FunctionGenerationCon
 /// The same call at a slot over the place's own type (`&Foo`; `&(&Foo)` where
 /// the place itself holds a reference) is not such a value: it lends the place.
 _call_lends_its_reference :: (
-  fn(arg : &AstExpr, slot : &Option(TypeValue), context : &FunctionGenerationContext, ensures((!r) || slot.is_some())) -> (r : bool)
+  fn(arg : &AstExpr, slot : &Option(TypeValue), context : &FunctionGenerationContext, ensures(!r || slot.is_some())) -> (r : bool)
 )(
   match(
     slot,
@@ -1206,7 +1206,7 @@ _call_lends_its_reference :: (
 /// (spilled or built where the call is emitted), or a C local the operand's
 /// own generation declared that has no task slot (`_sm_lent_temp_slot`: the
 /// evaluator lays one out only for a temporary with a drop).
-_lent_code_is_step_local :: (fn(arg : &AstExpr, code : &String, context : &FunctionGenerationContext, ensures((!r) || (code.len() > usize(0)))) -> (r : bool))(
+_lent_code_is_step_local :: (fn(arg : &AstExpr, code : &String, context : &FunctionGenerationContext, ensures(!r || (code.len() > usize(0)))) -> (r : bool))(
   cond(
     ((code.len() == usize(0)) || code.starts_with("(*") || code.starts_with("((*") || code.starts_with("sm->")) => false,
     (_is_bare_literal(code) || _operand_is_tag_constant(arg, context)) => true,

@@ -9,7 +9,7 @@ Found 2026-12-22 by lane `v92-reflend-spill`, on v0.2.91.
 ```yo
 { println } :: import("std/fmt");
 { yield_now } :: import("std/async/waker");
-frs :: (fn(x : &(&str), io : Io) -> Impl(Future(usize)))(
+frs :: (fn(x : & &str, io : Io) -> Impl(Future(usize)))(
   io.async({ x : &x.* }(io : Io) => {
     io.await(yield_now(io));
     x.*.len()

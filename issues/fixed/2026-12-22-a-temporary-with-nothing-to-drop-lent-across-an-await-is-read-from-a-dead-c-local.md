@@ -9,9 +9,17 @@ Found 2026-12-22 by lane `v92-reflend-spill`. Present in v0.2.91.
 ```yo
 { println } :: import("std/fmt");
 { yield_now } :: import("std/async/waker");
-num :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => { io.await(yield_now(io)); i32(1) }));
+num :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    io.await(yield_now(io));
+    i32(1)
+  })
+);
 five :: (fn() -> i32)(i32(5));
-bump :: (fn(x : &mut i32, k : i32) -> i32)({ x.* = (x.* + k); x.* });
+bump :: (fn(x : &mut i32, k : i32) -> i32)({
+  x.* = (x.* + k);
+  x.*
+});
 main :: (fn(io : Io) -> unit)({
   f := io.async((io : Io) => bump(&mut five(), io.await(num(io))));
   println(io.await(f));

@@ -10,7 +10,7 @@ Found 2026-12-22 by lane `v92-ref-place-origins` while writing VERDICTS-127's ro
 { println } :: import("std/fmt");
 Foo :: struct(n : i32);
 mkf :: (fn(f : &Foo) -> &Foo)(f);
-rd2 :: (fn(x : &(&Foo)) -> i32)(x.*.n);
+rd2 :: (fn(x : & &Foo) -> i32)(x.*.n);
 main :: (fn() -> unit)({
   a := Foo(n : i32(41));
   println(rd2(&mkf(&a)));
