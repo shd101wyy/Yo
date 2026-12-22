@@ -125,6 +125,16 @@ comptime_assert(fib0 == 0, "fib(0) = 0");
 comptime_assert(fib10 == 55, "fib(10) = 55");
 ```
 
+只涉及编译期值的 `requires` 子句在每个调用处都是一个 `comptime_assert`：它在编译调用时判定，结果为 `false` 时拒绝该调用（E1109），并引用子句和取值。
+
+```yo
+pow2 :: (fn(comptime(n) : i32, requires((n >= i32(0)) && (n < i32(31)))) -> i32)(i32(1) << n);
+main :: (fn() -> unit)({
+  _eight := pow2(i32(3)); // 正确
+  // pow2(i32(-1)) 是 error[E1109]: The `requires` clause `(n >= i32(0)) && (n < i32(31))` of `pow2` is false at this call with n = -1.
+});
+```
+
 ### 5. 编译期参数
 
 使用 `comptime` 要求参数在编译期已知：
