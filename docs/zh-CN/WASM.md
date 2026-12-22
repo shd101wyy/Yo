@@ -86,7 +86,6 @@ WebAssembly 模块通过普通的 C 函数与 JavaScript 交互。Yo 的 `&str`�
 ```yo
 // src/wasm_api.yo
 //! `transform`：输入字节，输出新分配的字节。
-pragma(Pragma.AllowUnsafe);
 
 { GlobalAllocator } :: import("std/allocator");
 
@@ -163,7 +162,6 @@ export(wasm_alloc, wasm_free, transform);
 
 ```yo
 //! 在一次调用期间把调用方的字节借用为 `&str`。
-pragma(Pragma.AllowUnsafe);
 
 /// 统计 `input_ptr` 处 `input_len` 个字节中等于 `needle` 的字节数。
 count_byte :: (fn(input_ptr : *u8, input_len : usize, needle : u8) -> usize)({
@@ -375,7 +373,6 @@ JavaScript 将要使用的方式调用 API。它导入 `wasm_api.yo`，因此需
 ```yo ignore
 // src/smoke.yo
 //! WASM API 的原生冒烟测试：先在 AddressSanitizer 下运行。
-pragma(Pragma.AllowUnsafe);
 
 { println } :: import("std/fmt");
 { wasm_free, transform } :: import("./wasm_api.yo");

@@ -103,7 +103,6 @@ registrations in `events.yo` (`poll_*`, `fs_event_*`) take the `Io` too and
 call its table at once. Await an operation where you make it:
 
 ```yo
-pragma(Pragma.AllowUnsafe);
 file :: import("std/sys/file");
 { AT_FDCWD, O_RDONLY } :: import("std/sys/constants");
 

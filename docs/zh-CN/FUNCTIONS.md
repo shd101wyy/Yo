@@ -178,7 +178,6 @@ greet("Ada", greeting : .Some(String.from("Hi"))); // "Hi, Ada"
 默认值属于一个声明的名字：函数定义，或 `extern` 声明（`"C"` 与 `"Yo"` 都一样）。调用这个名字时可以省略该参数，编译器把默认值作为普通参数传入，所以 C 函数像接收其他参数一样接收它：
 
 ```yo ignore
-pragma(Pragma.AllowUnsafe);
 extern("C", open_file : (fn(path : *u8, (flags : i32) ?= i32(0)) -> i32));
 
 a := unsafe(open_file(p));                 // C: open_file(p, 0)

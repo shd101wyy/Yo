@@ -15,8 +15,6 @@ Yo 通过两种声明形式访问 C。任何文件都可以书写它们，而每
 绑定这个模块，或者解构它：
 
 ```yo
-pragma(Pragma.AllowUnsafe);
-
 // 绑定模块，逐个限定访问。
 c :: c_include(
   "<stdio.h>",
@@ -169,7 +167,6 @@ float_ptr := (*f32)(ptr); // 将指针转换为 *(f32)
 指针算术使用方法 — `p.add(n)`、`p.sub(n)`、`p.offset_from(q)` — 需要 `unsafe(...)` 包装；指针比较使用普通运算符（`==`、`!=`、`<`、`<=`、`>`、`>=`，经由 `*(T)` 上的 `Eq`/`Ord` impl）并保持安全 — 比较地址本身不会破坏内存安全。注意 `*(T) ==` 比较的是地址（同一性），而 `Rc(T)` 这样的句柄通过自己的 `Eq` impl 比较值。
 
 ```yo
-pragma(Pragma.AllowUnsafe); // 原始指针需要 unsafe 能力的 pragma
 { assert } :: import("std/assert");
 
 test("Pointer arithmetic", {
@@ -245,8 +242,6 @@ match(
 当 `T` 是裸指针**或**计数或装箱的句柄（`Rc`、`Arc`、`Box`）时，`Option(T)` 直接编译为裸指针，用 `NULL` 表示 `.None`。同样的 niche 优化也适用于「一个无字段变体 + 一个单字段句柄载荷」的二变体枚举。没有 tag 字、没有额外填充：`size_of` 就是指针本身的大小，对这类值的 `match` 编译为一次 NULL 判断。
 
 ```yo
-pragma(Pragma.AllowUnsafe); // 仅为让 size_of 能写出指针类型
-
 sz_opt :: size_of(Option(*i32)); // == size_of(*i32) —— 就是指针本身
 sz_str :: size_of(String); // == size_of(*u8)   —— 就是句柄本身
 Tree :: enum(Empty, Node(child : Rc(Self)));

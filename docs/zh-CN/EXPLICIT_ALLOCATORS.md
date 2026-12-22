@@ -549,7 +549,6 @@ GlobalAlloc :: trait(
 一个在 C 库堆之上统计存活块数的堆：
 
 ```yo
-pragma(Pragma.AllowUnsafe);
 { println } :: import("std/fmt");
 { GlobalAlloc } :: import("std/heap");
 { System, SystemAlloc } :: import("std/heap/system");
@@ -646,7 +645,6 @@ export(main);
 一块区域上：
 
 ```yo
-pragma(Pragma.AllowUnsafe);
 { println } :: import("std/fmt");
 { Tlsf, TlsfAlloc } :: import("std/heap/tlsf");
 
@@ -688,7 +686,6 @@ export(main);
 在任意全局分配器之上做检查和计数：
 
 ```yo
-pragma(Pragma.AllowUnsafe);
 { println } :: import("std/fmt");
 { Debug, DebugAlloc } :: import("std/heap/debug");
 { System, SystemAlloc } :: import("std/heap/system");
@@ -793,7 +790,6 @@ AllocOps :: trait(
 一个转发给全局分配器、状态为局部变量的计数分配器：
 
 ```yo
-pragma(Pragma.AllowUnsafe);
 { println } :: import("std/fmt");
 { AllocOps, GlobalAllocator } :: import("std/allocator");
 { memcpy } :: import("std/libc/string");
@@ -867,7 +863,6 @@ export(main);
 `std/heap/pool` 的 `MemoryPool(T)` 对应 Zig 的 `std.heap.MemoryPool`：为同一类型的值提供等大的槽位，每个元素不带头部。`create(v)` 把 `v` 移入一个空闲槽位，并以 `*T` 返回其地址；`destroy(p)` 原地析构该值并归还槽位，下一次 `create` 会复用它。两者都是 O(1)。元素是裸指针，所以 `destroy(p)` 和对元素的每次读取都要写在 `unsafe(...)` 里：
 
 ```yo
-pragma(Pragma.AllowUnsafe);
 { println } :: import("std/fmt");
 { AllocError } :: import("std/allocator");
 { MemoryPool } :: import("std/heap/pool");

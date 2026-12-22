@@ -97,7 +97,6 @@ Here is a complete library that follows them:
 ```yo
 // src/wasm_api.yo
 //! `transform`: bytes in, freshly allocated bytes out.
-pragma(Pragma.AllowUnsafe);
 
 { GlobalAllocator } :: import("std/allocator");
 
@@ -177,7 +176,6 @@ buffer behind it: use it during the call, and copy it
 
 ```yo
 //! Borrow the caller's bytes as a `&str` for the length of one call.
-pragma(Pragma.AllowUnsafe);
 
 /// Count the bytes equal to `needle` in the `input_len` bytes at `input_ptr`.
 count_byte :: (fn(input_ptr : *u8, input_len : usize, needle : u8) -> usize)({
@@ -396,7 +394,6 @@ smoke test calls the API the way JavaScript will. It imports `wasm_api.yo`, so i
 ```yo ignore
 // src/smoke.yo
 //! Native smoke test for the WASM API: run it under AddressSanitizer first.
-pragma(Pragma.AllowUnsafe);
 
 { println } :: import("std/fmt");
 { wasm_free, transform } :: import("./wasm_api.yo");

@@ -625,7 +625,6 @@ GlobalAlloc :: trait(
 A heap that counts its live blocks over the C library's:
 
 ```yo
-pragma(Pragma.AllowUnsafe);
 { println } :: import("std/fmt");
 { GlobalAlloc } :: import("std/heap");
 { System, SystemAlloc } :: import("std/heap/system");
@@ -725,7 +724,6 @@ The TLSF heap of [`TlsfAllocator`](#tlsfallocator-stdheaptlsf) as the process
 heap, over one region the root module owns:
 
 ```yo
-pragma(Pragma.AllowUnsafe);
 { println } :: import("std/fmt");
 { Tlsf, TlsfAlloc } :: import("std/heap/tlsf");
 
@@ -773,7 +771,6 @@ export(main);
 Checks and counts over any global allocator:
 
 ```yo
-pragma(Pragma.AllowUnsafe);
 { println } :: import("std/fmt");
 { Debug, DebugAlloc } :: import("std/heap/debug");
 { System, SystemAlloc } :: import("std/heap/system");
@@ -896,7 +893,6 @@ A counting allocator that forwards to the global allocator, over a local
 state:
 
 ```yo
-pragma(Pragma.AllowUnsafe);
 { println } :: import("std/fmt");
 { AllocOps, GlobalAllocator } :: import("std/allocator");
 { memcpy } :: import("std/libc/string");
@@ -979,7 +975,6 @@ The items are raw pointers, so `destroy(p)` and every read of an item go inside
 `unsafe(...)`:
 
 ```yo
-pragma(Pragma.AllowUnsafe);
 { println } :: import("std/fmt");
 { AllocError } :: import("std/allocator");
 { MemoryPool } :: import("std/heap/pool");

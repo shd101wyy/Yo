@@ -17,8 +17,6 @@ not enter scope by themselves; you bind the module, or destructure it, exactly
 as you would an import:
 
 ```yo
-pragma(Pragma.AllowUnsafe);
-
 // Bind the module and qualify each use.
 c :: c_include(
   "<stdio.h>",
@@ -185,7 +183,6 @@ float_ptr := (*f32)(ptr); // Cast pointer to *(f32)
 Pointer arithmetic uses methods — `p.add(n)`, `p.sub(n)`, `p.offset_from(q)` — which require `unsafe(...)`. Pointer comparison uses the ordinary operators (`==`, `!=`, `<`, `<=`, `>`, `>=`) via the `Eq`/`Ord` impls on `*(T)` and stays safe — comparing addresses can't violate memory safety. Note that `*(T) ==` compares ADDRESSES (identity), while a handle such as `Rc(T)` compares VALUES via its own `Eq` impl.
 
 ```yo
-pragma(Pragma.AllowUnsafe); // raw pointers need the unsafe-capable pragma
 { assert } :: import("std/assert");
 
 test("Pointer arithmetic", {
@@ -264,8 +261,6 @@ match(
 `Option(T)` where `T` is a raw pointer OR a counted or boxed handle (`Rc`, `Arc`, `Box`) lowers to the bare pointer, with `NULL` as `.None`. The same niche applies to any two-variant enum with one fieldless variant and one single-field handle payload. There is no tag word and no extra padding: `size_of` is the pointer's own, and a `match` on such a value compiles to a NULL test.
 
 ```yo
-pragma(Pragma.AllowUnsafe); // only so size_of may name a pointer type
-
 sz_opt :: size_of(Option(*i32)); // == size_of(*i32) — the pointer itself
 sz_str :: size_of(String); // == size_of(*u8)   — the handle itself
 Tree :: enum(Empty, Node(child : Rc(Self)));

@@ -99,7 +99,6 @@ timer :: import("std/sys/timer");
 `events.yo` 中的监视注册（`poll_*`、`fs_event_*`）也接收 `Io`，并立即调用它的表。在创建操作的地方就 await 它：
 
 ```yo
-pragma(Pragma.AllowUnsafe);
 file :: import("std/sys/file");
 { AT_FDCWD, O_RDONLY } :: import("std/sys/constants");
 

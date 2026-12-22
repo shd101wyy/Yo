@@ -464,8 +464,6 @@ export(add);
 **可执行模块**（`demo.yo`）：
 
 ```yo
-// `extern(...)` is an FFI declaration, so the file must opt into unsafe code.
-pragma(Pragma.AllowUnsafe);
 { println } :: import("std/fmt");
 
 extern("Yo", add : (fn(a : i32, b : i32) -> i32));
