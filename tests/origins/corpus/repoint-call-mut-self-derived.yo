@@ -1,0 +1,19 @@
+// N0 corpus row `repoint-call-mut-self-derived` (plans/backlog/BORROW_CHECKER_COMPLETENESS.md §7;
+// manifest tests/origins/corpus.tsv): a list cursor whose step is a call, `cur = step(cur)` (P1b-2).
+// The result lies inside what `cur` pointed at, and `cur` is given up by the call, so no two `&mut` overlap.
+Node :: struct(v : i32, next : Option(Box(Self)));
+_step :: (fn(n : &mut Node) -> &mut Node)(match(&mut n.next, .Some(b) => &mut b.*.*, .None => n));
+_last :: (fn(head : &mut Node) -> &mut Node)({
+  mut(cur) := head;
+  while(cur.next.is_some(), {
+    cur = _step(cur);
+  });
+  cur
+});
+main :: (fn() -> unit)({
+  mut(list) := Node(v : i32(1), next : .Some(Box.new(Node(v : i32(2), next : .None))));
+  tail := _last(&mut list);
+  tail.v = i32(3);
+  ()
+});
+export(main);
