@@ -1,13 +1,22 @@
 // expect: accept
-// The control: what it stores is static.
+// The control: what it stores is static, also when it is read out of a parameter over `static`.
 { ArrayList } :: import("std/collections/array-list");
 T :: struct(n : i32, m : i32);
 (g : T) = T(n : i32(3), m : i32(4));
+_add :: (fn(h : &mut ArrayList(&(T, static)), s : &[&(T, static)], o : &mut ArrayList(&(T, static))) -> unit)({
+  h.extend_from_slice(s);
+  h.append(o);
+});
 main :: (fn() -> unit)({
   (mut(h) : ArrayList(&(T, static))) = ArrayList(&(T, static)).new();
   (mut(z) : ArrayList(&(T, static))) = ArrayList(&(T, static)).new();
   z.push(&g);
   h.extend_from_slice(z.as_slice());
+  (mut(o) : ArrayList(&(T, static))) = z.clone();
+  _add(&mut h, z.as_slice(), &mut o);
+  if(h.len() != usize(3), {
+    __yo_panic("len");
+  });
   match(
     h.get(usize(0)),
     .Some(v) => if(v.*.n != i32(3), {

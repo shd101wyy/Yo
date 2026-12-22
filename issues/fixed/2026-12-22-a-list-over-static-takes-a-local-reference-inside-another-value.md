@@ -29,7 +29,9 @@ The same gap for a container whose origin is inferred is `issues/fixed/2026-12-2
 
 ## Fix
 
-Every part of the argument's type that carries a reference is compared (`_storable_parts_into`: the type itself, what it refers to, and their `origin_parts`). A part behind the argument's own reference is checked as the value that reference points to: `z` for `&mut z`, and the places its arguments name for a projection call (`z.as_slice()`, `_lent_values_into`).
+Every part of the argument's type that carries a reference is compared (`_storable_parts_into`: the type itself, what it refers to, and their `origin_parts`). A part behind the argument's own reference is judged by what the lent value holds (`_static_referent_offense` over `lent_value_held_into`): for `&mut z` what `z` holds, for a projection call (`z.as_slice()`) what its arguments hold.
+
+A part the slot spells over `static` is compared too. A method specialized for a container over `static` first is shared by every other instance, because `type_key` keeps no static bit, and its slot `s : &[&(T, static)]` then says nothing about the argument. Leaving those parts out let `h.extend_from_slice(z.as_slice())` through while `h.extend_from_slice(&z.*)` was E0923.
 
 ## Tests
 
