@@ -7,6 +7,7 @@
 { assert } :: import("std/assert");
 { ArrayList } :: import("std/collections/array-list");
 { String } :: import("std/string");
+{ yield_now } :: import("std/async/waker");
 // A projection's result into a reference payload: `.Some(self.xs.index(self.i))`.
 // VERDICTS-25's cursor, generic over the element type: `T` is inferred through
 // the origin-parameterized composite `RrCursor(T, p)` (the synthesizer's
@@ -1553,4 +1554,34 @@ test("A str reference lent to a slot of a reference to a reference is its own pl
   assert(rr_len_generic(r) == usize(1), "a binding of a field, through a type binder");
   grid := [[s.as_str(), "ab"], ["abc", s.as_str()]];
   assert(rr_len_of_ref(&grid(usize(1))(usize(0))) == usize(3), "an element of an element");
+});
+// The same in a task, before an `await` in a later operand: the pair's place
+// is the task's, and its address is taken once.
+rr_one_later :: (fn(io : Io) -> Impl(Future(usize)))(
+  io.async((io : Io) => {
+    io.await(yield_now(io));
+    usize(1)
+  })
+);
+rr_len_of_ref_k :: (fn(s : & &str, k : usize) -> usize)(s.len() + k);
+rr_pick_ref_k :: (fn(generic(T : Type), _v : &T, k : usize) -> usize)(k);
+rr_text_of :: (fn(s : &String) -> &str)(s.as_str());
+rr_text_array :: (fn(s : &String) -> Array(&str, usize(2)))([s.as_str(), "ab"]);
+test("A str reference lent to a slot of a reference to a reference, before an await", {
+  f := io.async((io : Io) => {
+    s := String.from("hello");
+    a := [s.as_str(), "ab"];
+    h := RrText(r : s.as_str(), n : i32(1));
+    r := h.r;
+    t := (s.as_str(), i32(1));
+    assert(rr_len_of_ref_k(&a(usize(0)), io.await(rr_one_later(io))) == usize(6), "an array element");
+    assert(rr_len_of_ref_k(&rr_text_array(&s)(usize(0)), io.await(rr_one_later(io))) == usize(6), "an element of a call's array");
+    assert(rr_len_of_ref_k(&r, io.await(rr_one_later(io))) == usize(6), "a binding");
+    assert(rr_pick_ref_k(r, io.await(rr_one_later(io))) == usize(1), "a binding through a type binder");
+    assert(rr_len_of_ref_k(&h.r, io.await(rr_one_later(io))) == usize(6), "a struct field");
+    assert(rr_len_of_ref_k(&t.0, io.await(rr_one_later(io))) == usize(6), "a tuple component");
+    assert(rr_len_of_ref_k(&rr_text_of(&s), io.await(rr_one_later(io))) == usize(6), "a call");
+    assert(rr_len_of_ref_k(rr_text_of(&s), io.await(rr_one_later(io))) == usize(6), "a bare call");
+  });
+  io.await(f);
 });
