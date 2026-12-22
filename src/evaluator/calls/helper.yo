@@ -1193,12 +1193,30 @@ lend_needs_place_error :: (fn(marker : &AstExpr, p_label : &String, ctx : &EvalC
     )
   );
 });
+/// E0914 at a lend of a closure or function to a by-value callable slot
+/// (`f : Impl(FnOnce(...))`, `f : F` with `F <: FnMut(...)`): `&C` and
+/// `&mut C` implement no call trait, so the one fix is the closure itself,
+/// which `yo fix` writes.
+_callable_value_lend_error :: (
+  fn(is_mut_marker : bool, p_label : &String, marker : &AstExpr, place_text : &String, slot : &TypeValue, ensures(match(r.diagnostics.get(usize(0)), .Some(d) => (d.code == Option(String).Some(E_BORROW_MARKER_MISMATCH.to_owned())), .None => false))) -> (r : YoError)
+)({
+  tok := ast_expr_token(marker);
+  msg := `\`${if(is_mut_marker, "&mut ", "&")}${place_text}\` lends a closure, but parameter "${p_label}" takes one by value (\`${type_to_string(slot)}\`), and a reference to a closure is not callable there: pass \`${place_text}\`.`;
+  help := Option(String).Some(`write \`${place_text}\`: the closure moves into the call, or is copied when it is \`Copy\` (\`yo fix\` applies this)`);
+  err := match(
+    _argument_source_span(&ast_expr_strip_borrow_marker(marker), place_text),
+    .Some(sp) => format_error_message_with_repair_at(&tok, &msg, &help, &sp, place_text, &`pass the closure by value: ${place_text}`),
+    .None => format_error_message_with_help(&tok, &msg, &help)
+  );
+  with_code(&err, E_BORROW_MARKER_MISMATCH)
+});
 /// VERDICTS-90 R2/R3: the slot a lend `marker` peeled at a by-value parameter
 /// is typed against. `solved` is the parameter's type as the call has solved
 /// it. A binder nothing has solved yet (a bare `T`, an `Impl(Tr)`) is solved
 /// by the lend itself: `&x` is `&X` and `&mut x` is `&mut X` over the place's
 /// type `place_ty` (R1), and the binder's bounds judge that type as they
-/// judge any other. Any other slot judges the marker: a reference of the
+/// judge any other; a call-trait bound takes no reference to a closure, which
+/// is E0914 here (`_callable_value_lend_error`). Any other slot judges the marker: a reference of the
 /// marker's mode takes the lend (T9); one of the other mode is the T9
 /// mismatch; a non-reference takes its argument by value (E0914), named with
 /// the binder and its source when the declared slot was a binder (`source`).
@@ -1206,10 +1224,13 @@ judge_lend_at_solved_slot :: (
   fn(marker : &AstExpr, p_label : &String, solved : &TypeValue, place_ty : &TypeValue, source : &Option(LendSlotSource)) -> Result(TypeValue, AnyError)
 )({
   is_mut_marker := ast_expr_is_fn_call_of(marker, BK_BORROW_MUT, .Some(usize(1)));
+  place_text := ast_place_text(ast_expr_strip_borrow_marker(marker));
   if(is_some_type(solved), {
+    if(fn_constrained_param_requires_callable(solved) && type_is_callable_shaped(place_ty), {
+      return(.Err(dyn(Box.new(_callable_value_lend_error(is_mut_marker, p_label, marker, &place_text, solved)))));
+    });
     return(.Ok(t_reference(place_ty, is_mut_marker)));
   });
-  place_text := ast_place_text(ast_expr_strip_borrow_marker(marker));
   if(!try(_t9_reference_param_takes_lend(solved, is_mut_marker, p_label, marker, &place_text)), {
     match(
       source,
@@ -1940,9 +1961,15 @@ check_argument_for_parameter :: (
     true => convert_comptime_type_to_runtime_type_with_expected(arg_ty, Option(TypeValue).Some(Rc.clone(resolved_pt)), env)
   );
   if(fn_constrained_param_requires_callable(resolved_pt), {
+    // A lent closure's info is its place's, capture record included, while the
+    // argument is the reference (`&C`): the callee would call the pointer
+    // (issues/fixed/2026-12-22-a-lent-capture-list-closure-fills-a-by-value-callable-slot-and-the-callee-calls-its-address.md).
     nc_callable := (
-      type_is_callable_shaped(&lowered) || expr_info_capture_type(arg_info).is_some()
-      || match(arg_info.value(), .Some(nc_av) => is_func_val(&nc_av), .None => false)
+      type_is_callable_shaped(&lowered)
+      || (
+        !t_slot_is_borrow(&lowered)
+        && (expr_info_capture_type(arg_info).is_some() || match(arg_info.value(), .Some(nc_av) => is_func_val(&nc_av), .None => false))
+      )
     );
     if(!nc_callable, {
       try(_arg_rule_throw(arg_tok, fn_argument_not_callable_message(param_label.clone(), resolved_pt, &lowered), ctx));

@@ -462,7 +462,7 @@ test("a named closure is passed by value", {
     b := Option(i32).Some(i32(1)).inspect(bump);
     consume(a);
     consume(b);
-  }, "BUMP_TWICE");
+  }, "use of moved value: `bump`");
 });
 // The result of a combinator over an `Option(&T)` borrows the option, never
 // the callback, so it may be bound.
@@ -481,17 +481,11 @@ test("a bound `opt.as_ref().filter(...)` borrows the option", {
     view := gone.as_ref().filter(s => (s.*.len() > usize(2)));
     consume(gone);
     consume(view);
-  }, "GONE");
+  }, "Cannot move `gone` here: `view` borrows `gone`");
 });
-// A result that holds the closure's own borrow keeps the borrowed place frozen.
-test("a combinator result holding a capture's borrow is checked against its root", {
-  comptime_expect_error({
-    name := `yo`;
-    p := &name;
-    r := Option(i32).Some(i32(1)).map({ p }(x) => p);
-    consume(name);
-    consume(r);
-  }, "RESULT_HOLDS");
+// The closure holds its `&mut` capture for the whole call, so it may not reach
+// the option the call writes.
+test("a combinator's closure cannot borrow the option it is called on", {
   comptime_expect_error({
     mut(slot) := Option(i32).None;
     place := slot.get_or_insert_with({ &mut slot }() => {

@@ -1,0 +1,20 @@
+{ println } :: import("std/fmt");
+twice :: (fn(generic(F : Type), n : i32, f : F, where(F <: (FnMut(v : i32) -> i32))) -> i32)(f(n) + f(n));
+once :: (fn(n : i32, f : Impl(Fn(v : i32) -> i32)) -> i32)(f(n));
+main :: (fn() -> unit)({
+  mut(seen) := i32(0);
+  (mut(note) : Impl(FnMut(v : &i32) -> unit)) = ({ &mut seen }(v) => {
+    seen.* = (seen.* + v.*);
+  });
+  kept := Option(i32).Some(i32(1)).inspect(&mut note);
+  mut(sum) := i32(0);
+  (mut(add) : Impl(FnMut(v : i32) -> i32)) = ({ &mut sum }(v) => {
+    sum.* = (sum.* + v);
+    sum.*
+  });
+  t := twice(i32(2), &mut add);
+  k := i32(3);
+  (plus : Impl(Fn(v : i32) -> i32)) = ({ &k }(v) => (v + k.*));
+  println(t + once(i32(4), &plus) + kept.unwrap_or(i32(0)));
+});
+export(main);
