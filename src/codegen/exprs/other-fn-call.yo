@@ -27,7 +27,8 @@
 { expr_contains_await, expr_contains_yield } :: import("../../expr-traversal.yo");
 { TokenKind } :: import("../../token.yo");
 { generate_yo_inline_function_call } :: import("./inline-fns.yo");
-{ _call_generate_expr, call_projection_mode, unsized_lend_pair_code } :: import("./dispatch.yo");
+{ _call_generate_expr, call_projection_mode, unsized_lend_pair_code, chain_leaf_pointer_code } :: import("./dispatch.yo");
+{ is_reference_read } :: import("../../evaluator/utils.yo");
 { atom_read_is_referent_place } :: import("./atom.yo");
 { generate_call_deferred_drops } :: import("./return.yo");
 { generate_thread_spawn_call, generate_worker_pool_submit_call, is_worker_pool_submit_name } :: import("./parallelism.yo");
@@ -45,6 +46,12 @@
 ref_spill_counter_reset :: (fn() -> unit)({
   g_ref_spill_counter = usize(0);
   ()
+});
+/// The next ref-spill temporary's name.
+_fresh_ref_spill_name :: (fn(ensures(r.starts_with("__yo_ref_spill_"))) -> (r : String))({
+  spill_n := g_ref_spill_counter;
+  g_ref_spill_counter = (spill_n + usize(1));
+  `__yo_ref_spill_${spill_n.to_string()}`
 });
 /// ASCII word byte ([A-Za-z0-9_]).
 _is_word_byte :: (fn(b : u8) -> bool)(
@@ -1153,6 +1160,90 @@ _reference_value_at_own_slot :: (fn(slots : &SharedList(TypeValue), i : usize, r
     .None => false
   )
 );
+/// The comptime PAYLOAD-FREE enum value `arg` renders as its C tag constant
+/// (`__YO_T0_B`, an int rvalue), which only looks like an addressable name.
+_operand_is_tag_constant :: (fn(arg : &AstExpr, context : &FunctionGenerationContext, ensures((!r) || context.base.get_expr_info(arg).is_some())) -> (r : bool))(
+  match(
+    context.base.get_expr_info(arg),
+    .Some(tei) => match(tei.value(), .Some(Rc(.EnumVal(_, tv_fields))) => (tv_fields.len() == usize(0)), _ => false),
+    .None => false
+  )
+);
+/// The projection call `arg` (`mkf(&a)`, `xs.index(i)`) is the reference VALUE
+/// it returns, lent to a slot over that reference (`&(&Foo)`): the evaluator
+/// read it as the reference (`is_reference_read`), and the slot's pointee is
+/// that type. Its C is the place it refers to, `(*p)`, and `&(*p)` is `p`
+/// itself, a `Foo*` where the slot takes a `Foo**`: the reference has to be
+/// stored, and the slot lent that storage
+/// (issues/fixed/2026-12-22-a-call-returning-a-reference-lent-to-a-spelled-reference-to-a-reference-slot-is-passed-as-its-own-address.md).
+/// The same call at a slot over the place's own type (`&Foo`; `&(&Foo)` where
+/// the place itself holds a reference) is not such a value: it lends the place.
+_call_lends_its_reference :: (
+  fn(arg : &AstExpr, slot : &Option(TypeValue), context : &FunctionGenerationContext, ensures((!r) || slot.is_some())) -> (r : bool)
+)(
+  match(
+    slot,
+    .Some(lr_slot) => (
+      t_slot_is_borrow(lr_slot) && call_projection_mode(arg, context).is_some() && is_reference_read(ast_expr_id(arg)) && match(
+        context.base.get_expr_info(arg),
+        .Some(lr_ei) => (t_slot_is_borrow(&lr_ei.ty()) && (type_key(&lr_ei.ty()) == type_key(&t_slot_pointee(lr_slot)))),
+        .None => false
+      )
+    ),
+    .None => false
+  )
+);
+/// The code `_apply_ref_amp` takes for operand `arg`, rendered `code`, of a
+/// call whose slot `slot` is passed by address (`is_ptr`). Every other operand
+/// comes back unchanged, and so does one that names a place or a temporary
+/// whose storage lives as long as the call needs it. Two kinds are stored
+/// first, and the storage is lent:
+///
+/// - a call lent as the reference it returns (`_call_lends_its_reference`), in
+///   a statement local (R-TEMP);
+/// - inside a state machine, a temporary with no task slot
+///   (`_lent_code_is_step_local`), in the frame's slot for this operand
+///   (`collect_operand_holds`): a later operand's `await`, or one of the
+///   future the call returns, resumes past the C local
+///   (issues/fixed/2026-12-22-a-temporary-with-nothing-to-drop-lent-across-an-await-is-read-from-a-dead-c-local.md).
+///
+/// A stored FAT reference (`&str`, `&[T]`, decision 49) at a slot over it
+/// (`&(&str)`) is spelled as the pair read through a thin pointer
+/// (`thin_deref_code`), since the pair's own name is what a `&str` slot takes.
+lent_operand :: (
+  fn(arg : &AstExpr, code : String, slot : &Option(TypeValue), is_ptr : bool, indent : &String, context : &mut FunctionGenerationContext, ensures((old(code.len()) == usize(0)) || (r.len() > usize(0)))) -> (r : String)
+)({
+  if(!is_ptr || (code.len() == usize(0)), {
+    return(code);
+  });
+  ty := match(context.base.get_expr_info(arg), .Some(lo_ei) => Rc.clone(lo_ei.ty()), .None => return(code));
+  lends_reference := _call_lends_its_reference(arg, slot, context);
+  // A slot over a fat reference takes a pointer to the pair.
+  fat_at_thin := (
+    t_slot_is_borrow(&ty) && !type_is_sized(&t_slot_pointee(&ty)) && match(slot, .Some(lo_slot) => (t_slot_is_borrow(lo_slot) && type_is_sized(&t_slot_pointee(lo_slot))), .None => false)
+  );
+  has_task_slot := (context.in_async_state_machine.is_some() && match(&context.sm_operand_holds, .Some(lo_h) => lo_h.contains(ast_expr_id(arg)), .None => false));
+  storage := cond(
+    (has_task_slot && lends_reference) => {
+      task_slot := `sm->${operand_hold_field(ast_expr_id(arg))}`;
+      value := if(lends_reference, chain_leaf_pointer_code(arg, code, context), code);
+      context.base.emitter.emit_string_line(`${indent.*}${task_slot} = ${value};`);
+      task_slot
+    },
+    lends_reference => {
+      spill := _fresh_ref_spill_name();
+      value := chain_leaf_pointer_code(arg, code, context);
+      emit_text_lo := `${indent.*}${get_variable_type_string(&ty, spill.clone(), &mut context.base)} = ${value};`;
+      context.base.emitter.emit_string_line(&emit_text_lo);
+      spill
+    },
+    (fat_at_thin && _operand_code_is_c_temp(&code)) => code,
+    true => {
+      return(code);
+    }
+  );
+  if(fat_at_thin, thin_deref_code(&`(&${storage})`, &ty), storage)
+});
 /// Apply the auto-`&` wrap to ref-parameter arguments (fold `(*x)`→`x`, wrap
 /// bare literals in a compound literal, address-of addressable exprs, else
 /// spill to a temp). `slots` are the callee's parameter slots.
@@ -1267,19 +1358,9 @@ _apply_ref_amp :: (fn(args : &ArrayList(String), param_is_ref : &ArrayList(bool)
     // `(&(__YO_T0_B))`: "cannot take the address of an rvalue". Route it to
     // the spill temp below instead
     // (issues/fixed/inout-receiver-on-enum-variant-literal-takes-address-of-tag.md).
-    arg_is_tag_constant := match(
-      runtime_args.get(i).cloned(),
-      .Some(ta) => match(
-        context.base.get_expr_info(&ta),
-        .Some(tei) => match(
-          tei.value(),
-          .Some(tv) => match(tv, Rc(.EnumVal(_, tv_fields)) => (tv_fields.len() == usize(0)), _ => false),
-          .None => false
-        ),
-        .None => false
-      ),
-      .None => false
-    );
+    // An operand already stored in its task slot (`lent_operand`) is addressed
+    // there.
+    arg_is_tag_constant := (!c.starts_with("sm->") && match(runtime_args.get(i).cloned(), .Some(ta) => _operand_is_tag_constant(&ta, context), .None => false));
     // A temporary passed by value (a small `&T` or `&Self` parameter takes
     // its referent's bits, a by-value parameter its value) is read from its
     // task slot when it has one, as the address branch below does: the slot
@@ -1314,10 +1395,7 @@ _apply_ref_amp :: (fn(args : &ArrayList(String), param_is_ref : &ArrayList(bool)
               w
             }, {
               cty := match(runtime_args.get(i).cloned(), .Some(ra) => match(context.base.get_expr_info(&ra), .Some(rei) => _closure_ref_spill_c_type(get_type_string(&rei.ty(), &mut context.base), &rei, context), .None => String.from("size_t")), .None => String.from("size_t"));
-              mut(spill) := String.from("__yo_ref_spill_");
-              spill_n := g_ref_spill_counter;
-              g_ref_spill_counter = (spill_n + usize(1));
-              spill.push_str(spill_n.to_string().as_str());
+              spill := _fresh_ref_spill_name();
               mut(decl) := indent.clone();
               decl.push_str(cty.as_str());
               decl.push_str(" ");
@@ -2128,6 +2206,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
         .Some(sdt) => dyn_vtable_slot_param_is_ref(sdt, ast_expr_token(match(dmethod_args.get(usize(1)).cloned(), .Some(ma) => ma, .None => make_err_expr())).*.value.*),
         .None => ArrayList(bool).new()
       );
+      dm_slots := match(&dm_recv_dyn_ty, .Some(sdt) => fn_param_slots(&_dyn_slot_member_type(sdt, ast_expr_token(match(dmethod_args.get(usize(1)).cloned(), .Some(ma) => ma, .None => make_err_expr())).*.value.*)), .None => no_types());
       mut(dm_args) := ArrayList(String).new();
       mut(dm_pir) := ArrayList(bool).new();
       mut(dm_rargs) := ArrayList(AstExpr).new();
@@ -2138,7 +2217,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
         match(
           dm_runtime.get(dmi).cloned(),
           .Some(da) => {
-            dm_args.push(sequence_operand(&da, _call_generate_expr(&da, indent, context), &dm_runtime, dmi, dm_pref, indent, context));
+            dm_args.push(lent_operand(&da, sequence_operand(&da, _call_generate_expr(&da, indent, context), &dm_runtime, dmi, dm_pref, indent, context), &dm_slots.get(dmi), dm_pref, indent, context));
             dm_pir.push(dm_pref);
             dm_rargs.push(da);
           },
@@ -2331,7 +2410,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
                   dm_runtime.get(ia_i).cloned(),
                   .Some(a) => {
                     ia_ptr := match(ia_pir.get(ia_i).copied(), .Some(r) => r, .None => false);
-                    inline_args.push(sequence_operand(&a, _call_generate_expr(&a, indent, context), &dm_runtime, ia_i, ia_ptr, indent, context));
+                    inline_args.push(lent_operand(&a, sequence_operand(&a, _call_generate_expr(&a, indent, context), &dm_runtime, ia_i, ia_ptr, indent, context), &fn_param_slots(&ia_ft).get(ia_i), ia_ptr, indent, context));
                   },
                   .None => ()
                 );
@@ -2387,7 +2466,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
                 .Some(a) => {
                   cm_arg_list.push({
                     cm_ptr := match(cm_abi_ptr.get(cmi).copied(), .Some(r) => r, .None => false);
-                    mc := sequence_operand(&a, _call_generate_expr(&a, indent, context), &dm_runtime, cmi, cm_ptr, indent, context);
+                    mc := lent_operand(&a, sequence_operand(&a, _call_generate_expr(&a, indent, context), &dm_runtime, cmi, cm_ptr, indent, context), &cm_ptypes.get(cmi), cm_ptr, indent, context);
                     hs := match(cm_ptypes.get(cmi), .Some(_) => true, .None => false);
                     if((mc.len() == usize(0)) && hs, String.from("0"), mc)
                   });
@@ -2496,7 +2575,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
                 .Some(a) => {
                   rm_args.push({
                     rm_ptr := match(rm_abi_ptr.get(rmi).copied(), .Some(r) => r, .None => false);
-                    mc := sequence_operand(&a, _call_generate_expr(&a, indent, context), &rm_runtime, rmi, rm_ptr, indent, context);
+                    mc := lent_operand(&a, sequence_operand(&a, _call_generate_expr(&a, indent, context), &rm_runtime, rmi, rm_ptr, indent, context), &rm_ptypes.get(rmi), rm_ptr, indent, context);
                     hs := match(rm_ptypes.get(rmi), .Some(_) => true, .None => false);
                     if((mc.len() == usize(0)) && hs, String.from("0"), mc)
                   });
@@ -3030,7 +3109,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
     match(
       runtime_args.get(ai).cloned(),
       .Some(arg) => {
-        mc := sequence_operand(&arg, _materialize_arg(&arg, pref, expr, indent.clone(), context), &runtime_args, ai, pref, indent, context);
+        mc := lent_operand(&arg, sequence_operand(&arg, _materialize_arg(&arg, pref, expr, indent.clone(), context), &runtime_args, ai, pref, indent, context), &param_types.get(ai), pref, indent, context);
         args.push(if((mc.len() == usize(0)) && has_slot, String.from("0"), mc));
       },
       .None => ()
@@ -3594,4 +3673,4 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
   );
   Option(String).Some(out)
 });
-export(_cell_alloc_scope, _is_addressable_c_expr, _apply_ref_amp, _projection_place_type, _sm_lent_temp_slot, bind_owning_result_temp, _split_top_level_args_list, _store_temp_var_to_state_machine_if_needed, generate_other_function_call, ref_spill_counter_reset, sequence_operand, reference_operand_is_value, place_addr_code, reference_slot_operand, operand_hold_type, operand_hold_field);
+export(_cell_alloc_scope, _is_addressable_c_expr, _apply_ref_amp, lent_operand, _projection_place_type, _sm_lent_temp_slot, bind_owning_result_temp, _split_top_level_args_list, _store_temp_var_to_state_machine_if_needed, generate_other_function_call, ref_spill_counter_reset, sequence_operand, reference_operand_is_value, place_addr_code, reference_slot_operand, operand_hold_type, operand_hold_field);

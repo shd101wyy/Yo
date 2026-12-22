@@ -6,6 +6,7 @@ pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
+{ yield_now } :: import("std/async/waker");
 /// A cursor whose `Item` is a reference into the list, as G2's borrowing
 /// cursors are: the adapters' `item : &A` makes a closure parameter `&&i32`.
 RrCursor :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(xs : &(ArrayList(i32), p), i : usize));
@@ -410,4 +411,117 @@ test("clone takes one reference off", {
   (k9 : _RrOne) = _RrOne.clone(cb);
   assert((k8.n + k9.n) == i32(8), "_RrOne.clone(&b) and _RrOne.clone(c) are the same call");
   assert(rr_one_len("abc") == usize(3), "a &str stays the view copy");
+});
+
+// A call that returns a reference, lent to a slot over that reference
+// (`&(&T)`): the reference is a temporary of the statement, and the slot
+// takes the address of the local that holds it, never the reference itself
+// (R-TEMP; issues/fixed/2026-12-22-a-call-returning-a-reference-lent-to-a-spelled-reference-to-a-reference-slot-is-passed-as-its-own-address.md).
+rr_lend_n :: (fn(x : &(&_RrFoo)) -> i32)(x.*.n);
+rr_lend_two :: (fn(x : &(&_RrFoo), k : i32, y : &(&_RrFoo)) -> i32)((x.*.n * i32(100)) + (y.*.n * i32(10)) + k);
+rr_lend_mut :: (fn(x : &mut(&mut _RrFoo)) -> i32)({
+  x.*.n = (x.*.n + i32(1));
+  x.*.n
+});
+rr_idm :: (fn(x : &mut _RrFoo) -> &mut _RrFoo)(x);
+rr_first :: (fn(xs : &ArrayList(_RrFoo)) -> &_RrFoo)(xs.index(usize(0)));
+rr_ids :: (fn(s : &str) -> &str)(s);
+rr_lend_len :: (fn(x : &(&str)) -> usize)(x.*.len());
+rr_val :: (fn(generic(T : Type), v : T) -> T)(v);
+_RrRead :: trait(rr_n : (fn(self : &Self) -> i32));
+impl(&_RrFoo, _RrRead(rr_n : (fn(self : &Self) -> i32)(self.*.n)));
+_RrHold2 :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &(&_RrFoo, p)));
+rr_hold2 :: (fn(generic(p : Origin), x : &(&_RrFoo, p)) -> _RrHold2(p))(_RrHold2(p)(r : x));
+rr_generic_lend :: (fn(generic(T : Type), t : &T, f : &_RrFoo) -> i32)(rr_lend_n(&rr_idf(f)));
+test("a call returning a reference, lent to a & &T slot", {
+  a := _RrFoo(n : i32(4));
+  b := _RrFoo(n : i32(7));
+  assert(rr_lend_n(&rr_idf(&a)) == i32(4), "the marked call");
+  assert(rr_lend_n(rr_idf(&a)) == i32(4), "the bare call");
+  assert(rr_lend_n(&rr_idf(&rr_idf(&a).*)) == i32(4), "a call over a call's reborrowed result");
+  assert(rr_lend_n(&rr_idf(rr_idf(&a))) == i32(4), "a call over a bare call");
+  assert(rr_lend_two(&rr_idf(&a), i32(1), &rr_idf(&b)) == i32(471), "two such operands");
+  assert((&_RrFoo <: _RrRead).rr_n(&rr_idf(&a)) == i32(4), "a trait-qualified call");
+  assert((&_RrFoo <: _RrRead).rr_n(rr_idf(&a)) == i32(4), "a trait-qualified call, bare");
+  n := rr_hold2(&rr_idf(&a)).r.*.n;
+  assert(n == i32(4), "a callee returning a holder of the slot");
+  assert(rr_generic_lend(&a, &b) == i32(7), "inside a generic body");
+  assert(((rr_lend_n(&rr_idf(&a)) == i32(4)) && (rr_lend_n(&rr_idf(&b)) == i32(7))), "in a short circuit's right operand");
+  (mut(i) : i32) = i32(0);
+  while(rr_lend_two(&rr_idf(&a), i, &rr_idf(&a)) < i32(443), {
+    i = (i + i32(1));
+  });
+  assert(i == i32(3), "in a while condition");
+});
+test("a projection method's result, lent to a & &T slot", {
+  mut(xs) := ArrayList(_RrFoo).new();
+  xs.push(_RrFoo(n : i32(5)));
+  xs.push(_RrFoo(n : i32(6)));
+  assert(rr_lend_n(&xs.index(usize(1))) == i32(6), "&xs.index(i) over an ArrayList(T)");
+  assert(rr_lend_n(&rr_first(&xs)) == i32(5), "a function returning it");
+});
+test("a call returning a &mut, lent to a &mut &mut T slot, writes the referent", {
+  mut(a) := _RrFoo(n : i32(4));
+  assert(rr_lend_mut(&mut rr_idm(&mut a)) == i32(5), "the slot reads through both references");
+  assert(a.n == i32(5), "the write reached a");
+});
+test("a call returning a &str, lent to a & &str slot", {
+  s := String.from("hello");
+  assert(rr_lend_len(&rr_ids("abc")) == usize(3), "the marked call");
+  assert(rr_lend_len(rr_ids("abcd")) == usize(4), "the bare call");
+  assert(rr_lend_len(&s.as_str()) == usize(5), "a method returning a &str");
+  assert(rr_lend_len(&{ rr_ids("ab") }) == usize(2), "a block's &str");
+  assert(rr_lend_len(&rr_val("a")) == usize(1), "a generic call's &str");
+});
+// The neighbours, which lend a place or a temporary that already has storage.
+rr_get_n :: (fn(x : &_RrFoo) -> i32)(x.n);
+test("the same call at a &T slot, and the other & &T operands", {
+  a := _RrFoo(n : i32(4));
+  r := &a;
+  assert(rr_get_n(&rr_idf(&a)) == i32(4), "a &T slot takes the place the call names");
+  assert(rr_get_n(rr_idf(&a)) == i32(4), "bare");
+  assert(rr_lend_n(&r) == i32(4), "a reference binding");
+  assert(rr_lend_n(&{ rr_idf(&a) }) == i32(4), "a block");
+  assert(rr_lend_n(&cond((a.n > i32(0)) => rr_idf(&a), true => r.*)) == i32(4), "a cond");
+  assert(rr_lend_n(&rr_val(&a)) == i32(4), "a generic call's reference");
+  assert(rr_idg(&rr_idf(&a)).n == i32(4), "a generic slot");
+  mut(rs) := ArrayList(&_RrFoo).new();
+  rs.push(r);
+  assert(rr_lend_n(&rs(usize(0))) == i32(4), "an element that is a reference");
+  assert(rr_lend_n(&rs.index(usize(0)).*) == i32(4), "its projection, read as the place");
+  assert(rr_idg(&rs.index(usize(0))).*.n == i32(4), "its projection at a generic slot");
+});
+// Inside a task the storage is the task's: a later operand's `await`, or one
+// in the future the call returns, resumes past the step's C locals.
+rr_one_later :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    io.await(yield_now(io));
+    i32(1)
+  })
+);
+rr_lend_k :: (fn(x : &(&_RrFoo), k : i32) -> i32)(x.*.n + k);
+rr_lend_len_k :: (fn(x : &(&str), k : i32) -> usize)(x.*.len() + usize(k));
+rr_lend_later :: (fn(x : &(&_RrFoo), io : Io) -> Impl(Future(i32)))(
+  io.async({ x : &x.* }(io : Io) => {
+    io.await(yield_now(io));
+    x.*.n + i32(1)
+  })
+);
+test("a call returning a reference, lent across an await", {
+  f := io.async((io : Io) => {
+    a := _RrFoo(n : i32(4));
+    mut(xs) := ArrayList(_RrFoo).new();
+    xs.push(_RrFoo(n : i32(6)));
+    n1 := rr_lend_k(&rr_idf(&a), io.await(rr_one_later(io)));
+    n2 := rr_lend_k(rr_idf(&a), io.await(rr_one_later(io)));
+    n3 := rr_lend_k(&xs.index(usize(0)), io.await(rr_one_later(io)));
+    n4 := rr_lend_len_k(&rr_ids("abc"), io.await(rr_one_later(io)));
+    n5 := io.await(rr_lend_later(&rr_idf(&a), io));
+    assert(n1 == i32(5), "the marked call, before a later operand's await");
+    assert(n2 == i32(5), "the bare call");
+    assert(n3 == i32(7), "a projection method");
+    assert(n4 == usize(4), "a fat reference");
+    assert(n5 == i32(5), "the callee's future suspends");
+  });
+  io.await(f);
 });
