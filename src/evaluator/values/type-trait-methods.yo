@@ -1007,8 +1007,8 @@ get_trait_default :: (fn(trait_id : &String, label : &String) -> Option(EvalValu
   _trait_method_defaults.with({ trait_id : &trait_id.*, label : &label.* }(m) => m.get(trait_id.clone() + String.from("::") + label.clone()).cloned())
 );
 /// Trait-method CONTRACT clauses (V6 task 1, FORMAL_VERIFICATION.md):
-/// each trait-field fn-type's `requires(...)`/`ensures(...)` ASTs plus its
-/// return label, keyed `${trait_id}::${label}`. `TraitT` stores no AstExprs
+/// each trait-field fn-type's `requires(...)`/`ensures(...)`/`decreases(...)`
+/// ASTs plus its return label, keyed `${trait_id}::${label}`. `TraitT` stores no AstExprs
 /// and the fn-type expression id is module-local and unstable across
 /// specializations, so this is the durable key — the same pattern as
 /// `_trait_method_defaults` above. Written at trait-field evaluation
@@ -1018,10 +1018,20 @@ get_trait_default :: (fn(trait_id : &String, label : &String) -> Option(EvalValu
 /// methods that declare none of their own.
 (_trait_method_requires : RefCell(HashMap(String, ArrayList(AstExpr)))) = RefCell(HashMap(String, ArrayList(AstExpr))).new(HashMap(String, ArrayList(AstExpr)).new());
 (_trait_method_ensures : RefCell(HashMap(String, ArrayList(AstExpr)))) = RefCell(HashMap(String, ArrayList(AstExpr))).new(HashMap(String, ArrayList(AstExpr)).new());
+(_trait_method_decreases : RefCell(HashMap(String, AstExpr))) = RefCell(HashMap(String, AstExpr)).new(HashMap(String, AstExpr).new());
 (_trait_method_return_labels : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
 register_trait_method_contracts :: (
-  fn(trait_id : &String, label : &String, reqs : &ArrayList(AstExpr), enss : &ArrayList(AstExpr), ret : &Option(String)) -> unit
+  fn(trait_id : &String, label : &String, reqs : &ArrayList(AstExpr), enss : &ArrayList(AstExpr), measure : &Option(AstExpr), ret : &Option(String)) -> unit
 )({
+  match(
+    measure,
+    .Some(m) => {
+      tmc_key4 := (trait_id.clone() + String.from("::") + label.clone());
+      tmc_measure := Rc.clone(m.*);
+      _trait_method_decreases.with_mut({ tmc_key4, tmc_measure }(t) => t.insert(tmc_key4, tmc_measure));
+    },
+    .None => ()
+  );
   key := (trait_id.clone() + String.from("::") + label.clone());
   // Owned captures (`with_mut`'s callback is a by-value parameter).
   tmc_key := key.clone();
@@ -1078,6 +1088,9 @@ trait_method_ensures :: (fn(trait_id : &String, label : &String) -> ArrayList(As
     .Some(xs) => xs.clone(),
     .None => ArrayList(AstExpr).new()
   )
+);
+trait_method_decreases :: (fn(trait_id : &String, label : &String) -> Option(AstExpr))(
+  _trait_method_decreases.with({ trait_id : &trait_id.*, label : &label.* }(m) => m.get(trait_id.clone() + String.from("::") + label.clone()).cloned())
 );
 trait_method_return_label :: (fn(trait_id : &String, label : &String) -> Option(String))(
   match(
@@ -1282,6 +1295,7 @@ export(
   trait_member_is_observer,
   trait_method_requires,
   trait_method_ensures,
+  trait_method_decreases,
   trait_method_return_label,
   set_func_contract_hooks,
   set_refine_annotation_hook,

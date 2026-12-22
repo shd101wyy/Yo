@@ -119,6 +119,8 @@ pragma(Pragma.AllowUnsafe);
   flag_pending_impl_force_error,
   take_pending_impl_force_error,
   mark_dot_callee,
+  mark_contract_signature,
+  unmark_contract_signature,
   unmark_dot_callee,
   call_promote_index_places_for_write,
   reference_impl_head_noted,
@@ -14179,7 +14181,12 @@ _evaluate_function_call_unanchored :: (
       // A callee is read through, never as a whole value: `f(x)` with
       // `f : &Impl(Fn(…))`, the index `r(i)` (E0926, N1e-1).
       deref_exempt_mark(&func_expr);
+      // `(fn(...) -> R)(body)`: the callee is the literal's signature, whose
+      // clauses its body checks.
+      is_signature := ast_expr_is_fn_call_of(&func_expr, "->", Option(usize).Some(usize(2)));
+      if(is_signature, mark_contract_signature(ast_expr_id(&func_expr)));
       ev_callee := try(evaluate_expression_raw(&func_expr, env, ctx));
+      if(is_signature, unmark_contract_signature());
       deref_exempt_clear();
       ev_callee
     }

@@ -252,6 +252,7 @@ InheritedContract :: struct(
   target : ExprId,
   requires : ArrayList(AstExpr),
   ensures : ArrayList(AstExpr),
+  decreases : Option(AstExpr),
   return_label : Option(String),
   param_labels : ArrayList(String),
   /// The trait member's `trait_clause_scope_id`: the scope the clauses' free
@@ -2855,6 +2856,19 @@ is_dot_callee :: (fn(id : usize) -> bool)({
   });
   false
 });
+/// The function types being evaluated right now that say what one body or one
+/// trait member owes, by AST id: the signature of a literal
+/// `(fn(...) -> R)(body)`, a trait member's type, a law's. A contract clause
+/// means something there only; on any other function type it is E0947
+/// (`reject_contract_on_function_type`).
+(g_contract_signature_ids : RefCell(ArrayList(usize))) = RefCell(ArrayList(usize)).new(ArrayList(usize).new());
+mark_contract_signature :: (fn(id : usize) -> unit)({
+  g_contract_signature_ids.with_mut(xs => xs.push(id));
+});
+unmark_contract_signature :: (fn() -> unit)({
+  _ := g_contract_signature_ids.with_mut(xs => xs.pop());
+});
+is_contract_signature :: (fn(id : usize) -> bool)(g_contract_signature_ids.with(xs => xs.contains(&id)));
 /// Start a walk: pre-scan `begin_exprs`, push the walk record. A previous
 /// finished-walk table for this module (an LSP re-check) is dropped so stale
 /// Variables are never served during the re-evaluation.
@@ -4519,6 +4533,9 @@ export(
   begin_module_walk,
   register_module_anchors,
   mark_dot_callee,
+  mark_contract_signature,
+  unmark_contract_signature,
+  is_contract_signature,
   unmark_dot_callee,
   is_dot_callee,
   end_module_walk,
