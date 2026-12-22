@@ -44,7 +44,7 @@ pragma(Pragma.AllowUnsafe);
 (mut(g_future_origins_exist) : bool) = false;
 /// Capture-list borrow entries by capture-struct id (`register_capture_borrows`).
 (g_capture_borrows : RefCell(HashMap(String, ArrayList(CaptureBorrow)))) = RefCell(HashMap(String, ArrayList(CaptureBorrow))).new(HashMap(String, ArrayList(CaptureBorrow)).new());
-{ TypeValue, TypeValueNode, FuncMeta, no_labels, t_refine_inner, no_types, SharedList, shared_list, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_borrow, fn_result_is_ref, t_origin_spelled_names, is_maybe_sized_kind, is_static_origin, fn_param_slots, is_origin_kind, t_static_str_ref, t_origin_elided } :: import("./definitions.yo");
+{ origin_parts, TypeValue, TypeValueNode, FuncMeta, no_labels, t_refine_inner, no_types, SharedList, shared_list, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_borrow, fn_result_is_ref, t_origin_spelled_names, is_maybe_sized_kind, is_static_origin, fn_param_slots, is_origin_kind, t_static_str_ref, t_origin_elided } :: import("./definitions.yo");
 { type_intern_key } :: import("./intern.yo");
 { type_to_string, type_to_string_for_message, type_display_name } :: import("./string.yo");
 { type_value_tag, resolve_enum_shell, resolve_struct_shell, enum_phantom_positions } :: import("./creators.yo");
@@ -986,8 +986,8 @@ _fn_has_origin_param :: (fn(ft : &TypeValue) -> bool)({
   });
   false
 });
-/// Record each opaque value result `result_ty` holds (itself, a struct's or
-/// an enum's type argument, a tuple field) as carrying an origin when the
+/// Record each opaque value result `result_ty` holds (itself, or one of its
+/// `origin_parts`) as carrying an origin when the
 /// callee type `ft` takes a parameter that origin names (G7). A resolution
 /// is not walked: the opaque position is the declaration's, whatever body
 /// stands behind it.
@@ -1018,10 +1018,7 @@ _opaque_result_ids :: (fn(t : &TypeValue, out : &mut ArrayList(String), depth : 
       out.push(or_id.clone());
     }),
     Rc(.ValueSlot(or_vs)) => recur(&or_vs.*, out, depth + u32(1)),
-    Rc(.Struct({ type_arguments : or_tas })) => _opaque_result_ids_list(&or_tas.*, out, depth),
-    Rc(.EnumT({ type_arguments : or_etas })) => _opaque_result_ids_list(&or_etas.*, out, depth),
-    Rc(.Tuple({ field_types : or_fts })) => _opaque_result_ids_list(&or_fts.*, out, depth),
-    _ => ()
+    _ => _opaque_result_ids_list(&origin_parts(t), out, depth)
   );
 });
 _opaque_result_ids_list :: (fn(ts : &SharedList(TypeValue), out : &mut ArrayList(String), depth : u32) -> unit)({
@@ -1475,8 +1472,8 @@ _field_hidden_origin :: (fn(ty : &TypeValue, args : &SharedList(TypeValue), seen
   )
 });
 /// The origin names `ty` SPELLS, in order: a reference's (`&(T, p)`), a type
-/// constructor's origin argument (`S(p)`), through pointees, type arguments
-/// and tuple components. An elided origin spells none.
+/// constructor's origin argument (`S(p)`), through pointees and
+/// `origin_parts`. An elided origin spells none.
 _spelled_origin_names_into :: (fn(ty : &TypeValue, out : &mut ArrayList(String), depth : u32) -> unit)({
   if(depth > u32(16), {
     return(());
@@ -1497,10 +1494,7 @@ _spelled_origin_names_into :: (fn(ty : &TypeValue, out : &mut ArrayList(String),
         out.push(sn_n.clone());
       })
     ),
-    Rc(.Struct({ type_arguments : sn_sta })) => _spelled_origin_names_list(&sn_sta.*, out, depth),
-    Rc(.EnumT({ type_arguments : sn_eta })) => _spelled_origin_names_list(&sn_eta.*, out, depth),
-    Rc(.Tuple({ field_types : sn_tf })) => _spelled_origin_names_list(&sn_tf.*, out, depth),
-    _ => ()
+    _ => _spelled_origin_names_list(&origin_parts(ty), out, depth)
   );
 });
 _push_spelled_names :: (fn(o : &TypeValue, out : &mut ArrayList(String)) -> unit)(

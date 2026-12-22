@@ -24,7 +24,7 @@ pragma(Pragma.AllowUnsafe);
 { panic } :: import("std/assert");
 { ExprInfo, expr_info_table_get, register_struct_ctor_fid, register_struct_ctor_value, lookup_struct_ctor_fid, register_trait_ctor_fid, register_trait_type_args, register_trait_ctor_head, ComptimeRef, expr_info_adopt_env, expr_info_comptime_ref, purge_executed_clone_metadata } :: import("../../expr-info.yo");
 { Variable, Environment, snapshot_env } :: import("../../env.yo");
-{ TypeValue, TypeValueNode, shared_list, no_types, no_labels, no_type_lists, no_label_lists, no_discriminants, t_slot_pointee, SharedList } :: import("../../types/definitions.yo");
+{ origin_parts, TypeValue, TypeValueNode, shared_list, no_types, no_labels, no_type_lists, no_label_lists, no_discriminants, t_slot_pointee, SharedList } :: import("../../types/definitions.yo");
 { t_unit, t_some_t, stamp_enum_final_type_arguments, stamp_struct_final_type_arguments, ctor_phantom_flags, is_substituted_shell, resolve_enum_shell, resolve_struct_shell, update_struct_final_fields, update_enum_final_variant_fields, mark_enum_recursive, _shell_walk_visited } :: import("../../types/creators.yo");
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { is_some_type, is_type_hierarchy_type, is_type_0, is_struct_type, is_shared_cell_type_name } :: import("../../types/guards.yo");
@@ -938,25 +938,13 @@ _ctfe_origin_spelling_into :: (fn(ty : &TypeValue, out : &mut ArrayList(String),
       out.push(txt);
     }),
     Rc(.ValueSlot(os_in)) => recur(&os_in.*, out, depth + u32(1)),
-    Rc(.Struct({ type_arguments : os_sta })) => {
+    _ => {
+      parts := origin_parts(ty);
       (j : usize) = usize(0);
-      while(j < os_sta.len(), j = (j + usize(1)), {
-        match(os_sta.get(j), .Some(t) => recur(&t, out, depth + u32(1)), .None => ());
+      while(j < parts.len(), j = (j + usize(1)), {
+        match(parts.get(j), .Some(t) => recur(&t, out, depth + u32(1)), .None => ());
       });
-    },
-    Rc(.EnumT({ type_arguments : os_eta })) => {
-      (j : usize) = usize(0);
-      while(j < os_eta.len(), j = (j + usize(1)), {
-        match(os_eta.get(j), .Some(t) => recur(&t, out, depth + u32(1)), .None => ());
-      });
-    },
-    Rc(.Tuple({ field_types : os_tf })) => {
-      (j : usize) = usize(0);
-      while(j < os_tf.len(), j = (j + usize(1)), {
-        match(os_tf.get(j), .Some(t) => recur(&t, out, depth + u32(1)), .None => ());
-      });
-    },
-    _ => ()
+    }
   );
 });
 /// A memoized instantiation served to a call whose arguments carry origins

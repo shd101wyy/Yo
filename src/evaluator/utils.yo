@@ -154,7 +154,7 @@ pragma(Pragma.AllowUnsafe);
 { eprintln } :: import("std/fmt");
 { EvalValue, EvalValueNode, is_unknown_val, is_type_value, is_var_ref, is_func_val, lookup_type_ctor_value, lookup_enum_cfid } :: import("../value.yo");
 { struct_final_type_arguments, enum_final_recorded_args } :: import("../types/creators.yo");
-{ is_origin_kind, fn_trait_base_serves, TypeValue, TypeValueNode, t_refine_inner, SharedList, no_flags, no_types, fn_param_mut_ref_flags, fn_param_by_value_flags, fn_param_is_by_value, fn_param_slots, fn_result_is_ref, fn_result_is_mut_ref, fn_result_origin_names, fn_result_composite_origin_names, fn_param_in_result_origin, fn_param_pointee_in_result_origin, fn_result_slot, fn_result_spells_static, shared_list, t_slot_is_mut_ref, t_slot_is_borrow, t_slot_pointee, t_reference, t_reference_with_origin, t_origin_named, t_origin_spelled_names, t_origin_elided, is_static_origin, origin_names_contain } :: import("../types/definitions.yo");
+{ origin_parts, with_origin_parts, origin_parts_pair, is_origin_kind, fn_trait_base_serves, TypeValue, TypeValueNode, t_refine_inner, SharedList, no_flags, no_types, fn_param_mut_ref_flags, fn_param_by_value_flags, fn_param_is_by_value, fn_param_slots, fn_result_is_ref, fn_result_is_mut_ref, fn_result_origin_names, fn_result_composite_origin_names, fn_param_in_result_origin, fn_param_pointee_in_result_origin, fn_result_slot, fn_result_spells_static, shared_list, t_slot_is_mut_ref, t_slot_is_borrow, t_slot_pointee, t_reference, t_reference_with_origin, t_origin_named, t_origin_spelled_names, t_origin_elided, is_static_origin, origin_names_contain } :: import("../types/definitions.yo");
 { is_never_type, is_cell_primitive_type, is_unit_type, is_function_type, is_function_type_and_returns_comptime_value, is_box_type, is_dyn_type, is_reference_struct_type, is_atomic_reference_struct_type, is_reference_enum_type, is_primitive_type, is_pointer_type, is_bool_type, is_array_type, is_struct_type, is_tuple_type, is_some_type, is_type_kind, is_type_parameter_type, cell_handle_view, is_atomic_counted_handle_type, is_counted_cell_type, is_arc_type, is_counted_handle_value_type, unique_box_payload_type, is_fn_trait_type, is_trait_type, is_comptime_string_type, is_str_reference_type, is_unsafe_cell_type } :: import("../types/guards.yo");
 { get_func_type, is_fn_ctfe_clone, is_closure_fn, is_io_async_sm_closure } :: import("../function-value.yo");
 { are_types_compatible, are_types_compatible_exact, impl_dispatch_hint } :: import("../types/compatibility.yo");
@@ -11762,10 +11762,10 @@ _generic_call_result_origin_names :: (fn(call : &AstExpr, meta_ty : &TypeValue, 
   names
 });
 /// The identities of the type variables (`generic(T : Type)`'s `SomeT`s) a
-/// definition's slot type mentions, through type arguments and tuple fields,
-/// and through references when `through_refs`. A by-value result holds the
-/// binders it mentions outside every reference (`-> Option(T)` holds `T`'s
-/// references; `-> Option(&(T, p))` points where `p` says).
+/// definition's slot type mentions, through its `origin_parts`, and through
+/// references when `through_refs`. A by-value result holds the binders it
+/// mentions outside every reference (`-> Option(T)` holds `T`'s references;
+/// `-> Option(&(T, p))` points where `p` says).
 type_var_ids_of :: (fn(ty : &TypeValue, out : &mut ArrayList(String), depth : u32, through_refs : bool) -> unit)({
   if(depth > u32(16), {
     return(());
@@ -11777,25 +11777,13 @@ type_var_ids_of :: (fn(ty : &TypeValue, out : &mut ArrayList(String), depth : u3
     }),
     Rc(.Reference(tv_p, _, _)) => if(through_refs, type_var_ids_of(&tv_p.*, out, depth + u32(1), through_refs)),
     Rc(.ValueSlot(tv_vs)) => type_var_ids_of(&tv_vs.*, out, depth + u32(1), through_refs),
-    Rc(.Struct({ type_arguments : tv_sargs })) => {
-      (si : usize) = usize(0);
-      while(si < tv_sargs.len(), si = (si + usize(1)), {
-        match(tv_sargs.get(si), .Some(sa) => type_var_ids_of(&sa, out, depth + u32(1), through_refs), .None => ());
+    _ => {
+      parts := origin_parts(ty);
+      (pi : usize) = usize(0);
+      while(pi < parts.len(), pi = (pi + usize(1)), {
+        match(parts.get(pi), .Some(pt) => type_var_ids_of(&pt, out, depth + u32(1), through_refs), .None => ());
       });
-    },
-    Rc(.EnumT({ type_arguments : tv_eargs })) => {
-      (ei : usize) = usize(0);
-      while(ei < tv_eargs.len(), ei = (ei + usize(1)), {
-        match(tv_eargs.get(ei), .Some(ea) => type_var_ids_of(&ea, out, depth + u32(1), through_refs), .None => ());
-      });
-    },
-    Rc(.Tuple({ field_types : tv_fields })) => {
-      (fi : usize) = usize(0);
-      while(fi < tv_fields.len(), fi = (fi + usize(1)), {
-        match(tv_fields.get(fi), .Some(ft) => type_var_ids_of(&ft, out, depth + u32(1), through_refs), .None => ());
-      });
-    },
-    _ => ()
+    }
   );
 });
 /// How each parameter of the generic callee of `call` (`n` parameters after
@@ -11903,10 +11891,7 @@ _resolved_spelled_origins_into :: (fn(t : &TypeValue, out : &mut ArrayList(Strin
       true
     }),
     Rc(.Reference(rs_pointee, _, rs_origin)) => (_resolved_spelled_origins_into(&rs_origin.*, out, depth + usize(1)) && _resolved_spelled_origins_into(&rs_pointee.*, out, depth + usize(1))),
-    Rc(.Struct({ type_arguments : rs_tas })) => _resolved_spelled_origins_in_list(&rs_tas.*, out, depth),
-    Rc(.EnumT({ type_arguments : rs_etas })) => _resolved_spelled_origins_in_list(&rs_etas.*, out, depth),
-    Rc(.Tuple({ field_types : rs_fts })) => _resolved_spelled_origins_in_list(&rs_fts.*, out, depth),
-    _ => true
+    _ => _resolved_spelled_origins_in_list(&origin_parts(t), out, depth)
   )
 });
 _resolved_spelled_origins_in_list :: (fn(ts : &SharedList(TypeValue), out : &mut ArrayList(String), depth : usize) -> bool)({
@@ -14650,31 +14635,17 @@ origin_param_names_of :: (fn(ty : &TypeValue, out : &mut ArrayList(String), dept
       },
       .None => ()
     ),
-    Rc(.Struct({ type_arguments : ots })) => {
-      (oi : usize) = usize(0);
-      while(oi < ots.len(), {
-        match(ots.get(oi), .Some(ot) => origin_param_names_of(&ot, out, depth + u32(1)), .None => ());
-        oi = (oi + usize(1));
-      });
-    },
-    Rc(.EnumT({ type_arguments : ots })) => {
-      (oi : usize) = usize(0);
-      while(oi < ots.len(), {
-        match(ots.get(oi), .Some(ot) => origin_param_names_of(&ot, out, depth + u32(1)), .None => ());
-        oi = (oi + usize(1));
-      });
-    },
-    Rc(.Tuple({ field_types : ots })) => {
-      (oi : usize) = usize(0);
-      while(oi < ots.len(), {
-        match(ots.get(oi), .Some(ot) => origin_param_names_of(&ot, out, depth + u32(1)), .None => ());
-        oi = (oi + usize(1));
-      });
-    },
     // A binder-typed by-value slot specialized to a reference (`v : T` at
     // `T := &U`, R3): its origin positions are the reference's own.
     Rc(.ValueSlot(op_vs)) => origin_param_names_of(&op_vs.*, out, depth + u32(1)),
-    _ => ()
+    _ => {
+      parts := origin_parts(ty);
+      (pi : usize) = usize(0);
+      while(pi < parts.len(), {
+        match(parts.get(pi), .Some(pt) => origin_param_names_of(&pt, out, depth + u32(1)), .None => ());
+        pi = (pi + usize(1));
+      });
+    }
   );
 });
 /// O-3's rigid binder (VERDICTS-37 Q1; plans/backlog/REFERENCES_AND_ORIGINS.md
@@ -14713,22 +14684,15 @@ _rigidify_elided_origins :: (fn(ty : &TypeValue, pname : &String, prefix : &Stri
       next.* = (next.* + u32(1));
       t_origin_named(&shared_list(names))
     }, ty.clone()),
-    Rc(.Struct(rs_id, rs_n, rs_fl, rs_ft, rs_rs, rs_ar, rs_nt, rs_ctor, rs_tas, rs_ns)) => {
-      rs_hidden := nominal_has_hidden_origin(ty);
-      if((rs_tas.len() == usize(0)) && !rs_hidden, {
+    // A nominal, a tuple, an array: its parts, and a nominal's hidden origin.
+    _ => {
+      parts := origin_parts(ty);
+      hidden := nominal_has_hidden_origin(ty);
+      if((parts.len() == usize(0)) && !hidden, {
         return(ty.clone());
       });
-      Rc.new(TypeValueNode.Struct(rs_id.clone(), rs_n.clone(), Rc.clone(rs_fl), Rc.clone(rs_ft), rs_rs.*, rs_ar.*, rs_nt.*, rs_ctor.clone(), _rigidify_nominal_args(&rs_tas.*, rs_hidden, pname, prefix, next, depth), rs_ns.*))
-    },
-    Rc(.EnumT(re_id, re_n, re_vn, re_vf, re_sel, re_vfl, re_ds, re_rs, re_ar, re_tas)) => {
-      re_hidden := nominal_has_hidden_origin(ty);
-      if((re_tas.len() == usize(0)) && !re_hidden, {
-        return(ty.clone());
-      });
-      Rc.new(TypeValueNode.EnumT(re_id.clone(), re_n.clone(), Rc.clone(re_vn), Rc.clone(re_vf), re_sel.clone(), Rc.clone(re_vfl), Rc.clone(re_ds), re_rs.*, re_ar.*, _rigidify_nominal_args(&re_tas.*, re_hidden, pname, prefix, next, depth)))
-    },
-    Rc(.Tuple(rt_fl, rt_ft)) => Rc.new(TypeValueNode.Tuple(Rc.clone(rt_fl), _rigidify_elided_list(&rt_ft.*, pname, prefix, next, depth))),
-    _ => ty.clone()
+      with_origin_parts(ty, &_rigidify_nominal_args(&parts, hidden, pname, prefix, next, depth))
+    }
   )
 });
 /// A nominal's type arguments with their elided origins rigid, and, when the
@@ -15294,6 +15258,10 @@ _pos_origin_names_into :: (
       )
     ),
     Rc(.ValueSlot(pv_in)) => recur(&pv_in.*, pname, path, scope, out, seen, depth + u32(1)),
+    Rc(.RefineT(pr_in, _)) => recur(&pr_in.*, pname, path, scope, out, seen, depth + u32(1)),
+    // Every element is one position, written as the only type argument.
+    Rc(.Array(pa_el, _, _)) => recur(&pa_el.*, pname, &`${path}<0>`, scope, out, seen, depth + u32(1)),
+    Rc(.SliceT(pa_el)) => recur(&pa_el.*, pname, &`${path}<0>`, scope, out, seen, depth + u32(1)),
     Rc(.Tuple({ field_types : pt_fts })) => {
       (ti : usize) = usize(0);
       while(ti < pt_fts.len(), ti = (ti + usize(1)), {
@@ -15863,10 +15831,7 @@ _type_has_elided_origin :: (fn(ty : &TypeValue, depth : u32) -> bool)(
       ty,
       Rc(.Reference(eo_p, _, eo_o)) => (match(eo_o, Rc(.OriginSet(_, eo_el)) => eo_el.*, _ => false) || _type_has_elided_origin(&eo_p.*, depth + u32(1))),
       Rc(.OriginSet(_, eo_el2)) => eo_el2.*,
-      Rc(.Struct({ type_arguments : eo_sta })) => _types_have_elided_origin(&eo_sta.*, depth),
-      Rc(.EnumT({ type_arguments : eo_eta })) => _types_have_elided_origin(&eo_eta.*, depth),
-      Rc(.Tuple(_, eo_tt)) => _types_have_elided_origin(&eo_tt.*, depth),
-      _ => false
+      _ => _types_have_elided_origin(&origin_parts(ty), depth)
     )
   )
 );
@@ -16047,20 +16012,13 @@ _elide_origin_names :: (fn(ty : &TypeValue, names : &ArrayList(String), changed 
       changed.* = true;
       t_origin_elided()
     }, ty.clone()),
-    Rc(.Struct(es_id, es_n, es_fl, es_ft, es_rs, es_ar, es_nt, es_ctor, es_tas, es_ns)) => {
-      if(es_tas.len() == usize(0), {
+    _ => {
+      parts := origin_parts(ty);
+      if(parts.len() == usize(0), {
         return(ty.clone());
       });
-      Rc.new(TypeValueNode.Struct(es_id.clone(), es_n.clone(), Rc.clone(es_fl), Rc.clone(es_ft), es_rs.*, es_ar.*, es_nt.*, es_ctor.clone(), _elide_origin_names_list(&es_tas.*, names, changed, depth), es_ns.*))
-    },
-    Rc(.EnumT(ee_id, ee_n, ee_vn, ee_vf, ee_sel, ee_vfl, ee_ds, ee_rs, ee_ar, ee_tas)) => {
-      if(ee_tas.len() == usize(0), {
-        return(ty.clone());
-      });
-      Rc.new(TypeValueNode.EnumT(ee_id.clone(), ee_n.clone(), Rc.clone(ee_vn), Rc.clone(ee_vf), ee_sel.clone(), Rc.clone(ee_vfl), Rc.clone(ee_ds), ee_rs.*, ee_ar.*, _elide_origin_names_list(&ee_tas.*, names, changed, depth)))
-    },
-    Rc(.Tuple(et_fl, et_ft)) => Rc.new(TypeValueNode.Tuple(Rc.clone(et_fl), _elide_origin_names_list(&et_ft.*, names, changed, depth))),
-    _ => ty.clone()
+      with_origin_parts(ty, &_elide_origin_names_list(&parts, names, changed, depth))
+    }
   )
 });
 _elide_origin_names_list :: (fn(tys : &SharedList(TypeValue), names : &ArrayList(String), changed : &mut bool, depth : u32) -> SharedList(TypeValue))({
@@ -16269,6 +16227,8 @@ _spell_shared_origin :: (fn(ty : &TypeValue, targets : &ArrayList(String), depth
       });
       `Tuple(${_join_comma(&parts)})`
     },
+    Rc(.Array(sp_el, sp_n, sp_lv)) => `Array(${_spell_shared_origin(&sp_el.*, targets, depth + u32(1))}, ${if(sp_lv.len() > usize(0), sp_lv.clone(), sp_n.*.to_string())})`,
+    Rc(.SliceT(sp_el)) => `[${_spell_shared_origin(&sp_el.*, targets, depth + u32(1))}]`,
     _ => type_to_string(ty)
   )
 });
@@ -19084,7 +19044,7 @@ _nominal_seen_pop :: (fn(seen : &mut _NominalSeen) -> unit)({
 });
 /// The origin pairs `r` (a declared type) and `v` (a value's type) share at
 /// INVARIANT positions, below a `&mut` pointee, walked in parallel through
-/// reference pointees, struct fields, enum payloads and tuple components (a
+/// reference pointees, struct fields, enum payloads and `origin_parts` (a
 /// struct's fields carry its origin arguments, so `Slot(p)`'s `dst : &mut
 /// Option(&(T, p))` pairs `p` with the value's argument there). `seen`
 /// stops a recursive type at its second visit in one mode.
@@ -19155,8 +19115,10 @@ _invariant_origin_pairs :: (
       },
       _ => ()
     ),
-    Rc(.Tuple({ field_types : ip_rts })) => match(v, Rc(.Tuple({ field_types : ip_vts })) => _invariant_origin_pairs_list(&ip_rts.*, &ip_vts.*, under_mut, out_r, out_v, seen, depth), _ => ()),
-    _ => ()
+    // A tuple's fields, an array's or a slice's element.
+    _ => if(origin_parts_pair(r, v), {
+      _invariant_origin_pairs_list(&origin_parts(r), &origin_parts(v), under_mut, out_r, out_v, seen, depth);
+    })
   )
 });
 _invariant_origin_pairs_list :: (
@@ -19321,18 +19283,18 @@ _type_arg_in_invariant_position :: (
       _nominal_seen_pop(seen);
       hit
     },
-    Rc(.Tuple({ field_types : ip_tfs })) => {
+    _ => {
+      parts := origin_parts(t);
       (hit : bool) = false;
       (fi : usize) = usize(0);
-      while(!hit && (fi < ip_tfs.len()), {
-        if(match(ip_tfs.get(fi), .Some(ft) => _type_arg_in_invariant_position(&ft, ta, under_inv, seen, depth + u32(1)), .None => false), {
+      while(!hit && (fi < parts.len()), {
+        if(match(parts.get(fi), .Some(ft) => _type_arg_in_invariant_position(&ft, ta, under_inv, seen, depth + u32(1)), .None => false), {
           hit = true;
         });
         fi = (fi + usize(1));
       });
       hit
-    },
-    _ => false
+    }
   )
 });
 /// `_ctor_arg_is_invariant` once the constructor parameter at `i` is known
@@ -19424,8 +19386,7 @@ _name_occurs_invariant :: (fn(t : &TypeValue, n : &String, under_mut : bool, see
     Rc(.SomeT({ name : no_sn })) => (under_mut && (no_sn.* == n.*)),
     Rc(.Struct({ type_arguments : no_tas })) => _name_occurs_invariant_args(t, &no_tas.*, n, under_mut || is_unsafe_cell_type(t), seen, depth),
     Rc(.EnumT({ type_arguments : no_etas })) => _name_occurs_invariant_args(t, &no_etas.*, n, under_mut, seen, depth),
-    Rc(.Tuple({ field_types : no_fts })) => _name_occurs_invariant_list(&no_fts.*, n, under_mut, seen, depth),
-    _ => false
+    _ => _name_occurs_invariant_list(&origin_parts(t), n, under_mut, seen, depth)
   )
 });
 _name_occurs_invariant_list :: (fn(ts : &SharedList(TypeValue), n : &String, under_mut : bool, seen : &mut _NominalSeen, depth : u32) -> bool)({
@@ -19481,7 +19442,7 @@ _inv_names_memo_check_enabled :: (fn() -> bool)({
 });
 /// `ty` may reach a `&mut` reference: through reference pointees, value
 /// slots, struct fields and type arguments, enum payloads and type
-/// arguments, and tuple components. Every position the invariant walk
+/// arguments, and `origin_parts`. Every position the invariant walk
 /// pairs, and every field `_ctor_arg_is_invariant` searches, is reached this
 /// way, and each one starts out covariant: it turns invariant only below a
 /// `&mut` it crosses, or at a constructor argument whose parameter its
@@ -19489,7 +19450,7 @@ _inv_names_memo_check_enabled :: (fn() -> bool)({
 /// has no invariant position and the walk names nothing. The answer is
 /// `true` when unsure — past depth 32, or after `budget` nodes — so a
 /// `false` is always exact. Reads only the type's own nodes, and allocates
-/// nothing.
+/// nothing but an array's or a slice's one-part list.
 _may_reach_mut_reference :: (fn(ty : &TypeValue, budget : &mut u32, depth : u32) -> bool)({
   if((depth > u32(32)) || (budget.* == u32(0)), {
     return(true);
@@ -19509,8 +19470,7 @@ _may_reach_mut_reference :: (fn(ty : &TypeValue, budget : &mut u32, depth : u32)
       });
       _may_reach_mut_reference_list(&mr_etas.*, budget, depth)
     },
-    Rc(.Tuple({ field_types : mr_tfs })) => _may_reach_mut_reference_list(&mr_tfs.*, budget, depth),
-    _ => false
+    _ => _may_reach_mut_reference_list(&origin_parts(ty), budget, depth)
   )
 });
 _may_reach_mut_reference_list :: (fn(tys : &SharedList(TypeValue), budget : &mut u32, depth : u32) -> bool)({

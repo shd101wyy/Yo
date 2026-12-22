@@ -1010,9 +1010,81 @@ fn_result_origin_names :: (fn(ft : &TypeValue) -> Option(SharedList(String)))(t_
 /// (`FuncMeta.result_spells_static`), the by-value static reference slot of
 /// decision 49.
 fn_result_spells_static :: (fn(ft : &TypeValue) -> bool)(match(ft, Rc(.Func({ meta : rsm })) => rsm.*.*.result_spells_static, _ => false));
-/// Collect the origin names spelled inside `t` (an origin argument of a
-/// struct or enum instance, a reference's origin, through tuples and nested
-/// type arguments) into `out`. False when one of them is elided: an elided
+/// The parts of `t` that spell `t`'s own origins: the type arguments of a
+/// struct or enum instance (an origin argument is per instance; a field type
+/// keeps its constructor's parameter names), the fields of a tuple, the
+/// element of an array or a slice, what a refinement refines. Every walk over
+/// the origins a type names reads its composites through this one list, so
+/// none stops at a constructor another one reads: `Array` and `[T]` were
+/// missing from sixteen of them, and an element read out of a parameter then
+/// held nothing
+/// (`issues/fixed/2026-12-22-the-origins-of-an-arrays-element-type-are-named-nowhere.md`).
+/// Nothing for a reference, an origin set, a by-value slot, a type variable or
+/// a future: each walk has its own arm for those. A `Union` is not here: it
+/// carries no origin (`type_carries_origin`).
+origin_parts :: (
+  fn(
+    t : &TypeValue,
+    ensures(match(t, Rc(.Array(_, _, _)) => (r.len() == usize(1)), Rc(.SliceT(_)) => (r.len() == usize(1)), Rc(.Reference(_, _, _)) => (r.len() == usize(0)), _ => true))
+  ) -> (r : SharedList(TypeValue))
+)(
+  match(
+    t,
+    Rc(.Struct({ type_arguments : op_stas })) => Rc.clone(op_stas),
+    Rc(.EnumT({ type_arguments : op_etas })) => Rc.clone(op_etas),
+    Rc(.Tuple({ field_types : op_fts })) => Rc.clone(op_fts),
+    Rc(.Array(op_el, _, _)) => _one_type(op_el),
+    Rc(.SliceT(op_el)) => _one_type(op_el),
+    Rc(.RefineT(op_in, _)) => _one_type(op_in),
+    _ => no_types()
+  )
+);
+_one_type :: (fn(t : &TypeValue, ensures(r.len() == usize(1))) -> (r : SharedList(TypeValue)))({
+  out := ArrayList(TypeValue).new();
+  out.push(Rc.clone(t));
+  shared_list(out)
+});
+/// `t` rebuilt over `parts`, which stand where `origin_parts(t)` read them; a
+/// type that has none is itself.
+with_origin_parts :: (
+  fn(
+    t : &TypeValue,
+    parts : &SharedList(TypeValue),
+    // A run of elements stays one.
+    ensures(match(t, Rc(.Array(_, _, _)) => match(&r, Rc(.Array(_, _, _)) => true, _ => false), Rc(.SliceT(_)) => match(&r, Rc(.SliceT(_)) => true, _ => false), _ => true))
+  ) -> (r : TypeValue)
+)(
+  match(
+    t,
+    Rc(.Struct(wp_id, wp_n, wp_fl, wp_ft, wp_rs, wp_ar, wp_nt, wp_ctor, _, wp_ns)) => Rc.new(TypeValueNode.Struct(wp_id.clone(), wp_n.clone(), Rc.clone(wp_fl), Rc.clone(wp_ft), wp_rs.*, wp_ar.*, wp_nt.*, wp_ctor.clone(), Rc.clone(parts), wp_ns.*)),
+    Rc(.EnumT(wp_id, wp_n, wp_vn, wp_vf, wp_sel, wp_vfl, wp_ds, wp_rs, wp_ar, _)) => Rc.new(TypeValueNode.EnumT(wp_id.clone(), wp_n.clone(), Rc.clone(wp_vn), Rc.clone(wp_vf), wp_sel.clone(), Rc.clone(wp_vfl), Rc.clone(wp_ds), wp_rs.*, wp_ar.*, Rc.clone(parts))),
+    Rc(.Tuple(wp_fl, _)) => Rc.new(TypeValueNode.Tuple(Rc.clone(wp_fl), Rc.clone(parts))),
+    Rc(.Array(wp_el, wp_len, wp_lv)) => Rc.new(TypeValueNode.Array(match(parts.get(usize(0)), .Some(p) => p, .None => Rc.clone(wp_el)), wp_len.*, wp_lv.clone())),
+    Rc(.SliceT(wp_el)) => Rc.new(TypeValueNode.SliceT(match(parts.get(usize(0)), .Some(p) => p, .None => Rc.clone(wp_el)))),
+    Rc(.RefineT(wp_in, wp_pred)) => Rc.new(TypeValueNode.RefineT(match(parts.get(usize(0)), .Some(p) => p, .None => Rc.clone(wp_in)), wp_pred.clone())),
+    _ => Rc.clone(t)
+  )
+);
+/// The `origin_parts` of `a` and `b` stand at the same positions: two structs,
+/// two enums, two tuples, two refinements, or two runs of elements (an array
+/// lent where a slice is taken pairs its element with the slice's). The walks
+/// that pair a declared type with a value's compare the parts one by one.
+origin_parts_pair :: (
+  fn(a : &TypeValue, b : &TypeValue, ensures(!r || match(a, Rc(.Reference(_, _, _)) => false, _ => true))) -> (r : bool)
+)(
+  match(
+    a,
+    Rc(.Struct({ id : _ })) => match(b, Rc(.Struct({ id : _ })) => true, _ => false),
+    Rc(.EnumT({ id : _ })) => match(b, Rc(.EnumT({ id : _ })) => true, _ => false),
+    Rc(.Tuple(_, _)) => match(b, Rc(.Tuple(_, _)) => true, _ => false),
+    Rc(.Array(_, _, _)) => match(b, Rc(.Array(_, _, _)) => true, Rc(.SliceT(_)) => true, _ => false),
+    Rc(.SliceT(_)) => match(b, Rc(.Array(_, _, _)) => true, Rc(.SliceT(_)) => true, _ => false),
+    Rc(.RefineT(_, _)) => match(b, Rc(.RefineT(_, _)) => true, _ => false),
+    _ => false
+  )
+);
+/// Collect the origin names spelled inside `t` (a reference's origin, an
+/// origin argument, through its `origin_parts`) into `out`. False when one of them is elided: an elided
 /// origin is the union of the reference parameters (O2), which lists no names.
 _spelled_origins_into :: (fn(t : &TypeValue, out : &mut ArrayList(String), depth : usize) -> bool)({
   if(depth > usize(16), {
@@ -1033,13 +1105,10 @@ _spelled_origins_into :: (fn(t : &TypeValue, out : &mut ArrayList(String), depth
     },
     Rc(.Reference(so_pointee, _, so_origin)) => (_spelled_origins_into(&so_origin.*, out, depth + usize(1)) && _spelled_origins_into(&so_pointee.*, out, depth + usize(1))),
     Rc(.ValueSlot(so_vs)) => _spelled_origins_into(&so_vs.*, out, depth + usize(1)),
-    Rc(.Struct({ type_arguments : so_tas })) => _spelled_origins_in_list(&so_tas.*, out, depth),
-    Rc(.EnumT({ type_arguments : so_etas })) => _spelled_origins_in_list(&so_etas.*, out, depth),
-    Rc(.Tuple({ field_types : so_fts })) => _spelled_origins_in_list(&so_fts.*, out, depth),
     // `Impl(Future(T, p))` (decision 43 step 4): the future's origin.
     Rc(.FutureTraitT(origin : so_fo)) => _spelled_origins_into(&so_fo.*, out, depth + usize(1)),
     Rc(.SomeT({ bounds : so_bnd })) => _spelled_origins_in_list(&shared_list(so_bnd.required()), out, depth),
-    _ => true
+    _ => _spelled_origins_in_list(&origin_parts(t), out, depth)
   )
 });
 _spelled_origins_in_list :: (fn(ts : &SharedList(TypeValue), out : &mut ArrayList(String), depth : usize) -> bool)({
@@ -1068,8 +1137,7 @@ fn_result_composite_origin_names :: (fn(ft : &TypeValue) -> Option(SharedList(St
   Option(SharedList(String)).Some(shared_list(names))
 });
 /// `t` spells the origin `name` somewhere inside it: a reference's origin, an
-/// origin argument of a struct or enum instance, through tuples and nested
-/// type arguments (`_spelled_origins_into`).
+/// origin argument, through its `origin_parts` (`_spelled_origins_into`).
 type_spells_origin :: (fn(t : &TypeValue, name : &String) -> bool)(_type_spells_origin_at(t, name, usize(0)));
 /// `type_spells_origin`'s walk: unlike `_spelled_origins_into`, an elided
 /// origin does not stop it, so `&H(p)` (an elided reference to a holder
@@ -1083,11 +1151,8 @@ _type_spells_origin_at :: (fn(t : &TypeValue, name : &String, depth : usize) -> 
     Rc(.OriginSet(ts_places, _)) => origin_names_contain(&ts_places.*, name),
     Rc(.Reference(ts_pointee, _, ts_origin)) => (_type_spells_origin_at(&ts_origin.*, name, depth + usize(1)) || _type_spells_origin_at(&ts_pointee.*, name, depth + usize(1))),
     Rc(.ValueSlot(ts_vs)) => _type_spells_origin_at(&ts_vs.*, name, depth + usize(1)),
-    Rc(.Struct({ type_arguments : ts_tas })) => _type_spells_origin_in_list(&ts_tas.*, name, depth),
-    Rc(.EnumT({ type_arguments : ts_etas })) => _type_spells_origin_in_list(&ts_etas.*, name, depth),
-    Rc(.Tuple({ field_types : ts_fts })) => _type_spells_origin_in_list(&ts_fts.*, name, depth),
     Rc(.FutureTraitT(origin : ts_fo)) => _type_spells_origin_at(&ts_fo.*, name, depth + usize(1)),
-    _ => false
+    _ => _type_spells_origin_in_list(&origin_parts(t), name, depth)
   )
 });
 _type_spells_origin_in_list :: (fn(ts : &SharedList(TypeValue), name : &String, depth : usize) -> bool)({
@@ -1242,5 +1307,6 @@ get_struct_field_comptime_flags :: (
 );
 export(TypeValue, TypeValueNode, FuncMeta, SomeTBounds, SomeTBoundsCell, some_t_bounds, some_t_bounds_empty, TraitTBody, TraitTBodyCell, trait_t_body, SharedList, SharedListCell, SharedListElem, shared_list, no_types, no_labels, no_flags, no_levels, no_discriminants, no_type_lists, no_label_lists, t_refine_inner, register_struct_field_comptime_flags, get_struct_field_comptime_flags);
 export(fn_trait_rank, fn_trait_base_serves, fn_trait_call_contract, fn_trait_slot_contract);
+export(origin_parts, with_origin_parts, origin_parts_pair);
 export(fn_result_slot, fn_result_pointee, fn_result_is_ref, fn_result_is_mut_ref, t_origin_spelled_names, t_slot_origin_names, fn_result_origin_names, fn_result_composite_origin_names, fn_result_spells_static, type_spells_origin, origin_names_contain, fn_param_in_result_origin, fn_param_pointee_in_result_origin);
 export(t_value_slot, t_binder_slot, t_slot_is_value_ref, t_slot_is_binder_slot, t_maybe_sized_kind, is_maybe_sized_kind, t_slice, t_origin_elided, t_origin_kind, t_origin_named, t_origin_static, t_static_str_ref, is_static_origin, t_reference_with_origin, is_origin_kind, t_reference, t_slot, t_slot_pointee, slot_pointee_at, slot_pointees, t_slot_is_mut_ref, t_slot_is_borrow, t_slot_is_by_value, t_slot_with_pointee, t_slot_like, fn_param_slots, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_at, fn_param_by_value_at, fn_param_mut_ref_flags, fn_param_by_value_flags);

@@ -83,7 +83,7 @@ pragma(Pragma.AllowUnsafe);
   variable_slot_type,
   find_variable_in_env
 } :: import("../../env.yo");
-{ some_t_bounds, t_static_str_ref, TypeValue, TypeValueNode, FuncMeta, t_refine_inner, shared_list, no_types, no_labels, no_levels, SharedList, no_flags, slot_pointee_at, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_by_value, t_reference, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, t_slot_is_borrow, fn_param_slots, is_origin_kind, t_origin_kind, t_origin_named, t_origin_spelled_names, t_slot_origin_names, fn_result_slot } :: import("../../types/definitions.yo");
+{ origin_parts, origin_parts_pair, some_t_bounds, t_static_str_ref, TypeValue, TypeValueNode, FuncMeta, t_refine_inner, shared_list, no_types, no_labels, no_levels, SharedList, no_flags, slot_pointee_at, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_by_value, t_reference, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, t_slot_is_borrow, fn_param_slots, is_origin_kind, t_origin_kind, t_origin_named, t_origin_spelled_names, t_slot_origin_names, fn_result_slot } :: import("../../types/definitions.yo");
 { get_func_param_defaults, get_func_param_default_exprs, default_param_eval_env, get_func_param_comptime, register_func_param_comptime, evaluate_function_return_type_again, get_func_return_type_expr, get_func_variadic_param, get_func_param_type_exprs, get_func_where_clause_exprs, evaluate_function_parameter_type_again, _collect_type_arg_somes, _resolve_some_types_deep, collect_wrapper_trait_somes, _substitute_wrapper_carriers, evaluate_origin_argument, get_func_where_constraints } :: import("../types/function.yo");
 { is_io_async_call, is_io_await_call, is_io_state_call, is_io_spawn_scoped_call, is_io_task_start_call, is_join_handle_await_call, is_scoped_join_handle_await_call, is_box_future_new_call, IO_BUILTIN_NONE, await_graph_instance_of, enter_io_async_body, leave_suspendable_body, await_graph_note_await, await_graph_note_instance, await_graph_note_function, await_graph_binding_rhs } :: import("../async/await-analysis.yo");
 { reject_await_in_gen_body, enter_anonymous_body, leave_anonymous_body, recursive_gen_result, gen_type_info_of } :: import("../builtins/gen.yo");
@@ -11593,10 +11593,9 @@ _origin_position_pairs :: (fn(p : &TypeValue, a : &TypeValue, out_p : &mut Array
       },
       _ => ()
     ),
-    Rc(.Struct({ type_arguments : pts })) => match(a, Rc(.Struct({ type_arguments : ats })) => _origin_position_pairs_list(&pts.*, &ats.*, out_p, out_a, depth), _ => ()),
-    Rc(.EnumT({ type_arguments : pts })) => match(a, Rc(.EnumT({ type_arguments : ats })) => _origin_position_pairs_list(&pts.*, &ats.*, out_p, out_a, depth), _ => ()),
-    Rc(.Tuple({ field_types : pts })) => match(a, Rc(.Tuple({ field_types : ats })) => _origin_position_pairs_list(&pts.*, &ats.*, out_p, out_a, depth), _ => ()),
-    _ => ()
+    _ => if(origin_parts_pair(p, a), {
+      _origin_position_pairs_list(&origin_parts(p), &origin_parts(a), out_p, out_a, depth);
+    })
   )
 });
 _origin_position_pairs_list :: (fn(p_os : &SharedList(TypeValue), a_os : &SharedList(TypeValue), out_p : &mut ArrayList(TypeValue), out_a : &mut ArrayList(TypeValue), depth : u32) -> unit)({
@@ -11699,8 +11698,8 @@ _argument_origin_pairs :: (fn(arg : &AstExpr, slot : &TypeValue, env : &Environm
     _ => _origin_position_pairs(slot, &a_ty, out_p, out_a, u32(0))
   );
 });
-/// `needle` is `hay` or one of its type arguments, at any depth (struct
-/// and enum type arguments, tuple components, reference pointees): a
+/// `needle` is `hay` or one of its `origin_parts`, at any depth and through
+/// reference pointees: a
 /// generic container instantiated at `needle` (`Stack(H)` for `H`).
 _type_occurs_in_type_arguments :: (fn(needle : &TypeValue, hay : &TypeValue, depth : u32) -> bool)({
   if(depth > u32(8), {
@@ -11709,14 +11708,7 @@ _type_occurs_in_type_arguments :: (fn(needle : &TypeValue, hay : &TypeValue, dep
   if(are_types_compatible_exact(needle, hay), {
     return(true);
   });
-  (args : SharedList(TypeValue)) = match(
-    hay,
-    Rc(.Struct({ type_arguments : oc_tas })) => oc_tas.clone(),
-    Rc(.EnumT({ type_arguments : oc_tas })) => oc_tas.clone(),
-    Rc(.Tuple({ field_types : oc_fts })) => oc_fts.clone(),
-    Rc(.Reference(oc_p, _, _)) => return(recur(needle, &oc_p.*, depth + u32(1))),
-    _ => return(false)
-  );
+  args := match(hay, Rc(.Reference(oc_p, _, _)) => return(recur(needle, &oc_p.*, depth + u32(1))), _ => origin_parts(hay));
   (i : usize) = usize(0);
   while(i < args.len(), i = (i + usize(1)), {
     if(match(args.get(i), .Some(a) => recur(needle, &a, depth + u32(1)), .None => false), {
@@ -11737,14 +11729,7 @@ _type_occurs_at_static_position :: (fn(needle : &TypeValue, hay : &TypeValue, de
   if(are_types_compatible_exact(needle, hay) && type_spells_checked_static(hay), {
     return(true);
   });
-  (args : SharedList(TypeValue)) = match(
-    hay,
-    Rc(.Struct({ type_arguments : os_tas })) => os_tas.clone(),
-    Rc(.EnumT({ type_arguments : os_tas })) => os_tas.clone(),
-    Rc(.Tuple({ field_types : os_fts })) => os_fts.clone(),
-    Rc(.Reference(os_p, _, _)) => return(recur(needle, &os_p.*, depth + u32(1))),
-    _ => return(false)
-  );
+  args := match(hay, Rc(.Reference(os_p, _, _)) => return(recur(needle, &os_p.*, depth + u32(1))), _ => origin_parts(hay));
   (i : usize) = usize(0);
   while(i < args.len(), i = (i + usize(1)), {
     if(match(args.get(i), .Some(a) => recur(needle, &a, depth + u32(1)), .None => false), {
@@ -11839,7 +11824,7 @@ _static_type_argument_stores :: (
   .Ok(())
 });
 /// The pointee of every `&mut` a by-value `ty` holds, through struct
-/// fields, enum payloads and tuple components (`W(&mut Option(T))`'s
+/// fields, enum payloads and `origin_parts` (`W(&mut Option(T))`'s
 /// `Option(T)`). A `&` stops the walk: nothing is written through it. `seen`
 /// stops a recursive type.
 _nested_mut_pointees :: (fn(ty : &TypeValue, out : &mut ArrayList(TypeValue), seen : &mut ArrayList(String), depth : u32) -> unit)({
@@ -11868,8 +11853,7 @@ _nested_mut_pointees :: (fn(ty : &TypeValue, out : &mut ArrayList(TypeValue), se
       });
       _nested_mut_pointees_list(&nm_etas.*, out, seen, depth);
     }),
-    Rc(.Tuple({ field_types : nm_tfs })) => _nested_mut_pointees_list(&nm_tfs.*, out, seen, depth),
-    _ => ()
+    _ => _nested_mut_pointees_list(&origin_parts(ty), out, seen, depth)
   );
 });
 _nested_mut_pointees_list :: (fn(tys : &SharedList(TypeValue), out : &mut ArrayList(TypeValue), seen : &mut ArrayList(String), depth : u32) -> unit)({
