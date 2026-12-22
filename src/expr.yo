@@ -2812,6 +2812,39 @@ _strip_mut_binders :: (fn(e : &AstExpr, reg : bool) -> Option(AstExpr))({
   });
   if(changed, Option(AstExpr).Some(_bs_with_args(e, &out)), Option(AstExpr).None)
 });
+/// `e` is an arrow literal whose left side carries the borrow marker of the
+/// whole literal: `&x => b`, `&mut { c }(x) => b`, `&(x, y) -> b`. A prefix
+/// operator takes one operand (plans/reference/PREFIX_OPERATOR_OPERAND_RULE.md),
+/// so the parser reads the marker as part of the parameters. A function TYPE
+/// (`&fn(x : T) -> U`) is not a literal.
+_is_marked_arrow_literal :: (fn(e : &AstExpr, ensures(!r || _bs_is_infix_of(e, "=>") || _bs_is_infix_of(e, "->"))) -> (r : bool))(
+  (_bs_is_infix_of(e, "=>") || _bs_is_infix_of(e, "->")) && match(
+    _bs_arg(e, usize(0)),
+    Rc(.FnCall(_, sf, Rc(sargs), s_infix, _)) => (
+      !s_infix && (ast_expr_is_atom_of(&sf, BF_ADDRESS_OF) || ast_expr_is_atom_of(&sf, BK_BORROW_MUT)) && !match(sargs.get(usize(0)), .Some(a) => _bs_is_param_list_head(a), .None => false)
+    ),
+    Rc(.Atom(_, _)) => false
+  )
+);
+/// A call head whose `=>` arguments are not closures: the arms of `cond` and
+/// `match`, and the handle of `for`.
+_takes_arms :: (fn(e : &AstExpr, ensures(!is_for_desugar_target(e) || r)) -> (r : bool))(
+  ast_expr_is_fn_call_of(e, BK_COND, .None) || ast_expr_is_fn_call_of(e, BK_MATCH, .None) || is_for_desugar_target(e)
+);
+/// The marked arrow literal `(&L) => b` as the lend of the literal it
+/// spells, `&(L => b)`: `&mut { c }(x) => b` means `&mut ({ c }(x) => b)`,
+/// and its capture list is the literal's
+/// (issues/fixed/2026-12-22-a-lent-closure-literal-without-parentheses-loses-its-capture-list.md).
+/// `&()` and `&(x, y)` are calls of the marker with no argument or several:
+/// they are the literal's parameter list.
+_regroup_marked_arrow_literal :: (fn(e : &AstExpr, requires(_bs_is_infix_of(e, "=>") || _bs_is_infix_of(e, "->")), ensures(_bs_is_sigil(&r))) -> (r : AstExpr))({
+  marked := _bs_arg(e, usize(0));
+  operands := _bs_args(&marked);
+  params := if(operands.len() == usize(1), Rc.clone(operands(usize(0))), _fd_call(BK_TUPLE, operands, &ast_expr_token(&marked)));
+  lent := ArrayList(AstExpr).with_capacity(usize(1));
+  lent.push(_bs_with_operands(e, &params, &_bs_arg(e, usize(1))));
+  _bs_with_args(&marked, &lent)
+});
 _contains_desugar_target :: (fn(e : &AstExpr) -> bool)(
   match(
     e,
@@ -2842,11 +2875,12 @@ _contains_desugar_target :: (fn(e : &AstExpr) -> bool)(
       if(recur(&func_box.*), {
         return(true);
       });
+      takes_arms := _takes_arms(e);
       (ci : usize) = usize(0);
       while(ci < n_args, {
         match(
           args.get(ci).cloned(),
-          .Some(a) => if(recur(&a), {
+          .Some(a) => if((!takes_arms && _is_marked_arrow_literal(&a)) || recur(&a), {
             return(true);
           }),
           .None => ()
@@ -3405,7 +3439,7 @@ _desugar_walk :: (fn(e : &AstExpr) -> AstExpr)(
           labels_ok = (labels_ok && else_opt.is_some());
         });
         if(labels_ok, {
-          then_expr := match(then_opt, .Some(t) => Rc.clone(t), .None => make_err_expr());
+          then_expr := match(then_opt, .Some(t) => if(_is_marked_arrow_literal(&t), _regroup_marked_arrow_literal(&t), t), .None => make_err_expr());
           arrow1_args := ArrayList(AstExpr).new();
           arrow1_args.push(recur(&cond_arg));
           arrow1_args.push(recur(&then_expr));
@@ -3420,7 +3454,7 @@ _desugar_walk :: (fn(e : &AstExpr) -> AstExpr)(
           );
           else_expr := match(
             else_opt,
-            .Some(ee) => recur(&ee),
+            .Some(ee) => if(_is_marked_arrow_literal(&ee), recur(&_regroup_marked_arrow_literal(&ee)), recur(&ee)),
             .None => {
               unit_tok := _synth_desugar_tok(TokenKind.Identifier, BK_TUPLE, &tok.*);
               Rc.new(
@@ -3531,6 +3565,7 @@ _desugar_walk :: (fn(e : &AstExpr) -> AstExpr)(
       // Every argument of a `begin` block is a statement: a bare
       // `c_include(...)` / `extern(...)` there is the glob-destructure sugar.
       is_begin := ast_expr_is_fn_call_of(e, BK_BEGIN, .None);
+      takes_arms := _takes_arms(e);
       new_args := ArrayList(AstExpr).new();
       (di : usize) = usize(0);
       dn := args.len();
@@ -3538,7 +3573,7 @@ _desugar_walk :: (fn(e : &AstExpr) -> AstExpr)(
         match(
           args.get(di).cloned(),
           .Some(a) => {
-            da := recur(&a);
+            da := if(!takes_arms && _is_marked_arrow_literal(&a), recur(&_regroup_marked_arrow_literal(&a)), recur(&a));
             new_args.push(if(is_begin && _is_extern_decl_call(&a), _wrap_glob_destructure(&da), da));
           },
           .None => ()
