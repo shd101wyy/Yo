@@ -464,7 +464,12 @@ Around them:
   capture. A store, a result and a call compare them as they compare a named
   parameter's own origin (E0923), and nothing is frozen by them. The written
   side is read by its part too: `a.r = v` with `a : &mut S(p, q)` is checked
-  against what the field `r` names
+  against what the field `r` names. A type parameter names no origin: a result
+  `-> Option(E)` and a place `e : &mut E` hold only what came in as an `E`,
+  whatever type a caller binds `E` to, so an origin the definition writes
+  elsewhere (`x : Option(&T)`) never flows into them. A specialized body is
+  compared under the names its definition writes. A capture-list copy of a
+  parameter (`{ b }`, `{ c : b }`) holds what the parameter holds
   (`issues/fixed/2026-12-22-a-reference-read-out-of-a-parameters-referent-is-stored-under-another-origin.md`).
 - **A type's origin parts are listed once** (2026-12-22,
   `REFERENCES_AND_ORIGINS.origin-parts`). A nominal's type arguments, a

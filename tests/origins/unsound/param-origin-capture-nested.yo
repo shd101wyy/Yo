@@ -1,0 +1,26 @@
+// expect: E0923
+// `param-origin-capture-elided` through two closures.
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+T :: ArrayList(i32);
+_run :: (fn(f : Impl(FnOnce() -> unit)) -> unit)(f());
+_put :: (fn(a : &mut&T, b : &mut&T) -> unit)({
+  _run({ a, b }() => {
+    _run({ a, b }() => {
+      a.* = b.*;
+    });
+  });
+});
+main :: (fn() -> unit)({
+  mut(base) := T.new();
+  base.push(i32(1));
+  mut(o) := &base;
+  {
+    mut(xs) := T.new();
+    xs.push(i32(7));
+    mut(r) := &xs;
+    _put(&mut o, &mut r);
+  };
+  assert(o(usize(0)) == i32(1), "o points at base");
+});
+export(main);

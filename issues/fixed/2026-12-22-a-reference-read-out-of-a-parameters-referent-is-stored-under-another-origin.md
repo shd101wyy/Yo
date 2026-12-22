@@ -54,6 +54,12 @@ What a value read out of a parameter holds is known by the origins the parameter
 
 The written side is read by its part as well: `a.r = v` with `a : &mut S(p, q)` is checked against what the field `r` names. Before, any origin of `S(p, q)` would do.
 
+Three more positions lost the origin in H2's stage 1 too, and are closed here:
+
+- a type parameter: `-> Option(E)` returning a payload of `x : Option(&T)`, and `e.* = x` with `e : &mut E, x : &T`, at `E := &T`. A type parameter names no origin, so an origin the definition writes elsewhere never flows into it (`_return_check_held_origin`, `_type_variable_store_check`);
+- a closure that copies two parameters whose origins are elided, `{ a, b }() => { a.* = b.*; }`: a capture-list copy of a parameter now has the parameter's slot (`note_param_capture`);
+- a specialized body or callee, whose types spell the caller's origins or none: both are read under their definition's names (`body_definition_type`, `_callee_written_type`).
+
 The same rule closes `issues/fixed/2026-12-22-a-by-value-holder-parameter-is-returned-under-an-origin-it-does-not-have.md` (a by-value parameter returned under another origin) and gives an element read its origins (`issues/fixed/2026-12-22-an-element-reference-read-out-of-a-local-list-escapes-the-lists-loans.md`).
 
 ## Test
