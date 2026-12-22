@@ -19,6 +19,8 @@ contracts on every function and a kernel that checks their proofs
 Last published: v0.2.91 (2026-12-22), release notes:
 <https://github.com/shd101wyy/Yo/releases/tag/v0.2.91>.
 
+**v0.2.92 is cut early, about 2026-12-24** (decided 2026-12-22): it carries the fixes for v0.2.91's two regressions (a generic function's `requires` that names its binder is E0401; `yo check` is slow on a large project), what has merged, and each item of its row that is fully gated by then. The rest of the row moves to v0.2.93 in the post-publish PR.
+
 Approved by the maintainer 2026-12-01; the per-release lane table, the
 sequencing and the risks are in
 [`backlog/POST_VBD_PLAN.md`](backlog/POST_VBD_PLAN.md) §4. A row is a target,
