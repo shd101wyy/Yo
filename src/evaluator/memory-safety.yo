@@ -605,9 +605,8 @@ _unsafe_region_around_head :: (
 /// (`judge_pending_unsafe_wraps`), since a gate may admit its raw operation
 /// after the wrap itself returned (a function's result, a store into a
 /// binding), and a trait's default body may use it in another impl's copy.
-/// The token marks a function as unsafe (not proved, listed by
-/// `yo unsafe-report`), so one that wraps no raw operation would only skip a
-/// proof. Code the compiler synthesized is not judged, nor text evaluated once
+/// The token marks a function as unsafe (`yo unsafe-report` lists it), so one
+/// that wraps no raw operation is noise there. Code the compiler synthesized is not judged, nor text evaluated once
 /// per instance (`_OpenGroup.shared`), which one instance does not decide.
 /// Also asked for a wrap the desugar peeled from a borrow's value or an `impl`
 /// (`peeled_unsafe_wrap_of`).
@@ -673,7 +672,7 @@ judge_pending_unsafe_wraps_since :: (
                 &w.head,
                 &`This \`unsafe(...)\` wraps no raw operation: ${w.arg_text}
 
-The token marks its function as unsafe: the function is not proved, and \`yo unsafe-report\` lists it. A wrap around code that reads no raw pointer, makes none, passes none to a function whose signature takes one, and calls no FFI or runtime extern would only skip a proof.`,
+The token marks its function as unsafe, and \`yo unsafe-report\` lists it. A wrap around code that reads no raw pointer, makes none, passes none to a function whose signature takes one, and calls no FFI or runtime extern guards nothing.`,
                 &Option(String).Some(String.from("remove the `unsafe(...)` and keep its argument; `yo fix <path> --unsafe-wraps` removes every such wrap"))
               ),
               E_EMPTY_UNSAFE
@@ -836,7 +835,7 @@ raw_operation_error :: (
   help := match(
     _fetched_package_of(&tok.*.*.module_path.*),
     .Some(pkg) => `this file belongs to ${pkg}, a fetched dependency, so the repair is a release of that package whose raw operations are written inside \`unsafe(...)\`: update to one that has it, or depend on a local copy (\`{ path = "..." }\` in yo.toml) and wrap them there.`,
-    .None => String.from("wrap the expression in `unsafe(...)`; `yo fix <path> --unsafe-wraps` wraps every such site. A function whose body contains `unsafe(...)` is not proved and is listed by `yo unsafe-report`.")
+    .None => String.from("wrap the expression in `unsafe(...)`; `yo fix <path> --unsafe-wraps` wraps every such site. `yo unsafe-report` lists every function whose body contains one.")
   );
   with_code(
     &format_error_message_with_help(tok, &`${what} is a raw operation: it must be written inside \`unsafe(...)\`.\n\n${why}`, &Option(String).Some(help)),
