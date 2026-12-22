@@ -743,6 +743,19 @@ _operand_hold_value_code :: (fn(arg : &AstExpr, code : &String, context : &Funct
 _operand_hold_read_code :: (fn(arg : &AstExpr, code : &String, slot : &String, context : &FunctionGenerationContext) -> String)(
   if(_operand_hold_value_code(arg, code, context) != code.*, `(*${slot.*})`, slot.clone())
 );
+/// The type of the frame slot for operand `arg` lent by address
+/// (`_collect_lent_holds`): the operand's own, and for a closure literal its
+/// capture struct, since the literal's recorded type can stay the abstract
+/// `Impl(...)` of a slot whose signature the callee's own binders solve
+/// (`_closure_ref_spill_c_type`). `.None` when it has no C layout to hold.
+lent_operand_hold_type :: (fn(arg : &AstExpr, context : &FunctionGenerationContext, ensures(match(&r, .Some(lh_t) => !is_unit_type(lh_t), .None => true))) -> (r : Option(TypeValue)))({
+  info := match(context.base.get_expr_info(arg), .Some(lh_ei) => lh_ei, .None => return(Option(TypeValue).None));
+  if(
+    match(expr_info_is_anonymous_function_definition(&info), .Some(b) => b, .None => false),
+    _closure_literal_capture_type(&info),
+    operand_hold_type(arg, context)
+  )
+});
 /// The state-machine field holding operand `expr_id` across a later await.
 operand_hold_field :: (fn(expr_id : usize) -> String)(`__yo_seq_${expr_id.to_string()}`);
 /// Whether `code`, the rendering of operand `arg`, is a value no later
@@ -1089,6 +1102,35 @@ _operand_may_write :: (fn(e : &AstExpr, context : &FunctionGenerationContext) ->
     }
   )
 );
+/// The capture struct of the closure literal whose ExprInfo is `rei`: the
+/// recorded `capture_type`, else the one its function value is registered
+/// with. `.None` for any other expression.
+_closure_literal_capture_type :: (
+  fn(rei : &ExprInfo, ensures(match(&r, .Some(ct) => is_struct_type(ct), .None => true))) -> (r : Option(TypeValue))
+)({
+  if(!match(expr_info_is_anonymous_function_definition(rei), .Some(b) => b, .None => false), {
+    return(Option(TypeValue).None);
+  });
+  match(
+    expr_info_capture_type(rei),
+    .Some(cst) => {
+      resolved := resolve_some_type_to_concrete(&cst);
+      if(is_struct_type(&resolved), {
+        return(Option(TypeValue).Some(resolved));
+      });
+    },
+    .None => ()
+  );
+  match(
+    rei.value(),
+    .Some(Rc(.FuncVal(cfv_fvd, _))) => match(
+      get_closure_capture_info(cfv_fvd.*.func_id.clone()),
+      .Some(cci) => if(is_struct_type(&cci.capture_type), Option(TypeValue).Some(Rc.clone(cci.capture_type)), Option(TypeValue).None),
+      .None => Option(TypeValue).None
+    ),
+    _ => Option(TypeValue).None
+  )
+});
 /// The C type for a ref-spill temp holding a CLOSURE LITERAL argument. The
 /// literal's ExprInfo type can stay an ABSTRACT `Impl` — a slot whose trait
 /// signature mentions a type variable the callee's own generics solve (`f :
@@ -1107,38 +1149,14 @@ _operand_may_write :: (fn(e : &AstExpr, context : &FunctionGenerationContext) ->
 _closure_ref_spill_c_type :: (fn(default_cty : String, rei : &ExprInfo, context : &mut FunctionGenerationContext) -> String)({
   if((default_cty == String.from("void*")) || (default_cty == String.from("void")), {
     match(
-      expr_info_is_anonymous_function_definition(rei),
-      .Some(true) => {
-        match(
-          expr_info_capture_type(rei),
-          .Some(cst) => match(
-            resolve_some_type_to_concrete(&cst),
-            Rc(.Struct({ id : _csid })) => {
-              s := get_type_string(&cst, &mut context.base);
-              if((s.len() > usize(0)) && !((s == String.from("void*")) || (s == String.from("void"))), {
-                return(s);
-              });
-            },
-            _ => ()
-          ),
-          .None => ()
-        );
-        match(
-          rei.value(),
-          .Some(Rc(.FuncVal(cfv_fvd, _))) => match(
-            get_closure_capture_info(cfv_fvd.*.func_id.clone()),
-            .Some(cci) => {
-              s := get_type_string(&cci.capture_type, &mut context.base);
-              if((s.len() > usize(0)) && !((s == String.from("void*")) || (s == String.from("void"))), {
-                return(s);
-              });
-            },
-            .None => ()
-          ),
-          _ => ()
-        );
+      _closure_literal_capture_type(rei),
+      .Some(cst) => {
+        s := get_type_string(&cst, &mut context.base);
+        if((s.len() > usize(0)) && !((s == String.from("void*")) || (s == String.from("void"))), {
+          return(s);
+        });
       },
-      _ => ()
+      .None => ()
     );
   });
   default_cty
@@ -3699,4 +3717,4 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
   );
   Option(String).Some(out)
 });
-export(_cell_alloc_scope, _is_addressable_c_expr, _apply_ref_amp, lent_operand, _projection_place_type, _sm_lent_temp_slot, bind_owning_result_temp, _split_top_level_args_list, _store_temp_var_to_state_machine_if_needed, generate_other_function_call, ref_spill_counter_reset, sequence_operand, reference_operand_is_value, place_addr_code, reference_slot_operand, operand_hold_type, operand_hold_field);
+export(_cell_alloc_scope, _is_addressable_c_expr, _apply_ref_amp, lent_operand, lent_operand_hold_type, _projection_place_type, _sm_lent_temp_slot, bind_owning_result_temp, _split_top_level_args_list, _store_temp_var_to_state_machine_if_needed, generate_other_function_call, ref_spill_counter_reset, sequence_operand, reference_operand_is_value, place_addr_code, reference_slot_operand, operand_hold_type, operand_hold_field);

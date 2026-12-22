@@ -542,6 +542,9 @@ rr_five :: (fn() -> i32)(i32(5));
 rr_five_foo :: (fn() -> _RrFoo)(_RrFoo(n : i32(5)));
 _RrNamed :: struct(s : String, n : i32);
 rr_named :: (fn() -> _RrNamed)(_RrNamed(s : String.from("a name long enough to be on the heap"), n : i32(5)));
+// The result type is the callee's own binder, so the literal's recorded type
+// stays the slot's `Impl(...)`: its slot in the task is its capture struct.
+rr_apply_k :: (fn(generic(R : Type), f : &mut Impl(FnMut(x : i32) -> R), k : i32) -> R)(f(k));
 test("a temporary with nothing to drop, lent before an await in a later operand", {
   f := io.async((io : Io) => {
     a := _RrFoo(n : i32(4));
@@ -551,6 +554,11 @@ test("a temporary with nothing to drop, lent before an await in a later operand"
     n6 := rr_bump_k(&mut rr_named().n, io.await(rr_one_later(io)));
     n4 := rr_lend_k(& { rr_idf(&a) }, io.await(rr_one_later(io)));
     n5 := rr_lend_k(&rr_val(&a), io.await(rr_one_later(io)));
+    (base : i32) = i32(5);
+    n7 := rr_apply_k(&mut { base }(x) => (x + base), io.await(rr_one_later(io)));
+    n8 := rr_apply_k(&mut x => (x + i32(5)), io.await(rr_one_later(io)));
+    assert(n7 == i32(6), "a closure literal with a capture");
+    assert(n8 == i32(6), "a closure literal without one");
     assert(n1 == i32(6), "a call's result");
     assert(n2 == i32(6), "a conversion's result");
     assert(n3 == i32(6), "a field of a call's result");
