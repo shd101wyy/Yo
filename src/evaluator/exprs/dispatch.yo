@@ -381,7 +381,10 @@ _evaluate_anonymous_body :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut 
   evaluate_set_single,
   evaluate_set_add,
   evaluate_set_contains,
-  _is_verify_target
+  _is_verify_target,
+  pending_clause_calls,
+  take_clause_calls,
+  reject_calls_of_unrun_clause
 } :: import("../builtins/contracts.yo");
 { evaluate_the } :: import("../builtins/the.yo");
 { evaluate_try, evaluate_try_match } :: import("../builtins/try.yo");
@@ -550,9 +553,15 @@ _evaluate_assert_ghost_args :: (
   // Restored on both paths: an error a caller recovers from must not leave
   // every later evaluation in `Spec`.
   prev_ghost := ctx.spec_context;
-  ctx.spec_context = SpecContext.Spec;
+  may_run := match(prev_ghost, .Exec => true, _ => false);
+  ctx.spec_context = cond(may_run => SpecContext.Clause, true => SpecContext.Spec);
+  calls_before := pending_clause_calls();
   out := evaluate_function_call(expr, env, t_unit(), Option(EvalValue).None, ctx);
   ctx.spec_context = prev_ghost;
+  calls := take_clause_calls(calls_before);
+  if(may_run && out.is_ok(), {
+    try(reject_calls_of_unrun_clause(expr, &calls, ctx));
+  });
   out
 });
 /// `exists` is BOTH the ghost-only verification quantifier (V5,

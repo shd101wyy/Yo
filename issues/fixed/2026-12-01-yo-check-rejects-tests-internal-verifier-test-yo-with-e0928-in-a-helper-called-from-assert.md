@@ -49,7 +49,12 @@ harness leg) and it passes.
 
 ## Fix
 
-Not attempted (outside the lane). A function body evaluated on demand should
-start in `SpecContext.Exec` unless the function is a ghost function; the fix
-belongs where a deferred body is evaluated, with the reduction above as its
-test once one reproduces.
+An `assert(...)` in the file a command names runs, so its arguments are now
+evaluated in `SpecContext.Clause` and no longer in `Spec`
+(`src/evaluator/exprs/dispatch.yo`, VERDICTS-129 item 5). A contracted call made
+while they are evaluated, in a helper's body evaluated on demand too, is
+allowed there; it is E0928 only when the assert itself cannot run.
+`yo check tests/internal/verifier.test.yo --std-path ./std` exits 0 with the
+tree's compiler (2026-12-23, macOS arm64). The reduced form, an `assert` on a
+contracted function, is row 20 of
+`tests/cli-cases/a-clause-that-never-runs-cannot-call-a-contracted-function`.
