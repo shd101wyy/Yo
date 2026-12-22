@@ -11786,6 +11786,38 @@ type_var_ids_of :: (fn(ty : &TypeValue, out : &mut ArrayList(String), depth : u3
     }
   );
 });
+/// The type of the callee of `call` as its definition writes it, its binders
+/// and its own origin names intact, given the type `ft` the call resolved to:
+/// `record_generic_callee_type`'s, a method's own function value's, else `ft`.
+/// `.None` for a method call the dispatch recorded no value for.
+_callee_definition_type :: (
+  fn(call : &AstExpr, ft : &Option(TypeValue), ctx : &EvalContext, ensures(r.is_some() || (ft.is_none() || !ast_expr_is_atom(call)))) -> (r : Option(TypeValue))
+)(
+  match(
+    lookup_generic_callee_type(ast_expr_id(call)),
+    .Some(t) => Option(TypeValue).Some(t),
+    .None => match(
+      ft,
+      .Some(f) => match(
+        _method_call_receiver(call, ctx),
+        .Some(_) => match(
+          // A METHOD call's declared type: the dispatch records the
+          // definition's own function value, whose slots keep the binders
+          // the specialization elided. Without it, a generic method's
+          // by-value parameter the result holds (`IterZip(Self, J)`'s
+          // `other : J`) was read as mode 0 and its argument's origins
+          // dropped out of the call's result (the 2026-11-18 zip chain,
+          // `issues/fixed/2026-11-18-origins-are-lost-through-an-inline-temporary-receiver-chain-so-a-copied-zip-item-escapes.md`).
+          lookup_method_callee_value(ast_expr_id(call)),
+          .Some(Rc(.FuncVal(grm, _))) => Option(TypeValue).Some(get_func_type(&grm.*.func_id)),
+          _ => Option(TypeValue).None
+        ),
+        .None => Option(TypeValue).Some(Rc.clone(f))
+      ),
+      .None => Option(TypeValue).None
+    )
+  )
+);
 /// How each parameter of the generic callee of `call` (`n` parameters after
 /// its specialization) reaches the type binders its by-value result holds
 /// (O-3: a type parameter's instantiation carries one origin into all its
@@ -11811,30 +11843,7 @@ type_var_ids_of :: (fn(ty : &TypeValue, out : &mut ArrayList(String), depth : u3
 /// alone (its dispatch arm is not this one, and its receiver routes are
 /// settled behavior).
 generic_result_binder_modes :: (fn(call : &AstExpr, ft : &Option(TypeValue), n : usize, ctx : &EvalContext) -> Option(ArrayList(u8)))({
-  decl := match(
-    lookup_generic_callee_type(ast_expr_id(call)),
-    .Some(t) => Option(TypeValue).Some(t),
-    .None => match(
-      ft,
-      .Some(f) => match(
-        _method_call_receiver(call, ctx),
-        .Some(_) => match(
-          // A METHOD call's declared type: the dispatch records the
-          // definition's own function value, whose slots keep the binders
-          // the specialization elided. Without it, a generic method's
-          // by-value parameter the result holds (`IterZip(Self, J)`'s
-          // `other : J`) was read as mode 0 and its argument's origins
-          // dropped out of the call's result (the 2026-11-18 zip chain,
-          // `issues/fixed/2026-11-18-origins-are-lost-through-an-inline-temporary-receiver-chain-so-a-copied-zip-item-escapes.md`).
-          lookup_method_callee_value(ast_expr_id(call)),
-          .Some(Rc(.FuncVal(grm, _))) => Option(TypeValue).Some(get_func_type(&grm.*.func_id)),
-          _ => Option(TypeValue).None
-        ),
-        .None => Option(TypeValue).Some(Rc.clone(f))
-      ),
-      .None => Option(TypeValue).None
-    )
-  );
+  decl := _callee_definition_type(call, ft, ctx);
   decl_v := match(decl, .Some(dv) => Rc.clone(dv), .None => return(Option(ArrayList(u8)).None));
   res_vars := ArrayList(String).new();
   type_var_ids_of(&fn_result_slot(&decl_v), &mut res_vars, u32(0), false);
@@ -12597,6 +12606,7 @@ _origin_of_into :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, out
       // keeps every shape that walk already froze.
       _origin_carrying_roots_shallow(&stripped, env, ctx, out);
       root_args := projection_call_root_args(&stripped, ctx);
+      call_ft := projection_call_callee_type(&stripped, ctx);
       (ri : usize) = usize(0);
       while(ri < root_args.len(), {
         match(
@@ -12611,7 +12621,16 @@ _origin_of_into :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, out
             // references point, never into the argument (`_origin_held_into`).
             // A reference root: the reference the parameter receives
             // (`_origin_of_reference_arg_into`).
-            if(ra.by_value, _origin_held_into(&ra.arg, env, ctx, out, depth + u32(1)), _origin_of_reference_arg_into(&ra.arg, ra.is_mut, env, ctx, out, depth + u32(1)));
+            // A stored root (rule U) reaches the result whatever its type says.
+            if(
+              ra.by_value && !ra.stored,
+              {
+                ra_held := ArrayList(OriginRootPlace).new();
+                _origin_held_into(&ra.arg, env, ctx, &mut ra_held, depth + u32(1));
+                _push_reached_by_result(&ra_held, &stripped, &call_ft, &ra.label, &ra.arg, env, ctx, out);
+              },
+              if(ra.by_value, _origin_held_into(&ra.arg, env, ctx, out, depth + u32(1)), _origin_of_reference_arg_into(&ra.arg, ra.is_mut, env, ctx, out, depth + u32(1)))
+            );
           },
           .None => ()
         );
@@ -13778,19 +13797,24 @@ _origin_carrying_roots_shallow :: (fn(e : &AstExpr, env : &Environment, ctx : &E
       recv_slot := match(&oc_ft, .Some(oc_t) => fn_param_slots(oc_t).get(usize(0)), .None => Option(TypeValue).None);
       recv_place := ast_expr_strip_borrow_marker(&recv);
       if(recv_mode == u8(2), {
-        if(ast_expr_is_atom(&recv_place), {
-          _holder_roots_into(&recv_place, env, ctx, out);
-          _param_place_held_into(&recv_place, &ArrayList(String).new(), env, ctx, out);
-        }, 
-        // A pointee-carrying receiver that is no atom — a temporary
-        // cursor, `(&xs).into_iter().next()`, an adapter's
-        // `.skip(…).next()` — contributes what the receiver EXPRESSION
-        // holds: the cursor a call made holds the places that call lent
-        // (R-CALL over the receiver), exactly as a bound cursor's
-        // registered entries do (audit A14; without this the item
-        // `next()` returns froze nothing and the collection could be
-        // reallocated under it).
-        _origin_of_into(&recv_place, env, ctx, out, u32(1)));
+        if(
+          ast_expr_is_atom(&recv_place),
+          {
+            _holder_roots_into(&recv_place, env, ctx, out);
+            recv_held := ArrayList(OriginRootPlace).new();
+            _param_place_held_into(&recv_place, &ArrayList(String).new(), env, ctx, &mut recv_held);
+            _push_reached_by_result(&recv_held, &stripped, &oc_ft, &match(&oc_ft, .Some(oc_t) => _param_label_at(oc_t, usize(0)), .None => String.new()), &recv_place, env, ctx, out);
+          },
+          // A pointee-carrying receiver that is no atom — a temporary
+          // cursor, `(&xs).into_iter().next()`, an adapter's
+          // `.skip(…).next()` — contributes what the receiver EXPRESSION
+          // holds: the cursor a call made holds the places that call lent
+          // (R-CALL over the receiver), exactly as a bound cursor's
+          // registered entries do (audit A14; without this the item
+          // `next()` returns froze nothing and the collection could be
+          // reallocated under it).
+          _origin_of_into(&recv_place, env, ctx, out, u32(1))
+        );
       });
       // A receiver the result's spelled origin names (`-> H(T, self)`) is a
       // root at its own place even when its pointee also reaches a binder
@@ -13835,7 +13859,9 @@ _origin_carrying_roots_shallow :: (fn(e : &AstExpr, env : &Environment, ctx : &E
           if(ast_expr_is_atom(&oc_place), {
             _holder_roots_into(&oc_place, env, ctx, &mut out.*);
           });
-          _param_place_held_into(&oc_place, &ArrayList(String).new(), env, ctx, &mut out.*);
+          oc_held := ArrayList(OriginRootPlace).new();
+          _param_place_held_into(&oc_place, &ArrayList(String).new(), env, ctx, &mut oc_held);
+          _push_reached_by_result(&oc_held, &stripped, &oc_ft, &match(&oc_ft, .Some(oc_t) => _param_label_at(oc_t, i + oc_offset), .None => String.new()), &oc_place, env, ctx, &mut out.*);
           // The result's spelled origin also names this parameter's own
           // place (`mk(m : &mut S(V)) -> H(V, m)`: `H` holds the binder `V`
           // AND the loan of `m`), so the lent place is a root too, read
@@ -14822,21 +14848,27 @@ _param_value_path :: (
   });
   out
 });
-/// The origins the part `path` of a parameter's slot `slot` names, `static`
-/// left out (it holds no place). An origin the walk names by no name of the
-/// slot (a nominal's hidden one, which `_rigidify_nominal_args` spells once
-/// per occurrence of the nominal) may be any of the slot's. `.None` when
-/// `path` leaves the slot's type.
+/// The origins the part `path` of a parameter's slot `slot` names.
+/// `.None` when `path` leaves the slot's type.
 _param_part_origin_names :: (
   fn(slot : &TypeValue, path : &ArrayList(String), ensures(match(&r, .Some(ns) => !ns.contains(&String.from("static")), .None => true))) -> (r : Option(ArrayList(String)))
+)(
+  match(_pos_type_path_names(slot, &String.new(), path), .Some(w) => Option(ArrayList(String)).Some(_slot_names_of(slot, &w.names)), .None => Option(ArrayList(String)).None)
+);
+/// The origins of the slot `slot` that `walked`, the names of a position walk
+/// over it, stand for, `static` left out (it holds no place). A walked name
+/// that is no name of the slot (a nominal's hidden origin, which
+/// `_rigidify_nominal_args` spells once per occurrence of the nominal) may be
+/// any of them.
+_slot_names_of :: (
+  fn(slot : &TypeValue, walked : &ArrayList(String), ensures(!r.contains(&String.from("static")))) -> (r : ArrayList(String))
 )({
-  walked := match(_pos_type_path_names(slot, &String.new(), path), .Some(w) => w, .None => return(Option(ArrayList(String)).None));
   out := ArrayList(String).new();
   whole := _param_all_origin_names(slot);
   (unknown : bool) = false;
   (i : usize) = usize(0);
-  while(i < walked.names.len(), i = (i + usize(1)), {
-    n := walked.names(i).clone();
+  while(i < walked.len(), i = (i + usize(1)), {
+    n := walked(i).clone();
     cond(
       (n == "static") => (),
       whole.contains(&n) => _pos_push(&mut out, n),
@@ -14857,7 +14889,7 @@ _param_part_origin_names :: (
       _pos_push(&mut out, whole(oi).clone());
     });
   });
-  Option(ArrayList(String)).Some(out)
+  out
 });
 /// Every origin a value of a parameter's slot `slot` holds: the pointee's for
 /// a reference parameter, `static` left out.
@@ -14927,6 +14959,174 @@ _param_place_held_into :: (
     path.push(more(mi).clone());
   });
   _param_held_into(&rv, &path, &_place_text(e), env, ctx, out);
+});
+/// Push the entries `found` that the argument `arg` of `call`, bound to the
+/// parameter `label` of a callee of type `ft`, contributes to the call's
+/// result. When `arg` is a place of a parameter of this body, a held origin
+/// stays only where the callee's definition lets the result hold it: `get :
+/// fn(self : &mut S(p, q)) -> Option(&(T, p))` over `s : &mut S(x, y)` holds
+/// `x` alone.
+_push_reached_by_result :: (
+  fn(
+    found : &ArrayList(OriginRootPlace),
+    call : &AstExpr,
+    ft : &Option(TypeValue),
+    label : &String,
+    arg : &AstExpr,
+    env : &Environment,
+    ctx : &EvalContext,
+    out : &mut ArrayList(OriginRootPlace),
+    // `out` only grows.
+    ensures(out.len() >= old(out.len()))
+  ) -> unit
+)({
+  reached := _result_reached_names(call, ft, label, arg, env, ctx);
+  (i : usize) = usize(0);
+  while(i < found.len(), i = (i + usize(1)), {
+    kept := match(
+      held_origin_name(&found(i).place.root_name),
+      .Some(n) => match(&reached, .Some(rs) => rs.contains(&n), .None => true),
+      .None => true
+    );
+    if(kept, {
+      _origin_push(found(i).clone(), out);
+    });
+  });
+});
+/// The origins of the argument place `arg` that the result of `call` may hold
+/// through the parameter `label`: at every position where the definition's
+/// slot writes an origin or a type variable the definition's result mentions,
+/// the names of `arg`'s type there. `.None` bounds nothing: `arg` is no place
+/// of a parameter, or the result elides an origin.
+_result_reached_names :: (
+  fn(call : &AstExpr, ft : &Option(TypeValue), label : &String, arg : &AstExpr, env : &Environment, ctx : &EvalContext, ensures(r.is_none() || (label.len() > usize(0)))) -> (r : Option(ArrayList(String)))
+)({
+  def_ft := match(_callee_definition_type(call, ft, ctx), .Some(t) => t, .None => return(Option(ArrayList(String)).None));
+  result := fn_result_slot(&def_ft);
+  if((label.len() == usize(0)) || _type_has_elided_origin(&result, u32(0)), {
+    return(Option(ArrayList(String)).None);
+  });
+  labels := _func_param_labels(&def_ft);
+  slots := fn_param_slots(&def_ft);
+  (def_slot : Option(TypeValue)) = Option(TypeValue).None;
+  (li : usize) = usize(0);
+  while(li < labels.len(), li = (li + usize(1)), {
+    if(match(labels.get_cloned(li), .Some(l) => (l == label.*), .None => false), {
+      def_slot = slots.get(li);
+    });
+  });
+  steps := ArrayList(String).new();
+  root := match(_pos_place_path(&ast_expr_strip_borrow_marker(arg), &mut steps), .Some(r0) => r0, .None => return(Option(ArrayList(String)).None));
+  rv := match(get_variables_from_env(env, ast_expr_token(&root).*.value.*.clone()).last().cloned(), .Some(v) => v, .None => return(Option(ArrayList(String)).None));
+  slot := match(_param_held_slot(&rv, env, ctx), .Some(sl) => sl, .None => return(Option(ArrayList(String)).None));
+  end := match(_pos_type_path_walk(&slot, &String.new(), &_param_value_path(&slot, &steps)), .Some(e) => e, .None => return(Option(ArrayList(String)).None));
+  param := match(def_slot, .Some(ds) => t_slot_pointee(&_pos_unslot(&ds)), .None => return(Option(ArrayList(String)).None));
+  arg_ty := if(t_slot_is_borrow(&param), Rc.clone(end.ty), t_slot_pointee(&end.ty));
+  keep := ArrayList(String).new();
+  origin_param_names_of(&result, &mut keep, u32(0));
+  vars := ArrayList(String).new();
+  type_var_ids_of(&result, &mut vars, u32(0), true);
+  // What the result mentions and no parameter writes (an unresolved
+  // `Self.Item`) may come from any of them.
+  slot_names := ArrayList(String).new();
+  slot_vars := ArrayList(String).new();
+  (si : usize) = usize(0);
+  while(si < slots.len(), si = (si + usize(1)), {
+    match(
+      slots.get(si),
+      .Some(sl) => {
+        origin_param_names_of(&sl, &mut slot_names, u32(0));
+        type_var_ids_of(&sl, &mut slot_vars, u32(0), true);
+      },
+      .None => ()
+    );
+    match(labels.get_cloned(si), .Some(l) => slot_names.push(l), .None => ());
+  });
+  if(!_contains_all(&slot_names, &keep) || !_contains_all(&slot_vars, &vars), {
+    return(Option(ArrayList(String)).None);
+  });
+  walked := ArrayList(String).new();
+  _names_at_kept_positions(&param, &arg_ty, &keep, &vars, &end.scope, &mut walked, u32(0));
+  Option(ArrayList(String)).Some(_slot_names_of(&slot, &walked))
+});
+_contains_all :: (
+  fn(xs : &ArrayList(String), wanted : &ArrayList(String), ensures((wanted.len() > usize(0)) || r)) -> (r : bool)
+)({
+  (i : usize) = usize(0);
+  while(i < wanted.len(), i = (i + usize(1)), {
+    if((wanted(i) != "static") && !xs.contains(&wanted(i)), {
+      return(false);
+    });
+  });
+  true
+});
+/// Walk a definition's slot type `d` beside the argument type `a` bound to it
+/// (written in `scope`), and push `a`'s origin names wherever `d` writes an
+/// origin of `keep` or a type variable of `vars`.
+_names_at_kept_positions :: (
+  fn(
+    d : &TypeValue,
+    a : &TypeValue,
+    keep : &ArrayList(String),
+    vars : &ArrayList(String),
+    scope : &_PosScope,
+    out : &mut ArrayList(String),
+    depth : u32,
+    // `out` only grows.
+    ensures(out.len() >= old(out.len()))
+  ) -> unit
+)({
+  if(depth > u32(16), {
+    return(());
+  });
+  a_ty := _pos_unslot(a);
+  (kept : bool) = false;
+  match(
+    d,
+    Rc(.SomeT({ id : v_id })) => {
+      kept = vars.contains(&v_id.*);
+    },
+    Rc(.OriginSet(o_names, _)) => {
+      (oi : usize) = usize(0);
+      while(oi < o_names.len(), oi = (oi + usize(1)), {
+        if(match(o_names.get_cloned(oi), .Some(n) => keep.contains(&n), .None => false), {
+          kept = true;
+        });
+      });
+    },
+    Rc(.ValueSlot(d_in)) => recur(&d_in.*, a, keep, vars, scope, out, depth + u32(1)),
+    Rc(.Reference(d_p, _, d_o)) => match(
+      &a_ty,
+      Rc(.Reference(a_p, _, a_o)) => {
+        recur(&d_o.*, &a_o.*, keep, vars, scope, out, depth + u32(1));
+        recur(&d_p.*, &a_p.*, keep, vars, scope, out, depth + u32(1));
+      },
+      _ => ()
+    ),
+    _ => if(origin_parts_pair(d, &a_ty), _names_at_kept_list(&origin_parts(d), &origin_parts(&a_ty), keep, vars, scope, out, depth))
+  );
+  if(kept, {
+    seen := ArrayList(String).new();
+    _pos_origin_names_into(&a_ty, &String.new(), &String.new(), scope, out, &mut seen, u32(0));
+  });
+});
+_names_at_kept_list :: (
+  fn(
+    ds : &SharedList(TypeValue),
+    as_ : &SharedList(TypeValue),
+    keep : &ArrayList(String),
+    vars : &ArrayList(String),
+    scope : &_PosScope,
+    out : &mut ArrayList(String),
+    depth : u32,
+    // `out` only grows.
+    ensures(out.len() >= old(out.len()))
+  ) -> unit
+)({
+  (i : usize) = usize(0);
+  while((i < ds.len()) && (i < as_.len()), i = (i + usize(1)), {
+    match(ds.get(i), .Some(dt) => match(as_.get(i), .Some(at) => _names_at_kept_positions(&dt, &at, keep, vars, scope, out, depth + u32(1)), .None => ()), .None => ());
+  });
 });
 /// What reading through a reference gives when the reference is itself the
 /// held-origin entry `rp`: the origins one `.*` further down, `rp` itself
@@ -15136,18 +15336,14 @@ body_definition_type :: (
     ),
     .None => ()
   );
-  match(
-    &ctx.currently_specializing_function,
-    .Some(cs) => if(cs.original_func_id == func_id, {
-      n_slots := match(&ft, .Some(t) => fn_param_slots(t).len(), .None => usize(0));
-      def_ft := get_func_type(&func_id);
-      if((n_slots > usize(0)) && (fn_param_slots(&def_ft).len() == n_slots), {
-        return(Option(TypeValue).Some(def_ft));
-      });
-    }),
-    .None => ()
-  );
-  ft
+  specializing := match(&ctx.currently_specializing_function, .Some(cs) => (cs.original_func_id == func_id), .None => false);
+  if(!specializing, {
+    return(ft);
+  });
+  def_ft := get_func_type(&func_id);
+  n := fn_param_slots(&def_ft).len();
+  same_shape := match(&ft, .Some(t) => ((n > usize(0)) && (fn_param_slots(t).len() == n)), .None => false);
+  if(same_shape, Option(TypeValue).Some(def_ft), ft)
 });
 /// The slot the body's own function type declares for `v`, a parameter of
 /// the function body being evaluated, as written: the env's slot of a
@@ -15420,6 +15616,9 @@ _pos_unslot :: (fn(ty : &TypeValue) -> TypeValue)(match(ty, Rc(.ValueSlot(pu_in)
 /// when `v` is no body parameter, or when the path leaves its declared type.
 _PosPlaceNames :: struct(names : ArrayList(String), crossed : bool);
 derive(_PosPlaceNames, Clone);
+/// Where a position walk ends (`_pos_type_path_walk`): the type `ty` of the
+/// part at `path`, written in `scope`.
+_PosEnd :: struct(ty : TypeValue, path : String, scope : _PosScope, crossed : bool);
 _pos_place_names :: (fn(v : &Variable, steps : &ArrayList(String), env : &Environment, ctx : &EvalContext) -> Option(_PosPlaceNames))({
   slot := match(_param_declared_slot(v, env, ctx), .Some(s) => s, .None => return(Option(_PosPlaceNames).None));
   _pos_type_path_names(&slot, &v.*.*.name.clone(), steps)
@@ -15465,6 +15664,21 @@ _pos_type_path_names :: (
     ensures(match(&r, .Some(pn) => (!pn.crossed || (steps.len() > usize(1))), .None => true))
   ) -> (r : Option(_PosPlaceNames))
 )({
+  end := match(_pos_type_path_walk(start, pname, steps), .Some(e) => e, .None => return(Option(_PosPlaceNames).None));
+  names := ArrayList(String).new();
+  seen := ArrayList(String).new();
+  _pos_origin_names_into(&end.ty, pname, &end.path, &end.scope, &mut names, &mut seen, u32(0));
+  Option(_PosPlaceNames).Some(_PosPlaceNames(names : names, crossed : end.crossed))
+});
+/// The part of the type `start` that `steps` reach (`_pos_type_path_names`).
+_pos_type_path_walk :: (
+  fn(
+    start : &TypeValue,
+    pname : &String,
+    steps : &ArrayList(String),
+    ensures(match(&r, .Some(pe) => (!pe.crossed || (steps.len() > usize(1))), .None => true))
+  ) -> (r : Option(_PosEnd))
+)({
   (ty : TypeValue) = Rc.clone(start);
   (path : String) = String.from("");
   // The instance whose field types `ty` is read in, over the ones around it.
@@ -15479,7 +15693,7 @@ _pos_type_path_names :: (
     st := steps(si).clone();
     ty = _pos_unslot(&ty);
     if(st == "*", {
-      ty = match(_pos_deref(&ty), .Some(p) => p, .None => return(Option(_PosPlaceNames).None));
+      ty = match(_pos_deref(&ty), .Some(p) => p, .None => return(Option(_PosEnd).None));
       path = `${path}*`;
       ty = _pos_settle_type_arg(&ty, &mut path, &mut scopes);
       if(fields > usize(0), {
@@ -15488,7 +15702,7 @@ _pos_type_path_names :: (
     }, {
       // A field read through a reference reads the referent.
       while(match(&ty, Rc(.Reference(_, _, _)) => true, _ => false), {
-        ty = match(_pos_deref(&ty), .Some(p) => p, .None => return(Option(_PosPlaceNames).None));
+        ty = match(_pos_deref(&ty), .Some(p) => p, .None => return(Option(_PosEnd).None));
         path = `${path}*`;
         ty = _pos_settle_type_arg(&ty, &mut path, &mut scopes);
         if(fields > usize(0), {
@@ -15542,7 +15756,7 @@ _pos_type_path_names :: (
         },
         _ => Option(TypeValue).None
       );
-      ty = match(next, .Some(t) => t, .None => return(Option(_PosPlaceNames).None));
+      ty = match(next, .Some(t) => t, .None => return(Option(_PosEnd).None));
       path = `${path}.${st}`;
       // A tuple's fields are written where the tuple is.
       if(!in_tuple, {
@@ -15552,9 +15766,7 @@ _pos_type_path_names :: (
       fields = (fields + usize(1));
     });
   });
-  names := ArrayList(String).new();
-  _pos_origin_names_into(&ty, pname, &path, &scopes(scopes.len() - usize(1)), &mut names, &mut seen, u32(0));
-  Option(_PosPlaceNames).Some(_PosPlaceNames(names : names, crossed : crossed))
+  Option(_PosEnd).Some(_PosEnd(ty : ty, path : path, scope : scopes(scopes.len() - usize(1)).clone(), crossed : crossed))
 });
 /// The binding a place expression is rooted at and its path from it: field
 /// names, `*` for a written `.*`. A reference field read through `.*`
