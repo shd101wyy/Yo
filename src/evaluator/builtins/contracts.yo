@@ -4580,6 +4580,18 @@ _conj_exprs :: (fn(preds : &ArrayList(AstExpr), tok : &Token) -> AstExpr)({
   });
   out
 });
+/// Fresh-id copies of `clauses`, evaluated in `env`, each in the clause scope
+/// `scope` (`in_clause_scope`).
+_evaluated_clauses :: (
+  fn(clauses : &ArrayList(AstExpr), scope : &Option(String), env : &Environment, ctx : &mut EvalContext, ensures(match(&r, .Ok(out) => (out.len() == clauses.len()), .Err(_) => true))) -> (r : Result(ArrayList(AstExpr), AnyError))
+)({
+  out := ArrayList(AstExpr).new();
+  (i : usize) = usize(0);
+  while(i < clauses.len(), i = (i + usize(1)), {
+    out.push(try(evaluated_for_verify(&in_clause_scope(&clone_expr_fresh_ids(&clauses(i)), scope), env, ctx)));
+  });
+  .Ok(out)
+});
 /// The `clause_scope_of` key of the trait's clauses in the variance task of
 /// the impl member `func_id`, whose parameters and label they read.
 _variance_scope_id :: (fn(func_id : &String, ensures(r.len() == (func_id.len() + usize(10)))) -> (r : String))(`${func_id.*}::variance`);
@@ -4749,16 +4761,15 @@ register_impl_variance_task :: (
     },
     .None => ()
   );
-  // Evaluate the block once with the params + label bound as unknowns in the
-  // scoped frame above; the names must match the impl's.
+  // Evaluate every predicate once with the params + label bound as unknowns
+  // in the scoped frame above; the names must match the impl's.
   bind_clause_names(&pred_env, &p_names, &p_slots, name_tok);
   t_scope := Option(String).Some(_variance_scope_id(func_id));
-  ev_t_reqs := ArrayList(AstExpr).new();
-  for(&__t_reqs, p => ev_t_reqs.push(in_clause_scope(p, &t_scope)));
-  ev_t_enss := ArrayList(AstExpr).new();
-  for(&__t_enss, p => ev_t_enss.push(in_clause_scope(p, &t_scope)));
-  ev_i_reqs := __i_reqs.clone();
-  ev_i_enss := __i_enss.clone();
+  own_scope := Option(String).None;
+  ev_t_reqs := try(_evaluated_clauses(&__t_reqs, &t_scope, &pred_env, ctx));
+  ev_t_enss := try(_evaluated_clauses(&__t_enss, &t_scope, &pred_env, ctx));
+  ev_i_reqs := try(_evaluated_clauses(&__i_reqs, &own_scope, &pred_env, ctx));
+  ev_i_enss := try(_evaluated_clauses(&__i_enss, &own_scope, &pred_env, ctx));
   // The assert block: one assert per obligation.
   stmts := ArrayList(AstExpr).new();
   if(ev_t_reqs.len() > usize(0), {
