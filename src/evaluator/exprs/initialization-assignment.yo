@@ -151,6 +151,7 @@
   variable_is_mut_borrow,
   set_expr_as_consumed,
   result_chain_leaves_into,
+  result_chain_names,
   chain_leaf_moved_variable,
   consume_moved_chain_leaf_list,
   is_reference_deref_site,
@@ -2509,6 +2510,10 @@ evaluate_annotated_reference_binding :: (fn(expr : &AstExpr, env_in : &Environme
   rhs_ty := Rc.clone(rhs_info.ty());
   proj_mode := projection_call_mode_of(&rhs_ev, ctx);
   is_chain := (chain_leaves.is_some() && t_slot_is_borrow(&rhs_ty));
+  // A `match` payload's name is known to be a reference only now.
+  if(chain_leaves.is_none() && t_slot_is_borrow(&rhs_ty) && ast_expr_is_fn_call(&rhs), {
+    note_chain_ref_leaves(&result_chain_names(&rhs, ctx));
+  });
   rhs_is_mut := match(proj_mode, .Some(pm) => pm, .None => t_slot_is_mut_ref(&rhs_ty));
   place_ty := if(is_chain || (t_slot_is_borrow(&rhs_ty) && is_reference_read(ast_expr_id(&rhs_ev))), t_slot_pointee(&rhs_ty), Rc.clone(rhs_ty));
   if((proj_mode.is_none() && !is_chain) || (rhs_is_mut != ann_mut) || !are_types_compatible(&t_slot_pointee(&ref_ty), &place_ty), {
