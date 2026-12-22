@@ -26,7 +26,7 @@ v0.2.91 prints `7`. Expected: `8`.
 Measured on v0.2.91, output against the expected value:
 
 - Wrong: a write to the payload, once, in a loop, or in a guarded arm; the same with a `::` constant as the scrutinee, with a bare `mut(v)` pattern, and with a tuple pattern `(mut(p), k)`; a write to a struct payload's field in a loop; `f(&mut v)` with a struct payload and `f(&mut v.n)`, whose write is lost; a payload with a `Drop`, whose drop sees the old value.
-- Refused although correct: `p := &mut v`, `r := &v`, and `&mut v` in a closure's capture list ("it is a compile-time value with no runtime storage to alias").
+- Refused although correct: `p := &mut v` and `r := &v` ("compile-time value with no runtime storage to alias"), and `&mut v` in a closure's capture list ("A borrow capture cannot name `v`: it is a compile-time value with no runtime storage").
 - Does not compile in C: a write to a nested field, `p.b.n = …`.
 - Accepted although wrong: returning a borrow of the payload (`.Some(v) => .Some(&v)`), writing it while a `&` borrow of it is live, and moving it while it is lent.
 
