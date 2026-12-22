@@ -17,6 +17,7 @@ pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { RefCell } :: import("std/sync/refcell");
 { Channel } :: import("std/async/channel");
+{ Mutex } :: import("std/async/mutex");
 
 /// A task that sleeps `ms` then returns `value`.
 sleepy :: (fn(value : i32, ms : u64, io : Io) -> Impl(Future(i32)))({
@@ -27,6 +28,18 @@ sleepy :: (fn(value : i32, ms : u64, io : Io) -> Impl(Future(i32)))({
     return(v.*);
   })
 });
+/// `sleepy`, then a turn on `gate`: while the test holds the gate the task cannot
+/// finish, however late its timer is reaped. A test that must see a task still
+/// unfinished, or must see it lose, orders it with this and not with a margin
+/// between two timers, which a stalled machine overruns.
+sleepy_gated :: (fn(value : i32, ms : u64, gate : Rc(Mutex(i32)), io : Io) -> Impl(Future(i32)))(
+  io.async({ value, ms, gate }(io : Io) => {
+    io.await(sleep(ms, io));
+    io.await(gate.*.lock(io));
+    gate.*.unlock();
+    value
+  })
+);
 // A `JoinHandle` is move-only (plans/archive/VALUES_BY_DEFAULT.md §3.13 A3): every
 // combinator takes its handles by value. `join_all`, `race_first`,
 // `any_first` and `timeout` consume them; `race` and `any` hand the list back
@@ -75,10 +88,12 @@ test("Test join_all with aborted member", {
 // ---------------------------------------------------------------------------
 test("Test race picks the fastest", {
   mut(handles) := ArrayList(JoinHandle(i32)).new();
-  // The loser sleeps long enough that a stalled CI runner cannot let one
-  // poll step reap BOTH timers — `race` then reports the lower index and
-  // the 40ms/5ms version of this test failed on macos-latest (PR #341).
-  handles.push(io.spawn(sleepy(i32(1), u64(500), io)));
+  // The loser cannot finish while the test holds the gate. Timer margins alone
+  // did not order the two: a runner that reaps BOTH timers in one poll step
+  // makes `race` report the lower index (PR #341, at 40ms/5ms).
+  gate := Rc.new(Mutex(i32).new(i32(0)));
+  assert(gate.*.try_lock(), "the gate starts closed");
+  handles.push(io.spawn(sleepy_gated(i32(1), u64(500), Rc.clone(gate), io)));
   handles.push(io.spawn(sleepy(i32(2), u64(5), io)));
   match(
     io.await(race(handles, io)),
@@ -87,6 +102,7 @@ test("Test race picks the fastest", {
       assert(back.len() == usize(2), "race hands the whole list back");
       assert(back(usize(1)).is_finished(), "the winner is terminal");
       assert(!back(usize(0)).is_finished(), "the loser is still running");
+      gate.*.unlock();
       outs := io.await(join_all(back, io));
       assert(match(outs(usize(1)), .Some(v) => (v == i32(2)), .None => false), "winner result should be intact");
       assert(match(outs(usize(0)), .Some(v) => (v == i32(1)), .None => false), "loser should still complete normally");
@@ -95,9 +111,12 @@ test("Test race picks the fastest", {
 });
 test("Test race hands the list back: the losers can still be aborted", {
   mut(handles) := ArrayList(JoinHandle(i32)).new();
-  handles.push(io.spawn(sleepy(i32(1), u64(500), io)));
+  // Never opened: only the middle task can finish.
+  gate := Rc.new(Mutex(i32).new(i32(0)));
+  assert(gate.*.try_lock(), "the gate stays closed");
+  handles.push(io.spawn(sleepy_gated(i32(1), u64(500), Rc.clone(gate), io)));
   handles.push(io.spawn(sleepy(i32(2), u64(1), io)));
-  handles.push(io.spawn(sleepy(i32(3), u64(500), io)));
+  handles.push(io.spawn(sleepy_gated(i32(3), u64(500), Rc.clone(gate), io)));
   match(
     io.await(race(handles, io)),
     (w, back) => {
@@ -232,8 +251,14 @@ test("Test two timeouts of join futures at one T", {
 // ---------------------------------------------------------------------------
 test("Test timeout aborts on deadline", {
   ran := Rc.new(RefCell(bool).new(false));
-  fut := io.async({ ran : Rc.clone(ran) }(io : Io) => {
+  // Behind the timer the body also needs the gate, so it cannot finish before
+  // the deadline even when both timers are reaped in one poll step.
+  gate := Rc.new(Mutex(i32).new(i32(0)));
+  assert(gate.*.try_lock(), "the gate starts closed");
+  fut := io.async({ gate : Rc.clone(gate), ran : Rc.clone(ran) }(io : Io) => {
     io.await(sleep(u64(100), io));
+    io.await(gate.*.lock(io));
+    gate.*.unlock();
     ran.*.with_mut(cur => {
       cur.* = true;
     });
@@ -246,6 +271,9 @@ test("Test timeout aborts on deadline", {
   );
   // Outlive the aborted task's timer so its completion fires the entry guard.
   io.await(sleep(u64(120), io));
+  // Open the gate and queue behind whoever still waits for it.
+  gate.*.unlock();
+  io.await(gate.*.lock(io));
   assert(!ran.*.with(cur => cur.*), "the timed-out body must not resume past its suspension point");
 });
 // ---------------------------------------------------------------------------
@@ -256,11 +284,14 @@ test("Test timeout aborts on deadline", {
 // abort AND join each loser and resolve to the winner's result. They drain
 // the list, so a loser's fate is observed through what it captured.
 // ---------------------------------------------------------------------------
-/// A task that sleeps `ms`, then records that it ran past its sleep and
-/// returns `value`.
-sleepy_flag :: (fn(value : i32, ms : u64, ran : Rc(RefCell(bool)), io : Io) -> Impl(Future(i32)))(
-  io.async({ value, ms, ran : Rc.clone(ran) }(io : Io) => {
+/// `sleepy_gated`, then records that it ran past the gate.
+sleepy_flag :: (
+  fn(value : i32, ms : u64, gate : Rc(Mutex(i32)), ran : Rc(RefCell(bool)), io : Io) -> Impl(Future(i32))
+)(
+  io.async({ value, ms, gate, ran : Rc.clone(ran) }(io : Io) => {
     io.await(sleep(ms, io));
+    io.await(gate.*.lock(io));
+    gate.*.unlock();
     ran.*.with_mut(r => {
       r.* = true;
     });
@@ -270,14 +301,19 @@ sleepy_flag :: (fn(value : i32, ms : u64, ran : Rc(RefCell(bool)), io : Io) -> I
 test("Test race_first returns the fastest task's value", {
   ran0 := Rc.new(RefCell(bool).new(false));
   ran2 := Rc.new(RefCell(bool).new(false));
+  gate := Rc.new(Mutex(i32).new(i32(0)));
+  assert(gate.*.try_lock(), "the gate starts closed");
   mut(handles) := ArrayList(JoinHandle(i32)).new();
-  handles.push(io.spawn(sleepy_flag(i32(10), u64(60), Rc.clone(ran0), io)));
+  handles.push(io.spawn(sleepy_flag(i32(10), u64(60), Rc.clone(gate), Rc.clone(ran0), io)));
   handles.push(io.spawn(sleepy(i32(20), u64(1), io)));
-  handles.push(io.spawn(sleepy_flag(i32(30), u64(60), Rc.clone(ran2), io)));
+  handles.push(io.spawn(sleepy_flag(i32(30), u64(60), Rc.clone(gate), Rc.clone(ran2), io)));
   r := io.await(race_first(handles, io));
   assert(match(r, .Some(v) => (v == i32(20)), .None => false), "the 1 ms task wins");
-  // Both losers were aborted and joined: neither runs past its sleep.
+  // Both losers were aborted and joined: neither runs past its sleep, nor past
+  // the gate once it is open and every task still waiting for it has had a turn.
   io.await(sleep(u64(100), io));
+  gate.*.unlock();
+  io.await(gate.*.lock(io));
   assert(!ran0.*.with(r => r.*), "loser 0 was aborted, not left running");
   assert(!ran2.*.with(r => r.*), "loser 2 was aborted, not left running");
 });
@@ -289,12 +325,16 @@ test("Test race_first with a single handle", {
 });
 test("Test any_first returns the first COMPLETED value and aborts the rest", {
   ran0 := Rc.new(RefCell(bool).new(false));
+  gate := Rc.new(Mutex(i32).new(i32(0)));
+  assert(gate.*.try_lock(), "the gate starts closed");
   mut(handles) := ArrayList(JoinHandle(i32)).new();
-  handles.push(io.spawn(sleepy_flag(i32(1), u64(60), Rc.clone(ran0), io)));
+  handles.push(io.spawn(sleepy_flag(i32(1), u64(60), Rc.clone(gate), Rc.clone(ran0), io)));
   handles.push(io.spawn(sleepy(i32(2), u64(1), io)));
   r := io.await(any_first(handles, io));
   assert(match(r, .Some(v) => (v == i32(2)), .None => false), "the fast task's value comes back");
   io.await(sleep(u64(100), io));
+  gate.*.unlock();
+  io.await(gate.*.lock(io));
   assert(!ran0.*.with(r => r.*), "the loser was aborted");
 });
 test("Test any_first is None when every handle was aborted", {
@@ -386,8 +426,11 @@ test("Test join_all inside a task", {
 /// Races two workers from inside a task and aborts the loser.
 race_first_in_task :: (fn(io : Io) -> Impl(Future(Option(i32))))(
   io.async((io : Io) => {
+    // Never opened: the loser cannot finish.
+    gate := Rc.new(Mutex(i32).new(i32(0)));
+    assert(gate.*.try_lock(), "the gate stays closed");
     mut(handles) := ArrayList(JoinHandle(i32)).new();
-    handles.push(io.spawn(sleepy(i32(1), u64(60), io)));
+    handles.push(io.spawn(sleepy_gated(i32(1), u64(60), Rc.clone(gate), io)));
     handles.push(io.spawn(sleepy(i32(2), u64(1), io)));
     io.await(race_first(handles, io))
   })
@@ -399,7 +442,10 @@ test("Test race_first inside a task", {
 /// A timeout that elapses, and one that does not, both from inside a task.
 timeouts_in_task :: (fn(io : Io) -> Impl(Future(i32)))(
   io.async((io : Io) => {
-    a := io.await(timeout(sleepy(i32(1), u64(200), io), Duration.from_millis(i64(10)), io));
+    // Never opened: the slow operand can only meet its deadline.
+    gate := Rc.new(Mutex(i32).new(i32(0)));
+    assert(gate.*.try_lock(), "the gate stays closed");
+    a := io.await(timeout(sleepy_gated(i32(1), u64(200), Rc.clone(gate), io), Duration.from_millis(i64(10)), io));
     b := io.await(timeout(sleepy(i32(2), u64(1), io), Duration.from_millis(i64(500)), io));
     (mut(score) : i32) = i32(0);
     match(
@@ -441,11 +487,16 @@ test("Test any inside a task skips an aborted handle", {
 });
 test("Test aborting the joining task leaves the joined task running", {
   done := Rc.new(RefCell(bool).new(false));
-  worker := io.async({ done : Rc.clone(done) }(io : Io) => {
+  // The worker signals its end. An aborted worker drops the sender instead, and
+  // the receive below answers `Disconnected`.
+  rx := Channel(i32).receiver(usize(1));
+  tx := rx.sender();
+  worker := io.async({ done : Rc.clone(done), tx }(io : Io) => {
     io.await(sleep(u64(20), io));
     done.*.with_mut(cur => {
       cur.* = true;
     });
+    assert(tx.try_send(i32(1)).is_ok(), "the signal is sent");
     return(i32(1));
   });
   wh := io.spawn(worker);
@@ -459,8 +510,9 @@ test("Test aborting the joining task leaves the joined task running", {
   r := jh.await();
   assert(match(r, .Some(_) => false, .None => true), "the joiner was aborted");
   // The aborted join dropped the handle, which detached the worker.
-  io.await(sleep(u64(60), io));
-  assert(done.*.with(cur => cur.*), "the joined task still ran to the end");
+  finished := io.await(rx.recv(io));
+  assert(finished.is_ok(), "the joined task still ran to the end");
+  assert(done.*.with(cur => cur.*), "and did its work");
 });
 // ===========================================================================
 // Stream — the async analogue of `Iterator`
@@ -1029,6 +1081,19 @@ _a4_bump_after :: (fn(c : &mut _A4Counter, ms : u64, io : Io) -> Impl(Future(i32
     c.n
   })
 );
+/// `_a4_bump_after`, with a turn on `gate` before the write: while the test
+/// holds the gate, the write cannot happen before the deadline or the other
+/// operand, however late the timers are reaped.
+_a4_bump_gated :: (fn(c : &mut _A4Counter, ms : u64, gate : Rc(Mutex(i32)), io : Io) -> Impl(Future(i32)))(
+  io.async({ c : &mut c.*, ms, gate }(io : Io) => {
+    p := _A4Probe(k : i32(1));
+    io.await(sleep(ms, io));
+    io.await(gate.*.lock(io));
+    gate.*.unlock();
+    c.n = (c.n + p.k);
+    c.n
+  })
+);
 /// Sleeps `ms`, then reads the counter it borrows `&`.
 _a4_read_after :: (fn(c : &_A4Counter, ms : u64, io : Io) -> Impl(Future(i32)))(
   io.async({ c : &c.*, ms }(io : Io) => {
@@ -1310,22 +1375,30 @@ test("A4: timeout over a borrowing future that finishes in time", {
 });
 test("A4: timeout over a borrowing future that hits the deadline aborts and joins it", {
   mut(c) := _A4Counter(n : i32(0));
+  gate := Rc.new(Mutex(i32).new(i32(0)));
+  assert(gate.*.try_lock(), "the gate starts closed");
   before := g_a4_dropped;
-  r := io.await(timeout(_a4_bump_after(&mut c, u64(300), io), Duration.from_millis(i64(5)), io));
+  r := io.await(timeout(_a4_bump_gated(&mut c, u64(300), Rc.clone(gate), io), Duration.from_millis(i64(5)), io));
   assert(match(r, .Ok(_) => false, .Err(e) => match(e, .Elapsed => true, .Aborted => false)), "the deadline fired first");
   assert(g_a4_dropped == (before + i32(1)), "the aborted operand was joined and disposed before timeout resolved");
   c.n = (c.n + i32(10));
   io.await(sleep(u64(350), io));
+  gate.*.unlock();
+  io.await(gate.*.lock(io));
   assert(c.n == i32(10), "the aborted operand never resumed to write through its borrow");
 });
 test("A4: select over two borrowing futures of disjoint places", {
   mut(a) := _A4Counter(n : i32(0));
   mut(b) := _A4Counter(n : i32(100));
+  gate := Rc.new(Mutex(i32).new(i32(0)));
+  assert(gate.*.try_lock(), "the gate starts closed");
   before := g_a4_dropped;
-  s := io.await(select(_a4_bump_after(&mut a, u64(300), io), _a4_bump_after(&mut b, u64(1), io), io));
+  s := io.await(select(_a4_bump_gated(&mut a, u64(300), Rc.clone(gate), io), _a4_bump_after(&mut b, u64(1), io), io));
   assert(match(s, .Some(.Second(v)) => (v == i32(101)), _ => false), "the faster operand won");
   assert(g_a4_dropped == (before + i32(2)), "both operands were joined and disposed: the winner finished, the loser was aborted");
   io.await(sleep(u64(350), io));
+  gate.*.unlock();
+  io.await(gate.*.lock(io));
   assert(a.n == i32(0), "the loser was aborted before its write");
   assert(b.n == i32(101), "the winner's write stands");
   // Two shared borrows of one place may overlap.
@@ -1338,13 +1411,17 @@ _A4Pair :: struct(a : _A4Counter, b : _A4Counter);
 // struct are still accepted together, made in place or bound first.
 test("N3-1: select over two borrowing futures of disjoint fields of one struct", {
   mut(p) := _A4Pair(a : _A4Counter(n : i32(0)), b : _A4Counter(n : i32(100)));
-  s := io.await(select(_a4_bump_after(&mut p.a, u64(300), io), _a4_bump_after(&mut p.b, u64(1), io), io));
+  gate := Rc.new(Mutex(i32).new(i32(0)));
+  assert(gate.*.try_lock(), "the gate starts closed");
+  s := io.await(select(_a4_bump_gated(&mut p.a, u64(300), Rc.clone(gate), io), _a4_bump_after(&mut p.b, u64(1), io), io));
   assert(match(s, .Some(.Second(v)) => (v == i32(101)), _ => false), "the faster operand won");
   fa := _a4_bump_after(&mut p.a, u64(1), io);
   fb := _a4_read_after(&p.b, u64(300), io);
   s2 := io.await(select(fa, fb, io));
   assert(match(s2, .Some(.First(v)) => (v == i32(1)), _ => false), "two bound futures over disjoint fields");
   io.await(sleep(u64(350), io));
+  gate.*.unlock();
+  io.await(gate.*.lock(io));
   assert(p.a.n == i32(1), "the first field took its write");
   assert(p.b.n == i32(101), "the second field kept the earlier write");
 });

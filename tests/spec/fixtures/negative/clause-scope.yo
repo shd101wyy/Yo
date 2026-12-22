@@ -1,0 +1,21 @@
+// The twin of `valid/clause-scope/use.yo`: each claim holds only if a clause
+// of `declares.yo` read this module's `LIMIT` and `_big`, so each refutes.
+{ cap, need, need_fn, need_logic, cap_of, need_of, halve, Q } :: import("../valid/clause-scope/declares.yo");
+LIMIT :: i32(0);
+_big :: (fn(x : i32) -> bool)(true);
+from_ensures :: (fn(x : i32, ensures(r == i32(0))) -> (r : i32))(cap(x));
+from_requires :: (fn(x : i32, ensures(r == i32(5))) -> (r : i32))(need(i32(5)));
+from_function :: (fn(x : i32, ensures(r == i32(5))) -> (r : i32))(need_fn(i32(5)));
+from_logic :: (fn(x : i32, ensures(r == i32(5))) -> (r : i32))(need_logic(i32(5)));
+from_generic_ensures :: (fn(x : i32, ensures(r == i32(0))) -> (r : i32))(cap_of(x));
+from_generic_requires :: (fn(x : i32, ensures(r == i32(5))) -> (r : i32))(need_of(x, i32(5)));
+from_coroutine :: (fn(x : i32, ensures(r == i32(0))) -> (r : i32))({
+  mut(c) := halve();
+  match(c.resume(i32(5)), .Yielded(v) => v, .Complete(_) => i32(0))
+});
+// The body proof of an inherited clause, and the variance of a stated one.
+impl(i32, Q(q : (fn(self : &Self, x : i32) -> (r : i32))(i32(0))));
+impl(u32, Q(q : (fn(self : &Self, x : i32, requires(x > i32(0)), ensures(r == i32(0))) -> (r : i32))(i32(0))));
+from_bound :: (fn(generic(T : Type), v : &T, where(T <: Q), ensures(r == i32(0))) -> (r : i32))(v.q(i32(5)));
+main :: (fn() -> unit)(());
+export(main);
