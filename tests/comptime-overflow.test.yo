@@ -780,3 +780,14 @@ test("FromIntLiteral writes a literal in a bounded generic body", {
   comptime_expect_error(_fil_lit(generic(i8), 128), "does not fit in i8");
   comptime_expect_error(_fil_lit(generic(u32), -1), "does not fit in u32");
 });
+
+// A compile-time `requires` (E1109, VERDICTS-121 Q3) is decided on exact
+// values: 2^64 squared is 2^128, which 64 bits hold as 0, so a wrapped fold
+// would accept the call.
+_ct_square_below_2_128 :: (fn(comptime(n) : comptime_int, requires((n * n) < 340282366920938463463374607431768211456)) -> i32)(i32(1));
+
+test("a compile-time requires is decided on exact comptime_int values (E1109)", {
+  assert(_ct_square_below_2_128(18446744073709551615) == i32(1), "(2^64 - 1) squared is below 2^128");
+  comptime_expect_error(_ct_square_below_2_128(18446744073709551616), "is false at this call with n = 18446744073709551616");
+  comptime_expect_error(_ct_square_below_2_128(-18446744073709551616), "is false at this call with n = -18446744073709551616");
+});

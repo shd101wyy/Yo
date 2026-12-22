@@ -7,7 +7,8 @@ pragma(Pragma.SkipWasm32Wasi); // no process model in WASM
 { AnyError } :: import("std/error");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ platform, Platform } :: import("std/process");
+{ platform, Platform, id } :: import("std/process");
+{ temp_dir } :: import("std/env");
 { timeout } :: import("std/async");
 { Duration } :: import("std/time/duration");
 { sleep } :: import("std/time/sleep");
@@ -216,7 +217,7 @@ IO_process :: import("std/sys/process");
 { GlobalAllocator } :: import("std/allocator");
 { malloc, free } :: GlobalAllocator;
 { create_dir_all, remove_dir, remove_file } :: import("std/fs/dir");
-{ exists } :: import("std/fs/file");
+{ exists, write_string } :: import("std/fs/file");
 { Path } :: import("std/path");
 test("spawn_cwd runs the child in the requested directory", {
   dir := `yo_cwd_probe_dir`;
@@ -503,41 +504,56 @@ test("concurrent spawn and wait on two threads", {
   t2.join();
 });
 // A write into a child's stdin that is larger than the pipe buffer, while the
-// child is not reading yet, must not park the event loop: an unrelated 100 ms
-// timer has to fire while the write waits. On Windows the write was a blocking
-// `_write` on the loop thread, so the loop froze until the child drained the
-// pipe (issues/fixed/command-stdin-windows-pipe-write-blocks-the-event-loop.md);
+// child is not reading yet, must not park the event loop: another task has to
+// run while the write waits. On Windows the write was a blocking `_write` on the
+// loop thread, so the loop froze until the child drained the pipe
+// (issues/fixed/command-stdin-windows-pipe-write-blocks-the-event-loop.md);
 // POSIX ends are non-blocking and always passed.
+//
+// The POSIX child does not read until the marker file exists, which the test
+// creates after the other task has run. (A write that parks the loop would
+// never get there, so the child stops waiting after 30 s and the test fails.)
 test("a child-stdin write larger than the pipe buffer does not park the event loop", {
+  marker := temp_dir().join(Path.new(`yo_stdin_gate_${id()}`.as_str()));
+  marker_text := marker.to_string();
+  _stale := io.await(remove_file(&marker, io));
   mut(cmd) := cond(
     (platform == Platform.Windows) => {
-      // ~1 s of ping, then drain stdin to nul.
+      // ~3 s of ping, then drain stdin to nul. The child is not gated here.
       mut(c) := Command.new("cmd.exe");
-      c = c.arg("/C").arg("ping").arg("-n").arg("2").arg("127.0.0.1").arg(">nul").arg("&").arg("findstr").arg("x").arg(">nul");
+      c = c.arg("/C").arg("ping").arg("-n").arg("4").arg("127.0.0.1").arg(">nul").arg("&").arg("findstr").arg("x").arg(">nul");
       c
     },
     true => {
       mut(c) := Command.new("/bin/sh");
-      c = c.arg("-c").arg("sleep 1; cat >/dev/null");
+      c = c.arg("-c").arg(`n=0; while [ ! -e "$0" ] && [ $n -lt 600 ]; do sleep 0.05; n=$((n+1)); done; cat >/dev/null`.as_str()).arg(marker_text.as_str());
       c
     }
   );
   cmd = cmd.stdin(Stdio.Piped);
-  child := io.await(cmd.spawn(io)).expect("unexpected error");
+  child := Rc.new(io.await(cmd.spawn(io)).expect("unexpected error"));
+  writer := io.spawn(
+    io.async({ child : Rc.clone(child) }(io : Io) => {
+      total := usize(262144);
+      (mut(sent) : usize) = usize(0);
+      while(sent < total, {
+        mut(rest) := ArrayList(u8).new();
+        (mut(k) : usize) = sent;
+        while(k < total, {
+          rest.push(u8(121));
+          k = (k + usize(1));
+        });
+        n := io.await(child.*.write_stdin(&rest, io)).expect("unexpected error");
+        sent = (sent + n);
+      });
+    })
+  );
   ticker := io.spawn(sleep(Duration.from_millis(i64(100)), io));
-  total := usize(262144);
-  (mut(sent) : usize) = usize(0);
-  while(sent < total, {
-    mut(rest) := ArrayList(u8).new();
-    (mut(k) : usize) = sent;
-    while(k < total, {
-      rest.push(u8(121));
-      k = (k + usize(1));
-    });
-    n := io.await(child.write_stdin(&rest, io)).expect("unexpected error");
-    sent = (sent + n);
-  });
-  assert(ticker.is_finished(), "a 100 ms timer fired while the write waited on the child");
-  io.await(child.close_stdin(io));
-  io.await(child.wait(io)).expect("unexpected error");
+  assert(ticker.await().is_some(), "the timer fired");
+  assert(!writer.is_finished(), "a 100 ms timer fired while the write waited on the child");
+  io.await(write_string(&marker, "", io)).expect("unexpected error");
+  assert(writer.await().is_some(), "the write finished once the child read");
+  io.await(child.*.close_stdin(io));
+  io.await(child.*.wait(io)).expect("unexpected error");
+  _gone := io.await(remove_file(&marker, io));
 });

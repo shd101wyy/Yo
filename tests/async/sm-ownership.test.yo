@@ -494,8 +494,13 @@ test("two heap locals of sibling scopes share a slot, each disposed once", {
 /// Spawn the two-block task, abort it while it sleeps in the second block,
 /// and drop the handle; the count seen before the abort is the result.
 _abort_in_the_second_block :: (fn(io : Io) -> i32)({
-  h := io.spawn(_sibling_scope_things(u64(50), io));
-  io.await(sleep(u64(10), io));
+  h := io.spawn(_sibling_scope_things(u64(60000), io));
+  // The first block's value is disposed just before the task parks in the
+  // second block's sleep, which never ends on its own. Turn the loop until then.
+  (mut(turns) : i32) = i32(0);
+  while((g_disposed == i32(0)) && (turns < i32(1000)), turns = (turns + i32(1)), {
+    io.await(yield_now(io));
+  });
   seen := g_disposed;
   h.abort();
   _r := h.await();
@@ -865,7 +870,7 @@ _move_each_iteration :: (fn(io : Io) -> Impl(Future(i32)))(
       if(i == i32(0), {
         e.await(yield_now(e));
       }, {
-        e.await(sleep(u64(200), e));
+        e.await(sleep(u64(60000), e));
       });
       // Read before the move: a `sink` move consumes the name, so a read
       // after it is E0901 (the test below).
@@ -877,8 +882,14 @@ _move_each_iteration :: (fn(io : Io) -> Impl(Future(i32)))(
   })
 );
 _abort_move_each_iteration :: (fn(io : Io) -> unit)({
+  before := g_kept_things.with(l => l.len());
   h := io.spawn(_move_each_iteration(io));
-  io.await(sleep(u64(20), io));
+  // The first iteration's move shows that the task passed its yield; it then
+  // parks in the second iteration's sleep, which never ends on its own.
+  (mut(turns) : i32) = i32(0);
+  while((g_kept_things.with(l => l.len()) == before) && (turns < i32(1000)), turns = (turns + i32(1)), {
+    io.await(yield_now(io));
+  });
   h.abort();
   _r := h.await();
 });
@@ -1409,7 +1420,8 @@ _unit_step :: (fn(io : Io) -> Impl(Future(Result(unit, i32))))(
 _two_ok_v :: (fn(io : Io) -> Impl(Future(Result(usize, i32))))(
   io.async((e : Io) => {
     s := match(e.await(_owned_text(e)), .Ok(v) => v, .Err(c) => return(.Err(c)));
-    e.await(sleep(u64(50), e));
+    // Ends only by the abort below.
+    e.await(sleep(u64(60000), e));
     match(e.await(_unit_step(e)), .Ok(v) => v, .Err(c) => return(.Err(c)));
     .Ok(s.len())
   })
