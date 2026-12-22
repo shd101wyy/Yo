@@ -241,7 +241,9 @@ Two more rules keep the mark honest:
 - **An `unsafe(...)` that wraps no raw operation is an error (E1002).** Otherwise the mark would name functions that hold nothing unsafe. A wrap in a generic body or in a trait's default body is not judged, because one instance may need it and another not.
 - **A trait `impl` for a type that exposes `*(T)` contains no `unsafe(...)` (E1003).** A generic caller reaches the member through the trait and cannot be marked, so the member may not read through the pointer. Make the pointer field private, or put the work in an inherent method.
 
-`yo fix <path> --unsafe-wraps` wraps every raw operation written outside `unsafe(...)` and removes every empty wrap. Run it until it reports nothing.
+`yo fix <path> --unsafe-wraps` wraps every raw operation written outside `unsafe(...)` and removes every empty wrap. Run it until it reports nothing. It sees the platform arms of one target, so run it with `--target <triple>` for each other target your code has arms for.
+
+**The rule holds in every module, a dependency's too.** A fetched dependency with an unwrapped raw operation is E1001 in your build, and the diagnostic names the package and its version. The repair is a release of that package: update to one that has it, or depend on a local copy (`{ path = "..." }` in `yo.toml`) and wrap the operations there. `yo fix` never writes into the package store.
 
 Operations that need no wrap (a pointer is just data until something reads through it):
 

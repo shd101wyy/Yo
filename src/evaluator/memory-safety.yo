@@ -24,6 +24,7 @@ pragma(Pragma.AllowUnsafe);
 { EvalContext } :: import("./context.yo");
 { raise_flow_violation, set_flowable_unsafe_mark_fn } :: import("../types/flowability.yo");
 { RefCell } :: import("std/sync/refcell");
+{ find_manifest, load_manifest } :: import("../manifest.yo");
 /// (seed window) Concrete variants of refcell.yo's fillers: a fn value
 /// generic over its element keeps the variable abstract through the slot, so
 /// uses of the result needing methods fail (see refcell.yo's filler block).
@@ -160,7 +161,9 @@ _clear_pragma_for_module :: (fn(module_path : &String) -> unit)({
 /// text (`_OpenGroup.shared`). `claim`: it wraps an `impl(...)`
 /// (`unsafe(impl(T, Send()))`), so it admits the `Send` and `Sync` claims of
 /// that `impl` and no raw operation inside it: a member body writes its own.
-_UnsafeRegion :: struct(head : u32, open : u32, close : u32, shared : bool, claim : bool);
+/// `outer`: the index of the region written around it, `_NO_REGION` for none.
+_UnsafeRegion :: struct(head : u32, open : u32, close : u32, shared : bool, claim : bool, outer : usize);
+_NO_REGION :: usize(4294967295);
 derive(_UnsafeRegion, Clone);
 /// A module's regions, in source order, and the length of the text they were
 /// read from: an edited document (the LSP) is read again.
@@ -185,7 +188,8 @@ _is_trivia_token_kind :: (
 /// `is_fn`: the group starts with `fn`: a function literal's signature.
 /// `per_instance`: the group holds a `generic(...)`, a `comptime(...)` or an
 /// `Impl(...)`: a signature with one is evaluated once per instance.
-_OpenGroup :: struct(region : usize, shared : bool, is_fn : bool, per_instance : bool);
+/// `within`: the innermost region the group's content lies in.
+_OpenGroup :: struct(region : usize, within : usize, shared : bool, is_fn : bool, per_instance : bool);
 derive(_OpenGroup, Clone);
 /// Is the code token at `i` the word `word`, called (`word(`) and not a
 /// member?
@@ -219,7 +223,6 @@ _read_unsafe_regions :: (
       code.push(Rc.clone(t));
     });
   });
-  none := usize(4294967295);
   stack := ArrayList(_OpenGroup).new();
   // The group just closed, when the token before this one closed it.
   (closed : Option(_OpenGroup)) = .None;
@@ -227,7 +230,7 @@ _read_unsafe_regions :: (
   while(i < code.len(), i = (i + usize(1)), {
     k := code(i).*.kind;
     if((k == TokenKind.LParen) || (k == TokenKind.LBracket) || (k == TokenKind.LCurlyBracket), {
-      before := if(i > usize(0), i - usize(1), none);
+      before := if(i > usize(0), i - usize(1), _NO_REGION);
       // `(fn(generic(T : Type), ...) -> R)(` opens a body evaluated per instance.
       opens_generic_body := match(&closed, .Some(g) => (g.is_fn && g.per_instance), .None => false);
       opens_generic_impl := (_is_called_word(&code, before, BK_IMPL_LOWER) && _is_called_word(&code, i + usize(1), BK_GENERIC));
@@ -235,9 +238,10 @@ _read_unsafe_regions :: (
         opens_generic_body || (opens_generic_impl || (_is_called_word(&code, before, BK_TRAIT) || match(stack.last(), .Some(g) => g.shared, .None => false)))
       );
       opens_region := _is_called_word(&code, before, BF_UNSAFE);
-      stack.push(_OpenGroup(region : if(opens_region, out.len(), none), shared : shared, is_fn : _is_called_word(&code, i + usize(1), BK_FN), per_instance : false));
+      outer := match(stack.last(), .Some(g) => g.within, .None => _NO_REGION);
+      stack.push(_OpenGroup(region : if(opens_region, out.len(), _NO_REGION), within : if(opens_region, out.len(), outer), shared : shared, is_fn : _is_called_word(&code, i + usize(1), BK_FN), per_instance : false));
       if(opens_region, {
-        out.push(_UnsafeRegion(head : code(before).*.byte_offset, open : code(i).*.byte_offset, close : u32(4294967295), shared : shared, claim : _is_called_word(&code, i + usize(1), BK_IMPL_LOWER)));
+        out.push(_UnsafeRegion(head : code(before).*.byte_offset, open : code(i).*.byte_offset, close : u32(4294967295), shared : shared, claim : _is_called_word(&code, i + usize(1), BK_IMPL_LOWER), outer : outer));
       });
       closed = .None;
     }, {
@@ -247,7 +251,7 @@ _read_unsafe_regions :: (
         match(
           &closed,
           .Some(g) => {
-            if(g.region != none, {
+            if(g.region != _NO_REGION, {
               out(g.region).close = code(i).*.byte_offset;
             });
             if(g.per_instance && (stack.len() > usize(0)), {
@@ -266,8 +270,33 @@ _read_unsafe_regions :: (
   });
   out
 });
+/// How many of `regions` (in source order) have their `unsafe` word before
+/// byte `off`.
+_regions_before :: (
+  fn(
+    regions : &ArrayList(_UnsafeRegion),
+    off : u32,
+    // The last one counted starts before `off`.
+    ensures(r <= regions.len(), (r == usize(0)) || (regions(r - usize(1)).head < off))
+  ) -> (r : usize)
+)({
+  (lo : usize) = usize(0);
+  (hi : usize) = regions.len();
+  while(lo < hi, {
+    mid := (lo + ((hi - lo) / usize(2)));
+    if(regions(mid).head < off, {
+      lo = (mid + usize(1));
+    }, {
+      hi = mid;
+    });
+  });
+  lo
+});
 /// The innermost region of `regions` around byte `off`; a claim region only
-/// when `claims`.
+/// when `claims`. A generated module holds tens of thousands of regions, so
+/// the search is no walk over them: the last region that starts before `off`
+/// lies around it, or ended before it and then every region around `off` is
+/// one around that region.
 _innermost_unsafe_region :: (
   fn(
     regions : &ArrayList(_UnsafeRegion),
@@ -277,13 +306,16 @@ _innermost_unsafe_region :: (
     ensures(match(&r, .Some(hit) => ((hit.open < off) && ((off < hit.close) && (claims || !hit.claim))), .None => true))
   ) -> (r : Option(_UnsafeRegion))
 )({
-  (best : Option(_UnsafeRegion)) = .None;
-  for(regions, r => {
-    if((r.open < off) && ((off < r.close) && (claims || !r.claim)), {
-      best = Option(_UnsafeRegion).Some(r.clone());
+  n := _regions_before(regions, off);
+  (i : usize) = if(n > usize(0), n - usize(1), _NO_REGION);
+  while(i != _NO_REGION, {
+    g := regions(i).clone();
+    if((g.open < off) && ((off < g.close) && (claims || !g.claim)), {
+      return(.Some(g));
     });
+    i = g.outer;
   });
-  best
+  .None
 });
 /// The innermost `unsafe(...)` region written around `tok` in its module; a
 /// claim region only when `claims`.
@@ -562,13 +594,8 @@ _unsafe_region_around_head :: (
   g_unsafe_regions.with({ mp : &mp, head }(m) => match(
     m.get(mp),
     .Some(e) => {
-      (found : Option(_UnsafeRegion)) = .None;
-      for(&e.regions, r => {
-        if(r.head == head, {
-          found = Option(_UnsafeRegion).Some(r.clone());
-        });
-      });
-      found
+      at := _regions_before(&e.regions, head);
+      if((at < e.regions.len()) && (e.regions(at).head == head), Option(_UnsafeRegion).Some(e.regions(at).clone()), Option(_UnsafeRegion).None)
     },
     .None => .None
   ))
@@ -805,16 +832,37 @@ raw_operation_error :: (
     // One diagnostic.
     ensures(r.diagnostics.len() == usize(1))
   ) -> (r : YoError)
-)(
+)({
+  help := match(
+    _fetched_package_of(&tok.*.*.module_path.*),
+    .Some(pkg) => `this file belongs to ${pkg}, a fetched dependency, so the repair is a release of that package whose raw operations are written inside \`unsafe(...)\`: update to one that has it, or depend on a local copy (\`{ path = "..." }\` in yo.toml) and wrap them there.`,
+    .None => String.from("wrap the expression in `unsafe(...)`; `yo fix <path> --unsafe-wraps` wraps every such site. A function whose body contains `unsafe(...)` is not proved and is listed by `yo unsafe-report`.")
+  );
   with_code(
-    &format_error_message_with_help(
-      tok,
-      &`${what} is a raw operation: it must be written inside \`unsafe(...)\`.\n\n${why}`,
-      &Option(String).Some(String.from("wrap the expression in `unsafe(...)`; `yo fix <path> --unsafe-wraps` wraps every such site. A function whose body contains `unsafe(...)` is not proved and is listed by `yo unsafe-report`."))
-    ),
+    &format_error_message_with_help(tok, &`${what} is a raw operation: it must be written inside \`unsafe(...)\`.\n\n${why}`, &Option(String).Some(help)),
     E_RAW_OPERATION_OUTSIDE_UNSAFE
   )
-);
+});
+/// The package a file of the content-addressed store belongs to, as
+/// `<name> <version>` from the nearest `yo.toml` above it, or `.None` for a
+/// file outside the store (the user's own, a path dependency's, std's). The
+/// store is read-only and checked against yo.lock, so nobody repairs a file
+/// there.
+_fetched_package_of :: (
+  fn(
+    module_path : &String,
+    // A package has a name to print.
+    ensures(match(&r, .Some(pkg) => (pkg.len() > usize(0)), .None => true))
+  ) -> (r : Option(String))
+)({
+  abs := _lex_abs_path(module_path);
+  if(!abs.contains("/store/sha256/"), {
+    return(.None);
+  });
+  dir := match(Path.new(abs.as_str()).parent(), .Some(d) => d.to_string(), .None => abs.clone());
+  manifest := match(find_manifest(&dir), .Some(m) => load_manifest(&m).ok(), .None => .None);
+  .Some(match(manifest, .Some(m) => if(m.version.len() > usize(0), `\`${m.name}\` ${m.version}`, `\`${m.name}\``), .None => String.from("a package without a readable yo.toml")))
+});
 /// The message of a union member read outside `unsafe(...)`.
 union_member_read_why :: (
   fn(

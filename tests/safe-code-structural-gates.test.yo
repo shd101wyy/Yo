@@ -13,8 +13,8 @@
 // ============================================================================
 // Holding a pointer is safe.
 // ============================================================================
-takes_ptr :: (fn(p : *(i32)) -> *(i32))(p);
-HasPtrField :: struct(p : *(i32));
+takes_ptr :: (fn(p : *i32) -> *i32)(p);
+HasPtrField :: struct(p : *i32);
 test("a pointer is held, stored, returned and compared without unsafe(...)", {
   x := i32(7);
   p := unsafe(addr_of(x));
@@ -65,11 +65,11 @@ test("a C call is written inside unsafe(...)", {
 // Rule P: a call whose callee's declared signature takes a type that exposes
 // a raw pointer.
 // ============================================================================
-read_one :: (fn(p : *(i32)) -> i32)(unsafe(p.*));
+read_one :: (fn(p : *i32) -> i32)(unsafe(p.*));
 read_generic :: (fn(generic(T : Type), x : T) -> T)(x);
-Private :: struct(_p : *(i32));
+Private :: struct(_p : *i32);
 read_private :: (fn(v : Private) -> i32)(unsafe(v._p.*));
-Public :: struct(p : *(i32));
+Public :: struct(p : *i32);
 read_public :: (fn(v : Public) -> i32)(unsafe(v.p.*));
 test("rule P marks a call that passes a raw pointer", {
   x := i32(5);
@@ -87,7 +87,7 @@ test("rule P marks a call that passes a raw pointer", {
 // The region is lexical: a generic body is judged by its own text, never by
 // a caller's wrap (issues/fixed/2026-10-22-a-callers-unsafe-region-admits-raw-pointer-and-union-reads-in-a-safe-files-generic-body.md).
 // ============================================================================
-read_through :: (fn(generic(T : Type), p : T) -> i32)(p.*);
+read_through :: (fn(generic(T : Type), p : T, duck(T)) -> i32)(p.*);
 union_read_b :: (fn(generic(T : Type), _x : T) -> bool)({
   U2 :: union(i : i32, b : bool);
   u := U2(i : i32(2));
@@ -106,7 +106,7 @@ test("a caller's unsafe(...) does not admit a raw operation in a generic body", 
 // (`y := unsafe(&p.*)`, `(y : &T) = unsafe(&p.*)`, a projection's result).
 // ============================================================================
 RefPair :: struct(x : i32, y : i32);
-RefPairHolder :: struct(_at : *(RefPair));
+RefPairHolder :: struct(_at : *RefPair);
 ref_pair_of :: (fn(h : &RefPairHolder) -> &RefPair)(unsafe(&h._at.*));
 test("a borrow through a pointer is wrapped around the borrow", {
   v := RefPair(x : i32(1), y : i32(2));
@@ -129,7 +129,7 @@ test("an empty unsafe(...) is E1002", {
   comptime_expect_error(unsafe(i32(0)), "wraps no raw operation");
   comptime_expect_error({
     x := i32(1);
-    unsafe((x + i32(1)))
+    unsafe(x + i32(1))
   }, "wraps no raw operation");
 });
 // ============================================================================
@@ -142,15 +142,15 @@ FirstUnion :: union(first : i32, flag : bool);
 first_of :: (fn(generic(T : Type), x : T, duck(T)) -> i32)(unsafe(x.first));
 first_of_field :: (fn(generic(T : Type), x : T, duck(T)) -> i32)(unsafe(x.first));
 DefaultFirst :: trait(
-  first : (fn(self : &Self) -> i32),
-  (twice : (fn(self : &Self) -> i32)) ?= (self -> unsafe(self.first() * i32(2)))
+  one : (fn(self : &Self) -> i32),
+  (twice : (fn(self : &Self) -> i32)) ?= (self -> unsafe(self.one() * i32(2)))
 );
-impl(FirstField, DefaultFirst(first : (self -> self.first)));
+impl(FirstField, DefaultFirst(one : (self -> self.first)));
 FirstHolder :: (fn(comptime(T) : Type) -> comptime(Type))(struct(value : T));
 impl(
   generic(T : Type),
   FirstHolder(T),
-  read : (fn(self : &Self, f : fn(x : &T) -> i32) -> i32)(unsafe(f(&self.value)))
+  read : (fn(self : &Self, f : (fn(x : &T) -> i32)) -> i32)(unsafe(f(&self.value)))
 );
 read_i32 :: (fn(x : &i32) -> i32)(x.*);
 test("an unsafe(...) in text evaluated once per instance is not E1002", {
@@ -163,34 +163,34 @@ test("an unsafe(...) in text evaluated once per instance is not E1002", {
 // ============================================================================
 // A value the flow rule cannot root is vouched for by `unsafe(...)`.
 // ============================================================================
-rooted_nowhere :: (fn(x : &i32) -> Result(Private, i32))({
+rooted_nowhere :: (fn(x : &mut i32) -> Result(Private, i32))({
   s := Private(_p : unsafe(addr_of(x.*)));
   return(unsafe(.Ok(s)));
 });
 test("unsafe(...) around a returned private-pointer value is not E1002", {
-  x := i32(6);
-  assert(match(rooted_nowhere(&x), .Ok(v) => (read_private(v) == i32(6)), .Err(_) => false), "the vouched value is returned");
+  mut(x) := i32(6);
+  assert(match(rooted_nowhere(&mut x), .Ok(v) => (read_private(v) == i32(6)), .Err(_) => false), "the vouched value is returned");
   comptime_expect_error({
-    bad :: (fn(y : &i32) -> Result(Private, i32))({
+    bad :: (fn(y : &mut i32) -> Result(Private, i32))({
       s := Private(_p : unsafe(addr_of(y.*)));
       return(.Ok(s));
     });
-    z := i32(6);
-    _b := bad(&z);
+    mut(z) := i32(6);
+    _b := bad(&mut z);
   }, "carries a raw pointer in its representation");
 });
 // The same with an `ensures`: the checked exit yields its binding of the value,
 // and the value written there is what the wrap vouches for.
-rooted_with_ensures :: (fn(x : &i32, ensures(unsafe(r._p.*) == x.*)) -> (r : Private))({
+rooted_with_ensures :: (fn(x : &mut i32, ensures(unsafe(r._p.*) == x.*)) -> (r : Private))({
   s := Private(_p : unsafe(addr_of(x.*)));
   unsafe(s)
 });
-returned_with_ensures :: (fn(x : &i32, ensures(unsafe(r._p.*) == x.*)) -> (r : Private))({
+returned_with_ensures :: (fn(x : &mut i32, ensures(unsafe(r._p.*) == x.*)) -> (r : Private))({
   s := Private(_p : unsafe(addr_of(x.*)));
   return(unsafe(s));
 });
 // A reference result whose lend is written inside `unsafe(...)`.
-PlaceHolder :: struct(_at : *(i32));
+PlaceHolder :: struct(_at : *i32);
 lent_with_ensures :: (fn(h : &PlaceHolder, ensures(r.* >= i32(0))) -> (r : &(i32, h)))(unsafe(&h._at.*));
 returned_lend :: (fn(h : &PlaceHolder, ensures(r.* >= i32(0))) -> (r : &(i32, h)))({
   return(unsafe(&h._at.*));
@@ -202,9 +202,9 @@ test("unsafe(...) inside a template string's interpolation is a region", {
   comptime_expect_error(`${unsafe(p.*)} ${p.*}`, "is a raw operation");
 });
 test("unsafe(...) around a contracted function's result", {
-  x := i32(6);
-  assert(read_private(rooted_with_ensures(&x)) == i32(6), "a tail value");
-  assert(read_private(returned_with_ensures(&x)) == i32(6), "a returned value");
+  mut(x) := i32(6);
+  assert(read_private(rooted_with_ensures(&mut x)) == i32(6), "a tail value");
+  assert(read_private(returned_with_ensures(&mut x)) == i32(6), "a returned value");
   h := PlaceHolder(_at : unsafe(addr_of(x)));
   assert(lent_with_ensures(&h).* == i32(6), "a tail lend");
   assert(returned_lend(&h).* == i32(6), "a returned lend");
@@ -215,10 +215,10 @@ test("unsafe(...) around a contracted function's result", {
 Peek :: trait(peek : (fn(self : &Self) -> i32));
 test("a trait impl for a type that exposes a raw pointer holds no unsafe(...)", {
   comptime_expect_error({
-    Cursor :: struct(at : *(i32));
+    Cursor :: struct(at : *i32);
     impl(Cursor, Peek(peek : (fn(self : &Self) -> i32)(unsafe(self.at.*))));
   }, "a type that exposes a raw pointer, contains `unsafe(...)`");
-  PrivateCursor :: struct(_at : *(i32));
+  PrivateCursor :: struct(_at : *i32);
   impl(PrivateCursor, Peek(peek : (fn(self : &Self) -> i32)(unsafe(self._at.*))));
   x := i32(9);
   c := PrivateCursor(_at : unsafe(addr_of(x)));
@@ -243,7 +243,7 @@ test("a manual Send claim is written inside unsafe(...)", {
   }, "is not a member of an `impl`");
   // It admits the claim only: a member body wraps its own raw operations.
   comptime_expect_error({
-    Cursor :: struct(_at : *(i32));
+    Cursor :: struct(_at : *i32);
     unsafe(impl(Cursor, Send(), Peek(peek : (fn(self : &Self) -> i32)(self._at.*))));
   }, "is a raw operation");
   // A trait the compiler checks needs no wrap.

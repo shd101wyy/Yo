@@ -77,14 +77,15 @@ test("range copies survive source reassignment and growth", {
   assert(match(s.get(usize(0)).copied(), .Some(v) => (v == i32(42)), .None => false), "copy data stable");
 });
 // ---------------------------------------------------------------------------
-// Privileged raw views are gated: safe code cannot type-annotate a raw
-// pointer, to a slice (`*[u8]`, the old `RawSlice`) or to a value.
+// A raw view is a value any code may hold (`*[u8]`, the old `RawSlice`, or a
+// pointer to a value); reading through one is written inside `unsafe(...)`
+// (VERDICTS-112).
 // ---------------------------------------------------------------------------
+_fl_same_ptr :: (fn(p : *u8, ensures(r == p)) -> (r : *u8))(p);
+_fl_slice_len :: (fn(s : *[u8]) -> usize)(__yo_slice_len(s));
 comptime_expect_error(
-  safe_code_cannot_name_raw_slice :: (fn(s : *[u8]) -> usize)(__yo_slice_len(s))
-);
-comptime_expect_error(
-  safe_code_cannot_name_raw_ptr :: (fn(p : *u8) -> *u8)(p)
+  _fl_read :: (fn(p : *u8) -> u8)(p.*),
+  "is a raw operation"
 );
 // ---------------------------------------------------------------------------
 // `String.as_str()` / `ArrayList.as_slice()` are DELETED — any use fails to
