@@ -1,6 +1,6 @@
 # Should `comptime_int` implement `<<`, `>>`, `&`, `|`, `^` and `~`? Today an untyped constant's shift or bitwise operation is `i32`'s
 
-**Kind:** design question — an open decision, not a defect. Filed 2026-12-21 (lane `v91-fix-comptime-wrap`, while implementing [`VERDICTS-124`](../../plans/verdicts/VERDICTS-124-comptime-int-true-sign.md)).
+**Kind:** design question — decided and built. Filed 2026-12-21 (lane `v91-fix-comptime-wrap`, while implementing [`VERDICTS-124`](../../plans/verdicts/VERDICTS-124-comptime-int-true-sign.md)).
 
 ## The question
 
@@ -25,4 +25,8 @@ B, in v0.2.92 beside K1 (which replaces the magnitude under these folds anyway),
 
 ## Verdict
 
-2026-12-21, [`VERDICTS-126`](../../plans/verdicts/VERDICTS-126-comptime-int-unbounded.md) §3 Q3: **B, in its own lane**, prelude-only, stacked directly on `v0292/comptime-int` (which makes the `__yo_comptime_int_*` folds exact at any size) and shipped in the same release. It owes the count above, and its own seed note: `src/` and `std/` rely on no untyped shift or bitwise fold outside `i64` until `SEED_VERSION` moves. Until it lands, `docs/*/SYNTAX.md` says that those operators on untyped constants are still `i32`'s. That lane moves this doc out of `questions/`.
+2026-12-21, [`VERDICTS-126`](../../plans/verdicts/VERDICTS-126-comptime-int-unbounded.md) §3 Q3: **B, in its own lane**, stacked directly on `v0292/comptime-int` (which makes the `__yo_comptime_int_*` folds exact at any size) and shipped in the same release.
+
+Built 2026-12-22 on `v0292/comptime-bitwise`: `std/prelude.yo` gives `comptime_int` the six impls. `src/` and `std/` rely on no untyped shift or bitwise fold outside `i64` until `SEED_VERSION` moves (`plans/backlog/SEED_VERSION_AUTOMATION.md`). An untyped left operand beside a TYPED count (`1 << u32(4)`) is still an `i32`, on constants as at run time. The impls exposed a wrong value older than they are, fixed in the same lane: `issues/fixed/2026-12-22-an-operator-on-an-untyped-constant-and-a-typed-i32-folds-through-another-overload-and-skips-the-i32-overflow-check.md`.
+
+Tests: `tests/comptime-overflow.test.yo` (every shift and bitwise row there is written with the operators).

@@ -108,8 +108,12 @@ ACTION: add the Workflows permission to `RELEASE_PAT`.
 `BigNat`, so a literal above `u64.MAX` and a fold outside -9223372036854775808..=18446744073709551615 are values.
 Stage 1 is built by the seed, which refuses both with E0952, so `src/` and `std/` spell no literal above
 `u64.MAX` and rely on no fold outside that window. The seed's `check ./src` and `check ./std` (Tier 1) catch a
-slip. Until then a docs-only PR that edits `docs/*/SYNTAX.md`'s 25-digit example after a stage-1 cache eviction
-checks it with the seed and fails (`.github/workflows/test.yml`'s docs job); rerun once develop's stage 1 is cached.
+slip. The prelude's `<<`, `>>`, `&`, `|`, `^` and `~` on untyped constants (branch `v0292/comptime-bitwise`) go
+through the seed's own `comptime_int` fold in a stage-1 build. v0.2.90's holds an `i64`: it refuses a shift that
+leaves it (`1 << 63` is E1102) and reads an operand above `i64.MAX` as negative, so `src/` and `std/` rely on no
+untyped shift or bitwise fold outside `i64`. Until then a docs-only PR that edits `docs/*/SYNTAX.md`'s 25-digit
+example after a stage-1 cache eviction checks it with the seed and fails (`.github/workflows/test.yml`'s docs job);
+rerun once develop's stage 1 is cached.
 
 **Once `SEED_VERSION` carries v0.2.92 (or the release this lands in):** `src/` and `std/` may spell such literals
 and folds. Nothing to rewrite; delete this entry.

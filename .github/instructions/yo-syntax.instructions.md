@@ -1205,11 +1205,13 @@ q := (x + i32(1)); // runtime add: ABORTS (use x.wrapping_add(i32(1)) to wrap)
   takes a fixed-width type only in a slot of that type (binding, assignment, argument, field, return, joined
   arm, `T(x)`): `(y : u8) = 300`, `f(200 + 100)` for `a : u8`, `u8(300)` are errors; `(y : i8) = -128` and
   `k :: 3; (y : u8) = k` are fine. A conversion between two TYPED integers (`u8(some_i32)`) truncates
-  unchecked. `1 << 40` fails because a bare literal receiver defaults to `i32`: write `u64(1) << u64(40)`.
-  A `comptime_int` is exact at any size (true value and sign, folded on `BigNat`, VERDICTS-126), so
+  unchecked. A `comptime_int` is exact at any size (true value and sign, folded on `BigNat`, VERDICTS-126),
+  its `<<`, `>>`, `&`, `|`, `^` and `~` included (two's complement with no width: `1 << 40` is 1099511627776,
+  `~x` is `-x - 1`), so `(x : i32) = (1 << 31)` and `(x : u8) = ~0` are E1102: write `i32(1) << 31`, `~u8(0)`;
   `u64(0 - 1)`, `i64(10000000000000000000)` and a 25-digit value into any integer type are E1102, and one above
   a float's largest finite value into that float is E1102. A magnitude of `2^65536` or more is E0952. `src/`
-  and `std/` spell no literal above `u64.MAX` until `SEED_VERSION` carries v0.2.92 (the seed refuses it).
+  and `std/` spell no literal above `u64.MAX` and rely on no untyped shift or bitwise fold outside `i64` until
+  `SEED_VERSION` carries v0.2.92 (the seed refuses the first and folds the second in `i64`).
 
 ## `unsafe`, raw pointers and FFI
 

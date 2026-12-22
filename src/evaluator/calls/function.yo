@@ -9634,6 +9634,53 @@ _is_concrete_nominal_operand :: (fn(t : &TypeValue) -> bool)(
     _ => false
   )
 );
+/// Whether `m` returns a compile-time value (`-> comptime(...)`).
+_is_comptime_result_method :: (fn(m : &MethodEntry, ensures(!r || is_function_type(&m.ty))) -> (r : bool))(
+  match(&m.ty, Rc(.Func({ meta : fm })) => fm.*.*.result_is_comptime_only, _ => false)
+);
+/// The compile-time overload an operator call folds through: `chosen` (the
+/// overload the operands selected) when its result is compile-time, else the
+/// compile-time overload over the same operand types, `ComptimeAdd(i32)` beside
+/// `Add(i32)`. `methods` also holds overloads over other operand types (a
+/// `comptime_int` receiver has its own and `i32`'s), and folding through one of
+/// those gives the call another overload's value at `chosen`'s type:
+/// `2147483647 + i32(1)` was an `i32` holding 2147483648
+/// (issues/fixed/2026-12-22-an-operator-on-an-untyped-constant-and-a-typed-i32-folds-through-another-overload-and-skips-the-i32-overflow-check.md).
+_comptime_operator_twin :: (
+  fn(
+    chosen : &MethodEntry,
+    methods : &ArrayList(MethodEntry),
+    ensures(match(&r, .Some(m) => _is_comptime_result_method(m), .None => true))
+  ) -> (r : Option(MethodEntry))
+)({
+  if(_is_comptime_result_method(chosen), {
+    return(.Some(chosen.clone()));
+  });
+  chosen_slots := fn_param_slots(&chosen.ty);
+  (i : usize) = usize(0);
+  while(i < methods.len(), i = (i + usize(1)), {
+    match(
+      methods.get(i),
+      .Some(m) => if(_is_comptime_result_method(m), {
+        slots := fn_param_slots(&m.ty);
+        (same : bool) = (slots.len() == chosen_slots.len());
+        (j : usize) = usize(0);
+        while(same && (j < slots.len()), j = (j + usize(1)), {
+          same = match(
+            slot_pointee_at(&slots, j),
+            .Some(own) => match(slot_pointee_at(&chosen_slots, j), .Some(want) => (type_key(&own) == type_key(&want)), .None => false),
+            .None => false
+          );
+        });
+        if(same, {
+          return(.Some(m.clone()));
+        });
+      }),
+      .None => ()
+    );
+  });
+  .None
+});
 /// The help on E0601 for `f(&b)` where `b`'s type implements `Deref` with
 /// the slot's referent as its `Target` (VERDICTS-63 decision 8): nothing
 /// dereferences at a slot, so the view is lent as `&b.*`.
@@ -14066,31 +14113,16 @@ _evaluate_function_call_unanchored :: (
       // `list.get(idx)` indexes with an unknown). Build a fresh env binding
       // the operator method's captures + params to the CONCRETE arg values,
       // then route through `evaluate_comptime_fn_call`.
-      // Prefer a comptime-returning operator method when one exists. A type
-      // like `usize` has BOTH `Sub` (runtime) and `ComptimeSub` (comptime);
-      // `get_receiver_methods_by_name_from_env` returns them in registration
-      // order and the runtime one often comes first. The compiler can't tell the
-      // operands are comptime from the receiver TYPE alone (both are `usize`),
-      // so select the comptime impl and let `evaluate_comptime_fn_call` fold
-      // when the operand VALUES are concrete (and return unknown when not —
-      // safe for runtime operands). Without this, `n - usize(1)` in
+      // Prefer the comptime-returning overload when one exists. A type like
+      // `usize` has BOTH `Sub` (runtime) and `ComptimeSub` (comptime), and the
+      // runtime one often comes first. The compiler can't tell the operands
+      // are comptime from the receiver TYPE alone (both are `usize`), so
+      // select the comptime impl and let `evaluate_comptime_fn_call` fold when
+      // the operand VALUES are concrete (and return unknown when not — safe
+      // for runtime operands). Without this, `n - usize(1)` in
       // `__yo_comptime_fold_range` never folded → unknown index → OOB.
-      (op_comptime_m : Option(MethodEntry)) = Option(MethodEntry).None;
-      {
-        (ocm_i : usize) = usize(0);
-        while((ocm_i < op_methods.len()) && op_comptime_m.is_none(), {
-          match(
-            op_methods.get(ocm_i).cloned(),
-            .Some(ocm) => if(match(&ocm.ty, Rc(.Func({ meta : __fm1 })) => __fm1.*.*.result_is_comptime_only, _ => false), {
-              op_comptime_m = Option(MethodEntry).Some(ocm);
-            }),
-            .None => ()
-          );
-          ocm_i = (ocm_i + usize(1));
-        });
-      };
-      op_eff_m := match(op_comptime_m, .Some(m) => m, .None => first_m.clone());
-      op_is_comptime := match(&op_eff_m.ty, Rc(.Func({ meta : __fm2 })) => __fm2.*.*.result_is_comptime_only, _ => false);
+      op_eff_m := match(_comptime_operator_twin(&first_m, &op_methods), .Some(m) => m, .None => first_m.clone());
+      op_is_comptime := _is_comptime_result_method(&op_eff_m);
       // Only FOLD the operator at comptime when EVERY operand is a concrete
       // value (present and not an `UnknownVal`). With a runtime-unknown operand
       // (e.g. `idx < len` inside a runtime-return method body being evaluated at
