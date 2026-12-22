@@ -44,14 +44,15 @@
   AstExprNode,
   ast_expr_id,
   ast_expr_token,
+  ast_expr_is_atom,
   alloc_global_expr_id,
   ExprId,
   BF_TRY_MATCH,
   note_try_returns
 } :: import("../../expr.yo");
-{ new_expr_info, expr_info_table_get, expr_info_table_set, expr_info_set_lowered_to, record_lowering } :: import("../../expr-info.yo");
+{ new_expr_info, expr_info_table_get, expr_info_table_set, expr_info_set_lowered_to, record_lowering, note_chain_ref_leaves } :: import("../../expr-info.yo");
 { Environment, get_variables_from_env, variable_value_type } :: import("../../env.yo");
-{ EvalContext } :: import("../context.yo");
+{ EvalContext, ExpectedTypeCtx } :: import("../context.yo");
 { TypeValue, t_slot_pointee, t_slot_is_borrow } :: import("../../types/definitions.yo");
 { resolve_enum_shell } :: import("../../types/creators.yo");
 { resolve_cell_chain, get_all_some_types } :: import("../../types/utils.yo");
@@ -65,6 +66,7 @@
 { check_contracted_lowering, inherit_contracted_site } :: import("./contracts.yo");
 { apply_type_ctor_via } :: import("../values/dyn.yo");
 { type_implements_trait_bool } :: import("../trait-checking.yo");
+{ result_chain_leaves_into } :: import("../utils.yo");
 { gen_body_item, gen_body_yields_checks, gen_body_yields_item_type, fill_yields_checks, coro_body_completes_checks, coro_body_return_type } :: import("./gen.yo");
 /// Monotonic counter for the names one expansion binds (`__yo_try_s_K`, …):
 /// a `try` nested in another's operand binds its own.
@@ -134,6 +136,22 @@ _shape_of :: (fn(t : &TypeValue) -> _TryShape)({
 /// The error type `E` of a `Result(T, E)`, `.None` for any other type
 /// (a shape form's `try_build` helper, src/evaluator/builtins/derive.yo).
 result_shape_error :: (fn(t : &TypeValue) -> Option(TypeValue))(match(_shape_of(t), .OnResult(e) => Option(TypeValue).Some(Rc.clone(e)), _ => Option(TypeValue).None));
+/// The payload `try` yields, when it is a reference: `&U` for an
+/// `Option(&U)` or a `Result(&U, E)`.
+_reference_payload_of :: (
+  fn(t : &TypeValue, ensures(match(&r, .Some(p) => t_slot_is_borrow(&p), .None => true))) -> (r : Option(TypeValue))
+)({
+  at := match(_shape_of(t), .OnResult(_) => usize(0), .OnOption => usize(1), .Other => return(.None));
+  match(
+    &_resolved(t),
+    Rc(.EnumT({ variant_fields : vfs })) => match(
+      vfs.get(at),
+      .Some(fields) => match(fields.get(usize(0)), .Some(p) => if(t_slot_is_borrow(&p), Option(TypeValue).Some(Rc.clone(p)), Option(TypeValue).None), .None => Option(TypeValue).None),
+      .None => Option(TypeValue).None
+    ),
+    _ => Option(TypeValue).None
+  )
+});
 _host_of :: (fn(ctx : &EvalContext) -> _TryHost)(
   match(
     &ctx.is_evaluating_function_body_or_async_block,
@@ -536,7 +554,33 @@ evaluate_try_match :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCo
       built
     }
   );
-  evaluated := try(evaluate_expression_raw(&checked, env, ctx));
+  // A payload that is a reference is what `try` yields: the arm reads the
+  // binding as the reference, not as the value it refers to (E0926), whatever
+  // the call's own position expects, so `try(e)` is the `&U` that
+  // `e.unwrap()` is, and its origin is the payload's.
+  reference_payload := _reference_payload_of(&subject_ty);
+  saved_expected := ctx.expected_type.clone();
+  match(
+    reference_payload,
+    .Some(p) => {
+      leaves := ArrayList(AstExpr).new();
+      result_chain_leaves_into(&checked, &mut leaves, u32(0), true, ctx);
+      // The other leaf is the `return(...)`.
+      bindings := ArrayList(AstExpr).new();
+      for(&leaves, leaf => {
+        if(ast_expr_is_atom(leaf), {
+          bindings.push(Rc.clone(leaf.*));
+        });
+      });
+      // Codegen emits the binding as the pointer it is.
+      note_chain_ref_leaves(&bindings);
+      ctx.expected_type = Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : p, env : Rc.clone(env.*)));
+    },
+    .None => ()
+  );
+  evaluated_r := evaluate_expression_raw(&checked, env, ctx);
+  ctx.expected_type = saved_expected;
+  evaluated := try(evaluated_r);
   .Ok(_expand_to(expr, &evaluated, ctx))
 });
 /// The variants of the enum `dst` whose payload is one field of type `src`
