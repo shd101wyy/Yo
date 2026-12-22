@@ -566,13 +566,16 @@ NonZero :: (fn(comptime(T) : Type, where(T <: Integer)) -> comptime(Type))(refin
 函数（包括精化参数的谓词）的子句。从不运行的东西也不会成为断言：`law`、`lemma`、递归
 `logic` 函数的终止性、`decreases` 测度、循环的 `invariant`，以及 impl 的契约与其 trait
 契约之间的对照。被调用者的 `requires` 无法运行时，调用也把该子句作为未检查的子句欠下。
-这些都会做类型检查，本次运行在一行中计数它们：
+这些都会做类型检查，本次运行会计数它们，并按函数（文件与行）和子句列出前五个：
 
 ```text
 contracts: 3 clause(s) unchecked — nothing checks them at run time, and no command proves them in this release
+  fn@src/table.yo:12 ensures#0
+  fn@src/table.yo:40 decreases
+  law@src/table.yo:58:1 law
 ```
 
-这一行每次运行打印一次，在所有其他输出之后，且只在计数不为零时打印。命令计数它视为自身的
+这份报告每次运行打印一次，在所有其他输出之后，且只在计数不为零时打印。命令计数它视为自身的
 模块的子句：
 
 | 命令 | 计数 |

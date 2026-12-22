@@ -878,10 +878,12 @@ members = ["packages/*", "examples/demo"]
 每个模块，不含 std、依赖，以及位于自带 `yo.toml` 的嵌套包中的模块（每个产物的编译都会收到
 `--verify-package <root>`）。能运行的子句会在构建出的程序中断言。不能运行的子句（见
 [FORMAL_VERIFICATION.md](FORMAL_VERIFICATION.md)）会做类型检查并计数，构建为所有产物打印
-一行，两个产物共享的子句只计一次：
+一份报告，两个产物共享的子句只计一次，并列出前五个：
 
 ```text
 contracts: 2 clause(s) unchecked — nothing checks them at run time, and no command proves them in this release
+  fn@src/table.yo:12 ensures#0
+  fn@src/table.yo:40 decreases
 ```
 
 没有任何构建会调用求解器。依赖的子句属于它自己的包：使用方断言其中能运行的子句，不计数任何子句。

@@ -13,7 +13,7 @@
 { VcSort, VcSortNode, VcOp, VcTerm, VcTermNode, VcQuantKind, VcQuery, new_vc_query, vc_eq, vc_and, vc_or, vc_not, vc_imp, vc_distinct } :: import("../../src/verifier/terms.yo");
 { mangle_vc_name, encode_sort, encode_term, encode_content, encode_script, encode_fundecl, default_encode_options } :: import("../../src/verifier/encode.yo");
 { Z3Sexpr, parse_z3_sexprs, z3_sexpr_to_string, z3_check_sat_of, z3_unsat_core_of, z3_value_pairs_of, run_z3_script, run_z3_scripts } :: import("../../src/verifier/z3.yo");
-{ default_verify_run_config, verify_cache_key, verdict_of_response, solver_answer_of_response, VerifyVerdict, VerifyRunConfig, resolve_solver_sync, SolverResolution, verifier_harness_self_test, VerifyFnReport, VerifyProbeReport, VerifyFnObligation, verify_report_is_vacuous, verify_outcome_names, verify_report_is_failure, verify_report_is_degraded, summarize_verify_reports, verify_summary_count, verify_covered_count, VerifyCoverageGap, verify_coverage_gap, unchecked_clauses_line } :: import("../../src/verifier/driver.yo");
+{ default_verify_run_config, verify_cache_key, verdict_of_response, solver_answer_of_response, VerifyVerdict, VerifyRunConfig, resolve_solver_sync, SolverResolution, verifier_harness_self_test, VerifyFnReport, VerifyProbeReport, VerifyFnObligation, verify_report_is_vacuous, verify_outcome_names, verify_report_is_failure, verify_report_is_degraded, summarize_verify_reports, verify_summary_count, verify_covered_count, VerifyCoverageGap, verify_coverage_gap, unchecked_clauses_report } :: import("../../src/verifier/driver.yo");
 { display_module_path, canonical_module_path } :: import("../../src/utils.yo");
 { _pointer_width } :: import("../../src/verifier/vc.yo");
 { run_vc_query, verify_cache_dir, _cache_lookup, _cache_store, verify_cache_epoch_dir_name } :: import("../../src/verifier/driver.yo");
@@ -469,11 +469,23 @@ test("probe_solver_at: a dangling path, a binary that cannot answer, one that ca
     _ => assert(false, "a binary that answers --version is Usable")
   );
 });
-test("unchecked_clauses_line: one line naming the count and that nothing checks them", {
-  line := unchecked_clauses_line(usize(3));
-  assert(line == "contracts: 3 clause(s) unchecked — nothing checks them at run time, and no command proves them in this release", &line);
-  assert(!line.contains("\n"), "one line");
-  assert(!line.contains("Z3") && !line.contains("solver"), "no build names a solver");
+test("unchecked_clauses_report: the count, then the first five clauses sorted, then how many more", {
+  mut(ids) := ArrayList(String).new();
+  ids.push(String.from("fn@b.yo:2 ensures#0"));
+  ids.push(String.from("fn@a.yo:9 decreases"));
+  two := unchecked_clauses_report(&ids);
+  assert(two == "contracts: 2 clause(s) unchecked — nothing checks them at run time, and no command proves them in this release\n  fn@a.yo:9 decreases\n  fn@b.yo:2 ensures#0", &two);
+  ids.push(String.from("fn@c.yo:1 ensures#0"));
+  ids.push(String.from("fn@c.yo:1 ensures#1"));
+  ids.push(String.from("law@d.yo:4:1 law"));
+  five := unchecked_clauses_report(&ids);
+  assert(five.contains("law@d.yo:4:1 law") && !five.contains(" more"), &five);
+  ids.push(String.from("law@e.yo:4:1 law"));
+  ids.push(String.from("law@f.yo:4:1 law"));
+  seven := unchecked_clauses_report(&ids);
+  assert(seven.contains("7 clause(s)") && seven.contains("law@d.yo:4:1 law\n  and 2 more"), &seven);
+  assert(!seven.contains("law@e.yo"), "the sixth clause is counted, not named");
+  assert(!seven.contains("Z3") && !seven.contains("solver"), "no build names a solver");
 });
 test("z3_binary_path: the solver cache's directory is named by the pin and this host's triple", {
   triple := z3_host_triple();

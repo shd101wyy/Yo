@@ -3404,13 +3404,30 @@ unchecked_clause_ids :: (
   });
   out
 });
-/// The one line a run prints when `n` of its clauses are unchecked.
-unchecked_clauses_line :: (fn(n : usize, ensures(r.contains(n.to_string()))) -> (r : String))(
-  `contracts: ${n.to_string()} clause(s) unchecked — nothing checks them at run time, and no command proves them in this release`
-);
+/// How many unchecked clauses a run's report names.
+UNCHECKED_NAMED :: usize(5);
+/// What a run prints when the clauses `ids` (`unchecked_clause_ids`) are
+/// unchecked: one line with their count, then the first `UNCHECKED_NAMED` of
+/// them, one per line, and how many more there are. The ids are sorted,
+/// because a build collects them in the order its artifacts finish.
+unchecked_clauses_report :: (
+  fn(ids : &ArrayList(String), ensures(r.contains(ids.len().to_string()))) -> (r : String)
+)({
+  mut(sorted) := ids.clone();
+  sorted.sort();
+  mut(out) := `contracts: ${ids.len().to_string()} clause(s) unchecked — nothing checks them at run time, and no command proves them in this release`;
+  (mut(i) : usize) = usize(0);
+  while((i < sorted.len()) && (i < UNCHECKED_NAMED), i = (i + usize(1)), {
+    out.push_str(`\n  ${sorted(i)}`.as_str());
+  });
+  if(sorted.len() > UNCHECKED_NAMED, {
+    out.push_str(`\n  and ${(sorted.len() - UNCHECKED_NAMED).to_string()} more`.as_str());
+  });
+  out
+});
 export(
   unchecked_clause_ids,
-  unchecked_clauses_line,
+  unchecked_clauses_report,
   VerifyRunConfig,
   default_verify_run_config,
   VerifyVerdict,

@@ -665,14 +665,17 @@ function, a refined parameter's predicate among them. Nor does anything that
 never runs: a `law`, a `lemma`, a recursive `logic` function's termination, a
 `decreases` measure, a loop's `invariant`, and an impl's contract against its
 trait's. A call whose callee's `requires` cannot run owes that clause
-unchecked too. Each of these is type-checked, and the run counts it in one
-line:
+unchecked too. Each of these is type-checked, and the run counts it and
+names the first five by function (file and row) and clause:
 
 ```text
 contracts: 3 clause(s) unchecked — nothing checks them at run time, and no command proves them in this release
+  fn@src/table.yo:12 ensures#0
+  fn@src/table.yo:40 decreases
+  law@src/table.yo:58:1 law
 ```
 
-The line is printed once per run, after everything else, and only when the
+This report is printed once per run, after everything else, and only when the
 count is not zero. A command counts the clauses of the modules it reads as its
 own:
 

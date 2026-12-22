@@ -1378,7 +1378,7 @@ for(usize(0) .. n, invariant(sum <= (i * n)), i => {
   (`yo fix` deletes the line). Every clause that can run is asserted at run time in every build. One that
   cannot run (a quantifier, `==>`, a std/spec ghost collection, `distinct`, a `logic` call; every `law`,
   `lemma`, `decreases` and loop `invariant`) is type-checked and counted in the run's one
-  `contracts: N clause(s) unchecked` line (an `accepts` that cannot run is E0948).
+  `contracts: N clause(s) unchecked` report, which names the first five (an `accepts` that cannot run is E0948).
 - Refinement aliases live in `std/spec/` (`NonZero`, `Bounded`, `Positive`, …); run-time gates
   (`check_non_zero`, `check_bounded`) construct them from unrefined values.
 

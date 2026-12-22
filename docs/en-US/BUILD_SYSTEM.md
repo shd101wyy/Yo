@@ -916,11 +916,13 @@ not std, not a dependency, and not inside a nested package with its own
 `yo.toml` (each artifact's compile is passed `--verify-package <root>`). A
 clause that can run is asserted in the built program. A clause that cannot run
 (see [FORMAL_VERIFICATION.md](FORMAL_VERIFICATION.md)) is type-checked and
-counted, and the build prints one line for all its artifacts, counting a
-clause two artifacts share once:
+counted, and the build prints one report for all its artifacts, counting a
+clause two artifacts share once and naming the first five:
 
 ```text
 contracts: 2 clause(s) unchecked — nothing checks them at run time, and no command proves them in this release
+  fn@src/table.yo:12 ensures#0
+  fn@src/table.yo:40 decreases
 ```
 
 No build calls a solver. A dependency's clauses are its own package's: its
