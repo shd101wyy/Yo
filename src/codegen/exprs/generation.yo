@@ -106,7 +106,7 @@
 { is_unit_type, is_primitive_type, is_pointer_type, is_array_type, is_never_type, is_void_type } :: import("../../types/guards.yo");
 { t_slot_pointee, TypeValue } :: import("../../types/definitions.yo");
 { get_type_trait_methods_for_type, type_id_or_empty } :: import("../../evaluator/values/type-trait-methods.yo");
-{ FunctionGenerationContext } :: import("../functions/context.yo");
+{ FunctionGenerationContext, enter_initializer, leave_initializer } :: import("../functions/context.yo");
 { set_generate_expr_fn, _call_generate_expr, call_projection_mode, index_receiver_code, shared_reference_deref_pointee } :: import("./dispatch.yo");
 { is_builtin_yo_inline_function, codegen_fatal_expr } :: import("../constants.yo");
 { generate_atom } :: import("./atom.yo");
@@ -1114,13 +1114,21 @@ generate_func_call :: (fn(expr : &AstExpr, indent : &String, context : &mut Func
   if(ast_expr_is_fn_call_of(expr, BF_ARRAY_FILL, Option(usize).Some(usize(2))), return(generate_yo_array_fill(expr, indent.clone(), context)));
   if(ast_expr_is_fn_call_of(expr, "::", Option(usize).Some(usize(2))), return(_generate_comptime_binding(expr, indent.clone(), context)));
   if(ast_expr_is_fn_call_of(expr, ":", Option(usize).Some(usize(2))), return(generate_binding(expr, indent.clone(), context)));
-  if(ast_expr_is_fn_call_of(expr, ":=", Option(usize).Some(usize(2))), match(generate_initialization_assignment(expr, indent.clone(), context), .Some(r) => return(r), .None => ()));
+  if(ast_expr_is_fn_call_of(expr, ":=", Option(usize).Some(usize(2))), {
+    enter_initializer(context, expr);
+    init_code := generate_initialization_assignment(expr, indent.clone(), context);
+    leave_initializer(context);
+    match(init_code, .Some(r) => return(r), .None => ());
+  });
   if(ast_expr_is_fn_call_of(expr, "=", Option(usize).Some(usize(2))), {
     // `cur = &place` / `cur = &mut place`: a local borrow re-point.
     if(ast_expr_is_local_borrow_mode_call(match(expr, Rc(.FnCall(_, _, Rc(ra), _, _)) => match(ra.get(usize(0)).cloned(), .Some(l) => l, .None => Rc.clone(expr.*)), Rc(.Atom(_, _)) => Rc.clone(expr.*)), Option(usize).Some(usize(1))), {
       return(generate_local_borrow_repoint(expr, indent.clone(), context));
     });
-    return(generate_assignment(expr, indent.clone(), context));
+    enter_initializer(context, expr);
+    assign_code := generate_assignment(expr, indent.clone(), context);
+    leave_initializer(context);
+    return(assign_code);
   });
   // Already-computed comptime value (non-unit, no control flow).
   //
