@@ -116,6 +116,16 @@ say why.
 take exactly that many, `_build_check_kept_position` is deleted, and the seed-run steps' `--offline` comments drop
 the Z3 reason.
 
+## Seed-gated follow-up (2026-12-22): `_clause_calls_in` states what it counts at a match
+
+**Generation A (branch `v0292/k0`):** `_clause_calls_in` (`src/verifier/driver.yo`) keeps one `ensures`. Its second
+clause, `!ast_expr_is_fn_call_of(e, name, Option(usize).None) || (r >= usize(1))`, is left out, because the v0.2.91
+seed refuses it twice over: it resolves a clause's imported names in the caller's scope, and it binds a
+`&(str, static)` parameter with its own origin
+(`issues/2026-12-22-a-static-str-parameter-is-bound-with-its-own-origin-in-the-proving-pass.md`).
+
+**Once `SEED_VERSION` carries `v0292/clause-scope` (v0.2.92 or later):** write the clause back.
+
 ## Seed-gated follow-up (2026-12-21): contract clauses go back to `&&`/`||` once the seed drops their temporaries once
 
 **Generation A (landed, branch `v0291/fix-sc-drop`):** the code generator no longer drops a short-circuit

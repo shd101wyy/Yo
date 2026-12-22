@@ -45,4 +45,4 @@ The clause is evaluated by the proving-mode predicate pass, which binds the func
 
 ## Fix
 
-Bind a reference parameter in the predicate pass over the origin its type declares, as the def-time binder does. Add a cli-case `check-a-clause-passes-a-static-str-parameter-on` with the reproducer (rc 0). It fails before the fix and passes after. Then restore the clause `_clause_calls_in` dropped (`!ast_expr_is_fn_call_of(e, name, Option(usize).None) || (r >= usize(1))`).
+Bind a reference parameter in the predicate pass over the origin its type declares, as the def-time binder does. Add a cli-case `check-a-clause-passes-a-static-str-parameter-on` with the reproducer (rc 0). It fails before the fix and passes after. Once the seed carries the fix, restore the clause `_clause_calls_in` dropped (`plans/backlog/SEED_VERSION_AUTOMATION.md`; `!ast_expr_is_fn_call_of(e, name, Option(usize).None) || (r >= usize(1))`).
