@@ -625,7 +625,8 @@ clause is checked in the generator the function's body ends in, after any
 statements before it. A clause that nothing would check is E0948: one inside a
 larger expression (`ensures(A && yields(...))`; write `ensures(A, yields(...))`),
 one that cannot run (a `forall`, `exists` or `logic` call), and one on a body
-that returns before its `gen` expression. So is a clause that reads a `&mut`
+that returns before its `gen` expression or hands that expression to `return`:
+end the body in the `gen` expression itself. So is a clause that reads a `&mut`
 parameter without `old(...)`, or a parameter the generator does not capture as
 itself: `{ n }`, `{ &n }` and `{ n : n }` capture the parameter `n`, while a
 capture named `n` that holds another value (`{ n : m }`) is not the parameter

@@ -71,6 +71,14 @@ was checked by nothing either, whatever was bound to `f`.
 `decreases` does not run in any form; it is a claim for the verifier, which
 never saw a trait member's.
 
+## What was left out of the table
+
+- The `yields` of a `?=` default written as a `fn(...)` literal ran for a second reason: two impls that take one
+  default shared its generator's body, so the second one's checks were the first one's
+  ([2026-12-23-two-impls-that-take-one-trait-default-share-its-closure-and-generator-bodies.md](2026-12-23-two-impls-that-take-one-trait-default-share-its-closure-and-generator-bodies.md)).
+- A coroutine that a trait's default returns cannot be resumed, so its clauses are not covered there
+  ([2026-12-23-a-coroutine-returned-by-a-trait-default-cannot-be-resumed.md](../2026-12-23-a-coroutine-returned-by-a-trait-default-cannot-be-resumed.md)).
+
 ## Fix
 
 - The arrow path (`src/evaluator/values/anonymous-function.yo`) calls
