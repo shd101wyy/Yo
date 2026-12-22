@@ -1,0 +1,34 @@
+// expect: E0911
+// A method over `E` copies the element of `o` into `self` through a `match` payload: at `E := &T`
+// the element stays borrowed for as long as `self` lives. Pair: generic-lend-payload-free.
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+T :: ArrayList(i32);
+Bx :: (fn(comptime(E) : Type) -> comptime(Type))(struct(v : E, w : Option(E)));
+impl(
+  generic(E : Type),
+  where(E <: Copy),
+  Bx(E),
+  take_from : (fn(self : &mut Self, o : &Self) -> unit)({
+    match(
+      o.w,
+      .Some(k) => {
+        self.v = k;
+      },
+      .None => ()
+    );
+  })
+);
+main :: (fn() -> unit)({
+  mut(base) := T.new();
+  base.push(i32(1));
+  mut(dst) := Bx(&T)(v : &base, w : .Some(&base));
+  {
+    mut(xs) := T.new();
+    xs.push(i32(7));
+    src := Bx(&T)(v : &xs, w : .Some(&xs));
+    dst.take_from(&src);
+  };
+  assert(dst.v(usize(0)) != i32(99), "read");
+});
+export(main);

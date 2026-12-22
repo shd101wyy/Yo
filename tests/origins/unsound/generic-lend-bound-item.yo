@@ -1,0 +1,35 @@
+// expect: E0911
+// Only the bound `I <: Iterator(Item := E)` relates the argument to the element stored.
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+T :: ArrayList(i32);
+Bx :: (fn(comptime(E) : Type) -> comptime(Type))(struct(v : E));
+impl(
+  generic(E : Type),
+  where(E <: Copy),
+  Bx(E),
+  from_iter : (fn(generic(I : Type), self : &mut Self, it : I, where(I <: Iterator(Item := E))) -> unit)({
+    mut(i) := it;
+    match(
+      i.next(),
+      .Some(k) => {
+        self.v = k;
+      },
+      .None => ()
+    );
+  })
+);
+main :: (fn() -> unit)({
+  mut(base) := T.new();
+  base.push(i32(1));
+  mut(dst) := Bx(&T)(v : &base);
+  {
+    mut(xs) := T.new();
+    xs.push(i32(7));
+    mut(z) := ArrayList(&T).new();
+    z.push(&xs);
+    dst.from_iter(z.into_iter());
+  };
+  assert(dst.v(usize(0)) != i32(99), "read");
+});
+export(main);

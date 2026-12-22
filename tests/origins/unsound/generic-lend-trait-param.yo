@@ -1,0 +1,36 @@
+// expect: E0911
+// A method of `Sink(E)` stores the payload of an `Option(E)`: `Self` and `E` are related by
+// the impl's `Bx(E)`, not by the trait's text.
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+T :: ArrayList(i32);
+Bx :: (fn(comptime(E) : Type) -> comptime(Type))(struct(v : E));
+Sink :: (fn(comptime(E) : Type) -> comptime(Trait))(trait(sink : (fn(self : &mut Self, o : Option(E)) -> unit)));
+impl(
+  generic(E : Type),
+  where(E <: Copy),
+  Bx(E),
+  Sink(E)(
+    sink : (fn(self : &mut Self, o : Option(E)) -> unit)({
+      match(
+        o,
+        .Some(k) => {
+          self.v = k;
+        },
+        .None => ()
+      );
+    })
+  )
+);
+main :: (fn() -> unit)({
+  mut(base) := T.new();
+  base.push(i32(1));
+  mut(dst) := Bx(&T)(v : &base);
+  {
+    mut(xs) := T.new();
+    xs.push(i32(7));
+    dst.sink(.Some(&xs));
+  };
+  assert(dst.v(usize(0)) != i32(99), "read");
+});
+export(main);

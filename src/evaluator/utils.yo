@@ -238,14 +238,16 @@ derive(BorrowMatchSourceDecl, Clone);
 /// Liveness is the entry's token range, as for every entry, so a stale entry
 /// from an ended scope is inert. A whole-holder assignment REPLACES the
 /// value, so the join clears the holder's entries first (kill + gen).
-/// O-3 (VERDICTS-37 Q3): `BorrowCaptureOuter` by capture binding id, and
-/// the capture stores waiting for their literal's end.
 /// The held slot of the parameter a capture-list entry copies, by capture
 /// binding id (`note_param_capture`).
 (g_param_capture_slots : RefCell(HashMap(usize, TypeValue))) = RefCell(HashMap(usize, TypeValue)).new(HashMap(usize, TypeValue).new());
-param_capture_slot :: (fn(cap_id : usize) -> Option(TypeValue))(
+param_capture_slot :: (
+  fn(cap_id : usize, ensures(match(&r, .Some(s) => (t_slot_is_borrow(s) || type_carries_origin(s)), .None => true))) -> (r : Option(TypeValue))
+)(
   g_param_capture_slots.with({ &cap_id }(m) => m.get(cap_id).cloned())
 );
+/// O-3 (VERDICTS-37 Q3): `BorrowCaptureOuter` by capture binding id, and
+/// the capture stores waiting for their literal's end.
 (g_borrow_capture_outer : RefCell(HashMap(usize, BorrowCaptureOuter))) = RefCell(HashMap(usize, BorrowCaptureOuter)).new(HashMap(usize, BorrowCaptureOuter).new());
 /// `f := _Slot(a).put`: the DEFINITION's function type of a fn value bound to a local, by the binding's
 /// `Variable.id`. A fn VALUE's own type is the specialized one, whose reference origins are elided
@@ -11595,7 +11597,7 @@ projection_call_root_args :: (fn(call : &AstExpr, ctx : &EvalContext) -> ArrayLi
       ),
       .None => false
     );
-    p_named := (!p_raw && !p_type_arg && (match(&res_names, .Some(rn) => fn_param_in_result_origin(&meta_ty, i, &rn.*), .None => true) || (_binder_mode_at(&binder_modes, i) == u8(1))));
+    p_named := (!p_raw && !p_type_arg && (match(&res_names, .Some(rn) => fn_param_in_result_origin(&meta_ty, i, &rn.*), .None => ((_binder_mode_at(&binder_modes, i) != u8(2)) && (_binder_mode_at(&binder_modes, i) != u8(3)))) || (_binder_mode_at(&binder_modes, i) == u8(1))));
     // Carried only through the impl's origin: the result points where the
     // argument's references do, never into the argument itself, so a
     // temporary holder (`H(x)(r : &x).get()`) is no root (R-TEMP).
@@ -11724,15 +11726,24 @@ _generic_call_result_origin_names :: (fn(call : &AstExpr, meta_ty : &TypeValue, 
 /// definition's slot type mentions, through type arguments and tuple fields,
 /// and through references when `through_refs`. A by-value result holds the
 /// binders it mentions outside every reference (`-> Option(T)` holds `T`'s
-/// references; `-> Option(&(T, p))` points where `p` says).
+/// references; `-> Option(&(T, p))` points where `p` says). Where references
+/// count, so do the variables in a binder's bounds: `it : I` with `I <:
+/// Iterator(Item := E)` gives out `E`s.
 type_var_ids_of :: (fn(ty : &TypeValue, out : &mut ArrayList(String), depth : u32, through_refs : bool) -> unit)({
   if(depth > u32(16), {
     return(());
   });
   match(
     ty,
-    Rc(.SomeT({ id : tv_id })) => if(!out.contains(&tv_id.*), {
+    Rc(.SomeT({ id : tv_id, bounds : tv_bounds })) => if(!out.contains(&tv_id.*), {
       out.push(tv_id.clone());
+      if(through_refs, {
+        tv_required := tv_bounds.required();
+        (bi : usize) = usize(0);
+        while(bi < tv_required.len(), bi = (bi + usize(1)), {
+          _bound_type_vars_into(&tv_required(bi), out, depth + u32(1));
+        });
+      });
     }),
     Rc(.Reference(tv_p, _, _)) => if(through_refs, type_var_ids_of(&tv_p.*, out, depth + u32(1), through_refs)),
     Rc(.ValueSlot(tv_vs)) => type_var_ids_of(&tv_vs.*, out, depth + u32(1), through_refs),
@@ -11756,6 +11767,43 @@ type_var_ids_of :: (fn(ty : &TypeValue, out : &mut ArrayList(String), depth : u3
     },
     _ => ()
   );
+});
+/// `type_var_ids_of` over a binder's bound: the arguments of the trait
+/// (`Pull(E)`), its associated types (`Iterator(Item := E)`), and the
+/// parameters and result of a `Fn` trait.
+_bound_type_vars_into :: (
+  fn(
+    bound : &TypeValue,
+    out : &mut ArrayList(String),
+    depth : u32,
+    // `out` only grows.
+    ensures(out.len() >= old(out.len()))
+  ) -> unit
+)({
+  parts := ArrayList(TypeValue).new();
+  match(
+    bound,
+    Rc(.TraitT({ id : b_id, assoc_constraint_types : b_assoc })) => {
+      match(lookup_trait_type_args(b_id), .Some(b_args) => parts.extend(b_args), .None => ());
+      (ai : usize) = usize(0);
+      while(ai < b_assoc.len(), ai = (ai + usize(1)), {
+        match(b_assoc.get(ai), .Some(a) => parts.push(a), .None => ());
+      });
+    },
+    Rc(.FnTraitT({ call_param_types : b_params, call_result : b_result })) => {
+      (pi : usize) = usize(0);
+      while(pi < b_params.len(), pi = (pi + usize(1)), {
+        match(b_params.get(pi), .Some(a) => parts.push(a), .None => ());
+      });
+      parts.push(Rc.clone(b_result));
+    },
+    Rc(.FutureTraitT({ output : b_out })) => parts.push(Rc.clone(b_out)),
+    _ => ()
+  );
+  (i : usize) = usize(0);
+  while(i < parts.len(), i = (i + usize(1)), {
+    type_var_ids_of(&parts(i), out, depth + u32(1), true);
+  });
 });
 /// The type of the callee of `call` as its definition writes it, its binders
 /// and its own origin names intact, given the type `ft` the call resolved to:
@@ -11789,13 +11837,21 @@ _callee_definition_type :: (
     )
   )
 );
+/// The result of `ft` elides an origin, a nominal's hidden one included: it may
+/// point into any reference parameter (O2).
+_result_leaves_an_origin_open :: (fn(ft : &TypeValue, ensures(r || (!t_slot_is_borrow(&fn_result_slot(ft)) || fn_result_origin_names(ft).is_some()))) -> (r : bool))(
+  fn_result_elides_origin(ft) || nominal_has_hidden_origin(&t_slot_pointee(&fn_result_slot(ft)))
+);
 /// How each parameter of the generic callee of `call` (`n` parameters after
 /// its specialization) reaches the type binders its by-value result holds
 /// (O-3: a type parameter's instantiation carries one origin into all its
 /// occurrences, so `pick(a : T, b : T) -> T` at `T := &U` holds what BOTH
 /// arguments hold): 1 a by-value parameter typed over one of them (its
 /// argument's references are the result's), 2 a reference whose pointee is
-/// (the references the pointee holds are), 0 neither. `.None` when the callee
+/// (the references the pointee holds are), 0 neither. A result that writes no
+/// origin and elides none holds nothing else: 3 is "neither" there, where the
+/// parameter gives it nothing. One that elides an origin too may point into any
+/// reference parameter: 4 is 2 and the argument's own place. `.None` when the callee
 /// was not specialized for this call (`record_generic_callee_type`) or its
 /// result holds no binder. The specialization cannot answer this itself: its
 /// types are the arguments' own, so its result spells only the origin the
@@ -11810,11 +11866,9 @@ _callee_definition_type :: (
 /// C2: the taken `old` froze `h` itself, so a later `h.r` read was E0911).
 /// For a call with no method receiver the callee's declared type — the
 /// `ft` the callers already hold, its binders intact — answers the same
-/// question, so it is the fallback; a method call keeps the recorded entry
-/// alone (its dispatch arm is not this one, and its receiver routes are
-/// settled behavior).
+/// question; a method's is its definition's (`callee_written_type`).
 generic_result_binder_modes :: (fn(call : &AstExpr, ft : &Option(TypeValue), n : usize, ctx : &EvalContext) -> Option(ArrayList(u8)))({
-  decl := _callee_definition_type(call, ft, ctx);
+  decl := callee_written_type(call, ft, ctx);
   decl_v := match(decl, .Some(dv) => Rc.clone(dv), .None => return(Option(ArrayList(u8)).None));
   res_vars := ArrayList(String).new();
   type_var_ids_of(&fn_result_slot(&decl_v), &mut res_vars, u32(0), false);
@@ -11822,6 +11876,8 @@ generic_result_binder_modes :: (fn(call : &AstExpr, ft : &Option(TypeValue), n :
   if((res_vars.len() == usize(0)) || (slots.len() != n), {
     return(Option(ArrayList(u8)).None);
   });
+  is_open := _result_leaves_an_origin_open(&decl_v);
+  writes_none := (!is_open && fn_result_composite_origin_names(&decl_v).is_none());
   modes := ArrayList(u8).new();
   (i : usize) = usize(0);
   while(i < slots.len(), i = (i + usize(1)), {
@@ -11837,8 +11893,8 @@ generic_result_binder_modes :: (fn(call : &AstExpr, ft : &Option(TypeValue), n :
     });
     modes.push(
       cond(
-        !shares => u8(0),
-        t_slot_is_borrow(&slot) => u8(2),
+        !shares => if(writes_none, u8(3), u8(0)),
+        t_slot_is_borrow(&slot) => if(is_open, u8(4), u8(2)),
         true => u8(1)
       )
     );
@@ -12877,6 +12933,23 @@ _origin_held_into :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, o
   );
   _origin_of_into(e, env, ctx, out, depth);
 });
+/// What a value read out of the argument `e`, lent through a reference, holds
+/// (`LentValue.held`): what the place `e` names holds, through a local
+/// reference what its referents hold.
+lent_value_held_into :: (
+  fn(
+    e : &AstExpr,
+    env : &Environment,
+    ctx : &EvalContext,
+    out : &mut ArrayList(OriginRootPlace),
+    // `out` only grows.
+    ensures(out.len() >= old(out.len()))
+  ) -> unit
+)({
+  place := ast_expr_strip_borrow_marker(e);
+  is_reference := (ast_expr_is_atom(&place) && match(get_variables_from_env(env, ast_expr_token(&place).*.value.*.clone()).last().cloned(), .Some(v) => (!v.*.is_parameter() && variable_is_reference_binding(&v)), .None => false));
+  if(!(is_reference && _deref_read_held_into(&place, env, ctx, out)), _origin_held_into(&place, env, ctx, out, u32(0)));
+});
 /// What the argument `e` passed at a reference parameter (`is_mut`: a `&mut`
 /// one) gives the call's result: the reference the parameter receives. A
 /// reference binding passed bare there (`mkh(rx)` with `rx` a capture
@@ -12955,8 +13028,10 @@ _origin_field_into :: (fn(node : &AstExpr, fi : &ExprInfo, env : &Environment, c
   // receiver carries the names its caller spelled, which may name a binding
   // of this body, `self` among them), so they are not resolved here. The
   // value holds what the body stored into the parameter, and the origins the
-  // parameter's DECLARED type names at this field (`_param_held_into`).
-  if((f_names.len() > usize(0)) && _field_read_rooted_at_parameter(node, env), {
+  // parameter's DECLARED type names at this field (`_param_held_into`): none
+  // where it writes a type variable (`o.v` of `o : &Bx(E)`), whatever type
+  // the call binds it to.
+  if(_field_read_rooted_at_parameter(node, env) && ((f_names.len() > usize(0)) || _param_read_names_no_origin(node, env, ctx)), {
     match(
       _place_chain_root_atom(node),
       .Some(fp_root) => if(match(get_variables_from_env(env, ast_expr_token(&fp_root).*.value.*.clone()).last().cloned(), .Some(fp_v) => (fp_v.*.is_parameter() || param_capture_slot(fp_v.*.id()).is_some()), .None => false), {
@@ -13001,8 +13076,8 @@ _origin_field_into :: (fn(node : &AstExpr, fi : &ExprInfo, env : &Environment, c
 /// (`_param_held_into`). A referent with no entries is kept itself. A
 /// reference that is no parameter and has no known referents (a capture that
 /// copies one) holds the origins its own type spells. `false`: `r` is a
-/// reference parameter, or a local that knows neither, and the caller reads
-/// `r` as before: its own place, which a parameter's slot names for the store
+/// reference parameter whose referent's type names an origin, or a local that
+/// knows neither, and the caller reads `r` as before: its own place, which a parameter's slot names for the store
 /// checks (`bind` gives such a binding no freeze).
 _deref_read_held_into :: (
   fn(
@@ -13026,7 +13101,7 @@ _deref_read_held_into :: (
   if(referents.len() == usize(0), {
     rt_v := match(get_variables_from_env(env, ast_expr_token(r).*.value.*.clone()).last().cloned(), .Some(v) => v, .None => return(false));
     if(is_body_parameter(&rt_v, env), {
-      return(false);
+      return(_param_part_names_no_origin(&rt_v, &ArrayList(String).new(), env, ctx));
     });
     if(param_capture_slot(rt_v.*.id()).is_some(), {
       _param_held_into(&rt_v, &ArrayList(String).new(), &_place_text(r), env, ctx, out);
@@ -13786,7 +13861,7 @@ _origin_carrying_roots_shallow :: (fn(e : &AstExpr, env : &Environment, ctx : &E
       // A receiver the result's spelled origin names (`-> H(T, self)`) is a
       // root at its own place even when its pointee also reaches a binder
       // the result holds (mode 2 above): the result holds both.
-      if((recv_mode == u8(0)) || ((recv_mode == u8(2)) && _call_origin_names_own_place(&oc_ft, &oc_names, usize(0))), {
+      if((recv_mode == u8(0)) || ((recv_mode == u8(2)) && (_call_origin_names_own_place(&oc_ft, &oc_names, usize(0)) || (_binder_mode_at(&oc_binder_modes, usize(0)) == u8(4)))), {
         match(
           recv_slot,
           .Some(rs) => if(t_slot_is_borrow(&rs), {
@@ -13835,7 +13910,7 @@ _origin_carrying_roots_shallow :: (fn(e : &AstExpr, env : &Environment, ctx : &E
           // AND the loan of `m`), so the lent place is a root too, read
           // below as a mode-0 argument's
           // (issues/fixed/2026-12-18-a-generic-constructors-holder-freezes-nothing-when-its-result-holds-a-binder.md).
-          if(!_call_origin_names_own_place(&oc_ft, &oc_names, i + oc_offset), {
+          if(!(_call_origin_names_own_place(&oc_ft, &oc_names, i + oc_offset) || (_binder_mode_at(&oc_binder_modes, i + oc_offset) == u8(4))), {
             i = (i + usize(1));
             continue;
           });
@@ -13981,7 +14056,9 @@ _with_binder_mode :: (fn(modes : &Option(ArrayList(u8)), i : usize, mode : u8) -
     // place) co-occurs with mode 2 when the result holds a binder as a type
     // argument beside the origin (`mk(m : &mut S(V)) -> H(V, m)`): the
     // caller adds the own place back (`_call_origin_names_own_place`).
-    (bm == u8(2)) => u8(2),
+    ((bm == u8(2)) || (bm == u8(4))) => u8(2),
+    // The result writes no origin: this argument gives it nothing.
+    (bm == u8(3)) => u8(1),
     true => mode
   )
 });
@@ -14775,7 +14852,7 @@ _held_origin_param :: (
 /// for a capture-list copy of a parameter (`{ b }`, `{ c : b }`) that
 /// parameter's own.
 param_held_slot :: (
-  fn(v : &Variable, env : &Environment, ctx : &EvalContext, ensures(match(&r, .Some(_) => (v.*.*.is_parameter() || param_capture_slot(v.*.*.id()).is_some()), .None => true))) -> (r : Option(TypeValue))
+  fn(v : &Variable, env : &Environment, ctx : &EvalContext, ensures(r.is_none() || !(v.*.*.is_compile_time_only() || v.*.*.is_module_level()))) -> (r : Option(TypeValue))
 )(
   cond(
     param_capture_slot(v.*.*.id()).is_some() => param_capture_slot(v.*.*.id()),
@@ -14940,12 +15017,11 @@ _push_reached_by_result :: (
     });
   });
 });
-/// The type of the callee of `call` as its definition writes it, also for a
-/// specialized callee, whose own slots spell the caller's types and elide the
-/// impl's origin parameters. `_callee_definition_type` for a callee that is no
-/// known function.
-_callee_written_type :: (
-  fn(call : &AstExpr, ft : &Option(TypeValue), ctx : &EvalContext, ensures(r.is_some() || (ft.is_none() || !ast_expr_is_atom(call)))) -> (r : Option(TypeValue))
+/// The function whose definition the callee of `call` is, or is specialized
+/// from. `.None` for a callee known by its type alone: a `Dyn` member, a trait
+/// bound's, a function or closure value.
+callee_definition_id :: (
+  fn(call : &AstExpr, ctx : &EvalContext, ensures(match(&r, .Some(id) => is_function_type(&get_func_type(id)), .None => true))) -> (r : Option(String))
 )({
   value := match(
     lookup_method_callee_value(ast_expr_id(call)),
@@ -14960,26 +15036,31 @@ _callee_written_type :: (
     &value,
     .Some(Rc(.FuncVal(fv, _))) => {
       base := match(specialized_base_of(&fv.*.*.func_id), .Some(b) => b, .None => fv.*.*.func_id.clone());
-      written := get_func_type(&base);
-      if(is_function_type(&written), {
-        return(Option(TypeValue).Some(written));
-      });
+      if(is_function_type(&get_func_type(&base)), Option(String).Some(base), Option(String).None)
     },
-    _ => ()
-  );
-  _callee_definition_type(call, ft, ctx)
+    _ => Option(String).None
+  )
 });
+/// The type of the callee of `call` as its definition writes it, also for a
+/// specialized callee, whose own slots spell the caller's types and elide the
+/// impl's origin parameters. `_callee_definition_type` for a callee that is no
+/// known function.
+callee_written_type :: (
+  fn(call : &AstExpr, ft : &Option(TypeValue), ctx : &EvalContext, ensures(r.is_some() || (ft.is_none() || !ast_expr_is_atom(call)))) -> (r : Option(TypeValue))
+)(
+  match(callee_definition_id(call, ctx), .Some(id) => Option(TypeValue).Some(get_func_type(&id)), .None => _callee_definition_type(call, ft, ctx))
+);
 /// The origins of the argument place `arg` that the result of `call` may hold
 /// through the parameter `label`: at every position where the definition's
 /// slot writes an origin or a type variable the definition's result mentions,
 /// the names of `arg`'s type there. `.None` bounds nothing: `arg` is no place
-/// of a parameter, or the result elides an origin.
+/// of a parameter, or the result elides an origin, a nominal's hidden one included.
 _result_reached_names :: (
   fn(call : &AstExpr, ft : &Option(TypeValue), label : &String, arg : &AstExpr, env : &Environment, ctx : &EvalContext, ensures(r.is_none() || (label.len() > usize(0)))) -> (r : Option(ArrayList(String)))
 )({
-  def_ft := match(_callee_written_type(call, ft, ctx), .Some(t) => t, .None => return(Option(ArrayList(String)).None));
+  def_ft := match(callee_written_type(call, ft, ctx), .Some(t) => t, .None => return(Option(ArrayList(String)).None));
   result := fn_result_slot(&def_ft);
-  if((label.len() == usize(0)) || _type_has_elided_origin(&result, u32(0)), {
+  if((label.len() == usize(0)) || _result_leaves_an_origin_open(&def_ft), {
     return(Option(ArrayList(String)).None);
   });
   labels := _func_param_labels(&def_ft);
@@ -15059,8 +15140,15 @@ _names_at_kept_positions :: (
   (kept : bool) = false;
   match(
     d,
-    Rc(.SomeT({ id : v_id })) => {
-      kept = vars.contains(&v_id.*);
+    Rc(.SomeT(_, _, _, _, _, _, _)) => {
+      own := ArrayList(String).new();
+      type_var_ids_of(d, &mut own, u32(0), true);
+      (vi : usize) = usize(0);
+      while(vi < own.len(), vi = (vi + usize(1)), {
+        if(vars.contains(&own(vi)), {
+          kept = true;
+        });
+      });
     },
     Rc(.OriginSet(o_names, _)) => {
       (oi : usize) = usize(0);
@@ -17054,9 +17142,14 @@ BorrowCaptureOuter :: struct(
 derive(BorrowCaptureOuter, Clone);
 /// The capture binding `cap_id` copies a parameter whose held slot is `slot`
 /// (`param_held_slot`): it holds the origins the parameter's type names.
-note_param_capture :: (fn(cap_id : usize, slot : &TypeValue, ensures(param_capture_slot(cap_id).is_some())) -> unit)({
-  g_param_capture_slots.with_mut({ cap_id, slot : Rc.clone(slot) }(m) => m.insert(cap_id, Rc.clone(slot)));
-});
+note_param_capture :: (fn(cap_id : usize, slot : &TypeValue) -> unit)(
+  if(t_slot_is_borrow(slot) || type_carries_origin(slot), {
+    g_param_capture_slots.with_mut({ cap_id, slot : Rc.clone(slot) }(m) => {
+      _prev := m.insert(cap_id, Rc.clone(slot));
+      ()
+    });
+  })
+);
 note_borrow_capture_outer :: (fn(cap_id : usize, entry : BorrowCaptureOuter) -> unit)({
   g_borrow_capture_outer.with_mut({ entry, cap_id }(m) => m.insert(cap_id, entry));
 });
@@ -17259,10 +17352,18 @@ apply_capture_store_joins :: (fn(cap_ids : &ArrayList(usize), env : &Environment
 /// `lhs`, the written place, narrows a parameter's to the part written:
 /// `a.r = v` with `a : &mut S(p, q)` checks what the field `r` names, not
 /// every origin of `S(p, q)`.
-place_write_join :: (fn(root : &Variable, value : &AstExpr, env : &Environment, ctx : &EvalContext, (lhs : Option(AstExpr)) ?= Option(AstExpr).None) -> Result(unit, AnyError))({
+///
+/// `held`: what `value` holds is written, not `value` (`LentValue.held`).
+place_write_join :: (
+  fn(root : &Variable, value : &AstExpr, env : &Environment, ctx : &EvalContext, (lhs : Option(AstExpr)) ?= Option(AstExpr).None, (held : bool) ?= false) -> Result(unit, AnyError)
+)({
   lb_loop_note_join_sink(root, value);
-  roots := origin_of(value, env, ctx);
-  pv_names := byvalue_param_origin_names(value, env, ctx);
+  roots := if(held, {
+    in_value := ArrayList(OriginRootPlace).new();
+    lent_value_held_into(value, env, ctx, &mut in_value);
+    in_value
+  }, origin_of(value, env, ctx));
+  pv_names := if(held, ArrayList(String).new(), byvalue_param_origin_names(value, env, ctx));
   if((roots.len() == usize(0)) && (pv_names.len() == usize(0)), {
     return(.Ok(()));
   });
@@ -17305,23 +17406,29 @@ place_write_join :: (fn(root : &Variable, value : &AstExpr, env : &Environment, 
   try(bind_join_roots_for(root, &roots, ast_expr_token(value), env, ctx, kill : false));
   .Ok(())
 });
-/// The origins the reference parameter `v`, a root of `value`, puts in it: all
-/// its type names, or for a read out of it (`x.*`, `x.*.f`) those of the part
-/// read, none where the definition writes a type variable (`x : &E`).
-_param_root_origins :: (
-  fn(v : &Variable, value : &AstExpr, env : &Environment, ctx : &EvalContext, ensures((r.len() == usize(0)) || param_declared_origin_slot(v, env, ctx).is_some())) -> (r : ArrayList(String))
+/// The part `path` of the parameter `v` (its referent when `path` is empty) is
+/// declared without an origin, as a type variable is (`x : &E`): a value read
+/// out of it holds none of `v`'s.
+_param_part_names_no_origin :: (
+  fn(v : &Variable, path : &ArrayList(String), env : &Environment, ctx : &EvalContext, ensures(!r || param_declared_origin_slot(v, env, ctx).is_some())) -> (r : bool)
+)(
+  match(
+    param_declared_origin_slot(v, env, ctx),
+    .Some(slot) => match(_param_part_origin_names(&slot, &_param_value_path(&slot, path)), .Some(ns) => (ns.len() == usize(0)), .None => false),
+    .None => false
+  )
+);
+/// `_param_part_names_no_origin` for the field read `node` rooted at a
+/// parameter.
+_param_read_names_no_origin :: (
+  fn(node : &AstExpr, env : &Environment, ctx : &EvalContext, ensures(!r || !ast_expr_is_atom(node))) -> (r : bool)
 )({
-  slot := match(param_declared_origin_slot(v, env, ctx), .Some(ds) => ds, .None => return(ArrayList(String).new()));
   steps := ArrayList(String).new();
-  part := match(
-    _pos_place_path(value, &mut steps),
-    .Some(at) => if((ast_expr_token(&at).*.value.* == v.*.*.name) && ((steps.len() > usize(0)) || is_reference_deref_site(ast_expr_token(&at))), _param_part_origin_names(&slot, &_param_value_path(&slot, &steps)), Option(ArrayList(String)).None),
-    .None => Option(ArrayList(String)).None
-  );
-  match(part, .Some(ns) => return(ns), .None => ());
-  all := ArrayList(String).new();
-  origin_param_names_of(&slot, &mut all, u32(0));
-  all
+  root := match(_pos_place_path(node, &mut steps), .Some(at) => at, .None => return(false));
+  if(steps.len() == usize(0), {
+    return(false);
+  });
+  match(get_variables_from_env(env, ast_expr_token(&root).*.value.*.clone()).last().cloned(), .Some(v) => _param_part_names_no_origin(&v, &steps, env, ctx), .None => false)
 });
 /// A store into the part of the parameter `root` that the written place `lhs`
 /// reaches (`root.*` without one), where the definition writes a type variable
@@ -17358,7 +17465,19 @@ _type_variable_store_check :: (
       .Some(hn) => Option(String).Some(hn),
       .None => match(
         get_variables_from_env(env, rp.place.root_name.clone()).last().cloned(),
-        .Some(rv) => if((rp.place.root_name != root.*.*.name) && is_body_parameter(&rv, env), _param_root_origins(&rv, value, env, ctx).get(usize(0)).cloned(), Option(String).None),
+        .Some(rv) => if(
+          (rp.place.root_name != root.*.*.name) && is_body_parameter(&rv, env),
+          match(
+            param_declared_origin_slot(&rv, env, ctx),
+            .Some(ds) => {
+              own := ArrayList(String).new();
+              origin_param_names_of(&ds, &mut own, u32(0));
+              own.get(usize(0)).cloned()
+            },
+            .None => Option(String).None
+          ),
+          Option(String).None
+        ),
         .None => Option(String).None
       )
     );
@@ -17385,7 +17504,7 @@ _type_variable_store_check :: (
 /// The origins the written place `lhs` of the parameter `root` names, none
 /// when it has no place path or its part names none.
 _written_part_origin_names :: (
-  fn(root : &Variable, lhs : &Option(AstExpr), env : &Environment, ctx : &EvalContext, ensures((r.len() == usize(0)) || (root.*.*.is_parameter() || param_capture_slot(root.*.*.id()).is_some()))) -> (r : ArrayList(String))
+  fn(root : &Variable, lhs : &Option(AstExpr), env : &Environment, ctx : &EvalContext, ensures((r.len() == usize(0)) || lhs.is_some())) -> (r : ArrayList(String))
 )({
   none := ArrayList(String).new();
   l := match(lhs, .Some(e) => Rc.clone(e), .None => return(none));
@@ -19137,15 +19256,15 @@ return_check :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> Res
 /// `return_check` for a held-origin entry `p`: a result whose type spells its
 /// origins must list it, one over `static` holds none, and one that writes no
 /// origin holds none either: `-> Option(E)` holds only what came in as an `E`,
-/// whatever type a caller binds `E` to. An elided origin admits every
-/// parameter's.
+/// whatever type a caller binds `E` to. An elided origin, a hidden one of a
+/// nominal (`H :: struct(r : &T)`) included, admits every parameter's.
 _return_check_held_origin :: (
   fn(p : &LocalBorrowPlace, at : &Token, ctx : &EvalContext, ensures(p.root_name.starts_with(HELD_ORIGIN_ROOT_PREFIX) || r.is_ok())) -> (r : Result(unit, AnyError))
 )({
   rt := match(body_definition_type(ctx), .Some(t) => t, .None => return(.Ok(())));
   is_static := (fn_result_spells_static(&rt) || type_spells_checked_static(&fn_result_slot(&rt)));
   names := match(fn_result_origin_names(&rt), .Some(on) => Option(SharedList(String)).Some(on), .None => fn_result_composite_origin_names(&rt));
-  listed := match(&names, .Some(ns) => held_origin_in_result(&rt, ns, p), .None => fn_result_elides_origin(&rt));
+  listed := match(&names, .Some(ns) => held_origin_in_result(&rt, ns, p), .None => _result_leaves_an_origin_open(&rt));
   if(listed && !is_static, {
     return(.Ok(()));
   });
@@ -20038,7 +20157,7 @@ _origin_through_match_bindings :: (fn(roots : &ArrayList(OriginRootPlace), env :
   });
   out
 });
-export(HELD_ORIGIN_ROOT_PREFIX, is_held_origin_root, held_origin_name, held_origin_in_result, origins_without_held, origin_held_by_payload_into, body_definition_type, RepointHidden, variable_holds_reference_value, field_read_binds_reference, note_repoint_hidden, repoint_hidden_of, reject_repoint_to_derived_result, reject_reference_assign_not_taken, param_field_reference_store_check, instance_field_origin_names, projection_call_mode_of, unsize_root_args, projection_body_mismatch_message, ProjectionRootArg, is_temporary_operand, is_computed_reference_operand, deref_is_owning_handle_step, origin_temporary_entry, origin_temporary_root, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, ORIGIN_LOST_ROOT, origin_scope_close, ORIGIN_SCRUTINEE_ROOT, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, projection_call_root_args, cell_lend_argument, projection_call_callee_type, OriginRootPlace, origin_of, variable_holder_roots, origin_held_by, reference_value_root_held, origin_param_names_of, param_declared_origin_slot, is_body_parameter, place_write_join, rigid_param_slot, is_rigid_origin_name, origin_name_phrase, BorrowCaptureOuter, note_borrow_capture_outer, note_param_capture, param_held_slot, borrow_capture_outer, apply_capture_store_joins, holder_future_roots, bind, bind_join, bind_join_roots_for, return_check, _origin_through_match_bindings, note_ref_payload_source, ref_payload_source, note_ref_payload_held, note_borrow_match_source, borrow_match_source, n2b_roots_text, audit_origin_totality, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_opaque_call_result, type_holds_closure_loans, capture_borrow_origin, note_fn_value_definition, fn_value_definition, type_var_ids_of, deref_chain_atom, deref_chain_depth, ReborrowLink, reference_reborrow_chain, store_through_mut_join, store_via_mut_reference, store_via_targets, flow_write_back_through, local_mut_borrow_of_holder, local_shared_borrow_of_holder, expr_is_mut_reference_value, expr_is_reference_value, _static_module_level, _static_slot_param, _static_offending_root, _static_origin_reject, _static_join_subset_check, _static_offending_root_of, _static_value_offense, _static_lend_offense, _static_value_roots, byvalue_param_origin_names, yield_origin_place, is_yield_origin_root);
+export(HELD_ORIGIN_ROOT_PREFIX, is_held_origin_root, held_origin_name, held_origin_in_result, origins_without_held, origin_held_by_payload_into, lent_value_held_into, body_definition_type, callee_definition_id, callee_written_type, RepointHidden, variable_holds_reference_value, field_read_binds_reference, note_repoint_hidden, repoint_hidden_of, reject_repoint_to_derived_result, reject_reference_assign_not_taken, param_field_reference_store_check, instance_field_origin_names, projection_call_mode_of, unsize_root_args, projection_body_mismatch_message, ProjectionRootArg, is_temporary_operand, is_computed_reference_operand, deref_is_owning_handle_step, origin_temporary_entry, origin_temporary_root, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, ORIGIN_LOST_ROOT, origin_scope_close, ORIGIN_SCRUTINEE_ROOT, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, projection_call_root_args, cell_lend_argument, projection_call_callee_type, OriginRootPlace, origin_of, variable_holder_roots, origin_held_by, reference_value_root_held, origin_param_names_of, param_declared_origin_slot, is_body_parameter, place_write_join, rigid_param_slot, is_rigid_origin_name, origin_name_phrase, BorrowCaptureOuter, note_borrow_capture_outer, note_param_capture, param_held_slot, borrow_capture_outer, apply_capture_store_joins, holder_future_roots, bind, bind_join, bind_join_roots_for, return_check, _origin_through_match_bindings, note_ref_payload_source, ref_payload_source, note_ref_payload_held, note_borrow_match_source, borrow_match_source, n2b_roots_text, audit_origin_totality, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_opaque_call_result, type_holds_closure_loans, capture_borrow_origin, note_fn_value_definition, fn_value_definition, type_var_ids_of, deref_chain_atom, deref_chain_depth, ReborrowLink, reference_reborrow_chain, store_through_mut_join, store_via_mut_reference, store_via_targets, flow_write_back_through, local_mut_borrow_of_holder, local_shared_borrow_of_holder, expr_is_mut_reference_value, expr_is_reference_value, _static_module_level, _static_slot_param, _static_offending_root, _static_origin_reject, _static_join_subset_check, _static_offending_root_of, _static_value_offense, _static_lend_offense, _static_value_roots, byvalue_param_origin_names, yield_origin_place, is_yield_origin_root);
 export(drop_owned_match_binding_at_arm_end, match_scrutinee_is_capture, local_borrow_register_match_place, local_borrow_note_match_place, note_consuming_match_scrutinee, consuming_match_scrutinee_at, note_consuming_destructure_source, consuming_destructure_source_at, moved_value_help, _lb_arrow_shadows, _lb_fn_literal_binds, _lb_mentions);
 export(
   LocalBorrowPlace,

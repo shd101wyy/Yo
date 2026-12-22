@@ -1,0 +1,24 @@
+// expect: E0911
+// `generic-lend-hidden-method` as a free function.
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+T :: ArrayList(i32);
+HH :: struct(r : &T, n : i32);
+derive(HH, Copy, Clone);
+Bx :: (fn(comptime(E) : Type) -> comptime(Type))(struct(v : E));
+_take :: (fn(generic(E : Type), self : &mut Bx(E), o : &Bx(E), where(E <: Copy)) -> unit)({
+  self.v = o.v;
+});
+main :: (fn() -> unit)({
+  mut(base) := T.new();
+  base.push(i32(1));
+  mut(dst) := Bx(HH)(v : HH(r : &base, n : i32(0)));
+  {
+    mut(xs) := T.new();
+    xs.push(i32(7));
+    src := Bx(HH)(v : HH(r : &xs, n : i32(0)));
+    _take(&mut dst, &src);
+  };
+  assert(dst.v.r(usize(0)) != i32(99), "read");
+});
+export(main);

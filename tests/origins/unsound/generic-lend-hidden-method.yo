@@ -1,0 +1,29 @@
+// expect: E0911
+// `generic-lend-read-method` with `E` a struct whose origin is hidden (`HH :: struct(r : &T)`).
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+T :: ArrayList(i32);
+HH :: struct(r : &T, n : i32);
+derive(HH, Copy, Clone);
+Bx :: (fn(comptime(E) : Type) -> comptime(Type))(struct(v : E));
+impl(
+  generic(E : Type),
+  where(E <: Copy),
+  Bx(E),
+  take_from : (fn(self : &mut Self, o : &Self) -> unit)({
+    self.v = o.v;
+  })
+);
+main :: (fn() -> unit)({
+  mut(base) := T.new();
+  base.push(i32(1));
+  mut(dst) := Bx(HH)(v : HH(r : &base, n : i32(0)));
+  {
+    mut(xs) := T.new();
+    xs.push(i32(7));
+    src := Bx(HH)(v : HH(r : &xs, n : i32(0)));
+    dst.take_from(&src);
+  };
+  assert(dst.v.r(usize(0)) != i32(99), "read");
+});
+export(main);

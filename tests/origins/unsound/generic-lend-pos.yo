@@ -1,0 +1,65 @@
+// expect: accept
+// What the element borrows outlives the holder; the argument it is read out of does not have to.
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+T :: ArrayList(i32);
+Bx :: (fn(comptime(E) : Type) -> comptime(Type))(struct(v : E));
+impl(
+  generic(E : Type),
+  where(E <: Copy),
+  Bx(E),
+  take_from : (fn(self : &mut Self, o : &Self) -> unit)({
+    self.v = o.v;
+  }),
+  from_iter : (fn(generic(I : Type), self : &mut Self, it : I, where(I <: Iterator(Item := E))) -> unit)({
+    mut(i) := it;
+    match(
+      i.next(),
+      .Some(k) => {
+        self.v = k;
+      },
+      .None => ()
+    );
+  }),
+  twice : (fn(self : &mut Self, o : &Self) -> unit)({
+    self.take_from(o);
+    self.take_from(o);
+  })
+);
+_take :: (fn(generic(E : Type), self : &mut Bx(E), o : &Bx(E), where(E <: Copy)) -> unit)({
+  self.v = o.v;
+});
+main :: (fn() -> unit)({
+  mut(base) := T.new();
+  base.push(i32(1));
+  mut(xs) := T.new();
+  xs.push(i32(7));
+  mut(dst) := Bx(&T)(v : &base);
+  {
+    src := Bx(&T)(v : &xs);
+    dst.take_from(&src);
+  };
+  assert(dst.v(usize(0)) == i32(7), "method");
+  {
+    src := Bx(&T)(v : &base);
+    _take(&mut dst, &src);
+  };
+  assert(dst.v(usize(0)) == i32(1), "free function");
+  {
+    src := Bx(&T)(v : &xs);
+    s := &src;
+    dst.twice(s);
+  };
+  assert(dst.v(usize(0)) == i32(7), "through a method and a local reference");
+  mut(l) := ArrayList(&T).new();
+  {
+    mut(z) := ArrayList(&T).new();
+    z.push(&base);
+    l.append(&mut z);
+    z.push(&base);
+    dst.from_iter(z.into_iter());
+  };
+  assert(l(usize(0))(usize(0)) == i32(1), "append");
+  assert(dst.v(usize(0)) == i32(1), "iterator");
+});
+export(main);
