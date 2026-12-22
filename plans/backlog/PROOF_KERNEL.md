@@ -233,16 +233,26 @@ the name `BigNat`, the two traps, the exponent `u32` with no cap, radix 2..=36, 
 its own, and no `FromIntLiteral` (registry row `PROOF_KERNEL.K1-bignat-surface`). The E0401 hint for `BigUint`,
 `BigInt` and `BigInteger` is a small lane of its own after K1 lands, because it changes `src/`.
 
-**K2 as built so far (branch `v0293/k2`, 2026-12-22).** The reader, universe levels, substitution, typing,
-reduction and conversion, and `yo kernel check <export>` (exit 0 accepted, 1 refused, 2 not judged). Inductive types
-and quotients are not checked yet: an export that declares one is "not judged".
+**K2 as built so far (branch `v0293/k2`, 2026-12-22).** `yo kernel check <export>` (exit 0 accepted, 1 refused, 2
+not judged) judges every kind of declaration of format 3.2.0: definitions, theorems, axioms, opaque constants, the
+quotient, and inductive types (mutual and nested too), whose flags, recursors and computation rules are derived and
+compared with the exported ones. `scripts/kernel-arena.py` is the gate over the arena's suite, pinned by hash. It is
+not a CI job yet: the arena replaces its tarball under one name, so CI needs a copy that does not move. Not done
+either: the nightly job, and `good/perf/gf3-matrix-product`, which is not judged because `Nat.land`, `Nat.lor`,
+`Nat.xor` and `Nat.gcd` unfold (they are defined by well-founded recursion, and their equations are not checked yet).
+
+**Computing on naturals is earned (row `PROOF_KERNEL.K2-earned-nat`).** Lean's kernel computes `Nat.add` and the
+others by name and trusts the file for what they mean. This kernel first shows, by conversion and with nothing
+computed, that the definition in the file satisfies the equations that determine the operation. An operation that does
+not is an ordinary definition, so a forged prelude is checked as it is written.
 
 Two facts differ from the row above, read from the arena on 2026-12-22. The suite and `lean4export` moved to format
 3.2.0 and to the theory of Lean v4.38.0-rc1 (Lean issue #14977): each inductive type carries five flags that a kernel
 validates, byte arrays have literals, two unit-like values are equal, and `Acc` no longer eliminates into `Type`.
 The tarball of 2026-12-21 (sha256 `c409eb8119054fc76bf4bd2606f20fc73f775c7c2a560e8783a2836644555d8f`, 12,435,985
 bytes) holds 248 valid and 218 invalid exports, and not the 11 corner cases. The rule book is `src/kernel/*.cpp` at
-that Lean tag. A limit of this kernel (depth, steps, the size of a numeral) is "not judged" and never a yes.
+that Lean tag. Only that theory is implemented: a 3.1.0 file is read, and an inductive type in it, which has no
+flags, is not judged (row `PROOF_KERNEL.K2-dialect`). A limit of this kernel (depth, steps, the size of a numeral) is "not judged" and never a yes.
 
 **Before v0.3.0 (maintainer, 2026-12-19: "Can we plan the checker to be implemented and verified before
 v0.3.0").** K1, K2, KS and K3 are placed in the three releases before it. At the tree's pace of a release every

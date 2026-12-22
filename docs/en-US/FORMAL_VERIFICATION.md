@@ -1677,3 +1677,33 @@ refuted obligation fails them with its counter-example. To run `yo verify`
 over a source root as a step of the build DAG, declare a verification step in
 `build.yo` — see
 [BUILD_SYSTEM.md § Verification steps](BUILD_SYSTEM.md#verification-steps).
+
+## Checking a Lean proof: `yo kernel check`
+
+`yo` contains a proof kernel for the type theory of Lean 4: a small program that
+checks a finished proof and trusts nothing that produced it. It reads the file
+[`lean4export`](https://github.com/leanprover/lean4export) writes (format 3.2,
+from Lean v4.38 on). It never reads Yo source, and no Yo contract is proved with
+it.
+
+```bash
+yo kernel check Nat.ndjson
+yo kernel check Nat.ndjson --axioms propext,Classical.choice,Quot.sound
+```
+
+The exit code is the verdict:
+
+| Code | Verdict | Meaning |
+| --- | --- | --- |
+| 0 | accepted | every declaration in the file holds |
+| 1 | refused | a declaration, or the file, breaks a rule; the line and the name are printed |
+| 2 | not judged | the kernel stopped at a limit of its own, or does not know the format |
+
+An accepted file rests on the axioms it states, and the report lists them. With
+`--axioms` any other axiom is refused. A declaration marked `unsafe` or
+`partial` is skipped and counted, and nothing may refer to it.
+
+The natural number operations (`Nat.add`, `Nat.mul`, …) are computed on big
+numbers only after the definition in the file has been shown to be that
+operation. A file that defines `Nat.add` as something else is checked as it
+stands.

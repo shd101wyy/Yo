@@ -11,150 +11,148 @@ mix :: (fn(a : u32, b : u32, ensures((a != u32(0)) || (b != u32(0)) || (r == u32
   x = (x ^ (x >> u32(32)));
   u32(x & u64(4294967295))
 });
-/// The hash chains of one arena. Entry `i` of the arena has entry `i` here:
-/// its hash, and the entry before it in the same bucket. A chain is newest
-/// first, so `truncate` can pop the newest entries and leave the rest as they
-/// were.
+/// What `Chains` keeps of one entry: its hash, and the entry before it in the
+/// same bucket.
+_Link :: struct(hash : u32, next : u32);
+derive(_Link, Copy, Clone);
+/// The hash chains of one arena. Entry `i` of the arena has entry `i` here. A
+/// chain is newest first, so `truncate` can pop the newest entries and leave
+/// the rest as they were.
 Chains :: struct(
   _heads : ArrayList(u32),
-  _next : ArrayList(u32),
-  _hash : ArrayList(u32)
+  _links : ArrayList(_Link)
 );
 impl(
   Chains,
-  new : (fn(ensures(r._next.is_empty())) -> (r : Self))({
+  new : (fn(ensures(r._links.is_empty())) -> (r : Self))({
     mut(h) := ArrayList(u32).new();
     h.resize(usize(1024), &NONE);
-    Self(_heads : h, _next : ArrayList(u32).new(), _hash : ArrayList(u32).new())
+    Self(_heads : h, _links : ArrayList(_Link).new())
   }),
   /// How many entries the arena has.
-  len : (fn(self : &Self, ensures(r == self._hash.len())) -> (r : usize))(self._next.len()),
+  len : (fn(self : &Self, ensures(r == self._links.len())) -> (r : usize))(self._links.len()),
   /// The newest entry in the bucket of `h`, or `NONE`.
-  first : (fn(self : &Self, h : u32, ensures((r == NONE) || (usize(r) < self._next.len()))) -> (r : u32))(
+  first : (fn(self : &Self, h : u32, ensures((r == NONE) || (usize(r) < self._links.len()))) -> (r : u32))(
     self._heads(usize(h) & (self._heads.len() - usize(1)))
   ),
   /// The next older entry in the bucket of entry `i`, or `NONE`.
-  next : (fn(self : &Self, i : u32, ensures((r == NONE) || (r < i))) -> (r : u32))(self._next(usize(i))),
+  next : (fn(self : &Self, i : u32, ensures((r == NONE) || (r < i))) -> (r : u32))(self._links(usize(i)).next),
   /// The hash entry `i` was added with.
-  hash : (fn(self : &Self, i : u32, ensures(r == self._hash(usize(i)))) -> (r : u32))(self._hash(usize(i))),
+  hash : (fn(self : &Self, i : u32, ensures(r == self._links(usize(i)).hash)) -> (r : u32))(self._links(usize(i)).hash),
   /// Adds the arena's next entry under the hash `h` and returns its id.
-  add : (fn(self : &mut Self, h : u32, ensures(usize(r) == (self._next.len() - usize(1)))) -> (r : u32))({
-    if(self._next.len() >= self._heads.len(), self._grow());
-    i := u32(self._next.len());
+  add : (fn(self : &mut Self, h : u32, ensures(usize(r) == (self._links.len() - usize(1)))) -> (r : u32))({
+    if(self._links.len() >= self._heads.len(), self._grow());
+    i := u32(self._links.len());
     b := (usize(h) & (self._heads.len() - usize(1)));
-    self._next.push(self._heads(b));
-    self._hash.push(h);
+    self._links.push(_Link(hash : h, next : self._heads(b)));
     self._heads(b) = i;
     i
   }),
   /// Doubles the buckets and threads every entry again, oldest first.
-  _grow : (fn(self : &mut Self, ensures(self._heads.len() > self._next.len())) -> unit)({
+  _grow : (fn(self : &mut Self, ensures(self._heads.len() > self._links.len())) -> unit)({
     n := (self._heads.len() * usize(2));
     self._heads.clear();
     self._heads.resize(n, &NONE);
     (mut(i) : usize) = usize(0);
-    while(i < self._hash.len(), i = (i + usize(1)), {
-      b := (usize(self._hash(i)) & (n - usize(1)));
-      self._next(i) = self._heads(b);
+    while(i < self._links.len(), i = (i + usize(1)), {
+      h := self._links(i).hash;
+      b := (usize(h) & (n - usize(1)));
+      self._links(i) = _Link(hash : h, next : self._heads(b));
       self._heads(b) = u32(i);
     });
   }),
   /// Forgets every entry from `n` on.
-  truncate : (fn(self : &mut Self, n : usize, ensures(self._next.len() <= n)) -> unit)({
+  truncate : (fn(self : &mut Self, n : usize, ensures(self._links.len() <= n)) -> unit)({
     mask := (self._heads.len() - usize(1));
-    while(self._next.len() > n, {
-      i := (self._next.len() - usize(1));
-      self._heads(usize(self._hash(i)) & mask) = self._next(i);
-      self._next.pop();
-      self._hash.pop();
+    while(self._links.len() > n, {
+      l := self._links(self._links.len() - usize(1));
+      self._heads(usize(l.hash) & mask) = l.next;
+      self._links.pop();
     });
   })
 );
+/// An entry of a `Memo`. It is empty when its epoch is not the map's.
+_Slot :: struct(key : u64, val : u32, epoch : u32);
+derive(_Slot, Copy, Clone);
 /// A map from a pair of ids to an id. `clear` starts a new epoch, so emptying
-/// a large map costs nothing; a slot of an older epoch reads as empty.
+/// a large map costs nothing. Only the first `_size` slots are in use: a map
+/// that was large once and holds little now stays in a few cache lines.
 Memo :: struct(
-  _key : ArrayList(u64),
-  _val : ArrayList(u32),
-  _epoch : ArrayList(u32),
+  _slots : ArrayList(_Slot),
+  _size : usize,
   _now : u32,
   _count : usize
 );
 _MEMO_START :: usize(64);
+_NO_SLOT :: _Slot(key : u64(0), val : u32(0), epoch : u32(0));
 impl(
   Memo,
   new : (fn(ensures(r._count == usize(0))) -> (r : Self))({
-    mut(k) := ArrayList(u64).new();
-    k.resize(_MEMO_START, &u64(0));
-    mut(v) := ArrayList(u32).new();
-    v.resize(_MEMO_START, &u32(0));
-    mut(e) := ArrayList(u32).new();
-    e.resize(_MEMO_START, &u32(0));
-    Self(_key : k, _val : v, _epoch : e, _now : u32(1), _count : usize(0))
+    mut(s) := ArrayList(_Slot).new();
+    s.resize(_MEMO_START, &_NO_SLOT);
+    Self(_slots : s, _size : _MEMO_START, _now : u32(1), _count : usize(0))
   }),
   /// How many pairs the map holds.
-  len : (fn(self : &Self, ensures(r <= self._key.len())) -> (r : usize))(self._count),
+  len : (fn(self : &Self, ensures(r <= self._size)) -> (r : usize))(self._count),
   /// Empties the map.
-  clear : (fn(self : &mut Self, ensures(self._count == usize(0))) -> unit)({
+  clear : (fn(self : &mut Self, ensures((self._count == usize(0)) && (self._size == _MEMO_START))) -> unit)({
     self._count = usize(0);
+    self._size = _MEMO_START;
+    self._renew();
+  }),
+  /// Starts an epoch in which every slot is empty.
+  _renew : (fn(self : &mut Self, ensures(self._now > u32(0))) -> unit)({
     if(self._now == u32(4294967295), {
-      n := self._epoch.len();
-      self._epoch.clear();
-      self._epoch.resize(n, &u32(0));
+      n := self._slots.len();
+      self._slots.clear();
+      self._slots.resize(n, &_NO_SLOT);
       self._now = u32(0);
     });
     self._now = (self._now + u32(1));
   }),
   /// The slot that holds `k`, or the empty one where it belongs.
-  _slot : (fn(self : &Self, k : u64, ensures((self._epoch(r) != self._now) || (self._key(r) == k))) -> (r : usize))({
-    mask := (self._key.len() - usize(1));
-    h := mix(u32(k >> u32(32)), u32(k & u64(4294967295)));
-    (mut(i) : usize) = (usize(h) & mask);
-    while((self._epoch(i) == self._now) && (self._key(i) != k), {
+  _slot : (fn(self : &Self, k : u64, ensures(r < self._size)) -> (r : usize))({
+    mask := (self._size - usize(1));
+    (mut(i) : usize) = (usize(mix(u32(k >> u32(32)), u32(k & u64(4294967295)))) & mask);
+    while(self._holds_other(i, k), {
       i = ((i + usize(1)) & mask);
     });
     i
   }),
+  /// Whether slot `i` is taken by another key than `k`.
+  _holds_other : (fn(self : &Self, i : usize, k : u64, ensures(!r || (self._count > usize(0)))) -> (r : bool))({
+    s := self._slots(i);
+    (s.epoch == self._now) && (s.key != k)
+  }),
   /// The id stored for `(a, b)`, or `NONE`.
   get : (fn(self : &Self, a : u32, b : u32, ensures((self._count > usize(0)) || (r == NONE))) -> (r : u32))({
-    i := self._slot((u64(a) << u32(32)) | u64(b));
-    if(self._epoch(i) == self._now, self._val(i), NONE)
+    s := self._slots(self._slot((u64(a) << u32(32)) | u64(b)));
+    if(s.epoch == self._now, s.val, NONE)
   }),
   /// Stores `v` for `(a, b)`.
   put : (fn(self : &mut Self, a : u32, b : u32, v : u32, ensures(self._count > usize(0))) -> unit)({
-    if(((self._count + usize(1)) * usize(2)) > self._key.len(), self._grow());
+    if(((self._count + usize(1)) * usize(2)) > self._size, self._grow());
     k := ((u64(a) << u32(32)) | u64(b));
     i := self._slot(k);
-    if(self._epoch(i) != self._now, {
-      self._epoch(i) = self._now;
-      self._key(i) = k;
+    if(self._slots(i).epoch != self._now, {
       self._count = (self._count + usize(1));
     });
-    self._val(i) = v;
+    self._slots(i) = _Slot(key : k, val : v, epoch : self._now);
   }),
-  _grow : (fn(self : &mut Self, ensures(self._key.len() > self._count)) -> unit)({
-    n := (self._key.len() * usize(2));
-    mut(ok) := ArrayList(u64).new();
-    mut(ov) := ArrayList(u32).new();
+  /// Doubles the slots in use and puts every pair in its new place.
+  _grow : (fn(self : &mut Self, ensures(self._size > self._count)) -> unit)({
+    mut(old_slots) := ArrayList(_Slot).with_capacity(self._count);
     (mut(i) : usize) = usize(0);
-    while(i < self._key.len(), i = (i + usize(1)), {
-      if(self._epoch(i) == self._now, {
-        ok.push(self._key(i));
-        ov.push(self._val(i));
-      });
+    while(i < self._size, i = (i + usize(1)), {
+      s := self._slots(i);
+      if(s.epoch == self._now, old_slots.push(s));
     });
-    self._key.clear();
-    self._key.resize(n, &u64(0));
-    self._val.clear();
-    self._val.resize(n, &u32(0));
-    self._epoch.clear();
-    self._epoch.resize(n, &u32(0));
-    self._now = u32(1);
-    i = usize(0);
-    while(i < ok.len(), i = (i + usize(1)), {
-      j := self._slot(ok(i));
-      self._epoch(j) = self._now;
-      self._key(j) = ok(i);
-      self._val(j) = ov(i);
+    self._renew();
+    self._size = (self._size * usize(2));
+    if(self._size > self._slots.len(), self._slots.resize(self._size, &_NO_SLOT));
+    for(&old_slots, s => {
+      j := self._slot(s.key);
+      self._slots(j) = _Slot(key : s.key, val : s.val, epoch : self._now);
     });
   })
 );

@@ -134,6 +134,13 @@ MAX_TERMS :: usize(500000000);
 /// A pair of terms, for the loops that rewrite both sides of a conversion.
 _Two :: struct(t : u32, s : u32);
 derive(_Two, Copy, Clone);
+/// A term `e`, which `key` reduces to and `Checker._computes` holds of, that
+/// waits for one of its arguments. `first` is the value of its first argument
+/// once that is known, else `NONE`.
+_Wait :: struct(key : u32, e : u32, first : u32);
+derive(_Wait, Copy, Clone);
+/// The most terms that may wait at once.
+MAX_WAITS :: usize(100000000);
 /// What one step of lazy unfolding found.
 _Step :: enum(Equal, Different, Stuck, Continue);
 derive(_Step, Copy, Clone, Eq(_Step));
@@ -160,6 +167,8 @@ Checker :: struct(
   _core : Memo,
   _whnf : Memo,
   _equal : Memo,
+  _different : Memo,
+  /// Applications of one definition whose arguments differ.
   _unequal : Memo,
   _unit : Memo,
   /// The values of constants and the right sides of rules, at given levels.
@@ -188,6 +197,7 @@ impl(
       _core : Memo.new(),
       _whnf : Memo.new(),
       _equal : Memo.new(),
+      _different : Memo.new(),
       _unequal : Memo.new(),
       _unit : Memo.new(),
       _values : Memo.new(),
@@ -206,6 +216,7 @@ impl(
     self._core.clear();
     self._whnf.clear();
     self._equal.clear();
+    self._different.clear();
     self._unequal.clear();
     self._unit.clear();
     self._values.clear();
@@ -926,37 +937,124 @@ impl(
     });
     apply(&mut self.st, v, &args)
   }),
-  /// The weak head normal form of `t`.
+  /// The weak head normal form of `t`. The arguments of `Nat.succ` and of the
+  /// computed operations wait in a list instead of on the stack: a sum of a
+  /// million terms nests a million of them.
   whnf : (fn(self : &mut Self, t : u32, ensures(match(&r, .Ok(w_out) => (self.st.term(w_out.*).lbr == u32(0)), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
-    k := self.st.term(t).kind;
-    if((k == T_SORT) || (k == T_PI) || (k == T_LAM) || (k >= T_NAT), {
-      return(.Ok(t));
-    });
-    hit := self._whnf.get(t, u32(0));
+    hit := self._whnf_known(t);
     if(hit != NONE, {
       return(.Ok(hit));
     });
     try(self._enter());
-    (mut(e) : u32) = t;
-    (mut(done) : bool) = false;
-    while(!done, {
-      e = try(self.whnf_core(e, false));
-      v := try(self._reduce_nat(e));
-      if(v != NONE, {
-        e = v;
-        done = true;
-      }, {
-        next := self._unfold(e);
-        if(next == NONE, {
-          done = true;
-        }, {
-          e = next;
+    mut(waits) := ArrayList(_Wait).new();
+    (mut(w) : u32) = try(self._whnf_run(t, t, &mut waits));
+    while(!waits.is_empty(), {
+      if(waits.len() > MAX_WAITS, {
+        return(.Err(.TooDeep));
+      });
+      if(w == NONE, {
+        // The last argument to wait for is to be reduced itself.
+        x := self._waited(waits(waits.len() - usize(1)));
+        w = self._whnf_known(x);
+        if(w == NONE, {
+          self._steps = (self._steps + u64(1));
+          if(self._steps > MAX_STEPS, {
+            return(.Err(.TooManySteps));
+          });
+          w = try(self._whnf_run(x, x, &mut waits));
         });
+      }, {
+        (mut(f) : _Wait) = waits(waits.len() - usize(1));
+        waits.pop();
+        v := self._as_nat(w);
+        cond(
+          (v == NONE) => {
+            next := self._unfold(f.e);
+            if(next == NONE, {
+              self._whnf.put(f.key, u32(0), f.e);
+              w = f.e;
+            }, {
+              w = try(self._whnf_run(f.key, next, &mut waits));
+            });
+          },
+          ((f.first == NONE) && (self.st.term(f.e).a != self.known.nat_succ)) => {
+            f.first = v;
+            waits.push(f);
+            w = NONE;
+          },
+          true => {
+            w = try(self._nat_result(f.e, f.first, v));
+            self._whnf.put(f.key, u32(0), w);
+          }
+        );
       });
     });
     self._leave();
-    self._whnf.put(t, u32(0), e);
+    .Ok(w)
+  }),
+  /// The weak head normal form of `t` when a look finds it, else `NONE`.
+  _whnf_known : (fn(self : &Self, t : u32, ensures((r != NONE) || (self.st.term(t).kind < T_NAT))) -> (r : u32))({
+    k := self.st.term(t).kind;
+    if((k == T_SORT) || (k == T_PI) || (k == T_LAM) || (k >= T_NAT), t, self._whnf.get(t, u32(0)))
+  }),
+  /// Reduces `e`, a form of `key`, until it is normal, which is remembered and
+  /// returned, or until it waits for a number: then `waits` has one more entry
+  /// and the answer is `NONE`.
+  _whnf_run : (fn(self : &mut Self, key : u32, e0 : u32, waits : &mut ArrayList(_Wait), ensures(match(&r, .Ok(w_out) => ((w_out.* == NONE) || (self.st.term(w_out.*).lbr == u32(0))), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
+    (mut(e) : u32) = e0;
+    (mut(done) : bool) = false;
+    while(!done, {
+      e = try(self.whnf_core(e, false));
+      if(self._computes(e), {
+        waits.push(_Wait(key : key, e : e, first : NONE));
+        return(.Ok(NONE));
+      });
+      next := self._unfold(e);
+      if(next == NONE, {
+        done = true;
+      }, {
+        e = next;
+      });
+    });
+    self._whnf.put(key, u32(0), e);
     .Ok(e)
+  }),
+  /// Whether `t` is `Nat.succ` or a computed operation with its arguments, so
+  /// that it is one step when they are literals.
+  _computes : (fn(self : &Self, t : u32, ensures(!r || self.nat_ok)) -> (r : bool))({
+    n := self.st.term(t);
+    if(!self.nat_ok || (n.kind != T_APP), {
+      return(false);
+    });
+    if(n.a == self.known.nat_succ, {
+      return(true);
+    });
+    m := self.st.term(n.a);
+    (m.kind == T_APP) && (self.ops.get(m.a, u32(0)) != NONE)
+  }),
+  /// The argument `f` waits for.
+  _waited : (fn(self : &Self, f : _Wait, requires(self._computes(f.e)), ensures((f.first == NONE) || (r == self.st.term(f.e).b))) -> (r : u32))({
+    n := self.st.term(f.e);
+    if((f.first == NONE) && (n.a != self.known.nat_succ), self.st.term(n.a).b, n.b)
+  }),
+  /// The value of `e` when its arguments are the literals `first` and `last`,
+  /// or `last` alone for `Nat.succ`.
+  _nat_result : (fn(self : &mut Self, e : u32, first : u32, last : u32, requires(self._computes(e) && self.st.is_nat(last)), ensures(match(&r, .Ok(x_out) => (self.st.is_nat(x_out.*) || (x_out.* == self.known.bool_true) || (x_out.* == self.known.bool_false)), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
+    n := self.st.term(e);
+    y := self.st.nat_value(last);
+    if(n.a == self.known.nat_succ, {
+      s := y.add(&BigNat.one());
+      try(fits(s.bits()));
+      return(.Ok(self.st.nat(s)));
+    });
+    x := self.st.nat_value(first);
+    .Ok(
+      match(
+        try(compute(self.ops.get(self.st.term(n.a).a, u32(0)), &x, &y)),
+        .Num(v) => self.st.nat(v),
+        .Truth(v) => if(v, self.known.bool_true, self.known.bool_false)
+      )
+    )
   }),
   /// `Nat.zero` as the literal it is, a literal as itself, and `NONE` for any
   /// other term.
@@ -970,56 +1068,49 @@ impl(
   /// `Nat.succ` or a computed operation applied to literals, in one step; or
   /// `NONE`.
   _reduce_nat : (fn(self : &mut Self, t : u32, ensures(match(&r, .Ok(x_out) => ((x_out.* == NONE) || self.nat_ok), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
-    n := self.st.term(t);
-    if(!self.nat_ok || (n.kind != T_APP), {
+    if(!self._computes(t), {
       return(.Ok(NONE));
     });
-    if(n.a == self.known.nat_succ, {
-      w := try(self.whnf(n.b));
-      v := self._as_nat(w);
-      if(v == NONE, {
+    n := self.st.term(t);
+    (mut(a) : u32) = NONE;
+    if(n.a != self.known.nat_succ, {
+      wa := try(self.whnf(self.st.term(n.a).b));
+      a = self._as_nat(wa);
+      if(a == NONE, {
         return(.Ok(NONE));
       });
-      s := self.st.nat_value(v).add(&BigNat.one());
-      try(fits(s.bits()));
-      return(.Ok(self.st.nat(s)));
-    });
-    m := self.st.term(n.a);
-    op := if(m.kind == T_APP, self.ops.get(m.a, u32(0)), NONE);
-    if(op == NONE, {
-      return(.Ok(NONE));
-    });
-    wa := try(self.whnf(m.b));
-    a := self._as_nat(wa);
-    if(a == NONE, {
-      return(.Ok(NONE));
     });
     wb := try(self.whnf(n.b));
     b := self._as_nat(wb);
     if(b == NONE, {
       return(.Ok(NONE));
     });
-    x := self.st.nat_value(a);
-    y := self.st.nat_value(b);
-    .Ok(
-      match(
-        try(compute(op, &x, &y)),
-        .Num(v) => self.st.nat(v),
-        .Truth(v) => if(v, self.known.bool_true, self.known.bool_false)
-      )
-    )
+    .Ok(try(self._nat_result(t, a, b)))
   }),
   // ── Conversion ──────────────────────────────────────────────────────────
   /// Whether `t` and `s`, which have types, are equal by definition. A `false`
   /// may be wrong for terms whose types differ, a `true` never is.
   def_eq : (fn(self : &mut Self, t : u32, s : u32, ensures(match(&r, .Ok(b_out) => (b_out.* || (t != s)), .Err(_) => true))) -> (r : Result(bool, KernelError)))({
-    try(self._enter());
-    b := try(self._convert(t, s));
-    self._leave();
-    if(b && (t != s), {
-      self._equal.put(t.min(s), t.max(s), u32(1));
+    if(t == s, {
+      return(.Ok(true));
     });
-    .Ok(b)
+    try(self._enter());
+    // Every pair on the way has the answer of the last one.
+    mut(pairs) := ArrayList(_Two).new();
+    (mut(p) : _Two) = _Two(t : t, s : s);
+    (mut(b) : Option(bool)) = .None;
+    while(b.is_none(), {
+      pairs.push(p);
+      b = try(self._convert(&mut p));
+    });
+    self._leave();
+    yes := (b == .Some(true));
+    for(&pairs, q => {
+      lo := q.t.min(q.s);
+      hi := q.t.max(q.s);
+      if(yes, self._equal.put(lo, hi, u32(1)), self._different.put(lo, hi, u32(1)));
+    });
+    .Ok(yes)
   }),
   _known_equal : (fn(self : &Self, t : u32, s : u32, ensures(r || (t != s))) -> (r : bool))(
     (t == s) || (self._equal.get(t.min(s), t.max(s)) != NONE)
@@ -1028,6 +1119,9 @@ impl(
   _quick : (fn(self : &mut Self, t : u32, s : u32, ensures(match(&r, .Ok(.Some(b_out)) => (b_out.* || (t != s)), _ => true))) -> (r : Result(Option(bool), KernelError)))({
     if(self._known_equal(t, s), {
       return(.Ok(.Some(true)));
+    });
+    if(self._different.get(t.min(s), t.max(s)) != NONE, {
+      return(.Ok(.Some(false)));
     });
     a := self.st.term(t);
     b := self.st.term(s);
@@ -1119,95 +1213,135 @@ impl(
     b := try(self.infer(s));
     .Ok(.Some(try(self.def_eq(a, b))))
   }),
-  _convert : (fn(self : &mut Self, t : u32, s : u32, ensures(match(&r, .Ok(b_out) => (b_out.* || (t != s)), .Err(_) => true))) -> (r : Result(bool, KernelError)))({
-    match(try(self._quick(t, s)), .Some(b) => return(.Ok(b)), .None => ());
+  /// Compares the two sides of `q`. The answer `.None` is "as much as the two
+  /// sides of `q` now are", which are other terms than before.
+  _convert : (fn(self : &mut Self, q : &mut _Two, ensures(match(&r, .Ok(.None) => ((q.t != old(q.t)) || (q.s != old(q.s))), _ => true))) -> (r : Result(Option(bool), KernelError)))({
+    t := q.t;
+    s := q.s;
+    match(try(self._quick(t, s)), .Some(b) => return(.Ok(.Some(b))), .None => ());
     // A proof by reflection: `Bool.true` against a closed term is an evaluation.
     if((s == self.known.bool_true) && (self._eager || !self.st.term(t).has_fvar), {
       w := try(self.whnf(t));
       if(w == self.known.bool_true, {
-        return(.Ok(true));
+        return(.Ok(.Some(true)));
       });
     });
-    match(try(self._proofs(t, s)), .Some(b) => return(.Ok(b)), .None => ());
+    match(try(self._proofs(t, s)), .Some(b) => return(.Ok(.Some(b))), .None => ());
     // A projection keeps its structure for now, so that `a.i` and `b.i` are
     // compared as `a` and `b` before either is computed.
     t1 := try(self.whnf_core(t, true));
     s1 := try(self.whnf_core(s, true));
     if((t1 != t) || (s1 != s), {
-      match(try(self._quick(t1, s1)), .Some(b) => return(.Ok(b)), .None => ());
+      match(try(self._quick(t1, s1)), .Some(b) => return(.Ok(.Some(b))), .None => ());
     });
     (mut(p) : _Two) = _Two(t : t1, s : s1);
-    match(try(self._lazy(&mut p)), .Some(b) => return(.Ok(b)), .None => ());
+    match(try(self._lazy(&mut p)), .Some(b) => return(.Ok(.Some(b))), .None => ());
     a := self.st.term(p.t);
     b := self.st.term(p.s);
     if((a.kind == T_CONST) && (b.kind == T_CONST) && (a.a == b.a), {
       if(try(self._levels_equal(a.b, b.b)), {
-        return(.Ok(true));
+        return(.Ok(.Some(true)));
       });
     });
     if((a.kind == T_PROJ) && (b.kind == T_PROJ) && (a.a == b.a) && (a.b == b.b), {
       if(try(self._lazy_projections(a, b)), {
-        return(.Ok(true));
+        return(.Ok(.Some(true)));
       });
     });
     t2 := try(self.whnf_core(p.t, false));
     s2 := try(self.whnf_core(p.s, false));
     if((t2 != p.t) || (s2 != p.s), {
-      return(self.def_eq(t2, s2));
+      q.t = t2;
+      q.s = s2;
+      return(.Ok(.None));
+    });
+    if(self._is_plain_ctor_app(t2) && self._is_plain_ctor_app(s2), {
+      // Only their arguments can make them equal, and the last one of a list
+      // or a number is where its length is.
+      a2 := self.st.term(t2);
+      b2 := self.st.term(s2);
+      if(arg_count(&self.st, t2) != arg_count(&self.st, s2), {
+        return(.Ok(.Some(false)));
+      });
+      if(!try(self._heads_equal(a2.a, b2.a)), {
+        return(.Ok(.Some(false)));
+      });
+      q.t = a2.b;
+      q.s = b2.b;
+      return(.Ok(.None));
     });
     if(try(self._apps_equal(t2, s2)), {
-      return(.Ok(true));
+      return(.Ok(.Some(true)));
     });
     if(try(self._eta(t2, s2)), {
-      return(.Ok(true));
+      return(.Ok(.Some(true)));
     });
     if(try(self._eta(s2, t2)), {
-      return(.Ok(true));
+      return(.Ok(.Some(true)));
     });
     if(try(self._eta_struct(t2, s2)), {
-      return(.Ok(true));
+      return(.Ok(.Some(true)));
     });
     if(try(self._eta_struct(s2, t2)), {
-      return(.Ok(true));
+      return(.Ok(.Some(true)));
     });
-    self._units(t2, s2)
+    .Ok(.Some(try(self._units(t2, s2))))
   }),
   /// Unfolds the two sides of `p` a definition at a time, the one with the
   /// greater height first, until a look decides or neither unfolds.
   _lazy : (fn(self : &mut Self, p : &mut _Two, ensures(match(&r, .Ok(.None) => ((self._delta(p.t) == NONE) && (self._delta(p.s) == NONE)), _ => true))) -> (r : Result(Option(bool), KernelError)))({
     (mut(step) : _Step) = _Step.Continue;
     while(step == _Step.Continue, {
-      match(try(self._offsets(p.t, p.s)), .Some(b) => return(.Ok(.Some(b))), .None => ());
-      if(self._eager || (!self.st.term(p.t).has_fvar && !self.st.term(p.s).has_fvar), {
-        v := try(self._reduce_nat(p.t));
-        if(v != NONE, {
-          return(.Ok(.Some(try(self.def_eq(v, p.s)))));
+      step = try(self._offsets(p));
+      if(step == _Step.Stuck, {
+        if(self._eager || (!self.st.term(p.t).has_fvar && !self.st.term(p.s).has_fvar), {
+          v := try(self._reduce_nat(p.t));
+          if(v != NONE, {
+            return(.Ok(.Some(try(self.def_eq(v, p.s)))));
+          });
+          w := try(self._reduce_nat(p.s));
+          if(w != NONE, {
+            return(.Ok(.Some(try(self.def_eq(p.t, w)))));
+          });
         });
-        w := try(self._reduce_nat(p.s));
-        if(w != NONE, {
-          return(.Ok(.Some(try(self.def_eq(p.t, w)))));
-        });
+        step = try(self._lazy_step(p));
       });
-      step = try(self._lazy_step(p));
     });
     .Ok(if(step == _Step.Stuck, .None, .Some(step == _Step.Equal)))
   }),
-  /// `n + 1` against `m + 1` is `n` against `m`, for literals and `Nat.succ`.
-  _offsets : (fn(self : &mut Self, t : u32, s : u32, ensures(match(&r, .Ok(.Some(_)) => self.nat_ok, _ => true))) -> (r : Result(Option(bool), KernelError)))({
+  /// `n + 1` against `m + 1` is `n` against `m`, for literals and `Nat.succ`:
+  /// `p` becomes that. `.Stuck` when `p` is not such a pair.
+  _offsets : (fn(self : &mut Self, p : &mut _Two, ensures(match(&r, .Ok(.Stuck) => ((p.t == old(p.t)) && (p.s == old(p.s))), _ => true))) -> (r : Result(_Step, KernelError)))({
     if(!self.nat_ok, {
-      return(.Ok(.None));
+      return(.Ok(.Stuck));
     });
-    a := self._as_nat(t);
-    b := self._as_nat(s);
+    a := self._as_nat(p.t);
+    b := self._as_nat(p.s);
     if((a != NONE) && (b != NONE), {
-      return(.Ok(.Some(a == b)));
+      return(.Ok(if(a == b, _Step.Equal, _Step.Different)));
     });
-    pt := self._before(t);
-    ps := self._before(s);
+    pt := self._before(p.t);
+    ps := self._before(p.s);
     if((pt == NONE) || (ps == NONE), {
-      return(.Ok(.None));
+      return(.Ok(.Stuck));
     });
-    .Ok(.Some(try(self.def_eq(pt, ps))))
+    p.t = try(self.whnf_core(pt, true));
+    p.s = try(self.whnf_core(ps, true));
+    self._look(p)
+  }),
+  /// What a look at the two sides of `p` says.
+  _look : (fn(self : &mut Self, p : &_Two, ensures(match(&r, .Ok(x_out) => ((x_out.* != _Step.Different) || (p.t != p.s)), .Err(_) => true))) -> (r : Result(_Step, KernelError)))({
+    self._steps = (self._steps + u64(1));
+    if(self._steps > MAX_STEPS, {
+      return(.Err(.TooManySteps));
+    });
+    .Ok(
+      match(
+        try(self._quick(p.t, p.s)),
+        .Some(b) => if(b, _Step.Equal, _Step.Different),
+        .None => _Step.Continue
+      )
+    )
   }),
   /// `n` when `t` is the literal `n + 1` or `Nat.succ n`, else `NONE`.
   _before : (fn(self : &mut Self, t : u32, ensures((r == NONE) || (self.st.term(t).kind == T_APP) || self.st.is_nat(t))) -> (r : u32))({
@@ -1231,10 +1365,6 @@ impl(
     self.whnf_core(u, true)
   }),
   _lazy_step : (fn(self : &mut Self, p : &mut _Two, ensures(match(&r, .Ok(.Stuck) => ((p.t == old(p.t)) && (p.s == old(p.s))), _ => true))) -> (r : Result(_Step, KernelError)))({
-    self._steps = (self._steps + u64(1));
-    if(self._steps > MAX_STEPS, {
-      return(.Err(.TooManySteps));
-    });
     dt := self._delta(p.t);
     ds := self._delta(p.s);
     cond(
@@ -1288,13 +1418,7 @@ impl(
         );
       }
     );
-    .Ok(
-      match(
-        try(self._quick(p.t, p.s)),
-        .Some(b) => if(b, _Step.Equal, _Step.Different),
-        .None => _Step.Continue
-      )
-    )
+    self._look(p)
   }),
   /// `a.i` against `b.i`: unfolds the structures until they are equal or both
   /// are constructor applications.
@@ -1313,6 +1437,22 @@ impl(
       return(self.def_eq(x, y));
     });
     self.def_eq(p.t, p.s)
+  }),
+  /// Whether `t` is a constructor with arguments, of a type without eta: equal
+  /// to another of its kind only by the constructor and the arguments.
+  _is_plain_ctor_app : (fn(self : &Self, t : u32, ensures(!r || (self.st.term(t).kind == T_APP))) -> (r : bool))({
+    if((self.st.term(t).kind != T_APP) || !self._is_ctor_app(t), {
+      return(false);
+    });
+    c := self.env.ctors(usize(self.env.consts(usize(self.env.find(self.st.term(head(&self.st, t)).a))).data));
+    !self.env.inductives(usize(self.env.consts(usize(self.env.find(c.induct))).data)).flags.eta
+  }),
+  /// Whether two terms with as many arguments have equal heads and arguments.
+  _heads_equal : (fn(self : &mut Self, t : u32, s : u32, ensures(match(&r, .Ok(b_out) => (b_out.* || (t != s)), .Err(_) => true))) -> (r : Result(bool, KernelError)))({
+    if(self.st.term(t).kind == T_APP, {
+      return(self._apps_equal(t, s));
+    });
+    self.def_eq(t, s)
   }),
   _apps_equal : (fn(self : &mut Self, t : u32, s : u32, ensures(match(&r, .Ok(b_out) => (!b_out.* || (self.st.term(t).kind == T_APP)), .Err(_) => true))) -> (r : Result(bool, KernelError)))({
     if((self.st.term(t).kind != T_APP) || (self.st.term(s).kind != T_APP), {

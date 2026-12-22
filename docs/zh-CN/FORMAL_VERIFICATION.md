@@ -1257,3 +1257,30 @@ yo verify ./tests/spec/verify-straight-line.test.yo
 （[哪些模块被证明](#哪些模块被证明)）：被驳倒的义务会带着反例让它们失败。要把
 `yo verify` 作为构建 DAG 的一个步骤在某个源码根上运行，在 `build.yo` 里声明一个
 验证步骤 —— 见 [BUILD_SYSTEM.md § 验证步骤](BUILD_SYSTEM.md#验证步骤)。
+
+## 检查 Lean 证明：`yo kernel check`
+
+`yo` 内含一个 Lean 4 类型论的证明内核：一个小程序，它检查已经完成的证明，
+而不信任产生该证明的任何东西。它读取
+[`lean4export`](https://github.com/leanprover/lean4export) 写出的文件（格式 3.2，
+Lean v4.38 起）。它从不读取 Yo 源码，也没有任何 Yo 契约由它证明。
+
+```bash
+yo kernel check Nat.ndjson
+yo kernel check Nat.ndjson --axioms propext,Classical.choice,Quot.sound
+```
+
+退出码就是判定：
+
+| 退出码 | 判定 | 含义 |
+| --- | --- | --- |
+| 0 | 已接受 | 文件中的每个声明都成立 |
+| 1 | 已拒绝 | 某个声明或文件本身违反了规则；会打印行号和名字 |
+| 2 | 未判定 | 内核到达了自身的限制，或不认识该格式 |
+
+被接受的文件建立在它所声明的公理之上，报告会列出这些公理。使用 `--axioms` 时，
+任何其他公理都会被拒绝。标记为 `unsafe` 或 `partial` 的声明会被跳过并计数，
+其他声明不得引用它。
+
+自然数运算（`Nat.add`、`Nat.mul` 等）只有在证明了文件中的定义确实是该运算之后，
+才会在大数上直接计算。把 `Nat.add` 定义成别的东西的文件，会按其原样检查。
