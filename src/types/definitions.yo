@@ -1006,6 +1006,22 @@ t_slot_origin_names :: (fn(slot : &TypeValue) -> Option(SharedList(String)))(
 /// `.None` for an elided one (O2: the union of the reference parameters) or
 /// a non-projection.
 fn_result_origin_names :: (fn(ft : &TypeValue) -> Option(SharedList(String)))(t_slot_origin_names(&fn_result_slot(ft)));
+/// The result of `ft` leaves an origin to elision: it may then hold any
+/// parameter's (O2). So may an opaque `Impl(...)`, which spells no origin and
+/// has its callers freeze every argument it can hold (GENERATORS G7).
+/// `false` for a result that spells its origins, and for one that writes none
+/// at all: `-> Option(E)` holds what the callee was given as an `E`.
+fn_result_elides_origin :: (
+  fn(ft : &TypeValue, ensures(r || (!t_slot_is_borrow(&fn_result_slot(ft)) || fn_result_origin_names(ft).is_some()))) -> (r : bool)
+)({
+  slot := fn_result_slot(ft);
+  if(t_slot_is_borrow(&slot) && t_slot_origin_names(&slot).is_none(), {
+    return(true);
+  });
+  names := ArrayList(String).new();
+  opaque := match(&slot, Rc(.SomeT({ name : fe_n })) => (fe_n.* == "Impl"), _ => false);
+  opaque || !_spelled_origins_into(&t_slot_pointee(&slot), &mut names, usize(0))
+});
 /// VERDICTS-74 rule 2: `ft`'s declared result SPELLED `&(T, static)`
 /// (`FuncMeta.result_spells_static`), the by-value static reference slot of
 /// decision 49.
@@ -1308,5 +1324,5 @@ get_struct_field_comptime_flags :: (
 export(TypeValue, TypeValueNode, FuncMeta, SomeTBounds, SomeTBoundsCell, some_t_bounds, some_t_bounds_empty, TraitTBody, TraitTBodyCell, trait_t_body, SharedList, SharedListCell, SharedListElem, shared_list, no_types, no_labels, no_flags, no_levels, no_discriminants, no_type_lists, no_label_lists, t_refine_inner, register_struct_field_comptime_flags, get_struct_field_comptime_flags);
 export(fn_trait_rank, fn_trait_base_serves, fn_trait_call_contract, fn_trait_slot_contract);
 export(origin_parts, with_origin_parts, origin_parts_pair);
-export(fn_result_slot, fn_result_pointee, fn_result_is_ref, fn_result_is_mut_ref, t_origin_spelled_names, t_slot_origin_names, fn_result_origin_names, fn_result_composite_origin_names, fn_result_spells_static, type_spells_origin, origin_names_contain, fn_param_in_result_origin, fn_param_pointee_in_result_origin);
+export(fn_result_slot, fn_result_pointee, fn_result_is_ref, fn_result_is_mut_ref, t_origin_spelled_names, t_slot_origin_names, fn_result_origin_names, fn_result_composite_origin_names, fn_result_elides_origin, fn_result_spells_static, type_spells_origin, origin_names_contain, fn_param_in_result_origin, fn_param_pointee_in_result_origin);
 export(t_value_slot, t_binder_slot, t_slot_is_value_ref, t_slot_is_binder_slot, t_maybe_sized_kind, is_maybe_sized_kind, t_slice, t_origin_elided, t_origin_kind, t_origin_named, t_origin_static, t_static_str_ref, is_static_origin, t_reference_with_origin, is_origin_kind, t_reference, t_slot, t_slot_pointee, slot_pointee_at, slot_pointees, t_slot_is_mut_ref, t_slot_is_borrow, t_slot_is_by_value, t_slot_with_pointee, t_slot_like, fn_param_slots, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_at, fn_param_by_value_at, fn_param_mut_ref_flags, fn_param_by_value_flags);
