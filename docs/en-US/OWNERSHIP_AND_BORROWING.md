@@ -491,7 +491,13 @@ usable again after `a`'s last use. A `&T` field is copied: `a := s.r` binds
 the reference the field holds, as `(a : &T) = s.r` does. A `&mut T` field is part of its holder, so `a := s.r` is E0901; its
 reborrow is `a := &mut s.r.*`, which freezes `s.r` and what it refers to while
 `a` lives. Passing a `&mut T` binding to a `&mut T` parameter reborrows it for
-the call and leaves the binding usable afterwards.
+the call and leaves the binding usable afterwards. A reborrow stored into a
+parameter's storage outlives the call: in `a.* = .Some(&mut b.*)`, with
+`a : &mut(Option(&mut(T, p)), q)` and `b : &mut(T, p)`, `b` is reborrowed for
+`p`, so the rest of the body does not use `b` (E0911); a stored `&` reborrow
+(`.Some(&b.*)`) freezes `b` instead: no write, move or `&mut` lend. A field
+store (`a.r = …`) and a store through a cell's `&` path
+(`a.next.set(.Some(&mut b.*))`) are the same store.
 
 ```yo
 main :: (fn() -> unit)({
@@ -824,8 +830,9 @@ A cell is not such a position: an origin under an `UnsafeCell` (in `Cell`,
 pointee is. A `&` lend of the cell fixes the origin its type spells, so a
 store from outside it is E0923; an elided origin (`Cell(Option(&i32))`) makes
 the cell's owner hold every place a store joins, so a use after one of them
-died is E0911; a returned cell must spell the origin it holds (E0923); a
-`&mut` in a cell's payload is E0909:
+died is E0911; a returned cell must spell the origin it holds (E0923). A
+`&mut` in a cell's payload is a borrow like any other: a reborrow stored there
+keeps its source borrowed, as any stored reborrow does:
 
 ```yo ignore
 { Cell } :: import("std/sync/cell");
