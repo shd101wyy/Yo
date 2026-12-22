@@ -10,13 +10,13 @@
 pragma(Pragma.AllowUnsafe);
 { ArrayList } :: import("std/collections/array-list");
 TRc :: (fn(comptime(V) : ?Sized) -> comptime(Type))(
-  newtype(_cell : __yo_cell(V))
+  newtype(_cell : unsafe(__yo_cell(V)))
 );
 TArc :: (fn(comptime(V) : ?Sized) -> comptime(Type))(
-  newtype(_cell : __yo_atomic_cell(V))
+  newtype(_cell : unsafe(__yo_atomic_cell(V)))
 );
-trc :: (fn(generic(V : Type), v : V) -> TRc(V))(TRc(V)(__yo_cell(V)(v, .None)));
-tarc :: (fn(generic(V : Type), v : V) -> TArc(V))(TArc(V)(__yo_atomic_cell(V)(v, .None)));
+trc :: (fn(generic(V : Type), v : V) -> TRc(V))(TRc(V)(unsafe(__yo_cell(V))(v, .None)));
+tarc :: (fn(generic(V : Type), v : V) -> TArc(V))(TArc(V)(unsafe(__yo_atomic_cell(V))(v, .None)));
 // Decision 17: a second handle is spelled, `TRc.clone(h)`, a count bump as
 // the prelude's `Rc.clone` is.
 impl(
@@ -27,7 +27,7 @@ impl(
       // SAFETY: a handle is the address of its live cell; the increment is
       // the count of the handle read back from it, as `Rc.from_raw` does.
       cell := unsafe(unsafe.cast(self, *T));
-      consume(__yo_incr_rc((*void)(cell)));
+      consume(unsafe(__yo_incr_rc((*void)(cell))));
       unsafe(__yo_ptr_read((*Self)(addr_of(cell))))
     })
   )
@@ -39,7 +39,7 @@ impl(
     clone : (fn(self : &Self) -> Self)({
       // SAFETY: as `TRc`'s, with the atomic increment.
       cell := unsafe(unsafe.cast(self, *T));
-      consume(__yo_incr_rc_atomic((*void)(cell)));
+      consume(unsafe(__yo_incr_rc_atomic((*void)(cell))));
       unsafe(__yo_ptr_read((*Self)(addr_of(cell))))
     })
   )
@@ -54,7 +54,7 @@ impl(
     drop : (fn(self : &mut Self) -> unit)({
       // SAFETY: the handle owns one count on its live cell, released here.
       cell := unsafe(unsafe.cast(self, *T));
-      __yo_decr_rc((*void)(cell));
+      unsafe(__yo_decr_rc((*void)(cell)));
     })
   )
 );
@@ -65,7 +65,7 @@ impl(
     drop : (fn(self : &mut Self) -> unit)({
       // SAFETY: as `TRc`'s, with the atomic decrement.
       cell := unsafe(unsafe.cast(self, *T));
-      __yo_decr_rc_atomic((*void)(cell));
+      unsafe(__yo_decr_rc_atomic((*void)(cell)));
     })
   )
 );
@@ -77,12 +77,12 @@ impl(
   strong_count : (fn(self : &Self) -> usize)({
     // SAFETY: a handle is the address of its live cell.
     cell := unsafe(unsafe.cast(self, *T));
-    __yo_rc_weak_strong_count((*void)(cell))
+    unsafe(__yo_rc_weak_strong_count((*void)(cell)))
   }),
   weak_count : (fn(self : &Self) -> usize)({
     // SAFETY: a handle is the address of its live cell.
     cell := unsafe(unsafe.cast(self, *T));
-    __yo_rc_weak_weak_count((*void)(cell))
+    unsafe(__yo_rc_weak_weak_count((*void)(cell)))
   })
 );
 impl(
@@ -91,12 +91,12 @@ impl(
   strong_count : (fn(self : &Self) -> usize)({
     // SAFETY: a handle is the address of its live cell.
     cell := unsafe(unsafe.cast(self, *T));
-    __yo_arc_weak_strong_count((*void)(cell))
+    unsafe(__yo_arc_weak_strong_count((*void)(cell)))
   }),
   weak_count : (fn(self : &Self) -> usize)({
     // SAFETY: a handle is the address of its live cell.
     cell := unsafe(unsafe.cast(self, *T));
-    __yo_arc_weak_weak_count((*void)(cell))
+    unsafe(__yo_arc_weak_weak_count((*void)(cell)))
   })
 );
 /// Replaces the handle's cell: a write to the handle's own field `_cell`, not
@@ -107,14 +107,14 @@ treset :: (fn(generic(V : Type), h : &mut TRc(V), v : V) -> unit)({
   // SAFETY: the handle owns one count on its live cell, released here; the
   // field is overwritten next.
   old_cell := unsafe(unsafe.cast(h, *V));
-  __yo_decr_rc((*void)(old_cell));
-  h._cell = __yo_cell(V)(v, .None);
+  unsafe(__yo_decr_rc((*void)(old_cell)));
+  h._cell = unsafe(__yo_cell(V))(v, .None);
 });
 /// A plain struct over an atomic cell is not a handle (decision D3: the
 /// non-handle atomic types are `struct`s, so their state is not a read-only
 /// payload). It releases its cell in its own `Drop`.
 TLocked :: (fn(comptime(V) : Type) -> comptime(Type))(
-  struct(_cell : __yo_atomic_cell(V))
+  struct(_cell : unsafe(__yo_atomic_cell(V)))
 );
 impl(
   generic(V : Type),
@@ -123,16 +123,16 @@ impl(
     drop : (fn(self : &mut Self) -> unit)({
       // SAFETY: the struct owns one count on its live cell.
       cell := unsafe(unsafe.cast(&self._cell, *V));
-      __yo_decr_rc_atomic((*void)(cell));
+      unsafe(__yo_decr_rc_atomic((*void)(cell)));
     })
   )
 );
-tlocked :: (fn(generic(V : Type), v : V) -> TLocked(V))(TLocked(V)(_cell : __yo_atomic_cell(V)(v, .None)));
+tlocked :: (fn(generic(V : Type), v : V) -> TLocked(V))(TLocked(V)(_cell : unsafe(__yo_atomic_cell(V))(v, .None)));
 /// `h.*` reads the payload by the handle's structure. A `Deref` impl of a cell
 /// handle is std's alone (`Rc`, `Arc`): here it is E0622, as for any wrapper
 /// over a sized payload.
 TPt :: struct(x : i32);
-TWithDeref :: newtype(_cell : __yo_cell(TPt));
+TWithDeref :: newtype(_cell : unsafe(__yo_cell(TPt)));
 comptime_expect_error(impl(TWithDeref, Deref(Target : TPt, deref : (fn(self : &Self) -> &Self.Target)(&self.*.*))), "is for an owner of unsized content");
 /// An unchecked second name for ONE list, the aliasing a `ref` object over
 /// the list gave before `ref(...)` was deleted (v0.2.79): `a := talias(&mut
@@ -142,8 +142,8 @@ comptime_expect_error(impl(TWithDeref, Deref(Target : TPt, deref : (fn(self : &S
 /// a closure to drop the last other handle while a receiver reached through
 /// the list is borrowed, get it from this unsafe-capable fixture.
 TAlias :: (fn(comptime(E) : Type) -> comptime(Type))(struct(p : *ArrayList(E)));
-talias :: (fn(generic(E : Type), xs : &mut ArrayList(E)) -> TAlias(E))(TAlias(E)(p : addr_of(xs.*)));
+talias :: (fn(generic(E : Type), xs : &mut ArrayList(E)) -> TAlias(E))(TAlias(E)(p : unsafe(addr_of(xs.*))));
 tclear :: (fn(generic(E : Type), a : &TAlias(E)) -> unit)({
-  a.p.*.clear();
+  unsafe(a.p.*.clear());
 });
 export(TRc, TArc, trc, tarc, treset, TLocked, tlocked, TPt, TAlias, talias, tclear);
