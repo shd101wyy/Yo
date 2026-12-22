@@ -1,0 +1,27 @@
+// expect: accept
+// A method result read out of another argument: what it borrows outlives it, what it was read out of need not.
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+T :: ArrayList(i32);
+Bx :: (fn(comptime(E) : Type) -> comptime(Type))(struct(v : E));
+impl(
+  generic(E : Type),
+  where(E <: Copy),
+  Bx(E),
+  of : (fn(self : &Self, o : &Self) -> Option(E))(.Some(o.v))
+);
+main :: (fn() -> unit)({
+  mut(base) := T.new();
+  base.push(i32(7));
+  mut(xs) := T.new();
+  xs.push(i32(7));
+  got := {
+    src := Bx(&T)(v : &base);
+    {
+      other := Bx(&T)(v : &xs);
+      src.of(&other)
+    }
+  };
+  assert(match(got, .Some(r) => (r(usize(0)) == i32(7)), .None => false), "read");
+});
+export(main);

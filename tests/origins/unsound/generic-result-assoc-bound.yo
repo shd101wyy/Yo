@@ -1,0 +1,21 @@
+// expect: E0911
+// A result `G.Item` through a bound: it does not outlive what the element borrows.
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+T :: ArrayList(i32);
+Bx :: (fn(comptime(E) : Type) -> comptime(Type))(struct(v : E));
+Cur :: trait(Item : Type, cur : (fn(self : &Self) -> Self.Item));
+impl(generic(E : Type), where(E <: Copy), Bx(E), Cur(Item : Option(E), cur : (fn(self : &Self) -> Option(E))(.Some(self.v))));
+_cur :: (fn(generic(G : Type), g : &G, where(G <: Cur)) -> G.Item)(g.cur());
+main :: (fn() -> unit)({
+  mut(base) := T.new();
+  base.push(i32(7));
+  got := {
+    mut(xs) := T.new();
+    xs.push(i32(7));
+    src := Bx(&T)(v : &xs);
+    _cur(&src)
+  };
+  assert(match(got, .Some(r) => (r(usize(0)) == i32(7)), .None => false), "read");
+});
+export(main);

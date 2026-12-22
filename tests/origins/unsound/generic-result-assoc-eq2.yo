@@ -1,0 +1,21 @@
+// expect: E0911
+// A result through a bound on an associated type, by a free function: it does not outlive what the element borrows.
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+T :: ArrayList(i32);
+Bx :: (fn(comptime(E) : Type) -> comptime(Type))(struct(v : E));
+impl(generic(E : Type), where(E <: Copy), Bx(E), Iterator(Item : E, next : (fn(self : &mut Self) -> Option(E))(.Some(self.v))));
+_cur :: (fn(generic(G : Type), comptime(E) : Type, g : &mut G, where(G <: Iterator(Item := E))) -> Option(E))(g.next());
+main :: (fn() -> unit)({
+  mut(base) := T.new();
+  base.push(i32(7));
+  got := {
+    mut(xs) := T.new();
+    xs.push(i32(7));
+    src := Bx(&T)(v : &xs);
+    mut(it) := src;
+    _cur(&T, &mut it)
+  };
+  assert(match(got, .Some(r) => (r(usize(0)) == i32(7)), .None => false), "read");
+});
+export(main);
