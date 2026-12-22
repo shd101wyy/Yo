@@ -14500,9 +14500,10 @@ _lb_runs_again :: (fn(e : &AstExpr, t : &Token, (is_arm : bool) ?= false, ensure
 );
 /// Is the lend `marker` (`&g`, `&mut g`) the last use of the local `g`, so
 /// that moving `g` there instead leaves no later use of a moved value? Only a
-/// named local bound in a block being evaluated is judged, by its mentions in
-/// the text: a later one, a loop or a closure body between the binding and the
-/// lend, a parameter or a deeper place answer `false`.
+/// named local a statement of a block being evaluated binds is judged, by its
+/// mentions in the text: a later one, a loop or a closure body between the
+/// binding and the lend, a parameter, a deeper place or a `match` arm's binding
+/// (whose move a call may refuse) answer `false`.
 lend_is_last_use :: (fn(marker : &AstExpr, env : &Environment, ensures(!r || ast_expr_is_atom(ast_expr_strip_borrow_marker(marker)))) -> (r : bool))({
   place := ast_expr_strip_borrow_marker(marker);
   if(!ast_expr_is_atom(&place), {
@@ -14512,7 +14513,12 @@ lend_is_last_use :: (fn(marker : &AstExpr, env : &Environment, ensures(!r || ast
   name := at.*.value.*.clone();
   variable := match(find_variable_in_env(env, &name), .Some(v) => v, .None => return(false));
   site := match(_lb_binding_site_of(&variable), .Some(s) => s, .None => return(false));
+  // A `match` arm's site begins at its first statement, a statement's binding
+  // after itself.
   (i : usize) = site.first;
+  if(i == usize(0), {
+    return(false);
+  });
   while(i < site.stmts.len(), i = (i + usize(1)), {
     stmt := Rc.clone(site.stmts(i));
     if(match(_lb_last_mention(&stmt, &name, &Option(Token).None), .Some(m) => _lb_tok_after(&m, &at), .None => false), {
