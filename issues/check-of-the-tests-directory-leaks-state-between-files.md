@@ -30,6 +30,13 @@ yo check ./tests --exclude tests/cli-cases --std-path ./std
   `tests/type_soundness.test.yo`, … 21 files) passes with rc 0 when checked
   alone (`yo check <file> --std-path ./std`).
 
+- 2026-12-22 (v0.2.93 work): a diagnostic can be lost, too. A file whose
+  E0911 is reported when it is checked alone passes when a file with the same
+  declarations and other statements in `main` is checked before it in the same
+  directory. The pair: one `main` that puts `r := &xs` in the block of the
+  holder, one that puts it in an inner block. So a directory check of small
+  programs is no evidence that a program is accepted; check it alone.
+
 ## Likely cause
 
 Directory-mode `check` evaluates every file in one process, and some

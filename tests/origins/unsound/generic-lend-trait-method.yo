@@ -1,0 +1,30 @@
+// expect: E0911
+// `generic-lend-read-method` through a trait's method.
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+T :: ArrayList(i32);
+Bx :: (fn(comptime(E) : Type) -> comptime(Type))(struct(v : E));
+Take :: trait(take_from : (fn(self : &mut Self, o : &Self) -> unit));
+impl(
+  generic(E : Type),
+  where(E <: Copy),
+  Bx(E),
+  Take(
+    take_from : (fn(self : &mut Self, o : &Self) -> unit)({
+      self.v = o.v;
+    })
+  )
+);
+main :: (fn() -> unit)({
+  mut(base) := T.new();
+  base.push(i32(1));
+  mut(dst) := Bx(&T)(v : &base);
+  {
+    mut(xs) := T.new();
+    xs.push(i32(7));
+    src := Bx(&T)(v : &xs);
+    dst.take_from(&src);
+  };
+  assert(dst.v(usize(0)) != i32(99), "read");
+});
+export(main);

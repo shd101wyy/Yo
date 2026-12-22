@@ -14,8 +14,8 @@ xs := T(n : i32(7), m : i32(0));
 
 `yo check` accepts it. `h = .Some(&xs);` as a second statement is E0923, "its type is declared over `Option(&T)`, whose origin does not name `xs`".
 
-A declared union is lost too, in the other direction: `(mut(h) : Option(&(T, (xs, base)))) = _mk(&xs);` followed by a store of `&base` through `&mut h` is E0923, "the origin `p` is fixed to `xs`", though the annotation lists `base`.
+For a value whose type spells no origin, the annotation's is lost: after `(mut(h) : Option(&(T, base))) = _mk(rb);`, with `_mk : fn(generic(E : Type), e : E) -> Option(E)`, a store of `&xs` through `&mut h` is judged as for a holder with an inferred origin. It is E0911 when `xs` ends before `h`, and accepted when it does not. With `.Some(rb)` as the value the same store is E0923, "the origin `p` is fixed to `base`".
 
 ## Root cause
 
-Observed only. The initialization compares the two types with origins ignored, as every assignability check does. The binding's own comparison (`bind`, `src/evaluator/utils.yo`) registers the value's roots and does not read the annotation's names. The likely place where the annotation's type is replaced is `attach_temp_variable_to_expr`'s `variable_set_value_type(&existing_var, effective_ty)`, not confirmed.
+The initialization compares the two types with origins ignored, as every assignability check does. The binding then takes the value's type, not the annotation's (`nv_value_ty` in `evaluate_assignment`, `src/evaluator/exprs/assignment.yo`; a tuple keeps the declared one). `bind` (`src/evaluator/utils.yo`) registers the value's roots and does not read the annotation's names.

@@ -469,7 +469,11 @@ Around them:
   whatever type a caller binds `E` to, so an origin the definition writes
   elsewhere (`x : Option(&T)`) never flows into them. A specialized body is
   compared under the names its definition writes. A capture-list copy of a
-  parameter (`{ b }`, `{ c : b }`) holds what the parameter holds
+  parameter (`{ b }`, `{ c : b }`) holds what the parameter holds. The caller
+  has the other half: two parameters whose definition writes the same type
+  parameter, in their types or in a binder's bounds (`I <: Iterator(Item :=
+  E)`), may exchange its values, so a `&mut` argument joins what the other one
+  holds, for a method as for a free function
   (`issues/fixed/2026-12-22-a-reference-read-out-of-a-parameters-referent-is-stored-under-another-origin.md`).
 - **A type's origin parts are listed once** (2026-12-22,
   `REFERENCES_AND_ORIGINS.origin-parts`). A nominal's type arguments, a
@@ -481,11 +485,6 @@ Around them:
   so `Array(&(T, q), n)` named no origin
   (`issues/fixed/2026-12-22-the-origins-of-an-arrays-element-type-are-named-nowhere.md`).
   An array lent as a slice pairs with it, element with element.
-  A method of a generic container writes no origin, so what its call stores
-  is found by type: every part of an argument's type that is one of the
-  container's type arguments joins it, whether the argument is the element,
-  an `Option` of it, or a reference to another list
-  (`issues/fixed/2026-12-22-a-method-that-takes-a-containers-element-inside-another-value-does-not-join-what-it-stores.md`).
 - **Containers declare their unions** (O6): a push outside the declared set
   is a local error naming both sets; `yo fix` widens the declaration.
 - **`mut` markers stay orthogonal** (decision 47): writing through a

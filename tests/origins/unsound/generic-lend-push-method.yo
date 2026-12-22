@@ -1,0 +1,28 @@
+// expect: E0911
+// A method over `E` copies the element of `o` into `self` through a push into a list of `E`: at `E := &T`
+// the element stays borrowed for as long as `self` lives. Pair: generic-lend-push-free.
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+T :: ArrayList(i32);
+Bx :: (fn(comptime(E) : Type) -> comptime(Type))(struct(v : E, l : ArrayList(E)));
+impl(
+  generic(E : Type),
+  where(E <: Copy),
+  Bx(E),
+  take_from : (fn(self : &mut Self, o : &Self) -> unit)({
+    self.l.push(o.v);
+  })
+);
+main :: (fn() -> unit)({
+  mut(base) := T.new();
+  base.push(i32(1));
+  mut(dst) := Bx(&T)(v : &base, l : ArrayList(&T).new());
+  {
+    mut(xs) := T.new();
+    xs.push(i32(7));
+    src := Bx(&T)(v : &xs, l : ArrayList(&T).new());
+    dst.take_from(&src);
+  };
+  assert(dst.l(usize(0))(usize(0)) != i32(99), "read");
+});
+export(main);
