@@ -43,6 +43,8 @@ main :: (fn() -> unit)({
 export(main, make);
 ```
 
+std's `Watcher` (`std/fs/watch.yo`) keeps the `Io` it was opened with as two words, `_io_ctx` and `_io_vtable` (`issues/2026-11-25-a-stream-combinator-on-a-type-reaching-a-future-returning-fn-field-calls-an-unemitted-function.md`), and its `Drop` calls through them. The rule does not see an `Io` there, so a `Watcher` opened on a Yo-written `Io` may outlive that `Io`'s state. It is the one std type found that holds such a handle unseen: every other private pointer in `std/` belongs to an owner, a counted handle, a guard that never leaves its function, or a static region (census of 2026-12-23).
+
 ## Root cause
 
 `require_raw_ptr_arguments_outlive_written_places` (`src/evaluator/exprs/assignment.yo`) judges a call argument only against the call's `&mut` places. `Cell.set` takes `&self` and writes through an `UnsafeCell`, so it lists no place. A handle with a reference field is judged on this route (E0911: `tests/origins/unsound/handle-with-a-reference-set-into-an-outer-cell.yo`), because it carries an origin; `Allocator` and `Io` carry none.
