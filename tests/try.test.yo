@@ -385,6 +385,14 @@ test("try on an Option or a Result of a reference is the reference", {
   ns.push(i32(2));
   assert(bump_first(&mut ns) == Option(i32).Some(i32(35)), "Option(&mut T) writes the element");
 });
+_later_lens :: (fn(io : Io) -> Impl(Future(Option(usize))))(
+  io.async((io : Io) => {
+    ys := _two_words();
+    s := try(ys.get(usize(1)));
+    k := try(ys.get(usize(0))).len();
+    .Some(s.len() + k)
+  })
+);
 _call_lens :: (fn(xs : &ArrayList(String), f : Impl(Fn(v : &ArrayList(String)) -> Option(usize))) -> Option(usize))(f(xs));
 test("try on an Option of a reference in a closure and in an io.async body", {
   xs := _two_words();
@@ -393,11 +401,5 @@ test("try on an Option of a reference in a closure and in an io.async body", {
     .Some(s.len() + len_of(try(v.get(usize(0)))))
   });
   assert(n == Option(usize).Some(usize(8)), "a closure body");
-  fut := io.async((io : Io) => {
-    ys := _two_words();
-    s := try(ys.get(usize(1)));
-    k := try(ys.get(usize(0))).len();
-    Option(usize).Some(s.len() + k)
-  });
-  assert(io.await(fut) == Option(usize).Some(usize(8)), "an async body");
+  assert(io.await(_later_lens(io)) == Option(usize).Some(usize(8)), "an async body");
 });
