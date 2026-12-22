@@ -1,0 +1,18 @@
+// expect: E0923
+// The other origin of a by-value holder, through a call, does not flow into `p`.
+{ println } :: import("std/fmt");
+Two :: (fn(comptime(p) : Origin, comptime(q) : Origin) -> comptime(Type))(struct(a : &(i32, p), b : &(i32, q)));
+second :: (fn(generic(p : Origin, q : Origin), t : Two(p, q)) -> Option(&(i32, q)))(.Some(t.b));
+keep :: (fn(generic(p : Origin, q : Origin), out : &mut Option(&(i32, p)), t : Two(p, q)) -> unit)({
+  out.* = second(t);
+});
+main :: (fn() -> unit)({
+  x := i32(1);
+  mut(slot) := Option(&(i32, x)).None;
+  {
+    y := i32(2);
+    keep(&mut slot, Two(x, y)(a : &x, b : &y));
+  };
+  match(slot, .Some(r) => println(`${r.*}`), .None => println("none"));
+});
+export(main);

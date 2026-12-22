@@ -16910,13 +16910,12 @@ _bind_join_reject :: (fn(variable : &Variable, holder_is_param : bool, holder_ty
   .Ok(())
 });
 /// The origins a value holds through BY-VALUE parameters of the body being
-/// evaluated (audit A29): `.Some(h)`, `H(r : src.r)`, `W(h : h)` and a call
-/// over `h` carry `h`'s declared origins, rigid when elided (O-3,
-/// `param_declared_origin_slot`). `origin_of` gives a by-value parameter no
-/// root (its own place is no root of its value), so without these names a
-/// store of it into a holder whose type spells origins compared nothing. A
-/// subtree whose type carries no origin (`h.n`) and a lend (`&h`, R-LEND's)
-/// add none.
+/// evaluated (audit A29), for the `static` checks and a closure's stores:
+/// `.Some(h)`, `H(r : src.r)`, `W(h : h)` and a call over `h` carry what
+/// `h`'s declared type names at the part read, rigid when elided (O-3,
+/// `param_declared_origin_slot`). A subset check compares the held origins
+/// `origin_of` gives instead. A subtree whose type carries no origin (`h.n`)
+/// and a lend (`&h`, R-LEND's) add none.
 byvalue_param_origin_names :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> ArrayList(String))({
   out := ArrayList(String).new();
   _byvalue_param_origin_names_into(e, env, ctx, &mut out, u32(0));
@@ -16937,19 +16936,35 @@ _byvalue_param_origin_names_into :: (fn(e : &AstExpr, env : &Environment, ctx : 
   if(!carries, {
     return(());
   });
+  // A place of the parameter (`h`, `h.world`) holds what its type names there.
+  steps := ArrayList(String).new();
+  match(
+    _pos_place_path(e, &mut steps),
+    .Some(root) => {
+      match(
+        get_variables_from_env(env, ast_expr_token(&root).*.value.*.clone()).last().cloned(),
+        .Some(bp_v) => if(is_body_parameter(&bp_v, env) && !variable_is_reference_binding(&bp_v) && !t_slot_is_borrow(&variable_slot_type(&bp_v)), {
+          match(
+            param_declared_origin_slot(&bp_v, env, ctx),
+            .Some(bp_ds) => {
+              names := match(_param_part_origin_names(&bp_ds, &steps), .Some(ns) => ns, .None => _param_all_origin_names(&bp_ds));
+              (ni : usize) = usize(0);
+              while(ni < names.len(), ni = (ni + usize(1)), {
+                _pos_push(out, names(ni).clone());
+              });
+            },
+            .None => ()
+          );
+        }),
+        .None => ()
+      );
+      return(());
+    },
+    .None => ()
+  );
   match(
     e,
-    Rc(.Atom(_, bp_tok)) => match(
-      get_variables_from_env(env, bp_tok.*.*.value.*.clone()).last().cloned(),
-      .Some(bp_v) => if(is_body_parameter(&bp_v, env) && !variable_is_reference_binding(&bp_v) && !t_slot_is_borrow(&variable_slot_type(&bp_v)), {
-        match(
-          param_declared_origin_slot(&bp_v, env, ctx),
-          .Some(bp_ds) => origin_param_names_of(&bp_ds, out, u32(0)),
-          .None => ()
-        );
-      }),
-      .None => ()
-    ),
+    Rc(.Atom(_, _)) => (),
     Rc(.FnCall(_, _, Rc(bp_args), _, _)) => {
       // A field read reads its receiver; the label is no value.
       bp_n := if(ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2))), usize(1), bp_args.len());
@@ -16959,18 +16974,6 @@ _byvalue_param_origin_names_into :: (fn(e : &AstExpr, env : &Environment, ctx : 
       });
     }
   );
-});
-/// `_bind_join_subset_check` for the names `byvalue_param_origin_names`
-/// found: each must be one the holder's type names.
-_byvalue_param_subset_check :: (fn(variable : &Variable, holder_ty : &TypeValue, holder_names : &ArrayList(String), pv_names : &ArrayList(String), value : &AstExpr, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))({
-  (i : usize) = usize(0);
-  while(i < pv_names.len(), i = (i + usize(1)), {
-    n := pv_names(i).clone();
-    if(!holder_names.contains(&n), {
-      try(_bind_join_reject(variable, is_body_parameter(variable, env), holder_ty, holder_names, &n, &_rigid_origin_param(&n), false, value, ctx));
-    });
-  });
-  .Ok(())
 });
 /// VERDICTS-74 rule 3: the module-level binding `v` names a place a value
 /// typed `static` may point into — an immutable module-level binding (one
@@ -17372,7 +17375,6 @@ bind_join :: (fn(variable : &Variable, value : &AstExpr, env : &Environment, ctx
   try(_capture_store_param_origins(variable, &holder_names, &pv_names, value, ctx));
   if(holder_names.len() > usize(0), {
     try(_bind_join_subset_check(variable, &holder_ty, &holder_names, &roots, value, env, ctx));
-    try(_byvalue_param_subset_check(variable, &holder_ty, &holder_names, &pv_names, value, env, ctx));
   });
   if(roots.len() == usize(0), {
     local_borrow_joins_clear(variable);
@@ -17617,8 +17619,7 @@ place_write_join :: (
     lent_value_held_into(value, env, ctx, &mut in_value);
     in_value
   }, origin_of(value, env, ctx));
-  pv_names := if(held, ArrayList(String).new(), byvalue_param_origin_names(value, env, ctx));
-  if((roots.len() == usize(0)) && (pv_names.len() == usize(0)), {
+  if(roots.len() == usize(0), {
     return(.Ok(()));
   });
   if(debug_knob(`YO_DEBUG_N2B`).is_some(), {
@@ -17652,10 +17653,6 @@ place_write_join :: (
   });
   if(holder_names.len() > usize(0), {
     try(_bind_join_subset_check(root, &holder_ty, &holder_names, &roots, value, env, ctx));
-    try(_byvalue_param_subset_check(root, &holder_ty, &holder_names, &pv_names, value, env, ctx));
-  });
-  if(roots.len() == usize(0), {
-    return(.Ok(()));
   });
   try(bind_join_roots_for(root, &roots, ast_expr_token(value), env, ctx, kill : false));
   .Ok(())
