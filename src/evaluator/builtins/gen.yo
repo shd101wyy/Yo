@@ -2827,9 +2827,9 @@ _live_before :: (fn(e : &AstExpr, after_in : HashSet(String), c : &_BodyCheck, l
           lv.discarded.insert(ast_expr_id(&wargs(usize(1))));
         });
         (head : HashSet(String)) = HashSet(String).new();
-        (rounds : usize) = usize(0);
+        // To the fixpoint: the head's set only grows, within the body's names.
         (stable : bool) = false;
-        while(!stable && (rounds < usize(64)), rounds = (rounds + usize(1)), {
+        while(!stable, {
           (into_body : HashSet(String)) = head.clone();
           if(wargs.len() == usize(3), {
             into_body = recur(&wargs(usize(1)), into_body, c, lv, ctx);
@@ -2837,7 +2837,7 @@ _live_before :: (fn(e : &AstExpr, after_in : HashSet(String), c : &_BodyCheck, l
           lv.loops.push(_LiveLoop(after : after.clone(), head : into_body.clone()));
           body_in := recur(&body_e, into_body, c, lv, ctx);
           _popped := lv.loops.pop();
-          next_head := recur(&cond_e, _set_union(&after, &body_in), c, lv, ctx);
+          next_head := _set_union(&head, &recur(&cond_e, _set_union(&after, &body_in), c, lv, ctx));
           stable = (next_head.len() == head.len());
           head = next_head;
         });
@@ -3048,9 +3048,11 @@ _check_coro_body :: (fn(closure : &AstExpr, body : &AstExpr, resume : &TypeValue
   (initially_live : HashSet(String)) = HashSet(String).new();
   if(c.resume_borrows, {
     match(&param, .Some(t) => _note_rho(&mut c, match(&c.param_key, .Some(k) => k.clone(), .None => _decl_key(t)), t.*.*.value.*.clone(), _drop_reads(resume)), .None => ());
-    (rounds : usize) = usize(0);
+    // To the fixpoint: a round only adds to the finite sets of the body's
+    // bindings, so the rounds end, and a cut short would leave a binding that
+    // holds the argument out of the check.
     c.changed = true;
-    while(c.changed && (rounds < usize(16)), rounds = (rounds + usize(1)), {
+    while(c.changed, {
       c.changed = false;
       _taint_walk(body, &mut c, ctx);
     });
