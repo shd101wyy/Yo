@@ -7,8 +7,9 @@ name it.
 - Filed: 2026-12-21, by lane `v91-arena-std`: `std/heap/bump.yo`'s `Arena.alloc` could not state that its
   result is aligned to `align_of(T)`; its clause states that the result lies in the arena's newest chunk
   instead.
-- Status: open. Present on develop `425e1e8ea3`; the `requires` form is new in v0.2.91. The fix is lane
-  `v0292/clause-scope`.
+- Status: fixed in v0.2.92, with
+  `2026-12-22-a-contract-clause-naming-an-imported-constant-is-resolved-in-the-callers-scope.md` (one cause).
+  Present on develop `425e1e8ea3`; the `requires` form was new in v0.2.91.
 
 ## Reproducer
 
@@ -58,14 +59,31 @@ error[E0401]: Variable "N" not found.
 Two workarounds were run on both versions: a clause over the arguments (`requires(i < a.len())`), and an `assert` in
 the body.
 
-## Root cause (not yet traced to a line)
+## Root cause
 
-The clause is evaluated at the function's own types (VERDICTS-114 F3) in an environment that binds the
-parameters and the result but not the `generic(...)` type parameters, so `T` is unbound. A clause that reaches
-`T` only through a parameter's type (`__yo_slice_len(r) == n` on `r : &mut [T]`) evaluates.
+Two environments a clause was evaluated in lacked the binders:
 
-## Fix and test
+- At a call, `_contract_instance` (`src/evaluator/builtins/contracts.yo`) evaluated the callee's clauses in the
+  **caller's** environment. The instance a call makes closes over the binders it fixes, but its captures were not
+  read. A `requires` that fails to evaluate is an error there, and an `ensures` that fails is dropped: the hard form
+  and the soft form.
+- At the definition, the proving pass bound the parameters and the result label only.
 
-Bind the function's type parameters, as their own abstract types, in the clause environment. Test: the
-reproducer reports the clause (runtime-checked or proved) in `tests/spec/`, and `Arena.alloc` can state
-alignment.
+## Fix
+
+- A call evaluates a clause in the callee's own scope, its captures, which hold an instance's type and value binders;
+  `_bind_callee_binders` adds the origin binders and any binder the call leaves open. `Self` is the callee's.
+- The definition's pass binds what the body's binder binds beside the parameters (`_bind_signature_binders`,
+  `src/evaluator/calls/function-type.yo`): `generic(...)` binders, the enclosing `impl`'s, and `comptime(T) : Type`
+  parameters. The last form was refused at the definition with E0926 (``T is a reference (`&Type`)``).
+
+A clause that names a binder is still outside the verifier's subset where `size_of(T)` is: the contract is checked at
+run time.
+
+## Verification
+
+`tests/cli-cases/check-and-run-a-clause-naming-a-generic-binder`: value and type binders of a function and of an
+`impl`, `Self`, an origin binder, `comptime` parameters and a bound's member, checked, compiled and run. It fails
+before the fix (E0926; E0401 without that row).
+
+`Arena.alloc` can state its result's alignment now; that clause is not added here.
