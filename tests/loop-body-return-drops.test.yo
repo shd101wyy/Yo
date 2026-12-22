@@ -76,3 +76,45 @@ test("An early return in a loop body with a conditional break drops the locals",
   assert(_lbr_conditional_break(i32(3)) == i32(3), "the final return");
   assert((g_lbr_dropped - before) == i32(3), "the final return drops the local");
 });
+// A three-argument `while` whose body ends in `return` still runs its step
+// after a `continue`: the step was left unevaluated, codegen emitted nothing
+// after the continue label, and the loop never advanced
+// (issues/fixed/2026-12-18-a-while-step-is-dropped-when-the-body-ends-in-return.md).
+_lbr_first_above :: (fn(xs : &Array(i32, 4), floor : i32) -> i32)({
+  (mut(i) : usize) = usize(0);
+  while(i < usize(4), i = (i + usize(1)), {
+    if(xs(i) <= floor, {
+      continue;
+    });
+    return(xs(i));
+  });
+  i32(-1)
+});
+_lbr_first_above_break :: (fn(xs : &Array(i32, 4), floor : i32) -> usize)({
+  (mut(i) : usize) = usize(0);
+  while(i < usize(4), i = (i + usize(1)), {
+    if(xs(i) <= floor, {
+      continue;
+    });
+    break;
+  });
+  i
+});
+_lbr_first_above_both :: (fn(xs : &Array(i32, 4), floor : i32) -> i32)({
+  (mut(i) : usize) = usize(0);
+  while(i < usize(4), i = (i + usize(1)), {
+    if(xs(i) <= floor, {
+      continue;
+    }, {
+      return(xs(i));
+    });
+  });
+  i32(-1)
+});
+test("a continue reaches the step when the loop body ends in return or break", {
+  xs := [i32(1), i32(2), i32(7), i32(9)];
+  assert(_lbr_first_above(&xs, i32(5)) == i32(7), "the step ran after each continue");
+  assert(_lbr_first_above(&xs, i32(20)) == i32(-1), "the loop ended at its condition");
+  assert(_lbr_first_above_break(&xs, i32(5)) == usize(2), "the step ran after each continue before the break");
+  assert(_lbr_first_above_both(&xs, i32(5)) == i32(7), "the step ran when every branch leaves the body");
+});
