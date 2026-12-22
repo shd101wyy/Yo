@@ -103,14 +103,14 @@ module_stability :: (fn(doc : &Option(String)) -> Option(String))(
       .None => Option(String).None,
       .Some(sec) => {
         (collapsed : String) = String.from("");
-        lines := sec.split(`\n`);
+        lines := sec.split("\n").map(cut_piece => cut_piece.to_string()).collect(ArrayList(String));
         (i : usize) = usize(0);
         n := lines.len();
         while(i < n, {
           match(
             lines.get(i).cloned(),
             .Some(line) => {
-              piece := line.trim();
+              piece := line.trim().to_string();
               if(piece.len() > usize(0), {
                 collapsed = if(collapsed.len() > usize(0), collapsed.clone() + String.from(" ") + piece, piece);
               });
@@ -294,7 +294,7 @@ _slice_token_text :: (
   // (plans/archive/STD_API_AUDIT_D4_PLAN.md §5.2 S8).
   start := usize(start_tok.*.byte_offset);
   end := (usize(end_tok.*.byte_offset) + end_tok.*.value.*.len());
-  end_tok.*.input.*.substring(start, end).trim()
+  end_tok.*.input.*.substring(start, end).trim().to_string()
 });
 /// Skip one comma-delimited argument at any nesting depth. Returns the index
 /// of the delimiter that ended it.
@@ -374,7 +374,7 @@ _extract_return_type_from_signature :: (fn(signature : &String) -> String)({
       return(String.from("unknown"));
     }
   );
-  (return_type : String) = signature.substring(arrow_index + usize(2), signature.len()).trim();
+  (return_type : String) = signature.substring(arrow_index + usize(2), signature.len()).trim().to_string();
   // Only strip unbalanced trailing closing parens (from the outer fn(...)
   // wrapper). Balanced parens like Option(Slice(T)) must be preserved.
   // '(' / ')' are ASCII, so a byte walk cannot split a multibyte char.
@@ -396,7 +396,7 @@ _extract_return_type_from_signature :: (fn(signature : &String) -> String)({
     return_type = return_type.substring(usize(0), return_type.len() - usize(1));
     balance = (balance + isize(1));
   });
-  return_type.trim()
+  return_type.trim().to_string()
 });
 // ---------------------------------------------------------------------------
 // Source-derived top-level function signatures
@@ -890,18 +890,18 @@ _strip_doc_line_prefix :: (fn(text : &String) -> String)(
 _strip_doc_block_comment :: (fn(text : &String) -> String)({
   (t : String) = text.clone();
   if(t.starts_with(String.from("/**")), {
-    t = t.substring(usize(3), t.len()).trim_start();
+    t = t.substring(usize(3), t.len()).trim_start().to_string();
   });
   if(t.ends_with(String.from("*/")), {
-    t = t.substring(usize(0), t.len() - usize(2)).trim_end();
+    t = t.substring(usize(0), t.len() - usize(2)).trim_end().to_string();
   });
-  lines := t.split(String.from("\n"));
+  lines := t.split("\n").map(cut_piece => cut_piece.to_string()).collect(ArrayList(String));
   out_lines := ArrayList(String).new();
   (i : usize) = usize(0);
   while(i < lines.len(), {
     line := match(lines.get(i).cloned(), .Some(l) => l, .None => String.new());
     // `^\s*\*\s?` — only rewrite lines that HAVE a `*` gutter.
-    stripped := line.trim_start();
+    stripped := line.trim_start().to_string();
     if(stripped.starts_with(`*`), {
       rest := stripped.substring(usize(1), stripped.len());
       cond(
@@ -920,7 +920,7 @@ _strip_doc_block_comment :: (fn(text : &String) -> String)({
     });
     i = (i + usize(1));
   });
-  out_lines.join("\n").trim()
+  out_lines.join("\n").trim().to_string()
 });
 /// Collect `///` / `/** */` doc comment lines immediately preceding the token
 /// at (row, character) in the FULL (trivia-included) token array.
@@ -974,7 +974,7 @@ _collect_doc_comment_before :: (
     return(Option(String).None);
   });
   collected_rev.reverse();
-  Option(String).Some(collected_rev.join("\n").trim())
+  Option(String).Some(collected_rev.join("\n").trim().to_string())
 });
 // ---------------------------------------------------------------------------
 // impl(...) token scanning

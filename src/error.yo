@@ -122,7 +122,7 @@ _coded :: (fn(c : &(str, static)) -> Option(String))(Option(String).Some(String.
 /// carry their family's distinctive vocabulary verbatim (checked by
 /// tests/internal/error.test.yo). Specific rules come BEFORE generic ones.
 _classify_message :: (fn(error_message : &String) -> Option(String))({
-  msg := error_message.trim();
+  msg := error_message.trim().to_string();
   // ── Syntax (E00xx–E02xx) ────────────────────────────────────────────────
   if(msg.starts_with("unexpected token"), {
     return(_coded(E_UNEXPECTED_TOKEN));
@@ -292,7 +292,7 @@ _diagnostic_of_token :: (
   Diagnostic(
     code : _classify_message(error_message),
     severity : severity,
-    message : error_message.trim(),
+    message : error_message.trim().to_string(),
     span : _span_of_token(token),
     source_line : _source_line_of_token(token)
   )
@@ -452,7 +452,7 @@ format_raw_error :: (fn(module_path : &String, error_message : &String) -> YoErr
     Diagnostic(
       code : _classify_message(error_message),
       severity : Severity.Error,
-      message : error_message.trim(),
+      message : error_message.trim().to_string(),
       span : Span(path : module_path.clone(), row : usize(0), col : usize(0), len : usize(0)),
       source_line : String.new()
     )
@@ -531,7 +531,7 @@ format_lexer_error :: (
     message : &String
   ) -> YoError
 )({
-  lines := input.split(String.from("\n"));
+  lines := input.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
   line := match(
     lines.get(row).cloned(),
     .Some(l) => l,
@@ -541,7 +541,7 @@ format_lexer_error :: (
     Diagnostic(
       code : _classify_message(message),
       severity : Severity.Error,
-      message : message.trim(),
+      message : message.trim().to_string(),
       span : Span(path : module_path.clone(), row : row, col : column, len : usize(1)),
       source_line : line
     )
@@ -1025,7 +1025,7 @@ note_diagnostic_of_token :: (fn(token : &Token, message : &String) -> Diagnostic
 /// Get the source line at the token's position with a caret indicator
 /// (the legacy pre-P1 block, still used by the warnings path).
 get_line_at_token :: (fn(token : &Token) -> String)({
-  lines := token.*.*.input.*.split(String.from("\n"));
+  lines := token.*.*.input.*.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
   row_line := match(
     lines.get(usize(token.*.*.row)).cloned(),
     .Some(line) => line,
@@ -1046,7 +1046,7 @@ get_line_at_token :: (fn(token : &Token) -> String)({
 get_line_at_position :: (
   fn(module_path : &String, input_string : &String, row : usize, column : usize) -> String
 )({
-  lines := input_string.split(String.from("\n"));
+  lines := input_string.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
   row_line := match(
     lines.get(row).cloned(),
     .Some(line) => line,

@@ -278,3 +278,75 @@ test("A final block arm binding the try, and a final arm that is the exit, drop 
   assert(_arm_final_exit(i32(1)).is_err(), "the final arm is the exit: the Err");
   assert(g_arm_drops == i32(1), "the final arm is the exit: dropped once");
 });
+
+/// A loop body's local, and a `match` whose `.None` arm moves it, inside an
+/// `if` that ends in `continue`: the local stays live after the `if`, so its
+/// scope-end drop is pending at an exit inside the `.Some` arm beside that
+/// arm's own drop. The `try`'s return released it twice
+/// (issues/fixed/2026-12-21-an-early-return-in-a-match-arm-that-keeps-a-value-a-sibling-arm-moves-drops-it-twice.md).
+_arm_loop_try :: (fn(o : Option(i32)) -> Result(i32, String))({
+  mut(n) := i32(0);
+  mut(i) := i32(0);
+  while(i < i32(3), {
+    tok := _ArmTok(kind : i, text : Rc.new(String.from("x")));
+    if(i == i32(1), {
+      match(
+        o,
+        .Some(k) => {
+          r := try(_arm_fail(k));
+          n = (n + r);
+        },
+        .None => {
+          n = (n + _arm_take(tok));
+        }
+      );
+      i = (i + i32(1));
+      continue;
+    });
+    n = (n + tok.kind);
+    i = (i + i32(1));
+  });
+  .Ok(n)
+});
+/// The same shape, leaving the keeping arm through `continue`.
+_arm_loop_continue :: (fn(o : Option(i32)) -> i32)({
+  mut(n) := i32(0);
+  mut(i) := i32(0);
+  while(i < i32(3), {
+    tok := _ArmTok(kind : i, text : Rc.new(String.from("x")));
+    i = (i + i32(1));
+    if(i == i32(2), {
+      match(
+        o,
+        .Some(k) => {
+          if(k > i32(0), {
+            continue;
+          });
+          n = (n + k);
+        },
+        .None => {
+          n = (n + _arm_take(tok));
+        }
+      );
+      continue;
+    });
+    n = (n + tok.kind);
+  });
+  n
+});
+test("A try in a loop body's match arm drops once the loop local a sibling arm moves", {
+  g_arm_drops = i32(0);
+  assert(_arm_loop_try(.Some(i32(1))).is_err(), "the try arm returns its Err");
+  assert(g_arm_drops == i32(2), "iteration 0 drops tok at the body's end, the try's return drops it once");
+  g_arm_drops = i32(0);
+  assert(_arm_is_ok(_arm_loop_try(.None), i32(3)), "the .None arm moves tok");
+  assert(g_arm_drops == i32(3), "one tok per iteration, each dropped once");
+});
+test("A continue in a loop body's match arm drops once the loop local a sibling arm moves", {
+  g_arm_drops = i32(0);
+  assert(_arm_loop_continue(.Some(i32(1))) == i32(2), "iterations 0 and 2 add their kind");
+  assert(g_arm_drops == i32(3), "one tok per iteration, each dropped once");
+  g_arm_drops = i32(0);
+  assert(_arm_loop_continue(.None) == i32(3), "the .None arm moves tok");
+  assert(g_arm_drops == i32(3), "one tok per iteration, each dropped once");
+});

@@ -286,7 +286,14 @@ FunctionGenerationContext :: struct(
   /// fresh ids). Keyed by expr IDENTITY, not target name: two same-named
   /// locals in sibling C scopes are distinct drop exprs and must each emit
   /// once.
-  emitted_deferred_drop_ids : HashSet(usize)
+  emitted_deferred_drop_ids : HashSet(usize),
+  /// Carrier nodes (ast_expr_id) whose deferred drops are HELD: a node-list
+  /// flush of such a node (drop-dup.yo generate_deferred_drop_expressions —
+  /// the call emitter's post-call flush among them) emits nothing until the
+  /// owner removes it. A `match` holds a subject whose value carries an
+  /// origin while it generates it, so the temporaries the subject's view
+  /// points into outlive the arms (match.yo `_generate_match_expression_body`).
+  held_drop_carriers : HashSet(usize)
 );
 impl(
   FunctionGenerationContext,
@@ -328,7 +335,8 @@ impl(
       match_binds_own : false,
       deferred_async_blocks : Option(ArrayList(DeferredAsyncBlock)).None,
       current_assignment_save_temp : Option(String).None,
-      emitted_deferred_drop_ids : HashSet(usize).new()
+      emitted_deferred_drop_ids : HashSet(usize).new(),
+      held_drop_carriers : HashSet(usize).new()
     )
   )
 );

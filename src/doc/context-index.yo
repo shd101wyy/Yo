@@ -271,13 +271,13 @@ _doc_first_line :: (fn(doc : &Option(String)) -> String)(
     doc,
     .None => String.new(),
     .Some(text) => {
-      lines := text.split(String.from("\n"));
+      lines := text.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
       (li : usize) = usize(0);
       while(li < lines.len(), {
         match(
           lines.get(li).cloned(),
           .Some(line) => {
-            trimmed := line.trim();
+            trimmed := line.trim().to_string();
             if(trimmed.len() > usize(0), {
               return(_collapse_ws(&trimmed));
             });
@@ -544,7 +544,7 @@ _entry_line :: (fn(e : &ContextIndexEntry) -> String)({
 /// module-path segment but the last (`std/collections/array-list` ->
 /// `<idx>/modules/std/collections`).
 module_md_dir :: (fn(idx_dir : &String, module : &String) -> String)({
-  segs := module.split(String.from("/"));
+  segs := module.split("/").map(piece => piece.to_string()).collect(ArrayList(String));
   dir := Path.new(idx_dir.as_str()).join(Path.new("modules")).to_string();
   (i : usize) = usize(0);
   while((i + usize(1)) < segs.len(), {
@@ -561,7 +561,7 @@ module_md_dir :: (fn(idx_dir : &String, module : &String) -> String)({
 });
 /// The last segment of a module path.
 module_leaf :: (fn(module : &String) -> String)({
-  segs := module.split(String.from("/"));
+  segs := module.split("/").map(piece => piece.to_string()).collect(ArrayList(String));
   segs.last().cloned().unwrap_or(module.clone())
 });
 /// The kind letter for one exported label's type, as the query surface
@@ -860,7 +860,7 @@ context_index_load :: (
   bytes := try(io.await(read(Path.new(path.as_str()), io)));
   content := String.from_bytes(bytes);
   entries := ArrayList(ContextIndexEntry).new();
-  lines := content.split(String.from("\n"));
+  lines := content.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
   (li : usize) = usize(0);
   while(li < lines.len(), {
     match(
@@ -878,7 +878,7 @@ context_index_load :: (
 });
 /// Parse one TSV line (the format `_entry_line` wrote).
 _parse_entry :: (fn(line : &String) -> ContextIndexEntry)({
-  fields := line.split(String.from("\t"));
+  fields := line.split("\t").map(piece => piece.to_string()).collect(ArrayList(String));
   origin := String.new();
   if(fields.len() > usize(5), {
     o := fields.get(usize(5)).cloned().unwrap_or(String.new());
@@ -908,14 +908,14 @@ context_index_load_modules :: (
   bytes := try(io.await(read(Path.new(path.as_str()), io)));
   content := String.from_bytes(bytes);
   mods := ArrayList(ContextIndexModule).new();
-  lines := content.split(String.from("\n"));
+  lines := content.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
   (li : usize) = usize(0);
   while(li < lines.len(), {
     match(
       lines.get(li).cloned(),
       .Some(line) => {
         if(line.len() > usize(0), {
-          fields := line.split(String.from("\t"));
+          fields := line.split("\t").map(piece => piece.to_string()).collect(ArrayList(String));
           mods.push(
             ContextIndexModule(
               module : fields.get(usize(0)).cloned().unwrap_or(String.new()),

@@ -694,85 +694,12 @@ static void __yo_async_sleep_op(__yo_io_future_t* future, uint64_t milliseconds)
     });
   });
   if(!is_windows, {
-    // --- Directory scanning operations ---
+    // --- Directory entries: what std/sys/dir decodes a getdents buffer with ---
     emitter.emit_string_line(
       `
 // ============================================================================
-// Directory Scanning Operations
+// Directory entries (the getdents buffer's accessors)
 // ============================================================================
-
-static __yo_io_future_t* __yo_async_scandir_start(int32_t dirfd, const char* path) {
-  __yo_io_future_t* future = (__yo_io_future_t*)__yo_io_cell_alloc(sizeof(__yo_io_future_t));
-  memset(future, 0, sizeof(__yo_io_future_t));
-  
-  future->header.ref_count = 1;
-  atomic_init(&future->continuation_fn, NULL);
-  atomic_init(&future->continuation_sm, NULL);
-  
-  int fd;
-  if (dirfd == AT_FDCWD) {
-    fd = open(path, O_RDONLY | O_DIRECTORY);
-  } else {
-    fd = openat(dirfd, path, O_RDONLY | O_DIRECTORY);
-  }
-  
-  future->result = (fd < 0) ? -errno : fd;
-  atomic_init(&future->state, -1);
-  
-  return future;
-}
-
-static __yo_io_future_t* __yo_async_opendir_start(const char* path) {
-  __yo_io_future_t* future = (__yo_io_future_t*)__yo_io_cell_alloc(sizeof(__yo_io_future_t));
-  memset(future, 0, sizeof(__yo_io_future_t));
-  
-  future->header.ref_count = 1;
-  atomic_init(&future->continuation_fn, NULL);
-  atomic_init(&future->continuation_sm, NULL);
-  
-  DIR* dir = opendir(path);
-  future->result = dir ? (int32_t)(intptr_t)dir : -errno;
-  atomic_init(&future->state, -1);
-  
-  return future;
-}
-
-static __yo_io_future_t* __yo_async_readdir_start(void* dir, void* entries, size_t max_entries) {
-  __yo_io_future_t* future = (__yo_io_future_t*)__yo_io_cell_alloc(sizeof(__yo_io_future_t));
-  memset(future, 0, sizeof(__yo_io_future_t));
-  
-  future->header.ref_count = 1;
-  atomic_init(&future->continuation_fn, NULL);
-  atomic_init(&future->continuation_sm, NULL);
-  
-  (void)entries;
-  (void)max_entries;
-  
-  struct dirent* entry = readdir((DIR*)dir);
-  if (entry) {
-    future->result = 1;
-  } else {
-    future->result = 0;
-  }
-  atomic_init(&future->state, -1);
-  
-  return future;
-}
-
-static __yo_io_future_t* __yo_async_closedir_start(void* dir) {
-  __yo_io_future_t* future = (__yo_io_future_t*)__yo_io_cell_alloc(sizeof(__yo_io_future_t));
-  memset(future, 0, sizeof(__yo_io_future_t));
-  
-  future->header.ref_count = 1;
-  atomic_init(&future->continuation_fn, NULL);
-  atomic_init(&future->continuation_sm, NULL);
-  
-  int result = closedir((DIR*)dir);
-  future->result = (result < 0) ? -errno : 0;
-  atomic_init(&future->state, -1);
-  
-  return future;
-}
 
 static size_t __yo_dirent_size(void) {
   return sizeof(struct dirent);
@@ -799,11 +726,6 @@ static void __yo_async_getdents_op(__yo_io_future_t* future, int32_t fd, void* b
   long nread = syscall(SYS_getdents64, fd, buf, buf_size);
   future->result = (nread < 0) ? -errno : (int32_t)nread;
   atomic_store(&future->state, -1);
-}
-static __yo_io_future_t* __yo_async_getdents_start(int32_t fd, void* buf, uint32_t buf_size) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_getdents_op(future, fd, buf, buf_size);
-  return future;
 }
 `
       );
@@ -906,11 +828,6 @@ static void __yo_async_getdents_op(__yo_io_future_t* future, int32_t fd, void* b
   future->result = (int32_t)total;
   atomic_store(&future->state, -1);
 }
-static __yo_io_future_t* __yo_async_getdents_start(int32_t fd, void* buf, uint32_t buf_size) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_getdents_op(future, fd, buf, buf_size);
-  return future;
-}
 `
       );
     });
@@ -958,11 +875,6 @@ static void __yo_async_getaddrinfo_op(__yo_io_future_t* future, const uint8_t* n
   future->result = __yo_gai_to_result(ret);
   atomic_store(&future->state, -1);
 }
-static __yo_io_future_t* __yo_async_getaddrinfo_start(const uint8_t* node, const uint8_t* service, const uint8_t* hints, uint8_t** result) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_getaddrinfo_op(future, node, service, hints, result);
-  return future;
-}
 
 static void __yo_async_getnameinfo_op(__yo_io_future_t* future, const uint8_t* addr, uint32_t addrlen,
                                       uint8_t* host, size_t hostlen,
@@ -971,11 +883,6 @@ static void __yo_async_getnameinfo_op(__yo_io_future_t* future, const uint8_t* a
                         (char*)host, (socklen_t)hostlen, (char*)service, (socklen_t)servlen, flags);
   future->result = __yo_gai_to_result(ret);
   atomic_store(&future->state, -1);
-}
-static __yo_io_future_t* __yo_async_getnameinfo_start(const uint8_t* addr, uint32_t addrlen, uint8_t* host, size_t hostlen, uint8_t* service, size_t servlen, int32_t flags) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_getnameinfo_op(future, addr, addrlen, host, hostlen, service, servlen, flags);
-  return future;
 }
 
 static void __yo_freeaddrinfo(uint8_t* res) {
@@ -1093,11 +1000,6 @@ static void __yo_async_spawn_cwd_op(__yo_io_future_t* future, const uint8_t* fil
   }
   atomic_store(&future->state, -1);
 }
-static __yo_io_future_t* __yo_async_spawn_start_cwd(const uint8_t* file, uint8_t** argv, uint8_t** envp, int32_t stdin_fd, int32_t stdout_fd, int32_t stderr_fd, const uint8_t* cwd) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_spawn_cwd_op(future, file, argv, envp, stdin_fd, stdout_fd, stderr_fd, cwd);
-  return future;
-}
 
 static void __yo_async_waitpid_op(__yo_io_future_t* future, int32_t pid, int32_t options) {
   int status = 0;
@@ -1111,11 +1013,6 @@ static void __yo_async_waitpid_op(__yo_io_future_t* future, int32_t pid, int32_t
     future->result = status;
   }
   atomic_store(&future->state, -1);
-}
-static __yo_io_future_t* __yo_async_waitpid_start(int32_t pid, int32_t options) {
-  __yo_io_future_t* future = __yo_io_cell_new();
-  __yo_async_waitpid_op(future, pid, options);
-  return future;
 }
 
 static int32_t __yo_process_exit_status(int32_t status) {

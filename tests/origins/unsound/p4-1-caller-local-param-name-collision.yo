@@ -1,0 +1,17 @@
+// expect: E0911
+// P4-1: a caller local named like the callee parameter (`f`) must not supply the parameter's origin; the
+// returned closure holds the capture borrow of `f`, so `g` re-roots at the call to what `f` borrows (`s`)
+// and moving `s` while `g` lives rejects (E0911). With the origin stolen, `g` held no loan and the move
+// was accepted (heap-use-after-free under ASan).
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+ret_cap :: (fn(f : &Impl(Fn() -> u8)) -> Impl(Fn() -> u8))({ f }() => f());
+take :: (fn(s : String) -> usize)(s.len());
+main :: (fn() -> unit)({
+  mut(s) := String.from("0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz");
+  (f : Impl(Fn() -> u8)) = ({ &s }() => s.byte_at(usize(0)));
+  g := ret_cap(&f);
+  n := take(s);
+  println(`OUT: ${(n + usize(g())).to_string()}`);
+});
+export(main);

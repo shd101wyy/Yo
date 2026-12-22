@@ -1,0 +1,111 @@
+// STD_RUST_ALIGNMENT P-3 (§3.2 stage 2, the last piece): the lazy string
+// view iterators collect into a list of references, Rust's
+// `s.split(',').collect::<Vec<&str>>()` spelled
+// `s.split(",").collect(ArrayList(&str))`. The list carries the string's
+// origin (O6, the N2c `ArrayList` row of C1's allow-list): it is indexed,
+// walked and lent like any list, and nothing is copied. The suite runs under
+// AddressSanitizer, so a piece that read freed bytes would fail here. The
+// negative rows (the list outliving the string, a write to the string while
+// the list is live) are `tests/origins/unsound/strings-collect-*.yo`.
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+
+// A `&ArrayList(&str)` parameter: the list is lent, its pieces read in place.
+_total_len :: (fn(parts : &ArrayList(&str)) -> usize)({
+  mut(n) := usize(0);
+  for(parts, p => {
+    n = (n + p.len());
+  });
+  n
+});
+
+_count_eq :: (fn(parts : &ArrayList(&str), want : &str) -> usize)({
+  mut(n) := usize(0);
+  for(parts, p => {
+    if(p.*.* == want.*, {
+      n = (n + usize(1));
+    });
+  });
+  n
+});
+
+test("split collects into ArrayList(&str)", {
+  s := String.from("ab,c,def");
+  parts := s.split(",").collect(ArrayList(&str));
+  assert(parts.len() == usize(3), "three pieces");
+  assert(parts(usize(0)) == "ab", "the first piece");
+  assert(parts(usize(1)) == "c", "the second piece");
+  assert(parts(usize(2)) == "def", "the third piece");
+  assert(_total_len(&parts) == usize(6), "the list is lent to a &ArrayList(&str) parameter");
+  assert(_count_eq(&parts, "c") == usize(1), "one piece equals c");
+});
+
+test("a collected piece is a view of the string", {
+  s := String.from("key=value");
+  parts := s.split("=").collect(ArrayList(&str));
+  assert(parts.len() == usize(2), "two pieces");
+  (v : &str) = parts(usize(1));
+  assert(v == "value", "an element read into a &str local");
+  assert(v.len() == usize(5), "a method on the element");
+  owned := v.to_owned();
+  assert(owned == "value", "an element owned with to_owned");
+});
+
+test("the collected list is walked by reference", {
+  s := String.from("x y  z");
+  parts := s.split(" ").collect(ArrayList(&str));
+  mut(n) := usize(0);
+  mut(empty) := usize(0);
+  for(&parts, p => {
+    n = (n + usize(1));
+    if(p.is_empty(), {
+      empty = (empty + usize(1));
+    });
+  });
+  assert(n == usize(4), "split keeps the empty piece between two spaces");
+  assert(empty == usize(1), "exactly one empty piece");
+});
+
+test("lines collects into ArrayList(&str)", {
+  s := String.from("alpha\nbeta\r\ngamma");
+  lines := s.lines().collect(ArrayList(&str));
+  assert(lines.len() == usize(3), "three lines");
+  assert(lines(usize(0)) == "alpha", "the first line");
+  assert(lines(usize(1)) == "beta", "the CR is dropped");
+  assert(lines(usize(2)) == "gamma", "the last line has no newline");
+  assert(_total_len(&lines) == usize(14), "5 + 4 + 5");
+});
+
+test("split_whitespace collects into ArrayList(&str)", {
+  s := String.from("  one two\tthree  ");
+  words := s.split_whitespace().collect(ArrayList(&str));
+  assert(words.len() == usize(3), "three words, no empty ones");
+  assert(words(usize(0)) == "one", "the first word");
+  assert(words(usize(2)) == "three", "the last word");
+  assert(_total_len(&words) == usize(11), "3 + 3 + 5");
+});
+
+test("splitn collects into ArrayList(&str)", {
+  s := String.from("a,b,c,d");
+  parts := s.splitn(usize(3), ",").collect(ArrayList(&str));
+  assert(parts.len() == usize(3), "at most three pieces");
+  assert(parts(usize(0)) == "a", "the first piece");
+  assert(parts(usize(2)) == "c,d", "the last piece keeps the rest");
+});
+
+test("rsplit collects into ArrayList(&str), right to left", {
+  s := String.from("a.b.c");
+  parts := s.rsplit(".").collect(ArrayList(&str));
+  assert(parts.len() == usize(3), "three pieces");
+  assert(parts(usize(0)) == "c", "the rightmost piece first");
+  assert(parts(usize(2)) == "a", "the leftmost piece last");
+});
+
+test("split on a &str parameter collects into ArrayList(&str)", {
+  s := String.from("1;22;333");
+  (view : &str) = s.as_str();
+  parts := view.split(";").collect(ArrayList(&str));
+  assert(parts.len() == usize(3), "three pieces");
+  assert(_total_len(&parts) == usize(6), "1 + 2 + 3");
+});

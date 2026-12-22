@@ -120,10 +120,17 @@ There are three kinds of type:
   | Yo | Meaning | C |
   | --- | --- | --- |
   | `x : T` | by value: a copy for a `Copy` type, a move otherwise | `T x` |
-  | `x : &T` | shared borrow | `const T* x` |
+  | `x : &T` | shared borrow | `T x` (a copy of the caller's value); `const T* x` for the exceptions below |
   | `x : &mut T` | exclusive borrow | `T* x` |
   | an `extern` C parameter | exactly the declared C type | as declared |
 
+  A `&T` is passed by copy unless an address must reach the caller's storage. It is passed as the caller's address
+  when `T` holds an `UnsafeCell` in its own storage (inline, not behind a `Box`; decision
+  `REFERENCES_AND_ORIGINS.unsafe-cell`), when the pointee is unsized (`&[T]`, `&str`, a `Box` of an unsized payload),
+  when the function's result may point into its parameters (a projection), when another parameter may store a
+  reference, and when the slot spells `static`; a `&Dyn(Trait)` takes its fat pair by value
+  (`fn_param_is_ptr_borrow`, `src/types/utils.yo`). A generic `x : &T` is decided at the type `T` binds. The checker's
+  rules read the Yo slot alone, never this choice.
   Receivers are written the same way: `self : &Self`, `self : &mut Self`, and a plain `self` that consumes. There is
   no separate consuming mode: `x : T` is it, and the deleted `sink(x) : T` is E0009
   (`VALUES_AND_OWNERSHIP.30-sink-deleted`; `yo fix <path> --sink` rewrites it).
@@ -164,8 +171,11 @@ There are three kinds of type:
 
 - **`&T` and `&mut T` are types** (decision 43), parameterized by an origin: `&(T, p)` and `&mut(T, p)`, where `p` is a
   named set of places (`generic(p : Origin)`). A reference, and any type containing one, stands where its origin's
-  places are in scope: in a local, a parameter, a result, a struct field, a tuple, an `Option` payload. A reference as a
-  collection element or a cell payload (`ArrayList(&T)`, `Box(&T)`) is E0909 today; that is open parity work
+  places are in scope: in a local, a parameter, a result, a struct field, a tuple, an `Option` payload, a unique `Box`
+  (`Box(&T)` carries exactly `T`'s origins: REFERENCES_AND_ORIGINS decision `N2d-box`, v0.2.91), an `ArrayList`
+  element (decision `N2c-arraylist`, v0.2.91), a cell payload (`RefCell(&T)`, `UnsafeCell(&T)`: its origin is
+  invariant, decision `N2d-cell`, v0.2.91). A reference as another collection's element or a counted handle's payload
+  (`HashMap(K, &V)`, `Deque(&T)`, `Rc(&T)`), and a `&mut` under a cell, is E0909 today; that is open parity work
   (BORROW_CHECKER_COMPLETENESS). Origins are explicit in signatures and type declarations and elided only to
   defaults the checker verifies. There are no region lifetimes. The calculus is REFERENCES_AND_ORIGINS O1–O10.
 - **The freeze model.** While a `&` reference is live, its places are neither written nor moved; while a `&mut` is live,

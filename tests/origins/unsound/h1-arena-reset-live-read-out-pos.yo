@@ -1,0 +1,20 @@
+// expect: accept
+// h1-arena-reset-live-read-out with the read of `o` before the reset.
+{ Arena } :: import("std/heap/bump");
+{ println } :: import("std/fmt");
+_Link :: struct(val : i64, next : Option(&Self));
+main :: (fn() -> unit)({
+  mut(arena) := Arena.new(Allocator.global());
+  a := arena.alloc(_Link(val : i64(1), next : .None));
+  b := arena.alloc(_Link(val : i64(2), next : .Some(&a.*)));
+  // Fill past the first chunk, so `reset` returns the one `a` lives in.
+  mut(i) := i32(0);
+  while(i < i32(1000), {
+    _f := arena.alloc(i64(0));
+    i = (i + i32(1));
+  });
+  o := b.next;
+  match(o, .Some(n) => println(&n.val), .None => ());
+  arena.reset();
+});
+export(main);

@@ -1,0 +1,64 @@
+// Reproducer for issues/fixed/2026-12-20-bufwriter-flush-clears-bytes-written-during-its-suspension.md:
+// two tasks share one BufWriter on one thread. A flush suspends
+// inside the inner writer's `write`; meanwhile the other task's `write` pushes
+// bytes into the buffer and is answered `.Ok`; the flush then resumes and
+// clears the whole buffer. Are the second task's bytes delivered?
+pragma(Pragma.AllowUnsafe);
+{ BufWriter } :: import("std/io/bufio");
+{ Write } :: import("std/io/index");
+{ IoError } :: import("std/sys/errors");
+{ Cell } :: import("std/sync/cell");
+{ yield_now } :: import("std/async/waker");
+{ printf } :: import("std/libc/stdio");
+{ assert } :: import("std/assert");
+
+/// An inner writer that suspends before it takes the bytes (as a socket whose
+/// send buffer is full does) and counts what it was handed.
+Sink :: struct(_count : Rc(Cell(usize)));
+impl(
+  Sink,
+  Write(
+    write : (fn(self : &Self, buf : &[u8], io : Io) -> Impl(Future(Result(usize, IoError))))(
+      io.async({ count : Rc.clone(self._count), buf }(io : Io) => {
+        io.await(yield_now(io));
+        io.await(yield_now(io));
+        n := buf.len();
+        count.*.set(count.*.get() + n);
+        .Ok(n)
+      })
+    ),
+    flush : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, IoError))))(
+      io.async((io : Io) => .Ok(()))
+    )
+  )
+);
+
+main :: (fn(io : Io) -> unit)({
+  count := Rc.new(Cell(usize).new(usize(0)));
+  bw := Rc.new(BufWriter(Sink).with_capacity(Sink(_count : Rc.clone(count)), usize(64)));
+  a := io.await(bw.*.write("abc".as_bytes(), io));
+  unsafe(printf("write abc acknowledged: %d\n", int(match(a, .Ok(_) => 1, .Err(_) => 0))));
+  bw_a := Rc.clone(bw);
+  flusher := io.spawn(
+    io.async({ bw_a : Rc.clone(bw_a) }(io : Io) => {
+      r := io.await(bw_a.*.flush(io));
+      unsafe(printf("flush answered: %d\n", int(match(r, .Ok(_) => 1, .Err(_) => 0))));
+      return(());
+    })
+  );
+  bw_b := Rc.clone(bw);
+  writer := io.spawn(
+    io.async({ bw_b : Rc.clone(bw_b) }(io : Io) => {
+      r := io.await(bw_b.*.write("XYZ".as_bytes(), io));
+      unsafe(printf("write XYZ acknowledged: %d\n", int(match(r, .Ok(_) => 1, .Err(_) => 0))));
+      return(());
+    })
+  );
+  flusher.await();
+  writer.await();
+  _last := io.await(bw.*.flush(io));
+  unsafe(printf("buffered after the final flush: %d\n", int(bw.*.buffered())));
+  unsafe(printf("the inner writer was handed %d of the 6 acknowledged bytes\n", int(count.*.get())));
+  assert(count.*.get() == usize(6), "every byte a BufWriter acknowledged reaches its inner writer");
+});
+export(main);

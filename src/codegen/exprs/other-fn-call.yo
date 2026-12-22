@@ -11,7 +11,7 @@
 { should_skip_function_codegen, _async_override_return_type, awaited_future_c_type_override, emitted_return_type_string, generate_function_prototype, fn_value_c_name } :: import("../functions/declarations.yo");
 { TypeValue, TypeValueNode, FuncMeta, no_types, no_labels, SharedList, fn_param_by_value_at, t_slot_pointee, t_slot_is_mut_ref, slot_pointee_at, fn_result_pointee, fn_result_is_ref, t_slot_is_borrow, t_refine_inner, fn_param_slots, t_reference } :: import("../../types/definitions.yo");
 { is_reference_struct_type, is_reference_enum_type, is_function_type, is_unit_type, is_array_type, is_dyn_type, is_struct_type, is_enum_type, is_union_type, is_fn_trait_type, is_some_type, is_cell_primitive_type, is_never_type, is_primitive_type, is_tuple_type, unique_box_payload_type, is_comptime_string_type, is_integer_type } :: import("../../types/guards.yo");
-{ type_is_sized, dyn_type_has_vtable_slot, dyn_vtable_slot_param_is_ref, dyn_vtable_slot_result_is_ref, type_contains_rc_cell_or_move_only, fn_abi_param_is_ptr, dyn_type_lists_clone, dyn_dispatch_receiver_type, resolution_chain_end } :: import("../../types/utils.yo");
+{ type_is_sized, dyn_type_has_vtable_slot, dyn_vtable_slot_param_is_ref, dyn_vtable_slot_result_is_ref, type_contains_rc_cell_or_move_only, fn_abi_param_is_ptr, dyn_type_lists_clone, dyn_dispatch_receiver_type, resolution_chain_end, type_holds_unsafe_cell } :: import("../../types/utils.yo");
 { Environment, get_variables_from_env, find_innermost_frame_with_given_variable, Variable, new_environment } :: import("../../env.yo");
 { is_builtin_yo_inline_function, codegen_fatal_expr } :: import("../constants.yo");
 { record_declared_temp_var, FunctionGenerationContext, shadow_binding_c_name, note_step_call } :: import("../functions/context.yo");
@@ -112,8 +112,8 @@ _is_pointer_cast_c_expr :: (fn(code : &String) -> bool)({
   if(close >= n, {
     return(false);
   });
-  ty := _byte_slice(code, usize(1), close).trim();
-  operand := _byte_slice(code, close + usize(1), n).trim();
+  ty := _byte_slice(code, usize(1), close).trim().to_string();
+  operand := _byte_slice(code, close + usize(1), n).trim().to_string();
   if(!ty.ends_with("*") || (operand.len() == usize(0)), {
     return(false);
   });
@@ -122,7 +122,7 @@ _is_pointer_cast_c_expr :: (fn(code : &String) -> bool)({
 /// Whether `code` is an lvalue C expression whose address can be taken (a
 /// deref, or an identifier head + `.`/`->`/`[]` chain).
 _is_addressable_c_expr :: (fn(code : &String) -> bool)({
-  (mut(s) : String) = code.trim();
+  (mut(s) : String) = code.trim().to_string();
   // Strip balanced fully-enclosing parens. BYTE indices throughout — the
   // scanners read byte_at, and substring is rune-indexed (see _byte_slice).
   (mut(cont) : bool) = true;
@@ -134,7 +134,7 @@ _is_addressable_c_expr :: (fn(code : &String) -> bool)({
       if(close < (s.len() - usize(1)), {
         cont = false;
       }, {
-        s = _byte_slice(&s, usize(1), s.len() - usize(1)).trim();
+        s = _byte_slice(&s, usize(1), s.len() - usize(1)).trim().to_string();
       });
     });
   });
@@ -152,7 +152,7 @@ _is_addressable_c_expr :: (fn(code : &String) -> bool)({
     if(close >= n, {
       return(false);
     });
-    inner := _byte_slice(&s, usize(1), close).trim();
+    inner := _byte_slice(&s, usize(1), close).trim().to_string();
     if((inner.len() == usize(0)) || !((inner.byte_at(usize(0)) == u8(42)) || _is_pointer_cast_c_expr(&inner)), {
       return(false);
     });
@@ -162,7 +162,7 @@ _is_addressable_c_expr :: (fn(code : &String) -> bool)({
     // ->__yo_v_h->__yo_v_xs`), so rejecting it spilled a `&mut` receiver
     // reached through a captured `ref` handle to a copy and lost the write.
     if(!(inner.byte_at(usize(0)) == u8(42)), {
-      rest := _byte_slice(&s, i, n).trim();
+      rest := _byte_slice(&s, i, n).trim().to_string();
       if(!rest.starts_with("->"), {
         return(false);
       });
@@ -255,7 +255,7 @@ _split_top_level_args_list :: (fn(s : &String) -> ArrayList(String))({
           depth = (depth - usize(1));
         });
         if((b == u8(44)) && (depth == usize(0)), {
-          out.push(cur.trim());
+          out.push(cur.trim().to_string());
           cur = String.from("");
         }, {
           cur.push_byte(b);
@@ -264,8 +264,8 @@ _split_top_level_args_list :: (fn(s : &String) -> ArrayList(String))({
     );
     i = (i + usize(1));
   });
-  if(cur.trim().len() > usize(0), {
-    out.push(cur.trim());
+  if(cur.trim().to_string().len() > usize(0), {
+    out.push(cur.trim().to_string());
   });
   out
 });
@@ -1335,7 +1335,24 @@ _apply_ref_amp :: (fn(args : &ArrayList(String), param_is_ref : &ArrayList(bool)
         )
       )
     );
-    out.push(transformed);
+    // A `&T` whose `T` holds an `UnsafeCell` inline is passed as the caller's
+    // address and declared `T*` (`fn_param_is_ptr_borrow`): a place reached
+    // through a shared reference (`n.link` with `n : &Node`, a `const Node*`)
+    // has a `const` address, and the callee writes the cell through it, which
+    // is the interior mutability the type declares
+    // (issues/fixed/2026-12-20-a-cell-reached-through-a-shared-reference-is-passed-as-a-const-pointer-to-a-non-const-parameter.md).
+    cell_slot_pointee := match(
+      slots.get(i),
+      .Some(cs_slot) => if(pref && !arg_is_unit && t_slot_is_borrow(&cs_slot) && !t_slot_is_mut_ref(&cs_slot) && type_holds_unsafe_cell(&t_slot_pointee(&cs_slot), true), Option(TypeValue).Some(t_slot_pointee(&cs_slot)), Option(TypeValue).None),
+      .None => Option(TypeValue).None
+    );
+    out.push(
+      match(
+        cell_slot_pointee,
+        .Some(csp) => `((${pointer_c_type_string(&csp, &mut context.base)})(${transformed}))`,
+        .None => transformed
+      )
+    );
     i = (i + usize(1));
   });
   out

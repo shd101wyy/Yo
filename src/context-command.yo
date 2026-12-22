@@ -185,13 +185,13 @@ _is_file :: (
 /// none. Token-based: the first whitespace-delimited `pack-version:` token
 /// followed by a version token wins, wherever in the header prose it sits.
 _pack_version_line :: (fn(content : &String) -> Option(String))({
-  lines := content.split(String.from("\n"));
+  lines := content.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
   (li : usize) = usize(0);
   while(li < lines.len(), {
     match(
       lines.get(li).cloned(),
       .Some(line) => {
-        tokens := line.trim().split(String.from(" "));
+        tokens := line.trim().to_string().split(" ").map(piece => piece.to_string()).collect(ArrayList(String));
         (ti : usize) = usize(0);
         while(ti < tokens.len(), {
           match(
@@ -825,7 +825,7 @@ _is_structural_heading :: (fn(line : &String) -> bool)(
 /// inside a ``` block (a doc example, a signature) is never a heading.
 _page_sections :: (fn(content : &String) -> ArrayList(PageSection))({
   out := ArrayList(PageSection).new();
-  lines := content.split(String.from("\n"));
+  lines := content.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
   (in_fence : bool) = false;
   (cur_anchor : Option(String)) = Option(String).None;
   cur := String.new();
@@ -848,7 +848,7 @@ _page_sections :: (fn(content : &String) -> ArrayList(PageSection))({
       cur.push_str(line.as_str());
       cur.push_str("\n");
     });
-    if(line.trim_start().starts_with(String.from("```")), {
+    if(line.trim_start().to_string().starts_with(String.from("```")), {
       in_fence = !in_fence;
     });
   });
@@ -864,9 +864,9 @@ _page_sections :: (fn(content : &String) -> ArrayList(PageSection))({
 /// A section's text without the trailing `---` rule the renderer puts
 /// between items (it belongs to no item).
 _section_body :: (fn(text : &String) -> String)({
-  body := text.trim_end();
+  body := text.trim_end().to_string();
   while(body.ends_with(String.from("\n---")), {
-    body = body.substring(usize(0), body.len() - usize(4)).trim_end();
+    body = body.substring(usize(0), body.len() - usize(4)).trim_end().to_string();
   });
   body
 });
@@ -1003,10 +1003,10 @@ derive(SearchHit, Clone);
 /// match everywhere.
 _query_tokens :: (fn(query : &String) -> ArrayList(String))({
   out := ArrayList(String).new();
-  raw := query.split(String.from(" "));
+  raw := query.split(" ").map(piece => piece.to_string()).collect(ArrayList(String));
   (i : usize) = usize(0);
   while(i < raw.len(), {
-    t := raw(i).trim();
+    t := raw(i).trim().to_string();
     i = (i + usize(1));
     if(t.len() > usize(0), {
       out.push(t.to_lowercase());
@@ -1279,7 +1279,7 @@ _entry_names_item :: (
   if(!item.contains(String.from(".")), {
     return(.Ok(e.name == item.*));
   });
-  segs := item.split(String.from("."));
+  segs := item.split(".").map(piece => piece.to_string()).collect(ArrayList(String));
   leaf := segs(segs.len() - usize(1)).clone();
   if((e.name != leaf) || (e.kind != "method"), {
     return(.Ok(false));
@@ -1441,7 +1441,7 @@ _doc_names :: (fn(dir : &Path, io : Io) -> Result(ArrayList(String), AnyError))(
 });
 /// A manual's title: its first `# ` heading, or "" when it has none.
 _doc_title :: (fn(content : &String) -> String)({
-  lines := content.split(`\n`);
+  lines := content.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
   (i : usize) = usize(0);
   while(i < lines.len(), {
     l := lines(i).clone();

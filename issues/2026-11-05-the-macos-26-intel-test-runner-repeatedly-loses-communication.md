@@ -290,3 +290,14 @@ Infrastructure, as for every earlier entry: the second loss is the base rate, no
 ### Change to recommendation 1
 
 With a 45-minute lag, "the same step" means nothing: any death in the first ~45 minutes of a step is recorded in that step. Recommendation 1 now reads: estimate each loss's death point as the declared time minus 45 min, and map it to the file the shard was running then (the per-file times of the last green battery give the order). Investigate when two losses of the same shard land in the same file **and** that file or the runtime it exercises changed since the last green battery. Otherwise give the job one more rerun. A third loss of the same shard on one SHA is investigated whatever its death point.
+
+## Update 2026-12-22: two more losses in the v0.2.91 cycle
+
+Each has the same annotation ("The hosted runner lost communication with the server"), no failed step and no log:
+
+| Date | Run (sha) | Job | Shard | Ran for |
+| --- | --- | --- | --- | --- |
+| 2026-12-21 | 50758809648 (4a3eccd511) | 156652856314 | 2/3 | 51 min |
+| 2026-12-21 | 50838178833 (056aeee4c2) | 156961875789 | 0/3 | 55 min |
+
+Different shards on consecutive batteries, and neither battery's other shards failed, so rule 1 applies: infrastructure. Neither was rerun, because newer native runs cover the same code. Runs 50648047552 and 50653122894, which the coordinator's log listed as losses, show every intel shard green on their latest attempt, so they are not counted here.

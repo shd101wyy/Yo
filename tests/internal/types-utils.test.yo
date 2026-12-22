@@ -32,6 +32,7 @@ import("std/fmt");
   type_representation_contains_raw_ptr,
   type_carries_origin,
   origin_beyond_n2b,
+  type_holds_mut_ref_under_unsafe_cell,
   note_origin_types_exist
 }
 :: import("../../src/types/utils.yo");
@@ -872,9 +873,70 @@ test("R0: origin_beyond_n2b walls a buffer container over an origin-carrying arg
   mut(buf_targs_origin) := ArrayList(TypeValue).new();
   buf_targs_origin.push(Rc.clone(&ref_ty));
   container_origin := _r0_struct(&String.from("List"), &buf_fields, &buf_targs_origin);
-  assert(origin_beyond_n2b(&container_origin), "ArrayList(&i32) stays walled (E0909)");
+  assert(origin_beyond_n2b(&container_origin), "a buffer container C1 does not open stays walled (E0909)");
   mut(buf_targs_plain) := ArrayList(TypeValue).new();
   buf_targs_plain.push(t_i32());
   container_plain := _r0_struct(&String.from("List"), &buf_fields, &buf_targs_plain);
   assert(!origin_beyond_n2b(&container_plain), "ArrayList(i32) is not walled");
+});
+// C1 (decision `REFERENCES_AND_ORIGINS.N2c-arraylist`): `ArrayList(T)` is the
+// one buffer container that carries its element's origins; its argument is
+// still walked, so a counted handle or a `&mut` under a cell it holds walls.
+_c1_list :: (fn(name : &String, targ : &TypeValue) -> TypeValue)({
+  mut(labels) := ArrayList(String).new();
+  labels.push(String.from("_ptr"));
+  labels.push(String.from("_length"));
+  labels.push(String.from("_capacity"));
+  mut(fields) := ArrayList(TypeValue).new();
+  fields.push(_r0_opt_ptr_i32());
+  fields.push(t_usize());
+  fields.push(t_usize());
+  mut(targs) := ArrayList(TypeValue).new();
+  targs.push(Rc.clone(targ));
+  Rc.new(TypeValueNode.Struct(String.from(""), name.clone(), shared_list(labels), shared_list(fields), false, false, false, String.from(""), shared_list(targs), false))
+});
+test("C1: ArrayList over an origin-carrying element is open; a `&mut` under a cell inside it walls", {
+  note_origin_types_exist();
+  ref_ty := t_reference(t_i32(), false);
+  list_ref := _c1_list(&String.from("ArrayList(&i32)"), &ref_ty);
+  assert(type_carries_origin(&list_ref), "ArrayList(&i32) carries its element's origin");
+  assert(!origin_beyond_n2b(&list_ref), "ArrayList(&i32) is open (C1)");
+  cell_ty := _b1_newtype(&String.from("UnsafeCell(&i32)"), &String.from("_value"), Rc.clone(&ref_ty), &ref_ty);
+  list_cell := _c1_list(&String.from("ArrayList(UnsafeCell(&i32))"), &cell_ty);
+  assert(!origin_beyond_n2b(&list_cell), "ArrayList(UnsafeCell(&i32)) is open: the cell's origin is invariant (K1)");
+  mut_ty := t_reference(t_i32(), true);
+  mut_cell := _b1_newtype(&String.from("UnsafeCell(&mut i32)"), &String.from("_value"), Rc.clone(&mut_ty), &mut_ty);
+  list_mut_cell := _c1_list(&String.from("ArrayList(UnsafeCell(&mut i32))"), &mut_cell);
+  assert(type_holds_mut_ref_under_unsafe_cell(&list_mut_cell), "a `&mut` under a cell in an ArrayList element is found");
+  assert(origin_beyond_n2b(&list_mut_cell), "ArrayList(UnsafeCell(&mut i32)) walls through its element (E0909)");
+  other := _c1_list(&String.from("Stack(&i32)"), &ref_ty);
+  assert(origin_beyond_n2b(&other), "a same-shaped buffer container not on the allow-list stays walled");
+});
+// B1 (decision `REFERENCES_AND_ORIGINS.N2d-box`): the unique `Box(T)` carries
+// exactly `T`'s origins and is an inline position; what it holds still walls.
+_b1_newtype :: (fn(name : &String, label : &String, field : TypeValue, targ : &TypeValue) -> TypeValue)({
+  mut(labels) := ArrayList(String).new();
+  labels.push(label.clone());
+  mut(fields) := ArrayList(TypeValue).new();
+  fields.push(field);
+  mut(targs) := ArrayList(TypeValue).new();
+  targs.push(Rc.clone(targ));
+  Rc.new(TypeValueNode.Struct(String.from(""), name.clone(), shared_list(labels), shared_list(fields), false, false, true, String.from(""), shared_list(targs), false))
+});
+test("B1 and K1: a box or a cell over a reference carries its origin and is not walled; a `&mut` under a cell is", {
+  note_origin_types_exist();
+  ref_ty := t_reference(t_i32(), false);
+  box_ref := _b1_newtype(&String.from("Box(&i32)"), &String.from("_cell"), t_ptr(&ref_ty), &ref_ty);
+  assert(type_carries_origin(&box_ref), "Box(&i32) carries its payload's origin");
+  assert(!origin_beyond_n2b(&box_ref), "Box(&i32) is an inline position");
+  cell_ty := _b1_newtype(&String.from("UnsafeCell(&i32)"), &String.from("_value"), Rc.clone(&ref_ty), &ref_ty);
+  assert(type_carries_origin(&cell_ty), "UnsafeCell(&i32) carries its payload's origin");
+  assert(!origin_beyond_n2b(&cell_ty), "UnsafeCell(&i32) is invariant, not walled (K1)");
+  box_cell := _b1_newtype(&String.from("Box(UnsafeCell(&i32))"), &String.from("_cell"), t_ptr(&cell_ty), &cell_ty);
+  assert(!origin_beyond_n2b(&box_cell), "a box over that cell is not walled either");
+  mut_ty := t_reference(t_i32(), true);
+  mut_cell := _b1_newtype(&String.from("UnsafeCell(&mut i32)"), &String.from("_value"), Rc.clone(&mut_ty), &mut_ty);
+  assert(type_holds_mut_ref_under_unsafe_cell(&mut_cell), "a `&mut` under a cell is found");
+  assert(origin_beyond_n2b(&mut_cell), "UnsafeCell(&mut i32) is walled (E0909)");
+  assert(!type_holds_mut_ref_under_unsafe_cell(&mut_ty), "a bare `&mut` is not under a cell");
 });

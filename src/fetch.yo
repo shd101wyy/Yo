@@ -665,10 +665,10 @@ auth_refusal_message :: (fn(url : &String) -> String)(
 );
 /// The last non-empty line of git's stderr ("" when it said nothing).
 _last_stderr_line :: (fn(out : &Output) -> String)({
-  lines := String.from_bytes(out.stderr.clone()).split(String.from("\n"));
+  lines := String.from_bytes(out.stderr.clone()).split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
   (last : String) = String.new();
   for(&lines, l => {
-    t := l.trim();
+    t := l.trim().to_string();
     if(t.len() > usize(0), {
       last = t;
     });
@@ -723,14 +723,14 @@ git_remote_output :: (
 /// matches it, which is why the query below asks for `<ref>^{}` as well.
 /// A lightweight tag, a branch and `HEAD` answer on one unpeeled line.
 commit_from_ls_remote :: (fn(text : &String) -> Option(String))({
-  lines := text.split("\n");
+  lines := text.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
   (first : Option(String)) = Option(String).None;
   (peeled : Option(String)) = Option(String).None;
   (i : usize) = usize(0);
   while(i < lines.len(), {
-    trimmed := lines(i).trim();
+    trimmed := lines(i).trim().to_string();
     if(trimmed.len() > usize(0), {
-      parts := trimmed.split("\t");
+      parts := trimmed.split("\t").map(piece => piece.to_string()).collect(ArrayList(String));
       match(
         parts.get(usize(0)).cloned(),
         .None => (),
@@ -783,13 +783,13 @@ commit_of_tag :: (fn(tags_text : &String, tag : &String) -> Option(String))({
   want := `refs/tags/${tag}`;
   want_peeled := `refs/tags/${tag}^{}`;
   matching := String.new();
-  lines := tags_text.split("\n");
+  lines := tags_text.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
   for(&lines, line => {
-    parts := line.trim().split("\t");
+    parts := line.trim().to_string().split("\t").map(piece => piece.to_string()).collect(ArrayList(String));
     match(
       parts.get(usize(1)).cloned(),
       .Some(r) => if((r == want) || (r == want_peeled), {
-        matching.push_str(line.trim().as_str());
+        matching.push_str(line.trim().to_string().as_str());
         matching.push_str("\n");
       }),
       .None => ()
@@ -820,7 +820,7 @@ resolve_git_ref :: (
     if(!out.status.success(), {
       return(.Err(dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, `git ls-remote failed for ${owned_url}: ${remote_failure_detail(&owned_url, &out)}`)))));
     });
-    text := String.from_bytes(out.stdout.clone()).trim();
+    text := String.from_bytes(out.stdout.clone()).trim().to_string();
     // No ref of that name: a commit id (full, or abbreviated: `fetch_package`
     // expands it once fetched) stands for itself; anything else is a tag or
     // branch the remote does not have.
@@ -975,7 +975,7 @@ mirror_rev_parse :: (
       cmd = cmd.arg(candidates(i).as_str());
       i = (i + usize(1));
       out := try(e.await(cmd.output(e)));
-      text := String.from_bytes(out.stdout.clone()).trim();
+      text := String.from_bytes(out.stdout.clone()).trim().to_string();
       if(out.status.success() && (text.len() > usize(0)), {
         return(.Ok(Option(String).Some(text)));
       });
@@ -1233,10 +1233,10 @@ _read_projects :: (
       return(.Ok(out));
     });
     text := try(e.await(read_to_string(Path.new(path.as_str()), e)));
-    lines := text.split(String.from("\n"));
+    lines := text.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
     (i : usize) = usize(0);
     while(i < lines.len(), {
-      line := lines(i).trim();
+      line := lines(i).trim().to_string();
       if(line.len() > usize(0), {
         out.push(line);
       });

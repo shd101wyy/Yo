@@ -1,5 +1,6 @@
 //! `DoubleEndedIterator` on the four `String` iterators, and `lines()`'s
-//! `\r\n` handling.
+//! `\r\n` handling. `lines()` yields `&str` views (STD_RUST_ALIGNMENT P-3);
+//! `_lines` collects owned copies of them.
 //!
 //! D4 promised `chars().rev()`; that works through the prelude's blanket `rev`
 //! over `DoubleEndedIterator`, so these tests exercise `next_back` both
@@ -93,33 +94,33 @@ test("char_indices next_back reports the rune's OWN start offset", {
   );
 });
 test("lines strips the carriage return of a CRLF", {
-  got := _lines("a\r\nb\r\n".lines());
+  got := _lines("a\r\nb\r\n".lines().map(line => line.to_owned()));
   assert(got.len() == usize(2), "two lines, no trailing empty one");
   assert(got(usize(0)) == `a`, "the CR is gone from the first line");
   assert(got(usize(1)) == `b`, "and from the second");
 });
 test("lines keeps a LONE carriage return that is not part of a CRLF", {
-  got := _lines("a\r\r\n".lines());
+  got := _lines("a\r\r\n".lines().map(line => line.to_owned()));
   assert(got.len() == usize(1), "one line");
   assert(got(usize(0)) == `a\r`, "only ONE trailing CR is stripped");
 });
 test("lines over LF-only input is unchanged", {
-  got := _lines("a\nb".lines());
+  got := _lines("a\nb".lines().map(line => line.to_owned()));
   assert(got.len() == usize(2), "two lines");
   assert(got(usize(0)) == `a`, "first");
   assert(got(usize(1)) == `b`, "second, unterminated");
-  trailing := _lines("a\n".lines());
+  trailing := _lines("a\n".lines().map(line => line.to_owned()));
   assert(trailing.len() == usize(1), "a trailing newline TERMINATES rather than adding an empty line");
 });
 test("lines().rev() yields the lines backwards", {
-  got := _lines("a\nb\nc".lines().rev());
+  got := _lines("a\nb\nc".lines().rev().map(line => line.to_owned()));
   assert(got.len() == usize(3), "three lines");
   assert(got(usize(0)) == `c`, "the last line first");
   assert(got(usize(1)) == `b`, "then the middle");
   assert(got(usize(2)) == `a`, "then the first");
 });
 test("lines().rev() with a trailing newline and CRLF", {
-  got := _lines("a\r\nb\r\n".lines().rev());
+  got := _lines("a\r\nb\r\n".lines().rev().map(line => line.to_owned()));
   assert(got.len() == usize(2), "the trailing newline adds no empty line from the back either");
   assert(got(usize(0)) == `b`, "b first, CR stripped");
   assert(got(usize(1)) == `a`, "then a");

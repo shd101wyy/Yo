@@ -23,7 +23,7 @@ pragma(Pragma.AllowUnsafe);
 { Environment } :: import("../../env.yo");
 { EvalContext } :: import("../context.yo");
 { EvalValue, EvalValueNode, create_unknown_val, create_unknown_val_with_name, value_cell_new } :: import("../../value.yo");
-{ stable_module_id } :: import("../../utils.yo");
+{ stable_module_id, parse_raw_int } :: import("../../utils.yo");
 { TypeValueNode } :: import("../../types/definitions.yo");
 { t_usize, t_type } :: import("../../types/creators.yo");
 { is_comptime_list_type } :: import("../../types/guards.yo");
@@ -881,8 +881,10 @@ evaluate_yo_comptime_list_get :: (
               .Some(idx_v) => match(
                 idx_v,
                 Rc(.IntLit(raw)) => {
+                  // The same 64 bits for every `IntLit` text, a `comptime_int`
+                  // above i64.MAX included (VERDICTS-124): out of bounds.
                   match(
-                    raw.parse(i64).ok(),
+                    parse_raw_int(&raw),
                     .Some(idx_i64) => {
                       if((idx_i64 >= i64(0)) && (usize(idx_i64) < list_len), {
                         idx := usize(idx_i64);
