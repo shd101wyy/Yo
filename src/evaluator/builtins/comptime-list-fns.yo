@@ -882,7 +882,8 @@ evaluate_yo_comptime_list_get :: (
                 idx_v,
                 Rc(.IntLit(raw)) => {
                   // The same 64 bits for every `IntLit` text, a `comptime_int`
-                  // above i64.MAX included (VERDICTS-124): out of bounds.
+                  // above i64.MAX included (VERDICTS-124): out of bounds; one
+                  // wider than 64 bits as well (VERDICTS-126).
                   match(
                     parse_raw_int(&raw),
                     .Some(idx_i64) => {
@@ -924,7 +925,22 @@ evaluate_yo_comptime_list_get :: (
                         );
                       });
                     },
-                    .None => ()
+                    // Wider than 64 bits (VERDICTS-126): out of bounds too,
+                    // not an unknown value.
+                    .None => {
+                      return(
+                        .Err(
+                          dyn(
+                            Box.new(
+                              format_error_message(
+                                ast_expr_token(&index_arg_e),
+                                `ComptimeList index out of bounds in "${BF_YO_COMPTIME_LIST_GET}"`
+                              )
+                            )
+                          )
+                        )
+                      );
+                    }
                   );
                 },
                 _ => ()

@@ -52,7 +52,7 @@ Every command here is the self-hosted compiler `yo` (a release bundle on `PATH`,
 | the fixpoint gate | its verdict is computed from `/tmp/<P>_stage*.c`, which a previous run may have left behind |
 
 A run that covered nothing fails (RV-6): `yo test` that ran no test (no file, `--exclude` of everything,
-a file with no test, a `--test-name-pattern` matching none), `yo verify` with no function, `yo doc`,
+a file with no test, a `--test-name-pattern` matching none), `yo doc`,
 `yo fmt --check`, `unsafe-report`, `public-safe-report` and `context --list` over a path with no `.yo` file all exit 1. The one
 empty run that exits 0 is `yo test --shard i/n` past the end of the file list. A CI step that can
 legitimately select nothing must test for that itself, before it calls the tool.
@@ -89,7 +89,9 @@ both numbers are equal.
 - **Build stage-1 the way CI does: `YO_MAIN_STACK_MB=4096 yo build --std-path ./std`.** Plain
   `yo build` gives the seed its own bundled std, so a std change the seed cannot lower passes every
   local gate and turns every CI job red at "Build stage 1 once" (#996). A std feature that needs new
-  codegen or runtime lands in two steps across a `SEED_VERSION` bump.
+  codegen or runtime lands in two steps across a `SEED_VERSION` bump. `src/utils.yo` imports
+  `std/big-nat` (VERDICTS-126), which no seed's bundled std has, so `yo check ./src` without
+  `--std-path ./std` fails under the seed.
 - **gcc and clang disagree on emitted-C warnings.** The driver's optimized arm passes clang-only
   `-Wno-everything`, while `-Werror=return-type` stays load-bearing under gcc, so C that is clean under
   clang can fail a gcc build. CI builds with clang. For a matching local clang use the nix shell, and run
@@ -317,8 +319,8 @@ Out-of-language measurement (extract the case to a standalone `.yo` with `main` 
 
 ## Evaluator-only check (no codegen)
 
-- `yo check <file-or-dir>...` evaluates every path and proves its contracts when a solver is installed, with no
-  codegen (the run fails when any file fails): much faster than `compile` for "does this still type-check?" and a bulk sanity pass
+- `yo check <file-or-dir>...` evaluates every path and prints how many contract clauses nothing checks at run
+  time, with no codegen (the run fails when any file fails): much faster than `compile` for "does this still type-check?" and a bulk sanity pass
   (`yo check ./src`, `yo check ./std`) before any test.
 - **`check` stdout redirected to a file is block-buffered.** A log that stops at `parsing std/prelude.yo` is not a hang: a
   seed `check ./src` takes about 35-40 min under load.
@@ -484,21 +486,20 @@ SMALLER or reports FEWER findings (`Scanned 1 .yo file(s)` → `Scanned 0`) is a
 
 ## Verifier tests
 
-Verify `tests/spec` PER PATH: `yo verify ./tests/spec` as one directory exits 1 with no JSON, because
-`fixtures/negative` and `fixtures/invalid` hold inputs that fail evaluation by design.
+No command of `yo` calls the verifier (PROOF_KERNEL K0): it is reached only by `tests/internal/verifier*.test.yo`.
+Their real-solver tests run under `YO_TEST_Z3=1` with the pinned Z3 at `YO_Z3_PATH` or in the solver cache
+(`~/.cache/yo/solvers/z3-<pin>-<triple>/bin/z3`), and skip without it; CI's `verify` job runs them. One file
+per call, like every internal file:
 
 ```bash
-for p in tests/spec/*.test.yo tests/spec/fixtures/valid tests/spec/fixtures/elision; do yo verify ./$p --format json; done
+YO_TEST_Z3=1 YO_TEST_LEAK_VERDICT=0 yo test tests/internal/verifier-fixtures.test.yo --parallel 1 --std-path ./std
 ```
 
-Every fixture of `tests/spec/fixtures/valid/` proves every function, or reports the outcome its
-`// expect-outcome: <row> <outcome>` header names, with the exit code those outcomes call for. The FV job's
-harness leg runs the sweep with stage 1; a miss fails unless `tests/spec/verify-fixtures-known.tsv` names its
-open issue:
-
-```bash
-python3 -I scripts/verify-fixtures.py --bin yo-out/x86_64-unknown-linux-gnu/bin/yo --std-path ./std
-```
+`verifier-fixtures.test.yo` sweeps `tests/spec/fixtures/valid/`: every function proves, or reports the
+outcome its fixture's `// expect-outcome: <row> <outcome>` header names; a miss fails unless
+`tests/spec/verify-fixtures-known.tsv` names its open issue. `verifier-std.test.yo` runs the harness
+self-test, `std/spec`, `std/collections` (every outcome a passing one), `src/kernel` (no function fails) and
+`tests/spec/verify-straight-line.test.yo` (every function and law `ok`).
 
 ## Decision 43's origins corpus: `tests/origins/` is not run by `yo test`
 
@@ -562,11 +563,9 @@ SAME tree (one built before a merge silently drops the other side's changes).
   `NO-GOLDEN <case> (stdout_keep_match matched nothing — vacuous)`. Write it with
   `printf 'build run\n'`. To tell this from a wrong pattern: `--keep`, then
   `ls -la <kept sandbox>/run/stdout.raw` (0 bytes = never ran).
-- **A case that needs the solver uses a stand-in, not Z3.** `env=YO_Z3_PATH=<PROJ>/fake-z3.sh`, an
-  executable fixture script that answers `--version` with a fixed line and any query with `unsat`,
-  appending a line to a log per query: no Z3, no network, and the solver calls are counted
-  (`tests/cli-cases/verify-cache-lands-in-the-project-yo-out`). A `!` line prints the count; the
-  project tree's cache files (hash-named) go in `ignore`.
+- **No case needs a solver: `yo` calls none.** `tests/cli-cases/check-calls-no-solver-even-when-one-is-set`
+  points `env=YO_Z3_PATH=<PROJ>/fake-z3.sh` at an executable fixture that logs every start, and a `!` line
+  prints the count, which must stay 0.
 - **A test that must exercise the solver cannot share the verify cache.** The in-process verifier tests
   (`YO_TEST_Z3=1`, `tests/internal/verifier*.test.yo`) take `default_verify_run_config()`, whose cache
   is `YO_VERIFY_CACHE_DIR` or the per-user global one. CI sets that variable to an empty directory on
@@ -657,6 +656,55 @@ Plan and measurements: `plans/CI_ONE_HOUR.md`.
   `scripts/test-name-shard.sh`, `SHARD=i/n` for `scripts/origins-unsound.sh` and
   `scripts/bootstrap/hollow_sweep69.sh`, `cli-diff-test.sh --shard I/N`,
   `SIDE=single|chunked|compare` for `scripts/bootstrap/chunked_gate.sh`.
+
+## The outside project (`outside-project` job)
+
+CI compiles Yo's own tree, and a cost that only another program's shape reaches passes it: v0.2.91
+shipped with `yo check ./src` about ten times slower on markdown-yo with every job green. The job (in
+`test.yml`, on `merge-gate`) runs `scripts/check-outside-project.sh` with stage 1 on
+[markdown-yo](https://github.com/shd101wyy/markdown-yo) at a pinned commit: `yo check ./src`,
+`yo compile src/main.yo` (and one render with the result) and `yo test ./tests`, with a
+cold cache. It takes about 4 minutes and fails on an error or a cost regression.
+
+```bash
+YO=<compiler> YO_STD=<its std/> bash scripts/check-outside-project.sh            # as CI
+YO=<compiler> YO_STD=<its std/> bash scripts/check-outside-project.sh --measure  # no budget
+```
+
+**The compiler under test must be the one that runs.** markdown-yo's `.yo-version` makes a `yo` of
+another version download that release and run it instead. The script deletes the file, requires
+`yo version` to report no pin, and fails if `$YO_CACHE_DIR/versions` exists afterwards. Any new step
+that runs `yo` in another repository needs the same.
+
+**The budget is in calibration units**: a step's user+sys CPU seconds divided by the CPU seconds of one
+`clang -O2` compile of a fixed generated C file, timed by the script on the same machine. It fails above
+200% of the baseline, so at 2.2x or more; `check` is also stopped by `ulimit -t` at its budget.
+Measured on five `ubuntu-latest` runners (2026-12-22, the compiler with the slow `check` fixed):
+
+| runner CPU   | unit (s) | check s / units | compile s / units | test s / units |
+| ------------ | -------- | --------------- | ----------------- | -------------- |
+| EPYC 9V45    | 4.07     | 19 / 4.7        | 24 / 5.9          | 79 / 19.4      |
+| EPYC 9V74    | 5.00     | 27 / 5.4        | 33 / 6.6          | 109 / 21.8     |
+| EPYC 9V74    | 4.98     | 27 / 5.4        | 33 / 6.6          | 109 / 21.9     |
+| EPYC 7763    | 6.64     | 33 / 5.0        | 41 / 6.2          | 136 / 20.5     |
+| Xeon 8573C   | 6.52     | 31 / 4.8        | 39 / 6.0          | 128 / 19.6     |
+
+Raw seconds spread 1.7x across these runners, so a budget in seconds cannot both pass the slow ones
+and fail a 3x regression on the fast ones. The units spread 1.16x. Three later runs of the job itself
+read 4.8–5.4, 6.0–6.8 and 19.6–22.4 units, at most 55% of each budget. On v0.2.91, the compiler with
+the regression, `check` was stopped at its budget (10.1 units) after 51 CPU s.
+
+**Re-baselining** (a deliberate cost change, or a new clang on the runner image): read the units in the
+job summaries of several green runs, take the median per step, and set `BASE_CHECK`, `BASE_COMPILE` and
+`BASE_TEST` in the script. Say in the PR what made the cost change. Do not raise a baseline to pass a
+regression you have not explained: profile the compiler on the project first
+(`debugging.instructions.md`, "Measuring and profiling evaluator work").
+
+**Moving the pinned commit** (the project needs a source change for the tree's compiler, or has grown):
+set `PROJECT_COMMIT` to a commit on markdown-yo's `master` (never a branch name) and
+`PROJECT_MIN_TESTS` to its test count, then re-baseline from that PR's runs (`--measure` shows the
+numbers without enforcing). A breaking language or std change lands the markdown-yo fix first, then the
+new pin in the Yo PR.
 
 ## Choosing a Tier 1 gate: select by what the diff touches
 

@@ -1,0 +1,36 @@
+// expect: E0911
+// A struct built from a payload holds what the payload holds.
+// issues/fixed/2026-12-22-a-mutable-pattern-binding-has-no-live-range-so-a-join-into-it-holds-nothing.md
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+grow :: (fn(xs : &mut ArrayList(i32)) -> unit)({
+  mut(i) := usize(0);
+  while(i < usize(1000), {
+    xs.push(i32(1));
+    i = (i + usize(1));
+  });
+});
+mk :: (fn(v : i32) -> ArrayList(i32))({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(v);
+  xs
+});
+H :: struct(h : Option(&i32));
+run :: (fn() -> unit)({
+  mut(xs) := mk(i32(7));
+  mut(ys) := mk(i32(8));
+  o := Option(Option(&i32)).Some(Option(&i32).Some(xs.index(usize(0))));
+  match(
+    o,
+    .Some(h) => {
+      g := H(h : h);
+      grow(&mut xs);
+      match(g.h, .Some(v) => println(v), .None => ());
+    },
+    .None => ()
+  );
+});
+main :: (fn() -> unit)({
+  run();
+});
+export(main);

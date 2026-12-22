@@ -1,0 +1,192 @@
+//! A `match` whose scrutinee is known at compile time. The known value may
+//! select the arm; the names the arm binds are run-time bindings all the same,
+//! with the writes, lends, moves and drops of any other binding
+//! (issues/fixed/2026-12-22-a-mut-payload-of-a-compile-time-known-scrutinee-loses-its-writes.md).
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+{ RefCell } :: import("std/sync/refcell");
+Mk :: struct(n : i32);
+MkPair :: struct(b : Mk, k : i32);
+mk_bump :: (fn(x : &mut i32) -> unit)({
+  x.* = (x.* + i32(1));
+});
+mk_bump_struct :: (fn(x : &mut Mk) -> unit)({
+  x.n = (x.n + i32(1));
+});
+mk_read :: (fn(x : &Mk) -> i32)(x.n);
+/// Records the field its drop sees.
+MkD :: struct(n : i32);
+(g_mk_drops : RefCell(ArrayList(i32))) = RefCell(ArrayList(i32)).new(ArrayList(i32).new());
+impl(
+  MkD,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      n := self.n;
+      g_mk_drops.with_mut(xs => xs.push(n));
+    })
+  )
+);
+mk_drops :: (fn() -> usize)(g_mk_drops.with(xs => xs.len()));
+mk_last_drop :: (fn() -> i32)(g_mk_drops.with(xs => xs(xs.len() - usize(1))));
+mk_eat :: (fn(d : MkD) -> i32)(d.n);
+test("a write to a `mut` payload is seen by the reads after it", {
+  match(
+    Option(i32).Some(i32(7)),
+    .Some(mut(v)) => {
+      v = (v + i32(1));
+      assert(v == i32(8), "one write");
+      mut(i) := i32(0);
+      while(i < i32(3), i = (i + i32(1)), {
+        v = (v + i32(1));
+      });
+      assert(v == i32(11), "three more, in a loop");
+      if(i == i32(3), {
+        v = i32(1);
+      });
+      assert(v == i32(1), "a write in a branch taken");
+      if(i == i32(4), {
+        v = i32(2);
+      });
+      assert(v == i32(1), "a write in a branch not taken");
+    },
+    .None => assert(false, "the arm is selected")
+  );
+});
+test("a write to a field of a `mut` payload, nested or in a loop", {
+  match(
+    Option(MkPair).Some(MkPair(b : Mk(n : i32(7)), k : i32(1))),
+    .Some(mut(p)) => {
+      mut(i) := i32(0);
+      while(i < i32(3), i = (i + i32(1)), {
+        p.b.n = (p.b.n + p.k);
+      });
+      p.k = i32(5);
+      assert((p.b.n == i32(10)) && (p.k == i32(5)), "each field write lands");
+    },
+    .None => assert(false, "the arm is selected")
+  );
+});
+test("a `mut` binding of a bare name, a tuple pattern and a struct pattern", {
+  match(
+    i32(7),
+    mut(v) => {
+      v = (v + i32(1));
+      assert(v == i32(8), "a bare name");
+    }
+  );
+  match(
+    (i32(7), i32(1)),
+    (mut(p), k) => {
+      p = (p + k);
+      assert(p == i32(8), "a tuple element");
+    }
+  );
+  match(MkPair(b : Mk(n : i32(7)), k : i32(1)), { b : mut(p), k } => {
+    p.n = (p.n + k);
+    p.n = (p.n + k);
+    assert(p.n == i32(9), "a struct field");
+  });
+});
+test("a guard and the body share the `mut` binding", {
+  match(
+    Option(i32).Some(i32(7)),
+    (.Some(mut(v)) && (v > i32(3))) => {
+      v = (v + i32(1));
+      assert(v == i32(8), "written in the guarded arm");
+    },
+    _ => assert(false, "the guard holds")
+  );
+  match(
+    Option(i32).Some(i32(7)),
+    (.Some(mut(v)) && (v > i32(9))) => {
+      v = (v + i32(1));
+      assert(false, "the guard fails");
+    },
+    _ => ()
+  );
+});
+test("a `::` scrutinee", {
+  c :: Option(i32).Some(i32(7));
+  match(
+    c,
+    .Some(mut(v)) => {
+      v = (v + i32(1));
+      assert(v == i32(8), "the binding is a copy that is written");
+    },
+    .None => assert(false, "the arm is selected")
+  );
+  match(c, .Some(v) => assert(v == i32(7), "the constant is not"), .None => assert(false, "the arm is selected"));
+});
+test("a `&mut` lend of the payload reaches it", {
+  match(
+    Option(i32).Some(i32(7)),
+    .Some(mut(v)) => {
+      mk_bump(&mut v);
+      assert(v == i32(8), "through a call");
+      p := &mut v;
+      p.* = i32(9);
+      assert(v == i32(9), "through a local reference");
+    },
+    .None => assert(false, "the arm is selected")
+  );
+  match(
+    Option(Mk).Some(Mk(n : i32(7))),
+    .Some(mut(v)) => {
+      mk_bump_struct(&mut v);
+      mk_bump(&mut v.n);
+      assert(mk_read(&v) == i32(9), "a struct and a field of it");
+    },
+    .None => assert(false, "the arm is selected")
+  );
+  match(
+    Option(i32).Some(i32(7)),
+    .Some(mut(v)) => {
+      (mut(f) : Impl(FnMut() -> unit)) = ({ &mut v }() => {
+        v.* = (v.* + i32(1));
+      });
+      f();
+      f();
+      assert(v == i32(9), "through a closure");
+    },
+    .None => assert(false, "the arm is selected")
+  );
+});
+test("an immutable payload is lent, and still readable at compile time", {
+  match(
+    Option(Mk).Some(Mk(n : i32(7))),
+    .Some(v) => {
+      r := &v;
+      assert((r.n == i32(7)) && (mk_read(&v) == i32(7)), "a local reference and a call");
+    },
+    .None => assert(false, "the arm is selected")
+  );
+  match(
+    Option(usize).Some(usize(3)),
+    .Some(n) => {
+      (xs : Array(i32, n)) = Array(i32, n).fill(&i32(5));
+      assert(xs(usize(2)) == i32(5), "an array length");
+    },
+    .None => assert(false, "the arm is selected")
+  );
+});
+test("a payload with a `Drop` is dropped once, with its last value", {
+  before := mk_drops();
+  match(
+    Option(MkD).Some(MkD(n : i32(7))),
+    .Some(mut(d)) => {
+      d.n = (d.n + i32(1));
+      d.n = (d.n + i32(1));
+    },
+    .None => assert(false, "the arm is selected")
+  );
+  assert(mk_drops() == (before + usize(1)), "once");
+  assert(mk_last_drop() == i32(9), "after the writes");
+  match(
+    Option(MkD).Some(MkD(n : i32(5))),
+    .Some(d) => {
+      assert(mk_eat(d) == i32(5), "moved into a call");
+    },
+    .None => assert(false, "the arm is selected")
+  );
+  assert((mk_drops() == (before + usize(2))) && (mk_last_drop() == i32(5)), "a moved payload is dropped by its new owner alone");
+});

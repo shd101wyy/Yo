@@ -1531,3 +1531,53 @@ test("a re-pointed borrow after a caught error in a nested block ends at its las
   ys.push(i32(1));
   assert(ys.len() == usize(3), "`ys` is written after the borrow's last use");
 });
+// A name a pattern binds has a live range too: a `match` payload's over its
+// arm, a destructuring's over the statements after it, so a store into it
+// holds what it stores
+// (issues/fixed/2026-12-22-a-mutable-pattern-binding-has-no-live-range-so-a-join-into-it-holds-nothing.md).
+comptime_expect_error(
+  local_borrow_of_a_refilled_payload_is_live :: (fn() -> unit)({
+    mut(xs) := ArrayList(i32).from([i32(7), i32(7)]);
+    mut(ys) := ArrayList(i32).from([i32(8), i32(8)]);
+    match(
+      Option(&i32).Some(xs.index(usize(0))),
+      .Some(mut(r)) => {
+        r = ys.index(usize(0));
+        ys.push(i32(1));
+        assert(r.* == i32(8), "read after the write");
+      },
+      .None => ()
+    );
+  }),
+  "`r` borrows `ys`"
+);
+comptime_expect_error(
+  local_borrow_of_a_refilled_tuple_element_is_live :: (fn() -> unit)({
+    mut(xs) := ArrayList(i32).from([i32(7), i32(7)]);
+    mut(ys) := ArrayList(i32).from([i32(8), i32(8)]);
+    (mut(h), k) := (Option(&i32).Some(xs.index(usize(0))), i32(1));
+    h = .Some(ys.index(usize(0)));
+    ys.push(k);
+    match(h, .Some(v) => assert(v.* == i32(8), "read after the write"), .None => ());
+  }),
+  "`h` borrows `ys`"
+);
+test("a store into a pattern's name ends its borrow at the name's last use", {
+  mut(xs) := ArrayList(i32).from([i32(7), i32(7)]);
+  mut(ys) := ArrayList(i32).from([i32(8), i32(8)]);
+  o := Option(&i32).Some(xs.index(usize(0)));
+  match(
+    o,
+    .Some(mut(r)) => {
+      r = ys.index(usize(0));
+      assert(r.* == i32(8), "the payload reads `ys`");
+      ys.push(i32(1));
+    },
+    .None => ()
+  );
+  (mut(h), k) := (Option(&i32).Some(xs.index(usize(0))), i32(1));
+  h = .Some(ys.index(usize(1)));
+  match(h, .Some(v) => assert(v.* == i32(8), "the element reads `ys`"), .None => ());
+  ys.push(k);
+  assert(ys.len() == usize(4), "`ys` is written after each borrow's last use");
+});

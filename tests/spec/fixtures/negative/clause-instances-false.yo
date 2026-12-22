@@ -1,0 +1,39 @@
+// The twin of valid/clause-instances.yo: each function claims what the clause
+// of its FIRST call says about the second, so each refutes. A second call given
+// the first call's clause would prove a false claim.
+Boxed :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+impl(
+  generic(T : Type),
+  Boxed(T),
+  width : (fn(ensures(r == size_of(T)), assumed()) -> (r : usize))(size_of(T))
+);
+by_value :: (fn(generic(T : Type), x : T, ensures(r == size_of(T)), assumed()) -> (r : usize))(size_of(T));
+by_length :: (fn(generic(N : usize), a : Array(u8, N), ensures(r == N), assumed()) -> (r : usize))(N);
+by_binder :: (fn(generic(N : usize), n : usize, requires(n < N), ensures(r == N), assumed()) -> (r : usize))(N);
+argument_type :: (fn(ensures(r == usize(8))) -> (r : usize))({
+  _w := by_value(i64(1));
+  by_value(u8(1))
+});
+static_receiver :: (fn(ensures(r == usize(8))) -> (r : usize))({
+  _w := Boxed(i64).width();
+  Boxed(u8).width()
+});
+array_length :: (fn(a : Array(u8, usize(8)), b : Array(u8, usize(4)), ensures(r == usize(8))) -> (r : usize))({
+  _w := by_length(a);
+  by_length(b)
+});
+explicit_binder :: (fn(ensures(r == usize(8))) -> (r : usize))({
+  _w := by_binder(generic(usize(8)), usize(0));
+  by_binder(generic(usize(4)), usize(0))
+});
+export(argument_type, static_receiver, array_length, explicit_binder);
+// The fixture sweep's expected outcomes (tests/internal/verifier-fixtures.test.yo): every
+// other function of this fixture is `ok`.
+// expect-outcome: 7 assumed
+// expect-outcome: 9 assumed
+// expect-outcome: 10 assumed
+// expect-outcome: 11 assumed
+// expect-outcome: 12 refuted
+// expect-outcome: 16 refuted
+// expect-outcome: 20 refuted
+// expect-outcome: 24 refuted

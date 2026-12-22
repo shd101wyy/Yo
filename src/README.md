@@ -36,7 +36,7 @@ binary. How to build, test and gate a change is in [`AGENTS.md`](../AGENTS.md) a
 | `evaluator/memory-safety.yo` | The unsafe gate |
 | `evaluator/effects/`, `ctfe/`, `async/`, `shared/` | Mutation summaries, compile-time execution, suspension analyses |
 | `evaluator/context.yo`, `index.yo`, `module-loader.yo` | The evaluation context, the entry point, the module cache for `check` |
-| `verifier/` | Contract proofs: `terms.yo` (VC IR), `vc.yo`, `encode.yo` (SMT-LIB 2), `z3.yo`, `driver.yo` ([`FORMAL_VERIFICATION.md`](../plans/backlog/FORMAL_VERIFICATION.md)) |
+| `verifier/` | The count of clauses nothing checks (`unchecked_clause_ids`, `driver.yo`), and contract proofs, which only `tests/internal/verifier*.test.yo` reach (PROOF_KERNEL K0): `terms.yo` (VC IR), `vc.yo`, `encode.yo` (SMT-LIB 2), `z3.yo`, `driver.yo` ([`FORMAL_VERIFICATION.md`](../plans/backlog/FORMAL_VERIFICATION.md)) |
 | `kernel/`, `kernel-command.yo` | `yo kernel check`: a proof kernel for Lean 4's type theory, over Lean's exports: `json.yo` and `reader.yo` (the export format), `store.yo`, `level.yo`, `subst.yo` (hash-consed terms), `env.yo`, `check.yo` (types, reduction, conversion), `numeral.yo` and `native.yo` (the operations on naturals, and what must hold before they are computed), `inductive.yo`, `nested.yo` and `block.yo` (inductive types and the recursors derived from them), `quot.yo`, `driver.yo` ([`PROOF_KERNEL.md`](../plans/backlog/PROOF_KERNEL.md), K2) |
 | `emitter.yo` | The header, declaration and code buffers |
 | `codegen/codegen-c.yo` | C11 emission from a checked module; `exprs/`, `functions/`, `types/` by construct |

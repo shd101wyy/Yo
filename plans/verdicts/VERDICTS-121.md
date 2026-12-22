@@ -2,7 +2,7 @@
 
 Status: **Adopted 2026-12-17 by the coordinator, under the maintainer's standing delegation to Fable.** The ruling text below is the advisor's, unchanged. Slots: Q1 v0.2.91 (landed with this record); Q2 v0.2.92; Q3 v0.2.92 (fallback v0.2.93); Q4 census in v0.2.92 and the rule on in v0.2.93. The registry rows are in `plans/DECISIONS.tsv`; rows 2 to 4 carry `none:` interim checks until their code lands, and the implementing PR swaps in the real check and lowers `plans/DECISIONS.none-baseline`.
 
-The four questions are `issues/fixed/2026-12-17-does-a-panic-in-a-thread-end-the-process-or-propagate-at-the-join.md`, `issues/questions/2026-12-17-should-an-underscore-prefixed-enum-variant-be-private.md`, `issues/questions/2026-12-17-should-a-requires-over-compile-time-values-be-decided-at-the-call.md` and `issues/questions/2026-12-17-who-checks-a-c-include-declaration-against-the-c-header.md`.
+The four questions are `issues/fixed/2026-12-17-does-a-panic-in-a-thread-end-the-process-or-propagate-at-the-join.md`, `issues/fixed/2026-12-17-should-an-underscore-prefixed-enum-variant-be-private.md`, `issues/fixed/2026-12-17-should-a-requires-over-compile-time-values-be-decided-at-the-call.md` and `issues/fixed/2026-12-17-who-checks-a-c-include-declaration-against-the-c-header.md`.
 
 Review of `v0291/studies` at `d108453bb`.
 
