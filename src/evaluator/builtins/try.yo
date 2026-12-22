@@ -44,7 +44,6 @@
   AstExprNode,
   ast_expr_id,
   ast_expr_token,
-  ast_expr_is_atom,
   alloc_global_expr_id,
   ExprId,
   BF_TRY_MATCH,
@@ -66,7 +65,7 @@
 { check_contracted_lowering, inherit_contracted_site } :: import("./contracts.yo");
 { apply_type_ctor_via } :: import("../values/dyn.yo");
 { type_implements_trait_bool } :: import("../trait-checking.yo");
-{ result_chain_leaves_into } :: import("../utils.yo");
+{ result_chain_names } :: import("../utils.yo");
 { gen_body_item, gen_body_yields_checks, gen_body_yields_item_type, fill_yields_checks, coro_body_completes_checks, coro_body_return_type } :: import("./gen.yo");
 /// Monotonic counter for the names one expansion binds (`__yo_try_s_K`, …):
 /// a `try` nested in another's operand binds its own.
@@ -563,17 +562,8 @@ evaluate_try_match :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCo
   match(
     reference_payload,
     .Some(p) => {
-      leaves := ArrayList(AstExpr).new();
-      result_chain_leaves_into(&checked, &mut leaves, u32(0), true, ctx);
       // The other leaf is the `return(...)`.
-      bindings := ArrayList(AstExpr).new();
-      for(&leaves, leaf => {
-        if(ast_expr_is_atom(leaf), {
-          bindings.push(Rc.clone(leaf.*));
-        });
-      });
-      // Codegen emits the binding as the pointer it is.
-      note_chain_ref_leaves(&bindings);
+      note_chain_ref_leaves(&result_chain_names(&checked, ctx));
       ctx.expected_type = Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : p, env : Rc.clone(env.*)));
     },
     .None => ()
