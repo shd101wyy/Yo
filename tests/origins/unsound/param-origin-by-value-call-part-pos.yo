@@ -1,0 +1,18 @@
+// expect: accept
+// A call over a by-value holder gives only the origins the callee's result names.
+{ println } :: import("std/fmt");
+Two :: (fn(comptime(p) : Origin, comptime(q) : Origin) -> comptime(Type))(struct(a : &(i32, p), b : &(i32, q)));
+first :: (fn(generic(p : Origin, q : Origin), t : Two(p, q)) -> Option(&(i32, p)))(.Some(t.a));
+keep :: (fn(generic(p : Origin, q : Origin), out : &mut Option(&(i32, p)), t : Two(p, q)) -> unit)({
+  out.* = first(t);
+});
+main :: (fn() -> unit)({
+  x := i32(1);
+  mut(slot) := Option(&(i32, x)).None;
+  {
+    y := i32(2);
+    keep(&mut slot, Two(x, y)(a : &x, b : &y));
+  };
+  match(slot, .Some(r) => println(`${r.*}`), .None => println("none"));
+});
+export(main);
