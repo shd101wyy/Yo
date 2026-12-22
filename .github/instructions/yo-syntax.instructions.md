@@ -1210,8 +1210,8 @@ q := (x + i32(1)); // runtime add: ABORTS (use x.wrapping_add(i32(1)) to wrap)
   `~x` is `-x - 1`), so `(x : i32) = (1 << 31)` and `(x : u8) = ~0` are E1102: write `i32(1) << 31`, `~u8(0)`;
   `u64(0 - 1)`, `i64(10000000000000000000)` and a 25-digit value into any integer type are E1102, and one above
   a float's largest finite value into that float is E1102. A magnitude of `2^65536` or more is E0952. `src/`
-  and `std/` spell no literal above `u64.MAX` and rely on no untyped shift or bitwise fold outside `i64` until
-  `SEED_VERSION` carries v0.2.92 (the seed refuses the first and folds the second in `i64`).
+  and `std/` spell no literal above `u64.MAX` and shift no untyped constant past bit 63 until `SEED_VERSION`
+  carries v0.2.92 (the seed refuses both).
 
 ## `unsafe`, raw pointers and FFI
 

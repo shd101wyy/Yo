@@ -2,7 +2,7 @@
 
 **Severity:** S1 — `2147483647 + i32(1)` is accepted as an `i32` that holds 2147483648: a wrong value with no diagnostic.
 
-**Status:** Fixed 2026-12-22 (branch `v0292/comptime-bitwise`). Present in v0.2.90 and in `v0292/comptime-int` `2551421864`.
+**Status:** Fixed 2026-12-22 (branch `v0292/comptime-bitwise`). Present in v0.2.90, v0.2.91 and `v0292/comptime-int` `2551421864`.
 
 ## Reproducer
 
