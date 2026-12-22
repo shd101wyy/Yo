@@ -32,7 +32,7 @@
   T_FVAR
 } :: import("./store.yo");
 { level_eq, level_le, level_is_zero, level_never_zero } :: import("./level.yo");
-{ instantiate, instantiate1, bind, spine, head, apply, apply_range, mentions } :: import("./subst.yo");
+{ instantiate, instantiate1, bind, spine, head, arg_count, apply, apply_range, mentions } :: import("./subst.yo");
 {
   Const,
   Ctor,
@@ -89,6 +89,69 @@ _Work :: struct(
   k : bool
 );
 _bad :: (fn(generic(T : Type), what : String, ensures(r.is_err())) -> (r : Result(T, KernelError)))(.Err(.BadInductive(what)));
+/// Whether each occurrence of a type of the block in `t`, at binder depth
+/// `depth`, is applied to the block's own universe levels and parameters, which
+/// are the outermost bound variables there.
+_uniform :: (fn(ck : &mut Checker, names : &ArrayList(u32), levels : u32, num_params : usize, memo : &mut Memo, t : u32, depth : u32, ensures(r || !names.is_empty())) -> (r : bool))({
+  n := ck.st.term(t);
+  if(((n.kind != T_CONST) && (n.kind != T_APP) && (n.kind != T_LAM) && (n.kind != T_PI) && (n.kind != T_LET) && (n.kind != T_PROJ)) || (memo.get(t, depth) != NONE), {
+    return(true);
+  });
+  h := ck.st.term(head(&ck.st, t));
+  if((h.kind == T_CONST) && names.contains(&h.a), {
+    count := arg_count(&ck.st, t);
+    if(count <= num_params, {
+      if((count < num_params) || (h.b != levels) || (usize(depth) < num_params), {
+        return(false);
+      });
+      (mut(e) : u32) = t;
+      (mut(i) : u32) = u32(num_params);
+      while(i > u32(0), {
+        i = (i - u32(1));
+        a := ck.st.term(ck.st.term(e).b);
+        if((a.kind != T_BVAR) || (a.a != ((depth - u32(1)) - i)), {
+          return(false);
+        });
+        e = ck.st.term(e).a;
+      });
+      return(true);
+    });
+  });
+  binds := ((n.kind == T_LAM) || (n.kind == T_PI));
+  ok := cond(
+    (n.kind == T_CONST) => true,
+    (n.kind == T_PROJ) => _uniform(ck, names, levels, num_params, memo, n.c, depth),
+    true => (_uniform(ck, names, levels, num_params, memo, n.a, depth) && _uniform(ck, names, levels, num_params, memo, n.b, if(binds, depth + u32(1), depth)) && ((n.kind != T_LET) || _uniform(ck, names, levels, num_params, memo, n.c, depth + u32(1))))
+  );
+  if(ok, memo.put(t, depth, u32(1)));
+  ok
+});
+/// Checks the occurrences of the block's types in its constructors as they are
+/// written. The later checks look at terms after reduction, which can erase an
+/// occurrence, and `nested.yo` drops the parameters of a nested one; no
+/// reduction makes a new occurrence, so this covers all there are.
+check_uniform :: (fn(ck : &mut Checker, d : &InductiveDecl, ensures(r.is_ok() || !d.ctors.is_empty())) -> (r : Result(unit, KernelError)))({
+  mut(names) := ArrayList(u32).new();
+  for(&d.types, t => names.push(t.name));
+  us := param_levels(ck, d.params);
+  mut(memo) := Memo.new();
+  for(&d.ctors, c => {
+    if(!_uniform(ck, &names, us, d.num_params, &mut memo, c.ty, u32(0)), {
+      return(_bad(`an invalid occurrence of a type being declared: not at the block's levels and parameters`));
+    });
+  });
+  .Ok(())
+});
+/// The universe parameters `params` as levels.
+param_levels :: (fn(ck : &mut Checker, params : u32, ensures(ck.st.list_len(r) == ck.st.list_len(params))) -> (r : u32))({
+  mut(ls) := ArrayList(u32).new();
+  (mut(i) : usize) = usize(0);
+  while(i < ck.st.list_len(params), i = (i + usize(1)), {
+    l := ck.st.level_param(ck.st.list_at(params, i));
+    ls.push(l);
+  });
+  ck.st.list(&ls)
+});
 /// Whether `t` contains one of the types being declared.
 _occurs :: (fn(ck : &mut Checker, w : &_Work, t : u32, ensures(!r || !w.names.is_empty())) -> (r : bool))({
   ck.sc.abst.clear();
@@ -483,17 +546,12 @@ derive_block :: (fn(ck : &mut Checker, d : &InductiveDecl, num_nested : usize, e
   if(d.types.is_empty(), {
     return(_bad(`a block without a type`));
   });
-  mut(ls) := ArrayList(u32).new();
+  levels := param_levels(ck, d.params);
   (mut(i) : usize) = usize(0);
-  while(i < ck.st.list_len(d.params), i = (i + usize(1)), {
-    n := ck.st.list_at(d.params, i);
-    l := ck.st.level_param(n);
-    ls.push(l);
-  });
   mut(names) := ArrayList(u32).new();
   for(&d.types, t => names.push(t.name));
   mut(w) := _Work(
-    levels : ck.st.list(&ls),
+    levels : levels,
     names : names,
     consts : ArrayList(u32).new(),
     params : ArrayList(u32).new(),
@@ -551,7 +609,8 @@ derive_block :: (fn(ck : &mut Checker, d : &InductiveDecl, num_nested : usize, e
     rec_params = ck.st.list(&ps);
     mut(rs) := ArrayList(u32).new();
     rs.push(w.elim);
-    _extend(&mut rs, &ls);
+    i = usize(0);
+    while(i < ck.st.list_len(levels), i = (i + usize(1)), rs.push(ck.st.list_at(levels, i)));
     rec_levels = ck.st.list(&rs);
   });
   mut(targets) := ArrayList(_Target).new();
@@ -660,4 +719,4 @@ derive_block :: (fn(ck : &mut Checker, d : &InductiveDecl, num_nested : usize, e
   });
   .Ok(Result_(infos : infos, ctors : ctors, recs : recs, rules : rules, params : w.params.clone()))
 });
-export(BlockType, BlockCtor, InductiveDecl, Derived, Result_, derive_block, add_const, add_type, add_ctor, add_rec);
+export(BlockType, BlockCtor, InductiveDecl, Derived, Result_, param_levels, check_uniform, derive_block, add_const, add_type, add_ctor, add_rec);

@@ -1,0 +1,324 @@
+//! What the proof kernel computes in one step (`src/kernel/{numeral,native}.yo`) and
+//! what a literal needs to have a type: a forged definition or a forged type
+//! must earn neither. Terms are written in the notation of `native.yo`.
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+{ BigNat } :: import("std/big-nat");
+{ Display } :: import("std/fmt");
+{ String } :: import("std/string");
+{ NONE } :: import("../../src/kernel/tables.yo");
+{ Store, ANONYMOUS, EMPTY } :: import("../../src/kernel/store.yo");
+{ KernelError, Verdict } :: import("../../src/kernel/error.yo");
+{ Const, Flags, C_DEF } :: import("../../src/kernel/env.yo");
+{ Checker } :: import("../../src/kernel/check.yo");
+{ BlockType, BlockCtor, InductiveDecl, add_type, add_ctor, add_rec } :: import("../../src/kernel/inductive.yo");
+{ judge_block } :: import("../../src/kernel/nested.yo");
+{ Native, dotted, read_term } :: import("../../src/kernel/native.yo");
+{
+  Answer,
+  compute,
+  OP_ADD,
+  OP_SUB,
+  OP_MUL,
+  OP_POW,
+  OP_DIV,
+  OP_MOD,
+  OP_GCD,
+  OP_LAND,
+  OP_LOR,
+  OP_XOR,
+  OP_SHL,
+  OP_SHR,
+  OP_BEQ,
+  OP_BLE
+} :: import("../../src/kernel/numeral.yo");
+ck :: (fn(generic(M : Type), ok : bool, what : M, where(M <: Display)) -> unit)(assert(ok, &what));
+_n :: (fn(text : &str) -> BigNat)(match(text.parse(BigNat), .Ok(n) => n, .Err(_) => {
+  ck(false, "a numeral");
+  BigNat.zero()
+}));
+/// `a op b` as text, or the error's message.
+_calc :: (fn(op : u32, a : &str, b : &str) -> String)({
+  x := _n(a);
+  y := _n(b);
+  match(compute(op, &x, &y), .Ok(.Num(n)) => `${n}`, .Ok(.Truth(t)) => `${t}`, .Err(e) => e.message())
+});
+test("the operations have Lean's conventions", {
+  ck(_calc(OP_ADD, "18446744073709551615", "1") == `18446744073709551616`, "add");
+  ck((_calc(OP_SUB, "3", "5") == `0`) && (_calc(OP_SUB, "5", "3") == `2`), "sub stops at 0");
+  ck(_calc(OP_MUL, "18446744073709551616", "3") == `55340232221128654848`, "mul");
+  ck((_calc(OP_DIV, "7", "2") == `3`) && (_calc(OP_DIV, "7", "0") == `0`), "x / 0 is 0");
+  ck((_calc(OP_MOD, "7", "2") == `1`) && (_calc(OP_MOD, "7", "0") == `7`), "x % 0 is x");
+  ck((_calc(OP_GCD, "12", "18") == `6`) && (_calc(OP_GCD, "0", "5") == `5`), "gcd");
+  ck((_calc(OP_POW, "2", "70") == `1180591620717411303424`) && (_calc(OP_POW, "0", "0") == `1`) && (_calc(OP_POW, "3", "4") == `81`), "pow");
+  ck((_calc(OP_LAND, "12", "10") == `8`) && (_calc(OP_LOR, "12", "10") == `14`) && (_calc(OP_XOR, "12", "10") == `6`), "bits");
+  ck((_calc(OP_SHL, "5", "3") == `40`) && (_calc(OP_SHR, "40", "3") == `5`), "shifts");
+  ck((_calc(OP_BEQ, "5", "5") == `true`) && (_calc(OP_BEQ, "5", "6") == `false`), "beq");
+  ck((_calc(OP_BLE, "5", "5") == `true`) && (_calc(OP_BLE, "6", "5") == `false`) && (_calc(OP_BLE, "5", "6") == `true`), "ble");
+});
+test("huge counts: what Lean's kernel refuses, and what we do not judge", {
+  huge := "18446744073709551616";
+  ck((_calc(OP_SHR, "42", huge) == `0`) && (_calc(OP_SHL, "0", huge) == `0`), "a shift that needs no work");
+  refused := KernelError.NumeralRefused.message();
+  ck((_calc(OP_SHL, "1", huge) == refused) && (_calc(OP_POW, "2", huge) == refused) && (_calc(OP_POW, "1", huge) == refused), "counts of 2^32 and more");
+  ck(_calc(OP_POW, "10", "4000000000") == refused, "more than 128 MB");
+  ours := KernelError.NumeralTooLarge.message();
+  ck((_calc(OP_POW, "3", "16000000") == ours) && (KernelError.NumeralTooLarge.verdict() == Verdict.NotJudged), "within Lean's limit, beyond ours");
+});
+/// The type `name : ty` with the constructors in `ctors`, `name : type` each, over
+/// the universe parameter `u` unless that is "". `eta` is for a structure.
+_type_at :: (fn(k : &mut Checker, nat : &Native, u : &str, params : usize, name : &str, ty : &str, ctors : &str, eta : bool) -> unit)({
+  un := dotted(&mut k.st, u);
+  us := if(u.is_empty(), EMPTY, k.st.list1(un));
+  n := dotted(&mut k.st, name);
+  t := read_term(k, ty);
+  mut(cs) := ArrayList(BlockCtor).new();
+  for(ctors.split("; "), c => {
+    match(
+      c.split_once(" : "),
+      .Some(p) => {
+        cn := dotted(&mut k.st, p.0);
+        ct := read_term(k, p.1);
+        cs.push(BlockCtor(name : cn, ty : ct));
+      },
+      .None => ()
+    );
+  });
+  f := Flags(impredicative : false, k : false, projections : eta, eta : eta, large_elim : true);
+  ts := ArrayList(BlockType).from([BlockType(name : n, ty : t, flags : f, from : usize(0), to : cs.len()),]);
+  match(
+    judge_block(k, InductiveDecl(params : us, num_params : params, types : ts, ctors : cs.clone())),
+    .Err(e) => ck(false, `${name}: ${e.message()}`),
+    .Ok(o) => {
+      a := add_type(k, n, us, t, o.result.infos(usize(0)));
+      ck(a.is_ok(), "the type");
+      (mut(i) : usize) = usize(0);
+      while(i < cs.len(), i = (i + usize(1)), {
+        b := add_ctor(k, cs(i).name, us, cs(i).ty, o.result.ctors(i));
+        ck(b.is_ok(), "a constructor");
+      });
+      c := add_rec(k, o.result.recs(usize(0)), &o.result.rules);
+      ck(c.is_ok(), "the recursor");
+    }
+  );
+  s := nat.settle(k, n);
+  ck(s.is_ok(), "settle");
+});
+_type :: (fn(k : &mut Checker, nat : &Native, name : &str, ty : &str, ctors : &str) -> unit)(
+  _type_at(k, nat, "", usize(0), name, ty, ctors, !ctors.is_empty() && !ctors.contains(";"))
+);
+_def :: (fn(k : &mut Checker, nat : &Native, name : &str, ty : &str, value : &str) -> unit)({
+  n := dotted(&mut k.st, name);
+  t := read_term(k, ty);
+  v := read_term(k, value);
+  k.start(EMPTY);
+  match(k.check(v), .Ok(vt) => match(k.def_eq(vt, t), .Ok(b) => ck(b, String.from(name)), .Err(e) => ck(false, e.message())), .Err(e) => ck(false, `${name}: ${e.message()}`));
+  k.env.add(Const(kind : C_DEF, name : n, params : EMPTY, ty : t, value : v, hint : u32(1), data : NONE));
+  s := nat.settle(k, n);
+  ck(s.is_ok(), "settle");
+});
+_World :: struct(k : Checker, nat : Native);
+/// `Nat` and `Bool`.
+_world :: (fn() -> _World)({
+  mut(k) := Checker.new(Store.new());
+  nat := Native.new(&mut k);
+  _type(&mut k, &nat, "Nat", "Type", "Nat.zero : Nat; Nat.succ : (-> Nat Nat)");
+  _type(&mut k, &nat, "Bool", "Type", "Bool.false : Bool; Bool.true : Bool");
+  _World(k : k, nat : nat)
+});
+_equal :: (fn(k : &mut Checker, a : u32, b : u32) -> bool)({
+  k.start(EMPTY);
+  for([a, b], t => {
+    match(k.check(t), .Ok(_) => (), .Err(e) => ck(false, e.message()));
+  });
+  match(k.def_eq(a, b), .Ok(r) => r, .Err(e) => {
+    ck(false, e.message());
+    false
+  })
+});
+/// `f a b` for the constant `f` and two literals.
+_app2 :: (fn(k : &mut Checker, f : &str, a : u64, b : u64) -> u32)({
+  c := read_term(k, f);
+  x := k.st.nat_small(a);
+  y := k.st.nat_small(b);
+  cx := k.st.app(c, x);
+  k.st.app(cx, y)
+});
+_ADD :: "(fun x Nat (fun y Nat (Nat.rec{1} (fun n Nat Nat) x (fun n Nat (fun h Nat (Nat.succ h))) y)))";
+_BIN :: "(-> Nat (-> Nat Nat))";
+test("a literal is its successors", {
+  mut(w) := _world();
+  three := w.k.st.nat_small(u64(3));
+  t := read_term(&mut w.k, "(Nat.succ (Nat.succ (Nat.succ Nat.zero)))");
+  ck(_equal(&mut w.k, three, t), "3");
+  four := w.k.st.nat_small(u64(4));
+  ck(!_equal(&mut w.k, four, t) && !_equal(&mut w.k, four, three), "4");
+  zero := w.k.st.nat_small(u64(0));
+  z := read_term(&mut w.k, "Nat.zero");
+  ck(_equal(&mut w.k, zero, z) && !_equal(&mut w.k, three, z), "0");
+});
+/// Checks that `1` has no type when `Nat` has the constructors `ctors`.
+_no_literals :: (fn(ctors : &str) -> unit)({
+  mut(k) := Checker.new(Store.new());
+  nat := Native.new(&mut k);
+  _type(&mut k, &nat, "Nat", "Type", ctors);
+  n := k.st.nat_small(u64(1));
+  k.start(EMPTY);
+  ck(!k.nat_ok && k.check(n).is_err(), String.from(ctors));
+});
+test("a type called `Nat` that is not the naturals has no literals", {
+  _no_literals("Nat.zero : Nat");
+  _no_literals("Nat.zero : Nat; Nat.next : (-> Nat Nat)");
+  _no_literals("Nat.succ : (-> Nat Nat); Nat.zero : Nat");
+  _no_literals("Nat.zero : Nat; Nat.succ : (-> Nat (-> Nat Nat))");
+  _no_literals("Nat.zero : Nat; Nat.succ : (-> Nat Nat); Nat.inf : Nat");
+});
+test("an operation is granted when its equations hold", {
+  mut(w) := _world();
+  _def(&mut w.k, &w.nat, "Nat.add", _BIN, _ADD);
+  _def(&mut w.k, &w.nat, "Nat.mul", _BIN, "(fun x Nat (fun y Nat (Nat.rec{1} (fun n Nat Nat) Nat.zero (fun n Nat (fun h Nat (Nat.add h x))) y)))");
+  _def(&mut w.k, &w.nat, "Nat.pred", "(-> Nat Nat)", "(fun x Nat (Nat.rec{1} (fun n Nat Nat) Nat.zero (fun n Nat (fun h Nat n)) x))");
+  _def(&mut w.k, &w.nat, "Nat.sub", _BIN, "(fun x Nat (fun y Nat (Nat.rec{1} (fun n Nat Nat) x (fun n Nat (fun h Nat (Nat.pred h))) y)))");
+  g := w.nat.granted(&w.k).join(",");
+  ck(g == `Nat.add,Nat.sub,Nat.mul`, g.clone());
+  // By unfolding this would take 10^12 steps.
+  p := _app2(&mut w.k, "Nat.mul", u64(1000000), u64(1000000));
+  q := w.k.st.nat_small(u64(1000000000000));
+  ck(_equal(&mut w.k, p, q), "10^6 * 10^6");
+  s := _app2(&mut w.k, "Nat.sub", u64(1000000000000), u64(1));
+  ck(!_equal(&mut w.k, s, q), "10^12 - 1 is not 10^12");
+});
+test("a forged operation is not granted, and means what it says", {
+  // `x + y` is `x`, but for that called `Nat.add`.
+  mut(w) := _world();
+  _def(&mut w.k, &w.nat, "Nat.add", _BIN, "(fun x Nat (fun y Nat x))");
+  ck(w.nat.granted(&w.k).is_empty(), "not granted");
+  s := _app2(&mut w.k, "Nat.add", u64(2), u64(2));
+  four := w.k.st.nat_small(u64(4));
+  two := w.k.st.nat_small(u64(2));
+  ck(!_equal(&mut w.k, s, four) && _equal(&mut w.k, s, two), "2 + 2 is 2 there");
+  // An operation over a forged one is not granted either, though it is defined
+  // as it should be.
+  _def(&mut w.k, &w.nat, "Nat.mul", _BIN, "(fun x Nat (fun y Nat (Nat.rec{1} (fun n Nat Nat) Nat.zero (fun n Nat (fun h Nat (Nat.add h x))) y)))");
+  ck(w.nat.granted(&w.k).is_empty(), "Nat.mul");
+});
+test("wrong at one argument only is wrong", {
+  // `x + 0` is `x + 1`; the step is right.
+  mut(w) := _world();
+  _def(&mut w.k, &w.nat, "Nat.add", _BIN, "(fun x Nat (fun y Nat (Nat.rec{1} (fun n Nat Nat) (Nat.succ x) (fun n Nat (fun h Nat (Nat.succ h))) y)))");
+  ck(w.nat.granted(&w.k).is_empty(), "add");
+  // `beq` that is always true, and `ble` for `beq`.
+  _def(&mut w.k, &w.nat, "Nat.beq", "(-> Nat (-> Nat Bool))", "(fun x Nat (fun y Nat Bool.true))");
+  ble := "(fun x Nat (Nat.rec{1} (fun n Nat (-> Nat Bool)) (fun y Nat Bool.true) (fun n Nat (fun h (-> Nat Bool) (fun y Nat (Nat.rec{1} (fun n Nat Bool) Bool.false (fun m Nat (fun g Bool (h m))) y)))) x))";
+  _def(&mut w.k, &w.nat, "Nat.ble", "(-> Nat (-> Nat Bool))", ble);
+  // This definition gives `Bool.true` for `ble 0 y` at a variable `y`.
+  g := w.nat.granted(&w.k).join(",");
+  ck(g == `Nat.ble`, g.clone());
+  l := _app2(&mut w.k, "Nat.ble", u64(3), u64(2));
+  f := read_term(&mut w.k, "Bool.false");
+  ck(_equal(&mut w.k, l, f), "3 <= 2 is false");
+});
+test("`Bool` with its constructors swapped: the names decide, not the order", {
+  mut(k) := Checker.new(Store.new());
+  nat := Native.new(&mut k);
+  _type(&mut k, &nat, "Nat", "Type", "Nat.zero : Nat; Nat.succ : (-> Nat Nat)");
+  _type(&mut k, &nat, "Bool", "Type", "Bool.true : Bool; Bool.false : Bool");
+  _def(&mut k, &nat, "Nat.ble", "(-> Nat (-> Nat Bool))", "(fun x Nat (Nat.rec{1} (fun n Nat (-> Nat Bool)) (fun y Nat Bool.false) (fun n Nat (fun h (-> Nat Bool) (fun y Nat (Nat.rec{1} (fun n Nat Bool) Bool.true (fun m Nat (fun g Bool (h m))) y)))) x))");
+  ck(nat.granted(&k).is_empty(), "the answers are the wrong way round");
+});
+/// `List`, `Array`, `UInt8` and `ByteArray` as far as a byte-array literal
+/// needs them, with the constructors of `ByteArray` given.
+_bytes :: (fn(byte_array : &str) -> _World)({
+  mut(w) := _world();
+  _type_at(&mut w.k, &w.nat, "u", usize(1), "List", "(-> Type{u} Type{u})", "List.nil : (all a Type{u} (List{u} a)); List.cons : (all a Type{u} (-> a (-> (List{u} a) (List{u} a))))", false);
+  _type_at(&mut w.k, &w.nat, "u", usize(1), "Array", "(-> Type{u} Type{u})", "Array.mk : (all a Type{u} (-> (List{u} a) (Array{u} a)))", true);
+  _type(&mut w.k, &w.nat, "UInt8", "Type", "UInt8.ofNat : (-> Nat UInt8)");
+  _type(&mut w.k, &w.nat, "ByteArray", "Type", byte_array);
+  w
+});
+_lit :: (fn(k : &mut Checker, text : &str, string : bool) -> u32)({
+  mut(b) := ArrayList(u8).new();
+  b.extend_from_slice(text.as_bytes());
+  i := k.st.bytes(&b);
+  if(string, k.st.str_lit(i), k.st.bytes_lit(i))
+});
+_BYTE_ARRAY :: "ByteArray.mk : (-> (Array{0} UInt8) ByteArray)";
+test("a byte-array literal is its bytes", {
+  mut(w) := _bytes(_BYTE_ARRAY);
+  l := _lit(&mut w.k, "ab", false);
+  c := read_term(&mut w.k, "UInt8.ofNat");
+  a := w.k.st.nat_small(u64(97));
+  b := w.k.st.nat_small(u64(98));
+  ca := w.k.st.app(c, a);
+  cb := w.k.st.app(c, b);
+  cons := read_term(&mut w.k, "(List.cons{0} UInt8)");
+  nil := read_term(&mut w.k, "(List.nil{0} UInt8)");
+  mk := read_term(&mut w.k, "(fun l (List{0} UInt8) (ByteArray.mk (Array.mk{0} UInt8 l)))");
+  t1 := w.k.st.app(cons, cb);
+  t2 := w.k.st.app(t1, nil);
+  t3 := w.k.st.app(cons, ca);
+  t4 := w.k.st.app(t3, t2);
+  v := w.k.st.app(mk, t4);
+  ck(_equal(&mut w.k, l, v), "ab");
+  short := w.k.st.app(mk, t2);
+  ck(!_equal(&mut w.k, l, short), "b");
+  other := _lit(&mut w.k, "ba", false);
+  ck(!_equal(&mut w.k, l, other) && !_equal(&mut w.k, other, v), "ba");
+});
+/// Checks that a byte-array literal has no type when `ByteArray` has the
+/// constructors `ctors`.
+_no_bytes :: (fn(ctors : &str) -> unit)({
+  mut(w) := _bytes(ctors);
+  l := _lit(&mut w.k, "ab", false);
+  w.k.start(EMPTY);
+  ck(match(w.k.check(l), .Ok(_) => false, .Err(e) => (e.message() == KernelError.BytesLiteralWithoutByteArray.message())), String.from(ctors));
+});
+test("a byte-array literal over another `ByteArray` has no type", {
+  _no_bytes("ByteArray.mk : (-> (List{0} UInt8) ByteArray)");
+  _no_bytes("ByteArray.mk : (-> (Array{0} UInt8) (-> Nat ByteArray))");
+  _no_bytes("ByteArray.a : ByteArray; ByteArray.b : ByteArray");
+  _no_bytes("");
+});
+/// `String` over `_bytes`, with `String.ofList` as given.
+_strings :: (fn(of_list : &str) -> _World)({
+  mut(w) := _bytes(_BYTE_ARRAY);
+  _type(&mut w.k, &w.nat, "Char", "Type", "Char.ofNat : (-> Nat Char)");
+  _type(&mut w.k, &w.nat, "String", "Type", "String.mk : (-> ByteArray String)");
+  _def(&mut w.k, &w.nat, "String.ofList", "(-> (List{0} Char) String)", of_list);
+  w
+});
+/// One byte for each character: right below 128, wrong above.
+_ASCII :: "(fun l (List{0} Char) (String.mk (ByteArray.mk (Array.mk{0} UInt8 (List.rec{1,0} Char (fun x (List{0} Char) (List{0} UInt8)) (List.nil{0} UInt8) (fun c Char (fun t (List{0} Char) (fun h (List{0} UInt8) (List.cons{0} UInt8 (Char.rec{1} (fun x Char UInt8) (fun n Nat (UInt8.ofNat n)) c) h)))) l)))))";
+/// Checks that the string literal `text` has no type.
+_no_string :: (fn(k : &mut Checker, text : &str) -> unit)({
+  x := _lit(k, text, true);
+  k.start(EMPTY);
+  ck(match(k.check(x), .Ok(_) => false, .Err(e) => (e.message() == KernelError.StringLiteralWithoutString.message())), String.from(text));
+});
+test("a string literal has a type when its characters give its bytes", {
+  mut(w) := _strings(_ASCII);
+  l := _lit(&mut w.k, "Lean", true);
+  ty := read_term(&mut w.k, "String");
+  w.k.start(EMPTY);
+  ck(match(w.k.check(l), .Ok(t) => (t == ty), .Err(_) => false), "Lean");
+  string := dotted(&mut w.k.st, "String");
+  first := w.k.st.proj(string, u32(0), l);
+  b := _lit(&mut w.k, "Lean", false);
+  ck(_equal(&mut w.k, first, b), "its first field is its bytes");
+  e := _lit(&mut w.k, "", true);
+  ck(!_equal(&mut w.k, l, e), "another literal");
+  // These characters have two, three and four bytes; that `ofList` gives one.
+  _no_string(&mut w.k, "é");
+  _no_string(&mut w.k, "€");
+  _no_string(&mut w.k, "𝄞");
+});
+test("a string literal over a forged `String.ofList` has no type", {
+  mut(w) := _strings("(fun l (List{0} Char) (String.mk (ByteArray.mk (Array.mk{0} UInt8 (List.nil{0} UInt8)))))");
+  l := _lit(&mut w.k, "a", true);
+  w.k.start(EMPTY);
+  ck(w.k.check(l).is_err(), "a");
+  mut(v) := _bytes(_BYTE_ARRAY);
+  m := _lit(&mut v.k, "a", true);
+  v.k.start(EMPTY);
+  ck(v.k.check(m).is_err(), "no String at all");
+});

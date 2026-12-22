@@ -11,7 +11,7 @@
 { String } :: import("std/string");
 { KernelError, Verdict } :: import("./error.yo");
 { NONE } :: import("./tables.yo");
-{ Store, ANONYMOUS, ZERO, EMPTY, T_LAM } :: import("./store.yo");
+{ Store, ANONYMOUS, ZERO, EMPTY, T_LAM, T_PI } :: import("./store.yo");
 { bind } :: import("./subst.yo");
 { C_INDUCTIVE } :: import("./env.yo");
 {
@@ -53,13 +53,15 @@ _Scope :: struct(names : ArrayList(String), vars : ArrayList(u32));
 /// read by people too:
 ///
 /// ```text
-/// term := name | name{0,1} | (term term …) | (fun x type body) | (-> a b)
+/// term  := name | name{level,…} | Prop | Sort{level} | Type | Type{level}
+///        | (term term …) | (fun x type body) | (all x type body) | (-> a b)
+/// level := 0 | 1 | name
 /// ```
 ///
-/// A name is a variable in scope, else a constant at the universe levels in
-/// braces. Nothing here is trusted: a term is checked before it is used.
+/// A name is a variable in scope, else a constant at the levels in braces.
+/// Nothing here is trusted: a term is checked before it is used.
 _Text :: struct(src : ArrayList(u8), at : usize);
-_is_name :: (fn(c : u8, ensures(!r || (c != u8(32)))) -> (r : bool))((c != u8(32)) && (c != u8(40)) && (c != u8(41)) && (c != u8(123)));
+_is_name :: (fn(c : u8, ensures(!r || (c != u8(32)))) -> (r : bool))((c != u8(32)) && (c != u8(40)) && (c != u8(41)) && (c != u8(123)) && (c != u8(125)) && (c != u8(44)));
 /// The next character that is not a space, or 0 at the end.
 _peek :: (fn(t : &mut _Text, ensures((r != u8(32)) && (t.at >= old(t.at)))) -> (r : u8))({
   while((t.at < t.src.len()) && (t.src(t.at) == u8(32)), {
@@ -88,20 +90,34 @@ _parse :: (fn(ck : &mut Checker, sc : &mut _Scope, t : &mut _Text, ensures(ck.st
   if(_peek(t) != u8(40), {
     w := _word(t);
     match(sc.names.index_of(&w), .Some(i) => return(sc.vars(i)), .None => ());
-    if(w == `Prop`, {
-      return(ck.st.sort(ZERO));
-    });
-    n := dotted(&mut ck.st, w.as_str());
     mut(ls) := ArrayList(u32).new();
     if((t.at < t.src.len()) && (t.src(t.at) == u8(123)), {
       while(t.src(t.at) != u8(125), {
-        // `{` or `,`, then a digit.
-        l := if(t.src(t.at + usize(1)) == u8(49), ck.st.level_succ(ZERO), ZERO);
-        ls.push(l);
-        t.at = (t.at + usize(2));
+        // `{` or `,`, then a level.
+        t.at = (t.at + usize(1));
+        l := _word(t);
+        u := cond(
+          (l == `0`) => ZERO,
+          (l == `1`) => ck.st.level_succ(ZERO),
+          true => {
+            p := dotted(&mut ck.st, l.as_str());
+            ck.st.level_param(p)
+          }
+        );
+        ls.push(u);
       });
       t.at = (t.at + usize(1));
     });
+    cond(
+      (w == `Prop`) => return(ck.st.sort(ZERO)),
+      (w == `Type`) => {
+        l := ck.st.level_succ(if(ls.is_empty(), ZERO, ls(usize(0))));
+        return(ck.st.sort(l));
+      },
+      (w == `Sort`) => return(ck.st.sort(ls(usize(0)))),
+      true => ()
+    );
+    n := dotted(&mut ck.st, w.as_str());
     us := ck.st.list(&ls);
     return(ck.st.constant(n, us));
   });
@@ -115,7 +131,8 @@ _parse :: (fn(ck : &mut Checker, sc : &mut _Scope, t : &mut _Text, ensures(ck.st
     t.at = (t.at + usize(1));
     return(ck.st.pi(ANONYMOUS, u8(0), a, b));
   });
-  if(word == `fun`, {
+  is_fun := (word == `fun`);
+  if(is_fun || (word == `all`), {
     x := _word(t);
     ty := _parse(ck, sc, t);
     v := ck.st.fvar(ANONYMOUS, u8(0), ty, NONE);
@@ -127,7 +144,7 @@ _parse :: (fn(ck : &mut Checker, sc : &mut _Scope, t : &mut _Text, ensures(ck.st
     _peek(t);
     t.at = (t.at + usize(1));
     vs := ArrayList(u32).from([v,]);
-    return(bind(&mut ck.st, &mut ck.sc, T_LAM, &vs, b, false));
+    return(bind(&mut ck.st, &mut ck.sc, if(is_fun, T_LAM, T_PI), &vs, b, false));
   });
   t.at = start;
   (mut(f) : u32) = _parse(ck, sc, t);
@@ -143,6 +160,11 @@ _read :: (fn(ck : &mut Checker, sc : &mut _Scope, text : &str, ensures(ck.st.ter
   b.extend_from_slice(text.as_bytes());
   mut(t) := _Text(src : b, at : usize(0));
   _parse(ck, sc, &mut t)
+});
+/// The closed term `text`.
+read_term :: (fn(ck : &mut Checker, text : &str, ensures(ck.st.term(r).lbr == u32(0))) -> (r : u32))({
+  mut(sc) := _Scope(names : ArrayList(String).new(), vars : ArrayList(u32).new());
+  _read(ck, &mut sc, text)
 });
 /// Whether the equation `lhs = rhs` holds by definition for every value of the
 /// variables `vars`, written `x : type; y : type`. Both sides and the types of
@@ -221,7 +243,7 @@ _defines :: (fn(ck : &mut Checker, op : u32, ensures(match(&r, .Ok(b_out) => (!b
       )
     ),
     (op == OP_MOD) => .Ok(
-      try(_decides(ck)) && try(_holds(ck, "y : Nat", "(Nat.mod Nat.zero y)", "Nat.zero")) && try(
+      try(_decides(ck)) && try(_decides_ite(ck)) && try(_holds(ck, "y : Nat", "(Nat.mod Nat.zero y)", "Nat.zero")) && try(
         _holds(
           ck,
           "x : Nat; y : Nat",
@@ -262,9 +284,13 @@ _decides :: (fn(ck : &mut Checker, ensures(match(&r, .Ok(b_out) => (!b_out.* || 
         "(dite{1} Nat p (Decidable.intro p Bool.false h) a b)",
         "(b h)"
       )
-    ) && try(
-      _holds(ck, "p : Prop; h : (Bool.Reflects Bool.true p); a : Nat; b : Nat", "(ite{1} Nat p (Decidable.intro p Bool.true h) a b)", "a")
-    ) && try(
+    )
+  )
+);
+/// The same for the conditional without reasons, which `Nat.mod` starts with.
+_decides_ite :: (fn(ck : &mut Checker, ensures(match(&r, .Ok(b_out) => (!b_out.* || ck.nat_ok), .Err(_) => true))) -> (r : Result(bool, KernelError)))(
+  .Ok(
+    try(_holds(ck, "p : Prop; h : (Bool.Reflects Bool.true p); a : Nat; b : Nat", "(ite{1} Nat p (Decidable.intro p Bool.true h) a b)", "a")) && try(
       _holds(ck, "p : Prop; h : (Bool.Reflects Bool.false p); a : Nat; b : Nat", "(ite{1} Nat p (Decidable.intro p Bool.false h) a b)", "b")
     )
   )
@@ -333,4 +359,4 @@ impl(
     )
   })
 );
-export(Native, dotted);
+export(Native, dotted, read_term);

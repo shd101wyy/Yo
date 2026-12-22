@@ -161,7 +161,10 @@ Checker :: struct(
   _whnf : Memo,
   _equal : Memo,
   _unequal : Memo,
-  _unit : Memo
+  _unit : Memo,
+  /// The values of constants and the right sides of rules, at given levels.
+  _values : Memo,
+  _rules : Memo
 );
 impl(
   Checker,
@@ -186,7 +189,9 @@ impl(
       _whnf : Memo.new(),
       _equal : Memo.new(),
       _unequal : Memo.new(),
-      _unit : Memo.new()
+      _unit : Memo.new(),
+      _values : Memo.new(),
+      _rules : Memo.new()
     )
   }),
   /// Starts a declaration with the universe parameters `params`: nothing that
@@ -203,6 +208,8 @@ impl(
     self._equal.clear();
     self._unequal.clear();
     self._unit.clear();
+    self._values.clear();
+    self._rules.clear();
   }),
   /// Counts one more judgement, nested in the ones that have not ended.
   _enter : (fn(self : &mut Self, ensures(r.is_err() || (self._depth <= MAX_DEPTH))) -> (r : Result(unit, KernelError)))({
@@ -818,7 +825,11 @@ impl(
     while(j < first, j = (j + usize(1)), xs.push(args(j)));
     j = (ms.len() - usize(rule.num_fields));
     while(j < ms.len(), j = (j + usize(1)), xs.push(ms(j)));
-    (mut(b) : u32) = subst_levels(&mut self.st, &mut self.sc, rule.rhs, c.params, n.b);
+    (mut(b) : u32) = self._rules.get(rec.rule_from + i, n.b);
+    if(b == NONE, {
+      b = subst_levels(&mut self.st, &mut self.sc, rule.rhs, c.params, n.b);
+      self._rules.put(rec.rule_from + i, n.b, b);
+    });
     j = usize(0);
     while(j < xs.len(), j = (j + usize(1)), {
       l := self.st.term(b);
@@ -908,7 +919,11 @@ impl(
     c := self.env.consts(usize(i));
     mut(args) := ArrayList(u32).new();
     h := self.st.term(spine(&self.st, t, &mut args));
-    v := subst_levels(&mut self.st, &mut self.sc, c.value, c.params, h.b);
+    (mut(v) : u32) = self._values.get(i, h.b);
+    if(v == NONE, {
+      v = subst_levels(&mut self.st, &mut self.sc, c.value, c.params, h.b);
+      self._values.put(i, h.b, v);
+    });
     apply(&mut self.st, v, &args)
   }),
   /// The weak head normal form of `t`.

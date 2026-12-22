@@ -1,0 +1,301 @@
+//! Inductive types in the proof kernel (`src/kernel/{inductive,nested}.yo`): what a
+//! block gives, the reduction of its recursors, and for each rule a block that
+//! breaks it. Terms are written in the notation of `src/kernel/native.yo`.
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+{ Display } :: import("std/fmt");
+{ String } :: import("std/string");
+{ Store, ANONYMOUS, EMPTY } :: import("../../src/kernel/store.yo");
+{ KernelError, Verdict } :: import("../../src/kernel/error.yo");
+{ Flags } :: import("../../src/kernel/env.yo");
+{ Checker } :: import("../../src/kernel/check.yo");
+{ BlockType, BlockCtor, InductiveDecl, add_type, add_ctor, add_rec } :: import("../../src/kernel/inductive.yo");
+{ Outcome, judge_block } :: import("../../src/kernel/nested.yo");
+{ dotted, read_term } :: import("../../src/kernel/native.yo");
+ck :: (fn(generic(M : Type), ok : bool, what : M, where(M <: Display)) -> unit)(assert(ok, &what));
+/// The block `text`: a line `Name : type ! flags` for a type, and a line
+/// `| name : type` for a constructor of the type above it. The flags are the
+/// letters i(mpredicative), k, p(rojections), e(ta), l(arge elimination).
+_decl :: (fn(k : &mut Checker, params : &str, num_params : usize, text : &str) -> InductiveDecl)({
+  mut(ps) := ArrayList(u32).new();
+  for(params.split(" "), p => {
+    if(!p.is_empty(), {
+      n := dotted(&mut k.st, p);
+      ps.push(n);
+    });
+  });
+  mut(types) := ArrayList(BlockType).new();
+  mut(ctors) := ArrayList(BlockCtor).new();
+  for(text.split("\n"), line => {
+    match(
+      line.strip_prefix("| "),
+      .Some(c) => match(
+        c.split_once(" : "),
+        .Some(p) => {
+          n := dotted(&mut k.st, p.0);
+          t := read_term(k, p.1);
+          ctors.push(BlockCtor(name : n, ty : t));
+          types(types.len() - usize(1)).to = ctors.len();
+        },
+        .None => ck(false, String.from(line))
+      ),
+      .None => match(
+        line.split_once(" : "),
+        .Some(p) => match(
+          p.1.split_once(" !"),
+          .Some(q) => {
+            n := dotted(&mut k.st, p.0);
+            t := read_term(k, q.0);
+            f := Flags(impredicative : q.1.contains("i"), k : q.1.contains("k"), projections : q.1.contains("p"), eta : q.1.contains("e"), large_elim : q.1.contains("l"));
+            types.push(BlockType(name : n, ty : t, flags : f, from : ctors.len(), to : ctors.len()));
+          },
+          .None => ck(false, String.from(line))
+        ),
+        .None => ck(false, String.from(line))
+      )
+    );
+  });
+  us := k.st.list(&ps);
+  InductiveDecl(params : us, num_params : num_params, types : types, ctors : ctors)
+});
+/// Judges the block and adds what it gives; the answer is the reason it is not
+/// accepted, or "".
+_add :: (fn(k : &mut Checker, params : &str, num_params : usize, text : &str) -> String)({
+  d := _decl(k, params, num_params, text);
+  us := d.params;
+  types := d.types.clone();
+  ctors := d.ctors.clone();
+  match(
+    judge_block(k, d),
+    .Err(e) => {
+      ck(e.verdict() == Verdict.Refused, e.message());
+      e.message()
+    },
+    .Ok(o) => {
+      (mut(ok) : bool) = true;
+      (mut(i) : usize) = usize(0);
+      while(i < types.len(), i = (i + usize(1)), {
+        ok = (ok && add_type(k, types(i).name, us, types(i).ty, o.result.infos(i)).is_ok());
+      });
+      i = usize(0);
+      while(i < ctors.len(), i = (i + usize(1)), {
+        ok = (ok && add_ctor(k, ctors(i).name, us, o.ctor_types(i), o.result.ctors(i)).is_ok());
+        ck(o.ctor_types(i) == ctors(i).ty, "a constructor's type is restored to what it was");
+      });
+      for(&o.result.recs, x => {
+        ok = (ok && add_rec(k, x.*, &o.result.rules).is_ok());
+      });
+      ck(ok, "the names are new");
+      String.new()
+    }
+  )
+});
+_yes :: (fn(k : &mut Checker, params : &str, num_params : usize, text : &str) -> unit)({
+  e := _add(k, params, num_params, text);
+  ck(e.is_empty(), `${text}\nis refused: ${e}`);
+});
+_no :: (fn(k : &mut Checker, params : &str, num_params : usize, text : &str, why : &str) -> unit)({
+  e := _add(k, params, num_params, text);
+  ck(!e.is_empty() && e.contains(why), `${text}\ngives "${e}", not "${why}"`);
+});
+/// `Nat`, `False`, `Eq`, `List` and `Prod`.
+_basics :: (fn() -> Checker)({
+  mut(k) := Checker.new(Store.new());
+  _yes(&mut k, "", usize(0), "Nat : Type !l\n| Nat.zero : Nat\n| Nat.succ : (-> Nat Nat)");
+  _yes(&mut k, "", usize(0), "False : Prop !l");
+  _yes(&mut k, "u", usize(2), "Eq : (all a Sort{u} (-> a (-> a Prop))) !kl\n| Eq.refl : (all a Sort{u} (all x a (Eq{u} a x x)))");
+  _yes(&mut k, "", usize(1), "List : (-> Type Type) !l\n| List.nil : (all a Type (List a))\n| List.cons : (all a Type (-> a (-> (List a) (List a))))");
+  _yes(&mut k, "", usize(2), "Prod : (-> Type (-> Type Type)) !pel\n| Prod.mk : (all a Type (all b Type (-> a (-> b (Prod a b)))))");
+  k.start(EMPTY);
+  k
+});
+_same :: (fn(k : &mut Checker, a : &str, b : &str) -> bool)({
+  x := read_term(k, a);
+  y := read_term(k, b);
+  for([x, y], t => {
+    match(k.check(t), .Ok(_) => (), .Err(e) => ck(false, `${a} = ${b}: ${e.message()}`));
+  });
+  match(k.def_eq(x, y), .Ok(r) => r, .Err(e) => {
+    ck(false, e.message());
+    false
+  })
+});
+/// Checks that the constant `name` has the type `ty`, written as a term.
+_type_is :: (fn(k : &mut Checker, name : &str, ty : &str) -> unit)({
+  n := dotted(&mut k.st, name);
+  want := read_term(k, ty);
+  i := k.env.find(n);
+  ck(k.env.consts(usize(i)).ty == want, String.from(name));
+});
+test("the recursors are the ones Lean derives", {
+  mut(k) := _basics();
+  _type_is(&mut k, "Nat.rec", "(all m (-> Nat Sort{u}) (-> (m Nat.zero) (-> (all n Nat (-> (m n) (m (Nat.succ n)))) (all t Nat (m t)))))");
+  _type_is(&mut k, "False.rec", "(all m (-> False Sort{u}) (all t False (m t)))");
+  // `Eq` has the universe parameter `u`, so its recursor's own is `u_1`.
+  _type_is(&mut k, "Eq.rec", "(all a Sort{u} (all x a (all m (all y a (-> (Eq{u} a x y) Sort{u_1})) (-> (m x (Eq.refl{u} a x)) (all y a (all t (Eq{u} a x y) (m y t)))))))");
+  _type_is(&mut k, "List.rec", "(all a Type (all m (-> (List a) Sort{u}) (-> (m (List.nil a)) (-> (all h a (all t (List a) (-> (m t) (m (List.cons a h t))))) (all t (List a) (m t))))))");
+});
+test("iota: a recursor takes its constructor's branch", {
+  mut(k) := _basics();
+  add := "(fun x Nat (fun y Nat (Nat.rec{1} (fun n Nat Nat) x (fun n Nat (fun h Nat (Nat.succ h))) y)))";
+  two := "(Nat.succ (Nat.succ Nat.zero))";
+  ck(_same(&mut k, `(${add} ${two} ${two})`.as_str(), `(Nat.succ (Nat.succ ${two}))`.as_str()), "2 + 2 = 4");
+  ck(!_same(&mut k, `(${add} ${two} ${two})`.as_str(), `(Nat.succ ${two})`.as_str()), "2 + 2 = 3");
+  // A variable is no constructor, but the argument before it is still seen.
+  ck(_same(&mut k, `(fun x Nat (${add} x (Nat.succ x)))`.as_str(), `(fun x Nat (Nat.succ (${add} x x)))`.as_str()), "one step");
+  ck(!_same(&mut k, `(fun x Nat (${add} Nat.zero x))`.as_str(), "(fun x Nat x)"), "0 + x is stuck");
+});
+test("K: any proof of a = a reduces like refl, a proof of a = b does not", {
+  mut(k) := _basics();
+  ck(_same(&mut k, "(fun h (Eq{1} Nat Nat.zero Nat.zero) (Eq.rec{1,1} Nat Nat.zero (fun y Nat (fun e (Eq{1} Nat Nat.zero y) Nat)) Nat.zero Nat.zero h))", "(fun h (Eq{1} Nat Nat.zero Nat.zero) Nat.zero)"), "K");
+  ck(!_same(&mut k, "(fun b Nat (fun h (Eq{1} Nat Nat.zero b) (Eq.rec{1,1} Nat Nat.zero (fun y Nat (fun e (Eq{1} Nat Nat.zero y) Nat)) Nat.zero b h)))", "(fun b Nat (fun h (Eq{1} Nat Nat.zero b) Nat.zero))"), "not K");
+});
+test("structures: projections and eta", {
+  mut(k) := _basics();
+  prod := dotted(&mut k.st, "Prod");
+  nat := read_term(&mut k, "Nat");
+  pt := read_term(&mut k, "(Prod Nat Nat)");
+  x := k.st.fvar(ANONYMOUS, u8(0), pt, u32(4294967295));
+  a := k.st.proj(prod, u32(0), x);
+  b := k.st.proj(prod, u32(1), x);
+  ck(match(k.check(a), .Ok(t) => (t == nat), .Err(_) => false), "a projection's type");
+  c := k.st.proj(prod, u32(2), x);
+  ck(k.check(c).is_err(), "there are two fields");
+  other := dotted(&mut k.st, "List");
+  wrong := k.st.proj(other, u32(0), x);
+  ck(k.check(wrong).is_err(), "a projection names its structure");
+  mk0 := read_term(&mut k, "(Prod.mk Nat Nat)");
+  mk1 := k.st.app(mk0, a);
+  mk2 := k.st.app(mk1, b);
+  ck(match(k.def_eq(x, mk2), .Ok(r) => r, .Err(_) => false), "x is (x.1, x.2)");
+  sw := k.st.app(mk0, b);
+  sw2 := k.st.app(sw, a);
+  ck(match(k.def_eq(x, sw2), .Ok(r) => !r, .Err(_) => false), "x is not (x.2, x.1)");
+  zero := read_term(&mut k, "Nat.zero");
+  one := read_term(&mut k, "(Nat.succ Nat.zero)");
+  p0 := k.st.app(mk0, zero);
+  p1 := k.st.app(p0, one);
+  first := k.st.proj(prod, u32(0), p1);
+  ck(match(k.def_eq(first, zero), .Ok(r) => r, .Err(_) => false), "(0, 1).1 is 0");
+});
+test("eta is refused to a structure without the flag", {
+  mut(k) := _basics();
+  _yes(&mut k, "", usize(0), "W : Type !pl\n| W.mk : (-> Nat W)");
+  _yes(&mut k, "", usize(0), "V : Type !pel\n| V.mk : (-> Nat V)");
+  k.start(EMPTY);
+  ck(!_same(&mut k, "(fun x W (W.rec{1} (fun t W W) (fun n Nat (W.mk n)) x))", "(fun x W x)"), "W has none");
+  ck(_same(&mut k, "(fun x V (V.rec{1} (fun t V V) (fun n Nat (V.mk n)) x))", "(fun x V x)"), "V has");
+});
+test("two values of a type with one value are equal", {
+  mut(k) := _basics();
+  _yes(&mut k, "", usize(0), "Unit : Type !pel\n| Unit.mk : Unit");
+  _yes(&mut k, "", usize(0), "Two : Type !l\n| Two.a : Two\n| Two.b : Two");
+  k.start(EMPTY);
+  ck(_same(&mut k, "(fun x Unit (fun y Unit x))", "(fun x Unit (fun y Unit y))"), "Unit");
+  ck(!_same(&mut k, "(fun x Two (fun y Two x))", "(fun x Two (fun y Two y))"), "Two");
+  ck(_same(&mut k, "(fun x (-> Nat Unit) (fun y (-> Nat Unit) x))", "(fun x (-> Nat Unit) (fun y (-> Nat Unit) y))"), "functions into Unit");
+});
+test("strict positivity", {
+  mut(k) := _basics();
+  _no(&mut k, "", usize(0), "B : Type !l\n| B.mk : (-> (-> B Nat) B)", "left of an arrow");
+  _no(&mut k, "", usize(0), "B : Type !l\n| B.mk : (-> (-> (-> B Nat) Nat) B)", "left of an arrow");
+  _no(&mut k, "", usize(0), "B : Prop !i\n| B.mk : (-> (-> B False) B)", "left of an arrow");
+  _yes(&mut k, "", usize(0), "T : Type !l\n| T.mk : (-> (-> Nat T) T)");
+  // In an index of itself.
+  _no(&mut k, "", usize(0), "I : (-> Type Type) !l\n| I.mk : (-> (I (I Nat)) (I Nat))", "invalid occurrence");
+});
+test("what a constructor builds, and over which parameters", {
+  mut(k) := _basics();
+  _no(&mut k, "", usize(0), "B : Type !l\n| B.mk : Nat", "does not build its type");
+  _no(&mut k, "", usize(0), "B : Type !l\n| B.mk : (-> B Nat)", "does not build its type");
+  _no(&mut k, "", usize(1), "B : (-> Type Type) !l\n| B.mk : (all a Type (B Nat))", "invalid occurrence");
+  _no(&mut k, "", usize(1), "B : (-> Type Type) !l\n| B.mk : (all a Type (-> (B Nat) (B a)))", "invalid occurrence");
+  _no(&mut k, "", usize(1), "B : (-> Type Type) !l\n| B.mk : (all a Type (-> ((fun x Type Nat) (B Nat)) (B a)))", "invalid occurrence");
+  _no(&mut k, "", usize(1), "B : (-> Type Type) !l\n| B.mk : (all a Prop (B a))", "argument");
+  _no(&mut k, "", usize(1), "B : Type !l\n| B.mk : B", "");
+  _no(&mut k, "u", usize(0), "B : Type !l\n| B.mk : B{1}", "invalid occurrence");
+});
+test("universes", {
+  mut(k) := _basics();
+  _no(&mut k, "", usize(0), "B : Type !l\n| B.mk : (-> Type B)", "too large a universe");
+  _no(&mut k, "", usize(0), "B : Prop !l\n| B.mk : (-> Nat B)", "");
+  _no(&mut k, "", usize(0), "B : Prop !\n| B.mk : (-> Nat B)", "too large a universe");
+  _yes(&mut k, "", usize(0), "Ex : Prop !i\n| Ex.mk : (-> Nat Ex)");
+  _no(&mut k, "", usize(0), "B : Type !i\n| B.mk : (-> Type B)", "not a proposition");
+  _no(&mut k, "u", usize(0), "B : Sort{u} !i\n| B.mk : B{u}", "not a proposition");
+  _no(&mut k, "", usize(0), "B : Nat !l\n| B.mk : B", "");
+});
+test("large elimination is for types that carry no choice", {
+  mut(k) := _basics();
+  _no(&mut k, "", usize(0), "Or : Prop !l\n| Or.a : Or\n| Or.b : Or", "large elimination");
+  _yes(&mut k, "", usize(0), "Or : Prop !\n| Or.a : Or\n| Or.b : Or");
+  _type_is(&mut k, "Or.rec", "(all m (-> Or Prop) (-> (m Or.a) (-> (m Or.b) (all t Or (m t)))))");
+  _no(&mut k, "", usize(0), "E : Prop !il\n| E.mk : (-> Nat E)", "large elimination");
+  _no(&mut k, "", usize(0), "A : Prop !l\n| A.mk : (-> (-> False A) A)", "large elimination");
+  _no(&mut k, "", usize(0), "A : Prop !l\nB : Prop !l", "large elimination");
+  _no(&mut k, "u", usize(0), "S : Sort{u} !l\n| S.a : S{u}\n| S.b : S{u}", "large elimination");
+  // Without the flag the recursor does not reduce, even at a constructor.
+  k.start(EMPTY);
+  ck(!_same(&mut k, "(fun m (-> Or Prop) (fun x (m Or.a) (fun y (m Or.b) (fun z (-> (m Or.a) Nat) (z (Or.rec m x y Or.a))))))", "(fun m (-> Or Prop) (fun x (m Or.a) (fun y (m Or.b) (fun z (-> (m Or.a) Nat) Nat.zero))))"), "stuck");
+});
+test("the flags K, projections and eta", {
+  mut(k) := _basics();
+  _no(&mut k, "", usize(0), "B : Type !kl\n| B.mk : B", "K-like");
+  _no(&mut k, "", usize(0), "B : Prop !k\n| B.a : B\n| B.b : B", "K-like");
+  _no(&mut k, "", usize(0), "B : Prop !k\n| B.mk : (-> False B)", "K-like");
+  _no(&mut k, "", usize(0), "B : Prop !k\nC : Prop !k", "K-like");
+  _no(&mut k, "", usize(0), "B : Type !pl\n| B.a : B\n| B.b : B", "projections");
+  _no(&mut k, "", usize(0), "B : Type !pl", "projections");
+  _no(&mut k, "", usize(0), "B : (-> Nat Type) !pl\n| B.mk : (B Nat.zero)", "projections");
+  _no(&mut k, "", usize(0), "B : Prop !ip\n| B.mk : (-> Nat B)", "projections");
+  _no(&mut k, "", usize(0), "B : Type !el\n| B.mk : B", "eta");
+  _no(&mut k, "", usize(0), "B : Type !pel\n| B.mk : (-> B B)", "eta");
+});
+test("names are new", {
+  mut(k) := _basics();
+  _no(&mut k, "", usize(0), "Nat : Type !l", "already");
+  _no(&mut k, "", usize(0), "B : Type !l\n| B.mk : B\n| B.mk : B", "already");
+  _no(&mut k, "", usize(0), "B : Type !l\n| Nat.zero : B", "already");
+  _no(&mut k, "", usize(0), "B : Type !l\n| B.rec : B", "already");
+  _no(&mut k, "", usize(0), "B : Type !l\nB : Type !l", "already");
+});
+test("mutual blocks", {
+  mut(k) := _basics();
+  _yes(&mut k, "", usize(0), "Even : Type !l\n| Even.zero : Even\n| Even.succ : (-> Odd Even)\nOdd : Type !l\n| Odd.succ : (-> Even Odd)");
+  _type_is(&mut k, "Odd.rec", "(all m (-> Even Sort{u}) (all n (-> Odd Sort{u}) (-> (m Even.zero) (-> (all a Odd (-> (n a) (m (Even.succ a)))) (-> (all a Even (-> (m a) (n (Odd.succ a)))) (all t Odd (n t)))))))");
+  k.start(EMPTY);
+  size := "(fun e Even Nat) (fun o Odd Nat) Nat.zero (fun a Odd (fun h Nat (Nat.succ h))) (fun a Even (fun h Nat (Nat.succ h)))";
+  ck(_same(&mut k, `(Even.rec{1} ${size} (Even.succ (Odd.succ Even.zero)))`.as_str(), "(Nat.succ (Nat.succ Nat.zero))"), "both recursors reduce");
+  _no(&mut k, "", usize(0), "A : Type !l\n| A.mk : (-> (-> B Nat) A)\nB : Type !l\n| B.mk : B", "left of an arrow");
+  _no(&mut k, "", usize(0), "A : Type !l\nB : Prop !l", "universes");
+  _no(&mut k, "", usize(0), "A : Type !l\nB : Type !", "flags");
+  _no(&mut k, "", usize(1), "A : (-> Type Type) !l\nB : (-> Prop Type) !l", "parameters");
+});
+test("nested types", {
+  mut(k) := _basics();
+  _yes(&mut k, "", usize(0), "Tree : Type !l\n| Tree.node : (-> (List Tree) Tree)");
+  _type_is(
+    &mut k,
+    "Tree.rec_1",
+    "(all m (-> Tree Sort{u}) (all n (-> (List Tree) Sort{u}) (-> (all a (List Tree) (-> (n a) (m (Tree.node a)))) (-> (n (List.nil Tree)) (-> (all h Tree (all t (List Tree) (-> (m h) (-> (n t) (n (List.cons Tree h t)))))) (all t (List Tree) (n t)))))))"
+  );
+  k.start(EMPTY);
+  leaf := "(Tree.node (List.nil Tree))";
+  count := "(fun t Tree Nat) (fun l (List Tree) Nat) (fun a (List Tree) (fun h Nat (Nat.succ h))) Nat.zero (fun h Tree (fun t (List Tree) (fun x Nat (fun y Nat (Nat.succ y)))))";
+  ck(_same(&mut k, `(Tree.rec{1} ${count} (Tree.node (List.cons Tree ${leaf} (List.nil Tree))))`.as_str(), "(Nat.succ (Nat.succ Nat.zero))"), "the recursors reduce");
+  // Twice nested, and through a type with two parameters.
+  _yes(&mut k, "", usize(0), "R : Type !l\n| R.mk : (-> (List (Prod Nat (List R))) R)");
+  // `N` uses its parameter to the left of an arrow, so nothing may nest in it.
+  _yes(&mut k, "", usize(1), "N : (-> Type Type) !pel\n| N.mk : (all a Type (-> (-> a False) (N a)))");
+  _no(&mut k, "", usize(0), "Bad : Type !l\n| Bad.mk : (-> (N Bad) Bad)", "left of an arrow");
+  _no(&mut k, "", usize(0), "L : (-> Nat Type) !l\n| L.mk : (all n Nat (-> (List (L n)) (L n)))", "local variable");
+  // The parameters of a nested occurrence are checked too.
+  _no(&mut k, "", usize(0), "Q : Type !l\n| Q.mk : (-> (List (Q Nat)) Q)", "");
+});
+test("a refused block leaves nothing behind", {
+  mut(k) := _basics();
+  before := k.env.consts.len();
+  _no(&mut k, "", usize(0), "B : Type !l\n| B.mk : (-> (-> B Nat) B)", "arrow");
+  _yes(&mut k, "", usize(0), "B : Type !l\n| B.mk : B");
+  ck(k.env.consts.len() == (before + usize(3)), "the type, the constructor and the recursor");
+});

@@ -22,6 +22,8 @@
   InductiveDecl,
   Derived,
   Result_,
+  param_levels,
+  check_uniform,
   derive_block,
   add_type,
   add_ctor,
@@ -170,22 +172,10 @@ _replace_app :: (fn(ck : &mut Checker, el : &mut _Elim, xs : &ArrayList(u32), t 
   if(copy == NONE, {
     return(.Err(.BadInductive(`a nested type that is not in its own block`)));
   });
-  ls := ck.st.term(_own_const(ck, el)).b;
+  ls := param_levels(ck, el.decl.params);
   c0 := ck.st.constant(copy, ls);
   c1 := apply(&mut ck.st, c0, xs);
   .Ok(apply_range(&mut ck.st, c1, &args, n, args.len()))
-});
-/// The first type of the block at the block's own universe parameters.
-_own_const :: (fn(ck : &mut Checker, el : &_Elim, ensures(ck.st.term(r).kind == T_CONST)) -> (r : u32))({
-  mut(ls) := ArrayList(u32).new();
-  (mut(i) : usize) = usize(0);
-  while(i < ck.st.list_len(el.decl.params), i = (i + usize(1)), {
-    n := ck.st.list_at(el.decl.params, i);
-    l := ck.st.level_param(n);
-    ls.push(l);
-  });
-  us := ck.st.list(&ls);
-  ck.st.constant(el.decl.types(usize(0)).name, us)
 });
 /// `t` with every nested occurrence replaced.
 _replace :: (fn(ck : &mut Checker, el : &mut _Elim, memo : &mut Memo, xs : &ArrayList(u32), t : u32, ensures(r.is_err() || (memo.len() >= old(memo.len())))) -> (r : Result(u32, KernelError)))({
@@ -300,11 +290,10 @@ _restore :: (fn(ck : &mut Checker, el : &_Elim, memo : &mut Memo, t : u32, ensur
 });
 /// What a block gives, and the types of its constructors as they were derived.
 Outcome :: struct(result : Result_, ctor_types : ArrayList(u32));
-/// Checks the block `d` and derives what it gives, nested or not. The
-/// environment is as it was.
-judge_block :: (fn(ck : &mut Checker, d : InductiveDecl, requires(!d.types.is_empty()), ensures(match(&r, .Ok(o_out) => (o_out.ctor_types.len() == o_out.result.ctors.len()), .Err(_) => true))) -> (r : Result(Outcome, KernelError)))({
+_judge :: (fn(ck : &mut Checker, d : InductiveDecl, requires(!d.types.is_empty()), ensures(match(&r, .Ok(o_out) => (o_out.ctor_types.len() == o_out.result.ctors.len()), .Err(_) => true))) -> (r : Result(Outcome, KernelError)))({
   num_types := d.types.len();
   num_ctors := d.ctors.len();
+  try(check_uniform(ck, &d));
   mut(el) := try(_eliminate(ck, d));
   m := ck.env.mark();
   mut(out) := try(derive_block(ck, &el.decl, el.copies.len()));
@@ -380,7 +369,17 @@ judge_block :: (fn(ck : &mut Checker, d : InductiveDecl, requires(!d.types.is_em
   for(&out.rules, x => {
     try(ck.check(x.rhs));
   });
-  ck.env.release(m);
   .Ok(Outcome(result : out, ctor_types : ctor_types))
+});
+/// Checks the block `d` and derives what it gives, nested or not. The
+/// environment is as it was, whatever the answer.
+judge_block :: (fn(ck : &mut Checker, d : InductiveDecl, ensures(match(&r, .Ok(o_out) => (o_out.ctor_types.len() == o_out.result.ctors.len()), .Err(_) => true))) -> (r : Result(Outcome, KernelError)))({
+  if(d.types.is_empty(), {
+    return(.Err(.BadInductive(`a block without a type`)));
+  });
+  m := ck.env.mark();
+  out := _judge(ck, d);
+  ck.env.release(m);
+  out
 });
 export(Outcome, judge_block);
