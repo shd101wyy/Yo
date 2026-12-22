@@ -491,6 +491,7 @@ _cw_take_u8 :: (fn(x : u8) -> u8)(x);
 // these truncated silently (5000000000 as 705032704, 300 as 44).
 _CW_5G :: 5000000000;
 _CW_300 :: 300;
+_CW_1E30 :: 1000000000000000000000000000000;
 
 test("an unannotated binding checks a compile-time integer against i32", {
   comptime_expect_error({
@@ -558,13 +559,42 @@ test("an array or tuple literal checks each compile-time integer against its ele
     (a : Array(f64, 1)) = [_CW_F64_MAX + 1];
   }, "does not fit in f64");
   comptime_expect_error({
+    a := Array(u8, 2)(1, _CW_300);
+  }, "the compile-time value 300 does not fit in u8");
+  comptime_expect_error({
     (t : Tuple(u8, bool)) = (_CW_300, true);
   }, "does not fit in u8");
   (a : Array(u16, 2)) = [_CW_300, 1];
   (f : Array(f64, 1)) = [_CW_300];
   (t : Tuple(u16, i64)) = (_CW_300, _CW_5G);
   assert((a(usize(0)) == u16(300)) && (f(usize(0)) == f64(300.0)), "a constant element inside the element type");
+  c := Array(u16, 1)(_CW_300);
+  assert(c(usize(0)) == u16(300), "a constant argument of an array constructor");
   assert((t.0 == u16(300)) && (t.1 == i64(5000000000)), "a constant element takes the tuple field's type");
+});
+
+_CW_ARR_5G :: [1, _CW_5G];
+_CW_ARR :: [1, _CW_300];
+
+test("a run-time index into an array of compile-time integers checks every element against i32", {
+  (i : usize) = runtime(usize(1));
+  comptime_expect_error({
+    x := _CW_ARR_5G(i);
+  }, "the compile-time value 5000000000 does not fit in i32");
+  (known : i64) = _CW_ARR_5G(1);
+  assert((_CW_ARR(i) == i32(300)) && (known == i64(5000000000)), "elements that fit, and a known index at i64");
+});
+
+test("a compile-time integer beyond C's integers reaches a float through an arm or a block", {
+  (flag : bool) = runtime(true);
+  (a : f64) = cond(flag => 1000000000000000000000000000000, true => 1);
+  (b : f64) = match(flag, true => -10000000000000000000, false => 1);
+  (c : f64) = {
+    -9223372036854775808
+  };
+  d := cond(flag => _CW_1E30, true => f64(1.0));
+  assert((a == f64(1.0e30)) && (d == f64(1.0e30)), "10^30");
+  assert((b == f64(-1.0e19)) && (c == f64(-9223372036854775808.0)), "a negative below and at i64.MIN");
 });
 
 _cw_take_f32 :: (fn(x : f32) -> f32)(x);

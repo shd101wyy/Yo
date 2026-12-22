@@ -21,7 +21,7 @@ pragma(Pragma.AllowUnsafe);
 { Environment, Variable, get_receiver_methods_by_name_from_env, get_variables_from_env, find_variable_in_env, add_variable_to_env, synthetic_token, FvCaptureSource, fv_capture_source, fv_source_name, fv_source_ty, fv_capture_vals, new_environment, variable_value_type } :: import("../../env.yo");
 { TypeValue, TypeValueNode, fn_param_mut_ref_at, slot_pointee_at, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_by_value, fn_param_mut_ref_flags, t_slot_is_borrow, t_refine_inner } :: import("../../types/definitions.yo");
 { t_unit, t_ptr, t_usize, t_type, resolve_struct_shell } :: import("../../types/creators.yo");
-{ is_array_type, is_pointer_type, is_struct_type, is_function_type, is_reference_struct_type, cell_handle_view } :: import("../../types/guards.yo");
+{ is_array_type, is_comptime_int_type, is_pointer_type, is_struct_type, is_function_type, is_reference_struct_type, cell_handle_view } :: import("../../types/guards.yo");
 {
   EvalValue,
   EvalValueNode,
@@ -70,6 +70,7 @@ pragma(Pragma.AllowUnsafe);
 { convert_comptime_type_to_runtime_type, get_trait_type_from_env } :: import("../../types/env-lookup.yo");
 { _is_verify_target, resolve_verify_mode, record_index_unchecked_twin, forget_index_unchecked_twin } :: import("../builtins/contracts.yo");
 { evaluate_expression, evaluate_expression_guarded } :: import("../exprs/expr.yo");
+{ check_comptime_int_value_fits } :: import("../values/integer.yo");
 { try_to_call_function_with_arguments, consume_argument_for_parameter } :: import("./helper.yo");
 { get_func_param_comptime } :: import("../types/function.yo");
 { evaluate_comptime_fn_call } :: import("./comptime-fn.yo");
@@ -710,6 +711,23 @@ _try_comptime_element_access :: (
     .None => {
       // Runtime index (no comptime value) — convert element type to runtime
       rt_elem_ty := convert_comptime_type_to_runtime_type(&elem_ty, caller_env);
+      // The array of compile-time integers is emitted at that type, so every
+      // element must fit it (E1102): the index picks one at run time.
+      match(
+        array_val,
+        .Some(Rc(.ArrayVal(rt_elements))) => if(is_comptime_int_type(&elem_ty), {
+          (rt_k : usize) = usize(0);
+          while(rt_k < rt_elements.len(), {
+            match(
+              rt_elements.get(rt_k),
+              .Some(Rc(.IntLit(rt_raw))) => try(check_comptime_int_value_fits(&rt_raw, &rt_elem_ty, ast_expr_token(arg_expr))),
+              _ => ()
+            );
+            rt_k = (rt_k + usize(1));
+          });
+        }),
+        _ => ()
+      );
       .Ok(
         Option(IndexCallResult).Some(
           IndexCallResult(

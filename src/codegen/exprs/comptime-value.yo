@@ -11,8 +11,9 @@
 { ArrayList } :: import("std/collections/array-list");
 { EvalValue, EvalValueNode, ValueCell } :: import("../../value.yo");
 { TypeValue, TypeValueNode, get_struct_field_comptime_flags, no_types, no_labels } :: import("../../types/definitions.yo");
-{ is_unit_type, is_str_type, is_primitive_type, is_some_type, is_reference_enum_type, is_array_type, is_cell_primitive_type } :: import("../../types/guards.yo");
+{ is_unit_type, is_str_type, is_primitive_type, is_some_type, is_comptime_int_type, is_reference_enum_type, is_array_type, is_cell_primitive_type } :: import("../../types/guards.yo");
 { type_to_string } :: import("../../types/string.yo");
+{ parse_raw_int } :: import("../../utils.yo");
 {
   CodeGenContext,
   type_key,
@@ -241,7 +242,20 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
       // which above `u64.MAX` would not compile and above 2^53 relied on C's
       // integer-to-double conversion. The evaluator has refused an integer
       // beyond the float's finite range (VERDICTS-126).
-      if(match(ty, Rc(.Float(_)) => true, _ => false), {
+      // An arm or a block tail that joins at a float type keeps the type
+      // `comptime_int` (`(x : f64) = cond(c => k, true => 1)`). Outside
+      // `[i64.MIN, u64.MAX]` the value fits no C integer constant, and the
+      // evaluator lets it reach a float only.
+      is_ct_int := is_comptime_int_type(ty);
+      negative := raw.starts_with(`-`);
+      beyond_c_integers := (
+        is_ct_int && match(
+          parse_raw_int(&if(negative, raw.substring(usize(1), raw.len()), raw.clone())),
+          .Some(bits) => (negative && (u64(bits) > u64(9223372036854775808))),
+          .None => true
+        )
+      );
+      if(beyond_c_integers || match(ty, Rc(.Float(_)) => true, _ => false), {
         fl := raw.clone();
         fl.push_str(".0");
         if(_is_f32(ty), {
@@ -250,7 +264,7 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
         return(fl);
       });
       suffix := _int_suffix(ty);
-      if((suffix == "LL") && (raw.* == "-9223372036854775808"), {
+      if(((suffix == "LL") || is_ct_int) && (raw.* == "-9223372036854775808"), {
         return(String.from("(-9223372036854775807LL - 1)"));
       });
       out := raw.clone();

@@ -32,13 +32,15 @@ and the build output holds only C's warning:
  2445 |   int32_t __yo_v_x = 5000000000;
 ```
 
+The same default truncates in `runtime(K)`, `yield(K)`, a `cond` or `match` whose arms are all constants (`x := cond(c => K, true => K)`; against an annotation too, `(x : u8) = cond(c => K8, true => K8)` with `K8 :: 300` is 44), and an element of a tuple literal (`(K, true)`).
+
 `(x : i32) = 5000000000` is rejected with E1102, as it should be.
 
 A value wider than 64 bits (`x := 18446744073709551619;`) was E0952 in v0.2.91. With an unbounded `comptime_int` ([`VERDICTS-126`](../plans/verdicts/VERDICTS-126-comptime-int-unbounded.md)) it reaches the same unchecked path and fails in the C compiler.
 
 ## Root cause
 
-A binding with no annotation takes its type from `convert_comptime_type_to_runtime_type` (`src/evaluator/exprs/initialization-assignment.yo`), which maps `comptime_int` to `i32` from the type alone. The annotated branch beside it calls `check_comptime_int_value_fits`; the default branch never looks at the value.
+A binding with no annotation takes its type from `convert_comptime_type_to_runtime_type` (`src/evaluator/exprs/initialization-assignment.yo`), which maps `comptime_int` to `i32` from the type alone. The annotated branch beside it calls `check_comptime_int_value_fits`; the default branch never looks at the value. The other sites convert the same way: `exprs/runtime.yo`, `builtins/gen.yo`, `values/tuple.yo`, and the result type of `exprs/cond.yo` and `exprs/match.yo`, which checked the arms against the type they join at and not against the type the expression then takes.
 
 ## Fix shape
 
