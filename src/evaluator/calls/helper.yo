@@ -223,6 +223,7 @@ pragma(Pragma.AllowUnsafe);
   get_func_param_defaults,
   get_func_param_default_exprs,
   default_param_eval_env,
+  default_argument_self,
   get_func_param_type_exprs,
   get_func_param_comptime,
   get_func_requires_exprs,
@@ -2025,8 +2026,9 @@ check_argument_for_parameter :: (
   .Ok(lowered)
 });
 /// Evaluate the argument expression `arg` of a call. `caller_self` is what
-/// `Self` means at the call when `ctx.self_type` is the callee's receiver
-/// already (an operator's call), else `.None`.
+/// `Self` means in it when `ctx.self_type` says something else: the callee's
+/// receiver (an operator's call), or the caller's type for a parameter's
+/// default (`default_argument_self`). Else `.None`.
 _evaluate_argument :: (
   fn(
     arg : &AstExpr,
@@ -9419,7 +9421,7 @@ try_to_call_function_with_arguments :: (
                   "",
                   false,
                   match(pt.get(pi), .Some(pvs) => (t_slot_is_borrow(&pvs) && !t_slot_is_mut_ref(&pvs)), .None => false),
-                  Option(CallerSelf).None,
+                  &match(&defaults_key, .Some(dk) => default_argument_self(dk, &bound_self_type(&callee_env_m)), .None => Option(CallerSelf).None),
                   p_owning
                 )
               );
@@ -10659,7 +10661,7 @@ try_to_call_function_with_arguments :: (
     }
   )
 });
-export(bound_self_type);
+export(_evaluate_argument, bound_self_type);
 export(try_to_call_function_with_arguments, fn_literal_arg_is_deferred, collect_somes_with_fn_sigs, unresolved_own_binder);
 export(_try_call_fn_with_args_trapped);
 /// Public name of `_forall_binding_now` for the inline FuncVal arm.

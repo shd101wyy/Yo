@@ -1,0 +1,129 @@
+// `Self` in a parameter's default is the type whose `impl` defines the
+// function, wherever the call is
+// (issues/fixed/2026-12-23-self-in-a-parameters-default-is-the-callers-type.md).
+{ assert } :: import("std/assert");
+Wide :: struct(b : u64);
+Sized2 :: trait(
+  width : (fn(self : &Self, n : usize) -> usize)
+);
+impl(
+  Wide,
+  size : (fn(self : &Self, (n : usize) ?= size_of(Self)) -> usize)({
+    self;
+    n
+  }),
+  static_size : (fn((n : usize) ?= size_of(Self)) -> usize)(n),
+  comptime_size : (fn(self : &Self, (comptime(n) : usize) ?= size_of(Self)) -> usize)({
+    self;
+    n
+  }),
+  type_size : (fn(self : &Self, (comptime(T) : Type) ?= Self) -> usize)({
+    self;
+    size_of(T)
+  }),
+  constant : (fn(comptime(T) : Type, (comptime(n) : usize) ?= size_of(Self)) -> comptime(usize))(n)
+);
+impl(
+  Wide,
+  Sized2(
+    width : (fn(self : &Self, (n : usize) ?= size_of(Self)) -> usize)({
+      self;
+      n
+    })
+  )
+);
+CellOf :: (fn(comptime(U) : Type) -> comptime(Type))(struct(cell : U));
+impl(
+  generic(U : Type),
+  CellOf(U),
+  size : (fn(self : &Self, (n : usize) ?= size_of(Self)) -> usize)({
+    self;
+    n
+  }),
+  static_size : (fn((n : usize) ?= size_of(Self)) -> usize)(n)
+);
+// No field mentions `U`: only the type's own arguments tell the instances apart.
+TagOf :: (fn(comptime(U) : Type) -> comptime(Type))(struct(tag : u32));
+impl(
+  generic(U : Type),
+  TagOf(U),
+  size : (fn(self : &Self, (n : usize) ?= size_of(Self)) -> usize)({
+    self;
+    n
+  })
+);
+Tagged :: trait();
+Measured :: trait(measure : (fn(self : &Self, n : usize) -> usize));
+impl(Wide, Tagged());
+impl(
+  generic(T : Type),
+  T,
+  where(T <: Tagged),
+  Measured(
+    measure : (fn(self : &Self, (n : usize) ?= size_of(Self)) -> usize)({
+      self;
+      n
+    })
+  )
+);
+Small :: struct(a : u8);
+impl(
+  Small,
+  of_methods : (fn(self : &Self) -> bool)({
+    self;
+    w := Wide(b : u64(1));
+    (w.size() == usize(8)) && (w.comptime_size() == usize(8)) && (w.type_size() == usize(8)) && (Wide.static_size() == usize(8))
+  }),
+  of_comptime_functions : (fn(self : &Self) -> bool)({
+    self;
+    (Wide.constant(i32) == usize(8)) && (Wide.constant(i32, undefined) == usize(8))
+  }),
+  of_trait_members : (fn(self : &Self) -> bool)({
+    self;
+    w := Wide(b : u64(1));
+    (w.width() == usize(8)) && ((Wide <: Sized2).width(&w) == usize(8)) && (w.measure() == usize(8))
+  }),
+  of_instances : (fn(self : &Self) -> bool)({
+    self;
+    c := CellOf(u64)(cell : u64(1));
+    d := CellOf(u16)(cell : u16(1));
+    (c.size() == usize(8)) && (d.size() == usize(2)) && (CellOf(u64).static_size() == usize(8)) && (CellOf(u16).static_size() == usize(2))
+  }),
+  of_a_tag : (fn(self : &Self) -> bool)({
+    self;
+    t := TagOf(u64)(tag : u32(1));
+    t.size() == usize(4)
+  }),
+  size : (fn(self : &Self, (n : usize) ?= size_of(Self)) -> usize)({
+    self;
+    n
+  }),
+  own : (fn(self : &Self) -> bool)(self.size() == usize(1))
+);
+test("a method's and a static member's default", {
+  s := Small(a : u8(1));
+  assert(s.of_methods(), "called inside another type's impl");
+  w := Wide(b : u64(1));
+  assert((w.size() == usize(8)) && (Wide.static_size() == usize(8)), "called from a plain body");
+});
+test("a comptime function's default, left out or undefined", {
+  s := Small(a : u8(1));
+  assert(s.of_comptime_functions(), "called inside another type's impl");
+});
+test("the default of a trait's member", {
+  s := Small(a : u8(1));
+  assert(s.of_trait_members(), "called inside another type's impl");
+});
+test("the default of a generic impl's member", {
+  s := Small(a : u8(1));
+  assert(s.of_instances(), "each instance has its own size");
+  assert(CellOf(u16).static_size() == usize(2), "called from a plain body");
+});
+test("a type's own members still see their own type", {
+  s := Small(a : u8(1));
+  assert(s.own() && s.of_methods(), "one byte");
+});
+test("a type parameter no field mentions", {
+  s := Small(a : u8(1));
+  assert(s.of_a_tag(), "called inside another type's impl");
+});
