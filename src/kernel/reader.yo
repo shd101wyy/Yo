@@ -155,7 +155,7 @@ impl(
       true => .Ok(())
     )
   }),
-  _need : (fn(self : &Self, at : usize, key : &str, ensures(match(&r, .Ok(i) => (i.* > at), .Err(_) => true))) -> (r : Result(usize, KernelError)))(
+  _need : (fn(self : &Self, at : usize, key : &str, ensures(match(&r, .Ok(i_out) => (i_out.* > at), .Err(_) => true))) -> (r : Result(usize, KernelError)))(
     match(
       self._tape.member(at, key),
       .Some(i) => .Ok(i),
@@ -174,7 +174,7 @@ impl(
     self._num(i)
   }),
   /// A count. One that does not fit 32 bits counts nothing a file can hold.
-  _count_of : (fn(self : &Self, at : usize, key : &str, ensures(match(&r, .Ok(v) => (v.* < NONE), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
+  _count_of : (fn(self : &Self, at : usize, key : &str, ensures(match(&r, .Ok(v_out) => (v_out.* < NONE), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
     v := try(self._num_of(at, key));
     if(v >= u64(NONE), {
       return(.Err(.NumberTooLarge));
@@ -199,7 +199,7 @@ impl(
     .Ok(())
   }),
   /// The number at `i`, an index into a table of `len` entries.
-  _index : (fn(self : &Self, i : usize, len : usize, ensures(match(&r, .Ok(x) => (x.* < len), .Err(_) => true))) -> (r : Result(usize, KernelError)))({
+  _index : (fn(self : &Self, i : usize, len : usize, ensures(match(&r, .Ok(x_out) => (x_out.* < len), .Err(_) => true))) -> (r : Result(usize, KernelError)))({
     v := try(self._num(i));
     if(v >= u64(len), {
       return(.Err(.BadIndex(`an index that names nothing read before`)));
@@ -222,7 +222,7 @@ impl(
     .Ok(self._terms(x))
   }),
   /// The array at `i` of indices of levels, or else of names, as ids.
-  _ids : (fn(self : &Self, i : usize, levels : bool, ensures(match(&r, .Ok(xs) => (xs.len() == usize(self._tape.nodes(i).len)), .Err(_) => true))) -> (r : Result(ArrayList(u32), KernelError)))({
+  _ids : (fn(self : &Self, i : usize, levels : bool, ensures(match(&r, .Ok(xs_out) => (xs_out.len() == usize(self._tape.nodes(i).len)), .Err(_) => true))) -> (r : Result(ArrayList(u32), KernelError)))({
     a := self._node(i);
     if(a.kind != J_ARRAY, {
       return(.Err(.BadRecord(`an array was expected`)));
@@ -242,7 +242,7 @@ impl(
     .Ok(st.list(&xs))
   }),
   /// The bytes of the string at `i`.
-  _text : (fn(self : &Self, i : usize, ensures(match(&r, .Ok(s) => (s.len() == usize(self._tape.nodes(i).len)), .Err(_) => true))) -> (r : Result(ArrayList(u8), KernelError)))({
+  _text : (fn(self : &Self, i : usize, ensures(match(&r, .Ok(s_out) => (s_out.len() == usize(self._tape.nodes(i).len)), .Err(_) => true))) -> (r : Result(ArrayList(u8), KernelError)))({
     n := self._node(i);
     if(n.kind != J_STRING, {
       return(.Err(.BadRecord(`a string was expected`)));
@@ -278,7 +278,7 @@ impl(
     .Ok(())
   }),
   // ── Names, levels, terms ────────────────────────────────────────────────
-  _name : (fn(self : &Self, st : &mut Store, ensures(match(&r, .Ok(n) => (n.* != ANONYMOUS), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
+  _name : (fn(self : &Self, st : &mut Store, ensures(match(&r, .Ok(n_out) => (n_out.* != ANONYMOUS), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
     try(self._members(usize(0), u32(2)));
     match(
       self._tape.member(usize(0), "str"),
@@ -297,7 +297,7 @@ impl(
     k := try(self._num_of(i, "i"));
     .Ok(st.name_of_num(pre, k))
   }),
-  _level : (fn(self : &Self, st : &mut Store, ensures(match(&r, .Ok(l) => (l.* != ZERO), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
+  _level : (fn(self : &Self, st : &mut Store, ensures(match(&r, .Ok(l_out) => (l_out.* != ZERO), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
     try(self._members(usize(0), u32(2)));
     match(
       self._tape.member(usize(0), "succ"),
@@ -329,7 +329,7 @@ impl(
     });
     .Ok(st.level_raw(kind, xs(usize(0)), xs(usize(1))))
   }),
-  _binder_info : (fn(self : &Self, at : usize, ensures(match(&r, .Ok(b) => (b.* < u8(4)), .Err(_) => true))) -> (r : Result(u8, KernelError)))({
+  _binder_info : (fn(self : &Self, at : usize, ensures(match(&r, .Ok(b_out) => (b_out.* < u8(4)), .Err(_) => true))) -> (r : Result(u8, KernelError)))({
     i := try(self._need(at, "binderInfo"));
     if(self._node(i).kind != J_STRING, {
       return(.Err(.BadRecord(`a string was expected`)));
@@ -342,7 +342,7 @@ impl(
       true => .Err(.BadRecord(`an unknown binder info`))
     )
   }),
-  _nat_literal : (fn(self : &Self, st : &mut Store, i : usize, ensures(match(&r, .Ok(t) => st.is_nat(t.*), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
+  _nat_literal : (fn(self : &Self, st : &mut Store, i : usize, ensures(match(&r, .Ok(t_out) => st.is_nat(t_out.*), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
     b := try(self._text(i));
     if(b.is_empty(), {
       return(.Err(.BadRecord(`a natural literal without digits`)));
@@ -619,7 +619,7 @@ impl(
   }),
   /// The array that member `key` of the object at `at` is: its place, for a walk
   /// over its elements.
-  _array_of : (fn(self : &Self, at : usize, key : &str, ensures(match(&r, .Ok(i) => (self._tape.nodes(i.*).kind == J_ARRAY), .Err(_) => true))) -> (r : Result(usize, KernelError)))({
+  _array_of : (fn(self : &Self, at : usize, key : &str, ensures(match(&r, .Ok(i_out) => (self._tape.nodes(i_out.*).kind == J_ARRAY), .Err(_) => true))) -> (r : Result(usize, KernelError)))({
     i := try(self._need(at, key));
     if(self._node(i).kind != J_ARRAY, {
       return(.Err(.BadRecord(`an array was expected`)));

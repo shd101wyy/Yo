@@ -1,0 +1,216 @@
+//! Checks an export from its first line to its last: each declaration is
+//! judged in the environment of the ones before it and added when it passes.
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+{ KernelError, Verdict } :: import("./error.yo");
+{ NONE } :: import("./tables.yo");
+{ Store, ANONYMOUS, EMPTY } :: import("./store.yo");
+{
+  Const,
+  Decl,
+  Header,
+  C_AXIOM,
+  C_DEF,
+  C_THEOREM,
+  C_OPAQUE,
+  HINT_OPAQUE
+} :: import("./env.yo");
+{ level_is_zero } :: import("./level.yo");
+{ Checker } :: import("./check.yo");
+{ Reader } :: import("./reader.yo");
+/// The name `id` as Lean writes it, but without `«»`.
+name_text :: (fn(st : &Store, id : u32, ensures(r.len() > usize(0))) -> (r : String))({
+  if(id == ANONYMOUS, {
+    return(`[anonymous]`);
+  });
+  n := st.name(id);
+  part := if(n.is_num, `${st.name_num(n.part)}`, {
+    mut(b) := ArrayList(u8).new();
+    (mut(i) : usize) = usize(0);
+    while(i < st.bytes_len(n.part), i = (i + usize(1)), b.push(st.byte_at(n.part, i)));
+    match(String.from_utf8(b), .Ok(s) => s, .Err(_) => String.from("?"))
+  });
+  if(n.prefix == ANONYMOUS, if(part.is_empty(), String.from("«»"), part), `${name_text(st, n.prefix)}.${part}`)
+});
+/// What the check of an export ended in.
+Report :: struct(
+  /// `.None` when every declaration was accepted.
+  error : Option(KernelError),
+  /// The line the check stopped at, counted from 1, and the declaration that
+  /// line states, or "".
+  line : usize,
+  decl : String,
+  /// How many declarations passed, and of which kind.
+  axioms : ArrayList(String),
+  definitions : usize,
+  theorems : usize,
+  opaques : usize,
+  inductives : usize,
+  quotients : usize,
+  /// `unsafe` and `partial` declarations, of which nothing is claimed.
+  skipped : usize,
+  exporter : String,
+  lean : String,
+  format : String
+);
+impl(
+  Report,
+  new : (fn(ensures(r.error.is_none() && r.axioms.is_empty())) -> (r : Self))(
+    Self(
+      error : .None,
+      line : usize(0),
+      decl : String.new(),
+      axioms : ArrayList(String).new(),
+      definitions : usize(0),
+      theorems : usize(0),
+      opaques : usize(0),
+      inductives : usize(0),
+      quotients : usize(0),
+      skipped : usize(0),
+      exporter : String.new(),
+      lean : String.new(),
+      format : String.new()
+    )
+  ),
+  verdict : (fn(self : &Self, ensures((r == Verdict.Accepted) == self.error.is_none())) -> (r : Verdict))(
+    match(&self.error, .Some(e) => e.verdict(), .None => Verdict.Accepted)
+  )
+);
+/// Checks what every declaration states: a new name, distinct universe
+/// parameters, and a type. The answer is the universe of the type.
+_header :: (fn(ck : &mut Checker, h : Header, ensures(r.is_err() || (ck.env.find(h.name) == NONE))) -> (r : Result(u32, KernelError)))({
+  if(ck.env.taken(h.name), {
+    return(.Err(.AlreadyDeclared));
+  });
+  n := ck.st.list_len(h.params);
+  (mut(i) : usize) = usize(1);
+  while(i < n, i = (i + usize(1)), {
+    (mut(j) : usize) = usize(0);
+    while(j < i, j = (j + usize(1)), {
+      if(ck.st.list_at(h.params, i) == ck.st.list_at(h.params, j), {
+        return(.Err(.DuplicateLevelParam));
+      });
+    });
+  });
+  ck.start(h.params);
+  ck.universe(h.ty)
+});
+/// Checks that `value` has the type `h` states.
+_value :: (fn(ck : &mut Checker, h : Header, value : u32, ensures(r.is_err() || (ck.st.term(value).lbr == u32(0)))) -> (r : Result(unit, KernelError)))({
+  ty := try(ck.check(value));
+  if(try(ck.def_eq(ty, h.ty)), .Ok(()), .Err(.DeclTypeMismatch))
+});
+_const :: (fn(kind : u8, h : Header, value : u32, hint : u32, ensures(r.name == h.name)) -> (r : Const))(
+  Const(kind : kind, name : h.name, params : h.params, ty : h.ty, value : value, hint : hint, data : NONE)
+);
+/// Marks the name of a declaration nothing is claimed of.
+_skip :: (fn(ck : &mut Checker, h : Header, ensures(r.is_err() || ck.env.taken(h.name))) -> (r : Result(unit, KernelError)))({
+  if(ck.env.taken(h.name), {
+    return(.Err(.AlreadyDeclared));
+  });
+  ck.env.skip(h.name);
+  .Ok(())
+});
+/// Judges `d` and adds it to the environment. `allowed` is `.Some` with the
+/// names of the axioms an export may state, or `.None` for any.
+_declare :: (fn(ck : &mut Checker, rep : &mut Report, d : &Decl, allowed : &Option(ArrayList(String)), ensures(r.is_err() || (ck.env.consts.len() >= old(ck.env.consts.len())))) -> (r : Result(unit, KernelError)))(
+  match(
+    d,
+    (.Axiom(h, true) | .Def(h, _, _, true) | .Opaque(h, _, true)) => {
+      try(_skip(ck, h.*));
+      rep.skipped = (rep.skipped + usize(1));
+      .Ok(())
+    },
+    .Axiom(h, _) => {
+      try(_header(ck, h.*));
+      name := name_text(&ck.st, h.name);
+      if(match(allowed, .Some(xs) => !xs.contains(&name), .None => false), {
+        return(.Err(.AxiomNotAllowed));
+      });
+      ck.env.add(_const(C_AXIOM, h.*, NONE, HINT_OPAQUE));
+      rep.axioms.push(name);
+      .Ok(())
+    },
+    .Def(h, v, hint, _) => {
+      try(_header(ck, h.*));
+      try(_value(ck, h.*, v.*));
+      ck.env.add(_const(C_DEF, h.*, v.*, hint.*));
+      rep.definitions = (rep.definitions + usize(1));
+      .Ok(())
+    },
+    .Theorem(h, v) => {
+      l := try(_header(ck, h.*));
+      if(!level_is_zero(&ck.st, l), {
+        return(.Err(.TheoremNotProp));
+      });
+      try(_value(ck, h.*, v.*));
+      ck.env.add(_const(C_THEOREM, h.*, v.*, HINT_OPAQUE));
+      rep.theorems = (rep.theorems + usize(1));
+      .Ok(())
+    },
+    .Opaque(h, v, _) => {
+      try(_header(ck, h.*));
+      try(_value(ck, h.*, v.*));
+      // The value is a witness: it does not unfold.
+      ck.env.add(_const(C_OPAQUE, h.*, NONE, HINT_OPAQUE));
+      rep.opaques = (rep.opaques + usize(1));
+      .Ok(())
+    },
+    .Quot(_, _) => .Err(.NotYet(`quotients are not checked yet`)),
+    .Inductives(_) => .Err(.NotYet(`inductive types are not checked yet`))
+  )
+);
+/// The name a declaration states first.
+_decl_name :: (fn(st : &Store, d : &Decl, ensures(r.len() > usize(0))) -> (r : String))(
+  match(
+    d,
+    (.Axiom(h, _) | .Def(h, _, _, _) | .Theorem(h, _) | .Opaque(h, _, _) | .Quot(h, _)) => name_text(st, h.name),
+    .Inductives(b) => if(b.types.is_empty(), String.from("an empty block"), name_text(st, b.types(usize(0)).head.name))
+  )
+);
+/// Checks the export `src`.
+check_export :: (fn(src : &ArrayList(u8), allowed : &Option(ArrayList(String)), ensures((r.line == usize(0)) || !src.is_empty())) -> (r : Report))({
+  mut(rep) := Report.new();
+  mut(ck) := Checker.new(Store.new());
+  mut(rd) := Reader.new();
+  (mut(from) : usize) = usize(0);
+  (mut(line) : usize) = usize(0);
+  while((from < src.len()) && rep.error.is_none(), {
+    (mut(stop) : usize) = from;
+    while((stop < src.len()) && (src(stop) != u8(10)), stop = (stop + usize(1)), ());
+    line = (line + usize(1));
+    match(
+      rd.line(&mut ck.st, src, from, stop),
+      .Err(e) => {
+        rep.error = .Some(e);
+        rep.line = line;
+      },
+      .Ok(.None) => (),
+      .Ok(.Some(d)) => {
+        // What the check builds is dropped; the file's own terms stay.
+        m := ck.st.mark();
+        match(
+          _declare(&mut ck, &mut rep, &d, allowed),
+          .Ok(_) => (),
+          .Err(e) => {
+            rep.error = .Some(e);
+            rep.line = line;
+            rep.decl = _decl_name(&ck.st, &d);
+          }
+        );
+        ck.st.release(m);
+      }
+    );
+    from = (stop + usize(1));
+  });
+  // An export without a header states nothing, which is not the same as
+  // stating nothing false.
+  if(rep.error.is_none() && rd.format.is_empty(), {
+    rep.error = .Some(.NoHeader);
+  });
+  rep.exporter = rd.exporter.clone();
+  rep.lean = rd.lean.clone();
+  rep.format = rd.format.clone();
+  rep
+});
+export(name_text, Report, check_export);

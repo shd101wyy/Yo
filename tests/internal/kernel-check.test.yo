@@ -1,0 +1,326 @@
+//! The proof kernel's judgements (`src/kernel/check.yo`) and its driver
+//! (`src/kernel/driver.yo`), over the core of the theory: sorts, constants,
+//! functions, `let`. Each rule has a term that breaks it.
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+{ Display } :: import("std/fmt");
+{ String } :: import("std/string");
+{ NONE } :: import("../../src/kernel/tables.yo");
+{ Store, ANONYMOUS, ZERO, EMPTY, L_MAX, T_CONST } :: import("../../src/kernel/store.yo");
+{ KernelError, Verdict } :: import("../../src/kernel/error.yo");
+{ Const, C_AXIOM, C_DEF, C_THEOREM, C_OPAQUE, HINT_OPAQUE } :: import("../../src/kernel/env.yo");
+{ Checker } :: import("../../src/kernel/check.yo");
+{ check_export } :: import("../../src/kernel/driver.yo");
+ck :: (fn(generic(M : Type), ok : bool, what : M, where(M <: Display)) -> unit)(assert(ok, &what));
+/// A checker with a few constants, all without universe parameters:
+/// `A : Type`, `a b : A`, `P Q : Prop`, `p q : P`, `f : A → A`,
+/// `id : A → A := fun x => x`, `c : A := a`, `o : A` opaque.
+_World :: struct(ck : Checker, a_ty : u32, a : u32, b : u32, p_ty : u32, q_ty : u32, p : u32, q : u32, f : u32, id : u32, c : u32, o : u32, prop : u32, type_ : u32);
+_put :: (fn(k : &mut Checker, kind : u8, name : &str, ty : u32, value : u32, hint : u32) -> u32)({
+  n := k.st.name_lit(ANONYMOUS, name);
+  k.env.add(Const(kind : kind, name : n, params : EMPTY, ty : ty, value : value, hint : hint, data : NONE));
+  k.st.constant(n, EMPTY)
+});
+_world :: (fn() -> _World)({
+  mut(k) := Checker.new(Store.new());
+  prop := k.st.sort(ZERO);
+  one := k.st.level_succ(ZERO);
+  type_ := k.st.sort(one);
+  a_ty := _put(&mut k, C_AXIOM, "A", type_, NONE, HINT_OPAQUE);
+  a := _put(&mut k, C_AXIOM, "a", a_ty, NONE, HINT_OPAQUE);
+  b := _put(&mut k, C_AXIOM, "b", a_ty, NONE, HINT_OPAQUE);
+  p_ty := _put(&mut k, C_AXIOM, "P", prop, NONE, HINT_OPAQUE);
+  q_ty := _put(&mut k, C_AXIOM, "Q", prop, NONE, HINT_OPAQUE);
+  p := _put(&mut k, C_AXIOM, "p", p_ty, NONE, HINT_OPAQUE);
+  q := _put(&mut k, C_THEOREM, "q", p_ty, p, HINT_OPAQUE);
+  aa := k.st.pi(ANONYMOUS, u8(0), a_ty, a_ty);
+  f := _put(&mut k, C_AXIOM, "f", aa, NONE, HINT_OPAQUE);
+  v := k.st.bvar(u32(0));
+  idv := k.st.lam(ANONYMOUS, u8(0), a_ty, v);
+  id := _put(&mut k, C_DEF, "id", aa, idv, u32(1));
+  c := _put(&mut k, C_DEF, "c", a_ty, a, u32(1));
+  o := _put(&mut k, C_OPAQUE, "o", a_ty, NONE, HINT_OPAQUE);
+  k.start(EMPTY);
+  _World(ck : k, a_ty : a_ty, a : a, b : b, p_ty : p_ty, q_ty : q_ty, p : p, q : q, f : f, id : id, c : c, o : o, prop : prop, type_ : type_)
+});
+/// Whether two terms are equal by definition, asked in both orders: the
+/// answers must agree.
+_eq :: (fn(k : &mut Checker, x : u32, y : u32) -> bool)({
+  one := match(k.def_eq(x, y), .Ok(v) => v, .Err(e) => {
+    ck(false, e.message());
+    false
+  });
+  two := match(k.def_eq(y, x), .Ok(v) => v, .Err(e) => {
+    ck(false, e.message());
+    false
+  });
+  ck(one == two, "conversion is symmetric");
+  one
+});
+/// Checks that `t` has the type `ty`.
+_has :: (fn(k : &mut Checker, t : u32, ty : u32) -> unit)(
+  match(k.check(t), .Ok(got) => ck(_eq(k, got, ty), "another type"), .Err(e) => ck(false, e.message()))
+);
+/// Checks that `t` has no type, and that the reason contains `why`.
+_no :: (fn(k : &mut Checker, t : u32, why : &str) -> unit)(
+  match(k.check(t), .Ok(_) => ck(false, `accepted, not refused with "${why}"`), .Err(e) => ck(e.message().contains(why), e.message()))
+);
+_whnf :: (fn(k : &mut Checker, t : u32) -> u32)(match(k.whnf(t), .Ok(w) => w, .Err(e) => {
+  ck(false, e.message());
+  t
+}));
+test("sorts and constants", {
+  mut(w) := _world();
+  _has(&mut w.ck, w.prop, w.type_);
+  _has(&mut w.ck, w.a, w.a_ty);
+  u := w.ck.st.name_lit(ANONYMOUS, "u");
+  l := w.ck.st.level_param(u);
+  s := w.ck.st.sort(l);
+  _no(&mut w.ck, s, "universe parameter");
+  us := w.ck.st.list1(u);
+  w.ck.start(us);
+  sl := w.ck.st.level_succ(l);
+  ss := w.ck.st.sort(sl);
+  _has(&mut w.ck, s, ss);
+  z := w.ck.st.name_lit(ANONYMOUS, "zz");
+  zc := w.ck.st.constant(z, EMPTY);
+  _no(&mut w.ck, zc, "not declared");
+  ls := w.ck.st.list1(l);
+  an := w.ck.st.term(w.a).a;
+  ac := w.ck.st.constant(an, ls);
+  _no(&mut w.ck, ac, "number of universe levels");
+  v := w.ck.st.bvar(u32(0));
+  _no(&mut w.ck, v, "binder");
+});
+test("a constant is used at its levels, and none of them is undeclared", {
+  mut(w) := _world();
+  u := w.ck.st.name_lit(ANONYMOUS, "u");
+  v := w.ck.st.name_lit(ANONYMOUS, "v");
+  lu := w.ck.st.level_param(u);
+  lv := w.ck.st.level_param(v);
+  su := w.ck.st.sort(lu);
+  sv := w.ck.st.sort(lv);
+  n := w.ck.st.name_lit(ANONYMOUS, "T");
+  us := w.ck.st.list1(u);
+  w.ck.env.add(Const(kind : C_AXIOM, name : n, params : us, ty : su, value : NONE, hint : HINT_OPAQUE, data : NONE));
+  at_v := w.ck.st.list1(lv);
+  t := w.ck.st.constant(n, at_v);
+  vs := w.ck.st.list1(v);
+  w.ck.start(vs);
+  _has(&mut w.ck, t, sv);
+  w.ck.start(us);
+  _no(&mut w.ck, t, "universe parameter");
+});
+test("applications", {
+  mut(w) := _world();
+  fa := w.ck.st.app(w.f, w.a);
+  _has(&mut w.ck, fa, w.a_ty);
+  fp := w.ck.st.app(w.f, w.p);
+  _no(&mut w.ck, fp, "argument");
+  aa := w.ck.st.app(w.a, w.a);
+  _no(&mut w.ck, aa, "function");
+  // The argument is checked even when the result is not.
+  inner := w.ck.st.app(w.f, fp);
+  _no(&mut w.ck, inner, "argument");
+});
+test("functions, products and their universes", {
+  mut(w) := _world();
+  v := w.ck.st.bvar(u32(0));
+  l := w.ck.st.lam(ANONYMOUS, u8(0), w.a_ty, v);
+  pi := w.ck.st.pi(ANONYMOUS, u8(0), w.a_ty, w.a_ty);
+  _has(&mut w.ck, l, pi);
+  _has(&mut w.ck, pi, w.type_);
+  // A product into a proposition is a proposition, whatever it is over.
+  all := w.ck.st.pi(ANONYMOUS, u8(0), w.type_, w.p_ty);
+  _has(&mut w.ck, all, w.prop);
+  up := w.ck.st.pi(ANONYMOUS, u8(0), w.prop, w.a_ty);
+  _has(&mut w.ck, up, w.type_);
+  // A binder's type is a type, and so is a product's body.
+  bad := w.ck.st.lam(ANONYMOUS, u8(0), w.a, v);
+  _no(&mut w.ck, bad, "type was expected");
+  bad2 := w.ck.st.pi(ANONYMOUS, u8(0), w.a_ty, w.a);
+  _no(&mut w.ck, bad2, "type was expected");
+  v1 := w.ck.st.bvar(u32(1));
+  bad3 := w.ck.st.lam(ANONYMOUS, u8(0), w.a_ty, v1);
+  _no(&mut w.ck, bad3, "binder");
+});
+test("let", {
+  mut(w) := _world();
+  v := w.ck.st.bvar(u32(0));
+  fv := w.ck.st.app(w.f, v);
+  l := w.ck.st.let_(ANONYMOUS, w.a_ty, w.a, fv);
+  _has(&mut w.ck, l, w.a_ty);
+  fa := w.ck.st.app(w.f, w.a);
+  ck(_eq(&mut w.ck, l, fa), "zeta");
+  bad := w.ck.st.let_(ANONYMOUS, w.a_ty, w.p, fv);
+  _no(&mut w.ck, bad, "let");
+  bad2 := w.ck.st.let_(ANONYMOUS, w.a, w.a, fv);
+  _no(&mut w.ck, bad2, "type was expected");
+  // The body may use what the variable IS: `let T := A; fun (x : T) => f x`.
+  fx := w.ck.st.lam(ANONYMOUS, u8(0), v, fv);
+  t := w.ck.st.let_(ANONYMOUS, w.type_, w.a_ty, fx);
+  pi := w.ck.st.pi(ANONYMOUS, u8(0), w.a_ty, w.a_ty);
+  _has(&mut w.ck, t, pi);
+  // As the argument of a function it may not.
+  g := w.ck.st.lam(ANONYMOUS, u8(0), w.type_, fx);
+  _no(&mut w.ck, g, "argument");
+});
+test("literals and projections need their types", {
+  mut(w) := _world();
+  n := w.ck.st.nat_small(u64(3));
+  _no(&mut w.ck, n, "natural literal");
+  b := w.ck.st.bytes(&ArrayList(u8).new());
+  s := w.ck.st.str_lit(b);
+  _no(&mut w.ck, s, "string literal");
+  y := w.ck.st.bytes_lit(b);
+  _no(&mut w.ck, y, "byte-array literal");
+  an := w.ck.st.term(w.a_ty).a;
+  p := w.ck.st.proj(an, u32(0), w.a);
+  _no(&mut w.ck, p, "projection");
+});
+test("whnf reduces the head and nothing else", {
+  mut(w) := _world();
+  ia := w.ck.st.app(w.id, w.a);
+  ck(_whnf(&mut w.ck, ia) == w.a, "delta and beta");
+  ck(_whnf(&mut w.ck, w.c) == w.a, "delta");
+  ck(_whnf(&mut w.ck, w.q) == w.p, "a theorem unfolds");
+  ck(_whnf(&mut w.ck, w.o) == w.o, "an opaque constant does not");
+  ck(_whnf(&mut w.ck, w.b) == w.b, "an axiom does not");
+  fc := w.ck.st.app(w.f, w.c);
+  ck(_whnf(&mut w.ck, fc) == fc, "an argument is left alone");
+  // `(fun x y => x) a b` at once, and with an argument too few.
+  v1 := w.ck.st.bvar(u32(1));
+  in_ := w.ck.st.lam(ANONYMOUS, u8(0), w.a_ty, v1);
+  k := w.ck.st.lam(ANONYMOUS, u8(0), w.a_ty, in_);
+  ka := w.ck.st.app(k, w.a);
+  kab := w.ck.st.app(ka, w.b);
+  ck(_whnf(&mut w.ck, kab) == w.a, "the first of two");
+  la := w.ck.st.lam(ANONYMOUS, u8(0), w.a_ty, w.a);
+  ck(_whnf(&mut w.ck, ka) == la, "one of two");
+});
+test("conversion: what is equal and what is not", {
+  mut(w) := _world();
+  ck(_eq(&mut w.ck, w.c, w.a), "delta");
+  ck(!_eq(&mut w.ck, w.a, w.b), "two axioms");
+  ck(!_eq(&mut w.ck, w.o, w.a), "an opaque constant is not its value");
+  ck(!_eq(&mut w.ck, w.prop, w.type_), "two universes");
+  ck(!_eq(&mut w.ck, w.p_ty, w.q_ty), "two propositions");
+  fa := w.ck.st.app(w.f, w.a);
+  fb := w.ck.st.app(w.f, w.b);
+  fc := w.ck.st.app(w.f, w.c);
+  ck(_eq(&mut w.ck, fa, fc) && !_eq(&mut w.ck, fa, fb), "congruence");
+  ck(!_eq(&mut w.ck, fa, w.a), "an application and an axiom");
+  // Eta: `fun x => f x` is `f`, and `fun x => f a` is not.
+  v := w.ck.st.bvar(u32(0));
+  fv := w.ck.st.app(w.f, v);
+  eta := w.ck.st.lam(ANONYMOUS, u8(0), w.a_ty, fv);
+  ck(_eq(&mut w.ck, eta, w.f), "eta");
+  con := w.ck.st.lam(ANONYMOUS, u8(0), w.a_ty, fa);
+  ck(!_eq(&mut w.ck, con, w.f), "a constant function");
+  ck(!_eq(&mut w.ck, eta, w.id), "f and the identity");
+  // The domains count.
+  pa := w.ck.st.pi(ANONYMOUS, u8(0), w.p_ty, w.a_ty);
+  qa := w.ck.st.pi(ANONYMOUS, u8(0), w.q_ty, w.a_ty);
+  ck(!_eq(&mut w.ck, pa, qa), "two domains");
+});
+test("two proofs of one proposition are equal, two values of a type are not", {
+  mut(w) := _world();
+  p2 := _put(&mut w.ck, C_AXIOM, "p2", w.p_ty, NONE, HINT_OPAQUE);
+  r := _put(&mut w.ck, C_AXIOM, "r", w.q_ty, NONE, HINT_OPAQUE);
+  w.ck.start(EMPTY);
+  ck(_eq(&mut w.ck, w.p, p2), "proof irrelevance");
+  ck(!_eq(&mut w.ck, w.p, r), "proofs of two propositions");
+  // Two functions into a proposition are proofs.
+  g := w.ck.st.lam(ANONYMOUS, u8(0), w.a_ty, w.p);
+  h := w.ck.st.lam(ANONYMOUS, u8(0), w.a_ty, p2);
+  ck(_eq(&mut w.ck, g, h), "under a binder");
+  ck(!_eq(&mut w.ck, w.p_ty, w.q_ty), "the propositions are not proofs");
+});
+test("levels are compared by value", {
+  mut(w) := _world();
+  u := w.ck.st.name_lit(ANONYMOUS, "u");
+  v := w.ck.st.name_lit(ANONYMOUS, "v");
+  lu := w.ck.st.level_param(u);
+  lv := w.ck.st.level_param(v);
+  a := w.ck.st.level_raw(L_MAX, lu, lv);
+  b := w.ck.st.level_raw(L_MAX, lv, lu);
+  sa := w.ck.st.sort(a);
+  sb := w.ck.st.sort(b);
+  su := w.ck.st.sort(lu);
+  ck((sa != sb) && _eq(&mut w.ck, sa, sb), "max is commutative");
+  ck(!_eq(&mut w.ck, sa, su), "max u v is not u");
+});
+test("two variables are two things, whatever they are called", {
+  mut(w) := _world();
+  x := w.ck.st.fvar(ANONYMOUS, u8(0), w.a_ty, NONE);
+  y := w.ck.st.fvar(ANONYMOUS, u8(0), w.a_ty, NONE);
+  ck(!_eq(&mut w.ck, x, y) && _eq(&mut w.ck, x, x), "variables");
+  z := w.ck.st.fvar(ANONYMOUS, u8(0), w.a_ty, w.a);
+  ck(_eq(&mut w.ck, z, w.a) && !_eq(&mut w.ck, z, w.b), "a let variable is its value");
+});
+// ── Whole exports ─────────────────────────────────────────────────────────
+_HEADER :: "{\"meta\":{\"exporter\":{\"name\":\"t\",\"version\":\"1\"},\"format\":{\"version\":\"3.2.0\"},\"lean\":{\"version\":\"4\"}}}\n";
+/// Names 1 `a`, 2 `b`, 3 `u`; levels 1 `1`, 2 `u`; terms 0 `Type`, 1 `Prop`,
+/// 2 `Sort u`, 3 `Prop → Prop`, 4 `fun (x : Prop) => x`.
+_BASE :: "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"a\"}}\n{\"in\":2,\"str\":{\"pre\":0,\"str\":\"b\"}}\n{\"in\":3,\"str\":{\"pre\":0,\"str\":\"u\"}}\n{\"il\":1,\"succ\":0}\n{\"il\":2,\"param\":3}\n{\"ie\":0,\"sort\":1}\n{\"ie\":1,\"sort\":0}\n{\"ie\":2,\"sort\":2}\n{\"ie\":3,\"forallE\":{\"name\":0,\"type\":1,\"body\":1,\"binderInfo\":\"default\"}}\n{\"ie\":4,\"bvar\":0}\n{\"ie\":5,\"lam\":{\"name\":0,\"type\":1,\"body\":4,\"binderInfo\":\"default\"}}\n";
+/// The verdict on `body` after the header and the base, with the axioms in
+/// `allowed` when it is not empty, and the reason.
+_run :: (fn(body : &str, allowed : &str) -> Tuple(Verdict, String))({
+  text := `${_HEADER}${_BASE}${body}`;
+  mut(src) := ArrayList(u8).new();
+  src.extend_from_slice(text.as_str().as_bytes());
+  (axioms : Option(ArrayList(String))) = if(allowed.len() == usize(0), .None, .Some(ArrayList(String).from([String.from(allowed),])));
+  r := check_export(&src, &axioms);
+  (r.verdict(), match(&r.error, .Some(e) => e.message(), .None => String.new()))
+});
+_accept :: (fn(body : &str) -> unit)({
+  r := _run(body, "");
+  ck(r.0 == Verdict.Accepted, r.1.clone());
+});
+_refuse :: (fn(body : &str, why : &str) -> unit)({
+  r := _run(body, "");
+  ck((r.0 == Verdict.Refused) && r.1.contains(why), `"${r.1}", not "${why}"`);
+});
+test("declarations of an export", {
+  _accept("{\"def\":{\"name\":1,\"levelParams\":[],\"type\":3,\"value\":5,\"hints\":\"abbrev\",\"safety\":\"safe\",\"all\":[1]}}");
+  _refuse("{\"def\":{\"name\":1,\"levelParams\":[],\"type\":3,\"value\":1,\"hints\":\"abbrev\",\"safety\":\"safe\",\"all\":[1]}}", "declared type");
+  _refuse("{\"opaque\":{\"name\":1,\"levelParams\":[],\"type\":3,\"value\":1,\"isUnsafe\":false,\"all\":[1]}}", "declared type");
+  _refuse("{\"def\":{\"name\":1,\"levelParams\":[],\"type\":5,\"value\":5,\"hints\":\"abbrev\",\"safety\":\"safe\",\"all\":[1]}}", "type was expected");
+  _refuse("{\"axiom\":{\"name\":1,\"levelParams\":[],\"type\":5,\"isUnsafe\":false}}", "type was expected");
+  _refuse("{\"axiom\":{\"name\":1,\"levelParams\":[3,3],\"type\":2,\"isUnsafe\":false}}", "twice");
+  _refuse("{\"axiom\":{\"name\":1,\"levelParams\":[],\"type\":2,\"isUnsafe\":false}}", "does not declare");
+  _refuse("{\"axiom\":{\"name\":1,\"levelParams\":[],\"type\":4,\"isUnsafe\":false}}", "binder");
+  // `Prop → Prop` lives in `Type`, so nothing of that type is a theorem.
+  _refuse("{\"thm\":{\"name\":1,\"levelParams\":[],\"type\":3,\"value\":5,\"all\":[1]}}", "proposition");
+});
+test("a name is declared once, also when the first is not checked", {
+  _refuse("{\"axiom\":{\"name\":1,\"levelParams\":[],\"type\":1,\"isUnsafe\":false}}\n{\"axiom\":{\"name\":1,\"levelParams\":[],\"type\":1,\"isUnsafe\":false}}", "already");
+  _refuse("{\"axiom\":{\"name\":1,\"levelParams\":[],\"type\":1,\"isUnsafe\":true}}\n{\"axiom\":{\"name\":1,\"levelParams\":[],\"type\":1,\"isUnsafe\":false}}", "already");
+});
+test("a safe declaration may not use an unsafe one, nor itself", {
+  use_ := "{\"ie\":6,\"const\":{\"name\":1,\"us\":[]}}\n{\"def\":{\"name\":2,\"levelParams\":[],\"type\":3,\"value\":6,\"hints\":\"abbrev\",\"safety\":\"safe\",\"all\":[2]}}";
+  _accept(`{"def":{"name":1,"levelParams":[],"type":3,"value":5,"hints":"abbrev","safety":"safe","all":[1]}}\n${use_}`.as_str());
+  _refuse(`{"def":{"name":1,"levelParams":[],"type":3,"value":5,"hints":"abbrev","safety":"unsafe","all":[1]}}\n${use_}`.as_str(), "not declared");
+  _refuse(`{"def":{"name":1,"levelParams":[],"type":3,"value":5,"hints":"abbrev","safety":"partial","all":[1]}}\n${use_}`.as_str(), "not declared");
+  _refuse("{\"ie\":6,\"const\":{\"name\":1,\"us\":[]}}\n{\"def\":{\"name\":1,\"levelParams\":[],\"type\":3,\"value\":6,\"hints\":\"abbrev\",\"safety\":\"safe\",\"all\":[1]}}", "not declared");
+});
+test("axioms: any by default, else only the allowed ones", {
+  ax := "{\"axiom\":{\"name\":1,\"levelParams\":[],\"type\":1,\"isUnsafe\":false}}";
+  one := _run(ax, "a");
+  ck(one.0 == Verdict.Accepted, one.1.clone());
+  two := _run(ax, "b");
+  ck((two.0 == Verdict.Refused) && two.1.contains("allowed"), two.1.clone());
+});
+test("an empty file is no accepted export", {
+  r := check_export(&ArrayList(u8).new(), &(.None));
+  ck(r.verdict() == Verdict.Refused, "empty");
+});
+test("a term deeper than the check may recurse is not judged", {
+  mut(w) := _world();
+  (mut(t) : u32) = w.a;
+  (mut(i) : u32) = u32(0);
+  while(i < u32(60000), i = (i + u32(1)), {
+    t = w.ck.st.app(w.f, t);
+  });
+  match(w.ck.check(t), .Ok(_) => ck(false, "accepted"), .Err(e) => ck(e.verdict() == Verdict.NotJudged, e.message()));
+});

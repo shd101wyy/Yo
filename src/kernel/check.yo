@@ -1,0 +1,1320 @@
+//! The proof kernel's judgements: the type of a term (`infer`), its weak head
+//! normal form (`whnf`) and conversion (`def_eq`).
+//!
+//! The rules and the order they are tried in are those of Lean v4.38's
+//! `src/kernel/type_checker.cpp`; the order decides how fast an answer is
+//! found, and following it keeps terms that Lean checks quickly quick here.
+//!
+//! Every term these functions see has no loose bound variable: a walk under a
+//! binder puts a new free variable in its place, so what is remembered about a
+//! term never depends on where it stood. A limit is an error like any other
+//! (`KernelError`), so it ends the check and is never taken for a "no".
+{ ArrayList } :: import("std/collections/array-list");
+{ BigNat } :: import("std/big-nat");
+{ KernelError } :: import("./error.yo");
+{ NONE, Memo } :: import("./tables.yo");
+{
+  Store,
+  Term,
+  ANONYMOUS,
+  ZERO,
+  EMPTY,
+  T_BVAR,
+  T_FVAR,
+  T_SORT,
+  T_CONST,
+  T_APP,
+  T_LAM,
+  T_PI,
+  T_LET,
+  T_PROJ,
+  T_NAT,
+  T_BIGNAT,
+  T_STR,
+  T_BYTES
+} :: import("./store.yo");
+{ level_eq, level_is_zero, mk_imax, undeclared_param } :: import("./level.yo");
+{
+  Scratch,
+  instantiate,
+  instantiate1,
+  instantiate_range,
+  bind,
+  subst_levels,
+  spine,
+  head,
+  arg_count,
+  apply,
+  apply_range
+} :: import("./subst.yo");
+{
+  Env,
+  Const,
+  Inductive,
+  Rec,
+  Rule,
+  C_INDUCTIVE,
+  C_CTOR,
+  C_REC,
+  C_QUOT,
+  Q_MK,
+  Q_LIFT,
+  Q_IND,
+  HINT_OPAQUE,
+  HINT_ABBREV
+} :: import("./env.yo");
+{ Answer, compute, fits } :: import("./numeral.yo");
+/// The constants the rules name.
+Known :: struct(
+  nat : u32,
+  nat_zero : u32,
+  nat_succ : u32,
+  bool_true : u32,
+  bool_false : u32,
+  string : u32,
+  byte_array : u32,
+  eager : u32
+);
+derive(Known, Copy, Clone);
+_known :: (fn(st : &mut Store, ensures(r.nat != ANONYMOUS)) -> (r : Known))({
+  nat := st.name_lit(ANONYMOUS, "Nat");
+  zero := st.name_lit(nat, "zero");
+  succ := st.name_lit(nat, "succ");
+  bool_ := st.name_lit(ANONYMOUS, "Bool");
+  true_ := st.name_lit(bool_, "true");
+  false_ := st.name_lit(bool_, "false");
+  Known(
+    nat : nat,
+    nat_zero : st.constant(zero, EMPTY),
+    nat_succ : st.constant(succ, EMPTY),
+    bool_true : st.constant(true_, EMPTY),
+    bool_false : st.constant(false_, EMPTY),
+    string : st.name_lit(ANONYMOUS, "String"),
+    byte_array : st.name_lit(ANONYMOUS, "ByteArray"),
+    eager : st.name_lit(ANONYMOUS, "eagerReduce")
+  )
+});
+/// How deep the judgements may nest. Each level is a few stack frames, and
+/// `main` has a stack of 1 GiB.
+MAX_DEPTH :: u32(50000);
+/// The most judgements one declaration may take.
+MAX_STEPS :: u64(4000000000);
+/// The most terms the store may hold.
+MAX_TERMS :: usize(500000000);
+/// A pair of terms, for the loops that rewrite both sides of a conversion.
+_Two :: struct(t : u32, s : u32);
+derive(_Two, Copy, Clone);
+/// What one step of lazy unfolding found.
+_Step :: enum(Equal, Different, Stuck, Continue);
+derive(_Step, Copy, Clone, Eq(_Step));
+Checker :: struct(
+  st : Store,
+  sc : Scratch,
+  env : Env,
+  known : Known,
+  /// Whether `Nat` is the inductive type its literals need, and likewise for
+  /// strings and byte arrays.
+  nat_ok : bool,
+  string_ok : bool,
+  bytes_ok : bool,
+  /// The operations computed in one step: from a constant's term to its `OP_*`.
+  ops : Memo,
+  /// The universe parameters of the declaration being checked.
+  _params : u32,
+  _eager : bool,
+  _depth : u32,
+  _steps : u64,
+  // What is known of the terms of this declaration.
+  _types : Memo,
+  _core : Memo,
+  _whnf : Memo,
+  _equal : Memo,
+  _unequal : Memo,
+  _unit : Memo
+);
+impl(
+  Checker,
+  new : (fn(st : Store, ensures(!r.nat_ok)) -> (r : Self))({
+    (mut(s) : Store) = st;
+    k := _known(&mut s);
+    Self(
+      st : s,
+      sc : Scratch.new(),
+      env : Env.new(),
+      known : k,
+      nat_ok : false,
+      string_ok : false,
+      bytes_ok : false,
+      ops : Memo.new(),
+      _params : EMPTY,
+      _eager : false,
+      _depth : u32(0),
+      _steps : u64(0),
+      _types : Memo.new(),
+      _core : Memo.new(),
+      _whnf : Memo.new(),
+      _equal : Memo.new(),
+      _unequal : Memo.new(),
+      _unit : Memo.new()
+    )
+  }),
+  /// Starts a declaration with the universe parameters `params`: nothing that
+  /// was found under other parameters, or in an environment that has since been
+  /// taken back, is kept.
+  start : (fn(self : &mut Self, params : u32, ensures((self._params == params) && (self._steps == u64(0)))) -> unit)({
+    self._params = params;
+    self._eager = false;
+    self._depth = u32(0);
+    self._steps = u64(0);
+    self._types.clear();
+    self._core.clear();
+    self._whnf.clear();
+    self._equal.clear();
+    self._unequal.clear();
+    self._unit.clear();
+  }),
+  /// Counts one more judgement, nested in the ones that have not ended.
+  _enter : (fn(self : &mut Self, ensures(r.is_err() || (self._depth <= MAX_DEPTH))) -> (r : Result(unit, KernelError)))({
+    self._depth = (self._depth + u32(1));
+    self._steps = (self._steps + u64(1));
+    cond(
+      (self._depth > MAX_DEPTH) => .Err(.TooDeep),
+      (self._steps > MAX_STEPS) => .Err(.TooManySteps),
+      (self.st.term_count() > MAX_TERMS) => .Err(.TooManyTerms),
+      true => .Ok(())
+    )
+  }),
+  _leave : (fn(self : &mut Self, ensures(self._depth < old(self._depth))) -> unit)({
+    self._depth = (self._depth - u32(1));
+  }),
+  /// A new free variable of type `ty`, named after the binder `n`.
+  _fresh : (fn(self : &mut Self, n : Term, ty : u32, ensures(self.st.term(r).kind == T_FVAR)) -> (r : u32))(
+    self.st.fvar(n.d, n.info, ty, NONE)
+  ),
+  // ── Types ───────────────────────────────────────────────────────────────
+  /// The type of `t`, with `t` checked: every application, `let` and universe
+  /// in it obeys the rules.
+  check : (fn(self : &mut Self, t : u32, ensures(match(&r, .Ok(ty_out) => (self.st.term(ty_out.*).lbr == u32(0)), .Err(_) => true))) -> (r : Result(u32, KernelError)))(self._infer(t, u32(0))),
+  /// The type of `t`, which is known to have one.
+  infer : (fn(self : &mut Self, t : u32, ensures(match(&r, .Ok(ty_out) => (self.st.term(ty_out.*).lbr == u32(0)), .Err(_) => true))) -> (r : Result(u32, KernelError)))(self._infer(t, u32(1))),
+  /// `only` is 1 to find the type without checking `t`, else 0.
+  _infer : (fn(self : &mut Self, t : u32, only : u32, ensures(match(&r, .Ok(ty_out) => (self.st.term(ty_out.*).lbr == u32(0)), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
+    n := self.st.term(t);
+    if(n.lbr != u32(0), {
+      return(.Err(.LooseBoundVariable));
+    });
+    hit := self._types.get(t, only);
+    if(hit != NONE, {
+      return(.Ok(hit));
+    });
+    if(only == u32(1), {
+      checked := self._types.get(t, u32(0));
+      if(checked != NONE, {
+        return(.Ok(checked));
+      });
+    });
+    try(self._enter());
+    k := n.kind;
+    ty := cond(
+      (k == T_FVAR) => self.st.fvar_of(t).ty,
+      (k == T_SORT) => {
+        if(only == u32(0), try(self._check_level(n.a)));
+        l := self.st.level_succ(n.a);
+        self.st.sort(l)
+      },
+      (k == T_CONST) => try(self._infer_const(n, only)),
+      (k == T_APP) => try(self._infer_app(t, n, only)),
+      (k == T_LAM) => try(self._infer_lam(t, only)),
+      (k == T_PI) => try(self._infer_pi(t, only)),
+      (k == T_LET) => try(self._infer_let(t, only)),
+      (k == T_PROJ) => try(self._infer_proj(n, only)),
+      true => try(self._infer_literal(t))
+    );
+    self._leave();
+    self._types.put(t, only, ty);
+    .Ok(ty)
+  }),
+  _check_level : (fn(self : &Self, l : u32, ensures(r.is_ok() || (l != ZERO))) -> (r : Result(unit, KernelError)))(
+    if(undeclared_param(&self.st, l, self._params) == NONE, .Ok(()), .Err(.UndeclaredLevelParam))
+  ),
+  _infer_const : (fn(self : &mut Self, n : Term, only : u32, ensures(r.is_err() || (self.env.find(n.a) != NONE))) -> (r : Result(u32, KernelError)))({
+    i := self.env.find(n.a);
+    if(i == NONE, {
+      return(.Err(.UnknownConstant));
+    });
+    c := self.env.consts(usize(i));
+    count := self.st.list_len(n.b);
+    if(count != self.st.list_len(c.params), {
+      return(.Err(.WrongLevelCount));
+    });
+    if(only == u32(0), {
+      (mut(j) : usize) = usize(0);
+      while(j < count, j = (j + usize(1)), {
+        l := self.st.list_at(n.b, j);
+        try(self._check_level(l));
+      });
+    });
+    .Ok(subst_levels(&mut self.st, &mut self.sc, c.ty, c.params, n.b))
+  }),
+  _infer_app : (fn(self : &mut Self, t : u32, n : Term, only : u32, ensures(r.is_err() || (self.st.term(t).kind == T_APP))) -> (r : Result(u32, KernelError)))({
+    if(only == u32(1), {
+      return(self._result_of(t));
+    });
+    f0 := try(self._infer(n.a, u32(0)));
+    f := try(self._as_pi(f0));
+    a := try(self._infer(n.b, u32(0)));
+    p := self.st.term(f);
+    was := self._eager;
+    h := self.st.term(head(&self.st, n.b));
+    if((h.kind == T_CONST) && (h.a == self.known.eager) && (arg_count(&self.st, n.b) == usize(2)), {
+      self._eager = true;
+    });
+    same := try(self.def_eq(a, p.a));
+    self._eager = was;
+    if(!same, {
+      return(.Err(.AppTypeMismatch));
+    });
+    .Ok(instantiate1(&mut self.st, &mut self.sc, p.b, n.b))
+  }),
+  /// The type of the application `t`, whose arguments are known to fit.
+  _result_of : (fn(self : &mut Self, t : u32, ensures(r.is_err() || (self.st.term(t).kind == T_APP))) -> (r : Result(u32, KernelError)))({
+    mut(args) := ArrayList(u32).new();
+    f := spine(&self.st, t, &mut args);
+    (mut(ty) : u32) = try(self._infer(f, u32(1)));
+    // `ty` waits for the arguments `args(from) .. args(i - 1)`.
+    (mut(from) : usize) = usize(0);
+    (mut(i) : usize) = usize(0);
+    while(i < args.len(), i = (i + usize(1)), {
+      if(self.st.term(ty).kind != T_PI, {
+        ty = instantiate_range(&mut self.st, &mut self.sc, ty, &args, from, i);
+        ty = try(self._as_pi(ty));
+        from = i;
+      });
+      ty = self.st.term(ty).b;
+    });
+    .Ok(instantiate_range(&mut self.st, &mut self.sc, ty, &args, from, args.len()))
+  }),
+  _infer_lam : (fn(self : &mut Self, t : u32, only : u32, ensures(r.is_err() || (self.st.term(t).kind == T_LAM))) -> (r : Result(u32, KernelError)))({
+    mut(fvs) := ArrayList(u32).new();
+    (mut(e) : u32) = t;
+    while(self.st.term(e).kind == T_LAM, {
+      n := self.st.term(e);
+      d := instantiate(&mut self.st, &mut self.sc, n.a, &fvs);
+      if(only == u32(0), {
+        try(self._universe(d, u32(0)));
+      });
+      x := self._fresh(n, d);
+      fvs.push(x);
+      e = n.b;
+    });
+    e = instantiate(&mut self.st, &mut self.sc, e, &fvs);
+    r0 := try(self._infer(e, only));
+    b := self._light_beta(r0);
+    .Ok(bind(&mut self.st, &mut self.sc, T_PI, &fvs, b, false))
+  }),
+  _infer_pi : (fn(self : &mut Self, t : u32, only : u32, ensures(r.is_err() || (self.st.term(t).kind == T_PI))) -> (r : Result(u32, KernelError)))({
+    mut(fvs) := ArrayList(u32).new();
+    mut(us) := ArrayList(u32).new();
+    (mut(e) : u32) = t;
+    while(self.st.term(e).kind == T_PI, {
+      n := self.st.term(e);
+      d := instantiate(&mut self.st, &mut self.sc, n.a, &fvs);
+      u := try(self._universe(d, only));
+      us.push(u);
+      x := self._fresh(n, d);
+      fvs.push(x);
+      e = n.b;
+    });
+    e = instantiate(&mut self.st, &mut self.sc, e, &fvs);
+    (mut(l) : u32) = try(self._universe(e, only));
+    (mut(i) : usize) = us.len();
+    while(i > usize(0), {
+      i = (i - usize(1));
+      l = mk_imax(&mut self.st, us(i), l);
+    });
+    .Ok(self.st.sort(l))
+  }),
+  _infer_let : (fn(self : &mut Self, t : u32, only : u32, ensures(r.is_err() || (self.st.term(t).kind == T_LET))) -> (r : Result(u32, KernelError)))({
+    mut(fvs) := ArrayList(u32).new();
+    (mut(e) : u32) = t;
+    while(self.st.term(e).kind == T_LET, {
+      n := self.st.term(e);
+      ty := instantiate(&mut self.st, &mut self.sc, n.a, &fvs);
+      v := instantiate(&mut self.st, &mut self.sc, n.b, &fvs);
+      if(only == u32(0), {
+        try(self._universe(ty, u32(0)));
+        vt := try(self._infer(v, u32(0)));
+        if(!try(self.def_eq(vt, ty)), {
+          return(.Err(.LetTypeMismatch));
+        });
+      });
+      x := self.st.fvar(n.d, u8(0), ty, v);
+      fvs.push(x);
+      e = n.c;
+    });
+    e = instantiate(&mut self.st, &mut self.sc, e, &fvs);
+    r0 := try(self._infer(e, only));
+    b := self._light_beta(r0);
+    .Ok(bind(&mut self.st, &mut self.sc, T_PI, &fvs, b, true))
+  }),
+  /// Type `n.a`'s field `n.b` of the structure value `n.c`. `Prop` needs no
+  /// case of its own: a structure with a field that may not be taken out of a
+  /// proof has no projections (`Flags.projections`).
+  _infer_proj : (fn(self : &mut Self, n : Term, only : u32, ensures(r.is_err() || (self.env.find(n.a) != NONE))) -> (r : Result(u32, KernelError)))({
+    t0 := try(self._infer(n.c, only));
+    ty := try(self.whnf(t0));
+    mut(args) := ArrayList(u32).new();
+    h := self.st.term(spine(&self.st, ty, &mut args));
+    i := if((h.kind == T_CONST) && (h.a == n.a), self.env.find(h.a), NONE);
+    if((i == NONE) || (self.env.consts(usize(i)).kind != C_INDUCTIVE), {
+      return(.Err(.BadProjection));
+    });
+    ind := self.env.inductives(usize(self.env.consts(usize(i)).data));
+    if(!ind.flags.projections || (args.len() != usize(ind.num_params)), {
+      return(.Err(.BadProjection));
+    });
+    ctor := self.env.consts(usize(self.env.find(self.st.list_at(ind.ctors, usize(0)))));
+    (mut(r1) : u32) = subst_levels(&mut self.st, &mut self.sc, ctor.ty, ctor.params, h.b);
+    (mut(j) : usize) = usize(0);
+    while(j < args.len(), j = (j + usize(1)), {
+      r1 = try(self._pi_or_bad(r1));
+      r1 = instantiate1(&mut self.st, &mut self.sc, self.st.term(r1).b, args(j));
+    });
+    (mut(f) : u32) = u32(0);
+    while(f < n.b, f = (f + u32(1)), {
+      r1 = try(self._pi_or_bad(r1));
+      b := self.st.term(r1).b;
+      if(self.st.term(b).lbr == u32(0), {
+        r1 = b;
+      }, {
+        p := self.st.proj(n.a, f, n.c);
+        r1 = instantiate1(&mut self.st, &mut self.sc, b, p);
+      });
+    });
+    r1 = try(self._pi_or_bad(r1));
+    .Ok(self.st.term(r1).a)
+  }),
+  _pi_or_bad : (fn(self : &mut Self, t : u32, ensures(match(&r, .Ok(p_out) => (self.st.term(p_out.*).kind == T_PI), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
+    w := try(self.whnf(t));
+    if(self.st.term(w).kind == T_PI, .Ok(w), .Err(.BadProjection))
+  }),
+  _infer_literal : (fn(self : &mut Self, t : u32, ensures(r.is_err() || (self.st.term(t).kind >= T_NAT))) -> (r : Result(u32, KernelError)))({
+    k := self.st.term(t).kind;
+    cond(
+      ((k == T_NAT) || (k == T_BIGNAT)) => {
+        if(!self.nat_ok, {
+          return(.Err(.NatLiteralWithoutNat));
+        });
+        if(k == T_BIGNAT, try(fits(self.st.nat_value(t).bits())));
+        .Ok(self.st.constant(self.known.nat, EMPTY))
+      },
+      (k == T_STR) => if(self.string_ok, .Ok(self.st.constant(self.known.string, EMPTY)), .Err(.StringLiteralWithoutString)),
+      (k == T_BYTES) => if(self.bytes_ok, .Ok(self.st.constant(self.known.byte_array, EMPTY)), .Err(.BytesLiteralWithoutByteArray)),
+      true => .Err(.LooseBoundVariable)
+    )
+  }),
+  /// The universe the type `t` lives in.
+  _universe : (fn(self : &mut Self, t : u32, only : u32, ensures(match(&r, .Ok(l_out) => (usize(l_out.*) < self.st.level_count()), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
+    s := try(self._infer(t, only));
+    if(self.st.term(s).kind == T_SORT, {
+      return(.Ok(self.st.term(s).a));
+    });
+    w := try(self.whnf(s));
+    if(self.st.term(w).kind == T_SORT, .Ok(self.st.term(w).a), .Err(.TypeExpected))
+  }),
+  /// Checks the type `t` and gives its universe.
+  universe : (fn(self : &mut Self, t : u32, ensures(match(&r, .Ok(l_out) => (usize(l_out.*) < self.st.level_count()), .Err(_) => true))) -> (r : Result(u32, KernelError)))(self._universe(t, u32(0))),
+  _as_pi : (fn(self : &mut Self, t : u32, ensures(match(&r, .Ok(p_out) => (self.st.term(p_out.*).kind == T_PI), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
+    if(self.st.term(t).kind == T_PI, {
+      return(.Ok(t));
+    });
+    w := try(self.whnf(t));
+    if(self.st.term(w).kind == T_PI, .Ok(w), .Err(.FunctionExpected))
+  }),
+  /// Whether the type `t` is a proposition: whether its universe IS zero, not
+  /// whether it is written so.
+  is_prop : (fn(self : &mut Self, t : u32, ensures(r.is_err() || (self.st.term(t).lbr == u32(0)))) -> (r : Result(bool, KernelError)))({
+    l := try(self._universe(t, u32(1)));
+    .Ok(level_is_zero(&self.st, l))
+  }),
+  /// Reduces `(x => b) a` when that substitutes nothing, or when `b` is one of
+  /// the variables.
+  _light_beta : (fn(self : &mut Self, t : u32, ensures((self.st.term(t).kind == T_APP) || (r == t))) -> (r : u32))({
+    if(self.st.term(t).kind != T_APP, {
+      return(t);
+    });
+    mut(args) := ArrayList(u32).new();
+    (mut(f) : u32) = spine(&self.st, t, &mut args);
+    (mut(i) : usize) = usize(0);
+    while((i < args.len()) && (self.st.term(f).kind == T_LAM), {
+      f = self.st.term(f).b;
+      i = (i + usize(1));
+    });
+    n := self.st.term(f);
+    cond(
+      (n.lbr == u32(0)) => apply_range(&mut self.st, f, &args, i, args.len()),
+      (n.kind == T_BVAR) => apply_range(&mut self.st, args((i - usize(n.a)) - usize(1)), &args, i, args.len()),
+      true => t
+    )
+  }),
+  // ── Weak head normal form ───────────────────────────────────────────────
+  /// Reduces the head of `t` by every rule but unfolding a definition. When
+  /// `cheap` is set, the structure under a projection is not unfolded either.
+  whnf_core : (fn(self : &mut Self, t : u32, cheap : bool, ensures(match(&r, .Ok(w_out) => (self.st.term(w_out.*).lbr == u32(0)), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
+    k0 := self.st.term(t).kind;
+    if((k0 != T_APP) && (k0 != T_LET) && (k0 != T_PROJ) && (k0 != T_FVAR), {
+      return(.Ok(t));
+    });
+    try(self._enter());
+    // The terms on the way whose answer is worth remembering.
+    mut(keys) := ArrayList(u32).new();
+    keys.push(t);
+    (mut(e) : u32) = t;
+    (mut(done) : bool) = false;
+    while(!done, {
+      self._steps = (self._steps + u64(1));
+      n := self.st.term(e);
+      if((n.kind == T_APP) || (n.kind == T_LET) || (n.kind == T_PROJ), {
+        hit := self._core.get(e, u32(0));
+        if(hit != NONE, {
+          e = hit;
+          done = true;
+        });
+      });
+      if(!done, {
+        cond(
+          (n.kind == T_FVAR) => {
+            v := self.st.fvar_of(e).value;
+            if(v == NONE, {
+              done = true;
+            }, {
+              e = v;
+            });
+          },
+          (n.kind == T_LET) => {
+            e = instantiate1(&mut self.st, &mut self.sc, n.c, n.b);
+          },
+          (n.kind == T_PROJ) => {
+            c := try(if(cheap, self.whnf_core(n.c, true), self.whnf(n.c)));
+            f := self._field(c, n.a, n.b);
+            if(f == NONE, {
+              done = true;
+            }, {
+              e = f;
+              keys.push(f);
+            });
+          },
+          (n.kind == T_APP) => {
+            mut(args) := ArrayList(u32).new();
+            f0 := spine(&self.st, e, &mut args);
+            f := try(self.whnf_core(f0, cheap));
+            cond(
+              (self.st.term(f).kind == T_LAM) => {
+                (mut(b) : u32) = f;
+                (mut(m) : usize) = usize(0);
+                while((m < args.len()) && (self.st.term(b).kind == T_LAM), {
+                  b = self.st.term(b).b;
+                  m = (m + usize(1));
+                });
+                b = instantiate_range(&mut self.st, &mut self.sc, b, &args, usize(0), m);
+                e = apply_range(&mut self.st, b, &args, m, args.len());
+              },
+              (f != f0) => {
+                e = apply(&mut self.st, f, &args);
+              },
+              true => {
+                next := try(self._reduce_rec(f, &args));
+                if(next == NONE, {
+                  done = true;
+                }, {
+                  e = next;
+                });
+              }
+            );
+          },
+          true => {
+            done = true;
+          }
+        );
+      });
+    });
+    if(!cheap, {
+      for(&keys, k => {
+        self._core.put(k.*, u32(0), e);
+      });
+    });
+    self._leave();
+    .Ok(e)
+  }),
+  /// Field `idx` of `c` when `c` is built by the constructor of `sname`, or is
+  /// a literal whose first field is asked for; else `NONE`.
+  _field : (fn(self : &mut Self, c : u32, sname : u32, idx : u32, ensures((r == NONE) || (self.st.term(r).lbr <= self.st.term(c).lbr))) -> (r : u32))({
+    mut(args) := ArrayList(u32).new();
+    h := self.st.term(spine(&self.st, c, &mut args));
+    if(h.kind != T_CONST, {
+      return(NONE);
+    });
+    i := self.env.find(h.a);
+    if((i == NONE) || (self.env.consts(usize(i)).kind != C_CTOR), {
+      return(NONE);
+    });
+    ctor := self.env.ctors(usize(self.env.consts(usize(i)).data));
+    at := (usize(ctor.num_params) + usize(idx));
+    if((ctor.induct != sname) || (idx >= ctor.num_fields) || (at >= args.len()), {
+      return(NONE);
+    });
+    args(at)
+  }),
+  /// One step of the recursor or the quotient operation `f` applied to `args`,
+  /// or `NONE`.
+  _reduce_rec : (fn(self : &mut Self, f : u32, args : &ArrayList(u32), ensures(match(&r, .Ok(x_out) => ((x_out.* == NONE) || (self.st.term(f).kind == T_CONST)), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
+    n := self.st.term(f);
+    if(n.kind != T_CONST, {
+      return(.Ok(NONE));
+    });
+    i := self.env.find(n.a);
+    if(i == NONE, {
+      return(.Ok(NONE));
+    });
+    c := self.env.consts(usize(i));
+    cond(
+      (c.kind == C_QUOT) => self._reduce_quot(c.data, args),
+      (c.kind == C_REC) => self._reduce_inductive(n, c, args),
+      true => .Ok(NONE)
+    )
+  }),
+  /// `Quot.lift f h (Quot.mk r a)` is `f a`, and `Quot.ind h (Quot.mk r a)` is
+  /// `h a`.
+  _reduce_quot : (fn(self : &mut Self, which : u32, args : &ArrayList(u32), ensures(match(&r, .Ok(x_out) => ((x_out.* == NONE) || (args.len() > usize(4))), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
+    major := cond(
+      (which == Q_LIFT) => usize(5),
+      (which == Q_IND) => usize(4),
+      true => args.len()
+    );
+    if(major >= args.len(), {
+      return(.Ok(NONE));
+    });
+    m := try(self.whnf(args(major)));
+    mut(ms) := ArrayList(u32).new();
+    h := self.st.term(spine(&self.st, m, &mut ms));
+    i := if(h.kind == T_CONST, self.env.find(h.a), NONE);
+    if((i == NONE) || (ms.len() != usize(3)), {
+      return(.Ok(NONE));
+    });
+    c := self.env.consts(usize(i));
+    if((c.kind != C_QUOT) || (c.data != Q_MK), {
+      return(.Ok(NONE));
+    });
+    x := self.st.app(args(usize(3)), ms(usize(2)));
+    .Ok(apply_range(&mut self.st, x, args, major + usize(1), args.len()))
+  }),
+  /// The recursor `n` (declared as `c`) applied to `args`, when its major
+  /// premise is or can be made a constructor application.
+  _reduce_inductive : (fn(self : &mut Self, n : Term, c : Const, args : &ArrayList(u32), requires(c.kind == C_REC), ensures(match(&r, .Ok(x_out) => ((x_out.* == NONE) || !args.is_empty()), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
+    rec := self.env.recs(usize(c.data));
+    ic := self.env.consts(usize(self.env.find(rec.induct)));
+    ind := self.env.inductives(usize(ic.data));
+    first := ((usize(rec.num_params) + usize(rec.num_motives)) + usize(rec.num_minors));
+    at := (first + usize(rec.num_indices));
+    if((rec.num_rules == u32(0)) || !ind.flags.large_elim || (at >= args.len()) || (self.st.list_len(n.b) != self.st.list_len(c.params)), {
+      return(.Ok(NONE));
+    });
+    (mut(major) : u32) = args(at);
+    if(rec.k, {
+      major = try(self._k_constructor(major, rec, ind));
+    });
+    mt := try(self.infer(major));
+    if(!try(self.is_prop(mt)), {
+      major = try(self.whnf(major));
+    });
+    if(self.st.is_nat(major), {
+      major = self._nat_constructor(major);
+    }, {
+      if(ind.flags.eta && !self._is_ctor_app(major), {
+        major = try(self._eta_constructor(major, rec.induct, ind));
+      });
+    });
+    mut(ms) := ArrayList(u32).new();
+    h := self.st.term(spine(&self.st, major, &mut ms));
+    if(h.kind != T_CONST, {
+      return(.Ok(NONE));
+    });
+    (mut(i) : u32) = u32(0);
+    while((i < rec.num_rules) && (self.env.rules(usize(rec.rule_from + i)).ctor != h.a), i = (i + u32(1)), ());
+    if(i == rec.num_rules, {
+      return(.Ok(NONE));
+    });
+    rule := self.env.rules(usize(rec.rule_from + i));
+    if(usize(rule.num_fields) > ms.len(), {
+      return(.Ok(NONE));
+    });
+    // The right side abstracts parameters, motives, minor premises and fields.
+    mut(xs) := ArrayList(u32).with_capacity(first + usize(rule.num_fields));
+    (mut(j) : usize) = usize(0);
+    while(j < first, j = (j + usize(1)), xs.push(args(j)));
+    j = (ms.len() - usize(rule.num_fields));
+    while(j < ms.len(), j = (j + usize(1)), xs.push(ms(j)));
+    (mut(b) : u32) = subst_levels(&mut self.st, &mut self.sc, rule.rhs, c.params, n.b);
+    j = usize(0);
+    while(j < xs.len(), j = (j + usize(1)), {
+      l := self.st.term(b);
+      if(l.kind != T_LAM, {
+        return(.Ok(NONE));
+      });
+      b = l.b;
+    });
+    b = instantiate(&mut self.st, &mut self.sc, b, &xs);
+    .Ok(apply_range(&mut self.st, b, args, at + usize(1), args.len()))
+  }),
+  /// The constructor application a K-like type gives for `major`, when their
+  /// types agree; else `major`.
+  _k_constructor : (fn(self : &mut Self, major : u32, rec : Rec, ind : Inductive, ensures(match(&r, .Ok(x_out) => ((x_out.* == major) || self._is_ctor_app(x_out.*)), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
+    t0 := try(self.infer(major));
+    ty := try(self.whnf(t0));
+    mut(args) := ArrayList(u32).new();
+    h := self.st.term(spine(&self.st, ty, &mut args));
+    if((h.kind != T_CONST) || (h.a != rec.induct) || (args.len() < usize(rec.num_params)) || (self.st.list_len(ind.ctors) != usize(1)), {
+      return(.Ok(major));
+    });
+    c := self.st.constant(self.st.list_at(ind.ctors, usize(0)), h.b);
+    x := apply_range(&mut self.st, c, &args, usize(0), usize(rec.num_params));
+    xt := try(self.infer(x));
+    same := try(self.def_eq(ty, xt));
+    .Ok(if(same, x, major))
+  }),
+  _nat_constructor : (fn(self : &mut Self, t : u32, requires(self.st.is_nat(t)), ensures(!self.st.is_nat(r))) -> (r : u32))({
+    p := self._nat_pred(t);
+    if(p == NONE, self.known.nat_zero, self.st.app(self.known.nat_succ, p))
+  }),
+  /// The literal before the literal `t`, or `NONE` for zero.
+  _nat_pred : (fn(self : &mut Self, t : u32, requires(self.st.is_nat(t)), ensures((r == NONE) || self.st.is_nat(r))) -> (r : u32))(
+    match(
+      self.st.nat_u64(t),
+      .Some(v) => if(v == u64(0), NONE, self.st.nat_small(v - u64(1))),
+      .None => {
+        v := self.st.nat_value(t);
+        self.st.nat(v.saturating_sub(&BigNat.one()))
+      }
+    )
+  ),
+  _is_ctor_app : (fn(self : &Self, t : u32, ensures(!r || !self.env.ctors.is_empty())) -> (r : bool))({
+    h := self.st.term(head(&self.st, t));
+    i := if(h.kind == T_CONST, self.env.find(h.a), NONE);
+    (i != NONE) && (self.env.consts(usize(i)).kind == C_CTOR)
+  }),
+  /// `mk p₁ … t.1 t.2 …` for a value `t` of the structure `induct`, or `t`.
+  _eta_constructor : (fn(self : &mut Self, t : u32, induct : u32, ind : Inductive, ensures(match(&r, .Ok(x_out) => ((x_out.* == t) || self._is_ctor_app(x_out.*)), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
+    t0 := try(self.infer(t));
+    ty := try(self.whnf(t0));
+    mut(args) := ArrayList(u32).new();
+    h := self.st.term(spine(&self.st, ty, &mut args));
+    if((h.kind != T_CONST) || (h.a != induct) || (args.len() < usize(ind.num_params)), {
+      return(.Ok(t));
+    });
+    name := self.st.list_at(ind.ctors, usize(0));
+    fields := self.env.ctors(usize(self.env.consts(usize(self.env.find(name))).data)).num_fields;
+    c := self.st.constant(name, h.b);
+    (mut(x) : u32) = apply_range(&mut self.st, c, &args, usize(0), usize(ind.num_params));
+    (mut(i) : u32) = u32(0);
+    while(i < fields, i = (i + u32(1)), {
+      p := self.st.proj(induct, i, t);
+      x = self.st.app(x, p);
+    });
+    .Ok(x)
+  }),
+  /// Whether the head of `t` is a constant that unfolds: its entry, or `NONE`.
+  _delta : (fn(self : &Self, t : u32, ensures((r == NONE) || (self.env.consts(usize(r)).value != NONE))) -> (r : u32))({
+    h := self.st.term(head(&self.st, t));
+    if(h.kind != T_CONST, {
+      return(NONE);
+    });
+    i := self.env.find(h.a);
+    if(i == NONE, {
+      return(NONE);
+    });
+    c := self.env.consts(usize(i));
+    if((c.value == NONE) || (self.st.list_len(h.b) != self.st.list_len(c.params)), NONE, i)
+  }),
+  /// `t` with the constant at its head replaced by its value, or `NONE`.
+  _unfold : (fn(self : &mut Self, t : u32, ensures((r == NONE) || (self._delta(t) != NONE))) -> (r : u32))({
+    i := self._delta(t);
+    if(i == NONE, {
+      return(NONE);
+    });
+    c := self.env.consts(usize(i));
+    mut(args) := ArrayList(u32).new();
+    h := self.st.term(spine(&self.st, t, &mut args));
+    v := subst_levels(&mut self.st, &mut self.sc, c.value, c.params, h.b);
+    apply(&mut self.st, v, &args)
+  }),
+  /// The weak head normal form of `t`.
+  whnf : (fn(self : &mut Self, t : u32, ensures(match(&r, .Ok(w_out) => (self.st.term(w_out.*).lbr == u32(0)), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
+    k := self.st.term(t).kind;
+    if((k == T_SORT) || (k == T_PI) || (k == T_LAM) || (k >= T_NAT), {
+      return(.Ok(t));
+    });
+    hit := self._whnf.get(t, u32(0));
+    if(hit != NONE, {
+      return(.Ok(hit));
+    });
+    try(self._enter());
+    (mut(e) : u32) = t;
+    (mut(done) : bool) = false;
+    while(!done, {
+      e = try(self.whnf_core(e, false));
+      v := try(self._reduce_nat(e));
+      if(v != NONE, {
+        e = v;
+        done = true;
+      }, {
+        next := self._unfold(e);
+        if(next == NONE, {
+          done = true;
+        }, {
+          e = next;
+        });
+      });
+    });
+    self._leave();
+    self._whnf.put(t, u32(0), e);
+    .Ok(e)
+  }),
+  /// `Nat.zero` as the literal it is, a literal as itself, and `NONE` for any
+  /// other term.
+  _as_nat : (fn(self : &mut Self, t : u32, ensures((r == NONE) || self.st.is_nat(r))) -> (r : u32))(
+    cond(
+      self.st.is_nat(t) => t,
+      ((t == self.known.nat_zero) && self.nat_ok) => self.st.nat_small(u64(0)),
+      true => NONE
+    )
+  ),
+  /// `Nat.succ` or a computed operation applied to literals, in one step; or
+  /// `NONE`.
+  _reduce_nat : (fn(self : &mut Self, t : u32, ensures(match(&r, .Ok(x_out) => ((x_out.* == NONE) || self.nat_ok), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
+    n := self.st.term(t);
+    if(!self.nat_ok || (n.kind != T_APP), {
+      return(.Ok(NONE));
+    });
+    if(n.a == self.known.nat_succ, {
+      w := try(self.whnf(n.b));
+      v := self._as_nat(w);
+      if(v == NONE, {
+        return(.Ok(NONE));
+      });
+      s := self.st.nat_value(v).add(&BigNat.one());
+      try(fits(s.bits()));
+      return(.Ok(self.st.nat(s)));
+    });
+    m := self.st.term(n.a);
+    op := if(m.kind == T_APP, self.ops.get(m.a, u32(0)), NONE);
+    if(op == NONE, {
+      return(.Ok(NONE));
+    });
+    wa := try(self.whnf(m.b));
+    a := self._as_nat(wa);
+    if(a == NONE, {
+      return(.Ok(NONE));
+    });
+    wb := try(self.whnf(n.b));
+    b := self._as_nat(wb);
+    if(b == NONE, {
+      return(.Ok(NONE));
+    });
+    x := self.st.nat_value(a);
+    y := self.st.nat_value(b);
+    .Ok(match(
+      try(compute(op, &x, &y)),
+      .Num(v) => self.st.nat(v),
+      .Truth(v) => if(v, self.known.bool_true, self.known.bool_false)
+    ))
+  }),
+  // ── Conversion ──────────────────────────────────────────────────────────
+  /// Whether `t` and `s`, which have types, are equal by definition. A `false`
+  /// may be wrong for terms whose types differ, a `true` never is.
+  def_eq : (fn(self : &mut Self, t : u32, s : u32, ensures(match(&r, .Ok(b_out) => (b_out.* || (t != s)), .Err(_) => true))) -> (r : Result(bool, KernelError)))({
+    try(self._enter());
+    b := try(self._convert(t, s));
+    self._leave();
+    if(b && (t != s), {
+      self._equal.put(t.min(s), t.max(s), u32(1));
+    });
+    .Ok(b)
+  }),
+  _known_equal : (fn(self : &Self, t : u32, s : u32, ensures(r || (t != s))) -> (r : bool))(
+    (t == s) || (self._equal.get(t.min(s), t.max(s)) != NONE)
+  ),
+  /// The cases a look at the two heads decides, or `.None`.
+  _quick : (fn(self : &mut Self, t : u32, s : u32, ensures(match(&r, .Ok(.Some(b_out)) => (b_out.* || (t != s)), _ => true))) -> (r : Result(Option(bool), KernelError)))({
+    if(self._known_equal(t, s), {
+      return(.Ok(.Some(true)));
+    });
+    a := self.st.term(t);
+    b := self.st.term(s);
+    cond(
+      (a.kind != b.kind) => .Ok(.None),
+      ((a.kind == T_LAM) || (a.kind == T_PI)) => .Ok(.Some(try(self._binders(t, s)))),
+      (a.kind == T_SORT) => .Ok(.Some(try(level_eq(&mut self.st, a.a, b.a)))),
+      // Two literals of a kind are one term when they are equal.
+      (a.kind >= T_NAT) => .Ok(.Some(false)),
+      true => .Ok(.None)
+    )
+  }),
+  /// Two functions or two products: equal domains, and equal bodies at the same
+  /// new variable.
+  _binders : (fn(self : &mut Self, t0 : u32, s0 : u32, ensures(r.is_err() || (self.st.term(t0).kind == self.st.term(s0).kind))) -> (r : Result(bool, KernelError)))({
+    mut(xs) := ArrayList(u32).new();
+    kind := self.st.term(t0).kind;
+    (mut(t) : u32) = t0;
+    (mut(s) : u32) = s0;
+    while((self.st.term(t).kind == kind) && (self.st.term(s).kind == kind), {
+      a := self.st.term(t);
+      b := self.st.term(s);
+      (mut(d) : u32) = NONE;
+      if(a.a != b.a, {
+        d = instantiate(&mut self.st, &mut self.sc, b.a, &xs);
+        da := instantiate(&mut self.st, &mut self.sc, a.a, &xs);
+        if(!try(self.def_eq(da, d)), {
+          return(.Ok(false));
+        });
+      });
+      if((self.st.term(a.b).lbr != u32(0)) || (self.st.term(b.b).lbr != u32(0)), {
+        if(d == NONE, {
+          d = instantiate(&mut self.st, &mut self.sc, b.a, &xs);
+        });
+        x := self._fresh(b, d);
+        xs.push(x);
+      }, {
+        // No body refers to it, so the variable is never looked at.
+        x := self.st.constant(ANONYMOUS, EMPTY);
+        xs.push(x);
+      });
+      t = a.b;
+      s = b.b;
+    });
+    t = instantiate(&mut self.st, &mut self.sc, t, &xs);
+    s = instantiate(&mut self.st, &mut self.sc, s, &xs);
+    self.def_eq(t, s)
+  }),
+  _levels_equal : (fn(self : &mut Self, a : u32, b : u32, ensures(match(&r, .Ok(x_out) => (x_out.* || (a != b)), .Err(_) => true))) -> (r : Result(bool, KernelError)))({
+    if(a == b, {
+      return(.Ok(true));
+    });
+    n := self.st.list_len(a);
+    if(n != self.st.list_len(b), {
+      return(.Ok(false));
+    });
+    (mut(i) : usize) = usize(0);
+    while(i < n, i = (i + usize(1)), {
+      x := self.st.list_at(a, i);
+      y := self.st.list_at(b, i);
+      if(!try(level_eq(&mut self.st, x, y)), {
+        return(.Ok(false));
+      });
+    });
+    .Ok(true)
+  }),
+  /// Whether two applications have equal arguments, last first.
+  _args_equal : (fn(self : &mut Self, t0 : u32, s0 : u32, ensures(match(&r, .Ok(b_out) => (b_out.* || (t0 != s0)), .Err(_) => true))) -> (r : Result(bool, KernelError)))({
+    (mut(t) : u32) = t0;
+    (mut(s) : u32) = s0;
+    while((self.st.term(t).kind == T_APP) && (self.st.term(s).kind == T_APP), {
+      a := self.st.term(t);
+      b := self.st.term(s);
+      if(!try(self.def_eq(a.b, b.b)), {
+        return(.Ok(false));
+      });
+      t = a.a;
+      s = b.a;
+    });
+    .Ok((self.st.term(t).kind != T_APP) && (self.st.term(s).kind != T_APP))
+  }),
+  /// Two proofs of equal propositions are equal. `.None` when `t` is not a
+  /// proof.
+  _proofs : (fn(self : &mut Self, t : u32, s : u32, ensures(r.is_err() || (self.st.term(t).lbr == u32(0)))) -> (r : Result(Option(bool), KernelError)))({
+    a := try(self.infer(t));
+    if(!try(self.is_prop(a)), {
+      return(.Ok(.None));
+    });
+    b := try(self.infer(s));
+    .Ok(.Some(try(self.def_eq(a, b))))
+  }),
+  _convert : (fn(self : &mut Self, t : u32, s : u32, ensures(match(&r, .Ok(b_out) => (b_out.* || (t != s)), .Err(_) => true))) -> (r : Result(bool, KernelError)))({
+    match(try(self._quick(t, s)), .Some(b) => return(.Ok(b)), .None => ());
+    // A proof by reflection: `Bool.true` against a closed term is an evaluation.
+    if((s == self.known.bool_true) && (self._eager || !self.st.term(t).has_fvar), {
+      w := try(self.whnf(t));
+      if(w == self.known.bool_true, {
+        return(.Ok(true));
+      });
+    });
+    match(try(self._proofs(t, s)), .Some(b) => return(.Ok(b)), .None => ());
+    // A projection keeps its structure for now, so that `a.i` and `b.i` are
+    // compared as `a` and `b` before either is computed.
+    t1 := try(self.whnf_core(t, true));
+    s1 := try(self.whnf_core(s, true));
+    if((t1 != t) || (s1 != s), {
+      match(try(self._quick(t1, s1)), .Some(b) => return(.Ok(b)), .None => ());
+    });
+    (mut(p) : _Two) = _Two(t : t1, s : s1);
+    match(try(self._lazy(&mut p)), .Some(b) => return(.Ok(b)), .None => ());
+    a := self.st.term(p.t);
+    b := self.st.term(p.s);
+    if((a.kind == T_CONST) && (b.kind == T_CONST) && (a.a == b.a), {
+      if(try(self._levels_equal(a.b, b.b)), {
+        return(.Ok(true));
+      });
+    });
+    if((a.kind == T_PROJ) && (b.kind == T_PROJ) && (a.a == b.a) && (a.b == b.b), {
+      if(try(self._lazy_projections(a, b)), {
+        return(.Ok(true));
+      });
+    });
+    t2 := try(self.whnf_core(p.t, false));
+    s2 := try(self.whnf_core(p.s, false));
+    if((t2 != p.t) || (s2 != p.s), {
+      return(self.def_eq(t2, s2));
+    });
+    if(try(self._apps_equal(t2, s2)), {
+      return(.Ok(true));
+    });
+    if(try(self._eta(t2, s2)), {
+      return(.Ok(true));
+    });
+    if(try(self._eta(s2, t2)), {
+      return(.Ok(true));
+    });
+    if(try(self._eta_struct(t2, s2)), {
+      return(.Ok(true));
+    });
+    if(try(self._eta_struct(s2, t2)), {
+      return(.Ok(true));
+    });
+    self._units(t2, s2)
+  }),
+  /// Unfolds the two sides of `p` a definition at a time, the one with the
+  /// greater height first, until a look decides or neither unfolds.
+  _lazy : (fn(self : &mut Self, p : &mut _Two, ensures(match(&r, .Ok(.None) => ((self._delta(p.t) == NONE) && (self._delta(p.s) == NONE)), _ => true))) -> (r : Result(Option(bool), KernelError)))({
+    (mut(step) : _Step) = _Step.Continue;
+    while(step == _Step.Continue, {
+      match(try(self._offsets(p.t, p.s)), .Some(b) => return(.Ok(.Some(b))), .None => ());
+      if(self._eager || (!self.st.term(p.t).has_fvar && !self.st.term(p.s).has_fvar), {
+        v := try(self._reduce_nat(p.t));
+        if(v != NONE, {
+          return(.Ok(.Some(try(self.def_eq(v, p.s)))));
+        });
+        w := try(self._reduce_nat(p.s));
+        if(w != NONE, {
+          return(.Ok(.Some(try(self.def_eq(p.t, w)))));
+        });
+      });
+      step = try(self._lazy_step(p));
+    });
+    .Ok(if(step == _Step.Stuck, .None, .Some(step == _Step.Equal)))
+  }),
+  /// `n + 1` against `m + 1` is `n` against `m`, for literals and `Nat.succ`.
+  _offsets : (fn(self : &mut Self, t : u32, s : u32, ensures(match(&r, .Ok(.Some(_)) => self.nat_ok, _ => true))) -> (r : Result(Option(bool), KernelError)))({
+    if(!self.nat_ok, {
+      return(.Ok(.None));
+    });
+    a := self._as_nat(t);
+    b := self._as_nat(s);
+    if((a != NONE) && (b != NONE), {
+      return(.Ok(.Some(a == b)));
+    });
+    pt := self._before(t);
+    ps := self._before(s);
+    if((pt == NONE) || (ps == NONE), {
+      return(.Ok(.None));
+    });
+    .Ok(.Some(try(self.def_eq(pt, ps))))
+  }),
+  /// `n` when `t` is the literal `n + 1` or `Nat.succ n`, else `NONE`.
+  _before : (fn(self : &mut Self, t : u32, ensures((r == NONE) || (self.st.term(t).kind == T_APP) || self.st.is_nat(t))) -> (r : u32))({
+    n := self.st.term(t);
+    cond(
+      self.st.is_nat(t) => self._nat_pred(t),
+      ((n.kind == T_APP) && (n.a == self.known.nat_succ)) => n.b,
+      true => NONE
+    )
+  }),
+  /// `t` reduced when a projection is at its head and it reduces, else `NONE`.
+  _project : (fn(self : &mut Self, t : u32, ensures(match(&r, .Ok(x_out) => (x_out.* != t), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
+    if(self.st.term(head(&self.st, t)).kind != T_PROJ, {
+      return(.Ok(NONE));
+    });
+    w := try(self.whnf_core(t, false));
+    .Ok(if(w == t, NONE, w))
+  }),
+  _unfold_core : (fn(self : &mut Self, t : u32, requires(self._delta(t) != NONE), ensures(match(&r, .Ok(x_out) => (self.st.term(x_out.*).lbr == u32(0)), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
+    u := self._unfold(t);
+    self.whnf_core(u, true)
+  }),
+  _lazy_step : (fn(self : &mut Self, p : &mut _Two, ensures(match(&r, .Ok(.Stuck) => ((p.t == old(p.t)) && (p.s == old(p.s))), _ => true))) -> (r : Result(_Step, KernelError)))({
+    self._steps = (self._steps + u64(1));
+    if(self._steps > MAX_STEPS, {
+      return(.Err(.TooManySteps));
+    });
+    dt := self._delta(p.t);
+    ds := self._delta(p.s);
+    cond(
+      ((dt == NONE) && (ds == NONE)) => {
+        return(.Ok(.Stuck));
+      },
+      (ds == NONE) => {
+        // `expensive =?= x.1 a`: the projection is the cheap side.
+        q := try(self._project(p.s));
+        if(q != NONE, {
+          p.s = q;
+        }, {
+          p.t = try(self._unfold_core(p.t));
+        });
+      },
+      (dt == NONE) => {
+        q := try(self._project(p.t));
+        if(q != NONE, {
+          p.t = q;
+        }, {
+          p.s = try(self._unfold_core(p.s));
+        });
+      },
+      true => {
+        ht := self.env.consts(usize(dt)).hint;
+        hs := self.env.consts(usize(ds)).hint;
+        cond(
+          (ht > hs) => {
+            p.t = try(self._unfold_core(p.t));
+          },
+          (ht < hs) => {
+            p.s = try(self._unfold_core(p.s));
+          },
+          true => {
+            if((dt == ds) && (ht != HINT_OPAQUE) && (ht != HINT_ABBREV) && (self.st.term(p.t).kind == T_APP) && (self.st.term(p.s).kind == T_APP), {
+              // Equal arguments make equal applications, without unfolding.
+              if(self._unequal.get(p.t.min(p.s), p.t.max(p.s)) == NONE, {
+                lt := self.st.term(head(&self.st, p.t)).b;
+                ls := self.st.term(head(&self.st, p.s)).b;
+                if(try(self._levels_equal(lt, ls)), {
+                  if(try(self._args_equal(p.t, p.s)), {
+                    return(.Ok(.Equal));
+                  });
+                });
+                self._unequal.put(p.t.min(p.s), p.t.max(p.s), u32(1));
+              });
+            });
+            p.t = try(self._unfold_core(p.t));
+            p.s = try(self._unfold_core(p.s));
+          }
+        );
+      }
+    );
+    .Ok(
+      match(
+        try(self._quick(p.t, p.s)),
+        .Some(b) => if(b, _Step.Equal, _Step.Different),
+        .None => _Step.Continue
+      )
+    )
+  }),
+  /// `a.i` against `b.i`: unfolds the structures until they are equal or both
+  /// are constructor applications.
+  _lazy_projections : (fn(self : &mut Self, a : Term, b : Term, requires((a.kind == T_PROJ) && (b.kind == T_PROJ)), ensures(match(&r, .Ok(x_out) => (x_out.* || (a.c != b.c)), .Err(_) => true))) -> (r : Result(bool, KernelError)))({
+    (mut(p) : _Two) = _Two(t : a.c, s : b.c);
+    (mut(step) : _Step) = _Step.Continue;
+    while(step == _Step.Continue, {
+      step = try(self._lazy_step(&mut p));
+    });
+    if(step == _Step.Equal, {
+      return(.Ok(true));
+    });
+    x := self._field(p.t, a.a, a.b);
+    y := self._field(p.s, a.a, a.b);
+    if((x != NONE) && (y != NONE), {
+      return(self.def_eq(x, y));
+    });
+    self.def_eq(p.t, p.s)
+  }),
+  _apps_equal : (fn(self : &mut Self, t : u32, s : u32, ensures(match(&r, .Ok(b_out) => (!b_out.* || (self.st.term(t).kind == T_APP)), .Err(_) => true))) -> (r : Result(bool, KernelError)))({
+    if((self.st.term(t).kind != T_APP) || (self.st.term(s).kind != T_APP), {
+      return(.Ok(false));
+    });
+    mut(xs) := ArrayList(u32).new();
+    mut(ys) := ArrayList(u32).new();
+    f := spine(&self.st, t, &mut xs);
+    g := spine(&self.st, s, &mut ys);
+    if(xs.len() != ys.len(), {
+      return(.Ok(false));
+    });
+    if(!try(self.def_eq(f, g)), {
+      return(.Ok(false));
+    });
+    (mut(i) : usize) = usize(0);
+    while(i < xs.len(), i = (i + usize(1)), {
+      if(!try(self.def_eq(xs(i), ys(i))), {
+        return(.Ok(false));
+      });
+    });
+    .Ok(true)
+  }),
+  /// Whether `s` is `t` after eta: `s` is not a function and is made one, or it
+  /// is a recursor that lacks its major premise and reduces at any.
+  _eta : (fn(self : &mut Self, t : u32, s : u32, ensures(r.is_err() || (self.st.term(s).lbr == u32(0)))) -> (r : Result(bool, KernelError)))({
+    if((self.st.term(t).kind == T_LAM) && (self.st.term(s).kind != T_LAM), {
+      s0 := try(self.infer(s));
+      w := try(self.whnf(s0));
+      p := self.st.term(w);
+      if(p.kind != T_PI, {
+        return(.Ok(false));
+      });
+      v := self.st.bvar(u32(0));
+      b := self.st.app(s, v);
+      l := self.st.lam(p.d, p.info, p.a, b);
+      return(self.def_eq(t, l));
+    });
+    e := try(self._eta_recursor(s));
+    if(e == NONE, .Ok(false), self.def_eq(t, e))
+  }),
+  /// For a recursor `s` that lacks arguments up to its major premise, over a
+  /// K-like type or a structure: `s` as a function, with its body reduced. Or
+  /// `NONE`.
+  _eta_recursor : (fn(self : &mut Self, s : u32, ensures(match(&r, .Ok(x_out) => ((x_out.* == NONE) || (self.st.term(x_out.*).kind == T_LAM)), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
+    mut(args) := ArrayList(u32).new();
+    f := spine(&self.st, s, &mut args);
+    h := self.st.term(f);
+    i := if(h.kind == T_CONST, self.env.find(h.a), NONE);
+    if((i == NONE) || (self.env.consts(usize(i)).kind != C_REC), {
+      return(.Ok(NONE));
+    });
+    rec := self.env.recs(usize(self.env.consts(usize(i)).data));
+    ind := self.env.inductives(usize(self.env.consts(usize(self.env.find(rec.induct))).data));
+    at := (((usize(rec.num_params) + usize(rec.num_motives)) + usize(rec.num_minors)) + usize(rec.num_indices));
+    if((args.len() > at) || (!rec.k && !ind.flags.eta), {
+      return(.Ok(NONE));
+    });
+    t0 := try(self.infer(s));
+    (mut(ty) : u32) = try(self.whnf(t0));
+    mut(xs) := ArrayList(u32).new();
+    while(args.len() <= at, {
+      p := self.st.term(ty);
+      if(p.kind != T_PI, {
+        return(.Ok(NONE));
+      });
+      x := self._fresh(p, p.a);
+      xs.push(x);
+      args.push(x);
+      ty = instantiate1(&mut self.st, &mut self.sc, p.b, x);
+      ty = try(self.whnf(ty));
+    });
+    e := try(self._reduce_rec(f, &args));
+    if(e == NONE, {
+      return(.Ok(NONE));
+    });
+    .Ok(bind(&mut self.st, &mut self.sc, T_LAM, &xs, e, false))
+  }),
+  /// Whether `s` is `mk … a₁ a₂ …` for a structure and `t.1` is `a₁`, `t.2` is
+  /// `a₂`, … A constructor that lacks arguments is applied to variables first,
+  /// and `t` with it.
+  _eta_struct : (fn(self : &mut Self, t0 : u32, s0 : u32, ensures(match(&r, .Ok(b_out) => (!b_out.* || self._is_ctor_app(s0)), .Err(_) => true))) -> (r : Result(bool, KernelError)))({
+    if(!self._is_ctor_app(s0), {
+      return(.Ok(false));
+    });
+    mut(args) := ArrayList(u32).new();
+    h := self.st.term(spine(&self.st, s0, &mut args));
+    ctor := self.env.ctors(usize(self.env.consts(usize(self.env.find(h.a))).data));
+    if(!self.env.inductives(usize(self.env.consts(usize(self.env.find(ctor.induct))).data)).flags.eta, {
+      return(.Ok(false));
+    });
+    a := try(self.infer(t0));
+    (mut(b) : u32) = try(self.infer(s0));
+    if(!try(self.def_eq(a, b)), {
+      return(.Ok(false));
+    });
+    total := (usize(ctor.num_params) + usize(ctor.num_fields));
+    (mut(t) : u32) = t0;
+    while(args.len() < total, {
+      p := self.st.term(b);
+      if(p.kind != T_PI, {
+        return(.Ok(false));
+      });
+      x := self._fresh(p, p.a);
+      args.push(x);
+      t = self.st.app(t, x);
+      b = instantiate1(&mut self.st, &mut self.sc, p.b, x);
+    });
+    if(args.len() != total, {
+      return(.Ok(false));
+    });
+    (mut(i) : usize) = usize(ctor.num_params);
+    while(i < total, i = (i + usize(1)), {
+      x := self.st.proj(ctor.induct, u32(i - usize(ctor.num_params)), t);
+      if(!try(self.def_eq(x, args(i))), {
+        return(.Ok(false));
+      });
+    });
+    .Ok(true)
+  }),
+  /// Two values of one type that has only one value are equal.
+  _units : (fn(self : &mut Self, t : u32, s : u32, ensures(r.is_err() || (self.st.term(t).lbr == u32(0)))) -> (r : Result(bool, KernelError)))({
+    a0 := try(self.infer(t));
+    a := try(self.whnf(a0));
+    if(!try(self._unit_like(a)), {
+      return(.Ok(false));
+    });
+    b := try(self.infer(s));
+    self.def_eq(a, b)
+  }),
+  /// Whether the type `t` has one value by eta: a structure whose fields are
+  /// proofs or unit-like themselves, or a function into such a type.
+  _unit_like : (fn(self : &mut Self, t : u32, ensures(r.is_err() || (self.st.term(t).lbr == u32(0)))) -> (r : Result(bool, KernelError)))({
+    hit := self._unit.get(t, u32(0));
+    if(hit != NONE, {
+      return(.Ok(hit == u32(1)));
+    });
+    try(self._enter());
+    b := try(self._unit_like_core(t));
+    self._leave();
+    self._unit.put(t, u32(0), if(b, u32(1), u32(0)));
+    .Ok(b)
+  }),
+  _unit_like_core : (fn(self : &mut Self, t : u32, ensures(r.is_err() || (self.st.term(t).lbr == u32(0)))) -> (r : Result(bool, KernelError)))({
+    (mut(e) : u32) = try(self.whnf(t));
+    while(self.st.term(e).kind == T_PI, {
+      p := self.st.term(e);
+      x := self._fresh(p, p.a);
+      e = instantiate1(&mut self.st, &mut self.sc, p.b, x);
+      e = try(self.whnf(e));
+    });
+    mut(args) := ArrayList(u32).new();
+    h := self.st.term(spine(&self.st, e, &mut args));
+    i := if(h.kind == T_CONST, self.env.find(h.a), NONE);
+    if((i == NONE) || (self.env.consts(usize(i)).kind != C_INDUCTIVE), {
+      return(.Ok(false));
+    });
+    ind := self.env.inductives(usize(self.env.consts(usize(i)).data));
+    if(!ind.flags.eta || (args.len() != usize(ind.num_params)), {
+      return(.Ok(false));
+    });
+    c := self.env.consts(usize(self.env.find(self.st.list_at(ind.ctors, usize(0)))));
+    (mut(ty) : u32) = subst_levels(&mut self.st, &mut self.sc, c.ty, c.params, h.b);
+    (mut(j) : usize) = usize(0);
+    while(j < args.len(), j = (j + usize(1)), {
+      if(self.st.term(ty).kind != T_PI, {
+        return(.Ok(false));
+      });
+      ty = self.st.term(ty).b;
+    });
+    ty = instantiate(&mut self.st, &mut self.sc, ty, &args);
+    while(self.st.term(ty).kind == T_PI, {
+      p := self.st.term(ty);
+      if(!try(self.is_prop(p.a)), {
+        if(!try(self._unit_like(p.a)), {
+          return(.Ok(false));
+        });
+      });
+      x := self._fresh(p, p.a);
+      ty = instantiate1(&mut self.st, &mut self.sc, p.b, x);
+      ty = try(self.whnf(ty));
+    });
+    .Ok(true)
+  })
+);
+export(Known, Checker, MAX_DEPTH, MAX_STEPS, MAX_TERMS);
