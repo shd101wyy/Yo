@@ -1,0 +1,23 @@
+// expect: E0923
+// `a.r = &b.*.*;` stores a reference of origin `q`, read out of a parameter's referent, where `p` is declared.
+// issues/2026-12-22-a-reference-read-out-of-a-parameters-referent-is-stored-under-another-origin.md
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+T :: ArrayList(i32);
+S :: (fn(comptime(z) : Origin) -> comptime(Type))(struct(r : &(ArrayList(i32), z), n : i32));
+_put :: (fn(generic(p : Origin, q : Origin), a : &mut S(p), b : &mut&(T, q)) -> unit)({
+  a.r = &b.*.*;
+});
+main :: (fn() -> unit)({
+  mut(base) := T.new();
+  base.push(i32(1));
+  mut(o) := S(base)(r : &base, n : i32(0));
+  {
+    mut(xs) := T.new();
+    xs.push(i32(7));
+    mut(r) := &xs;
+    _put(&mut o, &mut r);
+  };
+  println(&o.r.index(usize(0)).*);
+});
+export(main);

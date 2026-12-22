@@ -1,0 +1,22 @@
+// expect: E0923
+// `.Some(b.*)` returns a reference of origin `q`, read out of a parameter's referent, where `p` is declared.
+// issues/2026-12-22-a-reference-read-out-of-a-parameters-referent-is-stored-under-another-origin.md
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+T :: ArrayList(i32);
+_put :: (fn(generic(p : Origin, q : Origin), b : &mut&(T, q), c : &(T, p)) -> Option(&(T, p)))({
+  .Some(b.*)
+});
+main :: (fn() -> unit)({
+  mut(base) := T.new();
+  base.push(i32(1));
+  mut(o) := Option(&T).None;
+  {
+    mut(xs) := T.new();
+    xs.push(i32(7));
+    mut(r) := &xs;
+    o = _put(&mut r, &base);
+  };
+  match(&o, .Some(v) => println(&v.*.index(usize(0)).*), .None => ());
+});
+export(main);
