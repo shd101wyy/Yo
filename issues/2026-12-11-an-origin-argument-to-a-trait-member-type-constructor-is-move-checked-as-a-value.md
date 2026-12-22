@@ -51,6 +51,8 @@ Make the projection-application argument check treat an `Origin` (and the other 
 
 The branch fixes the argument check (`_callee_param_comptime_flags`, `src/evaluator/calls/helper.yo`: a comptime-returning callee known only by its type reads the parameter flags its `fn(...)` type expression registered) and the constructor defect under it (`issues/fixed/2026-12-22-an-origin-constructor-that-returns-no-type-of-its-own-keeps-its-parameters-name.md`). `Self.Item(p)` and `L.Item(p)` check, and `lending-trait-two-items` is E0911 for an honest impl, concrete and generic.
 
+Resume from commit `83395e708b` of that branch (45bfd8f1f4 is the argument check, 022742410d the constructor fix, 83395e708b the rows and these docs; later commits on the branch change only this file). The constructor fix is also proposed alone on `v0293/origin-constructors`.
+
 It does not merge, because accepting the declaration opens two gaps:
 
 1. **An impl's `Item` may leave out the borrow its `next` returns.** With `next -> Option(Win(m))` over `self : &mut(Self, m)` and `Item(i)` declared as `Win(s)` (`s` is the source's origin), the impl is accepted, and a caller through `L <: Lending` holds two overlapping `&mut` items. Row `tests/origins/unsound/lending-trait-item-leaves-out-the-borrow.yo`. It is the constructor form of a hole that plain associated types have on develop: `issues/2026-12-22-an-impls-associated-type-may-leave-out-an-origin-its-members-result-holds.md`. What is missing:
