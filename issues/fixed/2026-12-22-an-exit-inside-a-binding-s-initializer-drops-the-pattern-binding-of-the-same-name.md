@@ -38,6 +38,9 @@ It takes an arm (or block) of the initializer that binds the name being initiali
 reference (`match(o, .Some(x) => …)` on `o : &Option(T)`) the C compiler refuses the file. In a task or a generator the outer `x` has a
 slot of its own, and its `Drop` ran on the empty slot (`drop 0`).
 
+A `continue` or `break` does the same before the declaration too, outside any initializer: in a loop body,
+`match(o, .Some(x) => { if(c, { continue; }); }, .None => ()); x := …;` dropped the borrowed `x`.
+
 Workaround for v0.2.91 and earlier: give the two variables different names.
 
 ## Root cause
@@ -53,7 +56,8 @@ name on that stack.
 
 The generator keeps the left sides of the bindings whose initializer it is generating
 (`FunctionGenerationContext.initializing_patterns`). Both gates ask `drop_target_is_being_initialized`: a drop whose
-variable is declared (by token) in one of them has nothing to release at that exit. The drops an exit attaches for a
+variable is declared (by token) in one of them has nothing to release at that exit. The loop-exit gate also compares
+the positions of the exit and the declaration, as the return gate already did. The drops an exit attaches for a
 local moved later (`early_return_only_deferred_drop_expressions`) already skip the binding's own statement, by
 position.
 

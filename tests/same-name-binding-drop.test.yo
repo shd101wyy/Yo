@@ -330,6 +330,39 @@ test("both shapes in a task, with and without a wait before the exit", {
     assert(t == "+1 +3 -3 -1 +1 +3 +20 -20 -3 -1 ", &t);
   });
 });
+/// Exits before the later local of the loop body, in a task that waits.
+_task_loop :: (fn(log : &Rc(Log), io : Io) -> Impl(Future(u32)))({
+  l := Rc.clone(log);
+  io.async((io : Io) => {
+    o := _some(&l, u32(1));
+    mut(i) := u32(0);
+    while(i < u32(4), {
+      i = (i + u32(1));
+      match(
+        &o,
+        .Some(x) => {
+          if(x.*.id == i, {
+            continue;
+          });
+          if(i == u32(3), {
+            break;
+          });
+        },
+        .None => ()
+      );
+      x := _mk(&l, u32(20) + i);
+      io.await(yield_now(io));
+      _note(&l, `x${x.id} `);
+    });
+    i
+  })
+});
+test("exits before the later local of a loop in a task", {
+  l := _log();
+  assert(io.await(_task_loop(&l, io)) == u32(3), "the loop");
+  t := _text(&l);
+  assert(t == "+1 +22 x22 -22 -1 ", &t);
+});
 _items :: (fn(log : &Rc(Log), a : u32) -> Impl(Iterator(Item := u32)))({
   l := Rc.clone(log);
   gen({ l, a }() => {
