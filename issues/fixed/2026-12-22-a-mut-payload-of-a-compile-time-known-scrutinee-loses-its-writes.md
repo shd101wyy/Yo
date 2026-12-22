@@ -28,7 +28,7 @@ Measured on v0.2.91, output against the expected value:
 - Wrong: a write to the payload, once, in a loop, or in a guarded arm; the same with a `::` constant as the scrutinee, with a bare `mut(v)` pattern, and with a tuple pattern `(mut(p), k)`; a write to a struct payload's field in a loop; `f(&mut v)` with a struct payload and `f(&mut v.n)`, whose write is lost; a payload with a `Drop`, whose drop sees the old value.
 - Refused although correct: `p := &mut v` and `r := &v` ("compile-time value with no runtime storage to alias"), and `&mut v` in a closure's capture list ("A borrow capture cannot name `v`: it is a compile-time value with no runtime storage").
 - Does not compile in C: a write to a nested field, `p.b.n = …`.
-- Accepted although wrong: returning a borrow of the payload (`.Some(v) => .Some(&v)`), writing it while a `&` borrow of it is live, and moving it while it is lent.
+- Accepted although wrong: returning a borrow of the payload (`.Some(v) => .Some(&v)`), storing one in a holder that outlives the `match` (`o = .Some(&v)`), writing the payload while a `&` borrow of it is live, and moving it while it is lent.
 
 Workaround on v0.2.91: rebind the payload, `.Some(v0) => { mut(v) := v0; … }`.
 
@@ -40,7 +40,7 @@ Workaround on v0.2.91: rebind the payload, `.Some(v0) => { mut(v) := v0; … }`.
 
 A known scrutinee selects the arm and nothing else. In code that runs, a payload is a run-time binding (`_payload_stays_compile_time`); an immutable one keeps its known value, so it can still be an array length or a type argument, and a `mut` one has none. A payload stays a compile-time binding where the `match` is compile-time code itself (a module-level value, a function that returns a compile-time value, a compile-time execution) and where its type has no run-time form.
 
-A borrow of the payload STORED in a holder outside the `match` is judged by the scope of the pattern's names; that scope is missing for a run-time scrutinee too, and lane `v0292/binding-ranges` adds it.
+One form is still accepted: a borrow of a payload whose type is `Copy` (`Option(i32)`), stored in a holder that outlives the `match`. It is not about a known scrutinee: a run-time `Option(i32)` does the same, because the names of a pattern over a `Copy` value have no scope end. Lane `v0292/binding-ranges` adds it.
 
 ## Tests
 
