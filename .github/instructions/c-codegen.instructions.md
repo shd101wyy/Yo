@@ -359,7 +359,7 @@ A value built once per type belongs in a `generic(T : Type)` function body (`tab
 `_generate_index_trait_call` (`src/codegen/exprs/generation.yo`) emits `value(arg)` dispatched through the Index trait:
 
 - The builtin `__yo_array_index` is inlined as `(&((&value)->data[idx]))` (through the safe-mode subscript check). Index methods backed only by a builtin are detected by `is_function_value_with_only_builtin_yo_inline_function_call` (`src/codegen/utils/index.yo`) and get no standalone C definition; the expansion is inlined at each call site.
-- Other methods (ArrayList, HashMap, …) become a named call (`_index_method_call_by_name`). Range indexing of a collection dispatches to `slice_copy` methods (owned copies); a `str` range is `str`'s `Index(Range(usize))` projection, whose receiver is passed as its fat pair (`_index_receiver_lend`), not `&recv`, and a `String` range is `String`'s, a sized receiver passed as `&recv`.
+- Other methods (ArrayList, HashMap, …) become a named call (`_index_method_call_by_name`). A range of an `ArrayList` or an `Array` is its `Index(Range(usize))` impl, a `[T]` place (an `Array`'s element index stays the builtin above); a `str` range is `str`'s `Index(Range(usize))` projection, whose receiver is passed as its fat pair (`_index_receiver_lend`), not `&recv`, and a `String` range is `String`'s, a sized receiver passed as `&recv`.
 - The pointer result is auto-dereferenced unless `ExprInfo.is_index_trait_address_of` is set: `addr_of(arr(i))` / `&arr(i)` keeps the pointer (`generate_address_of`, `src/codegen/exprs/ptr-fns.yo`).
 - A zero-sized element (`Array(unit, N)`) has no `data` member: its value emits nothing, its address is `((void*)0)`.
 

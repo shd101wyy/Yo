@@ -102,7 +102,7 @@ Row :: struct(a : Array(i32, 3));
 impl(Row, Peek(Target : [i32], peek : (fn(self : &Self) -> &Self.Target)(&self.a.*)));
 ```
 
-On `[T]` the standard library provides `len`, `is_empty`, `contains`, `split_at`, `split_at_mut`, `chunks`, `windows`, range views, `==` and hashing. A `[T]` has no element subscript yet, but a RANGE of it is a place: `&s(a .. b)` and `&s(a ..= b)` are `&[T]` views over those elements, borrowed with `s`'s origin, an end past `len()` clamped to it and a start past the end empty — `str`'s range policy. `s.split_at(mid)` returns the first `mid` elements and the rest as two `&[T]`, and `s.split_at_mut(mid)` as two `&mut [T]` that are live together, so a function can write one half while it reads or writes the other. Both halves borrow `s`'s owner for as long as either lives (a `push` on the list meanwhile is E0911, because it needs `&mut`), and `mid > s.len()` panics:
+On `[T]` the standard library provides `len`, `is_empty`, `contains`, `split_at`, `split_at_mut`, `chunks`, `windows`, `to_owned`, element subscripts, range views, `==` and hashing. `s(i)` reads element `i` and, through a `&mut [T]`, `s(i) = v` writes it; an index at or past `len()` panics. A RANGE of a slice is a place too: `&s(a .. b)` and `&s(a ..= b)` are `&[T]` views over those elements, borrowed with `s`'s origin, an end past `len()` clamped to it and a start past the end empty — `str`'s range policy. `s.split_at(mid)` returns the first `mid` elements and the rest as two `&[T]`, and `s.split_at_mut(mid)` as two `&mut [T]` that are live together, so a function can write one half while it reads or writes the other. Both halves borrow `s`'s owner for as long as either lives (a `push` on the list meanwhile is E0911, because it needs `&mut`), and `mid > s.len()` panics:
 
 ```yo
 { assert } :: import("std/assert");
@@ -258,9 +258,12 @@ i32_array.len(); // 3, compile-time known
 There is no heap-backed slice type in Yo. Views that could dangle when
 the underlying buffer is freed are excluded by construction:
 
-- **Range operations COPY.** On `ArrayList(T)`, `xs(a..b)`
-  and `xs(a..=b)` lower to `slice_copy` / `slice_copy_inclusive` and
-  produce an independent owned value, not a window into the source.
+- **A range is a borrowed window.** On an `Array(T, N)`, an `ArrayList(T)`
+  or a `[T]`, `&xs(a..b)` and `&xs(a..=b)` are a `&[T]` over the same
+  elements, borrowed from `xs`: while it is live, `xs` cannot grow, move or be
+  written. An end past the length clamps to it, and a start past the end
+  gives an empty slice. `xs(a..b).to_owned()` clones the elements into an
+  independent `ArrayList(T)`.
 - **A `&str` is a borrow, checked as one.** `&s(a..b)` on a `str` is a
   `&str` over the same bytes with the origin of `s`, so it cannot outlive
   what `s` borrows; a range of a string literal is `&(str, static)`. A
