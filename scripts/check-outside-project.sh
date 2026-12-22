@@ -15,7 +15,7 @@ set -euo pipefail
 PROJECT_URL=https://github.com/shd101wyy/markdown-yo
 # A commit, never a branch: the job measures the compiler, so the program it
 # compiles stays fixed.
-PROJECT_COMMIT=9da8fd80239c18fcb222484e48f549422e13cedd
+PROJECT_COMMIT=662c432c7a0e06bbd6bc49908bbabb55764cf219
 # `test(...)` cases at PROJECT_COMMIT: a run that collected none must not pass.
 PROJECT_MIN_TESTS=16
 
