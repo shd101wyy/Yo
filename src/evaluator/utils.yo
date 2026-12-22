@@ -154,8 +154,9 @@ pragma(Pragma.AllowUnsafe);
 { eprintln } :: import("std/fmt");
 { EvalValue, EvalValueNode, is_unknown_val, is_type_value, is_var_ref, is_func_val, lookup_type_ctor_value, lookup_enum_cfid } :: import("../value.yo");
 { struct_final_type_arguments, enum_final_recorded_args } :: import("../types/creators.yo");
-{ is_origin_kind, fn_trait_base_serves, TypeValue, TypeValueNode, t_refine_inner, SharedList, no_flags, no_types, fn_param_mut_ref_flags, fn_param_by_value_flags, fn_param_is_by_value, fn_param_slots, fn_result_is_ref, fn_result_is_mut_ref, fn_result_origin_names, fn_result_composite_origin_names, fn_param_in_result_origin, fn_param_pointee_in_result_origin, fn_result_slot, fn_result_spells_static, shared_list, t_slot_is_mut_ref, t_slot_is_borrow, t_slot_pointee, t_reference, t_reference_with_origin, t_origin_named, t_origin_spelled_names, t_origin_elided, is_static_origin, origin_names_contain } :: import("../types/definitions.yo");
+{ is_origin_kind, fn_trait_base_serves, TypeValue, TypeValueNode, t_refine_inner, SharedList, no_flags, no_types, fn_param_mut_ref_flags, fn_param_by_value_flags, fn_param_is_by_value, fn_param_slots, fn_result_is_ref, fn_result_is_mut_ref, fn_result_origin_names, fn_result_composite_origin_names, fn_result_elides_origin, fn_param_in_result_origin, fn_param_pointee_in_result_origin, fn_result_slot, fn_result_spells_static, shared_list, t_slot_is_mut_ref, t_slot_is_borrow, t_slot_pointee, t_reference, t_reference_with_origin, t_origin_named, t_origin_spelled_names, t_origin_elided, is_static_origin, origin_names_contain } :: import("../types/definitions.yo");
 { is_never_type, is_cell_primitive_type, is_unit_type, is_function_type, is_function_type_and_returns_comptime_value, is_box_type, is_dyn_type, is_reference_struct_type, is_atomic_reference_struct_type, is_reference_enum_type, is_primitive_type, is_pointer_type, is_bool_type, is_array_type, is_struct_type, is_tuple_type, is_some_type, is_type_kind, is_type_parameter_type, cell_handle_view, is_atomic_counted_handle_type, is_counted_cell_type, is_arc_type, is_counted_handle_value_type, unique_box_payload_type, is_fn_trait_type, is_trait_type, is_comptime_string_type, is_str_reference_type, is_unsafe_cell_type } :: import("../types/guards.yo");
+{ specialized_base_of } :: import("./builtins/contracts.yo");
 { get_func_type, is_fn_ctfe_clone, is_closure_fn, is_io_async_sm_closure } :: import("../function-value.yo");
 { are_types_compatible, are_types_compatible_exact, impl_dispatch_hint } :: import("../types/compatibility.yo");
 { type_to_string, type_to_string_for_message, type_key_epoch } :: import("../types/string.yo");
@@ -12637,15 +12638,11 @@ _origin_of_into :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, out
             // A reference root: the reference the parameter receives
             // (`_origin_of_reference_arg_into`).
             // A stored root (rule U) reaches the result whatever its type says.
-            if(
-              ra.by_value && !ra.stored,
-              {
-                ra_held := ArrayList(OriginRootPlace).new();
-                _origin_held_into(&ra.arg, env, ctx, &mut ra_held, depth + u32(1));
-                _push_reached_by_result(&ra_held, &stripped, &call_ft, &ra.label, &ra.arg, env, ctx, out);
-              },
-              if(ra.by_value, _origin_held_into(&ra.arg, env, ctx, out, depth + u32(1)), _origin_of_reference_arg_into(&ra.arg, ra.is_mut, env, ctx, out, depth + u32(1)))
-            );
+            if(ra.by_value && !ra.stored, {
+              ra_held := ArrayList(OriginRootPlace).new();
+              _origin_held_into(&ra.arg, env, ctx, &mut ra_held, depth + u32(1));
+              _push_reached_by_result(&ra_held, &stripped, &call_ft, &ra.label, &ra.arg, env, ctx, out);
+            }, if(ra.by_value, _origin_held_into(&ra.arg, env, ctx, out, depth + u32(1)), _origin_of_reference_arg_into(&ra.arg, ra.is_mut, env, ctx, out, depth + u32(1))));
           },
           .None => ()
         );
@@ -13808,24 +13805,21 @@ _origin_carrying_roots_shallow :: (fn(e : &AstExpr, env : &Environment, ctx : &E
       recv_slot := match(&oc_ft, .Some(oc_t) => fn_param_slots(oc_t).get(usize(0)), .None => Option(TypeValue).None);
       recv_place := ast_expr_strip_borrow_marker(&recv);
       if(recv_mode == u8(2), {
-        if(
-          ast_expr_is_atom(&recv_place),
-          {
-            _holder_roots_into(&recv_place, env, ctx, out);
-            recv_held := ArrayList(OriginRootPlace).new();
-            _param_place_held_into(&recv_place, &ArrayList(String).new(), env, ctx, &mut recv_held);
-            _push_reached_by_result(&recv_held, &stripped, &oc_ft, &match(&oc_ft, .Some(oc_t) => _param_label_at(oc_t, usize(0)), .None => String.new()), &recv_place, env, ctx, out);
-          },
-          // A pointee-carrying receiver that is no atom — a temporary
-          // cursor, `(&xs).into_iter().next()`, an adapter's
-          // `.skip(…).next()` — contributes what the receiver EXPRESSION
-          // holds: the cursor a call made holds the places that call lent
-          // (R-CALL over the receiver), exactly as a bound cursor's
-          // registered entries do (audit A14; without this the item
-          // `next()` returns froze nothing and the collection could be
-          // reallocated under it).
-          _origin_of_into(&recv_place, env, ctx, out, u32(1))
-        );
+        if(ast_expr_is_atom(&recv_place), {
+          _holder_roots_into(&recv_place, env, ctx, out);
+          recv_held := ArrayList(OriginRootPlace).new();
+          _param_place_held_into(&recv_place, &ArrayList(String).new(), env, ctx, &mut recv_held);
+          _push_reached_by_result(&recv_held, &stripped, &oc_ft, &match(&oc_ft, .Some(oc_t) => _param_label_at(oc_t, usize(0)), .None => String.new()), &recv_place, env, ctx, out);
+        }, 
+        // A pointee-carrying receiver that is no atom — a temporary
+        // cursor, `(&xs).into_iter().next()`, an adapter's
+        // `.skip(…).next()` — contributes what the receiver EXPRESSION
+        // holds: the cursor a call made holds the places that call lent
+        // (R-CALL over the receiver), exactly as a bound cursor's
+        // registered entries do (audit A14; without this the item
+        // `next()` returns froze nothing and the collection could be
+        // reallocated under it).
+        _origin_of_into(&recv_place, env, ctx, out, u32(1)));
       });
       // A receiver the result's spelled origin names (`-> H(T, self)`) is a
       // root at its own place even when its pointee also reaches a binder
@@ -15026,6 +15020,35 @@ _push_reached_by_result :: (
     });
   });
 });
+/// The type of the callee of `call` as its definition writes it, also for a
+/// specialized callee, whose own slots spell the caller's types and elide the
+/// impl's origin parameters. `_callee_definition_type` for a callee that is no
+/// known function.
+_callee_written_type :: (
+  fn(call : &AstExpr, ft : &Option(TypeValue), ctx : &EvalContext, ensures(r.is_some() || (ft.is_none() || !ast_expr_is_atom(call)))) -> (r : Option(TypeValue))
+)({
+  value := match(
+    lookup_method_callee_value(ast_expr_id(call)),
+    .Some(v) => Option(EvalValue).Some(v),
+    .None => match(
+      call,
+      Rc(.FnCall(_, callee, _, _, _)) => match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&callee.*)), .Some(ci) => ci.value(), .None => Option(EvalValue).None),
+      Rc(.Atom(_, _)) => Option(EvalValue).None
+    )
+  );
+  match(
+    &value,
+    .Some(Rc(.FuncVal(fv, _))) => {
+      base := match(specialized_base_of(&fv.*.*.func_id), .Some(b) => b, .None => fv.*.*.func_id.clone());
+      written := get_func_type(&base);
+      if(is_function_type(&written), {
+        return(Option(TypeValue).Some(written));
+      });
+    },
+    _ => ()
+  );
+  _callee_definition_type(call, ft, ctx)
+});
 /// The origins of the argument place `arg` that the result of `call` may hold
 /// through the parameter `label`: at every position where the definition's
 /// slot writes an origin or a type variable the definition's result mentions,
@@ -15034,7 +15057,7 @@ _push_reached_by_result :: (
 _result_reached_names :: (
   fn(call : &AstExpr, ft : &Option(TypeValue), label : &String, arg : &AstExpr, env : &Environment, ctx : &EvalContext, ensures(r.is_none() || (label.len() > usize(0)))) -> (r : Option(ArrayList(String)))
 )({
-  def_ft := match(_callee_definition_type(call, ft, ctx), .Some(t) => t, .None => return(Option(ArrayList(String)).None));
+  def_ft := match(_callee_written_type(call, ft, ctx), .Some(t) => t, .None => return(Option(ArrayList(String)).None));
   result := fn_result_slot(&def_ft);
   if((label.len() == usize(0)) || _type_has_elided_origin(&result, u32(0)), {
     return(Option(ArrayList(String)).None);
@@ -15362,9 +15385,13 @@ body_definition_type :: (
       fb.kind,
       .FunctionBody => {
         ft = fb.func_type.clone();
-        match(&fb.func_value, .Some(Rc(.FuncVal(fv, _))) => {
-          func_id = fv.*.*.func_id.clone();
-        }, _ => ());
+        match(
+          &fb.func_value,
+          .Some(Rc(.FuncVal(fv, _))) => {
+            func_id = fv.*.*.func_id.clone();
+          },
+          _ => ()
+        );
       },
       _ => ()
     ),
@@ -15431,7 +15458,10 @@ _pos_outer_scope :: (fn(ensures(r.inst.is_none())) -> (r : _PosScope))(
   _PosScope(inst : Option(TypeValue).None, path : String.new(), names : ArrayList(String).new(), resolved : ArrayList(ArrayList(String)).new(), arg_names : ArrayList(ArrayList(String)).new())
 );
 _instance_type_arguments :: (
-  fn(inst : &TypeValue, ensures(match(inst, Rc(.Struct({ type_arguments : a })) => (r.len() == a.len()), _ => true))) -> (r : SharedList(TypeValue))
+  fn(
+    inst : &TypeValue,
+    ensures(match(inst, Rc(.Struct({ type_arguments : a })) => (r.len() == a.len()), _ => true))
+  ) -> (r : SharedList(TypeValue))
 )(
   match(inst, Rc(.Struct({ type_arguments : st_a })) => Rc.clone(st_a), Rc(.EnumT({ type_arguments : en_a })) => Rc.clone(en_a), _ => no_types())
 );
@@ -17041,6 +17071,7 @@ bind_join :: (fn(variable : &Variable, value : &AstExpr, env : &Environment, ctx
   // expected type (`.Some(b)` read as `Option(&(i32, p))`) is still judged
   // by what it holds. In a generic body the origin parameters are RIGID
   // (O2): `p` and `q` are distinct names whatever a caller binds them to.
+  try(_type_variable_store_check(variable, &Option(AstExpr).None, &roots, value, env, ctx));
   hv_ty := match(param_declared_origin_slot(variable, env, ctx), .Some(ds) => ds, .None => variable_slot_type(variable));
   holder_ty := cond(
     t_slot_is_borrow(&hv_ty) => t_slot_pointee(&hv_ty),
@@ -17323,6 +17354,7 @@ place_write_join :: (fn(root : &Variable, value : &AstExpr, env : &Environment, 
     .Some(ds) => t_slot_pointee(&ds),
     .None => if(t_slot_is_borrow(&root_slot) && (variable_holder_roots(root).len() == usize(0)), t_slot_pointee(&root_slot), t_slot_pointee(&variable_value_type(root)))
   );
+  try(_type_variable_store_check(root, &lhs, &roots, value, env, ctx));
   holder_names := _written_part_origin_names(root, &lhs, env, ctx);
   if(holder_names.len() == usize(0), {
     origin_param_names_of(&holder_ty, &mut holder_names, u32(0));
@@ -17345,6 +17377,77 @@ place_write_join :: (fn(root : &Variable, value : &AstExpr, env : &Environment, 
     return(.Ok(()));
   });
   try(bind_join_roots_for(root, &roots, ast_expr_token(value), env, ctx, kill : false));
+  .Ok(())
+});
+/// A store into the part of the parameter `root` that the written place `lhs`
+/// reaches (`root.*` without one), where the definition writes a type variable
+/// and no origin (`e : &mut E`): only what came in under that variable may flow
+/// there. A value holding an origin the definition writes elsewhere, a held
+/// origin of `roots` or a reference parameter's own, is E0923, whatever type a
+/// caller binds the variable to.
+_type_variable_store_check :: (
+  fn(root : &Variable, lhs : &Option(AstExpr), roots : &ArrayList(OriginRootPlace), value : &AstExpr, env : &Environment, ctx : &EvalContext, ensures((roots.len() > usize(0)) || r.is_ok())) -> (r : Result(unit, AnyError))
+)({
+  slot := match(_param_declared_slot(root, env, ctx), .Some(sl) => rigid_param_slot(&sl, &root.*.*.name), .None => return(.Ok(())));
+  steps := ArrayList(String).new();
+  match(
+    lhs,
+    .Some(l) => {
+      _ := _pos_place_path(l, &mut steps);
+    },
+    .None => ()
+  );
+  end := match(_pos_type_path_walk(&slot, &String.new(), &_param_value_path(&slot, &steps)), .Some(e) => e, .None => return(.Ok(())));
+  vars := ArrayList(String).new();
+  type_var_ids_of(&end.ty, &mut vars, u32(0), true);
+  names := ArrayList(String).new();
+  seen := ArrayList(String).new();
+  _pos_origin_names_into(&end.ty, &String.new(), &end.path, &end.scope, &mut names, &mut seen, u32(0));
+  if((vars.len() == usize(0)) || (names.len() > usize(0)), {
+    return(.Ok(()));
+  });
+  (ri : usize) = usize(0);
+  while(ri < roots.len(), ri = (ri + usize(1)), {
+    rp := roots(ri).clone();
+    offending := match(
+      held_origin_name(&rp.place.root_name),
+      .Some(hn) => Option(String).Some(hn),
+      .None => match(
+        get_variables_from_env(env, rp.place.root_name.clone()).last().cloned(),
+        .Some(rv) => if(
+          (rp.place.root_name != root.*.*.name) && is_body_parameter(&rv, env),
+          match(
+            param_declared_origin_slot(&rv, env, ctx),
+            .Some(ds) => {
+              own := ArrayList(String).new();
+              origin_param_names_of(&ds, &mut own, u32(0));
+              own.get(usize(0)).cloned()
+            },
+            .None => Option(String).None
+          ),
+          Option(String).None
+        ),
+        .None => Option(String).None
+      )
+    );
+    match(
+      offending,
+      .Some(n) => try(
+        raise_flow_violation(
+          with_code(
+            format_error_message_with_help(
+              ast_expr_token(value),
+              `Cannot store \`${ast_expr_to_string(value)}\` through \`${root.*.*.name}\`: the value holds ${origin_name_phrase(&n)}, and the place is declared as \`${type_to_string(&end.ty)}\`, a type parameter that names no origin; it holds only a value passed in at that type.`,
+              Option(String).Some(`take the value at the same type, or write the reference and its origin in the type of \`${root.*.*.name}\``)
+            ),
+            E_ORIGIN_MISMATCH
+          ),
+          ctx
+        )
+      ),
+      .None => ()
+    );
+  });
   .Ok(())
 });
 /// The origins the written place `lhs` of the parameter `root` names, none
@@ -19100,14 +19203,17 @@ return_check :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> Res
   .Ok(())
 });
 /// `return_check` for a held-origin entry `p`: a result whose type spells its
-/// origins must list it, and one over `static` holds none. An elided result
-/// origin admits every parameter's.
+/// origins must list it, one over `static` holds none, and one that writes no
+/// origin holds none either: `-> Option(E)` holds only what came in as an `E`,
+/// whatever type a caller binds `E` to. An elided origin admits every
+/// parameter's.
 _return_check_held_origin :: (
   fn(p : &LocalBorrowPlace, at : &Token, ctx : &EvalContext, ensures(p.root_name.starts_with(HELD_ORIGIN_ROOT_PREFIX) || r.is_ok())) -> (r : Result(unit, AnyError))
 )({
   rt := match(body_definition_type(ctx), .Some(t) => t, .None => return(.Ok(())));
   is_static := (fn_result_spells_static(&rt) || type_spells_checked_static(&fn_result_slot(&rt)));
-  listed := match(fn_result_composite_origin_names(&rt), .Some(ns) => held_origin_in_result(&rt, &ns, p), .None => true);
+  names := match(fn_result_origin_names(&rt), .Some(on) => Option(SharedList(String)).Some(on), .None => fn_result_composite_origin_names(&rt));
+  listed := match(&names, .Some(ns) => held_origin_in_result(&rt, ns, p), .None => fn_result_elides_origin(&rt));
   if(listed && !is_static, {
     return(.Ok(()));
   });
