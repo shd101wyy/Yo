@@ -1,0 +1,41 @@
+// expect: E0911
+// `lending-trait-two-items` with a struct item, through a generic call.
+pragma(Pragma.AllowUnsafe);
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+Lending :: trait(
+  Item : (fn(comptime(t) : Origin) -> comptime(Type)),
+  next : (fn(generic(n : Origin), self : &mut(Self, n)) -> Option(Self.Item(n)))
+);
+MutWin :: (fn(comptime(s) : Origin) -> comptime(Type))(struct(xs : &mut([i32], s), n : usize, at : usize));
+Win :: (fn(comptime(w) : Origin) -> comptime(Type))(struct(view : &mut([i32], w)));
+impl(
+  generic(s : Origin),
+  MutWin(s),
+  Lending(
+    Item : Win,
+    next : (fn(generic(m : Origin), self : &mut(Self, m)) -> Option(Win(m)))({
+      if((self.at + self.n) > self.xs.len(), {
+        return(.None);
+      });
+      base := unsafe(__yo_slice_ptr(&self.xs.*));
+      // SAFETY: `at + n <= len`, so the window lies inside the slice `xs` lends.
+      w := unsafe(__yo_slice_from_raw_parts(__yo_ptr_add(&base, self.at), self.n));
+      self.at = (self.at + usize(1));
+      .Some(Win(m)(view : &mut w.*))
+    })
+  )
+);
+step :: (fn(generic(L : Type, g : Origin), l : &mut(L, g), where(L <: Lending)) -> Option(L.Item(g)))(l.next());
+main :: (fn() -> unit)({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  xs.push(i32(2));
+  xs.push(i32(3));
+  mut(it) := MutWin(xs)(xs : &mut xs.*, n : usize(2), at : usize(0));
+  a := step(&mut it);
+  b := step(&mut it);
+  println(a.is_some());
+  println(b.is_some());
+});
+export(main);
