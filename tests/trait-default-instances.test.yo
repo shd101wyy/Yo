@@ -1,0 +1,129 @@
+//! Every `impl` that takes a trait's `?=` default has its own copy of the
+//! closures and generators the default makes
+//! (issues/fixed/2026-12-23-two-impls-that-take-one-trait-default-share-its-closure-and-generator-bodies.md).
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+lent :: (fn(f : &Impl(Fn() -> usize)) -> usize)(f());
+twice :: (fn(f : &mut Impl(FnMut() -> usize)) -> usize)({
+  _first := f();
+  f()
+});
+/// Every default reads `Self` in a closure, `gen` or `coro` body alone:
+/// neither a capture nor a signature names it.
+Measured :: trait(
+  width : (fn(self : &Self) -> usize),
+  (sizes : (fn(self : &Self) -> (r : Impl(Iterator(Item := usize))))) ?= (
+    self -> gen(() => {
+      yield(size_of(Self));
+    })
+  ),
+  (sizes_literal : (fn(self : &Self) -> (r : Impl(Iterator(Item := usize))))) ?= (fn(self : &Self) -> (r : Impl(Iterator(Item := usize))))(
+    gen(() => {
+      yield(size_of(Self));
+    })
+  ),
+  (sizes_after : (fn(self : &Self) -> (r : Impl(Iterator(Item := usize))))) ?= (
+    self -> {
+      n := usize(2);
+      gen({ n }() => {
+        mut(i) := usize(0);
+        while(i < n, {
+          yield(size_of(Self));
+          i = (i + usize(1));
+        });
+      })
+    }
+  ),
+  (sizer : (fn(self : &Self) -> (r : Impl(Fn() -> usize)))) ?= (self -> (() => size_of(Self))),
+  (sizer_literal : (fn(self : &Self) -> (r : Impl(Fn() -> usize)))) ?= (fn(self : &Self) -> (r : Impl(Fn() -> usize)))(() => size_of(Self)),
+  (counter : (fn(self : &Self) -> (r : Impl(FnMut() -> usize)))) ?= (
+    self -> {
+      n := usize(0);
+      { n }() => {
+        n = (size_of(Self) + n);
+        n
+      }
+    }
+  ),
+  (lends : (fn(self : &Self) -> usize)) ?= (self -> lent(&(() => size_of(Self)))),
+  (nests : (fn(self : &Self) -> usize)) ?= (self -> lent(&(() => lent(&(() => size_of(Self)))))),
+  (scales : (fn(self : &Self, xs : &ArrayList(usize)) -> usize)) ?= (
+    (self, xs) -> {
+      mut(sum) := usize(0);
+      for(xs.iter().map(x => (size_of(Self) * x.*)), v => {
+        sum = (sum + v);
+      });
+      sum
+    }
+  ),
+  (sums : (fn(self : &Self) -> usize)) ?= (
+    self -> {
+      mut(sum) := usize(0);
+      for(self.sizes(), v => {
+        sum = (sum + v);
+      });
+      sum
+    }
+  ),
+  (asks : (fn(self : &Self) -> usize)) ?= (
+    self -> {
+      f := self.sizer();
+      lent(&f)
+    }
+  )
+);
+Small :: struct(a : u8);
+Wide :: struct(b : u64);
+impl(Small, Measured(width : (fn(self : &Self) -> usize)(usize(1))));
+impl(Wide, Measured(width : (fn(self : &Self) -> usize)(usize(8))));
+CellOf :: (fn(comptime(U) : Type) -> comptime(Type))(struct(cell : U));
+impl(generic(U : Type), CellOf(U), Measured(width : (fn(self : &Self) -> usize)(size_of(U))));
+first :: (fn(o : Option(usize)) -> usize)(o.unwrap_or(usize(0)));
+/// Through the bound, as a generic caller reads the defaults.
+check :: (fn(generic(S : Type), s : &S, where(S <: Measured)) -> unit)({
+  w := s.width();
+  mut(a) := s.sizes();
+  assert(first(a.next()) == w, "sizes");
+  mut(b) := s.sizes_literal();
+  assert(first(b.next()) == w, "sizes_literal");
+  mut(c) := s.sizes_after();
+  assert(first(c.next()) == w, "sizes_after, the first");
+  assert(first(c.next()) == w, "sizes_after, the second");
+  assert(c.next().is_none(), "sizes_after ends");
+  d := s.sizer();
+  assert(d() == w, "sizer");
+  assert(lent(&d) == w, "sizer, lent");
+  e := s.sizer_literal();
+  assert(lent(&e) == w, "sizer_literal, lent");
+  mut(f) := s.counter();
+  assert(twice(&mut f) == (w * usize(2)), "counter");
+  assert(s.lends() == w, "lends");
+  assert(s.nests() == w, "nests");
+  mut(xs) := ArrayList(usize).new();
+  xs.push(usize(1));
+  xs.push(usize(2));
+  assert(s.scales(&xs) == (w * usize(3)), "scales");
+  assert(s.sums() == w, "sums");
+  assert(s.asks() == w, "asks");
+});
+test("two impls, through the bound", {
+  check(&Small(a : u8(1)));
+  check(&Wide(b : u64(1)));
+});
+test("two instances of a generic impl", {
+  check(&CellOf(u16)(cell : u16(1)));
+  check(&CellOf(u32)(cell : u32(1)));
+});
+test("called on the values", {
+  a := Small(a : u8(1));
+  b := Wide(b : u64(1));
+  mut(x) := a.sizes();
+  mut(y) := b.sizes();
+  assert(first(x.next()) == usize(1));
+  assert(first(y.next()) == usize(8));
+  p := a.sizer();
+  q := b.sizer();
+  assert((p() == usize(1)) && (q() == usize(8)), "called");
+  assert((lent(&p) == usize(1)) && (lent(&q) == usize(8)), "lent");
+  assert((a.nests() == usize(1)) && (b.nests() == usize(8)), "nested");
+});
