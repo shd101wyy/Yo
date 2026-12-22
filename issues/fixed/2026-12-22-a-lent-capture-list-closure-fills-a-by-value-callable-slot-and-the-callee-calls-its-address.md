@@ -12,7 +12,7 @@ P-5 made it reachable from the old spelling of a std call: `opt.inspect(&mut g)`
 { println } :: import("std/fmt");
 each :: (fn(generic(F : Type), n : i32, f : F, where(F <: (FnMut(a : i32) -> unit))) -> unit)({
   mut(i) := i32(0);
-  while((i < n), {
+  while(i < n, {
     f(i);
     i = (i + i32(1));
   });
