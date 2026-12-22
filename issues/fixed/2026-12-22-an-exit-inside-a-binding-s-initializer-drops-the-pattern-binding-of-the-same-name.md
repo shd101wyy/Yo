@@ -4,7 +4,8 @@
 
 - Filed and fixed 2026-12-22 (v0.2.92), found while auditing
   `issues/fixed/2026-12-22-a-short-circuit-drops-a-binding-that-a-later-local-is-named-like.md` for the same mistake elsewhere.
-- Releases v0.2.75, v0.2.80, v0.2.83, v0.2.85, v0.2.90 and v0.2.91 have it; earlier ones were not measured.
+- Releases v0.2.75, v0.2.80, v0.2.83, v0.2.85, v0.2.90 and v0.2.91 have it, the loop-exit form below
+  included; earlier ones were not measured.
 
 ## Reproducer
 
