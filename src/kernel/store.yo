@@ -65,6 +65,7 @@ Mark :: struct(
   bytes : usize,
   spans : usize,
   nats : usize,
+  digits : usize,
   nums : usize,
   names : usize,
   levels : usize,
@@ -84,6 +85,7 @@ Store :: struct(
   _spans : ArrayList(Span),
   _span_ix : Chains,
   _nats : ArrayList(BigNat),
+  _digits : usize, // the 32-bit digits in `_nats`
   _nat_ix : Chains,
   _nums : ArrayList(u64),
   _names : ArrayList(Name),
@@ -116,6 +118,7 @@ impl(
       _spans : ArrayList(Span).new(),
       _span_ix : Chains.new(),
       _nats : ArrayList(BigNat).new(),
+      _digits : usize(0),
       _nat_ix : Chains.new(),
       _nums : ArrayList(u64).new(),
       _names : ArrayList(Name).new(),
@@ -142,6 +145,7 @@ impl(
       bytes : self._bytes.len(),
       spans : self._spans.len(),
       nats : self._nats.len(),
+      digits : self._digits,
       nums : self._nums.len(),
       names : self._names.len(),
       levels : self._levels.len(),
@@ -156,6 +160,9 @@ impl(
     self._bytes.truncate(m.bytes);
     self._spans.truncate(m.spans);
     self._span_ix.truncate(m.spans);
+    if(self._nats.len() > m.nats, {
+      self._digits = m.digits;
+    });
     self._nats.truncate(m.nats);
     self._nat_ix.truncate(m.nats);
     self._nums.truncate(m.nums);
@@ -172,6 +179,9 @@ impl(
   }),
   /// How many terms the store holds.
   term_count : (fn(self : &Self, ensures(r == self._terms.len())) -> (r : usize))(self._term_ix.len()),
+  /// The memory the store holds, counted in terms: a term with its place in the
+  /// table is some 40 bytes, and so are eight digits of a big natural.
+  size : (fn(self : &Self, ensures(r >= self._terms.len())) -> (r : usize))(self._terms.len() + (self._digits / usize(8))),
   // ── Byte strings ────────────────────────────────────────────────────────
   /// The id of the byte string `s`.
   bytes : (fn(self : &mut Self, s : &ArrayList(u8), ensures(usize(r) < self._spans.len())) -> (r : u32))({
@@ -456,6 +466,7 @@ impl(
         return(self._term(T_BIGNAT, u8(0), false, false, u32(0), u32(0), i, NONE, NONE, NONE));
       });
     });
+    self._digits = (self._digits + (n.bits() / usize(32)) + usize(1));
     self._nats.push(n);
     j := self._nat_ix.add(h);
     self._term(T_BIGNAT, u8(0), false, false, u32(0), u32(0), j, NONE, NONE, NONE)

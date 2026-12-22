@@ -99,6 +99,24 @@ test("binder names and binder infos are not part of a term's identity", {
   ck(st.lam(x, u8(0), p, b) == st.lam(y, u8(1), p, b), "names and infos ignored");
   ck(st.lam(x, u8(0), p, b) != st.pi(x, u8(0), p, b), "kinds matter");
 });
+test("the size of the store counts the digits of its numerals", {
+  mut(st) := Store.new();
+  st.nat_small(u64(1));
+  m := st.mark();
+  before := st.size();
+  ck(before == st.term_count(), "words have no digits");
+  big := BigNat.from(u64(3)).pow(u32(100000));
+  digits := (big.bits() / usize(32));
+  st.nat(big.clone());
+  held := st.size();
+  ck(held >= (before + (digits / usize(8))), "a big natural weighs its digits");
+  st.nat(big);
+  ck(st.size() == held, "once");
+  st.release(m);
+  ck(st.size() == before, "released");
+  st.release(m);
+  ck(st.size() == before, "released twice");
+});
 test("natural literals are a word or a big natural, never both", {
   mut(st) := Store.new();
   max := BigNat.from(u64(18446744073709551615));
