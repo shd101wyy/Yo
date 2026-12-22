@@ -3992,7 +3992,7 @@ _gr_drop_target_reach :: (fn(t : &TypeValue, table : &ExprInfoTable, env : &Envi
         // specialized by codegen, after every walk. std's is the audited
         // base (its elements are accounted through the type arguments); a
         // user one cannot be judged, so it is not passed.
-        if(is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(&fvd.*.body).*.module_path.*.clone())), {
+        if(_is_audited_body(&fvd.*.body), {
           return(Option(_GrDropHit).None);
         });
         return(
@@ -4094,12 +4094,33 @@ d1_type_drop_reach :: (fn(ty : &TypeValue, table : &ExprInfoTable, env : &Enviro
   });
   Option(String).None
 });
+/// Is `body` the audited base: written in a pragma'd file, or synthesized by
+/// the compiler (which names no global)? A body that is a projection's result
+/// node alone (`(fn(h : &H) -> &T)(&h.xs(i))`) carries the marker's
+/// `auto-generated://` path on its token and the program's on its head
+/// (`rewrite_projection_tails`), so it is judged by the head: the marker says
+/// nothing about who wrote it
+/// (issues/fixed/2026-12-22-the-thread-reach-walk-trusts-a-projection-that-is-its-result-node-alone.md).
+_is_audited_body :: (
+  fn(
+    body : &AstExpr,
+    // A synthesized name is.
+    ensures(r || match(body, Rc(.Atom(_, t)) => !t.*.*.module_path.*.starts_with("auto-generated://"), _ => true))
+  ) -> (r : bool)
+)({
+  tok := match(
+    body,
+    Rc(.FnCall(_, head, _, _, t)) => if(t.*.*.module_path.*.starts_with("auto-generated://"), ast_expr_token(&head.*), Rc.clone(t.*)),
+    Rc(.Atom(_, t)) => Rc.clone(t.*)
+  );
+  is_implicitly_unsafe_capable_file(&Option(String).Some(tok.*.module_path.*.clone()))
+});
 /// A std body the walk cannot see: defined in a pragma'd file, never
 /// evaluated into `table` and not summarized (a prelude operator's dispatcher,
 /// `not(self) = self.(!)()`, whose call is resolved per operand type; a
 /// comptime type constructor).
 _gr_unseen_std_body :: (fn(fid : &String, body : &AstExpr, table : &ExprInfoTable) -> bool)(
-  expr_info_table_get(table, ast_expr_id(body)).is_none() && d1_reach_memo(fid).is_none() && is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(body).*.module_path.*.clone()))
+  expr_info_table_get(table, ast_expr_id(body)).is_none() && d1_reach_memo(fid).is_none() && _is_audited_body(body)
 );
 /// The method names a body calls (`x.m(...)`, `self.(!)()`), read off its AST.
 _gr_called_method_names :: (fn(e : &AstExpr, out : &mut ArrayList(String)) -> unit)(
@@ -4467,7 +4488,7 @@ function_reaches_non_send_global :: (
   // A body defined in a pragma'd file is the audited base for the globals it
   // names, not for the calls it makes (the section comment): it is walked
   // with its atoms trusted.
-  trusted := is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(body).*.module_path.*.clone()));
+  trusted := _is_audited_body(body);
   if(expr_info_table_get(table, body_id).is_none(), {
     return(Option(String).Some(String.from("has a body that was never evaluated (a forward reference?) — a closure that runs on another thread may only call functions whose bodies are known")));
   });
