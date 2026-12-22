@@ -6,7 +6,7 @@
 
 ## Reproducer
 
-`issues/repros/2026-12-21-a-binding-more-than-64-armed-statements-back-loses-its-look-ahead.yo`, in short:
+`tests/origins/unsound/far-binding-repoint.yo` (filed as `issues/repros/…`), in short:
 
 ```yo ignore
 mut(xs) := ArrayList(i32).new();
@@ -44,10 +44,19 @@ READ of size 4 at 0x7c1ff63e0030 thread T1
 
 The same lookup serves `lb_holder_moved` and `_lb_join_root_end`, and `local_borrow_range_of` for a binding evaluated after more than 64 nested armings (a long block inside its right-hand side).
 
-## Fix direction
+## Fix
 
-Scope the frames to their block instead of a global FIFO: pop a block's frames when the block ends (`local_borrows_mark`/`local_borrows_truncate` already bracket every block), and share one statement list per block so a frame is O(1), not a copy of the block. Then no cap is needed and no live block's frame is ever evicted.
+The list is gone. `evaluate_begin_expression` pushes the block it evaluates onto `g_lb_blocks` (`local_borrow_block_begin`) and pops it when the statements end, on the error path too (`local_borrow_block_end`, by the depth in `LocalBorrowMark`): a definition-time trial swallows an error and the enclosing blocks go on. An entry is the block's own AST node, so it shares the statement list and costs O(1), and a statement needs no frame of its own.
 
-## Test
+- `local_borrow_range_of` finds the binding's statement by id in the innermost block that holds it (`_lb_block_stmt_of`).
+- `_lb_binding_site_of` searches the same blocks by the binding's declaring token and returns the block's statements with the binding's index, which `lb_holder_moved` and `_lb_join_root_end` walk instead of looking the frame up a second time.
 
-The reproducer moves to `tests/origins/unsound/` with `// expect: E0911` with the fix.
+A lookup can only be for a binding in scope, whose block is by definition still on the stack: there is no bound to overflow, and a block that ended is never read. The four predicates that decided which statements to arm (`local_borrow_is_binding_stmt` and its kin) went with the list. One of them was a second hole: `issues/fixed/2026-12-22-a-binding-of-an-operators-result-has-no-live-range.md`.
+
+The eviction also failed in the other direction: a holder with a `Drop` moved out more than 64 statements after its binding stayed live to its scope's end, a false E0911 (`far-drop-holder-moved-pos`).
+
+Two holes of other causes that this lane's sweep found stay open: `issues/2026-12-22-a-mutable-pattern-binding-has-no-live-range-so-a-join-into-it-holds-nothing.md` and `issues/2026-12-22-the-origin-walks-stop-at-a-fixed-depth-and-drop-the-loans-below-it.md`.
+
+## Verification
+
+@@VERIFY@@

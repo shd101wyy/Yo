@@ -1495,3 +1495,40 @@ comptime_expect_error(
   }),
   "Cannot write `b` here: `d` borrows `b.*.x`"
 );
+// A binding's live range is read from its block's statements, and a block
+// that ends in an error leaves the block stack too: after a caught error
+// inside nested blocks, `r` still has its own block's range
+// (issues/fixed/2026-12-21-a-binding-more-than-64-armed-statements-back-loses-its-look-ahead.md).
+comptime_expect_error(
+  local_borrow_range_survives_a_caught_error_in_a_nested_block :: (fn() -> unit)({
+    mut(xs) := ArrayList(i32).from([i32(7), i32(7)]);
+    mut(ys) := ArrayList(i32).from([i32(8), i32(8)]);
+    mut(r) := xs.index(usize(0));
+    comptime_expect_error({
+      mut(q) := xs.index(usize(0));
+      {
+        q = lb_no_such_name;
+      };
+    }, "lb_no_such_name");
+    r = ys.index(usize(0));
+    ys.push(i32(1));
+    assert(r.* == i32(8), "read after the write");
+  }),
+  "`r` borrows `ys`"
+);
+test("a re-pointed borrow after a caught error in a nested block ends at its last use", {
+  mut(xs) := ArrayList(i32).from([i32(7), i32(7)]);
+  mut(ys) := ArrayList(i32).from([i32(8), i32(8)]);
+  mut(r) := xs.index(usize(0));
+  comptime_expect_error({
+    mut(q) := xs.index(usize(0));
+    {
+      q = lb_no_such_name;
+    };
+  }, "lb_no_such_name");
+  xs.push(i32(9));
+  r = ys.index(usize(0));
+  assert(r.* == i32(8), "the re-pointed borrow reads `ys`");
+  ys.push(i32(1));
+  assert((xs.len() == usize(3)) && (ys.len() == usize(3)), "both lists are written after the borrow's last use");
+});
