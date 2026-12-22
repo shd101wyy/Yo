@@ -618,7 +618,7 @@ the item:
   generator's body is walked in the function's state: a `yield` leaves the
   verifier's state unchanged, because the places a generator borrows are
   frozen while it lives and nothing else reaches its locals (so there is no
-  `yield requires`, `plans/backlog/GENERATORS.md` §7), and a `return` in the
+  `yield requires`, `plans/reference/GENERATORS.md` §7), and a `return` in the
   generator ends it and owes nothing. `P` reads each parameter as the call
   began with it, which is what the consumer binds it to.
 - **The consumer** assumes `P[x/v]` at the head of each iteration of
@@ -641,7 +641,7 @@ Each of these is a `subset-error`, never an assumption nothing proves:
   argument only at the function's exit;
 - a clause carried through an adapter or a `Dyn`.
 
-§7 of `plans/backlog/GENERATORS.md` lists the rest of that day-one boundary.
+§7 of `plans/reference/GENERATORS.md` lists the rest of that day-one boundary.
 
 ### A coroutine's steps: `accepts`, `yields`, `completes`
 

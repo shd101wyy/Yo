@@ -1,10 +1,13 @@
 # User-defined `Io` executors: an `Io` stays one thread's loop, and crossing threads is its own `Send`-checked entry
 
+> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** EX-0, JH-A (#2432) and JH-B (#2484) are built, and the status sentence below is corrected for that. Not built: EX-1 (`Send`/`Sync` of a future from its captures), EX-2 (`io.spawn_send`, `pool.io`), EX-3 (`std/async/executor`, `IoOps`, `Io.from`, `std/io/sim`), the root `global_io` declaration (E0966 to E0970), the strict check (E0971) and EX-4. EX-3's precondition, ALLOCATION_FREE_ASYNC AFA-8, is met. §0 and its line references describe the tree at `620a59523`, before AFA: read "a heap cell per future" and "the `Io` row" as history.
+
 **Status: BACKLOG, design proposed 2026-12-02 (Fable 5.2) at the maintainer's
-request. Not adopted, and nothing is built. EX-0 (this plan and three small
-requests to the v0.2.84–85 AFA and E-6 lanes, §10) is the only part with a
-date. Everything else starts after v0.3.0, and EX-3 starts after
-[`ALLOCATION_FREE_ASYNC`](ALLOCATION_FREE_ASYNC.md) AFA-8.** The fact base is
+request. The recommendations of §15 and §16 are adopted (maintainer, 2026-12-02
+and 2026-12-10); EX-0 (this plan and three small requests to the v0.2.84–85
+AFA and E-6 lanes, §10), JH-A (v0.2.88) and JH-B (v0.2.89) are built.
+Everything else starts after v0.3.0, and EX-3 starts after
+[`ALLOCATION_FREE_ASYNC`](../reference/ALLOCATION_FREE_ASYNC.md) AFA-8.** The fact base is
 `origin/develop` `620a59523`. *Judgment* marks an assessment.
 
 **Amended 2026-12-11 ([`VERDICTS-112`](../verdicts/VERDICTS-112-delete-allow-unsafe.md)):**
@@ -67,7 +70,7 @@ not change. What changes is around them, and later:
 Related: [`IO_INTERFACE_AND_STD_RUNTIME`](../reference/IO_INTERFACE_AND_STD_RUNTIME.md)
 (the interface, its four rules, the ABI of §3, and the deferred migrating
 executor of §7),
-[`ALLOCATION_FREE_ASYNC`](ALLOCATION_FREE_ASYNC.md) (frames, `BoxFuture`,
+[`ALLOCATION_FREE_ASYNC`](../reference/ALLOCATION_FREE_ASYNC.md) (frames, `BoxFuture`,
 `io.spawn_scoped`, the guard rails of §4),
 [`THREAD_POOL_OWNED_WORKERS_AND_SHARED_QUEUE`](../reference/THREAD_POOL_OWNED_WORKERS_AND_SHARED_QUEUE.md)
 (the pool), [`ERRORS_AS_VALUES`](../reference/ERRORS_AS_VALUES.md) (E-6, the effect row),

@@ -1,10 +1,12 @@
 # What to take from Roc: adoption candidates checked against the tree
 
+> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** Nothing here has landed. Fifteen candidates are open: RO1, RO2, RO3, RO6, RO10, RO13, RO14, RO16, RO17, RO19, RO22, RO23, RO26, RO28 and RO29. F2, F3 and F5 are measurements on v0.2.89.
+
 **Status:** BACKLOG — research (Fable, 2026-12-16); nothing here is adopted until the maintainer decides each item. Written at the maintainer's request (a language-lessons study of Roc). Intended path: `plans/backlog/ROC_ADOPTION_CANDIDATES.md`.
 
 The Roc member of the candidate catalogues
-([`RUST_ADOPTION_CANDIDATES.md`](RUST_ADOPTION_CANDIDATES.md),
-[`ZIG_ADOPTION_CANDIDATES.md`](ZIG_ADOPTION_CANDIDATES.md),
+([`RUST_ADOPTION_CANDIDATES.md`](../archive/RUST_ADOPTION_CANDIDATES.md),
+[`ZIG_ADOPTION_CANDIDATES.md`](../archive/ZIG_ADOPTION_CANDIDATES.md),
 [`KOTLIN_ADOPTION_CANDIDATES.md`](KOTLIN_ADOPTION_CANDIDATES.md)), with the same
 filter (§0 of the Rust document) and the same discipline: every idea ends with
 a verdict and a slot, and the catalogue is pull-only (`POST_VBD_PLAN.md` rule 4).

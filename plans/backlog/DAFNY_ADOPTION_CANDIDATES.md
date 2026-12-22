@@ -20,8 +20,8 @@ Companions, which this document builds on and does not repeat: [`FORMAL_VERIFICA
 [`AENEAS_VERUS_ADOPTION_CANDIDATES.md`](AENEAS_VERUS_ADOPTION_CANDIDATES.md) (AV1, AV8, AV11),
 [`BEND_LAWS_AND_AGENT_LOOP_LESSONS.md`](BEND_LAWS_AND_AGENT_LOOP_LESSONS.md) (the definitional axiom),
 [`SELF_VERIFICATION.md`](SELF_VERIFICATION.md), `docs/en-US/FORMAL_VERIFICATION.md` (the manual), and the format
-precedents [`RUST_ADOPTION_CANDIDATES.md`](RUST_ADOPTION_CANDIDATES.md) and
-[`ZIG_ADOPTION_CANDIDATES.md`](ZIG_ADOPTION_CANDIDATES.md).
+precedents [`RUST_ADOPTION_CANDIDATES.md`](../archive/RUST_ADOPTION_CANDIDATES.md) and
+[`ZIG_ADOPTION_CANDIDATES.md`](../archive/ZIG_ADOPTION_CANDIDATES.md).
 
 ## 0. The verdict in six sentences
 

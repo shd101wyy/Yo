@@ -97,7 +97,7 @@ error[E0634]: no bound of `T` provides `clone` (`T` declares no bound)
 help: add `T <: Clone` to the `where(...)` of the signature that declares `T`, or list `T` in its `duck(...)` clause to check this use at each instantiation instead
 ```
 
-该检查不会停在函数体的第一处这类用法：每个位置都会报告，该文件失败。它在 `check`、`compile`、`build`、`test` 和语言服务器中运行，覆盖程序到达的每个模块，依赖也包括在内。类型为 `T` 的整数字面量写作 `T.from_int_literal(0)`，并要求 `T <: FromIntLiteral`；`T(0)` 是 E0634，其帮助会给出这种写法。`yo fix <path> --generic-bounds`（见上文）会写出它能确定的约束。只有实例化才能判断其用法的参数写进签名的 `duck(...)` 子句，它的用法随后在每次实例化时检查（`FUNCTIONS.md` 的“泛型函数”；`plans/backlog/GENERIC_CONTRACT_MODEL.md`）。
+该检查不会停在函数体的第一处这类用法：每个位置都会报告，该文件失败。它在 `check`、`compile`、`build`、`test` 和语言服务器中运行，覆盖程序到达的每个模块，依赖也包括在内。类型为 `T` 的整数字面量写作 `T.from_int_literal(0)`，并要求 `T <: FromIntLiteral`；`T(0)` 是 E0634，其帮助会给出这种写法。`yo fix <path> --generic-bounds`（见上文）会写出它能确定的约束。只有实例化才能判断其用法的参数写进签名的 `duck(...)` 子句，它的用法随后在每次实例化时检查（`FUNCTIONS.md` 的“泛型函数”；`plans/reference/GENERIC_CONTRACT_MODEL.md`）。
 
 ## 警告
 

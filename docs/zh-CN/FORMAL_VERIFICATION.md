@@ -468,7 +468,7 @@ below :: (
 
 在命令所证明的模块中，验证器在项的两端证明该子句：
 
-- **生产者**在每个 `yield(e)` 处 —— 以及 `try` 交出的每个 `.Err` 项处 —— 欠下 `P[e/v]`，义务名为 `yields#K@row:col`，`K` 是该子句在 `ensures` 中的序号。项是一个声明常量 `__yo_yield_item<n>`，等于 `e`，所以反例会指出它。生成器函数体在函数的状态中遍历：`yield` 不改变验证器的状态，因为生成器借用的位置在它存活期间被冻结，其他代码也触及不到它的局部变量（所以没有 `yield requires`，见 `plans/backlog/GENERATORS.md` §7），生成器中的 `return` 结束生成器，不欠任何义务。`P` 读取的每个参数都是调用开始时的值，也就是消费者绑定给它的值。
+- **生产者**在每个 `yield(e)` 处 —— 以及 `try` 交出的每个 `.Err` 项处 —— 欠下 `P[e/v]`，义务名为 `yields#K@row:col`，`K` 是该子句在 `ensures` 中的序号。项是一个声明常量 `__yo_yield_item<n>`，等于 `e`，所以反例会指出它。生成器函数体在函数的状态中遍历：`yield` 不改变验证器的状态，因为生成器借用的位置在它存活期间被冻结，其他代码也触及不到它的局部变量（所以没有 `yield requires`，见 `plans/reference/GENERATORS.md` §7），生成器中的 `return` 结束生成器，不欠任何义务。`P` 读取的每个参数都是调用开始时的值，也就是消费者绑定给它的值。
 - **消费者**在对该生成器的调用（或持有生成器的名字）之上的 `for(f(args), x => …)` 每次迭代的开头，以及 `next` 的 `.Some(x)` 分支中，假定 `P[x/v]`。对生成器的 `for` 需要 `invariant(...)` 子句 —— 没有就是 `subset-error` —— 因为每次迭代的项都是新的常量：循环就是对其脱糖后的迭代器应用 havoc 规则，开头有一个隐式的 `break`（生成器可能在任意一项处结束）。`f(args).next()` 是 `Option` 数据类型的一个新值，因此 `.None` 仍然可达。
 
 以下每一种都是 `subset-error`，绝不会成为无人证明的假设：
@@ -477,7 +477,7 @@ below :: (
 - 对带 `&mut` 参数的生成器函数的调用，例如上面的 `below`：它的生成器可能在调用返回之后、在每次 `next` 时写入该实参，无论在哪里被消费，而调用的 `ensures` 只描述函数退出时的实参；
 - 经适配器或 `Dyn` 传递的子句。
 
-第一天边界中的其余部分见 `plans/backlog/GENERATORS.md` §7。
+第一天边界中的其余部分见 `plans/reference/GENERATORS.md` §7。
 
 ### 协程的步骤：`accepts`、`yields`、`completes`
 
