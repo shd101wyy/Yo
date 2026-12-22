@@ -33,9 +33,6 @@ my-project/
 ├── tests/
 │   ├── main.test.yo      ← 可执行文件的测试
 │   └── lib.test.yo       ← 库的测试
-├── spec/
-│   ├── README.md         ← 声明之墙：law（法则声明）在此，证明在代码里
-│   └── example.yo        ← 种子法则；`yo verify ./spec` 可将其证毕
 ├── .gitignore
 ├── AGENTS.md             ← AI 编码代理的指引（以 `yo context` 开头）
 ├── CLAUDE.md             ← 一行：@AGENTS.md
@@ -59,8 +56,6 @@ yo-out/
         ├── my-project.js
         └── my-project.wasm
 ```
-
-与各目标目录并列的 `yo-out/verify-cache/` 保存该项目验证器的缓存判定（每个缓存格式纪元一个 `e<EPOCH>/` 目录；见[形式化验证](FORMAL_VERIFICATION.md)），因此删除 `yo-out/` 只会清掉这些判定，不影响其他内容。
 
 ## `build.yo`
 
@@ -117,7 +112,6 @@ test_step.depend_on(tests);
 | `target`    | `comptime_str` | `target_host`      | 目标三元组（如 `"wasm32-unknown-emscripten"`） |
 | `optimize`  | `Optimize`     | `Optimize.Debug`   | 优化级别                               |
 | `sanitize`  | `Sanitize`     | `Sanitize.None`    | 检测器                                 |
-| `proved_checks` | `ProvedChecks` | `ProvedChecks.Keep` | 验证器已证明的检查是否离开二进制（[已证明的检查](#已证明的检查)） |
 
 ### `StaticLibrary`
 
@@ -127,7 +121,6 @@ test_step.depend_on(tests);
 | `root`     | `comptime_str` | _（必填）_       | 库源文件路径 |
 | `target`   | `comptime_str` | `target_host`    | 目标三元组   |
 | `optimize` | `Optimize`     | `Optimize.Debug` | 优化级别     |
-| `proved_checks` | `ProvedChecks` | `ProvedChecks.Keep` | 验证器已证明的检查是否离开库 |
 
 ### `SharedLibrary`
 
@@ -137,7 +130,6 @@ test_step.depend_on(tests);
 | `root`     | `comptime_str` | _（必填）_       | 库源文件路径 |
 | `target`   | `comptime_str` | `target_host`    | 目标三元组   |
 | `optimize` | `Optimize`     | `Optimize.Debug` | 优化级别     |
-| `proved_checks` | `ProvedChecks` | `ProvedChecks.Keep` | 验证器已证明的检查是否离开库 |
 
 共享库使用 `-shared -fPIC` 编译，在 `yo-out/<target>/lib/` 下生成 `lib<name>.so`（Linux）、`lib<name>.dylib`（macOS）或 `lib<name>.dll`（Windows）。它采用与静态库相同的产出方式——顶层导出获得普通的、对外链接的 C 名称，且没有 `main` 包装——因此程序通过 `extern("Yo", name : (fn(…) -> …))` 调用它们。链接共享库的产物在编译时会带上 `-L <目录> -l<名称>`，并在 macOS 与 Linux 上附加该目录的 `-Wl,-rpath`，使程序在**运行**时也能找到这个库。
 
@@ -188,30 +180,6 @@ mimalloc：每个发布包都附带它，源码检出中它是一个 git 子模�
 | `Sanitize.None`    | 不使用检测器（默认）               |
 | `Sanitize.Address` | AddressSanitizer 内存错误/泄漏检测 |
 | `Sanitize.Leak`    | LeakSanitizer 仅检测泄漏           |
-
-### 已证明的检查
-
-| 值                   | 编译器选项               | 描述 |
-| -------------------- | ------------------------ | ---- |
-| `ProvedChecks.Keep`  | `--proved-checks keep`   | 每个运行期检查都保留，无论是否已证明（默认） |
-| `ProvedChecks.Erase` | `--proved-checks erase`  | 验证器已证明的守卫或 `ensures` 断言离开二进制 |
-
-证明移除什么是构件的设置，从不是源文件的设置：没有任何 pragma 会擦除检查。
-`Erase` 只移除其证明不依赖任何运行期未检查之事的检查，规则见
-[由证明移除的检查](FORMAL_VERIFICATION.md#由证明移除的检查--proved-checks)；
-没有求解器时什么都证明不了，所以两个值构建出同一个程序。
-`yo build --dry-run` 会标出每个以 `Erase` 构建的构件：
-
-```yo
-build :: import("std/build");
-
-app :: build.executable(.{
-  name : "app",
-  root : "./src/main.yo",
-  optimize : build.Optimize.ReleaseFast,
-  proved_checks : build.ProvedChecks.Erase
-});
-```
 
 ### 编译目标
 
@@ -296,7 +264,7 @@ yo build -j 4
 | 字段   | 类型           | 描述                                                                                                    |
 | ------ | -------------- | ------------------------------------------------------------------------------------------------------- |
 | `name` | `comptime_str` | 步骤名称（产物名称，或 `build.step` 的自定义名称）                                                      |
-| `kind` | `StepKind`     | 步骤类型：`Executable`、`StaticLibrary`、`SharedLibrary`、`SystemLibrary`、`TestSuite`、`Run`、`Custom`、`Documentation`、`Verification` |
+| `kind` | `StepKind`     | 步骤类型：`Executable`、`StaticLibrary`、`SharedLibrary`、`SystemLibrary`、`TestSuite`、`Run`、`Custom`、`Documentation` |
 
 ### Step 方法
 
@@ -318,7 +286,6 @@ yo build -j 4
 | `Run`           | 由 `build.run()` 返回            |
 | `Custom`        | 由 `build.step()` 返回           |
 | `Documentation` | 由 `build.doc()` 返回            |
-| `Verification`  | 验证步骤（见[验证步骤](#验证步骤)） |
 
 列出所有可用步骤：
 
@@ -710,7 +677,6 @@ Options:
   --locked               若解析依赖会改动 yo.lock 则失败
   --offline              若抓取依赖需要联网则失败（亦可设 YO_OFFLINE=1）
   --frozen               同时 --locked 与 --offline
-  --require-solver       需要证明却没有可运行的 Z3 求解器时失败（亦可设 YO_REQUIRE_SOLVER=1）
   --watch                源码变化时重新构建（产物在同一进程内重新编译）
   --poll-ms <ms>         监听轮询间隔（默认 200）
   --max-rss-mb <N>       仅监听模式：常驻进程超过 N MB 时重启
@@ -721,8 +687,7 @@ Options:
 
 只有当某个**输入**发生变化时，产物才会重新编译。输入就是上一次编译真正打开过的
 文件——它到达的每一个 `.yo` 模块，仅此而已——再加上该次编译自身的参数列表、编译器
-版本、编译器可执行文件本身（路径、大小与修改时间）、它用来证明的 Z3 求解器（其
-`--version` 输出，或没有求解器这一事实）、项目的 `yo.toml` 与 `yo.lock`，以及产物所链接
+版本、编译器可执行文件本身（路径、大小与修改时间）、项目的 `yo.toml` 与 `yo.lock`，以及产物所链接
 的一切的字节：交给它的每个 C 源文件与静态库归档，以及它链接的每个共享库。改动被链接库
 的源码会重建该库，变化后的归档会让链接它的每个可执行文件重新链接。
 
@@ -824,12 +789,11 @@ Options:
 - `src/main.yo` — 可执行文件入口
 - `src/lib.yo` — 库代码
 - `tests/main.test.yo` — 测试文件
-- `spec/README.md`、`spec/example.yo` — 验证规约：README 说明“声明之墙”（law 是人写在此处的声明，证明是代码中的契约与不变式），种子法则让新项目的 `yo verify ./spec` 直接为绿（法则除非得到证明否则失败，所以绿色的运行意味着每个声明都已讨还）
 - `.gitignore`、`README.md`
 
 随后会写入两个面向 AI 编码代理的入口文件，均仅在不存在时创建：
 
-- `AGENTS.md` — 工具链配方，第一条命令是 `yo context`（与版本匹配的语言指南包），并包含 `yo verify ./spec`
+- `AGENTS.md` — 工具链配方，第一条命令是 `yo context`（与版本匹配的语言指南包）
 - `CLAUDE.md` — 只有一行 `@AGENTS.md`，因为 Claude Code 读取 `CLAUDE.md` 而不是 `AGENTS.md`
 
 ## 多目标构建
@@ -908,47 +872,21 @@ members = ["packages/*", "examples/demo"]
 成员按排序后的顺序访问，因此构建与测试的输出在各平台间保持稳定（原始目录顺序并
 不稳定）。
 
-## 验证步骤
+## 构建中的契约
 
-验证步骤把编译期验证器（`yo verify <root>`，使用固定版本的 Z3，见
-[FORMAL_VERIFICATION.md](FORMAL_VERIFICATION.md)）接入构建 DAG，对一个源码根
-目录运行，并给出 `yo verify` 完整的逐函数报告。没有验证步骤，`yo build` 也会证明
-它所构建的包的每个模块（见下文）；验证步骤则把它选定的源码根作为一个独立步骤运行。
-`yo check` 按设计不依赖求解器：它不产出任何东西，缺少求解器只是提示，不是失败。
+`yo build` 把它所构建的包的每个模块视为自身的模块：包根（最近的 `yo.toml` 所在目录）下的
+每个模块，不含 std、依赖，以及位于自带 `yo.toml` 的嵌套包中的模块（每个产物的编译都会收到
+`--verify-package <root>`）。能运行的子句会在构建出的程序中断言。不能运行的子句（见
+[FORMAL_VERIFICATION.md](FORMAL_VERIFICATION.md)）会做类型检查并计数，构建为所有产物打印
+一份报告，两个产物共享的子句只计一次，并列出前五个：
 
-`build.verify` 注册该步骤并返回它的 `Step`：
-
-```yo
-build :: import("std/build");
-
-proofs :: build.verify(.{ name : "proofs", root : "./src" });
-
-exe :: build.executable(.{ name : "app", root : "./src/main.yo" });
-
-install :: build.step("install", "Build and prove");
-install.depend_on(exe);
-install.depend_on(proofs);
+```text
+contracts: 2 clause(s) unchecked — nothing checks them at run time, and no command proves them in this release
+  fn@src/table.yo:12 ensures#0
+  fn@src/table.yo:40 decreases
 ```
 
-验证步骤是 DAG 的叶节点（它不依赖任何东西；其他步骤依赖它），像测试套件一样
-在子编译器进程中运行，逐函数流式输出报告，并按 `yo verify` 非零退出的同一规
-则让构建失败：被驳倒的义务、未得证的法则或引理，以及其他每种失败的结果。根目录下
-的每个文件都会被验证，步骤中的任何设置都不改变什么算通过
-（[FORMAL_VERIFICATION.md § 哪些模块被证明](FORMAL_VERIFICATION.md#哪些模块被证明)）。
-
-```bash
-yo build install     # 先构建 app，再证明 ./src
-yo build --dry-run   # [dry-run]   verify proofs
-```
-
-`yo build` 证明它所构建的包的每个模块：包根（最近的 `yo.toml` 所在目录）下的每个
-模块，不含 std、依赖，以及位于自带 `yo.toml` 的嵌套包中的模块。由其产物的编译来
-证明它们（每次编译都会收到 `--verify-package <root>`）。依赖不由其使用方证明：它的
-契约是本次构建的假设。没有求解器时，构建只报告
-一次（`verify: no Z3 solver found — …`），保留每个契约的运行期断言，并在结束时
-下载本版本发布的求解器，下一次构建即可证明；`--offline`（或 `YO_OFFLINE=1`）不下载任何东西，
-`--require-solver` 则让构建失败。求解器与这一行的说明见
-[FORMAL_VERIFICATION.md § 求解器](FORMAL_VERIFICATION.md#求解器)。
+没有任何构建会调用求解器。依赖的子句属于它自己的包：使用方断言其中能运行的子句，不计数任何子句。
 
 ## 依赖管理
 
@@ -1048,7 +986,7 @@ yo add ./libs/mylib               # 本地路径依赖
 yo add user/snapshot-yo --dev     # 写入 [dev-dependencies]
 ```
 
-`yo add` 原地编辑 `yo.toml`（保留注释与格式），然后解析并抓取全部 git 依赖并写入 `yo.lock`。不带 `@…` 时用 `git ls-remote --tags` 查找最新发布标签并写成 caret 范围；没有发布标签的仓库按名字锁定到默认分支。导入名默认是仓库（或目录）名——用 `--name` 覆盖。
+`yo add` 连同新依赖一起解析并抓取全部 git 依赖，写入 `yo.lock`，再把条目原地写入 `yo.toml`（保留注释与格式）。解析或抓取失败时，两个文件都保持原样。不带 `@…` 时用 `git ls-remote --tags` 查找最新发布标签并写成 caret 范围；没有发布标签的仓库按名字锁定到默认分支。导入名默认是仓库（或目录）名——用 `--name` 覆盖。
 
 `yo remove <name>` 删除条目并剪除 `yo.lock`。
 
@@ -1078,7 +1016,7 @@ Error: no tag of https://github.com/user/utils satisfies every requirement on "u
 | `--locked` | 若解析会改动 `yo.lock` 则失败（rc 1，打印差异）——用于 CI，锁的漂移应当被评审，而不是静默更新 |
 | `--offline` | 若解析需要联网（标签列表、提交、缓存缺失的克隆）则失败 |
 | `--frozen` | 两者兼有 |
-| `yo update --latest` | 解析前查找每个指名依赖的最新发布版，若在当前 `version` 范围之外，则把 `yo.toml` 中的范围改写为 `^X.Y.Z` |
+| `yo update --latest` | 解析前查找每个指名依赖的最新发布版，若在当前 `version` 范围之外，则把 `yo.toml` 中的范围提升为 `^X.Y.Z`；解析或抓取失败时该文件保持原样 |
 
 `yo build` 也接受 `--locked`、`--offline` 和 `--frozen`，含义相同：`yo.lock` 不再满足 `yo.toml` 时，`yo build --locked` 以 E1503 失败，与 `yo install --locked` 完全一致。
 
@@ -1086,14 +1024,14 @@ Error: no tag of https://github.com/user/utils satisfies every requirement on "u
 
 #### 认证与重试
 
-`yo` 运行 `git` 时禁用了交互提示，因此要求登录的远端会直接失败，而不是等待输入。对于 HTTPS 远端，只要环境中设置了令牌，`yo` 就会发送它：
+git 依赖需要 `PATH` 中有 `git`；路径依赖不需要。`yo` 运行 `git` 时禁用了交互提示，因此要求登录的远端会直接失败，而不是等待输入。对于 HTTPS 远端，只要环境中设置了令牌，`yo` 就会发送它：
 
 | 变量 | 发送给 |
 | --- | --- |
 | `YO_GIT_TOKEN_<HOST>` | 该主机；`<HOST>` 是主机名的大写形式，其余字符都写作 `_`（`codeberg.org` 对应 `YO_GIT_TOKEN_CODEBERG_ORG`） |
 | `GITHUB_TOKEN`，其次 `GH_TOKEN` | `github.com`（在 GitHub Actions 中，于该步骤的 `env` 写 `GITHUB_TOKEN: ${{ github.token }}`） |
 
-令牌以 `Authorization` 请求头经由环境变量交给 `git`，从不出现在命令行上，任何消息都不会打印它。仍然要求登录的远端会以 E1501 失败，并说明应设置哪个变量，或说明远端拒绝了所给的令牌；ssh 地址（`git@github.com:user/repo.git`）则改用你的 ssh 密钥。你自己的 git 配置（凭据助手、`url.<base>.insteadOf`）仍然生效。因其他原因失败的网络抓取会在两秒后再试一次。
+令牌以 `Authorization` 请求头经由环境变量交给 `git`，从不出现在命令行上，任何消息都不会打印它。仍然要求登录的远端会以 E1501 失败。未发送令牌时，消息会说明仓库不存在或是私有的，以及应设置哪个变量：对于匿名请求，GitHub 在这两种情况下的回答相同。已发送令牌时，消息会说明远端拒绝了它。ssh 地址（`git@github.com:user/repo.git`）则改用你的 ssh 密钥。你自己的 git 配置（凭据助手、`url.<base>.insteadOf`）仍然生效。因其他原因失败的网络抓取会在两秒后再试一次。
 
 #### CI 中的依赖
 
@@ -1177,10 +1115,10 @@ Building demo    → yo-out/<target>/bin/demo
 # 显示缓存位置
 yo cache path           # 例如 ~/.cache/yo
 
-# 删除依赖存储（包树、镜像、标签列表）和全局验证缓存；已缓存的 Yo 版本保留
+# 删除依赖存储（包树、镜像、标签列表）；已缓存的 Yo 版本保留
 yo cache clean
 
-# 只删除不再被任何已记录项目的 yo.lock 引用的内容，以及验证缓存中的过期条目
+# 只删除不再被任何已记录项目的 yo.lock 引用的内容
 yo cache gc
 ```
 
@@ -1195,7 +1133,6 @@ yo cache gc
 ├── index/<sha256(url)>.tags      # 每个远端最近一次 `git ls-remote --tags` 的结果（--offline 下的标签来源）
 ├── store.lock                    # 把源码树重命名进存储时持有的锁
 ├── projects                      # 运行过 `yo install` 的所有项目——`yo cache gc` 据此保留
-├── verify-cache/e<EPOCH>/        # 不属于任何项目的文件的验证器判定（项目自己的判定在其 `yo-out/verify-cache/`）
 └── versions/                     # 已缓存的 Yo 工具链（`yo version`）
 ```
 
@@ -1295,7 +1232,7 @@ yo add <spec> [options]
   -v, --verbose              显示详细进度
 ```
 
-原地编辑 `yo.toml`，然后运行 `yo install`。需要当前目录或其上级存在 `yo.toml`（`yo init` 会创建）。
+加入新条目后执行与 `yo install` 相同的操作，再把条目原地写入 `yo.toml`；失败时 `yo.toml` 与 `yo.lock` 保持原样。需要当前目录或其上级存在 `yo.toml`（`yo init` 会创建）。
 
 ## `yo remove` 参考
 
@@ -1339,11 +1276,11 @@ yo cache <action>
 
 Actions:
   path                   打印全局缓存目录路径
-  clean                  删除依赖存储（store/、git/、index/）和全局验证缓存（verify-cache/）；已缓存的 Yo 版本保留
-  gc                     删除没有任何已记录项目的 yo.lock 引用的包树、镜像和标签列表，以及验证缓存中的过期条目
+  clean                  删除依赖存储（store/、git/、index/）；已缓存的 Yo 版本保留
+  gc                     删除没有任何已记录项目的 yo.lock 引用的包树、镜像和标签列表
 ```
 
-`gc` 读取每个运行过 `yo install` 的项目（记录在 `<cache>/projects`；目录或锁已不存在的项目被遗忘）的 `yo.lock`，删除它们都不引用的每棵存储树、镜像和标签列表。它还清理全局验证缓存（`<cache>/verify-cache/`，设置了 `$YO_VERIFY_CACHE_DIR` 时也包括它）：除当前纪元外的每个 `e<EPOCH>/` 目录、引入纪元目录之前遗留的平铺 `<key>.json`，以及 30 天内没有任何一次运行用到的当前纪元条目（命中会刷新条目的修改时间）。判定总是可以重新计算，因此 `clean` 与 `gc` 损失的只有时间。项目自己的 `yo-out/verify-cache/` 随其 `yo-out/` 一起删除。可通过 `YO_CACHE_DIR` 环境变量覆盖缓存位置。
+`gc` 读取每个运行过 `yo install` 的项目（记录在 `<cache>/projects`；目录或锁已不存在的项目被遗忘）的 `yo.lock`，删除它们都不引用的每棵存储树、镜像和标签列表。它删除的一切都会在下一次需要它的 `yo install` 时重新获取。可通过 `YO_CACHE_DIR` 环境变量覆盖缓存位置。
 
 ## 文档生成
 

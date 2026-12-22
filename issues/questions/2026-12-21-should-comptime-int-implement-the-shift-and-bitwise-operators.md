@@ -22,3 +22,7 @@ Options:
 ## Recommendation
 
 B, in v0.2.92 beside K1 (which replaces the magnitude under these folds anyway), with a count first: `grep` the tree for untyped constants whose shift or bitwise result leaves `i32` (`std/`, `src/`, `tests/`, `docs/`), since each becomes a typed operand or a different value. The seed reads the new impls already: the builtins are dispatched by name prefix (`__yo_comptime_int_`).
+
+## Verdict
+
+2026-12-21, [`VERDICTS-126`](../../plans/verdicts/VERDICTS-126-comptime-int-unbounded.md) §3 Q3: **B, in its own lane**, prelude-only, stacked directly on `v0292/comptime-int` (which makes the `__yo_comptime_int_*` folds exact at any size) and shipped in the same release. It owes the count above, and its own seed note: `src/` and `std/` rely on no untyped shift or bitwise fold outside `i64` until `SEED_VERSION` moves. Until it lands, `docs/*/SYNTAX.md` says that those operators on untyped constants are still `i32`'s. That lane moves this doc out of `questions/`.

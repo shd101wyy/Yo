@@ -688,7 +688,12 @@ live_stmt :: (fn(ck : &mut Ck, s : &Sx, out : u64) -> u64)(
     sx_head_is(s, "loop") => loop_head(ck, s, usize(2), out, u64(0)),
     sx_head_is(s, "block") => live_from(ck, s, usize(1), out),
     sx_head_is(s, "if") => (live_from(ck, &sx_at(s, usize(1)), usize(0), out) | live_from(ck, &sx_at(s, usize(2)), usize(0), out)),
-    sx_head_is(s, "for") => (uses(ck, &sx_at(s, usize(2))) | loop_head(ck, s, usize(3), out, name_bit(ck, &sx_at(s, usize(1))))),
+    sx_head_is(s, "for") => (
+      uses(ck, &sx_at(s, usize(2))) | {
+        bound := name_bit(ck, &sx_at(s, usize(1)));
+        loop_head(ck, s, usize(3), out, bound)
+      }
+    ),
     true => (out | uses_from(ck, s, usize(1)))
   )
 );
@@ -1083,7 +1088,8 @@ eval :: (fn(ck : &mut Ck, e : &Sx, live : u64) -> Ty)(
     },
     sx_head_is(e, "+") => {
       pmark := ck.pending.len();
-      a := eval_operand(ck, &sx_at(e, usize(1)), live, uses(ck, &sx_at(e, usize(2))));
+      used := uses(ck, &sx_at(e, usize(2)));
+      a := eval_operand(ck, &sx_at(e, usize(1)), live, used);
       ck.pending.push(Rc.clone(&a));
       b := eval(ck, &sx_at(e, usize(2)), live);
       truncate_pending(ck, pmark);
@@ -1120,7 +1126,8 @@ eval :: (fn(ck : &mut Ck, e : &Sx, live : u64) -> Ty)(
     sx_head_is(e, "scoped") => con1("scoped", eval(ck, &sx_at(e, usize(1)), live)),
     sx_head_is(e, "pair") => {
       pmark := ck.pending.len();
-      a := eval_operand(ck, &sx_at(e, usize(1)), live, uses(ck, &sx_at(e, usize(2))));
+      used := uses(ck, &sx_at(e, usize(2)));
+      a := eval_operand(ck, &sx_at(e, usize(1)), live, used);
       ck.pending.push(Rc.clone(&a));
       b := eval(ck, &sx_at(e, usize(2)), live);
       truncate_pending(ck, pmark);
@@ -1165,7 +1172,8 @@ eval :: (fn(ck : &mut Ck, e : &Sx, live : u64) -> Ty)(
             true => {
               pmark := ck.pending.len();
               receiver_borrow(ck, p, &sx_at(e, usize(2)));
-              a := eval_operand(ck, &sx_at(e, usize(2)), live, name_bit(ck, &sx_at(e, usize(1))));
+              receiver_bit := name_bit(ck, &sx_at(e, usize(1)));
+              a := eval_operand(ck, &sx_at(e, usize(2)), live, receiver_bit);
               truncate_pending(ck, pmark);
               if(!same_shape(&v.resume, &a), {
                 fail(ck, "E0601", "a resume argument of another type than `R`");
@@ -1469,8 +1477,10 @@ check_stmt :: (fn(ck : &mut Ck, s : &Sx, after : u64) -> unit)(
       x := sx_at(s, usize(1));
       ck.yield_after = after;
       pmark := ck.pending.len();
-      receiver_borrow(ck, lookup(ck, &x), &sx_at(s, usize(2)));
-      t := eval_operand(ck, &sx_at(s, usize(2)), after, name_bit(ck, &x));
+      receiver := lookup(ck, &x);
+      receiver_borrow(ck, receiver, &sx_at(s, usize(2)));
+      receiver_bit := name_bit(ck, &x);
+      t := eval_operand(ck, &sx_at(s, usize(2)), after, receiver_bit);
       truncate_pending(ck, pmark);
       p := lookup(ck, &x);
       reach(ck, p, true);
@@ -1570,7 +1580,8 @@ check_stmt :: (fn(ck : &mut Ck, s : &Sx, after : u64) -> unit)(
 /// a `yield` is inside).
 check_for :: (fn(ck : &mut Ck, s : &Sx, after : u64) -> unit)({
   x := sx_at(s, usize(1));
-  head := loop_head(ck, s, usize(3), after, name_bit(ck, &x));
+  bound := name_bit(ck, &x);
+  head := loop_head(ck, s, usize(3), after, bound);
   t := eval(ck, &sx_at(s, usize(2)), head);
   if(!ok(ck), {
     return(());
@@ -2791,7 +2802,8 @@ resume :: (fn(rt : &mut Rt, k : usize, arg : Val) -> Val)({
     if(p != NONE, {
       cond(
         rt.i_pending_let(k) => {
-          rt.i_scope(k).push(Bind(name : p, place : new_cell(rt, Rc.clone(&arg)), body : k));
+          place := new_cell(rt, Rc.clone(&arg));
+          rt.i_scope(k).push(Bind(name : p, place : place, body : k));
         },
         true => {
           mut(i) := rt.i_scope(k).len();
@@ -3095,7 +3107,8 @@ step :: (fn(rt : &mut Rt, k : usize) -> Val)({
           match(
             iter_next(rt, it),
             .Some(v) => {
-              rt.i_scope(k).push(Bind(name : rt.i_stack(k)(top).var, place : new_cell(rt, v), body : k));
+              place := new_cell(rt, v);
+              rt.i_scope(k).push(Bind(name : rt.i_stack(k)(top).var, place : place, body : k));
               rt.i_stack(k)(top).idx = rt.i_stack(k)(top).first;
             },
             .None => {
@@ -3131,7 +3144,8 @@ step :: (fn(rt : &mut Rt, k : usize) -> Val)({
         cond(
           sx_head_is(&e, "yield") => {
             item := rt_eval(rt, k, &sx_at(&e, usize(1)));
-            return(suspend(rt, k, item, rt_name(rt, &x), sx_head_is(&s, "let")));
+            name := rt_name(rt, &x);
+            return(suspend(rt, k, item, name, sx_head_is(&s, "let")));
           },
           sx_head_is(&s, "let") => {
             v := rt_eval(rt, k, &e);

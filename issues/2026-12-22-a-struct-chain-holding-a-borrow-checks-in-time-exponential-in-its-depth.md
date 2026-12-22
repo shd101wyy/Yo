@@ -28,4 +28,8 @@ User CPU time of `yo check`, develop `9b0d753442`'s checker:
 
 ## Root cause
 
-Not profiled. The growth needs a borrow, so it is in the origin walks over types, which visit a struct's fields once per caller and per level without a memo. `issues/2026-10-23-nested-option-type-check-is-exponential.md` is the same symptom on nested `Option`s without a borrow, where the suspect is the prelude's impls.
+Profiled on the 13-level chain (develop `21176debac`'s checker with flat `parents`, `issues/fixed/2026-12-22-the-origin-walks-stop-at-a-fixed-depth-and-drop-the-loans-below-it.md`): half of the time is `local_borrow_info_of`, which walks the whole borrow registry (`g_local_borrows`) and copies each entry it looks at, and the entry copies it makes. So the registry itself grows with each level: `s13 := S13(v13 : s12)` registers one entry per root of `s12`, and `s12`'s roots are the places of all the entries `s12` registered. Which two roots double was not traced.
+
+The flat `parents` did not change it: 12 levels take 176 s of user time with them and 167 s without.
+
+`issues/2026-10-23-nested-option-type-check-is-exponential.md` is the same symptom on nested `Option`s without a borrow.

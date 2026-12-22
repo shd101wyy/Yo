@@ -30,8 +30,10 @@ import("std/fmt");
 { format_error_message, format_eval_failure } :: import("../../error.yo");
 { AnyError } :: import("std/error");
 { evaluate_expression_guarded } :: import("../exprs/expr.yo");
+{ check_comptime_int_expr_fits } :: import("./integer.yo");
 {
   transfer_value_into,
+  settle_literal_component,
   attach_temp_variable_to_expr
 } :: import("../utils.yo");
 evaluate_array_value :: (
@@ -96,6 +98,7 @@ evaluate_array_value :: (
     ctx.expected_type = old_expected;
     match(evaluated_elem_gerr, .Some(evaluated_elem_ge) => return(.Err(evaluated_elem_ge)), .None => ());
     evaluated_elem := match(evaluated_elem_gout.get(usize(0)).cloned(), .Some(evaluated_elem_g) => evaluated_elem_g, .None => make_err_expr());
+    try(settle_literal_component(&evaluated_elem, "the array element", ctx));
     try(transfer_value_into(&evaluated_elem, ctx, "element"));
     elem_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_elem));
     if(elem_info_opt.is_none(), {
@@ -185,6 +188,16 @@ evaluate_array_value :: (
       ) // unreachable
     }
   );
+  // A `comptime_int` element (a `::` constant, a folded expression) must fit
+  // the element type: the compatibility check above is value-blind, and
+  // `(a : Array(u8, 2)) = [K, K]` with `K :: 300` held 44
+  // (issues/fixed/2026-12-22-an-array-literals-constant-element-is-not-range-checked.md).
+  (fit_i : usize) = usize(0);
+  while(fit_i < runtime_arg_exprs.len(), {
+    fit_elem := match(runtime_arg_exprs.get(fit_i).cloned(), .Some(e) => e, .None => make_err_expr());
+    try(check_comptime_int_expr_fits(&fit_elem, &array_elem_type, ctx));
+    fit_i = (fit_i + usize(1));
+  });
   array_type := t_array(&array_elem_type, array_len);
   // Build a compile-time ArrayVal if every element has a compile-time value.
   // A runtime element is `Some(UnknownVal)`, or a struct, enum, tuple or
