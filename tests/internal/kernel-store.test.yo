@@ -9,7 +9,7 @@
   Store,
   ANONYMOUS,
   ZERO,
-  NO_LEVELS,
+  EMPTY,
   L_SUCC,
   L_MAX,
   L_IMAX,
@@ -76,7 +76,7 @@ test("a node that exists keeps its id, and release drops only what is newer", {
   ck(st.name_of_num(nat, u64(3)) == st.name_of_num(nat, u64(3)), "interned numeric component");
   // `Nat.succ` and the single component "Nat.succ" are two names.
   ck(st.name_lit(ANONYMOUS, "Nat.succ") != succ, "components, not spelling");
-  c := st.constant(nat, NO_LEVELS);
+  c := st.constant(nat, EMPTY);
   f := st.app(c, c);
   m := st.mark();
   g := st.app(f, c);
@@ -198,12 +198,12 @@ test("subst_level replaces every parameter at once", {
   px := st.level_param(x);
   py := st.level_param(y);
   l := st.level_raw(L_IMAX, px, py);
-  params := ArrayList(u32).from([x, y]);
-  swapped := ArrayList(u32).from([py, px]);
-  ck(subst_level(&mut st, l, &params, &swapped) == st.level_raw(L_IMAX, py, px), "simultaneous");
-  only_x := ArrayList(u32).from([x,]);
-  ck(undeclared_param(&st, l, &only_x) == y, "y is not declared");
-  ck(undeclared_param(&st, l, &params) == NONE, "both are declared");
+  params := st.list(&ArrayList(u32).from([x, y]));
+  swapped := st.list(&ArrayList(u32).from([py, px]));
+  ck(subst_level(&mut st, l, params, swapped) == st.level_raw(L_IMAX, py, px), "simultaneous");
+  only_x := st.list1(x);
+  ck(undeclared_param(&st, l, only_x) == y, "y is not declared");
+  ck(undeclared_param(&st, l, params) == NONE, "both are declared");
 });
 test("instantiate and abstract_n undo each other, under binders too", {
   mut(st) := Store.new();
@@ -265,7 +265,7 @@ test("spine, apply, mentions and subst_levels", {
   g := st.name_lit(ANONYMOUS, "g");
   u := st.name_lit(ANONYMOUS, "u");
   pu := st.level_param(u);
-  us := st.level_list(&ArrayList(u32).from([pu,]));
+  us := st.list(&ArrayList(u32).from([pu,]));
   cf := st.constant(f, us);
   su := st.sort(pu);
   seven := st.nat_small(u64(7));
@@ -279,8 +279,9 @@ test("spine, apply, mentions and subst_levels", {
   seen.clear();
   ck(!mentions(&st, &mut seen, t, &ArrayList(u32).from([g,])), "g does not");
   one := st.level_succ(ZERO);
-  ones := st.level_list(&ArrayList(u32).from([one,]));
-  s := subst_levels(&mut st, &mut sc, t, &ArrayList(u32).from([u,]), ones);
+  ones := st.list1(one);
+  params := st.list1(u);
+  s := subst_levels(&mut st, &mut sc, t, params, ones);
   ck(!st.term(s).has_param, "no parameter left");
   ck(st.term(st.term(st.term(st.term(s).a).a).b).a == one, "Sort u became Sort 1");
 });

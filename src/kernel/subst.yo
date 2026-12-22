@@ -11,7 +11,7 @@
   Store,
   Term,
   ANONYMOUS,
-  NO_LEVELS,
+  EMPTY,
   T_BVAR,
   T_FVAR,
   T_SORT,
@@ -37,7 +37,7 @@ impl(
   )
 );
 /// Rebuilds the node `t` (which is `n`) over new children `a`, `b` and `c`.
-_rebuild :: (fn(st : &mut Store, t : u32, n : Term, a : u32, b : u32, c : u32, ensures(((a != n.a) || (b != n.b) || (c != n.c)) || (r == t))) -> (r : u32))(
+_rebuild :: (fn(st : &mut Store, t : u32, n : Term, a : u32, b : u32, c : u32, ensures((a != n.a) || (b != n.b) || (c != n.c) || (r == t))) -> (r : u32))(
   cond(
     ((a == n.a) && (b == n.b) && (c == n.c)) => t,
     (n.kind == T_APP) => st.app(a, b),
@@ -113,7 +113,7 @@ _inst :: (
     // `n.a >= off` here: the variable is loose at this depth.
     k := usize(n.a - off);
     if(k < (hi - lo), {
-      return(lift(st, sc, args((hi - usize(1)) - k), off));
+      return(lift(st, sc, args(hi - usize(1) - k), off));
     });
     return(st.bvar(n.a - u32(hi - lo)));
   });
@@ -200,7 +200,7 @@ _abstract :: (
     while(i > usize(0), {
       i = (i - usize(1));
       if(fvs(i) == t, {
-        return(st.bvar(off + u32((n_fvs - usize(1)) - i)));
+        return(st.bvar(off + u32(n_fvs - usize(1) - i)));
       });
     });
     return(t);
@@ -294,7 +294,7 @@ bind :: (
       },
       (drop_let && !has_loose_bvar(&st.*, sc, out, u32(0))) => {
         // Nothing refers to the variable, so any closed term may stand for it.
-        dummy := st.constant(ANONYMOUS, NO_LEVELS);
+        dummy := st.constant(ANONYMOUS, EMPTY);
         out = instantiate1(st, sc, out, dummy);
       },
       true => {
@@ -306,7 +306,7 @@ bind :: (
   });
   out
 });
-_levels :: (fn(st : &mut Store, memo : &mut Memo, t : u32, params : &ArrayList(u32), args : &ArrayList(u32), ensures(st.term(t).has_param || (r == t))) -> (r : u32))({
+_levels :: (fn(st : &mut Store, memo : &mut Memo, t : u32, params : u32, args : u32, ensures(st.term(t).has_param || (r == t))) -> (r : u32))({
   n := st.term(t);
   if(!n.has_param, {
     return(t);
@@ -348,29 +348,24 @@ _levels :: (fn(st : &mut Store, memo : &mut Memo, t : u32, params : &ArrayList(u
   memo.put(t, u32(0), out);
   out
 });
-/// The level list `ls` with each parameter `params(i)` replaced by `args(i)`.
-subst_level_list :: (fn(st : &mut Store, ls : u32, params : &ArrayList(u32), args : &ArrayList(u32), requires(params.len() == args.len()), ensures(st.list_len(r) == st.list_len(ls))) -> (r : u32))({
+/// The levels of the list `ls`, each with `params` replaced by `args`.
+subst_level_list :: (fn(st : &mut Store, ls : u32, params : u32, args : u32, requires(st.list_len(params) == st.list_len(args)), ensures(st.list_len(r) == st.list_len(ls))) -> (r : u32))({
   mut(out) := ArrayList(u32).new();
   (mut(i) : usize) = usize(0);
   while(i < st.list_len(ls), i = (i + usize(1)), {
     l := st.list_at(ls, i);
     out.push(subst_level(st, l, params, args));
   });
-  st.level_list(&out)
+  st.list(&out)
 });
-/// `t` with each universe parameter `params(i)` replaced by the `i`-th level of
-/// the list `ls`.
-subst_levels :: (fn(st : &mut Store, sc : &mut Scratch, t : u32, params : &ArrayList(u32), ls : u32, requires(params.len() == st.list_len(ls)), ensures(st.term(t).has_param || (r == t))) -> (r : u32))({
-  if(!st.term(t).has_param || params.is_empty(), {
+/// `t` with each universe parameter in the list `params` replaced by the level
+/// at the same place in the list `args`.
+subst_levels :: (fn(st : &mut Store, sc : &mut Scratch, t : u32, params : u32, args : u32, requires(st.list_len(params) == st.list_len(args)), ensures(st.term(t).has_param || (r == t))) -> (r : u32))({
+  if(!st.term(t).has_param || (params == EMPTY), {
     return(t);
   });
-  mut(args) := ArrayList(u32).new();
-  (mut(i) : usize) = usize(0);
-  while(i < st.list_len(ls), i = (i + usize(1)), {
-    args.push(st.list_at(ls, i));
-  });
   sc.lev.clear();
-  _levels(st, &mut sc.lev, t, params, &args)
+  _levels(st, &mut sc.lev, t, params, args)
 });
 // ── Applications ──────────────────────────────────────────────────────────
 /// The function under the arguments of `t`, which are appended to `out`, first
@@ -402,7 +397,7 @@ head :: (fn(st : &Store, t : u32, ensures(st.term(r).kind != T_APP)) -> (r : u32
   f
 });
 /// How many arguments `t` is applied to.
-arg_count :: (fn(st : &Store, t : u32, ensures((r == usize(0)) == (st.term(t).kind != T_APP))) -> (r : usize))({
+arg_count :: (fn(st : &Store, t : u32, ensures(r == usize(0) == (st.term(t).kind != T_APP))) -> (r : usize))({
   (mut(f) : u32) = t;
   (mut(n) : usize) = usize(0);
   while(st.term(f).kind == T_APP, {

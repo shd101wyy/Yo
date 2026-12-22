@@ -1,0 +1,740 @@
+//! Reads Lean's export format, `lean4export` NDJSON 3.2.0, one line at a time:
+//! a name, a level or a term goes into the store, a declaration is handed back
+//! as a `Decl`.
+//!
+//! The reader trusts nothing. A record has exactly the members its kind has,
+//! the names, levels and terms are numbered densely in the order they appear,
+//! and an index names an entry before it. What it does not judge is the
+//! theory: that is the checker's.
+//!
+//! Format 3.1.0 is read as well. Its `inductive` record has no flags, and what
+//! the flags say cannot be guessed, so that record is not judged.
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+{ BigNat } :: import("std/big-nat");
+{ KernelError } :: import("./error.yo");
+{
+  JsonNode,
+  JsonTape,
+  J_OBJECT,
+  J_ARRAY,
+  J_STRING,
+  J_NAT,
+  J_TRUE,
+  J_FALSE,
+  hex_digit
+} :: import("./json.yo");
+{ Store, ANONYMOUS, ZERO, L_SUCC, L_MAX, L_IMAX, L_PARAM } :: import("./store.yo");
+{
+  HINT_OPAQUE,
+  HINT_ABBREV,
+  Q_TYPE,
+  Q_MK,
+  Q_LIFT,
+  Q_IND,
+  Flags,
+  Inductive,
+  Ctor,
+  Rec,
+  Rule,
+  Header,
+  TypeRecord,
+  CtorRecord,
+  RecRecord,
+  Block,
+  Decl
+} :: import("./env.yo");
+{ NONE } :: import("./tables.yo");
+/// A term deeper than this is a limit, since every walk over a term recurses.
+MAX_TERM_DEPTH :: u32(100000);
+/// A level whose tree has more nodes than this is a limit.
+MAX_LEVEL_SIZE :: u32(65536);
+/// A natural literal with more decimal digits than this is a limit.
+MAX_NAT_DIGITS :: usize(1000000);
+/// The value of a lowercase hexadecimal digit, or 16.
+_lower_hex :: (fn(c : u8, ensures(r <= u32(16))) -> (r : u32))(
+  if((c >= u8(65)) && (c <= u8(70)), u32(16), hex_digit(c))
+);
+Reader :: struct(
+  _tape : JsonTape,
+  /// From the file's numbering to the store's ids.
+  _names : ArrayList(u32),
+  _levels : ArrayList(u32),
+  _terms : ArrayList(u32),
+  /// Whether the header has been read, and what it said.
+  _started : bool,
+  _has_flags : bool,
+  format : String,
+  exporter : String,
+  lean : String
+);
+impl(
+  Reader,
+  new : (fn(ensures(r._names.len() == usize(1))) -> (r : Self))({
+    mut(n) := ArrayList(u32).new();
+    n.push(ANONYMOUS);
+    mut(l) := ArrayList(u32).new();
+    l.push(ZERO);
+    Self(
+      _tape : JsonTape.new(),
+      _names : n,
+      _levels : l,
+      _terms : ArrayList(u32).new(),
+      _started : false,
+      _has_flags : false,
+      format : String.new(),
+      exporter : String.new(),
+      lean : String.new()
+    )
+  }),
+  /// Reads the record `src(from .. stop)`. The answer is the declaration it
+  /// states, or `.None` for the header, a name, a level or a term.
+  line : (fn(self : &mut Self, st : &mut Store, src : &ArrayList(u8), from : usize, stop : usize, ensures(r.is_err() || self._started)) -> (r : Result(Option(Decl), KernelError)))({
+    try(self._tape.read(src, from, stop));
+    if(!self._started, {
+      try(self._header());
+      self._started = true;
+      return(.Ok(.None));
+    });
+    if(self._tape.nodes(usize(0)).kind != J_OBJECT, {
+      return(.Err(.BadRecord(`a record is an object`)));
+    });
+    in_ := self._tape.member(usize(0), "in");
+    il := self._tape.member(usize(0), "il");
+    ie := self._tape.member(usize(0), "ie");
+    match(
+      ie,
+      .Some(i) => {
+        try(self._next(i, self._terms.len()));
+        t := try(self._term(st));
+        if(st.term(t).depth > MAX_TERM_DEPTH, {
+          return(.Err(.TooDeep));
+        });
+        self._terms.push(t);
+        return(.Ok(.None));
+      },
+      .None => ()
+    );
+    match(
+      in_,
+      .Some(i) => {
+        try(self._next(i, self._names.len()));
+        n := try(self._name(st));
+        self._names.push(n);
+        return(.Ok(.None));
+      },
+      .None => ()
+    );
+    match(
+      il,
+      .Some(i) => {
+        try(self._next(i, self._levels.len()));
+        l := try(self._level(st));
+        if(st.level(l).size > MAX_LEVEL_SIZE, {
+          return(.Err(.LevelTooComplex));
+        });
+        self._levels.push(l);
+        return(.Ok(.None));
+      },
+      .None => ()
+    );
+    d := try(self._decl(st));
+    .Ok(.Some(d))
+  }),
+  /// The term the file numbers `i`.
+  term_id : (fn(self : &Self, i : usize, ensures(r == self._terms(i))) -> (r : u32))(self._terms(i)),
+  // ── Parts of a record ───────────────────────────────────────────────────
+  _node : (fn(self : &Self, i : usize, ensures(r.kind == self._tape.nodes(i).kind)) -> (r : JsonNode))(self._tape.nodes(i)),
+  /// Checks that the object at `at` has `n` members. With one `_need` for each
+  /// of them, that leaves no room for an unknown one.
+  _members : (fn(self : &Self, at : usize, n : u32, ensures(r.is_err() || (self._tape.nodes(at).len == n))) -> (r : Result(unit, KernelError)))({
+    o := self._node(at);
+    cond(
+      (o.kind != J_OBJECT) => .Err(.BadRecord(`an object was expected`)),
+      (o.len != n) => .Err(.BadRecord(`a record with a missing or an unknown member`)),
+      true => .Ok(())
+    )
+  }),
+  _need : (fn(self : &Self, at : usize, key : &str, ensures(match(&r, .Ok(i) => (i.* > at), .Err(_) => true))) -> (r : Result(usize, KernelError)))(
+    match(
+      self._tape.member(at, key),
+      .Some(i) => .Ok(i),
+      .None => .Err(.BadRecord(`a record with a missing or an unknown member`))
+    )
+  ),
+  _num : (fn(self : &Self, i : usize, ensures(r.is_err() || (self._tape.nodes(i).kind == J_NAT))) -> (r : Result(u64, KernelError)))({
+    n := self._node(i);
+    if(n.kind != J_NAT, {
+      return(.Err(.BadRecord(`a natural number was expected`)));
+    });
+    .Ok(n.num)
+  }),
+  _num_of : (fn(self : &Self, at : usize, key : &str, ensures(r.is_err() || (self._tape.nodes.len() > at))) -> (r : Result(u64, KernelError)))({
+    i := try(self._need(at, key));
+    self._num(i)
+  }),
+  /// A count. One that does not fit 32 bits counts nothing a file can hold.
+  _count_of : (fn(self : &Self, at : usize, key : &str, ensures(match(&r, .Ok(v) => (v.* < NONE), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
+    v := try(self._num_of(at, key));
+    if(v >= u64(NONE), {
+      return(.Err(.NumberTooLarge));
+    });
+    .Ok(u32(v))
+  }),
+  _bool_of : (fn(self : &Self, at : usize, key : &str, ensures(r.is_err() || (self._tape.nodes.len() > at))) -> (r : Result(bool, KernelError)))({
+    i := try(self._need(at, key));
+    k := self._node(i).kind;
+    cond(
+      (k == J_TRUE) => .Ok(true),
+      (k == J_FALSE) => .Ok(false),
+      true => .Err(.BadRecord(`'true' or 'false' was expected`))
+    )
+  }),
+  /// Checks that the number at `i` is the next index of a table.
+  _next : (fn(self : &Self, i : usize, len : usize, ensures(r.is_err() || (self._tape.nodes(i).num == u64(len)))) -> (r : Result(unit, KernelError)))({
+    v := try(self._num(i));
+    if(v != u64(len), {
+      return(.Err(.BadIndex(`an index that is not the next one`)));
+    });
+    .Ok(())
+  }),
+  /// The number at `i`, an index into a table of `len` entries.
+  _index : (fn(self : &Self, i : usize, len : usize, ensures(match(&r, .Ok(x) => (x.* < len), .Err(_) => true))) -> (r : Result(usize, KernelError)))({
+    v := try(self._num(i));
+    if(v >= u64(len), {
+      return(.Err(.BadIndex(`an index that names nothing read before`)));
+    });
+    .Ok(usize(v))
+  }),
+  _name_of : (fn(self : &Self, at : usize, key : &str, ensures(r.is_err() || !self._names.is_empty())) -> (r : Result(u32, KernelError)))({
+    i := try(self._need(at, key));
+    x := try(self._index(i, self._names.len()));
+    .Ok(self._names(x))
+  }),
+  _level_of : (fn(self : &Self, at : usize, key : &str, ensures(r.is_err() || !self._levels.is_empty())) -> (r : Result(u32, KernelError)))({
+    i := try(self._need(at, key));
+    x := try(self._index(i, self._levels.len()));
+    .Ok(self._levels(x))
+  }),
+  _term_of : (fn(self : &Self, at : usize, key : &str, ensures(r.is_err() || !self._terms.is_empty())) -> (r : Result(u32, KernelError)))({
+    i := try(self._need(at, key));
+    x := try(self._index(i, self._terms.len()));
+    .Ok(self._terms(x))
+  }),
+  /// The array at `i` of indices of levels, or else of names, as ids.
+  _ids : (fn(self : &Self, i : usize, levels : bool, ensures(match(&r, .Ok(xs) => (xs.len() == usize(self._tape.nodes(i).len)), .Err(_) => true))) -> (r : Result(ArrayList(u32), KernelError)))({
+    a := self._node(i);
+    if(a.kind != J_ARRAY, {
+      return(.Err(.BadRecord(`an array was expected`)));
+    });
+    mut(out) := ArrayList(u32).new();
+    (mut(j) : usize) = (i + usize(1));
+    while(j < usize(a.end), {
+      x := try(self._index(j, if(levels, self._levels.len(), self._names.len())));
+      out.push(if(levels, self._levels(x), self._names(x)));
+      j = usize(self._node(j).end);
+    });
+    .Ok(out)
+  }),
+  _names_of : (fn(self : &Self, st : &mut Store, at : usize, key : &str, ensures(r.is_err() || !self._names.is_empty())) -> (r : Result(u32, KernelError)))({
+    i := try(self._need(at, key));
+    xs := try(self._ids(i, false));
+    .Ok(st.list(&xs))
+  }),
+  /// The bytes of the string at `i`.
+  _text : (fn(self : &Self, i : usize, ensures(match(&r, .Ok(s) => (s.len() == usize(self._tape.nodes(i).len)), .Err(_) => true))) -> (r : Result(ArrayList(u8), KernelError)))({
+    n := self._node(i);
+    if(n.kind != J_STRING, {
+      return(.Err(.BadRecord(`a string was expected`)));
+    });
+    mut(out) := ArrayList(u8).with_capacity(usize(n.len));
+    (mut(k) : usize) = usize(0);
+    while(k < usize(n.len), k = (k + usize(1)), {
+      out.push(self._tape.text(usize(n.off) + k));
+    });
+    .Ok(out)
+  }),
+  _string_of : (fn(self : &Self, at : usize, key : &str, ensures(r.is_err() || (self._tape.nodes.len() > at))) -> (r : Result(String, KernelError)))({
+    i := try(self._need(at, key));
+    b := try(self._text(i));
+    match(String.from_utf8(b), .Ok(s) => .Ok(s), .Err(_) => .Err(.BadJson(`a string that is not UTF-8`)))
+  }),
+  // ── The header ──────────────────────────────────────────────────────────
+  _header : (fn(self : &mut Self, ensures(r.is_err() || !self.format.is_empty())) -> (r : Result(unit, KernelError)))({
+    m := match(self._tape.member(usize(0), "meta"), .Some(i) => i, .None => return(.Err(.NoHeader)));
+    try(self._members(usize(0), u32(1)));
+    f := try(self._need(m, "format"));
+    self.format = try(self._string_of(f, "version"));
+    e := try(self._need(m, "exporter"));
+    name := try(self._string_of(e, "name"));
+    version := try(self._string_of(e, "version"));
+    self.exporter = `${name} ${version}`;
+    l := try(self._need(m, "lean"));
+    self.lean = try(self._string_of(l, "version"));
+    self._has_flags = (self.format == `3.2.0`);
+    if(!self._has_flags && (self.format != `3.1.0`), {
+      return(.Err(.UnknownFormat));
+    });
+    .Ok(())
+  }),
+  // ── Names, levels, terms ────────────────────────────────────────────────
+  _name : (fn(self : &Self, st : &mut Store, ensures(match(&r, .Ok(n) => (n.* != ANONYMOUS), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
+    try(self._members(usize(0), u32(2)));
+    match(
+      self._tape.member(usize(0), "str"),
+      .Some(i) => {
+        try(self._members(i, u32(2)));
+        pre := try(self._name_of(i, "pre"));
+        si := try(self._need(i, "str"));
+        s := try(self._text(si));
+        return(.Ok(st.name_str(pre, &s)));
+      },
+      .None => ()
+    );
+    i := try(self._need(usize(0), "num"));
+    try(self._members(i, u32(2)));
+    pre := try(self._name_of(i, "pre"));
+    k := try(self._num_of(i, "i"));
+    .Ok(st.name_of_num(pre, k))
+  }),
+  _level : (fn(self : &Self, st : &mut Store, ensures(match(&r, .Ok(l) => (l.* != ZERO), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
+    try(self._members(usize(0), u32(2)));
+    match(
+      self._tape.member(usize(0), "succ"),
+      .Some(i) => {
+        a := self._levels(try(self._index(i, self._levels.len())));
+        return(.Ok(st.level_succ(a)));
+      },
+      .None => ()
+    );
+    match(
+      self._tape.member(usize(0), "param"),
+      .Some(i) => {
+        n := self._names(try(self._index(i, self._names.len())));
+        return(.Ok(st.level_param(n)));
+      },
+      .None => ()
+    );
+    { at, kind } := match(
+      self._tape.member(usize(0), "max"),
+      .Some(i) => _Pick(at : i, kind : L_MAX),
+      .None => {
+        i := try(self._need(usize(0), "imax"));
+        _Pick(at : i, kind : L_IMAX)
+      }
+    );
+    xs := try(self._ids(at, true));
+    if(xs.len() != usize(2), {
+      return(.Err(.BadRecord(`'max' and 'imax' take two levels`)));
+    });
+    .Ok(st.level_raw(kind, xs(usize(0)), xs(usize(1))))
+  }),
+  _binder_info : (fn(self : &Self, at : usize, ensures(match(&r, .Ok(b) => (b.* < u8(4)), .Err(_) => true))) -> (r : Result(u8, KernelError)))({
+    i := try(self._need(at, "binderInfo"));
+    if(self._node(i).kind != J_STRING, {
+      return(.Err(.BadRecord(`a string was expected`)));
+    });
+    cond(
+      self._tape.is(i, "default") => .Ok(u8(0)),
+      self._tape.is(i, "implicit") => .Ok(u8(1)),
+      self._tape.is(i, "strictImplicit") => .Ok(u8(2)),
+      self._tape.is(i, "instImplicit") => .Ok(u8(3)),
+      true => .Err(.BadRecord(`an unknown binder info`))
+    )
+  }),
+  _nat_literal : (fn(self : &Self, st : &mut Store, i : usize, ensures(match(&r, .Ok(t) => st.is_nat(t.*), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
+    b := try(self._text(i));
+    if(b.is_empty(), {
+      return(.Err(.BadRecord(`a natural literal without digits`)));
+    });
+    if(b.len() > MAX_NAT_DIGITS, {
+      return(.Err(.NumeralTooLarge));
+    });
+    (mut(v) : u64) = u64(0);
+    for(&b, c => {
+      if((c.* < u8(48)) || (c.* > u8(57)), {
+        return(.Err(.BadRecord(`a natural literal that is not decimal`)));
+      });
+      if(b.len() < usize(20), {
+        v = ((v * u64(10)) + u64(c.* - u8(48)));
+      });
+    });
+    if(b.len() < usize(20), {
+      return(.Ok(st.nat_small(v)));
+    });
+    text := match(String.from_utf8(b), .Ok(s) => s, .Err(_) => String.new());
+    match(
+      BigNat.from_str_radix(text.as_str(), u32(10)),
+      .Ok(n) => .Ok(st.nat(n)),
+      .Err(_) => .Err(.BadRecord(`a natural literal that is not decimal`))
+    )
+  }),
+  /// Pairs of lowercase hexadecimal digits.
+  _bytes_literal : (fn(self : &Self, st : &mut Store, i : usize, ensures(r.is_err() || (self._tape.nodes(i).kind == J_STRING))) -> (r : Result(u32, KernelError)))({
+    b := try(self._text(i));
+    if((b.len() % usize(2)) != usize(0), {
+      return(.Err(.BadRecord(`a byte-array literal with half a byte`)));
+    });
+    mut(out) := ArrayList(u8).with_capacity(b.len() / usize(2));
+    (mut(k) : usize) = usize(0);
+    while(k < b.len(), k = (k + usize(2)), {
+      hi := _lower_hex(b(k));
+      lo := _lower_hex(b(k + usize(1)));
+      if((hi == u32(16)) || (lo == u32(16)), {
+        return(.Err(.BadRecord(`a byte-array literal that is not lowercase hexadecimal`)));
+      });
+      out.push(u8((hi * u32(16)) + lo));
+    });
+    x := st.bytes(&out);
+    .Ok(st.bytes_lit(x))
+  }),
+  _term : (fn(self : &Self, st : &mut Store, ensures(r.is_err() || !self._tape.nodes.is_empty())) -> (r : Result(u32, KernelError)))({
+    tape := &self._tape;
+    zero := usize(0);
+    try(self._members(zero, u32(2)));
+    // Three quarters of the lines of a large export are applications.
+    match(
+      tape.member(zero, "app"),
+      .Some(i) => {
+        try(self._members(i, u32(2)));
+        f := try(self._term_of(i, "fn"));
+        x := try(self._term_of(i, "arg"));
+        return(.Ok(st.app(f, x)));
+      },
+      .None => ()
+    );
+    match(
+      tape.member(zero, "const"),
+      .Some(i) => {
+        try(self._members(i, u32(2)));
+        n := try(self._name_of(i, "name"));
+        u := try(self._need(i, "us"));
+        us := try(self._ids(u, true));
+        ls := st.list(&us);
+        return(.Ok(st.constant(n, ls)));
+      },
+      .None => ()
+    );
+    match(
+      tape.member(zero, "lam"),
+      .Some(i) => {
+        return(self._binder(st, i, true));
+      },
+      .None => ()
+    );
+    match(
+      tape.member(zero, "forallE"),
+      .Some(i) => {
+        return(self._binder(st, i, false));
+      },
+      .None => ()
+    );
+    match(
+      tape.member(zero, "bvar"),
+      .Some(i) => {
+        k := try(self._num(i));
+        if(k >= u64(4294967294), {
+          return(.Err(.LooseBoundVariable));
+        });
+        return(.Ok(st.bvar(u32(k))));
+      },
+      .None => ()
+    );
+    match(
+      tape.member(zero, "sort"),
+      .Some(i) => {
+        l := self._levels(try(self._index(i, self._levels.len())));
+        return(.Ok(st.sort(l)));
+      },
+      .None => ()
+    );
+    match(
+      tape.member(zero, "letE"),
+      .Some(i) => {
+        try(self._members(i, u32(5)));
+        n := try(self._name_of(i, "name"));
+        ty := try(self._term_of(i, "type"));
+        v := try(self._term_of(i, "value"));
+        b := try(self._term_of(i, "body"));
+        try(self._bool_of(i, "nondep"));
+        return(.Ok(st.let_(n, ty, v, b)));
+      },
+      .None => ()
+    );
+    match(
+      tape.member(zero, "proj"),
+      .Some(i) => {
+        try(self._members(i, u32(3)));
+        n := try(self._name_of(i, "typeName"));
+        k := try(self._num_of(i, "idx"));
+        x := try(self._term_of(i, "struct"));
+        // No structure has so many fields, so `NONE` stands for any such index.
+        idx := if(k >= u64(NONE), NONE, u32(k));
+        return(.Ok(st.proj(n, idx, x)));
+      },
+      .None => ()
+    );
+    match(
+      tape.member(zero, "natVal"),
+      .Some(i) => {
+        return(self._nat_literal(st, i));
+      },
+      .None => ()
+    );
+    match(
+      tape.member(zero, "strVal"),
+      .Some(i) => {
+        s := try(self._text(i));
+        x := st.bytes(&s);
+        return(.Ok(st.str_lit(x)));
+      },
+      .None => ()
+    );
+    match(
+      tape.member(zero, "byteArrayVal"),
+      .Some(i) => {
+        return(self._bytes_literal(st, i));
+      },
+      .None => ()
+    );
+    // An annotation means nothing to the theory: the term is what it annotates.
+    i := try(self._need(zero, "mdata"));
+    try(self._members(i, u32(2)));
+    d := try(self._need(i, "data"));
+    if(self._node(d).kind != J_OBJECT, {
+      return(.Err(.BadRecord(`an object was expected`)));
+    });
+    self._term_of(i, "expr")
+  }),
+  _binder : (fn(self : &Self, st : &mut Store, i : usize, is_lam : bool, ensures(r.is_err() || (self._tape.nodes(i).len == u32(4)))) -> (r : Result(u32, KernelError)))({
+    try(self._members(i, u32(4)));
+    n := try(self._name_of(i, "name"));
+    info := try(self._binder_info(i));
+    ty := try(self._term_of(i, "type"));
+    b := try(self._term_of(i, "body"));
+    .Ok(if(is_lam, st.lam(n, info, ty, b), st.pi(n, info, ty, b)))
+  }),
+  // ── Declarations ────────────────────────────────────────────────────────
+  _head : (fn(self : &Self, st : &mut Store, at : usize, ensures(r.is_err() || (self._tape.nodes(at).kind == J_OBJECT))) -> (r : Result(Header, KernelError)))({
+    name := try(self._name_of(at, "name"));
+    params := try(self._names_of(st, at, "levelParams"));
+    ty := try(self._term_of(at, "type"));
+    .Ok(Header(name : name, params : params, ty : ty))
+  }),
+  _hint : (fn(self : &Self, at : usize, ensures(r.is_err() || (self._tape.nodes(at).kind == J_OBJECT))) -> (r : Result(u32, KernelError)))({
+    i := try(self._need(at, "hints"));
+    cond(
+      (self._node(i).kind == J_OBJECT) => {
+        try(self._members(i, u32(1)));
+        k := try(self._num_of(i, "regular"));
+        // The height orders unfolding and decides nothing.
+        .Ok(if(k >= u64(4294967293), u32(4294967294), u32(k) + u32(1)))
+      },
+      (self._node(i).kind != J_STRING) => .Err(.BadRecord(`unknown reducibility hints`)),
+      self._tape.is(i, "opaque") => .Ok(HINT_OPAQUE),
+      self._tape.is(i, "abbrev") => .Ok(HINT_ABBREV),
+      true => .Err(.BadRecord(`unknown reducibility hints`))
+    )
+  }),
+  _decl : (fn(self : &Self, st : &mut Store, ensures(r.is_err() || (self._tape.nodes(usize(0)).len == u32(1)))) -> (r : Result(Decl, KernelError)))({
+    tape := &self._tape;
+    zero := usize(0);
+    try(self._members(zero, u32(1)));
+    match(
+      tape.member(zero, "thm"),
+      .Some(i) => {
+        try(self._members(i, u32(5)));
+        h := try(self._head(st, i));
+        v := try(self._term_of(i, "value"));
+        try(self._names_of(st, i, "all"));
+        return(.Ok(.Theorem(h, v)));
+      },
+      .None => ()
+    );
+    match(
+      tape.member(zero, "def"),
+      .Some(i) => {
+        try(self._members(i, u32(7)));
+        h := try(self._head(st, i));
+        v := try(self._term_of(i, "value"));
+        try(self._names_of(st, i, "all"));
+        hint := try(self._hint(i));
+        s := try(self._need(i, "safety"));
+        safe := ((self._node(s).kind == J_STRING) && tape.is(s, "safe"));
+        if(!safe && !tape.is(s, "unsafe") && !tape.is(s, "partial"), {
+          return(.Err(.BadRecord(`an unknown safety`)));
+        });
+        return(.Ok(.Def(h, v, hint, !safe)));
+      },
+      .None => ()
+    );
+    match(
+      tape.member(zero, "inductive"),
+      .Some(i) => {
+        b := try(self._block(st, i));
+        return(.Ok(.Inductives(b)));
+      },
+      .None => ()
+    );
+    match(
+      tape.member(zero, "axiom"),
+      .Some(i) => {
+        try(self._members(i, u32(4)));
+        h := try(self._head(st, i));
+        u := try(self._bool_of(i, "isUnsafe"));
+        return(.Ok(.Axiom(h, u)));
+      },
+      .None => ()
+    );
+    match(
+      tape.member(zero, "opaque"),
+      .Some(i) => {
+        try(self._members(i, u32(6)));
+        h := try(self._head(st, i));
+        v := try(self._term_of(i, "value"));
+        try(self._names_of(st, i, "all"));
+        u := try(self._bool_of(i, "isUnsafe"));
+        return(.Ok(.Opaque(h, v, u)));
+      },
+      .None => ()
+    );
+    i := try(self._need(zero, "quot"));
+    try(self._members(i, u32(4)));
+    h := try(self._head(st, i));
+    k := try(self._need(i, "kind"));
+    if(self._node(k).kind != J_STRING, {
+      return(.Err(.BadRecord(`a string was expected`)));
+    });
+    kind := cond(
+      tape.is(k, "type") => Q_TYPE,
+      tape.is(k, "ctor") => Q_MK,
+      tape.is(k, "lift") => Q_LIFT,
+      tape.is(k, "ind") => Q_IND,
+      true => NONE
+    );
+    if(kind == NONE, {
+      return(.Err(.BadRecord(`an unknown kind of quotient constant`)));
+    });
+    .Ok(.Quot(h, kind))
+  }),
+  /// The array that member `key` of the object at `at` is: its place, for a walk
+  /// over its elements.
+  _array_of : (fn(self : &Self, at : usize, key : &str, ensures(match(&r, .Ok(i) => (self._tape.nodes(i.*).kind == J_ARRAY), .Err(_) => true))) -> (r : Result(usize, KernelError)))({
+    i := try(self._need(at, key));
+    if(self._node(i).kind != J_ARRAY, {
+      return(.Err(.BadRecord(`an array was expected`)));
+    });
+    .Ok(i)
+  }),
+  _block : (fn(self : &Self, st : &mut Store, at : usize, ensures(match(&r, .Ok(_) => self._has_flags, .Err(_) => true))) -> (r : Result(Block, KernelError)))({
+    if(!self._has_flags, {
+      return(.Err(.NoInductiveFlags));
+    });
+    try(self._members(at, u32(3)));
+    mut(out) := Block(types : ArrayList(TypeRecord).new(), ctors : ArrayList(CtorRecord).new(), recs : ArrayList(RecRecord).new(), rules : ArrayList(Rule).new());
+    ts := try(self._array_of(at, "types"));
+    (mut(i) : usize) = (ts + usize(1));
+    while(i < usize(self._node(ts).end), {
+      t := try(self._type_record(st, i));
+      out.types.push(t);
+      i = usize(self._node(i).end);
+    });
+    cs := try(self._array_of(at, "ctors"));
+    i = (cs + usize(1));
+    while(i < usize(self._node(cs).end), {
+      c := try(self._ctor_record(st, i));
+      out.ctors.push(c);
+      i = usize(self._node(i).end);
+    });
+    rs := try(self._array_of(at, "recs"));
+    i = (rs + usize(1));
+    while(i < usize(self._node(rs).end), {
+      c := try(self._rec_record(st, i, &mut out.rules));
+      out.recs.push(c);
+      i = usize(self._node(i).end);
+    });
+    .Ok(out)
+  }),
+  _type_record : (fn(self : &Self, st : &mut Store, i : usize, ensures(r.is_err() || (self._tape.nodes(i).len == u32(15)))) -> (r : Result(TypeRecord, KernelError)))({
+    try(self._members(i, u32(15)));
+    h := try(self._head(st, i));
+    np := try(self._count_of(i, "numParams"));
+    ni := try(self._count_of(i, "numIndices"));
+    nn := try(self._count_of(i, "numNested"));
+    all := try(self._names_of(st, i, "all"));
+    ctors := try(self._names_of(st, i, "ctors"));
+    is_rec := try(self._bool_of(i, "isRec"));
+    is_unsafe := try(self._bool_of(i, "isUnsafe"));
+    impredicative := try(self._bool_of(i, "isImpredicative"));
+    k := try(self._bool_of(i, "isK"));
+    projections := try(self._bool_of(i, "hasProjections"));
+    eta := try(self._bool_of(i, "hasEta"));
+    large := try(self._bool_of(i, "hasLargeElim"));
+    .Ok(
+      TypeRecord(
+        head : h,
+        info : Inductive(
+          num_params : np,
+          num_indices : ni,
+          num_nested : nn,
+          all : all,
+          ctors : ctors,
+          is_rec : is_rec,
+          flags : Flags(impredicative : impredicative, k : k, projections : projections, eta : eta, large_elim : large)
+        ),
+        is_unsafe : is_unsafe
+      )
+    )
+  }),
+  _ctor_record : (fn(self : &Self, st : &mut Store, i : usize, ensures(r.is_err() || (self._tape.nodes(i).len == u32(8)))) -> (r : Result(CtorRecord, KernelError)))({
+    try(self._members(i, u32(8)));
+    h := try(self._head(st, i));
+    induct := try(self._name_of(i, "induct"));
+    cidx := try(self._count_of(i, "cidx"));
+    np := try(self._count_of(i, "numParams"));
+    nf := try(self._count_of(i, "numFields"));
+    u := try(self._bool_of(i, "isUnsafe"));
+    .Ok(CtorRecord(head : h, info : Ctor(induct : induct, cidx : cidx, num_params : np, num_fields : nf), is_unsafe : u))
+  }),
+  _rec_record : (fn(self : &Self, st : &mut Store, i : usize, rules : &mut ArrayList(Rule), ensures(rules.len() >= old(rules.len()))) -> (r : Result(RecRecord, KernelError)))({
+    try(self._members(i, u32(11)));
+    h := try(self._head(st, i));
+    all := try(self._names_of(st, i, "all"));
+    np := try(self._count_of(i, "numParams"));
+    ni := try(self._count_of(i, "numIndices"));
+    nmo := try(self._count_of(i, "numMotives"));
+    nmi := try(self._count_of(i, "numMinors"));
+    k := try(self._bool_of(i, "k"));
+    u := try(self._bool_of(i, "isUnsafe"));
+    rs := try(self._array_of(i, "rules"));
+    from := rules.len();
+    (mut(j) : usize) = (rs + usize(1));
+    while(j < usize(self._node(rs).end), {
+      try(self._members(j, u32(3)));
+      c := try(self._name_of(j, "ctor"));
+      nf := try(self._count_of(j, "nfields"));
+      rhs := try(self._term_of(j, "rhs"));
+      rules.push(Rule(ctor : c, num_fields : nf, rhs : rhs));
+      j = usize(self._node(j).end);
+    });
+    .Ok(
+      RecRecord(
+        head : h,
+        info : Rec(
+          num_params : np,
+          num_indices : ni,
+          num_motives : nmo,
+          num_minors : nmi,
+          all : all,
+          k : k,
+          induct : NONE,
+          rule_from : u32(from),
+          num_rules : u32(rules.len() - from)
+        ),
+        is_unsafe : u
+      )
+    )
+  })
+);
+_Pick :: struct(at : usize, kind : u8);
+export(Reader, MAX_TERM_DEPTH, MAX_LEVEL_SIZE, MAX_NAT_DIGITS);

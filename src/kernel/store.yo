@@ -1,5 +1,5 @@
 //! The proof kernel's store: one arena each for byte strings, big naturals,
-//! names, universe levels, lists of levels, free variables and terms.
+//! names, universe levels, lists of ids, free variables and terms.
 //!
 //! Every node except a free variable is hash-consed: building a node that
 //! exists returns the id it has. So two terms are structurally equal exactly
@@ -74,11 +74,11 @@ Mark :: struct(
   terms : usize
 );
 derive(Mark, Copy, Clone);
-/// The anonymous name, the level zero and the empty level list: the first
+/// The anonymous name, the level zero and the empty list: the first
 /// entry of its arena each.
 ANONYMOUS :: u32(0);
 ZERO :: u32(0);
-NO_LEVELS :: u32(0);
+EMPTY :: u32(0);
 Store :: struct(
   _bytes : ArrayList(u8),
   _spans : ArrayList(Span),
@@ -287,11 +287,11 @@ impl(
   }),
   level_param : (fn(self : &mut Self, name : u32, ensures(self._levels(usize(r)).kind == L_PARAM)) -> (r : u32))(self.level_raw(L_PARAM, name, NONE)),
   level_succ : (fn(self : &mut Self, a : u32, ensures(self._levels(usize(r)).a == a)) -> (r : u32))(self.level_raw(L_SUCC, a, NONE)),
-  // ── Lists of levels ─────────────────────────────────────────────────────
-  /// The id of the list `ls`.
-  level_list : (fn(self : &mut Self, ls : &ArrayList(u32), ensures(usize(r) < self._lists.len())) -> (r : u32))({
+  // ── Lists ───────────────────────────────────────────────────────────────
+  /// The id of the list `ls`, of levels or of names.
+  list : (fn(self : &mut Self, ls : &ArrayList(u32), ensures(usize(r) < self._lists.len())) -> (r : u32))({
     if(ls.is_empty(), {
-      return(NO_LEVELS);
+      return(EMPTY);
     });
     (mut(h) : u32) = u32(ls.len());
     for(ls, l => {
@@ -323,8 +323,23 @@ impl(
     });
     true
   }),
-  list_len : (fn(self : &Self, i : u32, ensures((i != NO_LEVELS) || (r == usize(0)))) -> (r : usize))(usize(self._lists(usize(i)).len)),
-  list_at : (fn(self : &Self, i : u32, k : usize, requires(k < self.list_len(i)), ensures(usize(r) < self._levels.len())) -> (r : u32))(
+  /// The list of the one id `x`.
+  list1 : (fn(self : &mut Self, x : u32, ensures(self.list_len(r) == usize(1))) -> (r : u32))({
+    xs := ArrayList(u32).from([x,]);
+    self.list(&xs)
+  }),
+  /// Whether `x` is in the list `i`.
+  list_has : (fn(self : &Self, i : u32, x : u32, ensures(!r || (i != EMPTY))) -> (r : bool))({
+    (mut(k) : usize) = usize(0);
+    while(k < self.list_len(i), k = (k + usize(1)), {
+      if(self.list_at(i, k) == x, {
+        return(true);
+      });
+    });
+    false
+  }),
+  list_len : (fn(self : &Self, i : u32, ensures((i != EMPTY) || (r == usize(0)))) -> (r : usize))(usize(self._lists(usize(i)).len)),
+  list_at : (fn(self : &Self, i : u32, k : usize, requires(k < self.list_len(i)), ensures(r == self._list_pool(usize(self._lists(usize(i)).off) + k))) -> (r : u32))(
     self._list_pool(usize(self._lists(usize(i)).off) + k)
   ),
   // ── Free variables ──────────────────────────────────────────────────────
@@ -481,7 +496,7 @@ export(
   Store,
   ANONYMOUS,
   ZERO,
-  NO_LEVELS,
+  EMPTY,
   L_ZERO,
   L_SUCC,
   L_MAX,

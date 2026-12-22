@@ -11,7 +11,7 @@
 //! `p + j` with `k <= j`, because `p` is unbounded, and a constant `c` needs a
 //! constant or an offset that is at least `c`, because `p` may be `0`.
 { ArrayList } :: import("std/collections/array-list");
-{ NONE, Memo } :: import("./tables.yo");
+{ NONE } :: import("./tables.yo");
 { Store, ZERO, L_ZERO, L_SUCC, L_MAX, L_IMAX, L_PARAM } :: import("./store.yo");
 { KernelError } :: import("./error.yo");
 /// Whether `l` is a numeral.
@@ -88,9 +88,9 @@ mk_imax :: (fn(st : &mut Store, a : u32, b : u32, ensures((b != ZERO) || (r == Z
     true => st.level_raw(L_IMAX, a, b)
   )
 );
-/// `l` with each parameter `params(i)` replaced by `args(i)`. A parameter that
-/// is not in `params` stays.
-subst_level :: (fn(st : &mut Store, l : u32, params : &ArrayList(u32), args : &ArrayList(u32), requires(params.len() == args.len()), ensures(st.level(l).has_param || (r == l))) -> (r : u32))({
+/// `l` with each name of the list `params` replaced by the level at the same
+/// place in the list `args`. A parameter that is not in `params` stays.
+subst_level :: (fn(st : &mut Store, l : u32, params : u32, args : u32, requires(st.list_len(params) == st.list_len(args)), ensures(st.level(l).has_param || (r == l))) -> (r : u32))({
   n := st.level(l);
   if(!n.has_param, {
     return(l);
@@ -98,9 +98,9 @@ subst_level :: (fn(st : &mut Store, l : u32, params : &ArrayList(u32), args : &A
   cond(
     (n.kind == L_PARAM) => {
       (mut(i) : usize) = usize(0);
-      while(i < params.len(), i = (i + usize(1)), {
-        if(params(i) == n.a, {
-          return(args(i));
+      while(i < st.list_len(params), i = (i + usize(1)), {
+        if(st.list_at(params, i) == n.a, {
+          return(st.list_at(args, i));
         });
       });
       l
@@ -121,11 +121,11 @@ subst_level :: (fn(st : &mut Store, l : u32, params : &ArrayList(u32), args : &A
   )
 });
 /// The first parameter of `l` that is not in `params`, or `NONE`.
-undeclared_param :: (fn(st : &Store, l : u32, params : &ArrayList(u32), ensures((r == NONE) || !params.contains(&r))) -> (r : u32))({
+undeclared_param :: (fn(st : &Store, l : u32, params : u32, ensures((r == NONE) || !st.list_has(params, r))) -> (r : u32))({
   n := st.level(l);
   cond(
     !n.has_param => NONE,
-    (n.kind == L_PARAM) => if(params.contains(&n.a), NONE, n.a),
+    (n.kind == L_PARAM) => if(st.list_has(params, n.a), NONE, n.a),
     (n.kind == L_SUCC) => undeclared_param(st, n.a, params),
     true => {
       x := undeclared_param(st, n.a, params);
@@ -266,17 +266,18 @@ _le :: (fn(st : &mut Store, u0 : u32, v0 : u32, budget : &mut u32, ensures(budge
     _max_plus(&st.*, v, u32(0), &mut b);
     return(.Ok(_dominated(&a, &b)));
   });
-  params := ArrayList(u32).from([p,]);
-  zero := ArrayList(u32).from([ZERO,]);
-  uz := subst_level(st, u, &params, &zero);
-  vz := subst_level(st, v, &params, &zero);
+  params := st.list1(p);
+  zero := st.list1(ZERO);
+  uz := subst_level(st, u, params, zero);
+  vz := subst_level(st, v, params, zero);
   if(!try(_le(st, uz, vz, budget)), {
     return(.Ok(false));
   });
   q := st.level_param(p);
-  succ := ArrayList(u32).from([st.level_succ(q),]);
-  us := subst_level(st, u, &params, &succ);
-  vs := subst_level(st, v, &params, &succ);
+  q1 := st.level_succ(q);
+  succ := st.list1(q1);
+  us := subst_level(st, u, params, succ);
+  vs := subst_level(st, v, params, succ);
   _le(st, us, vs, budget)
 });
 /// Whether `u <= v` at every assignment.
