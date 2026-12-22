@@ -3655,8 +3655,7 @@ test("Rc.make_mut on the only Rc with a Weak alive moves to a fresh cell", {
 // `Rc.make_mut` on a cell only `Weak` handles share moves the payload to a
 // fresh cell, as Rust's does: no clone, no drop, and the old cell goes to the
 // `Weak` handles as dead (plans/archive/WEAK_AND_UNCOLLECTED_RC.md §3.3). The
-// fresh cell is placed by the default allocator, so the counting allocator
-// sees only the old one.
+// fresh cell is placed with the old one's allocator.
 (mut(g_rc_mm_clones) : i32) = i32(0);
 (mut(g_rc_mm_drops) : i32) = i32(0);
 _RcMmProbe :: struct(n : i32);
@@ -3690,12 +3689,50 @@ test("Rc.make_mut with a Weak alive moves the payload, not a clone, to a fresh c
   assert(addr_of(a.*) != before, "the write landed in a fresh cell");
   assert(g_rc_mm_clones == clones, "no Clone ran");
   assert(g_rc_mm_drops == drops, "no payload drop ran");
-  assert(counts.live == usize(1), "the old cell stays live while the Weak names it");
+  assert(counts.live == usize(2), "the fresh cell, and the old one while the Weak names it");
   assert(w.upgrade().is_none(), "the Weak upgrades to .None after the call");
   consume(w);
-  assert(counts.live == usize(0), "the last Weak freed the old cell");
+  assert(counts.live == usize(1), "the last Weak freed the old cell");
   consume(a);
+  assert(counts.live == usize(0), "the fresh cell went back to the allocator");
   assert(g_rc_mm_drops == (drops + i32(1)), "the moved payload drops once, with its new cell");
+});
+// Is `got` the allocator `want`?
+_is_allocator :: (fn(got : Option(Allocator), want : &Allocator) -> bool)(
+  match(got, .Some(g) => (g.ctx == want.ctx), .None => false)
+);
+test("Rc.make_mut places its fresh cell with the old cell's allocator, on both paths", {
+  counts := _counts();
+  heap := _counting(addr_of(counts));
+  // Another Rc shares the cell: a clone.
+  mut(a) := Rc.new(i32(1), alloc : .Some(heap));
+  b := Rc.clone(a);
+  Rc.make_mut(&mut a) = i32(2);
+  assert((a.* == i32(2)) && (b.* == i32(1)), "the write landed in a cell of its own");
+  assert(_is_allocator(Rc.allocator(&a), &heap), "the clone's cell is in the same allocator");
+  assert(counts.live == usize(2), "two placed cells");
+  consume(b);
+  consume(a);
+  assert(counts.live == usize(0), "both cells went back to the allocator");
+  // Only a Weak shares the cell: a move.
+  mut(c) := Rc.new(i32(3), alloc : .Some(heap));
+  w := Rc.downgrade(&c);
+  Rc.make_mut(&mut c) = i32(4);
+  assert(_is_allocator(Rc.allocator(&c), &heap), "the moved payload's cell is in the same allocator");
+  assert(counts.live == usize(2), "the old cell, held by the weak handle, and the fresh one");
+  consume(w);
+  consume(c);
+  assert(counts.live == usize(0), "both cells went back to the allocator");
+});
+test("Rc.make_mut keeps a global cell on the global allocator", {
+  mut(a) := Rc.new(i32(1));
+  assert(Rc.allocator(&a).is_none(), "a global cell records no allocator");
+  b := Rc.clone(a);
+  Rc.make_mut(&mut a) = i32(2);
+  assert(Rc.allocator(&a).is_none() && Rc.allocator(&b).is_none(), "nor does the clone's cell");
+  w := Rc.downgrade(&a);
+  Rc.make_mut(&mut a) = i32(3);
+  assert(Rc.allocator(&a).is_none() && w.upgrade().is_none(), "nor does the moved payload's cell");
 });
 test("Rc.try_unwrap succeeds with a Weak alive and leaves the Weak dangling", {
   counts := _counts();
