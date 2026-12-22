@@ -412,7 +412,7 @@ do_map :: (
 
 ## Option and Result combinators
 
-`Option(T)` and `Result(T, E)` provide Rust's combinators with Rust's item shapes: each consumes its receiver; the callback is lent, `f : &mut Impl(FnMut(...))`, so it may hold references (a reference-holding closure fills a by-value `Impl(FnOnce(...))`, `Impl(Fn(...))` or generic `F` slot; only a slot carrying `Escapable` or `Send` rejects it, E0909); the generic parameter is inferred, and `a => expr` lambdas infer their parameter types.
+`Option(T)` and `Result(T, E)` provide Rust's combinators with Rust's item shapes: each consumes its receiver; the callback is taken by value, `f : Impl(FnOnce(...))`, so it may move a capture out and may hold references (a reference-holding closure fills a by-value `Impl(FnOnce(...))`, `Impl(Fn(...))` or generic `F` slot; only a slot carrying `Escapable` or `Send` rejects it, E0909); a named closure is passed bare (`opt.map(g)`); the generic parameter is inferred, and `a => expr` lambdas infer their parameter types.
 
 - **Option**: `map`, `and_then`, `filter`, `or_else`, `flatten`, `map_or`, `map_or_else`, `ok_or`, `ok_or_else`, `and`, `or`, `unwrap_or_else`, `is_some_and`, `is_none_or`, `xor`, `inspect`, `zip` (a `Tuple`), `as_ref`, `as_mut`, `insert` and `get_or_insert_with` (a `&mut` place into the option)
 - **Result**: `map`, `map_err`, `and_then`, `or_else`, `and`, `or`, `ok`, `err`, `map_or`, `map_or_else`, `unwrap_or_else`, `inspect`, `inspect_err`, `is_ok_and`, `is_err_and`

@@ -184,15 +184,15 @@ comptime_expect_error(
   }),
   "it is an `FnMut(...)` closure, and the slot is"
 );
-// A named `mut`-bound `FnMut` closure serves a call-once std slot writing its
-// capture (VERDICTS-28 Q1: `Option.inspect` is `&mut Impl(FnMut(...))`).
-test("FnMut: a named FnMut closure passed &mut serves a call-once std slot", {
+// A named `FnMut` closure moves into a call-once std slot and writes its
+// capture (`Option.inspect` takes `Impl(FnOnce(...))`, which `FnMut` implies).
+test("FnMut: a named FnMut closure moves into a call-once std slot", {
   mut(hits) := i32(0);
   {
-    (mut(bump) : Impl(FnMut(v : &i32) -> unit)) = ({ &mut hits }(v) => {
+    (bump : Impl(FnMut(v : &i32) -> unit)) = ({ &mut hits }(v) => {
       hits.* = (hits.* + v.*);
     });
-    r := Option(i32).Some(i32(4)).inspect(&mut bump);
+    r := Option(i32).Some(i32(4)).inspect(bump);
     assert(r == Option(i32).Some(i32(4)), "inspect returns its receiver");
   };
   assert(hits == i32(4), "the named closure wrote its capture through inspect");

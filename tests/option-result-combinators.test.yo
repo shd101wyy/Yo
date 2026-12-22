@@ -310,13 +310,13 @@ test("Result method chaining", {
 // === By value (STD_RUST_ALIGNMENT §3.1) ===
 // The combinators consume the option or result and hand the closure the
 // payload itself, so a non-`Copy` payload moves into the closure. The closure
-// is lent (`&mut Impl(FnMut(...))`), so it may hold references.
+// is taken by value (`Impl(FnOnce(...))`) and may hold references.
 test("Option.map moves a non-Copy payload into the closure", {
   name := Option(String).Some(`yo`);
   len := name.map(s => s.len());
   assert(len.unwrap() == usize(2), "the closure owns the String");
 });
-test("Option.and_then moves the payload; the closure is lent, so it may borrow", {
+test("Option.and_then moves the payload; the closure may borrow", {
   suffix := `!`;
   got := Option(String).Some(`hi`).and_then({ &suffix }(s) => Option(String).Some(`${s}${suffix.*}`));
   assert(got.unwrap() == `hi!`, "and_then's closure owns the payload and borrows suffix");
@@ -386,31 +386,120 @@ test("Result.map and map_err move their payloads", {
   back := Result(i32, String).Err(`lost`).unwrap_or_else(e => i32(e.len()));
   assert(back == i32(4), "unwrap_or_else hands over the error");
 });
-// === The lent callback slot's two walls (VERDICTS-93; STD_RUST_ALIGNMENT P-5 flips both) ===
-// The combinators lend their callback (`f : &mut Impl(FnMut(...))`), so a closure
-// cannot move a capture out (E0913).
-test("a combinator's closure cannot move a capture out (P-5 flips this)", {
+// === The by-value callback slot (VERDICTS-93 §4.4, STD_RUST_ALIGNMENT P-5) ===
+// The combinators take their callback as `f : Impl(FnOnce(...))`, as Rust's do.
+test("a combinator's closure may move a capture out", {
+  name := `yo`;
+  got := Option(i32).Some(i32(1)).map({ name }(x) => name);
+  assert(got == Option(String).Some(`yo`), "map's closure gave its capture away");
+  fallback := `none`;
+  text := Option(String).None.unwrap_or_else({ fallback }() => fallback);
+  assert(text == `none`, "unwrap_or_else's closure gave its capture away");
+  reason := `why`;
+  err := Result(i32, i32).Err(i32(2)).map_err({ reason }(code) => reason);
+  assert(err == Result(i32, String).Err(`why`), "map_err's closure gave its capture away");
+});
+// The closure is consumed on every arm: called or not, its captures are
+// released once.
+test("a combinator releases its closure's captures once, called or not", {
+  shared := Rc.new(i32(7));
+  a := Rc.clone(&shared);
+  called := Option(i32).Some(i32(1)).map({ a }(v) => (v + a.*));
+  assert(called == Option(i32).Some(i32(8)), "map called the closure");
+  assert(Rc.strong_count(&shared) == usize(1), "a called closure dropped its capture");
+  b := Rc.clone(&shared);
+  skipped := Option(i32).None.map({ b }(v) => (v + b.*));
+  assert(skipped.is_none(), "map skipped the closure");
+  assert(Rc.strong_count(&shared) == usize(1), "an uncalled closure dropped its capture");
+  c := Rc.clone(&shared);
+  d := Rc.clone(&shared);
+  other := Option(i32).None.map_or_else({ c }() => c.*, { d }(v) => (v + d.*));
+  assert(other == i32(7), "map_or_else called one of its two closures");
+  assert(Rc.strong_count(&shared) == usize(1), "and dropped both");
+  mut(slot) := Option(Rc(i32)).None;
+  e := Rc.clone(&shared);
+  first := slot.get_or_insert_with({ e }() => e);
+  assert(first.*.* == i32(7), "the capture moved into the option");
+  f := Rc.clone(&shared);
+  second := slot.get_or_insert_with({ f }() => f);
+  assert(second.*.* == i32(7), "a Some keeps its value");
+  assert(Rc.strong_count(&shared) == usize(2), "the unused closure dropped its capture");
+});
+// A closure that holds a reference fills the by-value slot: a `&` or `&mut`
+// capture, and a copy of a `&T` parameter or of `self`.
+_OrcScale :: struct(factor : i32, name : String);
+impl(
+  _OrcScale,
+  apply : (fn(self : &Self, v : Option(i32)) -> i32)(v.map_or(i32(0), { self }(x) => (x * self.factor))),
+  label : (fn(self : &Self, v : Option(String)) -> String)(v.unwrap_or_else({ self }() => self.name.clone()))
+);
+_orc_add :: (fn(scale : &_OrcScale, v : Option(i32)) -> Option(i32))(
+  v.and_then({ scale }(x) => Option(i32).Some(x + scale.factor))
+);
+test("a combinator's closure may read self or a borrowed parameter", {
+  scale := _OrcScale(factor : i32(3), name : `scale`);
+  assert(scale.apply(Option(i32).Some(i32(4))) == i32(12), "map_or's closure read self");
+  assert(scale.label(Option(String).None) == `scale`, "unwrap_or_else's closure read self");
+  assert(_orc_add(&scale, Option(i32).Some(i32(4))) == Option(i32).Some(i32(7)), "and_then's closure read a parameter");
+});
+test("a named closure is passed by value", {
+  k := i32(3);
+  (add : Impl(Fn(v : i32) -> i32)) = (v => (v + k));
+  assert(Option(i32).Some(i32(1)).map(add) == Option(i32).Some(i32(4)), "a Copy closure is copied in");
+  assert(Option(i32).Some(i32(2)).map(add) == Option(i32).Some(i32(5)), "and is still usable");
+  mut(total) := i32(0);
+  (count : Impl(FnMut(v : &i32) -> unit)) = ({ &mut total }(v) => {
+    total.* = (total.* + v.*);
+  });
+  kept := Option(i32).Some(i32(6)).inspect(count);
+  assert((kept == Option(i32).Some(i32(6))) && (total == i32(6)), "a move-only closure is moved in");
+  comptime_expect_error({
+    mut(n) := i32(0);
+    (bump : Impl(FnMut(v : &i32) -> unit)) = ({ &mut n }(v) => {
+      n.* = (n.* + v.*);
+    });
+    a := Option(i32).Some(i32(1)).inspect(bump);
+    b := Option(i32).Some(i32(1)).inspect(bump);
+    consume(a);
+    consume(b);
+  }, "BUMP_TWICE");
+});
+// The result of a combinator over an `Option(&T)` borrows the option, never
+// the callback, so it may be bound.
+test("a bound `opt.as_ref().filter(...)` borrows the option", {
+  opt := Option(String).Some(`hello`);
+  r := opt.as_ref().filter(s => (s.*.len() > usize(2)));
+  assert(match(r, .Some(s) => s.len(), .None => usize(0)) == usize(5), "filter's result is bound");
+  mut(seen) := usize(0);
+  q := opt.as_ref().inspect({ &mut seen }(s) => {
+    seen.* = s.*.len();
+  });
+  assert(match(q, .Some(s) => s.len(), .None => usize(0)) == usize(5), "inspect's result is bound");
+  assert(seen == usize(5), "inspect saw the payload");
+  comptime_expect_error({
+    gone := Option(String).Some(`bye`);
+    view := gone.as_ref().filter(s => (s.*.len() > usize(2)));
+    consume(gone);
+    consume(view);
+  }, "GONE");
+});
+// A result that holds the closure's own borrow keeps the borrowed place frozen.
+test("a combinator result holding a capture's borrow is checked against its root", {
   comptime_expect_error({
     name := `yo`;
-    got := Option(i32).Some(i32(1)).map({ name }(x) => name);
-    consume(got);
-  }, "Cannot move `name` out of the closure");
-});
-// A bound `Option(&T)` result of `filter` is rooted in the lent predicate
-// (issues/2026-11-27-a-bound-combinator-result-over-option-of-a-reference-is-rooted-in-the-lent-callback.md);
-// consuming it in the statement, or naming the predicate, works.
-test("a bound `opt.as_ref().filter(...)` is E0911; the inline and named forms work", {
-  opt := Option(String).Some(`hello`);
-  comptime_expect_error({
-    r := opt.as_ref().filter(s => (s.*.len() > usize(2)));
+    p := &name;
+    r := Option(i32).Some(i32(1)).map({ p }(x) => p);
+    consume(name);
     consume(r);
-  }, "a temporary that ends with this statement");
-  n := match(opt.as_ref().filter(s => (s.*.len() > usize(2))), .Some(s) => s.len(), .None => usize(0));
-  assert(n == usize(5), "consumed in the statement");
-  (mut(pred) : Impl(FnMut(s : & &String) -> bool)) = (s => (s.*.len() > usize(2)));
-  r := opt.as_ref().filter(&mut pred);
-  m := match(r, .Some(s) => s.len(), .None => usize(0));
-  assert(m == usize(5), "a named predicate");
+  }, "RESULT_HOLDS");
+  comptime_expect_error({
+    mut(slot) := Option(i32).None;
+    place := slot.get_or_insert_with({ &mut slot }() => {
+      slot.* = .Some(i32(3));
+      i32(4)
+    });
+    consume(place.*);
+  }, "`slot` is lent exclusively to this call");
 });
 // E0909 at a by-value closure slot: for a `&mut` capture the help does not
 // suggest a clone, which would take the writes away from the captured place

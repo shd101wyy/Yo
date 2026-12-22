@@ -1059,9 +1059,10 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-- std's non-escaping callbacks (`for_each`, `retain`, `RefCell.with`,
-  `Mutex.with_lock`, the `Option` and `Result` combinators) take
-  `&mut Impl(FnMut(…))`, so they accept closures that hold references. APIs a
+- std's non-escaping callbacks accept closures that hold references. The
+  `Option` and `Result` combinators take `Impl(FnOnce(…))` by value;
+  `for_each`, `retain`, `RefCell.with` and `Mutex.with_lock` take
+  `&mut Impl(FnMut(…))`. APIs a
   closure escapes into (`Thread.spawn`, the `io.async` body) take an `FnOnce`
   by value; a closure that holds a reference fills a by-value
   `Impl(FnOnce(...))`, `Impl(Fn(...))` or generic `F` slot, and the call holds
