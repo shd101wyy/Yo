@@ -24,6 +24,7 @@ pragma(Pragma.AllowUnsafe);
 { EvalContext } :: import("./context.yo");
 { raise_flow_violation, set_flowable_unsafe_mark_fn } :: import("../types/flowability.yo");
 { RefCell } :: import("std/sync/refcell");
+{ find_manifest, load_manifest } :: import("../manifest.yo");
 /// (seed window) Concrete variants of refcell.yo's fillers: a fn value
 /// generic over its element keeps the variable abstract through the slot, so
 /// uses of the result needing methods fail (see refcell.yo's filler block).
@@ -805,16 +806,37 @@ raw_operation_error :: (
     // One diagnostic.
     ensures(r.diagnostics.len() == usize(1))
   ) -> (r : YoError)
-)(
+)({
+  help := match(
+    _fetched_package_of(&tok.*.*.module_path.*),
+    .Some(pkg) => `this file belongs to ${pkg}, a fetched dependency, so the repair is a release of that package whose raw operations are written inside \`unsafe(...)\`: update to one that has it, or depend on a local copy (\`{ path = "..." }\` in yo.toml) and wrap them there.`,
+    .None => String.from("wrap the expression in `unsafe(...)`; `yo fix <path> --unsafe-wraps` wraps every such site. A function whose body contains `unsafe(...)` is not proved and is listed by `yo unsafe-report`.")
+  );
   with_code(
-    &format_error_message_with_help(
-      tok,
-      &`${what} is a raw operation: it must be written inside \`unsafe(...)\`.\n\n${why}`,
-      &Option(String).Some(String.from("wrap the expression in `unsafe(...)`; `yo fix <path> --unsafe-wraps` wraps every such site. A function whose body contains `unsafe(...)` is not proved and is listed by `yo unsafe-report`."))
-    ),
+    &format_error_message_with_help(tok, &`${what} is a raw operation: it must be written inside \`unsafe(...)\`.\n\n${why}`, &Option(String).Some(help)),
     E_RAW_OPERATION_OUTSIDE_UNSAFE
   )
-);
+});
+/// The package a file of the content-addressed store belongs to, as
+/// `<name> <version>` from the nearest `yo.toml` above it, or `.None` for a
+/// file outside the store (the user's own, a path dependency's, std's). The
+/// store is read-only and checked against yo.lock, so nobody repairs a file
+/// there.
+_fetched_package_of :: (
+  fn(
+    module_path : &String,
+    // A package has a name to print.
+    ensures(match(&r, .Some(pkg) => (pkg.len() > usize(0)), .None => true))
+  ) -> (r : Option(String))
+)({
+  abs := _lex_abs_path(module_path);
+  if(!abs.contains("/store/sha256/"), {
+    return(.None);
+  });
+  dir := match(Path.new(abs.as_str()).parent(), .Some(d) => d.to_string(), .None => abs.clone());
+  manifest := match(find_manifest(&dir), .Some(m) => load_manifest(&m).ok(), .None => .None);
+  .Some(match(manifest, .Some(m) => if(m.version.len() > usize(0), `\`${m.name}\` ${m.version}`, `\`${m.name}\``), .None => String.from("a package without a readable yo.toml")))
+});
 /// The message of a union member read outside `unsafe(...)`.
 union_member_read_why :: (
   fn(
