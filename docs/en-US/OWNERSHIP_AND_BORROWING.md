@@ -818,6 +818,11 @@ local `s` is E0912. It is indexed, walked (`for(&parts, p => …)`, each `p` a
 `&&str`) and lent (`parts : &ArrayList(&str)`) like any list. The other
 collections stay E0909 until each opens.
 
+An array and a slice carry their element's origins the same way: `xs(i)` of
+`xs : &Array(&(T, q), n)` has origin `q`, so storing it under another origin is
+E0923, and `l.extend_from_slice(parts)` makes `l` hold what `parts : &[&T]`
+points into.
+
 The unique `Box(T)` is not a cell here: it carries exactly `T`'s origins, as
 a struct field would. `Box.new(&x)` is a `Box(&i32)` that holds `x` as `&x`
 does (a write to `x` while the box is used later is E0911, returning it over

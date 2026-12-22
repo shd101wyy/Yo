@@ -6,7 +6,7 @@
 
 ## Reproducer
 
-`issues/repros/2026-12-22-the-origins-of-an-arrays-element-type-are-named-nowhere.yo`, in short:
+`tests/origins/unsound/array-element-stored.yo`, in short:
 
 ```yo ignore
 _put :: (fn(generic(p : Origin, q : Origin), a : &mut&(T, p), xs : &Array(&(T, q), usize(1))) -> unit)({
@@ -23,8 +23,10 @@ The same function over `xs : &ArrayList(&(T, q))` is E0923, as it should be (`te
 
 The walks that name a type's origins go into references, a nominal's type arguments and tuples, and have no arm for `Array(element, …)` or for a slice: `origin_param_names_of`, `_pos_origin_names_into`, `_rigidify_elided_origins` and `_type_has_elided_origin` in `src/evaluator/utils.yo`, `_spelled_origins_into` and `_type_spells_origin_at` in `src/types/definitions.yo`. (`type_carries_origin` has both arms.) The parameter `xs` names no origin, so the element read holds nothing.
 
-From the code, not probed: a result `-> Array(&(T, p), 1)` then counts as a result with elided origins, which admits every parameter's.
+The six named above were not all of them. Of the compiler's recursive walks over a type, 28 name, compare or rebuild origins, and 20 of those had no arm for an array, a slice or both.
 
-## Fix direction
+## Fix
 
-An arm for `Array` and for the slice type in each of these walks. Every check that names an array holder's origins then starts to work, so the corpora, `src` and `std` have to be swept for new rejections. It is a separate change from the held origins of `REFERENCES_AND_ORIGINS.param-held-origin`, which read an element correctly as soon as the type names it.
+A type's origin parts are listed in one place, `origin_parts` in `src/types/definitions.yo`: a nominal's type arguments, a tuple's fields, an array's or a slice's element, a refinement's inner type. `with_origin_parts` rebuilds a type from them and `origin_parts_pair` walks two types side by side (an array lent as a slice pairs with it). The 20 walks take their parts from that list in one `_ =>` arm in place of an arm per constructor, so a new constructor is added once. A walk that goes field by field (`_pos_origin_names_into`, whose element step is written `<0>`) or that stops at a constructor on purpose keeps its own arms.
+
+Rows: `tests/origins/unsound/array-*.yo` and `slice-*.yo`, each with its accepted control `-pos.yo`.
