@@ -13,12 +13,12 @@ test("a cycle among arena values frees with the chunks", {
   {
     arena := Arena.new(fba.allocator());
     first := arena.alloc(_Ring(val : i64(0), next : .None));
-    mut(prev) := addr_of(first.*);
+    mut(prev) := unsafe(addr_of(first.*));
     mut(i) := i64(1);
     while(i < i64(3000), {
       n := arena.alloc(_Ring(val : i, next : .None));
       unsafe(prev.*.next = .Some(addr_of(n.*)));
-      prev = addr_of(n.*);
+      prev = unsafe(addr_of(n.*));
       i = (i + i64(1));
     });
     // Close the ring: the last node links the first.
@@ -26,7 +26,7 @@ test("a cycle among arena values frees with the chunks", {
     assert(fba.live_blocks() > usize(1), "3000 nodes took several chunks");
     // Twice round the ring from `first`.
     mut(sum) := i64(0);
-    mut(at) := addr_of(first.*);
+    mut(at) := unsafe(addr_of(first.*));
     mut(k) := i64(0);
     while(k < i64(6000), {
       sum = (sum + unsafe(at.*.val));
@@ -34,7 +34,7 @@ test("a cycle among arena values frees with the chunks", {
       k = (k + i64(1));
     });
     assert(sum == i64(8997000), "every node is on the ring");
-    assert(at == addr_of(first.*), "the ring closes on the first node");
+    assert(at == unsafe(addr_of(first.*)), "the ring closes on the first node");
   };
   assert(fba.live_blocks() == usize(0), "the drop returned every chunk: nothing was counted, nothing walked");
 });

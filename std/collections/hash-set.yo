@@ -71,8 +71,8 @@ derive(generic(T : Type), where(T <: (Eq(T), Hash, Clone)), HashSet(T), Clone);
 // SAFETY: a value `HashSet(T)` is the only owner of its wrapped map's buffers
 // (B9, as `HashMap`'s SAFETY note in hash-map.yo): it is `Send`/`Sync` exactly
 // when `T` is, through `HashMap(T, unit)`'s impls.
-impl(generic(T : Type), where(T <: Send), HashSet(T), Send());
-impl(generic(T : Type), where(T <: Sync), HashSet(T), Sync());
+unsafe(impl(generic(T : Type), where(T <: Send), HashSet(T), Send()));
+unsafe(impl(generic(T : Type), where(T <: Sync), HashSet(T), Sync()));
 impl(
   generic(T : Type),
   where(T <: (Eq(T), Hash)),
@@ -191,7 +191,7 @@ impl(
           match(
             it.next(),
             .Some(p) => cond(
-              !other.contains(&p.*) => {
+              !unsafe(other.contains(&p.*)) => {
                 is_sub = false;
               },
               true => ()
@@ -414,7 +414,7 @@ impl(
     next : (fn(self : &mut Self) -> Option(*T))(
       // The entry's KEY is the set's element; take its address rather than
       // assuming the entry tuple puts it at offset 0.
-      match(self._inner.next(), .Some(p) => .Some(addr_of(p.*.0)), .None => .None)
+      match(self._inner.next(), .Some(p) => .Some(unsafe(addr_of(p.*.0))), .None => .None)
     )
   )
 );
@@ -462,7 +462,7 @@ impl(
         (at >= self._coll._map.capacity) => .None,
         true => {
           self._index = (at + usize(1));
-          .Some(&self._coll._map._data_ptr().add(at).*.0)
+          unsafe(.Some(&self._coll._map._data_ptr().add(at).*.0))
         }
       )
     })

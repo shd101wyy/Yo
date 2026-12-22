@@ -138,9 +138,9 @@ impl(
     mut(i) := usize(0);
     while((i < positions.len()) && found.is_none(), i = (i + usize(1)), {
       pos := positions(i);
-      ep := self._entries_ptr().add(pos);
+      ep := unsafe(self._entries_ptr().add(pos));
       cond(
-        (ep.*.0 == key.*) => {
+        (unsafe(ep.*.0) == key.*) => {
           found = Option(usize).Some(pos);
         },
         true => ()
@@ -158,7 +158,7 @@ impl(
   _index_add : (fn(self : &mut Self, h : u64, pos : usize) -> unit)(
     match(
       self._index.get_entry_ptr(&h),
-      .Some(ep) => ep.*.1.push(pos),
+      .Some(ep) => unsafe(ep.*.1.push(pos)),
       .None => {
         mut(fresh) := ArrayList(usize).new();
         fresh.push(pos);
@@ -172,10 +172,12 @@ impl(
     match(
       self._index.get_entry_ptr(&h),
       .Some(ep) => {
-        match(
-          ep.*.1.index_of(&pos),
-          .Some(i) => consume(ep.*.1.remove(i)),
-          .None => ()
+        unsafe(
+          match(
+            ep.*.1.index_of(&pos),
+            .Some(i) => consume(ep.*.1.remove(i)),
+            .None => ()
+          )
         );
         ()
       },
@@ -188,13 +190,15 @@ impl(
     match(
       self._index.get_entry_ptr(&h),
       .Some(ep) => {
-        match(
-          ep.*.1.index_of(&from),
-          .Some(i) => {
-            consume(ep.*.1.remove(i));
-            ep.*.1.insert(i, to);
-          },
-          .None => ()
+        unsafe(
+          match(
+            ep.*.1.index_of(&from),
+            .Some(i) => {
+              consume(ep.*.1.remove(i));
+              ep.*.1.insert(i, to);
+            },
+            .None => ()
+          )
         );
         ()
       },
@@ -238,9 +242,9 @@ impl(
         // The old value moves out bitwise and the new one moves into its
         // slot (HashMap.try_insert's idiom): nothing is copied, and the key
         // stays where it is.
-        p := self._entries_ptr().add(pos);
-        old_ := __yo_ptr_read(unsafe(addr_of(p.*.1)));
-        __yo_ptr_write(unsafe(addr_of(p.*.1)), value);
+        p := unsafe(self._entries_ptr().add(pos));
+        old_ := unsafe(__yo_ptr_read(unsafe(addr_of(p.*.1))));
+        unsafe(__yo_ptr_write(unsafe(addr_of(p.*.1)), value));
         Result(Option(V), HashMapError).Ok(Option(V).Some(old_))
       },
       .None => {
@@ -282,7 +286,7 @@ impl(
       .None => Option(V).None,
       .Some(pos) => {
         // The stored key's hash, taken while the entry is still in place.
-        h := self._hash_key(& (self._entries_ptr().add(pos)).*.0);
+        h := unsafe(self._hash_key(& (self._entries_ptr().add(pos)).*.0));
         self._index_drop(h, pos);
         // The whole entry moves out bitwise; a struct-pattern match takes
         // the value and drops the key.
@@ -312,7 +316,7 @@ impl(
       .None => Option(V).None,
       .Some(pos) => {
         // The stored key's hash, taken while the entry is still in place.
-        h := self._hash_key(& (self._entries_ptr().add(pos)).*.0);
+        h := unsafe(self._hash_key(& (self._entries_ptr().add(pos)).*.0));
         last := (self._entries.len() - usize(1));
         // The whole entry moves out bitwise; a struct-pattern match takes
         // the value and drops the key.
@@ -491,7 +495,7 @@ impl(
       match(
         self._ptr,
         .Some(base) => {
-          p := base.add(self._index);
+          p := unsafe(base.add(self._index));
           self._index = (self._index + usize(1));
           return(Option(*Tuple(K, V)).Some(p));
         },
@@ -573,7 +577,7 @@ impl(
         (at >= self._coll._entries.len()) => .None,
         true => {
           self._index = (at + usize(1));
-          .Some((&self._coll._entries.ptr().unwrap().add(at).*.0, &self._coll._entries.ptr().unwrap().add(at).*.1))
+          unsafe(.Some((&self._coll._entries.ptr().unwrap().add(at).*.0, &self._coll._entries.ptr().unwrap().add(at).*.1)))
         }
       )
     })
@@ -611,7 +615,7 @@ impl(
         (at >= self._coll._entries.len()) => .None,
         true => {
           self._index = (at + usize(1));
-          .Some((&self._coll._entries.ptr().unwrap().add(at).*.0, &mut self._coll._entries.ptr().unwrap().add(at).*.1))
+          unsafe(.Some((&self._coll._entries.ptr().unwrap().add(at).*.0, &mut self._coll._entries.ptr().unwrap().add(at).*.1)))
         }
       )
     })

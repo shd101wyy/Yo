@@ -88,8 +88,8 @@ Waker :: struct(
 // touching the park (rule D7). So the raw pointer may be moved and shared
 // across threads (plans/reference/VALUES_AND_OWNERSHIP.md decision 38 E: a type holding one
 // opts in).
-impl(Waker, Send());
-impl(Waker, Sync());
+unsafe(impl(Waker, Send()));
+unsafe(impl(Waker, Sync()));
 impl(
   Waker,
   /// Make the parked task runnable. A no-op if it was already woken, or if
@@ -154,7 +154,7 @@ impl(
 impl(
   Park,
   /// A fresh, unwoken park on `io`'s loop.
-  new : (fn(_io : Io) -> Self)(Self(_t : unsafe(__yo_waker_park_new()))),
+  new : (fn(_io : Io) -> Self)(Self(_t : __yo_waker_park_new())),
   /// A token that will resume whoever is waiting on this park. Call it before
   /// `wait`, and as many times as there are signallers.
   waker : (fn(self : &Self) -> Waker)(
@@ -165,7 +165,7 @@ impl(
   /// the future holds until it is done: `io.await(p.wait(io))`.
   wait : (fn(self : Self, io : Io) -> Impl(Future(unit)))(
     io.async({ self }(e : Io) => {
-      _r := e.await(IO_future.park(self._t, e));
+      _r := e.await(unsafe(IO_future.park(self._t, e)));
       ()
     })
   )
