@@ -66,28 +66,49 @@ test("a contended lock suspends the waiter, and the loop stays live", {
   // Tasks share the mutex as `Arc(Mutex(T))`, each with its own handle
   // (plans/archive/VALUES_BY_DEFAULT.md §3.13 A5).
   m := Arc.new(Mutex(i64).new(i64(0)));
+  // Two more locks order the tasks, so no assertion depends on a timer: the
+  // holder leaves its section only once `gate` is free, and the waiter takes
+  // `arrived` just before it asks for `m`.
+  gate := Arc.new(Mutex(i64).new(i64(0)));
+  arrived := Arc.new(Mutex(i64).new(i64(0)));
+  assert(gate.*.try_lock(), "the gate starts closed");
   m_holder := Arc.clone(m);
+  gate_holder := Arc.clone(gate);
   holder := io.spawn(
-    io.async({ m_holder : Arc.clone(m_holder) }(io : Io) => {
+    io.async({ m_holder : Arc.clone(m_holder), gate_holder : Arc.clone(gate_holder) }(io : Io) => {
       io.await(m_holder.*.lock(io));
+      io.await(gate_holder.*.lock(io));
+      // A timer inside the section, with the waiter parked on `m`.
       io.await(sleep(u64(10), io));
       m_holder.*.set(m_holder.*.get() + i64(1));
+      gate_holder.*.unlock();
       m_holder.*.unlock();
       return(());
     })
   );
-  // Let the holder enter its (sleeping) section before probing.
-  io.await(sleep(u64(2), io));
+  mut(turns) := i32(0);
+  while(!m.*.is_locked() && (turns < i32(1000)), turns = (turns + i32(1)), {
+    io.await(yield_now(io));
+  });
   assert(m.*.is_locked(), "the holder is inside its section");
   m_waiter := Arc.clone(m);
+  arrived_waiter := Arc.clone(arrived);
   waiter := io.spawn(
-    io.async({ m_waiter : Arc.clone(m_waiter) }(io : Io) => {
+    io.async({ m_waiter : Arc.clone(m_waiter), arrived_waiter : Arc.clone(arrived_waiter) }(io : Io) => {
+      io.await(arrived_waiter.*.lock(io));
       io.await(m_waiter.*.lock(io));
       m_waiter.*.set(m_waiter.*.get() + i64(10));
       m_waiter.*.unlock();
       return(());
     })
   );
+  turns = i32(0);
+  while(!arrived.*.is_locked() && (turns < i32(1000)), turns = (turns + i32(1)), {
+    io.await(yield_now(io));
+  });
+  assert(arrived.*.is_locked(), "the waiter has started");
+  assert(m.*.get() == i64(0), "the waiter is suspended while the lock is held");
+  gate.*.unlock();
   // The waiter parks on the lock; the loop keeps servicing the holder's timer
   // (a parked loop would deadlock both, and the test runner's deadline would
   // catch it).
