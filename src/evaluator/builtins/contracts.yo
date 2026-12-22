@@ -518,9 +518,12 @@ evaluate_ghost :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContex
             prev_binding := ctx.ghost_binding_call;
             ctx.spec_context = SpecContext.Spec;
             ctx.ghost_binding_call = Option(ExprId).Some(ast_expr_id(&rhs));
-            evaluated := try(evaluate_expression_raw(&rhs, env, ctx));
+            rhs_result := evaluate_expression_raw(&rhs, env, ctx);
+            // Restored before the `try`: a caught error leaves the code after it
+            // in its own context.
             ctx.spec_context = prev_ghost;
             ctx.ghost_binding_call = prev_binding;
+            evaluated := try(rhs_result);
             r_info := match(
               expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
               .Some(ri) => ri,
@@ -1391,11 +1394,14 @@ _evaluate_erased_fn :: (
   inserted := g_erased_fn_bodies_in_definition.with_mut({ body_id, is_lemma }(m) => m.insert(body_id, is_lemma).is_none());
   prev_ghost := ctx.spec_context;
   ctx.spec_context = cond(is_lemma => SpecContext.Proof, true => SpecContext.Spec);
-  out := try(_evaluate_transparent_unary(expr, env, ctx));
+  out_result := _evaluate_transparent_unary(expr, env, ctx);
+  // Restored before the `try`: a caught error leaves the code after it in its
+  // own context.
   ctx.spec_context = prev_ghost;
   if(inserted, {
     _ := g_erased_fn_bodies_in_definition.with_mut({ body_id }(m) => m.remove(&body_id));
   });
+  out := try(out_result);
   // Register the wrapped function: its func_id goes into the erased-function
   // registry so every later CALL from executable code errors.
   match(
@@ -6234,6 +6240,35 @@ _reject_law_clause :: (
   });
   .Ok(())
 });
+/// The clauses `raw` of a registered law, evaluated for its verify task, with
+/// the contract instances of the functions they call stashed in `instances`.
+/// `ctx.is_law_clause` holds only while a clause is evaluated: a caught error
+/// leaves the code after it in its own context.
+_evaluate_law_clauses :: (
+  fn(
+    raw : &ArrayList(AstExpr),
+    env : &Environment,
+    ctx : &mut EvalContext,
+    instances : &mut HashMap(String, CallsiteContracts),
+    ensures(match(&r, .Ok(evs) => (evs.len() == raw.len()), .Err(_) => true))
+  ) -> (r : Result(ArrayList(AstExpr), AnyError))
+)({
+  evs := ArrayList(AstExpr).new();
+  prev_law_clause := ctx.is_law_clause;
+  for(raw.indices(), i => {
+    ctx.is_law_clause = true;
+    clause_result := evaluated_for_verify(clone_expr_fresh_ids(raw(i).clone()), env, ctx);
+    ctx.is_law_clause = prev_law_clause;
+    evs.push(try(clause_result));
+  });
+  for(evs.indices(), i => {
+    ctx.is_law_clause = true;
+    instance_result := _prepare_callsite_contracts(&evs(i), env, ctx, false, instances);
+    ctx.is_law_clause = prev_law_clause;
+    try(instance_result);
+  });
+  .Ok(evs)
+});
 /// `law(fn(..., requires(P), ensures(Q)) -> unit)` — a standalone CLAIM
 /// (B1, plans/backlog/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md §A2), with an
 /// optional proof block, `law(fn-type, { lemma(...); })`
@@ -6308,8 +6343,11 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
   // evaluation would soft-swallow unbound names in it.
   prev_law_clause := ctx.is_law_clause;
   ctx.is_law_clause = true;
-  evaluated := try(evaluate_expression_raw(&arg, env, ctx));
+  signature_result := evaluate_expression_raw(&arg, env, ctx);
+  // Restored before the `try`: a caught error leaves the code after it in its
+  // own context.
   ctx.is_law_clause = prev_law_clause;
+  evaluated := try(signature_result);
   // The law node itself is unit — the value the `::` binding takes.
   out_info := new_expr_info(env, t_unit());
   out_info.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
@@ -6419,9 +6457,9 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
       try(check_proof_block_form(&pb));
       prev_proof_ctx := ctx.spec_context;
       ctx.spec_context = SpecContext.Proof;
-      pev := try(evaluate_expression_raw(&pb, &pred_env, ctx));
+      proof_result := evaluate_expression_raw(&pb, &pred_env, ctx);
       ctx.spec_context = prev_proof_ctx;
-      Option(AstExpr).Some(pev)
+      Option(AstExpr).Some(try(proof_result))
     },
     .None => Option(AstExpr).None
   );
@@ -6429,27 +6467,14 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
     pred_env.pop_frame();
     return(.Ok(Rc.clone(expr.*)));
   });
-  ctx.is_law_clause = true;
-  ev_reqs := ArrayList(AstExpr).new();
-  (ri : usize) = usize(0);
-  while(ri < raw_reqs.len(), {
-    match(
-      raw_reqs.get(ri).cloned(),
-      .Some(pr) => ev_reqs.push(try(evaluated_for_verify(clone_expr_fresh_ids(pr.clone()), &pred_env, ctx))),
-      .None => ()
-    );
-    ri = (ri + usize(1));
-  });
-  ev_enss := ArrayList(AstExpr).new();
-  (si : usize) = usize(0);
-  while(si < raw_enss.len(), {
-    match(
-      raw_enss.get(si).cloned(),
-      .Some(pe) => ev_enss.push(try(evaluated_for_verify(clone_expr_fresh_ids(pe.clone()), &pred_env, ctx))),
-      .None => ()
-    );
-    si = (si + usize(1));
-  });
+  // A law's calls live in its clauses (its body is a unit literal), so the
+  // callee contract instances are stashed from them: without the stash the
+  // walk read an imported callee's raw clauses, typed only in the callee's
+  // module table — "untyped expression" for every cross-file law
+  // (issues/fixed/law-over-an-imported-callee-cannot-verify.md).
+  mut(law_instances) := _clause_instances_new();
+  ev_reqs := try(_evaluate_law_clauses(&raw_reqs, &pred_env, ctx, &mut law_instances));
+  ev_enss := try(_evaluate_law_clauses(&raw_enss, &pred_env, ctx, &mut law_instances));
   // The body is the proof block, or a synthetic unit literal when there is
   // none: a law has no code. It must be the parser's zero-arg `tuple()` call
   // rather than a bare "()" atom, which would go down identifier lookup and
@@ -6470,23 +6495,6 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
       try(evaluated_for_verify(&body, &pred_env, ctx))
     }
   );
-  // A law's calls live in its clauses (its body is a unit literal), so the
-  // callee contract instances are stashed from them: without the stash the
-  // walk read an imported callee's raw clauses, typed only in the callee's
-  // module table — "untyped expression" for every cross-file law
-  // (issues/fixed/law-over-an-imported-callee-cannot-verify.md).
-  mut(law_instances) := _clause_instances_new();
-  (ci : usize) = usize(0);
-  while(ci < ev_reqs.len(), {
-    match(ev_reqs.get(ci).cloned(), .Some(c) => try(_prepare_callsite_contracts(&c, &pred_env, ctx, false, &mut law_instances)), .None => ());
-    ci = (ci + usize(1));
-  });
-  (cj : usize) = usize(0);
-  while(cj < ev_enss.len(), {
-    match(ev_enss.get(cj).cloned(), .Some(c) => try(_prepare_callsite_contracts(&c, &pred_env, ctx, false, &mut law_instances)), .None => ());
-    cj = (cj + usize(1));
-  });
-  ctx.is_law_clause = prev_law_clause;
   // The proof block's lemma calls: their contract instances at these sites.
   try(_prepare_callsite_contracts(&body_ev, &pred_env, ctx, false, &mut law_instances));
   pred_env.pop_frame();

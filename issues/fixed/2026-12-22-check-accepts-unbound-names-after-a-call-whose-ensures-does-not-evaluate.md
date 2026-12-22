@@ -3,7 +3,8 @@
 **Severity:** S2 — an invalid program passes `yo check`: after one `push` onto an `ArrayList` whose element type has no `Eq`, an unbound name in any later function of the file is typed `unit` instead of being E0401, and `yo compile` stops with an internal compiler error (E1301).
 
 - Filed: 2026-12-22, found by the lane `v0292/arg-exclusive-calls` beside its task.
-- Affects: v0.2.91 (run). Status: open, cause traced.
+- Affects: v0.2.91 (run). Status: fixed. The symptom below was fixed by #2623 (v0.2.92), which deleted the flag; the same
+  leak in five sibling places, and the test for all of them, by the branch `v0293/ensures-flag-restore` (v0.2.93).
 
 ## Reproducer
 
@@ -59,9 +60,23 @@ that a clause may name its parameters and result.
 
 ## Fix
 
-Bind the result, restore, then `try` it, as `src/evaluator/exprs/while.yo` already does for a loop's clauses. The same
-set / `try` / restore order is in `_evaluate_quantifier` (twice), `evaluate_implies` and the two clause evaluators of
-`contracts.yo`, and in `src/evaluator/builtins/gen.yo` for a yield's predicate. Only an error that is caught and
-dropped makes the leak visible. The test is the reproducer as a `yo check` cli-case that expects E0401.
+#2623 (a clause reads only the names in its scope) deleted `is_evaluating_contract_predicate`: a clause now binds its
+names in a frame, and an unbound one is E0401, also at a call. That fixed the reproducer. No test pinned it.
 
-The fix can turn names that are accepted today into errors, so check `src/`, `std/` and the language tests with it.
+Two other fields of `EvalContext` were still set, evaluated with `try`, and restored after it, in five places of
+`src/evaluator/builtins/contracts.yo`. An error inside one of these forms that is caught (`comptime_expect_error`) left
+the field set for the code after it:
+
+| Form | Field | What the later code showed |
+| --- | --- | --- |
+| `ghost(name := e)` | `spec_context`, `ghost_binding_call` | a run-time call of a contracted function was E0928 |
+| `logic(...)`, `lemma(...)` | `spec_context`, and the entry of `g_erased_fn_bodies_in_definition` | the same; after a `lemma`, a bare `lem(x)` in run-time code was accepted |
+| the proof block of a `law` | `spec_context` | a run-time call of a contracted function was E0928 |
+| the signature of a `law` | `is_law_clause` | a `lemma` whose `ensures` calls a contracted function was accepted |
+| the clauses of a `law` that is verified | `is_law_clause` | the same |
+
+Each now binds the result, restores, and then uses `try`. The clause evaluators for `requires`, `ensures`, `invariant`,
+`decreases` and `assert` already did.
+
+Test: `tests/cli-cases/check-a-caught-clause-error-does-not-change-the-code-after-it`, one file per form and the
+reproducer above.
