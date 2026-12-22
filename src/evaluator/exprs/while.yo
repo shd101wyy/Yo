@@ -314,7 +314,7 @@ evaluate_loop_clause :: (
     clause : &AstExpr,
     env : &Environment,
     ctx : &mut EvalContext,
-    ensures(ctx.is_evaluating_contract_predicate == old(ctx.is_evaluating_contract_predicate))
+    ensures(ctx.spec_context == old(ctx.spec_context))
   ) -> Result(unit, AnyError)
 )({
   args := match(
@@ -328,14 +328,10 @@ evaluate_loop_clause :: (
   (i : usize) = usize(0);
   while(i < args.len(), i = (i + usize(1)), {
     arg := match(args.get(i).cloned(), .Some(a) => a, .None => make_err_expr());
-    // The bracket every contract predicate is evaluated in (specification
-    // context; a name with no binding is an unknown, not an error).
-    prev_pred_flag := ctx.is_evaluating_contract_predicate;
+    // The specification context every contract predicate is evaluated in.
     prev_spec_context := ctx.spec_context;
-    ctx.is_evaluating_contract_predicate = true;
     ctx.spec_context = SpecContext.Spec;
     result := evaluate_begin_expression(&arg, env, ctx, ArrayList(Variable).new(), false);
-    ctx.is_evaluating_contract_predicate = prev_pred_flag;
     ctx.spec_context = prev_spec_context;
     evaluated := try(result);
     if(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)).is_none(), {

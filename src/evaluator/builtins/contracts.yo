@@ -23,6 +23,7 @@
   ast_expr_to_string,
   ast_expr_is_fn_call_of,
   ast_expr_is_atom,
+  BF_YO_CLAUSE_SCOPE,
   BF_REQUIRES,
   BF_ENSURES,
   BF_INVARIANT,
@@ -72,14 +73,15 @@
 } :: import("../../expr.yo");
 { ExprInfo, ExprInfoTable, new_expr_info, expr_info_table_get, expr_info_table_set }
 :: import("../../expr-info.yo");
-{ snapshot_env, Environment, Variable, find_variable_in_env, variable_value_type, add_variable_to_env, variable_set_is_ref, variable_set_is_imm_borrow } :: import("../../env.yo");
+{ snapshot_env, new_environment, make_environment, make_frame, generate_variable_id, capture_env_for, Frame, Environment, Variable, find_variable_in_env, variable_value_type, add_variable_to_env, variable_set_is_ref, variable_set_is_imm_borrow, ClauseScope, register_clause_scope, clause_scope_of, trait_clause_scope_id } :: import("../../env.yo");
 { EvalContext, SpecContext, InheritedContract, in_ghost_context, note_unlabeled_ensures_atom, is_module_erased_fn_def, finished_walk_for, module_walk_force_env } :: import("../context.yo");
-{ EvalValue, EvalValueNode, FuncValData, create_unknown_val, lookup_enum_cfid, enum_cfid_has_variant } :: import("../../value.yo");
-{ TypeValue, TypeValueNode, t_refine_inner, slot_pointee_at, t_slot_pointee, t_slot_is_borrow, t_slot_is_mut_ref } :: import("../../types/definitions.yo");
+{ EvalValue, EvalValueNode, FuncValData, create_unknown_val, create_type_value, lookup_enum_cfid, enum_cfid_has_variant } :: import("../../value.yo");
+{ TypeValue, TypeValueNode, t_refine_inner, t_slot_pointee, t_slot_is_borrow, t_reference_with_origin, fn_result_slot, is_static_origin, t_origin_kind, t_origin_named, shared_list } :: import("../../types/definitions.yo");
+{ is_static_view_slot, get_all_some_types } :: import("../../types/utils.yo");
 { get_func_type } :: import("../../function-value.yo");
 { type_display_name } :: import("../../types/string.yo");
-{ is_function_type, is_type_0 } :: import("../../types/guards.yo");
-{ t_type, t_unit, t_bool, t_i64, t_u8, builtin_type_keyword, resolve_enum_shell, resolve_struct_shell } :: import("../../types/creators.yo");
+{ is_function_type, is_type_0, is_type_kind } :: import("../../types/guards.yo");
+{ t_type, t_some_t, t_unit, t_bool, t_i64, t_u8, builtin_type_keyword, resolve_enum_shell, resolve_struct_shell } :: import("../../types/creators.yo");
 { Token, TokenKind, TokenData } :: import("../../token.yo");
 { is_yo_namespace_name, is_test_harness_module } :: import("../memory-safety.yo");
 { hook_register_refine_annotation } :: import("../values/type-trait-methods.yo");
@@ -99,15 +101,15 @@
 } :: import("../values/type-trait-methods.yo");
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
-{ format_error_message, format_eval_failure, format_error_message_with_help, with_code, YoError } :: import("../../error.yo");
-{ E_SPEC_CONTEXT_CALL, E_GHOST_STATEMENT_FORM, E_LOGIC_LEMMA_FORM, E_TRAIT_MEMBER_WITHOUT_CONTRACT, E_OBSERVER_FORM } :: import("../../diagnostics.yo");
+{ format_error_message, format_eval_failure, format_error_message_with_help, with_code, primary_diagnostic_code, YoError } :: import("../../error.yo");
+{ E_VARIABLE_NOT_FOUND, E_SPEC_CONTEXT_CALL, E_GHOST_STATEMENT_FORM, E_LOGIC_LEMMA_FORM, E_TRAIT_MEMBER_WITHOUT_CONTRACT, E_OBSERVER_FORM } :: import("../../diagnostics.yo");
 { display_module_path, canonical_module_path, debug_knob } :: import("../../utils.yo");
 { find_manifest, MANIFEST_FILENAME } :: import("../../manifest.yo");
 { Path } :: import("std/path");
 { AnyError } :: import("std/error");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { assert, panic } :: import("std/assert");
-{ expr_info_adopt_env, expr_info_lowered_to, lookup_method_callee_value, note_stripped_statement, is_stripped_statement, CONTRACT_RET_PREFIX } :: import("../../expr-info.yo");
+{ expr_info_adopt_env, expr_info_lowered_to, expr_info_set_lowered_to, record_lowering, lookup_method_callee_value, note_stripped_statement, is_stripped_statement, CONTRACT_RET_PREFIX } :: import("../../expr-info.yo");
 { RefCell } :: import("std/sync/refcell");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
@@ -138,21 +140,16 @@ _evaluate_contract_marker :: (
   (i : usize) = usize(0);
   while(i < args.len(), {
     arg := match(args.get(i).cloned(), .Some(a) => a, .None => make_err_expr());
-    // Bracket the predicate evaluation with the contract-predicate flag:
-    // parameters and the return label are not bound in this env (they get
-    // their real bindings in the splice lowering and the verifier's
-    // registration env), so unbound identifiers soft-fall-back to unknowns
-    // instead of the hard `Variable not found` error (Phase V3). The same
-    // bracket sets the spec context (V5, SPEC_AND_PROOF.md §4.1): contract
-    // clauses are where the ghost-only builtins (forall/exists/==>) are
-    // legal, and they follow the spec call rules.
-    prev_pred_flag := ctx.is_evaluating_contract_predicate;
+    // The spec context (V5, SPEC_AND_PROOF.md §4.1): contract clauses are
+    // where the ghost-only builtins (forall/exists/==>) are legal, and they
+    // follow the spec call rules. Every environment a clause is evaluated in
+    // binds the parameters and the result label (`bind_clause_name`), so a
+    // name with no binding is an ordinary error (E0401).
     prev_ghost_flag := ctx.spec_context;
-    ctx.is_evaluating_contract_predicate = true;
     ctx.spec_context = SpecContext.Spec;
-    evaluated := try(evaluate_expression_raw(&arg, &cur_env, ctx));
-    ctx.is_evaluating_contract_predicate = prev_pred_flag;
+    result := evaluate_expression_raw(&arg, &cur_env, ctx);
     ctx.spec_context = prev_ghost_flag;
+    evaluated := try(result);
     match(
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
       .Some(info) => {
@@ -603,16 +600,14 @@ _evaluate_ghost_proof_step :: (fn(expr : &AstExpr, env : &Environment, ctx : &mu
       )
     );
   });
-  prev_pred_flag := ctx.is_evaluating_contract_predicate;
   prev_ghost := ctx.spec_context;
   prev_statement := ctx.ghost_statement_call;
-  ctx.is_evaluating_contract_predicate = true;
   ctx.spec_context = SpecContext.Proof;
   ctx.ghost_statement_call = Option(ExprId).Some(ast_expr_id(&step));
-  evaluated := try(evaluate_expression_raw(&step, env, ctx));
-  ctx.is_evaluating_contract_predicate = prev_pred_flag;
+  result := evaluate_expression_raw(&step, env, ctx);
   ctx.spec_context = prev_ghost;
   ctx.ghost_statement_call = prev_statement;
+  evaluated := try(result);
   // A call whose callee did not reach the call arm (a builtin, an
   // operator) is checked here.
   is_lemma_call := match(
@@ -1657,10 +1652,7 @@ _evaluate_quantifier :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut Eval
       .Some(t0) => t0,
       .None => make_err_expr()
     );
-    prev_pred_flag := ctx.is_evaluating_contract_predicate;
-    ctx.is_evaluating_contract_predicate = true;
     ty_evaluated := try(evaluate_expression_raw(&ty_expr, &cur_env, ctx));
-    ctx.is_evaluating_contract_predicate = prev_pred_flag;
     ty_info := match(
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ty_evaluated)),
       .Some(x) => x,
@@ -1750,10 +1742,7 @@ _evaluate_quantifier :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut Eval
     .Some(bb) => bb,
     .None => make_err_expr()
   );
-  prev_pred_flag2 := ctx.is_evaluating_contract_predicate;
-  ctx.is_evaluating_contract_predicate = true;
   evaluated_body := try(evaluate_expression_raw(&body, &cur_env, ctx));
-  ctx.is_evaluating_contract_predicate = prev_pred_flag2;
   cur_env.pop_frame();
   match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_body)),
@@ -1802,10 +1791,7 @@ evaluate_implies :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCont
   (i : usize) = usize(0);
   while(i < args.len(), {
     arg := match(args.get(i).cloned(), .Some(a) => a, .None => make_err_expr());
-    prev_pred_flag := ctx.is_evaluating_contract_predicate;
-    ctx.is_evaluating_contract_predicate = true;
     evaluated := try(evaluate_expression_raw(&arg, &cur_env, ctx));
-    ctx.is_evaluating_contract_predicate = prev_pred_flag;
     match(
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
       .Some(info) => {
@@ -2476,9 +2462,69 @@ evaluated_for_verify :: (
   // quantifier builtins inside requires/ensures/decreases evaluate here.
   prev_ghost_flag := ctx.spec_context;
   ctx.spec_context = SpecContext.Spec;
-  out := try(evaluate_expression_raw(p, env, ctx));
+  // A clause is not part of the body being evaluated around it: a name of
+  // the clause is never one of that body's parameters.
+  prev_body := ctx.is_evaluating_function_body_or_async_block.clone();
+  ctx.is_evaluating_function_body_or_async_block = .None;
+  out := evaluate_expression_raw(p, env, ctx);
+  ctx.is_evaluating_function_body_or_async_block = prev_body;
   ctx.spec_context = prev_ghost_flag;
-  .Ok(out)
+  out
+});
+/// Bind `name`, a parameter or the result label of a contracted function, for
+/// the evaluation of its clauses: an unknown of the type `ty`, in the mode and
+/// over the origin its declared `slot` gives, as the body's binder does
+/// (`_build_def_time_body_env`, calls/function-type.yo). Every environment a
+/// clause is evaluated in for the verifier binds its names here.
+/// - A `&(str, static)` slot (`is_static_view_slot`) is the static view it is,
+///   a value.
+/// - A reference stays one (`requires(v.* > 0)` reads its referent with
+///   `.*`), over the origin the slot spells: a `&(T, static)` parameter
+///   passes on to another one
+///   (issues/fixed/2026-12-22-a-static-str-parameter-is-bound-with-its-own-origin-in-the-proving-pass.md).
+bind_clause_name :: (fn(env : &Environment, name : &String, ty : &TypeValue, slot : &TypeValue, tok : &Token) -> unit)({
+  if(name.is_empty(), {
+    return(());
+  });
+  view := is_static_view_slot(slot);
+  bound_ty := cond(
+    view => Rc.clone(slot.*),
+    // The type read at a call site is the reference's own there.
+    (t_slot_is_borrow(slot) && t_slot_is_borrow(ty) && !t_slot_is_borrow(&t_slot_pointee(slot))) => t_slot_pointee(ty),
+    true => Rc.clone(ty.*)
+  );
+  v := match(
+    add_variable_to_env(env, name, &bound_ty, Option(EvalValue).Some(create_unknown_val(&bound_ty)), false, false, false, false, tok),
+    .Some(bound) => bound,
+    .None => return(())
+  );
+  match(
+    slot,
+    Rc(.Reference(_, is_mut, origin)) => {
+      // What passes a name on as `static` reads a parameter's declared slot.
+      // Any other clause name is no parameter of the code that reads it:
+      // `addr_of(r.*)` in a clause names the caller's place (not E0921).
+      v.*.set_is_parameter(is_static_origin(&origin.*));
+      if(!view, {
+        if(is_mut.*, {
+          variable_set_is_ref(&v, true);
+        }, {
+          variable_set_is_imm_borrow(&v, true);
+        });
+        v.*.set_bound_ty(t_reference_with_origin(&bound_ty, is_mut.*, &origin.*));
+      });
+    },
+    _ => ()
+  );
+});
+/// `bind_clause_name` for each name of `names`, at the type and mode of the
+/// slot beside it.
+bind_clause_names :: (fn(env : &Environment, names : &ArrayList(String), slots : &ArrayList(TypeValue), tok : &Token) -> unit)({
+  (i : usize) = usize(0);
+  while((i < names.len()) && (i < slots.len()), i = (i + usize(1)), {
+    slot := Rc.clone(slots(i));
+    bind_clause_name(env, &names(i), &t_slot_pointee(&slot), &slot, tok);
+  });
 });
 /// Drain the registry (move the tasks out and reset it) for the verifier
 /// pass. `yo verify` drains once after evaluating the target set.
@@ -2563,7 +2609,8 @@ inherited_contract_for :: (
       requires : reqs,
       ensures : enss,
       return_label : trait_method_return_label(trait_id.clone(), label.clone()),
-      param_labels : labels
+      param_labels : labels,
+      scope_id : trait_clause_scope_id(trait_id, label)
     )
   )
 });
@@ -2583,7 +2630,9 @@ inherited_contract_of :: (fn(ic : &Option(InheritedContract), expr : &AstExpr) -
 InheritedClauses :: struct(
   requires : ArrayList(AstExpr),
   ensures : ArrayList(AstExpr),
-  return_label : Option(String)
+  return_label : Option(String),
+  /// `InheritedContract.scope_id`.
+  scope_id : String
 );
 /// `ic`'s clauses as the literal spells them: fresh nodes, each trait
 /// parameter name renamed to the literal's parameter at the same position
@@ -2633,7 +2682,7 @@ inherited_contract_clauses :: (
     enss.push(_inherited_clause(&ic.ensures(ei), &from, &to));
     ei = (ei + usize(1));
   });
-  InheritedClauses(requires : reqs, ensures : enss, return_label : ret)
+  InheritedClauses(requires : reqs, ensures : enss, return_label : ret, scope_id : ic.scope_id.clone())
 });
 /// The verify task of an arrow-function literal (`self -> …`) that implements
 /// a trait member without repeating its clauses: it proves the literal's body
@@ -2660,7 +2709,8 @@ register_inherited_literal_verify_task :: (
   });
   (param_types : ArrayList(TypeValue)) = ArrayList(TypeValue).new();
   (result_ty : TypeValue) = t_unit();
-  pred_env := snapshot_env(env);
+  // The clauses are the trait's: their free names are read in its scope.
+  pred_env := match(clause_scope_of(&inh.scope_id), .Some(cs) => snapshot_env(&cs.env), .None => snapshot_env(env));
   pred_env.push_frame(false);
   match(
     fn_ty,
@@ -2668,36 +2718,15 @@ register_inherited_literal_verify_task :: (
       result_ty = t_slot_pointee(&f_res.*);
       (i : usize) = usize(0);
       while(i < slots.len(), {
-        p_ty := match(slot_pointee_at(&slots.*, i), .Some(t) => t, .None => t_unit());
+        slot := match(slots.get(i), .Some(sl) => sl, .None => t_unit());
+        p_ty := t_slot_pointee(&slot);
         param_types.push(p_ty.clone());
-        p_name := match(param_labels.get(i).cloned(), .Some(l) => l, .None => String.new());
-        if(p_name.len() > usize(0), {
-          p_var := add_variable_to_env(&pred_env, &p_name, p_ty.clone(), Option(EvalValue).Some(create_unknown_val(p_ty.clone())), false, false, false, false, tok);
-          // A reference parameter stays one in its predicates, as in the
-          // `fn(...)` literal's task.
-          match(
-            (p_var, slots.get(i)),
-            (.Some(pv), .Some(slot)) => if(t_slot_is_borrow(&slot), {
-              if(t_slot_is_mut_ref(&slot), {
-                variable_set_is_ref(&pv, true);
-              }, {
-                variable_set_is_imm_borrow(&pv, true);
-              });
-            }),
-            _ => ()
-          );
-        });
+        match(param_labels.get(i).cloned(), .Some(l) => bind_clause_name(&pred_env, &l, &p_ty, &slot, tok), .None => ());
         i = (i + usize(1));
       });
+      match(&inh.return_label, .Some(rl) => bind_clause_name(&pred_env, rl, &result_ty, &f_res.*, tok), .None => ());
     },
     _ => ()
-  );
-  match(
-    &inh.return_label,
-    .Some(rl) => {
-      add_variable_to_env(&pred_env, rl.clone(), result_ty.clone(), Option(EvalValue).Some(create_unknown_val(result_ty.clone())), false, false, false, false, tok);
-    },
-    .None => ()
   );
   // Fresh nodes: the inherited clauses themselves are also spliced into the
   // literal's body as run-time asserts, evaluated there.
@@ -4290,7 +4319,7 @@ _stash_callsite_contracts :: (
   // type for the return label. A method call's receiver is its `self`
   // argument, so the params shift by one against the call's own args.
   fvd_params := match(
-    callee_val,
+    callee_val.clone(),
     .Some(v2) => match(
       v2,
       Rc(.FuncVal(fvd2, _)) => fvd2.*.params.clone(),
@@ -4298,7 +4327,9 @@ _stash_callsite_contracts :: (
     ),
     .None => ArrayList(String).new()
   );
-  ev := try(_contract_instance(e, f, env, ctx, &raw_reqs, &raw_enss, &fvd_params, &get_func_type(&fid), hook_func_return_label(fid.clone())));
+  fty := get_func_type(&fid);
+  callee := match(callee_val, .Some(v3) => v3, .None => return(.Ok(())));
+  ev := try(_contract_instance(e, f, &_callee_clause_env(&fid, &callee, &raw_reqs, &raw_enss), &_callee_self_type(ctx, f, &fvd_params, &fty), ctx, &raw_reqs, &raw_enss, &fvd_params, &fty, hook_func_return_label(fid.clone())));
   register_callsite_contracts(ast_expr_id(e).to_string(), &ev.reqs, &ev.enss);
   .Ok(())
 });
@@ -4319,8 +4350,9 @@ _stash_bound_member_contracts :: (
   bm := match(lookup_bound_member_call(&ast_expr_id(f).to_string()), .Some(b) => b, .None => return(.Ok(())));
   raw_reqs := trait_method_requires(bm.trait_id.clone(), bm.label.clone());
   raw_enss := trait_method_ensures(bm.trait_id.clone(), bm.label.clone());
+  scope_env := match(clause_scope_of(&trait_clause_scope_id(&bm.trait_id, &bm.label)), .Some(cs) => Rc.clone(cs.env), .None => Rc.clone(env));
   match(
-    _contract_instance(e, f, env, ctx, &raw_reqs, &raw_enss, &bm.params, &bm.member_ty, bm.ret_label.clone()),
+    _contract_instance(e, f, &scope_env, &_callee_self_type(ctx, f, &bm.params, &bm.member_ty), ctx, &raw_reqs, &raw_enss, &bm.params, &bm.member_ty, bm.ret_label.clone()),
     .Ok(ev) => register_callsite_contracts(ast_expr_id(e).to_string(), &ev.reqs, &ev.enss),
     .Err(_err) => {
       if(debug_knob(`YO_DEBUG_SWALLOW`).is_some(), {
@@ -4330,17 +4362,119 @@ _stash_bound_member_contracts :: (
   );
   .Ok(())
 });
+/// The scope the clauses of the function `fid` (the value `callee`) were
+/// declared in: the trait's for an inherited contract (`clause_scope_of`),
+/// else the function's own definition scope, its captures, which hold a
+/// specialization's type bindings too. The clause's module is the
+/// environment's, whatever module calls it.
+_callee_clause_env :: (fn(fid : &String, callee : &EvalValue, reqs : &ArrayList(AstExpr), enss : &ArrayList(AstExpr), ensures(r.frames_len() > usize(0))) -> (r : Environment))({
+  match(clause_scope_of(fid), .Some(cs) => return(Rc.clone(cs.env)), .None => ());
+  first := if(reqs.len() > usize(0), Rc.clone(reqs(usize(0))), Rc.clone(enss(usize(0))));
+  module_path := Rc.clone(ast_expr_token(&first).*.module_path);
+  match(
+    callee,
+    Rc(.FuncVal(data, values)) => capture_env_for(&data.*.*.func_id, data.*.*.env_key, &data.*.*.cap_names, &data.*.*.cap_tys, &values.*, Rc.clone(module_path)),
+    _ => new_environment(module_path)
+  )
+});
+/// What `Self` means in the clauses of the callee `f` with parameters
+/// `params` and type `fty`: the type of its `self` parameter, or the type a
+/// static member is called on (`T.make(...)`). `.None` for a function that is
+/// no member: its clauses do not name `Self`.
+_callee_self_type :: (fn(ctx : &EvalContext, f : &AstExpr, params : &ArrayList(String), fty : &TypeValue, ensures(r.is_none() || (params.len() > usize(0)) || ast_expr_is_fn_call_of(f, ".", Option(usize).Some(usize(2))))) -> (r : Option(TypeValue)))({
+  if(match(params.get(usize(0)).cloned(), .Some(p0) => (p0 == "self"), .None => false), {
+    return(match(_callee_param_slot(fty, &String.from("self")), .Some(slot) => Option(TypeValue).Some(t_slot_pointee(&slot)), .None => Option(TypeValue).None));
+  });
+  if(!ast_expr_is_fn_call_of(f, ".", Option(usize).Some(usize(2))), {
+    return(Option(TypeValue).None);
+  });
+  match(
+    f,
+    Rc(.FnCall(_, _, Rc(fa), _, _)) => match(
+      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&fa(usize(0)))),
+      .Some(ti) => match(ti.value(), .Some(Rc(.TypeVal(t))) => Option(TypeValue).Some(Rc.clone(t)), _ => Option(TypeValue).None),
+      .None => Option(TypeValue).None
+    ),
+    Rc(.Atom(_, _)) => Option(TypeValue).None
+  )
+});
+/// The type the call `e` passes for its `i`-th parameter, a
+/// `comptime(T) : Type`.
+_callsite_type_arg :: (fn(ctx : &EvalContext, e : &AstExpr, i : usize, ensures(match(&r, .Some(Rc(.TypeVal(_))) => true, .Some(_) => false, .None => true))) -> (r : Option(EvalValue)))({
+  arg := match(callsite_bound_arg(e, i, i), .Some(a) => a, .None => return(Option(EvalValue).None));
+  match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&arg)),
+    .Some(ai) => match(ai.value(), .Some(v) => if(match(&v, Rc(.TypeVal(_)) => true, _ => false), Option(EvalValue).Some(v), Option(EvalValue).None), .None => Option(EvalValue).None),
+    .None => Option(EvalValue).None
+  )
+});
+/// Bind in `env` the `generic(...)` binders of the callee type `fty` that its
+/// definition scope does not: an origin binder as the origin naming itself,
+/// as the signature binds it, and a type or value binder this call does not
+/// fix as the unknown it is there. A call's own instance
+/// (`create_specialized_function_inline`) closes over the ones it fixes.
+_bind_callee_binders :: (fn(env : &Environment, fty : &TypeValue, tok : &Token) -> unit)(
+  match(
+    fty,
+    Rc(.Func({ meta : fm, forall_types, param_types })) => {
+      match(
+        &fm.*.*.origin_labels,
+        .Some(labels) => {
+          (oi : usize) = usize(0);
+          while(oi < labels.len(), oi = (oi + usize(1)), {
+            name := match(labels.get_cloned(oi), .Some(n) => n, .None => continue);
+            names := ArrayList(String).new();
+            names.push(name.clone());
+            _bound := add_variable_to_env(env, &name, &t_origin_kind(), Option(EvalValue).Some(create_type_value(t_origin_named(&shared_list(names)))), true, false, false, false, tok.clone());
+          });
+        },
+        .None => ()
+      );
+      (fi : usize) = usize(0);
+      while(fi < fm.*.*.forall_labels.len(), fi = (fi + usize(1)), {
+        name := match(fm.*.*.forall_labels.get_cloned(fi), .Some(n) => n, .None => continue);
+        if(name.is_empty() || find_variable_in_env(env, &name).is_some(), {
+          continue;
+        });
+        kind := match(forall_types.get(fi), .Some(t) => t, .None => t_unit());
+        value := if(is_type_kind(&kind), create_type_value(_signature_type_variable(&name, &param_types.*.*.items, env.frames_len() - usize(1))), create_unknown_val(&kind));
+        _bound := add_variable_to_env(env, &name, &kind, Option(EvalValue).Some(value), true, false, false, false, tok.clone());
+      });
+    },
+    _ => ()
+  )
+);
+/// The type variable `name` as the parameter `slots` spell it, or a new one of
+/// that name when none does.
+_signature_type_variable :: (fn(name : &String, slots : &ArrayList(TypeValue), level : usize, ensures(match(&r, Rc(.SomeT(_, n, _, _, _, _, _)) => (n.* == name.*), _ => false))) -> (r : TypeValue))({
+  (i : usize) = usize(0);
+  while(i < slots.len(), i = (i + usize(1)), {
+    found := get_all_some_types(&slots(i));
+    (k : usize) = usize(0);
+    while(k < found.len(), k = (k + usize(1)), {
+      if(match(&found(k), Rc(.SomeT(_, n, _, _, _, _, _)) => (n.* == name.*), _ => false), {
+        return(Rc.clone(found(k)));
+      });
+    });
+  });
+  t_some_t(name, level)
+});
 /// The clauses `raw_reqs` and `raw_enss` of a callee with parameters
 /// `params` (slots from `fty`) and return label `ret_label`, evaluated as
-/// fresh-id clones at the call `e`: each parameter an unknown of the call's
-/// argument type (the receiver's for `self`), the label one of the call's
-/// type. A `requires` that fails to evaluate is an error; an `ensures` that
-/// fails is dropped (`_callsite_ensures_or_drop`).
+/// fresh-id clones for the call `e`, in `scope_env`, the scope that declares
+/// them, with `Self` meaning `self_type`: each parameter an unknown of the
+/// call's argument type (the receiver's for `self`), the label one of the
+/// call's type. No name of the caller is visible: a clause that names a
+/// constant took the caller's same-named one
+/// (issues/fixed/2026-12-22-a-contract-clause-naming-an-imported-constant-is-resolved-in-the-callers-scope.md).
+/// A `requires` that fails to evaluate is an error; an `ensures` that fails
+/// is dropped (`_callsite_ensures_or_drop`).
 _contract_instance :: (
   fn(
     e : &AstExpr,
     f : &AstExpr,
-    env : &Environment,
+    scope_env : &Environment,
+    self_type : &Option(TypeValue),
     ctx : &mut EvalContext,
     raw_reqs : &ArrayList(AstExpr),
     raw_enss : &ArrayList(AstExpr),
@@ -4355,62 +4489,26 @@ _contract_instance :: (
     .Some(ei) => ei.ty(),
     .None => t_unit()
   );
-  site_env := Rc.clone(env);
-  site_depth := site_env.frames_len();
+  site_env := snapshot_env(scope_env);
   site_env.push_frame(false);
   (bi : usize) = usize(0);
   while(bi < fvd_params.len(), {
     __pn := match(fvd_params.get(bi).cloned(), .Some(x) => x, .None => String.new());
-    if(__pn.len() > usize(0), {
-      __pt := match(
-        _callsite_param_type(ctx, e, &recv_expr, bi),
-        .Some(at) => at,
-        .None => t_unit()
-      );
-      __pv := add_variable_to_env(
-        &site_env,
-        __pn.clone(),
-        __pt.clone(),
-        Option(EvalValue).Some(create_unknown_val(__pt.clone())),
-        false,
-        false,
-        false,
-        false,
-        ast_expr_token(e)
-      );
-      // A reference parameter stays one in the clauses (`ensures(r == v.*)`,
-      // decision 43 step 2 N1e-1), as in the callee's own predicates.
-      match(
-        (__pv, _callee_param_slot(fty, &__pn)),
-        (.Some(__pvv), .Some(__ps)) => if(t_slot_is_borrow(&__ps), {
-          if(t_slot_is_mut_ref(&__ps), {
-            variable_set_is_ref(&__pvv, true);
-          }, {
-            variable_set_is_imm_borrow(&__pvv, true);
-          });
-        }),
-        _ => ()
-      );
-    });
+    __pt := match(_callsite_param_type(ctx, e, &recv_expr, bi), .Some(at) => at, .None => t_unit());
+    __ps := match(_callee_param_slot(fty, &__pn), .Some(sl) => sl, .None => Rc.clone(__pt));
+    match(
+      if(is_type_kind(&t_slot_pointee(&__ps)), _callsite_type_arg(ctx, e, bi), Option(EvalValue).None),
+      .Some(tv) => {
+        _bound := add_variable_to_env(&site_env, &__pn, &__pt, Option(EvalValue).Some(tv), true, false, false, false, ast_expr_token(e));
+      },
+      .None => bind_clause_name(&site_env, &__pn, &__pt, &__ps, &ast_expr_token(e))
+    );
     bi = (bi + usize(1));
   });
-  match(
-    ret_label,
-    .Some(rl) => {
-      add_variable_to_env(
-        &site_env,
-        rl.clone(),
-        ret_ty.clone(),
-        Option(EvalValue).Some(create_unknown_val(ret_ty.clone())),
-        false,
-        false,
-        false,
-        false,
-        ast_expr_token(e)
-      );
-    },
-    .None => ()
-  );
+  _bind_callee_binders(&site_env, fty, &ast_expr_token(e));
+  match(ret_label, .Some(rl) => bind_clause_name(&site_env, &rl, &ret_ty, &fn_result_slot(fty), &ast_expr_token(e)), .None => ());
+  prev_self := ctx.self_type.clone();
+  ctx.self_type = self_type.clone();
   ev_reqs := ArrayList(AstExpr).new();
   (ri : usize) = usize(0);
   while(ri < raw_reqs.len(), {
@@ -4420,10 +4518,7 @@ _contract_instance :: (
         evaluated_for_verify(clone_expr_fresh_ids(p.clone()), &site_env, ctx),
         .Ok(v) => ev_reqs.push(v),
         .Err(err) => {
-          // The shared env gets its frames back before the error leaves.
-          while(site_env.frames_len() > site_depth, {
-            site_env.pop_frame();
-          });
+          ctx.self_type = prev_self;
           return(.Err(err));
         }
       ),
@@ -4435,7 +4530,8 @@ _contract_instance :: (
   // dropped for this call: `ArrayList.push`'s element clause compares
   // elements with `==`, which an element type without `Eq` lacks. Assuming
   // less about the callee's effect is sound; the clause's other conjuncts
-  // are separate clauses and survive. A REQUIRES clause is never dropped
+  // are separate clauses and survive. A name its scope does not bind is an
+  // error at any type, and is never dropped. A REQUIRES clause is never dropped
   // (that would skip a precondition), so it is passed on with `try`
   // above.
   ev_enss := ArrayList(AstExpr).new();
@@ -4444,11 +4540,16 @@ _contract_instance :: (
     match(
       raw_enss.get(ei).cloned(),
       .Some(p) => {
-        prev_ghost := ctx.spec_context;
         depth := site_env.frames_len();
-        _callsite_ensures_or_drop(clone_expr_fresh_ids(p.clone()), &site_env, ctx, &mut ev_enss);
-        // An unwound evaluation leaves its flag and frames behind.
-        ctx.spec_context = prev_ghost;
+        match(
+          _callsite_ensures_or_drop(clone_expr_fresh_ids(p.clone()), &site_env, ctx, &mut ev_enss),
+          .Ok(_) => (),
+          .Err(err) => {
+            ctx.self_type = prev_self;
+            return(.Err(err));
+          }
+        );
+        // An unwound evaluation leaves its frames behind.
         while(site_env.frames_len() > depth, {
           site_env.pop_frame();
         });
@@ -4457,30 +4558,33 @@ _contract_instance :: (
     );
     ei = (ei + usize(1));
   });
-  site_env.pop_frame();
+  ctx.self_type = prev_self;
   .Ok(CallsiteContracts(reqs : ev_reqs, enss : ev_enss))
 });
 /// Evaluate one callee ENSURES clause at a call site into `out`, or push
-/// nothing when it does not evaluate for the call's concrete types. The
-/// error is caught here and returns out of this function (the
-/// `_trial_eval_fn_body` pattern); `YO_DEBUG_SWALLOW=1` prints what was
-/// dropped.
+/// nothing when it does not evaluate for the call's concrete types.
+/// `YO_DEBUG_SWALLOW=1` prints what was dropped. An unbound name (E0401) is
+/// passed on: no type gives it a meaning.
 _callsite_ensures_or_drop :: (
-  fn(p : &AstExpr, env : &Environment, ctx : &mut EvalContext, out : &mut ArrayList(AstExpr)) -> unit
-)({
-  out.push(
-    match(
-      evaluated_for_verify(p, env, ctx),
-      .Ok(v) => v,
-      .Err(_err) => {
-        if(debug_knob(`YO_DEBUG_SWALLOW`).is_some(), {
-          eprintln(`[callsite-ensures dropped] ${_err.*.to_string()}`);
-        });
-        return(());
-      }
-    )
-  );
-});
+  fn(p : &AstExpr, env : &Environment, ctx : &mut EvalContext, out : &mut ArrayList(AstExpr)) -> Result(unit, AnyError)
+)(
+  match(
+    evaluated_for_verify(p, env, ctx),
+    .Ok(v) => {
+      out.push(v);
+      .Ok(())
+    },
+    .Err(err) => {
+      if(match(primary_diagnostic_code(&err), .Some(code) => (code == E_VARIABLE_NOT_FOUND), .None => false), {
+        return(.Err(err));
+      });
+      if(debug_knob(`YO_DEBUG_SWALLOW`).is_some(), {
+        eprintln(`[callsite-ensures dropped] ${err.*.to_string()}`);
+      });
+      .Ok(())
+    }
+  )
+);
 /// Conjoin a non-empty predicate list into ONE expression: nested `&&`
 /// (a single predicate passes through unwrapped). Fresh node ids.
 _conj_exprs :: (fn(preds : &ArrayList(AstExpr), tok : &Token) -> AstExpr)({
@@ -4505,6 +4609,21 @@ _conj_exprs :: (fn(preds : &ArrayList(AstExpr), tok : &Token) -> AstExpr)({
   });
   out
 });
+/// Fresh-id copies of `clauses`, evaluated in `env`, each in the clause scope
+/// `scope` (`in_clause_scope`).
+_evaluated_clauses :: (
+  fn(clauses : &ArrayList(AstExpr), scope : &Option(String), env : &Environment, ctx : &mut EvalContext, ensures(match(&r, .Ok(out) => (out.len() == clauses.len()), .Err(_) => true))) -> (r : Result(ArrayList(AstExpr), AnyError))
+)({
+  out := ArrayList(AstExpr).new();
+  (i : usize) = usize(0);
+  while(i < clauses.len(), i = (i + usize(1)), {
+    out.push(try(evaluated_for_verify(&in_clause_scope(&clone_expr_fresh_ids(&clauses(i)), scope), env, ctx)));
+  });
+  .Ok(out)
+});
+/// The `clause_scope_of` key of the trait's clauses in the variance task of
+/// the impl member `func_id`, whose parameters and label they read.
+_variance_scope_id :: (fn(func_id : &String, ensures(r.len() == (func_id.len() + usize(10)))) -> (r : String))(`${func_id.*}::variance`);
 /// V6 task 1: the trait-contract VARIANCE obligations. An impl method
 /// carrying contracts against a trait method that also carries them must
 /// prove
@@ -4571,30 +4690,22 @@ register_impl_variance_task :: (
   // param of the result type — the symbolic value both sides' ensures
   // compare against.
   (p_names : ArrayList(String)) = ArrayList(String).new();
-  (p_types : ArrayList(TypeValue)) = ArrayList(TypeValue).new();
-  ret_ty := Rc.new(TypeValueNode.Unit);
+  (p_slots : ArrayList(TypeValue)) = ArrayList(TypeValue).new();
   match(
     fn_ty,
-    Rc(.Func({ meta : __vm, param_types : __vpt, result : __vres })) => {
+    Rc(.Func({ meta : __vm, param_types : __vpt })) => {
       (pi : usize) = usize(0);
       while(pi < __vpt.len(), {
         match(
-          slot_pointee_at(&__vpt.*, pi),
-          .Some(pt) => {
-            p_types.push(pt.clone());
-            p_names.push(
-              match(
-                __vm.*.*.param_labels.get(pi),
-                .Some(pl) => pl.clone(),
-                .None => String.new()
-              )
-            );
+          __vpt.get(pi),
+          .Some(slot) => {
+            p_slots.push(slot);
+            p_names.push(match(__vm.*.*.param_labels.get(pi), .Some(pl) => pl.clone(), .None => String.new()));
           },
           .None => ()
         );
         pi = (pi + usize(1));
       });
-      ret_ty = t_slot_pointee(&__vres.*);
     },
     _ => ()
   );
@@ -4603,13 +4714,20 @@ register_impl_variance_task :: (
     ret_label,
     .Some(rl) => {
       p_names.push(rl.clone());
-      p_types.push(ret_ty.clone());
+      p_slots.push(fn_result_slot(fn_ty));
     },
     .None => ()
   );
-  if(p_names.len() != p_types.len(), {
-    return(.Ok(()));
-  });
+  p_types := ArrayList(TypeValue).new();
+  for(&p_slots, slot => p_types.push(t_slot_pointee(slot)));
+  // The trait's clauses are read in the trait's scope, the impl's in the
+  // impl's (`clause_scope_of`): one environment for both proved a clause
+  // that names a constant with the impl module's constant of that name.
+  match(
+    clause_scope_of(&trait_clause_scope_id(trait_id, label)),
+    .Some(cs) => register_clause_scope(&_variance_scope_id(func_id), &cs.env, &p_names),
+    .None => ()
+  );
   pred_env := Rc.clone(env);
   pred_env.push_frame(false);
   // `assert` for the synthetic body: the walk matches the BARE `assert`
@@ -4672,68 +4790,15 @@ register_impl_variance_task :: (
     },
     .None => ()
   );
-  // Evaluate every predicate once with the params + label bound as
-  // unknowns in the scoped frame above — the trait predicates were never
-  // evaluated in THIS module (their names must match the impl's).
-  (bi : usize) = usize(0);
-  while(bi < p_names.len(), {
-    __pn := match(p_names.get(bi).cloned(), .Some(x) => x, .None => String.new());
-    __pt := match(p_types.get(bi).cloned(), .Some(x) => x, .None => t_unit());
-    if(__pn.len() > usize(0), {
-      add_variable_to_env(
-        &pred_env,
-        __pn.clone(),
-        __pt.clone(),
-        Option(EvalValue).Some(create_unknown_val(__pt.clone())),
-        false,
-        false,
-        false,
-        false,
-        name_tok
-      );
-    });
-    bi = (bi + usize(1));
-  });
-  ev_t_reqs := ArrayList(AstExpr).new();
-  ev_t_enss := ArrayList(AstExpr).new();
-  ev_i_reqs := ArrayList(AstExpr).new();
-  ev_i_enss := ArrayList(AstExpr).new();
-  (vi : usize) = usize(0);
-  while(vi < __t_reqs.len(), {
-    match(
-      __t_reqs.get(vi).cloned(),
-      .Some(p) => ev_t_reqs.push(try(evaluated_for_verify(clone_expr_fresh_ids(p.clone()), &pred_env, ctx))),
-      .None => ()
-    );
-    vi = (vi + usize(1));
-  });
-  (vj : usize) = usize(0);
-  while(vj < __t_enss.len(), {
-    match(
-      __t_enss.get(vj).cloned(),
-      .Some(p) => ev_t_enss.push(try(evaluated_for_verify(clone_expr_fresh_ids(p.clone()), &pred_env, ctx))),
-      .None => ()
-    );
-    vj = (vj + usize(1));
-  });
-  (vk : usize) = usize(0);
-  while(vk < __i_reqs.len(), {
-    match(
-      __i_reqs.get(vk).cloned(),
-      .Some(p) => ev_i_reqs.push(try(evaluated_for_verify(clone_expr_fresh_ids(p.clone()), &pred_env, ctx))),
-      .None => ()
-    );
-    vk = (vk + usize(1));
-  });
-  (vl : usize) = usize(0);
-  while(vl < __i_enss.len(), {
-    match(
-      __i_enss.get(vl).cloned(),
-      .Some(p) => ev_i_enss.push(try(evaluated_for_verify(clone_expr_fresh_ids(p.clone()), &pred_env, ctx))),
-      .None => ()
-    );
-    vl = (vl + usize(1));
-  });
+  // Evaluate every predicate once with the params + label bound as unknowns
+  // in the scoped frame above; the names must match the impl's.
+  bind_clause_names(&pred_env, &p_names, &p_slots, name_tok);
+  t_scope := Option(String).Some(_variance_scope_id(func_id));
+  own_scope := Option(String).None;
+  ev_t_reqs := try(_evaluated_clauses(&__t_reqs, &t_scope, &pred_env, ctx));
+  ev_t_enss := try(_evaluated_clauses(&__t_enss, &t_scope, &pred_env, ctx));
+  ev_i_reqs := try(_evaluated_clauses(&__i_reqs, &own_scope, &pred_env, ctx));
+  ev_i_enss := try(_evaluated_clauses(&__i_enss, &own_scope, &pred_env, ctx));
   // The assert block: one assert per obligation.
   stmts := ArrayList(AstExpr).new();
   if(ev_t_reqs.len() > usize(0), {
@@ -4797,7 +4862,7 @@ register_impl_variance_task :: (
       body : body_ev,
       param_names : p_names,
       param_types : p_types,
-      result_type : ret_ty,
+      result_type : t_slot_pointee(&fn_result_slot(fn_ty)),
       // The trait's requires are ASSUMED on the path — the covariance
       // obligation is "under the trait's domain, the impl's ensures
       // imply the trait's" (the contravariance asserts below spell the
@@ -5330,6 +5395,111 @@ _is_function_literal :: (fn(e : &AstExpr) -> bool)(
     Rc(.Atom(_, _)) => false
   )
 );
+/// `e`, a part of a contract clause spliced into a body, evaluated there in the
+/// scope the clause was declared in: `__yo_clause_scope("<id>", e)`
+/// (`evaluate_clause_scope`). `e` itself when `scope` is `.None`.
+in_clause_scope :: (fn(e : &AstExpr, scope : &Option(String), ensures(scope.is_some() || (ast_expr_id(&r) == ast_expr_id(e)))) -> (r : AstExpr))(
+  match(
+    scope,
+    .None => Rc.clone(e.*),
+    .Some(id) => {
+      tok := ast_expr_token(e);
+      key := _synth_atom(_synth_string_token_value(id), TokenKind.StringLit, tok.clone());
+      Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), _synth_atom(String.from(BF_YO_CLAUSE_SCOPE), TokenKind.Identifier, tok.clone()), Rc.new(single2(&key, e)), false, tok.clone()))
+    }
+  )
+);
+/// The entry snapshots `name := e` of a clause's `old(e)` reads, each `e` in
+/// the clause's scope.
+snapshots_in_clause_scope :: (fn(snapshots : &ArrayList(AstExpr), scope : &Option(String), ensures(r.len() == snapshots.len())) -> (r : ArrayList(AstExpr)))({
+  out := ArrayList(AstExpr).new();
+  for(&snapshots, sn => {
+    out.push(
+      match(
+        sn,
+        Rc(.FnCall(id, op, Rc(sides), infix, tok)) => Rc.new(AstExprNode.FnCall(id.*, Rc.clone(op.*), Rc.new(single2(&sides(usize(0)), &in_clause_scope(&sides(usize(1)), scope))), infix.*, Rc.clone(tok.*))),
+        Rc(.Atom(_, _)) => Rc.clone(sn.*)
+      )
+    );
+  });
+  out
+});
+/// The environment `__yo_clause_scope` evaluates its operand in, at `env`: the
+/// declaring scope's bindings, and from `env` only the names the clause takes
+/// from the function it is spliced into (`scope.names`) and the compiler's own
+/// (`__yo_`: the result's binding, an `old(...)` snapshot). Every binding
+/// keeps its frame's index, which capture analysis and codegen read.
+_clause_scope_env :: (fn(scope : &ClauseScope, env : &Environment, ensures(r.frames_len() == env.frames_len())) -> (r : Environment))({
+  frames := ArrayList(Frame).new();
+  (i : usize) = usize(0);
+  while(i < env.frames_len(), i = (i + usize(1)), {
+    from := match(env.frame_at(i), .Some(f) => f, .None => continue);
+    kept := ArrayList(Variable).new();
+    if(i == usize(0), {
+      // `Self` is the receiver's, which the evaluation's context gives.
+      (d : usize) = usize(0);
+      while(d < scope.env.frames_len(), d = (d + usize(1)), {
+        match(
+          scope.env.frame_at(d),
+          .Some(df) => {
+            (dv : usize) = usize(0);
+            while(dv < df.variables_len(), dv = (dv + usize(1)), {
+              match(df.variable_at(dv), .Some(v) => if(v.*.name != "Self", kept.push(v)), .None => ());
+            });
+          },
+          .None => ()
+        );
+      });
+    }, {
+      (k : usize) = usize(0);
+      while(k < from.variables_len(), k = (k + usize(1)), {
+        match(from.variable_at(k), .Some(v) => if(scope.names.contains(&v.*.name) || v.*.name.starts_with("__yo_"), kept.push(v)), .None => ());
+      });
+    });
+    frames.push(
+      make_frame(
+        id : if(i == usize(0), generate_variable_id(String.from(""), String.from("frame")), from.id()),
+        variables : kept,
+        is_begin_block : from.is_begin_block(),
+        where_clause_constraints : from.where_clause_constraints(),
+        index_key : generate_variable_id(String.from(""), String.from("fidx"))
+      )
+    );
+  });
+  make_environment(
+    frames : Rc.new(frames),
+    module_path : Rc.clone(scope.env.module_path()),
+    function_declaration_frame_level : env.function_declaration_frame_level(),
+    frozen : false
+  )
+});
+/// `__yo_clause_scope("<id>", e)` (`in_clause_scope`): `e` as a block of its
+/// own, so what it builds is dropped where it ends, evaluated in
+/// `_clause_scope_env`. The call lowers to that block.
+evaluate_clause_scope :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, ensures(match(&r, .Ok(e) => (ast_expr_id(e) == ast_expr_id(expr)), .Err(_) => true))) -> (r : Result(AstExpr, AnyError)))({
+  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  tok := ast_expr_token(expr);
+  quoted := ast_expr_text(&args(usize(0))).*.clone();
+  id := quoted.substring(usize(1), quoted.len() - usize(1));
+  scope := match(
+    clause_scope_of(&id),
+    .Some(s) => s,
+    .None => return(.Err(dyn(Box.new(format_error_message(&tok, `internal error: the scope of the clause '${ast_expr_to_string(expr)}' is not recorded`)))))
+  );
+  block := Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), _synth_atom(String.from(BK_BEGIN), TokenKind.Identifier, tok.clone()), Rc.new(single1(&args(usize(1)))), false, tok.clone()));
+  evaluated := try(evaluate_expression_raw(&block, &_clause_scope_env(&scope, env), ctx));
+  info := match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
+    .Some(i) => i,
+    .None => return(.Err(dyn(Box.new(format_error_message(&tok, `Failed to evaluate the contract clause '${ast_expr_to_string(expr)}'.`)))))
+  );
+  out_info := new_expr_info(env, info.ty());
+  out_info.set_value(info.value());
+  expr_info_set_lowered_to(&out_info, Option(AstExpr).Some(Rc.clone(evaluated)));
+  expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
+  record_lowering(ast_expr_id(expr), &evaluated);
+  .Ok(Rc.clone(expr.*))
+});
 /// What one `return(...)` of a contracted body checks.
 _ReturnEnsures :: struct(
   /// The spliced predicates after the `old(...)` hoist; each return site
@@ -5349,7 +5519,9 @@ _ReturnEnsures :: struct(
   result_ref : Option(bool),
   is_comptime_fn : bool,
   returns_unit : bool,
-  bind_op : String
+  bind_op : String,
+  /// `wrap_function_body_with_contracts`'s `clause_scope`.
+  clause_scope : Option(String)
 );
 derive(_ReturnEnsures, Clone);
 /// A call in the body of a function with an `ensures`, recorded so that an
@@ -5486,7 +5658,7 @@ _checked_exit :: (fn(value : Option(AstExpr), tok : &Token, s : &_ReturnEnsures)
       _note_unlabeled_ensures_atoms(&pred);
     });
     // The message shows the predicate as written (`old(...)` included).
-    stmts.push(_build_assert_call(&pred, &s.written(i), String.from("ensures failed"), s.is_comptime_fn));
+    stmts.push(_build_assert_call(&in_clause_scope(&pred, &s.clause_scope), &s.written(i), String.from("ensures failed"), s.is_comptime_fn));
     i = (i + usize(1));
   });
   if(s.returns_unit, {
@@ -5688,7 +5860,12 @@ wrap_function_body_with_contracts :: (
     /// every mode). The caller hands the same list to the function's
     /// `VerifyTask.ensures_spliced`, so the strip pass maps each proof onto
     /// exactly the asserts spliced here.
-    ensures_spliced : &ArrayList(bool)
+    ensures_spliced : &ArrayList(bool),
+    /// The clauses are another declaration's (a trait's, inherited by this
+    /// literal): the key of the scope their free names are read in
+    /// (`clause_scope_of`). `.None` for the function's own clauses, which are
+    /// written in the scope the body is evaluated in.
+    clause_scope : &Option(String)
   ) -> AstExpr
 )({
   if((requires_exprs.len() == usize(0)) && (ensures_exprs.len() == usize(0)), {
@@ -5775,7 +5952,7 @@ wrap_function_body_with_contracts :: (
         _note_spliced_clause_calls(&spliced_req);
         requires_asserts.push(
           _build_staged_assert_call(
-            &spliced_req,
+            &in_clause_scope(&spliced_req, clause_scope),
             &p,
             String.from("requires failed"),
             is_comptime_fn,
@@ -5827,7 +6004,7 @@ wrap_function_body_with_contracts :: (
     );
   });
   // Ensures present: hoist `old(...)` snapshots, then build the wrapped body.
-  snapshots := ArrayList(AstExpr).new();
+  mut(snapshots) := ArrayList(AstExpr).new();
   // Each exit checks a fresh-id copy of the hoisted predicates
   // (`_checked_exit`); the messages show them as written.
   hoisted_preds := ArrayList(AstExpr).new();
@@ -5844,6 +6021,7 @@ wrap_function_body_with_contracts :: (
     );
     ei = (ei + usize(1));
   });
+  snapshots = snapshots_in_clause_scope(&snapshots, clause_scope);
   (nsi : usize) = usize(0);
   while(nsi < snapshots.len(), {
     match(
@@ -5890,7 +6068,8 @@ wrap_function_body_with_contracts :: (
     result_ref : result_ref,
     is_comptime_fn : is_comptime_fn,
     returns_unit : returns_unit,
-    bind_op : bind_op.clone()
+    bind_op : bind_op.clone(),
+    clause_scope : clause_scope.clone()
   );
   checked_body := match(_check_returns_in(body, &return_checks, false), .Some(cb) => cb, .None => Rc.clone(body.*));
   // The tail is an exit like a `return`: a unit body runs as a statement
@@ -5903,7 +6082,7 @@ wrap_function_body_with_contracts :: (
   });
   Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), begin_atom, Rc.new(out_args), false, body_tok.clone()))
 });
-export(evaluate_requires, evaluate_ensures, evaluate_invariant, evaluate_decreases, evaluate_assumed, evaluate_refine, evaluate_ghost, refine_pred_chain_of);
+export(evaluate_clause_scope, in_clause_scope, snapshots_in_clause_scope, bind_clause_name, bind_clause_names, evaluate_requires, evaluate_ensures, evaluate_invariant, evaluate_decreases, evaluate_assumed, evaluate_refine, evaluate_ghost, refine_pred_chain_of);
 /// Reject a signature clause a law cannot honour. `assumed()` would make the
 /// task report the PASSING outcome `assumed` with zero obligations, and
 /// `decreases(...)` has nothing to recurse on — both would be silently ignored,
@@ -6033,6 +6212,7 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
   );
   (p_names : ArrayList(String)) = ArrayList(String).new();
   (p_types : ArrayList(TypeValue)) = ArrayList(TypeValue).new();
+  (p_slots : ArrayList(TypeValue)) = ArrayList(TypeValue).new();
   (ret_is_unit : bool) = false;
   (key : String) = ast_expr_id(&evaluated).to_string();
   (is_func : bool) = false;
@@ -6043,9 +6223,10 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
       (pi : usize) = usize(0);
       while(pi < __lpt.len(), {
         match(
-          slot_pointee_at(&__lpt, pi),
-          .Some(t) => {
-            p_types.push(t.clone());
+          __lpt.get(pi),
+          .Some(slot) => {
+            p_types.push(t_slot_pointee(&slot));
+            p_slots.push(slot);
             p_names.push(
               match(__lm.*.param_labels.get(pi), .Some(l) => l.clone(), .None => String.new())
             );
@@ -6116,25 +6297,7 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
   });
   pred_env := Rc.clone(env);
   pred_env.push_frame(false);
-  (bi : usize) = usize(0);
-  while(bi < p_names.len(), {
-    pn := match(p_names.get(bi).cloned(), .Some(x) => x, .None => String.new());
-    pt := match(p_types.get(bi).cloned(), .Some(x) => x, .None => t_unit());
-    if(pn.len() > usize(0), {
-      add_variable_to_env(
-        &pred_env,
-        pn.clone(),
-        pt.clone(),
-        Option(EvalValue).Some(create_unknown_val(pt.clone())),
-        false,
-        false,
-        false,
-        false,
-        law_tok.clone()
-      );
-    });
-    bi = (bi + usize(1));
-  });
+  bind_clause_names(&pred_env, &p_names, &p_slots, &law_tok);
   // The proof block is a proof (SPEC_AND_PROOF.md §4.1): a lemma call is
   // bare there, and a contracted function is not callable.
   proof_ev := match(
