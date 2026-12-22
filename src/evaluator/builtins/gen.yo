@@ -3695,7 +3695,7 @@ evaluate_coro_arg :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCon
 /// `__yo_step_type(yielded)` and `__yo_step_type(returned)`, written only by
 /// the per-step checks (`_step_type_expr`): the type the slot of the `gen` or
 /// `coro` body it runs in spells for that value.
-evaluate_step_type :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
+evaluate_step_type :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, ensures(match(&r, .Ok(e) => (ast_expr_id(e) == ast_expr_id(expr)), .Err(_) => true))) -> (r : Result(AstExpr, AnyError)))({
   tok := ast_expr_token(expr);
   returned := ast_expr_is_atom_of(&ast_call_args_unmarked(expr)(usize(0)), _STEP_RETURNED);
   types := match(_innermost(), .Some(f) => if(f.suspends, g_step_types.with({ k : &f.site }(m) => m.get(k.clone()).cloned()), Option(_StepTypes).None), .None => Option(_StepTypes).None);
@@ -4374,7 +4374,7 @@ _rename_marked :: (fn(e : &AstExpr, copy : &String, from : &String, to : &String
 _fresh_check :: (fn(c : &AstExpr) -> AstExpr)(_fresh_check_of(c, &String.new(), &String.new()));
 /// `_fresh_check(c)`, reading the checked value under the name `to` in place
 /// of `from`.
-_fresh_check_of :: (fn(c : &AstExpr, from : &String, to : &String) -> AstExpr)({
+_fresh_check_of :: (fn(c : &AstExpr, from : &String, to : &String, ensures(ast_expr_id(&r) != ast_expr_id(c))) -> (r : AstExpr))({
   g_yields_copy_counter = (g_yields_copy_counter + usize(1));
   copy := g_yields_copy_counter;
   fresh := _rename_marked(c, &copy.to_string(), from, to);
@@ -4560,7 +4560,7 @@ _STEP_RETURNED :: "returned";
 /// `Return`); an arrow function spells no result type, so it is the one its
 /// slot, the member's type, spells (`__yo_step_type`). `.None` when nothing
 /// spells it: the value is bound at its own type.
-_step_type_expr :: (fn(result_type : &Option(AstExpr), label : &str, returned : bool, result_ty : &TypeValue, env : &Environment, at : &Token) -> Option(AstExpr))(
+_step_type_expr :: (fn(result_type : &Option(AstExpr), label : &str, returned : bool, result_ty : &TypeValue, env : &Environment, at : &Token, ensures(match(&r, .Some(t) => (result_type.is_some() || ast_expr_is_fn_call_of(t, BF_YO_STEP_TYPE, Option(usize).Some(usize(1)))), .None => true))) -> (r : Option(AstExpr)))(
   match(
     result_type,
     .Some(rt) => _assoc_type_expr(rt, &String.from(label)),
