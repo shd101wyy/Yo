@@ -5211,7 +5211,10 @@ type_representation_contains_raw_ptr :: (fn(ty : &TypeValue) -> bool)({
 /// generic code exposes nothing, whatever it is instantiated with. The
 /// prelude's `Io` and `Allocator` expose nothing for one release (UA-A); UA-B
 /// makes their fields private behind `from_raw`.
-type_exposes_raw_pointer :: (fn(ty : &TypeValue, opaque : &ArrayList(TypeValue)) -> bool)({
+type_exposes_raw_pointer :: (fn(ty : &TypeValue, opaque : &ArrayList(TypeValue),
+    // A pointer the signature did not spell as a type parameter is exposed.
+    ensures(r || ((opaque.len() > usize(0)) || match(ty, Rc(.Pointer(_)) => false, _ => true)))
+) -> (r : bool))({
   seen := HashSet(String).new();
   opaque_keys := HashSet(String).new();
   for(opaque, o => {
@@ -5223,12 +5226,18 @@ type_exposes_raw_pointer :: (fn(ty : &TypeValue, opaque : &ArrayList(TypeValue))
 /// included? The flow-rooting gates leave such a value alone (VERDICTS-112: a
 /// pointer a caller can name is held, stored and returned freely) and guard
 /// only a private-pointer view (an iterator, a slice).
-type_holds_nameable_pointer :: (fn(ty : &TypeValue) -> bool)({
+type_holds_nameable_pointer :: (fn(ty : &TypeValue,
+    // A pointer is nameable.
+    ensures(r || match(ty, Rc(.Pointer(_)) => false, _ => true))
+) -> (r : bool))({
   seen := HashSet(String).new();
   opaque_keys := HashSet(String).new();
   _type_exposes_raw_pointer(ty, &opaque_keys, &mut seen, usize(16), false)
 });
-_type_exposes_raw_pointer :: (fn(ty : &TypeValue, opaque : &HashSet(String), seen : &mut HashSet(String), depth : usize, exempt : bool) -> bool)({
+_type_exposes_raw_pointer :: (fn(ty : &TypeValue, opaque : &HashSet(String), seen : &mut HashSet(String), depth : usize, exempt : bool,
+    // `seen` only grows; nothing is exposed at depth 0.
+    ensures(seen.len() >= old(seen.len()), !r || (depth > usize(0)))
+) -> (r : bool))({
   if(depth == usize(0), {
     return(false);
   });

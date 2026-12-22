@@ -1169,20 +1169,29 @@ _apply_fixes_to_file :: (
 _UwEdit :: struct(lo : usize, hi : usize, text : String);
 derive(_UwEdit, Clone);
 /// The index of the first code token at or after byte `at`.
-_uw_token_at :: (fn(toks : &ArrayList(_GbTok), at : usize) -> usize)({
+_uw_token_at :: (fn(toks : &ArrayList(_GbTok), at : usize,
+    // The token starts at `at` or after it.
+    ensures((r == toks.len()) || ((r < toks.len()) && (toks(r).start >= at)))
+) -> (r : usize))({
   (i : usize) = usize(0);
   while((i < toks.len()) && (toks(i).start < at), i = (i + usize(1)), ());
   i
 });
 /// The last code token that starts before byte `hi`.
-_uw_token_before :: (fn(toks : &ArrayList(_GbTok), hi : usize) -> usize)({
+_uw_token_before :: (fn(toks : &ArrayList(_GbTok), hi : usize,
+    // The token starts before `hi`; 0 when none does.
+    ensures((r == usize(0)) || (toks(r).start < hi))
+) -> (r : usize))({
   (i : usize) = toks.len();
   while((i > usize(0)) && (toks(i - usize(1)).start >= hi), i = (i - usize(1)), ());
   if(i == usize(0), usize(0), (i - usize(1)))
 });
 /// Widen the token range `[s, e]` until every bracket it opens or closes is
 /// inside it.
-_uw_balance :: (fn(toks : &ArrayList(_GbTok), s0 : usize, e0 : usize) -> Tuple(usize, usize))({
+_uw_balance :: (fn(toks : &ArrayList(_GbTok), s0 : usize, e0 : usize,
+    // The range only widens.
+    ensures((r.0 <= s0) && (r.1 >= e0))
+) -> (r : Tuple(usize, usize)))({
   (s : usize) = s0;
   (e : usize) = e0;
   (changed : bool) = true;
@@ -1222,7 +1231,10 @@ _uw_balance :: (fn(toks : &ArrayList(_GbTok), s0 : usize, e0 : usize) -> Tuple(u
 });
 /// The bracket group that encloses tokens `[s, e]`: the index of its opener,
 /// or `_GB_NONE` at the top level.
-_uw_enclosing_group :: (fn(toks : &ArrayList(_GbTok), s : usize, e : usize) -> usize)({
+_uw_enclosing_group :: (fn(toks : &ArrayList(_GbTok), s : usize, e : usize,
+    // The group opens before the range and closes after it.
+    ensures((r == _GB_NONE) || ((r < s) && (toks(r).close > e)))
+) -> (r : usize))({
   (k : usize) = s;
   while(k > usize(0), {
     k = (k - usize(1));
@@ -1237,7 +1249,10 @@ _uw_enclosing_group :: (fn(toks : &ArrayList(_GbTok), s : usize, e : usize) -> u
 /// `,` / `;` of its own bracket group. A place being written or lent is
 /// wrapped there: a binding's value side (`x := ...`), or the whole
 /// statement; one inside `consume(...)` takes the `consume` call's statement.
-_uw_statement :: (fn(toks : &ArrayList(_GbTok), s0 : usize, e0 : usize, lent : bool) -> Tuple(usize, usize))({
+_uw_statement :: (fn(toks : &ArrayList(_GbTok), s0 : usize, e0 : usize, lent : bool,
+    // A value side starts at or before the site; the end only moves out.
+    ensures(r.1 >= e0)
+) -> (r : Tuple(usize, usize)))({
   (s : usize) = s0;
   (e : usize) = e0;
   (go : bool) = true;
@@ -1302,16 +1317,25 @@ _uw_statement :: (fn(toks : &ArrayList(_GbTok), s0 : usize, e0 : usize, lent : b
   (s, e)
 });
 /// Is the token range starting at `s` lent (a `&` or `&mut` before it)?
-_uw_lent :: (fn(toks : &ArrayList(_GbTok), s : usize) -> bool)(
+_uw_lent :: (fn(toks : &ArrayList(_GbTok), s : usize,
+    // Something stands before a lent range.
+    ensures(!r || (s > usize(0)))
+) -> (r : bool))(
   ((s > usize(0)) && ((toks(s - usize(1)).kind == TokenKind.Operator) && toks(s - usize(1)).text.starts_with("&"))) || ((s > usize(1)) && ((toks(s - usize(1)).text == "mut") && (toks(s - usize(2)).text == "&")))
 );
 /// Is the token range `[s, e]` lent or the start of a longer place (a `.`
 /// after it)?
-_uw_lent_or_chained :: (fn(toks : &ArrayList(_GbTok), s : usize, e : usize) -> bool)(
+_uw_lent_or_chained :: (fn(toks : &ArrayList(_GbTok), s : usize, e : usize,
+    // Something stands before the range or after it.
+    ensures(!r || ((s > usize(0)) || ((e + usize(1)) < toks.len())))
+) -> (r : bool))(
   _uw_lent(toks, s) || (((e + usize(1)) < toks.len()) && (toks(e + usize(1)).kind == TokenKind.Dot))
 );
 /// Is the `(` at `open` a function literal's body, `(fn(...) -> T)(...)`?
-_uw_is_fn_body :: (fn(toks : &ArrayList(_GbTok), open : usize) -> bool)({
+_uw_is_fn_body :: (fn(toks : &ArrayList(_GbTok), open : usize,
+    // A signature stands before a body.
+    ensures(!r || (open > usize(1)))
+) -> (r : bool))({
   if((open == usize(0)) || (toks(open - usize(1)).text != ")"), {
     return(false);
   });
@@ -1328,7 +1352,10 @@ _uw_is_fn_body :: (fn(toks : &ArrayList(_GbTok), open : usize) -> bool)({
 /// Token `e` extended over the argument lists that follow it directly: a
 /// site's tokens are its nodes' tokens, and a call's closing `)` is none, so
 /// `Send()` reads as `Send` until its `(...)` is taken in.
-_uw_call_end :: (fn(toks : &ArrayList(_GbTok), e0 : usize) -> usize)({
+_uw_call_end :: (fn(toks : &ArrayList(_GbTok), e0 : usize,
+    // The end only moves out.
+    ensures(r >= e0)
+) -> (r : usize))({
   (e : usize) = e0;
   while(((e + usize(1)) < toks.len()) && ((toks(e + usize(1)).kind == TokenKind.LParen) && ((toks(e + usize(1)).start == (toks(e).start + toks(e).text.len())) && (toks(e + usize(1)).close != _GB_NONE))), {
     e = toks(e + usize(1)).close;
@@ -1337,7 +1364,10 @@ _uw_call_end :: (fn(toks : &ArrayList(_GbTok), e0 : usize) -> usize)({
 });
 /// Does the group opened at token `open` hold an operator at its own depth
 /// (`unsafe(a == b)`, whose argument needs its parentheses once unwrapped)?
-_uw_has_top_level_operator :: (fn(toks : &ArrayList(_GbTok), open : usize) -> bool)({
+_uw_has_top_level_operator :: (fn(toks : &ArrayList(_GbTok), open : usize,
+    // A group with an operator is not empty.
+    ensures(!r || (toks(open).close > (open + usize(1))))
+) -> (r : bool))({
   close := toks(open).close;
   (i : usize) = (open + usize(1));
   while(i < close, {
@@ -1356,7 +1386,10 @@ _uw_has_top_level_operator :: (fn(toks : &ArrayList(_GbTok), open : usize) -> bo
 /// behind an error the gates do not record shows only once that error is
 /// gone, and a wrap made around a site can show a nested one as empty: run it
 /// again until it reports nothing.
-_run_fix_unsafe_wraps :: (fn(files : &ArrayList(String), dry_run : bool, io : Io) -> Result(ArrayList(String), AnyError))({
+_run_fix_unsafe_wraps :: (fn(files : &ArrayList(String), dry_run : bool, io : Io,
+    // Only a listed file is rewritten.
+    ensures(match(&r, .Ok(done) => (done.len() <= files.len()), .Err(_) => true))
+) -> (r : Result(ArrayList(String), AnyError)))({
   prefer_entry_std_root(files);
   std_path := resolve_std_path();
   set_unsafe_wrap_fix_mode(true);
@@ -11427,7 +11460,10 @@ run_build_cmd :: (
 /// Whether `rel` (a module path under `base`) sits in a directory below
 /// `base` that holds its own `yo.toml` or `unsafe-baseline.tsv`: another
 /// package's baseline covers it.
-_unsafe_baseline_nested :: (fn(base : &String, rel : &String) -> bool)({
+_unsafe_baseline_nested :: (fn(base : &String, rel : &String,
+    // An empty path is no module.
+    ensures(!r || (rel.len() > usize(0)))
+) -> (r : bool))({
   segs := rel.split("/");
   (prefix : String) = if(base.is_empty(), String.new(), base.clone());
   (i : usize) = usize(0);

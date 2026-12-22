@@ -94,7 +94,10 @@ UnsafeFunction :: struct(
   ensures : ArrayList(String)
 );
 /// The `unsafe(...)` calls written in `e`.
-_count_unsafe_calls :: (fn(e : &AstExpr) -> usize)(
+_count_unsafe_calls :: (fn(e : &AstExpr,
+    // A name holds no call.
+    ensures(match(e, Rc(.Atom(_, _)) => (r == usize(0)), Rc(.FnCall(_, _, _, _, _)) => true))
+) -> (r : usize))(
   match(
     e,
     Rc(.FnCall(_, f, Rc(args), _, _)) => {
@@ -115,7 +118,10 @@ _count_unsafe_calls :: (fn(e : &AstExpr) -> usize)(
 );
 /// The clauses `requires(...)` / `ensures(...)` written in a function type
 /// expression, as source text.
-_contract_clauses :: (fn(e : &AstExpr, head : &(str, static), out : &mut ArrayList(String)) -> unit)(
+_contract_clauses :: (fn(e : &AstExpr, head : &(str, static), out : &mut ArrayList(String),
+    // `out` only grows.
+    ensures(out.len() >= old(out.len()))
+) -> unit)(
   match(
     e,
     Rc(.FnCall(_, f, Rc(args), _, _)) => {
@@ -133,7 +139,10 @@ _contract_clauses :: (fn(e : &AstExpr, head : &(str, static), out : &mut ArrayLi
 );
 /// The function type of a function literal `(fn(...) -> T)(body)`: its
 /// callee, when that is a `fn(...)` or `fn(...) -> T` expression.
-_fn_literal_type :: (fn(e : &AstExpr) -> Option(AstExpr))(
+_fn_literal_type :: (fn(e : &AstExpr,
+    // Only a call is a literal.
+    ensures(r.is_none() || match(e, Rc(.FnCall(_, _, _, _, _)) => true, Rc(.Atom(_, _)) => false))
+) -> (r : Option(AstExpr)))(
   match(
     e,
     Rc(.FnCall(_, f, Rc(args), _, _)) => if(
@@ -146,7 +155,10 @@ _fn_literal_type :: (fn(e : &AstExpr) -> Option(AstExpr))(
 );
 /// The name a binding's left side binds: `f` of `f`, `(f : T)` and
 /// `mut(f)`.
-_binder_name :: (fn(l : &AstExpr) -> String)(
+_binder_name :: (fn(l : &AstExpr,
+    // A binder has a name.
+    ensures(r.len() > usize(0))
+) -> (r : String))(
   match(
     l,
     Rc(.FnCall(_, _, Rc(la), _, _)) => if(
@@ -159,7 +171,10 @@ _binder_name :: (fn(l : &AstExpr) -> String)(
 );
 /// Record `rhs` as the function `name` (at `tok`) when it contains
 /// `unsafe(...)`.
-_note_unsafe_function :: (fn(file : &String, name : &String, tok : &Token, rhs : &AstExpr, out : &mut ArrayList(UnsafeFunction)) -> unit)({
+_note_unsafe_function :: (fn(file : &String, name : &String, tok : &Token, rhs : &AstExpr, out : &mut ArrayList(UnsafeFunction),
+    // One function at most is recorded.
+    ensures((out.len() == old(out.len())) || (out.len() == (old(out.len()) + usize(1))))
+) -> unit)({
   n := _count_unsafe_calls(rhs);
   if(n == usize(0), {
     return(());
@@ -178,7 +193,10 @@ _note_unsafe_function :: (fn(file : &String, name : &String, tok : &Token, rhs :
 });
 /// The members of an `impl(...)` statement written in `e` (its receiver
 /// `target`): `m : rhs` beside the receiver and inside a trait constructor.
-_note_impl_members :: (fn(file : &String, target : &String, args : &ArrayList(AstExpr), out : &mut ArrayList(UnsafeFunction)) -> unit)({
+_note_impl_members :: (fn(file : &String, target : &String, args : &ArrayList(AstExpr), out : &mut ArrayList(UnsafeFunction),
+    // `out` only grows.
+    ensures(out.len() >= old(out.len()))
+) -> unit)({
   for(args, a => {
     cond(
       ast_expr_is_fn_call_of(a, ":", .Some(usize(2))) => match(
@@ -201,7 +219,10 @@ _note_impl_members :: (fn(file : &String, target : &String, args : &ArrayList(As
   });
 });
 /// The unsafe functions of one module's text.
-_collect_unsafe_functions :: (fn(file : &String, src : &String, out : &mut ArrayList(UnsafeFunction)) -> unit)({
+_collect_unsafe_functions :: (fn(file : &String, src : &String, out : &mut ArrayList(UnsafeFunction),
+    // `out` only grows.
+    ensures(out.len() >= old(out.len()))
+) -> unit)({
   exprs := match(parse(src, file), .Ok(v) => v, .Err(_e) => return(()));
   for(&exprs, e => {
     cond(
@@ -251,14 +272,20 @@ ModuleUnsafeCount :: struct(
 /// not list has 0.
 UNSAFE_BASELINE_FILENAME :: "unsafe-baseline.tsv";
 /// The number of unsafe functions in one module's text.
-count_unsafe_functions :: (fn(file : &String, src : &String) -> usize)({
+count_unsafe_functions :: (fn(file : &String, src : &String,
+    // Each one holds an `unsafe(` of the text.
+    ensures(r <= src.len())
+) -> (r : usize))({
   fns := ArrayList(UnsafeFunction).new();
   _collect_unsafe_functions(file, src, &mut fns);
   fns.len()
 });
 /// Read a baseline: `<module>\t<count>` per line; a `#` line, a blank line
 /// and a line whose count is not a number are not lines.
-parse_unsafe_baseline :: (fn(text : &String) -> HashMap(String, usize))({
+parse_unsafe_baseline :: (fn(text : &String,
+    // One line a module.
+    ensures(r.len() <= text.len())
+) -> (r : HashMap(String, usize)))({
   out := HashMap(String, usize).new();
   for(&text.split("\n"), raw => {
     line := raw.trim();
@@ -279,7 +306,10 @@ parse_unsafe_baseline :: (fn(text : &String) -> HashMap(String, usize))({
 });
 /// Write a baseline: a header, then one line per module whose count is not
 /// 0, sorted by module.
-format_unsafe_baseline :: (fn(counts : &ArrayList(ModuleUnsafeCount)) -> String)({
+format_unsafe_baseline :: (fn(counts : &ArrayList(ModuleUnsafeCount),
+    // The header is always written.
+    ensures(r.starts_with("#"))
+) -> (r : String))({
   lines := ArrayList(String).new();
   for(counts, c => {
     if(c.count > usize(0), {

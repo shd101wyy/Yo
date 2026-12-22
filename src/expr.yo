@@ -62,7 +62,10 @@ export(borrowed_match_scrutinee_kind, note_borrowed_match_site);
 /// this table. Keyed by position, which a cloned node keeps.
 (g_peeled_unsafe_wraps : RefCell(HashMap(String, Token))) = RefCell(HashMap(String, Token)).new(HashMap(String, Token).new());
 /// The `unsafe` word of the wrap peeled from around the borrow of `place`.
-peeled_unsafe_wrap_of :: (fn(place : &AstExpr) -> Option(Token))({
+peeled_unsafe_wrap_of :: (fn(place : &AstExpr,
+    // The wrap is written in the place's module.
+    ensures(match(&r, .Some(head) => (head.*.module_path.* == ast_expr_token(place).*.module_path.*), .None => true))
+) -> (r : Option(Token)))({
   key := _borrowed_match_site_key(&ast_expr_token(place));
   g_peeled_unsafe_wraps.with({ key }(m) => m.get(&key).cloned())
 });
@@ -2065,7 +2068,10 @@ _borrow_sigil_of :: (fn(e : &AstExpr) -> Option(_BorrowSigil))(
 );
 /// A borrow's value: a sigil, or a sigil wrapped in `unsafe(...)`, whose wrap
 /// is peeled and recorded (`g_peeled_unsafe_wraps`).
-_value_sigil_of :: (fn(e : &AstExpr) -> Option(_BorrowSigil))(
+_value_sigil_of :: (fn(e : &AstExpr,
+    // A name is no borrow.
+    ensures(r.is_none() || match(e, Rc(.FnCall(_, _, _, _, _)) => true, Rc(.Atom(_, _)) => false))
+) -> (r : Option(_BorrowSigil)))(
   match(
     _borrow_sigil_of(e),
     .Some(s) => Option(_BorrowSigil).Some(s),
@@ -2082,7 +2088,10 @@ _value_sigil_of :: (fn(e : &AstExpr) -> Option(_BorrowSigil))(
   )
 );
 /// `e` is a borrow's value as `_value_sigil_of` reads it (allocation-free).
-_bs_is_value_sigil :: (fn(e : &AstExpr) -> bool)(
+_bs_is_value_sigil :: (fn(e : &AstExpr,
+    // A name is no borrow.
+    ensures(!r || match(e, Rc(.FnCall(_, _, _, _, _)) => true, Rc(.Atom(_, _)) => false))
+) -> (r : bool))(
   _bs_is_sigil(e) || (ast_expr_is_fn_call_of(e, BF_UNSAFE, Option(usize).Some(usize(1))) && _bs_is_sigil(&_bs_arg(e, usize(0))))
 );
 /// `__yo_imm(args...)` / `__yo_mut(args...)`, its head synthesized at the sigil `at`.

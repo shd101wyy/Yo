@@ -342,13 +342,21 @@ is_flowable_expr :: (fn(expr_in : &AstExpr, ctx : &EvalContext, opts : &FlowOpti
   if(ast_expr_is_fn_call(&expr) && ast_expr_is_fn_call_of(&expr, BF_PANIC, Option(usize).None), {
     return(true);
   });
-  // Trusted escape hatch: `unsafe(expr)` in privileged code is flowable. The
-  // wrap is the mark itself (VERDICTS-112): the flow gate reads it as the
-  // raw operation the wrap admits, so its region is marked used
-  // (`mark_unsafe_wrap_used`, installed through the hook below).
+  // `unsafe(expr)` is flowable: the wrap vouches for the root (VERDICTS-112).
+  // Around a value the rule cannot root by itself, that is the raw operation
+  // the wrap admits, so its region is marked used
+  // (`mark_unsafe_wrap_used`, installed through the hook).
   if(ast_expr_is_fn_call(&expr) && ast_expr_is_fn_call_of(&expr, BF_UNSAFE, Option(usize).None), {
-    u_tok := ast_expr_token(&expr);
-    match(g_flowable_unsafe_mark_fn, .Some(mark) => mark(&u_tok), .None => ());
+    match(
+      &expr,
+      Rc(.FnCall(_, Rc(.Atom(_, u_head)), Rc(u_args), _, _)) => {
+        roots_itself := match(u_args.get(usize(0)), .Some(u_arg) => recur(u_arg, ctx, opts), .None => false);
+        if(!roots_itself, {
+          match(g_flowable_unsafe_mark_fn, .Some(mark) => mark(u_head), .None => ());
+        });
+      },
+      _ => ()
+    );
     return(true);
   });
   // R1: bare name → check binding flags.
