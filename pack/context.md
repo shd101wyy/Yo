@@ -516,8 +516,8 @@ Wrap each such operation in `unsafe(...)` (required for C calls) with a
 - File, directory and package names are kebab-case
   (`std/collections/array-list`); identifiers are `snake_case`/`PascalCase`.
 - A `_x` field or method is private to its module and same-dir siblings
-  (E0405); a `_x` enum variant or payload label is E0409 (opaque: a
-  `newtype(_v : Repr)` over an unexported enum).
+  (E0405); a `_x` enum variant or payload label is E0409
+  (use `newtype(_v : Repr)`).
 - Dependencies live in `yo.toml` (`yo add user/repo`); `yo install` fetches
   them, and `import("dep/...")` resolves through the nearest manifest.
 - Tests live in `*.test.yo` files (`unwrap` is allowed there). `assert` is not
