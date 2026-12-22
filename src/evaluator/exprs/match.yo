@@ -85,12 +85,13 @@ pragma(Pragma.AllowUnsafe);
   is_comptime_string_type,
   is_function_type_and_returns_comptime_value,
   is_never_type,
-  is_unit_type
+  is_unit_type,
+  is_function_type
 } :: import("../../types/guards.yo");
-{ type_contains_some_type, type_mentions_impl_fn_or_future, mark_generic_independent, type_requires_explicit_copy, type_contains_rc_cell_or_move_only, type_is_bitwise_copy, type_carries_origin, is_static_view_slot, join_static_bit } :: import("../../types/utils.yo");
+{ type_contains_some_type, type_mentions_impl_fn_or_future, mark_generic_independent, type_requires_explicit_copy, type_contains_rc_cell_or_move_only, type_is_bitwise_copy, type_carries_origin, is_static_view_slot, join_static_bit, type_requires_comptime_modifier } :: import("../../types/utils.yo");
 { raise_flow_violation } :: import("../../types/flowability.yo");
 { E_USE_OF_MOVED_VALUE, E_WRITE_THROUGH_BORROW } :: import("../../diagnostics.yo");
-{ type_implements_dispose } :: import("../trait-checking.yo");
+{ type_implements_dispose, type_is_comptime_only_full } :: import("../trait-checking.yo");
 { with_code } :: import("../../error.yo");
 { generate_new_temp_variable_name, is_temp_variable_name, canonical_module_path } :: import("../../utils.yo");
 { synthesized_drop_expr } :: import("../../parser.yo");
@@ -104,6 +105,7 @@ pragma(Pragma.AllowUnsafe);
 { emit_warning } :: import("../../diagnostics.yo");
 { owning_param_binding_beside, move_through_sink_shadow, note_ref_payload_source, note_ref_payload_held, note_borrow_match_source, origin_held_by, capture_borrow_origin, type_holds_closure_loans, audit_copies_enabled, audit_origin_totality_elided } :: import("../utils.yo");
 { origin_of, variable_holder_roots, origin_scope_close, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, is_temporary_operand, local_borrow_place_of_variable, local_borrow_access_at, _last_token_of } :: import("../utils.yo");
+{ in_compile_time_fn_body } :: import("../utils.yo");
 { reject_mixed_future_arms } :: import("../async/await-analysis.yo");
 { reject_dyn_place_by_value, reject_guard_moves, merge_and_check_envs, reject_mixed_closure_arms, consume_case_body_temp_var, attach_temp_variable_to_expr, adopt_never_type, reset_sibling_flow_state, keep_last_arm_moves, audit_note_match_binding, LocalBorrowInfo, local_borrows_active, local_borrow_scrutinee_source, local_borrow_note_pattern_binding, note_second_class_binding, reject_malformed_pattern_mut_markers, reject_malformed_mut_marker, place_require_mut, reject_write_through_rc, local_borrow_flow_region_begin, local_borrow_flow_region_end } :: import("../utils.yo");
 { throw_if_mut_lend_through_atomic_object } :: import("./assignment.yo");
@@ -719,7 +721,7 @@ _decide_match_mode :: (
       .Some(tv) => if(is_temp_variable_name(&env.module_path().*, &tname.*), {
         if(tv.*.is_owning_the_rc_value(), {
           if(tv.*.consumed_at_token().is_none(), {
-            tv.*.set_consumed_at_token(Option(Token).Some(stok));
+            tv.set_consumed_at_token(Option(Token).Some(stok));
           });
         }, {
           try(_throw_unmovable_scrutinee(&scr, &ty, String.from("it is borrowed from the value that holds it (an element, or a binding into another value)."), ctx));
@@ -844,7 +846,7 @@ decide_destructuring_consumes :: (fn(src : &AstExpr, evaluated : &AstExpr, info 
       .Some(tv) => if(is_temp_variable_name(&env.module_path().*, &tname.*), {
         if(tv.*.is_owning_the_rc_value(), {
           if(tv.*.consumed_at_token().is_none(), {
-            tv.*.set_consumed_at_token(Option(Token).Some(stok));
+            tv.set_consumed_at_token(Option(Token).Some(stok));
           });
         }, {
           try(_throw_unmovable_destructure_source(src, &ty, String.from("it is borrowed from the value that holds it (an element, or a binding into another value)."), env, ctx));
@@ -1190,6 +1192,23 @@ _access_owned_at_arm_end :: (fn(vs : &ArrayList(Variable), arm : &AstExpr, ctx :
   });
   .Ok(())
 });
+/// A payload of type `ty` with a known value stays a compile-time binding:
+/// the `match` is itself compile-time code (a module-level value, the body of
+/// a function that returns a compile-time value, a compile-time execution), or
+/// the type has no run-time form. An immutable binding (`is_mut` is false) of
+/// a function value stays one too: a call of it resolves through the value.
+_payload_stays_compile_time :: (
+  fn(
+    ty : &TypeValue,
+    is_mut : bool,
+    env : &Environment,
+    ctx : &EvalContext,
+    // Outside a body there is no run-time storage to bind.
+    ensures(r || ctx.is_evaluating_function_body_or_async_block.is_some())
+  ) -> (r : bool)
+)(
+  ctx.is_evaluating_function_body_or_async_block.is_none() || (ctx.force_compile_time_bindings || (ctx.is_analyzing_ctfe_capability || ((ctx.ctfe_depth > usize(0)) || (fn_ctx_returns_comptime(ctx) || (in_compile_time_fn_body(ctx) || ((!is_mut && is_function_type(ty)) || (type_requires_comptime_modifier(ty) || type_is_comptime_only_full(ty, env))))))))
+);
 /// Evaluate a `match(...)` expression.
 evaluate_match :: (
   fn(
@@ -1656,7 +1675,19 @@ evaluate_match :: (
       // is known, the payload is a run-time value) is a RUN-TIME binding, a
       // place `&entry.f` can borrow
       // (issues/fixed/2026-11-07-a-for-over-a-field-of-a-match-binding-of-an-inline-some-is-rejected-as-a-compile-time-value.md).
-      b_ct_known := (ct_known && match(&b.value, .Some(bv) => !is_unknown_val(bv), .None => false));
+      b_known := (ct_known && match(&b.value, .Some(bv) => !is_unknown_val(bv), .None => false));
+      // A known payload is still a run-time binding in code that runs, as
+      // `v := i32(7)` is: a known scrutinee selects the arm, and removes no
+      // borrow, move or write rule of the names the arm binds. An immutable
+      // binding keeps its known value (`Array(T, v)` reads it); a `mut` one
+      // has none, since a write changes it
+      // (issues/fixed/2026-12-22-a-mut-payload-of-a-compile-time-known-scrutinee-loses-its-writes.md).
+      b_mut := is_mut_binding(&ast_expr_token(&b.atom), &b.name);
+      b_ct_known := (b_known && _payload_stays_compile_time(&b.ty, b_mut, &env, ctx));
+      (b_value : Option(EvalValue)) = cond(
+        (b_known && (b_ct_known || !b_mut)) => b.value.clone(),
+        true => Option(EvalValue).None
+      );
       // A payload whose type is a reference (`.Some(r)` over an
       // `Option(&T)`, decision 43 step 3) binds a REFERENCE BINDING, as
       // `r := &x` and a `-> &T` projection's result do: the name has the
@@ -1692,7 +1723,7 @@ evaluate_match :: (
         &env,
         b.name.clone(),
         &bind_ty,
-        cond(b_ct_known => b.value.clone(), true => Option(EvalValue).None),
+        &b_value,
         b_ct_known,
         false,
         false,
@@ -2153,7 +2184,7 @@ evaluate_match :: (
             .Some(uv) => {
               uv.*.set_is_owning_the_rc_value(true);
               entry_drops.push(try(evaluate_expression_raw(try(synthesized_drop_expr(&uv.*.name)), &env, ctx)));
-              uv.*.set_consumed_at_token(Option(Token).Some(ast_expr_token(&arm_expr)));
+              uv.set_consumed_at_token(Option(Token).Some(ast_expr_token(&arm_expr)));
             },
             .None => ()
           );
