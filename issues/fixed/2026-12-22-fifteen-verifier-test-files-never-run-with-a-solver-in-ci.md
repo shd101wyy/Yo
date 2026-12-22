@@ -46,8 +46,8 @@ local run with `YO_TEST_Z3=1` failed.
 
 ## Fix
 
-FIXED with PROOF_KERNEL K0 (branch `v0292/k0`). The verify job of `.github/workflows/test.yml` has five more legs, `rest`
-0/5 to 4/5, which run the fifteen files with `YO_TEST_Z3=1`. A leg selects its files with grep: every
+FIXED with PROOF_KERNEL K0 (branch `v0292/k0`). The verify job of `.github/workflows/test.yml` has seven more legs, `rest`
+0/7 to 6/7, which run the fifteen files with `YO_TEST_Z3=1`. A leg selects its files with grep: every
 `tests/internal/verifier*.test.yo` that names `YO_TEST_Z3` and has no leg of its own, so a new file runs without an edit.
 
 The second half, a skip that is visible, is open:

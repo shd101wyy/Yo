@@ -156,9 +156,9 @@ differently.
    `SIDE=chunked`, the unchanged commands) and uploads it. The new `chunked-gate-compare` job runs the unchanged
    hollow count and byte comparison (`SIDE=compare`). Both legs use the same checkout path and candidate, as the
    fixpoint's stage-3 comparison already does across runners. The script without `SIDE` behaves as before.
-3. **Formal verification runs as fourteen legs** (six until PROOF_KERNEL K0). The parts are `harness` (unit tests and
+3. **Formal verification runs as sixteen legs** (six until PROOF_KERNEL K0). The parts are `harness` (unit tests and
    assumed-contract tests), `negative`, `refine`, `list-model` ×3, and in place of the `yo verify` steps `std` and
-   `oracle` ×2 (the fixture sweep's four tests, two per leg). `rest` ×5 runs the 15 other verifier files that
+   `oracle` ×2 (the fixture sweep's four tests, two per leg). `rest` ×7 runs the 15 other verifier files that
    have a Z3 test; until K0 no job ran them with a solver, so those tests returned at their first line and passed. The list-model legs each run one stripe
    of `verifier-list-len.test.yo`'s tests: `scripts/test-name-shard.sh` builds an anchored, escaped
    `--test-name-pattern` from `yo test --list` and fails unless `--list` with that pattern selects exactly its
