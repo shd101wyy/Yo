@@ -77,9 +77,9 @@ K1 walls a `&mut` under an `UnsafeCell` (E0909, `type_holds_mut_ref_under_unsafe
 
 ## Fix
 
-Lane `v91-fix-k1-origins`, branch `v0291/fix-k1-origins` (H2), stacked on H1's `v0291/fix-handle-origin`:
+Lane `v91-fix-k1-origins`, branch `v0291/fix-k1-origins` (H2). H1, which it builds on, is merged as #2603.
 
-1. **The reborrow rule for a store into a parameter's storage** (`src/evaluator/utils.yo`, `bind_join_roots_for`). A join into a body parameter's storage (a holder with no binding site: `a.* = .Some(&mut b.*)`, `a.next = …`) keeps every ground root that is another body parameter (`_lb_root_is_body_parameter`) borrowed to the end of the body, in the stored reference's mode: a `&mut` reborrow keeps `b` exclusive, a `&` one keeps it frozen. The stored reference's origin outlives the call, so no later use in the body can end it. The body's end is pushed by `evaluate_begin` for each function body (`local_borrow_body_begin`/`local_borrow_body_end`, `g_lb_body_ends`, restored with `LocalBorrowMark.body_ends`).
+1. **The reborrow rule for a store into a parameter's storage** (`src/evaluator/utils.yo`, `bind_join_roots_for`). A join into a body parameter's storage (a holder with no binding site: `a.* = .Some(&mut b.*)`, `a.next = …`) keeps every ground root that is another body parameter (`_lb_root_is_body_parameter`) borrowed to the end of the body, in the stored reference's mode: a `&mut` reborrow keeps `b` exclusive, a `&` one keeps it frozen. The stored reference's origin outlives the call, so no later use in the body can end it. The body's end is pushed by `evaluate_begin` for each function body (`local_borrow_body_begin`/`local_borrow_body_end`, `g_lb_body_ends`, restored with `LocalBorrowMark.body_ends`). A value that is a read through a reference parameter (`a.* = b.*`, a deref site of `b`) copies the reference `*b` holds and reborrows nothing, so it is exempt: the swap `t := a.*; a.* = b.*; b.* = t` stays accepted.
 2. **K1's wall goes** (`src/types/utils.yo`): `type_holds_mut_ref_under_unsafe_cell` and its helpers are deleted, and `origin_beyond_n2b` no longer walls a `&mut` under an `UnsafeCell`. The cell form of this hole (`a.next.set(.Some(&mut b.*))` through `&self`) is a store through the cell's `&` path, so the same rule closes it, and N6 (`tests/origins/unsound/k1-cell-mut-cycle.yo`) expects E0911.
 
 The shared-reborrow variant was probed: `a.* = .Some(&b.*)` followed by a write through `b` was accepted too (a `&mut` written while a `&` stored for `p` reads it). The rule's `&` mode covers it.
@@ -89,4 +89,9 @@ The shared-reborrow variant was probed: `a.* = .Some(&b.*)` followed by a write 
 - `tests/origins/unsound/param-store-mut-reborrow-stored-through-mut-param.yo` (the reproducer, E0911) and `param-store-shared-reborrow-stored-through-mut-param.yo` (E0911), each with a `-pos` control that reads `b` only before the store; both controls run clean under ASan.
 - `tests/origins/unsound/k1-cell-mut-cycle.yo` (N6): E0911, formerly E0909.
 - `tests/unsafe-cell.test.yo`: the wall row becomes "a cell over a `&mut` holds an exclusive borrow" and `uc_mut_reborrow_stored_through_a_cell_param` (E0911).
+- `tests/origins/unsound/c1-arraylist-mut-cell-holds-exclusive.yo` (E0911, with a `-pos` control) replaces C1's row for the wall, `c1-arraylist-mut-cell-stays-walled` (E0909).
 - `tests/internal/types-utils.test.yo`: `UnsafeCell(&mut i32)` carries its origin and is not walled.
+
+## Related
+
+A reference of an unrelated origin read out of a parameter's referent (`a.* = &b.*.*`) is a different hole, still open: `issues/2026-12-22-a-reference-read-out-of-a-parameters-referent-is-stored-under-another-origin.md`.
