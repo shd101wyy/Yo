@@ -7963,6 +7963,30 @@ _impl_fn_callee_result :: (fn(callee_ty : &TypeValue, declared : &TypeValue) -> 
     .None => Rc.clone(declared)
   )
 });
+/// The per-parameter `comptime(...)` flags of a callee. A function value reads
+/// the ones its definition registered. A comptime-returning callee known by its
+/// type alone, a trait member such as `Item : (fn(comptime(p) : Origin) ->
+/// comptime(Type))` applied as `Self.Item(p)` or `L.Item(p)`, reads the ones its
+/// `fn(...)` type expression registered (`FuncMeta.origin_id`); without them its
+/// argument was judged as a runtime by-value argument, and an `Origin` was
+/// E0901 (GitHub #2404). Any other callee is called at run time: no flags.
+_callee_param_comptime_flags :: (
+  fn(
+    func_val : &Option(EvalValue),
+    meta : &FuncMeta,
+    ensures(match(func_val, .Some(Rc(.FuncVal(_, _))) => true, _ => (meta.result_is_comptime_only || (flags.len() == usize(0)))))
+  ) -> (flags : ArrayList(bool))
+)(
+  match(
+    func_val,
+    .Some(Rc(.FuncVal(fvd, _))) => get_func_param_comptime(&fvd.*.*.func_id),
+    _ => match(
+      &meta.origin_id,
+      .Some(type_expr_id) => if(meta.result_is_comptime_only, get_func_param_comptime(type_expr_id), ArrayList(bool).new()),
+      .None => ArrayList(bool).new()
+    )
+  )
+);
 try_to_call_function_with_arguments :: (
   fn(
     func_val : &Option(EvalValue),
@@ -8192,12 +8216,7 @@ try_to_call_function_with_arguments :: (
       // Parallel to call_param_defaults: per-param `is_compile_time_only` flags,
       // so the comptime→runtime argument-type conversion (Step 4) can gate on
       // the parameter's comptime modifier.
-      call_param_comptime := match(
-        func_val,
-        .Some(Rc(.FuncVal(__fvd13, _))) => get_func_param_comptime(__fvd13.*.*.func_id.clone()),
-        .Some(_) => ArrayList(bool).new(),
-        .None => ArrayList(bool).new()
-      );
+      call_param_comptime := _callee_param_comptime_flags(func_val, &__fm8.*.*);
       // Parallel to call_param_comptime: the per-param `= <value>` ASSIGNED
       // values, so Step 5b can reject a mismatching argument.
       call_param_assigned := match(
