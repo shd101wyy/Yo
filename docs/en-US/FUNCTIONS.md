@@ -201,7 +201,7 @@ A call through a function value, a field or a function-typed parameter passes
 every argument. A default written where no call can use it is error E1107: in
 the `fn` type of a parameter or a field, on a parameter of a trait method
 requirement, and in a variadic signature (a variadic call cannot tell an
-omitted argument from a variadic one). To the verifier an omitted argument
+omitted argument from a variadic one). To a contract an omitted argument
 is the default too: a callee's `requires` and `ensures` see its value.
 
 ### The caller's location

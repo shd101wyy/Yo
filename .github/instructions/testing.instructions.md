@@ -52,7 +52,7 @@ Every command here is the self-hosted compiler `yo` (a release bundle on `PATH`,
 | the fixpoint gate | its verdict is computed from `/tmp/<P>_stage*.c`, which a previous run may have left behind |
 
 A run that covered nothing fails (RV-6): `yo test` that ran no test (no file, `--exclude` of everything,
-a file with no test, a `--test-name-pattern` matching none), `yo verify` with no function, `yo doc`,
+a file with no test, a `--test-name-pattern` matching none), `yo doc`,
 `yo fmt --check`, `unsafe-report`, `public-safe-report` and `context --list` over a path with no `.yo` file all exit 1. The one
 empty run that exits 0 is `yo test --shard i/n` past the end of the file list. A CI step that can
 legitimately select nothing must test for that itself, before it calls the tool.
@@ -319,8 +319,8 @@ Out-of-language measurement (extract the case to a standalone `.yo` with `main` 
 
 ## Evaluator-only check (no codegen)
 
-- `yo check <file-or-dir>...` evaluates every path and proves its contracts when a solver is installed, with no
-  codegen (the run fails when any file fails): much faster than `compile` for "does this still type-check?" and a bulk sanity pass
+- `yo check <file-or-dir>...` evaluates every path and prints how many contract clauses nothing checks at run
+  time, with no codegen (the run fails when any file fails): much faster than `compile` for "does this still type-check?" and a bulk sanity pass
   (`yo check ./src`, `yo check ./std`) before any test.
 - **`check` stdout redirected to a file is block-buffered.** A log that stops at `parsing std/prelude.yo` is not a hang: a
   seed `check ./src` takes about 35-40 min under load.
@@ -486,21 +486,20 @@ SMALLER or reports FEWER findings (`Scanned 1 .yo file(s)` → `Scanned 0`) is a
 
 ## Verifier tests
 
-Verify `tests/spec` PER PATH: `yo verify ./tests/spec` as one directory exits 1 with no JSON, because
-`fixtures/negative` and `fixtures/invalid` hold inputs that fail evaluation by design.
+No command of `yo` calls the verifier (PROOF_KERNEL K0): it is reached only by `tests/internal/verifier*.test.yo`.
+Their real-solver tests run under `YO_TEST_Z3=1` with the pinned Z3 at `YO_Z3_PATH` or in the solver cache
+(`~/.cache/yo/solvers/z3-<pin>-<triple>/bin/z3`), and skip without it; CI's `verify` job runs them. One file
+per call, like every internal file:
 
 ```bash
-for p in tests/spec/*.test.yo tests/spec/fixtures/valid tests/spec/fixtures/elision; do yo verify ./$p --format json; done
+YO_TEST_Z3=1 YO_TEST_LEAK_VERDICT=0 yo test tests/internal/verifier-fixtures.test.yo --parallel 1 --std-path ./std
 ```
 
-Every fixture of `tests/spec/fixtures/valid/` proves every function, or reports the outcome its
-`// expect-outcome: <row> <outcome>` header names, with the exit code those outcomes call for. The FV job's
-harness leg runs the sweep with stage 1; a miss fails unless `tests/spec/verify-fixtures-known.tsv` names its
-open issue:
-
-```bash
-python3 -I scripts/verify-fixtures.py --bin yo-out/x86_64-unknown-linux-gnu/bin/yo --std-path ./std
-```
+`verifier-fixtures.test.yo` sweeps `tests/spec/fixtures/valid/`: every function proves, or reports the
+outcome its fixture's `// expect-outcome: <row> <outcome>` header names; a miss fails unless
+`tests/spec/verify-fixtures-known.tsv` names its open issue. `verifier-std.test.yo` runs the harness
+self-test, `std/spec`, `std/collections` (every outcome a passing one) and
+`tests/spec/verify-straight-line.test.yo` (every function and law `ok`).
 
 ## Decision 43's origins corpus: `tests/origins/` is not run by `yo test`
 
@@ -564,11 +563,9 @@ SAME tree (one built before a merge silently drops the other side's changes).
   `NO-GOLDEN <case> (stdout_keep_match matched nothing — vacuous)`. Write it with
   `printf 'build run\n'`. To tell this from a wrong pattern: `--keep`, then
   `ls -la <kept sandbox>/run/stdout.raw` (0 bytes = never ran).
-- **A case that needs the solver uses a stand-in, not Z3.** `env=YO_Z3_PATH=<PROJ>/fake-z3.sh`, an
-  executable fixture script that answers `--version` with a fixed line and any query with `unsat`,
-  appending a line to a log per query: no Z3, no network, and the solver calls are counted
-  (`tests/cli-cases/verify-cache-lands-in-the-project-yo-out`). A `!` line prints the count; the
-  project tree's cache files (hash-named) go in `ignore`.
+- **No case needs a solver: `yo` calls none.** `tests/cli-cases/check-calls-no-solver-even-when-one-is-set`
+  points `env=YO_Z3_PATH=<PROJ>/fake-z3.sh` at an executable fixture that logs every start, and a `!` line
+  prints the count, which must stay 0.
 - **A test that must exercise the solver cannot share the verify cache.** The in-process verifier tests
   (`YO_TEST_Z3=1`, `tests/internal/verifier*.test.yo`) take `default_verify_run_config()`, whose cache
   is `YO_VERIFY_CACHE_DIR` or the per-user global one. CI sets that variable to an empty directory on

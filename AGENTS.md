@@ -31,8 +31,6 @@ Yo source → Lexer → Parser → AST (expr.yo)
                                   ↓
                              Evaluator   ← compile-time evaluation, type checking, CTFE
                                   ↓
-                             Verifier    ← contract proofs with Z3; skipped when no solver is installed (src/verifier/)
-                                  ↓
                              Codegen     ← emits C11 code
                                   ↓
                           C compiler (clang/gcc/zig)
@@ -43,10 +41,10 @@ Building it needs an existing `yo`: a **seed release** (`SEED_VERSION` in `.gith
 | Path | Role |
 | --- | --- |
 | `src/` | The compiler; [`src/README.md`](src/README.md) maps its files. Entry: `src/main.yo` (heap and `main`), `src/cli.yo` (subcommands) |
-| `src/evaluator/`, `src/codegen/`, `src/verifier/` | Type checking and CTFE; C11 emission; contract proofs |
+| `src/evaluator/`, `src/codegen/`, `src/verifier/` | Type checking and CTFE; C11 emission; the verifier (`check`, `compile` and `build` only count unchecked clauses with it; proving is reached by `tests/internal/verifier*.test.yo` alone) |
 | `src/expr-info.yo` | `ExprInfo`: the per-expression side table the evaluator fills and codegen reads |
 | `std/` | Standard library; `std/build.yo` is the build API, `std/spec/` the verification vocabulary |
-| `tests/` | Language tests (`*.test.yo`); `tests/spec/` the verifier's; `tests/internal/` the compiler's own (each file compiles the compiler) |
+| `tests/` | Language tests (`*.test.yo`); `tests/spec/` the verifier's fixtures (its tests reach Z3 in CI only, under `YO_TEST_Z3=1`); `tests/internal/` the compiler's own (each file compiles the compiler) |
 | `tests/cli-cases/`, `scripts/cli-diff-test.sh` | CLI goldens, each case sandboxed (own project dir and `HOME`), comparing rc + stdout + trees; `--record` writes goldens |
 | `scripts/bootstrap/` | Gate batteries: `gates_fast.sh`, `fixpoint_only.sh`, `hollow_sweep69.sh`, `known-failing.tsv` |
 | `plans/` | Design docs: root = active, `reference/` = landed (authoritative), `backlog/` = not started, `archive/` = closed, `verdicts/` = rulings, `DECISIONS.tsv` = the registry. `plans/README.md`, `plans/ROADMAP.md` |
@@ -69,7 +67,7 @@ The linked doc is authoritative.
 - **The root module's `global_allocator :: <value>;` chooses the heap**, no compile flag does: `std/heap`'s `System`, `Mimalloc`, `Tlsf` (TLSF over a root `::` static region) or `Debug` (`plans/backlog/ZIG_STYLE_ALLOCATORS.md`).
 - **Dependencies live in `yo.toml`, not `build.yo`**; `import("dep")` resolves through the nearest manifest; only `yo build` fetches, so other commands need `yo install` first on a fresh clone (`plans/archive/BUILD_AND_DEPENDENCY_SYSTEM_REDESIGN.md`).
 - **No runtime dependent types**; runtime properties go through the verifier (`plans/reference/DEPENDENT_TYPES_POSITION.md`).
-- **Proofs: a kernel for Lean 4's type theory written in Yo, and no SMT solver in the product** (`plans/backlog/PROOF_KERNEL.md`, decided 2026-12-19, not built). Until its K0 lands (v0.2.92) `yo verify` still runs the pinned Z3; after it a contract is a check at run time and Z3 is CI's oracle over `tests/spec`. Do not add work that only a solver in every build needs. The clauses (`requires`, `ensures`, `invariant`, `decreases`, `logic`, `lemma`) do not change.
+- **Proofs: a kernel for Lean 4's type theory written in Yo, and no SMT solver in the product** (`plans/backlog/PROOF_KERNEL.md`, decided 2026-12-19). Since K0 (v0.2.92) no command proves: a contract is a check at run time, a clause that cannot run is counted `unchecked`, and Z3 is CI's oracle over `tests/spec`, `std/spec` and `std/collections` until K4. Do not add work that only a solver in every build needs. The clauses (`requires`, `ensures`, `invariant`, `decreases`, `logic`, `lemma`) do not change.
 - **`match` is real pattern matching** (`plans/reference/MATCH_PATTERN_MATCHING.md`): exhaustiveness is usefulness (integer constants and ranges are intervals); an arm covered only collectively by earlier arms is a warning, single-arm subsumption an error; every infix pattern is parenthesized (`(p && (g))`, `(x := p)`); a bare identifier binds unless it names a literal/enum `::` constant.
 - **No backward-compatibility scaffolding** (no external users): no deprecation windows, aliases or shims; the only gate is the seed (`plans/backlog/SEED_VERSION_AUTOMATION.md`).
 - **One kind of exit** (`plans/reference/ERRORS_AS_VALUES.md`, E-5): a function leaves only through its own `return` (`try` is one), so its `ensures` covers every value a caller receives; a failure is a `Result`, and a handler is a trait value passed as a parameter that cannot end its caller (`docs/en-US/CAPABILITIES.md`). `ctl` and `unwind` are ordinary unbound names (registry: `ERRORS_AS_VALUES.no-handlers`). An aborted async task (`JoinHandle.abort()`) enters `FutureState.Aborted`, state -2; C's `abort()` (process termination on panic) is unrelated. A panic ends the process in every thread and task; no join returns one.
@@ -82,7 +80,7 @@ The linked doc is authoritative.
 `yo` on `PATH` is the seed (`scripts/install.sh`, `--no-deps` on nix boxes; Windows: `scripts/install.ps1`, Git Bash needs `yo.cmd`). **Use the latest published release** (`yo --version`): the tree can need runtime symbols only the newest seed emits. Detail, timings and the incremental loop: `testing.instructions.md`.
 
 ```bash
-yo check ./src --std-path ./std    # run FIRST: evaluates and proves contracts, no codegen. --std-path: without it the seed resolves its BUNDLED std
+yo check ./src --std-path ./std    # run FIRST: evaluates and counts the clauses nothing checks, no codegen. --std-path: without it the seed resolves its BUNDLED std
 yo check ./std --std-path ./std
 yo build --std-path ./std          # → yo-out/<target>/bin/yo; --std-path is load-bearing (CI builds stage 1 with the tree's std)
 yo compile src/main.yo --skip-c-compiler --std-path ./std   # catches what check cannot: a hollow `io.async` body (E0905) fires in codegen
@@ -93,14 +91,12 @@ yo test ./tests/try.test.yo --test-name-pattern "try in a closure" --parallel 1
 yo test ./tests --exclude tests/internal --exclude tests/cli-cases --bail          # language suite (both excludes required)
 yo test ./std --bail
 yo test ./tests/internal/parser.test.yo --parallel 1   # internal tests: ONE file at a time, never the whole directory
-yo verify ./std/collections --format json              # verifier; verify tests/spec per path, not as one directory
 
 yo check ./tmp/fixme.yo                                # tmp/ is the gitignored scratch area
 yo compile tmp/fixme.yo --emit-c --skip-c-compiler --optimize 2
 yo compile tmp/fixme.yo --optimize 2 --sanitize address -o test && ./test
 ```
 
-- A missing Z3 is a skip-with-hint: nothing is proved and every contract keeps its runtime assert (`--require-solver` makes it an error). Only `yo compile --proved-checks erase` removes proved checks. The FV CI job owns the proofs; `yo verify <file>` installs the pinned Z3.
 - `yo compile` on a `*.test.yo` synthesizes no `main` (link fails). Extract the case into a standalone file with `main` and `export(main);`.
 - Self-hosted gate batteries (`S1=<stage-1 binary> P=<prefix>`): `scripts/bootstrap/gates_fast.sh`, `fixpoint_only.sh`; `BIN=… OUT=… hollow_sweep69.sh` runs every language test through a built binary against `known-failing.tsv`.
 - Project commands: `yo init`, `yo build [step] [--list-steps] [-Dname=value]`, `yo add|remove|install|update`, `yo cache path|clean|gc`, `yo version pin|install|list|clean`, `yo doc`, `yo explain E0xxx`, `yo fix <path>`, `yo context` (the language pack / API index). `yo <cmd> --help` for flags.
@@ -196,7 +192,6 @@ The question is always: does the battery I am about to trust cover the code I am
 ## Common pitfalls
 
 - **`ExprInfo.value == .None`** is a runtime value; `EvalValue.UnknownVal` is a known type with an unknown value.
-- **`assumed()` and `outside-subset` pass `yo verify`** by design; a green `yo verify` is not "everything proved". Read the per-fn outcomes.
 - **Never compare module paths with `==`**: entry-module tokens carry the path as typed, demand-loaded ones the `file://<abs>` cache key. Canonicalize (`_canonical_module_path`) first.
 - **A `-O0` binary that SIGSEGVs (rc=139) on deep recursion is stack exhaustion**, not heap corruption: `main` runs on a worker thread with a 1 GiB stack and `-O0` evaluator frames are multi-MB. Use `--optimize 2`, or `YO_MAIN_STACK_MB=4096 <binary> check ./src`.
 - **gcc and clang disagree on emitted-C warnings**: CI builds with clang; `-Werror=return-type` stays load-bearing under gcc, so C clean under clang can fail a gcc build. `--cc` takes only `cc|gcc|clang|zig|emcc`.
