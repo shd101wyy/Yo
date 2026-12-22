@@ -1,0 +1,39 @@
+// expect: accept
+// A payload of a `&` parameter's referent is the caller's, so a holder outside the arm may keep it.
+// issues/fixed/2026-12-22-a-mutable-pattern-binding-has-no-live-range-so-a-join-into-it-holds-nothing.md
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+grow :: (fn(xs : &mut ArrayList(i32)) -> unit)({
+  mut(i) := usize(0);
+  while(i < usize(1000), {
+    xs.push(i32(1));
+    i = (i + usize(1));
+  });
+});
+mk :: (fn(v : i32) -> ArrayList(i32))({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(v);
+  xs
+});
+firstof :: (fn(m : &Option(ArrayList(i32)), d : &ArrayList(i32)) -> i32)({
+  mut(h) := d;
+  match(
+    m,
+    .Some(v) => {
+      h = v;
+    },
+    .None => ()
+  );
+  h(usize(0))
+});
+run :: (fn() -> unit)({
+  mut(xs) := mk(i32(7));
+  mut(ys) := mk(i32(8));
+  m := Option(ArrayList(i32)).Some(mk(i32(4)));
+  println(&firstof(&m, &xs));
+  println(ys.index(usize(0)));
+});
+main :: (fn() -> unit)({
+  run();
+});
+export(main);

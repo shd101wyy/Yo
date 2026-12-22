@@ -1,15 +1,16 @@
 //! evaluate_integer_literal — evaluates integer literal expressions.
 //!
 //! Integer literals are stored as `IntLit(raw)` where `raw` is the decimal
-//! string of the parsed value: the true value for a `comptime_int`, the `i64`
-//! bit pattern for a fixed-width type (VERDICTS-124). The type is determined
+//! string of the parsed value: the true value at any size for a
+//! `comptime_int` (VERDICTS-124, VERDICTS-126), the `i64` bit pattern for a
+//! fixed-width type. The type is determined
 //! from `ctx.expected_type`:
 //! if the expected type is a specific integer size, that type is used;
 //! otherwise `t_comptime_int()` is the default.
 { String } :: import("std/string");
 import("std/fmt");
 { AstExpr, ast_expr_token, ast_expr_id } :: import("../../expr.yo");
-{ new_expr_info, expr_info_table_set } :: import("../../expr-info.yo");
+{ new_expr_info, expr_info_table_get, expr_info_table_set, has_any_control_flow } :: import("../../expr-info.yo");
 { Environment } :: import("../../env.yo");
 { EvalContext } :: import("../context.yo");
 { EvalValue, EvalValueNode } :: import("../../value.yo");
@@ -31,42 +32,90 @@ import("std/fmt");
   is_isize_type,
   is_comptime_int_type,
   is_comptime_float_type,
-  is_float_type
+  is_float_type,
+  is_f32_type
 } :: import("../../types/guards.yo");
 { AnyError } :: import("std/error");
-{ format_error_message, with_code } :: import("../../error.yo");
-{ E_COMPTIME_INT_ABOVE_64_BITS } :: import("../../diagnostics.yo");
-{ parse_raw_int } :: import("../../utils.yo");
+{ format_error_message, with_code, YoError } :: import("../../error.yo");
+{ E_COMPTIME_INT_TOO_LARGE } :: import("../../diagnostics.yo");
+{
+  parse_raw_int,
+  COMPTIME_INT_MAX_BITS,
+  int_literal_certainly_too_large,
+  int_literal_magnitude,
+  comptime_int_parts,
+  comptime_int_text,
+  comptime_int_display
+} :: import("../../utils.yo");
+{ BigNat } :: import("std/big-nat");
 /// Throw E1102 when the integer literal spelled `text` (optionally with a
 /// leading `-`) does not fit the fixed-width integer type `ty`. No-op for a
-/// type without a fixed range (`comptime_int`, floats).
+/// type without a fixed range (`comptime_int`, floats). A literal with no
+/// 64-bit reading fits no fixed-width type.
 check_literal_fits :: (fn(text : &String, ty : &TypeValue, tok : &Token) -> Result(unit, AnyError))({
   negative := text.starts_with(`-`);
   digits := if(negative, text.substring(usize(1), text.len()), text.clone());
-  match(
+  fits := match(
     parse_raw_int(&digits),
-    .Some(bits) => match(
-      // `bits` is the magnitude's u64 bit pattern (parse_raw_int).
-      integer_value_fits_type(negative, u64(bits), ty),
-      .Some(fits) => if(!fits, {
-        return(
-          .Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  tok,
-                  `Integer overflow: the literal ${text} does not fit in ${type_to_string(ty)} (${integer_type_range_string(ty)})`
-                )
+    // `bits` is the magnitude's u64 bit pattern (parse_raw_int).
+    .Some(bits) => integer_value_fits_type(negative, u64(bits), ty),
+    .None => cond(target_integer_type_range(ty).is_some() => Option(bool).Some(false), true => Option(bool).None)
+  );
+  match(
+    fits,
+    .Some(false) => {
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                tok,
+                `Integer overflow: the literal ${comptime_int_display(text)} does not fit in ${type_to_string(ty)} (${integer_type_range_string(ty)})`
               )
             )
           )
-        );
-      }),
-      .None => ()
-    ),
-    .None => ()
+        )
+      );
+    },
+    _ => ()
   );
   .Ok(())
+});
+/// The E1102 message when the `comptime_int` text `raw` converted into the
+/// float type `ty` (`f32`, `f64`, `comptime_float`) is above the type's
+/// largest finite value in magnitude: an integer has no infinity
+/// (VERDICTS-126). An integer inside the range converts by round-to-nearest.
+_comptime_int_float_misfit :: (
+  fn(raw : &String, ty : &TypeValue, ensures(r.is_none() || (raw.len() >= usize(20)))) -> (r : Option(String))
+)({
+  negative := raw.starts_with(`-`);
+  digits := if(negative, raw.substring(usize(1), raw.len()), raw.clone());
+  // A 64-bit magnitude is far inside every float's range.
+  if(parse_raw_int(&digits).is_some(), {
+    return(Option(String).None);
+  });
+  match(
+    comptime_int_parts(raw),
+    .Some(v) => {
+      // The largest finite value of the type as an integer, built from `u64`
+      // pieces: `(2^53 - 1) << 971` for `f64` and `comptime_float` (held as
+      // an `f64`), `(2^24 - 1) << 104` for `f32`.
+      max := cond(
+        is_f32_type(ty) => BigNat.from(u64(16777215)).shl(u32(104)),
+        true => BigNat.from(u64(9007199254740991)).shl(u32(971))
+      );
+      cond(
+        (v.mag > max) => {
+          max_text := cond(is_f32_type(ty) => String.from("3.4028234663852886e38"), true => String.from("1.7976931348623157e308"));
+          Option(String).Some(
+            `Integer overflow: the compile-time value ${comptime_int_display(raw)} does not fit in ${type_to_string(ty)} (-${max_text}..=${max_text}): an integer has no infinity`
+          )
+        },
+        true => Option(String).None
+      )
+    },
+    .None => Option(String).None
+  )
 });
 /// The E1102 message when a `comptime_int` VALUE (raw decimal, as `IntLit`
 /// carries it) converted into the fixed-width integer type `ty` does not fit — a
@@ -76,23 +125,97 @@ check_literal_fits :: (fn(text : &String, ty : &TypeValue, tok : &Token) -> Resu
 /// every target: a negative is refused by `u64`/`usize` (`u64(0 - 1)`), and a
 /// value above `i64.MAX` by `i64` (`i64(10000000000000000000)`).
 comptime_int_value_misfit :: (fn(raw : &String, ty : &TypeValue) -> Option(String))({
+  if(is_float_type(ty) || is_comptime_float_type(ty), {
+    return(_comptime_int_float_misfit(raw, ty));
+  });
   negative := raw.starts_with(`-`);
   digits := if(negative, raw.substring(usize(1), raw.len()), raw.clone());
-  match(
+  fits := match(
     parse_raw_int(&digits),
-    .Some(bits) => match(
-      integer_value_fits_type(negative, u64(bits), ty),
-      .Some(fits) => if(fits, Option(String).None, Option(String).Some(`Integer overflow: the compile-time value ${raw} does not fit in ${type_to_string(ty)} (${integer_type_range_string(ty)})`)),
-      .None => Option(String).None
-    ),
-    .None => Option(String).None
+    .Some(bits) => integer_value_fits_type(negative, u64(bits), ty),
+    // No 64-bit reading: wider than every fixed-width type (VERDICTS-126).
+    .None => cond(target_integer_type_range(ty).is_some() => Option(bool).Some(false), true => Option(bool).None)
+  );
+  match(
+    fits,
+    .Some(false) => Option(String).Some(`Integer overflow: the compile-time value ${comptime_int_display(raw)} does not fit in ${type_to_string(ty)} (${integer_type_range_string(ty)})`),
+    _ => Option(String).None
   )
+});
+/// The E0952 error of a compile-time integer `desc` (a literal or an
+/// operation, already shown through `comptime_int_display`) whose magnitude
+/// is `2^65536` or more (VERDICTS-126).
+comptime_int_too_large_error :: (fn(desc : &String, tok : &Token, ensures(r.is(YoError))) -> (r : AnyError))(
+  dyn(
+    Box.new(
+      with_code(
+        format_error_message(
+          tok,
+          `comptime_int is unbounded, but this compiler holds a compile-time integer of at most ${COMPTIME_INT_MAX_BITS} bits: ${desc} has more than ${COMPTIME_INT_MAX_BITS} bits`
+        ),
+        E_COMPTIME_INT_TOO_LARGE
+      )
+    )
+  )
+);
+/// The canonical text of the unsigned integer literal token `text` read as a
+/// `comptime_int` at any size, negated when `negative`: E0952 when its
+/// magnitude is `2^65536` or more (VERDICTS-126 A3: the count of significant
+/// digits spares the parse of a literal that is certainly too large).
+comptime_int_literal_text :: (
+  fn(
+    text : &String,
+    negative : bool,
+    tok : &Token,
+    ensures(match(&r, .Err(_) => true, .Ok(t) => (!t.starts_with(`-`) || negative)))
+  ) -> (r : Result(String, AnyError))
+)({
+  shown := cond(negative => `-${comptime_int_display(text)}`, true => comptime_int_display(text));
+  desc := `the literal ${shown}`;
+  if(int_literal_certainly_too_large(text), {
+    return(.Err(comptime_int_too_large_error(&desc, tok)));
+  });
+  mag := match(
+    int_literal_magnitude(text),
+    .Some(m) => m,
+    .None => {
+      return(.Err(dyn(Box.new(format_error_message(tok, `Cannot read the integer literal ${shown}`)))));
+    }
+  );
+  if(mag.bits() > COMPTIME_INT_MAX_BITS, {
+    return(.Err(comptime_int_too_large_error(&desc, tok)));
+  });
+  .Ok(comptime_int_text(negative, &mag))
 });
 /// `comptime_int_value_misfit` as a check: throws its E1102 at `tok`.
 check_comptime_int_value_fits :: (fn(raw : &String, ty : &TypeValue, tok : &Token) -> Result(unit, AnyError))(
   match(
     comptime_int_value_misfit(raw, ty),
     .Some(msg) => return(.Err(dyn(Box.new(format_error_message(tok, &msg))))),
+    .None => .Ok(())
+  )
+);
+/// The same check for the evaluated expression `e` that becomes a value of the
+/// type `ty`: its value is a `comptime_int` constant which the conversion to
+/// `ty` (a written type, or the default `i32`) would carry over by its type
+/// alone. Any other expression passes, and so does an arm that exits.
+check_comptime_int_expr_fits :: (
+  fn(
+    e : &AstExpr,
+    ty : &TypeValue,
+    ctx : &EvalContext,
+    ensures(r.is_ok() || !is_comptime_int_type(ty))
+  ) -> (r : Result(unit, AnyError))
+)(
+  match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)),
+    .Some(info) => if(is_comptime_int_type(&info.ty()) && !has_any_control_flow(info.control_flow()), {
+      match(
+        info.value(),
+        .Some(v) => match(v, Rc(.IntLit(raw)) => check_comptime_int_value_fits(&raw, ty, ast_expr_token(e)), _ => .Ok(())),
+        .None => .Ok(())
+      )
+    }, .Ok(())),
     .None => .Ok(())
   )
 );
@@ -115,7 +238,18 @@ comptime_numeric_slot_type :: (
       );
       .Ok(Option(TypeValue).Some(Rc.clone(slot_ty)))
     },
-    ((is_comptime_int_type(arg_ty) || is_comptime_float_type(arg_ty)) && is_float_type(slot_ty)) => .Ok(Option(TypeValue).Some(Rc.clone(slot_ty))),
+    // An integer above the float's largest finite value does not convert
+    // (VERDICTS-126): the same check as the `T(x)` cast.
+    ((is_comptime_int_type(arg_ty) || is_comptime_float_type(arg_ty)) && is_float_type(slot_ty)) => {
+      if(is_comptime_int_type(arg_ty), {
+        match(
+          value,
+          .Some(v) => match(v, Rc(.IntLit(raw)) => try(check_comptime_int_value_fits(&raw.*, slot_ty, tok)), _ => ()),
+          .None => ()
+        );
+      });
+      .Ok(Option(TypeValue).Some(Rc.clone(slot_ty)))
+    },
     true => .Ok(Option(TypeValue).None)
   )
 );
@@ -141,32 +275,10 @@ evaluate_integer_literal :: (
       )
     );
   });
-  // Parse to the 64-bit pattern, normalize to decimal string. `.None` — a
-  // magnitude above `u64.MAX`, decimal or prefixed — is E0952: the compiler
-  // holds a compile-time integer in 64 bits until std has big naturals, and
-  // this used to be a plain message on a branch commented `// unreachable`
-  // (issues/2026-12-20-comptime-int-is-64-bit-in-the-compiler-arithmetic-wraps-silently-and-a-larger-literal-is-a-parse-error.md).
-  parsed := match(
-    parse_raw_int(&tok.*.value.*),
-    .Some(n) => n,
-    .None => {
-      return(
-        .Err(
-          dyn(
-            Box.new(
-              with_code(
-                format_error_message(
-                  &tok,
-                  `comptime_int is unbounded, but this compiler holds a compile-time integer in 64 bits until std has big naturals: the literal ${tok.*.value.*} is above 18446744073709551615`
-                ),
-                E_COMPTIME_INT_ABOVE_64_BITS
-              )
-            )
-          )
-        )
-      );
-    }
-  );
+  // The 64-bit reading first (VERDICTS-126 A4): `.None` means the literal
+  // is wider than 64 bits, which no fixed-width type holds and a
+  // `comptime_int` reads at any size below.
+  parsed_opt := parse_raw_int(&tok.*.value.*);
   // Determine the type from the expected_type context.
   ty := match(
     &ctx.expected_type,
@@ -190,16 +302,22 @@ evaluate_integer_literal :: (
   // emit a C constant that truncated to 44
   // (issues/fixed/context-typed-integer-literal-is-not-range-checked.md).
   // The magnitude comes from the TOKEN, not `parsed`: a literal above
-  // `i64::MAX` is carried as its i64 bit pattern.
+  // `i64::MAX` is carried as its i64 bit pattern, and one wider than 64
+  // bits is E1102 at once.
   try(check_literal_fits(tok.*.value.*.clone(), &ty, &tok));
   // A `comptime_int` keeps the canonical decimal text of its TRUE value,
   // `10000000000000000000` and not its `i64` pattern `-8446744073709551616`,
-  // so every fold reads the sign it has (VERDICTS-124). A typed literal keeps
-  // the `i64` pattern text the typed domain uses (`u64` 18446744073709551615
-  // is `-1`), which a typed slot's C literal and every pattern reader expect.
-  raw := cond(
-    is_comptime_int_type(&ty) => u64(parsed).to_string(),
-    true => parsed.to_string()
+  // so every fold reads the sign it has (VERDICTS-124), and a literal wider
+  // than 64 bits is read whole (VERDICTS-126). A typed literal keeps the
+  // `i64` pattern text the typed domain uses (`u64` 18446744073709551615 is
+  // `-1`), which a typed slot's C literal and every pattern reader expect.
+  raw := match(
+    parsed_opt,
+    .Some(parsed) => cond(
+      is_comptime_int_type(&ty) => u64(parsed).to_string(),
+      true => parsed.to_string()
+    ),
+    .None => try(comptime_int_literal_text(&tok.*.value.*, false, &tok))
   );
   val := Rc.new(EvalValueNode.IntLit(raw));
   info := new_expr_info(env, &ty);
@@ -207,4 +325,13 @@ evaluate_integer_literal :: (
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &info);
   .Ok(Rc.clone(expr.*))
 });
-export(evaluate_integer_literal, check_literal_fits, comptime_int_value_misfit, check_comptime_int_value_fits, comptime_numeric_slot_type);
+export(
+  evaluate_integer_literal,
+  check_literal_fits,
+  comptime_int_value_misfit,
+  check_comptime_int_value_fits,
+  check_comptime_int_expr_fits,
+  comptime_numeric_slot_type,
+  comptime_int_too_large_error,
+  comptime_int_literal_text
+);
