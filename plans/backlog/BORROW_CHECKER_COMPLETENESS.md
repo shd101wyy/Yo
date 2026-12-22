@@ -518,11 +518,13 @@ Filed 2026-11-07 from VERDICTS-30/31; each names its repro under `issues/repros/
   `y := &mut place` (`_mut_borrow_binding_place`). Before, `x.xs(usize(0)).n(inner(x))` passed `yo check` and read freed
   memory. The two-phase shape `f(ctx, g(ctx))` is E0910 in both spellings; a census found ten in `src/`, none in `std/` and
   eleven in the two corpus models under `tests/`. Rows: `tests/origins/unsound/arg-excl-*` (18 E0910, one accept). Issue moved to `issues/fixed/`.
-  Still open: a call's `&T` result written as a tuple element
-  (`issues/2026-12-22-a-call-result-reference-in-a-tuple-is-emitted-as-its-referent.md`).
+  Found beside it: a call's `&T` result written as a tuple element (below).
 - 2026-12-22: the audit of the checker (VERDICTS-130), step A0. P16 and P1b-2's row are corrected: Yo accepts NLL's
   problem case #3 and is short of NLL on kills and on liveness along the paths. Nine programs and their twins join G-C's
   ledger: five kind `polonius` (`tests/origins/unsound/polonius-*`, `// expect: accept`, run under ASan) and four kind
   `parity` (`tests/origins/corpus/`, `expect` ACCEPT, `today` E0911), among them `repoint-call-mut-self-derived`, which
   P1b-2's row had named before it existed.
-  (`issues/fixed/2026-12-22-a-call-result-reference-in-a-tuple-is-emitted-as-its-referent.md`).
+- 2026-12-23: a literal's elements are checked as a call's arguments are. `check_literal_element_loans` runs decision 28's
+  walk over a tuple, array or record literal: `(s.as_str(), clear(&mut s))` was a use after free and is E0910 (v0.2.92,
+  rows `tests/origins/unsound/literal-later-*`). On top of it a call's `&T` result at an element of reference type is the
+  reference in C too (v0.2.93, rows `typed-literal-*`).
