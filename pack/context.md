@@ -210,13 +210,13 @@ export(main);
   and indexing do (`r.x`, `r.len()`, `r(i)`; `r.clone()` is a `T`).
 - **Local borrows**: `y := &place`, `y := &mut place`. A borrow is live until
   its last use and freezes its place meanwhile: no write or move under `&`,
-  no access at all except through it under `&mut` (E0911). `&T` is `Copy`; a
+  no access except through it under `&mut` (E0911). `&T` is `Copy`; a
   `&mut T` moves (`a := m`, then a use of `m` is E0901), and `a := &mut m.*`
   reborrows instead.
 - Writing through `&` is E0908. A later argument may read what an earlier one
-  lends (`xs.push(xs.len())`) but not move or `&mut`-lend it, also not by
-  passing a `&mut` parameter on (`x.xs.push(next(x))`: compute `next(x)`
-  first); overlapping lends with a `&mut` (`f(&mut s, &s)`) are E0910.
+  lends (`xs.push(xs.len())`) but not move or `&mut`-lend it; overlapping
+  lends with a `&mut` (`f(&mut s, &s)`, or `f(x, g(x))` if both lend `&mut`)
+  are E0910.
 - A function may return `&T`/`&mut T` rooted at a reference parameter (the
   argument stays frozen while the result lives); a reference to a local cannot
   escape (E0912).
@@ -239,13 +239,13 @@ main :: (fn() -> unit)({
   mut(g) := Grid(a : i32(1), b : i32(2));
   r := larger(&mut g); // g is frozen until r's last use
   r.* = i32(20); // `.*` reads and writes the referent
-  assert(g.b == i32(20), "written through the reference");
+  assert(g.b == i32(20), "written through r");
 
   mut(xs) := ArrayList(i32).new();
   xs.push(i32(1));
-  xs.push(i32(xs.len())); // a later argument may read xs
+  xs.push(i32(xs.len()));
   for(&mut xs, x => {
-    x.* = (x.* + i32(1)); // each element in place
+    x.* = (x.* + i32(1)); // in place
   });
   xs(usize(0)) = i32(100); // indexing is a place
   assert((xs(usize(0)) + xs(usize(1))) == i32(102), "walked");
