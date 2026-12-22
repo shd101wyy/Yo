@@ -76,7 +76,7 @@
 { snapshot_env, make_environment, copy_env_frames, make_frame, generate_variable_id, get_variables_from_frame, capture_env_for, Frame, Environment, Variable, find_variable_in_env, variable_value_type, add_variable_to_env, variable_set_is_ref, variable_set_is_imm_borrow } :: import("../../env.yo");
 { EvalContext, SpecContext, InheritedContract, in_ghost_context, note_unlabeled_ensures_atom, is_module_erased_fn_def, finished_walk_for, module_walk_force_env } :: import("../context.yo");
 { EvalValue, EvalValueNode, FuncValData, create_unknown_val, lookup_enum_cfid, enum_cfid_has_variant } :: import("../../value.yo");
-{ TypeValue, TypeValueNode, t_refine_inner, slot_pointee_at, t_slot_pointee, t_slot_is_borrow, t_slot_is_mut_ref, t_reference_with_origin, fn_result_slot } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, t_refine_inner, t_slot_pointee, t_slot_is_borrow, t_slot_is_mut_ref, t_reference_with_origin, fn_result_slot } :: import("../../types/definitions.yo");
 { is_static_view_slot } :: import("../../types/utils.yo");
 { get_func_type } :: import("../../function-value.yo");
 { type_display_name } :: import("../../types/string.yo");
@@ -144,21 +144,16 @@ _evaluate_contract_marker :: (
   (i : usize) = usize(0);
   while(i < args.len(), {
     arg := match(args.get(i).cloned(), .Some(a) => a, .None => make_err_expr());
-    // Bracket the predicate evaluation with the contract-predicate flag:
-    // parameters and the return label are not bound in this env (they get
-    // their real bindings in the splice lowering and the verifier's
-    // registration env), so unbound identifiers soft-fall-back to unknowns
-    // instead of the hard `Variable not found` error (Phase V3). The same
-    // bracket sets the spec context (V5, SPEC_AND_PROOF.md §4.1): contract
-    // clauses are where the ghost-only builtins (forall/exists/==>) are
-    // legal, and they follow the spec call rules.
-    prev_pred_flag := ctx.is_evaluating_contract_predicate;
+    // The spec context (V5, SPEC_AND_PROOF.md §4.1): contract clauses are
+    // where the ghost-only builtins (forall/exists/==>) are legal, and they
+    // follow the spec call rules. Every environment a clause is evaluated in
+    // binds the parameters and the result label (`bind_clause_name`), so a
+    // name with no binding is an ordinary error (E0401).
     prev_ghost_flag := ctx.spec_context;
-    ctx.is_evaluating_contract_predicate = true;
     ctx.spec_context = SpecContext.Spec;
-    evaluated := try(evaluate_expression_raw(&arg, &cur_env, ctx));
-    ctx.is_evaluating_contract_predicate = prev_pred_flag;
+    result := evaluate_expression_raw(&arg, &cur_env, ctx);
     ctx.spec_context = prev_ghost_flag;
+    evaluated := try(result);
     match(
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
       .Some(info) => {
@@ -609,16 +604,14 @@ _evaluate_ghost_proof_step :: (fn(expr : &AstExpr, env : &Environment, ctx : &mu
       )
     );
   });
-  prev_pred_flag := ctx.is_evaluating_contract_predicate;
   prev_ghost := ctx.spec_context;
   prev_statement := ctx.ghost_statement_call;
-  ctx.is_evaluating_contract_predicate = true;
   ctx.spec_context = SpecContext.Proof;
   ctx.ghost_statement_call = Option(ExprId).Some(ast_expr_id(&step));
-  evaluated := try(evaluate_expression_raw(&step, env, ctx));
-  ctx.is_evaluating_contract_predicate = prev_pred_flag;
+  result := evaluate_expression_raw(&step, env, ctx);
   ctx.spec_context = prev_ghost;
   ctx.ghost_statement_call = prev_statement;
+  evaluated := try(result);
   // A call whose callee did not reach the call arm (a builtin, an
   // operator) is checked here.
   is_lemma_call := match(
@@ -1663,10 +1656,7 @@ _evaluate_quantifier :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut Eval
       .Some(t0) => t0,
       .None => make_err_expr()
     );
-    prev_pred_flag := ctx.is_evaluating_contract_predicate;
-    ctx.is_evaluating_contract_predicate = true;
     ty_evaluated := try(evaluate_expression_raw(&ty_expr, &cur_env, ctx));
-    ctx.is_evaluating_contract_predicate = prev_pred_flag;
     ty_info := match(
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ty_evaluated)),
       .Some(x) => x,
@@ -1756,10 +1746,7 @@ _evaluate_quantifier :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut Eval
     .Some(bb) => bb,
     .None => make_err_expr()
   );
-  prev_pred_flag2 := ctx.is_evaluating_contract_predicate;
-  ctx.is_evaluating_contract_predicate = true;
   evaluated_body := try(evaluate_expression_raw(&body, &cur_env, ctx));
-  ctx.is_evaluating_contract_predicate = prev_pred_flag2;
   cur_env.pop_frame();
   match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_body)),
@@ -1808,10 +1795,7 @@ evaluate_implies :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCont
   (i : usize) = usize(0);
   while(i < args.len(), {
     arg := match(args.get(i).cloned(), .Some(a) => a, .None => make_err_expr());
-    prev_pred_flag := ctx.is_evaluating_contract_predicate;
-    ctx.is_evaluating_contract_predicate = true;
     evaluated := try(evaluate_expression_raw(&arg, &cur_env, ctx));
-    ctx.is_evaluating_contract_predicate = prev_pred_flag;
     match(
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
       .Some(info) => {
@@ -2507,6 +2491,15 @@ bind_clause_name :: (fn(env : &Environment, name : &String, ty : &TypeValue, slo
     },
     _ => ()
   );
+});
+/// `bind_clause_name` for each name of `names`, at the type and mode of the
+/// slot beside it.
+bind_clause_names :: (fn(env : &Environment, names : &ArrayList(String), slots : &ArrayList(TypeValue), tok : &Token) -> unit)({
+  (i : usize) = usize(0);
+  while((i < names.len()) && (i < slots.len()), i = (i + usize(1)), {
+    slot := Rc.clone(slots(i));
+    bind_clause_name(env, &names(i), &t_slot_pointee(&slot), &slot, tok);
+  });
 });
 /// Drain the registry (move the tasks out and reset it) for the verifier
 /// pass. `yo verify` drains once after evaluating the target set.
@@ -4620,6 +4613,8 @@ register_impl_variance_task :: (
     },
     .None => ()
   );
+  p_types := ArrayList(TypeValue).new();
+  for(&p_slots, slot => p_types.push(t_slot_pointee(slot)));
   // The trait's clauses are read in the trait's scope, the impl's in the
   // impl's (`clause_scope_of`): one environment for both proved a clause
   // that names a constant with the impl module's constant of that name.
@@ -4692,11 +4687,7 @@ register_impl_variance_task :: (
   );
   // Evaluate the block once with the params + label bound as unknowns in the
   // scoped frame above; the names must match the impl's.
-  (bi : usize) = usize(0);
-  while(bi < p_names.len(), {
-    bind_clause_name(&pred_env, &p_names(bi), &t_slot_pointee(&p_slots(bi)), &p_slots(bi), name_tok);
-    bi = (bi + usize(1));
-  });
+  bind_clause_names(&pred_env, &p_names, &p_slots, name_tok);
   t_scope := Option(String).Some(_variance_scope_id(func_id));
   ev_t_reqs := ArrayList(AstExpr).new();
   for(&__t_reqs, p => ev_t_reqs.push(in_clause_scope(p, &t_scope)));
@@ -4767,7 +4758,7 @@ register_impl_variance_task :: (
       body : body_ev,
       param_names : p_names,
       param_types : p_types,
-      result_type : ret_ty,
+      result_type : t_slot_pointee(&fn_result_slot(fn_ty)),
       // The trait's requires are ASSUMED on the path — the covariance
       // obligation is "under the trait's domain, the impl's ensures
       // imply the trait's" (the contravariance asserts below spell the
@@ -5919,7 +5910,7 @@ wrap_function_body_with_contracts :: (
   });
   Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), begin_atom, Rc.new(out_args), false, body_tok.clone()))
 });
-export(evaluate_clause_scope, in_clause_scope, snapshots_in_clause_scope, bind_clause_name, evaluate_requires, evaluate_ensures, evaluate_invariant, evaluate_decreases, evaluate_assumed, evaluate_refine, evaluate_ghost, refine_pred_chain_of);
+export(evaluate_clause_scope, in_clause_scope, snapshots_in_clause_scope, bind_clause_name, bind_clause_names, evaluate_requires, evaluate_ensures, evaluate_invariant, evaluate_decreases, evaluate_assumed, evaluate_refine, evaluate_ghost, refine_pred_chain_of);
 /// Reject a signature clause a law cannot honour. `assumed()` would make the
 /// task report the PASSING outcome `assumed` with zero obligations, and
 /// `decreases(...)` has nothing to recurse on — both would be silently ignored,
@@ -6049,6 +6040,7 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
   );
   (p_names : ArrayList(String)) = ArrayList(String).new();
   (p_types : ArrayList(TypeValue)) = ArrayList(TypeValue).new();
+  (p_slots : ArrayList(TypeValue)) = ArrayList(TypeValue).new();
   (ret_is_unit : bool) = false;
   (key : String) = ast_expr_id(&evaluated).to_string();
   (is_func : bool) = false;
@@ -6059,9 +6051,10 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
       (pi : usize) = usize(0);
       while(pi < __lpt.len(), {
         match(
-          slot_pointee_at(&__lpt, pi),
-          .Some(t) => {
-            p_types.push(t.clone());
+          __lpt.get(pi),
+          .Some(slot) => {
+            p_types.push(t_slot_pointee(&slot));
+            p_slots.push(slot);
             p_names.push(
               match(__lm.*.param_labels.get(pi), .Some(l) => l.clone(), .None => String.new())
             );
@@ -6132,25 +6125,7 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
   });
   pred_env := Rc.clone(env);
   pred_env.push_frame(false);
-  (bi : usize) = usize(0);
-  while(bi < p_names.len(), {
-    pn := match(p_names.get(bi).cloned(), .Some(x) => x, .None => String.new());
-    pt := match(p_types.get(bi).cloned(), .Some(x) => x, .None => t_unit());
-    if(pn.len() > usize(0), {
-      add_variable_to_env(
-        &pred_env,
-        pn.clone(),
-        pt.clone(),
-        Option(EvalValue).Some(create_unknown_val(pt.clone())),
-        false,
-        false,
-        false,
-        false,
-        law_tok.clone()
-      );
-    });
-    bi = (bi + usize(1));
-  });
+  bind_clause_names(&pred_env, &p_names, &p_slots, &law_tok);
   // The proof block is a proof (SPEC_AND_PROOF.md §4.1): a lemma call is
   // bare there, and a contracted function is not callable.
   proof_ev := match(

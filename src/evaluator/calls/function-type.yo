@@ -47,9 +47,9 @@ pragma(Pragma.AllowUnsafe);
   make_frame,
   make_environment,
   variable_value_type,
-  variable_set_is_ref,
-  variable_set_is_imm_borrow
+  snapshot_env
 } :: import("../../env.yo");
+{ clause_scope_of } :: import("../values/type-trait-methods.yo");
 { some_t_bounds, TypeValue, TypeValueNode, shared_list, no_types, no_labels, slot_pointee_at, slot_pointees, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_by_value, t_slot_is_borrow, t_origin_kind, t_origin_named } :: import("../../types/definitions.yo");
 { t_unit, t_some_t, t_ptr, resolve_some_binder_kind, t_with_resolution, t_with_func_result, resolve_enum_shell, register_ctor_phantom_positions } :: import("../../types/creators.yo");
 { is_type_0, is_type_kind, is_some_type, is_unit_type, is_void_type, is_function_type, is_type_hierarchy_type, is_comptime_int_type, is_never_type } :: import("../../types/guards.yo");
@@ -76,7 +76,9 @@ pragma(Pragma.AllowUnsafe);
   _is_verify_target,
   resolve_verify_mode,
   verify_proves_bodies_in,
-  erased_fn_report_head
+  erased_fn_report_head,
+  bind_clause_name,
+  bind_clause_names
 } :: import("../builtins/contracts.yo");
 { splice_yields_checks, yields_body_ends_in_gen, coro_body_call } :: import("../builtins/gen.yo");
 { EvalValue, EvalValueNode, FuncValData, create_unknown_val, create_type_value, is_unknown_val, no_values, shared_values } :: import("../../value.yo");
@@ -1417,10 +1419,11 @@ try_to_implement_function_by_function_type :: (
         inherited_contract_of(&ctx.inherited_contract, expr),
         .Some(ic) => if((get_func_requires_exprs(contract_key.clone()).len() == usize(0)) && (get_func_ensures_exprs(contract_key.clone()).len() == usize(0)), {
           inh := inherited_contract_clauses(&ic, &param_labels.*.items, &get_func_return_label(contract_key.clone()));
-          register_func_contracts_bundle(contract_key.clone(), &inh.requires, &inh.ensures, &inh.return_label);
+          register_func_contracts_bundle(contract_key.clone(), &inh.requires, &inh.ensures, &inh.return_label, &inh.scope_id, &param_labels.*.items);
         }),
         .None => ()
       );
+      ck_scope := if(clause_scope_of(&contract_key).is_some(), Option(String).Some(contract_key.clone()), Option(String).None);
       ck_requires := get_func_requires_exprs(contract_key.clone());
       ck_requires_checkable := ArrayList(bool).new();
       (ckr_i : usize) = usize(0);
@@ -1446,7 +1449,8 @@ try_to_implement_function_by_function_type :: (
           in_ghost_context(ctx),
           caller_env,
           &ctx.expr_info_table,
-          &result_box
+          &result_box,
+          &ck_scope
         )
       );
       // GENERATORS §7 (G15b) and COROUTINES §6 (CV-1b): whether the body as
@@ -1476,7 +1480,8 @@ try_to_implement_function_by_function_type :: (
         is_unit_type(&result_box),
         in_ghost_context(ctx),
         &ck_requires_checkable,
-        &ck_ensures_spliced
+        &ck_ensures_spliced,
+        &ck_scope
       );
       // Build param_type_names: for each param type, use the SomeT name (for generic
       // binding at call time) if the param type is a generic type variable, else "".
@@ -1791,71 +1796,18 @@ try_to_implement_function_by_function_type :: (
           // predicate may mention.
           pred_env := _share_def_time_frames(caller_env, false);
           pred_env.push_frame(false);
-          (pv_i : usize) = usize(0);
-          while(pv_i < param_labels.len(), {
-            pv_name := match(param_labels.get_cloned(pv_i), .Some(l) => l, .None => String.new());
-            pv_ty := match(slot_pointee_at(&param_types.*, pv_i), .Some(t) => t, .None => t_unit());
-            if(pv_name.len() > usize(0), {
-              pv_var := add_variable_to_env(
-                &pred_env,
-                pv_name.clone(),
-                pv_ty.clone(),
-                Option(EvalValue).Some(create_unknown_val(pv_ty.clone())),
-                false,
-                false,
-                false,
-                false,
-                &tok
-              );
-              // A reference parameter stays one in its predicates:
-              // `requires(v.* > 0)` reads its referent with `.*`
-              // (decision 43 step 2 N1e-1), as the body does.
-              match(
-                (pv_var, param_types.get(pv_i)),
-                (.Some(pvv), .Some(pv_slot)) => if(t_slot_is_borrow(&pv_slot), {
-                  if(t_slot_is_mut_ref(&pv_slot), {
-                    variable_set_is_ref(&pvv, true);
-                  }, {
-                    variable_set_is_imm_borrow(&pvv, true);
-                  });
-                }),
-                _ => ()
-              );
-            });
-            pv_i = (pv_i + usize(1));
-          });
+          bind_clause_names(&pred_env, &param_labels.*.items, &param_types.*.*.items, &tok);
           raw_label := get_func_return_label(fn_val_id.clone());
-          match(
-            raw_label,
-            .Some(rl) => {
-              rl_var := add_variable_to_env(
-                &pred_env,
-                rl.clone(),
-                result_box.clone(),
-                Option(EvalValue).Some(create_unknown_val(result_box.clone())),
-                false,
-                false,
-                false,
-                false,
-                &tok
-              );
-              // A reference result stays one in its clauses, as the
-              // run-time check binds it: `ensures(r.* > 0)` reads its
-              // referent with `.*` (`_bind_contract_exit_reference`).
-              match(
-                rl_var,
-                .Some(rlv) => if(result_is_ref, {
-                  if(result_is_mut_ref, {
-                    variable_set_is_ref(&rlv, true);
-                  }, {
-                    variable_set_is_imm_borrow(&rlv, true);
-                  });
-                }),
-                .None => ()
-              );
-            },
-            .None => ()
-          );
+          match(&raw_label, .Some(rl) => bind_clause_name(&pred_env, rl, &result_box, &result_slot.*, &tok), .None => ());
+          // An inherited clause is the trait's: its other names are read in
+          // the trait's scope. `pred_env` stays the body trial's.
+          clause_env := match(clause_scope_of(&fn_val_id), .Some(cs) => {
+            declared := snapshot_env(&cs.env);
+            declared.push_frame(false);
+            bind_clause_names(&declared, &param_labels.*.items, &param_types.*.*.items, &tok);
+            match(&raw_label, .Some(rl) => bind_clause_name(&declared, rl, &result_box, &result_slot.*, &tok), .None => ());
+            declared
+          }, .None => Rc.clone(pred_env));
           evd_reqs := ArrayList(AstExpr).new();
           raw_reqs := get_func_requires_exprs(fn_val_id.clone());
           // A deferred (generic) fn's clause that does not evaluate at its
@@ -1870,7 +1822,7 @@ try_to_implement_function_by_function_type :: (
               .Some(rp) => {
                 if(should_defer_ft, {
                   match(
-                    _soft_evaluated_for_verify(rp.clone(), &pred_env, ctx),
+                    _soft_evaluated_for_verify(rp.clone(), &clause_env, ctx),
                     .Some(ev) => {
                       evd_reqs.push(ev);
                     },
@@ -1880,7 +1832,7 @@ try_to_implement_function_by_function_type :: (
                     pred_clause_failure = _pred_eval_message();
                   });
                 }, {
-                  evd_reqs.push(try(evaluated_for_verify(rp.clone(), &pred_env, ctx)));
+                  evd_reqs.push(try(evaluated_for_verify(rp.clone(), &clause_env, ctx)));
                 });
               },
               .None => ()
@@ -1896,7 +1848,7 @@ try_to_implement_function_by_function_type :: (
               .Some(ep) => {
                 if(should_defer_ft, {
                   match(
-                    _soft_evaluated_for_verify(ep.clone(), &pred_env, ctx),
+                    _soft_evaluated_for_verify(ep.clone(), &clause_env, ctx),
                     .Some(ev) => {
                       evd_enss.push(ev);
                     },
@@ -1906,7 +1858,7 @@ try_to_implement_function_by_function_type :: (
                     pred_clause_failure = _pred_eval_message();
                   });
                 }, {
-                  evd_enss.push(try(evaluated_for_verify(ep.clone(), &pred_env, ctx)));
+                  evd_enss.push(try(evaluated_for_verify(ep.clone(), &clause_env, ctx)));
                 });
               },
               .None => ()
@@ -1922,8 +1874,8 @@ try_to_implement_function_by_function_type :: (
           // deferred (generic) fn's clauses are soft-evaluated and may be
           // hollow; its call sites are stashed per instance instead.
           if(!should_defer_ft, {
-            try(_stash_clause_callsite_contracts(&evd_reqs, &pred_env, ctx));
-            try(_stash_clause_callsite_contracts(&evd_enss, &pred_env, ctx));
+            try(_stash_clause_callsite_contracts(&evd_reqs, &clause_env, ctx));
+            try(_stash_clause_callsite_contracts(&evd_enss, &clause_env, ctx));
           });
           // V6 task 2: the DIAGNOSTIC TRIAL of the deferred (generic)
           // body — evaluate it once with the parameters bound to unknowns

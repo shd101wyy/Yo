@@ -137,7 +137,8 @@ pragma(Pragma.AllowUnsafe);
 { add_comptime_var } :: import("../../env.yo");
 { LocalBorrowInfo, local_borrows_live_at, local_borrow_place_of, source_expr_end_byte, source_span_from_anchor, attach_temp_variable_to_expr, is_yield_origin_root, projection_call_mode_of, capture_borrow_origin } :: import("../utils.yo");
 { register_type_trait, resolve_assoc_type_for_target } :: import("../trait-checking.yo");
-{ contract_reject_not_ghost_context, contract_assert_call, contract_hoist_old, contract_synth_atom, contract_rename_names_fresh, contract_typed_binding, contract_is_step_clause, step_clause_checked_at_sites, ensures_is_runtime_checkable, resolve_verify_mode, verify_proves_bodies_in } :: import("./contracts.yo");
+{ clause_scope_of } :: import("../values/type-trait-methods.yo");
+{ contract_reject_not_ghost_context, in_clause_scope, snapshots_in_clause_scope, contract_assert_call, contract_hoist_old, contract_synth_atom, contract_rename_names_fresh, contract_typed_binding, contract_is_step_clause, step_clause_checked_at_sites, ensures_is_runtime_checkable, resolve_verify_mode, verify_proves_bodies_in } :: import("./contracts.yo");
 { consume_argument_for_parameter } :: import("../calls/helper.yo");
 { _resolve_some_types_deep } :: import("../types/function.yo");
 { register_negative_impl, get_trait_key } :: import("../values/impl.yo");
@@ -4023,10 +4024,7 @@ evaluate_yields :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalConte
       );
     });
   });
-  prev_pred := ctx.is_evaluating_contract_predicate;
-  ctx.is_evaluating_contract_predicate = true;
   evaluated := try(evaluate_expression_raw(&pred, &cur_env, ctx));
-  ctx.is_evaluating_contract_predicate = prev_pred;
   cur_env.pop_frame();
   match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
@@ -4841,7 +4839,10 @@ splice_yields_checks :: (
     table : &ExprInfoTable,
     /// The result's evaluated type: whether it is a coroutine, and its
     /// resume type `R`, are read from it.
-    result_ty : &TypeValue
+    result_ty : &TypeValue,
+    /// The scope an inherited contract was declared in (`clause_scope_of`),
+    /// which its checks are evaluated in; `.None` for the function's own.
+    clause_scope : &Option(String)
   ) -> Result(AstExpr, AnyError)
 )({
   clauses := ArrayList(AstExpr).new();
@@ -5023,7 +5024,7 @@ splice_yields_checks :: (
     // Whether `R` is a reference: a field read on `a` then reads its
     // referent (`_subst_coro_arg`).
     arg_is_ref := match(&result_slot, .Some(sl) => match(&sl.resume, .Some(r) => t_slot_is_borrow(r), .None => false), .None => false);
-    return(_splice_coro_checks(body, &tail, &closure, &checked, &checked_idx, result_type, env, arg_is_ref));
+    return(_splice_coro_checks(body, &tail, &closure, &checked, &checked_idx, result_type, env, clause_scope, arg_is_ref));
   });
   // A generator: one assert per clause over `__yo_yields_item`, its
   // `old(...)` reads hoisted to bindings made before the generator.
@@ -5031,6 +5032,7 @@ splice_yields_checks :: (
   checks := ArrayList(AstExpr).new();
   c_tok := ast_expr_token(&closure);
   site := _site_key(&c_tok);
+  declared_in := _declaring_env(clause_scope, env);
   (cc : usize) = usize(0);
   while(cc < checked.len(), cc = (cc + usize(1)), {
     cl := Rc.clone(checked(cc));
@@ -5040,8 +5042,8 @@ splice_yields_checks :: (
     from.push(match(_clause_binders(&lam_args(usize(0))), .Some(b) => _clause_binder_name(&b(usize(0))), .None => String.new()));
     to := ArrayList(String).new();
     to.push(String.from(_YIELDS_ITEM));
-    hoisted := contract_hoist_old(&_mark_binders(&lam_args(usize(1)), &ArrayList(String).new(), env), &mut snapshots);
-    checks.push(contract_assert_call(&contract_rename_names_fresh(&hoisted, &from, &to), &cl, &String.from("yields failed")));
+    hoisted := contract_hoist_old(&_mark_binders(&lam_args(usize(1)), &ArrayList(String).new(), &declared_in), &mut snapshots);
+    checks.push(contract_assert_call(&in_clause_scope(&contract_rename_names_fresh(&hoisted, &from, &to), clause_scope), &cl, &String.from("yields failed")));
   });
   c_parts := ast_call_args_unmarked(&closure);
   c_body := Rc.clone(c_parts(usize(1)));
@@ -5056,7 +5058,7 @@ splice_yields_checks :: (
     .None => ()
   );
   owned_keys_record(&g_gen_yields_owned, &site);
-  .Ok(_rebuilt_tail(body, &tail, &closure, &new_body, &snapshots))
+  .Ok(_rebuilt_tail(body, &tail, &closure, &new_body, &snapshots_in_clause_scope(&snapshots, clause_scope)))
 });
 /// COROUTINES CV-1b: a coroutine's `yields` or `completes` clause whose
 /// predicate cannot run (`coro_step_clause_cannot_run`) is proved instead of
@@ -5190,13 +5192,23 @@ _record_step_template :: (fn(check : &AstExpr, cl : &AstExpr) -> unit)({
   g_coro_check_templates.with_mut({ id : ast_expr_id(check), key : key.clone() }(m) => m.insert(id, key));
   owned_keys_record(&g_coro_step_owned, &key);
 });
+/// The environment the names of a clause declared in the scope `clause_scope`
+/// are looked up in: `env`, the function's own, when it is `.None`.
+_declaring_env :: (fn(clause_scope : &Option(String), env : &Environment, ensures(clause_scope.is_some() || (_r.frames_len() == env.frames_len()))) -> (_r : Environment))(
+  match(
+    clause_scope,
+    .Some(id) => match(clause_scope_of(id), .Some(cs) => cs.env, .None => Rc.clone(env.*)),
+    .None => Rc.clone(env.*)
+  )
+);
 /// CV-1a for a `coro` body: the checks of `clauses` (each checked in this
 /// module), spliced where each runs.
 _splice_coro_checks :: (
-  fn(body : &AstExpr, tail : &_SuspendableTail, closure : &AstExpr, clauses : &ArrayList(AstExpr), indices : &ArrayList(usize), result_type : &Option(AstExpr), env : &Environment, arg_is_ref : bool) -> Result(AstExpr, AnyError)
+  fn(body : &AstExpr, tail : &_SuspendableTail, closure : &AstExpr, clauses : &ArrayList(AstExpr), indices : &ArrayList(usize), result_type : &Option(AstExpr), env : &Environment, clause_scope : &Option(String), arg_is_ref : bool) -> Result(AstExpr, AnyError)
 )({
   c_tok := ast_expr_token(closure);
   site := _site_key(&c_tok);
+  declared_in := _declaring_env(clause_scope, env);
   yield_ty := match(result_type, .Some(rt) => _assoc_type_expr(rt, &String.from("Yield")), .None => Option(AstExpr).None);
   ret_ty := match(result_type, .Some(rt) => _assoc_type_expr(rt, &String.from("Return")), .None => Option(AstExpr).None);
   creation := ArrayList(AstExpr).new();
@@ -5215,7 +5227,7 @@ _splice_coro_checks :: (
     lam_args := ast_call_args_unmarked(&cl_lam);
     binders := match(_clause_binders(&lam_args(usize(0))), .Some(b) => b, .None => ArrayList(Token).new());
     a_name := match(binders.get(usize(0)).cloned(), .Some(b) => _clause_binder_name(&b), .None => String.new());
-    marked := _mark_binders(&lam_args(usize(1)), &ArrayList(String).new(), env);
+    marked := _mark_binders(&lam_args(usize(1)), &ArrayList(String).new(), &declared_in);
     resumed := _hoist_resume_old(&marked, &a_name, arg_is_ref, &mut snap_names, &mut snap_values);
     made := contract_hoist_old(&resumed, &mut creation);
     arg_reads := ArrayList(Token).new();
@@ -5226,14 +5238,14 @@ _splice_coro_checks :: (
     read := _subst_coro_arg(&made, &a_name, arg_is_ref, false);
     cond(
       (nm == BF_ACCEPTS) => {
-        entry_checks.push(contract_assert_call(&read, &cl, &String.from("accepts failed")));
+        entry_checks.push(contract_assert_call(&in_clause_scope(&read, clause_scope), &cl, &String.from("accepts failed")));
       },
       (nm == BF_YIELDS) => {
         from := ArrayList(String).new();
         from.push(match(binders.get(usize(1)).cloned(), .Some(b) => _clause_binder_name(&b), .None => String.new()));
         to := ArrayList(String).new();
         to.push(String.from(_YIELDS_ITEM));
-        yc := contract_assert_call(&contract_rename_names_fresh(&read, &from, &to), &cl, &String.from("yields failed"));
+        yc := contract_assert_call(&in_clause_scope(&contract_rename_names_fresh(&read, &from, &to), clause_scope), &cl, &String.from("yields failed"));
         _record_step_template(&yc, &cl);
         yield_checks.push(yc);
       },
@@ -5242,7 +5254,7 @@ _splice_coro_checks :: (
         from.push(match(binders.get(usize(1)).cloned(), .Some(b) => _clause_binder_name(&b), .None => String.new()));
         to := ArrayList(String).new();
         to.push(String.from(_CORO_RET));
-        ec := contract_assert_call(&contract_rename_names_fresh(&read, &from, &to), &cl, &String.from("completes failed"));
+        ec := contract_assert_call(&in_clause_scope(&contract_rename_names_fresh(&read, &from, &to), clause_scope), &cl, &String.from("completes failed"));
         _record_step_template(&ec, &cl);
         end_checks.push(ec);
       }
@@ -5269,8 +5281,9 @@ _splice_coro_checks :: (
   });
   (si : usize) = usize(0);
   while(si < snap_names.len(), si = (si + usize(1)), {
-    first.push(_snapshot_stmt(&snap_names(si), &snap_values(si), true, &c_tok));
-    again.push(_snapshot_stmt(&snap_names(si), &snap_values(si), false, &c_tok));
+    value := in_clause_scope(&snap_values(si), clause_scope);
+    first.push(_snapshot_stmt(&snap_names(si), &value, true, &c_tok));
+    again.push(_snapshot_stmt(&snap_names(si), &value, false, &c_tok));
   });
   entry := if(again.len() == usize(0), Option(AstExpr).None, {
     again.push(_unit_expr(&c_tok));
@@ -5312,7 +5325,7 @@ _splice_coro_checks :: (
   // The body block keeps its id, as each node rebuilt around a check does:
   // the verifier walks the body as written (CV-1b).
   new_body := if(c_body_is_block, Rc.new(AstExprNode.FnCall(c_body_id, contract_synth_atom(&String.from(BK_BEGIN), &c_body_tok), Rc.new(all), false, Rc.clone(c_body_tok))), _block_of(all, &c_body_tok));
-  .Ok(_rebuilt_tail(body, tail, closure, &new_body, &creation))
+  .Ok(_rebuilt_tail(body, tail, closure, &new_body, &snapshots_in_clause_scope(&creation, clause_scope)))
 });
 /// The capture list `lhs` (`{ caps }()`, or `()`) with the names the
 /// snapshot bindings `snapshots` bind appended.
