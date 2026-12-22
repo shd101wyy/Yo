@@ -193,11 +193,3 @@ because the builtin requires ten arguments (`__yo_build_doc expects 10 arguments
 **Generation A (not built):** the builtin accepts nine arguments beside ten. **Generation B (once `SEED_VERSION`
 carries it):** `std/build.yo` drops the literal and the builtin takes exactly nine. Failure mode if early: LOUD
 (`build.doc` reports too few arguments while the seed evaluates the build file).
-## Seed-gated follow-up (2026-12-09): the verify cache lives in the project (VCACHE-1, v0.2.87)
-
-**Generation A (v0.2.87):** `test.yml`'s `verify` job (`harness` leg) restores and saves the verify cache at two paths:
-`yo-out/verify-cache` (the tree-built binaries) and `~/.cache/yo/verify-cache`, because its `yo verify` steps run the seed,
-and a seed from before VCACHE-1 still writes the flat per-user directory.
-
-**Generation B (once `SEED_VERSION` is v0.2.87):** drop `~/.cache/yo/verify-cache` from that job's `Restore` /
-`Prune` / `Save the verify cache` steps; the seed's `yo verify` then writes `yo-out/verify-cache` like the rest.
