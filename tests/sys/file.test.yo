@@ -10,6 +10,7 @@ import("std/string");
 { openat, close, read, write, open_sync, close_sync, file_size } :: import("std/sys/file");
 { temp_dir, path_join } :: import("../helper");
 { ArrayList } :: import("std/collections/array-list");
+libc_unistd :: import("std/libc/unistd");
 test("sync open, file_size, close", {
   (path : *u8) = "tests/fixtures/test_file.txt";
   fd := open_sync(path, O_RDONLY, i32(0));
@@ -19,6 +20,18 @@ test("sync open, file_size, close", {
   unsafe(printf("  size = %lld\n", sz));
   assert(sz > i64(0));
   close_sync(fd);
+});
+test("a descriptor of open_sync writes bytes through libc too", {
+  // The Windows CRT turns each LF into CR LF on a text-mode descriptor
+  // (issues/fixed/2026-12-23-windows-text-mode-alters-the-bytes-of-a-file-and-of-a-pipe.md).
+  path_str := path_join(&temp_dir(), `yo_open_sync_bytes.bin`);
+  path_c := path_str.to_cstr();
+  fd := open_sync(path_c.ptr().unwrap(), O_WRONLY | O_CREAT | O_TRUNC, i32(0o600));
+  assert(fd >= i32(0), "open_sync");
+  _w := unsafe(libc_unistd.write(int(fd), (*void)((*u8)("a\nb\n")), usize(4)));
+  size := file_size(fd);
+  close_sync(fd);
+  assert(size == i64(4), `4 bytes written, the file holds ${size}`);
 });
 test("sync open nonexistent returns negative errno", {
   (bad_path : *u8) = "/nonexistent/path/file.txt";
