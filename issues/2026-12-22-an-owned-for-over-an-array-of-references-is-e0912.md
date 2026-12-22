@@ -25,7 +25,7 @@ note: raised here, inside the standard library
 
 ## Root cause
 
-@@ROOT@@
+`_ArrayIter.next` is `out := self._arr(self._index); …; .Some(out)`, typed `Option(T)`. At `T := &i32` the element read makes `out` a reference binding. The part of `self` it is read from is declared `T`, which names no origin, so `bind` registers no roots for `out` (`YO_DEBUG_N2B`: `bind out: roots=[]`). A reference binding without roots is then read as a reference to its own place (`[origin] .Some(out) -> [out(imm)]`), a local of the block. `return_check` refuses that place as it should; the binding holds nothing of this function and should contribute nothing. `ArrayListIntoIter.next` reads the element through a raw pointer into an `Option`, so a list is not affected.
 
 ## Workaround
 
