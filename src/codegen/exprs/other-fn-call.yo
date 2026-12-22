@@ -349,16 +349,24 @@ _store_temp_var_to_state_machine_if_needed :: (fn(temp_var : &String, indent : &
 /// a suspension, after the resume function's C local is gone. The slot holds
 /// the same value (`_store_temp_var_to_state_machine_if_needed` stored it when
 /// the temporary was made), and the temporary's scope-end drop reads the slot.
+/// `code` is the temporary's name, or a field path of it.
 _sm_lent_temp_slot :: (fn(code : &String, context : &FunctionGenerationContext) -> Option(String))({
-  if(context.in_async_state_machine.is_none() || !is_any_temp_variable_name(code), {
+  if(context.in_async_state_machine.is_none(), {
+    return(Option(String).None);
+  });
+  // `tmp.f`, a field of the temporary, is that field of its slot.
+  root_len := _scan_ident(code, usize(0));
+  is_field := ((root_len < code.len()) && (code.byte_at(root_len) == u8(46)));
+  root := if(is_field, _byte_slice(code, usize(0), root_len), code.clone());
+  if(!is_any_temp_variable_name(&root), {
     return(Option(String).None);
   });
   match(
     &context.state_machine_variables,
     .Some(smv) => {
       for(&smv, (_k, cv) => {
-        if((cv.base.name == code.*) && match(cv.kind, .Local => true, .Outer => false), {
-          return(Option(String).Some(`sm->${sm_local_field_name(cv.base.id.to_string())}`));
+        if((cv.base.name == root) && match(cv.kind, .Local => true, .Outer => false), {
+          return(Option(String).Some(`sm->${sm_local_field_name(cv.base.id.to_string())}${if(is_field, _byte_slice(code, root_len, code.len()), String.new())}`));
         });
       });
     },
@@ -1193,6 +1201,24 @@ _call_lends_its_reference :: (
     .None => false
   )
 );
+/// `code`, the rendering of an operand lent by address, names no storage that
+/// outlives the step function of a state machine: a literal or another rvalue
+/// (spilled or built where the call is emitted), or a C local the operand's
+/// own generation declared that has no task slot (`_sm_lent_temp_slot`: the
+/// evaluator lays one out only for a temporary with a drop).
+_lent_code_is_step_local :: (fn(arg : &AstExpr, code : &String, context : &FunctionGenerationContext, ensures((!r) || (code.len() > usize(0)))) -> (r : bool))(
+  cond(
+    ((code.len() == usize(0)) || code.starts_with("(*") || code.starts_with("((*") || code.starts_with("sm->")) => false,
+    (_is_bare_literal(code) || _operand_is_tag_constant(arg, context)) => true,
+    _sm_lent_temp_slot(code, context).is_some() => false,
+    true => {
+      // `tmp.f` is a field of the temporary `tmp`.
+      root_len := _scan_ident(code, usize(0));
+      root := if((root_len < code.len()) && (code.byte_at(root_len) == u8(46)), _byte_slice(code, usize(0), root_len), code.clone());
+      _operand_code_is_c_temp(&root) || !_is_addressable_c_expr(code.clone())
+    }
+  )
+);
 /// The code `_apply_ref_amp` takes for operand `arg`, rendered `code`, of a
 /// call whose slot `slot` is passed by address (`is_ptr`). Every other operand
 /// comes back unchanged, and so does one that names a place or a temporary
@@ -1224,7 +1250,7 @@ lent_operand :: (
   );
   has_task_slot := (context.in_async_state_machine.is_some() && match(&context.sm_operand_holds, .Some(lo_h) => lo_h.contains(ast_expr_id(arg)), .None => false));
   storage := cond(
-    (has_task_slot && lends_reference) => {
+    (has_task_slot && (lends_reference || _lent_code_is_step_local(arg, &code, context))) => {
       task_slot := `sm->${operand_hold_field(ast_expr_id(arg))}`;
       value := if(lends_reference, chain_leaf_pointer_code(arg, code, context), code);
       context.base.emitter.emit_string_line(`${indent.*}${task_slot} = ${value};`);

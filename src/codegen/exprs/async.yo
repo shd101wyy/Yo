@@ -20,7 +20,7 @@
   ast_call_args_unmarked,
   io_call_args
 } :: import("../../expr.yo");
-{ EvalValue, is_func_val } :: import("../../value.yo");
+{ EvalValue, is_func_val, is_unknown_val } :: import("../../value.yo");
 { stable_position_id, debug_knob, is_temp_variable_name, is_any_temp_variable_name } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
 { TokenKind } :: import("../../token.yo");
@@ -303,9 +303,12 @@ _lent_operand_may_be_temporary :: (fn(op : &AstExpr, context : &FunctionGenerati
   if(!type_is_sized(&info.ty()), {
     return(false);
   });
+  if(match(info.value(), .Some(lt_v) => !is_unknown_val(&lt_v), .None => false), {
+    return(true);
+  });
   match(
     op,
-    Rc(.Atom(_, _)) => false,
+    Rc(.Atom(_, _)) => !is_any_identifier_atom(op),
     Rc(.FnCall(_, _, Rc(lt_args), _, _)) => cond(
       ast_expr_is_fn_call_of(op, BF_DOT, Option(usize).Some(usize(2))) => match(
         (lt_args.get(usize(0)).cloned(), lt_args.get(usize(1)).cloned()),
@@ -314,7 +317,7 @@ _lent_operand_may_be_temporary :: (fn(op : &AstExpr, context : &FunctionGenerati
       ),
       expr_info_index_trait_ptr_type(&info).is_some() => false,
       call_projection_mode(op, context).is_some() => is_reference_read(ast_expr_id(op)),
-      true => false
+      true => true
     )
   )
 });
@@ -338,7 +341,7 @@ _collect_lent_holds :: (
   is_generic := type_contains_some_type(&callee_ty);
   abi_ptr := fn_abi_param_is_ptr(&callee_ty);
   slots := fn_param_slots(&callee_ty);
-  (i : usize) = usize(0);
+  (mut(i) : usize) = usize(0);
   while(i < operands.len(), i = (i + usize(1)), {
     op := operands(i).clone();
     // A generic signature's pointer flags are its specialization's to decide.

@@ -39,4 +39,4 @@ error[E0601]: Cannot unify incompatible types: "&Foo" and "Foo"
 
 Read, not traced. The read rule (`reference_read_wanted`, `src/evaluator/utils.yo`; `_projection_result_as_reference`, `src/evaluator/exprs/dispatch.yo`) makes a projection call the reference it returns where the expected type is a reference. Face 1: those call paths evaluate the argument without the slot's pointee as the expected type, so the call keeps its place's type `Foo`. Face 2: the expected type `&Foo` is a reference, so the call becomes `&(&Foo)` although its place already has the expected type; the rule does not compare the two.
 
-Codegen is ready for both once they type-check: `lent_operand` (`src/codegen/exprs/other-fn-call.yo`) stores a call read as its reference for every one of these call forms, and keeps the place of a call that is not.
+The lowering of a call lent as the reference it returns (`lent_operand`, `src/codegen/exprs/other-fn-call.yo`) runs for each of these call forms, but only the named, trait-qualified and async calls reach it today, so a fix here needs run-time tests for the others.

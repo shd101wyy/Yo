@@ -482,7 +482,7 @@ test("the same call at a &T slot, and the other & &T operands", {
   assert(rr_get_n(rr_idf(&a)) == i32(4), "bare");
   assert(rr_lend_n(&r) == i32(4), "a reference binding");
   assert(rr_lend_n(&{ rr_idf(&a) }) == i32(4), "a block");
-  assert(rr_lend_n(&cond((a.n > i32(0)) => rr_idf(&a), true => r.*)) == i32(4), "a cond");
+  assert(rr_lend_n(&cond((a.n > i32(0)) => rr_idf(&a), true => rr_idf(&a))) == i32(4), "a cond");
   assert(rr_lend_n(&rr_val(&a)) == i32(4), "a generic call's reference");
   assert(rr_idg(&rr_idf(&a)).n == i32(4), "a generic slot");
   mut(rs) := ArrayList(&_RrFoo).new();
@@ -522,6 +522,55 @@ test("a call returning a reference, lent across an await", {
     assert(n3 == i32(7), "a projection method");
     assert(n4 == usize(4), "a fat reference");
     assert(n5 == i32(5), "the callee's future suspends");
+  });
+  io.await(f);
+});
+// Any other temporary with nothing to drop is held in the task the same way
+// (issues/fixed/2026-12-22-a-temporary-with-nothing-to-drop-lent-across-an-await-is-read-from-a-dead-c-local.md).
+rr_bump_k :: (fn(x : &mut i32, k : i32) -> i32)({
+  x.* = (x.* + k);
+  x.*
+});
+rr_bump_later :: (fn(x : &mut i32, io : Io) -> Impl(Future(i32)))(
+  io.async({ x : &mut x.* }(io : Io) => {
+    io.await(yield_now(io));
+    x.* = (x.* + i32(1));
+    x.*
+  })
+);
+rr_five :: (fn() -> i32)(i32(5));
+rr_five_foo :: (fn() -> _RrFoo)(_RrFoo(n : i32(5)));
+_RrNamed :: struct(s : String, n : i32);
+rr_named :: (fn() -> _RrNamed)(_RrNamed(s : String.from("a name long enough to be on the heap"), n : i32(5)));
+test("a temporary with nothing to drop, lent before an await in a later operand", {
+  f := io.async((io : Io) => {
+    a := _RrFoo(n : i32(4));
+    n1 := rr_bump_k(&mut rr_five(), io.await(rr_one_later(io)));
+    n2 := rr_bump_k(&mut i32(5), io.await(rr_one_later(io)));
+    n3 := rr_bump_k(&mut rr_five_foo().n, io.await(rr_one_later(io)));
+    n6 := rr_bump_k(&mut rr_named().n, io.await(rr_one_later(io)));
+    n4 := rr_lend_k(&{ rr_idf(&a) }, io.await(rr_one_later(io)));
+    n5 := rr_lend_k(&rr_val(&a), io.await(rr_one_later(io)));
+    assert(n1 == i32(6), "a call's result");
+    assert(n2 == i32(6), "a conversion's result");
+    assert(n3 == i32(6), "a field of a call's result");
+    assert(n6 == i32(6), "a field of a temporary that has a drop");
+    assert(n4 == i32(5), "a block's reference");
+    assert(n5 == i32(5), "a generic call's reference");
+  });
+  io.await(f);
+});
+test("a temporary with nothing to drop, lent to a future that suspends", {
+  f := io.async((io : Io) => {
+    a := _RrFoo(n : i32(4));
+    n1 := io.await(rr_bump_later(&mut i32(5), io));
+    n2 := io.await(rr_lend_later(&{ rr_idf(&a) }, io));
+    n3 := io.await(rr_lend_later(&cond((n1 > i32(0)) => rr_idf(&a), true => rr_idf(&a)), io));
+    n4 := io.await(rr_lend_later(&rr_val(&a), io));
+    assert(n1 == i32(6), "a conversion's result");
+    assert(n2 == i32(5), "a block's reference");
+    assert(n3 == i32(5), "a cond's reference");
+    assert(n4 == i32(5), "a generic call's reference");
   });
   io.await(f);
 });
