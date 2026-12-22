@@ -15171,17 +15171,14 @@ body_definition_type :: (
     ),
     .None => ()
   );
-  match(
-    (&ft, &ctx.currently_specializing_function),
-    (.Some(t), .Some(cs)) => if(cs.original_func_id == func_id, {
-      def_ft := get_func_type(&func_id);
-      if((fn_param_slots(&def_ft).len() > usize(0)) && (fn_param_slots(&def_ft).len() == fn_param_slots(t).len()), {
-        return(Option(TypeValue).Some(def_ft));
-      });
-    }),
-    _ => ()
-  );
-  ft
+  specializing := match(&ctx.currently_specializing_function, .Some(cs) => (cs.original_func_id == func_id), .None => false);
+  if(!specializing, {
+    return(ft);
+  });
+  def_ft := get_func_type(&func_id);
+  n := fn_param_slots(&def_ft).len();
+  same_shape := match(&ft, .Some(t) => ((n > usize(0)) && (fn_param_slots(t).len() == n)), .None => false);
+  if(same_shape, Option(TypeValue).Some(def_ft), ft)
 });
 /// The slot the body's own function type declares for `v`, a parameter of
 /// the function body being evaluated, as written: the env's slot of a
