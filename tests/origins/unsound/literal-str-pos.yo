@@ -1,0 +1,62 @@
+// expect: accept
+// The controls: each literal's last use comes before the mutation, static strings borrow nothing, and a component is read by position.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+shown :: (fn(t : Tuple(&str, i32)) -> usize)(t.0.len());
+lent :: (fn(v : &String) -> Tuple(&str, i32))((v.as_str(), i32(1)));
+run :: (fn(f : Impl(Fn() -> unit)) -> unit)(f());
+main :: (fn(io : Io) -> unit)({
+  mut(s) := String.from("hello, a heap string long enough");
+  t := (s.as_str(), i32(1));
+  r := t.0;
+  (q : &str) = t.0;
+  println(&r);
+  println(&q);
+  println(&t.0);
+  a := [s.as_str(), s.as_str()];
+  println(&a(usize(1)));
+  rec := .{ r : s.as_str(), n : i32(3) };
+  println(&rec.r);
+  println(&rec.n);
+  last := .{ n : i32(3), r : s.as_str() };
+  println(&last.r);
+  (x, y) := (s.as_str(), i32(1));
+  println(&x);
+  println(&y);
+  nested := ((s.as_str(), i32(1)), i32(2));
+  println(&nested.0.0);
+  match(
+    (s.as_str(), i32(1)),
+    (m, n) => {
+      println(&m);
+      println(&n);
+    }
+  );
+  println(&shown((s.as_str(), i32(1))));
+  println(&lent(&s).0);
+  c := (s.len() > usize(3));
+  arm := cond(c => (s.as_str(), i32(1)), true => ("b", i32(2)));
+  println(&arm.0);
+  run(() => {
+    z := String.from("a heap string of the closure's own");
+    zt := (z.as_str(), i32(1));
+    println(&zt.0);
+  });
+  fut := io.async((io : Io) => {
+    z := String.from("a heap string of the future's own");
+    zt := [z.as_str(), "static"];
+    println(&zt(usize(0)));
+    println(&zt(usize(1)));
+  });
+  io.await(fut);
+  part := (&s.as_str()(usize(0) .. usize(4)), i32(1));
+  println(&part.0);
+  s.push_str("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+  st := ("a", i32(1));
+  sa := ["ac", "ad"];
+  s.push_str("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+  println(&st.0);
+  println(&sa(usize(1)));
+  println(&s);
+});
+export(main);

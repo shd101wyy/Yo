@@ -1517,3 +1517,25 @@ test("a method call through a copied & payload is rooted at the reference's orig
   );
   assert(n == usize(2), "the stored name is the holder's string");
 });
+// A `&str` projection as a component of an untyped literal is the reference
+// the call returns, so the literal's type is the written one
+// (issues/fixed/2026-12-22-a-str-projection-in-an-untyped-literal-loses-its-borrow.md;
+// the must-reject rows are tests/origins/unsound/literal-str-*).
+rr_pair :: (fn(s : &String) -> Tuple(&str, i32))({
+  t := (s.as_str(), i32(1));
+  t
+});
+test("A str projection in an untyped tuple, array or record literal is a &str", {
+  s := String.from("hello");
+  t := (s.as_str(), i32(1));
+  r := t.0;
+  (q : &str) = t.0;
+  assert((r.len() + q.len() + t.0.len()) == usize(15), "read by position");
+  assert(rr_pair(&s).0.len() == usize(5), "returned as a `Tuple(&str, i32)`");
+  a := [s.as_str(), "ab"];
+  assert((a(usize(0)).len() + a(usize(1)).len()) == usize(7), "an array element beside a static string");
+  rec := .{ n : i32(3), r : s.as_str() };
+  assert((rec.r.len() == usize(5)) && (rec.n == i32(3)), "a record's last field");
+  arm := cond((t.1 == i32(1)) => (s.as_str(), i32(1)), true => ("b", i32(2)));
+  assert(arm.0.len() == usize(5), "a `cond` arm beside a static string");
+});
