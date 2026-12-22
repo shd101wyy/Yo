@@ -12,7 +12,9 @@
 //!   P=main   the same two operations awaited from `main`, whose frames live
 //!            on the C stack.
 //!   P=park   a recv that parks, completed by a second task's send after one
-//!            loop turn: 2 operations, one of them parked.
+//!            loop turn: 2 operations, one of them parked. Each recv asks for
+//!            one byte: a longer one may take two sends' bytes, and the last
+//!            recv would then wait for ever.
 //!   P=file   open, write one byte at an offset, read it back, statx, close:
 //!            5 operations.
 //!   P=dgram  a one-byte send on a datagram socketpair and a recvfrom on the
@@ -61,7 +63,7 @@ _parked_recvs :: (fn(count : i32, a : i32, buf : *u8, io : Io) -> Impl(Future(i3
     (mut(i) : i32) = i32(0);
     (mut(acc) : i32) = i32(0);
     while(i < count, i = (i + i32(1)), {
-      acc = (acc + io.await(tcp.recv(a, buf, usize(16), i32(0), io)));
+      acc = (acc + io.await(tcp.recv(a, buf, usize(1), i32(0), io)));
     });
     acc
   })

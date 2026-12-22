@@ -566,6 +566,10 @@ NonZero :: (fn(comptime(T) : Type, where(T <: Integer)) -> comptime(Type))(refin
 引用的函数（`-> (r : &T)`、`-> (r : &mut T)`）以同样方式检查：`r` 是它返回的引用，所以
 子句通过它读取值（`r.* > 0`），并且子句可以读取结果所指向的参数。
 
+只涉及编译期值（`generic` 绑定、`comptime` 参数、`::` 常量）的子句没有可在运行期
+检查的值：它在编译调用时被判定（E1109）。结果为 `false` 时拒绝该调用，为 `true`
+时该实例中不留任何检查。
+
 无法运行的子句从不成为断言：带量词（`forall`、`exists`）、使用 `==>` 或 std/spec 幽灵集合
 （`seq_*`、`seq_of`、`ms_*`、`set_*`、`str_bytes`）、使用 `distinct`，或调用 `logic`
 函数（包括精化参数的谓词）的子句。从不运行的东西也不会成为断言：`law`、`lemma`、递归
