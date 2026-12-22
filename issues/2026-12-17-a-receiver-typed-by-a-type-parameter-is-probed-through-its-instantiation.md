@@ -41,6 +41,8 @@ note: in `dupv` with F = &Foo, instantiated here
 yo: error: check: 1 file(s) failed evaluator coverage
 ```
 
+std is hit too (v0.2.91): `l.extend_from_slice(z.as_slice())` on an `ArrayList(&ArrayList(i32))` is the same E0601, inside `std/collections/array-list.yo`.
+
 Expected: `dupv` is `F`'s own `clone` at every instantiation, so at `F = &Foo` it returns the `&Foo` (a copy of the reference) and the program checks. At `F = &NoCl` (a non-`Clone` referent) the same body already works, because nothing is found on the referent.
 
 ## Reproducer 2: `r6` — the same hole for every bound's method, silently wrong
