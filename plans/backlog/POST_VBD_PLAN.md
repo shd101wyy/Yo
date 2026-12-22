@@ -321,7 +321,7 @@ features.
 | v0.2.91 | AFA-9 Generation B (the prelude's operations take `op : *IoOp` and `std/sys` starts every operation in place: 0 mallocs per std I/O call; the four caller-less entries deleted) | — | DOV S6a (report by default) if G3, G5 and G6 hold (v0.2.90 if they hold by then) |
 | v0.2.92 | AFA-9 Generation C (the cell entries deleted): AFA-9 ends | — | — |
 | v0.2.93 | — | P-5 | PROVED_BY_DEFAULT UA-A (moved from v0.2.92; VERDICTS-112: the wrap and pointer-passing rules; `Pragma.AllowUnsafe` ignored) |
-| v0.2.94 | the 0.3 feature freeze (moved from v0.2.90 by DOV D14 and VERDICTS-112) | — | UA-B (`Pragma.AllowUnsafe` deleted; it needs a seed that carries UA-A); DOV S6c behind its eval, the last item before v0.3.0, with the docs and pack spec sweep |
+| v0.2.94 | the 0.3 feature freeze (moved from v0.2.90 by DOV D14 and VERDICTS-112) | — | UA-B (`Pragma.AllowUnsafe` deleted; it needs a seed that carries UA-A); DOV S6c ([`VERDICTS-129`](../verdicts/VERDICTS-129-written-specs-without-a-solver.md): enforced with no solver, in a package that has a `spec-baseline.tsv`) |
 | v0.3.0 | a label release, cut right after S6c: whole-series notes, the rest of the docs pass | | the soundness claim (S) only if the open S1s are closed (not a gate) |
 
 (DOV is [`DEFAULT_ON_VERIFICATION`](DEFAULT_ON_VERIFICATION.md), dropped as a

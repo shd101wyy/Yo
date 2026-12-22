@@ -116,7 +116,7 @@ pragma(Pragma.AllowUnsafe);
 { generate_public_safe_report, format_public_safe_report, public_safe_report_to_json } :: import("./public-safe-report.yo");
 { HashMap } :: import("std/collections/hash-map");
 { remove_store_tree, gc_store } :: import("./fetch.yo");
-{ unchecked_clause_ids, unchecked_clauses_report, judge_written_specs } :: import("./verifier/driver.yo");
+{ unchecked_clause_ids, unchecked_clauses_report, judge_written_specs, spec_baseline_lines, read_spec_baseline, spec_baseline_reason, _spec_package_root, SPEC_BASELINE_FILENAME } :: import("./verifier/driver.yo");
 { set_verify_package, set_verify_target_paths, take_verify_tasks, take_spec_only_fns, verify_task_def_eval_failure, _is_verify_target, VerifyTask } :: import("./evaluator/builtins/contracts.yo");
 { Environment, new_environment } :: import("./env.yo");
 // The demand-driven module loader, the cached prelude env, the shared codegen
@@ -892,7 +892,7 @@ _check_written_specs :: (fn(tasks : &ArrayList(VerifyTask), ensures(r || (g_spec
       modules.push(path);
     });
   });
-  judged := judge_written_specs(tasks, &generics, &modules, &resolve_std_path());
+  judged := judge_written_specs(tasks, &generics, &modules, &resolve_std_path(), &Option(String).None);
   mut(owing) := judged.owing.clone();
   owing.sort_by(&mut ((a, b) => match(a.module.cmp(&b.module), .Equal => a.token.*.row.cmp(&b.token.*.row), o => o)));
   mut(errors) := ArrayList(Diagnostic).new();
@@ -916,7 +916,7 @@ _check_written_specs :: (fn(tasks : &ArrayList(VerifyTask), ensures(r || (g_spec
         message : `the baseline line for \`${l.name}\` of ${l.module} is stale: that function is specified, owes nothing, or does not exist`,
         span : Span(path : l.path.clone(), row : l.row, col : usize(0), len : usize(0)),
         source_line : l.line.clone(),
-        help : Option(String).Some(String.from("delete the line: a line left behind would excuse the next function of that name"))
+        help : Option(String).Some(String.from("delete the line, or run `yo fix <path> --spec-baseline`: a line left behind would excuse the next function of that name"))
       )
     )
   );
@@ -1586,6 +1586,127 @@ _run_fix_unsafe_wraps :: (
     return(.Err(dyn(Box.new(`fix: unsafe-wraps: ${n_failed.to_string()} file(s) do not evaluate; see above`))));
   });
   .Ok(rewritten)
+});
+/// The comment that opens a `spec-baseline.tsv` this compiler writes.
+_SPEC_BASELINE_HEADER :: "# The functions of this package that have no written spec.\n# One line per function: <module>\\t<name>[\\t<reason>]; <name> `*` covers every function of the\n# module, and a <module> ending in `/` every module under it.\n# A line with a reason is a waiver; one without is debt. The file may only shrink:\n# `yo fix <path> --spec-baseline` removes the lines that name no such function, and adds none.\n";
+/// The package `path` is in, by its root (`_spec_package_root`): a directory
+/// that holds the `yo.toml` is in that package.
+_package_of_path :: (fn(path : &String, std_path : &String, io : Io, ensures(match(&r, .Ok(root) => !root.is_empty(), .Err(_) => true))) -> (r : Result(String, AnyError)))({
+  full := canonical_module_path(&_resolve_for_match(path));
+  meta := try(io.await(metadata(Path.new(path.as_str()), io)));
+  probe := if(meta.is_dir(), `${full}/_`, full);
+  match(
+    _spec_package_root(&probe, &Option(String).Some(std_path.clone())),
+    .Some(root) => .Ok(root),
+    .None => .Err(dyn(Box.new(`fix: ${path} is in no package: a ${SPEC_BASELINE_FILENAME} stands beside a yo.toml, and there is none above it`)))
+  )
+});
+/// `yo fix <path> --spec-baseline`: the `spec-baseline.tsv` of the package
+/// `path` is in (plans/backlog/DEFAULT_ON_VERIFICATION.md §2.4 item 9). A
+/// package that has none gets one, which lists every function that owes a
+/// written spec, sorted. In a file that exists, the lines that name no such
+/// function are removed; none is added, and every reason, comment and
+/// wildcard line stays. Every module of the package is evaluated, except
+/// those of `excludes`, the test files and what a wildcard line covers; when
+/// one fails, nothing is written.
+_run_fix_spec_baseline :: (fn(paths : &ArrayList(String), excludes : &ArrayList(String), dry_run : bool, io : Io) -> Result(unit, AnyError))({
+  prefer_entry_std_root(&try(collect_check_files(&paths(usize(0)), &ArrayList(String).new(), io)));
+  std_path := resolve_std_path();
+  root := try(_package_of_path(&paths(usize(0)), &std_path, io));
+  for(paths, p => {
+    other := try(_package_of_path(p, &std_path, io));
+    if(other != root, {
+      return(.Err(dyn(Box.new(`fix: --spec-baseline takes one package, and ${root} and ${other} are two`))));
+    });
+  });
+  baseline_path := `${root}/${SPEC_BASELINE_FILENAME}`;
+  present := spec_baseline_lines(&baseline_path);
+  waived := match(read_spec_baseline(&baseline_path), .Some(m) => m, .None => HashMap(String, String).new());
+  mut(files) := ArrayList(String).new();
+  mut(modules) := ArrayList(String).new();
+  mut(read_modules) := HashSet(String).new();
+  for(&try(collect_check_files(&root, excludes, io)), f => {
+    path := canonical_module_path(f);
+    rel := match(Path.new(path.as_str()).strip_prefix(Path.new(root.as_str())), .Some(r) => r.to_string(), .None => path.clone());
+    own := match(_spec_package_root(&path, &Option(String).Some(std_path.clone())), .Some(of) => (of == root), .None => false);
+    if(own && !f.ends_with(".test.yo") && spec_baseline_reason(&waived, &rel, &String.from("*")).is_none(), {
+      files.push(f.clone());
+      modules.push(path);
+      _ := read_modules.insert(rel);
+    });
+  });
+  set_verify_target_paths(&check_verify_targets(&files, &std_path));
+  if(!try(mm_preload_prelude(&std_path, false, io)), {
+    return(.Err(dyn(Box.new(`fix: could not load the prelude from ${std_path}`))));
+  });
+  (failed : usize) = usize(0);
+  for(&files, f => {
+    outcome := try(mm_load_file(f, &std_path, false, io));
+    if(!outcome.ok, {
+      failed = (failed + usize(1));
+      println(`fix: spec-baseline: ${f} does not evaluate; run \`yo check ${f}\` first, or \`--exclude\` it`);
+      _drop := _take_load_error();
+    });
+  });
+  loaded := (failed == usize(0));
+  tasks := take_verify_tasks();
+  for(&tasks, t => {
+    if(loaded && verify_task_def_eval_failure(t.fn_id.clone()).is_some() && !is_fn_unemittable(t.func_id.clone()), {
+      failed = (failed + usize(1));
+      println(`fix: spec-baseline: the body of ${t.fn_id} does not evaluate; run \`yo check\` on its file first`);
+    });
+  });
+  if(failed > usize(0), {
+    return(.Err(dyn(Box.new(`fix: ${failed.to_string()} module(s) or function(s) do not evaluate; nothing is written to ${baseline_path}`))));
+  });
+  judged := judge_written_specs(&tasks, &take_spec_only_fns(), &modules, &std_path, &Option(String).Some(root.clone()));
+  (text : String) = String.new();
+  (report : String) = String.new();
+  match(
+    &present,
+    .None => {
+      mut(lines) := ArrayList(String).new();
+      for(&judged.owing, f => lines.push(`${f.module}\t${f.name}\n`));
+      lines.sort();
+      text = `${_SPEC_BASELINE_HEADER}${lines.join("")}`;
+      report = `lists ${lines.len().to_string()} function(s) that have no written spec`;
+    },
+    .Some(ls) => {
+      // A line is dropped when the rule calls it stale, or its module is gone.
+      mut(dropped) := HashSet(usize).new();
+      for(&judged.stale, l => {
+        _ := dropped.insert(l.row);
+      });
+      for(ls, l => {
+        if((l.name != "*") && !read_modules.contains(&l.module), {
+          there := io.await(exists(Path.new(`${root}/${l.module}`.as_str()), io));
+          if(!there, {
+            _ := dropped.insert(l.row);
+          });
+        });
+      });
+      old_text := try(io.await(read_to_string(Path.new(baseline_path.as_str()), io)));
+      mut(kept) := ArrayList(String).new();
+      (row : usize) = usize(0);
+      for(old_text.split("\n"), line => {
+        if(!dropped.contains(&row), kept.push(line.to_string()));
+        row = (row + usize(1));
+      });
+      text = kept.join("\n");
+      report = `loses ${dropped.len().to_string()} line(s) that name no unspecified function`;
+      if(judged.owing.len() > usize(0), {
+        report.push_str(`; ${judged.owing.len().to_string()} function(s) owe a written spec and have no line, which \`yo check\` names and this command does not add`.as_str());
+      });
+    }
+  );
+  if(dry_run, {
+    println(&text.trim_end().to_string());
+    println(`fix: dry run — nothing written; ${baseline_path} ${report}`);
+  }, {
+    try(io.await(write_string(Path.new(baseline_path.as_str()), text.as_str(), io)));
+    println(`fix: ${baseline_path} ${report}`);
+  });
+  .Ok(())
 });
 /// `yo fix <path>... --sink`: rewrite every `sink(x) : T` parameter to the
 /// by-value `x : T` (`VALUES_AND_OWNERSHIP.30-sink-deleted`; the deleted word
@@ -2701,7 +2822,7 @@ run_fix :: (
   ) -> Result(unit, AnyError)
 )({
   if(argv.len() < usize(3), {
-    return(.Err(dyn(Box.new(`fix: missing input file. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--generic-bounds] [--unsafe-wraps] [--sink] [--loop-clauses]`))));
+    return(.Err(dyn(Box.new(`fix: missing input file. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--generic-bounds] [--unsafe-wraps] [--sink] [--loop-clauses] [--spec-baseline]`))));
   });
   target_paths := ArrayList(String).new();
   (dry_run : bool) = false;
@@ -2710,6 +2831,7 @@ run_fix :: (
   (unsafe_wraps : bool) = false;
   (sink_params : bool) = false;
   (loop_clauses : bool) = false;
+  (spec_baseline : bool) = false;
   (target_triple : String) = String.new();
   excludes := ArrayList(String).new();
   (ai : usize) = usize(2);
@@ -2748,6 +2870,10 @@ run_fix :: (
         loop_clauses = true;
         ai = (ai + usize(1));
       },
+      (a == "--spec-baseline") => {
+        spec_baseline = true;
+        ai = (ai + usize(1));
+      },
       (a == "--exclude") => {
         next_i := (ai + usize(1));
         if(next_i < argv.len(), {
@@ -2758,7 +2884,7 @@ run_fix :: (
         });
       },
       a.starts_with(String.from("-")) => {
-        return(.Err(dyn(Box.new(`fix: unknown option '${a}'. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--generic-bounds] [--unsafe-wraps] [--sink] [--loop-clauses]`))));
+        return(.Err(dyn(Box.new(`fix: unknown option '${a}'. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--generic-bounds] [--unsafe-wraps] [--sink] [--loop-clauses] [--spec-baseline]`))));
       },
       true => {
         target_paths.push(a.clone());
@@ -2787,6 +2913,12 @@ run_fix :: (
       },
       .Err(e) => return(.Err(dyn(Box.new(`fix: ${e}`))))
     );
+  });
+  // `--spec-baseline` writes the file of the package the path is in, so it
+  // reads that package's modules and not only the path's.
+  if(spec_baseline, {
+    try(_run_fix_spec_baseline(&target_paths, &excludes, dry_run, io));
+    return(.Ok(()));
   });
   // Several paths are evaluated in ONE session.
   files := ArrayList(String).new();
@@ -12244,6 +12376,12 @@ Options:
                             for(xs, invariant(p), x => { ... }). Reads
                             tokens only, so a file that does not evaluate
                             is rewritten too
+  --spec-baseline           Write the spec-baseline.tsv of the package the
+                            path is in, the file that turns on the
+                            written-spec rule (E0953). No file yet: list
+                            every function that has no written spec. A file:
+                            remove the lines that name no such function; a
+                            line is never added
   --target <triple>         Evaluate for this target, as compile --target
                             does, so the target's platform arms are
                             repaired (default: the host)
@@ -12255,7 +12393,8 @@ Examples:
   $ yo fix . --module-names --dry-run
   $ yo fix ./src --generic-bounds
   $ yo fix . --sink
-  $ yo fix ./tests --loop-clauses`,
+  $ yo fix ./tests --loop-clauses
+  $ yo fix . --spec-baseline`,
         `用法：yo fix <file-or-dir>... [options]
 
 应用编译器已经算出的机械修复。只有当恰好存在唯一一种修改能修复该诊断时，
@@ -12291,6 +12430,10 @@ Examples:
                             while(c, invariant(p), decreases(m), { ... })、
                             for(xs, invariant(p), x => { ... })。只读取词法
                             单元，因此不能求值的文件也会被改写
+  --spec-baseline           写出该路径所在包的 spec-baseline.tsv，即开启书面
+                            规约检查（E0953）的文件。尚无该文件：列出每个
+                            没有书面规约的函数。已有该文件：删除不指向这类
+                            函数的行；从不添加行
   --target <triple>         按该目标求值（同 compile --target），从而修复
                             该目标的平台分支（默认：宿主平台）
   --std-path <dir>          覆盖 std 库目录
@@ -12301,7 +12444,8 @@ Examples:
   $ yo fix . --module-names --dry-run
   $ yo fix ./src --generic-bounds
   $ yo fix . --sink
-  $ yo fix ./tests --loop-clauses`
+  $ yo fix ./tests --loop-clauses
+  $ yo fix . --spec-baseline`
       )
     ),
     "check" => Option(String).Some(
