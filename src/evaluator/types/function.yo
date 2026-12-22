@@ -48,7 +48,7 @@ pragma(Pragma.AllowUnsafe);
 }
 :: import("../../expr.yo");
 { new_expr_info, expr_info_table_get, expr_info_table_set, expr_info_adopt_env, adopt_receiver_struct_instance, some_resolution, lookup_trait_ctor_fid, lookup_trait_type_args } :: import("../../expr-info.yo");
-{ Environment, make_environment, Variable, get_variables_from_env, add_variable_to_env, add_where_clause_constraint_for_type_application, snapshot_env, copy_env_frames, env_adopt, variable_value_type } :: import("../../env.yo");
+{ Environment, make_environment, Variable, get_variables_from_env, add_variable_to_env, add_where_clause_constraint_for_type_application, snapshot_env, copy_env_frames, env_adopt, variable_value_type, copy_clause_scope, drop_clause_scope, clause_scope_of, register_clause_scope } :: import("../../env.yo");
 { EvalContext, ExpectedTypeCtx, force_pending_impls_for_type_name, type_head_name_for_impl_forcing, call_function_value_marker } :: import("../context.yo");
 { EvalValue, EvalValueNode, create_type_value, create_unknown_val, is_type_value, is_runtime_only_unknown_val } :: import("../../value.yo");
 { t_binder_slot, some_t_bounds, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, SharedList, t_maybe_sized_kind, is_maybe_sized_kind, t_slot, t_slot_pointee, slot_pointee_at, t_origin_named, t_origin_elided, t_origin_kind, t_reference_with_origin, is_origin_kind, t_reference, t_slot_is_borrow, t_slot_is_mut_ref, type_spells_origin, t_value_slot, is_static_origin } :: import("../../types/definitions.yo");
@@ -730,6 +730,7 @@ get_func_decreases_expr :: (fn(func_id : &String) -> Option(AstExpr))(
 );
 /// Re-key both contract tables from the fn-type-expr id to the FuncVal id.
 copy_func_contract_exprs :: (fn(from_id : &String, to_id : &String) -> unit)({
+  copy_clause_scope(from_id, to_id);
   match(
     g_func_requires_exprs.with({ from_id : &from_id.* }(m) => m.get(from_id.clone()).cloned()),
     .Some(preds) => {
@@ -830,10 +831,14 @@ get_func_return_label :: (fn(func_id : &String) -> Option(String))(
 /// Register all three contract artifacts under one id: the contract a
 /// function literal inherits from the trait member it implements
 /// (calls/function-type.yo for a `fn(...)` literal,
-/// values/anonymous-function.yo for a closure literal).
+/// values/anonymous-function.yo for a closure literal). The clauses keep the
+/// scope the trait declared them in, `scope_id`'s (`clause_scope_of`);
+/// `names` are the literal's parameters, which they read in its body.
 register_func_contracts_bundle :: (
-  fn(func_id : &String, reqs : &ArrayList(AstExpr), enss : &ArrayList(AstExpr), ret : &Option(String)) -> unit
+  fn(func_id : &String, reqs : &ArrayList(AstExpr), enss : &ArrayList(AstExpr), ret : &Option(String), scope_id : &String, names : &ArrayList(String)) -> unit
 )({
+  record_owned_func_id(func_id.clone());
+  match(clause_scope_of(scope_id), .Some(s) => register_clause_scope(func_id, &s.env, names), .None => ());
   register_func_requires_exprs(func_id.clone(), reqs);
   register_func_ensures_exprs(func_id.clone(), enss);
   register_func_return_label(func_id.clone(), ret);
@@ -6790,6 +6795,7 @@ purge_function_side_tables :: (fn(ids : &ArrayList(String)) -> unit)({
         _r9 := g_func_where_constraints.with_mut({ id_r9 }(m) => m.remove(&id_r9));
         id_r10 := id.clone();
         _r10 := g_func_where_clause_exprs.with_mut({ id_r10 }(m) => m.remove(&id_r10));
+        drop_clause_scope(&id);
         id_r11 := id.clone();
         _r11 := g_func_requires_exprs.with_mut({ id_r11 }(m) => m.remove(&id_r11));
         id_r12 := id.clone();

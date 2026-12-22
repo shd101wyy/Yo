@@ -16,7 +16,8 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { AstExpr, ExprId, ast_expr_token, ast_expr_id, ast_expr_is_atom } :: import("../../expr.yo");
-{ FunctionGenerationContext, sm_owns_fnonce_captures, sm_lowering_note_moved_read, shadow_binding_c_name } :: import("../functions/context.yo");
+{ is_any_temp_variable_name } :: import("../../utils.yo");
+{ FunctionGenerationContext, sm_owns_fnonce_captures, sm_lowering_note_moved_read, shadow_binding_c_name, drop_target_is_being_initialized } :: import("../functions/context.yo");
 { _call_generate_expr } :: import("./dispatch.yo");
 { generate_comptime_value } :: import("./comptime-value.yo");
 { check_variable_is_closure_captured } :: import("./closures.yo");
@@ -397,7 +398,21 @@ _emit_loop_body_drops_before_exit :: (fn(context : &mut FunctionGenerationContex
                     ),
                     .None => false
                   );
-                  if(moved_here, {
+                  // A binding whose initializer this exit lies in, or one
+                  // declared after the exit, holds nothing yet. A pattern
+                  // binding of its name may be in scope here, so the
+                  // block-scope stack below cannot tell; return points
+                  // compare the positions too. A temporary's name is its own,
+                  // and its token need not follow the statement it serves
+                  // (issues/fixed/2026-12-22-an-exit-inside-a-binding-s-initializer-drops-the-pattern-binding-of-the-same-name.md).
+                  declared_later := (
+                    !is_any_temp_variable_name(&var_name) && match(
+                      match(&exit_vars, .Some(xv) => xv.last().cloned(), .None => Option(Variable).None),
+                      .Some(lv) => match(lv.*.initialized_at_token(), .Some(it) => ((it.*.module_path == exit_tok.*.module_path) && (it.*.character > exit_tok.*.character)), .None => false),
+                      .None => false
+                    )
+                  );
+                  if(moved_here || declared_later || drop_target_is_being_initialized(&drop_expr, context), {
                     sk = true;
                   }, if(!in_slot && !context.base.declared_scopes.*.with({ &c_name }(ds_s) => scope_stack_contains(ds_s, c_name)), {
                     sk = true;
