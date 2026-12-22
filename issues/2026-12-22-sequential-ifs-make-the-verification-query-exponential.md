@@ -12,20 +12,48 @@ v0.2.91 (`yo verify`, and `yo check` since proving became part of it, #2564).
 { assert } :: import("std/assert");
 f :: (fn(x : usize) -> usize)({
   mut(acc) := x;
-  if(acc > usize(3), { acc = (acc + usize(1)); });
-  if(acc > usize(3), { acc = (acc + usize(1)); });
-  if(acc > usize(3), { acc = (acc + usize(1)); });
-  if(acc > usize(3), { acc = (acc + usize(1)); });
-  if(acc > usize(3), { acc = (acc + usize(1)); });
-  if(acc > usize(3), { acc = (acc + usize(1)); });
-  if(acc > usize(3), { acc = (acc + usize(1)); });
-  if(acc > usize(3), { acc = (acc + usize(1)); });
-  if(acc > usize(3), { acc = (acc + usize(1)); });
-  if(acc > usize(3), { acc = (acc + usize(1)); });
-  if(acc > usize(3), { acc = (acc + usize(1)); });
-  if(acc > usize(3), { acc = (acc + usize(1)); });
-  if(acc > usize(3), { acc = (acc + usize(1)); });
-  if(acc > usize(3), { acc = (acc + usize(1)); });
+  if(acc > usize(3), {
+    acc = (acc + usize(1));
+  });
+  if(acc > usize(3), {
+    acc = (acc + usize(1));
+  });
+  if(acc > usize(3), {
+    acc = (acc + usize(1));
+  });
+  if(acc > usize(3), {
+    acc = (acc + usize(1));
+  });
+  if(acc > usize(3), {
+    acc = (acc + usize(1));
+  });
+  if(acc > usize(3), {
+    acc = (acc + usize(1));
+  });
+  if(acc > usize(3), {
+    acc = (acc + usize(1));
+  });
+  if(acc > usize(3), {
+    acc = (acc + usize(1));
+  });
+  if(acc > usize(3), {
+    acc = (acc + usize(1));
+  });
+  if(acc > usize(3), {
+    acc = (acc + usize(1));
+  });
+  if(acc > usize(3), {
+    acc = (acc + usize(1));
+  });
+  if(acc > usize(3), {
+    acc = (acc + usize(1));
+  });
+  if(acc > usize(3), {
+    acc = (acc + usize(1));
+  });
+  if(acc > usize(3), {
+    acc = (acc + usize(1));
+  });
   assert(acc >= usize(0), "acc");
   acc
 });
