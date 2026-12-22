@@ -60,6 +60,47 @@ static inline void __yo_fs_3057…(__yo_t_7015…* __yo_v_t, __yo_t_4850…* __y
 - `…-pos.yo` (positive control): the same `via` and trait at `T := S`, `S` a plain struct with a plain impl; compiles
   and prints `OUT: 3`.
 
+Second reproducer (2026-12-22, seed v0.2.91): the forwarded reference is the RECEIVER, `s : &S` in `s.get()`. The same C
+error, with one parameter:
+
+```yo
+{ assert } :: import("std/assert");
+W :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &(i32, p)));
+Get :: trait(get : (fn(self : &Self) -> i32));
+impl(generic(p : Origin), W(p), Get(get : (fn(self : &Self) -> i32)(self.r.*)));
+_g :: (fn(generic(S : Type), s : &S, where(S <: Get)) -> i32)(s.get());
+main :: (fn() -> unit)({
+  x := i32(7);
+  src := W(x)(r : &x);
+  assert(_g(&src) == i32(7), "read");
+});
+export(main);
+```
+
+`_g` at a plain struct with a plain impl compiles and runs, whether the member returns `i32`, `Option(i32)` or `Option(&i32)`,
+and whether the trait takes a type argument or an associated type; over `W(p)` it fails for `i32` and for
+`Option(Self.Item)`. So every generic body that reads an iterator-like source of borrows through `s : &S` is refused by
+the C compiler.
+
+The impl need not be generic over an origin: a plain impl whose trait argument is a reference is refused by the C
+compiler too (`passing 'P *' to parameter of incompatible type 'P'`: here the receiver has one pointer too many against a
+by-value parameter) when the caller binds that argument to a reference with an origin (`e : E` with `E := &(i32, x)`); with `Get(i32)` and `E := i32`
+the same program runs.
+
+```yo
+{ assert } :: import("std/assert");
+P :: struct(v : i32);
+Get :: (fn(comptime(E) : Type) -> comptime(Trait))(trait(get : (fn(self : &Self) -> i32)));
+impl(P, Get(&i32)(get : (fn(self : &Self) -> i32)(self.v)));
+_g :: (fn(generic(S : Type, E : Type), e : E, s : &S, where(S <: Get(E))) -> i32)(s.get());
+main :: (fn() -> unit)({
+  x := i32(7);
+  src := P(v : i32(7));
+  assert(_g(&x, &src) == i32(7), "read");
+});
+export(main);
+```
+
 ## The family (develop `64f33c710`)
 
 | Shape | Verdict | Correct |
