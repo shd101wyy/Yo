@@ -40,6 +40,7 @@ _(env : warm_dbg_env) :: import("std/env");
   ArtifactKind,
   BuildArtifact,
   BuildTestSuite,
+  BuildDocConfig,
   BuildRegistry,
   BuildSystemLibrary,
   take_build_registry,
@@ -64,7 +65,6 @@ _(env : warm_dbg_env) :: import("std/env");
 } :: import("./manifest.yo");
 { ResolveMode, ResolveOptions, resolve_and_fetch } :: import("./resolver.yo");
 { resolve_all_system_libraries } :: import("./pkg-config.yo");
-{ DocCommandOptions, run_doc } :: import("./doc-command.yo");
 { parse_target, host_target, is_target_windows, is_target_macos, is_target_wasm, _find_available_compiler } :: import("./target.yo");
 { RefCell } :: import("std/sync/refcell");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
@@ -2472,17 +2472,49 @@ run_test_suite :: (
     })
   })
 );
-/// Run a documentation step, mapping any thrown error to `false`.
-_run_doc_step :: (fn(opts : &DocCommandOptions, io : Io) -> bool)({
-  match(
-    run_doc(opts, io),
-    .Ok(v) => v,
-    .Err(doc_err) => {
-      eprintln(`doc step failed: ${doc_err.*.to_string()}`);
-      return(false);
-    }
-  );
-  true
+/// The arguments of the `yo doc` child a `build.doc` step runs: the root and the
+/// output directory under the project, then each option the step set.
+///
+/// A child, not a call into `run_doc`: `run_build` calls `mm_reset` after it
+/// has evaluated `build.yo`, and a prelude loaded again in one process
+/// registers every impl a second time, after which no `std` module imports
+/// (issues/fixed/2026-12-22-a-build-doc-step-fails-on-a-module-that-imports-std.md).
+_doc_step_argv :: (
+  fn(cfg : &BuildDocConfig, project_dir : &String, verbose : bool, ensures(r.len() >= usize(4))) -> (r : ArrayList(String))
+)({
+  dir := Path.new(project_dir.as_str());
+  argv := ArrayList(String).new();
+  argv.push(String.from("doc"));
+  argv.push(dir.join(Path.new(cfg.root.as_str())).to_string());
+  argv.push(String.from("-o"));
+  argv.push(dir.join(Path.new(cfg.output_dir.as_str())).to_string());
+  if(cfg.title.len() > usize(0), {
+    argv.push(String.from("--title"));
+    argv.push(cfg.title.clone());
+  });
+  if(cfg.format.len() > usize(0), {
+    argv.push(String.from("--format"));
+    argv.push(cfg.format.clone());
+  });
+  if(cfg.version.len() > usize(0), {
+    argv.push(String.from("--version"));
+    argv.push(cfg.version.clone());
+  });
+  if(cfg.logo.len() > usize(0), {
+    argv.push(String.from("--logo"));
+    argv.push(cfg.logo.clone());
+  });
+  if(cfg.favicon.len() > usize(0), {
+    argv.push(String.from("--favicon"));
+    argv.push(cfg.favicon.clone());
+  });
+  if(cfg.include_private, {
+    argv.push(String.from("--document-private"));
+  });
+  if(verbose, {
+    argv.push(String.from("-v"));
+  });
+  argv
 });
 /// Append every element of `src` onto `dst` (ArrayList has no extend()).
 _push_all_strings :: (fn(dst : &mut ArrayList(String), src : &ArrayList(String)) -> unit)({
@@ -2606,33 +2638,26 @@ execute_node :: (
           .None => (),
           .Some(doc_cfg) => {
             description = `doc ${doc_cfg.name}`;
-            // Actually generate the documentation. Previously this arm
-            // printed success and ran nothing — `yo init` scaffolds a doc
-            // step, so every scaffolded project's `yo build doc` was hollow.
             println(`Generating documentation: ${doc_cfg.name}`);
-            doc_root := Path.new(ctx.*.project_dir.as_str()).join(Path.new(doc_cfg.root.as_str())).to_string();
-            doc_out := Path.new(ctx.*.project_dir.as_str()).join(Path.new(doc_cfg.output_dir.as_str())).to_string();
-            doc_fmt := if(doc_cfg.format.len() == usize(0), String.from("html"), doc_cfg.format.clone());
-            doc_ok := _run_doc_step(
-              DocCommandOptions(
-                input : doc_root,
-                output_dir : doc_out,
-                include_private : doc_cfg.include_private,
-                verbose : ctx.*.verbose,
-                title : doc_cfg.title.clone(),
-                format : doc_fmt,
-                version : doc_cfg.version.clone(),
-                logo : doc_cfg.logo.clone(),
-                favicon : doc_cfg.favicon.clone(),
-                // No build-step opt-in this generation: `__yo_build_doc`'s
-                // ten-argument builtin signature is seed-frozen, and a doc
-                // step whose modules fail evaluation SHOULD fail the build —
-                // `yo doc --allow-token-only` is the escape hatch.
-                allow_token_only : false
-              ),
-              io
+            mut(cmd) := Command.new(_self_exe().as_str());
+            // `--std-path` is a global flag the child strips before dispatch
+            // (the compile_artifact forwarding above has the rationale).
+            match(
+              get_std_path_override(),
+              .Some(sp) => {
+                cmd = cmd.arg("--std-path");
+                cmd = cmd.arg(sp.as_str());
+              },
+              .None => ()
             );
-            if(!doc_ok, {
+            doc_argv := _doc_step_argv(&doc_cfg, &ctx.*.project_dir, ctx.*.verbose);
+            for(&doc_argv, a => {
+              cmd = cmd.arg(a.as_str());
+            });
+            // Streamed, not captured: the child names the module it failed on.
+            st := try(e.await(cmd.status(e)));
+            if(!st.success(), {
+              eprintln(`Error: Documentation failed (exit ${st.code().unwrap_or(i32(-1))})`);
               success = false;
             });
           }
