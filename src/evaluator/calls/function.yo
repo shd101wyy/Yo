@@ -105,6 +105,7 @@ pragma(Pragma.AllowUnsafe);
 {
   EvalContext,
   ExpectedTypeCtx,
+  CallerSelf,
   FuncOrAsyncBlockCtx,
   FuncOrAsyncBlockKind,
   TypeCallResult,
@@ -13934,7 +13935,11 @@ _evaluate_function_call_unanchored :: (
       // create_specialized only reconstructs `ctx.self_type` from a param NAMED
       // `self` (helper.yo); the `!=` lambda's first param is `lhs`, so without
       // this its body emits "// Failed to transpile Self.(==)".
+      // The operands are the caller's expressions: `Self` in one is the
+      // caller's, and in a nested call's argument too
+      // (issues/fixed/2026-12-23-self-in-an-operators-right-operand-is-the-left-operands-type.md).
       saved_op_self := ctx.self_type.clone();
+      ctx.pending_caller_self = Option(CallerSelf).Some(CallerSelf(self_type : saved_op_self.clone()));
       ctx.self_type = Option(TypeValue).Some(Rc.clone(receiver_ty));
       // Trapped: the restores below must run on EVERY exit. A matched
       // operator whose specialized body throws (Rc's `==` on a payload

@@ -276,6 +276,9 @@ derive(CapturedVarInfo, Clone);
 // ---------------------------------------------------------------------------
 // Specializing function state
 // ---------------------------------------------------------------------------
+/// What `Self` means where a call is written: `.None` outside every type.
+CallerSelf :: struct(self_type : Option(TypeValue));
+derive(CallerSelf, Clone);
 /// Tracks a single in-progress generic function specialization.
 SpecializingFunctionInfo :: struct(
   original_func_id : String,
@@ -561,6 +564,12 @@ EvalContext :: (
     /// specialization behavior broadly (measured: fs/temp + sys/bufio runtime
     /// regressions).
     pending_method_self_type : Option(TypeValue),
+    /// One-shot, like `pending_method_self_type`: what `Self` means where a
+    /// call is written, set by a dispatch that sets `self_type` to the
+    /// receiver for the callee's body (an operator) and consumed at the entry
+    /// of `try_to_call_function_with_arguments`, which evaluates the argument
+    /// expressions under it.
+    pending_caller_self : Option(CallerSelf),
     /// One-shot hint for a `name := .Variant(…)` statement whose enum type is
     /// not knowable from the right-hand side alone: `evaluate_begin_expression`
     /// looks ahead in the block for the local's first typed use
@@ -614,7 +623,8 @@ eval_context_new :: (fn(std_path : &String, module_path : &String) -> EvalContex
     comptime_fn_caches : ArrayList(ComptimeFnCacheEntry).new(),
     current_impl_trait_field_labels : ArrayList(String).new(),
     current_impl_trait_field_types : ArrayList(TypeValue).new(),
-    pending_method_self_type : Option(TypeValue).None
+    pending_method_self_type : Option(TypeValue).None,
+    pending_caller_self : Option(CallerSelf).None
   )
 );
 // ---------------------------------------------------------------------------
@@ -2202,7 +2212,8 @@ copy_eval_context :: (fn(ctx : &EvalContext) -> EvalContext)(
     comptime_fn_caches : ctx.comptime_fn_caches.clone(),
     current_impl_trait_field_labels : ctx.current_impl_trait_field_labels.clone(),
     current_impl_trait_field_types : ctx.current_impl_trait_field_types.clone(),
-    pending_method_self_type : ctx.pending_method_self_type.clone()
+    pending_method_self_type : ctx.pending_method_self_type.clone(),
+    pending_caller_self : ctx.pending_caller_self.clone()
   )
 );
 /// The syntactic head name of an `impl` receiver: the atom itself, the callee
@@ -4389,7 +4400,8 @@ create_function_body_evaluation_context :: (
     comptime_fn_caches : ctx.comptime_fn_caches.clone(),
     current_impl_trait_field_labels : ctx.current_impl_trait_field_labels.clone(),
     current_impl_trait_field_types : ctx.current_impl_trait_field_types.clone(),
-    pending_method_self_type : Option(TypeValue).None
+    pending_method_self_type : Option(TypeValue).None,
+    pending_caller_self : Option(CallerSelf).None
   )
 });
 
@@ -4438,6 +4450,7 @@ export(
   LoopFlowSnapshot,
   LoopBodyCtx,
   ExpectedTypeCtx,
+  CallerSelf,
   InheritedContract,
   CaptureUsage,
   CapturedVarInfo,
