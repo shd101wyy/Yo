@@ -65,7 +65,7 @@ any page named here; `yo context --docs` lists them.
 - [SHARED_OWNERSHIP](./SHARED_OWNERSHIP.md): `Rc`, `Box`, `RefCell`, `Weak`,
   `Copy`, move-only values and `Drop`.
 - [MEMORY_SAFETY](./MEMORY_SAFETY.md): the safe/unsafe contract,
-  `pragma(Pragma.AllowUnsafe)` and `yo unsafe-report`.
+  `unsafe(...)` and `yo unsafe-report`.
 - [ARC](./ARC.md): `Arc(T)`, atomically counted shared ownership.
 - [WEAK](./WEAK.md): `Weak(T)` and `ArcWeak(T)`, non-owning handles that break
   cycles.

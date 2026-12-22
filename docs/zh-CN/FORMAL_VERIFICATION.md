@@ -607,7 +607,7 @@ NonZero :: (fn(comptime(T) : Type, where(T <: Integer)) -> comptime(Type))(refin
 谓词进行假设/证明（类型本身保持嵌套可区分）。值经运行期闸门构造 ——
 `check_non_zero(x)` / `check_bounded(x, lo, hi)` 返回
 `Option(Refined)` —— 或经可信强转 `unchecked_non_zero(x)` /
-`unchecked(p, x)`（配合 `pragma(Pragma.AllowUnsafe)`）。返回 comptime
+`unchecked(p, x)`（在 `unsafe(...)` 里调用）。返回 comptime
 的函数要求所有参数均为 comptime，因此通用包装器的谓词参数写作
 `comptime(p)`；而 comptime 谓词永远无法在运行期被*调用* —— 这正是各
 族闸门将谓词内联书写、而非以运行期值接收 ghost 的原因。

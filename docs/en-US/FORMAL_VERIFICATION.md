@@ -852,7 +852,7 @@ verifier assumes/proves every predicate in the chain (the type itself
 stays nested-distinct). Values are constructed through the runtime
 gates — `check_non_zero(x)` / `check_bounded(x, lo, hi)` return
 `Option(Refined)` — or the trusted casts `unchecked_non_zero(x)` /
-`unchecked(p, x)` (pair with `pragma(Pragma.AllowUnsafe)`). A
+`unchecked(p, x)`, called inside `unsafe(...)`. A
 comptime-returning function requires all parameters comptime, so the
 general wrapper spells its predicate parameter `comptime(p)`; a
 comptime predicate can never be *called* at runtime, which is why the

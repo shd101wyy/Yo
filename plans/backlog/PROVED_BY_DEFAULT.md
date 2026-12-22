@@ -87,6 +87,17 @@ is the design, and its steps carry UW:
   pragma lines, the variant and the registry deleted; `Io`/`Allocator` behind
   `from_raw`; MEMORY_SAFETY, the docs in both languages, the pack, `yo explain`, the
   CLI cases). The freeze moves to v0.2.94.
+- **UA-A as built** (v0.2.92). The region is lexical: a raw operation's token lies
+  between the parentheses of an `unsafe(` written in the same module
+  (`unsafe_gate`, `src/evaluator/memory-safety.yo`), so a caller's wrap admits nothing
+  in a generic body. E1001 is the gate, E1002 (an empty wrap) only the lint: it is not
+  judged in text evaluated once per instance (a generic function or `impl`, a trait's
+  default body), since one instance may need the wrap and another not. Judging the
+  union over all instances is UA-B's. A borrow through a pointer is
+  `r := unsafe(&p.*)`; only a `*` hop over a raw pointer is exempt from the borrow
+  rules there. RV-1's count is its own file, `unsafe-baseline.tsv`
+  (`yo unsafe-report <dir> --write-baseline`), which `yo build` checks for the
+  building package's modules and std's.
 
 ## 4. The transition
 

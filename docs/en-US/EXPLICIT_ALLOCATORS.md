@@ -36,8 +36,8 @@ These are two separate concerns:
 
 What Yo does not check is the allocator's own lifetime against its blocks:
 its context and vtable must outlive every block it handed out. A state that
-`ctx` points at must also outlive every `Allocator` value built from it; in a
-safe file the compiler rejects storing such a value anywhere that outlives the
+`ctx` points at must also outlive every `Allocator` value built from it;
+outside `unsafe(...)` the compiler rejects storing such a value anywhere that outlives the
 binding it was built from (see
 [Writing your own allocator](#writing-your-own-allocator) and
 [MEMORY_SAFETY.md](./MEMORY_SAFETY.md#explicit-allocators)).
@@ -96,9 +96,8 @@ c := Arc.new(i32(3), alloc : .Some(a));
 
 A function that lets its caller place what it creates declares the same
 defaulted parameter and passes it on. `Allocator`, `Option(Allocator)` and a
-struct holding one are opaque handles, so they are legal parameter types in a
-safe file (one without `pragma(Pragma.AllowUnsafe)`); using the handle's raw
-words, as `a.alloc(n, align)` does, still needs the pragma:
+struct holding one are opaque handles, and a call that passes
+one needs no `unsafe(...)`:
 
 ```yo
 { ArrayList } :: import("std/collections/array-list");
@@ -746,7 +745,7 @@ export(main);
 - **The region is a static.** `_HEAP` is a zero-filled `::` array, so it lands
   in the program's zeroed data and needs no `malloc`, no mapping and no call at
   startup; the heap sets up its control block on the first allocation. Taking
-  its address needs `pragma(Pragma.AllowUnsafe)`.
+  its address goes inside `unsafe(...)`.
 - **The size is checked at compile time**: 64 KiB (65,536 bytes) to 4 GiB less
   17 bytes (4,294,967,279), on every target.
 - **Running out is an ordinary, reproducible event.** An allocation the region
@@ -889,9 +888,9 @@ for the prefix (`max(16, align)` bytes) plus what the caller wanted, aligned
 to `max(16, align)`, and manages the prefix itself. A reference-counted cell
 placed by an `alloc` argument carries 16 more bytes in front of the owner,
 recording the cell's size and alignment for its release, so its prefix is
-`max(32, align)` bytes. Implementing `AllocOps` handles raw pointers, so the
-file needs `pragma(Pragma.AllowUnsafe);`. Using an allocator, through an
-`alloc` argument, does not, and neither does `Allocator.from`.
+`max(32, align)` bytes. Implementing `AllocOps` handles raw pointers, so its
+reads, writes and frees go inside `unsafe(...)`. Using an allocator, through an
+`alloc` argument, needs no wrap, and neither does `Allocator.from`.
 
 A counting allocator that forwards to the global allocator, over a local
 state:
@@ -952,8 +951,8 @@ which is what `from_raw` asks. A state declared at module level
 
 ## The low-level `Allocator` API
 
-These all need `pragma(Pragma.AllowUnsafe);`, because they hand out or take
-raw pointers:
+These hand out or take raw pointers. Holding the pointer is legal anywhere; a
+call that takes one (`realloc`, `free`, `owner_of`) goes inside `unsafe(...)`:
 
 | Call                            | What it does                                                         |
 | ------------------------------- | -------------------------------------------------------------------- |
@@ -976,7 +975,8 @@ and never release such a block with `GlobalAllocator.free`.
 for values of one type, with no header per item. `create(v)` moves `v` into a
 free slot and returns its address as a `*T`; `destroy(p)` drops the value in
 place and puts the slot back, and the next `create` reuses it. Both are O(1).
-The items are raw pointers, so the file needs `pragma(Pragma.AllowUnsafe);`:
+The items are raw pointers, so `destroy(p)` and every read of an item go inside
+`unsafe(...)`:
 
 ```yo
 pragma(Pragma.AllowUnsafe);

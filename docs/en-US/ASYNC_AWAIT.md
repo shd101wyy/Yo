@@ -207,8 +207,8 @@ argument and calls the table (`std/sys/file`'s `read(fd, buf, size, offset, io)`
 A test can hand code a different `Io`, for example one that fakes the clock or
 scripts a peer, built from the native value or from its own table. Never
 construct one yourself outside a test: `Io.native()`, the calling thread's
-native `Io`, needs `pragma(Pragma.AllowUnsafe)` and exists for the runtime's
-entry points.
+native `Io`, goes inside `unsafe(...)` and exists for the runtime's entry
+points.
 
 ### API
 
@@ -413,7 +413,7 @@ impl(
   await : __yo_io_await,   // (fut : Impl(Future(T))) -> T
   state : __yo_io_state,   // (fut : &Impl(Future(T))) -> FutureState
   spawn : __yo_io_spawn,   // (fut : Impl(Future(T))) -> JoinHandle(T)
-  native : __yo_io_native  // () -> Io, under pragma(Pragma.AllowUnsafe)
+  native : __yo_io_native  // () -> Io, called inside unsafe(...)
 );
 ```
 

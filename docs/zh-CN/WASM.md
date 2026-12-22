@@ -57,7 +57,7 @@ WebAssembly 模块通过普通的 C 函数与 JavaScript 交互。Yo 的 `&str`�
   因此 `-sEXPORTED_FUNCTIONS=_transform` 能找到它。忘记导出的函数会得到一个改编过的名字，
   链接时报错 `wasm-ld: error: symbol exported via --export not found: transform`。
 - **库不需要 `main`。** 只导出 API 函数即可。
-- **裸指针类型需要在文件顶部声明 `pragma(Pragma.AllowUnsafe);`**，并且每一次解引用或指针
+- **裸指针参数是普通的参数类型**，每一次解引用或指针
   偏移都要放在 `unsafe(...)` 里（见 [MEMORY_SAFETY.md](./MEMORY_SAFETY.md)）。
 
 在 `wasm32` 上，参数类型对应到 C、再对应到 JavaScript 数值的方式如下：

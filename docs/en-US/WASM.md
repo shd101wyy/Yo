@@ -63,8 +63,8 @@ boundary carries only integers, floats and raw pointers.
   it. A function you forget to export gets a mangled name, and the link fails
   with `wasm-ld: error: symbol exported via --export not found: transform`.
 - **A library needs no `main`.** Export the API functions and nothing else.
-- **Raw pointer types need `pragma(Pragma.AllowUnsafe);`** at the top of the
-  file, and every dereference or pointer offset sits inside `unsafe(...)`
+- **A raw pointer parameter is an ordinary parameter type**, and every
+  dereference or pointer offset sits inside `unsafe(...)`
   ([MEMORY_SAFETY.md](./MEMORY_SAFETY.md)).
 
 On `wasm32` the parameter types map to C, and from there to JavaScript numbers,

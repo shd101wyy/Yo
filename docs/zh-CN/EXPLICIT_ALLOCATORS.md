@@ -29,7 +29,7 @@ Yo 用引用计数管理内存：对象在最后一个引用消失时被释放�
   也会回到正确的地方。不可能把块释放到错误的分配器里。
 
 Yo 不检查的是分配器自身相对于它的块的生命周期：它的上下文和 vtable 必须比它分配出去的每个块
-活得更久。`ctx` 指向的状态还必须比由它构造的每个 `Allocator` 值活得更久；在安全文件中，
+活得更久。`ctx` 指向的状态还必须比由它构造的每个 `Allocator` 值活得更久；在 `unsafe(...)` 之外，
 编译器拒绝把这样的值存储到任何比构造它的绑定活得更久的位置（见[编写自己的分配器](#编写自己的分配器)和
 [MEMORY_SAFETY.md](./MEMORY_SAFETY.md#显式分配器)）。
 
@@ -83,9 +83,8 @@ c := Arc.new(i32(3), alloc : .Some(a));
 ```
 
 一个允许调用方放置其所创建对象的函数，声明同样带默认值的参数并把它传下去。
-`Allocator`、`Option(Allocator)` 以及持有它的结构体都是不透明句柄，因此在安全文件
-（没有 `pragma(Pragma.AllowUnsafe)` 的文件）中可以作为参数类型；而使用句柄的裸字段，
-例如 `a.alloc(n, align)`，仍然需要该 pragma：
+`Allocator`、`Option(Allocator)` 以及持有它的结构体都是不透明句柄，传递它们的调用
+不需要 `unsafe(...)`：
 
 ```yo
 { ArrayList } :: import("std/collections/array-list");
@@ -666,7 +665,7 @@ export(main);
 
 - **区域是静态变量。** `_HEAP` 是一个用零填充的 `::` 数组，所以它落在程序的零初始化
   数据中，不需要 `malloc`、映射或启动时的调用；堆在第一次分配时设置控制块。取它的地址
-  需要 `pragma(Pragma.AllowUnsafe)`。
+  要写在 `unsafe(...)` 里。
 - **大小在编译期检查**：64 KiB（65,536 字节）到 4 GiB 减 17 字节（4,294,967,279），
   对所有目标都一样。
 - **耗尽是普通的、可复现的事件。** 区域无法满足的分配以
@@ -788,7 +787,7 @@ AllocOps :: trait(
 （`max(16, align)` 字节）加上调用方所需的字节，按 `max(16, align)` 对齐，并自己管理
 前缀。由 `alloc` 参数放置的引用计数单元在所有者前面还多带 16 字节，记录单元的大小和
 对齐供释放使用，所以它的前缀是 `max(32, align)` 字节。实现 `AllocOps` 需要处理裸指针，
-所以文件需要 `pragma(Pragma.AllowUnsafe);`；通过 `alloc` 参数*使用*分配器则不需要，
+所以其中的读取、写入和释放要写在 `unsafe(...)` 里；通过 `alloc` 参数*使用*分配器则不需要，
 `Allocator.from` 也不需要。
 
 一个转发给全局分配器、状态为局部变量的计数分配器：
@@ -847,7 +846,8 @@ export(main);
 
 ## 底层 `Allocator` API
 
-以下调用都会交出或接收裸指针，因此都需要 `pragma(Pragma.AllowUnsafe);`：
+以下调用会交出或接收裸指针。在任何地方都可以持有指针；接收指针的调用
+（`realloc`、`free`、`owner_of`）要写在 `unsafe(...)` 里：
 
 | 调用                            | 作用                                                                 |
 | ------------------------------- | -------------------------------------------------------------------- |
@@ -864,7 +864,7 @@ export(main);
 
 ## 单一类型的对象池：`MemoryPool`
 
-`std/heap/pool` 的 `MemoryPool(T)` 对应 Zig 的 `std.heap.MemoryPool`：为同一类型的值提供等大的槽位，每个元素不带头部。`create(v)` 把 `v` 移入一个空闲槽位，并以 `*T` 返回其地址；`destroy(p)` 原地析构该值并归还槽位，下一次 `create` 会复用它。两者都是 O(1)。元素是裸指针，所以文件需要 `pragma(Pragma.AllowUnsafe);`：
+`std/heap/pool` 的 `MemoryPool(T)` 对应 Zig 的 `std.heap.MemoryPool`：为同一类型的值提供等大的槽位，每个元素不带头部。`create(v)` 把 `v` 移入一个空闲槽位，并以 `*T` 返回其地址；`destroy(p)` 原地析构该值并归还槽位，下一次 `create` 会复用它。两者都是 O(1)。元素是裸指针，所以 `destroy(p)` 和对元素的每次读取都要写在 `unsafe(...)` 里：
 
 ```yo
 pragma(Pragma.AllowUnsafe);
