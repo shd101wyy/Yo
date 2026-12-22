@@ -51,6 +51,26 @@ export(main);
 error[E1301]: internal compiler error: return expression missing temporary variable name
 ```
 
+A third one was hidden by the first: a generic function that returns its own `T` rejects the same body, also with or
+without an `ensures`:
+
+```yo
+{ panic } :: import("std/assert");
+same :: (fn(generic(T : Type), x : T) -> T)({
+  panic("todo")
+});
+main :: (fn() -> unit)({
+  _ := same(i32(2));
+});
+export(main);
+```
+
+```text
+error[E0604]: Incompatible function return type for:
+- Expected: T
+- Given  : never
+```
+
 ## Root cause
 
 `_checked_exit` (`src/evaluator/builtins/contracts.yo`) checks an exit by binding its value,
@@ -67,12 +87,18 @@ The second one: `attach_temp_variable_to_expr` gives a `never` expression no tem
 `void`, and `generate_return` (`src/codegen/exprs/return.yo`) treated a missing temporary as a compiler error for
 every type but `unit`.
 
+The third one: a generic body is checked against its declared result at its definition (`dg_check_result` in
+`src/evaluator/calls/function-type.yo`, and the anonymous twin in `src/evaluator/values/anonymous-function.yo`). A
+concrete type never satisfies a binder `T`, and `never` counted as a concrete type.
+
 ## Fix
 
 - `lower_unreached_contract_exit` also accepts a value of type `never`: the binding is lowered to the value and
   carries the `return` control flow, so the wrapper's block ends there and no assert after it is evaluated or
   emitted. A binding a program wrote is not affected (`is_contract_exit_binding`).
 - `generate_return` emits a `never` argument as a statement and returns nothing after it.
+- The two definition-time result checks skip a body of type `never`, as the concrete path does. A specialization
+  already gives such a body the declared result (`adopt_never_type`).
 
 What is left is a binding the program writes itself, `x := panic("todo")`:
 `issues/2026-12-22-a-binding-of-a-never-value-is-e0901-at-its-use-or-invalid-c.md`.
@@ -80,5 +106,6 @@ What is left is a binding the program writes itself, `x := panic("todo")`:
 ## Test
 
 `tests/contracts-every-return.test.yo`: "a body that is only a panic compiles under an ensures, for a Copy, an
-owned, a reference and a generic result" and "a return whose argument is a panic or an exit compiles with and
+owned, a reference and a generic result", "a generic function whose body is only a panic fits its T result, with and
+without an ensures", and "a return whose argument is a panic or an exit compiles with and
 without an ensures".
