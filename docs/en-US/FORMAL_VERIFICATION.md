@@ -53,6 +53,13 @@ function in a module the command does not prove (std, a dependency) still
 carries usable contracts at the call sites it proves; only its own body goes
 unproved.
 
+A clause means what it means where it is **declared**, at every one of those
+sites. It may name the function's parameters, its result label, its
+`generic(...)` binders and those of the enclosing `impl`, `Self`, and whatever
+the declaring module binds. A constant or a function of the same name in the
+calling module, or in the module that implements the trait, is never read
+instead, and a name the declaring scope does not bind is E0401.
+
 A function declared by `extern(...)` or `c_include(...)` has no body, so it
 carries no contract: a `requires`, `ensures`, `decreases` or `assumed()` there
 is E0947, because nothing would check it. The Yo function that calls the
@@ -936,6 +943,11 @@ leaves the binary only when the build asks for it with `--proved-checks erase`
 `requires` keeps its entry check even then, because a caller the verifier
 never sees (outside the subset, an exported symbol's foreign caller, a call
 through a function value) proves nothing.
+
+A clause that names only compile-time values (`generic` binders, `comptime`
+parameters, `::` constants) has no run-time value to check: it is decided when
+the call is compiled (E1109). `false` refuses the call, and `true` leaves no
+check in that instance.
 
 A clause that cannot run is proof-only and never becomes an assert: one that
 quantifies, uses `==>` or a std/spec ghost collection

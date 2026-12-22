@@ -35,7 +35,7 @@
   branch_init_log_len
 } :: import("../../expr-info.yo");
 { check_loop_flow, snapshot_loop_flow, local_borrow_loop_begin, local_borrow_loop_end, local_borrow_flow_region_begin, local_borrow_flow_region_end } :: import("../utils.yo");
-{ expr_contains_loop_terminator } :: import("../../expr-traversal.yo");
+{ expr_contains_loop_terminator, expr_contains_own_continue } :: import("../../expr-traversal.yo");
 { Environment, env_adopt, variable_value_type, find_variable_in_env } :: import("../../env.yo");
 { get_variables_from_env } :: import("../../env.yo");
 { synthesized_drop_expr } :: import("../../parser.yo");
@@ -314,7 +314,7 @@ evaluate_loop_clause :: (
     clause : &AstExpr,
     env : &Environment,
     ctx : &mut EvalContext,
-    ensures(ctx.is_evaluating_contract_predicate == old(ctx.is_evaluating_contract_predicate))
+    ensures(ctx.spec_context == old(ctx.spec_context))
   ) -> Result(unit, AnyError)
 )({
   args := match(
@@ -328,14 +328,10 @@ evaluate_loop_clause :: (
   (i : usize) = usize(0);
   while(i < args.len(), i = (i + usize(1)), {
     arg := match(args.get(i).cloned(), .Some(a) => a, .None => make_err_expr());
-    // The bracket every contract predicate is evaluated in (specification
-    // context; a name with no binding is an unknown, not an error).
-    prev_pred_flag := ctx.is_evaluating_contract_predicate;
+    // The specification context every contract predicate is evaluated in.
     prev_spec_context := ctx.spec_context;
-    ctx.is_evaluating_contract_predicate = true;
     ctx.spec_context = SpecContext.Spec;
     result := evaluate_begin_expression(&arg, env, ctx, ArrayList(Variable).new(), false);
-    ctx.is_evaluating_contract_predicate = prev_pred_flag;
     ctx.spec_context = prev_spec_context;
     evaluated := try(result);
     if(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)).is_none(), {
@@ -781,6 +777,24 @@ evaluate_while :: (
     // The body never completes normally: its back edges are the `continue`s.
     if(is_runtime_loop, {
       try(check_loop_flow(&loop_ctx, &cond_exit, false, loop_has_normal_exit, &env, expr));
+    });
+    // A `continue` reaches the step even when the body ends in `return` or
+    // `break`: the step is evaluated here, so codegen emits it after the
+    // continue label; without its ExprInfo it emitted nothing and the loop
+    // never advanced
+    // (issues/fixed/2026-12-18-a-while-step-is-dropped-when-the-body-ends-in-return.md).
+    // A `continue` under a branch sets no flag on the body, so the tree is
+    // asked. A body that only continues reaches the `continue` arm below,
+    // which evaluates the step itself.
+    if((has_control_flow(body_info.control_flow(), .Return) || has_control_flow(body_info.control_flow(), .Break)) && (has_control_flow(body_info.control_flow(), .Continue) || expr_contains_own_continue(&body_expr)), {
+      match(
+        &step_expr_opt,
+        .Some(step_expr_rb) => {
+          eval_step_rb := try(evaluate_begin_expression(step_expr_rb, &expr_info_adopt_env(&body_info), ctx, ArrayList(Variable).new(), false));
+          try(_append_step_save_drop(&eval_step_rb, ctx));
+        },
+        .None => ()
+      );
     });
     // --- return ---
     if(has_control_flow(body_info.control_flow(), .Return), {

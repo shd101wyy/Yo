@@ -26,6 +26,11 @@
 # prints the offending line and leaves the judgement to a human.
 #
 # Exit 1 if anything does not resolve, 0 otherwise.
+#
+# SPEED: no check starts a process per doc or per citation. There are about
+# 3000 docs and 9000 citing lines, and a process for each took three minutes;
+# one awk or grep over all of them takes seconds. A process is started only to
+# word a finding.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 fail=0
@@ -50,15 +55,17 @@ fail=0
 # question was COPIED into fixed/ with its questions/ original left behind, and
 # a root-only comparison passed it (issues/fixed/2026-11-30-check-issue-refs-
 # misses-a-doc-duplicated-between-fixed-and-questions.md).
-dup_places=""
-for d in "" fixed retired questions; do
-  for f in issues/${d:+$d/}*.md; do
-    [ -f "$f" ] || continue
-    b=$(basename "$f")
-    [ -z "$d" ] && { [ "$b" = "README.md" ] || [ "$b" = "TRIAGE.md" ]; } && continue
-    dup_places="$dup_places$b ${d:-root}"$'\n'
+dup_places=$(
+  for d in "" fixed retired questions; do
+    for f in issues/${d:+$d/}*.md; do
+      [ -f "$f" ] || continue
+      b=${f##*/}
+      [ -z "$d" ] && { [ "$b" = "README.md" ] || [ "$b" = "TRIAGE.md" ]; } && continue
+      printf '%s %s\n' "$b" "${d:-root}"
+    done
   done
-done
+)
+[ -z "$dup_places" ] || dup_places+=$'\n'
 while IFS= read -r b; do
   [ -n "$b" ] || continue
   where=$(printf '%s' "$dup_places" | awk -v b="$b" '$1 == b { printf "%s%s", (n++ ? ", " : ""), ($2 == "root" ? "issues/" : "issues/" $2 "/") }')
@@ -75,20 +82,26 @@ done < <(printf '%s' "$dup_places" | awk 'NF { n[$1]++ } END { for (b in n) if (
 #
 # Narrow on purpose: a doc that says "was OPEN", "OPEN -> fixed" or carries a
 # FIXED marker in the same line is a normal, honest narration of history.
+closed_docs=()
 for f in issues/fixed/*.md issues/retired/*.md; do
-  [ -f "$f" ] || continue
-  line=$(head -14 "$f" | grep -iE '^\*\*Status' | head -1)
-  case "$line" in
-    *[Ww]as*|*FIXED*|*RETIRED*|*FIX*|*FIXED*) continue;;
-  esac
-  case "$line" in
-    *OPEN*)
-      printf '%s: filed as closed but its status line still reads OPEN\n' "$f"
-      printf '    %s\n' "$(printf '%s' "$line" | cut -c1-100)"
-      fail=1
-      ;;
-  esac
+  [ -f "$f" ] && closed_docs+=("$f")
 done
+# The first status line among each doc's first 14, as `<path><TAB><line>`. The C
+# locale makes `length` and `substr` count bytes, as `cut -c` does.
+while IFS=$'\t' read -r f line; do
+  [ -n "$f" ] || continue
+  printf '%s: filed as closed but its status line still reads OPEN\n' "$f"
+  printf '    %s\n' "$line"
+  fail=1
+done < <(
+  [ ${#closed_docs[@]} -eq 0 ] || LC_ALL=C awk '
+    FNR <= 14 && !(FILENAME in seen) && tolower($0) ~ /^\*\*status/ {
+      seen[FILENAME] = 1
+      if ($0 ~ /[Ww]as|FIX|RETIRED/) next
+      if (index($0, "OPEN")) printf "%s\t%s\n", FILENAME, substr($0, 1, 100)
+    }
+  ' "${closed_docs[@]}"
+)
 
 # ---------------------------------------------------------------------------
 # CHECK 3: every open bug doc carries a Severity verdict, and every doc under
@@ -104,40 +117,78 @@ done
 # but each must carry a ## Recommendation section so the queue is always in a
 # decidable state rather than an open-ended list of options.
 # ---------------------------------------------------------------------------
+open_docs=()
 for f in issues/*.md; do
-  b=$(basename "$f")
+  b=${f##*/}
   [ "$b" = "README.md" ] || [ "$b" = "TRIAGE.md" ] && continue
-  if ! grep -qE '^\*\*Severity:\*\* S[123]' "$f"; then
-    printf '%s: open bug doc with no **Severity:** S1|S2|S3 line (scale: issues/README.md)\n' "$f"
-    fail=1
-  fi
+  open_docs+=("$f")
 done
+# `grep -L` names the docs that have no matching line, in argument order.
+while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  printf '%s: open bug doc with no **Severity:** S1|S2|S3 line (scale: issues/README.md)\n' "$f"
+  fail=1
+done < <([ ${#open_docs[@]} -eq 0 ] || grep -LE '^\*\*Severity:\*\* S[123]' "${open_docs[@]}")
+question_docs=()
 for f in issues/questions/*.md; do
-  [ -f "$f" ] || continue
-  if ! grep -q '^## Recommendation' "$f"; then
-    printf '%s: design question with no ## Recommendation section (state a position for the maintainer)\n' "$f"
-    fail=1
-  fi
-  if grep -qE '^\*\*Severity:\*\* S[123]' "$f"; then
-    printf '%s: questions/ doc carries a Severity line — design decisions are not bugs; drop it\n' "$f"
-    fail=1
-  fi
+  [ -f "$f" ] && question_docs+=("$f")
 done
+# One line per finding, `R <path>` or `S <path>`, in argument order. The work is
+# in END so that an empty doc, which has no line to match, is still reported.
+while read -r kind f; do
+  case "$kind" in
+    R) printf '%s: design question with no ## Recommendation section (state a position for the maintainer)\n' "$f" ;;
+    S) printf '%s: questions/ doc carries a Severity line — design decisions are not bugs; drop it\n' "$f" ;;
+    *) continue ;;
+  esac
+  fail=1
+done < <(
+  [ ${#question_docs[@]} -eq 0 ] || LC_ALL=C awk '
+    /^## Recommendation/ { rec[FILENAME] = 1 }
+    /^\*\*Severity:\*\* S[123]/ { sev[FILENAME] = 1 }
+    END {
+      for (i = 1; i < ARGC; i++) {
+        if (!(ARGV[i] in rec)) print "R " ARGV[i]
+        if (ARGV[i] in sev) print "S " ARGV[i]
+      }
+    }
+  ' "${question_docs[@]}"
+)
 
-while IFS= read -r hit; do
-  file=${hit%%:*}; rest=${hit#*:}; line=${rest%%:*}; text=${rest#*:}
-  # case 3 heuristic: a quoted shell command naming the path
-  case "$text" in *"git mv"*|*"grep -rn"*|*"ls issues"*) continue;; esac
-  for p in $(printf '%s\n' "$text" | grep -ohE "issues/(fixed/|retired/|questions/|repros/|patches/)?[A-Za-z0-9._-]+\.(md|yo|patch)"); do
-    [ -e "$p" ] && continue
-    # issues/TRIAGE.md is UNTRACKED and gitignored since 2026-10-07: a locally
-    # generated index (scripts/gen-issue-triage.py), never committed, so prose
-    # citing it is correct even though it is absent from a fresh checkout.
-    [ "$p" = "issues/TRIAGE.md" ] && continue
-    printf '%s:%s: does not resolve -> %s\n    %s\n' "$file" "$line" "$p" "$(printf '%s' "$text" | sed 's/^[[:space:]]*//' | cut -c1-100)"
-    fail=1
+# Every path under issues/ that exists. A citation of one needs no further look,
+# so the shell loop below reads only the few that may not resolve.
+present=$(
+  for p in issues/* issues/*/*; do
+    [ -e "$p" ] && printf '%s\n' "$p"
   done
+)
+# The awk stage splits each `grep -n` hit into its file, line and text and
+# prints one record per path the text cites, `<path><US><file><US><line><US><text>`
+# (US is byte 0x1f), and leaves the verdict on an unknown path to the shell.
+while IFS=$'\x1f' read -r p file line text; do
+  [ -e "$p" ] && continue
+  # issues/TRIAGE.md is UNTRACKED and gitignored since 2026-10-07: a locally
+  # generated index (scripts/gen-issue-triage.py), never committed, so prose
+  # citing it is correct even though it is absent from a fresh checkout.
+  [ "$p" = "issues/TRIAGE.md" ] && continue
+  printf '%s:%s: does not resolve -> %s\n    %s\n' "$file" "$line" "$p" "$(printf '%s' "$text" | sed 's/^[[:space:]]*//' | cut -c1-100)"
+  fail=1
 done < <(grep -rnE "issues/(fixed/|retired/|questions/|repros/|patches/)?[A-Za-z0-9._-]+\.(md|yo|patch)" \
-           --exclude-dir=.git --exclude-dir=yo-out --exclude-dir=node_modules . 2>/dev/null)
+           --exclude-dir=.git --exclude-dir=yo-out --exclude-dir=node_modules . 2>/dev/null |
+         LC_ALL=C awk '
+           FILENAME != "-" { present[$0] = 1; next }
+           {
+             i = index($0, ":"); file = substr($0, 1, i - 1); rest = substr($0, i + 1)
+             i = index(rest, ":"); line = substr(rest, 1, i - 1); text = substr(rest, i + 1)
+             # case 3 heuristic: a quoted shell command naming the path
+             if (index(text, "git mv") || index(text, "grep -rn") || index(text, "ls issues")) next
+             s = text
+             while (match(s, /issues\/(fixed\/|retired\/|questions\/|repros\/|patches\/)?[A-Za-z0-9._-]+\.(md|yo|patch)/)) {
+               p = substr(s, RSTART, RLENGTH)
+               if (!(p in present)) printf "%s\037%s\037%s\037%s\n", p, file, line, text
+               s = substr(s, RSTART + RLENGTH)
+             }
+           }
+         ' <(printf '%s\n' "$present") -)
 if [ $fail -eq 0 ]; then echo "issues/: no duplicated docs, all cited paths resolve, every open doc triaged"; fi
 exit $fail

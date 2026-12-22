@@ -37,6 +37,7 @@ json :: import("std/encoding/json");
   E_PRIVATE_MEMBER,
   E_RESERVED_NAME,
   E_FN_DEFINITION_CAPTURES,
+  E_ENUM_UNDERSCORE_NAME,
   E_INCOMPATIBLE_TYPES,
   E_TRAIT_NOT_IMPLEMENTED,
   E_ARGUMENT_COUNT_MISMATCH,
@@ -135,6 +136,7 @@ json :: import("std/encoding/json");
   E_SPECIALIZATION_DEPTH,
   E_UNUSABLE_PARAM_DEFAULT,
   E_CALLER_LOCATION_POSITION,
+  E_COMPTIME_REQUIRES_FALSE,
   E_INTERNAL_COMPILER_ERROR,
   E_DEP_FETCH_FAILED,
   E_MANIFEST_NOT_FOUND,
@@ -492,6 +494,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "outer :: (fn(k : i32) -> i32)({\n  bump := Impl(Fn() -> i32)(k + i32(1));\n  bump()\n});\nmain :: (fn() -> unit)({\n  _r := outer(i32(7));\n});\nexport(main);\n",
       "`k` is a parameter of `outer`; `bump` is a `fn` definition with no environment to hold it. The closure `Impl(Fn() -> i32)(...)` captures `k` by value.",
       "`k` 是 `outer` 的参数；`bump` 是一个 `fn` 定义，没有可以保存它的环境。闭包 `Impl(Fn() -> i32)(...)` 按值捕获 `k`。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_ENUM_UNDERSCORE_NAME,
+      "a `_` name inside an enum",
+      "枚举中的 `_` 名字",
+      "A variant name or a variant's payload label inside an `enum(...)` starts with `_`.",
+      "`enum(...)` 中的变体名或变体载荷标签以 `_` 开头。",
+      "A `_` field or method is private to its module and its same-directory siblings (E0405), but an enum has no private part: every variant and every payload label is public wherever the enum is, so a `_` spelling there would promise a privacy nothing enforces. Rename the variant or the label without the `_`. To hide an enum's cases from other modules, keep the enum unexported and export a `newtype` with a `_` field over it, plus the methods other modules may call: `Repr :: enum(Low, High); Level :: newtype(_v : Repr);`. Positional labels (`_0`, `_1`, ...) are not a privacy marker and are accepted.",
+      "`_` 字段或方法对其模块及同目录的兄弟模块私有（E0405），但枚举没有私有部分：凡是能看到枚举的地方，每个变体和每个载荷标签都是公开的，所以在这里写 `_` 会承诺一种没有任何检查保证的私有性。请去掉变体或标签名前的 `_`。若要对其他模块隐藏枚举的各个情形，请不要导出该枚举，而是导出一个以 `_` 字段包装它的 `newtype`，以及允许其他模块调用的方法：`Repr :: enum(Low, High); Level :: newtype(_v : Repr);`。位置标签（`_0`、`_1` 等）不是私有标记，可以使用。",
+      "Level :: enum(_Low, High);\nmain :: (fn() -> unit)({\n  _l := Level.High;\n});\nexport(main);\n",
+      "Repr :: enum(Low, High);\nLevel :: newtype(_v : Repr);\nmain :: (fn() -> unit)({\n  _l := Level(_v : Repr.High);\n});\nexport(main);\n",
+      "`_Low` would be public in every module that sees `Level`. A `newtype` with a `_` field over an unexported enum is the opaque form.",
+      "`_Low` 在每个能看到 `Level` 的模块中都是公开的。以 `_` 字段包装未导出枚举的 `newtype` 才是不透明的写法。"
     )
   );
   out.push(
@@ -1527,6 +1544,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "where_called :: (fn((loc : SourceLocation) ?= caller_location()) -> SourceLocation)(loc);\n",
       "Only a parameter default has a call site to fill; the body reads the parameter.",
       "只有参数默认值才有可填入的调用点；函数体读取该参数。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_COMPTIME_REQUIRES_FALSE,
+      "a compile-time `requires` is false at this call",
+      "编译期 `requires` 在此调用处为假",
+      "A `requires` clause that names only compile-time values is false for the compile-time arguments this call fixes.",
+      "只涉及编译期值的 `requires` 子句，对此调用确定的编译期实参为假。",
+      "A `requires` clause that names no run-time value (only `generic` binders, value or type, `comptime` parameters, `::` constants and builtins such as `size_of(T)`) has no run-time value to check: it is decided when the call is compiled, for the instance that call makes. `false` refuses the call, at every call that fixes such arguments, and the report quotes the clause with the values; `true` leaves no check in the instance. A clause that names a run-time parameter is unchanged: it is checked at entry and is an obligation under `yo verify`. Pass arguments that satisfy the clause. A call that only some instances may make is guarded on the compile-time value (`cond((N > usize(1)) => second(&a), true => ...)`): an instance a compile-time condition rules out is never made, while a run-time guard does not keep the call from being compiled.",
+      "不涉及任何运行期值的 `requires` 子句（只涉及 `generic` 绑定（值或类型）、`comptime` 参数、`::` 常量以及 `size_of(T)` 之类的内建）没有可在运行期检查的值：它在编译调用时、针对该调用生成的实例被判定。结果为 `false` 时拒绝该调用，每个确定这类实参的调用都会被拒绝，报告会引用子句并给出取值；结果为 `true` 时实例中不留任何检查。涉及运行期参数的子句不变：它在入口处检查，并在 `yo verify` 下作为证明义务。请传入满足子句的实参。只有部分实例可以进行的调用，要以编译期值作为守卫（`cond((N > usize(1)) => second(&a), true => ...)`）：被编译期条件排除的实例永远不会生成，而运行期守卫不能阻止该调用被编译。",
+      "second :: (fn(generic(N : usize), a : &Array(i32, N), requires(N > usize(1))) -> i32)(a(usize(1)));\nmain :: (fn() -> unit)({\n  a := [i32(7),];\n  _r := second(&a);\n});\nexport(main);\n",
+      "second :: (fn(generic(N : usize), a : &Array(i32, N), requires(N > usize(1))) -> i32)(a(usize(1)));\nmain :: (fn() -> unit)({\n  a := [i32(7), i32(8)];\n  _r := second(&a);\n});\nexport(main);\n",
+      "`N` is 1 for a one-element array, so `N > usize(1)` is false for the only instance the call makes; a two-element array satisfies it.",
+      "单元素数组的 `N` 为 1，因此对于该调用生成的唯一实例，`N > usize(1)` 为假；双元素数组满足它。"
     )
   );
   out.push(

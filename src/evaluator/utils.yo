@@ -109,6 +109,7 @@ pragma(Pragma.AllowUnsafe);
   env_candidate_names,
   find_variable_in_env,
   make_err_variable,
+  renew_variable_id,
   generate_variable_id,
   add_variable_to_begin_block_frame,
   find_live_inout_borrowers,
@@ -173,7 +174,7 @@ pragma(Pragma.AllowUnsafe);
 /// (seed window) Concrete variants of refcell.yo's fillers: a fn value
 /// generic over its element keeps the variable abstract through the slot, so
 /// uses of the result needing methods fail (see refcell.yo's filler block).
-_c_clone_lbl :: (fn(xs : &ArrayList(_LbLookahead)) -> ArrayList(_LbLookahead))(xs.clone());
+_c_clone_lb_blocks :: (fn(xs : &ArrayList(AstExpr), ensures(r.len() == xs.len())) -> (r : ArrayList(AstExpr)))(xs.clone());
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
 /// through the slot and its specializations COLLAPSE across element types
@@ -348,18 +349,17 @@ derive(RepointHidden, Clone);
 /// holds (O3's return rule, O8 forwarding): a call site maps them to its
 /// arguments (`_note_future_producing_call`).
 (g_fn_future_result_origins : RefCell(HashMap(String, ArrayList(String)))) = RefCell(HashMap(String, ArrayList(String))).new(HashMap(String, ArrayList(String)).new());
-/// The block statements after each pending borrow binding, for its live
-/// range: one frame per binding statement, set by `evaluate_begin_expression`
-/// just before it evaluates the binding and read by the binding's range by
-/// statement id, so a stale frame is never read. Frames, not one slot: a
-/// binding whose right-hand side evaluates a function body (a generic
-/// combinator's specialization, a comptime constructor) arms its own nested
-/// blocks' bindings in between, and with one slot the outer binding lost its
-/// range and froze nothing past its own statement.
-(g_lb_lookaheads : RefCell(ArrayList(_LbLookahead))) = RefCell(ArrayList(_LbLookahead)).new(ArrayList(_LbLookahead).new());
+/// The begin blocks being evaluated, outermost first: `evaluate_begin_expression`
+/// pushes a block before its first statement and pops it on every path out,
+/// an error included (`local_borrow_block_begin`, `local_borrow_block_end`). A
+/// binding's live range and its scope's end are read from the statements of
+/// its block (`_lb_block_stmt_of`, `_lb_binding_site_of`), so every binding in
+/// scope finds them, however many statements or nested bodies were evaluated
+/// since. A block is held by its own node: an entry shares the statement list.
+(g_lb_blocks : RefCell(ArrayList(AstExpr))) = RefCell(ArrayList(AstExpr)).new(ArrayList(AstExpr).new());
 /// A binding the evaluator builds for a statement (a lending destructuring's
 /// `a := &x.a`, VERDICTS-76 Q2) has no node in the block: it reads the
-/// look-ahead of the statement it stands for (`local_borrow_alias_statement`).
+/// block position of the statement it stands for (`local_borrow_alias_statement`).
 (g_lb_statement_aliases : RefCell(HashMap(usize, usize))) = RefCell(HashMap(usize, usize)).new(HashMap(usize, usize).new());
 // Phase A.4.1: `generate_temp_variable_name_prefix`,
 // `generate_new_temp_variable_name`, `is_temp_variable_name`, and `random_id`
@@ -3054,9 +3054,9 @@ consume_called_fnonce_closure :: (fn(callee : &AstExpr, v : &Variable, env : &En
         // shadow for a sibling arm as it does the owner.
         o := match(owner, .Some(x) => Rc.clone(x), .None => Rc.clone(v));
         _log_user_move(&o, &tok, env);
-        o.*.set_consumed_at_token(Option(Token).Some(tok.clone()));
+        o.set_consumed_at_token(Option(Token).Some(tok.clone()));
         _log_user_move(v, &tok, env);
-        v.*.*.set_consumed_at_token(Option(Token).Some(tok.clone()));
+        v.*.set_consumed_at_token(Option(Token).Some(tok.clone()));
       },
       true => try(set_expr_as_consumed(callee, env, false, ctx))
     )
@@ -3150,12 +3150,12 @@ move_captured_explicit_copy_variable :: (fn(v : &Variable, tok : &Token, env : &
       // borrow (audit A34).
       try(access_variable(&moved, LocalBorrowAccess.Move, tok, env, ctx));
       _log_user_move(&moved, tok, env);
-      moved.*.set_consumed_at_token(Option(Token).Some(tok.clone()));
+      moved.set_consumed_at_token(Option(Token).Some(tok.clone()));
       // Mark the shadow too, so a re-evaluation of the same site against the
       // same bindings takes the `same_site` branch instead of finding every
       // owning binding consumed and raising E0901.
       if(owner.is_some(), {
-        v.*.*.set_consumed_at_token(Option(Token).Some(tok.clone()));
+        v.*.set_consumed_at_token(Option(Token).Some(tok.clone()));
       });
     }
   );
@@ -3469,9 +3469,9 @@ _move_through_sink_shadow :: (fn(v : &Variable, rhs : &AstExpr, env : &Environme
       tok := ast_expr_token(rhs);
       try(access_move(v, &tok, env, ctx));
       _log_user_move(&o, &tok, env);
-      o.*.set_consumed_at_token(Option(Token).Some(tok.clone()));
+      o.set_consumed_at_token(Option(Token).Some(tok.clone()));
       _log_user_move(v, &tok, env);
-      v.*.*.set_consumed_at_token(Option(Token).Some(tok.clone()));
+      v.*.set_consumed_at_token(Option(Token).Some(tok.clone()));
       .Ok(true)
     },
     .None => .Ok(false)
@@ -3516,7 +3516,7 @@ transfer_explicit_copy_value :: (fn(rhs : &AstExpr, ei : &ExprInfo, variable_nam
       is_temp_variable_name(&ei.env().module_path().*, variable_name) => {
         if(v.*.is_owning_the_rc_value(), {
           if(v.*.consumed_at_token().is_none(), {
-            v.*.set_consumed_at_token(Option(Token).Some(ast_expr_token(rhs)));
+            v.set_consumed_at_token(Option(Token).Some(ast_expr_token(rhs)));
           });
         }, {
           // A `&mut` reference field read whole (`a := s.r`, which P1b-1b
@@ -4715,14 +4715,14 @@ _consume_variable :: (fn(var : &Variable, name : &String, expr : &AstExpr, env :
     // full-env scan on the hot consumed-marking path (see consume.yo).
     .None => {
       _log_user_move(&v, ast_expr_token(expr), env);
-      v.*.set_consumed_at_token(Option(Token).Some(ast_expr_token(expr)));
+      v.set_consumed_at_token(Option(Token).Some(ast_expr_token(expr)));
       lb_holder_moved(&v, ast_expr_token(expr));
     },
     .Some(consumed_tok) => cond(
       // Allowed to re-consume — overwrite the consumption point.
       allow_consume_again => {
         _log_user_move(&v, ast_expr_token(expr), env);
-        v.*.set_consumed_at_token(Option(Token).Some(ast_expr_token(expr)));
+        v.set_consumed_at_token(Option(Token).Some(ast_expr_token(expr)));
       },
       // Step 4: throw `use of moved value`.
       true => {
@@ -4841,7 +4841,7 @@ restore_move_states :: (fn(saved : &SavedMoveStates) -> unit)({
     match(
       saved.vars.get(ri).cloned(),
       .Some(v) => {
-        v.*.set_consumed_at_token(match(saved.moves.get(ri).cloned(), .Some(m) => m, .None => Option(Token).None));
+        v.set_consumed_at_token(match(saved.moves.get(ri).cloned(), .Some(m) => m, .None => Option(Token).None));
       },
       .None => ()
     );
@@ -5968,7 +5968,7 @@ transfer_value_into :: (
         match(
           find_variable_in_env(&ei.env(), &variable_name),
           .Some(v) => if(v.*.is_owning_the_rc_value() && v.*.consumed_at_token().is_none(), {
-            v.*.set_consumed_at_token(Option(Token).Some(ast_expr_token(rhs)));
+            v.set_consumed_at_token(Option(Token).Some(ast_expr_token(rhs)));
           }),
           .None => ()
         );
@@ -6020,7 +6020,7 @@ consume_case_body_temp_var :: (
       v := match(vars.last().cloned(), .Some(x) => x, .None => make_err_variable(env));
       if(v.*.consumed_at_token().is_none(), {
         // Variable is an RC object; mutation is in-place and visible through env.
-        v.*.set_consumed_at_token(Option(Token).Some(ast_expr_token(evaluated_body)));
+        v.set_consumed_at_token(Option(Token).Some(ast_expr_token(evaluated_body)));
       });
     }
   );
@@ -6066,7 +6066,7 @@ reset_sibling_flow_state :: (fn(env : &Environment, prev_arm : &Option(AstExpr))
       .Some(v) => {
         match(prev_arm, .Some(pa) => _keep_undone_move(&v, &r.before_consumed, &pa.*), .None => ());
         v.*.set_initialized_at_token(r.before_init.clone());
-        v.*.set_consumed_at_token(match(r.before_consumed.clone(), .Some(bc) => Option(Token).Some(Rc.clone(bc)), .None => Option(Token).None));
+        v.set_consumed_at_token(match(r.before_consumed.clone(), .Some(bc) => Option(Token).Some(Rc.clone(bc)), .None => Option(Token).None));
       },
       .None => ()
     );
@@ -6493,7 +6493,7 @@ _mark_moved_at_loop_end :: (fn(v : &Variable, site : &Token, loop_expr : &AstExp
       input : Rc.clone(last.*.input)
     )
   );
-  v.*.*.set_consumed_at_token(Option(Token).Some(end.clone()));
+  v.*.set_consumed_at_token(Option(Token).Some(end.clone()));
   variable_note_arm_move(v, &end, &Option(Token).Some(note));
 });
 /// Keep the move `ct` the loop body's end still shows (the body never
@@ -6659,7 +6659,7 @@ check_loop_flow :: (
         });
         final := match(exit_moved.get(usize(0)).cloned(), .Some(t) => Option(Token).Some(t), .None => Option(Token).None);
         if((exit_moved.len() > usize(0)) || (exit_live.len() > usize(0)), {
-          v.*.set_consumed_at_token(match(final.clone(), .Some(ft) => Option(Token).Some(Rc.clone(ft)), .None => Option(Token).None));
+          v.set_consumed_at_token(match(final.clone(), .Some(ft) => Option(Token).Some(Rc.clone(ft)), .None => Option(Token).None));
         });
         if(pre.is_none() && (exit_live.len() == usize(0)) && final.is_some(), {
           match(
@@ -6866,7 +6866,7 @@ _drop_in_arms_that_keep :: (
   // The drop is evaluated with the value still owned, as the scope-end drop
   // of an unmoved local is; the join marks it moved afterwards.
   saved_consumed := v.*.*.consumed_at_token();
-  v.*.*.set_consumed_at_token(Option(Token).None);
+  v.*.set_consumed_at_token(Option(Token).None);
   // A by-value capture of the `FnOnce(...)` closure whose body this is: the
   // body owns it like a local (decision 37), but codegen skips every drop
   // of a capture name in a closure body except one tagged as the body's own
@@ -6891,7 +6891,7 @@ _drop_in_arms_that_keep :: (
               mark_fnonce_capture_drop(ast_expr_id(&evaluated));
             });
             mark_arm_keep_drop(ast_expr_id(&evaluated));
-            v.*.*.set_consumed_at_token(Option(Token).None);
+            v.*.set_consumed_at_token(Option(Token).None);
             drops := match(&bi.deferred_drop_expressions(), .Some(l) => l.clone(), .None => ArrayList(AstExpr).new());
             drops.push(evaluated);
             bi.set_deferred_drop_expressions(Option(ArrayList(AstExpr)).Some(drops));
@@ -6909,7 +6909,7 @@ _drop_in_arms_that_keep :: (
     });
     i = (i + usize(1));
   });
-  v.*.*.set_consumed_at_token(saved_consumed);
+  v.*.set_consumed_at_token(saved_consumed);
   .Ok(true)
 });
 /// `YO_DEBUG_SC_SKIP_DROPS=1` prints each value a skippable short-circuit
@@ -6950,7 +6950,7 @@ drop_moves_of_skippable_operand :: (
           // Evaluated with the value still owned, as the scope-end drop of
           // an unmoved local is (`_drop_in_arms_that_keep`).
           moved_at := v.*.consumed_at_token();
-          v.*.set_consumed_at_token(Option(Token).None);
+          v.set_consumed_at_token(Option(Token).None);
           drop_expr := try(synthesized_drop_expr(&v.*.name));
           sc_drop := try(evaluate_expression_raw(&drop_expr, env, ctx));
           // An `FnOnce` closure's own capture: tagged as `_drop_in_arms_that_keep` does.
@@ -6958,7 +6958,7 @@ drop_moves_of_skippable_operand :: (
             mark_fnonce_capture_drop(ast_expr_id(&sc_drop));
           });
           drops.push(sc_drop);
-          v.*.set_consumed_at_token(moved_at);
+          v.set_consumed_at_token(moved_at);
           record_flow_event(v.*.id(), Rc.new(TypeValueNode.Unit), Option(TypeValue).None, FlowEventKind.Join, &v.*.token, &r.before_init, &r.before_consumed, &v.*.initialized_at_token(), match(v.*.consumed_at_token(), .Some(jc) => Option(Token).Some(jc), .None => Option(Token).None));
           if(g_debug_sc_skip_drops, {
             op_tok := ast_expr_token(operand_expr);
@@ -7594,7 +7594,7 @@ Conflicting initialization: ${type_to_string(&cb_cur_ty)}`
               });
               // The joined state is decided below from the pre-branch state.
               base_var.*.set_initialized_at_token(flow_pre_init.clone());
-              base_var.*.set_consumed_at_token(match(flow_pre_consumed.clone(), .Some(pc) => Option(Token).Some(Rc.clone(pc)), .None => Option(Token).None));
+              base_var.set_consumed_at_token(match(flow_pre_consumed.clone(), .Some(pc) => Option(Token).Some(Rc.clone(pc)), .None => Option(Token).None));
             },
             .None => ()
           );
@@ -7669,7 +7669,7 @@ Conflicting initialization: ${type_to_string(&cb_cur_ty)}`
                 match(
                   base_var.*.consumed_at_token(),
                   .None => {
-                    base_var.*.set_consumed_at_token(Option(Token).Some(ct.clone()));
+                    base_var.set_consumed_at_token(Option(Token).Some(ct.clone()));
                   },
                   .Some(_) => ()
                 );
@@ -7710,7 +7710,7 @@ Conflicting initialization: ${type_to_string(&cb_cur_ty)}`
               match(
                 end_tok,
                 .Some(t) => {
-                  base_var.*.set_consumed_at_token(Option(Token).Some(t.clone()));
+                  base_var.set_consumed_at_token(Option(Token).Some(t.clone()));
                   variable_note_arm_move(&base_var, &t, &first_tok);
                 },
                 .None => ()
@@ -7738,7 +7738,7 @@ Conflicting initialization: ${type_to_string(&cb_cur_ty)}`
               match(
                 end_ct,
                 .Some(t) => {
-                  base_var.*.set_consumed_at_token(Option(Token).Some(t.clone()));
+                  base_var.set_consumed_at_token(Option(Token).Some(t.clone()));
                   variable_note_arm_move(&base_var, &t, &first_ct);
                 },
                 .None => ()
@@ -7779,7 +7779,7 @@ Conflicting initialization: ${type_to_string(&cb_cur_ty)}`
               });
             });
             if(all_reinit, {
-              base_var.*.set_consumed_at_token(Option(Token).None);
+              base_var.set_consumed_at_token(Option(Token).None);
             });
           });
           // The branch's net effect, for an enclosing arm or loop.
@@ -7852,7 +7852,7 @@ Conflicting initialization: ${type_to_string(&cb_cur_ty)}`
           });
           if(has_reassignment, {
             new_id := generate_variable_id(&env.module_path().*, &base_var.*.name);
-            base_var.*.set_id(new_id);
+            renew_variable_id(&base_var, new_id);
             base_var.*.set_value(value_cell_of(Option(EvalValue).None));
             base_var.*.set_is_owning_the_same_rc_value_as(Option(Variable).None);
           });
@@ -8531,10 +8531,11 @@ local_borrows_active :: (fn() -> bool)((g_local_borrows.with(_c_len_5) > usize(0
 /// and the flow-set table's length a FUNCTION BODY restores when it ends
 /// (`local_borrow_joins_truncate`: a holder is a local or a parameter of the
 /// body that joined it, so its entries die with the body, not the block).
-/// The last six are cluster 4's flow state (`local_borrow_flow_restore`):
-/// the region stack, the loop stack and the loops' recorded accesses, holder
-/// reads and sinks, and the function bodies' ends.
-LocalBorrowMark :: struct(borrows : usize, patterns : usize, match_places : usize, joins : usize, regions : usize, loops : usize, loop_accesses : usize, loop_reads : usize, loop_sinks : usize, body_ends : usize);
+/// `regions`, the loop fields and `body_ends` are cluster 4's flow state
+/// (`local_borrow_flow_restore`): the region stack, the loop stack and the
+/// loops' recorded accesses, holder reads and sinks, and the function bodies'
+/// ends. `blocks` is the depth of the block stack (`local_borrow_block_end`).
+LocalBorrowMark :: struct(borrows : usize, patterns : usize, match_places : usize, joins : usize, regions : usize, loops : usize, loop_accesses : usize, loop_reads : usize, loop_sinks : usize, body_ends : usize, blocks : usize);
 derive(LocalBorrowMark, Copy, Clone);
 local_borrows_mark :: (fn() -> LocalBorrowMark)(
   LocalBorrowMark(
@@ -8547,7 +8548,8 @@ local_borrows_mark :: (fn() -> LocalBorrowMark)(
     loop_accesses : g_lb_loop_accesses.with(_c_len_lb_loop_accesses),
     loop_reads : g_lb_loop_reads.with(xs => xs.len()),
     loop_sinks : g_lb_loop_sinks.with(xs => xs.len()),
-    body_ends : g_lb_body_ends.with(_c_len_body_ends)
+    body_ends : g_lb_body_ends.with(_c_len_body_ends),
+    blocks : g_lb_blocks.with(xs => xs.len())
   )
 );
 /// Restore cluster 4's flow state to `mark` (a function body's end, or a
@@ -9414,103 +9416,56 @@ reject_reference_assign_not_taken :: (fn(v : &Variable, tok : &Token, ctx : &Eva
   try(raise_flow_violation(&with_code(format_error_message_with_help(tok, &msg, Option(String).Some(help)), E_REFERENCE_READ_WITHOUT_DEREF), ctx));
   .Ok(())
 });
-/// `stmt` declares a local borrow: `y := &place` or `y := &mut place`.
-local_borrow_is_binding_stmt :: (fn(stmt : &AstExpr) -> bool)(
-  ast_expr_is_fn_call_of(stmt, BK_INIT_ASSIGN, Option(usize).Some(usize(2))) && match(
-    stmt,
-    Rc(.FnCall(_, _, Rc(sargs), _, _)) => match(sargs.get(usize(0)).cloned(), .Some(l) => ast_expr_is_local_borrow_mode_call(&l, Option(usize).Some(usize(1))), .None => false),
-    Rc(.Atom(_, _)) => false
-  )
-);
-/// `stmt` may bind a projection call's result (`r := t.index(i)`, decision
-/// 24), which is a local borrow: `name := call(...)`, or move or copy a
-/// holder (`w := v`, an origin-carrying value: decision 43 step 3's N2b
-/// composites and step 4's borrowing futures), whose binding freezes what the
-/// source froze. Whether the value borrows is known only once it is
-/// evaluated, so every such binding is handed the look-ahead; one that binds
-/// a plain value leaves it unused.
-/// A destructuring `(p, q) := call(...)` is handed it too: each name whose
-/// element carries an origin freezes what the call lent until its own last
-/// use (N2b's binding freeze). So is a field read (`o := h.r`, `o := a.*`,
-/// an infix `.`): a reference or a holder copied out of a value holds what
-/// the value held, to its own last use, not to its binding statement
-/// (issues/fixed/2026-12-21-a-reference-read-out-through-a-reference-handle-does-not-keep-its-origin-borrowed.md).
-local_borrow_may_bind_projection_stmt :: (fn(stmt : &AstExpr) -> bool)(
-  ast_expr_is_fn_call_of(stmt, BK_INIT_ASSIGN, Option(usize).Some(usize(2))) && match(
-    stmt,
-    Rc(.FnCall(_, _, Rc(sargs), _, _)) => (
-      match(sargs.get(usize(0)).cloned(), .Some(l) => (ast_expr_is_atom(&l) || ast_expr_is_fn_call(&l)), .None => false) && match(
-        sargs.get(usize(1)).cloned(),
-        .Some(r) => (ast_expr_is_atom(&r) || (ast_expr_is_fn_call_of(&r, BF_DOT, Option(usize).Some(usize(2))) || match(&r, Rc(.FnCall(_, _, _, r_infix, _)) => !r_infix.*, _ => false))),
-        .None => false
-      )
-    ),
-    Rc(.Atom(_, _)) => false
-  )
-);
-/// `stmt` binds a MUTABLE local (`mut(name) := …`, decision 47), whatever
-/// its right-hand side (`mut(slot) := Option(&T).None` is an infix `.`):
-/// only a mutable binding is reassigned later, and the `=` join and
-/// `lend_through`'s flow write-back recompute its live range and its
-/// block's scope end from this statement (plans/backlog/BORROW_CHECKER_COMPLETENESS.md
-/// §7), so it is handed the look-ahead too.
-local_borrow_is_mut_binding_stmt :: (fn(stmt : &AstExpr) -> bool)(
-  ast_expr_is_fn_call_of(stmt, BK_INIT_ASSIGN, Option(usize).Some(usize(2))) && match(
-    stmt,
-    Rc(.FnCall(_, _, Rc(sargs), _, _)) => match(
-      sargs.get(usize(0)).cloned(),
-      .Some(l) => cond(
-        ast_expr_is_fn_call_of(&l, BK_MUT, Option(usize).Some(usize(1))) => true,
-        ast_expr_is_atom(&l) => is_mut_binding(&ast_expr_token(&l), &ast_expr_token(&l).*.value.*),
-        true => false
-      ),
-      .None => false
-    ),
-    Rc(.Atom(_, _)) => false
-  )
-);
-/// `evaluate_begin_expression`, before it evaluates `stmts(i)`, a borrow
-/// binding: hand the binding the statements after it.
-local_borrow_set_lookahead :: (fn(stmts : &ArrayList(AstExpr), i : usize, stmt : &AstExpr) -> unit)({
-  if(debug_knob(`YO_DEBUG_N2B`).is_some(), {
-    eprintln(`[n2b] arm lookahead for stmt id=${ast_expr_id(stmt)}`);
-  });
-  frame := _LbLookahead(id : ast_expr_id(stmt), index : i, stmts : stmts.clone());
-  g_lb_lookaheads.with_mut({ frame }(xs) => {
-    match(
-      _lb_lookahead_index_of(xs, frame.id),
-      .Some(old_) => {
-        _stale := xs.remove(old_);
-      },
-      .None => ()
-    );
-    // A binding that binds a value leaves its frame unread; only the
-    // innermost frames can still be read.
-    if(xs.len() >= usize(64), {
-      _oldest := xs.remove(usize(0));
-    });
-    xs.push(frame);
+/// The statements of `block` begin (`evaluate_begin_expression`): its bindings
+/// read their live ranges from it (`g_lb_blocks`).
+local_borrow_block_begin :: (fn(block : &AstExpr) -> unit)({
+  entry := Rc.clone(block.*);
+  g_lb_blocks.with_mut({ entry }(xs) => xs.push(entry));
+});
+/// The blocks begun since `mark` have ended, on every path out of them (an
+/// error included).
+local_borrow_block_end :: (fn(mark : LocalBorrowMark) -> unit)({
+  while(g_lb_blocks.with(xs => xs.len()) > mark.blocks, {
+    g_lb_blocks.with_mut(xs => xs.pop());
+    ()
   });
 });
 /// The binding `binding_id`, built by the evaluator for the statement
-/// `stmt_id`, takes that statement's look-ahead: its live range runs to the
+/// `stmt_id`, takes that statement's block position: its live range runs to the
 /// last use of its name after the statement.
 local_borrow_alias_statement :: (fn(binding_id : usize, stmt_id : usize) -> unit)({
   _old := g_lb_statement_aliases.with_mut({ binding_id, stmt_id }(m) => m.insert(binding_id, stmt_id));
 });
-/// One pending look-ahead (`local_borrow_set_lookahead`).
-_LbLookahead :: struct(id : usize, index : usize, stmts : ArrayList(AstExpr));
-derive(_LbLookahead, Clone);
-/// The index of the frame of statement `id`.
-_lb_lookahead_index_of :: (fn(xs : &ArrayList(_LbLookahead), id : usize) -> Option(usize))({
-  (i : usize) = xs.len();
-  while(i > usize(0), {
-    i = (i - usize(1));
-    if(xs(i).id == id, {
+/// A statement of a block being evaluated: the block's statements and its
+/// index among them.
+_LbBlockStmt :: struct(stmts : ArrayList(AstExpr), index : usize);
+/// The index of the statement `id` in `stmts`.
+_lb_stmt_index_of :: (fn(stmts : &ArrayList(AstExpr), id : usize, ensures(match(r, .Some(at) => ((at < stmts.len()) && (ast_expr_id(&stmts(at)) == id)), .None => true))) -> (r : Option(usize)))({
+  (i : usize) = usize(0);
+  while(i < stmts.len(), i = (i + usize(1)), {
+    if(ast_expr_id(&stmts(i)) == id, {
       return(Option(usize).Some(i));
     });
   });
   Option(usize).None
+});
+/// The statement `id`, in the innermost block being evaluated that holds it;
+/// `.None` for a node that is no block statement.
+_lb_block_stmt_of :: (fn(id : usize, ensures(match(&r, .Some(b) => ((b.index < b.stmts.len()) && (ast_expr_id(&b.stmts(b.index)) == id)), .None => true))) -> (r : Option(_LbBlockStmt)))({
+  blocks := g_lb_blocks.with(_c_clone_lb_blocks);
+  (bi : usize) = blocks.len();
+  while(bi > usize(0), {
+    bi = (bi - usize(1));
+    stmts := _lb_body_stmts(&blocks(bi));
+    match(
+      _lb_stmt_index_of(&stmts, id),
+      .Some(index) => {
+        return(Option(_LbBlockStmt).Some(_LbBlockStmt(stmts : stmts, index : index)));
+      },
+      .None => ()
+    );
+  });
+  Option(_LbBlockStmt).None
 });
 /// A reference cell: a step into it leaves the static place model. A cell
 /// handle (`cell_handle_view`, V5's `Rc`/`Arc`) is one, as the `Rc` it
@@ -10964,8 +10919,8 @@ _lb_has_repoint :: (fn(e : &AstExpr, name : &String, (in_cond_arm : bool) ?= fal
   )
 );
 /// The live range of a borrow named `name` declared by `binding`: its last
-/// mention and its region end. Without a block look-ahead (the binding is
-/// not a block statement) the borrow dies at its own binding.
+/// mention and its region end. A binding that is not a block statement has
+/// nothing after it: the borrow dies at its own binding.
 /// `has_repoint` reports whether a later statement re-points it.
 /// `to_scope_end`: the holder's type reaches a `Drop` that uses its roots
 /// (`type_reaches_user_drop`, O-4), so it is live to its scope-end drop —
@@ -10976,16 +10931,14 @@ local_borrow_range_of :: (fn(binding : &AstExpr, name : &String, decl : &Token, 
   (end : Token) = _last_token_of(binding, decl);
   (repoint : bool) = false;
   if(debug_knob(`YO_DEBUG_N2B`).is_some(), {
-    eprintln(`[n2b] range_of ${name}: want=${ast_expr_id(binding)} pending=${g_lb_lookaheads.with({binding : &binding.*}(xs) => xs.len()).to_string()}`);
+    eprintln(`[n2b] range_of ${name}: want=${ast_expr_id(binding)} blocks=${g_lb_blocks.with(xs => xs.len()).to_string()}`);
   });
-  // The statement id finds the binding's own frame: a nested block's
-  // bindings (in a function body the right-hand side evaluated) armed their
-  // own frames in between. Without a frame the binding keeps its
-  // statement-local range.
+  // The statement id finds the binding's own block, whatever blocks were
+  // evaluated in between.
   own_id := ast_expr_id(binding);
   bid := match(g_lb_statement_aliases.with({ own_id }(m) => m.get(&own_id).copied()), .Some(sid) => sid, .None => own_id);
   match(
-    g_lb_lookaheads.with({ bid }(xs) => match(_lb_lookahead_index_of(xs, bid), .Some(fi) => xs.get(fi).cloned(), .None => Option(_LbLookahead).None)),
+    _lb_block_stmt_of(bid),
     .Some(frame) => {
       stmts := frame.stmts.clone();
       (j : usize) = stmts.len();
@@ -14143,12 +14096,12 @@ bind :: (fn(binding : &AstExpr, rhs : &AstExpr, var_name : &String, name_tok : &
 });
 /// A binding statement in its block: the `:=` that bound the variable, and
 /// the block's scope end (its last statement's last token) — past it the
-/// binding's storage is gone (the `=` join's §7 scope check).
-LbBindingSite :: struct(stmt : AstExpr, scope_end : Token);
+/// binding's storage is gone (the `=` join's §7 scope check). `stmts` are the
+/// block's statements, `index` the binding's among them.
+LbBindingSite :: struct(stmt : AstExpr, scope_end : Token, stmts : ArrayList(AstExpr), index : usize);
 /// `(name : T) = v` / `(mut(name) : T) = v`: a typed declaration, whose `=`
 /// binds `name` as `:=` does — its `bind` and its `=` joins recompute the
-/// live range from this statement, so it is handed the look-ahead too.
-local_borrow_is_typed_decl_stmt :: (fn(stmt : &AstExpr) -> bool)(_lb_is_typed_decl(stmt));
+/// live range from this statement.
 _lb_is_typed_decl :: (fn(stmt : &AstExpr) -> bool)(
   ast_expr_is_fn_call_of(stmt, BK_ASSIGN, Option(usize).Some(usize(2))) && match(
     stmt,
@@ -14239,33 +14192,18 @@ lb_holder_moved :: (fn(variable : &Variable, tok : &Token) -> unit)({
   match(
     _lb_binding_site_of(variable),
     .Some(site) => {
-      frames := g_lb_lookaheads.with(_c_clone_lbl);
-      match(
-        _lb_lookahead_index_of(&frames, ast_expr_id(&site.stmt)),
-        .Some(fi) => match(
-          frames.get(fi).cloned(),
-          .Some(frame) => {
-            (k : usize) = (frame.index + usize(1));
-            while(k < frame.stmts.len(), {
-              match(
-                frame.stmts.get(k).cloned(),
-                .Some(st) => if(_span_holds(&st, tok), {
-                  if(_lb_straight_path(&st, tok), {
-                    v_tok := Rc.clone(variable.*.*.token);
-                    stmt_end := _last_token_of(&st, tok);
-                    _lb_shorten_holder_entries(&variable.*.*.name, &v_tok, &stmt_end);
-                  });
-                  return(());
-                }),
-                .None => ()
-              );
-              k = (k + usize(1));
-            });
-          },
-          .None => ()
-        ),
-        .None => ()
-      );
+      (k : usize) = (site.index + usize(1));
+      while(k < site.stmts.len(), k = (k + usize(1)), {
+        st := Rc.clone(site.stmts(k));
+        if(_span_holds(&st, tok), {
+          if(_lb_straight_path(&st, tok), {
+            v_tok := Rc.clone(variable.*.*.token);
+            stmt_end := _last_token_of(&st, tok);
+            _lb_shorten_holder_entries(&variable.*.*.name, &v_tok, &stmt_end);
+          });
+          return(());
+        });
+      });
     },
     .None => ()
   );
@@ -14284,53 +14222,36 @@ _lb_join_root_end :: (fn(variable : &Variable, root_name : &String, end : &Token
         if(!_lb_tok_after(end, &root_site.scope_end), {
           return(end.clone());
         });
-        frames := g_lb_lookaheads.with(_c_clone_lbl);
-        match(
-          _lb_lookahead_index_of(&frames, ast_expr_id(&root_site.stmt)),
-          .Some(fi) => match(
-            frames.get(fi).cloned(),
-            .Some(frame) => {
-              (k : usize) = (frame.index + usize(1));
-              while(k < frame.stmts.len(), {
-                match(
-                  frame.stmts.get(k).cloned(),
-                  .Some(st) => {
-                    st_tok := ast_expr_token(&st);
-                    first := _first_token_of(&st, &st_tok);
-                    if(ast_expr_is_fn_call_of(&st, BK_ASSIGN, Option(usize).Some(usize(2))), {
-                      is_holder := match(
-                        Rc.clone(st),
-                        Rc(.FnCall(_, _, Rc(sargs), _, _)) => match(sargs.get(usize(0)).cloned(), .Some(l) => (ast_expr_is_atom(&l) && (ast_expr_token(&l).*.value.* == variable.*.*.name)), .None => false),
-                        Rc(.Atom(_, _)) => false
-                      );
-                      // A re-point `cur = &place` that does not read `cur`
-                      // replaces the stored reference too (P1).
-                      if((is_holder || _lb_is_whole_reassign(&st, &variable.*.*.name)) && (first.*.module_path == at.*.*.module_path) && (first.*.character > at.*.*.character), {
-                        stop := _last_token_of(&st, &st_tok);
-                        if(!_lb_tok_after(&stop, &root_site.scope_end), {
-                          return(stop);
-                        });
-                      });
-                    });
-                    // A statement at or after the store that may leave the
-                    // block (`break`, `continue`, `return`) is a path that
-                    // skips any later reassignment: no shortening
-                    // (issues/fixed/2026-11-12-the-joins-kill-precision-ends-an-entry-at-a-reassignment-an-exit-skips.md).
-                    st_last := _last_token_of(&st, &st_tok);
-                    if(_lb_tok_after(&st_last, at) && _lb_may_exit(&st), {
-                      return(end.clone());
-                    });
-                  },
-                  .None => ()
-                );
-                k = (k + usize(1));
+        (k : usize) = (root_site.index + usize(1));
+        while(k < root_site.stmts.len(), k = (k + usize(1)), {
+          st := Rc.clone(root_site.stmts(k));
+          st_tok := ast_expr_token(&st);
+          first := _first_token_of(&st, &st_tok);
+          if(ast_expr_is_fn_call_of(&st, BK_ASSIGN, Option(usize).Some(usize(2))), {
+            is_holder := match(
+              Rc.clone(st),
+              Rc(.FnCall(_, _, Rc(sargs), _, _)) => match(sargs.get(usize(0)).cloned(), .Some(l) => (ast_expr_is_atom(&l) && (ast_expr_token(&l).*.value.* == variable.*.*.name)), .None => false),
+              Rc(.Atom(_, _)) => false
+            );
+            // A re-point `cur = &place` that does not read `cur`
+            // replaces the stored reference too (P1).
+            if((is_holder || _lb_is_whole_reassign(&st, &variable.*.*.name)) && (first.*.module_path == at.*.*.module_path) && (first.*.character > at.*.*.character), {
+              stop := _last_token_of(&st, &st_tok);
+              if(!_lb_tok_after(&stop, &root_site.scope_end), {
+                return(stop);
               });
-              end.clone()
-            },
-            .None => end.clone()
-          ),
-          .None => end.clone()
-        )
+            });
+          });
+          // A statement at or after the store that may leave the
+          // block (`break`, `continue`, `return`) is a path that
+          // skips any later reassignment: no shortening
+          // (issues/fixed/2026-11-12-the-joins-kill-precision-ends-an-entry-at-a-reassignment-an-exit-skips.md).
+          st_last := _last_token_of(&st, &st_tok);
+          if(_lb_tok_after(&st_last, at) && _lb_may_exit(&st), {
+            return(end.clone());
+          });
+        });
+        end.clone()
       },
       .None => end.clone()
     ),
@@ -14364,77 +14285,64 @@ _lb_shorten_holder_entries :: (fn(name : &String, decl : &Token, end : &Token) -
     });
   });
 });
-/// The `:=` statement (or typed `=` declaration) that bound `variable`, out of the armed look-ahead
-/// frames, with its block's scope end (the whole-holder `=` join recomputes
+/// The `:=` statement (or typed `=` declaration) that bound `variable`, in the blocks being
+/// evaluated, with its block's scope end (the whole-holder `=` join recomputes
 /// the holder's live range from its binding, so the joined entries live to
 /// the holder's last use).
 _lb_binding_site_of :: (fn(variable : &Variable) -> Option(LbBindingSite))({
   v_tok := Rc.clone(variable.*.*.token);
-  frames := g_lb_lookaheads.with(_c_clone_lbl);
-  (fi : usize) = frames.len();
-  while(fi > usize(0), {
-    fi = (fi - usize(1));
-    match(
-      frames.get(fi).cloned(),
-      .Some(frame) => {
-        (si : usize) = usize(0);
-        while(si < frame.stmts.len(), {
-          match(
-            frame.stmts.get(si).cloned(),
-            .Some(stmt) => if(ast_expr_is_fn_call_of(&stmt, BK_INIT_ASSIGN, Option(usize).Some(usize(2))) || _lb_is_typed_decl(&stmt), {
-              match(
-                Rc.clone(stmt),
-                Rc(.FnCall(_, _, Rc(bs_args), _, _)) => match(
-                  bs_args.get(usize(0)).cloned(),
-                  .Some(lhs_cand) => {
-                    // A typed declaration `(name : T) = v` / `(mut(name) : T) =
-                    // v` names its binding by the annotation's first operand.
-                    lhs := ast_expr_strip_borrow_marker(&_lb_typed_decl_binder(&lhs_cand));
-                    // `mut(name) := …` keeps the binder call; its operand
-                    // names it, and the binder's token is `mut`'s, so the
-                    // name's own token is the operand's.
-                    is_plain := ast_expr_is_atom(&lhs);
-                    // A local borrow's `__yo_imm(r)` / `__yo_mut(r)`, with the
-                    // annotation's type and origin (`I(r, T, o)`, §7 P3), names
-                    // `r` by its first operand, as the `mut(name)` binder does.
-                    is_mut_binder := (ast_expr_is_fn_call_of(&lhs, BK_MUT, Option(usize).Some(usize(1))) || ast_expr_is_local_borrow_mode_call(&lhs, Option(usize).Some(usize(1))));
-                    lhs_name := cond(
-                      is_mut_binder => match(
-                        Rc.clone(lhs),
-                        Rc(.FnCall(_, _, Rc(mut_args), _, _)) => match(mut_args.get(usize(0)).cloned(), .Some(ma) => ast_expr_token(&ma).*.value.*.clone(), .None => String.new()),
-                        Rc(.Atom(_, _)) => String.new()
-                      ),
-                      true => ast_expr_token(&lhs).*.value.*.clone()
-                    );
-                    lhs_tok := cond(
-                      is_mut_binder => match(
-                        Rc.clone(lhs),
-                        Rc(.FnCall(_, _, Rc(mut_args), _, _)) => match(mut_args.get(usize(0)).cloned(), .Some(ma) => ast_expr_token(&ma).clone(), .None => ast_expr_token(&lhs).clone()),
-                        Rc(.Atom(_, _)) => ast_expr_token(&lhs).clone()
-                      ),
-                      true => ast_expr_token(&lhs).clone()
-                    );
-                    if((is_plain || is_mut_binder) && _lb_same_decl(lhs_name.clone(), &lhs_tok, variable.*.*.name.clone(), &v_tok), {
-                      frame_last := match(
-                        frame.stmts.get(frame.stmts.len() - usize(1)).cloned(),
-                        .Some(last_stmt) => _last_token_of(&last_stmt, &v_tok),
-                        .None => v_tok.clone()
-                      );
-                      return(Option(LbBindingSite).Some(LbBindingSite(stmt : stmt.clone(), scope_end : frame_last)));
-                    });
-                  },
-                  .None => ()
+  blocks := g_lb_blocks.with(_c_clone_lb_blocks);
+  (bi : usize) = blocks.len();
+  while(bi > usize(0), {
+    bi = (bi - usize(1));
+    stmts := _lb_body_stmts(&blocks(bi));
+    (si : usize) = usize(0);
+    while(si < stmts.len(), si = (si + usize(1)), {
+      stmt := Rc.clone(stmts(si));
+      if(ast_expr_is_fn_call_of(&stmt, BK_INIT_ASSIGN, Option(usize).Some(usize(2))) || _lb_is_typed_decl(&stmt), {
+        match(
+          Rc.clone(stmt),
+          Rc(.FnCall(_, _, Rc(bs_args), _, _)) => match(
+            bs_args.get(usize(0)).cloned(),
+            .Some(lhs_cand) => {
+              // A typed declaration `(name : T) = v` / `(mut(name) : T) =
+              // v` names its binding by the annotation's first operand.
+              lhs := ast_expr_strip_borrow_marker(&_lb_typed_decl_binder(&lhs_cand));
+              // `mut(name) := …` keeps the binder call; its operand
+              // names it, and the binder's token is `mut`'s, so the
+              // name's own token is the operand's.
+              is_plain := ast_expr_is_atom(&lhs);
+              // A local borrow's `__yo_imm(r)` / `__yo_mut(r)`, with the
+              // annotation's type and origin (`I(r, T, o)`, §7 P3), names
+              // `r` by its first operand, as the `mut(name)` binder does.
+              is_mut_binder := (ast_expr_is_fn_call_of(&lhs, BK_MUT, Option(usize).Some(usize(1))) || ast_expr_is_local_borrow_mode_call(&lhs, Option(usize).Some(usize(1))));
+              lhs_name := cond(
+                is_mut_binder => match(
+                  Rc.clone(lhs),
+                  Rc(.FnCall(_, _, Rc(mut_args), _, _)) => match(mut_args.get(usize(0)).cloned(), .Some(ma) => ast_expr_token(&ma).*.value.*.clone(), .None => String.new()),
+                  Rc(.Atom(_, _)) => String.new()
                 ),
-                Rc(.Atom(_, _)) => ()
+                true => ast_expr_token(&lhs).*.value.*.clone()
               );
-            }),
+              lhs_tok := cond(
+                is_mut_binder => match(
+                  Rc.clone(lhs),
+                  Rc(.FnCall(_, _, Rc(mut_args), _, _)) => match(mut_args.get(usize(0)).cloned(), .Some(ma) => ast_expr_token(&ma).clone(), .None => ast_expr_token(&lhs).clone()),
+                  Rc(.Atom(_, _)) => ast_expr_token(&lhs).clone()
+                ),
+                true => ast_expr_token(&lhs).clone()
+              );
+              if((is_plain || is_mut_binder) && _lb_same_decl(lhs_name.clone(), &lhs_tok, variable.*.*.name.clone(), &v_tok), {
+                scope_end := _last_token_of(&stmts(stmts.len() - usize(1)), &v_tok);
+                return(Option(LbBindingSite).Some(LbBindingSite(stmt : stmt, scope_end : scope_end, stmts : stmts, index : si)));
+              });
+            },
             .None => ()
-          );
-          si = (si + usize(1));
-        });
-      },
-      .None => ()
-    );
+          ),
+          Rc(.Atom(_, _)) => ()
+        );
+      });
+    });
   });
   Option(LbBindingSite).None
 });
@@ -19152,11 +19060,8 @@ export(
   note_binder_value_read,
   forget_binder_value_read,
   reject_reference_without_deref,
-  local_borrow_is_binding_stmt,
-  local_borrow_may_bind_projection_stmt,
-  local_borrow_is_mut_binding_stmt,
-  local_borrow_is_typed_decl_stmt,
-  local_borrow_set_lookahead,
+  local_borrow_block_begin,
+  local_borrow_block_end,
   local_borrow_alias_statement,
   local_borrow_place_of,
   local_borrow_place_of_variable,

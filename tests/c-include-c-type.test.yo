@@ -30,3 +30,17 @@ test("a c_type opaque type is usable as a pointer target with the C spelling", {
   // the wasm32-wasi leg) — so only "the call ran" is asserted here.
   assert((status == int(0)) || (status == int(-1)), "stat ran through a struct stat* parameter");
 });
+// The header-checker census (VERDICTS-121 Q4) found std/libc declarations
+// whose type changed the value or did not name the header's type:
+// `UCHAR_MAX : char` read 255 as -1, and `tm : Type` lowered to `tm`, which
+// C refuses (the header has only `struct tm`)
+// (issues/fixed/2026-12-18-std-libc-declarations-the-header-checker-census-refused.md).
+{ UCHAR_MAX, SCHAR_MIN } :: import("std/libc/limits");
+{ time, localtime, time_t } :: import("std/libc/time");
+test("std/libc limits keep their values and struct tm is spelled with its tag", {
+  assert(UCHAR_MAX == int(255), "UCHAR_MAX is an int, so 255 stays 255");
+  assert(SCHAR_MIN == int(-128), "SCHAR_MIN is an int");
+  (t : time_t) = unsafe(time(Option(*time_t).None));
+  // Only the C spelling is pinned: `tm*` instead of `struct tm*` fails to compile.
+  _p := unsafe(localtime(addr_of(t)));
+});
