@@ -697,9 +697,10 @@ _hold_across_later_suspension :: (fn(arg : &AstExpr, code : &String, operands : 
   Option(String).Some(_operand_hold_read_code(arg, code, &slot, context))
 });
 /// `code` names a temp a generation declared as a C local (the last clause
-/// of `_operand_code_is_settled`).
+/// of `_operand_code_is_settled`): a closure literal's capture struct
+/// (`__capture_<fid>_<n>`, exprs/closures.yo) is one.
 _operand_code_is_c_temp :: (fn(code : &String) -> bool)(
-  _is_c_identifier(code) && (_looks_like_minted_temp(code) || is_any_temp_variable_name(code) || code.starts_with("__yo_seq_"))
+  _is_c_identifier(code) && (_looks_like_minted_temp(code) || is_any_temp_variable_name(code) || code.starts_with("__yo_seq_") || code.starts_with("__capture_"))
 );
 /// The type of operand `arg`'s value, or `.None` when it is never copied (a
 /// unit or never value, or a type with no C spelling here, an unresolved
@@ -726,13 +727,29 @@ _operand_is_unsized_place :: (fn(arg : &AstExpr, context : &FunctionGenerationCo
 /// is held as its fat pointer, a reference to it. The one place the copy's
 /// type is decided: the state machine's operand-hold slots are laid out from
 /// it before the body is generated.
-operand_hold_type :: (fn(arg : &AstExpr, context : &FunctionGenerationContext) -> Option(TypeValue))(
+///
+/// A closure literal's is its capture struct (`.None` without one: a function
+/// literal is a constant). The literal's recorded type can stay the abstract
+/// `Impl(...)` of a slot whose signature the callee's own binders solve, which
+/// has no C layout (`_closure_ref_spill_c_type`).
+operand_hold_type :: (fn(arg : &AstExpr, context : &FunctionGenerationContext) -> Option(TypeValue))({
+  value_ty := _operand_value_type(arg, context);
+  sized := match(&value_ty, .Some(vt) => type_is_sized(&vt.*), .None => true);
+  if(sized, {
+    match(
+      context.base.get_expr_info(arg),
+      .Some(cl_ei) => if(match(expr_info_is_anonymous_function_definition(&cl_ei), .Some(b) => b, .None => false), {
+        return(_closure_literal_capture_type(&cl_ei));
+      }),
+      .None => ()
+    );
+  });
   match(
-    _operand_value_type(arg, context),
-    .Some(t) => Option(TypeValue).Some(if(type_is_sized(&t), t, t_reference(&t, false))),
+    value_ty,
+    .Some(t) => Option(TypeValue).Some(if(sized, t, t_reference(&t, false))),
     .None => Option(TypeValue).None
   )
-);
+});
 /// What a hold of operand `arg`, rendered `code`, stores: the value, or an
 /// unsized place's fat pointer.
 _operand_hold_value_code :: (fn(arg : &AstExpr, code : &String, context : &FunctionGenerationContext) -> String)(
@@ -743,19 +760,6 @@ _operand_hold_value_code :: (fn(arg : &AstExpr, code : &String, context : &Funct
 _operand_hold_read_code :: (fn(arg : &AstExpr, code : &String, slot : &String, context : &FunctionGenerationContext) -> String)(
   if(_operand_hold_value_code(arg, code, context) != code.*, `(*${slot.*})`, slot.clone())
 );
-/// The type of the frame slot for operand `arg` lent by address
-/// (`_collect_lent_holds`): the operand's own, and for a closure literal its
-/// capture struct, since the literal's recorded type can stay the abstract
-/// `Impl(...)` of a slot whose signature the callee's own binders solve
-/// (`_closure_ref_spill_c_type`). `.None` when it has no C layout to hold.
-lent_operand_hold_type :: (fn(arg : &AstExpr, context : &FunctionGenerationContext, ensures(match(&r, .Some(lh_t) => !is_unit_type(lh_t), .None => true))) -> (r : Option(TypeValue)))({
-  info := match(context.base.get_expr_info(arg), .Some(lh_ei) => lh_ei, .None => return(Option(TypeValue).None));
-  if(
-    match(expr_info_is_anonymous_function_definition(&info), .Some(b) => b, .None => false),
-    _closure_literal_capture_type(&info),
-    operand_hold_type(arg, context)
-  )
-});
 /// The state-machine field holding operand `expr_id` across a later await.
 operand_hold_field :: (fn(expr_id : usize) -> String)(`__yo_seq_${expr_id.to_string()}`);
 /// Whether `code`, the rendering of operand `arg`, is a value no later
@@ -3717,4 +3721,4 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
   );
   Option(String).Some(out)
 });
-export(_cell_alloc_scope, _is_addressable_c_expr, _apply_ref_amp, lent_operand, lent_operand_hold_type, _projection_place_type, _sm_lent_temp_slot, bind_owning_result_temp, _split_top_level_args_list, _store_temp_var_to_state_machine_if_needed, generate_other_function_call, ref_spill_counter_reset, sequence_operand, reference_operand_is_value, place_addr_code, reference_slot_operand, operand_hold_type, operand_hold_field);
+export(_cell_alloc_scope, _is_addressable_c_expr, _apply_ref_amp, lent_operand, _projection_place_type, _sm_lent_temp_slot, bind_owning_result_temp, _split_top_level_args_list, _store_temp_var_to_state_machine_if_needed, generate_other_function_call, ref_spill_counter_reset, sequence_operand, reference_operand_is_value, place_addr_code, reference_slot_operand, operand_hold_type, operand_hold_field);

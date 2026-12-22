@@ -555,7 +555,10 @@ test("a temporary with nothing to drop, lent before an await in a later operand"
     n4 := rr_lend_k(& { rr_idf(&a) }, io.await(rr_one_later(io)));
     n5 := rr_lend_k(&rr_val(&a), io.await(rr_one_later(io)));
     (base : i32) = i32(5);
-    n7 := rr_apply_k(&mut { base }(x) => (x + base), io.await(rr_one_later(io)));
+    n7 := rr_apply_k(
+      &mut ({ base }(x) => (x + base)),
+      io.await(rr_one_later(io))
+    );
     n8 := rr_apply_k(&mut x => (x + i32(5)), io.await(rr_one_later(io)));
     assert(n7 == i32(6), "a closure literal with a capture");
     assert(n8 == i32(6), "a closure literal without one");
@@ -579,6 +582,143 @@ test("a temporary with nothing to drop, lent to a future that suspends", {
     assert(n2 == i32(5), "a block's reference");
     assert(n3 == i32(5), "a cond's reference");
     assert(n4 == i32(5), "a generic call's reference");
+  });
+  io.await(f);
+});
+/// Which closure literals a task can hold across an await in a later operand,
+/// or lend to a future that suspends: by value, `&` and `&mut`, each with no
+/// capture, a copy, a reference, and a value with a drop. The capture struct
+/// is a C local of the step; the task holds it in its frame.
+/// A second task (`rr_stack_writer`) runs at each suspension and writes over
+/// the stack the step returned from: a dead C local that still held its old
+/// bytes would pass.
+rr_fill :: (fn(n : i32) -> i32)(
+  cond(
+    (n <= i32(0)) => i32(0),
+    true => {
+      mut(a) := Array(i32, usize(16)).fill(n * i32(7919));
+      a(usize(n) % usize(16)) = recur(n - i32(1));
+      a(usize(n) % usize(16)) + a(usize(n + i32(1)) % usize(16))
+    }
+  )
+);
+rr_stack_writer :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    (mut(i) : i32) = i32(0);
+    (mut(total) : i32) = i32(0);
+    while(i < i32(12), {
+      total = (total ^ rr_fill(i32(40)));
+      io.await(yield_now(io));
+      i = (i + i32(1));
+    });
+    total
+  })
+);
+rr_call_val :: (fn(generic(R : Type), f : Impl(Fn(x : i32) -> R), k : i32) -> R)(f(k));
+rr_call_len :: (fn(f : Impl(Fn(x : i32) -> usize), k : i32) -> usize)(f(k));
+rr_call_ref :: (fn(generic(R : Type), f : &Impl(Fn(x : i32) -> R), k : i32) -> R)(f(k));
+rr_apply_later :: (fn(f : &mut Impl(FnMut(x : i32) -> i32), io : Io) -> Impl(Future(i32)))(
+  io.async({ f : &mut f.* }(io : Io) => {
+    io.await(yield_now(io));
+    f(i32(1))
+  })
+);
+test("a closure literal by value, before an await in a later operand", {
+  w := rr_stack_writer(io);
+  h := io.spawn(w);
+  f := io.async((io : Io) => {
+    (base : i32) = i32(5);
+    a := _RrFoo(n : i32(5));
+    s := String.from("a string long enough to be on the heap");
+    n1 := rr_call_val(x => (x + i32(5)), io.await(rr_one_later(io)));
+    n2 := rr_call_val({ base }(x) => (x + base), io.await(rr_one_later(io)));
+    n3 := rr_call_val({ &a }(x) => (x + a.n), io.await(rr_one_later(io)));
+    n4 := rr_call_len({ t : s.clone() }(x) => (usize(x) + t.len()), io.await(rr_one_later(io)));
+    assert(n1 == i32(6), "no capture");
+    assert(n2 == i32(6), "a copy");
+    assert(n3 == i32(6), "a reference");
+    assert(n4 == (s.len() + usize(1)), "a value with a drop");
+  });
+  io.await(f);
+  assert(h.await().is_some(), "the writer finished");
+});
+test("a closure literal lent by &, before an await in a later operand", {
+  w := rr_stack_writer(io);
+  h := io.spawn(w);
+  f := io.async((io : Io) => {
+    (base : i32) = i32(5);
+    a := _RrFoo(n : i32(5));
+    s := String.from("a string long enough to be on the heap");
+    n1 := rr_call_ref(&x => (x + i32(5)), io.await(rr_one_later(io)));
+    n2 := rr_call_ref(
+      & ({ base }(x) => (x + base)),
+      io.await(rr_one_later(io))
+    );
+    n3 := rr_call_ref(
+      & ({ &a }(x) => (x + a.n)),
+      io.await(rr_one_later(io))
+    );
+    n4 := rr_call_ref(
+      & ({ t : s.clone() }(x) => (usize(x) + t.len())),
+      io.await(rr_one_later(io))
+    );
+    assert(n1 == i32(6), "no capture");
+    assert(n2 == i32(6), "a copy");
+    assert(n3 == i32(6), "a reference");
+    assert(n4 == (s.len() + usize(1)), "a value with a drop");
+  });
+  io.await(f);
+  assert(h.await().is_some(), "the writer finished");
+});
+test("a closure literal lent by &mut, before an await in a later operand", {
+  f := io.async((io : Io) => {
+    (base : i32) = i32(5);
+    (mut(z) : i32) = i32(5);
+    s := String.from("a string long enough to be on the heap");
+    n1 := rr_apply_k(&mut x => (x + i32(5)), io.await(rr_one_later(io)));
+    n2 := rr_apply_k(
+      &mut ({ base }(x) => (x + base)),
+      io.await(rr_one_later(io))
+    );
+    n3 := rr_apply_k(
+      &mut ({ &mut z }(x) => {
+        z.* = (z.* + x);
+        z.*
+      }),
+      io.await(rr_one_later(io))
+    );
+    n4 := rr_apply_k(
+      &mut ({ t : s.clone() }(x) => (usize(x) + t.len())),
+      io.await(rr_one_later(io))
+    );
+    assert(n1 == i32(6), "no capture");
+    assert(n2 == i32(6), "a copy");
+    assert(n3 == i32(6), "a reference: the call's result");
+    assert(z == i32(6), "a reference: the write reached z");
+    assert(n4 == (s.len() + usize(1)), "a value with a drop");
+  });
+  io.await(f);
+});
+test("a closure literal lent to a future that suspends", {
+  f := io.async((io : Io) => {
+    (base : i32) = i32(5);
+    s := String.from("abcde");
+    n1 := io.await(rr_apply_later(&mut x => (x + i32(5)), io));
+    n2 := io.await(
+      rr_apply_later(
+        &mut ({ base }(x) => (x + base)),
+        io
+      )
+    );
+    n3 := io.await(
+      rr_apply_later(
+        &mut ({ t : s.clone() }(x) => (x + i32(t.len()))),
+        io
+      )
+    );
+    assert(n1 == i32(6), "no capture");
+    assert(n2 == i32(6), "a copy");
+    assert(n3 == i32(6), "a value with a drop");
   });
   io.await(f);
 });
