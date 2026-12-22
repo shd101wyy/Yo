@@ -15,6 +15,7 @@
 { String } :: import("std/string");
 { Thread } :: import("std/thread");
 { RefCell } :: import("std/sync/refcell");
+{ yield_now } :: import("std/async/waker");
 (g_cl_total : i32) = i32(0);
 _cl_call0 :: (fn(f : &Impl(Fn() -> i32)) -> i32)(f());
 _cl_call1 :: (fn(f : &Impl(Fn(x : i32) -> i32), x : i32) -> i32)(f(x));
@@ -27,6 +28,12 @@ _cl_each :: (fn(n : i32, f : &mut Impl(FnMut(i : i32) -> unit)) -> unit)({
 });
 _cl_keep :: (fn(f : Impl(Fn() -> i32)) -> i32)(f());
 _cl_dyn :: (fn(f : &Dyn(Fn() -> i32)) -> i32)(f());
+_cl_later :: (fn(v : i32, io : Io) -> Impl(Future(i32)))(
+  io.async({ v }(io : Io) => {
+    io.await(yield_now(io));
+    v
+  })
+);
 _cl_with_mut :: (fn(f : &Impl(Fn() -> i32), z : &mut i32) -> i32)({
   z.* = (z.* + i32(1));
   f()
@@ -173,6 +180,94 @@ test("capture list: a closure literal argument with a capture list", {
   k := i32(5);
   assert(_cl_call1({ k }(x : i32) => (x + k), i32(1)) == i32(6), "by value");
   assert(_cl_call0({ &k }() => k.*) == i32(5), "borrowed");
+});
+// ---------------------------------------------------------------------------
+// The borrow marker of a whole literal: `&mut { c }(x) => b` is
+// `&mut ({ c }(x) => b)`
+// (issues/fixed/2026-12-22-a-lent-closure-literal-without-parentheses-loses-its-capture-list.md)
+// ---------------------------------------------------------------------------
+_cl_call2 :: (fn(f : &Impl(Fn(x : i32, y : i32) -> i32)) -> i32)(f(i32(1), i32(2)));
+_cl_mut0 :: (fn(f : &mut Impl(FnMut() -> i32)) -> i32)(f());
+_cl_mut1 :: (fn(f : &mut Impl(FnMut(x : i32) -> i32), x : i32) -> i32)(f(x));
+_cl_value1 :: (fn(f : Impl(Fn(x : i32) -> i32), x : i32) -> i32)(f(x));
+_cl_pointer1 :: (fn(f : &(fn(x : i32) -> i32), x : i32) -> i32)(f(x));
+test("lent literal: the capture list is read without parentheses", {
+  mut(z) := i32(4);
+  r := _cl_mut1(&mut { &mut z }(x) => {
+    z.* = (z.* + x);
+    z.*
+  }, i32(1));
+  assert(r == i32(5), "the call's result");
+  assert(z == i32(5), "the write reached z");
+  s := String.from("abc");
+  n := _cl_call1(& { t : s.clone() }(x) => (x + i32(t.len())), i32(1));
+  assert(n == i32(4), "a named entry with a drop");
+  assert(s.len() == usize(3), "s is untouched");
+  assert(_cl_call1(& { &z }(x) => (x + z.*), i32(1)) == i32(6), "a borrowed entry at a & slot");
+  assert(_cl_call1(& { z }(x) => (x + z), i32(1)) == i32(6), "a copied entry");
+  // A by-value entry is the closure's own state.
+  assert(
+    _cl_mut1(&mut { z }(x) => {
+      z = (z + x);
+      z
+    }, i32(1)) == i32(6),
+    "the closure's copy"
+  );
+  assert(z == i32(5), "the caller's z keeps its value");
+});
+test("lent literal: captures by need, and every parameter count", {
+  k := i32(3);
+  assert(_cl_call0(&() => k) == i32(3), "& with no parameter");
+  assert(_cl_mut0(&mut () => k) == i32(3), "&mut with no parameter");
+  assert(_cl_call0(& { k }() => k) == i32(3), "a list and no parameter");
+  assert(_cl_call0(& {}() => i32(7)) == i32(7), "an empty list");
+  assert(_cl_call1(&x => (x + k), i32(1)) == i32(4), "one bare parameter");
+  assert(_cl_call1(&x => (x + k), i32(1)) == i32(4), "one parameter in parentheses");
+  assert(_cl_call1(&(x : i32) => (x + k), i32(1)) == i32(4), "one annotated parameter");
+  assert(_cl_mut1(&mut x => (x + k), i32(1)) == i32(4), "&mut with one parameter");
+  assert(_cl_call2(&(x, y) => ((x * i32(10)) + y)) == i32(12), "two parameters, in order");
+  assert(_cl_call2(&(x : i32, y : i32) => (x + y)) == i32(3), "two annotated parameters");
+  assert(_cl_call2(& { k }(x, y) => (x + y + k)) == i32(6), "a list and two parameters");
+});
+test("lent literal: nested, in a branch, and a function literal", {
+  mut(z) := i32(1);
+  r := _cl_mut1(&mut { &mut z }(x) => {
+    inner := _cl_call1(& { x }(y) => (x + y), i32(10));
+    z.* = (z.* + inner);
+    z.*
+  }, i32(2));
+  assert(r == i32(13), "1 + (2 + 10)");
+  assert(z == i32(13), "the outer write reached z");
+  assert(_cl_pointer1(&(x : i32) -> (x + i32(1)), i32(1)) == i32(2), "a lent function literal");
+  picked := match(Option(i32).Some(z), .Some(v) => _cl_call1(& { v }(x) => (x + v), i32(1)), .None => i32(0));
+  assert(picked == i32(14), "inside a match arm");
+});
+test("lent literal: inside a task", {
+  f := io.async((io : Io) => {
+    mut(z) := i32(4);
+    a := _cl_mut1(&mut { &mut z }(x) => {
+      z.* = (z.* + x);
+      z.*
+    }, io.await(_cl_later(i32(1), io)));
+    b := _cl_call1(& { z }(x) => (x + z), io.await(_cl_later(i32(2), io)));
+    assert(a == i32(5), "the call's result after the await");
+    assert(z == i32(5), "the write reached the task's z");
+    assert(b == i32(7), "the copy taken before the await");
+  });
+  io.await(f);
+});
+test("lent literal: what the parenthesized form rejects is rejected", {
+  z := i32(4);
+  comptime_expect_error(_cl_call1(& { nosuch }(x) => (x + z), i32(1)), "nosuch");
+  comptime_expect_error(_cl_call1(& { z }(x) => (x + g_cl_missing), i32(1)), "g_cl_missing");
+  comptime_expect_error(_cl_call0(& {}() => z), "does not name `z`");
+  comptime_expect_error(_cl_mut1(&mut { &mut z }(x) => (z.* + x), i32(1)), "without `mut`");
+  // The marker is the literal's, so a by-value slot refuses it.
+  comptime_expect_error(_cl_value1(&x => (x + i32(1)), i32(1)), "lends a temporary");
+  comptime_expect_error(_cl_value1(& { z }(x) => (x + z), i32(1)), "lends a temporary");
+  // An arm is a pattern and its body, never a lent closure.
+  comptime_expect_error(match(z, &q => i32(1), _ => i32(2)), "Pattern");
+  assert(_cl_value1(x => (x + z), i32(1)) == i32(5), "the bare literal at a by-value slot");
 });
 // ---------------------------------------------------------------------------
 // A capture entry of a reference binding copies the reference (VERDICTS-44)
