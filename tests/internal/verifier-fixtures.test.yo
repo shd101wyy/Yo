@@ -18,8 +18,8 @@
 //!
 //! The sweep is four tests, each over every fourth fixture, so CI can run them
 //! side by side. Inside one test only std modules stay cached between fixtures
-//! (`_drop_state`); a loaded fixture that registers no function must say so
-//! with a `// expect-no-function` header, so an empty report is never a pass.
+//! (`_drop_state`), and a fixture that registers no function is a miss, so an
+//! empty report is never a pass.
 //!
 //! Without `YO_TEST_Z3=1` nothing is verified, and each test prints that.
 { String } :: import("std/string");
@@ -176,7 +176,6 @@ _misses :: (
     reports : &Option(ArrayList(VerifyFnReport)),
     rows : &ArrayList(usize),
     outcomes : &ArrayList(String),
-    no_function : bool,
     only_unproven : &mut bool
   ) -> ArrayList(String)
 )({
@@ -188,8 +187,8 @@ _misses :: (
       only_unproven.* = false;
     },
     .Some(rps) => {
-      if((rps.len() == usize(0)) != no_function, {
-        problems.push(`${rps.len().to_string()} function(s) registered, and the header ${if(no_function, "says none does", "does not say `// expect-no-function`")}`);
+      if(rps.len() == usize(0), {
+        problems.push(String.from("no function registered"));
         only_unproven.* = false;
       });
       mut(seen) := ArrayList(usize).new();
@@ -303,7 +302,6 @@ _sweep :: (fn(stripe : usize, io : Io) -> unit)({
     mut(rows) := ArrayList(usize).new();
     mut(outcomes) := ArrayList(String).new();
     _expected(&text, &mut rows, &mut outcomes);
-    no_function := text.contains(String.from("// expect-no-function"));
     (mut(first_only_unproven) : bool) = true;
     first_reports := _verify_file(&path, false, io);
     match(
@@ -320,7 +318,7 @@ _sweep :: (fn(stripe : usize, io : Io) -> unit)({
       },
       .None => ()
     );
-    first := _misses(&first_reports, &rows, &outcomes, no_function, &mut first_only_unproven);
+    first := _misses(&first_reports, &rows, &outcomes, &mut first_only_unproven);
     load_dependent := (first_only_unproven && _unproven_by_wall_clock_only(&first_reports));
     if((first.len() > usize(0)) && !load_dependent, {
       missed.push(name.clone());
@@ -332,7 +330,7 @@ _sweep :: (fn(stripe : usize, io : Io) -> unit)({
       // what ran before it fails.
       (mut(only_unproven) : bool) = true;
       again := _verify_file(&path, true, io);
-      problems := _misses(&again, &rows, &outcomes, no_function, &mut only_unproven);
+      problems := _misses(&again, &rows, &outcomes, &mut only_unproven);
       cond(
         (problems.len() == usize(0)) => {
           println(`  ${name}: settled on a second run (the first timed out: ${first.join("; ")})`);
