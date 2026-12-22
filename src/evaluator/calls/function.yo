@@ -11740,6 +11740,20 @@ _storable_parts_into :: (fn(ty : &TypeValue, out : &mut ArrayList(TypeValue), de
     }
   );
 });
+/// The places that the reference argument `e` may refer into: `z` for `&z`,
+/// and for a projection call (`z.as_slice()`) those of its root arguments.
+_lent_values_into :: (fn(e : &AstExpr, ctx : &EvalContext, out : &mut ArrayList(AstExpr), depth : u32, ensures(out.len() >= old(out.len()))) -> unit)({
+  place := ast_expr_strip_borrow_marker(e);
+  (roots : ArrayList(ProjectionRootArg)) = if((depth < u32(8)) && projection_call_mode_of(&place, ctx).is_some(), projection_call_root_args(&place, ctx), ArrayList(ProjectionRootArg).new());
+  if(roots.len() == usize(0), {
+    out.push(place);
+    return(());
+  });
+  (i : usize) = usize(0);
+  while(i < roots.len(), i = (i + usize(1)), {
+    recur(&roots(i).arg, ctx, out, depth + u32(1));
+  });
+});
 /// A part of `ty` that carries a reference (`ty` itself, its referent, a type
 /// argument, a component, an element) occurs in `hay` too
 /// (`_type_occurs_in_type_arguments`), so a callee known by its type alone may
@@ -11864,18 +11878,22 @@ _static_type_argument_stores :: (
               });
             });
             if(at_part.is_some(), {
-              x_written := _unlabeled_argument(match(op_args.get(xj).cloned(), .Some(a) => a, .None => make_err_expr()));
+              x_arg := _unlabeled_argument(match(op_args.get(xj).cloned(), .Some(a) => a, .None => make_err_expr()));
               // A part behind the lend `&z` is judged as the value `z` is.
-              x_arg := if(match(at_part, .Some(pi_) => (pi_ > usize(0)), .None => false), ast_expr_strip_borrow_marker(&x_written), x_written);
+              x_values := ArrayList(AstExpr).new();
+              if(match(at_part, .Some(pi_) => (pi_ > usize(0)), .None => false), _lent_values_into(&x_arg, ctx, &mut x_values, u32(0)), x_values.push(x_arg.clone()));
               w_arg := _unlabeled_argument(match(op_args.get(wi).cloned(), .Some(a) => a, .None => make_err_expr()));
               if(debug_knob(`YO_DEBUG_N2B`).is_some(), {
                 eprintln(`[n2b] lend-through static type argument: ${ast_expr_to_string(&x_arg)} at ${type_to_string(&x_slot)} stored in ${type_to_string(&st_pointee)}`);
               });
-              match(
-                _static_value_offense(&x_arg, env, ctx),
-                .Some(x_what) => try(_static_origin_reject(&local_borrow_place_text(&ast_expr_strip_borrow_marker(&w_arg)), &st_pointee, &x_what, &ast_expr_token(&x_arg), ctx)),
-                .None => ()
-              );
+              (vi : usize) = usize(0);
+              while(vi < x_values.len(), vi = (vi + usize(1)), {
+                match(
+                  _static_value_offense(&x_values(vi), env, ctx),
+                  .Some(x_what) => try(_static_origin_reject(&local_borrow_place_text(&ast_expr_strip_borrow_marker(&w_arg)), &st_pointee, &x_what, &ast_expr_token(&x_arg), ctx)),
+                  .None => ()
+                );
+              });
             });
           }),
           .None => ()

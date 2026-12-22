@@ -11699,6 +11699,26 @@ _result_names_unmatched :: (fn(ft : &TypeValue, names : &SharedList(String), n :
   });
   false
 });
+/// The origins that the calls solved for their callees' own type binders, by
+/// call id: what `_elide_inferred_origins` took out of the call's type.
+(g_call_solved_origins : RefCell(HashMap(usize, SharedList(String)))) = RefCell(HashMap(usize, SharedList(String))).new(HashMap(usize, SharedList(String)).new());
+_call_solved_origins :: (
+  fn(call_id : usize, ensures(match(&r, .Some(ns) => (ns.len() > usize(0)), .None => true))) -> (r : Option(SharedList(String)))
+)(
+  g_call_solved_origins.with({ &call_id }(m) => m.get(call_id).cloned())
+);
+/// Record the origins the type `ty` of `call` spells, if it spells all of them.
+_note_call_solved_origins :: (fn(call : &AstExpr, ty : &TypeValue) -> unit)({
+  found := ArrayList(String).new();
+  if(_resolved_spelled_origins_into(ty, &mut found, usize(0)) && (found.len() > usize(0)), {
+    call_id := ast_expr_id(call);
+    names := shared_list(found);
+    g_call_solved_origins.with_mut({ call_id, names }(m) => {
+      _prev := m.insert(call_id, Rc.clone(names));
+      ()
+    });
+  });
+});
 /// The origin names the call's SPECIALIZED by-value result spells, when the
 /// callee's declared result is generic (a type binder by value): `.None` for
 /// any other result, or a specialized one that spells none or elides one.
@@ -11707,6 +11727,7 @@ _generic_call_result_origin_names :: (fn(call : &AstExpr, meta_ty : &TypeValue, 
   if(t_slot_is_borrow(&decl) || (get_all_some_types(&decl).len() == usize(0)), {
     return(Option(SharedList(String)).None);
   });
+  match(_call_solved_origins(ast_expr_id(call)), .Some(so) => return(Option(SharedList(String)).Some(so)), .None => ());
   // The call's type keeps the callee's binders (`Option(A)`); each resolves
   // through its resolution chain to the specialization's type.
   names := match(
@@ -16292,7 +16313,14 @@ elide_callee_origin_names :: (fn(call : &AstExpr, r : &AstExpr, ctx : &EvalConte
   match(
     &written,
     .Some(Rc(.Func({ meta : cw_m, result : cw_r }))) => if(cw_m.*.*.forall_labels.len() > usize(0), {
-      new_ty = _elide_inferred_origins(cw_r, &new_ty, &cw_m.*.*.forall_labels, &mut changed, u32(0));
+      (inferred : bool) = false;
+      held_ty := _elide_inferred_origins(cw_r, &new_ty, &cw_m.*.*.forall_labels, &mut inferred, u32(0));
+      if(inferred, {
+        _note_call_solved_origins(call, &new_ty);
+        _note_call_solved_origins(r, &new_ty);
+        new_ty = held_ty;
+        changed = true;
+      });
     }),
     _ => ()
   );

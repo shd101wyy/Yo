@@ -2,7 +2,7 @@
 
 **Severity:** S1: `yo check` accepts a store of a local's reference into a container declared over the empty origin `static`. The container's next read is a stack-use-after-scope in safe code.
 
-**Found:** 2026-12-22, by lane `array-origins`, in a probe of every origin walk against every type constructor. The v0.2.92 candidates accept it.
+**Found:** 2026-12-22, by lane `array-origins`, in a probe of every origin walk against every type constructor. v0.2.91 and the v0.2.92 candidates accept it.
 
 ## Reproducer
 
@@ -19,7 +19,7 @@
 _see(h(usize(0)));
 ```
 
-`yo check` exits 0. Compiled with `--sanitize address` and run: `AddressSanitizer: stack-use-after-scope`. `h.extend_from_slice(parts)` and `h.resize(n, &r)` are accepted too. `h.push(&xs)` and `h.extend(z)` are E0923.
+`yo check` exits 0. Compiled with `--sanitize address` and run: `AddressSanitizer: stack-use-after-scope`. `h.extend_from_slice(z.as_slice())` and `h.resize(n, &r)` are accepted too, with the same ASan report (v0.2.91). `h.push(&xs)` and `h.extend(z)` are E0923.
 
 ## Root cause
 
@@ -29,8 +29,8 @@ The same gap for a container whose origin is inferred is `issues/fixed/2026-12-2
 
 ## Fix
 
-Every part of the argument's type that carries a reference is compared (`_storable_parts_into`: the type itself, what it refers to, and their `origin_parts`). A part behind the argument's own reference is checked as the value that reference points to.
+Every part of the argument's type that carries a reference is compared (`_storable_parts_into`: the type itself, what it refers to, and their `origin_parts`). A part behind the argument's own reference is checked as the value that reference points to: `z` for `&mut z`, and the places its arguments name for a projection call (`z.as_slice()`, `_lent_values_into`).
 
 ## Tests
 
-`tests/origins/unsound/static-list-append.yo` and `static-list-extend-from-slice.yo`, each with a `-pos` control.
+`tests/origins/unsound/static-list-append.yo` and `static-list-extend-from-slice.yo`, each with a `-pos` control. `resize` has no row: the C of its control does not compile (a list of references resized with a reference to its element).
