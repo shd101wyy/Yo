@@ -70,7 +70,7 @@ The principle: **code outside `unsafe(...)` can hold a pointer but never look th
 
 ## `unwrap` and `expect` State What They Need
 
-`.unwrap()` and `.expect(...)` on an `Option` or `Result` carry the precondition `requires(self.is_some())` (or `is_ok()`), and `.unwrap_err()` and `.expect_err(...)` carry `requires(self.is_err())`. A call whose receiver fails it panics at the caller's line, in every build. The receiver's type already says "this might fail", so handle the failure where you cannot show that it did not happen:
+`.unwrap()` and `.expect(...)` on an `Option` or `Result` carry the precondition `requires(self.is_some())` (or `is_ok()`), and `.unwrap_err()` and `.expect_err(...)` carry `requires(self.is_err())`. A call whose receiver fails it panics at the caller's line, in every build. The report names the failed precondition; the message given to `expect` is a note for whoever reads the call, and is not printed. The receiver's type already says "this might fail", so handle the failure where you cannot show that it did not happen:
 
 ```yo
 // Panics when `scores` is empty:

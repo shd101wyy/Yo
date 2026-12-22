@@ -12,7 +12,7 @@
 { replace } :: import("std/mem");
 { RefCell } :: import("std/sync/refcell");
 { CapturedVariable, AwaitAnalysisResult } :: import("../../evaluator/async/await-analysis-types.yo");
-{ CodeGenContext, sanitize_for_c_identifier, scope_stack_contains, fresh_local_name } :: import("../utils/index.yo");
+{ CodeGenContext, sanitize_for_c_identifier, scope_stack_contains, fresh_local_name, deferred_drop_target_variable } :: import("../utils/index.yo");
 { Token } :: import("../../token.yo");
 { has_any_control_flow } :: import("../../expr-info.yo");
 { get_state_machine_field_name } :: import("../async/state-machine-naming.yo");
@@ -269,6 +269,9 @@ FunctionGenerationContext :: struct(
   /// dropping both double-frees) — the END-of-scope envs list the
   /// not-yet-defined temp, so the skip needs this explicit flag.
   current_assignment_save_temp : Option(String),
+  /// The left sides of the bindings whose initializer is being generated,
+  /// outermost first (`drop_target_is_being_initialized`).
+  initializing_patterns : ArrayList(AstExpr),
   /// Deferred-drop expression ids (ast_expr_id) already emitted as C — the
   /// emitted-once guard for the node-list drop flushes (drop-dup.yo
   /// generate_deferred_drop_expressions, begin.yo _emit_deferred_drops). A
@@ -335,6 +338,7 @@ impl(
       match_binds_own : false,
       deferred_async_blocks : Option(ArrayList(DeferredAsyncBlock)).None,
       current_assignment_save_temp : Option(String).None,
+      initializing_patterns : ArrayList(AstExpr).new(),
       emitted_deferred_drop_ids : HashSet(usize).new(),
       held_drop_carriers : HashSet(usize).new()
     )
@@ -444,6 +448,55 @@ _same_decl :: (fn(a : &Option(Token), b : &Option(Token)) -> bool)(
     .None => false
   )
 );
+/// Whether an atom of the binding pattern `pattern` is the declaration `decl`.
+_pattern_declares :: (fn(pattern : &AstExpr, decl : &Option(Token), ensures(decl.is_some() || !r)) -> (r : bool))(
+  match(
+    pattern,
+    Rc(.Atom(_, tok)) => _same_decl(&Option(Token).Some(Rc.clone(tok.*)), decl),
+    Rc(.FnCall(_, func, Rc(args), _, _)) => {
+      (mut(i) : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        if(match(args.get(i), .Some(a) => recur(a, decl), .None => false), {
+          return(true);
+        });
+      });
+      recur(func, decl)
+    }
+  )
+);
+/// Whether the variable `drop_expr` releases is declared by a binding whose
+/// initializer is being generated. It holds nothing yet, so an exit inside
+/// that initializer has nothing of it to release. The block-scope stack
+/// cannot tell: it knows names, and a pattern binding of the initializer may
+/// have the same one (`x := match(o, .Some(x) => { … return(…); … }, …)`).
+/// The variable is known by its declaration, not its name
+/// (issues/fixed/2026-12-22-an-exit-inside-a-binding-s-initializer-drops-the-pattern-binding-of-the-same-name.md).
+drop_target_is_being_initialized :: (
+  fn(drop_expr : &AstExpr, context : &FunctionGenerationContext, ensures((context.initializing_patterns.len() > usize(0)) || !r)) -> (r : bool)
+)({
+  n := context.initializing_patterns.len();
+  if(n == usize(0), {
+    return(false);
+  });
+  decl := match(deferred_drop_target_variable(drop_expr, &context.base), .Some(v) => Option(Token).Some(Rc.clone(v.*.token)), .None => return(false));
+  (mut(i) : usize) = usize(0);
+  while(i < n, i = (i + usize(1)), {
+    if(match(context.initializing_patterns.get(i), .Some(p) => _pattern_declares(p, &decl), .None => false), {
+      return(true);
+    });
+  });
+  false
+});
+/// Enter the initializer of the binding `binding` (`p := v`, `(x : T) = v`).
+/// `leave_initializer` closes it.
+enter_initializer :: (fn(context : &mut FunctionGenerationContext, binding : &AstExpr, ensures(context.initializing_patterns.len() == (old(context.initializing_patterns.len()) + usize(1)))) -> unit)({
+  pattern := match(binding, Rc(.FnCall(_, _, Rc(args), _, _)) => match(args.get(usize(0)), .Some(p) => Rc.clone(p.*), .None => Rc.clone(binding.*)), Rc(.Atom(_, _)) => Rc.clone(binding.*));
+  context.initializing_patterns.push(pattern);
+});
+/// Leave the innermost initializer entered.
+leave_initializer :: (fn(context : &mut FunctionGenerationContext, requires(context.initializing_patterns.len() > usize(0)), ensures((context.initializing_patterns.len() + usize(1)) == old(context.initializing_patterns.len()))) -> unit)({
+  ___ := context.initializing_patterns.pop();
+});
 /// The C name a new pattern binding of the sanitized name `name` is declared
 /// under: `name` itself, or a fresh name when a C local of that name is
 /// declared in an open enclosing block. Declared under `name` the binding
@@ -641,6 +694,9 @@ export(
   take_short_circuit_handled,
   note_state_machine_binding_id,
   sm_owns_fnonce_captures,
+  drop_target_is_being_initialized,
+  enter_initializer,
+  leave_initializer,
   shadow_binding_decl_name,
   shadow_binding_c_name,
   shadow_bindings_of,

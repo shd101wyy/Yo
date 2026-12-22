@@ -101,7 +101,7 @@ The ranked top five (§7 has the order and the first steps):
 | # | Candidate | Why it ranks here | Slot |
 | --- | --- | --- | --- |
 | 1 | **MJ20.** A `requires` over compile-time values is decided at the call | A precondition the compiler can evaluate is a run-time trap today. No new spelling; the instantiation note already exists for `comptime_assert` | 0.3.x |
-| 2 | **MJ42.** A `c_include` declaration is checked for numbers as it is for pointers | A measured wrong result from a declaration an agent writes from memory. Yo can check it because it emits C; Mojo cannot | 0.3.x |
+| 2 | **MJ42.** A `c_include` declaration is checked for numbers as it is for pointers | A measured wrong result from a declaration an agent writes from memory. Yo can check it because it emits C; Mojo cannot | v0.2.93; census v0.2.92 (VERDICTS-121 Q4) |
 | 3 | **MJ1.** A lint for a result origin elided over two or more reference parameters | The one default in the origin system that disagrees with the Rust prior. The compiler knows the narrowest origin the body satisfies | 0.3.x |
 | 4 | **MJ15.** N3 after Mojo: the message in the opt-out, and the polarity decided before the registry | Two amendments to a question document; the second cannot be made after packages exist | amend now; build in 0.4 |
 | 5 | **MJ27 to MJ30.** Four decisions for `std/simd` | The candidate's design is open. Mojo shipped an answer to four of its choices, and one of them (`==` returns `bool`) reversed Mojo's first design | with `std/simd`, later |
@@ -237,7 +237,7 @@ cost and risk; recommendation; slot.
 | Id | What it is | Yo today | Fit | Cost and risk | Recommendation | Slot |
 | --- | --- | --- | --- | --- | --- | --- |
 | MJ19 | **A value constraint in the signature**: `def pow2[n: Int]() -> Int where n >= 0 else "n must be nonnegative"` | `where(N > usize(0))` is refused: a `where` takes bounds (**measured**, `c2`). The body form works (`c2b`) and is invisible in the signature | Medium | A second meaning for `where` | **Reject** the spelling: `requires` is the signature's place for a value condition (MJ20) | — |
-| MJ20 | **The constraint is checked at the call when the values are known** | **Measured**: `requires(N > usize(1))` over a generic value, called with `N = 1`, passes `yo check` (`c2c`). With a `comptime` parameter the body is evaluated first, so the report is the body's E1102 and not the precondition (`c2d`). A literal that violates a `requires` passes `check` and `compile` and traps at run time (`m2`). Literal arguments of a refined parameter already fold (`docs/en-US/FORMAL_VERIFICATION.md:739`) | High | S to M, evaluator. No surface; it refuses calls that always trap | **Adopt**: a `requires` whose names are all compile-time values at the call is evaluated there (§5.4) | 0.3.x |
+| MJ20 | **The constraint is checked at the call when the values are known** | **Measured**: `requires(N > usize(1))` over a generic value, called with `N = 1`, passes `yo check` (`c2c`). With a `comptime` parameter the body is evaluated first, so the report is the body's E1102 and not the precondition (`c2d`). A literal that violates a `requires` passes `check` and `compile` and traps at run time (`m2`). Literal arguments of a refined parameter already fold (`docs/en-US/FORMAL_VERIFICATION.md:739`) | High | S to M, evaluator. No surface; it refuses calls that always trap | **Adopt**: a `requires` whose names are all compile-time values at the call is evaluated there (§5.4). **Decided** (VERDICTS-121 Q3, row `MOJO_ADOPTION_CANDIDATES.MJ20`): E1109 at each call | v0.2.92 |
 | MJ21 | **Heap values at compile time**, and `materialize[v]()` to bring one to run time | **Measured**: `ArrayList(i32).new()` in a compile-time body is refused (`m1`), and so is a template string (`m1b`). "extern C calls and runtime allocation are correctly outside CTFE" (`COMPTIME_METAPROGRAMMING_AUDIT.md:291`) | Low | Mojo needs an explicit `materialize`, a rule against implicit materialization, and `global_constant` for what `materialize` cannot do | **Keep rejected.** A compile-time value that is plain data has no ownership question | — |
 | MJ22 | **`global_constant[numbers]()`**: a compile-time table stored once in static memory | **Measured** (`t1`, `c1b`): a compile-time array read at run time is emitted as a C compound literal at each read, inside the loop. `std/crypto/sha256.yo:31` holds 64 round constants read at `:141` *(verify: the constructor form emits as the literal does)* | Medium: `Optimize.Debug`, `-O0 -g`, is the default (`docs/en-US/BUILD_SYSTEM.md:120`, `:161`) | S, codegen. **Measured** on a 16-entry reduction: at `-O0` clang copies the table with `memcpy` per iteration and gcc writes 16 stores; at `-O2` both read constant data | **Adopt**: one `static const` per compile-time aggregate that run-time code reads | any (CODEGEN_PERFORMANCE) |
 | MJ23 | **The compiler will not run a function that can raise** at compile time | A `Result`-returning function runs under CTFE (**measured**, `m10d`). Two defects on the way: `try` in such a body is E1104 at a `:=` the user did not write (`m10e`), and dot-variant arms fail inference (`m10b`) | — | — | **Have**, ahead of Mojo. The defects are F1 and F2 (§8) | fixes: 0.3.x |
@@ -284,7 +284,7 @@ operators, or builtins" open. The rows below are riders on it.
 | Id | What it is | Yo today | Fit | Cost and risk | Recommendation | Slot |
 | --- | --- | --- | --- | --- | --- | --- |
 | MJ41 | **A dynamic bridge to Python**: `PythonObject`, an import hook that compiles a `.mojo` file on `import`, a cache keyed by hash | None | Low for Yo's users | A package over a C ABI that is not yet promised | **Reject** in std; a package after STABLE_C_ABI. The three lessons are MJ42 to MJ44 | later |
-| MJ42 | **Who checks a foreign declaration.** "Neither `external_call()` nor `get_function()` checks a declaration against the C function it names" | `c_include` includes the header and "Yo emits no prototype", so a wrong pointer type fails the C compile (`docs/en-US/FFI.md:115`). **Measured**: a wrong arithmetic type compiles and gives a wrong result (`m3`); a wrong arity fails with an error about the generated C file (`m3b`) | High | S, codegen. Risk: `const` pointees and function-like macros | **Adopt**: check the result type and arithmetic parameters of each `c_include` function, and report against the Yo declaration (§5.5) | 0.3.x |
+| MJ42 | **Who checks a foreign declaration.** "Neither `external_call()` nor `get_function()` checks a declaration against the C function it names" | `c_include` includes the header and "Yo emits no prototype", so a wrong pointer type fails the C compile (`docs/en-US/FFI.md:115`). **Measured**: a wrong arithmetic type compiles and gives a wrong result (`m3`); a wrong arity fails with an error about the generated C file (`m3b`) | High | S, codegen. Risk: `const` pointees and function-like macros | **Adopt**: check the result type and arithmetic parameters of each `c_include` function, and report against the Yo declaration (§5.5). **Decided** (VERDICTS-121 Q4, row `MOJO_ADOPTION_CANDIDATES.MJ42`): a per-declaration checker, value-preserving conversions, E0638; census in v0.2.92 (§5.5) | v0.2.93 |
 | MJ43 | **The ABI is written on the function**: `def add(a: Int32, b: Int32) abi("C") -> Int32`; an `@export` without it is a warning | `export(...)` is both module visibility and the C symbol. STABLE_C_ABI asks "whether to keep `export(...)` for both meanings" (`:74`) | Medium | — | **Rider on STABLE_C_ABI**: Mojo's answer is to split them, with the C ABI on the function and in its type | when scheduled |
 | MJ44 | **A host must initialize the runtime**: `initialize_runtime()` (v1.0.0), added because a Mojo shared library called from C "crashed" in runtime-dependent APIs | STABLE_C_ABI lists types, opaque handles and a generated header, and no item for what an exported function may assume was set up *(verify: what a library with no `main` does for `global_allocator` and the event loop)* | Medium | — | **Rider on STABLE_C_ABI and RO3**: add the item | when scheduled |
 
@@ -461,6 +461,22 @@ The rule for Yo:
 It adds no spelling and removes none. The 0.3 surface question is whether a
 program that always traps at a call may be refused: *Judgment*, yes.
 
+**Decided and landed** (VERDICTS-121 Q3, row `MOJO_ADOPTION_CANDIDATES.MJ20`,
+v0.2.92), stated by what the clause names: a clause that names no run-time
+parameter of the function (only `generic` binders, value or type, `comptime`
+parameters, `::` constants and builtins) is evaluated at each call once the
+compile-time arguments are bound (`check_decided_requires_for_call`,
+`src/evaluator/calls/helper.yo`, on both call paths). `false` is E1109 at the
+call, quoting the clause and the compile-time values it names, with a note at
+the clause; `true` leaves no run-time check, because the body's entry guard for
+such a clause is the bare predicate the instance folds
+(`_build_staged_assert_call`, `src/evaluator/builtins/contracts.yo`). A clause
+the instance cannot fold (it reads a run-time global) stays an entry check.
+Every parameter of a compile-time function (`-> comptime(T)`) counts as a
+compile-time value. Tests:
+`tests/cli-cases/check-a-requires-over-compile-time-values-is-decided-at-the-call`
+and `tests/comptime.test.yo`.
+
 ### 5.5 MJ42: who checks a foreign declaration
 
 **Measured** (`m3`):
@@ -497,6 +513,102 @@ An exact match on the whole function type (`_Generic` over a function pointer)
 is too strict: `*char` against `const char *` would fail, and `std/libc`
 declares many of those.
 
+**Decided** (VERDICTS-121 Q4, row `MOJO_ADOPTION_CANDIDATES.MJ42`): the C
+compiler checks each used `c_include` function, global and adopted struct field
+through a per-declaration checker, by the value-preserving criterion; E0638 and
+the driver mapping land in v0.2.93.
+
+**The v0.2.92 census.** The checker is in codegen behind a debug knob
+(`emit_ffi_header_checkers`, `src/codegen/functions/declarations.yo`):
+`YO_DEBUG_FFI_CHECK=used` checks the declarations a program calls or reads (the
+v0.2.93 rule), `=all` every declaration of every module it loads
+(`register_ffi_census`). Each checker is one `static inline` line, so a C
+diagnostic's excerpt names it. The block raises `-Wconversion`,
+`-Wsign-conversion`, `-Wfloat-conversion` and `-Wincompatible-pointer-types` to
+errors and ignores pointee qualifiers and, a checker artifact, the
+`printf`-family format warnings. Run with `all` over every `std/libc` module a
+target includes (Linux: 433 functions and 348 globals; Windows: 370 and 266),
+emitted for each `--target` and syntax-checked with the driver's flag set on
+ten configurations: clang 21, gcc 14 and `zig cc` 0.16 on x86_64 glibc; `zig
+cc` for x86_64 musl, aarch64 glibc, aarch64 and x86_64 macOS (with an empty
+`sys/syscall.h`, which zig's macOS headers lack), x86_64 Windows (MinGW
+headers) and wasm32-wasi; `emcc` 4.0.12 for wasm32-emscripten. The example
+repos: raylib-yo (535 functions, 168 fields of adopted structs) against
+nixpkgs raylib 6.2, markdown-it-yo (one function). tetris-yo,
+http-server-demo-yo and markdown-yo have no `c_include`. What it flags:
+
+- **Value-changing declarations, true positives, fixed in std**
+  (`issues/fixed/2026-12-18-std-libc-declarations-the-header-checker-census-refused.md`):
+  `UCHAR_MAX : char` (255 read as -1; every target but arm64), `SCHAR_MIN :
+  char` (arm64, where `char` is unsigned), `MB_CUR_MAX : int` (`size_t`),
+  `ftell -> int` (`long`).
+- **Opaque types without their tag**, fixed in std: `tm`, `timespec`,
+  `dirent` declared `Name : Type` lower to the bare name, which C refuses
+  (no typedef), so `asctime`, `mktime`, `strftime`, `gmtime`, `localtime`,
+  `timespec_get` and `readdir` could not be used at all; now `c_type("struct
+  tm")` and the two others.
+- **Symbols a platform's header does not declare** (left: a use fails to
+  compile anyway, and the rule checks used declarations only): the 16 Annex K
+  `_s` functions (Windows only), `gets` (gone from C11 glibc and musl), `CLK_TCK`
+  and `gamma*` (not in glibc or musl), about 70 POSIX functions and constants on
+  Windows and WASI, `environ`, `mremap` and `MREMAP_MAYMOVE` on macOS. Declared
+  for no platform at all: `atomic_load_ptr`, `atomic_store_ptr`,
+  `atomic_exchange_ptr`, `atomic_compare_exchange_strong_ptr`,
+  `atomic_compare_exchange_weak_ptr` and `_Static_assert_fail` (dead; deletion
+  deferred).
+- **A value declared as a function**: `SIG_DFL`, `SIG_IGN` and `SIG_ERR` are
+  `(fn(signal_num : int) -> unit)` in `std/libc/signal.yo`, but they are macros
+  of function-pointer type ("called object type 'int' is not a function" on
+  macOS and Windows).
+- **A platform-dependent width with a portable spelling**: `chmod`, `creat`
+  and `fchmod` take `mode : u32`; macOS's `mode_t` is `u16`, so the checker
+  refuses them there (`u16` passes everywhere: it widens on Linux).
+- **raylib-yo against raylib 6.2**: 7 functions (`DrawCircleGradient` and
+  `ImageDrawRectangleLines` arity, `ImageColorContrast` float into int,
+  `UpdateModelAnimation` int into float, `ImageDraw`, `ImageDrawTriangleEx` and
+  `GetSplinePointBezierQuad` missing from 6.2) and fields (`FilePathList.capacity`
+  gone, `boneCount`'s signedness in two structs). Its 14 array fields of
+  adopted structs are refused by the checker's shape, since a C array is
+  neither assignable nor an initializer; a plain read of such a field is
+  refused by C too, a defect filed as
+  `issues/2026-12-18-an-array-field-of-an-adopted-c-struct-cannot-be-read.md`.
+  markdown-it-yo's `setlocale` passes.
+
+Two classes where the criterion refuses a declaration no Yo spelling can make
+correct, for the advisor before v0.2.93 (VERDICTS-121 Q4 asks for exactly
+these):
+
+1. **A `const`-qualified pointer inside a function-pointer parameter.**
+   `qsort`'s and `bsearch`'s comparator is `int (*)(const void *, const void
+   *)`; Yo spells `(fn(a : *void, b : *void) -> int)` and has no `const`, so
+   every target refuses it (clang `-Wincompatible-function-pointer-types`, gcc
+   `-Wincompatible-pointer-types`, which gcc does not split from data
+   pointers). "Pointee qualifiers ignored" covers the argument's own pointee,
+   not the parameters of a function it points to. Recommendation: the checker
+   passes a function-pointer argument as `(void *)` (its arity and types stay
+   the author's, as an `extern`'s do), and the manual says so.
+2. **Platforms that disagree on signedness.** `__assert_fail`'s `line` is
+   `unsigned int` in glibc and `int` in musl, emscripten and WASI, so `uint`
+   is refused on musl and `int` on glibc; `WINT_MAX` is unsigned on emscripten
+   and WASI while their `wint_t` is `int`. Recommendation: such a declaration
+   takes an opaque `Type` for the platform type, or goes in a per-target block;
+   the criterion stays.
+
+The `used` census, the v0.2.93 rule's own scope, over the compiler itself
+(`src/main.yo` on x86_64 glibc): 97 checkers (41 functions, 56 globals and
+constants, no adopted-struct field), none refused by clang 21 or gcc 14. A
+second program with the same scope that calls into `std/env`, `std/sync` and
+`std/time/datetime` reaches 54 checkers (10 functions, 44 globals and
+constants), also clean: the globals are the errno constants, `SIZE_MAX`,
+`stdout`, `errno` and the `memory_order_*` names; the functions are
+`atomic_load_explicit`, `atomic_store_explicit`, `snprintf`, `localtime_r`,
+`fwrite`, `getcwd`, `memcpy`, `memcmp`, `strlen`, `getenv`. The meaning of a
+clean `used` run is that the declarations a real program reaches are
+value-preserving against the headers, so the v0.2.93 rule adds no error to it;
+the `all` census is the one that finds the unreached refused declarations. A
+sample program using `std/collections/hash-map.test.yo` in test mode reaches 4
+checkers (`memcpy`, `getenv`, `strlen`, `memcmp`) and `SIZE_MAX`.
+
 ## 6. Keep rejected
 
 | Idea | Mojo's form | Why it stays out |
@@ -519,9 +631,8 @@ declares many of those.
 
 ## 7. Ranked top five, and the order
 
-1. **MJ20.** First step: three corpus cases (`c2c`, `c2d`, and a satisfied
-   call, `c2e`), then the evaluation at instantiation. It lands before the
-   freeze or in 0.3.1; either way it changes no spelling.
+1. **MJ20.** Landed in v0.2.92 (VERDICTS-121 Q3, row
+   `MOJO_ADOPTION_CANDIDATES.MJ20`, E1109; §5.4).
 2. **MJ42.** First step: a census of `std/libc` declarations by result and
    parameter kind, and the `__typeof__` assertion for results. Parameters
    second.
@@ -546,10 +657,10 @@ Not filed. Severity is a guess; "(→ MJn)" names the candidate that covers it.
 | F1 | `v :: try(parse(n));` in a function that returns a compile-time value is E1104 "`:=` declares a runtime variable", at a `:=` the user did not write; the help says "replace `:=` with `::`" | `m10e`, `m10` | bug, S3 |
 | F2 | Dot-variant arms (`.Ok(n)`, `.Err(n)`) in the `cond` body of a function returning `comptime(Result(i32, i32))` fail with "Failed to infer enum variant type" and no E-code; the same body in a run-time function checks | `m10b`, `m10c` | bug, S3 |
 | F3 | `mut(t) :: Array(u32, n).fill(u32(0));` in a compile-time body fails with "Expected compile-time value for \"mu\"", a prelude local, and no E-code (the missing code is the Roc study's F2). No other way builds a compile-time array of computed length | `c1`, `c1b` | gap, S3 |
-| F4 | A `requires` over compile-time values that the call violates passes `yo check`; with a `comptime` parameter the body's error (E1102) is reported and the precondition is not | `c2c`, `c2d` | question (→ MJ20) |
+| F4 | A `requires` over compile-time values that the call violates passes `yo check`; with a `comptime` parameter the body's error (E1102) is reported and the precondition is not | `c2c`, `c2d` | decided: E1109 at the call (VERDICTS-121 Q3, `MOJO_ADOPTION_CANDIDATES.MJ20`) |
 | F5 | E0602 for an unmet `where` bound on a method points at the bound inside the `impl`, with no note naming the call or the type argument. The member-list text is already filed (`issues/2026-12-04-an-unmet-bound-on-a-constructed-trait-prints-the-trait-s-members.md`) *(verify: the missing note is not part of it)* | `m14b` | bug, S3 |
 | F6 | A failed `requires` at run time prints the clause's location ("requires failed: x > i32(0) (at m2.yo:2:33)") and not the call that violated it | `m2` | bug, S3 |
-| F7 | A `c_include` function declared with the wrong arithmetic types compiles and returns a wrong value; a wrong arity is reported against the generated C file | `m3`, `m3b` | question, S2 as a hazard (→ MJ42) |
+| F7 | A `c_include` function declared with the wrong arithmetic types compiles and returns a wrong value; a wrong arity is reported against the generated C file | `m3`, `m3b` | decided: the C compiler checks the declaration (VERDICTS-121 Q4, `MOJO_ADOPTION_CANDIDATES.MJ42`); defect `issues/2026-12-17-a-c-include-declaration-with-a-wrong-arithmetic-type-compiles-and-returns-a-wrong-value.md` |
 | F8 | A compile-time array read at run time is a C compound literal at each read site; at `-O0` the table is rebuilt per read | `t1`, `c1b`, `ctest/` | performance, S3 (→ MJ22) |
 | F9 | `plans/backlog/REFERENCES_AND_ORIGINS.md:1084` describes Mojo's origin as singular; Mojo has unions | — | stale record (→ MJ2) |
 

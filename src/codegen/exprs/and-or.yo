@@ -15,7 +15,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { HashSet } :: import("std/collections/hash-set");
 { AstExpr, ast_expr_is_fn_call_of, ast_expr_id, ast_expr_token, BK_OP_AND, BK_OP_OR } :: import("../../expr.yo");
-{ is_temp_variable_name, stable_label_id } :: import("../../utils.yo");
+{ is_temp_variable_name, is_any_temp_variable_name, stable_label_id } :: import("../../utils.yo");
 { note_short_circuit_handled, FunctionGenerationContext, sm_owns_fnonce_captures } :: import("../functions/context.yo");
 { _call_generate_expr } :: import("./dispatch.yo");
 { get_deferred_drop_target_atom_name, sanitize_for_c_identifier, scope_stack_contains, is_deferred_drop_for_closure_capture } :: import("../utils/index.yo");
@@ -153,9 +153,16 @@ _expr_may_have_side_effects :: (fn(expr : &AstExpr, context : &FunctionGeneratio
     Rc(.Atom(_, _)) => false
   )
 });
-/// Collect the variable names newly CREATED by an expression tree (temps from
-/// function-call results). For nested `&&`/`||`, only the first (unconditional)
-/// arg is descended into.
+/// Collect the temporaries an expression tree CREATES (function-call results).
+/// For nested `&&`/`||`, only the first (unconditional) arg is descended into.
+///
+/// Only a compiler temporary counts. A node's `variable_name` can also be the
+/// name of a variable the node READS: `x.*` on a reference `x` carries `x`.
+/// The drops these names select are matched by name, and a minted temporary's
+/// name is its identity while a source name is not: a local declared later
+/// may reuse the name of a binding whose scope has closed, and its drop was
+/// emitted here, on the binding
+/// (issues/fixed/2026-12-22-a-short-circuit-drops-a-binding-that-a-later-local-is-named-like.md).
 _collect_created_var_names_from_expr :: (fn(expr : &AstExpr, result : &mut HashSet(String), context : &FunctionGenerationContext) -> unit)(
   match(
     expr,
@@ -165,9 +172,9 @@ _collect_created_var_names_from_expr :: (fn(expr : &AstExpr, result : &mut HashS
         .Some(ei) => {
           match(
             &ei.variable_name(),
-            .Some(vn) => {
+            .Some(vn) => if(is_any_temp_variable_name(vn), {
               result.insert(vn.clone());
-            },
+            }),
             .None => ()
           );
         },

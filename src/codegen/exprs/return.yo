@@ -15,7 +15,7 @@
 { some_resolution, scope_variables, scope_release_mode, scope_release_note_mismatch, is_fnonce_capture_drop, is_arm_keep_drop, arg_move_region_holds } :: import("../../expr-info.yo");
 { TypeValue, t_slot_pointee, t_slot_is_borrow, fn_result_pointee, fn_result_is_ref } :: import("../../types/definitions.yo");
 { type_is_sized } :: import("../../types/utils.yo");
-{ FunctionGenerationContext, FusedSiteExit, resolve_var_name_in_context, sm_owns_fnonce_captures } :: import("../functions/context.yo");
+{ FunctionGenerationContext, FusedSiteExit, resolve_var_name_in_context, sm_owns_fnonce_captures, drop_target_is_being_initialized } :: import("../functions/context.yo");
 { _call_generate_expr } :: import("./dispatch.yo");
 { emit_async_future_completion } :: import("./async-completion.yo");
 { resolve_some_type_to_concrete } :: import("./closures.yo");
@@ -236,6 +236,10 @@ _drop_target_is_state_machine_field :: (fn(v : &Variable, var_name : &String, co
 _keep_pending_drop :: (fn(drop_expr : &AstExpr, expr : &AstExpr, already : &HashSet(String), additional_skip : &Option(HashSet(String)), use_env : bool, context : &FunctionGenerationContext) -> bool)({
   var_name := match(get_deferred_drop_target_atom_name(drop_expr), .Some(vn) => vn, .None => return(false));
   if(is_deferred_drop_for_closure_capture(drop_expr, &context.current_closure_captures, sm_owns_fnonce_captures(context)), {
+    return(false);
+  });
+  // A binding whose initializer this exit lies in holds nothing yet.
+  if(drop_target_is_being_initialized(drop_expr, context), {
     return(false);
   });
   // The enclosing assignment's save-old-value temp receives ownership only
