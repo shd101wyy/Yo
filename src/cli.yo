@@ -80,10 +80,10 @@ pragma(Pragma.AllowUnsafe);
 { malloc : valve_malloc } :: GlobalAllocator;
 { ArrayList } :: import("std/collections/array-list");
 { HashSet } :: import("std/collections/hash-set");
-{ AstExpr, ExprId, BK_IMPORT, BK_TEST, BK_CONST, BK_EXPORT, BF_DOT, ast_expr_is_fn_call_of, ast_expr_is_atom, ast_expr_is_atom_of, ast_expr_token, ast_expr_to_string, make_err_expr, AstExprNode } :: import("./expr.yo");
+{ AstExpr, ExprId, BK_IMPORT, BK_TEST, BK_MATCH, BK_RETURN, BK_CONST, BK_EXPORT, BF_DOT, ast_expr_is_fn_call_of, ast_expr_is_atom, ast_expr_is_atom_of, ast_expr_token, ast_expr_to_string, make_err_expr, AstExprNode } :: import("./expr.yo");
 { ExprInfoTable, expr_info_table_new, print_spec_report_if_requested, ExprInfo, global_allocator_decl, is_bundle_linked } :: import("./expr-info.yo");
 { Token, TokenKind } :: import("./token.yo");
-{ parse, Parser, generate_expr_from_code } :: import("./parser.yo");
+{ parse, tokenize_with_interpolations, Parser, generate_expr_from_code } :: import("./parser.yo");
 { set_test_harness_module, is_std_module_path, UnsafeWrapSite, set_unsafe_wrap_fix_mode, take_unsafe_wrap_sites } :: import("./evaluator/memory-safety.yo");
 { is_fn_unemittable } :: import("./function-value.yo");
 { tokenize } :: import("./lexer.yo");
@@ -222,7 +222,7 @@ json :: import("std/encoding/json");
   explain_to_json
 } :: import("./diagnostics-registry.yo");
 { format_yo_source, format_yo_files, FormatYoFilesOptions } :: import("./formatter.yo");
-{ run_fix_generic_bounds, _GB_NONE, _GbTok, _gb_lex, _gb_arg_end, _gb_canon, _gb_is_opener, _gb_is_closer } :: import("./fix-generic-bounds.yo");
+{ run_fix_generic_bounds, _GB_NONE, _GbTok, _gb_lex, gb_tokens, _gb_arg_end, _gb_canon, _gb_is_opener, _gb_is_closer } :: import("./fix-generic-bounds.yo");
 { host_target, set_current_target, get_current_target, parse_target, TargetInfo, clang_triple, is_target_linux, is_target_windows, is_target_macos, is_target_wasm, is_target_standalone_wasi, _find_available_compiler } :: import("./target.yo");
 { set_target_pointer_size, type_lacks_clone } :: import("./types/utils.yo");
 { TypeValue, TypeValueNode, SharedList, no_types, no_labels, t_slot_pointee, t_slot_is_borrow } :: import("./types/definitions.yo");
@@ -1263,82 +1263,137 @@ _uw_enclosing_group :: (
   });
   _GB_NONE
 });
-/// The statement or argument around tokens `[s, e]`: the run between the
-/// `,` / `;` of its own bracket group. A place being written or lent is
-/// wrapped there: a binding's value side (`x := ...`), or the whole
-/// statement; one inside `consume(...)` takes the `consume` call's statement.
-_uw_statement :: (
+/// Token `e` extended over the rest of its place: every `.member`, `.*` and
+/// argument list that follows it (`p.*` in `p.*.f.g(x)` ends at `)`).
+_uw_chain_end :: (
+  fn(
+    toks : &ArrayList(_GbTok),
+    e0 : usize,
+    // The end only moves out.
+    ensures(r >= e0)
+  ) -> (r : usize)
+)({
+  (e : usize) = _uw_call_end(toks, e0);
+  while(((e + usize(2)) < toks.len()) && (toks(e + usize(1)).kind == TokenKind.Dot), {
+    e = _uw_call_end(toks, e + usize(2));
+  });
+  e
+});
+/// Does the token at `i` end an expression that a `.` or a `(` after it goes on
+/// from: a name, a closing bracket, or the `*` of a `.*`?
+_uw_ends_place :: (
+  fn(
+    toks : &ArrayList(_GbTok),
+    i : usize,
+    // A closing bracket ends one.
+    ensures(r || !_gb_is_closer(toks(i).kind))
+  ) -> (r : bool)
+)(
+  (toks(i).kind == TokenKind.Identifier) || (_gb_is_closer(toks(i).kind) || ((toks(i).text == "*") && ((i > usize(0)) && (toks(i - usize(1)).kind == TokenKind.Dot))))
+);
+/// The first token of the callee whose argument list opens at token `open`
+/// (`a.b(c).f(` starts at `a`, `.Some(` at its `.`), or `open` itself when no
+/// callee stands before it: a tuple or a parenthesized expression.
+_uw_callee_start :: (
+  fn(
+    toks : &ArrayList(_GbTok),
+    open : usize,
+    // The start only moves out.
+    ensures(r <= open)
+  ) -> (r : usize)
+)({
+  (s : usize) = open;
+  while((s > usize(0)) && _uw_ends_place(toks, s - usize(1)), {
+    s = (s - usize(1));
+    if(_gb_is_closer(toks(s).kind), {
+      // The group's opener; what it is called on comes before it.
+      (o : usize) = usize(0);
+      while((o < s) && (toks(o).close != s), o = (o + usize(1)), ());
+      s = o;
+    }, {
+      if((s > usize(0)) && (toks(s - usize(1)).kind == TokenKind.Dot), {
+        s = (s - usize(1));
+      }, {
+        return(s);
+      });
+    });
+  });
+  s
+});
+/// What `unsafe(...)` wraps for a place reached through a raw pointer, tokens
+/// `[s0, e0]`, that is written, lent or reached further, since it stays a place
+/// only outside the wrap:
+///
+/// - a write (`p.*.f = v`): the statement, with the `consume(...)` around it;
+/// - a lend (`&p.*.f`): the lend itself where it is a value of its own (a
+///   binding's value side, an arm, a result); a lend written as an argument
+///   stays a direct one, so the call around it. A tuple is wrapped with what it
+///   is an argument of, and so is a `match` scrutinee;
+/// - a read or a method call (`p.*.f`, `p.*.g(x)`): the whole chain.
+_uw_place_wrap :: (
   fn(
     toks : &ArrayList(_GbTok),
     s0 : usize,
     e0 : usize,
-    lent : bool,
-    // A value side starts at or before the site; the end only moves out.
-    ensures(r.1 >= e0)
+    // The range only widens.
+    ensures((r.0 <= s0) && (r.1 >= e0))
   ) -> (r : Tuple(usize, usize))
 )({
   (s : usize) = s0;
-  (e : usize) = e0;
+  (e : usize) = _uw_chain_end(toks, e0);
   (go : bool) = true;
+  // The range is a tuple that holds the lend.
+  (in_tuple : bool) = false;
   while(go, {
     go = false;
+    if(((e + usize(1)) < toks.len()) && (toks(e + usize(1)).text == "="), {
+      return(_uw_write_statement(toks, s, e));
+    });
+    lent := (in_tuple || _uw_lent(toks, s));
+    if(_uw_lent(toks, s), {
+      s = if(toks(s - usize(1)).text.starts_with("&"), s - usize(1), s - usize(2));
+    });
     open := _uw_enclosing_group(toks, s, e);
-    (lo : usize) = if(open == _GB_NONE, usize(0), open + usize(1));
-    (hi : usize) = if(open == _GB_NONE, toks.len(), toks(open).close);
-    // Walk back from `s` and forward from `e` to the separators of this group.
-    (a : usize) = s;
-    while(a > lo, {
-      p := toks(a - usize(1)).clone();
-      if((p.kind == TokenKind.Comma) || (p.kind == TokenKind.Semicolon), {
-        break;
-      });
-      a = if(_gb_is_closer(p.kind), {
-        (q : usize) = lo;
-        (o : usize) = (a - usize(1));
-        while(q < (a - usize(1)), q = (q + usize(1)), {
-          if(toks(q).close == (a - usize(1)), {
-            o = q;
-          });
+    is_argument := ((open != _GB_NONE) && ((toks(open).text == "(") && (!_uw_is_fn_body(toks, open) && ((toks(s - usize(1)).kind != TokenKind.Operator) || (toks(s - usize(1)).text == ":")))));
+    if(is_argument, {
+      callee := _uw_callee_start(toks, open);
+      is_tuple := (callee == open);
+      is_scrutinee := ((s == (open + usize(1))) && (!is_tuple && (toks(open - usize(1)).text == BK_MATCH)));
+      if((lent || is_scrutinee) && (is_tuple || (toks(open - usize(1)).text != BK_RETURN)), {
+        s = callee;
+        e = _uw_chain_end(toks, toks(open).close);
+        in_tuple = is_tuple;
+        go = (is_tuple || _uw_lent(toks, s));
+        if(((e + usize(1)) < toks.len()) && (toks(e + usize(1)).text == "="), {
+          return(_uw_write_statement(toks, s, e));
         });
-        o
-      }, a - usize(1));
-    });
-    (b : usize) = e;
-    while((b + usize(1)) < hi, {
-      n := toks(b + usize(1)).clone();
-      if((n.kind == TokenKind.Comma) || (n.kind == TokenKind.Semicolon), {
-        break;
       });
-      b = if(_gb_is_opener(n.kind) && (n.close != _GB_NONE), n.close, b + usize(1));
     });
-    s = a;
-    e = b;
-    // `consume(p.* = v)`: the call is the statement.
-    if((open != _GB_NONE) && (open > usize(0)) && (toks(open - usize(1)).text == "consume"), {
-      s = (open - usize(1));
-      e = toks(open).close;
-      go = true;
-    });
-    // A lend (`&p.*`) among a call's or a tuple's arguments stays a direct
-    // argument, so the call (the tuple) is wrapped with its statement; a
-    // function body `(fn(...) -> T)(...)` ends the climb.
-    if(!go && lent && (open != _GB_NONE) && (toks(open).text == "(") && !_uw_is_fn_body(toks, open), {
-      s = open;
-      e = toks(open).close;
-      go = true;
-    });
-  });
-  // A binding's value side; an assignment's (`(y : &T) = &p.*`, a re-point
-  // `y = &p.*`) when the site lies in it.
-  (i : usize) = s;
-  while(i <= e, {
-    t := toks(i).clone();
-    if((t.kind == TokenKind.Operator) && ((t.text == ":=") || (t.text == "::") || ((t.text == "=") && (i < s0))), {
-      return((i + usize(1), e));
-    });
-    i = if(_gb_is_opener(t.kind) && (t.close != _GB_NONE), t.close + usize(1), i + usize(1));
   });
   (s, e)
+});
+/// The write whose target is tokens `[s, e]` (`target = value`), up to the `,`
+/// or `;` that ends it; `consume(target = value)` with its `consume`.
+_uw_write_statement :: (
+  fn(
+    toks : &ArrayList(_GbTok),
+    s : usize,
+    e : usize,
+    // The range only widens.
+    ensures((r.0 <= s) && (r.1 >= e))
+  ) -> (r : Tuple(usize, usize))
+)({
+  open := _uw_enclosing_group(toks, s, e);
+  hi := if(open == _GB_NONE, toks.len(), toks(open).close);
+  (b : usize) = e;
+  while(((b + usize(1)) < hi) && ((toks(b + usize(1)).kind != TokenKind.Comma) && (toks(b + usize(1)).kind != TokenKind.Semicolon)), {
+    n := toks(b + usize(1)).clone();
+    b = if(_gb_is_opener(n.kind) && (n.close != _GB_NONE), n.close, b + usize(1));
+  });
+  if((open != _GB_NONE) && ((open > usize(0)) && (toks(open - usize(1)).text == "consume")), {
+    return((open - usize(1), toks(open).close));
+  });
+  (s, b)
 });
 /// Is the token range starting at `s` lent (a `&` or `&mut` before it)?
 _uw_lent :: (
@@ -1475,7 +1530,7 @@ _run_fix_unsafe_wraps :: (
     sites := match(by_file.get(&abs).cloned(), .Some(l) => l, .None => ArrayList(UnsafeWrapSite).new());
     if(sites.len() > usize(0), {
       src := String.from_bytes(try(io.await(read(Path.new(abs.as_str()), io))));
-      toks := match(_gb_lex(&src, &abs), .Some(t) => t, .None => return(.Err(dyn(Box.new(`fix: ${abs} does not lex`)))));
+      toks := match(gb_tokens(&try(tokenize_with_interpolations(&src, &abs))), .Some(t) => t, .None => return(.Err(dyn(Box.new(`fix: ${abs}: its brackets do not pair`)))));
       // Token ranges to wrap, and `unsafe(...)` heads to unwrap.
       wraps := ArrayList(Tuple(usize, usize)).new();
       unwraps := ArrayList(usize).new();
@@ -1493,9 +1548,9 @@ _run_fix_unsafe_wraps :: (
             // A place read through a pointer (`p.*`, a union member) or
             // yielded by a call (`Arc.make_mut(&mut a)`) that is lent
             // (`&p.*`) or reached further (`p.*.f`, `p.*.m()`) stays a
-            // place only outside the wrap: its statement is wrapped instead.
+            // place only outside the wrap (`_uw_place_wrap`).
             place_site := (st.place || (((st.what == "reading or writing through a raw pointer") || ((st.what == "reading a union member") || (st.what == "writing through an atomic object"))) && _uw_lent_or_chained(&toks, s1, e1)));
-            (s2, e2) := if(place_site, _uw_statement(&toks, s1, e1, _uw_lent(&toks, s1)), (s1, e1));
+            (s2, e2) := if(place_site, _uw_place_wrap(&toks, s1, e1), (s1, e1));
             (seen : bool) = false;
             for(&wraps, w => {
               (ws, we) := w.*;
