@@ -7,29 +7,57 @@ pragma(Pragma.SkipWasm32Wasi); // no pthread support in standalone WASI
 { Thread, ThreadPool, spawn, spawn_on, worker_id } :: import("std/thread");
 { AtomicI32, MemoryOrder } :: import("std/sync/atomic");
 { Channel } :: import("std/sync/channel");
-{ sleep, sleep_blocking } :: import("std/time/sleep");
+{ Mutex } :: import("std/async/mutex");
+{ sleep_blocking } :: import("std/time/sleep");
 { Duration } :: import("std/time/duration");
 { Instant } :: import("std/time/instant");
+// The receive, with a budget: a task that never reports fails the test instead
+// of hanging it.
+_recv_within :: (fn(ch : &Channel(i32), budget_ms : i64) -> Option(i32))({
+  start := Instant.now();
+  (mut(found) : Option(i32)) = .None;
+  (mut(waiting) : bool) = true;
+  while(waiting, {
+    match(
+      ch.try_recv(),
+      .Ok(v) => {
+        found = .Some(v);
+        waiting = false;
+      },
+      .Err(_e) => cond(
+        (start.elapsed().as_millis() > budget_ms) => {
+          waiting = false;
+        },
+        true => sleep_blocking(Duration.from_millis(i64(5)))
+      )
+    );
+  });
+  found
+});
 // issues/fixed/2026-11-07-a-pool-task-that-awaits-blocks-every-task-queued-behind-it-on-its-worker.md:
-// with two workers, one task awaiting a 2 s sleep and one returning at once,
-// the third task must start on the idle worker, not behind the sleeper (the
-// former round-robin put it on the sleeper's worker, ~2000 ms late).
+// with two workers, one task awaiting and one returning at once, the third task
+// must start on the idle worker, not behind the waiter (the former round-robin
+// put it on the waiter's worker). The first task waits for a lock the test holds
+// until the third task has reported, so a third task queued behind it never does.
 test("a task queued behind an awaiting task starts on the idle worker", {
   pool := ThreadPool.new(usize(2));
-  started := Channel(i64).new(usize(1));
-  start := Instant.now();
-  spawn(&pool, (io : Io) => {
-    io.await(sleep(Duration.from_millis(i64(2000)), io));
+  gate := Arc.new(Mutex(i32).new(i32(0)));
+  assert(gate.*.try_lock(), "the gate starts closed");
+  started := Channel(i32).new(usize(1));
+  spawn(&pool, { gate : Arc.clone(gate) }(io : Io) => {
+    io.await(gate.*.lock(io));
+    gate.*.unlock();
   });
   spawn(&pool, (io : Io) => {
     ();
   });
-  spawn(&pool, { start, started : started.clone() }(io : Io) => {
-    _ := started.send(start.elapsed().as_millis());
+  spawn(&pool, { started : started.clone() }(io : Io) => {
+    _ := started.send(i32(1));
     ()
   });
-  third_ms := started.recv().unwrap();
-  assert(third_ms < i64(1000), `the third task started after ${third_ms.to_string()} ms, behind the sleeping task`);
+  third := _recv_within(&started, i64(10000));
+  gate.*.unlock();
+  assert(third.is_some(), "the third task started while the first was still waiting");
   pool.join_all();
 });
 test("ThreadPool.new(n) owns exactly n workers", {
@@ -73,26 +101,29 @@ test("spawn_on runs the task on the worker it names", {
 });
 test("a pinned task waits for its worker while the other workers stay free", {
   pool := ThreadPool.new(usize(2));
-  done := Channel(i64).new(usize(2));
-  start := Instant.now();
-  // Worker 0 is busy for 500 ms; a task pinned to it waits, a shared task
-  // submitted after it does not.
-  spawn_on(&pool, usize(0), (io : Io) => {
-    sleep_blocking(Duration.from_millis(i64(500)));
-  });
-  spawn_on(&pool, usize(0), { start, done : done.clone() }(io : Io) => {
-    _ := done.send(start.elapsed().as_millis());
+  release := Channel(i32).new(usize(1));
+  released := Arc.new(AtomicI32.new(i32(0)));
+  done := Channel(i32).new(usize(1));
+  // Worker 0 is busy until the test releases it; a task pinned to it waits, a
+  // shared task submitted after it does not.
+  spawn_on(&pool, usize(0), { release : release.clone() }(io : Io) => {
+    _ := release.recv();
     ()
   });
-  shared_started := Channel(i64).new(usize(1));
-  spawn(&pool, { start, shared_started : shared_started.clone() }(io : Io) => {
-    _ := shared_started.send(start.elapsed().as_millis());
+  spawn_on(&pool, usize(0), { done : done.clone(), released : Arc.clone(released) }(io : Io) => {
+    _ := done.send(released.*.load(MemoryOrder.Acquire));
     ()
   });
-  shared_ms := shared_started.recv().unwrap();
-  pinned_ms := done.recv().unwrap();
-  assert(shared_ms < i64(400), `the shared task started after ${shared_ms.to_string()} ms`);
-  assert(pinned_ms >= i64(450), `the pinned task ran after ${pinned_ms.to_string()} ms, before its worker was free`);
+  shared_started := Channel(i32).new(usize(1));
+  spawn(&pool, { shared_started : shared_started.clone() }(io : Io) => {
+    _ := shared_started.send(i32(1));
+    ()
+  });
+  shared := _recv_within(&shared_started, i64(10000));
+  released.*.store(i32(1), MemoryOrder.Release);
+  _ := release.send(i32(1));
+  assert(shared.is_some(), "the shared task started while worker 0 was busy");
+  assert(done.recv().unwrap() == i32(1), "the pinned task ran only after its worker was free");
 });
 test("dropping a pool runs every submitted task and joins its workers", {
   counter := Arc.new(AtomicI32.new(i32(0)));

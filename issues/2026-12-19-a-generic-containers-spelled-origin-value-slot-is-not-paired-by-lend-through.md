@@ -1,6 +1,7 @@
 # A generic container's spelled-origin value slot is not paired by `lend_through`: its methods store references unchecked
 
-**Severity:** S1 — soundness hole: a generic container instantiated over a spelled reference value type accepts a
+**Severity:** S3 — a wall (E0909) rejects what the planned union rule should; no build accepts the unsound program
+(re-triage 2026-12-22, below). Filed as S1: soundness hole: a generic container instantiated over a spelled reference value type accepts a
 store of a reference outside its declared union, a second `&mut` lend of the same root while the first is stored, and
 a store of a block local whose later read returns stale storage (`OUT: 777`).
 
@@ -118,3 +119,16 @@ Open. The direct-lend spelling is walled (E0909); the local-variable (`r := &y; 
 `-pos.yo` (the holder scoped to the inner block, ASan-clean), and
 `tests/origins/unsound/generic-value-slot-spelled-store-outside-union.yo` (`expect: E0909`) with its `-pos.yo`
 twin (the union `(x, y)`). The local-variable and helper-result spellings: `generic-value-slot-spelled-store-outside-union-via-local.yo`, `-via-helper.yo` (E0909) and `generic-value-slot-spelled-two-mut-pushes-via-local.yo`, `-via-helper.yo` (E0911), each with its `-pos.yo` twin; `generic-value-slot-spelled-static-arg.yo` (`expect: accept`); `generic-value-slot-spelled-closure-capture-outside-union.yo` (E0909) with `generic-value-slot-spelled-closure-capture-in-union.yo` (accept).
+
+## Re-triage 2026-12-22
+
+S1 to S3. Every program of this doc is rejected on v0.2.91 and on develop at `1ed05e758f`:
+
+- the seventeen `tests/origins/unsound/generic-value-slot-spelled-*.yo` rows answer as they expect (the negatives
+  E0909 or E0911, the positive twins accept);
+- the block-local store through `Stack(&(i32, x))` is E0909;
+- through `ArrayList` at a spelled reference value type (#2601), the block-local store and the closure parameter
+  into a capture are E0909, and the two `&mut` pushes are E0911.
+
+What stays open: both `ValueSlot` arms of "Fix" are in (#2586), but a specialized method slot is still minted from
+the argument's type, so the wall (`_wall_value_slot_outside_container`), not the union rule, rejects the store.
