@@ -267,6 +267,7 @@ Why each choice:
 
 ### 4.4 What does not change
 
+- A clause is read in the scope that declares it, by every reader of it (v0.2.92): the function's own proof, a call, a generic instance, a coroutine's resume, an implementation that inherits it (its proof, its variance obligation and its run-time checks). That scope is the declaring module's names plus the function's parameters, result label, `generic(...)` binders (the enclosing `impl`'s too) and `Self`. A name it does not bind is E0401 (`ClauseScope`, `src/env.yo`; `bind_clause_name`, `src/evaluator/builtins/contracts.yo`).
 - Partial correctness stays the default for executable code (D12). The new totality rules apply to erased code only.
 - The modular rule, the frame rule, `old`, `invariant`, `produced`, `distinct`, `seq_of`, trait variance and generics.
 - An `assert(P)` in an executable body: always checked at run time, and proved in a module the command proves (`DEFAULT_ON_VERIFICATION.md` S6a: no verification pragma or flag).

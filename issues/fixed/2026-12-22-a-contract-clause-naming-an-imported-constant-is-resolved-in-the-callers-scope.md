@@ -91,8 +91,15 @@ the same false `ok` under `pragma(Pragma.Verify);`, and the coordinator saw the
 inherited check fail to fire there too. Since S6a (`1517ab4fc5`) proves every
 module by default, v0.2.91 reaches the false proofs without a pragma.
 
-Not tested yet: coroutine step clauses (`yields`, `accepts`, `completes`) and
-the instances of a generic function.
+### The other readers of a clause
+
+Each with the caller's (or implementing module's) `LIMIT` at 0 or 99:
+
+- A **generic instance**: a false `ok` for its `ensures` and its `requires`; the run-time check fired.
+- A **coroutine's** `accepts` and `yields`, read at `resume`: a false `ok`; `accepts failed` at run time.
+- An **inherited `yields`**: the run exits 0 and nothing fires. Control: `yields failed`.
+- A **`requires` that calls a `logic` predicate** has no run-time check. With the caller's own `lg` in place of the
+  callee's, the report is `ok`, the run exits 0, and nothing ever checked the precondition. Control: refuted.
 
 ## The E0601 case: reproducer
 
@@ -147,26 +154,47 @@ reaches `while.yo`'s call.
 - Spelling the value (`"continue"`) in the clause passes, as does any name
   the caller also binds. `ast_expr_is_fn_call_of` is imported by both modules.
 
-## Root cause (partial)
+## Root cause
 
-Read in the code; the fix has not confirmed it yet.
+A clause is stored as syntax and evaluated again by each reader, and only the function's own proof did so in the scope
+that declares it:
 
-- `_contract_instance` (`src/evaluator/builtins/contracts.yo`) evaluates the
-  callee's clauses in the caller's `Environment`, with the parameters and the
-  return label pushed on top. Every other name is looked up in the caller.
-- `register_impl_variance_task` evaluates the trait's clauses in the
-  implementing module's environment, and an inherited clause
-  (`inherited_contract_clauses`) is spliced into the literal's body, so it
-  resolves there.
-- An unbound name reads as `unit` only while
-  `ctx.is_evaluating_contract_predicate` is set
-  (`src/evaluator/exprs/identifer-and-operator.yo`): that fallback stands in
-  for parameters and the return label at signature time, but it accepts any
-  name. `_contract_instance` does not set the flag, so the path that raises the
-  E0601 above is still not isolated.
+- `_contract_instance` (`src/evaluator/builtins/contracts.yo`) evaluated the callee's clauses in the caller's
+  `Environment`, with the parameters and the return label pushed on top.
+- `register_impl_variance_task` evaluated the trait's clauses in the implementing module's environment.
+- An inherited clause (`inherited_contract_clauses`, and `splice_yields_checks` for a per-step one) was spliced into
+  the implementing literal's body and resolved there.
 
-## Workaround in the tree
+An unbound name read as a `unit` value while `ctx.is_evaluating_contract_predicate` was set
+(`src/evaluator/exprs/identifer-and-operator.yo`). That fallback stood in for the parameters and the result label, which
+every reader binds by now; it accepted any other name too.
 
-`expr_contains_own_continue`'s clause spells `"continue"`, with a comment that
-cites this doc. When this is fixed, the clause goes back to `BK_CONTINUE`,
-and the reproducer above becomes the test.
+## Fix
+
+- A trait member's contract records the scope it was declared in (`ClauseScope`, `src/env.yo`), and a literal that
+  inherits it carries that scope. A function's own contract needs no record: its captures are its scope.
+- A call evaluates the callee's clauses in that scope plus the parameters, and never in the caller's.
+- An inherited run-time check is spliced as `__yo_clause_scope("<scope>", e)`, which evaluates `e` in the recorded
+  scope, with only the parameters and the compiler's own names taken from the body around it. The same wrapper carries
+  the trait's clauses in an `impl-variance` task.
+- The `unit` fallback is deleted. A name the declaring scope does not bind is E0401, also in a loop's `invariant`, and
+  an `ensures` that fails with E0401 at a call is an error instead of being dropped.
+
+## Verification
+
+Each fails before the fix (`49793c7018`):
+
+- `tests/internal/verifier-generics.test.yo`, two tests over `tests/spec/fixtures/valid/clause-scope/` and
+  `tests/spec/fixtures/negative/clause-scope.yo`: every reader proves with the declaring module's constant and refutes
+  the claim that holds only with the caller's.
+- `tests/cli-cases/check-a-clause-is-read-where-it-is-declared`, `run-an-inherited-clause-in-its-traits-scope` and
+  `check-a-clause-naming-nothing-is-e0401`.
+
+The in-tree E0601 reproducer above, `expr_contains_own_continue`'s clause with `BK_CONTINUE` on `integ/v0292-v121`
+(`4a11e32adf`), checks `src/evaluator/exprs/while.yo` with rc=0 on the fixed compiler (rc=1 before). Which call read
+the unbound name as `unit` was never isolated: three small programs did not reproduce it.
+
+## Workaround to restore
+
+`expr_contains_own_continue`'s clause (`src/expr-traversal.yo` on `integ/v0292-v121`) spells `"continue"`, with a
+comment that cites this doc. It goes back to `BK_CONTINUE` on that branch.

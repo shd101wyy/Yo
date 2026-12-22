@@ -1,0 +1,440 @@
+//! A local's scope-end drop never lands on another binding of its name.
+//!
+//! Yo has no shadowing, but a name whose scope has closed can be used again:
+//! `match(o, .Some(x) => …)` and, after it, `x := …`. Two places of the code
+//! generator knew the variable of a pending drop by its name only, so the drop
+//! of the later local released the earlier binding:
+//!
+//! - a short circuit (`&&`, `||`) whose operand reads a reference binding, or
+//!   runs a closure that borrows a local (then no name is reused at all)
+//!   (issues/fixed/2026-12-22-a-short-circuit-drops-a-binding-that-a-later-local-is-named-like.md);
+//! - an exit (`return`, `try`, `break`, `continue`) inside the initializer of
+//!   the later local, or a loop exit before it, from an arm that binds the name
+//!   (issues/fixed/2026-12-22-an-exit-inside-a-binding-s-initializer-drops-the-pattern-binding-of-the-same-name.md).
+//!
+//! Each value logs its birth (`+id`) and its drop (`-id`), so a double drop, a
+//! missing one and a drop of an empty slot (`-0`) are ordinary value failures.
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+{ RefCell } :: import("std/sync/refcell");
+{ yield_now } :: import("std/async/waker");
+Log :: struct(text : RefCell(String));
+T :: struct(id : u32, log : Rc(Log));
+_note :: (fn(log : &Rc(Log), entry : &String) -> unit)(log.*.*.text.with_mut({ entry }(t) => t.push_str(entry.as_str())));
+impl(T, Drop(drop : (fn(self : &mut Self) -> unit)(_note(&self.log, `-${self.id} `))));
+_log :: (fn() -> Rc(Log))(Rc.new(Log(text : RefCell(String).new(String.new()))));
+_text :: (fn(log : &Rc(Log)) -> String)(log.*.*.text.with(t => t.clone()));
+_mk :: (fn(log : &Rc(Log), id : u32) -> T)({
+  _note(log, `+${id} `);
+  T(id : id, log : Rc.clone(log))
+});
+_some :: (fn(log : &Rc(Log), id : u32) -> Option(T))(.Some(_mk(log, id)));
+_ok_if :: (fn(b : bool) -> Result(u32, u32))(if(b, .Ok(u32(1)), .Err(u32(2))));
+Two :: struct(l : T, m : T);
+// ── a short circuit reads the earlier binding ──────────────────────────────
+_sc_arm :: (fn(l : &Rc(Log), o : &Option(T), a : u32) -> u32)({
+  c := match(o, .Some(x) => ((x.*.id == u32(1)) || (a > u32(5))), .None => false);
+  x := _mk(l, u32(20));
+  if(c, x.id, u32(0))
+});
+_sc_guard :: (fn(l : &Rc(Log), o : &Option(T), a : u32) -> u32)({
+  c := match(o, (.Some(x) && ((x.*.id == u32(1)) && (a > u32(5)))) => u32(1), _ => u32(2));
+  x := _mk(l, u32(20));
+  x.id + c
+});
+_sc_block :: (fn(l : &Rc(Log), a : u32) -> u32)({
+  x := _mk(l, u32(20));
+  c := {
+    y := &x;
+    (y.*.id == u32(20)) || (a > u32(5))
+  };
+  y := _mk(l, u32(21));
+  if(c, y.id, x.id)
+});
+/// The operands' own temporaries still go inside their branch.
+_sc_temps :: (fn(l : &Rc(Log), o : &Option(T), a : u32) -> bool)({
+  c := match(o, .Some(x) => ((x.*.id == _mk(l, u32(40)).id) || (_mk(l, u32(41)).id == x.*.id) || (a > u32(5))), .None => false);
+  x := _mk(l, u32(20));
+  c && (x.id == u32(20))
+});
+_sc_exits :: (fn(l : &Rc(Log), o : &Option(T)) -> u32)({
+  mut(i) := u32(0);
+  while(i < u32(3), {
+    i = (i + u32(1));
+    match(
+      o,
+      .Some(x) => if((x.*.id == i) || (i == u32(9)), {
+        continue;
+      }),
+      .None => ()
+    );
+    x := _mk(l, u32(20) + i);
+    if(x.id == u32(22), {
+      break;
+    });
+  });
+  i
+});
+test("a short circuit over a match binding leaves the later local's drop alone", {
+  l := _log();
+  o := _some(&l, u32(1));
+  assert(_sc_arm(&l, &o, u32(0)) == u32(20), "the first operand decides");
+  assert(_sc_guard(&l, &o, u32(9)) == u32(21), "a guard");
+  assert(!_sc_temps(&l, &o, u32(0)), "operands with temporaries");
+  assert(_sc_exits(&l, &o) == u32(2), "a loop with exits");
+  t := _text(&l);
+  assert(t == "+1 +20 -20 +20 -20 +40 +41 -41 -40 +20 -20 +22 -22 ", &t);
+  assert(o.is_some(), "the scrutinee lives on");
+});
+test("a short circuit over a borrow in a block leaves the later local's drop alone", {
+  l := _log();
+  assert(_sc_block(&l, u32(0)) == u32(21), "the later local");
+  t := _text(&l);
+  assert(t == "+20 +21 -21 -20 ", &t);
+});
+/// The operand's closure borrows the local; the local is used after it.
+_sc_capture :: (fn(l : &Rc(Log), cell : &RefCell(u32), a : bool) -> bool)({
+  cn := _mk(l, u32(20));
+  b := (
+    a && !cell.with({ &cn }(v) => (v.* == cn.*.id))
+  );
+  _note(l, `use${cn.id} `);
+  b
+});
+_sc_capture_last :: (fn(l : &Rc(Log), cell : &RefCell(u32), a : bool) -> bool)({
+  cn := _mk(l, u32(21));
+  a || cell.with({ &cn }(v) => (v.* == cn.*.id))
+});
+/// No short circuit: only the name is that of the captured locals above.
+_plain_cn :: (fn(l : &Rc(Log)) -> u32)({
+  cn := _mk(l, u32(22));
+  cn.id
+});
+_sc_capture_string :: (fn(cell : &RefCell(u32), a : bool) -> String)({
+  name := String.from("a name long enough to live on the heap");
+  _b := (
+    a && !cell.with({ &name }(v) => (usize(v.*) == name.*.len()))
+  );
+  `<${name}>`
+});
+test("a local an operand's closure borrows lives to its own scope's end", {
+  l := _log();
+  cell := RefCell(u32).new(u32(3));
+  assert(_sc_capture(&l, &cell, true), "the operand runs");
+  assert(!_sc_capture(&l, &cell, false), "the operand is skipped");
+  assert(!_sc_capture_last(&l, &cell, false), "last: the operand runs");
+  assert(_sc_capture_last(&l, &cell, true), "last: the operand is skipped");
+  assert(_plain_cn(&l) == u32(22), "another function");
+  t := _text(&l);
+  assert(t == "+20 use20 -20 +20 use20 -20 +21 -21 +21 -21 +22 -22 ", &t);
+  want := String.from("<a name long enough to live on the heap>");
+  assert(_sc_capture_string(&cell, true) == want, "a String, the operand runs");
+  assert(_sc_capture_string(&cell, false) == want, "a String, the operand is skipped");
+});
+// ── the run-time check of an `ensures` is such a short circuit ─────────────
+_ens :: (fn(l : &Rc(Log), a : u32, ensures(match(&r, .Ok(x) => ((x.*.id == u32(9)) || (a > u32(0))), .Err(_) => true))) -> (r : Result(T, u32)))({
+  if(a == u32(0), {
+    return(.Ok(_mk(l, u32(9))));
+  });
+  x := _mk(l, a);
+  .Err(x.id)
+});
+test("an early return keeps the result its ensures binds under a later local's name", {
+  l := _log();
+  got := match(_ens(&l, u32(0)), .Ok(v) => v.id, .Err(e) => e);
+  assert(got == u32(9), "the result");
+  assert(match(_ens(&l, u32(7)), .Ok(v) => v.id, .Err(e) => e) == u32(7), "the end of the body");
+  t := _text(&l);
+  assert(t == "+9 -9 +7 -7 ", &t);
+});
+Gives :: trait(give : (fn(self : &Self, a : u32, ensures(match(&r, .Ok(x) => ((x.*.id == u32(9)) || (a > u32(0))), .Err(_) => true))) -> (r : Result(T, u32))));
+Giver :: struct(log : Rc(Log));
+impl(
+  Giver,
+  Gives(
+    give : (
+      (self, a) -> {
+        if(a == u32(0), {
+          return(Result(T, u32).Ok(_mk(&self.*.log, u32(9))));
+        });
+        x := _mk(&self.*.log, a);
+        Result(T, u32).Err(x.id)
+      }
+    )
+  )
+);
+test("the same with a contract the trait states", {
+  l := _log();
+  g := Giver(log : Rc.clone(&l));
+  got := match(g.give(u32(0)), .Ok(v) => v.id, .Err(e) => e);
+  assert(got == u32(9), "the result");
+  assert(match(g.give(u32(7)), .Ok(v) => v.id, .Err(e) => e) == u32(7), "the end of the body");
+  t := _text(&l);
+  assert(t == "+9 -9 +7 -7 ", &t);
+});
+// ── an exit inside the initializer of the local ────────────────────────────
+_ret :: (fn(l : &Rc(Log), a : u32) -> u32)({
+  x := match(
+    _some(l, u32(3)),
+    .Some(x) => {
+      if(a == u32(0), {
+        return(u32(7));
+      });
+      x
+    },
+    .None => _mk(l, u32(21))
+  );
+  x.id
+});
+_ret_mut :: (fn(l : &Rc(Log), a : u32) -> u32)({
+  (mut(x) : T) = match(
+    _some(l, u32(3)),
+    .Some(x) => {
+      if(a == u32(0), {
+        return(u32(7));
+      });
+      x
+    },
+    .None => _mk(l, u32(21))
+  );
+  x.id = u32(8);
+  x.id
+});
+/// The arm binds a reference: the two locals differ in type.
+_ret_ref :: (fn(l : &Rc(Log), o : &Option(T), a : u32) -> u32)({
+  x := match(
+    o,
+    .Some(x) => {
+      if(a < x.*.id, {
+        return(u32(7));
+      });
+      _mk(l, u32(20))
+    },
+    .None => _mk(l, u32(21))
+  );
+  x.id
+});
+_ret_destructured :: (fn(l : &Rc(Log), a : u32) -> u32)({
+  { l : left, m } := match(
+    Option(Two).Some(Two(l : _mk(l, u32(3)), m : _mk(l, u32(4)))),
+    .Some(left) => {
+      if(a == u32(0), {
+        return(u32(7));
+      });
+      left
+    },
+    .None => return(u32(1))
+  );
+  left.id + m.id
+});
+_ret_nested :: (fn(l : &Rc(Log), a : u32) -> u32)({
+  x := match(
+    _some(l, u32(3)),
+    .Some(y) => {
+      z := match(
+        _some(l, u32(4)),
+        .Some(x) => {
+          if(a == u32(0), {
+            return(x.id + y.id);
+          });
+          x
+        },
+        .None => _mk(l, u32(5))
+      );
+      z
+    },
+    .None => _mk(l, u32(21))
+  );
+  x.id
+});
+_try :: (fn(l : &Rc(Log), a : u32) -> Result(u32, u32))({
+  x := match(
+    _some(l, u32(3)),
+    .Some(x) => {
+      n := try(_ok_if(a > x.id));
+      _mk(l, u32(20) + n)
+    },
+    .None => _mk(l, u32(21))
+  );
+  .Ok(x.id)
+});
+_loop :: (fn(l : &Rc(Log)) -> u32)({
+  mut(i) := u32(0);
+  while(i < u32(3), {
+    i = (i + u32(1));
+    x := match(
+      _some(l, u32(3)),
+      .Some(x) => {
+        if(i == u32(1), {
+          continue;
+        });
+        if(i == u32(3), {
+          break;
+        });
+        _mk(l, x.id + u32(30))
+      },
+      .None => _mk(l, u32(21))
+    );
+    _note(l, `x${x.id} `);
+  });
+  i
+});
+test("a return inside the initializer drops the arm's binding once", {
+  l := _log();
+  assert(_ret(&l, u32(0)) == u32(7), "the exit");
+  assert(_ret(&l, u32(9)) == u32(3), "the end");
+  assert(_ret_mut(&l, u32(0)) == u32(7), "mut: the exit");
+  assert(_ret_mut(&l, u32(9)) == u32(8), "mut: the end");
+  t := _text(&l);
+  assert(t == "+3 -3 +3 -3 +3 -3 +3 -8 ", &t);
+});
+test("a return inside the initializer leaves a borrowed binding alone", {
+  l := _log();
+  o := _some(&l, u32(1));
+  assert(_ret_ref(&l, &o, u32(0)) == u32(7), "the exit");
+  assert(_ret_ref(&l, &o, u32(9)) == u32(20), "the end");
+  t := _text(&l);
+  assert(t == "+1 +20 -20 ", &t);
+  assert(o.is_some(), "the scrutinee lives on");
+});
+test("a return inside the initializer of a destructuring, and of a nested binding", {
+  l := _log();
+  assert(_ret_destructured(&l, u32(0)) == u32(7), "destructuring: the exit");
+  assert(_ret_destructured(&l, u32(9)) == u32(7), "destructuring: the end");
+  assert(_ret_nested(&l, u32(0)) == u32(7), "nested: the exit");
+  assert(_ret_nested(&l, u32(9)) == u32(4), "nested: the end");
+  t := _text(&l);
+  assert(t == "+3 +4 -3 -4 +3 +4 -4 -3 +3 +4 -4 -3 +3 +4 -3 -4 ", &t);
+});
+test("try, continue and break inside the initializer", {
+  l := _log();
+  assert(match(_try(&l, u32(0)), .Ok(v) => v, .Err(e) => e) == u32(2), "try: the exit");
+  assert(match(_try(&l, u32(9)), .Ok(v) => v, .Err(e) => e) == u32(21), "try: the end");
+  assert(_loop(&l) == u32(3), "the loop");
+  t := _text(&l);
+  assert(t == "+3 -3 +3 +21 -3 -21 +3 -3 +3 +33 -3 x33 -33 +3 -3 ", &t);
+});
+// ── closures, tasks and generators ─────────────────────────────────────────
+test("both shapes in a closure", {
+  l := _log();
+  (k : Impl(Fn(a : u32) -> u32)) = ({ &l }(a : u32) => {
+    c := match(&_some(&l.*, u32(1)), .Some(y) => ((y.*.id == u32(1)) || (a > u32(5))), .None => false);
+    x := match(
+      _some(&l.*, u32(3)),
+      .Some(x) => {
+        if(a == u32(0), {
+          return(u32(7));
+        });
+        x
+      },
+      .None => _mk(&l.*, u32(21))
+    );
+    y := _mk(&l.*, u32(20));
+    if(c, x.id + y.id, u32(0))
+  });
+  assert(k(u32(0)) == u32(7), "the exit");
+  assert(k(u32(9)) == u32(23), "the end");
+  t := _text(&l);
+  assert(t == "+1 -1 +3 -3 +1 -1 +3 +20 -20 -3 ", &t);
+});
+_task :: (fn(log : &Rc(Log), a : u32, waits : bool, io : Io) -> Impl(Future(u32)))({
+  l := Rc.clone(log);
+  io.async((io : Io) => {
+    o := _some(&l, u32(1));
+    c := match(&o, .Some(y) => ((y.*.id == u32(1)) || (a > u32(5))), .None => false);
+    x := match(
+      _some(&l, u32(3)),
+      .Some(x) => {
+        if(waits, {
+          io.await(yield_now(io));
+        });
+        if(a == u32(0), {
+          return(u32(7));
+        });
+        x
+      },
+      .None => _mk(&l, u32(21))
+    );
+    io.await(yield_now(io));
+    y := _mk(&l, u32(20));
+    io.await(yield_now(io));
+    if(c, x.id + y.id, u32(0))
+  })
+});
+test("both shapes in a task, with and without a wait before the exit", {
+  for([false, true], waits => {
+    l := _log();
+    assert(io.await(_task(&l, u32(0), waits, io)) == u32(7), "the exit");
+    assert(io.await(_task(&l, u32(9), waits, io)) == u32(23), "the end");
+    t := _text(&l);
+    assert(t == "+1 +3 -3 -1 +1 +3 +20 -20 -3 -1 ", &t);
+  });
+});
+/// Exits before the later local of the loop body, in a task that waits.
+_task_loop :: (fn(log : &Rc(Log), io : Io) -> Impl(Future(u32)))({
+  l := Rc.clone(log);
+  io.async((io : Io) => {
+    o := _some(&l, u32(1));
+    mut(i) := u32(0);
+    while(i < u32(4), {
+      i = (i + u32(1));
+      match(
+        &o,
+        .Some(x) => {
+          if(x.*.id == i, {
+            continue;
+          });
+          if(i == u32(3), {
+            break;
+          });
+        },
+        .None => ()
+      );
+      x := _mk(&l, u32(20) + i);
+      io.await(yield_now(io));
+      _note(&l, `x${x.id} `);
+    });
+    i
+  })
+});
+test("exits before the later local of a loop in a task", {
+  l := _log();
+  assert(io.await(_task_loop(&l, io)) == u32(3), "the loop");
+  t := _text(&l);
+  assert(t == "+1 +22 x22 -22 -1 ", &t);
+});
+_items :: (fn(log : &Rc(Log), a : u32) -> Impl(Iterator(Item := u32)))({
+  l := Rc.clone(log);
+  gen({ l, a }() => {
+    o := _some(&l, u32(1));
+    c := match(&o, .Some(y) => ((y.*.id == u32(1)) || (a > u32(5))), .None => false);
+    yield(u32(1));
+    x := match(
+      _some(&l, u32(3)),
+      .Some(x) => {
+        if(a == u32(0), {
+          return();
+        });
+        x
+      },
+      .None => _mk(&l, u32(21))
+    );
+    y := _mk(&l, u32(20));
+    yield(if(c, x.id + y.id, u32(0)));
+  })
+});
+test("both shapes in a generator", {
+  l := _log();
+  mut(sum) := u32(0);
+  short := _items(&l, u32(0));
+  for(short, v => {
+    sum = (sum + v);
+  });
+  long := _items(&l, u32(9));
+  for(long, v => {
+    sum = (sum + v);
+  });
+  assert(sum == u32(25), "the items");
+  t := _text(&l);
+  assert(t == "+1 +3 -3 -1 +1 +3 +20 -20 -3 -1 ", &t);
+});

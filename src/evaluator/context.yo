@@ -144,7 +144,7 @@ SpecContext :: enum(
   /// block.
   Proof
 );
-derive(SpecContext, Copy, Clone);
+derive(SpecContext, Copy, Clone, Eq(SpecContext));
 /// Where a `fn` definition written in a function body was defined (E0408,
 /// `fn_definition_capture`). Its body env is the caller's env with the
 /// run-time bindings stripped (`_share_def_time_frames`, calls/function-type.yo),
@@ -253,7 +253,10 @@ InheritedContract :: struct(
   requires : ArrayList(AstExpr),
   ensures : ArrayList(AstExpr),
   return_label : Option(String),
-  param_labels : ArrayList(String)
+  param_labels : ArrayList(String),
+  /// The trait member's `trait_clause_scope_id`: the scope the clauses' free
+  /// names are read in.
+  scope_id : String
 );
 derive(InheritedContract, Clone);
 // ---------------------------------------------------------------------------
@@ -504,14 +507,6 @@ EvalContext :: (
     is_in_function_call_checking_phase : bool,
     /// Whether we are evaluating the closure argument of an `io.async(...)` call.
     is_inside_io_async_call : bool,
-    /// Whether we are inside a `requires(...)`/`ensures(...)` predicate's
-    /// diagnostic evaluation (Phase V3). Contract predicates reference the
-    /// signature's parameters and the return label — names that have NO
-    /// binding in the env the marker evaluates in (the splice and verifier
-    /// contexts where they DO resolve come later). An unbound identifier in
-    /// a predicate therefore soft-falls-back to an unknown value instead of
-    /// the hard `Variable not found` error; type errors still surface.
-    is_evaluating_contract_predicate : bool,
     /// The spec context (plans/reference/SPEC_AND_PROOF.md §4.1). Anything but
     /// `Exec` is ghost (V5, plans/backlog/FORMAL_VERIFICATION.md §6): the
     /// ONLY places the ghost-only builtins (`forall`, `exists`, `==>`) are
@@ -607,7 +602,6 @@ eval_context_new :: (fn(std_path : &String, module_path : &String) -> EvalContex
     is_analyzing_ctfe_capability : false,
     is_in_function_call_checking_phase : false,
     is_inside_io_async_call : false,
-    is_evaluating_contract_predicate : false,
     spec_context : SpecContext.Exec,
     is_law_clause : false,
     ghost_statement_call : Option(ExprId).None,
@@ -2191,7 +2185,6 @@ copy_eval_context :: (fn(ctx : &EvalContext) -> EvalContext)(
     unsafe_context : ctx.unsafe_context,
     is_inside_where_clause : ctx.is_inside_where_clause,
     is_lhs_of_assignment : ctx.is_lhs_of_assignment,
-    is_evaluating_contract_predicate : ctx.is_evaluating_contract_predicate,
     spec_context : ctx.spec_context,
     is_law_clause : ctx.is_law_clause,
     ghost_statement_call : ctx.ghost_statement_call,
@@ -4371,7 +4364,6 @@ create_function_body_evaluation_context :: (
     unsafe_context : ctx.unsafe_context,
     is_inside_where_clause : ctx.is_inside_where_clause,
     is_lhs_of_assignment : ctx.is_lhs_of_assignment,
-    is_evaluating_contract_predicate : ctx.is_evaluating_contract_predicate,
     spec_context : ctx.spec_context,
     // A function body is never a law's clause, nor the argument of a ghost
     // statement or binding.
