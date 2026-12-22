@@ -304,6 +304,17 @@ SpecializingFunctionInfo :: struct(
   (is_concrete : bool) ?= false
 );
 derive(SpecializingFunctionInfo, Clone);
+/// One `impl`'s copy of a trait's `?=` default, while its body is evaluated
+/// (`_materialize_default_body`, values/impl.yo).
+DefaultCopyInfo :: struct(
+  /// The copy's function id.
+  copy_id : String,
+  /// The specialization in progress when the copy's evaluation began, `""`
+  /// for none. A specialization the body asks for is another one, so the two
+  /// tell which of them is innermost (`enclosing_instance`).
+  under : String
+);
+derive(DefaultCopyInfo, Clone);
 // ---------------------------------------------------------------------------
 // Impl concrete-type return tracking
 // ---------------------------------------------------------------------------
@@ -537,6 +548,8 @@ EvalContext :: (
     currently_specializing_function : Option(SpecializingFunctionInfo),
     /// Full stack of in-progress specializations (for mutual recursion).
     currently_specializing_function_stack : Option(ArrayList(SpecializingFunctionInfo)),
+    /// The `impl`'s copy of a trait default whose body is being evaluated.
+    default_copy : Option(DefaultCopyInfo),
     /// Doc-comment lookup table (position key → comment text).
     doc_comment_lookup : Option(HashMap(String, String)),
     /// Side-table for expression evaluation results (instead of mutating the AST node).
@@ -618,6 +631,7 @@ eval_context_new :: (fn(std_path : &String, module_path : &String) -> EvalContex
     is_evaluating_generic_impl_specialization : false,
     currently_specializing_function : Option(SpecializingFunctionInfo).None,
     currently_specializing_function_stack : Option(ArrayList(SpecializingFunctionInfo)).None,
+    default_copy : Option(DefaultCopyInfo).None,
     doc_comment_lookup : Option(HashMap(String, String)).None,
     expr_info_table : expr_info_table_new(),
     comptime_fn_caches : ArrayList(ComptimeFnCacheEntry).new(),
@@ -2207,6 +2221,7 @@ copy_eval_context :: (fn(ctx : &EvalContext) -> EvalContext)(
     is_evaluating_generic_impl_specialization : ctx.is_evaluating_generic_impl_specialization,
     currently_specializing_function : ctx.currently_specializing_function.clone(),
     currently_specializing_function_stack : ctx.currently_specializing_function_stack.clone(),
+    default_copy : ctx.default_copy.clone(),
     doc_comment_lookup : ctx.doc_comment_lookup.clone(),
     expr_info_table : ctx.expr_info_table.clone(),
     comptime_fn_caches : ctx.comptime_fn_caches.clone(),
@@ -4218,17 +4233,34 @@ take_pending_impl_force_error :: (fn() -> Option(String))({
 /// import cycle; these accessors remain the public API.
 in_def_time_trial :: (fn() -> bool)(trial_flag_get());
 set_in_def_time_trial :: (fn(v : bool) -> bool)(trial_flag_set(v));
-/// The id of the function specialization being evaluated, `""` outside one: a
-/// body may depend on a type or `comptime` parameter that neither its captures
-/// nor its signature mention (`() => size_of(U)`, `yield(size_of(U))`), so two
-/// specializations of one closure, `gen` or `coro` literal are two types, each
-/// with its own body. The verifier's trial of a generic function's body is no
-/// specialization and makes a type of its own
+/// The id of the instance being evaluated, `""` outside one: the innermost
+/// function specialization, or an `impl`'s copy of a trait default. A body may
+/// depend on a type or `comptime` parameter, or in a default on `Self`, that
+/// neither its captures nor its signature mention (`() => size_of(U)`,
+/// `yield(size_of(U))`), so two instances of one closure, `gen` or `coro`
+/// literal are two types, each with its own body. The verifier's trial of a
+/// generic function's body and the trait's own evaluation of a default are no
+/// instance and make a type of their own
 /// (issues/fixed/2026-12-22-two-instances-of-a-generic-generator-function-share-one-body.md,
-/// issues/fixed/2026-12-22-a-closure-two-instances-of-a-generic-function-return-is-one-closure.md).
-enclosing_instance :: (fn(ctx : &EvalContext, ensures(ctx.currently_specializing_function.is_some() || (id.len() == usize(0)))) -> (id : String))(
+/// issues/fixed/2026-12-22-a-closure-two-instances-of-a-generic-function-return-is-one-closure.md,
+/// issues/fixed/2026-12-23-two-impls-that-take-one-trait-default-share-its-closure-and-generator-bodies.md).
+enclosing_instance :: (fn(ctx : &EvalContext, ensures(ctx.currently_specializing_function.is_some() || ctx.default_copy.is_some() || (id.len() == usize(0)))) -> (id : String))({
+  spec := _specialization_id(ctx);
+  match(
+    &ctx.default_copy,
+    .Some(dc) => if(dc.under == spec, dc.copy_id.clone(), spec),
+    .None => spec
+  )
+});
+/// The id of the innermost function specialization in progress, or `""`.
+_specialization_id :: (fn(ctx : &EvalContext, ensures(ctx.currently_specializing_function.is_some() || (id.len() == usize(0)))) -> (id : String))(
   match(&ctx.currently_specializing_function, .Some(si) => si.specialized_func_id.clone(), .None => String.new())
 );
+/// Mark `ctx` as evaluating the copy `copy_id` of a trait default.
+enter_default_copy :: (fn(ctx : &mut EvalContext, copy_id : &String, ensures(ctx.default_copy.is_some())) -> unit)({
+  under := _specialization_id(ctx);
+  ctx.default_copy = Option(DefaultCopyInfo).Some(DefaultCopyInfo(copy_id : copy_id.clone(), under : under));
+});
 /// Creates a fresh evaluation context for function body evaluation.
 /// Whether the expression being evaluated is ghost (a spec or a proof): the
 /// code never runs.
@@ -4411,6 +4443,7 @@ create_function_body_evaluation_context :: (
     is_evaluating_generic_impl_specialization : ctx.is_evaluating_generic_impl_specialization,
     currently_specializing_function : ctx.currently_specializing_function.clone(),
     currently_specializing_function_stack : ctx.currently_specializing_function_stack.clone(),
+    default_copy : ctx.default_copy.clone(),
     doc_comment_lookup : ctx.doc_comment_lookup.clone(),
     // Shared mutable tables — same instance as parent so results are visible
     expr_info_table : ctx.expr_info_table.clone(),
@@ -4535,6 +4568,7 @@ export(
   call_closure_capture_marker,
   copy_eval_context,
   enclosing_instance,
+  enter_default_copy,
   begin_module_walk,
   register_module_anchors,
   mark_dot_callee,
