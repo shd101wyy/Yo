@@ -410,7 +410,7 @@ impl(
     free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)(GlobalAllocator.aligned_free(ptr, align))
   )
 );
-_Unsync :: struct(p : ?*void);
+_Unsync :: struct(_p : ?*void);
 impl(
   _Unsync,
   AllocOps(
@@ -421,7 +421,7 @@ impl(
 );
 _PLAIN := _Plain(n : usize(0));
 mut(_MUT_PLAIN) := _Plain(n : usize(0));
-_UNSYNC := _Unsync(p : .None);
+_UNSYNC := _Unsync(_p : .None);
 test("Allocator.from gives one table per implementor, shared with from_raw", {
   a := Allocator.from(&_SHARED);
   assert(a.same(Allocator.from(&_SHARED)), "two values over one static state are the same allocator");
@@ -522,7 +522,7 @@ test("clone() keeps the copy where the source lives, clone_in moves it", {
 _Rec :: struct(ptr : ?*void, size : usize, align : usize);
 derive(_Rec, Copy, Clone);
 _LEDGER_CAP :: usize(1024);
-_Ledger :: struct(recs : ?*void, n : usize, live : usize, mismatches : usize, misaligned : usize, max_align : usize);
+_Ledger :: struct(_recs : ?*void, n : usize, live : usize, mismatches : usize, misaligned : usize, max_align : usize);
 derive(_Ledger, Copy, Clone);
 // A pointer's address, for alignment checks.
 _addr :: (fn(p : ?*void) -> usize)({
@@ -532,8 +532,8 @@ _addr :: (fn(p : ?*void) -> usize)({
   w
 });
 _rec_at :: (fn(l : *_Ledger, i : usize) -> *_Rec)(
-  // SAFETY: `recs` holds `_LEDGER_CAP` records and `i` is below `n`.
-  (*_Rec)(unsafe((*u8)(l.*.recs.unwrap()).add(i * size_of(_Rec))))
+  // SAFETY: `_recs` holds `_LEDGER_CAP` records and `i` is below `n`.
+  (*_Rec)(unsafe((*u8)(l.*._recs.unwrap()).add(i * size_of(_Rec))))
 );
 // Retire the record of `ptr`, checked against `size` and `align`; a mismatch
 // is counted, and so is a `ptr` the ledger never handed out.
@@ -601,7 +601,7 @@ impl(
 );
 _new_ledger :: (fn() -> _Ledger)(
   _Ledger(
-    recs : GlobalAllocator.calloc(_LEDGER_CAP, size_of(_Rec)),
+    _recs : GlobalAllocator.calloc(_LEDGER_CAP, size_of(_Rec)),
     n : usize(0),
     live : usize(0),
     mismatches : usize(0),
@@ -653,7 +653,7 @@ test("Every release tells the allocator the size and alignment the block was all
   assert(ledger.live == usize(0), `every block went back: ${ledger.live} live`);
   assert(ledger.mismatches == usize(0), `every free and realloc was told the allocated size and alignment: ${ledger.mismatches}`);
   assert(ledger.misaligned == usize(0), "every block honours its alignment");
-  GlobalAllocator.free(ledger.recs);
+  GlobalAllocator.free(ledger._recs);
 });
 test("Allocator.alloc places an over-aligned block and keeps it aligned across realloc", {
   mut(ledger) := _new_ledger();
@@ -680,14 +680,14 @@ test("Allocator.alloc places an over-aligned block and keeps it aligned across r
   g2 := Allocator.realloc(g, usize(10), usize(3000), usize(64)).unwrap();
   assert((_addr(.Some(g2)) % usize(64)) == usize(0), "global: still 64-aligned after realloc");
   Allocator.free(.Some(g2), usize(3000), usize(64));
-  GlobalAllocator.free(ledger.recs);
+  GlobalAllocator.free(ledger._recs);
 });
 // A header-free pool: size classes of 64/128/256/512 bytes, each a free list
 // threaded through the free blocks themselves. It keeps no per-block header:
 // `free` finds the class from the size it is told, so a release told a wrong
 // size lands on the wrong list and the per-class counts stop balancing.
 _POOL_CLASSES :: usize(4);
-_Pool :: struct(heads : Array(?*void, 4), allocs : Array(usize, 4), frees : Array(usize, 4), refused : usize);
+_Pool :: struct(_heads : Array(?*void, 4), allocs : Array(usize, 4), frees : Array(usize, 4), refused : usize);
 derive(_Pool, Copy, Clone);
 _pool_class :: (fn(size : usize) -> usize)(
   cond(
@@ -711,10 +711,10 @@ impl(
         true => {
           unsafe(state.*.allocs(c) = (state.*.allocs(c) + usize(1)));
           match(
-            unsafe(state.*.heads(c)),
+            unsafe(state.*._heads(c)),
             .Some(h) => {
               // SAFETY: a free block's first word is the next free block.
-              unsafe(state.*.heads(c) = (*?*void)(h).*);
+              unsafe(state.*._heads(c) = (*?*void)(h).*);
               .Some(h)
             },
             .None => GlobalAllocator.malloc(usize(64) << c)
@@ -742,14 +742,14 @@ impl(
       c := _pool_class(size);
       unsafe(state.*.frees(c) = (state.*.frees(c) + usize(1)));
       // SAFETY: `ptr` is a block of class `c` (the size says so), at least a word.
-      unsafe((*?*void)(ptr.unwrap()).* = state.*.heads(c));
-      unsafe(state.*.heads(c) = ptr);
+      unsafe((*?*void)(ptr.unwrap()).* = state.*._heads(c));
+      unsafe(state.*._heads(c) = ptr);
     })
   )
 );
 test("A header-free pool allocator frees by the size it is given", {
   mut(pool) := _Pool(
-    heads : Array(?*void, 4)(.None, .None, .None, .None),
+    _heads : Array(?*void, 4)(.None, .None, .None, .None),
     allocs : Array(usize, 4)(usize(0), usize(0), usize(0), usize(0)),
     frees : Array(usize, 4)(usize(0), usize(0), usize(0), usize(0)),
     refused : usize(0)
@@ -789,10 +789,10 @@ test("A header-free pool allocator frees by the size it is given", {
   // Return the pooled blocks to the global allocator.
   mut(e) := usize(0);
   while(e < _POOL_CLASSES, {
-    while(pool.heads(e).is_some(), {
-      h := pool.heads(e);
+    while(pool._heads(e).is_some(), {
+      h := pool._heads(e);
       // SAFETY: a free block's first word is the next free block.
-      pool.heads(e) = unsafe((*?*void)(h.unwrap()).*);
+      pool._heads(e) = unsafe((*?*void)(h.unwrap()).*);
       GlobalAllocator.free(h);
     });
     e = (e + usize(1));

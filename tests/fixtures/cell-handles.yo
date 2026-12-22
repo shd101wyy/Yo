@@ -5,8 +5,8 @@
 //! prelude cells' semantics without std: `h.*`, the `Option` niche, the
 //! read-only payload (E0919, D3), `dyn` and auto-dereference. The count is
 //! the wrapper's own `strong_count` / `weak_count`, read as the prelude's are.
-//! Only an unsafe-capable file can spell the field type; a safe file names
-//! the wrappers (tests/cell-handles.test.yo).
+//! Spelling the field type is a raw operation, written inside `unsafe(...)`;
+//! tests/cell-handles.test.yo names only the wrappers.
 pragma(Pragma.AllowUnsafe);
 { ArrayList } :: import("std/collections/array-list");
 TRc :: (fn(comptime(V) : ?Sized) -> comptime(Type))(
@@ -17,10 +17,6 @@ TArc :: (fn(comptime(V) : ?Sized) -> comptime(Type))(
 );
 trc :: (fn(generic(V : Type), v : V) -> TRc(V))(TRc(V)(__yo_cell(V)(v, .None)));
 tarc :: (fn(generic(V : Type), v : V) -> TArc(V))(TArc(V)(__yo_atomic_cell(V)(v, .None)));
-// Decision D2: a cell handle in an unsafe-capable file may implement
-// `Deref`, as the prelude's cells do.
-impl(generic(T : Type), TRc(T), Deref(Target : T, deref : (fn(self : &Self) -> &Self.Target)(&self.*.*)));
-impl(generic(T : Type), TArc(T), Deref(Target : T, deref : (fn(self : &Self) -> &Self.Target)(&self.*.*)));
 // Decision 17: a second handle is spelled, `TRc.clone(h)`, a count bump as
 // the prelude's `Rc.clone` is.
 impl(
@@ -132,13 +128,12 @@ impl(
   )
 );
 tlocked :: (fn(generic(V : Type), v : V) -> TLocked(V))(TLocked(V)(_cell : __yo_atomic_cell(V)(v, .None)));
-/// A handle whose `Deref` impl names a `Target` other than its payload is a
-/// type error at the impl: its `deref` (`&self.*.*`) yields the payload, not
-/// the `Target` (VERDICTS-63 decision 12, which retires D2's "whatever
-/// `Target` its impl names").
+/// `h.*` reads the payload by the handle's structure. A `Deref` impl of a cell
+/// handle is std's alone (`Rc`, `Arc`): here it is E0622, as for any wrapper
+/// over a sized payload.
 TPt :: struct(x : i32);
-TMisnamed :: newtype(_cell : __yo_cell(TPt));
-comptime_expect_error(impl(TMisnamed, Deref(Target : bool, deref : (fn(self : &Self) -> &Self.Target)(&self.*.*))), "This function returns `&bool`");
+TWithDeref :: newtype(_cell : __yo_cell(TPt));
+comptime_expect_error(impl(TWithDeref, Deref(Target : TPt, deref : (fn(self : &Self) -> &Self.Target)(&self.*.*))), "is for an owner of unsized content");
 /// An unchecked second name for ONE list, the aliasing a `ref` object over
 /// the list gave before `ref(...)` was deleted (v0.2.79): `a := talias(&mut
 /// xs)` keeps the list's address, and `tclear(&a)` empties it behind the
