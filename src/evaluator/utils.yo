@@ -12932,7 +12932,8 @@ _origin_held_into :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, o
 });
 /// What a value read out of the argument `e`, lent through a reference, holds
 /// (`LentValue.held`): what the place `e` names holds, through a local
-/// reference what its referents hold.
+/// reference what its referents hold, through a projection call
+/// (`z.as_slice()`) what the arguments its place lies in hold.
 lent_value_held_into :: (
   fn(
     e : &AstExpr,
@@ -12944,6 +12945,14 @@ lent_value_held_into :: (
   ) -> unit
 )({
   place := ast_expr_strip_borrow_marker(e);
+  if(projection_call_mode_of(&place, ctx).is_some(), {
+    root_args := projection_call_root_args(&place, ctx);
+    (ri : usize) = usize(0);
+    while(ri < root_args.len(), ri = (ri + usize(1)), {
+      recur(&root_args(ri).arg, env, ctx, out);
+    });
+    return(());
+  });
   is_reference := (ast_expr_is_atom(&place) && match(get_variables_from_env(env, ast_expr_token(&place).*.value.*.clone()).last().cloned(), .Some(v) => (!v.*.is_parameter() && variable_is_reference_binding(&v)), .None => false));
   if(!(is_reference && _deref_read_held_into(&place, env, ctx, out)), _origin_held_into(&place, env, ctx, out, u32(0)));
 });
