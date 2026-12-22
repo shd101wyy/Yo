@@ -6,9 +6,11 @@
 
 ```yo
 { println } :: import("std/fmt");
-f :: (fn(comptime(U) : Type, d : i32) -> Impl(Iterator(Item := i32)))(gen({ d }() => {
-  yield(d + i32(size_of(U)));
-}));
+f :: (fn(comptime(U) : Type, d : i32) -> Impl(Iterator(Item := i32)))(
+  gen({ d }() => {
+    yield(d + i32(size_of(U)));
+  })
+);
 main :: (fn() -> unit)({
   mut(a) := f(u8, i32(0));
   mut(b) := f(u64, i32(0));
@@ -24,9 +26,11 @@ A clause declared on such a function did not run:
 
 ```yo
 { println } :: import("std/fmt");
-f :: (fn(generic(U : Type), t : U, d : i32, ensures(yields(g, v => (v > d)))) -> (g : Impl(Iterator(Item := i32))))(gen({ d }() => {
-  yield(d);
-}));
+f :: (fn(generic(U : Type), t : U, d : i32, ensures(yields(g, v => (v > d)))) -> (g : Impl(Iterator(Item := i32))))(
+  gen({ d }() => {
+    yield(d);
+  })
+);
 main :: (fn() -> unit)({
   mut(it) := f(true, i32(0));
   println(`${match(it.next(), .Some(z) => z, .None => i32(-1))}`);
