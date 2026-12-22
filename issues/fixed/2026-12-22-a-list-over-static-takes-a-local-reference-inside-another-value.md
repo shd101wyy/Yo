@@ -33,4 +33,4 @@ Every part of the argument's type that carries a reference is compared (`_storab
 
 ## Tests
 
-`tests/origins/unsound/static-list-append.yo`, `static-list-extend-from-slice.yo`, `static-list-resize.yo`, each with a `-pos` control.
+`tests/origins/unsound/static-list-append.yo` and `static-list-extend-from-slice.yo`, each with a `-pos` control.
