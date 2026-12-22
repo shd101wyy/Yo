@@ -344,7 +344,8 @@ GenTypeInfo :: struct(
   /// The evaluated closure literal (its captures' initializers) and its body.
   closure : AstExpr,
   body : AstExpr,
-  /// The instance key: the call's position, the capture struct and the item.
+  /// The instance key: the call's position, the function specialization that
+  /// evaluated it (`_enclosing_instance`), the capture struct and the item.
   key : String
 );
 derive(GenTypeInfo, Clone);
@@ -1312,6 +1313,15 @@ _shape_prefix :: (fn(shape : &_BodyShape) -> String)(if(shape.is_coro, String.fr
 _shape_identity :: (fn(shape : &_BodyShape) -> String)(
   if(shape.is_coro, `coro|${stable_type_identity(&shape.resume)}|${stable_type_identity(&shape.item)}|${stable_type_identity(&shape.ret)}`, stable_type_identity(&shape.item))
 );
+/// The id of the function specialization being evaluated, `""` outside one: a
+/// body may depend on a type or `comptime` parameter that neither its captures
+/// nor its item mention (`yield(size_of(U))`), so two specializations of one
+/// `gen` or `coro` are two types, each with its own body. The verifier's trial
+/// of a generic function's body is no specialization and makes a type of its
+/// own (issues/fixed/2026-12-22-two-instances-of-a-generic-generator-function-share-one-body.md).
+_enclosing_instance :: (fn(ctx : &EvalContext, ensures(ctx.currently_specializing_function.is_some() || (id.len() == usize(0)))) -> (id : String))(
+  match(&ctx.currently_specializing_function, .Some(si) => si.specialized_func_id.clone(), .None => String.new())
+);
 /// A `gen` expression that is its function's result, while its body is
 /// evaluated. A call of that function inside the body has this generator's
 /// type, which the body completes: the type is made at the first such call
@@ -1392,7 +1402,7 @@ recursive_gen_result :: (fn(fn_id : &String, ret : &TypeValue, env : &Environmen
     &p.ty,
     .Some(t) => Rc.clone(t),
     .None => {
-      key := `${p.pos}|recursive|${p.fn_id}|${_shape_identity(&p.shape)}`;
+      key := `${p.pos}|recursive|${p.fn_id}|${_enclosing_instance(ctx)}|${_shape_identity(&p.shape)}`;
       sid := `${_shape_prefix(&p.shape)}${fnv1a64(&key).to_string()}`;
       t := try(_new_gen_type(&sid, &p.pos, &p.shape, _may_capture_borrow(&p.closure, &p.env), &p.env, ctx));
       g_pending_gens.with_mut({ pi, t : Rc.clone(t) }(ps) => {
@@ -1795,7 +1805,7 @@ evaluate_gen :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
     .None => ()
   );
   cap_key := match(get_closure_capture_info(&closure_fid), .Some(cci) => stable_type_identity(&cci.capture_type), .None => String.new());
-  key := `${pos}|${cap_key}|${stable_type_identity(&item)}`;
+  key := `${pos}|${_enclosing_instance(ctx)}|${cap_key}|${stable_type_identity(&item)}`;
   frame_types := _frame_types(&closure_fid, &body, ctx);
   gen_ty := try(_gen_type_for(&key, &pos, &_gen_shape(&item), &closure_fid, &evaluated, &body, &frame_types, &made, &cur_env, ctx));
   // G12: the locals the frame keeps, and the slot the generator fills.
@@ -3579,7 +3589,7 @@ evaluate_coro :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext
   try(_check_coro_body(&closure, &body, &resume, &item, &ret, match(&param, .Some(p) => Option(Token).Some(Rc.clone(p.name)), .None => Option(Token).None), ctx));
   shape := _BodyShape(is_coro : true, resume : Rc.clone(resume), item : Rc.clone(item), ret : Rc.clone(ret));
   cap_key := match(get_closure_capture_info(&closure_fid), .Some(cci) => stable_type_identity(&cci.capture_type), .None => String.new());
-  key := `${pos}|${cap_key}|${_shape_identity(&shape)}`;
+  key := `${pos}|${_enclosing_instance(ctx)}|${cap_key}|${_shape_identity(&shape)}`;
   frame_types := _frame_types(&closure_fid, &body, ctx);
   coro_ty := try(_gen_type_for(&key, &pos, &shape, &closure_fid, &evaluated, &body, &frame_types, &made, &cur_env, ctx));
   // C12: the locals the frame keeps, and the slot the coroutine fills.
