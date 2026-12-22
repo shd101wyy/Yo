@@ -36,7 +36,7 @@ The same constant in other typed slots, on a stage 1 of `2551421864` (with `B ::
 - as the argument of a parameter `a : Array(u8, 2)`, the C compiler rejects the program: `used type 'Array_uint8_t_2' where arithmetic or pointer type is required`;
 - as the `Array(u8, 2)` field of a struct constructor, the element prints 44.
 
-An array literal written in the slot, `(x : Array(u8, 2)) = [K, K]`, is a different path and is range-checked ([`issues/2026-12-22-an-array-literals-constant-element-is-not-range-checked.md`](2026-12-22-an-array-literals-constant-element-is-not-range-checked.md)).
+An array literal written in the slot, `(x : Array(u8, 2)) = [K, K]`, is a different path and is range-checked ([`issues/fixed/2026-12-22-an-array-literals-constant-element-is-not-range-checked.md`](fixed/2026-12-22-an-array-literals-constant-element-is-not-range-checked.md)).
 
 ## Root cause
 

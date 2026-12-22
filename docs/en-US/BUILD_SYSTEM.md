@@ -33,9 +33,6 @@ my-project/
 ├── tests/
 │   ├── main.test.yo      ← Test file for the executable
 │   └── lib.test.yo       ← Test file for the library
-├── spec/
-│   ├── README.md         ← The claims wall: laws live here, proofs in the code
-│   └── example.yo        ← A seed law; `yo verify ./spec` proves it green
 ├── .gitignore
 ├── AGENTS.md             ← Guidance for AI coding agents (starts with `yo context`)
 ├── CLAUDE.md             ← One line: @AGENTS.md
@@ -61,8 +58,6 @@ yo-out/
         ├── my-project.js
         └── my-project.wasm
 ```
-
-`yo-out/verify-cache/` beside the target directories holds the verifier's cached verdicts for this project (one `e<EPOCH>/` directory per cache-format epoch; see [Formal Verification](FORMAL_VERIFICATION.md)), so deleting `yo-out/` clears them and nothing else.
 
 ## `build.yo`
 
@@ -119,7 +114,6 @@ Build artifacts use struct types with default field values (like Zig's options p
 | `target`    | `comptime_str` | `target_host`      | Target triple (e.g. `"wasm32-unknown-emscripten"`) |
 | `optimize`  | `Optimize`     | `Optimize.Debug`   | Optimization level                         |
 | `sanitize`  | `Sanitize`     | `Sanitize.None`    | Sanitizer                                  |
-| `proved_checks` | `ProvedChecks` | `ProvedChecks.Keep` | Whether a check the verifier proved leaves the binary ([Proved checks](#proved-checks)) |
 
 ### `StaticLibrary`
 
@@ -129,7 +123,6 @@ Build artifacts use struct types with default field values (like Zig's options p
 | `root`     | `comptime_str` | _(required)_     | Path to library source file |
 | `target`   | `comptime_str` | `target_host`    | Target triple               |
 | `optimize` | `Optimize`     | `Optimize.Debug` | Optimization level          |
-| `proved_checks` | `ProvedChecks` | `ProvedChecks.Keep` | Whether a check the verifier proved leaves the library |
 
 ### `SharedLibrary`
 
@@ -139,7 +132,6 @@ Build artifacts use struct types with default field values (like Zig's options p
 | `root`     | `comptime_str` | _(required)_     | Path to library source file |
 | `target`   | `comptime_str` | `target_host`    | Target triple               |
 | `optimize` | `Optimize`     | `Optimize.Debug` | Optimization level          |
-| `proved_checks` | `ProvedChecks` | `ProvedChecks.Keep` | Whether a check the verifier proved leaves the library |
 
 Shared libraries compile with `-shared -fPIC` and produce `lib<name>.so` (Linux), `lib<name>.dylib` (macOS) or `lib<name>.dll` (Windows) in `yo-out/<target>/lib/`. The library emission is the static library's — top-level exports get plain, externally linked C names and there is no `main` wrapper — so a program reaches them with `extern("Yo", name : (fn(…) -> …))`. An artifact that links one is compiled with `-L <dir> -l<name>` and, on macOS and Linux, an `-Wl,-rpath` for that directory, so the program finds the library at RUN time as well as at link time.
 
@@ -195,31 +187,6 @@ heap fails the build and names the library (E0966).
 | `Sanitize.None`    | No sanitizer (default)                   |
 | `Sanitize.Address` | AddressSanitizer for memory errors/leaks |
 | `Sanitize.Leak`    | LeakSanitizer for leak detection only    |
-
-### Proved checks
-
-| Value                | Compiler Flag            | Description |
-| -------------------- | ------------------------ | ----------- |
-| `ProvedChecks.Keep`  | `--proved-checks keep`   | Every run-time check stays, proved or not (default) |
-| `ProvedChecks.Erase` | `--proved-checks erase`  | A guard or `ensures` assert the verifier proved leaves the binary |
-
-What a proof removes is the artifact's setting, never a source file's: no
-pragma erases a check. `Erase` removes only a check whose proof rests on
-nothing unchecked at run time, by the rule of
-[Checks a proof removes](FORMAL_VERIFICATION.md#checks-a-proof-removes---proved-checks);
-without a solver nothing is proved, so the two values build the same program.
-`yo build --dry-run` marks each artifact built with `Erase`:
-
-```yo
-build :: import("std/build");
-
-app :: build.executable(.{
-  name : "app",
-  root : "./src/main.yo",
-  optimize : build.Optimize.ReleaseFast,
-  proved_checks : build.ProvedChecks.Erase
-});
-```
 
 ### Compilation Targets
 
@@ -304,7 +271,7 @@ Concurrent nodes interleave their output, the way `make -j` does — the `--summ
 | Field  | Type           | Description                                                                                              |
 | ------ | -------------- | -------------------------------------------------------------------------------------------------------- |
 | `name` | `comptime_str` | Step name (artifact name, or custom name for `build.step`)                                               |
-| `kind` | `StepKind`     | Step kind: `Executable`, `StaticLibrary`, `SharedLibrary`, `SystemLibrary`, `TestSuite`, `Run`, `Custom`, `Documentation`, `Verification` |
+| `kind` | `StepKind`     | Step kind: `Executable`, `StaticLibrary`, `SharedLibrary`, `SystemLibrary`, `TestSuite`, `Run`, `Custom`, `Documentation` |
 
 ### Step Methods
 
@@ -326,7 +293,6 @@ Concurrent nodes interleave their output, the way `make -j` does — the `--summ
 | `Run`           | Returned by `build.run()`            |
 | `Custom`        | Returned by `build.step()`           |
 | `Documentation` | Returned by `build.doc()`            |
-| `Verification`  | A verification step (see [Verification steps](#verification-steps)) |
 
 List all available steps:
 
@@ -720,7 +686,6 @@ Options:
   --locked               Fail if resolving dependencies would change yo.lock
   --offline              Fail if fetching dependencies would need the network (also YO_OFFLINE=1)
   --frozen               --locked and --offline
-  --require-solver       Fail when proofs are due and no Z3 solver runs (also YO_REQUIRE_SOLVER=1)
   --watch                Rebuild on source changes (artifacts recompile in-process)
   --poll-ms <ms>         Watch poll interval (default 200)
   --max-rss-mb <N>       Watch only: restart the resident process once it exceeds N MB
@@ -732,8 +697,7 @@ Options:
 An artifact is recompiled only when one of its **inputs** changed. The inputs
 are the files the previous compile actually opened — every `.yo` module it
 reached, and nothing else — plus the compile's own argument list, the compiler
-version, the compiler binary itself (its path, size and modification time), the
-Z3 solver it would prove with (its `--version` line, or that there is none),
+version, the compiler binary itself (its path, size and modification time),
 the project's `yo.toml` and `yo.lock`, and the bytes of everything the artifact
 links: each C source and static-library archive it is handed, and each shared
 library it links. An edit to a linked library's source rebuilds the library,
@@ -856,13 +820,12 @@ Creates the following files:
 - `src/main.yo` — Executable entry point
 - `src/lib.yo` — Library code
 - `tests/main.test.yo` — Test file
-- `spec/README.md`, `spec/example.yo` — the verification spec: the README states the claims/proofs wall (laws are claims written here by humans; proofs are the contracts and invariants in the code), and the seed law keeps `yo verify ./spec` green on a fresh project (a law fails unless it is proved, so a green run means every claim is discharged)
 - `.gitignore`, `README.md`
 
 Then it writes two entry points for AI coding agents, each only if absent:
 
 - `AGENTS.md` — a toolchain recipe whose first command is `yo context` (the
-  version-matched language pack) and that includes `yo verify ./spec`
+  version-matched language pack)
 - `CLAUDE.md` — one line, `@AGENTS.md`, because Claude Code reads `CLAUDE.md`
   and not `AGENTS.md`
 
@@ -945,54 +908,25 @@ outside the root.
 Members are visited in sorted order, so build and test output is stable across
 platforms (raw directory order is not).
 
-## Verification steps
+## Contracts in a build
 
-A verification step runs the compile-time verifier (`yo verify <root>`, with
-the pinned Z3 — see [FORMAL_VERIFICATION.md](FORMAL_VERIFICATION.md)) over a
-source root as part of the build DAG, with `yo verify`'s full per-function
-report. `yo build` proves every module of the package it builds even without
-such a step (below); a verification step runs a source root of its choosing as
-a step of its own. `yo check` needs no solver by design: it ships nothing, and a missing
-solver there is a hint, not a failure.
+`yo build` reads every module of the package it builds as its own: every
+module under the package root (the directory of the nearest `yo.toml`) that is
+not std, not a dependency, and not inside a nested package with its own
+`yo.toml` (each artifact's compile is passed `--verify-package <root>`). A
+clause that can run is asserted in the built program. A clause that cannot run
+(see [FORMAL_VERIFICATION.md](FORMAL_VERIFICATION.md)) is type-checked and
+counted, and the build prints one report for all its artifacts, counting a
+clause two artifacts share once and naming the first five:
 
-`build.verify` registers the step and returns its `Step`:
-
-```yo
-build :: import("std/build");
-
-proofs :: build.verify(.{ name : "proofs", root : "./src" });
-
-exe :: build.executable(.{ name : "app", root : "./src/main.yo" });
-
-install :: build.step("install", "Build and prove");
-install.depend_on(exe);
-install.depend_on(proofs);
+```text
+contracts: 2 clause(s) unchecked — nothing checks them at run time, and no command proves them in this release
+  fn@src/table.yo:12 ensures#0
+  fn@src/table.yo:40 decreases
 ```
 
-A verify step is a leaf of the DAG (it depends on nothing; steps depend on it),
-runs in the child compiler like a test suite, streams the per-function report,
-and fails the build on the same rule `yo verify` exits non-zero on: a refuted
-obligation, a law or lemma that is not proved, and every other outcome that
-fails. Every file under the root is verified, and nothing in the step changes
-what passes
-([FORMAL_VERIFICATION.md § Which modules are proved](FORMAL_VERIFICATION.md#which-modules-are-proved)).
-
-```bash
-yo build install     # builds app, then proves ./src
-yo build --dry-run   # [dry-run]   verify proofs
-```
-
-`yo build` proves every module of the package it builds: every module under
-the package root (the directory of the nearest `yo.toml`) that is not std, not
-a dependency, and not inside a nested package with its own `yo.toml`. Its
-artifacts' compiles prove them (each compile is passed
-`--verify-package <root>`). A dependency is not proved by its consumer: its
-contracts are this build's assumptions. With no solver, the build reports it
-once (`verify: no Z3 solver found — …`), keeps every contract's runtime assert,
-and at the end fetches the solver this release publishes, so the next build proves;
-`--offline` (or `YO_OFFLINE=1`) fetches nothing and `--require-solver` fails the build instead. The
-solver and the line are described in
-[FORMAL_VERIFICATION.md § The solver](FORMAL_VERIFICATION.md#the-solver).
+No build calls a solver. A dependency's clauses are its own package's: its
+consumer asserts the ones that run, and counts none.
 
 ## Dependencies
 
@@ -1222,10 +1156,10 @@ Dependencies are stored globally, once per distinct tree, so two projects (or tw
 # Show cache location
 yo cache path           # e.g., ~/.cache/yo
 
-# Remove the dependency store (package trees, mirrors, tag lists) and the global verify cache; cached Yo versions stay
+# Remove the dependency store (package trees, mirrors, tag lists); cached Yo versions stay
 yo cache clean
 
-# Remove only what no recorded project's yo.lock references any more, and the verify cache's stale entries
+# Remove only what no recorded project's yo.lock references any more
 yo cache gc
 ```
 
@@ -1240,7 +1174,6 @@ The layout under the cache root:
 ├── index/<sha256(url)>.tags      # the last `git ls-remote --tags` answer per remote (the tag source under --offline)
 ├── store.lock                    # the lock held while a tree is renamed into the store
 ├── projects                      # every project `yo install` ran in — what `yo cache gc` keeps
-├── verify-cache/e<EPOCH>/        # verifier verdicts for files outside any project (a project's own live in its `yo-out/verify-cache/`)
 └── versions/                     # cached Yo toolchains (`yo version`)
 ```
 
@@ -1384,11 +1317,11 @@ yo cache <action>
 
 Actions:
   path                   Print the global cache directory path
-  clean                  Remove the dependency store (store/, git/, index/) and the global verify cache (verify-cache/); cached Yo versions are kept
-  gc                     Remove the trees, mirrors and tag lists no recorded project's yo.lock references, and the verify cache's stale entries
+  clean                  Remove the dependency store (store/, git/, index/); cached Yo versions are kept
+  gc                     Remove the trees, mirrors and tag lists no recorded project's yo.lock references
 ```
 
-`gc` reads the `yo.lock` of every project `yo install` has run in (recorded in `<cache>/projects`; a project whose directory or lock is gone is forgotten) and removes every store tree, mirror and tag list none of them references. It also sweeps the global verify cache (`<cache>/verify-cache/`, and `$YO_VERIFY_CACHE_DIR` when set): every `e<EPOCH>/` directory but the current one, every flat `<key>.json` left from before the epoch directories, and current-epoch entries no run has used in 30 days (a hit refreshes an entry's modification time). A verdict is always recomputable, so neither `clean` nor `gc` loses anything but time. A project's own `yo-out/verify-cache/` goes with its `yo-out/`. The cache location can be overridden via the `YO_CACHE_DIR` environment variable.
+`gc` reads the `yo.lock` of every project `yo install` has run in (recorded in `<cache>/projects`; a project whose directory or lock is gone is forgotten) and removes every store tree, mirror and tag list none of them references. Everything it removes is fetched again on the next `yo install` that needs it. The cache location can be overridden via the `YO_CACHE_DIR` environment variable.
 
 ## Documentation Generation
 

@@ -91,7 +91,7 @@ any page named here; `yo context --docs` lists them.
 - [ERROR_DIAGNOSTICS](./ERROR_DIAGNOSTICS.md): diagnostic codes, output
   formats, `yo explain` and `yo fix`.
 - [FORMAL_VERIFICATION](./FORMAL_VERIFICATION.md): `requires`/`ensures`
-  contracts and refinement types proved by Z3 (`yo verify`).
+  contracts, checked at run time; no command proves them in this release.
 - [LSP](./LSP.md): `yo lsp` and editor setup.
 - [VERSION_MANAGEMENT](./VERSION_MANAGEMENT.md): `.yo-version` and
   `yo version`.
