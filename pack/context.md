@@ -213,9 +213,9 @@ export(main);
   `&mut T` moves (`a := m`, then a use of `m` is E0901), and `a := &mut m.*`
   reborrows.
 - Writing through `&` is E0908. A later argument may read what an earlier one
-  lends (`xs.push(xs.len())`) but not move or `&mut`-lend it, also not by
-  passing a `&mut` parameter on (`x.xs.push(next(x))`: compute `next(x)`
-  first); overlapping lends with a `&mut` (`f(&mut s, &s)`) are E0910.
+  lends (`xs.push(xs.len())`) but not move or `&mut`-lend it
+  (`x.xs.push(next(x))`: call `next(x)` first); overlapping lends
+  with a `&mut` (`f(&mut s, &s)`) are E0910.
 - A function may return `&T`/`&mut T` rooted at a reference parameter (the
   argument stays frozen while the result lives); a reference to a local cannot
   escape (E0912).
