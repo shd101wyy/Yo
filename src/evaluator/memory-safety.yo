@@ -18,7 +18,7 @@ pragma(Pragma.AllowUnsafe);
 { YoError, format_error_message_with_help, format_error_message_with_rename, with_code } :: import("../error.yo");
 { E_RESERVED_NAME, E_RAW_OPERATION_OUTSIDE_UNSAFE, E_EMPTY_UNSAFE, E_UNSAFE_IN_POINTER_TRAIT_IMPL, Span } :: import("../diagnostics.yo");
 { parse } :: import("../parser.yo");
-{ AstExpr, ast_expr_id, ast_expr_token, BF_UNSAFE, BK_COLON, ast_expr_is_fn_call_of, BK_ANON_STRUCT, BK_EXPORT, is_builtin_call_head_name, ast_expr_to_string, classify_atom_roles, atom_is_member_or_label, scoped_atoms_of, BF_DROP } :: import("../expr.yo");
+{ AstExpr, ast_expr_id, ast_expr_token, BF_UNSAFE, BK_IMPL_LOWER, BK_IMPL_UPPER, BK_TRAIT, BK_FN, BK_GENERIC, BK_COMPTIME, BK_COLON, ast_expr_is_fn_call_of, BK_ANON_STRUCT, BK_EXPORT, is_builtin_call_head_name, ast_expr_to_string, classify_atom_roles, atom_is_member_or_label, scoped_atoms_of, BF_DROP } :: import("../expr.yo");
 { HashSet } :: import("std/collections/hash-set");
 { builtin_type_keyword, is_env_first_c_type_name } :: import("../types/creators.yo");
 { AnyError } :: import("std/error");
@@ -194,7 +194,7 @@ _is_called_word :: (
     ensures(!r || ((i + usize(1)) < code.len()))
   ) -> (r : bool)
 )(
-  ((i + usize(1)) < code.len()) && ((code(i).*.kind == TokenKind.Identifier) && ((code(i).*.value.* == word) && ((code(i + usize(1)).*.kind == TokenKind.LParen) && ((i == usize(0)) || (code(i - usize(1)).*.kind != TokenKind.Dot)))))
+  ((i + usize(1)) < code.len()) && ((code(i).*.kind == TokenKind.Identifier) && ((code(i).*.value.* == word.*) && ((code(i + usize(1)).*.kind == TokenKind.LParen) && ((i == usize(0)) || (code(i - usize(1)).*.kind != TokenKind.Dot)))))
 );
 /// The `unsafe(...)` calls written in `input`, in source order: the word
 /// `unsafe` (not a member, `x.unsafe`) directly followed by `(`, up to the
@@ -222,7 +222,7 @@ _read_unsafe_regions :: (fn(input : &String, path : &String,
       before := if(i > usize(0), i - usize(1), none);
       // `(fn(generic(T : Type), ...) -> R)(` opens a body evaluated per instance.
       opens_generic_body := match(&closed, .Some(g) => (g.is_fn && g.per_instance), .None => false);
-      opens_generic_impl := (_is_called_word(&code, before, BK_IMPL) && _is_called_word(&code, i + usize(1), BK_GENERIC));
+      opens_generic_impl := (_is_called_word(&code, before, BK_IMPL_LOWER) && _is_called_word(&code, i + usize(1), BK_GENERIC));
       shared := (
         opens_generic_body || (opens_generic_impl || (_is_called_word(&code, before, BK_TRAIT) || match(stack.last(), .Some(g) => g.shared, .None => false)))
       );
@@ -249,7 +249,7 @@ _read_unsafe_regions :: (fn(input : &String, path : &String,
           .None => ()
         );
       });
-      if(_is_called_word(&code, i, BK_GENERIC) || _is_called_word(&code, i, BK_COMPTIME) || _is_called_word(&code, i, "Impl"), {
+      if(_is_called_word(&code, i, BK_GENERIC) || _is_called_word(&code, i, BK_COMPTIME) || _is_called_word(&code, i, BK_IMPL_UPPER), {
         if(stack.len() > usize(0), {
           stack(stack.len() - usize(1)).per_instance = true;
         });

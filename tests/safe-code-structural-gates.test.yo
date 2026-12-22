@@ -133,6 +133,53 @@ test("an empty unsafe(...) is E1002", {
   }, "wraps no raw operation");
 });
 // ============================================================================
+// Text evaluated once per instance is not judged: in a generic body or a
+// trait's default body the same `unsafe(...)` may wrap a raw operation in one
+// instance and none in another.
+// ============================================================================
+FirstField :: struct(first : i32);
+FirstUnion :: union(first : i32, flag : bool);
+first_of :: (fn(generic(T : Type), x : T, duck(T)) -> i32)(unsafe(x.first));
+first_of_field :: (fn(generic(T : Type), x : T, duck(T)) -> i32)(unsafe(x.first));
+DefaultFirst :: trait(
+  first : (fn(self : &Self) -> i32),
+  (twice : (fn(self : &Self) -> i32)) ?= (self -> unsafe(self.first() * i32(2)))
+);
+impl(FirstField, DefaultFirst(first : (self -> self.first)));
+FirstHolder :: (fn(comptime(T) : Type) -> comptime(Type))(struct(value : T));
+impl(
+  generic(T : Type),
+  FirstHolder(T),
+  read : (fn(self : &Self, f : fn(x : &T) -> i32) -> i32)(unsafe(f(&self.value)))
+);
+read_i32 :: (fn(x : &i32) -> i32)(x.*);
+test("an unsafe(...) in text evaluated once per instance is not E1002", {
+  assert(first_of(FirstField(first : i32(1))) == i32(1), "an instance with no raw operation");
+  assert(first_of(FirstUnion(first : i32(2))) == i32(2), "an instance that reads a union member");
+  assert(first_of_field(FirstField(first : i32(3))) == i32(3), "no instance has a raw operation");
+  assert(FirstField(first : i32(4)).twice() == i32(8), "a trait's default body");
+  assert(FirstHolder(i32)(value : i32(5)).read(read_i32) == i32(5), "a member of a generic impl");
+});
+// ============================================================================
+// A value the flow rule cannot root is vouched for by `unsafe(...)`.
+// ============================================================================
+rooted_nowhere :: (fn(x : &i32) -> Result(Private, i32))({
+  s := Private(_p : unsafe(addr_of(x.*)));
+  return(unsafe(.Ok(s)));
+});
+test("unsafe(...) around a returned private-pointer value is not E1002", {
+  x := i32(6);
+  assert(match(rooted_nowhere(&x), .Ok(v) => (read_private(v) == i32(6)), .Err(_) => false), "the vouched value is returned");
+  comptime_expect_error({
+    bad :: (fn(y : &i32) -> Result(Private, i32))({
+      s := Private(_p : unsafe(addr_of(y.*)));
+      return(.Ok(s));
+    });
+    z := i32(6);
+    _b := bad(&z);
+  }, "carries a raw pointer in its representation");
+});
+// ============================================================================
 // E1003 (rule T): a trait impl for a type that exposes a raw pointer.
 // ============================================================================
 Peek :: trait(peek : (fn(self : &Self) -> i32));
