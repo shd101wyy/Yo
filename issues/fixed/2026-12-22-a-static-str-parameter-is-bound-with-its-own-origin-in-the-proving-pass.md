@@ -39,10 +39,36 @@ error[E0923]: Cannot keep this value in `s`: its type is declared over the empty
 
 The function body makes the same call, `is_x(name)`, and is accepted. `yo test` of the same code as a test file passes, because a test file's functions are not verification targets.
 
-## Root cause (to confirm)
+## Root cause
 
-The clause is evaluated by the proving-mode predicate pass, which binds the function's parameters for its own evaluation. A reference parameter is bound there as a reference over its own name (`name`'s origin is `name`), not over the origin its type declares (`static`). So passing it to a `&(str, static)` parameter fails the empty-origin rule (E0923). Wrapped in `!`, the failed argument match surfaces as E0610 instead. The body's binder (`_build_def_time_body_env`) keeps the declared origin, which is why the body passes. Three places bind a parameter (AGENTS.md, Common pitfalls), and the predicate pass does not mirror the def-time binder's origin for a declared-`static` reference.
+Confirmed as filed. The proving pass (`src/evaluator/calls/function-type.yo`) bound a reference parameter at its
+pointee type with the reference flags, and not at its declared slot, so the binding's origin was its own name. The
+body's binder keeps the slot: a `&(str, static)` parameter is a static view there, bound by value.
+
+Not a regression of the origin rules. The v0.2.90 seed gives the same E0610 and E0923 under
+`pragma(Pragma.Verify);`; S6a (`1517ab4fc5`) made that pass run for every module.
+
+Which declared origins were affected (each with a control that has no clause and passes):
+
+| Clause over | Before |
+| --- | --- |
+| `&(str, static)`, also in a generic function | E0923, or E0610 under `!` |
+| `&(i32, static)` | E0923 |
+| `v.*` on a `&i32` parameter in a `law`, or in an `impl-variance` task | E0621 |
+| a named origin, `&mut`, a slice, a holder `Option(&(str, p))` or `Option(&(str, static))` | accepted |
 
 ## Fix
 
-Bind a reference parameter in the predicate pass over the origin its type declares, as the def-time binder does. Add a cli-case `check-a-clause-passes-a-static-str-parameter-on` with the reproducer (rc 0). It fails before the fix and passes after. Then restore the clause `_clause_calls_in` dropped (`!ast_expr_is_fn_call_of(e, name, Option(usize).None) || (r >= usize(1))`).
+One binder, `bind_clause_name` (`src/evaluator/builtins/contracts.yo`), binds a clause's parameters and result label
+from their declared slots, for every environment a clause is evaluated in: the function's own proof, an inherited
+contract's, a law's, `impl-variance` and a call.
+
+A `&(str, static)` **result** read in an `ensures` is still refused, by the run-time check's binding of it:
+`issues/2026-12-22-an-ensures-that-reads-a-static-str-result-is-refused.md`.
+
+## Verification
+
+`tests/cli-cases/check-a-clause-passes-a-static-reference-on` holds every row above, checked, compiled and run. It
+fails before the fix.
+
+The clause `_clause_calls_in` dropped on `v0292/k0` can be restored there.
