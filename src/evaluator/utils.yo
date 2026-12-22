@@ -11597,7 +11597,7 @@ projection_call_root_args :: (fn(call : &AstExpr, ctx : &EvalContext) -> ArrayLi
       ),
       .None => false
     );
-    p_named := (!p_raw && !p_type_arg && (match(&res_names, .Some(rn) => fn_param_in_result_origin(&meta_ty, i, &rn.*), .None => ((_binder_mode_at(&binder_modes, i) != u8(2)) && (_binder_mode_at(&binder_modes, i) != u8(3)))) || (_binder_mode_at(&binder_modes, i) == u8(1))));
+    p_named := (!p_raw && !p_type_arg && (match(&res_names, .Some(rn) => fn_param_in_result_origin(&meta_ty, i, &rn.*), .None => true) || (_binder_mode_at(&binder_modes, i) == u8(1))));
     // Carried only through the impl's origin: the result points where the
     // argument's references do, never into the argument itself, so a
     // temporary holder (`H(x)(r : &x).get()`) is no root (R-TEMP).
@@ -11857,10 +11857,7 @@ _result_leaves_an_origin_open :: (fn(ft : &TypeValue, ensures(r || (!t_slot_is_b
 /// occurrences, so `pick(a : T, b : T) -> T` at `T := &U` holds what BOTH
 /// arguments hold): 1 a by-value parameter typed over one of them (its
 /// argument's references are the result's), 2 a reference whose pointee is
-/// (the references the pointee holds are), 0 neither. A result that writes no
-/// origin and elides none holds nothing else: 3 is "neither" there, where the
-/// parameter gives it nothing. One that elides an origin too may point into any
-/// reference parameter: 4 is 2 and the argument's own place. `.None` when the callee
+/// (the references the pointee holds are), 0 neither. `.None` when the callee
 /// was not specialized for this call (`record_generic_callee_type`) or its
 /// result holds no binder. The specialization cannot answer this itself: its
 /// types are the arguments' own, so its result spells only the origin the
@@ -11875,9 +11872,11 @@ _result_leaves_an_origin_open :: (fn(ft : &TypeValue, ensures(r || (!t_slot_is_b
 /// C2: the taken `old` froze `h` itself, so a later `h.r` read was E0911).
 /// For a call with no method receiver the callee's declared type — the
 /// `ft` the callers already hold, its binders intact — answers the same
-/// question; a method's is its definition's (`callee_written_type`).
+/// question, so it is the fallback; a method call keeps the recorded entry
+/// alone (its dispatch arm is not this one, and its receiver routes are
+/// settled behavior).
 generic_result_binder_modes :: (fn(call : &AstExpr, ft : &Option(TypeValue), n : usize, ctx : &EvalContext) -> Option(ArrayList(u8)))({
-  decl := callee_written_type(call, ft, ctx);
+  decl := _callee_definition_type(call, ft, ctx);
   decl_v := match(decl, .Some(dv) => Rc.clone(dv), .None => return(Option(ArrayList(u8)).None));
   res_vars := ArrayList(String).new();
   type_var_ids_of(&fn_result_slot(&decl_v), &mut res_vars, u32(0), false);
@@ -11885,8 +11884,6 @@ generic_result_binder_modes :: (fn(call : &AstExpr, ft : &Option(TypeValue), n :
   if((res_vars.len() == usize(0)) || (slots.len() != n), {
     return(Option(ArrayList(u8)).None);
   });
-  is_open := _result_leaves_an_origin_open(&decl_v);
-  writes_none := (!is_open && fn_result_composite_origin_names(&decl_v).is_none());
   modes := ArrayList(u8).new();
   (i : usize) = usize(0);
   while(i < slots.len(), i = (i + usize(1)), {
@@ -11902,8 +11899,8 @@ generic_result_binder_modes :: (fn(call : &AstExpr, ft : &Option(TypeValue), n :
     });
     modes.push(
       cond(
-        !shares => if(writes_none, u8(3), u8(0)),
-        t_slot_is_borrow(&slot) => if(is_open, u8(4), u8(2)),
+        !shares => u8(0),
+        t_slot_is_borrow(&slot) => u8(2),
         true => u8(1)
       )
     );
@@ -12957,7 +12954,8 @@ _origin_held_into :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, o
 });
 /// What a value read out of the argument `e`, lent through a reference, holds
 /// (`LentValue.held`): what the place `e` names holds, through a local
-/// reference what its referents hold.
+/// reference what its referents hold, through a projection call
+/// (`z.as_slice()`) what the arguments its place lies in hold.
 lent_value_held_into :: (
   fn(
     e : &AstExpr,
@@ -12969,6 +12967,14 @@ lent_value_held_into :: (
   ) -> unit
 )({
   place := ast_expr_strip_borrow_marker(e);
+  if(projection_call_mode_of(&place, ctx).is_some(), {
+    root_args := projection_call_root_args(&place, ctx);
+    (ri : usize) = usize(0);
+    while(ri < root_args.len(), ri = (ri + usize(1)), {
+      recur(&root_args(ri).arg, env, ctx, out);
+    });
+    return(());
+  });
   is_reference := (ast_expr_is_atom(&place) && match(get_variables_from_env(env, ast_expr_token(&place).*.value.*.clone()).last().cloned(), .Some(v) => (!v.*.is_parameter() && variable_is_reference_binding(&v)), .None => false));
   if(!(is_reference && _deref_read_held_into(&place, env, ctx, out)), _origin_held_into(&place, env, ctx, out, u32(0)));
 });
@@ -13887,7 +13893,7 @@ _origin_carrying_roots_shallow :: (fn(e : &AstExpr, env : &Environment, ctx : &E
       // A receiver the result's spelled origin names (`-> H(T, self)`) is a
       // root at its own place even when its pointee also reaches a binder
       // the result holds (mode 2 above): the result holds both.
-      if((recv_mode == u8(0)) || ((recv_mode == u8(2)) && (_call_origin_names_own_place(&oc_ft, &oc_names, usize(0)) || (_binder_mode_at(&oc_binder_modes, usize(0)) == u8(4)))), {
+      if((recv_mode == u8(0)) || ((recv_mode == u8(2)) && _call_origin_names_own_place(&oc_ft, &oc_names, usize(0))), {
         match(
           recv_slot,
           .Some(rs) => if(t_slot_is_borrow(&rs), {
@@ -13936,7 +13942,7 @@ _origin_carrying_roots_shallow :: (fn(e : &AstExpr, env : &Environment, ctx : &E
           // AND the loan of `m`), so the lent place is a root too, read
           // below as a mode-0 argument's
           // (issues/fixed/2026-12-18-a-generic-constructors-holder-freezes-nothing-when-its-result-holds-a-binder.md).
-          if(!(_call_origin_names_own_place(&oc_ft, &oc_names, i + oc_offset) || (_binder_mode_at(&oc_binder_modes, i + oc_offset) == u8(4))), {
+          if(!_call_origin_names_own_place(&oc_ft, &oc_names, i + oc_offset), {
             i = (i + usize(1));
             continue;
           });
@@ -14082,9 +14088,7 @@ _with_binder_mode :: (fn(modes : &Option(ArrayList(u8)), i : usize, mode : u8) -
     // place) co-occurs with mode 2 when the result holds a binder as a type
     // argument beside the origin (`mk(m : &mut S(V)) -> H(V, m)`): the
     // caller adds the own place back (`_call_origin_names_own_place`).
-    ((bm == u8(2)) || (bm == u8(4))) => u8(2),
-    // The result writes no origin: this argument gives it nothing.
-    (bm == u8(3)) => u8(1),
+    (bm == u8(2)) => u8(2),
     true => mode
   )
 });
@@ -17534,7 +17538,8 @@ _param_read_names_no_origin :: (
 /// and no origin (`e : &mut E`): only what came in under that variable may flow
 /// there. A value holding an origin the definition writes elsewhere, a held
 /// origin of `roots` or a reference parameter's own, is E0923, whatever type a
-/// caller binds the variable to.
+/// caller binds the variable to. A written place (`self.v = k`) refuses a local
+/// of this function too: `i.next()` with `i : I` may lend `i` itself.
 _type_variable_store_check :: (
   fn(root : &Variable, lhs : &Option(AstExpr), roots : &ArrayList(OriginRootPlace), value : &AstExpr, env : &Environment, ctx : &EvalContext, ensures((roots.len() > usize(0)) || r.is_ok())) -> (r : Result(unit, AnyError))
 )({
@@ -17595,7 +17600,12 @@ _type_variable_store_check :: (
           ctx
         )
       ),
-      .None => ()
+      .None => {
+        in_root := ArrayList(String).new();
+        if(lhs.is_some() && (!is_held_origin_root(&rp.place.root_name) && _subset_root_names_into(&rp.place.root_name, env, ctx, &mut in_root, u32(0))), {
+          try(_bind_join_reject(root, true, &end.ty, &names, &rp.place.root_name, &rp.place.root_name, true, value, ctx));
+        });
+      }
     );
   });
   .Ok(())

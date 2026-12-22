@@ -5,6 +5,9 @@
 { ArrayList } :: import("std/collections/array-list");
 { Deque } :: import("std/collections/deque");
 { RefCell } :: import("std/sync/refcell");
+std_cell :: import("std/sync/cell");
+{ String } :: import("std/string");
+{ Url } :: import("std/url");
 { platform, Platform } :: import("std/process");
 { yield_now } :: import("std/async/waker");
 { Channel } :: import("std/sync/channel");
@@ -585,6 +588,135 @@ comptime_expect_error({
   });
   _d1_std_println_calls_user_display();
 }, "g_compared");
+// A projection whose body is its result node alone is judged by the file that
+// wrote it, never trusted for the marker its result carries; each way of
+// spelling the result node
+// (issues/fixed/2026-12-22-the-thread-reach-walk-trusts-a-projection-that-is-its-result-node-alone.md).
+(g_d1p_at : std_cell.Cell(usize)) = std_cell.Cell(usize).new(usize(0));
+_D1Held :: struct(xs : ArrayList(i64));
+_d1p_pick :: (fn(h : &_D1Held, i : usize) -> &i64)(&h.xs(i));
+_d1p_pick_mut :: (fn(h : &mut _D1Held, i : usize) -> &mut i64)(&mut h.xs(i));
+impl(_D1Held, d1p_at : (fn(self : &Self) -> &i64)(&self.xs(g_d1p_at.get())));
+_d1p_ref :: (fn(h : &_D1Held) -> &i64)(&h.xs(g_d1p_at.get()));
+_d1p_mut :: (fn(h : &mut _D1Held) -> &mut i64)(&mut h.xs(g_d1p_at.get()));
+_d1p_call :: (fn(h : &_D1Held) -> &i64)(_d1p_pick(h, g_d1p_at.get()));
+_d1p_call_mut :: (fn(h : &mut _D1Held) -> &mut i64)(_d1p_pick_mut(h, g_d1p_at.get()));
+_d1p_lent :: (fn(h : &_D1Held) -> &i64)(&_d1p_pick(h, g_d1p_at.get()));
+_d1p_generic :: (fn(generic(T : Type), h : &_D1Held, _t : T) -> &i64)(&h.xs(g_d1p_at.get()));
+_d1p_view :: (fn(h : &_D1Held) -> &[i64])(&h.xs.*(g_d1p_at.get() .. h.xs.len()));
+comptime_expect_error({
+  _d1p_ref_place_on_a_thread :: (fn() -> unit)({
+    h := _D1Held(xs : ArrayList(i64).new());
+    t := Thread(unit).spawn({ h }(io : Io) => {
+      _n := _d1p_ref(&h).*;
+      ()
+    });
+    t.join();
+  });
+  _d1p_ref_place_on_a_thread();
+}, "g_d1p_at");
+comptime_expect_error({
+  _d1p_mut_place_on_a_thread :: (fn() -> unit)({
+    h := _D1Held(xs : ArrayList(i64).new());
+    t := Thread(unit).spawn({ h }(io : Io) => {
+      mut(own) := _D1Held(xs : ArrayList(i64).new());
+      _d1p_mut(&mut own).* = i64(1);
+      ()
+    });
+    t.join();
+  });
+  _d1p_mut_place_on_a_thread();
+}, "g_d1p_at");
+comptime_expect_error({
+  _d1p_call_on_a_thread :: (fn() -> unit)({
+    h := _D1Held(xs : ArrayList(i64).new());
+    t := Thread(unit).spawn({ h }(io : Io) => {
+      _n := _d1p_call(&h).*;
+      ()
+    });
+    t.join();
+  });
+  _d1p_call_on_a_thread();
+}, "g_d1p_at");
+comptime_expect_error({
+  _d1p_mut_call_on_a_thread :: (fn() -> unit)({
+    h := _D1Held(xs : ArrayList(i64).new());
+    t := Thread(unit).spawn({ h }(io : Io) => {
+      mut(own) := _D1Held(xs : ArrayList(i64).new());
+      _d1p_call_mut(&mut own).* = i64(1);
+      ()
+    });
+    t.join();
+  });
+  _d1p_mut_call_on_a_thread();
+}, "g_d1p_at");
+comptime_expect_error({
+  _d1p_lent_call_on_a_thread :: (fn() -> unit)({
+    h := _D1Held(xs : ArrayList(i64).new());
+    t := Thread(unit).spawn({ h }(io : Io) => {
+      _n := _d1p_lent(&h).*;
+      ()
+    });
+    t.join();
+  });
+  _d1p_lent_call_on_a_thread();
+}, "g_d1p_at");
+comptime_expect_error({
+  _d1p_generic_on_a_thread :: (fn() -> unit)({
+    h := _D1Held(xs : ArrayList(i64).new());
+    t := Thread(unit).spawn({ h }(io : Io) => {
+      _n := _d1p_generic(&h, true).*;
+      ()
+    });
+    t.join();
+  });
+  _d1p_generic_on_a_thread();
+}, "g_d1p_at");
+comptime_expect_error({
+  _d1p_method_on_a_thread :: (fn() -> unit)({
+    h := _D1Held(xs : ArrayList(i64).new());
+    t := Thread(unit).spawn({ h }(io : Io) => {
+      _n := h.d1p_at().*;
+      ()
+    });
+    t.join();
+  });
+  _d1p_method_on_a_thread();
+}, "g_d1p_at");
+comptime_expect_error({
+  _d1p_unsized_view_on_a_thread :: (fn() -> unit)({
+    h := _D1Held(xs : ArrayList(i64).new());
+    t := Thread(unit).spawn({ h }(io : Io) => {
+      _n := _d1p_view(&h).len();
+      ()
+    });
+    t.join();
+  });
+  _d1p_unsized_view_on_a_thread();
+}, "g_d1p_at");
+// What threads may share stays readable there: an atomic, a `Mutex`, a
+// compile-time constant, and std's own projections (`String.as_str`,
+// `Url.scheme`), whose bodies have the same shape.
+(g_d1p_next : AtomicI32) = AtomicI32.new(i32(1));
+g_d1p_slots := Mutex(ArrayList(i64)).new(ArrayList(i64).new());
+_D1P_FIRST :: usize(0);
+_d1p_atomic :: (fn(h : &_D1Held) -> &i64)(&h.xs(usize(g_d1p_next.load(MemoryOrder.SeqCst))));
+_d1p_const :: (fn(h : &_D1Held) -> &i64)(&h.xs(_D1P_FIRST));
+_d1p_plain_mutex :: (fn(m : &Mutex(ArrayList(i64))) -> &Mutex(ArrayList(i64)))(m);
+test("D1 canary: a projection over shareable globals runs on a thread", {
+  mut(xs) := ArrayList(i64).new();
+  xs.push(i64(3));
+  xs.push(i64(5));
+  h := _D1Held(xs : xs);
+  t := Thread(i64).spawn({ h }(io : Io) => {
+    _m := _d1p_plain_mutex(&g_d1p_slots);
+    s := String.from("abc");
+    u := Url.parse(&"https://yo-lang.org/x").unwrap();
+    n := i64(s.as_str().len() + u.scheme().len());
+    _d1p_atomic(&h).* + _d1p_const(&h).* + n
+  });
+  assert(t.join() == i64(16), "5 + 3 + 3 + 5");
+});
 // The condition of an `if` (a `cond` arm's) and a `match` guard run on the
 // thread too: the walk used to see only the arms' bodies
 // (issues/fixed/2026-12-01-the-d1-thread-reach-walk-skips-cond-conditions-and-match-guards.md).

@@ -36,7 +36,7 @@ The same holds for a written method, `take_from : (fn(self : &mut Self, o : &Sel
 
 ## Fix
 
-The type variables are read off the callee's definition (`callee_written_type`), for a method as for a free function. An argument lent through a reference gives what it holds, not its own place (`LentValue.held`): after `dst.take_from(&src)`, `src` may die and what its element borrows may not. A callee known by its type alone (a `Dyn` member, a function value) has no definition to read; there every part of an argument's type that the pointee also holds is joined (`_type_shares_origin_part`), since a missing link is a hole and an extra one only a refusal.
+The type variables are read off the callee's definition (`callee_written_type`), for a method as for a free function. An argument lent through a reference gives what it holds, not its own place (`LentValue.held`): after `dst.take_from(&src)`, `src` may die and what its element borrows may not. An argument reached through a projection call (`dst.take_from(src.me())`, `l.extend_from_slice(z.as_slice())`) gives what that call's own arguments hold. A binder's bounds count as its type (`it : I` with `I <: Iterator(Item := E)` gives `E`s). A callee known by its type alone (a `Dyn` member, a function value) has no definition to read; there every part of an argument's type that the pointee also holds is joined (`_type_shares_origin_part`), since a missing link is a hole and an extra one only a refusal.
 
 ## Test
 

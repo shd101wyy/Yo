@@ -1,0 +1,45 @@
+// expect: accept
+// Through a projection call too, only what the element borrows has to outlive the holder.
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+T :: ArrayList(i32);
+Bx :: (fn(comptime(E) : Type) -> comptime(Type))(struct(v : E));
+impl(
+  generic(E : Type),
+  where(E <: Copy),
+  Bx(E),
+  take_from : (fn(self : &mut Self, o : &Self) -> unit)({
+    self.v = o.v;
+  }),
+  me : (fn(self : &Self) -> &Self)(self)
+);
+_take :: (fn(generic(E : Type), self : &mut Bx(E), o : &Bx(E), where(E <: Copy)) -> unit)({
+  self.v = o.v;
+});
+_me :: (fn(generic(E : Type), o : &Bx(E)) -> &Bx(E))(o);
+main :: (fn() -> unit)({
+  mut(base) := T.new();
+  base.push(i32(1));
+  mut(xs) := T.new();
+  xs.push(i32(7));
+  mut(dst) := Bx(&T)(v : &base);
+  {
+    src := Bx(&T)(v : &xs);
+    dst.take_from(src.me());
+  };
+  assert(dst.v(usize(0)) == i32(7), "method");
+  {
+    src := Bx(&T)(v : &base);
+    _take(&mut dst, _me(&src));
+  };
+  assert(dst.v(usize(0)) == i32(1), "free function");
+  one := i32(7);
+  mut(l) := ArrayList(&i32).new();
+  {
+    mut(z) := ArrayList(&i32).new();
+    z.push(&one);
+    l.extend_from_slice(z.as_slice());
+  };
+  assert(l.len() == usize(1), "slice");
+});
+export(main);

@@ -1,5 +1,5 @@
 // expect: E0911
-// Only the bound `I <: Iterator(Item := E)` relates the argument to the element stored.
+// `generic-lend-read-method` with the argument reached through a projection call.
 { ArrayList } :: import("std/collections/array-list");
 { assert } :: import("std/assert");
 T :: ArrayList(i32);
@@ -8,16 +8,10 @@ impl(
   generic(E : Type),
   where(E <: Copy),
   Bx(E),
-  from_iter : (fn(generic(I : Type), self : &mut Self, it : I, where(I <: Iterator(Item := E))) -> unit)({
-    mut(i) := it;
-    match(
-      i.next(),
-      .Some(k) => {
-        self.v = k;
-      },
-      .None => ()
-    );
-  })
+  take_from : (fn(self : &mut Self, o : &Self) -> unit)({
+    self.v = o.v;
+  }),
+  me : (fn(self : &Self) -> &Self)(self)
 );
 main :: (fn() -> unit)({
   mut(base) := T.new();
@@ -26,9 +20,8 @@ main :: (fn() -> unit)({
   {
     mut(xs) := T.new();
     xs.push(i32(7));
-    mut(z) := ArrayList(&T).new();
-    z.push(&xs);
-    dst.from_iter(z.into_iter());
+    src := Bx(&T)(v : &xs);
+    dst.take_from(src.me());
   };
   assert(dst.v(usize(0)) != i32(99), "read");
 });

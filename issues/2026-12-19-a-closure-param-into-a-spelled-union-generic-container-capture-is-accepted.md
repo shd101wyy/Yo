@@ -1,6 +1,7 @@
 # A closure's per-call parameter into a spelled-union generic container capture is accepted (ASan heap-use-after-free)
 
-**Severity:** S1 — soundness hole with a measured heap-use-after-free in safe code: a closure literal stores its
+**Severity:** S3 — a wall (E0909) rejects what the planned union rule should; no build accepts the unsound program
+(re-triage 2026-12-22, below). Filed as S1: soundness hole with a measured heap-use-after-free in safe code: a closure literal stores its
 per-call reference parameter into a `&mut` capture of a generic container whose type spells a union, and reading the
 container after `each` returns accesses the freed buffer of `each`'s local.
 
@@ -95,3 +96,9 @@ Open. The direct-lend spelling is walled (E0909); the local-variable (`r := &y; 
 ## Tests
 
 `tests/origins/unsound/generic-value-slot-spelled-closure-param-into-capture.yo` (`expect: E0909`) and its positive twin `-pos.yo` (the closure stores the captured `rx : &x` inside `st`'s union; ASan-clean). The new spellings: `generic-value-slot-spelled-store-outside-union-via-local.yo` / `-via-helper.yo` (E0909) with their `-pos.yo` twins (`(x, y)` union accepts them), `generic-value-slot-spelled-two-mut-pushes-via-local.yo` / `-via-helper.yo` (E0911) with their `-pos.yo` twins, `generic-value-slot-spelled-static-arg.yo` (`expect: accept`), and for capture-list borrows `generic-value-slot-spelled-closure-capture-outside-union.yo` (E0909) with `generic-value-slot-spelled-closure-capture-in-union.yo` (accept).
+
+## Re-triage 2026-12-22
+
+S1 to S3. The reproducer is rejected on v0.2.91 and on develop at `1ed05e758f`: E0909 through `Stack(&(String, x))`
+and through `ArrayList` at the same value type (#2601), so no build compiles the use-after-free. What stays open: the
+wall (`_wall_value_slot_outside_container`), not the union rule, rejects it.
