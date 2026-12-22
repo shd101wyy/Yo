@@ -31,5 +31,5 @@ trial (a specialization's, which outlives it) keeps its moves, and an enclosing 
 ## Evidence that the two agree
 
 An audit build kept the old walk beside the log and compared every binding after every undo.
-It found no difference over `check ./src` (240,000 probes, 334 million bindings compared), `check ./std`, and 641 files
-under `tests/`, 295 of the 385 language test files among them.
+It found no difference over `check ./src` (240,000 probes, 334 million bindings compared), `check ./std`, and 886 files
+under `tests/`, all 385 language test files among them.
