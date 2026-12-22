@@ -57,11 +57,11 @@ a call of `U` inside it had no concrete callee.
 ## Fix
 
 The key also holds the id of the function specialization being evaluated
-(`_enclosing_instance`), and so does the key of a recursive call's generator.
+(`enclosing_instance`, `src/evaluator/context.yo`), and so does the key of a recursive call's generator.
 The trial is no specialization, so its type is its own.
 
 Tests: `tests/generic-suspendable-instances.test.yo`,
 `tests/cli-cases/contracts-runtime-yields-on-a-generic-function`.
 
 The same hole in closures is
-[2026-12-22-a-closure-two-instances-of-a-generic-function-return-is-one-closure.md](../2026-12-22-a-closure-two-instances-of-a-generic-function-return-is-one-closure.md).
+[2026-12-22-a-closure-two-instances-of-a-generic-function-return-is-one-closure.md](2026-12-22-a-closure-two-instances-of-a-generic-function-return-is-one-closure.md).

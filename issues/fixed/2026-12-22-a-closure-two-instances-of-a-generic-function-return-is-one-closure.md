@@ -19,9 +19,10 @@ export(main);
 It prints `1 1 8 8`; `1 8 1 8` is right. A `comptime(U)` parameter prints
 `8 8 8 8`. A closure with a capture list that holds no `U` does the same, and
 so does an `Impl(FnMut() -> usize)` counter lent to an `&mut Impl(FnMut)`
-parameter.
+parameter, and a closure a std adapter keeps (`xs.iter().map(x => (x.* *
+size_of(U)))` in a generic function sums with the other instance's size).
 
-These siblings are right: a closure lent to a call inside the generic
+These siblings were right: a closure lent to a call inside the generic
 function, an `io.async` body that reads `U`, a local function of the generic
 function, and a method of a generic type whose parameter no field mentions.
 
@@ -34,8 +35,18 @@ closures differ only in a parameter the body reads have one key, so one capture
 struct, and a call through the struct's id finds one closure for both.
 
 It is the closure form of
-[fixed/2026-12-22-two-instances-of-a-generic-generator-function-share-one-body.md](fixed/2026-12-22-two-instances-of-a-generic-generator-function-share-one-body.md):
+[2026-12-22-two-instances-of-a-generic-generator-function-share-one-body.md](2026-12-22-two-instances-of-a-generic-generator-function-share-one-body.md):
 the key has to name the function specialization too. A closure literal is
 evaluated more than once per instance (the definition's trial, the
 specialization, a re-evaluated clone), and all of those evaluations have to
 find the same struct.
+
+## Fix
+
+The key also holds the id of the function specialization being evaluated
+(`enclosing_instance`, `src/evaluator/context.yo`), the definition the
+generator key uses. Every evaluation of one instance runs in that
+specialization, so they find one struct; the definition's trial is no
+specialization and has its own.
+
+Tests: `tests/generic-closure-instances.test.yo`.
