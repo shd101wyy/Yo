@@ -10,4 +10,8 @@ Skipped today: `for-macro-borrow`, `impl-ref`, `local-borrows`, `origin-holder-d
 
 ## Fix
 
-Open. Spell the globs in kebab-case, and make a glob that matches no file a failure, so the next rename is loud. Run the audit over the thirteen files first: whether they give 0 findings is not known.
+Fixed 2026-12-22. The globs are kebab-case, and a glob that matches no file fails the audit and names itself, so
+the next rename is loud. Checked by pointing one glob at its old name: rc 1.
+
+The thirteen files were audited with the release's code (`9b0d753442`): 0 findings in each, so the gate was
+narrower than it said and hid nothing.

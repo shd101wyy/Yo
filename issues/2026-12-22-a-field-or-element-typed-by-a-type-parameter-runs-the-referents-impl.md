@@ -2,7 +2,7 @@
 
 **Severity:** S1 — a valid generic body calls the wrong impl with no diagnostic: `(&self.v).rd()` or `xs(i).rd()` with an element type `T`, `T <: Rd`, at `T = &Foo` runs `Foo`'s `rd`, where the bound's impl is `&Foo`'s.
 
-Found 2026-12-22 by lane `v92-v122q2`. The v0.2.91 seed does the same, and also for `self.v.rd()`, a nested field, a tuple element and a call result `mkf(v).rd()`. `issues/fixed/2026-12-17-a-receiver-typed-by-a-type-parameter-is-probed-through-its-instantiation.md` fixes the receivers that are a binding or a match payload.
+Found 2026-12-22 by lane `v92-v122q2`. The v0.2.91 seed does the same, and also for `self.v.rd()`, a nested field, a tuple element and a call result `mkf(v).rd()`. The receivers that are a binding or a match payload are `issues/fixed/2026-12-17-a-receiver-typed-by-a-type-parameter-is-probed-through-its-instantiation.md`; the lane's branch fixes those, and waits for a ruling on these.
 
 ## Reproducer
 
