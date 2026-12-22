@@ -5910,6 +5910,11 @@ _OriginPair :: struct(
   /// type is the associated type itself, so an elided origin in it is the
   /// header's too.
   given_is_header : bool,
+  /// `given`'s first parameter is its receiver and no other one carries an
+  /// origin (`_OriginAt.in_receiver`).
+  receiver_alone : bool,
+  /// `Self` and the trait's arguments carry at most one origin.
+  one_header_origin : bool,
   /// The origins each parameter of `wanted` spells, `Self` and the
   /// associated types read in.
   wanted_param_names : ArrayList(ArrayList(String)),
@@ -5923,10 +5928,15 @@ _OriginPair :: struct(
 /// parameter's. `wanted_self`: inside `Self`. `exact`: below a `&mut` pointee or an `UnsafeCell`, where
 /// neither side may name an origin the other leaves out. `is_param`: in a
 /// parameter, which must accept what `wanted`'s callers pass.
-_OriginAt :: struct(given_impl : bool, wanted_impl : bool, wanted_self : bool, exact : bool, is_param : bool, depth : u32);
+///
+/// `in_receiver`: below a reference the trait's member writes itself, in a
+/// member whose receiver alone carries an origin. The place such a reference
+/// lends lies in the receiver, so what it holds is what the receiver's type
+/// carries (`index : fn(self : &Self, i : usize) -> &Self.Output`).
+_OriginAt :: struct(given_impl : bool, wanted_impl : bool, wanted_self : bool, exact : bool, is_param : bool, in_receiver : bool, depth : u32);
 derive(_OriginAt, Copy, Clone);
 _origin_at_deeper :: (fn(at : _OriginAt, exact : bool, ensures(r.exact == (at.exact || exact))) -> (r : _OriginAt))(
-  _OriginAt(given_impl : at.given_impl, wanted_impl : at.wanted_impl, wanted_self : at.wanted_self, exact : (at.exact || exact), is_param : at.is_param, depth : (at.depth + u32(1)))
+  _OriginAt(given_impl : at.given_impl, wanted_impl : at.wanted_impl, wanted_self : at.wanted_self, exact : (at.exact || exact), is_param : at.is_param, in_receiver : at.in_receiver, depth : (at.depth + u32(1)))
 );
 /// One origin of a position: the name a diagnostic shows, and the keys two
 /// signatures share for it. `=p` is an origin of the scope around the
@@ -6176,6 +6186,11 @@ _origin_position_excess :: (fn(given : &TypeValue, wanted : &TypeValue, at : _Or
   if(g_elided && w_elided && ((!at.given_impl && !at.wanted_impl) || at.wanted_self), {
     return(Option(String).None);
   });
+  // The place lent holds one of the header's origins; below a `&mut` it must
+  // be the only one, or a store through the result joins two.
+  if(at.in_receiver && g_elided && w_elided && !at.given_impl && (!at.exact || pair.one_header_origin), {
+    return(Option(String).None);
+  });
   if(at.is_param, {
     (i : usize) = usize(0);
     while(i < gs.len(), i = (i + usize(1)), {
@@ -6304,7 +6319,7 @@ _type_origin_excess :: (fn(given : &TypeValue, wanted : &TypeValue, at : _Origin
       w_impl && !at.wanted_impl && match(wanted, Rc(.SomeT({ name : wn })) => (wn.* == "Self"), Rc(.ValueSlot(Rc(.SomeT({ name : wn })))) => (wn.* == "Self"), _ => false)
     )
   );
-  here := _OriginAt(given_impl : g_impl, wanted_impl : w_impl, wanted_self : in_self, exact : at.exact, is_param : at.is_param, depth : at.depth);
+  here := _OriginAt(given_impl : g_impl, wanted_impl : w_impl, wanted_self : in_self, exact : at.exact, is_param : at.is_param, in_receiver : at.in_receiver, depth : at.depth);
   if(at.depth > u32(24), {
     return(if(!pair.static_only && type_carries_origin(given), Option(String).Some(type_to_string(given)), Option(String).None));
   });
@@ -6314,7 +6329,9 @@ _type_origin_excess :: (fn(given : &TypeValue, wanted : &TypeValue, at : _Origin
       &w,
       Rc(.Reference(wr_p, wr_m, wr_o)) => {
         own := _origin_position_excess(&gr_o.*, &wr_o.*, here, pair);
-        return(if(own.is_some(), own, _type_origin_excess(&gr_p.*, &wr_p.*, _origin_at_deeper(here, gr_m.* || wr_m.*), pair)));
+        (below : _OriginAt) = _origin_at_deeper(here, gr_m.* || wr_m.*);
+        below.in_receiver = (below.in_receiver || (!here.is_param && !here.given_impl && !here.wanted_impl && pair.receiver_alone));
+        return(if(own.is_some(), own, _type_origin_excess(&gr_p.*, &wr_p.*, below, pair)));
       },
       _ => ()
     ),
@@ -6360,7 +6377,7 @@ _OriginExcess :: struct(param : Option(String), origin : String);
 /// the impl's to choose (`_with_receiver_mode_of`), so where the two differ
 /// only its type is compared.
 _signature_origin_excess :: (fn(pair : &_OriginPair, ensures(match(&r, .Some(x) => (x.param.is_none() || (fn_param_slots(&pair.given).len() > usize(0))), .None => true))) -> (r : Option(_OriginExcess)))({
-  top := _OriginAt(given_impl : pair.given_is_header, wanted_impl : false, wanted_self : false, exact : false, is_param : false, depth : u32(0));
+  top := _OriginAt(given_impl : pair.given_is_header, wanted_impl : false, wanted_self : false, exact : false, is_param : false, in_receiver : false, depth : u32(0));
   match(
     _type_origin_excess(&fn_result_slot(&pair.given), &fn_result_slot(&pair.wanted), top, pair),
     .Some(o) => return(Option(_OriginExcess).Some(_OriginExcess(param : Option(String).None, origin : o))),
@@ -6374,7 +6391,7 @@ _signature_origin_excess :: (fn(pair : &_OriginPair, ensures(match(&r, .Some(x) 
     g := match(gs.get(i), .Some(t) => t, .None => t_unit());
     w := match(ws.get(i), .Some(t) => t, .None => t_unit());
     same_mode := (t_slot_is_borrow(&g) == t_slot_is_borrow(&w));
-    at := _OriginAt(given_impl : false, wanted_impl : false, wanted_self : false, exact : false, is_param : true, depth : u32(0));
+    at := _OriginAt(given_impl : false, wanted_impl : false, wanted_self : false, exact : false, is_param : true, in_receiver : false, depth : u32(0));
     match(
       if(same_mode, _type_origin_excess(&g, &w, at, pair), _type_origin_excess(&t_slot_pointee(&g), &t_slot_pointee(&w), at, pair)),
       .Some(o) => return(Option(_OriginExcess).Some(_OriginExcess(param : Option(String).Some(match(labels.get(i), .Some(l) => l, .None => String.from("?"))), origin : o))),
@@ -6401,6 +6418,8 @@ fn_static_origin_excess :: (fn(given : &TypeValue, wanted : &TypeValue, ensures(
     fixed : ArrayList(String).new(),
     header : ArrayList(String).new(),
     given_is_header : false,
+    receiver_alone : false,
+    one_header_origin : false,
     wanted_param_names : ArrayList(ArrayList(String)).new(),
     static_only : true
   );
@@ -6456,8 +6475,15 @@ _impl_member_header_origin_check :: (fn(actual : &TypeValue, receiver_ty : &Type
   (read_at : String) = String.new();
   (ai : usize) = usize(0);
   while(ai < types.len(), ai = (ai + usize(1)), {
-    _o7b_all_names_into(&types(ai), &mut fixed, u32(0));
-    read_at.push_str(` (\`${labels(ai)} : ${type_to_string(&types(ai))}\`)`.as_str());
+    spelled := ArrayList(String).new();
+    _o7b_all_names_into(&types(ai), &mut spelled, u32(0));
+    (over : String) = String.new();
+    (oi : usize) = usize(0);
+    while(oi < spelled.len(), oi = (oi + usize(1)), {
+      fixed.push(spelled(oi).clone());
+      over.push_str(`${if(oi == usize(0), String.from(" over "), String.from(", "))}\`${spelled(oi)}\``.as_str());
+    });
+    read_at.push_str(` (\`${labels(ai)} : ${type_to_string(&types(ai))}\`${over})`.as_str());
   });
   read_in := _substitute_assoc_in_method_ty(&_substitute_self_in_method_ty(&declared, receiver_ty), &labels, &types);
   param_names := ArrayList(ArrayList(String)).new();
@@ -6478,6 +6504,8 @@ _impl_member_header_origin_check :: (fn(actual : &TypeValue, receiver_ty : &Type
     fixed : fixed,
     header : _without_static(&header),
     given_is_header : is_gen_struct_type(receiver_ty),
+    receiver_alone : _only_receiver_carries_origin(actual),
+    one_header_origin : ((_without_static(&header).len() + if(nominal_has_hidden_origin(receiver_ty), usize(1), usize(0))) <= usize(1)),
     wanted_param_names : param_names,
     static_only : false
   );
@@ -6496,6 +6524,22 @@ _impl_member_header_origin_check :: (fn(actual : &TypeValue, receiver_ty : &Type
     )
   );
   .Err(dyn(Box.new(with_code(format_error_message_with_help(name_tok, &text, Option(String).Some(help)), E_ORIGIN_MISMATCH))))
+});
+/// `ft` is a method whose receiver alone carries an origin: no other
+/// parameter is a reference or holds one.
+_only_receiver_carries_origin :: (fn(ft : &TypeValue, ensures(!r || (fn_param_slots(ft).len() > usize(0)))) -> (r : bool))({
+  slots := fn_param_slots(ft);
+  labels := match(ft, Rc(.Func({ meta : oc_m })) => Rc.clone(oc_m.*.*.param_labels), _ => no_labels());
+  if((slots.len() == usize(0)) || match(labels.get(usize(0)), .Some(l) => (l != "self"), .None => true), {
+    return(false);
+  });
+  (i : usize) = usize(1);
+  while(i < slots.len(), i = (i + usize(1)), {
+    if(match(slots.get(i), .Some(s) => (t_slot_is_borrow(&s) || type_carries_origin(&s)), .None => true), {
+      return(false);
+    });
+  });
+  true
 });
 _without_static :: (fn(names : &ArrayList(String), ensures(r.len() <= names.len())) -> (r : ArrayList(String)))({
   out := ArrayList(String).new();
@@ -6519,6 +6563,12 @@ _supertrait_associated_type :: (fn(receiver : &TypeValue, trait_ty : &TypeValue,
   while(i < supers.len(), i = (i + usize(1)), {
     sup := supers(i).clone();
     if(_trait_field_type_by_label(Option(TypeValue).Some(Rc.clone(sup)), label).is_some(), {
+      // The impl that covers `receiver` first: its origin names come back as
+      // `receiver`'s, where the registry keeps the ones that impl wrote.
+      found := _find_associated_type_in_impls(receiver, label, Option(String).Some(get_base_trait_key(&sup)), env);
+      if(found.is_some(), {
+        return(found);
+      });
       sup_id := type_id_or_empty(&sup);
       entries := get_assoc_type_entries(receiver, label);
       (ei : usize) = usize(0);
@@ -6526,10 +6576,6 @@ _supertrait_associated_type :: (fn(receiver : &TypeValue, trait_ty : &TypeValue,
         if(entries(ei).source_trait_id == sup_id, {
           match(&entries(ei).value, .Some(Rc(.TypeVal(et))) => return(Option(TypeValue).Some(Rc.clone(et))), _ => ());
         });
-      });
-      found := _find_associated_type_in_impls(receiver, label, Option(String).Some(get_base_trait_key(&sup)), env);
-      if(found.is_some(), {
-        return(found);
       });
     });
     deeper := _supertrait_associated_type(receiver, &sup, label, env, depth + usize(1));

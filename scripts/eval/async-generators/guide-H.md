@@ -19,8 +19,7 @@ impl(
           io.await(self.src.next(io)),
           .Some(v) => Option(i32).Some(v * i32(2)),
           .None => Option(i32).None
-        )
-      )
+        ))
     )
   )
 );
