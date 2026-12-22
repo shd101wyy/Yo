@@ -71,4 +71,5 @@ A `&(str, static)` **result** read in an `ensures` is still refused, by the run-
 `tests/cli-cases/check-a-clause-passes-a-static-reference-on` holds every row above, checked, compiled and run. It
 fails before the fix.
 
-The clause `_clause_calls_in` dropped on `v0292/k0` can be restored there.
+The clause that `_clause_calls_in` (`src/verifier/driver.yo`) left out waits for a seed that carries this fix
+(`plans/backlog/SEED_VERSION_AUTOMATION.md`).

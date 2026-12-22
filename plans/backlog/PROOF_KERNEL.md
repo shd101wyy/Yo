@@ -117,7 +117,8 @@ Lean is needed in three places, none of them a user's build: the release pipelin
 job, which exports Mathlib (§10); and an author who writes new mathematics in Lean to cite it (§8, question 3).
 
 **Until then.** A clause that can run is asserted at run time. A clause that cannot run (a `forall`, an
-`exists`, a `logic` call) is counted `unchecked` in the build's summary. The full list is the manual's: a clause
+`exists`, a `logic` call) is counted `unchecked` in the build's summary, which names the first five by function and
+line. The full list is the manual's: a clause
 that quantifies, uses `==>` or a std/spec ghost collection (`seq_*`, `seq_of`, `ms_*`, `set_*`, `str_bytes`),
 uses `distinct` or calls a `logic` function, and every `lemma`, `law`, `decreases` and `invariant`. Until K4,
 CI's tests check the ones in `tests/spec`, `std/spec` and `std/collections` with Z3. Anywhere else, and
@@ -380,8 +381,20 @@ version, time and memory on the same pinned export, measured in K3's job and pub
 
 7. **What do the asserts cost, and does every build keep every one?** K0 publishes what can be counted without
    a timing: the assert sites in the compiler's own C by kind of clause, and the size of the C and of the binary
-   with and without them. The run-time cost is not measured at K0 (maintainer, 2026-12-20: performance and
-   memory are optimized later), and a measurement there would mislead: std has 9 `ensures` and `src/` few, just
+   with and without them. **Measured 2026-12-22 (partial: sizes and site counts)**, on the K0 branch at
+   `0bdea77a56`, x86-64 Linux, `clang -O2`, one stage 2 against another built by a compiler that splices no
+   `requires` or `ensures` assert:
+
+   | | with the asserts | without | difference |
+   | --- | --- | --- | --- |
+   | assert sites, `requires` | 111 | 0 | |
+   | assert sites, `ensures` | 1,098 | 0 | |
+   | assert sites, `yields`, `accepts`, `completes` | 0 | 0 | |
+   | the compiler's C, bytes | 126,096,793 | 125,046,085 | +1,050,708 (0.84%) |
+   | the binary, bytes | 22,192,824 | 22,135,216 | +57,608 (0.26%) |
+
+   A site is one check in the emitted C. The run-time cost is not measured at K0 (maintainer, 2026-12-20:
+   performance and memory are optimized later), and a measurement there would mislead: std has 9 `ensures` and `src/` few, just
    before a spec becomes mandatory for 8,541 functions (issue #2597, finding 4). It is owed during the sweep of
    std, on a hot module specified at full density, split by kind (`requires`, `ensures`, the copies `old`
    keeps). *Recommendation:* no setting that drops a kind of check is decided before the freeze. K-D2 stands:
