@@ -33,4 +33,4 @@ Every part of the argument's type that carries a reference is compared (`_storab
 
 ## Tests
 
-`tests/origins/unsound/static-list-append.yo` and `static-list-extend-from-slice.yo`, each with a `-pos` control. `resize` has no row: the C of its control does not compile (a list of references resized with a reference to its element).
+`tests/origins/unsound/static-list-append.yo` and `static-list-extend-from-slice.yo`, each with a `-pos` control. `resize` has no row: the C of its control does not compile (`issues/2026-12-22-resize-of-a-list-of-static-references-emits-invalid-c.md`).
