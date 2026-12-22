@@ -7489,7 +7489,6 @@ code_spill_path_for :: (fn(output : &String) -> String)(
 /// (POSIX) or `EINVAL` (Windows, `OpenProcess` on an unused pid). Any other
 /// answer, including `EPERM` for another user's process, counts as alive.
 _process_is_gone :: (fn(p : i32) -> bool)({
-  { kill } :: import("std/sys/process");
   { ESRCH, EINVAL } :: import("std/libc/errno");
   probe := kill(p, i32(0));
   (probe == (i32(0) - i32(ESRCH))) || (probe == (i32(0) - i32(EINVAL)))
@@ -7833,7 +7832,7 @@ _test_fork_posix :: (fn() -> i32)({
 /// the runner reports the file as ending without a verdict.
 _test_fork_redirect :: (fn(base : &String) -> unit)({
   { dup2, _exit } :: import("std/libc/unistd");
-  { open_sync, close_sync } :: import("std/sys/file");
+  { open_sync } :: import("std/sys/file");
   { O_WRONLY, O_CREAT, O_TRUNC, DEFAULT_FILE_MODE } :: import("std/sys/constants");
   out_c := `${base}.out`.to_cstr();
   err_c := `${base}.err`.to_cstr();
@@ -7852,7 +7851,7 @@ _test_fork_redirect :: (fn(base : &String) -> unit)({
 /// runner.
 _test_fork_finish :: (fn(base : &String, v : _TestForkVerdict) -> unit)({
   { _exit } :: import("std/libc/unistd");
-  { open_sync, close_sync, write_sync } :: import("std/sys/file");
+  { open_sync, write_sync } :: import("std/sys/file");
   { O_WRONLY, O_CREAT, O_TRUNC, DEFAULT_FILE_MODE } :: import("std/sys/constants");
   text := `${v.passed.to_string()} ${v.failed.to_string()} ${if(v.bailed, String.from("1"), String.from("0"))}\n`;
   res_c := `${base}.res`.to_cstr();
@@ -8102,7 +8101,8 @@ _run_test_posix :: (
     WNOHANG : int
   );
   { poll } :: c_include("<poll.h>", poll : (fn(fds : *void, count : u32, timeout : int) -> int));
-  { read } :: c_include("<unistd.h>", read : (fn(fd : int, buf : *void, count : usize) -> isize));
+  // `read` is `std/fs/file`'s in this file.
+  { read : c_read } :: c_include("<unistd.h>", read : (fn(fd : int, buf : *void, count : usize) -> isize));
   { EINTR } :: import("std/libc/errno");
   { pipe } :: import("std/sys/pipe");
   { setfd, FD_CLOEXEC } :: import("std/sys/fcntl");
@@ -8239,7 +8239,7 @@ _run_test_posix :: (
         while((ready > int(0)) && (pi < usize(2)), {
           entry := watch(pi);
           if((entry.fd >= i32(0)) && (entry.revents != i16(0)), {
-            n := unsafe(read(int(entry.fd), (*void)(buf.ptr().unwrap()), buf.len()));
+            n := unsafe(c_read(int(entry.fd), (*void)(buf.ptr().unwrap()), buf.len()));
             cond(
               (n > isize(0)) => {
                 (mut(k) : usize) = usize(0);
