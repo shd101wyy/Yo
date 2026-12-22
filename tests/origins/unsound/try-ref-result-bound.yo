@@ -1,0 +1,18 @@
+// expect: E0911
+// `try` over a `Result(&T, E)` is the `&T` into the list: growing the list while it is live is a conflict.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+first :: (fn(xs : &ArrayList(String)) -> Result(&String, i32))(match(xs.get(usize(0)), .Some(s) => .Ok(s), .None => .Err(i32(1))));
+run :: (fn() -> Result(unit, i32))({
+  mut(xs) := ArrayList(String).new();
+  xs.push(String.from("hello, a heap string long enough"));
+  r := try(first(&xs));
+  for(usize(0) .. usize(100), _i => {
+    xs.push(String.from("another heap string, long enough"));
+  });
+  println(r);
+  .Ok(())
+});
+main :: (fn() -> unit)(match(run(), .Ok(_) => (), .Err(_) => println("failed")));
+export(main);

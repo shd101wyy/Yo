@@ -329,3 +329,75 @@ test("an owned .Ok and an owned .Err pass through try", {
   assert(match(count_words(i32(3)), .Ok(c) => (c == usize(1)), .Err(_) => false), "Ok");
   assert(match(count_words(i32(-3)), .Ok(_) => false, .Err(.Msg(t)) => (t == `negative -3`)), "Err keeps its text");
 });
+
+/// A payload that is a reference is what `try` yields: the `&U`, bound,
+/// declared, used as a receiver and passed on, as `unwrap()`'s result is.
+first_of :: (fn(xs : &ArrayList(String)) -> Result(&String, i32))(
+  match(xs.get(usize(0)), .Some(s) => .Ok(s), .None => .Err(i32(1)))
+);
+len_of :: (fn(s : &String) -> usize)(s.len());
+len_of_str :: (fn(s : &str) -> usize)(s.len());
+option_lens :: (fn(xs : &ArrayList(String)) -> Option(usize))({
+  a := try(xs.get(usize(0)));
+  (b : &String) = try(xs.get(usize(0)));
+  .Some(a.len() + b.len() + (try(xs.get(usize(0))).len() + len_of(try(xs.get(usize(1))))))
+});
+result_lens :: (fn(xs : &ArrayList(String)) -> Result(usize, i32))({
+  a := try(first_of(xs));
+  (b : &String) = try(first_of(xs));
+  .Ok(a.len() + b.len() + (try(first_of(xs)).len() + len_of(try(first_of(xs)))))
+});
+bump_first :: (fn(xs : &mut ArrayList(i32)) -> Option(i32))({
+  a := try(xs.get_mut(usize(0)));
+  a.* = (a.* + i32(1));
+  (b : &mut i32) = try(xs.get_mut(usize(0)));
+  b.* = (b.* * i32(10));
+  try(xs.get_mut(usize(0))).* = (try(xs.get(usize(0))).* + i32(5));
+  .Some(try(xs.get(usize(0))).*)
+});
+text_of :: (fn(xs : &ArrayList(String), i : usize) -> Option(&str))(match(xs.get(i), .Some(s) => .Some(s.as_str()), .None => .None));
+str_lens :: (fn(xs : &ArrayList(String)) -> Option(usize))({
+  a := try(text_of(xs, usize(0)));
+  (b : &str) = try(text_of(xs, usize(0)));
+  .Some(a.len() + b.len() + (try(text_of(xs, usize(0))).len() + len_of_str(try(text_of(xs, usize(1))))))
+});
+passed_on :: (fn(xs : &ArrayList(String)) -> Option(&String))({
+  s := try(xs.get(usize(1)));
+  .Some(s)
+});
+_two_words :: (fn() -> ArrayList(String))({
+  mut(xs) := ArrayList(String).new();
+  xs.push(String.from("one"));
+  xs.push(String.from("three"));
+  xs
+});
+test("try on an Option or a Result of a reference is the reference", {
+  xs := _two_words();
+  none := ArrayList(String).new();
+  assert(option_lens(&xs) == Option(usize).Some(usize(14)), "Option(&T)");
+  assert(option_lens(&none).is_none(), "Option(&T) returns the .None");
+  assert(match(result_lens(&xs), .Ok(n) => (n == usize(12)), .Err(_) => false), "Result(&T, E)");
+  assert(match(result_lens(&none), .Ok(_) => false, .Err(e) => (e == i32(1))), "Result(&T, E) returns the .Err");
+  assert(str_lens(&xs) == Option(usize).Some(usize(14)), "Option(&str)");
+  assert(match(passed_on(&xs), .Some(s) => (s.len() == usize(5)), .None => false), "the reference passed on in a payload");
+  mut(ns) := ArrayList(i32).new();
+  assert(bump_first(&mut ns).is_none(), "Option(&mut T) returns the .None");
+  ns.push(i32(2));
+  assert(bump_first(&mut ns) == Option(i32).Some(i32(35)), "Option(&mut T) writes the element");
+});
+_call_lens :: (fn(xs : &ArrayList(String), f : Impl(Fn(v : &ArrayList(String)) -> Option(usize))) -> Option(usize))(f(xs));
+test("try on an Option of a reference in a closure and in an io.async body", {
+  xs := _two_words();
+  n := _call_lens(&xs, v => {
+    s := try(v.get(usize(1)));
+    .Some(s.len() + len_of(try(v.get(usize(0)))))
+  });
+  assert(n == Option(usize).Some(usize(8)), "a closure body");
+  fut := io.async((io : Io) => {
+    ys := _two_words();
+    s := try(ys.get(usize(1)));
+    k := try(ys.get(usize(0))).len();
+    Option(usize).Some(s.len() + k)
+  });
+  assert(io.await(fut) == Option(usize).Some(usize(8)), "an async body");
+});
