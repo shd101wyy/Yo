@@ -1,0 +1,27 @@
+// expect: E0911
+// `c` is bound to an operator's result, which holds what `a` held: growing `ys` while `c` is live is a
+// heap-use-after-free, as for the method call `a.(+)(b)`.
+// issues/fixed/2026-12-22-a-binding-of-an-operators-result-has-no-live-range.md
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+grow :: (fn(xs : &mut ArrayList(i32)) -> unit)({
+  mut(i) := usize(0);
+  while(i < usize(1000), {
+    xs.push(i32(1));
+    i = (i + usize(1));
+  });
+});
+V :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &(i32, p)));
+impl(generic(p : Origin), V(p), Add(V(p))(Output : V(p), (+) : (fn(self : Self, other : Self) -> Self.Output)(self)));
+main :: (fn() -> unit)({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(7));
+  mut(ys) := ArrayList(i32).new();
+  ys.push(i32(8));
+  a := V(ys)(r : ys.index(usize(0)));
+  b := V(ys)(r : ys.index(usize(0)));
+  c := (a + b);
+  grow(&mut ys);
+  println(c.r);
+});
+export(main);
