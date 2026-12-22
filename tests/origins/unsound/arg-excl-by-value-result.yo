@@ -1,0 +1,28 @@
+// expect: E0910
+// The later argument's value is a `usize`, but evaluating it lends `x` `&mut` while the call holds the receiver: `count` frees the element before the callee reads it.
+{ System } :: import("std/heap/system");
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+global_allocator :: System;
+Foo :: struct(s : ArrayList(i32));
+P :: struct(xs : ArrayList(Foo), ys : ArrayList(Foo));
+one :: (fn(v : i32) -> ArrayList(Foo))({
+  mut(a) := ArrayList(i32).new();
+  a.push(v);
+  mut(l) := ArrayList(Foo).new();
+  l.push(Foo(s : a));
+  l
+});
+impl(Foo, k : (fn(self : &Self, n : usize) -> i32)(self.s(usize(0)) + i32(n)));
+count :: (fn(x : &mut P) -> usize)({
+  x.xs.clear();
+  usize(1)
+});
+run :: (fn(x : &mut P) -> i32)(
+  x.xs(usize(0)).k(count(x))
+);
+main :: (fn() -> unit)({
+  mut(p) := P(xs : one(i32(41)), ys : one(i32(43)));
+  println(run(&mut p).to_string());
+});
+export(main);

@@ -158,7 +158,10 @@ There are three kinds of type:
 - **Call arguments are exclusive** (decision 28). Two places overlap when one is a prefix of the other; index and
   projection places on one root overlap conservatively. A `&mut` argument may not overlap any other argument, the
   receiver included, and a value that carries a `&mut` borrow (a `&mut`-capturing closure, a borrowing future) counts as
-  a `&mut` argument over every place it captures (decision 38 B). A violation is E0910.
+  a `&mut` argument over every place it captures (decision 38 B). A violation is E0910. The lend is judged by what the
+  argument does, not by its spelling: a `&mut` reference handed on bare (`count(x)`, `.Some(x)`), a call's result by its
+  signature (`(fn(x : &mut P) -> &mut T)` lends all of `x`) and a block's `y := &mut place` count as a written `&mut`,
+  whatever the later argument returns (v0.2.92; until then only the marker and a `&mut self` receiver counted).
 - **An operator's trait spells its operands' mode once** (decision 34). Comparisons (`Eq`, `Ord` and their `Comptime*`
   twins) borrow both operands, so `a == b` keeps them. Arithmetic, bitwise and unary operators (`Add`, `Sub`, `Mul`,
   `Div`, `Rem`, `BitAnd`, `BitOr`, `BitXor`, `Shl`, `Shr`, `Neg`, `LogicalNot`, `BitNot`) take their operands by value, as

@@ -19,6 +19,7 @@ base64 :: import("std/encoding/base64");
 { SystemTime } :: import("std/time/instant");
 { sleep } :: import("std/time/sleep");
 { AnyError } :: import("std/error");
+{ IoError } :: import("std/sys/errors");
 { ArrayList } :: import("std/collections/array-list");
 { Path } :: import("std/path");
 { File, OpenMode, read, read_to_string, write_string, exists, set_permissions } :: import("std/fs/file");
@@ -49,7 +50,7 @@ base64 :: import("std/encoding/base64");
 } :: import("./cache.yo");
 { LockFile, parse_lock_file } :: import("./lock-file.yo");
 { abs_under } :: import("./manifest.yo");
-{ format_coded_error } :: import("./error.yo");
+{ format_coded_error, format_coded_error_with_help } :: import("./error.yo");
 { E_DEP_FETCH_FAILED, E_LOCK_MISMATCH, E_STORE_INTEGRITY_MISMATCH } :: import("./diagnostics.yo");
 // ---------------------------------------------------------------------------
 // Data types
@@ -266,13 +267,38 @@ remove_store_tree :: (fn(dir : &String, io : Io) -> Impl(Future(Result(unit, Any
 /// A `git` child that never prompts: `GIT_TERMINAL_PROMPT=0` refuses the
 /// terminal, `GIT_ASKPASS=echo` answers every credential prompt with an empty
 /// line, so a private or missing remote fails instead of hanging the install.
-/// Every git child the compiler spawns is built here.
+/// `LC_ALL=C` keeps its messages in English whatever the user's locale:
+/// `is_auth_refusal` and `git_failure_line` read them.
+/// Every git child of the dependency toolchain is built here.
 git_command :: (fn() -> Command)({
   mut(cmd) := Command.new("git");
   cmd = cmd.env("GIT_TERMINAL_PROMPT", "0");
   cmd = cmd.env("GIT_ASKPASS", "echo");
+  cmd = cmd.env("LC_ALL", "C");
   cmd
 });
+/// What a finished git child gave. A `git` that could not be started is an
+/// E1501 that names the program, not the bare I/O error of the spawn.
+git_ran :: (
+  fn(
+    ran : Result(Output, IoError),
+    ensures(r.is_ok() == old(ran.is_ok()))
+  ) -> (r : Result(Output, AnyError))
+)(
+  match(
+    ran,
+    .Ok(out) => .Ok(out),
+    .Err(err) => {
+      message := match(
+        &err,
+        .NotFound => String.from("`git` was not found on PATH: yo runs it to read a git repository (ls-remote, fetch, checkout)"),
+        _ => `\`git\` could not be run: ${err}`
+      );
+      help := String.from("install git or add it to PATH; a path dependency needs no git");
+      .Err(dyn(Box.new(format_coded_error_with_help(E_DEP_FETCH_FAILED, &message, &help))))
+    }
+  )
+);
 /// The credentials sent to one HTTPS remote: git reads `config_key` =
 /// `header` from the environment (`GIT_CONFIG_COUNT`), so the token appears in
 /// no argument list.
@@ -369,7 +395,8 @@ git_remote_command :: (fn(url : &String) -> Command)({
 });
 /// Did git's stderr say the remote wants credentials it was not given (or
 /// refused the ones it was)? Prompts are disabled, so an HTTPS remote that
-/// asks for a login fails with one of these.
+/// asks for a login fails with one of these; `Permission denied (publickey).`
+/// is ssh's own refusal.
 is_auth_refusal :: (fn(stderr : &String) -> bool)({
   text := stderr.to_lowercase();
   markers := ArrayList(String).new();
@@ -381,47 +408,93 @@ is_auth_refusal :: (fn(stderr : &String) -> bool)({
   markers.push(String.from("http basic: access denied"));
   markers.push(String.from("the requested url returned error: 401"));
   markers.push(String.from("the requested url returned error: 403"));
+  markers.push(String.from("permission denied ("));
   for(&markers, m => {
     if(text.contains(m.clone()), return(true));
   });
   false
 });
-/// What to tell the user when `url` asked for authentication.
-auth_refusal_message :: (fn(url : &String) -> String)(
+/// ssh's own refusal in git's stderr (`git@host: Permission denied
+/// (publickey).`), when the remote was reached over ssh.
+_ssh_refusal_line :: (
+  fn(
+    stderr : &String,
+    ensures(match(&r, .Some(line) => stderr.contains(line.clone()), .None => true))
+  ) -> (r : Option(String))
+)({
+  lines := stderr.split("\n").map(piece => piece.trim().to_string()).collect(ArrayList(String));
+  for(&lines, l => {
+    if(l.to_lowercase().contains(String.from("permission denied (")), return(Option(String).Some(l.clone())));
+  });
+  Option(String).None
+});
+/// What to tell the user when `url` refused the login, `stderr` being what git
+/// said. An anonymous request cannot tell a repository that does not exist
+/// from a private one (GitHub answers both with a login challenge), so the
+/// message for a request that sent no token names both.
+auth_refusal_message :: (fn(url : &String, stderr : &String) -> String)({
+  match(
+    _ssh_refusal_line(stderr),
+    .Some(line) => {
+      return(`the remote ${url} refused the ssh login (${line}): load a key into the ssh agent and register it with your account there, or use an https URL`);
+    },
+    .None => ()
+  );
   match(
     git_auth_for_url(url),
     .Some(auth) => `the remote ${url} refused the token in ${auth.source_var}: check that it can read the repository, or use an ssh URL`,
-    .None => match(
-      https_authority(url),
-      .Some(a) => if(
-        a == "github.com",
-        `the remote ${url} asked for authentication: set GITHUB_TOKEN (or ${git_token_var(&a)}) or use an ssh URL`,
-        `the remote ${url} asked for authentication: set ${git_token_var(&a)} or use an ssh URL`
-      ),
-      .None => `the remote ${url} asked for authentication: configure git credentials for it, or use an ssh URL`
-    )
+    .None => {
+      asked := `the remote ${url} asked for authentication: the repository does not exist, or it is private and no token was sent`;
+      match(
+        https_authority(url),
+        .Some(a) => if(
+          a == "github.com",
+          `${asked}. Set GITHUB_TOKEN (or ${git_token_var(&a)}) or use an ssh URL`,
+          `${asked}. Set ${git_token_var(&a)} or use an ssh URL`
+        ),
+        .None => `the remote ${url} asked for authentication: the repository does not exist, or it is private. Configure git credentials for it, or use an ssh URL`
+      )
+    }
   )
-);
-/// The last non-empty line of git's stderr ("" when it said nothing).
-_last_stderr_line :: (fn(out : &Output) -> String)({
-  lines := String.from_bytes(out.stderr.clone()).split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
+});
+/// The line of git's stderr that says what went wrong ("" when it said
+/// nothing): its first `fatal:` line, else its last line. Git ends every
+/// failed remote access with `fatal: Could not read from remote repository.`
+/// and a two-line advice paragraph; neither names the cause, so they are used
+/// only when there is nothing else (ssh prints the cause before them).
+git_failure_line :: (
+  fn(
+    stderr : &String,
+    ensures(stderr.contains(r.clone()))
+  ) -> (r : String)
+)({
+  lines := stderr.split("\n").map(piece => piece.trim().to_string()).collect(ArrayList(String));
   (last : String) = String.new();
+  (closing : String) = String.new();
   for(&lines, l => {
-    t := l.trim().to_string();
-    if(t.len() > usize(0), {
-      last = t;
-    });
+    cond(
+      l.starts_with("Please make sure you have the correct access rights") => break,
+      l.starts_with("fatal: Could not read from remote repository") => {
+        closing = l.clone();
+      },
+      l.starts_with("fatal:") => return(l.clone()),
+      (l.len() > usize(0)) => {
+        last = l.clone();
+      },
+      true => ()
+    );
   });
-  last
+  if(last.len() > usize(0), last, closing)
 });
 /// Why a remote git child failed, for an error message: the authentication
-/// advice, or git's own last line.
-remote_failure_detail :: (fn(url : &String, out : &Output) -> String)(
-  if(is_auth_refusal(String.from_bytes(out.stderr.clone())), auth_refusal_message(url), {
-    line := _last_stderr_line(out);
+/// advice, or git's own line.
+remote_failure_detail :: (fn(url : &String, out : &Output) -> String)({
+  stderr := String.from_bytes(out.stderr.clone());
+  if(is_auth_refusal(&stderr), auth_refusal_message(url, &stderr), {
+    line := git_failure_line(&stderr);
     if(line.len() == usize(0), String.from("git said nothing"), line)
   })
-);
+});
 /// Is `url` reached over a network (not a local path or `file://`)? Only
 /// those are retried.
 _is_network_remote :: (fn(url : &String) -> bool)(
@@ -442,14 +515,14 @@ git_remote_output :: (
   owned_args := args.clone();
   io.async((e : Io) => {
     first_cmd := git_remote_command(&owned_url).args(&owned_args);
-    first := try(e.await(first_cmd.output(e)));
+    first := try(git_ran(e.await(first_cmd.output(e))));
     retry := (!first.status.success() && _is_network_remote(&owned_url) && !is_auth_refusal(String.from_bytes(first.stderr.clone())));
     if(!retry, {
       return(.Ok(first));
     });
     e.await(sleep(Duration.from_secs(i64(2)), e));
     second_cmd := git_remote_command(&owned_url).args(&owned_args);
-    second := try(e.await(second_cmd.output(e)));
+    second := try(git_ran(e.await(second_cmd.output(e))));
     .Ok(second)
   })
 });
@@ -674,9 +747,9 @@ ensure_mirror :: (
     cmd = cmd.arg("--quiet");
     cmd = cmd.arg("--");
     cmd = cmd.arg(tmp.as_str());
-    out := try(e.await(cmd.output(e)));
+    out := try(git_ran(e.await(cmd.output(e))));
     if(!out.status.success(), {
-      return(.Err(dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, `git init --bare ${tmp} failed: ${_last_stderr_line(&out)}`)))));
+      return(.Err(dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, `git init --bare ${tmp} failed: ${git_failure_line(String.from_bytes(out.stderr.clone()))}`)))));
     });
     try(e.await(rename(Path.new(tmp.as_str()), Path.new(mirror.as_str()), e)));
     .Ok(mirror)
@@ -713,7 +786,7 @@ mirror_rev_parse :: (
       cmd = cmd.arg("--quiet");
       cmd = cmd.arg(candidates(i).as_str());
       i = (i + usize(1));
-      out := try(e.await(cmd.output(e)));
+      out := try(git_ran(e.await(cmd.output(e))));
       text := String.from_bytes(out.stdout.clone()).trim().to_string();
       if(out.status.success() && (text.len() > usize(0)), {
         return(.Ok(Option(String).Some(text)));
@@ -742,7 +815,7 @@ _mirror_has_commit :: (
     // `.output()`, not `.status()`: a MISS is the normal pre-fetch answer, and
     // `.status()` inherits stderr, so git's `fatal: Not a valid object name`
     // printed straight into the install output.
-    out := try(e.await(cmd.output(e)));
+    out := try(git_ran(e.await(cmd.output(e))));
     .Ok(out.status.success())
   })
 });
@@ -820,7 +893,7 @@ ensure_commit :: (
     one := try(e.await(_mirror_fetch(owned_mirror.clone(), owned_url.clone(), true, &kept, e)));
     // A refused login is not a missing commit: say so before trying more.
     if(!one.status.success() && is_auth_refusal(String.from_bytes(one.stderr.clone())), {
-      return(.Err(dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, auth_refusal_message(&owned_url))))));
+      return(.Err(dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, auth_refusal_message(&owned_url, String.from_bytes(one.stderr.clone())))))));
     });
     has_after_one := try(e.await(_mirror_has_commit(owned_mirror.clone(), owned_commit.clone(), e)));
     if(has_after_one, {
@@ -859,7 +932,7 @@ ensure_commit :: (
     keep = keep.arg("update-ref");
     keep = keep.arg(`refs/yo/${owned_commit}`.as_str());
     keep = keep.arg(owned_commit.as_str());
-    _ := try(e.await(keep.output(e)));
+    _ := try(git_ran(e.await(keep.output(e))));
     .Ok(())
   })
 });
@@ -902,13 +975,13 @@ _extract_tree :: (
     cmd = cmd.arg(owned_commit.as_str());
     cmd = cmd.arg("--");
     cmd = cmd.arg(".");
-    status := try(e.await(cmd.status(e)));
+    out := try(git_ran(e.await(cmd.output(e))));
     index_present := e.await(exists(Path.new(index.as_str()), e));
     if(index_present, {
       try(e.await(remove_file(Path.new(index.as_str()), e)));
     });
-    if(!status.success(), {
-      return(.Err(dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, `git checkout of ${owned_commit} failed`)))));
+    if(!out.status.success(), {
+      return(.Err(dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, `git checkout of ${owned_commit} failed: ${git_failure_line(String.from_bytes(out.stderr.clone()))}`)))));
     });
     .Ok(())
   })
@@ -1542,6 +1615,7 @@ export(
   TreeHash,
   compute_content_hash,
   git_command,
+  git_ran,
   GitAuth,
   https_authority,
   git_token_var,
@@ -1549,6 +1623,7 @@ export(
   git_remote_command,
   is_auth_refusal,
   auth_refusal_message,
+  git_failure_line,
   remote_failure_detail,
   git_remote_output,
   commit_from_ls_remote,

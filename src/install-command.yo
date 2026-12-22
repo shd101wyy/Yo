@@ -6,8 +6,9 @@
 //!   yo install
 //!   yo update [name…]
 //!
-//! `add` edits the manifest in place through `toml-edit.yo` (comments kept),
-//! then resolves and fetches like `install`. `install` and `update` run the
+//! `add` resolves and fetches like `install`, with its entry added to the
+//! manifest, and once that has succeeded writes the entry into the file in
+//! place through `toml-edit.yo` (comments kept). `install` and `update` run the
 //! resolver (`src/resolver.yo`): every git package's ref is decided against
 //! EVERY requirement on it across the dependency graph, the trees are
 //! fetched into the global cache, and `yo.lock` v3 is written. `--locked`
@@ -30,6 +31,7 @@
   MANIFEST_FILENAME,
   find_manifest,
   load_manifest,
+  parse_manifest,
   _is_valid_package_name,
   _invalid_package_name_message
 } :: import("./manifest.yo");
@@ -215,12 +217,45 @@ dependency_value_text :: (fn(source : &DependencySource) -> String)(
 // ---------------------------------------------------------------------------
 // Resolution + fetch
 // ---------------------------------------------------------------------------
-/// Resolve the manifest's dependency graph and fetch it (the resolver's
-/// `resolve_and_fetch`), then print where each package lives. `mode` is what
+/// One entry `yo add` or `yo update --latest` writes into `yo.toml`.
+ManifestEdit :: struct(
+  /// `dependencies` or `dev-dependencies`.
+  table : String,
+  name : String,
+  /// The entry's TOML value (`dependency_value_text`).
+  value : String,
+  /// Printed once the entry is in the file.
+  note : String
+);
+derive(ManifestEdit, Clone);
+/// `text`, the manifest at `path`, with every edit applied in order.
+apply_manifest_edits :: (
+  fn(
+    text : &String,
+    path : &String,
+    edits : &ArrayList(ManifestEdit),
+    ensures((edits.len() > usize(0)) || match(&r, .Ok(t) => (t.* == text.*), .Err(_) => false))
+  ) -> (r : Result(String, AnyError))
+)({
+  (edited : String) = text.clone();
+  for(edits, edit => {
+    edited = match(
+      set_entry(&edited, &edit.table, &edit.name, &edit.value),
+      .Ok(t) => t,
+      .Err(msg) => return(.Err(dyn(Box.new(`Error: ${path}: ${msg}`))))
+    );
+  });
+  .Ok(edited)
+});
+/// Resolve the dependency graph of `manifest` with `edits` applied and fetch
+/// it (the resolver's `resolve_and_fetch`), then print where each package
+/// lives. The edits are written into `yo.toml` last, so a resolution or a
+/// fetch that fails leaves the file and `yo.lock` as they were. `mode` is what
 /// `yo update` asked for (`Install` keeps every satisfying lock entry).
 install_dependencies :: (
   fn(
     manifest : &Manifest,
+    edits : &ArrayList(ManifestEdit),
     mode : &ResolveMode,
     locked : bool,
     offline : bool,
@@ -230,15 +265,35 @@ install_dependencies :: (
 )({
   owned_mode := mode.clone();
   owned_manifest := manifest.clone();
-  io.async((e : Io) => {
+  owned_edits := edits.clone();
+  io.async({ owned_mode, owned_manifest, owned_edits, locked, offline, verbose }(e : Io) => {
+    path := owned_manifest.path.clone();
+    (target : Manifest) = owned_manifest;
+    if(owned_edits.len() > usize(0), {
+      text := try(e.await(read_to_string(Path.new(path.as_str()), e)));
+      edited := try(apply_manifest_edits(&text, &path, &owned_edits));
+      target = match(
+        parse_manifest(&edited, &path),
+        .Ok(m) => m,
+        .Err(msg) => return(.Err(dyn(Box.new(`Error: ${msg}`))))
+      );
+    });
     options := ResolveOptions(mode : owned_mode.clone(), locked : locked, offline : offline, verbose : verbose, quiet : false, repair_store : true);
-    lock := try(e.await(resolve_and_fetch(&owned_manifest, options, e)));
+    lock := try(e.await(resolve_and_fetch(&target, options, e)));
     for(&lock.packages, p => {
       where_ := cond(
         p.is_git() => `${p.ref()} (${p.commit.substring(usize(0), usize(12))})`,
         true => p.path()
       );
       println(`  ${p.name} → ${where_}`);
+    });
+    if(owned_edits.len() > usize(0), {
+      // Read again: a fetch can take minutes, and an edit the user made
+      // meanwhile must survive.
+      current := try(e.await(read_to_string(Path.new(path.as_str()), e)));
+      written := try(apply_manifest_edits(&current, &path, &owned_edits));
+      try(e.await(write_string(Path.new(path.as_str()), written.as_str(), e)));
+      for(&owned_edits, edit => println(&edit.note));
     });
     .Ok(lock)
   })
@@ -260,8 +315,8 @@ AddOptions :: struct(
   rev : Option(String),
   verbose : bool
 );
-/// `yo add <spec>`: add one dependency to `yo.toml` (in place), then resolve
-/// and fetch every git dependency and write `yo.lock`.
+/// `yo add <spec>`: resolve and fetch every git dependency with the new one
+/// among them, write `yo.lock`, and add the entry to `yo.toml` (in place).
 run_add :: (
   fn(
     options : AddOptions,
@@ -358,7 +413,7 @@ run_add :: (
       latest := try(e.await(resolve_latest_tag(git_url.clone(), options.verbose, e)));
       source = match(
         latest,
-        .Err(msg) => return(.Err(dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, `${msg}\nEnsure the repository exists and is accessible: ${git_url}`))))),
+        .Err(msg) => return(.Err(dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, &msg))))),
         .Ok(tag_opt) => match(
           tag_opt,
           .Some(tag) => {
@@ -404,21 +459,16 @@ run_add :: (
       }),
       .None => ()
     );
-    text := try(e.await(read_to_string(Path.new(manifest.path.as_str()), e)));
-    edited := match(
-      set_entry(&text, table.clone(), dep_name.clone(), value.clone()),
-      .Ok(t) => t,
-      .Err(msg) => return(.Err(dyn(Box.new(`Error: ${manifest.path}: ${msg}`))))
+    edits := ArrayList(ManifestEdit).new();
+    edits.push(
+      ManifestEdit(
+        table : table.clone(),
+        name : dep_name.clone(),
+        value : value.clone(),
+        note : `Added ${dep_name} = ${value} to [${table}] in ${MANIFEST_FILENAME}`
+      )
     );
-    try(e.await(write_string(Path.new(manifest.path.as_str()), edited.as_str(), e)));
-    println(`Added ${dep_name} = ${value} to [${table}] in ${MANIFEST_FILENAME}`);
-    // Re-read: the edit is the source of truth for what gets fetched.
-    updated := match(
-      load_manifest(manifest.path.clone()),
-      .Ok(m) => m,
-      .Err(err) => return(.Err(dyn(Box.new(`Error: ${err.*.to_string()}`))))
-    );
-    _ := try(e.await(install_dependencies(&updated, ResolveMode.Install, false, false, options.verbose, e)));
+    _ := try(e.await(install_dependencies(&manifest, &edits, ResolveMode.Install, false, false, options.verbose, e)));
     println(`Done. Import it with import("${dep_name}").`);
     .Ok(())
   })
@@ -479,7 +529,7 @@ run_remove :: (
       .Err(err) => return(.Err(dyn(Box.new(`Error: ${err.*.to_string()}`))))
     );
     // Prunes the lock entry; nothing is fetched that is already cached.
-    _ := try(e.await(install_dependencies(&updated, ResolveMode.Install, false, false, verbose, e)));
+    _ := try(e.await(install_dependencies(&updated, ArrayList(ManifestEdit).new(), ResolveMode.Install, false, false, verbose, e)));
     println("Done.");
     .Ok(())
   })
@@ -503,23 +553,21 @@ InstallOptions :: struct(
 );
 /// `yo update --latest`: for each git dependency with a `version`
 /// requirement (the named ones, or all), look up the newest release tag and,
-/// when it is outside the current range, rewrite the range to `^X.Y.Z` in
-/// place. Returns the manifest re-read after the edits. One loop with awaits,
-/// every await a top-level statement.
+/// when it is outside the current range, raise the range to `^X.Y.Z`. Returns
+/// the edits, for `install_dependencies` to write once the new versions are
+/// fetched. One loop with awaits, every await a top-level statement.
 _bump_ranges_to_latest :: (
   fn(
     manifest : &Manifest,
     names : &ArrayList(String),
     verbose : bool,
     io : Io
-  ) -> Impl(Future(Result(Manifest, AnyError)))
+  ) -> Impl(Future(Result(ArrayList(ManifestEdit), AnyError)))
 )({
   owned_names := names.clone();
   owned_manifest := manifest.clone();
   io.async({ owned_manifest, owned_names, verbose }(e : Io) => {
-    text := try(e.await(read_to_string(Path.new(owned_manifest.path.as_str()), e)));
-    (edited : String) = text;
-    (changed : bool) = false;
+    edits := ArrayList(ManifestEdit).new();
     deps := owned_manifest.git_dependencies();
     (i : usize) = usize(0);
     while(i < deps.len(), {
@@ -572,26 +620,13 @@ _bump_ranges_to_latest :: (
             new_range := `^${sv.version_text()}`;
             value := dependency_value_text(DependencySource.Git(url.clone(), GitRequirement.Version(new_range.clone()), subdir.clone()));
             table := if(dep.dev, String.from("dev-dependencies"), String.from("dependencies"));
-            edited = match(
-              set_entry(edited.clone(), &table, dep.name.clone(), &value),
-              .Ok(t) => t,
-              .Err(msg) => return(.Err(dyn(Box.new(`Error: ${owned_manifest.path}: ${msg}`))))
-            );
-            changed = true;
-            println(`  ${dep.name}: "${range_text}" → "${new_range}" (${sv.tag})`);
+            note := `  ${dep.name}: "${range_text}" → "${new_range}" (${sv.tag}) in ${MANIFEST_FILENAME}`;
+            edits.push(ManifestEdit(table : table, name : dep.name.clone(), value : value, note : note));
           })
         );
       });
     });
-    if(!changed, {
-      return(.Ok(owned_manifest));
-    });
-    try(e.await(write_string(Path.new(owned_manifest.path.as_str()), edited.as_str(), e)));
-    match(
-      load_manifest(owned_manifest.path.clone()),
-      .Ok(m) => .Ok(m),
-      .Err(err) => .Err(dyn(Box.new(`Error: ${err.*.to_string()}`)))
-    )
+    .Ok(edits)
   })
 });
 /// `yo install`: resolve and fetch the dependency graph and write `yo.lock`
@@ -647,14 +682,11 @@ run_install :: (
       );
       i = (i + usize(1));
     });
-    // Read through `current`, which holds the manifest now: a v0.2.47 build
-    // read the aliased local as NULL
-    // (issues/fixed/a-cancelled-dup-drop-pair-zeroes-a-state-machine-slot-still-read.md).
-    (current : Manifest) = manifest;
+    (edits : ArrayList(ManifestEdit)) = ArrayList(ManifestEdit).new();
     if(options.latest, {
       println("Checking for newer releases...");
-      bumped := try(e.await(_bump_ranges_to_latest(&current, &options.names, options.verbose, e)));
-      current = bumped;
+      bumped := try(e.await(_bump_ranges_to_latest(&manifest, &options.names, options.verbose, e)));
+      edits = bumped;
     });
     mode := cond(
       !options.update => ResolveMode.Install,
@@ -665,7 +697,7 @@ run_install :: (
       println("Updating: re-resolving refs to the latest satisfying commits...");
     });
     println("Resolving dependencies...");
-    _ := try(e.await(install_dependencies(&current, &mode, options.locked, options.offline, options.verbose, e)));
+    _ := try(e.await(install_dependencies(&manifest, &edits, &mode, options.locked, options.offline, options.verbose, e)));
     println("Done.");
     .Ok(())
   })
@@ -679,6 +711,8 @@ export(
   parse_package_specifier,
   dependency_value_text,
   load_project_manifest,
+  ManifestEdit,
+  apply_manifest_edits,
   install_dependencies,
   AddOptions,
   run_add,

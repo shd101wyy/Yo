@@ -21,12 +21,17 @@ pragma(Pragma.SkipWasm32Wasi); // the store-reuse test spawns native git childre
   git_auth_for_url,
   is_auth_refusal,
   auth_refusal_message,
+  git_failure_line,
+  git_ran,
   fetch_package,
   git_command,
   set_tree_writable,
   remove_store_tree
 } :: import("../../src/fetch.yo");
 { assert, panic } :: import("std/assert");
+{ IoError } :: import("std/sys/errors");
+{ Command, Output } :: import("std/process/command");
+{ YoError } :: import("../../src/error.yo");
 { url_key } :: import("../../src/cache.yo");
 // ---------------------------------------------------------------------------
 // git_remote_url
@@ -156,18 +161,76 @@ test("is_auth_refusal: git's login failures, not other errors", {
   assert(is_auth_refusal(String.from("fatal: unable to access 'https://x/': The requested URL returned error: 403\n")), "403");
   assert(!is_auth_refusal(String.from("fatal: unable to access 'https://x/': Could not resolve host: x\n")), "DNS");
   assert(!is_auth_refusal(String.from("fatal: repository '/tmp/nope' does not exist\n")), "missing local repo");
+  assert(is_auth_refusal(String.from("git@forge.test.invalid: Permission denied (publickey).\nfatal: Could not read from remote repository.\n")), "a refused ssh key");
+  assert(!is_auth_refusal(String.from("fatal: could not create leading directories of '/x/y': Permission denied\n")), "a local file permission");
 });
-test("auth_refusal_message: names the variable to set, never a token", {
+test("auth_refusal_message: a missing or private repository, and the variable to set, never a token", {
   _ := env.set_var("GITHUB_TOKEN", "");
   _ := env.set_var("GH_TOKEN", "");
-  gh := auth_refusal_message(String.from("https://github.com/a/b"));
-  assert(gh.contains(String.from("set GITHUB_TOKEN")) && gh.contains(String.from("ssh URL")), gh.clone());
-  cb := auth_refusal_message(String.from("https://codeberg.org/a/b"));
-  assert(cb.contains(String.from("set YO_GIT_TOKEN_CODEBERG_ORG")), cb.clone());
+  challenge := String.from("remote: Invalid username or token.\nfatal: Authentication failed for 'https://github.com/a/b/'\n");
+  gh := auth_refusal_message(String.from("https://github.com/a/b"), &challenge);
+  assert(
+    gh == "the remote https://github.com/a/b asked for authentication: the repository does not exist, or it is private and no token was sent. Set GITHUB_TOKEN (or YO_GIT_TOKEN_GITHUB_COM) or use an ssh URL",
+    gh.clone()
+  );
+  cb := auth_refusal_message(String.from("https://codeberg.org/a/b"), &challenge);
+  assert(cb.contains(String.from("does not exist, or it is private")) && cb.contains(String.from("Set YO_GIT_TOKEN_CODEBERG_ORG")), cb.clone());
+  named := auth_refusal_message(String.from("https://user@forge.test.invalid/a/b"), &challenge);
+  assert(named.contains(String.from("does not exist, or it is private")) && named.contains(String.from("Configure git credentials")), named.clone());
   _ := env.set_var("YO_GIT_TOKEN_FORGE2_TEST_INVALID", "tok-123");
-  sent := auth_refusal_message(String.from("https://forge2.test.invalid/a/b"));
+  sent := auth_refusal_message(String.from("https://forge2.test.invalid/a/b"), &challenge);
   assert(sent.contains(String.from("refused the token in YO_GIT_TOKEN_FORGE2_TEST_INVALID")), sent.clone());
   assert(!sent.contains(String.from("tok-123")), "the token is never printed");
+  assert(!sent.contains(String.from("does not exist")), "a token was sent, and it is what was refused");
+  ssh := auth_refusal_message(String.from("git@forge.test.invalid:a/b"), String.from("git@forge.test.invalid: Permission denied (publickey).\r\nfatal: Could not read from remote repository.\n"));
+  assert(ssh.contains(String.from("(git@forge.test.invalid: Permission denied (publickey).)")) && ssh.contains(String.from("ssh agent")), ssh.clone());
+});
+test("git_failure_line: the line that names the cause, not git's closing advice", {
+  advice := String.from("fatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.\n");
+  missing := git_failure_line(`fatal: '/x/repo.git' does not appear to be a git repository\n${advice}`);
+  assert(missing == "fatal: '/x/repo.git' does not appear to be a git repository", missing.clone());
+  host := git_failure_line(`ssh: Could not resolve hostname x: Name or service not known\r\n${advice}`);
+  assert(host == "ssh: Could not resolve hostname x: Name or service not known", host.clone());
+  first := git_failure_line(String.from("remote: Repository not found.\nfatal: repository 'https://x/' not found\nhint: more\n"));
+  assert(first == "fatal: repository 'https://x/' not found", "the first fatal line, not the last line");
+  refused := git_failure_line(String.from("error: Server does not allow request for unadvertised object 1234\n\n"));
+  assert(refused == "error: Server does not allow request for unadvertised object 1234", "no fatal line: the last line");
+  assert(git_failure_line(&advice) == "fatal: Could not read from remote repository.", "nothing else to say");
+  assert(git_failure_line(String.new()) == "", "git said nothing");
+});
+test("git_ran: a git that cannot be started is an E1501 that names git", {
+  match(
+    git_ran(Result(Output, IoError).Err(IoError.NotFound)),
+    .Ok(_) => panic("expected an error"),
+    .Err(err) => match(
+      downcast(&err.*, YoError),
+      .None => panic("not a YoError"),
+      .Some(ye) => {
+        assert(match(&ye.diagnostics(usize(0)).code, .Some(c) => (c.* == "E1501"), .None => false), "the code");
+        assert(ye.diagnostics(usize(0)).message.starts_with("`git` was not found on PATH"), ye.diagnostics(usize(0)).message.clone());
+        assert(ye.diagnostics(usize(0)).help.is_some(), "says what to do");
+      }
+    )
+  );
+  match(
+    git_ran(Result(Output, IoError).Err(IoError.PermissionDenied)),
+    .Ok(_) => panic("expected an error"),
+    .Err(err) => assert(err.*.to_string().contains(String.from("`git` could not be run: ")), "any other spawn error")
+  );
+});
+test("git_command: git's messages are not translated", {
+  _ := env.set_var("LC_ALL", "fr_FR.UTF-8");
+  mut(cmd) := git_command();
+  cmd = cmd.arg("ls-remote");
+  cmd = cmd.arg("file:///nonexistent/owner/repo.git");
+  match(
+    io.await(cmd.output(io)),
+    .Err(_) => panic("git did not run"),
+    .Ok(out) => {
+      line := git_failure_line(String.from_bytes(out.stderr.clone()));
+      assert(line == "fatal: '/nonexistent/owner/repo.git' does not appear to be a git repository", line.clone());
+    }
+  );
 });
 // ---------------------------------------------------------------------------
 // compute_content_hash — the yo1 tree hash (lock v3)

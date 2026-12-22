@@ -571,6 +571,14 @@ from the moment that argument is evaluated until the call returns. So:
   `&mut` (E0910): in `sync(&mut a, eat(a))` the callee would see `a` after
   `eat` consumed it. Compute such an argument before the call:
   `n := eat(a.clone()); sync(&mut a, n)`.
+- A `&mut` reference passed whole lends what it refers to, as a written
+  `&mut` does. With `x : &mut P` and `next_id : (fn(p : &mut P) -> usize)`,
+  both `set(x, next_id(x))` and `x.items.push(next_id(x))` are E0910,
+  whatever `next_id` returns. Compute it first:
+  `id := next_id(x); x.items.push(id)`.
+- What a later call lends is what its signature says. A helper
+  `(fn(x : &mut P) -> &mut T)` lends all of `x`, even when it returns only
+  `x.b`, so `f(&x.a, helper(x))` is E0910 and `f(&x.a, &mut x.b)` is accepted.
 - Two places one call lends may not overlap when one of them is lent `&mut`
   (E0910): `s.push_str(s.as_str())`, `f(&mut p, &p.name)` and `swap(&mut x, &mut x)`
   are rejected, because the callee would write one while reading the other.

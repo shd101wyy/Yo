@@ -1093,7 +1093,7 @@ yo add ./libs/mylib               # a local path dependency
 yo add user/snapshot-yo --dev     # into [dev-dependencies]
 ```
 
-`yo add` edits `yo.toml` in place (comments and formatting are preserved), then resolves and fetches every git dependency and writes `yo.lock`. Without an `@…` the latest release tag is looked up with `git ls-remote --tags` and written as a caret range; a repository without release tags is pinned to its default branch by name. The import name defaults to the repository (or directory) name — override it with `--name`.
+`yo add` resolves and fetches every git dependency with the new one among them, writes `yo.lock`, and adds the entry to `yo.toml` in place (comments and formatting are preserved). When the resolution or a fetch fails, both files stay as they were. Without an `@…` the latest release tag is looked up with `git ls-remote --tags` and written as a caret range; a repository without release tags is pinned to its default branch by name. The import name defaults to the repository (or directory) name — override it with `--name`.
 
 `yo remove <name>` deletes the entry and prunes `yo.lock`.
 
@@ -1123,7 +1123,7 @@ One flat import namespace per project means one version per dependency name, so 
 | `--locked` | Fail (rc 1, printing the differences) if resolution would change `yo.lock` — for CI, where a lock drift should be a review, not a silent update |
 | `--offline` | Fail if resolution would need the network (a tag list, a commit, a clone the cache lacks) |
 | `--frozen` | Both |
-| `yo update --latest` | Before resolving, look up each named dependency's newest release and, when it is outside the current `version` range, rewrite the range in `yo.toml` to `^X.Y.Z` |
+| `yo update --latest` | Before resolving, look up each named dependency's newest release and, when it is outside the current `version` range, raise the range in `yo.toml` to `^X.Y.Z`; a failed resolution or fetch leaves the file as it was |
 
 `yo build` accepts `--locked`, `--offline` and `--frozen` too, with the same meaning: `yo build --locked` fails with E1503 when `yo.lock` no longer satisfies `yo.toml`, exactly as `yo install --locked` does.
 
@@ -1131,14 +1131,14 @@ One flat import namespace per project means one version per dependency name, so 
 
 #### Authentication and retries
 
-`yo` runs `git` with prompts disabled, so a remote that asks for a login fails instead of waiting for an answer. For an HTTPS remote, `yo` sends a token from the environment when one is set:
+A git dependency needs `git` on `PATH`; a path dependency does not. `yo` runs `git` with prompts disabled, so a remote that asks for a login fails instead of waiting for an answer. For an HTTPS remote, `yo` sends a token from the environment when one is set:
 
 | Variable | Sent to |
 | --- | --- |
 | `YO_GIT_TOKEN_<HOST>` | that host; `<HOST>` is the host name upper-cased with every other character as `_` (`YO_GIT_TOKEN_CODEBERG_ORG` for `codeberg.org`) |
 | `GITHUB_TOKEN`, then `GH_TOKEN` | `github.com` (in GitHub Actions, `GITHUB_TOKEN: ${{ github.token }}` in the step's `env`) |
 
-The token reaches `git` through the environment as an `Authorization` header, never on a command line, and no message prints it. A remote that still asks for a login fails with E1501 saying which variable to set, or that the remote refused the token it was given; an ssh URL (`git@github.com:user/repo.git`) uses your ssh keys instead. Your own git configuration (credential helpers, `url.<base>.insteadOf`) is still consulted. A network fetch that fails for any other reason is tried once more after two seconds.
+The token reaches `git` through the environment as an `Authorization` header, never on a command line, and no message prints it. A remote that still asks for a login fails with E1501. When no token was sent, the message says that the repository does not exist or is private, and which variable to set: GitHub answers an anonymous request the same way in both cases. When one was sent, it says that the remote refused it. An ssh URL (`git@github.com:user/repo.git`) uses your ssh keys instead. Your own git configuration (credential helpers, `url.<base>.insteadOf`) is still consulted. A network fetch that fails for any other reason is tried once more after two seconds.
 
 #### Dependencies in CI
 
@@ -1340,7 +1340,7 @@ Options:
   -v, --verbose              Show detailed progress
 ```
 
-Edits `yo.toml` in place, then runs `yo install`. Requires a `yo.toml` in the current directory or above it (`yo init` creates one).
+Does what `yo install` does with the new entry added, then writes the entry into `yo.toml` in place; a failure leaves `yo.toml` and `yo.lock` as they were. Requires a `yo.toml` in the current directory or above it (`yo init` creates one).
 
 ## `yo remove` Reference
 
