@@ -466,9 +466,10 @@ test("an element borrow beside a variable holding a closure is rejected", {
       _len := xs.len();
       v.* = String.from("w");
     });
-    // A closure that borrows `xs` is second-class (decision 43), so the
-    // by-value move is rejected before the element-borrow overlap itself.
-    comptime_expect_error(_write_through(&mut xs(usize(0)), cb), "second-class and cannot be moved into a by-value");
+    // P4-1: the borrowing closure fills the by-value slot (`_write_through`),
+    // so the element-borrow overlap itself is what rejects the call: `xs` is
+    // lent `&mut` while `cb`'s `&` capture of `xs` is live (E0911).
+    comptime_expect_error(_write_through(&mut xs(usize(0)), cb), "`cb` borrows `xs` with `&` and is still live");
   };
   assert(xs.len() == usize(1), "nothing ran");
 });

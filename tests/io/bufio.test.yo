@@ -16,6 +16,9 @@ pragma(Pragma.AllowUnsafe);
 { Path } :: import("std/path");
 { remove_file } :: import("std/fs/dir");
 { write_string } :: import("std/fs/file");
+{ IoError } :: import("std/sys/errors");
+{ Cell } :: import("std/sync/cell");
+{ yield_now } :: import("std/async/waker");
 
 // Each test installs its bundle INLINE (t_exn/t_e): a ctl handler is
 // frame-bound, and the previous fn-returned record escaped its install frame —
@@ -343,4 +346,130 @@ test("BufReader.into_inner and BufWriter.into_parts give the inner value back", 
   assert(g2.position() == i64(7), "the File comes back at the position the buffer reached");
   io.await(g2.close(io)).expect("unexpected error");
   io.await(remove_file(&path, io)).expect("unexpected error");
+});
+
+// Two tasks sharing one wrapper on one thread interleave at every await
+// (issues/fixed/2026-12-20-bufwriter-flush-clears-bytes-written-during-its-suspension.md).
+// `_SlowSink` suspends twice before it takes the bytes, as a socket with a
+// full send buffer does, and counts what it was handed; `_SlowSource`
+// suspends twice and then hands out the next `chunk` bytes of 0, 1, 2, …
+_SlowSink :: struct(_count : Rc(Cell(usize)));
+impl(
+  _SlowSink,
+  Write(
+    write : (fn(self : &Self, buf : &[u8], io : Io) -> Impl(Future(Result(usize, IoError))))(
+      io.async({ count : Rc.clone(self._count), buf }(io : Io) => {
+        io.await(yield_now(io));
+        io.await(yield_now(io));
+        n := buf.len();
+        count.*.set(count.*.get() + n);
+        .Ok(n)
+      })
+    ),
+    flush : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, IoError))))(
+      io.async((io : Io) => .Ok(()))
+    )
+  )
+);
+_SlowSource :: struct(_next : Rc(Cell(usize)), _chunk : usize);
+impl(
+  _SlowSource,
+  Read(
+    read : (fn(self : &Self, buf : &mut [u8], io : Io) -> Impl(Future(Result(usize, IoError))))(
+      io.async({ next : Rc.clone(self._next), chunk : self._chunk, buf : &mut buf.* }(io : Io) => {
+        io.await(yield_now(io));
+        io.await(yield_now(io));
+        n := cond((buf.len() < chunk) => buf.len(), true => chunk);
+        (mut(i) : usize) = usize(0);
+        while(i < n, i = (i + usize(1)), {
+          buf(i) = u8(next.*.get() + i);
+        });
+        next.*.set(next.*.get() + n);
+        .Ok(n)
+      })
+    )
+  )
+);
+test("BufWriter: a write during a flush's suspension is delivered, not cleared", {
+  count := Rc.new(Cell(usize).new(usize(0)));
+  bw := Rc.new(BufWriter(_SlowSink).with_capacity(_SlowSink(_count : Rc.clone(count)), usize(64)));
+  io.await(bw.*.write("abc".as_bytes(), io)).expect("unexpected error");
+  bw_a := Rc.clone(bw);
+  flusher := io.spawn(
+    io.async({ bw_a : Rc.clone(bw_a) }(io : Io) => {
+      io.await(bw_a.*.flush(io)).expect("unexpected error");
+      return(());
+    })
+  );
+  bw_b := Rc.clone(bw);
+  writer := io.spawn(
+    io.async({ bw_b : Rc.clone(bw_b) }(io : Io) => {
+      n := io.await(bw_b.*.write("XYZ".as_bytes(), io)).expect("unexpected error");
+      assert(n == usize(3), "the write is acknowledged");
+      return(());
+    })
+  );
+  flusher.await();
+  writer.await();
+  io.await(bw.*.flush(io)).expect("unexpected error");
+  assert(bw.*.buffered() == usize(0), "nothing is left buffered");
+  assert(count.*.get() == usize(6), "every acknowledged byte reaches the inner writer, once");
+});
+test("BufWriter: two overlapping flushes deliver each byte once", {
+  count := Rc.new(Cell(usize).new(usize(0)));
+  bw := Rc.new(BufWriter(_SlowSink).with_capacity(_SlowSink(_count : Rc.clone(count)), usize(64)));
+  io.await(bw.*.write("abcdef".as_bytes(), io)).expect("unexpected error");
+  bw_a := Rc.clone(bw);
+  first := io.spawn(
+    io.async({ bw_a : Rc.clone(bw_a) }(io : Io) => {
+      io.await(bw_a.*.flush(io)).expect("unexpected error");
+      return(());
+    })
+  );
+  bw_b := Rc.clone(bw);
+  second := io.spawn(
+    io.async({ bw_b : Rc.clone(bw_b) }(io : Io) => {
+      io.await(bw_b.*.flush(io)).expect("unexpected error");
+      return(());
+    })
+  );
+  first.await();
+  second.await();
+  assert(bw.*.buffered() == usize(0), "nothing is left buffered");
+  assert(count.*.get() == usize(6), "the prefix in flight is not sent twice");
+});
+test("BufReader: two reads that both refill deliver every byte once, in order", {
+  next := Rc.new(Cell(usize).new(usize(0)));
+  br := Rc.new(BufReader(_SlowSource).with_capacity(_SlowSource(_next : Rc.clone(next), _chunk : usize(4)), usize(4)));
+  got_a := Rc.new(Cell(usize).new(usize(99)));
+  got_b := Rc.new(Cell(usize).new(usize(99)));
+  br_a := Rc.clone(br);
+  ga := Rc.clone(got_a);
+  reader_a := io.spawn(
+    io.async({ br_a : Rc.clone(br_a), ga : Rc.clone(ga) }(io : Io) => {
+      mut(two) := _zeroed(usize(2));
+      n := io.await(br_a.*.read(&mut two.*, io)).expect("unexpected error");
+      assert(n == usize(2), "the first read is served two bytes");
+      ga.*.set(usize(two(usize(0))));
+      return(());
+    })
+  );
+  br_b := Rc.clone(br);
+  gb := Rc.clone(got_b);
+  reader_b := io.spawn(
+    io.async({ br_b : Rc.clone(br_b), gb : Rc.clone(gb) }(io : Io) => {
+      mut(two) := _zeroed(usize(2));
+      n := io.await(br_b.*.read(&mut two.*, io)).expect("unexpected error");
+      assert(n == usize(2), "the second read is served two bytes");
+      gb.*.set(usize(two(usize(0))));
+      return(());
+    })
+  );
+  reader_a.await();
+  reader_b.await();
+  // The two reads took bytes 0-1 and 2-3 between them; the next read gets 4.
+  assert(((got_a.*.get() == usize(0)) && (got_b.*.get() == usize(2))) || ((got_a.*.get() == usize(2)) && (got_b.*.get() == usize(0))), "the two reads got the first four bytes");
+  mut(one) := _zeroed(usize(1));
+  n := io.await(br.*.read(&mut one.*, io)).expect("unexpected error");
+  assert((n == usize(1)) && (one(usize(0)) == u8(4)), "no byte the inner reader produced is dropped or skipped");
 });

@@ -310,3 +310,92 @@ test("a returning earlier cond arm drops the value a later condition moves", {
   got := _disposes_flags(_cond_return_moves);
   assert(got == i32(99), `1 value x 99 calls, got ${got.to_string()}`);
 });
+// ── a short circuit inside a condition that is a BLOCK ────────────────────
+// A `cond` condition's drops are pushed onto the pending list by the
+// condition emitter, and a condition that is a block pushes the same list
+// again in `generate_begin`. The short circuit's in-branch flush and an early
+// `return` emit every matching pending entry, so each temporary of the
+// right operand was dropped twice: a double free that ASan reports as a
+// heap-use-after-free, and a dispose count twice the right one. A run-time
+// `ensures` and `requires` are spliced as `cond({ P } => (), true => panic)`,
+// so every contract with a short circuit making owning temporaries had it
+// (issues/fixed/2026-12-21-a-run-time-ensures-drops-the-temporaries-of-a-short-circuit-right-operand-twice.md).
+// Each evaluation of the right operand makes TWO `Tracked`s (`_mk` and the
+// `_twin` of it), both lent to the next call, as in the reproducer.
+_twin :: (fn(t : &Tracked) -> Tracked)(Tracked(c : Rc.clone(&t.c), v : t.v));
+_peek :: (fn(t : &Tracked) -> bool)(t.v == i32(2));
+// `_disposes_flags` passes `a` true on 66 of its 99 calls and `b` true on 33.
+_ensures_and :: (
+  fn(
+    c : &Rc(Counter),
+    a : bool,
+    _b : bool,
+    ensures(r == (a && _peek(&_twin(&_mk(c, i32(2))))))
+  ) -> (r : bool)
+)(
+  a
+);
+_ensures_or :: (
+  fn(
+    c : &Rc(Counter),
+    _a : bool,
+    b : bool,
+    ensures(r == (b || _peek(&_twin(&_mk(c, i32(2))))))
+  ) -> (r : bool)
+)(
+  true
+);
+_requires_and :: (
+  fn(
+    c : &Rc(Counter),
+    a : bool,
+    _b : bool,
+    requires(a == (a && _peek(&_twin(&_mk(c, i32(2))))))
+  ) -> bool
+)(
+  a
+);
+_cond_block_and :: (fn(c : &Rc(Counter), a : bool, _b : bool) -> bool)(
+  cond({ a && _peek(&_twin(&_mk(c, i32(2)))) } => true, true => false)
+);
+_while_block_and :: (fn(c : &Rc(Counter), a : bool, _b : bool) -> bool)({
+  (mut(n) : i32) = i32(0);
+  while({ (n < i32(1)) && a && _peek(&_twin(&_mk(c, i32(2)))) }, {
+    n = (n + i32(1));
+  });
+  n == i32(1)
+});
+// An early `return` inside a block condition releases the block's local once.
+_cond_block_return :: (fn(c : &Rc(Counter), a : bool, _b : bool) -> bool)({
+  cond({
+    t := _mk(c, i32(1));
+    if(a, {
+      return(true);
+    });
+    t.v == i32(1)
+  } => true, true => false)
+});
+test("a run-time ensures drops the temporaries of an && right operand once", {
+  got := _disposes_flags(_ensures_and);
+  assert(got == i32(132), `2 values x 66 calls, got ${got.to_string()}`);
+});
+test("a run-time ensures drops the temporaries of an || right operand once", {
+  got := _disposes_flags(_ensures_or);
+  assert(got == i32(132), `2 values x 66 calls, got ${got.to_string()}`);
+});
+test("a run-time requires drops the temporaries of an && right operand once", {
+  got := _disposes_flags(_requires_and);
+  assert(got == i32(132), `2 values x 66 calls, got ${got.to_string()}`);
+});
+test("a cond condition block drops the temporaries of an && right operand once", {
+  got := _disposes_flags(_cond_block_and);
+  assert(got == i32(132), `2 values x 66 calls, got ${got.to_string()}`);
+});
+test("a while condition block drops the temporaries of an && right operand once", {
+  got := _disposes_flags(_while_block_and);
+  assert(got == i32(132), `2 values x 66 calls, got ${got.to_string()}`);
+});
+test("an early return inside a cond condition block drops the block's local once", {
+  got := _disposes_flags(_cond_block_return);
+  assert(got == i32(99), `1 value x 99 calls, got ${got.to_string()}`);
+});

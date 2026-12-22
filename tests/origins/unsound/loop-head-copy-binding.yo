@@ -1,0 +1,18 @@
+// expect: E0911
+// `n := last` at the loop's head holds, from the second iteration on, the borrow of `s` the bottom
+// stores into `last`: `push_str` reallocates `s` while `n` is live, a heap-use-after-free (issues/fixed/2026-12-21-a-holder-copied-at-a-loop-head-misses-the-loan-its-source-takes-on-the-back-edge.md).
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+main :: (fn() -> unit)({
+  mut(s) := String.from("hello");
+  mut(last) := Option(&str).None;
+  mut(i) := i64(0);
+  while(i < i64(40), {
+    n := last;
+    s.push_str("0123456789abcdef");
+    match(n, .Some(r) => println(`OUT: ${r}`), .None => ());
+    last = .Some(s.as_str());
+    i = (i + i64(1));
+  });
+});
+export(main);

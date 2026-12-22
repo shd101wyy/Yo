@@ -201,7 +201,7 @@ _stable_id_module_stem :: (fn(module_path : &String) -> String)({
   if((p.len() > usize(3)) && p.ends_with(String.from(".yo")), {
     p = p.substring(usize(0), p.len() - usize(3));
   });
-  segments := p.split("/");
+  segments := p.split("/").map(piece => piece.to_string()).collect(ArrayList(String));
   out := String.new();
   (start_at : usize) = cond(
     (segments.len() >= usize(2)) => (segments.len() - usize(2)),
@@ -533,7 +533,7 @@ stable_id_module_path :: (fn(id : &String) -> Option(String))(
   match(
     g_stable_id_owner.with({ id : &id.* }(m) => m.get(id).cloned()),
     .Some(key) => {
-      segs := key.split(":");
+      segs := key.split(":").map(piece => piece.to_string()).collect(ArrayList(String));
       n := segs.len();
       anchored := ((n >= usize(4)) && match(segs.get(n - usize(3)).cloned(), .Some(s) => s.starts_with("@"), .None => false));
       keep := cond(anchored => (n - usize(3)), (n >= usize(3)) => (n - usize(2)), true => usize(0));
@@ -1281,13 +1281,17 @@ _digit_value :: (fn(b : u8, base : i64) -> Option(i64))(
   )
 );
 // Parse `bytes[start..]` as a non-negative integer in the given base.
-// Returns None if the slice is empty or contains an invalid digit.
+// Returns None if the slice is empty, contains an invalid digit, or the
+// magnitude is above `u64.MAX` — all the 64 bits this compiler holds for a
+// compile-time integer, the same "not representable" the decimal path
+// returns (the wrapping accumulator this used reported the low 64 bits of
+// anything above it, a silent wrap).
 _parse_prefixed_int :: (fn(bytes : &String, start : usize, base : i64) -> Option(i64))({
   n := bytes.len();
   cond(
     (start >= n) => .None,
     true => {
-      (result : i64) = i64(0);
+      (result : u64) = u64(0);
       (i : usize) = start;
       (ok : bool) = true;
       while((i < n) && ok, {
@@ -1297,11 +1301,29 @@ _parse_prefixed_int :: (fn(bytes : &String, start : usize, base : i64) -> Option
             match(
               _digit_value(b, base),
               .Some(d) => {
-                // The accumulator wraps through i64's boundary on purpose:
-                // u64-range literals (2^63 and above) are legal and are
-                // carried as the i64 MIN-side bit pattern, exactly like the
-                // comptime integer domain.
-                result = (result.wrapping_mul(base)).wrapping_add(d);
+                // The magnitude accumulates in `u64` with CHECKED
+                // arithmetic, so at or below `u64.MAX` the result is the
+                // magnitude's `i64` bit pattern — what the old wrapping
+                // `i64` accumulator gave: u64-range literals (2^63 and
+                // above) stay legal and carry the MIN-side pattern, exactly
+                // like the comptime integer domain. Above `u64.MAX` the
+                // checked step returns `.None`, where the wrapping
+                // accumulator silently wrapped.
+                match(
+                  result.checked_mul(u64(base)),
+                  .Some(m) => match(
+                    m.checked_add(u64(d)),
+                    .Some(s) => {
+                      result = s;
+                    },
+                    .None => {
+                      ok = false;
+                    }
+                  ),
+                  .None => {
+                    ok = false;
+                  }
+                );
               },
               .None => {
                 ok = false;
@@ -1313,7 +1335,7 @@ _parse_prefixed_int :: (fn(bytes : &String, start : usize, base : i64) -> Option
         );
         i = (i + usize(1));
       });
-      cond(ok => .Some(result), true => .None)
+      cond(ok => .Some(i64(result)), true => .None)
     }
   )
 });
@@ -1328,12 +1350,14 @@ _parse_prefixed_int :: (fn(bytes : &String, start : usize, base : i64) -> Option
 ///
 /// Returns `None` if the raw string cannot be parsed.
 ///
-/// **This is a BIT-PATTERN parser, deliberately not a range-checked one.**
+/// **This is a BIT-PATTERN parser, deliberately not a range-checked one — up
+/// to the 64 bits the compiler holds.**
 /// Comptime integers are carried as `i64`, so a `u64`/`usize` literal above
 /// `i64.MAX` is represented by its NEGATIVE two's-complement pattern —
 /// `18446744073709551615` must come back as `i64(-1)`, and every range check
 /// reads it back as a sign + `u64` magnitude (`integer_value_fits_type`,
-/// src/types/utils.yo). The prefixed forms have always wrapped.
+/// src/types/utils.yo). The prefixed forms wrapped through the `i64`
+/// boundary the same way the decimal one did.
 ///
 /// It therefore must NOT use `String.parse(i64)`, which is the public std API
 /// and follows Rust: it REJECTS anything outside `i64`. The decimal path parses
@@ -1360,7 +1384,45 @@ parse_raw_int :: (fn(raw : &String) -> Option(i64))({
     )
   )
 });
-export(parse_raw_int);
+/// The magnitude of a `comptime_int` `IntLit` text. A `comptime_int` carries
+/// the canonical decimal text of its TRUE value (VERDICTS-124): a leading `-`
+/// is the sign and only a true negative has one, and the rest is a magnitude
+/// of at most `u64.MAX`. The value lives in the window
+/// -9223372036854775808..=18446744073709551615 until std has big naturals.
+/// `.None` for a text that is not an integer of at most 64 bits of
+/// magnitude; a fold treats it as an unknown value.
+comptime_int_magnitude :: (
+  fn(
+    raw : &String,
+    ensures(match(&r, .None => true, .Some(_) => (raw.len() > usize(0))))
+  ) -> (r : Option(u64))
+)({
+  digits := cond(
+    raw.starts_with(`-`) => raw.substring(usize(1), raw.len()),
+    true => raw.clone()
+  );
+  // A magnitude with its own sign (`--5`) is no `comptime_int` text.
+  cond(
+    digits.starts_with(`-`) => Option(u64).None,
+    true => match(parse_raw_int(&digits), .Some(bits) => Option(u64).Some(u64(bits)), .None => Option(u64).None)
+  )
+});
+/// The canonical `comptime_int` text of the true value with sign `negative`
+/// and magnitude `mag` (VERDICTS-124): plain decimal digits, `-` only for a
+/// true negative, never `-0`.
+comptime_int_text :: (
+  fn(
+    negative : bool,
+    mag : u64,
+    ensures(r.starts_with(`-`) == (negative && (mag != u64(0))))
+  ) -> (r : String)
+)(
+  cond(
+    (negative && (mag != u64(0))) => `-${mag.to_string()}`,
+    true => mag.to_string()
+  )
+);
+export(parse_raw_int, comptime_int_magnitude, comptime_int_text);
 export(hex_digit_value, UnicodeEscape, scan_unicode_escape, surrogate_escape_error_message, interpolation_body_end);
 export(
   generate_temp_variable_name_prefix,

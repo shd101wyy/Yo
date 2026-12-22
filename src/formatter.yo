@@ -4079,7 +4079,7 @@ _fence_prefix :: (fn(line : &String, in_comment : bool) -> Option(String))({
 /// a checked Yo block: `yo` first, and no `ignore` word. `.Some(true)` is a
 /// `yo ignore` block (left as written), `.None` any other language.
 _yo_fence_info :: (fn(info : &String) -> Option(bool))({
-  words := info.trim().split(" ");
+  words := info.trim().to_string().split(" ").map(piece => piece.to_string()).collect(ArrayList(String));
   first := match(words.get(usize(0)).cloned(), .Some(w) => w, .None => String.new());
   if(first != "yo", {
     return(Option(bool).None);
@@ -4100,7 +4100,7 @@ _yo_fence_info :: (fn(info : &String) -> Option(bool))({
 /// whose info string says `yo ignore` is left as written; any other ```yo
 /// block must parse (a parse failure is the `.Err`, with the block's line).
 format_yo_fences :: (fn(text : &String, file : &String, in_comment : bool) -> Result(String, AnyError))({
-  lines := text.split("\n");
+  lines := text.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
   out := ArrayList(String).new();
   (i : usize) = usize(0);
   while(i < lines.len(), {
@@ -4116,7 +4116,7 @@ format_yo_fences :: (fn(text : &String, file : &String, in_comment : bool) -> Re
             .Some(ignore) => {
               // The closing fence: the next line with the same prefix whose
               // rest is exactly ``` (trailing spaces allowed).
-              base := pre.trim_end();
+              base := pre.trim_end().to_string();
               (j : usize) = (i + usize(1));
               (close : Option(usize)) = Option(usize).None;
               (consistent : bool) = true;
@@ -4124,13 +4124,13 @@ format_yo_fences :: (fn(text : &String, file : &String, in_comment : bool) -> Re
                 lj := match(lines.get(j).cloned(), .Some(l) => l, .None => String.new());
                 (lj_rest : Option(String)) = cond(
                   lj.starts_with(pre.clone()) => Option(String).Some(lj.substring(pre.len(), lj.len())),
-                  (lj.trim_end() == base) => Option(String).Some(String.new()),
-                  (!in_comment && (lj.trim().len() == usize(0))) => Option(String).Some(String.new()),
+                  (lj.trim_end().to_string() == base) => Option(String).Some(String.new()),
+                  (!in_comment && (lj.trim().to_string().len() == usize(0))) => Option(String).Some(String.new()),
                   true => Option(String).None
                 );
                 match(
                   lj_rest,
-                  .Some(r) => if(r.trim_end() == "```", {
+                  .Some(r) => if(r.trim_end().to_string() == "```", {
                     close = Option(usize).Some(j);
                   }),
                   .None => {
@@ -4153,9 +4153,9 @@ format_yo_fences :: (fn(text : &String, file : &String, in_comment : bool) -> Re
                     );
                   });
                   src := `${body.join("\n")}\n`;
-                  formatted := try(format_yo_source(&src, `${file}:${(i + usize(2)).to_string()}`)).trim_end();
+                  formatted := try(format_yo_source(&src, `${file}:${(i + usize(2)).to_string()}`)).trim_end().to_string();
                   out.push(line.clone());
-                  fl := formatted.split("\n");
+                  fl := formatted.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
                   (fi : usize) = usize(0);
                   while(fi < fl.len(), fi = (fi + usize(1)), {
                     f := match(fl.get(fi).cloned(), .Some(x) => x, .None => String.new());

@@ -21,10 +21,13 @@
 //!
 //! ## Stability
 //!
-//! unstable: the value is an `UnsafeCell(T)` (the prelude's interior-mutability
-//! primitive) in a `Box` of its own (one allocation), as `RefCell`'s is, until
-//! the cell is stored inline. `issues/fixed/2026-10-23-should-yo-add-a-flagless-cell.md`
-//! records the decision.
+//! unstable: the cell is a newtype over an inline `UnsafeCell(T)` (the
+//! prelude's interior-mutability primitive): no allocation, and a `&Cell(T)` is
+//! passed as the caller's address, so `set` through it reaches the caller's
+//! cell. A reference in the payload (`Cell(Option(&(T, p)))`) is invariant: a
+//! store through `&` must stay within the origin the cell's type carries.
+//! `issues/fixed/2026-10-23-should-yo-add-a-flagless-cell.md` records the
+//! decision.
 pragma(Pragma.AllowUnsafe);
 
 /// A `Copy` value that is read and replaced through shared handles on one
@@ -32,18 +35,20 @@ pragma(Pragma.AllowUnsafe);
 ///
 /// - `get()` copies the value out; `set(v)` stores `v`; `replace(v)` stores
 ///   `v` and returns the old value; `take()` stores `T`'s default and returns
-///   the old value.
+///   the old value. There is no `into_inner`: `T` is `Copy`, so `get()` is
+///   the value, and a generic `T` result owes an `ensures` that a `Copy`
+///   bound cannot state.
+/// - The value is stored inline (no allocation); `T` may hold a reference
+///   (`Cell(Option(&(Node, p)))`), whose origin is invariant under the cell.
 ///
 /// A `Cell` is `Send` when `T` is and never `Sync`, so `Arc(Cell(T))` is
 /// rejected: across threads, use an atomic or a `Mutex(T)`.
 Cell :: (fn(comptime(T) : Type, where(T <: Copy)) -> comptime(Type))(
-  struct(
-    _slot : Box(UnsafeCell(T))
-  )
+  newtype(_value : UnsafeCell(T))
 );
 // A write through one handle is a plain store: two threads reaching one cell
 // would race on it (the `UnsafeCell` is not `Sync` either). `Send` derives
-// from `T` (the `Box` owns the slot).
+// from `T` (the cell owns its value inline).
 impl(generic(T : Type), where(T <: Copy), Cell(T), !Sync());
 
 impl(
@@ -51,14 +56,15 @@ impl(
   where(T <: Copy),
   Cell(T),
   /// A new cell holding `value`.
-  new : (fn(value : T) -> Self)(Self(_slot : Box.new(UnsafeCell(T).new(value)))),
-  /// The value's place, inside the cell's `UnsafeCell`.
-  _ptr : (fn(self : &Self, ensures(r == UnsafeCell(T).raw_get(addr_of(self._slot.*)))) -> (r : *T))(UnsafeCell(T).raw_get(addr_of(self._slot.*))),
+  new : (fn(value : T) -> Self)(Self(_value : UnsafeCell(T).new(value))),
+  /// The value's place, inside the cell's `UnsafeCell` (the receiver is
+  /// pointer-passed, so this is the caller's cell).
+  _ptr : (fn(self : &Self, ensures(r == UnsafeCell(T).raw_get(addr_of(self._value)))) -> (r : *T))(UnsafeCell(T).raw_get(addr_of(self._value))),
   /// A copy of the value.
   get : (fn(self : &Self) -> T)(__yo_ptr_read(self._ptr())),
   /// Store `value`.
   set : (fn(self : &Self, value : T) -> unit)({
-    // SAFETY: the slot is the cell's live `Box`, `T` is `Copy` (nothing to
+    // SAFETY: the slot is the cell's own storage, `T` is `Copy` (nothing to
     // drop), and no reference to the value is ever handed out.
     __yo_ptr_write(self._ptr(), value);
   }),

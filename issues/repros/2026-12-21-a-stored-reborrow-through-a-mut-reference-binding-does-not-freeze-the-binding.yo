@@ -1,0 +1,19 @@
+// A value joined into a holder through a `&mut` reference binding
+// (`last = .Some(a.as_str())`, `a := &mut x`) does not freeze the binding:
+// a write through `a` while `last` is live is accepted, and here
+// `push_str` frees the buffer `last` points into.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+main :: (fn() -> unit)({
+  mut(x) := String.from("hello");
+  a := &mut x;
+  mut(last) := Option(&str).None;
+  last = .Some(a.as_str());
+  mut(i) := i32(0);
+  while(i < i32(40), {
+    a.push_str("0123456789abcdef");
+    i = (i + i32(1));
+  });
+  match(last, .Some(r) => println(r), .None => ());
+});
+export(main);

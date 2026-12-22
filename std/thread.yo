@@ -121,12 +121,12 @@ impl(
 /// so detach-on-drop runs exactly once
 /// (issues/fixed/thread-join-was-re-callable-and-handles-leaked.md), and a
 /// copy is E0901. Lend it with `&t`; `join` takes `self : &Self` and marks the
-/// handle joined inside the box, so a `Thread` is never `Sync`. To join from
-/// elsewhere, move the handle there.
+/// handle joined inside the `UnsafeCell`, so a `Thread` is never `Sync`. To
+/// join from elsewhere, move the handle there.
 Thread :: (
   fn(comptime(T) : Type, where(T <: Send)) -> comptime(Type)
 )(
-  struct(_cell : Box(_ThreadState(T)))
+  struct(_cell : Box(UnsafeCell(_ThreadState(T))))
 );
 impl(generic(T : Type), where(T <: Send), Thread(T), !Sync());
 impl(
@@ -149,8 +149,10 @@ impl(
       ()
     });
     raw := __yo_thread_spawn(relay);
-    Self(_cell : Box.new(_ThreadState(T)(_handle : raw, _joined : false, _result : chan)))
+    Self(_cell : Box.new(UnsafeCell(_ThreadState(T)).new(_ThreadState(T)(_handle : raw, _joined : false, _result : chan))))
   }),
+  /// The thread state's place, inside the `UnsafeCell`.
+  _state : (fn(self : &Self, ensures(r == UnsafeCell(_ThreadState(T)).raw_get(addr_of(self._cell.*)))) -> (r : *_ThreadState(T)))(UnsafeCell(_ThreadState(T)).raw_get(addr_of(self._cell.*))),
   /// Block the current thread until this thread completes, and return what its
   /// body produced. Panics on a second call: joining a thread twice is
   /// undefined behaviour in every threading API underneath (`pthread_join` on
@@ -158,24 +160,25 @@ impl(
   ///
   /// At `T = unit` this reads as the old value-less `join()`.
   join : (fn(self : &Self) -> T)({
-    assert(!self._cell.*._joined, "Thread.join: this thread was already joined");
-    st := addr_of(self._cell.*);
+    st := self._state();
+    assert(!unsafe(st.*._joined), "Thread.join: this thread was already joined");
     unsafe(consume(st.*._joined = true));
-    __yo_thread_join(self._cell.*._handle);
+    __yo_thread_join(unsafe(st.*._handle));
     // The body returned, so its value is in the channel: a body that panics
     // ends the process before `join` returns (VERDICTS-121), and nothing else
     // leaves the channel empty. A miss is a runtime bug, and inventing a value
     // would hand the caller a fabricated result.
     match(
-      self._cell.*._result.try_recv(),
+      unsafe(st.*._result.try_recv()),
       .Ok(v) => v,
       .Err(_) => __yo_panic("Thread.join: internal error: the thread finished without its value")
     )
   }),
   /// True once `join` has returned.
-  is_joined : (fn(self : &Self) -> bool)(
-    self._cell.*._joined
-  )
+  is_joined : (fn(self : &Self) -> bool)({
+    st := self._state();
+    unsafe(st.*._joined)
+  })
 );
 /// A pool of worker threads that tasks are handed to.
 ///

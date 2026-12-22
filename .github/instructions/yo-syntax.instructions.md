@@ -175,7 +175,7 @@ guards it; `plans/archive/FMT_PAREN_ELISION.md`). Write the bare forms directly.
   rejected (no list of minted names). A program the compiler synthesizes and lexes itself is
   exempt (`auto-generated://`); so is the `main` `yo test` appends to a test file it compiles with
   `--test-harness` (`__yo_test_env`, `__yo_test_idx`, `__yo_test_io`). Uses are legal: calling a builtin by name without
-  declaring it, or `externs.__yo_async_send_start(…)` through a module value; destructuring such a name into a
+  declaring it, or `externs.__yo_file_open(…)` through a module value; destructuring such a name into a
   binding is not (`{ __yo_x } :: externs`). errno is `std/libc/errno`'s `last_errno()`, the I/O backend teardown
   `std/sys/process`'s `reset_io_backend()`; a white-box runtime test lives beside its std module.
 - `size_of`, `align_of`, `type_of`, `type_id` are the only spellings (there is no `sizeof`).
@@ -541,10 +541,13 @@ main :: (fn() -> unit)({
   signature or module-level binding whose type carries an origin is E0909. Origins are erased from identity
   (`View(x)` and `View(y)` are one C type).
 - INLINE COMPOSITES over reference types have values: a value struct/enum (`Option(&mut i32).None`), a
-  tuple, an array. A constructor call lends each reference field's place (`at : &x`), freezing the lent roots
+  tuple, an array, a unique `Box` (`Box.new(&x)` is a `Box(&i32)`; decision `N2d-box`). A constructor call lends each reference field's place (`at : &x`), freezing the lent roots
   (E0911); returning one whose origin names a local is E0912. A `&T` field is `Copy`; a `&mut T` field makes
-  the holder move-only unless it derives `Copy, Clone`. A reference inside a container or cell
-  (`ArrayList(&T)`, `Rc`, `RefCell`) is an error naming N2c/N2d.
+  the holder move-only unless it derives `Copy, Clone`. An `ArrayList(&T)` carries its element's origins
+  (`s.split(",").collect(ArrayList(&str))` borrows `s`), and a cell over `&T` (`RefCell(&T)`, `UnsafeCell(&T)`)
+  carries it invariant (E0923; decision `N2d-cell`). A reference inside another container or a counted handle
+  (`HashMap(K, &V)`, `Deque(&T)`, `Rc`, `Arc`), a `&mut` under a cell (`UnsafeCell(&mut T)`, also as an
+  `ArrayList` element) or one erased into a `Dyn` (`dyn(Box.new(v))`) is E0909.
 
 ## Values: moves, `Copy`, `Clone`, `Drop`
 
@@ -870,12 +873,13 @@ main :: (fn() -> unit)({
 - A borrow names a place rooted at a local: no temporary, no module-level binding, nothing through an
   `Rc`/`Arc` or `p.*` (capture the handle and re-derive); a `&mut` place must be writable.
 - Captured borrows are reference bindings: read and write them with `.*`.
-- A borrowing closure is SECOND-CLASS (E0909): bind it, call it, pass it to a plain parameter — never return,
-  store, `dyn`, move into a by-value parameter, capture in `io.async`, or name it in a type argument. A `&mut` capture makes it
+- A borrowing closure is an origin-carrying value: bind it, call it, pass it to a plain parameter, move it
+  into a by-value `Impl(FnOnce(...))`/`Impl(Fn(...))`/generic `F` slot, and return it under the return rule
+  (a local root is E0912). Never store it in a field or `Dyn`, capture it in `io.async`, name it in a type
+  argument, or pass it to a slot carrying `Escapable` or `Send` (E0909). A `&mut` capture makes it
   move-only; `&` captures keep it `Copy`. A non-`Copy` by-value capture makes it explicit-copy. Its borrow
   captures are ordinary loans of the binding: each lasts from the binding to the closure's last use (its last
-  call), or to the scope end when the capture record's type reaches a user `Drop` (E0911); wrap the closure
-  and its calls in a `{ …; }` block to use the place earlier.
+  call), or to the scope end when the capture record's type reaches a user `Drop` (E0911).
 - `&f` to an `f : &Impl(Fn(...))` parameter lends the closure; to a by-value one it is an error naming `f`
   (a closure argument always moves). Passing a closure bare, `apply(f, 1)`, is legal.
 - A capture list on an `io.async` body is not supported yet.
@@ -938,10 +942,10 @@ slot, is E0913. A closure literal takes the trait of its slot.
 - An `FnMut` closure (and `Dyn(FnMut(...))`) is move-only. A `Sync` slot (`Impl(Fn(...), Sync)`) rejects a
   closure that writes a `&mut` capture or its state.
 - Every std non-escaping callback takes `&mut Impl(FnMut(...))` (the `Option`/`Result` combinators,
-  `for_each`, `fold`, `RefCell.with`, `with_lock` bodies, `Once.call_once`, the `*_lazy` loggers): a closure that
-  holds a reference cannot be moved into a by-value slot (E0909, even `Impl(FnOnce(...))`). `Fn` remains only
-  where the callback is shared, stored, or called from another thread (`thread.spawn_blocking`'s `cb`,
-  the http `handler`).
+  `for_each`, `fold`, `RefCell.with`, `with_lock` bodies, `Once.call_once`, the `*_lazy` loggers). A closure
+  that holds a reference fills a by-value `Impl(FnOnce(...))`, `Impl(Fn(...))` or generic `F` slot; a slot
+  carrying `Escapable` or `Send` keeps E0909 at the call. `Fn` remains only where the callback is shared,
+  stored, or called from another thread (`thread.spawn_blocking`'s `cb`, the http `handler`).
 - Combinator closures take the item by value, as Rust's (`opt.map(v => …)`, `it.map(x => …)`,
   `fold((acc, x) => …)`, `for_each`, `any`, `all`, `position`, `filter_map`, `find_map`, `flat_map`, `reduce`);
   `filter`, `find`, `take_while`, `skip_while`, `min_by_key`, `max_by_key`, `partition` and `Option.inspect` lend it (`&A`).
@@ -1197,6 +1201,8 @@ q := (x + i32(1)); // runtime add: ABORTS (use x.wrapping_add(i32(1)) to wrap)
   arm, `T(x)`): `(y : u8) = 300`, `f(200 + 100)` for `a : u8`, `u8(300)` are errors; `(y : i8) = -128` and
   `k :: 3; (y : u8) = k` are fine. A conversion between two TYPED integers (`u8(some_i32)`) truncates
   unchecked. `1 << 40` fails because a bare literal receiver defaults to `i32`: write `u64(1) << u64(40)`.
+  The compiler holds a `comptime_int` exactly in -9223372036854775808..=18446744073709551615 (its true value,
+  sign included; E0952 outside it, VERDICTS-124), so `u64(0 - 1)` and `i64(10000000000000000000)` are E1102.
 
 ## `unsafe`, raw pointers and FFI
 

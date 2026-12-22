@@ -344,6 +344,86 @@ comptime_expect_error(
   }),
   "Cannot write `x` here"
 );
+// A holder that takes what `last` holds before the body stores into `last`
+// holds, from the second iteration on, the borrow the back edge carries
+// (issues/fixed/2026-12-21-a-holder-copied-at-a-loop-head-misses-the-loan-its-source-takes-on-the-back-edge.md):
+// a copy, a lend of the holder, a join into an outer holder, a field write.
+comptime_expect_error(
+  a_copy_at_a_loop_head_holds_the_back_edges_store :: (fn() -> unit)({
+    mut(s) := String.from("hello");
+    mut(last) := Option(&str).None;
+    mut(i) := i32(0);
+    while(i < i32(3), {
+      n := last;
+      s.push_str("0123456789abcdef");
+      _k := match(n, .Some(r) => r.len(), .None => usize(0));
+      last = .Some(s.as_str());
+      i = (i + i32(1));
+    });
+  }),
+  "Cannot write `s` here: `n` took what `last` held"
+);
+comptime_expect_error(
+  a_lend_of_a_holder_at_a_loop_head_holds_the_back_edges_store :: (fn() -> unit)({
+    mut(s) := String.from("hello");
+    mut(last) := Option(&str).None;
+    mut(i) := i32(0);
+    while(i < i32(3), {
+      r := &last;
+      s.push_str("0123456789abcdef");
+      _k := match(r.*, .Some(t) => t.len(), .None => usize(0));
+      last = .Some(s.as_str());
+      i = (i + i32(1));
+    });
+  }),
+  "Cannot write `s` here: `r` took what `last` held"
+);
+comptime_expect_error(
+  a_join_at_a_loop_head_into_an_outer_holder_holds_the_back_edges_store :: (fn() -> unit)({
+    mut(s) := String.from("hello");
+    mut(last) := Option(&str).None;
+    mut(m) := Option(&str).None;
+    mut(i) := i32(0);
+    while(i < i32(3), {
+      m = last;
+      s.push_str("0123456789abcdef");
+      _k := match(m, .Some(r) => r.len(), .None => usize(0));
+      last = .Some(s.as_str());
+      i = (i + i32(1));
+    });
+  }),
+  "Cannot write `s` here: `m` took what `last` held"
+);
+comptime_expect_error(
+  a_copy_of_a_copy_at_a_loop_head_holds_the_back_edges_store :: (fn() -> unit)({
+    mut(s) := String.from("hello");
+    mut(last) := Option(&str).None;
+    mut(i) := i32(0);
+    while(i < i32(3), {
+      n := last;
+      k := n;
+      s.push_str("0123456789abcdef");
+      _k := match(k, .Some(r) => r.len(), .None => usize(0));
+      last = .Some(s.as_str());
+      i = (i + i32(1));
+    });
+  }),
+  "Cannot write `s` here: `k` took what `n` held"
+);
+test("a copy at a loop head used before the write that frees what the back edge brings", {
+  mut(s) := String.from("hello");
+  mut(last) := Option(&str).None;
+  mut(total) := usize(0);
+  mut(i) := i32(0);
+  while(i < i32(3), {
+    n := last;
+    total = (total + match(n, .Some(r) => r.len(), .None => usize(0)));
+    s.push_str("0123456789abcdef");
+    last = .Some(s.as_str());
+    i = (i + i32(1));
+  });
+  assert(total == usize(58), "iterations 2 and 3 read the previous store (21 and 37 bytes)");
+});
 comptime_expect_error(
   a_derived_borrow_keeps_its_source_frozen :: (fn() -> unit)({
     mut(p) := Point(x : i32(1), y : i32(2));

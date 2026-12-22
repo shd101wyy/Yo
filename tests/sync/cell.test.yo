@@ -50,9 +50,10 @@ test("a set through one Rc handle is seen through another", {
   assert(hits.*.get() == i32(11), "both writes landed in the one cell");
   assert(other.*.get() == i32(11), "and both handles read it");
 });
-// The write-loss canary: a `&Self` receiver is passed as a C value copy, so a
-// cell whose state were inline would lose the write. The value lives behind
-// the cell's `Box`, so the owner sees a `set` made through a lent `&Cell`.
+// The write-loss canary: the cell's state is inline (a newtype over
+// `UnsafeCell(T)`), so a `&Cell` passed as a C value copy would lose the
+// write. A `&T` of a type holding an inline `UnsafeCell` is passed as the
+// caller's address, so the owner sees a `set` made through a lent `&Cell`.
 _cell_bump :: (fn(c : &Cell(i32)) -> unit)({
   c.set(c.get() + i32(1));
 });

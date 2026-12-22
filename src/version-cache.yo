@@ -94,8 +94,8 @@ _json_string_for_key :: (fn(json : &String, key : &String) -> Option(String))({
 });
 /// Compare two semver strings. Returns negative if a < b, 0 if equal, positive if a > b.
 compare_semver :: (fn(a : &String, b : &String) -> i64)({
-  pa := a.split(String.from("."));
-  pb := b.split(String.from("."));
+  pa := a.split(".").map(piece => piece.to_string()).collect(ArrayList(String));
+  pb := b.split(".").map(piece => piece.to_string()).collect(ArrayList(String));
   na0 := match(pa.get(usize(0)).cloned(), .None => i64(0), .Some(s) => match(s.parse(i64).ok(), .None => i64(0), .Some(n) => n));
   nb0 := match(pb.get(usize(0)).cloned(), .None => i64(0), .Some(s) => match(s.parse(i64).ok(), .None => i64(0), .Some(n) => n));
   na1 := match(pa.get(usize(1)).cloned(), .None => i64(0), .Some(s) => match(s.parse(i64).ok(), .None => i64(0), .Some(n) => n));
@@ -724,7 +724,7 @@ release_notes_url :: (fn(version : &String) -> String)(`https://github.com/${yo_
 version_from_release_location :: (fn(location : &String) -> Option(String))({
   marker := String.from("/releases/tag/");
   at := match(location.find(&marker), .Some(i) => i, .None => return(Option(String).None));
-  tag := location.substring(at + marker.len(), location.len()).trim();
+  tag := location.substring(at + marker.len(), location.len()).trim().to_string();
   match(
     parse_semver(&tag),
     .Some(sv) => if(sv.pre.is_empty(), Option(String).Some(sv.version_text()), Option(String).None),
@@ -736,7 +736,7 @@ version_from_release_location :: (fn(location : &String) -> Option(String))({
 _json_int_for_key :: (fn(json : &String, key : &String) -> Option(i64))({
   pat := `"${key}":`;
   at := match(json.find(&pat), .Some(i) => i, .None => return(Option(i64).None));
-  rest := json.substring(at + pat.len(), json.len()).trim();
+  rest := json.substring(at + pat.len(), json.len()).trim().to_string();
   (n : usize) = usize(0);
   while((n < rest.len()) && (rest.byte_at(n) >= u8(48)) && (rest.byte_at(n) <= u8(57)), {
     n = (n + usize(1));
@@ -857,7 +857,7 @@ fetch_latest_release :: (fn(timeout_secs : i64, io : Io) -> Impl(Future(Result(L
     );
     // Keep the redirect target only when it is a plain https URL; otherwise
     // name the release page ourselves.
-    url := if(location.starts_with("https://") && _is_plain_text(&location), location.trim(), release_notes_url(&version));
+    url := if(location.starts_with("https://") && _is_plain_text(&location), location.trim().to_string(), release_notes_url(&version));
     .Ok(LatestRelease(version : version, url : url, checked_at : unix_now()))
   })
 );

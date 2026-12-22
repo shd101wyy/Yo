@@ -286,7 +286,7 @@ The audit's eight unintended gaps are filed: G1 to G4 and G6 (G2 split in two: t
 
 #### N1. Contracts for closures
 
-PROVED_BY_DEFAULT schedules "closures" for stage C with no design, and LEXICAL_HANDLERS Q6 says `Fn` types carry no clauses (`LEXICAL_HANDLERS.md:690`; "closures stay out", `plans/backlog/SELF_VERIFICATION.md:186`). Yo chose closure doors over guards (`with_lock`, `with_mut`, every combinator), so the verifier cannot follow the most common std calls: without a design, "proved by default" stops at every `opt.map(...)`.
+PROVED_BY_DEFAULT schedules "closures" for stage C with no design, and LEXICAL_HANDLERS Q6 says `Fn` types carry no clauses (`LEXICAL_HANDLERS.md:690`; "closures stay out", `plans/archive/SELF_VERIFICATION.md:216`). Yo chose closure doors over guards (`with_lock`, `with_mut`, every combinator), so the verifier cannot follow the most common std calls: without a design, "proved by default" stops at every `opt.map(...)`.
 
 **Shape.** Two mechanisms, in this order.
 
