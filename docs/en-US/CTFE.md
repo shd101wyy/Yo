@@ -130,10 +130,10 @@ A `requires` clause that names only compile-time values is a `comptime_assert` a
 call is compiled, and `false` refuses that call (E1109), quoting the clause and the values.
 
 ```yo
-pow2 :: (fn(comptime(n) : i32, requires(n >= i32(0))) -> i32)(i32(1) << n);
+pow2 :: (fn(comptime(n) : i32, requires((n >= i32(0)) && (n < i32(31)))) -> i32)(i32(1) << n);
 main :: (fn() -> unit)({
   _eight := pow2(i32(3)); // OK
-  // pow2(i32(-1)) is error[E1109]: The `requires` clause `n >= i32(0)` of `pow2` is false at this call with n = -1.
+  // pow2(i32(-1)) is error[E1109]: The `requires` clause `(n >= i32(0)) && (n < i32(31))` of `pow2` is false at this call with n = -1.
 });
 ```
 
