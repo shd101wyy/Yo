@@ -657,7 +657,7 @@ Plan and measurements: `plans/CI_ONE_HOUR.md`.
 
 ## Choosing a Tier 1 gate: select by what the diff touches
 
-Tier 1 (AGENTS.md, "Gating is three-tier") is targeted at the diff; develop's battery runs everything.
+Tier 1 (AGENTS.md, "Gating: three tiers") is targeted at the diff; develop's battery runs everything.
 Picking every `tests/internal` file costs hours (each re-evaluates the compiler, 4–7 min, even for two
 tests), and passing many files to one `yo test` call fails in 0 s.
 

@@ -14,48 +14,11 @@ Detailed instructions live in `.github/instructions/`. Read the relevant file be
 | Yo language design & std library | `.github/instructions/yo-design.instructions.md`     |
 | Yo syntax rules                  | `.github/instructions/yo-syntax.instructions.md`     |
 | Documentation                    | `.github/instructions/documentation.instructions.md` |
+| Releases                         | `.github/instructions/release.instructions.md`       |
 
 ## Reading historical documents
 
-`plans/`, `issues/` and `code-reviews/` are records and are not rewritten. Translate old names as you read:
-
-| Old (in records)                                                                                         | Today                                                                                                   |
-| -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `src/**.ts`, `bun`, `package.json`, `./yo-cli <args>`                                                    | the retired TypeScript compiler (git tag `src-attic-final`); `src/**.yo` is the compiler; `yo <args>`    |
-| `yo-self/`, `yo-self/tests/`, `src/tests/fixme.yo`                                                       | `src/`, `tests/internal/`, `tmp/fixme.yo`                                                               |
-| snake_case module files/dirs (`array_list`, `expr_info.yo`, `tests/foo_bar.test.yo`)                     | kebab-case (`array-list`, `expr-info.yo`, `tests/foo-bar.test.yo`); identifiers unchanged (`array_list :: import("std/collections/array-list")`). `exprs/_expr.yo` → `exprs/dispatch.yo`, `_fsm.yo` → `fsm.yo`; `std/fmt/to_string.yo` → `std/fmt/display.yo` |
-| `markdown_yo`, `raylib_yo`, `tetris_yo`, `markdown_it_yo`, `http_server_demo_yo`, `yo_http_benchmark`    | the kebab-case package/repo names (`markdown-yo`, …); the path `vendor/markdown_yo` (a retired submodule) keeps its spelling |
-| `open(...)`                                                                                              | `{ ... } :: import("m")`, `{ a, b } :: SomeModule`, `{ x, y } := s` (`plans/reference/REMOVE_OPEN_BUILTIN.md`) |
-| `imm(x) : T`, `mut(x) : T`, `inout(x) : T`, `imm(self)`, `-> imm(T)`, `for(xs, inout(x) => …)`           | `x : &T`, `x : &mut T`, `self : &Self`, `-> &T`, `for(&mut xs, x => …)` (decision 42; a mode word is now E0009) |
-| `sink(x) : T`, `sink(self) : Self`, `param_is_sink`, `FuncParam.is_sink`                                    | `x : T`, `self : Self` (the mode is deleted; `sink(...)` is E0009; `yo fix <path> --sink`; `VALUES_AND_OWNERSHIP.30-sink-deleted`) |
-| a bare `{ a, b }` / `{ k : v }` VALUE; a value `{}`                                                      | the record `.{ a, b }` / `.{ k : v }`; `.{}` (`{}` is the unit block). Binders are unchanged (`plans/reference/BRACE_BLOCKS.md`) |
-| `.{ ...base, x : 1 }`, `P(x : 1, ..base)` (a record spread, "functional record update")                    | never implemented; a `...` in a record value or a constructor call is E0012: `mut(q) := base; q.x = 1;` (VERDICTS-108) |
-| `escape`, `unwind`, `ctl(...) -> R`, `Exception`, `ResumableException`, `IoExn`, `exn : Exception`, `docs/en-US/ALGEBRAIC_EFFECTS.md` | gone (ERRORS_AS_VALUES E-5): a failure is a `Result` passed on with `try`; a handler is a trait value passed as a parameter; `docs/en-US/CAPABILITIES.md` |
-| the operator traits `Mod`, `Negate`, `BitLeftShift`, `BitRightShift` and their `Comptime*` twins           | `Rem`, `Neg`, `Shl`, `Shr` (`ComptimeRem`, …); members unchanged (`plans/backlog/STD_RUST_ALIGNMENT.md` §9) |
-| `plans/backlog/THEOREM_PROVING_DIRECTION.md`, `THEOREM_PROVING_NEXT.md`; "Z3 only", "a self-hosted prover is a non-goal", `yo verify` proving in a build | `plans/archive/<same name>`; superseded by `plans/backlog/PROOF_KERNEL.md` (2026-12-19: a kernel for Lean 4's theory written in Yo; its §9 lists what carries over) |
-| `plans/backlog/NON_ESCAPABLE_TYPES.md`, `FUTURE_ORIGINS.md`                                              | `plans/backlog/REFERENCES_AND_ORIGINS.md` (decision 43; "non-escapable" is O10's `Escapable` bound)     |
-| `BK_SUBTYPE_OF`, `src/evaluator/exprs/subtype-of.yo`, `evaluate_subtype_of`                               | `BK_IMPLEMENTS`, `src/evaluator/exprs/implements.yo`, `evaluate_implements` (`<:` is the bound operator, read *implements*; VERDICTS-85) |
-| `phase6*` tests; `macro_expansion`, `macro_registry`, `macro_def_*`, `try_macro_assign` tests            | deleted: `quote-macro-eval`, `ast-reflection` and `macro-helpers` went with the quote layer (RM-3), the rest with the user-macro fixtures |
-| `quote`, `unquote`, `gensym`, `Expr`, `derive_rule`, `DeriveContext`, `comptime_eval`, `s.to_expr()`, `Type.join_fields` | deleted (RM-3, `plans/reference/REMOVE_MACROS.md`): write the trait's `impl`; `derive` covers seven std traits |
-| `ExprInfo.macro_expansion`, `g_macro_expansions`, `record_`/`lookup_macro_expansion`, `LocalBorrowInfo.macro_site`, `mark_`/`is_macro_pattern_binding`, `check_contracted_macro_expansion`, `follow_macro_expansions` | `ExprInfo.lowered_to`, `g_lowerings`, `record_`/`lookup_lowering`, `desugar_site`, `mark_`/`is_desugar_pattern_binding`, `check_contracted_lowering`, `follow_lowerings` (RM-4: the channel records what a node was rewritten to; it never carried only macros) |
-| `ref_count(x)`                                                                                           | `Rc.strong_count(&x)` or `Arc.strong_count(&x)` by the receiver's type; a value has no count            |
-| `--no-guard-elision`; `pragma(Pragma.NoContracts);`; "`verify` mode never splices its `ensures` asserts" | gone: `NoContracts` is deleted with no replacement, and every clause that can run is asserted in every build (`plans/backlog/PROOF_KERNEL.md` K-D2) |
-| `ghost_fn(...)`                                                                                          | `logic(...)` for a function that returns a value, `lemma(...)` for a `unit` function with an `ensures` (`plans/reference/SPEC_AND_PROOF.md`) |
-| `while(c, { invariant(p); decreases(m); … })`, `for(xs, x => { invariant(p); … })` (a clause leading a loop's body) | the head form: `while(c, invariant(p), decreases(m), { … })`, `for(xs, invariant(p), x => { … })`; the statement is an error and `yo fix <path> --loop-clauses` moves it (`plans/verdicts/VERDICTS-123-loop-clauses-in-the-head.md`) |
-| `yo verify --strict`, `yo verify --deny <outcomes>`, `build.verify`'s `strict : true` | gone: no pragma and no flag (`plans/backlog/DEFAULT_ON_VERIFICATION.md` S6a); `yo verify` itself is gone too (next row) |
-| `yo verify`, `build.verify`, `--proved-checks`, `proved_checks`, `--require-solver`, `--solver-path`, `scripts/verify-fixtures.py`, "proved", "`ok`", "`runtime-checked`" as a build's report | gone at PROOF_KERNEL K0: no command proves, a contract is a run-time check, and `yo check` counts the clauses nothing checks (`unchecked`). Z3 is reached only by `tests/internal/verifier*.test.yo` under `YO_TEST_Z3=1`, until K4. Proofs return in `yo check` and `yo build` at K6 (`plans/backlog/PROOF_KERNEL.md` K-D2, K-D7) |
-| a function or line "in `src/main.yo`" (`src/main.yo:NNNN`) in a record before v0.2.88 | `src/cli.yo` (VERDICTS-113: `src/main.yo` is now the root that declares the heap) |
-| a bare `VERDICTS-N`, `~/Workspace/Yo-wt/v0273/fable/VERDICTS-N.md` | `plans/verdicts/VERDICTS-N.md` (some numbers carry a suffix, e.g. `VERDICTS-61-d49-flip-scope.md`; `ls plans/verdicts/VERDICTS-N*`) |
-| `plans/VALUES_BY_DEFAULT.md` ("VBD"), "decision N" of it, "§3.13 A1–A6" | the decision ids: `plans/reference/VALUES_AND_OWNERSHIP.md` (§10's index); the campaign record (phases V0–V5, PR logs): `plans/archive/VALUES_BY_DEFAULT.md` |
-| `plans/handover/VBD_*.md`, `D43_STEP3_N2_DESIGN.md`, `V5_PART_B_CLASSIFICATION.md`                    | `plans/archive/<same name>` |
-| `plans/backlog/SELF_VERIFICATION.md`'s M0 sweep and `verify-src` ratchet, its levers' SMT encodings, its milestone estimates, its D1–D5 (in a record before 2026-12-21) | `plans/archive/SELF_VERIFICATION.md`; the document at the old path is the successor: the claim ladder, the honesty rules and the lever names, suspended until PROOF_KERNEL K6 |
-| `plans/reference/RC_OWNERSHIP_IMPLEMENTATION.md`, `REF_REFERENCE_SEMANTICS.md`, `ARC_TYPE.md`, the first `MEMORY_SAFETY.md` (its phase B/D `ref(name)`, `inout`) | `plans/archive/<same name>`; `ARC_TYPE` is folded into `VALUES_AND_OWNERSHIP.md` §5, and `plans/reference/MEMORY_SAFETY.md` is the rewritten unsafe gate |
-| `___dup`, `___drop`, `__yo_rc_own`, "implicit dup/drop", compile-time RC                                 | gone: the compiler counts nothing; `Rc`/`Arc` count in their `Clone`/`Drop` (`VALUES_AND_OWNERSHIP.md` §2, §9); the compiler's drop is `__yo_drop` (compiler-synthesized code only), `__yo_rc_own` is `Rc.from_raw`/`Arc.from_raw`, `___dispose` is `__yo_drop_glue` |
-| `Dispose`, `_ScopeGuard`                                                                                 | `Drop` (RAII on a move-only value); a guard value is a struct whose `Drop` does the cleanup; there is no `_ScopeGuard` in std |
-| `View(T, p)`                                                                                             | `&[T]` / `&mut [T]` (decision 49)                                                                                |
-| `TypeInfo.Module(...)`                                                                                   | `TypeInfo.Struct(...)`: a module is a source-namespace struct and has no `TypeInfo` variant of its own                    |
-| `docs/en-US/DESIGN.md`                                                                                   | gone: each section is in the manual page for its topic (`FUNCTIONS.md`, `TRAITS.md`, `DATA_TYPES.md`, …); `ls docs/en-US` |
-| `pragma(Pragma.Verify);`, `pragma(Pragma.VerifyOrAssert);`, "`verify+`", "the strict pragma" | gone (DEFAULT_ON_VERIFICATION S6a): no module opts in or out of its contracts; writing the pragma is E0402 and `yo fix` deletes it |
+`plans/`, `issues/` and `code-reviews/` are records and are not rewritten. When one names something the tree does not have (`bun`, `./yo-cli`, `yo-self/`, `sink`, `imm`, `ctl`, `quote`, `Dispose`, …), look it up in [`plans/OLD_NAMES.md`](plans/OLD_NAMES.md). A PR that renames or deletes something the records use adds its row there.
 
 ---
 
@@ -75,32 +38,20 @@ Yo source → Lexer → Parser → AST (expr.yo)
 
 Building it needs an existing `yo`: a **seed release** (`SEED_VERSION` in `.github/workflows/test.yml`) or the published single-file `yo.c` (`scripts/make-portable-c.sh`). `build.yo` at the repo root builds the compiler (`yo build`). Record: `plans/archive/BOOTSTRAPPING.md`.
 
-| Path                                                                                                                  | Role                                                                                                                       |
-| --------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `src/`                                                                                                                | The compiler; `src/README.md` has the layout                                                                               |
-| `src/main.yo`                                                                                                         | The root: the compiler's heap (`global_allocator`, per target) and `main`                                                  |
-| `src/cli.yo`                                                                                                          | CLI entry point and subcommand dispatch (`cli_main`)                                                                       |
-| `src/main-system.yo`                                                                                                  | The root on the C library's heap; the portable `yo.c` is emitted from it                                                   |
-| `src/lexer.yo`, `src/token.yo`, `src/parser.yo`, `src/expr.yo`                                                        | Tokens → AST; `expr.yo` holds the node types and builtin keyword constants                                                 |
-| `src/expr-info.yo`                                                                                                    | `ExprInfo`: the per-expression side table the evaluator fills and codegen reads                                            |
-| `src/evaluator/`                                                                                                      | Type checking, CTFE, trait resolution; `exprs/` per node, `calls/` specialization and dispatch, `effects/`, `builtins/`    |
-| `src/verifier/`                                                                                                       | Formal verifier, reached only by `tests/internal/verifier*.test.yo` since PROOF_KERNEL K0: `terms.yo` (VC IR), `vc.yo`, `encode.yo` (SMT-LIB 2), `z3.yo`, `driver.yo` (`plans/backlog/FORMAL_VERIFICATION.md`) |
-| `src/codegen/`                                                                                                        | C11 emission; `exprs/`, `async/` (state machines, per-platform I/O runtimes), `functions/`, `parallelism/`, `c/allocator-debug.yo` (`yo test --allocator debug`) |
-| `src/emitter.yo`                                                                                                      | The header / declaration / code buffers                                                                                    |
-| `src/types/`                                                                                                          | Type values and compatibility helpers                                                                                      |
-| `src/module-manager.yo`                                                                                               | Demand loader, cached prelude env, shared codegen `ExprInfoTable`, std-path resolution                                     |
-| `src/manifest.yo`, `src/resolver.yo`, `src/fetch.yo`, `src/lock-file.yo`, `src/cache.yo`, `src/install-command.yo`, `src/toml-edit.yo` | `yo.toml`, `yo.lock` v3, the content-addressed store, `yo add\|remove\|install\|update`, `yo cache`             |
-| `src/build-runner.yo`                                                                                                 | `yo build`: the build DAG and its scheduler                                                                                |
-| `src/formatter.yo`, `src/lsp/`, `src/doc/`, `src/doc-command.yo`                                                      | `yo fmt`, `yo lsp`, `yo doc`                                                                                               |
-| `src/init.yo`, `src/cli-lang.yo`, `src/version.yo`, `src/version-cache.yo`, `src/pkg-config.yo`, `src/target.yo`      | `yo init`, `--lang`/`YO_LANG` (en, zh-CN), `.yo-version`, release-bundle cache, pkg-config, target triples                 |
-| `std/`                                                                                                                | Standard library; `std/build.yo` is the build API; `std/spec/` the verification vocabulary                                 |
-| `tests/`                                                                                                              | Language tests (`*.test.yo`); `tests/spec/` the verifier's fixtures (its tests reach Z3 in CI only, under `YO_TEST_Z3=1`); `tests/internal/` the compiler's own (each file compiles the compiler); build-system and CLI subsystems are tested there |
-| `tests/cli-cases/`, `scripts/cli-diff-test.sh`                                                                        | CLI goldens, each case sandboxed (own project dir and `HOME`), comparing rc + stdout + trees; `--record` writes goldens     |
-| `scripts/bootstrap/`                                                                                                  | Gate batteries: `gates_fast.sh`, `fixpoint_only.sh`, `hollow_sweep69.sh`, `known-failing.tsv`                              |
-| `plans/`                                                                                                              | Design docs: root = active, `reference/` = landed (authoritative), `backlog/` = not started, `archive/` = closed. `plans/README.md`, `plans/ROADMAP.md` |
-| `issues/`                                                                                                             | Root = open bugs (each with `**Severity:**`); `questions/` = design decisions awaiting a verdict; `fixed/`, `retired/`, `repros/`, `patches/` (`issues/README.md`) |
-| `docs/en-US/`, `docs/zh-CN/`                                                                                          | User docs, always both languages                                                                                           |
-| `vscode-extension/`                                                                                                   | The only npm tree (`npm ci`, `npm run package`): a plain-JS LSP client spawning `yo lsp` (`yo.binPath`; `yo.lsp.enabled: false` = highlighting only) |
+| Path | Role |
+| --- | --- |
+| `src/` | The compiler; [`src/README.md`](src/README.md) maps its files. Entry: `src/main.yo` (heap and `main`), `src/cli.yo` (subcommands) |
+| `src/evaluator/`, `src/codegen/`, `src/verifier/` | Type checking and CTFE; C11 emission; the verifier (`check`, `compile` and `build` only count unchecked clauses with it; proving is reached by `tests/internal/verifier*.test.yo` alone) |
+| `src/expr-info.yo` | `ExprInfo`: the per-expression side table the evaluator fills and codegen reads |
+| `std/` | Standard library; `std/build.yo` is the build API, `std/spec/` the verification vocabulary |
+| `tests/` | Language tests (`*.test.yo`); `tests/spec/` the verifier's fixtures (its tests reach Z3 in CI only, under `YO_TEST_Z3=1`); `tests/internal/` the compiler's own (each file compiles the compiler) |
+| `tests/cli-cases/`, `scripts/cli-diff-test.sh` | CLI goldens, each case sandboxed (own project dir and `HOME`), comparing rc + stdout + trees; `--record` writes goldens |
+| `scripts/bootstrap/` | Gate batteries: `gates_fast.sh`, `fixpoint_only.sh`, `hollow_sweep69.sh`, `known-failing.tsv` |
+| `plans/` | Design docs: root = active, `reference/` = landed (authoritative), `backlog/` = not started, `archive/` = closed, `verdicts/` = rulings, `DECISIONS.tsv` = the registry. `plans/README.md`, `plans/ROADMAP.md` |
+| `issues/` | Root = open bugs (each with `**Severity:**`); `questions/` = design decisions awaiting a verdict; `fixed/`, `retired/`, `repros/`, `patches/` (`issues/README.md`) |
+| `docs/en-US/`, `docs/zh-CN/` | User docs, always both languages |
+| `pack/context.md` | The language pack that `yo context` prints (size-capped) |
+| `vscode-extension/` | The only npm tree: a plain-JS LSP client spawning `yo lsp` |
 
 ### Design decisions to know before writing Yo
 
@@ -189,6 +140,8 @@ A PR is admin-merged as soon as its Tier 1 passes; develop's battery is the full
   - The feature's own tests and tests naming a changed identifier, one file per `yo test` call, plus the `tests/internal` files that import a changed `src/` module or name a changed identifier, capped at ~8 (list the rest under Deferred).
   - `scripts/cli-diff-test.sh` when std, CLI output, diagnostics text or a `yo fix` migration changed; read each GOLDEN-DIFF before `--record`.
   - A change to what parses or type-checks outside `src/`/`std/` also needs: seed-run `yo test` steps in `.github/workflows/` run with the seed; `scripts/check-embedded-yo.sh`; and the tree binary first on `PATH` as `yo` for programs embedded in test string literals (`issues/fixed/2026-10-18-the-fv-job-runs-generation-a-test-files-with-the-seed.md`).
+  - A change that touches sizes, capacities, integer bounds or bit math: its tests on wasm32 too (`--target wasm32-wasip1`; `usize` is 32 bits there; `testing.instructions.md`, "WASM testing").
+  - A change to origins or borrows: `scripts/check-origin-sinks.sh`, and again with `--totality`.
   - fmt and `scripts/check-issue-refs.sh`, on the final rebased head.
   - Not Tier 1: the full language suite, `yo test ./std`, the fixpoint. **Never run the whole `tests/internal` directory locally**, for any purpose.
 - **Tier 2, the PR's battery**: not waited for; cancel it once the PR merges.
@@ -229,41 +182,10 @@ The question is always: does the battery I am about to trust cover the code I am
 
 ### Releases
 
-- **Cut only when develop's `test.yml` battery AND its `native.yml` run are green on the exact tip** (release.yml's gate checks both). Diff the code directories against each run's head; do not reason from run ordering. Empty ⇒ covered; otherwise wait for a battery on the new tip:
+`.github/instructions/release.instructions.md` has the steps. Two rules bind everyone:
 
-  ```bash
-  git diff --stat <battery-head-sha>..origin/develop -- src/ std/ tests/ .github/ scripts/ build.yo
-  ```
-
-- **NEVER cancel a `Release` run; check the workflow name before every cancel.** A Release cancelled after its `release` job (version bump pushed, draft created) leaves a half-released repo: a draft with no tag, `src/version.yo` bumped, `SEED_VERSION` not.
-  - **Resume** by dispatching Release with `bump=none` (re-releases the version already in `src/version.yo`), not by a re-run.
-  - **Then fix the draft's target before the publish job runs**: GitHub keeps the dead run's `target_commitish` (the bump commit), so the tag would land on a commit the bundles were not built from. A draft's target is mutable until tagged:
-
-    ```bash
-    gh api -X PATCH repos/:owner/:repo/releases/<draft-id> \
-      -f tag_name=v<version> -f target_commitish=$(git rev-parse origin/develop) \
-      --jq '{tag_name,target_commitish,draft}'
-    ```
-
-    Send `tag_name` on every draft PATCH (a body-only PATCH resets it to `untagged-…`, and the publish job finds the draft by `tag_name == "v<version>" and .draft`). Re-read it and confirm `draft: true`.
-- **Update `plans/ROADMAP.md` right after publishing, in a docs PR.**
-  - Remove the release's row from the "Now" table and update the `Last published:` line (version, date, release-notes link); the roadmap keeps no table of shipped releases.
-  - Move each item that slipped to the next release's row, and update its plan doc's status line in the same PR.
-  - Bump the `**Updated**` date.
-  - A release is not finished until its row is gone and `Last published:` names it.
-- **Curate the release notes right after publishing.** The workflow writes line 1 (`Patch|Minor release vX.Y.Z`), a `## Changes` holding only the last squash commit's raw message, and the fixed `## Native bundles (bootstrap seed chain)` section. Rewrite only `## Changes` (model: `gh release view v0.2.38 --json body --jq .body`):
-
-  ```bash
-  gh release view vX.Y.Z --json body --jq .body > /tmp/old-body.md   # keep the original
-  gh release edit vX.Y.Z --notes-file /tmp/new-body.md
-  gh api repos/:owner/:repo/compare/vPREV...vX.Y.Z --jq '.commits[] | .sha[0:9] + " " + (.commit.message | split("\n")[0])'
-  gh pr list --state merged --limit 60 --json number,title,body,mergedAt   # filter on the two tags' publish times
-  ```
-
-  - Line 1 and `## Native bundles` stay byte-for-byte.
-  - `###` sections by audience, dropping empty ones: Type checking; Toolchain for agents (CLI, LSP, test runner, diagnostics); Compile and codegen; Async runtime; Build system and verification; Compiler performance and memory (always measured before → after); then `### Retracted claims` (an earlier published sentence, badge or number that was wrong: what it said, what is true, which PR fixed it) and `### Known open issues filed this cycle` (backticked `issues/<name>.md` paths open at the tag, no PR refs).
-  - One bullet per user-visible change: what a user observes first, the mechanism after a dash, then `(#NNN)`. Omit plans-only and CI-only PRs; a research PR appears only through what it made observable.
-  - No `*` commit bullets, no `Co-Authored-By` trailers, no AI attribution.
+- **NEVER cancel a `Release` run**; its `headBranch` is `develop`, so check the workflow name before every cancel.
+- **A release is cut only when `test.yml` and `native.yml` are both green on the exact tip of develop.**
 
 ---
 

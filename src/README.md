@@ -1,108 +1,61 @@
-# yo-self — Self-Hosted Yo Compiler
+# The Yo compiler
 
-This directory holds the **Yo-in-Yo** compiler — the only compiler. It compiles to
-a single C file, which can be redistributed as `yo.c` plus a small driver.
+The compiler is written in Yo and compiles itself. It reads Yo and emits C11, which a system C compiler turns into a
+binary. How to build, test and gate a change is in [`AGENTS.md`](../AGENTS.md) and
+[`testing.instructions.md`](../.github/instructions/testing.instructions.md); how it was bootstrapped is in
+[`BOOTSTRAPPING.md`](../plans/archive/BOOTSTRAPPING.md).
 
-It **replaced** the TypeScript implementation that used to live in `src/`: that
-tree, its bun/npm toolchain and the `./yo-cli` shims were deleted with P2.5 and
-are frozen at the annotated tag **`src-attic-final`** (`git show src-attic-final`
-— it is the last commit that still contains them). Every `./yo-cli <args>` in an
-older document is `yo <args>` today, `yo` being the native binary a release
-bundle puts on `PATH`.
+## Core
 
-**Done (P2.5 Group F, 2026-08-20):** this directory was renamed `yo-self/` →
-`src/`, the name freed by the TypeScript compiler's deletion. Older `plans/` and
-`issues/` documents still say `yo-self/` for this tree — and `src/` for the
-RETIRED TypeScript one. See the translation note in AGENTS.md.
+| Path | Role |
+| --- | --- |
+| `main.yo` | The root: the compiler's heap (`global_allocator`, per target) and `main` |
+| `main-system.yo` | The root on the C library's heap; the portable `yo.c` is emitted from it |
+| `cli.yo` | CLI entry point and subcommand dispatch (`cli_main`) |
+| `lexer.yo`, `token.yo`, `parser.yo`, `expr.yo` | Tokens → AST; `expr.yo` holds the node types and builtin keyword constants |
+| `expr-info.yo` | `ExprInfo`: the per-expression side table the evaluator fills and codegen reads |
+| `expr-traversal.yo` | Read-only walks over the AST |
+| `env.yo` | The evaluator's scopes: `Environment`, `Frame`, `Variable` |
+| `value.yo`, `function-value.yo` | `EvalValue`, the compile-time values |
+| `pattern.yo` | The pattern IR behind `match` |
+| `types/` | Type values: creation, substitution, compatibility, flow, interning |
+| `module-manager.yo` | Demand loader, cached prelude env, shared codegen `ExprInfoTable`, std-path resolution |
+| `error.yo`, `diagnostics.yo`, `diagnostics-registry.yo` | Structured errors, their renderers, and the `yo explain` texts (en, zh-CN) |
+| `utils.yo`, `logger.yo`, `naming-checker.yo` | Shared helpers |
 
-## Current status (2026-08-03)
+## Evaluator, verifier, codegen
 
-- **`s1 test ./tests`: 186/186 GREEN — 0 hollow, 0 red** (honest sweep at
-  `65ebcdbb2`; every file's batch `main` verified non-hollow).
-- Stage-2 self-emit: rc=0, **0 markers**, clang **0 errors** — and the
-  **bootstrap fixpoint HOLDS**: the stage-2 binary re-emits byte-identical
-  C (stage-2 ≡ stage-3, 103.7 MB).
-- The remaining work queue lives in
-  **[`../plans/archive/YO_SELF_STAGE2_HANDOFF.md`](../plans/archive/YO_SELF_STAGE2_HANDOFF.md)** —
-  read that first; it carries THE METHOD (gate battery, hollow-green hygiene,
-  phantom-kill protocol) and the measured dead ends not worth repeating.
+| Path | Role |
+| --- | --- |
+| `evaluator/exprs/` | Evaluation and type checking, one file per kind of expression; `dispatch.yo` routes |
+| `evaluator/calls/` | Calls: overloads, specialization, trait dispatch |
+| `evaluator/builtins/` | Compiler builtins (`derive`, `gen`, `consume`, …) |
+| `evaluator/types/`, `evaluator/values/` | Type constructors and unification (`synthesizer.yo`); values and `impl` |
+| `evaluator/trait-checking.yo` | Whether a type implements a trait |
+| `evaluator/utils.yo` | Moves, borrows, origins, branch joins |
+| `evaluator/memory-safety.yo` | The unsafe gate |
+| `evaluator/effects/`, `ctfe/`, `async/`, `shared/` | Mutation summaries, compile-time execution, suspension analyses |
+| `evaluator/context.yo`, `index.yo`, `module-loader.yo` | The evaluation context, the entry point, the module cache for `check` |
+| `verifier/` | The count of clauses nothing checks (`unchecked_clause_ids`, `driver.yo`), and contract proofs, which only `tests/internal/verifier*.test.yo` reach (PROOF_KERNEL K0): `terms.yo` (VC IR), `vc.yo`, `encode.yo` (SMT-LIB 2), `z3.yo`, `driver.yo` ([`FORMAL_VERIFICATION.md`](../plans/backlog/FORMAL_VERIFICATION.md)) |
+| `emitter.yo` | The header, declaration and code buffers |
+| `codegen/codegen-c.yo` | C11 emission from a checked module; `exprs/`, `functions/`, `types/` by construct |
+| `codegen/async/` | State machines and the per-platform I/O runtimes |
+| `codegen/parallelism/` | The thread runtime |
+| `codegen/c/allocator-debug.yo` | The heap behind `yo test --allocator debug` |
+| `codegen/chunk-assembly.yo` | Chunked C output |
 
-See **[`../plans/archive/BOOTSTRAPPING.md`](../plans/archive/BOOTSTRAPPING.md)** for:
+## Subcommands and tools
 
-- Current status and test counts per phase
-- File mapping table (TypeScript source → Yo target)
-- Directory layout
-- Translation guidelines
-- Architecture decisions
-- Risk assessment and success criteria
+| Path | Role |
+| --- | --- |
+| `build-runner.yo`, `input-record.yo` | `yo build`: the build DAG, its scheduler, and what a compile read |
+| `manifest.yo`, `resolver.yo`, `fetch.yo`, `lock-file.yo`, `cache.yo`, `install-command.yo`, `toml-edit.yo` | `yo.toml`, `yo.lock` v3, the content-addressed store; `yo add`, `remove`, `install`, `update`, `cache` |
+| `check-watch.yo` | `yo check --watch` |
+| `formatter.yo` | `yo fmt` |
+| `lsp/` | `yo lsp` |
+| `doc/`, `doc-command.yo`, `context-command.yo` | `yo doc`; `yo context` |
+| `fix-generic-bounds.yo` | `yo fix --generic-bounds` (the other migrations are in `cli.yo`) |
+| `unsafe-report.yo`, `public-safe-report.yo` | `yo unsafe-report`, `yo public-safe-report` |
+| `init.yo`, `cli-lang.yo`, `version.yo`, `version-cache.yo`, `pkg-config.yo`, `target.yo` | `yo init`, `--lang`/`YO_LANG`, `.yo-version`, the release-bundle cache, pkg-config, target triples |
 
-## Quick start
-
-```bash
-# Run all the compiler's own tests (22.2 min — measured 2026-08-05, --parallel 1;
-# the retired TS compiler took 40.5 min on the same set. See "Test suite layout")
-yo test ./tests/internal --parallel 1
-
-# Run a single test file
-yo test ./tests/internal/lexer.test.yo --parallel 1
-
-# Run a specific test by name
-yo test ./tests/internal/lexer.test.yo --test-name-pattern "tokenize" --parallel 1
-```
-
-## Test suite layout
-
-The compiler's own tests live in **`tests/internal/`** — 65 files compiled and run
-by `yo`. They were at `yo-self/tests/` until 2026-08-05 (moved because the
-TypeScript `src/` was going to be retired and `yo-self/` renamed to `src/`, so
-they belong under `tests/` rather than being shuffled twice — both have since
-happened); translate the old path when reading older `issues/` and
-`plans/` documents. They fall into two live tiers, plus a third that was retired:
-
-1. **Fast unit tests** (seconds–1 min each): lexer, parser, token/env/value,
-   `types_*` (tags, guards, utils, compound, string-compat, value),
-   expr*info / expr_traversal, naming_checker, target, logger, error,
-   doc pipeline (`doc*\*`), and the CLI modules (cache, fetch, init,
-   install_command, lock_file, manifest, pkg_config, resolver, toml_edit,
-   version).
-2. **Evaluator seam + registry tests** (1–10 min each — every file that
-   imports evaluator internals pays a large Yo-compile cost): assignment,
-   binding, initialization_assignment, open, runtime, typeof,
-   identifier_and_operator, type_of, context, evaluator_index,
-   type_trait_methods, await/effect/suspension analyses.
-3. ~~**End-to-end evaluator tests** — `eval_basics` / `eval_tail_1` /
-   `eval_tail_2`~~ **RETIRED 2026-08-05** together with their subject,
-   `src/evaluator/eval.yo`. Those three files (337 tests) were the only
-   coverage of the legacy "bootstrap proto-evaluator" — an explicit
-   bootstrap-only divergence with **no `src/` counterpart**, superseded by
-   `evaluator/exprs/*.yo` (23 files mirroring `src/evaluator/exprs/*.ts`) and
-   outside `main.yo`'s import closure, so never exercised by the self-compile
-   or the fixpoint. Deleting it also retired the divergent 3-arg `for` handler
-   that those tests were keeping alive (`issues/fixed/eval-for-loop-3arg-vs-2arg.md`
-   prescribed exactly this: "delete the handler + migrate the trio in the same
-   change"). It had accumulated 5 real bugs that nothing could catch — see
-   `issues/fixed/yo-self-evalresult-value-cell-confusion.md`.
-
-The strongest evaluator gate is not the unit suite but the self-hosted
-binary itself:
-
-```bash
-yo compile src/main.yo --optimize 2 --std-path ./std -o /tmp/yo-self-bin   # ~6 min (always --optimize 2; -O0 hits stack ceilings)
-/tmp/yo-self-bin check ./std                                     # 153/153
-/tmp/yo-self-bin test ./tests --exclude tests/internal --parallel 1   # fast language suite
-# Stage-2 self-compile + fixpoint (the strongest gate of all):
-bash scripts/bootstrap/fixpoint_only.sh                          # emit + clang + stage-3 + byte-compare
-```
-
-## Stack sizing on deep inputs
-
-Compiled Yo programs run `main` on a worker thread with a 1 GiB default
-stack, overridable via `YO_MAIN_STACK_MB`. Always build the self-hosted
-binary with `--optimize 2`: at `-O0` the big evaluator functions have
-multi-MB frames and deep compile-time recursion exhausts the stack
-(rc=139) — see the pitfall entry in `AGENTS.md`. If a deep input still
-crashes a `--optimize 2` binary, raise the stack:
-
-```bash
-YO_MAIN_STACK_MB=4096 /tmp/yo-self-bin check ./src
-```
+The compiler's own tests are in `tests/internal/`. Each file compiles the compiler, so run one at a time.

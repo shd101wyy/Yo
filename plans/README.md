@@ -23,6 +23,7 @@ CI_ONE_HOUR's phases are the active plan. Everything else is in `backlog/`,
 ordered by [`backlog/POST_VBD_PLAN.md`](backlog/POST_VBD_PLAN.md).
 
 - [`ROADMAP.md`](ROADMAP.md) — the language and product roadmap.
+- [`OLD_NAMES.md`](OLD_NAMES.md) — names that records use and the tree no longer has, with what each is today.
 - [`CI_ONE_HOUR.md`](CI_ONE_HOUR.md) — the battery's measured critical path,
   phase 1 (identical coverage), phase 2 with the adopted decisions D1 and D2
   (the native legs in `native.yml`, a compiler build cache), and the
@@ -118,8 +119,8 @@ backlog copy of `ASYNC_ITERATION_STREAM` was deleted in favour of the
   it into `archive/` — or into `reference/` if it is a landed design that
   stays authoritative — and update every living reference
   (`grep -rn "plans/<NAME>.md"`). Records (`issues/**`, `plans/archive/**`,
-  `plans/verdicts/**`) keep the path they were written with; `AGENTS.md`'s
-  historical-names table maps it. Add or remove its line here.
+  `plans/verdicts/**`) keep the path they were written with;
+  [`OLD_NAMES.md`](OLD_NAMES.md) maps it. Add or remove its line here.
 - A doc that is written but not started goes to `backlog/`; move it to the
   root when work starts.
 - Numbers inside archived docs are frozen at their writing dates. Do not

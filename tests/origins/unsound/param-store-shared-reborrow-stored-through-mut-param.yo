@@ -1,0 +1,22 @@
+// expect: E0911
+// The shared twin: `a.* = .Some(b.index(0))` stores a `&` reborrow through `b` where origin `p` names it, so `b` is
+// frozen to the end of the body. The pushes through `b` reallocate the buffer the stored reference points into, and
+// the caller reads it: a heap-use-after-free (issues/fixed/2026-12-20-a-mut-reborrow-stored-through-another-mut-parameter-leaves-the-original-usable.md).
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+_evil :: (fn(generic(p : Origin, q : Origin), a : &mut(Option(&(i32, p)), q), b : &mut(ArrayList(i32), p)) -> unit)({
+  a.* = Option(&(i32, p)).Some(b.index(usize(0)));
+  mut(i) := usize(0);
+  while(i < usize(1000), {
+    b.push(i32(7));
+    i = (i + usize(1));
+  });
+});
+main :: (fn() -> unit)({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(7));
+  mut(slot) := Option(&i32).None;
+  _evil(&mut slot, &mut xs);
+  match(slot, .Some(r) => println(r), .None => ());
+});
+export(main);
