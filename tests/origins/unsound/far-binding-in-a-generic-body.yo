@@ -1,14 +1,17 @@
 // expect: E0911
-// `r = ys.index(0)` re-points `r` 70 binding statements after `mut(r)`: its binding's look-ahead frame was evicted
-// (64 frames), so the join holds `ys` for no statement and the pushes reallocate `ys` under `r`, a
-// heap-use-after-free. issues/2026-12-21-a-binding-more-than-64-armed-statements-back-loses-its-look-ahead.md
+// The binding, 70 statements and the re-point are in a generic function's body, evaluated again for each
+// instance.
+// issues/fixed/2026-12-21-a-binding-more-than-64-armed-statements-back-loses-its-look-ahead.md
 { ArrayList } :: import("std/collections/array-list");
 { println } :: import("std/fmt");
-main :: (fn() -> unit)({
-  mut(xs) := ArrayList(i32).new();
-  xs.push(i32(7));
-  mut(ys) := ArrayList(i32).new();
-  ys.push(i32(8));
+grow :: (fn(xs : &mut ArrayList(i32)) -> unit)({
+  mut(i) := usize(0);
+  while(i < usize(1000), {
+    xs.push(i32(1));
+    i = (i + usize(1));
+  });
+});
+far :: (fn(generic(T : Type), t : T, xs : &ArrayList(i32), ys : &mut ArrayList(i32)) -> T)({
   mut(r) := xs.index(usize(0));
   _d1 := i32(1);
   _d2 := i32(2);
@@ -81,11 +84,18 @@ main :: (fn() -> unit)({
   _d69 := i32(69);
   _d70 := i32(70);
   r = ys.index(usize(0));
-  mut(i) := usize(0);
-  while(i < usize(1000), {
-    ys.push(i32(1));
-    i = (i + usize(1));
-  });
+  grow(&mut ys.*);
   println(r);
+  t
+});
+main :: (fn() -> unit)({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(7));
+  mut(ys) := ArrayList(i32).new();
+  ys.push(i32(8));
+  a := far(i32(1), &xs, &mut ys);
+  b := far(true, &xs, &mut ys);
+  println(&a);
+  println(&b);
 });
 export(main);
