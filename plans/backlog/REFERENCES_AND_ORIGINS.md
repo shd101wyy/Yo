@@ -419,6 +419,11 @@ region solver:
    still reject it (E0909). A `&T` of a type holding one inline is
    passed as the caller's address; the cell is not `Sync`
    (`issues/fixed/2026-11-11-how-the-checker-knows-a-type-is-interior-mutable.md`).
+   A cell that is an element of a slice or of an `ArrayList` is written
+   through a `&` lend of the slice or list, so its origins are invariant and
+   its stores are joined there too, though it is not in the value's own
+   storage (2026-12-22,
+   `issues/fixed/2026-12-22-a-cell-in-an-element-of-a-list-or-a-slice-is-not-seen-as-one.md`).
 4. **Liveness** is decision 18's, unchanged: freezes end at last use,
    re-pointing is decision 25's, moves and drops are accesses.
 
@@ -461,6 +466,16 @@ Around them:
   side is read by its part too: `a.r = v` with `a : &mut S(p, q)` is checked
   against what the field `r` names
   (`issues/fixed/2026-12-22-a-reference-read-out-of-a-parameters-referent-is-stored-under-another-origin.md`).
+- **A type's origin parts are listed once** (2026-12-22,
+  `REFERENCES_AND_ORIGINS.origin-parts`). A nominal's type arguments, a
+  tuple's fields, an array's and a slice's element and a refinement's inner
+  type are the parts of a type that can spell an origin, and `origin_parts`
+  (`src/types/definitions.yo`) is the one list of them. A walk that names,
+  compares or rebuilds a type's origins takes its parts from that list and
+  has no arm per constructor: 25 walks had none for an array or a slice,
+  so `Array(&(T, q), n)` named no origin
+  (`issues/fixed/2026-12-22-the-origins-of-an-arrays-element-type-are-named-nowhere.md`).
+  An array lent as a slice pairs with it, element with element.
 - **Containers declare their unions** (O6): a push outside the declared set
   is a local error naming both sets; `yo fix` widens the declaration.
 - **`mut` markers stay orthogonal** (decision 47): writing through a
