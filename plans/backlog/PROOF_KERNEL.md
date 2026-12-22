@@ -1,7 +1,8 @@
 # A proof kernel written in Yo
 
-**Status: DECIDED 2026-12-19 (maintainer) — backlog; nothing is built. K0 and K1 are the first steps, in v0.2.92;
-the kernel is planned to be written and validated before v0.3.0 (K2, K3: targets, not gates).**
+**Status: DECIDED 2026-12-19 (maintainer) — backlog. K1 is built (branch `v0292/k1`, 2026-12-21: `std/big-nat`,
+§5 "K1 as built"); K0 is the other v0.2.92 step; the kernel is planned to be written and validated before v0.3.0
+(K2, K3: targets, not gates).**
 The maintainer decided, after the audit of Rattle
 ([`RATTLE_ADOPTION_CANDIDATES.md`](RATTLE_ADOPTION_CANDIDATES.md) §13): "implementing a theorem prover or using
 existing theorem prover is a must. And we must get rid of Z3", then "a Lean-compatible checker written in Yo is
@@ -66,8 +67,9 @@ Lean's export of Mathlib ──────────────────�
 with their recursors, quotients, projections, proof irrelevance, and the accelerated natural-number and string
 literals. It reads the format of Lean's own exporter (`leanprover/lean4export`), which is JSON. The work is
 bounded and has a public measure. The Lean Kernel Arena lists 50 checkers, 33 of which check Mathlib, in
-languages from Rust to COBOL. Its suite has 98 invalid proofs that must be rejected, 150 valid ones and 30 corner
-cases. The fastest check Mathlib in about 50 s of virtual CPU time and 1.6 GB, and Lean's own kernel takes
+languages from Rust to COBOL. Its suite, as its page listed it on 2026-12-20 (<https://arena.lean-lang.org/>), has
+196 invalid proofs that must be rejected, 248 valid ones and 11 corner cases, in an 11.9 MB download (the
+2026-12-19 reading had 98, 150, 30 and 8.4 MB). The fastest check Mathlib in about 50 s of virtual CPU time and 1.6 GB, and Lean's own kernel takes
 33.5 min.
 
 **What a Yo author writes.** What they write today. A loop still owes its invariant:
@@ -126,12 +128,12 @@ clause that runs, and the sweep of std adds no clause of this kind outside those
 
 **How many lines of Yo is the kernel?** *Estimate:* 10,000 to 14,000, with 2,000 to 3,000 of tests. The anchor
 is `nanoda_lib`, a checker in the arena: 10,305 lines of Rust in `src/` (M: `wc -l`), of which about 1,300 are
-tests and 1,200 are printers, and it takes its big integers from a crate. Yo's std has none (A: grepped `std/`
-for `bigint` and `bignum`), so they are written first.
+tests and 1,200 are printers, and it takes its big integers from a crate. Yo's std had none (A: grepped `std/`
+for `bigint` and `bignum`), so K1 wrote them first: `std/big-nat`.
 
 | Part | Lines of Yo (*Estimate*) |
 | --- | --- |
-| Big naturals in std: add, subtract, multiply, divide, remainder, power, gcd, bit operations, decimal text | 1,500 to 2,000 |
+| Big naturals in std: add, subtract, multiply, divide, remainder, power, gcd, bit operations, decimal text | 1,500 to 2,000 (built, K1: `std/big-nat.yo` is 991 lines, 150 of them comments, M: `wc -l`) |
 | The export reader | 1,000 |
 | Names and universe levels | 700 |
 | Terms: a shared arena, instantiate, abstract, caches | 1,500 |
@@ -194,13 +196,42 @@ A step is a target, not a gate, as in `plans/ROADMAP.md`.
 | --- | --- | --- | --- |
 | K0 | **Z3 leaves the product, and `yo verify` with it.** `check`, `compile` and `build` neither fetch nor call a solver. Deleted: the `verify` subcommand with its report, `--format json`, `--explain` and `--write-baseline`; `--solver-path`, `--rlimit`, `--require-solver`, `--solver-notice`, and `YO_Z3_PATH` as something `yo` reads; `build.verify`; `--proved-checks` and `proved_checks`; `yo init`'s `spec/` scaffold; the release pipeline's Z3 (`solver.yml`, `scripts/build-static-z3.sh`, `scripts/solver-smoke.sh`) and the installers' mention of it; `scripts/verify-fixtures.py`; the CI jobs `guard-elision`, `verify-src` and `spec-src`, the last being one of the two `check --require-solver` gates. Converted: the fixture sweep and the runs over `std/spec`, `std/collections` and the laws battery become `tests/internal/verifier*.test.yo` tests under `YO_TEST_Z3=1`, in the one job that installs Z3. Kept, reachable from those tests only: `vc.yo`, `terms.yo`, `encode.yo`, `z3.yo` and the verdict code. Every clause that can run is asserted; a clause that cannot is counted `unchecked`. The manual, the pack and `AGENTS.md` say what a contract is: a run-time check, and that no command proves in this release. K0 publishes the assert sites' counts and sizes (§8, question 7) | the CLI goldens; the oracle's tests green in CI; no solver flag and no `verify` subcommand in `yo`; no `z3` in a release bundle | v0.2.92 |
 | K1 | Big naturals in std | property tests against a second implementation in CI | v0.2.92 |
-| K2 | The kernel passes the arena's suite: every invalid proof refused, every valid one accepted. The suite is a download of 8.4 MB and needs no Lean on the box | the suite, in CI, pinned by the tarball's hash and date: every invalid proof refused by a verdict (a crash or a timeout of Yo's kernel is a failure, not a refusal), every valid one accepted, the corner cases reported outside the gate. A nightly job follows the arena's head | v0.2.93 |
+| K2 | The kernel passes the arena's suite: every invalid proof refused, every valid one accepted. The suite is a download of 11.9 MB (2026-12-20) and needs no Lean on the box. The export is NDJSON (`lean4export`'s `format_ndjson.md`, 3.1.0): a natural literal is `natVal`, a JSON string, read as decimal (the schema does not state the base), through `BigNat.from_str_radix`; the format "is still in flux" (its issue #3) | the suite, in CI, pinned by the tarball's hash and date: every invalid proof refused by a verdict (a crash or a timeout of Yo's kernel is a failure, not a refusal), every valid one accepted, the corner cases reported outside the gate. A nightly job follows the arena's head | v0.2.93 |
 | KS | **The spike: a thin slice of K4 and K5, before K3.** The propositions of the valid fixtures' obligations in the quantifier-free integer and bit-vector fragment, and one pass, linear integer arithmetic with a wrap read as a remainder. It answers whether the search can carry the product before more is spent on the kernel's speed | the counts below, per fragment, published, with each rule written before the run | v0.2.94, ahead of K3 |
 | K3 | Lean core, then Mathlib, checked from Lean's export; the kernel entered in the arena. The slice of Lean core that KS's propositions name is checked first, for KS | a nightly job; time and memory published beside the official kernel's on the same pinned export (its version named); the axioms the export uses, from a census, with any beyond `propext`, `Quot.sound` and `Classical.choice` reported as `assumed()` is; the kernel's evaluation speed on Lean's LRAT checker over a mid-size certificate (§8, question 2); mutants of valid exports judged as a second checker judges them | v0.2.94, after KS, beside the freeze; v0.3.1 if it slips |
 | K4 | Obligations as Lean propositions; a term written by hand closes the first ones. It starts with a table written before the encoder: each sort of the VC IR (`SeqS`, `FunS`, `ArrS` as `Set` and `Multiset`, byte strings, `Uninterpreted`), the Lean type it becomes and the lemmas the passes will need, one row per ghost collection, and the Lean operations that have C's truncating division and remainder (K-D6). While `encode.yo` can follow the walk, the fixtures' Z3 verdicts test K4's changes to it before and after. **Z3 leaves CI in the change that replaces `encode.yo`:** each fixture function's last outcome is recorded in `tests/spec/z3-final-outcomes.tsv` (with `std/spec`'s and `std/collections`'), the parent commit is tagged `z3-final`, and `src/verifier/z3.yo`, `encode.yo`, the verdict code, the solver-dependent tests and the CI job's Z3 step are deleted. `yo` can write an obligation and its term in Lean's export format (`yo check --lean-export <file>`, which changes no verdict), for a second check by another checker (§4). The kernel path runs behind an internal harness, and no build's result depends on it before K6 (K-D7) | each `tests/spec` fixture has its proposition, `spec-seq`, `spec-set`, `spec-multiset` and `spec-str-bytes` included; the kernel accepts a hand proof of the simplest, and so does a second checker of its export; the record is made and no solver is left in the tree | after K2 |
 | K5 | The search passes, in the order of §6's shares: arithmetic and congruence, then bit-vectors, then quantified array facts. From the first `ok`, a function the kernel path calls proved keeps its asserts, so an assert that fires on one in a test is a fault of the walk, the encoder or the kernel | the parity count against `tests/spec/z3-final-outcomes.tsv` only rises: the share of its non-vacuous `ok` rows the kernel path proves, per fragment; no negative fixture is proved; no assert of an `ok` function fires | after K4 |
 | K6 | **Parity, and the builds prove.** Every `ok` fixture row of the record is proved by the kernel path, with added proof steps where the search needs them, and every `refuted` one is refused. The same change puts the kernel path in `yo check`, `yo compile` and `yo build` under S6a's rule (a clause nothing runs must be proved again, so `unchecked` ends), and `yo check` takes `--report`, `--format json` and `--explain <fn>` (K-D7). Z3 went at K4; if K4 kept `encode.yo`, it goes here at the latest | the count at 100% for a week | when it holds |
 | after K6 | Erase by default (DEFAULT_ON_VERIFICATION S6b), then proved by default (PROVED_BY_DEFAULT S7), on the kernel path | their own gates | not before K6 |
+
+**K1 as built (branch `v0292/k1`, 2026-12-21).** `std/big-nat` holds `BigNat`, a natural with no width: base 2^32
+limbs, least significant first, no leading zero limb, so `==` compares limbs. The surface is the kernel's list.
+It has `add`, `sub` (traps below zero), `checked_sub`, `saturating_sub` (`Nat.sub`), `mul`, `div_rem` (a one-limb
+pass, then Knuth's Algorithm D), `div`, `rem`, `checked_div`, `checked_rem` (`/` and `%` by zero trap), `pow(u32)`
+by squaring, `gcd` by Euclid, `shl` and `shr` by an unbounded `u32` count, `and`, `or`, `xor`, `cmp` and the
+operators. It reads and writes text in radix 2..=36 (`from_str_radix`, `to_str_radix`, `FromStr`, `Display` under
+the integers' format spec, `Debug` in decimal), and converts to and from the ten integers (`From`, `TryFrom`,
+`TryInto`, concrete impls: a method call finds no impl whose type variable is only in the trait's argument). It
+implements `Eq`, `Ord`, `Hash`, `Clone`, `Default` and `One`, is `Send` and `Sync` by structure, and is not `Copy`.
+Every algorithm is a loop; nothing recurses. Nothing the kernel needs is private, and nothing is public only for
+the kernel.
+
+The gate is property tests against a second implementation. `scripts/big-nat-oracle.py` (stdlib only, seeded
+`getrandbits`) writes `tests/fixtures/big-nat-oracle-cases.yo`: 1,550 rows of operands and CPython's answers,
+covering edge values, Knuth D's add-back inputs and seeded pairs of up to 2,048 bits. `tests/big-nat-oracle.test.yo`
+runs them, and CI's `tree-hygiene` job reruns `--check`, so every battery recomputes the expected values.
+`tests/big-nat.test.yo` holds the named cases and about 1,700 seeded identities that need no oracle.
+`std/big-nat.test.yo` holds the canonical form after every operation. Breaking the carry in `add`, the borrow in
+`sub`, the high half of a limb product, Knuth D's add-back, the leading-zero trim or the limb-boundary shift each
+fails the named oracle test.
+
+The arithmetic is validated, not proved. Each inherent function carries one cheap `ensures`, a run-time assert
+(`yo verify std/big-nat.yo`: 30 `runtime-checked`, 69 trait members, none unspecified). The clauses are stated on the
+limb list and the `Eq`/`Ord` operators, because an observer over `&BigNat` such as `is_zero` is outside the
+verifier's subset and so owes a spec of its own. The design questions of the lane's brief closed as recommended:
+the name `BigNat`, the two traps, the exponent `u32` with no cap, radix 2..=36, `ParseIntError` reused, a scanner of
+its own, and no `FromIntLiteral` (registry row `PROOF_KERNEL.K1-bignat-surface`). The E0401 hint for `BigUint`,
+`BigInt` and `BigInteger` is a small lane of its own after K1 lands, because it changes `src/`.
 
 **Before v0.3.0 (maintainer, 2026-12-19: "Can we plan the checker to be implemented and verified before
 v0.3.0").** K1, K2, KS and K3 are placed in the three releases before it. At the tree's pace of a release every
