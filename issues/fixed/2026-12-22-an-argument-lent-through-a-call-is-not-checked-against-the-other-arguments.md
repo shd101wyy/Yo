@@ -4,7 +4,7 @@
 
 - Filed: 2026-12-22. Found by the Fable consult on receivers at a reference type (probe `al`), then widened by the v0.2.92 coordinator to a receiver that owns memory.
 - Affects: v0.2.90 and v0.2.91, both run.
-- Status: open; lane `v0292/arg-exclusive-calls`.
+- Status: fixed in v0.2.92 (lane `v0292/arg-exclusive-calls`).
 
 ## Reproducer
 
@@ -59,8 +59,24 @@ A receiver of a small `Copy` type hides the bug: `&Self` is then passed by value
 
 ## Cause
 
-Not traced. The exclusivity check sees a place spelled in the argument and does not see the origin of a call's `&mut` result.
+The check of a call's earlier lends against its later arguments walks each later argument's AST
+(`_find_lent_place_access` for a place an argument lends, `_find_value_loan_access` for a loan an argument's value
+holds, both in `src/evaluator/calls/function.yo`). Both found a `&mut` lend by its spelling: a `&mut` node, or the
+receiver of a `&mut self` method. Two lends have neither:
+
+1. A `&mut` reference passed whole: `inner(x)`, `count(h.r)`, `.Some(x)`, `H(x)(r : x)`. The result's type is
+   irrelevant: `x.xs(usize(0)).k(count(x))`, with `count` returning a `usize`, was accepted too.
+2. `y := &mut place` in a block argument. The parser turns it into `__yo_mut(y) := place`, so no `&mut` node is left.
 
 ## Fix
 
-Check the origin of every argument's value, a call result's included, against the other arguments' borrows. The tests cover a receiver and a plain first argument, a field and an element, and a generic instantiation, with positive programs beside them.
+Both walkers ask what a written argument does (`_is_bare_mut_lend`): it lends exclusively when it is a place at a
+`&mut` parameter slot, or a `&mut` reference that the call's value carries on. `_mut_borrow_binding_place` reads the
+place of a `&mut` binding or re-point. The bare and the marked spelling now get one verdict, so `f(x, count(x))` and
+`x.xs.push(count(x))` are E0910 as `f(x, count(&mut x.*))` was. A helper `(fn(x : &mut P) -> &mut T)` lends all of `x`,
+because its signature names no field.
+
+The compiler had ten such calls and std had none. None freed memory. Nine compute the argument first now, and the
+tenth passed a `&mut` to a function that only reads (`_msp_param_index` takes a `&`).
+
+Tests: `tests/origins/unsound/arg-excl-*.yo`, 18 programs that must be E0910 and one that must be accepted.
