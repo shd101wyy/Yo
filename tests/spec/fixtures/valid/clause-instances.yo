@@ -1,0 +1,37 @@
+// The calls of one body share a callee's evaluated clauses only when nothing
+// the clauses depend on differs. Each function calls one callee twice, the
+// calls differing in ONE thing, and claims what the second call's own clause
+// says: given the first call's clause instead, the claim refutes.
+// clause-instances-false.yo (negative) claims what the first call's says.
+Boxed :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+impl(
+  generic(T : Type),
+  Boxed(T),
+  width : (fn(ensures(r == size_of(T)), assumed()) -> (r : usize))(size_of(T))
+);
+by_value :: (fn(generic(T : Type), x : T, ensures(r == size_of(T)), assumed()) -> (r : usize))(size_of(T));
+by_length :: (fn(generic(N : usize), a : Array(u8, N), ensures(r == N), assumed()) -> (r : usize))(N);
+by_binder :: (fn(generic(N : usize), n : usize, requires(n < N), ensures(r == N), assumed()) -> (r : usize))(N);
+argument_type :: (fn(ensures(r == usize(1))) -> (r : usize))({
+  _w := by_value(i64(1));
+  by_value(u8(1))
+});
+static_receiver :: (fn(ensures(r == usize(1))) -> (r : usize))({
+  _w := Boxed(i64).width();
+  Boxed(u8).width()
+});
+array_length :: (fn(a : Array(u8, usize(8)), b : Array(u8, usize(4)), ensures(r == usize(4))) -> (r : usize))({
+  _w := by_length(a);
+  by_length(b)
+});
+explicit_binder :: (fn(ensures(r == usize(4))) -> (r : usize))({
+  _w := by_binder(generic(usize(8)), usize(0));
+  by_binder(generic(usize(4)), usize(0))
+});
+export(argument_type, static_receiver, array_length, explicit_binder);
+// The fixture sweep's expected outcomes (scripts/verify-fixtures.py): every
+// other function of this fixture is `ok`.
+// expect-outcome: 9 assumed
+// expect-outcome: 11 assumed
+// expect-outcome: 12 assumed
+// expect-outcome: 13 assumed
