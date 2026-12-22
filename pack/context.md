@@ -501,15 +501,15 @@ export(main);
 
 ## Unsafe code and FFI
 
-Any file may hold, store, return and compare a raw pointer (`*(T)`;
-`&x` never makes one). Every raw operation goes inside `unsafe(...)` with a
-`// SAFETY:` comment, else E1001: `addr_of(x)`, `p.*`, a union member read,
-a C call, and a call whose signature takes a type exposing a `*(T)` (a
-`_`-private field or a type parameter exposes nothing):
-`unsafe(p.* = (p.* + i32(1)))`, `r := unsafe(&p.*)`. A wrap with no raw
-operation is E1002; a trait impl for a type exposing a pointer holds none
-(E1003). `yo fix <path> --unsafe-wraps` places the wraps; `yo unsafe-report`
-lists the functions that hold one. Examples: `yo context --doc FFI`.
+Any file may hold a raw pointer (`*(T)`; `&x` never makes one). Every raw
+operation goes inside `unsafe(...)` with a `// SAFETY:` comment, else E1001:
+`addr_of(x)`, `p.*`, a union member read, a C call, a call whose signature
+takes a type exposing a `*(T)` (a `_`-private field or a type parameter
+exposes nothing): `unsafe(p.* = i32(1))`, `r := unsafe(&p.*)`. An empty wrap
+is E1002; a trait impl for a type exposing a pointer holds none (E1003).
+`yo fix <path> --unsafe-wraps` places wraps. Examples: `yo context --doc FFI`.
+- Raw pointers are not tracked: a handle to storage it does not own holds a
+  `_owner : &Owner`, else its use after the owner is freed compiles.
 - `&` writes only via `UnsafeCell(T)` (`c.get()` is `*T`), its origins invariant; a raw pointer no origin, a nominal its type args' (`Deque(&T)` E0909; `Box(&T)`/`ArrayList(&T)` ok).
 
 ## Modules, projects, tests

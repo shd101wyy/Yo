@@ -5017,6 +5017,9 @@ derive(_ReprMemoEntry, Clone);
 /// computed under a cut depends on the path, so it is not memoized. A `true`
 /// is exact either way.
 (mut(g_repr_cut) : bool) = false;
+/// Set during `flow_rule_judges`: the walk looks for the prelude's `Allocator`
+/// and `Io`, and any other raw pointer counts for nothing.
+(mut(g_repr_handles_only) : bool) = false;
 _repr_path_contains :: (fn(ty : &TypeValue) -> bool)({
   (i : usize) = usize(0);
   while(i < g_repr_path.with(_c_len_4), {
@@ -5068,6 +5071,7 @@ _type_repr_contains_raw_ptr :: (fn(ty : &TypeValue, depth : usize) -> bool)(
       g_repr_cut = true;
       false
     },
+    (g_repr_handles_only && (is_prelude_allocator_struct(ty) || is_prelude_io_struct(ty))) => true,
     is_reference_struct_type(ty) => false,
     is_dyn_type(ty) => false,
     // The unique `Box`'s cell pointer is an owned cell, not a raw view: it
@@ -5093,7 +5097,7 @@ _type_repr_contains_raw_ptr :: (fn(ty : &TypeValue, depth : usize) -> bool)(
     ),
     true => match(
       ty,
-      Rc(.Pointer(_)) => true,
+      Rc(.Pointer(_)) => !g_repr_handles_only,
       // str is the builtin view of STATIC string bytes (immortal backing) —
       // it carries a pointer, but never a dangling one.
       Rc(.Str) => false,
@@ -5199,6 +5203,21 @@ _type_repr_contains_raw_ptr :: (fn(ty : &TypeValue, depth : usize) -> bool)(
 type_representation_contains_raw_ptr :: (fn(ty : &TypeValue) -> bool)({
   _repr_memo_reset();
   _type_repr_contains_raw_ptr(ty, usize(1024))
+});
+/// The types the flow rule judges (VERDICTS-133): the prelude's `Allocator` and
+/// `Io`, and a value holding one in its own storage. Each names state it does
+/// not own and carries no origin, and code outside `unsafe(...)` builds one
+/// through its owner's method, so storing or returning one is accepted only
+/// into a place its source outlives. Every other type with a private pointer
+/// is answered for by the author who wrote `unsafe(...)`. The two names, and
+/// this rule with them, go when `from_raw` is the one door (UA-B).
+flow_rule_judges :: (fn(ty : &TypeValue, ensures(cond((is_prelude_allocator_struct(ty) || is_prelude_io_struct(ty)) => r, true => true))) -> (r : bool))({
+  _repr_memo_reset();
+  g_repr_handles_only = true;
+  judged := _type_repr_contains_raw_ptr(ty, usize(1024));
+  g_repr_handles_only = false;
+  _repr_memo_reset();
+  judged
 });
 /// Rule P of VERDICTS-112: does a caller holding a `ty` name a raw pointer?
 /// A pointer does, and so does a reference, `Option`, tuple, array, slice,
@@ -5501,7 +5520,7 @@ export(type_contains_some_type_deep);
 export(type_mentions_impl_fn_or_future, is_future_value_type);
 export(fn_type_unrepresentable_impl, fn_type_unrepresentable_impl_message, fn_type_unrepresentable_impl_help);
 export(get_size_of_type, get_alignment_of_type);
-export(type_representation_contains_raw_ptr, type_exposes_raw_pointer, type_may_provide_slice_source);
+export(flow_rule_judges, type_representation_contains_raw_ptr, type_exposes_raw_pointer, type_may_provide_slice_source);
 /// Does `ty` mention a trait's `Self` (a SomeT named `Self`)?
 _mentions_trait_self :: (fn(ty : &TypeValue) -> bool)({
   somes := get_all_some_types(ty);

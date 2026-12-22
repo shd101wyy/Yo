@@ -455,45 +455,44 @@ impl(
 ///
 /// Each `next` yields a `*(Tuple(K, V))` straight into the entry list's
 /// buffer, so entries are borrowed rather than rebuilt by value, and writing
-/// `p.*.1` updates the map in place. A raw view (decision 39, B7b): it
-/// holds the entry list's buffer pointer and the length `iter_raw()` saw, NOT the
-/// map, so it keeps nothing alive and is meant for
-/// `pragma(Pragma.AllowUnsafe)` code. The map must outlive the walk; any
-/// insertion that grows the buffer reallocates it, and a
-/// `remove`/`swap_remove` shifts entries, so both invalidate or reorder
-/// pointers already yielded.
+/// `p.*.1` updates the map in place.
+///
+/// The iterator borrows the map: while it lives, a write to the map, a move
+/// or a drop of it is E0911. A yielded pointer carries no borrow. Reading
+/// through it is `unsafe(...)`, and it dangles once an insertion reallocates the buffer or a
+/// removal shifts the entries.
 OrderedMapRawIter :: (
   fn(
     comptime(K) : Type,
     comptime(V) : Type,
+    comptime(p) : Origin,
     where(K <: (Eq(K), Hash))
   ) -> comptime(Type)
 )(
   struct(
-    _ptr : ?*Tuple(K, V),
-    _len : usize,
+    _coll : &(OrderedMap(K, V), p),
     _index : usize
   )
 );
 impl(
-  generic(K : Type, V : Type),
+  generic(K : Type, V : Type, p : Origin),
   where(K <: (Eq(K), Hash)),
-  OrderedMapRawIter(K, V),
+  OrderedMapRawIter(K, V, p),
   Iterator(
     Item : *Tuple(K, V),
     next : (fn(self : &mut Self) -> Option(*Tuple(K, V)))({
       cond(
-        (self._index >= self._len) => {
+        (self._index >= self._coll._entries.len()) => {
           return(Option(*Tuple(K, V)).None);
         },
         true => ()
       );
       match(
-        self._ptr,
+        self._coll._entries.ptr(),
         .Some(base) => {
-          p := base.add(self._index);
-          self._index = (self._index + usize(1));
-          return(Option(*Tuple(K, V)).Some(p));
+          at := self._index;
+          self._index = (at + usize(1));
+          return(Option(*Tuple(K, V)).Some(base.add(at)));
         },
         .None => {
           return(Option(*Tuple(K, V)).None);
@@ -531,12 +530,11 @@ impl(
     OrderedMapIntoValues(K, V)(_map : self, _index : usize(0))
   ),
   /// Iterator over `(key, value)` pairs in insertion order, yielding a
-  /// `*(Tuple(K, V))` into the map's own storage (D14): the
-  /// `pragma(Pragma.AllowUnsafe)` form, whose iterator holds the entry
-  /// buffer, not the map (B7b). Use `into_iter()` for the consuming by-value
+  /// `*(Tuple(K, V))` into the map's own storage (D14). The map is borrowed
+  /// while the iterator lives. Use `into_iter()` for the consuming by-value
   /// form and `for(&map, (k, v) => ...)` to read in place.
-  iter_raw : (fn(self : &Self) -> OrderedMapRawIter(K, V))(
-    OrderedMapRawIter(K, V)(_ptr : self._entries.ptr(), _len : self._entries.len(), _index : usize(0))
+  iter_raw : (fn(self : &Self) -> OrderedMapRawIter(K, V, self))(
+    OrderedMapRawIter(K, V, self)(_coll : self, _index : usize(0))
   )
 );
 /// `Default` — the empty map.

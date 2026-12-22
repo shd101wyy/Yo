@@ -395,20 +395,20 @@ impl(
 /// bucket array, so elements are borrowed rather than dup'd. This is what
 /// `iter_raw()` returns (D14).
 ///
-/// The pointers alias the map's storage: any insert that rehashes, any
-/// `remove`, or `clear` invalidates pointers already yielded. The element is
-/// the entry's KEY, addressed rather than assumed to sit at offset 0. Like
-/// `HashMapRawIter`, it holds the bucket arrays, not the set (decision 39,
-/// B7b): the set must outlive the walk.
-HashSetRawIter :: (fn(comptime(T) : Type) -> comptime(Type))(
+/// The iterator borrows the set: while it lives, a write to the set, a move
+/// or a drop of it is E0911. A yielded pointer carries no borrow. Reading
+/// through it is `unsafe(...)`, and it dangles once the element is removed or the table is
+/// rehashed or freed. The element is the
+/// entry's KEY, addressed rather than assumed to sit at offset 0.
+HashSetRawIter :: (fn(comptime(T) : Type, comptime(p) : Origin, where(T <: (Eq(T), Hash))) -> comptime(Type))(
   struct(
-    _inner : HashMapRawIter(T, unit)
+    _inner : HashMapRawIter(T, unit, p)
   )
 );
 impl(
-  generic(T : Type),
+  generic(T : Type, p : Origin),
   where(T <: (Eq(T), Hash)),
-  HashSetRawIter(T),
+  HashSetRawIter(T, p),
   Iterator(
     Item : *T,
     next : (fn(self : &mut Self) -> Option(*T))(
@@ -423,10 +423,10 @@ impl(
   where(T <: (Eq(T), Hash)),
   HashSet(T),
   /// Non-consuming raw iteration, yielding a `*(T)` into the backing
-  /// storage — the `pragma(Pragma.AllowUnsafe)` form; safe code reads
-  /// elements with `for(&set, x => ...)`.
-  iter_raw : (fn(self : &Self) -> HashSetRawIter(T))(
-    HashSetRawIter(T)(_inner : self._map.iter_raw())
+  /// storage; safe code reads elements with `for(&set, x => ...)`. The set is
+  /// borrowed while the iterator lives.
+  iter_raw : (fn(self : &Self) -> HashSetRawIter(T, self))(
+    HashSetRawIter(T, self)(_inner : self._map.iter_raw())
   )
 );
 /// `Default` — the empty set.
