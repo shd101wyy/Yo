@@ -535,6 +535,58 @@ test("each equation of the operations is needed", {
   _only("(fun n Nat Nat) y (fun n Nat (fun i Nat (g", "(fun n Nat Nat) x (fun n Nat (fun i Nat (g", "Nat.land,Nat.lor,Nat.xor");
   _only("(Nat.mod y x) x)", "(Nat.mod x y) x)", "Nat.land,Nat.lor,Nat.xor");
 });
+/// The operations by recursion on one argument, with the change `from` -> `to`;
+/// the answer is what is granted.
+_structural :: (fn(from : &str, to : &str) -> String)({
+  mut(c) := _Change.new(from, to);
+  mut(w) := _world();
+  add := c.over(String.from(_ADD));
+  _def(&mut w.k, &w.nat, "Nat.add", _BIN, add.as_str());
+  pred := c.over(`(fun x Nat (Nat.rec{1} (fun p Nat Nat) Nat.zero (fun p Nat (fun h Nat p)) x))`);
+  _def(&mut w.k, &w.nat, "Nat.pred", "(-> Nat Nat)", pred.as_str());
+  sub := c.over(`(fun x Nat (fun y Nat (Nat.rec{1} (fun s Nat Nat) x (fun s Nat (fun h Nat (Nat.pred h))) y)))`);
+  _def(&mut w.k, &w.nat, "Nat.sub", _BIN, sub.as_str());
+  mul := c.over(`(fun x Nat (fun y Nat (Nat.rec{1} (fun m Nat Nat) Nat.zero (fun m Nat (fun h Nat (Nat.add h x))) y)))`);
+  _def(&mut w.k, &w.nat, "Nat.mul", _BIN, mul.as_str());
+  pow := c.over(`(fun x Nat (fun y Nat (Nat.rec{1} (fun e Nat Nat) (Nat.succ Nat.zero) (fun e Nat (fun h Nat (Nat.mul h x))) y)))`);
+  _def(&mut w.k, &w.nat, "Nat.pow", _BIN, pow.as_str());
+  compare := "(-> Nat (-> Nat Bool))";
+  // Only what `0` is to a successor differs between the two.
+  by := (fn(zero : &str) -> String)(
+    `(fun x Nat (Nat.rec{1} (fun n Nat (-> Nat Bool)) (fun y Nat (Nat.rec{1} (fun m Nat Bool) Bool.true (fun m Nat (fun g Bool ${zero})) y)) (fun n Nat (fun h (-> Nat Bool) (fun y Nat (Nat.rec{1} (fun m Nat Bool) Bool.false (fun m Nat (fun g Bool (h m))) y)))) x))`
+  );
+  beq := c.over(by("Bool.false"));
+  _def(&mut w.k, &w.nat, "Nat.beq", compare, beq.as_str());
+  ble := c.over(by("Bool.true"));
+  _def(&mut w.k, &w.nat, "Nat.ble", compare, ble.as_str());
+  ck(c._made, `nothing to change: ${from}`);
+  w.nat.granted(&w.k).join(",")
+});
+test("each equation of the operations by recursion on one argument is needed", {
+  ck(_structural("", "") == "Nat.add,Nat.sub,Nat.mul,Nat.pow,Nat.beq,Nat.ble", "all");
+  // An operation that uses a forged one is not granted either.
+  no_add := "Nat.sub,Nat.beq,Nat.ble";
+  ck(_structural("Nat Nat) x (fun n", "Nat Nat) (Nat.succ x) (fun n") == no_add, "x + 0");
+  ck(_structural("(Nat.succ h)", "(Nat.succ (Nat.succ h))") == no_add, "x + (y + 1)");
+  no_sub := "Nat.add,Nat.mul,Nat.pow,Nat.beq,Nat.ble";
+  ck(_structural("(fun p Nat Nat) Nat.zero", "(fun p Nat Nat) (Nat.succ Nat.zero)") == no_sub, "the predecessor of 0");
+  ck(_structural("(fun h Nat p)", "(fun h Nat h)") == no_sub, "the predecessor of a successor");
+  ck(_structural("(fun s Nat Nat) x", "(fun s Nat Nat) Nat.zero") == no_sub, "x - 0");
+  ck(_structural("(Nat.pred h)", "h") == no_sub, "x - (y + 1)");
+  no_mul := "Nat.add,Nat.sub,Nat.beq,Nat.ble";
+  ck(_structural("(fun m Nat Nat) Nat.zero", "(fun m Nat Nat) x") == no_mul, "x * 0");
+  ck(_structural("(Nat.add h x)", "(Nat.add x x)") == no_mul, "x * (y + 1)");
+  no_pow := "Nat.add,Nat.sub,Nat.mul,Nat.beq,Nat.ble";
+  ck(_structural("(fun e Nat Nat) (Nat.succ Nat.zero)", "(fun e Nat Nat) Nat.zero") == no_pow, "x ^ 0");
+  ck(_structural("(Nat.mul h x)", "(Nat.mul x x)") == no_pow, "x ^ (y + 1)");
+  // The change is in both comparisons but where it names what `0` is to a successor.
+  neither := "Nat.add,Nat.sub,Nat.mul,Nat.pow";
+  ck(_structural("(fun m Nat Bool) Bool.true", "(fun m Nat Bool) Bool.false") == neither, "0 and 0");
+  ck(_structural("(fun g Bool Bool.false)", "(fun g Bool Bool.true)") == "Nat.add,Nat.sub,Nat.mul,Nat.pow,Nat.ble", "0 = y + 1");
+  ck(_structural("(fun g Bool Bool.true)", "(fun g Bool Bool.false)") == "Nat.add,Nat.sub,Nat.mul,Nat.pow,Nat.beq", "0 <= y + 1");
+  ck(_structural("(fun m Nat Bool) Bool.false", "(fun m Nat Bool) Bool.true") == neither, "x + 1 and 0");
+  ck(_structural("(h m)", "(h n)") == neither, "x + 1 and y + 1");
+});
 /// The two shifts over `Nat.mul` and a `Nat.div` that is granted without a look,
 /// with the change `from` -> `to`; the answer is what is granted.
 _shifts :: (fn(from : &str, to : &str) -> String)({
