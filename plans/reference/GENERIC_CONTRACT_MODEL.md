@@ -1,8 +1,10 @@
 # Generic bodies are checked against their bounds (the contract model)
 
+> **Landed; moved from `backlog/` on 2026-12-22 (backlog cleanup, checked against `origin/develop` `3a4b8df9ab`).** GCM-0 to GCM-4 are built (v0.2.84 to v0.2.88), and the rule below is what the compiler enforces (E0634). Two things are not built: the derived-laws row of GCM-4 (a derived `Eq`, `Hash` or `Ord` has a meaning a prover may assume; its consumer is now [`PROOF_KERNEL`](../backlog/PROOF_KERNEL.md) K4 and later, not Z3), and trial fidelity (`issues/generic-trial-degrades-a-failed-evaluation-to-unit.md`, open).
+
 > **Status: ADOPTED 2026-12-04, GCM-0 landed (v0.2.84), GCM-1c's census landed (v0.2.85); GCM-2's std sweep, its warning E0634, `duck` contagion and `yo fix --generic-bounds` landed (v0.2.86, "GCM-2 progress" and "The warning" below); GCM-3 landed (v0.2.87): E0634 is an error ("The error" below); its Generation B (v0.2.88): the prelude's identity impls take their bounds and the seed bridge is deleted ("Generation B" below); GCM-4 (v0.2.88): a generic body is proved against its bounds' contracted members ("GCM-4" below).** Answers
 > `issues/fixed/2026-11-04-should-a-generic-body-be-checked-against-its-where-bounds.md`
-> (`plans/backlog/ADA_SPARK_LESSONS.md` §4 item 4). Owner: lane A; GCM-4 is lane E's.
+> (`plans/archive/ADA_SPARK_LESSONS.md` §4 item 4). Owner: lane A; GCM-4 is lane E's.
 
 ## The rule
 
@@ -52,7 +54,7 @@ writes `T.from_int_literal(0)`.
 | GCM-2 | v0.2.86 | std and src at zero; one coded diagnostic, severity warning, on by default; `duck` enforced; `yo fix --generic-bounds` |
 | GCM-3 | v0.2.87 | Generation B: the same code is an error; the warning path is deleted; docs rewritten |
 | GCM-4 | v0.2.88 | the verifier's abstract scope for a generic body covers bound members: a call of a bound's contracted member, or of one on a `&Dyn(Tr)`, is the trait's contract (landed, below) |
-| GCM-4 (derived laws) | planned (filed when RM-3 landed, 2026-12-09) | the laws of a derived impl: a derived `Eq`, `Hash` or `Ord` has a fixed meaning the verifier can assume without reading the body ([`REMOVE_MACROS`](../reference/REMOVE_MACROS.md) Q5, [VERDICTS-99](../verdicts/VERDICTS-99.md) Q6). `derive` generates them from a closed list (D7), so the meaning is the compiler's, not a rule's |
+| GCM-4 (derived laws) | planned (filed when RM-3 landed, 2026-12-09) | the laws of a derived impl: a derived `Eq`, `Hash` or `Ord` has a fixed meaning the verifier can assume without reading the body ([`REMOVE_MACROS`](REMOVE_MACROS.md) Q5, [VERDICTS-99](../verdicts/VERDICTS-99.md) Q6). `derive` generates them from a closed list (D7), so the meaning is the compiler's, not a rule's |
 
 Hard stop for GCM-3: the v0.2.90 freeze. The warning is a sweep instrument, not a deprecation window.
 
@@ -355,7 +357,7 @@ take their bounds"), merged before GCM-4.
 
 ## GCM-4 (v0.2.88)
 
-The contracted-member slice ([`LEXICAL_HANDLERS`](LEXICAL_HANDLERS.md) LH-1, §7.2). A generic body's method call
+The contracted-member slice ([`LEXICAL_HANDLERS`](../backlog/LEXICAL_HANDLERS.md) LH-1, §7.2). A generic body's method call
 that one trait member answers through a bound is the same member for every instantiation (the rule above), so a
 contracted body is proved against the member's contract once, in its own task.
 

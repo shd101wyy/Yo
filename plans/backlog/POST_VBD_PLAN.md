@@ -1,5 +1,7 @@
 # After VALUES_BY_DEFAULT: the plan from v0.2.80
 
+> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** This plan's phases 0 and 1 have mostly landed and its release map is history: §4's v0.2.80 to v0.2.87 slots are past, and the freeze is v0.2.94, not v0.2.90 (§5.1). [`ROADMAP`](../ROADMAP.md) is the schedule. What it still orders, by lane: (A) TYPE_SYSTEM_SOUNDNESS's tail, the comptime storage exclusion, the origins remainder (N2c to N2e, P5), scoped threads (P6), the lending-iterator trait (P7); (B) NO_LIBC P0 to P9, the allocator A5, USER_DEFINED_IO_EXECUTORS EX-1 to EX-3; (C) P-PERF-0's re-baseline (§6 is still empty), EVALUATOR_PERFORMANCE's open rows, PARALLEL_COMPILATION P2, P3 and P4.2, CODEGEN_PERFORMANCE CP0 and CP2f; (D) the evals corpus (BEND B4) and AGENT_ONLY_POSITION's A2 to A4; (E) everything that waits for PROOF_KERNEL K6; (F) HTTP keep-alive, raw strings, the prefix-stutter renames, the registry.
+
 **Status: BACKLOG — proposed 2026-11-08 by the coordinator, at the maintainer's
 request ("design a concrete plan for what you'd suggest us to do after the VBD
 campaign").** It starts the release after VBD completes. The campaign's last
@@ -300,7 +302,7 @@ same day; supersedes the two tables above from v0.2.83 on).** v0.2.82 is
 published. The table puts `gen` and `coro` in 0.3, which is why the generators
 decision moves from v0.2.88 to v0.2.86, right after AFA-7 and E-5: the
 condition "no program asks for generators"
-([`GENERATORS`](GENERATORS.md) §9, "The decision") is answered by the
+([`GENERATORS`](../reference/GENERATORS.md) §9, "The decision") is answered by the
 maintainer's request, and the model, benchmark and eval conditions stay hard
 gates. `gen` and `coro` ship in 0.3 (maintainer, 2026-12-08); a gate miss
 means more repair rounds, and a slip moves the freeze and v0.3.0, not the
@@ -327,7 +329,7 @@ release-two item on 2026-12-01: verification reaches new projects through its
 S6a. ZSA is [`ZIG_STYLE_ALLOCATORS`](ZIG_STYLE_ALLOCATORS.md), AKC
 [`AGENT_KNOWLEDGE_CONSOLIDATION`](../reference/AGENT_KNOWLEDGE_CONSOLIDATION.md), P-n and
 S-n [`STD_RUST_ALIGNMENT`](STD_RUST_ALIGNMENT.md)'s PRs, and G-n and C-n the
-PRs of [`GENERATORS`](GENERATORS.md) §10 and [`COROUTINES`](COROUTINES.md) §10.)
+PRs of [`GENERATORS`](../reference/GENERATORS.md) §10 and [`COROUTINES`](../reference/COROUTINES.md) §10.)
 
 **v0.3.0** is the release after the 0.3 feature freeze, at about the v0.2.94
 position (v0.2.90 until DOV D14 and VERDICTS-112, 2026-12-11; about early January 2027 at about 3.5
@@ -338,6 +340,13 @@ release with the final 0.3 surface: values and origins, errors as values with
 0.3: NO_LIBC, DOV S6b, ZSA A5.
 v0.4.0's theme is no libc and erase by default.
 
+**Amended 2026-12-22 (maintainer; [`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** there is no v0.4.x. The
+releases after v0.3.0 are 0.3.x, planned in [`ROADMAP`](../ROADMAP.md) ("After v0.3.0: the
+0.3.x series"), which supersedes this section from v0.3.1 on: no libc is an
+ordered theme there, erase by default waits for PROOF_KERNEL K6, and
+"the final 0.3 surface" reads as the surface v0.3.0 starts with, changed
+afterwards only under that section's rule.
+
 **Risks.** E-4 (154 of 273 `src/` files) is the long pole. AFA-3's embedding is
 the riskiest codegen. The std modules E-3, AFA-5/6, S-5, P-2 and P-4 collide
 in v0.2.84 to v0.2.87, so they are sequenced so that no module is rewritten
@@ -346,7 +355,7 @@ throughput. N2 gates P-3, P-5 and A4, and none of them blocks 0.3. C-1 has two
 hard prerequisites from the coroutine audit (#2215): the O7-b bound-matching S1
 and the `Feed` write-back S1, landing by v0.2.87 (target v0.2.83). If the
 v0.2.88 matcher fix slips, 0.3 ships with `b.*.resume(arg)` and the forwarding
-impl moves to v0.3.x ([`COROUTINES`](COROUTINES.md) §10).
+impl moves to v0.3.x ([`COROUTINES`](../reference/COROUTINES.md) §10).
 
 ## 5. Decisions the maintainer may want to make (with recommendations)
 

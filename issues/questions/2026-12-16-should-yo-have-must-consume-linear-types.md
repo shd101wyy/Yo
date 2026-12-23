@@ -39,7 +39,7 @@ The cost of the current answer is visible in std: `Drop` cannot fail, take an ar
 
 ## Amendment 2026-12-17: the Austral study corrects option 2's details (AU1 to AU6)
 
-[`AUSTRAL_ADOPTION_CANDIDATES.md`](../../plans/backlog/AUSTRAL_ADOPTION_CANDIDATES.md) §5.1 checked option 2 against Austral's linear types and against the tree, and finds that four details of option 2 are wrong while its direction stands. This document keeps option 2 as the shape and replaces these details; the `## Recommendation` below is unchanged (investigate in 0.3.x, build in 0.4), and the first steps below now include probing the corrected rules.
+[`AUSTRAL_ADOPTION_CANDIDATES.md`](../../plans/backlog/AUSTRAL_ADOPTION_CANDIDATES.md) §5.1 checked option 2 against Austral's linear types and against the tree, and finds that four details of option 2 are wrong while its direction stands. This document keeps option 2 as the shape and replaces these details; the `## Recommendation` below keeps its direction (investigate in 0.3.x; the build has no release since 2026-12-22), and the first steps below now include probing the corrected rules.
 
 - **The marker is an auto trait, not `?Drop`.** `Drop` is the trait of types that have a destructor, so every type variable is already "maybe not `Drop`", and a model trained on Rust reads `T : Drop` as "has a destructor". The study's shape: an auto trait `Discard`, derived by containment like `Send`; a type opts out with `impl(Txn, !Discard())` and a generic relaxes the default with `generic(T : ?Discard)`, as `?Sized` does. The name is open; the shape is not.
 - **A must-consume type may implement `Drop`.** Option 2's "may not implement `Drop`" contradicts the precedent: `ScopedJoinHandle` is dropped only by the abort walk, which aborts the child (`src/evaluator/utils.yo:3752`), and `File` has the same pair in std (`close(io)` consumes, `Drop` calls `close_sync`). For a `!Discard` type `Drop` means "abandoned", and the compiler calls it from one place only: the walk that releases an aborted task's frame.
@@ -52,7 +52,7 @@ The study ranks N3's neighbours too: a panic ends the process (decided 2026-12-1
 
 ## Recommendation
 
-Investigate option 2 in 0.3.x and build it in 0.4; do not decide it now (the 0.3 surface is fixed at the v0.2.94 freeze, and this adds surface). The first steps are cheap and decide whether a design doc is worth writing:
+Investigate option 2 in 0.3.x; do not decide it now (the 0.3 surface is fixed at the v0.2.94 freeze, and this adds surface). It read "build it in 0.4": there is no v0.4.x (`plans/verdicts/VERDICTS-128-the-0-3-x-series.md`), so a build has no release until a verdict adopts it and `plans/ROADMAP.md` names one. The first steps are cheap and decide whether a design doc is worth writing:
 
 - Read `E_SCOPED_TASK_NOT_JOINED`'s implementation (`src/diagnostics.yo:584`, raised from `src/evaluator/utils.yo`) and state what keys it to one type.
 - A census of std types whose `Drop` discards a `Result` or blocks (`std/fs/file.yo`, `std/net/tcp.yo`, `std/net/udp.yo`, `std/fs/temp.yo`) and of types documented as "call `x` before dropping".

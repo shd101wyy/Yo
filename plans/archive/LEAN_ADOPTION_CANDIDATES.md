@@ -1,6 +1,8 @@
 # What to take from Lean: adoption candidates checked against the tree
 
-> **Amended 2026-12-19 (maintainer; [`PROOF_KERNEL.md`](PROOF_KERNEL.md)):** "the road Yo declines" (§4's row on in-kernel decision procedures) is now the road taken: a kernel for Lean 4's theory written in Yo, with Mathlib checked from Lean's export. P3 stands: compile-time evaluation is not counted as proof.
+> **Archived 2026-12-22 (checked against `origin/develop` `3a4b8df9ab`): closed as a study.** Its main rejection (a kernel) was reversed by [`PROOF_KERNEL`](../backlog/PROOF_KERNEL.md) (2026-12-19). LE3 and LE4 lapsed with the solver; LE2 and LE5 landed on the Z3 path and leave the product with it at K0. The open candidates (LE1, LE6, LE7, LE8) are carried in [`FORMAL_VERIFICATION`](../backlog/FORMAL_VERIFICATION.md), "Carried from the archived studies".
+
+> **Amended 2026-12-19 (maintainer; [`PROOF_KERNEL.md`](../backlog/PROOF_KERNEL.md)):** "the road Yo declines" (§4's row on in-kernel decision procedures) is now the road taken: a kernel for Lean 4's theory written in Yo, with Mathlib checked from Lean's export. P3 stands: compile-time evaluation is not counted as proof.
 
 > **Amended 2026-12-21 (issue #2597, finding 7):** four more statements below predate PROOF_KERNEL and are not this tree's position: filter 1 ("no second solver — decision D2, 'Z3 only'") and filter 2 ("Either Z3 discharges the VC or the author edits the annotations"), since Z3 leaves the product at K0 and the tree at K4; P2 ("Yo has no kernel"), since K2 writes one; and the rejected rows on CIC and proof terms and on importing Lean's theorems, which K-D1 and PROOF_KERNEL §8 question 3 reopen. The rejected row on trust tiers such as `native_decide` stands (PROOF_KERNEL §8 question 2).
 
@@ -9,9 +11,9 @@
 **Status: BACKLOG — research, written 2026-10-14 at the maintainer's
 request.** Formal verification only: Lean-the-language candidates outside
 the verifier (the Perceus reuse calculus was already studied in
-[`../archive/PERCEUS_REUSE.md`](../archive/PERCEUS_REUSE.md);
+[`../archive/PERCEUS_REUSE.md`](PERCEUS_REUSE.md);
 metaprogramming and notation are out of scope) are not audited here. The
-companion audits are [`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md)
+companion audits are [`THEOREM_PROVING_NEXT.md`](THEOREM_PROVING_NEXT.md)
 (the adoptees' home) and
 [`K_FRAMEWORK_ENGINEERING_LESSONS.md`](K_FRAMEWORK_ENGINEERING_LESSONS.md)
 (the same shape for the K ecosystem);
@@ -30,7 +32,7 @@ A candidate survives only if it passes all four (RUST_ADOPTION_CANDIDATES
 
 1. **Not already rejected.** The binding non-goals: no tactic language,
    proof states or interactive stepping
-   ([`FORMAL_VERIFICATION.md`](FORMAL_VERIFICATION.md) §Non-goals); no
+   ([`FORMAL_VERIFICATION.md`](../backlog/FORMAL_VERIFICATION.md) §Non-goals); no
    second solver — decision D2, "Z3 only" (`FORMAL_VERIFICATION.md:14-19`);
    no runtime dependent types
    ([`DEPENDENT_TYPES_POSITION.md`](../reference/DEPENDENT_TYPES_POSITION.md)); no
@@ -299,7 +301,7 @@ Lean's kernel re-checks everything automation produces — ~10k lines of
 kernel under ~400k lines of elaborator and tactics (*counted otherwise
 2026-12-19:* AnTT's table gives Lean's kernel 5,850 lines, 20,000 with its
 runtime, under 219,000 in all —
-[`RATTLE_ADOPTION_CANDIDATES.md`](RATTLE_ADOPTION_CANDIDATES.md) §8) — which is why tactic
+[`RATTLE_ADOPTION_CANDIDATES.md`](../backlog/RATTLE_ADOPTION_CANDIDATES.md) §8) — which is why tactic
 sprawl is affordable there. Yo has no kernel: the trusted core is Z3 plus
 the VC walk. A kernel on trust has a public record to weigh against it, and
 AnTT's table cites Lean's: "8 soundness fixes named in the releases of August
@@ -367,15 +369,15 @@ verdicts per pin, ghost erasure, the verifiable-subset discipline, and
 ## 7. References
 
 - In-tree:
-  [`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md) (T1–T4, §8
+  [`THEOREM_PROVING_NEXT.md`](THEOREM_PROVING_NEXT.md) (T1–T4, §8
   certificates, §9 binding non-goals),
   [`K_FRAMEWORK_ENGINEERING_LESSONS.md`](K_FRAMEWORK_ENGINEERING_LESSONS.md)
   (L1/L4 the shared report surface, L7 the daemon rejection, L8 pinning),
-  [`FORMAL_VERIFICATION.md`](FORMAL_VERIFICATION.md) (D2, §Caching,
+  [`FORMAL_VERIFICATION.md`](../backlog/FORMAL_VERIFICATION.md) (D2, §Caching,
   §Non-goals, the counter-example diagnostic spec at :797-825),
   [`DEPENDENT_TYPES_POSITION.md`](../reference/DEPENDENT_TYPES_POSITION.md),
-  [`../backlog/SELF_VERIFICATION.md`](SELF_VERIFICATION.md),
-  [`ATS_STYLE_INDEXED_TYPES.md`](../archive/ATS_STYLE_INDEXED_TYPES.md).
+  [`../backlog/SELF_VERIFICATION.md`](../backlog/SELF_VERIFICATION.md),
+  [`ATS_STYLE_INDEXED_TYPES.md`](ATS_STYLE_INDEXED_TYPES.md).
 - External, audited 2026-10-14: the Lean reference manual's
   [Tactic Reference](https://lean-lang.org/doc/reference/latest/Tactic-Proofs/Tactic-Reference/)
   (`omega`, in core since v4.7, pure Lean),

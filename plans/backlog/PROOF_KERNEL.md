@@ -39,7 +39,7 @@ proof has to be about that same meaning. The freeze at v0.2.94 owes this plan no
 | "A self-hosted prover stays a non-goal" | [`THEOREM_PROVING_DIRECTION.md`](../archive/THEOREM_PROVING_DIRECTION.md) §5 (archived with this decision; §9 has what carries over); `plans/ROADMAP.md`, Non-goals | reversed by K-D1 |
 | "Z3 only" | [`FORMAL_VERIFICATION.md`](FORMAL_VERIFICATION.md) D2 | Z3 is out of the product at K0, is CI's oracle as tests only until K4, and is then gone |
 | "The solver must run wherever `yo` runs" | DEFAULT_ON_VERIFICATION D9 | superseded by K-D2: no solver runs where `yo` runs |
-| "keep Z3" (2026-11-04) | [`BEND_LAWS_AND_AGENT_LOOP_LESSONS.md`](BEND_LAWS_AND_AGENT_LOOP_LESSONS.md), addendum | reversed |
+| "keep Z3" (2026-11-04) | [`BEND_LAWS_AND_AGENT_LOOP_LESSONS.md`](../archive/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md), addendum | reversed |
 | Tier 4, "a proof engine inside Yo", is "never" | [`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md) (archived with this decision) | reversed |
 | "`yo verify` with the pinned Z3 stays the only proof path a Yo author uses" | [`PROVEN_CORE.md`](PROVEN_CORE.md) V4 | the path becomes the kernel's; PROVEN_CORE's "contracts read as Lean propositions over Core" is K4's target |
 | Erase by default at v0.4.0; proved by default at about v0.6.0 | DEFAULT_ON_VERIFICATION S6b, D15; [`PROVED_BY_DEFAULT.md`](PROVED_BY_DEFAULT.md) S7 | both wait for K6; D15's rule stands, with the kernel path in the solver's place |
@@ -360,7 +360,7 @@ PROVED_BY_DEFAULT's stage A measures of `rlimit_used` and `brittle`, and the lem
 ## 6. What the search has to reach
 
 Of 371 real queries, about 63% were quantifier-free bit-vector problems and about 31% quantified array
-invariants ([`BEND_LAWS_AND_AGENT_LOOP_LESSONS.md`](BEND_LAWS_AND_AGENT_LOOP_LESSONS.md), addendum of
+invariants ([`BEND_LAWS_AND_AGENT_LOOP_LESSONS.md`](../archive/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md), addendum of
 2026-11-04). *Judgment:* most of the first share is overflow, index and division checks, which are range facts
 that integer arithmetic decides with a short term once the wrap is read as a remainder (an index bound and a non-zero divisor are linear; the overflow of a product of two variables is not); the rest is bitwise code
 and needs the SAT pass. The second share needs instantiation and a lemma library over `List` and `Array`, which
@@ -464,7 +464,7 @@ Z3 and are archived with this decision. Their items, each with what becomes of i
 | T2-lite: induction tried for a lemma before giving up, with the `requires` that name the recursive function reverted into the schema | item 6; the tier plan's §4 | stays, as a search pass |
 | T1: lemmas shipped in `std/spec/` for the collections' frame and update facts | the tier plan's §3 | stays, and does not depend on the prover. After K3, Lean core and Mathlib supply many of them through §8's question 3 |
 | Lemma scoping: an explicit opt-in per function or module, and one curated default group | item 3; [`RATTLE_ADOPTION_CANDIDATES.md`](RATTLE_ADOPTION_CANDIDATES.md) RA5 | stays: it is the lemma set a rewriting or instantiation pass may use |
-| B4: the evals corpus, before any automation is tuned | item 2; [`BEND_LAWS_AND_AGENT_LOOP_LESSONS.md`](BEND_LAWS_AND_AGENT_LOOP_LESSONS.md) | stays, and measures what §7 fears: more attempts per proof |
+| B4: the evals corpus, before any automation is tuned | item 2; [`BEND_LAWS_AND_AGENT_LOOP_LESSONS.md`](../archive/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md) | stays, and measures what §7 fears: more attempts per proof |
 | E3: an integer-lifted assertion | item 5; RATTLE RA17 | decided again at K5. With K-D6 the arithmetic pass already reads a wrap as a remainder; a spec-level integer may still be wanted for nonlinear facts |
 | T4 (trigger observability), F4 (named assumptions for unsat cores), the `rlimit` measures | item 3; the tier plan's §6 | stop with Z3. Their purpose survives in another form: a proof term names every lemma instance it used |
 | Lean export behind a trigger; an external audit oracle | item 9; the tier plan's §8 | absorbed by K4: an obligation is a Lean proposition |
