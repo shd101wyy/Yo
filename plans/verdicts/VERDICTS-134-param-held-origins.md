@@ -5,6 +5,8 @@ Status: **Adopted 2026-12-23 by the coordinator, under the maintainer's standing
 What the implementation found beside the text below:
 
 - The unnamed entry `#held:?` is made where a part is read (`_param_held_into`), beside the named ones, so a part that writes both an origin and a type variable carries both. The wall under `origin_of` then adds it only for a read an arm of the walk lost. The text's "an entry read through `x`" accounts for a part with a name; a part with none needs the unnamed entry itself.
+- **Two type parameters are open (S1).** `put(dst : &mut Option(T), v : U)` storing `v` is accepted when a call binds `T` and `U` to one type, and the call does not relate them: `issues/2026-12-23-a-value-of-one-type-parameter-stored-as-another-is-no-flow-at-the-call.md`. Section 4 gives it to the caller's join, which is the next piece.
+- Two kinds of right programs are refused, each with an issue and a row that says what turns it green: an element of an array or a slice at its spelled origin (`issues/2026-12-22-the-origins-of-an-arrays-element-type-are-named-nowhere.md`), and a call's result typed by a type parameter, stored at one (`issues/2026-12-23-a-trait-result-stored-at-a-type-parameter-is-refused.md`).
 - The crossed constructor of section 0 does escape: `issues/2026-12-23-a-constructor-that-crosses-the-two-origins-of-a-holder-is-accepted.md` (S1, a sanitizer report), open.
 - One `-pos` twin of section 8 is refused, by the by-value subset check that came back (@@BYVALUE@@).
 

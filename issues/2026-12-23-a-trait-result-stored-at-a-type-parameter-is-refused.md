@@ -32,7 +32,7 @@ A call whose written result is a type variable is read as a result that may lend
 
 ## Fix direction
 
-O7-c point 4: through a bound, a result position typed by a type variable or an associated type holds what the variable stands for and nothing of the call. The row's header then becomes `accept`. A free generic function's result needs O3-tv first (VERDICTS-135 §5, not built), because its body can still return its parameter's place there.
+O7-c point 4: through a bound, a result position typed by a type variable or an associated type holds what the variable stands for and nothing of the call. The row's header then becomes `accept`. A free generic function's result needs O3-tv's body half first (not built), because its body can still return its parameter's place there; the row `type-variable-store-of-a-generic-result.yo` waits for that.
 
 ## What to write until then
 
