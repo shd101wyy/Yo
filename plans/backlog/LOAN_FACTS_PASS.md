@@ -31,7 +31,9 @@ and `LOWERED_IR.L-D8` for the schedule.
 > `flowability.yo`, which reach the evaluator. A body's key is its root node with the instance beside it, not a
 > function id (§2, corrected). The row `p = e` of §4.1 no longer takes the emitter's order, which was an S1: the
 > right side is evaluated, then the old value is saved, then the store, for every kind of place (§4.1, §5.1,
-> §5.3, corrected). §12 is new: what happens to an open S1 until B4, and the open S1
+> §5.3, corrected). §4 was checked against the census of the 266 heads that the `lir-kinds` lane made
+> (2026-12-23): 22 findings, all taken, each marked "(kinds *n*)" in §4.1 to §4.3 where it changed a row or added
+> one. §12 is new: what happens to an open S1 until B4, and the open S1
 > docs classed.
 
 Touches: VALUES_AND_OWNERSHIP.50, VALUES_AND_OWNERSHIP.25
@@ -192,16 +194,30 @@ builder classifies a node with one function whose arms are the heads `_evaluate_
 of `src/expr.yo` is in none of the builder's lists. `if` and `for` are gone before the evaluator runs
 (`desugar_if_calls`, `_desugar_for_call`), and macros no longer exist.
 
+**Corrected 2026-12-23 (kinds 22).** The script is `scripts/check-lir-kinds.sh` over
+`src/evaluator/lir-build/kinds.yo`. `src/expr.yo` has 266 head constants on `177afb9393` (61 `BK_*`, 205 `BF_*`),
+and the dispatch names three more heads by a literal with no constant: `->`, `=>` and `assert`. The script
+covers the constants and those three, or a closure literal would be in no list. A head that is not a builtin's
+is an ordinary call only when its callee evaluated to a function that is not a builtin; any other unknown head
+aborts. Six builtins have a constant and no caller (`__yo_noop`, `__yo_return_self`, `__yo_drop_array_element`,
+`__yo_drop_tuple_element`, `__yo_dyn_drop`, `__yo_sometype_drop`: the first two are declared in the prelude,
+the last four are named only by rejection tests): `kinds.yo` classes them "not written", which aborts if one
+is met, and they get no lowering.
+
 ### 4.1 Run-time forms
 
 | Node | Evaluated by | Steps |
 | --- | --- | --- |
 | a literal; a node whose `ExprInfo.value` is a compile-time value | `dispatch.yo` | a `const` operand, no step |
+| a constant only the C compiler knows (kinds 2, 3, 4): `size_of(T)` and `align_of(T)` when `T` holds an `extern` type; `type_id(T)`, always; a `::` in a body whose value is one of these (`n :: size_of(opaque_t);`) | `builtins/sizeof.yo`; `codegen/exprs/sizeof.yo`, `typeid.yo` | a `const` operand that names what it is (the size of `T`, its alignment, its type id) and has no value in the evaluator; no step, and no origin position. The C is `sizeof(T)`, `_Alignof(T)` and the address of a static per type. A read of such an `n` is the constant itself. §4.3 listed these as forms with no code |
+| `(x : T);` (kinds 5) | `exprs/binding.yo` | a `named` local with no value: its storage begins and nothing is assigned. LIR's rule V7 refuses a read before the first whole assignment |
 | an identifier | `exprs/identifer-and-operator.yo` | the place of its local. In a value position `copy` or `move`. A module-level binding is a `global` local (unmarked: a `ref` of it makes no loan, and the reference's position gets nothing, which is R-GLOBAL's ∅) or a `global-mut` one (decision 18 rule 3, §5.5) |
 | an identifier that names a reference binding | the same; `Variable.ty` is the **pointee**, the binding's own type is `variable_slot_type` (`src/env.yo`) | one atom `r` has three readings, told apart by records keyed by the node's id: the binding's own slot, the place `r` (`is_reference_self_place`: the operand of `&r`, a `&&T`); the reference value, `copy(r)` or `move(r)` (`is_reference_read`); and otherwise the referent, the place `r.deref-ref`. The local's type in the facts is the slot type |
 | `e.f`, `e.*` | `exprs/property-access.yo` | a path step. `.` through a reference adds `deref-ref` first. `.*` is `deref-ref` on a reference value, `deref-own` on `Box`, `Rc`, `Arc` (`deref_is_owning_handle_step`), `deref-raw` on a pointer, and a call of `deref`/`deref_mut` for a user impl. On a reference **binding** a written `r.*` has been rewritten to the atom `r` (`note_reference_deref_site`), so it is the row above. A receiver that is not a place is assigned to a temp first |
 | `&p`, `&mut p` | `dispatch.yo` (`BK_REF`, `BK_BORROW_MUT`) | `t = ref(mode, place)`. A non-place operand is a temp first (R-TEMP). On a place of reference type the loan is of that place itself (VERDICTS-127): `&r` is `ref(&, r)` and `&r.*` is `ref(&, r.deref-ref)` |
 | `xs(i)` | `calls/index-trait.yo` | a builtin array or slice: an `index` step. Otherwise `t = call(index \| index_mut, ref(mode, xs), i)` (`index_method_value`) and the place `t.deref-ref` |
+| `__yo_array_index(p, i)`, `__yo_str_byte(s, i)` (kinds 9) | `codegen/exprs/inline-fns.yo` | a `check(bounds)` of the index against the length, then an `index` step: the element's place, or for a `str` a `u8` read |
+| a fat reference taken apart or built (kinds 8): `__yo_slice_len`, `__yo_str_len`, `size_of_val`, `align_of_val`; `__yo_slice_ptr`, `__yo_str_ptr`; `__yo_slice_from_raw_parts`, `__yo_str_from_raw_parts` | `builtins/sizeof.yo`, `inline-fns.yo` | the first four read the reference's metadata: `len(place)` or a `prim` of the operand, no origin. The two `_ptr` forms give a raw pointer: no loan, no origin. The two `from_raw_parts` forms build a reference out of a raw pointer and a length: a `prim` whose result has the origin positions its result type spells, and no loan flows into them (unsafe code is outside the model). That `__yo_str_from_raw_parts` returns `&(str, static)` is the kinds lane's reading and was not re-read |
 | `x := e`, `mut(x) := e`, `(x : T) = e` | `exprs/initialization-assignment.yo`, `evaluate_annotated_reference_binding` | `x = use(e)`. A spelled origin in `T` is a `bound` |
 | `y := &p`, `y := &mut p` | `_evaluate_inout_local_binding` | `y = ref(mode, p)`. A re-point's step pin is a `hidden` owning local declared beside `y` (`record_local_borrow_step_pin`); the pinned handle is the `lowered_to` of the binder node |
 | `{ a, b } := e`, `(a, b) := e` | `runtime_destructurings`; `_evaluate_lending_destructuring` | one `assign` per name from the source temp's `field` or `payload` path: a move or copy, or a `ref` in the lending form |
@@ -214,19 +230,23 @@ of `src/expr.yo` is in none of the builder's lists. `if` and `for` are gone befo
 | `while` | `exprs/while.yo` | `while_code_args`: the condition (a one-expression block), `branch` out, the body, the step, `jump` to the head. The clauses emit nothing. `break` and `continue` run their exit drops, then `jump` (a `continue` to the step). A loop unrolled at compile time is its `comptime_unrolled_bodies` in sequence, with no back edge |
 | `a && b`, `a \|\| b` | `builtins/and-or.yo` | `read(a)`, `branch`; `b` in its branch, with the drops of the temporaries it made (`lookup_skipped_operand_drops`) inside that branch |
 | `return(e)`, a body's tail | `exprs/begin.yo` | `result = use(e)`, the exit drops (every open scope, innermost first, then the by-value parameters), `return` |
-| `panic`, a value of type `never` | `builtins/panic.yo` | `diverge`: no drops, the process ends |
-| a call, a method call, an operator | `calls/function.yo` | the operands in the order of `runtime_arg_exprs_in_order`; a method's receiver is lent as its `self` slot says (`lookup_method_callee_value` gives the callee); a `&mut` operand is a two-phase `ref`; then one `call` step. An operator is its trait method's call (comparisons borrow both operands, the others take them by value, decision 34) or, on primitives, a `use` of both. A default is evaluated in the caller |
-| a constructor, tuple, array, `Array.fill` | `calls/type.yo`, `values/tuple.yo`, `values/array.yo` | the operands in order, then `aggregate`: its fields' types are related to the operands' once |
+| `panic`, a value of type `never` | `builtins/panic.yo` | `diverge`: no drops, the process ends. The message, which may be a run-time `&str`, and the location are operands, read before it (kinds 19) |
+| a call, a method call, an operator | `calls/function.yo` | the operands in the order of `runtime_arg_exprs_in_order`; a method's receiver is lent as its `self` slot says (`lookup_method_callee_value` gives the callee); a `&mut` operand is a two-phase `ref`; then one `call` step. An operator is its trait method's call (comparisons borrow both operands, the others take them by value, decision 34) or, on primitives, a `use` of both. A default is evaluated in the caller. **Every call is one statement, made once.** A receiver or an argument that is itself a call is that call's statement with its own temporary, and the outer call reads the temporary: no operand is evaluated twice, whatever the callee returns. The tree emitter ran a call that returns `&Dyn(...)` twice when a method was called on its result (the S1 `a-call-that-returns-a-dyn-reference-runs-twice-as-a-method-receiver`); in LIR that program cannot be written. `recur(…)` is a call of the body's own instance (kinds 6). A callee that is itself a call, `__yo_cell(V)(v, alloc)`, is a call of the runtime that allocates through `alloc`: its payload is moved in and the allocator is lent, and it is not the constructor row's `aggregate` (kinds 20). The builtins that are calls of the runtime or of the C library are `call` steps with their operands read: the counted-handle functions (`__yo_incr_rc`, `__yo_decr_rc`, their atomic twins, `__yo_rc_forget_payload`), `__yo_gen_drop(self)` beside `__yo_gen_next` and `__yo_coro_resume`, and `__yo_ms_sleep`, `__yo_errno`, the random sources and `va_start` (kinds 13, 14, 16) |
+| a constructor, tuple, array, `Array.fill` | `calls/type.yo`, `values/tuple.yo`, `values/array.yo` | the operands in order, then `aggregate`: its fields' types are related to the operands' once. `Array.fill` is an aggregate of N elements with one operand, related to the element type once (kinds 18) |
 | a closure call, `Dyn` dispatch, a function value | `calls/function.yo`, `calls/closure-type.yo` | a `call` whose signature is the `Fn` trait's `call` member as the slot's type instantiates it, the trait member's (`dyn_call_trait_values`) or the function type's; the receiver is lent `&` for `Fn`, `&mut` for `FnMut`, and moved for `FnOnce` (decision 37; §6.3 for the result) |
-| a closure literal | `values/anonymous-function.yo`, `utils/closure.yo` | `c = aggregate(captures)` into the slot the literal fills: a capture-list entry is a `copy`/`move` of its `init` or a `ref(mode, place)` (`capture_field_inits`); without a list, a literal lent to a `&Impl(...)` slot takes a `ref` of each captured local in the mode its body uses, and a by-value one moves or copies each (decision 22). The record is related to the slot's opaque type at this step (§5.6). The body is its own fact set, with the capture record as a `captures` local |
+| a closure literal | `values/anonymous-function.yo`, `utils/closure.yo` | `c = aggregate(captures)` into the slot the literal fills: a capture-list entry is a `copy`/`move` of its `init` or a `ref(mode, place)` (`capture_field_inits`); without a list, a literal lent to a `&Impl(...)` slot takes a `ref` of each captured local in the mode its body uses, and a by-value one moves or copies each (decision 22). The record is related to the slot's opaque type at this step (§5.6). The body is its own fact set, with the capture record as a `captures` local. **The entries are the aggregate's operands in written order, and each entry's value is fixed when its `init` is evaluated**: an entry that calls, owns or lends is a statement with its temporary, made before the next entry's `init` runs, so a later entry that writes a place cannot change what an earlier entry captured. The tree emitter read an entry after a later entry had written its place (the S1 `a-capture-list-entry-is-read-after-a-later-entry-wrote-its-place`); in LIR that cannot be written. In the literal's body `__yo_capture_field(c, i)` is the place `captures.field(i)` (kinds 14) |
 | `io.async(…)` | `calls/function.yo` (`note_future_roots`) | as a closure literal: the future is an aggregate of its captures (R-ASYNC) |
 | `io.await(f)`, a join handle's await | `calls/function.yo` | `t = call(await, move f)`, then `suspend(await)` |
 | `gen`, `coro` | `builtins/gen.yo` | as a closure literal; the captures' origins follow a borrowing future's rules (G7, `capture_borrow_origin`) |
 | `yield(e)` | `builtins/gen.yo` | `item = use(e)`, `suspend(yield)`; in a `coro` the resume argument is assigned after it, under the per-resume origin. `__yo_gen_next` and `__yo_coro_resume` are calls with a `&mut` receiver |
-| `drop(x)`, `consume(x)` | `builtins/drop.yo`, `consume.yo` | `drop(x, consume)`; nothing at scope end (`is_consume_release`) |
-| `unsafe(e)`, `runtime(e)`, `old(e)` | | the operand's steps |
-| `addr_of(p)`, a raw pointer operation, `asm` | `builtins/ptr-fns.yo` | `read(p)` for each operand; the result has no origin position. A place through `deref-raw` takes no loan and gives no origin: unsafe code is outside the model, as today |
-| `dyn(p)`, `downcast`, `upcast`, a cast | | a `use`; the positions are related as for an `assign` |
+| `drop(x)`, `consume(x)` | `builtins/drop.yo`, `consume.yo` | `drop(x, consume)`; nothing at scope end (`is_consume_release`). `consume(p.* = v)` is a store with no old value: `p.* = use(move v)` and no `old`. `consume(e)` of a value that is not an unshared owner is `e` (kinds 11). `__yo_drop_in_place(p)` is `drop(p.deref-raw, statement)` (kinds 12) |
+| `unsafe(e)`, `runtime(e)`, `old(e)`, `the(T, e)` | `builtins/the.yo` for the last | the operand's steps. `the` was in §4.3 as a form with no step; over a run-time value it is a wrapper (kinds 1). The tree emitter has no code for that case today (an open S2 of the kinds lane) |
+| `addr_of(p)`, a raw pointer operation, `asm` | `builtins/ptr-fns.yo` | `read(p)` for each operand; the result has no origin position. A place through `deref-raw` takes no loan and gives no origin: unsafe code is outside the model, as today. **Two raw operations are not reads (kinds 10):** `__yo_ptr_read(p)` is `t = use(move p.deref-raw)`, a move out of the pointee, and `__yo_ptr_write(p, v)` is `p.deref-raw = use(move v)`, a store with no old value. As "a read of each operand" `v` was not moved, and its owner would drop it again. LIR's rule V7 follows a move only along a path with no `deref-raw`: what a raw pointer names may be named by another |
+| `__yo_coro_arg()` (kinds 14) | `builtins/gen.yo` | `ref(&, a)`, with `a` the `hidden` local that holds the argument of the resume in progress (the row of `yield` assigns it) |
+| `__yo_maybe_uninit_new`, `_as_ptr`, `_assume_init` (kinds 15) | | zeroed bytes of the destination's type (a `prim` with no operand); a raw pointer to the storage, as `addr_of`; a `use(move)` under another type |
+| `unsize(p)` (kinds 7) | `builtins/sizeof.yo` (`evaluate_unsize`) | a cast from `&Array(T, N)` to `&[T]`, `&mut` likewise, or from a struct whose tail is an array to its tail-unsized twin. The result carries the operand's origin. The two types have different shapes on purpose, so `relate` has one rule for this pair and does not abort: the reference's own position to the reference's own, and the element type's positions pairwise. It is the only cast with a rule of its own |
+| `dyn(p)`, `upcast`, a cast | | a `use`; the positions are related as for an `assign` |
+| `downcast(d, T)` (kinds 17) | `codegen/exprs/downcast.yo` | not a `use`. A `read` of the type id in `d`'s table, a `branch`, and an `aggregate` in each arm (`Option` or `Result`). In the owning form the box is moved into either side. A value target that owns anything is copied by the `clone` of the `Dyn`'s `Clone` evidence, which is a `call`. The payload's positions are related to the target type's in the arm that holds it |
 
 ### 4.2 The recorded lowerings
 
@@ -245,6 +265,10 @@ A node with a recorded lowering is lowered **as that node** and never as written
 | `exprs/initialization-assignment.yo` (the binder node) | the step pin's handle |
 | `exprs/match.yo` (the arm's info) | the arm's test |
 | `builtins/ptr-fns.yo` | the evaluated argument |
+| `builtins/panic.yo` (`g_source_location_expansions`, a table of its own) | `source_location()`: the constructor call of the prelude's `SourceLocation` (kinds 21) |
+| `builtins/contracts.yo` (`evaluate_clause_scope`) | `__yo_clause_scope("<id>", e)`: `e` as a block of its own (kinds 21) |
+| `builtins/derive.yo` | a shape form: the code the form lowers to over the type's shape (kinds 21) |
+| `exprs/initialization-assignment.yo` (the re-point by move; the annotated reference binding) | the node evaluated in the statement's place. These two set `lowered_to` and make no `record_lowering`, as R-ASSIGN's does, so a later evaluation that overwrites the node's `ExprInfo` leaves no durable record: the builder aborts when a node of these kinds has neither (kinds 21) |
 
 Four more records decide how codegen reads a reference at an R-TAIL or R-ASSIGN leaf, and the builder reads them
 too (`src/expr-info.yo`): `is_chain_ref_binding` and `is_chain_ref_binding_leaf`, keyed by **token**;
@@ -260,8 +284,15 @@ fail closed (class P).
 
 Type constructors and type expressions, `::` definitions, `impl`, `trait`, `import`, `extern` and `c_include`
 declarations, `test` declarations, `pragma`, `derive` (the impls it makes are bodies like any other), the `comptime_*`
-family, `sizeof`/`alignof`/`typeof`/`typeid`, `the`, and the specification forms that emit no code (`ghost`,
-`logic`, `lemma`, `law`, `invariant`, `decreases`, the quantifiers, the sequence and set vocabulary).
+family, `typeof`, `size_of` and `align_of` where the evaluator knows the value, and the specification forms that
+emit no code (`ghost`, `logic`, `lemma`, `law`, `invariant`, `decreases`, the quantifiers, the sequence and set
+vocabulary).
+
+**Corrected 2026-12-23 (kinds 1 to 4).** This list held `sizeof`/`alignof`/`typeof`/`typeid` and `the` without
+condition. `the(T, e)` over a run-time value is a wrapper (§4.1). `size_of(T)` and `align_of(T)` of a type that
+holds an `extern` type, and `type_id(T)` always, have no value in the evaluator and do have C: they are constant
+operands (§4.1), and so is a `::` in a body that names one. A `::` definition is a form with no step only when
+its value is known at compile time.
 
 ### 4.4 Where a temporary and a local die
 
