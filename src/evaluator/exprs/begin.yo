@@ -695,17 +695,16 @@ _used_assignment_in :: (
 /// can hold a borrow, reading it is E0923: the store has replaced the target's
 /// loans by then, so nothing says what the old value borrows
 /// (issues/fixed/2026-12-23-the-value-of-an-assignment-holds-no-loan.md).
-/// `body` is an evaluated function, closure, async or test body, `mark` its
-/// start in the recorded assignments (`note_loan_assignment`).
-reject_used_assignment_loan :: (fn(body : &AstExpr, mark : usize, ctx : &EvalContext, ensures(loan_assignments_mark() <= old(mark))) -> (r : Result(unit, AnyError)))({
-  ids := take_loan_assignments(mark);
+/// `body` is an evaluated function, closure, async or test body, `ids` the
+/// assignments recorded while it was evaluated (`note_loan_assignment`).
+reject_used_assignment_loan :: (fn(body : &AstExpr, ids : &ArrayList(ExprId), ctx : &EvalContext, ensures(r.is_ok() || !ids.is_empty())) -> (r : Result(unit, AnyError)))({
   if(ids.is_empty(), {
     return(.Ok(()));
   });
   is_test := match(&ctx.is_evaluating_function_body_or_async_block, .Some(fb) => match(fb.kind, .TestBlock => true, _ => false), .None => false);
   lowered := ArrayList(ExprId).new();
   match(
-    _used_assignment_in(body, !is_test, &ids, &mut lowered, ctx),
+    _used_assignment_in(body, !is_test, ids, &mut lowered, ctx),
     .Some(a) => {
       target := match(&a, Rc(.FnCall(_, _, Rc(as_args), _, _)) => match(as_args.get(usize(0)), .Some(l) => ast_expr_to_string(l), .None => String.new()), Rc(.Atom(_, _)) => String.new());
       raise_flow_violation(
@@ -1947,7 +1946,7 @@ evaluate_begin_expression :: (
       _dropped := take_loan_assignments(la_mark);
     });
     sr_r := try(sr_res);
-    try(reject_used_assignment_loan(&sr_r, la_mark, ctx));
+    try(reject_used_assignment_loan(&sr_r, &take_loan_assignments(la_mark), ctx));
     match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&sr_r)), .Some(sr_info) => try(_reject_brace_block_for_struct(expr, Option(TypeValue).Some(sr_info.ty()), ctx)), .None => ());
     scope_release_set_depth(sr_saved_depth);
     if(sr_saved_depth == usize(0), {
@@ -1969,7 +1968,7 @@ evaluate_begin_expression :: (
   });
   lb_r := try(lb_res);
   if(is_evaluating_function_body_begin_block, {
-    try(reject_used_assignment_loan(&lb_r, la_mark, ctx));
+    try(reject_used_assignment_loan(&lb_r, &take_loan_assignments(la_mark), ctx));
   });
   match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&lb_r)), .Some(lb_info) => try(_reject_brace_block_for_struct(expr, Option(TypeValue).Some(lb_info.ty()), ctx)), .None => ());
   local_borrows_truncate(lb_mark);

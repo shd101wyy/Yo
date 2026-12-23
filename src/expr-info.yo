@@ -3212,19 +3212,15 @@ lookup_lowering :: (fn(call_id : ExprId) -> Option(AstExpr))(
 /// the target, can hold a borrow, by node id, in evaluation order
 /// (`reject_used_assignment_loan`, evaluator/exprs/begin.yo).
 (g_loan_assignments : RefCell(ArrayList(ExprId))) = RefCell(ArrayList(ExprId)).new(ArrayList(ExprId).new());
-note_loan_assignment :: (fn(id : ExprId, ensures(loan_assignments_mark() > usize(0))) -> unit)({
+note_loan_assignment :: (fn(id : ExprId, ensures(g_loan_assignments.with(xs => xs.len()) == (old(g_loan_assignments.with(xs => xs.len())) + usize(1)))) -> unit)({
   g_loan_assignments.with_mut({ id }(xs) => xs.push(id));
 });
 /// How many `note_loan_assignment` recorded: a body's own start after it.
-loan_assignments_mark :: (fn() -> usize)(g_loan_assignments.with(xs => xs.len()));
+loan_assignments_mark :: (fn(ensures(r == g_loan_assignments.with(xs => xs.len()))) -> (r : usize))(g_loan_assignments.with(xs => xs.len()));
 /// Take the assignments recorded since `mark`.
-take_loan_assignments :: (fn(mark : usize, ensures(loan_assignments_mark() <= mark)) -> (r : ArrayList(ExprId)))({
-  taken := ArrayList(ExprId).new();
-  while(loan_assignments_mark() > mark, {
-    match(g_loan_assignments.with_mut(xs => xs.pop()), .Some(id) => taken.push(id), .None => ());
-  });
-  taken
-});
+take_loan_assignments :: (fn(mark : usize, ensures((r.len() + g_loan_assignments.with(xs => xs.len())) == old(g_loan_assignments.with(xs => xs.len())))) -> (r : ArrayList(ExprId)))(
+  g_loan_assignments.with_mut({ mark }(xs) => if(mark < xs.len(), xs.split_off(mark), ArrayList(ExprId).new()))
+);
 /// What a helper call written by a shape form passes ("field `a` of
 /// `Line`"), by the call's id: E0602 for that call's unmet bound names it
 /// (`evaluate_shape_form`, src/evaluator/builtins/derive.yo).
