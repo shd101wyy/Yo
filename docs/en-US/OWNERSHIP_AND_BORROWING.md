@@ -812,11 +812,16 @@ export(main);
   belongs to the call and names nothing either.
 - A reference that only ever points at static data is `&(str, static)` and
   needs no parameter: `Named :: struct(name : &(str, static))`.
-- `View` alone is a type constructor, not a type: `v : View` is E0955. Write
-  `View(p)` with `p` declared by `generic(p : Origin)`, or `View(xs)` with a
-  parameter's or a local's name.
-- An impl names the parameter in its header,
-  `impl(generic(p : Origin), View(p), …)`, and `Self` is then `View(p)`.
+- `View(_)` leaves the origin out, as `&T` does, and means the same in each
+  place: a fresh origin in a parameter (`v : View(_)`), the reference
+  parameters' in a result, what the value borrows in a body
+  (`View(_)(xs : &xs, …)`). `View(p)` names it: a declared origin parameter, a
+  parameter's or a local's name, or `static`. A field of another definition
+  names it (E0954).
+- `View` alone is a type constructor, not a type: `v : View` is E0955.
+- An impl may name the parameter in its header,
+  `impl(generic(p : Origin), View(p), …)`, and `Self` is then `View(p)`. A
+  trait's member that returns `Self` and borrows a parameter needs it.
 - Tuples and `Option` hold references without a declaration:
   `t := (&x, &y)` and `Option(&i32).Some(&x)` borrow `x` (and `y`) for as long
   as they live.
@@ -1367,6 +1372,7 @@ Run tests under `--sanitize address` when a change leans on the borrow rules.
 | E0951 | a projection's result borrows no argument: a `&mut(T, p)` result naming a `&` parameter with no `UnsafeCell`, or a call whose result has no place to bind |
 | E0954 | a reference in a type definition whose origin is not named |
 | E0955 | a type constructor written without its arguments where a type is expected |
+| E0956 | `_` where an origin is named: in a union `(p, _)` or a reference's origin `&(T, _)` |
 
 ## Coming from Rust
 
