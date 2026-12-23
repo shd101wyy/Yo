@@ -254,22 +254,29 @@ Lean, compared exactly: none depends on a value, so the data of every literal ha
 needs `String.ofList` of its characters to give its bytes. With `--axioms`, `propext`, `Classical.choice` and
 `Quot.sound` are compared with what they state in Lean, and so are `Eq`, `Iff`, `Nonempty` and `Quot` under them.
 
-*How this was tested.* A soundness review on 2026-12-23 (233 hand-made exports) found that the first form of the
-byte-array rule, which checked one sample literal, accepted two proofs of `False` with no axiom over a forged prelude;
-a third, through a string literal, was found while fixing it. The three and two forged `Iff` and `Nonempty` are CLI
-cases (`kernel-check-forged-prelude`, `kernel-check-axiom-names`). No Lean binary was run at any point: what Lean does
-is read from its source.
+**No constant gets a meaning from its name (row `PROOF_KERNEL.K2-no-meaning-from-a-name`).** Where the kernel treats a
+name specially (`Nat` and its operations, the constants under a byte-array or string literal, `Eq` under the quotient,
+and `propext`, `Classical.choice`, `Quot.sound` under `--axioms`), it first compares the file's declaration with the
+one meant. Otherwise the constant is an ordinary declaration, or the literal or the axiom is refused. Any other name
+in an `--axioms` list bounds the name, not the statement.
 
-**Where this kernel accepts a file that Lean refuses.** No false theorem follows in either case.
+*How this was tested.* A soundness review on 2026-12-23, in two rounds with 266 hand-made exports, found that the
+first form of the byte-array rule, which checked one sample literal, accepted two proofs of `False` with no axiom over
+a forged prelude; a third, through a string literal, was found while fixing it. All three are refused now and are CLI
+cases, with the forged axioms and the review's other useful exports (`kernel-check-forged-prelude`,
+`kernel-check-axiom-names`). With that fixed, the kernel refused every export we built that proves something false,
+and every export Lean's kernel refuses except three kinds we accept on purpose, none of which proves anything false:
 
-- *Some of the four quotient constants.* Lean adds them together and needs `Eq` first; here each is judged on its own,
-  and `Quot.lift` needs `Eq`. A subset states nothing false: each constant has exactly the type Lean gives it, and the
-  reduction of `Quot.lift` needs `Quot.mk` and `Quot.lift` themselves.
-- *`mdata` around a constructor's result.* Lean wants the type itself there and refuses an annotated one. The reader
-  removes every annotation, so the constructor that is judged is the one without it.
+- *A file with only some of the four quotient constants.* Lean adds them together and needs `Eq` first; here each is
+  judged on its own, and `Quot.lift` needs `Eq`. A subset states nothing false: each constant has exactly the type
+  Lean gives it, and the reduction of `Quot.lift` needs `Quot.mk` and `Quot.lift` themselves.
+- *An annotation (`mdata`) around a constructor's result type.* Lean wants the type itself there. The reader removes
+  every annotation, so the constructor that is judged is the one without it.
+- *A true statement about a forged operation on naturals.* With `Nat.add := fun a b => a`, `2 + 2 = 2` holds as the
+  file is written. Lean computes 4 by name and refuses it, and accepts `2 + 2 = 4`, which is refused here.
 
-An `unsafe` or `partial` declaration is not looked at, where Lean checks it. Nothing safe may refer to it, and the
-file ends with exit code 3, not 0.
+Ill-typed `unsafe` and `partial` declarations are not looked at, and such a file exits 3, never 0; nothing safe may
+refer to one. No Lean binary was run at any point: what Lean's kernel does is read from its source.
 
 Two facts differ from the row above, read from the arena on 2026-12-22. The suite and `lean4export` moved to format
 3.2.0 and to the theory of Lean v4.38.0-rc1 (Lean issue #14977): each inductive type carries five flags that a kernel
