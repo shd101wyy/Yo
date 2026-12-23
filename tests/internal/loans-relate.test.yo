@@ -14,10 +14,10 @@
 // Building types
 // ---------------------------------------------------------------------------
 _strs :: (fn(text : &(str, static)) -> ArrayList(String))({
-  out := ArrayList(String).new();
+  mut(out) := ArrayList(String).new();
   mut(word) := String.new();
   bytes := String.from(text);
-  (i : usize) = usize(0);
+  (mut(i) : usize) = usize(0);
   while(i < bytes.len(), i = (i + usize(1)), {
     c := bytes.byte_at(i);
     if(c == u8(32), {
@@ -29,12 +29,12 @@ _strs :: (fn(text : &(str, static)) -> ArrayList(String))({
   out
 });
 _one :: (fn(a : &TypeValue) -> ArrayList(TypeValue))({
-  out := ArrayList(TypeValue).new();
+  mut(out) := ArrayList(TypeValue).new();
   out.push(Rc.clone(a));
   out
 });
 _two :: (fn(a : &TypeValue, b : &TypeValue) -> ArrayList(TypeValue))({
-  out := _one(a);
+  mut(out) := _one(a);
   out.push(Rc.clone(b));
   out
 });
@@ -49,13 +49,13 @@ _struct :: (fn(id : &(str, static), name : &(str, static), ctor : &(str, static)
 );
 /// `enum(None, Some(value : T))`.
 _option :: (fn(id : &(str, static), payload : &TypeValue, args : ArrayList(TypeValue)) -> TypeValue)({
-  variants := ArrayList(SharedList(TypeValue)).new();
+  mut(variants) := ArrayList(SharedList(TypeValue)).new();
   variants.push(no_types());
   variants.push(shared_list(_one(payload)));
-  labels := ArrayList(SharedList(String)).new();
+  mut(labels) := ArrayList(SharedList(String)).new();
   labels.push(no_labels());
   labels.push(shared_list(_strs("value")));
-  discriminants := ArrayList(i64).new();
+  mut(discriminants) := ArrayList(i64).new();
   discriminants.push(i64(0));
   discriminants.push(i64(1));
   Rc.new(TypeValueNode.EnumT(String.from(id), String.from("Option"), shared_list(_strs("None Some")), shared_list(variants), Option(String).None, shared_list(labels), shared_list(discriminants), false, false, shared_list(args)))
@@ -99,7 +99,7 @@ _func :: (fn(labels : &(str, static), own_origins : &(str, static), params : Arr
 );
 /// `Impl(bound)`, the reserved type variable that hides a type.
 _impl :: (fn(bound : &TypeValue) -> TypeValue)({
-  levels := ArrayList(usize).new();
+  mut(levels) := ArrayList(usize).new();
   levels.push(usize(0));
   Rc.new(TypeValueNode.SomeT(String.from("impl_id"), String.from("Impl"), usize(0), t_type(), some_t_bounds(_one(bound), levels, ArrayList(TypeValue).new(), ArrayList(usize).new()), Option(TypeValue).None, Option(TypeValue).None))
 });
@@ -116,7 +116,7 @@ _new_walk :: (fn() -> TypeWalk)(type_walk_new(Option(OriginParamsFn).None));
 /// bound per call.
 _shown :: (fn(t : &TypePositions) -> String)({
   mut(out) := String.new();
-  (i : usize) = usize(0);
+  (mut(i) : usize) = usize(0);
   while(i < t.positions.len(), i = (i + usize(1)), {
     out.push_str(match(t.positions(i).kind, .Reference => "R", .Argument => "A", .Held => "H", .Opaque => "O", .Variable => "V"));
     if(t.positions(i).invariant, out.push_str("="));
@@ -125,6 +125,16 @@ _shown :: (fn(t : &TypePositions) -> String)({
   });
   out
 });
+/// The number of places a spelled origin names (none: `static`); `.None` when
+/// it is elided.
+_places_of :: (fn(p : &Position) -> Option(usize))(
+  match(&p.origin, Rc(.OriginSet(places, elided)) => if(elided.*, Option(usize).None, Option(usize).Some(places.len())), _ => Option(usize).None)
+);
+/// The first place a spelled origin names.
+_name_of :: (fn(p : &Position) -> Option(String))(
+  match(&p.origin, Rc(.OriginSet(places, elided)) => if(elided.*, Option(String).None, places.get(usize(0))), _ => Option(String).None)
+);
+_is_of :: (fn(p : &Position, id : &String) -> bool)(match(&p.variable, .Some(v) => (v.id == id.*), .None => false));
 _positions_of :: (fn(t : &TypeValue) -> String)({
   mut(w) := _new_walk();
   match(positions(&mut w, &type_view(t)), .Ok(ps) => _shown(&ps), .Err(e) => shape_error_text(&e))
@@ -132,7 +142,7 @@ _positions_of :: (fn(t : &TypeValue) -> String)({
 /// Each pair: `a>b` for a flow, `a=b` for an equality.
 _shown_pairs :: (fn(ps : &ArrayList(PositionPair)) -> String)({
   mut(out) := String.new();
-  (i : usize) = usize(0);
+  (mut(i) : usize) = usize(0);
   while(i < ps.len(), i = (i + usize(1)), {
     p := ps(i);
     out.push_str(`${p.a}${if(p.invariant, String.from("="), String.from(">"))}${p.b} `.as_str());
@@ -150,10 +160,10 @@ _part_in :: (fn(w : &mut TypeWalk, t : &TypeValue, step : TypeStep) -> String)(
     part(w, &type_view(t), &step),
     .Ok(p) => {
       mut(out) := String.new();
-      (i : usize) = usize(0);
+      (mut(i) : usize) = usize(0);
       while(i < p.holders.len(), i = (i + usize(1)), {
         out.push_str("[");
-        (k : usize) = usize(0);
+        (mut(k) : usize) = usize(0);
         while(k < p.holders(i).len(), k = (k + usize(1)), {
           out.push_str(`${p.holders(i)(k)} `.as_str());
         });
@@ -168,8 +178,8 @@ _part_of :: (fn(t : &TypeValue, step : TypeStep) -> String)({
   mut(w) := _new_walk();
   _part_in(&mut w, t, step)
 });
-_same :: (fn(actual : String, expected : &(str, static), what : &(str, static)) -> unit)(
-  if(actual.as_str() != expected, {
+_same :: (fn(actual : String, expected : &str, what : &(str, static)) -> unit)(
+  if(actual != String.from(expected), {
     println(&`${what}: expected "${expected}", got "${actual}"`);
     assert(false, what);
   })
@@ -178,7 +188,7 @@ _same :: (fn(actual : String, expected : &(str, static), what : &(str, static)) 
 // positions: one test per arm of the match
 // ---------------------------------------------------------------------------
 test("§3 positions: a value with nothing borrowed in it has none", {
-  ts := ArrayList(TypeValue).new();
+  mut(ts) := ArrayList(TypeValue).new();
   ts.push(t_unit());
   ts.push(t_bool());
   ts.push(t_void());
@@ -206,7 +216,7 @@ test("§3 positions: a value with nothing borrowed in it has none", {
   ts.push(t_maybe_sized_kind());
   ts.push(t_extern_opaque(&String.from("File"), &String.from("FILE")));
   ts.push(t_module_simple(&String.from("m")));
-  (i : usize) = usize(0);
+  (mut(i) : usize) = usize(0);
   while(i < ts.len(), i = (i + usize(1)), {
     _same(_positions_of(&ts(i)), "", "no position");
   });
@@ -299,7 +309,7 @@ test("§3 positions: an opaque type has one, what it holds", {
   mut(w) := _new_walk();
   match(
     positions(&mut w, &type_view(&fut)),
-    .Ok(ps) => assert(match(&ps.positions(usize(0)).origin, Rc(.OriginSet(places, elided)) => (!elided.* && (places.len() == usize(1))), _ => false), "the future's origin"),
+    .Ok(ps) => assert(_places_of(&ps.positions(usize(0))) == Option(usize).Some(usize(1)), "the future's origin"),
     .Err(e) => panic(&shape_error_text(&e))
   );
 });
@@ -315,10 +325,42 @@ test("§3 positions: a module-level binding's are static", {
     static_positions(&mut w, &type_view(&_tuple(&_ref(&t_i32(), "p"), &_impl_fn()))),
     .Ok(ps) => {
       assert(ps.positions.len() == usize(2), "both");
-      (i : usize) = usize(0);
+      (mut(i) : usize) = usize(0);
       while(i < ps.positions.len(), i = (i + usize(1)), {
-        assert(match(&ps.positions(i).origin, Rc(.OriginSet(places, elided)) => (!elided.* && places.is_empty()), _ => false), "static");
+        assert(_places_of(&ps.positions(i)) == Option(usize).Some(usize(0)), "static");
       });
+    },
+    .Err(e) => panic(&shape_error_text(&e))
+  );
+});
+test("§3 the order of `positions(T)`, which `Body.positions` has indices into", {
+  // Every origin is named after its index.
+  named := (fn(k : &(str, static)) -> TypeValue)(_ref(&t_i32(), k));
+  t := t_some_t(&String.from("T"), usize(1));
+  s := _struct("order_s", "S", "ctor_order_s", "a h z", {
+    mut(fields) := _two(&_tuple(&_ref(&t_i32(), "p"), &_ref(&t_i64(), "q")), &t_reference(&t_bool(), false));
+    fields.push(t_reference_with_origin(&t_str(), false, &t_origin_static()));
+    fields
+  }, _two(&_origin("o3"), &_origin("o4")), false);
+  mut(fields) := _two(&_ref(&named("o1"), "o0"), &t_array(&named("o2"), usize(2)));
+  fields.push(s);
+  fields.push(Rc.clone(t));
+  fields.push(named("o8"));
+  fields.push(t);
+  fields.push(t_ptr(&named("none")));
+  fields.push(named("o9"));
+  whole := Rc.new(TypeValueNode.Tuple(no_labels(), shared_list(fields)));
+  mut(w) := type_walk_new(Option(OriginParamsFn).Some(_params_p_q));
+  match(
+    positions(&mut w, &type_view(&whole)),
+    .Ok(ps) => {
+      // 5 is what S holds and names nowhere, 6 its `static`, 7 is T, once.
+      _same(_shown(&ps), "R R R A A H H V R R ", "the kinds");
+      (mut(i) : usize) = usize(0);
+      while(i < ps.positions.len(), i = (i + usize(1)), {
+        match(_name_of(&ps.positions(i)), .Some(name) => _same(name, `o${i}`.as_str(), "at its index"), .None => assert((i >= usize(5)) && (i <= usize(7)), "no name"));
+      });
+      assert(ps.order.len() == (ps.positions.len() + usize(1)), "T occurs twice");
     },
     .Err(e) => panic(&shape_error_text(&e))
   );
@@ -337,14 +379,14 @@ test("§3 positions: a type variable that occurs twice has one set of positions"
 test("§4.6 a call: both arguments of `(T, T)` go to the one `T`", {
   t := t_some_t(&String.from("T"), usize(1));
   r := _ref(&t_i32(), "x");
-  binds := ArrayList(TypeBinding).new();
+  mut(binds) := ArrayList(TypeBinding).new();
   binds.push(TypeBinding(id : _id_of(&t), ty : t_reference(&t_i32(), false)));
   declared := TypeView(ty : _tuple(&t, &t), bindings : binds);
   mut(w) := _new_walk();
   _same(_related_in(&mut w, &type_view(&_tuple(&r, &_ref(&t_i32(), "y"))), &declared), "0>0 1>0 ", "two arguments, one T");
   match(
     positions(&mut w, &declared),
-    .Ok(ps) => assert((ps.positions.len() == usize(1)) && match(&ps.positions(usize(0)).variable, .Some(v) => (v.id == _id_of(&t)), .None => false), "T's own"),
+    .Ok(ps) => assert((ps.positions.len() == usize(1)) && _is_of(&ps.positions(usize(0)), &_id_of(&t)), "T's own"),
     .Err(e) => panic(&shape_error_text(&e))
   );
 });
@@ -399,7 +441,7 @@ test("§3 no silent hole: an instance of one id inside another is not skipped", 
   // A combinator applied twice nests under one id (`src/types/type-key.yo`).
   map :=
     (fn(inner : &TypeValue) -> TypeValue)(
-      _struct("iter_map", "IterMap", "ctor_iter_map", "iter h", _two(inner, &t_reference(&t_i32(), false)), _one(inner), false)
+      _struct("iter_map", "IterMap", "ctor_iter_map", "iter h", _two(inner, &t_reference(&t_bool(), false)), _one(inner), false)
     );
   _same(_positions_of(&map(&map(&_ref(&t_i32(), "p")))), "R H H ", "twice");
 });
@@ -435,7 +477,7 @@ test("§3 recursive types: a cell further down makes the origin invariant everyw
 test("§3 recursive types, PENDING THE `recur` WALL: a self shell of two origins holds either at each", {
   shell := _empty_struct_shell("rec_two");
   n := _struct("rec_two", "Nd", "ctor_rec_two", "a b next", {
-    fields := _two(&_ref(&t_i32(), "p"), &_ref(&t_i32(), "q"));
+    mut(fields) := _two(&_ref(&t_i32(), "p"), &_ref(&t_i32(), "q"));
     fields.push(_opt(&_box(&shell)));
     fields
   }, _two(&_origin("x"), &_origin("y")), false);
@@ -446,8 +488,8 @@ test("§3 recursive types, PENDING THE `recur` WALL: a self shell of two origins
   _same(_part_in(&mut w, &n, TypeStep.Field(at : usize(2))), "[0 1 ][0 1 ]", "next holds either at each");
 });
 test("§2 no depth bound: a type nested below the evaluator's limit keeps its positions", {
-  (t : TypeValue) = _ref(&t_i32(), "p");
-  (i : usize) = usize(0);
+  (mut(t) : TypeValue) = _ref(&t_i32(), "p");
+  (mut(i) : usize) = usize(0);
   while(i < usize(1100), i = (i + usize(1)), {
     t = t_array(&t, usize(1));
   });
@@ -477,7 +519,7 @@ test("§5.6 a literal and its slot: a `&` capture flows into the slot, a `&mut` 
   // `{ s : &mut slot, rx : &x }` with `slot : Option(&(i32, a))`. A borrowed
   // capture's field is a raw pointer.
   cap := _struct("capture_t1", "", "", "s rx", _two(&t_ptr(&_opt(&_ref(&t_i32(), "a"))), &t_ptr(&_ref(&t_i32(), "b"))), ArrayList(TypeValue).new(), false);
-  bs := ArrayList(CaptureBorrow).new();
+  mut(bs) := ArrayList(CaptureBorrow).new();
   bs.push(_borrow_of("s", true));
   bs.push(_borrow_of("rx", false));
   register_capture_borrows(&String.from("capture_t1"), &bs);
@@ -491,7 +533,7 @@ test("§5.6 a literal and its slot: a capture whose borrow nobody recorded is ex
 });
 test("§5.6 a literal and its slot: a borrow of a name that is no field is held all the same", {
   cap := _struct("capture_t3", "", "", "n", _one(&t_i32()), ArrayList(TypeValue).new(), false);
-  bs := ArrayList(CaptureBorrow).new();
+  mut(bs) := ArrayList(CaptureBorrow).new();
   bs.push(_borrow_of("elsewhere", false));
   register_capture_borrows(&String.from("capture_t3"), &bs);
   _same(_positions_of(&cap), "H= ", "held");

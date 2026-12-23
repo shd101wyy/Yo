@@ -11,6 +11,24 @@
 //! - `part(w, view, step)` says which positions of a type each position of one
 //!   of its parts is: a place `x.f` holds what `x` holds there.
 //!
+//! **The order of `positions(T)` is a contract**: a body's table of positions
+//! (`PositionRow.position`, `src/lir/body.yo`) has indices into it. A type's own
+//! position comes first, then its parts' in written order, depth first:
+//! - `&T`: the reference's own, then `T`'s;
+//! - an array, a slice, a list, a refinement: the element's;
+//! - a tuple, a union: each field's; a function type: each parameter's, then the
+//!   implicit and the variadic ones', then the result's;
+//! - a struct or an enum: each type or origin argument's, in the constructor's
+//!   parameter order, then the one for what it names nowhere, then the one for
+//!   `static`, each only when the type has it;
+//! - a capture record: each entry's, in field order, after one for a borrow that
+//!   is no field, when there is one;
+//! - `F(A)`: its own, then its arguments'; an opaque type, an origin argument and
+//!   an unbound type variable: one; a raw pointer and everything else: none.
+//!
+//! A type variable that occurs again adds nothing: its positions stand at its
+//! first occurrence (`TypePositions.order` has every occurrence).
+//!
 //! **One match.** `_node` has the only `match` over the type constructors, with
 //! no arm for "any other"; everything else reads the tree it builds. There is no
 //! depth bound: the tree of a type has its type arguments and not its fields, so
@@ -622,6 +640,11 @@ _arguments_of :: (fn(t : &TypeValue, own : &SharedList(TypeValue), recorded : &S
   });
   _Arguments(list : list, stale : shell, spelled : if(!shell && extra, own.get(own.len() - usize(1)), Option(TypeValue).None))
 });
+/// The arguments recorded for a declaration; for a copy without any (`own`)
+/// whose declaration recorded none, those the finished type has.
+_recorded_or :: (fn(recorded : &SharedList(TypeValue), own : &SharedList(TypeValue), whole : &TypeValue, ensures((recorded.is_empty() && own.is_empty()) || (r.len() == recorded.len()))) -> (r : SharedList(TypeValue)))(
+  if(!recorded.is_empty() || !own.is_empty(), Rc.clone(recorded), match(whole, Rc(.Struct({ type_arguments })) => Rc.clone(type_arguments), Rc(.EnumT({ type_arguments })) => Rc.clone(type_arguments), _ => Rc.clone(recorded)))
+);
 /// The node of an instance: its arguments are its children.
 _nominal_node :: (fn(tag : String, whole : &TypeValue, args : _Arguments, cx : &_Context, ensures(match(&r, .Ok(n) => (n.*.*.head == _Head.Nominal), .Err(_) => true))) -> (r : Result(Rc(_Node), ShapeError)))({
   mut(inside) := cx.clone();
@@ -685,7 +708,7 @@ _struct_node :: (fn(t : &TypeValue, cx : &_Context, ensures(match(&r, .Ok(n) => 
     ),
     _ => return(.Err(ShapeError.Unfinished(ty : Rc.clone(t))))
   );
-  _nominal_node(tag, &whole, _arguments_of(t, &own, &struct_final_type_arguments(&id)), cx)
+  _nominal_node(tag, &whole, _arguments_of(t, &own, &_recorded_or(&struct_final_type_arguments(&id), &own, &whole)), cx)
 });
 /// An enum is known by its declaration, as a struct by its constructor.
 _enum_node :: (fn(t : &TypeValue, cx : &_Context, ensures(match(&r, .Ok(n) => (n.*.*.head == _Head.Nominal), .Err(_) => true))) -> (r : Result(Rc(_Node), ShapeError)))({
@@ -707,7 +730,7 @@ _enum_node :: (fn(t : &TypeValue, cx : &_Context, ensures(match(&r, .Ok(n) => (n
     },
     _ => return(.Err(ShapeError.Unfinished(ty : Rc.clone(t))))
   );
-  _nominal_node(tag, &whole, _arguments_of(t, &own, &enum_final_recorded_args(&id)), cx)
+  _nominal_node(tag, &whole, _arguments_of(t, &own, &_recorded_or(&enum_final_recorded_args(&id), &own, &whole)), cx)
 });
 /// The types of an instance's parts, by variant and field.
 _parts_of :: (fn(n : &Rc(_Node), ensures(match(&r, .Ok(vs) => !vs.is_empty(), .Err(_) => true))) -> (r : Result(ArrayList(ArrayList(Rc(_Node))), ShapeError)))({
@@ -742,8 +765,13 @@ _instance_of :: (fn(w : &mut TypeWalk, n : &Rc(_Node), ensures(match(&r, .Ok(at)
   // A type read with bindings is another instance at each.
   by_identity := n.*.*.within.bindings.is_empty();
   slot := type_identity_slot(&w.met, &n.*.*.ty);
+  // A self shell resolves to the very type its instance has, and may have been
+  // read with other arguments.
   if(by_identity && type_identity_slot_holds(&w.met, slot, &n.*.*.ty), {
-    return(.Ok(w.met_at(slot)));
+    known := w.met_at(slot);
+    if(w.instances(known).node.*.key == n.*.*.key, {
+      return(.Ok(known));
+    });
   });
   parts := try(_parts_of(n));
   mut(key) := n.*.*.key.clone();
@@ -790,8 +818,10 @@ _Slot :: struct(
   from : ArrayList(usize)
 );
 derive(_Slot, Clone);
-/// The instance whose parts are being read.
+/// The instance whose parts are being read; `of_instance` is false when a type
+/// is read for itself.
 _Frame :: struct(
+  of_instance : bool,
   args : ArrayList(Rc(_Node)),
   /// Where each argument's positions start, and at the end their number.
   starts : ArrayList(usize),
@@ -802,13 +832,16 @@ _Frame :: struct(
   /// A constructor made it and its arguments are not recorded.
   unrecorded : bool
 );
+_no_frame :: (fn(ensures(!f.of_instance)) -> (f : _Frame))(
+  _Frame(of_instance : false, args : ArrayList(Rc(_Node)).new(), starts : ArrayList(usize).new(), slots : ArrayList(_Slot).new(), params : ArrayList(String).new(), unrecorded : false)
+);
 _frame_of :: (fn(w : &mut TypeWalk, n : &Rc(_Node), ensures(match(&r, .Ok(f) => (f.starts.len() == (f.args.len() + usize(1))), .Err(_) => true))) -> (r : Result(_Frame, ShapeError)))({
   starts := ArrayList(usize).new();
   slots := ArrayList(_Slot).new();
   (i : usize) = usize(0);
   while(i < n.*.*.children.len(), i = (i + usize(1)), {
     starts.push(slots.len());
-    own := try(_slots(w, &n.*.*.children(i), &Option(_Frame).None));
+    own := try(_slots(w, &n.*.*.children(i), &_no_frame()));
     (k : usize) = usize(0);
     while(k < own.len(), k = (k + usize(1)), {
       slots.push(own(k).clone());
@@ -817,19 +850,19 @@ _frame_of :: (fn(w : &mut TypeWalk, n : &Rc(_Node), ensures(match(&r, .Ok(f) => 
   starts.push(slots.len());
   made := match(&n.*.*.ty, Rc(.Struct({ constructor_func_id })) => !constructor_func_id.is_empty(), _ => false);
   params := match(&w.origin_params, .Some(f) => f(&n.*.*.ty), .None => ArrayList(String).new());
-  .Ok(_Frame(args : n.*.*.children.clone(), starts : starts, slots : slots, params : params, unrecorded : (made && n.*.*.children.is_empty())))
+  .Ok(_Frame(of_instance : true, args : n.*.*.children.clone(), starts : starts, slots : slots, params : params, unrecorded : (made && n.*.*.children.is_empty())))
 });
 /// The positions of `n` in the walk's order: its own, its children's, and for a
 /// struct or an enum its two last ones. With a `frame`, those behind a raw
 /// pointer too, and each says which positions of the frame's arguments it may be.
-_slots :: (fn(w : &mut TypeWalk, n : &Rc(_Node), frame : &Option(_Frame), ensures(match(&r, .Ok(ss) => (ss.len() >= n.*.*.own.len()), .Err(_) => true))) -> (r : Result(ArrayList(_Slot), ShapeError)))({
+_slots :: (fn(w : &mut TypeWalk, n : &Rc(_Node), frame : &_Frame, ensures(match(&r, .Ok(ss) => (ss.len() >= n.*.*.own.len()), .Err(_) => true))) -> (r : Result(ArrayList(_Slot), ShapeError)))({
   out := ArrayList(_Slot).new();
   (i : usize) = usize(0);
   while(i < n.*.*.own.len(), i = (i + usize(1)), {
     out.push(_Slot(own : n.*.*.own(i).clone(), variable : Option(VariableSlot).None, of : Rc.clone(n.*.*.ty), behind_pointer : false, from : ArrayList(usize).new()));
   });
   pointer := (n.*.*.head == _Head.Pointer);
-  if(!pointer || frame.is_some(), {
+  if(!pointer || frame.of_instance, {
     (c : usize) = usize(0);
     while(c < n.*.*.children.len(), c = (c + usize(1)), {
       below := try(_slots(w, &n.*.*.children(c), frame));
@@ -859,11 +892,7 @@ _slots :: (fn(w : &mut TypeWalk, n : &Rc(_Node), frame : &Option(_Frame), ensure
     });
     match(w.instances(at).fixed.clone(), .Some(inv) => out.push(_last_slot(n, &t_origin_static(), inv)), .None => ());
   });
-  match(
-    frame,
-    .Some(f) => _match_arguments(f, n, &mut out),
-    .None => ()
-  );
+  if(frame.of_instance, _match_arguments(frame, n, &mut out));
   match(
     &n.*.*.variable,
     .Some(id) => {
@@ -1058,8 +1087,7 @@ _grown :: (fn(known : &Option(bool), here : bool, ensures(match(&r, .Some(x) => 
 _settle_one :: (fn(w : &mut TypeWalk, at : usize, ensures(w.instances.len() >= old(w.instances.len()))) -> (r : Result(bool, ShapeError)))({
   n := Rc.clone(w.instances(at).node);
   parts := Rc.clone(w.instances(at).parts);
-  f := Option(_Frame).Some(try(_frame_of(w, &n)));
-  (frame : &_Frame) = match(&f, .Some(x) => x, .None => return(.Err(ShapeError.Unfinished(ty : Rc.clone(n.*.ty)))));
+  frame := try(_frame_of(w, &n));
   mut(placed) := ArrayList(bool).new();
   mut(claimed) := ArrayList(bool).new();
   (i : usize) = usize(0);
@@ -1073,11 +1101,11 @@ _settle_one :: (fn(w : &mut TypeWalk, at : usize, ensures(w.instances.len() >= o
     fields := ArrayList(ArrayList(_Slot)).new();
     (k : usize) = usize(0);
     while(k < parts.*(v).len(), k = (k + usize(1)), {
-      field := try(_slots(w, &parts.*(v)(k), &f));
+      field := try(_slots(w, &parts.*(v)(k), &frame));
       (s : usize) = usize(0);
       while(s < field.len(), s = (s + usize(1)), {
         match(
-          _link_of(frame, &field(s)),
+          _link_of(&frame, &field(s)),
           .Some(l) => {
             (c : usize) = usize(0);
             while(c < l.args.len(), c = (c + usize(1)), {
@@ -1117,7 +1145,7 @@ _settle_one :: (fn(w : &mut TypeWalk, at : usize, ensures(w.instances.len() >= o
       (s : usize) = usize(0);
       while(s < slots(v)(k).len(), s = (s + usize(1)), {
         slot := slots(v)(k)(s).clone();
-        link := match(_link_of(frame, &slot), .Some(l) => l, .None => _unsaid_link(frame, &slot, &free));
+        link := match(_link_of(&frame, &slot), .Some(l) => l, .None => _unsaid_link(&frame, &slot, &free));
         here := (cell || slot.own.invariant);
         (c : usize) = usize(0);
         while(c < link.args.len(), c = (c + usize(1)), {
@@ -1186,7 +1214,7 @@ _table :: (fn(slots : &ArrayList(_Slot), ensures((t.order.len() == slots.len()) 
 positions :: (fn(w : &mut TypeWalk, view : &TypeView, ensures(match(&r, .Ok(t) => (t.positions.len() <= t.order.len()), .Err(_) => true))) -> (r : Result(TypePositions, ShapeError)))({
   _refresh(w);
   n := try(_node(&view.ty, &_top(&view.bindings)));
-  slots := try(_slots(w, &n, &Option(_Frame).None));
+  slots := try(_slots(w, &n, &_no_frame()));
   .Ok(_table(&slots))
 });
 /// The positions of a module-level binding's type: `static`, every one (E0909
@@ -1374,8 +1402,8 @@ _pairs :: (fn(w : &mut TypeWalk, a : &Rc(_Node), b : &Rc(_Node), busy : &mut Arr
   )
 );
 _every_pair :: (fn(w : &mut TypeWalk, a : &Rc(_Node), b : &Rc(_Node), ensures((a.*.*.own.is_empty() || b.*.*.own.is_empty()) || match(&r, .Ok(ps) => !ps.is_empty(), .Err(_) => true))) -> (r : Result(ArrayList(_Pair), ShapeError)))({
-  a_len := try(_slots(w, a, &Option(_Frame).None)).len();
-  b_len := try(_slots(w, b, &Option(_Frame).None)).len();
+  a_len := try(_slots(w, a, &_no_frame())).len();
+  b_len := try(_slots(w, b, &_no_frame())).len();
   .Ok(_all_pairs(a_len, b_len))
 });
 /// The first `count` positions of each, one by one.
@@ -1406,8 +1434,8 @@ _child_pairs :: (
       try(_pairs(w, &a.*.*.children(c), &b.*.*.children(c), busy))
     );
     _push_shifted(out, &below, at_a, at_b);
-    at_a = (at_a + try(_slots(w, &a.*.*.children(c), &Option(_Frame).None)).len());
-    at_b = (at_b + try(_slots(w, &b.*.*.children(c), &Option(_Frame).None)).len());
+    at_a = (at_a + try(_slots(w, &a.*.*.children(c), &_no_frame())).len());
+    at_b = (at_b + try(_slots(w, &b.*.*.children(c), &_no_frame())).len());
   });
   .Ok(_Pair(a : at_a, b : at_b))
 });
@@ -1538,8 +1566,8 @@ _pairs_by_parts :: (
   _done := busy.pop();
   match(failure, .Some(e) => return(.Err(e)), .None => ());
   if(outermost, {
-    a_slots := try(_slots(w, a, &Option(_Frame).None));
-    b_slots := try(_slots(w, b, &Option(_Frame).None));
+    a_slots := try(_slots(w, a, &_no_frame()));
+    b_slots := try(_slots(w, b, &_no_frame()));
     if(!_covered(&a_slots, &out, true) || !_covered(&b_slots, &out, false), {
       return(.Err(_differ(a, b)));
     });
@@ -1579,8 +1607,8 @@ relate :: (
   _refresh(w);
   a_node := try(_node(&a.ty, &_top(&a.bindings)));
   b_node := try(_node(&b.ty, &_top(&b.bindings)));
-  a_table := _table(&try(_slots(w, &a_node, &Option(_Frame).None)));
-  b_table := _table(&try(_slots(w, &b_node, &Option(_Frame).None)));
+  a_table := _table(&try(_slots(w, &a_node, &_no_frame())));
+  b_table := _table(&try(_slots(w, &b_node, &_no_frame())));
   mut(busy) := ArrayList(_Pair).new();
   ps := match(
     _pairs(w, &a_node, &b_node, &mut busy),
@@ -1616,9 +1644,9 @@ _child_part :: (fn(w : &mut TypeWalk, n : &Rc(_Node), c : usize, requires(c < n.
   (start : usize) = n.*.*.own.len();
   (i : usize) = usize(0);
   while(i < c, i = (i + usize(1)), {
-    start = (start + try(_slots(w, &n.*.*.children(i), &Option(_Frame).None)).len());
+    start = (start + try(_slots(w, &n.*.*.children(i), &_no_frame())).len());
   });
-  count := try(_slots(w, &n.*.*.children(c), &Option(_Frame).None)).len();
+  count := try(_slots(w, &n.*.*.children(c), &_no_frame())).len();
   indices := ArrayList(ArrayList(usize)).new();
   (k : usize) = usize(0);
   while(k < count, k = (k + usize(1)), {
@@ -1653,15 +1681,14 @@ _payload_part :: (fn(w : &mut TypeWalk, n : &Rc(_Node), payload : &TypeValue, en
   i := try(_known_instance(w, n));
   args := w.instances(i).invariant.len();
   has_held := (w.instances(i).held.is_some() || n.*.*.spelled.is_some());
-  f := Option(_Frame).Some(try(_frame_of(w, n)));
-  (frame : &_Frame) = match(&f, .Some(x) => x, .None => return(.Err(ShapeError.Unfinished(ty : Rc.clone(n.*.*.ty)))));
+  frame := try(_frame_of(w, n));
   held := try(_node(payload, &_top(&n.*.*.within.bindings)));
-  slots := try(_slots(w, &held, &f));
+  slots := try(_slots(w, &held, &frame));
   indices := ArrayList(ArrayList(usize)).new();
   (k : usize) = usize(0);
   while(k < slots.len(), k = (k + usize(1)), {
     if(!slots(k).behind_pointer, {
-      link := match(_link_of(frame, &slots(k)), .Some(l) => l, .None => _Link(args : _every_argument(frame), held : has_held, fixed : false));
+      link := match(_link_of(&frame, &slots(k)), .Some(l) => l, .None => _Link(args : _every_argument(&frame), held : has_held, fixed : false));
       indices.push(_link_indices(&link, args, has_held));
     });
   });
@@ -1693,9 +1720,9 @@ _part_node :: (fn(w : &mut TypeWalk, n : &Rc(_Node), step : &TypeStep, ensures((
 part :: (fn(w : &mut TypeWalk, view : &TypeView, step : &TypeStep, ensures(match(&r, .Ok(p) => (p.holders.len() == p.positions.positions.len()), .Err(_) => true))) -> (r : Result(TypePart, ShapeError)))({
   _refresh(w);
   n := try(_node(&view.ty, &_top(&view.bindings)));
-  whole := _table(&try(_slots(w, &n, &Option(_Frame).None)));
+  whole := _table(&try(_slots(w, &n, &_no_frame())));
   found := match(try(_part_node(w, &n, step)), .Some(p) => p, .None => return(.Err(ShapeError.NoPart(ty : Rc.clone(view.ty), step : step.*))));
-  own := _table(&try(_slots(w, &found.node, &Option(_Frame).None)));
+  own := _table(&try(_slots(w, &found.node, &_no_frame())));
   mut(holders) := ArrayList(ArrayList(usize)).new();
   (i : usize) = usize(0);
   while(i < own.positions.len(), i = (i + usize(1)), {
