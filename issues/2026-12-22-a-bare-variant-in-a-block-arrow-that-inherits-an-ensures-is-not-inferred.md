@@ -13,7 +13,7 @@ impl(
   i32,
   T(
     m : (
-      (self) -> {
+      self -> {
         if(self.* == i32(1), return(.None));
         .Some(i32(1))
       }
