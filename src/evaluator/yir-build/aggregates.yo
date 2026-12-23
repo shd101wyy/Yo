@@ -37,12 +37,10 @@
 //! pointer takes no loan. It keeps the evaluator's id, so the two compare
 //! equal.
 //!
-//! **Not lowered**, each answered "unlowered" and counted: a union's
-//! constructor (no aggregate kind builds one), a constructor of a type with
-//! reference semantics (a counted cell is a call of the run time), a
-//! function literal `->` (it captures nothing: a function value, not a
-//! record), a literal stored in a slot that neither has its record's type
-//! nor hides it (a `gen` or `coro` value's own type, a bare function type),
+//! **Not lowered**, each answered "unlowered" and counted: a constructor of
+//! a type with reference semantics (a counted cell is a call of the run
+//! time), a function literal `->` (it captures nothing: a function value,
+//! not a record), a literal stored in a slot typed as a bare function type,
 //! a capability captured by an `io.async` body (`is_effect_param`), and an
 //! `upcast` or a `downcast` of a `Dyn` held by value.
 { String } :: import("std/string");
@@ -66,7 +64,7 @@
 { is_comptime_float_type, is_comptime_int_type, is_comptime_string_type, is_dyn_type } :: import("../../types/guards.yo");
 { are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ capture_struct_borrows, type_requires_explicit_copy } :: import("../../types/utils.yo");
+{ capture_struct_borrows, is_gen_struct_type, type_requires_explicit_copy } :: import("../../types/utils.yo");
 { closure_literal_is_borrowed } :: import("../context.yo");
 { TypeField, get_struct_fields, is_capture_field_binding } :: import("../types/field.yo");
 { AggregateKind, BodyKind, CastKind, ConstKind, Label, LocalKind, Operand, OperandList, OwnKind, PlaceId, PrimOp, RegionKind, Rvalue, Step } :: import("../../yir/body.yo");
@@ -502,6 +500,36 @@ _lower_array :: (
   });
   _build(lx, node, AggregateKind.Array, &ty, &parts, &slots, want)
 });
+/// `U(field : v)`: a union holds the one field its constructor writes.
+_lower_union :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    ty : &TypeValue,
+    labels : &ArrayList(String),
+    slots : &ArrayList(TypeValue),
+    want : Want,
+    requires(lx.scopes.len() > usize(0)),
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(Lowered, Stop)
+)({
+  written := _args_of(node);
+  recorded := try(_recorded(lx, node));
+  field := match(
+    written.get(usize(0)),
+    .Some(arg) => match(_label_of(arg), .Some(name) => _index_of(labels, &name), .None => Option(usize).Some(usize(0))),
+    .None => Option(usize).None
+  );
+  i := match(field, .Some(f) => f, .None => return(.Err(lx.fault("aggregate-field", `the constructor of a union names no field of it`, node))));
+  if((i >= recorded.len()) || (i >= slots.len()), {
+    return(.Err(lx.fault("aggregate-field", `the constructor of a union names no field of it`, node)));
+  });
+  mut(nodes) := ArrayList(AstExpr).new();
+  nodes.push(Rc.clone(&recorded(i)));
+  mut(slot) := ArrayList(TypeValue).new();
+  slot.push(Rc.clone(&slots(i)));
+  _build(lx, node, AggregateKind.Union(i : u32(i)), ty, &_parts_in_order(nodes), &slot, want)
+});
 /// A call whose callee is a type: `P(…)`, `.V(…)`, `E.V(…)`,
 /// `Array(T, N)(…)`.
 _lower_ctor :: (
@@ -536,6 +564,7 @@ _lower_ctor :: (
       _build(lx, node, AggregateKind.Variant(v : v), &ty, &parts, &slots, want)
     },
     Rc(.Array(_, _, _)) => _lower_array(lx, node, want),
+    Rc(.Union(_, labels, fts)) => _lower_union(lx, node, &ty, &labels.*.items, &fts.*.items, want),
     _ => .Err(lx.unlowered(node))
   )
 });
@@ -839,7 +868,7 @@ _deliver_record :: (
 )({
   node_ty := try(lx.type_of(node));
   slot := match(want, .Into(dest) => try(_type_of_place(lx, dest, node)), _ => Rc.clone(node_ty));
-  if(_hides_its_value(&slot) || _same_type(&slot, ty), {
+  if(_hides_its_value(&slot) || is_gen_struct_type(&step_base(&slot)) || _same_type(&slot, ty), {
     return(lx.deliver_rvalue(node, rv, want));
   });
   if(match(want, .Into(_) => true, _ => false) || !match(&step_base(&node_ty), Rc(.Func({ result : _ })) => true, _ => false), {
