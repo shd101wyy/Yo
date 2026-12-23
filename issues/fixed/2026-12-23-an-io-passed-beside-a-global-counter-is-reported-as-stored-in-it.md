@@ -36,6 +36,6 @@ With the fix it is E0916: `g_turns` is a mutable module-level binding with no ru
 
 ## Fix
 
-A place whose type is a number, a `bool` or a `unit` is no destination (`_raw_store_is_primitive_place`). Any other type is still one, a struct of numbers included: the rule goes with Generation B, so it is not made more exact than this.
+A place whose type is a number, a `bool`, a `unit`, or a struct, tuple or array of them is no destination (`_raw_store_is_plain_type`). Any other type is still one.
 
 Test: `tests/raw-pointer-handle-flow.test.yo`, "an Io passed beside a `&mut` to a module-level number is no store of the Io", with the row beside it that a `&mut Option(Io)` is still refused by the flow rule.
