@@ -29,35 +29,15 @@
 //! rule that rejects is then not judged; a rule that only moves what a class
 //! holds (H1 to H4, the depth of an old value's save) is then not applied.
 //!
-//! Five readings that §5 leaves open, as this file takes them:
-//!
-//! - H3 empties a class when no member's local is live on entry to the
-//!   assignment, the assigned local among them. It is live there only when
-//!   the statement itself reads it (`cur = ref(&mut, cur.*.next)`), and the
-//!   new value then holds what the old one held: `derive` has no row for a
-//!   flow from a variable to itself, so emptying the class would lose it.
-//! - A loan is judged at its own `ref` statement when that statement is
-//!   inside a loop: the loan that is live there was made by an earlier turn
-//!   (`while(c, { v.push(&mut x) })`). Outside a loop no loan can be held on
-//!   entry to its own `ref`, and §5.3's "a loan does not conflict with its
-//!   own `ref` step" is what the lazy pass needs.
-//! - A statement that both reads a class and assigns one of its locals whole
-//!   (`p = call next(copy p)`) reads what the class held on entry: the flows
-//!   of a statement read the entry state, H3 empties the class, and what the
-//!   flows give is added after. H4 runs last, so a loan that the statement
-//!   itself makes through the local it assigns is gone as well
-//!   (`cur = ref(&mut, cur.*.next)`), as in rustc.
-//! - G6's "a local of the generator's body" is the frame's storage: a loan
-//!   whose path first goes through a `&` reference does not point into the
-//!   frame and may be live across a `yield`; any other loan that is not
-//!   rooted at a global may not.
-//! - An access through a raw pointer is a read of the pointer: what it
-//!   points at is outside the model.
+//! Where a statement both reads and assigns (§5.2, "Within one step"): the
+//! flows read what the classes hold on entry; H3 empties; H1 and H2 add; H4
+//! is last.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { Token } :: import("../../token.yo");
 {
   Body,
+  BodyKind,
   LocalId,
   PlaceId,
   StmtId,
@@ -950,6 +930,20 @@ _is_ref :: (fn(kind : AccessKind, ensures(!yes || (kind != AccessKind.Assign))) 
     .StorageDead => false
   )
 );
+_ends_storage :: (fn(kind : AccessKind, ensures(!yes || (kind != AccessKind.Assign))) -> (yes : bool))(
+  match(
+    kind,
+    .Copy => false,
+    .Move => false,
+    .Read => false,
+    .Index => false,
+    .Ref(_) => false,
+    .AddrOf => false,
+    .Assign => false,
+    .Drop(_) => true,
+    .StorageDead => true
+  )
+);
 /// A two-phase `&mut` loan between its `ref` and its activation: it counts
 /// as a `&` loan there (C2). On entry to its own `ref` statement a loan that
 /// is held was made by an earlier turn of a loop, and is active.
@@ -957,13 +951,14 @@ _reserved :: (fn(loan : Loan, s : StmtId, ensures(!reserved || loan.is_mut)) -> 
   loan.is_mut && match(loan.activation, .Some(at) => ((loan.stmt < s) && (s <= at)), .None => false)
 );
 /// What the rules ask of a statement's form.
-_Shape :: struct(call : bool, aggregate : bool, two_phase : bool, suspend : Option(SuspendKind), fills : Option(LocalId));
+_Shape :: struct(call : bool, aggregate : bool, drop : bool, two_phase : bool, suspend : Option(SuspendKind), fills : Option(LocalId));
 derive(_Shape, Copy, Clone);
-/// `call`, `aggregate`: the rvalue it evaluates. `two_phase`: it is the
+/// `call`, `aggregate`: the rvalue it evaluates. `drop`: it is a `drop`
+/// statement. `two_phase`: it is the
 /// `ref` of a two-phase `&mut` operand. `suspend`: its kind. `fills`: the
 /// temporary it assigns whole.
 _shape :: (fn(body : &Body, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(!(shape.call && shape.aggregate))) -> (shape : _Shape))({
-  (mut(shape) : _Shape) = _Shape(call : false, aggregate : false, two_phase : false, suspend : .None, fills : .None);
+  (mut(shape) : _Shape) = _Shape(call : false, aggregate : false, drop : false, two_phase : false, suspend : .None, fills : .None);
   match(
     &body.stmts(usize(s)),
     .Assign(dest, rv) => {
@@ -998,7 +993,9 @@ _shape :: (fn(body : &Body, s : StmtId, requires(usize(s) < body.stmts.len()), e
       );
     },
     .Read(_) => (),
-    .Drop(_, _, _) => (),
+    .Drop(_, _, _) => {
+      shape.drop = true;
+    },
     .StorageDead(_) => (),
     .Check(_, _, _) => (),
     .Suspend(kind, _, _, _) => {
@@ -1132,6 +1129,32 @@ _conflict_code :: (
   });
   Code.E0911
 });
+/// The loan `loan` is of the frame's own storage: rooted at a local of the
+/// body, a by-value capture included, by a path that crosses no `deref-ref`.
+_of_frame :: (
+  fn(body : &Body, facts : &Facts, t : &_Tables, loan : LoanId, requires(usize(loan) < facts.loans.len()), ensures(!frame || (body.locals(usize(body.places(usize(facts.loans(usize(loan)).place)).local)).kind != LocalKind.GlobalMut))) -> (frame : bool)
+)((_storage(body, facts.loans(usize(loan)).place) == _Storage.Frame) && !t.through_ref.get(usize(loan)));
+/// Every class that holds `loan` live is one N2 or N3 judges, and refused
+/// the loan where it entered (§5.4): the end of the storage the loan is of
+/// is then the same violation, and not a second entry.
+_refused_on_entry :: (
+  fn(body : &Body, facts : &Facts, t : &_Tables, held : &Held, classes : &ArrayList(u32), loan : LoanId, requires(usize(loan) < facts.loans.len()), ensures(!refused || !classes.is_empty())) -> (refused : bool)
+)({
+  (mut(refused) : bool) = false;
+  (mut(c) : usize) = usize(0);
+  while(c < classes.len(), c = (c + usize(1)), {
+    class := usize(classes(c));
+    if(held.has(classes(c), loan), {
+      by_n3 := (t.has_static.get(class) && t.switches.has(Rule.N3));
+      by_n2 := ((!t.named.index(class).is_empty()) && t.switches.has(Rule.N2) && _of_frame(body, facts, t, loan));
+      if(!(by_n2 || by_n3), {
+        return(false);
+      });
+      refused = true;
+    });
+  });
+  refused
+});
 /// Rule 4, G6 and C16 at the `suspend` statement `s`, on what is live after
 /// its value is read and before its destination is stored (§5.5).
 _judge_suspend :: (
@@ -1162,10 +1185,12 @@ _judge_suspend :: (
         _note(raws, s, Rule.Rule4, Code.E0911);
       }),
       .Yield => {
-        // A loan whose path first goes through a `&` does not point into
-        // the frame, which may move while the body is suspended.
-        outside := (t.through_ref.get(id) && t.shared_first.get(id));
-        if(t.switches.has(Rule.G6) && ((storage == _Storage.GlobalMut) || ((storage == _Storage.Frame) && !outside)), {
+        // The frame may move while the body is suspended, so no loan of
+        // its own storage is held across. A reborrow points outside it; a
+        // `coro` may not hold one whose first `deref-ref` is a `&mut` (C6).
+        of_frame := ((storage == _Storage.Frame) && !t.through_ref.get(id));
+        exclusive := ((storage == _Storage.Frame) && t.through_ref.get(id) && !t.shared_first.get(id));
+        if(t.switches.has(Rule.G6) && ((storage == _Storage.GlobalMut) || of_frame || (exclusive && (body.kind == BodyKind.Coroutine))), {
           _note(raws, s, Rule.G6, Code.E0942);
         });
       }
@@ -1223,15 +1248,22 @@ _judge_before :: (
       while(a < accesses.len(), a = (a + usize(1)), {
         access := accesses(a);
         touch := _touch(access.kind, t.raw.get(usize(access.place)), shape.two_phase, shallow);
-        // Its own `ref` judges a loan only in a loop (the head comment).
+        // Outside a loop no loan is held on entry to its own `ref`, and the
+        // lazy pass, where every loan is held everywhere, must not judge it
+        // there. In a loop an earlier turn made it.
         own_ref := (_is_ref(access.kind) && !t.in_loop.get(usize(s)));
+        // The end of a local's storage: its `storage_dead`, and the `drop`
+        // of the whole local before it.
+        ends := (_ends_storage(access.kind) && (body.places(usize(access.place)).step_count == u32(0)));
         (mut(k) : usize) = usize(0);
         while(k < loans.len(), k = (k + usize(1)), {
           loan := facts.loans(usize(loans(k)));
           its_own := (own_ref && (loan.stmt == s));
           strong := (loan.is_mut && !_reserved(loan, s));
           if((!its_own) && (touch.writes || strong) && _overlaps(body, t, access.place, touch.deep, loan.place), {
-            _note(raws, s, Rule.C1, _conflict_code(body, t, held, &classes, locals, s, loans(k)));
+            if(!(ends && _refused_on_entry(body, facts, t, held, &classes, loans(k))), {
+              _note(raws, s, Rule.C1, _conflict_code(body, t, held, &classes, locals, s, loans(k)));
+            });
           });
         });
       });
@@ -1255,7 +1287,9 @@ _judge_before :: (
   match(shape.suspend, .Some(kind) => _judge_suspend(body, graph, facts, t, live, held, s, kind, raws), .None => ());
 });
 /// Rule 3 at statement `s`: no loan rooted at a `global-mut` local is live
-/// after a `call`. `held` is what the classes hold after `s`.
+/// after a `call`, whatever its callee, or after a `drop`, whose glue may
+/// run a user `Drop` that names the global. `held` is what the classes hold
+/// after `s`.
 _judge_after :: (
   fn(
     body : &Body,
@@ -1270,7 +1304,8 @@ _judge_after :: (
     ensures(raws.len() >= old(raws.len()))
   ) -> unit
 )({
-  if(t.global_loans && t.switches.has(Rule.Rule3) && _shape(body, s).call, {
+  shape := _shape(body, s);
+  if(t.global_loans && t.switches.has(Rule.Rule3) && (shape.call || shape.drop), {
     after := live.after(graph, s);
     classes := _live_classes(facts, t, &after);
     loans := _live_loans(t, held, &classes);
@@ -1341,8 +1376,7 @@ _judge_puts :: (
       while(k < names.len(), k = (k + usize(1)), {
         cond(
           is_loan => {
-            dies := ((_storage(body, facts.loans(usize(atom)).place) == _Storage.Frame) && !t.through_ref.get(usize(atom)));
-            if(dies && t.switches.has(Rule.N2), {
+            if(t.switches.has(Rule.N2) && _of_frame(body, facts, t, atom), {
               _note(raws, s, Rule.N2, Code.E0912);
             });
           },
