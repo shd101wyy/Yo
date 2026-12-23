@@ -262,7 +262,7 @@ match(
 
 ```yo
 sz_opt :: size_of(Option(*i32)); // == size_of(*i32) — the pointer itself
-sz_str :: size_of(String); // == size_of(*u8)   — the handle itself
+sz_box :: size_of(Box(i32)); // == size_of(*u8)   — the handle itself
 Tree :: enum(Empty, Node(child : Rc(Self)));
 sz_tree :: size_of(Tree); // == size_of(*u8)   — NULL is Empty
 ```
@@ -355,7 +355,7 @@ main :: (fn() -> unit)({
 });
 ```
 
-A `&mut T` parameter cannot be combined with `generic(...)`; a compile-time parameter carries the mode on its type (`comptime(x) : &mut T`). For chained calls, passing a `&mut T` parameter through to another function's `&mut T` parameter works as expected (the parameter already holds a borrow, so it is passed bare):
+A compile-time parameter carries the mode on its type (`comptime(x) : &mut T`). For chained calls, passing a `&mut T` parameter through to another function's `&mut T` parameter works as expected (the parameter already holds a borrow, so it is passed bare):
 
 ```yo
 double :: (fn(n : &mut i32) -> unit)({
@@ -374,9 +374,8 @@ Yo manages memory automatically: an owned value is dropped at its owner's scope 
 
 ```yo
 demo :: (fn() -> unit)({
-  x := String.from("World!"); // RC = 1
+  x := String.from("World!"); // x owns the buffer
   // ... use x ...
-  // At end of scope, RC is decremented
-  // If RC reaches 0, memory is automatically freed
+  // At the end of the scope x is dropped and its buffer is freed
 });
 ```

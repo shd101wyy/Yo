@@ -83,8 +83,20 @@ test("a receiver and a target", {
 });
 test("a struct field and a tuple", {
   mut(w) := W.new();
-  t := (unsafe(w._shr(w._p)), i32(1));
-  assert(t.1 == i32(1), "a tuple");
+  (t : Tuple(&i32, i32)) = (unsafe(w._shr(w._p)), i32(1));
+  assert(t.0.* == i32(1), "a declared tuple holds the reference");
+  c := (unsafe(w._shr(w._p).*), i32(2));
+  assert((c.0 + c.1) == i32(3), "the copy is written");
+  r := unsafe(w._shr(w._p));
+  u := (r, i32(2));
+  assert(u.0.* == i32(1), "the reference bound first");
+});
+test("an argument at a type parameter", {
+  mut(w) := W.new();
+  b := Box(i32).new(unsafe(w._shr(w._p)));
+  c := Box.new(unsafe(w._shr(w._p).*));
+  w.n = i32(9);
+  assert((b.* + c.*) == i32(2), "both are copies");
 });
 /// The tails: a temporary the wrapped call borrows is dropped at the exit, as
 /// a bare call's is (the leak check of the test run judges it).

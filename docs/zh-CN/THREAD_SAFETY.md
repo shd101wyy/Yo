@@ -118,10 +118,10 @@ a := Arc.new(i32(0));
 a.* = i32(5); // 错误：不能写入原子对象字段
 c := Arc.new(Counter(n : i32(0)));
 c.*.bump(); // 错误：不能在原子对象 'c' 上调用 &mut self 方法
-bump_by_ten(c.*); // 错误：不能传递以原子对象 'c' 为根的 &mut 参数
+bump_by_ten(&mut c.*); // 错误：不能传递以原子对象 'c' 为根的 &mut 参数
 ```
 
-局部副本是值，所以 `k := c.*; k.bump()` 没问题（它修改的是副本）；`Mutex.with_lock` 的 `v : &mut T` 是参数，所以闭包体可以通过 `v` 写入；只读的 `&mut self` 方法 —— `Display` 的 `${c.*.n}`、`Sender.clone` —— 也没问题，因为编译器依据被调用者的函数体做决定（规则 D3），而不只看参数模式。
+局部副本是值，所以 `k := c.*; k.bump()` 没问题（它修改的是副本）；`Mutex.with_lock` 的 `v : &mut T` 是参数，所以闭包体可以通过 `v` 写入；只读的 `&mut self` 方法 —— `Display` 的 `${c.*.n}`、`Sender.clone` —— 也没问题，因为编译器依据被调用者的函数体做决定，而不只看参数模式。
 
 这阻止了最常见的数据竞争来源——两个线程在无同步的情况下写入同一块内存。要修改共享状态，请组合正确的原语：
 
@@ -207,7 +207,7 @@ compare-exchange 循环。该循环是无锁的，产生相同的返回值和相
 
 ## Mutex(T) — 闭包作用域锁定
 
-`std/sync` 中的每把锁都记录持有者，因此误用在每个平台上都是带有 API 名称的 **panic**，而不是操作系统原语的未定义行为：持有线程再次加锁、其他线程解锁、未持有 `m` 时调用 `Condvar.wait_with(m)`、以及 `Once` 初始化器重入自己的 `Once`，都会触发陷阱（规则 D5）。`try_with_lock` 对持有者在 Windows 上也返回 `.None`（底层 `CRITICAL_SECTION` 本会递归进入）。
+`std/sync` 中的每把锁都记录持有者，因此误用在每个平台上都是带有 API 名称的 **panic**，而不是操作系统原语的未定义行为：持有线程再次加锁、其他线程解锁、未持有 `m` 时调用 `Condvar.wait_with(m)`、以及 `Once` 初始化器重入自己的 `Once`，都会触发陷阱。`try_with_lock` 对持有者在 Windows 上也返回 `.None`（底层 `CRITICAL_SECTION` 本会递归进入）。
 
 `Mutex(T)` 将受保护的数据包装在锁内部。通过闭包进行访问：
 
@@ -252,7 +252,7 @@ t.join();
 
 解锁是自动的——私有解锁器对象在闭包返回时释放锁，保证结构化解锁配对。
 
-**可重入锁定会 panic。** 同一线程在同一个互斥锁的 `with_lock` 内部再次调用 `with_lock`，会在所有平台上以 `Mutex: locked again by the thread that already holds it` panic（规则 D5），而 Rust 的 `std::sync::Mutex` 可能死锁或 panic。Yo 不提供可重入互斥锁。
+**可重入锁定会 panic。** 同一线程在同一个互斥锁的 `with_lock` 内部再次调用 `with_lock`，会在所有平台上以 `Mutex: locked again by the thread that already holds it` panic，而 Rust 的 `std::sync::Mutex` 可能死锁或 panic。Yo 不提供可重入互斥锁。
 
 在单个线程上，对应的闭包作用域类型是 `RefCell(T)`（`std/sync/refcell`）：`with` 和 `with_mut` 在运行时检查独占性，冲突时 panic 而不是阻塞。`RefCell` 在 `T` 是 `Send` 时是 `Send`，但永远不是 `Sync`，因此 `Arc(RefCell(T))` 会被拒绝：跨线程请使用 `Arc(Mutex(T))`。
 
@@ -359,21 +359,21 @@ Mutex :: (fn(comptime(T) : Type, where(T <: Send)) -> comptime(Type))(
 
 | 层次                         | 信任内容                       | 强制执行                            |
 | ---------------------------- | ------------------------------ | ----------------------------------- |
-| **用户代码**（不写 `unsafe(...)`） | 无                             | 所有跨线程共享通过 `std/sync/` 原语；手动 Send 与 Sync 实现被拒绝；原子对象写入被拒绝（字段与索引赋值、`&mut` 参数、`&mut self` 接收者）；跨线程的函数值按其捕获与其代码触及的东西判断（D4、D9），裸 `fn` 字段或载荷不是 Send |
-| **`std/` 函数体** | 它们自己的模块级全局变量已同步（`std/log` 在互斥锁下，html 表在锁下）；`Drop` impl 只释放存储并 drop 元素 | 规则 D1 仍跟随标准库函数体发出的每个调用，所以标准库在线程上调用的用户 trait impl 或闭包像用户代码一样被检查，标准库容器 drop 的元素通过其类型参数被检查 |
+| **用户代码**（不写 `unsafe(...)`） | 无                             | 所有跨线程共享通过 `std/sync/` 原语；手动 Send 与 Sync 实现被拒绝；原子对象写入被拒绝（字段与索引赋值、`&mut` 参数、`&mut self` 接收者）；跨线程的函数值按其捕获与其代码触及的东西判断，裸 `fn` 字段或载荷不是 Send |
+| **`std/` 函数体** | 它们自己的模块级全局变量已同步（`std/log` 在互斥锁下，html 表在锁下）；`Drop` impl 只释放存储并 drop 元素 | 检查仍跟随标准库函数体发出的每个调用，所以标准库在线程上调用的用户 trait impl 或闭包像用户代码一样被检查，标准库容器 drop 的元素通过其类型参数被检查 |
 | **`std/sync/`** | 原语正确实现合约               | 手动 Send 与 Sync 需要 `// SAFETY:` 注释；每个 `std/sync` 类型（私有 `Box` 中的操作系统原语、C11 原子量或裸指针）以此选择加入；其他原子对象必须拥有 `Sync` 字段 |
 | **代码生成运行时**           | 原子 RC 操作使用正确的内存顺序 | 递增使用 C11 `atomic_fetch_add_explicit(..., relaxed)`，递减使用 `atomic_fetch_sub_explicit(..., acq_rel)`。 |
 | **`extern("c", ...)`**       | C 函数可重入安全               | 不在范围内 —— 与内存安全检查相同的审计边界。 |
 
-## 尚未覆盖的内容
+## 未覆盖的内容
 
 - **死锁预防**：与 Rust 相同，锁的顺序由使用者负责。
-- **`AtomicPtr(T)`**：用于无锁数据结构的泛型原子指针，暂缓。对它所持指针的每次使用都要写在 `unsafe(...)` 里；等 `std/` 中出现具体的使用者时再加入。
+- **`AtomicPtr(T)`**：没有泛型原子指针。对它所持指针的每次使用都要写在 `unsafe(...)` 里。
 - **TSan 覆盖线程语料，而不是所有程序**：Linux/Clang 的 CI 作业（必需的状态检查）在 `--sanitize thread` 下运行 `tests/sync`，并通过 `scripts/tsan-thread-corpus.sh` 运行线程语料：`tests/thread.test.yo`、`thread_pool`、`arc`、`send_sync`、`cross_thread_wake`、`spawn_blocking`、`parallelism_soundness`、`encoding/html`。每个文件至少要派生一个线程（一个线程都不派生的文件报告为 HOLLOW）。一个双向棘轮（`scripts/bootstrap/tsan-known-failing.tsv`）在未列出的文件报告竞争、或已列出的文件不再报告竞争时让作业失败。编译期规则由 `tests/thread-safety.test.yo` 和 `tests/parallelism-soundness.test.yo` 固定，后者为每条规则各带一个拒绝用例和一个过度拒绝的金丝雀用例。
 
 ## 已知缺口
 
-目前没有已知缺口。违反上述保证的情况会记录在 `issues/` 下，并在修复之前列在这里。
+本页的线程规则没有已知缺口。它们建立在借用检查器之上，而借用检查器有自己的已知漏洞（[MEMORY_SAFETY.md](MEMORY_SAFETY.md#这个模型不保证什么)）：触及这些漏洞的程序可能产生数据竞争。
 
 ## 参见
 

@@ -99,13 +99,6 @@ test_step.depend_on(tests);
 
 Build artifacts use struct types with default field values (like Zig's options pattern). Only `name` and `root` are required — everything else has sensible defaults:
 
-### `BuildModule`
-
-| Field  | Type           | Default      | Description                                  |
-| ------ | -------------- | ------------ | -------------------------------------------- |
-| `name` | `comptime_str` | _(required)_ | Module name (importable as `"name"`)         |
-| `root` | `comptime_str` | _(required)_ | Path to root source file (e.g. `src/lib.yo`) |
-
 ### `Executable`
 
 | Field       | Type           | Default            | Description                                |
@@ -115,6 +108,8 @@ Build artifacts use struct types with default field values (like Zig's options p
 | `target`    | `comptime_str` | `target_host`      | Target triple (e.g. `"wasm32-unknown-emscripten"`) |
 | `optimize`  | `Optimize`     | `Optimize.Debug`   | Optimization level                         |
 | `sanitize`  | `Sanitize`     | `Sanitize.None`    | Sanitizer                                  |
+| `emit_c_to` | `comptime_str` | `""`               | Where the generated C file goes; empty is `<output>.c` |
+| `emit_chunks` | `comptime_int` | `0`              | Split the C into this many units compiled in parallel (see [Chunked C emission](#chunked-c-emission)); `0` is one file |
 
 ### `StaticLibrary`
 
@@ -146,7 +141,7 @@ Shared libraries compile with `-shared -fPIC` and produce `lib<name>.so` (Linux)
 | `exclude`  | `comptime_str` | `""`          | Comma-separated project-relative paths skipped by the walk                   |
 | `verbose`  | `bool`         | `false`       | Name each test as it runs (`yo test --verbose`); `yo build --verbose` forces it on. Under `--verbose` the batch compiles also print their C compile line (`Compiling with: …`), so a forwarded flag's arrival at the C compiler is visible in the log |
 | `bail`     | `bool`         | `false`       | Stop at the first failing test (`yo test --bail`)                            |
-| `parallel` | `usize`        | `1`           | Test files compiled at once (`yo test --parallel N`) — forwarded to the child, which accepts it and still runs sequentially in v1 |
+| `parallel` | `usize`        | `1`           | Passed on as `yo test --parallel N`, which is accepted and changes nothing: test files run one after another |
 
 ### Optimization Levels
 
@@ -324,7 +319,7 @@ install ok (0 ms)
 └── compile lib my-app-lib ok (310 ms)
 ```
 
-Each node shows: step description, `ok`/`FAILED`, and the wall-clock time that node took. The tree structure reflects the DAG dependency edges. A node whose dependency failed is not run at all — it is reported as `FAILED` with no timing, and the build exits non-zero. (Peak memory per node is not measured yet.)
+Each node shows: step description, `ok`/`FAILED`, and the wall-clock time that node took. The tree structure reflects the DAG dependency edges. A node whose dependency failed is not run at all — it is reported as `FAILED` with no timing, and the build exits non-zero.
 
 ## Modules
 
@@ -681,6 +676,9 @@ Options:
   --dry-run              Resolve the build graph and print it; build nothing
   --list-steps           List available build steps
   --list-options         List the options this build file declares
+  -D<name>=<value>       Set an option the build file declares
+  -p, --package <name>   Build this workspace member
+  --summary              Print the build summary tree
   -j, --jobs <N>         Run up to N nodes of a DAG level at once (default 1)
   --locked               Fail if resolving dependencies would change yo.lock
   --offline              Fail if fetching dependencies would need the network (also YO_OFFLINE=1)
@@ -809,7 +807,8 @@ Arguments:
   dir                    Directory to initialize (default: .)
 
 Options:
-  --name <name>          Project name (default: directory name)
+  --name <name>          Project name (default: directory name), written in
+                         kebab-case (my_App → my-app)
 ```
 
 Creates the following files:
@@ -818,7 +817,7 @@ Creates the following files:
 - `build.yo` — Build configuration
 - `src/main.yo` — Executable entry point
 - `src/lib.yo` — Library code
-- `tests/main.test.yo` — Test file
+- `tests/main.test.yo`, `tests/lib.test.yo` — Test files
 - `.gitignore`, `.gitattributes` (LF line ends in every checkout), `README.md`
 
 Then it writes two entry points for AI coding agents, each only if absent:
@@ -956,7 +955,7 @@ snapshot  = { git = "https://github.com/user/snapshot-yo", version = "^0.4" }
 
 | Key           | Description                                                                        |
 | ------------- | ---------------------------------------------------------------------------------- |
-| `name`        | The package name — what importers write in `import("name")`. Required. Kebab-case (`markdown-yo`, `my-project`); `-` and `_` are different names; module paths inside a package are snake_case file names. Only `[A-Za-z0-9_-]` is accepted (E1506) |
+| `name`        | The package name — what importers write in `import("name")`. Required. Kebab-case (`markdown-yo`, `my-project`); `-` and `_` are different names; module file names inside a package are kebab-case too. Only `[A-Za-z0-9_-]` is accepted (E1506) |
 | `version`     | Semver version of this package (the version a release tag `vX.Y.Z` carries)        |
 | `description` | Free text                                                                          |
 | `license`     | SPDX identifier                                                                    |
@@ -1351,7 +1350,7 @@ Regular comments (`//`, `/* */`) are **not** documentation comments — they are
 /// assert((result == i32(3)), "1 + 2 = 3");
 /// ```
 add :: (fn(a : i32, b : i32) -> i32)(a + b);
-export add;
+export(add);
 ````
 
 ### `yo doc` Command
@@ -1373,7 +1372,7 @@ yo doc --format json        # Machine-readable JSON
 
 # Other options
 yo doc -o docs/api          # Custom output directory
-yo doc --name "My Library"  # Override project name
+yo doc --title "My Library" # Site title
 yo doc --document-private   # Include non-exported items
 yo doc --version v1.0.0     # Set version (auto-detects from git if omitted)
 yo doc --allow-token-only   # Accept token-only docs for modules the
@@ -1452,6 +1451,8 @@ DocConfig :: struct(
   // Document non-exported items
   (title : comptime_str) ?= "",
   // Custom site title
+  (version : comptime_str) ?= "",
+  // Release version; empty detects it from git
   (logo : comptime_str) ?= "",
   // Sidebar header image
   (favicon : comptime_str) ?= "" // Site icon
@@ -1489,10 +1490,16 @@ Positionals:
   path                   File or directory to document (default: ".")
 
 Options:
-  -o, --output           Output directory (default: "yo-out/doc")
-  -f, --format           Output format: html, markdown, json (default: "html")
-      --name             Project name (default: inferred)
-      --document-private Include non-exported declarations
+  -o, --output <dir>     Output directory (default: ./yo-out/doc)
+  -f, --format <fmt>     Output format: html, markdown, json (default: html)
+  --title <s>            Documentation site title
+  --version <v>          Release version (auto-detects from git if omitted)
+  --logo <path>          Image shown in the sidebar header
+  --favicon <path>       Site icon
+  --document-private     Include non-exported declarations
+  --allow-token-only     Document modules the evaluator cannot load from
+                         their tokens only
+  --std-path <dir>       Override the std library directory
   -v, --verbose          Verbose output
 ```
 

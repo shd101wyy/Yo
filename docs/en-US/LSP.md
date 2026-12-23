@@ -129,7 +129,7 @@ to its own request keep working.
 **Implementation** (`textDocument/implementation`) lists this file's
 `impl(...)` blocks for the type or trait under the cursor: a trait name
 offers every impl of it in the file, a type name offers its inherent and
-trait impls (same-file today, like references and rename).
+trait impls. Like references and rename, it looks in this file only.
 
 ### 5. Document Symbols
 
@@ -290,8 +290,8 @@ The server is driven exactly as an editor drives it: the `lsp-*` cases under
 `tests/cli-cases/` feed framed JSON-RPC to `yo lsp` over stdin and compare the
 framed replies against recorded goldens (`scripts/cli-diff-test.sh`) — and
 assert the RAW stream's framing is strictly `Content-Length: N` + exactly
-`CRLF CRLF` + N body bytes (`framing=strict` in each case's `opts`), the
-class of bug that once killed every Windows client.
+`CRLF CRLF` + N body bytes (`framing=strict` in each case's `opts`),
+because a strict client rejects any other line ending.
 `scripts/lsp-strict-handshake.py` drives the same strict session against any
 `yo` binary and runs in the release workflow's Windows bundle smoke legs.
 The pure helpers (URI conversion, position encoding) and the analysis-state

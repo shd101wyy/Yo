@@ -8,7 +8,7 @@ npm 包如何组织，以及 JavaScript 与 TypeScript 包装层如何与模块�
   `Platform.Emscripten` / `Platform.Wasi`）：[BUILD_SYSTEM.md](./BUILD_SYSTEM.md) 的
   *交叉编译* 与 *WASM Emscripten 环境* 两节。
 
-下面的示例已用 yo 0.2.49、Emscripten 4.0.12、Node.js 24 和 wasmtime 38 验证。
+下面的示例可用 Emscripten 4.0.12、Node.js 24 和 wasmtime 38 运行。
 
 ## 配置
 
@@ -33,7 +33,7 @@ $ node app.js
 # 或在浏览器中打开 app.html
 ```
 
-使用 `--cc emcc` 时，Yo 自动针对 `wasm32-unknown-emscripten` 目标并使用 `libc` 分配器。你也可以使用 `--target wasm32-unknown-emscripten`（会自动选择 `emcc`）。Emscripten 生成一个 `.html` 文件（浏览器外壳）、一个 `.js` 文件（运行时胶水代码）和一个 `.wasm` 文件（编译后的二进制文件）。
+使用 `--cc emcc` 时，Yo 自动针对 `wasm32-unknown-emscripten` 目标。你也可以使用 `--target wasm32-unknown-emscripten`（会自动选择 `emcc`）。Emscripten 生成一个 `.html` 文件（浏览器外壳）、一个 `.js` 文件（运行时胶水代码）和一个 `.wasm` 文件（编译后的二进制文件）。
 
 ## 选择目标
 
@@ -421,7 +421,7 @@ cd npm && node -e "require('.').transform('hello').then(console.log)"
   和同名 `.wasm`，`-o out.wasm` 生成独立模块。不带扩展名时，Emscripten 构建写出
   `out.html` + `out.js` + `out.wasm`，WASI 构建写出 `out.wasm`。无法识别的扩展名
   （如 `-o out.bin`）即使在 `--target wasm32-wasip1` 下也会得到 JavaScript，并在很久之后
-  有程序试图执行它时才以 `permission denied` 失败。用 `file <artifact>` 检查（`issues/a-wasip1-build-with-an-unrecognized-output-extension-writes-javascript.md`）。
+  有程序试图执行它时才以 `permission denied` 失败。用 `file <artifact>` 检查。
 - **wasm 产物不是可执行文件。** WASI 模块在 `wasmtime` 下运行，用 `--env` 传入环境变量。
   Emscripten 胶水代码用 `node` 运行。
 - **WASI 与 POSIX 的 errno 值不同。** 使用 `std/libc/errno` 中的常量，或 `std/sys/errors`

@@ -97,13 +97,6 @@ test_step.depend_on(tests);
 
 构建产物使用带有默认字段值的结构体类型（类似 Zig 的 options 模式）。只有 `name` 和 `root` 是必填的——其余都有合理的默认值：
 
-### `BuildModule`
-
-| 字段   | 类型           | 默认值     | 描述                             |
-| ------ | -------------- | ---------- | -------------------------------- |
-| `name` | `comptime_str` | _（必填）_ | 模块名称（可通过 `"name"` 导入） |
-| `root` | `comptime_str` | _（必填）_ | 根源文件路径（如 `src/lib.yo`）  |
-
 ### `Executable`
 
 | 字段        | 类型           | 默认值             | 描述                                   |
@@ -113,6 +106,8 @@ test_step.depend_on(tests);
 | `target`    | `comptime_str` | `target_host`      | 目标三元组（如 `"wasm32-unknown-emscripten"`） |
 | `optimize`  | `Optimize`     | `Optimize.Debug`   | 优化级别                               |
 | `sanitize`  | `Sanitize`     | `Sanitize.None`    | 检测器                                 |
+| `emit_c_to` | `comptime_str` | `""`               | 生成的 C 文件的位置；空表示 `<output>.c` |
+| `emit_chunks` | `comptime_int` | `0`              | 把 C 拆成这么多个并行编译的单元（见[分块 C 输出](#分块-c-输出)）；`0` 表示单个文件 |
 
 ### `StaticLibrary`
 
@@ -144,7 +139,7 @@ test_step.depend_on(tests);
 | `exclude`  | `comptime_str` | `""`          | 以逗号分隔、相对项目根的路径，遍历时跳过                       |
 | `verbose`  | `bool`         | `false`       | 逐个打印测试名（`yo test --verbose`）；`yo build --verbose` 会强制开启。`--verbose` 下批量编译还会打印自己的 C 编译命令行（`Compiling with: …`），转发标志是否真正到达 C 编译器在日志里可见 |
 | `bail`     | `bool`         | `false`       | 遇到第一个失败的测试即停止（`yo test --bail`）                 |
-| `parallel` | `usize`        | `1`           | 一次编译的测试文件数（`yo test --parallel N`）——会传给子进程，但 v1 的 `yo test` 仍按顺序运行 |
+| `parallel` | `usize`        | `1`           | 以 `yo test --parallel N` 传给子进程；该选项被接受但不起作用：测试文件逐个运行 |
 
 ### 优化级别
 
@@ -317,7 +312,7 @@ install success
 └── compile lib my-app-lib ok (310 ms)
 ```
 
-每个节点显示：步骤描述、`ok`/`FAILED` 以及该节点耗费的实际时间。树形结构反映了 DAG 的依赖边。依赖失败的节点根本不会执行——它会被标记为 `FAILED` 且没有耗时，并且整个构建以非零码退出。（尚未统计每个节点的峰值内存。）
+每个节点显示：步骤描述、`ok`/`FAILED` 以及该节点耗费的实际时间。树形结构反映了 DAG 的依赖边。依赖失败的节点根本不会执行——它会被标记为 `FAILED` 且没有耗时，并且整个构建以非零码退出。
 
 ## 模块
 
@@ -671,6 +666,9 @@ Options:
   --verbose, -v          详细构建输出
   --dry-run              解析构建图并打印，不执行任何构建
   --list-options         列出此构建文件声明的选项
+  -D<name>=<value>       设置构建文件声明的选项
+  -p, --package <name>   构建该工作区成员
+  --summary              打印构建摘要树
   -j, --jobs <N>         同一 DAG 层级最多同时运行 N 个节点（默认 1）
   --list-steps           列出可用的构建步骤
   --locked               若解析依赖会改动 yo.lock 则失败
@@ -778,7 +776,8 @@ Arguments:
   dir                    要初始化的目录（默认：.）
 
 Options:
-  --name <name>          项目名称（默认：目录名）
+  --name <name>          项目名称（默认：目录名），写成 kebab-case
+                         （my_App → my-app）
 ```
 
 创建以下文件：
@@ -787,7 +786,7 @@ Options:
 - `build.yo` — 构建配置
 - `src/main.yo` — 可执行文件入口
 - `src/lib.yo` — 库代码
-- `tests/main.test.yo` — 测试文件
+- `tests/main.test.yo`、`tests/lib.test.yo` — 测试文件
 - `.gitignore`、`.gitattributes`（所有检出都使用 LF 行尾）、`README.md`
 
 随后会写入两个面向 AI 编码代理的入口文件，均仅在不存在时创建：
@@ -916,7 +915,7 @@ snapshot  = { git = "https://github.com/user/snapshot-yo", version = "^0.4" }
 
 | 键            | 说明                                                             |
 | ------------- | ---------------------------------------------------------------- |
-| `name`        | 包名——导入方在 `import("name")` 中写的名字。必填。使用 kebab-case（`markdown-yo`、`my-project`）；`-` 与 `_` 是不同的名字；包内的模块路径是 snake_case 文件名。只接受 `[A-Za-z0-9_-]`（E1506） |
+| `name`        | 包名——导入方在 `import("name")` 中写的名字。必填。使用 kebab-case（`markdown-yo`、`my-project`）；`-` 与 `_` 是不同的名字；包内的模块文件名也使用 kebab-case。只接受 `[A-Za-z0-9_-]`（E1506） |
 | `version`     | 本包的语义化版本（发布标签 `vX.Y.Z` 所携带的版本）                 |
 | `description` | 自由文本                                                         |
 | `license`     | SPDX 标识符                                                      |
@@ -1332,7 +1331,7 @@ yo doc --format json        # 机器可读的 JSON
 
 # 其他选项
 yo doc -o docs/api          # 自定义输出目录
-yo doc --name "My Library"  # 覆盖项目名称
+yo doc --title "My Library" # 站点标题
 yo doc --document-private   # 包含非导出项
 yo doc --version v1.0.0     # 设置版本号（未指定时自动从 git 检测）
 yo doc --allow-token-only   # 对求值器无法加载的模块接受仅词法（token-only）文档
@@ -1408,6 +1407,8 @@ DocConfig :: struct(
   // 文档化非导出项
   (title : comptime_str) ?= "",
   // 自定义站点标题
+  (version : comptime_str) ?= "",
+  // 发布版本；为空时从 git 检测
   (logo : comptime_str) ?= "",
   // 侧边栏顶部图片
   (favicon : comptime_str) ?= "" // 站点图标
@@ -1443,10 +1444,15 @@ yo doc [path]
   path                   要文档化的文件或目录（默认："."）
 
 选项:
-  -o, --output           输出目录（默认："yo-out/doc"）
-  -f, --format           输出格式：html、markdown、json（默认："html"）
-      --name             项目名称（默认：自动推断）
-      --document-private 包含非导出声明
+  -o, --output <dir>     输出目录（默认：./yo-out/doc）
+  -f, --format <fmt>     输出格式：html、markdown、json（默认：html）
+  --title <s>            文档站点标题
+  --version <v>          发布版本（省略时从 git 检测）
+  --logo <path>          侧边栏顶部显示的图片
+  --favicon <path>       站点图标
+  --document-private     包含非导出声明
+  --allow-token-only     求值器无法加载的模块只按词法记号生成文档
+  --std-path <dir>       指定 std 库目录
   -v, --verbose          详细输出
 ```
 

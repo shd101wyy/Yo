@@ -150,6 +150,40 @@ test("D3 canary: a `&mut` lend of a plain place or of the atomic binding itself 
   };
   assert((c.n == i32(1)) && (s.*.n == i32(5)), "both lends wrote their own place");
 });
+// Canary: the handle itself lent to a `&mut` parameter, as `Arc.make_mut` and
+// `Arc.get_mut` take it: from a name, a reference binding and a field
+// (issues/fixed/2026-12-23-arc-make-mut-and-get-mut-are-rejected-in-a-safe-file.md).
+_own_bump :: (fn(h : &mut Arc(Counter)) -> unit)({
+  Arc.make_mut(h).n = (h.*.*.n + i32(1));
+});
+_own_bump_reborrowed :: (fn(h : &mut Arc(Counter)) -> unit)({
+  Arc.make_mut(&mut h.*).n = i32(20);
+});
+test("D3 canary: make_mut and get_mut write an unshared Arc's payload", {
+  mut(a) := Arc.new(Counter(n : i32(0)));
+  Arc.make_mut(&mut a).n = i32(5);
+  _own_bump(&mut a);
+  assert(a.*.n == i32(6), "written through make_mut");
+  assert(match(Arc.get_mut(&mut a), .Some(c) => c.n, .None => i32(-1)) == i32(6), "the only handle");
+  b := Arc.clone(a);
+  assert(Arc.get_mut(&mut a).is_none(), "a second handle shares the cell");
+  _own_bump_reborrowed(&mut a);
+  assert((a.*.n == i32(20)) && (b.*.n == i32(6)), "the shared payload was cloned first");
+  mut(h) := Holder(a : b, n : i32(0));
+  Arc.make_mut(&mut h.a).n = i32(9);
+  assert(h.a.*.n == i32(9), "a handle in a field");
+});
+// The callee that writes through the handle is the one refused.
+comptime_expect_error({
+  _writes_behind :: (fn(h : &mut Arc(Counter)) -> unit)({
+    h.*.*.n = i32(1);
+  });
+  _d3_callee_writes_behind_the_handle :: (fn() -> unit)({
+    mut(a) := Arc.new(Counter(n : i32(0)));
+    _writes_behind(&mut a);
+  });
+  _d3_callee_writes_behind_the_handle();
+}, "atomic object");
 // Canary: the struct that holds the `Arc` is still a plain value: its own
 // fields are written, and the `Arc`'s payload is read, as before.
 test("D3 canary: a struct holding an Arc writes its own fields and reads through the Arc", {
