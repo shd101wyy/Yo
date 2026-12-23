@@ -210,7 +210,9 @@ There are three kinds of type:
 - **Projections** (decision 24): a function whose result is `&T` is a read projection and one whose result is `&mut T` a
   mutable projection. The result is a reference value: a receiver, an argument, an operand, the left of `=`, a `for`
   source, bindable to a local, and returnable under the origin return rule. While a `&mut` projection is live, its base
-  is exclusively borrowed.
+  is exclusively borrowed. As a component of a tuple, array or record literal that no type declares, or as an
+  argument for a by-value type parameter that nothing has solved yet, a bare call with a sized referent is E0926: the copy is `f(&x).*` or `f(&x).clone()`, and the reference is bound first or held by a
+  declared type (VERDICTS-132). It becomes the reference itself once step B3 of VERDICTS-130 has met its gate.
 - **`.` reads through references, and `.*` is the only dereference** (VERDICTS-73, VERDICTS-75):
   - `r.x`, `r.m()` and `r(i)` read through a `&`/`&mut` reference `r`: a reference has no members of its own.
   - `.` never forwards through an owner or a handle: a payload member read with `.` alone is E0623. A payload member
@@ -291,7 +293,10 @@ There are three kinds of type:
     they can follow. At the no-origin positions the structural `Escapable` bound (O10) applies.
   - **B.** The receiver counts as an argument for decision 28's overlap check, and a value carrying a `&mut` borrow is
     lent exclusively, so a closure holding a `&mut` borrow cannot be reached by anything it is called with.
-  - **C.** A call-once API takes `FnOnce` by value only where the closure escapes.
+  - **C.** A call-once API may take `f : Impl(FnOnce(...))` by value, escaping or not: a closure that holds a reference
+    fills the slot unless it carries `Escapable` or `Send` (P4-1, VERDICTS-93 §4). std's `Option` and `Result`
+    combinators do, and its `Iterator` consumers take an `FnMut` one by value; its other non-escaping callbacks are lent, `f : &mut Impl(FnMut(...))`. A reference to a closure
+    implements no call trait, so `&mut g` at a by-value slot is E0914.
   - **D.** A `&mut` capture's place must be writable: not through a `&` binding, and not across an `Rc`/`Arc` deref.
   - **E.** A borrow capture is never `Send`. A closure's `Sync` is structural over its captures: a `&mut` capture is
     never `Sync`, and a `&` capture of `T` is `Sync` iff `T <: Sync`.
@@ -311,8 +316,9 @@ There are three kinds of type:
   unless a type opts in under `pragma(Pragma.AllowUnsafe)`.
 - **Async is single-threaded per thread.** A started task never migrates, so a task's captures need no `Send` unless it
   is spawned onto another thread.
-- **A1. A future is a move-only value** (decision 13). `io.await(f)` and `io.spawn(f)` consume `f`, and `io.state(f)`
-  borrows it. `io.await` moves the result out, so a move-only result works. A future is awaited once.
+- **A1. A future is a move-only value** (decision 13). `io.await(f)` and `io.spawn(f)` consume `f`; a
+  future has no state query, since one that has not started is cold (VERDICTS-81 Q4; a spawned task answers through
+  `JoinHandle.state()`). `io.await` moves the result out, so a move-only result works. A future is awaited once.
 - **A2. A future may borrow, and is then restricted** (decision 14). A future borrows when its body captures a
   `&`/`&mut` parameter of a non-`Copy` type (or a borrow in its capture list). A borrowing future is awaited directly
   or through `timeout` or a two-way `select` (whose own future then borrows too), and is returned only when every place
@@ -346,8 +352,8 @@ There are three kinds of type:
 - **Views.** A range of a slice or a string is a projection with the receiver's origin: `&xs(a..b)` is a `&[T]`, and a
   range of a `str` is a `&str`.
 - **`static` is a checked origin** (VERDICTS-74). `&(T, static)` is a reference whose places live for the whole
-  program: string literals, and module-level immutable bindings. A non-static reference flowing into a `static` slot is
-  E0923.
+  program: string literals, module-level immutable bindings, and a lend of a `::` constant or a `comptime` parameter
+  (one static object per value, 2026-12-22). A non-static reference flowing into a `static` slot is E0923.
 
 - **`str` has no value spelling.** A string view is `&str`, or `&(str, static)` for a literal; a parameter, result,
   field, element or type argument spelled `str` is E0619. A range of a `str` (`&s(a..b)`) is a `&str` projection that

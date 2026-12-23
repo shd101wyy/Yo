@@ -28,7 +28,7 @@ s := String.from("aé中𝄞");
 s.len(); // usize(10) — BYTES, O(1)
 s.chars().count(); // usize(4)  — runes, O(n)
 s.substring(usize(3), usize(6)); // "中" — byte range [3, 6)
-s.find(String.from("中")); // .Some(usize(3)) — a byte offset,
+s.find("中"); // .Some(usize(3)) — a byte offset,
 //   feed it straight back into substring
 ```
 
@@ -42,7 +42,7 @@ Stated once, on `substring`, and it applies to a range `s(a..b)` too:
 
 - **Out-of-range CLAMPS.** An endpoint past `len()` is pulled back to `len()`,
   and `start >= end` yields the empty string. This clamp is intended, tested
-  behavior — not an accident to be "fixed" (safe-mode D5).
+  behavior.
 - **A non-boundary index PANICS.** An endpoint inside a rune is a programmer
   error — a byte offset that came from the wrong basis — not a range
   condition, and honouring it would hand back invalid UTF-8.
@@ -103,14 +103,14 @@ s := String.from("aé中𝄞");
 // the call site (`len()` is O(1) everywhere in std; Rust reserves `len()`
 // for ExactSizeIterator, which a chars iterator is not).
 n := s.chars().count(); // usize(4)
-// Walk runes with their byte offsets: p._0 = byte offset, p._1 = rune.
+// Walk runes with their byte offsets: p.0 = byte offset, p.1 = rune.
 for(s.char_indices(), p => { ... });
 
 // Truncate to at most n runes: the byte offset where rune n starts is the
 // cut point; fewer than n+1 runes means keep the whole string.
 cut := match(
   s.char_indices().nth(usize(2)),
-  .Some(p) => s.substring(usize(0), p._0),
+  .Some(p) => s.substring(usize(0), p.0),
   .None => s
 ); // "aé"
 // First rune + the rest.
@@ -397,14 +397,13 @@ Two comptime-specific points:
   `slice` clamps out-of-range.
 - **`s(i)` yields a 1-rune `comptime_str`, not a byte.** A comptime string is
   text, not a byte buffer, so comptime `s(i)` mirrors the runtime `at(i)`
-  (the rune starting at byte `i`) rather than the runtime `byte_at(i)` (the
-  `u8`); a runtime `String` has no `s(i)` at all. This result-type split
-  is deliberate.
+  (the rune starting at byte `i`) rather than the `u8` that a runtime
+  `s(i)` or `byte_at(i)` reads. This result-type split is deliberate.
 
 ## Practical rules
 
-- A byte loop bounds with `len()` and reads with `byte_at(i)` — the bases
-  agree by construction now.
+- A byte loop bounds with `len()` and reads with `byte_at(i)`: both count
+  bytes.
 - Whatever `find` returns goes straight back into `substring` (empty
   needle aside — see above).
 - Never do arithmetic like "index + 1 rune" in bytes; use `char_indices()`
@@ -436,9 +435,10 @@ without a fresh allocation. A builder several owners share is
 `Rc(RefCell(StringBuilder))`.
 
 ```yo
-s := String.new();
-s2 := String.from("Hello World!");
-s3 := (s + s2); // Create a new string.
+s := String.from("Hello ");
+s2 := String.from("World!");
+both := `${s}${s2}`; // A new string; `s` and `s2` stay usable.
+s3 := (s + s2); // A new string; `s` and `s2` move into the operator.
 ```
 
 ### Writing through a copy of a `String`
@@ -453,9 +453,7 @@ A `String` owns its bytes uniquely (`newtype(_bytes : ArrayList(u8))`, with
 built from `s`, or `s` passed by value gives the string away, and a later use
 of `s` is E0901, whose help names `s.clone()`. A value read out of a
 collection is borrowed in place or cloned (`xs.get(i).cloned()`). Nothing shares
-a buffer, so no write can reach a string through another name
-(`issues/fixed/a-write-through-a-string-copy-is-lost-when-the-string-was-empty.md`,
-fixed by this).
+a buffer, so no write can reach a string through another name.
 
 A write lands where it is written:
 
@@ -517,8 +515,8 @@ export(main);
 Because nothing outside a `String` may write its buffer, the byte API copies or
 moves instead of lending: `to_bytes()` returns an independent `ArrayList(u8)`,
 `into_bytes()` consumes the string and moves the buffer out (no copy), and `from_bytes(bytes)` / `from_utf8(bytes)`
-take the list over. Bytes are read in place with `len()`, `byte_at(i)`,
-`get_byte(i)` and `bytes()`; a runtime `String` has no `s(i)` (see
+take the list over. Bytes are read in place with `len()`, `s(i)`,
+`byte_at(i)`, `get_byte(i)` and `bytes()` (see
 [Element access](#element-access-si-and-byte_ati)).
 
 ### Template string interpolation with `${}` syntax:
@@ -562,6 +560,24 @@ A handle renders as its payload: `Box(T)`, `Rc(T)` and `Arc(T)` implement `Displ
 ```yo
 r := Rc.new(String.from("yo"));
 `r = ${r}`; // "r = yo"
+```
+
+#### Templates that span lines
+
+A template may span lines, and each of its line ends is one LF, also when the
+source file has CR LF line ends. A carriage return is written as the escape
+`\r`; the character itself is an error unless a line feed follows it (E0013):
+
+```yo
+{ String } :: import("std/string");
+{ assert } :: import("std/assert");
+
+test("line ends in a template", {
+  text := `one
+two`;
+  assert(text.len() == usize(7), "one LF between the lines");
+  assert(`a\r\nb`.len() == usize(4), "a CR LF on purpose");
+});
 ```
 
 #### Format specifications — `${value:spec}`

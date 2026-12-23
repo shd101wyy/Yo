@@ -558,26 +558,54 @@ function, and the clause runs. A recursive one is transparent only with
 
 Proofs never run, nor does a specification that cannot run. Codegen erases
 them. So they have call rules of their own, which the evaluator checks in
-every module:
+every module. A `requires` or an `ensures` that is asserted at run time
+([What runs and what is counted](#what-runs-and-what-is-counted)) is the third
+column of the second table:
 
 | Context | Where |
 | --- | --- |
 | specification | a `requires`, `ensures`, `invariant` or `decreases` clause; a `logic` function body; the right-hand side of `ghost(name := e)`; a law's clauses |
 | proof | a lemma body; a `ghost(...)` statement; a law's proof block |
 
-| Callee | from executable code | from a specification | from a proof |
-| --- | --- | --- | --- |
-| a `logic` function | no | yes | yes |
-| a lemma | only as `ghost(lemma(args));` | no | yes |
-| a function with a contract | yes | no, except in a law's clauses | no |
-| a function with no contract | yes | yes: the call means its body | yes |
+| Callee | from executable code | from a clause that runs | from any other specification | from a proof |
+| --- | --- | --- | --- | --- |
+| a `logic` function | no | the clause cannot run | yes | yes |
+| a lemma | only as `ghost(lemma(args));` | no | no | yes |
+| a function with a contract | yes | yes, except from its own contract | no, except in a law's clauses | no |
+| a function with no contract | yes | yes | yes: the call means its body | yes |
 
 A function with a contract is correct only for runs that return: one that never
 returns satisfies every `ensures`. Code that runs and reaches such a call never
 gets past it. Erased code that assumed the `ensures` would go on from a fact no
-run established, so a specification or a proof calls a `logic` function, or a
-function with no contract. A law's clauses are the exception: they state a
-claim about contracts, and nothing can cite a law. Each violation is `E0928`.
+run established, so it calls a `logic` function, or a function with no contract.
+A law's clauses are the exception: they state a claim about contracts, and
+nothing can cite a law. Each violation is `E0928`.
+
+A clause that is asserted at run time makes the call, so it may call a function
+with a contract, whose own clauses are checked on the way:
+
+```yo
+is_prime :: (fn(n : i32, ensures(!r || (n >= i32(2)))) -> (r : bool))({
+  mut(d) := i32(2);
+  while((d * d) <= n, d = (d + i32(1)), {
+    if((n % d) == i32(0), {
+      return(false);
+    });
+  });
+  n >= i32(2)
+});
+next_prime :: (fn(n : i32, ensures(is_prime(r) && (r > n))) -> (r : i32))({
+  mut(k) := (n + i32(1));
+  while(!is_prime(k), {
+    k = (k + i32(1));
+  });
+  k
+});
+```
+
+A contract does not call its own function, directly or through the contracts of
+the functions it calls: checking it would check it again, without end. That is
+`E0928` too.
 
 `ghost(...)` takes a ghost binding, `ghost(name := e)`, or a proof step,
 `ghost(lemma(args))`. Anything else is `E0929`: the statement is erased, so a
@@ -835,3 +863,56 @@ divide_bugged :: (fn(x : i32, y : i32) -> (r : i32))(x / y);
 A `requires` is the way to say which inputs a function accepts: the caller
 that passes `y = 0` to a `safe_div` with `requires(y != i32(0))` stops at the
 entry assert, with the clause in the message, rather than at the division.
+
+## Checking a Lean proof: `yo kernel check`
+
+`yo` contains a proof kernel for the type theory of Lean 4: a small program that
+checks a finished proof and trusts nothing that produced it. It reads the file
+[`lean4export`](https://github.com/leanprover/lean4export) writes (format 3.2,
+from Lean v4.38 on). It never reads Yo source, and no Yo contract is proved with
+it.
+
+```bash
+yo kernel check Nat.ndjson
+yo kernel check Nat.ndjson --axioms propext,Classical.choice,Quot.sound
+```
+
+The exit code is the verdict:
+
+| Code | Verdict | Meaning |
+| --- | --- | --- |
+| 0 | accepted | every declaration in the file was checked and holds |
+| 1 | refused | a declaration, or the file, breaks a rule; the line and the name are printed |
+| 2 | not judged | the kernel stopped at a limit of its own, or does not know the format |
+| 3 | accepted in part | no rule is broken, but the file has `unsafe` or `partial` declarations, which were not looked at |
+
+Only exit code 0 is a yes. "Not judged" is not a weaker form of accepted: the
+kernel has said nothing about the file, and an invalid proof can end there as
+well as a valid one. A script therefore tests for 0, never for "not 1". The
+report of a file that was not accepted says so on a line of its own.
+
+The kernel implements one theory, that of Lean v4.38. An export of format 3.1,
+from an earlier Lean, is read, but its inductive types lack facts that theory
+needs, so a file with an inductive type in it is not judged. Export it again
+with Lean v4.38 or later.
+
+An accepted file rests on the axioms it states, and the report lists them. With
+`--axioms` any other axiom is refused. `propext`, `Classical.choice` and
+`Quot.sound` must also state what they state in Lean. For any other listed name
+the list bounds the name and not the statement: the report prints the name, and
+what the axiom states is for you to look up in the file.
+
+A declaration marked `unsafe` or `partial` is skipped and counted, and nothing
+else may refer to it. Nothing is claimed of it, so a file that has one ends with
+exit code 3 and never with 0.
+
+No constant gets a meaning from its name: where the kernel treats a name
+specially, it first compares the file's declaration with the one meant. The
+natural number operations (`Nat.add`, `Nat.mul`, …) are computed on big numbers
+only after the definition in the file has been shown to be that operation, and a
+file that defines `Nat.add` as something else is checked as it stands.
+
+Three kinds of file are accepted here and refused by Lean's own kernel, as its
+source reads. None of them proves anything false: a file with only some of the
+four quotient constants; an annotation around a constructor's result type; and a
+statement that holds for the file's own `Nat.add` and not for Lean's.

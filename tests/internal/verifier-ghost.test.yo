@@ -299,11 +299,18 @@ test("a ghost binding cannot call a contracted function (E0928)", {
   assert(msg.contains(String.from("'spin' has a contract")), `the message names the callee, got: ${msg}`);
 });
 
-test("an ensures clause cannot call a contracted function (E0928)", {
+test("an ensures clause that calls a contracted function is asserted, never proved from the callee's contract", {
   // issues/fixed/2026-11-27-an-ensures-clause-calls-a-diverging-function.md
-  msg := _load_error(String.from("./tests/spec/fixtures/negative/ensures-calls-contracted.yo"), io);
-  assert(msg.contains(String.from("E0928")), `the spec call error is E0928, got: ${msg}`);
-  assert(msg.contains(String.from("'spin' has a contract")), `the message names the callee, got: ${msg}`);
+  reports := _load_reports(String.from("./tests/spec/fixtures/valid/ensures-calls-contracted.yo"), io, true);
+  mut(checked) := usize(0);
+  for(
+    &reports,
+    rp => if(rp.fn_id.ends_with(":16") || rp.fn_id.ends_with(":18"), {
+      assert(rp.outcome == "runtime-checked", `${rp.fn_id} rests on spin's contract and keeps its assert, got '${rp.outcome}'`);
+      checked = (checked + usize(1));
+    })
+  );
+  assert(checked == usize(2), `both functions are reported, got ${checked.to_string()}`);
 });
 
 test("a lemma called from an executable body is E0928, naming the ghost statement", {

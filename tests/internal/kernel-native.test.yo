@@ -1,0 +1,919 @@
+//! What the proof kernel computes in one step (`src/kernel/{numeral,native}.yo`) and
+//! what a literal needs to have a type: a forged definition or a forged type
+//! must earn neither. Terms are written in the notation of `native.yo`.
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+{ BigNat } :: import("std/big-nat");
+{ Display } :: import("std/fmt");
+{ String } :: import("std/string");
+{ NONE } :: import("../../src/kernel/tables.yo");
+{ Store, ANONYMOUS, EMPTY } :: import("../../src/kernel/store.yo");
+{ KernelError, Verdict } :: import("../../src/kernel/error.yo");
+{ Const, Flags, C_AXIOM, C_DEF, HINT_OPAQUE } :: import("../../src/kernel/env.yo");
+{ Checker } :: import("../../src/kernel/check.yo");
+{ BlockType, BlockCtor, InductiveDecl, add_type, add_ctor, add_rec } :: import("../../src/kernel/inductive.yo");
+{ judge_block } :: import("../../src/kernel/nested.yo");
+{ Native, dotted, read_term } :: import("../../src/kernel/native.yo");
+{
+  Answer,
+  compute,
+  OP_ADD,
+  OP_SUB,
+  OP_MUL,
+  OP_POW,
+  OP_DIV,
+  OP_MOD,
+  OP_GCD,
+  OP_LAND,
+  OP_LOR,
+  OP_XOR,
+  OP_SHL,
+  OP_SHR,
+  OP_BEQ,
+  OP_BLE
+} :: import("../../src/kernel/numeral.yo");
+ck :: (fn(generic(M : Type), ok : bool, what : M, where(M <: Display)) -> unit)(assert(ok, &what));
+_n :: (fn(text : &str) -> BigNat)(
+  match(
+    text.parse(BigNat),
+    .Ok(n) => n,
+    .Err(_) => {
+      ck(false, "a numeral");
+      BigNat.zero()
+    }
+  )
+);
+/// `a op b` as text, or the error's message.
+_calc :: (fn(op : u32, a : &str, b : &str) -> String)({
+  x := _n(a);
+  y := _n(b);
+  match(compute(op, &x, &y), .Ok(.Num(n)) => `${n}`, .Ok(.Truth(t)) => `${t}`, .Err(e) => e.message())
+});
+test("the operations have Lean's conventions", {
+  ck(_calc(OP_ADD, "18446744073709551615", "1") == `18446744073709551616`, "add");
+  ck((_calc(OP_SUB, "3", "5") == `0`) && (_calc(OP_SUB, "5", "3") == `2`), "sub stops at 0");
+  ck(_calc(OP_MUL, "18446744073709551616", "3") == `55340232221128654848`, "mul");
+  ck((_calc(OP_DIV, "7", "2") == `3`) && (_calc(OP_DIV, "7", "0") == `0`), "x / 0 is 0");
+  ck((_calc(OP_MOD, "7", "2") == `1`) && (_calc(OP_MOD, "7", "0") == `7`), "x % 0 is x");
+  ck((_calc(OP_GCD, "12", "18") == `6`) && (_calc(OP_GCD, "0", "5") == `5`), "gcd");
+  ck((_calc(OP_POW, "2", "70") == `1180591620717411303424`) && (_calc(OP_POW, "0", "0") == `1`) && (_calc(OP_POW, "3", "4") == `81`), "pow");
+  ck((_calc(OP_LAND, "12", "10") == `8`) && (_calc(OP_LOR, "12", "10") == `14`) && (_calc(OP_XOR, "12", "10") == `6`), "bits");
+  ck((_calc(OP_SHL, "5", "3") == `40`) && (_calc(OP_SHR, "40", "3") == `5`), "shifts");
+  ck((_calc(OP_BEQ, "5", "5") == `true`) && (_calc(OP_BEQ, "5", "6") == `false`), "beq");
+  ck((_calc(OP_BLE, "5", "5") == `true`) && (_calc(OP_BLE, "6", "5") == `false`) && (_calc(OP_BLE, "5", "6") == `true`), "ble");
+});
+test("huge counts: what Lean's kernel refuses, and what we do not judge", {
+  huge := "18446744073709551616";
+  ck((_calc(OP_SHR, "42", huge) == `0`) && (_calc(OP_SHL, "0", huge) == `0`), "a shift that needs no work");
+  refused := KernelError.NumeralRefused.message();
+  ck((_calc(OP_SHL, "1", huge) == refused) && (_calc(OP_POW, "2", huge) == refused) && (_calc(OP_POW, "1", huge) == refused), "counts of 2^32 and more");
+  ck(_calc(OP_POW, "10", "4000000000") == refused, "more than 128 MB");
+  ours := KernelError.NumeralTooLarge.message();
+  ck((_calc(OP_POW, "3", "16000000") == ours) && (KernelError.NumeralTooLarge.verdict() == Verdict.NotJudged), "within Lean's limit, beyond ours");
+});
+/// The list of the names in `u`, which stand between spaces.
+_params :: (fn(k : &mut Checker, u : &str) -> u32)({
+  mut(us) := ArrayList(u32).new();
+  for(u.split(" "), p => {
+    if(!p.is_empty(), us.push(dotted(&mut k.st, p)));
+  });
+  k.st.list(&us)
+});
+/// The type `name : ty` with the constructors in `ctors`, `name : type` each, over
+/// the universe parameters in `u`, such as "u v". `eta` is for a structure.
+_type_at :: (fn(k : &mut Checker, nat : &Native, u : &str, params : usize, name : &str, ty : &str, ctors : &str, eta : bool) -> unit)({
+  us := _params(k, u);
+  n := dotted(&mut k.st, name);
+  t := read_term(k, ty);
+  mut(cs) := ArrayList(BlockCtor).new();
+  for(ctors.split("; "), c => {
+    match(
+      c.split_once(" : "),
+      .Some(p) => {
+        cn := dotted(&mut k.st, p.0);
+        ct := read_term(k, p.1);
+        cs.push(BlockCtor(name : cn, ty : ct));
+      },
+      .None => ()
+    );
+  });
+  f := Flags(impredicative : false, k : false, projections : eta, eta : eta, large_elim : true);
+  ts := ArrayList(BlockType).from([BlockType(name : n, ty : t, flags : f, from : usize(0), to : cs.len()),]);
+  match(
+    judge_block(k, InductiveDecl(params : us, num_params : params, types : ts, ctors : cs.clone())),
+    .Err(e) => ck(false, `${name}: ${e.message()}`),
+    .Ok(o) => {
+      a := add_type(k, n, us, t, o.result.infos(usize(0)));
+      ck(a.is_ok(), "the type");
+      (mut(i) : usize) = usize(0);
+      while(i < cs.len(), i = (i + usize(1)), {
+        b := add_ctor(k, cs(i).name, us, cs(i).ty, o.result.ctors(i));
+        ck(b.is_ok(), "a constructor");
+      });
+      c := add_rec(k, o.result.recs(usize(0)), &o.result.rules);
+      ck(c.is_ok(), "the recursor");
+    }
+  );
+  s := nat.settle(k, n);
+  ck(s.is_ok(), "settle");
+});
+_type :: (fn(k : &mut Checker, nat : &Native, name : &str, ty : &str, ctors : &str) -> unit)(
+  _type_at(k, nat, "", usize(0), name, ty, ctors, !ctors.is_empty() && !ctors.contains(";"))
+);
+/// The definition `name : ty := value` over the universe parameters `u`, or an
+/// axiom when `value` is "".
+_def_at :: (fn(k : &mut Checker, nat : &Native, u : &str, name : &str, ty : &str, value : &str) -> unit)({
+  us := _params(k, u);
+  n := dotted(&mut k.st, name);
+  t := read_term(k, ty);
+  k.start(us);
+  match(k.universe(t), .Ok(_) => (), .Err(e) => ck(false, `the type of ${name}: ${e.message()}`));
+  if(value.is_empty(), {
+    k.env.add(Const(kind : C_AXIOM, name : n, params : us, ty : t, value : NONE, hint : HINT_OPAQUE, data : NONE));
+  }, {
+    v := read_term(k, value);
+    match(k.check(v), .Ok(vt) => match(k.def_eq(vt, t), .Ok(b) => ck(b, String.from(name)), .Err(e) => ck(false, e.message())), .Err(e) => ck(false, `${name}: ${e.message()}`));
+    k.env.add(Const(kind : C_DEF, name : n, params : us, ty : t, value : v, hint : u32(1), data : NONE));
+  });
+  s := nat.settle(k, n);
+  ck(s.is_ok(), "settle");
+});
+_def :: (fn(k : &mut Checker, nat : &Native, name : &str, ty : &str, value : &str) -> unit)(_def_at(k, nat, "", name, ty, value));
+_World :: struct(k : Checker, nat : Native);
+/// `Nat` and `Bool`.
+_world :: (fn() -> _World)({
+  mut(k) := Checker.new(Store.new());
+  nat := Native.new(&mut k);
+  _type(&mut k, &nat, "Nat", "Type", "Nat.zero : Nat; Nat.succ : (-> Nat Nat)");
+  _type(&mut k, &nat, "Bool", "Type", "Bool.false : Bool; Bool.true : Bool");
+  _World(k : k, nat : nat)
+});
+_equal :: (fn(k : &mut Checker, a : u32, b : u32) -> bool)({
+  k.start(EMPTY);
+  for([a, b], t => {
+    match(k.check(t), .Ok(_) => (), .Err(e) => ck(false, e.message()));
+  });
+  match(
+    k.def_eq(a, b),
+    .Ok(r) => r,
+    .Err(e) => {
+      ck(false, e.message());
+      false
+    }
+  )
+});
+/// `f a b` for the constant `f` and two literals.
+_app2 :: (fn(k : &mut Checker, f : &str, a : u64, b : u64) -> u32)({
+  c := read_term(k, f);
+  x := k.st.nat_small(a);
+  y := k.st.nat_small(b);
+  cx := k.st.app(c, x);
+  k.st.app(cx, y)
+});
+_ADD :: "(fun x Nat (fun y Nat (Nat.rec{1} (fun n Nat Nat) x (fun n Nat (fun h Nat (Nat.succ h))) y)))";
+_BIN :: "(-> Nat (-> Nat Nat))";
+test("a literal is its successors", {
+  mut(w) := _world();
+  three := w.k.st.nat_small(u64(3));
+  t := read_term(&mut w.k, "(Nat.succ (Nat.succ (Nat.succ Nat.zero)))");
+  ck(_equal(&mut w.k, three, t), "3");
+  four := w.k.st.nat_small(u64(4));
+  ck(!_equal(&mut w.k, four, t) && !_equal(&mut w.k, four, three), "4");
+  zero := w.k.st.nat_small(u64(0));
+  z := read_term(&mut w.k, "Nat.zero");
+  ck(_equal(&mut w.k, zero, z) && !_equal(&mut w.k, three, z), "0");
+});
+/// Checks that `1` has no type when `Nat` has the constructors `ctors`.
+_no_literals :: (fn(ctors : &str) -> unit)({
+  mut(k) := Checker.new(Store.new());
+  nat := Native.new(&mut k);
+  _type(&mut k, &nat, "Nat", "Type", ctors);
+  n := k.st.nat_small(u64(1));
+  k.start(EMPTY);
+  ck(!k.nat_ok && k.check(n).is_err(), String.from(ctors));
+});
+test("a type called `Nat` that is not the naturals has no literals", {
+  _no_literals("Nat.zero : Nat");
+  _no_literals("Nat.zero : Nat; Nat.next : (-> Nat Nat)");
+  _no_literals("Nat.succ : (-> Nat Nat); Nat.zero : Nat");
+  _no_literals("Nat.zero : Nat; Nat.succ : (-> Nat (-> Nat Nat))");
+  _no_literals("Nat.zero : Nat; Nat.succ : (-> Nat Nat); Nat.inf : Nat");
+});
+test("an operation is granted when its equations hold", {
+  mut(w) := _world();
+  _def(&mut w.k, &w.nat, "Nat.add", _BIN, _ADD);
+  _def(&mut w.k, &w.nat, "Nat.mul", _BIN, "(fun x Nat (fun y Nat (Nat.rec{1} (fun n Nat Nat) Nat.zero (fun n Nat (fun h Nat (Nat.add h x))) y)))");
+  _def(&mut w.k, &w.nat, "Nat.pred", "(-> Nat Nat)", "(fun x Nat (Nat.rec{1} (fun n Nat Nat) Nat.zero (fun n Nat (fun h Nat n)) x))");
+  _def(&mut w.k, &w.nat, "Nat.sub", _BIN, "(fun x Nat (fun y Nat (Nat.rec{1} (fun n Nat Nat) x (fun n Nat (fun h Nat (Nat.pred h))) y)))");
+  g := w.nat.granted(&w.k).join(",");
+  ck(g == `Nat.add,Nat.sub,Nat.mul`, g.clone());
+  // By unfolding this would take 10^12 steps.
+  p := _app2(&mut w.k, "Nat.mul", u64(1000000), u64(1000000));
+  q := w.k.st.nat_small(u64(1000000000000));
+  ck(_equal(&mut w.k, p, q), "10^6 * 10^6");
+  s := _app2(&mut w.k, "Nat.sub", u64(1000000000000), u64(1));
+  ck(!_equal(&mut w.k, s, q), "10^12 - 1 is not 10^12");
+});
+test("numbers and lists deeper than the judgements may nest", {
+  // 60,000 waiting successors: `MAX_DEPTH` is 50,000.
+  mut(w) := _world();
+  n := w.k.st.nat_small(u64(60000));
+  copy := read_term(&mut w.k, "(Nat.rec{1} (fun n Nat Nat) Nat.zero (fun n Nat (fun h Nat (Nat.succ h))))");
+  c := w.k.st.app(copy, n);
+  ck(_equal(&mut w.k, c, n), "60000 successors");
+  m := w.k.st.nat_small(u64(60001));
+  ck(!_equal(&mut w.k, c, m), "one more");
+  // The same with a type whose constructors are not numbers to the kernel.
+  _type(&mut w.k, &w.nat, "N", "Type", "N.z : N; N.s : (-> N N)");
+  unary := read_term(&mut w.k, "(Nat.rec{1} (fun n Nat N) N.z (fun n Nat (fun h N (N.s h))))");
+  other := read_term(&mut w.k, "(Nat.rec{1} (fun n Nat N) N.z (fun n Nat (fun h N (N.s ((fun x N x) h)))))");
+  a := w.k.st.app(unary, n);
+  b := w.k.st.app(other, n);
+  d := w.k.st.app(other, m);
+  ck(_equal(&mut w.k, a, b), "60000 constructors");
+  ck(!_equal(&mut w.k, a, d), "one constructor more");
+});
+// ── How much work a comparison is ─────────────────────────────────────────
+// The right answer after 2^60 judgements is no answer, so these count them. A
+// bound is some three times what the comparison takes; what each test rules out
+// is past it by orders of magnitude.
+/// Checks that `a` and `b`, whose types are checked first, are equal or not, as
+/// `same` says, in at most `most` judgements.
+_within :: (fn(k : &mut Checker, a : u32, b : u32, same : bool, most : u64, what : &str) -> unit)({
+  ck(_equal(k, a, b) == same, String.from(what));
+  ck(k.steps() <= most, `${what}: ${k.steps()} judgements, not ${most}`);
+});
+/// `_world` with the axioms `c d : Nat` and `g : Nat → Nat → Nat`.
+_open_world :: (fn() -> _World)({
+  mut(w) := _world();
+  _def(&mut w.k, &w.nat, "c", "Nat", "");
+  _def(&mut w.k, &w.nat, "d", "Nat", "");
+  _def(&mut w.k, &w.nat, "g", _BIN, "");
+  w
+});
+_g :: (fn(k : &mut Checker, a : u32, b : u32) -> u32)({
+  g := read_term(k, "g");
+  ga := k.st.app(g, a);
+  k.st.app(ga, b)
+});
+test("a pair of terms that is met again is not compared again", {
+  // Each level holds the one below it twice: 60 levels are 2^60 paths.
+  mut(w) := _open_world();
+  (mut(a) : u32) = read_term(&mut w.k, "c");
+  (mut(b) : u32) = read_term(&mut w.k, "((fun x Nat x) c)");
+  (mut(e) : u32) = read_term(&mut w.k, "((fun x Nat x) d)");
+  (mut(i) : usize) = usize(0);
+  while(i < usize(60), i = (i + usize(1)), {
+    a = _g(&mut w.k, a, a);
+    b = _g(&mut w.k, b, b);
+    e = _g(&mut w.k, e, e);
+  });
+  _within(&mut w.k, a, b, true, u64(2500), "equal at every path");
+  _within(&mut w.k, a, e, false, u64(2500), "different at every path");
+});
+test("a value is evaluated only where it is looked at", {
+  // `full n` has 3^n leaves, and `middle` follows one path to one of them.
+  mut(w) := _open_world();
+  _type(&mut w.k, &w.nat, "T", "Type", "T.leaf : T; T.fork : (-> T (-> T (-> T T)))");
+  _def(&mut w.k, &w.nat, "full", "(-> Nat T)", "(fun n Nat (Nat.rec{1} (fun n Nat T) T.leaf (fun n Nat (fun h T (T.fork h h h))) n))");
+  _def(&mut w.k, &w.nat, "middle", "(-> T Nat)", "(fun t T (T.rec{1} (fun t T Nat) Nat.zero (fun x T (fun y T (fun z T (fun p Nat (fun q Nat (fun r Nat (Nat.succ q))))))) t))");
+  full := read_term(&mut w.k, "full");
+  middle := read_term(&mut w.k, "middle");
+  n := w.k.st.nat_small(u64(300));
+  t := w.k.st.app(full, n);
+  v := w.k.st.app(middle, t);
+  _within(&mut w.k, v, n, true, u64(12000), "the path is 300 long");
+  m := w.k.st.nat_small(u64(301));
+  _within(&mut w.k, v, m, false, u64(12000), "and not 301");
+});
+/// `slow n` is `n`, and shows its first constructor only after `n` steps.
+_SLOW :: "(fun n Nat (Nat.rec{1} (fun n Nat (-> Nat Nat)) (fun x Nat x) (fun n Nat (fun h (-> Nat Nat) (fun x Nat (h (Nat.succ x))))) n Nat.zero))";
+test("an argument evaluated in one place is still itself in another", {
+  mut(w) := _open_world();
+  _def(&mut w.k, &w.nat, "slow", "(-> Nat Nat)", _SLOW);
+  _def(&mut w.k, &w.nat, "sign", "(-> Nat Nat)", "(fun n Nat (Nat.rec{1} (fun n Nat Nat) Nat.zero (fun n Nat (fun h Nat (Nat.succ Nat.zero))) n))");
+  slow := read_term(&mut w.k, "slow");
+  sign := read_term(&mut w.k, "sign");
+  one := read_term(&mut w.k, "(Nat.succ Nat.zero)");
+  n := w.k.st.nat_small(u64(1000));
+  s := w.k.st.app(slow, n);
+  f := w.k.st.app(sign, s);
+  a := _g(&mut w.k, f, s);
+  b := _g(&mut w.k, one, s);
+  _within(&mut w.k, a, b, true, u64(18000), "evaluated on the left");
+  x := _g(&mut w.k, s, f);
+  y := _g(&mut w.k, s, one);
+  _within(&mut w.k, x, y, true, u64(18000), "evaluated on the right");
+});
+test("one argument that differs is enough, on either side", {
+  mut(w) := _open_world();
+  _def(&mut w.k, &w.nat, "slow", "(-> Nat Nat)", _SLOW);
+  slow := read_term(&mut w.k, "slow");
+  c := read_term(&mut w.k, "c");
+  d := read_term(&mut w.k, "d");
+  n := w.k.st.nat_small(u64(1000));
+  m := w.k.st.nat_small(u64(1001));
+  s := w.k.st.app(slow, n);
+  t := w.k.st.app(slow, m);
+  a := _g(&mut w.k, c, s);
+  b := _g(&mut w.k, d, t);
+  _within(&mut w.k, a, b, false, u64(100), "c and d on the left");
+  x := _g(&mut w.k, s, c);
+  y := _g(&mut w.k, t, d);
+  // The arguments are compared in order, so this evaluates both numbers, once.
+  _within(&mut w.k, x, y, false, u64(30000), "c and d on the right");
+});
+test("equal arguments of one definition are found before it is unfolded", {
+  // `e40 x` is `x` after 2^40 steps.
+  mut(w) := _open_world();
+  _def(&mut w.k, &w.nat, "e0", "(-> Nat Nat)", "(fun x Nat x)");
+  (mut(i) : usize) = usize(0);
+  while(i < usize(40), i = (i + usize(1)), {
+    name := `e${i + usize(1)}`;
+    value := `(fun x Nat (e${i} (e${i} x)))`;
+    _def(&mut w.k, &w.nat, name.as_str(), "(-> Nat Nat)", value.as_str());
+  });
+  a := read_term(&mut w.k, "(e40 (e40 c))");
+  b := read_term(&mut w.k, "(e40 (e40 ((fun x Nat x) c)))");
+  _within(&mut w.k, a, a, true, u64(20), "one term");
+  _within(&mut w.k, a, b, true, u64(80), "two terms");
+});
+test("a forged operation is not granted, and means what it says", {
+  // `x + y` is `x`, but for that called `Nat.add`.
+  mut(w) := _world();
+  _def(&mut w.k, &w.nat, "Nat.add", _BIN, "(fun x Nat (fun y Nat x))");
+  ck(w.nat.granted(&w.k).is_empty(), "not granted");
+  s := _app2(&mut w.k, "Nat.add", u64(2), u64(2));
+  four := w.k.st.nat_small(u64(4));
+  two := w.k.st.nat_small(u64(2));
+  ck(!_equal(&mut w.k, s, four) && _equal(&mut w.k, s, two), "2 + 2 is 2 there");
+  // An operation over a forged one is not granted either, though it is defined
+  // as it should be.
+  _def(&mut w.k, &w.nat, "Nat.mul", _BIN, "(fun x Nat (fun y Nat (Nat.rec{1} (fun n Nat Nat) Nat.zero (fun n Nat (fun h Nat (Nat.add h x))) y)))");
+  ck(w.nat.granted(&w.k).is_empty(), "Nat.mul");
+});
+test("wrong at one argument only is wrong", {
+  // `x + 0` is `x + 1`; the step is right.
+  mut(w) := _world();
+  _def(&mut w.k, &w.nat, "Nat.add", _BIN, "(fun x Nat (fun y Nat (Nat.rec{1} (fun n Nat Nat) (Nat.succ x) (fun n Nat (fun h Nat (Nat.succ h))) y)))");
+  ck(w.nat.granted(&w.k).is_empty(), "add");
+  // `beq` that is always true, and `ble` for `beq`.
+  _def(&mut w.k, &w.nat, "Nat.beq", "(-> Nat (-> Nat Bool))", "(fun x Nat (fun y Nat Bool.true))");
+  ble := "(fun x Nat (Nat.rec{1} (fun n Nat (-> Nat Bool)) (fun y Nat Bool.true) (fun n Nat (fun h (-> Nat Bool) (fun y Nat (Nat.rec{1} (fun n Nat Bool) Bool.false (fun m Nat (fun g Bool (h m))) y)))) x))";
+  _def(&mut w.k, &w.nat, "Nat.ble", "(-> Nat (-> Nat Bool))", ble);
+  // This definition gives `Bool.true` for `ble 0 y` at a variable `y`.
+  g := w.nat.granted(&w.k).join(",");
+  ck(g == `Nat.ble`, g.clone());
+  l := _app2(&mut w.k, "Nat.ble", u64(3), u64(2));
+  f := read_term(&mut w.k, "Bool.false");
+  ck(_equal(&mut w.k, l, f), "3 <= 2 is false");
+});
+test("`Bool` with its constructors swapped: the names decide, not the order", {
+  mut(k) := Checker.new(Store.new());
+  nat := Native.new(&mut k);
+  _type(&mut k, &nat, "Nat", "Type", "Nat.zero : Nat; Nat.succ : (-> Nat Nat)");
+  _type(&mut k, &nat, "Bool", "Type", "Bool.true : Bool; Bool.false : Bool");
+  _def(&mut k, &nat, "Nat.ble", "(-> Nat (-> Nat Bool))", "(fun x Nat (Nat.rec{1} (fun n Nat (-> Nat Bool)) (fun y Nat Bool.false) (fun n Nat (fun h (-> Nat Bool) (fun y Nat (Nat.rec{1} (fun n Nat Bool) Bool.true (fun m Nat (fun g Bool (h m))) y)))) x))");
+  ck(nat.granted(&k).is_empty(), "the answers are the wrong way round");
+});
+/// Changes to the declarations below: `from`, which must be in one of them,
+/// becomes `to`. Between " ;; " stand several.
+_Change :: struct(from : ArrayList(String), to : ArrayList(String), made : ArrayList(bool));
+_parts :: (fn(text : &str) -> ArrayList(String))({
+  mut(xs) := ArrayList(String).new();
+  for(text.split(" ;; "), x => {
+    if(!x.is_empty(), xs.push(String.from(x)));
+  });
+  xs
+});
+impl(
+  _Change,
+  new : (fn(from : &str, to : &str) -> Self)({
+    fs := _parts(from);
+    ts := _parts(to);
+    ck(fs.len() == ts.len(), "one text for each");
+    mut(made) := ArrayList(bool).new();
+    for(fs.iter(), _ => made.push(false));
+    Self(from : fs, to : ts, made : made)
+  }),
+  over : (fn(self : &mut Self, text : String) -> String)({
+    (mut(t) : String) = text;
+    (mut(i) : usize) = usize(0);
+    while(i < self.from.len(), i = (i + usize(1)), {
+      if(t.as_str().contains(self.from(i).as_str()), {
+        self.made(i) = true;
+        t = t.as_str().replace(self.from(i).as_str(), self.to(i).as_str());
+      });
+    });
+    t
+  }),
+  /// Grants the operation `name` without a look, unless a change takes
+  /// "grant name" away.
+  grant : (fn(self : &mut Self, k : &mut Checker, name : &str, op : u32) -> unit)({
+    g := self.over(`grant ${name}`);
+    if(g.as_str().starts_with("grant"), {
+      c := read_term(k, name);
+      k.ops.put(c, u32(0), op);
+    });
+  }),
+  all_made : (fn(self : &Self) -> bool)(!self.made.contains(&false))
+);
+_PAIR :: "(PSigma{1,1} Nat (fun x Nat Nat))";
+_BB :: "(-> Bool (-> Bool Bool))";
+_pair :: (fn(a : &str, b : &str) -> String)(`(PSigma.mk{1,1} Nat (fun x Nat Nat) ${a} ${b})`);
+_below :: (fn(ty : &str, h : &str, w : &str, z : &str) -> String)(`(InvImage{1,1} ${ty} Nat (fun u Nat (fun v Nat (LT.lt{0} Nat instLTNat u v))) ${h} ${w} ${z})`);
+/// `v` when the bit `b` is one, else zero.
+_at_zero :: (fn(b : &str, v : &str) -> String)(`(ite{1} Nat (Eq{1} Bool ${b} Bool.true) (instDecidableEqBool ${b} Bool.true) ${v} Nat.zero)`);
+/// `Nat.gcd`, `Nat.bitwise` and the three operations on bits by well-founded
+/// recursion, as Lean compiles them but for the proofs, which are axioms here,
+/// and `Nat.div`, `Nat.mod` and `Nat.beq`, which are granted without a look.
+/// With the change `c`; the answer is what is granted.
+_recursive :: (fn(from : &str, to : &str) -> String)({
+  mut(c) := _Change.new(from, to);
+  mut(w) := _world();
+  add := c.over(String.from(_ADD));
+  _def(&mut w.k, &w.nat, "Nat.add", _BIN, add.as_str());
+  _def(&mut w.k, &w.nat, "Nat.div", _BIN, "");
+  _def(&mut w.k, &w.nat, "Nat.mod", _BIN, "");
+  _def(&mut w.k, &w.nat, "Nat.beq", "(-> Nat (-> Nat Bool))", "");
+  c.grant(&mut w.k, "Nat.div", OP_DIV);
+  c.grant(&mut w.k, "Nat.mod", OP_MOD);
+  c.grant(&mut w.k, "Nat.beq", OP_BEQ);
+  // Every proof.
+  _def(&mut w.k, &w.nat, "proof", "(all p Prop p)", "");
+  _def(&mut w.k, &w.nat, "any", "(all a Type a)", "");
+  _def(&mut w.k, &w.nat, "Not", "(-> Prop Prop)", "");
+  _def_at(&mut w.k, &w.nat, "u", "Eq", "(all a Sort{u} (-> a (-> a Prop)))", "");
+  _def(&mut w.k, &w.nat, "LT", "(-> Type Type)", "");
+  _def_at(&mut w.k, &w.nat, "u", "LT.lt", "(all a Type (-> (LT a) (-> a (-> a Prop))))", "");
+  _def(&mut w.k, &w.nat, "instLTNat", "(LT Nat)", "");
+  // Conditionals.
+  _type_at(&mut w.k, &w.nat, "", usize(1), "Decidable", "(-> Prop Type)", "Decidable.mk : (all p Prop (-> Bool (Decidable p)))", true);
+  xor := "(fun p Bool (fun q Bool (Bool.rec{1} (fun s Bool Bool) q (Bool.rec{1} (fun s Bool Bool) Bool.true Bool.false q) p)))";
+  _def(&mut w.k, &w.nat, "Bool.xor", _BB, xor);
+  same := c.over(`(fun a Bool (fun b Bool (Decidable.mk (Eq{1} Bool a b) (Bool.xor a (Bool.xor b Bool.true)))))`);
+  _def(&mut w.k, &w.nat, "instDecidableEqBool", "(all a Bool (all b Bool (Decidable (Eq{1} Bool a b))))", same.as_str());
+  ite := c.over(
+    `(fun a Sort{u} (fun p Prop (fun d (Decidable p) (fun x a (fun y a (Decidable.rec{u} p (fun e (Decidable p) a) (fun b Bool (Bool.rec{u} (fun s Bool a) y x b)) d))))))`
+  );
+  _def_at(&mut w.k, &w.nat, "u", "ite", "(all a Sort{u} (all p Prop (-> (Decidable p) (-> a (-> a a)))))", ite.as_str());
+  dite := c.over(
+    `(fun a Sort{u} (fun p Prop (fun d (Decidable p) (fun x (-> p a) (fun y (-> (Not p) a) (Decidable.rec{u} p (fun e (Decidable p) a) (fun b Bool (Bool.rec{u} (fun s Bool a) (y (proof (Not p))) (x (proof p)) b)) d))))))`
+  );
+  _def_at(&mut w.k, &w.nat, "u", "dite", "(all a Sort{u} (all p Prop (-> (Decidable p) (-> (-> p a) (-> (-> (Not p) a) a)))))", dite.as_str());
+  // Recursion.
+  _type_at(
+    &mut w.k,
+    &w.nat,
+    "u v",
+    usize(2),
+    "PSigma",
+    "(all a Type (-> (-> a Type) Type))",
+    "PSigma.mk : (all a Type (all b (-> a Type) (all x a (-> (b x) (PSigma{u,v} a b)))))",
+    false
+  );
+  _def_at(
+    &mut w.k,
+    &w.nat,
+    "u v",
+    "InvImage",
+    "(all a Sort{u} (all b Sort{v} (-> (-> b (-> b Prop)) (-> (-> a b) (-> a (-> a Prop))))))",
+    "(fun a Sort{u} (fun b Sort{v} (fun r (-> b (-> b Prop)) (fun f (-> a b) (fun x a (fun y a (r (f x) (f y))))))))"
+  );
+  eager := c.over(`(fun n Nat (ite{1} Nat (Eq{1} Bool (Nat.beq n n) Bool.true) (instDecidableEqBool (Nat.beq n n) Bool.true) n n))`);
+  _def(&mut w.k, &w.nat, "WellFounded.Nat.eager", "(-> Nat Nat)", eager.as_str());
+  below := _below("a", "h", "w", "z");
+  body_type := `(all z a (-> (all w a (-> ${below} (m w))) (m z)))`;
+  lt := `(LT.lt{0} Nat instLTNat`;
+  run := `(all z a (-> ${lt} (h z) k) (m z)))`;
+  go_type := `(all a Type (all m (-> a Type) (all h (-> a Nat) (all F ${body_type} (all k Nat ${run})))))`;
+  go := c.over(
+    `(fun a Type (fun m (-> a Type) (fun h (-> a Nat) (fun F ${body_type} (fun k Nat (Nat.rec{1} (fun k Nat ${run}) (fun z a (fun p ${lt} (h z) Nat.zero) (any (m z)))) (fun k Nat (fun i ${run} (fun z a (fun p ${lt} (h z) (Nat.succ k)) (F z (fun w a (fun s ${below} (i w (proof ${lt} (h w) k)))))))))) k))))))`
+  );
+  _def_at(&mut w.k, &w.nat, "u v", "WellFounded.Nat.fix.go", go_type.as_str(), go.as_str());
+  enough := `(WellFounded.Nat.eager (Nat.succ (h z)))`;
+  fix := c.over(
+    `(fun a Type (fun m (-> a Type) (fun h (-> a Nat) (fun F ${body_type} (fun z a (WellFounded.Nat.fix.go{u,v} a m h F ${enough} z (proof ${lt} (h z) ${enough}))))))))`
+  );
+  _def_at(&mut w.k, &w.nat, "u v", "WellFounded.Nat.fix", `(all a Type (all m (-> a Type) (all h (-> a Nat) (-> ${body_type} (all z a (m z))))))`.as_str(), fix.as_str());
+  // The operations.
+  h := c.over(`(fun z ${_PAIR} (PSigma.rec{1,1,1} Nat (fun x Nat Nat) (fun z ${_PAIR} Nat) (fun x Nat (fun y Nat x)) z))`);
+  xy := _pair("x", "y");
+  calls := `(all w ${_PAIR} (-> ${_below(_PAIR, h.as_str(), "w", "z")} Nat))`;
+  calls_xy := `(all w ${_PAIR} (-> ${_below(_PAIR, h.as_str(), "w", xy.as_str())} Nat))`;
+  start := `(WellFounded.Nat.fix{1,1} ${_PAIR} (fun z ${_PAIR} Nat) ${h} (fun z ${_PAIR} (PSigma.rec{1,1,1} Nat (fun x Nat Nat) (fun z ${_PAIR} (-> ${calls} Nat)) (fun x Nat (fun y Nat (fun g ${calls_xy}`;
+  end := `)) z)) ${xy})`;
+  down := _pair("(Nat.mod y x)", "x");
+  gcd := c.over(
+    `(fun x Nat (fun y Nat ${start} (Nat.rec{1} (fun n Nat Nat) y (fun n Nat (fun i Nat (g ${down} (proof ${_below(_PAIR, h.as_str(), down.as_str(), xy.as_str())})))) x))${end}))`
+  );
+  _def(&mut w.k, &w.nat, "Nat.gcd", _BIN, gcd.as_str());
+  two := "(Nat.succ (Nat.succ Nat.zero))";
+  one := "(Nat.succ Nat.zero)";
+  halves := c.over(_pair(`(Nat.div x ${two})`.as_str(), `(Nat.div y ${two})`.as_str()));
+  half := `(g ${halves} (proof ${_below(_PAIR, h.as_str(), halves.as_str(), xy.as_str())}))`;
+  bit := `(f (Nat.beq (Nat.mod x ${two}) ${one}) (Nat.beq (Nat.mod y ${two}) ${one}))`;
+  zero_x := c.over(_at_zero("(f Bool.false Bool.true)", "y"));
+  zero_y := c.over(_at_zero("(f Bool.true Bool.false)", "x"));
+  step := c.over(
+    `(dite{1} Nat (Eq{1} Bool ${bit} Bool.true) (instDecidableEqBool ${bit} Bool.true) (fun e (Eq{1} Bool ${bit} Bool.true) (Nat.succ (Nat.add ${half} ${half}))) (fun e (Not (Eq{1} Bool ${bit} Bool.true)) (Nat.add ${half} ${half})))`
+  );
+  bitwise := `(fun f ${_BB} (fun x Nat (fun y Nat ${start} (Nat.rec{1} (fun n Nat Nat) ${zero_x} (fun n Nat (fun i Nat (Nat.rec{1} (fun n Nat Nat) ${zero_y} (fun n Nat (fun i Nat ${step})) y))) x))${end})))`;
+  _def(&mut w.k, &w.nat, "Nat.bitwise", `(-> ${_BB} ${_BIN})`.as_str(), bitwise.as_str());
+  _def(&mut w.k, &w.nat, "Nat.land", _BIN, c.over(`(Nat.bitwise (fun p Bool (fun q Bool (Bool.rec{1} (fun s Bool Bool) Bool.false q p))))`).as_str());
+  _def(&mut w.k, &w.nat, "Nat.lor", _BIN, "(Nat.bitwise (fun p Bool (fun q Bool (Bool.rec{1} (fun s Bool Bool) q Bool.true p))))");
+  _def(&mut w.k, &w.nat, "Nat.xor", _BIN, "(Nat.bitwise Bool.xor)");
+  ck(c.all_made(), `nothing to change: ${from}`);
+  g := w.nat.granted(&w.k).join(",");
+  if(from.is_empty(), {
+    a := _app2(&mut w.k, "Nat.land", u64(12), u64(10));
+    b := w.k.st.nat_small(u64(8));
+    ck(_equal(&mut w.k, a, b), "12 and 10");
+  });
+  g
+});
+/// Checks that with that change only `granted` is granted of the four.
+_only :: (fn(from : &str, to : &str, granted : &str) -> unit)({
+  g := _recursive(from, to);
+  want := if(granted.is_empty(), `Nat.add,Nat.div,Nat.mod,Nat.beq`, `Nat.add,Nat.div,Nat.mod,${granted},Nat.beq`);
+  ck(g == want, `${from} -> ${to}: ${g}`);
+});
+test("the operations by well-founded recursion are granted by their equations", {
+  _only("", "", "Nat.gcd,Nat.land,Nat.lor,Nat.xor");
+});
+test("a recursion that does not unroll grants nothing", {
+  // It runs no times, or not on the first number, or drops its body.
+  _only("Bool.true) n n))", "Bool.true) Nat.zero Nat.zero))", "");
+  _only("(fun x Nat (fun y Nat x)) z))", "(fun x Nat (fun y Nat y)) z))", "");
+  _only("(i w (proof (LT.lt{0} Nat instLTNat (h w) k)))", "(any (m w))", "");
+  // It may run one time too few, or stop where a decision is `true`.
+  _only("(WellFounded.Nat.eager (Nat.succ (h z)))", "(WellFounded.Nat.eager (h z))", "");
+  _only("(fun s Bool a) y x b", "(fun s Bool a) y y b", "");
+});
+test("the recursion starts at the two numbers", {
+  // `gcd x y` that is `gcd x x`.
+  _only(" z)) (PSigma.mk{1,1} Nat (fun x Nat Nat) x y))", " z)) (PSigma.mk{1,1} Nat (fun x Nat Nat) x x))", "Nat.land,Nat.lor,Nat.xor");
+});
+/// Checks that `Nat.gcd` with the value `v` is not granted. `Nat.mod` is an
+/// axiom here, and unfolds to nothing.
+_no_gcd :: (fn(v : &str) -> unit)({
+  mut(w) := _world();
+  _def(&mut w.k, &w.nat, "Nat.mod", _BIN, "");
+  _def(&mut w.k, &w.nat, "Nat.beq", "(-> Nat (-> Nat Bool))", "");
+  mod_ := read_term(&mut w.k, "Nat.mod");
+  beq := read_term(&mut w.k, "Nat.beq");
+  w.k.ops.put(mod_, u32(0), OP_MOD);
+  w.k.ops.put(beq, u32(0), OP_BEQ);
+  _def(&mut w.k, &w.nat, "Nat.gcd", _BIN, v);
+  g := w.nat.granted(&w.k).join(",");
+  ck(g == "Nat.mod,Nat.beq", g);
+});
+test("an operation that is no recursion is not granted", {
+  _no_gcd("(fun x Nat (fun y Nat (Nat.mod x y)))");
+  _no_gcd("(fun x Nat (fun y Nat y))");
+  _no_gcd("(fun x Nat (fun y Nat (Nat.succ y)))");
+});
+test("a change to a conditional ends the operations that use it", {
+  // Every decision is yes: the conditional in `eager` still gives its number.
+  _only("(Bool.xor a (Bool.xor b Bool.true))", "Bool.true", "Nat.gcd");
+  _only("(y (proof (Not p))) (x (proof p)) b)", "(x (proof p)) (y (proof (Not p))) b)", "Nat.gcd");
+  _only("(y (proof (Not p))) (x (proof p)) b)", "(y (proof (Not p))) (y (proof (Not p))) b)", "Nat.gcd");
+  _only("(y (proof (Not p))) (x (proof p)) b)", "(x (proof p)) (x (proof p)) b)", "Nat.gcd");
+});
+test("an operation over one that is not granted is not granted", {
+  g := _recursive("grant Nat.div", "no");
+  ck(g == "Nat.add,Nat.mod,Nat.gcd,Nat.beq", g);
+  h := _recursive("grant Nat.mod", "no");
+  ck(h == "Nat.add,Nat.div,Nat.beq", h);
+  i := _recursive("grant Nat.beq", "no");
+  ck(i == "Nat.add,Nat.div,Nat.mod", i);
+  // `x + y` that is `x + y + y`.
+  j := _recursive("(fun h Nat (Nat.succ h))", "(fun h Nat (Nat.succ (Nat.succ h)))");
+  ck(j == "Nat.div,Nat.mod,Nat.gcd,Nat.beq", j);
+});
+test("each row of the function on bits is needed", {
+  // `Nat.land` over a function that is wrong for one pair of bits.
+  and := "(Bool.rec{1} (fun s Bool Bool) Bool.false q p)";
+  _only(and, "Bool.false", "Nat.gcd,Nat.lor,Nat.xor");
+  _only(and, "(Bool.rec{1} (fun s Bool Bool) (Bool.rec{1} (fun s Bool Bool) Bool.true Bool.false q) q p)", "Nat.gcd,Nat.lor,Nat.xor");
+  // At a zero the operation may still say what it should.
+  zero := "Bool.true) Nat.zero Nat.zero)";
+  _only(`${and} ;; Bool.true) x Nat.zero)`.as_str(), `p ;; ${zero}`.as_str(), "Nat.gcd");
+  _only(`${and} ;; Bool.true) y Nat.zero)`.as_str(), `q ;; ${zero}`.as_str(), "Nat.gcd");
+});
+test("each equation of the operations is needed", {
+  _only("Bool.true) y Nat.zero)", "Bool.true) y y)", "Nat.gcd,Nat.lor,Nat.xor");
+  _only("Bool.true) x Nat.zero)", "Bool.true) Nat.zero x)", "Nat.gcd");
+  _only("(Nat.div x (Nat.succ (Nat.succ Nat.zero))) (Nat.div y", "(Nat.div y (Nat.succ (Nat.succ Nat.zero))) (Nat.div y", "Nat.gcd");
+  _only("(Nat.succ (Nat.add", "(Nat.add Nat.zero (Nat.add", "Nat.gcd");
+  _only("Bool.false q p", "q Bool.true p", "Nat.gcd,Nat.lor,Nat.xor");
+  _only("(fun n Nat Nat) y (fun n Nat (fun i Nat (g", "(fun n Nat Nat) x (fun n Nat (fun i Nat (g", "Nat.land,Nat.lor,Nat.xor");
+  _only("(Nat.mod y x) x)", "(Nat.mod x y) x)", "Nat.land,Nat.lor,Nat.xor");
+});
+/// The operations by recursion on one argument, with the change `from` -> `to`;
+/// the answer is what is granted.
+_structural :: (fn(from : &str, to : &str) -> String)({
+  mut(c) := _Change.new(from, to);
+  mut(w) := _world();
+  add := c.over(String.from(_ADD));
+  _def(&mut w.k, &w.nat, "Nat.add", _BIN, add.as_str());
+  pred := c.over(`(fun x Nat (Nat.rec{1} (fun p Nat Nat) Nat.zero (fun p Nat (fun h Nat p)) x))`);
+  _def(&mut w.k, &w.nat, "Nat.pred", "(-> Nat Nat)", pred.as_str());
+  sub := c.over(`(fun x Nat (fun y Nat (Nat.rec{1} (fun s Nat Nat) x (fun s Nat (fun h Nat (Nat.pred h))) y)))`);
+  _def(&mut w.k, &w.nat, "Nat.sub", _BIN, sub.as_str());
+  mul := c.over(`(fun x Nat (fun y Nat (Nat.rec{1} (fun m Nat Nat) Nat.zero (fun m Nat (fun h Nat (Nat.add h x))) y)))`);
+  _def(&mut w.k, &w.nat, "Nat.mul", _BIN, mul.as_str());
+  pow := c.over(`(fun x Nat (fun y Nat (Nat.rec{1} (fun e Nat Nat) (Nat.succ Nat.zero) (fun e Nat (fun h Nat (Nat.mul h x))) y)))`);
+  _def(&mut w.k, &w.nat, "Nat.pow", _BIN, pow.as_str());
+  compare := "(-> Nat (-> Nat Bool))";
+  // Only what `0` is to a successor differs between the two.
+  by := (fn(zero : &str) -> String)(
+    `(fun x Nat (Nat.rec{1} (fun n Nat (-> Nat Bool)) (fun y Nat (Nat.rec{1} (fun m Nat Bool) Bool.true (fun m Nat (fun g Bool ${zero})) y)) (fun n Nat (fun h (-> Nat Bool) (fun y Nat (Nat.rec{1} (fun m Nat Bool) Bool.false (fun m Nat (fun g Bool (h m))) y)))) x))`
+  );
+  beq := c.over(by("Bool.false"));
+  _def(&mut w.k, &w.nat, "Nat.beq", compare, beq.as_str());
+  ble := c.over(by("Bool.true"));
+  _def(&mut w.k, &w.nat, "Nat.ble", compare, ble.as_str());
+  ck(c.all_made(), `nothing to change: ${from}`);
+  w.nat.granted(&w.k).join(",")
+});
+test("each equation of the operations by recursion on one argument is needed", {
+  ck(_structural("", "") == "Nat.add,Nat.sub,Nat.mul,Nat.pow,Nat.beq,Nat.ble", "all");
+  // An operation that uses a forged one is not granted either.
+  no_add := "Nat.sub,Nat.beq,Nat.ble";
+  ck(_structural("Nat Nat) x (fun n", "Nat Nat) (Nat.succ x) (fun n") == no_add, "x + 0");
+  ck(_structural("(Nat.succ h)", "(Nat.succ (Nat.succ h))") == no_add, "x + (y + 1)");
+  no_sub := "Nat.add,Nat.mul,Nat.pow,Nat.beq,Nat.ble";
+  ck(_structural("(fun p Nat Nat) Nat.zero", "(fun p Nat Nat) (Nat.succ Nat.zero)") == no_sub, "the predecessor of 0");
+  ck(_structural("(fun h Nat p)", "(fun h Nat h)") == no_sub, "the predecessor of a successor");
+  ck(_structural("(fun s Nat Nat) x", "(fun s Nat Nat) Nat.zero") == no_sub, "x - 0");
+  ck(_structural("(Nat.pred h)", "h") == no_sub, "x - (y + 1)");
+  no_mul := "Nat.add,Nat.sub,Nat.beq,Nat.ble";
+  ck(_structural("(fun m Nat Nat) Nat.zero", "(fun m Nat Nat) x") == no_mul, "x * 0");
+  ck(_structural("(Nat.add h x)", "(Nat.add x x)") == no_mul, "x * (y + 1)");
+  no_pow := "Nat.add,Nat.sub,Nat.mul,Nat.beq,Nat.ble";
+  ck(_structural("(fun e Nat Nat) (Nat.succ Nat.zero)", "(fun e Nat Nat) Nat.zero") == no_pow, "x ^ 0");
+  ck(_structural("(Nat.mul h x)", "(Nat.mul x x)") == no_pow, "x ^ (y + 1)");
+  // The change is in both comparisons but where it names what `0` is to a successor.
+  neither := "Nat.add,Nat.sub,Nat.mul,Nat.pow";
+  ck(_structural("(fun m Nat Bool) Bool.true", "(fun m Nat Bool) Bool.false") == neither, "0 and 0");
+  ck(_structural("(fun g Bool Bool.false)", "(fun g Bool Bool.true)") == "Nat.add,Nat.sub,Nat.mul,Nat.pow,Nat.ble", "0 = y + 1");
+  ck(_structural("(fun g Bool Bool.true)", "(fun g Bool Bool.false)") == "Nat.add,Nat.sub,Nat.mul,Nat.pow,Nat.beq", "0 <= y + 1");
+  ck(_structural("(fun m Nat Bool) Bool.false", "(fun m Nat Bool) Bool.true") == neither, "x + 1 and 0");
+  ck(_structural("(h m)", "(h n)") == neither, "x + 1 and y + 1");
+});
+/// The two shifts over `Nat.mul` and a `Nat.div` that is granted without a look,
+/// with the change `from` -> `to`; the answer is what is granted.
+_shifts :: (fn(from : &str, to : &str) -> String)({
+  mut(c) := _Change.new(from, to);
+  mut(w) := _world();
+  _def(&mut w.k, &w.nat, "Nat.add", _BIN, _ADD);
+  mul := c.over(`(fun x Nat (fun y Nat (Nat.rec{1} (fun n Nat Nat) Nat.zero (fun n Nat (fun h Nat (Nat.add h x))) y)))`);
+  _def(&mut w.k, &w.nat, "Nat.mul", _BIN, mul.as_str());
+  _def(&mut w.k, &w.nat, "Nat.div", _BIN, "");
+  c.grant(&mut w.k, "Nat.div", OP_DIV);
+  left := c.over(
+    `(fun x Nat (fun y Nat (Nat.rec{1} (fun n Nat (-> Nat Nat)) (fun x Nat x) (fun n Nat (fun i (-> Nat Nat) (fun x Nat (i (Nat.mul (Nat.succ (Nat.succ Nat.zero)) x))))) y x)))`
+  );
+  _def(&mut w.k, &w.nat, "Nat.shiftLeft", _BIN, left.as_str());
+  right := c.over(`(fun x Nat (fun y Nat (Nat.rec{1} (fun n Nat Nat) x (fun n Nat (fun i Nat (Nat.div i (Nat.succ (Nat.succ Nat.zero))))) y)))`);
+  _def(&mut w.k, &w.nat, "Nat.shiftRight", _BIN, right.as_str());
+  ck(c.all_made(), `nothing to change: ${from}`);
+  w.nat.granted(&w.k).join(",")
+});
+test("each equation of the shifts is needed", {
+  ck(_shifts("", "") == "Nat.add,Nat.mul,Nat.div,Nat.shiftLeft,Nat.shiftRight", "both");
+  only_right := "Nat.add,Nat.mul,Nat.div,Nat.shiftRight";
+  only_left := "Nat.add,Nat.mul,Nat.div,Nat.shiftLeft";
+  ck(_shifts("(fun x Nat x)", "(fun x Nat (Nat.succ x))") == only_right, "a shift left by zero");
+  ck(_shifts("(Nat.mul (Nat.succ (Nat.succ Nat.zero)) x)", "(Nat.mul x x)") == only_right, "a shift left by one more");
+  ck(_shifts("(Nat.add h x)", "(Nat.add x x)") == "Nat.add,Nat.div,Nat.shiftRight", "over a forged product");
+  ck(_shifts("grant Nat.div", "no") == "Nat.add,Nat.mul,Nat.shiftLeft", "over a quotient that is not granted");
+  ck(_shifts("Nat Nat) x (fun", "Nat Nat) Nat.zero (fun") == only_left, "a shift right by zero");
+  ck(_shifts("(Nat.div i", "(Nat.div x") == only_left, "a shift right by one more");
+});
+_le :: (fn(a : &str, b : &str) -> String)(`(LE.le{0} Nat instLENat ${a} ${b})`);
+/// `Nat.div` and `Nat.mod` as Lean compiles them but for the proofs, which are
+/// axioms here, over a `Nat.sub` and a `Nat.ble` that are granted without a
+/// look. With the change `from` -> `to`; the answer is what is granted.
+_divides_over :: (fn(structure : bool, from : &str, to : &str) -> String)({
+  mut(c) := _Change.new(from, to);
+  mut(w) := _world();
+  _def(&mut w.k, &w.nat, "Nat.sub", _BIN, "");
+  _def(&mut w.k, &w.nat, "Nat.ble", "(-> Nat (-> Nat Bool))", "");
+  c.grant(&mut w.k, "Nat.sub", OP_SUB);
+  c.grant(&mut w.k, "Nat.ble", OP_BLE);
+  // Every proof.
+  _def(&mut w.k, &w.nat, "proof", "(all p Prop p)", "");
+  _def(&mut w.k, &w.nat, "Not", "(-> Prop Prop)", "");
+  _def(&mut w.k, &w.nat, "LE", "(-> Type Type)", "");
+  _def_at(&mut w.k, &w.nat, "u", "LE.le", "(all a Type (-> (LE a) (-> a (-> a Prop))))", "");
+  _def(&mut w.k, &w.nat, "instLENat", "(LE Nat)", "");
+  // Decisions and the conditionals on them.
+  _def(&mut w.k, &w.nat, "Bool.Reflects", "(-> Bool (-> Prop Prop))", "(fun b Bool (fun p Prop (Bool.rec{1} (fun s Bool Prop) (Not p) p b)))");
+  // With `structure` a decision is one with the proposition as its parameter;
+  // else the proposition is an index, and a decision is not its parts.
+  _type_at(
+    &mut w.k,
+    &w.nat,
+    "",
+    if(structure, usize(1), usize(0)),
+    "Decidable",
+    "(-> Prop Type)",
+    "Decidable.intro : (all p Prop (all b Bool (-> (Bool.Reflects b p) (Decidable p))))",
+    structure
+  );
+  decide := if(
+    structure,
+    "(fun p Prop (fun d (Decidable p) (Decidable.rec{1} p (fun e (Decidable p) Bool) (fun b Bool (fun h (Bool.Reflects b p) b)) d)))",
+    "(fun p Prop (fun d (Decidable p) (Decidable.rec{1} (fun q Prop (fun e (Decidable q) Bool)) (fun q Prop (fun b Bool (fun h (Bool.Reflects b q) b))) p d)))"
+  );
+  _def(&mut w.k, &w.nat, "Decidable.decide", "(all p Prop (-> (Decidable p) Bool))", decide);
+  _def(&mut w.k, &w.nat, "Decidable.reflects_decide", "(all p Prop (all d (Decidable p) (Bool.Reflects (Decidable.decide p d) p)))", "");
+  xy := _le("x", "y");
+  dec := c.over(`(fun x Nat (fun y Nat (Decidable.intro ${xy} (Nat.ble x y) (proof (Bool.Reflects (Nat.ble x y) ${xy})))))`);
+  _def(&mut w.k, &w.nat, "Nat.decLe", `(all x Nat (all y Nat (Decidable ${xy})))`.as_str(), dec.as_str());
+  dite := c.over(
+    if(
+      structure,
+      `(fun a Sort{u} (fun p Prop (fun d (Decidable p) (fun x (-> p a) (fun y (-> (Not p) a) (Decidable.rec{u} p (fun e (Decidable p) a) (fun b Bool (Bool.rec{u} (fun s Bool (-> (Bool.Reflects s p) a)) y x b)) d))))))`,
+      `(fun a Sort{u} (fun p Prop (fun d (Decidable p) (Decidable.rec{u} (fun q Prop (fun e (Decidable q) (-> (-> q a) (-> (-> (Not q) a) a)))) (fun q Prop (fun b Bool (fun h (Bool.Reflects b q) (fun x (-> q a) (fun y (-> (Not q) a) (Bool.rec{u} (fun s Bool (-> (Bool.Reflects s q) a)) y x b h)))))) p d))))`
+    )
+  );
+  _def_at(&mut w.k, &w.nat, "u", "dite", "(all a Sort{u} (all p Prop (-> (Decidable p) (-> (-> p a) (-> (-> (Not p) a) a)))))", dite.as_str());
+  ite := c.over(
+    if(
+      structure,
+      `(fun a Sort{u} (fun p Prop (fun d (Decidable p) (fun x a (fun y a (Decidable.rec{u} p (fun e (Decidable p) a) (fun b Bool (fun h (Bool.Reflects b p) (Bool.rec{u} (fun s Bool a) y x b))) d))))))`,
+      `(fun a Sort{u} (fun p Prop (fun d (Decidable p) (fun x a (fun y a (Decidable.rec{u} (fun q Prop (fun e (Decidable q) a)) (fun q Prop (fun b Bool (fun h (Bool.Reflects b q) (Bool.rec{u} (fun s Bool a) y x b)))) p d))))))`
+    )
+  );
+  _def_at(&mut w.k, &w.nat, "u", "ite", "(all a Sort{u} (all p Prop (-> (Decidable p) (-> a (-> a a)))))", ite.as_str());
+  // The recursion on a number above the dividend.
+  one := "(Nat.succ Nat.zero)";
+  pos := _le(one, "y");
+  yx := _le("y", "x");
+  enough := _le("(Nat.succ x)", "(Nat.succ k)");
+  below := _le("(Nat.succ x)", "k");
+  less := _le("(Nat.succ (Nat.sub x y))", "k");
+  _def(&mut w.k, &w.nat, "Nat.lt_succ_self", `(all x Nat ${_le("(Nat.succ x)", "(Nat.succ x)")})`.as_str(), "");
+  _def(&mut w.k, &w.nat, "Nat.div_rec_fuel_lemma", `(all x Nat (all y Nat (all k Nat (-> ${pos} (-> ${yx} (-> ${enough} ${less}))))))`.as_str(), "");
+  run := `(all x Nat (-> ${below} Nat))`;
+  go_type := `(all y Nat (-> ${pos} (all k Nat ${run})))`;
+  again := `(i (Nat.sub x y) (Nat.div_rec_fuel_lemma x y k hy g h))`;
+  start := `(fun y Nat (fun hy ${pos} (fun f Nat (Nat.rec{1} (fun k Nat ${run}) (fun x Nat (fun h ${_le("(Nat.succ x)", "Nat.zero")} Nat.zero)) (fun k Nat (fun i ${run} (fun x Nat (fun h ${enough} (dite{1} Nat ${yx} (Nat.decLe y x) (fun g ${yx}`;
+  div_go := c.over(`${start} (Nat.succ ${again})) (fun g (Not ${yx}) Nat.zero)))))) f))))`);
+  _def(&mut w.k, &w.nat, "Nat.div.go", go_type.as_str(), div_go.as_str());
+  mod_go := c.over(`${start} ${again}) (fun g (Not ${yx}) x)))))) f))))`);
+  _def(&mut w.k, &w.nat, "Nat.modCore.go", go_type.as_str(), mod_go.as_str());
+  div := c.over(
+    `(fun x Nat (fun y Nat (dite{1} Nat ${pos} (Nat.decLe ${one} y) (fun h ${pos} (Nat.div.go y h (Nat.succ x) x (Nat.lt_succ_self x))) (fun h (Not ${pos}) Nat.zero))))`
+  );
+  _def(&mut w.k, &w.nat, "Nat.div", _BIN, div.as_str());
+  n1 := "(Nat.succ n)";
+  mod_ := c.over(
+    `(fun x Nat (fun y Nat (Nat.rec{1} (fun n Nat Nat) Nat.zero (fun n Nat (fun i Nat (ite{1} Nat ${_le("y", n1)} (Nat.decLe y ${n1}) (dite{1} Nat ${pos} (Nat.decLe ${one} y) (fun h ${pos} (Nat.modCore.go y h (Nat.succ ${n1}) ${n1} (Nat.lt_succ_self ${n1}))) (fun h (Not ${pos}) ${n1})) ${n1}))) x)))`
+  );
+  _def(&mut w.k, &w.nat, "Nat.mod", _BIN, mod_.as_str());
+  ck(c.all_made(), `nothing to change: ${from}`);
+  w.nat.granted(&w.k).join(",")
+});
+_divides :: (fn(from : &str, to : &str) -> String)(_divides_over(true, from, to));
+test("each equation of the division is needed", {
+  ck(_divides("", "") == "Nat.sub,Nat.div,Nat.mod,Nat.ble", "both");
+  neither := "Nat.sub,Nat.ble";
+  only_div := "Nat.sub,Nat.div,Nat.ble";
+  only_mod := "Nat.sub,Nat.mod,Nat.ble";
+  ck((_divides("grant Nat.sub", "no") == "Nat.ble") && (_divides("grant Nat.ble", "no") == "Nat.sub"), "over an operation that is not granted");
+  // What both use: the decision, and the two branches of `dite`.
+  ck(_divides("(Nat.ble x y)", "(Nat.ble y x)") == neither, "the decision the wrong way round");
+  ck(_divides("(-> (Bool.Reflects s p) a)) y x b", "(-> (Bool.Reflects s p) a)) y (fun h p (y (proof (Not p)))) b") == neither, "never the first branch");
+  ck(_divides("(-> (Bool.Reflects s p) a)) y x b", "(-> (Bool.Reflects s p) a)) (fun h (Not p) (x (proof p))) x b") == neither, "never the second branch");
+  ck(_divides_over(false, "", "") == neither, "a decision that is not its truth value and its reason");
+  // `ite`, which only `Nat.mod` starts with.
+  ck(_divides("(fun s Bool a) y x b", "(fun s Bool a) y y b") == only_div, "`ite` without its first branch");
+  ck(_divides("(fun s Bool a) y x b", "(fun s Bool a) x x b") == only_div, "`ite` without its second branch");
+  // Division: by zero, and one step.
+  ck(_divides("instLENat (Nat.succ Nat.zero) y)) Nat.zero)", "instLENat (Nat.succ Nat.zero) y)) x)") == only_mod, "a division by zero");
+  ck(_divides("instLENat y x)) Nat.zero)", "instLENat y x)) x)") == only_mod, "a dividend below the divisor");
+  // The remainder: of zero, by zero, of a smaller number, and one step.
+  ck(_divides("(fun n Nat Nat) Nat.zero (fun n Nat (fun i Nat (ite", "(fun n Nat Nat) y (fun n Nat (fun i Nat (ite") == only_div, "the remainder of zero");
+  ck(_divides("(Nat.succ Nat.zero) y)) (Nat.succ n))", "(Nat.succ Nat.zero) y)) n)") == only_div, "the remainder by zero");
+  ck(_divides(" (Nat.succ n)))) x)))", " n))) x)))") == only_div, "the remainder of a smaller number");
+  ck(_divides("instLENat y x)) x)", "instLENat y x)) Nat.zero)") == only_div, "the last step of the remainder");
+});
+_LIST :: "List.nil : (all a Type{u} (List{u} a)); List.cons : (all a Type{u} (-> a (-> (List{u} a) (List{u} a))))";
+_ARRAY :: "Array.mk : (all a Type{u} (-> (List{u} a) (Array{u} a)))";
+_UINT8 :: "UInt8.ofNat : (-> Nat UInt8)";
+/// `List`, `Array`, `UInt8` and `ByteArray` as far as a byte-array literal
+/// needs them, with the constructors of each given.
+_bytes_over :: (fn(list : &str, array_ : &str, uint8 : &str, byte_array : &str) -> _World)({
+  mut(w) := _world();
+  _type_at(&mut w.k, &w.nat, "u", usize(1), "List", "(-> Type{u} Type{u})", list, false);
+  _type_at(&mut w.k, &w.nat, "u", usize(1), "Array", "(-> Type{u} Type{u})", array_, true);
+  _type(&mut w.k, &w.nat, "UInt8", "Type", uint8);
+  _type(&mut w.k, &w.nat, "ByteArray", "Type", byte_array);
+  w
+});
+_bytes :: (fn(byte_array : &str) -> _World)(_bytes_over(_LIST, _ARRAY, _UINT8, byte_array));
+_lit :: (fn(k : &mut Checker, text : &str, string : bool) -> u32)({
+  mut(b) := ArrayList(u8).new();
+  b.extend_from_slice(text.as_bytes());
+  i := k.st.bytes(&b);
+  if(string, k.st.str_lit(i), k.st.bytes_lit(i))
+});
+_BYTE_ARRAY :: "ByteArray.mk : (-> (Array{0} UInt8) ByteArray)";
+test("a byte-array literal is its bytes", {
+  mut(w) := _bytes(_BYTE_ARRAY);
+  l := _lit(&mut w.k, "ab", false);
+  c := read_term(&mut w.k, "UInt8.ofNat");
+  a := w.k.st.nat_small(u64(97));
+  b := w.k.st.nat_small(u64(98));
+  ca := w.k.st.app(c, a);
+  cb := w.k.st.app(c, b);
+  cons := read_term(&mut w.k, "(List.cons{0} UInt8)");
+  nil := read_term(&mut w.k, "(List.nil{0} UInt8)");
+  mk := read_term(&mut w.k, "(fun l (List{0} UInt8) (ByteArray.mk (Array.mk{0} UInt8 l)))");
+  t1 := w.k.st.app(cons, cb);
+  t2 := w.k.st.app(t1, nil);
+  t3 := w.k.st.app(cons, ca);
+  t4 := w.k.st.app(t3, t2);
+  v := w.k.st.app(mk, t4);
+  ck(_equal(&mut w.k, l, v), "ab");
+  short := w.k.st.app(mk, t2);
+  ck(!_equal(&mut w.k, l, short), "b");
+  other := _lit(&mut w.k, "ba", false);
+  ck(!_equal(&mut w.k, l, other) && !_equal(&mut w.k, other, v), "ba");
+});
+/// Checks that a byte-array literal has no type in `w0`.
+_no_literal :: (fn(w0 : _World, what : &str) -> unit)({
+  (mut(w) : _World) = w0;
+  l := _lit(&mut w.k, "ab", false);
+  w.k.start(EMPTY);
+  ck(match(w.k.check(l), .Ok(_) => false, .Err(e) => (e.message() == KernelError.BytesLiteralWithoutByteArray.message())), String.from(what));
+});
+/// The same when `ByteArray` has the constructors `ctors`.
+_no_bytes :: (fn(ctors : &str) -> unit)(_no_literal(_bytes(ctors), ctors));
+test("a byte-array literal over another `ByteArray` has no type", {
+  _no_bytes("ByteArray.mk : (-> (List{0} UInt8) ByteArray)");
+  _no_bytes("ByteArray.mk : (-> (Array{0} UInt8) (-> Nat ByteArray))");
+  _no_bytes("ByteArray.a : ByteArray; ByteArray.b : ByteArray");
+  _no_bytes("");
+});
+test("a byte-array literal over another `List`, `Array` or `UInt8` has no type", {
+  // One constant at a time is not what the data of a literal is built from.
+  nil := "List.nil : (all a Type{u} (-> a (List{u} a))); List.cons : (all a Type{u} (-> a (-> (List{u} a) (List{u} a))))";
+  _no_literal(_bytes_over(nil, _ARRAY, _UINT8, _BYTE_ARRAY), "List.nil");
+  cons := "List.nil : (all a Type{u} (List{u} a)); List.cons : (all a Type{u} (-> (List{u} a) (-> a (List{u} a))))";
+  _no_literal(_bytes_over(cons, _ARRAY, _UINT8, _BYTE_ARRAY), "List.cons");
+  _no_literal(_bytes_over(_LIST, "Array.mk : (all a Type{u} (-> a (Array{u} a)))", _UINT8, _BYTE_ARRAY), "Array.mk");
+  _no_literal(_bytes_over(_LIST, _ARRAY, "UInt8.ofNat : (-> Bool UInt8)", _BYTE_ARRAY), "UInt8.ofNat");
+  _no_literal(_bytes_over(_LIST, _ARRAY, "UInt8.of : (-> Nat UInt8)", _BYTE_ARRAY), "no UInt8.ofNat");
+});
+/// `String` over `_bytes`, with `String.ofList` as given.
+_strings :: (fn(of_list : &str) -> _World)({
+  mut(w) := _bytes(_BYTE_ARRAY);
+  _type(&mut w.k, &w.nat, "Char", "Type", "Char.ofNat : (-> Nat Char)");
+  _type(&mut w.k, &w.nat, "String", "Type", "String.mk : (-> ByteArray String)");
+  _def(&mut w.k, &w.nat, "String.ofList", "(-> (List{0} Char) String)", of_list);
+  w
+});
+/// One byte for each character: right below 128, wrong above.
+_ASCII :: "(fun l (List{0} Char) (String.mk (ByteArray.mk (Array.mk{0} UInt8 (List.rec{1,0} Char (fun x (List{0} Char) (List{0} UInt8)) (List.nil{0} UInt8) (fun c Char (fun t (List{0} Char) (fun h (List{0} UInt8) (List.cons{0} UInt8 (Char.rec{1} (fun x Char UInt8) (fun n Nat (UInt8.ofNat n)) c) h)))) l)))))";
+/// Checks that the string literal `text` has no type.
+_no_string :: (fn(k : &mut Checker, text : &str) -> unit)({
+  x := _lit(k, text, true);
+  k.start(EMPTY);
+  ck(match(k.check(x), .Ok(_) => false, .Err(e) => (e.message() == KernelError.StringLiteralWithoutString.message())), String.from(text));
+});
+test("a string literal has a type when its characters give its bytes", {
+  mut(w) := _strings(_ASCII);
+  l := _lit(&mut w.k, "Lean", true);
+  ty := read_term(&mut w.k, "String");
+  w.k.start(EMPTY);
+  ck(match(w.k.check(l), .Ok(t) => (t == ty), .Err(_) => false), "Lean");
+  string := dotted(&mut w.k.st, "String");
+  first := w.k.st.proj(string, u32(0), l);
+  b := _lit(&mut w.k, "Lean", false);
+  ck(_equal(&mut w.k, first, b), "its first field is its bytes");
+  e := _lit(&mut w.k, "", true);
+  ck(!_equal(&mut w.k, l, e), "another literal");
+  // These characters have two, three and four bytes; that `ofList` gives one.
+  _no_string(&mut w.k, "é");
+  _no_string(&mut w.k, "€");
+  _no_string(&mut w.k, "𝄞");
+});
+test("a string literal over a forged `String.ofList` has no type", {
+  mut(w) := _strings("(fun l (List{0} Char) (String.mk (ByteArray.mk (Array.mk{0} UInt8 (List.nil{0} UInt8)))))");
+  l := _lit(&mut w.k, "a", true);
+  w.k.start(EMPTY);
+  ck(w.k.check(l).is_err(), "a");
+  mut(v) := _bytes(_BYTE_ARRAY);
+  m := _lit(&mut v.k, "a", true);
+  v.k.start(EMPTY);
+  ck(v.k.check(m).is_err(), "no String at all");
+  // A `String` and a `Char`, and nothing that makes one of the other.
+  _type(&mut v.k, &v.nat, "Char", "Type", "Char.ofNat : (-> Nat Char)");
+  _type(&mut v.k, &v.nat, "String", "Type", "String.mk : (-> ByteArray String)");
+  _no_string(&mut v.k, "a");
+});

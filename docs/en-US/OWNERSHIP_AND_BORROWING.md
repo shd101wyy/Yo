@@ -689,6 +689,10 @@ local, lend the local and write it back. A local reference to a module-level
 place may not be live across a call, and a reference through a module-level
 place or a reference cell may not be live across an `await`.
 
+A `::` constant or a `comptime` parameter lent with `&` (`f(&C)`, `.Some(&C)`)
+is an object that lives for the whole program, so the reference can be returned
+or stored anywhere. `f(&mut C)` is E0917.
+
 ## Returning and storing references: origins
 
 An **origin** is the set of places a reference may point into. Every
@@ -752,6 +756,33 @@ export(main);
   declares an origin parameter, `generic(p : Origin)`, and uses it in both
   positions: `fn(generic(p : Origin), a : &(T, p), b : &T) -> &(T, p)`.
 
+In a tuple, array or record literal, the literal's declared type says whether
+such a call is the reference or a copy. The same holds for an argument whose
+by-value parameter is a type parameter, `v : T`: a type argument, an earlier
+argument or the expected type says it. Where nothing does, a bare call is E0926,
+and the program writes which one it means:
+
+```yo
+{ assert } :: import("std/assert");
+
+at :: (fn(a : &i32) -> &i32)(a);
+
+main :: (fn() -> unit)({
+  mut(n) := i32(5);
+  copied := (at(&n).*, i32(1)); // Tuple(i32, i32): borrows nothing
+  n = i32(6);
+  (held : Tuple(&i32, i32)) = (at(&n), i32(1)); // n is frozen while held lives
+  r := at(&n);
+  also_held := (r, i32(1));
+  boxed := Box.new(at(&n).*); // Box(i32); Box.new(r) is Box(&i32)
+  assert((copied.0 == i32(5)) && (held.0.* == also_held.0.*), "the copy kept its value");
+  assert(boxed.* == i32(6), "a copy of n");
+});
+export(main);
+```
+
+For a referent that is not `Copy`, the copy is `f(&s).clone()`.
+
 Indexing is the same mechanism: `xs(i)` calls `Index.index(self : &Self, i)
 -> &Output` for a read and `IndexMut.index_mut` for a write
 ([TRAITS.md](./TRAITS.md#projections)). `r := xs.index(i)` binds the
@@ -811,6 +842,56 @@ export(main);
 - A type may never name its own fields as an origin (E0924): a value cannot
   contain a reference into itself, so moving a value never leaves a reference
   dangling and no pinning is needed. Store an index or an offset instead.
+
+### What an impl may lend
+
+A trait's associated types and type arguments belong to the impl, not to one
+call of a member. A reference written there names an origin of the impl's
+header: an origin parameter, an origin inside a type parameter, or `static`.
+
+```yo
+{ assert } :: import("std/assert");
+
+// Yields what it borrows: the item names `p`, never the iterator itself.
+Slots :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(first : &(i32, p), done : bool));
+impl(
+  generic(p : Origin),
+  Slots(p),
+  Iterator(
+    Item : &(i32, p),
+    next : (fn(self : &mut Self) -> Option(&(i32, p)))(
+      cond(
+        self.done => .None,
+        true => {
+          self.done = true;
+          .Some(self.first)
+        }
+      )
+    )
+  )
+);
+
+main :: (fn() -> unit)({
+  x := i32(5);
+  mut(it) := Slots(x)(first : &x, done : false);
+  r := it.next().unwrap_or(&x);
+  assert(it.next().is_none(), "one item");
+  assert(r.* == i32(5), "r borrows x, not it");
+});
+export(main);
+```
+
+- A member's result may hold only the origins the trait's member names once the
+  impl's associated types and trait arguments are read into it. With
+  `Item : &(i32, static)` above, or a `next` that returns a borrow of a field
+  of `self`, the member is E0923. The order of the entries does not matter.
+- An elided reference in an associated type (`Item : &i32`) stands for the
+  origins `Self` and the trait arguments carry, and for `static` when they
+  carry none. An elided reference in a trait argument (`Tr(&i32)`) is an origin
+  of its own, which no result of the member can borrow from.
+- A member that lends its receiver's own storage needs a trait whose member
+  writes the reference itself, as `Index.index(self : &Self, i) -> &Output`
+  does. Otherwise return a value.
 
 ### Where a reference may not go
 
@@ -1075,9 +1156,11 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-- std's non-escaping callbacks (`for_each`, `retain`, `RefCell.with`,
-  `Mutex.with_lock`, the `Option` and `Result` combinators) take
-  `&mut Impl(FnMut(…))`, so they accept closures that hold references. APIs a
+- std's non-escaping callbacks accept closures that hold references. The
+  `Option` and `Result` combinators take `Impl(FnOnce(…))` by value, and the
+  `Iterator` consumers (`for_each`, `fold`, `any`, …) an `FnMut` closure by
+  value; `retain`, `RefCell.with` and `Mutex.with_lock` take
+  `&mut Impl(FnMut(…))`. APIs a
   closure escapes into (`Thread.spawn`, the `io.async` body) take an `FnOnce`
   by value; a closure that holds a reference fills a by-value
   `Impl(FnOnce(...))`, `Impl(Fn(...))` or generic `F` slot, and the call holds
@@ -1258,14 +1341,13 @@ See [THREAD_SAFETY.md](./THREAD_SAFETY.md) and
 ## Known limits
 
 The checker is conservative in a few places: it rejects some programs that
-are safe. Each is an open issue:
+are safe:
 
 - A re-point through a `match` binding keeps the binding and the cursor
   exclusive longer than needed: use the binding before the re-point, or put
-  the arm that writes it before the arm that re-points
-  (`issues/2026-11-21-a-re-point-through-a-match-binding-keeps-the-binding-and-the-cursor-exclusive-longer-than-needed.md`).
+  the arm that writes it before the arm that re-points.
 - A local reference to an immutable module-level binding is rejected across a
-  call (`issues/2026-11-11-decision-18-rule-3-rejects-a-call-while-a-local-borrows-an-unmarked-module-level-binding.md`).
+  call.
 
 The checker also has known holes: safe programs it accepts that misuse
 memory. They are compiler bugs, tracked as open issues with the highest
@@ -1292,7 +1374,7 @@ Run tests under `--sanitize address` when a change leans on the borrow rules.
 | E0919 | a write through an `Rc` handle |
 | E0923 | a reference outside its declared origin |
 | E0924 | a type or binding that names itself as an origin |
-| E0926 | a reference read or written as a whole value without `.*` |
+| E0926 | a reference read or written as a whole value without `.*`, or a call that returns one written bare in a literal with no declared type or for a type parameter nothing has fixed |
 | E0927 | a local borrow of something that is not a place, such as `&xs(i)` |
 | E0950 | a `where(T <: TrivialDrop)` bound was bound to a type that owns a value a reset must release |
 | E0951 | a projection's result borrows no argument: a `&mut(T, p)` result naming a `&` parameter with no `UnsafeCell`, or a call whose result has no place to bind |

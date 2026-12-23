@@ -1,0 +1,315 @@
+//! Universe levels: Lean's simplifying constructors, substitution of
+//! parameters, and the order `u <= v`.
+//!
+//! A level denotes a natural for every assignment of its parameters, and
+//! `level_le` decides the order at every assignment.
+{ ArrayList } :: import("std/collections/array-list");
+{ NONE } :: import("./tables.yo");
+{ Store, EMPTY, ZERO, L_ZERO, L_SUCC, L_MAX, L_IMAX, L_PARAM } :: import("./store.yo");
+{ KernelError } :: import("./error.yo");
+/// Whether `l` is a numeral.
+is_explicit :: (fn(st : &Store, l : u32, ensures(!r || !st.level(l).has_param)) -> (r : bool))({
+  (mut(x) : u32) = l;
+  while(st.level(x).kind == L_SUCC, {
+    x = st.level(x).a;
+  });
+  x == ZERO
+});
+/// Whether `l` is at least 1 at every assignment, as far as its shape shows.
+/// A `true` is always right.
+level_never_zero :: (fn(st : &Store, l : u32, ensures(!r || (l != ZERO))) -> (r : bool))({
+  n := st.level(l);
+  cond(
+    (n.kind == L_SUCC) => true,
+    (n.kind == L_MAX) => (level_never_zero(st, n.a) || level_never_zero(st, n.b)),
+    (n.kind == L_IMAX) => level_never_zero(st, n.b),
+    true => false
+  )
+});
+/// Whether `l` is 0 at every assignment. Lean's `normalizes_to_zero`: complete,
+/// since a parameter and a successor are not 0 somewhere.
+level_is_zero :: (fn(st : &Store, l : u32, ensures(r || (l != ZERO))) -> (r : bool))({
+  n := st.level(l);
+  cond(
+    (n.kind == L_ZERO) => true,
+    (n.kind == L_MAX) => (level_is_zero(st, n.a) && level_is_zero(st, n.b)),
+    (n.kind == L_IMAX) => level_is_zero(st, n.b),
+    true => false
+  )
+});
+/// `max a b` as Lean's kernel builds it (`mk_max`).
+mk_max :: (fn(st : &mut Store, a : u32, b : u32, ensures((a != b) || (r == a))) -> (r : u32))({
+  if(is_explicit(&st.*, a) && is_explicit(&st.*, b), {
+    return(if(st.level(a).depth >= st.level(b).depth, a, b));
+  });
+  x := st.level(a);
+  y := st.level(b);
+  cond(
+    (a == b) => a,
+    (a == ZERO) => b,
+    (b == ZERO) => a,
+    ((y.kind == L_MAX) && ((y.a == a) || (y.b == a))) => b,
+    ((x.kind == L_MAX) && ((x.a == b) || (x.b == b))) => a,
+    true => {
+      (mut(p) : u32) = a;
+      (mut(i) : u32) = u32(0);
+      while(st.level(p).kind == L_SUCC, {
+        p = st.level(p).a;
+        i = (i + u32(1));
+      });
+      (mut(q) : u32) = b;
+      (mut(j) : u32) = u32(0);
+      while(st.level(q).kind == L_SUCC, {
+        q = st.level(q).a;
+        j = (j + u32(1));
+      });
+      cond(
+        (p != q) => st.level_raw(L_MAX, a, b),
+        (i > j) => a,
+        true => b
+      )
+    }
+  )
+});
+/// `imax a b` as Lean's kernel builds it (`mk_imax`).
+mk_imax :: (fn(st : &mut Store, a : u32, b : u32, ensures((b != ZERO) || (r == ZERO))) -> (r : u32))(
+  cond(
+    level_never_zero(&st.*, b) => mk_max(st, a, b),
+    (b == ZERO) => b,
+    ((a == ZERO) || (a == st.level_succ(ZERO))) => b,
+    (a == b) => a,
+    true => st.level_raw(L_IMAX, a, b)
+  )
+);
+/// `l` with each name of the list `params` replaced by the level at the same
+/// place in the list `args`. A parameter that is not in `params` stays.
+subst_level :: (fn(st : &mut Store, l : u32, params : u32, args : u32, requires(st.list_len(params) == st.list_len(args)), ensures(st.level(l).has_param || (r == l))) -> (r : u32))({
+  n := st.level(l);
+  if(!n.has_param, {
+    return(l);
+  });
+  cond(
+    (n.kind == L_PARAM) => {
+      (mut(i) : usize) = usize(0);
+      while(i < st.list_len(params), i = (i + usize(1)), {
+        if(st.list_at(params, i) == n.a, {
+          return(st.list_at(args, i));
+        });
+      });
+      l
+    },
+    (n.kind == L_SUCC) => {
+      a := subst_level(st, n.a, params, args);
+      st.level_succ(a)
+    },
+    true => {
+      a := subst_level(st, n.a, params, args);
+      b := subst_level(st, n.b, params, args);
+      cond(
+        ((a == n.a) && (b == n.b)) => l,
+        (n.kind == L_MAX) => mk_max(st, a, b),
+        true => mk_imax(st, a, b)
+      )
+    }
+  )
+});
+/// The first parameter of `l` that is not in `params`, or `NONE`.
+undeclared_param :: (fn(st : &Store, l : u32, params : u32, ensures((r == NONE) || !st.list_has(params, r))) -> (r : u32))({
+  n := st.level(l);
+  cond(
+    !n.has_param => NONE,
+    (n.kind == L_PARAM) => if(st.list_has(params, n.a), NONE, n.a),
+    (n.kind == L_SUCC) => undeclared_param(st, n.a, params),
+    true => {
+      x := undeclared_param(st, n.a, params);
+      if(x != NONE, x, undeclared_param(st, n.b, params))
+    }
+  )
+});
+// ── The order ─────────────────────────────────────────────────────────────
+// A level is the largest of finitely many entries, each of which counts only
+// when some parameters are nonzero: `imax u v` is `v`, and `u` when `v` is
+// nonzero. With `max` and `imax` gone into that form, `u <= v` asks of each
+// entry of `u` whether `v` is as large wherever the entry counts. A level never
+// falls when a parameter grows, so one assignment decides: the entry's
+// parameters at 1 and all others at 0. Only the parameter an entry adds to has no
+// largest value, and there `v` needs an entry that adds as much to the same one.
+/// `name + off`, or the constant `off` when `name` is `NONE`, wherever each
+/// parameter in the list `when` is nonzero. The list is in the order of the ids.
+_Entry :: struct(when : u32, name : u32, off : u32);
+derive(_Entry, Copy, Clone);
+/// How many steps one comparison may take.
+_WORK_LIMIT :: u32(16777216);
+_spend :: (fn(budget : &mut u32, ensures(budget.* <= old(budget.*))) -> (r : Result(unit, KernelError)))({
+  if(budget.* == u32(0), {
+    return(.Err(.LevelTooComplex));
+  });
+  budget.* = (budget.* - u32(1));
+  .Ok(())
+});
+/// Whether the ordered list `a` is part of the ordered list `b`.
+_within :: (fn(st : &Store, a : u32, b : u32, ensures((a != EMPTY) || r)) -> (r : bool))({
+  if((a == b) || (a == EMPTY), {
+    return(true);
+  });
+  n := st.list_len(a);
+  m := st.list_len(b);
+  (mut(i) : usize) = usize(0);
+  (mut(j) : usize) = usize(0);
+  while((i < n) && (j < m), j = (j + usize(1)), {
+    if(st.list_at(a, i) == st.list_at(b, j), {
+      i = (i + usize(1));
+    });
+  });
+  i == n
+});
+/// The ordered list of what is in `a` or in `b`, which are ordered.
+_join :: (fn(st : &mut Store, a : u32, b : u32, ensures((a != EMPTY) || (r == b))) -> (r : u32))({
+  if(a == EMPTY, {
+    return(b);
+  });
+  if((b == EMPTY) || (a == b), {
+    return(a);
+  });
+  mut(xs) := ArrayList(u32).new();
+  n := st.list_len(a);
+  m := st.list_len(b);
+  (mut(i) : usize) = usize(0);
+  (mut(j) : usize) = usize(0);
+  while((i < n) || (j < m), {
+    // `NONE` is above every id.
+    x := if(i < n, st.list_at(a, i), NONE);
+    y := if(j < m, st.list_at(b, j), NONE);
+    if(x <= y, {
+      i = (i + usize(1));
+    });
+    if(y <= x, {
+      j = (j + usize(1));
+    });
+    xs.push(if(x < y, x, y));
+  });
+  st.list(&xs)
+});
+/// The least value of `e` where the parameters in `when` are nonzero, if `e`
+/// counts at all there.
+_least :: (fn(st : &Store, e : _Entry, when : u32, ensures(r >= e.off)) -> (r : u32))(
+  if((e.name != NONE) && st.list_has(when, e.name), e.off + u32(1), e.off)
+);
+/// Whether `e` is nowhere above `f`.
+_below :: (fn(st : &Store, e : _Entry, f : _Entry, ensures(!r || (e.name == NONE) || (e.name == f.name))) -> (r : bool))(
+  _within(st, f.when, e.when) && if(e.name == NONE, e.off <= _least(st, f, e.when), (e.name == f.name) && (e.off <= f.off))
+);
+/// Adds `e` to `to`, in which no entry is below another.
+_enter :: (fn(st : &Store, to : &mut ArrayList(_Entry), e : _Entry, budget : &mut u32, ensures(r.is_err() || !to.is_empty())) -> (r : Result(unit, KernelError)))({
+  (mut(kept) : usize) = usize(0);
+  (mut(i) : usize) = usize(0);
+  while(i < to.len(), i = (i + usize(1)), {
+    try(_spend(budget));
+    f := to(i);
+    if(_below(st, e, f), {
+      return(.Ok(()));
+    });
+    if(!_below(st, f, e), {
+      to(kept) = f;
+      kept = (kept + usize(1));
+    });
+  });
+  to.truncate(kept);
+  to.push(e);
+  .Ok(())
+});
+/// The entries of `l`. There is none when `l` is zero everywhere.
+_entries :: (fn(st : &mut Store, l : u32, budget : &mut u32, ensures(budget.* <= old(budget.*))) -> (r : Result(ArrayList(_Entry), KernelError)))({
+  try(_spend(budget));
+  mut(out) := ArrayList(_Entry).new();
+  n := st.level(l);
+  cond(
+    (n.kind == L_ZERO) => (),
+    (n.kind == L_PARAM) => out.push(_Entry(when : EMPTY, name : n.a, off : u32(0))),
+    (n.kind == L_SUCC) => {
+      (mut(k) : u32) = u32(0);
+      (mut(a) : u32) = l;
+      while(st.level(a).kind == L_SUCC, {
+        a = st.level(a).a;
+        k = (k + u32(1));
+      });
+      // `k` more than each entry, and `k` where none counts.
+      below := try(_entries(st, a, budget));
+      try(_enter(&st.*, &mut out, _Entry(when : EMPTY, name : NONE, off : k), budget));
+      for(&below, e => {
+        try(_enter(&st.*, &mut out, _Entry(when : e.when, name : e.name, off : (e.off + k)), budget));
+      });
+    },
+    true => {
+      a := try(_entries(st, n.a, budget));
+      out = try(_entries(st, n.b, budget));
+      if(n.kind == L_MAX, {
+        for(&a, e => {
+          try(_enter(&st.*, &mut out, e.*, budget));
+        });
+      }, {
+        // The left side counts where some entry of the right side is nonzero:
+        // `p + 0` where `p` is, `p + k` and `k` wherever they count.
+        right := out.clone();
+        for(&right, f => {
+          when := if((f.name != NONE) && (f.off == u32(0)), {
+            one := st.list1(f.name);
+            _join(st, f.when, one)
+          }, f.when);
+          for(&a, e => {
+            both := _join(st, e.when, when);
+            try(_enter(&st.*, &mut out, _Entry(when : both, name : e.name, off : e.off), budget));
+          });
+        });
+      });
+    }
+  );
+  .Ok(out)
+});
+/// Whether each entry of `u` is nowhere above the largest entry of `v`.
+_covered :: (fn(st : &mut Store, u : &ArrayList(_Entry), v : &ArrayList(_Entry), budget : &mut u32, ensures(match(&r, .Ok(b_out) => (b_out.* || !u.is_empty()), .Err(_) => true))) -> (r : Result(bool, KernelError)))({
+  for(u, e => {
+    free := ((e.name != NONE) && !st.list_has(e.when, e.name));
+    // Where the entry's parameter is 0, or it has none: a constant to reach.
+    (mut(floor) : bool) = (e.off == u32(0));
+    // Where the parameter is large only the same one is as large.
+    (mut(tall) : bool) = (e.name == NONE);
+    own := if(free, {
+      one := st.list1(e.name);
+      _join(st, e.when, one)
+    }, e.when);
+    for(v, f => {
+      try(_spend(budget));
+      floor = (floor || (_within(&st.*, f.when, e.when) && (e.off <= _least(&st.*, f.*, e.when))));
+      tall = (tall || ((f.name == e.name) && (e.off <= f.off) && _within(&st.*, f.when, own)));
+    });
+    if(!tall || ((free || (e.name == NONE)) && !floor), {
+      return(.Ok(false));
+    });
+  });
+  .Ok(true)
+});
+/// Whether `u <= v` at every assignment.
+level_le :: (fn(st : &mut Store, u : u32, v : u32, ensures(match(&r, .Ok(b_out) => (b_out.* || (u != v)), .Err(_) => true))) -> (r : Result(bool, KernelError)))({
+  if((u == v) || (u == ZERO), {
+    return(.Ok(true));
+  });
+  (mut(budget) : u32) = _WORK_LIMIT;
+  a := try(_entries(st, u, &mut budget));
+  b := try(_entries(st, v, &mut budget));
+  _covered(st, &a, &b, &mut budget)
+});
+/// Whether `u` and `v` are the same at every assignment.
+level_eq :: (fn(st : &mut Store, u : u32, v : u32, ensures(match(&r, .Ok(b_out) => (b_out.* || (u != v)), .Err(_) => true))) -> (r : Result(bool, KernelError)))({
+  if(u == v, {
+    return(.Ok(true));
+  });
+  (mut(budget) : u32) = _WORK_LIMIT;
+  a := try(_entries(st, u, &mut budget));
+  b := try(_entries(st, v, &mut budget));
+  if(!try(_covered(st, &a, &b, &mut budget)), {
+    return(.Ok(false));
+  });
+  _covered(st, &b, &a, &mut budget)
+});
+export(is_explicit, level_never_zero, level_is_zero, mk_max, mk_imax, subst_level, undeclared_param, level_le, level_eq);

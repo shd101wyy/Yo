@@ -25,20 +25,13 @@ There are two ways to create closures:
 
 ```yo
 test_closure :: (fn() -> unit)({
-  x := 1;
+  x := i32(1);
 
-  // Explicit closure type using Impl
-  (closure : Impl(Fn(y : i32) -> i32)) = (
-    y => {
-      x = (x + y);
-      return(x);
-    }
-  );
+  // The closure's type, written with Impl
+  (closure : Impl(Fn(y : i32) -> i32)) = (y => (x + y));
 
-  closure(1); // x is now 2
-  closure(1); // x is now 3
-  result := closure(2); // x is now 5
-  assert(result == 5);
+  assert(closure(i32(1)) == i32(2));
+  assert(closure(i32(2)) == i32(3));
 });
 ```
 
@@ -46,18 +39,17 @@ test_closure :: (fn() -> unit)({
 
 ```yo
 test_closure :: (fn() -> unit)({
-  x := 1;
+  x := i32(1);
 
   ClosureType :: Impl(Fn(y : i32) -> i32);
-  closure := ClosureType({
-    x = (x + y);
-    return(x);
-  });
+  closure := ClosureType(x + y);
 
-  result := closure(2);
-  assert(result == 3);
+  assert(closure(i32(2)) == i32(3));
 });
 ```
+
+Both closures hold their own copy of `x`. A closure that writes a variable of
+its environment borrows it in a [capture list](#capture-lists).
 
 The closure type also applies to a body inline, `f := Impl(Fn(y : i32) -> i32)(body)`:
 it is the capturing twin of a `(fn(...) -> R)(body)` definition, which captures
@@ -96,18 +88,29 @@ test_capture :: (fn() -> unit)({
 A closure may list its captures in a field list before its parameters:
 
 ```yo
-k := i32(3);
-w := i32(10);
-z := i32(0);
-(h : Impl(Fn(m : i32) -> i32)) = ({ k, &w, &mut z }(m : i32) => {
-  z.* = (z.* + m); // writes the caller's `z` through the borrow
-  k + w.* + z.*
+{ println } :: import("std/fmt");
+
+main :: (fn() -> unit)({
+  k := i32(3);
+  w := i32(10);
+  mut(z) := i32(0);
+  (mut(h) : Impl(FnMut(m : i32) -> i32)) = ({ k, &w, &mut z }(m : i32) => {
+    z.* = (z.* + m); // writes the caller's `z` through the borrow
+    k + w.* + z.*
+  });
+  println(`${h(i32(1))}`); // 14
+
+  s := `hello`;
+  (g : Impl(Fn() -> usize)) = ({ n : s.len(), name : &s }() => (n + name.len()));
+  println(`${g()}`); // 10
+
+  mut(count) := i32(0);
+  (i32(1) .. i32(4)).for_each({ &mut count }(x : i32) => {
+    count.* = (count.* + x);
+  });
+  println(`${count}`); // 6
 });
-(g : Impl(Fn() -> usize)) = ({ n : s.len(), name : &s }() => (n + name.len()));
-count := i32(0);
-(i32(1) .. i32(4)).for_each({ &mut count }(x : i32) => {
-  count.* = (count.* + x);
-});
+export(main);
 ```
 
 - **Entries.** `x` (or `x : e`) is a by-value field: plain data copies, a
@@ -115,9 +118,8 @@ count := i32(0);
   `z : &mut p` borrow the place `p`; `&y` and `&mut z` are the puns of
   `y : &y` and `z : &mut z`. The left of an entry names the field, and the
   sigil on the right carries the mode.
-- **A reference binding is captured by copying the reference.** Outside std and
-  the compiler's own source, the entry `y` (or `r : y`) of a reference binding
-  (a `&T` parameter, `self : &Self`, `y := &x`, a `match` or `for` binding)
+- **A reference binding is captured by copying the reference.** The entry `y`
+  (or `r : y`) of a reference binding (a `&T` parameter, `self : &Self`, `y := &x`, a `match` or `for` binding)
   copies the reference, not the value it refers to: a `&T` is `Copy`, so `y`
   stays usable, and the closure's origin is what `y` refers to (`x`), not the
   binding `y`. The copy keeps the reference's mode: the body reads through a
@@ -157,9 +159,8 @@ count := i32(0);
   `Copy` (`Clone`) exactly when every by-value capture is. A closure whose
   captures are all `&` is `Copy`; one that owns a `String`, an `Rc` or a
   collection is explicit-copy, so `d := c` moves it (a later `c` is E0901,
-  whose note names `c.clone()`), even while `t := s` on the `String` itself
-  still shares; `c.clone()` clones each by-value capture and copies the
-  rest. A `&mut` capture makes the closure neither, and
+  whose note names `c.clone()`); `c.clone()` clones each by-value capture and
+  copies the rest. A `&mut` capture makes the closure neither, and
   `where(T <: Copy)` rejects a closure that is not `Copy` (E0602).
 - **Borrowed places are frozen while the closure lives**: no access to a
   `&mut`-captured place, no write or move of a `&`-captured one (E0911). A
@@ -208,8 +209,14 @@ run_once(add); // an `Fn` serves for one call
   borrowed parameter is E0901. A closure that holds a reference fills a
   by-value `Impl(FnOnce(...))`, `Impl(Fn(...))` or generic `F` slot: the call
   holds the loan, and the callee is checked with the closure's concrete type.
-  A slot carrying `Escapable` or `Send` keeps E0909 at the call. A
-  non-escaping callback in std is still lent, `f : &mut Impl(FnMut(...))`.
+  A slot carrying `Escapable` or `Send` keeps E0909 at the call. The
+  `Option`/`Result` combinators and the `Iterator` consumers (`for_each`,
+  `fold`, `any`, …) take their callback this way, so a named
+  closure moves in bare (`opt.map(g)`; `&mut g` is E0914, a reference to a
+  closure is not callable at a by-value slot) and `{ name }(x) => name` may give
+  its capture away where the callback runs once. To call `g` again afterwards, pass a closure that calls it:
+  `opt.map({ &mut g }(v) => g.*(v))`. A callback that std may call again is lent,
+  `f : &mut Impl(FnMut(...))`.
   Like every owned value, a by-value closure called on some arms of a
   `cond`/`match` is dropped, uncalled, at the end of the others.
 - **Moving a capture out needs `FnOnce` and a capture list.** Against
@@ -274,13 +281,12 @@ twice({ n : i32(10) }() => {
   from several threads at once, so a closure that writes a `&mut` capture or
   its own state is rejected there, naming `FnMut`.
 - **A `&mut`-capturing literal at an `Fn(...)` slot is E0913.** A literal
-  that holds a `&mut` capture is `FnMut(...)` by its captures alone: every std non-escaping
-  callback — call-repeatedly (`for_each`, `retain`, `sort_by`, the
-  `with_lock` bodies) and call-once alike (the `Option`/`Result`
-  combinators, `RefCell.with`, `Once.call_once`, the `*_lazy` loggers) — takes
-  `f : &mut Impl(FnMut(...))`, so the write goes through the capture's
-  pointer at an `FnMut` slot instead. `Fn` survives only where the callback
-  is shared, stored beyond the call, or called from another thread.
+  that holds a `&mut` capture is `FnMut(...)` by its captures alone. It fills
+  the by-value slot of an `Option`/`Result` combinator or an `Iterator`
+  consumer, and the `f : &mut Impl(FnMut(...))` slot of std's other
+  non-escaping callbacks (`retain`, `sort_by`, the `with_lock` bodies, `RefCell.with`,
+  `Once.call_once`, the `*_lazy` loggers). std takes an `Fn` only where the
+  callback is shared, stored beyond the call, or called from another thread.
 
 ## Closure Type Restrictions
 

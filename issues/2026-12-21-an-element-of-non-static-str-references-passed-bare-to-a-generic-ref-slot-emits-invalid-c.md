@@ -38,3 +38,24 @@ The specialization is named for `T := str` (`…_str_id_str_rtparam0__str_ret_un
 ## Root cause
 
 Not yet isolated. The next step is to find where the specialized parameter's C type is read (the parameter binding of the specialized body, or the argument's converted runtime type) and make it follow `str_place_at_binder`'s `T := str`, as the static element does.
+
+## A second shape: a `&str` parameter passed by value to a generic function that lends it
+
+Found 2026-12-22 by lane `v93-k2` (v0.2.91), in `tests/internal/kernel-inductive.test.yo`. No list is involved:
+
+```yo
+{ assert } :: import("std/assert");
+{ Display } :: import("std/fmt");
+ck :: (fn(generic(M : Type), ok : bool, what : M, where(M <: Display)) -> unit)(assert(ok, &what));
+f :: (fn(name : &str) -> unit)(ck(true, name));
+main :: (fn() -> unit)({
+  f("a");
+});
+export(main);
+```
+
+```text
+error: passing '__yo_str *' to parameter of incompatible type '__yo_str'; dereference with *
+```
+
+`ck(true, "a")`, with the literal at the call, compiles. Workaround: pass `String.from(name)`.

@@ -2,7 +2,7 @@
 { StringBuilder } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 { Token, TokenKind, find_matching_bracket } :: import("../../src/token.yo");
-{ tokenize } :: import("../../src/lexer.yo");
+{ source_text, tokenize } :: import("../../src/lexer.yo");
 { YoError } :: import("../../src/error.yo");
 { assert, panic } :: import("std/assert");
 // Tokenize source, panicking on any lexer error.
@@ -1222,4 +1222,58 @@ test("Float with underscore separators is one Float token", {
       assert(tok.*.value.* == `1_000.5`, "the raw separator text is preserved");
     }
   );
+});
+// plans/reference/SOURCE_TEXT.md: a CR LF line end is one LF, any other CR is
+// E0013 at its own place.
+_text_of :: (fn(written : &String) -> String)(source_text(written.to_bytes()));
+_lone_cr_at :: (fn(written : &String, row : usize, col : usize) -> unit)(
+  match(
+    tokenize(_text_of(written), `test.yo`),
+    .Ok(_) => assert(false, "a carriage return no line feed follows must not lex"),
+    .Err(err) => match(
+      downcast(&err, YoError),
+      .Some(ye) => {
+        d := ye.diagnostics(usize(0)).clone();
+        assert(d.code == Option(String).Some(String.from("E0013")), "the code is E0013");
+        assert((d.span.row == row) && (d.span.col == col), `at ${d.span.row}:${d.span.col}, not ${row}:${col}`);
+        assert(!d.source_line.contains("\r"), "the echoed line holds no CR");
+        assert(d.help.is_some(), "the help names the escape");
+      },
+      .None => assert(false, "not a YoError")
+    )
+  )
+);
+test("source_text: each CR LF is one LF and no other byte changes", {
+  assert(_text_of(`a\r\nb\r\n`) == `a\nb\n`, "two line ends");
+  assert(_text_of(`\r\n\r\n`) == `\n\n`, "empty lines");
+  assert(_text_of(`no line end`) == `no line end`, "no CR");
+  assert(_text_of(``) == ``, "an empty file");
+  assert(_text_of(`a\r`) == `a\r`, "a last CR stays, for the lexer to name");
+  assert(_text_of(`a\r\r\nb`) == `a\r\nb`, "the CR before a CR LF stays");
+  assert(_text_of(`a\rb`) == `a\rb`, "a lone CR stays");
+  assert(_text_of(`é\r\n字`) == `é\n字`, "bytes beyond ASCII");
+});
+test("a CR LF source has its LF twin's tokens, template text included", {
+  lf := String.from("s := `one\ntwo`; // note\n/* a\n b */ x := \"q\";\n");
+  crlf := lf.replace("\n", "\r\n");
+  a := lex_or_panic(&lf);
+  b := lex_or_panic(_text_of(&crlf));
+  assert(a.len() == b.len(), "as many tokens");
+  (mut(i) : usize) = usize(0);
+  while(i < a.len(), i = (i + usize(1)), {
+    (x, y) := (Rc.clone(a(i)), Rc.clone(b(i)));
+    assert(x.*.value.* == y.*.value.*, "the same text");
+    assert((x.*.row == y.*.row) && (x.*.column == y.*.column), "the same place");
+  });
+});
+test("a CR that no LF follows is E0013 at its row and column", {
+  _lone_cr_at(`a :: 1;\rb :: 2;`, usize(0), usize(7));
+  _lone_cr_at(`a;\r\n// one\rtwo\n`, usize(1), usize(6));
+  _lone_cr_at(`/* one\r\n é\r */`, usize(1), usize(2));
+  _lone_cr_at(`/// one\r/// two\n`, usize(0), usize(7));
+  _lone_cr_at(String.from("s := `one\ntw\ro`;"), usize(1), usize(2));
+  _lone_cr_at(String.from("s := \"on\re\";"), usize(0), usize(8));
+  _lone_cr_at(`a;\r`, usize(0), usize(2));
+  _lone_cr_at(`a;\r\r\nb;\r\n`, usize(0), usize(2));
+  _lone_cr_at(`\u{FEFF}a;\r`, usize(0), usize(2));
 });

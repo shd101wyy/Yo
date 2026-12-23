@@ -102,7 +102,7 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-这个 impl 会被检查。必须有一个覆盖相同实例化的 `Clone` impl，而编译器从不替你写：单独的 `derive(T, Copy)` 是错误，错误信息会给出 `derive(T, Copy, Clone)`。每个字段和变体载荷都必须是 `Copy`，错误信息会指出第一个不是的部分（`String` 字段：`holds a move-only value in its field \`name\``）。实现了 `Drop` 的类型不能是 `Copy`（无论两个 impl 的先后顺序），引用类型也不能。`derive(T, Clone)` 总是允许的（对 `Copy` 字段逐字段克隆就是按位复制），这也是只在约束下才是 `Copy` 的类型在每个实例化上获得 `clone()` 的写法：`derive(generic(T : Type), where(T <: Clone), Pair(T), Clone)`——派生的 clone 会对字段调用 `.clone()`，所以需要这个约束——再加上 `derive(generic(T : Type), where(T <: Copy), Pair(T), Copy)`，使 `Pair(i32)` 被隐式复制，`Pair(String)` 被显式克隆。只有在 impl 服务的每个实例化都是 `Copy` 的类型上（例如具体的 `Copy` 类型），手写的 `Clone` impl 才是错误；同时服务于非 `Copy` 类型的泛型 impl（例如 prelude 中 `Option(T)` 的）是允许的。元组、`Array(T, N)`、匿名记录、闭包和 `fn` 指针没有可以标注的声明，所以它们在所有组成部分都是 `Copy`（`Clone`）时才是 `Copy`（`Clone`）。当它是 `Copy` 时，`x.clone()` 就是复制，所以对 `fn` 指针可以写 `f.clone()`；是 `Clone` 但不是 `Copy` 的记录或闭包按字段克隆：`Copy` 的部分被复制，其余部分被克隆。闭包的组成部分就是它的捕获记录，与 Rust 相同：按值捕获按其自身类型计算（列出的 `{ s }`，以及隐式捕获——绑定到名字的闭包拥有它捕获的东西），`&` 捕获是指针，因此是 `Copy`，`&mut` 捕获使闭包既不是 `Copy` 也不是 `Clone`。所以拥有 `String` 的闭包是 `Clone` 而不是 `Copy`：`d := c` 会移动它，`c.clone()` 则得到持有自己 `String` 的第二个闭包。`Rc`、`Arc`、`String`、各种集合和 `Dyn` 永远不是。裸指针的 `p.clone()` 复制的是指针本身，而不是它指向的值：`p.m(...)` 总是指针自身的成员，被指向值的成员写作 `p.*.m(...)`。
+这个 impl 会被检查。必须有一个覆盖相同实例化的 `Clone` impl，而编译器从不替你写：单独的 `derive(T, Copy)` 是错误，错误信息会给出 `derive(T, Copy, Clone)`。每个字段和变体载荷都必须是 `Copy`，错误信息会指出第一个不是的部分（`String` 字段：`holds a move-only value in its field \`name\``）。实现了 `Drop` 的类型不能是 `Copy`（无论两个 impl 的先后顺序）。`derive(T, Clone)` 总是允许的（对 `Copy` 字段逐字段克隆就是按位复制），这也是只在约束下才是 `Copy` 的类型在每个实例化上获得 `clone()` 的写法：`derive(generic(T : Type), where(T <: Clone), Pair(T), Clone)`——派生的 clone 会对字段调用 `.clone()`，所以需要这个约束——再加上 `derive(generic(T : Type), where(T <: Copy), Pair(T), Copy)`，使 `Pair(i32)` 被隐式复制，`Pair(String)` 被显式克隆。只有在 impl 服务的每个实例化都是 `Copy` 的类型上（例如具体的 `Copy` 类型），手写的 `Clone` impl 才是错误；同时服务于非 `Copy` 类型的泛型 impl（例如 prelude 中 `Option(T)` 的）是允许的。元组、`Array(T, N)`、匿名记录、闭包和 `fn` 指针没有可以标注的声明，所以它们在所有组成部分都是 `Copy`（`Clone`）时才是 `Copy`（`Clone`）。当它是 `Copy` 时，`x.clone()` 就是复制，所以对 `fn` 指针可以写 `f.clone()`；是 `Clone` 但不是 `Copy` 的记录或闭包按字段克隆：`Copy` 的部分被复制，其余部分被克隆。闭包的组成部分就是它的捕获记录，与 Rust 相同：按值捕获按其自身类型计算（列出的 `{ s }`，以及隐式捕获——绑定到名字的闭包拥有它捕获的东西），`&` 捕获是指针，因此是 `Copy`，`&mut` 捕获使闭包既不是 `Copy` 也不是 `Clone`。所以拥有 `String` 的闭包是 `Clone` 而不是 `Copy`：`d := c` 会移动它，`c.clone()` 则得到持有自己 `String` 的第二个闭包。`Rc`、`Arc`、`String`、各种集合和 `Dyn` 永远不是。裸指针的 `p.clone()` 复制的是指针本身，而不是它指向的值：`p.m(...)` 总是指针自身的成员，被指向值的成员写作 `p.*.m(...)`。
 
 `Copy` 是规则。不是 `Copy` 的纯数据类型只能显式复制：`q := p` 会移动一个没有 `Copy` 的 `Point`，之后再使用 `p` 就是 E0901，其提示会给出 `derive(Point, Copy, Clone)` 和 `p.clone()`。`&T` 参数或 `match` 绑定只是借用这样的值，所以在那里存储或返回它也是 E0901；要拥有它，请按值接受参数（`p : Point`，不写 `&`）。仅编译期类型、union、C 不透明类型，以及 `Copy` 类型的精化类型，仍然隐式复制。
 
@@ -133,7 +133,7 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-每个复制点都会移动只能移动的值：`:=`、`=`、按值实参、字段或元素写入、构造器实参、返回以及闭包捕获。移动之后再使用就是 E0901，其说明会指出该类型为什么只能移动。只能移动的值也不能从并不拥有它的存储中复制出来：`&T` 参数以及 `match`/`for` 绑定只是借用它，字段属于其持有者（没有部分移动），模块级绑定永远不会被移动。在 `cond`/`match` 的部分分支中被移动的值，会在每个保留它的分支末尾被 drop，所以在各分支汇合处它在每条路径上都已不存在，之后再使用就是 E0901（这是 Rust drop 标志的静态形式：分支是结构化的，不需要运行时标志）。在循环的各个出口汇合处，值仍然必须要么在所有出口上都被移动，要么都不被移动（E0907）。赋值语句（`x = y;`、`h.f = y;`、`xs(i) = y;`）会在写入后立即 drop 旧值，与 Rust 一致；`previous := (x = y)` 则把旧值保存在 `previous` 中。它唯一的所有者在 drop 它时恰好运行一次 `drop`，然后 drop 它的字段。实现了 `Clone` 的类型用 `x.clone()` 显式复制；要共享一个值，请把它放在引用类型之后。
+每个复制点都会移动只能移动的值：`:=`、`=`、按值实参、字段或元素写入、构造器实参、返回以及闭包捕获。移动之后再使用就是 E0901，其说明会指出该类型为什么只能移动。只能移动的值也不能从并不拥有它的存储中复制出来：`&T` 参数以及 `match`/`for` 绑定只是借用它，字段属于其持有者（没有部分移动），模块级绑定永远不会被移动。在 `cond`/`match` 的部分分支中被移动的值，会在每个保留它的分支末尾被 drop，所以在各分支汇合处它在每条路径上都已不存在，之后再使用就是 E0901（这是 Rust drop 标志的静态形式：分支是结构化的，不需要运行时标志）。在循环的各个出口汇合处，值仍然必须要么在所有出口上都被移动，要么都不被移动（E0907）。赋值语句（`x = y;`、`h.f = y;`、`xs(i) = y;`）会在写入后立即 drop 旧值，与 Rust 一致；`previous := (x = y)` 则把旧值保存在 `previous` 中。它唯一的所有者在 drop 它时恰好运行一次 `drop`，然后 drop 它的字段。实现了 `Clone` 的类型用 `x.clone()` 显式复制；要共享一个值，请把它放进 `Rc` 或 `Arc`。
 
 要把字段从一个仍然存活的持有者中移出，请使用 `std/mem`（即 Rust 的 `std::mem`）：`replace(&mut h.f, v)` 写入 `v` 并返回旧值，`take(&mut h.f)` 写入 `T` 的默认值（`where(T <: Default)`）并返回旧值，`swap(&mut a, &mut b)` 交换两个位置的值。它们都按位移动，因此只能移动的值既不会被复制，也不会被 drop 两次。它们位于独立的模块而不是 prelude 中，所以这些名字仍可用于你自己的定义：`{ replace, take, swap } :: import("std/mem");`。
 
@@ -146,13 +146,13 @@ export(main);
 - **复制是 E0901。** `g := f` 移动文件，之后再使用 `f` 是 E0901（使用已移动的值）。把一个句柄存两次、或在两个闭包中捕获它，同样是 E0901。
 - **借出它。** 每个方法都取 `self : &Self`，所以 `f.read_to_string(&mut s, io)` 借用 `f`。只使用资源的函数取 `&File`。
 - **通过 `Rc` 或 `Arc` 共享。** 在单个线程内，`Rc.new(f)` 得到 `Rc(File)`，它的所有句柄都指向同一个文件（`h.*.read_to_string(&mut s, io)`）。跨线程时用 `Arc(Mutex(TcpStream))`；这要求资源是 `Send` 的：各种套接字、`File`、临时文件、`Child` 及其管道和 `Thread`。`Watcher`、`TlsStream` 和 `HttpClient` 留在自己的线程上。副本都必须指向同一资源的结构体把它存为 `Rc` 字段，就像 `HttpServer` 持有它的监听器那样。
-- **把它移出来。** `Option(T).unwrap` 通过借用读取，不能把只能移动的载荷移出来。改用消耗型 match：`f := match(opt, .Some(x) => x, .None => …)`。
+- **把它移出来。** 消耗型 match 把资源从 `Option` 中移出：`f := match(opt, .Some(x) => x, .None => …)`。
 - **交出所有权。** `BufReader(File).new(f)` 和 `TcpListener.incoming()` 取得所有权（按值参数）；`get_ref()` 和 `Incoming.listener()` 把它借回来，`BufReader.into_inner()` / `BufWriter.into_parts()` 按值把它交还。要在派生的任务中服务一个套接字，把它移入该任务。
 - **丢弃即释放。** 未经 `wait()` 就被丢弃的 `Child` 会关闭它仍持有的管道端（但不等待进程）。
 
 每个 I/O 方法的 future 都借用资源直到完成，因为它使用的描述符会在资源被丢弃时关闭。这包括上述资源上的所有读、写、`close`、`flush`、`sync_all`、`set_len`、`metadata`、`accept`、`connect`（UDP）、`send`/`recv`、`shutdown` 和套接字选项，`BufReader.read_line`，`Child.wait` 及其管道读写，`HttpClient.fetch`，`Watcher.next`，`Read`/`Write` 的提供方法（`read_to_end`、`read_to_string`、`read_exact`、`write_all`），以及基于它们的自由函数（`io.copy`、`read_http_message`）。`read` 或 `write` 的 future 也借用传给它的缓冲区。借用型 future 遵守以下规则：
 
-- 在创建它的地方 await。它不能被绑定到名字、被 spawn 或被返回（E0909）。
+- 在创建它的地方 await，或把它绑定到名字（`f := file.read(&mut buf, io)`）：资源和缓冲区随之冻结，直到这个 future 的最后一次使用。`io.spawn` 拒绝它（E0909），`io.spawn_scoped` 接受它。完整规则见 [ASYNC_AWAIT.md](./ASYNC_AWAIT.md#借用的-future)。
 - 被借用的资源不能位于 `Rc` 载荷之内或指针解引用之后（E0909）：改为借出句柄。
 
 出于同样的原因，没有 `Dyn(Read)` 和 `Dyn(Write)`。这两个 trait 的方法返回借用 reader 或 writer 的 future，而 vtable 的 future 类型不携带借用，因此对任何实现者，把 `dyn(r)` 当作这两种 trait 对象都是 E0909。请改用泛型 `Impl(Read)` / `Impl(Write)` 参数。
@@ -170,7 +170,7 @@ impl(Fd, Drop(drop : (fn(self : &mut Self) -> unit)(println(`closing ${self.n}`)
 
 main :: (fn() -> unit)({
   a := Fd(n : i32(3));
-  drop(a); // 现在打印 "closing 3"
+  drop(a); // 在此处打印 "closing 3"
   // a.drop()      // E0915：显式调用析构函数
   // a.n           // E0901：使用已移动的值 `a`
 });
@@ -205,7 +205,7 @@ assert(sum(&t) == 3);
 
 - **`Box.new(v)`** 把 `v` 移入一个新单元。`b.*` 是载荷的位置，在安全代码中同样可用：
   `b.* = v` 替换载荷，`b.*.field` / `b.*.method()` 访问载荷的成员。模式用 `Box(p)`
-  穿过 `Box` 的载荷进行匹配，与用 `Rc(p)` 穿过 `Rc` 相同；目前不写 `Box(…)` 也会穿透。
+  穿过 `Box` 的载荷进行匹配，与用 `Rc(p)` 穿过 `Rc` 相同；不写 `Box(…)` 也会穿透。
 - **显式复制。** `Box` 永远不是 `Copy`。当 `c := b` 是 `b` 的最后一次使用时，它移动
   `b`；其他任何复制都是 E0901。`Box.clone(b)` 是深拷贝：一个持有载荷克隆的新单元，
   `b.clone()` 是同一个调用（`b.*.clone()` 是载荷自身的 `clone`）。`T` 实现 `Clone` 时
@@ -257,7 +257,7 @@ Yo 提供了 `Rc`（用 `Rc.new` 构造）用于将值类型堆分配并自动�
 > 请用不拷贝的访问器读取句柄元素：原地读取 `xs(i)`、用 `xs.get(i).cloned()` 取得
 > 第二个句柄，或 `xs.index_mut(i)`。
 >
-> 实际影响：共享是隐式的；`Rc` 形成的环若不打破就会泄漏（Rust 的 `Box` 根本无法
+> 实际影响：`Rc` 形成的环若不打破就会泄漏（Rust 的 `Box` 根本无法
 > 形成环；`Weak` 回边可以打破它，见 [Weak：不拥有的句柄](#weak不拥有的句柄)）；用
 > `Rc.strong_count(&b)` / `Rc.try_unwrap` 来询问唯一性。
 >
@@ -297,9 +297,9 @@ p := Rc.new(Point(x : 3, y : 4)); // p: Rc(Point)
 assert(p.*.x == 3);
 
 // 使用显式类型的 Rc
-b := Rc(i32)(100); // 等同于 Rc.new(100)
+b := Rc(i32).new(100); // 等同于 Rc.new(100)
 // 载荷经由句柄是只读的（E0919）；通过“门”写入
-m := Rc.new(i32(10));
+mut(m) := Rc.new(i32(10));
 Rc.make_mut(&mut m) = i32(20); // 原地写入：m 是唯一的句柄
 assert(m.* == 20);
 ```
@@ -351,8 +351,8 @@ test("Rc reference counting", {
   { RefCell } :: import("std/sync/refcell");
   log := Rc.new(RefCell(i32).new(i32(0)));
   other := Rc.clone(log); // 指向同一个单元的第二个句柄
-  other.*.replace_with(n => (n + i32(1)));
-  assert(log.*.with(n => n) == i32(1), "seen through the first handle");
+  other.*.replace_with(n => (n.* + i32(1)));
+  assert(log.*.with(n => n.*) == i32(1), "seen through the first handle");
   ```
 
 - **`Cell(T)`**（`std/sync/cell`，`T <: Copy`）是更轻量的入口，用于多个句柄读取并替换的 `Copy` 值，例如计数器或标志：`Rc(Cell(T))`。值按拷贝进出：`new(v)`、`get()`、`set(v)`、`replace(v)`（返回旧值）和 `take()`（要求 `T <: Default`，返回旧值）。它从不借出其中的值，因此没有标记，也没有 panic 路径；需要把值借出为 `&T` 或 `&mut T`，或者值不是 `Copy` 时，请使用 `RefCell`。`Cell` 在 `T` 是 `Send` 时是 `Send`，但永远不是 `Sync`，因此 `Arc(Cell(T))` 会被拒绝（跨线程请使用原子类型或 `Arc(Mutex(T))`）。
@@ -365,11 +365,11 @@ test("Rc reference counting", {
   assert(hits.*.get() == i32(1), "seen through the first handle");
   ```
 
-- **`Rc.make_mut(&mut h)`**（`T <: Clone`）是被写入的载荷：若另一个句柄共享该单元，`h` 先移到一个持有载荷克隆的新单元，因此其他句柄永远看不到这次写入。若 `h` 是唯一句柄，则就地写入。即 Rust 的 `Rc::make_mut`；克隆体现在名字里。
+- **`Rc.make_mut(&mut h)`**（`T <: Clone`）是被写入的载荷：若另一个句柄共享该单元，`h` 先移到一个持有载荷克隆的新单元，因此其他句柄永远看不到这次写入。若 `h` 是唯一句柄，则就地写入。新单元与旧单元在同一个分配器中。即 Rust 的 `Rc::make_mut`；克隆体现在名字里。
 
   ```yo
   a := Rc.new(Point(x : 1, y : 2));
-  b := Rc.clone(a);
+  mut(b) := Rc.clone(a);
   Rc.make_mut(&mut b).x = 10; // b 得到自己的单元
   assert((a.*.x == 1) && (b.*.x == 10), "a is unchanged");
   ```
@@ -378,7 +378,7 @@ test("Rc reference counting", {
 - **`Rc.get_mut(&mut h)`** 在没有其他 `Rc` 或 `Weak` 共享该单元时为 `.Some(&mut T)`，即指向单元内部的引用，否则为 `.None`；它从不克隆，因此不需要 `Clone`。即 Rust 的 `Rc::get_mut`。
 
   ```yo
-  h := Rc.new(i32(1));
+  mut(h) := Rc.new(i32(1));
   match(
     Rc.get_mut(&mut h),
     .Some(v) => {

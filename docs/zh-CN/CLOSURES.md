@@ -24,20 +24,13 @@ Yo 支持闭包（捕获其所在环境的匿名函数）。
 
 ```yo
 test_closure :: (fn() -> unit)({
-  x := 1;
+  x := i32(1);
 
   // 使用 Impl 的显式闭包类型
-  (closure : Impl(Fn(y : i32) -> i32)) = (
-    y => {
-      x = (x + y);
-      return(x);
-    }
-  );
+  (closure : Impl(Fn(y : i32) -> i32)) = (y => (x + y));
 
-  closure(1); // x 现在是 2
-  closure(1); // x 现在是 3
-  result := closure(2); // x 现在是 5
-  assert(result == 5);
+  assert(closure(i32(1)) == i32(2));
+  assert(closure(i32(2)) == i32(3));
 });
 ```
 
@@ -45,18 +38,17 @@ test_closure :: (fn() -> unit)({
 
 ```yo
 test_closure :: (fn() -> unit)({
-  x := 1;
+  x := i32(1);
 
   ClosureType :: Impl(Fn(y : i32) -> i32);
-  closure := ClosureType({
-    x = (x + y);
-    return(x);
-  });
+  closure := ClosureType(x + y);
 
-  result := closure(2);
-  assert(result == 3);
+  assert(closure(i32(2)) == i32(3));
 });
 ```
+
+两个闭包都持有自己的 `x` 副本。要写入环境中的变量，闭包须在
+[捕获列表](#捕获列表)中借用它。
 
 闭包类型也可以直接应用到函数体上，`f := Impl(Fn(y : i32) -> i32)(body)`：它是
 `(fn(...) -> R)(body)` 定义的捕获版孪生形式，后者什么都不捕获（E0408，
@@ -95,24 +87,35 @@ test_capture :: (fn() -> unit)({
 闭包可以在形参之前用一个字段列表列出它的捕获：
 
 ```yo
-k := i32(3);
-w := i32(10);
-z := i32(0);
-(h : Impl(Fn(m : i32) -> i32)) = ({ k, &w, &mut z }(m : i32) => {
-  z.* = (z.* + m); // 通过借用写入调用方的 `z`
-  k + w.* + z.*
+{ println } :: import("std/fmt");
+
+main :: (fn() -> unit)({
+  k := i32(3);
+  w := i32(10);
+  mut(z) := i32(0);
+  (mut(h) : Impl(FnMut(m : i32) -> i32)) = ({ k, &w, &mut z }(m : i32) => {
+    z.* = (z.* + m); // 通过借用写入调用方的 `z`
+    k + w.* + z.*
+  });
+  println(`${h(i32(1))}`); // 14
+
+  s := `hello`;
+  (g : Impl(Fn() -> usize)) = ({ n : s.len(), name : &s }() => (n + name.len()));
+  println(`${g()}`); // 10
+
+  mut(count) := i32(0);
+  (i32(1) .. i32(4)).for_each({ &mut count }(x : i32) => {
+    count.* = (count.* + x);
+  });
+  println(`${count}`); // 6
 });
-(g : Impl(Fn() -> usize)) = ({ n : s.len(), name : &s }() => (n + name.len()));
-count := i32(0);
-(i32(1) .. i32(4)).for_each({ &mut count }(x : i32) => {
-  count.* = (count.* + x);
-});
+export(main);
 ```
 
 - **条目。** `x`（或 `x : e`）是按值字段：普通数据被复制，不可隐式复制的值被移动。
   `y : &p` 与 `z : &mut p` 借用位置 `p`；`&y` 与 `&mut z` 分别是
   `y : &y` 与 `z : &mut z` 的简写。条目左边是字段名，右边的借用符号决定模式。
-- **引用绑定按“复制引用”捕获。** 在标准库和编译器自身源码之外，引用绑定
+- **引用绑定按“复制引用”捕获。** 引用绑定
   （`&T` 形参、`self : &Self`、`y := &x`、`match` 或 `for` 的绑定）的条目 `y`
   （或 `r : y`）复制的是引用本身，而不是它指向的值：`&T` 是 `Copy`，所以 `y`
   之后仍可使用，闭包的来源（origin）是 `y` 所指之处（`x`），而不是绑定 `y`。
@@ -142,7 +145,7 @@ count := i32(0);
 - **`Copy` 与 `Clone` 由捕获记录决定**，与 Rust 相同：闭包在每个按值捕获都是 `Copy`
   （`Clone`）时才是 `Copy`（`Clone`）。所有捕获都是 `&` 的闭包是 `Copy`；拥有 `String`、
   `Rc` 或集合的闭包只能显式复制，因此 `d := c` 会移动它（之后再用 `c` 报 E0901，提示
-  给出 `c.clone()`），即使对 `String` 本身写 `t := s` 目前仍是共享；`c.clone()` 克隆每个
+  给出 `c.clone()`）；`c.clone()` 克隆每个
   按值捕获、复制其余部分。`&mut` 捕获使闭包两者都不是，`where(T <: Copy)` 会拒绝不是
   `Copy` 的闭包（E0602）。
 - **闭包存活期间，被借用的位置被冻结**：不能访问 `&mut` 捕获的位置，不能写入或移动
@@ -180,8 +183,11 @@ run_once(add); // `Fn` 也能用于一次调用
 - **只有闭包逃逸进去的 API 才能调用它一次。** 按值接收：`f : Impl(FnOnce(...))`；通过借用形参调用
   `FnOnce` 闭包是 E0901。持有引用的闭包可以填入按值的 `Impl(FnOnce(...))`、`Impl(Fn(...))` 或泛型 `F`
   形参：调用持有该借用，被调函数按闭包的具体类型检查。带 `Escapable` 或 `Send` 约束的形参在调用处
-  仍报 E0909。std 中不逃逸的回调仍以借用方式接收：`f : &mut Impl(FnMut(...))`。与所有拥有的值一样，
-  在 `cond`/`match` 部分分支中被调用的按值闭包，会在其余分支末尾不经调用地被 drop。
+  仍报 E0909。`Option`/`Result` 组合子与 `Iterator` 的消费方法（`for_each`、`fold`、`any` 等）就这样接收回调，因此具名闭包直接移入（`opt.map(g)`；`&mut g` 是 E0914，
+  指向闭包的引用在按值位置上不可调用），
+  在回调只运行一次的地方，`{ name }(x) => name` 也可以交出它的捕获。如果之后还要调用 `g`，就传入一个调用它的闭包：
+  `opt.map({ &mut g }(v) => g.*(v))`。std 可能再次调用的回调以借用方式接收：
+  `f : &mut Impl(FnMut(...))`。与所有拥有的值一样，在 `cond`/`match` 部分分支中被调用的按值闭包，会在其余分支末尾不经调用地被 drop。
 - **把捕获移出需要 `FnOnce` 和捕获列表。** `Fn(...)` 的调用借用捕获，以便闭包能再次运行，因此在其中移出
   捕获是 E0913，指向移出的那一行。隐式捕获也不能被移出（E0913 会给出捕获列表的写法）。
 - `Box(Dyn(FnOnce(...) -> R))` 可以容纳任何只调用一次的闭包；它的调用同样会消耗它。
@@ -229,10 +235,10 @@ twice({ n : i32(10) }() => {
 - **`Sync` 位置拒绝它。** `Impl(Fn(...), Sync)` 可能从多个线程同时调用闭包，因此写入 `&mut` 捕获或
   自身状态的闭包在那里被拒绝，错误会指出 `FnMut`。
 - **把持有 `&mut` 捕获的字面量传给 `Fn(...)` 位置是 E0913。** 持有 `&mut` 捕获的字面量仅凭其捕获
-  就是 `FnMut(...)`：std 的每个非逃逸回调——可重复调用的
-  （`for_each`、`retain`、`sort_by`、`with_lock` 的函数体）和单次调用的（`Option`/`Result` 组合子、
-  `RefCell.with`、`Once.call_once`、`*_lazy` 日志）——都接受 `f : &mut Impl(FnMut(...))`，写入因此改在
-  `FnMut` 位置通过捕获的指针进行。`Fn` 只在回调被共享、被存储超出调用、或从其他线程调用时保留。
+  就是 `FnMut(...)`。它可以填入 `Option`/`Result` 组合子与 `Iterator` 消费方法的按值位置，也可以填入 std 其他
+  非逃逸回调的 `f : &mut Impl(FnMut(...))` 位置（`retain`、`sort_by`、`with_lock` 的函数体、
+  `RefCell.with`、`Once.call_once`、`*_lazy` 日志）。std 只在回调被共享、被存储超出调用、或从其他线程
+  调用时接受 `Fn`。
 
 ## 闭包类型限制
 

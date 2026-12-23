@@ -14,7 +14,7 @@ The pointer decides who owns the object:
 
 | Form | Owns the object | Built by |
 | --- | --- | --- |
-| `Box(Dyn(T))` | uniquely: dropping the box drops the payload | `dyn(Box.new(v))`, `dyn(Box.new(v, alloc : a))` |
+| `Box(Dyn(T))` | uniquely: dropping the box drops the payload | `dyn(Box.new(v))`, `dyn(Box.new(v, alloc : .Some(a)))` |
 | `Rc(Dyn(T))` | shared, read-only through the handle | `dyn(Rc.new(v))` |
 | `Arc(Dyn(T, Send, Sync))` | shared across threads, read-only | `dyn(Arc.new(v))` |
 | `&Dyn(T)` / `&mut Dyn(T)` | nothing: a borrow of a place that stays where it is | `dyn(&v)` / `dyn(&mut v)`; `&b.*` / `&mut b.*` |
@@ -177,7 +177,7 @@ written: `d.get()` could not say which trait's method it means.
 
 | Written | Type | Notes |
 | --- | --- | --- |
-| `dyn(Box.new(v))` | `Box(Dyn(T))` | `v` moves into a fresh box; `alloc : a` places it in `a` |
+| `dyn(Box.new(v))` | `Box(Dyn(T))` | `v` moves into a fresh box; `alloc : .Some(a)` places it in `a` |
 | `dyn(Rc.new(v))` | `Rc(Dyn(T))` | a fresh shared cell |
 | `dyn(Arc.new(v))` | `Arc(Dyn(T, Send, Sync))` | a fresh atomic cell; the payload must be `Send` and `Sync` |
 | `dyn(&v)` | `&Dyn(T)` | `v` is lent, read-only, and stays usable after the call |
@@ -352,8 +352,8 @@ module-level binding, a `&mut` borrow, a `&T` parameter, a closure's capture) is
 is made. The note says which fix applies: `d.clone()` when the `Dyn` lists `Clone`; otherwise
 moving the value, lending it, adding `Clone` to the trait list, or sharing it through
 `Rc(Dyn(...))`. A collection of a non-`Clone` owned `Dyn` lends its elements (`xs.get(i)`, `xs.last()` return
-`Option(&Dyn(...))`) and `.cloned()` on them is E0601 (no `Clone`): read the element through the
-subscript (`xs(i).m()`) or the lend, or move it out (`xs.pop()`).
+`Option(&Box(Dyn(...)))`) and `.cloned()` on them is E0601 (no `Clone`): read the element through the
+subscript (`xs(i).*.m()`) or the lend (`b.*.*.m()`), or move it out (`xs.pop()`).
 
 **`Send` and `Sync` come from the trait list.** `Box(Dyn(T, Send))` may move to another thread.
 `Arc(Dyn(...))` needs a list that says `Send, Sync`. `Rc(Dyn(...))` is neither.

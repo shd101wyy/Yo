@@ -1,0 +1,124 @@
+//! Why the proof kernel did not accept something.
+//!
+//! There are four verdicts and one of them is a yes. A declaration is
+//! *refused* when it breaks a rule of the theory or of the export format, and
+//! *not judged* when the kernel stopped at a limit of its own or met a format it
+//! does not know. A file is *accepted in part* when no declaration breaks a rule
+//! and some were not looked at. `KernelError.verdict` says which an error is; no error is an
+//! acceptance.
+{ Display } :: import("std/fmt");
+{ Error } :: import("std/error");
+{ String } :: import("std/string");
+/// What a check ends in.
+Verdict :: enum(Accepted, Refused, NotJudged, InPart);
+derive(Verdict, Copy, Clone, Eq(Verdict));
+KernelError :: enum(
+  // ── The file ──
+  /// Not a JSON text, or not UTF-8.
+  BadJson(what : String),
+  /// JSON that the format's schema does not describe.
+  BadRecord(what : String),
+  /// An index that names no earlier entry, or that is not the next one.
+  BadIndex(what : String),
+  /// The first line is not a header.
+  NoHeader,
+  /// The header names a format this kernel does not read.
+  UnknownFormat,
+  /// A record that needs the inductive flags of format 3.2.0 and has none.
+  NoInductiveFlags,
+  // ── Declarations ──
+  AlreadyDeclared,
+  DuplicateLevelParam,
+  UndeclaredLevelParam,
+  LooseBoundVariable,
+  FreeVariable,
+  UnknownConstant,
+  WrongLevelCount,
+  TheoremNotProp,
+  DeclTypeMismatch,
+  // ── Typing ──
+  TypeExpected,
+  FunctionExpected,
+  AppTypeMismatch,
+  LetTypeMismatch,
+  BadProjection,
+  NatLiteralWithoutNat,
+  StringLiteralWithoutString,
+  BytesLiteralWithoutByteArray,
+  // ── Inductive types ──
+  /// The declaration breaks the named rule.
+  BadInductive(what : String),
+  /// The export states something about a type, a constructor or a recursor
+  /// that is not what the declaration gives.
+  NotDerived(what : String),
+  BadQuotient(what : String),
+  /// An axiom the caller did not allow.
+  AxiomNotAllowed,
+  /// An axiom with the name of one of Lean's own that states something else.
+  AxiomMisnamed,
+  // ── Limits that are Lean's own rules ──
+  /// A numeral above the size Lean's kernel computes with.
+  NumeralRefused,
+  // ── Limits of this kernel ──
+  TooDeep,
+  TooManySteps,
+  TooManyTerms,
+  LevelTooComplex,
+  NumeralTooLarge,
+  NumberTooLarge
+);
+derive(KernelError, Clone);
+impl(
+  KernelError,
+  /// `Refused` or `NotJudged`.
+  verdict : (fn(self : &Self, ensures((r != Verdict.Accepted) && (r != Verdict.InPart))) -> (r : Verdict))(
+    match(
+      self,
+      (.UnknownFormat | .NoInductiveFlags | .TooDeep | .TooManySteps | .TooManyTerms | .LevelTooComplex | .NumeralTooLarge | .NumberTooLarge) => Verdict.NotJudged,
+      _ => Verdict.Refused
+    )
+  ),
+  /// The reason, in a few words.
+  message : (fn(self : &Self, ensures(r.len() > usize(0))) -> (r : String))({
+    match(
+      self,
+      .BadJson(w) => w.clone(),
+      .BadRecord(w) => w.clone(),
+      .BadIndex(w) => w.clone(),
+      .NoHeader => `the first line is not the 'meta' header`,
+      .UnknownFormat => `the header names a format other than 3.2 and 3.1`,
+      .NoInductiveFlags => `an inductive type without the flags of format 3.2.0; export it again with Lean v4.38 or later`,
+      .AlreadyDeclared => `the name is already declared`,
+      .DuplicateLevelParam => `a universe parameter is declared twice`,
+      .UndeclaredLevelParam => `a universe parameter that the declaration does not declare`,
+      .LooseBoundVariable => `a bound variable that no binder binds`,
+      .FreeVariable => `a free variable`,
+      .UnknownConstant => `a constant that is not declared before`,
+      .WrongLevelCount => `a constant at the wrong number of universe levels`,
+      .TheoremNotProp => `a theorem whose type is not a proposition`,
+      .DeclTypeMismatch => `the value does not have the declared type`,
+      .TypeExpected => `a type was expected`,
+      .FunctionExpected => `a function was expected`,
+      .AppTypeMismatch => `an argument does not have the type the function takes`,
+      .LetTypeMismatch => `a 'let' value does not have the declared type`,
+      .BadProjection => `an invalid projection`,
+      .NatLiteralWithoutNat => `a natural literal, and 'Nat' is not the inductive type with 'zero' and 'succ'`,
+      .StringLiteralWithoutString => `a string literal, and 'String.ofList' does not build a string with its bytes`,
+      .BytesLiteralWithoutByteArray => `a byte-array literal, and 'ByteArray' is not a structure over 'Array UInt8', or a constant its data is built from does not have the type it has in Lean`,
+      .BadInductive(w) => w.clone(),
+      .NotDerived(w) => w.clone(),
+      .BadQuotient(w) => w.clone(),
+      .AxiomNotAllowed => `an axiom that is not in the allowed list`,
+      .AxiomMisnamed => `an axiom that does not state what Lean's axiom of that name states`,
+      .NumeralRefused => `a numeral larger than Lean's kernel computes with`,
+      .TooDeep => `limit: the check recurses too deeply`,
+      .TooManySteps => `limit: the check takes too many steps`,
+      .TooManyTerms => `limit: the terms of the check take too much memory`,
+      .LevelTooComplex => `limit: a universe level is too complex`,
+      .NumeralTooLarge => `limit: a numeral is too large for this kernel`,
+      .NumberTooLarge => `limit: an index or a number in the file is too large`
+    )
+  })
+);
+impl(KernelError, Display(fmt : ((self, f) -> f.write(&self.message()))), Error());
+export(Verdict, KernelError);

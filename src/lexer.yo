@@ -4,7 +4,7 @@
 { AnyError } :: import("std/error");
 { ArrayList } :: import("std/collections/array-list");
 { TokenKind, Token, is_operator_char, is_identifier_start, is_identifier_continue, intern_token_str, TokenData } :: import("./token.yo");
-{ format_lexer_error } :: import("./error.yo");
+{ format_lexer_error, lone_cr_error } :: import("./error.yo");
 { scan_unicode_escape, surrogate_escape_error_message, interpolation_body_end } :: import("./utils.yo");
 { step_len } :: import("std/encoding/utf8");
 /// One shared value cell per fixed punctuation token. A backtick literal
@@ -49,6 +49,33 @@ _REMOVED_SPLICE_OPERATOR_MESSAGE :: "`...#` is not an operator";
 _is_one_char_operator :: (fn(s : &String) -> bool)(
   (s.* == "!") || (s.* == "%") || (s.* == "&") || (s.* == "*") || (s.* == "+") || (s.* == "-") || (s.* == "/") || (s.* == ":") || (s.* == "<") || (s.* == "=") || (s.* == ">") || (s.* == "?") || (s.* == "^") || (s.* == "|") || (s.* == "~")
 );
+_CR :: u8(13);
+_LF :: u8(10);
+/// The text of a Yo source file: its bytes with each CR LF pair replaced by
+/// one LF (plans/reference/SOURCE_TEXT.md), so a program means the same whatever
+/// line ends the checkout wrote. Every reader of a source file (the loader,
+/// `yo fmt`, `yo doc`, `yo fix`, the LSP) makes its text here; a CR that is
+/// left, one that no LF follows, is `tokenize`'s E0013. The bytes are edited in
+/// place: a file without CR LF costs one scan and no copy.
+source_text :: (fn(bytes : ArrayList(u8), ensures(r.len() <= old(bytes.len()))) -> (r : String))({
+  mut(out) := bytes;
+  n := out.len();
+  (from : usize) = usize(0);
+  (to : usize) = usize(0);
+  while(from < n, {
+    b := out(from);
+    from = (from + usize(1));
+    if((b == _CR) && (from < n) && (out(from) == _LF), {
+      continue;
+    });
+    if((to + usize(1)) != from, {
+      out(to) = b;
+    });
+    to = (to + usize(1));
+  });
+  out.truncate(to);
+  String.from_bytes(out)
+});
 /// An error produced by the lexer during tokenization. Deleted in P1 of
 /// plans/reference/ERROR_DIAGNOSTICS_OVERHAUL.md: the lexer now throws the same
 /// structured `YoError` diagnostic as every other stage (`format_lexer_error`
@@ -60,7 +87,8 @@ _is_one_char_operator :: (fn(s : &String) -> bool)(
 /// A leading UTF-8 BOM (U+FEFF) is skipped: rows, columns and `character` are as
 /// if the file had none (`byte_offset` still counts the 3 BOM bytes in `input`).
 /// Returns a structured `YoError` diagnostic (`format_lexer_error`) as the
-/// `.Err` on invalid input.
+/// `.Err` on invalid input. `input` is source text (`source_text`): any CR in
+/// it is E0013.
 tokenize :: (
   fn(
     input : &String,
@@ -127,6 +155,20 @@ tokenize_span :: (
           break;
         },
         .Some(r) => {
+          if(r.char == u32(0x0D), {
+            // Its position is counted here, only when there is an error.
+            (row : usize) = base_row;
+            (col : usize) = base_col;
+            for(&chars, before => {
+              if(before.*.char == u32(0x0A), {
+                row = (row + usize(1));
+                col = usize(0);
+              }, {
+                col = (col + usize(1));
+              });
+            });
+            return(.Err(dyn(Box.new(lone_cr_error(&module_path.*, &input.*, row, col)))));
+          });
           // A leading UTF-8 BOM (EF BB BF) decodes to U+FEFF and would be
           // absorbed into the first identifier/keyword ("Variable
           // '<BOM>open' not found"), so skip it — byte 0 only; elsewhere
@@ -1025,4 +1067,4 @@ tokenize_span :: (
 // their concatenation is in this table, so the formatter's prefix-chain
 // tightening (`?*i32`, `**i32`) consults it instead of assuming every
 // operator pair would merge (the retired maximal-munch behavior).
-export(tokenize, tokenize_shared, tokenize_span, _is_two_char_operator);
+export(source_text, tokenize, tokenize_shared, tokenize_span, _is_two_char_operator);

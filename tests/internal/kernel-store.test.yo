@@ -1,0 +1,337 @@
+//! The proof kernel's store, universe levels and substitution
+//! (`src/kernel/{tables,store,level,subst}.yo`).
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+{ BigNat } :: import("std/big-nat");
+{ Display } :: import("std/fmt");
+{ NONE, Chains, Memo } :: import("../../src/kernel/tables.yo");
+{
+  Store,
+  ANONYMOUS,
+  ZERO,
+  EMPTY,
+  L_SUCC,
+  L_MAX,
+  L_IMAX,
+  L_PARAM,
+  T_NAT,
+  T_BIGNAT,
+  T_PI,
+  T_LAM,
+  T_LET
+} :: import("../../src/kernel/store.yo");
+{ Verdict } :: import("../../src/kernel/error.yo");
+{ mk_max, mk_imax, subst_level, level_le, level_eq, level_is_zero, level_never_zero, undeclared_param } :: import("../../src/kernel/level.yo");
+{ Scratch, instantiate, instantiate1, abstract_n, bind, subst_levels, spine, apply, mentions, has_loose_bvar } :: import("../../src/kernel/subst.yo");
+/// `assert` as an ordinary call, so that its condition may call any function.
+ck :: (fn(generic(M : Type), ok : bool, what : M, where(M <: Display)) -> unit)(assert(ok, &what));
+/// The value of level `l` when the parameters `xs` have the values `vs`.
+_eval :: (fn(st : &Store, l : u32, xs : &ArrayList(u32), vs : &ArrayList(u32)) -> u32)({
+  n := st.level(l);
+  cond(
+    (n.kind == L_PARAM) => match(xs.index_of(&n.a), .Some(i) => vs(i), .None => __yo_panic("a parameter without a value")),
+    (n.kind == L_SUCC) => (_eval(st, n.a, xs, vs) + u32(1)),
+    ((n.kind == L_MAX) || (n.kind == L_IMAX)) => {
+      a := _eval(st, n.a, xs, vs);
+      b := _eval(st, n.b, xs, vs);
+      cond(
+        ((n.kind == L_IMAX) && (b == u32(0))) => u32(0),
+        (a >= b) => a,
+        true => b
+      )
+    },
+    true => u32(0)
+  )
+});
+/// A pseudo-random level over the parameters `xs`, built raw.
+_random_level :: (fn(st : &mut Store, seed : &mut u32, depth : u32, xs : &ArrayList(u32)) -> u32)({
+  seed.* = (seed.*.wrapping_mul(u32(1664525)).wrapping_add(u32(1013904223)));
+  k := ((seed.* >> u32(16)) % u32(8));
+  cond(
+    ((depth == u32(0)) || (k == u32(0))) => {
+      j := (usize(seed.* >> u32(24)) % (xs.len() + usize(1)));
+      if(j == xs.len(), ZERO, st.level_param(xs(j)))
+    },
+    (k <= u32(2)) => {
+      a := _random_level(st, seed, depth - u32(1), xs);
+      st.level_succ(a)
+    },
+    true => {
+      a := _random_level(st, seed, depth - u32(1), xs);
+      b := _random_level(st, seed, depth - u32(1), xs);
+      st.level_raw(if(k <= u32(4), L_MAX, L_IMAX), a, b)
+    }
+  )
+});
+test("a node that exists keeps its id, and release drops only what is newer", {
+  mut(st) := Store.new();
+  nat := st.name_lit(ANONYMOUS, "Nat");
+  succ := st.name_lit(nat, "succ");
+  ck(nat != succ, "two names");
+  ck(st.name_lit(ANONYMOUS, "Nat") == nat, "interned name");
+  ck(st.name_of_num(nat, u64(3)) != st.name_of_num(nat, u64(4)), "numeric components differ");
+  ck(st.name_of_num(nat, u64(3)) == st.name_of_num(nat, u64(3)), "interned numeric component");
+  // `Nat.succ` and the single component "Nat.succ" are two names.
+  ck(st.name_lit(ANONYMOUS, "Nat.succ") != succ, "components, not spelling");
+  c := st.constant(nat, EMPTY);
+  f := st.app(c, c);
+  m := st.mark();
+  g := st.app(f, c);
+  ck(st.app(f, c) == g, "interned application");
+  (mut(i) : u64) = u64(0);
+  while(i < u64(5000), i = (i + u64(1)), {
+    st.nat_small(i);
+  });
+  st.release(m);
+  ck(st.term_count() == m.terms, "released");
+  ck(st.app(c, c) == f, "an older node survives the release");
+  ck(st.app(f, c) == g, "the next node takes the freed id");
+});
+test("binder names and binder infos are not part of a term's identity", {
+  mut(st) := Store.new();
+  x := st.name_lit(ANONYMOUS, "x");
+  y := st.name_lit(ANONYMOUS, "y");
+  p := st.sort(ZERO);
+  b := st.bvar(u32(0));
+  ck(st.lam(x, u8(0), p, b) == st.lam(y, u8(1), p, b), "names and infos ignored");
+  ck(st.lam(x, u8(0), p, b) != st.pi(x, u8(0), p, b), "kinds matter");
+});
+test("the size of the store counts the digits of its numerals", {
+  mut(st) := Store.new();
+  st.nat_small(u64(1));
+  m := st.mark();
+  before := st.size();
+  ck(before == st.term_count(), "words have no digits");
+  big := BigNat.from(u64(3)).pow(u32(100000));
+  digits := (big.bits() / usize(32));
+  st.nat(big.clone());
+  held := st.size();
+  ck(held >= (before + (digits / usize(8))), "a big natural weighs its digits");
+  st.nat(big);
+  ck(st.size() == held, "once");
+  st.release(m);
+  ck(st.size() == before, "released");
+  st.release(m);
+  ck(st.size() == before, "released twice");
+});
+test("natural literals are a word or a big natural, never both", {
+  mut(st) := Store.new();
+  max := BigNat.from(u64(18446744073709551615));
+  a := st.nat(max.clone());
+  ck(st.term(a).kind == T_NAT, "2^64 - 1 is a word");
+  ck(st.nat_small(u64(18446744073709551615)) == a, "one representation");
+  b := st.nat(max.add(&BigNat.one()));
+  ck(st.term(b).kind == T_BIGNAT, "2^64 is a big natural");
+  ck(st.nat(max.add(&BigNat.one())) == b, "interned big natural");
+  ck(st.nat_value(b).sub(&max) == BigNat.one(), "value kept");
+});
+test("a memo forgets on clear and survives growth", {
+  mut(m) := Memo.new();
+  (mut(i) : u32) = u32(0);
+  while(i < u32(1000), i = (i + u32(1)), {
+    m.put(i, i + u32(1), i * u32(2));
+  });
+  ck(m.get(u32(999), u32(1000)) == u32(1998), "kept over growth");
+  ck(m.get(u32(1000), u32(999)) == NONE, "a pair is ordered");
+  m.clear();
+  ck(m.get(u32(999), u32(1000)) == NONE, "cleared");
+  ck(m.len() == usize(0), "empty");
+});
+test("level_le agrees with evaluation at every small assignment", {
+  mut(st) := Store.new();
+  // Three parameters at 0 to 5: a level of depth 4 has no constant above 4, so
+  // no larger value tells more.
+  x := st.name_lit(ANONYMOUS, "x");
+  y := st.name_lit(ANONYMOUS, "y");
+  z := st.name_lit(ANONYMOUS, "z");
+  xs := ArrayList(u32).from([x, y, z]);
+  (mut(seed) : u32) = u32(20261222);
+  (mut(yes) : usize) = usize(0);
+  (mut(round) : usize) = usize(0);
+  while(round < usize(4000), round = (round + usize(1)), {
+    m := st.mark();
+    u := _random_level(&mut st, &mut seed, u32(4), &xs);
+    v := _random_level(&mut st, &mut seed, u32(4), &xs);
+    (mut(want) : bool) = true;
+    (mut(same) : bool) = true;
+    (mut(i) : u32) = u32(0);
+    while(i < u32(216), i = (i + u32(1)), {
+      vs := ArrayList(u32).from([i % u32(6), (i / u32(6)) % u32(6), i / u32(36)]);
+      a := _eval(&st, u, &xs, &vs);
+      b := _eval(&st, v, &xs, &vs);
+      want = (want && (a <= b));
+      same = (same && (a == b));
+    });
+    got := match(level_le(&mut st, u, v), .Ok(b) => b, .Err(_) => __yo_panic("limit"));
+    eq := match(level_eq(&mut st, u, v), .Ok(b) => b, .Err(_) => __yo_panic("limit"));
+    ck(got == want, `round ${round}: level_le is ${got}, evaluation says ${want}`);
+    ck(eq == same, `round ${round}: level_eq is ${eq}, evaluation says ${same}`);
+    // The simplifying constructors keep the value.
+    mx := mk_max(&mut st, u, v);
+    ix := mk_imax(&mut st, u, v);
+    raw_mx := st.level_raw(L_MAX, u, v);
+    raw_ix := st.level_raw(L_IMAX, u, v);
+    ok1 := match(level_eq(&mut st, mx, raw_mx), .Ok(b) => b, .Err(_) => false);
+    ck(ok1, "mk_max");
+    ok2 := match(level_eq(&mut st, ix, raw_ix), .Ok(b) => b, .Err(_) => false);
+    ck(ok2, "mk_imax");
+    if(level_is_zero(&st, u), {
+      ok3 := match(level_le(&mut st, u, ZERO), .Ok(b) => b, .Err(_) => false);
+      ck(ok3, "level_is_zero");
+    });
+    if(level_never_zero(&st, u), {
+      one := st.level_succ(ZERO);
+      ok4 := match(level_le(&mut st, one, u), .Ok(b) => b, .Err(_) => false);
+      ck(ok4, "level_never_zero");
+    });
+    if(want, {
+      yes = (yes + usize(1));
+    });
+    st.release(m);
+  });
+  ck((yes > usize(400)) && (yes < usize(3600)), `the sample is one-sided: ${yes}`);
+});
+/// The `n` parameters named `first`, `first + 1`, ….
+_many :: (fn(st : &mut Store, first : u64, n : u64) -> ArrayList(u32))({
+  mut(out) := ArrayList(u32).new();
+  (mut(i) : u64) = u64(0);
+  while(i < n, i = (i + u64(1)), {
+    x := st.name_of_num(ANONYMOUS, first + i);
+    p := st.level_param(x);
+    out.push(p);
+  });
+  out
+});
+test("an `imax` of parameters is compared without a case for each", {
+  // The maximum of `imax p q` over 60 pairs, from the left and from the right.
+  mut(st) := Store.new();
+  ps := _many(&mut st, u64(0), u64(60));
+  qs := _many(&mut st, u64(100), u64(60));
+  (mut(l) : u32) = ZERO;
+  (mut(r) : u32) = ZERO;
+  (mut(less) : u32) = ZERO;
+  (mut(i) : usize) = usize(0);
+  while(i < usize(60), i = (i + usize(1)), {
+    pq := st.level_raw(L_IMAX, ps(i), qs(i));
+    l = st.level_raw(L_MAX, l, pq);
+    r = st.level_raw(L_MAX, pq, r);
+    if(i != usize(30), {
+      less = st.level_raw(L_MAX, less, pq);
+    });
+  });
+  ck(match(level_eq(&mut st, l, r), .Ok(b) => b, .Err(_) => false), "the same pairs");
+  ck(match(level_eq(&mut st, l, less), .Ok(b) => !b, .Err(_) => false), "one pair less");
+  ck(match(level_le(&mut st, less, l), .Ok(b) => b, .Err(_) => false), "is below");
+});
+test("a level with too many entries is a limit, not an answer", {
+  // `imax (max p0 …) (max q0 …)` has one entry for each `p` and `q`.
+  mut(st) := Store.new();
+  ps := _many(&mut st, u64(0), u64(200));
+  qs := _many(&mut st, u64(1000), u64(200));
+  (mut(p) : u32) = ZERO;
+  (mut(q) : u32) = ZERO;
+  (mut(p2) : u32) = ZERO;
+  (mut(i) : usize) = usize(0);
+  while(i < usize(200), i = (i + usize(1)), {
+    p = st.level_raw(L_MAX, p, ps(i));
+    p2 = st.level_raw(L_MAX, ps(i), p2);
+    q = st.level_raw(L_MAX, q, qs(i));
+  });
+  a := st.level_raw(L_IMAX, p, q);
+  b := st.level_raw(L_IMAX, p2, q);
+  ck(match(level_eq(&mut st, a, b), .Ok(_) => false, .Err(e) => (e.verdict() == Verdict.NotJudged)), "40000 entries stop at the budget");
+});
+test("subst_level replaces every parameter at once", {
+  mut(st) := Store.new();
+  x := st.name_lit(ANONYMOUS, "x");
+  y := st.name_lit(ANONYMOUS, "y");
+  px := st.level_param(x);
+  py := st.level_param(y);
+  l := st.level_raw(L_IMAX, px, py);
+  params := st.list(&ArrayList(u32).from([x, y]));
+  swapped := st.list(&ArrayList(u32).from([py, px]));
+  ck(subst_level(&mut st, l, params, swapped) == st.level_raw(L_IMAX, py, px), "simultaneous");
+  only_x := st.list1(x);
+  ck(undeclared_param(&st, l, only_x) == y, "y is not declared");
+  ck(undeclared_param(&st, l, params) == NONE, "both are declared");
+});
+test("instantiate and abstract_n undo each other, under binders too", {
+  mut(st) := Store.new();
+  mut(sc) := Scratch.new();
+  x := st.name_lit(ANONYMOUS, "x");
+  prop := st.sort(ZERO);
+  a := st.fvar(x, u8(0), prop, NONE);
+  b := st.fvar(x, u8(0), prop, NONE);
+  ck(a != b, "two free variables");
+  // fun (_ : Prop), #1 #2 #0: `#1` and `#2` are loose by one binder.
+  v0 := st.bvar(u32(0));
+  v1 := st.bvar(u32(1));
+  v2 := st.bvar(u32(2));
+  inner := st.app(v1, v2);
+  t := st.app(inner, v0);
+  open_ := st.lam(x, u8(0), prop, t);
+  ck(st.term(open_).lbr == u32(2), "two loose variables");
+  args := ArrayList(u32).from([a, b]);
+  closed := instantiate(&mut st, &mut sc, open_, &args);
+  ba := st.app(b, a);
+  body := st.app(ba, v0);
+  ck(closed == st.lam(x, u8(0), prop, body), "innermost variable is the last argument");
+  ck(abstract_n(&mut st, &mut sc, closed, &args, usize(2)) == open_, "abstract undoes instantiate");
+  // An argument with a loose variable is lifted under the binder.
+  under := st.lam(x, u8(0), prop, v1);
+  ck(instantiate1(&mut st, &mut sc, under, v0) == under, "lifted past the binder");
+  // Variables beyond the ones replaced drop.
+  ck(instantiate1(&mut st, &mut sc, v2, prop) == v1, "outer variables drop");
+});
+test("bind builds products, functions and lets", {
+  mut(st) := Store.new();
+  mut(sc) := Scratch.new();
+  x := st.name_lit(ANONYMOUS, "x");
+  prop := st.sort(ZERO);
+  a := st.fvar(x, u8(0), prop, NONE);
+  h := st.fvar(x, u8(0), a, NONE);
+  l := st.fvar(x, u8(0), a, h);
+  v0 := st.bvar(u32(0));
+  v1 := st.bvar(u32(1));
+  two := ArrayList(u32).from([a, h]);
+  arrow := st.pi(x, u8(0), v0, v1);
+  want_pi := st.pi(x, u8(0), prop, arrow);
+  ck(bind(&mut st, &mut sc, T_PI, &two, a, false) == want_pi, "a dependent product");
+  ident := st.lam(x, u8(0), v0, v0);
+  want_lam := st.lam(x, u8(0), prop, ident);
+  ck(bind(&mut st, &mut sc, T_LAM, &two, h, false) == want_lam, "a function");
+  three := ArrayList(u32).from([a, h, l]);
+  used := bind(&mut st, &mut sc, T_LAM, &three, l, true);
+  let_part := st.term(st.term(used).b).b;
+  ck(st.term(let_part).kind == T_LET, "a used let stays");
+  unused := bind(&mut st, &mut sc, T_LAM, &three, h, true);
+  ck(unused == bind(&mut st, &mut sc, T_LAM, &two, h, true), "an unused let goes");
+  ck(has_loose_bvar(&st, &mut sc, v1, u32(1)) && !has_loose_bvar(&st, &mut sc, v1, u32(0)), "loose variables by index");
+});
+test("spine, apply, mentions and subst_levels", {
+  mut(st) := Store.new();
+  mut(sc) := Scratch.new();
+  f := st.name_lit(ANONYMOUS, "f");
+  g := st.name_lit(ANONYMOUS, "g");
+  u := st.name_lit(ANONYMOUS, "u");
+  pu := st.level_param(u);
+  us := st.list(&ArrayList(u32).from([pu,]));
+  cf := st.constant(f, us);
+  su := st.sort(pu);
+  seven := st.nat_small(u64(7));
+  args := ArrayList(u32).from([su, cf, seven]);
+  t := apply(&mut st, cf, &args);
+  mut(got) := ArrayList(u32).new();
+  ck(spine(&st, t, &mut got) == cf, "head");
+  ck(got == args, "arguments in order");
+  mut(seen) := Memo.new();
+  ck(mentions(&st, &mut seen, t, &ArrayList(u32).from([f,])), "f occurs");
+  seen.clear();
+  ck(!mentions(&st, &mut seen, t, &ArrayList(u32).from([g,])), "g does not");
+  one := st.level_succ(ZERO);
+  ones := st.list1(one);
+  params := st.list1(u);
+  s := subst_levels(&mut st, &mut sc, t, params, ones);
+  ck(!st.term(s).has_param, "no parameter left");
+  ck(st.term(st.term(st.term(st.term(s).a).a).b).a == one, "Sort u became Sort 1");
+});

@@ -4,6 +4,8 @@
 
 **Status: ADOPTED 2026-12-17: D1 to D5 as recommended (§5; rows `EVALUATOR_PERFORMANCE.D1` to `.D5` in [`DECISIONS.tsv`](../DECISIONS.tsv)). EP14 and EP7 (a) and (b) land in v0.2.91 (§4, "As built"); EP7 (c) waits for the allocation lane; EP1 (a) to (c), EP2, part of EP3 and one row of EP6 landed with them (#2551; the note above).** Written at the maintainer's request for an audit of every way to make the evaluator faster (type checking, CTFE, trait resolution, the verifier's front end), measured on `yo check`. It sits above the v0.2.91 allocation lane (`v0291/perf2`, 17 local commits, −59% allocation calls) and takes that lane's head as its baseline. Companion plans: [`EVALUATOR_MEMORY_REDUCTION`](EVALUATOR_MEMORY_REDUCTION.md) (RSS; paused), [`PARALLEL_COMPILATION`](PARALLEL_COMPILATION.md) (cores), [`DEFAULT_ON_VERIFICATION`](DEFAULT_ON_VERIFICATION.md) D16 (the verification overhead G3).
 
+> **Placed 2026-12-22 ([`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** there is no release "after 0.3" other than 0.3.x. [`ROADMAP`](../ROADMAP.md) places what is left of §6: the open v0.2.92 and v0.2.93 rows first, the "0.3.x" row as the release "Fast check", and EP13 with the agent loop after it.
+
 Candidates are named EP1 to EP18. Five decisions are the maintainer's (§5). The first three PRs, and a fourth for the verifier, are specified in §6.
 
 ## 0. The answer

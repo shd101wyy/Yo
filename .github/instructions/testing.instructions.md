@@ -16,6 +16,11 @@ Every command here is the self-hosted compiler `yo` (a release bundle on `PATH`,
   `<file>\t<name>` for the selection without compiling; `--json` emits one `test` event per test
   (`file`, `name`, `status`, `duration_ms`, plus `message`/`output` on failure) and a `summary`
   event: read it instead of scraping `✓`/`✗`.
+- **`--timeout <seconds>` bounds each test's run (default 60, `0` = none); the batch compile is not
+  counted.** `tests/internal` needs `--timeout 3600`: its tests run the evaluator and take minutes
+  (`std-interior-mutability-census` about 20 minutes on a CI runner, `verifier-list-len` and
+  `check-watch` about 4 minutes a test). CI passes it in the verifier and differential steps of
+  `test.yml`. The language suite and `./std` stay far under the default.
 - **Always save verbose output to a file**: `yo test ./tests/x.test.yo --bail -v --parallel 1 &> out.txt`.
   Without `-v` a FAILING test loses its own `println` lines and its assert message (only
   `Test failed with exit code 6` remains). CI passes `--verbose`, so a missing expected
@@ -498,7 +503,7 @@ YO_TEST_Z3=1 YO_TEST_LEAK_VERDICT=0 yo test tests/internal/verifier-fixtures.tes
 `verifier-fixtures.test.yo` sweeps `tests/spec/fixtures/valid/`: every function proves, or reports the
 outcome its fixture's `// expect-outcome: <row> <outcome>` header names; a miss fails unless
 `tests/spec/verify-fixtures-known.tsv` names its open issue. `verifier-std.test.yo` runs the harness
-self-test, `std/spec`, `std/collections` (every outcome a passing one) and
+self-test, `std/spec`, `std/collections` (every outcome a passing one), `src/kernel` (no function fails) and
 `tests/spec/verify-straight-line.test.yo` (every function and law `ok`).
 
 ## Decision 43's origins corpus: `tests/origins/` is not run by `yo test`
@@ -545,6 +550,21 @@ PHASES=N1 YO=... bash scripts/origins-corpus.sh target                          
   `YO=<binary>` runs `YO_AUDIT_ORIGIN_TOTALITY=1 yo check` over `./src`, `./std`, the corpus and the
   reference tests: the `[origin-totality]` count (`sink`, `untyped`, `depth`) must be 0, and every target
   but the corpus must check cleanly. `./src` needs `yo install` first on a fresh clone.
+
+## The proof kernel's gate: the Lean Kernel Arena's suite
+
+`python3 -I scripts/kernel-arena.py --bin <binary> --suite <tarball> --jobs 2` runs `yo kernel check` over 455 exports:
+each one under `good/` must be accepted and each one under `bad/` refused. "Not judged", a crash and a timeout fail
+on either side. It takes about 50 CPU minutes and up to 3.3 GB per process; `--only <regex>` picks exports. Without
+`--suite` the script downloads the pinned copy. Exit code 3 means that the suite is not the pinned one and that nothing
+was judged. CI: the job `kernel-arena` of `test.yml`; `kernel-arena.yml` judges the arena's own file every
+night (`--upstream`). The suite is untrusted data: never run anything from it.
+
+`python3 -I scripts/kernel-mutants.py --bin <binary> --suite <tarball> --seed N` alters the suite's valid exports so that
+the right verdict is known without another checker, and reports each mutant that is accepted, crashes or gets no
+verdict. The nightly job runs it with a new seed. Run it after a change to `src/kernel/`.
+
+An invalid proof that is accepted is an S1. Each rule's negative tests are in `tests/internal/kernel-*.test.yo`.
 
 ## CLI cases (`tests/cli-cases/`)
 

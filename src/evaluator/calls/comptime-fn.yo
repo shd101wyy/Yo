@@ -24,7 +24,7 @@ pragma(Pragma.AllowUnsafe);
 { panic } :: import("std/assert");
 { ExprInfo, expr_info_table_get, register_struct_ctor_fid, register_struct_ctor_value, lookup_struct_ctor_fid, register_trait_ctor_fid, register_trait_type_args, register_trait_ctor_head, ComptimeRef, expr_info_adopt_env, expr_info_comptime_ref, purge_executed_clone_metadata } :: import("../../expr-info.yo");
 { Variable, Environment, snapshot_env } :: import("../../env.yo");
-{ TypeValue, TypeValueNode, shared_list, no_types, no_labels, no_type_lists, no_label_lists, no_discriminants, t_slot_pointee, SharedList } :: import("../../types/definitions.yo");
+{ TYPE_WALK_MAX_DEPTH, TypeValue, TypeValueNode, shared_list, no_types, no_labels, no_type_lists, no_label_lists, no_discriminants, t_slot_pointee, SharedList } :: import("../../types/definitions.yo");
 { t_unit, t_some_t, stamp_enum_final_type_arguments, stamp_struct_final_type_arguments, ctor_phantom_flags, is_substituted_shell, resolve_enum_shell, resolve_struct_shell, update_struct_final_fields, update_enum_final_variant_fields, mark_enum_recursive, _shell_walk_visited } :: import("../../types/creators.yo");
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { is_some_type, is_type_hierarchy_type, is_type_0, is_struct_type, is_shared_cell_type_name } :: import("../../types/guards.yo");
@@ -910,7 +910,7 @@ _ctfe_origin_spellings_equal :: (fn(a : &ArrayList(EvalValue), b : &ArrayList(Ev
 });
 /// The origins `ty` spells, in pre-order: `_` for an elided one.
 _ctfe_origin_spelling_into :: (fn(ty : &TypeValue, out : &mut ArrayList(String), depth : u32) -> unit)({
-  if(depth > u32(16), {
+  if(depth > TYPE_WALK_MAX_DEPTH, {
     return(());
   });
   match(
@@ -958,6 +958,47 @@ _ctfe_origin_spelling_into :: (fn(ty : &TypeValue, out : &mut ArrayList(String),
     },
     _ => ()
   );
+});
+/// The value a constructor call returned is a type the constructor `func_id`
+/// declares itself (`struct(...)`, an enum, a trait), or no type at all. Such a
+/// type's parts name the constructor's origin parameters, and each instance
+/// maps them to its own type arguments. A reference, a tuple or an
+/// instantiation of another constructor has no such map: it must spell the
+/// call's own origins.
+_ctor_result_is_own :: (
+  fn(
+    v : &EvalValue,
+    func_id : &String,
+    ensures(match(v, Rc(.TypeVal(Rc(.Reference(_, _, _)))) => !own, Rc(.TypeVal(_)) => true, _ => own))
+  ) -> (own : bool)
+)(
+  match(
+    v,
+    Rc(.TypeVal(Rc(.Struct({ constructor_func_id : own_fid })))) => ((own_fid.len() == usize(0)) || (own_fid.* == func_id.*)),
+    Rc(.TypeVal(Rc(.EnumT({ id : own_eid })))) => {
+      enum_fid := lookup_enum_cfid(own_eid);
+      (enum_fid.len() == usize(0)) || (enum_fid == func_id.*)
+    },
+    Rc(.TypeVal(Rc(.TraitT(_, _, _, _, _, _)))) => true,
+    Rc(.TypeVal(Rc(.SomeT(_, _, _, _, _, _, _)))) => true,
+    Rc(.TypeVal(_)) => false,
+    _ => true
+  )
+);
+/// Some argument of a constructor call is an origin.
+_has_origin_argument :: (
+  fn(
+    arg_vals : &ArrayList(EvalValue),
+    ensures((arg_vals.len() > usize(0)) || !found)
+  ) -> (found : bool)
+)({
+  (i : usize) = usize(0);
+  while(i < arg_vals.len(), i = (i + usize(1)), {
+    if(match(arg_vals.get(i).cloned(), .Some(Rc(.TypeVal(Rc(.OriginSet(_, _))))) => true, _ => false), {
+      return(true);
+    });
+  });
+  false
 });
 /// A memoized instantiation served to a call whose arguments carry origins
 /// (decision 43 step 3, N2a): origins are erased from the constructor memo
@@ -1475,7 +1516,13 @@ evaluate_comptime_fn_call :: (
       }),
       .None => ()
     ),
-    _ => ()
+    // The same for a result that is no type of this constructor's own: it
+    // spells the first call's origins, and has no type arguments to restamp.
+    .Some(alias_val) => if(!_ctor_result_is_own(alias_val, &func_id_str) && match(&cached_hit_args, .Some(aha) => !_ctfe_origin_spellings_equal(aha, &all_arg_vals), .None => false), {
+      cached_result = Option(EvalValue).None;
+      should_cache = false;
+    }),
+    .None => ()
   );
   // If a cache hit was found, return it immediately.
   match(
@@ -1484,7 +1531,7 @@ evaluate_comptime_fn_call :: (
       if(in_def_time_trial() && debug_knob(`YO_DEBUG_CTFE`).is_some(), {
         eprintln(`[ctfe-hit] fid=${func_id_str} result=${value_to_string(&cached_val)}`);
       });
-      hit_val := _restamp_instance_origins(Rc.clone(cached_val), &all_arg_vals);
+      hit_val := if(_ctor_result_is_own(&cached_val, &func_id_str), _restamp_instance_origins(Rc.clone(cached_val), &all_arg_vals), Rc.clone(cached_val));
       // Record that this constructor's in-progress placeholder was handed out:
       // the returned struct/enum then replaces it with its self shell.
       match(
@@ -1579,23 +1626,43 @@ evaluate_comptime_fn_call :: (
   // tree makes every call overwrite the same ids: `SortedSet(i32)`'s body
   // then read the T-era `SortedMap(T, bool)` instances annotated by the
   // impl-registration call — splitting one type identity into two chains.
-  clone_lo := next_global_expr_id();
-  body_expr := clone_expr_fresh_ids(&body_box);
-  clone_hi := next_global_expr_id();
+  mut(clone_lo) := next_global_expr_id();
+  mut(body_expr) := clone_expr_fresh_ids(&body_box);
+  mut(clone_hi) := next_global_expr_id();
   // Track CTFE depth around the body eval: struct/enum declaration eval mints
   // DECLARATION-STABLE ids only at depth 0 (module level) — inside a comptime
   // constructor call (generic INSTANTIATION), ids stay eval-fresh so
   // Option(i32)/Option(String) never share identity (SomeT surgery slice 2;
   // see context.yo ctfe_depth).
   ctx.ctfe_depth = (ctx.ctfe_depth + usize(1));
-  evaled_body := try(
-    evaluate_begin_expression(
-      &body_expr,
-      callee_env,
-      ctx,
-      ArrayList(Variable).new(),
-      true
-    )
+  // The body reads its origin parameters by name first, which is what a type
+  // it declares needs. A result it does not declare (`&(T, p)`, `Option(&(T,
+  // p))`) is read again with the parameters bound to the call's origins:
+  // `RefOf(q)` is `&(T, q)`, never `&(T, p)` over an unrelated `p` of the
+  // caller's
+  // (issues/fixed/2026-12-22-an-origin-constructor-that-returns-no-type-of-its-own-keeps-its-parameters-name.md).
+  origin_body_env := if(_has_origin_argument(&all_arg_vals), Option(Environment).Some(snapshot_env(callee_env)), Option(Environment).None);
+  old_origin_args := ctx.origin_arguments_bound;
+  ctx.origin_arguments_bound = false;
+  named_body := evaluate_begin_expression(&body_expr, callee_env, ctx, ArrayList(Variable).new(), true);
+  ctx.origin_arguments_bound = old_origin_args;
+  mut(evaled_body) := try(named_body);
+  match(
+    origin_body_env,
+    .Some(bound_env) => {
+      named_result := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaled_body)), .Some(ni) => ni.value(), .None => Option(EvalValue).None);
+      if(match(&named_result, .Some(nv) => !_ctor_result_is_own(nv, &func_id_str), .None => false), {
+        purge_executed_clone_metadata(&ctx.expr_info_table, &body_expr, clone_lo, clone_hi);
+        clone_lo = next_global_expr_id();
+        body_expr = clone_expr_fresh_ids(&body_box);
+        clone_hi = next_global_expr_id();
+        ctx.origin_arguments_bound = true;
+        bound_body := evaluate_begin_expression(&body_expr, &bound_env, ctx, ArrayList(Variable).new(), true);
+        ctx.origin_arguments_bound = old_origin_args;
+        evaled_body = try(bound_body);
+      });
+    },
+    .None => ()
   );
   ctx.ctfe_depth = (ctx.ctfe_depth - usize(1));
   // Restore context.

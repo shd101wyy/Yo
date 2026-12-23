@@ -263,7 +263,7 @@ BF_DECREASES :: "decreases";
 /// (requires/ensures/decreases, at least one required) still gate callers.
 /// The verifier reports the fn as `assumed` instead of walking the body.
 BF_ASSUMED :: "assumed";
-/// B1 (plans/backlog/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md §A2): `law(fn-type)` —
+/// B1 (plans/archive/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md §A2): `law(fn-type)` —
 /// a standalone CLAIM. One argument, a function TYPE carrying `requires` /
 /// `ensures` and NO body; its `ensures` predicates are obligations the verifier
 /// must discharge, its `requires` are assumed on entry. Evaluates to `unit`, so
@@ -1735,10 +1735,10 @@ ast_call_args_unmarked :: (fn(e : &AstExpr) -> ArrayList(AstExpr))(
 /// recorded with `note_rewritten_node`).
 io_call_args :: (fn(e : &AstExpr) -> ArrayList(AstExpr))(ast_call_args_unmarked(&ast_rewritten_node(e)));
 /// A place as the user writes it, for diagnostics: `x`, `self.*.buf`,
-/// `xs(i).name`. `ast_expr_to_string` parenthesizes every operator node
+/// `xs(i).name`, `f(&x)`. `ast_expr_to_string` parenthesizes every operator node
 /// (`((self.(*)).buf)`), which reads badly in a message that tells the user
-/// what to type. Anything that is not a name, a field or dereference step or
-/// a call falls back to `ast_expr_to_string`.
+/// what to type. Anything that is not a name, a field or dereference step, a
+/// lend or a call falls back to `ast_expr_to_string`.
 ast_place_text :: (fn(e : &AstExpr) -> String)(
   match(
     e,
@@ -1754,6 +1754,11 @@ ast_place_text :: (fn(e : &AstExpr) -> String)(
         );
         `${base}.${field}`
       },
+      // A lend the call spells, `f(&x)`, `f(&mut x)`.
+      (ast_expr_is_fn_call_of(e, BF_ADDRESS_OF, Option(usize).Some(usize(1))) || ast_expr_is_fn_call_of(e, BK_BORROW_MUT, Option(usize).Some(usize(1)))) => {
+        marker := if(ast_expr_is_fn_call_of(e, BK_BORROW_MUT, Option(usize).Some(usize(1))), "&mut ", "&");
+        `${marker}${recur(match(pargs.get(usize(0)).cloned(), .Some(o) => o, .None => make_err_expr()))}`
+      },
       (ast_expr_is_fn_call(e) && match(pf, Rc(.Atom(_, pft)) => ((pft.*.*.kind != TokenKind.Operator) && (pft.*.*.kind != TokenKind.Dot)), Rc(.FnCall(_, _, _, _, _)) => true)) => {
         // A fresh buffer: `recur(pf)` on a name returns the token's own
         // (interned, shared) `value`, and `push_str` writes in place, so
@@ -1768,7 +1773,8 @@ ast_place_text :: (fn(e : &AstExpr) -> String)(
           if(pi > usize(0), {
             out.push_str(", ");
           });
-          out.push_str(ast_expr_to_string(match(pargs.get(pi).cloned(), .Some(a) => a, .None => make_err_expr())).as_str());
+          pa := match(pargs.get(pi).cloned(), .Some(a) => a, .None => make_err_expr());
+          out.push_str(if(ast_expr_is_atom(&pa), ast_expr_to_string(&pa), recur(&pa)).as_str());
         });
         out.push_str(")");
         out
@@ -3095,18 +3101,11 @@ while_parts :: (
 /// they emit no code and no liveness of their own. Nothing but the clauses
 /// is left out: the list is the arguments minus clauses, so the condition
 /// comes first when anything does.
-/// The contract is a `cond`, not a `||`/`&&`: a run-time `ensures` whose
-/// short circuit makes an owning temporary drops it twice in a stage 1
-/// emitted by the seed
-/// (issues/fixed/2026-12-21-a-run-time-ensures-drops-the-temporaries-of-a-short-circuit-right-operand-twice.md).
 while_code_args :: (
   fn(
     e : &AstExpr,
     ensures(
-      cond(
-        (r.len() <= _bs_args(e).len()) => ((r.len() == usize(0)) || !(ast_expr_is_fn_call_of(&r(0), BF_INVARIANT, Option(usize).None) || ast_expr_is_fn_call_of(&r(0), BF_DECREASES, Option(usize).None))),
-        true => false
-      )
+      (r.len() <= _bs_args(e).len()) && ((r.len() == usize(0)) || !(ast_expr_is_fn_call_of(&r(0), BF_INVARIANT, Option(usize).None) || ast_expr_is_fn_call_of(&r(0), BF_DECREASES, Option(usize).None)))
     )
   ) -> (r : ArrayList(AstExpr))
 )({
