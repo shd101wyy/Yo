@@ -11,7 +11,7 @@
 //! dispatch module registers the real `_generate_expr` via `set_generate_expr_fn`
 //! at init.
 { String } :: import("std/string");
-{ AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_is_atom_of, ast_expr_is_fn_call_of, ast_expr_token, ast_rewritten_view, ast_transparent_node, transparent_operand_id, BF_DOT } :: import("../../expr.yo");
+{ AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_is_atom_of, ast_expr_is_fn_call_of, ast_expr_token, ast_rewritten_view, BF_DOT } :: import("../../expr.yo");
 { ExprInfo, expr_info_index_method_type, expr_info_index_trait_ptr_type, lookup_method_callee_type, unsize_reference_mode, yield_reference_mode, is_chain_ref_binding_leaf } :: import("../../expr-info.yo");
 { TypeValue, fn_result_is_ref, fn_result_is_mut_ref, t_slot_is_borrow, t_slot_pointee } :: import("../../types/definitions.yo");
 { is_function_type } :: import("../../types/guards.yo");
@@ -48,8 +48,6 @@ call_projection_mode :: (fn(expr : &AstExpr, context : &FunctionGenerationContex
     expr,
     Rc(.FnCall(_, pc_callee, _, pc_infix, _)) => cond(
       pc_infix.* => Option(bool).None,
-      // `unsafe(f(x))` is the call it wraps.
-      transparent_operand_id(ast_expr_id(expr)).is_some() => call_projection_mode(&ast_transparent_node(expr), context),
       // `unsize(&a)` (decision 49): its C is the place `(*fat)`.
       unsize_reference_mode(ast_expr_id(expr)).is_some() => unsize_reference_mode(ast_expr_id(expr)),
       // A coroutine's `yield` at a reference resume type: the place
@@ -78,10 +76,7 @@ call_projection_mode :: (fn(expr : &AstExpr, context : &FunctionGenerationContex
 /// reference it returns, emitted as its place `(*f(args))` — yields that
 /// call's own pointer, a reference binding read the binding's own pointer; a lend `&place` leaf is a pointer already
 /// (`generate_address_of`), as is a nested chain's temp.
-chain_leaf_pointer_code :: (fn(written : &AstExpr, code : String, context : &FunctionGenerationContext) -> String)({
-  // An arm's leaf is read as written: `unsafe(f(x))` is the call `f(x)`.
-  operand := ast_transparent_node(written);
-  leaf := &operand;
+chain_leaf_pointer_code :: (fn(leaf : &AstExpr, code : String, context : &FunctionGenerationContext) -> String)({
   if(call_projection_mode(leaf, context).is_none() && !ast_expr_is_atom(leaf), {
     return(code);
   });
