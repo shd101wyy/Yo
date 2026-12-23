@@ -19,7 +19,13 @@ go :: (fn(n : i32, x : &(str, static)) -> Option(&(str, static)))({
 });
 main :: (fn() -> unit)({
   h := go(i32(1), "lit");
-  match(h, .Some(r) => if(r != "abcdefghijklmnopqrstuvwxyz0123456789", { __yo_panic("dead"); }), .None => __yo_panic("none"));
+  match(
+    h,
+    .Some(r) => if(r != "abcdefghijklmnopqrstuvwxyz0123456789", {
+      __yo_panic("dead");
+    }),
+    .None => __yo_panic("none")
+  );
 });
 export(main);
 ```
