@@ -155,8 +155,8 @@ One form serves them because of three facts about Yo.
    or without an IR.
 
 Read for an IR: (1) and (2) say that B1 is already a lowering of the whole body, about a quarter the size of
-`codegen/exprs/`. A walk that large is worth writing once. If only the loans pass reads its output, the same 30 forms
-are lowered again for Core and again for the C emitter. If the emitter is to read it one day, the months in which
+`codegen/exprs/`. A walk that large is worth writing once. If only the loans pass reads its output, the same 30
+forms are lowered again for Core and again for the C emitter. If the emitter is to read it one day, the months in which
 two lowerings exist are not waste: comparing a second lowering with the incumbent over the corpus every night
 (`DROPS.tsv`) is the test a replacement needs.
 
@@ -286,8 +286,9 @@ statement  assign(place, rvalue)
 ### 5.4 Control flow
 
 Statements are stored in emission order, and a body is also a tree of **regions**, each a range of consecutive
-statements: `body`, `block` (a `{ … }` or a one-expression block: it owns the storage of the locals declared in
-it), `arm` (what a `branch` enters: a `cond` or `match` arm, the right operand of `&&` or `||`) and `loop`.
+statements: `body`, `block` (a `{ … }`, a one-expression block, or a whole `cond`, `match`, `&&` or `||`: it owns
+the storage of the locals declared in it), `arm` (what a `branch` enters: a `cond` or `match` arm, the right
+operand of `&&` or `||`) and `loop`.
 
 A `branch` or `jump` may go to exactly three kinds of target:
 
@@ -441,7 +442,7 @@ Sizes are lines of new code, *judgment*, with the anchors in §8.4.
 | **L2** = B2, B3 | The solver reads the loans tables and LIR's graph; the nightly job also runs `YO_LIR=all` over `./src`, `./std` and the language tests, with V8 as a report | | B2's and B3's gates; under `all`, every body lowers or is counted under a reason, and the share is published; every V8 finding and every drop difference has a row | B2's 3,000 to 4,000 | v0.3.1 |
 | **L3** | The lowering is complete for bodies without `suspend`: `prim`, `cast`, resolved callees, `check` statements for clauses and guards, constants, statics, module-level initializers. `yo check --emit-lir`. Goldens in `tests/lir/` | | no `opaque` in any body of `./src`, `./std` and the tests but the suspending ones, which are counted; V8 enforced and V12 on, clean for a week of nights; PROVEN_CORE P1's fragment coverage of `tests/` published | 4,000 to 6,000 | v0.3.2, beside the theme |
 | **G** | The go or no-go of §8.3 | | B3's 14 nights | a decision | when B3's nights end |
-| **L4** | The C printer for closed bodies without `suspend`, closures or `dyn`; the function-by-function switch (`YO_EMIT_VIA=tree|auto|lir`); a CI leg under `auto` | | oracles O2 to O4 on that leg; the share of functions printed from LIR published and never falling | 6,000 to 9,000 | v0.3.3, behind the knob |
+| **L4** | The C printer for closed bodies without `suspend`, closures or `dyn`; the function-by-function switch (`YO_EMIT_VIA=tree\|auto\|lir`); a CI leg under `auto` | | oracles O2 to O4 on that leg; the share of functions printed from LIR published and never falling | 6,000 to 9,000 | v0.3.3, behind the knob |
 | **L5** | Closures, `dyn`, `FnOnce` captures, the test harness's `main`, the parallelism entry points | | `lir` mode (no fallback) compiles every non-suspending function of the corpus; O4 | 2,000 to 3,000 | theme "One lowering" |
 | **L6** | Frames: `async`, `gen` and `coro` as a pass from LIR to LIR. Liveness across a `suspend` is the solver's; the resume dispatch is regions | | `lir` mode on the whole suite, std and the compiler; O5; the sanitizer and thread batteries | 5,000 to 7,000 | theme |
 | **L7** | The flip: `lir` is the only emitter | `src/codegen/exprs/` (27,183 lines), `async/state-machine.yo` and its three helpers (2,958), the two collectors (2,514), the suspension analyses (2,666), and the bridge tables of `expr-info.yo` that only the emitter read | O2 to O5 green for 14 nights before; the published numbers of §8.5 | a deletion | theme |
