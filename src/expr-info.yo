@@ -3208,6 +3208,19 @@ record_lowering :: (fn(call_id : ExprId, expanded : &AstExpr) -> unit)({
 lookup_lowering :: (fn(call_id : ExprId) -> Option(AstExpr))(
   g_lowerings.with(m => m.get(&call_id).cloned())
 );
+/// The assignments of the bodies being evaluated whose value, the old value of
+/// the target, can hold a borrow, by node id, in evaluation order
+/// (`reject_used_assignment_loan`, evaluator/exprs/begin.yo).
+(g_loan_assignments : RefCell(ArrayList(ExprId))) = RefCell(ArrayList(ExprId)).new(ArrayList(ExprId).new());
+note_loan_assignment :: (fn(id : ExprId, ensures(g_loan_assignments.with(xs => xs.len()) == (old(g_loan_assignments.with(xs => xs.len())) + usize(1)))) -> unit)({
+  g_loan_assignments.with_mut({ id }(xs) => xs.push(id));
+});
+/// How many `note_loan_assignment` recorded: a body's own start after it.
+loan_assignments_mark :: (fn(ensures(r == g_loan_assignments.with(xs => xs.len()))) -> (r : usize))(g_loan_assignments.with(xs => xs.len()));
+/// Take the assignments recorded since `mark`.
+take_loan_assignments :: (fn(mark : usize, ensures((r.len() + g_loan_assignments.with(xs => xs.len())) == old(g_loan_assignments.with(xs => xs.len())))) -> (r : ArrayList(ExprId)))(
+  g_loan_assignments.with_mut({ mark }(xs) => if(mark < xs.len(), xs.split_off(mark), ArrayList(ExprId).new()))
+);
 /// What a helper call written by a shape form passes ("field `a` of
 /// `Line`"), by the call's id: E0602 for that call's unmet bound names it
 /// (`evaluate_shape_form`, src/evaluator/builtins/derive.yo).
@@ -3627,6 +3640,7 @@ export(record_fid_rtcall, record_fid_spec, fid_fully_specialized, print_spec_rep
 export(note_self_lend_operand, self_lend_operand_mode, note_self_lend_forced, is_self_lend_forced, note_reference_slot_lend, is_reference_slot_lend, note_pattern_field_lend, is_pattern_field_lend, mark_reference_self_place, is_reference_self_place);
 export(mark_node_preevaluated, unmark_node_preevaluated, node_is_preevaluated, mark_fnonce_capture_drop, is_fnonce_capture_drop, mark_fnonce_post_call_release, is_fnonce_post_call_release, mark_arm_keep_drop, is_arm_keep_drop);
 export(record_lowering, lookup_lowering, record_bound_call_subject, bound_call_subject);
+export(note_loan_assignment, loan_assignments_mark, take_loan_assignments);
 export(HollowBodyError, record_hollow_body_error, clear_hollow_body_error, lookup_hollow_body_error);
 export(trial_body_site, record_generic_trial_error, clear_generic_trial_error, lookup_generic_trial_error);
 export(SpecInstantiation, record_spec_instantiation, lookup_spec_instantiation);
@@ -3707,6 +3721,24 @@ expr_side_table_entry_count :: (fn() -> usize)(
   g_method_callee_types.with(_c_len_8) + g_generic_callee_types.with(_c_len_8) + g_io_builtin_calls.with(_c_len_16) + g_method_callee_values.with(_c_len_13) + g_lowerings.with(_c_len_14) + g_immediate_old_value_drops.with(_c_len_14) + g_skipped_operand_drops.with(_c_len_17) + g_consume_releases.with(_c_len_15)
 );
 export(record_module_level_init_expr, get_module_level_init_exprs);
+/// The `global_asm(...)` texts of the program, in the order they were met, each
+/// with the place it is written at. The evaluator records the calls at the top
+/// level of a module and codegen those in the functions that it emits; one call
+/// is recorded once, however often its function is specialized, because a second
+/// copy defines its symbols again.
+GlobalAsm :: struct(site : String, text : String);
+derive(GlobalAsm, Clone, Eq(GlobalAsm));
+(g_global_asms : RefCell(ArrayList(GlobalAsm))) = RefCell(ArrayList(GlobalAsm)).new(ArrayList(GlobalAsm).new());
+record_global_asm :: (fn(tok : &Token, text : &String) -> unit)({
+  entry := GlobalAsm(site : `${tok.*.*.module_path.*}:${tok.*.*.row}:${tok.*.*.column}`, text : text.clone());
+  g_global_asms.with_mut({ entry }(xs) => if(!xs.contains(&entry), {
+    xs.push(entry);
+  }));
+});
+get_global_asm_texts :: (fn(ensures(r.len() == g_global_asms.with(xs => xs.len()))) -> (r : ArrayList(String)))(
+  g_global_asms.with(xs => xs.iter().map(g => g.text.clone()).collect(ArrayList(String)))
+);
+export(record_global_asm, get_global_asm_texts);
 export(purge_expr_side_tables, purge_executed_clone_metadata, expr_side_table_entry_count);
 // ---------------------------------------------------------------------------
 // The arguments that run before a call moves an earlier argument

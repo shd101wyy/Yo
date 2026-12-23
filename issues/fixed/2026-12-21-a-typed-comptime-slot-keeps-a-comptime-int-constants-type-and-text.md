@@ -2,12 +2,18 @@
 
 **Severity:** S2 — valid programs are rejected (E0605), and one function is specialized twice for one value. No wrong value was found.
 
-- Filed: 2026-12-21 (lane `v92-comptime-int`, the probes [`VERDICTS-126`](../plans/verdicts/VERDICTS-126-comptime-int-unbounded.md) §3 Q4 and §4 A6 asked for). Not fixed there: VERDICTS-126 keeps it out of that lane.
-- Status: open.
+- Filed: 2026-12-21 (lane `v92-comptime-int`, the probes [`VERDICTS-126`](../../plans/verdicts/VERDICTS-126-comptime-int-unbounded.md) §3 Q4 and §4 A6 asked for). Not fixed there: VERDICTS-126 keeps it out of that lane.
+- Status: fixed 2026-12-23 on `v0293/comptime-slots`.
+
+## Fix
+
+The slot rule of [the array constants' fix](2026-12-22-an-array-constant-of-untyped-integers-keeps-its-i32-elements-in-a-typed-array-slot.md) covers a number too: a constant evaluated for a typed slot takes the slot's type and the text that type holds (`adopt_comptime_slot_type`), and a `comptime(n) : u64` parameter binds at `u64`.
+
+Tests: `tests/comptime-slots.test.yo`.
 
 ## Symptom
 
-Every probe ran on a stage 1 of `v0292/comptime-int`'s base `885d1d2e35` (develop `1b9722312b` plus K1). The reproducer is [`issues/repros/2026-12-21-a-typed-comptime-slot-keeps-a-comptime-int-constants-type-and-text.yo`](repros/2026-12-21-a-typed-comptime-slot-keeps-a-comptime-int-constants-type-and-text.yo).
+Every probe ran on a stage 1 of `v0292/comptime-int`'s base `885d1d2e35` (develop `1b9722312b` plus K1). The reproducer is [`issues/repros/2026-12-21-a-typed-comptime-slot-keeps-a-comptime-int-constants-type-and-text.yo`](../repros/2026-12-21-a-typed-comptime-slot-keeps-a-comptime-int-constants-type-and-text.yo).
 
 1. **A `comptime` binding typed `f64` keeps `comptime_int`.** `(comptime(f) : f64) = 3; g :: (f * f64(2.0));`:
 

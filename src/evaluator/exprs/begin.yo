@@ -26,6 +26,8 @@ pragma(Pragma.AllowUnsafe);
   BK_RETURN,
   BK_BREAK,
   BK_WHILE,
+  BF_CONSUME,
+  BF_UNSAFE,
   BF_DROP,
   BK_ASSIGN,
   BK_INIT_ASSIGN,
@@ -70,7 +72,9 @@ pragma(Pragma.AllowUnsafe);
   lookup_method_callee_type,
   expr_info_set_origin,
   OriginRootPlace,
-  note_chain_ref_leaves
+  note_chain_ref_leaves,
+  loan_assignments_mark,
+  take_loan_assignments
 } :: import("../../expr-info.yo");
 { scope_release_active, scope_release_depth, scope_release_set_depth, scope_release_mark, scope_release_body, mark_fnonce_capture_drop, record_immediate_old_value_drop, note_arg_move_region, ast_comparable_token_bounds } :: import("../../expr-info.yo");
 { Environment, Variable, Frame, add_variable_to_env, get_variables_from_env, variable_moved_at_cleanup_point, variable_undone_moves, snapshot_env, is_fnonce_capture_frame, env_adopt, variable_value_type } :: import("../../env.yo");
@@ -87,7 +91,7 @@ pragma(Pragma.AllowUnsafe);
 { are_types_compatible, impl_dispatch_hint } :: import("../../types/compatibility.yo");
 { synthesize_types, TypePair, SynthesizeOptions } :: import("../types/synthesizer.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ is_flowable_expr, flow_options_default, FlowOptions }
+{ is_flowable_expr, flow_options_default, FlowOptions, raise_flow_violation }
 :: import("../../types/flowability.yo");
 { type_representation_contains_raw_ptr, type_needs_drop, type_requires_explicit_copy, type_is_second_class, is_future_value_type, type_carries_origin, type_holds_scoped_handle } :: import("../../types/utils.yo");
 { is_temp_variable_name, is_any_temp_variable_name, debug_knob } :: import("../../utils.yo");
@@ -95,7 +99,7 @@ pragma(Pragma.AllowUnsafe);
 { synthesized_drop_expr } :: import("../../parser.yo");
 { is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
 { format_error_message, format_error_message_with_help, format_error_messages, TokenAndError, with_code } :: import("../../error.yo");
-{ Severity, Diagnostic, Span, warnings_enabled, emit_warning, E_DISCARDED_MUST_USE } :: import("../../diagnostics.yo");
+{ Severity, Diagnostic, Span, warnings_enabled, emit_warning, E_DISCARDED_MUST_USE, E_ORIGIN_MISMATCH } :: import("../../diagnostics.yo");
 { extract_future_trait_from_type } :: import("../trait-checking.yo");
 { evaluate_expression_raw } :: import("./expr.yo");
 {
@@ -626,6 +630,98 @@ _drop_unused_old_value_now :: (fn(stmt : &AstExpr, env : &Environment, ctx : &mu
     )
   )
 );
+/// The first assignment of `ids` in `e` whose value something reads. `used`:
+/// something reads the value of `e` itself. A position this walk does not know
+/// reads its operand, so an assignment there is found. A function literal's
+/// assignments are not in `ids`: its own body took them.
+_used_assignment_in :: (
+  fn(e : &AstExpr, used : bool, ids : &ArrayList(ExprId), lowered : &mut ArrayList(ExprId), ctx : &EvalContext, ensures(r.is_none() || (ids.len() > usize(0)))) -> (r : Option(AstExpr))
+)({
+  if(used && ids.contains(&ast_expr_id(e)), {
+    return(Option(AstExpr).Some(Rc.clone(e.*)));
+  });
+  // What a node was rewritten to stands for it, once: a lowering may hold
+  // its own node.
+  if(!lowered.contains(&ast_expr_id(e)), {
+    expansion := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)), .Some(ei) => _expansion_of(e, &ei), .None => lookup_lowering(ast_expr_id(e)));
+    match(
+      expansion,
+      .Some(x) => {
+        lowered.push(ast_expr_id(e));
+        return(recur(&x, used, ids, lowered, ctx));
+      },
+      .None => ()
+    );
+  });
+  (callee, args) := match(e, Rc(.FnCall(_, f, Rc(a), _, _)) => (Rc.clone(f.*), a.clone()), Rc(.Atom(_, _)) => return(Option(AstExpr).None));
+  n := args.len();
+  is_block := ast_expr_is_fn_call_of(e, BK_BEGIN, Option(usize).None);
+  is_choice := (ast_expr_is_fn_call_of(e, BK_COND, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_MATCH, Option(usize).None));
+  is_loop := ast_expr_is_fn_call_of(e, BK_WHILE, Option(usize).None);
+  // `unsafe(e)` is `e`; `consume(e)` only forgets the value.
+  is_unsafe := ast_expr_is_fn_call_of(e, BF_UNSAFE, Option(usize).Some(usize(1)));
+  is_consume := ast_expr_is_fn_call_of(e, BF_CONSUME, Option(usize).Some(usize(1)));
+  match(recur(&callee, true, ids, lowered, ctx), .Some(hit) => return(Option(AstExpr).Some(hit)), .None => ());
+  (i : usize) = usize(0);
+  while(i < n, i = (i + usize(1)), {
+    a := args(i).clone();
+    hit := cond(
+      (is_choice && ast_expr_is_fn_call_of(&a, "=>", Option(usize).Some(usize(2)))) => match(
+        &a,
+        Rc(.FnCall(_, _, Rc(arm), _, _)) => {
+          test_hit := recur(&arm(usize(0)), true, ids, lowered, ctx);
+          if(test_hit.is_some(), test_hit, recur(&arm(usize(1)), used, ids, lowered, ctx))
+        },
+        Rc(.Atom(_, _)) => Option(AstExpr).None
+      ),
+      true => {
+        reads := cond(
+          is_block => (used && (i == (n - usize(1)))),
+          is_loop => (i == usize(0)),
+          is_unsafe => used,
+          is_consume => false,
+          true => true
+        );
+        recur(&a, reads, ids, lowered, ctx)
+      }
+    );
+    if(hit.is_some(), {
+      return(hit);
+    });
+  });
+  Option(AstExpr).None
+});
+/// The value of an assignment is the old value of its target. When that value
+/// can hold a borrow, reading it is E0923: the store has replaced the target's
+/// loans by then, so nothing says what the old value borrows
+/// (issues/fixed/2026-12-23-the-value-of-an-assignment-holds-no-loan.md).
+/// `body` is an evaluated function, closure, async or test body, `ids` the
+/// assignments recorded while it was evaluated (`note_loan_assignment`).
+reject_used_assignment_loan :: (fn(body : &AstExpr, ids : &ArrayList(ExprId), ctx : &EvalContext, ensures(r.is_ok() || !ids.is_empty())) -> (r : Result(unit, AnyError)))({
+  if(ids.is_empty(), {
+    return(.Ok(()));
+  });
+  is_test := match(&ctx.is_evaluating_function_body_or_async_block, .Some(fb) => match(fb.kind, .TestBlock => true, _ => false), .None => false);
+  lowered := ArrayList(ExprId).new();
+  match(
+    _used_assignment_in(body, !is_test, ids, &mut lowered, ctx),
+    .Some(a) => {
+      target := match(&a, Rc(.FnCall(_, _, Rc(as_args), _, _)) => match(as_args.get(usize(0)), .Some(l) => ast_expr_to_string(l), .None => String.new()), Rc(.Atom(_, _)) => String.new());
+      raise_flow_violation(
+        with_code(
+          format_error_message_with_help(
+            ast_expr_token(&a),
+            `Cannot use the value of this assignment: it is the old value of \`${target}\`, whose type can hold a borrow, and what it borrows is not known once \`${target}\` holds the new value.`,
+            Option(String).Some(`\`replace(&mut ${target}, value)\` (\`std/mem\`) stores \`value\` and returns the old one`)
+          ),
+          E_ORIGIN_MISMATCH
+        ),
+        ctx
+      )
+    },
+    .None => .Ok(())
+  )
+});
 /// A local that CAN need a scope-end drop, ignoring consumed status.
 _variable_can_need_drop_ignoring_consumed :: (fn(v : &Variable) -> bool)({
   if(!v.*.*.is_owning_the_rc_value(), {
@@ -1832,6 +1928,7 @@ evaluate_begin_expression :: (
     _ := local_borrow_flow_region_begin();
     local_borrow_body_begin(expr);
   });
+  la_mark := loan_assignments_mark();
   // The block's bindings read their live ranges from its statements (decision
   // 18): it is on the block stack while they evaluate, and leaves it on every
   // path out, an error included (a definition-time trial swallows one).
@@ -1845,7 +1942,11 @@ evaluate_begin_expression :: (
     sr_res := _evaluate_begin_expression_impl(expr, env_in, ctx, variables_to_add, is_evaluating_function_body_begin_block);
     local_borrow_block_end(lb_mark);
     local_borrow_body_end(lb_mark);
+    if(sr_res.is_err(), {
+      _dropped := take_loan_assignments(la_mark);
+    });
     sr_r := try(sr_res);
+    try(reject_used_assignment_loan(&sr_r, &take_loan_assignments(la_mark), ctx));
     match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&sr_r)), .Some(sr_info) => try(_reject_brace_block_for_struct(expr, Option(TypeValue).Some(sr_info.ty()), ctx)), .None => ());
     scope_release_set_depth(sr_saved_depth);
     if(sr_saved_depth == usize(0), {
@@ -1861,8 +1962,14 @@ evaluate_begin_expression :: (
   local_borrow_block_end(lb_mark);
   if(is_evaluating_function_body_begin_block, {
     local_borrow_body_end(lb_mark);
+    if(lb_res.is_err(), {
+      _dropped := take_loan_assignments(la_mark);
+    });
   });
   lb_r := try(lb_res);
+  if(is_evaluating_function_body_begin_block, {
+    try(reject_used_assignment_loan(&lb_r, &take_loan_assignments(la_mark), ctx));
+  });
   match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&lb_r)), .Some(lb_info) => try(_reject_brace_block_for_struct(expr, Option(TypeValue).Some(lb_info.ty()), ctx)), .None => ());
   local_borrows_truncate(lb_mark);
   if(is_evaluating_function_body_begin_block, {
