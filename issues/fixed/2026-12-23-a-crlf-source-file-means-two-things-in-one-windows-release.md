@@ -37,5 +37,5 @@ A source file's text is its bytes with each CR LF read as one LF, on every OS, m
 (`source_text`, `src/lexer.yo`) at each place that reads a `.yo` file; any other CR is E0013. The rule and its
 reasons: `plans/reference/SOURCE_TEXT.md`.
 
-Tests: `tests/internal/lexer.test.yo`, `tests/internal/formatter.test.yo`, and the CLI cases `crlf-source`,
+Tests: `tests/internal/lexer.test.yo`, `tests/internal/formatter.test.yo`, and the CLI cases `crlf-source`, `crlf-source-check-and-doc`,
 `lone-cr-is-e0013`, `lsp-crlf-document`, `fmt-crlf`, `fmt-check-crlf` and `fmt-lone-cr`.
