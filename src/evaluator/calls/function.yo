@@ -399,6 +399,17 @@ _opaque_receiver_member :: (
   });
   member
 });
+/// Every type variable in `t` is an opaque value type (`Impl(Num)` with its
+/// hidden type known); true of a type without type variables.
+_somes_all_opaque_values :: (fn(t : &TypeValue, ensures(all || (get_all_some_types(t).len() > usize(0)))) -> (all : bool))({
+  somes := get_all_some_types(t);
+  (all : bool) = true;
+  (i : usize) = usize(0);
+  while((i < somes.len()) && all, i = (i + usize(1)), {
+    all = match(somes.get(i).cloned(), .Some(s) => is_opaque_value_type(&s), .None => true);
+  });
+  all
+});
 /// Record the traits of `hits` at `site`.
 _record_bound_method_site :: (fn(site : &String, hits : &ArrayList(MethodEntry)) -> unit)({
   tids := _traits_of_hits(hits);
@@ -10446,7 +10457,14 @@ _evaluate_funcval_runtime_call :: (
       // the one CI leg running clang 22. Bisected to THIS line (#619; its
       // parent #611 emits 3 Box structs and no warning, it emits 5 and 2).
       // issues/fixed/a-box-over-an-impl-fn-is-emitted-as-two-c-structs.md
-      .Some(hkt_ty) => if(((get_all_some_types(&hkt_ty).len() == usize(0)) || (rre_old_wanted && (type_somes_all_resolve_concrete(&hkt_ty) || (is_some_type(&hkt_ty) && !_rre_mentions_binder(&hkt_ty, &rre_binder_ids))))) && !is_unit_type(&hkt_ty), {
+      // An era-only run also adopts a result whose SomeTs are all opaque value
+      // types: `hold(mk())` with `hold : fn(v : T) -> H(T)` and `mk() :
+      // Impl(Num)`. The substituted result is `H(C)`, over the hidden type,
+      // which would show `C`'s own members through the field; the re-evaluated
+      // `H(Impl(Num))` is the declared type. No closure is one
+      // (`is_opaque_value_type`), so the capture hazard above does not arise
+      // (issues/fixed/2026-12-23-a-generic-struct-made-by-a-generic-function-shows-the-hidden-type-of-an-opaque-value.md).
+      .Some(hkt_ty) => if((_somes_all_opaque_values(&hkt_ty) || (rre_old_wanted && (type_somes_all_resolve_concrete(&hkt_ty) || (is_some_type(&hkt_ty) && !_rre_mentions_binder(&hkt_ty, &rre_binder_ids))))) && !is_unit_type(&hkt_ty), {
         resolved_ret = hkt_ty;
       }),
       .None => ()
