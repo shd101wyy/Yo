@@ -4,7 +4,7 @@
 maintainer's request. Not scheduled. Nothing here is adopted until a verdict
 rules on §3.**
 
-> **Amended 2026-12-23 (issue #2681; [`LOWERED_IR.md`](LOWERED_IR.md)):** the LIR of D3 and W2 is decided and
+> **Amended 2026-12-23 (issue #2681; [`LOWERED_IR.md`](LOWERED_IR.md)):** the YIR of D3 and W2 is decided and
 > has its own plan. It is built for the loan-facts pass first (v0.3.1), and the C emitter moves onto it through
 > that plan's gate (its L4 to L7), which is W2. So W2 is no longer this plan's to schedule and Q5 is answered.
 > The verified fragment of that form is Core Yo ([`PROVEN_CORE.md`](PROVEN_CORE.md)). D14 says what validating a
@@ -163,12 +163,12 @@ assume addressable bytes, which GC structs and arrays do not give. WasmGC's
 (memory64) is out of scope until an engine-default and a user ask it.
 
 **D3: One lowered IR, two emitters. No second AST walker.** W2 introduces
-a lowered IR (LIR) between the evaluator's output and the emitters, and
-moves the C backend onto it first. LIR is typed, has explicit layouts,
+a lowered IR (YIR) between the evaluator's output and the emitters, and
+moves the C backend onto it first. YIR is typed, has explicit layouts,
 explicit drops and dups (already decided by codegen's deferred lists
 today), explicit control flow as regions plus forward exits, explicit
 state-machine regions for async and `gen`, and typed indirect calls. The C
-emitter becomes a printer of LIR. **That form is
+emitter becomes a printer of YIR. **That form is
 [`LOWERED_IR.md`](LOWERED_IR.md)'s (2026-12-23)**: its statements, places and
 regions are defined there, the part of it with a Lean specification is Core Yo
 ([`PROVEN_CORE.md`](PROVEN_CORE.md) §4), and nothing lowers a body a second
@@ -181,7 +181,7 @@ time for this backend. Why:
   and `dyn`.
 - The project rule is no shortcuts in codegen. Two walkers mean every
   codegen fix is made twice or one backend drifts.
-- LIR is also where CODEGEN_PERFORMANCE's and CODEGEN_MEMORY_REDUCTION's
+- YIR is also where CODEGEN_PERFORMANCE's and CODEGEN_MEMORY_REDUCTION's
   work could live, and the place a later native backend would start from.
 
 *Rejected:* a second walker (above); an embedded C-subset compiler from
@@ -248,7 +248,7 @@ in what codegen emits. Forward `goto`s (a `match` arm falling to the next
 test, a fused wrapper's exit) map to `block`/`br`. Resume points inside
 loops (async and `gen` dispatch) make the CFG irreducible. Two ways out:
 
-1. **Lower it structurally in LIR:** each loop that contains a suspend
+1. **Lower it structurally in YIR:** each loop that contains a suspend
    point gets a dispatch at its header (`br_table` on the saved state), so
    resuming enters the loop through its header and descends to the
    suspend point. This is what the state-machine regions in D3 are for.
@@ -274,7 +274,7 @@ corruption.
 
 **D9: Exact function types.** All pointers are `i32` on wasm32, so a call
 through a `void*` cast traps only when arity, return type or scalar width
-differ from the callee's. LIR types every indirect call. W0 finds today's
+differ from the callee's. YIR types every indirect call. W0 finds today's
 mismatches on the C backend, because `zig cc` has no
 `EMULATE_FUNCTION_POINTER_CASTS` and every mismatch traps there. Each one
 fixed in W0 is also a fix to the C the native targets compile.
@@ -292,7 +292,7 @@ order match the C path, which the differential leg (D14) checks. The
 (`plans/reference/WASM_SUPPORT.md`). `wasm32-wasip1-threads` (shared
 memory, atomics, `wasi-threads`) is a later phase with its own triple.
 
-**D12: Own optimization first; `wasm-opt` optional.** LIR passes do what
+**D12: Own optimization first; `wasm-opt` optional.** YIR passes do what
 matters for wasm size and speed (inlining small functions, constant
 folding, copy propagation, removing dead stores and unused functions).
 `wasm-opt` from Binaryen runs as a post-pass when it is on `PATH`
@@ -312,7 +312,7 @@ Every emitted module is validated (wasmtime validates on load; an
 internal validator in `tests/internal` checks the encoder without an
 engine). That validation checks the module against WebAssembly's own type
 system. It says nothing about Yo's ownership rules, which under D2 are bytes
-in linear memory: a wasm build's assurance is what the checker and LIR's
+in linear memory: a wasm build's assurance is what the checker and YIR's
 validator gave the program before emission, and no more.
 
 **D15: Emscripten stays for what only it does.** `wasm32-unknown-emscripten`
@@ -329,10 +329,10 @@ phase ends green on its own gate and leaves the tree shippable.
 | --- | --- | --- | --- |
 | **W0** | `wasm32-wasip1` without Emscripten, on the C backend. The sync helpers in `runtime-io-wasm.yo` and the signal helpers in `runtime-io-common.yo` get a `__YO_WASI_STANDALONE` branch that calls preview1 or returns `-ENOSYS`, as the async half does. The function-pointer audit (D9): every indirect call whose cast type differs from the callee's at the wasm level is fixed in codegen. Driver: `--cc zig` and `--cc clang` (with a wasi sysroot) work for `wasm32-wasip1`; with no `--cc`, the driver prefers `zig`, then `clang` with a sysroot, then `emcc`. CI's WASI leg moves to `zig cc`. | The language suite's WASI leg green under `zig cc` with today's skip pragmas; a cli-case pins the compiler choice; the probe in §1 builds and runs under wasmtime. | S–M |
 | **W1** | The wasm runtime and std floor in Yo (D4, D5), compiled by the C backend: `_start`, an allocator over `memory.grow`, the panic sink, the console writer, the `IoVTable` over preview1 imports through `extern("wasm:…")` (the extern form lands here, with C-backend lowering to `__attribute__((import_module, import_name))`), owned formatting (NO_LIBC P3), the Yo libm subset (Q1). `std` on `wasm32-wasip1` stops reaching `std/libc` functions. | The WASI leg green with the Yo runtime in place of the C one; stdout byte-identical to W0's on the suite; a link check that the module imports nothing outside `wasi_snapshot_preview1`. | L |
-| **W2** | *Since 2026-12-23 this row is [`LOWERED_IR.md`](LOWERED_IR.md)'s stages L3 to L7, with that plan's gates and sizes; the text below is the study's.* LIR (D3, D7, D9): the IR, the lowering from AST plus `ExprInfo` into it, and the C emitter rewritten as an LIR printer. Done construct by construct (scalars and calls, aggregates and drops, `match`, closures and `dyn`, then async and `gen` regions), each step leaving the emitted C behaviour-identical. | Per step: the full language suite, `yo test ./std` and the fixpoint green; emitted-C size and the self-build's C-compile time within noise; the CODEGEN_PERFORMANCE benchmarks within noise. | XL |
-| **W3** | The wasm emitter: the binary encoder (types, imports, functions, table, memory, globals, exports, data, `name`), linear-memory layout and data segments for literals, the shadow stack (D8), structured control flow from LIR regions (D7), typed `call_indirect` (D9), `_start` and argv. `--backend wasm` on `compile`, `build` and `test` (D1). | `yo test --backend wasm` on the language suite under wasmtime, minus the W0 skip set, with the differential leg (D14) identical to the C backend; every module validates; the §1 probe runs and its size is recorded. | XL |
+| **W2** | *Since 2026-12-23 this row is [`LOWERED_IR.md`](LOWERED_IR.md)'s stages L3 to L7, with that plan's gates and sizes; the text below is the study's.* YIR (D3, D7, D9): the IR, the lowering from AST plus `ExprInfo` into it, and the C emitter rewritten as an YIR printer. Done construct by construct (scalars and calls, aggregates and drops, `match`, closures and `dyn`, then async and `gen` regions), each step leaving the emitted C behaviour-identical. | Per step: the full language suite, `yo test ./std` and the fixpoint green; emitted-C size and the self-build's C-compile time within noise; the CODEGEN_PERFORMANCE benchmarks within noise. | XL |
+| **W3** | The wasm emitter: the binary encoder (types, imports, functions, table, memory, globals, exports, data, `name`), linear-memory layout and data segments for literals, the shadow stack (D8), structured control flow from YIR regions (D7), typed `call_indirect` (D9), `_start` and argv. `--backend wasm` on `compile`, `build` and `test` (D1). | `yo test --backend wasm` on the language suite under wasmtime, minus the W0 skip set, with the differential leg (D14) identical to the C backend; every module validates; the §1 probe runs and its size is recorded. | XL |
 | **W4** | A browser host without Emscripten: a small JS loader shipped with `yo` that provides the preview1 subset the runtime imports (console, clocks, random, args) and instantiates the module; `docs/en-US/WASM.md`'s library flow (exported functions, who owns memory, the npm layout) works on the direct backend. Open question Q3: whether this needs `wasm32-unknown-unknown` as a second triple. | The WASM.md examples rerun on the direct backend in node and a headless browser; both `docs/` languages updated. | M |
-| **W5** | Optimization and the flip (D12): LIR passes, optional `wasm-opt`, size work. When the gates hold, `--backend wasm` becomes the default for `wasm32-wasip1`. | On a benchmark set (the language benchmarks plus one std-heavy program): runtime within a ratio of `emcc -O2` agreed at the verdict (Q4), and size no larger than `emcc -Os`; the direct backend's compile time below the C path's at equal optimization. | L |
+| **W5** | Optimization and the flip (D12): YIR passes, optional `wasm-opt`, size work. When the gates hold, `--backend wasm` becomes the default for `wasm32-wasip1`. | On a benchmark set (the language benchmarks plus one std-heavy program): runtime within a ratio of `emcc -O2` agreed at the verdict (Q4), and size no larger than `emcc -Os`; the direct backend's compile time below the C path's at equal optimization. | L |
 | Later | `wasm32-wasip1-threads` (D11); `wasm32-wasip2` and WIT bindings; `externref` handles for JS objects; JSPI for awaiting JS promises from Yo; source locations and DWARF (D13). | Each decided by a user need. | — |
 
 Ordering: W0 and W1 are independent of W2 and useful on their own (a
@@ -346,7 +346,7 @@ during W2 lands on a moving lowering.
 
 - **Two backends, forever.** The C backend stays for every native target,
   the portable `yo.c` and the seed chain (the compiler itself is never
-  built through the wasm backend). LIR keeps the shared part shared; the
+  built through the wasm backend). YIR keeps the shared part shared; the
   emitters and the per-backend runtimes are the duplicated part.
 - **W2 is a rewrite of the lowering under a self-hosting compiler.** The
   risk is regressions in drop and dup ordering that the suite does not
@@ -379,7 +379,7 @@ during W2 lands on a moving lowering.
 - **Q3:** whether the browser host (W4) needs `wasm32-unknown-unknown`, or
   serves `wasm32-wasip1` modules through a JS preview1 shim.
 - **Q4:** the runtime-performance ratio W5 must meet before the default flips.
-- **Q5:** whether LIR (W2) is scheduled for its own sake (codegen
+- **Q5:** whether YIR (W2) is scheduled for its own sake (codegen
   performance and memory) ahead of any wasm need, which would make W3 a
   much smaller decision. *Answered 2026-12-23: yes, for soundness first
   ([`LOWERED_IR.md`](LOWERED_IR.md)). W3 is then an emitter over a form
