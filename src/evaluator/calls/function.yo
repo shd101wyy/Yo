@@ -8210,6 +8210,29 @@ _funcval_infer_forall_ty :: (fn(arg_ty : &TypeValue, exp_pt : &TypeValue, param_
     true => Rc.clone(arg_ty)
   )
 );
+/// The type a specialization's parameter lends for an argument of type
+/// `arg_ty` at the declared slot `slot`. A string literal, or a `&str` value,
+/// at a slot over a type variable (`msg : &T`) is what the call bound the
+/// variable to (`_funcval_infer_forall_ty`): `str` when the slot takes the
+/// string itself (`f("x")`, `f(s)`), a `&str` when it takes the place that
+/// holds it (`f(&s)`). The argument's own type says neither. Any other
+/// argument is its own type.
+_string_at_binder_type :: (
+  fn(slot : &TypeValue, arg_ty : &TypeValue, names : &ArrayList(String), types : &ArrayList(TypeValue), ensures(is_comptime_string_type(arg_ty) || !is_comptime_string_type(&r))) -> (r : TypeValue)
+)({
+  binder := if(
+    t_slot_is_borrow(slot) && (is_comptime_string_type(arg_ty) || is_str_reference_type(arg_ty)),
+    match(t_slot_pointee(slot), Rc(.SomeT({ name : n })) => n.clone(), _ => return(arg_ty.clone())),
+    return(arg_ty.clone())
+  );
+  (i : usize) = usize(0);
+  while((i < names.len()) && (i < types.len()), i = (i + usize(1)), {
+    if((names(i) == binder) && (is_unsized_str_type(&types(i)) || is_str_reference_type(&types(i))), {
+      return(types(i).clone());
+    });
+  });
+  arg_ty.clone()
+});
 /// Do two concrete bindings of one binder disagree? Only SomeT-free types are
 /// judged (a type variable binds later), and the lenient relation is used in
 /// both directions, so a literal's comptime type and the numeric type it
@@ -10782,6 +10805,10 @@ _evaluate_funcval_runtime_call :: (
           }),
           .None => ()
         );
+      });
+      if(!sra_is_ct, {
+        sra_slots := fn_param_slots(&spec_ct);
+        arg_ty_spec = match(sra_slots.get(sra_i), .Some(sra_slot) => _string_at_binder_type(&sra_slot, &arg_ty_spec, &fa_bound_names, &fa_bound_types), .None => arg_ty_spec);
       });
       spec_reg_args.push(
         ArgEntry(value : ainfo.value(), parameter_type : Rc.clone(ainfo.ty()), arg_type : arg_ty_spec)

@@ -26,4 +26,4 @@ A bare `&str` value or string literal at a `&T` slot stands for the `str` it ref
 
 ## Fix
 
-The written lend is asked of both. The mint takes the type the call bound the variable to (`_lent_argument_type`, `src/evaluator/calls/helper.yo`), in one place for literals and `&str` values, which replaces two rules that repeated half of it each. Test: `tests/constant-lend.test.yo`, "a constant string at a `&&str` or `&T` slot is a static object".
+The written lend is asked of both. The specialization takes the type the call bound the variable to (`_string_at_binder_type`, `src/evaluator/calls/function.yo`), one rule for literals and `&str` values, where there was one for each. Test: `tests/constant-lend.test.yo`, "a constant string at a `&&str` or `&T` slot is a static object".

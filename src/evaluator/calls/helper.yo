@@ -3633,22 +3633,6 @@ _specialization_in_progress :: (fn(ctx : &EvalContext, specialized_func_id : &St
 _ref_value_arg_takes_declared_pointee :: (fn(arg_ty : &TypeValue, declared_pt : &TypeValue) -> bool)(
   (is_comptime_string_type(arg_ty) || match(t_refine_inner(arg_ty), Rc(.Reference(_, _, _)) => true, _ => false)) && !type_contains_some_type(declared_pt) && !match(t_refine_inner(declared_pt), Rc(.Reference(_, _, _)) => true, _ => false)
 );
-/// The type an instantiation's parameter lends for argument `arg_ty`. A string
-/// literal, or a `&str` value, at a slot over a type variable (`msg : &T`) is
-/// what the call bound the variable to: `str` when the slot takes the string
-/// itself (`f("x")`, `f(s)`), `&str` when it takes the place that holds it
-/// (`f(&s)`). The literal's own type says neither, and the prototype, the body
-/// and the call read this one. Any other argument is its own type.
-_lent_argument_type :: (
-  fn(func_type : &TypeValue, i : usize, arg_ty : &TypeValue, callee_env : &Environment, ctx : &EvalContext, ensures(is_comptime_string_type(arg_ty) || !is_comptime_string_type(&r))) -> (r : TypeValue)
-)({
-  binder := match(fn_param_slots(func_type).get(i), .Some(slot) => if(t_slot_is_borrow(&slot), t_slot_pointee(&slot), t_unit()), .None => t_unit());
-  if(!is_some_type(&binder) || !(is_comptime_string_type(arg_ty) || is_str_reference_type(arg_ty)), {
-    return(arg_ty.clone());
-  });
-  bound := evaluate_function_parameter_type_again(&binder, callee_env, ctx);
-  if(is_unsized_str_type(&bound) || is_str_reference_type(&bound), bound, arg_ty.clone())
-});
 /// The signature of a specialization whose body is still being evaluated:
 /// `func_type` with its binders dropped, each parameter slot over the
 /// argument type the specialization is keyed on, and the in-progress return
@@ -4242,7 +4226,7 @@ create_specialized_function_inline :: (
             // Resolve through the SomeT chain so the cache lookup, the sig,
             // and the spec's registered param types all see the CONCRETE
             // identity (see _spec_resolve_arg_ty).
-            runtime_param_tys.push(_lent_argument_type(func_type, ai, &_spec_resolve_arg_ty(&ae.arg_type), callee_env, ctx));
+            runtime_param_tys.push(_spec_resolve_arg_ty(&ae.arg_type));
           },
           .None => ()
         );
