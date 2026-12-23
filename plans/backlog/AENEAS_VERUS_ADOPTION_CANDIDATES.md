@@ -1,6 +1,6 @@
 # What Yo could take from Aeneas and Verus
 
-> **Trued 2026-12-22 (with the 0.3.x plan, against `origin/develop` `3a4b8df9ab`):** Nothing here has landed except the census's small item (the verifier accepts the three-argument `while`). AV1 and AV2 were slotted for v0.2.88 and v0.2.89 and are not built; AV9 (triggers inferred and reported) lost its premise with the solver. AV7 (specs run under `yo test --props`) is on [`ROADMAP`](../ROADMAP.md), v0.3.2. The census commands below call `yo verify`, which leaves the product at PROOF_KERNEL K0.
+> **Trued 2026-12-22 (with the 0.3.x plan, against `origin/develop` `3a4b8df9ab`):** Nothing here has landed except the census's small item (the verifier accepts the three-argument `while`). AV1 and AV2 were slotted for v0.2.88 and v0.2.89 and are not built; AV9 (triggers inferred and reported) lost its premise with the solver. AV7 (specs run under `yo test --props`) is on [`ROADMAP`](../ROADMAP.md), v0.3.2. The census commands below call `yo verify`, which left the product at PROOF_KERNEL K0 (v0.2.92).
 
 **Status: BACKLOG — research (Fable, 2026-12-09); nothing adopted until the maintainer decides each
 item. The census spike (Q1) ran on 2026-12-10: its results and the order it fixes are in "Census spike results (2026-12-10)" after §9.** Written at the maintainer's request of 2026-12-09: "Should we also audit what we can adopt

@@ -76,7 +76,7 @@ multi-prover verdict and counter-example validation),
 | [`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md) §11 | "Why3's transformation and trigger surface (the model for T4's diagnostics)" | One line |
 | [`SELF_VERIFICATION.md`](SELF_VERIFICATION.md) :226 | Why3 in the "SMT contracts" family that stays the back end | One line |
 | `plans/backlog/FORMAL_VERIFICATION.md` :749, :2141 | An `assert` is assumed after it "(Dafny, SPARK and Why3 do the same)"; "Why3 (SMT-LIB over stdio, solver budgets)" | Two lines |
-| [`VERDICTS-92`](../verdicts/VERDICTS-92.md), [`SPEC_AND_PROOF.md`](SPEC_AND_PROOF.md) :360 | Why3's `lemma`, its `predicate` and its old `logic` keyword, as naming precedents ("From memory") | Names only |
+| [`VERDICTS-92`](../verdicts/VERDICTS-92.md), [`SPEC_AND_PROOF.md`](../reference/SPEC_AND_PROOF.md) :360 | Why3's `lemma`, its `predicate` and its old `logic` keyword, as naming precedents ("From memory") | Names only |
 | [`VERDICTS-95`](../verdicts/VERDICTS-95.md) :166 | Why3's `raises` as the standard exceptional postcondition | Superseded by ERRORS_AS_VALUES E-5 |
 
 So: Why3 was known through its clients, and Whiley not at all.

@@ -6,7 +6,7 @@
 
 [`ROADMAP`](../../plans/ROADMAP.md)'s row for v0.3.1 lets the notes say claim (S), "safe code that the checker accepts has no memory-safety hole" ([`VALUES_AND_OWNERSHIP`](../../plans/reference/VALUES_AND_OWNERSHIP.md) §10), when `scripts/test7.sh` passes on the release candidate and no S1 is open at the tag.
 
-VERDICTS-130 adds a second instrument in the same release: a loan-facts pass that judges every body independently of the checker, run nightly beside it (B3), with a ledger row for each disagreement. A disagreement of the kind "the checker accepts, the pass rejects" is a candidate hole. The audit classed 28 checker holes among the S1s filed in four days (2026-12-19 to 2026-12-22; its §2, by its own judgment).
+[`VERDICTS-130`](../../plans/verdicts/VERDICTS-130-the-borrow-checker-and-a-loan-facts-pass.md) adds a second instrument in the same release: a loan-facts pass that judges every body independently of the checker, run nightly beside it (B3), with a ledger row for each disagreement. A disagreement of the kind "the checker accepts, the pass rejects" is a candidate hole. The audit classed 28 checker holes among the S1s filed in four days (2026-12-19 to 2026-12-22; its §2, by its own judgment).
 
 Should the claim also wait for that instrument?
 
