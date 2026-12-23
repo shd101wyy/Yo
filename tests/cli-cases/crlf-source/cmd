@@ -1,10 +1,9 @@
 # A CR LF source file means what its LF twin means (plans/reference/SOURCE_TEXT.md):
 # `lf/` is the fixture, `crlf/` the same files with CR LF line ends, written here
 # because the checkout would turn committed ones into LF. A three-line template
-# holds 20 bytes in the entry of a compile, in an imported module, and in what
-# `check` shows of its own entry; diagnostics and `yo doc` are the same bytes;
-# `yo fmt` turns the CR LF file into its twin; a BOM changes nothing; `\r` is how
-# a CR gets into a string.
+# holds 20 bytes in the entry of a compile and in an imported module, and `check`
+# shows the same text and the same error lines for both; `yo doc` writes the same
+# bytes; a BOM changes nothing; `\r` is how a CR gets into a string.
 ! mkdir -p crlf/doc lf/doc && for f in main lib shown bad; do awk '{ printf "%s\r\n", $0 }' lf/$f.yo > crlf/$f.yo; done; { printf '\357\273\277'; cat crlf/main.yo; } > crlf/bom.yo
 ! tail -n 1 crlf/lib.yo | od -An -c | grep -c '\\r'
 compile lf/main.yo -o lf/main.bin
@@ -13,16 +12,9 @@ compile crlf/main.yo -o crlf/main.bin
 ! ./crlf/main.bin
 compile crlf/bom.yo -o crlf/bom.bin
 ! ./crlf/bom.bin
-check lf/shown.yo
-check crlf/shown.yo
-check lf/bad.yo --error-format json
-check crlf/bad.yo --error-format json
 doc lf/lib.yo -f markdown --title t --version 1 -o lf/doc
 doc crlf/lib.yo -f markdown --title t --version 1 -o crlf/doc
 doc lf/lib.yo -f json --title t --version 1 -o lf/doc-json
 doc crlf/lib.yo -f json --title t --version 1 -o crlf/doc-json
-! grep -rl "$(printf '\r')" lf crlf/doc crlf/doc-json; echo "files with a CR: rc=$?"
-fmt --check crlf
-fmt crlf/main.yo crlf/lib.yo crlf/shown.yo
-! for f in main lib shown; do cmp lf/$f.yo crlf/$f.yo && echo "$f: the same bytes"; done
-fmt --check crlf/main.yo crlf/lib.yo crlf/shown.yo
+! for d in doc doc-json; do diff -r lf/$d crlf/$d | grep '^[<>]'; done; grep -rl "$(printf '\r')" crlf/doc crlf/doc-json; echo "a CR in the docs: rc=$?"
+check lf/shown.yo crlf/shown.yo lf/bad.yo crlf/bad.yo

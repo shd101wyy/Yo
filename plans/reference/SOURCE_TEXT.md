@@ -84,4 +84,5 @@ Must reject, each with E0013 at the CR's row and column:
 - A Markdown fence that `yo fmt` changes takes the line end of its opening fence, so the file keeps one kind.
 - `yo fix` writes the source text back: a CR LF file it changes gets LF line ends, as from `yo fmt`.
 - Tests: `tests/internal/lexer.test.yo`, `tests/internal/formatter.test.yo`, and the CLI cases `crlf-source`,
-  `lone-cr-is-e0013`, `lsp-crlf-document` and `crlf-manifest-and-lock`.
+  `lone-cr-is-e0013`, `lsp-crlf-document`, `fmt-crlf`, `fmt-check-crlf`, `fmt-lone-cr` and
+  `crlf-manifest-and-lock`.
