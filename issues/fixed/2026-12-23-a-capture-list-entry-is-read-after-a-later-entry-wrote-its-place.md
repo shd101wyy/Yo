@@ -9,7 +9,10 @@
 
 ```yo
 { println } :: import("std/fmt");
-bump :: (fn(x : &mut i32) -> i32)({ x.* = (x.* + i32(10)); x.* });
+bump :: (fn(x : &mut i32) -> i32)({
+  x.* = (x.* + i32(10));
+  x.*
+});
 run :: (fn(f : Impl(Fn() -> unit)) -> unit)(f());
 main :: (fn() -> unit)({
   (mut(i) : i32) = i32(1);
