@@ -145,6 +145,8 @@ Arc.make_mut(&mut b) = i32(2); // b 得到自己的单元
 assert((a.* == i32(1)) && (b.* == i32(2)), "a is unchanged");
 ```
 
+安全代码只能调用 `Arc.try_unwrap`：编译器把 `Arc.get_mut` 与 `Arc.make_mut` 视为可能通过原子对象写入的调用，在安全代码中拒绝它们。
+
 ## 如何选择
 
 | 需求                       | 推荐工具                   |
@@ -175,7 +177,7 @@ Node :: struct(id : i32, peer : Option(Arc(Mutex(Self))));
 a := Arc.new(Mutex(Node).new(Node(id : i32(1), peer : .None)));
 b := Arc.clone(a);
 a.*.with_lock(v => {
-  v.peer = .Some(b); // a -> mutex -> node -> a：这个单元永远不会被释放
+  v.peer = .Some(Arc.clone(b)); // a -> mutex -> node -> a：这个单元永远不会被释放
 });
 ```
 

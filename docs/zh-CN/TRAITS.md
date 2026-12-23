@@ -859,7 +859,6 @@ main :: (fn() -> unit)({
   v := &r.*; // r.deref()：以 r 为根的视图
   assert(count(v) == usize(3));
   assert(r.len() == usize(30)); // Ring 的 len
-  assert(r.len() == usize(30)); // Ring 的 len
   assert(r.*.len() == usize(3)); // 视图的 len
   assert(!r.*.is_empty()); // 只有视图拥有的成员
   w := &mut r.*; // r.deref_mut()：w 存活期间独占

@@ -234,7 +234,7 @@ yield_now(io)                 // (std/async/waker) Create a pending Future compl
 4. `handle.await()` waits for a spawned task and returns `Option(T)` — `.Some(result)` on completion, `.None` on abort. The wait runs on the `Io` the task was started under (the receiver of its `io.spawn`), so a task spawned through a decorator is waited through that decorator's `run_until`, and a finished or aborted task is read without calling any entry. A `JoinHandle` is move-only: `await` and `join` consume it, and `state`, `is_finished`, `abort` and `as_ptr` borrow it. A suspension point is an `io.await` written in the `io.async` body; an `io.await` inside a function the task calls blocks instead of suspending
 5. A Future is **move-only**: `io.await` and `io.spawn` consume it, so an aborted task is reachable only through its `JoinHandle`, which reads `.None`
 6. All async code runs on the **same thread** — no thread spawning
-7. `yield_now()` suspends the current task and yields to other ready tasks in the event loop
+7. `yield_now(io)` suspends the current task and yields to other ready tasks in the event loop
 8. A Future is awaited **once**: a second `io.await` (or an await after `io.spawn`) is E0901. So is a `JoinHandle`: a second `await` or `join` is E0901. A result several tasks need is joined once and shared (`Rc(T)`, a channel)
 9. A Future aborted while a task awaits it propagates the abort to that task (see "Aborted Futures"), and aborting the task aborts the Future it awaits
 10. `io.spawn(future)` runs the task **inline up to its first suspension point** before returning; spawn is not itself a suspension point of the caller
@@ -1179,7 +1179,7 @@ int main(int argc, char** argv) {
 }
 ```
 
-**I/O initialization is lazy**: `__yo_io_init()` is called on the first actual I/O operation (file open, socket connect, etc.), not at program start. This means programs using only `yield_now()` and pure computation pay zero I/O setup cost.
+**I/O initialization is lazy**: `__yo_io_init()` is called on the first actual I/O operation (file open, socket connect, etc.), not at program start. This means programs using only `yield_now(io)` and pure computation pay zero I/O setup cost.
 
 Similarly, the **parallelism runtime** (thread pool, worker spawn, hardware detection) is only emitted when the program uses `Thread(T).spawn` or a `std/thread` `ThreadPool`. Non-parallel programs save ~450 lines of generated C code.
 
@@ -1203,7 +1203,7 @@ What works on WASM:
 - `io.async()` — create lazy futures
 - `io.await()` — await futures
 - `io.spawn()` / `JoinHandle.await()` — spawn and join tasks
-- `yield_now()` — cooperative yielding between tasks
+- `yield_now(io)` — cooperative yielding between tasks
 - `sleep()` (from `std/sys/timer`) — timer-based delays via sorted timer queue
 - File I/O (`File.open`, `read`, `write` from `std/fs/file` and `std/sys/file`) — via NODERAWFS (Node.js) or Emscripten FS
 
@@ -1877,7 +1877,7 @@ r2 := handle2.await(); // Option(T)
 3. **`io.spawn(task)`** — starts cold task without waiting, returns `JoinHandle(T)`
 4. **`handle.await()`** — waits for spawned task, returns `Option(T)` (`.None` on abort)
 5. **Single-threaded** — all async code runs on the calling thread
-6. **`yield_now()` yields** — suspends task, gives control to other ready tasks
+6. **`yield_now(io)` yields** — suspends task, gives control to other ready tasks
 7. **State machines** — compiler transforms each `io.await` into state transition
 8. **One thread per loop** — `io.spawn` takes no `Send` bound; `Io` and `JoinHandle` are `!Send`, so a task cannot leave its loop
 9. **Non-atomic RC** — simple reference counting (no synchronization)

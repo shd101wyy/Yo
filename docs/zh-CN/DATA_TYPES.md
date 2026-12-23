@@ -208,7 +208,7 @@ export(main);
 
 ```yo
 my_unit := (); // my_unit: unit.
-my_i32_tuple := 12; // my_i32_tuple: i32
+my_i32 := 12; // my_i32: i32
 // 需要额外的逗号才能构成元组
 my_i32_tuple := (12,); // my_i32_tuple: (i32;)
 // 注意分隔符：元组的“值”用逗号，元组的“类型”用分号。

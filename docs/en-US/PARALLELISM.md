@@ -117,7 +117,7 @@ thread := Thread(unit).spawn(io => {
 thread.join();
 
 // Spawn a thread with async I/O
-thread := Thread(unit).spawn((io : Io) => {
+async_thread := Thread(unit).spawn((io : Io) => {
   task := io.async((io : Io) => {
     io.await(yield_now(io));
     return(i32(42));
@@ -125,7 +125,7 @@ thread := Thread(unit).spawn((io : Io) => {
   result := io.await(task);
   assert(result == i32(42), "async result");
 });
-thread.join();
+async_thread.join();
 ```
 
 ### When to Use Thread

@@ -216,7 +216,10 @@ io.spawn(future, alloc : .Some(a)) // 同上，任务块从分配器 `a`（一�
 handle.await()              // 消耗句柄：在任务启动时所用的 Io 上等待该任务，返回 Option(T)（中止时返回 .None）；阻塞等待，用于 main / 普通 fn
 handle.join(io)        // 消耗句柄，得到同样 Option(T) 的 Future（std/async）：任务内部用这个
 handle.state()         // 借用句柄：任务的 FutureState（is_finished()、abort()、as_ptr() 同样借用）
-yield_now()                   // （std/async/waker）创建预完成的 Future（将控制权让给事件循环）
+yield_now(io)                 // （std/async/waker）创建一个挂起的 Future，由事件循环的下一轮完成（将控制权让给事件循环）
+
+// `io.await` 与 `io.spawn` 的接收者就是任务运行所用的 `Io`：
+// 任务由它启动。
 ```
 
 **重要规则**：
@@ -227,7 +230,7 @@ yield_now()                   // （std/async/waker）创建预完成的 Future�
 4. `handle.await()` 等待已 spawn 的任务，返回 `Option(T)`——完成时返回 `.Some(result)`，中止时返回 `.None`。等待运行在任务启动时所用的 `Io`（其 `io.spawn` 的接收者）上，因此经装饰器 spawn 的任务通过该装饰器的 `run_until` 等待；已完成或已中止的任务直接读取结果，不调用任何入口。`JoinHandle` 是只可移动的值：`await` 和 `join` 消耗它，`state`、`is_finished`、`abort` 和 `as_ptr` 借用它。挂起点是写在 `io.async` 体里的 `io.await`；任务所调用的函数内部的 `io.await` 会阻塞，而不是挂起
 5. Future 是**只可移动**的值：`io.await` 和 `io.spawn` 消耗它，因此已中止的任务只能通过它的 `JoinHandle` 访问，读出 `.None`
 6. 所有异步代码运行在**同一线程**上——不会创建新线程
-7. `yield_now()` 挂起当前任务，将控制权让给事件循环中其他就绪的任务
+7. `yield_now(io)` 挂起当前任务，将控制权让给事件循环中其他就绪的任务
 8. Future 只 await **一次**：第二次 `io.await`（或 `io.spawn` 之后再 await）是 E0901。`JoinHandle` 也一样：第二次 `await` 或 `join` 是 E0901。多个任务都需要的结果只 join 一次再共享（`Rc(T)`、channel）
 9. 任务 await 期间被中止的 Future 会把中止传播给该任务（见"已中止的 Future"），而中止任务也会中止它正在 await 的 Future
 10. `io.spawn(future)` 在返回之前会**内联运行任务直到它的第一个挂起点**；spawn 本身不是调用方的挂起点
@@ -1043,7 +1046,7 @@ int main(int argc, char** argv) {
 }
 ```
 
-**I/O 初始化是惰性的**：`__yo_io_init()` 在首次实际 I/O 操作（文件打开、socket 连接等）时才被调用，而非程序启动时。这意味着仅使用 `yield_now()` 和纯计算的程序不会产生任何 I/O 初始化开销。
+**I/O 初始化是惰性的**：`__yo_io_init()` 在首次实际 I/O 操作（文件打开、socket 连接等）时才被调用，而非程序启动时。这意味着仅使用 `yield_now(io)` 和纯计算的程序不会产生任何 I/O 初始化开销。
 
 类似地，**并行运行时**（线程池、Worker 创建、硬件检测）仅在程序使用 `Thread(T).spawn` 或 `std/thread` 的 `ThreadPool` 时才生成。非并行程序可节省约 450 行生成的 C 代码。
 
@@ -1067,7 +1070,7 @@ WASM 上可用的功能：
 - `io.async()` — 创建惰性 Future
 - `io.await()` — 等待 Future
 - `io.spawn()` / `JoinHandle.await()` — 创建并等待任务
-- `yield_now()` — 任务间的协作式让出
+- `yield_now(io)` — 任务间的协作式让出
 - `sleep()`（来自 `std/sys/timer`）— 通过排序定时器队列实现基于定时器的延迟
 - 文件 I/O（`File.open`、`read`、`write`，来自 `std/fs/file` 和 `std/sys/file`）— 通过 NODERAWFS（Node.js）或 Emscripten FS
 
@@ -1688,7 +1691,7 @@ r2 := handle2.await(); // Option(T)
 3. **`io.spawn(task)`** — 启动冷任务但不等待，返回 `JoinHandle(T)`
 4. **`handle.await()`** — 等待已 spawn 的任务，返回 `Option(T)`（中止时返回 `.None`）
 5. **单线程** — 所有异步代码运行在调用线程上
-6. **`yield_now()` 让出** — 挂起任务，将控制权交给其他就绪任务
+6. **`yield_now(io)` 让出** — 挂起任务，将控制权交给其他就绪任务
 7. **状态机** — 编译器将每个 `io.await` 变换为状态转换
 8. **每个事件循环一个线程** — `io.spawn` 不要求 `Send`；`Io` 和 `JoinHandle` 是 `!Send`，任务离不开它的循环
 9. **非原子引用计数** — 简单的引用计数（无同步）

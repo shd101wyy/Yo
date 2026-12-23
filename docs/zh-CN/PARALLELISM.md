@@ -108,7 +108,7 @@ thread := Thread(unit).spawn(io => {
 thread.join();
 
 // 派生一个支持异步 I/O 的线程
-thread := Thread(unit).spawn((io : Io) => {
+async_thread := Thread(unit).spawn((io : Io) => {
   task := io.async((io : Io) => {
     io.await(yield_now(io));
     return(i32(42));
@@ -116,7 +116,7 @@ thread := Thread(unit).spawn((io : Io) => {
   result := io.await(task);
   assert(result == i32(42), "async result");
 });
-thread.join();
+async_thread.join();
 ```
 
 ### 何时使用 Thread

@@ -226,12 +226,13 @@ consume(ptr.* = some_value);
 Yo 使用 `Option(*(T))` 来表示可空指针：
 
 ```yo
-// malloc 返回 Option(*(T))
+// malloc 返回 Option(*(void))，它不是泛型函数，使用前先转换。
 some_ptr := malloc(size_of(i32));
 match(
   some_ptr,
-  .Some(ptr) => {
-    ptr.* = 42;
+  .Some(vp) => {
+    ptr := (*i32)(vp);
+    ptr.* = i32(42);
     printf("value: %d\n", ptr.*);
     free(some_ptr);
   },

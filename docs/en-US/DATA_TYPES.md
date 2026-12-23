@@ -215,7 +215,7 @@ A tuple is defined as a sequence of elements of different types, separated by co
 
 ```yo
 my_unit := (); // my_unit: unit.
-my_i32_tuple := 12; // my_i32_tuple: i32
+my_i32 := 12; // my_i32: i32
 // Needs extra comma to make it a tuple
 my_i32_tuple := (12,); // my_i32_tuple: (i32;)
 // NOTE the separator: tuple VALUES use commas, tuple TYPES use SEMICOLONS.
