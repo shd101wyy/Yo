@@ -168,6 +168,15 @@ The v0.2.90 seed rejects `UnsafeCell(T).get` with E0921 at `std/prelude.yo:10879
 **Once `SEED_VERSION` is v0.2.92 or later:** respell the five accessors and state each `ensures` as
 `r == self._slot.*.get()`; `raw_get` stays in the prelude.
 
+## Seed-gated follow-up (2026-12-23): `match(&xs(i).f, …)` reads the element directly again
+
+The v0.2.92 seed takes `match(&xs(i).f, …)` in place only for a type with exactly one `index` method. `ArrayList` and
+`[T]` have three since a range of them is a view, so eleven reads in `src/` bind `x := xs.index(i)` first. The
+compiler in the tree picks the method by the argument, and user code needs no binding.
+
+**Once `SEED_VERSION` is v0.2.93 or later:** write them as `match(&xs(i).f, …)` where that reads better. New code in
+`src/` and `std/` needs the binding until then.
+
 ## Seed-gated follow-up (2026-11-06): the `with` fillers go back to closure literals
 
 The v0.2.75 seed spilled a capture-free closure literal at a generic `&mut Impl(FnMut(...))` slot (`RefCell.with`'s
