@@ -64,6 +64,7 @@
   BF_YO_AS,
   BK_BEGIN,
   BK_BORROW_MUT,
+  BF_ADDRESS_OF,
   BK_COLON,
   BK_YO_ATOMIC_CELL
 } :: import("../../expr.yo");
@@ -262,6 +263,36 @@ _consumed_here :: (fn(lx : &Lower, arg : &AstExpr, ensures(!here || ast_expr_is_
     )
   )
 );
+/// The static object of a shared borrow of a constant the program names, at
+/// a slot over `pointee`: a `::` constant has one address, whether the
+/// borrow is the slot's (`f(LIMIT)`) or written (`f(&LIMIT)`). `.None` for
+/// anything else: a value that is not known, a variable of the body, a type
+/// with drop glue.
+_static_of :: (fn(lx : &mut Lower, arg : &AstExpr, pointee : &TypeValue, ensures(lx.b.body.stmts.len() == old(lx.b.body.stmts.len()))) -> Option(Operand))({
+  named := match(
+    arg,
+    Rc(.FnCall(_, _, Rc(inner), is_infix, _)) => cond(
+      (!is_infix.* && ast_expr_is_fn_call_of(arg, BF_ADDRESS_OF, Option(usize).Some(usize(1)))) => Rc.clone(&inner(usize(0))),
+      true => return(.None)
+    ),
+    Rc(.Atom(_, _)) => Rc.clone(arg)
+  );
+  if(!ast_expr_is_atom(&named), {
+    return(.None);
+  });
+  info := match(lx.info_opt(&named), .Some(i) => i, .None => return(.None));
+  ty := info.ty();
+  if(type_needs_drop(&ty) || !(_same_type(&ty, pointee) || is_comptime_int_type(&ty) || is_comptime_float_type(&ty)), {
+    return(.None);
+  });
+  value := match(info.value(), .Some(v) => v, .None => return(.None));
+  v := match(info.source_variable(), .Some(found) => found, .None => return(.None));
+  if(is_unknown_val(&value) || lx.has_local(&v), {
+    return(.None);
+  });
+  ref_ty := t_reference(pointee, false);
+  .Some(Operand.Static(id : lx.b.add_static(var_key(&v), &ref_ty, value_to_string(&value))))
+});
 /// The operand of `args(i)` at a slot `&P` or `&mut P`.
 _lower_ref_arg :: (
   fn(
@@ -279,7 +310,9 @@ _lower_ref_arg :: (
   arg_ty := step_base(&info.ty());
   pointee := t_slot_pointee(slot);
   is_mut := t_slot_is_mut_ref(slot);
-  known := match(info.value(), .Some(v) => if(is_unknown_val(&v), Option(EvalValue).None, Option(EvalValue).Some(v)), .None => Option(EvalValue).None);
+  if(!is_mut, {
+    match(_static_of(lx, &arg, &pointee), .Some(object) => return(.Ok(object)), .None => ());
+  });
   // The argument is a reference already, unless the slot lends a reference.
   if(t_slot_is_borrow(&arg_ty) && !_same_type(&arg_ty, &pointee), {
     if(!is_mut, {
@@ -300,21 +333,6 @@ _lower_ref_arg :: (
     referent := lx.b.project(place, Step.DerefRef(is_mut : true));
     return(_lend(lx, referent, true, &arg, lends));
   });
-  // A constant the program names has one address: a static object.
-  named := (ast_expr_is_atom(&arg) && !is_mut && !type_needs_drop(&arg_ty));
-  match(
-    known,
-    .Some(value) => match(
-      info.source_variable(),
-      .Some(v) => if(named && !lx.has_local(&v), {
-        ref_ty := t_reference(&pointee, false);
-        sid := lx.b.add_static(var_key(&v), &ref_ty, value_to_string(&value));
-        return(.Ok(Operand.Static(id : sid)));
-      }),
-      .None => ()
-    ),
-    .None => ()
-  );
   // An untyped number is a constant of the slot's type.
   if(is_comptime_int_type(&arg_ty) || is_comptime_float_type(&arg_ty), {
     number := try(_number_at(lx, &arg, &pointee));
@@ -561,6 +579,10 @@ _open_type :: (fn(sig : &TypeValue, name : &String, ensures(ty.is_none() || (get
 /// The type the call `node` gives the compile-time parameter `label`, the
 /// parameter `at` of its callee: the argument written for it.
 _written_type :: (fn(lx : &Lower, node : &AstExpr, label : &String, at : usize, ensures(ty.is_none() || ast_expr_is_fn_call(node))) -> (ty : Option(TypeValue)))({
+  // `S.f` named and not called writes no argument.
+  if(ast_expr_is_fn_call_of(node, BF_DOT, Option(usize).Some(usize(2))), {
+    return(.None);
+  });
   (callee, written) := match(node, Rc(.FnCall(_, func, Rc(node_args), _, _)) => (ast_rewritten_node(func), node_args.clone()), Rc(.Atom(_, _)) => return(.None));
   // `x.f(T)` writes no argument for the receiver; `S.f(x, T)` does.
   has_receiver := match(
@@ -806,6 +828,55 @@ _lower_array_index :: (
     true => .Ok(Lowered.At(place : element))
   )
 });
+/// Enter the function `value`, used at `node` with the instantiated
+/// signature `sig`, in the body's table: its definition and the
+/// definition's signature, what its binders are bound to, its instance.
+/// `declared` is its own type, for a definition that registered none.
+_enter_function :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    value : &EvalValue,
+    declared : &TypeValue,
+    sig : &TypeValue,
+    name : String,
+    ensures(match(&r, .Ok(f) => (usize(f.*) < lx.b.body.fns.len()), .Err(_) => true))
+  ) -> (r : Result(FnRefId, Stop))
+)({
+  fid := _func_id_of(value);
+  base := specialized_base_of(&fid);
+  def := match(&base, .Some(b) => b.clone(), .None => fid.clone());
+  def_registered := get_func_type(&def);
+  def_ty := if(is_function_type(&def_registered), def_registered, Rc.clone(declared));
+  def_flags := get_func_param_comptime(&def);
+  type_args := try(_type_args_of(lx, node, &Option(EvalValue).Some(Rc.clone(value)), &def_ty, &def_flags, base.is_some()));
+  .Ok(lx.b.add_fn(name, def, &_runtime_sig(&def_ty, &def_flags), sig, &type_args, Option(String).Some(fid)))
+});
+/// The function `value` as an entry of the body's table where `node` names
+/// it and does not call it: the operand `fn` (the `roots` family's). `node`
+/// is any node whose known value is the function. A compile-time type
+/// parameter has no binding here, since no call writes one: a fault. A
+/// closure's body is no such function: it needs its captures.
+function_ref :: (
+  fn(lx : &mut Lower, node : &AstExpr, value : &EvalValue, ensures(match(&r, .Ok(f) => (usize(f.*) < lx.b.body.fns.len()), .Err(_) => true))) -> (r : Result(FnRefId, Stop))
+)({
+  fid := _func_id_of(value);
+  if((fid.len() == usize(0)) || is_closure_fn(&fid), {
+    return(.Err(lx.unlowered(node)));
+  });
+  registered := get_func_type(&fid);
+  node_ty := step_base(&try(lx.type_of(node)));
+  declared := cond(
+    is_function_type(&registered) => registered,
+    is_function_type(&node_ty) => Rc.clone(node_ty),
+    true => return(.Err(lx.fault("call-sig", `a function used as a value has no recorded function type`, node)))
+  );
+  run_time := _runtime_sig(&declared, &get_func_param_comptime(&fid));
+  // A type variable left open is closed by the type the node has.
+  sig := if(!type_has_no_open_some(&run_time) && is_function_type(&node_ty), node_ty, run_time);
+  name := match(_member_of(node), .Some(member) => member.label.clone(), .None => head_of(node));
+  _enter_function(lx, node, value, &declared, &sig, name)
+});
 /// The call `node` of the function `value` with the run-time arguments
 /// `args`. `recorded` is the callee's type where the evaluator recorded one
 /// for the node; the function's own registered type is preferred.
@@ -843,13 +914,7 @@ _call_function :: (
   );
   mut(lends) := _no_lends();
   operands := try(_lower_args(lx, args, &sig.slots, &mut lends));
-  base := specialized_base_of(&fid);
-  def := match(&base, .Some(b) => b.clone(), .None => fid.clone());
-  def_registered := get_func_type(&def);
-  def_ty := if(is_function_type(&def_registered), def_registered, Rc.clone(declared));
-  def_flags := get_func_param_comptime(&def);
-  type_args := try(_type_args_of(lx, node, &Option(EvalValue).Some(Rc.clone(value)), &def_ty, &def_flags, base.is_some()));
-  f := lx.b.add_fn(_callee_name(node), def, &_runtime_sig(&def_ty, &def_flags), &sig.ty, &type_args, Option(String).Some(fid));
+  f := try(_enter_function(lx, node, value, &declared, &sig.ty, _callee_name(node)));
   _emit_call(lx, node, Callee.Direct(f : f), &operands, &sig.result, &lends, want)
 });
 /// A direct call of a function that is no function value here: an `extern`
@@ -1264,20 +1329,20 @@ lower_call :: (
     def := match(specialized_base_of(&instance), .Some(base) => base, .None => instance.clone());
     return(_call_named(lx, node, &own, def, Option(String).Some(instance), &args, want));
   });
-  callee_info := match(
-    lx.info_opt(&callee),
-    .Some(ci) => ci,
+  recorded := lx.info_opt(&callee);
+  if(recorded.is_none(), {
     // A method with no resolved function: a call in a generic body, which
     // is evaluated again at each instantiation.
-    .None => match(
+    match(
       recorded_ty,
       .Some(t) => {
         lx.note("call: a method with no resolved function");
         return(_call_named(lx, node, &t, _callee_name(node), Option(String).None, &args, want));
       },
-      .None => return(.Err(lx.fault("no-callee", `nothing records what \`${_callee_name(node)}\` calls`, node)))
-    )
-  );
+      .None => ()
+    );
+  });
+  callee_info := match(recorded, .Some(ci) => ci, .None => return(.Err(lx.fault("no-callee", `nothing records what \`${_callee_name(node)}\` calls`, node))));
   // A function the callee evaluated to. A callee that is a call or a block
   // still runs, before the arguments.
   match(
@@ -1310,4 +1375,4 @@ lower_call :: (
     .None => _call_indirect(lx, node, &callee, &callee_ty, &args, want)
   )
 });
-export(lower_call);
+export(function_ref, lower_call);
