@@ -1,0 +1,26 @@
+// expect: E0923
+// The borrowed field may not be moved into the static one.
+X :: struct(n : i32);
+g0 := X(n : i32(7));
+Mix :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(k : &(X, static), r : &(X, p)));
+_put :: (fn(generic(E : Type), d : &mut E, v : E) -> unit)({
+  d.* = v;
+});
+_run :: (fn(g : &(X, static)) -> unit)({
+  (mut(h) : Option(&(X, static))) = .None;
+  {
+    y := X(n : i32(7));
+    mut(m) := Mix(y)(k : g, r : &y);
+    m.k = m.r;
+    h = .Some(m.k);
+  };
+  match(
+    h,
+    .Some(r) => if(r.n != i32(7), {
+      __yo_panic("x");
+    }),
+    .None => __yo_panic("none")
+  );
+});
+main :: (fn() -> unit)(_run(&g0));
+export(main);
