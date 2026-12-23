@@ -2,7 +2,7 @@
 
 **Severity:** S1 — a reference to a dropped local is accepted and read; and a right program is refused. Which one happens depends on the instance the function wrote first.
 
-- Filed: 2026-12-23, found while fixing `issues/fixed/2026-12-23-a-container-field-of-a-declared-holder-refuses-the-holders-own-origin.md`. In v0.2.92 plus develop `6bf88a0432` (that build contains #2658, which fixed the constructor memo for results that are no type of their own; a `struct` is one, and is not covered).
+- Filed and fixed: 2026-12-23. Found while fixing `issues/fixed/2026-12-23-a-container-field-of-a-declared-holder-refuses-the-holders-own-origin.md`. In v0.2.92 plus develop `6bf88a0432` (that build contains #2658, which fixed the constructor memo for results that are no type of their own; a `struct` is one, and is not covered).
 
 ## Accepted, and wrong
 
@@ -55,3 +55,16 @@ Written `W(&i32)` twice, the program is accepted.
 The constructor memo compares types with origins erased, so `W(&(i32, m))` is served the struct made for `W(&(i32, n))`. `_restamp_instance_origins` (`src/evaluator/calls/comptime-fn.yo`) replaces its type arguments, not its field types. A field typed by an `Origin` parameter keeps that parameter's name and is read through the instance. A field typed by a type parameter was evaluated with `T` already bound, so it spells the first call's `n`, and a read of the field takes that name for the place it holds.
 
 Renaming the first instance's origins to the second's by position is not enough: a first instance `P(&(i32, n), &(i32, n))` does not say which `n` belongs to which parameter.
+
+## Fix
+
+A constructor's body sees a type argument whose origins are marks (`t_origin_of_argument` in `src/types/definitions.yo`): an elided origin that records which argument it stands for, and which of its origins. The shared struct's fields hold the marks, so they spell no call's names. Every reader takes a mark for an elided origin, and the readers of a field put in the origin of the instance's own argument:
+
+- `place_part_type` (`src/evaluator/values/impl.yo`), for the type of a place lent to a call;
+- `_pos_instance_sub` (`src/evaluator/utils.yo`), for the names a field read and a store through a parameter compare.
+
+An `&` that the definition itself elides carries no mark, and is read as before: it may hold whatever the whole value holds. `static` is part of a type's identity, so it stays in the fields. A constructor that returns a type it does not declare (`Option(T)`) is evaluated with the arguments as written.
+
+## Test
+
+`tests/origins/unsound/instance-field-*.yo`. Before the fix, `-read`, `-nested`, `-tuple`, `-two-parameters`, `-two-functions` and `-store` were accepted, and `-store-pos` was refused.
