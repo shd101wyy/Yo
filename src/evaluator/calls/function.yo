@@ -68,6 +68,7 @@ pragma(Pragma.AllowUnsafe);
   make_err_variable,
   get_receiver_methods_by_name_from_env,
   get_receiver_methods_of_bounds_from_env,
+  methods_of_traits,
   get_type_trait_methods_by_name_from_env,
   snapshot_env,
   capture_env_for,
@@ -281,9 +282,9 @@ _is_dyn_receiver :: (fn(t : &TypeValue) -> bool)({
   });
   is_dyn_type(&cur)
 });
-/// Record the traits of `hits` (each trait's id and, for a parameterized
-/// trait, its constructor's, the key of the generic registry) at `site`.
-_record_bound_method_site :: (fn(site : &String, hits : &ArrayList(MethodEntry)) -> unit)({
+/// The traits of `hits`: each trait's id and, for a parameterized trait, its
+/// constructor's, the key of the generic registry.
+_traits_of_hits :: (fn(hits : &ArrayList(MethodEntry), ensures(tids.len() <= (hits.len() * usize(2)))) -> (tids : ArrayList(String)))({
   tids := ArrayList(String).new();
   (i : usize) = usize(0);
   while(i < hits.len(), {
@@ -297,6 +298,11 @@ _record_bound_method_site :: (fn(site : &String, hits : &ArrayList(MethodEntry))
     );
     i = (i + usize(1));
   });
+  tids
+});
+/// Record the traits of `hits` at `site`.
+_record_bound_method_site :: (fn(site : &String, hits : &ArrayList(MethodEntry)) -> unit)({
+  tids := _traits_of_hits(hits);
   if(tids.len() > usize(0), {
     site_owned := site.clone();
     g_bound_method_sites.with_mut({ site_owned, tids }(m) => m.insert(site_owned.clone(), tids.clone()));
@@ -18211,7 +18217,25 @@ Fix: wrap the call:
                       Rc(.Atom(_, _)) => String.from("")
                     );
                     if((rm_rid != "") && (rm_name != ""), {
-                      rm_entries := get_type_trait_methods_by_name(&rm_rid, &rm_name);
+                      // Only the traits the value's bound names, and their
+                      // supertraits, are visible through it, as through a
+                      // bounded type parameter: the member is the one of the
+                      // trait the call was resolved to above, not the type's
+                      // own member of that name or another trait's
+                      // (issues/fixed/2026-12-23-a-method-on-an-opaque-value-runs-the-types-first-member-of-that-name.md).
+                      rm_key := type_key(&method_info.method_ty);
+                      rm_hits := ArrayList(MethodEntry).new();
+                      (rm_hi : usize) = usize(0);
+                      while(rm_hi < method_info.all_hits.len(), rm_hi = (rm_hi + usize(1)), {
+                        match(
+                          method_info.all_hits.get(rm_hi).cloned(),
+                          .Some(rm_h) => if(type_key(&rm_h.ty) == rm_key, {
+                            rm_hits.push(rm_h);
+                          }),
+                          .None => ()
+                        );
+                      });
+                      rm_entries := methods_of_traits(&get_type_trait_methods_by_name(&rm_rid, &rm_name), &_traits_of_hits(&rm_hits));
                       (rm_ei : usize) = usize(0);
                       (rm_done : bool) = false;
                       while((rm_ei < rm_entries.len()) && !rm_done, {
