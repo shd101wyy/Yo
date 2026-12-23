@@ -13,8 +13,9 @@
 /// A literal that holds a `&mut` capture is `FnMut(...)` by its captures
 /// alone (VERDICTS-15 Q4′), so at an `Fn(...)` slot it is E0913 with no
 /// exemption: the exemption (`fn_slot_admits_capture_fnmut`) is deleted with
-/// decision 43 N3, and std's non-escaping callback slots take
-/// `&mut Impl(FnMut(...))` (VERDICTS-28 Q1). A `Sync` slot rejects it naming
+/// decision 43 N3. A lent std callback slot is `&mut Impl(FnMut(...))`
+/// (VERDICTS-28 Q1), an `Option`/`Result` combinator's is a by-value
+/// `Impl(FnOnce(...))` (VERDICTS-93 §4.4). A `Sync` slot rejects it naming
 /// `FnMut`.
 _fm_twice :: (fn(f : &mut Impl(FnMut() -> i32)) -> i32)(f() + f());
 _fm_each :: (fn(n : i32, f : &mut Impl(FnMut(i : i32) -> unit)) -> unit)({
@@ -184,18 +185,123 @@ comptime_expect_error(
   }),
   "it is an `FnMut(...)` closure, and the slot is"
 );
-// A named `mut`-bound `FnMut` closure serves a call-once std slot writing its
-// capture (VERDICTS-28 Q1: `Option.inspect` is `&mut Impl(FnMut(...))`).
-test("FnMut: a named FnMut closure passed &mut serves a call-once std slot", {
+// A named `FnMut` closure moves into a call-once std slot and writes its
+// capture (`Option.inspect` takes `Impl(FnOnce(...))`, which `FnMut` implies).
+test("FnMut: a named FnMut closure moves into a call-once std slot", {
   mut(hits) := i32(0);
   {
-    (mut(bump) : Impl(FnMut(v : &i32) -> unit)) = ({ &mut hits }(v) => {
+    (bump : Impl(FnMut(v : &i32) -> unit)) = ({ &mut hits }(v) => {
       hits.* = (hits.* + v.*);
     });
-    r := Option(i32).Some(i32(4)).inspect(&mut bump);
+    r := Option(i32).Some(i32(4)).inspect(bump);
     assert(r == Option(i32).Some(i32(4)), "inspect returns its receiver");
   };
   assert(hits == i32(4), "the named closure wrote its capture through inspect");
+});
+// A closure used again cannot be the by-value argument (it moves), so the
+// message names the closure that calls it instead: after a later call, in a
+// loop, through a lent parameter, at an `Fn` slot and at a slot of two
+// parameters.
+_fm_fn_slot :: (fn(n : i32, f : Impl(Fn(v : i32) -> i32)) -> i32)(f(n));
+_fm_two_slot :: (fn(n : i32, f : Impl(FnOnce(a : i32, b : i32) -> i32)) -> i32)(f(n, n));
+test("FnMut: a lent closure used again is passed as a closure that calls it", {
+  comptime_expect_error({
+    (mut(g) : Impl(FnMut(v : i32) -> i32)) = ({ n : i32(0) }(v) => {
+      n = (n + v);
+      n
+    });
+    consume(_fm_once_slot(i32(1), &mut g));
+    consume(g(i32(2)));
+  }, "is not callable there: pass `{ &mut g }(v) => g.*(v)`, a closure that calls it.");
+  comptime_expect_error({
+    (mut(g) : Impl(FnMut(v : i32) -> i32)) = ({ n : i32(0) }(v) => {
+      n = (n + v);
+      n
+    });
+    mut(i) := i32(0);
+    while(i < i32(2), {
+      consume(_fm_once_slot(i32(1), &mut g));
+      i = (i + i32(1));
+    });
+  }, "is not callable there: pass `{ &mut g }(v) => g.*(v)`, a closure that calls it.");
+  comptime_expect_error({
+    k := i32(3);
+    (g : Impl(Fn(v : i32) -> i32)) = ({ &k }(v) => (v + k.*));
+    consume(_fm_fn_slot(i32(1), &g));
+    consume(g(i32(2)));
+  }, "is not callable there: pass `{ &g }(v) => g.*(v)`, a closure that calls it.");
+  comptime_expect_error({
+    (mut(g) : Impl(FnMut(a : i32, b : i32) -> i32)) = ({ n : i32(0) }(a, b) => {
+      n = (n + a + b);
+      n
+    });
+    consume(_fm_two_slot(i32(1), &mut g));
+    consume(g(i32(2), i32(3)));
+  }, "is not callable there: pass `{ &mut g }(v1, v2) => g.*(v1, v2)`, a closure that calls it.");
+  // The named closures of the messages: `g` is still there afterwards.
+  k := i32(3);
+  (add : Impl(Fn(v : i32) -> i32)) = ({ &k }(v) => (v + k.*));
+  assert(_fm_fn_slot(i32(1), { &add }(v) => add.*(v)) == i32(4), "_fm_fn_slot is 4");
+  assert(add(i32(2)) == i32(5), "add is 5");
+  (mut(g) : Impl(FnMut(v : i32) -> i32)) = ({ n : i32(0) }(v) => {
+    n = (n + v);
+    n
+  });
+  assert(_fm_once_slot(i32(1), { &mut g }(v) => g.*(v)) == i32(1), "_fm_once_slot is 1");
+  assert(_fm_generic_slot(i32(2), { &mut g }(v) => g.*(v)) == i32(8), "_fm_generic_slot is 8");
+  assert(g(i32(10)) == i32(15), "g is 15");
+  (mut(sum2) : Impl(FnMut(a : i32, b : i32) -> i32)) = ({ n : i32(0) }(a, b) => {
+    n = (n + a + b);
+    n
+  });
+  assert(_fm_two_slot(i32(1), { &mut sum2 }(v1, v2) => sum2.*(v1, v2)) == i32(2), "_fm_two_slot is 2");
+  assert(sum2(i32(1), i32(1)) == i32(4), "sum2 is 4");
+});
+// A by-value callable slot takes the closure itself: `&mut g` is a reference,
+// which has no call trait, and the callee would call its address
+// (issues/fixed/2026-12-22-a-lent-capture-list-closure-fills-a-by-value-callable-slot-and-the-callee-calls-its-address.md).
+_fm_generic_slot :: (fn(generic(F : Type), n : i32, f : F, where(F <: (FnMut(v : i32) -> i32))) -> i32)(f(n) + f(n));
+_fm_once_slot :: (fn(n : i32, f : Impl(FnOnce(v : i32) -> i32)) -> i32)(f(n));
+test("FnMut: a lent closure does not fill a by-value callable slot", {
+  comptime_expect_error({
+    mut(z) := i32(0);
+    (mut(g) : Impl(FnMut(v : i32) -> i32)) = ({ &mut z }(v) => {
+      z.* = (z.* + v);
+      z.*
+    });
+    consume(_fm_generic_slot(i32(1), &mut g));
+  }, "a reference to a closure is not callable there: pass `g`");
+  comptime_expect_error({
+    mut(z) := i32(0);
+    (mut(g) : Impl(FnMut(v : i32) -> i32)) = ({ &mut z }(v) => {
+      z.* = (z.* + v);
+      z.*
+    });
+    consume(_fm_once_slot(i32(1), &mut g));
+  }, "a reference to a closure is not callable there: pass `g`");
+  comptime_expect_error({
+    k := i32(3);
+    (g : Impl(Fn(v : i32) -> i32)) = ({ &k }(v) => (v + k.*));
+    consume(_fm_once_slot(i32(1), &g));
+  }, "a reference to a closure is not callable there: pass `g`");
+  comptime_expect_error({
+    mut(z) := i32(0);
+    (mut(g) : Impl(FnMut(v : i32) -> i32)) = ({ &mut z }(v) => {
+      z.* = (z.* + v);
+      z.*
+    });
+    consume(Option(i32).Some(i32(1)).map(&mut g));
+  }, "a reference to a closure is not callable there: pass `g`");
+  // A lent literal is a temporary, whatever the slot: its marker goes.
+  comptime_expect_error(_fm_generic_slot(i32(1), &mut { n : i32(0) }(v) => (n + v)), "lends a temporary");
+  comptime_expect_error(Option(i32).Some(i32(1)).map(&v => (v + i32(1))), "lends a temporary");
+  mut(z) := i32(0);
+  (g : Impl(FnMut(v : i32) -> i32)) = ({ &mut z }(v) => {
+    z.* = (z.* + v);
+    z.*
+  });
+  assert(_fm_generic_slot(i32(2), g) == i32(6), "2 + 4: the closure itself fills the slot");
+  assert(z == i32(4), "and writes its capture");
 });
 // "Writes a `&mut` capture" is read structurally as "holds one" (VERDICTS-15
 // Q4′): an unwritten `&mut` capture still makes the closure `FnMut`.

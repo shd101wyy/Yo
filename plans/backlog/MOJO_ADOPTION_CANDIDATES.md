@@ -1,12 +1,16 @@
 # What to take from Mojo: adoption candidates checked against the tree
 
+> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** MJ8 landed with H3 (#2531). MJ20 landed in v0.2.92 (E1109, #2631; row `MOJO_ADOPTION_CANDIDATES.MJ20`). MJ42 is decided (row `.MJ42`): its census landed with MJ20 (§5.5), and the rule, E0638, is on ROADMAP's v0.2.93 row. The other open candidates are not built: MJ1, MJ2 (in part), MJ4, MJ5, MJ10, MJ14, MJ15, MJ22, MJ24, MJ27 to MJ30, MJ32, MJ38, MJ43 to MJ45.
+
+> **Read 2026-12-22 ([`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** there is no v0.4.x. A slot below written "0.4", "0.4 or later" or "0.5+" is not a release: the item is unscheduled until [`ROADMAP`](../ROADMAP.md) names it, and a slot written "0.3.1" or "0.3.x" is the study's suggestion. A change that had to land "before the freeze or in 0.4" may land in 0.3.x under the roadmap's rule for a breaking change.
+
 **Status:** BACKLOG — research (Fable, 2026-12-16); nothing here is adopted until the maintainer decides each item. Written at the maintainer's request (a language-lessons study of Mojo). Intended path: `plans/backlog/MOJO_ADOPTION_CANDIDATES.md`.
 
 **Fact base for the Yo claims below:** develop `f61993440` with the seed v0.2.89 (the study was checked on that older tree; nothing was rewritten for later ones).
 
 The Mojo member of the candidate catalogues
-([`RUST_ADOPTION_CANDIDATES.md`](RUST_ADOPTION_CANDIDATES.md),
-[`ZIG_ADOPTION_CANDIDATES.md`](ZIG_ADOPTION_CANDIDATES.md),
+([`RUST_ADOPTION_CANDIDATES.md`](../archive/RUST_ADOPTION_CANDIDATES.md),
+[`ZIG_ADOPTION_CANDIDATES.md`](../archive/ZIG_ADOPTION_CANDIDATES.md),
 [`KOTLIN_ADOPTION_CANDIDATES.md`](KOTLIN_ADOPTION_CANDIDATES.md)), with the same
 filter (§0 of the Rust document) and the same discipline: every idea ends with
 a verdict and a slot, and the catalogue is pull-only (`POST_VBD_PLAN.md` rule 4).

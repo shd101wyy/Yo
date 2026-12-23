@@ -293,7 +293,10 @@ There are three kinds of type:
     they can follow. At the no-origin positions the structural `Escapable` bound (O10) applies.
   - **B.** The receiver counts as an argument for decision 28's overlap check, and a value carrying a `&mut` borrow is
     lent exclusively, so a closure holding a `&mut` borrow cannot be reached by anything it is called with.
-  - **C.** A call-once API takes `FnOnce` by value only where the closure escapes.
+  - **C.** A call-once API may take `f : Impl(FnOnce(...))` by value, escaping or not: a closure that holds a reference
+    fills the slot unless it carries `Escapable` or `Send` (P4-1, VERDICTS-93 §4). std's `Option` and `Result`
+    combinators do, and its `Iterator` consumers take an `FnMut` one by value; its other non-escaping callbacks are lent, `f : &mut Impl(FnMut(...))`. A reference to a closure
+    implements no call trait, so `&mut g` at a by-value slot is E0914.
   - **D.** A `&mut` capture's place must be writable: not through a `&` binding, and not across an `Rc`/`Arc` deref.
   - **E.** A borrow capture is never `Send`. A closure's `Sync` is structural over its captures: a `&mut` capture is
     never `Sync`, and a `&` capture of `T` is `Sync` iff `T <: Sync`.
