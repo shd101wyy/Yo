@@ -1,5 +1,6 @@
-//! Tests for `src/evaluator/loans/relate.yo`: from a type to its origin
-//! positions, and the relation of two types. Each name says the row of
+//! Tests for `src/evaluator/loans/relate.yo` (from a type to its origin
+//! positions, and the relation of two types) and `facts.yo` (the tables of one
+//! body). Each name says the row of
 //! `plans/backlog/LOAN_FACTS_PASS.md` it pins. The types are built by hand, as
 //! the evaluator builds them, so no program is evaluated here.
 { String } :: import("std/string");
@@ -10,6 +11,9 @@
 { t_unit, t_bool, t_void, t_never, t_str, t_i32, t_i64, t_f64, t_usize, t_isize, t_type, t_comptime_int, t_comptime_float, t_comptime_string, t_c_char, t_c_short, t_c_ushort, t_c_int, t_c_uint, t_c_long, t_c_ulong, t_c_longlong, t_c_ulonglong, t_c_longdouble, t_ptr, t_array, t_comptime_list, t_type_app, t_dyn_simple, t_trait_simple, t_module_simple, t_fn_trait_simple, t_future_trait_simple, t_future_trait_with_origin, t_some_t, t_with_resolution, t_extern_opaque, register_struct_final, register_enum_final, stamp_struct_final_type_arguments } :: import("../../src/types/creators.yo");
 { CaptureBorrow, register_capture_borrows, note_gen_struct, note_scoped_handle_type } :: import("../../src/types/utils.yo");
 { PositionKind, Position, TypePositions, PositionPair, TypeStep, ShapeError, TypeBinding, TypeView, TypeWalk, OriginParamsFn, type_walk_new, type_view, positions, static_positions, relate, part, shape_error_text } :: import("../../src/evaluator/loans/relate.yo");
+{ Token, placeholder_token } :: import("../../src/token.yo");
+{ Body, BodyBuilder, BodyKey, BodyKind, LocalKind, OriginKind, PlaceId, Step } :: import("../../src/lir/body.yo");
+{ Facts, FactsError, Loan, STATIC_VAR, var_text, known_inside, facts_text } :: import("../../src/evaluator/loans/facts.yo");
 // ---------------------------------------------------------------------------
 // Building types
 // ---------------------------------------------------------------------------
@@ -103,6 +107,10 @@ _impl :: (fn(bound : &TypeValue) -> TypeValue)({
   levels.push(usize(0));
   Rc.new(TypeValueNode.SomeT(String.from("impl_id"), String.from("Impl"), usize(0), t_type(), some_t_bounds(_one(bound), levels, ArrayList(TypeValue).new(), ArrayList(usize).new()), Option(TypeValue).None, Option(TypeValue).None))
 });
+/// A type variable of the `Origin` kind.
+_origin_binder :: (fn(name : &(str, static)) -> TypeValue)(
+  Rc.new(TypeValueNode.SomeT(String.from(name), String.from(name), usize(1), t_origin_kind(), some_t_bounds(ArrayList(TypeValue).new(), ArrayList(usize).new(), ArrayList(TypeValue).new(), ArrayList(usize).new()), Option(TypeValue).None, Option(TypeValue).None))
+);
 _impl_fn :: (fn() -> TypeValue)(_impl(&t_fn_trait_simple(&String.from("Fn"), ArrayList(TypeValue).new(), &t_unit())));
 _borrow_of :: (fn(label : &(str, static), is_mut : bool) -> CaptureBorrow)(
   CaptureBorrow(label : String.from(label), is_mut : is_mut, root_id : usize(0), root_name : String.from(label), path : ArrayList(String).new(), root_is_value_param : false, through_value : false, assumed : false, site : String.new())
@@ -390,6 +398,24 @@ test("§4.6 a call: both arguments of `(T, T)` go to the one `T`", {
     .Err(e) => panic(&shape_error_text(&e))
   );
 });
+test("§4.6 a call: an origin parameter is what the call binds it to", {
+  // `V(p, q)` as a signature writes it, `p` and `q` its own origin variables.
+  p := _origin_binder("p");
+  q := _origin_binder("q");
+  declared := _view_two(&p, &q);
+  _same(_positions_of(&declared), "A A ", "two origin arguments");
+  mut(binds) := ArrayList(TypeBinding).new();
+  binds.push(TypeBinding(id : _id_of(&q), ty : _origin("y")));
+  mut(w) := _new_walk();
+  match(
+    positions(&mut w, &TypeView(ty : Rc.clone(declared), bindings : binds)),
+    .Ok(ps) => {
+      assert(_name_of(&ps.positions(usize(0))).is_none(), "p is itself");
+      assert(_name_of(&ps.positions(usize(1))) == Option(String).Some(String.from("y")), "q is y");
+    },
+    .Err(e) => panic(&shape_error_text(&e))
+  );
+});
 test("§3 positions: a resolved variable is what it is resolved to", {
   t := t_with_resolution(&t_some_t(&String.from("T"), usize(1)), &_mut_ref(&_ref(&t_i32(), "p"), "q"));
   _same(_positions_of(&_tuple(&t, &t)), "R R= ", "resolved, twice");
@@ -646,4 +672,107 @@ test("§3 part: a step the type does not have is an error", {
   _same(_part_of(&_ref(&_ref(&t_i32(), "p"), "q"), TypeStep.Pointee), "[1 ]", "a reference's pointee");
   _same(_part_of(&_tuple(&_ref(&t_i32(), "p"), &_ref(&t_i32(), "q")), TypeStep.Field(at : usize(1))), "[1 ]", "a tuple's second");
   _same(_part_of(&t_array(&_ref(&t_i32(), "p"), usize(2)), TypeStep.Element), "[0 ]", "an element");
+});
+// ---------------------------------------------------------------------------
+// facts.yo: the tables of one body
+// ---------------------------------------------------------------------------
+_tok :: (fn() -> Token)(placeholder_token());
+/// `pick(xs : &mut T) -> &mut T` as far as the tables go: `'xs`, `'ret`, a
+/// `static` and an unrelated `'other`; `_0` the result, `_1` the parameter,
+/// `_2` a temporary, `_3` a local whose origin is spelled with the place `_1.*`.
+_pick :: (fn() -> BodyBuilder)({
+  r := _mut_ref(&t_i32(), "p");
+  mut(b) := BodyBuilder.new(BodyKey(root : usize(0), at : _tok(), instance : String.new()), String.from("pick"), BodyKind.Function, &r, &_tok());
+  xs := b.add_origin(String.from("xs"), OriginKind.Param);
+  mid := b.add_origin(String.from("mid"), OriginKind.Declared);
+  ret := b.add_origin(String.from("ret"), OriginKind.Result);
+  _st := b.add_origin(String.from("static"), OriginKind.Static);
+  _other := b.add_origin(String.from("other"), OriginKind.Declared);
+  b.add_known(xs, mid);
+  b.add_known(mid, ret);
+  p := b.add_local(LocalKind.Param, &r, .Some(String.from("xs")), &_tok());
+  _t := b.add_local(LocalKind.Temp, &r, .None, &_tok());
+  s := b.add_local(LocalKind.Named, &r, .Some(String.from("s")), &_tok());
+  b.add_position_origin(u32(0), u32(0), ret);
+  b.add_position_origin(p, u32(0), xs);
+  whole := b.place_of(p);
+  mut(places) := ArrayList(PlaceId).new();
+  places.push(b.project(whole, Step.DerefRef(is_mut : true)));
+  b.add_position_bound(s, u32(0), &places);
+  b
+});
+/// The facts of `body`, its locals in order having as many positions as each
+/// word of `counts` has letters.
+_with_positions :: (fn(body : &Body, counts : &(str, static)) -> Result(Facts, FactsError))({
+  mut(f) := Facts.new(body);
+  mut(cs) := _strs(counts);
+  (mut(i) : usize) = usize(0);
+  while(i < cs.len(), i = (i + usize(1)), {
+    try(f.add_local(body, u32(cs(i).len())));
+  });
+  .Ok(f)
+});
+test("§3 facts: a position is the named origin or the bound its body says, or a variable of its own", {
+  body := _pick().finish();
+  // One `x` a position.
+  match(
+    _with_positions(&body, "x x x x"),
+    .Ok(f) => {
+      v := (fn(f : &Facts, body : &Body, l : u32) -> String)(var_text(body, f, f.position_var(l, u32(0))));
+      _same(v(&f, &body, u32(0)), "'ret", "the result");
+      _same(v(&f, &body, u32(1)), "'xs", "the parameter");
+      _same(v(&f, &body, u32(2)), "_2.0", "a temporary");
+      _same(v(&f, &body, u32(3)), "_3.0", "a bound one");
+      assert(f.position_var(u32(0), u32(0)) == f.named(usize(2)), "the named origin's own variable");
+      assert(f.named(usize(3)) == STATIC_VAR, "a `static` of the signature is `static`");
+      assert(f.locals() == usize(4), "every local");
+      _same(facts_text(&body, &f), "_3.0 in _1.*mut\n", "the bound is a row");
+    },
+    .Err(_) => panic("the rows fit")
+  );
+});
+test("§3 facts: a loan a `ref`, a flow or an equality a pair, each with its statement", {
+  mut(b) := _pick();
+  through := b.project(b.place_of(u32(1)), Step.DerefRef(is_mut : true));
+  body := b.finish();
+  match(
+    _with_positions(&body, "x x xx x"),
+    .Ok(facts) => {
+      mut(f) := facts;
+      l := f.add_loan(Loan(stmt : u32(0), is_mut : true, place : through, activation : .Some(u32(1))));
+      assert(l == u32(0), "the first loan");
+      xs := f.position_var(u32(1), u32(0));
+      t0 := f.position_var(u32(2), u32(0));
+      t1 := f.position_var(u32(2), u32(1));
+      f.add_pair(xs, t0, false, u32(0));
+      call := f.add_call_var(u32(1), u32(0));
+      f.add_pair(t0, call, false, u32(1));
+      f.add_pair(t1, call, true, u32(1));
+      f.add_pair(call, f.position_var(u32(0), u32(0)), false, u32(1));
+      // A variable and itself.
+      f.add_pair(t0, t0, true, u32(2));
+      _same(facts_text(&body, &f), "L0 s0 &mut _1.*mut until s1\ns0 'xs -> _2.0\ns1 _2.0 -> s1?0\ns1 s1?0 -> 'ret\ns1 _2.1 = s1?0\n_3.0 in _1.*mut\n", "the tables");
+    },
+    .Err(_) => panic("the rows fit")
+  );
+});
+test("§3 facts: a row that the type's positions do not have is an error", {
+  mut(b) := _pick();
+  b.add_position_origin(u32(2), u32(5), u32(0));
+  far := b.finish();
+  assert(match(_with_positions(&far, "x x xx x"), .Err(e) => (e == FactsError.NoSuchPosition(local : u32(2), position : u32(5), count : u32(2))), .Ok(_) => false), "past the end");
+  mut(b2) := _pick();
+  b2.add_position_origin(u32(1), u32(0), u32(2));
+  twice := b2.finish();
+  assert(match(_with_positions(&twice, "x x x x"), .Err(e) => (e == FactsError.TwoRows(local : u32(1), position : u32(0))), .Ok(_) => false), "two rows");
+});
+test("§5.4 N1: what the signature grants between two named origins", {
+  body := _pick().finish();
+  (xs, mid, ret, st, other) := (u32(0), u32(1), u32(2), u32(3), u32(4));
+  assert(known_inside(&body, xs, xs), "itself");
+  assert(known_inside(&body, xs, mid) && known_inside(&body, mid, ret), "a row");
+  assert(known_inside(&body, xs, ret), "one row after the other");
+  assert(!known_inside(&body, ret, xs) && !known_inside(&body, other, ret), "no row");
+  assert(known_inside(&body, st, other), "`static` is inside any");
+  assert(!known_inside(&body, other, st), "nothing is inside `static`");
 });
