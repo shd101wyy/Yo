@@ -1,0 +1,30 @@
+// expect: accept
+// Origins compare by the parameter that spells them, not by name: a renamed label, a renamed `generic(q : Origin)`,
+// a receiver's own origin under `self`, and a narrower (`static`) result.
+{ println } :: import("std/fmt");
+W :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(xs : &(i32, p), at : usize));
+Tr :: trait(
+  pick : (fn(generic(q : Origin), self : &Self, a : &(i32, q), b : &i32) -> Option(&(i32, q))),
+  label : (fn(self : &Self, a : &i32, b : &i32) -> Option(&(i32, a))),
+  held : (fn(self : &Self) -> Option(&(i32, self))),
+  none : (fn(self : &Self) -> Option(&(i32, self)))
+);
+impl(
+  generic(p : Origin),
+  W(p),
+  Tr(
+    pick : (fn(generic(r : Origin), self : &Self, x : &(i32, r), y : &i32) -> Option(&(i32, r)))(.Some(x)),
+    label : (fn(self : &Self, x : &i32, y : &i32) -> Option(&(i32, x)))(.Some(x)),
+    held : (fn(self : &Self) -> Option(&(i32, p)))(.Some(self.xs)),
+    none : (fn(self : &Self) -> Option(&(i32, static)))(.None)
+  )
+);
+main :: (fn() -> unit)({
+  n := i32(1);
+  w := W(n)(xs : &n, at : usize(0));
+  match(w.pick(&n, &n), .Some(r) => println(&r.*), .None => ());
+  match(w.label(&n, &n), .Some(r) => println(&r.*), .None => ());
+  match(w.held(), .Some(r) => println(&r.*), .None => ());
+  println(&w.none().is_none());
+});
+export(main);

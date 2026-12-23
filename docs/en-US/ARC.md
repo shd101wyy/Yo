@@ -164,6 +164,7 @@ Rust's do:
   payload is first cloned into a fresh cell that `h` alone holds. When only
   `ArcWeak` handles share the cell, the payload moves to a fresh cell
   without a clone, and the `ArcWeak` handles upgrade to `.None` afterwards.
+  The fresh cell is in the old cell's allocator.
 
 All three decide uniqueness in one atomic step, Rust's compare-and-swap of the
 strong count from 1 to 0, so an `ArcWeak.upgrade` on another thread either

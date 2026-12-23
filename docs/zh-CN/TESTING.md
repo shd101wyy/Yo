@@ -39,6 +39,9 @@ $ yo test path/to/file.test.yo --test-name-pattern "Test addition"
 # 首次失败时停止
 $ yo test path/to/file.test.yo --bail
 
+# 把每个测试的时限从默认的 60 秒改为十分钟
+$ yo test ./tests --timeout 600
+
 # 详细输出
 $ yo test path/to/file.test.yo -v
 
@@ -55,6 +58,27 @@ $ yo test ./tests --json
 任何测试、`--test-name-pattern` 没有匹配到测试、测试根目录为空的 `build.test` 步骤。
 唯一仍然成功的空运行是超出文件列表末尾的 `--shard i/n`（四个文件上的 `--shard 5/9`），
 它会打印其余分片负责运行这些文件。对空集合执行 `--list` 只是一次列举，退出码为 0。
+
+## 时间限制
+
+`yo test` 会停止运行超过 60 秒的测试，把它记为失败，然后继续运行后面的测试：
+
+```
+  ✗ a hangs
+    Test timed out after 60 s: "a hangs" in ./tests/hang.test.yo was still running. Raise the limit with --timeout <seconds> (0 = no limit).
+```
+
+- `--timeout <seconds>` 设置时限，单位是整秒。`--timeout 0` 取消时限。
+- 时限针对每个测试的运行时间，不含测试文件的编译时间；编译时限是
+  `--compile-timeout-ms`。
+- 停止测试进程时，它启动的进程一并停止（Linux 和 macOS 上用进程组，Windows 上用
+  作业对象）。测试体已经返回、但它启动的某个进程仍占着它的输出时，同样算超时，
+  提示信息会说明这一点。自行转入新会话的进程不在此列。
+- 对所有目标平台都有效，包括 `wasm32-wasip1` 和 `wasm32-unknown-emscripten`：
+  此时时限作用于 `wasmtime` 或 `node` 进程。
+- 使用 `--verbose` 时，提示信息之后会附上测试在被停止前打印的内容。仍缓存在被停止
+  进程内部、尚未写出的输出会丢失。
+- `build.test` 测试套件使用默认时限。
 
 ## 断言
 

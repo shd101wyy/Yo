@@ -1,0 +1,60 @@
+// A `requires` over compile-time values, decided at the call, reads the
+// callee's `Self`
+// (issues/fixed/2026-12-23-a-requires-decided-at-the-call-reads-the-callers-self.md).
+{ assert } :: import("std/assert");
+Wide :: struct(b : u64);
+CellOf :: (fn(comptime(U) : Type) -> comptime(Type))(struct(cell : U));
+impl(
+  Wide,
+  exact : (fn(self : &Self, comptime(n) : usize, requires(n == size_of(Self))) -> usize)({
+    self;
+    n
+  }),
+  static_exact : (fn(comptime(n) : usize, requires(n == size_of(Self))) -> usize)(n)
+);
+impl(
+  generic(U : Type),
+  CellOf(U),
+  exact : (fn(self : &Self, comptime(n) : usize, requires(n == size_of(Self))) -> usize)({
+    self;
+    n
+  }),
+  static_exact : (fn(comptime(n) : usize, requires(n == size_of(Self))) -> usize)(n)
+);
+/// One byte, so the caller's `Self` satisfies none of the clauses.
+Small :: struct(a : u8);
+impl(
+  Small,
+  satisfied : (fn(self : &Self) -> bool)({
+    self;
+    w := Wide(b : u64(1));
+    c := CellOf(u16)(cell : u16(1));
+    (w.exact(usize(8)) == usize(8)) && (Wide.static_exact(usize(8)) == usize(8)) && (c.exact(usize(2)) == usize(2)) && (CellOf(u16).static_exact(usize(2)) == usize(2))
+  }),
+  refused : (fn(self : &Self) -> unit)({
+    self;
+    w := Wide(b : u64(1));
+    c := CellOf(u16)(cell : u16(1));
+    comptime_expect_error(w.exact(usize(1)), "is false at this call with n = 1");
+    comptime_expect_error(Wide.static_exact(usize(1)), "is false at this call with n = 1");
+    comptime_expect_error(c.exact(usize(1)), "is false at this call with n = 1");
+    comptime_expect_error(CellOf(u16).static_exact(usize(1)), "is false at this call with n = 1");
+  }),
+  exact : (fn(self : &Self, comptime(n) : usize, requires(n == size_of(Self))) -> usize)({
+    self;
+    n
+  }),
+  own : (fn(self : &Self) -> usize)(self.exact(usize(1)))
+);
+test("inside another type's impl", {
+  s := Small(a : u8(1));
+  assert(s.satisfied(), "the callee's size satisfies each clause");
+  s.refused();
+});
+test("inside its own impl, and in a plain body", {
+  s := Small(a : u8(1));
+  w := Wide(b : u64(1));
+  assert(s.own() == usize(1), "its own type");
+  assert((s.exact(usize(1)) == usize(1)) && (w.exact(usize(8)) == usize(8)), "a plain body");
+  comptime_expect_error(w.exact(usize(1)), "is false at this call with n = 1");
+});

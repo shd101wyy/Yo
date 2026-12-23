@@ -45,6 +45,7 @@ env_mod :: import("std/env");
 { fnv1a64, canonical_module_path } :: import("./utils.yo");
 { ExprInfoTable, purge_expr_side_tables, set_name_path_sharing, scope_release_set_table, global_allocator_begin_entry } :: import("./expr-info.yo");
 { parse } :: import("./parser.yo");
+{ source_text } :: import("./lexer.yo");
 { Environment, clone_env, build_prelude_var_cache, purge_funcval_cap_vars_owned_by, new_environment } :: import("./env.yo");
 {
   EvalContext,
@@ -619,7 +620,7 @@ mm_module_source :: (fn(fs_path : &String) -> Option(String))({
     .None => ()
   );
 
-  Option(String).Some(String.from_bytes(match(read_file_sync(fs_path), .Ok(v) => v, .Err(_err) => return(Option(String).None))))
+  Option(String).Some(source_text(match(read_file_sync(fs_path), .Ok(v) => v, .Err(_err) => return(Option(String).None))))
 });
 /// Phase 3b (plans/reference/INCREMENTAL_COMPILATION_ZIG_LESSONS.md §6 step 4): the
 /// parse-only diff of one changed file WITH the per-definition detail the
@@ -669,7 +670,7 @@ mm_changed_definitions :: (fn(fs_path : &String) -> Option(DefDiff))({
       return(Option(DefDiff).None)
     }
   );
-  (src : String) = String.from_bytes(src_bytes);
+  (src : String) = source_text(src_bytes);
   match(
     _open_doc_text(fs_path.clone()),
     .Some(open_text) => {
@@ -2412,7 +2413,7 @@ _load_module_at_abs :: (fn(abs : &String) -> Option(String))({
       true => String.new()
     )
   );
-  (src : String) = String.from_bytes(src_bytes);
+  (src : String) = source_text(src_bytes);
   // Open-buffer overlay (Phase B1): the editor's text wins over the disk
   // read above. The read still ALWAYS runs — it is a plain synchronous
   // statement (no async-lowering shape to respect), and import resolution
@@ -3114,7 +3115,7 @@ mm_load_file :: (
       true => String.new()
     )
   );
-  (src : String) = String.from_bytes(src_bytes);
+  (src : String) = source_text(src_bytes);
   exprs := match(parse(&src, input_path.clone()), .Ok(v) => v, .Err(err) => return(.Ok(_failed_load_outcome(&err))));
   _record_static_import_edges(mm_resolve_entry_abs(input_path.clone(), std_path.clone()), &exprs, std_path.clone());
   if(verbose, {

@@ -915,14 +915,15 @@ test("an aborted task releases a local re-bound after its previous value moved",
 // (issues/fixed/an-io-async-future-in-a-generic-struct-field-lowers-to-two-c-types.md).
 _FutHolder :: (fn(comptime(T) : Type) -> comptime(Type))(struct(r : Option(T)));
 _hold_future :: (fn(generic(T : Type), x : T) -> _FutHolder(T))(_FutHolder(T)(r : .Some(x)));
-// A future is move-only (§3.13 A1), so awaiting it would move it out of the
-// field; that needs decision 19's `take`/`replace`, which have not landed.
-// The store, a borrowing read, and the drop of the cold future with its
-// holder are what the lowering bug broke.
+// The store, a borrowing read, the move out, and the drop of a cold future with
+// its holder are what the lowering bug broke.
 test("an io.async future stored in a generic struct's Option field is read from it", {
   h := _hold_future(io.async((io2 : Io) => i32(8)));
-  st := match(&h.r, .Some(task) => io.state(&task.*), .None => FutureState.Aborted);
-  assert(st == FutureState.Cold, "the stored future is still cold");
+  assert(match(&h.r, .Some(_) => true, .None => false), "the holder holds the future");
+  { r } := h;
+  got := match(r, .Some(task) => io.await(task), .None => i32(-1));
+  assert(got == i32(8), "the future taken out of the field runs");
+  _dropped_cold := _hold_future(io.async((io2 : Io) => i32(9)));
 });
 _PtrHolder :: (fn(comptime(T) : Type) -> comptime(Type))(struct(r : Option(*T)));
 _wrap_future :: (fn(generic(T : Type), f : &Impl(Fn() -> T)) -> T)({

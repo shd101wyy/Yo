@@ -553,6 +553,9 @@ export(main);
 E0916；请把它拷贝到局部变量，借出局部变量，再写回去。指向模块级位置的局部引用不能跨调用存活，
 穿过模块级位置或引用单元的引用不能跨 `await` 存活。
 
+用 `&` 借出的 `::` 常量或 `comptime` 参数（`f(&C)`、`.Some(&C)`）是在整个程序期间存活的对象，
+因此该引用可以返回或存储到任何地方。`f(&mut C)` 是 E0917。
+
 ## 返回与存储引用：来源
 
 **来源（origin）** 是引用可能指向的位置集合。每个引用类型都带有一个来源：`&(T, p)` 与 `&mut(T, p)`
@@ -661,6 +664,50 @@ export(main);
   用值 `v` 写 `h.r = v` 是 E0926。
 - 类型永远不能把自己的字段作为来源（E0924）：值不能包含指向自身的引用，因此移动一个值永远不会让引用悬空，
   也不需要固定（pinning）。请改为存储索引或偏移量。
+
+### impl 可以借出什么
+
+trait 的关联类型与类型实参属于 impl，而不属于某一次成员调用。写在那里的引用指名 impl 头部的一个来源：
+来源参数、类型参数内部的来源，或 `static`。
+
+```yo
+{ assert } :: import("std/assert");
+
+// 交出它所借用的东西：元素写出 `p`，而不是迭代器自身。
+Slots :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(first : &(i32, p), done : bool));
+impl(
+  generic(p : Origin),
+  Slots(p),
+  Iterator(
+    Item : &(i32, p),
+    next : (fn(self : &mut Self) -> Option(&(i32, p)))(
+      cond(
+        self.done => .None,
+        true => {
+          self.done = true;
+          .Some(self.first)
+        }
+      )
+    )
+  )
+);
+
+main :: (fn() -> unit)({
+  x := i32(5);
+  mut(it) := Slots(x)(first : &x, done : false);
+  r := it.next().unwrap_or(&x);
+  assert(it.next().is_none(), "只有一个元素");
+  assert(r.* == i32(5), "r 借用 x，而不是 it");
+});
+export(main);
+```
+
+- 把 impl 的关联类型与 trait 实参代入之后，成员的结果只能持有 trait 的成员所写出的来源。若上面写成
+  `Item : &(i32, static)`，或 `next` 返回对 `self` 某个字段的借用，该成员是 E0923。各项的书写顺序无关紧要。
+- 关联类型中省略来源的引用（`Item : &i32`）代表 `Self` 与 trait 实参所携带的来源；它们不携带任何来源时即为
+  `static`。trait 实参中省略来源的引用（`Tr(&i32)`）是一个独立的来源，成员的任何结果都不能从它借用。
+- 要借出接收者自身存储的成员，需要一个由成员自己写出引用的 trait，如
+  `Index.index(self : &Self, i) -> &Output`。否则请返回一个值。
 
 ### 引用不能去的地方
 

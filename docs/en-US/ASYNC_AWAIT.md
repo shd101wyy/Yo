@@ -215,7 +215,6 @@ points.
 ```yo ignore
 io.async(fn)                  // Create a cold Future (lazy, doesn't start)
 io.await(future)             // Consume the Future: start it if cold, wait, return (move out) its result
-io.state(&future)             // Query the current state of a Future (returns FutureState); borrows it
 io.spawn(future)              // Consume a cold Future and start it without waiting, returns JoinHandle(T)
 io.spawn(future, alloc : .Some(a)) // The same, with the task's block allocated from `a` (an `Allocator`)
 handle.await()                // Consume the handle: wait for the task on the Io it was started under, return Option(T) (.None on abort); a BLOCKING wait for main / plain fns
@@ -231,16 +230,15 @@ yield_now(io)                 // (std/async/waker) Create a pending Future compl
 
 1. `io.async(fn)` creates a **lazy** Future — the function body does NOT execute until awaited or spawned
 2. `io.await(future)` starts a cold future and runs it sequentially to completion
-3. `io.state(&future)` returns the current `FutureState` without blocking or starting the Future
-4. `io.spawn(future)` consumes a cold future and starts it without waiting — returns `JoinHandle(T)` for later awaiting
-5. `handle.await()` waits for a spawned task and returns `Option(T)` — `.Some(result)` on completion, `.None` on abort. The wait runs on the `Io` the task was started under (the receiver of its `io.spawn`), so a task spawned through a decorator is waited through that decorator's `run_until`, and a finished or aborted task is read without calling any entry. A `JoinHandle` is move-only: `await` and `join` consume it, and `state`, `is_finished`, `abort` and `as_ptr` borrow it. A suspension point is an `io.await` written in the `io.async` body; an `io.await` inside a function the task calls blocks instead of suspending
-6. A Future is **move-only**: `io.await` and `io.spawn` consume it, so an aborted task is reachable only through its `JoinHandle`, which reads `.None`
-7. All async code runs on the **same thread** — no thread spawning
-8. `yield_now()` suspends the current task and yields to other ready tasks in the event loop
-9. A Future is awaited **once**: a second `io.await` (or an await after `io.spawn`) is E0901. So is a `JoinHandle`: a second `await` or `join` is E0901. A result several tasks need is joined once and shared (`Rc(T)`, a channel)
-10. A Future aborted while a task awaits it propagates the abort to that task (see "Aborted Futures"), and aborting the task aborts the Future it awaits
-11. `io.spawn(future)` runs the task **inline up to its first suspension point** before returning; spawn is not itself a suspension point of the caller
-12. The receiver of `io.await` and `io.spawn` is **copied into the future at its cold start**; that is the `Io` the body runs under. Shared state reaches a task through its capture list (`io.async({ st : Rc.clone(st) }(io : Io) => ...)`)
+3. `io.spawn(future)` consumes a cold future and starts it without waiting — returns `JoinHandle(T)` for later awaiting
+4. `handle.await()` waits for a spawned task and returns `Option(T)` — `.Some(result)` on completion, `.None` on abort. The wait runs on the `Io` the task was started under (the receiver of its `io.spawn`), so a task spawned through a decorator is waited through that decorator's `run_until`, and a finished or aborted task is read without calling any entry. A `JoinHandle` is move-only: `await` and `join` consume it, and `state`, `is_finished`, `abort` and `as_ptr` borrow it. A suspension point is an `io.await` written in the `io.async` body; an `io.await` inside a function the task calls blocks instead of suspending
+5. A Future is **move-only**: `io.await` and `io.spawn` consume it, so an aborted task is reachable only through its `JoinHandle`, which reads `.None`
+6. All async code runs on the **same thread** — no thread spawning
+7. `yield_now()` suspends the current task and yields to other ready tasks in the event loop
+8. A Future is awaited **once**: a second `io.await` (or an await after `io.spawn`) is E0901. So is a `JoinHandle`: a second `await` or `join` is E0901. A result several tasks need is joined once and shared (`Rc(T)`, a channel)
+9. A Future aborted while a task awaits it propagates the abort to that task (see "Aborted Futures"), and aborting the task aborts the Future it awaits
+10. `io.spawn(future)` runs the task **inline up to its first suspension point** before returning; spawn is not itself a suspension point of the caller
+11. The receiver of `io.await` and `io.spawn` is **copied into the future at its cold start**; that is the `Io` the body runs under. Shared state reaches a task through its capture list (`io.async({ st : Rc.clone(st) }(io : Io) => ...)`)
 ### Execution Model
 
 ```yo
@@ -403,15 +401,14 @@ export(main);
 ```
 
 The `Io` is itself a plain struct, two words (`ctx` and
-`vtable`, see "An `Io` is a value"). `io.async`, `io.await`, `io.state` and
-`io.spawn` are its methods, bound to the compiler's own operations:
+`vtable`, see "An `Io` is a value"). `io.async`, `io.await` and `io.spawn` are
+its methods, bound to the compiler's own operations:
 
 ```yo ignore
 impl(
   Io,
   async : __yo_io_async,   // (action : Impl(FnOnce(io : Io) -> T)) -> Impl(Future(T))
   await : __yo_io_await,   // (fut : Impl(Future(T))) -> T
-  state : __yo_io_state,   // (fut : &Impl(Future(T))) -> FutureState
   spawn : __yo_io_spawn,   // (fut : Impl(Future(T))) -> JoinHandle(T)
   native : __yo_io_native  // () -> Io, called inside unsafe(...)
 );
@@ -443,10 +440,8 @@ main :: (fn(io : Io) -> unit)({
 export(main);
 ```
 
-`io.state(&f)` borrows the Future and may be called any number of times
-before it is consumed. A result that several tasks need is computed once and
-shared: await it in one place and share the value as `Rc(T)`, or send it
-through a channel.
+A result that several tasks need is computed once and shared: await it in one
+place and share the value as `Rc(T)`, or send it through a channel.
 
 ### Borrowing Futures
 
@@ -675,9 +670,9 @@ Future to `timeout` instead of spawning it first.
 | -1    | Completed — result is available                        | `FutureState.Completed` |
 | -2    | Aborted — cancelled, no result                        | `FutureState.Aborted`   |
 
-### Querying Future State
+### Querying a Task's State
 
-`io.state(future)` returns the current `FutureState` without blocking or starting the Future. This is useful for polling or diagnostics:
+A Future that was neither awaited nor spawned has not started, so it has no state to query. A spawned task answers through its `JoinHandle`: `handle.state()` returns the task's current `FutureState` without blocking. This is useful for polling or diagnostics:
 
 ```yo
 FutureState :: enum(
@@ -701,9 +696,6 @@ main :: (fn(io : Io) -> unit)({
     return(i32(42));
   });
 
-  // Before starting: Cold
-  assert(io.state(&task) == FutureState.Cold, "cold future is Cold");
-
   // Spawning consumes the future and runs it up to its `yield_now`; its handle
   // reads the task's state from then on.
   h := io.spawn(task);
@@ -720,10 +712,8 @@ export(main);
 
 **Key points:**
 
-- `io.state` is a **non-blocking**, **synchronous** read of the Future's internal state field
+- `handle.state()` is a **non-blocking**, **synchronous** read of the task's internal state field; it borrows the handle, so it may be called any number of times before `await` or `join` consumes it
 - Raw state machine values 1..N (intermediate suspend states) are all mapped to `FutureState.Running`
-- `io.state` does **not** start a cold Future — it only observes
-- Multiple `io.state` calls on the same Future are consistent
 
 ## State Machine Transformation
 

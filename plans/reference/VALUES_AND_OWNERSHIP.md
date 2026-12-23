@@ -314,8 +314,9 @@ There are three kinds of type:
   unless a type opts in under `pragma(Pragma.AllowUnsafe)`.
 - **Async is single-threaded per thread.** A started task never migrates, so a task's captures need no `Send` unless it
   is spawned onto another thread.
-- **A1. A future is a move-only value** (decision 13). `io.await(f)` and `io.spawn(f)` consume `f`, and `io.state(f)`
-  borrows it. `io.await` moves the result out, so a move-only result works. A future is awaited once.
+- **A1. A future is a move-only value** (decision 13). `io.await(f)` and `io.spawn(f)` consume `f`; a
+  future has no state query, since one that has not started is cold (VERDICTS-81 Q4; a spawned task answers through
+  `JoinHandle.state()`). `io.await` moves the result out, so a move-only result works. A future is awaited once.
 - **A2. A future may borrow, and is then restricted** (decision 14). A future borrows when its body captures a
   `&`/`&mut` parameter of a non-`Copy` type (or a borrow in its capture list). A borrowing future is awaited directly
   or through `timeout` or a two-way `select` (whose own future then borrows too), and is returned only when every place
@@ -349,8 +350,8 @@ There are three kinds of type:
 - **Views.** A range of a slice or a string is a projection with the receiver's origin: `&xs(a..b)` is a `&[T]`, and a
   range of a `str` is a `&str`.
 - **`static` is a checked origin** (VERDICTS-74). `&(T, static)` is a reference whose places live for the whole
-  program: string literals, and module-level immutable bindings. A non-static reference flowing into a `static` slot is
-  E0923.
+  program: string literals, module-level immutable bindings, and a lend of a `::` constant or a `comptime` parameter
+  (one static object per value, 2026-12-22). A non-static reference flowing into a `static` slot is E0923.
 
 - **`str` has no value spelling.** A string view is `&str`, or `&(str, static)` for a literal; a parameter, result,
   field, element or type argument spelled `str` is E0619. A range of a `str` (`&s(a..b)`) is a `&str` projection that

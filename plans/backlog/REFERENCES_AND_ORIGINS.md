@@ -2,6 +2,10 @@
 
 > **Trued 2026-11-07 (plans audit after VBD):** Status: ACTIVE design of decision 43 (2026-11-07): O1–O10 are authoritative. Landed: N0, N1 (#1641–#1806), N2a/N2b/N2b-r, N2g-0, N3-0, N3-1. Remaining inside VBD: G1 (v0.2.76) and G2 (v0.2.77, landed except the blanket `&T` impls, v0.2.78 per VERDICTS-49), G3 (v0.2.78). **Re-placed 2026-11-13 (VERDICTS-58 decision 9; schedule §5g):** N2c–N2f never landed in v0.2.77 (the container/cell wall, E0909, stands), and N2c–N2f, P4 and P5 are now post-VBD, the first items of `POST_VBD_PLAN.md`'s lane A (v0.2.80–v0.2.81): the audit recommends no new accepted surface before its clusters close, each such surface multiplies their positions, and v0.2.79's evaluator is reserved for the three-tree retype. They are walls, not gaps in the claim. Enforcement completeness and Rust parity live in BORROW_CHECKER_COMPLETENESS.md. Examples spelled `View(T, p)` read as decision 49's `&([T], p)`, and `Dyn` as a cell reads as `Box(Dyn(T, p))`. Move to plans/reference/ once G3 lands.
 
+**New accepted surface waits (2026-12-22, VERDICTS-130):** nothing widens what origins accept until step B3 of
+VERDICTS-130 runs: a loan-facts pass, nightly beside the checker, as its second opinion. The rest of N2 (N2c–N2f) waits for
+it, with P1b-2, P4 to P7 and the rest of P2 of `BORROW_CHECKER_COMPLETENESS.md`, and Origin projection (GitHub #2404).
+
 **Status: BACKLOG — the design of VALUES_BY_DEFAULT decision 43, amended
 2026-10-19 by the maintainer: references become FIRST-CLASS types
 parameterized by origins.** (U0 of the v0.2.91 N2 work landed 2026-12-18:
@@ -657,6 +661,44 @@ parameter):
   position (`impl_bound_origin_tie`, `src/evaluator/values/impl.yo`); a
   trait argument that occurs at two parameters of one member is two
   positions there, as two elided `&` in a `Fn(…)` are.
+- **O7-c. A trait argument and an associated type belong to the impl, not to a call** (added 2026-12-22,
+  VERDICTS-131).
+  1. **Reading.** An impl member is checked against the trait's member read at the impl: `Self`, the trait's
+     type arguments and every associated type of the entry are substituted, in whatever order the entry writes
+     them. The two signatures are then compared position by position as O7 says: each origin of the impl's
+     result is within the trait's at that position; a parameter position is equal.
+  2. **What a substituted position names.** An origin that arrived by that substitution is an origin of the impl
+     header: an origin parameter of the impl, the origins inside one of its type parameters, or `static`. It is
+     never the place lent to `self` or to another parameter of the member. Only a reference the trait's member
+     writes itself (`-> &T`, `-> Option(&(T, self))`) has a per-call origin (O2).
+  3. **Elision in an impl header.** The header is read like a signature. `Self` and the trait's arguments are
+     its inputs; the associated types are its outputs.
+     - An elided reference in a trait argument (`Pull(&i32)`) is a fresh origin parameter of the impl, one per
+       `&` written, that occurs nowhere else (O2's rule for a reference nested in a parameter; O7-b's "free"
+       origin; Rust's `impl<'a> Pull<&'a i32> for P`). It is rigid while the members are checked.
+     - An elided reference in an associated type (`Item : &i32`) names the union of the origins the inputs
+       carry (O2's rule for a result). On a type that carries none, that is `static`.
+     - An impl the compiler writes (a generator, a coroutine, a closure, a future) is an impl like any other:
+       its associated types name the origins the generated type carries.
+  4. **What a caller may assume.** Through a bound, a result position typed by a type variable or an associated
+     type (`E`, `I.Item`, `Option(E)`, `Self.Item`) holds the origins of what that variable stands for, and
+     nothing of the call: not the receiver's place, not another argument's. At a call of a generic function the
+     variable's origins are unified from the arguments and from the trait arguments and associated types of the
+     impls that satisfy its bounds, exactly where a member uses the variable in a parameter or under a `&mut` or
+     a cell (O3-3), by subset where it is used in results only.
+  5. **The diagnostic** is E0923 at the member: "the trait's `pull` returns `Option(E)`, and for this impl `E` is
+     `&i32`, which names no origin of a call; this member returns a borrow of `self`." Help: name what the result
+     borrows from in the header (`impl(generic(p : Origin), W(p), Tr(Item : &(i32, p), …))`), or return a value;
+     a member that lends its receiver's own storage needs a trait whose member writes the reference.
+
+  As built (v0.2.93): points 1 to 3 and 5, `_impl_member_header_origin_check`
+  (`src/evaluator/values/impl.yo`), beside the older whole-result check. Point 4 is
+  the call side and lands after it. Under a reference the trait's member writes itself, over a
+  receiver that alone carries an origin (`index : fn(self : &Self, i : usize) -> &Self.Output`,
+  `Output : Option(&String)`), an elided origin in the member's result is read as the header's: the place
+  lent lies in the receiver, so it holds what the receiver's type carries. Below a `&mut` this needs a header
+  with at most one origin. Two elided origins inside `Self` itself still
+  compare equal (`issues/2026-12-22-a-member-that-returns-self-may-lend-its-receivers-own-storage.md`).
 - **Closures.** A capture-list entry spells origins like a field:
   `{ y : &(T, y), z : &mut(T, z) }` — the closure's type carries them; a
   lent `Impl(Fn(...))` slot's own origin parameters must subsume the

@@ -29,6 +29,7 @@ json :: import("std/encoding/json");
   E_COMPOUND_ASSIGNMENT,
   E_MACRO_SIGNATURE,
   E_RECORD_SPREAD,
+  E_LONE_CARRIAGE_RETURN,
   E_VARIABLE_NOT_FOUND,
   E_ENUM_VARIANT_NOT_FOUND,
   E_MODULE_FIELD_NOT_FOUND,
@@ -374,6 +375,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "P :: struct(x : i32, y : i32);\nbump :: (fn(base : P) -> P)({\n  mut(q) := base;\n  q.x = i32(1);\n  q\n});\nexport(bump);\n",
       "`base` moves into `q` whole, and the assignment overwrites `x`; the other fields keep their values.",
       "`base` 整体移动到 `q` 中，赋值覆盖 `x`；其余字段保留原值。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_LONE_CARRIAGE_RETURN,
+      "carriage return outside a line end",
+      "行尾之外的回车符",
+      "A source file holds a carriage return (U+000D) that no line feed follows.",
+      "源文件中有一个后面没有换行符的回车符（U+000D）。",
+      "A source line ends at LF or at CR LF, and the compiler reads each CR LF as one LF, so a template that spans lines holds LF whatever line ends the file was saved with. Any other carriage return is this error wherever it stands: between two tokens, in a comment, in a string or a template, or at the end of the file. It is invisible in most editors, and some count it as a line end and some do not. For a carriage return on purpose, write the escape `\\r`; otherwise delete the character. The echoed source line shows it as `␍`. A file read by `comptime_read_file` is not source text: its bytes are kept as they are.",
+      "源代码的一行以 LF 或 CR LF 结尾，编译器把每个 CR LF 读作一个 LF，因此无论文件以哪种行尾保存，跨行的模板中都只有 LF。其他任何回车符无论出现在哪里都是此错误：两个记号之间、注释中、字符串或模板中，或文件末尾。它在大多数编辑器中不可见，有的编辑器把它算作行尾，有的则不算。确实需要回车符时，写转义 `\\r`；否则删除该字符。回显的源代码行把它显示为 `␍`。由 `comptime_read_file` 读取的文件不是源代码文本：其字节保持原样。",
+      "// `␍` stands for the carriage return character itself.\nGREETING :: \"hello␍world\";\nexport(GREETING);\n",
+      "GREETING :: \"hello\\rworld\";\nexport(GREETING);\n",
+      "`\\r` is the escape for a carriage return, and it is visible in the source.",
+      "`\\r` 是回车符的转义，在源代码中可见。"
     )
   );
   out.push(
@@ -908,8 +924,8 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "引用超出其声明的 origin",
       "A projection whose result spells its origin, `-> &(T, o)`, yields a place reached from a parameter the origin does not name; a trait impl declares a method result origin wider than its trait's; or a holder, result or parameter declared over the empty origin `static` receives a value that borrows a place.",
       "结果写出 origin 的投影 `-> &(T, o)` 产出的位置来自该 origin 未列出的参数；trait 的 impl 为方法结果声明了比 trait 更宽的 origin；或声明为空 origin `static` 的持有者、结果或参数收到了借用某个位置的值。",
-      "A result origin is the set of places the returned reference may point into. Elided, it is every reference parameter; spelled, it names the parameters (`-> &(T, xs)`) or origin parameters (`-> &(T, p)`) the result borrows, and a call freezes only those arguments. The body is checked against it: the place a projection yields must be reached from a parameter the origin names. An impl of a trait method may declare a narrower origin than the trait (a subset), never a wider one: callers through the trait, a `Dyn` included, rely on the trait's. The empty origin `static` names no place, so only values that borrow no place flow into it: a literal, a read of a `static`-typed place, or `&G` of an immutable module-level binding.",
-      "结果 origin 是返回的引用可能指向的位置集合。省略时它是所有引用参数；写出时它列出结果借用的参数（`-> &(T, xs)`）或 origin 参数（`-> &(T, p)`），调用只冻结这些实参。函数体按它检查：投影产出的位置必须来自 origin 列出的参数。trait 方法的 impl 可以声明比 trait 更窄的 origin（子集），不能更宽：通过 trait 调用的代码（包括 `Dyn`）依赖 trait 的 origin。",
+      "A result origin is the set of places the returned reference may point into. Elided, it is every reference parameter; spelled, it names the parameters (`-> &(T, xs)`) or origin parameters (`-> &(T, p)`) the result borrows, and a call freezes only those arguments. The body is checked against it: the place a projection yields must be reached from a parameter the origin names. An impl of a trait method may declare a narrower origin than the trait (a subset), never a wider one: callers through the trait, a `Dyn` included, rely on the trait's. Where the trait writes an associated type or a type argument (`next -> Option(Self.Item)`), it names origins of the impl's header, an origin parameter or `static`, never the place lent to `self`: such a member returns `&(T, p)` under `Item : &(T, p)`, or a value. The empty origin `static` names no place, so only values that borrow no place flow into it: a literal, a read of a `static`-typed place, or `&G` of an immutable module-level binding.",
+      "结果 origin 是返回的引用可能指向的位置集合。省略时它是所有引用参数；写出时它列出结果借用的参数（`-> &(T, xs)`）或 origin 参数（`-> &(T, p)`），调用只冻结这些实参。函数体按它检查：投影产出的位置必须来自 origin 列出的参数。trait 方法的 impl 可以声明比 trait 更窄的 origin（子集），不能更宽：通过 trait 调用的代码（包括 `Dyn`）依赖 trait 的 origin。trait 写关联类型或类型实参之处（`next -> Option(Self.Item)`），指名的是 impl 头部的 origin，即 origin 参数或 `static`，从不是借给 `self` 的位置：这样的成员在 `Item : &(T, p)` 之下返回 `&(T, p)`，或返回一个值。",
       "Pair :: struct(a : i32, b : i32);\npick :: (fn(s : &Pair, t : &Pair) -> &(i32, s))(&t.a);\nmain :: (fn() -> unit)({\n  p := Pair(a : i32(1), b : i32(2));\n  _ := pick(&p, &p);\n});\nexport(main);\n",
       "Pair :: struct(a : i32, b : i32);\npick :: (fn(s : &Pair, t : &Pair) -> &(i32, s))(&s.a);\nmain :: (fn() -> unit)({\n  p := Pair(a : i32(1), b : i32(2));\n  _ := pick(&p, &p);\n});\nexport(main);\n",
       "the result is declared to point into `s`, so its place must be reached from `s`.",
@@ -964,16 +980,16 @@ registry_entries :: (fn() -> ArrayList(Explain))({
   out.push(
     _mk_explain(
       E_SPEC_CONTEXT_CALL,
-      "a call that erased code cannot make",
-      "被擦除的代码不能进行的调用",
-      "A specification or a proof called a function with a contract, a specification called a lemma, or executable code called a lemma outside `ghost(...)`.",
-      "规约或证明调用了带契约的函数，规约调用了引理，或可执行代码在 `ghost(...)` 之外调用了引理。",
-      "Specifications (a `requires`, `ensures`, `invariant` or `decreases` clause, a `logic` function body, the right-hand side of `ghost(name := e)`, an `assert` in a verify-mode file) and proofs (a lemma body, a `ghost(...)` statement, a law's proof block) never run: they are erased, and a proved clause's run-time check is erased with them. A function with a contract is correct only for runs that return, because a function that never returns satisfies every `ensures`. Code that runs and reaches such a call never gets past it, but erased code that assumed its `ensures` would go on from a fact no run established. So a specification or a proof calls a `logic` function, or a function with no contract (its body is its meaning). A law's clauses are the exception: a law states a claim about contracts, and nothing can cite a law. A lemma is a proof step: executable code calls it only as the statement `ghost(lemma(args));`, a proof calls it bare, and a specification cannot call it at all; a law cites one in its proof block, `law(fn-type, { lemma(args); })`.",
-      "规约（`requires`、`ensures`、`invariant` 或 `decreases` 子句、`logic` 函数体、`ghost(name := e)` 的右侧、verify 模式文件中的 `assert`）与证明（引理体、`ghost(...)` 语句、law 的证明块）从不运行：它们会被擦除，已证明子句的运行时检查也随之擦除。带契约的函数只对能返回的运行才正确，因为永不返回的函数满足任何 `ensures`。运行中的代码到达这样的调用就不会越过它，而被擦除的代码若假设了它的 `ensures`，就会从一个没有任何运行确立过的事实继续推下去。因此规约或证明只调用 `logic` 函数，或不带契约的函数（其函数体就是其含义）。law 的子句是例外：law 陈述的是关于契约的断言，且没有任何东西能引用 law。引理是证明步骤：可执行代码只能以语句 `ghost(lemma(args));` 调用它，证明中直接调用，规约则完全不能调用；law 在其证明块中引用引理，即 `law(fn-type, { lemma(args); })`。",
+      "a call that a specification or a proof cannot make",
+      "规约或证明不能进行的调用",
+      "Code that never runs called a function with a contract, a contract called its own function, a specification called a lemma, or executable code called a lemma outside `ghost(...)`.",
+      "从不运行的代码调用了带契约的函数，契约调用了它自己的函数，规约调用了引理，或可执行代码在 `ghost(...)` 之外调用了引理。",
+      "A function with a contract is correct only for runs that return, because a function that never returns satisfies every `ensures`. A `requires` or an `ensures` that is asserted at run time, or an `assert`, makes the call, and nothing gets past it unless the call returns, so it may call such a function. Code that never runs may not, because it would go on from a fact no run established: a clause that cannot run (it quantifies, uses `==>` or a ghost collection, or calls a `logic` function), a loop's `invariant`, a `decreases`, a `logic` function body, the right-hand side of `ghost(name := e)`, a lemma body, a `ghost(...)` statement, a law's proof block. There, call a `logic` function, or a function with no contract (its body is its meaning). A law's clauses are the exception: a law states a claim about contracts, and nothing can cite a law. A contract does not call its own function, directly or through the contracts of the functions it calls: checking it would check it again, without end. A lemma is a proof step: executable code calls it only as the statement `ghost(lemma(args));`, a proof calls it bare, and a specification cannot call it at all; a law cites one in its proof block, `law(fn-type, { lemma(args); })`.",
+      "带契约的函数只对能返回的运行才正确，因为永不返回的函数满足任何 `ensures`。在运行时断言的 `requires` 或 `ensures`，以及 `assert`，会真正进行调用，调用不返回就不会越过它，所以它们可以调用这样的函数。从不运行的代码则不可以，因为它会从一个没有任何运行确立过的事实继续推下去：无法运行的子句（使用量词、`==>` 或幽灵集合，或调用 `logic` 函数）、循环的 `invariant`、`decreases`、`logic` 函数体、`ghost(name := e)` 的右侧、引理体、`ghost(...)` 语句、law 的证明块。在这些地方请调用 `logic` 函数，或不带契约的函数（其函数体就是其含义）。law 的子句是例外：law 陈述的是关于契约的断言，且没有任何东西能引用 law。契约不能调用它自己的函数，无论直接调用，还是通过它所调用函数的契约：检查它会再次检查它，没有尽头。引理是证明步骤：可执行代码只能以语句 `ghost(lemma(args));` 调用它，证明中直接调用，规约则完全不能调用；law 在其证明块中引用引理，即 `law(fn-type, { lemma(args); })`。",
+      "next :: (fn(x : i32, requires(x < i32(100)), ensures(r == (x + i32(1)))) -> (r : i32))(x + i32(1));\ntwo_more :: logic((fn(x : i32) -> i32)(next(next(x))));\nmain :: (fn() -> unit)({\n  _t := next(i32(1));\n});\nexport(main);\n",
       "next :: (fn(x : i32, requires(x < i32(100)), ensures(r == (x + i32(1)))) -> (r : i32))(x + i32(1));\ntwice :: (fn(x : i32, requires(x < i32(50)), ensures(r == next(next(x)))) -> (r : i32))(x + i32(2));\nmain :: (fn() -> unit)({\n  _t := twice(i32(1));\n});\nexport(main);\n",
-      "next :: (fn(x : i32) -> i32)(x + i32(1));\ntwice :: (fn(x : i32, requires(x < i32(50)), ensures(r == next(next(x)))) -> (r : i32))(x + i32(2));\nmain :: (fn() -> unit)({\n  _t := twice(i32(1));\n});\nexport(main);\n",
-      "With no contract, `next`'s body is its meaning, so the `ensures` may call it.",
-      "`next` 不带契约，其函数体就是其含义，因此 `ensures` 可以调用它。"
+      "A `logic` body never runs, so it cannot call `next`; `twice`'s `ensures` is asserted at run time, so it can.",
+      "`logic` 函数体从不运行，因此不能调用 `next`；`twice` 的 `ensures` 在运行时断言，因此可以。"
     )
   );
   out.push(

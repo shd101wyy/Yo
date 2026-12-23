@@ -122,7 +122,8 @@ for f in "$RUST_DIR"/*.rs; do
     rs=ACCEPT
   else
     # A rustc failure that is not a borrow-check verdict is a broken twin, not a REJECT.
-    if ! grep -qE 'error\[E0(499|502|503|505|506|507|515|521|597|716|382|381|373|713|594|596|384|510|712)\]|lifetime may not live long enough' "$OUT/rustc.log"; then
+    # (`item signature doesn't match` is a lifetime mismatch of an impl member with its trait's; types that differ are E0053.)
+    if ! grep -qE "error\[E0(499|502|503|505|506|507|515|521|597|716|382|381|373|713|594|596|384|510|712)\]|lifetime may not live long enough|item signature doesn't match" "$OUT/rustc.log"; then
       problem "$stem: rustc failed without a borrow-check error: $(grep -m1 '^error' "$OUT/rustc.log")"
       continue
     fi

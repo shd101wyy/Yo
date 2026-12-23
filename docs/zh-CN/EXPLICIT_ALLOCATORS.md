@@ -105,7 +105,10 @@ make_node :: (fn(name : i32, (alloc : Option(Allocator)) ?= .None) -> Rc(Node))(
 - `io.async` 任务的状态机（`io.spawn(f, alloc : .Some(a))` 放置被 spawn 的任务块），
 - 运行时自身的簿记（事件循环结构、线程池）。
 
-`Box.new`、`Rc.new` 和 `Arc.new` 都直接调用 `a` 的 `alloc`。
+`Box.new`、`Rc.new` 和 `Arc.new` 都直接调用 `a` 的 `alloc`。单元会记住 `a`：
+`Box.allocator(b)`、`Rc.allocator(h)` 和 `Arc.allocator(h)` 返回它；对全局分配器上的
+单元返回 `.None`。`Rc.make_mut` 和 `Arc.make_mut` 保持分配器不变：它们把句柄移到新单元
+时，新单元放在旧单元所在的分配器中。
 
 ## 容器
 
