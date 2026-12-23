@@ -46,6 +46,7 @@
 { emit_async_future_completion } :: import("./async-completion.yo");
 { generate_early_return_only_deferred_drop_expressions } :: import("./drop-dup.yo");
 { EvalValueNode, is_unknown_val } :: import("../../value.yo");
+{ trace_drop_at } :: import("../utils/drop-trace.yo");
 /// A shadowed name (a match-arm binding): its state-machine slot under the
 /// single-pass async lowering (`shadow_slots`), else its C local.
 _shadowed_name_code :: (fn(var_name : &String, context : &FunctionGenerationContext) -> String)({
@@ -465,6 +466,7 @@ _emit_loop_body_drops_before_exit :: (fn(context : &mut FunctionGenerationContex
                     Option(String).None
                   );
                   match(&guard_flag, .Some(flag) => context.base.emitter.emit_string_line(`${indent.clone()}if (!(${flag})) {`), .None => ());
+                  trace_drop_at("exit", exit_expr, &drop_expr);
                   drop_code := _call_generate_expr(&drop_expr, indent.clone(), context);
                   if(drop_code.len() > usize(0), {
                     mut(line) := indent.clone();
@@ -797,6 +799,7 @@ _generate_atom_read :: (fn(expr : &AstExpr, context : &mut FunctionGenerationCon
                 match(
                   dd.get(rdi).cloned(),
                   .Some(de) => {
+                    trace_drop_at("completion", expr, &de);
                     dc := _call_generate_expr(&de, indent.clone(), context);
                     if((dc.len() > usize(0)) && dc.contains("sm->"), {
                       context.base.emitter.emit_string_line(`${indent.clone()}${dc.clone()};`);
@@ -834,6 +837,7 @@ _generate_atom_read :: (fn(expr : &AstExpr, context : &mut FunctionGenerationCon
                   .None => Option(String).None
                 );
                 match(&guard_flag, .Some(flag) => context.base.emitter.emit_string_line(`${indent.clone()}if (!(${flag})) {`), .None => ());
+                trace_drop_at("completion", expr, &pe);
                 pc := _call_generate_expr(&pe, indent.clone(), context);
                 if((pc.len() > usize(0)) && pc.contains("sm->"), {
                   context.base.emitter.emit_string_line(`${indent.clone()}${pc.clone()};`);
