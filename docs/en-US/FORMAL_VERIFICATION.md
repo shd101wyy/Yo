@@ -853,7 +853,7 @@ The exit code is the verdict:
 
 | Code | Verdict | Meaning |
 | --- | --- | --- |
-| 0 | accepted | every declaration in the file holds |
+| 0 | accepted | every declaration in the file holds, except `unsafe` and `partial` ones, of which nothing is claimed |
 | 1 | refused | a declaration, or the file, breaks a rule; the line and the name are printed |
 | 2 | not judged | the kernel stopped at a limit of its own, or does not know the format |
 

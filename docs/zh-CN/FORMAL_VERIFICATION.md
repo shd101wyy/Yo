@@ -734,7 +734,7 @@ yo kernel check Nat.ndjson --axioms propext,Classical.choice,Quot.sound
 
 | 退出码 | 判定 | 含义 |
 | --- | --- | --- |
-| 0 | 已接受 | 文件中的每个声明都成立 |
+| 0 | 已接受 | 文件中的每个声明都成立；`unsafe` 和 `partial` 声明除外，对它们不作任何断言 |
 | 1 | 已拒绝 | 某个声明或文件本身违反了规则；会打印行号和名字 |
 | 2 | 未判定 | 内核到达了自身的限制，或不认识该格式 |
 
