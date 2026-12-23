@@ -657,7 +657,7 @@ _check_register_conflicts :: (
   fn(operands : &ArrayList(AsmOperand), tok : &Token, ensures(r.is_ok() || (operands.len() >= usize(2)))) -> (r : Result(unit, AnyError))
 )({
   arch := get_current_target().arch;
-  letters := ArrayList(Option(String)).new();
+  mut(letters) := ArrayList(Option(String)).new();
   for(operands.indices(), i => {
     letters.push(
       match(
@@ -670,9 +670,9 @@ _check_register_conflicts :: (
   for(operands.indices(), i => {
     for(usize(0) .. i, j => {
       same := match(
-        (&letters(i), &letters(j)),
-        (.Some(a), .Some(b)) => (a.* == b.*),
-        _ => false
+        &letters(i),
+        .Some(a) => match(&letters(j), .Some(b) => (a.* == b.*), .None => false),
+        .None => false
       );
       early := ((operands(i).kind != "lateout") && (operands(j).kind != "lateout"));
       late := (!_is_input_kind(&operands(i).kind) && !_is_input_kind(&operands(j).kind));
@@ -683,7 +683,7 @@ _check_register_conflicts :: (
               Box.new(
                 format_error_message(
                   tok,
-                  `Two asm operands hold the register "${operands(i).constraint.as_ref().unwrap_or(&String.new())}" at the same time. Only an \`in\` and a \`lateout\` can share a register; a register that is read and then written is one \`inout\`.`
+                  `Two asm operands hold the register "${operands(i).constraint.clone().unwrap_or(String.new())}" at the same time. Only an \`in\` and a \`lateout\` can share a register; a register that is read and then written is one \`inout\`.`
                 )
               )
             )
@@ -1230,12 +1230,12 @@ evaluate_global_asm :: (
       )
     )
   });
-  template := String.new();
-  (complete : bool) = true;
+  mut(template) := String.new();
+  (mut(complete) : bool) = true;
   for(args.indices(), i => {
     template_expr := args(i).clone();
     evaluated := try(evaluate_expression_raw(&template_expr, env, ctx));
-    (ok : bool) = false;
+    (mut(ok) : bool) = false;
     match(
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
       .Some(info) => match(

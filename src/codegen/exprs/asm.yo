@@ -22,7 +22,7 @@
 { asm_register_constraint } :: import("../../evaluator/builtins/asm.yo");
 { record_global_asm } :: import("../../expr-info.yo");
 { parse_raw_int } :: import("../../utils.yo");
-{ codegen_fatal_expr } :: import("../constants.yo");
+{ codegen_fatal } :: import("../constants.yo");
 { get_type_string, mark_needs_intel_asm_syntax } :: import("../utils/index.yo");
 { is_unit_type } :: import("../../types/guards.yo");
 { TypeValue } :: import("../../types/definitions.yo");
@@ -120,6 +120,10 @@ ParsedOperand :: struct(
 );
 derive(ParsedOperand, Clone);
 _is_out_kind :: (fn(kind : &String, ensures(!r || (kind.len() > usize(0)))) -> (r : bool))((kind.* == "out") || (kind.* == "lateout"));
+/// The byte at `i`, 0 past the end.
+_byte_at :: (fn(s : &String, i : usize, ensures((i < s.len()) || (r == u8(0)))) -> (r : u8))(
+  match(s.get_byte(i), .Some(b) => b, .None => u8(0))
+);
 /// Transform a Yo template to a GNU C one. `{name}` and `{N}` are the operand
 /// with that name or at that position among all operands as written:
 /// `%[__yo_opN]`, or the digits of a `const_val`. `{name:mod}` is `%m[__yo_opN]`.
@@ -130,12 +134,11 @@ _transform_template :: (fn(template : &String, operands : &ArrayList(ParsedOpera
   open_brace := if(_is_x86(arch), "%{", "{");
   close_brace := if(_is_x86(arch), "%}", "}");
   n := template.len();
-  byte := ((k : usize) => template.get_byte(k).copied().unwrap_or(u8(0)));
   (mut(i) : usize) = usize(0);
   while(i < n, {
-    c := byte(i);
+    c := _byte_at(template, i);
     cond(
-      ((c == u8(123)) && (byte(i + usize(1)) == u8(123))) => {
+      ((c == u8(123)) && (_byte_at(template, i + usize(1)) == u8(123))) => {
         result.push_str(open_brace);
         i = (i + usize(2));
       },
@@ -146,13 +149,13 @@ _transform_template :: (fn(template : &String, operands : &ArrayList(ParsedOpera
         mut(modifier) := String.new();
         (mut(seen_colon) : bool) = false;
         i = (i + usize(1));
-        while((i < n) && (byte(i) != u8(125)), {
+        while((i < n) && (_byte_at(template, i) != u8(125)), {
           cond(
-            seen_colon => modifier.push_byte(byte(i)),
-            (byte(i) == u8(58)) => {
+            seen_colon => modifier.push_byte(_byte_at(template, i)),
+            (_byte_at(template, i) == u8(58)) => {
               seen_colon = true;
             },
-            true => ref_str.push_byte(byte(i))
+            true => ref_str.push_byte(_byte_at(template, i))
           );
           i = (i + usize(1));
         });
@@ -161,7 +164,7 @@ _transform_template :: (fn(template : &String, operands : &ArrayList(ParsedOpera
       },
       (c == u8(125)) => {
         result.push_str(close_brace);
-        i = (i + if(byte(i + usize(1)) == u8(125), usize(2), usize(1)));
+        i = (i + if(_byte_at(template, i + usize(1)) == u8(125), usize(2), usize(1)));
       },
       (c == u8(37)) => {
         result.push_str("%%");
@@ -181,7 +184,7 @@ _operand_reference :: (
 )({
   position := ref_str.parse(usize).ok();
   for(operands.indices(), i => {
-    op := &operands(i);
+    op := operands.index(i);
     if(match(position, .Some(p) => (p == i), .None => match(&op.name, .Some(nm) => (nm.* == ref_str.*), .None => false)), {
       if(op.kind == "const_val", {
         return(op.c_expr.clone());
@@ -196,7 +199,8 @@ _operand_reference :: (
       return(`%${gcc_mod}[__yo_op${i}]`);
     });
   });
-  codegen_fatal_expr(`the asm placeholder {${ref_str}} names no operand`)
+  codegen_fatal(`the asm placeholder {${ref_str}} names no operand`);
+  String.from("%%")
 });
 _atom_value_cg :: (fn(e : &AstExpr) -> String)(
   match(e, Rc(.Atom(_, tok)) => tok.*.*.value.*.clone(), _ => String.from(""))
@@ -231,20 +235,23 @@ _cg_is_type_value :: (fn(e : &AstExpr, context : &FunctionGenerationContext) -> 
 );
 /// A `const_val`'s integer as the decimal digits an assembler reads.
 _const_val_digits :: (fn(e : &AstExpr, context : &FunctionGenerationContext, ensures(r.len() > usize(0))) -> (r : String))({
-  bits := match(
+  match(
     context.base.get_expr_info(e),
     .Some(info) => match(
       info.value(),
-      .Some(Rc(.IntLit(raw))) => parse_raw_int(raw).map(v => (v, raw.starts_with("-"))),
-      _ => .None
+      .Some(Rc(.IntLit(raw))) => match(
+        parse_raw_int(raw),
+        .Some(bits) => {
+          return(if(raw.starts_with("-"), bits.to_string(), u64(bits).to_string()));
+        },
+        .None => ()
+      ),
+      _ => ()
     ),
-    .None => .None
+    .None => ()
   );
-  match(
-    bits,
-    .Some((v, negative)) => if(negative, v.to_string(), u64(v).to_string()),
-    .None => codegen_fatal_expr(String.from("an asm const_val has no compile-time integer"))
-  )
+  codegen_fatal(String.from("an asm const_val has no compile-time integer"));
+  String.from("0")
 });
 /// Declare the C local `<prefix><n>` that holds an operand, with its initial
 /// value if it has one, and return its name.
@@ -252,13 +259,12 @@ _declare_asm_temp :: (
   fn(prefix : &(str, static), c_type : &String, init : &Option(String), indent : &String, context : &mut FunctionGenerationContext, ensures(r.starts_with("__asm_"))) -> (r : String)
 )({
   name := `__asm_${prefix}_${_next_asm_temp()}`;
-  context.base.emitter.emit_string_line(
-    match(
-      init,
-      .Some(v) => `${indent}${c_type} ${name} = ${v};`,
-      .None => `${indent}${c_type} ${name};`
-    )
+  line := match(
+    init,
+    .Some(v) => `${indent}${c_type} ${name} = ${v};`,
+    .None => `${indent}${c_type} ${name};`
   );
+  context.base.emitter.emit_string_line(&line);
   name
 });
 /// Constraint string from a constraint expr.
@@ -628,10 +634,10 @@ generate_asm :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGe
   // the block may write them before it has read every input. A `lateout` and an
   // `inlateout` promise that it does not, and may share an input's register. A
   // memory operand has no register to share, and GNU C refuses `+&m`.
-  output_parts := ArrayList(String).new();
-  input_parts := ArrayList(String).new();
+  mut(output_parts) := ArrayList(String).new();
+  mut(input_parts) := ArrayList(String).new();
   for(operands.indices(), oi => {
-    op := &operands(oi);
+    op := operands.index(oi);
     early := if(op.constraint == "m", "", "&");
     prefix := cond(
       (op.kind == "out") => `=${early}`,
@@ -705,7 +711,7 @@ generate_asm :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGe
   if(is_unit_type(&return_type), {
     return(String.new());
   });
-  return_exprs := ArrayList(String).new();
+  mut(return_exprs) := ArrayList(String).new();
   for(operands.indices(), oi => {
     if(operands(oi).in_value, {
       return_exprs.push(operands(oi).c_expr.clone());
@@ -737,7 +743,7 @@ generate_asm :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGe
 /// `global_asm()` in a function that is emitted: recorded for file scope
 /// (`emit_global_asms`, codegen-c.yo).
 generate_global_asm :: (fn(expr : &AstExpr, context : &FunctionGenerationContext) -> String)({
-  text := String.new();
+  mut(text) := String.new();
   args := _fn_call_args_cg(expr);
   for(args.indices(), i => {
     if(i > usize(0), {
@@ -747,7 +753,7 @@ generate_global_asm :: (fn(expr : &AstExpr, context : &FunctionGenerationContext
       _cg_comptime_str(&args(i), context),
       .Some(part) => text.push_str(part.as_str()),
       .None => {
-        codegen_fatal_expr(String.from("a global_asm argument has no compile-time string"));
+        codegen_fatal(String.from("a global_asm argument has no compile-time string"));
       }
     );
   });
