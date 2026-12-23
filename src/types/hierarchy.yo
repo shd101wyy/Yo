@@ -24,25 +24,44 @@ pragma(Pragma.AllowUnsafe);
 // (needed by _determine_type_universe which is defined before the function)
 // ---------------------------------------------------------------------------
 (mut(g_type_of_type_visited_fn) : Option((fn(ty : &TypeValue, visited : &ArrayList(String)) -> TypeValue))) = .None;
+/// The outermost path position whose name the name-cycle guard cut at in the
+/// walk so far; `usize.MAX` when it cut nowhere. A result with a cut above its
+/// own position depends on the path that led to it, so it is not memoized. A
+/// cut at or below its own position is inside the result, and depends on no
+/// path: that is what a type with a recursive component gives every type that
+/// holds it.
+(mut(g_universe_cut_at) : usize) = usize.MAX;
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
-/// Return true if `name` already appears in `visited`.
-_name_in_visited :: (fn(visited : &ArrayList(String), name : &String) -> bool)({
-  result := false;
-  i := usize(0);
+/// The position of `name` on the path `visited`. A name is pushed only when it
+/// is not on the path, so it has one position.
+_path_index_of :: (
+  fn(visited : &ArrayList(String), name : &String, ensures(match(r, .Some(at) => (at < visited.len()), .None => true))) -> (r : Option(usize))
+)({
+  (i : usize) = usize(0);
   while(i < visited.len(), {
-    elem := match(visited.get(i).cloned(), .Some(s) => s, .None => String.from(""));
-    cond(
-      (elem == name.*) => {
-        result = true;
-      },
-      true => ()
-    );
+    if(visited(i) == name.*, {
+      return(Option(usize).Some(i));
+    });
     i = (i + usize(1));
   });
-  result
+  Option(usize).None
 });
+/// The name-cycle guard: whether `name` is on the path `visited`. It records
+/// the cut's position in `g_universe_cut_at`.
+_cut_by_name_cycle :: (fn(visited : &ArrayList(String), name : &String, ensures(!r || (visited.len() > usize(0)))) -> (r : bool))(
+  match(
+    _path_index_of(visited, name),
+    .Some(at) => {
+      if(at < g_universe_cut_at, {
+        g_universe_cut_at = at;
+      });
+      true
+    },
+    .None => false
+  )
+);
 /// Return the larger of two `usize` values.
 _max_usize :: (fn(a : usize, b : usize) -> usize)(
   cond(
@@ -94,9 +113,6 @@ derive(_UniverseMemoEntry, Clone);
 /// universes. Nothing mutates a type object during one walk, so an identity
 /// hit is exact.
 (g_universe_memo : RefCell(HashMap(String, ArrayList(_UniverseMemoEntry)))) = RefCell(HashMap(String, ArrayList(_UniverseMemoEntry))).new(HashMap(String, ArrayList(_UniverseMemoEntry)).new());
-/// Set when the name-cycle guard answered for a type on the current path:
-/// a result computed under it depends on that path, so it is not memoized.
-(mut(g_universe_guard_fired) : bool) = false;
 _universe_memo_lookup :: (fn(key : &String, ty : &TypeValue) -> Option(TypeValue))({
   bucket := match(g_universe_memo.with({ key : &key.* }(m) => m.get(key).cloned()), .Some(b) => b, .None => return(Option(TypeValue).None));
   (i : usize) = usize(0);
@@ -113,25 +129,29 @@ _universe_memo_lookup :: (fn(key : &String, ty : &TypeValue) -> Option(TypeValue
   Option(TypeValue).None
 });
 /// Walk a named aggregate's fields with `name` pushed on the path, and
-/// memoize the result unless the cycle guard fired inside this walk. The
-/// guard flag is tracked per entry (saved, cleared, OR-ed back), so a cycle
-/// elsewhere in the walk does not stop unrelated entries from being memoized.
+/// memoize the result unless the cycle guard cut at a name above this one
+/// (`g_universe_cut_at`). The position is tracked per entry (saved, cleared,
+/// and the outer of the two put back), so a cycle elsewhere in the walk does
+/// not stop unrelated entries from being memoized.
 _universe_memo_compute :: (
   fn(key : &String, ty : &TypeValue, name : &String, fields : &ArrayList(TypeValue), visited : &ArrayList(String)) -> TypeValue
 )({
-  outer_fired := g_universe_guard_fired;
-  g_universe_guard_fired = false;
+  outer_cut := g_universe_cut_at;
+  g_universe_cut_at = usize.MAX;
   new_visited := visited.clone();
   new_visited.push(name.clone());
   r := _determine_type_universe(fields, &new_visited);
-  if(!g_universe_guard_fired, {
+  if(g_universe_cut_at >= visited.len(), {
+    g_universe_cut_at = usize.MAX;
     bucket := match(g_universe_memo.with({ key : &key.* }(m) => m.get(key.clone()).cloned()), .Some(b) => b, .None => ArrayList(_UniverseMemoEntry).new());
     bucket.push(_UniverseMemoEntry(ty : Rc.clone(ty), universe : Rc.clone(r)));
     key_owned := key.clone();
     bucket_owned := bucket.clone();
     _ := g_universe_memo.with_mut({ key_owned, bucket_owned }(m) => m.insert(key_owned.clone(), bucket_owned));
   });
-  g_universe_guard_fired = (g_universe_guard_fired || outer_fired);
+  if(outer_cut < g_universe_cut_at, {
+    g_universe_cut_at = outer_cut;
+  });
   r
 });
 /// The recursive universe walk. Within one top-level `type_of_type` call,
@@ -191,10 +211,7 @@ _universe_of :: (fn(ty : &TypeValue, visited : &ArrayList(String)) -> TypeValue)
     Rc(.Struct({ id : sid, name : sname, field_types : ftypes, is_source_namespace : s_sns })) =>
       cond(
         s_sns.* => Rc.new(TypeValueNode.TypeUni(usize(1))),
-        _name_in_visited(visited, &sname.*) => {
-          g_universe_guard_fired = true;
-          Rc.new(TypeValueNode.TypeUni(usize(0)))
-        },
+        _cut_by_name_cycle(visited, &sname.*) => Rc.new(TypeValueNode.TypeUni(usize(0))),
         true => {
           mk := `struct:${sid}`;
           match(
@@ -207,10 +224,7 @@ _universe_of :: (fn(ty : &TypeValue, visited : &ArrayList(String)) -> TypeValue)
     // EnumT: flatten all variant field types, then check the universe ------
     Rc(.EnumT(eid, ename, _, variant_fields, _, _, _, _, _, _)) =>
       cond(
-        _name_in_visited(visited, &ename.*) => {
-          g_universe_guard_fired = true;
-          Rc.new(TypeValueNode.TypeUni(usize(0)))
-        },
+        _cut_by_name_cycle(visited, &ename.*) => Rc.new(TypeValueNode.TypeUni(usize(0))),
         true => {
           mk2 := `enum:${eid}`;
           match(
@@ -239,10 +253,7 @@ _universe_of :: (fn(ty : &TypeValue, visited : &ArrayList(String)) -> TypeValue)
     // define same-named unions, so unions are not memoized.
     Rc(.Union(uname, _, ftypes)) =>
       cond(
-        _name_in_visited(visited, &uname.*) => {
-          g_universe_guard_fired = true;
-          Rc.new(TypeValueNode.TypeUni(usize(0)))
-        },
+        _cut_by_name_cycle(visited, &uname.*) => Rc.new(TypeValueNode.TypeUni(usize(0))),
         true => {
           new_visited := visited.clone();
           new_visited.push(uname.clone());
@@ -275,7 +286,7 @@ g_type_of_type_visited_fn =
 ///
 type_of_type :: (fn(ty : &TypeValue) -> TypeValue)({
   g_universe_memo.with_mut(m => m.clear());
-  g_universe_guard_fired = false;
+  g_universe_cut_at = usize.MAX;
   _universe_of(ty, ArrayList(String).new())
 });
 export(type_of_type);

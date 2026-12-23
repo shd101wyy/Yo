@@ -1,0 +1,16 @@
+// expect: E0912
+// `Two` holds two instances of one generic struct, `P(i32)` before `P(Holder)`, and only the
+// second borrows. A type walk that entered a generic struct once per definition would stop at
+// `P(i32)`, find no borrow, and accept the return of a reference to the dead local `y`.
+Holder :: struct(x : &i32);
+P :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+Two :: struct(a : P(i32), b : P(Holder));
+leak :: (fn(n : i32) -> Two)({
+  y := (n + i32(1));
+  Two(a : P(i32)(v : i32(1)), b : P(Holder)(v : Holder(x : &y)))
+});
+main :: (fn() -> unit)({
+  t := leak(i32(1));
+  _n := t.b.v.x.*;
+});
+export(main);

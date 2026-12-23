@@ -1002,7 +1002,8 @@ note_opaque_result_origins :: (fn(ft : &TypeValue, result_ty : &TypeValue) -> un
     return(());
   });
   ids := ArrayList(String).new();
-  _opaque_result_ids(result_ty, &mut ids, u32(0));
+  met := ArrayList(TypeValue).new();
+  _opaque_result_ids(result_ty, &mut ids, &mut met, u32(0));
   if(ids.len() == usize(0), {
     return(());
   });
@@ -1014,8 +1015,8 @@ note_opaque_result_origins :: (fn(ft : &TypeValue, result_ty : &TypeValue) -> un
   g_opaque_origins_exist = true;
   note_origin_types_exist();
 });
-_opaque_result_ids :: (fn(t : &TypeValue, out : &mut ArrayList(String), depth : u32) -> unit)({
-  if(depth > TYPE_WALK_MAX_DEPTH, {
+_opaque_result_ids :: (fn(t : &TypeValue, out : &mut ArrayList(String), met : &mut ArrayList(TypeValue), depth : u32) -> unit)({
+  if((depth > TYPE_WALK_MAX_DEPTH) || !first_type_visit(met, t), {
     return(());
   });
   match(
@@ -1023,17 +1024,17 @@ _opaque_result_ids :: (fn(t : &TypeValue, out : &mut ArrayList(String), depth : 
     Rc(.SomeT({ id : or_id })) => if(_is_opaque_iterator_like_result(t), {
       out.push(or_id.clone());
     }),
-    Rc(.ValueSlot(or_vs)) => recur(&or_vs.*, out, depth + u32(1)),
-    Rc(.Struct({ type_arguments : or_tas })) => _opaque_result_ids_list(&or_tas.*, out, depth),
-    Rc(.EnumT({ type_arguments : or_etas })) => _opaque_result_ids_list(&or_etas.*, out, depth),
-    Rc(.Tuple({ field_types : or_fts })) => _opaque_result_ids_list(&or_fts.*, out, depth),
+    Rc(.ValueSlot(or_vs)) => recur(&or_vs.*, out, met, depth + u32(1)),
+    Rc(.Struct({ type_arguments : or_tas })) => _opaque_result_ids_list(&or_tas.*, out, met, depth),
+    Rc(.EnumT({ type_arguments : or_etas })) => _opaque_result_ids_list(&or_etas.*, out, met, depth),
+    Rc(.Tuple({ field_types : or_fts })) => _opaque_result_ids_list(&or_fts.*, out, met, depth),
     _ => ()
   );
 });
-_opaque_result_ids_list :: (fn(ts : &SharedList(TypeValue), out : &mut ArrayList(String), depth : u32) -> unit)({
+_opaque_result_ids_list :: (fn(ts : &SharedList(TypeValue), out : &mut ArrayList(String), met : &mut ArrayList(TypeValue), depth : u32) -> unit)({
   (i : usize) = usize(0);
   while(i < ts.len(), i = (i + usize(1)), {
-    match(ts.get(i), .Some(x) => _opaque_result_ids(&x, out, depth + u32(1)), .None => ());
+    match(ts.get(i), .Some(x) => _opaque_result_ids(&x, out, met, depth + u32(1)), .None => ());
   });
 });
 /// The opaque value result `id` carries its callee's elided origin
