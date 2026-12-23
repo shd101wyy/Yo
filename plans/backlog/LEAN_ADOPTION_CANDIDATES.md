@@ -15,8 +15,8 @@ companion audits are [`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT
 (the adoptees' home) and
 [`K_FRAMEWORK_ENGINEERING_LESSONS.md`](K_FRAMEWORK_ENGINEERING_LESSONS.md)
 (the same shape for the K ecosystem);
-[`RUST_ADOPTION_CANDIDATES.md`](RUST_ADOPTION_CANDIDATES.md) and
-[`ZIG_ADOPTION_CANDIDATES.md`](ZIG_ADOPTION_CANDIDATES.md) carry the same
+[`RUST_ADOPTION_CANDIDATES.md`](../archive/RUST_ADOPTION_CANDIDATES.md) and
+[`ZIG_ADOPTION_CANDIDATES.md`](../archive/ZIG_ADOPTION_CANDIDATES.md) carry the same
 filter for their languages. Audited against Lean 4.35 / Mathlib / Lake
 (2026-10-14) and the Yo tree at `74cbea229`: every "Yo today" claim below
 was checked by read and grep on that tree; the Lean claims carry primary

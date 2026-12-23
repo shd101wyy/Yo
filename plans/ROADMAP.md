@@ -52,8 +52,8 @@ Six lanes, at most four at once
 - **A. Soundness.** [`TYPE_SYSTEM_SOUNDNESS`](backlog/TYPE_SYSTEM_SOUNDNESS.md);
   the walls VBD dropped in [`REFERENCES_AND_ORIGINS`](backlog/REFERENCES_AND_ORIGINS.md),
   then, after 0.3, scoped threads and lending iterators (P6, P7 of [`BORROW_CHECKER_COMPLETENESS`](backlog/BORROW_CHECKER_COMPLETENESS.md); #2404).
-  Generators ([`GENERATORS`](backlog/GENERATORS.md)): G-4 in v0.2.90. Coroutines
-  ([`COROUTINES`](backlog/COROUTINES.md)): C-1 and C-3 in v0.2.89, C-2 and
+  Generators ([`GENERATORS`](reference/GENERATORS.md)): G-4 in v0.2.90. Coroutines
+  ([`COROUTINES`](reference/COROUTINES.md)): C-1 and C-3 in v0.2.89, C-2 and
   C-4 in v0.2.90. Async generators
   ([`ASYNC_GENERATORS`](backlog/ASYNC_GENERATORS.md)): first after v0.3.0. Lexical handlers
   ([`LEXICAL_HANDLERS`](backlog/LEXICAL_HANDLERS.md)): a handler is a trait
@@ -62,7 +62,7 @@ Six lanes, at most four at once
   handler literal `impl(closure)` in v0.3.1 if its eval shows a gain; no new
   control mechanism. User derivation as shape forms
   ([`EXTENSIBLE_DERIVE`](backlog/EXTENSIBLE_DERIVE.md) RF-1b, v0.2.89).
-- **B. Runtime.** Allocation-free async ([`ALLOCATION_FREE_ASYNC`](backlog/ALLOCATION_FREE_ASYNC.md)),
+- **B. Runtime.** Allocation-free async ([`ALLOCATION_FREE_ASYNC`](reference/ALLOCATION_FREE_ASYNC.md)),
   `global_allocator`, and no libc by default
   ([`NO_LIBC_BY_DEFAULT`](backlog/NO_LIBC_BY_DEFAULT.md),
   [`ZIG_STYLE_ALLOCATORS`](backlog/ZIG_STYLE_ALLOCATORS.md)). A direct
@@ -78,7 +78,7 @@ Six lanes, at most four at once
   is no longer an item: after PROOF_KERNEL K0 no build runs a solver.
 - **D. Docs and agents.** An evals corpus
   ([`BEND_LAWS_AND_AGENT_LOOP_LESSONS`](backlog/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md)).
-  A SICP edition ([`SICP_IN_YO`](backlog/SICP_IN_YO.md), audited 2026-12-03)
+  A SICP edition ([`SICP_IN_YO`](archive/SICP_IN_YO.md), audited 2026-12-03)
   is feasible as a writing project and is **not scheduled**; its two
   prerequisites were filed as S2 bugs.
 - **E. Verification.** Contracts on every function, checked at run time

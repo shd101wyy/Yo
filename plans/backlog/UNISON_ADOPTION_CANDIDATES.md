@@ -1,12 +1,14 @@
 # What to take from Unison: adoption candidates checked against the tree
 
+> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** UN2 landed: F1 is fixed (#2539), so "fix F1 before v0.2.93" in §0 and §8 is done, and UN3's first half with it. F7 is out of date (`scripts/check-doc-blocks.py` runs in `test.yml`), and so is F6 (AGENTS.md names no `yo.lock` version any more). UN26 is built in part (doc-comment blocks are parsed in CI, not compiled and run). The other candidates are not built.
+
 **Status:** BACKLOG — research (Fable, 2026-12-16); nothing here is adopted until the maintainer decides each item. Written at the maintainer's request (a language-lessons study of Unison). Intended path: `plans/backlog/UNISON_ADOPTION_CANDIDATES.md`.
 
 **Fact base for the Yo claims below:** develop `f61993440` with the seed v0.2.89 (the study was checked on that older tree; nothing was rewritten for later ones).
 
 The Unison member of the candidate catalogues
-([`RUST_ADOPTION_CANDIDATES.md`](RUST_ADOPTION_CANDIDATES.md),
-[`ZIG_ADOPTION_CANDIDATES.md`](ZIG_ADOPTION_CANDIDATES.md),
+([`RUST_ADOPTION_CANDIDATES.md`](../archive/RUST_ADOPTION_CANDIDATES.md),
+[`ZIG_ADOPTION_CANDIDATES.md`](../archive/ZIG_ADOPTION_CANDIDATES.md),
 [`KOTLIN_ADOPTION_CANDIDATES.md`](KOTLIN_ADOPTION_CANDIDATES.md)), with the same
 filter (§0 of the Rust document) and the same discipline: every idea ends with
 a verdict and a slot, and the catalogue is pull-only (`POST_VBD_PLAN.md` rule 4).

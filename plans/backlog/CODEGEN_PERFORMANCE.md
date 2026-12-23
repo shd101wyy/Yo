@@ -1,12 +1,14 @@
 # Generated-code performance: closing the gap to Rust
 
+> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** One status: backlog and unscheduled; the "Status: ACTIVE" line below is old. Since the 2026-12-16 note one piece landed: CP1b's per-compiler LTO flag (#2577); the reason for `-fno-strict-aliasing` is still unrecorded. CP2g (erase proved std contracts in every build) and CP2a's Phase 3 need proofs in the build, so both wait for PROOF_KERNEL K6. Not built: CP0, CP1a, CP1c, CP2b, CP2f, CP2h, CP3a, CP3b. Text about the cycle collector (§0 cause 3, CP2e, CP0's counters) is history, and `mut(x) : T` is `x : &mut T`.
+>
 > **Trued 2026-12-16:** VBD closed in v0.2.82 and still no CP item has landed (no commit since 2026-10-10 names one). Unscheduled: [`POST_VBD_PLAN`](POST_VBD_PLAN.md) lane C, with no release in the roadmap.
 
 > **Trued 2026-11-07 (plans audit after VBD):** Status: deferred until VBD completes (maintainer: no perf work during VBD); nothing landed. Superseded in part 2026-11-07: CP2c and CP2e are void (decision 46 `Rc` read-only; decision 48 no collector), CP2d is built (`RefCell`), CP2b retargets to G2's `impl(&C, IntoIterator)` cursors, CP1a builds on `&mut T` (decision 43). Entry points after VBD: CP0, then CP2f.
 
 **Status: ACTIVE — measured 2026-10-10, nothing landed yet; CP0 then CP2f
 are the entry points.** Written 2026-10-08 at the maintainer's request,
-alongside [`RUST_REFERENCE_PATTERNS.md`](RUST_REFERENCE_PATTERNS.md)'s
+alongside [`RUST_REFERENCE_PATTERNS.md`](../archive/RUST_REFERENCE_PATTERNS.md)'s
 §12, parked in `backlog/` on 2026-10-08 and moved to the active set on
 2026-10-10 by the maintainer's call, once the first measurements (§0.1)
 re-ordered its levers. The async runtime's performance

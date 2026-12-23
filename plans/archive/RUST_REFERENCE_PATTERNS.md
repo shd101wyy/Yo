@@ -1,5 +1,7 @@
 # Rust reference-in-structure patterns in post-VBD Yo
 
+> **Archived 2026-12-22 (backlog cleanup, checked against `origin/develop` `3a4b8df9ab`): superseded, do not copy code from it.** Of its 32 pattern sections, 11 still hold, 6 use old spellings (`View(T)`, `Cursor`), and 15 are wrong today (a guard-valued `Mutex`, `RefCell.get_mut`, `with_allocator`, "no slice type", "no `Weak`", `ToString`, `dyn(v)` of a plain value, the cycle collector). The living text is `docs/en-US/OWNERSHIP_AND_BORROWING.md`, "Coming from Rust", which is a concept table and does not yet have these shapes; rewriting them there is carried as a docs item in [`LANGUAGE_FEATURE_CANDIDATES`](../backlog/LANGUAGE_FEATURE_CANDIDATES.md) §9.
+
 > **Trued 2026-11-07 (plans audit after VBD):** Status: BACKLOG reference catalog, re-checked 2026-11-07. §4.1 and the collector rows are superseded by decision 48: `Weak`/`ArcWeak` exist and cycles leak. `View(T, p)` reads as decision 49's `&([T], p)`/`&str`. It graduates into the docs porting guide (both languages) with OWNERSHIP_AND_BORROWING_DOC_DRAFT once G2 (v0.2.77) and decision 49 S2 (v0.2.78) land, and is then archived.
 
 > **Swept 2026-12-11 (VERDICTS-108 §7.3, GitHub #2406).** The graduation trigger above has fired (G2 and decision 49 S2 landed), but the doc stays here: `docs/en-US/OWNERSHIP_AND_BORROWING.md` "Coming from Rust" is a 16-row concept table (parameters, borrows, `.*`, origins, a struct holding a reference, copy and move, `Rc`/`Arc`, `RefCell`, closures, trait objects, `Pin`, `BoxFuture`) and covers none of this catalog's shapes (§§2–14), so archiving would lose them. **Premise stale, re-decide**, each statement checked against `origin/develop` 2026-12-11: §2.2 "`String.as_str` is removed at V2b" (`as_str` exists, `std/string/string.yo`); §2.4 "Yo has no slice type" (`&[T]` landed, decision 49; `ArrayList.as_slice` returns one); §3.2 and §13 present `m.lock()` and `LockGuard(T, p)` (`Mutex` is guardless: `with_lock`, `std/sync/mutex.yo`); §4.1 "Yo has no `Weak`" (`Weak` landed, `docs/en-US/WEAK.md`), and its citation of `docs/en-US/CYCLE_COLLECTION.md` (the page does not exist); §13 "`Cell<T>` disappears" (`Cell(T)` exists, `std/sync/cell.yo`). The rest of the catalog was not re-verified.
@@ -14,7 +16,7 @@ what does it cost?**
 It describes the model **at V5 with decisions 41–43 landed**: every
 declared type a value, sharing spelled `Rc`/`Arc`, the dynamic exclusivity
 check spelled `RefCell(T)`, references as first-class `&(T, p)` types
-parameterized by origins ([`REFERENCES_AND_ORIGINS.md`](REFERENCES_AND_ORIGINS.md),
+parameterized by origins ([`REFERENCES_AND_ORIGINS.md`](../backlog/REFERENCES_AND_ORIGINS.md),
 O1–O10; rewritten to that design on 2026-10-20 — the R1–R7 rules it cited
 before are the superseded `depends` design). Sections that depend on that design or on V2b say so. At V5
 this document is the seed of the user-facing porting guide (`docs/en-US/`
@@ -540,7 +542,7 @@ decision — and in Yo it is the explicit allocator of
 [`EXPLICIT_ALLOCATORS.md`](../reference/EXPLICIT_ALLOCATORS.md) and
 VALUES_BY_DEFAULT §3.11. (`std/arena`'s one-region `Arena` was deleted
 2026-10-24; the bump arena is re-planned as
-[`ZIG_STYLE_ALLOCATORS.md`](ZIG_STYLE_ALLOCATORS.md) A3's `ArenaAllocator`.
+[`ZIG_STYLE_ALLOCATORS.md`](../backlog/ZIG_STYLE_ALLOCATORS.md) A3's `ArenaAllocator`.
 Below, `a` is any `Allocator` value.)
 
 ```yo
@@ -757,7 +759,7 @@ handles := chunks.into_iter().map(c => Thread.spawn({ c }(io : Io) => reduce(c))
   2026-10-21): restructure with `Arc`, rebuild into `Send` values, or
   serialize. `Rc.try_unwrap` takes the value out of a uniquely held `Rc`.
 - **Not yet decided:** a `par_map`/`par_join` std layer is
-  [`LANGUAGE_FEATURE_CANDIDATES.md`](LANGUAGE_FEATURE_CANDIDATES.md) §1,
+  [`LANGUAGE_FEATURE_CANDIDATES.md`](../backlog/LANGUAGE_FEATURE_CANDIDATES.md) §1,
   whose open question is exactly this section — whether `Arc` sharing plus
   owned chunks covers rayon's real workloads. A borrowing scoped spawn is
   decision 43's recorded trigger 2 (design note §3.1): a scope whose join
