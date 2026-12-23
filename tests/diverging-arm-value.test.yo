@@ -1,0 +1,207 @@
+//! An arm whose value is a nested construct that always leaves (every arm of it
+//! returns, breaks, continues or panics) has no value to store: the outer
+//! construct's result is the other arms' value, whatever type the inner one
+//! returns.
+//! issues/fixed/2026-12-24-a-nested-match-whose-arms-all-return-as-an-arms-value-is-invalid-c.md
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ assert, panic } :: import("std/assert");
+
+(mut(g_drops) : i32) = i32(0);
+D :: struct(n : i32);
+impl(
+  D,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      g_drops = (g_drops + self.n);
+    })
+  )
+);
+_same :: (fn(x : i32) -> i32)(x);
+_nothing :: (fn() -> unit)(());
+_list :: (fn(a : i32, b : i32, c : i32) -> ArrayList(i32))({
+  mut(out) := ArrayList(i32).new();
+  out.push(a);
+  out.push(b);
+  out.push(c);
+  out
+});
+_text :: (fn(r : Result(String, String)) -> String)(
+  match(r, .Ok(s) => `ok ${s}`, .Err(e) => `err ${e}`)
+);
+
+/// The outer construct is a `match`; the inner one a `match`, a `cond`, an
+/// `if`, a block and two levels.
+_match_of :: (fn(form : i32, a : Option(i32), b : Option(i32)) -> Result(String, String))({
+  _k := D(n : i32(1));
+  if(form == i32(0), {
+    v := match(a, .Some(x) => x, .None => match(b, .Some(_) => return(.Ok(String.from("b"))), .None => return(.Err(String.from("none")))));
+    return(.Ok(`${v}`));
+  });
+  if(form == i32(1), {
+    v := match(a, .Some(x) => x, .None => cond(b.is_some() => return(.Ok(String.from("b"))), true => return(.Err(String.from("none")))));
+    return(.Ok(`${v}`));
+  });
+  if(form == i32(2), {
+    v := match(a, .Some(x) => x, .None => if(b.is_some(), return(.Ok(String.from("b"))), return(.Err(String.from("none")))));
+    return(.Ok(`${v}`));
+  });
+  if(form == i32(3), {
+    v := match(
+      a,
+      .Some(x) => x,
+      .None => {
+        _inner := D(n : i32(10));
+        match(b, .Some(_) => return(.Ok(String.from("b"))), .None => return(.Err(String.from("none"))))
+      }
+    );
+    return(.Ok(`${v}`));
+  });
+  v := match(
+    a,
+    .Some(x) => x,
+    .None => match(
+      b,
+      .Some(n) => cond((n > i32(100)) => return(.Ok(String.from("big"))), true => return(.Ok(String.from("b")))),
+      .None => {
+        _inner := D(n : i32(10));
+        return(.Err(String.from("none")))
+      }
+    )
+  );
+  .Ok(`${v}`)
+});
+/// The outer construct is a `cond`.
+_cond_of :: (fn(form : i32, a : Option(i32), b : Option(i32)) -> Result(String, String))({
+  _k := D(n : i32(1));
+  if(form == i32(0), {
+    v := cond(a.is_some() => i32(1), true => match(b, .Some(_) => return(.Ok(String.from("b"))), .None => return(.Err(String.from("none")))));
+    return(.Ok(`${v}`));
+  });
+  if(form == i32(1), {
+    v := cond(a.is_some() => i32(1), true => cond(b.is_some() => return(.Ok(String.from("b"))), true => return(.Err(String.from("none")))));
+    return(.Ok(`${v}`));
+  });
+  if(form == i32(2), {
+    v := if(a.is_some(), i32(1), if(b.is_some(), return(.Ok(String.from("b"))), return(.Err(String.from("none")))));
+    return(.Ok(`${v}`));
+  });
+  if(form == i32(3), {
+    v := if(a.is_some(), i32(1), {
+      _inner := D(n : i32(10));
+      match(b, .Some(_) => return(.Ok(String.from("b"))), .None => return(.Err(String.from("none"))))
+    });
+    return(.Ok(`${v}`));
+  });
+  v := cond(
+    a.is_some() => i32(1),
+    true => {
+      _nothing();
+      cond(
+        b.is_some() => return(.Ok(String.from("b"))),
+        true => {
+          _inner := D(n : i32(10));
+          return(.Err(String.from("none")))
+        }
+      )
+    }
+  );
+  .Ok(`${v}`)
+});
+/// The drops of the exits through `_inner`, over the five forms.
+_expect_drops :: (fn(expected : i32) -> unit)({
+  got := g_drops;
+  g_drops = i32(0);
+  assert(got == expected, "each local is dropped once on every path");
+});
+test("a match arm whose value is a construct that always returns", {
+  (mut(form) : i32) = i32(0);
+  while(form < i32(5), form = (form + i32(1)), {
+    assert(_text(_match_of(form, .Some(i32(1)), .None)) == "ok 1", "the value arm");
+    _expect_drops(i32(1));
+    assert(_text(_match_of(form, .None, .Some(i32(2)))) == "ok b", "the first exit");
+    _expect_drops(if(form == i32(3), i32(11), i32(1)));
+    assert(_text(_match_of(form, .None, .None)) == "err none", "the second exit");
+    _expect_drops(if(form >= i32(3), i32(11), i32(1)));
+  });
+});
+test("a cond arm whose value is a construct that always returns", {
+  (mut(form) : i32) = i32(0);
+  while(form < i32(5), form = (form + i32(1)), {
+    assert(_text(_cond_of(form, .Some(i32(1)), .None)) == "ok 1", "the value arm");
+    _expect_drops(i32(1));
+    assert(_text(_cond_of(form, .None, .Some(i32(2)))) == "ok b", "the first exit");
+    _expect_drops(if(form == i32(3), i32(11), i32(1)));
+    assert(_text(_cond_of(form, .None, .None)) == "err none", "the second exit");
+    _expect_drops(if(form >= i32(3), i32(11), i32(1)));
+  });
+});
+
+/// The value is an operand, and an owned one: the other arm's `String` is
+/// stored and dropped once.
+_joined :: (fn(a : Option(String), b : Option(i32)) -> i32)({
+  s := `<${match(a, .Some(x) => x, .None => match(b, .Some(n) => return(n), .None => return(i32(-1))))}>`;
+  i32(s.len())
+});
+_argument :: (fn(a : Option(i32), b : Option(i32)) -> String)({
+  n := _same(match(a, .Some(x) => x, .None => cond(b.is_some() => return(String.from("b")), true => return(String.from("none")))));
+  `${n}`
+});
+test("the value is an operand", {
+  assert(_joined(.Some(String.from("abc")), .None) == i32(5), "the owned value");
+  assert(_joined(.None, .Some(i32(7))) == i32(7), "the first exit");
+  assert(_joined(.None, .None) == i32(-1), "the second exit");
+  assert(_argument(.Some(i32(4)), .None) == "4", "the argument");
+  assert(_argument(.None, .Some(i32(7))) == "b", "the first exit");
+  assert(_argument(.None, .None) == "none", "the second exit");
+});
+
+/// Exits of different kinds: a `break`, a `continue`, a `return` and a panic.
+_sum :: (fn(xs : &ArrayList(i32)) -> String)({
+  (mut(sum) : i32) = i32(0);
+  (mut(i) : usize) = usize(0);
+  while(i < xs.len(), i = (i + usize(1)), {
+    x := xs(i);
+    v := match(
+      x,
+      1 => x,
+      2 => x,
+      _ => cond(
+        (x == i32(3)) => continue,
+        (x == i32(4)) => break,
+        (x == i32(5)) => return(`five after ${sum}`),
+        true => panic("not reached")
+      )
+    );
+    sum = (sum + v);
+  });
+  `${sum}`
+});
+_until :: (fn(xs : &ArrayList(i32)) -> String)({
+  (mut(sum) : i32) = i32(0);
+  (mut(i) : usize) = usize(0);
+  while(i < xs.len(), i = (i + usize(1)), {
+    v := cond(
+      (xs(i) < i32(3)) => xs(i),
+      true => match(
+        xs(i),
+        3 => return(`three after ${sum}`),
+        _ => {
+          _inner := D(n : i32(10));
+          break;
+        }
+      )
+    );
+    sum = (sum + v);
+  });
+  `${sum}`
+});
+test("exits of different kinds", {
+  assert(_sum(&_list(i32(1), i32(3), i32(2))) == "3", "continue");
+  assert(_sum(&_list(i32(1), i32(4), i32(2))) == "1", "break");
+  assert(_sum(&_list(i32(1), i32(5), i32(2))) == "five after 1", "return");
+  assert(_until(&_list(i32(1), i32(3), i32(1))) == "three after 1", "return");
+  _expect_drops(i32(0));
+  assert(_until(&_list(i32(1), i32(2), i32(4))) == "3", "break");
+  _expect_drops(i32(10));
+});
