@@ -3,11 +3,17 @@
 **Severity:** S1 — a program that type-checks holds a value outside its element type, with no Yo diagnostic: a `u8` element prints 300.
 
 - Filed: 2026-12-22 (lane `v92-comptime-int`, a probe of every slot a compile-time integer can reach). An old defect, present in v0.2.91; the lane does not change it.
-- Status: open.
+- Status: fixed 2026-12-23 on `v0293/comptime-slots`.
+
+## Fix
+
+The cause above holds for a binding, an assignment and a field; the other slots never called `comptime_numeric_slot_type` (a parameter, a return, a `cond`/`match` arm, a nested element, an enum payload, a default value and a compile-time function's result each have their own path), and valid constants were broken there too: `f(B)` with `B :: [1, 2]` did not compile as C, and `(fn(comptime(n) : comptime_int) -> comptime(Array(u8, 2)))([n, n])` called with 300 gave 44. Every slot evaluates its value with the slot's type as the expected type, so the rule sits there once: `adopt_comptime_slot_type` (`src/evaluator/values/integer.yo`), applied by the raw evaluator, checks each element (E1102) and gives the constant the slot's type. `are_types_compatible` no longer lets an array of untyped elements flow into a typed one, so a slot that did not apply the rule would be a type error, never a wrong value.
+
+Tests: `tests/comptime-slots.test.yo`.
 
 ## Symptom
 
-The reproducer is [`issues/repros/2026-12-22-an-array-constant-of-untyped-integers-keeps-its-i32-elements-in-a-typed-array-slot.yo`](repros/2026-12-22-an-array-constant-of-untyped-integers-keeps-its-i32-elements-in-a-typed-array-slot.yo):
+The reproducer is [`issues/repros/2026-12-22-an-array-constant-of-untyped-integers-keeps-its-i32-elements-in-a-typed-array-slot.yo`](../repros/2026-12-22-an-array-constant-of-untyped-integers-keeps-its-i32-elements-in-a-typed-array-slot.yo):
 
 ```yo
 { println } :: import("std/fmt");
@@ -36,7 +42,7 @@ The same constant in other typed slots, on a stage 1 of `2551421864` (with `B ::
 - as the argument of a parameter `a : Array(u8, 2)`, the C compiler rejects the program: `used type 'Array_uint8_t_2' where arithmetic or pointer type is required`;
 - as the `Array(u8, 2)` field of a struct constructor, the element prints 44.
 
-An array literal written in the slot, `(x : Array(u8, 2)) = [K, K]`, is a different path and is range-checked ([`issues/fixed/2026-12-22-an-array-literals-constant-element-is-not-range-checked.md`](fixed/2026-12-22-an-array-literals-constant-element-is-not-range-checked.md)).
+An array literal written in the slot, `(x : Array(u8, 2)) = [K, K]`, is a different path and is range-checked ([`issues/fixed/2026-12-22-an-array-literals-constant-element-is-not-range-checked.md`](2026-12-22-an-array-literals-constant-element-is-not-range-checked.md)).
 
 ## Root cause
 
