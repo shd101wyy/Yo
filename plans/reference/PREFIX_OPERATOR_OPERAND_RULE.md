@@ -73,6 +73,15 @@ operator ranking, so Yo's no-precedence philosophy is untouched.
 .(Circle)(1, 2) // ≡ .Circle(1, 2)   — parens around a single primary are a no-op
 ```
 
+**The marker of an arrow literal** (2026-12-23). `&` and `&mut` in front of a
+`=>` or `->` literal lend the literal, not its parameters: `&mut { c }(x) => b`
+is `&mut ({ c }(x) => b)`, and `&x => b`, `&() => b`, `&(x, y) => b` are
+`&(x => b)`, `&(() => b)`, `&((x, y) => b)`. The parser still gives the marker
+one operand; the desugar pass (`_regroup_marked_arrow_literal`, `src/expr.yo`)
+moves it over the arrow. The arms of `cond` and `match` and the handle of `for`
+are not literals and are left alone, as is a function type
+(`&fn(x : T) -> U`).
+
 ### The ambiguity question
 
 `-1 + 2` could in principle be `-(1 + 2)` or `-(1) + 2`. Rule 1 eliminates this

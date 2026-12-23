@@ -1,5 +1,7 @@
 # Comptime-only metaprogramming — the audit, the additions, and the Lisp proof
 
+> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** Since the 2026-12-16 note: C5 landed in full in v0.2.92 ([`VERDICTS-126`](../verdicts/VERDICTS-126-comptime-int-unbounded.md): a `comptime_int` is exact at any size, and E0952 is the compiler's limit of `2^65536`, #2635; `<<`, `>>`, `&`, `|`, `^` and `~` on untyped constants are `comptime_int`'s own, #2648; one S2 remainder is open, `issues/2026-12-21-a-typed-comptime-slot-keeps-a-comptime-int-constants-type-and-text.md`), and C5's "`std` has no big-integer support today" is false since `std/big-nat.yo` (#2609). §1.1's storage exclusion is still open (`issues/2026-11-08-value-collections-that-own-heap-memory-derive-comptime.md`) and still comes before C4. Not built: C1, C2, C4, C7, C8 and §4's Lisp test. `for` is a builtin form, not a macro (G8's wording).
+>
 > **Trued 2026-12-16:** no longer "not started": C6 landed (Generation A in v0.2.88, #2424; Generation B in v0.2.89, #2478). Part C of the macro removal, which §2 and §5 plan around, was superseded by [`REMOVE_MACROS`](../reference/REMOVE_MACROS.md), whose RM-3 deleted the quote layer and `comptime_eval` in v0.2.87: C3 (AST construction over `Expr`) and §2's `comptime_eval` restriction rest on a premise that is gone, re-decide them before any work. No builtin of C1, C2, C4, C5, C7 or C8 is in `src/` or `std/`; C9 stays parked.
 
 > **Trued 2026-11-07 (plans audit after VBD):** BACKLOG, not started (re-checked 2026-11-07). The release pins in §5 predate the v0.2.75 split: macro Part C is v0.2.76 and V5 Generation B v0.2.77. Before C4, verify the §1.1 storage exclusion, since ArrayList/String/HashMap became values in v0.2.74 (B8–B9).
@@ -280,7 +282,7 @@ largest existing proof that comptime Yo orchestrates real work.
 | G2 | `ComptimeList(T)` is the only container; no map — `ComptimeValue.Table` is parallel lists with an O(n) recursive scan; mutually recursive value shapes are inexpressible, so even a `ComptimeEntry` struct is rejected | `std/prelude.yo:7679-7732` (the doc comment says why) |
 | G3 | `Expr` values can be inspected but not constructed; no atom-text/kind query, no infix flag, no token/position exposure; a computed atom (a field or variant name) and a variable-shape body can only be built by parsing a string (conditional shapes come from `cond` over `quote` templates); `__yo_expr_to_string` → `__yo_comptime_string_to_expr` round-trip is untested | §1.5 |
 | G4 | `comptime_fn` promotion is gated on the return type only: `int`/`usize`/`isize` → `comptime_int`, floats → `comptime_float`, `comptime_str` passes through; a `bool`, `str`, struct, tuple, array, enum or `Option`/`Result` return is unpromotable, so "one spelling, both worlds" (CTFE.md's headline) holds only for arithmetic. Parameters of any non-runtime-only type (structs included) already promote | `src/evaluator/ctfe/ctfe_analysis.yo:67-81`, :89-120 (return only), :415-421 (parameters) |
-| G5 | `comptime_int` is an `i64` pattern: `u64.MAX` folds to `-1`; unsigned division/compare above `i64.MAX` needed per-type fixes and the overflow check is on the `i64` value | `plans/backlog/ZIG_ADOPTION_CANDIDATES.md` Z3 |
+| G5 | `comptime_int` is an `i64` pattern: `u64.MAX` folds to `-1`; unsigned division/compare above `i64.MAX` needed per-type fixes and the overflow check is on the `i64` value | `plans/archive/ZIG_ADOPTION_CANDIDATES.md` Z3 |
 | G6 | No `source_location()` — comptime diagnostics and generated code cannot cite where they came from; `comptime_assert` messages are closed strings | no such builtin (`src/expr.yo` BF_ list); Z4 |
 | G7 | No explicit CTFE budget API; the knobs are env/flag only (fuel 10 000, wall clock) | §1.3; Z8 |
 | G8 | No comptime iteration sugar: walking a `ComptimeList` or a type's fields inside a body hand-rolls recursion (`__yo_comptime_fold_range`) or a `while(comptime(...))` cursor. `for` over a `ComptimeList` is rejected today: E0610 (no `into_iter` on `ComptimeList`) in a runtime body, E1104 (the `for` macro's runtime `:=`) in a comptime body; B1's desugar also goes through `into_iter`, so it changes nothing here | the `for` macro's `into_iter()` call, `std/prelude.yo:10798`/`:10815`; `ComptimeList`'s only impls are `Comptime`/`Acyclic` (:7625-7626); Z7 |
@@ -722,7 +724,7 @@ Docs: each landed item extends `docs/en-US/CTFE.md` + `docs/zh-CN/CTFE.md`
   `comptime_print` — yes; 2: force-runtime evaluation — no; 3: `comptime_str`
   as comptime-known `str` — the `Comptime` trait already draws this line) are
   answered by this audit.
-- **`plans/backlog/ZIG_ADOPTION_CANDIDATES.md`**: four items are consumed
+- **`plans/archive/ZIG_ADOPTION_CANDIDATES.md`**: four items are consumed
   here, three of them with departures from their recorded verdicts. Z3 (→ C5)
   as recorded. Z4 (→ C6) keeps its runtime-usable shape; C6 adds Z11's leak
   table and the comptime consumers. Z7 (→ C8): its verdict was a prelude

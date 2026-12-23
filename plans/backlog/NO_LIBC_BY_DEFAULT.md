@@ -1,5 +1,7 @@
 # No libc by default: a Yo program links nothing it did not bring
 
+> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** Still not started: there is no `--libc` flag and no `__yo_os` seam. §0's condition "nothing starts before VBD is finished" no longer blocks (VBD closed in v0.2.82). P3 and P7 are std-only and close four open S2 issues: `issues/json-stringify-renders-numbers-with-percent-g-and-loses-them.md`, `issues/stddoc-str-string-builder-write-f64-truncates.md`, `issues/stddoc-io-dns-resolution-blocks-the-event-loop.md`, `issues/stddoc-io-dns-lookup-host-returns-duplicate-addresses.md`. P1's gate says "RC corpus": read it as the leak and ownership tests.
+>
 > **Trued 2026-11-07 (plans audit after VBD):** Status: BACKLOG design (2026-10-22), not started; sequenced after VBD as IO-1a → TP-1 → IO-1b → P0 (VERDICTS-32, 2026-11-07). P3 and P7 are std-only and may start any time. Updated 2026-11-07: the collector and `--cycle-collector` are gone (W6a/W6b), std/arena is deleted, so §7's collector caveats and P4b's `arena` row are void.
 >
 > **Read 2026-12-12 (v0.2.89, VERDICTS-115):** `--allocator fixed`, `--heap-size` and `--debug-heap` are gone; read
@@ -28,7 +30,7 @@ porting the collector's C to a new OS seam only to delete it one release
 later is wasted motion. **P3 and P7 are the exception:** both are std-only,
 need no OS seam, fix open S2 bugs in libc mode too (§4), and may start now.
 
-Companion reading: [`ZIG_ADOPTION_CANDIDATES.md`](ZIG_ADOPTION_CANDIDATES.md)
+Companion reading: [`ZIG_ADOPTION_CANDIDATES.md`](../archive/ZIG_ADOPTION_CANDIDATES.md)
 §0 (what Yo already shares with Zig — `zig cc` cross-compilation is listed
 there as landed); [`FIXED_REGION_ALLOCATOR.md`](../reference/FIXED_REGION_ALLOCATOR.md)
 ("the first building block of an embedded/freestanding story"; its §6

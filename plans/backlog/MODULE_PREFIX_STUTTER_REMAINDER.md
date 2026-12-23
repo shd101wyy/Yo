@@ -1,5 +1,7 @@
 # Module-prefix stutter: what is left after the encoding sweep
 
+> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** Still not started. Two rows name things that no longer exist: `metadata_str` (not in `std/fs/metadata.yo`) and `error_is` (it is `err.is(T)`). Phasing step 1's "old name a deprecated alias for one release" contradicts the no-compatibility rule: a rename lands in one PR with its call sites.
+>
 > **Trued 2026-12-16:** still not started; every row of the measured remainder keeps its name (`rand_u32`, `hash_one`, `tls_available`, `glob_match`). KEBAB_CASE_NAMES finished in v0.2.82 (`../archive/KEBAB_CASE_NAMES.md`), so the scheduling condition below is met.
 
 > **Trued 2026-11-07 (plans audit after VBD):** Status: BACKLOG (2026-09-11), not started. Amended 2026-11-07: renames land without deprecated aliases (AGENTS.md 'No backward-compatibility scaffolding'); the encoding record is at archive/STD_API_STABILIZATION.md §4. Schedule after KEBAB_CASE_NAMES Part C so the two sweeps do not conflict.

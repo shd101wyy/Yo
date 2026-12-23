@@ -228,7 +228,7 @@ above `__YO_FUTURE_PREFIX`.
 | Operation in place (AFA-8) | `IoOp` is the prelude's name for the opaque C type `__yo_io_op_t`, a typedef of `__yo_io_future_t` (an `extern` type of its own, because a bare `__yo_io_future_t` parameter lowers to a pointer to one). A frame that starts an operation has one field for it, `__yo_op` (`__YO_IO_OP_SLOT_SIZE`: the extent and owner prefix of an allocator-placed cell, then the operation), placed by `__yo_io_op_place(slot, task)` with the header's tag bit and one reference (the awaiter's). Its owner is the task the frame runs in: the operation holds one reference to that task, released by its last release (`__yo_io_op_slot_free`). `__yo_io_op_new()` lowers to the placement in an `io.async` body and is a cell of its own anywhere else; `__yo_io_op_complete(op, r)` completes one at its start |
 
 **Guard rails from the allocation-free async plan** (decided 2026-11-25,
-VERDICTS-81; [`ALLOCATION_FREE_ASYNC`](../backlog/ALLOCATION_FREE_ASYNC.md) §4). The plan
+VERDICTS-81; [`ALLOCATION_FREE_ASYNC`](ALLOCATION_FREE_ASYNC.md) §4). The plan
 makes a future value cold and its frame embedded in its parent, so a prefix
 pointer is a *task header*, not "every future". IO-1b and IO-1c ship this
 section's interface unchanged and must respect five rules: no
@@ -241,7 +241,7 @@ executor releases a task only through its header and never asks for its size;
 start, retain or free it, and `std/io/sim`'s operation decorators wait for
 that plan's AFA-8.
 
-**The lingering rule** (AFA-8, [`ALLOCATION_FREE_ASYNC`](../backlog/ALLOCATION_FREE_ASYNC.md) §4).
+**The lingering rule** (AFA-8, [`ALLOCATION_FREE_ASYNC`](ALLOCATION_FREE_ASYNC.md) §4).
 *An aborted task's block is released when its last in-flight operation
 retires.* An operation started in place holds a reference to its task's
 block, and a backend holds a reference to every operation it has not

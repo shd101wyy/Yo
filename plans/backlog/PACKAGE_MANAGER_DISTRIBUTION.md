@@ -1,5 +1,7 @@
 # Package-manager distribution: Homebrew, Scoop, dpkg/apt, rpm/dnf, apk, pacman, nix
 
+> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** Still not started, and several statements about the tree are false today. The release bundle has no `.github/skills/` and there is no `yo skills install` (§1's invariant and the §7 comment); the bundle holds std, `vendor/mimalloc`, `pack`, `docs/en-US` and the licence. `yo upgrade` exists, so §0's "no one-command upgrade" is false and that argument for package managers is weaker. `flake.nix` exists (a dev shell only), so §6 adds `packages` to it and not a file. §9's `INSTALL_MACOS.md`, `INSTALL_WINDOWS.md` and `INSTALL_LINUX.md` do not exist; the manual has one `INSTALL.md`. `--allocator mimalloc` is gone (the root declares `heap.Mimalloc`).
+
 **Status: Backlog — written 2026-10-08, not started.** Nothing here drives
 work until one of the per-channel start triggers in §8 fires. Whatever lands,
 the `install.sh` / `install.ps1` installers and the `yo version` manager stay

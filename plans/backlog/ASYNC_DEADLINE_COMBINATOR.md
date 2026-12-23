@@ -1,5 +1,7 @@
 # A deadline combinator usable from INSIDE a task — and the HTTP server keep-alive it blocks
 
+> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** Unchanged since the 2026-11-07 note: what is left is the opt-in keep-alive loop (`HttpServer.with_keep_alive(idle)`), which is not built (`std/http/server.yo` serves one request per connection), and the tests that follow it. Two spellings below are old: `io.await(timeout(h, limit, io), io)` is `io.await(timeout(…))`, and the `yield` operation is `yield_now`.
+>
 > **Trued 2026-11-07 (plans audit after VBD):** BACKLOG, narrowed 2026-11-07: the in-task deadline exists. `std/async`'s `timeout` and `select` take futures and run inside an `io.async` body (VALUES_BY_DEFAULT §3.13 A4), and defect 3 is fixed. What is left is opt-in HTTP server keep-alive (`with_keep_alive(idle)`) over `timeout`, plus its test re-expression (§Collateral). The options and corrections below predate A4.
 
 **Status: BACKLOG; superseded in part by `plans/archive/ASYNC_IO_API_AUDIT.md` A1
