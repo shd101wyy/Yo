@@ -74,9 +74,16 @@ BodyKey :: struct(root : ExprId, at : Token, instance : String);
 derive(BodyKey, Clone);
 /// `tok` as `<module>:<row>:<column>`, rows and columns from 1, the module
 /// as diagnostics spell it (`display_module_path`: relative to the working
-/// directory when the file is under it).
+/// directory when the file is under it). A token of code the compiler
+/// generated has no file: its module path is the pseudo-path
+/// `auto-generated://` followed by the generated text itself, several
+/// lines of it. That module is spelled `auto-generated`, so a position, and
+/// with it a body's key, is always one line.
 token_position :: (fn(tok : &Token, ensures(r.len() >= usize(4))) -> (r : String))(
-  `${display_module_path(&tok.*.*.module_path.*)}:${tok.*.*.row + u32(1)}:${tok.*.*.column + u32(1)}`
+  cond(
+    tok.*.*.module_path.*.starts_with(String.from("auto-generated://")) => `auto-generated:${tok.*.*.row + u32(1)}:${tok.*.*.column + u32(1)}`,
+    true => `${display_module_path(&tok.*.*.module_path.*)}:${tok.*.*.row + u32(1)}:${tok.*.*.column + u32(1)}`
+  )
 );
 /// The key of the body rooted at `root`, as every knob prints it:
 /// `<module>:<row>:<column>#<node>`. The node id is per process, so a golden
@@ -183,22 +190,38 @@ derive(ConstKind, Clone);
 /// fills the text, so a body prints from itself alone.
 Const :: struct(kind : ConstKind, node : ExprId, ty : TypeValue, text : String);
 derive(Const, Clone);
+/// One binder of a definition and the type it is bound to at a use: a
+/// `generic(T : Type)` binder, a binder of the impl the definition is in,
+/// or a compile-time type parameter (`comptime(T) : Type`), which is no
+/// `forall` label of the function type and is an entry all the same. The
+/// name is the binder's, so nobody matches a type to its binder by
+/// position. A binder the builder cannot find a type for is its error,
+/// never a missing entry.
+TypeArg :: struct(name : String, ty : TypeValue);
+derive(TypeArg, Clone);
 /// A function a body calls or takes the address of. `def` is the
 /// DEFINITION's function id and `def_sig` its signature, with its origin
 /// parameters: the loans pass reads a call from these and never from a
-/// specialization's slots (LOAN_FACTS_PASS §4.6). `type_args` are the types
-/// the definition was instantiated with at this use, a range of
-/// `Body.type_args`. `sig` is the signature so instantiated, a `Func` type
-/// over the run-time parameters alone (a compile-time parameter has no
-/// operand): what rule V4 checks the operands and the result against and
-/// what an emitter declares. The declared origin parameters of `def_sig`
-/// are its `FuncMeta.origin_labels`, and each reference slot's origin names
-/// them. `instance` is the specialization's function id once the
-/// callee is resolved; rule V12 wants it in a complete body unless the
-/// definition is an `extern`. `name` is what the dump prints. For a method
-/// of a generic impl `def_sig` names the impl's binders as well as the
-/// function's own, and `type_args` holds the impl's bindings first, then
-/// the function's.
+/// specialization's slots (LOAN_FACTS_PASS §4.6). `type_args` are the
+/// binders of the definition with the types they are bound to at this use
+/// (`TypeArg`), a range of `Body.type_args`. `sig` is the signature so
+/// instantiated: what rule V4 checks the operands and the result against
+/// and what an emitter declares.
+///
+/// Both signatures are `Func` types over the RUN-TIME parameters alone, in
+/// one order: a compile-time parameter has no operand, and which parameter
+/// of a definition is compile-time is only in the evaluator's side table.
+/// So operand `i` of a call meets parameter `i` of `sig` and of `def_sig`,
+/// and rule V4 refuses a `FnRef` whose two signatures differ in their
+/// number of parameters.
+///
+/// The declared origin parameters of `def_sig` are its
+/// `FuncMeta.origin_labels`, and each reference slot's origin names them.
+/// `instance` is the specialization's function id once the callee is
+/// resolved; rule V12 wants it in a complete body unless the definition is
+/// an `extern`. `name` is what the dump prints. For a method of a generic
+/// impl `def_sig` names the impl's binders as well as the function's own,
+/// and `type_args` holds the impl's bindings first, then the function's.
 FnRef :: struct(
   name : String,
   def : String,
@@ -541,7 +564,7 @@ Body :: struct(
   positions : ArrayList(PositionRow),
   consts : ArrayList(Const),
   fns : ArrayList(FnRef),
-  type_args : ArrayList(TypeValue),
+  type_args : ArrayList(TypeArg),
   statics : ArrayList(Static),
   members : ArrayList(DynMember),
   rejections : ArrayList(Rejection)
@@ -858,7 +881,7 @@ impl(
         positions : ArrayList(PositionRow).new(),
         consts : ArrayList(Const).new(),
         fns : ArrayList(FnRef).new(),
-        type_args : ArrayList(TypeValue).new(),
+        type_args : ArrayList(TypeArg).new(),
         statics : ArrayList(Static).new(),
         members : ArrayList(DynMember).new(),
         rejections : ArrayList(Rejection).new()
@@ -1049,7 +1072,7 @@ impl(
       def : String,
       def_sig : &TypeValue,
       sig : &TypeValue,
-      type_args : &ArrayList(TypeValue),
+      type_args : &ArrayList(TypeArg),
       instance : Option(String),
       ensures((usize(id) == old(self.body.fns.len())) && (usize(self.body.fns(usize(id)).type_arg_count) == type_args.len()))
     ) -> (id : FnRefId)
@@ -1057,7 +1080,7 @@ impl(
     first := u32(self.body.type_args.len());
     (mut(i) : usize) = usize(0);
     while(i < type_args.len(), i = (i + usize(1)), {
-      self.body.type_args.push(Rc.clone(type_args(i)));
+      self.body.type_args.push(type_args.index(i).clone());
     });
     self.body.fns.push(
       FnRef(
@@ -1345,7 +1368,7 @@ body_is_complete :: (fn(body : &Body, ensures(complete || (body.stmts.len() > us
 export(LocalId, PlaceId, StmtId, RegionId, ConstId, FnRefId, StaticId, MemberId, OriginId, Label, NO_STMT);
 export(BodyKey, token_position, body_key, body_key_of);
 export(BodyKind, Phase, LocalKind, Local, OwnKind, Step, Place);
-export(Operand, OperandList, TargetList, PlaceList, ConstKind, Const, FnRef, Static, DynMember, ClosureTrait, RuntimeFn, Callee);
+export(Operand, OperandList, TargetList, PlaceList, ConstKind, Const, TypeArg, FnRef, Static, DynMember, ClosureTrait, RuntimeFn, Callee);
 export(AggregateKind, PrimOp, CastKind, Rvalue);
 export(DropWhy, CheckKind, SuspendKind, Stmt, Reason, Provenance, RegionKind, Region);
 export(OriginKind, NamedOrigin, Known, PositionOrigin, PositionRow, Signature, Rejection, Body, LocalRole, local_role, region_of_stmt);

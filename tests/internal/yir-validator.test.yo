@@ -40,6 +40,7 @@
   BodyKey,
   BodyKind,
   BodyBuilder,
+  TypeArg,
   Phase,
   LocalKind,
   Label,
@@ -195,7 +196,7 @@ _walk :: (fn(how : Break) -> Body)({
   push_slots.push(Rc.clone(list_mut));
   push_slots.push(t_usize());
   push_sig := _fn_type(push_labels, push_slots, &t_unit());
-  push := b.add_fn(String.from("push"), String.from("List.push"), &push_sig, &push_sig, &ArrayList(TypeValue).new(), .Some(String.from("List.push")));
+  push := b.add_fn(String.from("push"), String.from("List.push"), &push_sig, &push_sig, &ArrayList(TypeArg).new(), .Some(String.from("List.push")));
   zero := b.add_const(usize(30), &t_usize(), String.from("0"));
   one := b.add_const(usize(31), &t_usize(), String.from("1"));
   wrong := b.add_const(usize(32), &t_bool(), String.from("true"));
@@ -371,6 +372,13 @@ _cases :: (fn() -> ArrayList(_Case))({
   _case(&mut cases, "V3", "a field step on a usize", _walk(Break.BadStep));
   _case(&mut cases, "V4", "a bool stored in a usize local", _walk(Break.BadType));
   _case(&mut cases, "V4", "a drop of a place with no drop glue", _walk(Break.DropOfPlain));
+  mut(two_arities) := _walk(Break.Nothing);
+  mut(one_label) := ArrayList(String).new();
+  one_label.push(String.from("self"));
+  mut(one_slot) := ArrayList(TypeValue).new();
+  one_slot.push(t_usize());
+  two_arities.fns(usize(0)).def_sig = _fn_type(one_label, one_slot, &t_unit());
+  _case(&mut cases, "V4", "a callee whose definition's signature has another number of parameters than the instantiated one", two_arities);
   // V5: provenance.
   mut(no_provenance) := _walk(Break.Nothing);
   no_provenance.provenance(usize(0)) = Provenance(node : .None, written : .None, token : _tok(u32(2), u32(3)), reason : .None);
