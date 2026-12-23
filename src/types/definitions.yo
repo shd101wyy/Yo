@@ -1017,6 +1017,35 @@ fn_result_spells_static :: (fn(ft : &TypeValue) -> bool)(match(ft, Rc(.Func({ me
 /// origin" dropped the loans of a type nested below it
 /// (issues/fixed/2026-12-22-the-type-walks-stop-at-a-fixed-depth-and-drop-the-loans-below-it.md).
 TYPE_WALK_MAX_DEPTH :: u32(1024);
+/// The types a composite holds where an origin can stand: the arguments of a
+/// struct or enum instance (an origin argument is per instance; a field type
+/// keeps its constructor's parameter names), the fields of a tuple, the
+/// element of an array or a slice, what a refinement refines. Nothing for a
+/// reference, an origin set, a by-value slot, a type variable or a future:
+/// each walk has its own arm for those. A `Union` is not here: it carries no
+/// origin (`type_carries_origin`).
+origin_parts :: (
+  fn(
+    t : &TypeValue,
+    ensures(match(t, Rc(.Array(_, _, _)) => (r.len() == usize(1)), Rc(.SliceT(_)) => (r.len() == usize(1)), Rc(.Reference(_, _, _)) => (r.len() == usize(0)), _ => true))
+  ) -> (r : SharedList(TypeValue))
+)(
+  match(
+    t,
+    Rc(.Struct({ type_arguments : op_stas })) => Rc.clone(op_stas),
+    Rc(.EnumT({ type_arguments : op_etas })) => Rc.clone(op_etas),
+    Rc(.Tuple({ field_types : op_fts })) => Rc.clone(op_fts),
+    Rc(.Array(op_el, _, _)) => _one_type(op_el),
+    Rc(.SliceT(op_el)) => _one_type(op_el),
+    Rc(.RefineT(op_in, _)) => _one_type(op_in),
+    _ => no_types()
+  )
+);
+_one_type :: (fn(t : &TypeValue, ensures(r.len() == usize(1))) -> (r : SharedList(TypeValue)))({
+  out := ArrayList(TypeValue).new();
+  out.push(Rc.clone(t));
+  shared_list(out)
+});
 /// Collect the origin names spelled inside `t` (an origin argument of a
 /// struct or enum instance, a reference's origin, through tuples and nested
 /// type arguments) into `out`. False when one of them is elided: an elided
@@ -1249,5 +1278,5 @@ get_struct_field_comptime_flags :: (
 );
 export(TypeValue, TypeValueNode, FuncMeta, SomeTBounds, SomeTBoundsCell, some_t_bounds, some_t_bounds_empty, TraitTBody, TraitTBodyCell, trait_t_body, SharedList, SharedListCell, SharedListElem, shared_list, no_types, no_labels, no_flags, no_levels, no_discriminants, no_type_lists, no_label_lists, t_refine_inner, register_struct_field_comptime_flags, get_struct_field_comptime_flags);
 export(fn_trait_rank, fn_trait_base_serves, fn_trait_call_contract, fn_trait_slot_contract);
-export(fn_result_slot, fn_result_pointee, fn_result_is_ref, fn_result_is_mut_ref, t_origin_spelled_names, t_slot_origin_names, fn_result_origin_names, fn_result_composite_origin_names, fn_result_spells_static, TYPE_WALK_MAX_DEPTH, type_spells_origin, origin_names_contain, fn_param_in_result_origin, fn_param_pointee_in_result_origin);
+export(fn_result_slot, fn_result_pointee, fn_result_is_ref, fn_result_is_mut_ref, t_origin_spelled_names, t_slot_origin_names, fn_result_origin_names, fn_result_composite_origin_names, fn_result_spells_static, TYPE_WALK_MAX_DEPTH, origin_parts, type_spells_origin, origin_names_contain, fn_param_in_result_origin, fn_param_pointee_in_result_origin);
 export(t_value_slot, t_binder_slot, t_slot_is_value_ref, t_slot_is_binder_slot, t_maybe_sized_kind, is_maybe_sized_kind, t_slice, t_origin_elided, t_origin_kind, t_origin_named, t_origin_static, t_static_str_ref, is_static_origin, t_reference_with_origin, is_origin_kind, t_reference, t_slot, t_slot_pointee, slot_pointee_at, slot_pointees, t_slot_is_mut_ref, t_slot_is_borrow, t_slot_is_by_value, t_slot_with_pointee, t_slot_like, fn_param_slots, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_at, fn_param_by_value_at, fn_param_mut_ref_flags, fn_param_by_value_flags);

@@ -82,7 +82,7 @@ pragma(Pragma.AllowUnsafe);
 // dup-on-store / move for owned fn-call args. utils.yo
 // imports nothing from calls/, so this is acyclic.
 { lend_is_last_use, callable_lend_wrapper, _lb_is_arrow_literal, reject_generic_fn_item_at_slot, reject_dyn_place_by_value, set_expr_as_consumed, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, binder_read_mark, binder_read_clear, variable_is_reference_binding, deref_rule_applies, is_reference_deref_site, reject_reference_without_deref, transfer_value_into, are_values_equal, require_expr_not_consumed, adopt_never_type, reject_bare_callable_into_dyn_fn, reject_bare_callable_result, reject_second_class_escape, reject_second_class_return, require_capture_borrow_exclusivity, audit_copies_enabled, audit_record_copy_trait, generic_bounds_check_on, gbc_callee_site, reject_write_through_rc, _owning_param_binding_for_capture_move, reference_field_read_type, reject_write_through_shared_reference_field, is_reference_read, projection_body_mismatch_message, lend_place_reference_type, reference_field_read_is_place, type_holds_closure_loans } :: import("../utils.yo");
-{ some_t_bounds, t_refine_inner, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, no_levels, no_flags, SharedList, slot_pointee_at, t_slot_pointee, t_slot, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, fn_result_is_ref, fn_result_is_mut_ref, t_slot_origin_names, is_origin_kind, t_origin_kind, t_origin_named, t_reference_with_origin, t_reference, fn_trait_base_serves, fn_trait_call_contract, fn_trait_slot_contract, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_is_binder_slot, t_value_slot, fn_result_slot } :: import("../../types/definitions.yo");
+{ some_t_bounds, t_refine_inner, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, no_levels, no_flags, SharedList, slot_pointee_at, t_slot_pointee, t_slot, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, fn_result_is_ref, fn_result_is_mut_ref, t_slot_origin_names, is_origin_kind, t_origin_kind, t_origin_named, t_reference_with_origin, t_reference, fn_trait_base_serves, fn_trait_call_contract, fn_trait_slot_contract, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_is_binder_slot, t_value_slot, fn_result_slot, is_static_origin, origin_parts, TYPE_WALK_MAX_DEPTH } :: import("../../types/definitions.yo");
 { Token, TokenKind, intern_token_str, TokenData } :: import("../../token.yo");
 { HashMap } :: import("std/collections/hash-map");
 { t_unit, t_type, t_ptr, t_usize, t_str, t_c_char, clone_some_fresh, resolve_struct_shell } :: import("../../types/creators.yo");
@@ -3437,6 +3437,108 @@ specialization_flat_capture_count :: (fn() -> usize)({
   });
   n
 });
+/// Append to `out` the pre-order positions at which `t` spells the origin
+/// `static`, counted from `at`; the result is the first position after `t`.
+/// A type variable is read as what it is bound to.
+_static_positions_into :: (fn(t : &TypeValue, at : usize, out : &mut String, depth : u32, ensures(next >= at)) -> (next : usize))({
+  if(depth > TYPE_WALK_MAX_DEPTH, {
+    return(at);
+  });
+  end := resolution_chain_end(t);
+  (next : usize) = at;
+  match(
+    &end,
+    Rc(.OriginSet(_, _)) => {
+      if(is_static_origin(&end), {
+        out.push_str("_");
+        out.push_str(at.to_string().as_str());
+      });
+      next = (at + usize(1));
+    },
+    Rc(.Reference(sp_p, _, sp_o)) => {
+      next = recur(&sp_o.*, next, out, depth + u32(1));
+      next = recur(&sp_p.*, next, out, depth + u32(1));
+    },
+    Rc(.ValueSlot(sp_v)) => {
+      next = recur(&sp_v.*, next, out, depth + u32(1));
+    },
+    Rc(.Pointer(sp_pt)) => {
+      next = recur(&sp_pt.*, next, out, depth + u32(1));
+    },
+    Rc(.Func({ param_types : sp_ps, result : sp_r })) => {
+      (i : usize) = usize(0);
+      while(i < sp_ps.len(), i = (i + usize(1)), {
+        match(
+          sp_ps.get(i),
+          .Some(p) => {
+            next = recur(&p, next, out, depth + u32(1));
+          },
+          .None => ()
+        );
+      });
+      next = recur(&sp_r.*, next, out, depth + u32(1));
+    },
+    _ => {
+      parts := origin_parts(&end);
+      (i : usize) = usize(0);
+      while(i < parts.len(), i = (i + usize(1)), {
+        match(
+          parts.get(i),
+          .Some(p) => {
+            next = recur(&p, next, out, depth + u32(1));
+          },
+          .None => ()
+        );
+      });
+    }
+  );
+  next
+});
+/// Where the types an instance is made for spell `static`, or `""`. The cache
+/// and the ids of the instances compare types with origins erased, and a body is
+/// checked once per instance. `static` is the one origin a body can rely on:
+/// checked at `T := &(str, static)`, it may return an `x : T` as a `&(str,
+/// static)`, which must not serve a call at a reference into a local
+/// (issues/fixed/2026-12-23-a-generic-instance-checked-over-static-serves-a-call-over-a-local-reference.md).
+/// The origin of a reference parameter itself (`x : &(T, p)`) is the
+/// signature's, so it does not count, and neither does an origin argument.
+_static_instance_key :: (
+  fn(
+    compile_time_args : &ArrayList(EvalValue),
+    runtime_param_tys : &ArrayList(TypeValue),
+    func_type : &TypeValue,
+    ensures(((compile_time_args.len() + runtime_param_tys.len()) > usize(0)) || (key.len() == usize(0)))
+  ) -> (key : String)
+)({
+  out := String.new();
+  (i : usize) = usize(0);
+  while(i < compile_time_args.len(), i = (i + usize(1)), {
+    match(
+      compile_time_args.get(i).cloned(),
+      .Some(Rc(.TypeVal(Rc(.OriginSet(_, _))))) => (),
+      .Some(Rc(.TypeVal(t))) => {
+        at := String.new();
+        _ := _static_positions_into(&t, usize(0), &mut at, u32(0));
+        if(at.len() > usize(0), {
+          out.push_str(`_c${i.to_string()}${at}`.as_str());
+        });
+      },
+      _ => ()
+    );
+  });
+  slots := match(func_type, Rc(.Func({ param_types : pts })) => Rc.clone(pts), _ => no_types());
+  (j : usize) = usize(0);
+  while(j < runtime_param_tys.len(), j = (j + usize(1)), {
+    is_borrow := match(slots.get(j), .Some(slot) => t_slot_is_borrow(&slot), .None => false);
+    t := match(runtime_param_tys(j), Rc(.Reference(pointee, _, _)) => if(is_borrow, Rc.clone(pointee), Rc.clone(runtime_param_tys(j))), _ => Rc.clone(runtime_param_tys(j)));
+    at := String.new();
+    _ := _static_positions_into(&t, usize(0), &mut at, u32(0));
+    if(at.len() > usize(0), {
+      out.push_str(`_p${j.to_string()}${at}`.as_str());
+    });
+  });
+  out
+});
 /// Render the impl-generic bindings a generic-impl method carries as `TypeVal`
 /// captures (`_inject_forall_captures`, evaluator/values/impl.yo) into a
 /// deterministic signature string. A generic-impl method keeps the SHARED
@@ -3465,6 +3567,7 @@ _impl_type_captures_sig :: (fn(fv : &EvalValue) -> String)({
             out.push_str(fv_source_name(&csrc, i).as_str());
             out.push_str("=");
             out.push_str(sanitize_for_sig(value_to_signature_string(Rc.new(EvalValueNode.TypeVal(Rc.clone(tv))))).as_str());
+            _ := _static_positions_into(tv, usize(0), &mut out, u32(0));
             out.push_str(";");
           },
           .Some(_) => (),
@@ -4381,6 +4484,11 @@ create_specialized_function_inline :: (
           cfi = (cfi + usize(1));
         });
       };
+      // An instance over `static` is its own: see `_static_instance_key`.
+      static_key := _static_instance_key(&compile_time_args, &runtime_param_tys, func_type);
+      if(static_key.len() > usize(0), {
+        compile_time_args.push(Rc.new(EvalValueNode.StrLit(static_key.clone())));
+      });
       // ------------------------------------------------------------------
       // Cache lookup
       // ------------------------------------------------------------------
@@ -4424,6 +4532,10 @@ create_specialized_function_inline :: (
           // cache-key extras above (same gate), so distinct closures get
           // distinct emitted func_ids.
           sig.push_str(closure_fid_sig.as_str());
+          if(static_key.len() > usize(0), {
+            sig.push_str("_static");
+            sig.push_str(static_key.as_str());
+          });
           specialized_func_id := if(
             sig.len() > usize(0),
             `${func_id}_${sig}`,
