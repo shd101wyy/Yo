@@ -61,9 +61,10 @@ _dog :: (fn(n : i32) -> Box(Dyn(Speak)))(dyn(Box(Dog).new(Dog(n : n))));
 /// A trait whose method returns a `&Dyn`: its call goes through the vtable.
 Nested :: trait(
   inner : (fn(self : &Self) -> &Dyn(Speak)),
-  inner_keyed : (fn(self : &Self, key : &Key, owned : Key) -> &(Dyn(Speak), self))
+  inner_keyed : (fn(self : &Self, key : &Key, owned : Key) -> &(Dyn(Speak), self)),
+  name_keyed : (fn(self : &Self, key : &Key, owned : Key) -> &([u8], self))
 );
-Kennel :: struct(dog : Box(Dyn(Speak)));
+Kennel :: struct(dog : Box(Dyn(Speak)), name : String);
 impl(
   Kennel,
   Nested(
@@ -75,6 +76,11 @@ impl(
       _log(i64(5));
       assert(key.text.len() == owned.text.len(), "both keys are alive");
       &self.dog.*
+    }),
+    name_keyed : (fn(self : &Self, key : &Key, owned : Key) -> &([u8], self))({
+      _log(i64(6));
+      assert(key.text.len() == owned.text.len(), "both keys are alive");
+      self.name.as_bytes()
     })
   )
 );
@@ -179,7 +185,7 @@ test("a `&mut Dyn` result, a free function's and a function value's run once", {
 test("a chain of `&Dyn` results runs each link once", {
   _reset();
   {
-    h := Street(k : dyn(Box(Kennel).new(Kennel(dog : _dog(i32(2))))));
+    h := Street(k : dyn(Box(Kennel).new(Kennel(dog : _dog(i32(2)), name : String.from("rex")))));
     assert(h.kennel().inner().add(i32(0)) == i32(2), "the inner dog");
     assert(g_log == i64(179), "kennel, inner, add");
     g_log = i64(0);
@@ -192,13 +198,61 @@ test("a chain of `&Dyn` results runs each link once", {
 test("a `&Dyn` result of a vtable call: its arguments are dropped once", {
   _reset();
   {
-    k := Kennel(dog : _dog(i32(2)));
+    k := Kennel(dog : _dog(i32(2)), name : String.from("rex"));
     (d : Box(Dyn(Nested))) = dyn(Box(Kennel).new(k));
     assert(d.*.inner_keyed(&_key(i64(1)), _key(i64(2))).add(_arg(i64(3), i32(1))) == i32(3), "value");
     assert(g_log == i64(12539), "key, key, inner_keyed, arg, add");
   };
   assert(g_key_drops == i32(2), "each key once");
   assert(g_dog_drops == i32(1), "the dog once");
+});
+
+_nested :: (fn() -> Box(Dyn(Nested)))(dyn(Box(Kennel).new(Kennel(dog : _dog(i32(2)), name : String.from("rex")))));
+
+test("a `&[u8]` result of a vtable call: its arguments are dropped once", {
+  _reset();
+  d := _nested();
+  assert(d.*.name_keyed(&_key(i64(1)), _key(i64(2))).len() == usize(3), "value");
+  assert(g_log == i64(126), "key, key, name_keyed");
+  assert(g_key_drops == i32(2), "each key once");
+  assert(d.*.name_keyed(&_key(i64(1)), _key(i64(2)))(usize(1)) == u8(101), "an element");
+  assert(g_key_drops == i32(4), "each key once");
+});
+
+test("a vtable call's argument temporaries are dropped once in each round of a loop", {
+  _reset();
+  d := _nested();
+  (mut(i) : i32) = i32(0);
+  while(i < i32(3), {
+    g_log = i64(0);
+    assert(d.*.inner_keyed(&_key(i64(1)), _key(i64(2))).add(i) == (i + i32(2)), "value");
+    assert(d.*.name_keyed(&_key(i64(1)), _key(i64(2))).len() == usize(3), "value");
+    i = (i + i32(1));
+    assert(g_key_drops == (i * i32(4)), "four keys a round");
+  });
+  g_log = i64(0);
+  while(d.*.inner_keyed(&_key(i64(1)), _key(i64(2))).add(i) < i32(7), {
+    i = (i + i32(1));
+  });
+  assert(g_key_drops == i32(18), "two keys for each of the condition's three tests");
+});
+
+_leave_early :: (fn(d : &Dyn(Nested), early : bool) -> i32)({
+  if(d.inner_keyed(&_key(i64(1)), _key(i64(2))).add(i32(0)) == i32(2), {
+    if(early, {
+      return(d.inner_keyed(&_key(i64(1)), _key(i64(2))).add(i32(1)));
+    });
+  });
+  i32(d.name_keyed(&_key(i64(1)), _key(i64(2))).len())
+});
+
+test("a vtable call's argument temporaries are dropped once on an early return and at a function's end", {
+  _reset();
+  d := _nested();
+  assert(_leave_early(&d.*, true) == i32(3), "value");
+  assert(g_key_drops == i32(4), "two calls");
+  assert(_leave_early(&d.*, false) == i32(3), "value");
+  assert(g_key_drops == i32(8), "two calls more");
 });
 
 test("a map's element: the index takes its owned key once", {

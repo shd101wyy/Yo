@@ -31,14 +31,37 @@ impl(
     })
   )
 );
-Nested :: trait(inner : (fn(self : &Self) -> &Dyn(Speak)));
-Kennel :: struct(dog : Box(Dyn(Speak)));
+Key :: struct(text : String);
+(mut(g_key_drops) : i32) = i32(0);
+impl(
+  Key,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      g_key_drops = (g_key_drops + i32(1));
+    })
+  )
+);
+_key :: (fn() -> Key)(Key(text : String.from("a key that is on the heap")));
+Nested :: trait(
+  inner : (fn(self : &Self) -> &Dyn(Speak)),
+  inner_keyed : (fn(self : &Self, key : &Key, owned : Key) -> &(Dyn(Speak), self)),
+  name_keyed : (fn(self : &Self, key : &Key, owned : Key) -> &([u8], self))
+);
+Kennel :: struct(dog : Box(Dyn(Speak)), name : String);
 impl(
   Kennel,
   Nested(
     inner : (fn(self : &Self) -> &Dyn(Speak))({
       _log(i64(7));
       &self.dog.*
+    }),
+    inner_keyed : (fn(self : &Self, key : &Key, owned : Key) -> &(Dyn(Speak), self))({
+      assert(key.text.len() == owned.text.len(), "both keys are alive");
+      &self.dog.*
+    }),
+    name_keyed : (fn(self : &Self, key : &Key, owned : Key) -> &([u8], self))({
+      assert(key.text.len() == owned.text.len(), "both keys are alive");
+      self.name.as_bytes()
     })
   )
 );
@@ -59,7 +82,7 @@ impl(
   })
 );
 _dog :: (fn(n : i32) -> Box(Dyn(Speak)))(dyn(Box(Dog).new(Dog(n : n))));
-_holder :: (fn() -> Holder)(Holder(b : _dog(i32(7)), k : dyn(Box(Kennel).new(Kennel(dog : _dog(i32(2))))), s : String.from("hello")));
+_holder :: (fn() -> Holder)(Holder(b : _dog(i32(7)), k : dyn(Box(Kennel).new(Kennel(dog : _dog(i32(2)), name : String.from("rex")))), s : String.from("hello")));
 _leaf :: (fn(v : i32, io : Io) -> Impl(Future(i32)))(
   io.async((io2 : Io) => {
     io2.await(yield_now(io2));
@@ -87,6 +110,29 @@ test("an aborted task does not drop the `Dyn` a vtable call lent it", {
     spins = (spins + i32(1));
   });
   assert(g_drops == i32(2), "each dog once");
+});
+
+_keyed_task :: (fn(early : bool, io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    h := _holder();
+    io.await(yield_now(io));
+    a := h.k.*.inner_keyed(&_key(), _key()).add(i32(0));
+    if(early, {
+      return(a);
+    });
+    b := h.k.*.inner_keyed(&_key(), _key()).add(io.await(_leaf(i32(1), io)));
+    c := i32(h.k.*.name_keyed(&_key(), _key()).len());
+    io.await(yield_now(io));
+    a + b + c
+  })
+);
+
+test("a vtable call's argument temporaries are dropped once in a task", {
+  g_key_drops = i32(0);
+  assert(io.await(_keyed_task(true, io)) == i32(2), "value");
+  assert(g_key_drops == i32(2), "one call before the early return");
+  assert(io.await(_keyed_task(false, io)) == i32(8), "value");
+  assert(g_key_drops == i32(8), "three calls more");
 });
 
 test("a receiver call without a suspension runs once", {
