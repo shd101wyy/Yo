@@ -47,7 +47,7 @@ A result position the definition writes as a type variable holds what the variab
 
 Rule O3-tv (VERDICTS-135 §5): a position the definition writes as a type variable is never an elided one, for the callee's check as for the caller's. A part of the result written with type variables only accepts what was read at a type-variable part of a parameter, never a parameter's lent place. A function or closure that fills a slot `Fn(x : &T) -> T` with an elided result does not fit the type variable there.
 
-O2-d (v0.2.94) closes the two rows whose definition hides the origin. The other three need this rule.
+**Planned, 2026-12-23.** The generic-body half (`….yo`, `…-generic-impl.yo`, and an impl header that elides, which O7-d walls until then) is planned for v0.2.93 if its census is small. The slot half is a known issue in v0.2.93: O2-d closes `…-fn-slot-hidden.yo` and `…-closure-slot-hidden.yo` in v0.2.94, where the definition hides the origin, and `…-fn-slot.yo` stays open.
 
 ## Test
 
