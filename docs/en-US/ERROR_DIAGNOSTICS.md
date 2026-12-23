@@ -88,7 +88,7 @@ rune columns; `col == end_col` is an insertion) — the same edit `yo fix <path>
 applies, formatting each file it rewrites and re-running until a pass changes
 nothing. `yo fix --dry-run` prints the repairs without writing.
 
-The repairs the compiler computes today:
+The repairs the compiler computes:
 
 | diagnostic | repair |
 | --- | --- |

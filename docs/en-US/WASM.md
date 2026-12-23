@@ -10,8 +10,7 @@ JavaScript and TypeScript wrappers talk to the module.
   [BUILD_SYSTEM.md](./BUILD_SYSTEM.md), sections *Cross-Compilation* and *WASM
   Emscripten Environment*.
 
-The examples below were verified with yo 0.2.49, Emscripten 4.0.12, Node.js 24
-and wasmtime 38.
+The examples below run with Emscripten 4.0.12, Node.js 24 and wasmtime 38.
 
 ## Setup
 
@@ -36,7 +35,7 @@ $ node app.js
 # Or open app.html in a browser
 ```
 
-When using `--cc emcc`, Yo automatically targets `wasm32-unknown-emscripten` and uses the `libc` allocator. You can also use `--target wasm32-unknown-emscripten` (which auto-selects `emcc`). Emscripten produces an `.html` file (browser shell), a `.js` file (runtime glue), and a `.wasm` file (compiled binary).
+When using `--cc emcc`, Yo automatically targets `wasm32-unknown-emscripten`. You can also use `--target wasm32-unknown-emscripten` (which auto-selects `emcc`). Emscripten produces an `.html` file (browser shell), a `.js` file (runtime glue), and a `.wasm` file (compiled binary).
 
 ## Choosing a target
 

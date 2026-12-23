@@ -8,7 +8,7 @@ npm 包如何组织，以及 JavaScript 与 TypeScript 包装层如何与模块�
   `Platform.Emscripten` / `Platform.Wasi`）：[BUILD_SYSTEM.md](./BUILD_SYSTEM.md) 的
   *交叉编译* 与 *WASM Emscripten 环境* 两节。
 
-下面的示例已用 yo 0.2.49、Emscripten 4.0.12、Node.js 24 和 wasmtime 38 验证。
+下面的示例可用 Emscripten 4.0.12、Node.js 24 和 wasmtime 38 运行。
 
 ## 配置
 
@@ -33,7 +33,7 @@ $ node app.js
 # 或在浏览器中打开 app.html
 ```
 
-使用 `--cc emcc` 时，Yo 自动针对 `wasm32-unknown-emscripten` 目标并使用 `libc` 分配器。你也可以使用 `--target wasm32-unknown-emscripten`（会自动选择 `emcc`）。Emscripten 生成一个 `.html` 文件（浏览器外壳）、一个 `.js` 文件（运行时胶水代码）和一个 `.wasm` 文件（编译后的二进制文件）。
+使用 `--cc emcc` 时，Yo 自动针对 `wasm32-unknown-emscripten` 目标。你也可以使用 `--target wasm32-unknown-emscripten`（会自动选择 `emcc`）。Emscripten 生成一个 `.html` 文件（浏览器外壳）、一个 `.js` 文件（运行时胶水代码）和一个 `.wasm` 文件（编译后的二进制文件）。
 
 ## 选择目标
 

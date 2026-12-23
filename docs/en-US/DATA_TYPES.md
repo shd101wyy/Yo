@@ -102,7 +102,7 @@ Row :: struct(a : Array(i32, 3));
 impl(Row, Peek(Target : [i32], peek : (fn(self : &Self) -> &Self.Target)(&self.a.*)));
 ```
 
-On `[T]` the standard library provides `len`, `is_empty`, `contains`, `split_at`, `split_at_mut`, `chunks`, `windows`, range views, `==` and hashing. A `[T]` has no element subscript yet, but a RANGE of it is a place: `&s(a .. b)` and `&s(a ..= b)` are `&[T]` views over those elements, borrowed with `s`'s origin, an end past `len()` clamped to it and a start past the end empty — `str`'s range policy. `s.split_at(mid)` returns the first `mid` elements and the rest as two `&[T]`, and `s.split_at_mut(mid)` as two `&mut [T]` that are live together, so a function can write one half while it reads or writes the other. Both halves borrow `s`'s owner for as long as either lives (a `push` on the list meanwhile is E0911, because it needs `&mut`), and `mid > s.len()` panics:
+On `[T]` the standard library provides `len`, `is_empty`, `contains`, `split_at`, `split_at_mut`, `chunks`, `windows`, range views, `==` and hashing. A `[T]` has no element subscript, but a RANGE of it is a place: `&s(a .. b)` and `&s(a ..= b)` are `&[T]` views over those elements, borrowed with `s`'s origin, an end past `len()` clamped to it and a start past the end empty — `str`'s range policy. `s.split_at(mid)` returns the first `mid` elements and the rest as two `&[T]`, and `s.split_at_mut(mid)` as two `&mut [T]` that are live together, so a function can write one half while it reads or writes the other. Both halves borrow `s`'s owner for as long as either lives (a `push` on the list meanwhile is E0911, because it needs `&mut`), and `mid > s.len()` panics:
 
 ```yo
 { assert } :: import("std/assert");

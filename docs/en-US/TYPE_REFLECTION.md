@@ -268,7 +268,7 @@ ForallParamInfo :: struct(
 
 ### ImplicitParamInfo
 
-An implicit (`using(...)`) parameter:
+An implicit parameter. A function whose parameters are all written in its signature has none:
 
 ```yo
 ImplicitParamInfo :: struct(

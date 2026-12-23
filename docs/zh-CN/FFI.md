@@ -249,7 +249,7 @@ match(
 pragma(Pragma.AllowUnsafe); // 仅为让 size_of 能写出指针类型
 
 sz_opt :: size_of(Option(*i32)); // == size_of(*i32) —— 就是指针本身
-sz_str :: size_of(String); // == size_of(*u8)   —— 就是句柄本身
+sz_box :: size_of(Box(i32)); // == size_of(*u8)   —— 就是句柄本身
 Tree :: enum(Empty, Node(child : Rc(Self)));
 sz_tree :: size_of(Tree); // == size_of(*u8)   —— NULL 即 Empty
 ```
@@ -347,7 +347,7 @@ main :: (fn() -> unit)({
 });
 ```
 
-`&mut T` 参数不能与 `generic(...)` 组合使用；编译期参数把模式写在类型上（`comptime(x) : &mut T`）。对于链式调用，将 `&mut T` 参数传递给另一个函数的 `&mut T` 参数按预期工作（该参数本身已持有借用，所以直接书写）：
+编译期参数把模式写在类型上（`comptime(x) : &mut T`）。对于链式调用，将 `&mut T` 参数传递给另一个函数的 `&mut T` 参数按预期工作（该参数本身已持有借用，所以直接书写）：
 
 ```yo
 double :: (fn(n : &mut i32) -> unit)({
@@ -366,9 +366,8 @@ Yo 自动管理内存：拥有所有权的值在其所有者的作用域结束�
 
 ```yo
 demo :: (fn() -> unit)({
-  x := String.from("World!"); // RC = 1
+  x := String.from("World!"); // x 拥有缓冲区
   // ... 使用 x ...
-  // 作用域结束时，RC 递减
-  // 如果 RC 降为 0，内存自动释放
+  // 作用域结束时 x 被 drop，其缓冲区随之释放
 });
 ```
