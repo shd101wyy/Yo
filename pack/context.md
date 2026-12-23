@@ -207,7 +207,7 @@ export(main);
 - **`.*` names the referent**: `r.*` reads, `r.* = v` writes. Operators do not
   look through references (`n + 1` with `n : &i32` is E0926); fields, methods
   and indexing do (`r.x`, `r.len()`, `r(i)`; `r.clone()` is a `T`).
-  To put `f -> &T`'s `T` in a tuple or `Box.new`: `f(&x).*`.
+  In a tuple or `Box.new`, copy `f -> &T` as `f(&x).*`.
 - **Local borrows**: `y := &place`, `y := &mut place`. A borrow is live until
   its last use and freezes its place: no write or move under `&`,
   no access except through it under `&mut` (E0911). `&T` is `Copy`; a
