@@ -1,0 +1,101 @@
+/// `yir_kind_of_head` (src/evaluator/yir-build/kinds.yo): what the lowering
+/// makes of a builtin call head.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ assert, panic } :: import("std/assert");
+{ read_file_sync } :: import("../../src/manifest.yo");
+{ BF_ADDRESS_OF, BF_ADDR_OF, BF_CONSUME, BF_DOT, BF_DOWNCAST, BF_SIZE_OF, BF_THE, BF_TRY, BF_TYPE_ID, BF_UNSAFE, BF_UPCAST, BF_YO_AS, BF_YO_GEN_DROP, BF_YO_NOOP, BF_YO_OP_ADD, BF_YO_OP_ADD_WRAP, BF_YO_OP_BIT_LEFT_SHIFT, BF_YO_OP_DIV, BF_YO_OP_EQ, BF_YO_PTR_EQ, BF_LAW, BK_BORROW_MUT, BK_COND, BK_PTR, BK_RETURN, BK_STRUCT, BK_TUPLE } :: import("../../src/expr.yo");
+{ YirKind, TrapGuard, NoStepWhy, NotSeenWhy, ConstForm, PlaceForm, RefForm, AddrForm, AggregateForm, StmtForm, yir_kind_of_head } :: import("../../src/evaluator/yir-build/kinds.yo");
+{ CastKind, PrimOp, RuntimeFn } :: import("../../src/yir/body.yo");
+/// The kind of a prefix call of `head` with `n` arguments.
+_kind :: (fn(head : &(str, static), n : usize) -> YirKind)(
+  match(yir_kind_of_head(String.from(head), n, false), .Ok(k) => k, .Err(e) => panic(`no kind for ${e.head}`))
+);
+/// The spellings of the `BF_*` and `BK_*` constants of src/expr.yo.
+_spellings :: (fn() -> ArrayList(String))({
+  mut(out) := ArrayList(String).new();
+  src := String.from_bytes(match(read_file_sync(String.from("src/expr.yo")), .Ok(v) => v, .Err(_err) => panic("reading src/expr.yo failed")));
+  for(src.split("\n"), line => {
+    if(line.starts_with("BF_") || line.starts_with("BK_"), {
+      line_s := line.to_string();
+      match(
+        line_s.find(" :: \""),
+        .Some(at) => {
+          rest := line_s.substring(at + usize(5), line_s.len());
+          match(
+            rest.find("\""),
+            .Some(q) => {
+              out.push(rest.substring(usize(0), q));
+            },
+            .None => ()
+          );
+        },
+        .None => ()
+      );
+    });
+  });
+  out
+});
+test("every head constant of src/expr.yo has a kind at every shape", {
+  heads := _spellings();
+  assert(heads.len() > usize(200), "the constants were read");
+  for(&heads, head => {
+    (mut(n) : usize) = usize(0);
+    while(n < usize(4), n = (n + usize(1)), {
+      assert(yir_kind_of_head(head, n, false).is_ok(), `${head} with ${n} arguments`);
+    });
+    assert(yir_kind_of_head(head, usize(2), true).is_ok(), `${head} as an infix`);
+  });
+});
+/// `head` has no kind, and the error names it.
+_is_unknown :: (fn(head : &(str, static)) -> bool)(
+  match(yir_kind_of_head(String.from(head), usize(1), false), .Ok(_) => false, .Err(e) => (e.head == String.from(head)))
+);
+test("an unknown head is an error that names it", {
+  assert(_is_unknown("__yo_no_such_builtin"), "a reserved name");
+  assert(_is_unknown("my_function"), "a user's function");
+  assert(_is_unknown("+"), "an operator with no constant");
+  assert(_is_unknown("Return"), "another case");
+  assert(_is_unknown(""), "nothing");
+});
+test("a head with two forms is told apart by its shape", {
+  assert(_kind(BF_ADDRESS_OF, usize(1)) == YirKind.Ref(RefForm.Shared), "&p");
+  assert(_kind(BF_ADDRESS_OF, usize(2)) == YirKind.NoStep(NoStepWhy.Type), "&(T, o)");
+  assert(match(yir_kind_of_head(String.from(BF_ADDRESS_OF), usize(2), true), .Ok(k) => (k == YirKind.OrdinaryCall), .Err(_) => false), "a & b");
+  assert(_kind(BK_BORROW_MUT, usize(1)) == YirKind.Ref(RefForm.Exclusive), "&mut p");
+  assert(_kind(BK_BORROW_MUT, usize(2)) == YirKind.NoStep(NoStepWhy.Type), "&mut(T, o)");
+  assert(_kind(BK_PTR, usize(1)) == YirKind.NoStep(NoStepWhy.Type), "*T");
+  assert(match(yir_kind_of_head(String.from(BK_PTR), usize(2), true), .Ok(k) => (k == YirKind.OrdinaryCall), .Err(_) => false), "a * b");
+  assert(_kind(BF_DOT, usize(2)) == YirKind.Place(PlaceForm.Path), "e.f");
+  assert(_kind(BF_DOT, usize(1)) == YirKind.Aggregate(AggregateForm.Variant), ".V");
+  assert(_kind(BK_TUPLE, usize(0)) == YirKind.Const(ConstForm.Unit), "()");
+  assert(_kind(BK_TUPLE, usize(2)) == YirKind.Aggregate(AggregateForm.Tuple), "(a, b)");
+});
+test("an operator that can trap has its guard, and its wrapping twin has none", {
+  assert(_kind(BF_YO_OP_ADD, usize(2)) == YirKind.Prim(PrimOp.Add, TrapGuard.Overflow), "+");
+  assert(_kind(BF_YO_OP_ADD_WRAP, usize(2)) == YirKind.Prim(PrimOp.Add, TrapGuard.Never), "wrapping_add");
+  assert(_kind(BF_YO_OP_DIV, usize(2)) == YirKind.Prim(PrimOp.Div, TrapGuard.Division), "/");
+  assert(_kind(BF_YO_OP_BIT_LEFT_SHIFT, usize(2)) == YirKind.Prim(PrimOp.Shl, TrapGuard.Shift), "<<");
+  assert(_kind(BF_YO_OP_EQ, usize(2)) == _kind(BF_YO_PTR_EQ, usize(2)), "one == for numbers and pointers");
+});
+test("one head of each other class", {
+  assert(_kind(BK_COND, usize(2)) == YirKind.Stmt(StmtForm.Cond), "cond");
+  assert(_kind(BK_RETURN, usize(0)) == YirKind.Stmt(StmtForm.Return), "return");
+  assert(_kind(BF_CONSUME, usize(1)) == YirKind.Stmt(StmtForm.Consume), "consume");
+  assert(_kind(BF_ADDR_OF, usize(1)) == YirKind.AddrOf(AddrForm.Operand), "addr_of");
+  assert(_kind(BF_YO_AS, usize(2)) == YirKind.As, "a cast between two types");
+  assert(_kind(BF_UPCAST, usize(2)) == YirKind.Cast(CastKind.DynUpcast), "upcast");
+  assert(_kind(BF_YO_GEN_DROP, usize(1)) == YirKind.Runtime(RuntimeFn.GenDrop), "a generator's drop");
+  assert(_kind(BF_SIZE_OF, usize(1)) == YirKind.Const(ConstForm.SizeOf), "size_of of an extern type");
+  assert(_kind(BF_TYPE_ID, usize(1)) == YirKind.Const(ConstForm.TypeId), "type_id");
+  assert(_kind(BF_UNSAFE, usize(1)) == YirKind.Transparent, "unsafe");
+  assert(_kind(BF_THE, usize(2)) == YirKind.Transparent, "the");
+  assert(_kind(BF_DOWNCAST, usize(2)) == YirKind.Stmt(StmtForm.Downcast), "downcast");
+  assert(_kind(BF_YO_NOOP, usize(0)) == YirKind.NotSeen(NotSeenWhy.NotWritten), "a builtin no code writes");
+  assert(_kind(BF_TRY, usize(1)) == YirKind.NotSeen(NotSeenWhy.Recorded), "try");
+  assert(_kind(BK_STRUCT, usize(3)) == YirKind.NoStep(NoStepWhy.Type), "struct");
+  assert(_kind(BF_LAW, usize(1)) == YirKind.NoStep(NoStepWhy.Specification), "law");
+  assert(_kind("__yo_comptime_u8_add", usize(2)) == YirKind.NoStep(NoStepWhy.Comptime), "a numeric type's compile-time operator");
+  assert(_kind("=>", usize(2)) == YirKind.Aggregate(AggregateForm.Captures), "a closure literal");
+  assert(_kind("assert", usize(1)) == YirKind.OrdinaryCall, "assert");
+});
