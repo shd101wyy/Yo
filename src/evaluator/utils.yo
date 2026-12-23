@@ -18394,22 +18394,6 @@ _byvalue_param_origin_names_into :: (fn(e : &AstExpr, env : &Environment, ctx : 
     }
   );
 });
-/// `_bind_join_subset_check` for the names `byvalue_param_origin_names`
-/// found: each must be one the holder's type names. A call's arguments are all
-/// taken, whatever its signature lets the result hold, so that the check does
-/// not depend on the filter the held origins go through.
-_byvalue_param_subset_check :: (
-  fn(variable : &Variable, holder_ty : &TypeValue, holder_names : &ArrayList(String), pv_names : &ArrayList(String), value : &AstExpr, env : &Environment, ctx : &EvalContext, ensures((pv_names.len() > usize(0)) || r.is_ok())) -> (r : Result(unit, AnyError))
-)({
-  (i : usize) = usize(0);
-  while(i < pv_names.len(), i = (i + usize(1)), {
-    n := pv_names(i).clone();
-    if(!holder_names.contains(&n), {
-      try(_bind_join_reject(variable, is_body_parameter(variable, env), holder_ty, holder_names, &n, &_rigid_origin_param(&n), false, value, ctx));
-    });
-  });
-  .Ok(())
-});
 /// VERDICTS-74 rule 3: the module-level binding `v` names a place a value
 /// typed `static` may point into — an immutable module-level binding (one
 /// declared without `mut(name)`, decision 47: never written after its
@@ -18795,7 +18779,6 @@ bind_join :: (fn(variable : &Variable, value : &AstExpr, env : &Environment, ctx
   if(holder_names.len() > usize(0), {
     takes_unnamed := _takes_unnamed(variable, &holder_names, _writes_type_variable(&holder_ty), &roots, &pv_names, env);
     try(_bind_join_subset_check(variable, &holder_ty, &holder_names, takes_unnamed, &roots, value, env, ctx));
-    try(_byvalue_param_subset_check(variable, &holder_ty, &holder_names, &pv_names, value, env, ctx));
   });
   if(roots.len() == usize(0), {
     local_borrow_joins_clear(variable);
@@ -19105,7 +19088,6 @@ place_write_join :: (
   });
   if(holder_names.len() > usize(0), {
     try(_bind_join_subset_check(root, &holder_ty, &holder_names, takes_unnamed, &roots, value, env, ctx));
-    try(_byvalue_param_subset_check(root, &holder_ty, &holder_names, &pv_names, value, env, ctx));
   });
   if(roots.len() == usize(0), {
     return(.Ok(()));
