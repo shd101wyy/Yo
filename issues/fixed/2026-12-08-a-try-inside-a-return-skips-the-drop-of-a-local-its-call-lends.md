@@ -2,9 +2,42 @@
 
 **Severity:** S2. The compiler leaks its argument list on every call whose funcval runtime evaluation fails. A def-time trial is such a failure: its error is swallowed and evaluation goes on. Under ASan the internal tests' leak verdict fails; CI runs them with `YO_TEST_LEAK_VERDICT=0`, so it does not see this.
 
-Found 2026-12-08 by lane v86-p1p4 while gating STD_RUST_ALIGNMENT P-1. It is develop's: the reproducer leaks the same 3 × 32 bytes on develop `bfadf49ba`. Status: open.
+Found 2026-12-08 by lane v86-p1p4 while gating STD_RUST_ALIGNMENT P-1. It is develop's: the reproducer leaks the same 3 × 32 bytes on develop `bfadf49ba`. Status: fixed on `v0293/try-exit-drops-lent-local` (v0.2.93).
 
-## The defect
+## Root cause
+
+The title names one shape of it. A local that some path moves is not in its scope's drop list, so the evaluator gives
+the drop to each `return` taken before the move (`_attach_early_return_only_drop_to_returns`, `src/evaluator/exprs/begin.yo`).
+That walk attached the drop to a `return(...)` and stopped there: it never entered the operand. An exit inside the
+operand, by `try` or by a nested `return`, left without the drop, and the local leaked. The call does not have to lend
+the local, and no `try` is needed:
+
+```yo ignore
+f :: (fn(fail : bool, early : bool) -> Result(ArrayList(i32), i32))({
+  xs := ArrayList(i32).new();
+  if(early, {
+    return(.Ok({
+      if(fail, {
+        return(.Err(i32(3)));
+      });
+      ArrayList(i32).new()
+    }));
+  });
+  .Ok(xs)
+});
+```
+
+`f(true, true)` leaked `xs`. The same held in a loop body, a closure, an async body and a `match` arm. A local that no
+path moves was dropped, and so was one whose exit is bound first (`r := try(g(&xs)); return(.Ok(r));`), which is why
+this section and the next, written before the cause was known, look at the `try` and at the lend.
+
+## Fix
+
+The walk enters the operand of a `return` as it enters the arguments of any other call, with the same rule for a local
+that is an earlier by-value argument. Test: `tests/return-operand-exit-drops.test.yo`, which counts drops; 10 of its 11
+rows failed before the fix, and the 11th guards against a second drop.
+
+## The defect, as first seen
 
 `_evaluate_function_call_unanchored` (`src/evaluator/calls/function.yo`) ends its funcval arm with:
 
@@ -43,6 +76,6 @@ These are two different declarations with the same name.
 
 The other two give `*(Item)` and `*(unit)`. An earlier P-1 `ArrayList.get`, `.Some(&self(index))`, also failed a def-time trial, with E0914 ("`&self(index)` lends a temporary"). The P-1 PR reads through the buffer pointer instead, `.Some(&_ptr.add(index).*)`, as develop's by-value `get` did. That only keeps a further failing trial away; it is not a fix for this leak.
 
-## Fix direction
+## Fix direction, as first proposed
 
 Make the `try` error exit drop every live local that it does not move, lent ones included. The test is `tests/internal/verifier-list-len.test.yo` run locally without `YO_TEST_LEAK_VERDICT=0`: its runtime-mode case fails on the leak verdict today and passes after. The three E0601 trials are a separate question: why a def-time trial of these `ArrayList` functions sees two `T`s.
