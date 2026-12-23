@@ -1868,7 +1868,8 @@ as_str_view_error :: (
   (lends_str : bool) = false;
   (mi : usize) = usize(0);
   while(mi < methods.len(), mi = (mi + usize(1)), {
-    if(methods(mi).source_trait_id.is_empty() && match(&methods(mi).ty, Rc(.Func({ result : r })) => (t_slot_is_borrow(&r.*) && is_unsized_str_type(&t_slot_pointee(&r.*))), _ => false), {
+    m := methods.index(mi);
+    if(m.source_trait_id.is_empty() && match(&m.ty, Rc(.Func({ result : r })) => (t_slot_is_borrow(&r.*) && is_unsized_str_type(&t_slot_pointee(&r.*))), _ => false), {
       lends_str = true;
     });
   });
@@ -3295,17 +3296,23 @@ specialized_body_result :: (fn(spec_func_id : &String) -> Option(TypeValue))({
     n_caches := g_specialized_fn_caches.with({ ei }(xs) => xs(ei).caches.len());
     (ci : usize) = usize(0);
     while((ci < n_caches) && found.is_none(), {
-      is_this := g_specialized_fn_caches.with({ spec_func_id, ei, ci }(xs) => match(
-        &xs(ei).caches(ci).specialized_func_value,
-        Rc(.FuncVal(sb_fvd, _)) => (sb_fvd.*.*.func_id == spec_func_id.*),
-        _ => false
-      ));
+      is_this := g_specialized_fn_caches.with({ spec_func_id, ei, ci }(xs) => {
+        cached := xs(ei).caches.index(ci);
+        match(
+          &cached.specialized_func_value,
+          Rc(.FuncVal(sb_fvd, _)) => (sb_fvd.*.*.func_id == spec_func_id.*),
+          _ => false
+        )
+      });
       if(is_this, {
-        found = g_specialized_fn_caches.with({ ei, ci }(xs) => match(
-          &xs(ei).caches(ci).body_result,
-          .Some(sb_t) => Option(TypeValue).Some(Rc.clone(sb_t)),
-          .None => Option(TypeValue).None
-        ));
+        found = g_specialized_fn_caches.with({ ei, ci }(xs) => {
+          cached := xs(ei).caches.index(ci);
+          match(
+            &cached.body_result,
+            .Some(sb_t) => Option(TypeValue).Some(Rc.clone(sb_t)),
+            .None => Option(TypeValue).None
+          )
+        });
       });
       ci = (ci + usize(1));
     });

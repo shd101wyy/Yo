@@ -133,7 +133,7 @@ iter_mut : (fn(self : &mut Self) -> ArrayListIterMut(T, self)) // today's ArrayL
 - `keys_cloned`/`values_cloned`/`items_cloned` are deleted for `m.keys().cloned().collect(ArrayList(K))` (49 `src` sites).
 - `chunks`/`windows` move to `[T]` as borrowing iterators of `&[T]` once a `[T]` range is a place (S3b-`str` PR B's rider); `slice(start, end) -> Result` and `slice_copy*` are deleted for `xs(a .. b).to_owned()`, and `extend_cloned(&ArrayList)` becomes `extend_from_slice(&[T])`.
 
-  **As built (v0.2.91, branch `v0291/slices`):** `[T]` gained the range views (`Index(Range(usize))` / `Index(RangeInclusive(usize))`, `Output : [T]`, `str`'s clamping policy) and the borrowing `Chunks(T, p)` / `Windows(T, p)` iterators (`Item : &([T], p)`, each piece a `&[T]` view, the iterator freezes the source; the deleted `ArrayListChunks`/`ArrayListWindows` copied because Yo then had no slice views), and `extend_from_slice(&[T])` replaced `extend_cloned(&ArrayList)` at its callers. `to_owned` on `[T]` and the `slice` / `slice_copy*` deletion park behind the seed (`SEED_VERSION_AUTOMATION.md`, the 2026-12-19 row): a seed carrying the generic-`[T]`-defer fix (`6b5b36f5ec`) is the first that can evaluate a `[T]`-receiver method that constructs an `ArrayList(T)`.
+  **As built (v0.2.91, branch `v0291/slices`):** `[T]` gained the range views (`Index(Range(usize))` / `Index(RangeInclusive(usize))`, `Output : [T]`, `str`'s clamping policy) and the borrowing `Chunks(T, p)` / `Windows(T, p)` iterators (`Item : &([T], p)`, each piece a `&[T]` view, the iterator freezes the source; the deleted `ArrayListChunks`/`ArrayListWindows` copied because Yo then had no slice views), and `extend_from_slice(&[T])` replaced `extend_cloned(&ArrayList)` at its callers. **As built (v0.2.93, branch `v0293/slices`, seed v0.2.91):** `[T]` has `to_owned` and, for every `T`, the element `Index(usize)` / `IndexMut(usize)` that only `[u8]` had; `ArrayList(T)` and `Array(T, N)` have the two range impls (`Output : [T]`); `slice` and `slice_copy*` are deleted, and with them the evaluator's rewrite of `xs(a .. b)` into a copy.
 
 ### 3.6 The Rust-name table (row 7)
 
@@ -215,7 +215,7 @@ The doc named the traits and their methods; the shapes not named are Rust's, and
 | Yo | Rust | Reason |
 | --- | --- | --- |
 | `ArrayList(T)`, `std/collections/array-list` | `Vec<T>` | Maintainer: in mathematics a vector has a fixed size; this type grows. Decided, not open |
-| `Deque`, `ArrayList(T).from([…])`, and `to_owned()` on a slice (proposed, §3.5) | `VecDeque`, `vec![…]`, `to_vec()` | They follow `ArrayList`: no std name says `Vec` |
+| `Deque`, `ArrayList(T).from([…])`, and `to_owned()` on a slice (§3.5) | `VecDeque`, `vec![…]`, `to_vec()` | They follow `ArrayList`: no std name says `Vec` |
 | `PriorityQueue`, `OrderedMap`, `StringBuilder`, `WaitGroup`, `Semaphore` | `BinaryHeap`, (indexmap), `String` + `write!`, none | The same reasoning: the name of the abstract type, not of one implementation; the last four have no Rust std counterpart |
 | `rune` | `char` | `char` is C's 8-bit type and FFI needs it |
 | `Path` (one owned, parsed type); a path parameter is `&P` with `P <: ToPath` (`to_path() -> Path`) | `Path`/`PathBuf`/`AsRef<Path>` | No unsized path view, so the conversion allocates and is named `to_`; `Path` is what Rust calls `PathBuf` |

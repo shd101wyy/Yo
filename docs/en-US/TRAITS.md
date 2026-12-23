@@ -596,24 +596,26 @@ assert(list(usize(0)) == i32(999), "should be 999");
 
 ### Range Slicing
 
-An array takes a range with `..` (exclusive end) or `..=` (inclusive end) as its index. The result is an `ArrayList(T)` that owns copies of those elements:
+An array takes a range with `..` (exclusive end) or `..=` (inclusive end) as its index. The range is a place of type `[T]`, so `&arr(a .. b)` is a `&[T]` over the array's own elements, borrowed from it. An end past the length is clamped to it:
 
 ```yo
 (arr : [i32 ; 5]) = [i32(10), i32(20), i32(30), i32(40), i32(50)];
 
 // Exclusive range: elements at indices 1, 2, 3
-s := arr(usize(1) .. usize(4));
+s := &arr(usize(1) .. usize(4));
 assert(s.len() == usize(3), "length is 3");
 assert(s(usize(0)) == i32(20), "first element is 20");
 
 // Inclusive range: elements at indices 1, 2, 3
-s2 := arr(usize(1) ..= usize(3));
+s2 := &arr(usize(1) ..= usize(3));
 assert(s2.len() == usize(3), "length is 3");
 assert(s2(usize(0)) == i32(20), "first element is 20");
 
-// A range of the copy is another copy
-sub := s(usize(0) .. usize(2));
+// A range of a view is a view of the same elements; `to_owned` copies them out
+sub := &s(usize(0) .. usize(2));
 assert(sub.len() == usize(2), "two elements");
+(owned : ArrayList(i32)) = sub.to_owned();
+assert(owned(usize(1)) == i32(30), "a copy");
 ```
 
 The `..` and `..=` operators produce `Range(usize)` and `RangeInclusive(usize)` types, which are defined in the prelude:
@@ -628,7 +630,7 @@ RangeInclusive :: (fn(comptime(T) : Type) -> comptime(Type))(
 );
 ```
 
-A view that copies nothing starts from a `&[T]`, which `unsize(&arr)` makes from an array. A range of a `[T]` is a place, so `&w(a..b)` is a `&[T]` over the same storage, borrowed with its origin:
+`unsize(&arr)` is the view of a whole array, and a range of it works the same way:
 
 ```yo
 (arr : [i32 ; 5]) = [i32(10), i32(20), i32(30), i32(40), i32(50)];
@@ -639,14 +641,13 @@ assert(middle.len() == usize(3), "three elements, no copy");
 
 ### Built-in vs. Trait-based Indexing
 
-Built-in array and slice types (`[T; N]` and `[T]`) use built-in indexing that generates direct C array access (`arr.data[idx]`). This is more efficient than going through the Index trait and avoids recursion issues.
+An element of an array (`[T; N]`) uses built-in indexing that generates direct C array access (`arr.data[idx]`).
 
-Custom types and standard library collections (like `ArrayList`) use the Index trait. The dispatch order is:
+Everything else uses the Index trait: a range of an array, `[T]`, and collections like `ArrayList`. The dispatch order is:
 
-1. Built-in array/slice indexing (if the callee is `[T; N]` or `[T]`)
-2. Range slicing with `..` or `..=` (if the argument is a range expression)
-3. Index trait dispatch (looks up `Index(type_of(arg))` impl on the callee type)
-4. Regular function call
+1. Built-in array indexing (if the callee is `[T; N]` and the argument is no range)
+2. Index trait dispatch (looks up `Index(type_of(arg))` impl on the callee type)
+3. Regular function call
 
 ### Inline with Operators
 
