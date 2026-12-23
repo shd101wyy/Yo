@@ -26,7 +26,7 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-`yo check` exits 0. @@ASAN@@
+`yo check` exits 0. Under ASan the run is a heap-use-after-free: `keep.b` points into the box of `h`, which the inner block released. So are the runs of `…-generic-impl.yo` and `…-closure-slot-hidden.yo`. (Compiled with `v0293/ref-instance-param`, whose fix the reproducer's `t : &Pair(Box(i32), T)` needs to compile in C at all; the two `fn-slot` repros failed in C there.)
 
 No definition elides an origin, and there is no trait. The same function is refused when the caller spells the origin of its local (`mut(h) := Pair(Box(i32), &(i32, n))(…)`, `…-named.yo`): E0923, "the result is declared `Pair(Box(i32), &i32)`, whose origin does not name `t`". One body has two verdicts, chosen by how a caller spelled a local's type.
 
