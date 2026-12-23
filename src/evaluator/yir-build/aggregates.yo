@@ -65,12 +65,13 @@
 { are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { type_to_string } :: import("../../types/string.yo");
 { capture_struct_borrows, is_gen_struct_type, type_requires_explicit_copy } :: import("../../types/utils.yo");
+{ is_io_async_call } :: import("../async/await-analysis.yo");
 { closure_literal_is_borrowed } :: import("../context.yo");
 { TypeField, get_struct_fields, is_capture_field_binding } :: import("../types/field.yo");
 { AggregateKind, BodyKind, CastKind, ConstKind, Label, LocalKind, Operand, OperandList, OwnKind, PlaceId, PrimOp, RegionKind, Rvalue, Step } :: import("../../yir/body.yo");
 { place_type, step_base, step_type } :: import("../../yir/place-type.yo");
 { AggregateForm, PlaceForm, StmtForm, YirKind } :: import("./kinds.yo");
-{ local_of_variable, lower_identifier, lower_path } :: import("./places.yo");
+{ lower_identifier, lower_path, place_of_variable } :: import("./places.yo");
 { BodySpec, Lower, Lowered, Reach, Stop, Want, lower_operand_before, lower_place, lower_value, lowers_to_no_statement } :: import("./walk.yo");
 // ---------------------------------------------------------------------------
 // Types
@@ -665,11 +666,6 @@ _borrow_entry :: (
   operand := if(held_mut, Operand.Move(place : place), try(_copy_before(lx, place, inits, at)));
   .Ok(_Held(operand : operand, ty : t_reference(pointee, held_mut)))
 });
-/// SHIM until the spine's `place_of_variable` is merged.
-place_of_variable :: (fn(lx : &mut Lower, v : &Variable, node : &AstExpr) -> Result(PlaceId, Stop))({
-  l := try(local_of_variable(lx, v, node));
-  .Ok(lx.b.place_of(l))
-});
 /// The variable the field `label` of the capture record `id` holds, at the
 /// literal `node`: the binding of that name the evaluator recorded for the
 /// field by its declaration site.
@@ -1153,7 +1149,8 @@ _lower_downcast :: (
 /// with `kind` one of `DynErase`, `DynUpcast` and `DynDowncast`,
 /// `Reach.Head(YirKind.Stmt(StmtForm.Downcast))`, `Reach.TypeCallee` (a call
 /// whose callee evaluated to a type), or `Reach.ValueCallee` for
-/// `io.async(…)`. A literal's body is not lowered here: the entry builds the
+/// `io.async(…)` and for the clone of a closure (`c.clone()`, whose record
+/// is a new one built from `c`'s). A literal's body is not lowered here: the entry builds the
 /// capture record and calls `Lower.note_literal`.
 lower_aggregate :: (
   fn(
@@ -1168,7 +1165,7 @@ lower_aggregate :: (
   match(
     reach,
     .TypeCallee => _lower_ctor(lx, node, want),
-    .ValueCallee => _lower_made_of(lx, node, BodyKind.Async, want),
+    .ValueCallee => if(is_io_async_call(node), _lower_made_of(lx, node, BodyKind.Async, want), _lower_literal(lx, node, node, BodyKind.Closure, want)),
     .Head(kind) => match(
       kind,
       .Aggregate(form) => match(
