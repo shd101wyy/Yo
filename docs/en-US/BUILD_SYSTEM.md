@@ -34,6 +34,7 @@ my-project/
 │   ├── main.test.yo      ← Test file for the executable
 │   └── lib.test.yo       ← Test file for the library
 ├── .gitignore
+├── .gitattributes
 ├── AGENTS.md             ← Guidance for AI coding agents (starts with `yo context`)
 ├── CLAUDE.md             ← One line: @AGENTS.md
 └── README.md
@@ -820,7 +821,7 @@ Creates the following files:
 - `src/main.yo` — Executable entry point
 - `src/lib.yo` — Library code
 - `tests/main.test.yo` — Test file
-- `.gitignore`, `README.md`
+- `.gitignore`, `.gitattributes` (LF line ends in every checkout), `README.md`
 
 Then it writes two entry points for AI coding agents, each only if absent:
 
