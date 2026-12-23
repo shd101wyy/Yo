@@ -8944,14 +8944,14 @@ impl(
 /// Functional combinators for `Option(T)`. As Rust's, each consumes the
 /// option, and `map`, `and_then`, `map_or`, `map_or_else` and `is_some_and`
 /// hand the closure the value itself, `filter` and `inspect` a `&T`;
-/// `opt.as_ref().map(…)` is the borrowing form. The closure is lent
-/// (`&mut Impl(FnMut(...))`), so it may hold references to the caller's
-/// places: a closure holding one cannot be moved into a by-value slot (E0909).
+/// `opt.as_ref().map(…)` is the borrowing form. The closure is taken by value
+/// (`Impl(FnOnce(...))`): it runs at most once, so it may move its captures
+/// out, and it may hold references to the caller's places.
 impl(
   generic(T : Type),
   Option(T),
   /// Apply `f` to the contained value (if `Some`), or return `None`.
-  map : (fn(generic(B : Type), self : Self, f : &mut Impl(FnMut(a : T) -> B)) -> Option(B))(
+  map : (fn(generic(B : Type), self : Self, f : Impl(FnOnce(a : T) -> B)) -> Option(B))(
     match(
       self,
       .Some(value) => Option(B).Some(f(value)),
@@ -8959,7 +8959,7 @@ impl(
     )
   ),
   /// Apply `f` to the contained value (if `Some`) and flatten the result.
-  and_then : (fn(generic(B : Type), self : Self, f : &mut Impl(FnMut(a : T) -> Option(B))) -> Option(B))(
+  and_then : (fn(generic(B : Type), self : Self, f : Impl(FnOnce(a : T) -> Option(B))) -> Option(B))(
     match(
       self,
       .Some(value) => f(value),
@@ -8967,7 +8967,7 @@ impl(
     )
   ),
   /// Return `Some(value)` if the predicate returns `true`, otherwise `None`.
-  filter : (fn(self : Self, predicate : &mut Impl(FnMut(a : &T) -> bool)) -> Option(T))(
+  filter : (fn(self : Self, predicate : Impl(FnOnce(a : &T) -> bool)) -> Option(T))(
     match(
       self,
       .Some(value) => cond(
@@ -8978,7 +8978,7 @@ impl(
     )
   ),
   /// Return this option if `Some`, otherwise call `f` and return its result.
-  or_else : (fn(self : Self, f : &mut Impl(FnMut() -> Option(T))) -> Option(T))(
+  or_else : (fn(self : Self, f : Impl(FnOnce() -> Option(T))) -> Option(T))(
     match(
       self,
       .Some(value) => Option(T).Some(value),
@@ -8986,7 +8986,7 @@ impl(
     )
   ),
   /// Apply `f` if `Some`, otherwise return `default_val`.
-  map_or : (fn(generic(B : Type), self : Self, default_val : B, f : &mut Impl(FnMut(a : T) -> B)) -> B)(
+  map_or : (fn(generic(B : Type), self : Self, default_val : B, f : Impl(FnOnce(a : T) -> B)) -> B)(
     match(
       self,
       .Some(value) => {
@@ -8997,7 +8997,7 @@ impl(
     )
   ),
   /// Apply `f` if `Some`, otherwise call `default_fn`.
-  map_or_else : (fn(generic(B : Type), self : Self, default_fn : &mut Impl(FnMut() -> B), f : &mut Impl(FnMut(a : T) -> B)) -> B)(
+  map_or_else : (fn(generic(B : Type), self : Self, default_fn : Impl(FnOnce() -> B), f : Impl(FnOnce(a : T) -> B)) -> B)(
     match(
       self,
       .Some(value) => f(value),
@@ -9027,7 +9027,7 @@ impl(
     )
   ),
   /// Extract the contained value, or call `f` to produce a default.
-  unwrap_or_else : (fn(self : Self, f : &mut Impl(FnMut() -> T)) -> T)(
+  unwrap_or_else : (fn(self : Self, f : Impl(FnOnce() -> T)) -> T)(
     match(
       self,
       .Some(value) => value,
@@ -9044,7 +9044,7 @@ impl(
     )
   ),
   /// Return `true` if `Some` and the predicate holds for the value.
-  is_some_and : (fn(self : Self, f : &mut Impl(FnMut(a : T) -> bool)) -> bool)(
+  is_some_and : (fn(self : Self, f : Impl(FnOnce(a : T) -> bool)) -> bool)(
     match(
       self,
       .Some(value) => f(value),
@@ -9053,7 +9053,7 @@ impl(
   ),
   /// Return `true` if `None`, or `Some` and the predicate holds for the value —
   /// Rust's `is_none_or`.
-  is_none_or : (fn(self : Self, f : &mut Impl(FnMut(a : T) -> bool)) -> bool)(
+  is_none_or : (fn(self : Self, f : Impl(FnOnce(a : T) -> bool)) -> bool)(
     match(
       self,
       .Some(value) => f(value),
@@ -9078,7 +9078,7 @@ impl(
     )
   ),
   /// Call `f` with the contained value (if `Some`), then return the option.
-  inspect : (fn(self : Self, f : &mut Impl(FnMut(a : &T) -> unit)) -> Option(T))(
+  inspect : (fn(self : Self, f : Impl(FnOnce(a : &T) -> unit)) -> Option(T))(
     match(
       self,
       .Some(value) => {
@@ -9160,7 +9160,7 @@ impl(
   }),
   /// The payload as a `&mut` place into the option, storing `f()`'s result
   /// first when it is `None` — Rust's `get_or_insert_with`.
-  get_or_insert_with : (fn(self : &mut Self, f : &mut Impl(FnMut() -> T)) -> &mut(T, self))({
+  get_or_insert_with : (fn(self : &mut Self, f : Impl(FnOnce() -> T)) -> &mut(T, self))({
     cond(
       self.is_none() => {
         self.* = Option(T).Some(f());
@@ -9329,13 +9329,13 @@ impl(
 /// Functional combinators for `Result(OkType, ErrorType)`. As Rust's, each
 /// consumes the result; `map`, `map_err`, `and_then`, `or_else`, `map_or`,
 /// `map_or_else` and `unwrap_or_else` hand the closure the payload itself,
-/// `inspect` and `inspect_err` a reference. The closure is lent, as
+/// `inspect` and `inspect_err` a reference. The closure is taken by value, as
 /// `Option`'s are.
 impl(
   generic(OkType : Type, ErrorType : Type),
   Result(OkType, ErrorType),
   /// Map the `Ok` value with `f`, leaving `Err` untouched.
-  map : (fn(generic(B : Type), self : Self, f : &mut Impl(FnMut(a : OkType) -> B)) -> Result(B, ErrorType))(
+  map : (fn(generic(B : Type), self : Self, f : Impl(FnOnce(a : OkType) -> B)) -> Result(B, ErrorType))(
     match(
       self,
       .Ok(value) => Result(B, ErrorType).Ok(f(value)),
@@ -9343,7 +9343,7 @@ impl(
     )
   ),
   /// Map the `Err` value with `f`, leaving `Ok` untouched.
-  map_err : (fn(generic(F : Type), self : Self, f : &mut Impl(FnMut(a : ErrorType) -> F)) -> Result(OkType, F))(
+  map_err : (fn(generic(F : Type), self : Self, f : Impl(FnOnce(a : ErrorType) -> F)) -> Result(OkType, F))(
     match(
       self,
       .Ok(value) => Result(OkType, F).Ok(value),
@@ -9351,7 +9351,7 @@ impl(
     )
   ),
   /// Chain a computation that may fail on the `Ok` value.
-  and_then : (fn(generic(B : Type), self : Self, f : &mut Impl(FnMut(a : OkType) -> Result(B, ErrorType))) -> Result(B, ErrorType))(
+  and_then : (fn(generic(B : Type), self : Self, f : Impl(FnOnce(a : OkType) -> Result(B, ErrorType))) -> Result(B, ErrorType))(
     match(
       self,
       .Ok(value) => f(value),
@@ -9359,7 +9359,7 @@ impl(
     )
   ),
   /// Chain a recovery computation on the `Err` value.
-  or_else : (fn(generic(F : Type), self : Self, f : &mut Impl(FnMut(a : ErrorType) -> Result(OkType, F))) -> Result(OkType, F))(
+  or_else : (fn(generic(F : Type), self : Self, f : Impl(FnOnce(a : ErrorType) -> Result(OkType, F))) -> Result(OkType, F))(
     match(
       self,
       .Ok(value) => Result(OkType, F).Ok(value),
@@ -9405,7 +9405,7 @@ impl(
     )
   ),
   /// Apply `f` if `Ok`, otherwise return `default_val`.
-  map_or : (fn(generic(B : Type), self : Self, default_val : B, f : &mut Impl(FnMut(a : OkType) -> B)) -> B)(
+  map_or : (fn(generic(B : Type), self : Self, default_val : B, f : Impl(FnOnce(a : OkType) -> B)) -> B)(
     match(
       self,
       .Ok(value) => {
@@ -9416,7 +9416,7 @@ impl(
     )
   ),
   /// Apply `f` if `Ok`, otherwise call `default_fn` with the error.
-  map_or_else : (fn(generic(B : Type), self : Self, default_fn : &mut Impl(FnMut(a : ErrorType) -> B), f : &mut Impl(FnMut(a : OkType) -> B)) -> B)(
+  map_or_else : (fn(generic(B : Type), self : Self, default_fn : Impl(FnOnce(a : ErrorType) -> B), f : Impl(FnOnce(a : OkType) -> B)) -> B)(
     match(
       self,
       .Ok(value) => f(value),
@@ -9424,7 +9424,7 @@ impl(
     )
   ),
   /// Extract the `Ok` value, or call `f` with the error to produce a fallback.
-  unwrap_or_else : (fn(self : Self, f : &mut Impl(FnMut(a : ErrorType) -> OkType)) -> OkType)(
+  unwrap_or_else : (fn(self : Self, f : Impl(FnOnce(a : ErrorType) -> OkType)) -> OkType)(
     match(
       self,
       .Ok(value) => value,
@@ -9458,7 +9458,7 @@ impl(
     )
   ),
   /// Call `f` with the `Ok` value (if any), then return the result.
-  inspect : (fn(self : Self, f : &mut Impl(FnMut(a : &OkType) -> unit)) -> Result(OkType, ErrorType))(
+  inspect : (fn(self : Self, f : Impl(FnOnce(a : &OkType) -> unit)) -> Result(OkType, ErrorType))(
     match(
       self,
       .Ok(value) => {
@@ -9470,7 +9470,7 @@ impl(
   ),
   /// Return `true` if `Ok` and the predicate holds for the value — Rust's
   /// `is_ok_and`.
-  is_ok_and : (fn(self : Self, f : &mut Impl(FnMut(a : OkType) -> bool)) -> bool)(
+  is_ok_and : (fn(self : Self, f : Impl(FnOnce(a : OkType) -> bool)) -> bool)(
     match(
       self,
       .Ok(value) => f(value),
@@ -9479,7 +9479,7 @@ impl(
   ),
   /// Return `true` if `Err` and the predicate holds for the error — Rust's
   /// `is_err_and`.
-  is_err_and : (fn(self : Self, f : &mut Impl(FnMut(a : ErrorType) -> bool)) -> bool)(
+  is_err_and : (fn(self : Self, f : Impl(FnOnce(a : ErrorType) -> bool)) -> bool)(
     match(
       self,
       .Ok(_) => false,
@@ -9487,7 +9487,7 @@ impl(
     )
   ),
   /// Call `f` with the `Err` value (if any), then return the result.
-  inspect_err : (fn(self : Self, f : &mut Impl(FnMut(a : &ErrorType) -> unit)) -> Result(OkType, ErrorType))(
+  inspect_err : (fn(self : Self, f : Impl(FnOnce(a : &ErrorType) -> unit)) -> Result(OkType, ErrorType))(
     match(
       self,
       .Ok(value) => Result(OkType, ErrorType).Ok(value),
@@ -9577,7 +9577,7 @@ impl(
     )
   ),
   /// Convert `Some(value)` to `Ok(value)`, or call `err_fn` to produce `Err` if `None`.
-  ok_or_else : (fn(generic(E : Type), self : Self, err_fn : &mut Impl(FnMut() -> E)) -> Result(T, E))(
+  ok_or_else : (fn(generic(E : Type), self : Self, err_fn : Impl(FnOnce() -> E)) -> Result(T, E))(
     match(
       self,
       .Some(value) => Result(T, E).Ok(value),
@@ -13904,7 +13904,7 @@ impl(
       generic(A : Type, Acc : Type, F : Type),
       self : Self,
       init : Acc,
-      f : &mut F,
+      f : F,
       where(Self <: Iterator(Item := A), F <: (FnMut(acc : Acc, item : A) -> Acc))
     ) -> Acc
   )({
@@ -13923,12 +13923,14 @@ impl(
     });
     acc
   }),
-  /// Apply `f` to each element, consuming the iterator.
+  /// Apply `f` to each element, consuming the iterator. `f` moves in, as at
+  /// every consumer: a closure `g` that is called again afterwards is passed as
+  /// `{ &mut g }(v) => g.*(v)`.
   for_each : (
     fn(
       generic(A : Type, F : Type),
       self : Self,
-      f : &mut F,
+      f : F,
       where(Self <: Iterator(Item := A), F <: (FnMut(item : A) -> unit))
     ) -> unit
   )({
@@ -13973,7 +13975,7 @@ impl(
     fn(
       generic(A : Type, F : Type),
       self : Self,
-      pred : &mut F,
+      pred : F,
       where(Self <: Iterator(Item := A), F <: (FnMut(item : A) -> bool))
     ) -> bool
   )({
@@ -14003,7 +14005,7 @@ impl(
     fn(
       generic(A : Type, F : Type),
       self : Self,
-      pred : &mut F,
+      pred : F,
       where(Self <: Iterator(Item := A), F <: (FnMut(item : A) -> bool))
     ) -> bool
   )({
@@ -14033,7 +14035,7 @@ impl(
     fn(
       generic(A : Type, F : Type),
       self : Self,
-      pred : &mut F,
+      pred : F,
       where(Self <: Iterator(Item := A), F <: (FnMut(item : &A) -> bool))
     ) -> Option(A)
   )({
@@ -14063,7 +14065,7 @@ impl(
     fn(
       generic(A : Type, F : Type),
       self : Self,
-      pred : &mut F,
+      pred : F,
       where(Self <: Iterator(Item := A), F <: (FnMut(item : A) -> bool))
     ) -> Option(usize)
   )({
@@ -14396,7 +14398,7 @@ impl(
     fn(
       generic(A : Type, B : Type, F : Type),
       self : Self,
-      f : &mut F,
+      f : F,
       where(Self <: Iterator(Item := A), F <: (FnMut(item : A) -> Option(B)))
     ) -> Option(B)
   )({
@@ -14428,7 +14430,7 @@ impl(
     fn(
       generic(A : Type, F : Type),
       self : Self,
-      f : &mut F,
+      f : F,
       where(Self <: Iterator(Item := A), F <: (FnMut(acc : A, item : A) -> A))
     ) -> Option(A)
   )({
@@ -14459,7 +14461,7 @@ impl(
     fn(
       generic(A : Type, K : Type, F : Type),
       self : Self,
-      f : &mut F,
+      f : F,
       where(Self <: Iterator(Item := A), F <: (FnMut(item : &A) -> K), K <: Ord(K))
     ) -> Option(A)
   )({
@@ -14497,7 +14499,7 @@ impl(
     fn(
       generic(A : Type, K : Type, F : Type),
       self : Self,
-      f : &mut F,
+      f : F,
       where(Self <: Iterator(Item := A), F <: (FnMut(item : &A) -> K), K <: Ord(K))
     ) -> Option(A)
   )({
@@ -14546,7 +14548,7 @@ impl(
     fn(
       generic(A : Type, F : Type),
       self : Self,
-      compare : &mut F,
+      compare : F,
       where(Self <: Iterator(Item := A), F <: (FnMut(a : &A, b : &A) -> Ordering))
     ) -> Option(A)
   )({
@@ -14590,7 +14592,7 @@ impl(
     fn(
       generic(A : Type, F : Type),
       self : Self,
-      compare : &mut F,
+      compare : F,
       where(Self <: Iterator(Item := A), F <: (FnMut(a : &A, b : &A) -> Ordering))
     ) -> Option(A)
   )({
@@ -14649,7 +14651,7 @@ impl(
       generic(A : Type, F : Type),
       self : Self,
       comptime(C) : Type,
-      pred : &mut F,
+      pred : F,
       where(Self <: Iterator(Item := A), F <: (FnMut(item : &A) -> bool), C <: FromIterator)
     ) -> Tuple(C, C)
   )({
@@ -14863,8 +14865,7 @@ export(__yo_io_future_t);
 /// It resolves to a raw `i32`: a non-negative syscall result (an fd, a byte
 /// count, or 0) or a NEGATIVE errno, on every platform (the Windows runtime
 /// maps Winsock's codes to errno). `sys/dns` resolves to its own `DNS_ERR_*`
-/// codes. `io.state` reads an in-flight operation as `Running`: it was
-/// submitted when its entry was called, so it is never `Cold`. `std/sys`
+/// codes. An operation is submitted when its entry is called. `std/sys`
 /// wraps each operation in a cold future that starts it when it is awaited,
 /// so std code never holds one that is running.
 ///
@@ -15001,7 +15002,6 @@ extern(
   "Yo",
   __yo_io_async : (fn(generic(T : Type), action : Impl(FnOnce(io : Io) -> T)) -> Impl(Future(T))),
   __yo_io_await : (fn(generic(T : Type), fut : Impl(Future(T)), io : Io) -> T),
-  __yo_io_state : (fn(generic(T : Type), fut : &Impl(Future(T))) -> FutureState),
   __yo_io_spawn : (fn(generic(T : Type), fut : Impl(Future(T)), io : Io, (alloc : Option(Allocator)) ?= .None) -> JoinHandle(T)),
   __yo_io_spawn_scoped : (fn(generic(T : Type), fut : Impl(Future(T)), io : Io) -> ScopedJoinHandle(T)),
   __yo_io_native : (fn() -> Io)
@@ -15016,8 +15016,6 @@ impl(
   /// `main` or a plain function it drives this `Io`'s loop until the future
   /// is terminal (`IoVTable.run_until`).
   await : __yo_io_await,
-  /// Inspect the current state of a `Future` without blocking.
-  state : __yo_io_state,
   /// Spawn a `Future` as an independent task on this `Io`'s loop
   /// (`IoVTable.spawn`), returning a `JoinHandle`. The task is started, run
   /// and released on the calling thread, on every `Io`: `fut` is never
@@ -15077,8 +15075,8 @@ impl(
 );
 /// JoinHandle introspection + cancellation. The raw helpers read/write the
 /// prefix every future shares (`__yo_future_header_t`: header, state, abort
-/// hook, waiter slot) emitted by the async runtime; state mapping follows
-/// `io.state`: any positive step index reads as Running.
+/// hook, waiter slot) emitted by the async runtime; any positive
+/// step index reads as Running.
 extern(
   "Yo",
   __yo_join_handle_state_raw : (fn(fut : *void) -> FutureState),
