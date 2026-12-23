@@ -14,6 +14,7 @@
 //! `check_place_type` compares each lowered place with the node's
 //! `ExprInfo.ty`: a wrong reading fails closed.
 { String } :: import("std/string");
+{ is_function_type } :: import("../../types/guards.yo");
 { AstExpr, ast_expr_id, ast_expr_token } :: import("../../expr.yo");
 { is_reference_self_place, is_mut_global, expr_info_converted_runtime_type } :: import("../../expr-info.yo");
 { Variable, variable_slot_type } :: import("../../env.yo");
@@ -137,7 +138,12 @@ check_place_type :: (
   match(
     place_type(&lx.b.body, place),
     .Ok(ty) => if(
-      are_types_compatible(&ty, &node_ty),
+      // A closure is its capture record: the evaluator types the node as
+      // the function, and the local that holds the literal as the record
+      // (`Lower.declare_typed`).
+      are_types_compatible(&ty, &node_ty) || (
+        is_function_type(&node_ty) && match(&step_base(&ty), Rc(.Struct({ id : _ })) => true, _ => false)
+      ),
       .Ok(()),
       .Err(lx.fault("place-type", `the place has type \`${type_to_string(&ty)}\` and the node \`${type_to_string(&node_ty)}\``, node))
     ),
