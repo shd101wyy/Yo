@@ -20,7 +20,8 @@ pragma(Pragma.AllowUnsafe);
   expr_info_adopt_env
 } :: import("../../expr-info.yo");
 { Environment } :: import("../../env.yo");
-{ EvalContext } :: import("../context.yo");
+{ EvalContext, ExpectedTypeCtx } :: import("../context.yo");
+{ replace } :: import("std/mem");
 { EvalValue, EvalValueNode, create_unknown_val } :: import("../../value.yo");
 { TypeValue, TypeValueNode } :: import("../../types/definitions.yo");
 { t_bool, t_comptime_string } :: import("../../types/creators.yo");
@@ -635,15 +636,22 @@ _comptime_int_binary_fold :: (
 });
 // ---------------------------------------------------------------------------
 // eval_numeric_arg: evaluate one argument expression and return its ExprInfo.
+// `operand_ty` is the operation's operand type, the argument's slot: the
+// expected type in `ctx` is the RESULT's (`(x : f64) = (K + 1)`), which an
+// operand must not take.
 // ---------------------------------------------------------------------------
 eval_numeric_arg :: (
   fn(
     arg : &AstExpr,
+    operand_ty : &Option(TypeValue),
     env : &Environment,
     ctx : &mut EvalContext
   ) -> Result(ExprInfo, AnyError)
 )({
-  evaluated := try(evaluate_expression_raw(arg, env, ctx));
+  saved_expected := replace(&mut ctx.expected_type, match(operand_ty, .Some(t) => Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : Rc.clone(t), env : Rc.clone(env))), .None => Option(ExpectedTypeCtx).None));
+  evaluated_res := evaluate_expression_raw(arg, env, ctx);
+  ctx.expected_type = saved_expected;
+  evaluated := try(evaluated_res);
   match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
     .Some(i) => .Ok(i),
@@ -765,7 +773,7 @@ evaluate_yo_comptime_numeric_functions :: (
         return(.Ok(Rc.clone(expr.*)));
       }
     );
-    lhs_info := try(eval_numeric_arg(&arg0, env, ctx));
+    lhs_info := try(eval_numeric_arg(&arg0, Option(TypeValue).Some(Rc.clone(numeric_type)), env, ctx));
     lhs_val := lhs_info.value();
     (cur_env : Environment) = expr_info_adopt_env(&lhs_info);
     (result_val : EvalValue) = Rc.new(EvalValueNode.UnitVal);
@@ -921,8 +929,10 @@ evaluate_yo_comptime_numeric_functions :: (
         return(.Ok(Rc.clone(expr.*)));
       }
     );
-    lhs_info := try(eval_numeric_arg(&arg0, env, ctx));
-    rhs_info := try(eval_numeric_arg(&arg1, &lhs_info.env(), ctx));
+    lhs_info := try(eval_numeric_arg(&arg0, Option(TypeValue).Some(Rc.clone(numeric_type)), env, ctx));
+    // A shift count has its own type.
+    count_op := ((op_s == "shl") || (op_s == "shr"));
+    rhs_info := try(eval_numeric_arg(&arg1, if(count_op, Option(TypeValue).None, Option(TypeValue).Some(Rc.clone(numeric_type))), &lhs_info.env(), ctx));
     lhs_val := lhs_info.value();
     rhs_val := rhs_info.value();
     (cur_env : Environment) = expr_info_adopt_env(&rhs_info);

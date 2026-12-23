@@ -460,6 +460,13 @@ attach_temp_variable_to_expr :: (
           existing_vars := get_variables_from_env(&info.env(), &existing_name.*);
           if(existing_vars.len() > usize(0), {
             existing_var := match(existing_vars.last().cloned(), .Some(v) => v, .None => make_err_variable(&info.env()));
+            // A read of a compile-time constant changes nothing about it: the
+            // type and value the read took from its slot (`return(K)` as a
+            // `u8`, values/integer.yo `adopt_comptime_slot_type`) are the
+            // read's own.
+            if(existing_var.*.is_compile_time_only() && match(expr, Rc(.Atom(_, read_tok)) => (read_tok.*.*.value.* == existing_name.*), _ => false), {
+              return(());
+            });
             // Preserve borrowing: if variable was not owning, keep it not-owning.
             preserved_rc := cond(
               !existing_var.*.is_owning_the_rc_value() => false,

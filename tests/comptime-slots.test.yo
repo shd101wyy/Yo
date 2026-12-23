@@ -37,7 +37,6 @@ _ret_early :: (fn(c : bool) -> Array(u8, 2))({
 });
 _ct_pair :: (fn(comptime(n) : comptime_int) -> comptime(Array(u8, 2)))([n, n]);
 _ct_const :: (fn() -> comptime(Array(u8, 2)))(_OK);
-_ct_bad :: (fn() -> comptime(Array(u8, 2)))(_BAD);
 
 (_g_arr : Array(u8, 2)) = _OK;
 
@@ -170,13 +169,13 @@ test("an array constant as a result", {
   comptime_expect_error({
     f :: (fn() -> Array(u8, 2))(_BAD);
     r := f();
-  }, "does not fit in u8");
+  });
   comptime_expect_error({
     r := _ct_pair(300);
   }, "does not fit in u8");
   comptime_expect_error({
-    r := _ct_bad();
-  }, "does not fit in u8");
+    bad :: (fn() -> comptime(Array(u8, 2)))(_BAD);
+  });
   (flag : bool) = runtime(true);
   comptime_expect_error({
     (r : Array(u8, 2)) = cond(flag => _OK, true => _BAD);
@@ -302,6 +301,64 @@ test("a negated constant keeps the sign of zero", {
 _FIVE :: 5;
 _U64_MAX :: 18446744073709551615;
 _last_digit :: (fn(comptime(n) : u64) -> u64)(n % u64(10));
+
+_ct_u8 :: (fn(comptime(n) : comptime_int) -> comptime(u8))(n);
+_ct_u8_local :: (fn(comptime(n) : comptime_int) -> comptime(u8))({
+  m :: (n + 1);
+  m
+});
+_ct_u8_arm :: (fn(comptime(n) : comptime_int) -> comptime(u8))(cond((n > 5) => n, true => u8(1)));
+_ct_u8_return :: (fn(comptime(n) : comptime_int) -> comptime(u8))({
+  return(n);
+});
+_ct_f32 :: (fn(comptime(n) : comptime_int) -> comptime(f32))(n);
+
+test("a compile-time function's result is held at its declared type", {
+  // Each returned 44 (or 45) for 300.
+  comptime_expect_error({
+    r := _ct_u8(300);
+  }, "the compile-time value 300 does not fit in u8");
+  comptime_expect_error({
+    r := _ct_u8_local(300);
+  }, "the compile-time value 301 does not fit in u8");
+  comptime_expect_error({
+    r := _ct_u8_arm(300);
+  }, "does not fit in u8");
+  comptime_expect_error({
+    r := _ct_u8_return(300);
+  }, "does not fit in u8");
+  assert((_ct_u8(200) == u8(200)) && (_ct_u8_local(200) == u8(201)), "a value and a local");
+  assert((_ct_u8_arm(200) == u8(200)) && (_ct_u8_return(200) == u8(200)), "an arm and a return");
+  comptime_assert(_ct_f32(16777217) == f32(16777216.0), "f32");
+});
+
+_early_u8 :: (fn(c : bool) -> u8)({
+  if(c, {
+    return(_FIVE);
+  });
+  u8(9)
+});
+
+test("a read of a constant does not change the constant", {
+  // `return(K)` as a `u8` made every later `K` a `u8`.
+  assert(_early_u8(runtime(true)) == u8(5), "read as a u8");
+  (wide : i64) = _FIVE;
+  (back : i32) = _FIVE;
+  (arr : Array(i32, 2)) = _OK;
+  assert((wide == i64(5)) && ((back == i32(5)) && (arr(usize(1)) == i32(2))), "still untyped after it");
+});
+
+test("an operand of a constant expression keeps its own type", {
+  // The slot's type is the result's: 300 is an operand here, not a `u8`.
+  (d : u8) = (300 / 2);
+  (half : f64) = f64(300 / 7);
+  comptime_expect_error({
+    (e : f64) = (_CB_MAX + 1);
+  }, "does not fit in f64");
+  assert((d == u8(150)) && (half == f64(42.0)), "300 / 2 in a u8");
+});
+
+_CB_MAX :: (9007199254740991 << 971);
 
 test("a constant in a typed comptime slot has the slot's type", {
   (comptime(f) : f64) = 3;
