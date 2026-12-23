@@ -420,8 +420,8 @@ A write through an `Rc` (`h.*.n = v`, `h.* = v`, `bump(&mut h.*.n)`,
 - **`Rc.make_mut(&mut h)`** (`T <: Clone`) is the payload, written: when
   another handle shares the cell, `h` first moves to a fresh cell holding a
   clone of the payload, so the other handles never see the write. On the
-  only handle it writes in place. Rust's `Rc::make_mut`; the clone is in
-  the name.
+  only handle it writes in place. The fresh cell is in the old cell's
+  allocator. Rust's `Rc::make_mut`; the clone is in the name.
 
   ```yo
   a := Rc.new(Point(x : 1, y : 2));

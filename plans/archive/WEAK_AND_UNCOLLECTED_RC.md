@@ -269,7 +269,7 @@ and `Arc` cells, `src/types/guards.yo`); `tests/rc.test.yo` pins it.
   `issues/fixed/2026-10-28-arc-make-mut-and-try-unwrap-race-an-arcweak-upgrade-on-another-thread.md`,
   Yo cloned in the weak-only case too (Fable consultation #2, verdict A3).
   The fresh cell is placed by the default allocator, not the old cell's:
-  `issues/questions/2026-10-29-make-mut-places-its-fresh-cell-with-the-default-allocator-not-the-old-cells.md`.
+  `issues/fixed/2026-10-29-make-mut-places-its-fresh-cell-with-the-default-allocator-not-the-old-cells.md`.
 - The owner prefix and `__yo_rc_free`'s routing are unchanged: the free,
   whenever it happens, goes to the allocator that placed the cell.
 
