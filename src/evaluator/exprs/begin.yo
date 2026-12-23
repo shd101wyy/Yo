@@ -12,6 +12,8 @@ pragma(Pragma.AllowUnsafe);
   brace_block_field,
   ast_expr_text,
   ast_expr_id,
+  ast_transparent_node,
+  transparent_operand_id,
   ast_expr_to_string,
   ast_expr_is_atom,
   ast_expr_is_fn_call_of,
@@ -884,6 +886,14 @@ _m3_attach_to_returns :: (fn(expr : &AstExpr, variable : &Variable, drop_expr : 
         if(!variable_moved_at_cleanup_point(variable, _m3_last_comparable_token_in_expr(expr, ast_expr_token(expr)), true), {
           ref_tok := match(consumed, .Some(ct) => Rc.clone(ct.*), .None => ast_expr_token(expr));
           _attach_if_cleanup_needs_drop(expr, _m3_last_comparable_token_in_expr(expr, &ref_tok), variable, drop_expr, &init_tok, consumed, ctx);
+        });
+        // An exit inside the operand (`return(.Ok(try(f(&xs))))`) leaves before
+        // this return does, so it owes the drop itself.
+        (ri : usize) = usize(0);
+        while(ri < args.len(), {
+          operand_consumed := _m3_consumed_for_call_arg(expr, &args.*, ri, variable, consumed);
+          match(args.get(ri).cloned(), .Some(a) => recur(&a, variable, drop_expr, &operand_consumed, ctx), .None => ());
+          ri = (ri + usize(1));
         });
         return(());
       });
@@ -3278,6 +3288,10 @@ _evaluate_begin_expression_impl :: (
       .None => ()
     );
   });
+  // `expr` is its own tail (a single expression, no `begin(...)`): the same
+  // node, or a wrap that stands for the node its operand evaluated to
+  // (`unsafe(f(x))`, `note_transparent_node`), whose info is one.
+  shared_with_tail := ((ast_expr_id(expr) == ast_expr_id(&last_expr)) || match(transparent_operand_id(ast_expr_id(expr)), .Some(operand) => (operand == ast_expr_id(&last_expr)), .None => false));
   // R-ARM's scope rule (A12, plans/backlog/OWNERSHIP_BORROWING_ORIGINS_AUDIT.md
   // §9 cluster 3): the block's value has the tail's origin, computed HERE,
   // where the block's own locals and their borrow entries still exist; a
@@ -3286,7 +3300,7 @@ _evaluate_begin_expression_impl :: (
   // sink), the tail's names no longer resolve and the set comes out empty.
   // A function body's result is judged by `return_check` inside it.
   (scope_origin : Option(ArrayList(OriginRootPlace))) = if(
-    !is_evaluating_function_body_begin_block && (ast_expr_id(expr) != ast_expr_id(&last_expr)) && type_carries_origin(&return_type),
+    !is_evaluating_function_body_begin_block && !shared_with_tail && type_carries_origin(&return_type),
     Option(ArrayList(OriginRootPlace)).Some(origin_scope_close(&origin_of(&last_expr, &env, ctx), expr, &env, ctx)),
     Option(ArrayList(OriginRootPlace)).None
   );
@@ -3329,7 +3343,6 @@ _evaluate_begin_expression_impl :: (
   // early-return-only drops, converted type / dyn traits / async analysis...)
   // that previously needed its own empirical carry.
   // -------------------------------------------------------------------------
-  shared_with_tail := (ast_expr_id(expr) == ast_expr_id(&last_expr));
   (out_info : ExprInfo) = if(
     shared_with_tail,
     clone_expr_info_for_shared_begin_result(&last_info, &env, &return_type),
@@ -3408,8 +3421,9 @@ _evaluate_begin_expression_impl :: (
   });
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
   // Attach temp variable for the begin block result (no-op stub in Phase 2aa).
-  attach_temp_variable_to_expr(expr, true, ctx);
-  .Ok(Rc.clone(expr.*))
+  result := ast_transparent_node(expr);
+  attach_temp_variable_to_expr(&result, true, ctx);
+  .Ok(result)
 });
 export(is_unit_value_expression);
 export(evaluate_begin_expression);

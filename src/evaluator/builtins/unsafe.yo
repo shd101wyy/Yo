@@ -17,10 +17,11 @@ import("std/fmt");
   ast_expr_id,
   ast_expr_to_string,
   ast_expr_is_fn_call_of,
+  note_transparent_node,
   BF_UNSAFE,
   make_err_expr
 } :: import("../../expr.yo");
-{ ExprInfo, new_expr_info, expr_info_table_get, expr_info_table_set }
+{ ExprInfo, new_expr_info, expr_info_table_get, expr_info_table_set, note_self_lend_operand, self_lend_operand_mode, note_self_lend_forced, is_self_lend_forced, note_reference_slot_lend, is_reference_slot_lend }
 :: import("../../expr-info.yo");
 { Environment } :: import("../../env.yo");
 { EvalContext } :: import("../context.yo");
@@ -29,6 +30,20 @@ import("std/fmt");
 { format_error_message } :: import("../../error.yo");
 { AnyError } :: import("std/error");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
+/// The operand stands where the wrap stands: how a lend (`&unsafe(r)`) or a
+/// call's slot reads the wrap, noted on the wrap's node before it is
+/// evaluated, holds for the operand.
+_hand_down_position :: (
+  fn(
+    wrap : usize,
+    operand : usize,
+    ensures(self_lend_operand_mode(wrap).is_none() || self_lend_operand_mode(operand).is_some())
+  ) -> unit
+)({
+  match(self_lend_operand_mode(wrap), .Some(lend_is_mut) => note_self_lend_operand(operand, lend_is_mut), .None => ());
+  if(is_self_lend_forced(wrap), note_self_lend_forced(operand));
+  note_reference_slot_lend(operand, is_reference_slot_lend(wrap));
+});
 /// Evaluate the `unsafe(expr)` builtin. Evaluates the inner expression with
 /// `ctx.unsafe_context = true` (permitting raw-pointer ops within), then
 /// transparently propagates the inner expression's `ExprInfo` (value, type,
@@ -87,6 +102,7 @@ evaluate_unsafe :: (
   // Evaluate the argument with the unsafe context enabled, then restore.
   old_unsafe := ctx.unsafe_context;
   ctx.unsafe_context = true;
+  _hand_down_position(ast_expr_id(expr), ast_expr_id(&arg_expr));
   evaluated_arg := try(evaluate_expression_raw(&arg_expr, env, ctx));
   ctx.unsafe_context = old_unsafe;
   info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_arg));
@@ -115,6 +131,11 @@ evaluate_unsafe :: (
   // see the inner temp variable as if `unsafe(...)` weren't there. Reusing the
   // same ExprInfo object preserves all of it.
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &arg_info);
-  .Ok(Rc.clone(expr.*))
+  // The wrap reads as its operand from here on, for the evaluator (the node
+  // returned) and for codegen (the node recorded): whether a call returns a
+  // reference, which drops a function's tail runs, whether an await can be
+  // fused, are all read off the operand's own node.
+  note_transparent_node(ast_expr_id(expr), &evaluated_arg);
+  .Ok(evaluated_arg)
 });
 export(evaluate_unsafe);

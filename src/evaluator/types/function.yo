@@ -49,7 +49,7 @@ pragma(Pragma.AllowUnsafe);
 :: import("../../expr.yo");
 { new_expr_info, expr_info_table_get, expr_info_table_set, expr_info_adopt_env, adopt_receiver_struct_instance, some_resolution, lookup_trait_ctor_fid, lookup_trait_type_args } :: import("../../expr-info.yo");
 { Environment, make_environment, Variable, get_variables_from_env, add_variable_to_env, add_where_clause_constraint_for_type_application, snapshot_env, copy_env_frames, env_adopt, variable_value_type, copy_clause_scope, drop_clause_scope, clause_scope_of, register_clause_scope } :: import("../../env.yo");
-{ EvalContext, ExpectedTypeCtx, CallerSelf, force_pending_impls_for_type_name, type_head_name_for_impl_forcing, call_function_value_marker } :: import("../context.yo");
+{ EvalContext, ExpectedTypeCtx, CallerSelf, force_pending_impls_for_type_name, type_head_name_for_impl_forcing, call_function_value_marker, is_contract_signature } :: import("../context.yo");
 { EvalValue, EvalValueNode, create_type_value, create_unknown_val, is_type_value, is_runtime_only_unknown_val } :: import("../../value.yo");
 { t_binder_slot, some_t_bounds, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, SharedList, t_maybe_sized_kind, is_maybe_sized_kind, t_slot, t_slot_pointee, slot_pointee_at, t_origin_named, t_origin_elided, t_origin_kind, t_reference_with_origin, is_origin_kind, t_reference, t_slot_is_borrow, t_slot_is_mut_ref, type_spells_origin, t_value_slot, is_static_origin, t_origin_spelled_names } :: import("../../types/definitions.yo");
 { t_some_t, t_some_t_with_kind, t_some_t_of_kind, t_type, t_unit, type_has_computed_array_len } :: import("../../types/creators.yo");
@@ -91,7 +91,7 @@ pragma(Pragma.AllowUnsafe);
   convert_comptime_type_to_runtime_type_with_expected
 } :: import("../../types/env-lookup.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code, YoError } :: import("../../error.yo");
-{ Span, E_COMPTIME_PARAM_DEFAULT, E_ORIGIN_NAMES_ITSELF, E_LOCAL_BORROW_ESCAPES, E_TRAIT_BOUND_FORM, E_MACRO_SIGNATURE, E_PROJECTION_BORROWS_NO_ARGUMENT } :: import("../../diagnostics.yo");
+{ Span, E_COMPTIME_PARAM_DEFAULT, E_ORIGIN_NAMES_ITSELF, E_LOCAL_BORROW_ESCAPES, E_TRAIT_BOUND_FORM, E_MACRO_SIGNATURE, E_PROJECTION_BORROWS_NO_ARGUMENT, E_CONTRACT_ON_DECLARATION } :: import("../../diagnostics.yo");
 { type_to_string, bump_type_shape_epoch } :: import("../../types/string.yo");
 { generic_bounds_check_on, gbc_note_duck_clause, first_param_default, param_default_in_type_expr, unusable_param_default_error, is_valid_variable_name, check_where_clause_form, check_duck_clause, throw_if_bound_rhs_is_not_a_trait, is_bare_trait_type, trait_constructor_params_of, trait_constructor_spelling, trait_as_value_type_error, source_matching_paren_byte, source_span_from_anchor, source_operand_after } :: import("../utils.yo");
 { debug_knob } :: import("../../utils.yo");
@@ -756,9 +756,31 @@ has_func_coro_body :: (fn(func_id : &String) -> bool)(
 get_func_decreases_expr :: (fn(func_id : &String) -> Option(AstExpr))(
   g_func_decreases_expr.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).cloned())
 );
+/// Re-key what a signature says about its function besides its clauses:
+/// `assumed()` and the refined parameters.
+copy_func_signature_markers :: (fn(from_id : &String, to_id : &String) -> unit)({
+  match(
+    g_func_assumed_body.with({ from_id : &from_id.* }(m) => m.get(from_id.clone()).copied()),
+    .Some(a) => {
+      to_id_owned4 := to_id.clone();
+      g_func_assumed_body.with_mut({ to_id_owned4, a : a.clone() }(m) => m.insert(to_id_owned4.clone(), a));
+    },
+    .None => ()
+  );
+  match(
+    g_func_refined_params.with({ from_id : &from_id.* }(m) => m.get(from_id.clone()).cloned()),
+    .Some(preds) => {
+      to_id_owned5 := to_id.clone();
+      preds_owned3 := preds.clone();
+      g_func_refined_params.with_mut({ to_id_owned5, preds_owned3 }(m) => m.insert(to_id_owned5.clone(), preds_owned3));
+    },
+    .None => ()
+  );
+});
 /// Re-key both contract tables from the fn-type-expr id to the FuncVal id.
 copy_func_contract_exprs :: (fn(from_id : &String, to_id : &String) -> unit)({
   copy_clause_scope(from_id, to_id);
+  copy_func_signature_markers(from_id, to_id);
   match(
     g_func_requires_exprs.with({ from_id : &from_id.* }(m) => m.get(from_id.clone()).cloned()),
     .Some(preds) => {
@@ -786,27 +808,10 @@ copy_func_contract_exprs :: (fn(from_id : &String, to_id : &String) -> unit)({
     .None => ()
   );
   match(
-    g_func_assumed_body.with({ from_id : &from_id.* }(m) => m.get(from_id.clone()).copied()),
-    .Some(a) => {
-      to_id_owned4 := to_id.clone();
-      g_func_assumed_body.with_mut({ to_id_owned4, a : a.clone() }(m) => m.insert(to_id_owned4.clone(), a));
-    },
-    .None => ()
-  );
-  match(
     g_func_gen_body.with({ from_id : &from_id.* }(m) => m.get(from_id.clone()).copied()),
     .Some(gb) => {
       to_id_owned7 := to_id.clone();
       g_func_gen_body.with_mut({ to_id_owned7, gb : gb.clone() }(m) => m.insert(to_id_owned7.clone(), gb));
-    },
-    .None => ()
-  );
-  match(
-    g_func_refined_params.with({ from_id : &from_id.* }(m) => m.get(from_id.clone()).cloned()),
-    .Some(preds) => {
-      to_id_owned5 := to_id.clone();
-      preds_owned3 := preds.clone();
-      g_func_refined_params.with_mut({ to_id_owned5, preds_owned3 }(m) => m.insert(to_id_owned5.clone(), preds_owned3));
     },
     .None => ()
   );
@@ -856,19 +861,20 @@ register_func_return_label :: (
 get_func_return_label :: (fn(func_id : &String) -> Option(String))(
   g_func_return_label.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).cloned())
 );
-/// Register all three contract artifacts under one id: the contract a
+/// Register the contract artifacts under one id: the contract a
 /// function literal inherits from the trait member it implements
 /// (calls/function-type.yo for a `fn(...)` literal,
 /// values/anonymous-function.yo for a closure literal). The clauses keep the
 /// scope the trait declared them in, `scope_id`'s (`clause_scope_of`);
 /// `names` are the literal's parameters, which they read in its body.
 register_func_contracts_bundle :: (
-  fn(func_id : &String, reqs : &ArrayList(AstExpr), enss : &ArrayList(AstExpr), ret : &Option(String), scope_id : &String, names : &ArrayList(String)) -> unit
+  fn(func_id : &String, reqs : &ArrayList(AstExpr), enss : &ArrayList(AstExpr), measure : &Option(AstExpr), ret : &Option(String), scope_id : &String, names : &ArrayList(String)) -> unit
 )({
   record_owned_func_id(func_id.clone());
   match(clause_scope_of(scope_id), .Some(s) => register_clause_scope(func_id, &s.env, names), .None => ());
   register_func_requires_exprs(func_id.clone(), reqs);
   register_func_ensures_exprs(func_id.clone(), enss);
+  register_func_decreases_expr(func_id, measure);
   register_func_return_label(func_id.clone(), ret);
 });
 // V6 task 1: install the contract-table hooks into the trait-method
@@ -5309,6 +5315,33 @@ param_exprs_for_error :: (fn(arg_list : &ArrayList(AstExpr), idx : usize) -> Opt
 // ---------------------------------------------------------------------------
 // evaluate_function_type
 // ---------------------------------------------------------------------------
+/// E0947 for a contract clause among the entries `params` of a function type
+/// that no body and no trait member owns (a parameter's, a local's, a field's
+/// or an alias's type, and every `Fn(...)` type): any function of the
+/// signature is a value of it, so nothing would check the clause.
+reject_contract_on_function_type :: (fn(params : &ArrayList(AstExpr), ensures(r.is_ok() || !params.is_empty())) -> (r : Result(unit, AnyError)))({
+  for(&params, p => {
+    if(_is_contract_clause(p), {
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              with_code(
+                format_error_message_with_help(
+                  ast_expr_token(p),
+                  &String.from("a contract on a function type: any function with this signature is a value of the type, so nothing would check the clause"),
+                  &Option(String).Some(String.from("state the clause on the function that is passed, or assert it where the value is called"))
+                ),
+                E_CONTRACT_ON_DECLARATION
+              )
+            )
+          )
+        )
+      );
+    });
+  });
+  .Ok(())
+});
 /// Evaluate a `fn(...) -> ReturnType` expression.
 ///
 evaluate_function_type :: (
@@ -5373,6 +5406,7 @@ evaluate_function_type :: (
     );
     dse_i = (dse_i + usize(1));
   });
+  if(!is_contract_signature(ast_expr_id(expr)), try(reject_contract_on_function_type(&arg_list)));
   // Evaluate parameters (pushes a new env frame, doesn't pop it)
   (env_mut : Environment) = Rc.clone(env);
   params_result := try(evaluate_function_parameters(&arg_list, Option(Token).Some(ast_expr_token(&arg_list_expr)), &env_mut, ctx));
@@ -6955,6 +6989,8 @@ export(
   register_func_return_label,
   register_func_contracts_bundle,
   copy_func_contract_exprs,
+  copy_func_signature_markers,
+  reject_contract_on_function_type,
   get_func_requires_exprs,
   get_func_ensures_exprs,
   get_func_return_label
