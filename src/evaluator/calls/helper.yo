@@ -81,7 +81,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../../env.yo");
 // dup-on-store / move for owned fn-call args. utils.yo
 // imports nothing from calls/, so this is acyclic.
-{ lend_is_last_use, callable_lend_wrapper, reject_generic_fn_item_at_slot, reject_dyn_place_by_value, set_expr_as_consumed, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, binder_read_mark, binder_read_clear, variable_is_reference_binding, deref_rule_applies, is_reference_deref_site, reject_reference_without_deref, transfer_value_into, are_values_equal, require_expr_not_consumed, adopt_never_type, reject_bare_callable_into_dyn_fn, reject_bare_callable_result, reject_second_class_escape, reject_second_class_return, require_capture_borrow_exclusivity, audit_copies_enabled, audit_record_copy_trait, generic_bounds_check_on, gbc_callee_site, reject_write_through_rc, _owning_param_binding_for_capture_move, reference_field_read_type, reject_write_through_shared_reference_field, is_reference_read, projection_body_mismatch_message, lend_place_reference_type, reference_field_read_is_place, type_holds_closure_loans } :: import("../utils.yo");
+{ lend_is_last_use, callable_lend_wrapper, _lb_is_arrow_literal, reject_generic_fn_item_at_slot, reject_dyn_place_by_value, set_expr_as_consumed, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, binder_read_mark, binder_read_clear, variable_is_reference_binding, deref_rule_applies, is_reference_deref_site, reject_reference_without_deref, transfer_value_into, are_values_equal, require_expr_not_consumed, adopt_never_type, reject_bare_callable_into_dyn_fn, reject_bare_callable_result, reject_second_class_escape, reject_second_class_return, require_capture_borrow_exclusivity, audit_copies_enabled, audit_record_copy_trait, generic_bounds_check_on, gbc_callee_site, reject_write_through_rc, _owning_param_binding_for_capture_move, reference_field_read_type, reject_write_through_shared_reference_field, is_reference_read, projection_body_mismatch_message, lend_place_reference_type, reference_field_read_is_place, type_holds_closure_loans } :: import("../utils.yo");
 { some_t_bounds, t_refine_inner, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, no_levels, no_flags, SharedList, slot_pointee_at, t_slot_pointee, t_slot, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, fn_result_is_ref, fn_result_is_mut_ref, t_slot_origin_names, is_origin_kind, t_origin_kind, t_origin_named, t_reference_with_origin, t_reference, fn_trait_base_serves, fn_trait_call_contract, fn_trait_slot_contract, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_is_binder_slot, t_value_slot, fn_result_slot } :: import("../../types/definitions.yo");
 { Token, TokenKind, intern_token_str, TokenData } :: import("../../token.yo");
 { HashMap } :: import("std/collections/hash-map");
@@ -1231,17 +1231,19 @@ _callable_value_lend_error :: (
 /// by the lend itself: `&x` is `&X` and `&mut x` is `&mut X` over the place's
 /// type `place_ty` (R1), and the binder's bounds judge that type as they
 /// judge any other; a call-trait bound takes no reference to a closure, which
-/// is E0914 here (`_callable_value_lend_error`). Any other slot judges the marker: a reference of the
-/// marker's mode takes the lend (T9); one of the other mode is the T9
-/// mismatch; a non-reference takes its argument by value (E0914), named with
-/// the binder and its source when the declared slot was a binder (`source`).
+/// is E0914 here (`_callable_value_lend_error`; a lent closure literal is a
+/// temporary and is refused as one, `lend_needs_place_error`). Any other slot
+/// judges the marker: a reference of the marker's mode takes the lend (T9); one
+/// of the other mode is the T9 mismatch; a non-reference takes its argument by
+/// value (E0914), named with the binder and its source when the declared slot
+/// was a binder (`source`).
 judge_lend_at_solved_slot :: (
   fn(marker : &AstExpr, p_label : &String, solved : &TypeValue, place_ty : &TypeValue, source : &Option(LendSlotSource), env : &Environment) -> Result(TypeValue, AnyError)
 )({
   is_mut_marker := ast_expr_is_fn_call_of(marker, BK_BORROW_MUT, .Some(usize(1)));
   place_text := ast_place_text(ast_expr_strip_borrow_marker(marker));
   if(is_some_type(solved), {
-    if(fn_constrained_param_requires_callable(solved) && type_is_callable_shaped(place_ty), {
+    if(fn_constrained_param_requires_callable(solved) && type_is_callable_shaped(place_ty) && !_lb_is_arrow_literal(ast_expr_strip_borrow_marker(marker)), {
       return(.Err(dyn(Box.new(_callable_value_lend_error(is_mut_marker, p_label, marker, &place_text, solved, is_function_type(place_ty) || lend_is_last_use(marker, env))))));
     });
     return(.Ok(t_reference(place_ty, is_mut_marker)));

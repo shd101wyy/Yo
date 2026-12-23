@@ -1,0 +1,14 @@
+// expect: E0912
+// VERDICTS-127 rule O: a future that borrows a parameter's own slot.
+{ println } :: import("std/fmt");
+Foo :: struct(n : i32);
+W :: (fn(comptime(T) : Type, comptime(p) : Origin) -> comptime(Type))(struct(r : &(T, p)));
+wrap :: (fn(generic(T : Type, p : Origin), x : &(T, p)) -> W(T, p))(W(T, p)(r : x));
+mkf :: (fn(f : &Foo) -> &Foo)(f);
+af :: (fn(x : & &Foo, io : Io) -> Impl(Future(i32, x)))(io.async({ x }(io : Io) => x.*.n));
+leak :: (fn(f : &Foo, io : Io) -> Impl(Future(i32, f)))(af(&f, io));
+main :: (fn(io : Io) -> unit)({
+  a := Foo(n : i32(41));
+  println(io.await(leak(&a, io)).to_string());
+});
+export(main);
