@@ -16,22 +16,24 @@
   BK_COND,
   BK_MATCH,
   BK_BORROW_MUT,
+  BF_DOT,
   ast_call_args_unmarked,
   io_call_args
 } :: import("../../expr.yo");
-{ EvalValue, is_func_val } :: import("../../value.yo");
+{ EvalValue, is_func_val, is_unknown_val } :: import("../../value.yo");
 { stable_position_id, debug_knob, is_temp_variable_name, is_any_temp_variable_name } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
 { TokenKind } :: import("../../token.yo");
 { await_fusion_candidate, expr_contains_await, expr_contains_yield } :: import("../../expr-traversal.yo");
-{ TypeValue, TypeValueNode, no_types, no_labels, t_slot_is_mut_ref, slot_pointee_at, t_slot_pointee } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, no_types, no_labels, t_slot_is_mut_ref, slot_pointee_at, t_slot_pointee, t_slot_is_borrow, fn_param_slots } :: import("../../types/definitions.yo");
 {
   is_unit_type,
+  is_function_type,
   is_some_type,
   is_dyn_type,
   is_rc_type
 } :: import("../../types/guards.yo");
-{ type_contains_rc_cell_or_move_only, capture_struct_borrows, type_requires_explicit_copy, fn_abi_param_is_ptr, type_holds_scoped_handle, type_is_sized } :: import("../../types/utils.yo");
+{ type_contains_some_type, type_needs_drop, fn_trait_call_func_type, type_contains_rc_cell_or_move_only, capture_struct_borrows, type_requires_explicit_copy, fn_abi_param_is_ptr, type_holds_scoped_handle, type_is_sized } :: import("../../types/utils.yo");
 { sequence_operand, operand_hold_type, operand_hold_field } :: import("./other-fn-call.yo");
 {
   CapturedVariable,
@@ -48,7 +50,7 @@
   get_closure_await_analysis
 } :: import("../../evaluator/async/await-analysis.yo");
 { get_func_type, mark_io_async_sm_closure, register_io_async_closure_fid, lookup_io_async_closure_fid, is_fnonce_capture_struct } :: import("../../function-value.yo");
-{ ExprInfo, CaptureFieldInit, expr_info_capture_field_inits, expr_info_table_set, lookup_lowering, lookup_hollow_body_error, expr_info_closure_function_value, expr_info_async_state_machine_struct_name, expr_info_set_async_state_machine_struct_name, expr_info_capture_type, some_resolution, emitted_block_statements } :: import("../../expr-info.yo");
+{ ExprInfo, lookup_method_callee_type, expr_info_index_trait_ptr_type, CaptureFieldInit, expr_info_capture_field_inits, expr_info_table_set, lookup_lowering, lookup_hollow_body_error, expr_info_closure_function_value, expr_info_async_state_machine_struct_name, expr_info_set_async_state_machine_struct_name, expr_info_capture_type, some_resolution, emitted_block_statements } :: import("../../expr-info.yo");
 {
   extract_future_trait_from_type,
   type_implements_future
@@ -56,7 +58,8 @@
 { generate_drop_code_for_value, generate_deferred_drop_expressions } :: import("./drop-dup.yo");
 { Emitter } :: import("../../emitter.yo");
 { _generate_sm_atom } :: import("./atom.yo");
-{ _call_generate_expr } :: import("./dispatch.yo");
+{ _call_generate_expr, call_projection_mode } :: import("./dispatch.yo");
+{ is_reference_read } :: import("../../evaluator/utils.yo");
 {
   declare_c_var_name,
   push_declared_scope,
@@ -223,6 +226,8 @@ derive(OperandHold, Clone);
 /// (issues/fixed/2026-10-25-an-operand-before-an-await-in-a-later-operand-is-read-after-the-resume.md).
 /// Over-approximates (a slot `sequence_operand` ends up not using costs a
 /// field); `sequence_operand` uses a slot only when one was laid out here.
+/// So does every temporary lent by address (`_collect_lent_holds`,
+/// `lent_operand`).
 collect_operand_holds :: (fn(body : &AstExpr, context : &FunctionGenerationContext) -> ArrayList(OperandHold))({
   out := ArrayList(OperandHold).new();
   seen := HashSet(usize).new();
@@ -272,6 +277,87 @@ is_any_identifier_atom :: (fn(e : &AstExpr) -> bool)(
     Rc(.FnCall(_, _, _, _, _)) => false
   )
 );
+/// The function type the call `expr` is emitted against: its callee's, or the
+/// method's a dispatch resolved. `.None` for a constructor, a builtin or an
+/// operator.
+_hold_callee_type :: (
+  fn(callee : &AstExpr, call_id : usize, context : &FunctionGenerationContext, ensures(match(&r, .Some(rt) => is_function_type(rt), .None => true))) -> (r : Option(TypeValue))
+)({
+  (found : Option(TypeValue)) = match(
+    context.base.get_expr_info(callee),
+    .Some(hc_ei) => if(is_function_type(&hc_ei.ty()), Option(TypeValue).Some(Rc.clone(hc_ei.ty())), fn_trait_call_func_type(&hc_ei.ty())),
+    .None => Option(TypeValue).None
+  );
+  if(found.is_some(), {
+    return(found);
+  });
+  match(lookup_method_callee_type(call_id), .Some(hm_t) => if(is_function_type(&hm_t), Option(TypeValue).Some(hm_t), Option(TypeValue).None), .None => Option(TypeValue).None)
+});
+/// Operand `op`, lent by address, may be a temporary: neither a runtime
+/// binding nor a place reached from one. A call read as the reference it
+/// returns is one (`&mkf(&a)` at `&(&Foo)`); a projection or subscript call
+/// read as its place is not, nor is an unsized operand (a `str`, a `[T]`),
+/// whose lend is the fat pair itself.
+_lent_operand_may_be_temporary :: (fn(op : &AstExpr, context : &FunctionGenerationContext, ensures(!r || context.base.get_expr_info(op).is_some())) -> (r : bool))({
+  info := match(context.base.get_expr_info(op), .Some(lt_ei) => lt_ei, .None => return(false));
+  if(!type_is_sized(&info.ty()), {
+    return(false);
+  });
+  if(match(info.value(), .Some(lt_v) => !is_unknown_val(&lt_v), .None => false), {
+    return(true);
+  });
+  match(
+    op,
+    Rc(.Atom(_, _)) => !is_any_identifier_atom(op),
+    Rc(.FnCall(_, _, Rc(lt_args), _, _)) => cond(
+      ast_expr_is_fn_call_of(op, BF_DOT, Option(usize).Some(usize(2))) => match(
+        (lt_args.get(usize(0)).cloned(), lt_args.get(usize(1)).cloned()),
+        (.Some(base), .Some(field)) => (!(ast_expr_is_atom(&field) && (ast_expr_token(&field).*.value.* == "*")) && recur(&base, context)),
+        _ => false
+      ),
+      expr_info_index_trait_ptr_type(&info).is_some() => false,
+      call_projection_mode(op, context).is_some() => is_reference_read(ast_expr_id(op)),
+      true => true
+    )
+  )
+});
+/// One slot per operand of the call `expr` that is lent by address and may be
+/// a temporary with nothing to drop (`_lent_operand_may_be_temporary`): the
+/// callee, or the future it returns, can hold the address across a suspension
+/// the step's C locals do not survive. A temporary with a drop has a slot of
+/// its own (`_sm_lent_temp_slot`).
+_collect_lent_holds :: (
+  fn(
+    expr : &AstExpr,
+    callee : &AstExpr,
+    operands : &ArrayList(AstExpr),
+    out : &mut ArrayList(OperandHold),
+    seen : &mut HashSet(usize),
+    context : &FunctionGenerationContext,
+    ensures(out.*.len() >= old(out.*.len()))
+  ) -> unit
+)({
+  callee_ty := match(_hold_callee_type(callee, ast_expr_id(expr), context), .Some(ct) => ct, .None => return(()));
+  is_generic := type_contains_some_type(&callee_ty);
+  abi_ptr := fn_abi_param_is_ptr(&callee_ty);
+  slots := fn_param_slots(&callee_ty);
+  (mut(i) : usize) = usize(0);
+  while(i < operands.len(), i = (i + usize(1)), {
+    op := operands(i).clone();
+    // A generic signature's pointer flags are its specialization's to decide.
+    by_address := (match(abi_ptr.get(i).copied(), .Some(p) => p, .None => false) || (is_generic && match(slots.get(i), .Some(s) => t_slot_is_borrow(&s), .None => false)));
+    if(by_address && !seen.contains(ast_expr_id(&op)) && _lent_operand_may_be_temporary(&op, context), {
+      match(
+        operand_hold_type(&op, context),
+        .Some(ty) => if(!type_needs_drop(&ty), {
+          seen.insert(ast_expr_id(&op));
+          out.push(OperandHold(expr_id : ast_expr_id(&op), ty : ty));
+        }),
+        .None => ()
+      );
+    });
+  });
+});
 _collect_operand_holds_walk :: (fn(expr : &AstExpr, out : &mut ArrayList(OperandHold), seen : &mut HashSet(usize), context : &FunctionGenerationContext) -> unit)(
   match(
     expr,
@@ -308,6 +394,11 @@ _collect_operand_holds_walk :: (fn(expr : &AstExpr, out : &mut ArrayList(Operand
             });
           }, {
             if(!(is_io_async_call(expr) || is_function_boundary_arrow(expr)), {
+              match(
+                context.base.get_expr_info(expr),
+                .Some(lh_ei) => match(&lh_ei.runtime_arg_exprs_in_order(), .Some(lh_ra) => _collect_lent_holds(expr, &fn_box.*, lh_ra, out, seen, context), .None => ()),
+                .None => ()
+              );
               _collect_operand_holds_list(args, out, seen, context);
               // The operands a call is generated from, in order (a method
               // call's receiver leads them).

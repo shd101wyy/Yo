@@ -706,7 +706,8 @@ _lv_walk :: (fn(e : &AstExpr, stmt_end : u64, block_end : u64, w : &mut _LiveWal
       if(is_io_await_call(e.clone()), {
         atok := ast_expr_token(e.clone());
         w.await_sites.push(_site_of(&atok));
-        w.await_pos.push(_lv_pos(&atok, w));
+        await_at := _lv_pos(&atok, w);
+        w.await_pos.push(await_at);
         w.await_stmt_end.push(stmt_end);
       });
       cond(
@@ -782,9 +783,10 @@ _lv_walk :: (fn(e : &AstExpr, stmt_end : u64, block_end : u64, w : &mut _LiveWal
           });
         },
         ast_expr_is_fn_call_of(e.clone(), BK_WHILE, Option(usize).None) => {
-          w.loop_starts.push(_lv_pos(ast_expr_token(e.clone()), w));
-          w.loop_ends.push(_lv_span_end(e.clone(), w));
+          loop_start := _lv_pos(ast_expr_token(e.clone()), w);
           loop_end := _lv_span_end(e.clone(), w);
+          w.loop_starts.push(loop_start);
+          w.loop_ends.push(loop_end);
           recur(&func_box, loop_end, block_end, w, context);
           (i : usize) = usize(0);
           while(i < args.len(), i = (i + usize(1)), {

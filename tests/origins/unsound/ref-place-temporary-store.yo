@@ -1,0 +1,24 @@
+// expect: E0911
+// VERDICTS-127 rule O, N8: `&mkf(&b)` at a `&(T, p)` slot at `T := &Foo` lends the statement's hidden local.
+// Its ASan failure before the fix was the miscompile of a call at a `&(&Foo)` slot
+// (issues: a call returning a reference lent to a spelled reference to a reference slot), not the escape.
+{ println } :: import("std/fmt");
+Foo :: struct(n : i32);
+W :: (fn(comptime(T) : Type, comptime(p) : Origin) -> comptime(Type))(struct(r : &(T, p)));
+wrap :: (fn(generic(T : Type, p : Origin), x : &(T, p)) -> W(T, p))(W(T, p)(r : x));
+mkf :: (fn(f : &Foo) -> &Foo)(f);
+main :: (fn() -> unit)({
+  a := Foo(n : i32(41));
+  b := Foo(n : i32(7));
+  ra := &a;
+  mut(w) := wrap(&ra);
+  {
+    w = wrap(&mkf(&b));
+  };
+  {
+    z := &a;
+    println(wrap(&mkf(z)).r.*.n.to_string());
+  };
+  println(w.r.*.n.to_string());
+});
+export(main);

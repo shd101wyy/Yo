@@ -311,6 +311,10 @@ CodeGenContext :: struct(
   function_order : ArrayList(String),
   /// Extern functions (keyed by TypeId string).
   extern_functions : HashMap(String, CodegenExternFnEntry),
+  /// The `c_include` globals whose header checker is emitted
+  /// (`emit_ffi_header_checkers`; C name → declared type), filled only when
+  /// `YO_DEBUG_FFI_CHECK` is set (VERDICTS-121 Q4 census).
+  ffi_check_globals : HashMap(String, TypeValue),
   /// Array struct types that need to be generated (keyed by C name).
   array_struct_types : HashMap(String, ArrayStructInfo),
   /// C header files that need to be included.
@@ -544,6 +548,7 @@ impl(
       registered_c_names : HashSet(String).new(),
       function_order : ArrayList(String).new(),
       extern_functions : HashMap(String, CodegenExternFnEntry).new(),
+      ffi_check_globals : HashMap(String, TypeValue).new(),
       array_struct_types : HashMap(String, ArrayStructInfo).new(),
       c_includes : HashSet(String).new(),
       emitter : emitter,
@@ -2161,7 +2166,10 @@ scope_stack_contains :: (fn(stack : &ArrayList(String), cn : &String) -> bool)({
 /// whose value is already a cell included: an extern future (`IoFuture`) and
 /// a slot that erases its future (`__yo_future_trait_*`).
 future_value_info :: (fn(t : &TypeValue, context : &mut CodeGenContext) -> Option(FutureValueInfo))(
-  if(_some_t_requires_future(t), context.future_values.get(get_type_string(t, context)).cloned(), Option(FutureValueInfo).None)
+  if(_some_t_requires_future(t), {
+    c_name := get_type_string(t, context);
+    context.future_values.get(&c_name).cloned()
+  }, Option(FutureValueInfo).None)
 );
 /// The cell of the future `code` of type `t`, started: an instance's value is
 /// handed to its constructor, which allocates the cell and moves the captures

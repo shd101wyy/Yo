@@ -1,6 +1,6 @@
 # What to take from Silk: adoption candidates checked against the tree
 
-> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** Nothing here has landed. SK10 (`yo test --timeout`) is on ROADMAP's v0.2.93 row. SK4's census ("count in v0.2.92") is on no roadmap row and no result is in the tree. SK13 and UNISON UN18 are one item (`issues/2026-12-17-an-unused-import-is-not-reported.md`).
+> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** Nothing here has landed. SK10 (`yo test --timeout`) is on ROADMAP's v0.2.93 row. SK4's census ("count in v0.2.92") is on no roadmap row, and v0.2.92 was published with no result in the tree. SK13 and UNISON UN18 are one item (`issues/2026-12-17-an-unused-import-is-not-reported.md`).
 
 **Status:** BACKLOG — research (Fable, 2026-12-17); nothing here is adopted until the maintainer decides each item. Written at the maintainer's request (an audit of Silk, "especially its effect system"). Path: `plans/backlog/SILK_ADOPTION_CANDIDATES.md`.
 

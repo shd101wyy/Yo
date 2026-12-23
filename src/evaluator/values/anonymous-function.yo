@@ -107,7 +107,8 @@ pragma(Pragma.AllowUnsafe);
   EvalContext,
   CapturedVarInfo,
   CaptureUsage,
-  ExpectedTypeCtx
+  ExpectedTypeCtx,
+  enclosing_instance
 } :: import("../context.yo");
 { stable_func_id, debug_knob } :: import("../../utils.yo");
 { format_error_message, format_error_message_with_help, primary_diagnostic_code, with_code_carried, yo_error_from_diagnostics, YoError } :: import("../../error.yo");
@@ -151,14 +152,14 @@ pragma(Pragma.AllowUnsafe);
   ensures_spliced_flags
 } :: import("../builtins/contracts.yo");
 { in_suspendable_body } :: import("../builtins/gen.yo");
-{ get_all_some_types, type_needs_drop, type_contains_some_type_deep, type_is_bitwise_copy, mark_fnmut_capture_struct } :: import("../../types/utils.yo");
+{ get_all_some_types, is_static_view_slot, type_needs_drop, type_contains_some_type_deep, type_is_bitwise_copy, mark_fnmut_capture_struct } :: import("../../types/utils.yo");
 { attach_temp_variable_to_expr, local_borrow_place_of, access_expr, LocalBorrowAccess, set_closure_writes_captures, BorrowCaptureOuter, note_borrow_capture_outer, apply_capture_store_joins, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, variable_is_reference_binding, deref_rule_applies, reject_reference_without_deref, is_reference_deref_site, is_valid_variable_name, require_expr_not_consumed, transfer_value_into, reject_second_class_return, capture_place_crosses_cell, reject_bare_callable_result, projection_body_mismatch_message, reject_closure_literal_into_dyn_fn, place_require_mut, audit_copies_enabled, set_expr_as_consumed } :: import("../utils.yo");
 { CaptureBorrow, collect_type_borrows, register_capture_borrows, fn_param_is_ptr_borrow, reject_origin_carrying_signature } :: import("../../types/utils.yo");
 { OriginRootPlace, origin_of, variable_holder_roots, reference_binding_referents, binder_read_mark, binder_read_clear, reference_binding_read_type, type_holds_closure_loans } :: import("../utils.yo");
 { type_carries_origin, is_dyn_fn_slot, is_future_value_type } :: import("../../types/utils.yo");
 { with_code } :: import("../../error.yo");
 { E_ORIGIN_MISMATCH, E_FN_DEFINITION_CAPTURES } :: import("../../diagnostics.yo");
-{ is_some_type, is_unit_type, is_void_type, is_type_hierarchy_type, is_comptime_string_type, is_comptime_int_type, is_comptime_float_type, is_fn_trait_type } :: import("../../types/guards.yo");
+{ is_some_type, is_unit_type, is_void_type, is_type_hierarchy_type, is_comptime_string_type, is_comptime_int_type, is_comptime_float_type, is_fn_trait_type, is_never_type } :: import("../../types/guards.yo");
 { type_to_string } :: import("../../types/string.yo");
 { synthesize_types, SynthesizeOptions, TypePair } :: import("../types/synthesizer.yo");
 { RefCell } :: import("std/sync/refcell");
@@ -2165,12 +2166,16 @@ evaluate_anonymous_function_implementation :: (
         &inh.ensures,
         &inh.return_label,
         &Option(AstExpr).None,
-        if(fn_result_is_ref(&function_type), Option(bool).Some(fn_result_is_mut_ref(&function_type)), Option(bool).None),
+        if(fn_result_is_ref(&function_type) && !is_static_view_slot(&fn_result_slot(&function_type)), Option(bool).Some(fn_result_is_mut_ref(&function_type)), Option(bool).None),
         false,
         match(&function_type, Rc(.Func({ result : ih_res })) => is_unit_type(&t_slot_pointee(&ih_res.*)), _ => false),
         in_ghost_context(ctx),
         &ih_req_ok,
-        &inherited_ensures_spliced
+        // A trait member's clauses name the member's parameters, which a
+        // literal binds at run time: none is decided by its instance.
+        &ArrayList(bool).new(),
+        &inherited_ensures_spliced,
+        &Option(String).Some(func_id.clone())
       )
     },
     .None => proj_body_raw
@@ -2247,7 +2252,7 @@ evaluate_anonymous_function_implementation :: (
   // the trait's own clauses.
   match(
     &inherited_clauses,
-    .Some(inh) => register_func_contracts_bundle(func_id.clone(), &inh.requires, &inh.ensures, &inh.return_label),
+    .Some(inh) => register_func_contracts_bundle(func_id.clone(), &inh.requires, &inh.ensures, &inh.return_label, &inh.scope_id, &actual_param_labels),
     .None => ()
   );
   register_func_type(func_id.clone(), &corrected_func_type);
@@ -3043,7 +3048,8 @@ evaluate_anonymous_function_implementation :: (
               // `(value -> return(i32(0)))` against `fn(generic(T), value : T)
               // -> T` used to slip through.
               dgc_expected_is_some := is_some_type(&dgc_expected);
-              if(!dgc_own_forall_skip && !dgc_trial_abstract && !dgc_trial_degenerate && (dgc_expected_is_some || !are_types_compatible_invariant(&dgc_trial_ty, &dgc_expected)), {
+              // A `never` body fits every declared result, as in calls/function-type.yo.
+              if(!dgc_own_forall_skip && !is_never_type(&dgc_trial_ty) && !dgc_trial_abstract && !dgc_trial_degenerate && (dgc_expected_is_some || !are_types_compatible_invariant(&dgc_trial_ty, &dgc_expected)), {
                 dgc_exp_str := type_to_string(&dgc_expected);
                 dgc_got_str := type_to_string(&dgc_trial_ty);
                 // A deliberate user-facing rejection: outside a dry-run, flag
@@ -3124,7 +3130,7 @@ evaluate_anonymous_function_implementation :: (
     if(cap_list_raw.is_none(), {
       closure_borrows_captures = try(transfer_captured_variables(&cvwv, env, ctx, &tok, closure_literal_is_borrowed(expr)));
     });
-    cap_res := create_capture_type_and_value(Option(TypeValue).None, &cvwv, env, &tok, closure_signature_key(&function_type));
+    cap_res := create_capture_type_and_value(Option(TypeValue).None, &cvwv, env, &tok, closure_signature_key(&function_type), &enclosing_instance(ctx));
     closure_capture_type = cap_res.capture_type.clone();
     _mark_fnonce_capture_struct_of(closure_owns_captures, &closure_capture_type);
     _mark_fnmut_capture_struct_of(closure_is_fnmut, &closure_capture_type);

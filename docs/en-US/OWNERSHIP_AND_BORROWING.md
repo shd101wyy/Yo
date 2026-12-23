@@ -426,6 +426,14 @@ for every place whose type is a reference: with `h.r : &T`, `&h.r` is a
 referent is lent with `&h.r.*`, or passed bare as `h.r` where a `&T` is
 expected.
 
+A `&&T` borrows the place that holds the reference, and also what that
+reference borrows. So with `r : &Foo`, a holder of `&r` freezes `r`: re-pointing
+or moving `r` while the holder lives is E0911, and so is keeping the holder
+past `r`'s scope. Returning it from `r`'s function is E0912, a parameter
+`r : &(Foo, p)` included, because the parameter's own slot ends with the call.
+Reading through, `x.*` with `x : &&Foo`, gives the inner reference back, which
+borrows only what it did before.
+
 `r.clone()` on an `r : &T` is `T`'s `clone` and returns a `T`: the reference is
 the method's `&Self` argument. It is `r.*.clone()` written short. A reference
 itself is copied by naming it, `q := r`; when `T` is not `Clone`, `r.clone()`
@@ -571,6 +579,14 @@ from the moment that argument is evaluated until the call returns. So:
   `&mut` (E0910): in `sync(&mut a, eat(a))` the callee would see `a` after
   `eat` consumed it. Compute such an argument before the call:
   `n := eat(a.clone()); sync(&mut a, n)`.
+- A `&mut` reference passed whole lends what it refers to, as a written
+  `&mut` does. With `x : &mut P` and `next_id : (fn(p : &mut P) -> usize)`,
+  both `set(x, next_id(x))` and `x.items.push(next_id(x))` are E0910,
+  whatever `next_id` returns. Compute it first:
+  `id := next_id(x); x.items.push(id)`.
+- What a later call lends is what its signature says. A helper
+  `(fn(x : &mut P) -> &mut T)` lends all of `x`, even when it returns only
+  `x.b`, so `f(&x.a, helper(x))` is E0910 and `f(&x.a, &mut x.b)` is accepted.
 - Two places one call lends may not overlap when one of them is lent `&mut`
   (E0910): `s.push_str(s.as_str())`, `f(&mut p, &p.name)` and `swap(&mut x, &mut x)`
   are rejected, because the callee would write one while reading the other.

@@ -27,6 +27,7 @@ pragma(Pragma.AllowUnsafe);
   AstExprNode,
   ExprId,
   BK_TUPLE,
+  BK_GENERIC,
   BK_BEGIN,
   BK_RETURN,
   BK_DYN_LOWER,
@@ -1188,7 +1189,7 @@ VcCtx :: struct(
   /// The subset of `path` terms no runtime check enforces: an own requires
   /// with no entry assert, a `refine` premise, a callee's `ensures`. An
   /// obligation proved while one of these is on the path is still proved
-  /// for `yo verify`, but must not elide a guard, because a caller the
+  /// for its report, but must not elide a guard, because a caller the
   /// verifier never walks can break the assumption
   /// (plans/backlog/SAFE_MODE_5B_VERIFIED_GUARD_ELISION.md §5.1 rule 3).
   unenforced : ArrayList(VcTerm),
@@ -4748,7 +4749,7 @@ _entry_params :: (fn(ctx : &VcCtx, names : &mut ArrayList(String), terms : &mut 
 /// The resume whose argument is `a_term` enters the coroutine being
 /// proved: each `accepts` clause holds of it. Its check runs there in every
 /// build (`accepts failed`, a `requires` entry guard that no
-/// `--proved-checks` removes), so the fact is an enforced assumption
+/// `erase_proved_checks` removes), so the fact is an enforced assumption
 /// (SAFE_MODE_5B §5.1 rule 3). False when a clause is outside the subset.
 _assume_accepts :: (fn(ctx : &mut VcCtx, a_term : &VcTerm) -> bool)({
   pnames := ArrayList(String).new();
@@ -10071,10 +10072,18 @@ _callee_requires_without_check :: (fn(fid : &String, ri : usize, req : &AstExpr,
 /// when there is none: the parity an `ensures#N` that cannot run has, its
 /// body walked or not. The callee of each call is resolved as
 /// `_callee_call_term` resolves it, a lowered call through its lowering.
-unwalked_call_without_check :: (fn(e : &AstExpr, table : &ExprInfoTable) -> Option(String))(
+unwalked_call_without_check :: (fn(e : &AstExpr, table : &ExprInfoTable) -> Option(String))({
+  mut(found) := ArrayList(String).new();
+  _calls_without_check_into(e, table, &mut found);
+  found.get(usize(0)).cloned()
+});
+/// Every call-site clause of `e` that `unwalked_call_without_check` would name
+/// first, in the same walk order, appended to `out`: the `unchecked` count
+/// (PROOF_KERNEL K0) counts each call, not only the first.
+_calls_without_check_into :: (fn(e : &AstExpr, table : &ExprInfoTable, out : &mut ArrayList(String), ensures(out.len() >= old(out.len()))) -> unit)(
   match(
     e,
-    Rc(.Atom(_, _)) => Option(String).None,
+    Rc(.Atom(_, _)) => (),
     Rc(.FnCall(_, f, Rc(args), _, _)) => {
       cv := _call_callee_value(table, e);
       match(
@@ -10086,10 +10095,7 @@ unwalked_call_without_check :: (fn(e : &AstExpr, table : &ExprInfoTable) -> Opti
             reqs := match(callsite_contracts_for(ast_expr_id(e).to_string()), .Some(cs) => cs.reqs.clone(), .None => get_func_requires_exprs(fid.clone()));
             (ri : usize) = usize(0);
             while(ri < reqs.len(), ri = (ri + usize(1)), {
-              nf := _callee_requires_without_check(&fid, ri, &reqs(ri), e, table);
-              if(nf.is_some(), {
-                return(nf);
-              });
+              match(_callee_requires_without_check(&fid, ri, &reqs(ri), e, table), .Some(nf) => out.push(nf), .None => ());
             });
           });
         },
@@ -10097,7 +10103,8 @@ unwalked_call_without_check :: (fn(e : &AstExpr, table : &ExprInfoTable) -> Opti
           match(
             _recorded_lowering(table, e),
             .Some(xp) => {
-              return(recur(&xp, table));
+              recur(&xp, table, out);
+              return(());
             },
             .None => ()
           );
@@ -10106,34 +10113,18 @@ unwalked_call_without_check :: (fn(e : &AstExpr, table : &ExprInfoTable) -> Opti
             (.Some(_), .Some(cs)) => {
               (bi : usize) = usize(0);
               while(bi < cs.reqs.len(), bi = (bi + usize(1)), {
-                nf := _callee_requires_without_check(&String.new(), bi, &cs.reqs(bi), e, table);
-                if(nf.is_some(), {
-                  return(nf);
-                });
+                match(_callee_requires_without_check(&String.new(), bi, &cs.reqs(bi), e, table), .Some(nf) => out.push(nf), .None => ());
               });
             },
             _ => ()
           );
         }
       );
-      match(
-        recur(&f.*, table),
-        .Some(hf) => {
-          return(Option(String).Some(hf));
-        },
-        .None => ()
-      );
+      recur(&f.*, table, out);
       (ai : usize) = usize(0);
       while(ai < args.len(), ai = (ai + usize(1)), {
-        match(
-          recur(&args(ai), table),
-          .Some(af) => {
-            return(Option(String).Some(af));
-          },
-          .None => ()
-        );
+        recur(&args(ai), table, out);
       });
-      Option(String).None
     }
   )
 );
@@ -11246,22 +11237,25 @@ _method_effective_args :: (
 /// as the call binds them (rule 3 of the default-parameter ruling,
 /// issues/fixed/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md):
 /// `eff` is the written arguments in parameter order (`[receiver] ++ args`
-/// for a method), each taken without its label (labels never reorder a call),
+/// for a method), each taken without its label (labels never reorder a call)
+/// and without a `generic(...)` group, which is no parameter's argument,
 /// followed by the default the call bound to each omitted parameter. A
 /// parameter with no recorded default leaves the list short, which the
 /// caller reports.
 _call_bound_args :: (fn(e : &AstExpr, eff : &ArrayList(AstExpr), n_params : usize) -> ArrayList(AstExpr))({
   out := ArrayList(AstExpr).new();
   (i : usize) = usize(0);
-  while(i < eff.len(), {
+  while(i < eff.len(), i = (i + usize(1)), {
     a := eff.get(i).cloned().unwrap();
+    if(ast_expr_is_fn_call_of(&a, BK_GENERIC, Option(usize).None), {
+      continue;
+    });
     out.push(
       cond(
         ast_expr_is_fn_call_of(&a, ":", Option(usize).Some(usize(2))) => _fn_call_args(&a).get(usize(1)).cloned().unwrap(),
         true => a
       )
     );
-    i = (i + usize(1));
   });
   (go : bool) = true;
   while(go && (out.len() < n_params), {
@@ -11507,8 +11501,8 @@ VerifyFnInput :: struct(
   /// Per `requires_exprs` entry: enforced by a runtime entry assert
   /// (`VerifyTask.requires_enforced`); a missing entry is unenforced.
   requires_enforced : ArrayList(bool),
-  /// 5b Phase 2: also generate the elision-only obligations (`yo compile`
-  /// when it records guard sites, `yo verify --elision`).
+  /// 5b Phase 2: also generate the elision-only obligations (for
+  /// guard elision; no command sets it since PROOF_KERNEL K0).
   (elision_obligations : bool) ?= false,
   /// The task's body is generic and verified abstractly: no obligation is
   /// elidable (§5.1 rule 5 of SAFE_MODE_5B_VERIFIED_GUARD_ELISION.md).
@@ -12278,5 +12272,6 @@ export(
   ensures_clause_names_an_output,
   ensures_clause_restates_body,
   register_recursion_cliques,
-  unwalked_call_without_check
+  unwalked_call_without_check,
+  _calls_without_check_into
 );

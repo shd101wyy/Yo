@@ -106,7 +106,7 @@
 { is_unit_type, is_primitive_type, is_pointer_type, is_array_type, is_never_type, is_void_type } :: import("../../types/guards.yo");
 { t_slot_pointee, TypeValue } :: import("../../types/definitions.yo");
 { get_type_trait_methods_for_type, type_id_or_empty } :: import("../../evaluator/values/type-trait-methods.yo");
-{ FunctionGenerationContext } :: import("../functions/context.yo");
+{ FunctionGenerationContext, enter_initializer, leave_initializer } :: import("../functions/context.yo");
 { set_generate_expr_fn, _call_generate_expr, call_projection_mode, index_receiver_code, shared_reference_deref_pointee } :: import("./dispatch.yo");
 { is_builtin_yo_inline_function, codegen_fatal_expr } :: import("../constants.yo");
 { generate_atom } :: import("./atom.yo");
@@ -676,7 +676,8 @@ _generate_io_spawn :: (fn(expr : &AstExpr, indent : &String, context : &mut Func
   // (plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md §2.1).
   spawn_io_expr := io_call_receiver(expr);
   spawn_io_code := io_vtable_lowering_code(&spawn_io_expr, indent, context);
-  context.base.emitter.emit_string_line(`${indent.clone()}${io_vtable_entry_statement(&spawn_io_expr, &spawn_io_code, "spawn", &spawn_var, context)}`);
+  spawn_stmt := io_vtable_entry_statement(&spawn_io_expr, &spawn_io_code, "spawn", &spawn_var, context);
+  context.base.emitter.emit_string_line(`${indent.clone()}${spawn_stmt}`);
   // OWNERSHIP. `io.spawn` consumes its future (decision 13, §3.13 A1): the
   // caller's reference moves into the handle, which keeps the task and its
   // result alive and releases it in its Drop — a dropped, never-awaited
@@ -792,10 +793,10 @@ _generate_index_trait_call :: (fn(expr : &AstExpr, ei : &ExprInfo, indent : &Str
   // (plans/archive/SAFE_MODE_5B_CONTAINER_BOUNDS_ELISION.md): a subscript
   // with an `IndexUnchecked` twin (recorded only in verify-mode target
   // files) calls the twin when the verifier proved its `index-in-bounds`
-  // site, and `index` otherwise. The trailing comment names the site so the
-  // C-diff oracle (scripts/check-guard-elision.py) can check each removed
-  // check against a proof, exactly as it checks `__yo_idx_chk`. Runtime-mode
-  // files have no twin and emit neither.
+  // site, and `index` otherwise. The trailing comment names the site so a
+  // C-diff oracle can check each removed check against a proof, as it checks
+  // `__yo_idx_chk` (no build proves after PROOF_KERNEL K0, so none is removed
+  // until S6b). Runtime-mode files have no twin and emit neither.
   by_name_call := match(
     index_unchecked_twin_of(ast_expr_id(expr)),
     .Some(twin) => {
@@ -1114,13 +1115,21 @@ generate_func_call :: (fn(expr : &AstExpr, indent : &String, context : &mut Func
   if(ast_expr_is_fn_call_of(expr, BF_ARRAY_FILL, Option(usize).Some(usize(2))), return(generate_yo_array_fill(expr, indent.clone(), context)));
   if(ast_expr_is_fn_call_of(expr, "::", Option(usize).Some(usize(2))), return(_generate_comptime_binding(expr, indent.clone(), context)));
   if(ast_expr_is_fn_call_of(expr, ":", Option(usize).Some(usize(2))), return(generate_binding(expr, indent.clone(), context)));
-  if(ast_expr_is_fn_call_of(expr, ":=", Option(usize).Some(usize(2))), match(generate_initialization_assignment(expr, indent.clone(), context), .Some(r) => return(r), .None => ()));
+  if(ast_expr_is_fn_call_of(expr, ":=", Option(usize).Some(usize(2))), {
+    enter_initializer(context, expr);
+    init_code := generate_initialization_assignment(expr, indent.clone(), context);
+    leave_initializer(context);
+    match(init_code, .Some(r) => return(r), .None => ());
+  });
   if(ast_expr_is_fn_call_of(expr, "=", Option(usize).Some(usize(2))), {
     // `cur = &place` / `cur = &mut place`: a local borrow re-point.
     if(ast_expr_is_local_borrow_mode_call(match(expr, Rc(.FnCall(_, _, Rc(ra), _, _)) => match(ra.get(usize(0)).cloned(), .Some(l) => l, .None => Rc.clone(expr.*)), Rc(.Atom(_, _)) => Rc.clone(expr.*)), Option(usize).Some(usize(1))), {
       return(generate_local_borrow_repoint(expr, indent.clone(), context));
     });
-    return(generate_assignment(expr, indent.clone(), context));
+    enter_initializer(context, expr);
+    assign_code := generate_assignment(expr, indent.clone(), context);
+    leave_initializer(context);
+    return(assign_code);
   });
   // Already-computed comptime value (non-unit, no control flow).
   //

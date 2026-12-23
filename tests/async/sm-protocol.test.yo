@@ -63,8 +63,9 @@ test("two tasks awaiting one pending future both resume", {
 
 // issues/fixed/aborting-a-task-never-wakes-its-awaiter.md
 test("aborting a task wakes the task awaiting it", {
+  // A sleep this long cannot end before the abort, which cancels it.
   f := io.async((io : Io) => {
-    io.await(sleep(u64(50), io));
+    io.await(sleep(u64(60000), io));
     i32(7)
   });
   hf := io.spawn(f);
@@ -560,10 +561,16 @@ test("an in-place join wait resumes when the task ends, and an aborted joiner le
   assert(j.await() == Option(i32).Some(i32(0)), "the join wait fired when the task completed");
   assert(f.is_finished(), "the joined task is done");
   assert(f.await() == Option(i32).Some(i32(7)), "its result is intact");
-  // A joiner aborted while it waits unlinks its wait; the task runs on.
+  // A joiner aborted while it waits unlinks its wait; the task runs on. The
+  // task cannot end before the joiner is aborted: behind its timer it needs the
+  // gate, which opens only after the abort.
+  gate := Rc.new(Mutex(i32).new(i32(0)));
+  assert(gate.*.try_lock(), "the gate starts closed");
   g := io.spawn(
-    io.async((io : Io) => {
+    io.async({ gate : Rc.clone(gate) }(io : Io) => {
       io.await(sleep(u64(5), io));
+      io.await(gate.*.lock(io));
+      gate.*.unlock();
       i32(11)
     })
   );
@@ -571,6 +578,7 @@ test("an in-place join wait resumes when the task ends, and an aborted joiner le
   io.await(yield_now(io));
   k.abort();
   assert(k.await().is_none(), "the joiner was aborted");
+  gate.*.unlock();
   assert(io.await(_op_join(g.as_ptr(), io)) == i32(0), "a second joiner waits for the task's end");
   // A task that is terminal already completes the wait at once.
   assert(io.await(_op_join(g.as_ptr(), io)) == i32(0), "joined without a wait");

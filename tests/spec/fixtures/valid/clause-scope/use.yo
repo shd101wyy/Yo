@@ -1,0 +1,24 @@
+// A clause is read in the module that declares it: each claim holds for
+// `declares.yo`'s LIMIT = 10, whatever `LIMIT` and `_big` mean here.
+{ cap, need, need_fn, need_logic, cap_of, need_of, halve, Q } :: import("./declares.yo");
+LIMIT :: i32(0);
+_big :: (fn(x : i32) -> bool)(false);
+from_ensures :: (fn(x : i32, ensures(r == i32(10))) -> (r : i32))(cap(x));
+from_requires :: (fn(x : i32, ensures(r == i32(11))) -> (r : i32))(need(i32(11)));
+from_function :: (fn(x : i32, ensures(r == i32(11))) -> (r : i32))(need_fn(i32(11)));
+from_logic :: (fn(x : i32, ensures(r == i32(11))) -> (r : i32))(need_logic(i32(11)));
+from_generic_ensures :: (fn(x : i32, ensures(r == i32(10))) -> (r : i32))(cap_of(x));
+from_generic_requires :: (fn(x : i32, ensures(r == i32(11))) -> (r : i32))(need_of(x, i32(11)));
+from_coroutine :: (fn(x : i32, ensures((r == i32(10)) || (r == i32(-1)))) -> (r : i32))({
+  mut(c) := halve();
+  match(c.resume(i32(10)), .Yielded(v) => v, .Complete(_) => i32(-1))
+});
+// The implementation inherits the trait's clauses, and states weaker ones.
+impl(i32, Q(q : (fn(self : &Self, x : i32) -> (r : i32))(i32(10))));
+impl(u32, Q(q : (fn(self : &Self, x : i32, requires(x > i32(5)), ensures(r == i32(10))) -> (r : i32))(i32(10))));
+from_bound :: (fn(generic(T : Type), v : &T, where(T <: Q), ensures(r == i32(10))) -> (r : i32))(v.q(i32(11)));
+main :: (fn() -> unit)({
+  a := i32(1);
+  _ := from_bound(&a);
+});
+export(main);

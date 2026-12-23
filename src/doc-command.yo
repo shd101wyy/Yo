@@ -67,7 +67,7 @@ _resolve_path :: (fn(p : &String) -> Result(String, AnyError))({
   .Ok(base.join(&path).normalize().to_string())
 });
 /// One `git -C <dir> <args...>` invocation → trimmed stdout, or `.None` on
-/// failure/empty (mirrors `detect_git_version`'s catch).
+/// failure/empty and when there is no git to run.
 _run_git :: (
   fn(
     dir : &String,
@@ -89,7 +89,7 @@ _run_git :: (
     );
     ai = (ai + usize(1));
   });
-  out := try(io.await(cmd.output(io)));
+  out := match(io.await(cmd.output(io)), .Ok(o) => o, .Err(_) => return(.Ok(Option(String).None)));
   // git's stderr is dropped. The probe is optional version detection, and a
   // failure (outside a repository, no tag, no git) simply falls back to the
   // next source. Passing `fatal: not a git repository` through was noise,

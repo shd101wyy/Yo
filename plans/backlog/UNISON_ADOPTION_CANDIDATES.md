@@ -1,6 +1,6 @@
 # What to take from Unison: adoption candidates checked against the tree
 
-> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** UN2 landed: F1 is fixed (#2539), so "fix F1 before v0.2.93" in §0 and §8 is done, and UN3's first half with it. F7 is out of date (`scripts/check-doc-blocks.py` runs in `test.yml`), and so is F6 (AGENTS.md says `yo.lock` v3). UN26 is built in part (doc-comment blocks are parsed in CI, not compiled and run). The other candidates are not built.
+> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** UN2 landed: F1 is fixed (#2539), so "fix F1 before v0.2.93" in §0 and §8 is done, and UN3's first half with it. F7 is out of date (`scripts/check-doc-blocks.py` runs in `test.yml`), and so is F6 (AGENTS.md names no `yo.lock` version any more). UN26 is built in part (doc-comment blocks are parsed in CI, not compiled and run). The other candidates are not built.
 
 **Status:** BACKLOG — research (Fable, 2026-12-16); nothing here is adopted until the maintainer decides each item. Written at the maintainer's request (a language-lessons study of Unison). Intended path: `plans/backlog/UNISON_ADOPTION_CANDIDATES.md`.
 
