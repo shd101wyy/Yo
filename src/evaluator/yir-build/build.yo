@@ -12,7 +12,9 @@
 //!
 //! 1. `()`, a node of a type form, a clause or a compile-time call: no
 //!    step. A transparent wrapper: its operand. These may have no record.
-//! 2. `__yo_drop`: the `builtins` family, before any recorded lowering.
+//! 2. `__yo_drop`: the `builtins` family, before any recorded lowering. Then
+//!    a run-time `requires` or `ensures` guard spliced into the body
+//!    (`is_clause_check`): the `lowered` family's `check`.
 //! 3. A recorded lowering (`expr_info_lowered_to`, then `lookup_lowering`):
 //!    the `lowered` family, with the node as written and the node it became.
 //! 4. A head whose form runs even when its value is known (a binding, an
@@ -33,7 +35,7 @@
 { eprint, eprintln } :: import("std/fmt");
 { AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, BK_YO_CELL, BK_YO_ATOMIC_CELL } :: import("../../expr.yo");
 { debug_knob } :: import("../../utils.yo");
-{ ExprInfoTable, expr_info_table_get, expr_info_lowered_to, lookup_lowering, has_any_control_flow, scope_variables } :: import("../../expr-info.yo");
+{ ExprInfoTable, expr_info_table_get, expr_info_lowered_to, expr_info_capture_field_inits, lookup_lowering, has_any_control_flow, scope_variables } :: import("../../expr-info.yo");
 { is_unknown_val, is_func_val, is_struct_val, is_enum_val } :: import("../../value.yo");
 { t_slot_is_borrow, fn_result_slot } :: import("../../types/definitions.yo");
 { is_unit_type, is_function_type } :: import("../../types/guards.yo");
@@ -54,7 +56,7 @@
 { lower_call } :: import("./calls.yo");
 { lower_aggregate } :: import("./aggregates.yo");
 { lower_builtin } :: import("./builtins.yo");
-{ lower_recorded } :: import("./lowered.yo");
+{ lower_recorded, is_clause_check, lower_clause_check } :: import("./lowered.yo");
 { lower_root_operand } :: import("./roots.yo");
 { lower_suspend } :: import("./suspend.yo");
 // ---------------------------------------------------------------------------
@@ -322,7 +324,8 @@ _route :: (fn(lx : &mut Lower, node : &AstExpr, kind : YirKind, want : Want, req
 /// and are run-time calls (`calls`, with `Reach.TypeCallee`, which no other
 /// node reaches it with), and `io.async(…)` is called like a value and is
 /// its capture record and its literal's body (`aggregates`, with
-/// `Reach.ValueCallee`).
+/// `Reach.ValueCallee`), as is a closure's clone (`c.clone()`, whose record
+/// has `capture_field_inits`).
 _lower_by_callee :: (fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop))({
   callee := match(node, Rc(.FnCall(_, func, _, _, _)) => Rc.clone(func), Rc(.Atom(_, _)) => return(.Err(lx.fault("shape", `an atom has no callee`, node))));
   callee_is_type := match(
@@ -331,9 +334,14 @@ _lower_by_callee :: (fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(
     .None => false
   );
   callee_is_cell := (ast_expr_is_fn_call_of(&callee, BK_YO_CELL, Option(usize).None) || ast_expr_is_fn_call_of(&callee, BK_YO_ATOMIC_CELL, Option(usize).None));
+  // A closure's clone: a call whose own record carries the capture record's
+  // field initializers builds a closure, as codegen's
+  // `is_closure_construction` reads it before any call.
+  builds_closure := match(lx.info_opt(node), .Some(ni) => expr_info_capture_field_inits(&ni).is_some(), .None => false);
   cond(
     callee_is_cell => lower_call(lx, node, Reach.TypeCallee, want),
     is_io_async_call(node) => lower_aggregate(lx, node, Reach.ValueCallee, want),
+    builds_closure => lower_aggregate(lx, node, Reach.ValueCallee, want),
     callee_is_type => lower_aggregate(lx, node, Reach.TypeCallee, want),
     true => lower_call(lx, node, Reach.ValueCallee, want)
   )
@@ -381,6 +389,10 @@ lower_node :: (
   // 2. `__yo_drop` is never read through a record.
   if(match(kind_opt, .Some(kind) => (kind == YirKind.Stmt(StmtForm.Drop)), .None => false), {
     return(lower_builtin(lx, node, Reach.Head(kind : YirKind.Stmt(StmtForm.Drop)), want));
+  });
+  // A run-time clause spliced into the body: the `lowered` family's `check`.
+  if(is_clause_check(node), {
+    return(lower_clause_check(lx, node, want));
   });
   // 3. A recorded lowering.
   match(
@@ -707,7 +719,10 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
   });
   fb := match(&ctx.is_evaluating_function_body_or_async_block, .Some(f) => f.clone(), .None => return(()));
   kind := match(fb.kind, .FunctionBody => BodyKind.Function, .AsyncBlock => BodyKind.Async, .TestBlock => BodyKind.Test);
-  if((kind == BodyKind.Async) || ctx.captured_variables.is_some(), {
+  // A body's context always has the map; it holds a name once the body
+  // read a variable of an enclosing body.
+  captures_something := match(&ctx.captured_variables, .Some(captured) => (captured.len() > usize(0)), .None => false);
+  if((kind == BodyKind.Async) || captures_something, {
     _count(String.from("skipped: literal"));
     return(());
   });
