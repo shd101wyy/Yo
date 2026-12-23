@@ -491,6 +491,92 @@ test("the same call at a &T slot, and the other & &T operands", {
   assert(rr_lend_n(&rs.index(usize(0)).*) == i32(4), "its projection, read as the place");
   assert(rr_idg(&rs.index(usize(0))).*.n == i32(4), "its projection at a generic slot");
 });
+// Every other kind of callee takes the same operands
+// (issues/fixed/2026-12-22-a-call-returning-a-reference-at-a-reference-to-a-reference-parameter-is-e0601-for-a-method-a-function-value-and-a-list-of-references.md).
+_RrH :: struct(k : i32);
+_RrG :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+_RrTake :: trait(rr_tt : (fn(self : &Self, x : & &_RrFoo) -> i32));
+impl(
+  _RrH,
+  rr_tk : (fn(self : &Self, x : & &_RrFoo) -> i32)(self.k + x.*.n),
+  rr_tw : (fn(self : &Self, x : &mut &mut _RrFoo) -> unit)({
+    x.*.n = self.k;
+  }),
+  rr_ts : (fn(self : &Self, x : & &str) -> usize)(x.*.len()),
+  rr_tl : (fn(self : &Self, x : & &_RrFoo, k : i32) -> i32)((x.*.n * i32(10)) + k)
+);
+impl(_RrH, _RrTake(rr_tt : (fn(self : &Self, x : & &_RrFoo) -> i32)(self.k + x.*.n)));
+impl(
+  generic(T : Type),
+  _RrG(T),
+  rr_gk : (fn(self : &Self, x : & &T) -> usize)({
+    _p := x.*;
+    usize(7)
+  }),
+  rr_gt : (fn(self : &Self, x : &T) -> &T)(x)
+);
+rr_by_fn :: (fn(f : (fn(x : & &_RrFoo) -> i32), a : &_RrFoo) -> i32)(f(&rr_idf(a)));
+rr_by_closure :: (fn(f : &Impl(Fn(x : & &_RrFoo) -> i32), a : &_RrFoo) -> i32)(f(&rr_idf(a)));
+rr_by_recur :: (fn(x : & &_RrFoo, n : i32) -> i32)(if(n == i32(0), x.*.n, recur(&rr_idf(x.*), n - i32(1))));
+test("a call returning a reference, at a & &T parameter of a method, a value and recur", {
+  mut(a) := _RrFoo(n : i32(4));
+  h := _RrH(k : i32(1));
+  assert(h.rr_tk(&rr_idf(&a)) == i32(5), "an inherent method");
+  assert(h.rr_tk(rr_idf(&a)) == i32(5), "bare");
+  assert(h.rr_tk(& { rr_idf(&a) }) == i32(5), "a block");
+  assert(h.rr_tk(&cond((a.n > i32(0)) => rr_idf(&a), true => rr_idf(&a))) == i32(5), "a cond");
+  assert(h.rr_tt(&rr_idf(&a)) == i32(5), "a trait's method");
+  assert(h.rr_ts(&rr_ids("abc")) == usize(3), "a &str");
+  g := _RrG(_RrFoo)(v : _RrFoo(n : i32(1)));
+  assert(g.rr_gk(&rr_idf(&a)) == usize(7), "a generic type's method");
+  gr := _RrG(&_RrFoo)(v : &a);
+  assert(gr.rr_gt(&rr_idf(&a)).*.n == i32(4), "a type parameter that is a reference");
+  (d : Box(Dyn(_RrTake))) = dyn(Box.new(_RrH(k : i32(2))));
+  assert(d.*.rr_tt(&rr_idf(&a)) == i32(6), "a Dyn method");
+  assert(rr_by_fn(rr_lend_n, &a) == i32(4), "a function value");
+  assert(rr_by_closure(&(x => x.*.n), &a) == i32(4), "a closure value");
+  assert(rr_by_recur(&rr_idf(&a), i32(3)) == i32(4), "recur");
+  h.rr_tw(&mut rr_idm(&mut a));
+  assert(a.n == i32(1), "a &mut &mut T parameter writes the referent");
+});
+rr_gen_first :: (fn(generic(T : Type), xs : &ArrayList(T)) -> &T)(xs.index(usize(0)));
+test("an element of a list of references, lent to a & &T slot by its projection", {
+  a := _RrFoo(n : i32(4));
+  h := _RrH(k : i32(1));
+  mut(rs) := ArrayList(&_RrFoo).new();
+  rs.push(&a);
+  assert(rr_lend_n(&rs.index(usize(0))) == i32(4), "a named function");
+  assert(rr_lend_n(rs.index(usize(0))) == i32(4), "bare");
+  assert(h.rr_tk(&rs.index(usize(0))) == i32(5), "a method");
+  assert(h.rr_tk(&rs(usize(0))) == i32(5), "a subscript");
+  mut(xs) := ArrayList(_RrFoo).new();
+  xs.push(_RrFoo(n : i32(6)));
+  assert(h.rr_tk(&xs.index(usize(0))) == i32(7), "a list of values still lends the reference it returns");
+  mut(ss) := ArrayList(&str).new();
+  ss.push("abcd");
+  assert(rr_lend_len(&ss.index(usize(0))) == usize(4), "a list of &str");
+  assert(h.rr_ts(&ss.index(usize(0))) == usize(4), "a list of &str, a method");
+  r := &a;
+  assert(rr_lend_n(&rr_gen_first(&rs)) == i32(4), "a generic function over the list");
+  assert(h.rr_tk(&rr_gen_first(&rs)) == i32(5), "a generic function over the list, a method");
+  assert(rr_lend_n(&rr_idg(&r)) == i32(4), "a generic identity of a reference to a reference");
+  assert(h.rr_tk(&rr_idg(&r)) == i32(5), "the same, a method");
+  assert(rr_lend_n(&rr_idg(&a)) == i32(4), "a generic identity of a reference");
+  assert(h.rr_tk(&rr_idg(&a)) == i32(5), "the same, a method");
+});
+test("a receiver is evaluated for its own type while an impl of &T is tried", {
+  mut(xs) := ArrayList(i64).new();
+  xs.push(i64(7));
+  mut(ys) := ArrayList(i64).new();
+  ys.push(i64(9));
+  mut(d) := Option(&i64).None;
+  d = .Some(&xs(usize(0)));
+  s := match(d, .Some(r) => r.*, .None => i64(-1)).to_string();
+  d = .Some(&ys(usize(0)));
+  xs.push(i64(8)); // `d` holds `ys`'s element alone
+  assert(s == "7", "the receiver's value");
+  assert(match(d, .Some(r) => r.*, .None => i64(-1)) == i64(9), "the second element");
+});
 // Inside a task the storage is the task's: a later operand's `await`, or one
 // in the future the call returns, resumes past the step's C locals.
 rr_one_later :: (fn(io : Io) -> Impl(Future(i32)))(
@@ -517,6 +603,13 @@ test("a call returning a reference, lent across an await", {
     n3 := rr_lend_k(&xs.index(usize(0)), io.await(rr_one_later(io)));
     n4 := rr_lend_len_k(&rr_ids("abc"), io.await(rr_one_later(io)));
     n5 := io.await(rr_lend_later(&rr_idf(&a), io));
+    h := _RrH(k : i32(1));
+    n6 := h.rr_tl(&rr_idf(&a), io.await(rr_one_later(io)));
+    mut(rs) := ArrayList(&_RrFoo).new();
+    rs.push(&a);
+    n7 := h.rr_tl(&rs.index(usize(0)), io.await(rr_one_later(io)));
+    assert(n6 == i32(41), "a method");
+    assert(n7 == i32(41), "an element of a list of references");
     assert(n1 == i32(5), "the marked call, before a later operand's await");
     assert(n2 == i32(5), "the bare call");
     assert(n3 == i32(7), "a projection method");
@@ -634,10 +727,14 @@ test("a closure literal by value, before an await in a later operand", {
     n2 := rr_call_val({ base }(x) => (x + base), io.await(rr_one_later(io)));
     n3 := rr_call_val({ &a }(x) => (x + a.n), io.await(rr_one_later(io)));
     n4 := rr_call_len({ t : s.clone() }(x) => (usize(x) + t.len()), io.await(rr_one_later(io)));
+    n5 := rr_call_val({ t : s.clone() }(x) => (usize(x) + t.len()), io.await(rr_one_later(io)));
+    n6 := rr_call_val({ t : s.clone() }(x) => `${t}${x}`, io.await(rr_one_later(io)));
     assert(n1 == i32(6), "no capture");
     assert(n2 == i32(6), "a copy");
     assert(n3 == i32(6), "a reference");
     assert(n4 == (s.len() + usize(1)), "a value with a drop");
+    assert(n5 == (s.len() + usize(1)), "a value with a drop, the result inferred");
+    assert(n6 == `${s}1`, "a value with a drop, the result one too");
   });
   io.await(f);
   assert(h.await().is_some(), "the writer finished");
@@ -721,4 +818,82 @@ test("a closure literal lent to a future that suspends", {
     assert(n3 == i32(6), "a value with a drop");
   });
   io.await(f);
+});
+// A borrow capture of a place that holds a `&str` or a `&[T]` points at the
+// place: the field is a pointer to the pair, not the pair
+// (issues/fixed/2026-12-22-a-borrow-capture-of-a-reference-to-a-str-reference-initializes-a-pointer-with-the-pair.md).
+_RrName :: struct(s : &str, n : i32);
+rr_run :: (fn(f : &Impl(Fn() -> usize)) -> usize)(f());
+rr_run_mut :: (fn(f : &mut Impl(FnMut() -> usize)) -> usize)(f());
+rr_cap_len :: (fn(x : & &str) -> usize)(
+  rr_run(
+    &({ q : &x.* }() => q.*.len())
+  )
+);
+rr_cap_slice :: (fn(x : & &[i32]) -> usize)(
+  rr_run(
+    &({ q : &x.* }() => q.*.*.len())
+  )
+);
+rr_cap_store :: (fn(x : &mut&(str, static)) -> usize)(
+  rr_run_mut(
+    &mut ({ q : &mut x.* }() => {
+      q.* = "abcdef";
+      q.*.len()
+    })
+  )
+);
+rr_cap_later :: (fn(x : & &str, io : Io) -> Impl(Future(usize)))(
+  io.async({ x : &x.* }(io : Io) => {
+    io.await(yield_now(io));
+    x.*.len()
+  })
+);
+rr_cap_gen :: (fn(x : & &str) -> usize)({
+  (mut(total) : usize) = usize(0);
+  g := gen({ q : &x.* }() => {
+    yield(q.*.len());
+    yield(q.*.len());
+  });
+  for(g, v => {
+    total = (total + v);
+  });
+  total
+});
+test("a borrow capture of a reference to an unsized value", {
+  (mut(r) : &(str, static)) = "abcde";
+  assert(
+    rr_run(
+      &({ &r }() => r.*.len())
+    ) == usize(5),
+    "a &str binding, punned"
+  );
+  assert(
+    rr_run(
+      &({ q : &r }() => q.*.len())
+    ) == usize(5),
+    "a &str binding, renamed"
+  );
+  assert(
+    rr_run(
+      &({ r }() => r.len())
+    ) == usize(5),
+    "the binding's reference, copied"
+  );
+  assert(rr_cap_len(&r) == usize(5), "the referent of a & &str parameter");
+  assert(rr_cap_gen(&r) == usize(10), "in a generator's frame");
+  assert(io.await(rr_cap_later(&r, io)) == usize(5), "in a future's frame");
+  h := _RrName(s : "abcd", n : i32(1));
+  assert(
+    rr_run(
+      &({ q : &h.s }() => q.*.len())
+    ) == usize(4),
+    "a &str field"
+  );
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  xs.push(i32(2));
+  assert(rr_cap_slice(&xs.as_slice()) == usize(2), "the referent of a & &[T] parameter");
+  assert(rr_cap_store(&mut r) == usize(6), "a &mut capture, read after its write");
+  assert(r.len() == usize(6), "the write reached the binding");
 });
