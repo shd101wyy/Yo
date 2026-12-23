@@ -22,22 +22,24 @@
 VarId :: u32;
 /// An index into `Facts.loans`. Printed `LN`.
 LoanId :: u32;
-/// What a `ref` statement makes. `activation` is the `call` that a two-phase
-/// `&mut` operand waits for (§5.3, C2).
-Loan :: struct(stmt : StmtId, is_mut : bool, place : PlaceId, activation : Option(StmtId));
+/// What a `ref` statement makes. `into` is the new reference's own position,
+/// which holds the loan first (§5.2, H1). `activation` is the `call` that a
+/// two-phase `&mut` operand waits for (§5.3, C2).
+Loan :: struct(stmt : StmtId, is_mut : bool, place : PlaceId, into : VarId, activation : Option(StmtId));
 derive(Loan, Copy, Clone, Eq(Loan));
 /// Whose an origin variable is. `Static` is the one variable of `static`, in
 /// every body. `Named` is a named origin of the signature; it is also the
 /// variable of each position the body says is that origin. `Position` is any
 /// other position of a local's type, an index into `positions(T)`
-/// (`relate.yo`). `Call` is a variable a `call` statement makes for itself, the
-/// `at`-th: an origin parameter, an elided position or a position of a type
-/// argument of the definition's signature (§4.6).
+/// (`relate.yo`). `Made` is a variable a statement makes for itself, the
+/// `at`-th: of a `call`, an origin parameter, an elided position or a position
+/// of a type argument of the definition's signature (§4.6); of an `aggregate`,
+/// a position of the type it builds.
 VarOwner :: enum(
   Static,
   Named(origin : OriginId),
   Position(local : LocalId, position : u32),
-  Call(stmt : StmtId, at : u32)
+  Made(stmt : StmtId, at : u32)
 );
 derive(VarOwner, Copy, Clone, Eq(VarOwner));
 /// An origin variable. With `bound`, only loans of these places may flow in
@@ -122,7 +124,7 @@ impl(
   /// Gives the next local of `body` its variables. `count` is the length of
   /// `positions(T)` of its type. A position with a row in `Body.positions` is
   /// that named origin, or a variable with that bound; any other is an ordinary
-  /// variable.
+  /// variable, and for a module-level binding `static` (E0909 admits no other).
   add_local : (
     fn(
       self : &mut Self,
@@ -158,6 +160,7 @@ impl(
         what(usize(row.position)) = .Some(row.what);
       });
     });
+    is_global := match(body.locals(usize(local)).kind, .Global => true, .GlobalMut => true, _ => false);
     p = u32(0);
     while(p < count, p = (p + u32(1)), {
       owner := VarOwner.Position(local : local, position : p);
@@ -165,7 +168,7 @@ impl(
         what(usize(p)),
         .Some(.Named(origin)) => self.named(usize(origin)),
         .Some(.Bound(places)) => self._new_var(owner, .Some(places)),
-        .None => self._new_var(owner, .None)
+        .None => if(is_global, STATIC_VAR, self._new_var(owner, .None))
       );
       self.position_vars.push(v);
     });
@@ -186,10 +189,11 @@ impl(
       ensures(usize(v) < self.vars.len())
     ) -> (v : VarId)
   )(self.position_vars(usize(self.first_position(usize(local)) + position))),
-  /// The `at`-th variable that the call `stmt` makes for itself.
-  add_call_var : (fn(self : &mut Self, stmt : StmtId, at : u32, ensures(usize(v) == old(self.vars.len()))) -> (v : VarId))(
-    self._new_var(VarOwner.Call(stmt : stmt, at : at), .None)
-  ),
+  /// A new variable of the statement `stmt` itself, numbered from 0.
+  add_made_var : (fn(self : &mut Self, stmt : StmtId, ensures(usize(v) == old(self.vars.len()))) -> (v : VarId))({
+    at := match(self.vars(self.vars.len() - usize(1)).owner, .Made(s, k) => if(s == stmt, k + u32(1), u32(0)), _ => u32(0));
+    self._new_var(VarOwner.Made(stmt : stmt, at : at), .None)
+  }),
   add_loan : (
     fn(
       self : &mut Self,
@@ -202,7 +206,8 @@ impl(
     u32(self.loans.len() - usize(1))
   }),
   /// A pair of `relate` at `stmt`: a flow, or an equality when `invariant`. A
-  /// variable and itself say nothing.
+  /// variable and itself say nothing, and neither does a flow from `static`,
+  /// which is inside every origin.
   add_pair : (
     fn(
       self : &mut Self,
@@ -215,12 +220,13 @@ impl(
         self.flows.is_empty() || (self.flows(self.flows.len() - usize(1)).stmt <= stmt),
         self.equalities.is_empty() || (self.equalities(self.equalities.len() - usize(1)).stmt <= stmt)
       ),
-      ensures((self.flows.len() + self.equalities.len()) == (old(self.flows.len()) + old(self.equalities.len()) + if(from == into, usize(0), usize(1))))
+      ensures((self.flows.len() + self.equalities.len()) == (old(self.flows.len()) + old(self.equalities.len()) + if((from == into) || ((from == STATIC_VAR) && !invariant_), usize(0), usize(1))))
     ) -> unit
   )(
     cond(
       (from == into) => (),
       invariant_ => self.equalities.push(Equality(a : from, b : into, stmt : stmt)),
+      (from == STATIC_VAR) => (),
       true => self.flows.push(Flow(sub : from, sup : into, stmt : stmt))
     )
   )
@@ -269,7 +275,7 @@ var_text :: (fn(body : &Body, facts : &Facts, v : VarId, requires(usize(v) < fac
     .Static => String.from("static"),
     .Named(origin) => `'${body.signature.origins(usize(origin)).name}`,
     .Position(local, position) => `_${local}.${position}`,
-    .Call(stmt, at) => `s${stmt}?${at}`
+    .Made(stmt, at) => `s${stmt}?${at}`
   )
 );
 /// The facts as text, one a line, in the order of the tables: the loans, the
@@ -279,7 +285,7 @@ facts_text :: (fn(body : &Body, facts : &Facts, ensures(facts.loans.is_empty() |
   (mut(i) : usize) = usize(0);
   while(i < facts.loans.len(), i = (i + usize(1)), {
     l := facts.loans(i);
-    text.push_str(`L${i} s${l.stmt} ${if(l.is_mut, "&mut ", "&")}${place_text(body, l.place)}`.as_str());
+    text.push_str(`L${i} s${l.stmt} ${if(l.is_mut, "&mut ", "&")}${place_text(body, l.place)} -> ${var_text(body, facts, l.into)}`.as_str());
     match(l.activation, .Some(at) => text.push_str(` until s${at}`.as_str()), .None => ());
     text.push_str("\n");
   });
