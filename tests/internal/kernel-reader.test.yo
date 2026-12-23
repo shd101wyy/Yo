@@ -1,0 +1,219 @@
+//! The proof kernel's reader (`src/kernel/{json,reader}.yo`): what a good export
+//! gives, and one bad line for each rule of the format.
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+{ Display } :: import("std/fmt");
+{ String } :: import("std/string");
+{
+  Store,
+  ANONYMOUS,
+  T_APP,
+  T_CONST,
+  T_LAM,
+  T_PI,
+  T_LET,
+  T_PROJ,
+  T_NAT,
+  T_BIGNAT,
+  T_STR,
+  T_BYTES,
+  T_BVAR,
+  T_SORT
+} :: import("../../src/kernel/store.yo");
+{ KernelError, Verdict } :: import("../../src/kernel/error.yo");
+{ Decl, HINT_OPAQUE, HINT_ABBREV, Q_IND } :: import("../../src/kernel/env.yo");
+{ Reader } :: import("../../src/kernel/reader.yo");
+ck :: (fn(generic(M : Type), ok : bool, what : M, where(M <: Display)) -> unit)(assert(ok, &what));
+/// A reader and its store, and the last declaration read.
+_Export :: struct(st : Store, rd : Reader, last : Option(Decl));
+impl(
+  _Export,
+  new : (fn() -> Self)(Self(st : Store.new(), rd : Reader.new(), last : .None)),
+  /// Reads each line of `text`; the answer is the first error's message, or "".
+  feed : (fn(self : &mut Self, text : &str) -> String)({
+    mut(src) := ArrayList(u8).new();
+    src.extend_from_slice(text.as_bytes());
+    (mut(from) : usize) = usize(0);
+    while(from <= src.len(), {
+      (mut(stop) : usize) = from;
+      while((stop < src.len()) && (src(stop) != u8(10)), stop = (stop + usize(1)), ());
+      match(
+        self.rd.line(&mut self.st, &src, from, stop),
+        .Ok(d) => {
+          self.last = d;
+        },
+        .Err(e) => {
+          return(e.message());
+        }
+      );
+      from = (stop + usize(1));
+    });
+    String.new()
+  })
+);
+_HEADER :: "{\"meta\":{\"exporter\":{\"name\":\"lean4export\",\"version\":\"3.2.0\"},\"format\":{\"version\":\"3.2.0\"},\"lean\":{\"githash\":\"4b\",\"version\":\"4.38.0\"}}}";
+/// Names 1 `a`, 2 `a.b`, 3 `a.7`; levels 1 `1`, 2 `a`; terms 0 `Type`, 1 `Prop`, 2 `#0`.
+_BASE :: "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"a\"}}\n{\"in\":2,\"str\":{\"pre\":1,\"str\":\"b\"}}\n{\"in\":3,\"num\":{\"pre\":1,\"i\":7}}\n{\"il\":1,\"succ\":0}\n{\"il\":2,\"param\":1}\n{\"ie\":0,\"sort\":1}\n{\"ie\":1,\"sort\":0}\n{\"ie\":2,\"bvar\":0}";
+_start :: (fn() -> _Export)({
+  mut(x) := _Export.new();
+  h := x.feed(_HEADER);
+  ck(h.is_empty(), h);
+  b := x.feed(_BASE);
+  ck(b.is_empty(), b);
+  x
+});
+/// Checks that `line`, after the header and the base, is an error whose message
+/// contains `why`.
+_bad :: (fn(line : &str, why : &str) -> unit)({
+  mut(x) := _start();
+  m := x.feed(line);
+  ck(!m.is_empty() && m.contains(why), `${line} gave "${m}", not "${why}"`);
+});
+_good :: (fn(line : &str) -> unit)({
+  mut(x) := _start();
+  m := x.feed(line);
+  ck(m.is_empty(), `${line} gave "${m}"`);
+});
+test("the header is the first line, once, in a known format", {
+  mut(x) := _Export.new();
+  e := x.feed(_HEADER);
+  ck(e.is_empty() && (x.rd.format == `3.2.0`) && (x.rd.exporter == `lean4export 3.2.0`) && (x.rd.lean == `4.38.0`), "header");
+  again := x.feed(_HEADER);
+  ck(!again.is_empty(), "a second header");
+  mut(y) := _Export.new();
+  first := y.feed("{\"in\":1,\"str\":{\"pre\":0,\"str\":\"a\"}}");
+  ck(first.contains("header"), first);
+  mut(z) := _Export.new();
+  other := z.feed("{\"meta\":{\"exporter\":{\"name\":\"l\",\"version\":\"4\"},\"format\":{\"version\":\"4.0.0\"},\"lean\":{\"version\":\"4\"}}}");
+  ck(other.contains("format"), other);
+  mut(w) := _Export.new();
+  missing := w.feed("{\"meta\":{\"exporter\":{\"name\":\"l\",\"version\":\"4\"},\"lean\":{\"version\":\"4\"}}}");
+  ck(!missing.is_empty(), "no format");
+});
+test("every kind of term is read", {
+  mut(x) := _start();
+  terms := `{"ie":3,"const":{"name":2,"us":[0,2]}}\n{"ie":4,"app":{"fn":3,"arg":2}}\n{"ie":5,"lam":{"name":1,"type":0,"body":4,"binderInfo":"implicit"}}\n{"ie":6,"forallE":{"name":1,"type":0,"body":2,"binderInfo":"default"}}\n{"ie":7,"letE":{"name":1,"type":0,"value":1,"body":2,"nondep":false}}\n{"ie":8,"proj":{"typeName":1,"idx":1,"struct":2}}\n{"ie":9,"natVal":"12"}\n{"ie":10,"natVal":"18446744073709551616"}\n{"ie":11,"strVal":"a\\u00e9\\n"}\n{"ie":12,"byteArrayVal":"00ff"}\n{"ie":13,"mdata":{"expr":9,"data":{"k":true}}}`;
+  e := x.feed(terms.as_str());
+  ck(e.is_empty(), e);
+  kinds := [T_SORT, T_SORT, T_BVAR, T_CONST, T_APP, T_LAM, T_PI, T_LET, T_PROJ, T_NAT, T_BIGNAT, T_STR, T_BYTES, T_NAT];
+  (mut(i) : usize) = usize(0);
+  while(i < usize(14), i = (i + usize(1)), {
+    t := x.rd.term_id(i);
+    k := x.st.term(t).kind;
+    ck(k == kinds(i), `term ${i} is of kind ${k}`);
+  });
+  a := x.rd.term_id(usize(9));
+  b := x.rd.term_id(usize(13));
+  ck(a == b, "an annotation is transparent");
+  s := x.st.term(x.rd.term_id(usize(11))).a;
+  ck((x.st.bytes_len(s) == usize(4)) && (x.st.byte_at(s, usize(1)) == u8(195)), "a string literal is its UTF-8 bytes");
+  c := x.st.term(x.rd.term_id(usize(12))).a;
+  ck((x.st.bytes_len(c) == usize(2)) && (x.st.byte_at(c, usize(1)) == u8(255)), "bytes");
+});
+test("every kind of declaration is read", {
+  mut(x) := _start();
+  a := x.feed("{\"axiom\":{\"name\":1,\"levelParams\":[1],\"type\":0,\"isUnsafe\":false}}");
+  ck(a.is_empty() && match(&x.last, .Some(.Axiom(h, u)) => (!u.* && (x.st.list_len(h.params) == usize(1))), _ => false), a);
+  d := x.feed("{\"def\":{\"name\":1,\"levelParams\":[],\"type\":0,\"value\":1,\"hints\":\"abbrev\",\"safety\":\"safe\",\"all\":[1]}}");
+  ck(d.is_empty() && match(&x.last, .Some(.Def(_, _, h, u)) => ((h.* == HINT_ABBREV) && !u.*), _ => false), d);
+  p := x.feed("{\"def\":{\"name\":1,\"levelParams\":[],\"type\":0,\"value\":1,\"hints\":{\"regular\":3},\"safety\":\"partial\",\"all\":[1]}}");
+  ck(p.is_empty() && match(&x.last, .Some(.Def(_, _, h, u)) => ((h.* == u32(4)) && u.*), _ => false), p);
+  t := x.feed("{\"thm\":{\"name\":1,\"levelParams\":[],\"type\":1,\"value\":1,\"all\":[1]}}");
+  ck(t.is_empty() && match(&x.last, .Some(.Theorem(_, _)) => true, _ => false), t);
+  o := x.feed("{\"opaque\":{\"name\":1,\"levelParams\":[],\"type\":0,\"value\":1,\"isUnsafe\":true,\"all\":[1]}}");
+  ck(o.is_empty() && match(&x.last, .Some(.Opaque(_, _, u)) => u.*, _ => false), o);
+  q := x.feed("{\"quot\":{\"name\":1,\"levelParams\":[],\"type\":0,\"kind\":\"ind\"}}");
+  ck(q.is_empty() && match(&x.last, .Some(.Quot(_, k)) => (k.* == Q_IND), _ => false), q);
+  i := x.feed("{\"inductive\":{\"types\":[{\"name\":1,\"levelParams\":[],\"type\":0,\"numParams\":0,\"numIndices\":0,\"numNested\":0,\"all\":[1],\"ctors\":[2],\"isRec\":false,\"isUnsafe\":false,\"isImpredicative\":false,\"isK\":false,\"hasProjections\":true,\"hasEta\":true,\"hasLargeElim\":true}],\"ctors\":[{\"name\":2,\"levelParams\":[],\"type\":0,\"induct\":1,\"cidx\":0,\"numParams\":0,\"numFields\":0,\"isUnsafe\":false}],\"recs\":[{\"name\":3,\"levelParams\":[],\"type\":0,\"all\":[1],\"numParams\":0,\"numIndices\":0,\"numMotives\":1,\"numMinors\":1,\"k\":false,\"isUnsafe\":false,\"rules\":[{\"ctor\":2,\"nfields\":0,\"rhs\":0}]}]}}");
+  ck(i.is_empty(), i);
+  ck(
+    match(&x.last, .Some(.Inductives(b)) => ((b.types.len() == usize(1)) && (b.ctors.len() == usize(1)) && (b.recs.len() == usize(1)) && (b.rules.len() == usize(1)) && b.types(usize(0)).info.flags.eta && !b.types(usize(0)).info.flags.k), _ => false),
+    "the block"
+  );
+});
+test("a text that is not JSON", {
+  _bad("", "JSON");
+  _bad("{\"in\":4,\"str\":{\"pre\":0,\"str\":\"c\"}} x", "after");
+  _bad("{\"in\":4,\"str\":{\"pre\":0,\"str\":\"c\"}", "");
+  _bad("{\"in\":4,\"str\":{\"pre\":0,\"str\":\"c}}", "");
+  _bad("{\"in\":4,\"in\":4,\"str\":{\"pre\":0,\"str\":\"c\"}}", "twice");
+  _bad("{\"in\":04,\"str\":{\"pre\":0,\"str\":\"c\"}}", "");
+  _bad("{\"in\":-4,\"str\":{\"pre\":0,\"str\":\"c\"}}", "");
+  _bad("{\"in\":4,\"str\":{\"pre\":0,\"str\":\"\\q\"}}", "");
+  _bad("{\"in\":4,\"str\":{\"pre\":0,\"str\":\"\\ud800\"}}", "");
+  _bad("[]", "object");
+});
+test("an index is the next one, and names something read before", {
+  _bad("{\"in\":5,\"str\":{\"pre\":0,\"str\":\"c\"}}", "next");
+  _bad("{\"in\":3,\"str\":{\"pre\":0,\"str\":\"c\"}}", "next");
+  _bad("{\"in\":4,\"str\":{\"pre\":4,\"str\":\"c\"}}", "before");
+  _bad("{\"il\":4,\"succ\":0}", "next");
+  _bad("{\"il\":3,\"succ\":3}", "before");
+  _bad("{\"il\":3,\"max\":[0,3]}", "before");
+  _bad("{\"il\":3,\"param\":4}", "before");
+  _bad("{\"ie\":4,\"sort\":0}", "next");
+  _bad("{\"ie\":3,\"sort\":3}", "before");
+  _bad("{\"ie\":3,\"app\":{\"fn\":3,\"arg\":0}}", "before");
+  _bad("{\"ie\":3,\"const\":{\"name\":4,\"us\":[]}}", "before");
+  _bad("{\"ie\":3,\"const\":{\"name\":1,\"us\":[3]}}", "before");
+  _bad("{\"axiom\":{\"name\":1,\"levelParams\":[4],\"type\":0,\"isUnsafe\":false}}", "before");
+  _bad("{\"axiom\":{\"name\":1,\"levelParams\":[],\"type\":3,\"isUnsafe\":false}}", "before");
+  _bad("{\"ie\":4294967296,\"sort\":0}", "next");
+  _bad("{\"ie\":3,\"sort\":4294967296}", "before");
+});
+test("a record has the members of its kind and no other", {
+  _good("{\"in\":4,\"str\":{\"pre\":0,\"str\":\"c\"}}");
+  _bad("{\"in\":4,\"str\":{\"pre\":0,\"str\":\"c\"},\"x\":1}", "member");
+  _bad("{\"in\":4,\"str\":{\"pre\":0}}", "member");
+  _bad("{\"in\":4,\"str\":{\"pre\":0,\"str\":\"c\",\"x\":0}}", "member");
+  _bad("{\"in\":4,\"num\":{\"pre\":0,\"str\":\"c\"}}", "member");
+  _bad("{\"in\":4,\"num\":{\"pre\":0,\"i\":\"1\"}}", "number");
+  _bad("{\"in\":4,\"str\":{\"pre\":0,\"str\":1}}", "string");
+  _bad("{\"il\":3,\"max\":[0]}", "two");
+  _bad("{\"il\":3,\"max\":[0,0,0]}", "two");
+  _bad("{\"il\":3,\"max\":0}", "array");
+  _bad("{\"il\":3,\"huge\":0}", "member");
+  _bad("{\"ie\":3,\"fvar\":0}", "member");
+  _bad("{\"ie\":3,\"sort\":0,\"bvar\":0}", "member");
+  _bad("{\"ie\":3,\"lam\":{\"name\":1,\"type\":0,\"body\":0,\"binderInfo\":\"x\"}}", "binder");
+  _bad("{\"ie\":3,\"lam\":{\"name\":1,\"type\":0,\"body\":0}}", "member");
+  _bad("{\"ie\":3,\"letE\":{\"name\":1,\"type\":0,\"value\":1,\"body\":2,\"nondep\":0}}", "true");
+  _bad("{\"theorem\":{\"name\":1,\"levelParams\":[],\"type\":1,\"value\":1,\"all\":[1]}}", "member");
+  _bad("{\"thm\":{\"name\":1,\"levelParams\":[],\"type\":1,\"value\":1}}", "member");
+  _bad("{\"def\":{\"name\":1,\"levelParams\":[],\"type\":0,\"value\":1,\"hints\":\"abbrev\",\"safety\":\"unsure\",\"all\":[1]}}", "safety");
+  _bad("{\"def\":{\"name\":1,\"levelParams\":[],\"type\":0,\"value\":1,\"hints\":\"soon\",\"safety\":\"safe\",\"all\":[1]}}", "hints");
+  _bad("{\"quot\":{\"name\":1,\"levelParams\":[],\"type\":0,\"kind\":\"mk\"}}", "kind");
+  _bad("{\"inductive\":{\"types\":[],\"ctors\":[]}}", "member");
+});
+test("a literal is written in one way", {
+  _bad("{\"ie\":3,\"natVal\":\"\"}", "digits");
+  _bad("{\"ie\":3,\"natVal\":\"-1\"}", "decimal");
+  _bad("{\"ie\":3,\"natVal\":\"0x10\"}", "decimal");
+  _bad("{\"ie\":3,\"natVal\":\"1234567890123456789012345 \"}", "decimal");
+  _bad("{\"ie\":3,\"natVal\":3}", "string");
+  _bad("{\"ie\":3,\"byteArrayVal\":\"abc\"}", "half");
+  _bad("{\"ie\":3,\"byteArrayVal\":\"AB\"}", "hexadecimal");
+  _bad("{\"ie\":3,\"byteArrayVal\":\"zz\"}", "hexadecimal");
+});
+test("format 3.1.0 is read, but not its inductive types", {
+  mut(x) := _Export.new();
+  h := x.feed("{\"meta\":{\"exporter\":{\"name\":\"l\",\"version\":\"3.1.0\"},\"format\":{\"version\":\"3.1.0\"},\"lean\":{\"version\":\"4\"}}}");
+  ck(h.is_empty(), h);
+  b := x.feed(_BASE);
+  ck(b.is_empty(), b);
+  i := x.feed("{\"inductive\":{\"types\":[],\"ctors\":[],\"recs\":[]}}");
+  ck(i.contains("flags"), i);
+});
+test("a term that is too deep is a limit", {
+  mut(x) := _start();
+  ck(x.feed("{\"ie\":3,\"sort\":0}").is_empty(), "the first");
+  (mut(i) : u32) = u32(4);
+  (mut(m) : String) = String.new();
+  while(m.is_empty() && (i < u32(100010)), i = (i + u32(1)), {
+    line := `{"ie":${i},"app":{"fn":${i - u32(1)},"arg":1}}`;
+    m = x.feed(line.as_str());
+  });
+  ck(m.contains("deep"), m);
+  ck(i > u32(100000), "it is reached late");
+  ck(KernelError.TooDeep.verdict() == Verdict.NotJudged, "and is not a refusal");
+});
