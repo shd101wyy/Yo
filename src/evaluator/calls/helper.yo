@@ -32,6 +32,8 @@ pragma(Pragma.AllowUnsafe);
   rewrite_value_reference_tails,
   wrap_body_in_begin,
   ast_expr_strip_borrow_marker,
+  ast_expr_strip_unsafe,
+  ast_expr_names_a_slot,
   ast_place_text,
   BF_ADDRESS_OF,
   BF_DOT,
@@ -1451,7 +1453,7 @@ apply_call_site_borrow_markers :: (
       // `&h.r` / `&mut h.r` over a reference field lends the field itself, a
       // `&&T` / `&mut &T` (§7 P3 for every place, VERDICTS-78 Q1), which the
       // field access decides.
-      if(ast_expr_is_atom(&place) || ast_expr_is_fn_call_of(&place, BF_DOT, Option(usize).Some(usize(2))), {
+      if(ast_expr_names_a_slot(&place), {
         note_self_lend_operand(ast_expr_id(&place), is_mut_marker);
         // A slot that takes a reference to a reference (`&A` with `A` a
         // reference type): the place lends itself in every tree.
@@ -1868,7 +1870,8 @@ as_str_view_error :: (
   (lends_str : bool) = false;
   (mi : usize) = usize(0);
   while(mi < methods.len(), mi = (mi + usize(1)), {
-    if(methods(mi).source_trait_id.is_empty() && match(&methods(mi).ty, Rc(.Func({ result : r })) => (t_slot_is_borrow(&r.*) && is_unsized_str_type(&t_slot_pointee(&r.*))), _ => false), {
+    m := methods.index(mi);
+    if(m.source_trait_id.is_empty() && match(&m.ty, Rc(.Func({ result : r })) => (t_slot_is_borrow(&r.*) && is_unsized_str_type(&t_slot_pointee(&r.*))), _ => false), {
       lends_str = true;
     });
   });
@@ -2197,7 +2200,7 @@ check_if_function_parameter_matches_argument :: (
   // (`note_reference_slot_lend`).
   solved_pt := cond(is_some_type(&resolved_pt) => get_value_of_some_type_from_env(&callee_env_r, &resolved_pt), true => Rc.clone(resolved_pt));
   slot_of_reference := (!is_ct_only && !param_is_owning && t_slot_is_borrow(&solved_pt));
-  keeps_own_type := ((param_label.* == "self") || ast_expr_is_atom(&actual_arg) || ast_expr_is_fn_call_of(&actual_arg, BF_DOT, Option(usize).Some(usize(2))));
+  keeps_own_type := ((param_label.* == "self") || ast_expr_names_a_slot(&actual_arg));
   note_reference_slot_lend(ast_expr_id(&actual_arg), slot_of_reference && !keeps_own_type);
   ctx.expected_type = cond(
     (skip_expected_type || (slot_of_reference && keeps_own_type)) => Option(ExpectedTypeCtx).None,
@@ -2226,7 +2229,7 @@ check_if_function_parameter_matches_argument :: (
   // `&r` lent to a `&A` / `&mut A` parameter whose `A` is a reference: the
   // slot takes a reference to a reference, so `r` lends itself in every tree
   // (plans/backlog/BORROW_CHECKER_COMPLETENESS.md §7 P3).
-  if(slot_of_reference && ast_expr_is_atom(&actual_arg) && self_lend_operand_mode(ast_expr_id(&actual_arg)).is_some(), {
+  if(slot_of_reference && ast_expr_is_atom(&ast_expr_strip_unsafe(&actual_arg)) && self_lend_operand_mode(ast_expr_id(&actual_arg)).is_some(), {
     note_self_lend_forced(ast_expr_id(&actual_arg));
   });
   evaled_arg0 := if(
@@ -3305,17 +3308,23 @@ specialized_body_result :: (fn(spec_func_id : &String) -> Option(TypeValue))({
     n_caches := g_specialized_fn_caches.with({ ei }(xs) => xs(ei).caches.len());
     (ci : usize) = usize(0);
     while((ci < n_caches) && found.is_none(), {
-      is_this := g_specialized_fn_caches.with({ spec_func_id, ei, ci }(xs) => match(
-        &xs(ei).caches(ci).specialized_func_value,
-        Rc(.FuncVal(sb_fvd, _)) => (sb_fvd.*.*.func_id == spec_func_id.*),
-        _ => false
-      ));
+      is_this := g_specialized_fn_caches.with({ spec_func_id, ei, ci }(xs) => {
+        cached := xs(ei).caches.index(ci);
+        match(
+          &cached.specialized_func_value,
+          Rc(.FuncVal(sb_fvd, _)) => (sb_fvd.*.*.func_id == spec_func_id.*),
+          _ => false
+        )
+      });
       if(is_this, {
-        found = g_specialized_fn_caches.with({ ei, ci }(xs) => match(
-          &xs(ei).caches(ci).body_result,
-          .Some(sb_t) => Option(TypeValue).Some(Rc.clone(sb_t)),
-          .None => Option(TypeValue).None
-        ));
+        found = g_specialized_fn_caches.with({ ei, ci }(xs) => {
+          cached := xs(ei).caches.index(ci);
+          match(
+            &cached.body_result,
+            .Some(sb_t) => Option(TypeValue).Some(Rc.clone(sb_t)),
+            .None => Option(TypeValue).None
+          )
+        });
       });
       ci = (ci + usize(1));
     });

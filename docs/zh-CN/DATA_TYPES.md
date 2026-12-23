@@ -100,7 +100,7 @@ Row :: struct(a : Array(i32, 3));
 impl(Row, Peek(Target : [i32], peek : (fn(self : &Self) -> &Self.Target)(&self.a.*)));
 ```
 
-标准库为 `[T]` 提供 `len`、`is_empty`、`contains`、`split_at`、`split_at_mut`、`chunks`、`windows`、范围视图、`==` 与哈希。`[T]` 没有元素下标，但它的范围是一个位置：`&s(a .. b)` 与 `&s(a ..= b)` 是这些元素上的 `&[T]` 视图，以 `s` 的来源借用，超出 `len()` 的端点收敛到它，起点越过终点则为空视图——与 `str` 的范围策略一致。`s.split_at(mid)` 把前 `mid` 个元素与其余元素作为两个 `&[T]` 返回，`s.split_at_mut(mid)` 则作为两个同时存活的 `&mut [T]` 返回，因此函数可以写入其中一半，同时读取或写入另一半。只要任一半还存活，两半就都借用 `s` 的所有者（此时对列表 `push` 是 E0911，因为它需要 `&mut`）；`mid > s.len()` 会 panic：
+标准库为 `[T]` 提供 `len`、`is_empty`、`contains`、`split_at`、`split_at_mut`、`chunks`、`windows`、`to_owned`、元素下标、范围视图、`==` 与哈希。`s(i)` 读取第 `i` 个元素，通过 `&mut [T]` 时 `s(i) = v` 写入它；下标达到或超过 `len()` 会 panic。切片的范围也是一个位置：`&s(a .. b)` 与 `&s(a ..= b)` 是这些元素上的 `&[T]` 视图，以 `s` 的来源借用，超出 `len()` 的端点收敛到它，起点越过终点则为空视图——与 `str` 的范围策略一致。`s.split_at(mid)` 把前 `mid` 个元素与其余元素作为两个 `&[T]` 返回，`s.split_at_mut(mid)` 则作为两个同时存活的 `&mut [T]` 返回，因此函数可以写入其中一半，同时读取或写入另一半。只要任一半还存活，两半就都借用 `s` 的所有者（此时对列表 `push` 是 E0911，因为它需要 `&mut`）；`mid > s.len()` 会 panic：
 
 ```yo
 { assert } :: import("std/assert");
@@ -245,9 +245,10 @@ i32_array.len(); // 3，编译期已知
 
 Yo 中不存在指向堆的切片类型。可能在底层缓冲区被释放后悬空的视图从构造上就被排除了：
 
-- **区间操作是拷贝。** 在 `ArrayList(T)` 上，`xs(a..b)` 和
-  `xs(a..=b)` 会降低为 `slice_copy` / `slice_copy_inclusive`，产生一个
-  独立持有的值，而不是源缓冲区上的窗口。
+- **区间是借用的窗口。** 在 `Array(T, N)`、`ArrayList(T)` 或 `[T]` 上，
+  `&xs(a..b)` 和 `&xs(a..=b)` 是指向同一批元素的 `&[T]`，借用自 `xs`：它存活期间
+  `xs` 不能增长、移动或被写入。超出长度的终点会被截断到长度，起点超过终点则得到
+  空切片。`xs(a..b).to_owned()` 把这些元素克隆到一个独立的 `ArrayList(T)` 中。
 - **`&str` 是借用，并按借用检查。** `str` 上的 `&s(a..b)` 是指向同一段字节、
   带有 `s` 的来源（origin）的 `&str`，因此它不能比 `s` 所借用的东西活得更久；
   字符串字面量的区间是 `&(str, static)`。`String` 的区间、`s.as_str()` 与 `&s.*`
@@ -267,14 +268,20 @@ list.push(i32(2));
 list.push(i32(3));
 list.push(i32(4));
 
-// 元素 1..3（不含端点）的拷贝 —— 一个独立的 ArrayList(i32)
-mut(part) := list(usize(1) .. usize(3)); // [2, 3]
+// 元素 1..3（不含端点）：列表自身存储上的 &[i32]
+view := &list(usize(1) .. usize(3)); // [2, 3]
+assert(view(usize(0)) == i32(2));
 // 含端点变体
-part2 := list(usize(1) ..= usize(3)); // [2, 3, 4]
-// 修改拷贝不影响源
+view2 := &list(usize(1) ..= usize(3)); // [2, 3, 4]
+assert(view2.len() == usize(3));
+
+// 一个独立的 ArrayList(i32)
+mut(part) := list(usize(1) .. usize(3)).to_owned();
 part(usize(0)) = i32(99);
 assert(list(usize(1)) == i32(2));
 ```
+
+视图借用列表，所以在它存活期间 `push` 是 E0911。`Array` 接受同样的区间。
 
 ### 数组方法
 
