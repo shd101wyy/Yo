@@ -188,11 +188,17 @@ derive(Const, Clone);
 /// parameters: the loans pass reads a call from these and never from a
 /// specialization's slots (LOAN_FACTS_PASS §4.6). `type_args` are the types
 /// the definition was instantiated with at this use, a range of
-/// `Body.type_args`. `sig` is the signature so instantiated, a `Func` type:
-/// what rule V4 checks the operands and the result against and what an
-/// emitter declares. `instance` is the specialization's function id once the
+/// `Body.type_args`. `sig` is the signature so instantiated, a `Func` type
+/// over the run-time parameters alone (a compile-time parameter has no
+/// operand): what rule V4 checks the operands and the result against and
+/// what an emitter declares. The declared origin parameters of `def_sig`
+/// are its `FuncMeta.origin_labels`, and each reference slot's origin names
+/// them. `instance` is the specialization's function id once the
 /// callee is resolved; rule V12 wants it in a complete body unless the
-/// definition is an `extern`. `name` is what the dump prints.
+/// definition is an `extern`. `name` is what the dump prints. For a method
+/// of a generic impl `def_sig` names the impl's binders as well as the
+/// function's own, and `type_args` holds the impl's bindings first, then
+/// the function's.
 FnRef :: struct(
   name : String,
   def : String,
@@ -222,9 +228,9 @@ derive(ClosureTrait, Copy, Clone, Eq(ClosureTrait));
 /// emitter spells each itself. The counts of a counted cell (`RcIncr`,
 /// `RcDecr`, their atomic twins, `RcForgetPayload`), the allocation of a
 /// cell from its payload and its allocator (`CellNew`, `AtomicCellNew`), a
-/// generator's and a coroutine's steps (`GenNext`, `GenDrop`, `CoroResume`,
-/// `CoroArg`), `Panic` (the message and the location; a `diverge` follows
-/// it), and the C library calls the builtins make (`MsSleep`, `Errno`,
+/// generator's and a coroutine's steps (`GenNext`, `GenDrop`,
+/// `CoroResume`), `Panic` (the message and the location; a `diverge`
+/// follows it), and the C library calls the builtins make (`MsSleep`, `Errno`,
 /// `GetRandom`, `Arc4RandomBuf`, `BcryptGenRandom`, `GetEntropy`,
 /// `VaStart`).
 RuntimeFn :: enum(
@@ -238,7 +244,6 @@ RuntimeFn :: enum(
   GenNext,
   GenDrop,
   CoroResume,
-  CoroArg,
   Panic,
   MsSleep,
   Errno,
@@ -408,10 +413,17 @@ derive(SuspendKind, Copy, Clone, Eq(SuspendKind));
 /// user `Drop`, which may read what the value's references point at.
 /// `StorageDead` ends a local's storage. `Check` ends the process when its
 /// operand is false; `clause` is the clause's or the guarded node's id.
-/// `Suspend` has its state number once the frames pass has run. `Branch`
-/// goes to `targets(0)` when its `bool` operand is true and to `targets(1)`
-/// when it is false, or to `targets(i)` when its `usize` operand (a
-/// `discriminant`) is `i`. `Asm` is an inline-assembly statement: its
+/// `Suspend` gives control back: an `await` polls the future `value` (a
+/// move) and stores its result in `dest` (none for `unit`); a `yield` hands
+/// out the item `value`, and in a `coro` `dest` is the hidden local that
+/// takes the resume argument (none in a `gen`). The value is read before
+/// the suspension and `dest` is stored after it; what is live across the
+/// suspension is what is live between the two. `state` is the state number,
+/// present once the frames pass has run. `Branch` goes to `targets(0)` when
+/// its `bool` operand is true and to `targets(1)` when it is false; an
+/// n-way `branch` goes to `targets(i)` when its operand is `i`, and that
+/// operand is a copy of a temporary whose one assignment is the
+/// `discriminant` of an enum place with exactly `targets.count` variants. `Asm` is an inline-assembly statement: its
 /// template is a constant's text, `ins` are read in order, each place of
 /// `outs` is then written whole, and one that does not return ends its path.
 /// `Diverge` ends the process and runs no drop: it follows a `panic` (a
@@ -423,7 +435,7 @@ Stmt :: enum(
   Drop(place : PlaceId, why : DropWhy, uses_origins : bool),
   StorageDead(local : LocalId),
   Check(kind : CheckKind, operand : Operand, clause : ExprId),
-  Suspend(kind : SuspendKind, state : Option(u32)),
+  Suspend(kind : SuspendKind, state : Option(u32), value : Option(Operand), dest : Option(PlaceId)),
   Asm(template : ConstId, ins : OperandList, outs : PlaceList, noreturn : bool),
   Branch(operand : Operand, targets : TargetList),
   Jump(target : StmtId),
@@ -473,6 +485,21 @@ derive(NamedOrigin, Clone);
 /// What the signature grants between two named origins: `sub ⊆ sup`.
 Known :: struct(sub : OriginId, sup : OriginId);
 derive(Known, Copy, Clone, Eq(Known));
+/// What an origin position of a local's type is, when it is not an ordinary
+/// variable of the loans pass: a named origin of the signature (a
+/// parameter's elided or spelled position, a result position, a capture's),
+/// or a bound, the places whose loans alone may flow in (a local's spelled
+/// origin `(ra : &(i32, x))`, a container's declared union).
+PositionOrigin :: enum(Named(origin : OriginId), Bound(places : PlaceList));
+derive(PositionOrigin, Copy, Clone, Eq(PositionOrigin));
+/// One origin position of one local: `position` is its index in the order
+/// of `positions(T)` (`src/evaluator/loans/relate.yo`) over the local's
+/// type. The builder writes a row for each position the evaluator resolved
+/// to a named origin or a bound, so that no reader redoes elision or
+/// resolves an origin's name; a position with no row is an ordinary
+/// variable.
+PositionRow :: struct(local : LocalId, position : u32, what : PositionOrigin);
+derive(PositionRow, Copy, Clone, Eq(PositionRow));
 /// A body's signature: the parameter locals in order, the result local, the
 /// capture record's local when the body is a literal's, the named origins
 /// and what is known between them.
@@ -511,6 +538,7 @@ Body :: struct(
   operands : ArrayList(Operand),
   targets : ArrayList(StmtId),
   place_lists : ArrayList(PlaceId),
+  positions : ArrayList(PositionRow),
   consts : ArrayList(Const),
   fns : ArrayList(FnRef),
   type_args : ArrayList(TypeValue),
@@ -664,8 +692,9 @@ _push_operand_access :: (fn(body : &Body, operand : Operand, out : &mut ArrayLis
 /// Every access statement `s` makes, in the order it makes them: the
 /// operands in evaluation order, then the place an rvalue reads, then the
 /// store. Each place is preceded by the reads of the locals its `index`
-/// steps name. A `branch` and a `check` access their operand. One function
-/// says what a statement touches, so that the validator, liveness and the
+/// steps name. A `branch` and a `check` access their operand; a `suspend`
+/// reads its value before the suspension and stores its `dest` after it.
+/// One function says what a statement touches, so that the validator, liveness and the
 /// loans pass cannot disagree about it. Needs a body rule V1 accepts.
 stmt_accesses :: (
   fn(body : &Body, s : StmtId, out : &mut ArrayList(Access), requires(usize(s) < body.stmts.len()), ensures(out.len() >= old(out.len()))) -> unit
@@ -698,7 +727,10 @@ stmt_accesses :: (
     .Drop(place, _, uses_origins) => _push_place_access(body, place.*, AccessKind.Drop(uses_origins.*), out),
     .StorageDead(local) => out.push(Access(place : body.locals(usize(local.*)).place, kind : AccessKind.StorageDead)),
     .Check(_, operand, _) => _push_operand_access(body, operand.*, out),
-    .Suspend(_, _) => (),
+    .Suspend(_, _, value, dest) => {
+      match(value, .Some(operand) => _push_operand_access(body, operand.*, out), .None => ());
+      match(dest, .Some(d) => _push_place_access(body, d.*, AccessKind.Assign, out), .None => ());
+    },
     .Asm(_, ins, outs, _) => {
       (mut(i) : u32) = u32(0);
       while(i < ins.count, i = (i + u32(1)), {
@@ -823,6 +855,7 @@ impl(
         operands : ArrayList(Operand).new(),
         targets : ArrayList(StmtId).new(),
         place_lists : ArrayList(PlaceId).new(),
+        positions : ArrayList(PositionRow).new(),
         consts : ArrayList(Const).new(),
         fns : ArrayList(FnRef).new(),
         type_args : ArrayList(TypeValue).new(),
@@ -984,7 +1017,7 @@ impl(
     });
     TargetList(first : first, count : u32(labels.len()))
   }),
-  /// Add a place list: the places an `asm` writes.
+  /// Add a place list: the places an `asm` writes, or a bound's places.
   place_list : (
     fn(self : &mut Self, places : &ArrayList(PlaceId), ensures((usize(list.count) == places.len()) && (usize(list.first + list.count) == self.body.place_lists.len()))) -> (list : PlaceList)
   )({
@@ -1067,6 +1100,35 @@ impl(
     ) -> unit
   )({
     self.body.signature.known.push(Known(sub : sub, sup : sup));
+  }),
+  /// Say that origin position `position` of local `local`'s type is the
+  /// named origin `origin` (`PositionRow`).
+  add_position_origin : (
+    fn(
+      self : &mut Self,
+      local : LocalId,
+      position : u32,
+      origin : OriginId,
+      requires(usize(local) < self.body.locals.len(), usize(origin) < self.body.signature.origins.len()),
+      ensures(self.body.positions.len() == (old(self.body.positions.len()) + usize(1)))
+    ) -> unit
+  )({
+    self.body.positions.push(PositionRow(local : local, position : position, what : PositionOrigin.Named(origin)));
+  }),
+  /// Say that origin position `position` of local `local`'s type is bound
+  /// to `places`: only loans of these places may flow in (`PositionRow`).
+  add_position_bound : (
+    fn(
+      self : &mut Self,
+      local : LocalId,
+      position : u32,
+      places : &ArrayList(PlaceId),
+      requires(usize(local) < self.body.locals.len()),
+      ensures(self.body.positions.len() == (old(self.body.positions.len()) + usize(1)))
+    ) -> unit
+  )({
+    list := self.place_list(places);
+    self.body.positions.push(PositionRow(local : local, position : position, what : PositionOrigin.Bound(list)));
   }),
   /// Record a rejection of the checker in this body.
   add_rejection : (fn(self : &mut Self, code : String, token : &Token, ensures(self.body.rejections.len() == (old(self.body.rejections.len()) + usize(1)))) -> unit)({
@@ -1213,7 +1275,7 @@ impl(
         .Drop(_, _, _) => Option(Stmt).None,
         .StorageDead(_) => Option(Stmt).None,
         .Check(_, _, _) => Option(Stmt).None,
-        .Suspend(_, _) => Option(Stmt).None,
+        .Suspend(_, _, _, _) => Option(Stmt).None,
         .Asm(_, _, _, _) => Option(Stmt).None,
         .Branch(_, _) => Option(Stmt).None,
         .Jump(label) => Option(Stmt).Some(Stmt.Jump(target : b._resolve(label.*))),
@@ -1267,7 +1329,7 @@ body_is_complete :: (fn(body : &Body, ensures(complete || (body.stmts.len() > us
       .Drop(_, _, _) => false,
       .StorageDead(_) => false,
       .Check(_, _, _) => false,
-      .Suspend(_, _) => false,
+      .Suspend(_, _, _, _) => false,
       .Asm(_, _, _, _) => false,
       .Branch(_, _) => false,
       .Jump(_) => false,
@@ -1286,6 +1348,6 @@ export(BodyKind, Phase, LocalKind, Local, OwnKind, Step, Place);
 export(Operand, OperandList, TargetList, PlaceList, ConstKind, Const, FnRef, Static, DynMember, ClosureTrait, RuntimeFn, Callee);
 export(AggregateKind, PrimOp, CastKind, Rvalue);
 export(DropWhy, CheckKind, SuspendKind, Stmt, Reason, Provenance, RegionKind, Region);
-export(OriginKind, NamedOrigin, Known, Signature, Rejection, Body, LocalRole, local_role, region_of_stmt);
+export(OriginKind, NamedOrigin, Known, PositionOrigin, PositionRow, Signature, Rejection, Body, LocalRole, local_role, region_of_stmt);
 export(call_operands, rvalue_operands, AccessKind, Access, stmt_accesses);
 export(prov, prov_lowered, prov_synth, BodyBuilder, body_is_closed, body_is_complete);
