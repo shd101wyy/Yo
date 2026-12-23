@@ -11,7 +11,7 @@
 { should_skip_function_codegen, _async_override_return_type, awaited_future_c_type_override, emitted_return_type_string, generate_function_prototype, fn_value_c_name } :: import("../functions/declarations.yo");
 { TypeValue, TypeValueNode, FuncMeta, no_types, no_labels, SharedList, fn_param_by_value_at, t_slot_pointee, t_slot_is_mut_ref, slot_pointee_at, fn_result_pointee, fn_result_is_ref, t_slot_is_borrow, t_refine_inner, fn_param_slots, t_reference } :: import("../../types/definitions.yo");
 { is_reference_struct_type, is_reference_enum_type, is_function_type, is_unit_type, is_array_type, is_dyn_type, is_struct_type, is_enum_type, is_union_type, is_fn_trait_type, is_some_type, is_cell_primitive_type, is_never_type, is_primitive_type, is_tuple_type, unique_box_payload_type, is_comptime_string_type, is_integer_type } :: import("../../types/guards.yo");
-{ type_is_sized, dyn_type_has_vtable_slot, dyn_vtable_slot_param_is_ref, dyn_vtable_slot_result_is_ref, type_contains_rc_cell_or_move_only, fn_abi_param_is_ptr, dyn_type_lists_clone, dyn_dispatch_receiver_type, resolution_chain_end, type_holds_unsafe_cell } :: import("../../types/utils.yo");
+{ type_is_sized, dyn_type_has_vtable_slot, dyn_vtable_slot_param_is_ref, dyn_vtable_slot_result_is_ref, type_contains_rc_cell_or_move_only, fn_abi_param_is_ptr, SlotTakes, slot_takes, dyn_type_lists_clone, dyn_dispatch_receiver_type, resolution_chain_end, type_holds_unsafe_cell } :: import("../../types/utils.yo");
 { Environment, get_variables_from_env, find_innermost_frame_with_given_variable, Variable, new_environment } :: import("../../env.yo");
 { is_builtin_yo_inline_function, codegen_fatal_expr } :: import("../constants.yo");
 { record_declared_temp_var, FunctionGenerationContext, shadow_binding_c_name, note_step_call } :: import("../functions/context.yo");
@@ -1298,7 +1298,7 @@ lent_operand :: (
   lends_reference := _call_lends_its_reference(arg, slot, context);
   // A slot over a fat reference takes a pointer to the pair.
   fat_at_thin := (
-    t_slot_is_borrow(&ty) && !type_is_sized(&t_slot_pointee(&ty)) && match(slot, .Some(lo_slot) => (t_slot_is_borrow(lo_slot) && type_is_sized(&t_slot_pointee(lo_slot))), .None => false)
+    t_slot_is_borrow(&ty) && !type_is_sized(&t_slot_pointee(&ty)) && match(slot, .Some(lo_slot) => match(slot_takes(lo_slot), .Some(.ReferencePlace) => true, .Some(.Place) => true, _ => false), .None => false)
   );
   has_task_slot := (context.in_async_state_machine.is_some() && match(&context.sm_operand_holds, .Some(lo_h) => lo_h.contains(ast_expr_id(arg)), .None => false));
   storage := cond(
@@ -1370,6 +1370,11 @@ _lent_constant_address :: (
   });
   comptime_value_static_address(&value, &ty, &mut context.base)
 });
+/// Slot `i` takes the address of the place that holds a reference
+/// (`slot_takes`).
+_takes_reference_place :: (fn(slots : &SharedList(TypeValue), i : usize, ensures(!r || (i < slots.len()))) -> (r : bool))(
+  match(slots.get(i), .Some(s) => match(slot_takes(&s), .Some(.ReferencePlace) => true, _ => false), .None => false)
+);
 /// Whether argument `i` is a value of fat reference type (`&str`, `&[T]`) at a
 /// slot that takes the pair itself. At a `&&str` slot it is the place that
 /// holds the pair.
@@ -1377,8 +1382,7 @@ _is_fat_reference_at_own_slot :: (
   fn(slots : &SharedList(TypeValue), i : usize, runtime_args : &ArrayList(AstExpr), context : &FunctionGenerationContext, ensures(!r || (i < runtime_args.len()))) -> (r : bool)
 )({
   ty := match(runtime_args.get(i).cloned(), .Some(a) => match(context.base.get_expr_info(&a), .Some(ei) => ei.ty(), .None => return(false)), .None => return(false));
-  at_reference_place := match(slots.get(i), .Some(s) => (t_slot_is_borrow(&s) && t_slot_is_borrow(&t_slot_pointee(&s))), .None => false);
-  t_slot_is_borrow(&ty) && !type_is_sized(&t_slot_pointee(&ty)) && !at_reference_place
+  t_slot_is_borrow(&ty) && !type_is_sized(&t_slot_pointee(&ty)) && !_takes_reference_place(slots, i)
 });
 /// Apply the auto-`&` wrap to ref-parameter arguments (fold `(*x)`→`x`, wrap
 /// bare literals in a compound literal, address-of addressable exprs, else
@@ -1471,11 +1475,11 @@ _apply_ref_amp :: (fn(args : &ArrayList(String), param_is_ref : &ArrayList(bool)
     // `thin_deref_code`) lent to a THIN slot (`&&str`, `&&Dyn(T)`) is not such
     // a pair: its lend is `p`.
     tp_arg_ty := match(runtime_args.get(i).cloned(), .Some(tp_a) => match(context.base.get_expr_info(&tp_a), .Some(tp_ei) => tp_ei.ty(), .None => t_unit()), .None => t_unit());
-    thin_place_at_thin_slot := (thin_place_pointer_code(&c, &tp_arg_ty).is_some() && match(slots.get(i), .Some(tp_slot) => (t_slot_is_borrow(&tp_slot) && type_is_sized(&t_slot_pointee(&tp_slot))), .None => false));
+    thin_place_at_thin_slot := (thin_place_pointer_code(&c, &tp_arg_ty).is_some() && match(slots.get(i), .Some(tp_slot) => match(slot_takes(&tp_slot), .Some(.ReferencePlace) => true, .Some(.Place) => true, _ => false), .None => false));
     // A `&&str` slot is a pointer to a fat pair, so a `&str` argument there
     // (`&a(i)` over an `Array(&str, n)`, `r` with `r := h.r`) is the place
     // that holds the pair: its address, never the pair.
-    slot_takes_reference_place := match(slots.get(i), .Some(rp_slot) => (t_slot_is_borrow(&rp_slot) && t_slot_is_borrow(&t_slot_pointee(&rp_slot))), .None => false);
+    slot_takes_reference_place := _takes_reference_place(slots, i);
     fat_arg := (
       pref && !thin_place_at_thin_slot && match(
         runtime_args.get(i).cloned(),
@@ -1757,6 +1761,16 @@ _callee_param_fn_type :: (fn(func_expr : &AstExpr, context : &FunctionGeneration
     return(Option(TypeValue).None);
   });
   name := ast_expr_text(func_expr).*.clone();
+  // A binding of the parameter's name (`.Some(f) => f(x)`) has its own type
+  // (issues/fixed/2026-12-23-a-pattern-binding-named-like-a-function-parameter-is-called-with-the-parameters-signature.md).
+  is_parameter := match(
+    context.base.get_expr_info(func_expr),
+    .Some(ei) => match(scope_variables(ast_expr_id(func_expr), &ei.env(), &name).last().cloned(), .Some(v) => v.*.is_parameter(), .None => true),
+    .None => true
+  );
+  if(!is_parameter, {
+    return(Option(TypeValue).None);
+  });
   match(
     &context.current_function_type,
     .Some(Rc(.Func({ param_types : cpts, meta : cmeta }))) => {
@@ -1777,6 +1791,45 @@ _callee_param_fn_type :: (fn(func_expr : &AstExpr, context : &FunctionGeneration
       Option(TypeValue).None
     },
     _ => Option(TypeValue).None
+  )
+});
+/// The implementation a call of `func_expr` dispatches to statically, when the
+/// callee's type is a registered closure capture struct.
+_static_closure_callee :: (
+  fn(func_expr : &AstExpr, context : &FunctionGenerationContext, ensures(r.is_none() || (context.base.impl_closure_call_map.len() > usize(0)))) -> (r : Option(ImplClosureCallInfo))
+)({
+  id := match(
+    context.base.get_expr_info(func_expr),
+    .Some(cei) => match(resolve_some_type_to_concrete(&cei.ty()), Rc(.Struct({ id : i })) => i.clone(), Rc(.SomeT({ id : i })) => i.clone(), _ => String.from("")),
+    .None => String.from("")
+  );
+  if(id.len() > usize(0), context.base.impl_closure_call_map.get(&id).cloned(), Option(ImplClosureCallInfo).None)
+});
+/// The signature the callee of a call through a value was EMITTED with: the
+/// closure's own, or the function parameter's as the current specialization
+/// declares it. `call_type` is the slot's signature as the call site reads it,
+/// and is what every other callee has. Inside a generic body the two differ:
+/// `f : Impl(Fn(x : &T) -> U)` keeps `T`, for which `fn_abi_param_is_ptr` says
+/// by value, while the closure passed at `T := Pair(i32, &i32)` takes a
+/// pointer
+/// (issues/fixed/2026-12-23-a-call-through-a-function-value-in-a-generic-body-passes-its-argument-by-the-generic-signature.md).
+_emitted_callee_type :: (
+  fn(
+    func_expr : &AstExpr,
+    call_type : &TypeValue,
+    context : &FunctionGenerationContext,
+    ensures(fn_param_slots(&r).len() == fn_param_slots(call_type).len())
+  ) -> (r : TypeValue)
+)({
+  own := match(
+    _static_closure_callee(func_expr, context),
+    .Some(cc) => Option(TypeValue).Some(get_func_type(&cc.closure_fid)),
+    .None => _callee_param_fn_type(func_expr, context)
+  );
+  match(
+    own,
+    .Some(t) => if(is_function_type(&t) && (fn_param_slots(&t).len() == fn_param_slots(call_type).len()), t, call_type.clone()),
+    .None => call_type.clone()
   )
 });
 _per_arg_cast :: (fn(args_list : String, param_types : &ArrayList(TypeValue), param_is_ref : &ArrayList(bool), context : &mut FunctionGenerationContext) -> String)(
@@ -3197,8 +3250,12 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
   );
   param_types := match(&function_type, Rc(.Func({ param_types : pt })) => Rc.clone(pt), _ => no_types());
   // The C pointer flags: a `&mut` parameter's, plus a projection's `&T` parameters
-  // (`fn_abi_param_is_ptr`).
-  abi_is_ptr := fn_abi_param_is_ptr(&function_type);
+  // (`fn_abi_param_is_ptr`). A call through a value reads them, and the slots its
+  // arguments are lent at, from the signature its callee was emitted with.
+  is_named_call := (match(func_ei.value(), .Some(nc_fv) => is_func_val(&nc_fv), .None => false) && !cc_early_hit);
+  emitted_type := if(is_named_call, Rc.clone(function_type), _emitted_callee_type(&func_expr, &function_type, context));
+  arg_slots := fn_param_slots(&emitted_type);
+  abi_is_ptr := fn_abi_param_is_ptr(&emitted_type);
   // Materialize args, then auto-`&` ref params.
   mut(args) := ArrayList(String).new();
   na := runtime_args.len();
@@ -3210,18 +3267,18 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
     // pass the dead byte rather than leaving `f(xs, )`. With NO matching
     // parameter slot — a reconstructed argument list — leave the slot empty,
     // which is today's behaviour.
-    has_slot := match(param_types.get(ai), .Some(_) => true, .None => false);
+    has_slot := match(arg_slots.get(ai), .Some(_) => true, .None => false);
     match(
       runtime_args.get(ai).cloned(),
       .Some(arg) => {
-        mc := lent_operand(&arg, sequence_operand(&arg, _materialize_arg(&arg, pref, expr, indent.clone(), context), &runtime_args, ai, pref, indent, context), &param_types.get(ai), pref, indent, context);
+        mc := lent_operand(&arg, sequence_operand(&arg, _materialize_arg(&arg, pref, expr, indent.clone(), context), &runtime_args, ai, pref, indent, context), &arg_slots.get(ai), pref, indent, context);
         args.push(if((mc.len() == usize(0)) && has_slot, String.from("0"), mc));
       },
       .None => ()
     );
     ai = (ai + usize(1));
   });
-  mut(args2) := _apply_ref_amp(&args, &abi_is_ptr, &param_types, &runtime_args, indent.clone(), context);
+  mut(args2) := _apply_ref_amp(&args, &abi_is_ptr, &arg_slots, &runtime_args, indent.clone(), context);
   mut(args_list) := _join_args(&args2);
   // extern "yo". (Run as a statement, not a binding: the match yields unit and
   // exists only for its side-effects + early `return`s. Binding a unit-valued
@@ -3486,12 +3543,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
   // Impl(Fn) capture struct, call its impl fn with `&(capture)` as the
   // closure_context (static dispatch), via the impl_closure_call_map lookup.
   // MISS → the function-pointer cast fallback below.
-  cc_id := match(
-    context.base.get_expr_info(&func_expr),
-    .Some(cei) => match(resolve_some_type_to_concrete(&cei.ty()), Rc(.Struct({ id : i })) => i.clone(), Rc(.SomeT({ id : i })) => i.clone(), _ => String.from("")),
-    .None => String.from("")
-  );
-  cc_mapped := if(cc_id.len() > usize(0), context.base.impl_closure_call_map.get(&cc_id).cloned(), Option(ImplClosureCallInfo).None);
+  cc_mapped := _static_closure_callee(&func_expr, context);
   // The C return-type spelling the CALLEE's prototype was emitted with. A cc_
   // hit is a STATIC dispatch to a known closure impl fn, so the callee's own
   // signature is the ground truth for whether this call has a value — and the
