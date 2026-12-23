@@ -46,8 +46,8 @@ import("std/fmt");
 :: import("../../expr.yo");
 { new_expr_info, expr_info_table_get, expr_info_table_set } :: import("../../expr-info.yo");
 { Environment, get_variables_from_env, add_variable_to_env, env_adopt, snapshot_env, register_clause_scope, trait_clause_scope_id } :: import("../../env.yo");
-{ EvalContext, ExpectedTypeCtx, InheritedContract } :: import("../context.yo");
-{ inherited_contract_for } :: import("../builtins/contracts.yo");
+{ EvalContext, ExpectedTypeCtx, InheritedContract, mark_contract_signature, unmark_contract_signature } :: import("../context.yo");
+{ inherited_contract_for, reject_clauseless_member_function } :: import("../builtins/contracts.yo");
 { EvalValue, EvalValueNode, create_type_value, create_unknown_val, is_type_value } :: import("../../value.yo");
 { TypeValue, TypeValueNode, trait_t_body, no_types, no_labels, t_slot_pointee, t_maybe_sized_kind } :: import("../../types/definitions.yo");
 { t_some_t, t_some_t_of_kind } :: import("../../types/creators.yo");
@@ -62,7 +62,7 @@ import("std/fmt");
 { AnyError } :: import("std/error");
 { Token } :: import("../../token.yo");
 { evaluate_expression_raw, evaluate_expression_guarded } :: import("../exprs/expr.yo");
-{ _add_where_clause_constraint, _trait_has_receiver, get_func_requires_exprs, get_func_ensures_exprs, get_func_return_label, SignatureSource, throw_bound_in_kind_slot } :: import("./function.yo");
+{ _add_where_clause_constraint, _trait_has_receiver, get_func_requires_exprs, get_func_ensures_exprs, get_func_return_label, get_func_decreases_expr, SignatureSource, throw_bound_in_kind_slot } :: import("./function.yo");
 { ArrayList } :: import("std/collections/array-list");
 { stable_type_id } :: import("../../utils.yo");
 { register_trait_default, register_trait_method_contracts, note_trait_observer_shaped, note_trait_clause_read } :: import("../values/type-trait-methods.yo");
@@ -205,8 +205,9 @@ _get_or_create_some_ty_for_trait :: (
   // retry path swallow failures at its call.
   old_self_type := ctx.self_type.clone();
   ctx.self_type = .Some(Rc.clone(self_type));
-  evaluated_lhs := try(evaluate_expression_raw(lhs_expr, env_mut, ctx));
+  lhs_result := evaluate_expression_raw(lhs_expr, env_mut, ctx);
   ctx.self_type = old_self_type;
+  evaluated_lhs := try(lhs_result);
   lhs_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_lhs));
   lhs_info := match(
     lhs_info_opt,
@@ -373,9 +374,10 @@ _parse_trait_where_clauses :: (
       old_self_trait_type := ctx.self_trait_type.clone();
       ctx.self_type = .Some(Rc.clone(self_type));
       ctx.self_trait_type = .Some(Rc.clone(trait_ty));
-      evaluated_te := try(evaluate_expression_raw(&unwrapped_te, env_mut, ctx));
+      te_result := evaluate_expression_raw(&unwrapped_te, env_mut, ctx);
       ctx.self_type = old_self_type;
       ctx.self_trait_type = old_self_trait_type;
+      evaluated_te := try(te_result);
       te_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_te));
       // No ExprInfo for the trait expression: collect the constraint for the
       // retry pass, or — on that pass — fail.
@@ -844,10 +846,13 @@ _evaluate_trait_field :: (
       // `-> &mut T` inout-return ban in evaluate_function_type). The
       // swallowing non-raw form ate that error, so `comptime_expect_error` on a
       // `trait(... m : (fn(...) -> &mut T))` saw success (tests/ref_return_ban).
-      evaluated_te := try(evaluate_expression_raw(&type_expr, env_mut, ctx));
+      mark_contract_signature(ast_expr_id(&type_expr));
+      te_result := evaluate_expression_raw(&type_expr, env_mut, ctx);
+      unmark_contract_signature();
       ctx.expected_type = old_expected_type.clone();
       ctx.self_type = old_self_type;
       ctx.self_trait_type = old_self_trait_type;
+      evaluated_te := try(te_result);
       te_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_te));
       te_info := match(te_info_opt, .Some(i) => Rc.clone(i), .None => new_expr_info(env_mut, Rc.new(TypeValueNode.Unit)));
       env_adopt(&env_mut.*, &te_info.env());
@@ -883,12 +888,14 @@ _evaluate_trait_field :: (
         Rc(.TraitT(_, _, tid, _, _, _)) => tid.clone(),
         _ => String.new()
       );
-      if(((__reqs.len() > usize(0)) || (__enss.len() > usize(0))) && (__trait_id.len() > usize(0)), {
+      __measure := get_func_decreases_expr(ast_expr_id(&type_expr).to_string());
+      if(((__reqs.len() > usize(0)) || (__enss.len() > usize(0)) || __measure.is_some()) && (__trait_id.len() > usize(0)), {
         register_trait_method_contracts(
           __trait_id.clone(),
           label_str.clone(),
           &__reqs,
           &__enss,
+          &__measure,
           get_func_return_label(ast_expr_id(&type_expr).to_string())
         );
         register_clause_scope(&trait_clause_scope_id(&__trait_id, &label_str), &snapshot_env(env_mut), &ArrayList(String).new());
@@ -976,6 +983,13 @@ _evaluate_trait_field :: (
             )
           )
         }
+      );
+      match(
+        trait_ty,
+        Rc(.TraitT(_, _, av_cl_tid, _, _, _)) => try(
+          reject_clauseless_member_function(av_cl_tid, &label_str, &av, &av_expr, &String.from("In this trait,"), &ast_expr_token(&av_expr))
+        ),
+        _ => ()
       );
       // Validate type compatibility if expected type is set
       av_ty := Rc.clone(av_info.ty());
@@ -1083,6 +1097,13 @@ _evaluate_trait_field :: (
             )
           )
         }
+      );
+      match(
+        trait_ty,
+        Rc(.TraitT(_, _, dv_cl_tid, _, _, _)) => try(
+          reject_clauseless_member_function(dv_cl_tid, &label_str, &dv, &dv_expr, &String.from("In this trait,"), &ast_expr_token(&dv_expr))
+        ),
+        _ => ()
       );
       // Validate type compatibility
       dv_ty := Rc.clone(dv_info.ty());
@@ -1291,18 +1312,17 @@ evaluate_trait_type :: (
         old_self_trait_type := ctx.self_trait_type.clone();
         ctx.self_type = .Some(Rc.clone(self_type));
         ctx.self_trait_type = .Some(Rc.clone(trait_ty));
-        pending_constraints = try(
-          _parse_trait_where_clauses(
-            &wce,
-            &self_type,
-            &trait_ty,
-            true,
-            &env_mut,
-            ctx
-          )
+        parsed := _parse_trait_where_clauses(
+          &wce,
+          &self_type,
+          &trait_ty,
+          true,
+          &env_mut,
+          ctx
         );
         ctx.self_type = old_self_type;
         ctx.self_trait_type = old_self_trait_type;
+        pending_constraints = try(parsed);
       });
     },
     .None => ()

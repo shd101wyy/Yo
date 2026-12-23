@@ -21,6 +21,7 @@
   ast_expr_text,
   ast_expr_id,
   ast_expr_to_string,
+  ast_call_args_unmarked,
   ast_expr_is_fn_call_of,
   ast_expr_is_atom,
   BF_YO_CLAUSE_SCOPE,
@@ -75,7 +76,7 @@
 { ExprInfo, ExprInfoTable, new_expr_info, expr_info_table_get, expr_info_table_set }
 :: import("../../expr-info.yo");
 { snapshot_env, new_environment, make_environment, make_frame, generate_variable_id, capture_env_for, Frame, Environment, Variable, find_variable_in_env, variable_value_type, add_variable_to_env, variable_set_is_ref, variable_set_is_imm_borrow, ClauseScope, register_clause_scope, clause_scope_of, trait_clause_scope_id } :: import("../../env.yo");
-{ EvalContext, SpecContext, InheritedContract, in_ghost_context, note_unlabeled_ensures_atom, is_module_erased_fn_def, finished_walk_for, module_walk_force_env } :: import("../context.yo");
+{ EvalContext, SpecContext, InheritedContract, in_ghost_context, note_unlabeled_ensures_atom, is_module_erased_fn_def, finished_walk_for, module_walk_force_env, mark_contract_signature, unmark_contract_signature } :: import("../context.yo");
 { EvalValue, EvalValueNode, FuncValData, create_unknown_val, create_type_value, lookup_enum_cfid, enum_cfid_has_variant } :: import("../../value.yo");
 { TypeValue, TypeValueNode, t_refine_inner, t_slot_pointee, t_slot_is_borrow, t_reference_with_origin, fn_result_slot, is_static_origin, t_origin_kind, t_origin_named, shared_list } :: import("../../types/definitions.yo");
 { is_static_view_slot, get_all_some_types } :: import("../../types/utils.yo");
@@ -95,6 +96,7 @@
 {
   trait_method_requires,
   trait_method_ensures,
+  trait_method_decreases,
   trait_method_return_label,
   hook_func_requires,
   hook_func_ensures,
@@ -2762,6 +2764,20 @@ bind_clause_names :: (fn(env : &Environment, names : &ArrayList(String), slots :
     bind_clause_name(env, &names(i), &t_slot_pointee(&slot), &slot, tok);
   });
 });
+/// The diagnostic evaluation of a `decreases` measure. A lexicographic
+/// measure is the `decreases(M1, M2, ...)` call itself (see the signature
+/// parser): each component is evaluated for its ExprInfo and the call node
+/// is kept, so the verifier reads the components back.
+evaluated_measure_for_verify :: (fn(dm : &AstExpr, env : &Environment, ctx : &mut EvalContext, ensures(ctx.spec_context == old(ctx.spec_context))) -> Result(AstExpr, AnyError))({
+  if(!ast_expr_is_fn_call_of(dm, BF_DECREASES, Option(usize).None), {
+    return(evaluated_spec_for_verify(dm, env, ctx));
+  });
+  components := ast_call_args_unmarked(dm);
+  for(&components, c => {
+    _ := try(evaluated_spec_for_verify(c, env, ctx));
+  });
+  .Ok(Rc.clone(dm.*))
+});
 /// Drain the registry (move the tasks out and reset it) for the verifier
 /// pass, or for the `unchecked` count of a build (PROOF_KERNEL K0).
 take_verify_tasks :: (fn() -> ArrayList(VerifyTask))({
@@ -2831,7 +2847,8 @@ inherited_contract_for :: (
 )({
   reqs := trait_method_requires(trait_id.clone(), label.clone());
   enss := trait_method_ensures(trait_id.clone(), label.clone());
-  if((reqs.len() == usize(0)) && (enss.len() == usize(0)), {
+  measure := trait_method_decreases(trait_id, label);
+  if((reqs.len() == usize(0)) && (enss.len() == usize(0)) && measure.is_none(), {
     return(Option(InheritedContract).None);
   });
   labels := match(
@@ -2844,6 +2861,7 @@ inherited_contract_for :: (
       target : target,
       requires : reqs,
       ensures : enss,
+      decreases : measure,
       return_label : trait_method_return_label(trait_id.clone(), label.clone()),
       param_labels : labels,
       scope_id : trait_clause_scope_id(trait_id, label)
@@ -2866,6 +2884,7 @@ inherited_contract_of :: (fn(ic : &Option(InheritedContract), expr : &AstExpr) -
 InheritedClauses :: struct(
   requires : ArrayList(AstExpr),
   ensures : ArrayList(AstExpr),
+  decreases : Option(AstExpr),
   return_label : Option(String),
   /// `InheritedContract.scope_id`.
   scope_id : String
@@ -2918,7 +2937,8 @@ inherited_contract_clauses :: (
     enss.push(_inherited_clause(&ic.ensures(ei), &from, &to));
     ei = (ei + usize(1));
   });
-  InheritedClauses(requires : reqs, ensures : enss, return_label : ret, scope_id : ic.scope_id.clone())
+  measure := match(&ic.decreases, .Some(m) => Option(AstExpr).Some(_inherited_clause(m, &from, &to)), .None => Option(AstExpr).None);
+  InheritedClauses(requires : reqs, ensures : enss, decreases : measure, return_label : ret, scope_id : ic.scope_id.clone())
 });
 /// The verify task of an arrow-function literal (`self -> …`) that implements
 /// a trait member without repeating its clauses: it proves the literal's body
@@ -2978,6 +2998,7 @@ register_inherited_literal_verify_task :: (
     enss.push(try(evaluated_for_verify(&clone_expr_fresh_ids(&inh.ensures(ei)), &pred_env, ctx)));
     ei = (ei + usize(1));
   });
+  measure := match(&inh.decreases, .Some(m) => Option(AstExpr).Some(try(evaluated_measure_for_verify(&clone_expr_fresh_ids(m), &pred_env, ctx))), .None => Option(AstExpr).None);
   pred_env.pop_frame();
   enforced := requires_enforced_flags(&inh.requires, in_ghost_context(ctx), &ctx.expr_info_table);
   register_verify_task(
@@ -2991,6 +3012,7 @@ register_inherited_literal_verify_task :: (
       result_type : result_ty,
       requires_exprs : reqs,
       ensures_exprs : enss,
+      decreases_expr : measure,
       return_label : inh.return_label.clone(),
       table : ctx.expr_info_table.clone(),
       mode : vmode,
@@ -3050,77 +3072,79 @@ _rename_names_fresh :: (fn(e : &AstExpr, from : &ArrayList(String), to : &ArrayL
     }
   )
 );
+/// Whether `e` is a clause a literal inherited from its trait member
+/// (`_inherited_clause`), so its free names are the trait's.
+is_inherited_clause :: (fn(e : &AstExpr, ensures(!r || (g_inherited_clause_ids.with(s => s.len()) > usize(0)))) -> (r : bool))({
+  x_id := ast_expr_id(e);
+  g_inherited_clause_ids.with({ x_id }(s) => s.contains(&x_id))
+});
 /// Whether every node of `xs` is an inherited clause (vacuous when empty).
 _all_inherited_clauses :: (fn(xs : &ArrayList(AstExpr)) -> bool)({
   (i : usize) = usize(0);
   (all : bool) = true;
   while((i < xs.len()) && all, {
-    x_id := ast_expr_id(&xs(i));
-    all = g_inherited_clause_ids.with({ x_id }(s) => s.contains(&x_id));
+    all = is_inherited_clause(&xs(i));
     i = (i + usize(1));
   });
   all
 });
 /// A trait member that carries a contract may not be implemented by a
 /// function that declares none (the decision recorded in
-/// issues/fixed/2026-12-05-a-trait-member-bound-to-a-clause-less-named-function.md).
-/// A function literal written in the `impl` entry inherits the member's
-/// clauses when it declares none of its own (`inherited_contract_for`): its
-/// entry and every `return` assert them, and its own verify task proves its
-/// body against them. A named function inherits nothing — its body is its
-/// direct callers' — so bound to a contracted member it would leave the
-/// contract with nothing that checks it. It declares the contract itself,
-/// and `register_impl_variance_task` checks that against the trait's.
-/// `receiver_name` and `trait_name` are `type_to_string`'s renderings, and
-/// `name_tok` the member's label in the `impl` entry.
+/// issues/fixed/2026-12-05-a-trait-member-bound-to-a-clause-less-named-function.md),
+/// nor by one that states some clause and leaves out the member's guarantee:
+/// an `ensures` or a per-step clause the trait states and the function does
+/// not is a promise nothing would check. A function literal written in the
+/// `impl` entry or as the member's default inherits the member's clauses when
+/// it declares none of its own (`inherited_contract_for`): its entry and every
+/// `return` assert them, and its own verify task proves its body against them.
+/// A literal that states a `requires` inherits no `ensures`: the trait's
+/// promise is about the calls the trait's own `requires` admits. A named
+/// function inherits nothing, because its body is its direct callers'. It
+/// declares the contract itself, and `register_impl_variance_task` checks that
+/// against the trait's. `subject` names the member in the message, and
+/// `name_tok` is the member's label.
 reject_clauseless_member_function :: (
   fn(
     trait_id : &String,
     label : &String,
     member_val : &EvalValue,
     val_expr : &AstExpr,
-    receiver_name : &String,
-    trait_name : &String,
+    subject : &String,
     name_tok : &Token
   ) -> Result(unit, AnyError)
 )({
-  __t_reqs := trait_method_requires(trait_id.clone(), label.clone());
-  __t_enss := trait_method_ensures(trait_id.clone(), label.clone());
-  if((__t_reqs.len() == usize(0)) && (__t_enss.len() == usize(0)), {
+  t_reqs := trait_method_requires(trait_id.clone(), label.clone());
+  t_enss := trait_method_ensures(trait_id.clone(), label.clone());
+  if((t_reqs.len() == usize(0)) && (t_enss.len() == usize(0)), {
     return(.Ok(()));
   });
-  match(
-    member_val,
-    Rc(.FuncVal(__cl_fvd, _)) => {
-      __fid := __cl_fvd.*.*.func_id.clone();
-      // The function declares the contract (or inherited it): accepted.
-      if((hook_func_requires(__fid.clone()).len() > usize(0)) || (hook_func_ensures(__fid.clone()).len() > usize(0)), {
-        return(.Ok(()));
-      });
-      bound := cond(
-        ast_expr_is_atom(val_expr) => `, \`${ast_expr_text(val_expr).*}\`,`,
-        true => String.new()
-      );
-      return(
-        .Err(
-          dyn(
-            Box.new(
-              with_code(
-                format_error_message_with_help(
-                  name_tok,
-                  `Type "${receiver_name.*}" does not implement required trait "${trait_name.*}" as written: member "${label.*}" carries a contract, but the function bound to it${bound} declares none, so nothing would check it`,
-                  Option(String).Some(`write the member as a function literal in the \`impl\`, which inherits the trait member's contract, or declare that contract on the function`)
-                ),
-                E_TRAIT_MEMBER_WITHOUT_CONTRACT
-              )
-            )
-          )
-        )
-      );
-    },
-    _ => ()
+  fid := match(member_val, Rc(.FuncVal(fvd, _)) => fvd.*.*.func_id.clone(), _ => return(.Ok(())));
+  has_reqs := (hook_func_requires(fid.clone()).len() > usize(0));
+  has_enss := (hook_func_ensures(fid.clone()).len() > usize(0));
+  // The function states the member's guarantee, or inherited it; a member
+  // without one may be implemented by a function that only asks.
+  if(has_enss || (has_reqs && (t_enss.len() == usize(0))), {
+    return(.Ok(()));
+  });
+  bound := cond(
+    ast_expr_is_atom(val_expr) => `, \`${ast_expr_text(val_expr).*}\`,`,
+    true => String.new()
   );
-  .Ok(())
+  (what, help) := if(has_reqs, {
+    promised := String.new();
+    for(&t_enss, e => {
+      if(!promised.is_empty(), promised.push_str(", "));
+      promised.push_str(ast_expr_to_string(e).as_str());
+    });
+    (
+      `promises \`ensures(${promised})\`, but the function bound to it${bound} states only a \`requires\`, so nothing would check the promise`,
+      `state \`ensures(${promised})\` on the function too, in its own parameter names, or write a function literal that states no clause and inherits the member's whole contract`
+    )
+  }, (
+    `carries a contract, but the function bound to it${bound} declares none, so nothing would check it`,
+    `write the member as a function literal in the \`impl\`, which inherits the trait member's contract, or declare that contract on the function`
+  ));
+  .Err(dyn(Box.new(with_code(format_error_message_with_help(name_tok, `${subject.*} member "${label.*}" ${what}`, Option(String).Some(help)), E_TRAIT_MEMBER_WITHOUT_CONTRACT))))
 });
 /// Whether two predicate lists are the SAME AST NODES in the same order
 /// (node-id identity) — true when one side is a lambda origin-copy of the
@@ -6558,9 +6582,11 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
   // evaluation would soft-swallow unbound names in it.
   prev_law_clause := ctx.is_law_clause;
   ctx.is_law_clause = true;
+  mark_contract_signature(ast_expr_id(&arg));
   signature_result := evaluate_expression_raw(&arg, env, ctx);
   // Restored before the `try`: a caught error leaves the code after it in its
   // own context.
+  unmark_contract_signature();
   ctx.is_law_clause = prev_law_clause;
   evaluated := try(signature_result);
   // The law node itself is unit — the value the `::` binding takes.
@@ -6739,7 +6765,7 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
 });
 export(evaluate_law, evaluate_logic, evaluate_lemma, evaluate_old, evaluate_forall, evaluate_exists, evaluate_implies);
 export(inherited_contract_for, inherited_contract_of, InheritedClauses, inherited_contract_clauses, register_inherited_literal_verify_task);
-export(wrap_function_body_with_contracts, check_contracted_lowering, inherit_contracted_site, _is_contract_assert_call);
+export(evaluated_measure_for_verify, is_inherited_clause, wrap_function_body_with_contracts, check_contracted_lowering, inherit_contracted_site, _is_contract_assert_call);
 export(
   VerifyTask,
   set_verify_package,
