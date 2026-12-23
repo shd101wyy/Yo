@@ -13,16 +13,17 @@
 //! A local's type is its slot type, so the three places differ in type, and
 //! `check_place_type` compares each lowered place with the node's
 //! `ExprInfo.ty`: a wrong reading fails closed.
+{ String } :: import("std/string");
 { AstExpr, ast_expr_id, ast_expr_token } :: import("../../expr.yo");
-{ is_reference_self_place, is_mut_global } :: import("../../expr-info.yo");
+{ is_reference_self_place, is_mut_global, expr_info_converted_runtime_type } :: import("../../expr-info.yo");
 { Variable, variable_slot_type } :: import("../../env.yo");
-{ t_slot_is_mut_ref } :: import("../../types/definitions.yo");
+{ TypeValue, t_slot_is_mut_ref } :: import("../../types/definitions.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { type_to_string } :: import("../../types/string.yo");
 { is_unknown_val, value_to_string } :: import("../../value.yo");
 { is_reference_read, variable_is_reference_binding } :: import("../utils.yo");
-{ LocalId, PlaceId, LocalKind, Step, Operand, Rvalue } :: import("../../yir/body.yo");
-{ place_type } :: import("../../yir/place-type.yo");
+{ LocalId, PlaceId, LocalKind, OwnKind, Step, Operand, Rvalue } :: import("../../yir/body.yo");
+{ place_type, step_base, step_type } :: import("../../yir/place-type.yo");
 { RefForm, PlaceForm } :: import("./kinds.yo");
 { Lower, Lowered, Stop, Want, lower_place } :: import("./walk.yo");
 /// The local of the variable `v`, which `node` names: the one its
@@ -41,14 +42,18 @@ local_of_variable :: (
   kind := if(is_mut_global(&v.*.*.token.*.module_path.*, &v.*.*.name), LocalKind.GlobalMut, LocalKind.Global);
   lx.declare(v, kind)
 });
-/// The constant of a node whose value the evaluator knows: its type is the
-/// node's and its text the value's, as diagnostics print it.
+/// The constant of a node whose value the evaluator knows: its text is the
+/// value's, as diagnostics print it, and its type the run-time type the
+/// evaluator converted the node to (`(z : i32) = 5` records `i32` for the
+/// `comptime_int` literal), else the node's. A constant still typed at
+/// compile time takes the type of the slot it is stored in (`deliver`).
 lower_const :: (
   fn(lx : &mut Lower, node : &AstExpr, ensures(match(&r, .Ok(got) => match(got, .Value(_) => true, _ => false), .Err(_) => true))) -> (r : Result(Lowered, Stop))
 )({
   info := try(lx.info(node));
   text := match(info.value(), .Some(v) => value_to_string(&v), .None => return(.Err(lx.fault("no-value", `a constant was asked of a node with no known value`, node))));
-  .Ok(Lowered.Value(operand : Operand.Const(id : lx.b.add_const(ast_expr_id(node), &info.ty(), text))))
+  ty := match(expr_info_converted_runtime_type(&info), .Some(converted) => converted, .None => info.ty());
+  .Ok(Lowered.Value(operand : Operand.Const(id : lx.b.add_const(ast_expr_id(node), &ty, text))))
 });
 /// An identifier: the place of its local, in the reading the records give
 /// the node (the module's head). An identifier whose variable has no local
@@ -92,15 +97,117 @@ check_place_type :: (
     .Err(_) => .Err(lx.fault("place-type", `a step of the place does not fit the type it is applied to`, node))
   )
 });
+/// The index of the field `label` in the type `base` (already read through
+/// `step_base`): its position in a struct's or a union's labels, or in a
+/// tuple's, whose fields are also named by their number.
+field_index :: (
+  fn(
+    base : &TypeValue,
+    label : &String,
+    ensures(match(index, .Some(_) => match(base, Rc(.Struct({ id : _ })) => true, Rc(.Union(_, _, _)) => true, Rc(.Tuple(_, _)) => true, _ => false), .None => true))
+  ) -> (index : Option(u32))
+)({
+  labels := match(
+    base,
+    Rc(.Struct({ field_labels : fl })) => Rc.clone(fl),
+    Rc(.Union(_, fl, _)) => Rc.clone(fl),
+    Rc(.Tuple(fl, _)) => Rc.clone(fl),
+    _ => return(Option(u32).None)
+  );
+  (mut(i) : usize) = usize(0);
+  while(i < labels.*.items.len(), i = (i + usize(1)), {
+    if(labels.*.items(i) == label.*, {
+      return(Option(u32).Some(u32(i)));
+    });
+  });
+  // `t.0`: a tuple's field by its number.
+  match(
+    base,
+    Rc(.Tuple(_, fts)) => match(
+      label.parse(usize),
+      .Ok(n) => if(n < fts.len(), Option(u32).Some(u32(n)), Option(u32).None),
+      .Err(_) => Option(u32).None
+    ),
+    _ => Option(u32).None
+  )
+});
+/// The type of `place` as a step reads it (`step_base`); a fault when a
+/// step of the place does not fit.
+_base_of :: (
+  fn(lx : &Lower, place : PlaceId, node : &AstExpr, requires(usize(place) < lx.b.body.places.len()), ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(TypeValue, Stop))
+)(
+  match(
+    place_type(&lx.b.body, place),
+    .Ok(ty) => .Ok(step_base(&ty)),
+    .Err(why) => .Err(lx.fault("place-type", `a step of the place does not fit: ${why.message}`, node))
+  )
+);
 /// `e.f` and `e.*` (`PlaceForm.Path`): one more step of the path of `e`.
 /// `.` through a reference adds `deref-ref` first. `.*` is `deref-ref` on a
 /// reference value, `deref-own` on a `Box`, `Rc` or `Arc`, `deref-raw` on a
 /// pointer. A receiver that is not a place is assigned to a temporary first
-/// (`lower_place`). A user `Deref` impl is a call, which the evaluator
-/// recorded, and never comes here. `__yo_capture_field(c, i)`
-/// (`PlaceForm.CaptureField`) is field `i` of the body's `captures` local.
+/// (`lower_place`). A `.` that names a variable (a module's binding) is
+/// that identifier. A user `Deref` impl is a call, which the evaluator
+/// recorded, and never comes here; a `.` that is none of these (a method
+/// taken as a value, a member of a type) is counted "unlowered: .".
+/// `__yo_capture_field(c, i)` (`PlaceForm.CaptureField`) is field `i` of
+/// the body's `captures` local.
 lower_path :: (
-  fn(lx : &mut Lower, node : &AstExpr, _form : PlaceForm, ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
+  fn(lx : &mut Lower, node : &AstExpr, form : PlaceForm, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
+)({
+  if(form != PlaceForm.Path, {
+    return(lower_capture_field(lx, node));
+  });
+  info := try(lx.info(node));
+  if(info.source_variable().is_some(), {
+    return(lower_identifier(lx, node));
+  });
+  args := match(node, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => return(.Err(lx.fault("shape", `a path is not an atom`, node))));
+  object := match(args.get(usize(0)).cloned(), .Some(o) => o, .None => return(.Err(lx.fault("shape", `a path has no object`, node))));
+  label := match(args.get(usize(1)).cloned(), .Some(l) => ast_expr_token(&l).*.value.*.clone(), .None => return(.Err(lx.fault("shape", `a path has no label`, node))));
+  (mut(place) : PlaceId) = try(lower_place(lx, &object));
+  (mut(base) : TypeValue) = try(_base_of(lx, place, node));
+  cond(
+    (label == "*") => {
+      step := match(
+        &base,
+        Rc(.Reference(_, mutable, _)) => Step.DerefRef(is_mut : mutable.*),
+        Rc(.Pointer(_)) => Step.DerefRaw,
+        _ => cond(
+          step_type(&lx.b.body, &base, Step.DerefOwn(handle : OwnKind.Box)).is_ok() => Step.DerefOwn(handle : OwnKind.Box),
+          step_type(&lx.b.body, &base, Step.DerefOwn(handle : OwnKind.Rc)).is_ok() => Step.DerefOwn(handle : OwnKind.Rc),
+          step_type(&lx.b.body, &base, Step.DerefOwn(handle : OwnKind.Arc)).is_ok() => Step.DerefOwn(handle : OwnKind.Arc),
+          true => return(.Err(lx.unlowered(node)))
+        )
+      );
+      place = lx.b.project(place, step);
+    },
+    true => {
+      // `.` through a reference reads the referent's field.
+      (mut(through) : bool) = match(&base, Rc(.Reference(_, _, _)) => true, _ => false);
+      while(through, {
+        is_mut := match(&base, Rc(.Reference(_, mutable, _)) => mutable.*, _ => false);
+        place = lx.b.project(place, Step.DerefRef(is_mut : is_mut));
+        base = try(_base_of(lx, place, node));
+        through = match(&base, Rc(.Reference(_, _, _)) => true, _ => false);
+      });
+      index := match(field_index(&base, &label), .Some(i) => i, .None => return(.Err(lx.unlowered(node))));
+      // A field the type does not reach by one step (a counted cell's, whose
+      // payload is behind `deref-own`) is not this form.
+      if(step_type(&lx.b.body, &base, Step.Field(i : index)).is_err(), {
+        return(.Err(lx.unlowered(node)));
+      });
+      place = lx.b.project(place, Step.Field(i : index));
+    }
+  );
+  try(check_place_type(lx, place, node));
+  .Ok(Lowered.At(place : place))
+});
+/// `__yo_capture_field(c, i)`: field `i` of the capture record of the
+/// literal whose body this is. Written with the literal's body
+/// (`Lower.note_literal`).
+lower_capture_field :: (
+  fn(lx : &mut Lower, node : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
 )(.Err(lx.unlowered(node)));
 /// `&p` and `&mut p` (`RefForm.Shared`, `RefForm.Exclusive`):
 /// `t = ref(mode, place)`. An operand that is not a place is a temporary
@@ -119,4 +226,4 @@ lower_ref :: (
   place := try(lower_place(lx, &operand));
   lx.deliver_rvalue(node, Rvalue.Ref(is_mut : is_mut, place : place, activation : .None), want)
 });
-export(local_of_variable, lower_const, lower_identifier, check_place_type, lower_path, lower_ref);
+export(local_of_variable, lower_const, lower_identifier, check_place_type, field_index, lower_path, lower_capture_field, lower_ref);

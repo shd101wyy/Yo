@@ -31,7 +31,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { RefCell } :: import("std/sync/refcell");
 { eprintln } :: import("std/fmt");
-{ AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_token } :: import("../../expr.yo");
+{ AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, BK_YO_CELL, BK_YO_ATOMIC_CELL } :: import("../../expr.yo");
 { debug_knob } :: import("../../utils.yo");
 { ExprInfoTable, expr_info_table_get, expr_info_lowered_to, lookup_lowering, has_any_control_flow, scope_variables } :: import("../../expr-info.yo");
 { is_unknown_val, is_func_val, is_struct_val, is_enum_val } :: import("../../value.yo");
@@ -39,9 +39,10 @@
 { is_unit_type, is_function_type } :: import("../../types/guards.yo");
 { type_carries_origin } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ EvalContext } :: import("../context.yo");
-{ is_io_await_call, is_join_handle_await_call, is_scoped_join_handle_await_call } :: import("../async/await-analysis.yo");
-{ Body, BodyKind, LocalKind, Reason, body_key, token_position } :: import("../../yir/body.yo");
+{ EvalContext, current_forcing_def } :: import("../context.yo");
+{ is_io_async_call, is_io_await_call, is_join_handle_await_call, is_scoped_join_handle_await_call } :: import("../async/await-analysis.yo");
+{ Body, BodyKind, LocalKind, Phase, Reason, body_key, token_position } :: import("../../yir/body.yo");
+{ validate, report_v8, rule_name } :: import("../../yir/validate.yo");
 { dump_body } :: import("../../yir/dump.yo");
 { YirKind, StmtForm, ConstForm, yir_kind_of_head } :: import("./kinds.yo");
 { Lower, Lowered, Reach, Stop, Want, BodySpec, head_of, lower_into, set_lower_fn, set_build_fn } :: import("./walk.yo");
@@ -105,6 +106,9 @@ derive(CountRow, Clone);
 /// The sizes of the two tables above and the number of bodies counted,
 /// kept beside them as numbers: a contract reads these.
 (mut(g_kept_n) : usize) = usize(0);
+/// The fault lines kept for a test (`_fault`), and their number.
+(g_faults : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
+(mut(g_faults_n) : usize) = usize(0);
 (mut(g_count_rows) : usize) = usize(0);
 (mut(g_counted) : usize) = usize(0);
 /// Whether bodies are lowered in this run. With no knob and no test asking,
@@ -116,7 +120,7 @@ yir_set_mode :: (fn(mode : YirMode, ensures(g_level <= u8(2))) -> unit)({
   g_level = match(mode, .Off => u8(0), .Loans => u8(1), .All => u8(2));
 });
 /// The mode in force.
-yir_mode :: (fn(ensures((mode == YirMode.Off) == (g_level == u8(0)))) -> (mode : YirMode))(
+yir_mode :: (fn(ensures(mode == YirMode.Off == (g_level == u8(0)))) -> (mode : YirMode))(
   cond(
     (g_level == u8(0)) => YirMode.Off,
     (g_level == u8(1)) => YirMode.Loans,
@@ -124,7 +128,9 @@ yir_mode :: (fn(ensures((mode == YirMode.Off) == (g_level == u8(0)))) -> (mode :
   )
 );
 /// Keep every body lowered from now on, for a test that compares a body's
-/// dump with its golden (`yir_take_bodies` returns them).
+/// dump with its golden (`yir_take_bodies` returns them). While bodies are
+/// kept a fault does not end the process: its line is kept too
+/// (`yir_take_faults`), and the body is counted "refused".
 yir_keep_bodies :: (fn(keep : bool, ensures(g_keep == keep)) -> unit)({
   g_keep = keep;
 });
@@ -168,7 +174,7 @@ _counts_clone :: (fn(rows : &ArrayList(CountRow), ensures(copy.len() == rows.len
 yir_counts :: (fn(ensures(rows.len() == g_count_rows)) -> (rows : ArrayList(CountRow)))(g_counts.with(_counts_clone));
 /// The counts as lines `[yir] <reason>: <n>`: the report
 /// `scripts/yir-lower-all.sh` reads.
-yir_report :: (fn(ensures((text.len() == usize(0)) == (g_count_rows == usize(0)))) -> (text : String))({
+yir_report :: (fn(ensures(text.len() == usize(0) == (g_count_rows == usize(0)))) -> (text : String))({
   rows := yir_counts();
   mut(text) := String.new();
   (mut(i) : usize) = usize(0);
@@ -302,7 +308,12 @@ _route :: (fn(lx : &mut Lower, node : &AstExpr, kind : YirKind, want : Want, req
 /// A call whose head the table does not have, or whose callee is itself a
 /// call: lowered by what its callee evaluated to. A type is a constructor
 /// or a cast through a type (`aggregates`); anything else is called or
-/// indexed (`calls`).
+/// indexed (`calls`). Two callees are not what their value says:
+/// `__yo_cell(V)(v, alloc)` and `__yo_atomic_cell(V)(v, alloc)` name a type
+/// and are run-time calls (`calls`, with `Reach.TypeCallee`, which no other
+/// node reaches it with), and `io.async(…)` is called like a value and is
+/// its capture record and its literal's body (`aggregates`, with
+/// `Reach.ValueCallee`).
 _lower_by_callee :: (fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop))({
   callee := match(node, Rc(.FnCall(_, func, _, _, _)) => Rc.clone(func), Rc(.Atom(_, _)) => return(.Err(lx.fault("shape", `an atom has no callee`, node))));
   callee_is_type := match(
@@ -310,7 +321,10 @@ _lower_by_callee :: (fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(
     .Some(ci) => match(ci.value(), .Some(v) => match(v, Rc(.TypeVal(_)) => true, _ => false), .None => false),
     .None => false
   );
+  callee_is_cell := (ast_expr_is_fn_call_of(&callee, BK_YO_CELL, Option(usize).None) || ast_expr_is_fn_call_of(&callee, BK_YO_ATOMIC_CELL, Option(usize).None));
   cond(
+    callee_is_cell => lower_call(lx, node, Reach.TypeCallee, want),
+    is_io_async_call(node) => lower_aggregate(lx, node, Reach.ValueCallee, want),
     callee_is_type => lower_aggregate(lx, node, Reach.TypeCallee, want),
     true => lower_call(lx, node, Reach.ValueCallee, want)
   )
@@ -457,6 +471,14 @@ _build :: (
   );
   mut(lx) := Lower.new(spec.clone(), infos, &result_ty);
   try(_declare_params(&mut lx));
+  match(
+    &spec.captures_ty,
+    .Some(captures_ty) => {
+      _c := try(lx.declare_captures(captures_ty, &spec.borrowed_captures, &ast_expr_token(&spec.root)));
+    },
+    .None => ()
+  );
+  try(lx.signature_done());
   root := Rc.clone(spec.root);
   dest := lx.result_place();
   try(lower_into(&mut lx, dest, &root));
@@ -507,51 +529,50 @@ _holds_a_loan :: (fn(body : &Body, ensures(!holds || (body.locals.len() > usize(
   });
   false
 });
-/// The hook (`evaluate_begin_expression`): the body rooted at `root` was
-/// evaluated without an error, and the recorded scopes of what it evaluated
-/// are still held. Lowers it unless it is one of the skips of
-/// LOAN_FACTS_PASS §2, each counted under its reason:
-///
-/// - "skipped: compile-time execution" (`ctx.ctfe_depth > 0`);
-/// - "skipped: literal" (a closure's or an `io.async` block's body: it is
-///   lowered when the walk of the enclosing body reaches the literal, since
-///   its capture record has no type before);
-/// - "skipped: abstract trial" (a definition-time trial of a generic body:
-///   a local's type names an open type variable);
-/// - "skipped: no loan" (under `loans`, `_holds_a_loan` is false).
-///
-/// A body with a head no family lowers yet is counted
-/// "unlowered: <head>". A fault ends the process: it prints the rule, the
-/// body's key, what was met and where.
-yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted >= old(g_counted))) -> unit)({
-  if(!yir_on(), {
-    return(());
+/// A fault of the builder or a violation of a validator rule in the body
+/// rooted at `root`: one line that names the rule, the body's key, what was
+/// met and where. It ends the process, unless a test keeps bodies
+/// (`yir_keep_bodies`): then the line is kept for `yir_take_faults`.
+_fault :: (fn(rule : &String, root : &AstExpr, what : &String, at : &String, ensures(g_keep)) -> unit)({
+  line := `[yir] fault ${rule}: body ${body_key(root)}: ${what} at ${at}`;
+  if(!g_keep, {
+    eprintln(&line);
+    __yo_panic("the YIR builder met what the evaluator's records do not explain");
   });
-  if(ctx.ctfe_depth > usize(0), {
-    _count(String.from("skipped: compile-time execution"));
-    return(());
-  });
-  fb := match(&ctx.is_evaluating_function_body_or_async_block, .Some(f) => f.clone(), .None => return(()));
-  kind := match(fb.kind, .FunctionBody => BodyKind.Function, .AsyncBlock => BodyKind.Async, .TestBlock => BodyKind.Test);
-  if((kind == BodyKind.Async) || ctx.captured_variables.is_some(), {
-    _count(String.from("skipped: literal"));
-    return(());
-  });
-  fn_ty := match(&fb.func_type, .Some(t) => Rc.clone(t), .None => match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(root)), .Some(i) => i.ty(), .None => return(())));
-  instance := match(&ctx.currently_specializing_function, .Some(sf) => `${sf.impl_bindings_sig} ${type_to_string(&fn_ty)}`, .None => String.new());
-  spec := BodySpec(
-    root : Rc.clone(root.*),
-    kind : kind,
-    name : token_position(&ast_expr_token(root)),
-    instance : instance,
-    fn_ty : fn_ty,
-    captures_ty : .None,
-    std_path : ctx.std_path.clone()
-  );
-  _lower_and_count(&spec, &ctx.expr_info_table);
+  g_faults.with_mut({ line }(faults) => faults.push(line));
+  g_faults_n = (g_faults_n + usize(1));
 });
-/// Lower the body `spec` describes and count it; then the literal bodies
-/// its walk reached, each as a body of its own.
+/// The faults kept since the last call (`_fault`), one line each.
+yir_take_faults :: (fn(ensures((g_faults_n == usize(0)) && (lines.len() == old(g_faults_n)))) -> (lines : ArrayList(String)))({
+  lines := g_faults.with(_lines_clone);
+  g_faults.with_mut(faults => faults.clear());
+  g_faults_n = usize(0);
+  lines
+});
+_lines_clone :: (fn(lines : &ArrayList(String), ensures(copy.len() == lines.len())) -> (copy : ArrayList(String)))(lines.clone());
+/// Validate a built body (rules V1 to V7 and V9 to V11 of LOWERED_IR §7):
+/// each violation is a fault that names its rule and its statement. Then
+/// rule V8's report, counted by class (`V8 leak`, …) and not enforced yet.
+/// Returns whether the body broke no enforced rule.
+_validated :: (fn(body : &Body, root : &AstExpr, ensures(ok || g_keep)) -> (ok : bool))({
+  violations := validate(body, Phase.Built);
+  (mut(i) : usize) = usize(0);
+  while(i < violations.len(), i = (i + usize(1)), {
+    at := match(violations(i).stmt, .Some(st) => `s${st}`, .None => match(violations(i).local, .Some(l) => `_${l}`, .None => String.from("the body")));
+    _fault(&String.from(rule_name(violations(i).rule)), root, &violations(i).message, &at);
+  });
+  if(violations.len() > usize(0), {
+    return(false);
+  });
+  findings := report_v8(body);
+  (mut(k) : usize) = usize(0);
+  while(k < findings.len(), k = (k + usize(1)), {
+    _count(`V8 ${findings(k).class}`);
+  });
+  true
+});
+/// Lower the body `spec` describes, validate it and count it; then the
+/// literal bodies its walk reached, each as a body of its own.
 _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, ensures(g_counted >= old(g_counted))) -> unit)(
   match(
     _build(spec, infos),
@@ -568,6 +589,11 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, ensures(g_coun
         !built.body.closed => _count(String.from("skipped: abstract trial")),
         ((g_level == u8(1)) && !_holds_a_loan(&built.body)) => _count(String.from("skipped: no loan")),
         true => {
+          (valid : bool) = _validated(&built.body, &spec.root);
+          if(!valid, {
+            _count(String.from("refused"));
+            return(());
+          });
           _count(String.from("lowered"));
           // A copy: nothing is called while the module-level value is lent.
           wanted := g_dump.clone();
@@ -588,11 +614,107 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, ensures(g_coun
       stop,
       .Unlowered(head) => _count(`unlowered: ${head}`),
       .Fault(rule, what, at) => {
-        eprintln(`[yir] fault ${rule}: body ${body_key(&spec.root)}: ${what} at ${token_position(&at)}`);
-        __yo_panic("the YIR builder met what the evaluator's records do not explain")
+        _fault(&rule, &spec.root, &what, &token_position(&at));
+        _count(String.from("refused"));
       }
     )
   )
 );
-export(YirMode, CountRow, yir_on, yir_set_mode, yir_mode, yir_keep_bodies, yir_take_bodies, yir_counts, yir_report);
+/// The dotted names under which the node `target` is written inside `e`,
+/// after `prefix`: the name a `::`, `:=` or `name : value` gives what it
+/// binds, and the type an `impl(T, …)` is for. `.None` when `target` is not
+/// a node of `e`.
+_name_in :: (fn(e : &AstExpr, target : ExprId, prefix : &String, ensures(match(&r, .Some(n) => (n.len() >= prefix.len()), .None => true))) -> (r : Option(String)))({
+  if(ast_expr_id(e) == target, {
+    return(.Some(prefix.clone()));
+  });
+  match(
+    e,
+    Rc(.Atom(_, _)) => .None,
+    Rc(.FnCall(_, func, Rc(args), _, _)) => {
+      head := match(func, Rc(.Atom(_, tok)) => tok.*.*.value.*.clone(), Rc(.FnCall(_, _, _, _, _)) => String.new());
+      first := if(args.len() > usize(0), match(&args(usize(0)), Rc(.Atom(_, tok)) => tok.*.*.value.*.clone(), Rc(.FnCall(_, _, _, _, _)) => String.new()), String.new());
+      binds := ((args.len() == usize(2)) && ((head == "::") || (head == ":=") || (head == ":")));
+      inner := cond(
+        (first.len() == usize(0)) => prefix.clone(),
+        (!binds && (head != "impl")) => prefix.clone(),
+        (prefix.len() == usize(0)) => first,
+        true => `${prefix}.${first}`
+      );
+      match(
+        _name_in(func, target, prefix),
+        .Some(n) => {
+          return(.Some(n));
+        },
+        .None => ()
+      );
+      (mut(i) : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        match(
+          _name_in(&args(i), target, &inner),
+          .Some(n) => {
+            return(.Some(n));
+          },
+          .None => ()
+        );
+      });
+      .None
+    }
+  )
+});
+/// The name the dump gives the body rooted at `root`, and `YO_YIR=dump:<name>`
+/// matches: where the definition being evaluated writes it (`pick`,
+/// `Lower.declare`, `main.step` for a function bound in `main`), and its
+/// position when the node is not in that definition (an instance of a
+/// generic function evaluated at a call).
+_body_name :: (fn(root : &AstExpr, ensures(name.len() > usize(0))) -> (name : String))({
+  written := match(current_forcing_def(), .Some(def) => _name_in(&def.*.expr(), ast_expr_id(root), &String.new()), .None => Option(String).None);
+  match(written, .Some(n) => if(n.len() > usize(0), n, token_position(&ast_expr_token(root))), .None => token_position(&ast_expr_token(root)))
+});
+/// The hook (`evaluate_begin_expression`): the body rooted at `root` was
+/// evaluated without an error, and the recorded scopes of what it evaluated
+/// are still held. Lowers it unless it is one of the skips of
+/// LOAN_FACTS_PASS §2, each counted under its reason:
+///
+/// - "skipped: compile-time execution" (`ctx.ctfe_depth > 0`);
+/// - "skipped: literal" (a closure's or an `io.async` block's body: it is
+///   lowered when the walk of the enclosing body reaches the literal, since
+///   its capture record has no type before);
+/// - "skipped: abstract trial" (a definition-time trial of a generic body:
+///   a local's type names an open type variable);
+/// - "skipped: no loan" (under `loans`, `_holds_a_loan` is false).
+///
+/// A body with a head no family lowers yet is counted
+/// "unlowered: <head>". A built body is validated (`_validated`). A fault
+/// of the builder or of the validator ends the process: it prints the rule,
+/// the body's key, what was met and where (`_fault`).
+yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted >= old(g_counted))) -> unit)({
+  if(!yir_on(), {
+    return(());
+  });
+  if(ctx.ctfe_depth > usize(0), {
+    _count(String.from("skipped: compile-time execution"));
+    return(());
+  });
+  fb := match(&ctx.is_evaluating_function_body_or_async_block, .Some(f) => f.clone(), .None => return(()));
+  kind := match(fb.kind, .FunctionBody => BodyKind.Function, .AsyncBlock => BodyKind.Async, .TestBlock => BodyKind.Test);
+  if((kind == BodyKind.Async) || ctx.captured_variables.is_some(), {
+    _count(String.from("skipped: literal"));
+    return(());
+  });
+  fn_ty := match(&fb.func_type, .Some(t) => Rc.clone(t), .None => match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(root)), .Some(i) => i.ty(), .None => return(())));
+  instance := match(&ctx.currently_specializing_function, .Some(sf) => `${sf.impl_bindings_sig} ${type_to_string(&fn_ty)}`, .None => String.new());
+  spec := BodySpec(
+    root : Rc.clone(root.*),
+    kind : kind,
+    name : _body_name(root),
+    instance : instance,
+    fn_ty : fn_ty,
+    captures_ty : .None,
+    borrowed_captures : ArrayList(u32).new(),
+    std_path : ctx.std_path.clone()
+  );
+  _lower_and_count(&spec, &ctx.expr_info_table);
+});
+export(YirMode, CountRow, yir_on, yir_set_mode, yir_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults, yir_counts, yir_report);
 export(node_is_constant, lower_node, build_body, yir_body_evaluated);
