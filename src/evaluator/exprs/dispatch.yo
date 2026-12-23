@@ -78,6 +78,8 @@ import("std/fmt");
   BF_ADDR_OF,
   BK_BORROW_MUT,
   BF_UNSAFE,
+  ast_transparent_node,
+  transparent_operand_id,
   BF_PRAGMA,
   BF_YO_CLAUSE_SCOPE,
   BF_REQUIRES,
@@ -1405,6 +1407,11 @@ _projection_result_as_reference :: (fn(expr : &AstExpr, result : &AstExpr, ctx :
   if(ast_expr_is_atom(result), {
     return(());
   });
+  // `unsafe(f(x))`: `f(x)` was read at the wrap's own position
+  // (`evaluate_unsafe`), so its reading is settled.
+  if(match(transparent_operand_id(ast_expr_id(expr)), .Some(settled) => (settled == ast_expr_id(result)), .None => false), {
+    return(());
+  });
   at_binder := binder_read_take(expr);
   // Already the reference value: an inner evaluation of the same node (a
   // one-expression block shares its tail's id) made it one in this
@@ -1459,7 +1466,7 @@ _evaluate_expression_raw_wrapper :: (
   // `mark_node_preevaluated`). Re-evaluating it here doubled the work of
   // every level of a call chain below.
   if(node_is_preevaluated(ast_expr_id(expr)) && expr_info_table_get(&ctx.expr_info_table, ast_expr_id(expr)).is_some(), {
-    return(.Ok(Rc.clone(expr.*)));
+    return(.Ok(ast_transparent_node(expr)));
   });
   record_node_eval(ast_expr_id(expr), ast_expr_token(expr));
   // A mark left by an earlier evaluation of this node (another specialization
