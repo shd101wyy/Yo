@@ -39,6 +39,7 @@ pragma(Pragma.AllowUnsafe);
   BK_ASSIGN,
   BK_INIT_ASSIGN,
   BK_TUPLE,
+  BK_ARRAY_VAL,
   BK_MUT,
   BK_IMM,
   BK_FN,
@@ -16979,6 +16980,46 @@ _lent_part_offense :: (
   });
   off
 });
+/// `_static_part_offense` of a value over a slot that holds `static` below or
+/// beside another origin. A tuple or an array literal is judged element by
+/// element, a `cond` or `match` arm by arm: in `(&self.x, n)` over `Tuple(&&(str,
+/// static), i32)` the borrow of `self` is the element's own, and only what
+/// `self.x` holds must be static. No other value tells its parts apart, so
+/// everything it holds must be static.
+_mixed_value_offense :: (
+  fn(slot : &TypeValue, value : &AstExpr, env : &Environment, ctx : &EvalContext, ensures(match(slot, Rc(.Reference(_, _, o)) => (!is_static_origin(&o.*) || r.is_none()), _ => true))) -> (r : Option(String))
+)({
+  place := ast_expr_strip_borrow_marker(value);
+  parts := origin_parts(slot);
+  args := match(&place, Rc(.FnCall(_, _, Rc(xs), _, _)) => xs.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  is_match := ast_expr_is_fn_call_of(&place, BK_MATCH, Option(usize).None);
+  is_tuple := (ast_expr_is_fn_call_of(&place, BK_TUPLE, Option(usize).None) && (args.len() == parts.len()));
+  is_array := (ast_expr_is_fn_call_of(&place, BK_ARRAY_VAL, Option(usize).None) && (parts.len() == usize(1)));
+  if(is_tuple || (is_array || (is_match || ast_expr_is_fn_call_of(&place, BK_COND, Option(usize).None))), {
+    (i : usize) = if(is_match, usize(1), usize(0));
+    while(i < args.len(), i = (i + usize(1)), {
+      part := cond(
+        is_tuple => match(parts.get(i), .Some(p) => p, .None => Rc.clone(slot.*)),
+        is_array => match(parts.get(usize(0)), .Some(p) => p, .None => Rc.clone(slot.*)),
+        true => Rc.clone(slot.*)
+      );
+      elem := _svr_unlabeled(&args(i));
+      off := if(type_holds_only_static(&part), _static_value_offense(&elem, env, ctx), _static_part_offense(&part, &elem, env, ctx));
+      if(off.is_some(), {
+        return(off);
+      });
+    });
+    return(Option(String).None);
+  });
+  names := byvalue_param_origin_names(value, env, ctx);
+  if(names.len() > usize(0), {
+    return(Option(String).Some(names(0).clone()));
+  });
+  held := ArrayList(OriginRootPlace).new();
+  _static_value_roots(value, env, ctx, &mut held);
+  match(_static_offending_root(&held, &String.new(), env, ctx), .Some(off) => return(Option(String).Some(off.place.text.clone())), .None => ());
+  if(_spells_static_part(slot, false, u32(0)), _places_part_offense(&held, env, ctx), Option(String).None)
+});
 /// VERDICTS-74 rule 2 for a part of a slot: what `value` gives a slot such as
 /// `s : &Option(&(T, static))` or `m : Pair(&(str, static), &i32)` to read as
 /// static that is not, or `.None`. The slot types with every holder of the same
@@ -17057,16 +17098,11 @@ _static_part_offense :: (
   if(t_slot_is_borrow(&bare), {
     return(_lent_part_offense(&place, env, ctx));
   });
-  held := ArrayList(OriginRootPlace).new();
-  _static_value_roots(value, env, ctx, &mut held);
-  if(mixed, {
-    names := byvalue_param_origin_names(value, env, ctx);
-    if(names.len() > usize(0), {
-      return(Option(String).Some(names(0).clone()));
-    });
-    match(_static_offending_root(&held, &String.new(), env, ctx), .Some(off) => return(Option(String).Some(off.place.text.clone())), .None => ());
-  });
-  if(_spells_static_part(&bare, false, u32(0)), _places_part_offense(&held, env, ctx), Option(String).None)
+  if(mixed, _mixed_value_offense(&bare, value, env, ctx), {
+    held := ArrayList(OriginRootPlace).new();
+    _static_value_roots(value, env, ctx, &mut held);
+    _places_part_offense(&held, env, ctx)
+  })
 });
 /// `_static_part_offense` as the E0923 of the place `holder`.
 static_part_check :: (
@@ -17140,7 +17176,7 @@ _static_origin_reject :: (fn(holder : &String, holder_ty : &TypeValue, what : &S
         format_error_message_with_help(
           at,
           `Cannot keep this value in \`${holder}\`: its type is declared over the empty origin \`static\` (\`${_spell_shared_origin(holder_ty, &ArrayList(String).new(), u32(0))}\`), which holds only values that borrow no place, and the value holds \`${what}\`.`,
-          Option(String).Some(`declare the holder over the place it points into (\`&(T, (${what}, …))\`), or store a static value: a literal, a read of a \`static\`-typed place, \`&G\` of an immutable module-level binding. A container that gives one out is declared over \`static\` itself (\`ArrayList(&(T, static))\`)`)
+          Option(String).Some(`declare the holder over the place it points into (\`&(T, (${what}, …))\`), or store a static value: a literal, a read of a \`static\`-typed place, \`&G\` of an immutable module-level binding. A container that gives one out is declared over \`static\` itself (\`ArrayList(&(T, static))\`), and the result of a call is judged by its own type once a local holds it (\`t := f(…); t\`)`)
         ),
         E_ORIGIN_MISMATCH
       ),
