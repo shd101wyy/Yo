@@ -40,7 +40,7 @@
 { ExprInfoTable, expr_info_table_get, expr_info_lowered_to, expr_info_capture_field_inits, lookup_lowering, has_any_control_flow, scope_variables, some_resolution } :: import("../../expr-info.yo");
 { is_unknown_val, is_func_val, is_struct_val, is_enum_val } :: import("../../value.yo");
 { TypeValue, t_slot_is_borrow, fn_result_slot } :: import("../../types/definitions.yo");
-{ t_with_resolution } :: import("../../types/creators.yo");
+{ t_unit, t_with_resolution } :: import("../../types/creators.yo");
 { is_unit_type, is_some_type, is_function_type, is_function_type_and_returns_comptime_value } :: import("../../types/guards.yo");
 { type_carries_origin } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
@@ -60,7 +60,7 @@
 { lower_aggregate } :: import("./aggregates.yo");
 { lower_builtin } :: import("./builtins.yo");
 { lower_recorded, is_clause_check, lower_clause_check } :: import("./lowered.yo");
-{ lower_root_operand } :: import("./roots.yo");
+{ ModuleStatement, module_statement_kind, lost_statement_text, initializer_name, lower_init, declare_test_io, lower_root_operand } :: import("./roots.yo");
 { lower_suspend } :: import("./suspend.yo");
 // ---------------------------------------------------------------------------
 // The knob and the counts
@@ -463,9 +463,13 @@ _lower_atom :: (fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.sc
 /// Declare the parameters of the body: one `param` local for each label of
 /// the function type, in order, found in the scope of the body's root by
 /// the name the body's own function value gives it (`BodySpec.func_value`),
-/// else by the label. A compile-time parameter has no local.
+/// else by the label. A compile-time parameter has no local. A `test`
+/// body has no function type and one parameter, its `io`.
 _declare_params :: (fn(lx : &mut Lower, ensures(lx.b.body.signature.params.len() >= old(lx.b.body.signature.params.len()))) -> Result(unit, Stop))({
   root := Rc.clone(lx.spec.root);
+  if(lx.spec.kind == BodyKind.Test, {
+    return(declare_test_io(lx, &root));
+  });
   info := try(lx.info(&root));
   labels := match(&lx.spec.fn_ty, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.param_labels), _ => return(.Ok(())));
   // A function written with its type first (`(fn(x : T) -> R)(body)`) names
@@ -506,12 +510,14 @@ _opened :: (fn(slot : &TypeValue, root : &AstExpr, infos : &ExprInfoTable, ensur
 });
 /// Lower one body: the result local, the parameters, the root assigned to
 /// the result, the body's own drops (its by-value parameters' among them),
-/// the storage ends, `return`.
+/// the storage ends, `return`. The root of a module-level initializer is a
+/// statement and its result is `()` (`lower_init`).
 _build :: (
   fn(spec : &BodySpec, infos : &ExprInfoTable, ensures(match(&r, .Ok(built) => (built.body.provenance.len() == built.body.stmts.len()), .Err(_) => true))) -> (r : Result(_Built, Stop))
 )({
   _register();
   result_ty := cond(
+    (spec.kind == BodyKind.Init) => t_unit(),
     is_function_type(&spec.fn_ty) => _opened(&fn_result_slot(&spec.fn_ty), &spec.root, infos),
     true => match(
       expr_info_table_get(infos, ast_expr_id(&spec.root)),
@@ -530,8 +536,12 @@ _build :: (
   );
   try(lx.signature_done());
   root := Rc.clone(spec.root);
-  dest := lx.result_place();
-  try(lower_into(&mut lx, dest, &root));
+  if(spec.kind == BodyKind.Init, {
+    try(lower_init(&mut lx, &root));
+  }, {
+    dest := lx.result_place();
+    try(lower_into(&mut lx, dest, &root));
+  });
   try(scope_end_drops(&mut lx, &root));
   lx.leave_scopes(usize(0));
   // The body's own `return` is the root's: no reason stands for it.
@@ -696,6 +706,38 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, ensures(g_coun
     )
   )
 );
+/// The hook of the module walk (`evaluate_anonymous_module_begin_exprs`):
+/// the statement `stmt` of a module was evaluated and, when it initializes a
+/// module-level binding, recorded with its drops. An initializer is lowered
+/// as a body of kind `init`; a statement that would run and that nothing
+/// records, which the evaluator should have refused, is the fault
+/// `module-statement` (`module_statement_kind`).
+yir_module_statement :: (fn(stmt : &AstExpr, ctx : &EvalContext, ensures(g_counted >= old(g_counted))) -> unit)({
+  if(!yir_on(), {
+    return(());
+  });
+  match(
+    module_statement_kind(stmt, &ctx.expr_info_table),
+    .Nothing => (),
+    .Init => {
+      spec := BodySpec(
+        root : Rc.clone(stmt.*),
+        kind : BodyKind.Init,
+        name : initializer_name(stmt),
+        instance : String.new(),
+        fn_ty : t_unit(),
+        captures_ty : .None,
+        borrowed_captures : ArrayList(u32).new(),
+        std_path : ctx.std_path.clone()
+      );
+      _lower_and_count(&spec, &ctx.expr_info_table);
+    },
+    .Lost => {
+      _fault(&String.from("module-statement"), stmt, &lost_statement_text(), &token_position(&ast_expr_token(stmt)));
+      _count(String.from("refused"));
+    }
+  );
+});
 /// The dotted names under which the node `target` is written inside `e`,
 /// after `prefix`: the name a `::`, `:=` or `name : value` gives what it
 /// binds, and the type an `impl(T, …)` is for. `.None` when `target` is not
@@ -834,4 +876,4 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
   _lower_and_count(&spec, &ctx.expr_info_table);
 });
 export(YirMode, CountRow, yir_on, yir_set_mode, yir_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults, yir_counts, yir_report, yir_print_report);
-export(node_is_constant, lower_node, build_body, yir_body_evaluated);
+export(node_is_constant, lower_node, build_body, yir_body_evaluated, yir_module_statement);
