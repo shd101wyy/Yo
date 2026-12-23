@@ -1090,13 +1090,11 @@ export(main);
 
 ## 已知限制
 
-检查器在少数地方是保守的：它会拒绝一些安全的程序。每一处都是一个未关闭的 issue：
+检查器在少数地方是保守的：它会拒绝一些安全的程序：
 
 - 通过 `match` 绑定的重新指向让绑定和游标保持独占的时间比需要的更长：在重新指向之前使用该绑定，
-  或把写它的分支放在重新指向的分支之前
-  （`issues/2026-11-21-a-re-point-through-a-match-binding-keeps-the-binding-and-the-cursor-exclusive-longer-than-needed.md`）。
-- 指向不可变模块级绑定的局部引用在跨调用时被拒绝
-  （`issues/2026-11-11-decision-18-rule-3-rejects-a-call-while-a-local-borrows-an-unmarked-module-level-binding.md`）。
+  或把写它的分支放在重新指向的分支之前。
+- 指向不可变模块级绑定的局部引用在跨调用时被拒绝。
 
 检查器也有已知的漏洞：它会接受一些误用内存的安全程序。这些是编译器 bug，作为最高严重度的未关闭 issue 跟踪
 （[MEMORY_SAFETY.md](./MEMORY_SAFETY.md#这个模型不保证什么)）。当改动依赖借用规则时，请在
