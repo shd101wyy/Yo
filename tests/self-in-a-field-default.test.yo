@@ -1,0 +1,84 @@
+// `Self` in a struct field's default is the finished struct, each instance its
+// own, wherever a struct is built without the field
+// (issues/fixed/2026-12-23-self-in-a-struct-fields-default-is-an-empty-type.md).
+{ assert } :: import("std/assert");
+Plain :: struct(x : u64, (n : usize) ?= size_of(Self));
+Outer :: struct(inner : Plain, (n : usize) ?= size_of(Self));
+Wrapped :: newtype((n : usize) ?= size_of(Self));
+PairOf :: (fn(comptime(U) : Type) -> comptime(Type))(struct(x : U, y : U, (n : usize) ?= size_of(Self)));
+Named :: struct(x : u64, (n : usize) ?= Self.width(), (m : usize) ?= Self.DEPTH);
+impl(Named, width : (fn() -> comptime(usize))(usize(7)), DEPTH :: usize(9));
+WidthOf :: (fn(comptime(U) : Type) -> comptime(Type))(struct(x : U, (n : usize) ?= Self.width()));
+impl(generic(U : Type), WidthOf(U), width : (fn() -> comptime(usize))(size_of(U)));
+FieldType :: struct(x : u16, (n : usize) ?= size_of(Type.get_struct_fields(Self).get(usize(0)).field_type));
+// Two defaults, the first of them reading the second one's value.
+Chained :: struct(x : u64, (n : usize) ?= (Self(x : u64(1), n : usize(0)).m + usize(1)), (m : usize) ?= size_of(Self));
+Other :: struct(a : u8);
+impl(
+  Other,
+  build : (fn(self : &Self) -> usize)({
+    self;
+    Plain(x : u64(1)).n
+  })
+);
+impl(Plain, make : (fn() -> Self)(Self(x : u64(1))));
+SCALE :: usize(3);
+Scaled :: struct(x : u64, (n : usize) ?= (size_of(Self) * SCALE));
+Counted :: (fn(comptime(U) : Type) -> comptime(Type))(struct(x : U, (n : usize) ?= usize(3)));
+build_pair :: (fn(generic(T : Type), a : T, b : T) -> PairOf(T))(PairOf(T)(x : a, y : b));
+test("a plain struct's default sees its size", {
+  named := Plain(x : u64(1));
+  positional := Plain(u64(1));
+  assert(named.n == size_of(Plain));
+  assert(positional.n == size_of(Plain));
+  assert(named.n == usize(16));
+});
+test("a given value wins", {
+  h := Plain(x : u64(1), n : usize(5));
+  assert(h.n == usize(5));
+});
+test("a struct in a struct and a newtype", {
+  o := Outer(inner : Plain(x : u64(1)));
+  assert(o.inner.n == size_of(Plain));
+  assert(o.n == size_of(Outer));
+  assert(o.n == usize(24));
+  assert(Wrapped().n == size_of(usize));
+});
+test("each instance of a type constructor has its own default", {
+  wide := PairOf(u64)(x : u64(1), y : u64(1));
+  narrow := PairOf(u8)(x : u8(1), y : u8(1));
+  assert(wide.n == size_of(PairOf(u64)));
+  assert(narrow.n == size_of(PairOf(u8)));
+  assert(wide.n == usize(24));
+  assert(narrow.n == usize(16));
+});
+test("a generic function builds each instance", {
+  assert(build_pair(u64(1), u64(2)).n == usize(24));
+  assert(build_pair(u8(1), u8(2)).n == usize(16));
+});
+test("a default calls an associated function and reads a constant", {
+  h := Named(x : u64(1));
+  assert(h.n == usize(7));
+  assert(h.m == usize(9));
+  assert(WidthOf(u64)(x : u64(1)).n == usize(8));
+  assert(WidthOf(u8)(x : u8(1)).n == usize(1));
+});
+test("a default names another field's type", {
+  assert(FieldType(x : u16(1)).n == usize(2));
+});
+test("a default reads another field's default", {
+  h := Chained(x : u64(1));
+  assert(h.m == size_of(Chained));
+  assert(h.n == (size_of(Chained) + usize(1)));
+});
+test("the struct is built in another type's impl and in its own", {
+  assert(Other(a : u8(1)).build() == size_of(Plain));
+  assert(Plain.make().n == size_of(Plain));
+});
+test("a default reads its other names where the struct is declared", {
+  assert(Scaled(x : u64(1)).n == usize(48));
+});
+test("a type constructor's struct uses a default that does not name Self", {
+  assert(Counted(u64)(x : u64(1)).n == usize(3));
+  assert(Counted(u8)(x : u8(1)).n == usize(3));
+});
