@@ -843,33 +843,6 @@ note_rewritten_node_as :: (fn(id : ExprId, node : &AstExpr) -> unit)({
   _old_read := g_deref_read_calls.with_mut({ dr_id }(m) => m.insert(dr_id, true));
   ()
 });
-/// The transparent wraps (`unsafe(e)`) and the node each one's operand
-/// evaluated to, by id. A wrap is its operand under another id: the drops a
-/// block hangs on the wrap are the operand's, and its info is the operand's
-/// (`expr_info_table_set`, codegen's `get_expr_info`).
-(g_transparent_ids : RefCell(HashMap(ExprId, ExprId))) = RefCell(HashMap(ExprId, ExprId)).new(HashMap(ExprId, ExprId).new());
-/// Record `node`, the evaluated operand of the transparent wrap `id`, as what
-/// the wrap names. Unlike a written `.*` (`note_rewritten_node_as`), the wrap
-/// reads nothing: `r := unsafe(f(x))` binds the reference, as `r := f(x)`
-/// does.
-note_transparent_node :: (
-  fn(
-    id : ExprId,
-    node : &AstExpr,
-    // A node recorded as its own rewrite would never resolve further.
-    requires(id != ast_expr_id(node))
-  ) -> unit
-)({
-  rn_node := node.clone();
-  _old := g_rewritten_nodes.with_mut({ id, rn_node }(m) => m.insert(id, rn_node));
-  operand := ast_expr_id(node);
-  _old_id := g_transparent_ids.with_mut({ id, operand }(m) => m.insert(id, operand));
-  ()
-});
-/// The node the transparent wrap `id` stands for (`note_transparent_node`).
-transparent_operand_id :: (
-  fn(id : ExprId, ensures(match(r, .Some(o) => (o != id), .None => true))) -> (r : Option(ExprId))
-)(g_transparent_ids.with({ id }(m) => m.get(&id).copied()));
 /// `e` is a projection call a written `.*` reads (`g_deref_read_calls`).
 ast_call_is_deref_read :: (fn(e : &AstExpr) -> bool)(
   match(
@@ -926,18 +899,6 @@ ast_rewritten_node :: (fn(e : &AstExpr) -> AstExpr)({
   });
   match(_recorded_rewrite(e), .Some(r) => r, .None => Rc.clone(e.*))
 });
-/// The operand a transparent wrap evaluated to (`unsafe(e)`,
-/// `note_transparent_node`); any other node is returned as it is, a written
-/// `.*` over a call included.
-ast_transparent_node :: (
-  fn(e : &AstExpr, ensures(ast_expr_is_fn_call(e) || (ast_expr_id(&r) == ast_expr_id(e)))) -> (r : AstExpr)
-)(
-  match(
-    e,
-    Rc(.Atom(_, _)) => Rc.clone(e.*),
-    Rc(.FnCall(tn_id, _, _, _, _)) => if(transparent_operand_id(tn_id.*).is_some(), ast_rewritten_node(e), Rc.clone(e.*))
-  )
-);
 /// `e` as the evaluator rewrote it with its callee and arguments read the
 /// same way (`ast_rewritten_node`, one level down), for a reader that looks
 /// into a child without recursing through here: an emitter that takes a
@@ -3756,7 +3717,7 @@ export(desugar_if_calls, desugar_program_if_calls);
 
 export(expect_expr_to_be_fn_call_of);
 export(is_function_boundary_arrow);
-export(alloc_global_expr_id, next_global_expr_id, clone_expr_fresh_ids, cloned_expr_node_count, note_rewritten_node, note_rewritten_node_as, note_transparent_node, transparent_operand_id, ast_transparent_node, ast_call_is_deref_read, note_owner_deref, owner_deref_object, make_owner_deref_call, ast_rewritten_node, ast_rewritten_view);
+export(alloc_global_expr_id, next_global_expr_id, clone_expr_fresh_ids, cloned_expr_node_count, note_rewritten_node, note_rewritten_node_as, ast_call_is_deref_read, note_owner_deref, owner_deref_object, make_owner_deref_call, ast_rewritten_node, ast_rewritten_view);
 /// Wrap `body` in a synthetic `begin(body)` call when it is not already a
 /// `begin(...)` node. The wrap gives even a bare-atom body the begin
 /// machinery — in particular the begin-tail ownership pass, which a
@@ -4080,7 +4041,8 @@ _projection_tail :: (fn(e : &AstExpr, is_mut : bool, value : bool, mismatches : 
         new_ret := _projection_tail(&ret_arg, is_mut, value, mismatches);
         _with_arg(e, usize(0), &new_ret)
       },
-      // `unsafe(e)` is `e`: the wrap passes the position to its operand.
+      // `unsafe(&p.*)`: the wrap is transparent, so the place it yields is
+      // the result position (VERDICTS-112: the deref is the raw operation).
       ast_expr_is_fn_call_of(e, BF_UNSAFE, Option(usize).Some(usize(1))) => {
         un_arg := _bs_arg(e, usize(0));
         new_un := _projection_tail(&un_arg, is_mut, value, mismatches);

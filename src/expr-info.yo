@@ -39,8 +39,7 @@ pragma(Pragma.AllowUnsafe);
 {
   AstExpr,
   ExprId,
-  ast_expr_id,
-  transparent_operand_id
+  ast_expr_id
 } :: import("./expr.yo");
 { cloned_expr_node_count, ast_expr_token, ast_expr_strip_borrow_marker } :: import("./expr.yo");
 { Environment, Variable, expr_info_env_snapshot, snapshot_env, snapshot_ring_stats, get_variables_from_env, get_variables_from_env_after, env_common_prefix_len, get_variables_from_env_before, copy_env_frames, make_environment } :: import("./env.yo");
@@ -1811,16 +1810,6 @@ expr_info_table_set :: (fn(table : &ExprInfoTable, id : ExprId, info : &ExprInfo
     return(());
   });
   stored := Rc.clone(info);
-  // `unsafe(e)` is `e` under another id: what a caller writes on the wrap (a
-  // function body's scope-end drops) is the operand's too, which is the node
-  // codegen emits.
-  match(
-    transparent_operand_id(id),
-    .Some(operand) => table.data.*.with_mut({ operand, stored : Rc.clone(stored) }(m) => {
-      m.insert(operand, stored);
-    }),
-    .None => ()
-  );
   table.data.*.with_mut({ id, stored : Rc.clone(stored) }(m) => {
     m.insert(id, stored);
   })
