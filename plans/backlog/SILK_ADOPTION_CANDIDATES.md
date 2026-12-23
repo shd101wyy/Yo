@@ -1,6 +1,6 @@
 # What to take from Silk: adoption candidates checked against the tree
 
-> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** Nothing here has landed. SK10 (`yo test --timeout`) is on ROADMAP's v0.2.93 row. SK4's census ("count in v0.2.92") is on no roadmap row, and v0.2.92 was published with no result in the tree. SK13 and UNISON UN18 are one item (`issues/2026-12-17-an-unused-import-is-not-reported.md`).
+> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** Of the candidates, SK10 (`yo test --timeout`) has landed (v0.2.93); nothing else here has. SK4's census ("count in v0.2.92") is on no roadmap row, and v0.2.92 was published with no result in the tree. SK13 and UNISON UN18 are one item (`issues/2026-12-17-an-unused-import-is-not-reported.md`).
 
 > **Read 2026-12-22 ([`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** there is no v0.4.x. A slot below written "0.4", "0.4 or later" or "0.5+" is not a release: the item is unscheduled until [`ROADMAP`](../ROADMAP.md) names it, and a slot written "0.3.1" or "0.3.x" is the study's suggestion. A change that had to land "before the freeze or in 0.4" may land in 0.3.x under the roadmap's rule for a breaking change.
 
