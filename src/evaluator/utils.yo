@@ -18458,9 +18458,7 @@ written_place_takes_unnamed :: (
     return(false);
   });
   if(!is_body_parameter(&v, env) && param_capture_slot(v.*.id()).is_none(), {
-    steps := ArrayList(String).new();
-    _ := _pos_place_path(&ast_expr_strip_borrow_marker(place), &mut steps);
-    return(match(_pos_type_path_walk(&variable_slot_type(&v), &String.new(), &steps), .Some(e) => !_path_names_a_declared_field(&e.path), .None => true));
+    return(!_local_place_is_declared(&v, place, ctx));
   });
   match(
     _written_part(&v, &Option(AstExpr).Some(Rc.clone(place)), false, env, ctx),
@@ -18471,6 +18469,40 @@ written_place_takes_unnamed :: (
     .Unknown => (_lend_crosses_raw_pointer(place, ctx) && match(param_part_slot(&v, env, ctx), .Some(slot) => _writes_open_variable(&slot), .None => false))
   )
 });
+/// The place `place` of the local `v` lies in a field that a struct declares,
+/// at a type no type argument gives: `l.text`, and `xs(i).text` or `l.xs(i)`,
+/// whose element is judged by its own type and then its collection.
+_local_place_is_declared :: (
+  fn(v : &Variable, place : &AstExpr, ctx : &EvalContext, ensures(!r || !ast_expr_is_atom(place))) -> (r : bool)
+)({
+  steps := ArrayList(String).new();
+  at := ast_expr_strip_borrow_marker(place);
+  if(_pos_place_path(&at, &mut steps).is_some(), {
+    return(_part_is_declared(&variable_slot_type(v), &steps));
+  });
+  below := ArrayList(String).new();
+  (cur : AstExpr) = ast_rewritten_node(&at);
+  while(ast_expr_is_fn_call_of(&cur, BF_DOT, Option(usize).Some(usize(2))), {
+    match(
+      Rc.clone(cur),
+      Rc(.FnCall(_, _, Rc(d_args), _, _)) => {
+        match(d_args.get(usize(1)).cloned(), .Some(f) => below.insert(usize(0), ast_expr_token(&f).*.value.*.clone()), .None => ());
+        cur = match(d_args.get(usize(0)).cloned(), .Some(o) => ast_rewritten_node(&ast_expr_strip_borrow_marker(&o)), .None => return(true));
+      },
+      Rc(.Atom(_, _)) => return(true)
+    );
+  });
+  if(!_is_subscript_place(&cur, ctx), {
+    return(true);
+  });
+  element := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&cur)), .Some(ci) => ci.ty(), .None => return(true));
+  _part_is_declared(&element, &below) || match(&cur, Rc(.FnCall(_, collection, _, _, _)) => (!ast_expr_is_atom(&collection.*) && recur(v, &collection.*, ctx)), Rc(.Atom(_, _)) => true)
+});
+/// `_path_names_a_declared_field` for the part `steps` of the type `ty`. What
+/// the type does not reach lies behind a raw pointer.
+_part_is_declared :: (fn(ty : &TypeValue, steps : &ArrayList(String), ensures(!r || (steps.len() > usize(0)))) -> (r : bool))(
+  match(_pos_type_path_walk(ty, &String.new(), steps), .Some(e) => _path_names_a_declared_field(&e.path), .None => false)
+);
 /// The part at `path` (`_PosEnd.path`) is written by a nominal's own
 /// declaration: a field's name is on the way, not only references (`*`), type
 /// arguments (`<0>`) and a tuple's positions (`.0`).
