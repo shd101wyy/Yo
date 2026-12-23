@@ -1,15 +1,22 @@
 // expect: accept
-// A local that copies a reference out of `b`, wrapped, holds what `b` holds, never its own slot.
+// A local that copies the inner reference of a payload, wrapped, holds `q`, never its own slot.
 { println } :: import("std/fmt");
-_put :: (fn(generic(p : Origin, q : Origin), a : &mut Option(&(i32, p)), b : &mut&(i32, p)) -> unit)({
-  t := b.*;
-  a.* = .Some(t);
+W :: (fn(comptime(E) : Type) -> comptime(Type))(enum(S(v : E), N));
+_put :: (fn(generic(p : Origin, q : Origin, r : Origin), a : &mut Option(&(i32, q)), s : W(&(&(i32, q), r))) -> unit)({
+  match(
+    s,
+    .S(v) => {
+      t := v.*;
+      a.* = .Some(t);
+    },
+    .N => ()
+  );
 });
 main :: (fn() -> unit)({
   x := i32(7);
-  mut(r) := &x;
-  mut(out) := Option(&i32).None;
-  _put(&mut out, &mut r);
+  inner := &x;
+  mut(out) := Option(&(i32, (x, inner))).None;
+  _put(&mut out, W(& &i32).S(&inner));
   match(out, .Some(v) => println(`${v.*}`), .None => println("none"));
 });
 export(main);

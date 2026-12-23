@@ -1,0 +1,25 @@
+// expect: E0923
+// A call handed the inner reference of a payload returns it: it still holds `q`.
+{ println } :: import("std/fmt");
+W :: (fn(comptime(E) : Type) -> comptime(Type))(enum(S(v : E), N));
+_id :: (fn(generic(x : Origin), v : &(i32, x)) -> &(i32, x))(v);
+_put :: (fn(generic(p : Origin, q : Origin, r : Origin), a : &mut&(i32, p), s : W(&(&(i32, q), r))) -> unit)({
+  match(
+    s,
+    .S(v) => {
+      a.* = _id(v.*);
+    },
+    .N => ()
+  );
+});
+main :: (fn() -> unit)({
+  x := i32(7);
+  mut(out) := &x;
+  {
+    y := i32(8);
+    inner := &y;
+    _put(&mut out, W(& &i32).S(&inner));
+  };
+  println(`${out.*}`);
+});
+export(main);

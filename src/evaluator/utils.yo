@@ -12471,14 +12471,8 @@ _origin_of_into :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, out
   });
   // R-READ of a reference payload binding (the read rule, R1): the value is
   // the reference the scrutinee held, so it holds what the scrutinee's
-  // references held (R-DEREF), not the binding's own place. `r.*` of a
-  // binding of a reference to a reference is the inner reference, one level
-  // further down (`.Some(r.*)` with `r : &(&T)`); of any other binding it is
-  // the place `r` refers to, lent, which points where `r` does.
+  // references held (R-DEREF), not the binding's own place.
   if(ast_expr_is_atom(&stripped) && is_reference_read(ast_expr_id(&stripped)), {
-    if(_reads_inner_reference(&stripped, env) && _deref_read_held_into(&stripped, env, ctx, out), {
-      return(());
-    });
     match(
       _ref_payload_held_of(&stripped, env),
       .Some(held) => {
@@ -12840,8 +12834,8 @@ _origin_of_into :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, out
 });
 /// What the value `e` reads out of storage holds, an element `xs(i)` or the
 /// reference behind a `b.*`: what is held there (`_origin_held_into`); through
-/// a local that is a reference, what its referents hold, one level further
-/// down for each `.*` (R-DEREF). Never the place read through.
+/// a reference binding with known referents, what those hold (R-DEREF).
+/// Never the place read through.
 _stored_read_held_into :: (
   fn(
     e : &AstExpr,
@@ -12862,42 +12856,26 @@ _stored_read_held_into :: (
     _place_chain_root_atom(&through),
     .Some(root) => match(
       get_variables_from_env(env, ast_expr_token(&root).*.value.*.clone()).last().cloned(),
-      .Some(rv) => {
-        if(rv.*.is_parameter(), {
+      .Some(rv) => cond(
+        rv.*.is_parameter() => {
           if(is_field, _origin_held_into(e, env, ctx, out), _origin_held_into(&through, env, ctx, out));
           return(());
-        });
-        // A reference binding, or a by-value local whose value is a reference
-        // (a consuming `match`'s payload).
-        steps := ArrayList(String).new();
-        _ := _pos_place_path(e, &mut steps);
-        (held : ArrayList(OriginRootPlace)) = ArrayList(OriginRootPlace).new();
-        if((variable_is_reference_binding(&rv) || ((steps.get(usize(0)).cloned() == Option(String).Some(String.from("*"))) && t_slot_is_borrow(&variable_value_type(&rv)))) && _deref_read_held_into(&root, env, ctx, &mut held), {
-          (si : usize) = usize(1);
-          while((si < steps.len()) && (steps(si) == "*"), si = (si + usize(1)), {
-            below := ArrayList(OriginRootPlace).new();
-            _referents_held_into(&held, &root, env, ctx, &mut below);
-            held = below;
-          });
-          (hi : usize) = usize(0);
-          while(hi < held.len(), hi = (hi + usize(1)), {
-            _origin_push(held(hi).clone(), out);
-          });
-          return(());
-        });
-      },
+        },
+        (variable_is_reference_binding(&rv) && _deref_read_held_into(&root, env, ctx, out)) => return(()),
+        true => ()
+      ),
       .None => ()
     ),
     .None => ()
   );
   _origin_held_into(&through, env, ctx, out);
 });
-/// The atom `r`, at a deref site, is the `r.*` of a binding of a reference to a
-/// reference.
+/// The atom `r`, at a deref site, is the `r.*` of a local binding of a reference
+/// to a reference.
 _reads_inner_reference :: (fn(r : &AstExpr, env : &Environment, ensures(!o || is_reference_deref_site(ast_expr_token(r)))) -> (o : bool))(
   is_reference_deref_site(ast_expr_token(r)) && match(
     get_variables_from_env(env, ast_expr_token(r).*.value.*.clone()).last().cloned(),
-    .Some(v) => (variable_is_reference_binding(&v) && t_slot_is_borrow(&t_slot_pointee(&variable_slot_type(&v)))),
+    .Some(v) => (!v.*.is_parameter() && (variable_is_reference_binding(&v) && t_slot_is_borrow(&t_slot_pointee(&variable_slot_type(&v))))),
     .None => false
   )
 );
@@ -13154,6 +13132,13 @@ _origin_of_reference_arg_into :: (fn(e : &AstExpr, is_mut : bool, env : &Environ
 /// type's spelled origin names (`_origin_names_into`), none for a field
 /// declared over `static` alone, else the receiver's origin.
 _origin_field_into :: (fn(node : &AstExpr, fi : &ExprInfo, env : &Environment, ctx : &EvalContext, out : &mut ArrayList(OriginRootPlace)) -> unit)({
+  // `v.*` of a local binding of a reference to a reference (a `match` payload
+  // `v : &(&T)`), as a call's argument: the node is still the written one, its
+  // rewrite the name `v`. The value is the inner reference (R-DEREF).
+  written := ast_rewritten_node(node);
+  if(ast_expr_is_atom(&written) && (_reads_inner_reference(&written, env) && _deref_read_held_into(&written, env, ctx, out)), {
+    return(());
+  });
   // A reference field read as the place it refers to (N1e-2) carries its
   // reference type beside the node; else the node's own type.
   f_ty := match(reference_field_read_type(ast_expr_id(node)), .Some(rt) => rt, .None => Rc.clone(fi.ty()));
@@ -13222,36 +13207,6 @@ _origin_field_into :: (fn(node : &AstExpr, fi : &ExprInfo, env : &Environment, c
     Rc(.Atom(_, _)) => ()
   );
 });
-/// What the places `referents`, which the reference `r` points at, hold.
-_referents_held_into :: (
-  fn(
-    referents : &ArrayList(OriginRootPlace),
-    r : &AstExpr,
-    env : &Environment,
-    ctx : &EvalContext,
-    out : &mut ArrayList(OriginRootPlace),
-    // `out` only grows.
-    ensures(out.len() >= old(out.len()))
-  ) -> unit
-)({
-  (ri : usize) = usize(0);
-  while(ri < referents.len(), ri = (ri + usize(1)), {
-    match(
-      referents.get(ri).cloned(),
-      .Some(rp) => {
-        before := out.len();
-        _holder_roots_named_into(rp.place.root_name.clone(), &rp.place.root_decl, out);
-        _holder_live_join_roots_into(&rp.place.root_name, &rp.place.root_decl, &ast_expr_token(r), out);
-        match(
-          get_variables_from_env(env, rp.place.root_name.clone()).last().cloned(),
-          .Some(pv) => if(pv.*.is_parameter(), _param_held_into(&pv, &rp.place.steps, &_place_text(r), env, ctx, out), if(out.len() == before, _origin_push(rp.clone(), out))),
-          .None => if(is_held_origin_root(&rp.place.root_name), _held_origin_deref_into(&rp, env, ctx, out), if(out.len() == before, _origin_push(rp.clone(), out)))
-        );
-      },
-      .None => ()
-    );
-  });
-});
 /// What the value read through the reference binding `r` (`r.*`, the atom
 /// `r` at a deref site) holds, when its referents are known: the entries of
 /// each place `r` refers to (its reference payload's held set, else its
@@ -13294,7 +13249,23 @@ _deref_read_held_into :: (
     });
     return(_type_held_origins_into(&t_slot_pointee(&variable_slot_type(&rt_v)), r, env, out));
   });
-  _referents_held_into(&referents, r, env, ctx, out);
+  (ri : usize) = usize(0);
+  while(ri < referents.len(), ri = (ri + usize(1)), {
+    match(
+      referents.get(ri).cloned(),
+      .Some(rp) => {
+        before := out.len();
+        _holder_roots_named_into(rp.place.root_name.clone(), &rp.place.root_decl, out);
+        _holder_live_join_roots_into(&rp.place.root_name, &rp.place.root_decl, &ast_expr_token(r), out);
+        match(
+          get_variables_from_env(env, rp.place.root_name.clone()).last().cloned(),
+          .Some(pv) => if(pv.*.is_parameter(), _param_held_into(&pv, &rp.place.steps, &_place_text(r), env, ctx, out), if(out.len() == before, _origin_push(rp.clone(), out))),
+          .None => if(is_held_origin_root(&rp.place.root_name), _held_origin_deref_into(&rp, env, ctx, out), if(out.len() == before, _origin_push(rp.clone(), out)))
+        );
+      },
+      .None => ()
+    );
+  });
   true
 });
 /// The origins the type `ty` of the value read through the reference binding
@@ -16100,11 +16071,6 @@ _pos_place_path :: (fn(e0 : &AstExpr, steps : &mut ArrayList(String)) -> Option(
             .Some(pp_recv) => match(
               recur(&pp_recv, steps),
               .Some(root) => {
-                // `s.*.*`: the inner `s.*` is rewritten to the name (N1e-1), and
-                // the outer `*` reads what it refers to.
-                if((steps.len() == usize(0)) && (is_reference_deref_site(&ast_expr_token(&root)) && ast_expr_is_atom_of(&pp_lbl, "*")), {
-                  steps.push(String.from("*"));
-                });
                 steps.push(ast_expr_token(&pp_lbl).*.value.*.clone());
                 if(is_reference_deref_site(&ast_expr_token(&pp_lbl)) && (ast_expr_token(&pp_lbl).*.value.* != "*"), {
                   steps.push(String.from("*"));
