@@ -4,6 +4,13 @@
 
 > **Amended 2026-12-21 (maintainer; PROOF_KERNEL K-D2, K-D7):** `yo verify`, the verification pragmas and Z3 in the product are gone at PROOF_KERNEL K0. V4, the premise list of §2, §5.1, §5.4, P3, §7's last row and §9 are rewritten for that: a contract is a run-time check until K6, and then `yo check` and `yo build` prove on the kernel path. The architecture of §4 and the rungs P0 to P4 stand. P3 no longer builds an encoder: PROOF_KERNEL K4 owns it.
 
+> **Amended 2026-12-23 (issue #2681; [`LOWERED_IR.md`](LOWERED_IR.md) L-D2):** Core Yo is not a form of its own.
+> It is the fragment of the lowered form LIR that has a Lean specification, and LIR is what the C emitter is to
+> print. So P1 builds no printer (§4, P1), P2's checker grows from LIR's validator (P2), P4 has two preconditions
+> and says that it is outside 0.3.x (P4), question 2 of §11 is answered by LOWERED_IR's gate, and three references
+> are added. The verdicts have registry rows now: `PROVEN_CORE.V1`, `V2` and `V4`. V1 to V4, the claim of §2 and
+> the rungs stand.
+
 **Status: DECIDED 2026-11-13 — backlog. Nothing here starts before VALUES_BY_DEFAULT
 closes (v0.2.79).** The maintainer set the goal ("Yo should be fully proven: compiler
 correctness proved end to end") and accepted the four verdicts in §1. This is a
@@ -101,7 +108,13 @@ binary
   evaluation, monomorphization and the borrow check: first-order, monomorphic, with
   every clone, drop, move and borrow explicit. VBD makes that form natural (decisions
   17, 42, 43, 48: explicit clones, values, origins, deterministic `Drop`). Yo has no
-  such IR today.
+  such IR today. **It is a fragment of LIR** ([`LOWERED_IR.md`](LOWERED_IR.md), amended
+  2026-12-23): LIR is the whole lowered program, which the loan-facts pass reads from
+  v0.3.1 and every emitter is to print; Core is the part of it this plan gives a Lean
+  specification, first the bodies whose statements are assignments, borrows, aggregates,
+  direct calls, drops, storage ends, checks and jumps over integers, structs, enums,
+  tuples, arrays, `&`/`&mut` and `Box`. Nothing lowers a body a second time to make Core.
+  [`DIRECT_WASM_BACKEND.md`](DIRECT_WASM_BACKEND.md) D3 names the same form.
 - **The Core checker** re-validates the evaluator's output. The pattern is Lean's own
   (an untrusted elaborator in front of a small kernel) and GHC's Core Lint. An
   evaluator soundness bug then has two outcomes: Core the checker rejects, or Core that
@@ -229,10 +242,10 @@ exit gate. All rungs are after VBD.
 | Rung | What is built | Sentence it licenses | Compiler change |
 | --- | --- | --- | --- |
 | **P0** | The ownership and origin rules as Lean judgments on a small calculus, a reference checker, and a reference evaluator that is stuck on a use of freed or dead memory | "Yo's borrow rules have an executable specification, and the compiler agrees with it on N generated programs." | none |
-| **P1** | `--emit-core` for the verifier's subset; the Lean evaluator run against the compiled binary in CI | "For the programs in the Core fragment, the compiled binary and the reference evaluator agree on every observed result." | a Core printer beside codegen |
+| **P1** | `--emit-core` for the verifier's subset; the Lean evaluator run against the compiled binary in CI | "For the programs in the Core fragment, the compiled binary and the reference evaluator agree on every observed result." | none of its own: `--emit-core` is LIR's dump (LOWERED_IR L3) restricted to the fragment. *It read "a Core printer beside codegen"* |
 | **P2** | The Core checker (in Yo, in the compiler) and the soundness proof of its Lean definition | "Every accepted program in the fragment has a Core form validated by a checker proved memory-safe." | the checker pass |
 | **P3** | The Core-level statement of a contract, by a functional export of Core functions to Lean, and PROOF_KERNEL K4's propositions checked against it. K4 owns the encoder; this rung builds none | "The propositions Yo proves are cross-checked against an independent definition of what a contract means." | an exporter |
-| **P4** | Validation of the emitted C against Core, per compilation | the sentence of §2 | a validator |
+| **P4** | Validation of the emitted C against Core, per compilation. Outside 0.3.x ([`ROADMAP`](../ROADMAP.md), "Not in 0.3.x"), and only after the C emitter prints LIR (LOWERED_IR L7) | the sentence of §2 | a validator |
 
 ### P0 — the borrow rules, specified (first rung, v0.2.80 or later)
 
@@ -256,22 +269,34 @@ exit gate. All rungs are after VBD.
 
 ### P1 — Core Yo exists, and it is executable
 
-- A Core printer walks the evaluated tree the way `vc.yo` does, for the verifier's
-  subset first ([`FORMAL_VERIFICATION.md`](FORMAL_VERIFICATION.md) "The verifiable
-  subset"). Codegen does not consume Core yet.
+- **No printer of its own (amended 2026-12-23).** `--emit-core` prints the LIR bodies
+  that lie in the fragment, in LIR's dump format, and reports for every other body the
+  first statement that falls outside it. The fragment starts at the verifier's subset
+  ([`FORMAL_VERIFICATION.md`](FORMAL_VERIFICATION.md) "The verifiable subset"). *It read:
+  "A Core printer walks the evaluated tree the way `vc.yo` does … Codegen does not consume
+  Core yet."* A printer beside codegen would have been one more reader of the tree that
+  nothing forces to agree with the others, which is §3's fault.
+- **Until LOWERED_IR L7 the C is not printed from LIR**, so the differential below is
+  the only thing that ties Core to the binary, and it is a test of observed results, not
+  a proof. P2's sentence has the same limit until then.
 - The differential: for each test program in the fragment, the Lean evaluator's result
   against the compiled binary's. Expected results are written independently and are
   never recorded from compiler output.
 - *Judgment:* re-basing `vc.yo` and then codegen on Core is the real fix for the
   three-readers problem of §3. It is a large refactor, and this rung measures whether it
-  is worth it by counting the disagreements the differential finds.
+  is worth it by counting the disagreements the differential finds. *Since 2026-12-23
+  that refactor is [`LOWERED_IR.md`](LOWERED_IR.md)'s stages L4 to L9, and its go or
+  no-go is that plan's gate (§8.3), read from the loan-facts pass's nightly data. The
+  differential's count is one more input to it when P1 exists.*
 - **Exit:** the differential is a CI job; the fragment's coverage of `tests/` is a
   re-derived number.
 
 ### P2 — the checker and its proof
 
 - The checker is written in the safe value subset of Yo, so that P3's exporter can
-  translate it and the two copies can be compared mechanically.
+  translate it and the two copies can be compared mechanically. It grows from LIR's
+  validator (LOWERED_IR §7: the typing of places and statements, storage, moves, and
+  "dropped once") and from the loan-facts solver, restricted to the fragment.
 - Soundness: a checked Core program is never stuck under the reference evaluator.
 - **Exit:** the proof is checked by the Lean kernel with no `sorry`, no `native_decide`
   and only the three standard axioms; the in-compiler checker and the reference checker
@@ -305,9 +330,23 @@ exit gate. All rungs are after VBD.
 ### P4 — Core to C
 
 - Research-grade. A Clight semantics in Lean 4 exists but is experimental.
+- **Not in 0.3.x.** [`ROADMAP`](../ROADMAP.md) lists "C validated against the source for
+  each compilation" under "Not in 0.3.x", and until it lands the run-time assert is the
+  only check on the emitted C.
 - **Trigger:** P2 is green and the P1 differential has been quiet for two releases.
   Until then the C leg is a named premise, guarded by the differential and the
   sanitizer batteries.
+- **Two preconditions (added 2026-12-23, issue #2681).** (1) The C emitter prints LIR
+  (LOWERED_IR L7). A validator checks one artefact against another; if the C came from
+  one lowering and the Core from a second, it would first have to show that the two
+  describe one program, which is a proof about the compiler that V1 rules out. (2) P3's
+  check has passed over the whole corpus of the fragment, not a sample: after P4 every
+  result rests on the exporter.
+- **How the validator's own results are certified is decided at the trigger.** The
+  candidate is P2's arrangement (§5.3): a checker written in Yo inside the compiler, and
+  a reference copy that is the Lean definition its soundness proof is about. A kernel
+  that evaluates a checker definition on every build would put the kernel's evaluation
+  speed on the build path (PROOF_KERNEL §8, question 2).
 
 ## 7. Where specifications and proofs live
 
@@ -389,7 +428,10 @@ exist ([`SELF_VERIFICATION.md`](SELF_VERIFICATION.md), "The vacuity gate" and "T
 
 1. **How large is the first Core fragment?** The verifier's subset is the proposal. P1
    measures what share of `tests/` it covers.
-2. **Does codegen move onto Core?** Decided by P1's disagreement count, not now.
+2. **Does codegen move onto Core?** *Answered 2026-12-23:* onto LIR, of which Core is a
+   fragment, through the gate of [`LOWERED_IR.md`](LOWERED_IR.md) §8.3.
+   [`DIRECT_WASM_BACKEND.md`](DIRECT_WASM_BACKEND.md) W2 was the other plan that moved it.
+   *It read "Decided by P1's disagreement count, not now."*
 3. **Effects and async in Core.** A handler that resumes needs a monadic encoding.
    Deferred until a fragment that needs it is proposed.
 4. **Who owns P0, and in which release does it start?** It needs the origin rules
@@ -402,6 +444,13 @@ exist ([`SELF_VERIFICATION.md`](SELF_VERIFICATION.md), "The vacuity gate" and "T
 - CompCert and CakeML: the two ways a verified compiler closes the gap between proved
   definitions and the running binary.
 - Translation validation: Pnueli, Siegel and Singerman, TACAS 1998.
+- Proof-carrying code, the named form of §4's architecture (an untrusted producer, a small
+  trusted checker, a proof shipped with the code): Necula and Lee, "Safe Kernel Extensions
+  Without Run-Time Checking", OSDI 1996; Necula, "Proof-Carrying Code", POPL 1997. With a
+  proof assistant's kernel as the checker: Appel, "Foundational Proof-Carrying Code", LICS
+  2001.
+- The alternative this plan declines, priced in-tree: verifying the lowered code against a
+  restated contract, [`../reference/MATCHING_LOGIC_RESEARCH.md`](../reference/MATCHING_LOGIC_RESEARCH.md) §5.
 - A Clight semantics in Lean 4 (experimental): <https://github.com/Certora/clean>.
 - In-tree: `scripts/origins-gen.py`, `scripts/origins-diff-rustc.sh`,
   `src/verifier/vc.yo`.

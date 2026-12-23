@@ -44,21 +44,21 @@ assert(Color(u8(255), u8(0), u8(0)) == Color(u8(255), u8(0), u8(0)), "same color
 Shape :: enum(Circle(radius : i32), Rect(w : i32, h : i32));
 derive(Shape, Eq(Shape));
 
-assert(.Circle(i32(5)) == .Circle(i32(5)), "same circle");
+assert(Shape.Circle(i32(5)) == .Circle(i32(5)), "same circle");
 ```
 
 ### Hash
 
-生成 `hash(self, hasher)` —— Rust 风格的 `Hash` 方法，把值的"身份"字节喂给任意 `Hasher`。结构体按声明顺序喂入每个字段；枚举先喂入变体序号（`u64`），再喂入该变体的字段。具体算法由 hasher 决定：`HashMap`/`HashSet` 使用 SipHash-1-3（`std/hash` 的 `DefaultHasher`），`hash_one(value)` 用它对单个值求哈希。
+生成 `hash(self, &mut hasher)` —— Rust 风格的 `Hash` 方法，把值的"身份"字节喂给任意 `Hasher`。结构体按声明顺序喂入每个字段；枚举先喂入变体序号（`u64`），再喂入该变体的字段。具体算法由 hasher 决定：`HashMap`/`HashSet` 使用 SipHash-1-3（`std/hash` 的 `DefaultHasher`），`hash_one(value)` 用它对单个值求哈希。
 
 ```yo
 { hash_one, DefaultHasher } :: import("std/hash");
 derive(Point, Hash);
 // Point 现在实现了 Hash 特征
 h := hash_one(Point(i32(1), i32(2))); // 单个值 → u64
-hasher := DefaultHasher.new(); // 或把多个值流式喂进同一个 hasher
-Point(i32(1), i32(2)).hash(hasher);
-Point(i32(3), i32(4)).hash(hasher);
+mut(hasher) := DefaultHasher.new(); // 或把多个值流式喂进同一个 hasher
+Point(i32(1), i32(2)).hash(&mut hasher);
+Point(i32(3), i32(4)).hash(&mut hasher);
 combined := hasher.finish();
 ```
 
@@ -144,7 +144,7 @@ derive(Shape, Eq(Shape), Clone, Debug);
 
 ## 要求
 
-结构体或枚举中的每个字段类型必须已经实现了要派生的特征。例如，要 `derive(Point, Eq(Point))`，类型 `i32`（用于 `x` 和 `y`）必须实现 `Eq`。内建类型（`i32`、`u8`、`bool`、`str`、`String` 等）实现了所有标准特征。
+结构体或枚举中的每个字段类型必须已经实现了要派生的特征。例如，要 `derive(Point, Eq(Point))`，类型 `i32`（用于 `x` 和 `y`）必须实现 `Eq`。整数类型和 `bool` 实现了全部七个可派生的特征，`f32` 与 `f64` 实现除 `Hash` 之外的，`String` 实现除 `Copy` 之外的。
 
 可以出现在字段中的 std 类型实现了五个需要字段类型的可派生特征（`Eq`、`Ord`、`Hash`、`Default`、`Debug`）中的下列几个，并且都要求其元素、键和值类型也实现该特征：
 
@@ -200,7 +200,7 @@ export(main);
 
 上面的要求对容器同样适用：`ArrayList` 实现了 `Eq`、`Ord`、`Hash`、`Clone`、`Display` 和 `Debug`，所以这些特征都可以为 `Node` 派生。缺少某个特征的容器会阻止持有它的类型派生该特征：`HashSet` 没有 `Ord`，所以带有 `HashSet` 字段的类型不能派生 `Ord`。
 
-在这种形态上同样可以派生 `Clone`：`derive(Node, Clone)` 让克隆得到自己的 `children` 列表，而直接复制一个 `Node` 则通过句柄共享这个列表。
+在这种形态上同样可以派生 `Clone`：`derive(Node, Clone)` 让克隆得到自己的 `children` 列表。没有它，`Node` 只能被移动。
 
 ## 需要手写 `impl` 的特征
 

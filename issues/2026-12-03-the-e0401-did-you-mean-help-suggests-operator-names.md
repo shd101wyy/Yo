@@ -67,3 +67,18 @@ help: run `yo explain E0401` for more information
 ```
 
 The `_` case needs its own help line, not only the candidate filter above: `_` is a pattern wildcard and a binder, never an expression, so the help should say "`_` is not an expression; name a binding" (a typed hole, N4 in `plans/backlog/LANGUAGE_FEATURE_CANDIDATES.md` "2026-12-16 gap audit", replaces the message once `todo()` exists). The cli-case of the Test section above gains a row for `_`.
+
+## Seen again 2026-12-23: a far identifier, joined to the right import
+
+A probe of `plans/backlog/BLOOD_ADOPTION_CANDIDATES.md` (§8 F6) used `panic` without importing it. A stage 1 of develop (reports `yo 0.2.92`):
+
+```text
+error[E0401]: Variable "panic" not found.
+   --> p3-first-or-add.yo:19:14
+   |
+19 |     .None => panic("pushed above")
+   |              ^^^^^
+help: did you mean "Sync"? import it: `{ panic } :: import("std/assert");`
+```
+
+Two things. The suggestion is an identifier this time, but one far from `panic`, so the filter this issue proposes needs a distance bound as well as "starts like an identifier". And the two halves of the help disagree: the import that follows the colon is the right repair, for `panic`, while the sentence before it names `Sync`. When an export of that exact name exists in std, the help should offer the import alone.

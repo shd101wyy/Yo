@@ -9,7 +9,10 @@ Nothing here changes what the design accepts; it changes where the compiler deci
 
 **New accepted surface waits (2026-12-22, VERDICTS-130):** nothing widens what origins accept until step B3 of
 VERDICTS-130 runs: a loan-facts pass, nightly beside the checker, as its second opinion. P1b-2, P4 to P7, the rest of P2,
-the rest of N2 (`REFERENCES_AND_ORIGINS.md`) and Origin projection (GitHub #2404) wait for it.
+the rest of N2 (`REFERENCES_AND_ORIGINS.md`) and Origin projection (GitHub #2404) wait for it. The pass's design (its
+facts, the lowering of each node kind, the solver's rules, its two ledgers) is
+[`LOAN_FACTS_PASS.md`](LOAN_FACTS_PASS.md), step B0; when the pass decides (B4), §3's five functions stay as the
+rules and run on its facts.
 
 Maintainer goals (2026-11-07): "I want Yo's origin model to have the same expressiveness as Rust and I want Yo's
 borrow checker to be 'complete' without holes."
