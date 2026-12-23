@@ -26,7 +26,8 @@
 //!
 //! **A result that is a reference** is stored in a temporary `t`. Where the
 //! node is typed as the place, the call names `t.*`; where it is typed as
-//! the reference, `t` is its value.
+//! the reference, `t` is its value. A slot for the reference itself
+//! (`Lower.wants_reference`) takes the call's result with no temporary.
 //!
 //! **The boundary with `builtins`** (this file imports `builtins.yo`, never
 //! the reverse):
@@ -417,6 +418,16 @@ _emit_call :: (
     through,
     .None => lx.deliver_rvalue(node, rv, want),
     .Some(step) => {
+      // The reference itself is wanted: no temporary between.
+      into := match(want, .Into(dest) => Option(PlaceId).Some(dest), _ => Option(PlaceId).None);
+      match(
+        into,
+        .Some(dest) => if(t_slot_is_borrow(&slot) && lx.wants_reference(node, dest), {
+          _d := lx.assign(dest, rv, p);
+          return(.Ok(Lowered.Done));
+        }),
+        .None => ()
+      );
       t := lx.temp(&slot, &ast_expr_token(node));
       at := lx.b.place_of(t);
       _s := lx.assign(at, rv, p);
@@ -875,7 +886,7 @@ _call_closure :: (
     }
   );
   operands := try(_lower_args(lx, args, &sig.slots, &mut lends));
-  got := try(_emit_call(lx, node, Callee.Closure(trait_ : trait_, recv : recv, sig : sig.ty), &operands, &sig.result, &lends, want));
+  got := try(_emit_call(lx, node, Callee.Closure(trait_ : trait_, recv : recv, sig : Rc.clone(sig.ty)), &operands, &sig.result, &lends, want));
   try(_release_callee(lx, node));
   .Ok(got)
 });
