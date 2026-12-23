@@ -26,6 +26,7 @@ pragma(Pragma.AllowUnsafe);
   BK_RETURN,
   BK_BREAK,
   BK_WHILE,
+  while_code_args,
   BF_DROP,
   BK_ASSIGN,
   BK_INIT_ASSIGN,
@@ -58,6 +59,8 @@ pragma(Pragma.AllowUnsafe);
   expr_info_early_return_only_deferred_drop_expressions,
   expr_info_is_anonymous_function_definition,
   expr_info_is_compile_time_only_assignment,
+  expr_info_comptime_unrolled_bodies,
+  expr_info_comptime_unrolled_steps,
   expr_info_lowered_to,
   lookup_lowering,
   expr_info_set_capture_type,
@@ -763,6 +766,85 @@ _flush_unjoined_exits :: (fn(ctx : &EvalContext) -> Result(unit, AnyError))({
   match(xs.get(usize(0)).cloned(), .Some(u) => try(reject_unjoined_scoped_handle(&u.v, &scoped_handle_exit_phrase(&u.exit), ast_expr_token(&u.exit), ctx)), .None => ());
   .Ok(())
 });
+/// Whether evaluating `e` reached the node at the token `t`: a node of an arm
+/// decided against at compile time has no `ExprInfo`.
+_m3_evaluated_token :: (fn(e : &AstExpr, t : &Token, ctx : &EvalContext, ensures(!reached || expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)).is_some() || !ast_expr_is_atom(e))) -> (reached : bool))({
+  tok := ast_expr_token(e);
+  if(_m3_tokens_comparable(&tok, t) && (tok.*.character == t.*.*.character) && expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)).is_some(), {
+    return(true);
+  });
+  match(
+    e,
+    Rc(.FnCall(_, func, Rc(args), _, _)) => {
+      if(_m3_evaluated_token(&func.*, t, ctx), {
+        return(true);
+      });
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        if(match(args.get(i).cloned(), .Some(a) => _m3_evaluated_token(&a, t, ctx), .None => false), {
+          return(true);
+        });
+      });
+      false
+    },
+    Rc(.Atom(_, _)) => false
+  )
+});
+/// The copies (each iteration's body, then its step) of the `while` call `e`,
+/// unrolled at compile time, in which an exit may still own a value moved at
+/// `consumed`; `.None` for a loop that is not unrolled. With `steps_only`, the
+/// steps alone. The copies share the source positions the exits are ordered
+/// by, so a move inside the loop ends the list with the copy that made it; a
+/// move no copy shows (the end of a branch stands for it) leaves the first.
+/// Walking the written body alone, an exit in a later copy got no drop
+/// (issues/fixed/2026-12-24-an-exit-in-a-later-copy-of-an-unrolled-loop-skips-the-drop-of-a-local-moved-after-it.md).
+_unrolled_copies_before :: (fn(e : &AstExpr, consumed : &Option(Token), steps_only : bool, ctx : &EvalContext, ensures(!ast_expr_is_atom(e) || copies.is_none())) -> (copies : Option(ArrayList(AstExpr))))({
+  if(!ast_expr_is_fn_call_of(e, BK_WHILE, Option(usize).None), {
+    return(Option(ArrayList(AstExpr)).None);
+  });
+  ei := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)), .Some(x) => x, .None => return(Option(ArrayList(AstExpr)).None));
+  bodies := match(expr_info_comptime_unrolled_bodies(&ei), .Some(l) => l, .None => return(Option(ArrayList(AstExpr)).None));
+  steps := match(expr_info_comptime_unrolled_steps(&ei), .Some(l) => l, .None => ArrayList(AstExpr).new());
+  moved_inside := match(consumed, .Some(ct) => _m3_span_contains(e, ct), .None => false);
+  out := ArrayList(AstExpr).new();
+  (of_first : usize) = usize(0);
+  (i : usize) = usize(0);
+  while(i < bodies.len(), i = (i + usize(1)), {
+    (moved_here : bool) = false;
+    match(
+      bodies.get(i).cloned(),
+      .Some(body) => {
+        moved_here = (moved_inside && match(consumed, .Some(ct) => _m3_evaluated_token(&body, ct, ctx), .None => false));
+        if(!steps_only, {
+          out.push(body);
+        });
+      },
+      .None => ()
+    );
+    if(!moved_here, {
+      match(
+        steps.get(i).cloned(),
+        .Some(step) => {
+          moved_here = (moved_inside && match(consumed, .Some(ct) => _m3_evaluated_token(&step, ct, ctx), .None => false));
+          out.push(step);
+        },
+        .None => ()
+      );
+    });
+    if(moved_here, {
+      return(Option(ArrayList(AstExpr)).Some(out));
+    });
+    if(i == usize(0), {
+      of_first = out.len();
+    });
+  });
+  if(moved_inside, {
+    while(out.len() > of_first, {
+      _last := out.pop();
+    });
+  });
+  Option(ArrayList(AstExpr)).Some(out)
+});
 /// Recursively attach `drop_expr` (for `variable`) to every return in
 /// `expr` where the variable is live-but-not-yet-consumed.
 _attach_early_return_only_drop_to_returns :: (fn(expr : &AstExpr, variable : &Variable, drop_expr : &AstExpr, ctx : &EvalContext) -> unit)(
@@ -833,6 +915,17 @@ _m3_attach_to_returns :: (fn(expr : &AstExpr, variable : &Variable, drop_expr : 
         });
         return(());
       });
+      match(
+        _unrolled_copies_before(expr, consumed, false, ctx),
+        .Some(copies) => {
+          (pi : usize) = usize(0);
+          while(pi < copies.len(), pi = (pi + usize(1)), {
+            match(copies.get(pi).cloned(), .Some(copy) => recur(&copy, variable, drop_expr, consumed, ctx), .None => ());
+          });
+          return(());
+        },
+        .None => ()
+      );
       if(_is_function_boundary_for_early_drop(expr, ctx), {
         return(());
       });
@@ -850,8 +943,9 @@ _m3_attach_to_returns :: (fn(expr : &AstExpr, variable : &Variable, drop_expr : 
 /// The loop-exit counterpart of `_attach_early_return_only_drop_to_returns`:
 /// attach `drop_expr` to every `break`/`continue` in `expr` that leaves the
 /// block declaring `variable` while the variable is live and not yet
-/// consumed. A `break` or `continue` inside a loop nested in that block exits
-/// only the nested loop, so the walk does not enter a `while`; a lowered call
+/// consumed. A `break` or `continue` in the body of a loop nested in that
+/// block exits only the nested loop, so the walk enters a `while`'s test and
+/// step alone, whose exits belong to the loop around it; a lowered call
 /// is walked through its lowering alone (a `for` body sits inside the
 /// desugar's `while`, and its raw `x => body` argument is the same nodes).
 /// Without it, `b := make(); if(c, { break; }); sink(b);` in a loop body
@@ -875,7 +969,23 @@ _m3_attach_to_loop_exits :: (fn(expr : &AstExpr, variable : &Variable, drop_expr
   match(
     expr,
     Rc(.FnCall(_, func, Rc(args), _, _)) => {
-      if(ast_expr_is_fn_call_of(expr, BK_WHILE, Option(usize).None) || _is_function_boundary_for_early_drop(expr, ctx), {
+      if(ast_expr_is_fn_call_of(expr, BK_WHILE, Option(usize).None), {
+        heads := match(
+          _unrolled_copies_before(expr, consumed, true, ctx),
+          .Some(steps) => steps,
+          .None => {
+            parts := while_code_args(expr);
+            _body := parts.pop();
+            parts
+          }
+        );
+        (hi : usize) = usize(0);
+        while(hi < heads.len(), hi = (hi + usize(1)), {
+          match(heads.get(hi).cloned(), .Some(head) => recur(&head, variable, drop_expr, consumed, ctx), .None => ());
+        });
+        return(());
+      });
+      if(_is_function_boundary_for_early_drop(expr, ctx), {
         return(());
       });
       match(
