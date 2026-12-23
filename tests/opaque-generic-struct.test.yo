@@ -1,0 +1,88 @@
+// A generic struct over an opaque type, built by a generic function, keeps the
+// opaque type: `h := hold(mk())` with `mk() : Impl(Num)` has a field of type
+// `Impl(Num)`, not of the hidden type
+// (issues/fixed/2026-12-23-a-generic-struct-made-by-a-generic-function-shows-the-hidden-type-of-an-opaque-value.md).
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+Num :: trait(get : (fn(self : &Self) -> i32), bump : (fn(self : &mut Self) -> unit));
+C :: struct(n : i32);
+impl(
+  C,
+  get : (fn(self : &Self) -> i32)(self.n + i32(1000)),
+  only : (fn(self : &Self) -> i32)(i32(77))
+);
+impl(
+  C,
+  Num(
+    get : (fn(self : &Self) -> i32)(self.n),
+    bump : (fn(self : &mut Self) -> unit)({
+      self.n = (self.n + i32(1));
+    })
+  )
+);
+// A hidden type with a drop.
+S :: struct(s : String);
+impl(S, get : (fn(self : &Self) -> i32)(i32(9000)));
+impl(
+  S,
+  Num(
+    get : (fn(self : &Self) -> i32)(i32(self.s.len())),
+    bump : (fn(self : &mut Self) -> unit)({
+      self.s.push_str("x");
+    })
+  )
+);
+mk :: (fn(n : i32) -> Impl(Num))(C(n : n));
+mks :: (fn(s : &str) -> Impl(Num))(S(s : String.from(s)));
+H :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+Two :: (fn(comptime(T) : Type, comptime(U) : Type) -> comptime(Type))(struct(a : T, b : H(U)));
+hold :: (fn(generic(T : Type), v : T) -> H(T))(H(T)(v : v));
+twice :: (fn(generic(T : Type), v : T) -> H(H(T)))(hold(hold(v)));
+pair :: (fn(generic(T : Type, U : Type), a : T, b : U) -> Two(T, U))(Two(T, U)(a : a, b : hold(b)));
+list :: (fn(generic(T : Type), v : T) -> ArrayList(T))({
+  mut(xs) := ArrayList(T).new();
+  xs.push(v);
+  xs
+});
+read :: (fn(generic(T : Type), h : &H(T), where(T <: Num)) -> i32)(h.v.get());
+test("a field of a generic struct", {
+  mut(h) := hold(mk(i32(1)));
+  assert(h.v.get() == i32(1), "the trait's member");
+  h.v.bump();
+  assert(h.v.get() == i32(2), "through `&mut`");
+  assert(read(&h) == i32(2), "passed on");
+  comptime_expect_error(h.v.only(), "No method \"only\"");
+  comptime_expect_error(h.v.nope(), "on Impl(Num)");
+});
+test("the same struct over the named type, beside it", {
+  h := hold(mk(i32(1)));
+  c := hold(C(n : i32(1)));
+  assert((h.v.get() == i32(1)) && (c.v.get() == i32(1001)), "each has its own members");
+  assert(c.v.only() == i32(77), "a named type shows all of its own");
+});
+test("nested, and beside another type", {
+  h := twice(mk(i32(3)));
+  assert(h.v.v.get() == i32(3), "two levels");
+  p := pair(mk(i32(4)), String.from("ab"));
+  assert((p.a.get() == i32(4)) && (p.b.v.len() == usize(2)), "with a named type");
+  q := pair(String.from("ab"), mks("abc"));
+  assert((q.a.len() == usize(2)) && (q.b.v.get() == i32(3)), "two hidden types");
+});
+test("a hidden type with a drop", {
+  mut(h) := hold(mks("ab"));
+  h.v.bump();
+  assert(h.v.get() == i32(3), "read and changed");
+  k := h;
+  assert(k.v.get() == i32(3), "moved");
+});
+test("a list", {
+  mut(xs) := list(mks("abcd"));
+  xs.push(mks("a"));
+  assert((xs(usize(0)).get() == i32(4)) && (xs(usize(1)).get() == i32(1)), "elements");
+  (sum : i32) = i32(0);
+  for(&xs, x => {
+    sum = (sum + x.get());
+  });
+  assert(sum == i32(5), "a walk");
+});

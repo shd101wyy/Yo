@@ -2,7 +2,9 @@
 
 **Severity:** S1: wrong code. `h.v.get()` runs the concrete type's own `get`, not the member of the trait that the value's type names. The checker also accepts members that `Impl(Num)` does not have. v0.2.92 is affected.
 
-Found 2026-12-23 by lane call-ref-reads, testing [the member an opaque value runs](fixed/2026-12-23-a-method-on-an-opaque-value-runs-the-types-first-member-of-that-name.md).
+**Fixed:** 2026-12-24, v0.2.94.
+
+Found 2026-12-23 by lane call-ref-reads, testing [the member an opaque value runs](2026-12-23-a-method-on-an-opaque-value-runs-the-types-first-member-of-that-name.md).
 
 ## Reproducer
 
@@ -38,4 +40,12 @@ Measured with the compiler of `v0293/train-b` (`0a4f352cb6`):
 
 ## Root cause
 
-Not traced. The difference between a struct and an enum points at the result type of the call (`_evaluate_funcval_runtime_call`, `src/evaluator/calls/function.yo`): a struct result that carries type arguments is evaluated again from its expression (`rre_era_suspect`), an enum result is not.
+A call binds `T` to the hidden type `C`, so the substituted result of `hold` is `H(C)`. When the declared result is a struct with type arguments and the substituted one has no type variable left, the call evaluates the result's expression again (`rre_era_suspect`, `_evaluate_funcval_runtime_call`, `src/evaluator/calls/function.yo`), and that gives `H(Impl(Num))`. The result was dropped for having a type variable: a rule meant for closures, whose `Impl(Fn(…))` wrapper all calls share.
+
+## Fix
+
+A result whose type variables are all opaque value types (`is_opaque_value_type`, which no closure is) is adopted.
+
+## Test
+
+`tests/opaque-generic-struct.test.yo`.
