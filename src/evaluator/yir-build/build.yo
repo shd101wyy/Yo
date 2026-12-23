@@ -471,6 +471,13 @@ _build :: (
   );
   mut(lx) := Lower.new(spec.clone(), infos, &result_ty);
   try(_declare_params(&mut lx));
+  match(
+    &spec.captures_ty,
+    .Some(captures_ty) => {
+      _c := try(lx.declare_captures(captures_ty, &spec.borrowed_captures, &ast_expr_token(&spec.root)));
+    },
+    .None => ()
+  );
   try(lx.signature_done());
   root := Rc.clone(spec.root);
   dest := lx.result_place();
@@ -522,6 +529,97 @@ _holds_a_loan :: (fn(body : &Body, ensures(!holds || (body.locals.len() > usize(
   });
   false
 });
+/// A fault of the builder or a violation of a validator rule in the body
+/// rooted at `root`: one line that names the rule, the body's key, what was
+/// met and where. It ends the process, unless a test keeps bodies
+/// (`yir_keep_bodies`): then the line is kept for `yir_take_faults`.
+_fault :: (fn(rule : &String, root : &AstExpr, what : &String, at : &String, ensures(g_keep)) -> unit)({
+  line := `[yir] fault ${rule}: body ${body_key(root)}: ${what} at ${at}`;
+  if(!g_keep, {
+    eprintln(&line);
+    __yo_panic("the YIR builder met what the evaluator's records do not explain");
+  });
+  g_faults.with_mut({ line }(faults) => faults.push(line));
+  g_faults_n = (g_faults_n + usize(1));
+});
+/// The faults kept since the last call (`_fault`), one line each.
+yir_take_faults :: (fn(ensures((g_faults_n == usize(0)) && (lines.len() == old(g_faults_n)))) -> (lines : ArrayList(String)))({
+  lines := g_faults.with(_lines_clone);
+  g_faults.with_mut(faults => faults.clear());
+  g_faults_n = usize(0);
+  lines
+});
+_lines_clone :: (fn(lines : &ArrayList(String), ensures(copy.len() == lines.len())) -> (copy : ArrayList(String)))(lines.clone());
+/// Validate a built body (rules V1 to V7 and V9 to V11 of LOWERED_IR §7):
+/// each violation is a fault that names its rule and its statement. Then
+/// rule V8's report, counted by class (`V8 leak`, …) and not enforced yet.
+/// Returns whether the body broke no enforced rule.
+_validated :: (fn(body : &Body, root : &AstExpr, ensures(ok || g_keep)) -> (ok : bool))({
+  violations := validate(body, Phase.Built);
+  (mut(i) : usize) = usize(0);
+  while(i < violations.len(), i = (i + usize(1)), {
+    at := match(violations(i).stmt, .Some(st) => `s${st}`, .None => match(violations(i).local, .Some(l) => `_${l}`, .None => String.from("the body")));
+    _fault(&String.from(rule_name(violations(i).rule)), root, &violations(i).message, &at);
+  });
+  if(violations.len() > usize(0), {
+    return(false);
+  });
+  findings := report_v8(body);
+  (mut(k) : usize) = usize(0);
+  while(k < findings.len(), k = (k + usize(1)), {
+    _count(`V8 ${findings(k).class}`);
+  });
+  true
+});
+/// Lower the body `spec` describes, validate it and count it; then the
+/// literal bodies its walk reached, each as a body of its own.
+_lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, ensures(g_counted >= old(g_counted))) -> unit)(
+  match(
+    _build(spec, infos),
+    .Ok(built) => {
+      (mut(i) : usize) = usize(0);
+      while(i < built.literals.len(), i = (i + usize(1)), {
+        _lower_and_count(&built.literals(i), infos);
+      });
+      (mut(e) : usize) = usize(0);
+      while(e < built.events.len(), e = (e + usize(1)), {
+        _count(built.events(e).clone());
+      });
+      cond(
+        !built.body.closed => _count(String.from("skipped: abstract trial")),
+        ((g_level == u8(1)) && !_holds_a_loan(&built.body)) => _count(String.from("skipped: no loan")),
+        true => {
+          (valid : bool) = _validated(&built.body, &spec.root);
+          if(!valid, {
+            _count(String.from("refused"));
+            return(());
+          });
+          _count(String.from("lowered"));
+          // A copy: nothing is called while the module-level value is lent.
+          wanted := g_dump.clone();
+          match(
+            wanted,
+            .Some(name) => if((name.len() == usize(0)) || built.body.name.find(&name).is_some(), {
+              eprintln(dump_body(&built.body));
+            }),
+            .None => ()
+          );
+          if(g_keep, {
+            _keep(built.body.clone());
+          });
+        }
+      );
+    },
+    .Err(stop) => match(
+      stop,
+      .Unlowered(head) => _count(`unlowered: ${head}`),
+      .Fault(rule, what, at) => {
+        _fault(&rule, &spec.root, &what, &token_position(&at));
+        _count(String.from("refused"));
+      }
+    )
+  )
+);
 /// The dotted names under which the node `target` is written inside `e`,
 /// after `prefix`: the name a `::`, `:=` or `name : value` gives what it
 /// binds, and the type an `impl(T, …)` is for. `.None` when `target` is not
@@ -533,7 +631,7 @@ _name_in :: (fn(e : &AstExpr, target : ExprId, prefix : &String, ensures(match(&
   match(
     e,
     Rc(.Atom(_, _)) => .None,
-    Rc(.FnCall(_, func, args, _, _)) => {
+    Rc(.FnCall(_, func, Rc(args), _, _)) => {
       head := match(func, Rc(.Atom(_, tok)) => tok.*.*.value.*.clone(), Rc(.FnCall(_, _, _, _, _)) => String.new());
       first := if(args.len() > usize(0), match(&args(usize(0)), Rc(.Atom(_, tok)) => tok.*.*.value.*.clone(), Rc(.FnCall(_, _, _, _, _)) => String.new()), String.new());
       binds := ((args.len() == usize(2)) && ((head == "::") || (head == ":=") || (head == ":")));
@@ -613,96 +711,10 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
     instance : instance,
     fn_ty : fn_ty,
     captures_ty : .None,
+    borrowed_captures : ArrayList(u32).new(),
     std_path : ctx.std_path.clone()
   );
   _lower_and_count(&spec, &ctx.expr_info_table);
 });
-/// A fault of the builder or a violation of a validator rule in the body
-/// rooted at `root`: one line that names the rule, the body's key, what was
-/// met and where. It ends the process, unless a test keeps bodies
-/// (`yir_keep_bodies`): then the line is kept for `yir_take_faults`.
-_fault :: (fn(rule : &String, root : &AstExpr, what : &String, at : &String, ensures(g_keep)) -> unit)({
-  line := `[yir] fault ${rule}: body ${body_key(root)}: ${what} at ${at}`;
-  if(!g_keep, {
-    eprintln(line);
-    __yo_panic("the YIR builder met what the evaluator's records do not explain");
-  });
-  g_faults.with_mut({ line }(faults) => faults.push(line));
-  g_faults_n = (g_faults_n + usize(1));
-});
-/// The faults kept since the last call (`_fault`), one line each.
-yir_take_faults :: (fn(ensures((g_faults_n == usize(0)) && (lines.len() == old(g_faults_n)))) -> (lines : ArrayList(String)))({
-  lines := g_faults.with(_lines_clone);
-  g_faults.with_mut(faults => faults.clear());
-  g_faults_n = usize(0);
-  lines
-});
-_lines_clone :: (fn(lines : &ArrayList(String), ensures(copy.len() == lines.len())) -> (copy : ArrayList(String)))(lines.clone());
-/// Validate a built body (rules V1 to V7 and V9 to V11 of LOWERED_IR §7):
-/// each violation is a fault that names its rule and its statement. Then
-/// rule V8's report, counted by class (`V8 leak`, …) and not enforced yet.
-/// Returns whether the body broke no enforced rule.
-_validated :: (fn(body : &Body, root : &AstExpr, ensures(ok || g_keep)) -> (ok : bool))({
-  violations := validate(body, Phase.Built);
-  (mut(i) : usize) = usize(0);
-  while(i < violations.len(), i = (i + usize(1)), {
-    at := match(violations(i).stmt, .Some(st) => `s${st}`, .None => match(violations(i).local, .Some(l) => `_${l}`, .None => String.from("the body")));
-    _fault(&String.from(rule_name(violations(i).rule)), root, &violations(i).message, &at);
-  });
-  if(violations.len() > usize(0), {
-    return(false);
-  });
-  findings := report_v8(body);
-  (mut(k) : usize) = usize(0);
-  while(k < findings.len(), k = (k + usize(1)), {
-    _count(`V8 ${findings(k).class}`);
-  });
-  true
-});
-/// Lower the body `spec` describes, validate it and count it; then the
-/// literal bodies its walk reached, each as a body of its own.
-_lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, ensures(g_counted >= old(g_counted))) -> unit)(
-  match(
-    _build(spec, infos),
-    .Ok(built) => {
-      (mut(i) : usize) = usize(0);
-      while(i < built.literals.len(), i = (i + usize(1)), {
-        _lower_and_count(&built.literals(i), infos);
-      });
-      (mut(e) : usize) = usize(0);
-      while(e < built.events.len(), e = (e + usize(1)), {
-        _count(built.events(e).clone());
-      });
-      cond(
-        !built.body.closed => _count(String.from("skipped: abstract trial")),
-        ((g_level == u8(1)) && !_holds_a_loan(&built.body)) => _count(String.from("skipped: no loan")),
-        !_validated(&built.body, &spec.root) => _count(String.from("refused")),
-        true => {
-          _count(String.from("lowered"));
-          // A copy: nothing is called while the module-level value is lent.
-          wanted := g_dump.clone();
-          match(
-            wanted,
-            .Some(name) => if((name.len() == usize(0)) || built.body.name.find(&name).is_some(), {
-              eprintln(dump_body(&built.body));
-            }),
-            .None => ()
-          );
-          if(g_keep, {
-            _keep(built.body.clone());
-          });
-        }
-      );
-    },
-    .Err(stop) => match(
-      stop,
-      .Unlowered(head) => _count(`unlowered: ${head}`),
-      .Fault(rule, what, at) => {
-        _fault(&rule, &spec.root, &what, &token_position(&at));
-        _count(String.from("refused"));
-      }
-    )
-  )
-);
 export(YirMode, CountRow, yir_on, yir_set_mode, yir_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults, yir_counts, yir_report);
 export(node_is_constant, lower_node, build_body, yir_body_evaluated);

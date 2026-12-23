@@ -68,12 +68,13 @@
 { AstExpr, ExprId, ast_expr_id, ast_expr_token, ast_expr_is_fn_call_of, ast_transparent_node, ast_rewritten_view, BF_DOT, BF_UNSAFE } :: import("../../expr.yo");
 { ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to, lookup_lowering, scope_variables } :: import("../../expr-info.yo");
 { is_unknown_val } :: import("../../value.yo");
+{ ctor_origin_param_names } :: import("../utils.yo");
 { Variable, variable_slot_type, variable_undone_moves } :: import("../../env.yo");
 { TypeValue, is_static_origin, t_origin_spelled_names } :: import("../../types/definitions.yo");
 { type_to_string } :: import("../../types/string.yo");
 { TypeWalk, Position, type_walk_new, type_view, positions, shape_error_text } :: import("../loans/relate.yo");
 { t_unit } :: import("../../types/creators.yo");
-{ is_unit_type, is_never_type } :: import("../../types/guards.yo");
+{ is_unit_type, is_never_type, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type } :: import("../../types/guards.yo");
 { type_requires_explicit_copy } :: import("../../types/utils.yo");
 {
   LocalId,
@@ -90,6 +91,7 @@
   Stmt,
   Reason,
   Provenance,
+  Step,
   RegionKind,
   Body,
   BodyBuilder,
@@ -102,6 +104,7 @@
   prov_synth,
   token_position
 } :: import("../../yir/body.yo");
+{ place_type, step_base, step_type } :: import("../../yir/place-type.yo");
 { YirKind } :: import("./kinds.yo");
 // ---------------------------------------------------------------------------
 // What a lowering is asked and what it answers
@@ -187,6 +190,12 @@ BodySpec :: struct(
   instance : String,
   fn_ty : TypeValue,
   captures_ty : Option(TypeValue),
+  /// The fields of the capture record that are borrowed captures (`{ &x }`,
+  /// `{ &mut x }`), by index. In `captures_ty` each is a `&T` or a `&mut T`,
+  /// never the raw pointer of the evaluator's own record: a path out of it
+  /// is then a `deref-ref`, which takes a loan, and not a `deref-raw`, which
+  /// takes none (`Lower.declare_captures` refuses the other).
+  borrowed_captures : ArrayList(u32),
   std_path : String
 );
 derive(BodySpec, Clone);
@@ -243,6 +252,27 @@ var_key :: (fn(v : &Variable, ensures(key.len() > v.*.*.name.len())) -> (key : S
 record_id :: (fn(node : &AstExpr, ensures((id == ast_expr_id(node)) || ast_expr_is_fn_call_of(node, BF_UNSAFE, Option(usize).Some(usize(1))))) -> (id : ExprId))(
   if(ast_expr_is_fn_call_of(node, BF_UNSAFE, Option(usize).Some(usize(1))), ast_expr_id(&ast_transparent_node(node)), ast_expr_id(node))
 );
+/// How many `&` a type starts with, through the slots and refinements a
+/// step looks through (`step_base`).
+_ref_depth :: (fn(ty : &TypeValue, ensures(match(ty, Rc(.Reference(_, _, _)) => (depth > usize(0)), _ => true))) -> (depth : usize))({
+  (mut(cur) : TypeValue) = step_base(ty);
+  (mut(n) : usize) = usize(0);
+  (mut(going) : bool) = true;
+  while(going, {
+    next := match(&cur, Rc(.Reference(pointee, _, _)) => Option(TypeValue).Some(step_base(pointee)), _ => Option(TypeValue).None);
+    match(
+      next,
+      .Some(t) => {
+        cur = t;
+        n = (n + usize(1));
+      },
+      .None => {
+        going = false;
+      }
+    );
+  });
+  n
+});
 /// The name the counts give a node: its head (`=`, `cond`, `__yo_op_add`),
 /// the text of an atom, or `(call)` for a call whose callee is itself a call.
 head_of :: (fn(node : &AstExpr, ensures(head.len() > usize(0))) -> (head : String))(
@@ -289,7 +319,7 @@ impl(
       label_init : ArrayList(Option(ArrayList(bool))).new(),
       literals : ArrayList(BodySpec).new(),
       events : ArrayList(String).new(),
-      types : type_walk_new(.None),
+      types : type_walk_new(.Some(ctor_origin_param_names)),
       origin_ids : HashMap(String, OriginId).new(),
       param_origins : ArrayList(OriginId).new()
     )
@@ -409,6 +439,34 @@ impl(
     try(self.enter_origins(l));
     .Ok(l)
   }),
+  /// Add the capture record's local of a literal's body: `captures`, of the
+  /// record's type, with the body's storage and a value on entry. A
+  /// captured variable is a field of it. `borrowed` lists the fields that
+  /// are borrowed captures: a field among them that is not a reference in
+  /// `ty` is the fault `capture-borrow` (LOAN_FACTS_PASS §4.1: a place
+  /// through a raw pointer takes no loan, so every borrow through such a
+  /// capture would go unchecked).
+  declare_captures : (
+    fn(
+      self : &mut Self,
+      ty : &TypeValue,
+      borrowed : &ArrayList(u32),
+      at : &Token,
+      requires(self.scopes.len() > usize(0)),
+      ensures(match(&r, .Ok(l) => (usize(l.*) == old(self.b.body.locals.len())), .Err(_) => true))
+    ) -> (r : Result(LocalId, Stop))
+  )({
+    (mut(i) : usize) = usize(0);
+    while(i < borrowed.len(), i = (i + usize(1)), {
+      is_reference := match(step_type(&self.b.body, ty, Step.Field(i : borrowed(i))), .Ok(field_ty) => (_ref_depth(&field_ty) > usize(0)), .Err(_) => false);
+      if(!is_reference, {
+        return(.Err(Stop.Fault(rule : String.from("capture-borrow"), what : `field ${borrowed(i)} of the capture record is a borrowed capture and its type is not a reference`, at : Rc.clone(at))));
+      });
+    });
+    l := self._add(LocalKind.Captures, ty, .None, at);
+    try(self.enter_origins(l));
+    .Ok(l)
+  }),
   // -------------------------------------------------------------------------
   // The origin table
   // -------------------------------------------------------------------------
@@ -436,8 +494,8 @@ impl(
         .Some(ls) => {
           (mut(i) : usize) = usize(0);
           (mut(found) : bool) = false;
-          while(i < ls.*.items.len(), i = (i + usize(1)), {
-            if((name.len() > usize(0)) && (ls.*.items(i) == name.*), {
+          while(i < ls.*.*.items.len(), i = (i + usize(1)), {
+            if((name.len() > usize(0)) && (ls.*.*.items(i) == name.*), {
               found = true;
             });
           });
@@ -456,7 +514,7 @@ impl(
       (mut(i) : usize) = self.scopes(s - usize(1)).locals.len();
       while(i > usize(0), i = (i - usize(1)), {
         x := self.scopes(s - usize(1)).locals(i - usize(1));
-        if(match(&self.b.body.locals(usize(x)).name, .Some(n) => (n.* == name.*), .None => false), {
+        if(match(self.b.body.locals(usize(x)).name.clone(), .Some(n) => (n == name.*), .None => false), {
           return(.Some(x));
         });
       });
@@ -464,7 +522,7 @@ impl(
     (mut(k) : usize) = usize(0);
     while(k < self.b.body.signature.params.len(), k = (k + usize(1)), {
       x := self.b.body.signature.params(k);
-      if(match(&self.b.body.locals(usize(x)).name, .Some(n) => (n.* == name.*), .None => false), {
+      if(match(self.b.body.locals(usize(x)).name.clone(), .Some(n) => (n == name.*), .None => false), {
         return(.Some(x));
       });
     });
@@ -750,7 +808,9 @@ impl(
     Operand.Const(id : self.b.add_const(ast_expr_id(node), &t_unit(), String.from("()")))
   ),
   /// The operand that reads the whole of `place` for `node`: `copy` where
-  /// the node's type is `Copy`, `move` otherwise. A value is never copied
+  /// the place's type is `Copy`, `move` otherwise (the place's and not the
+  /// node's: a reference read as itself is a `&T` where the node is typed
+  /// `T`). A value is never copied
   /// implicitly, so this is the evaluator's decision, and it is compared
   /// with the evaluator's record where the record can be read back: a
   /// `move` of a whole variable that cannot be assigned again, which the
@@ -766,13 +826,14 @@ impl(
       ensures(match(&r, .Ok(operand) => match(operand, .Copy(p) => (p.* == place), .Move(p) => (p.* == place), _ => false), .Err(_) => true))
     ) -> (r : Result(Operand, Stop))
   )({
-    info := try(self.info(node));
-    if(!type_requires_explicit_copy(&info.ty()), {
+    record := try(self.info(node));
+    ty := match(place_type(&self.b.body, place), .Ok(t) => t, .Err(_) => record.ty());
+    if(!type_requires_explicit_copy(&ty), {
       return(.Ok(Operand.Copy(place : place)));
     });
     whole := (self.b.body.places(usize(place)).step_count == u32(0));
     match(
-      info.source_variable(),
+      record.source_variable(),
       .Some(v) => {
         if(whole && !v.*.is_reassignable() && !v.*.is_module_level() && v.*.consumed_at_token().is_none() && variable_undone_moves(&v).is_empty(), {
           return(.Err(self.fault("move-copy", `the walk moves \`${v.*.name}\`, which the evaluator never marked moved`, node)));
@@ -907,10 +968,71 @@ impl(
       .Place => Lowered.Value(operand : u)
     )
   }),
+  /// The place of the reference that `place` is seen through: `p` for
+  /// `p.*ref`, and `.None` for a place whose last step is not a `deref-ref`.
+  reference_of : (
+    fn(self : &mut Self, place : PlaceId, requires(usize(place) < self.b.body.places.len()), ensures(match(r, .Some(p) => (usize(p) < self.b.body.places.len()), .None => true))) -> (r : Option(PlaceId))
+  )({
+    pl := self.b.body.places(usize(place));
+    if(pl.step_count == u32(0), {
+      return(.None);
+    });
+    last := self.b.body.steps(usize((pl.first_step + pl.step_count) - u32(1)));
+    match(
+      last,
+      .DerefRef(_) => (),
+      _ => {
+        return(.None);
+      }
+    );
+    mut(steps) := ArrayList(Step).new();
+    (mut(i) : u32) = u32(0);
+    while((i + u32(1)) < pl.step_count, i = (i + u32(1)), {
+      steps.push(self.b.body.steps(usize(pl.first_step + i)));
+    });
+    .Some(self.b.place(pl.local, &steps))
+  }),
+  /// Whether `dest` is a slot for the reference itself where the evaluator
+  /// typed `node` as what the reference refers to: the slot's type has one
+  /// `&` more than the node's (`r := xs.first()` with `r : &T` and the call
+  /// typed `T`). `deliver` then stores the reference (`reference_of`), and a
+  /// form that makes the reference in one statement (a call that returns
+  /// one) may assign it to `dest` and answer `Done`.
+  wants_reference : (
+    fn(self : &Self, node : &AstExpr, dest : PlaceId, requires(usize(dest) < self.b.body.places.len()), ensures(!wants || (self.b.body.places.len() > usize(0)))) -> (wants : bool)
+  )({
+    node_ty := match(self.info_opt(node), .Some(i) => i.ty(), .None => return(false));
+    match(place_type(&self.b.body, dest), .Ok(dest_ty) => (_ref_depth(&dest_ty) == (_ref_depth(&node_ty) + usize(1))), .Err(_) => false)
+  }),
+  /// A constant the evaluator typed at compile time (`5` is a
+  /// `comptime_int`) and that no conversion was recorded for takes the type
+  /// of the slot it is stored in (`x := 5`). A constant is entered once per
+  /// use, so its row is retyped in place.
+  _type_const_as : (fn(self : &mut Self, operand : Operand, dest : PlaceId, requires(usize(dest) < self.b.body.places.len()), ensures(self.b.body.consts.len() == old(self.b.body.consts.len()))) -> unit)({
+    match(
+      operand,
+      .Const(id) => {
+        old_ty := Rc.clone(self.b.body.consts(usize(id)).ty);
+        if(is_comptime_int_type(&old_ty) || is_comptime_float_type(&old_ty) || is_comptime_string_type(&old_ty), {
+          match(
+            place_type(&self.b.body, dest),
+            .Ok(dest_ty) => {
+              self.b.body.consts(usize(id)).ty = dest_ty;
+            },
+            .Err(_) => ()
+          );
+        });
+      },
+      _ => ()
+    );
+  }),
   /// Adapt what a lowering of `node` gave (`got`) to what was wanted: a
   /// place read as an operand (`read`), an operand stored in a temporary to
   /// be a place, either stored in `dest`, a place evaluated for its effect
-  /// as a `read` statement. `Never` stays `Never`.
+  /// as a `read` statement. A place seen through a reference and stored in a
+  /// slot for the reference stores the reference (`wants_reference`), and a
+  /// compile-time-typed constant takes its slot's type (`_type_const_as`).
+  /// `Never` stays `Never`.
   deliver : (
     fn(self : &mut Self, node : &AstExpr, got : Lowered, want : Want, requires(self.scopes.len() > usize(0)), ensures(self.b.body.stmts.len() >= old(self.b.body.stmts.len()))) -> Result(Lowered, Stop)
   )(
@@ -929,6 +1051,7 @@ impl(
         .Value => .Ok(got),
         .Effect => .Ok(Lowered.Done),
         .Into(dest) => {
+          self._type_const_as(operand, dest);
           _s := self.assign(dest, Rvalue.Use(operand : operand), self.node_prov(node));
           .Ok(Lowered.Done)
         },
@@ -944,7 +1067,9 @@ impl(
         .Place => .Ok(got),
         .Value => .Ok(Lowered.Value(operand : try(self.read(place, node)))),
         .Into(dest) => {
-          operand := try(self.read(place, node));
+          // A slot for the reference itself takes it, not what it refers to.
+          from := if(self.wants_reference(node, dest), match(self.reference_of(place), .Some(seen_through) => seen_through, .None => place), place);
+          operand := try(self.read(from, node));
           _s := self.assign(dest, Rvalue.Use(operand : operand), self.node_prov(node));
           .Ok(Lowered.Done)
         },
