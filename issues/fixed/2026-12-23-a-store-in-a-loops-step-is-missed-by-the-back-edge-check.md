@@ -32,4 +32,4 @@ while(i < i32(2), {
 
 `_end_loop_borrows` runs after the step on every path that has one. `_lb_made_later` counts a store in the step as later than what the body did, by the flow sequence that both record.
 
-Rows: `tests/origins/unsound/loop-step-store{,-pos}.yo`, `loop-step-advance-pos.yo`, `static-loop-while-step.yo`.
+Rows: `tests/origins/unsound/loop-step-store{,-pos}.yo`, `loop-step-store-holder{,-pos}.yo`, `loop-step-advance-pos.yo`, `static-loop-while-step{,-pos}.yo`.
