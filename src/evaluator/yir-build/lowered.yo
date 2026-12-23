@@ -53,6 +53,7 @@
   ast_expr_token,
   projection_call_tail_mode,
   BF_DOT,
+  BF_PANIC,
   BF_SOURCE_LOCATION,
   BF_TRY,
   BF_TRY_MATCH,
@@ -66,8 +67,9 @@
 } :: import("../../expr.yo");
 { is_contract_exit_name, lookup_clause_check } :: import("../../expr-info.yo");
 { t_slot_is_borrow } :: import("../../types/definitions.yo");
-{ CheckKind, Operand, Provenance, Reason, RegionKind, Stmt } :: import("../../yir/body.yo");
+{ CheckFail, CheckKind, Operand, Provenance, Reason, RegionKind, Stmt } :: import("../../yir/body.yo");
 { Lower, Lowered, Stop, Want, lower, lower_effect, lower_place, lower_value } :: import("./walk.yo");
+{ lower_const } :: import("./places.yo");
 { lower_scoped } :: import("./drops.yo");
 /// What a recorded lowering is, by the node as written and the node it
 /// became.
@@ -329,10 +331,32 @@ _check_kind :: (fn(label : &String, ensures(kind.is_none() || (label.len() > usi
     true => .None
   )
 );
+/// What the check `guard` does when its clause is false: the arguments of
+/// its panic, which is the first statement of its second arm. The message is
+/// a constant. The location, for a guard that names the call's site, is a
+/// read of the parameter that holds it.
+_check_fail :: (
+  fn(lx : &mut Lower, guard : &AstExpr, clause : ExprId, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(fail) => (fail.clause == clause), .Err(_) => true))) -> (r : Result(CheckFail, Stop))
+)({
+  arm := match(_args_of(guard).get(usize(1)).cloned(), .Some(a) => a, .None => return(.Err(lx.fault("clause-check", `the guard has no second arm`, guard))));
+  body := match(_args_of(&arm).get(usize(1)).cloned(), .Some(b) => b, .None => return(.Err(lx.fault("clause-check", `the guard's second arm has no body`, guard))));
+  panics := match(_args_of(&body).get(usize(0)).cloned(), .Some(p) => p, .None => return(.Err(lx.fault("clause-check", `the guard's second arm has no panic`, guard))));
+  says := _args_of(&panics);
+  if(!ast_expr_is_fn_call_of(&panics, BF_PANIC, Option(usize).None) || says.is_empty(), {
+    return(.Err(lx.fault("clause-check", `the guard's second arm does not start with a panic`, guard)));
+  });
+  message := match(
+    try(lower_const(lx, &says(usize(0)))),
+    .Value(operand) => match(operand, .Const(id) => id, _ => return(.Err(lx.fault("clause-check", `the message of a check is no constant`, guard)))),
+    _ => return(.Err(lx.fault("clause-check", `the message of a check is no constant`, guard)))
+  );
+  location := match(says.get(usize(1)).cloned(), .Some(site) => Option(Operand).Some(try(lower_value(lx, &site))), .None => Option(Operand).None);
+  .Ok(CheckFail(clause : clause, message : message, location : location))
+});
 /// A run-time clause, `cond({ P } => (), true => panic)`: `P` in a block of
-/// its own, whose temporaries die there, then `check(kind, P, clause)`. The
-/// panic is the check's failure and leaves no statement. A clause the
-/// instance decided to be true leaves nothing.
+/// its own, whose temporaries die there, then the `check` with its clause and
+/// what its panic says. A clause the instance decided to be true leaves
+/// nothing.
 lower_clause_check :: (
   fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
 )({
@@ -352,6 +376,7 @@ lower_clause_check :: (
     .Value(value) => value,
     .Done => return(.Err(lx.fault("clause-check", `the clause left no value`, node)))
   );
+  fail := try(_check_fail(lx, node, check.clause));
   (mut(s) : usize) = from;
   while(s < lx.b.body.provenance.len(), s = (s + usize(1)), {
     p := lx.b.body.provenance(s).clone();
@@ -360,7 +385,7 @@ lower_clause_check :: (
     });
   });
   _s := lx.emit(
-    Stmt.Check(kind : kind, operand : operand, clause : check.clause),
+    Stmt.Check(kind : kind, operand : operand, fail : fail),
     Provenance(node : .Some(ast_expr_id(node)), written : .Some(check.clause), token : ast_expr_token(node), reason : .Some(Reason.Contract))
   );
   .Ok(lx.deliver_unit(node, want))
