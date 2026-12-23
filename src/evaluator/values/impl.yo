@@ -6743,6 +6743,22 @@ _field_type_at_instance :: (
   });
   Option(TypeValue).Some(match(_with_origins_mapped(&field, &map, u32(0)), .Some(mapped) => mapped, .None => field))
 });
+/// The field types of the struct instance `ty` as `_field_type_at_instance`
+/// reads each; none for any other type.
+field_types_at_instance :: (
+  fn(
+    ty : &TypeValue,
+    ensures(match(ty, Rc(.Struct({ field_types : own })) => (r.len() <= own.len()), _ => (r.len() == usize(0))))
+  ) -> (r : SharedList(TypeValue))
+)({
+  out := ArrayList(TypeValue).new();
+  written := match(ty, Rc(.Struct({ field_types : fa_own })) => Rc.clone(fa_own), _ => no_types());
+  (i : usize) = usize(0);
+  while(i < written.len(), i = (i + usize(1)), {
+    match(_field_type_at_instance(ty, &i.to_string()), .Some(t) => out.push(t), .None => ());
+  });
+  shared_list(out)
+});
 /// The type of the part of a value of type `start` that a place path's
 /// `steps` reach (field names, `*` for a dereference; a field read through a
 /// reference reads its referent), its origins those of the whole value
@@ -10812,4 +10828,4 @@ first_failed_impl_where :: (fn(entry : &GenericImplEntry, bindings : &ArrayList(
   });
   .None
 });
-export(place_part_type, instance_constructor_fid, CtorMethodImpl, note_concrete_ctor_method, impls_of_constructor_method, synthesize_impl_binders, first_failed_impl_where);
+export(field_types_at_instance, place_part_type, instance_constructor_fid, CtorMethodImpl, note_concrete_ctor_method, impls_of_constructor_method, synthesize_impl_binders, first_failed_impl_where);
