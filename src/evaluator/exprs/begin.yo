@@ -100,7 +100,7 @@ pragma(Pragma.AllowUnsafe);
 { is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
 { format_error_message, format_error_message_with_help, format_error_messages, TokenAndError, with_code } :: import("../../error.yo");
 { Severity, Diagnostic, Span, warnings_enabled, emit_warning, E_DISCARDED_MUST_USE, E_ORIGIN_MISMATCH } :: import("../../diagnostics.yo");
-{ extract_future_trait_from_type } :: import("../trait-checking.yo");
+{ extract_future_trait_from_type, raise_function_value_origin_mismatch } :: import("../trait-checking.yo");
 { evaluate_expression_raw } :: import("./expr.yo");
 {
   attach_temp_variable_to_expr,
@@ -1659,6 +1659,16 @@ _contains_return_of :: (fn(e : &AstExpr, name : &String) -> bool)({
     Rc(.Atom(_, _)) => false
   )
 });
+/// O7 at a function's result `e` (a `return`'s argument, or the body's tail):
+/// a function value there fits the declared result, whose type the callers
+/// call it by.
+_result_function_flow :: (fn(e : &AstExpr, ctx : &EvalContext, ensures(_enclosing_fn_result_type(ctx).is_some() || r.is_ok())) -> (r : Result(unit, AnyError)))(
+  match(
+    (_enclosing_fn_result_type(ctx), expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e))),
+    (.Some(declared), .Some(info)) => raise_function_value_origin_mismatch(&declared, &info.ty(), e, &ast_expr_token(e), &String.from("The function's result"), ctx),
+    _ => .Ok(())
+  )
+);
 /// The evaluated result expression `e` has a second-class type (a borrow).
 /// A field read through a local borrow (`y.m`) yields the field's VALUE, a
 /// copy, unless the field itself is a reference, so only that case names the
@@ -2229,6 +2239,7 @@ _evaluate_begin_expression_impl :: (
             .None => ()
           );
           try(return_check(&evaluated_ret_arg, &env, ctx));
+          try(_result_function_flow(&evaluated_ret_arg, ctx));
           audit_origin_totality("return", &evaluated_ret_arg, ctx);
           ret_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_ret_arg));
           if(ret_info_opt.is_none(), {
@@ -2574,6 +2585,7 @@ _evaluate_begin_expression_impl :: (
         );
         if(is_result_chain_block && is_last_in_loop, {
           try(return_check(&evaluated, &env, ctx));
+          try(_result_function_flow(&evaluated, ctx));
           audit_origin_totality("result", &evaluated, ctx);
         });
         if(chain_tail_armed, {

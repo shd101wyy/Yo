@@ -2,7 +2,7 @@
 
 **Severity:** S1: safe code reads freed memory. v0.2.92 accepts it.
 
-- Filed: 2026-12-23, while probing function types inside generic types. Status: open.
+- Filed: 2026-12-23, while probing function types inside generic types. Fixed 2026-12-24.
 
 ## Reproducer
 
@@ -55,10 +55,14 @@ The body is checked against that signature, so a function that would keep a loca
 
 `raise_function_value_origin_mismatch` (`src/evaluator/trait-checking.yo`) compares a function value's origins with its slot's. Four places call it: an argument, a constructor's field, a field write and the write of a variable. It compares only when the slot is itself a function type and the value's own type is known at that place. A tuple's type holds the function type one level down, a branch has already taken the slot's type, and the check of a function's result does not call it.
 
-## Fix direction
+## Fix
 
-Compare at every place where a value meets a slot, a branch's arms and a function's result included, and follow the two types into tuples, arrays and type arguments. `v0293/dyn-fn-static` waits for this: it makes two `Box(Dyn(Fn(…)))` types that differ in `static` two types, and then a value of one can reach a slot of the other.
+A function value is compared with its slot wherever it flows into one (`_function_flow_mismatch`, `src/evaluator/trait-checking.yo`):
+
+- **Every leaf of the value.** Each arm of a branch, a block's tail and each element of a tuple or an array literal is judged by its own type, before the slot's type covers it.
+- **Every function type in the slot.** The two types are followed into tuples, arrays, referents and type arguments. Below a `&mut` and at an invariant argument the comparison runs both ways.
+- **A function's result**, at a `return` and at the body's tail (`_result_function_flow`, `src/evaluator/exprs/begin.yo`).
 
 ## Test
 
-The three ways in as must-reject rows in `tests/origins/unsound/`, each with a twin whose function takes any text.
+`tests/origins/unsound/fn-value-through-*.yo`: 14 ways in, each with a twin whose function fits the slot.
