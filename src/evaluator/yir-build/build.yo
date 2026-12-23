@@ -310,7 +310,8 @@ _route :: (fn(lx : &mut Lower, node : &AstExpr, kind : YirKind, want : Want, req
     ),
     .Ref(form) => match(form, .Shared => lower_ref(lx, node, form, want), .Exclusive => lower_ref(lx, node, form, want), .ResumeArgument => lower_suspend(lx, node, reach, want)),
     .AddrOf(_) => lower_builtin(lx, node, reach, want),
-    .Aggregate(_) => lower_aggregate(lx, node, reach, want),
+    // A `->` literal captures nothing: it is a function value (`roots`).
+    .Aggregate(_) => if(head_of(node) == "->", lower_root_operand(lx, node, reach, want), lower_aggregate(lx, node, reach, want)),
     .Prim(_, _) => lower_builtin(lx, node, reach, want),
     .Len => lower_builtin(lx, node, reach, want),
     .Cast(cast) => match(cast, .DynErase => lower_aggregate(lx, node, reach, want), .DynUpcast => lower_aggregate(lx, node, reach, want), .DynDowncast => lower_aggregate(lx, node, reach, want), _ => lower_builtin(lx, node, reach, want)),
