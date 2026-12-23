@@ -611,6 +611,30 @@ export(main);
 - 接受并返回无关参数的引用的函数，声明一个来源参数 `generic(p : Origin)`，并在两个位置使用它：
   `fn(generic(p : Origin), a : &(T, p), b : &T) -> &(T, p)`。
 
+在元组、数组或记录字面量中，这样的调用是引用还是副本，由字面量声明的类型决定。按值形参的类型是类型参数（`v : T`）时，
+实参也是如此：由类型实参、前面的实参或期望类型决定。都没有给出时，直接写调用是 E0926，由程序写明是哪一种：
+
+```yo
+{ assert } :: import("std/assert");
+
+at :: (fn(a : &i32) -> &i32)(a);
+
+main :: (fn() -> unit)({
+  mut(n) := i32(5);
+  copied := (at(&n).*, i32(1)); // Tuple(i32, i32)：不借用任何东西
+  n = i32(6);
+  (held : Tuple(&i32, i32)) = (at(&n), i32(1)); // held 存活期间 n 被冻结
+  r := at(&n);
+  also_held := (r, i32(1));
+  boxed := Box.new(at(&n).*); // Box(i32)；Box.new(r) 是 Box(&i32)
+  assert((copied.0 == i32(5)) && (held.0.* == also_held.0.*), "the copy kept its value");
+  assert(boxed.* == i32(6), "a copy of n");
+});
+export(main);
+```
+
+被引用的值不是 `Copy` 时，副本写作 `f(&s).clone()`。
+
 索引是同一机制：`xs(i)` 读取时调用 `Index.index(self : &Self, i) -> &Output`，写入时调用
 `IndexMut.index_mut`（[TRAITS.md](./TRAITS.md#投影)）。`r := xs.index(i)` 绑定元素引用；
 在 `r` 的最后一次使用之前，`xs` 被冻结。`xs.get_mut(i)`、`xs.first_mut()` 与 `xs.last_mut()`
@@ -1122,7 +1146,7 @@ export(main);
 | E0919 | 通过 `Rc` 句柄写入 |
 | E0923 | 引用超出其声明的来源 |
 | E0924 | 类型或绑定把自身作为来源 |
-| E0926 | 不写 `.*` 就把引用当作整个值读取或写入 |
+| E0926 | 不写 `.*` 就把引用当作整个值读取或写入，或在未声明类型的字面量中，或在尚未确定的类型参数处，直接写返回引用的调用 |
 | E0927 | 对不是位置的东西做局部借用，例如 `&xs(i)` |
 | E0950 | `where(T <: TrivialDrop)` 约束绑定到了拥有重置时必须释放的值的类型 |
 | E0951 | 投影的结果不借用任何实参：`&mut(T, p)` 结果指出了不含 `UnsafeCell` 的 `&` 参数，或调用的结果没有可绑定的位置 |

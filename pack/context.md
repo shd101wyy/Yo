@@ -201,14 +201,15 @@ export(main);
 ## References and the borrow checker
 
 - **Parameters**: `x : T` by value (copy or move), `x : &T` read-only,
-  `x : &mut T` exclusive. The call site repeats the sigil, `f(&x)`,
+  `x : &mut T` exclusive. The call repeats the sigil, `f(&x)`,
   `f(&mut x)` (a mismatch is E0914); receivers, temporaries and a reference
   passed whole take none. `&p` on a `&T` place (`h.r`, `s : &str`) is `&&T`.
 - **`.*` names the referent**: `r.*` reads, `r.* = v` writes. Operators do not
   look through references (`n + 1` with `n : &i32` is E0926); fields, methods
   and indexing do (`r.x`, `r.len()`, `r(i)`; `r.clone()` is a `T`).
+  To put `f -> &T`'s `T` in a tuple or `Box.new`: `f(&x).*`.
 - **Local borrows**: `y := &place`, `y := &mut place`. A borrow is live until
-  its last use and freezes its place meanwhile: no write or move under `&`,
+  its last use and freezes its place: no write or move under `&`,
   no access except through it under `&mut` (E0911). `&T` is `Copy`; a
   `&mut T` moves (`a := m`, then a use of `m` is E0901), and `a := &mut m.*`
   reborrows.
@@ -217,7 +218,7 @@ export(main);
   lends with a `&mut` (`f(&mut s, &s)`, or `f(x, g(x))` if both lend `&mut`)
   are E0910.
 - A function may return `&T`/`&mut T` rooted at a reference parameter (the
-  argument stays frozen while the result lives); a reference to a local cannot
+  argument is frozen while the result lives); a reference to a local cannot
   escape (E0912).
 - **Origins** are Yo's lifetimes, usually elided: `-> &(i32, s)` borrows
   only from parameter `s`; `generic(p : Origin)` declares one, and a struct
