@@ -87,12 +87,19 @@ _print :: (fn(file : &String, r : &Report, ensures(code == i32(0) == (r.error.is
   if(!r.format.is_empty(), {
     println(tr(`  Lean ${r.lean}, ${r.exporter}, format ${r.format}`, `  Lean ${r.lean}，${r.exporter}，格式 ${r.format}`));
   });
-  println(
-    tr(
-      `  checked: ${r.theorems} theorems, ${r.definitions} definitions, ${r.opaques} opaque constants, ${r.inductives} inductive types, ${r.quotients} quotient constants`,
-      `  已检查：${r.theorems} 个定理、${r.definitions} 个定义、${r.opaques} 个不透明常量、${r.inductives} 个归纳类型、${r.quotients} 个商类型常量`
-    )
+  // The report of an accepted file says what holds. Of a refused file, or one
+  // that was not judged, it says only how far the check came, without the word
+  // "accepted".
+  counts := tr(
+    `${r.theorems} theorems, ${r.definitions} definitions, ${r.opaques} opaque constants, ${r.inductives} inductive types, ${r.quotients} quotient constants`,
+    `${r.theorems} 个定理、${r.definitions} 个定义、${r.opaques} 个不透明常量、${r.inductives} 个归纳类型、${r.quotients} 个商类型常量`
   );
+  if((code == i32(1)) || (code == i32(2)), {
+    println(tr(`  nothing is claimed of this file`, `  对该文件不作任何断言`));
+    println(tr(`  read before it stopped: ${counts}`, `  停止之前读过：${counts}`));
+    return(code);
+  });
+  println(tr(`  checked: ${counts}`, `  已检查：${counts}`));
   // With their number: an axiom may be called `none`.
   println(
     if(r.axioms.is_empty(), tr(`  axioms: none`, `  公理：无`), tr(`  axioms (${r.axioms.len()}): ${r.axioms.join(", ")}`, `  公理（${r.axioms.len()} 个）：${r.axioms.join(", ")}`))

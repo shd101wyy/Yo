@@ -88,7 +88,7 @@ pragma(Pragma.AllowUnsafe);
   find_variable_in_env
 } :: import("../../env.yo");
 { TYPE_WALK_MAX_DEPTH, some_t_bounds, t_static_str_ref, TypeValue, TypeValueNode, FuncMeta, t_refine_inner, shared_list, no_types, no_labels, no_levels, SharedList, no_flags, slot_pointee_at, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_by_value, t_reference, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, t_slot_is_borrow, fn_param_slots, is_origin_kind, t_origin_kind, t_origin_named, t_origin_spelled_names, t_slot_origin_names, fn_result_slot } :: import("../../types/definitions.yo");
-{ get_func_param_defaults, get_func_param_default_exprs, default_param_eval_env, get_func_param_comptime, register_func_param_comptime, evaluate_function_return_type_again, get_func_return_type_expr, get_func_variadic_param, get_func_param_type_exprs, get_func_where_clause_exprs, evaluate_function_parameter_type_again, _collect_type_arg_somes, _resolve_some_types_deep, collect_wrapper_trait_somes, _substitute_wrapper_carriers, evaluate_origin_argument, get_func_where_constraints } :: import("../types/function.yo");
+{ get_func_param_defaults, get_func_param_default_exprs, default_param_eval_env, default_argument_self, get_func_param_comptime, register_func_param_comptime, evaluate_function_return_type_again, get_func_return_type_expr, get_func_variadic_param, get_func_param_type_exprs, get_func_where_clause_exprs, evaluate_function_parameter_type_again, _collect_type_arg_somes, _resolve_some_types_deep, collect_wrapper_trait_somes, _substitute_wrapper_carriers, evaluate_origin_argument, get_func_where_constraints } :: import("../types/function.yo");
 { is_io_async_call, is_io_await_call, is_io_spawn_scoped_call, is_io_task_start_call, is_join_handle_await_call, is_scoped_join_handle_await_call, is_box_future_new_call, IO_BUILTIN_NONE, await_graph_instance_of, enter_io_async_body, leave_suspendable_body, await_graph_note_await, await_graph_note_instance, await_graph_note_function, await_graph_binding_rhs } :: import("../async/await-analysis.yo");
 { reject_await_in_gen_body, enter_anonymous_body, leave_anonymous_body, recursive_gen_result, gen_type_info_of } :: import("../builtins/gen.yo");
 { Substitution, subst_new, subst_add, substitute } :: import("../../types/substitution.yo");
@@ -180,7 +180,7 @@ pragma(Pragma.AllowUnsafe);
 { try_to_convert_to_pointer_type } :: import("./pointer-type.yo");
 { place_part_type, CtorMethodImpl, instance_constructor_fid, impls_of_constructor_method, synthesize_impl_binders, first_failed_impl_where, inherent_blanket_providers } :: import("../values/impl.yo");
 { TypeField, get_struct_fields } :: import("../types/field.yo");
-{ as_str_view_error, _somes_are_closure_forall_args, try_to_call_function_with_arguments, strip_argument_label, apply_call_site_borrow_markers, peeled_lend_marker, written_lend_of_place, judge_lend_at_solved_slot, t9_lend_type, LendSlotSource, lend_needs_place_error, note_lend_solved_binder, lend_solved_binder_note, check_call_site_borrow_marker, _check_reference_argument, _unlabeled_argument, consume_argument_for_parameter, _param_accepts_second_class, check_argument_for_parameter, closure_argument_owned_type, resolve_param_types_from_expected, fn_literal_arg_is_deferred, collect_somes_with_fn_sigs, unresolved_own_binder, forall_binding_now, validate_where_constraints_for_call, check_decided_requires_for_call, reapply_where_clause_exprs_for_call, create_specialization_at_call, reject_runtime_comptime_arguments, runtime_value_for_comptime_param, _type_has_array_len_var, _trial_eval_ret_type_expr, reference_argument_as_referent, _try_call_fn_with_args_trapped, specialized_body_type } :: import("./helper.yo");
+{ as_str_view_error, _somes_are_closure_forall_args, try_to_call_function_with_arguments, strip_argument_label, apply_call_site_borrow_markers, peeled_lend_marker, written_lend_of_place, judge_lend_at_solved_slot, t9_lend_type, LendSlotSource, lend_needs_place_error, note_lend_solved_binder, lend_solved_binder_note, check_call_site_borrow_marker, _check_reference_argument, _unlabeled_argument, consume_argument_for_parameter, _param_accepts_second_class, check_argument_for_parameter, closure_argument_owned_type, resolve_param_types_from_expected, fn_literal_arg_is_deferred, collect_somes_with_fn_sigs, unresolved_own_binder, forall_binding_now, validate_where_constraints_for_call, check_decided_requires_for_call, reapply_where_clause_exprs_for_call, create_specialization_at_call, reject_runtime_comptime_arguments, runtime_value_for_comptime_param, _type_has_array_len_var, _trial_eval_ret_type_expr, reference_argument_as_referent, _try_call_fn_with_args_trapped, specialized_body_type, _evaluate_argument, bound_self_type } :: import("./helper.yo");
 { get_func_type, register_func_type, get_closure_body_type, is_fnonce_closure_fn, is_fnonce_capture_struct, get_closure_capture_info } :: import("../../function-value.yo");
 { structural_clone_expansion } :: import("../utils/closure.yo");
 { check_spec_context_call, record_call_default_arg, register_bound_member_call } :: import("../builtins/contracts.yo");
@@ -15757,6 +15757,20 @@ Fix: wrap the call:
         // default flows through the call EXACTLY like a supplied argument
         // (generic inference, param binding, runtime C args, specialization).
         fv_default_exprs := get_func_param_default_exprs(func_id_fv.clone());
+        // What `Self` means in them: the receiver of a static dot call, else
+        // the instance the callee captured.
+        fv_default_self := if(
+          fv_default_exprs.is_empty(),
+          Option(CallerSelf).None,
+          default_argument_self(
+            &func_id_fv,
+            &match(
+              _static_dot_receiver_self_type(&func_expr, ctx),
+              .Some(ds_r) => Option(TypeValue).Some(ds_r),
+              .None => bound_self_type(&capture_env_for(&func_id_fv, fv_env_key, &cap_names, &cap_tys, &cap_vals, Rc.clone(env.module_path())))
+            )
+          )
+        );
         // A closure callee is typed by its `Fn` trait (or a SomeT wrapping
         // it): its call parameters come from the trait, as `fv_param_is_ref`
         // below does, so the call-site markers see every position.
@@ -15997,6 +16011,7 @@ Fix: wrap the call:
             // an `undefined` argument, whose default is evaluated over the
             // DEFINITION's scope (`default_param_eval_env`), never the caller's.
             (arg_eval_env : Environment) = Rc.clone(env);
+            (arg_eval_self : Option(CallerSelf)) = Option(CallerSelf).None;
             if((ai < n_p) && ast_expr_is_atom_of(&arg_expr_eff, "undefined"), {
               (du_def : Option(AstExpr)) = Option(AstExpr).None;
               match(
@@ -16011,6 +16026,7 @@ Fix: wrap the call:
                 .Some(du_de) => {
                   arg_expr_eff = instantiate_param_default(&du_de, expr);
                   arg_eval_env = default_param_eval_env(func_id_fv.clone(), Option(Environment).None, env);
+                  arg_eval_self = fv_default_self.clone();
                   du_frame_pushed = true;
                   (du_j : usize) = usize(0);
                   while(du_j < ai, {
@@ -16321,7 +16337,7 @@ Fix: wrap the call:
             evaled_arg0 := if(
               fv_takes_origin,
               try(evaluate_origin_argument(&arg_expr_eff, &arg_eval_env, ctx)),
-              try(evaluate_expression_raw(&arg_expr_eff, &arg_eval_env, ctx))
+              try(_evaluate_argument(&arg_expr_eff, &arg_eval_env, ctx, &arg_eval_self))
             );
             deref_exempt_clear();
             binder_read_clear();
@@ -16632,7 +16648,7 @@ Fix: wrap the call:
                   ),
                   .None => Option(ExpectedTypeCtx).None
                 );
-                evaled_de := try(evaluate_expression_raw(&cloned_de, &def_env, ctx));
+                evaled_de := try(_evaluate_argument(&cloned_de, &def_env, ctx, &fv_default_self));
                 ctx.expected_type = def_saved_expected;
                 de_info := match(
                   expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaled_de)),
@@ -17282,6 +17298,13 @@ Fix: wrap the call:
             &fresh_env,
             &ast_expr_to_string(&func_expr),
             &tok,
+            &CallerSelf(
+              self_type : match(
+                _static_dot_receiver_self_type(&func_expr, ctx),
+                .Some(dr_r) => Option(TypeValue).Some(dr_r),
+                .None => bound_self_type(&fresh_env)
+              )
+            ),
             ctx
           )
         );

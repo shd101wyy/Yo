@@ -886,6 +886,16 @@ The exit code is the verdict:
 | 2 | not judged | the kernel stopped at a limit of its own, or does not know the format |
 | 3 | accepted in part | no rule is broken, but the file has `unsafe` or `partial` declarations, which were not looked at |
 
+Only exit code 0 is a yes. "Not judged" is not a weaker form of accepted: the
+kernel has said nothing about the file, and an invalid proof can end there as
+well as a valid one. A script therefore tests for 0, never for "not 1". The
+report of a file that was not accepted says so on a line of its own.
+
+The kernel implements one theory, that of Lean v4.38. An export of format 3.1,
+from an earlier Lean, is read, but its inductive types lack facts that theory
+needs, so a file with an inductive type in it is not judged. Export it again
+with Lean v4.38 or later.
+
 An accepted file rests on the axioms it states, and the report lists them. With
 `--axioms` any other axiom is refused. `propext`, `Classical.choice` and
 `Quot.sound` must also state what they state in Lean. For any other listed name
