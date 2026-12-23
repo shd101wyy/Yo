@@ -1192,14 +1192,13 @@ away; and the oracles are the strongest the project will ever have for this, bec
 ### 14.15 The census of the emitter's own decisions (added 2026-12-23)
 
 The `ir-decisions` lane read the 14 files of the tree emitter that place drops, order operands and build frames,
-at `177afb9393`, and listed every choice with what it reads: 201 rows, which are §15. A second pass read four more
-files to the end; of `utils/index.yo` the registries, name tables and layout code were not read, so rows can be
-missing there. Nearly every row is by reading, and no substitute below was tried in a builder.
+at `177afb9393`, and listed every choice with what it reads: 203 rows, which are §15. Two later passes read
+five more files to the end. Nearly every row is by reading, and no substitute below was tried in a builder.
 
 | Class | Rows | What it means for the lowering |
 | --- | --- | --- |
 | recorded | 51 | the builder reads the same record |
-| derived | 112 | the builder computes it from the body it walks. 18 need the walk's own set of what it has already placed (one drop a node, one flush a list); 31 are the frames stage's (L6) and not step 1's |
+| derived | 114 | the builder computes it from the body it walks. 18 need the walk's own set of what it has already placed (one drop a node, one flush a list); 31 are the frames stage's (L6) and not step 1's |
 | emitter-only | 38 rows, 25 distinct facts | 23 have a substitute the builder can compute; **2 need a new record of the evaluator** |
 
 **The two records** (lane `ir-records`, step 0):
@@ -1242,7 +1241,7 @@ of these the lowering does what is right and the difference is a filed fault.
 The census §14.15 reports, by the `ir-decisions` lane. Every path and line number is of commit `177afb9393`
 (#2701). A builder's author looks up here what the C emitter does at a form of his, and from which state.
 
-**201 rows: 51 `recorded`, 112 `derived` (18 of them marked "walk"), 38 `emitter-only`.**
+**203 rows: 51 `recorded`, 114 `derived` (18 of them marked "walk"), 38 `emitter-only`.**
 
 - Of the 38 `emitter-only` rows, 6 are **R** (a new record is needed) and 32 are **S** (the builder can compute the
   fact another way). Every place that takes a choice has its own row, so one fact can have several. Counted by fact:
@@ -1251,8 +1250,8 @@ The census §14.15 reports, by the `ir-decisions` lane. Every path and line numb
 - 31 `derived` rows are marked L6: the state-machine stage settles them, not step 1.
 - "Probed" in a row means that a program was compiled and its C or its output read. Every other row is by reading.
 - Read to the end: the 14 files of the brief, and (second pass) `functions/generation.yo`, `exprs/generation.yo`,
-  `functions/context.yo`, `functions/collection.yo`. Of `utils/index.yo` the functions a body's emission calls; its
-  registries, name tables and layout code (:60 to :870, :1443 to :1750) were not read for rows.
+  `functions/context.yo`, `functions/collection.yo`. `utils/index.yo` in a third pass
+  (its registries, names and layout code hold no decision about order, drops or frames: UT10, UT11).
 - An `R` or `S` is a judgement from reading. No builder was written to test one.
 
 ### 15.1 How a row is classed
@@ -1577,3 +1576,5 @@ nodes to collect functions and types, and decide nothing).
 | UT7 | A pointer is thin or fat; an enum is a bare pointer; a type variable is its resolution, else the type registered under its id | `pointer_c_type_string` :1770, `get_type_string` :1808 | the type; for an open type variable the C type **registry** | derived | the printer's business. An open type variable must not reach YIR (V-rule on types) |
 | UT8 | A borrow capture stores the fat pair, or the address of the place | `borrow_capture_stores_pair` :2840 | the place's and the field's types | derived | |
 | UT9 | Nested lists of pending drops hold each drop once | `concat_pending_drops` :2511 | node ids | derived (walk) | same fact as BE6 |
+| UT10 | Which case of a nullable-pointer enum an arm's pattern selects, and the variable that holds the payload | `nullable_arm_selects_payload` :1505, `nullable_arm_payload_binder` :1527, `can_optimize_as_simple_enum` :1542 | the enum's type and the pattern's variant name | derived | the arm's test and its projection, in YIR as for any enum; the NULL form is the printer's |
+| UT11 | The C name of a function, a type, a constant's static, a dispose id and a dyn instance; a type first met during emission is declared then, or the compiler stops | the registries of `CodeGenContext` :300, `register_function` :739, `_lookup_named_c_type` :1595 | order of first registration, and a suffix when two names meet | derived | A printer's matter: no order or drop depends on it. YIR names a function and a type by id |
