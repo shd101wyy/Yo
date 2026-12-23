@@ -70,7 +70,7 @@
 { is_unknown_val } :: import("../../value.yo");
 { ctor_origin_param_names } :: import("../utils.yo");
 { Variable, variable_slot_type, variable_undone_moves } :: import("../../env.yo");
-{ TypeValue, is_static_origin, t_origin_spelled_names } :: import("../../types/definitions.yo");
+{ TypeValue, is_static_origin, t_origin_spelled_names, t_reference } :: import("../../types/definitions.yo");
 { type_to_string } :: import("../../types/string.yo");
 { TypeWalk, Position, type_walk_new, type_view, positions, shape_error_text } :: import("../loans/relate.yo");
 { t_unit } :: import("../../types/creators.yo");
@@ -254,7 +254,7 @@ record_id :: (fn(node : &AstExpr, ensures((id == ast_expr_id(node)) || ast_expr_
 );
 /// How many `&` a type starts with, through the slots and refinements a
 /// step looks through (`step_base`).
-_ref_depth :: (fn(ty : &TypeValue, ensures(match(ty, Rc(.Reference(_, _, _)) => (depth > usize(0)), _ => true))) -> (depth : usize))({
+ref_depth :: (fn(ty : &TypeValue, ensures(match(ty, Rc(.Reference(_, _, _)) => (depth > usize(0)), _ => true))) -> (depth : usize))({
   (mut(cur) : TypeValue) = step_base(ty);
   (mut(n) : usize) = usize(0);
   (mut(going) : bool) = true;
@@ -439,6 +439,33 @@ impl(
     try(self.enter_origins(l));
     .Ok(l)
   }),
+  /// Add the local of a declaration that the evaluator gives the slot type
+  /// `T` and that holds a borrow: a pattern binding below a `Box`, an `Rc`,
+  /// an `Arc` or a raw pointer, which LOAN_FACTS_PASS §4.5 makes a
+  /// `b = ref(&, scrutinee.path)`. As `declare`, with the local typed `&T`
+  /// (`&mut T` with `is_mut`). An identifier that names the variable reads
+  /// the local through it (`places.yo`: the local's type has one `&` more
+  /// than the variable's slot type).
+  declare_borrowed : (
+    fn(
+      self : &mut Self,
+      v : &Variable,
+      kind : LocalKind,
+      is_mut : bool,
+      requires((kind != LocalKind.Result) && (kind != LocalKind.Frame) && (kind != LocalKind.Temp), self.scopes.len() > usize(0)),
+      ensures(match(&r, .Ok(l) => (usize(l.*) == old(self.b.body.locals.len())), .Err(_) => true))
+    ) -> (r : Result(LocalId, Stop))
+  )({
+    key := var_key(v);
+    if(self.vars.get(&key).is_some(), {
+      return(.Err(Stop.Fault(rule : String.from("declared-twice"), what : `the variable \`${v.*.*.name}\` already has a local`, at : Rc.clone(v.*.*.token))));
+    });
+    ty := t_reference(&variable_slot_type(v), is_mut);
+    l := self._add(kind, &ty, .Some(v.*.*.name.clone()), &v.*.*.token);
+    _old := self.vars.insert(key, l);
+    try(self.enter_origins(l));
+    .Ok(l)
+  }),
   /// Add the capture record's local of a literal's body: `captures`, of the
   /// record's type, with the body's storage and a value on entry. A
   /// captured variable is a field of it. `borrowed` lists the fields that
@@ -458,7 +485,7 @@ impl(
   )({
     (mut(i) : usize) = usize(0);
     while(i < borrowed.len(), i = (i + usize(1)), {
-      is_reference := match(step_type(&self.b.body, ty, Step.Field(i : borrowed(i))), .Ok(field_ty) => (_ref_depth(&field_ty) > usize(0)), .Err(_) => false);
+      is_reference := match(step_type(&self.b.body, ty, Step.Field(i : borrowed(i))), .Ok(field_ty) => (ref_depth(&field_ty) > usize(0)), .Err(_) => false);
       if(!is_reference, {
         return(.Err(Stop.Fault(rule : String.from("capture-borrow"), what : `field ${borrowed(i)} of the capture record is a borrowed capture and its type is not a reference`, at : Rc.clone(at))));
       });
@@ -1005,7 +1032,7 @@ impl(
     fn(self : &Self, node : &AstExpr, dest : PlaceId, requires(usize(dest) < self.b.body.places.len()), ensures(!wants || (self.b.body.places.len() > usize(0)))) -> (wants : bool)
   )({
     node_ty := match(self.info_opt(node), .Some(i) => i.ty(), .None => return(false));
-    match(place_type(&self.b.body, dest), .Ok(dest_ty) => (_ref_depth(&dest_ty) == (_ref_depth(&node_ty) + usize(1))), .Err(_) => false)
+    match(place_type(&self.b.body, dest), .Ok(dest_ty) => (ref_depth(&dest_ty) == (ref_depth(&node_ty) + usize(1))), .Err(_) => false)
   }),
   /// A constant the evaluator typed at compile time (`5` is a
   /// `comptime_int`) and that no conversion was recorded for takes the type
@@ -1514,6 +1541,6 @@ build :: (
 )(
   match(g_build, .Some(f) => f(spec, infos), .None => __yo_panic("build called before set_build_fn"))
 );
-export(Stop, stop_is_fault, Want, Lowered, Reach, FamilyFn, LowerFn, BuildFn, Scope, LoopFrame, BodySpec, Lower, var_key, head_of);
+export(Stop, stop_is_fault, Want, Lowered, Reach, FamilyFn, LowerFn, BuildFn, Scope, LoopFrame, BodySpec, Lower, var_key, head_of, ref_depth);
 export(set_lower_fn, set_build_fn, lower, lower_value, lower_place, lower_into, lower_effect, build);
 export(lowers_to_no_statement, lower_operand_before, lower_operands);

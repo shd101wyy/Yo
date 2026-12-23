@@ -1,13 +1,13 @@
 //! The validator of a lowered body: the rules V1 to V12
 //! (plans/backlog/LOWERED_IR.md §7).
 //!
-//! `validate(body, phase)` returns the violations of V1 to V7 and V9 to V11:
-//! the rule, the statement or the local, and a sentence. The caller decides
-//! what a violation does (a test asserts on the rule; the builder aborts
-//! the run). `report_v8` and `report_v12` return their findings as lists of
-//! their own: V8 until its statement is confirmed against every lowered
-//! body, V12 because it needs the table of the instances that exist, which
-//! the caller passes in.
+//! `validate(body, phase)` returns the violations of V1 to V11: the rule,
+//! the statement or the local, and a sentence. The caller decides what a
+//! violation does (a test asserts on the rule; the builder aborts the run).
+//! Rule V8 is a report for a body in phase `built` (`report_v8`) and is
+//! enforced from phase `checked` on, which is what that phase means. Rule
+//! V12 needs the table of the instances that exist: `validate_resolved`
+//! takes it and enforces V12 too, and `report_v12` is the rule alone.
 //!
 //! The order matters. V1 (ids in range, regions nested) comes first, and a
 //! body that breaks it gets no other rule: every other rule indexes the
@@ -23,7 +23,7 @@
 { HashSet } :: import("std/collections/hash-set");
 { TypeValue, TypeValueNode, SharedList } :: import("../types/definitions.yo");
 { is_integer_type, is_float_type, is_bool_type, is_unit_type, is_never_type, is_void_type } :: import("../types/guards.yo");
-{ type_needs_drop, type_requires_explicit_copy } :: import("../types/utils.yo");
+{ type_needs_drop, type_requires_explicit_copy, is_gen_struct_type } :: import("../types/utils.yo");
 { are_types_compatible_exact } :: import("../types/compatibility.yo");
 { type_to_string_for_message } :: import("../types/string.yo");
 {
@@ -54,6 +54,7 @@
 :: import("./body.yo");
 { step_base, place_type, operand_type, rvalue_type, callee_sig, sig_params, sig_is_callable, sig_is_variadic, prim_arity } :: import("./place-type.yo");
 { Bits, Graph, build_graph } :: import("./graph.yo");
+{ LiveMode, liveness, live_across } :: import("./liveness.yo");
 { place_text, prim_op_name, cast_kind_name } :: import("./dump.yo");
 // ---------------------------------------------------------------------------
 // Rules and violations
@@ -836,10 +837,14 @@ _has_len :: (fn(t : &TypeValue, ensures(!has || !is_bool_type(t))) -> (has : boo
   match(&base, Rc(.Array(_, _, _)) => true, Rc(.SliceT(_)) => true, Rc(.Str) => true, _ => false)
 });
 /// A slot that hides the type of the capture record it holds: a type
-/// variable (`Impl(...)`), a `Dyn`, a closure trait or a future.
+/// variable (`Impl(...)`), a `Dyn`, a closure trait, a future, or the
+/// generated type of a `gen(...)` or `coro(...)` node. That last one is a
+/// nominal struct with no field, and it is known by its record
+/// (`is_gen_struct_type`), never by having no field: an empty struct a
+/// program wrote hides nothing.
 _is_opaque_slot :: (fn(t : &TypeValue, ensures(!opaque || !is_bool_type(t))) -> (opaque : bool))({
   base := step_base(t);
-  match(
+  is_gen_struct_type(&base) || match(
     &base,
     Rc(.SomeT({ id : _ })) => true,
     Rc(.DynT(_, _, _, _)) => true,
@@ -992,6 +997,19 @@ _v4_aggregate :: (
         elems.push(Rc.clone(elem));
         .Some(elems)
       },
+      _ => .None
+    ),
+    .Union(i) => match(
+      &base,
+      Rc(.Union(_, _, fts)) => match(
+        fts.get(usize(i)),
+        .Some(written) => {
+          mut(one) := ArrayList(TypeValue).with_capacity(usize(2));
+          one.push(written);
+          .Some(one)
+        },
+        .None => .None
+      ),
       _ => .None
     )
   );
@@ -1175,7 +1193,8 @@ _v4_stmt :: (
 /// Rule V4. Each statement is typed: an rvalue's type is its destination's
 /// (origins aside, `_same_type`); an rvalue with no destination has type
 /// unit or never; an aggregate has one operand per field, each of the
-/// field's type; a call's operands have the signature's parameter types; a
+/// field's type (a union's one operand has the type of the field it
+/// writes); a call's operands have the signature's parameter types; a
 /// `prim` and a `cast` fit their operator; a `discriminant` reads an enum
 /// and a `len` an array, a slice or a str; a `branch` is on a bool with two
 /// targets or on a discriminant with one target per variant; a `check`
@@ -1815,10 +1834,10 @@ _v9_ref :: (
 // ---------------------------------------------------------------------------
 /// Rule V10. A `suspend` stands only in an `async`, `gen` or `coro` body.
 /// In phase `emit` every `suspend` has its state number, the numbers are
-/// distinct, and every local whose value is needed after a suspension that
-/// it held before it is a `frame` local: a local is needed after a point
-/// when some path from there accesses it before assigning it whole or
-/// ending its storage (a global's storage is static and needs no frame).
+/// distinct, and every local whose value is needed across a suspension is a
+/// `frame` local (`liveness.yo`, `LiveMode.Value`: some path from there
+/// accesses it before assigning it whole or ending its storage; a global's
+/// storage is static and needs no frame).
 _v10 :: (fn(body : &Body, cx : &_Cx, phase : Phase, out : &mut ArrayList(Violation), ensures(out.len() >= old(out.len()))) -> unit)({
   n := body.stmts.len();
   suspending := match(
@@ -1870,95 +1889,20 @@ _v10 :: (fn(body : &Body, cx : &_Cx, phase : Phase, out : &mut ArrayList(Violati
   if((phase != Phase.Emit) || (suspends.len() == usize(0)), {
     return();
   });
-  // Which locals are needed at the entry of each statement: a backward
-  // dataflow to a fixpoint.
+  // Which locals hold a value that is needed after each suspension.
   locals := body.locals.len();
-  mut(needed) := ArrayList(Bits).with_capacity(n + usize(1));
-  mut(work) := ArrayList(StmtId).with_capacity(n + usize(1));
-  s = usize(0);
-  while(s < n, s = (s + usize(1)), {
-    needed.push(Bits.new(locals));
-    work.push(u32(s));
-  });
-  while(work.len() > usize(0), {
-    cur := match(work.pop(), .Some(w) => usize(w), .None => usize(0));
-    mut(state) := _v10_after(cx, &needed, cur, locals);
-    // The statement's accesses, last first.
-    (mut(a) : usize) = usize(cx.acc_first(cur + usize(1)));
-    while(a > usize(cx.acc_first(cur)), {
-      a = (a - usize(1));
-      access := cx.acc(a);
-      l := usize(body.places(usize(access.place)).local);
-      whole := _place_is_whole(body, access.place);
-      ends := match(
-        access.kind,
-        .Copy => false,
-        .Move => false,
-        .Read => false,
-        .Index => false,
-        .Ref(_) => false,
-        .AddrOf => false,
-        .Assign => whole,
-        .Drop(_) => false,
-        .StorageDead => true
-      );
-      if(ends, {
-        state.clear(l);
-      }, {
-        state.set(l);
-      });
-    });
-    if(needed.index_mut(cur).union_with(&state), {
-      (mut(k) : usize) = usize(0);
-      while(k < cx.graph.pred_count(u32(cur)), k = (k + usize(1)), {
-        work.push(cx.graph.pred_at(u32(cur), k));
-      });
-    });
-  });
+  live := liveness(body, &cx.graph, LiveMode.Value);
   (mut(i) : usize) = usize(0);
   while(i < suspends.len(), i = (i + usize(1)), {
-    at := usize(suspends(i));
-    mut(across) := _v10_after(cx, &needed, at, locals);
-    // The store to `dest` is made after the suspension.
-    match(
-      &body.stmts(at),
-      .Assign(_, _) => (),
-      .Read(_) => (),
-      .Drop(_, _, _) => (),
-      .StorageDead(_) => (),
-      .Check(_, _, _) => (),
-      .Suspend(_, _, _, dest) => match(
-        dest,
-        .Some(d) => if(_place_is_whole(body, d.*), {
-          across.clear(usize(body.places(usize(d.*)).local));
-        }, {
-          across.set(usize(body.places(usize(d.*)).local));
-        }),
-        .None => ()
-      ),
-      .Asm(_, _, _, _) => (),
-      .Branch(_, _) => (),
-      .Jump(_) => (),
-      .Return => (),
-      .Diverge => ()
-    );
+    at := suspends(i);
+    across := live_across(body, &cx.graph, &live, at);
     (mut(l) : usize) = usize(0);
     while(l < locals, l = (l + usize(1)), {
       if(across.get(l) && (cx.roles(l) != LocalRole.Global) && (body.locals(l).kind != LocalKind.Frame), {
-        _report(out, Rule.V10, .Some(u32(at)), .Some(u32(l)), `_${l} is needed after the suspension at s${at} and is not a frame local`);
+        _report(out, Rule.V10, .Some(at), .Some(u32(l)), `_${l} is needed after the suspension at s${at} and is not a frame local`);
       });
     });
   });
-});
-/// The locals needed after statement `s`: those needed at the entry of any
-/// successor.
-_v10_after :: (fn(cx : &_Cx, needed : &ArrayList(Bits), s : usize, locals : usize, requires((s + usize(1)) < cx.graph.succ_first.len()), ensures(state.size == locals)) -> (state : Bits))({
-  mut(state) := Bits.new(locals);
-  (mut(k) : usize) = usize(0);
-  while(k < cx.graph.succ_count(u32(s)), k = (k + usize(1)), {
-    state.union_with(needed.index(usize(cx.graph.succ_at(u32(s), k))));
-  });
-  state
 });
 // ---------------------------------------------------------------------------
 // V11: the flags are true
@@ -1992,9 +1936,11 @@ _v11 :: (fn(body : &Body, phase : Phase, out : &mut ArrayList(Violation), ensure
 // ---------------------------------------------------------------------------
 // The entry
 // ---------------------------------------------------------------------------
-/// The violations of rules V1 to V7 and V9 to V11 in `body`, validated for
-/// `phase`. A body that breaks V1 gets that rule's violations and no other
-/// rule; a body that breaks V3 gets no V4.
+/// The violations of rules V1 to V11 in `body`, validated for `phase`. A
+/// body that breaks V1 gets that rule's violations and no other rule; a
+/// body that breaks V3 gets no V4 and no V8. Rule V8 is enforced from phase
+/// `checked` on (LOWERED_IR §5.6: a checked body is one V8 holds for), and
+/// its class `leak` alone (`report_v8`); for phase `built` it is a report.
 validate :: (fn(body : &Body, phase : Phase, ensures((body.regions.len() > usize(0)) || (violations.len() > usize(0)))) -> (violations : ArrayList(Violation)))({
   mut(out) := ArrayList(Violation).new();
   _v1(body, &mut out);
@@ -2005,12 +1951,22 @@ validate :: (fn(body : &Body, phase : Phase, ensures((body.regions.len() > usize
   _v2(body, &cx, &mut out);
   before_v3 := out.len();
   _v3(body, &mut out);
-  if(out.len() == before_v3, {
+  typed := (out.len() == before_v3);
+  if(typed, {
     _v4(body, &cx, &mut out);
   });
   _v5(body, &mut out);
   _v6(body, &cx, &mut out);
   _v7(body, &cx, &mut out);
+  if(typed && (phase != Phase.Built), {
+    leaks := _v8_findings(body, &cx);
+    (mut(i) : usize) = usize(0);
+    while(i < leaks.len(), i = (i + usize(1)), {
+      if(leaks(i).class == "leak", {
+        out.push(leaks.index(i).clone());
+      });
+    });
+  });
   _v9(body, &cx, phase, &mut out);
   _v10(body, &cx, phase, &mut out);
   _v11(body, phase, &mut out);
@@ -2329,26 +2285,9 @@ _v8_edge :: (
     .None => ()
   );
 });
-/// Rule V8, as a report. For every local whose type has drop glue, and
-/// every part of it moved out separately: on every path from its
-/// initialization to the end of its storage (for a by-value parameter and
-/// an owned capture record: to a `return`), it is moved out or dropped. Each
-/// finding is a `Violation` of rule V8 with its `class` (`Violation`).
-///
-/// It reads a body `validate` accepts; one that breaks V1 or V3 gets one
-/// finding of class `not-checked`.
-report_v8 :: (fn(body : &Body, ensures((body.regions.len() > usize(0)) || (findings.len() == usize(1)))) -> (findings : ArrayList(Violation)))({
-  mut(out) := ArrayList(Violation).new();
-  mut(blocked) := ArrayList(Violation).new();
-  _v1(body, &mut blocked);
-  if(blocked.len() == usize(0), {
-    _v3(body, &mut blocked);
-  });
-  if(blocked.len() > usize(0), {
-    out.push(Violation(rule : Rule.V8, stmt : .None, local : .None, class : "not-checked", message : String.from("the body breaks rule V1 or V3, which V8 needs")));
-    return(out);
-  });
-  cx := _make_cx(body);
+/// What rule V8 finds in a body that rules V1 and V3 accept.
+_v8_findings :: (fn(body : &Body, cx : &_Cx, ensures((body.stmts.len() > usize(0)) || (findings.len() == usize(0)))) -> (findings : ArrayList(Violation)))({
+  mut(findings) := ArrayList(Violation).new();
   // On entry a local the body owns and the result hold nothing.
   mut(init) := Bits.new(cx.fact_size);
   (mut(l) : usize) = usize(0);
@@ -2357,12 +2296,63 @@ report_v8 :: (fn(body : &Body, ensures((body.regions.len() > usize(0)) || (findi
       init.set(usize(body.locals(l).place));
     });
   });
-  _solve_forward(body, &cx, &init, false, _v8_transfer, _v8_edge, &mut out);
-  out
+  _solve_forward(body, cx, &init, false, _v8_transfer, _v8_edge, &mut findings);
+  findings
+});
+/// Rule V8, as a report. For every local whose type has drop glue, and
+/// every part of it moved out separately: on every path from its
+/// initialization to the end of its storage (for a by-value parameter and
+/// an owned capture record: to a `return`), it is moved out or dropped. Each
+/// finding is a `Violation` of rule V8 with its `class` (`Violation`).
+///
+/// `validate` enforces the class `leak` from phase `checked` on. The class
+/// `variant-not-stated` is only ever reported here: until a `match` is
+/// lowered to a `branch` on the `discriminant` of every enum it takes
+/// apart, a body may drop such an enum rightly without saying which variant
+/// it holds.
+///
+/// It reads a body `validate` accepts; one that breaks V1 or V3 gets one
+/// finding of class `not-checked`.
+report_v8 :: (fn(body : &Body, ensures((body.regions.len() > usize(0)) || (findings.len() == usize(1)))) -> (findings : ArrayList(Violation)))({
+  mut(blocked) := ArrayList(Violation).new();
+  _v1(body, &mut blocked);
+  if(blocked.len() == usize(0), {
+    _v3(body, &mut blocked);
+  });
+  if(blocked.len() > usize(0), {
+    mut(out) := ArrayList(Violation).new();
+    out.push(Violation(rule : Rule.V8, stmt : .None, local : .None, class : "not-checked", message : String.from("the body breaks rule V1 or V3, which V8 needs")));
+    return(out);
+  });
+  cx := _make_cx(body);
+  _v8_findings(body, &cx)
 });
 // ---------------------------------------------------------------------------
 // V12: resolved callees (a report)
 // ---------------------------------------------------------------------------
+/// `validate`, and rule V12 over the instances that exist: what a caller
+/// that has that table runs (the builder from L3 on). A body that breaks
+/// rule V1 gets that rule's violations alone.
+validate_resolved :: (
+  fn(body : &Body, phase : Phase, instances : &HashSet(String), ensures((body.regions.len() > usize(0)) || (violations.len() > usize(0)))) -> (violations : ArrayList(Violation))
+)({
+  mut(out) := validate(body, phase);
+  (mut(indexed) : bool) = true;
+  (mut(i) : usize) = usize(0);
+  while(i < out.len(), i = (i + usize(1)), {
+    if(out(i).rule == Rule.V1, {
+      indexed = false;
+    });
+  });
+  if(indexed, {
+    unresolved := report_v12(body, instances);
+    i = usize(0);
+    while(i < unresolved.len(), i = (i + usize(1)), {
+      out.push(unresolved.index(i).clone());
+    });
+  });
+  out
+});
 /// Rule V12, as a report. In a complete body every direct `call` and every
 /// function operand names an instance that exists (its id is in
 /// `instances`) or an `extern`, and every indirect call's target has a
@@ -2432,4 +2422,4 @@ report_v12 :: (fn(body : &Body, instances : &HashSet(String), ensures(body.compl
   });
   out
 });
-export(Rule, RULE_COUNT, rule_name, all_rules, Violation, validate, report_v8, report_v12);
+export(Rule, RULE_COUNT, rule_name, all_rules, Violation, validate, validate_resolved, report_v8, report_v12);
