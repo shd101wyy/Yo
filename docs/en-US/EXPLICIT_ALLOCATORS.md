@@ -1,8 +1,8 @@
 # Explicit Allocators
 
-Yo manages memory with reference counting: an object dies when its last
-reference goes away. An **explicit allocator** adds a second, independent
-choice: **where** the object's bytes live. You can put a whole computation's
+Every value in Yo has one owner and is dropped when its owner goes away; a
+shared `Rc` or `Arc` cell is freed with its last handle. An **explicit
+allocator** adds a second, independent choice: **where** the object's bytes live. You can put a whole computation's
 objects in one allocator, count every allocation a library makes, or give a
 subsystem its own memory budget, without changing how the objects are used or
 when they are freed.
@@ -22,11 +22,11 @@ when they are freed.
 
 ## The model
 
-**The allocator decides placement, and reference counting decides lifetime.**
+**The allocator decides placement, and ownership decides lifetime.**
 These are two separate concerns:
 
 - An object placed by an explicit allocator is still released the moment its
-  last reference dies, exactly like any other object. Nothing is freed "when
+  owner drops it, exactly like any other object. Nothing is freed "when
   the allocator goes away" behind your back.
 - The release always returns the block to the allocator that made it. Every
   block carries its owner in a prefix in front of the returned pointer (16
@@ -173,9 +173,8 @@ owner prefix of its buffer, with one bit of an existing word marking it.
 
 ## When to use an explicit allocator
 
-Under reference counting an allocator changes **where** bytes come from, not
-how much memory-management work runs: every reference-count update and every
-release still happens. What it does buy:
+An allocator changes **where** bytes come from, not how much
+memory-management work runs: every drop and every release still happens. What it does buy:
 
 - **Accounting.** A counting allocator shows what a library, a subsystem or a
   test allocates and whether all of it came back.
@@ -184,8 +183,8 @@ release still happens. What it does buy:
 - **Locality.** An allocator that hands out blocks from one region keeps a
   piece of work's objects next to each other.
 
-It is not a general speedup: the global allocator (mimalloc) is already fast
-on its fast path, so measure before expecting a win.
+It is not a general speedup: a general-purpose heap is already fast on its
+fast path, so measure before expecting a win.
 
 std provides `FixedBufferAllocator`, `StackFallbackAllocator`,
 `ArenaAllocator`, `TlsfAllocator`, `FailingAllocator`, `LoggingAllocator`, `CAllocator` and `PageAllocator`
@@ -498,7 +497,7 @@ export(main);
   as for `FixedBufferAllocator`.
 - **Thread-safe.** The line is written after the allocator's lock is released.
   A log sink may free a block placed in this allocator, but must not free one
-  placed in a `LoggingAllocator` that has another `LoggingAllocator below it:
+  placed in a `LoggingAllocator` that has another `LoggingAllocator` below it:
   the lower one writes its line while the upper one holds its lock, and waits
   for the sink.
 
@@ -1028,8 +1027,8 @@ export(main);
 
 ## The origin arena: `Arena`
 
-`std/heap/bump`'s `Arena` is Rust's `bumpalo` checked by the borrow checker
-(`plans/backlog/ZIG_STYLE_ALLOCATORS.md` §4). `alloc(v)` copies `v` into the
+`std/heap/bump`'s `Arena` is Rust's `bumpalo` checked by the borrow checker.
+`alloc(v)` copies `v` into the
 arena's current chunk and returns a `&mut(T, arena)`: a reference that borrows
 the arena. A `reset` while one is live is a compile error, not a panic, and so
 are a move or a drop of the arena and returning a reference past the frame
@@ -1091,11 +1090,9 @@ export(main);
   placed in an arena is `ArenaAllocator`'s job, whose misuse panics at run
   time.
 - **One thread.** The arena is not `Sync`; use one arena per thread.
-- **Known gaps** (open issues):
-  - Binding `t := arena.alloc(v)` in a function that takes the arena as
-    `&Arena` is E0951; use the result inline or allocate in the frame that
-    owns the arena
-    (`issues/2026-12-21-binding-an-arena-alloc-through-a-reference-parameter-is-e0951.md`).
+- **Known gap.** Binding `t := arena.alloc(v)` in a function that takes the
+  arena as `&Arena` is E0951; use the result inline or allocate in the frame
+  that owns the arena.
 
 ## Debugging: the leak report
 
@@ -1130,5 +1127,5 @@ bytes (the owner and the cell's extent), and a placed container buffer's is
   the payload's alignment, so an allocator can serve any power of two, and a
   global `Box` of a type aligned above 16 comes from the aligned family. A
   global `Rc`/`Arc` cell is only 16-aligned, so an `Rc` or `Arc` of such a type
-  must be placed. No Yo type is aligned above 16 today; an `extern` C type can
+  must be placed. No Yo type is aligned above 16; an `extern` C type can
   be.

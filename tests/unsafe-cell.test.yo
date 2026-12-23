@@ -403,9 +403,7 @@ test("a generic body calls a closure value with &U to the caller's cell", {
 _UcHolder :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(slot : UnsafeCell(Option(&(i32, p)))));
 _UcEnum :: (fn(comptime(p) : Origin) -> comptime(Type))(enum(Hold(c : UnsafeCell(Option(&(i32, p)))), Empty));
 // A bare reference payload is read by value: `get()` over `UnsafeCell(&i32)`
-// does not compile its C (issues/2026-12-21-addr-of-a-reference-typed-field-takes-the-referents-address.md),
-// and `c.into_inner().*` fails to evaluate
-// (issues/2026-12-21-a-deref-of-a-cells-into-inner-result-fails-to-evaluate.md).
+// does not compile its C (issues/2026-12-21-addr-of-a-reference-typed-field-takes-the-referents-address.md).
 test("a bare cell over a reference builds and reads its referent", {
   x := i32(1);
   c := UnsafeCell(&i32).new(&x);
@@ -420,10 +418,17 @@ test("a cell in a user struct over a spelled origin builds", {
 test("a RefCell over a reference builds", {
   x := i32(1);
   c := RefCell(&i32).new(&x);
-  // Two statements: `c.into_inner().*` fails to evaluate
-  // (issues/2026-12-21-a-deref-of-a-cells-into-inner-result-fails-to-evaluate.md).
   r := c.into_inner();
   assert(r.* == i32(1), "the RefCell holds the reference");
+});
+// issues/fixed/2026-12-21-a-deref-of-a-cells-into-inner-result-fails-to-evaluate.md
+test("the reference into_inner() returns is read by .* without a binding", {
+  x := i32(1);
+  c := UnsafeCell(&i32).new(&x);
+  v := c.into_inner().*;
+  assert(v == i32(1), "an UnsafeCell, bound");
+  d := RefCell(&i32).new(&x);
+  assert(d.into_inner().* == i32(1), "a RefCell, as an operand");
 });
 test("an enum payload and an array element over a cell reference build", {
   x := i32(1);

@@ -427,3 +427,36 @@ test("explicit: the handles implement deref, and Box deref_mut", {
   comptime_assert(!Type.impls(Rc(_DP), DerefMut), "Rc has no DerefMut (decision 46)");
   comptime_assert(!Type.impls(Arc(_DP), DerefMut), "nor Arc");
 });
+// A call returning a reference is read as a reference binding is: `.` reads
+// through the reference, `.*` names the referent, and a handle behind it takes
+// its own star
+// (issues/fixed/2026-12-08-a-field-read-through-a-reference-a-call-returns-is-an-internal-error.md).
+_lend_p :: (fn(p : &_P) -> &(_P, p))(p);
+_lend_p_mut :: (fn(p : &mut _P) -> &mut(_P, p))(p);
+_lend_rc :: (fn(r : &Rc(_P)) -> &(Rc(_P), r))(r);
+_lend_box :: (fn(b : &mut Box(_P)) -> &mut(Box(_P), b))(b);
+test("explicit: a field read through a reference a call returns", {
+  mut(p) := _mk(i32(4));
+  o := Option(&_P).Some(&p);
+  assert(o.unwrap().*.n == i32(4), "spelled, as an operand in an argument");
+  assert(o.unwrap().n == i32(4), "`.` reads through the reference");
+  assert(_take(o.unwrap().*.n) == i32(5), "spelled, as an argument");
+  x := o.unwrap().*.n;
+  assert(x == i32(4), "spelled, bound to a local");
+  assert(o.unwrap().*.get() == i32(4), "a method of the referent");
+  assert(_lend_p(&p).*.n == i32(4), "a projection call, spelled");
+  assert(_lend_p(&p).n == i32(4), "a projection call, through `.`");
+  _lend_p_mut(&mut p).*.n = i32(7);
+  assert(p.n == i32(7), "written through a &mut result");
+});
+test("explicit: a handle behind a reference a call returns takes its own star", {
+  r := Rc.new(_mk(i32(5)));
+  mut(b) := Box.new(_mk(i32(6)));
+  o := Option(&Rc(_P)).Some(&r);
+  assert(o.unwrap().*.*.n == i32(5), "one star for the reference, one for the Rc");
+  comptime_expect_error(o.unwrap().*.n, "does not read through a handle");
+  comptime_expect_error(o.unwrap().n, "does not read through a handle");
+  comptime_expect_error(_lend_rc(&r).n, "does not read through a handle");
+  comptime_expect_error(_lend_rc(&r).get(), "does not read through a handle");
+  comptime_expect_error(_lend_box(&mut b).n, "does not read through a handle");
+});

@@ -379,6 +379,7 @@ The audit named languages it had not catalogued; seven were then read in depth (
 | Mojo | [`MOJO_ADOPTION_CANDIDATES.md`](MOJO_ADOPTION_CANDIDATES.md) | Origins, argument conventions and a shipped linear-type implementation (MJ15, N3), a compiler-evaluated precondition (MJ20), who checks a foreign declaration (MJ42) |
 | Unison | [`UNISON_ADOPTION_CANDIDATES.md`](UNISON_ADOPTION_CANDIDATES.md) | The hash as a key and identity in the flow relation (UN1, UN2), caching by hash, renames, the agent workflow (UN19 to UN22) |
 | Silk | [`SILK_ADOPTION_CANDIDATES.md`](SILK_ADOPTION_CANDIDATES.md) | The effect system judged mechanism by mechanism (four checks taken, no effect types): the blocking-await roots (SK1, rider on K6), `main` returning a `Result` (SK5), `yo test --timeout` (SK10), `yo check --replay` (SK12), two warnings (SK3, SK13) |
+| Blood | [`BLOOD_ADOPTION_CANDIDATES.md`](BLOOD_ADOPTION_CANDIDATES.md) | Read on 2026-12-23. No language feature taken (its rows, derivers and inferred origins stay rejected). A refinement checked where a value becomes refined (BL1), a test that checked nothing (BL2), riders on `yo test --props` (BL3, BL4), on the generated-program job and the borrow checker's second opinion (BL9, BL10), on CP2f (BL29) and on UN8 (BL12, BL13); a rider on N3 (BL28) and on N4 (BL20) |
 
 ## 9. Carried from the archived catalogues (2026-12-22)
 

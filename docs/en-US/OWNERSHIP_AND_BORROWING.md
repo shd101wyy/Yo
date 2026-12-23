@@ -756,6 +756,33 @@ export(main);
   declares an origin parameter, `generic(p : Origin)`, and uses it in both
   positions: `fn(generic(p : Origin), a : &(T, p), b : &T) -> &(T, p)`.
 
+In a tuple, array or record literal, the literal's declared type says whether
+such a call is the reference or a copy. The same holds for an argument whose
+by-value parameter is a type parameter, `v : T`: a type argument, an earlier
+argument or the expected type says it. Where nothing does, a bare call is E0926,
+and the program writes which one it means:
+
+```yo
+{ assert } :: import("std/assert");
+
+at :: (fn(a : &i32) -> &i32)(a);
+
+main :: (fn() -> unit)({
+  mut(n) := i32(5);
+  copied := (at(&n).*, i32(1)); // Tuple(i32, i32): borrows nothing
+  n = i32(6);
+  (held : Tuple(&i32, i32)) = (at(&n), i32(1)); // n is frozen while held lives
+  r := at(&n);
+  also_held := (r, i32(1));
+  boxed := Box.new(at(&n).*); // Box(i32); Box.new(r) is Box(&i32)
+  assert((copied.0 == i32(5)) && (held.0.* == also_held.0.*), "the copy kept its value");
+  assert(boxed.* == i32(6), "a copy of n");
+});
+export(main);
+```
+
+For a referent that is not `Copy`, the copy is `f(&s).clone()`.
+
 Indexing is the same mechanism: `xs(i)` calls `Index.index(self : &Self, i)
 -> &Output` for a read and `IndexMut.index_mut` for a write
 ([TRAITS.md](./TRAITS.md#projections)). `r := xs.index(i)` binds the
@@ -1332,14 +1359,13 @@ See [THREAD_SAFETY.md](./THREAD_SAFETY.md) and
 ## Known limits
 
 The checker is conservative in a few places: it rejects some programs that
-are safe. Each is an open issue:
+are safe:
 
 - A re-point through a `match` binding keeps the binding and the cursor
   exclusive longer than needed: use the binding before the re-point, or put
-  the arm that writes it before the arm that re-points
-  (`issues/2026-11-21-a-re-point-through-a-match-binding-keeps-the-binding-and-the-cursor-exclusive-longer-than-needed.md`).
+  the arm that writes it before the arm that re-points.
 - A local reference to an immutable module-level binding is rejected across a
-  call (`issues/2026-11-11-decision-18-rule-3-rejects-a-call-while-a-local-borrows-an-unmarked-module-level-binding.md`).
+  call.
 
 The checker also has known holes: safe programs it accepts that misuse
 memory. They are compiler bugs, tracked as open issues with the highest
@@ -1366,7 +1392,7 @@ Run tests under `--sanitize address` when a change leans on the borrow rules.
 | E0919 | a write through an `Rc` handle |
 | E0923 | a reference outside its declared origin |
 | E0924 | a type or binding that names itself as an origin |
-| E0926 | a reference read or written as a whole value without `.*` |
+| E0926 | a reference read or written as a whole value without `.*`, or a call that returns one written bare in a literal with no declared type or for a type parameter nothing has fixed |
 | E0927 | a local borrow of something that is not a place, such as `&xs(i)` |
 | E0950 | a `where(T <: TrivialDrop)` bound was bound to a type that owns a value a reset must release |
 | E0951 | a projection's result borrows no argument: a `&mut(T, p)` result naming a `&` parameter with no `UnsafeCell`, or a call whose result has no place to bind |
