@@ -1,5 +1,7 @@
 # A lend of a module-level constant in a constructor field emits the address of a literal
 
+**Fixed 2026-12-23** with `issues/fixed/2026-12-22-a-lend-of-a-compile-time-constant-is-the-address-of-a-stack-temporary.md`: a lent constant is a static object in a payload, a field, a tuple element and a call argument. The four reproducers compile and print `OUT: 42` under ASan. Tests: `tests/constant-lend.test.yo`. The local borrow `r := &G` is still refused: `issues/2026-12-23-a-lend-of-a-constant-is-refused-as-a-local-borrow-a-capture-and-a-result.md`.
+
 **Severity:** S2. `&G` for a module-level constant `G :: i32(42)`, written as a constructor field —
 `Option(&i32).Some(&G)`, `H(r : &G)` — passes `yo check`, and the C compiler rejects the program: the field is
 emitted as `(&(42))`, "cannot take the address of an rvalue". A struct constant gives
