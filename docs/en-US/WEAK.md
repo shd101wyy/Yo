@@ -92,8 +92,8 @@ Node :: struct(
 
 root := Rc.new(RefCell(Node).new(Node(value : i32(1), parent : Weak(RefCell(Node)).new(), children : ArrayList(Rc(RefCell(Node))).new())));
 leaf := Rc.new(RefCell(Node).new(Node(value : i32(2), parent : Rc.downgrade(&root), children : ArrayList(Rc(RefCell(Node))).new())));
-root.*.with_mut({ leaf }(n) => {
-  n.children.push(leaf);
+root.*.with_mut({ kid : Rc.clone(&leaf) }(n) => {
+  n.children.push(kid);
 });
 parent_value := leaf.*.with(n => match(n.parent.upgrade(), .Some(p) => p.*.with(pn => pn.value), .None => i32(0)));
 assert(parent_value == i32(1), "the leaf reaches its parent");
@@ -105,7 +105,7 @@ Dropping `root` drops the tree: the only strong edges point down.
 
 `T <: Acyclic` holds when no cycle of strong edges is reachable from a value of
 `T`. A cycle of values needs a shared cell on it (`Rc` or `Arc`):
-a recursion through a value or a `Box` (`Option(Box(Self))`) builds a tree, and
+a recursion through a value, a `Box` or a collection (`Option(Box(Self))`, `ArrayList(Self)`) builds a tree, and
 a `Weak` or `ArcWeak` edge is no edge.
 The marker is derived, and std requires it nowhere; a `where(T <: Acyclic)`
 bound is how an API promises that its values cannot hold a leaking cycle.
@@ -124,9 +124,7 @@ test("a Weak back edge keeps a type Acyclic", {
 root held in an `Rc`, because a `Box`-owned child has no cell to downgrade
 from. A tree whose children are `Rc` handles, like the parent-pointer example above,
 is not `Acyclic`: nothing in its type stops a child edge from pointing back
-at an ancestor. Neither, for now, is a type that recurs through an
-`ArrayList`: the list is a shared object, so a list can hold a value that
-holds the list.
+at an ancestor.
 
 The marker cannot be declared. `impl(T, Acyclic())` is an error, generic or
 not: the marker is the type's structure, as `Escapable` is. To make a type

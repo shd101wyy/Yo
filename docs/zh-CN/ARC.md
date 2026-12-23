@@ -11,7 +11,7 @@ newtype，因此 `Arc` 与 `Arc.new(...)` 会通过 prelude 自动可用。
 
 在同样的约束下，`Arc(T)` 自身也是 `Send` 和 `Sync`。prelude 显式写出这两个 impl：闭包载荷（`Arc(Impl(Fn() -> unit))`）只能按值、通过它的捕获判断是否为 `Sync`，类型层面的派生看不到这些捕获。
 
-## 当前定义
+## 定义
 
 ```yo
 Arc :: (fn(comptime(V) : ?Sized) -> comptime(Type))(
@@ -36,7 +36,7 @@ impl(
 - 要共享**自己的类型**，就写一个普通 `struct`，以 `Arc(YourType)` 共享它；需要内部可变性时使用 `Mutex(T)`、`RwLock(T)` 或原子类型。
 - 要把值**转移**到另一个线程而不是共享它，就移动它：`Send` 值可以移入派生的闭包或经由 `Channel` 发送。`Rc` 对象图只属于它所在的线程（Rust 的规则）；`Rc.try_unwrap` 从唯一持有的 `Rc` 中取出值。`String`，以及元素为 `Send` 的集合，本身是 `Send` 的，因此按值移动到另一个线程即可。
 - `Arc(T)` 只接受同时实现了 `Send` 和 `Sync` 的子类型；`Rc(T)` 两者都不满足。是 `Send` 但不是 `Sync` 的类型（用 `impl(T, !(Sync()))` 退出 `Sync` 的类型）应放进 `Mutex(T)`，由它串行化访问。
-- 对函数值（闭包或具名函数）调用 `Arc.new(f)` 时按值判断：它捕获的东西和它的代码触及的东西都必须是 `Send` 且 `Sync` 的（规则 D4 与 D9，见 `THREAD_SAFETY.md`）。
+- 对函数值（闭包或具名函数）调用 `Arc.new(f)` 时按值判断：它捕获的东西和它的代码触及的东西都必须是 `Send` 且 `Sync` 的（见 [THREAD_SAFETY.md](./THREAD_SAFETY.md)）。
 
 与 Rust 一样，`std/sync` 原语是值而不是句柄：`Mutex(T)`、`RwLock(T)`、
 `Atomic*` 类型以及其他锁把状态存放在私有的 `Box` 中，因此复制是 E0901，线程通过
@@ -130,7 +130,7 @@ assert(shared.* == i32(42), "main still sees shared value");
 
 ### 取出载荷与写时复制
 
-`Arc` 的载荷通过句柄只能读取：安全代码中通过它的写入会被拒绝，共享修改需要通过 `Arc(Mutex(T))`、`Arc(RwLock(T))` 或原子类型进行。`Arc(RefCell(T))` 会被拒绝，因为 `RefCell` 永远不是 `Sync`。有两个入口可以证明句柄是唯一的，与 Rust 相同：
+`Arc` 的载荷通过句柄只能读取：安全代码中通过它的写入会被拒绝，共享修改需要通过 `Arc(Mutex(T))`、`Arc(RwLock(T))` 或原子类型进行。`Arc(RefCell(T))` 会被拒绝，因为 `RefCell` 永远不是 `Sync`。有三个入口可以证明句柄是唯一的，与 Rust 相同：
 
 - **`Arc.try_unwrap(h)`** 消耗该句柄：若任何线程上都没有其他句柄，返回 `.Ok(payload)`（单元被释放），否则返回 `.Err(h)`。
 - **`Arc.get_mut(&mut h)`** 在任何线程上都没有其他 `Arc` 或 `ArcWeak` 共享该单元时为 `.Some(&mut T)`，即指向单元内部的引用，否则为 `.None`；它从不克隆。即 Rust 的 `Arc::get_mut`。
@@ -140,10 +140,12 @@ assert(shared.* == i32(42), "main still sees shared value");
 
 ```yo
 a := Arc.new(i32(1));
-b := Arc.clone(a);
+mut(b) := Arc.clone(a);
 Arc.make_mut(&mut b) = i32(2); // b 得到自己的单元
 assert((a.* == i32(1)) && (b.* == i32(2)), "a is unchanged");
 ```
+
+安全代码只能调用 `Arc.try_unwrap`：编译器把 `Arc.get_mut` 与 `Arc.make_mut` 视为可能通过原子对象写入的调用，在安全代码中拒绝它们。
 
 ## 如何选择
 
@@ -175,7 +177,7 @@ Node :: struct(id : i32, peer : Option(Arc(Mutex(Self))));
 a := Arc.new(Mutex(Node).new(Node(id : i32(1), peer : .None)));
 b := Arc.clone(a);
 a.*.with_lock(v => {
-  v.peer = .Some(b); // a -> mutex -> node -> a：这个单元永远不会被释放
+  v.peer = .Some(Arc.clone(b)); // a -> mutex -> node -> a：这个单元永远不会被释放
 });
 ```
 
