@@ -95,9 +95,9 @@ impl(
     l
   }),
   /// A new named origin, which position `position` of `local` is.
-  origin : (fn(self : &mut Self, name : &str, kind : OriginKind, local : LocalId, position : u32) -> OriginId)({
+  origin : (fn(self : &mut Self, name : &str, kind : OriginKind, of : LocalId, position : u32) -> OriginId)({
     o := self.b.add_origin(String.from(name), kind);
-    self.b.add_position_origin(local, position, o);
+    self.b.add_position_origin(of, position, o);
     o
   }),
   whole : (fn(self : &Self, l : LocalId) -> PlaceId)(self.b.place_of(l)),
@@ -107,11 +107,11 @@ impl(
     self.b.project(base, Step.DerefRef(is_mut : is_mut))
   }),
   field : (fn(self : &mut Self, base : PlaceId, i : u32) -> PlaceId)(self.b.project(base, Step.Field(i : i))),
-  step : (fn(self : &mut Self, base : PlaceId, step : Step) -> PlaceId)(self.b.project(base, step)),
+  project : (fn(self : &mut Self, base : PlaceId, next : Step) -> PlaceId)(self.b.project(base, next)),
   /// `place = use(const)`
   set_at : (fn(self : &mut Self, place : PlaceId) -> StmtId)({
-    at := self.here();
-    self.b.assign(place, Rvalue.Use(operand : Operand.Const(id : self.konst)), at)
+    mark := self.here();
+    self.b.assign(place, Rvalue.Use(operand : Operand.Const(id : self.konst)), mark)
   }),
   /// `l = use(const)`
   set : (fn(self : &mut Self, l : LocalId) -> StmtId)({
@@ -120,9 +120,9 @@ impl(
   }),
   /// `place = use(move src)`
   mv_at : (fn(self : &mut Self, place : PlaceId, src : LocalId) -> StmtId)({
-    at := self.here();
+    mark := self.here();
     from := self.b.place_of(src);
-    self.b.assign(place, Rvalue.Use(operand : Operand.Move(place : from)), at)
+    self.b.assign(place, Rvalue.Use(operand : Operand.Move(place : from)), mark)
   }),
   /// `dest = use(move src)`
   mv : (fn(self : &mut Self, dest : LocalId, src : LocalId) -> StmtId)({
@@ -131,60 +131,60 @@ impl(
   }),
   /// `dest = use(copy src)`
   cp : (fn(self : &mut Self, dest : LocalId, src : PlaceId) -> StmtId)({
-    at := self.here();
+    mark := self.here();
     place := self.b.place_of(dest);
-    self.b.assign(place, Rvalue.Use(operand : Operand.Copy(place : src)), at)
+    self.b.assign(place, Rvalue.Use(operand : Operand.Copy(place : src)), mark)
   }),
   /// `dest = ref(mode, place)`, and its loan into position 0 of `dest`.
   ref_ : (fn(self : &mut Self, dest : LocalId, is_mut : bool, place : PlaceId) -> StmtId)({
-    at := self.here();
+    mark := self.here();
     d := self.b.place_of(dest);
-    s := self.b.assign(d, Rvalue.Ref(is_mut : is_mut, place : place, activation : .None), at);
+    s := self.b.assign(d, Rvalue.Ref(is_mut : is_mut, place : place, activation : .None), mark);
     self.ops.push(_Op.Loan(stmt : s, into : _p(dest, u32(0))));
     s
   }),
   /// `dest = ref(&mut, place)` of a two-phase operand, activated at the
-  /// statement `call` is bound to.
-  ref2 : (fn(self : &mut Self, dest : LocalId, place : PlaceId, call : Label) -> StmtId)({
-    at := self.here();
+  /// statement `until` is bound to.
+  ref2 : (fn(self : &mut Self, dest : LocalId, place : PlaceId, until : Label) -> StmtId)({
+    mark := self.here();
     d := self.b.place_of(dest);
-    s := self.b.assign(d, Rvalue.Ref(is_mut : true, place : place, activation : .Some(call)), at);
+    s := self.b.assign(d, Rvalue.Ref(is_mut : true, place : place, activation : .Some(until)), mark);
     self.ops.push(_Op.Loan(stmt : s, into : _p(dest, u32(0))));
     s
   }),
   /// `[dest =] call(f, args)`
   call : (fn(self : &mut Self, dest : Option(PlaceId), args : &ArrayList(Operand)) -> StmtId)({
-    at := self.here();
+    mark := self.here();
     list := self.b.operand_list(args);
     rv := Rvalue.Call(callee : Callee.Indirect(target : Operand.Const(id : self.konst)), args : list);
-    match(dest, .Some(d) => self.b.assign(d, rv, at), .None => self.b.eval(rv, at))
+    match(dest, .Some(d) => self.b.assign(d, rv, mark), .None => self.b.eval(rv, mark))
   }),
   /// `dest = aggregate(tuple, args)`
   tuple : (fn(self : &mut Self, dest : PlaceId, args : &ArrayList(Operand)) -> StmtId)({
-    at := self.here();
+    mark := self.here();
     list := self.b.operand_list(args);
-    self.b.assign(dest, Rvalue.Aggregate(kind : AggregateKind.Tuple, ty : t_usize(), operands : list), at)
+    self.b.assign(dest, Rvalue.Aggregate(kind : AggregateKind.Tuple, ty : t_usize(), operands : list), mark)
   }),
   read : (fn(self : &mut Self, place : PlaceId) -> StmtId)({
-    at := self.here();
-    self.b.push(Stmt.Read(place : place), at)
+    mark := self.here();
+    self.b.push(Stmt.Read(place : place), mark)
   }),
   dead : (fn(self : &mut Self, l : LocalId) -> StmtId)({
-    at := self.here();
-    self.b.push(Stmt.StorageDead(local : l), at)
+    mark := self.here();
+    self.b.push(Stmt.StorageDead(local : l), mark)
   }),
   drop_ : (fn(self : &mut Self, l : LocalId, uses_origins : bool) -> StmtId)({
-    at := self.here();
+    mark := self.here();
     place := self.b.place_of(l);
-    self.b.push(Stmt.Drop(place : place, why : DropWhy.Scope, uses_origins : uses_origins), at)
+    self.b.push(Stmt.Drop(place : place, why : DropWhy.Scope, uses_origins : uses_origins), mark)
   }),
   suspend : (fn(self : &mut Self, kind : SuspendKind, value : Option(Operand), dest : Option(PlaceId)) -> StmtId)({
-    at := self.here();
-    self.b.push(Stmt.Suspend(kind : kind, state : .None, value : value, dest : dest), at)
+    mark := self.here();
+    self.b.push(Stmt.Suspend(kind : kind, state : .None, value : value, dest : dest), mark)
   }),
   ret : (fn(self : &mut Self) -> StmtId)({
-    at := self.here();
-    self.b.push(Stmt.Return, at)
+    mark := self.here();
+    self.b.push(Stmt.Return, mark)
   }),
   label : (fn(self : &mut Self) -> Label)(self.b.new_label()),
   bind : (fn(self : &mut Self, l : Label) -> unit)({
@@ -192,16 +192,16 @@ impl(
   }),
   /// `branch(copy on) -> yes | no`
   branch : (fn(self : &mut Self, on : LocalId, yes : Label, no : Label) -> StmtId)({
-    at := self.here();
+    mark := self.here();
     place := self.b.place_of(on);
     mut(targets) := ArrayList(Label).new();
     targets.push(yes);
     targets.push(no);
-    self.b.branch(Operand.Copy(place : place), &targets, at)
+    self.b.branch(Operand.Copy(place : place), &targets, mark)
   }),
   jump : (fn(self : &mut Self, l : Label) -> StmtId)({
-    at := self.here();
-    self.b.jump(l, at)
+    mark := self.here();
+    self.b.jump(l, mark)
   }),
   loop_open : (fn(self : &mut Self) -> unit)({
     self.b.open_region(RegionKind.Loop);
@@ -371,21 +371,17 @@ _two_refs :: (fn(read_first : bool) -> _Built)({
   c.set(x);
   c.at(u32(2));
   c.ref_(r, true, x_);
-  if(
-    read_first,
-    {
-      c.at(u32(3));
-      c.read(r_star);
-      c.at(u32(4));
-      c.ref_(y, false, x_);
-    },
-    {
-      c.at(u32(3));
-      c.ref_(y, false, x_);
-      c.at(u32(4));
-      c.read(r_star);
-    }
-  );
+  if(read_first, {
+    c.at(u32(3));
+    c.read(r_star);
+    c.at(u32(4));
+    c.ref_(y, false, x_);
+  }, {
+    c.at(u32(3));
+    c.ref_(y, false, x_);
+    c.at(u32(4));
+    c.read(r_star);
+  });
   c.at(u32(5));
   c.read(y_star);
   c.ret();
@@ -464,16 +460,12 @@ _through :: (fn(is_mut : bool, moves : bool) -> _Built)({
   s := c.ref_(p, false, inner);
   c.flow(s, _p(r, u32(0)), _p(p, u32(0)));
   c.at(u32(4));
-  if(
-    moves,
-    {
-      m := c.mv(q, r);
-      c.flow(m, _p(r, u32(0)), _p(q, u32(0)));
-    },
-    {
-      c.dead(r);
-    }
-  );
+  if(moves, {
+    m := c.mv(q, r);
+    c.flow(m, _p(r, u32(0)), _p(q, u32(0)));
+  }, {
+    c.dead(r);
+  });
   c.at(u32(5));
   c.read(p_star);
   c.ret();
@@ -495,14 +487,14 @@ _parts :: (fn(shape : u32) -> _Built)({
   j := c.local(LocalKind.Named, "j", u32(0));
   p := c.local(LocalKind.Named, "p", u32(1));
   xs_ := c.whole(xs);
-  boxed := c.step(xs_, Step.DerefOwn(handle : OwnKind.Box));
+  boxed := c.project(xs_, Step.DerefOwn(handle : OwnKind.Box));
   one := cond(
-    (shape == u32(0)) => c.step(xs_, Step.Index(at : i)),
+    (shape == u32(0)) => c.project(xs_, Step.Index(at : i)),
     (shape == u32(1)) => c.field(boxed, u32(0)),
     true => c.field(xs_, u32(0))
   );
   other := cond(
-    (shape == u32(0)) => c.step(xs_, Step.Index(at : j)),
+    (shape == u32(0)) => c.project(xs_, Step.Index(at : j)),
     (shape == u32(1)) => c.field(boxed, u32(1)),
     true => c.field(xs_, u32(1))
   );
@@ -546,20 +538,16 @@ _two_phase :: (fn(read_in_argument : bool) -> _Built)({
   c.ref2(t0, x_, call);
   c.at(u32(3));
   c.ref_(t1, false, x_);
-  if(
-    read_in_argument,
-    {
-      c.call(.Some(t2_), &_l1(_mv(t1_)));
-      c.at(u32(2));
-      c.bind(call);
-      c.call(.None, &_l2(_mv(t0_), _mv(t2_)));
-    },
-    {
-      c.at(u32(2));
-      c.bind(call);
-      c.call(.None, &_l2(_mv(t0_), _mv(t1_)));
-    }
-  );
+  if(read_in_argument, {
+    c.call(.Some(t2_), &_l1(_mv(t1_)));
+    c.at(u32(2));
+    c.bind(call);
+    c.call(.None, &_l2(_mv(t0_), _mv(t2_)));
+  }, {
+    c.at(u32(2));
+    c.bind(call);
+    c.call(.None, &_l2(_mv(t0_), _mv(t1_)));
+  });
   c.at(u32(4));
   c.ret();
   c.done()
@@ -754,15 +742,11 @@ _global :: (fn(across : bool, by_drop : bool) -> _Built)({
     c.set_at(r_star);
   });
   c.at(if(across, u32(2), u32(3)));
-  if(
-    by_drop,
-    {
-      c.drop_(d, false);
-    },
-    {
-      c.call(.None, &_l0());
-    }
-  );
+  if(by_drop, {
+    c.drop_(d, false);
+  }, {
+    c.call(.None, &_l0());
+  });
   if(across, {
     c.at(u32(3));
     c.set_at(r_star);
@@ -811,7 +795,7 @@ _awaits :: (fn(shape : u32) -> _Built)({
   h_ := c.whole(h);
   fut_ := c.whole(fut);
   t_ := c.whole(t);
-  cell := c.step(h_, Step.DerefOwn(handle : OwnKind.Rc));
+  cell := c.project(h_, Step.DerefOwn(handle : OwnKind.Rc));
   inner := c.field(cell, u32(0));
   p_star := c.deref(p, false);
   c.at(u32(1));
@@ -853,8 +837,8 @@ _awaits :: (fn(shape : u32) -> _Built)({
 /// 3  suspend(yield, const)
 /// 4  read p.*
 /// ```
-_yields :: (fn(shape : u32, coro : bool) -> _Built)({
-  mut(c) := _C.new("yields", if(coro, BodyKind.Coroutine, BodyKind.Generator), u32(0));
+_yields :: (fn(shape : u32, in_coro : bool) -> _Built)({
+  mut(c) := _C.new("yields", if(in_coro, BodyKind.Coroutine, BodyKind.Generator), u32(0));
   captures := c.local(LocalKind.Captures, "captures", u32(1));
   x := c.local(LocalKind.Named, "x", u32(0));
   r := c.local(LocalKind.Named, "r", u32(1));
@@ -863,9 +847,9 @@ _yields :: (fn(shape : u32, coro : bool) -> _Built)({
   x_ := c.whole(x);
   captures_ := c.whole(captures);
   captured := c.field(captures_, u32(0));
-  shared := c.step(captured, Step.DerefRef(is_mut : false));
+  shared := c.project(captured, Step.DerefRef(is_mut : false));
   behind_shared := c.field(shared, u32(0));
-  exclusive := c.step(captured, Step.DerefRef(is_mut : true));
+  exclusive := c.project(captured, Step.DerefRef(is_mut : true));
   behind_exclusive := c.field(exclusive, u32(0));
   r_star := c.deref(r, false);
   behind_r := c.field(r_star, u32(0));
@@ -928,21 +912,17 @@ _resumes :: (fn(kept_across : bool) -> _Built)({
   c.at(u32(1));
   s := c.cp(kept, a_);
   c.flow(s, _p(a, u32(0)), _p(kept, u32(0)));
-  if(
-    kept_across,
-    {
-      c.at(u32(2));
-      c.suspend(SuspendKind.Yield, .Some(item), .Some(d_));
-      c.at(u32(3));
-      c.read(kept_star);
-    },
-    {
-      c.at(u32(2));
-      c.read(kept_star);
-      c.at(u32(3));
-      c.suspend(SuspendKind.Yield, .Some(item), .Some(d_));
-    }
-  );
+  if(kept_across, {
+    c.at(u32(2));
+    c.suspend(SuspendKind.Yield, .Some(item), .Some(d_));
+    c.at(u32(3));
+    c.read(kept_star);
+  }, {
+    c.at(u32(2));
+    c.read(kept_star);
+    c.at(u32(3));
+    c.suspend(SuspendKind.Yield, .Some(item), .Some(d_));
+  });
   c.at(u32(4));
   c.ret();
   c.done()
@@ -1478,23 +1458,19 @@ _assignment_value :: (fn(read_first : bool) -> _Built)({
   c.flow(s3, _p(t2, u32(0)), _p(h, u32(0)));
   s4 := c.mv(prev, saved);
   c.flow(s4, _p(saved, u32(0)), _p(prev, u32(0)));
-  if(
-    read_first,
-    {
-      c.at(u32(3));
-      c.read(prev_);
-      c.at(u32(4));
-      c.mv(saved_a, a);
-      c.set(a);
-    },
-    {
-      c.at(u32(3));
-      c.mv(saved_a, a);
-      c.set(a);
-      c.at(u32(4));
-      c.read(prev_);
-    }
-  );
+  if(read_first, {
+    c.at(u32(3));
+    c.read(prev_);
+    c.at(u32(4));
+    c.mv(saved_a, a);
+    c.set(a);
+  }, {
+    c.at(u32(3));
+    c.mv(saved_a, a);
+    c.set(a);
+    c.at(u32(4));
+    c.read(prev_);
+  });
   c.at(u32(5));
   c.ret();
   c.done()
@@ -1514,7 +1490,7 @@ _store_through :: (fn() -> _Built)({
   r := c.local(LocalKind.Named, "r", u32(1));
   y := c.local(LocalKind.Named, "y", u32(1));
   x_ := c.whole(x);
-  payload := c.step(x_, Step.Payload(variant : u32(0), i : u32(0)));
+  payload := c.project(x_, Step.Payload(variant : u32(0), i : u32(0)));
   r_star := c.deref(r, true);
   y_star := c.deref(y, false);
   c.at(u32(1));
@@ -1703,8 +1679,8 @@ _payload :: (fn() -> _Built)({
   p := c.local(LocalKind.Named, "p", u32(1));
   saved := c.local(LocalKind.Old, "olds", u32(0));
   s_ := c.whole(s);
-  payload := c.step(s_, Step.Payload(variant : u32(0), i : u32(0)));
-  boxed := c.step(payload, Step.DerefOwn(handle : OwnKind.Box));
+  payload := c.project(s_, Step.Payload(variant : u32(0), i : u32(0)));
+  boxed := c.project(payload, Step.DerefOwn(handle : OwnKind.Box));
   p_star := c.deref(p, false);
   c.at(u32(1));
   c.set(s);
@@ -1733,18 +1709,14 @@ _stored_under :: (fn(same : bool) -> _Built)({
   c.origin("a", OriginKind.Param, a, u32(0));
   o_p := c.origin("p", OriginKind.Declared, a, u32(1));
   c.origin("b", OriginKind.Param, b, u32(0));
-  if(
-    same,
-    {
-      c.b.add_position_origin(b, u32(1), o_p);
-    },
-    {
-      c.origin("q", OriginKind.Declared, b, u32(1));
-    }
-  );
+  if(same, {
+    c.b.add_position_origin(b, u32(1), o_p);
+  }, {
+    c.origin("q", OriginKind.Declared, b, u32(1));
+  });
   a_star := c.deref(a, true);
   b_star := c.deref(b, false);
-  b_star_star := c.step(b_star, Step.DerefRef(is_mut : false));
+  b_star_star := c.project(b_star, Step.DerefRef(is_mut : false));
   c.at(u32(2));
   s := c.ref_(t, false, b_star_star);
   c.flow(s, _p(b, u32(1)), _p(t, u32(0)));

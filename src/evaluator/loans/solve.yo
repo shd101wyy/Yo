@@ -178,8 +178,8 @@ derive(Verdict, Clone);
 // A rejection while the passes run: `stmt << 16 | rule << 8 | code`, so that
 // sorting the keys is program order, then §5's order.
 _note :: (fn(raws : &mut ArrayList(u64), stmt : StmtId, rule : Rule, code : Code, ensures(!raws.is_empty())) -> unit)({
-  key := (((u64(stmt) << u64(16)) | (u64(rule_index(rule)) << u64(8))) | u64(_code_index(code)));
-  again := ((!raws.is_empty()) && (raws(raws.len() - usize(1)) == key));
+  key := ((u64(stmt) << u64(16)) | (u64(rule_index(rule)) << u64(8)) | u64(_code_index(code)));
+  again := (!raws.is_empty() && (raws(raws.len() - usize(1)) == key));
   if(!again, {
     raws.push(key);
   });
@@ -202,7 +202,7 @@ _entries :: (fn(body : &Body, raws : &mut ArrayList(u64), ensures(entries.len() 
     token := Rc.clone(body.provenance(usize(stmt)).token);
     (mut(found) : bool) = false;
     (mut(e) : usize) = usize(0);
-    while((!found) && (e < entries.len()), e = (e + usize(1)), {
+    while(!found && (e < entries.len()), e = (e + usize(1)), {
       if((entries(e).code == code) && _same_line(&entries(e).token, &token), {
         found = true;
         if(rule_index(rule) < rule_index(entries(e).rule), {
@@ -237,15 +237,11 @@ impl(
     (mut(hi) : usize) = self.pairs.len();
     while(lo < hi, {
       mid := (lo + ((hi - lo) / usize(2)));
-      if(
-        self.pairs(mid) < key,
-        {
-          lo = (mid + usize(1));
-        },
-        {
-          hi = mid;
-        }
-      );
+      if(self.pairs(mid) < key, {
+        lo = (mid + usize(1));
+      }, {
+        hi = mid;
+      });
     });
     lo
   }),
@@ -270,7 +266,7 @@ impl(
     // Most unions add nothing: look before building the merged list.
     (mut(missing) : bool) = false;
     (mut(k) : usize) = usize(0);
-    while((!missing) && (k < other.pairs.len()), k = (k + usize(1)), {
+    while(!missing && (k < other.pairs.len()), k = (k + usize(1)), {
       key := other.pairs(k);
       i := self.lower(key);
       missing = ((i >= self.pairs.len()) || (self.pairs(i) != key));
@@ -278,7 +274,7 @@ impl(
     if(!missing, {
       return(false);
     });
-    mut(merged) := ArrayList(u64).with_capacity((self.pairs.len() + other.pairs.len()) + usize(1));
+    mut(merged) := ArrayList(u64).with_capacity(self.pairs.len() + other.pairs.len() + usize(1));
     (mut(a) : usize) = usize(0);
     (mut(b) : usize) = usize(0);
     while((a < self.pairs.len()) || (b < other.pairs.len()), {
@@ -701,7 +697,7 @@ _tables :: (
         .Payload(_, _) => (),
         .Index(_) => (),
         .DerefRef(is_mut) => {
-          if((!through_ref.get(i)) && !is_mut, {
+          if(!through_ref.get(i) && !is_mut, {
             shared_first.set(i);
           });
           through_ref.set(i);
@@ -818,7 +814,7 @@ _live_classes :: (fn(facts : &Facts, t : &_Tables, locals : &Bits, ensures(class
     (mut(p) : usize) = usize(facts.first_position(l));
     while(p < usize(facts.first_position(l + usize(1))), p = (p + usize(1)), {
       class := t.class_of(usize(facts.position_vars(p)));
-      if((!t.always.get(usize(class))) && !seen.get(usize(class)), {
+      if(!t.always.get(usize(class)) && !seen.get(usize(class)), {
         seen.set(usize(class));
         classes.push(class);
       });
@@ -883,7 +879,7 @@ _overlaps :: (
       .Field(_) => false,
       .Payload(_, _) => false,
       .Index(_) => false,
-      .DerefRef(is_mut) => ((!deep) || !is_mut),
+      .DerefRef(is_mut) => (!deep || !is_mut),
       .DerefOwn(_) => false,
       .DerefRaw => false
     );
@@ -1019,7 +1015,7 @@ _storage :: (
     body : &Body,
     place : PlaceId,
     requires(usize(place) < body.places.len()),
-    ensures((storage == _Storage.GlobalMut) == (body.locals(usize(body.places(usize(place)).local)).kind == LocalKind.GlobalMut))
+    ensures(storage == _Storage.GlobalMut == (body.locals(usize(body.places(usize(place)).local)).kind == LocalKind.GlobalMut))
   ) -> (storage : _Storage)
 )(
   match(
@@ -1146,7 +1142,7 @@ _refused_on_entry :: (
     class := usize(classes(c));
     if(held.has(classes(c), loan), {
       by_n3 := (t.has_static.get(class) && t.switches.has(Rule.N3));
-      by_n2 := ((!t.named.index(class).is_empty()) && t.switches.has(Rule.N2) && _of_frame(body, facts, t, loan));
+      by_n2 := (!t.named.index(class).is_empty() && t.switches.has(Rule.N2) && _of_frame(body, facts, t, loan));
       if(!(by_n2 || by_n3), {
         return(false);
       });
@@ -1241,7 +1237,7 @@ _judge_before :: (
       // The save of an old value that nobody reads only overwrites (§5.3).
       shallow := match(
         old_value_save(body, s),
-        .Some(saved_in) => ((!t.switches.has(Rule.OldSave)) || !live.live_after(graph, s, saved_in)),
+        .Some(saved_in) => (!t.switches.has(Rule.OldSave) || !live.live_after(graph, s, saved_in)),
         .None => false
       );
       (mut(a) : usize) = usize(0);
@@ -1260,7 +1256,7 @@ _judge_before :: (
           loan := facts.loans(usize(loans(k)));
           its_own := (own_ref && (loan.stmt == s));
           strong := (loan.is_mut && !_reserved(loan, s));
-          if((!its_own) && (touch.writes || strong) && _overlaps(body, t, access.place, touch.deep, loan.place), {
+          if(!its_own && (touch.writes || strong) && _overlaps(body, t, access.place, touch.deep, loan.place), {
             if(!(ends && _refused_on_entry(body, facts, t, held, &classes, loans(k))), {
               _note(raws, s, Rule.C1, _conflict_code(body, t, held, &classes, locals, s, loans(k)));
             });
@@ -1331,7 +1327,7 @@ _loan_of_bound :: (
       q := body.places(usize(facts.loans(usize(loan)).place));
       (mut(found) : bool) = false;
       (mut(i) : u32) = u32(0);
-      while((!found) && (i < places.count), i = (i + u32(1)), {
+      while(!found && (i < places.count), i = (i + u32(1)), {
         p := body.places(usize(body.place_lists(usize(places.first + i))));
         if((p.local == q.local) && (p.step_count <= q.step_count), {
           (mut(same) : bool) = true;
@@ -1476,15 +1472,11 @@ _insert :: (fn(list : &mut ArrayList(u32), v : u32, ensures(list.len() >= old(li
   (mut(hi) : usize) = list.len();
   while(lo < hi, {
     mid := (lo + ((hi - lo) / usize(2)));
-    if(
-      list(mid) < v,
-      {
-        lo = (mid + usize(1));
-      },
-      {
-        hi = mid;
-      }
-    );
+    if(list(mid) < v, {
+      lo = (mid + usize(1));
+    }, {
+      hi = mid;
+    });
   });
   if((lo < list.len()) && (list(lo) == v), {
     return(false);
@@ -1683,23 +1675,19 @@ _sweep :: (
       (mut(k) : usize) = usize(0);
       while(k < graph.succ_count(s), k = (k + usize(1)), {
         target := graph.succ_at(s, k);
-        if(
-          _is_start(graph, target),
-          {
-            if(!report, {
-              if(entry.index_mut(usize(target)).union_with(&cur), {
-                changed = true;
-              });
-              if(!reached.get(usize(target)), {
-                reached.set(usize(target));
-                changed = true;
-              });
+        if(_is_start(graph, target), {
+          if(!report, {
+            if(entry.index_mut(usize(target)).union_with(&cur), {
+              changed = true;
             });
-          },
-          {
-            running = true;
-          }
-        );
+            if(!reached.get(usize(target)), {
+              reached.set(usize(target));
+              changed = true;
+            });
+          });
+        }, {
+          running = true;
+        });
       });
     });
   });
