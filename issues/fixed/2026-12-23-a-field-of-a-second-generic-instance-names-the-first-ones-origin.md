@@ -63,6 +63,8 @@ A constructor's body sees a type argument whose origins are marks (`t_origin_of_
 - `place_part_type` (`src/evaluator/values/impl.yo`), for the type of a place lent to a call;
 - `_pos_instance_sub` (`src/evaluator/utils.yo`), for the names a field read and a store through a parameter compare.
 
+`nominal_has_hidden_origin` (`src/types/utils.yo`) does not count a mark: the origin is the argument's, which the type spells.
+
 An `&` that the definition itself elides carries no mark, and is read as before: it may hold whatever the whole value holds. `static` is part of a type's identity, so it stays in the fields. A constructor that returns a type it does not declare (`Option(T)`) is evaluated with the arguments as written.
 
 ## Test
