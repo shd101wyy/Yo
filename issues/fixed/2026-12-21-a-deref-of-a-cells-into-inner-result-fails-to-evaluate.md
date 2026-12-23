@@ -2,11 +2,11 @@
 
 **Severity:** S2 — a valid program is rejected with an uncoded internal error. `c.into_inner().*`, where `c` is a cell over a reference (`UnsafeCell(&i32)`, `RefCell(&i32)`), stops `yo check` with "Failed to evaluate". The two-statement form `r := c.into_inner(); r.*` checks clean.
 
+**Fixed:** 2026-12-23, v0.2.93, by #2666.
+
 **Found:** 2026-12-21, by lane `v91-k1`: the `tests/unsafe-cell.test.yo` row "a RefCell over a reference builds". The bug is reachable only with K1: before K1 a cell's payload could not hold a reference (E0909 at `RefCell(&i32).new`), which is what v0.2.90 reports for the reproducer.
 
 ## Reproducer
-
-`issues/repros/2026-12-21-deref-of-a-cell-into-inner-result-fails-to-evaluate.yo`:
 
 ```yo
 main :: (fn() -> unit)({
@@ -30,8 +30,8 @@ The same failure occurs with `RefCell(&i32)` in place of `UnsafeCell(&i32)`. A b
 
 ## Root cause
 
-Not traced. The deref `.*` of a call result evaluates the call, then reads the reference through its origin. Here the origin is the consumed receiver's type argument (the payload's `&i32`), and the payload sits under an `UnsafeCell`, the position K1 made invariant. One of the deref-site rules (`deref_rule_applies`, `is_reference_deref_site` in `src/evaluator/utils.yo`) returns no value and no error for that shape, and the generic "Failed to evaluate" fallback reports it.
+The `.*` arm for a place whose type is a reference (`_evaluate_property_access_node`, `src/evaluator/exprs/property-access.yo`) took a written `.*` only on a name, a field read or another `.*`. On any other expression that yields a reference, a call such as `o.unwrap()`, no arm applied, the property lookup looked for a field named `*`, and the node was left without an `ExprInfo`. #2666 widened the arm to every operand that is not a projection call.
 
 ## Test
 
-The reproducer moves into `tests/unsafe-cell.test.yo` with the fix. The test row is written today in the two-statement form, with a comment citing this issue.
+`tests/unsafe-cell.test.yo`: "the reference into_inner() returns is read by .* without a binding".

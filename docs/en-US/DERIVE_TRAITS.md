@@ -44,21 +44,21 @@ For enums, equality checks the variant tag first, then compares fields if the va
 Shape :: enum(Circle(radius : i32), Rect(w : i32, h : i32));
 derive(Shape, Eq(Shape));
 
-assert(.Circle(i32(5)) == .Circle(i32(5)), "same circle");
+assert(Shape.Circle(i32(5)) == .Circle(i32(5)), "same circle");
 ```
 
 ### Hash
 
-Generates `hash(self, hasher)` — the Rust-style `Hash` method that feeds a value's identity into any `Hasher`. A struct feeds every field in declaration order; an enum feeds its variant index (as `u64`) and then that variant's fields. The algorithm is the hasher's business: `HashMap`/`HashSet` drive SipHash-1-3 (`std/hash`'s `DefaultHasher`), and `hash_one(value)` hashes a single value with it.
+Generates `hash(self, &mut hasher)` — the Rust-style `Hash` method that feeds a value's identity into any `Hasher`. A struct feeds every field in declaration order; an enum feeds its variant index (as `u64`) and then that variant's fields. The algorithm is the hasher's business: `HashMap`/`HashSet` drive SipHash-1-3 (`std/hash`'s `DefaultHasher`), and `hash_one(value)` hashes a single value with it.
 
 ```yo
 { hash_one, DefaultHasher } :: import("std/hash");
 derive(Point, Hash);
 // Point now implements the Hash trait
 h := hash_one(Point(i32(1), i32(2))); // one value → u64
-hasher := DefaultHasher.new(); // or stream several values into one hasher
-Point(i32(1), i32(2)).hash(hasher);
-Point(i32(3), i32(4)).hash(hasher);
+mut(hasher) := DefaultHasher.new(); // or stream several values into one hasher
+Point(i32(1), i32(2)).hash(&mut hasher);
+Point(i32(3), i32(4)).hash(&mut hasher);
 combined := hasher.finish();
 ```
 
@@ -144,7 +144,7 @@ For fieldless enums, equality and ordering are based on the variant discriminant
 
 ## Requirements
 
-Each field type in the struct or enum must already implement the trait being derived. For example, to `derive(Point, Eq(Point))`, the types `i32` (used for `x` and `y`) must implement `Eq`. Built-in types (`i32`, `u8`, `bool`, `str`, `String`, etc.) implement all standard traits.
+Each field type in the struct or enum must already implement the trait being derived. For example, to `derive(Point, Eq(Point))`, the types `i32` (used for `x` and `y`) must implement `Eq`. The integers and `bool` implement all seven derivable traits, `f32` and `f64` all but `Hash`, and `String` all but `Copy`.
 
 The std types that can sit in a field implement these of the five derivable traits that need a field type (`Eq`, `Ord`, `Hash`, `Default`, `Debug`), each when its element, key and value types do:
 
@@ -200,7 +200,7 @@ export(main);
 
 The requirement above applies to the container as well: `ArrayList` implements `Eq`, `Ord`, `Hash`, `Clone`, `Display` and `Debug`, so each of them derives for `Node`. A container that lacks a trait blocks it for the types that hold one: `HashSet` has no `Ord`, so a type with a `HashSet` field cannot derive `Ord`.
 
-`Clone` can be derived on this shape too: `derive(Node, Clone)` gives the clone its own `children` list, while a plain copy of a `Node` shares the list by handle.
+`Clone` can be derived on this shape too: `derive(Node, Clone)` gives the clone its own `children` list. Without it a `Node` can only be moved.
 
 ## Traits you write the `impl` for
 
