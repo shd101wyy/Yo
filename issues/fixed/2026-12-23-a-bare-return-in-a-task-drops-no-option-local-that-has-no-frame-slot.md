@@ -2,7 +2,7 @@
 
 **Severity:** S2 — the value leaks and its `Drop` never runs. No diagnostic.
 
-**Status:** open. **Found:** 2026-12-23 by the `ir-decisions` lane, reading `src/codegen/exprs/atom.yo` at
+**Status:** fixed (v0.2.94). **Found:** 2026-12-23 by the `ir-decisions` lane, reading `src/codegen/exprs/atom.yo` at
 `177afb9393`; run on `coord-logs/v93/s1/k2-b`.
 
 ## Reproducer
@@ -52,3 +52,9 @@ the test does not see it. So which types leak depends on how each drop generator
 generator returns text were not enumerated.
 
 `return.yo`, which emits `return()`, has no such test.
+
+## Fix
+
+A bare `return` is the unit return: `src/codegen/exprs/generation.yo` sends it to `generate_return`, which emits every
+drop, and the second copy of that lowering in `src/codegen/exprs/atom.yo` is deleted. Test:
+`tests/async/bare-return-drops.test.yo`.
