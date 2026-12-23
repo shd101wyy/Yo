@@ -739,19 +739,21 @@ test("§3 facts: a loan a `ref`, a flow or an equality a pair, each with its sta
     _with_positions(&body, "x x xx x"),
     .Ok(facts) => {
       mut(f) := facts;
-      l := f.add_loan(Loan(stmt : u32(0), is_mut : true, place : through, activation : .Some(u32(1))));
-      assert(l == u32(0), "the first loan");
       xs := f.position_var(u32(1), u32(0));
       t0 := f.position_var(u32(2), u32(0));
+      l := f.add_loan(Loan(stmt : u32(0), is_mut : true, place : through, into : t0, activation : .Some(u32(1))));
+      assert(l == u32(0), "the first loan");
       t1 := f.position_var(u32(2), u32(1));
       f.add_pair(xs, t0, false, u32(0));
-      call := f.add_call_var(u32(1), u32(0));
+      call := f.add_made_var(u32(1));
       f.add_pair(t0, call, false, u32(1));
       f.add_pair(t1, call, true, u32(1));
       f.add_pair(call, f.position_var(u32(0), u32(0)), false, u32(1));
       // A variable and itself.
       f.add_pair(t0, t0, true, u32(2));
-      _same(facts_text(&body, &f), "L0 s0 &mut _1.*mut until s1\ns0 'xs -> _2.0\ns1 _2.0 -> s1?0\ns1 s1?0 -> 'ret\ns1 _2.1 = s1?0\n_3.0 in _1.*mut\n", "the tables");
+      // `static` is inside every origin.
+      f.add_pair(STATIC_VAR, t0, false, u32(2));
+      _same(facts_text(&body, &f), "L0 s0 &mut _1.*mut -> _2.0 until s1\ns0 'xs -> _2.0\ns1 _2.0 -> s1?0\ns1 s1?0 -> 'ret\ns1 _2.1 = s1?0\n_3.0 in _1.*mut\n", "the tables");
     },
     .Err(_) => panic("the rows fit")
   );
