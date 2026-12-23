@@ -124,6 +124,8 @@ pragma(Pragma.AllowUnsafe);
   flag_pending_impl_force_error,
   take_pending_impl_force_error,
   mark_dot_callee,
+  mark_contract_signature,
+  unmark_contract_signature,
   unmark_dot_callee,
   call_promote_index_places_for_write,
   reference_impl_head_noted,
@@ -4445,88 +4447,6 @@ _index_through_reference_value :: (
   out := _evaluate_function_call_unanchored(&read, env, t_unit(), Option(EvalValue).None, ctx);
   unmark_node_preevaluated(callee_id);
   .Ok(.Some(try(out)))
-});
-/// plans/archive/SLICE_REWORK.md Part C — copying range indexing.
-/// `recv(a..b)` / `recv(a..=b)` on a RUNTIME receiver that provides
-/// slice_copy / slice_copy_inclusive rewrites to that method call
-/// (owned-return value semantics; the Index trait's `*(Output)` pointer
-/// contract cannot express owned returns). Returns `.Some(rewritten_call)` — the
-/// caller re-enters `evaluate_function_call` on it — or `.None` when the
-/// call is not a range index / the receiver has no slice_copy method.
-_try_rewrite_range_index_to_slice_copy :: (
-  fn(
-    expr : &AstExpr,
-    func_expr : &AstExpr,
-    args : &ArrayList(AstExpr),
-    recv_ty : &TypeValue,
-    /// The receiver's evaluated VALUE. A receiver that already holds a
-    /// CONCRETE comptime value (an array/slice literal, a `comptime_str`)
-    /// must keep the comptime slicing path in `try_to_call_with_index_trait`
-    /// — see the guard below.
-    recv_val : &Option(EvalValue),
-    env : &Environment
-  ) -> Option(AstExpr)
-)({
-  if(args.len() != usize(1), {
-    return(Option(AstExpr).None);
-  });
-  arg0 := match(
-    args.get(usize(0)).cloned(),
-    .Some(a) => a,
-    .None => {
-      return(Option(AstExpr).None);
-    }
-  );
-  is_excl := ast_expr_is_fn_call_of(&arg0, "..", Option(usize).Some(usize(2)));
-  is_incl := ast_expr_is_fn_call_of(&arg0, "..=", Option(usize).Some(usize(2)));
-  if(!(is_excl || is_incl), {
-    return(Option(AstExpr).None);
-  });
-  // Function-typed receivers are real calls, not indexing.
-  if(is_function_type(recv_ty), {
-    return(Option(AstExpr).None);
-  });
-  // COMPTIME-valued receivers (array/slice/comptime_str
-  // literals) keep the comptime slicing path in try_to_call_with_index_trait.
-  // The rewrite proceeds ONLY for a receiver with no value or an unknown one
-  // — i.e. a genuinely runtime receiver.
-  //
-  // Without this guard tests/index.test.yo went HOLLOW:
-  // `x :: "Hello World"; x(0 .. 5)` matched `str`'s `slice_copy` (measured:
-  // 1 method for recv=comptime_str), so the comptime string slice was
-  // rewritten into a RUNTIME `x.slice_copy(0 .. 5)` whose `Range(usize)`
-  // parameter then failed to unify with the `Range(comptime_int)` argument
-  // ("Cannot unify incompatible types") — one swallowed error that erased
-  // all 49 tests in the file's batch dispatch.
-  recv_has_comptime_slice_value := match(
-    recv_val,
-    .Some(rv) => (!is_unknown_val(&rv.*) && !is_type_val(&rv.*)),
-    .None => false
-  );
-  recv_is_type_val := match(recv_val, .Some(rv2) => is_type_val(&rv2.*), .None => false);
-  if(recv_is_type_val || recv_has_comptime_slice_value, {
-    return(Option(AstExpr).None);
-  });
-  method_name := if(is_incl, String.from("slice_copy_inclusive"), String.from("slice_copy"));
-  // A `str` or `String` range is no copy: it is the `Index(Range(usize))`
-  // projection (VERDICTS-74), which the Index dispatch after this rewrite
-  // selects.
-  methods := get_receiver_methods_by_name_from_env(env, method_name.clone(), recv_ty, false);
-  if(methods.len() == usize(0), {
-    return(Option(AstExpr).None);
-  });
-  tok := ast_expr_token(expr);
-  method_atom := Rc.new(AstExprNode.Atom(alloc_global_expr_id(), synthetic_token(&method_name, &env.module_path().*)));
-  dot_atom := Rc.new(AstExprNode.Atom(alloc_global_expr_id(), synthetic_token(String.from(BF_DOT), &env.module_path().*)));
-  ma_args := ArrayList(AstExpr).new();
-  ma_args.push(Rc.clone(func_expr.*));
-  ma_args.push(method_atom);
-  method_access := Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), dot_atom, Rc.new(ma_args), true, Rc.clone(tok)));
-  new_args := ArrayList(AstExpr).new();
-  new_args.push(arg0);
-  // Keep the ORIGINAL call id so the result's ExprInfo lands on the same
-  // node — same node identity.
-  Option(AstExpr).Some(Rc.new(AstExprNode.FnCall(ast_expr_id(expr), method_access, Rc.new(new_args), false, tok)))
 });
 /// The SomeType id of a Future type's OUTPUT, unwrapping an `Impl(Future(T))`
 /// constraint. `io.async`'s return type is `Impl(Future(T))`, represented as a
@@ -14546,7 +14466,13 @@ _evaluate_function_call_unanchored :: (
       // A callee is read through, never as a whole value: `f(x)` with
       // `f : &Impl(Fn(…))`, the index `r(i)` (E0926, N1e-1).
       deref_exempt_mark(&func_expr);
-      ev_callee := try(evaluate_expression_raw(&func_expr, env, ctx));
+      // `(fn(...) -> R)(body)`: the callee is the literal's signature, whose
+      // clauses its body checks.
+      is_signature := ast_expr_is_fn_call_of(&func_expr, "->", Option(usize).Some(usize(2)));
+      if(is_signature, mark_contract_signature(ast_expr_id(&func_expr)));
+      callee_result := evaluate_expression_raw(&func_expr, env, ctx);
+      if(is_signature, unmark_contract_signature());
+      ev_callee := try(callee_result);
       deref_exempt_clear();
       ev_callee
     }
@@ -17890,15 +17816,6 @@ Fix: wrap the call:
           .Some(through) => return(.Ok(through)),
           .None => ()
         );
-        // plans/archive/SLICE_REWORK.md Part C: range indexing on a runtime receiver
-        // rewrites to slice_copy / slice_copy_inclusive method dispatch.
-        match(
-          _try_rewrite_range_index_to_slice_copy(expr, &func_expr, &args, &callee_ty, &callee_value, &callee_env),
-          .Some(rewritten) => {
-            return(.Ok(try(recur(&rewritten, env, t_unit(), Option(EvalValue).None, ctx))));
-          },
-          .None => ()
-        );
         // Index-trait dispatch: a
         // value-call `x(i)` whose callee type is Array or has an
         // Index impl routes through the Index trait. UnknownVal-valued
@@ -18618,15 +18535,6 @@ Fix: wrap the call:
           match(
             try(_index_through_reference_value(expr, &evaluated_callee, &callee_ty_none, &args, &callee_env, env, ctx)),
             .Some(through) => return(.Ok(through)),
-            .None => ()
-          );
-          // plans/archive/SLICE_REWORK.md Part C: range indexing on a runtime receiver
-          // rewrites to slice_copy / slice_copy_inclusive method dispatch.
-          match(
-            _try_rewrite_range_index_to_slice_copy(expr, &func_expr, &args, &callee_ty_none, &callee_value, &callee_env),
-            .Some(rewritten) => {
-              return(.Ok(try(recur(&rewritten, env, t_unit(), Option(EvalValue).None, ctx))));
-            },
             .None => ()
           );
           // Index-trait dispatch: a

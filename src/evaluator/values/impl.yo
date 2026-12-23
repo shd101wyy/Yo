@@ -6853,9 +6853,10 @@ _supertrait_associated_type :: (fn(receiver : &TypeValue, trait_ty : &TypeValue,
       entries := get_assoc_type_entries(receiver, label);
       (ei : usize) = usize(0);
       while(ei < entries.len(), ei = (ei + usize(1)), {
-        if(entries(ei).source_trait_id == sup_id, {
+        entry := entries.index(ei);
+        if(entry.source_trait_id == sup_id, {
           match(
-            &entries(ei).value,
+            &entry.value,
             .Some(Rc(.TypeVal(et))) => {
               own := _with_origins_mapped(et, &nothing, u32(0));
               if(own.is_some(), {
@@ -7113,6 +7114,11 @@ _impl_member_origin_checks :: (fn(actual : &TypeValue, expected : &TypeValue, re
   );
   .Ok(())
 });
+/// The start of a message about a member of the entry `impl(receiver, trait)`
+/// that does not implement the trait's.
+_unimplemented_member_subject :: (fn(receiver_ty : &TypeValue, trait_ty : &TypeValue, ensures(s.ends_with(" as written:"))) -> (s : String))(
+  `Type "${type_to_string(receiver_ty)}" does not implement required trait "${type_to_string(trait_ty)}" as written:`
+);
 /// True when an impl member writes its receiver (`self : &mut Self`) where
 /// the trait lends it read-only (`self : &Self`). Receiver forms are otherwise
 /// free (`_with_receiver_mode_of`): a direct call adapts to the impl's own
@@ -7390,8 +7396,7 @@ _c3_eval_colon_pair :: (
             &method_name,
             &method_val,
             &val_expr,
-            &type_to_string(&st.receiver_ty),
-            &type_to_string(&__cl_tt.*),
+            &_unimplemented_member_subject(&st.receiver_ty, &__cl_tt.*),
             &name_tok
           )
         ),
@@ -7583,7 +7588,7 @@ _c2_register_member :: (
     // Registered PROVISIONALLY: Case 2 has no per-field permanent
     // registration (methods accumulate into the GenericImplEntry, registered
     // after the loop), so a LATER sibling's definition-time body trial could
-    // not otherwise resolve `Self.method()` mid-loop (array_list slice_copy,
+    // not otherwise resolve `Self.method()` mid-loop (array_list,
     // roots #1-#3 in issues/fixed/def-eval-swallow-remaining-roots.md).
     // Entries carry the REAL evaluated value and are cleared at loop end.
     register_provisional_trait_method(
@@ -7717,8 +7722,7 @@ _c2_eval_inner_field :: (
             &g_mname,
             &g_mval,
             &g_val_expr,
-            &type_to_string(&st.receiver_ty),
-            &type_to_string(&g_cl_tt.*),
+            &_unimplemented_member_subject(&st.receiver_ty, &g_cl_tt.*),
             ast_expr_token(&g_name_expr)
           )
         ),
