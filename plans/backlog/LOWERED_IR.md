@@ -235,7 +235,7 @@ Per body. Every id is a dense index of its body, as B1 has it.
 | `phase` | `built`, `checked`, `emit` |
 | `closed` | no type of a local names a type variable |
 | `complete` | no `opaque` rvalue (§5.3) is left |
-| `signature` | the parameter locals in order, the result local, the named origins and what is `known` between them |
+| `signature` | the parameter locals in order, the result local, the capture record's local when the body is a literal's, the named origins and what is `known` between them. What a local is to its body (a parameter, the result, the capture record, a global, or a local whose storage the body owns) is read from here, also after the frames pass has made the local a `frame` one |
 | `locals`, `places`, `stmts`, `regions` | the tables below |
 | `rejections` | what the checker rejected in this body under the knob. A body with one is never emitted |
 
@@ -255,29 +255,42 @@ Per body. Every id is a dense index of its body, as B1 has it.
 ### 5.3 Operands, rvalues and statements
 
 ```text
-operand    copy(place) | move(place) | const(node)
-           from L3:  fn(instance) | static(id)
+operand    copy(place) | move(place) | const(id) | fn(id) | static(id)
 
 rvalue     use(operand)
            ref(mode, place)                  mode: & | &mut; a two-phase &mut names its activation statement
            addr_of(place)                    a raw pointer; no loan
-           aggregate(kind, type, operands)   kind: struct | variant(v) | tuple | array | captures
-           call(callee, operands)            callee: the definition's id and type arguments; from L3 the instance;
-                                             or indirect(operand) | dyn(member, operand) | closure(Fn|FnMut|FnOnce)
-           discriminant(place) | len(place)
-           from L3:  prim(op, operands)      total operators only; a trapping one is a check, then a prim
-                     cast(kind, operand, type)
-           until L3: opaque(node, operands)  "the value this node computes from these operands"
+           aggregate(kind, type, operands)   kind: struct | variant(v) | tuple | array | array-fill | captures
+           call(callee, operands)            callee: direct(fn) | indirect(operand) | dyn(member, operand) |
+                                             closure(Fn|FnMut|FnOnce, operand) | runtime(f)
+           discriminant(place)               the variant's index in declaration order, a usize
+           len(place)
+           prim(op, type, operands)          total operators only; a trapping one is a check, then a prim
+           cast(kind, operand, type)
+           opaque(node, type, operands)      "the value this node computes from these operands"; the body is
+                                             then not complete
 
-statement  assign(place, rvalue)
+statement  assign(place?, rvalue)            with no place: evaluated for its effect, of type unit or never
            read(place)                       an access whose value no statement uses
            drop(place, why, uses-origins)    why: scope | exit | old-value | arm | statement | consume
-           storage_dead(local)
+           storage_dead(local)               not for a parameter, the result, the capture record or a global
            check(kind, operand, clause)      kind: requires | ensures | invariant | assert | bounds | overflow |
                                              div-zero | shift | narrow; false ends the process
-           suspend(await | yield)
-           branch(operand, targets) | jump(target) | return | diverge
+           suspend(await | yield, state?)    the state number is the frames pass's
+           asm(template, ins, outs, noreturn)
+           branch(operand, targets)          two-way on a bool, or n-way on a discriminant's index
+           jump(target) | return | diverge
 ```
+
+**As built, 2026-12-23.** The block above is `src/lir/body.yo` as the interface lane drafted it, and that file is
+the authority from here on. It differs from the first decision's block in these places: nothing is "from L3"
+(§14.12); `const` names an entry of a per-body table that says what the constant is (a value, or the size, the
+alignment or the type id of a type, which only the C compiler may know); a callee may be a function of the run
+time (the counts of a counted cell, a cell's allocation, a generator's steps, `Panic`, the C library calls of the
+builtins), and a `panic` is that call followed by `diverge`; `fn(id)` names a table entry with the definition's
+id and signature, the type arguments, the instantiated signature and the instance; `discriminant` is the index
+and `branch` may be n-way; `assign` may have no destination; `asm` is a statement; `array-fill` is an aggregate
+of N elements from one operand.
 
 - **Evaluation order is the statement order.** An operand is a place read, a constant or, until L3, an `opaque`
   value of other operands. Whatever calls, can trap, owns a value with drop glue or carries an origin is a statement
@@ -318,8 +331,9 @@ makes the frame.
 
 - Every statement has the id of the node it lowers and that node's token (module, row, column). For a recorded
   lowering it has both ids: the node as written and the node it became.
-- A statement no source node asked for names its reason: `drop-scope`, `drop-exit`, `drop-arm`, `old-value`,
-  `try`, `contract`, `clone-expansion`, `step-pin`, `guard-rebind`, `frame` (L6).
+- A statement no source node asked for names its reason: `drop-scope`, `drop-exit`, `drop-arm`, `drop-stmt` (the
+  drop of a temporary right after the statement that lent it), `old-value`, `try`, `contract`,
+  `clone-expansion`, `step-pin`, `guard-rebind`, `frame` (L6).
 - A local has its declaration token. A temporary has the token of the sub-expression it holds.
 - A diagnostic of a pass over LIR is reported at the token. From L4 the C carries `#line` from the same tokens.
 
@@ -333,7 +347,8 @@ makes the frame.
 
 ### 5.7 The tables, as Yo
 
-For the engineer who starts L1. The names are a proposal; the fields are the design.
+For the engineer who starts L1. The names are a proposal; the fields are the design. *Since 2026-12-23
+`src/lir/body.yo` is the authority for both; the sketch below is the first decision's.*
 
 ```yo
 LocalId :: u32;
@@ -420,7 +435,7 @@ fails is not emitted.
 | V3 | Each step of a path fits the type it is applied to: `field(i)` exists, `payload` names a variant of an enum, `deref-ref(&mut)` goes through a `&mut`, `deref-own` through that handle, `index` over an array or slice with an integer local. B1's place-type check is this rule, compared with the node's `ExprInfo.ty` while the tree exists | L1 |
 | V4 | Each statement is typed: the rvalue's type is the place's (origins aside: they are the pass's subject); `ref(m, p)` is a reference of mode `m` to `p`'s type; an aggregate has one operand per field, each of its type; a call's operands have the instantiated parameter types and its result the result type; a `branch` operand is a `bool` or a discriminant; a `check` operand is a `bool`; a `drop` place has drop glue | L1 |
 | V5 | Every statement has a token, and a synthesized one its reason | L1 |
-| V6 | A local is accessed only between its first assignment (a parameter: the entry) and its `storage_dead`. On every path that leaves the region owning it there is exactly one `storage_dead`, unless the path ends in `diverge` | L1 |
+| V6 | A local is accessed only between its first assignment (a parameter: the entry) and its `storage_dead`. On every path that leaves the region owning it there is exactly one `storage_dead`, unless the path ends in `diverge`. A parameter, the result, the capture record and a global are initialized on entry (the result: assigned before `return`) and have no `storage_dead` (as built, 2026-12-23) | L1 |
 | V7 | A place is read, moved, lent or dropped only where it is initialized on every path. After a `move` it is not used until it is assigned whole. `copy` only at a `Copy` type. While the tree exists, each `move` or `copy` equals the evaluator's decision (`consumed_at_token`): B1's check | L1 |
 | V8 | **Dropped once.** For every local whose type has drop glue, and every part of it moved out separately: on every path from its initialization to a `return`, it is moved out or dropped exactly once | L2, reported; L3, enforced |
 | V9 | A two-phase `ref` names a `call` that takes its temporary as an operand, and only operand evaluation lies between them | L1 |
@@ -435,7 +450,10 @@ fails is not emitted.
 - **V8 is the rule with the most to find.** A leak and a double drop are today found by a sanitizer on a test
   that happens to take the path. V8 looks at every path of every body. It starts as a report because its exact
   statement has to be confirmed against the evaluator's drop elaboration (§12), and each finding is a row of
-  `DROPS.tsv`: a builder fault, or a leak or double drop of the compiler, which is filed.
+  `DROPS.tsv`: a builder fault, or a leak or double drop of the compiler, which is filed. *Confirmed 2026-12-23
+  by the interface lane: the evaluator places no drop under a run-time flag and no path drops twice
+  (`merge_and_check_envs`, case 3, `src/evaluator/utils.yo`), so V8 holds as written. It still reports before it
+  is enforced, because its first findings will be the builder's faults.*
 - **The Core checker of PROVEN_CORE P2 grows from this file**: V3, V4, V6, V7 and V8 over the Core fragment are
   its typing and ownership rules, and the loans solver its borrow rules.
 
@@ -667,7 +685,7 @@ Its six questions:
 - **The classing of §2.2 is one reader's**, over a sample of 48. The interval is the sample's, not the classing's.
 - **Whether the evaluator ever places a drop under a run-time flag** (a value moved on one path only) was not
   read. If it does, V8 reads the flag's `branch` as paths; if a path can drop twice by design, V8 as written is
-  wrong. That is why it starts as a report.
+  wrong. That is why it starts as a report. *Answered 2026-12-23 (§7): it does not, and no path drops twice.*
 - **That the loans tables can be derived from a body alone** (§4.3 item 2) is by reading `LOAN_FACTS_PASS.md` §3
   to §5: each input of `relate` is a type, a signature or a statement. It was not tried.
 - **That both emitters can share declarations function by function** (§8.2) is by reading the module list of
