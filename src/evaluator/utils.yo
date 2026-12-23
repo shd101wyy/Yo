@@ -9125,6 +9125,22 @@ note_reference_field_read :: (fn(id : usize, ref_ty : &TypeValue) -> unit)({
   _old := g_reference_field_reads.with_mut({ id, ty : Rc.clone(ref_ty) }(m) => m.insert(id, Rc.clone(ty)));
   ()
 });
+/// The node `id`, a field of reference type, is read as the field's own
+/// storage now (`mark_reference_self_place`): a method receiver is read once to
+/// find the method, as the place the field refers to, and again as the storage
+/// a `&Self` slot at `Self = &U` lends. The first reading no longer holds: with
+/// it a `&mut` lend of the field is judged as a write through a `&` reference,
+/// and the field's holder is not found.
+forget_reference_field_read :: (
+  fn(
+    id : usize,
+    ensures(!g_reference_field_reads.with({ id }(m) => m.contains_key(&id)))
+  ) -> unit
+)({
+  if(is_reference_field_read(id), {
+    _old := g_reference_field_reads.with_mut({ id }(m) => m.remove(&id));
+  });
+});
 /// The field's reference type when the node `id` reads a reference field.
 reference_field_read_type :: (fn(id : usize) -> Option(TypeValue))(
   if(g_reference_field_reads.with(_c_len_2) == usize(0), Option(TypeValue).None, g_reference_field_reads.with(m => m.get(&id).cloned()))
@@ -19547,6 +19563,7 @@ export(
   is_reference_read,
   reference_binding_read_type,
   note_reference_field_read,
+  forget_reference_field_read,
   is_reference_field_read,
   reference_field_read_is_place,
   reference_field_read_mode,
