@@ -227,7 +227,7 @@ _consumed_here :: (fn(lx : &Lower, arg : &AstExpr, ensures(!here || ast_expr_is_
       .Some(info) => match(
         info.source_variable(),
         .Some(v) => match(
-          v.*.*.consumed_at_token(),
+          v.*.consumed_at_token(),
           .Some(at) => {
             own := ast_expr_token(arg);
             (at.*.row == own.*.row) && (at.*.column == own.*.column) && (at.*.module_path.* == own.*.module_path.*)
@@ -493,7 +493,7 @@ _func_id_of :: (fn(value : &EvalValue, ensures((id.len() == usize(0)) || is_func
 /// the head.
 _callee_name :: (fn(node : &AstExpr, ensures(name.len() > usize(0))) -> (name : String))({
   callee := match(node, Rc(.FnCall(_, func, _, _, _)) => Rc.clone(func), Rc(.Atom(_, _)) => return(head_of(node)));
-  match(_member_of(&callee), .Some(member) => member.label, .None => head_of(node))
+  match(_member_of(&callee), .Some(member) => member.label.clone(), .None => head_of(node))
 });
 /// A callee `recv.label`.
 _Member :: struct(recv : AstExpr, label : String);
@@ -525,7 +525,7 @@ _without_unsafe :: (fn(e : &AstExpr, ensures(!ast_expr_is_atom(e) || ast_expr_is
 /// `is_function_value_with_only_builtin_yo_inline_function_call`.
 _alias_of :: (fn(value : &EvalValue, ensures(alias.is_none() || is_func_val(value))) -> (alias : Option(AstExpr)))({
   data := match(value, Rc(.FuncVal(d, _)) => Rc.clone(d), _ => return(.None));
-  outer := _without_unsafe(&data.*.*.body);
+  outer := _without_unsafe(&data.*.body);
   call := match(
     &outer,
     Rc(.FnCall(_, _, Rc(body_args), _, _)) => cond(
@@ -557,18 +557,18 @@ _alias_of :: (fn(value : &EvalValue, ensures(alias.is_none() || is_func_val(valu
     );
     (mut(is_param) : bool) = false;
     (mut(k) : usize) = usize(0);
-    while(k < data.*.*.params.len(), k = (k + usize(1)), {
-      is_param = (is_param || (data.*.*.params(k) == name));
+    while(k < data.*.params.len(), k = (k + usize(1)), {
+      is_param = (is_param || (data.*.params(k) == name));
     });
     // A name that is no parameter is a type argument.
     if(is_param, {
-      if((next >= data.*.*.params.len()) || (data.*.*.params(next) != name), {
+      if((next >= data.*.params.len()) || (data.*.params(next) != name), {
         return(.None);
       });
       next = (next + usize(1));
     });
   });
-  cond((next == data.*.*.params.len()) => .Some(call), true => .None)
+  cond((next == data.*.params.len()) => .Some(call), true => .None)
 });
 /// A call of a function that only wraps the builtin of `_builtin_call`: the
 /// operands as the wrapper takes them, then what `builtins` makes of them;
@@ -785,7 +785,7 @@ _closure_sig_of :: (fn(lx : &Lower, callee : &AstExpr, ty : &TypeValue, ensures(
   });
   slot_name := match(
     lx.info_opt(callee),
-    .Some(info) => match(info.source_variable(), .Some(v) => closure_param_slot_trait(v.*.*.id()), .None => Option(String).None),
+    .Some(info) => match(info.source_variable(), .Some(v) => closure_param_slot_trait(v.*.id()), .None => Option(String).None),
     .None => Option(String).None
   );
   declared := match(
