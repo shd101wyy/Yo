@@ -1,0 +1,46 @@
+// A type constructor's instance and a named declaration with the same fields
+// are two types
+// (issues/fixed/2026-12-23-a-struct-and-a-type-constructors-instance-of-the-same-fields-share-a-specialization.md).
+{ assert } :: import("std/assert");
+Ranked :: trait(rank : (fn() -> usize));
+rank_of :: (fn(comptime(T) : Type, where(T <: Ranked)) -> usize)(T.rank());
+width_of :: (fn(generic(T : Type), p : &T) -> usize)({
+  p;
+  size_of(T)
+});
+Leaf :: struct(a : u8);
+LeafOf :: (fn(comptime(U) : Type) -> comptime(Type))(struct(a : U));
+impl(Leaf, Ranked(rank : (fn() -> usize)(usize(3))));
+impl(generic(U : Type), LeafOf(U), Ranked(rank : (fn() -> usize)(usize(4))));
+Tag :: newtype(a : u8);
+TagOf :: (fn(comptime(U) : Type) -> comptime(Type))(newtype(a : U));
+impl(Tag, Ranked(rank : (fn() -> usize)(usize(5))));
+impl(generic(U : Type), TagOf(U), Ranked(rank : (fn() -> usize)(usize(6))));
+Pick :: enum(X(a : u8), Y);
+PickOf :: (fn(comptime(U) : Type) -> comptime(Type))(enum(X(a : U), Y));
+impl(Pick, Ranked(rank : (fn() -> usize)(usize(7))));
+impl(generic(U : Type), PickOf(U), Ranked(rank : (fn() -> usize)(usize(8))));
+// The newtype pair asks for the instance first, the others for the declaration.
+test("a struct and an instance with its fields run their own code", {
+  assert(rank_of(Leaf) == usize(3), "the declaration");
+  assert(rank_of(LeafOf(u8)) == usize(4), "the instance");
+});
+test("a newtype and an instance with its field run their own code", {
+  assert(rank_of(TagOf(u8)) == usize(6), "the instance");
+  assert(rank_of(Tag) == usize(5), "the declaration");
+});
+test("an enum and an instance with its variants run their own code", {
+  assert(rank_of(Pick) == usize(7), "the declaration");
+  assert(rank_of(PickOf(u8)) == usize(8), "the instance");
+});
+test("a run-time argument of either type compiles", {
+  x := Leaf(a : u8(1));
+  y := LeafOf(u8)(a : u8(1));
+  assert((width_of(&x) + width_of(&y)) == usize(2), "one byte each");
+});
+test("Type.eq tells them apart", {
+  comptime_assert(!Type.eq(Leaf, LeafOf(u8)), "struct");
+  comptime_assert(!Type.eq(Tag, TagOf(u8)), "newtype");
+  comptime_assert(!Type.eq(Pick, PickOf(u8)), "enum");
+  comptime_assert(Type.eq(LeafOf(u8), LeafOf(u8)), "one instance is one type");
+});
