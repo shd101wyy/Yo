@@ -94,6 +94,12 @@ _struct_decls_differ :: (fn(aid : &String, eid : &String, ata_len : usize, eta_l
 _named_struct_decls_differ :: (fn(aid : &String, eid : &String, ata_len : usize, eta_len : usize, acfid : &String, ecfid : &String) -> bool)(
   _struct_decls_differ(aid, eid, ata_len, eta_len, acfid, ecfid) && type_binding_name(aid).is_some() && type_binding_name(eid).is_some()
 );
+/// Whether one of two structs is a type constructor's instance (it carries a
+/// constructor id) and the other a named declaration that no constructor made:
+/// `C(u8)` and `A`, however alike their fields.
+_instance_and_declaration :: (fn(acfid : &String, aname : &String, ecfid : &String, ename : &String) -> bool)(
+  (!acfid.is_empty() && ecfid.is_empty() && !ename.is_empty()) || (!ecfid.is_empty() && acfid.is_empty() && !aname.is_empty())
+);
 /// Does the bound `req` mention the SomeT `self_var` (same name and frame
 /// level)? Looks inside a trait's member types and an Fn trait's signature,
 /// which `get_all_some_types` does not enter.
@@ -987,8 +993,7 @@ _compat_impl :: (
         // placeholder may be either).
         (
           (aid.* != eid.*) && (get_all_some_types(actual).len() == usize(0)) && (get_all_some_types(expected).len() == usize(0)) && (
-            ((acfid.len() > usize(0)) && (ecfid.len() > usize(0)) && (acfid.* != ecfid.*)) || ((acfid.len() > usize(0)) && (ecfid.len() == usize(0)) && (ename.len() > usize(0)))
-            || ((ecfid.len() > usize(0)) && (acfid.len() == usize(0)) && (aname.len() > usize(0)))
+            ((acfid.len() > usize(0)) && (ecfid.len() > usize(0)) && (acfid.* != ecfid.*)) || _instance_and_declaration(acfid, aname, ecfid, ename)
           )
         ) => false,
         // One declaration (or an era of it): the type-argument check above
@@ -1120,6 +1125,10 @@ _compat_impl :: (
       // issues/repros/deque-identity-split-2arm.yo). SomeT-bearing sides and
       // cfid-empty copies fall through exactly as before.
       ((acfid.len() != usize(0)) && (ecfid.len() != usize(0)) && (acfid.* != ecfid.*) && !type_contains_some_type(actual) && !type_contains_some_type(expected)) => false, 
+      // An instance and a named declaration are two types, as under flow
+      // above: the specialization cache served `st(A)`'s code for `st(C(u8))`
+      // (issues/fixed/2026-12-23-a-struct-and-a-type-constructors-instance-of-the-same-fields-share-a-specialization.md).
+      (_instance_and_declaration(acfid, aname, ecfid, ename) && !type_contains_some_type(actual) && !type_contains_some_type(expected)) => false, 
       // NOMINAL distinctness: two structs
       // with DIFFERENT non-empty names are DISTINCT types under exact match,
       // UNLESS either contains a SomeT (a specialization placeholder). The
