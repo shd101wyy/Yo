@@ -37,7 +37,7 @@
 //!   exits.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ AstExpr, ast_expr_id, ast_expr_is_fn_call_of, while_code_args, BK_COMPTIME } :: import("../../expr.yo");
+{ AstExpr, ast_expr_id, ast_expr_is_atom_of, ast_expr_is_fn_call_of, while_code_args, BK_BEGIN, BK_COMPTIME } :: import("../../expr.yo");
 { expr_info_comptime_unrolled_bodies, lookup_skipped_operand_drops } :: import("../../expr-info.yo");
 { TypeValue, TypeValueNode, FuncMeta, no_types, no_labels, shared_list } :: import("../../types/definitions.yo");
 { t_bool, t_never } :: import("../../types/creators.yo");
@@ -50,14 +50,24 @@
 _args_of :: (fn(node : &AstExpr, ensures((args.len() == usize(0)) || match(node, Rc(.FnCall(_, _, _, _, _)) => true, Rc(.Atom(_, _)) => false))) -> (args : ArrayList(AstExpr)))(
   match(node, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new())
 );
-/// The `bool` the evaluator knows `node` to be, if it knows it.
-_known_bool :: (fn(lx : &Lower, node : &AstExpr, ensures(b.is_none() || (lx.scopes.len() > usize(0)))) -> (b : Option(bool)))(
-  match(
+/// The `bool` the evaluator knows `node` to be, if it knows it. A literal is
+/// known by its spelling: the evaluator takes the value off the condition of
+/// `while(true, ...)`, which it treats as a run-time one.
+_known_bool :: (fn(lx : &Lower, node : &AstExpr, ensures(!ast_expr_is_atom_of(node, "true") || (b == Option(bool).Some(true)))) -> (b : Option(bool)))({
+  if(ast_expr_is_atom_of(node, "true"), {
+    return(Option(bool).Some(true));
+  });
+  if(ast_expr_is_atom_of(node, "false"), {
+    return(Option(bool).Some(false));
+  });
+  known := match(
     lx.info_opt(node),
     .Some(info) => match(info.value(), .Some(v) => match(v, Rc(.BoolVal(known)) => Option(bool).Some(known), _ => Option(bool).None), .None => Option(bool).None),
     .None => Option(bool).None
-  )
-);
+  );
+  args := _args_of(node);
+  if(known.is_none() && ast_expr_is_fn_call_of(node, BK_BEGIN, Option(usize).Some(usize(1))), _known_bool(lx, &args(usize(0))), known)
+});
 /// The constant `b` at `node`.
 _bool_const :: (fn(lx : &mut Lower, node : &AstExpr, b : bool, ensures(match(operand, .Const(_) => true, _ => false))) -> (operand : Operand))(
   Operand.Const(id : lx.b.add_const(ast_expr_id(node), &t_bool(), if(b, String.from("true"), String.from("false"))))
