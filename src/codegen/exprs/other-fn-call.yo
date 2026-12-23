@@ -27,7 +27,7 @@
 { expr_contains_await, expr_contains_yield } :: import("../../expr-traversal.yo");
 { TokenKind } :: import("../../token.yo");
 { generate_yo_inline_function_call } :: import("./inline-fns.yo");
-{ _call_generate_expr, call_projection_mode, unsized_lend_pair_code, chain_leaf_pointer_code, spliced_code_once, spill_to_c_local } :: import("./dispatch.yo");
+{ _call_generate_expr, call_projection_mode, unsized_lend_pair_code, chain_leaf_pointer_code, _place_evaluation_runs_a_call, spliced_code_once, spill_to_c_local } :: import("./dispatch.yo");
 { is_reference_read } :: import("../../evaluator/utils.yo");
 { atom_read_is_referent_place } :: import("./atom.yo");
 { generate_call_deferred_drops } :: import("./return.yo");
@@ -2236,6 +2236,70 @@ _dyn_receiver_fat_code :: (
   fat_c := pointer_c_type_string(dyn_ty, &mut context.base);
   spliced_code_once(recv, &fat, &fat_c, indent, context)
 });
+/// The call reads its callee as a value (a function pointer, a closure, a
+/// `Dyn(Fn)`): its C names no function. `is_closure` is `cc_early_hit`, a
+/// closure value whose record names its function.
+_callee_is_read_as_value :: (
+  fn(callee_info : &ExprInfo, function_type : &TypeValue, is_closure : bool, context : &FunctionGenerationContext, ensures(r || !is_closure || is_function_type(function_type))) -> (r : bool)
+)({
+  is_named_extern := match(
+    function_type,
+    Rc(.Func({ meta : cv_m })) => cv_m.*.*.extern_name.is_some() && match(&cv_m.*.*.is_extern, .Some(cv_l) => ((cv_l.* == "yo") || (cv_l.* == "c")), .None => false),
+    _ => false
+  );
+  if(is_named_extern, {
+    return(false);
+  });
+  match(
+    callee_info.value(),
+    .Some(cv) => (
+      is_closure || match(
+        &cv,
+        Rc(.FuncVal(cv_fvd, _)) => is_function_value_with_only_builtin_yo_inline_function_call(&cv).is_none() && context.base.get_function_entry(&cv_fvd.*.*.func_id).is_none(),
+        _ => true
+      )
+    ),
+    .None => true
+  )
+});
+/// `callee` names a function-pointer variable that can be assigned.
+_names_assignable_function :: (fn(callee : &AstExpr, context : &FunctionGenerationContext, ensures(!r || ast_expr_is_atom(callee))) -> (r : bool))(
+  match(
+    callee,
+    Rc(.Atom(_, nf_tok)) => match(
+      context.base.get_expr_info(callee),
+      .Some(nf_ei) => is_function_type(&nf_ei.ty()) && match(scope_variables(ast_expr_id(callee), &nf_ei.env(), &nf_tok.*.value.*).last().cloned(), .Some(nf_v) => nf_v.*.is_reassignable(), .None => false),
+      .None => false
+    ),
+    Rc(.FnCall(_, _, _, _, _)) => false
+  )
+);
+export(_names_assignable_function);
+/// The C of a callee that is a value a call produces (`get()(x)`,
+/// `h.fun()(x)`, `fs(next())(x)`), or a function variable an argument may
+/// assign, generated before the arguments `args`: the callee is the call's
+/// first operand. An owning temporary is read in its task slot, where its drop
+/// reads it. `.None` for any other callee, whose code reads the same after the
+/// arguments: the call borrows a closure, so no argument can write it
+/// (issues/fixed/2026-12-23-a-callee-that-is-a-call-runs-after-the-arguments.md).
+_callee_value_before_args :: (
+  fn(callee : &AstExpr, callee_info : &ExprInfo, function_type : &TypeValue, is_closure : bool, args : &ArrayList(AstExpr), indent : &String, context : &mut FunctionGenerationContext, ensures(r.is_none() || !is_closure || !ast_expr_is_atom(callee))) -> (r : Option(String))
+)({
+  if(!(_place_evaluation_runs_a_call(callee, context) || _names_assignable_function(callee, context)) || !_callee_is_read_as_value(callee_info, function_type, is_closure, context), {
+    return(.None);
+  });
+  code := _call_generate_expr(callee, indent, context);
+  match(_sm_lent_temp_slot(&code, context), .Some(slot) => return(.Some(slot)), .None => ());
+  mut(operands) := ArrayList(AstExpr).new();
+  operands.push(Rc.clone(callee.*));
+  operands.extend(args.clone());
+  held := sequence_operand(callee, code, &operands, usize(0), false, indent, context);
+  // A C local does not outlive a suspension in an argument.
+  if(context.in_async_state_machine.is_some() && _later_operand_suspends(&operands, usize(0)) && !held.contains("sm->"), {
+    return(.Some(codegen_fatal_expr(`a callee has no frame slot across the suspension in its arguments: ${ast_expr_to_string(callee)}`)));
+  });
+  .Some(held)
+});
 /// The call/method/trait-dispatch emitter.
 /// (corpus path). Returns `.None` to fall through (unhandled shape).
 ///
@@ -3256,6 +3320,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
   emitted_type := if(is_named_call, Rc.clone(function_type), _emitted_callee_type(&func_expr, &function_type, context));
   arg_slots := fn_param_slots(&emitted_type);
   abi_is_ptr := fn_abi_param_is_ptr(&emitted_type);
+  callee_first := _callee_value_before_args(&func_expr, &func_ei, &function_type, cc_early_hit, &runtime_args, indent, context);
   // Materialize args, then auto-`&` ref params.
   mut(args) := ArrayList(String).new();
   na := runtime_args.len();
@@ -3538,7 +3603,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
   );
   // Function-pointer (callback) call: cast func code to the fn-ptr type.
   // (Evidence-param fn-ptr calls are Phase 5 — gated.)
-  (func_code : String) = _call_generate_expr(&func_expr, indent.clone(), context);
+  (func_code : String) = match(callee_first, .Some(cf) => cf, .None => _call_generate_expr(&func_expr, indent.clone(), context));
   // Piece C — closure call: if the callee value's concrete type is a registered
   // Impl(Fn) capture struct, call its impl fn with `&(capture)` as the
   // closure_context (static dispatch), via the impl_closure_call_map lookup.
