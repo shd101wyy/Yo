@@ -23,15 +23,14 @@ pragma(Pragma.AllowUnsafe);
 { register_type_display_name, register_type_display_origin_template, DISPLAY_ORIGIN_MARK, type_shape_epoch, type_to_string } :: import("../../types/string.yo");
 { panic } :: import("std/assert");
 { ExprInfo, expr_info_table_get, register_struct_ctor_fid, register_struct_ctor_value, lookup_struct_ctor_fid, register_trait_ctor_fid, register_trait_type_args, register_trait_ctor_head, ComptimeRef, expr_info_adopt_env, expr_info_comptime_ref, purge_executed_clone_metadata } :: import("../../expr-info.yo");
-{ Variable, Environment, snapshot_env, get_variables_from_env, value_cell_of } :: import("../../env.yo");
-{ TYPE_WALK_MAX_DEPTH, t_origin_of_argument, origins_in_order, with_origins_in_order, is_static_origin, TypeValue, TypeValueNode, shared_list, no_types, no_labels, no_type_lists, no_label_lists, no_discriminants, t_slot_pointee, SharedList } :: import("../../types/definitions.yo");
+{ Variable, Environment, snapshot_env } :: import("../../env.yo");
+{ TYPE_WALK_MAX_DEPTH, TypeValue, TypeValueNode, shared_list, no_types, no_labels, no_type_lists, no_label_lists, no_discriminants, t_slot_pointee, SharedList } :: import("../../types/definitions.yo");
 { t_unit, t_some_t, stamp_enum_final_type_arguments, stamp_struct_final_type_arguments, ctor_phantom_flags, is_substituted_shell, resolve_enum_shell, resolve_struct_shell, update_struct_final_fields, update_enum_final_variant_fields, mark_enum_recursive, _shell_walk_visited } :: import("../../types/creators.yo");
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { is_some_type, is_type_hierarchy_type, is_type_0, is_struct_type, is_shared_cell_type_name, is_numeric_type, is_array_type } :: import("../../types/guards.yo");
 { comptime_value_at_type } :: import("../values/integer.yo");
 { type_contains_some_type, get_all_some_types, is_bound_closure_identity, type_carries_origin, type_is_sized, unsized_by_value_error, static_origin_marks_differ, static_origin_marks_text } :: import("../../types/utils.yo");
 {
-  create_type_value,
   EvalValue,
   EvalValueNode,
   eval_value_eq,
@@ -988,60 +987,6 @@ _ctor_result_is_own :: (
     _ => true
   )
 );
-/// A constructor's type parameters whose arguments hold an origin: each one's
-/// binding, its argument, and the argument with every origin but `static`
-/// (which is part of a type's identity) marked as the argument's own
-/// (`t_origin_of_argument`).
-_OriginTypeArgs :: struct(bindings : ArrayList(Variable), args : ArrayList(EvalValue), marked : ArrayList(EvalValue));
-/// The type arguments of a constructor's call that hold an origin, with their
-/// parameters' bindings in `callee_env`. None for a constructor of traits: a
-/// trait's members carry its arguments' origins (O7-c).
-_origin_type_args :: (
-  fn(
-    function_value : &EvalValue,
-    return_type : &TypeValue,
-    arg_vals : &ArrayList(EvalValue),
-    callee_env : &Environment,
-    ensures(found.bindings.len() == found.args.len(), found.bindings.len() == found.marked.len())
-  ) -> (found : _OriginTypeArgs)
-)({
-  mut(found) := _OriginTypeArgs(bindings : ArrayList(Variable).new(), args : ArrayList(EvalValue).new(), marked : ArrayList(EvalValue).new());
-  params := match(function_value, Rc(.FuncVal(ot_fv, _)) => ot_fv.*.*.params.clone(), _ => return(found));
-  if(!is_type_0(return_type), {
-    return(found);
-  });
-  (i : usize) = usize(0);
-  while((i < arg_vals.len()) && (i < params.len()), i = (i + usize(1)), {
-    t := match(&arg_vals(i), Rc(.TypeVal(Rc(.OriginSet(_, _)))) => t_unit(), Rc(.TypeVal(at)) => Rc.clone(at), _ => t_unit());
-    if(type_carries_origin(&t), {
-      match(
-        get_variables_from_env(callee_env, &params(i)).last().cloned(),
-        .Some(binding) => {
-          own := ArrayList(TypeValue).new();
-          origins_in_order(&t, &mut own, u32(0));
-          marks := ArrayList(TypeValue).new();
-          (k : usize) = usize(0);
-          while(k < own.len(), k = (k + usize(1)), {
-            marks.push(if(is_static_origin(&own(k)), Rc.clone(own(k)), t_origin_of_argument(i, k)));
-          });
-          (next : usize) = usize(0);
-          found.bindings.push(binding);
-          found.args.push(Rc.clone(arg_vals(i)));
-          found.marked.push(create_type_value(with_origins_in_order(&t, &marks, &mut next, u32(0))));
-        },
-        .None => ()
-      );
-    });
-  });
-  found
-});
-/// Give each of `bindings` its value of `values`.
-_rebind_type_args :: (fn(bindings : &ArrayList(Variable), values : &ArrayList(EvalValue), requires(bindings.len() == values.len()), ensures(bindings.len() == values.len())) -> unit)({
-  (i : usize) = usize(0);
-  while(i < bindings.len(), i = (i + usize(1)), {
-    bindings(i).*.set_value(value_cell_of(&Option(EvalValue).Some(Rc.clone(values(i)))));
-  });
-});
 /// Some argument of a constructor call is an origin.
 _has_origin_argument :: (
   fn(
@@ -1705,20 +1650,12 @@ evaluate_comptime_fn_call :: (
   // `RefOf(q)` is `&(T, q)`, never `&(T, p)` over an unrelated `p` of the
   // caller's
   // (issues/fixed/2026-12-22-an-origin-constructor-that-returns-no-type-of-its-own-keeps-its-parameters-name.md).
-  // A type argument is read twice for the same reason: the fields of a type
-  // the constructor declares hold marks for the argument's origins, which each
-  // instance reads as its own (`t_origin_of_argument`;
-  // issues/fixed/2026-12-23-a-field-of-a-second-generic-instance-names-the-first-ones-origin.md).
-  origin_type_args := _origin_type_args(function_value, &return_type, &all_arg_vals, callee_env);
-  has_origin_arg := _has_origin_argument(&all_arg_vals);
-  origin_body_env := if(has_origin_arg || !origin_type_args.bindings.is_empty(), Option(Environment).Some(snapshot_env(callee_env)), Option(Environment).None);
-  _rebind_type_args(&origin_type_args.bindings, &origin_type_args.marked);
+  origin_body_env := if(_has_origin_argument(&all_arg_vals), Option(Environment).Some(snapshot_env(callee_env)), Option(Environment).None);
   old_origin_args := ctx.origin_arguments_bound;
   ctx.origin_arguments_bound = false;
   named_body := evaluate_begin_expression(&body_expr, callee_env, ctx, ArrayList(Variable).new(), true);
   ctx.origin_arguments_bound = old_origin_args;
   ctx.expected_type = call_expected.clone();
-  _rebind_type_args(&origin_type_args.bindings, &origin_type_args.args);
   mut(evaled_body) := try(named_body);
   match(
     origin_body_env,
@@ -1729,7 +1666,7 @@ evaluate_comptime_fn_call :: (
         clone_lo = next_global_expr_id();
         body_expr = clone_expr_fresh_ids(&body_box);
         clone_hi = next_global_expr_id();
-        ctx.origin_arguments_bound = has_origin_arg;
+        ctx.origin_arguments_bound = true;
         ctx.expected_type = body_expected.clone();
         bound_body := evaluate_begin_expression(&body_expr, &bound_env, ctx, ArrayList(Variable).new(), true);
         ctx.origin_arguments_bound = old_origin_args;
@@ -1941,6 +1878,14 @@ evaluate_comptime_fn_call :: (
           // An origin argument is the call's own (the memo shares the id
           // across origins): its template marks each one for the instance's
           // rendering to fill.
+          (has_origin_arg : bool) = false;
+          (hoi : usize) = usize(0);
+          while(hoi < all_arg_vals.len(), {
+            if(match(all_arg_vals.get(hoi).cloned(), .Some(Rc(.TypeVal(Rc(.OriginSet(_, _))))) => true, _ => false), {
+              has_origin_arg = true;
+            });
+            hoi = (hoi + usize(1));
+          });
           if(has_origin_arg, {
             tpl := String.from("");
             tpl.push_str(ctfe_display_head.as_str());
