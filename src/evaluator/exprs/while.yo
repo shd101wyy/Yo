@@ -607,11 +607,11 @@ _unroll_comptime_loop :: (
     // `body` is evaluated: record it.
     bodies.push(Rc.clone(body));
     for(&lc.break_states, s => break_states.push(s.*.clone()));
-    completes := !has_any_control_flow(body_info.control_flow());
-    if(completes && !is_unit_type(&body_info.ty()), {
+    ends := !has_any_control_flow(body_info.control_flow());
+    if(ends && !is_unit_type(&body_info.ty()), {
       return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&body), `Expected the while loop body to return unit, but got: ${type_to_string(&body_info.ty())}`)))));
     });
-    has_next := (completes || (lc.continue_states.len() > usize(0)));
+    has_next := (ends || (lc.continue_states.len() > usize(0)));
     // A body that is known altogether moved nothing.
     step_is_evaluated := ((steps.len() == usize(0)) && first_step.is_some());
     if((lc.continue_states.len() > usize(0)) && !step_is_evaluated, {
@@ -619,7 +619,7 @@ _unroll_comptime_loop :: (
       joined.break_states = lc.continue_states.clone();
       joined.continue_states = ArrayList(LoopFlowSnapshot).new();
       body_end := snapshot_loop_flow(&lc, &env, ast_expr_token(&body));
-      try(check_loop_flow(&joined, &body_end, false, completes, &env, &body));
+      try(check_loop_flow(&joined, &body_end, false, ends, &env, &body));
     });
     if(!has_next, {
       if(has_control_flow(body_info.control_flow(), .Return), {
@@ -664,10 +664,10 @@ _unroll_comptime_loop :: (
       try(_end_loop_borrows(borrow_depth, borrow_region, expr, borrow_head, &body, ctx, false));
     });
     if(open, {
-      test := clone_expr_fresh_ids(cond_expr);
-      eval_test := try(evaluate_begin_expression(&test, &env, ctx, ArrayList(Variable).new(), false));
+      next_cond := clone_expr_fresh_ids(cond_expr);
+      eval_cond := try(evaluate_begin_expression(&next_cond, &env, ctx, ArrayList(Variable).new(), false));
       match(
-        match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_test)), .Some(ti) => ti.value(), .None => Option(EvalValue).None),
+        match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_cond)), .Some(ti) => ti.value(), .None => Option(EvalValue).None),
         .Some(Rc(.BoolVal(again))) => {
           test_fails = !again;
           open = again;
@@ -1095,12 +1095,7 @@ evaluate_while :: (
       );
       try(_end_loop_borrows(loop_depth, loop_region, expr, &loop_head, &body_expr, ctx, is_runtime_loop));
       // If the condition is compile-time known, re-evaluate the loop.
-      eff_is_bool_cont := match(
-        effective_condition_value,
-        .None => false,
-        .Some(v) => match(v, Rc(.BoolVal(_)) => true, _ => false)
-      );
-      if(eff_is_bool_cont, {
+      if(eff_cond_is_true, {
         return(.Ok(try(recur(expr, &updated_env_cont, ctx, comptime_iteration_count + usize(1)))));
       }, {
         // Runtime condition: treat continue as returning unit for this evaluation.
