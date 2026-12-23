@@ -732,7 +732,10 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
   // A body's context always has the map; it holds a name once the body
   // read a variable of an enclosing body.
   captures_something := match(&ctx.captured_variables, .Some(captured) => (captured.len() > usize(0)), .None => false);
-  if((kind == BodyKind.Async) || captures_something, {
+  // A `=>` literal's function has a `closure_` id (`stable_func_id` in
+  // values/anonymous-function.yo), whether or not it captures anything.
+  is_closure := match(fb.func_value.clone(), .Some(Rc(.FuncVal(data, _))) => data.*.func_id.starts_with("closure_"), _ => false);
+  if((kind == BodyKind.Async) || is_closure || captures_something, {
     _count(String.from("skipped: literal"));
     return(());
   });

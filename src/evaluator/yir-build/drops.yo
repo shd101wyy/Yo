@@ -177,7 +177,9 @@ statement_end :: (
 /// order, and only a drop of a local of THIS region is placed. The outer
 /// block's own flush meets the same drop later and finds no value
 /// (`place_drop`). `lower_block` and `lower_scoped` call it before their
-/// region closes; a form with regions of its own (a `cond` arm, an operand
+/// region closes (a body that stops inside a region, on a fault or an
+/// unlowered head, is given up with the region open, which is why their
+/// contracts speak of `.Ok` alone); a form with regions of its own (a `cond` arm, an operand
 /// of `&&`, a `match` arm) calls it the same way.
 drop_own_temporaries :: (
   fn(lx : &mut Lower, at : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(lx.scopes.len() == old(lx.scopes.len()))) -> Result(unit, Stop)
@@ -289,7 +291,14 @@ _home_of :: (
 /// `Want.Into(dest)` with `dest` owned outside it; `Want.Value` and
 /// `Want.Place` are stored in a temporary of the enclosing region first.
 lower_scoped :: (
-  fn(lx : &mut Lower, node : &AstExpr, kind : RegionKind, want : Want, requires(kind != RegionKind.Body, lx.scopes.len() > usize(0)), ensures(lx.scopes.len() == old(lx.scopes.len()))) -> Result(Lowered, Stop)
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    kind : RegionKind,
+    want : Want,
+    requires(kind != RegionKind.Body, lx.scopes.len() > usize(0)),
+    ensures(match(&r, .Ok(_) => (lx.scopes.len() == old(lx.scopes.len())), .Err(_) => true))
+  ) -> (r : Result(Lowered, Stop))
 )({
   ty := try(lx.type_of(node));
   no_value := (is_unit_type(&ty) || is_never_type(&ty));
@@ -328,7 +337,7 @@ _out_of_region :: (
 /// lowered for its effect and ends with `statement_end`. The block's value
 /// leaves through `want`, as `lower_scoped` has it.
 lower_block :: (
-  fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.scopes.len() == old(lx.scopes.len()))) -> Result(Lowered, Stop)
+  fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(_) => (lx.scopes.len() == old(lx.scopes.len())), .Err(_) => true))) -> (r : Result(Lowered, Stop))
 )({
   ty := try(lx.type_of(node));
   no_value := (is_unit_type(&ty) || is_never_type(&ty));
