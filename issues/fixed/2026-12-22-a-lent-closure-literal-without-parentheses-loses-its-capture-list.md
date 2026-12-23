@@ -35,10 +35,12 @@ A labelled entry shows the loss as a misleading error: `&mut { t : s.clone() }(x
 
 ## Cause
 
-A prefix operator takes one postfix operand (`plans/reference/PREFIX_OPERATOR_OPERAND_RULE.md`), so the source parses as `(&mut ({ &mut z }(x))) => body`: the arrow's left side is a call of `&mut`, not of the record literal. `ast_expr_is_capture_list_params` (`src/expr.yo`) is false for it, so `evaluate_anonymous_function_implementation` (`src/evaluator/values/anonymous-function.yo`) takes the literal to have no capture list, finds the parameter `x` and never looks at the entries. Where the left side `&mut ({ … }(x))` is accepted as a parameter list was not traced.
+A prefix operator takes one postfix operand (`plans/reference/PREFIX_OPERATOR_OPERAND_RULE.md`), so the source parses as `(&mut ({ &mut z }(x))) => body`: the arrow's left side is a call of `&mut`, not of the record literal. `ast_expr_is_capture_list_params` (`src/expr.yo`) is false for it, so `evaluate_anonymous_function_implementation` (`src/evaluator/values/anonymous-function.yo`) takes the literal to have no capture list, takes the whole left side as its one parameter, reads the name `x` out of it, and never looks at the entries. The same reading made `&() => b` and `&(x, y) => b` wrong-arity errors, and dropped the marker of `f(&x => b)` at a by-value slot.
 
 The help of `reject_implicit_capture_write` (`src/evaluator/utils.yo`: borrow the place in a capture list, `{ &mut z }(...) => ...`, at a `&mut Impl(FnMut(...))` slot) leads a reader to this spelling.
 
-## Fix direction
+## Fix
 
-Either regroup the literal (`&mut` lends the whole arrow, as it does for `&mut x => body`), or reject a borrow marker over a capture-list head with a message that spells the parenthesized form. The first keeps `&mut x => …` and `&mut { … }(x) => …` alike.
+The desugar pass lends the literal: `(&L) => b` becomes `&(L => b)`, for `&` and `&mut`, `=>` and `->` (`_regroup_marked_arrow_literal`, `src/expr.yo`). The arms of `cond` and `match`, the handle of `for` and a function type keep their reading. `f(&x => b)` at a by-value slot is now E0914, as `f(&(x => b))` was.
+
+Tests: `tests/closure-capture-list.test.yo`, the five "lent literal: …" tests; `tests/internal/formatter_fixtures/95_keeps_the_parentheses_of_a_lent_literal`.
