@@ -10,7 +10,7 @@ pragma(Pragma.SkipWasm32Wasi); // Emscripten syscalls (__syscall_*) not availabl
 fs_dir :: import("std/fs/dir");
 { FileType, DirEntry } :: import("std/fs/dir");
 fs_file :: import("std/fs/file");
-fs_index :: import("std/fs");
+{ remove_dir_all, TempDir } :: import("std/fs");
 { ArrayList } :: import("std/collections/array-list");
 { temp_dir, path_join } :: import("../helper");
 // ============================================================================
@@ -160,14 +160,9 @@ test("rename moves a file", {
   assert(s == `rename me`, "renamed content mismatch");
   io.await(fs_dir.remove_file(&new_path, io)).expect("unexpected error");
 });
-_fresh_dir :: (fn(name : &str, io : Io) -> Path)({
-  dir := Path.new(path_join(&temp_dir(), name.to_string()).as_str());
-  _old := io.await(fs_index.remove_dir_all(&dir, io));
-  io.await(fs_dir.create_dir(&dir, io)).expect("a fresh directory");
-  dir
-});
 test("rename replaces an existing file, also while it is open", {
-  dir := _fresh_dir("yo_fs_rename_over", io);
+  tmp := io.await(TempDir.new(io)).expect("a temporary directory");
+  dir := tmp.path();
   from := dir.join(Path.new("new.tmp"));
   to := dir.join(Path.new("target"));
   io.await(fs_file.write_string(&to, "old contents", io)).expect("write the target");
@@ -187,10 +182,11 @@ test("rename replaces an existing file, also while it is open", {
   // Its own name is not a loss.
   io.await(fs_dir.rename(&to, &to, io)).expect("rename to itself");
   assert(io.await(fs_file.read_to_string(&to, io)).expect("read") == `newer`, "still there");
-  io.await(fs_index.remove_dir_all(&dir, io)).expect("clean up");
+  io.await(remove_dir_all(&dir, io)).expect("clean up");
 });
 test("rename replaces a read-only file", {
-  dir := _fresh_dir("yo_fs_rename_readonly", io);
+  tmp := io.await(TempDir.new(io)).expect("a temporary directory");
+  dir := tmp.path();
   from := dir.join(Path.new("new.tmp"));
   to := dir.join(Path.new("target"));
   io.await(fs_file.write_string(&to, "old", io)).expect("write the target");
@@ -198,10 +194,11 @@ test("rename replaces a read-only file", {
   io.await(fs_file.write_string(&from, "new", io)).expect("write the source");
   io.await(fs_dir.rename(&from, &to, io)).expect("replace a read-only target");
   assert(io.await(fs_file.read_to_string(&to, io)).expect("read") == `new`, "replaced");
-  io.await(fs_index.remove_dir_all(&dir, io)).expect("clean up");
+  io.await(remove_dir_all(&dir, io)).expect("clean up");
 });
 test("rename keeps files and directories apart", {
-  dir := _fresh_dir("yo_fs_rename_kinds", io);
+  tmp := io.await(TempDir.new(io)).expect("a temporary directory");
+  dir := tmp.path();
   file := dir.join(Path.new("file"));
   full := dir.join(Path.new("full"));
   inner := full.join(Path.new("inner"));
@@ -222,7 +219,7 @@ test("rename keeps files and directories apart", {
   io.await(fs_dir.rename(&other, &empty, io)).expect("an empty directory is replaced");
   assert(io.await(fs_file.exists(empty.join(Path.new("mine")), io)), "with the moved directory's files");
   assert(!io.await(fs_file.exists(&other, io)), "the old name is gone");
-  io.await(fs_index.remove_dir_all(&dir, io)).expect("clean up");
+  io.await(remove_dir_all(&dir, io)).expect("clean up");
 });
 // ============================================================================
 // hard_link
