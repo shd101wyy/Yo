@@ -7932,15 +7932,13 @@ impl(
     (&mut a.*, &mut b.*)
   })
 );
-/// `bs(i)` reads byte `i` of a `[u8]` (what `s.as_bytes()` lends); an index
-/// at or past `len()` panics (safe mode checks every subscript), as on
-/// `ArrayList`. The impl is `[u8]`'s alone: a generic `[T]` impl types the
-/// element as the impl's own `T`
-/// (issues/fixed/2026-12-02-a-generic-index-impl-on-a-slice-types-the-element-as-the-impls-type-parameter.md).
+/// `xs(i)` reads element `i` of a slice; an index at or past `len()` panics
+/// (safe mode checks every subscript), as on `ArrayList`.
 impl(
-  [u8],
+  generic(T : Type),
+  [T],
   Index(usize)(
-    Output : u8,
+    Output : T,
     index : (fn(self : &Self, idx : usize) -> &Self.Output)({
       if(idx >= __yo_slice_len(self), {
         __yo_panic("slice: index out of bounds");
@@ -7952,13 +7950,13 @@ impl(
     })
   )
 );
-/// `bs(i) = v` writes byte `i` of a `&mut [u8]` (what a reader fills); an
-/// index at or past `len()` panics, as `Index`'s does. `[u8]`'s alone, for
-/// the reason its `Index` is.
+/// `xs(i) = v` writes element `i` of a `&mut [T]`; an index at or past
+/// `len()` panics, as `Index`'s does.
 impl(
-  [u8],
+  generic(T : Type),
+  [T],
   IndexMut(usize)(
-    Output : u8,
+    Output : T,
     index_mut : (fn(self : &mut Self, idx : usize) -> &mut Self.Output)({
       if(idx >= __yo_slice_len(self), {
         __yo_panic("slice: index out of bounds");
@@ -8068,8 +8066,7 @@ impl(
 /// `<[T]>::index::<Range<usize>>`): `&s(a .. b)` lends it with the
 /// receiver's origin, so a window of a list's view is a `&[T]` borrowed from
 /// the list. An end past `len()` clamps to it, and a start past the end
-/// gives the empty view — `str`'s range policy. (A range of an `ArrayList`
-/// or an `Array` VALUE still copies: `slice_copy`.)
+/// gives the empty view — `str`'s range policy.
 impl(
   generic(T : Type),
   [T],
@@ -11624,6 +11621,25 @@ impl(generic(T : ?Sized), Box(T), Deref(Target : T, deref : (fn(self : &Self) ->
 impl(generic(T : ?Sized), Box(T), DerefMut(Target : T, deref_mut : (fn(self : &mut Self) -> &mut Self.Target)(&mut self.*.*)));
 impl(generic(T : ?Sized), where(T <: (Send, Sync, Escapable)), Arc(T), Deref(Target : T, deref : (fn(self : &Self) -> &Self.Target)(&self.*.*)));
 impl(generic(T : Type, N : usize), Array(T, N), Deref(Target : [T], deref : (fn(self : &Self) -> &Self.Target)(&unsize(&self.*).*)));
+/// A range of an array is the `[T]` place over those elements, with `[T]`'s
+/// clamping: `&arr(a .. b)` lends it, `arr(a .. b).to_owned()` copies it into
+/// an `ArrayList`.
+impl(
+  generic(T : Type, N : usize),
+  Array(T, N),
+  Index(Range(usize))(
+    Output : [T],
+    index : (fn(self : &Self, r : Range(usize)) -> &Self.Output)(& (self.*.*)(r))
+  )
+);
+impl(
+  generic(T : Type, N : usize),
+  Array(T, N),
+  Index(RangeInclusive(usize))(
+    Output : [T],
+    index : (fn(self : &Self, r : RangeInclusive(usize)) -> &Self.Output)(& (self.*.*)(r))
+  )
+);
 impl(generic(T : Type, N : usize), Array(T, N), DerefMut(Target : [T], deref_mut : (fn(self : &mut Self) -> &mut Self.Target)(&mut unsize(&mut self.*).*)));
 /// === MaybeUninit ===
 extern(

@@ -152,7 +152,7 @@ Use cases:
 The language also closes the **dangling-view hole** that other languages with raw-pointer abstractions have to manage by hand, by construction:
 
 - **A string view is a reference.** A literal is `&(str, static)`, a view of **static** bytes that no heap buffer backs, and a range `&s(a..b)` of a string view `s` is a `&str` with the origin of `s`, so it cannot outlive what `s` borrows (a range of a literal stays static).
-- **Range operations on collections copy.** `list(usize(1)..usize(3))` and `String` ranges produce an owned value, not a window into the source buffer — there is no heap-backed slice type to dangle.
+- **A range of a collection is a borrow of it.** `&list(usize(1)..usize(3))` is a `&[T]` over the list's own elements with the origin of `list`: while it is live a `push` is E0911, and it cannot outlive the list. A range of a `String` is a `str` place in the same way. `.to_owned()` makes an independent copy.
 - **Element access lends, never hands out raw pointers.** `xs.get(i)` returns `Option(&T)`, a reference whose origin is `xs`: while it is live the list is frozen, so no `push` can reallocate under it. `xs.get(i).copied()` copies a `Copy` element out, `xs.get(i).cloned()` clones any other (an `Rc` clone is a second handle to the same cell, which survives the container's growth/realloc), and `xs(i) = v` or `xs.get_mut(i)` writes in place. No safe expression yields a raw pointer into a container's buffer, and a reference into it freezes the container, so growth invalidation is inexpressible.
 
 The walkthrough of these rules is in [OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md#element-access-and-iteration); you don't need to know them to write safe code — the compiler rejects the dangerous shapes.

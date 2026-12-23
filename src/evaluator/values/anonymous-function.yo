@@ -67,7 +67,8 @@ pragma(Pragma.AllowUnsafe);
   copy_func_return_type_expr,
   copy_func_variadic_param,
   copy_func_where_constraints,
-  copy_func_contract_exprs,
+  copy_func_signature_markers,
+  register_func_gen_body,
   register_func_contracts_bundle
 } :: import("../types/function.yo");
 { analyze_await_points_in_table, register_closure_await_analysis } :: import("../async/await-analysis.yo");
@@ -154,7 +155,7 @@ pragma(Pragma.AllowUnsafe);
   register_contract_clauses,
   register_contract_of_fn
 } :: import("../builtins/contracts.yo");
-{ in_suspendable_body } :: import("../builtins/gen.yo");
+{ in_suspendable_body, splice_yields_checks, yields_body_ends_in_gen, coro_body_call } :: import("../builtins/gen.yo");
 { get_all_some_types, is_static_view_slot, type_needs_drop, type_contains_some_type_deep, type_is_bitwise_copy, mark_fnmut_capture_struct } :: import("../../types/utils.yo");
 { attach_temp_variable_to_expr, local_borrow_place_of, access_expr, LocalBorrowAccess, set_closure_writes_captures, BorrowCaptureOuter, note_borrow_capture_outer, apply_capture_store_joins, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, variable_is_reference_binding, deref_rule_applies, reject_reference_without_deref, is_reference_deref_site, is_valid_variable_name, require_expr_not_consumed, transfer_value_into, reject_second_class_return, capture_place_crosses_cell, reject_bare_callable_result, projection_body_mismatch_message, reject_closure_literal_into_dyn_fn, place_require_mut, audit_copies_enabled, set_expr_as_consumed } :: import("../utils.yo");
 { CaptureBorrow, collect_type_borrows, register_capture_borrows, fn_param_is_ptr_borrow, reject_origin_carrying_signature } :: import("../../types/utils.yo");
@@ -2145,6 +2146,14 @@ evaluate_anonymous_function_implementation :: (
     .Some(ic) => Option(InheritedClauses).Some(inherited_contract_clauses(&ic, &actual_param_labels, &Option(String).None)),
     .None => Option(InheritedClauses).None
   );
+  // Its scope is registered before the splice, which reads it. The function's
+  // tables hold the clauses in this literal's spelling, and they are its whole
+  // contract: an arrow function states none of its own.
+  match(
+    &inherited_clauses,
+    .Some(inh) => register_func_contracts_bundle(func_id.clone(), &inh.requires, &inh.ensures, &inh.decreases, &inh.return_label, &inh.scope_id, &actual_param_labels),
+    .None => ()
+  );
   // The unwrapped body the inherited contract's verify task walks.
   (inherited_verify_body : Option(AstExpr)) = match(&inherited_clauses, .Some(_) => Option(AstExpr).Some(proj_body_raw.clone()), .None => Option(AstExpr).None);
   // Which inherited `ensures` asserts the wrapper splices; the verify task
@@ -2170,15 +2179,45 @@ evaluate_anonymous_function_implementation :: (
         ih_req_ok.push(requires_is_runtime_checkable(&inh.requires(ihr), &ctx.expr_info_table));
         ihr = (ihr + usize(1));
       });
+      (ih_slots, ih_result) := match(
+        &function_type,
+        Rc(.Func({ param_types : ih_pts, result : ih_res })) => (ih_pts.*.*.items.clone(), t_slot_pointee(&ih_res.*)),
+        _ => (ArrayList(TypeValue).new(), t_unit())
+      );
+      // The per-step clauses (`yields`, `accepts`, `completes`) are checked at
+      // the steps of the `gen` or `coro` body, as a `fn(...)` literal's are
+      // (calls/function-type.yo).
+      ih_stepped := try(
+        splice_yields_checks(
+          &proj_body_raw,
+          &inh.ensures,
+          &inh.return_label,
+          &Option(AstExpr).None,
+          &actual_param_labels,
+          &ih_slots,
+          in_ghost_context(ctx),
+          env,
+          &ctx.expr_info_table,
+          &ih_result,
+          &Option(String).Some(func_id.clone())
+        )
+      );
+      if(yields_body_ends_in_gen(&proj_body_raw), {
+        register_func_gen_body(&func_id, true);
+      }, {
+        if(coro_body_call(&proj_body_raw).is_some(), {
+          register_func_gen_body(&func_id, false);
+        });
+      });
       wrap_function_body_with_contracts(
-        &proj_body_raw,
+        &ih_stepped,
         &inh.requires,
         &inh.ensures,
         &inh.return_label,
         &Option(AstExpr).None,
         if(fn_result_is_ref(&function_type) && !is_static_view_slot(&fn_result_slot(&function_type)), Option(bool).Some(fn_result_is_mut_ref(&function_type)), Option(bool).None),
         false,
-        match(&function_type, Rc(.Func({ result : ih_res })) => is_unit_type(&t_slot_pointee(&ih_res.*)), _ => false),
+        is_unit_type(&ih_result),
         in_ghost_context(ctx),
         &ih_req_ok,
         // A trait member's clauses name the member's parameters, which a
@@ -2255,15 +2294,12 @@ evaluate_anonymous_function_implementation :: (
       copy_func_return_type_expr(_oid.clone(), func_id.clone());
       copy_func_variadic_param(_oid.clone(), func_id.clone());
       copy_func_where_constraints(_oid.clone(), func_id.clone());
-      copy_func_contract_exprs(_oid.clone(), func_id.clone());
+      // Not the clauses of that type: only the literal an `impl` entry or a
+      // trait default binds to the member checks them (above). Copied onto an
+      // arrow inside a block or an `if`, they made the function look
+      // contracted while nothing checked them, and E0633 stayed silent.
+      copy_func_signature_markers(&_oid, &func_id);
     },
-    .None => ()
-  );
-  // The inherited contract in this literal's spelling replaces the copy of
-  // the trait's own clauses.
-  match(
-    &inherited_clauses,
-    .Some(inh) => register_func_contracts_bundle(func_id.clone(), &inh.requires, &inh.ensures, &inh.return_label, &inh.scope_id, &actual_param_labels),
     .None => ()
   );
   register_func_type(func_id.clone(), &corrected_func_type);

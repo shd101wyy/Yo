@@ -1,0 +1,158 @@
+//! An arrow function that implements a trait member runs the member's per-step
+//! clauses (`yields`, `accepts`, `completes`) as a `fn(...)` literal does
+//! (issues/fixed/2026-12-22-an-arrow-literal-member-does-not-check-an-inherited-yields-clause.md).
+//! The runs that break a clause stop at its assert
+//! (tests/cli-cases/contracts-runtime-inherited-steps); here every
+//! implementation keeps it.
+{ assert } :: import("std/assert");
+import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+ReadError :: enum(Bad);
+read :: (fn(n : i32) -> Result(i32, ReadError))(if(n > i32(2), .Err(.Bad), .Ok(n)));
+Source :: trait(
+  above : (fn(self : &Self, d : i32, ensures(yields(g, v => (v > d)))) -> (g : Impl(Iterator(Item := i32)))),
+  marks : (fn(self : &Self, ensures(yields(g, v => match(&v, .Some(x) => (x.* > i32(0)), .None => true)))) -> (g : Impl(Iterator(Item := Option(i32))))),
+  reads : (fn(self : &Self, d : i32, ensures(yields(g, v => match(&v, .Ok(x) => (x.* >= old(d)), .Err(_) => true)))) -> (g : Impl(Iterator(Item := Result(i32, ReadError)))))
+);
+Echo :: trait(
+  echo : (fn(self : &Self, n : i32, ensures(accepts(c, a => (a >= n)), yields(c, (a, v) => (v == (a + n))), completes(c, (a, r) => match(&r, .Some(x) => (x.* == a), .None => false)))) -> (c : Impl(Coroutine(i32)(Yield := i32, Return := Option(i32)))))
+);
+Plain :: struct(a : i32);
+impl(
+  Plain,
+  Source(
+    above : (
+      (self, lo) -> gen({ lo }() => {
+        yield(lo + i32(1));
+        yield(lo + i32(2));
+      })
+    ),
+    // A bare variant is inferred at the item the member's type spells.
+    marks : (
+      self -> gen(() => {
+        yield(.None);
+        yield(.Some(i32(4)));
+      })
+    ),
+    // `d` is not captured: `old(d)` is taken when the function is called, and
+    // the failure a `try` yields is checked too.
+    reads : (
+      (self, d) -> gen(() => {
+        yield(.Ok(try(read(i32(2)))));
+        yield(.Ok(try(read(i32(3)))));
+        yield(.Ok(i32(-1)));
+      })
+    )
+  )
+);
+Tagged :: (fn(comptime(U) : Type) -> comptime(Type))(struct(a : U));
+impl(
+  generic(U : Type),
+  Tagged(U),
+  Source(
+    above : (
+      (self, d) -> {
+        step := i32(3);
+        gen({ d, step }() => {
+          yield(d + step);
+        })
+      }
+    ),
+    marks : (
+      self -> gen(() => {
+        yield(.Some(i32(9)));
+      })
+    ),
+    reads : (
+      (self, d) -> gen({ d }() => {
+        yield(.Ok(d));
+      })
+    )
+  )
+);
+impl(
+  Plain,
+  Echo(
+    echo : (
+      (self, k) -> coro({ k }(first : i32) => {
+        next := yield(first + k);
+        if(next > i32(100), {
+          return(.Some(next));
+        });
+        last := yield(next + k);
+        .Some(last)
+      })
+    )
+  )
+);
+through :: (fn(generic(S : Type), s : &S, d : i32, where(S <: Source)) -> i32)({
+  mut(sum) := i32(0);
+  for(s.above(d), v => {
+    sum = (sum + v);
+  });
+  sum
+});
+test("yields on an arrow member", {
+  c := Plain(a : i32(1));
+  assert(through(&c, i32(10)) == i32(23));
+  mut(marks) := c.marks();
+  assert(match(marks.next(), .Some(.None) => true, _ => false));
+  assert(match(marks.next(), .Some(.Some(x)) => (x == i32(4)), _ => false));
+  assert(marks.next().is_none());
+  mut(reads) := c.reads(i32(1));
+  assert(match(reads.next(), .Some(.Ok(x)) => (x == i32(2)), _ => false));
+  assert(match(reads.next(), .Some(.Err(_)) => true, _ => false));
+  assert(reads.next().is_none());
+});
+test("yields on an arrow member of a generic impl", {
+  g := Tagged(bool)(a : true);
+  assert(through(&g, i32(10)) == i32(13));
+  mut(marks) := g.marks();
+  assert(match(marks.next(), .Some(.Some(x)) => (x == i32(9)), _ => false));
+  mut(reads) := g.reads(i32(5));
+  assert(match(reads.next(), .Some(.Ok(x)) => (x == i32(5)), _ => false));
+});
+test("accepts, yields and completes on an arrow member", {
+  c := Plain(a : i32(1));
+  mut(e) := c.echo(i32(7));
+  assert(match(e.resume(i32(8)), .Yielded(v) => (v == i32(15)), .Complete(_) => false));
+  assert(match(e.resume(i32(9)), .Yielded(v) => (v == i32(16)), .Complete(_) => false));
+  assert(match(e.resume(i32(11)), .Yielded(_) => false, .Complete(r) => match(r, .Some(x) => (x == i32(11)), .None => false)));
+  mut(f) := c.echo(i32(0));
+  _first := f.resume(i32(1));
+  assert(match(f.resume(i32(200)), .Yielded(_) => false, .Complete(r) => match(r, .Some(x) => (x == i32(200)), .None => false)));
+});
+/// The failure arm of a `try` checks what it yields or completes with, inside
+/// the item or the result that is being checked
+/// (issues/fixed/2026-12-23-a-try-in-a-checked-yields-item-is-a-shadowing-error.md).
+read_all :: (fn(d : i32, ensures(yields(g, v => match(&v, .Ok(x) => (x.* >= i32(0)), .Err(_) => (d == i32(3)))))) -> (g : Impl(Iterator(Item := Result(i32, ReadError)))))(
+  gen({ d }() => {
+    yield(.Ok(try(read(i32(1))) + try(read(d))));
+    yield(.Ok(i32(7)));
+  })
+);
+read_last :: (fn(d : i32, ensures(completes(c, (a, r) => match(&r, .Ok(x) => (x.* >= a), .Err(_) => (d == i32(3)))))) -> (c : Impl(Coroutine(i32)(Yield := i32, Return := Result(i32, ReadError)))))(
+  coro({ d }(a : i32) => {
+    b := yield(a);
+    if(b > i32(5), {
+      return(.Ok(b + try(read(d))));
+    });
+    .Ok(try(read(b)))
+  })
+);
+last_of :: (fn(d : i32, b : i32) -> i32)({
+  mut(c) := read_last(d);
+  _first := c.resume(i32(1));
+  match(c.resume(b), .Complete(.Ok(x)) => x, .Complete(.Err(_)) => i32(-1), .Yielded(_) => i32(-2))
+});
+test("a try inside a checked item and a checked result", {
+  mut(a) := read_all(i32(2));
+  assert(match(a.next(), .Some(.Ok(x)) => (x == i32(3)), _ => false));
+  assert(match(a.next(), .Some(.Ok(x)) => (x == i32(7)), _ => false));
+  mut(b) := read_all(i32(3));
+  assert(match(b.next(), .Some(.Err(_)) => true, _ => false));
+  assert(b.next().is_none());
+  assert(last_of(i32(2), i32(9)) == i32(11));
+  assert(last_of(i32(3), i32(9)) == i32(-1));
+  assert(last_of(i32(2), i32(1)) == i32(1));
+});
