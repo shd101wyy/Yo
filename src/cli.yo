@@ -43,6 +43,7 @@ pragma(Pragma.AllowUnsafe);
 { run_lsp_server } :: import("./lsp/server.yo");
 { Path } :: import("std/path");
 { File, read, read_to_string, write_string, exists } :: import("std/fs/file");
+{ rewrite_file } :: import("./rewrite-file.yo");
 { sha256_hex } :: import("std/crypto/sha256");
 { metadata, symlink_metadata } :: import("std/fs/metadata");
 { read_dir, FileType, remove_file, create_dir_all, rename, symlink } :: import("std/fs/dir");
@@ -1059,7 +1060,7 @@ _apply_fixes_to_file :: (
     );
     fi = (fi + usize(1));
   });
-  try(io.await(write_string(Path.new(path.as_str()), lines.join("\n").as_str(), io)));
+  try(io.await(rewrite_file(path.as_str(), lines.join("\n").as_str(), io)));
   .Ok(applied)
 });
 /// `yo fix <path>... --sink`: rewrite every `sink(x) : T` parameter to the
@@ -1392,7 +1393,7 @@ _run_fix_loop_clauses :: (fn(files : &ArrayList(String), dry_run : bool, io : Io
       total = (total + notes.len());
       n_files = (n_files + usize(1));
       if(!dry_run, {
-        try(io.await(write_string(Path.new(file.as_str()), _lc_apply(&src, &mut edits).as_str(), io)));
+        try(io.await(rewrite_file(file.as_str(), _lc_apply(&src, &mut edits).as_str(), io)));
         fmt_argv := ArrayList(String).new();
         fmt_argv.push(String.from("yo"));
         fmt_argv.push(String.from("fmt"));
@@ -2088,7 +2089,7 @@ _run_module_names :: (
     (mut(wm) : usize) = usize(0);
     while(wm < manifests.len(), wm = (wm + usize(1)), {
       if(!manifest_texts(wm).is_empty(), {
-        try(io.await(write_string(Path.new(manifests(wm).as_str()), manifest_texts(wm).as_str(), io)));
+        try(io.await(rewrite_file(manifests(wm).as_str(), manifest_texts(wm).as_str(), io)));
       });
     });
     order := ArrayList(String).new();
@@ -10597,7 +10598,7 @@ run_version_cmd :: (
           return(.Err(dyn(Box.new(`Error: Yo version ${version_to_pin} is not available. Run \`yo version list --remote\` to see the published releases.`))));
         });
       });
-      try(io.await(write_string(Path.new(`${version_cwd}/.yo-version`.as_str()), `${version_to_pin}\n`.as_str(), io)));
+      try(io.await(rewrite_file(`${version_cwd}/.yo-version`.as_str(), `${version_to_pin}\n`.as_str(), io)));
       println(`Pinned Yo version to ${version_to_pin} in .yo-version`);
     },
     (action == "install") => {
