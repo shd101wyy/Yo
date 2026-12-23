@@ -135,6 +135,7 @@ pragma(Pragma.AllowUnsafe);
   get_where_clause_constraints_for_some_type
 } :: import("../env.yo");
 { get_value_of_some_type_from_env, get_trait_type_from_env } :: import("../types/env-lookup.yo");
+{ Substitution, subst_new, subst_add, substitute } :: import("../types/substitution.yo");
 { Token, TokenKind, TokenData } :: import("../token.yo");
 { EvalContext, ExpectedTypeCtx, LoopBodyCtx, LoopFlowSnapshot, FuncOrAsyncBlockKind, copy_trait_blockers_via_hook, type_head_name_for_impl_forcing, in_ghost_context } :: import("./context.yo");
 { atof } :: import("std/libc/stdlib");
@@ -161,7 +162,6 @@ pragma(Pragma.AllowUnsafe);
 { is_never_type, is_cell_primitive_type, is_unit_type, is_function_type, is_function_type_and_returns_comptime_value, is_box_type, is_dyn_type, is_reference_struct_type, is_atomic_reference_struct_type, is_reference_enum_type, is_primitive_type, is_pointer_type, is_bool_type, is_array_type, is_struct_type, is_tuple_type, is_some_type, is_type_kind, is_type_parameter_type, cell_handle_view, is_atomic_counted_handle_type, is_counted_cell_type, is_arc_type, is_counted_handle_value_type, unique_box_payload_type, is_fn_trait_type, is_trait_type, is_comptime_string_type, is_str_reference_type, is_unsafe_cell_type } :: import("../types/guards.yo");
 { get_func_type, is_fn_ctfe_clone, is_closure_fn, is_io_async_sm_closure } :: import("../function-value.yo");
 { specialized_base_of } :: import("./builtins/contracts.yo");
-{ resolve_type_variables } :: import("./types/function.yo");
 { are_types_compatible, are_types_compatible_exact, impl_dispatch_hint } :: import("../types/compatibility.yo");
 { type_to_string, type_to_string_for_message, type_key_epoch } :: import("../types/string.yo");
 { type_identity_slot, type_identity_slot_holds, TYPE_IDENTITY_CACHE_CAP } :: import("../types/type-key.yo");
@@ -16746,6 +16746,37 @@ _any_mentions_variable :: (fn(ts : &SharedList(TypeValue), origin : &Option(Stri
   });
   false
 });
+/// Give `s` what `env` binds each type variable of `t` to, where that is a type.
+/// An origin parameter is none: no body is specialized for one.
+_bound_variables_into :: (
+  fn(t : &TypeValue, env : &Environment, s : &mut Substitution, depth : u32, ensures(match(t, Rc(.Unit) => (s.types.len() == old(s.types.len())), _ => true))) -> unit
+)({
+  if(depth > TYPE_WALK_MAX_DEPTH, {
+    return(());
+  });
+  match(
+    t,
+    Rc(.SomeT({ name : bv_n, frame_level : bv_l, parent_type : bv_k })) => if(!is_origin_kind(&bv_k.*), {
+      bound := get_value_of_some_type_from_env(env, t);
+      if(!is_some_type(&bound), subst_add(s, &bv_n.*, bv_l.*, &bound));
+    }),
+    Rc(.Reference(bv_p, _, _)) => recur(&bv_p.*, env, s, depth + u32(1)),
+    Rc(.ValueSlot(bv_v)) => recur(&bv_v.*, env, s, depth + u32(1)),
+    _ => {
+      parts := origin_parts(t);
+      (i : usize) = usize(0);
+      while(i < parts.len(), i = (i + usize(1)), {
+        match(parts.get(i), .Some(p) => _bound_variables_into(&p, env, s, depth + u32(1)), .None => ());
+      });
+    }
+  );
+});
+/// `ty` with each type variable that `env` binds read as what it is bound to.
+_resolve_type_variables :: (fn(ty : &TypeValue, env : &Environment, ensures(match(ty, Rc(.Unit) => is_unit_type(&r), _ => true))) -> (r : TypeValue))({
+  s := subst_new();
+  _bound_variables_into(ty, env, &mut s, u32(0));
+  if(s.types.len() == usize(0), Rc.clone(ty), substitute(&mut s, ty))
+});
 /// The type of the parameter place `e` (`m`, `m.k`, `m.*.k`) as the function's
 /// definition writes it. An expression's own type does not keep it: an argument
 /// is typed with the origins of the parameter it is read from, and a generic
@@ -16793,7 +16824,7 @@ _declared_place_type :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext
 /// serves. The body's locals and its result are typed over the same binding. At
 /// the definition a variable stays one.
 _instance_place_type :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, ensures(r.is_none() || (ast_expr_is_atom(e) || ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2)))))) -> (r : Option(TypeValue)))(
-  match(_declared_place_type(e, env, ctx), .Some(t) => Option(TypeValue).Some(resolve_type_variables(&t, env)), .None => Option(TypeValue).None)
+  match(_declared_place_type(e, env, ctx), .Some(t) => Option(TypeValue).Some(_resolve_type_variables(&t, env)), .None => Option(TypeValue).None)
 );
 /// `e` reads a part of a parameter that the parameter's declared type puts over
 /// `static` alone (`m.k` of `m : Mix(p)`): it holds nothing, whatever the other
@@ -17036,7 +17067,7 @@ _variable_part_offense :: (
   fn(v : &Variable, own_slot : bool, env : &Environment, ctx : &EvalContext, ensures(match(&r, .Some(what) => ((what.* == v.*.*.name) || !v.*.*.is_parameter()), .None => true))) -> (r : Option(String))
 )({
   if(v.*.*.is_parameter(), {
-    slot := _pos_unslot(&match(_param_declared_slot(v, env, ctx), .Some(ds) => resolve_type_variables(&ds, env), .None => variable_slot_type(v)));
+    slot := _pos_unslot(&match(_param_declared_slot(v, env, ctx), .Some(ds) => _resolve_type_variables(&ds, env), .None => variable_slot_type(v)));
     held_ty := if(t_slot_is_borrow(&slot) && !own_slot, t_slot_pointee(&slot), Rc.clone(slot));
     // What an unbound type variable holds is the caller's to say.
     return(if(type_carries_origin(&held_ty) || _mentions_variable(&held_ty, &Option(String).None, u32(0)), Option(String).Some(v.*.*.name.clone()), Option(String).None));
