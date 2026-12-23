@@ -363,88 +363,78 @@ test("ArrayList.iter_raw walks backwards through next_back", {
   assert(it.next_back().unwrap().* == i32(2), "then the middle");
   assert(it.next().is_none(), "exhausted from both ends");
 });
-// ===== Slice Tests =====
-test("ArrayList.slice creates new list with subset of elements", {
+// ===== Range copies: `list(a .. b).to_owned()` =====
+test("a list's range to_owned is a new list with that subset of elements", {
   mut(list) := ArrayList(i32).new();
   list.push(i32(10));
   list.push(i32(20));
   list.push(i32(30));
   list.push(i32(40));
   list.push(i32(50));
-  slice_result := list.slice(usize(1), usize(4));
-  assert(slice_result.is_ok());
-  sliced := slice_result.unwrap();
+  sliced := list(usize(1) .. usize(4)).to_owned();
   assert(sliced.len() == usize(3));
   assert(sliced(usize(0)) == i32(20));
   assert(sliced(usize(1)) == i32(30));
   assert(sliced(usize(2)) == i32(40));
 });
-test("ArrayList.slice doesn't modify original list", {
+test("a list's range to_owned doesn't modify the original list", {
   mut(list) := ArrayList(i32).new();
   list.push(i32(1));
   list.push(i32(2));
   list.push(i32(3));
-  slice_result := list.slice(usize(0), usize(2));
-  assert(slice_result.is_ok());
+  sliced := list(usize(0) .. usize(2)).to_owned();
+  assert(sliced.len() == usize(2));
   assert(list.len() == usize(3));
   assert(list(usize(0)) == i32(1));
   assert(list(usize(1)) == i32(2));
   assert(list(usize(2)) == i32(3));
 });
-test("ArrayList.slice from beginning", {
+test("a list's range to_owned from the beginning", {
   mut(list) := ArrayList(i32).new();
   list.push(i32(10));
   list.push(i32(20));
   list.push(i32(30));
-  slice_result := list.slice(usize(0), usize(2));
-  assert(slice_result.is_ok());
-  sliced := slice_result.unwrap();
+  sliced := list(usize(0) .. usize(2)).to_owned();
   assert(sliced.len() == usize(2));
   assert(sliced(usize(0)) == i32(10));
   assert(sliced(usize(1)) == i32(20));
 });
-test("ArrayList.slice to end", {
+test("a list's range to_owned to the end", {
   mut(list) := ArrayList(i32).new();
   list.push(i32(10));
   list.push(i32(20));
   list.push(i32(30));
   list.push(i32(40));
-  slice_result := list.slice(usize(2), usize(4));
-  assert(slice_result.is_ok());
-  sliced := slice_result.unwrap();
+  sliced := list(usize(2) .. usize(4)).to_owned();
   assert(sliced.len() == usize(2));
   assert(sliced(usize(0)) == i32(30));
   assert(sliced(usize(1)) == i32(40));
 });
-test("ArrayList.slice empty range creates empty list", {
+test("an empty range of a list copies to an empty list", {
   mut(list) := ArrayList(i32).new();
   list.push(i32(1));
   list.push(i32(2));
-  slice_result := list.slice(usize(1), usize(1));
-  assert(slice_result.is_ok());
-  sliced := slice_result.unwrap();
+  sliced := list(usize(1) .. usize(1)).to_owned();
   assert(sliced.len() == usize(0));
 });
-test("ArrayList.slice with start greater than end returns error", {
+test("a list's range with its start past its end is empty", {
   mut(list) := ArrayList(i32).new();
   list.push(i32(1));
   list.push(i32(2));
   list.push(i32(3));
-  slice_result := list.slice(usize(2), usize(1));
-  assert(slice_result.is_err());
+  assert(list(usize(2) .. usize(1)).to_owned().is_empty());
 });
-test("ArrayList.slice with end exceeding length returns error", {
+test("a list's range with its end past the length clamps", {
   mut(list) := ArrayList(i32).new();
   list.push(i32(1));
   list.push(i32(2));
-  slice_result := list.slice(usize(0), usize(10));
-  assert(slice_result.is_err());
+  sliced := list(usize(0) .. usize(10)).to_owned();
+  assert((sliced.len() == usize(2)) && (sliced(usize(1)) == i32(2)));
 });
-test("ArrayList.slice with start exceeding length returns error", {
+test("a list's range with its start past the length is empty", {
   mut(list) := ArrayList(i32).new();
   list.push(i32(1));
-  slice_result := list.slice(usize(5), usize(6));
-  assert(slice_result.is_err());
+  assert(list(usize(5) .. usize(6)).to_owned().is_empty());
 });
 // ===== Combined Operations Tests =====
 test("ArrayList push after pop maintains correctness", {
@@ -462,7 +452,7 @@ test("ArrayList slice and modify slice doesn't affect original", {
   list.push(i32(10));
   list.push(i32(20));
   list.push(i32(30));
-  mut(sliced) := list.slice(usize(0), usize(2)).unwrap();
+  mut(sliced) := list(usize(0) .. usize(2)).to_owned();
   sliced.push(i32(40));
   assert(list.len() == usize(3));
   assert(sliced.len() == usize(3));
@@ -475,9 +465,7 @@ test("ArrayList remove then slice", {
   list.push(i32(20));
   list.push(i32(25));
   list.push(i32(30));
-  slice_result := list.slice(usize(1), usize(5));
-  assert(slice_result.is_ok());
-  mut(sliced) := slice_result.unwrap();
+  mut(sliced) := list(usize(1) .. usize(5)).to_owned();
   sliced.drain(usize(1) .. usize(3));
   assert(sliced.len() == usize(2));
   assert(sliced(usize(0)) == i32(10));
@@ -778,7 +766,7 @@ test("ArrayList of String - slice creates independent copy", {
   list.push(String.from("s1"));
   list.push(String.from("s2"));
   list.push(String.from("s3"));
-  sliced := list.slice(usize(0), usize(2)).unwrap();
+  sliced := list(usize(0) .. usize(2)).to_owned();
   assert(sliced.len() == usize(2));
   assert(sliced(usize(0)) == String.from("s1"));
   assert(sliced(usize(1)) == String.from("s2"));
