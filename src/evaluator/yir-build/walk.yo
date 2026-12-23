@@ -826,14 +826,14 @@ impl(
       ensures(match(&r, .Ok(operand) => match(operand, .Copy(p) => (p.* == place), .Move(p) => (p.* == place), _ => false), .Err(_) => true))
     ) -> (r : Result(Operand, Stop))
   )({
-    info := try(self.info(node));
-    ty := match(place_type(&self.b.body, place), .Ok(t) => t, .Err(_) => info.ty());
+    record := try(self.info(node));
+    ty := match(place_type(&self.b.body, place), .Ok(t) => t, .Err(_) => record.ty());
     if(!type_requires_explicit_copy(&ty), {
       return(.Ok(Operand.Copy(place : place)));
     });
     whole := (self.b.body.places(usize(place)).step_count == u32(0));
     match(
-      info.source_variable(),
+      record.source_variable(),
       .Some(v) => {
         if(whole && !v.*.is_reassignable() && !v.*.is_module_level() && v.*.consumed_at_token().is_none() && variable_undone_moves(&v).is_empty(), {
           return(.Err(self.fault("move-copy", `the walk moves \`${v.*.name}\`, which the evaluator never marked moved`, node)));
