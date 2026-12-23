@@ -86,14 +86,15 @@ pragma(Pragma.AllowUnsafe);
 { EvalValue, EvalValueNode, is_type_value, value_contains_unknown } :: import("../../value.yo");
 { TypeValue, TypeValueNode, t_refine_inner, t_slot_is_mut_ref, fn_param_by_value_flags, t_slot_pointee, t_slot_is_borrow } :: import("../../types/definitions.yo");
 { t_ptr } :: import("../../types/creators.yo");
-{ is_some_type, is_struct_type } :: import("../../types/guards.yo");
+{ in_suspendable_body } :: import("../builtins/gen.yo");
+{ is_some_type, is_struct_type, is_void_type, is_type_hierarchy_type } :: import("../../types/guards.yo");
 { is_io_async_call, futures_differ, raise_two_futures_in_one_slot } :: import("../async/await-analysis.yo");
 { are_types_compatible, impl_dispatch_hint } :: import("../../types/compatibility.yo");
 { synthesize_types, TypePair, SynthesizeOptions } :: import("../types/synthesizer.yo");
 { type_to_string } :: import("../../types/string.yo");
 { is_flowable_expr, flow_options_default, FlowOptions, raise_flow_violation }
 :: import("../../types/flowability.yo");
-{ type_representation_contains_raw_ptr, type_needs_drop, type_requires_explicit_copy, type_is_second_class, is_future_value_type, type_carries_origin, type_holds_scoped_handle } :: import("../../types/utils.yo");
+{ type_representation_contains_raw_ptr, type_needs_drop, type_requires_explicit_copy, type_is_second_class, is_future_value_type, type_carries_origin, type_holds_scoped_handle, get_all_some_types } :: import("../../types/utils.yo");
 { is_temp_variable_name, is_any_temp_variable_name, debug_knob } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
 { synthesized_drop_expr } :: import("../../parser.yo");
@@ -691,12 +692,31 @@ _used_assignment_in :: (
   });
   Option(AstExpr).None
 });
+/// The value of `body` has a type its function does not return, so the
+/// result-type check (E0604) that follows the evaluation of the body rejects
+/// it: the conditions are that check's own (calls/function-type.yo,
+/// calls/helper.yo, values/anonymous-function.yo).
+_result_type_rejects :: (fn(body : &AstExpr, ctx : &EvalContext, ensures(!r || !in_suspendable_body())) -> (r : bool))({
+  if(_enclosing_fn_returns_reference(ctx) || in_suspendable_body(), {
+    return(false);
+  });
+  match(
+    (_enclosing_fn_result_type(ctx), expr_info_table_get(&ctx.expr_info_table, ast_expr_id(body))),
+    (.Some(declared), .Some(info)) => {
+      skipped := (has_any_control_flow(info.control_flow()) || is_void_type(&declared) || is_type_hierarchy_type(&declared) || (get_all_some_types(&declared).len() > usize(0)) || (get_all_some_types(&info.ty()).len() > usize(0)));
+      !skipped && !are_types_compatible(&info.ty(), &declared)
+    },
+    _ => false
+  )
+});
 /// The value of an assignment is the old value of its target. When that value
 /// can hold a borrow, reading it is E0923: the store has replaced the target's
 /// loans by then, so nothing says what the old value borrows
 /// (issues/fixed/2026-12-23-the-value-of-an-assignment-holds-no-loan.md).
 /// `body` is an evaluated function, closure, async or test body, `ids` the
-/// assignments recorded while it was evaluated (`note_loan_assignment`).
+/// assignments recorded while it was evaluated (`note_loan_assignment`). A body
+/// whose value has the wrong type is not a use of that value: its error is
+/// E0604.
 reject_used_assignment_loan :: (fn(body : &AstExpr, ids : &ArrayList(ExprId), ctx : &EvalContext, ensures(r.is_ok() || !ids.is_empty())) -> (r : Result(unit, AnyError)))({
   if(ids.is_empty(), {
     return(.Ok(()));
@@ -704,7 +724,7 @@ reject_used_assignment_loan :: (fn(body : &AstExpr, ids : &ArrayList(ExprId), ct
   is_test := match(&ctx.is_evaluating_function_body_or_async_block, .Some(fb) => match(fb.kind, .TestBlock => true, _ => false), .None => false);
   lowered := ArrayList(ExprId).new();
   match(
-    _used_assignment_in(body, !is_test, ids, &mut lowered, ctx),
+    _used_assignment_in(body, !is_test && !_result_type_rejects(body, ctx), ids, &mut lowered, ctx),
     .Some(a) => {
       target := match(&a, Rc(.FnCall(_, _, Rc(as_args), _, _)) => match(as_args.get(usize(0)), .Some(l) => ast_expr_to_string(l), .None => String.new()), Rc(.Atom(_, _)) => String.new());
       raise_flow_violation(
