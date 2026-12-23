@@ -231,11 +231,13 @@ contains_agrees :: law(fn(
 | `logic` | no | yes | yes |
 | `lemma` | only as `ghost(...)` | **no** | yes |
 | executable, no contract, functional body (spec-transparent) | yes | yes: the call means its body | yes |
-| executable, with a contract | yes | **no**, except in a law's clauses | **no** |
+| executable, with a contract | yes | in a clause asserted at run time: yes, except the function's own; elsewhere **no**, except in a law's clauses | **no** |
 | executable, anything else | yes | no | no |
 | the list model's reads (`len`, `is_empty`, `xs(i)`, `get`) | yes | yes | yes |
 
-- **A contracted executable function is not callable from a specification or a proof.** Its contract was proved for runs that return, and nothing runs it here (`r06`, `r17`). This is Dafny's rule for a `method` and Verus's for an exec function. The author removes the contract, so the body is the spec, or writes a `logic` function.
+- **A contracted executable function is callable from a clause that runs, and from no other specification or proof** (amended 2026-12-22, VERDICTS-129 item 5). Its contract holds for runs that return. A `requires` or an `ensures` asserted at run time makes the call, and nothing passes the clause unless the call returns. Code that never runs (a clause that cannot run, an `invariant`, a `decreases`, a `logic` body, a ghost binding, a lemma, a proof block) would assume a fact no run established (`r06`, `r17`); there the author removes the contract, so the body is the spec, or writes a `logic` function. This is Dafny's rule for a `method` and Verus's for an exec function, whose specifications never run.
+- **A clause that calls a contracted function is never proved from that callee's contract until the call is shown to return.** Until then the clause is an assert in every build, is never erased, and a function whose proof would use it is `runtime-checked`.
+- **A contract does not call its own function**, directly or through the contracts of the functions it calls: checking it would check it again, without end. Such a meaning is a `logic` function.
 - **A law's clauses are the exception, and the reason is that a law has no uses.** `ensures((abs_value(x) + abs_value(x)) >= i64(0))` in a law reads "for every result `abs_value`'s contract allows". That is a statement about contracts, and nobody can assume it afterwards. A lemma's clauses get no such exception: a lemma is cited from running code.
 - **A lemma is not callable from a specification.** `p22`'s `ensures({ lem(x); pos(x) })` becomes an error, and the law's proof block (§3.3) replaces it.
 - Cost: a scan of `tests/spec`, `std` and `src` (`census2.py`; it sees callees defined in the same file) found one clause outside a law that calls a contracted function, in `tests/spec/fixtures/valid/ensures-call-in-and.yo`. It moves into a law. PR 1a re-counts with the compiler. Six `ghost(...)` statements exist outside compiler strings, and all six are a binding or a lemma call.

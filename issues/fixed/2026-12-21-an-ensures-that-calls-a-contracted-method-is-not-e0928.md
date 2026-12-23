@@ -3,7 +3,8 @@
 **Severity:** S2 — an invalid specification is accepted: a clause that calls a contracted method as `r.m()` passes `check`, while the same call written `T.m(&r)` is E0928, so the specification call rule depends on how the call is spelled.
 
 - Filed: 2026-12-21, by lane `v92-k1` (PROOF_KERNEL K1). Its step-1 probes looked for the observers BigNat's contracts could call.
-- Status: open. K1 does not fix it: K1 changes no file under `src/`, and its contracts avoid the shape (they call no contracted function).
+- Status: fixed 2026-12-22 by VERDICTS-129 item 5. The receiver-method path runs the one check (`check_spec_context_call`). The rule changed at the same time: a clause that runs may call a contracted function, in either spelling, so the reproducer is accepted by design. A clause that never runs, and a contract's call of its own function, are E0928 in either spelling (`tests/cli-cases/a-clause-that-never-runs-cannot-call-a-contracted-function`, rows 03 and 14).
+- Before the fix: K1 does not fix it: K1 changes no file under `src/`, and its contracts avoid the shape (they call no contracted function).
 - Owner: a lane that changes `src/` (the fix needs a stage-1 build and a negative fixture). The coordinator assigns it. The natural home is the next verifier or contracts lane, or the small `v92-bignat-hint` lane that K1's brief §10 already plans for v0.2.92.
 
 ## The rule
@@ -12,7 +13,7 @@
 
 ## Reproducer
 
-[`issues/repros/2026-12-21-an-ensures-that-calls-a-contracted-method-is-not-e0928.yo`](repros/2026-12-21-an-ensures-that-calls-a-contracted-method-is-not-e0928.yo):
+[`issues/repros/2026-12-21-an-ensures-that-calls-a-contracted-method-is-not-e0928.yo`](../repros/2026-12-21-an-ensures-that-calls-a-contracted-method-is-not-e0928.yo):
 
 ```yo
 { ArrayList } :: import("std/collections/array-list");
