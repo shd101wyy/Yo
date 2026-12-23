@@ -48,10 +48,11 @@ test("a reference value's referent is not moved into a binding", {
   comptime_expect_error({
     c := xs.get(usize(0)).unwrap().*;
   }, "cannot copy");
-  mut(rs) := ArrayList(&String).new();
-  rs.push(&y);
+  h := _Holder(s : String.from("x"));
+  mut(hs) := ArrayList(&_Holder).new();
+  hs.push(&h);
   comptime_expect_error({
-    c := rs.get(usize(0)).unwrap().*.*;
+    c := hs.get(usize(0)).unwrap().*.*;
   }, "cannot copy");
   a := Array(&String, usize(1))(r);
   comptime_expect_error({
@@ -130,10 +131,12 @@ test("a match by value on the referent does not take its payload", {
   }, "cannot copy");
   comptime_expect_error({
     c := match(k.*, .A(s) => s, .B => String.new());
-  }, "cannot copy");
+  }, "Cannot match `k.(*)` by value");
   n := match(&k.*, .A(s) => s.*.len(), .B => usize(0));
-  m := match(&o.unwrap().*, .A(s) => s.*.len(), .B => usize(0));
-  assert((n + m) == usize(10), "matched in place through `&`");
+  assert(n == usize(5), "matched in place through `&`");
+  // Valid, and rejected: the place is not named
+  // (issues/2026-12-23-a-match-through-a-borrow-of-a-call-results-referent-is-e0901.md).
+  comptime_expect_error(match(&o.unwrap().*, .A(s) => s.*.len(), .B => usize(0)), "cannot copy");
   h := _Holder(s : String.from("x"));
   p := Option(&_Holder).Some(&h).unwrap();
   comptime_expect_error({
@@ -144,19 +147,13 @@ test("a match by value on the referent does not take its payload", {
   }, "Cannot destructure");
 });
 _by_return :: (fn(s : &String) -> String)({
-  comptime_expect_error(
-    {
-      return(_pick(s).unwrap().*);
-    },
-    "cannot copy"
-  );
+  comptime_expect_error({
+    return(_pick(s).unwrap().*);
+  }, "cannot copy");
   k := _pick(s).unwrap();
-  comptime_expect_error(
-    {
-      return(k.*);
-    },
-    "cannot copy"
-  );
+  comptime_expect_error({
+    return(k.*);
+  }, "cannot copy");
   k.*.clone()
 });
 _by_try :: (fn(s : &String) -> Option(String))({

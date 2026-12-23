@@ -2,7 +2,7 @@
 
 **Severity:** S1 — safe code compiles without a diagnostic and frees the value twice.
 
-**Found:** 2026-12-23, by lane `v0293/call-ref-reads`, while testing `issues/2026-11-22-a-deref-of-a-call-result-typed-as-a-reference-does-not-evaluate.md`. In the released v0.2.92 for a bound reference value and for a reference to a reference; #2666 (develop, unreleased) added the call and `try` spellings, which v0.2.92 rejects with an internal error.
+**Found:** 2026-12-23, by lane `v0293/call-ref-reads`, while testing `issues/fixed/2026-11-22-a-deref-of-a-call-result-typed-as-a-reference-does-not-evaluate.md`. In the released v0.2.92 for a bound reference value and for a reference to a reference; #2666 (develop, unreleased) added the call and `try` spellings, which v0.2.92 rejects with an internal error.
 
 **Fixed:** 2026-12-23, v0.2.93.
 
@@ -31,7 +31,7 @@ A by-value use is judged by the variable that names the value (`transfer_value_i
 
 ## Fix
 
-The arm attaches the same non-owning temp. A by-value use of a move-only referent is E0901, and a `match` has a scrutinee.
+The arm attaches the same non-owning temp. A by-value use of a move-only referent is E0901, and a `match` has a scrutinee. `match(&k.*, …)` then reached codegen for the first time, where a borrowed payload's `T*` was initialized through the reference value's `const T*`: `_emit_place_binding_decl` (`src/codegen/exprs/match.yo`) casts it, as `_emit_pattern_binding_decl` does.
 
 ## Test
 
