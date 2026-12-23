@@ -1,0 +1,232 @@
+//! O2-d (plans/verdicts/VERDICTS-135-a-type-definition-names-every-origin-it-holds.md):
+//! a type definition names every origin it holds. The type of a field, of a
+//! variant's payload field and of a newtype's payload writes each `&` and
+//! `&mut` as `&(T, o)` or `&mut(T, o)`; one written without an origin, there or
+//! through an alias or a type-level helper, is E0954.
+//!
+//! The check reads the field's type as written. The value is not enough: a
+//! field typed by a type parameter holds what the instance's argument holds,
+//! and an elided `&` there belongs to the position that wrote the argument.
+pragma(Pragma.AllowUnsafe);
+{ ArrayList } :: import("std/collections/array-list");
+{ HashSet } :: import("std/collections/hash-set");
+{ RefCell } :: import("std/sync/refcell");
+{ String } :: import("std/string");
+import("std/fmt");
+{ AnyError } :: import("std/error");
+{ AstExpr, AstExprNode, ast_expr_id, ast_expr_token, ast_expr_text, ast_expr_to_string, ast_expr_is_atom, ast_expr_is_atom_of, ast_expr_is_fn_call_of, alloc_global_expr_id, BF_DOT, BF_ADDRESS_OF, BK_BORROW_MUT, BK_FN, BK_UNSAFE_FN, BK_FN_TRAIT, BK_FN_MUT_TRAIT, BK_FN_ONCE_TRAIT, _synth_desugar_tok_s, BK_ASSIGN } :: import("../../expr.yo");
+{ expr_info_table_get } :: import("../../expr-info.yo");
+{ Environment, get_variables_from_env } :: import("../../env.yo");
+{ EvalContext } :: import("../context.yo");
+{ EvalValue, EvalValueNode } :: import("../../value.yo");
+{ TypeValue, TypeValueNode, origins_in_order, origin_argument_mark } :: import("../../types/definitions.yo");
+{ format_error_message_with_help, with_code } :: import("../../error.yo");
+{ E_ELIDED_DEFINITION_ORIGIN } :: import("../../diagnostics.yo");
+{ Token, TokenKind } :: import("../../token.yo");
+/// The `::` type bindings of function and constructor bodies whose right side
+/// writes an elided origin (`R :: &i32`), by declaration position. A
+/// module-level alias is judged by its value.
+(g_eliding_aliases : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+/// The functions that return a type they do not declare and write an elided
+/// origin in it (`_RefTo :: (fn(comptime(A) : Type) -> comptime(Type))(&A)`).
+(g_eliding_helpers : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+clear_eliding_types :: (fn() -> unit)({
+  g_eliding_aliases.with_mut(s => s.clear());
+  g_eliding_helpers.with_mut(s => s.clear());
+});
+_declaration_key :: (fn(t : &Token, ensures(r.len() >= usize(2))) -> (r : String))(`${t.*.module_path.*}:${t.*.row.to_string()}:${t.*.column.to_string()}`);
+/// Some origin of `ty` was written elided, and is not a mark for a
+/// constructor argument's (`t_origin_of_argument`).
+_holds_elided_origin :: (fn(ty : &TypeValue, ensures(!r || match(ty, Rc(.Unit) => false, _ => true))) -> (r : bool))({
+  own := ArrayList(TypeValue).new();
+  origins_in_order(ty, &mut own, u32(0));
+  (i : usize) = usize(0);
+  while(i < own.len(), i = (i + usize(1)), {
+    if(match(&own(i), Rc(.OriginSet(_, elided)) => elided.*, _ => false) && origin_argument_mark(&own(i)).is_none(), {
+      return(true);
+    });
+  });
+  false
+});
+_type_value_elides :: (fn(v : &Option(EvalValue), ensures(!r || v.is_some())) -> (r : bool))(match(v, .Some(Rc(.TypeVal(t))) => _holds_elided_origin(t), _ => false));
+/// The function `func_id` returned `result`, a type it does not declare, with
+/// its type arguments' origins marked: what is left elided it wrote itself.
+note_eliding_helper :: (fn(func_id : &String, result : &Option(EvalValue)) -> unit)(
+  if(_type_value_elides(result), {
+    g_eliding_helpers.with_mut({ id : func_id.clone() }(s) => {
+      _ := s.insert(id);
+    });
+  })
+);
+/// `name :: rhs` in a body, whose value is the type `value`.
+note_eliding_alias :: (fn(name : &AstExpr, rhs : &AstExpr, value : &Option(EvalValue), env : &Environment, ctx : &EvalContext) -> unit)(
+  if(_type_value_elides(value) && _elided_origin_of(rhs, env, ctx).is_some(), {
+    g_eliding_aliases.with_mut({ key : _declaration_key(ast_expr_token(name)) }(s) => {
+      _ := s.insert(key);
+    });
+  })
+);
+/// `e` writes a function type: `fn(...) -> T`, `Fn(...) -> T`, or either
+/// without its result. The origins in one are per call (O2).
+_is_function_type_expr :: (fn(e : &AstExpr, ensures(!r || !ast_expr_is_atom(e))) -> (r : bool))(
+  match(
+    e,
+    Rc(.Atom(_, _)) => false,
+    Rc(.FnCall(_, head, Rc(args), _, _)) => cond(
+      ast_expr_is_fn_call_of(e, "->", Option(usize).Some(usize(2))) => recur(&args(usize(0))),
+      true => (ast_expr_is_atom_of(&head.*, BK_FN) || ast_expr_is_atom_of(&head.*, BK_UNSAFE_FN) || ast_expr_is_atom_of(&head.*, BK_FN_TRAIT) || ast_expr_is_atom_of(&head.*, BK_FN_MUT_TRAIT) || ast_expr_is_atom_of(&head.*, BK_FN_ONCE_TRAIT))
+    )
+  )
+);
+/// `e` is `&T` or `&mut T` with no origin.
+_is_elided_reference_expr :: (fn(e : &AstExpr, ensures(!r || !ast_expr_is_atom(e))) -> (r : bool))(
+  ast_expr_is_fn_call_of(e, BF_ADDRESS_OF, Option(usize).Some(usize(1))) || ast_expr_is_fn_call_of(e, BK_BORROW_MUT, Option(usize).Some(usize(1)))
+);
+/// The first part of the type expression `e` that writes an elided origin: an
+/// `&` or `&mut` without one, a name of a type that holds one, or a call of a
+/// helper that does. A type parameter is none of them.
+_elided_origin_of :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> Option(AstExpr))({
+  if(_is_elided_reference_expr(e), {
+    return(Option(AstExpr).Some(Rc.clone(e)));
+  });
+  if(_is_function_type_expr(e), {
+    return(Option(AstExpr).None);
+  });
+  match(
+    e,
+    Rc(.Atom(_, _)) => match(
+      get_variables_from_env(env, ast_expr_text(e)).last().cloned(),
+      .Some(v) => if(
+        cond(
+          v.*.is_parameter() => false,
+          v.*.is_module_level() => _type_value_elides(&v.*.value().get(usize(0))),
+          true => g_eliding_aliases.with({ key : _declaration_key(&v.*.token) }(s) => s.contains(&key))
+        ),
+        Option(AstExpr).Some(Rc.clone(e)),
+        Option(AstExpr).None
+      ),
+      .None => Option(AstExpr).None
+    ),
+    Rc(.FnCall(_, head, Rc(args), _, _)) => {
+      // `mod.R`: a name of another module, judged by its value.
+      if(ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2))), {
+        return(
+          match(
+            expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)),
+            .Some(info) => if(_type_value_elides(&info.value()), Option(AstExpr).Some(Rc.clone(e)), Option(AstExpr).None),
+            .None => Option(AstExpr).None
+          )
+        );
+      });
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        found := recur(&args(i), env, ctx);
+        if(found.is_some(), {
+          return(found);
+        });
+      });
+      callee := match(
+        expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&head.*)),
+        .Some(info) => info.value(),
+        .None => match(get_variables_from_env(env, ast_expr_text(&head.*)).last().cloned(), .Some(v) => v.*.value().get(usize(0)), .None => Option(EvalValue).None)
+      );
+      match(
+        callee,
+        .Some(Rc(.FuncVal(fv, _))) => if(g_eliding_helpers.with({ id : fv.*.func_id.clone() }(s) => s.contains(&id)), Option(AstExpr).Some(Rc.clone(e)), Option(AstExpr).None),
+        _ => Option(AstExpr).None
+      )
+    }
+  )
+});
+/// `e` with every `&` and `&mut` that names no origin named `p`.
+_with_origin_named :: (fn(e : &AstExpr, p : &String) -> AstExpr)(
+  match(
+    e,
+    Rc(.Atom(_, _)) => Rc.clone(e),
+    Rc(.FnCall(id, head, Rc(args), infix, tok)) => cond(
+      _is_function_type_expr(e) => Rc.clone(e),
+      true => {
+        out := ArrayList(AstExpr).new();
+        (i : usize) = usize(0);
+        while(i < args.len(), i = (i + usize(1)), {
+          out.push(recur(&args(i), p));
+        });
+        if(_is_elided_reference_expr(e), {
+          out.push(Rc.new(AstExprNode.Atom(alloc_global_expr_id(), _synth_desugar_tok_s(TokenKind.Identifier, Rc.new(p.clone()), tok))));
+        });
+        Rc.new(AstExprNode.FnCall(id.*, Rc.clone(head), Rc.new(out), infix.*, Rc.clone(tok)))
+      }
+    )
+  )
+);
+/// The atom `name` is written somewhere in `e`.
+_writes_atom :: (fn(e : &AstExpr, name : &String, ensures(!ast_expr_is_atom(e) || (r == (ast_expr_text(e).* == name.*)))) -> (r : bool))(
+  match(
+    e,
+    Rc(.Atom(_, _)) => (ast_expr_text(e).* == name.*),
+    Rc(.FnCall(_, head, Rc(args), _, _)) => {
+      if(recur(&head.*, name), {
+        return(true);
+      });
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        if(recur(&args(i), name), {
+          return(true);
+        });
+      });
+      false
+    }
+  )
+);
+/// The type a field or a payload field is written with: `T` of `x : T`,
+/// `(x : T) ?= v` and `comptime(x) : T = v`. `.None` for `x :: v`, which writes
+/// none.
+_written_field_type :: (fn(field_expr : &AstExpr) -> Option(AstExpr))(
+  match(
+    field_expr,
+    Rc(.Atom(_, _)) => Option(AstExpr).None,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => cond(
+      ast_expr_is_fn_call_of(field_expr, ":", Option(usize).Some(usize(2))) => Option(AstExpr).Some(Rc.clone(args(usize(1)))),
+      (ast_expr_is_fn_call_of(field_expr, "?=", Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(field_expr, BK_ASSIGN, Option(usize).Some(usize(2)))) => recur(&args(usize(0))),
+      true => Option(AstExpr).None
+    )
+  )
+);
+/// O2-d at the field or payload field `field_expr`, labelled `label`, of the
+/// definition `definition` (`struct(...)`, `enum(...)`, `union(...)`,
+/// `newtype(...)`), after its type was evaluated: every origin in the type is
+/// named.
+reject_elided_definition_origin :: (
+  fn(definition : &AstExpr, field_expr : &AstExpr, label : &String, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError)
+)({
+  type_expr := match(_written_field_type(field_expr), .Some(t) => t, .None => return(.Ok(())));
+  at := match(_elided_origin_of(&type_expr, env, ctx), .Some(a) => a, .None => return(.Ok(())));
+  // A name the definition does not write yet.
+  origin := cond(
+    !_writes_atom(definition, &String.from("p")) => String.from("p"),
+    !_writes_atom(definition, &String.from("q")) => String.from("q"),
+    true => String.from("own")
+  );
+  written_here := _is_elided_reference_expr(&at);
+  through := if(written_here, String.new(), ` through \`${ast_expr_to_string(&at)}\``);
+  help := if(
+    written_here,
+    `declare an origin parameter and name it: \`(fn(comptime(${origin}) : Origin) -> comptime(Type))(${ast_expr_to_string(&_with_origin_named(definition, &origin))})\`. With \`H\` for the type's name, write \`H(${origin})\` where the type is named (\`impl(generic(${origin} : Origin), H(${origin}), ...)\`, \`h : &H(${origin})\`) and \`H(x)(...)\` where a value that borrows \`x\` is built. A reference that only ever points at static data is \`&(T, static)\` and needs no parameter`,
+    `write the reference here with an origin, \`&(T, ${origin})\`, and declare \`${origin}\` as an origin parameter of the definition: \`(fn(comptime(${origin}) : Origin) -> comptime(Type))(...)\``
+  );
+  .Err(
+    dyn(
+      Box.new(
+        with_code(
+          format_error_message_with_help(
+            ast_expr_token(&at),
+            `The field \`${label}\` holds a reference whose origin is not named${through}. A type definition names every origin it holds, so that the type's spelling shows what a value of it borrows.`,
+            Option(String).Some(help)
+          ),
+          E_ELIDED_DEFINITION_ORIGIN
+        )
+      )
+    )
+  )
+});
+export(clear_eliding_types, note_eliding_helper, note_eliding_alias, reject_elided_definition_origin);
