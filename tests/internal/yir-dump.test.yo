@@ -30,6 +30,8 @@ fs_file :: import("std/fs/file");
   BodyKey,
   BodyKind,
   BodyBuilder,
+  TypeArg,
+  token_position,
   Phase,
   LocalKind,
   Label,
@@ -117,7 +119,7 @@ _pick :: (fn() -> Body)({
   b.add_position_origin(xs, u32(0), origin_xs);
   b.add_position_origin(u32(0), u32(0), origin_ret);
   // The callees.
-  no_type_args := ArrayList(TypeValue).new();
+  no_type_args := ArrayList(TypeArg).new();
   first_mut_sig := _method_type(&list_mut, &i32_mut);
   first_mut := b.add_fn(String.from("first_mut"), String.from("ArrayList.first_mut"), &first_mut_sig, &first_mut_sig, &no_type_args, .Some(String.from("ArrayList(i32).first_mut")));
   last_mut := b.add_fn(String.from("last_mut"), String.from("ArrayList.last_mut"), &first_mut_sig, &first_mut_sig, &no_type_args, .Some(String.from("ArrayList(i32).last_mut")));
@@ -209,4 +211,19 @@ test("yir dump: the validator accepts the body the golden shows", {
   });
   assert(found.len() == usize(0), "the validator refuses `pick`");
   assert(report_v8(&body).len() == usize(0), "rule V8 has a finding in `pick`");
+});
+test("yir dump: a token of generated code prints its module as `auto-generated`, on one line", {
+  generated := Rc.new(
+    TokenData(
+      kind : TokenKind.Identifier,
+      value : empty_token_text(),
+      row : u32(2),
+      column : u32(4),
+      character : u32(0),
+      module_path : Rc.new(String.from("auto-generated://\n// === START auto-generated code ===\n__yo_drop(x)\n// === END auto-generated code ===\n")),
+      input : empty_token_text()
+    )
+  );
+  assert(token_position(&generated) == "auto-generated:3:5", "the position of a generated token carries its source text");
+  assert(token_position(&_tok(u32(7), u32(3))) == "t.yo:7:3", "the position of a written token is not `<module>:<row>:<column>`");
 });
