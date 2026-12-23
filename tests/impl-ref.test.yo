@@ -686,6 +686,18 @@ test("(r1) a method call on a call result typed &T reads through, as on a bindin
   assert(h.o.unwrap().len() == usize(5), "a field's call result reads through the same way");
   assert("hello".to_string() == y, "a &str receiver (an unsized pointee) stays the fat pair it is");
 });
+// issues/fixed/2026-11-22-a-deref-of-a-call-result-typed-as-a-reference-does-not-evaluate.md
+test("(r1) .* reads through a call result typed &T", {
+  y := String.from("hello");
+  assert(_pick_opt_ref(&y).unwrap().*.len() == usize(5), "a method of the referent");
+  assert(_pick_opt_ref(&y).unwrap().*.clone() == y, "its clone");
+  assert(String.len(&_pick_opt_ref(&y).unwrap().*) == usize(5), "the referent lent to a parameter");
+  assert(_pick_opt_ref(&y).unwrap().* == y, "the referent as an operand");
+  comptime_expect_error({
+    c := _pick_opt_ref(&y).unwrap().*;
+    ()
+  }, "cannot copy");
+});
 // r2: `rr.wh()` on `rr : &&C` resolves the blanket whose slot is `rr`'s own
 // type at step 0, before the referent's method one read-through away
 // (issues/fixed/2026-11-20-a-reference-to-reference-binding-lends-itself-to-a-blanket-method-whose-slot-is-its-own-type.md).

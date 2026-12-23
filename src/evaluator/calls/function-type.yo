@@ -58,6 +58,8 @@ pragma(Pragma.AllowUnsafe);
 { comptime_int_value_misfit } :: import("../values/integer.yo");
 {
   wrap_function_body_with_contracts,
+  evaluated_measure_for_verify,
+  is_inherited_clause,
   inherited_contract_of,
   inherited_contract_clauses,
   requires_is_runtime_checkable,
@@ -72,7 +74,6 @@ pragma(Pragma.AllowUnsafe);
   contract_place,
   register_contract_clauses,
   register_contract_of_fn,
-  evaluated_spec_for_verify,
   SpecOnlyFn,
   register_spec_only_fn,
   record_verify_task_def_eval_failure,
@@ -103,7 +104,7 @@ pragma(Pragma.AllowUnsafe);
 { type_to_string } :: import("../../types/string.yo");
 { is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
 { evaluate_begin_expression } :: import("../exprs/begin.yo");
-{ ast_expr_to_string, ast_expr_is_fn_call_of, BF_DECREASES, BK_DUCK } :: import("../../expr.yo");
+{ ast_expr_to_string, ast_expr_is_fn_call_of, BK_DUCK } :: import("../../expr.yo");
 {
   EvalContext,
   set_rerun_pending_def_evals_fn,
@@ -147,29 +148,6 @@ _c_len_2 :: (fn(xs : &ArrayList(Diagnostic)) -> usize)(xs.len());
 /// `ArrayList(PendingDefEval)` (2 uses)
 _c_len_3 :: (fn(xs : &ArrayList(PendingDefEval)) -> usize)(xs.len());
 
-/// The diagnostic evaluation of a `decreases` measure. A lexicographic
-/// measure is the `decreases(M1, M2, ...)` call itself (see the signature
-/// parser): each component is evaluated for its ExprInfo and the call node
-/// is kept, so the verifier reads the components back.
-_evaluated_measure_for_verify :: (fn(dm : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))(
-  cond(
-    ast_expr_is_fn_call_of(dm, BF_DECREASES, Option(usize).None) => {
-      match(
-        dm,
-        Rc(.FnCall(_, _, Rc(comps), _, _)) => {
-          (mci : usize) = usize(0);
-          while(mci < comps.len(), {
-            _ := try(evaluated_spec_for_verify(comps.get(mci).cloned().unwrap(), env, ctx));
-            mci = (mci + usize(1));
-          });
-        },
-        Rc(.Atom(_, _)) => ()
-      );
-      .Ok(Rc.clone(dm.*))
-    },
-    true => .Ok(try(evaluated_spec_for_verify(dm, env, ctx)))
-  )
-);
 // V6 task 2: the per-clause predicate-evaluation failure flag (the soft
 // arm has only the error in scope, so its text rides a module global; reset
 // before each clause).
@@ -1485,8 +1463,13 @@ try_to_implement_function_by_function_type :: (
       match(
         inherited_contract_of(&ctx.inherited_contract, expr),
         .Some(ic) => if((get_func_requires_exprs(contract_key.clone()).len() == usize(0)) && (get_func_ensures_exprs(contract_key.clone()).len() == usize(0)), {
-          inh := inherited_contract_clauses(&ic, &param_labels.*.items, &get_func_return_label(contract_key.clone()));
-          register_func_contracts_bundle(contract_key.clone(), &inh.requires, &inh.ensures, &inh.return_label, &inh.scope_id, &param_labels.*.items);
+          mut(inh) := inherited_contract_clauses(&ic, &param_labels.*.items, &get_func_return_label(contract_key.clone()));
+          // A measure of its own is the literal's to state: its recursion may
+          // descend on something else.
+          if(get_func_decreases_expr(contract_key.clone()).is_some(), {
+            inh.decreases = Option(AstExpr).None;
+          });
+          register_func_contracts_bundle(contract_key.clone(), &inh.requires, &inh.ensures, &inh.decreases, &inh.return_label, &inh.scope_id, &param_labels.*.items);
         }),
         .None => ()
       );
@@ -2021,7 +2004,7 @@ try_to_implement_function_by_function_type :: (
               ensures_exprs : evd_enss,
               decreases_expr : match(
                 get_func_decreases_expr(fn_val_id.clone()),
-                .Some(dm) => Option(AstExpr).Some(try(_evaluated_measure_for_verify(dm.clone(), &pred_env, ctx))),
+                .Some(dm) => Option(AstExpr).Some(try(evaluated_measure_for_verify(dm.clone(), &if(is_inherited_clause(&dm), Rc.clone(clause_env), Rc.clone(pred_env)), ctx))),
                 .None => Option(AstExpr).None
               ),
               return_label : get_func_return_label(fn_val_id.clone()),
