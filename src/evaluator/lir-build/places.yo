@@ -1,0 +1,122 @@
+//! Places: an identifier with its three readings, `e.f`, `e.*`, `&p` and
+//! `&mut p`, and the field of a capture record
+//! (plans/backlog/LOAN_FACTS_PASS.md §4.1, §4.2 "the place-type check").
+//!
+//! One atom `r` that names a reference binding has three readings, told
+//! apart by records keyed by the node's id and never by its shape:
+//!
+//! - the binding's own slot, the place `r` (`is_reference_self_place`: the
+//!   operand of `&r`, a `&&T`);
+//! - the reference value, `copy(r)` or `move(r)` (`is_reference_read`);
+//! - otherwise the referent, the place `r.*` (a `deref-ref` step).
+//!
+//! A local's type is its slot type, so the three places differ in type, and
+//! `check_place_type` compares each lowered place with the node's
+//! `ExprInfo.ty`: a wrong reading fails closed.
+{ AstExpr, ast_expr_id, ast_expr_token } :: import("../../expr.yo");
+{ is_reference_self_place, is_mut_global } :: import("../../expr-info.yo");
+{ Variable, variable_slot_type } :: import("../../env.yo");
+{ t_slot_is_mut_ref } :: import("../../types/definitions.yo");
+{ are_types_compatible } :: import("../../types/compatibility.yo");
+{ type_to_string } :: import("../../types/string.yo");
+{ is_unknown_val, value_to_string } :: import("../../value.yo");
+{ is_reference_read, variable_is_reference_binding } :: import("../utils.yo");
+{ LocalId, PlaceId, LocalKind, Step, Operand, Rvalue } :: import("../../lir/body.yo");
+{ place_type } :: import("../../lir/place-type.yo");
+{ RefForm, PlaceForm } :: import("./kinds.yo");
+{ Lower, Lowered, Stop, Want, lower_place } :: import("./walk.yo");
+/// The local of the variable `v`, which `node` names: the one its
+/// declaration entered, or for a module-level binding a `global` local
+/// (`global-mut` when the binding is `mut`), entered the first time the body
+/// names it. A global has no `storage_dead` and holds a value on entry.
+local_of_variable :: (
+  fn(lx : &mut Lower, v : &Variable, node : &AstExpr, ensures(match(&r, .Ok(l) => (usize(l.*) < lx.b.body.locals.len()), .Err(_) => true))) -> (r : Result(LocalId, Stop))
+)({
+  if(lx.has_local(v), {
+    return(lx.local_of(v));
+  });
+  if(!v.*.*.is_module_level(), {
+    return(.Err(lx.fault("no-local", `the variable \`${v.*.*.name}\` is read before its declaration was lowered`, node)));
+  });
+  kind := if(is_mut_global(&v.*.*.token.*.module_path.*, &v.*.*.name), LocalKind.GlobalMut, LocalKind.Global);
+  lx.declare(v, kind)
+});
+/// The constant of a node whose value the evaluator knows: its type is the
+/// node's and its text the value's, as diagnostics print it.
+lower_const :: (
+  fn(lx : &mut Lower, node : &AstExpr, ensures(match(&r, .Ok(got) => match(got, .Value(_) => true, _ => false), .Err(_) => true))) -> (r : Result(Lowered, Stop))
+)({
+  info := try(lx.info(node));
+  text := match(info.value(), .Some(v) => value_to_string(&v), .None => return(.Err(lx.fault("no-value", `a constant was asked of a node with no known value`, node))));
+  .Ok(Lowered.Value(operand : Operand.Const(id : lx.b.add_const(ast_expr_id(node), &info.ty(), text))))
+});
+/// An identifier: the place of its local, in the reading the records give
+/// the node (the module's head). An identifier whose variable has no local
+/// and whose value is known (a `::` constant, a compile-time binding) is
+/// that constant.
+lower_identifier :: (
+  fn(lx : &mut Lower, node : &AstExpr, ensures(match(&r, .Ok(got) => match(got, .Done => false, .Never => false, _ => true), .Err(_) => true))) -> (r : Result(Lowered, Stop))
+)({
+  info := try(lx.info(node));
+  v := match(info.source_variable(), .Some(sv) => sv, .None => return(lower_const(lx, node)));
+  known := match(info.value(), .Some(value) => !is_unknown_val(&value), .None => false);
+  if(!lx.has_local(&v) && known, {
+    return(lower_const(lx, node));
+  });
+  l := try(local_of_variable(lx, &v, node));
+  whole := lx.b.place_of(l);
+  id := ast_expr_id(node);
+  place := cond(
+    is_reference_self_place(id) => whole,
+    !variable_is_reference_binding(&v) => whole,
+    is_reference_read(id) => whole,
+    true => lx.b.project(whole, Step.DerefRef(is_mut : t_slot_is_mut_ref(&variable_slot_type(&v))))
+  );
+  try(check_place_type(lx, place, node));
+  .Ok(Lowered.At(place : place))
+});
+/// The place-type check (LOAN_FACTS_PASS §4.2): the type of `place`,
+/// computed from its local's slot type and its path, is the type the
+/// evaluator gave `node`. Origins aside: they are the loans pass's subject.
+check_place_type :: (
+  fn(lx : &Lower, place : PlaceId, node : &AstExpr, requires(usize(place) < lx.b.body.places.len()), ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(unit, Stop))
+)({
+  node_ty := try(lx.type_of(node));
+  match(
+    place_type(&lx.b.body, place),
+    .Ok(ty) => if(
+      are_types_compatible(&ty, &node_ty),
+      .Ok(()),
+      .Err(lx.fault("place-type", `the place has type \`${type_to_string(&ty)}\` and the node \`${type_to_string(&node_ty)}\``, node))
+    ),
+    .Err(_) => .Err(lx.fault("place-type", `a step of the place does not fit the type it is applied to`, node))
+  )
+});
+/// `e.f` and `e.*` (`PlaceForm.Path`): one more step of the path of `e`.
+/// `.` through a reference adds `deref-ref` first. `.*` is `deref-ref` on a
+/// reference value, `deref-own` on a `Box`, `Rc` or `Arc`, `deref-raw` on a
+/// pointer. A receiver that is not a place is assigned to a temporary first
+/// (`lower_place`). A user `Deref` impl is a call, which the evaluator
+/// recorded, and never comes here. `__yo_capture_field(c, i)`
+/// (`PlaceForm.CaptureField`) is field `i` of the body's `captures` local.
+lower_path :: (
+  fn(lx : &mut Lower, node : &AstExpr, _form : PlaceForm, ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
+)(.Err(lx.unlowered(node)));
+/// `&p` and `&mut p` (`RefForm.Shared`, `RefForm.Exclusive`):
+/// `t = ref(mode, place)`. An operand that is not a place is a temporary
+/// first (R-TEMP). On a place of reference type the loan is of that place
+/// itself: `&r` is `ref(&, r)` and `&r.*` is `ref(&, r.*)`, which the
+/// identifier's reading already tells apart.
+lower_ref :: (
+  fn(lx : &mut Lower, node : &AstExpr, form : RefForm, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
+)({
+  is_mut := match(form, .Shared => false, .Exclusive => true, .ResumeArgument => return(.Err(lx.unlowered(node))));
+  operand := match(
+    node,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => match(args.get(usize(0)).cloned(), .Some(a) => a, .None => return(.Err(lx.fault("shape", `a borrow has no operand`, node)))),
+    Rc(.Atom(_, _)) => return(.Err(lx.fault("shape", `a borrow is not an atom`, node)))
+  );
+  place := try(lower_place(lx, &operand));
+  lx.deliver_rvalue(node, Rvalue.Ref(is_mut : is_mut, place : place, activation : .None), want)
+});
+export(local_of_variable, lower_const, lower_identifier, check_place_type, lower_path, lower_ref);

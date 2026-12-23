@@ -65,7 +65,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { Token } :: import("../../token.yo");
-{ AstExpr, ast_expr_id, ast_expr_token, BF_DOT } :: import("../../expr.yo");
+{ AstExpr, ExprId, ast_expr_id, ast_expr_token, ast_expr_is_fn_call_of, ast_transparent_node, ast_rewritten_view, BF_DOT, BF_UNSAFE } :: import("../../expr.yo");
 { ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to, lookup_lowering, scope_variables } :: import("../../expr-info.yo");
 { is_unknown_val } :: import("../../value.yo");
 { Variable, variable_slot_type } :: import("../../env.yo");
@@ -172,15 +172,17 @@ LoopFrame :: struct(depth : usize, break_to : Label, continue_to : Label);
 derive(LoopFrame, Copy, Clone, Eq(LoopFrame));
 /// A body to lower: its root node, what it is the body of, the name the dump
 /// prints, the instance (`BodyKey.instance`), the function type it was
-/// evaluated under (parameters, result, origins), and for a literal's body
-/// the type of its capture record.
+/// evaluated under (parameters, result, origins), for a literal's body the
+/// type of its capture record, and the path of the standard library, which
+/// the type queries that find a user `Drop` need.
 BodySpec :: struct(
   root : AstExpr,
   kind : BodyKind,
   name : String,
   instance : String,
   fn_ty : TypeValue,
-  captures_ty : Option(TypeValue)
+  captures_ty : Option(TypeValue),
+  std_path : String
 );
 derive(BodySpec, Clone);
 /// The lowering context of one body.
@@ -218,6 +220,11 @@ Lower :: struct(
 /// declared. Not its `id`, which a branch that reassigns it changes.
 var_key :: (fn(v : &Variable, ensures(key.len() > v.*.*.name.len())) -> (key : String))(
   `${v.*.*.name}@${token_position(&v.*.*.token)}/${v.*.*.token.*.character}`
+);
+/// The id a node's record is kept under: its own, and for the transparent
+/// wrap `unsafe(e)` its operand's, as codegen's `get_expr_info` reads it.
+record_id :: (fn(node : &AstExpr, ensures((id == ast_expr_id(node)) || ast_expr_is_fn_call_of(node, BF_UNSAFE, Option(usize).Some(usize(1))))) -> (id : ExprId))(
+  if(ast_expr_is_fn_call_of(node, BF_UNSAFE, Option(usize).Some(usize(1))), ast_expr_id(&ast_transparent_node(node)), ast_expr_id(node))
 );
 /// The name the counts give a node: its head (`=`, `cond`, `__yo_op_add`),
 /// the text of an atom, or `(call)` for a call whose callee is itself a call.
@@ -271,13 +278,13 @@ impl(
   // -------------------------------------------------------------------------
   /// The evaluator's record of `node`, if it has one. `()` at the end of a
   /// block and a node the evaluator never reached have none.
-  info_opt : (fn(self : &Self, node : &AstExpr, ensures(r.is_some() == expr_info_table_get(&self.infos, ast_expr_id(node)).is_some())) -> (r : Option(ExprInfo)))(
-    expr_info_table_get(&self.infos, ast_expr_id(node))
+  info_opt : (fn(self : &Self, node : &AstExpr, ensures(r.is_some() || expr_info_table_get(&self.infos, ast_expr_id(node)).is_none() || ast_expr_is_fn_call_of(node, BF_UNSAFE, Option(usize).Some(usize(1))))) -> (r : Option(ExprInfo)))(
+    expr_info_table_get(&self.infos, record_id(node))
   ),
   /// The evaluator's record of `node`; a fault when it has none.
   info : (fn(self : &Self, node : &AstExpr, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(ExprInfo, Stop)))(
     match(
-      expr_info_table_get(&self.infos, ast_expr_id(node)),
+      expr_info_table_get(&self.infos, record_id(node)),
       .Some(i) => .Ok(i),
       .None => .Err(self.fault("no-record", `the node \`${head_of(node)}\` has no ExprInfo`, node))
     )
@@ -285,7 +292,7 @@ impl(
   /// The type the evaluator gave `node` (`ExprInfo.ty`).
   type_of : (fn(self : &Self, node : &AstExpr, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(TypeValue, Stop)))(
     match(
-      expr_info_table_get(&self.infos, ast_expr_id(node)),
+      expr_info_table_get(&self.infos, record_id(node)),
       .Some(i) => .Ok(i.ty()),
       .None => .Err(self.fault("no-record", `the node \`${head_of(node)}\` has no ExprInfo`, node))
     )
@@ -303,12 +310,12 @@ impl(
     Stop.Fault(rule : String.from(rule), what : what, at : ast_expr_token(node))
   ),
   /// The provenance of a statement that lowers `node`.
-  prov : (fn(self : &Self, node : &AstExpr, ensures(p.reason.is_none())) -> (p : Provenance))(
+  node_prov : (fn(self : &Self, node : &AstExpr, ensures(p.reason.is_none())) -> (p : Provenance))(
     prov(ast_expr_id(node), &ast_expr_token(node))
   ),
   /// The provenance of a statement no node asked for, where `node` gave
   /// rise to it (the block that ends, the exit, the assignment).
-  prov_synth : (fn(self : &Self, node : &AstExpr, reason : Reason, ensures(p.reason.is_some())) -> (p : Provenance))(
+  synth_prov : (fn(self : &Self, node : &AstExpr, reason : Reason, ensures(p.reason.is_some())) -> (p : Provenance))(
     prov_synth(&ast_expr_token(node), reason)
   ),
   // -------------------------------------------------------------------------
@@ -457,7 +464,7 @@ impl(
   /// The place of the body's result, local `_0`.
   result_place : (fn(self : &Self, ensures(usize(p) < self.b.body.places.len())) -> (p : PlaceId))(self.b.place_of(u32(0))),
   /// The constant `()` at `node`.
-  unit : (fn(self : &mut Self, node : &AstExpr, ensures(match(operand, .Const(_) => true, _ => false))) -> (operand : Operand))(
+  unit_const : (fn(self : &mut Self, node : &AstExpr, ensures(match(operand, .Const(_) => true, _ => false))) -> (operand : Operand))(
     Operand.Const(id : self.b.add_const(ast_expr_id(node), &t_unit(), String.from("()")))
   ),
   /// The operand that reads the whole of `place` for `node`: `copy` where
@@ -555,7 +562,7 @@ impl(
     fn(self : &mut Self, node : &AstExpr, rv : Rvalue, want : Want, requires(self.scopes.len() > usize(0)), ensures(self.b.body.stmts.len() >= old(self.b.body.stmts.len()))) -> Result(Lowered, Stop)
   )({
     ty := try(self.type_of(node));
-    p := self.prov(node);
+    p := self.node_prov(node);
     match(
       want,
       .Into(dest) => {
@@ -590,11 +597,11 @@ impl(
   deliver_unit : (
     fn(self : &mut Self, node : &AstExpr, want : Want, requires(self.scopes.len() > usize(0)), ensures(self.b.body.stmts.len() >= old(self.b.body.stmts.len()))) -> (r : Lowered)
   )({
-    u := self.unit(node);
+    u := self.unit_const(node);
     match(
       want,
       .Into(dest) => {
-        _s := self.assign(dest, Rvalue.Use(operand : u), self.prov(node));
+        _s := self.assign(dest, Rvalue.Use(operand : u), self.node_prov(node));
         Lowered.Done
       },
       .Effect => Lowered.Done,
@@ -624,13 +631,13 @@ impl(
         .Value => .Ok(got),
         .Effect => .Ok(Lowered.Done),
         .Into(dest) => {
-          _s := self.assign(dest, Rvalue.Use(operand : operand), self.prov(node));
+          _s := self.assign(dest, Rvalue.Use(operand : operand), self.node_prov(node));
           .Ok(Lowered.Done)
         },
         .Place => {
           t := try(self.temp_for(node));
           at := self.b.place_of(t);
-          _s := self.assign(at, Rvalue.Use(operand : operand), self.prov(node));
+          _s := self.assign(at, Rvalue.Use(operand : operand), self.node_prov(node));
           .Ok(Lowered.At(place : at))
         }
       ),
@@ -640,11 +647,11 @@ impl(
         .Value => .Ok(Lowered.Value(operand : try(self.read(place, node)))),
         .Into(dest) => {
           operand := try(self.read(place, node));
-          _s := self.assign(dest, Rvalue.Use(operand : operand), self.prov(node));
+          _s := self.assign(dest, Rvalue.Use(operand : operand), self.node_prov(node));
           .Ok(Lowered.Done)
         },
         .Effect => {
-          _s := self.emit(Stmt.Read(place : place), self.prov(node));
+          _s := self.emit(Stmt.Read(place : place), self.node_prov(node));
           .Ok(Lowered.Done)
         }
       )
@@ -855,12 +862,12 @@ impl(
     self.literals.push(literal);
   }),
   /// Finish the body: every region still open is closed and every target
-  /// resolved (`BodyBuilder.finish`). Returns the body and the literal
-  /// bodies the walk reached.
-  finish : (fn(self : Self, ensures(done.0.provenance.len() == done.0.stmts.len())) -> (done : Tuple(Body, ArrayList(BodySpec))))(
+  /// resolved (`BodyBuilder.finish`). The literal bodies the walk reached
+  /// are read from `literals` before.
+  finish : (fn(self : Self, ensures(body.provenance.len() == body.stmts.len())) -> (body : Body))(
     match(
       self,
-      { b : bb, infos : _, spec : _, scopes : _, vars : _, loops : _, reachable : _, init : _, label_init : _, literals : lits } => (bb.finish(), lits)
+      { b : bb, infos : _, spec : _, scopes : _, vars : _, loops : _, reachable : _, init : _, label_init : _, literals : _ } => bb.finish()
     )
   )
 );
@@ -871,11 +878,11 @@ impl(
 (mut(g_build) : Option(BuildFn)) = Option(BuildFn).None;
 /// Register the dispatch (`build.yo`'s `lower_node`). Called once, before
 /// the first body is lowered.
-set_lower_fn :: (fn(f : LowerFn, ensures(g_lower.is_some())) -> unit)({
+set_lower_fn :: (fn(f : LowerFn, ensures(match(g_lower, .Some(_) => true, .None => false))) -> unit)({
   g_lower = Option(LowerFn).Some(f);
 });
 /// Register the builder of a body (`build.yo`'s `build_body`).
-set_build_fn :: (fn(f : BuildFn, ensures(g_build.is_some())) -> unit)({
+set_build_fn :: (fn(f : BuildFn, ensures(match(g_build, .Some(_) => true, .None => false))) -> unit)({
   g_build = Option(BuildFn).Some(f);
 });
 /// Lower `node` through the dispatch and give back what its form gave,
@@ -885,8 +892,11 @@ set_build_fn :: (fn(f : BuildFn, ensures(g_build.is_some())) -> unit)({
 lower :: (
   fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
 )({
-  got := try(match(g_lower, .Some(f) => f(lx, node, want), .None => __yo_panic("lower called before set_lower_fn")));
-  lx.deliver(node, got, want)
+  // A node an evaluator rewrite replaced is lowered as rewritten, as
+  // codegen's `_call_generate_expr` emits it.
+  seen := ast_rewritten_view(node);
+  got := try(match(g_lower, .Some(f) => f(lx, &seen, want), .None => __yo_panic("lower called before set_lower_fn")));
+  lx.deliver(&seen, got, want)
 });
 /// Lower `node` and give its value as an operand: a constant, a `copy` or a
 /// `move` of a place, or of the temporary its statement assigned. Where
@@ -898,9 +908,9 @@ lower_value :: (
   match(
     try(lower(lx, node, Want.Value)),
     .Value(operand) => .Ok(operand),
-    .Never => .Ok(lx.unit(node)),
-    .At(_) => .Err(lx.fault("deliver", "a place was left where a value was wanted", node)),
-    .Done => .Err(lx.fault("deliver", "nothing was left where a value was wanted", node))
+    .Never => .Ok(lx.unit_const(node)),
+    .At(_) => .Err(lx.fault("deliver", `a place was left where a value was wanted`, node)),
+    .Done => .Err(lx.fault("deliver", `nothing was left where a value was wanted`, node))
   )
 );
 /// Lower `node` and give the place it names, through a temporary when the
@@ -913,8 +923,8 @@ lower_place :: (
     try(lower(lx, node, Want.Place)),
     .At(place) => .Ok(place),
     .Never => .Ok(lx.result_place()),
-    .Value(_) => .Err(lx.fault("deliver", "a value was left where a place was wanted", node)),
-    .Done => .Err(lx.fault("deliver", "nothing was left where a place was wanted", node))
+    .Value(_) => .Err(lx.fault("deliver", `a value was left where a place was wanted`, node)),
+    .Done => .Err(lx.fault("deliver", `nothing was left where a place was wanted`, node))
   )
 );
 /// Lower `node` and assign its value to `dest`, with no temporary between
@@ -1002,7 +1012,7 @@ lower_operand_before :: (
   ty := try(lx.type_of(node));
   t := lx.temp(&ty, &ast_expr_token(node));
   at := lx.b.place_of(t);
-  _s := lx.assign(at, Rvalue.Use(operand : operand), lx.prov(node));
+  _s := lx.assign(at, Rvalue.Use(operand : operand), lx.node_prov(node));
   lx.read(at, node)
 });
 /// Lower the operands of one statement in order (a call's, an aggregate's,
