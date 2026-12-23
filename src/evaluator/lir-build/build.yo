@@ -96,7 +96,8 @@ _dump_at_start :: (fn(ensures(dump.is_none() || debug_knob(`YO_LIR`).is_some()))
 /// Whether lowered bodies are kept for `lir_take_bodies`.
 (mut(g_keep) : bool) = false;
 (mut(g_registered) : bool) = false;
-/// One count of the report: how many bodies fell under `reason`.
+/// One count of the report: how many bodies, or events of a walk, fell
+/// under `reason`.
 CountRow :: struct(reason : String, n : usize);
 derive(CountRow, Clone);
 (g_counts : RefCell(ArrayList(CountRow))) = RefCell(ArrayList(CountRow)).new(ArrayList(CountRow).new());
@@ -153,8 +154,8 @@ _bump :: (fn(rows : &mut ArrayList(CountRow), reason : String, ensures(rows.len(
   rows.push(CountRow(reason : reason, n : usize(1)));
   true
 });
-/// Count one body under `reason`: `lowered`, `skipped: <why>` or
-/// `unlowered: <head>`.
+/// Count one under `reason`: a body (`lowered`, `skipped: <why>`,
+/// `unlowered: <head>`) or an event of a walk (`Lower.note`).
 _count :: (fn(reason : String, ensures(g_counted == (old(g_counted) + usize(1)))) -> unit)({
   added := g_counts.with_mut({ reason }(rows) => _bump(rows, reason));
   if(added, {
@@ -437,8 +438,8 @@ _declare_params :: (fn(lx : &mut Lower, ensures(lx.b.body.signature.params.len()
   });
   .Ok(())
 });
-/// A body and the literal bodies its walk reached.
-_Built :: struct(body : Body, literals : ArrayList(BodySpec));
+/// A body, the literal bodies its walk reached and the events it noted.
+_Built :: struct(body : Body, literals : ArrayList(BodySpec), events : ArrayList(String));
 /// Lower one body: the result local, the parameters, the root assigned to
 /// the result, the body's own drops (its by-value parameters' among them),
 /// the storage ends, `return`.
@@ -464,7 +465,8 @@ _build :: (
   at_end := lx.synth_prov(&root, Reason.DropScope);
   _s := lx.ret(at_end);
   literals := lx.literals.clone();
-  .Ok(_Built(body : lx.finish(), literals : literals))
+  events := lx.events.clone();
+  .Ok(_Built(body : lx.finish(), literals : literals, events : events))
 });
 /// Lower the body `spec` describes: `walk.yo`'s `build`, for the `roots`
 /// family. The literal bodies its walk reached are not returned: the hook
@@ -474,7 +476,7 @@ build_body :: (
 )(
   match(
     _build(spec, infos),
-    .Ok(built) => match(built, { body : done, literals : _ } => .Ok(done)),
+    .Ok(built) => match(built, { body : done, literals : _, events : _ } => .Ok(done)),
     .Err(stop) => .Err(stop)
   )
 );
@@ -558,14 +560,20 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, ensures(g_coun
       while(i < built.literals.len(), i = (i + usize(1)), {
         _lower_and_count(&built.literals(i), infos);
       });
+      (mut(e) : usize) = usize(0);
+      while(e < built.events.len(), e = (e + usize(1)), {
+        _count(built.events(e).clone());
+      });
       cond(
         !built.body.closed => _count(String.from("skipped: abstract trial")),
         ((g_level == u8(1)) && !_holds_a_loan(&built.body)) => _count(String.from("skipped: no loan")),
         true => {
           _count(String.from("lowered"));
+          // A copy: nothing is called while the module-level value is lent.
+          wanted := g_dump.clone();
           match(
-            &g_dump,
-            .Some(name) => if((name.len() == usize(0)) || built.body.name.find(name).is_some(), {
+            wanted,
+            .Some(name) => if((name.len() == usize(0)) || built.body.name.find(&name).is_some(), {
               eprintln(dump_body(&built.body));
             }),
             .None => ()

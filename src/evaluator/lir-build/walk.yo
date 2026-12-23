@@ -202,6 +202,9 @@ derive(BodySpec, Clone);
 ///   exit's drops are filtered by it (`drops.yo`).
 /// - `literals` are the literal bodies the walk reached (`note_literal`):
 ///   the hook lowers each after this body is built.
+/// - `events` are what the walk met that the run's report counts (`note`):
+///   a scheduled drop left out for want of a local, an operand's temporary
+///   that turned out needed or not.
 Lower :: struct(
   b : BodyBuilder,
   infos : ExprInfoTable,
@@ -214,7 +217,8 @@ Lower :: struct(
   /// Per label: `init` as the reachable `jump`s and `branch`es that name it
   /// left it, met over them; `.None` while none names it.
   label_init : ArrayList(Option(ArrayList(bool))),
-  literals : ArrayList(BodySpec)
+  literals : ArrayList(BodySpec),
+  events : ArrayList(String)
 );
 /// The key of a variable in `Lower.vars`: its name and where it was
 /// declared. Not its `id`, which a branch that reassigns it changes.
@@ -270,7 +274,8 @@ impl(
       reachable : true,
       init : init,
       label_init : ArrayList(Option(ArrayList(bool))).new(),
-      literals : ArrayList(BodySpec).new()
+      literals : ArrayList(BodySpec).new(),
+      events : ArrayList(String).new()
     )
   }),
   // -------------------------------------------------------------------------
@@ -861,13 +866,18 @@ impl(
   note_literal : (fn(self : &mut Self, literal : BodySpec, ensures(self.literals.len() == (old(self.literals.len()) + usize(1)))) -> unit)({
     self.literals.push(literal);
   }),
+  /// Record one event for the run's report: the builder counts it under
+  /// `what` when the body is built (`[lir] <what>: <n>`).
+  note : (fn(self : &mut Self, what : &(str, static), ensures(self.events.len() == (old(self.events.len()) + usize(1)))) -> unit)({
+    self.events.push(String.from(what));
+  }),
   /// Finish the body: every region still open is closed and every target
   /// resolved (`BodyBuilder.finish`). The literal bodies the walk reached
-  /// are read from `literals` before.
+  /// and the events are read from `literals` and `events` before.
   finish : (fn(self : Self, ensures(body.provenance.len() == body.stmts.len())) -> (body : Body))(
     match(
       self,
-      { b : bb, infos : _, spec : _, scopes : _, vars : _, loops : _, reachable : _, init : _, label_init : _, literals : _ } => bb.finish()
+      { b : bb, infos : _, spec : _, scopes : _, vars : _, loops : _, reachable : _, init : _, label_init : _, literals : _, events : _ } => bb.finish()
     )
   )
 );
@@ -976,13 +986,12 @@ lowers_to_no_statement :: (fn(lx : &Lower, node : &AstExpr, ensures(!free || exp
     .None => false
   )
 );
-/// Lower `node` as one operand of a statement whose later operands are
-/// `later(from)`, `later(from + 1)`, …: the value is settled at the node's
-/// own position. An operand read from a place of the program is copied or
-/// moved into a temporary here when any of those later operands lowers to a
-/// statement (`lowers_to_no_statement` is false for it), so that the
-/// statement reads what the place held before they ran.
-lower_operand_before :: (
+/// An operand of a statement, and whether it was put in a temporary to be
+/// settled against the operands after it.
+_Settled :: struct(operand : Operand, in_temp : bool);
+derive(_Settled, Copy, Clone);
+/// `lower_operand_before`, which also says whether it made the temporary.
+_settle_operand :: (
   fn(
     lx : &mut Lower,
     node : &AstExpr,
@@ -990,7 +999,7 @@ lower_operand_before :: (
     from : usize,
     requires(lx.scopes.len() > usize(0)),
     ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
-  ) -> Result(Operand, Stop)
+  ) -> Result(_Settled, Stop)
 )({
   operand := try(lower_value(lx, node));
   (mut(settle) : bool) = false;
@@ -1001,23 +1010,58 @@ lower_operand_before :: (
     });
   });
   if(!settle, {
-    return(.Ok(operand));
+    return(.Ok(_Settled(operand : operand, in_temp : false)));
   });
-  place := match(operand, .Copy(p) => p, .Move(p) => p, .Const(_) => return(.Ok(operand)), .Func(_) => return(.Ok(operand)), .Static(_) => return(.Ok(operand)));
+  place := match(
+    operand,
+    .Copy(p) => p,
+    .Move(p) => p,
+    .Const(_) => return(.Ok(_Settled(operand : operand, in_temp : false))),
+    .Func(_) => return(.Ok(_Settled(operand : operand, in_temp : false))),
+    .Static(_) => return(.Ok(_Settled(operand : operand, in_temp : false)))
+  );
   pl := lx.b.body.places(usize(place));
   // A temporary read whole is settled already: nothing else names it.
   if((pl.step_count == u32(0)) && (lx.b.body.locals(usize(pl.local)).kind == LocalKind.Temp), {
-    return(.Ok(operand));
+    return(.Ok(_Settled(operand : operand, in_temp : false)));
   });
   ty := try(lx.type_of(node));
   t := lx.temp(&ty, &ast_expr_token(node));
   at := lx.b.place_of(t);
-  _s := lx.assign(at, Rvalue.Use(operand : operand), lx.node_prov(node));
-  lx.read(at, node)
+  p := lx.node_prov(node);
+  _s := lx.assign(at, Rvalue.Use(operand : operand), p);
+  .Ok(_Settled(operand : try(lx.read(at, node)), in_temp : true))
+});
+/// Lower `node` as one operand of a statement whose later operands are
+/// `later(from)`, `later(from + 1)`, …: the value is settled at the node's
+/// own position. An operand read from a place of the program is copied or
+/// moved into a temporary here when any of those later operands lowers to a
+/// statement (`lowers_to_no_statement` is false for it), so that the
+/// statement reads what the place held before they ran. For a statement
+/// whose operands are not all values (a call with a lent receiver): the
+/// family lowers each value operand through here, in order.
+lower_operand_before :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    later : &ArrayList(AstExpr),
+    from : usize,
+    requires(lx.scopes.len() > usize(0)),
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(Operand, Stop)
+)({
+  settled := try(_settle_operand(lx, node, later, from));
+  if(settled.in_temp, {
+    lx.note("operand temporary");
+  });
+  .Ok(settled.operand)
 });
 /// Lower the operands of one statement in order (a call's, an aggregate's,
 /// a capture list's entries), each settled against the ones after it
-/// (`lower_operand_before`).
+/// (`lower_operand_before`). A temporary made for an operand after which no
+/// later operand emitted a statement was not needed: the test that asked
+/// for it is made before the later operands are lowered. Both cases are
+/// counted (`operand temporary`, `operand temporary: not needed`).
 lower_operands :: (
   fn(
     lx : &mut Lower,
@@ -1027,9 +1071,20 @@ lower_operands :: (
   ) -> (r : Result(ArrayList(Operand), Stop))
 )({
   mut(operands) := ArrayList(Operand).with_capacity(nodes.len());
+  // Per operand put in a temporary: the statement count right after it.
+  mut(after) := ArrayList(usize).new();
   (mut(i) : usize) = usize(0);
   while(i < nodes.len(), i = (i + usize(1)), {
-    operands.push(try(lower_operand_before(lx, &nodes(i), nodes, i + usize(1))));
+    settled := try(_settle_operand(lx, &nodes(i), nodes, i + usize(1)));
+    operands.push(settled.operand);
+    if(settled.in_temp, {
+      after.push(lx.b.body.stmts.len());
+    });
+  });
+  end := lx.b.body.stmts.len();
+  (mut(k) : usize) = usize(0);
+  while(k < after.len(), k = (k + usize(1)), {
+    lx.note(if(after(k) == end, "operand temporary: not needed", "operand temporary"));
   });
   .Ok(operands)
 });
