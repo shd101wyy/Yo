@@ -3,7 +3,7 @@
 **Severity:** S1 — heap-use-after-free in safe code, with no diagnostic; in the simpler shape the emitted C does not
 compile.
 
-**Status:** open. **Found:** 2026-12-23 by the `ir-decisions` lane, reading `src/codegen/exprs/async.yo` at `177afb9393`;
+**Status:** fixed (v0.2.94). **Found:** 2026-12-23 by the `ir-decisions` lane, reading `src/codegen/exprs/async.yo` at `177afb9393`;
 run with AddressSanitizer on `coord-logs/v93/s1/k2-b` (`ir-decisions-probes/p15b.yo`, `p15.yo`).
 
 ## Reproducer
@@ -54,8 +54,11 @@ task's body and skip it:
 
 A plain closure with the same capture list, in the same place, prints the right values (run, `p13.yo`).
 
-## Fix direction
+## Fix
 
-Each of these walks goes into the capture list's initializers and skips only the closure's parameters and body. The
-entries then need `sequence_operand`, which
-`2026-12-23-a-capture-list-entry-is-read-after-a-later-entry-wrote-its-place.md` asks for.
+`nested_body_capture_list(e)` (`src/expr.yo`) answers the capture list of a call whose closure is another task's body, or of
+a closure literal. Each walk that skips such a body now goes through that list first: `expr_contains_await`,
+`expr_contains_yield` and `expr_contains_while_with_await` (`src/expr-traversal.yo`), the suspension analysis
+(`src/evaluator/shared/suspension-analysis.yo`), `collect_branch_await_exprs` (`src/codegen/async/state-code-gen.yo`) and the
+operand holds (`_collect_capture_list_holds`, `src/codegen/exprs/async.yo`), which lay out a frame slot for an entry that a
+later entry's await separates from its use. Test: `tests/async/await-in-capture-list.test.yo`.
