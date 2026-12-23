@@ -51,5 +51,3 @@ The old value is saved after the right side for every place, right before the st
 own, whose result is a temporary when the store reads it. An `extern` call and a read through a projection
 (`h.slot().*`) or a by-name index are spliced into the store, so they are put in a temporary first when there is an old
 value to save. `tests/assignment-old-value-order.test.yo` checks the order of the drops for each form.
-
-`LOAN_FACTS_PASS.md` §4.1's row `p = e` listed the save first; it follows this order.
