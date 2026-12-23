@@ -11,7 +11,7 @@ reading the code):
 
 | Place | What it altered |
 | --- | --- |
-| `read_file_sync` (`src/manifest.yo`), `open(path, O_RDONLY)` | `comptime_read_file`, and each source file the compiler reads: a multi-line string in a CR LF file had other contents than on Linux |
+| `read_file_sync` (`src/manifest.yo`), `open(path, O_RDONLY)` | `comptime_read_file`, `yo.toml`, `yo.lock` and each imported module |
 | `__yo_win_try_pipe_read` (`src/codegen/async/runtime-io-windows.yo`), `_read` | reads of a pipe through descriptor 0: `stdin()` with piped input |
 | `__yo_sync_write` and `__yo_async_write_op`, `_write` on a pipe | `write_sync` to a piped descriptor 1 or 2, and `write` on a loop without a completion port |
 | `__yo_file_open`, `_wopen` | a libc `read` or `write` on a descriptor from `open_sync` (the runtime's own transfers call `ReadFile` and `WriteFile`) |
@@ -22,12 +22,17 @@ Found while looking for the same mistake as in
 ## Reproducer
 
 `tests/fixtures/comptime_bytes.bin` holds `a CR LF b 0x1A c LF`, 7 bytes. On Windows
-`comptime_read_file("./fixtures/comptime_bytes.bin")` should yield 3 (`a LF b`) by the rules above. That count is not measured yet.
+`comptime_read_file("./fixtures/comptime_bytes.bin")` yielded 3 (`a LF b`) with v0.2.91, and so did a program
+that read the same 7 bytes from a piped stdin, on `windows-11-arm` and on `windows-latest`.
 
 ## Fix
 
 `read_file_sync` opens with `_O_BINARY` on Windows, `__yo_file_open` adds it, and the pipe transfers call
-`ReadFile` and `WriteFile`. A source file with CR LF line ends now means the same on every host.
+`ReadFile` and `WriteFile`.
+
+The text mode had hidden two things, fixed with it: a comment in a CR LF `yo.toml`
+(`issues/fixed/2026-11-17-a-crlf-yo-lock-breaks-yo-install-on-windows-and-retries-self-poison.md`) and the CRs of an
+imported module (`issues/fixed/2026-12-23-a-crlf-source-file-means-two-things-in-one-windows-release.md`).
 
 Tests: "comptime_read_file keeps CR LF and 0x1A" (`tests/comptime.test.yo`), "a pipe carries bytes, whatever the
 mode of its descriptors" (`tests/sys/pipe.test.yo`), "a descriptor of open_sync writes bytes through libc too"
