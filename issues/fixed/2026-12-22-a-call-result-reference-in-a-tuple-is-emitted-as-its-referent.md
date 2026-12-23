@@ -3,7 +3,7 @@
 **Severity:** S2 — a valid program passes `yo check` and its C does not compile: `(first(x), n)` at a `Tuple(&Foo, usize)` parameter, with `first` returning `&Foo`, initializes the pointer field with `*first(x)`.
 
 - Filed: 2026-12-22, found by the lane `v0292/arg-exclusive-calls` beside its task.
-- Affects: v0.2.91 (run). Status: open, not traced.
+- Affects: v0.2.91 (run). Fixed: 2026-12-23, v0.2.93.
 
 ## Reproducer
 
@@ -52,8 +52,18 @@ The tuple is not recorded as holding `first(x)`'s loan. `pairf((first(x), count(
 `x.xs`, passes `yo check`, while the struct constructor's twin is E0910. Today the C compiler stops that program.
 **A fix of the emission alone turns it into a use after free (S1), so both halves land together.**
 
+## Root cause
+
+The element is typed `&Foo`: at a slot of reference type the call is read as the reference it returns. In C such a call is the place the reference points to, `(*first(x))`, and whoever takes it as a reference takes that place's address. A parameter does, because the call records the argument as a lend (`expr_info_set_converted_runtime_type`). A tuple element was not recorded, so the place was stored in the pointer. The array literal had no lend position at all. A `&mut T` result was E0901 besides: the literal asked for its value to be moved out of the list it points into.
+
+The second half was `issues/fixed/2026-12-23-a-later-element-of-a-literal-can-change-what-an-earlier-element-borrows.md`, which landed first.
+
 ## Fix
 
-The tuple literal should treat an element as the struct constructor treats a field: at a reference slot, or with no
-expected type, a projection call's result is the reference. The tuple then holds the element's loan, and a later element
-is checked against it. Tests: the reproducer; the inferred `t := (first(x), usize(3))`; and the E0910 twin, marked and bare.
+`settle_literal_component` (`src/evaluator/utils.yo`) records a call's reference at a reference slot as a lend, and the literal transfers nothing for it. The tuple and array emitters share `literal_element_operand` (`src/codegen/exprs/other-fn-call.yo`).
+
+The inferred form, `t := (first(x), usize(3))`, is not changed here. What it should mean is a design question with its own answer: `issues/questions/2026-12-23-does-an-inferred-tuple-of-a-call-result-reference-hold-the-reference.md`.
+
+## Tests
+
+`tests/origins/unsound/typed-literal-*.yo`: five rows that must be rejected, and the control `typed-literal-pos.yo`, compiled and run under ASan: an argument, a typed local, a result, an array, an `Option` payload, a nested tuple, a `&mut` element and a task.

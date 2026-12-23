@@ -1,6 +1,6 @@
 # Does an inferred tuple of a call's `&T` result hold the reference, or a copy of the referent?
 
-**Kind:** design question — an open decision, not a defect. Filed 2026-12-23 by lane `v93-ref-reads`, beside `issues/2026-12-22-a-call-result-reference-in-a-tuple-is-emitted-as-its-referent.md`, whose typed-slot half is a defect and does not wait for this.
+**Kind:** design question — an open decision, not a defect. Filed 2026-12-23 by lane `v93-ref-reads`, beside `issues/fixed/2026-12-22-a-call-result-reference-in-a-tuple-is-emitted-as-its-referent.md`, whose typed-slot half is a defect and does not wait for this.
 
 **Status:** OPEN.
 
