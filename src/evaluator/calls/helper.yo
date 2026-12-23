@@ -3611,8 +3611,7 @@ _in_progress_specialization_type :: (fn(func_type : &TypeValue, runtime_param_ty
 /// carry no origin: `s : &S` is by value there and a pointer at `S := W(x)`,
 /// a struct that holds a reference
 /// (issues/fixed/2026-11-11-a-where-generic-body-forwarding-a-reference-to-an-origin-generic-impl-passes-its-address.md).
-/// An unsized pointee, or a reference to one, is the fat pair its readers
-/// already expect.
+/// An unsized pointee is the fat pair its readers already expect.
 _specialized_pointer_borrows :: (fn(func_type : &TypeValue, runtime_param_tys : &ArrayList(TypeValue), ret : &TypeValue, ensures(flags.len() <= runtime_param_tys.len())) -> (flags : ArrayList(bool)))({
   out := ArrayList(bool).new();
   spec_type := match(_in_progress_specialization_type(func_type, runtime_param_tys, ret), .Some(t) => t, .None => return(out));
@@ -3620,8 +3619,7 @@ _specialized_pointer_borrows :: (fn(func_type : &TypeValue, runtime_param_tys : 
   (i : usize) = usize(0);
   while(i < slots.len(), i = (i + usize(1)), {
     pointee := match(slots.get(i), .Some(s) => t_slot_pointee(&s), .None => t_unit());
-    fat := (!type_is_sized(&pointee) || (t_slot_is_borrow(&pointee) && !type_is_sized(&t_slot_pointee(&pointee))));
-    out.push(fn_param_is_ptr_borrow(&spec_type, i) && !fn_param_is_ptr_borrow(func_type, i) && !fat && !is_function_type(&pointee));
+    out.push(fn_param_is_ptr_borrow(&spec_type, i) && !fn_param_is_ptr_borrow(func_type, i) && type_is_sized(&pointee) && !is_function_type(&pointee));
   });
   out
 });
