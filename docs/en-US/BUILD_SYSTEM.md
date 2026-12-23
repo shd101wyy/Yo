@@ -1217,7 +1217,7 @@ integrity = "yo1-sha256-9a0b2e..."
 size = 88120
 ```
 
-`source` is `git+<url>#<ref>` or `path+<path relative to yo.toml>`; `version` is the semver of a chosen tag (absent for a branch, a commit or a path); `dependencies` lists the package's own dependency names; `size` is the byte count of the hashed tree. A path package has no commit or hash — it is live. A format 2 lock (`sha256-…` hashes) is still read and its trees verified with its own hash; `yo install` rewrites it as format 3, while `yo build` and `--locked` leave it as it is.
+`source` is `git+<url>#<ref>` or `path+<path relative to yo.toml>`; `version` is the semver of a chosen tag (absent for a branch, a commit or a path); `dependencies` lists the package's own dependency names; `size` is the byte count of the hashed tree. A path package has no commit or hash — it is live. The file's `version` is 3; a lock with another version is not read, and `yo install` regenerates it.
 
 1. **At fetch time** — `yo install` fetches the one commit it needs into the remote's bare repository (`git fetch --depth 1 <url> <commit>`; a server that will not send a commit by its id gets a full fetch of its branches and tags instead), checks the tree out under a temporary name beside the store, hashes it (below), then renames it to `store/sha256/<hash>`, makes it read-only (files and directories, like Go's module cache) and writes the `.verified` marker. The hash is the lock entry's `integrity`. A fetched tree whose hash disagrees with the lock's is an integrity error — the dependency's history was rewritten, and `yo update <name>` is the way to accept the new tree.
 

@@ -274,7 +274,7 @@ handle.is_finished();
 handle.abort();
 ```
 
-- **A future is move-only** (`plans/archive/VALUES_BY_DEFAULT.md` §3.13 A1): `io.await(f)` and `io.spawn(f)` consume `f`; `io.state(&f)` borrows it. A second await, or an await after a spawn, is E0901; a result several tasks need is joined once and shared (`Rc(T)`, a channel). An `io.async` body that awaits a CAPTURED future moves it in with a capture list (`io.async({ f }(io : Io) => io.await(f))`; an implicit capture is E0913), and a function that awaits or captures a future parameter takes it `sink(f) : Impl(Future(T))`.
+- **A future is move-only** (`plans/archive/VALUES_BY_DEFAULT.md` §3.13 A1): `io.await(f)` and `io.spawn(f)` consume `f`. A second await, or an await after a spawn, is E0901; a result several tasks need is joined once and shared (`Rc(T)`, a channel). An `io.async` body that awaits a CAPTURED future moves it in with a capture list (`io.async({ f }(io : Io) => io.await(f))`; an implicit capture is E0913), and a function that awaits or captures a future parameter takes it `sink(f) : Impl(Future(T))`.
 - `io.spawn(task)` copies the receiver, the task's `Io`, into the cold future, runs the task INLINE up to its first suspension point (spawn is not itself one), and returns the handle.
 - **A future may borrow, and is then second-class** (§3.13 A2). An `io.async` body with a borrow in its capture list (`{ &x }`, `{ &mut x }`) makes a future that is awaited where it is made (`io.await(bump(&mut c, io))`).
   - It may be returned only when every borrow is rooted at the returning function's own `&`/`&mut` parameters. Binding it to a local, storing or spawning it is E0909.

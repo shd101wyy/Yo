@@ -81,21 +81,11 @@ get_context_dir :: (fn(cache_root : &String) -> String)(
 /// The lock's `integrity` values start with this (`fetch.compute_content_hash`,
 /// the yo1 tree hash of lock v3); the store names the tree by the hex after it.
 INTEGRITY_PREFIX :: "yo1-sha256-";
-/// A lock v2 `integrity` (the hash before yo1). Read, and verified with
-/// `fetch.compute_v2_content_hash`, only while the seed writes v2 locks: the
-/// repository's own `yo.lock` stays v2 until `SEED_VERSION` reads v3
-/// (plans/backlog/PACKAGE_SOURCES_AND_MIRRORS.md, stage 1 item 1).
-V2_INTEGRITY_PREFIX :: "sha256-";
-/// Is `integrity` a lock v2 value (`sha256-…`, not `yo1-sha256-…`)?
-is_v2_integrity :: (fn(integrity : &String) -> bool)(
-  integrity.starts_with(V2_INTEGRITY_PREFIX)
-);
-/// The hex digest of a `yo1-sha256-<hex>` or v2 `sha256-<hex>` value, or
-/// `.None` for any other value.
+/// The hex digest of a `yo1-sha256-<hex>` value, or `.None` for any other
+/// value.
 integrity_hex :: (fn(integrity : &String) -> Option(String))(
   cond(
     integrity.starts_with(INTEGRITY_PREFIX) => Option(String).Some(integrity.substring(String.from(INTEGRITY_PREFIX).len(), integrity.len())),
-    is_v2_integrity(integrity) => Option(String).Some(integrity.substring(String.from(V2_INTEGRITY_PREFIX).len(), integrity.len())),
     true => Option(String).None
   )
 );
@@ -119,7 +109,7 @@ _is_lower_hex :: (fn(s : &String) -> bool)({
   true
 });
 /// The store directory of the tree whose lock `integrity` is
-/// `yo1-sha256-<64 hex>` (or a v2 `sha256-<64 hex>`):
+/// `yo1-sha256-<64 hex>`:
 /// `<cache_root>/store/sha256/<hex>`, or what is wrong with the value.
 /// Pure path arithmetic — the manifest resolver computes it synchronously from
 /// `yo.lock`; the fetcher writes into it.
@@ -337,8 +327,6 @@ get_install_version_dir :: (fn(version : &String) -> Option(String))(
 export(
   get_global_cache_dir,
   INTEGRITY_PREFIX,
-  V2_INTEGRITY_PREFIX,
-  is_v2_integrity,
   integrity_hex,
   get_store_dir,
   get_context_dir,

@@ -435,9 +435,8 @@ and `Box`'s drop is std's `Drop` impl, so no compiler path reads the layout (a s
 - **Placed cell:** `Allocator.alloc`'s layout, a `max(16, align_of(T))`-byte prefix ending in the owner record,
   then the header with the placed bit (`_BOX_PLACED`), then the payload. The block is asked for that span as its
   alignment, and the drop tells the allocator `span + header + size_of(T)` and the span.
-- **The alignment is read without `align_of`**: `size_of(struct(_pad : u8, _v : T)) - size_of(T)`
-  (`_BoxAlignProbe`), because the seed that compiles std leaves `align_of` of a type holding an extern type
-  untranspiled (`plans/backlog/SEED_VERSION_AUTOMATION.md`, "`box` asks for its payload's alignment").
+- **The alignment is `align_of(T)`** (since v0.2.93; before it a probe struct, for a seed that left `align_of` of a
+  type holding an extern type untranspiled).
 - **Measured** (4,000,000 live global boxes, peak RSS; the PR's own binary with its parent's std against its
   std): under mimalloc a `Box(i64)` or `Box(i32)` takes 16 bytes instead of 32 (164.1 MB → 100.6 MB), a 24-byte
   payload 32 instead of 48 (225.6 MB → 164.1 MB). glibc's `malloc` rounds both layouts to the same chunk (a 32-byte

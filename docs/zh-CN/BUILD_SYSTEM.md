@@ -1176,7 +1176,7 @@ integrity = "yo1-sha256-9a0b2e..."
 size = 88120
 ```
 
-`source` 是 `git+<url>#<ref>` 或 `path+<相对 yo.toml 的路径>`；`version` 是所选标签的语义化版本（分支、提交或路径没有）；`dependencies` 列出该包自己的依赖名；`size` 是参与哈希的源码树字节数。路径包没有提交和哈希——它是实时的。格式 2 的锁（`sha256-…` 哈希）仍可读取，其源码树按它自己的哈希校验；`yo install` 会把它改写为格式 3，而 `yo build` 与 `--locked` 保持原样。
+`source` 是 `git+<url>#<ref>` 或 `path+<相对 yo.toml 的路径>`；`version` 是所选标签的语义化版本（分支、提交或路径没有）；`dependencies` 列出该包自己的依赖名；`size` 是参与哈希的源码树字节数。路径包没有提交和哈希——它是实时的。文件的 `version` 是 3；其他版本的锁不会被读取，由 `yo install` 重新生成。
 
 1. **抓取时** — `yo install` 只把需要的那一个提交抓进远端的裸仓库（`git fetch --depth 1 <url> <commit>`；不肯按 id 发送提交的服务器则改为完整抓取其分支与标签），在存储旁以临时名字检出源码树，对它做哈希（见下文），再重命名为 `store/sha256/<hash>`，设为只读（文件与目录，与 Go 的模块缓存相同）并写入 `.verified` 标记。该哈希就是锁条目的 `integrity`。抓到的树哈希与锁不符则是完整性错误——依赖的历史被重写了，`yo update <name>` 是接受新树的方式。
 

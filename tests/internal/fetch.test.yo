@@ -2,14 +2,12 @@ pragma(Pragma.SkipWasm32Emscripten); // the store-reuse test spawns native git c
 pragma(Pragma.SkipWasm32Wasi); // the store-reuse test spawns native git children
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ DirEntry, FileType, create_dir_all, symlink } :: import("std/fs/dir");
+{ create_dir_all, symlink } :: import("std/fs/dir");
 { write_string, read_to_string, exists } :: import("std/fs/file");
 { symlink_metadata } :: import("std/fs/metadata");
 { Path } :: import("std/path");
 { temp_dir, env } :: import("std/env");
 {
-  normalize_line_endings,
-  sort_dir_entries,
   TreeHash,
   compute_content_hash,
   is_local_git_path,
@@ -36,52 +34,6 @@ pragma(Pragma.SkipWasm32Wasi); // the store-reuse test spawns native git childre
 { YoError } :: import("../../src/error.yo");
 { url_key } :: import("../../src/cache.yo");
 // ---------------------------------------------------------------------------
-// normalize_line_endings
-// ---------------------------------------------------------------------------
-test("normalize_line_endings: no-op when no CR", {
-  mut(bytes) := ArrayList(u8).new();
-  bytes.push(u8(104)); // 'h'
-  bytes.push(u8(105)); // 'i'
-  bytes.push(u8(10)); // '\n'
-  result := normalize_line_endings(&bytes);
-  assert(result.len() == usize(3), "no CR means unchanged length");
-  assert(result(usize(0)) == u8(104), "h preserved");
-  assert(result(usize(1)) == u8(105), "i preserved");
-  assert(result(usize(2)) == u8(10), "LF preserved");
-});
-test("normalize_line_endings: removes CR before LF", {
-  mut(bytes) := ArrayList(u8).new();
-  bytes.push(u8(104)); // 'h'
-  bytes.push(u8(13)); // '\r'
-  bytes.push(u8(10)); // '\n'
-  bytes.push(u8(105)); // 'i'
-  result := normalize_line_endings(&bytes);
-  assert(result.len() == usize(3), "CRLF -> LF reduces length by 1");
-  assert(result(usize(0)) == u8(104), "h");
-  assert(result(usize(1)) == u8(10), "LF");
-  assert(result(usize(2)) == u8(105), "i");
-});
-test("normalize_line_endings: lone CR is preserved", {
-  mut(bytes) := ArrayList(u8).new();
-  bytes.push(u8(13)); // '\r' NOT followed by '\n'
-  bytes.push(u8(65)); // 'A'
-  result := normalize_line_endings(&bytes);
-  assert(result.len() == usize(2), "lone CR kept");
-  assert(result(usize(0)) == u8(13), "CR preserved");
-  assert(result(usize(1)) == u8(65), "A preserved");
-});
-test("normalize_line_endings: multiple CRLF sequences", {
-  mut(bytes) := ArrayList(u8).new();
-  bytes.push(u8(97)); // 'a'
-  bytes.push(u8(13)); // '\r'
-  bytes.push(u8(10)); // '\n'
-  bytes.push(u8(98)); // 'b'
-  bytes.push(u8(13)); // '\r'
-  bytes.push(u8(10)); // '\n'
-  result := normalize_line_endings(&bytes);
-  assert(result.len() == usize(4), "two CRLFs removed two CRs");
-});
-// ---------------------------------------------------------------------------
 // git_remote_url
 // ---------------------------------------------------------------------------
 test("is_local_git_path: ./, ../ and / are paths; URLs and scp-style remotes are not", {
@@ -97,51 +49,6 @@ test("git_remote_url: a local path is made absolute against the project dir; a U
   assert(git_remote_url(String.from("/proj/sub"), String.from("../remote.git")) == "/proj/remote.git", "../ normalizes");
   assert(git_remote_url(String.from("/proj"), String.from("https://h/r.git")) == "https://h/r.git", "URL untouched");
 });
-// ---------------------------------------------------------------------------
-// sort_dir_entries
-// ---------------------------------------------------------------------------
-_make_dir_entry :: (fn(name : &(str, static)) -> DirEntry)(
-  DirEntry(
-    file_name : String.from(name),
-    file_type : FileType.File,
-    ino : u64(0),
-    parent : Path.new("")
-  )
-);
-test("sort_dir_entries: empty list stays empty", {
-  entries := ArrayList(DirEntry).new();
-  sorted := sort_dir_entries(&entries);
-  assert(sorted.len() == usize(0), "empty");
-});
-test("sort_dir_entries: single entry unchanged", {
-  mut(entries) := ArrayList(DirEntry).new();
-  entries.push(_make_dir_entry("foo.txt"));
-  sorted := sort_dir_entries(&entries);
-  assert(sorted.len() == usize(1), "one entry");
-  assert(sorted(usize(0)).file_name == "foo.txt", "name preserved");
-});
-test("sort_dir_entries: already sorted list unchanged", {
-  mut(entries) := ArrayList(DirEntry).new();
-  entries.push(_make_dir_entry("a.txt"));
-  entries.push(_make_dir_entry("b.txt"));
-  entries.push(_make_dir_entry("c.txt"));
-  sorted := sort_dir_entries(&entries);
-  assert(sorted(usize(0)).file_name == "a.txt", "a first");
-  assert(sorted(usize(1)).file_name == "b.txt", "b second");
-  assert(sorted(usize(2)).file_name == "c.txt", "c third");
-});
-test("sort_dir_entries: reverse order is sorted", {
-  mut(entries) := ArrayList(DirEntry).new();
-  entries.push(_make_dir_entry("z.txt"));
-  entries.push(_make_dir_entry("m.txt"));
-  entries.push(_make_dir_entry("a.txt"));
-  sorted := sort_dir_entries(&entries);
-  assert(sorted(usize(0)).file_name == "a.txt", "a first");
-  assert(sorted(usize(1)).file_name == "m.txt", "m second");
-  assert(sorted(usize(2)).file_name == "z.txt", "z third");
-});
-// ---------------------------------------------------------------------------
-// commit_from_ls_remote
 // ---------------------------------------------------------------------------
 _commit_or :: (fn(text : &(str, static), fallback : &(str, static)) -> String)(
   match(
