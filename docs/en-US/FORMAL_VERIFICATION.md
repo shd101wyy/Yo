@@ -835,3 +835,46 @@ divide_bugged :: (fn(x : i32, y : i32) -> (r : i32))(x / y);
 A `requires` is the way to say which inputs a function accepts: the caller
 that passes `y = 0` to a `safe_div` with `requires(y != i32(0))` stops at the
 entry assert, with the clause in the message, rather than at the division.
+
+## Checking a Lean proof: `yo kernel check`
+
+`yo` contains a proof kernel for the type theory of Lean 4: a small program that
+checks a finished proof and trusts nothing that produced it. It reads the file
+[`lean4export`](https://github.com/leanprover/lean4export) writes (format 3.2,
+from Lean v4.38 on). It never reads Yo source, and no Yo contract is proved with
+it.
+
+```bash
+yo kernel check Nat.ndjson
+yo kernel check Nat.ndjson --axioms propext,Classical.choice,Quot.sound
+```
+
+The exit code is the verdict:
+
+| Code | Verdict | Meaning |
+| --- | --- | --- |
+| 0 | accepted | every declaration in the file was checked and holds |
+| 1 | refused | a declaration, or the file, breaks a rule; the line and the name are printed |
+| 2 | not judged | the kernel stopped at a limit of its own, or does not know the format |
+| 3 | accepted in part | no rule is broken, but the file has `unsafe` or `partial` declarations, which were not looked at |
+
+An accepted file rests on the axioms it states, and the report lists them. With
+`--axioms` any other axiom is refused. `propext`, `Classical.choice` and
+`Quot.sound` must also state what they state in Lean. For any other listed name
+the list bounds the name and not the statement: the report prints the name, and
+what the axiom states is for you to look up in the file.
+
+A declaration marked `unsafe` or `partial` is skipped and counted, and nothing
+else may refer to it. Nothing is claimed of it, so a file that has one ends with
+exit code 3 and never with 0.
+
+No constant gets a meaning from its name: where the kernel treats a name
+specially, it first compares the file's declaration with the one meant. The
+natural number operations (`Nat.add`, `Nat.mul`, …) are computed on big numbers
+only after the definition in the file has been shown to be that operation, and a
+file that defines `Nat.add` as something else is checked as it stands.
+
+Three kinds of file are accepted here and refused by Lean's own kernel, as its
+source reads. None of them proves anything false: a file with only some of the
+four quotient constants; an annotation around a constructor's result type; and a
+statement that holds for the file's own `Nat.add` and not for Lean's.

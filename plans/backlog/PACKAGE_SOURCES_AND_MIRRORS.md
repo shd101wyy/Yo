@@ -1,5 +1,7 @@
 # Package sources and mirrors: where a dependency's bytes come from
 
+> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** The status holds: stages 0 and 1 landed, and stage 2 is next and not built (no tarball source in `src/manifest.yo`, no `YO_MIRROR`, no `yo cache export` or `yo cache verify`). One stage 0 rider is still open: `issues/2026-12-02-yo-check-compile-and-test-resolve-a-dependency-through-a-stale-lock.md`. Stage 1's heading says "target v0.2.85"; it landed there.
+
 **Status: BACKLOG, adopted by the maintainer 2026-12-02 from the build-system
 audit; stage 0 landed in v0.2.84 (branch `v0284/buildfix`); stage 1 landed in v0.2.85
 (branches `v0285/pkg1-a-hash` … `v0285/pkg1-e-add`; what it built is under "Stage 1").**

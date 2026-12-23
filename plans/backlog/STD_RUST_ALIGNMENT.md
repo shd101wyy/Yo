@@ -7,16 +7,16 @@ string, fmt, io, fs, path, env, time, sync, thread, process, net, error, hash an
 exported names) and ran probes against a v0.2.79 + 40 commits binary whose std matches develop. Probe ids (`a1`..`d5`) below
 name that probe set, kept with the audit and not in this repository; every claim a probe backs also holds on the tree.
 Inputs: `VALUES_BY_DEFAULT.md` decisions 20, 39, 43, 49; [`REFERENCES_AND_ORIGINS`](REFERENCES_AND_ORIGINS.md) §3 and §8;
-VERDICTS-70, -73, -74, -78; [`RUST_ADOPTION_CANDIDATES`](RUST_ADOPTION_CANDIDATES.md).
+VERDICTS-70, -73, -74, -78; [`RUST_ADOPTION_CANDIDATES`](../archive/RUST_ADOPTION_CANDIDATES.md).
 
 **Decided by the maintainer: `ArrayList` is not renamed to `Vec`** (a mathematical vector has a fixed size; this type grows).
 It is recorded in class D (§4) and applied to the names that follow it (`Deque`, `PriorityQueue`).
 
 **Progress.** S-0 (the compiler's Rust-name hints and the pack and docs class-D list) is the first PR. Its rider for v0.2.84 is built (branch `v0284/s0-as-str`): E0601 at a `&String` argument in a `&str` slot carries the repair `s.as_str()`, which `yo fix` applies (on the function-value and the method paths); the help on E0601 for a `"..."` literal at a `&String` slot (b1, b7) came with #2084 (`Command.new`'s `&String` slot is its cli-case), and a new cli-case pins it at a `HashMap(String, V)` lookup. S-1 is built (branch
 `wip/v0281-s1`): §3.1's item modes and consuming receivers, with `Option.as_ref`/`as_mut` (the borrowing form the consuming
-receivers need); row 12; `IterPair` deleted for `Tuple`. The callbacks stay lent (`f : &mut Impl(FnMut(...))`, the iterator
-consumers' `f : &mut F`): a closure that holds a reference is E0909 at any by-value slot (decision 38 A), so §3.1's by-value
-`FnOnce` slot would reject `opt.inspect({ &mut seen }(v) => …)` and every closure reading a borrowed parameter. VERDICTS-93 confirms the lent slot for S-1; the by-value `FnOnce` slot is PR P-5, after P4-1. Q3's rider (`FromIterator.Elem` → `Item`) is not taken: the
+receivers need); row 12; `IterPair` deleted for `Tuple`. The callbacks stayed lent (`f : &mut Impl(FnMut(...))`, the iterator
+consumers' `f : &mut F`, until PR P-5 and its follow-up): a closure that holds a reference is E0909 at any by-value slot (decision 38 A), so §3.1's by-value
+`FnOnce` slot would reject `opt.inspect({ &mut seen }(v) => …)` and every closure reading a borrowed parameter. VERDICTS-93 confirms the lent slot for S-1; the by-value `FnOnce` slot is PR P-5, built 2026-12-22 on the v0.2.91 seed. Q3's rider (`FromIterator.Elem` → `Item`) is not taken: the
 assoc-type registry is keyed by (type, label) without the trait, so an `Item` there would alias `IntoIterator.Item` on every
 collection whose two element types differ (the reason `Elem` was chosen); it needs trait-keyed associated types first.
 S-2 is built (branch `wip/v0281-s2`, on S-1): row 9's additions, each with a test (`Ordering` derives and methods;
@@ -77,10 +77,10 @@ Counts are `git grep` call sites on develop (`src` / `std` non-test / `tests`).
 
 ```yo ignore
 // Option(T). Result(T, E) the same way: map, map_err, and_then, or_else, unwrap_or_else, map_or, map_or_else.
-map : (fn(generic(B : Type), self : Self, f : &mut Impl(FnMut(a : T) -> B)) -> Option(B))
-and_then : (fn(generic(B : Type), self : Self, f : &mut Impl(FnMut(a : T) -> Option(B))) -> Option(B))
-is_some_and : (fn(self : Self, f : &mut Impl(FnMut(a : T) -> bool)) -> bool)
-filter : (fn(self : Self, predicate : &mut Impl(FnMut(a : &T) -> bool)) -> Option(T)) // &T, as Rust
+map : (fn(generic(B : Type), self : Self, f : Impl(FnOnce(a : T) -> B)) -> Option(B))
+and_then : (fn(generic(B : Type), self : Self, f : Impl(FnOnce(a : T) -> Option(B))) -> Option(B))
+is_some_and : (fn(self : Self, f : Impl(FnOnce(a : T) -> bool)) -> bool)
+filter : (fn(self : Self, predicate : Impl(FnOnce(a : &T) -> bool)) -> Option(T)) // &T, as Rust
 as_ref : (fn(self : &Self) -> Option(&T))
 as_mut : (fn(self : &mut Self) -> Option(&mut T))
 // on Option(&T): copied (T <: Copy), cloned (T <: Clone)
@@ -90,7 +90,8 @@ map : (fn(generic(A : Type, B : Type, F : Type), self : Self, f : F, where(Self 
 ```
 
 - Receivers consume (`unwrap` already does); `opt.as_ref().map(…)` is the borrowed form, as in Rust.
-- **The callback stays lent: `f : &mut Impl(FnMut(...))`** (decision 37 as VERDICTS-28 Q1 wrote it; VERDICTS-93). A closure that holds a reference cannot be moved into a by-value slot (E0909), so a by-value `Impl(FnOnce(...))` would reject `opt.inspect({ &mut seen }(v) => …)` and a closure that reads a `&T` parameter. Over 14,912 closures at these combinators in 992 Rust crates, at least 8.6% capture a reference (they name `self`) and about 1% move a capture out (VERDICTS-93 §2.2). VERDICTS-82's by-value slot here was probed with capture-free closures only and is retracted. What the lent slot cannot do: a closure cannot move a capture out (E0913), and a named closure is passed `&mut g`. The by-value `FnOnce` slot is PR P-5, after first-class closures (`BORROW_CHECKER_COMPLETENESS.md` §7 P4).
+- **The callback is taken by value: `f : Impl(FnOnce(...))`** (PR P-5; VERDICTS-93 §4.4). It runs at most once, so a closure may move a capture out, a named closure is passed `g`, and the result of `opt.as_ref().filter(…)` borrows the option alone. A closure that holds a reference fills the slot since P4-1 (v0.2.91, `BORROW_CHECKER_COMPLETENESS.md` §7); from S-1 (v0.2.81) until P-5 the callback was lent, `&mut Impl(FnMut(...))`, because it could not (E0909).
+- **A reference to a closure is not a closure:** `&mut g` at a by-value callable slot is E0914. At the last use of `g` it says "pass `g`", which `yo fix` applies; anywhere else (a later use, a loop, a parameter) moving `g` would only become E0901, so it carries no repair and names the closure that calls `g`, `{ &mut g }(v) => g.*(v)`. Rust's `&mut F: FnMut` has no counterpart.
 - After this, `xs.iter().map(x => (x.* * i32(2)))` is Rust's `|x| *x * 2`, and `.filter(x => (x.*.* > i32(1)))` is Rust's `|x| **x > 1`. The double star stops being a Yo oddity and becomes the one a model already knows.
 - To file (S3, diagnostics): a type error inside an adapter's closure is reported as E0610 `No method "collect" on IterMap(…)` (a5; the real error is `x.* * i32(2)` at `x : &&i32`).
 
@@ -164,7 +165,7 @@ One table in the compiler, read by E0401, E0610 and the module-not-found path, a
 
 ### 3.8 `Stream`'s combinators live on `StreamExt` (row 15)
 
-Filed 2026-12-10 by GCM-3 (`plans/backlog/GENERIC_CONTRACT_MODEL.md`, "The error"); no release.
+Filed 2026-12-10 by GCM-3 (`plans/reference/GENERIC_CONTRACT_MODEL.md`, "The error"); no release.
 `Stream`'s combinators are an inherent blanket impl over `S <: Stream`, and `Iterator`'s are another
 that defines the same names. The coherence rule for inherent blanket impls was narrowed for them
 (the Fable consult `BLANKET_IMPL_BOUNDS` §3, amended 2026-12-10): two such impls over unrelated bounds may share
@@ -231,7 +232,7 @@ The doc named the traits and their methods; the shapes not named are Rust's, and
 | `json`/`toml` `parse`/`stringify` | serde's `from_str`/`to_string` | D2: one verb pair for every text format |
 | `BigNat`, `std/big-nat` | `num_bigint::BigUint` (a crate) | The domain's name: a natural has no sign and no width (`Uint` names a storage convention); `BigInt` stays free for a signed type, `Nat` for the proof kernel's declarations (PROOF_KERNEL K1) |
 | `BTreeMap` | `BTreeMap` | Same name and order; it is a sorted array today (O(n) insert). Say so in its doc until it is a tree |
-| `f : &mut Impl(FnMut(...))` on the `Option`/`Result` combinators and the iterator consumers; a named closure is passed `&mut g`; the closure cannot move a capture out | `F: FnOnce` by value | A closure that holds a reference cannot be moved into a by-value slot (E0909) until closures are first-class (P4). Inline call sites read as Rust's. Temporary: PR P-5 |
+| `f : &mut Impl(FnMut(...))` on std's lent callbacks (`retain`, `sort_by`, `RefCell.with`, `Once.call_once`, the `*_lazy` loggers); a named closure is passed `&mut g` | `F` by value; a reused closure is passed `&mut g` | A reference to a closure implements no call trait in Yo, so a by-value slot could not take a closure the caller keeps. Inline call sites read as Rust's. The `Option`/`Result` combinators and the `Iterator` consumers are by value (PR P-5), where a closure used again is passed as `{ &mut g }(v) => g.*(v)` |
 
 ## 5. PR plan
 
@@ -250,7 +251,7 @@ Order inside a release is top to bottom. Every PR: `check ./src`, `check ./std`,
 | P-2 | v0.2.85–v0.2.87 (census and order: §5.1) | §3.3: `&str` parameters by module group (string, encoding, http/url, regex, cli/log, process/env), `Borrow`, `ToPath`; `push_string` deleted | S-0's repair, S-5 | per group |
 | P-3 | v0.2.91, if N2 landed (slipped from v0.2.90, where N2 did not land) | §3.2 stage 2 and the slice views of §3.5 | N2 (collections of references) | origins corpus rows for views |
 | P-4 | built: rows 14 (v0.2.88), 13 and 8 (v0.2.91) | row 13 with IO-1c (§3.9); row 14; row 8 when a consumed holder can return its origin | IO-1c; the parity item | — |
-| P-5 | v0.2.92 (moved from v0.2.91: the seed must carry P4-1, and v0.2.91 is the first release that does) | the `Option`/`Result` callback slots become `f : Impl(FnOnce(...))` by value (§3.1; VERDICTS-93 §4.4); the class-D row of §4 is deleted; decide by-value `F` for the iterator consumers | `BORROW_CHECKER_COMPLETENESS.md` §7 P4-1 in the seed | the S-1 pins flip; `closure-fnonce-by-value` and its negative rows; `option-result-combinators`, `iterator-combinators`, `prelude` |
+| P-5 | built (branch `v0293/p5`; it builds with the v0.2.91 seed, the first with P4-1) | the 25 `Option`/`Result` callback slots are `f : Impl(FnOnce(...))` by value (§3.1; VERDICTS-93 §4.4); the class-D row of §4 now names the other lent callbacks only; `&mut g` at a by-value callable slot is E0914, with a `yo fix` repair where it is the last use of `g`. The follow-up (branch `v0293/p5-iter`, stacked) takes the 13 `Iterator` consumers' `f : F` by value, and E0901 on a moved closure names the closure that calls it | `BORROW_CHECKER_COMPLETENESS.md` §7 P4-1 in the seed | the S-1 pins flip; `closure-fnonce-by-value` and its negative rows; `option-result-combinators`, `iterator-combinators`, `prelude`; cli-cases `fix-passes-a-lent-closure-by-value`, `fix-keeps-a-reused-lent-closure` |
 | L-1 | first post-VBD language item (v0.2.83); the keystone of [`ERRORS_AS_VALUES`](../reference/ERRORS_AS_VALUES.md) (its E-1) | Q1: the `try(expr)` builtin (`.Err(e)` returns `.Err(From.from(e))` from the enclosing `fn`, `.None` returns `.None`); not a macro, not `?`. Scope added by ERRORS_AS_VALUES (VERDICTS-94 §6): inside a closure or an `io.async` body `try` returns from that body; `try` on `Option`; the error conversion through `From` by value | S-1 (`From` by value) | seed split: the builtin lands first, the std and `src/` uses after the seed carries it; `option-result-combinators`, an error-propagation test file, `yo explain` |
 
 Why S-1 to S-4 go into v0.2.81 and not later: they are small (under 100 `src` sites each except the renames), they are what the pack and the docs teach, and v0.2.81 already rewrites the same pages for `Display`/`Debug`. Why P-1 and P-2 wait: each is a tree-wide call-site sweep, and v0.2.81–82 need quiet call sites while implicit dup and drop are deleted.
