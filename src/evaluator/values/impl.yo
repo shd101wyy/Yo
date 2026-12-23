@@ -96,7 +96,7 @@ pragma(Pragma.AllowUnsafe);
   visibility_report_enabled
 } :: import("./type-trait-methods.yo");
 { reject_clauseless_member_function, reject_observer_member_form, register_impl_variance_task, inherited_contract_for } :: import("../builtins/contracts.yo");
-{ is_origin_kind, is_static_origin, some_t_bounds, FuncMeta, TypeValue, TypeValueNode, t_refine_inner, no_types, no_flags, shared_list, SharedList, fn_param_mut_ref_at, fn_param_by_value_at, slot_pointee_at, t_slot_pointee, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_result_is_ref, fn_result_origin_names, fn_param_slots, fn_param_in_result_origin, t_slot_is_borrow, t_origin_kind, t_origin_named, t_reference_with_origin, t_maybe_sized_kind, is_maybe_sized_kind, fn_result_slot, fn_result_composite_origin_names, fn_param_pointee_in_result_origin, t_slot_is_by_value, trait_t_body, no_labels, t_slot_origin_names, origin_names_contain, t_origin_elided } :: import("../../types/definitions.yo");
+{ t_origin_of_argument, origin_argument_mark, origins_in_order, is_origin_kind, is_static_origin, some_t_bounds, FuncMeta, TypeValue, TypeValueNode, t_refine_inner, no_types, no_flags, shared_list, SharedList, fn_param_mut_ref_at, fn_param_by_value_at, slot_pointee_at, t_slot_pointee, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_result_is_ref, fn_result_origin_names, fn_param_slots, fn_param_in_result_origin, t_slot_is_borrow, t_origin_kind, t_origin_named, t_reference_with_origin, t_maybe_sized_kind, is_maybe_sized_kind, fn_result_slot, fn_result_composite_origin_names, fn_param_pointee_in_result_origin, t_slot_is_by_value, trait_t_body, no_labels, t_slot_origin_names, origin_names_contain, t_origin_elided } :: import("../../types/definitions.yo");
 { type_to_string, type_key_epoch, bump_type_shape_epoch } :: import("../../types/string.yo");
 { t_unit, t_type, t_some_t, t_some_t_of_kind, t_usize, register_some_binder_kind, clear_some_binder_kind, generate_some_type_id, enum_phantom_positions } :: import("../../types/creators.yo");
 { is_some_type, is_function_type, is_type_hierarchy_type, is_future_trait_type, is_fn_trait_type, cell_handle_view, is_type_parameter_type } :: import("../../types/guards.yo");
@@ -6612,6 +6612,18 @@ _with_origins_mapped :: (fn(ty : &TypeValue, map : &_OriginNameMap, depth : u32,
     if(is_static_origin(ty), {
       return(Option(TypeValue).Some(Rc.clone(ty)));
     });
+    match(
+      origin_argument_mark(ty),
+      .Some(mark) => {
+        (mi : usize) = usize(0);
+        while(mi < map.names.len(), mi = (mi + usize(1)), {
+          if(map.names(mi) == mark, {
+            return(Option(TypeValue).Some(Rc.clone(map.origins(mi))));
+          });
+        });
+      },
+      .None => ()
+    );
     if(names.is_empty(), {
       return(Option(TypeValue).Some(Rc.clone(map.elided)));
     });
@@ -6675,8 +6687,9 @@ _list_with_origins_mapped :: (fn(ts : &SharedList(TypeValue), map : &_OriginName
 });
 /// The type of field `label` of `holder` (a struct instance or a tuple) as a
 /// part of that value: a struct's field types name their constructor's own
-/// origin parameters (`all : ArrayList(&(T, p))` in `Seen(p)`), which the
-/// instance binds by position (`Seen(n)`: `ArrayList(&(T, n))`). A field type
+/// origin parameters (`all : ArrayList(&(T, p))` in `Seen(p)`) and mark the
+/// origins of its type parameters (`t_origin_of_argument`), and the instance
+/// binds both by position (`Seen(n)`: `ArrayList(&(T, n))`). A field type
 /// `_with_origins_mapped` cannot rewrite is read as it is written.
 _field_type_at_instance :: (
   fn(
@@ -6710,6 +6723,20 @@ _field_type_at_instance :: (
           },
           .None => ()
         );
+      }, {
+        own := ArrayList(TypeValue).new();
+        origins_in_order(&arg, &mut own, u32(0));
+        (k : usize) = usize(0);
+        while(k < own.len(), k = (k + usize(1)), {
+          match(
+            origin_argument_mark(&t_origin_of_argument(i, k)),
+            .Some(mark) => {
+              map.names.push(mark);
+              map.origins.push(Rc.clone(own(k)));
+            },
+            .None => ()
+          );
+        });
       }),
       .None => ()
     );
