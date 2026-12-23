@@ -1,0 +1,259 @@
+//! The lowering of branches, loops and exits
+//! (`src/evaluator/lir-build/control.yo`, plans/backlog/LOWERED_IR.md §5.4).
+//!
+//! Each program of `tests/lir/dump/control/` is evaluated in this process
+//! with the builder on, and the dump of its lowered bodies, in the order the
+//! file defines them, is compared with the golden beside it
+//! (`<name>.yo`, `<name>.lir`). The validator must accept every body, and
+//! no body of a program may be left out: a head no family lowers fails the
+//! test by its name.
+//!
+//! Five more goldens, `refused-<shape>.lir`, are bodies built by hand. Each
+//! has one branch or jump that a lowering of these forms could be tempted to
+//! emit and that is none of the three kinds of target of §5.4. The validator
+//! must refuse each, under rule V2 and for that one statement.
+//!
+//! To write the goldens again: `YO_LIR_RECORD=1 yo test <this file>`, then
+//! read the difference.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Path } :: import("std/path");
+fs_file :: import("std/fs/file");
+{ println } :: import("std/fmt");
+{ assert } :: import("std/assert");
+{ env } :: import("std/env");
+{ parse } :: import("../../src/parser.yo");
+{ mm_eval_entry_exprs, mm_preload_prelude, mm_resolve_entry_abs, resolve_std_path } :: import("../../src/module-manager.yo");
+{ Token, TokenData, TokenKind, empty_token_text } :: import("../../src/token.yo");
+{ t_bool, t_unit } :: import("../../src/types/creators.yo");
+{ Body, BodyBuilder, BodyKey, BodyKind, Label, LocalKind, Operand, Phase, PlaceId, RegionKind, Rvalue, Stmt, prov, token_position } :: import("../../src/lir/body.yo");
+{ dump_body } :: import("../../src/lir/dump.yo");
+{ validate, rule_name } :: import("../../src/lir/validate.yo");
+{ LirMode, lir_set_mode, lir_keep_bodies, lir_take_bodies, lir_report } :: import("../../src/evaluator/lir-build/build.yo");
+_DIR :: "tests/lir/dump/control";
+/// Evaluate `<name>.yo` with the builder on. Returns the dumps of its bodies
+/// in source order, or the first reason there is none.
+_dumps :: (fn(name : &(str, static), io : Io) -> Result(String, String))({
+  std_path := resolve_std_path();
+  lir_set_mode(LirMode.Off);
+  if(!mm_preload_prelude(&std_path, false, io).unwrap_or(false), {
+    return(.Err(String.from("the prelude does not evaluate")));
+  });
+  path := `${_DIR}/${name}.yo`;
+  text := io.await(fs_file.read_to_string(Path.new(path.as_str()), io)).expect("a program is not readable (the cwd must be the repo root)");
+  exprs := match(parse(&text, &path), .Ok(parsed) => parsed, .Err(e) => return(.Err(`${path}: ${e.*}`)));
+  lir_set_mode(LirMode.All);
+  lir_keep_bodies(true);
+  outcome := mm_eval_entry_exprs(&mm_resolve_entry_abs(&path, &std_path), &std_path, &exprs);
+  lir_set_mode(LirMode.Off);
+  lir_keep_bodies(false);
+  bodies := lir_take_bodies();
+  match(
+    outcome,
+    .Ok(o) => if(!o.ok, {
+      return(.Err(`${path} does not evaluate`));
+    }),
+    .Err(e) => return(.Err(`${path}: ${e.*}`))
+  );
+  mut(text_out) := String.new();
+  (mut(i) : usize) = usize(0);
+  while(i < bodies.len(), i = (i + usize(1)), {
+    if(token_position(&bodies(i).key.at).starts_with(path.as_str()), {
+      found := validate(&bodies(i), Phase.Built);
+      (mut(k) : usize) = usize(0);
+      while(k < found.len(), k = (k + usize(1)), {
+        text_out.push_str(`REFUSED ${rule_name(found(k).rule)}: ${found(k).message}\n`.as_str());
+      });
+      text_out.push_str(dump_body(&bodies(i)).as_str());
+      text_out.push_str("\n");
+    });
+  });
+  .Ok(text_out)
+});
+/// The golden `<name>.lir`, written from `text` first when `YO_LIR_RECORD`
+/// is set; empty when there is none.
+_golden :: (fn(name : &str, text : &String, io : Io) -> String)({
+  path := `${_DIR}/${name}.lir`;
+  if(env.var("YO_LIR_RECORD").is_ok(), {
+    io.await(fs_file.write_string(Path.new(path.as_str()), text.as_str(), io)).expect("the golden is not writable");
+  });
+  io.await(fs_file.read_to_string(Path.new(path.as_str()), io)).unwrap_or(String.new())
+});
+/// Compare the dumps of `<name>.yo` with its golden; the difference is
+/// printed. Returns whether they are the same and `bodies` bodies were
+/// lowered.
+_same :: (fn(name : &(str, static), bodies : usize, io : Io) -> bool)({
+  text := match(
+    _dumps(name, io),
+    .Ok(t) => t,
+    .Err(why) => {
+      println(why);
+      return(false);
+    }
+  );
+  count := (text.split("body ").count() - usize(1));
+  same := ((text == _golden(name, &text, io)) && (count == bodies) && !text.contains("REFUSED"));
+  if(!same, {
+    println(`---- ${name}: ${count} bodies, ${bodies} expected ----`);
+    println(&text);
+    println(lir_report());
+  });
+  same
+});
+test("lir control: a `cond` stores its value in each arm and leaves for the end", {
+  assert(_same("cond", usize(8), io), "cond.lir differs");
+});
+test("lir control: a `while` is a test, an arm, a step and a back edge", {
+  assert(_same("while", usize(5), io), "while.lir differs");
+});
+test("lir control: the second operand of `&&` and `||` is an arm of its own", {
+  assert(_same("short-circuit", usize(7), io), "short-circuit.lir differs");
+});
+test("lir control: `return` stores its value, drops, ends the storage and leaves; `panic` diverges", {
+  assert(_same("exits", usize(6), io), "exits.lir differs");
+});
+// ---------------------------------------------------------------------------
+// The shapes the validator refuses
+// ---------------------------------------------------------------------------
+/// A target that is none of the three kinds of §5.4.
+Shape :: enum(
+  /// The test of a `cond`, in its own block, branches straight into the arm.
+  OutOfTheTestIntoTheArm,
+  /// An arm ends by jumping into the arm after the next test.
+  IntoASiblingArm,
+  /// A jump back to a block that is no loop.
+  BackToABlock,
+  /// A jump past the first statement after the arm.
+  PastTheNextStatement,
+  /// A branch into a region that is a block and not an arm.
+  IntoABlock
+);
+derive(Shape, Copy, Clone, Eq(Shape));
+_tok :: (fn(row : u32) -> Token)(
+  Rc.new(TokenData(kind : TokenKind.Identifier, value : empty_token_text(), row : (row - u32(1)), column : u32(0), character : u32(0), module_path : Rc.new(String.from("refused.yo")), input : empty_token_text()))
+);
+/// `_0 = ()` at line `row`.
+_store :: (fn(b : &mut BodyBuilder, row : u32) -> unit)({
+  value := b.add_const(usize(row), &t_unit(), String.from("()"));
+  result := b.place_of(u32(0));
+  _s := b.assign(result, Rvalue.Use(operand : Operand.Const(id : value)), prov(usize(row), &_tok(row)));
+});
+_branch :: (fn(b : &mut BodyBuilder, on : PlaceId, yes : Label, no : Label, row : u32) -> unit)({
+  mut(labels) := ArrayList(Label).new();
+  labels.push(yes);
+  labels.push(no);
+  _s := b.branch(Operand.Copy(place : on), &labels, prov(usize(row), &_tok(row)));
+});
+_return :: (fn(b : &mut BodyBuilder, row : u32) -> unit)({
+  _s := b.push(Stmt.Return, prov(usize(row), &_tok(row)));
+});
+_refused :: (fn(shape : Shape) -> Body)({
+  mut(b) := BodyBuilder.new(BodyKey(root : usize(1), at : _tok(u32(1)), instance : String.new()), String.from("refused"), BodyKind.Function, &t_unit(), &_tok(u32(1)));
+  a := b.add_local(LocalKind.Param, &t_bool(), .Some(String.from("a")), &_tok(u32(1)));
+  on := b.place_of(a);
+  entry := b.new_label();
+  end := b.new_label();
+  match(
+    shape,
+    .OutOfTheTestIntoTheArm => {
+      _whole := b.open_region(RegionKind.Block);
+      _test := b.open_region(RegionKind.Block);
+      _branch(&mut b, on, entry, end, u32(2));
+      _t := b.close_region();
+      _arm := b.open_region(RegionKind.Arm);
+      b.bind(entry);
+      _store(&mut b, u32(3));
+      _return(&mut b, u32(3));
+      _a := b.close_region();
+      _w := b.close_region();
+      b.bind(end);
+    },
+    .IntoASiblingArm => {
+      next := b.new_label();
+      second := b.new_label();
+      _whole := b.open_region(RegionKind.Block);
+      _branch(&mut b, on, entry, next, u32(2));
+      _arm := b.open_region(RegionKind.Arm);
+      b.bind(entry);
+      _store(&mut b, u32(3));
+      _j := b.jump(second, prov(usize(3), &_tok(u32(3))));
+      _a := b.close_region();
+      b.bind(next);
+      _branch(&mut b, on, second, end, u32(4));
+      _arm2 := b.open_region(RegionKind.Arm);
+      b.bind(second);
+      _store(&mut b, u32(5));
+      _return(&mut b, u32(5));
+      _a2 := b.close_region();
+      _w := b.close_region();
+      b.bind(end);
+    },
+    .BackToABlock => {
+      head := b.new_label();
+      _store(&mut b, u32(2));
+      _whole := b.open_region(RegionKind.Block);
+      b.bind(head);
+      _branch(&mut b, on, entry, end, u32(3));
+      _arm := b.open_region(RegionKind.Arm);
+      b.bind(entry);
+      _store(&mut b, u32(4));
+      _j := b.jump(head, prov(usize(4), &_tok(u32(4))));
+      _a := b.close_region();
+      _w := b.close_region();
+      b.bind(end);
+    },
+    .PastTheNextStatement => {
+      later := b.new_label();
+      _whole := b.open_region(RegionKind.Block);
+      _branch(&mut b, on, entry, end, u32(2));
+      _arm := b.open_region(RegionKind.Arm);
+      b.bind(entry);
+      _j := b.jump(later, prov(usize(3), &_tok(u32(3))));
+      _a := b.close_region();
+      b.bind(end);
+      _store(&mut b, u32(4));
+      b.bind(later);
+      _store(&mut b, u32(5));
+      _w := b.close_region();
+    },
+    .IntoABlock => {
+      _whole := b.open_region(RegionKind.Block);
+      _branch(&mut b, on, entry, end, u32(2));
+      _inner := b.open_region(RegionKind.Block);
+      b.bind(entry);
+      _store(&mut b, u32(3));
+      _return(&mut b, u32(3));
+      _i := b.close_region();
+      _w := b.close_region();
+      b.bind(end);
+    }
+  );
+  _store(&mut b, u32(9));
+  _return(&mut b, u32(9));
+  b.finish()
+});
+/// Whether the validator refuses `shape` under V2, once and under no other
+/// rule, and the refusal with the body's dump is the golden `<name>.lir`.
+_is_refused :: (fn(name : &(str, static), shape : Shape, io : Io) -> bool)({
+  body := _refused(shape);
+  found := validate(&body, Phase.Built);
+  mut(text) := String.new();
+  (mut(i) : usize) = usize(0);
+  while(i < found.len(), i = (i + usize(1)), {
+    text.push_str(`REFUSED ${rule_name(found(i).rule)}: ${found(i).message}\n`.as_str());
+  });
+  text.push_str(dump_body(&body).as_str());
+  same := ((found.len() == usize(1)) && (rule_name(found(usize(0)).rule) == "V2") && (text == _golden(name, &text, io)));
+  if(!same, {
+    println(`---- ${name} ----`);
+    println(&text);
+  });
+  same
+});
+test("lir control: a target that is none of the three kinds of LOWERED_IR §5.4 is refused", {
+  assert(_is_refused("refused-test-into-arm", Shape.OutOfTheTestIntoTheArm, io), "a test may not branch out of its block into the arm");
+  assert(_is_refused("refused-sibling-arm", Shape.IntoASiblingArm, io), "an arm may not jump into another arm");
+  assert(_is_refused("refused-back-to-block", Shape.BackToABlock, io), "only a loop is entered backwards");
+  assert(_is_refused("refused-past-next", Shape.PastTheNextStatement, io), "a jump may not skip the statement after the arm");
+  assert(_is_refused("refused-into-block", Shape.IntoABlock, io), "a branch enters an arm, not a block");
+});
