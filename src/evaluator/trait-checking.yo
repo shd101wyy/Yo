@@ -114,6 +114,8 @@ pragma(Pragma.AllowUnsafe);
   fn_static_origin_excess,
   impl_bound_origin_tie,
   impl_associated_type_at,
+  open_pattern_query_begin,
+  open_pattern_query_restore,
   associated_type_origin_excess,
   associated_type_wanted_at_call,
   type_origin_names,
@@ -2727,6 +2729,16 @@ check_self_constraints_violation_msg :: (
   );
   Option(ImplRuleViolation).None
 });
+/// `type_implements_trait_bool` for an associated type as an impl spells it,
+/// over the impl's own type parameters: a generic impl covers `W(T)` for a `T`
+/// that stays open. A pending impl is not evaluated under the open query,
+/// which leaves out the durable registrations of a match.
+_impl_item_implements :: (fn(item : &TypeValue, plain : &TypeValue, env : &Environment, ensures(!r || match(plain, Rc(.Unit) => false, _ => true))) -> (r : bool))({
+  was := open_pattern_query_begin();
+  holds := type_implements_trait_bool(item, plain, env);
+  open_pattern_query_restore(was);
+  holds
+});
 /// Whether the associated type `given_ty` of an impl meets `bound`, one of
 /// the bounds its trait puts on it, both read at the impl
 /// (`_check_associated_type_bounds`, values/impl.yo): it implements the
@@ -2745,7 +2757,7 @@ associated_type_bound_violation_msg :: (
     _ => (Rc.clone(bound), no_labels(), no_types())
   );
   shown := type_to_string(given_ty);
-  if(!type_implements_trait_bool(given_ty, &plain, env), {
+  if(!_impl_item_implements(given_ty, &plain, env), {
     trait_name := match(bound, Rc(.TraitT({ name : tn })) => tn.clone(), _ => String.new());
     // An instance of a type constructor may have no name of its own; the text
     // before its arguments is the constructor's.
@@ -2758,7 +2770,7 @@ associated_type_bound_violation_msg :: (
       },
       _ => ()
     );
-    if(!type_implements_trait_bool(given_ty, &plain, env), {
+    if(!_impl_item_implements(given_ty, &plain, env), {
       return(_coded_violation(`\`${shown}\` does not implement it.`, E_TRAIT_NOT_IMPLEMENTED));
     });
   });
@@ -2766,8 +2778,11 @@ associated_type_bound_violation_msg :: (
   while(i < labels.len(), i = (i + usize(1)), {
     label := labels.get_cloned(i).unwrap_or(String.new());
     want := wanted.get(i).unwrap_or(Rc.new(TypeValueNode.Unit));
+    was := open_pattern_query_begin();
+    read := trait_associated_type(given_ty, bound, &label, env);
+    open_pattern_query_restore(was);
     given := match(
-      trait_associated_type(given_ty, bound, &label, env),
+      read,
       .Some(t) => t,
       .None => return(_coded_violation(`the \`${label}\` of \`${shown}\` cannot be read here.`, E_TRAIT_NOT_IMPLEMENTED))
     );
