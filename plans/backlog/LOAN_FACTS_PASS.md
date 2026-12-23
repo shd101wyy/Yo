@@ -423,12 +423,21 @@ union where paths meet and iterated to a fixpoint over a loop's back edge.
 - **H2.** A flow `a → b` at `s` adds `H(a, s)` to `b` after `s`. The flows of one step are applied to a fixpoint,
   so a chain through a call's fresh variables is one step.
 - **H3, kill of contents.** An `assign` to a whole local `l` first empties each class of `l`'s positions **when no
-  other member's local is live at that step and no member is named**. Otherwise the class keeps what it has (a
+  member's local is live on entry to that step, the assigned local among them (it is live there only when the
+  step reads it), and no member is named** (ruling of 2026-12-24; it read "no other member's local": a step that
+  reads the local it assigns, `cur = ref(&mut, cur.*.next)`, gives the new value what the old one held, and
+  `derive` has no row for a flow from a variable to itself. Tests: "H3 with an equality empties a class only when
+  no member is live", "a list walk through one mutable reference keeps what the cursor held"). Otherwise the class keeps what it has (a
   weak update). The condition is what makes an equality sound: `t := &mut h` puts `h`'s position and `t`'s
   pointee position in one class, and `h = …` while `t` is live is a conflict anyway; once `t` is dead its view
   cannot be read. This is `a7` and the positive row `closure-push-capture-then-clear`.
 - **H4, kill of a loan.** An `assign` to a whole local `l` removes, from every class, each loan whose place is
   rooted at `l` and crosses a `deref-ref`: the reference it went through is gone. This is `a3` and `e1`.
+
+Within one step: the flows read what the classes hold on entry; H3 empties; H1 and H2 add; H4 is last, so a loan
+the step makes through the local it assigns is gone too (`cur = ref(&mut, cur.*.next)`), as in rustc (ruling of
+2026-12-24; tests: "H4 ends a loan through a reference that is assigned whole", "a list walk through one mutable
+reference keeps what the cursor held").
 
 **A loan is live** at `s` when it is in `H(C, s)` for a class `C` that is live at `s`.
 
@@ -469,10 +478,28 @@ above. The first pass may only accept.
   loan of `r` itself, which `&r` makes (class P). A user `Drop` may write through a `&mut` it holds, so its drop is
   deep (rustc's E0713). rustc's third depth, for a `Box`, is not needed: the normal form has already folded
   `deref-own` into the handle.
+
+  **A union** (ruling of 2026-12-24). `derive` marks a field step of a union in the facts (`place_type` gives the
+  type; the solver reads none). Two paths that part at marked steps of one place overlap, whatever follows: the
+  access is judged as an access of the union itself, with `rest` the loan's steps after the union. The same field
+  of a union goes on to the next step, as a struct's does (rustc's rule). Test: "two fields of one union overlap".
+
+  **A raw pointer** (ruling of 2026-12-24). An access whose path crosses a `deref-raw` is a deep read of the path
+  before that step, and never a write. Test: "an access through a raw pointer reads the pointer".
 - **C1, conflict.** At every step, for every access and every live loan that overlaps it: a `&mut` loan conflicts
-  with every access; a `&` loan with an `assign`, `move`, `drop`, `storage_dead`, `ref(&mut)` and an activation. A
-  loan does not conflict with its own `ref` step or its own activation. E0911, or **E0910** when every class that
-  holds the loan live belongs to an operand temp of the `call` or `aggregate` being evaluated (decision 28).
+  with every access; a `&` loan with an `assign`, `move`, `drop`, `storage_dead`, `ref(&mut)` and an activation. The
+  flow-sensitive pass judges a loan at its own `ref` step like any other: one that is held there was made by an
+  earlier turn of a loop (`while(c, { v.push(&mut x) })` is E0911). The lazy pass, where every loan is held at
+  every step, does not judge a loan at its own `ref` step unless the step is in a loop region. A loan never
+  conflicts with its own activation. (Ruling of 2026-12-24; it read "a loan does not conflict with its own `ref`
+  step or its own activation". Test: "a loan is judged at its own ref inside a loop, where an earlier turn made
+  it".) E0911, or **E0910** when every class that
+  holds the loan live belongs to an operand temp of the `call` or `aggregate` being evaluated (decision 28). A
+  temporary that only a `ref` filling an operand temporary of that call reads counts as one of its operands: a
+  literal lent by `&` to the call is the same shape whether or not it has drop glue, and both report E0910; when
+  the `ref` is kept after the call it is E0911. The clause changes which code is reported and never whether a
+  body is accepted. (Ruling of 2026-12-24. Test: "E0910 when only operand temporaries of the call or aggregate
+  hold the loan".)
 - **C2, two-phase** (decision 28, P9). A `&mut` operand's `ref` step is checked as a `ref(&)`, and its loan counts
   as a `&` loan until its `call` step, where its activation is a deep write of its place. The operands of that call are
   live there, so a loan an operand's value carries is live at the activation, and one whose last use was an
@@ -496,17 +523,36 @@ Checked wherever a flow or `H2` puts something into a class with a named member 
 - **N3.** `static` is a named origin nothing is `known` to be inside: any placeholder is E0923, any loan E0912.
 - **N4.** A `bound` variable takes only loans of its places: otherwise E0923.
 
-A local whose storage ends while a loan of it is live is C1 at the `storage_dead` (E0911, Rust's E0597).
+A local whose storage ends while a loan of it is live is C1 at the `storage_dead` (E0911, Rust's E0597), unless
+every class that holds the loan live there is one N2 or N3 judges: the loan was refused where it entered that
+class, and the storage's end is the same violation (`return(&local)` is one E0912). With N2 switched off the
+exception is off too. The exception also covers the `drop` of the whole local that stands directly before its
+`storage_dead` (between them only other drops and storage ends, which is how §4.4 orders a scope's end; for a
+by-value parameter, which has no `storage_dead`, up to the `return`): the drop and the end of the storage are one
+event for the reader, and `return(&s)` of a `String` local is one E0912. Two conditions hold it in: the drop is
+of the whole local, so a drop of a field is judged; and every class that holds the loan live there is one N2 or
+N3 judged, so a loan that any other class holds is still C1 at the drop. (Rulings of 2026-12-24. Tests: "N2, a
+loan of the frame's storage may not reach a named origin", "the end of a local's storage is not a second entry
+for a loan N2 refused".)
 
 ### 5.5 Calls and suspensions
 
-- **Rule 3** (decision 18): no loan of a place rooted at a `global-mut` local may be live across a `call` step
-  (live after it). E0911.
+- **Rule 3** (decision 18): no loan of a place rooted at a `global-mut` local may be live after a `call` step,
+  whatever its callee, or after a `drop` step, whose glue may run a user `Drop` that names the global. E0911.
+  (Ruling of 2026-12-24; it read "live across a `call` step (live after it)". Today's checker accepts the `drop`
+  form, an expected `hole` row. Test: "rule 3, no loan of a mutable global is live after a call or a drop".)
 - **Rule 4**: at a `suspend(await)` no live loan may be rooted at a `global-mut` local or have crossed a
   `deref-own(Rc|Arc)` step (kept as a flag of the loan when the path is cut). E0911.
 - **G6** ([`GENERATORS`](../reference/GENERATORS.md); [`COROUTINES`](../reference/COROUTINES.md) C6): at a
-  `suspend(yield)` no live loan may be rooted at a local of the generator's body, at a by-value capture, or at a
-  `global-mut` local, or cross the deref of a `&mut` capture (E0942, the code `builtins/gen.yo` raises). A
+  `suspend(yield)` no live loan may be rooted at a `global-mut` local, or be of the frame's storage: a place
+  rooted at a local of the body, a by-value capture included, whose path crosses no `deref-ref`. In a `coro`
+  body (`Body.kind`) a loan whose first `deref-ref` is a `&mut` is refused as well (C6); in a `gen` body it may
+  be held (G6). E0942, the code `builtins/gen.yo` raises. (Ruling of 2026-12-24; it read "rooted at a local of
+  the generator's body, at a by-value capture, or at a `global-mut` local, or cross the deref of a `&mut`
+  capture", which was wrong for a `gen`: `_is_frame_place` takes a `&mut` binding for a frame place only in a
+  `coro`, and `gen-walk-mut-capture-twice` is accepted. Tests: "G6, no loan of the frame's storage is live across
+  a yield", "a reborrow through a mutable capture is held across a gen's yield (G6) and not across a coro's
+  (C6)".) A
   two-phase receiver reserved before a `yield` in its arguments is such a live loan, so "no two-phase receiver in
   a `coro`" needs no rule. In a `coro`, no class that is live across the `yield` may hold the placeholder of a
   per-resume origin (C16: one rigid origin for the parameter and one for the value of each `yield` expression).
