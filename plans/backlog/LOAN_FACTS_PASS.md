@@ -2,9 +2,11 @@
 
 **Status: DESIGN, 2026-12-23, not built. This is step B0 of
 [`VERDICTS-130`](../verdicts/VERDICTS-130-the-borrow-checker-and-a-loan-facts-pass.md) §5 (v0.2.94). B1 (the fact
-builder, behind a knob) and B2 (the solver) build it in v0.3.1, B3 runs it nightly beside the checker, and it decides
-nothing before B4. B0's gate, the adviser's verdict, was passed on 2026-12-23: accept with twelve corrections, all
-applied in this text (§10 says where).** Registry row: `LOAN_FACTS_PASS.B0`.
+builder, behind a knob) and B2 (the solver) build it in v0.2.95, B3 runs it beside the checker on every develop
+battery, and it decides nothing before B4, which is v0.2.96 (the second amendment below; until 2026-12-23 these were
+v0.3.1, nightly, and the first theme after v0.3.3). B0's gate, the adviser's verdict, was passed on 2026-12-23:
+accept with twelve corrections, all applied in this text (§10 says where).** Registry rows: `LOAN_FACTS_PASS.B0`,
+and `LOWERED_IR.L-D8` for the schedule.
 
 > **Amended 2026-12-23 ([`LOWERED_IR`](LOWERED_IR.md) L-D3, §4.3):** B1's builder writes the body tables of the
 > lowered form LIR, and the pass derives its facts from them. Seven things change here, and no rule of §5 or §6:
@@ -17,6 +19,18 @@ applied in this text (§10 says where).** Registry row: `LOAN_FACTS_PASS.B0`.
 > and the checkpoint reports the drop comparison with the line count, for which `YO_DROP_TRACE` lands before it
 > (§8.4); the routed rejections may land first, as their own PR. The step kinds of §3 are a subset of LIR's
 > statements; `check` and the rvalues `prim`, `cast` and `opaque` are LIR's own and the solver reads none of them.
+
+> **Amended 2026-12-23, second time ([`LOWERED_IR`](LOWERED_IR.md) §14, L-D8): the pass comes before v0.3.0.** The
+> maintainer asked for the whole lowered form before v0.3.x. For this file that means, and no rule of §5 or §6
+> changes: B1 and B2 are v0.2.95; B3 is a job of every develop battery, not a nightly one; **B4 is v0.2.96**, with
+> the gate of §8.3's new row; the builder is the directory `src/evaluator/lir-build/` with one file a family of
+> forms, and it lowers each form complete (LIR's `opaque` is not used for a body that does not suspend), so "`build.yo`"
+> below reads as that directory; `scripts/check-loan-facts-kinds.sh` (§4) is `scripts/check-lir-kinds.sh` over
+> `lir-build/kinds.yo`; the routed rejections (§2) and `YO_DROP_TRACE` (§8.2) land first, in v0.2.94, before the
+> builder exists; `src/evaluator/loans/` may import every file of `src/types/` but `env-lookup.yo` and
+> `flowability.yo`, which reach the evaluator. A body's key is its root node with the instance beside it, not a
+> function id (§2, corrected). §12 is new: what happens to an open S1 until B4, and the open S1
+> docs classed.
 
 Touches: VALUES_AND_OWNERSHIP.50, VALUES_AND_OWNERSHIP.25
 
@@ -82,6 +96,14 @@ size, not expressiveness: §8.4. What does not fit, and stays in the evaluator, 
   instantiation, as the checker checks today. The instantiations of a generic impl's method share one function id
   (`SpecializingFunctionInfo.impl_bindings_sig`, `context.yo`). Origins are not part of a specialization's
   identity. A body evaluated twice replaces its facts.
+  **Corrected 2026-12-23 (found by the drop-trace lane, by reading; the coordinator's decision):** a function id
+  cannot join the evaluator's hook with codegen. A concrete body is evaluated under a throwaway function value
+  with a fresh id (`flow_fv` in `calls/function-type.yo`; `dg_fv` and `dgc_fv` in the trials), and a
+  specialization's context holds the original's id. So **the key is the body's root node**, printed
+  `<module>:<row>:<col>#<node>`, **with the instance as a separate field** (the specialization and the impl's
+  generic bindings). `#<node>` is a number of one process, so a row of a ledger names the position and the
+  instance and not the node. `body_key` is a function of `src/lir/body.yo`, and the knob's lines, the drop trace
+  and both ledgers print what it returns. The join over a corpus has not been run yet.
 - **Skipped, and counted in the report:** a compile-time execution (`ctx.ctfe_depth > 0`); a definition-time trial
   of a generic body whose type variables are abstract (its specializations are lowered; checking it uninstantiated
   is the v0.3.1 item `issues/questions/2026-11-17-uninstantiated-std-generic-bodies-escape-every-std-gate.md`, a
@@ -618,7 +640,8 @@ row fails the job.
 | --- | --- |
 | B1 | The rejections of the five owned codes are routed (§2). `YO_BORROW_FACTS=1` over `./src`, `./std` (`check`), `tests/origins/**` and the language tests (`yo test`): every body lowers or is counted under a skip reason of §2; no abort of the builder or of LIR's validator (rules V1 to V7 and V9 to V11 of [`LOWERED_IR`](LOWERED_IR.md) §7: V3 is the place-type check of §4.2, and V7 holds that every `move` or `copy` the builder decides equals the evaluator's own decision for that variable, `consumed_at_token`); `tests/internal/lir-validator.test.yo` refuses one body per rule. `scripts/check-loan-facts-kinds.sh` green. At most 5% of user CPU on `check ./src` with the knob on; nothing measurable with it off. The line count of §8.4 |
 | B2 | Over every file of `tests/origins/unsound/` (1,237 today: 461 accepted, 691 rejected with an owned code, 85 `not-owned`), the rows of `tests/origins/corpus.tsv` (158), the rustc twins (86) and the G6, G7, C6 and C16 rows of `tests/generators/corpus.tsv`: for an accepted row and a row with an owned code the pass's verdict equals the row's `expect`, **or the row is in `DISAGREEMENTS.tsv` as `precision`, `code` or `site`**. The ruling's gate said "equals `expect`" alone; the rows it wants accepted (`a2`, `a3`, `a7`, `e1`) expect a rejection today, and 85 files expect a code the pass does not own. No row of another kind is open. **The ablation run:** with each of H1 to H4, R1, C2, N1 to N4, rules 3 and 4, G6, the old value's save, its deep store and the slot's merge (§5.6) switched off in turn, at least one row changes verdict; a rule no row needs is reported and gets a row before B3 (`tests/generators/model.yo` does this for three rules already) |
-| B3 | As the ruling has it: 14 nights over `./src`, `./std`, the language tests and G-D's programs; both ledgers with no unexplained line |
+| B3 | As the ruling has it: 14 nights over `./src`, `./std`, the language tests and G-D's programs; both ledgers with no unexplained line. *Amended 2026-12-23 ([`LOWERED_IR`](LOWERED_IR.md) §14.5, §14.6):* the second opinion and the drop comparison are jobs of every develop battery from v0.2.95, and what B4 reads is 20 consecutive batteries that span at least 4 days. Develop takes 15 to 40 merges a day, so the batteries see more different inputs than 14 nights of one tree did |
+| B4 (added 2026-12-23) | The pass decides and the checker's tables, look-ahead, loop replay and pins are deleted, in v0.2.96. B2's gate and its ablation hold. `DISAGREEMENTS.tsv` has no open row of kind `hole`, `pass-bug`, `facts-wrong` or `design`, and no `code` or `site` row. Every S1 that §12 made wait has its row in `tests/origins/unsound/` and the pass rejects it. G-A to G-D are green, `a2`, `a3`, `a7` and `e1` are accepted, the `polonius` rows still are. All of that on 20 consecutive develop batteries over at least 4 days. The pass's errors carry the notes the CLI goldens have today (the `site` rows being empty is what shows it). The ruling's cost rule stands: above 10% of `check ./src` the pass stays a CI job. `src/` and `std/` hold no program that only the pass accepts until v0.2.96 is the seed |
 
 ### 8.4 B1's size against the ruling's limit
 
@@ -722,4 +745,58 @@ Counts corrected with it: 1,237 files in `tests/origins/unsound/`, 86 twins.
 
 ## 11. The registry row
 
-`LOAN_FACTS_PASS.B0` in [`DECISIONS.tsv`](../DECISIONS.tsv), check `none` until B2's gate script exists.
+`LOAN_FACTS_PASS.B0` in [`DECISIONS.tsv`](../DECISIONS.tsv), check `none` until B2's gate script exists. The
+schedule and §12's rule are `LOWERED_IR.L-D8`.
+
+## 12. Until the pass decides: what happens to an open S1 (added 2026-12-23)
+
+From the v0.2.93 tag to B4. The rule is `VERDICTS-130.no-new-origin-surface-until-b3` made specific
+([`LOWERED_IR`](LOWERED_IR.md) §14.6). It exists because a fix in the tree checker is code B4 deletes, and
+because the lanes and the build slots it takes are the ones the builder and the solver need.
+
+| Class | The S1 | What is done |
+| --- | --- | --- |
+| **now** | the pass never owns it (§6.6): method resolution, a compile-time value, a contract, `asm`, an internal error; a rule about a signature, a trait or a type | fixed where it is |
+| **wall** | the pass will own it, and a wall that fails closed is a few lines with no new rule | the wall now; B4 lifts it |
+| **lands** | the pass will own it, and a fix is written and READY before the v0.2.94 freeze | it lands; no successor is started. One that misses the freeze waits |
+| **waits** | the pass will own it, and the fix would be a new rule in `origin_of`, `return_check`, the look-ahead, the loop replay, the join table or the capture join | the issue doc, and a row in `tests/origins/unsound/` with its `expect`. It is a known issue in the notes of every release until B4 closes it |
+
+A waiting S1 costs a row, and the row is B2's gate: the pass must reject it, at the line the doc names. A
+`hole` row of `DISAGREEMENTS.tsv` for it is expected, not a finding.
+
+The S1 docs open on develop at `177afb9393` (23; the stem is the file name without its date). "By" is the rule of
+this file that finds it, applied by hand as in §7.
+
+| Stem | Class | By, or why not the pass's |
+| --- | --- | --- |
+| `a-receiver-typed-by-a-type-parameter-is-probed-through-its-instantiation` | now | method resolution |
+| `a-field-or-element-typed-by-a-type-parameter-runs-the-referents-impl` | now | method resolution |
+| `a-compile-time-f32-is-not-rounded-to-f32` | now | a compile-time value |
+| `an-array-constant-of-untyped-integers-keeps-its-i32-elements-in-a-typed-array-slot` | now | a compile-time value and its slot |
+| `a-recursive-generator-with-a-type-parameter-does-not-compile` | now | an internal error and invalid C |
+| `next-on-a-mut-impl-iterator-parameter-is-e1301` | now | an internal error |
+| `self-in-a-struct-fields-default-is-an-empty-type` | now | a compile-time value |
+| `an-asm-out-may-share-an-input-register-and-positions-count-inputs-first` | now | `asm` |
+| `a-member-that-returns-self-may-lend-its-receivers-own-storage` | now | a signature rule (§7 row 2; O7-d of VERDICTS-135) |
+| `an-impls-associated-type-is-not-checked-against-the-traits-bound-on-it` | now | a trait rule (§6.6) |
+| `the-value-of-an-assignment-holds-no-loan` | wall | §7 row 20: `old` is a local (§4.1) |
+| `a-store-through-a-capture-reads-what-a-captured-cell-holds-at-the-literal` | wall | §7 row 21: the slot's class (§5.6) |
+| `a-match-payload-bound-through-a-box-freezes-nothing-in-its-arm` | lands | §7 row 4 |
+| `a-copy-made-in-a-loop-loses-the-back-edges-loan-after-the-loop` | lands | §6.4: the fixpoint over the back edge |
+| `a-reference-to-a-holder-over-static-accepts-a-holder-of-local-references` | lands | `relate` at the call and N3 |
+| `an-element-read-out-of-a-list-is-taken-for-a-static-value` | lands | the call's result position and N3: no root set that can be empty |
+| `a-static-holder-in-a-loop-takes-what-its-source-is-given-later-in-the-loop` | lands | §6.4 and N3 |
+| `a-reference-read-out-of-a-parameters-referent-is-stored-under-another-origin` | lands | §7 row 3 |
+| `a-by-value-holder-parameter-is-returned-under-an-origin-it-does-not-have` | waits, unless a fix is READY by the freeze | §7 row 1: N1 |
+| `a-value-of-one-type-parameter-stored-as-another-is-no-flow-at-the-call` | waits | in the instance's body the positions of `T` and of `U` are two named origins (§4.6), and the store is N1 |
+| `a-closure-called-twice-moves-a-loan-between-its-captures-unseen` | waits | §5.6: the captures' positions are one class with the slot's, so there is no join to repeat |
+| `a-loan-stored-into-a-borrowed-cell-ends-at-the-cells-own-last-use` | waits | §5.1 V2: a class is live while any member's local is, and a `&` to a cell is an equality (§6.2) |
+| `a-mut-in-a-tuple-lent-to-a-call-keeps-the-store-from-its-target` | waits | `relate` on the tuple's type at the call: the `&mut` field's pointee is an equality with the target's position |
+
+Ten are fixed now, two get a wall, six land if READY by the freeze, five wait. The four rows marked "waits"
+with no condition have no test of this file's rules yet: each needs its `unsound/` row, and the last three are
+candidates for a row of the ablation run (§8.3), because the rule that finds each is one this file states and
+nothing has executed.
+
+Not classed: the S1s whose docs are on a lane's branch and not on develop. The coordinator classes each by the
+table when its doc arrives.
