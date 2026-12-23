@@ -829,10 +829,13 @@ impl(
   Iterator(
     Item : &(i32, p),
     next : (fn(self : &mut Self) -> Option(&(i32, p)))(
-      cond(self.done => .None, true => {
-        self.done = true;
-        .Some(self.first)
-      })
+      cond(
+        self.done => .None,
+        true => {
+          self.done = true;
+          .Some(self.first)
+        }
+      )
     )
   )
 );
