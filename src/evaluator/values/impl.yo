@@ -116,6 +116,7 @@ pragma(Pragma.AllowUnsafe);
   ExpectedTypeCtx,
   InheritedContract,
   create_function_body_evaluation_context,
+  enter_default_copy,
   in_def_time_trial,
   set_in_def_time_trial,
   ImplFieldState,
@@ -2554,6 +2555,36 @@ find_matching_generic_impl :: (
       });
     });
     ei = (ei + usize(1));
+  });
+  false
+});
+/// Is `Send` for the nominal `ty` a claim its author wrote
+/// (`unsafe(impl(T, Send()))`, generic or not), and not the compiler's reading
+/// of its fields? Only an impl for `ty`'s own constructor counts: one for a
+/// type variable names no type, and a type that holds a claimed one claims
+/// nothing itself.
+type_send_is_claimed :: (
+  fn(
+    ty : &TypeValue,
+    env : &Environment,
+    // Only a type with a name of its own can carry a claim.
+    ensures(!r || !is_some_type(ty))
+  ) -> (r : bool)
+)({
+  if(is_some_type(ty), {
+    return(false);
+  });
+  send_tt := match(get_trait_type_from_env(env, String.from("Send")), .Some(t) => t, .None => return(false));
+  tid := type_id_or_empty(ty);
+  if(!tid.is_empty() && trait_impl_site_of(&tid, &get_trait_key(&send_tt)).is_some(), {
+    return(true);
+  });
+  bucket := _generic_impl_bucket(&get_base_trait_key(&send_tt));
+  (i : usize) = usize(0);
+  while(i < bucket.len(), i = (i + usize(1)), {
+    if(!is_some_type(&bucket(i).receiver_type_pattern) && try_match_generic_impl(ty, &bucket(i), env, true).is_some(), {
+      return(true);
+    });
   });
   false
 });
@@ -5730,6 +5761,9 @@ _materialize_default_body :: (
     )
   );
   body_ctx := create_function_body_evaluation_context(fn_ty, &body_ctx_fv, env, ctx);
+  // Every `impl` evaluates its own copy: a closure or generator in it is this
+  // copy's, not the one another `impl` made of the same text.
+  enter_default_copy(&mut body_ctx, fn_id);
   // A DEF-time contained-swallow evaluation like _trial_eval_fn_body — the
   // in_def_time_trial flag is set/restored AT THE CALL SITES (a swallowed
   // error returns out of this helper, skipping any in-fn restore).
@@ -9368,7 +9402,7 @@ export(set_type_implements_trait_full_fn, set_register_trait_value_fn, set_check
 export(register_generic_impl, purge_concrete_trait_impls_owned_by, fn_result_origin_wider, _result_origin_roots, impl_bound_origin_tie);
 export(register_negative_generic_impl, find_matching_negative_generic_impl);
 export(try_match_generic_impl);
-export(find_matching_generic_impl);
+export(find_matching_generic_impl, type_send_is_claimed);
 export(get_base_trait_key);
 export(find_methods_from_generic_impls, find_trait_methods_from_generic_impls, _substitute_self_in_method_ty, inherent_blanket_providers);
 export(find_associated_type_from_generic_impls);

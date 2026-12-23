@@ -1,0 +1,463 @@
+//! A strict reader of one JSON text (RFC 8259) into a reused tape.
+//!
+//! The proof kernel reads files nobody vouches for, one record per line and
+//! millions of lines, so this reader allocates nothing per line and forgives
+//! nothing: not a raw control character, an unknown escape, half a surrogate
+//! pair, bytes that are not UTF-8, a leading zero, a comma too many or anything
+//! after the value.
+//!
+//! The tape holds the values in the order they start. A value that contains
+//! others is followed by them, and its `end` is where the next value after it
+//! starts. An object's members are a key (`J_KEY`) and its value.
+{ ArrayList } :: import("std/collections/array-list");
+{ KernelError } :: import("./error.yo");
+J_OBJECT :: u8(0);
+J_ARRAY :: u8(1);
+J_KEY :: u8(2);
+J_STRING :: u8(3);
+/// A natural number written with digits alone, below 2^64.
+J_NAT :: u8(4);
+/// Any other number.
+J_NUMBER :: u8(5);
+J_TRUE :: u8(6);
+J_FALSE :: u8(7);
+J_NULL :: u8(8);
+/// One value of the tape. A string or a key is `text(off .. off + len)`.
+JsonNode :: struct(kind : u8, end : u32, off : u32, len : u32, num : u64);
+derive(JsonNode, Copy, Clone);
+/// How deeply arrays and objects may nest.
+_NEST_LIMIT :: u32(64);
+/// How many members an object may have: a key is compared with the ones before
+/// it, and the format's largest record has 13.
+_MEMBER_LIMIT :: u32(256);
+JsonTape :: struct(
+  nodes : ArrayList(JsonNode),
+  /// The decoded bytes of every string on the tape: always valid UTF-8.
+  text : ArrayList(u8),
+  _pos : usize,
+  _stop : usize
+);
+_is_digit :: (fn(c : u8, ensures(r == ((c >= u8(48)) && (c <= u8(57))))) -> (r : bool))((c >= u8(48)) && (c <= u8(57)));
+/// The value of a hexadecimal digit, or 16.
+hex_digit :: (fn(c : u8, ensures(r <= u32(16))) -> (r : u32))(
+  cond(
+    _is_digit(c) => u32(c - u8(48)),
+    ((c >= u8(97)) && (c <= u8(102))) => (u32(c - u8(97)) + u32(10)),
+    ((c >= u8(65)) && (c <= u8(70))) => (u32(c - u8(65)) + u32(10)),
+    true => u32(16)
+  )
+);
+/// The length of the UTF-8 sequence that starts at `s(i)` and ends before
+/// `stop`, or 0 when there is no well-formed one (Unicode, Table 3-7: no
+/// overlong form, no surrogate, nothing above U+10FFFF).
+utf8_len :: (fn(s : &ArrayList(u8), i : usize, stop : usize, requires((i < stop) && (stop <= s.len())), ensures((r <= usize(4)) && ((i + r) <= stop))) -> (r : usize))({
+  c := s(i);
+  if(c < u8(128), {
+    return(usize(1));
+  });
+  n := cond(
+    ((c >= u8(194)) && (c <= u8(223))) => usize(2),
+    ((c >= u8(224)) && (c <= u8(239))) => usize(3),
+    ((c >= u8(240)) && (c <= u8(244))) => usize(4),
+    true => usize(0)
+  );
+  if((n == usize(0)) || ((stop - i) < n), {
+    return(usize(0));
+  });
+  c1 := s(i + usize(1));
+  lo := cond(
+    (c == u8(224)) => u8(160),
+    (c == u8(240)) => u8(144),
+    true => u8(128)
+  );
+  hi := cond(
+    (c == u8(237)) => u8(159),
+    (c == u8(244)) => u8(143),
+    true => u8(191)
+  );
+  if((c1 < lo) || (c1 > hi), {
+    return(usize(0));
+  });
+  (mut(k) : usize) = usize(2);
+  while(k < n, k = (k + usize(1)), {
+    x := s(i + k);
+    if((x < u8(128)) || (x > u8(191)), {
+      return(usize(0));
+    });
+  });
+  n
+});
+/// Appends the UTF-8 encoding of the code point `c`, which is no surrogate.
+push_utf8 :: (fn(out : &mut ArrayList(u8), c : u32, requires((c < u32(1114112)) && ((c < u32(55296)) || (c > u32(57343)))), ensures(out.len() != old(out.len()))) -> unit)(
+  cond(
+    (c < u32(128)) => out.push(u8(c)),
+    (c < u32(2048)) => {
+      out.push(u8(u32(192) | (c >> u32(6))));
+      out.push(u8(u32(128) | (c & u32(63))));
+    },
+    (c < u32(65536)) => {
+      out.push(u8(u32(224) | (c >> u32(12))));
+      out.push(u8(u32(128) | ((c >> u32(6)) & u32(63))));
+      out.push(u8(u32(128) | (c & u32(63))));
+    },
+    true => {
+      out.push(u8(u32(240) | (c >> u32(18))));
+      out.push(u8(u32(128) | ((c >> u32(12)) & u32(63))));
+      out.push(u8(u32(128) | ((c >> u32(6)) & u32(63))));
+      out.push(u8(u32(128) | (c & u32(63))));
+    }
+  )
+);
+impl(
+  JsonTape,
+  new : (fn(ensures(r.nodes.is_empty())) -> (r : Self))(
+    Self(nodes : ArrayList(JsonNode).new(), text : ArrayList(u8).new(), _pos : usize(0), _stop : usize(0))
+  ),
+  /// Reads the JSON text `src(from .. stop)`, and nothing after it but white
+  /// space, onto the emptied tape.
+  read : (fn(self : &mut Self, src : &ArrayList(u8), from : usize, stop : usize, requires((from <= stop) && (stop <= src.len())), ensures(r.is_err() || (self.nodes.len() > usize(0)))) -> (r : Result(unit, KernelError)))({
+    self.nodes.clear();
+    self.text.clear();
+    self._pos = from;
+    self._stop = stop;
+    try(self._value(src, u32(0)));
+    self._space(src);
+    if(self._pos != stop, {
+      return(.Err(.BadJson(`text after the record`)));
+    });
+    .Ok(())
+  }),
+  _space : (fn(self : &mut Self, src : &ArrayList(u8), ensures(self._pos >= old(self._pos))) -> unit)({
+    while((self._pos < self._stop) && {
+      c := src(self._pos);
+      (c == u8(32)) || (c == u8(9)) || (c == u8(13)) || (c == u8(10))
+    }, {
+      self._pos = (self._pos + usize(1));
+    });
+  }),
+  /// The next byte, or 0 at the end of the text (a 0 byte is legal nowhere
+  /// outside a string, and in a string only escaped).
+  _peek : (fn(self : &Self, src : &ArrayList(u8), ensures((self._pos < self._stop) || (r == u8(0)))) -> (r : u8))(
+    if(self._pos < self._stop, src(self._pos), u8(0))
+  ),
+  _push : (fn(self : &mut Self, kind : u8, off : u32, len : u32, num : u64, ensures(usize(r) == (self.nodes.len() - usize(1)))) -> (r : u32))({
+    i := u32(self.nodes.len());
+    self.nodes.push(JsonNode(kind : kind, end : (i + u32(1)), off : off, len : len, num : num));
+    i
+  }),
+  _value : (fn(self : &mut Self, src : &ArrayList(u8), nest : u32, ensures(r.is_err() || (self.nodes.len() > old(self.nodes.len())))) -> (r : Result(unit, KernelError)))({
+    if(nest > _NEST_LIMIT, {
+      return(.Err(.BadJson(`the record nests too deeply`)));
+    });
+    self._space(src);
+    c := self._peek(src);
+    cond(
+      (c == u8(123)) => self._object(src, nest),
+      (c == u8(91)) => self._array(src, nest),
+      (c == u8(34)) => self._string(src, J_STRING),
+      ((c == u8(45)) || _is_digit(c)) => self._number(src),
+      (c == u8(116)) => self._word(src, "true", J_TRUE),
+      (c == u8(102)) => self._word(src, "false", J_FALSE),
+      (c == u8(110)) => self._word(src, "null", J_NULL),
+      true => .Err(.BadJson(`a JSON value was expected`))
+    )
+  }),
+  _word : (fn(self : &mut Self, src : &ArrayList(u8), word : &str, kind : u8, ensures(r.is_err() || (self.nodes.len() > old(self.nodes.len())))) -> (r : Result(unit, KernelError)))({
+    b := word.as_bytes();
+    (mut(k) : usize) = usize(0);
+    while(k < b.len(), k = (k + usize(1)), {
+      if(self._peek(src) != b(k), {
+        return(.Err(.BadJson(`a JSON value was expected`)));
+      });
+      self._pos = (self._pos + usize(1));
+    });
+    self._push(kind, u32(0), u32(0), u64(0));
+    .Ok(())
+  }),
+  _number : (fn(self : &mut Self, src : &ArrayList(u8), ensures(r.is_err() || (self.nodes.len() > old(self.nodes.len())))) -> (r : Result(unit, KernelError)))({
+    (mut(plain) : bool) = true;
+    if(self._peek(src) == u8(45), {
+      plain = false;
+      self._pos = (self._pos + usize(1));
+    });
+    first := self._peek(src);
+    if(!_is_digit(first), {
+      return(.Err(.BadJson(`a digit was expected`)));
+    });
+    (mut(v) : u64) = u64(0);
+    (mut(fits) : bool) = true;
+    (mut(digits) : usize) = usize(0);
+    while(_is_digit(self._peek(src)), {
+      d := u64(self._peek(src) - u8(48));
+      if(v > ((u64(18446744073709551615) - d) / u64(10)), {
+        fits = false;
+      });
+      if(fits, {
+        v = ((v * u64(10)) + d);
+      });
+      digits = (digits + usize(1));
+      self._pos = (self._pos + usize(1));
+    });
+    if((first == u8(48)) && (digits > usize(1)), {
+      return(.Err(.BadJson(`a number with a leading zero`)));
+    });
+    if(self._peek(src) == u8(46), {
+      plain = false;
+      self._pos = (self._pos + usize(1));
+      try(self._digits(src));
+    });
+    e := self._peek(src);
+    if((e == u8(101)) || (e == u8(69)), {
+      plain = false;
+      self._pos = (self._pos + usize(1));
+      s := self._peek(src);
+      if((s == u8(43)) || (s == u8(45)), {
+        self._pos = (self._pos + usize(1));
+      });
+      try(self._digits(src));
+    });
+    if(plain && !fits, {
+      return(.Err(.NumberTooLarge));
+    });
+    self._push(if(plain, J_NAT, J_NUMBER), u32(0), u32(0), v);
+    .Ok(())
+  }),
+  _digits : (fn(self : &mut Self, src : &ArrayList(u8), ensures(r.is_err() || (self._pos > old(self._pos)))) -> (r : Result(unit, KernelError)))({
+    if(!_is_digit(self._peek(src)), {
+      return(.Err(.BadJson(`a digit was expected`)));
+    });
+    while(_is_digit(self._peek(src)), {
+      self._pos = (self._pos + usize(1));
+    });
+    .Ok(())
+  }),
+  /// The four hexadecimal digits of a `\u` escape.
+  _hex4 : (fn(self : &mut Self, src : &ArrayList(u8), ensures(match(&r, .Ok(v_out) => (v_out.* < u32(65536)), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
+    (mut(v) : u32) = u32(0);
+    (mut(k) : usize) = usize(0);
+    while(k < usize(4), k = (k + usize(1)), {
+      d := hex_digit(self._peek(src));
+      if(d == u32(16), {
+        return(.Err(.BadJson(`an escape needs four hexadecimal digits`)));
+      });
+      v = ((v * u32(16)) + d);
+      self._pos = (self._pos + usize(1));
+    });
+    .Ok(v)
+  }),
+  /// A string, decoded onto `text`.
+  _string : (fn(self : &mut Self, src : &ArrayList(u8), kind : u8, ensures(r.is_err() || (self.nodes.len() > old(self.nodes.len())))) -> (r : Result(unit, KernelError)))({
+    if(self._peek(src) != u8(34), {
+      return(.Err(.BadJson(`a string was expected`)));
+    });
+    self._pos = (self._pos + usize(1));
+    off := self.text.len();
+    while(true, {
+      if(self._pos >= self._stop, {
+        return(.Err(.BadJson(`a string that does not end`)));
+      });
+      c := src(self._pos);
+      cond(
+        (c == u8(34)) => {
+          self._pos = (self._pos + usize(1));
+          self._push(kind, u32(off), u32(self.text.len() - off), u64(0));
+          return(.Ok(()));
+        },
+        (c < u8(32)) => {
+          return(.Err(.BadJson(`a control character in a string`)));
+        },
+        (c == u8(92)) => {
+          self._pos = (self._pos + usize(1));
+          try(self._escape(src));
+        },
+        true => {
+          n := utf8_len(src, self._pos, self._stop);
+          if(n == usize(0), {
+            return(.Err(.BadJson(`a string that is not UTF-8`)));
+          });
+          (mut(k) : usize) = usize(0);
+          while(k < n, k = (k + usize(1)), {
+            self.text.push(src(self._pos + k));
+          });
+          self._pos = (self._pos + n);
+        }
+      );
+    });
+    .Err(.BadJson(`a string that does not end`))
+  }),
+  /// What follows a backslash.
+  _escape : (fn(self : &mut Self, src : &ArrayList(u8), ensures(r.is_err() || (self.text.len() > old(self.text.len())))) -> (r : Result(unit, KernelError)))({
+    c := self._peek(src);
+    self._pos = (self._pos + usize(1));
+    plain := cond(
+      ((c == u8(34)) || (c == u8(92)) || (c == u8(47))) => c,
+      (c == u8(98)) => u8(8),
+      (c == u8(102)) => u8(12),
+      (c == u8(110)) => u8(10),
+      (c == u8(114)) => u8(13),
+      (c == u8(116)) => u8(9),
+      true => u8(0)
+    );
+    if(plain != u8(0), {
+      self.text.push(plain);
+      return(.Ok(()));
+    });
+    if(c != u8(117), {
+      return(.Err(.BadJson(`an unknown escape`)));
+    });
+    hi := try(self._hex4(src));
+    if((hi < u32(55296)) || (hi > u32(57343)), {
+      push_utf8(&mut self.text, hi);
+      return(.Ok(()));
+    });
+    // A surrogate stands for a character only as the first half of a pair.
+    if((hi > u32(56319)) || (self._peek(src) != u8(92)), {
+      return(.Err(.BadJson(`half a surrogate pair`)));
+    });
+    self._pos = (self._pos + usize(1));
+    if(self._peek(src) != u8(117), {
+      return(.Err(.BadJson(`half a surrogate pair`)));
+    });
+    self._pos = (self._pos + usize(1));
+    lo := try(self._hex4(src));
+    if((lo < u32(56320)) || (lo > u32(57343)), {
+      return(.Err(.BadJson(`half a surrogate pair`)));
+    });
+    push_utf8(&mut self.text, u32(65536) + ((hi - u32(55296)) << u32(10)) + (lo - u32(56320)));
+    .Ok(())
+  }),
+  _array : (fn(self : &mut Self, src : &ArrayList(u8), nest : u32, ensures(r.is_err() || (self.nodes.len() > old(self.nodes.len())))) -> (r : Result(unit, KernelError)))({
+    self._pos = (self._pos + usize(1));
+    at := usize(self._push(J_ARRAY, u32(0), u32(0), u64(0)));
+    self._space(src);
+    if(self._peek(src) == u8(93), {
+      self._pos = (self._pos + usize(1));
+      return(.Ok(()));
+    });
+    (mut(n) : u32) = u32(0);
+    (mut(more) : bool) = true;
+    while(more, {
+      try(self._value(src, nest + u32(1)));
+      n = (n + u32(1));
+      self._space(src);
+      c := self._peek(src);
+      self._pos = (self._pos + usize(1));
+      if((c != u8(44)) && (c != u8(93)), {
+        return(.Err(.BadJson(`a comma or the end of an array was expected`)));
+      });
+      more = (c == u8(44));
+    });
+    self.nodes(at).len = n;
+    self.nodes(at).end = u32(self.nodes.len());
+    .Ok(())
+  }),
+  _object : (fn(self : &mut Self, src : &ArrayList(u8), nest : u32, ensures(r.is_err() || (self.nodes.len() > old(self.nodes.len())))) -> (r : Result(unit, KernelError)))({
+    self._pos = (self._pos + usize(1));
+    at := usize(self._push(J_OBJECT, u32(0), u32(0), u64(0)));
+    self._space(src);
+    if(self._peek(src) == u8(125), {
+      self._pos = (self._pos + usize(1));
+      return(.Ok(()));
+    });
+    (mut(n) : u32) = u32(0);
+    (mut(more) : bool) = true;
+    while(more, {
+      self._space(src);
+      try(self._string(src, J_KEY));
+      if(n == _MEMBER_LIMIT, {
+        return(.Err(.BadJson(`an object with too many members`)));
+      });
+      key := (self.nodes.len() - usize(1));
+      if(self._has_key(at, key), {
+        return(.Err(.BadJson(`a key that occurs twice`)));
+      });
+      self._space(src);
+      if(self._peek(src) != u8(58), {
+        return(.Err(.BadJson(`a colon was expected`)));
+      });
+      self._pos = (self._pos + usize(1));
+      try(self._value(src, nest + u32(1)));
+      n = (n + u32(1));
+      self._space(src);
+      c := self._peek(src);
+      self._pos = (self._pos + usize(1));
+      if((c != u8(44)) && (c != u8(125)), {
+        return(.Err(.BadJson(`a comma or the end of an object was expected`)));
+      });
+      more = (c == u8(44));
+    });
+    self.nodes(at).len = n;
+    self.nodes(at).end = u32(self.nodes.len());
+    .Ok(())
+  }),
+  /// Whether the object at `at` has a member before the key at `key` with the
+  /// same spelling.
+  _has_key : (fn(self : &Self, at : usize, key : usize, requires(at < key), ensures(!r || (key > (at + usize(1))))) -> (r : bool))({
+    k := self.nodes(key);
+    (mut(i) : usize) = (at + usize(1));
+    while(i < key, {
+      x := self.nodes(i);
+      if((x.len == k.len) && self._same_text(x.off, k.off, k.len), {
+        return(true);
+      });
+      i = usize(self.nodes(i + usize(1)).end);
+    });
+    false
+  }),
+  _same_text : (fn(self : &Self, a : u32, b : u32, len : u32, ensures(r || (len > u32(0)))) -> (r : bool))({
+    (mut(k) : u32) = u32(0);
+    while(k < len, k = (k + u32(1)), {
+      if(self.text(usize(a + k)) != self.text(usize(b + k)), {
+        return(false);
+      });
+    });
+    true
+  }),
+  /// Whether the string or key at `i` is `word`.
+  is : (fn(self : &Self, i : usize, word : &str, ensures(!r || (usize(self.nodes(i).len) == word.len()))) -> (r : bool))({
+    n := self.nodes(i);
+    b := word.as_bytes();
+    if(((n.kind != J_STRING) && (n.kind != J_KEY)) || (usize(n.len) != b.len()), {
+      return(false);
+    });
+    (mut(k) : usize) = usize(0);
+    while(k < b.len(), k = (k + usize(1)), {
+      if(self.text(usize(n.off) + k) != b(k), {
+        return(false);
+      });
+    });
+    true
+  }),
+  /// Where the value of the member `key` of the object at `at` is, if there is
+  /// one.
+  member : (fn(self : &Self, at : usize, key : &str, ensures(match(&r, .Some(i_out) => (i_out.* > at), .None => true))) -> (r : Option(usize)))({
+    o := self.nodes(at);
+    if(o.kind != J_OBJECT, {
+      return(.None);
+    });
+    (mut(i) : usize) = (at + usize(1));
+    while(i < usize(o.end), {
+      if(self.is(i, key), {
+        return(.Some(i + usize(1)));
+      });
+      i = usize(self.nodes(i + usize(1)).end);
+    });
+    .None
+  })
+);
+export(
+  JsonNode,
+  JsonTape,
+  J_OBJECT,
+  J_ARRAY,
+  J_KEY,
+  J_STRING,
+  J_NAT,
+  J_NUMBER,
+  J_TRUE,
+  J_FALSE,
+  J_NULL,
+  hex_digit,
+  utf8_len,
+  push_utf8
+);

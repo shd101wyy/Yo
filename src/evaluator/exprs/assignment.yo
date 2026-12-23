@@ -39,7 +39,7 @@ pragma(Pragma.AllowUnsafe);
   alloc_global_expr_id,
   ast_rewritten_node
 } :: import("../../expr.yo");
-{ ExprInfo, new_expr_info, record_lowering, expr_info_set_lowered_to, expr_info_table_set, expr_info_table_get, ControlFlowFlags, has_any_control_flow, control_flow_to_string, record_branch_init, has_dominating_branch_init, path_collection_of_name, expr_info_set_converted_runtime_type, register_thread_local, is_thread_local, register_mut_global, expr_info_capture_type, expr_info_comptime_ref, expr_info_index_trait_ptr_type, expr_info_set_is_compile_time_only_assignment, some_resolution, is_reference_self_place, expr_info_converted_runtime_type, is_mut_lend_value, note_mut_lend_value, expr_info_adopt_env, note_self_lend_operand, node_is_preevaluated, note_chain_ref_leaves, CORO_ARG_SNAPSHOT_PREFIX, is_contract_exit_name } :: import("../../expr-info.yo");
+{ ExprInfo, new_expr_info, record_lowering, expr_info_set_lowered_to, expr_info_table_set, expr_info_table_get, ControlFlowFlags, ControlFlowKind, control_flow_of, has_any_control_flow, control_flow_to_string, record_branch_init, has_dominating_branch_init, path_collection_of_name, expr_info_set_converted_runtime_type, register_thread_local, is_thread_local, register_mut_global, expr_info_capture_type, expr_info_comptime_ref, expr_info_index_trait_ptr_type, expr_info_set_is_compile_time_only_assignment, some_resolution, is_reference_self_place, expr_info_converted_runtime_type, is_mut_lend_value, note_mut_lend_value, expr_info_adopt_env, note_self_lend_operand, node_is_preevaluated, note_chain_ref_leaves, CORO_ARG_SNAPSHOT_PREFIX, is_contract_exit_name } :: import("../../expr-info.yo");
 {
   Environment,
   Variable,
@@ -80,6 +80,7 @@ pragma(Pragma.AllowUnsafe);
   is_comptime_int_type,
   is_comptime_float_type,
   is_comptime_string_type,
+  is_primitive_type,
   is_some_type,
   is_tuple_type,
   is_array_type,
@@ -89,6 +90,7 @@ pragma(Pragma.AllowUnsafe);
   is_reference_enum_type,
   is_function_type,
   is_function_type_generic,
+  is_never_type,
   type_decl_module,
   is_atomic_counted_handle_type,
   cell_handle_view
@@ -287,21 +289,26 @@ is_contract_exit_binding :: (fn(binding : &AstExpr) -> bool)({
   )
 });
 /// A binding of an exit's value (`is_contract_exit_binding`) whose value
-/// `rhs` always leaves the function (`rhs_info` carries control flow, the
-/// test that rejects any other such binding; a body whose every path
-/// returns) is an exit that is never reached: each `return` in `rhs` is
-/// checked on its own. The binding stands for `rhs` alone: it is lowered to
-/// `rhs` and carries its control flow, so the block holding it ends there
-/// and the `ensures` asserts after it are neither evaluated nor emitted
-/// (issues/fixed/2026-12-01-a-runtime-ensures-rejects-a-body-whose-every-path-returns.md).
+/// `rhs` never arrives is an exit that is never reached: `rhs` always leaves
+/// the function (`rhs_info` carries control flow, the test that rejects any
+/// other such binding; a body whose every path returns, each `return` in it
+/// checked on its own), or its type is `never` (a body that is a `panic`).
+/// The binding stands for `rhs` alone: it is lowered to `rhs` and carries a
+/// control flow (`rhs`'s, or the `return` one for a `never` value, after
+/// which no statement of the block runs either), so the block holding it
+/// ends there and the `ensures` asserts after it are neither evaluated nor
+/// emitted
+/// (issues/fixed/2026-12-01-a-runtime-ensures-rejects-a-body-whose-every-path-returns.md,
+/// issues/fixed/2026-12-22-a-runtime-ensures-rejects-a-body-that-only-panics.md).
 /// False, with nothing recorded, for any other binding or value.
 lower_unreached_contract_exit :: (fn(binding : &AstExpr, rhs : &AstExpr, rhs_info : &ExprInfo, ctx : &mut EvalContext) -> bool)({
-  if(!has_any_control_flow(rhs_info.control_flow()) || !is_contract_exit_binding(binding), {
+  leaves := has_any_control_flow(rhs_info.control_flow());
+  if((!leaves && !is_never_type(&rhs_info.ty())) || !is_contract_exit_binding(binding), {
     return(false);
   });
   out := new_expr_info(&rhs_info.env(), &rhs_info.ty());
   out.set_value(rhs_info.value());
-  out.set_control_flow(rhs_info.control_flow());
+  out.set_control_flow(if(leaves, rhs_info.control_flow(), Option(ControlFlowFlags).Some(control_flow_of(ControlFlowKind.Return))));
   record_lowering(ast_expr_id(binding), rhs);
   expr_info_set_lowered_to(&out, Option(AstExpr).Some(Rc.clone(rhs.*)));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(binding), &out);
@@ -1027,6 +1034,22 @@ _raw_store_unlabeled :: (fn(a : &AstExpr) -> AstExpr)(
     true => a.clone()
   )
 );
+/// The place the argument `a` lends is a number, a `bool` or a `unit`: no value
+/// that holds an `Allocator` or an `Io` fits in it, so nothing is stored there.
+_raw_store_is_primitive_place :: (
+  fn(
+    a : &AstExpr,
+    ctx : &EvalContext,
+    // An argument with no recorded type may be any place.
+    ensures(!r || expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ast_expr_strip_borrow_marker(a))).is_some())
+  ) -> (r : bool)
+)(
+  match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ast_expr_strip_borrow_marker(a))),
+    .Some(info) => is_primitive_type(&t_slot_pointee(&info.ty())),
+    .None => false
+  )
+);
 /// The closure parameter `v` is typed by `Fn` (through a reference, a type
 /// variable or a `Dyn`): its call borrows it shared, so its body writes no
 /// `&mut` capture.
@@ -1078,7 +1101,7 @@ require_raw_ptr_arguments_outlive_written_places :: (
   (di : usize) = usize(0);
   while(di < args.len(), {
     da := _raw_store_unlabeled(&args(di));
-    if(match(param_is_ref.get(di).copied(), .Some(b) => b, .None => false) && !_raw_store_is_temporary(&da, env, ctx), {
+    if(match(param_is_ref.get(di).copied(), .Some(b) => b, .None => false) && (!_raw_store_is_primitive_place(&da, ctx) && !_raw_store_is_temporary(&da, env, ctx)), {
       dest_at.push(di);
       dest_opts.push(_raw_store_place_options(&da, env, ctx));
       dest_text.push(ast_expr_to_string(&ast_expr_strip_borrow_marker(&da)));

@@ -1,11 +1,13 @@
 # Language feature candidates (2026-10-08)
 
+> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** §5 is closed: trait-method contracts landed (V6 task 1, #685). N13 is closed: the `entry` question found a library answer (the stored-loan `HashMapEntry`, built in v0.2.91). N5 and N9 are built in part (containers and tuples up to four, and integer `TryFrom`/`TryInto`: #2541), and the rest of §2, §4, §6 and §8 is not built. The samples in §2, §4 and §6 use `imm(a)` and `mut(p)` modes: read `a : &T` and `p : &mut T`. §9 is new: it holds the open candidates of six catalogues archived today.
+>
 > **Trued 2026-11-07 (plans audit after VBD):** Status: BACKLOG — four live candidates (§2 SIMD, §4 rest/prefix patterns, §5 V6 sequencing, §6 Soa). Superseded in part 2026-11-07: §1 is BORROW_CHECKER_COMPLETENESS P6 (scoped threads), §3 is decision 43 + FnMut (N1f/G1) + G2 cursors + P7; §0 rows 'FnMut' and 'lifetimes or borrow types' are retracted.
 
 **Status: BACKLOG — six candidates, none adopted.** Proposed 2026-10-08 in a
 design conversation with the maintainer ("what other language features would
 you suggest?", then SoA), the same session as
-[`RUST_REFERENCE_PATTERNS.md`](RUST_REFERENCE_PATTERNS.md) and
+[`RUST_REFERENCE_PATTERNS.md`](../archive/RUST_REFERENCE_PATTERNS.md) and
 [`CODEGEN_PERFORMANCE.md`](CODEGEN_PERFORMANCE.md). Every candidate was
 checked against what exists in `std/`/`src/`, what is already designed in a
 plan, and what the maintainer has ruled out; the checks are cited per item.
@@ -149,12 +151,14 @@ fixed shape, so rest patterns are `Array(T, N)`-only by exactness.
 
 ## 5. Trait-method contracts — a prioritization, not a new feature
 
+**Closed 2026-12-22: landed (FORMAL_VERIFICATION V6 task 1, #685).** The text below is the record.
+
 **The ground, checked.** This is already designed and queued:
 `plans/backlog/FORMAL_VERIFICATION.md` Phase V6 ("Traits, generics, refinements")
 carries trait-method contract tables with a named hook
 (`register_trait_method_contracts`,
 `src/evaluator/values/type_trait_methods.yo`), and type-level laws already
-landed (B0–B1, `plans/backlog/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md`). **The
+landed (B0–B1, `plans/archive/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md`). **The
 candidate recorded here is only sequencing**: pull V6 forward in the FV
 queue relative to later phases, because it is the roadmap's own stated
 differentiator ("humane verified systems programming",
@@ -241,6 +245,8 @@ checked — the reason every claim here carries its citation).
 
 ## 8. 2026-12-16 gap audit (Fable)
 
+**Read 2026-12-22 ([`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** there is no v0.4.x. A slot in §8.1 written "0.4", "0.4 or later" or "0.5+" is not a release: the item is unscheduled until [`ROADMAP`](../ROADMAP.md) names it, and a slot written "0.3.1" or "0.3.x" is the study's suggestion. A change that had to land "before the freeze or in 0.4" may land in 0.3.x under the roadmap's rule for a breaking change. [`ROADMAP`](../ROADMAP.md) says where each of N1 to N16 is placed, and which are unscheduled.
+
 **Status: BACKLOG — sixteen candidates, none adopted.** The design advisor's answer to the maintainer's 2026-12-16 question, "what other language feature not in backlog would you suggest to bring to Yo?", as an audit of the tree at `92858b5c8` (v0.2.90 release candidate): `~/Workspace/Yo-wt/v0273/fable/AUDIT-2026-12-16-language-feature-gaps.md` (the probes were `yo check` runs, not committed). Labels in that audit: *measured* (a probe or a count), *read* (a tree path), *Judgment*. Nothing here drives a phase; a candidate leaves this file only by becoming its own plan, and no separate plan doc is written for N1 to N3 until the maintainer adopts them.
 
 **The finding in brief.** The backlog is close to saturated: thirteen catalogues (Rust, Zig, Jai, Kotlin, Effect, F\*, Aeneas and Verus, Lean, goose, Anneal, Dafny, logic programming, Ada/SPARK) already cover most of what the audit would have named, and the languages not catalogued before (Swift, OCaml/F#, Haskell, Scala 3, Go, C#, Koka/Effekt/Unison, Mojo, Vale, Hylo, Austral, Pony) mostly repeat what Yo has or has refused. What survives from them: Austral's linear types and capability security, F#'s units of measure, Haskell's typed holes, and the orphan rule Rust and Haskell learned they needed. Thirteen candidates are in no plan; N9 restates a stalled backlog item, and N14 and N16 reopen something refused in passing.
@@ -265,7 +271,7 @@ Ranks 1 to 10 are the audit's top ten; N11 to N16 are unranked. "Slot" is the au
 | 10 | N10 | **A static stack bound**: `yo stack-report --max N`, with ADA's `--deny recursion` | SPARK/GNATstack, Zig proposals, `-fstack-usage` | Investigate | 0.4 |
 | - | N11 | `Secret(T)` and constant-time discipline | HACL\*/Low\*, Jasmin, Rust `subtle`/`zeroize` | Investigate | 0.5+ |
 | - | N12 | Lock ranks (deadlock freedom) | Verus/IronSync, Clang thread-safety, lock-level types | Investigate, after N1 | 0.5+ |
-| - | N13 | Scoped projections with an epilogue | Hylo subscripts, Swift `_read`/`_modify` | Investigate only if the `entry` question (`issues/fixed/hashmap-entry-has-no-sound-post-v2b-shape.md`) finds no library answer | 0.4+ |
+| - | N13 | Scoped projections with an epilogue (**closed 2026-12-22**: the `entry` question found a library answer, the stored-loan `HashMapEntry` built in v0.2.91) | Hylo subscripts, Swift `_read`/`_modify` | Investigate only if the `entry` question (`issues/fixed/hashmap-entry-has-no-sound-post-v2b-shape.md`) finds no library answer | 0.4+ |
 | - | N14 | Half-open ranges `(a ..)`, `(.. b)`, patterns first | Rust, Swift, C# | Investigate (reopens a refusal for indexing, `INDEX_TRAIT.md:370`; VERDICTS-88 keeps the spelling free) | 0.4 |
 | - | N15 | `Wrapping(T)`, `Saturating(T)` | Rust `std::num` | Adopt as std filler | any |
 | - | N16 | Borrowed walk over `Array(T, N)` | Rust | Adopt. Issue: [`borrowed for over an array`](../../issues/2026-12-16-a-borrowed-for-over-an-array-is-e0610-so-an-array-of-move-only-values-has-no-for.md) | 0.3.1 |
@@ -373,3 +379,68 @@ The audit named languages it had not catalogued; seven were then read in depth (
 | Mojo | [`MOJO_ADOPTION_CANDIDATES.md`](MOJO_ADOPTION_CANDIDATES.md) | Origins, argument conventions and a shipped linear-type implementation (MJ15, N3), a compiler-evaluated precondition (MJ20), who checks a foreign declaration (MJ42) |
 | Unison | [`UNISON_ADOPTION_CANDIDATES.md`](UNISON_ADOPTION_CANDIDATES.md) | The hash as a key and identity in the flow relation (UN1, UN2), caching by hash, renames, the agent workflow (UN19 to UN22) |
 | Silk | [`SILK_ADOPTION_CANDIDATES.md`](SILK_ADOPTION_CANDIDATES.md) | The effect system judged mechanism by mechanism (four checks taken, no effect types): the blocking-await roots (SK1, rider on K6), `main` returning a `Result` (SK5), `yo test --timeout` (SK10), `yo check --replay` (SK12), two warnings (SK3, SK13) |
+
+## 9. Carried from the archived catalogues (2026-12-22)
+
+The backlog cleanup of 2026-12-22 archived six catalogues whose text had fallen behind the tree:
+[`RUST_ADOPTION_CANDIDATES`](../archive/RUST_ADOPTION_CANDIDATES.md),
+[`ZIG_ADOPTION_CANDIDATES`](../archive/ZIG_ADOPTION_CANDIDATES.md),
+[`JAI_ADOPTION_CANDIDATES`](../archive/JAI_ADOPTION_CANDIDATES.md),
+[`GOOSE_ADOPTION_CANDIDATES`](../archive/GOOSE_ADOPTION_CANDIDATES.md),
+[`SICP_IN_YO`](../archive/SICP_IN_YO.md) and
+[`RUST_REFERENCE_PATTERNS`](../archive/RUST_REFERENCE_PATTERNS.md). Each row below is a candidate of
+theirs that is still open, with its state on `origin/develop` `3a4b8df9ab`. The archived file keeps the
+argument and the sketch; where its "Yo today" paragraph disagrees with this table, this table is right.
+Nothing here is adopted, and nothing here has a release. A candidate that landed, lost its premise or
+was rejected is named in its catalogue's banner and has no row.
+
+| Id | Candidate | State today | Rides on, or owner |
+| --- | --- | --- | --- |
+| Rust L3 (Zig Z9) | Labeled `break` and `continue`, and `break` with a value; labeled blocks fold in | Not built; the spelling is open | none |
+| Rust L4 | `unreachable()`, `todo()`, `unimplemented()` | Not built. The solver half ("a rule the verifier proves") waits for PROOF_KERNEL K6; the three functions do not | N4 and AUSTRAL AU27 ride on `todo()` |
+| Rust L7 | `matches(x, pattern)` | Not built; with no macros it would be a builtin form | none |
+| Rust L8 | FFI manual: a section on C enums; `extern` taking a payload-free enum | The manual half is not written; whether `extern` accepts such an enum today is unverified | `docs/en-US/FFI.md` |
+| Rust L9 | TRAITS manual: a section on compile-time trait members | Not written | `docs/en-US/TRAITS.md` |
+| Rust S1 | `try_fold`, `cycle`, `rposition` | Not built; on demand (`min_by`, `max_by`, `unzip` landed in v0.2.90) | std filler |
+| Rust S2 | `ArrayList.rotate_left` / `rotate_right` | Not built; on demand | std filler |
+| Rust S3 | `LazyLock`, `LazyCell`, a single-thread `OnceCell` | Not built | std filler |
+| Rust S4 | `.context()` / `with_context` on `Result` | Not built | std filler |
+| Rust S5 | `yo bench` subcommand | In part: the harness exists (`std/testing/bench.yo`), the subcommand does not | [`CODEGEN_PERFORMANCE`](CODEGEN_PERFORMANCE.md) CP0 |
+| Rust T2 | `--deny warnings`, and an allow at one site | Not built; no `--deny` flag exists today | none |
+| Rust T3 | LSP inlay hints | Not built | none |
+| Rust T4 | Fuzzing (`--sanitize fuzzer`) | Not built | none |
+| Rust T5 (Jai J1) | `YO_BACKTRACE=1`; a compiler-emitted call chain on a panic | Not built | Zig Z2's question, [`an error return trace`](../../issues/questions/2026-12-11-should-an-error-carry-a-return-trace.md) |
+| Zig Z5 | Packed structs, bit fields, `aligned` | Not built | none |
+| Zig Z6 | `volatile_load` / `volatile_store` | Not built; question open: [`no volatile`](../../issues/questions/no-volatile-so-black-box-needs-inline-asm.md) | none |
+| Zig Z7 (Jai J6) | `comptime_for`; a registry built from a module's exports is its gate test | Not built | [`COMPTIME_METAPROGRAMMING_AUDIT`](COMPTIME_METAPROGRAMMING_AUDIT.md) C8 |
+| Zig Z8 | A CTFE budget, `comptime_budget(n)` | In part: a `while`-loop cap and `--compile-timeout-ms` exist; no API | [`COMPTIME_METAPROGRAMMING_AUDIT`](COMPTIME_METAPROGRAMMING_AUDIT.md) C7 |
+| Zig Z11 (rest) | Allocation sites and a sized-free check in the debug allocator | Not built; the `caller_location` it waited for has landed | [`ZIG_STYLE_ALLOCATORS`](ZIG_STYLE_ALLOCATORS.md) §3.5 |
+| Zig Z12 | `InlineList(T, N)` | Not built | std filler |
+| Zig Z13 (Jai J4) | `EnumSet`, `EnumMap`, `EnumArray`; J4 adds the criteria for a flag set | Not built; whether `Type.variant_index` is enough underneath is unverified | std filler |
+| Zig Z14 | `ComptimeStringMap(V)` | Not built | std filler |
+| Zig Z16 | A replaceable panic handler | Not built | ROC RO6 and AUSTRAL AU24 ride on it |
+| Zig Z17 | Assert diffs for slices and strings | In part: `assert_eq` prints both operands; no index of the first mismatch | std filler |
+| Zig Z18 | A large-return copy as a benchmark workload | Not built | [`CODEGEN_PERFORMANCE`](CODEGEN_PERFORMANCE.md) CP0 |
+| Zig Z19 | `yo targets` | Not built | none |
+| Zig Z20 | A test that skips at run time, `skip(reason)` | Not built | none |
+| Jai J2 | Arena mark and release, and a high-water mark | Not built; A4's `Arena` (`std/heap/bump.yo`) landed without it | [`ZIG_STYLE_ALLOCATORS`](ZIG_STYLE_ALLOCATORS.md) A4 |
+| Jai J8 | Module parameters (`options` on `Executable`) | Not built; whether a `-D` value can reach a module's `cond` another way is unverified | none |
+| goose G1 | Guaranteed in-place construction, written as a rule | Not built; no `DECISIONS.tsv` row states it | none |
+| goose G2 | A checked relative offset `Rel(T)` and a checked `from_bytes` loader | Not built; a proved loader waits for PROOF_KERNEL K4, a run-time-checked std type does not | none |
+| goose G3 | A zero-allocation benchmark ratchet for a data-transfer program | Not built; unverified whether an existing ratchet covers a user program (the memory ratchets cover the compiler) | none |
+| goose G6, G7 | An escape-free data-stack profile; variable-size enums | Not built; the study's own verdict is long-term | none |
+| SICP G2 | `Rc.ptr_eq`, `Arc.ptr_eq` | Not built; only `Weak` and `ArcWeak` have `ptr_eq` | std filler |
+| SICP G7 | Exact `Rational` and `BigInt` | In part: `BigNat` landed (`std/big-nat.yo`) | std filler |
+| SICP G8 | Reading and printing s-expressions | Not built; optional | std filler |
+| SICP G10 | A REPL, or `yo run` | Not built | none |
+| SICP Q1 | Manual: a callable field of an enum | Not written | `docs/en-US/TRAIT_OBJECTS.md` |
+| Rust patterns | "Coming from Rust": the Yo form of each Rust reference-in-structure shape, checked against today's std | Not written. `docs/en-US/OWNERSHIP_AND_BORROWING.md` has a concept table and none of the 32 shapes; of the archived file's sections 11 hold, 6 use old spellings and 15 are wrong | both manuals |
+
+Zig's Z1 (`defer`, `errdefer`) and Z2 (error return traces) are open questions, not rows:
+[`defer and errdefer`](../../issues/questions/2026-12-11-should-yo-have-defer-and-errdefer.md),
+[`an error return trace`](../../issues/questions/2026-12-11-should-an-error-carry-a-return-trace.md). Zig's Z3
+(`comptime_int` of any size) landed in v0.2.92
+([`COMPTIME_METAPROGRAMMING_AUDIT`](COMPTIME_METAPROGRAMMING_AUDIT.md) C5). SICP's
+two open bugs stay in `issues/`:
+[`a local fn cannot call itself by name`](../../issues/2026-12-03-a-local-fn-definition-cannot-call-itself-by-name.md),
+[`the E0401 help suggests operator names`](../../issues/2026-12-03-the-e0401-did-you-mean-help-suggests-operator-names.md).

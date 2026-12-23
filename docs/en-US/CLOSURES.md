@@ -134,6 +134,10 @@ count := i32(0);
 - **The list is exhaustive.** With a list the body may read only the listed
   captures and module-level items; `{}()` captures nothing. Without a list,
   capture stays implicit.
+- **Lending a literal.** A borrow marker in front of a literal lends the whole
+  literal: `&mut { &mut z }(x) => …` is `&mut ({ &mut z }(x) => …)`, and
+  `&x => …`, `&() => …` and `&(x, y) => …` are lent closures. A by-value slot
+  takes the literal without the marker (E0914).
 - **What a borrow may name.** A place rooted at a named local binding: not a
   temporary, not a module-level binding, and not through an `Rc`/`Arc` (or any
   pointer dereference) — capture the handle instead,
@@ -204,8 +208,14 @@ run_once(add); // an `Fn` serves for one call
   borrowed parameter is E0901. A closure that holds a reference fills a
   by-value `Impl(FnOnce(...))`, `Impl(Fn(...))` or generic `F` slot: the call
   holds the loan, and the callee is checked with the closure's concrete type.
-  A slot carrying `Escapable` or `Send` keeps E0909 at the call. A
-  non-escaping callback in std is still lent, `f : &mut Impl(FnMut(...))`.
+  A slot carrying `Escapable` or `Send` keeps E0909 at the call. The
+  `Option`/`Result` combinators and the `Iterator` consumers (`for_each`,
+  `fold`, `any`, …) take their callback this way, so a named
+  closure moves in bare (`opt.map(g)`; `&mut g` is E0914, a reference to a
+  closure is not callable at a by-value slot) and `{ name }(x) => name` may give
+  its capture away where the callback runs once. To call `g` again afterwards, pass a closure that calls it:
+  `opt.map({ &mut g }(v) => g.*(v))`. A callback that std may call again is lent,
+  `f : &mut Impl(FnMut(...))`.
   Like every owned value, a by-value closure called on some arms of a
   `cond`/`match` is dropped, uncalled, at the end of the others.
 - **Moving a capture out needs `FnOnce` and a capture list.** Against
@@ -270,13 +280,12 @@ twice({ n : i32(10) }() => {
   from several threads at once, so a closure that writes a `&mut` capture or
   its own state is rejected there, naming `FnMut`.
 - **A `&mut`-capturing literal at an `Fn(...)` slot is E0913.** A literal
-  that holds a `&mut` capture is `FnMut(...)` by its captures alone: every std non-escaping
-  callback — call-repeatedly (`for_each`, `retain`, `sort_by`, the
-  `with_lock` bodies) and call-once alike (the `Option`/`Result`
-  combinators, `RefCell.with`, `Once.call_once`, the `*_lazy` loggers) — takes
-  `f : &mut Impl(FnMut(...))`, so the write goes through the capture's
-  pointer at an `FnMut` slot instead. `Fn` survives only where the callback
-  is shared, stored beyond the call, or called from another thread.
+  that holds a `&mut` capture is `FnMut(...)` by its captures alone. It fills
+  the by-value slot of an `Option`/`Result` combinator or an `Iterator`
+  consumer, and the `f : &mut Impl(FnMut(...))` slot of std's other
+  non-escaping callbacks (`retain`, `sort_by`, the `with_lock` bodies, `RefCell.with`,
+  `Once.call_once`, the `*_lazy` loggers). std takes an `Fn` only where the
+  callback is shared, stored beyond the call, or called from another thread.
 
 ## Closure Type Restrictions
 

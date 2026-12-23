@@ -1,12 +1,16 @@
 # What to take from Silk: adoption candidates checked against the tree
 
+> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** Nothing here has landed. SK10 (`yo test --timeout`) is on ROADMAP's v0.2.93 row. SK4's census ("count in v0.2.92") is on no roadmap row, and v0.2.92 was published with no result in the tree. SK13 and UNISON UN18 are one item (`issues/2026-12-17-an-unused-import-is-not-reported.md`).
+
+> **Read 2026-12-22 ([`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** there is no v0.4.x. A slot below written "0.4", "0.4 or later" or "0.5+" is not a release: the item is unscheduled until [`ROADMAP`](../ROADMAP.md) names it, and a slot written "0.3.1" or "0.3.x" is the study's suggestion. A change that had to land "before the freeze or in 0.4" may land in 0.3.x under the roadmap's rule for a breaking change.
+
 **Status:** BACKLOG — research (Fable, 2026-12-17); nothing here is adopted until the maintainer decides each item. Written at the maintainer's request (an audit of Silk, "especially its effect system"). Path: `plans/backlog/SILK_ADOPTION_CANDIDATES.md`.
 
 **Fact base.** Silk: the documentation at <https://silklang.org> as served on 2026-12-17 (it describes the dev build `0.1.0-dev.123+2a50c925bba0` of 2026-12-09, the newest on the releases page) and `silk-lang/silk` at `2a50c925bba0`. Yo: develop `2849db18a4` with the seed v0.2.89 (the study was checked on that tree; nothing is rewritten for later ones).
 
 The Silk member of the candidate catalogues
-([`RUST_ADOPTION_CANDIDATES.md`](RUST_ADOPTION_CANDIDATES.md),
-[`ZIG_ADOPTION_CANDIDATES.md`](ZIG_ADOPTION_CANDIDATES.md),
+([`RUST_ADOPTION_CANDIDATES.md`](../archive/RUST_ADOPTION_CANDIDATES.md),
+[`ZIG_ADOPTION_CANDIDATES.md`](../archive/ZIG_ADOPTION_CANDIDATES.md),
 [`KOTLIN_ADOPTION_CANDIDATES.md`](KOTLIN_ADOPTION_CANDIDATES.md),
 [`EFFECT_TS_ADOPTION_CANDIDATES.md`](EFFECT_TS_ADOPTION_CANDIDATES.md)), with
 the same filter (§0 of the Rust document) and the same discipline: every idea

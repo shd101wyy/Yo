@@ -481,8 +481,9 @@ main :: (fn(io : Io) -> unit)({
 export(main);
 ```
 
-- Threads (`Thread`, `ThreadPool` in `std/thread`; `Channel` in
-  `std/sync/channel`) are for CPU parallelism; only `Send` values cross.
+- CPU parallelism: `Thread`, `ThreadPool` (`std/thread`), `Channel`
+  (`std/sync/channel`); only `Send` values cross. `unsafe(impl(T, Send()))`
+  vouches that `drop` is thread-safe.
 
 ## Suspendable bodies: `gen` and `coro`
 
@@ -501,12 +502,11 @@ export(main);
 
 ## Unsafe code and FFI
 
-Any file may hold a raw pointer (`*(T)`). A raw operation goes inside
-`unsafe(...)`, with a `// SAFETY:` comment, else E1001: `addr_of(x)`, `p.*`,
-a union member read, a C call, a call whose signature takes a type exposing
-`*(T)` (a `_` field exposes none). `unsafe(p.* = i32(1))`; an empty wrap is
-E1002 (`--doc FFI`).
-- Raw pointers are not tracked: a handle to storage it does not own holds a
+Any file may hold a `*(T)`. A raw operation goes in `unsafe(...)`, with a
+`// SAFETY:` line, else E1001: `addr_of(x)`, `p.*`, a union read, a C call,
+a call whose parameter exposes `*(T)` (a `_` field exposes
+none). `unsafe(p.* = i32(1))`; an empty wrap is E1002 (`--doc FFI`).
+- Raw pointers are untracked: a handle to another's storage holds an
   `_owner : &Owner`.
 - `&` writes only via `UnsafeCell(T)` (`c.get()` is `*T`), its origins invariant; a raw pointer no origin, a nominal its type args' (`Deque(&T)` E0909; `Box(&T)`/`ArrayList(&T)` ok).
 
