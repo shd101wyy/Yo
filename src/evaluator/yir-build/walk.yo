@@ -69,8 +69,10 @@
 { ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to, lookup_lowering, scope_variables } :: import("../../expr-info.yo");
 { is_unknown_val } :: import("../../value.yo");
 { ctor_origin_param_names } :: import("../utils.yo");
+{ await_graph_instance_of } :: import("../async/await-analysis.yo");
+{ type_implements_future } :: import("../trait-checking.yo");
 { Variable, variable_slot_type, variable_undone_moves } :: import("../../env.yo");
-{ TypeValue, is_static_origin, t_origin_spelled_names, t_reference } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, is_static_origin, t_origin_spelled_names, t_reference } :: import("../../types/definitions.yo");
 { type_to_string } :: import("../../types/string.yo");
 { TypeWalk, Position, type_walk_new, type_view, positions, shape_error_text } :: import("../loans/relate.yo");
 { t_unit } :: import("../../types/creators.yo");
@@ -88,6 +90,8 @@
   LocalKind,
   Operand,
   Rvalue,
+  Callee,
+  RuntimeFn,
   Stmt,
   Reason,
   Provenance,
@@ -252,6 +256,51 @@ var_key :: (fn(v : &Variable, ensures(key.len() > v.*.*.name.len())) -> (key : S
 record_id :: (fn(node : &AstExpr, ensures((id == ast_expr_id(node)) || ast_expr_is_fn_call_of(node, BF_UNSAFE, Option(usize).Some(usize(1))))) -> (id : ExprId))(
   if(ast_expr_is_fn_call_of(node, BF_UNSAFE, Option(usize).Some(usize(1))), ast_expr_id(&ast_transparent_node(node)), ast_expr_id(node))
 );
+/// Whether storing a value of type `from` in a slot of type `slot` is the
+/// start of a future: `from` is an `io.async` instance's value, which has no
+/// cell yet (the await graph names its instance), and `slot` holds a cell:
+/// a future type that names no one instance (an erased `BoxFuture(T)`, an
+/// extern `IoFuture`, an `Impl(Future(T))` of no one future).
+future_start_due :: (fn(from : &TypeValue, slot : &TypeValue, ensures(!due || type_implements_future(slot))) -> (due : bool))(
+  await_graph_instance_of(from).is_some() && type_implements_future(slot) && await_graph_instance_of(slot).is_none()
+);
+/// The signature of a `future-start`: `fn(value : from) -> slot`, the value
+/// taken whole.
+_start_sig :: (
+  fn(
+    from : &TypeValue,
+    slot : &TypeValue,
+    ensures(match(&sig, Rc(.Func({ result : _ })) => true, _ => false))
+  ) -> (sig : TypeValue)
+)({
+  mut(labels) := ArrayList(String).new();
+  labels.push(String.from("value"));
+  mut(slots) := ArrayList(TypeValue).new();
+  slots.push(Rc.clone(from));
+  Rc.new(
+    TypeValueNode.Func(
+      no_types(),
+      shared_list(slots),
+      no_types(),
+      no_types(),
+      Rc.clone(slot),
+      Rc.new(
+        FuncMeta(
+          forall_labels : no_labels(),
+          param_labels : shared_list(labels),
+          implicit_labels : no_labels(),
+          result_is_comptime_only : false,
+          has_variadic : false,
+          is_extern : Option(String).None,
+          extern_name : Option(String).None,
+          variadic_label : Option(String).None,
+          variadic_comptime : false
+        )
+      ),
+      no_types()
+    )
+  )
+});
 /// How many `&` a type starts with, through the slots and refinements a
 /// step looks through (`step_base`).
 ref_depth :: (fn(ty : &TypeValue, ensures(match(ty, Rc(.Reference(_, _, _)) => (depth > usize(0)), _ => true))) -> (depth : usize))({
@@ -955,6 +1004,17 @@ impl(
     match(
       want,
       .Into(dest) => {
+        // A future's value that the slot would hold as a cell is started
+        // between the two (`start_future`).
+        slot := match(place_type(&self.b.body, dest), .Ok(dest_ty) => dest_ty, .Err(_) => ty.clone());
+        if(future_start_due(&ty, &slot), {
+          t := try(self.temp_for(node));
+          at := self.b.place_of(t);
+          _made := self.assign(at, rv, self.node_prov(node));
+          started := try(self.start_future(Operand.Move(place : at), &ty, &slot, node));
+          _stored := self.assign(dest, Rvalue.Use(operand : started), p);
+          return(.Ok(Lowered.Done));
+        });
         _s := self.assign(dest, rv, p);
         .Ok(Lowered.Done)
       },
@@ -1056,6 +1116,53 @@ impl(
       _ => ()
     );
   }),
+  /// The start of a future (LOWERED_IR §5.3, census row AS9). `value`, of
+  /// type `from`, is about to be stored in a slot of type `slot`. No store
+  /// starts a future: when a start is due (`future_start_due`) this writes
+  /// `t = call runtime(future-start)(move value)`, whose signature goes from
+  /// `from` to `slot`, and gives `t`, moved, for the slot to take. Any other
+  /// pair gives `value` back. A start written here has no allocator: only
+  /// `io.spawn(f, alloc : a)` and `BoxFuture.new(f, alloc : a)` place one,
+  /// and they write their own call. Counted "future-start at a slot".
+  start_future : (
+    fn(
+      self : &mut Self,
+      value : Operand,
+      from : &TypeValue,
+      slot : &TypeValue,
+      node : &AstExpr,
+      requires(self.scopes.len() > usize(0)),
+      ensures(self.b.body.stmts.len() >= old(self.b.body.stmts.len()))
+    ) -> Result(Operand, Stop)
+  )({
+    if(!future_start_due(from, slot), {
+      return(.Ok(value));
+    });
+    match(&value, .Move(_) => (), _ => return(.Err(self.fault("future-start", `the value of a future that is started is not moved`, node))));
+    self.note("future-start at a slot");
+    t := self.temp(slot, &ast_expr_token(node));
+    at := self.b.place_of(t);
+    mut(operands) := ArrayList(Operand).new();
+    operands.push(value);
+    args := self.b.operand_list(&operands);
+    _s := self.assign(at, Rvalue.Call(callee : Callee.Runtime(f : RuntimeFn.FutureStart, sig : _start_sig(from, slot)), args : args), self.node_prov(node));
+    .Ok(Operand.Move(place : at))
+  }),
+  /// `operand`, which is `node`'s value, as `dest` takes it: started when
+  /// `dest` holds a cell and the value is not one yet (`start_future`).
+  _started_for : (
+    fn(
+      self : &mut Self,
+      operand : Operand,
+      dest : PlaceId,
+      node : &AstExpr,
+      requires(self.scopes.len() > usize(0)),
+      ensures(self.b.body.stmts.len() >= old(self.b.body.stmts.len()))
+    ) -> Result(Operand, Stop)
+  )({
+    from := try(self.type_of(node));
+    match(place_type(&self.b.body, dest), .Ok(slot) => self.start_future(operand, &from, &slot, node), .Err(_) => .Ok(operand))
+  }),
   /// Adapt what a lowering of `node` gave (`got`) to what was wanted: a
   /// place read as an operand (`read`), an operand stored in a temporary to
   /// be a place, either stored in `dest`, a place evaluated for its effect
@@ -1082,7 +1189,8 @@ impl(
         .Effect => .Ok(Lowered.Done),
         .Into(dest) => {
           self._type_const_as(operand, dest);
-          _s := self.assign(dest, Rvalue.Use(operand : operand), self.node_prov(node));
+          stored := try(self._started_for(operand, dest, node));
+          _s := self.assign(dest, Rvalue.Use(operand : stored), self.node_prov(node));
           .Ok(Lowered.Done)
         },
         .Place => {
@@ -1100,7 +1208,8 @@ impl(
           // A slot for the reference itself takes it, not what it refers to.
           from := if(self.wants_reference(node, dest), match(self.reference_of(place), .Some(seen_through) => seen_through, .None => place), place);
           operand := try(self.read(from, node));
-          _s := self.assign(dest, Rvalue.Use(operand : operand), self.node_prov(node));
+          stored := try(self._started_for(operand, dest, node));
+          _s := self.assign(dest, Rvalue.Use(operand : stored), self.node_prov(node));
           .Ok(Lowered.Done)
         },
         .Effect => {
@@ -1541,6 +1650,6 @@ build :: (
 )(
   match(g_build, .Some(f) => f(spec, infos), .None => __yo_panic("build called before set_build_fn"))
 );
-export(Stop, stop_is_fault, Want, Lowered, Reach, FamilyFn, LowerFn, BuildFn, Scope, LoopFrame, BodySpec, Lower, var_key, head_of, ref_depth);
+export(Stop, stop_is_fault, Want, Lowered, Reach, FamilyFn, LowerFn, BuildFn, Scope, LoopFrame, BodySpec, Lower, var_key, head_of, ref_depth, future_start_due);
 export(set_lower_fn, set_build_fn, lower, lower_value, lower_place, lower_into, lower_effect, build);
 export(lowers_to_no_statement, lower_operand_before, lower_operands);
