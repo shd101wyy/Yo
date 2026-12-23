@@ -51,7 +51,7 @@ pragma(Pragma.AllowUnsafe);
 { Environment, make_environment, Variable, get_variables_from_env, add_variable_to_env, add_where_clause_constraint_for_type_application, snapshot_env, copy_env_frames, env_adopt, variable_value_type, copy_clause_scope, drop_clause_scope, clause_scope_of, register_clause_scope } :: import("../../env.yo");
 { EvalContext, ExpectedTypeCtx, force_pending_impls_for_type_name, type_head_name_for_impl_forcing, call_function_value_marker, is_contract_signature } :: import("../context.yo");
 { EvalValue, EvalValueNode, create_type_value, create_unknown_val, is_type_value, is_runtime_only_unknown_val } :: import("../../value.yo");
-{ t_binder_slot, some_t_bounds, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, SharedList, t_maybe_sized_kind, is_maybe_sized_kind, t_slot, t_slot_pointee, slot_pointee_at, t_origin_named, t_origin_elided, t_origin_kind, t_reference_with_origin, is_origin_kind, t_reference, t_slot_is_borrow, t_slot_is_mut_ref, type_spells_origin, t_value_slot, is_static_origin } :: import("../../types/definitions.yo");
+{ t_binder_slot, some_t_bounds, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, SharedList, t_maybe_sized_kind, is_maybe_sized_kind, t_slot, t_slot_pointee, slot_pointee_at, t_origin_named, t_origin_elided, t_origin_kind, t_reference_with_origin, is_origin_kind, t_reference, t_slot_is_borrow, t_slot_is_mut_ref, type_spells_origin, t_value_slot, is_static_origin, t_origin_spelled_names } :: import("../../types/definitions.yo");
 { t_some_t, t_some_t_with_kind, t_some_t_of_kind, t_type, t_unit, type_has_computed_array_len } :: import("../../types/creators.yo");
 { type_key } :: import("../../types/type-key.yo");
 { is_some_type, is_trait_type, is_function_type, is_type_0, is_type_kind, is_unit_type } :: import("../../types/guards.yo");
@@ -1144,7 +1144,8 @@ _origin_place_root :: (fn(e : &AstExpr) -> Option(AstExpr))({
 /// `out` (decision 43 step 3, N2a; plans/backlog/REFERENCES_AND_ORIGINS.md
 /// O1): a field's type in a type definition, a type argument, an alias. A
 /// name is an origin parameter in scope (`comptime(p) : Origin` on a type
-/// constructor, `generic(p : Origin)` on a function) or a binding's place (a
+/// constructor, whose argument it reads as when the constructor returns no
+/// type of its own, `generic(p : Origin)` on a function) or a binding's place (a
 /// local, a parameter or a module-level binding: a place is an origin inside
 /// bodies and at module level); a union `(a, b)` collects both. A type
 /// definition naming its own fields (`self.f`) is E0924; anything else is an
@@ -1258,7 +1259,7 @@ _type_origin_names_into :: (fn(e : &AstExpr, env : &Environment, ctx : &mut Eval
       )
     );
   });
-  if(match(o_value, .Some(Rc(.FuncVal(_, _))) => true, _ => false), {
+  if(match(&o_value, .Some(Rc(.FuncVal(_, _))) => true, _ => false), {
     return(
       .Err(
         dyn(
@@ -1277,9 +1278,31 @@ _type_origin_names_into :: (fn(e : &AstExpr, env : &Environment, ctx : &mut Eval
   // place named in an origin is a use of its binding (the warnings
   // channel's read marker, D15).
   o_var.*.set_was_read(true);
-  if(!_names_contain(out, &o_name), {
-    out.push(o_name);
-  });
+  // In the body of a constructor that returns no type of its own, the
+  // parameter is the origin the call passed (`EvalContext.origin_arguments_bound`).
+  o_argument := match(
+    &o_value,
+    .Some(Rc(.TypeVal(oa_t))) => if(ctx.origin_arguments_bound && is_origin_kind(&variable_value_type(&o_var)), t_origin_spelled_names(oa_t), Option(SharedList(String)).None),
+    _ => Option(SharedList(String)).None
+  );
+  match(
+    o_argument,
+    .Some(oa_names) => {
+      (oa_i : usize) = usize(0);
+      while(oa_i < oa_names.len(), oa_i = (oa_i + usize(1)), {
+        match(
+          oa_names.get_cloned(oa_i),
+          .Some(oa_n) => if(!_names_contain(out, &oa_n), {
+            out.push(oa_n);
+          }),
+          .None => ()
+        );
+      });
+    },
+    .None => if(!_names_contain(out, &o_name), {
+      out.push(o_name);
+    })
+  );
   .Ok(())
 });
 /// E0924 for a binding's annotation that names the binding itself as an

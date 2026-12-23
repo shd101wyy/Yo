@@ -46,3 +46,23 @@ Two possible fixes:
 - Emit a field-wise conversion at the return.
 
 Either way, the regression test lands with the fix: the reproducer above as a `tests/` case that compiles and asserts `a.b.n == 4` and `a.k == 1`.
+
+## Also: two record values in the arms of one `cond` (2026-12-22, lane `v93-k2`, v0.2.91 seed)
+
+No generic function and no written type is needed. `yo check` accepts this, and the C compile fails:
+
+```yo
+pick :: (fn(k : i32) -> i32)({
+  { a, b } := cond(
+    (k == i32(0)) => .{ a : i32(1), b : false },
+    true => .{ a : k, b : (k > i32(3)) }
+  );
+  if(b, a, i32(0) - a)
+});
+```
+
+```
+a.out.c:2157:45: error: assigning to '__yo_t_12943192814187932392' (aka 'struct __yo_t_12943192814187932392_struct') from incompatible type '__yo_t_1807927782391083438' (aka 'struct __yo_t_1807927782391083438_struct')
+```
+
+A named struct in both arms is the way round.

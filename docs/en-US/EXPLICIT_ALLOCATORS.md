@@ -120,7 +120,11 @@ Everything a program creates without such an argument is global:
   places a spawned task's block),
 - the runtime's own bookkeeping (event-loop structures, thread pools).
 
-`Box.new`, `Rc.new` and `Arc.new` call `a`'s `alloc` directly.
+`Box.new`, `Rc.new` and `Arc.new` call `a`'s `alloc` directly. The cell
+remembers `a`: `Box.allocator(b)`, `Rc.allocator(h)` and `Arc.allocator(h)`
+return it, or `.None` for a cell on the global allocator. `Rc.make_mut` and
+`Arc.make_mut` keep it: when they move the handle to a fresh cell, that cell is
+placed in the allocator of the old one.
 
 ## Containers
 

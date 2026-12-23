@@ -437,6 +437,13 @@ EvalContext :: (
     /// How many untaken `cond`/`match` arms of comptime-result function
     /// bodies enclose the current expression (see `FuncOrAsyncBlockCtx.ctfe_live`).
     ctfe_untaken_arm_depth : usize,
+    /// The body being evaluated is a type constructor's that returns no type
+    /// it declares itself (`(fn(comptime(p) : Origin) -> comptime(Type))(&(T,
+    /// p))`): an origin parameter it names reads as the call's argument
+    /// (`_type_origin_names_into`). False in a body that declares its result
+    /// (`struct(r : &(T, p))`), whose fields keep the parameter's name and
+    /// whose instances map it to their type arguments.
+    origin_arguments_bound : bool,
     /// Expected return type from the surrounding context.
     expected_type : Option(ExpectedTypeCtx),
     /// The innermost function body / async block / test block being evaluated.
@@ -602,6 +609,7 @@ eval_context_new :: (fn(std_path : &String, module_path : &String) -> EvalContex
     is_validating_function_definition : false,
     ctfe_depth : usize(0),
     ctfe_untaken_arm_depth : usize(0),
+    origin_arguments_bound : false,
     expected_type : Option(ExpectedTypeCtx).None,
     is_evaluating_function_body_or_async_block : Option(FuncOrAsyncBlockCtx).None,
     is_inside_impl_block : false,
@@ -2190,6 +2198,7 @@ copy_eval_context :: (fn(ctx : &EvalContext) -> EvalContext)(
     is_validating_function_definition : ctx.is_validating_function_definition,
     ctfe_depth : ctx.ctfe_depth,
     ctfe_untaken_arm_depth : ctx.ctfe_untaken_arm_depth,
+    origin_arguments_bound : ctx.origin_arguments_bound,
     expected_type : ctx.expected_type.clone(),
     inherited_contract : ctx.inherited_contract.clone(),
     is_evaluating_function_body_or_async_block : ctx.is_evaluating_function_body_or_async_block.clone(),
@@ -3844,6 +3853,10 @@ ImplInFlight :: struct(
   /// belong to that entry).
   current_top_index : usize,
   current_trait_ty : Option(TypeValue),
+  /// That trait with its arguments' elided origins fresh and rigid, and the
+  /// arguments: what a member's origins are checked against (O7-c).
+  trait_at_impl : Option(TypeValue),
+  trait_at_impl_args : ArrayList(TypeValue),
   forall_names : ArrayList(String)
 );
 /// A full working copy — the ctx via `copy_eval_context`, the counted fields
@@ -3865,6 +3878,8 @@ impl(
         fields : self.fields.clone(),
         current_top_index : self.current_top_index,
         current_trait_ty : self.current_trait_ty.clone(),
+        trait_at_impl : self.trait_at_impl.clone(),
+        trait_at_impl_args : self.trait_at_impl_args.clone(),
         forall_names : self.forall_names.clone()
       )
     )
@@ -4404,6 +4419,7 @@ create_function_body_evaluation_context :: (
     is_validating_function_definition : true,
     ctfe_depth : ctx.ctfe_depth,
     ctfe_untaken_arm_depth : ctx.ctfe_untaken_arm_depth,
+    origin_arguments_bound : ctx.origin_arguments_bound,
     expected_type : Option(ExpectedTypeCtx).Some(
       ExpectedTypeCtx(ty : return_type, env : Rc.clone(env))
     ),

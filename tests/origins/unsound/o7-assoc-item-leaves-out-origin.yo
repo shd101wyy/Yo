@@ -1,0 +1,17 @@
+// expect: E0923
+// O7 with the associated type read in: `next` returns `Option(&(i32, p))` under `Item : &(i32, static)`, so the
+// generic `first`, typed by `I.Item`, hands out a borrow of `xs` as `static` and `slot` reads freed memory.
+{ println } :: import("std/fmt");
+W :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(xs : &(i32, p), at : usize));
+impl(generic(p : Origin), W(p), Iterator(Item : &(i32, static), next : (fn(self : &mut Self) -> Option(&(i32, p)))(.Some(self.xs))));
+first :: (fn(generic(I : Type), it : &mut I, where(I <: Iterator)) -> Option(I.Item))(it.next());
+main :: (fn() -> unit)({
+  (mut(slot) : Option(&(i32, static))) = .None;
+  {
+    xs := Box.new(i32(7));
+    mut(w) := W(xs)(xs : &xs.*, at : usize(0));
+    slot = first(&mut w);
+  };
+  match(slot, .Some(r) => println(&r.*), .None => ());
+});
+export(main);

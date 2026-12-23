@@ -96,7 +96,7 @@ pragma(Pragma.AllowUnsafe);
   visibility_report_enabled
 } :: import("./type-trait-methods.yo");
 { reject_clauseless_member_function, reject_observer_member_form, register_impl_variance_task, inherited_contract_for } :: import("../builtins/contracts.yo");
-{ is_origin_kind, is_static_origin, some_t_bounds, FuncMeta, TypeValue, TypeValueNode, t_refine_inner, no_types, no_flags, shared_list, SharedList, fn_param_mut_ref_at, fn_param_by_value_at, slot_pointee_at, t_slot_pointee, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_result_is_ref, fn_result_origin_names, fn_param_slots, fn_param_in_result_origin, t_slot_is_borrow, t_origin_kind, t_origin_named, t_maybe_sized_kind, is_maybe_sized_kind, fn_result_slot, fn_result_composite_origin_names, fn_param_pointee_in_result_origin, t_slot_is_by_value, trait_t_body } :: import("../../types/definitions.yo");
+{ is_origin_kind, is_static_origin, some_t_bounds, FuncMeta, TypeValue, TypeValueNode, t_refine_inner, no_types, no_flags, shared_list, SharedList, fn_param_mut_ref_at, fn_param_by_value_at, slot_pointee_at, t_slot_pointee, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_result_is_ref, fn_result_origin_names, fn_param_slots, fn_param_in_result_origin, t_slot_is_borrow, t_origin_kind, t_origin_named, t_reference_with_origin, t_maybe_sized_kind, is_maybe_sized_kind, fn_result_slot, fn_result_composite_origin_names, fn_param_pointee_in_result_origin, t_slot_is_by_value, trait_t_body, no_labels, t_slot_origin_names, origin_names_contain, t_origin_elided } :: import("../../types/definitions.yo");
 { type_to_string, type_key_epoch, bump_type_shape_epoch } :: import("../../types/string.yo");
 { t_unit, t_type, t_some_t, t_some_t_of_kind, t_usize, register_some_binder_kind, clear_some_binder_kind, generate_some_type_id, enum_phantom_positions } :: import("../../types/creators.yo");
 { is_some_type, is_function_type, is_type_hierarchy_type, is_future_trait_type, is_fn_trait_type, cell_handle_view, is_type_parameter_type } :: import("../../types/guards.yo");
@@ -155,7 +155,7 @@ pragma(Pragma.AllowUnsafe);
   sync_in_flight_ctx_at,
 } :: import("../context.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
-{ check_where_clause_form, check_duck_clause, generic_bounds_check_on, gbc_note_duck_impl, gbc_note_blanket_impl, gbc_purge_blanket_impls_owned_by, gbc_forget_blanket_impl, gbc_bound_providing, gbc_bounds_entail, _gbc_some_id } :: import("../utils.yo");
+{ type_argument_is_invariant, rigid_param_slot, is_rigid_origin_name, check_where_clause_form, check_duck_clause, generic_bounds_check_on, gbc_note_duck_impl, gbc_note_blanket_impl, gbc_purge_blanket_impls_owned_by, gbc_forget_blanket_impl, gbc_bound_providing, gbc_bounds_entail, _gbc_some_id } :: import("../utils.yo");
 { evaluate_anonymous_module_begin_exprs } :: import("./anonymous-module.yo");
 { format_error_message, render_any_error, reanchor_primary_at, YoError, with_code, format_error_message_with_help, with_code_carried } :: import("../../error.yo");
 { E_WRITE_THROUGH_BORROW, E_ORIGIN_MISMATCH, E_DEREF_IMPL_SIZED_TARGET, E_TRAIT_BOUND_FORM, E_CONFLICTING_IMPL } :: import("../../diagnostics.yo");
@@ -4696,6 +4696,17 @@ find_associated_type_from_generic_impls :: (
     property_name : &String,
     env : &Environment
   ) -> Option(TypeValue)
+)(_find_associated_type_in_impls(concrete_type, property_name, Option(String).None, env));
+/// `find_associated_type_from_generic_impls`, among the impls of the trait
+/// whose base key is `trait_key` only when one is given.
+_find_associated_type_in_impls :: (
+  fn(
+    concrete_type : &TypeValue,
+    property_name : &String,
+    trait_key : &Option(String),
+    env : &Environment,
+    ensures(r.is_none() || (generic_impl_entry_count() > usize(0)))
+  ) -> (r : Option(TypeValue))
 )({
   // Resolve SomeT.
   (resolved : TypeValue) = Rc.clone(concrete_type);
@@ -4712,8 +4723,9 @@ find_associated_type_from_generic_impls :: (
   while((ki < n_keys) && found.is_none(), {
     // No `continue` in these registry loops — see
     // issues/fixed/codegen-continue-in-while-heap-corruption.md.
+    wanted := match(trait_key, .Some(tk) => match(g_impl_registry_keys.with({ ki }(xs) => xs.get(ki).cloned()), .Some(k) => (k == tk.*), .None => false), .None => true);
     entry_list := match(
-      g_impl_registry_entry_lists.with({ ki }(xs) => xs.get(ki).cloned()),
+      if(wanted, g_impl_registry_entry_lists.with({ ki }(xs) => xs.get(ki).cloned()), Option(ArrayList(GenericImplEntry)).None),
       .Some(l) => l,
       .None => ArrayList(GenericImplEntry).new()
     );
@@ -5879,6 +5891,1078 @@ fn_result_origin_wider :: (fn(actual : &TypeValue, expected : &TypeValue) -> Opt
   });
   if(extra.len() == usize(0), Option(String).None, Option(String).Some(extra))
 });
+// ---------------------------------------------------------------------------
+// O7, position by position: a signature's origins against the one it stands for
+// ---------------------------------------------------------------------------
+/// Two signatures compared origin by origin: `given` stands in for `wanted`
+/// (an impl member for its trait's, a function value for the slot it fills).
+/// A trait's member spells `Self` and the associated types by name;
+/// `receiver`, `labels` and `types` are what the impl gives them.
+_OriginPair :: struct(
+  given : TypeValue,
+  wanted : TypeValue,
+  receiver : Option(TypeValue),
+  labels : ArrayList(String),
+  types : ArrayList(TypeValue),
+  /// The impl's origins its receiver or an associated type spells. Any other
+  /// origin parameter of the impl is free: each call picks it.
+  fixed : ArrayList(String),
+  /// The origins `Self` and the trait's arguments carry: what an elided
+  /// origin in an associated type names (O7-c, O2's rule for a result).
+  header : ArrayList(String),
+  /// `given` is written by the compiler (a generator's `next`): its result
+  /// type is the associated type itself, so an elided origin in it is the
+  /// header's too.
+  given_is_header : bool,
+  /// `given`'s first parameter is its receiver and no other one carries an
+  /// origin (`_OriginAt.in_receiver`).
+  receiver_alone : bool,
+  /// `Self` and the trait's arguments carry at most one origin.
+  one_header_origin : bool,
+  /// The origins each parameter of `wanted` spells, `Self` and the
+  /// associated types read in.
+  wanted_param_names : ArrayList(ArrayList(String)),
+  /// Report only a position one side of which spells `static`: a function
+  /// value and its slot are typed in two scopes, whose origin names do not
+  /// compare.
+  static_only : bool
+);
+/// Where a pair of positions sits. `given_impl` / `wanted_impl`: inside
+/// `Self` or an associated type, where a name is the impl's and never a
+/// parameter's. `wanted_self`: inside `Self`. `exact`: below a `&mut` pointee or an `UnsafeCell`, where
+/// neither side may name an origin the other leaves out. `is_param`: in a
+/// parameter, which must accept what `wanted`'s callers pass.
+///
+/// `in_receiver`: below a reference the trait's member writes itself, in a
+/// member whose receiver alone carries an origin. The place such a reference
+/// lends lies in the receiver, so what it holds is what the receiver's type
+/// carries (`index : fn(self : &Self, i : usize) -> &Self.Output`).
+_OriginAt :: struct(given_impl : bool, wanted_impl : bool, wanted_self : bool, exact : bool, is_param : bool, in_receiver : bool, depth : u32);
+derive(_OriginAt, Copy, Clone);
+_origin_at_deeper :: (fn(at : _OriginAt, exact : bool, ensures(r.exact == (at.exact || exact))) -> (r : _OriginAt))(
+  _OriginAt(given_impl : at.given_impl, wanted_impl : at.wanted_impl, wanted_self : at.wanted_self, exact : (at.exact || exact), is_param : at.is_param, in_receiver : at.in_receiver, depth : (at.depth + u32(1)))
+);
+/// One origin of a position: the name a diagnostic shows, and the keys two
+/// signatures share for it. `=p` is an origin of the scope around the
+/// signature; `@i:&` is the place parameter `i` lends and `@i:` with a path
+/// an origin inside its type, so a parameter's label and a member's own
+/// `generic(q : Origin)` compare under whatever name each signature gives.
+_SigOrigin :: struct(shown : String, keys : ArrayList(String));
+derive(_SigOrigin, Clone);
+/// The paths at which `t` spells the origin `name`, each after `path`.
+_origin_name_paths :: (fn(t : &TypeValue, name : &String, path : &String, depth : u32, ensures((depth <= u32(16)) || r.is_empty())) -> (r : ArrayList(String)))({
+  out := ArrayList(String).new();
+  if(depth > u32(16), {
+    return(out);
+  });
+  parts := match(
+    t,
+    Rc(.Reference(np_p, _, np_o)) => {
+      ps := ArrayList(TypeValue).new();
+      ps.push(Rc.clone(np_o));
+      ps.push(Rc.clone(np_p));
+      ps
+    },
+    Rc(.ValueSlot(np_in)) => return(_origin_name_paths(&np_in.*, name, path, depth + u32(1))),
+    Rc(.Struct({ type_arguments : np_sta })) => _shared_types_list(&np_sta.*),
+    Rc(.EnumT({ type_arguments : np_eta })) => _shared_types_list(&np_eta.*),
+    Rc(.Tuple({ field_types : np_tf })) => _shared_types_list(&np_tf.*),
+    _ => {
+      if(!is_static_origin(t) && _o7b_origin_names(t).contains(name), {
+        out.push(path.clone());
+      });
+      return(out);
+    }
+  );
+  is_ref := match(t, Rc(.Reference(_, _, _)) => true, _ => false);
+  (i : usize) = usize(0);
+  while(i < parts.len(), i = (i + usize(1)), {
+    step := cond(!is_ref => `${path}<${i.to_string()}>`, (i == usize(0)) => `${path}&`, true => `${path}*`);
+    found := _origin_name_paths(&parts(i), name, &step, depth + u32(1));
+    (k : usize) = usize(0);
+    while(k < found.len(), k = (k + usize(1)), {
+      out.push(found(k).clone());
+    });
+  });
+  out
+});
+_shared_types_list :: (fn(ts : &SharedList(TypeValue), ensures(r.len() <= ts.len())) -> (r : ArrayList(TypeValue)))({
+  out := ArrayList(TypeValue).new();
+  (i : usize) = usize(0);
+  while(i < ts.len(), i = (i + usize(1)), {
+    match(ts.get(i), .Some(t) => out.push(t), .None => ());
+  });
+  out
+});
+/// The origins the signature `ft` means by the name `name`: a parameter's
+/// label is the place it lends, or the origins its own `&(T, q)` spells.
+_signature_origins_of :: (fn(ft : &TypeValue, name : &String, pair : &_OriginPair, depth : u32, ensures(!r.is_empty())) -> (r : ArrayList(_SigOrigin)))({
+  out := ArrayList(_SigOrigin).new();
+  slots := fn_param_slots(ft);
+  (meta_labels, own_origins) := match(
+    ft,
+    Rc(.Func({ meta : so_m })) => (Rc.clone(so_m.*.*.param_labels), match(&so_m.*.*.origin_labels, .Some(l) => Rc.clone(l), .None => no_labels())),
+    Rc(.FnTraitT({ call_param_labels : so_cl })) => (Rc.clone(so_cl), no_labels()),
+    _ => (no_labels(), no_labels())
+  );
+  (i : usize) = usize(0);
+  while(i < meta_labels.len(), i = (i + usize(1)), {
+    if(match(meta_labels.get(i), .Some(l) => (l == name.*), .None => false), {
+      match(
+        slots.get(i),
+        .Some(slot) => match(
+          t_slot_origin_names(&slot),
+          .Some(ns) => if(depth < u32(8), {
+            (ni : usize) = usize(0);
+            while(ni < ns.len(), ni = (ni + usize(1)), {
+              n := match(ns.get(ni), .Some(x) => x, .None => String.new());
+              inner := if(n == name.*, ArrayList(_SigOrigin).new(), _signature_origins_of(ft, &n, pair, depth + u32(1)));
+              (k : usize) = usize(0);
+              while(k < inner.len(), k = (k + usize(1)), {
+                out.push(_SigOrigin(shown : name.clone(), keys : inner(k).keys.clone()));
+              });
+            });
+          }),
+          .None => ()
+        ),
+        .None => ()
+      );
+      if(out.is_empty(), {
+        ks := ArrayList(String).new();
+        ks.push(`@${i.to_string()}:&`);
+        out.push(_SigOrigin(shown : name.clone(), keys : ks));
+      });
+      return(out);
+    });
+  });
+  // The signature's own `generic(q : Origin)`, or an origin parameter of the
+  // impl nothing fixes: the positions of the parameters that spell it.
+  own := origin_names_contain(&own_origins, name);
+  keys := ArrayList(String).new();
+  if(own || !pair.fixed.contains(name), {
+    (si : usize) = usize(0);
+    while(si < slots.len(), si = (si + usize(1)), {
+      found := match(slots.get(si), .Some(sl) => _origin_name_paths(&sl, name, &`@${si.to_string()}:`, u32(0)), .None => ArrayList(String).new());
+      (k : usize) = usize(0);
+      while(k < found.len(), k = (k + usize(1)), {
+        keys.push(found(k).clone());
+      });
+    });
+  });
+  if(!own, {
+    keys.push(`=${name}`);
+  });
+  out.push(_SigOrigin(shown : name.clone(), keys : keys));
+  out
+});
+/// The origins of an ELIDED result origin of `ft` (O2): every place a
+/// reference parameter lends, and what a by-value parameter's type spells.
+_elided_origins_of :: (fn(ft : &TypeValue, pair : &_OriginPair, ensures((fn_param_slots(ft).len() > usize(0)) || r.is_empty())) -> (r : ArrayList(_SigOrigin)))({
+  out := ArrayList(_SigOrigin).new();
+  slots := fn_param_slots(ft);
+  labels := match(ft, Rc(.Func({ meta : eo_m })) => Rc.clone(eo_m.*.*.param_labels), Rc(.FnTraitT({ call_param_labels : eo_cl })) => Rc.clone(eo_cl), _ => no_labels());
+  (i : usize) = usize(0);
+  while(i < slots.len(), i = (i + usize(1)), {
+    slot := match(slots.get(i), .Some(s) => s, .None => t_unit());
+    shown := match(labels.get(i), .Some(l) => l, .None => String.from("?"));
+    // A reference parameter's own origin, or all a by-value one spells.
+    names := match(
+      &slot,
+      Rc(.Reference(_, _, eo_o)) => _o7b_origin_names(&eo_o.*),
+      _ => {
+        all := ArrayList(String).new();
+        _o7b_all_names_into(&slot, &mut all, u32(0));
+        all
+      }
+    );
+    (any : bool) = false;
+    (ni : usize) = usize(0);
+    while(ni < names.len(), ni = (ni + usize(1)), {
+      if((names(ni) != "static") && (names(ni) != shown), {
+        any = true;
+        inner := _signature_origins_of(ft, &names(ni), pair, u32(0));
+        (k : usize) = usize(0);
+        while(k < inner.len(), k = (k + usize(1)), {
+          out.push(_SigOrigin(shown : shown.clone(), keys : inner(k).keys.clone()));
+        });
+      });
+    });
+    if(!any && (t_slot_is_borrow(&slot) || type_carries_origin(&slot)), {
+      ks := ArrayList(String).new();
+      ks.push(`@${i.to_string()}:&`);
+      out.push(_SigOrigin(shown : shown, keys : ks));
+    });
+  });
+  out
+});
+/// The origins the position `o` of one signature names, and whether it is
+/// elided: in the signature O2's union of its parameters, in an impl header
+/// what `Self` and the trait's arguments carry. `static` names none.
+_position_origins :: (fn(o : &TypeValue, ft : &TypeValue, in_impl : bool, pair : &_OriginPair, ensures(!is_static_origin(o) || (r.0.is_empty() && !r.1))) -> (r : Tuple(ArrayList(_SigOrigin), bool)))({
+  out := ArrayList(_SigOrigin).new();
+  if(is_static_origin(o), {
+    return((out, false));
+  });
+  (elided : bool) = match(o, Rc(.OriginSet(_, po_el)) => po_el.*, _ => false);
+  if(elided && !in_impl, {
+    return((_elided_origins_of(ft, pair), true));
+  });
+  names := if(elided, pair.header.clone(), _o7b_origin_names(o));
+  (i : usize) = usize(0);
+  while(i < names.len(), i = (i + usize(1)), {
+    // A fresh origin of a trait's argument is no label, so a parameter that
+    // spells it is read as the signature's.
+    if(in_impl && !is_rigid_origin_name(&names(i)), {
+      ks := ArrayList(String).new();
+      ks.push(`=${names(i)}`);
+      out.push(_SigOrigin(shown : names(i).clone(), keys : ks));
+    }, {
+      ns := _signature_origins_of(ft, &names(i), pair, u32(0));
+      (k : usize) = usize(0);
+      while(k < ns.len(), k = (k + usize(1)), {
+        out.push(ns(k).clone());
+      });
+    });
+  });
+  (out, elided)
+});
+/// `origin` is one of `among`: they share a key. Unless `strict`, a place
+/// `among` names (`@i:&`, the parameter `i`) also covers what that
+/// parameter's type holds: a result over `self` may point where `self`'s
+/// own references do (O7's impl rule).
+_origin_is_among :: (fn(origin : &_SigOrigin, among : &ArrayList(_SigOrigin), strict : bool, pair : &_OriginPair, ensures(!r || !among.is_empty())) -> (r : bool))({
+  (i : usize) = usize(0);
+  while(i < among.len(), i = (i + usize(1)), {
+    ks := among(i).keys.clone();
+    (k : usize) = usize(0);
+    while(k < ks.len(), k = (k + usize(1)), {
+      if(origin.keys.contains(&ks(k)), {
+        return(true);
+      });
+      if(!strict && ks(k).ends_with(":&"), {
+        inside := ks(k).substring(usize(0), ks(k).len() - usize(1));
+        (j : usize) = usize(0);
+        while(j < origin.keys.len(), j = (j + usize(1)), {
+          key := origin.keys(j).clone();
+          if(key.starts_with(inside.as_str()) || (key.starts_with("=") && _wanted_param_spells(pair, &inside, &key.substring(usize(1), key.len()))), {
+            return(true);
+          });
+        });
+      });
+    });
+  });
+  false
+});
+/// `wanted`'s parameter whose keys start with `inside` (`@i:`) spells the
+/// impl's origin `name`.
+_wanted_param_spells :: (fn(pair : &_OriginPair, inside : &String, name : &String, ensures(!r || !pair.wanted_param_names.is_empty())) -> (r : bool))({
+  (i : usize) = usize(0);
+  while(i < pair.wanted_param_names.len(), i = (i + usize(1)), {
+    if((inside.* == `@${i.to_string()}:`) && pair.wanted_param_names(i).contains(name), {
+      return(true);
+    });
+  });
+  false
+});
+/// The first origin of `xs` that is not among `ys`.
+_origin_left_out :: (fn(xs : &ArrayList(_SigOrigin), ys : &ArrayList(_SigOrigin), strict : bool, pair : &_OriginPair, ensures(r.is_none() || !xs.is_empty())) -> (r : Option(String)))({
+  (i : usize) = usize(0);
+  while(i < xs.len(), i = (i + usize(1)), {
+    if(!_origin_is_among(&xs(i), ys, strict, pair), {
+      return(Option(String).Some(xs(i).shown.clone()));
+    });
+  });
+  Option(String).None
+});
+/// One origin position. In a result, `given` may name only what `wanted`
+/// names. In a parameter, a fixed origin of `given` (`static`, or one of
+/// the impl's) must admit every origin `wanted`'s callers may pass; any
+/// other is the member's own, fresh at each call. At an `exact` position
+/// both name the same.
+_origin_position_excess :: (fn(given : &TypeValue, wanted : &TypeValue, at : _OriginAt, pair : &_OriginPair, ensures(!pair.static_only || is_static_origin(given) || is_static_origin(wanted) || r.is_none())) -> (r : Option(String)))({
+  if(pair.static_only && !is_static_origin(given) && !is_static_origin(wanted), {
+    return(Option(String).None);
+  });
+  (gs, g_elided) := _position_origins(given, &pair.given, at.given_impl, pair);
+  (ws, w_elided) := _position_origins(wanted, &pair.wanted, at.wanted_impl, pair);
+  // Both elided in the signature are one union. Inside `Self` they are the
+  // receiver's own unnamed origin, which a member has no other way to write.
+  if(g_elided && w_elided && ((!at.given_impl && !at.wanted_impl) || at.wanted_self), {
+    return(Option(String).None);
+  });
+  // The place lent holds one of the header's origins; below a `&mut` it must
+  // be the only one, or a store through the result joins two.
+  if(at.in_receiver && g_elided && w_elided && !at.given_impl && (!at.exact || pair.one_header_origin), {
+    return(Option(String).None);
+  });
+  if(at.is_param, {
+    (i : usize) = usize(0);
+    while(i < gs.len(), i = (i + usize(1)), {
+      if(!pair.fixed.contains(&gs(i).shown), {
+        return(Option(String).None);
+      });
+    });
+    if(g_elided, {
+      return(Option(String).None);
+    });
+    if(w_elided || _origin_left_out(&ws, &gs, true, pair).is_some(), {
+      return(Option(String).Some(if(gs.is_empty(), String.from("static"), gs(usize(0)).shown.clone())));
+    });
+    return(if(at.exact, _origin_left_out(&gs, &ws, true, pair), Option(String).None));
+  });
+  match(
+    _origin_left_out(&gs, &ws, at.exact, pair),
+    .Some(n) => Option(String).Some(n),
+    .None => if(at.exact, _origin_left_out(&ws, &gs, true, pair), Option(String).None)
+  )
+});
+/// `t` of one side with its by-value slot and refinement read through, and
+/// (outside `in_impl`) `Self` and an associated type replaced by what the
+/// impl gives them; and whether the result is the impl's.
+_pair_side_type :: (fn(t : &TypeValue, in_impl : bool, pair : &_OriginPair, ensures(!in_impl || r.1)) -> (r : Tuple(TypeValue, bool)))(
+  match(
+    t,
+    Rc(.ValueSlot(ps_in)) => _pair_side_type(&ps_in.*, in_impl, pair),
+    Rc(.RefineT(ps_ri, _)) => _pair_side_type(&ps_ri.*, in_impl, pair),
+    Rc(.SomeT({ name : ps_n, resolution : ps_r })) => {
+      if(!in_impl, {
+        if(ps_n.* == "Self", {
+          match(&pair.receiver, .Some(rv) => return(_pair_side_type(rv, true, pair)), .None => ());
+        });
+        (i : usize) = usize(0);
+        while(i < pair.labels.len(), i = (i + usize(1)), {
+          if(pair.labels(i) == ps_n.*, {
+            return(_pair_side_type(&pair.types(i), true, pair));
+          });
+        });
+      });
+      match(ps_r, .Some(r) => _pair_side_type(&r.*, in_impl, pair), .None => (Rc.clone(t), in_impl))
+    },
+    _ => (Rc.clone(t), in_impl)
+  )
+);
+/// The parts of `t` an origin position can sit in, beside its own origin.
+/// A trait is its arguments and its associated types' bindings, an
+/// opaque type (`Impl(…)`) its bounds, a binder nothing.
+_origin_parts :: (fn(t : &TypeValue, ensures(!is_static_origin(t) || r.is_empty())) -> (r : ArrayList(TypeValue)))(
+  match(
+    t,
+    Rc(.Struct({ type_arguments : op_ts })) => _shared_types_list(&op_ts.*),
+    Rc(.EnumT({ type_arguments : op_ts })) => _shared_types_list(&op_ts.*),
+    Rc(.Tuple({ field_types : op_ts })) => _shared_types_list(&op_ts.*),
+    Rc(.DynT({ required_trait_types : op_ts })) => _shared_types_list(&op_ts.*),
+    Rc(.SomeT({ name : op_n, bounds : op_b })) => if(op_n.* == "Impl", op_b.required(), ArrayList(TypeValue).new()),
+    Rc(.Array(element : op_e)) => _one_type(&op_e.*),
+    Rc(.SliceT(element : op_e)) => _one_type(&op_e.*),
+    Rc(.FutureTraitT({ output : op_o, origin : op_fo })) => {
+      ts := _one_type(&op_o.*);
+      ts.push(Rc.clone(op_fo));
+      ts
+    },
+    Rc(.TraitT({ id : op_id, assoc_constraint_types : op_ts })) => {
+      ts := match(lookup_trait_type_args(op_id), .Some(args) => args, .None => ArrayList(TypeValue).new());
+      (i : usize) = usize(0);
+      while(i < op_ts.len(), i = (i + usize(1)), {
+        match(op_ts.get(i), .Some(x) => ts.push(x), .None => ());
+      });
+      ts
+    },
+    Rc(.Func({ param_types : op_ps, result : op_r })) => {
+      ts := _one_type(&op_r.*);
+      (i : usize) = usize(0);
+      while(i < op_ps.len(), i = (i + usize(1)), {
+        match(op_ps.get(i), .Some(x) => ts.push(x), .None => ());
+      });
+      ts
+    },
+    Rc(.FnTraitT({ call_param_types : op_ps, call_result : op_r })) => {
+      ts := _one_type(&op_r.*);
+      (i : usize) = usize(0);
+      while(i < op_ps.len(), i = (i + usize(1)), {
+        match(op_ps.get(i), .Some(x) => ts.push(x), .None => ());
+      });
+      ts
+    },
+    _ => ArrayList(TypeValue).new()
+  )
+);
+/// `t` is an origin: a set of places, or an origin parameter still unbound.
+_is_origin :: (fn(t : &TypeValue, ensures(!is_static_origin(t) || r)) -> (r : bool))(
+  match(t, Rc(.OriginSet(_, _)) => true, Rc(.SomeT({ parent_type : io_k })) => is_origin_kind(&io_k.*), _ => false)
+);
+/// An origin `given` holds where `wanted` has no position to compare: any
+/// origin in a result, one that is not fresh at each call in a parameter.
+_origin_held_by :: (fn(given : &TypeValue, is_param : bool, pair : &_OriginPair, ensures(is_param || (r.is_some() == type_carries_origin(given)))) -> (r : Option(String)))({
+  names := ArrayList(String).new();
+  _o7b_all_names_into(given, &mut names, u32(0));
+  if(!is_param, {
+    return(if(type_carries_origin(given), Option(String).Some(type_to_string(given)), Option(String).None));
+  });
+  (i : usize) = usize(0);
+  while(i < names.len(), i = (i + usize(1)), {
+    if((names(i) == "static") || pair.fixed.contains(&names(i)), {
+      return(Option(String).Some(names(i).clone()));
+    });
+  });
+  Option(String).None
+});
+_one_type :: (fn(t : &TypeValue, ensures(r.len() == usize(1))) -> (r : ArrayList(TypeValue)))({
+  out := ArrayList(TypeValue).new();
+  out.push(Rc.clone(t));
+  out
+});
+/// The first origin at which `given` does not stand in for `wanted`
+/// (`_origin_position_excess`), the two types walked in parallel. Two types
+/// of different shapes have no positions in common: `given` may then hold
+/// no origin at all.
+_type_origin_excess :: (fn(given : &TypeValue, wanted : &TypeValue, at : _OriginAt, pair : &_OriginPair, ensures((at.depth <= u32(24)) || r.is_none() || type_carries_origin(given))) -> (r : Option(String)))({
+  (g, g_impl) := _pair_side_type(given, at.given_impl, pair);
+  (w, w_impl) := _pair_side_type(wanted, at.wanted_impl, pair);
+  in_self := (
+    at.wanted_self || (
+      w_impl && !at.wanted_impl && match(wanted, Rc(.SomeT({ name : wn })) => (wn.* == "Self"), Rc(.ValueSlot(Rc(.SomeT({ name : wn })))) => (wn.* == "Self"), _ => false)
+    )
+  );
+  here := _OriginAt(given_impl : g_impl, wanted_impl : w_impl, wanted_self : in_self, exact : at.exact, is_param : at.is_param, in_receiver : at.in_receiver, depth : at.depth);
+  if(at.depth > u32(24), {
+    return(if(!pair.static_only && type_carries_origin(given), Option(String).Some(type_to_string(given)), Option(String).None));
+  });
+  match(
+    &g,
+    Rc(.Reference(gr_p, gr_m, gr_o)) => match(
+      &w,
+      Rc(.Reference(wr_p, wr_m, wr_o)) => {
+        own := _origin_position_excess(&gr_o.*, &wr_o.*, here, pair);
+        (below : _OriginAt) = _origin_at_deeper(here, gr_m.* || wr_m.*);
+        below.in_receiver = (below.in_receiver || (!here.is_param && !here.given_impl && !here.wanted_impl && pair.receiver_alone));
+        return(if(own.is_some(), own, _type_origin_excess(&gr_p.*, &wr_p.*, below, pair)));
+      },
+      _ => ()
+    ),
+    _ => ()
+  );
+  if(_is_origin(&g) && _is_origin(&w), {
+    return(_origin_position_excess(&g, &w, here, pair));
+  });
+  gs := _origin_parts(&g);
+  ws := _origin_parts(&w);
+  // A nominal with an elided `&` in its definition (`H :: struct(r : &T)`)
+  // has one origin its name leaves out (O2's nominal row); a trait's
+  // argument spells it as one more argument (`rigid_param_slot`).
+  if(nominal_has_hidden_origin(&g), {
+    named := if(ws.len() == (gs.len() + usize(1)), ws.pop().unwrap_or(t_origin_elided()), t_origin_elided());
+    own := _origin_position_excess(&t_origin_elided(), &named, here, pair);
+    if(own.is_some(), {
+      return(own);
+    });
+  });
+  if((gs.len() != ws.len()) || _is_origin(&g) || t_slot_is_borrow(&g) || t_slot_is_borrow(&w), {
+    return(if(pair.static_only, Option(String).None, _origin_held_by(&g, here.is_param, pair)));
+  });
+  // A call's own parameters and a trait's arguments are exact; a type
+  // constructor's argument is as its fields place it.
+  all_exact := match(&w, Rc(.TraitT({ id : _ })) => true, _ => false);
+  is_callable := match(&w, Rc(.Func({ meta : _ })) => true, Rc(.FnTraitT({ base_name : _ })) => true, _ => false);
+  (i : usize) = usize(0);
+  while(i < gs.len(), i = (i + usize(1)), {
+    exact := (all_exact || (is_callable && (i > usize(0))) || type_argument_is_invariant(&w, i));
+    found := _type_origin_excess(&gs(i), &ws(i), _origin_at_deeper(here, exact), pair);
+    if(found.is_some(), {
+      return(found);
+    });
+  });
+  Option(String).None
+});
+/// Where one signature fails to stand in for another: the parameter's label
+/// (`.None`: the result), and the origin.
+_OriginExcess :: struct(param : Option(String), origin : String);
+/// The first position at which `pair.given`'s origins do not stand in for
+/// `pair.wanted`'s: its result's, then its parameters'. A receiver's mode is
+/// the impl's to choose (`_with_receiver_mode_of`), so where the two differ
+/// only its type is compared.
+_signature_origin_excess :: (fn(pair : &_OriginPair, ensures(match(&r, .Some(x) => (x.param.is_none() || (fn_param_slots(&pair.given).len() > usize(0))), .None => true))) -> (r : Option(_OriginExcess)))({
+  top := _OriginAt(given_impl : pair.given_is_header, wanted_impl : false, wanted_self : false, exact : false, is_param : false, in_receiver : false, depth : u32(0));
+  match(
+    _type_origin_excess(&fn_result_slot(&pair.given), &fn_result_slot(&pair.wanted), top, pair),
+    .Some(o) => return(Option(_OriginExcess).Some(_OriginExcess(param : Option(String).None, origin : o))),
+    .None => ()
+  );
+  gs := fn_param_slots(&pair.given);
+  ws := fn_param_slots(&pair.wanted);
+  labels := match(&pair.given, Rc(.Func({ meta : se_m })) => Rc.clone(se_m.*.*.param_labels), _ => no_labels());
+  (i : usize) = usize(0);
+  while((i < gs.len()) && (i < ws.len()), i = (i + usize(1)), {
+    g := match(gs.get(i), .Some(t) => t, .None => t_unit());
+    w := match(ws.get(i), .Some(t) => t, .None => t_unit());
+    same_mode := (t_slot_is_borrow(&g) == t_slot_is_borrow(&w));
+    at := _OriginAt(given_impl : false, wanted_impl : false, wanted_self : false, exact : false, is_param : true, in_receiver : false, depth : u32(0));
+    match(
+      if(same_mode, _type_origin_excess(&g, &w, at, pair), _type_origin_excess(&t_slot_pointee(&g), &t_slot_pointee(&w), at, pair)),
+      .Some(o) => return(Option(_OriginExcess).Some(_OriginExcess(param : Option(String).Some(match(labels.get(i), .Some(l) => l, .None => String.from("?"))), origin : o))),
+      .None => ()
+    );
+  });
+  Option(_OriginExcess).None
+});
+/// O7 for a function VALUE against the slot it fills, at the positions where
+/// one of them spells `static` (`fn_result_origin_wider` reads no origin in
+/// `Option(&(T, static))` and compares nothing): a value whose result holds
+/// more than the slot's `static`, or a parameter that keeps only `static`
+/// references where the slot lends any.
+fn_static_origin_excess :: (fn(given : &TypeValue, wanted : &TypeValue, ensures(r.is_none() || (is_function_type(given) && is_function_type(wanted)))) -> (r : Option(String)))({
+  if(!is_function_type(given) || !is_function_type(wanted), {
+    return(Option(String).None);
+  });
+  pair := _OriginPair(
+    given : Rc.clone(given),
+    wanted : Rc.clone(wanted),
+    receiver : Option(TypeValue).None,
+    labels : ArrayList(String).new(),
+    types : ArrayList(TypeValue).new(),
+    fixed : ArrayList(String).new(),
+    header : ArrayList(String).new(),
+    given_is_header : false,
+    receiver_alone : false,
+    one_header_origin : false,
+    wanted_param_names : ArrayList(ArrayList(String)).new(),
+    static_only : true
+  );
+  match(
+    _signature_origin_excess(&pair),
+    .Some(x) => match(
+      &x.param,
+      .Some(l) => Option(String).Some(`The function's parameter \`${l}\` takes only a reference whose origin is \`${x.origin}\`, where the slot's type \`${type_to_string(wanted)}\` lets its callers pass any: the function could keep one past its scope.`),
+      .None => Option(String).Some(`The function's result may point into \`${x.origin}\`, where the slot's type \`${type_to_string(wanted)}\` spells \`static\`: the slot's callers keep the result as one that borrows nothing.`)
+    ),
+    .None => Option(String).None
+  )
+});
+/// O7-c: an impl member against its trait's member read at the impl. The
+/// trait's `next` returns `Option(Self.Item)`, so under `Item : &(i32,
+/// static)` a `next` that returns `Option(&(i32, p))` does not implement
+/// it; and an origin that arrives by an associated type or by a trait
+/// argument is the impl header's, never the place lent to `self`. A generic
+/// body, typed by them, would otherwise keep the borrow past what it points
+/// into. `trait_ty` spells the trait arguments' elided origins
+/// (`_trait_with_rigid_arguments`).
+_impl_member_header_origin_check :: (fn(actual : &TypeValue, receiver_ty : &TypeValue, trait_ty : &TypeValue, header_args : &ArrayList(TypeValue), own_labels : &ArrayList(String), own_types : &ArrayList(TypeValue), method_name : &String, name_tok : &Token, env : &Environment, ensures(match(&r, .Err(e) => e.*.is(YoError), .Ok(_) => true))) -> (r : Result(unit, AnyError)))({
+  declared := match(_trait_field_type_by_label(Option(TypeValue).Some(Rc.clone(trait_ty)), method_name), .Some(t) => t, .None => return(.Ok(())));
+  // The entry's own associated types first: a supertrait may declare the
+  // same label, and each entry reads its own.
+  labels := own_labels.clone();
+  types := own_types.clone();
+  header := ArrayList(String).new();
+  _o7b_all_names_into(receiver_ty, &mut header, u32(0));
+  fixed := header.clone();
+  self_origins := _without_static(&header);
+  (hi : usize) = usize(0);
+  while(hi < header_args.len(), hi = (hi + usize(1)), {
+    _o7b_all_names_into(&header_args(hi), &mut header, u32(0));
+  });
+  // In a supertrait's impl an elided origin is what `Self` carries, never an
+  // argument of this trait.
+  super_elided := if(header.len() == fixed.len(), t_origin_elided(), t_origin_named(&shared_list(self_origins)));
+  somes := get_all_some_types(&declared);
+  (si : usize) = usize(0);
+  while(si < somes.len(), si = (si + usize(1)), {
+    match(
+      &somes(si),
+      Rc(.SomeT({ name : sn })) => if((sn.* != "Self") && !labels.contains(&sn.*), {
+        match(
+          _supertrait_associated_type(receiver_ty, trait_ty, &sn.*, &super_elided, env, usize(0)),
+          .Some(st) => {
+            labels.push(sn.clone());
+            types.push(st);
+          },
+          .None => ()
+        );
+      }),
+      _ => ()
+    );
+  });
+  (read_at : String) = String.new();
+  (ai : usize) = usize(0);
+  while(ai < types.len(), ai = (ai + usize(1)), {
+    spelled := ArrayList(String).new();
+    _o7b_all_names_into(&types(ai), &mut spelled, u32(0));
+    (over : String) = String.new();
+    (oi : usize) = usize(0);
+    while(oi < spelled.len(), oi = (oi + usize(1)), {
+      fixed.push(spelled(oi).clone());
+      over.push_str(`${if(oi == usize(0), String.from(" over "), String.from(", "))}\`${spelled(oi)}\``.as_str());
+    });
+    read_at.push_str(` (\`${labels(ai)} : ${type_to_string(&types(ai))}\`${over})`.as_str());
+  });
+  read_in := _substitute_assoc_in_method_ty(&_substitute_self_in_method_ty(&declared, receiver_ty), &labels, &types);
+  param_names := ArrayList(ArrayList(String)).new();
+  slots := fn_param_slots(&read_in);
+  (i : usize) = usize(0);
+  while(i < slots.len(), i = (i + usize(1)), {
+    names := ArrayList(String).new();
+    match(slots.get(i), .Some(s) => _o7b_all_names_into(&s, &mut names, u32(0)), .None => ());
+    param_names.push(names);
+  });
+  declared_result := type_to_string(&fn_result_slot(&declared));
+  pair := _OriginPair(
+    given : _substitute_self_in_method_ty(actual, receiver_ty),
+    wanted : declared,
+    receiver : Option(TypeValue).Some(Rc.clone(receiver_ty)),
+    labels : labels,
+    types : types,
+    fixed : fixed,
+    header : _without_static(&header),
+    given_is_header : is_gen_struct_type(receiver_ty),
+    receiver_alone : _only_receiver_carries_origin(actual),
+    one_header_origin : ((_without_static(&header).len() + if(nominal_has_hidden_origin(receiver_ty), usize(1), usize(0))) <= usize(1)),
+    wanted_param_names : param_names,
+    static_only : false
+  );
+  excess := match(_signature_origin_excess(&pair), .Some(x) => x, .None => return(.Ok(())));
+  head := `Type "${type_to_string(receiver_ty)}" does not implement required trait "${type_to_string(trait_ty)}" as written: member "${method_name}"`;
+  origin := if(is_rigid_origin_name(&excess.origin), String.from("a trait argument's own origin"), `the origin \`${excess.origin}\``);
+  (text, help) := match(
+    &excess.param,
+    .Some(l) => (
+      `${head}'s parameter \`${l}\` takes only a reference over ${origin}, and the trait's member, read at this impl${read_at}, lets a caller pass another. A call through the trait (a \`Dyn\`, or a generic body) could store it past its scope.`,
+      `declare the parameter as the trait does (an elided \`&\` takes any origin), or name its origin in an associated type`
+    ),
+    .None => (
+      `${head}'s result holds ${origin}, and the trait's member returns \`${declared_result}\`, which read at this impl${read_at} does not name it. An associated type and a trait argument name origins of the impl's header (an origin parameter of the impl, or \`static\`), never a place lent to one call, and a caller through the trait (a \`Dyn\`, or a generic body) is typed by them: it would keep the result past what it points into.`,
+      `name what the result borrows from in the header, through an associated type: \`impl(generic(p : Origin), W(p), Tr(Item : &(T, p), …))\`, with the member's result spelled \`&(T, p)\` too; or return an owned value. A member that lends its receiver's own storage needs a trait whose member writes the reference (\`-> &(T, self)\`)`
+    )
+  );
+  .Err(dyn(Box.new(with_code(format_error_message_with_help(name_tok, &text, Option(String).Some(help)), E_ORIGIN_MISMATCH))))
+});
+/// `ft` is a method whose receiver alone carries an origin: no other
+/// parameter is a reference or holds one.
+_only_receiver_carries_origin :: (fn(ft : &TypeValue, ensures(!r || (fn_param_slots(ft).len() > usize(0)))) -> (r : bool))({
+  slots := fn_param_slots(ft);
+  labels := match(ft, Rc(.Func({ meta : oc_m })) => Rc.clone(oc_m.*.*.param_labels), _ => no_labels());
+  if((slots.len() == usize(0)) || match(labels.get(usize(0)), .Some(l) => (l != "self"), .None => true), {
+    return(false);
+  });
+  (i : usize) = usize(1);
+  while(i < slots.len(), i = (i + usize(1)), {
+    if(match(slots.get(i), .Some(s) => (t_slot_is_borrow(&s) || type_carries_origin(&s)), .None => true), {
+      return(false);
+    });
+  });
+  true
+});
+_without_static :: (fn(names : &ArrayList(String), ensures(r.len() <= names.len())) -> (r : ArrayList(String)))({
+  out := ArrayList(String).new();
+  (i : usize) = usize(0);
+  while(i < names.len(), i = (i + usize(1)), {
+    if(names(i) != "static", {
+      out.push(names(i).clone());
+    });
+  });
+  out
+});
+/// An impl's origin names and what each stands for in another type of the
+/// same shape, by position; and what an elided origin there stands for.
+_OriginNameMap :: struct(names : ArrayList(String), origins : ArrayList(TypeValue), elided : TypeValue);
+/// Map every origin `pattern` names to the origin at the same position of
+/// `actual` (`W(a, b)` against `W(p, q)`: `a` is `p`, `b` is `q`).
+_origin_name_map_into :: (fn(pattern : &TypeValue, actual : &TypeValue, out : &mut _OriginNameMap, depth : u32, ensures(out.names.len() >= old(out.names.len()))) -> unit)({
+  if(depth > u32(16), {
+    return(());
+  });
+  if(_is_origin(pattern) && _is_origin(actual), {
+    names := _o7b_origin_names(pattern);
+    (i : usize) = usize(0);
+    while(i < names.len(), i = (i + usize(1)), {
+      if((names(i) != "static") && !out.names.contains(&names(i)), {
+        out.names.push(names(i).clone());
+        out.origins.push(Rc.clone(actual));
+      });
+    });
+    return(());
+  });
+  match(
+    pattern,
+    Rc(.Reference(mp_p, _, mp_o)) => match(
+      actual,
+      Rc(.Reference(ma_p, _, ma_o)) => {
+        recur(&mp_o.*, &ma_o.*, out, depth + u32(1));
+        recur(&mp_p.*, &ma_p.*, out, depth + u32(1));
+      },
+      _ => ()
+    ),
+    _ => {
+      ps := _origin_parts(pattern);
+      xs := _origin_parts(actual);
+      (k : usize) = usize(0);
+      while((ps.len() == xs.len()) && (k < ps.len()), k = (k + usize(1)), {
+        recur(&ps(k), &xs(k), out, depth + u32(1));
+      });
+    }
+  );
+});
+/// `ty` with every origin name of `map` replaced by what it stands for. An
+/// origin that stands for an elided one is elided. `.None` when `ty` names
+/// an origin at a position this walk does not rewrite: the name would be
+/// the other impl's.
+_with_origins_mapped :: (fn(ty : &TypeValue, map : &_OriginNameMap, depth : u32, ensures((depth <= u32(16)) || r.is_none())) -> (r : Option(TypeValue)))({
+  if(depth > u32(16), {
+    return(Option(TypeValue).None);
+  });
+  if(_is_origin(ty), {
+    names := _o7b_origin_names(ty);
+    if(is_static_origin(ty), {
+      return(Option(TypeValue).Some(Rc.clone(ty)));
+    });
+    if(names.is_empty(), {
+      return(Option(TypeValue).Some(Rc.clone(map.elided)));
+    });
+    out := ArrayList(String).new();
+    (i : usize) = usize(0);
+    while(i < names.len(), i = (i + usize(1)), {
+      (at : usize) = usize(0);
+      while((at < map.names.len()) && (map.names(at) != names(i)), at = (at + usize(1)), ());
+      if(at == map.names.len(), {
+        return(Option(TypeValue).None);
+      });
+      if(match(&map.origins(at), Rc(.OriginSet(_, wm_el)) => wm_el.*, _ => false), {
+        return(Option(TypeValue).Some(Rc.clone(map.origins(at))));
+      });
+      to := _without_static(&_o7b_origin_names(&map.origins(at)));
+      (k : usize) = usize(0);
+      while(k < to.len(), k = (k + usize(1)), {
+        if(!out.contains(&to(k)), {
+          out.push(to(k).clone());
+        });
+      });
+    });
+    return(Option(TypeValue).Some(t_origin_named(&shared_list(out))));
+  });
+  match(
+    ty,
+    Rc(.Reference(wr_p, wr_m, wr_o)) => match(
+      recur(&wr_o.*, map, depth + u32(1)),
+      .Some(o) => match(recur(&wr_p.*, map, depth + u32(1)), .Some(p) => Option(TypeValue).Some(t_reference_with_origin(&p, wr_m.*, &o)), .None => Option(TypeValue).None),
+      .None => Option(TypeValue).None
+    ),
+    Rc(.Struct(ws_id, ws_n, ws_fl, ws_ft, ws_rs, ws_ar, ws_nt, ws_ctor, ws_tas, ws_ns)) => match(
+      _list_with_origins_mapped(&ws_tas.*, map, depth),
+      .Some(tas) => Option(TypeValue).Some(Rc.new(TypeValueNode.Struct(ws_id.clone(), ws_n.clone(), Rc.clone(ws_fl), Rc.clone(ws_ft), ws_rs.*, ws_ar.*, ws_nt.*, ws_ctor.clone(), tas, ws_ns.*))),
+      .None => Option(TypeValue).None
+    ),
+    Rc(.EnumT(we_id, we_n, we_vn, we_vf, we_sel, we_vfl, we_ds, we_rs, we_ar, we_tas)) => match(
+      _list_with_origins_mapped(&we_tas.*, map, depth),
+      .Some(tas) => Option(TypeValue).Some(Rc.new(TypeValueNode.EnumT(we_id.clone(), we_n.clone(), Rc.clone(we_vn), Rc.clone(we_vf), we_sel.clone(), Rc.clone(we_vfl), Rc.clone(we_ds), we_rs.*, we_ar.*, tas))),
+      .None => Option(TypeValue).None
+    ),
+    Rc(.Tuple(wt_fl, wt_ft)) => match(
+      _list_with_origins_mapped(&wt_ft.*, map, depth),
+      .Some(fts) => Option(TypeValue).Some(Rc.new(TypeValueNode.Tuple(Rc.clone(wt_fl), fts))),
+      .None => Option(TypeValue).None
+    ),
+    _ => if(type_carries_origin(ty), Option(TypeValue).None, Option(TypeValue).Some(Rc.clone(ty)))
+  )
+});
+_list_with_origins_mapped :: (fn(ts : &SharedList(TypeValue), map : &_OriginNameMap, depth : u32, ensures(match(&r, .Some(out) => (out.len() <= ts.len()), .None => true))) -> (r : Option(SharedList(TypeValue))))({
+  out := ArrayList(TypeValue).new();
+  (i : usize) = usize(0);
+  while(i < ts.len(), i = (i + usize(1)), {
+    match(
+      ts.get(i),
+      .Some(t) => match(_with_origins_mapped(&t, map, depth + u32(1)), .Some(m) => out.push(m), .None => return(Option(SharedList(TypeValue)).None)),
+      .None => ()
+    );
+  });
+  Option(SharedList(TypeValue)).Some(shared_list(out))
+});
+/// The associated type `label` that a generic impl of the trait `trait_key`
+/// gives `receiver`, itself an impl's pattern (`W(p)` inside an impl over
+/// `p`): the impl over the same type constructor, its binders read as
+/// `receiver`'s arguments by position. A registry match binds no origin (a
+/// type key erases them), so it hands back the origins that impl named.
+_abstract_associated_type :: (fn(receiver : &TypeValue, label : &String, trait_key : &String, elided : &TypeValue, ensures(r.is_none() || (generic_impl_entry_count() > usize(0)))) -> (r : Option(TypeValue)))({
+  ctor := struct_effective_ctor_fid(receiver);
+  args := _origin_parts(receiver);
+  if(ctor.is_empty(), {
+    return(Option(TypeValue).None);
+  });
+  (bucket : ArrayList(GenericImplEntry)) = match(
+    _impl_bucket_index(trait_key),
+    .Some(bi) => g_impl_registry_entry_lists.with({ bi }(xs) => xs.get(bi).cloned()).unwrap_or(ArrayList(GenericImplEntry).new()),
+    .None => ArrayList(GenericImplEntry).new()
+  );
+  (i : usize) = usize(0);
+  while(i < bucket.len(), i = (i + usize(1)), {
+    pattern := Rc.clone(bucket(i).receiver_type_pattern);
+    params := _origin_parts(&pattern);
+    (covers : bool) = ((struct_effective_ctor_fid(&pattern) == ctor) && (params.len() == args.len()));
+    mut(spec) := subst_new();
+    (k : usize) = usize(0);
+    while(covers && (k < params.len()), k = (k + usize(1)), {
+      if(!_is_origin(&params(k)), {
+        match(
+          &params(k),
+          Rc(.SomeT({ name : pn, frame_level : pl })) => subst_add(&mut spec, &pn.*, pl.*, &args(k)),
+          _ => {
+            covers = (type_key(&params(k)) == type_key(&args(k)));
+          }
+        );
+      });
+    });
+    (f : usize) = usize(0);
+    while(covers && (f < bucket(i).field_names.len()), f = (f + usize(1)), {
+      if(bucket(i).field_names(f) == label.*, {
+        match(
+          bucket(i).field_values.get(f).cloned(),
+          .Some(Rc(.TypeVal(at))) => {
+            mut(map) := _OriginNameMap(names : ArrayList(String).new(), origins : ArrayList(TypeValue).new(), elided : Rc.clone(elided));
+            _origin_name_map_into(&pattern, receiver, &mut map, u32(0));
+            // The origins first: a type argument put in for a binder
+            // already carries `receiver`'s own.
+            return(match(_with_origins_mapped(&at, &map, u32(0)), .Some(named) => Option(TypeValue).Some(substitute(&mut spec, &named)), .None => Option(TypeValue).None));
+          },
+          _ => ()
+        );
+      });
+    });
+  });
+  Option(TypeValue).None
+});
+/// The associated type `label` of a supertrait of `trait_ty` (a trait its
+/// `where(Self <: …)` names), as `receiver` implements THAT trait: the
+/// registry the label alone keys answers with the first impl that has one.
+/// An elided origin in it stands for `elided`.
+_supertrait_associated_type :: (fn(receiver : &TypeValue, trait_ty : &TypeValue, label : &String, elided : &TypeValue, env : &Environment, depth : usize, ensures((depth <= usize(8)) || r.is_none())) -> (r : Option(TypeValue)))({
+  supers := match(trait_ty, Rc(.TraitT({ body : sa_b })) => sa_b.self_constraints(), _ => return(Option(TypeValue).None));
+  if(depth > usize(8), {
+    return(Option(TypeValue).None);
+  });
+  (i : usize) = usize(0);
+  while(i < supers.len(), i = (i + usize(1)), {
+    sup := supers(i).clone();
+    if(_trait_field_type_by_label(Option(TypeValue).Some(Rc.clone(sup)), label).is_some(), {
+      key := get_base_trait_key(&sup);
+      renamed := _abstract_associated_type(receiver, label, &key, elided);
+      if(renamed.is_some(), {
+        return(renamed);
+      });
+      // A name read out of another impl is that impl's and says nothing here:
+      // with nothing mapped, only a type that names none is taken.
+      nothing := _OriginNameMap(names : ArrayList(String).new(), origins : ArrayList(TypeValue).new(), elided : Rc.clone(elided));
+      match(
+        _find_associated_type_in_impls(receiver, label, Option(String).Some(key), env),
+        .Some(ft) => {
+          own := _with_origins_mapped(&ft, &nothing, u32(0));
+          if(own.is_some(), {
+            return(own);
+          });
+        },
+        .None => ()
+      );
+      sup_id := type_id_or_empty(&sup);
+      entries := get_assoc_type_entries(receiver, label);
+      (ei : usize) = usize(0);
+      while(ei < entries.len(), ei = (ei + usize(1)), {
+        if(entries(ei).source_trait_id == sup_id, {
+          match(
+            &entries(ei).value,
+            .Some(Rc(.TypeVal(et))) => {
+              own := _with_origins_mapped(et, &nothing, u32(0));
+              if(own.is_some(), {
+                return(own);
+              });
+            },
+            _ => ()
+          );
+        });
+      });
+    });
+    deeper := _supertrait_associated_type(receiver, &sup, label, elided, env, depth + usize(1));
+    if(deeper.is_some(), {
+      return(deeper);
+    });
+  });
+  Option(TypeValue).None
+});
+/// A trait as an impl head applies it, with each elided origin of its type
+/// arguments fresh and rigid (O7-c: `Pull(&i32)` is `Pull(&(i32, E))` for an
+/// `E` that occurs nowhere else), and those arguments. The trait itself when
+/// no argument elides one.
+_RigidTrait :: struct(ty : TypeValue, args : ArrayList(TypeValue));
+derive(_RigidTrait, Clone);
+_trait_with_rigid_arguments :: (
+  fn(
+    trait_expr : &AstExpr,
+    trait_ty : &TypeValue,
+    env : &Environment,
+    ctx : &mut EvalContext,
+    ensures(
+      match(
+        &r,
+        .Ok(x) => (
+          match(&x.ty, Rc(.TraitT({ id : _ })) => true, _ => false) == match(trait_ty, Rc(.TraitT({ id : _ })) => true, _ => false)
+        ),
+        .Err(_) => true
+      )
+    )
+  ) -> (r : Result(_RigidTrait, AnyError))
+)({
+  tid := match(trait_ty, Rc(.TraitT({ id : rt_id })) => rt_id.clone(), _ => return(.Ok(_RigidTrait(ty : Rc.clone(trait_ty), args : ArrayList(TypeValue).new()))));
+  // The head's own argument expressions: the registry keeps the first
+  // instantiation's, whose origins may be others. An alias of an applied
+  // trait has no other.
+  exprs := match(trait_expr, Rc(.FnCall(_, _, Rc(ra), _, _)) => ra.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  args := ArrayList(TypeValue).new();
+  call_args := ArrayList(AstExpr).new();
+  fresh_ids := ArrayList(usize).new();
+  (elides : bool) = false;
+  (n : usize) = usize(0);
+  recorded := match(lookup_trait_type_args(&tid), .Some(l) => l, .None => ArrayList(TypeValue).new());
+  count := if(exprs.is_empty(), recorded.len(), exprs.len());
+  while(n < count, n = (n + usize(1)), {
+    // `Pull(E : &i32)`: the argument is what follows its label.
+    label := if(
+      exprs.is_empty(),
+      Option(AstExpr).None,
+      match(
+        &exprs(n),
+        Rc(.FnCall(_, _, Rc(la), _, _)) => if(ast_expr_is_fn_call_of(&exprs(n), BK_COLON, .Some(usize(2))), la.get(usize(0)).cloned(), Option(AstExpr).None),
+        Rc(.Atom(_, _)) => Option(AstExpr).None
+      )
+    );
+    (arg : Option(TypeValue)) = if(exprs.is_empty(), Option(TypeValue).Some(recorded(n).clone()), {
+      written := match(
+        &exprs(n),
+        Rc(.FnCall(_, _, Rc(wa), _, _)) => if(label.is_some(), wa.get(usize(1)).cloned().unwrap_or(Rc.clone(exprs(n))), Rc.clone(exprs(n))),
+        Rc(.Atom(_, _)) => Rc.clone(exprs(n))
+      );
+      read := if(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&written)).is_some(), written, try(evaluate_expression_raw(&written, env, ctx)));
+      match(
+        expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&read)),
+        .Some(info) => match(info.value(), .Some(Rc(.TypeVal(at))) => Option(TypeValue).Some(Rc.clone(at)), _ => Option(TypeValue).None),
+        .None => Option(TypeValue).None
+      )
+    });
+    match(
+      arg,
+      .Some(at) => {
+        rigid := rigid_param_slot(&at, &`E${n.to_string()}`);
+        names := ArrayList(String).new();
+        _o7b_all_names_into(&rigid, &mut names, u32(0));
+        (is_fresh : bool) = false;
+        (k : usize) = usize(0);
+        while(k < names.len(), k = (k + usize(1)), {
+          is_fresh = (is_fresh || is_rigid_origin_name(&names(k)));
+        });
+        elides = (elides || is_fresh);
+        if(is_fresh || exprs.is_empty(), {
+          id := alloc_global_expr_id();
+          info := new_expr_info(env, t_type());
+          info.set_value(Option(EvalValue).Some(create_type_value(&rigid)));
+          expr_info_table_set(&ctx.expr_info_table, id, &info);
+          atom := Rc.new(AstExprNode.Atom(id, synthetic_token(String.from("__yo_impl_trait_arg"), &env.module_path().*)));
+          call_args.push(
+            match(
+              &label,
+              .Some(l) => {
+                pair_args := ArrayList(AstExpr).new();
+                pair_args.push(Rc.clone(l));
+                pair_args.push(atom);
+                Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), Rc.new(AstExprNode.Atom(alloc_global_expr_id(), synthetic_token(String.from(BK_COLON), &env.module_path().*))), Rc.new(pair_args), false, ast_expr_token(l)))
+              },
+              .None => atom
+            )
+          );
+          fresh_ids.push(id);
+        }, {
+          call_args.push(Rc.clone(exprs(n)));
+        });
+        args.push(rigid);
+      },
+      .None => call_args.push(Rc.clone(exprs(n)))
+    );
+  });
+  if(!elides, {
+    return(.Ok(_RigidTrait(ty : Rc.clone(trait_ty), args : args)));
+  });
+  callee := match(
+    trait_expr,
+    Rc(.FnCall(_, head, _, _, _)) => Rc.clone(head),
+    Rc(.Atom(_, _)) => {
+      ctor := match(lookup_trait_ctor_fid(&tid), .Some(f) => lookup_type_ctor_value(&f), .None => Option(EvalValue).None);
+      match(
+        ctor,
+        .Some(cv := Rc(.FuncVal(cfv, _))) => {
+          id := alloc_global_expr_id();
+          info := new_expr_info(env, &get_func_type(&cfv.*.func_id));
+          info.set_value(Option(EvalValue).Some(Rc.clone(cv)));
+          expr_info_table_set(&ctx.expr_info_table, id, &info);
+          fresh_ids.push(id);
+          Rc.new(AstExprNode.Atom(id, synthetic_token(String.from("__yo_impl_trait_ctor"), &env.module_path().*)))
+        },
+        _ => Rc.clone(trait_expr)
+      )
+    }
+  );
+  call := Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), callee, Rc.new(call_args), false, ast_expr_token(trait_expr)));
+  (fi : usize) = usize(0);
+  while(fi < fresh_ids.len(), fi = (fi + usize(1)), {
+    mark_node_preevaluated(fresh_ids(fi));
+  });
+  evaluated := evaluate_expression_raw(&call, env, ctx);
+  fi = usize(0);
+  while(fi < fresh_ids.len(), fi = (fi + usize(1)), {
+    unmark_node_preevaluated(fresh_ids(fi));
+  });
+  ev := try(evaluated);
+  match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ev)),
+    .Some(ti) => match(ti.value(), .Some(Rc(.TypeVal(tv := Rc(.TraitT({ id : _ }))))) => return(.Ok(_RigidTrait(ty : Rc.clone(tv), args : args))), _ => ()),
+    .None => ()
+  );
+  // Nothing to compare the members with: refused, never accepted unread.
+  .Err(
+    dyn(
+      Box.new(
+        with_code(
+          format_error_message_with_help(
+            ast_expr_token(trait_expr),
+            `The elided origin in an argument of \`${type_to_string(trait_ty)}\` cannot be read at this impl, so its members cannot be checked against the trait.`,
+            Option(String).Some(String.from("write the trait's arguments at the impl instead of through an alias"))
+          ),
+          E_ORIGIN_MISMATCH
+        )
+      )
+    )
+  )
+});
+/// Evaluate the associated types of the trait entry at `top_index` before
+/// its other members, whatever order the impl writes them in: a member's
+/// expected type and `_impl_member_header_origin_check` read them.
+_eval_entry_associated_types :: (fn(stack_idx : usize, top_index : usize, trait_ty : &TypeValue, ctx : &mut EvalContext, ensures(ctx.current_impl_trait_field_labels.len() >= old(ctx.current_impl_trait_field_labels.len()))) -> Result(unit, AnyError))({
+  labels := match(trait_ty, Rc(.TraitT({ body : ea_b })) => ea_b.field_labels(), _ => return(.Ok(())));
+  types := match(trait_ty, Rc(.TraitT({ body : ea_b2 })) => ea_b2.field_types(), _ => return(.Ok(())));
+  (i : usize) = usize(0);
+  while((i < labels.len()) && (i < types.len()), i = (i + usize(1)), {
+    if(is_type_hierarchy_type(&types(i)) || is_maybe_sized_kind(&types(i)), {
+      match(
+        impl_inner_field_index_at(stack_idx, top_index, &labels(i)),
+        .Some(fi) => match(
+          impl_in_flight_field_clone_at(stack_idx, fi),
+          .Some(pf) => match(
+            pf.state,
+            .Unforced => {
+              sync_in_flight_ctx_at(stack_idx, &_in_flight_env_at(stack_idx), ctx);
+              try(_run_impl_field_in_place(stack_idx, fi, ctx));
+            },
+            _ => ()
+          ),
+          .None => ()
+        ),
+        .None => ()
+      );
+    });
+  });
+  .Ok(())
+});
 /// O7 for an impl member against its trait member (`expected`, `Self`
 /// already the receiver): the member's result origin within the trait's
 /// (decision 43 step 2, N1c; VERDICTS-57 §2), and its parameters' origins
@@ -6150,6 +7234,10 @@ _c3_eval_colon_pair :: (
               );
             });
             try(_impl_member_origin_checks(&fi.ty(), &conf_exp, &st.receiver_ty, &conf_tt.*, &method_name, &name_tok));
+            if(is_function_type(&fi.ty()) && is_function_type(&conf_exp), {
+              at_impl := match(&st.trait_at_impl, .Some(rt) => Rc.clone(rt), .None => Rc.clone(conf_tt));
+              try(_impl_member_header_origin_check(&fi.ty(), &st.receiver_ty, &at_impl, &st.trait_at_impl_args, &ctx.current_impl_trait_field_labels, &ctx.current_impl_trait_field_types, &method_name, &name_tok, &st.env));
+            });
             if(_receiver_writes_where_trait_reads(&fi.ty(), &conf_exp), {
               return(
                 .Err(
@@ -6578,6 +7666,8 @@ _c2_eval_inner_field :: (
           &g_expected,
           .Some(g_exp) => if(is_function_type(&gfi.ty()) && is_function_type(g_exp), {
             try(_impl_member_origin_checks(&gfi.ty(), g_exp, &st.receiver_ty, g_tt, &g_mname, ast_expr_token(&g_name_expr)));
+            g_at_impl := match(&st.trait_at_impl, .Some(rt) => Rc.clone(rt), .None => Rc.clone(g_tt));
+            try(_impl_member_header_origin_check(&gfi.ty(), &st.receiver_ty, &g_at_impl, &st.trait_at_impl_args, &ctx.current_impl_trait_field_labels, &ctx.current_impl_trait_field_types, &g_mname, ast_expr_token(&g_name_expr), &st.env));
           }),
           .None => ()
         ),
@@ -7315,6 +8405,8 @@ evaluate_module_value :: (
       fields : c2_fields,
       current_top_index : usize(0),
       current_trait_ty : Option(TypeValue).None,
+      trait_at_impl : Option(TypeValue).None,
+      trait_at_impl_args : ArrayList(TypeValue).new(),
       forall_names : forall_names.clone()
     );
     push_impl_in_flight(c2_rec);
@@ -7493,9 +8585,17 @@ evaluate_module_value :: (
           Rc(.FnCall(_, _, Rc(tia2), _, _)) => tia2.clone(),
           Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
         );
-        _mutate_impl_in_flight_at(c2_stack_i, { g_trait_ty_opt }(r) => {
+        g_rigid := try(_trait_with_rigid_arguments(&trait_fn_expr2, &g_trait_ty, &forall_env, ctx));
+        _mutate_impl_in_flight_at(c2_stack_i, { g_trait_ty_opt, g_rigid }(r) => {
           r.current_trait_ty = g_trait_ty_opt;
+          r.trait_at_impl = Option(TypeValue).Some(Rc.clone(g_rigid.ty));
+          r.trait_at_impl_args = g_rigid.args.clone();
         });
+        _mutate_impl_in_flight_at(c2_stack_i, { forall_env }(r) => {
+          r.env = Rc.clone(forall_env);
+        });
+        try(_eval_entry_associated_types(c2_stack_i, fj - usize(1), &g_trait_ty, ctx));
+        forall_env = _in_flight_env_at(c2_stack_i);
         (gti : usize) = usize(0);
         while(gti < trait_inner_args2.len(), {
           inner_e2 := match(trait_inner_args2.get(gti).cloned(), .Some(x) => x, .None => make_err_expr());
@@ -7889,6 +8989,8 @@ evaluate_module_value :: (
     fields : c3_fields,
     current_top_index : usize(0),
     current_trait_ty : Option(TypeValue).None,
+    trait_at_impl : Option(TypeValue).None,
+    trait_at_impl_args : ArrayList(TypeValue).new(),
     forall_names : ArrayList(String).new()
   );
   push_impl_in_flight(c3_rec);
@@ -8164,11 +9266,32 @@ evaluate_module_value :: (
         // impl registered under the same receiver id in the global
         // registry — fields attach progressively to the current trait entry.
         ctt := current_trait_ty.clone();
-        _mutate_impl_in_flight_at(c3_stack_i, { ctt }(r) => {
+        c3_rigid := match(
+          &current_trait_ty,
+          .Some(cr_tt) => {
+            cr_head := match(&field_expr, Rc(.FnCall(_, fb, _, _, _)) => Rc.clone(fb), Rc(.Atom(_, _)) => Rc.clone(field_expr));
+            Option(_RigidTrait).Some(try(_trait_with_rigid_arguments(&cr_head, cr_tt, &local_env, ctx)))
+          },
+          .None => Option(_RigidTrait).None
+        );
+        _mutate_impl_in_flight_at(c3_stack_i, { ctt, c3_rigid }(r) => {
           r.current_trait_ty = ctt;
+          r.trait_at_impl = match(&c3_rigid, .Some(x) => Option(TypeValue).Some(Rc.clone(x.ty)), .None => Option(TypeValue).None);
+          r.trait_at_impl_args = match(&c3_rigid, .Some(x) => x.args.clone(), .None => ArrayList(TypeValue).new());
         });
         old_wt_labels_c3 := replace(&mut ctx.current_impl_trait_field_labels, ArrayList(String).new());
         old_wt_values_c3 := replace(&mut ctx.current_impl_trait_field_types, ArrayList(TypeValue).new());
+        match(
+          &current_trait_ty,
+          .Some(at_tt) => {
+            _mutate_impl_in_flight_at(c3_stack_i, { local_env }(r) => {
+              r.env = Rc.clone(local_env);
+            });
+            try(_eval_entry_associated_types(c3_stack_i, field_idx, at_tt, ctx));
+            local_env = _in_flight_env_at(c3_stack_i);
+          },
+          .None => ()
+        );
         (mj : usize) = usize(0);
         while(mj < method_exprs.len(), {
           match(
@@ -9335,7 +10458,7 @@ ifc_memo_entry_count :: (fn() -> usize)(g_ifc_memo.with(_c_len_10));
 export(purge_ifc_memo_owned_by, ifc_memo_entry_count);
 export(TypeImplementsTraitFullFn);
 export(set_type_implements_trait_full_fn, set_register_trait_value_fn, set_check_self_constraints_fn, set_receiver_kind_trait_fn, ImplRuleViolation, get_trait_key, nominal_declares_move_only, generic_instantiation_declares_drop, nominal_drop_uses_roots, nominal_drop_function, d1_drop_accounting_needed);
-export(register_generic_impl, purge_concrete_trait_impls_owned_by, fn_result_origin_wider, _result_origin_roots, impl_bound_origin_tie);
+export(register_generic_impl, purge_concrete_trait_impls_owned_by, fn_result_origin_wider, fn_static_origin_excess, _result_origin_roots, impl_bound_origin_tie);
 export(register_negative_generic_impl, find_matching_negative_generic_impl);
 export(try_match_generic_impl);
 export(find_matching_generic_impl);

@@ -1,0 +1,23 @@
+// expect: E0923
+// The trait lends `put` any `&i32`; the member takes only a `static` one and keeps it past the caller's box.
+{ println } :: import("std/fmt");
+Tr :: trait(put : (fn(self : &mut Self, v : &i32) -> unit), show : (fn(self : &Self) -> unit));
+C :: struct(s : Option(&(i32, static)));
+impl(
+  C,
+  Tr(
+    put : (fn(self : &mut Self, v : &(i32, static)) -> unit)({
+      self.s = .Some(v);
+    }),
+    show : (fn(self : &Self) -> unit)(match(self.s, .Some(r) => println(&r.*), .None => ()))
+  )
+);
+main :: (fn() -> unit)({
+  (mut(d) : Box(Dyn(Tr))) = dyn(Box.new(C(s : .None)));
+  {
+    b := Box.new(i32(5));
+    d.*.put(&b.*);
+  };
+  d.*.show();
+});
+export(main);

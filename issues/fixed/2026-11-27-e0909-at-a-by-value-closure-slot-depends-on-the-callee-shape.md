@@ -42,7 +42,11 @@ not see the copied `&T` capture in the closure's type when the call's result typ
 (`e1`–`e6`) are each rejected when the callee is instantiated, so the accepted cases look like the per-instantiation
 check of `BORROW_CHECKER_COMPLETENESS.md` §7 P4-1 working in one corner.
 
-## Fix
+## Fixed
 
-P4-1 (`BORROW_CHECKER_COMPLETENESS.md` §7) makes the accepted behaviour the rule: a closure fills a by-value slot, and E0909
-fires only where the slot carries `Escapable` or `Send`. Until then, either apply the wall uniformly or audit the gap.
+P4-1 (`BORROW_CHECKER_COMPLETENESS.md` §7, v0.2.91) made the accepted behaviour the rule: a closure that holds a reference
+fills every by-value callable slot, and E0909 fires only where the slot carries `Escapable` or `Send`. Checked 2026-12-22
+by the `v93-p5` lane with the v0.2.91 compiler, when P-5 gave the combinators the by-value slot: the non-generic `run`
+above, `{ self }` and `{ cfg }` closures at `and_then`, `map_or`, `is_some_and` and `unwrap_or_else`, and `{ &x }` and
+`{ &mut x }` captures are all accepted. Test: "a combinator's closure may read self or a borrowed parameter" in
+`tests/option-result-combinators.test.yo`.

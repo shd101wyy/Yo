@@ -291,7 +291,10 @@ There are three kinds of type:
     they can follow. At the no-origin positions the structural `Escapable` bound (O10) applies.
   - **B.** The receiver counts as an argument for decision 28's overlap check, and a value carrying a `&mut` borrow is
     lent exclusively, so a closure holding a `&mut` borrow cannot be reached by anything it is called with.
-  - **C.** A call-once API takes `FnOnce` by value only where the closure escapes.
+  - **C.** A call-once API may take `f : Impl(FnOnce(...))` by value, escaping or not: a closure that holds a reference
+    fills the slot unless it carries `Escapable` or `Send` (P4-1, VERDICTS-93 §4). std's `Option` and `Result`
+    combinators do, and its `Iterator` consumers take an `FnMut` one by value; its other non-escaping callbacks are lent, `f : &mut Impl(FnMut(...))`. A reference to a closure
+    implements no call trait, so `&mut g` at a by-value slot is E0914.
   - **D.** A `&mut` capture's place must be writable: not through a `&` binding, and not across an `Rc`/`Arc` deref.
   - **E.** A borrow capture is never `Send`. A closure's `Sync` is structural over its captures: a `&mut` capture is
     never `Sync`, and a `&` capture of `T` is `Sync` iff `T <: Sync`.
@@ -311,8 +314,9 @@ There are three kinds of type:
   unless a type opts in under `pragma(Pragma.AllowUnsafe)`.
 - **Async is single-threaded per thread.** A started task never migrates, so a task's captures need no `Send` unless it
   is spawned onto another thread.
-- **A1. A future is a move-only value** (decision 13). `io.await(f)` and `io.spawn(f)` consume `f`, and `io.state(f)`
-  borrows it. `io.await` moves the result out, so a move-only result works. A future is awaited once.
+- **A1. A future is a move-only value** (decision 13). `io.await(f)` and `io.spawn(f)` consume `f`; a
+  future has no state query, since one that has not started is cold (VERDICTS-81 Q4; a spawned task answers through
+  `JoinHandle.state()`). `io.await` moves the result out, so a move-only result works. A future is awaited once.
 - **A2. A future may borrow, and is then restricted** (decision 14). A future borrows when its body captures a
   `&`/`&mut` parameter of a non-`Copy` type (or a borrow in its capture list). A borrowing future is awaited directly
   or through `timeout` or a two-way `select` (whose own future then borrows too), and is returned only when every place
