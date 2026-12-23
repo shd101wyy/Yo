@@ -16293,21 +16293,70 @@ _static_slot_param :: (fn(v : &Variable, env : &Environment, ctx : &EvalContext)
 });
 /// The local `v`, declared at `decl`, is a reference bound once to static places
 /// (`a := g` for `g : &(T, static)`): a place read through `a` lies in what `g`
-/// refers to. A `mut` binding, whose later stores a loop
-/// carries back, and a name that a `&` match gave a place of its scrutinee are
-/// not judged here and count as not static.
+/// refers to. A binding that may be given another referent is not judged here
+/// (a loop carries a later store back to an earlier read), nor is a name that a
+/// `&` match gave a place of its scrutinee: both count as not static.
 _refers_to_static :: (
-  fn(v : &Variable, decl : &Token, env : &Environment, ctx : &EvalContext, ensures(!r || !(v.*.*.is_parameter() || v.*.*.is_reassignable()))) -> (r : bool)
+  fn(v : &Variable, decl : &Token, env : &Environment, ctx : &EvalContext, ensures(!r || (!v.*.*.is_parameter() && variable_is_reference_binding(v)))) -> (r : bool)
 )({
-  if(v.*.*.is_parameter() || (v.*.*.is_reassignable() || (v.*.*.is_borrow_match_binding() || !variable_is_reference_binding(v))), {
+  if(v.*.*.is_parameter() || (v.*.*.is_borrow_match_binding() || !variable_is_reference_binding(v)), {
     return(false);
   });
   if(!_lb_same_decl(&v.*.*.name, &v.*.*.token, &v.*.*.name, decl), {
     return(false);
   });
+  site := match(_lb_binding_site_of(v), .Some(found) => found, .None => return(false));
+  (i : usize) = site.first;
+  while(i < site.stmts.len(), i = (i + usize(1)), {
+    if(_may_rebind(&site.stmts(i), &v.*.*.name), {
+      return(false);
+    });
+  });
   held := variable_holder_roots(v);
   (held.len() > usize(0)) && _static_offending_root(&held, &String.new(), env, ctx).is_none()
 });
+/// `e` may give the name `name` another value: an assignment whose target
+/// mentions it, or `&mut name`.
+_may_rebind :: (fn(e : &AstExpr, name : &String, ensures(!r || !ast_expr_is_atom(e))) -> (r : bool))(
+  match(
+    e,
+    Rc(.Atom(_, _)) => false,
+    Rc(.FnCall(_, callee, Rc(args), _, _)) => {
+      if(ast_expr_is_fn_call_of(e, BK_ASSIGN, Option(usize).Some(usize(2))) && _names_atom(&args(usize(0)), name), {
+        return(true);
+      });
+      if(ast_expr_is_fn_call_of(e, BK_BORROW_MUT, Option(usize).Some(usize(1))) && (ast_expr_is_atom(&args(usize(0))) && _names_atom(&args(usize(0)), name)), {
+        return(true);
+      });
+      if(recur(&callee.*, name), {
+        return(true);
+      });
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        if(recur(&args(i), name), {
+          return(true);
+        });
+      });
+      false
+    }
+  )
+);
+/// The atom `name` occurs in `e`.
+_names_atom :: (fn(e : &AstExpr, name : &String, ensures(!ast_expr_is_atom(e) || (r == (ast_expr_token(e).*.value.* == name.*)))) -> (r : bool))(
+  match(
+    e,
+    Rc(.Atom(_, tok)) => (tok.*.*.value.* == name.*),
+    Rc(.FnCall(_, callee, Rc(args), _, _)) => {
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        if(recur(&args(i), name), {
+          return(true);
+        });
+      });
+      recur(&callee.*, name)
+    }
+  )
+);
 /// The first origin the type `t` names that is not known static: a place whose
 /// reference is static (`&(T, g)` for `g : &(T, static)`) borrows none.
 _non_static_origin_name :: (
@@ -16922,7 +16971,13 @@ _lent_part_offense :: (
     ),
     .None => ()
   );
-  _static_value_offense(&place, env, ctx)
+  off := _static_value_offense(&place, env, ctx);
+  // A field holds no more than the value it is a part of. The type of an
+  // elided field names the field itself (`w.o`), which says nothing.
+  if(off.is_some() && ast_expr_is_fn_call_of(&place, BF_DOT, Option(usize).Some(usize(2))), {
+    return(match(&place, Rc(.FnCall(_, _, Rc(args), _, _)) => recur(&args(usize(0)), env, ctx), Rc(.Atom(_, _)) => off));
+  });
+  off
 });
 /// VERDICTS-74 rule 2 for a part of a slot: what `value` gives a slot such as
 /// `s : &Option(&(T, static))` or `m : Pair(&(str, static), &i32)` to read as

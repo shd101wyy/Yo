@@ -57,6 +57,8 @@ The check cannot simply walk into the pointee. `&S` for a struct `S` with a stat
 
 `static_part_check` (`src/evaluator/utils.yo`) compares the slot and the value position by position. Where the slot spells `static` below a reference or beside another origin, and the value's type does not, what the value holds must be static. It runs at arguments (against the slots the definition writes), field writes, typed declarations, module-level assignments and results. `static_member_check` does the same for the members of a type that mixes `static` with another origin.
 
+What a lent value holds is read from where it lies: the referents of a local reference, the arguments of a projection call (`s.as_slice()`), the list of an element (`&l(i)`), and the declared type of a parameter, since an expression in a generic body has the type its first instance gave it. A local bound once, without `mut`, to a static reference (`a := g`) counts as static, by value too.
+
 Rows: `tests/origins/unsound/static-below-reference-*.yo`, `static-part-of-a-parameter{,-pos}.yo`, `static-origin-argument-*.yo`, `static-alone-*.yo`.
 
 Not fixed: a part of a parameter over a type variable (`_take(m.k, h)` for `m : Pair(A, i32)`) is still read as static. That belongs to `VERDICTS-134`.
