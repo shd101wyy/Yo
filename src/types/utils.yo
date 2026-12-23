@@ -44,7 +44,7 @@ pragma(Pragma.AllowUnsafe);
 (mut(g_future_origins_exist) : bool) = false;
 /// Capture-list borrow entries by capture-struct id (`register_capture_borrows`).
 (g_capture_borrows : RefCell(HashMap(String, ArrayList(CaptureBorrow)))) = RefCell(HashMap(String, ArrayList(CaptureBorrow))).new(HashMap(String, ArrayList(CaptureBorrow)).new());
-{ TypeValue, TypeValueNode, FuncMeta, no_labels, t_refine_inner, no_types, SharedList, shared_list, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_borrow, fn_result_is_ref, t_origin_spelled_names, is_maybe_sized_kind, is_static_origin, fn_param_slots, is_origin_kind, t_static_str_ref, t_origin_elided } :: import("./definitions.yo");
+{ origin_parts, TypeValue, TypeValueNode, FuncMeta, no_labels, t_refine_inner, no_types, SharedList, shared_list, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_borrow, fn_result_is_ref, t_origin_spelled_names, is_maybe_sized_kind, is_static_origin, fn_param_slots, is_origin_kind, t_static_str_ref, t_origin_elided } :: import("./definitions.yo");
 { type_intern_key } :: import("./intern.yo");
 { type_to_string, type_to_string_for_message, type_display_name } :: import("./string.yo");
 { type_value_tag, resolve_enum_shell, resolve_struct_shell, enum_phantom_positions } :: import("./creators.yo");
@@ -1780,8 +1780,27 @@ type_spells_checked_static :: (fn(ty : &TypeValue) -> bool)({
 /// static), &i32)`) says so of one part, which is checked where that part is
 /// given its value.
 type_holds_only_static :: (fn(ty : &TypeValue, ensures(match(ty, Rc(.Reference(_, _, o)) => (r == is_static_origin(&o.*)), _ => true))) -> (r : bool))(
-  type_spells_checked_static(ty) && match(ty, Rc(.Reference(_, _, _)) => true, _ => !type_carries_origin(ty))
+  type_spells_checked_static(ty) && match(ty, Rc(.Reference(_, _, _)) => true, _ => _names_no_borrow(ty, u32(0)))
 );
+/// No origin that `ty` spells or hides is other than `static`. The fields of
+/// `H(static)` keep the constructor's own `p`, so for an instance its arguments
+/// decide.
+_names_no_borrow :: (fn(ty : &TypeValue, depth : u32, ensures(match(ty, Rc(.Reference(_, _, o)) => (!r || is_static_origin(&o.*)), _ => true))) -> (r : bool))({
+  if(!type_carries_origin(ty), {
+    return(match(ty, Rc(.Reference(_, _, o)) => is_static_origin(&o.*), _ => true));
+  });
+  parts := origin_parts(ty);
+  if((parts.len() == usize(0)) || ((depth > u32(24)) || nominal_has_hidden_origin(ty)), {
+    return(false);
+  });
+  (i : usize) = usize(0);
+  while(i < parts.len(), i = (i + usize(1)), {
+    if(match(parts.get(i), .Some(p) => !_names_no_borrow(&p, depth + u32(1)), .None => true), {
+      return(false);
+    });
+  });
+  true
+});
 _checked_static_inner :: (fn(ty : &TypeValue, seen : &mut ArrayList(String), depth : u32) -> bool)({
   if(depth > u32(24), {
     return(false);

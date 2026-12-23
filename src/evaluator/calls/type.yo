@@ -46,7 +46,7 @@ pragma(Pragma.AllowUnsafe);
 { lend_needs_place_error } :: import("./helper.yo");
 { is_comptime_string_type } :: import("../../types/guards.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ same_name_note, origin_beyond_n2b, origin_beyond_n2b_error, type_mentions_impl_fn_or_future, type_holds_only_static } :: import("../../types/utils.yo");
+{ same_name_note, origin_beyond_n2b, origin_beyond_n2b_error, type_mentions_impl_fn_or_future } :: import("../../types/utils.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { raise_flow_violation } :: import("../../types/flowability.yo");
 { raise_function_value_origin_mismatch } :: import("../trait-checking.yo");
@@ -55,7 +55,7 @@ pragma(Pragma.AllowUnsafe);
 { is_std_module_path } :: import("../memory-safety.yo");
 { EvalValue, value_to_string } :: import("../../value.yo");
 { TypeField } :: import("../types/field.yo");
-{ transfer_value_into, reject_second_class_escape, reject_bare_callable_into_dyn_fn, is_reference_read, lend_place_reference_type, type_holds_closure_loans, local_borrows_active, loans_active, local_borrow_place_of, access_place, LocalBorrowAccess, local_borrow_place_text, local_borrow_require_writable, local_borrow_root_is_shared_reference, legacy_box_dyn_lend, shared_reborrow_binding_reason, shared_reborrow_binding_help, reject_generic_fn_item_at_slot, deref_rule_applies, reference_field_read_is_place, static_part_check, _static_value_offense, _static_origin_reject } :: import("../utils.yo");
+{ transfer_value_into, reject_second_class_escape, reject_bare_callable_into_dyn_fn, is_reference_read, lend_place_reference_type, type_holds_closure_loans, local_borrows_active, loans_active, local_borrow_place_of, access_place, LocalBorrowAccess, local_borrow_place_text, local_borrow_require_writable, local_borrow_root_is_shared_reference, legacy_box_dyn_lend, shared_reborrow_binding_reason, shared_reborrow_binding_help, reject_generic_fn_item_at_slot, deref_rule_applies, reference_field_read_is_place, static_member_check } :: import("../utils.yo");
 { shared_borrow_param_root_of_place, reject_write_through_shared_borrow_param } :: import("../exprs/assignment.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { format_error_message, format_error_message_with_help, with_code, record_spread_error } :: import("../../error.yo");
@@ -84,6 +84,8 @@ _is_comptime_only_type_approx :: (fn(t : &TypeValue) -> bool)(
 try_to_call_type_with_arguments :: (
   fn(
     type_fields : &ArrayList(TypeField),
+    // The struct, enum or union the call builds.
+    built : &TypeValue,
     function_callee_expr : &AstExpr,
     arg_exprs : &ArrayList(AstExpr),
     caller_env : &Environment,
@@ -598,21 +600,9 @@ try_to_call_type_with_arguments :: (
         )
       );
     });
-    // VERDICTS-74 rule 2 at a member: `k : &(str, static)` beside `v : &(i32,
-    // p)` takes a static value whatever `p` is, and `r : &(Option(&(T,
-    // static)), p)` no holder of a local's reference. The holder's own type
-    // tells the two apart nowhere else.
-    if(ctx.is_evaluating_function_body_or_async_block.is_some(), {
-      if(type_holds_only_static(&member_element.ty), {
-        st_value := if(t9_is_mut_marker || t9_is_amp_marker, t9_marker_written.clone(), evaluated_arg.clone());
-        match(
-          _static_value_offense(&st_value, &env, ctx),
-          .Some(st_what) => try(_static_origin_reject(&member_element.label, &member_element.ty, &st_what, &ast_expr_token(&actual_arg_expr), ctx)),
-          .None => ()
-        );
-      });
-      try(static_part_check(&member_element.label, &member_element.ty, &evaluated_arg, &env, ctx));
-    });
+    // VERDICTS-74 rule 2 at a member of a type that mixes `static` with
+    // another origin.
+    try(static_member_check(built, &member_element.label, &member_element.ty, &if(t9_is_mut_marker || t9_is_amp_marker, t9_marker_written.clone(), evaluated_arg.clone()), &evaluated_arg, &env, ctx));
     // O7 at a struct field (audit A48): a function value stored in a
     // function-typed field fits its result and parameter origins, which a
     // call through the field trusts.

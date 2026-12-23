@@ -6,20 +6,22 @@ _see :: (fn(t : &T) -> unit)(
     __yo_panic("x");
   })
 );
-(g : T) = T(n : i32(7), m : i32(4));
+g0 := T(n : i32(7), m : i32(4));
 Pair :: (fn(comptime(K) : Type, comptime(V) : Type) -> comptime(Type))(struct(k : K, v : V));
 keep :: (fn(p : Pair(&(T, static), &i32), h : &mut Option(&(T, static))) -> unit)({
   h.* = .Some(p.k);
 });
-main :: (fn() -> unit)({
+// `g` is a static parameter: a borrow of the global itself would be live across the calls (E0911).
+_run :: (fn(g : &(T, static)) -> unit)({
   o := i32(7);
   (mut(h) : Option(&(T, static))) = .None;
   {
     x := i32(1);
-    m := Pair(&(T, static), &i32)(k : &g, v : &x);
+    m := Pair(&(T, static), &i32)(k : g, v : &x);
     keep(m, &mut h);
-    keep(Pair(&(T, static), &i32)(k : &g, v : &x), &mut h);
+    keep(Pair(&(T, static), &i32)(k : g, v : &x), &mut h);
   };
   match(h, .Some(v) => _see(v), .None => __yo_panic("none"));
 });
+main :: (fn() -> unit)(_run(&g0));
 export(main);

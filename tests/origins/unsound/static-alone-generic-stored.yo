@@ -1,0 +1,27 @@
+// expect: E0923
+// The same in a body over `T`, instantiated over `static` first.
+X :: struct(n : i32);
+G := X(n : i32(7));
+_see :: (fn(o : &Option(&(X, static))) -> unit)(
+  match(
+    o.*,
+    .Some(r) => if(r.n != i32(7), {
+      __yo_panic("x");
+    }),
+    .None => __yo_panic("none")
+  )
+);
+S :: (fn(comptime(E) : Type) -> comptime(Type))(struct(o : Option(E)));
+_g :: (fn(generic(T : Type), s : &mut S(T), v : T) -> unit)({
+  s.o = Option(T).Some(v);
+});
+main :: (fn() -> unit)({
+  mut(s) := S(&(X, static))(o : .None);
+  _g(&mut s, &G);
+  {
+    y := X(n : i32(7));
+    _g(&mut s, &y);
+  };
+  _see(&s.o);
+});
+export(main);

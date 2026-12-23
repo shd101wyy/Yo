@@ -16112,6 +16112,48 @@ _static_offending_root_of :: (fn(e : &AstExpr, skip : &String, env : &Environmen
   _static_value_roots(e, env, ctx, &mut svr_out);
   _static_offending_root(&svr_out, skip, env, ctx)
 });
+/// `t` mentions a type variable, or is deeper than the walk.
+_mentions_type_variable :: (
+  fn(
+    t : &TypeValue,
+    depth : u32,
+    ensures(match(t, Rc(.SomeT({ id : _ })) => r, _ => true))
+  ) -> (r : bool)
+)(
+  match(
+    t,
+    Rc(.SomeT({ id : _ })) => true,
+    Rc(.Reference(mv_p, _, _)) => ((depth > u32(24)) || recur(&mv_p.*, depth + u32(1))),
+    Rc(.ValueSlot(mv_v)) => ((depth > u32(24)) || recur(&mv_v.*, depth + u32(1))),
+    _ => ((depth > u32(24)) || _any_mentions_type_variable(&origin_parts(t), depth))
+  )
+);
+_any_mentions_type_variable :: (fn(ts : &SharedList(TypeValue), depth : u32, ensures(!r || (ts.len() > usize(0)))) -> (r : bool))({
+  (i : usize) = usize(0);
+  while(i < ts.len(), i = (i + usize(1)), {
+    if(match(ts.get(i), .Some(t) => _mentions_type_variable(&t, depth + u32(1)), .None => false), {
+      return(true);
+    });
+  });
+  false
+});
+/// `e` reads a part of a parameter that the parameter's declared type puts over
+/// `static` alone (`m.k` of `m : Mix(p)`): it holds nothing, whatever the other
+/// parts do. A type variable in the declared type leaves the part unknown: the
+/// body is shared by instances that `static` alone tells apart.
+_static_parameter_part :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, ensures(!r || !ast_expr_is_atom(e))) -> (r : bool))(
+  !ast_expr_is_atom(e) && (
+    _static_place_read(e, ctx) && match(
+      local_borrow_place_of(e, env, ctx),
+      .Some(p) => match(
+        get_variables_from_env(env, p.root_name.clone()).last().cloned(),
+        .Some(v) => (v.*.is_parameter() && match(_param_declared_slot(&v, env, ctx), .Some(slot) => !_mentions_type_variable(&slot, u32(0)), .None => false)),
+        .None => false
+      ),
+      .None => false
+    )
+  )
+);
 /// What a value that meets a slot spelled over the empty origin holds that
 /// is not static (VERDICTS-74 rule 2), or `.None` for a static value: an
 /// origin of a by-value parameter, a NAMED origin its type spells (it holds
@@ -16125,6 +16167,9 @@ _static_value_offense :: (fn(value : &AstExpr, env : &Environment, ctx : &EvalCo
   // checked to pass
   // (issues/fixed/2026-11-27-a-static-reference-parameter-passed-on-to-a-static-holders-method-is-e0923.md).
   if(ast_expr_is_atom(value) && match(get_variables_from_env(env, ast_expr_token(value).*.value.*.clone()).last().cloned(), .Some(sp_v) => (sp_v.*.is_parameter() && _static_slot_param(&sp_v, env, ctx)), .None => false), {
+    return(Option(String).None);
+  });
+  if(_static_parameter_part(value, env, ctx), {
     return(Option(String).None);
   });
   pv := byvalue_param_origin_names(value, env, ctx);
@@ -16434,8 +16479,8 @@ _lent_part_offense :: (
 /// `s : &Option(&(T, static))` or `m : Pair(&(str, static), &i32)` to read as
 /// static that is not, or `.None`. The slot types with every holder of the same
 /// shape, so it is the position that decides. Where the value's own type spells
-/// `static` too, that part was checked when it was filled (rule 3, a
-/// constructor's members); elsewhere what the value holds must be static. The
+/// `static` too, that part was checked when it was filled (rule 3); elsewhere
+/// what the value holds must be static. The
 /// type of a runtime call, of a `match` or of a local reference does not
 /// decide: it may come from the slot, or from a specialization that another
 /// instance shares.
@@ -16451,13 +16496,22 @@ _static_part_offense :: (
   is_local_reference := (ast_expr_is_atom(&place) && match(get_variables_from_env(env, ast_expr_token(&place).*.value.*.clone()).last().cloned(), .Some(v) => (!v.*.is_parameter() && variable_is_reference_binding(&v)), .None => false));
   is_read := ((ast_expr_is_atom(&place) && !is_local_reference) || ast_expr_is_fn_call_of(&place, BF_DOT, Option(usize).Some(usize(2))));
   is_join := (ast_expr_is_fn_call_of(&place, BK_MATCH, Option(usize).None) || ast_expr_is_fn_call_of(&place, BK_COND, Option(usize).None));
-  if(is_read || (!is_join && _is_constructor_call(&place, ctx)), {
+  place_ty := _argument_origin_type(&place, env, ctx);
+  // A constructor checked its members where the type it builds mixes `static`
+  // with another origin; a tuple's or an array's elements, and the members of a
+  // type over `static` alone, are judged here.
+  members_checked := (
+    !is_join && (
+      _is_constructor_call(&place, ctx) && match(&place_ty, .Some(ty) => match(ty, Rc(.Struct({ id : _ })) => !type_holds_only_static(ty), Rc(.EnumT({ id : _ })) => !type_holds_only_static(ty), _ => false), .None => false)
+    )
+  );
+  if(is_read || members_checked, {
     differs := match(
-      _argument_origin_type(&place, env, ctx),
+      &place_ty,
       .Some(ty) => if(
         t_slot_is_borrow(&bare),
-        _static_part_differs(&t_slot_pointee(&bare), &if(is_reference_self_place(ast_expr_id(&place)), Rc.clone(ty), t_slot_pointee(&ty))),
-        _static_part_differs(&bare, &ty)
+        _static_part_differs(&t_slot_pointee(&bare), &if(is_reference_self_place(ast_expr_id(&place)), Rc.clone(ty), t_slot_pointee(ty))),
+        _static_part_differs(&bare, ty)
       ),
       .None => true
     );
@@ -16499,6 +16553,45 @@ static_part_check :: (
     .None => .Ok(())
   )
 );
+/// VERDICTS-74 rule 2 at the member `label` of the type `built` a constructor
+/// call builds: `k : &(str, static)` beside `v : &(i32, p)` takes a static value
+/// whatever `p` is, and `r : &(Option(&(T, static)), p)` no holder of a local's
+/// reference. The holder's own type tells the two apart nowhere else. A type
+/// over `static` alone holds only static values wherever one is kept, and is
+/// checked there. `written` is the argument as written, `value` as evaluated.
+static_member_check :: (
+  fn(
+    built : &TypeValue,
+    label : &String,
+    slot : &TypeValue,
+    written : &AstExpr,
+    value : &AstExpr,
+    env : &Environment,
+    ctx : &EvalContext,
+    ensures(r.is_ok() || ctx.is_evaluating_function_body_or_async_block.is_some())
+  ) -> (r : Result(unit, AnyError))
+)({
+  if(ctx.is_evaluating_function_body_or_async_block.is_none() || type_holds_only_static(built), {
+    return(.Ok(()));
+  });
+  // `k : &(T, p)` of an instance whose `p` is `static`: the slot keeps the
+  // constructor's `p`. A variant's slot is not mapped, and counts as over it.
+  args := origin_parts(built);
+  (over_static : bool) = false;
+  (i : usize) = usize(0);
+  while(i < args.len(), i = (i + usize(1)), {
+    over_static = (over_static || match(args.get(i), .Some(a) => match(&a, Rc(.OriginSet(_, _)) => is_static_origin(&a), _ => false), .None => false));
+  });
+  takes_static := (over_static && (type_carries_origin(slot) && match(instance_field_origin_names(built, label, false), .Some(names) => names.contains(&String.from("static")), .None => true)));
+  if(takes_static || type_holds_only_static(slot), {
+    match(
+      _static_value_offense(written, env, ctx),
+      .Some(what) => return(_static_origin_reject(label, slot, &what, &ast_expr_token(value), ctx)),
+      .None => ()
+    );
+  });
+  static_part_check(label, slot, value, env, ctx)
+});
 /// What the lend of the place `operand` holds that is not static
 /// (VERDICTS-74 rules 2 and 3), or `.None`: its root place, or through a
 /// reference on the way (R-DEREF; a `&(str, static)` local a range reads
@@ -18558,7 +18651,7 @@ return_check :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> Res
                   cr_labels := match(cr_t, Rc(.Func({ meta : cr_m })) => Rc.clone(cr_m.*.*.param_labels), _ => shared_list(ArrayList(String).new()));
                   (cr_i : usize) = usize(0);
                   while(cr_i < cr_labels.len(), {
-                    if(match(cr_labels.get(cr_i), .Some(l) => (l == rv.*.name), .None => false) && !fn_param_in_result_origin(&cr_t.*, cr_i, &cr_n.*), {
+                    if(match(cr_labels.get(cr_i), .Some(l) => (l == rv.*.name), .None => false) && !(fn_param_in_result_origin(&cr_t.*, cr_i, &cr_n.*) || _static_slot_param(&rv, env, ctx)), {
                       try(
                         raise_flow_violation(
                           with_code(
@@ -19546,7 +19639,7 @@ _origin_through_match_bindings :: (fn(roots : &ArrayList(OriginRootPlace), env :
   });
   out
 });
-export(callee_definition_id, static_part_check, _origin_position_pairs, _argument_origin_type);
+export(callee_definition_id, static_part_check, static_member_check, _origin_position_pairs, _argument_origin_type);
 export(RepointHidden, variable_holds_reference_value, field_read_binds_reference, note_repoint_hidden, repoint_hidden_of, reject_repoint_to_derived_result, reject_reference_assign_not_taken, param_field_reference_store_check, instance_field_origin_names, projection_call_mode_of, settle_literal_component, unsize_root_args, projection_body_mismatch_message, ProjectionRootArg, is_temporary_operand, is_computed_reference_operand, deref_is_owning_handle_step, origin_temporary_entry, origin_temporary_root, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, ORIGIN_LOST_ROOT, origin_scope_close, ORIGIN_SCRUTINEE_ROOT, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, projection_call_root_args, cell_lend_argument, projection_call_callee_type, OriginRootPlace, origin_of, variable_holder_roots, origin_held_by, reference_value_root_held, origin_param_names_of, param_declared_origin_slot, is_body_parameter, place_write_join, rigid_param_slot, is_rigid_origin_name, origin_name_phrase, BorrowCaptureOuter, note_borrow_capture_outer, borrow_capture_outer, apply_capture_store_joins, holder_future_roots, bind, bind_join, bind_join_roots_for, return_check, _origin_through_match_bindings, note_ref_payload_source, ref_payload_source, note_ref_payload_held, note_borrow_match_source, borrow_match_source, n2b_roots_text, audit_origin_totality, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_opaque_call_result, type_holds_closure_loans, capture_borrow_origin, note_fn_value_definition, fn_value_definition, type_var_ids_of, deref_chain_atom, deref_chain_depth, ReborrowLink, reference_reborrow_chain, store_through_mut_join, store_via_mut_reference, store_via_targets, flow_write_back_through, local_mut_borrow_of_holder, local_shared_borrow_of_holder, expr_is_mut_reference_value, expr_is_reference_value, _static_module_level, _static_slot_param, _static_offending_root, _static_origin_reject, _static_join_subset_check, _static_offending_root_of, _static_value_offense, _static_lend_offense, _static_value_roots, byvalue_param_origin_names, yield_origin_place, is_yield_origin_root);
 export(drop_owned_match_binding_at_arm_end, match_scrutinee_is_capture, local_borrow_register_match_place, local_borrow_note_match_place, note_consuming_match_scrutinee, consuming_match_scrutinee_at, note_consuming_destructure_source, consuming_destructure_source_at, moved_value_help, _lb_arrow_shadows, _lb_fn_literal_binds, _lb_mentions);
 export(

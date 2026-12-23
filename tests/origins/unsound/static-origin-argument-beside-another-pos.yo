@@ -1,0 +1,16 @@
+// expect: accept
+// The control: `k` is static, `r` borrows a local.
+X :: struct(n : i32);
+G0 := X(n : i32(7));
+Two :: (fn(comptime(a) : Origin, comptime(b) : Origin) -> comptime(Type))(struct(k : &(X, a), r : &(X, b)));
+_sum :: (fn(generic(p : Origin), m : Two(static, p)) -> i32)(m.k.n + m.r.n);
+// `g` is a static parameter: a borrow of the global itself would be live across the calls (E0911).
+_run :: (fn(g : &(X, static)) -> unit)({
+  y := X(n : i32(7));
+  m := Two(static, y)(k : g, r : &y);
+  if(_sum(m) != i32(14), {
+    __yo_panic("x");
+  });
+});
+main :: (fn() -> unit)(_run(&G0));
+export(main);

@@ -1,0 +1,37 @@
+// expect: accept
+// The control: the part `k` is static, whatever the part `r` borrows.
+X :: struct(n : i32);
+G0 := X(n : i32(7));
+Mix :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(k : &(X, static), r : &(X, p)));
+_take :: (fn(r : &(X, static), h : &mut Option(&(X, static))) -> unit)({
+  h.* = .Some(r);
+});
+_by_value :: (fn(generic(p : Origin), m : Mix(p), r : &(X, p), h : &mut Option(&(X, static))) -> unit)({
+  _take(m.k, h);
+  (z : &(X, static)) = m.k;
+  _take(z, h);
+  n := Mix(p)(k : m.k, r : r);
+  h.* = .Some(n.k);
+});
+_by_reference :: (fn(generic(p : Origin), m : &Mix(p), h : &mut Option(&(X, static))) -> unit)({
+  _take(m.k, h);
+});
+// `g` is a static parameter: a borrow of the global itself would be live across the calls (E0911).
+_run :: (fn(g : &(X, static)) -> unit)({
+  (mut(h) : Option(&(X, static))) = .None;
+  {
+    y := X(n : i32(1));
+    m := Mix(y)(k : g, r : &y);
+    _by_reference(&m, &mut h);
+    _by_value(m, &y, &mut h);
+  };
+  match(
+    h,
+    .Some(r) => if(r.n != i32(7), {
+      __yo_panic("x");
+    }),
+    .None => __yo_panic("none")
+  );
+});
+main :: (fn() -> unit)(_run(&G0));
+export(main);

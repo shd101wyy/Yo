@@ -1,0 +1,26 @@
+// expect: E0923
+// The part `r` borrows what `p` names; `static` beside it says nothing of it.
+X :: struct(n : i32);
+G := X(n : i32(7));
+Mix :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(k : &(X, static), r : &(X, p)));
+_take :: (fn(r : &(X, static), h : &mut Option(&(X, static))) -> unit)({
+  h.* = .Some(r);
+});
+_f :: (fn(generic(p : Origin), m : Mix(p), h : &mut Option(&(X, static))) -> unit)({
+  _take(m.r, h);
+});
+main :: (fn() -> unit)({
+  (mut(h) : Option(&(X, static))) = .None;
+  {
+    y := X(n : i32(7));
+    _f(Mix(y)(k : &G, r : &y), &mut h);
+  };
+  match(
+    h,
+    .Some(r) => if(r.n != i32(7), {
+      __yo_panic("x");
+    }),
+    .None => __yo_panic("none")
+  );
+});
+export(main);
