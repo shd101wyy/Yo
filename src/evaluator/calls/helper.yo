@@ -3646,31 +3646,25 @@ _in_progress_specialization_type :: (fn(func_type : &TypeValue, runtime_param_ty
     _ => Option(TypeValue).None
   )
 );
-/// Mark each `&T` parameter that the specialization's C prototype passes by
-/// pointer (`fn_param_is_ptr_borrow`) as a reference binding, so the body
-/// reads it as `(*name)`. The arguments bound it by the generic signature,
-/// whose type variables carry no origin: `s : &S` is by value there and a
-/// pointer at `S := W(x)`, a struct that holds a reference
+/// Per parameter: a `&T` one that the specialization's C prototype passes by
+/// pointer (`fn_param_is_ptr_borrow`) and the generic signature does not. The
+/// arguments bind a parameter by the generic signature, whose type variables
+/// carry no origin: `s : &S` is by value there and a pointer at `S := W(x)`,
+/// a struct that holds a reference
 /// (issues/fixed/2026-11-11-a-where-generic-body-forwarding-a-reference-to-an-origin-generic-impl-passes-its-address.md).
 /// An unsized pointee, or a reference to one, is the fat pair its readers
 /// already expect.
-_mark_specialized_pointer_borrows :: (fn(func_type : &TypeValue, runtime_param_tys : &ArrayList(TypeValue), ret : &TypeValue, labels : &ArrayList(String), callee_env : &Environment, ensures(callee_env.frames_len() == old(callee_env.frames_len()))) -> unit)({
-  spec_type := match(_in_progress_specialization_type(func_type, runtime_param_tys, ret), .Some(t) => t, .None => return(()));
+_specialized_pointer_borrows :: (fn(func_type : &TypeValue, runtime_param_tys : &ArrayList(TypeValue), ret : &TypeValue, ensures(flags.len() <= runtime_param_tys.len())) -> (flags : ArrayList(bool)))({
+  out := ArrayList(bool).new();
+  spec_type := match(_in_progress_specialization_type(func_type, runtime_param_tys, ret), .Some(t) => t, .None => return(out));
   slots := fn_param_slots(&spec_type);
   (i : usize) = usize(0);
-  while((i < slots.len()) && (i < labels.len()), i = (i + usize(1)), {
+  while(i < slots.len(), i = (i + usize(1)), {
     pointee := match(slots.get(i), .Some(s) => t_slot_pointee(&s), .None => t_unit());
     fat := (!type_is_sized(&pointee) || (t_slot_is_borrow(&pointee) && !type_is_sized(&t_slot_pointee(&pointee))));
-    if(fn_param_is_ptr_borrow(&spec_type, i) && !fn_param_is_ptr_borrow(func_type, i) && !fat && !is_function_type(&pointee), {
-      match(
-        get_variables_from_env(callee_env, &labels(i)).last().cloned(),
-        .Some(v) => if(!v.*.is_ref() && !v.*.is_compile_time_only(), {
-          variable_set_is_ref(&v, true);
-        }),
-        .None => ()
-      );
-    });
+    out.push(fn_param_is_ptr_borrow(&spec_type, i) && !fn_param_is_ptr_borrow(func_type, i) && !fat && !is_function_type(&pointee));
   });
+  out
 });
 /// Build a forward-reference `FuncVal` for a recursive call encountered mid-
 /// specialization: a copy of the callee's arity (generic/param/evidence labels) with
@@ -5608,7 +5602,20 @@ create_specialized_function_inline :: (
             }));
             rbp_i = (rbp_i + usize(1));
           });
-          _mark_specialized_pointer_borrows(func_type, &runtime_param_tys, &spec_ret_ty, params, callee_env);
+          // The body reads such a parameter as `(*name)`.
+          spec_pointer_borrows := _specialized_pointer_borrows(func_type, &runtime_param_tys, &spec_ret_ty);
+          (spb_i : usize) = usize(0);
+          while((spb_i < spec_pointer_borrows.len()) && (spb_i < params.len()), spb_i = (spb_i + usize(1)), {
+            if(spec_pointer_borrows(spb_i), {
+              match(
+                get_variables_from_env(callee_env, &params(spb_i)).last().cloned(),
+                .Some(spb_v) => if(!spb_v.*.is_ref() && !spb_v.*.is_compile_time_only(), {
+                  variable_set_is_ref(&spb_v, true);
+                }),
+                .None => ()
+              );
+            });
+          });
           // CLONE the body with FRESH ids for this specialization. Each
           // specialization of a generic function must own its body AST: codegen
           // walks the body per-node and reads per-node ExprInfo / side-tables
