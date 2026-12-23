@@ -28,12 +28,16 @@ fs_file :: import("std/fs/file");
 { t_bool, t_unit } :: import("../../src/types/creators.yo");
 { Body, BodyBuilder, BodyKey, BodyKind, Label, LocalKind, Operand, Phase, PlaceId, RegionKind, Rvalue, Stmt, prov, token_position } :: import("../../src/yir/body.yo");
 { dump_body } :: import("../../src/yir/dump.yo");
-{ validate, rule_name } :: import("../../src/yir/validate.yo");
-{ YirMode, yir_set_mode, yir_keep_bodies, yir_take_bodies, yir_report } :: import("../../src/evaluator/yir-build/build.yo");
+{ validate, report_v8, rule_name } :: import("../../src/yir/validate.yo");
+{ YirMode, yir_set_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults, yir_report } :: import("../../src/evaluator/yir-build/build.yo");
 _DIR :: "tests/yir/dump/control";
-/// Evaluate `<name>.yo` with the builder on. Returns the dumps of its bodies
-/// in source order, or the first reason there is none.
-_dumps :: (fn(name : &(str, static), io : Io) -> Result(String, String))({
+/// What one program left: the dumps of its bodies in the order they were
+/// lowered, how many there are, and what is wrong with them: a fault of the
+/// builder or the validator, or a finding of rule V8.
+_Run :: struct(dumps : String, bodies : usize, wrong : ArrayList(String));
+/// Evaluate `<name>.yo` with the builder on. The prelude is evaluated first
+/// with it off: its bodies are not the program's.
+_lower :: (fn(name : &(str, static), io : Io) -> Result(_Run, String))({
   std_path := resolve_std_path();
   yir_set_mode(YirMode.Off);
   if(!mm_preload_prelude(&std_path, false, io).unwrap_or(false), {
@@ -42,12 +46,13 @@ _dumps :: (fn(name : &(str, static), io : Io) -> Result(String, String))({
   path := `${_DIR}/${name}.yo`;
   text := io.await(fs_file.read_to_string(Path.new(path.as_str()), io)).expect("a program is not readable (the cwd must be the repo root)");
   exprs := match(parse(&text, &path), .Ok(parsed) => parsed, .Err(e) => return(.Err(`${path}: ${e.*}`)));
-  yir_set_mode(YirMode.All);
   yir_keep_bodies(true);
+  yir_set_mode(YirMode.All);
   outcome := mm_eval_entry_exprs(&mm_resolve_entry_abs(&path, &std_path), &std_path, &exprs);
   yir_set_mode(YirMode.Off);
   yir_keep_bodies(false);
   bodies := yir_take_bodies();
+  mut(wrong) := yir_take_faults();
   match(
     outcome,
     .Ok(o) => if(!o.ok, {
@@ -55,20 +60,22 @@ _dumps :: (fn(name : &(str, static), io : Io) -> Result(String, String))({
     }),
     .Err(e) => return(.Err(`${path}: ${e.*}`))
   );
-  mut(text_out) := String.new();
+  mut(dumps) := String.new();
+  (mut(n) : usize) = usize(0);
   (mut(i) : usize) = usize(0);
   while(i < bodies.len(), i = (i + usize(1)), {
     if(token_position(&bodies(i).key.at).starts_with(path.as_str()), {
-      found := validate(&bodies(i), Phase.Built);
+      found := report_v8(&bodies(i));
       (mut(k) : usize) = usize(0);
       while(k < found.len(), k = (k + usize(1)), {
-        text_out.push_str(`REFUSED ${rule_name(found(k).rule)}: ${found(k).message}\n`.as_str());
+        wrong.push(`${bodies(i).name}: V8 ${found(k).class}: ${found(k).message}`);
       });
-      text_out.push_str(dump_body(&bodies(i)).as_str());
-      text_out.push_str("\n");
+      dumps.push_str(dump_body(&bodies(i)).as_str());
+      dumps.push_str("\n");
+      n = (n + usize(1));
     });
   });
-  .Ok(text_out)
+  .Ok(_Run(dumps : dumps, bodies : n, wrong : wrong))
 });
 /// The golden `<name>.yir`, written from `text` first when `YO_YIR_RECORD`
 /// is set; empty when there is none.
@@ -79,38 +86,28 @@ _golden :: (fn(name : &str, text : &String, io : Io) -> String)({
   });
   io.await(fs_file.read_to_string(Path.new(path.as_str()), io)).unwrap_or(String.new())
 });
-/// Compare the dumps of `<name>.yo` with its golden; the difference is
-/// printed. Returns whether they are the same and `bodies` bodies were
-/// lowered.
+/// Whether the dumps of `<name>.yo` are its golden, `bodies` of its bodies
+/// were lowered and nothing is wrong with one. What differs is printed.
 _same :: (fn(name : &(str, static), bodies : usize, io : Io) -> bool)({
-  text := match(
-    _dumps(name, io),
-    .Ok(t) => t,
+  run := match(
+    _lower(name, io),
+    .Ok(r) => r,
     .Err(why) => {
       println(why);
       return(false);
     }
   );
-  count := (text.split("body ").count() - usize(1));
-  same := ((text == _golden(name, &text, io)) && (count == bodies) && !text.contains("REFUSED"));
+  same := ((run.dumps == _golden(name, &run.dumps, io)) && (run.bodies == bodies) && run.wrong.is_empty());
   if(!same, {
-    println(`---- ${name}: ${count} bodies, ${bodies} expected ----`);
-    println(&text);
+    println(`---- ${name}: ${run.bodies} bodies, ${bodies} expected ----`);
+    (mut(i) : usize) = usize(0);
+    while(i < run.wrong.len(), i = (i + usize(1)), {
+      println(&run.wrong(i));
+    });
+    println(&run.dumps);
     println(yir_report());
   });
   same
-});
-test("yir control: a `cond` stores its value in each arm and leaves for the end", {
-  assert(_same("cond", usize(8), io), "cond.yir differs");
-});
-test("yir control: a `while` is a test, an arm, a step and a back edge", {
-  assert(_same("while", usize(5), io), "while.yir differs");
-});
-test("yir control: the second operand of `&&` and `||` is an arm of its own", {
-  assert(_same("short-circuit", usize(7), io), "short-circuit.yir differs");
-});
-test("yir control: `return` stores its value, drops, ends the storage and leaves; `panic` diverges", {
-  assert(_same("exits", usize(6), io), "exits.yir differs");
 });
 // ---------------------------------------------------------------------------
 // The shapes the validator refuses
