@@ -1,6 +1,6 @@
 // expect: accept
 // Positive twin of the recur-* rows: a `static` argument at a `static` parameter, a parameter's reference passed on,
-// two lends of two places, and a local's reference at a parameter the result does not hold.
+// two lends of two places, a temporary at a `&` parameter beside the `&mut` one, and a local's reference at a parameter the result does not hold.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { System } :: import("std/heap/system");
@@ -29,6 +29,13 @@ total :: (fn(n : i32, x : &str) -> usize)({
   s := String.from("a local");
   x.len() + recur(n - i32(1), s.as_str())
 });
+into_place :: (fn(b : &mut i32, x : &Rc(i32), n : i32) -> unit)({
+  if(n == i32(0), {
+    b.* = (b.* + x.*.*);
+    return(());
+  });
+  recur(b, Rc.new(x.*.* + i32(1)), n - i32(1));
+});
 main :: (fn() -> unit)({
   match(pick(i32(3), "first"), .Some(r) => println(r), .None => println("none"));
   mut(xs) := ArrayList(i32).new();
@@ -37,5 +44,8 @@ main :: (fn() -> unit)({
   fill(i32(3), &xs, &mut ys);
   println(ys.len());
   println(total(i32(2), "abc"));
+  mut(k) := i32(1);
+  into_place(&mut k, Rc.new(i32(5)), i32(2));
+  println(&k);
 });
 export(main);

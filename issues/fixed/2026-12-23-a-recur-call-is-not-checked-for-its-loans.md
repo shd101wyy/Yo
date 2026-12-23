@@ -42,6 +42,8 @@ One place lent twice is accepted too: `recur(n - i32(1), b, b)` in a function th
 
 Those checks are one function, `check_call_loans` (`src/evaluator/calls/function.yo`), and both paths run it. The parameter slots come from the function type that `recur` records under the call's id.
 
+One call in `src/` was refused: the parser's `recur(self, Rc.new(… self.alloc_id() …), rhs_end)` lends `self` and takes it again in a later argument. By name that is E0910 in every spelling, so the argument is now computed first.
+
 ## Test
 
 `tests/origins/unsound/recur-*.yo`.
