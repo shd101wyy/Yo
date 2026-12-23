@@ -235,7 +235,7 @@ Per body. Every id is a dense index of its body, as B1 has it.
 | `phase` | `built`, `checked`, `emit` |
 | `closed` | no type of a local names a type variable |
 | `complete` | no `opaque` rvalue (§5.3) is left |
-| `signature` | the parameter locals in order, the result local, the named origins and what is `known` between them |
+| `signature` | the parameter locals in order, the result local, the capture record's local when the body is a literal's, the named origins and what is `known` between them. What a local is to its body (a parameter, the result, the capture record, a global, or a local whose storage the body owns) is read from here, also after the frames pass has made the local a `frame` one |
 | `locals`, `places`, `stmts`, `regions` | the tables below |
 | `rejections` | what the checker rejected in this body under the knob. A body with one is never emitted |
 
@@ -255,29 +255,49 @@ Per body. Every id is a dense index of its body, as B1 has it.
 ### 5.3 Operands, rvalues and statements
 
 ```text
-operand    copy(place) | move(place) | const(node)
-           from L3:  fn(instance) | static(id)
+operand    copy(place) | move(place) | const(id) | fn(id) | static(id)
 
 rvalue     use(operand)
            ref(mode, place)                  mode: & | &mut; a two-phase &mut names its activation statement
            addr_of(place)                    a raw pointer; no loan
-           aggregate(kind, type, operands)   kind: struct | variant(v) | tuple | array | captures
-           call(callee, operands)            callee: the definition's id and type arguments; from L3 the instance;
-                                             or indirect(operand) | dyn(member, operand) | closure(Fn|FnMut|FnOnce)
-           discriminant(place) | len(place)
-           from L3:  prim(op, operands)      total operators only; a trapping one is a check, then a prim
-                     cast(kind, operand, type)
-           until L3: opaque(node, operands)  "the value this node computes from these operands"
+           aggregate(kind, type, operands)   kind: struct | variant(v) | tuple | array | array-fill | captures
+           call(callee, operands)            callee: direct(fn) | indirect(operand) | dyn(member, operand) |
+                                             closure(Fn|FnMut|FnOnce, operand) | runtime(f)
+           discriminant(place)               the variant's index in declaration order, a usize
+           len(place)
+           prim(op, type, operands)          total operators only; a trapping one is a check, then a prim
+           cast(kind, operand, type)
+           opaque(node, type, operands)      "the value this node computes from these operands"; the body is
+                                             then not complete
 
-statement  assign(place, rvalue)
+statement  assign(place?, rvalue)            with no place: evaluated for its effect, of type unit or never
            read(place)                       an access whose value no statement uses
            drop(place, why, uses-origins)    why: scope | exit | old-value | arm | statement | consume
-           storage_dead(local)
+           storage_dead(local)               not for a parameter, the result, the capture record or a global
            check(kind, operand, clause)      kind: requires | ensures | invariant | assert | bounds | overflow |
                                              div-zero | shift | narrow; false ends the process
-           suspend(await | yield)
-           branch(operand, targets) | jump(target) | return | diverge
+           suspend(kind, state?, value?, place?)
+                                             kind: await | yield. value: the future, moved, or the item.
+                                             place: the await's result, or the next resume's argument.
+                                             The state number is the frames pass's
+           asm(template, ins, outs, noreturn)
+           branch(operand, targets)          two-way on a bool, or n-way on a discriminant's index
+           jump(target) | return | diverge
 ```
+
+**As built, 2026-12-23.** The block above is `src/lir/body.yo` as the interface lane drafted it, and that file is
+the authority from here on. It differs from the first decision's block in these places: nothing is "from L3"
+(§14.12); `const` names an entry of a per-body table that says what the constant is (a value, or the size, the
+alignment or the type id of a type, which only the C compiler may know); a callee may be a function of the run
+time (the counts of a counted cell, a cell's allocation, a generator's steps, `Panic`, the C library calls of the
+builtins), and a `panic` is that call followed by `diverge`; `fn(id)` names a table entry with the definition's
+id and signature, the type arguments, the instantiated signature and the instance; `discriminant` is the index
+and `branch` may be n-way (its operand is then a temporary that a `discriminant` assigned, with one target a
+variant, which the validator checks); `suspend` carries the value it hands over and the place that takes what
+comes back, so that an emitter and the loans pass read one statement and no pair; a table gives, for a local
+and a position of its type, the named origin or the bound that position has, so that no reader redoes the
+elision of a signature or resolves an origin by its name; `assign` may have no destination; `asm` is a statement; `array-fill` is an aggregate
+of N elements from one operand.
 
 - **Evaluation order is the statement order.** An operand is a place read, a constant or, until L3, an `opaque`
   value of other operands. Whatever calls, can trap, owns a value with drop glue or carries an origin is a statement
@@ -318,8 +338,9 @@ makes the frame.
 
 - Every statement has the id of the node it lowers and that node's token (module, row, column). For a recorded
   lowering it has both ids: the node as written and the node it became.
-- A statement no source node asked for names its reason: `drop-scope`, `drop-exit`, `drop-arm`, `old-value`,
-  `try`, `contract`, `clone-expansion`, `step-pin`, `guard-rebind`, `frame` (L6).
+- A statement no source node asked for names its reason: `drop-scope`, `drop-exit`, `drop-arm`, `drop-stmt` (the
+  drop of a temporary right after the statement that lent it), `old-value`, `try`, `contract`,
+  `clone-expansion`, `step-pin`, `guard-rebind`, `frame` (L6).
 - A local has its declaration token. A temporary has the token of the sub-expression it holds.
 - A diagnostic of a pass over LIR is reported at the token. From L4 the C carries `#line` from the same tokens.
 
@@ -333,7 +354,8 @@ makes the frame.
 
 ### 5.7 The tables, as Yo
 
-For the engineer who starts L1. The names are a proposal; the fields are the design.
+For the engineer who starts L1. The names are a proposal; the fields are the design. *Since 2026-12-23
+`src/lir/body.yo` is the authority for both; the sketch below is the first decision's.*
 
 ```yo
 LocalId :: u32;
@@ -420,7 +442,7 @@ fails is not emitted.
 | V3 | Each step of a path fits the type it is applied to: `field(i)` exists, `payload` names a variant of an enum, `deref-ref(&mut)` goes through a `&mut`, `deref-own` through that handle, `index` over an array or slice with an integer local. B1's place-type check is this rule, compared with the node's `ExprInfo.ty` while the tree exists | L1 |
 | V4 | Each statement is typed: the rvalue's type is the place's (origins aside: they are the pass's subject); `ref(m, p)` is a reference of mode `m` to `p`'s type; an aggregate has one operand per field, each of its type; a call's operands have the instantiated parameter types and its result the result type; a `branch` operand is a `bool` or a discriminant; a `check` operand is a `bool`; a `drop` place has drop glue | L1 |
 | V5 | Every statement has a token, and a synthesized one its reason | L1 |
-| V6 | A local is accessed only between its first assignment (a parameter: the entry) and its `storage_dead`. On every path that leaves the region owning it there is exactly one `storage_dead`, unless the path ends in `diverge` | L1 |
+| V6 | A local is accessed only between its first assignment (a parameter: the entry) and its `storage_dead`. On every path that leaves the region owning it there is exactly one `storage_dead`, unless the path ends in `diverge`. A parameter, the result, the capture record and a global are initialized on entry (the result: assigned before `return`) and have no `storage_dead` (as built, 2026-12-23) | L1 |
 | V7 | A place is read, moved, lent or dropped only where it is initialized on every path. After a `move` it is not used until it is assigned whole. `copy` only at a `Copy` type. While the tree exists, each `move` or `copy` equals the evaluator's decision (`consumed_at_token`): B1's check | L1 |
 | V8 | **Dropped once.** For every local whose type has drop glue, and every part of it moved out separately: on every path from its initialization to a `return`, it is moved out or dropped exactly once | L2, reported; L3, enforced |
 | V9 | A two-phase `ref` names a `call` that takes its temporary as an operand, and only operand evaluation lies between them | L1 |
@@ -435,7 +457,10 @@ fails is not emitted.
 - **V8 is the rule with the most to find.** A leak and a double drop are today found by a sanitizer on a test
   that happens to take the path. V8 looks at every path of every body. It starts as a report because its exact
   statement has to be confirmed against the evaluator's drop elaboration (§12), and each finding is a row of
-  `DROPS.tsv`: a builder fault, or a leak or double drop of the compiler, which is filed.
+  `DROPS.tsv`: a builder fault, or a leak or double drop of the compiler, which is filed. *Confirmed 2026-12-23
+  by the interface lane: the evaluator places no drop under a run-time flag and no path drops twice
+  (`merge_and_check_envs`, case 3, `src/evaluator/utils.yo`), so V8 holds as written. It still reports before it
+  is enforced, because its first findings will be the builder's faults.*
 - **The Core checker of PROVEN_CORE P2 grows from this file**: V3, V4, V6, V7 and V8 over the Core fragment are
   its typing and ownership rules, and the loans solver its borrow rules.
 
@@ -667,7 +692,7 @@ Its six questions:
 - **The classing of §2.2 is one reader's**, over a sample of 48. The interval is the sample's, not the classing's.
 - **Whether the evaluator ever places a drop under a run-time flag** (a value moved on one path only) was not
   read. If it does, V8 reads the flag's `branch` as paths; if a path can drop twice by design, V8 as written is
-  wrong. That is why it starts as a report.
+  wrong. That is why it starts as a report. *Answered 2026-12-23 (§7): it does not, and no path drops twice.*
 - **That the loans tables can be derived from a body alone** (§4.3 item 2) is by reading `LOAN_FACTS_PASS.md` §3
   to §5: each input of `relate` is a type, a signature or a statement. It was not tried.
 - **That both emitters can share declarations function by function** (§8.2) is by reading the module list of
@@ -814,6 +839,7 @@ one author before the other lanes of that step merge anything.
 | `ir-drop-trace` | `YO_DROP_TRACE=1` (`LOAN_FACTS_PASS.md` §8.2) | one helper in `src/codegen/utils/` and its calls in `src/codegen/` |
 | `ir-routing` | under `YO_BORROW_FACTS`, a rejection of an owned code is recorded and evaluation goes on (`LOAN_FACTS_PASS.md` §2) | one mechanical PR over the 16 files of `src/evaluator` and `src/types` that raise E0910, E0911, E0912, E0923 or E0942, merged at an announced hour |
 | `loans-relate` | `positions(T)` and `relate(A, B, variance)` over types alone | `src/evaluator/loans/relate.yo`, `facts.yo`, their internal test |
+| `ir-records` (added 2026-12-23, §14.15) | the two facts the census found that only the emitter knows: a temporary whose scheduled drop must not run, and the concrete type of a specialization's opaque result | one new file for the two records, and the lines that write them in `evaluator/utils.yo`, `exprs/begin.yo`, `calls/comptime-fn.yo` and `calls/function.yo` |
 
 Rule for the interface: `src/lir/` imports `src/expr.yo`, `src/token.yo` and `src/types/` and nothing of the
 evaluator or of codegen. Two files of `src/types/` are excepted, because they reach `env.yo`, `value.yo`,
@@ -1123,9 +1149,15 @@ away; and the oracles are the strongest the project will ever have for this, bec
 7. **`YO_DROP_TRACE` and the routed rejections are step 0**, before the builder exists.
 8. **A body's key is its root node and its instance**, not a function id (§5.1, corrected): the hook evaluates a
    concrete body under a throwaway function value, so an id does not join the lowering with the emitter's trace.
-9. **The lowering does not copy a fault of the emitter** (§8.2). An assignment is the right side, then the save
+9. **An operand read from a place is copied or moved into a temporary at its own position when a later operand
+   of the same statement lowers to a statement** (added 2026-12-23, from the census, §14.15). §4.3 item 4 gave a
+   temporary only to what calls, traps, owns or carries an origin, so in `f(x, { x = 1; 2 })` the plain `copy(x)`
+   would have been read at the `call`, after the second operand wrote `x`. The tree emitter decides the same
+   thing from the C text (`sequence_operand`). The rule here needs no "may it change" analysis: a later operand
+   with any statement is enough.
+10. **The lowering does not copy a fault of the emitter** (§8.2). An assignment is the right side, then the save
    of the old value, then the store, for every kind of place (`LOAN_FACTS_PASS.md` §4.1, corrected).
-10. **A constant prints from the body alone**: `const` names an entry of a per-body table with the node's id, the
+11. **A constant prints from the body alone**: `const` names an entry of a per-body table with the node's id, the
    type and the text, so that §6's "a function of the body alone" holds. And a callee is ids, never a value of the
    evaluator.
 
@@ -1156,3 +1188,51 @@ away; and the oracles are the strongest the project will ever have for this, bec
 5. **Nothing else of the emitter or the drop elaboration changes for the length of the campaign** (§14.7, §14.8),
    which holds back the performance items of the roadmap's "Fast check" that touch them.
 6. **The dispatch as regions is left to the WebAssembly emitter** (§14.12, item 3).
+
+### 14.15 The census of the emitter's own decisions (added 2026-12-23)
+
+The `ir-decisions` lane read the 14 files of the tree emitter that place drops, order operands and build frames,
+at `177afb9393`, and listed every choice with what it reads: 176 rows. Its table becomes §15 by its own PR. Five
+files were read only around their drop lists (`functions/generation.yo`, `exprs/generation.yo`,
+`functions/context.yo`, `functions/collection.yo`, `utils/index.yo`), so rows can be missing there. Nearly every
+row is by reading, and no substitute below was tried in a builder.
+
+| Class | Rows | What it means for the lowering |
+| --- | --- | --- |
+| recorded | 48 | the builder reads the same record |
+| derived | 98 | the builder computes it from the body it walks. 17 need the walk's own set of what it has already placed (one drop a node, one flush a list); 29 are the frames stage's (L6) and not step 1's |
+| emitter-only | 30 rows, 22 distinct facts | 20 have a substitute the builder can compute; **2 need a new record of the evaluator** |
+
+**The two records** (lane `ir-records`, step 0):
+
+1. **A scheduled drop that must not run.** The evaluator schedules a drop when it mints a temporary; the emitter
+   leaves the drop out when the temporary never got a C declaration, which it knows by parsing its own output.
+   The fact is "the consumer took this temporary's value, or the temporary was never made". Either the drop is
+   not scheduled, or the temporary's variable says so. Three gates of the emitter read it (the census rows DD3,
+   BE5, RE5, WL3).
+2. **The concrete type of a specialization's opaque result.** The C type of a returned future comes from the
+   callee's emitted return type; the call's own type can name the state machine of a trial that is never
+   emitted (row OF11). The record is written once, when the specialization's body has been evaluated.
+
+**The substitutes**, which the builder owes and the drop comparison checks. They are where CK1's risk now sits.
+
+- **An exit's drops are the evaluator's list, less what is not initialized on that path or whose region has
+  closed.** The evaluator attaches an exit's drops by source position, and the emitter filters them by which C
+  declarations are open. The builder filters by definite assignment over its own statements, which is rule V7's
+  dataflow (six rows).
+- **A temporary's storage belongs to the region of the construct that made it**, not to the block the evaluator
+  lists it on (a `while` step's old value, an inner operand of `&&`).
+- **One drop for a variable on the path that made it.** One temporary's drop can reach the emitter through
+  several drop nodes, and the emitter suppresses all but the first by name.
+- **"The arm's end is reachable"** is the evaluator's `control_flow` record. The emitter reads the arm's C text
+  for the word `return`.
+- **Operands**: §14.12 item 9. And a capture is the variable it names, by its declaration, never by its label.
+
+**What it does to CK1.** The sentence CK1 turns on, "no row says that the emitter decided from state the
+evaluator does not record", was the plan's largest unknown. By reading it fails for two facts, one of them in
+the drop elaboration, and both get their record in step 0. So the reason to fall back to choice B at CK1 is now
+unlikely, and what remains is ordinary work: the five substitutes, each of which the drop comparison either
+confirms on the three corpora or does not. The range of §14.2 does not move. The census also found faults of the
+emitter while reading (the save of an assignment's old value, a call run twice as a receiver, a capture read
+after a later entry wrote it, a drop decided by the C text of a task's `return`), which is §8.2's point: at each
+of these the lowering does what is right and the difference is a filed fault.
