@@ -36,6 +36,9 @@
 # `ArrayList(&…)` rows re-recorded from the container wall; every one now meets its `expect` verdict except
 # closure-param-into-capture and push-outside-union (C1's conservative E0909 store wall, VERDICTS-37's E0923
 # not built) and drop-order-user-drop (its `_Log(items : …)` passes no origin argument: E0615).
+# 2026-12-22 (the borrow-checker audit's step A0): arm-write-before-arm-use, repoint-ends-the-first-loan,
+# holder-overwrite-ends-its-initial-loan and repoint-call-mut-self-derived added: sound programs rustc accepts and
+# Yo rejects today (`parity` rows of tests/origins/rust/DIVERGENCES.tsv).
 # id	anchor	kind	phase	expect	today
 wf-self-binding	O1 well-formedness	neg	N2	WF_SELF	E0924|names the binding being declared
 wf-self-field	O1 well-formedness, O5	neg	N2	WF_SELF	E0924|names the value being defined
@@ -108,6 +111,8 @@ impl-narrower-than-trait	O7 traits (an impl against its trait)	pos	N1	ACCEPT	acc
 o7-composite-impl-wider	O7 traits, a by-value result (VERDICTS-57 §2)	neg	N2	ORIGIN_MISMATCH	E0923|which the trait's result origin does not name
 o7-composite-impl-narrower	O7 traits, a by-value result (VERDICTS-57 §2)	pos	N2	ACCEPT	accept
 o7-composite-trait-elided	O7 traits, a by-value result (VERDICTS-57 §2)	pos	N2	ACCEPT	accept
+o7c-item-lends-self	O7-c, an associated type names an origin of the impl header (VERDICTS-131)	neg	N2	ORIGIN_MISMATCH	E0923|does not name it
+o7c-item-lends-header-origin	O7-c, an associated type names an origin of the impl header (VERDICTS-131)	pos	N2	ACCEPT	accept
 dyn-call-elided-result	§5 route 5 (a Dyn call maps from the trait signature)	neg	N1	E0911	E0911|Cannot write `o` here
 dyn-call-spelled-result	§5 route 5 (a Dyn call maps from the trait signature)	pos	N1	ACCEPT	accept
 index-mut-twice	O3 step 2, decision 28 index overlap (superseded row)	neg	N1	E0911	E0927|A local borrow (`y := &mut place`) needs a place
@@ -189,3 +194,7 @@ loop-join-option-slot-after	cluster 4, the loop back edge: the carried loan is d
 repoint-unrelated-then-use	P1, BCC §4: a re-point to an unrelated place joins cur's flow set	neg	N1	E0911	E0911|Cannot store a reference to `y` in `cur` here
 repoint-unrelated-control	P1, BCC §4: the unrelated place outlives every read of cur	pos	N1	ACCEPT	accept
 repoint-through-rc	P1, BCC §4 / decision 25: an unrelated re-point through an Rc pins the cell	pos	N1	ACCEPT	accept
+arm-write-before-arm-use	P16, BCC §7: a loan used only in the arm that does not write its root (liveness along the paths, not the text)	pos	N1	ACCEPT	E0911|Cannot write `x` here
+repoint-ends-the-first-loan	P16, BCC §7: a re-point ends the loan of the place a reference binding was declared with (a kill)	pos	N1	ACCEPT	E0911|Cannot write `a` here
+holder-overwrite-ends-its-initial-loan	P16, BCC §7: overwriting a holder whole ends the loan its initializer gave it (a kill)	pos	N1	ACCEPT	E0911|Cannot write `a` here
+repoint-call-mut-self-derived	P1b-2, BCC §7: `cur = step(cur)` through a call that returns a place inside its argument	pos	N1	ACCEPT	E0911|Cannot re-point `cur` to `_step(cur)`

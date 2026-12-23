@@ -808,7 +808,7 @@ jobs:
         if: matrix.part == 'harness'
         env:
           YO_VERIFY_CACHE_DIR: /tmp/yo-verify-cache-tests
-        run: /tmp/yo-stage1 test ./tests/internal/verifier.test.yo --bail -v --compile-timeout-ms 1200000
+        run: /tmp/yo-stage1 test ./tests/internal/verifier.test.yo --bail -v --compile-timeout-ms 1200000 --timeout 3600
 
       # V3: the per-function pass over the negative fixtures (subset
       # errors run solver-free; refutations need the Z3 above). Stage 1
@@ -824,7 +824,7 @@ jobs:
         env:
           YO_TEST_LEAK_VERDICT: "0"
           YO_VERIFY_CACHE_DIR: /tmp/yo-verify-cache-tests
-        run: /tmp/yo-stage1 test ./tests/internal/verifier-negative.test.yo --bail -v --compile-timeout-ms 1200000
+        run: /tmp/yo-stage1 test ./tests/internal/verifier-negative.test.yo --bail -v --compile-timeout-ms 1200000 --timeout 3600
 
       # V6 task 5 (plans/backlog/FORMAL_VERIFICATION.md): the `assumed()`
       # marker — contracts gate callers, subset-external bodies are not
@@ -834,7 +834,7 @@ jobs:
         env:
           YO_TEST_LEAK_VERDICT: "0"
           YO_VERIFY_CACHE_DIR: /tmp/yo-verify-cache-tests
-        run: /tmp/yo-stage1 test ./tests/internal/verifier-assumed.test.yo --bail -v --compile-timeout-ms 1200000
+        run: /tmp/yo-stage1 test ./tests/internal/verifier-assumed.test.yo --bail -v --compile-timeout-ms 1200000 --timeout 3600
 
       # V6 task 3 slice 1 (plans/backlog/FORMAL_VERIFICATION.md §7): the
       # refine(T, p) refinement annotations — modular VCs (callee assumes,
@@ -844,7 +844,7 @@ jobs:
         env:
           YO_TEST_LEAK_VERDICT: "0"
           YO_VERIFY_CACHE_DIR: /tmp/yo-verify-cache-tests
-        run: /tmp/yo-stage1 test ./tests/internal/verifier-refine.test.yo --bail -v --compile-timeout-ms 1200000
+        run: /tmp/yo-stage1 test ./tests/internal/verifier-refine.test.yo --bail -v --compile-timeout-ms 1200000 --timeout 3600
 
       # The ArrayList list model (R1 slice 1 of ATS_STYLE_INDEXED_TYPES.md):
       # len/is_empty/index reads over a runtime collection, modular length
@@ -858,7 +858,7 @@ jobs:
           f=./tests/internal/verifier-list-len.test.yo
           # No pipe and no `|| true`: a failing selection must fail the step.
           pattern=$(bash scripts/test-name-shard.sh /tmp/yo-stage1 "$f" ${{ matrix.shard }} ${{ matrix.shards }})
-          /tmp/yo-stage1 test "$f" --test-name-pattern "$pattern" --bail -v --compile-timeout-ms 1200000
+          /tmp/yo-stage1 test "$f" --test-name-pattern "$pattern" --bail -v --compile-timeout-ms 1200000 --timeout 3600
 
       # Every other tests/internal/verifier*.test.yo that names YO_TEST_Z3.
       # The self-hosted shards run these files too, but without the variable,
@@ -884,7 +884,7 @@ jobs:
           failed=""
           for f in $files; do
             echo "::group::$f"
-            /tmp/yo-stage1 test "$f" -v --compile-timeout-ms 1200000 || failed="$failed $f"
+            /tmp/yo-stage1 test "$f" -v --compile-timeout-ms 1200000 --timeout 3600 || failed="$failed $f"
             echo "::endgroup::"
           done
           [ -z "$failed" ] || { echo "::error::failed:$failed"; exit 1; }
@@ -906,14 +906,14 @@ jobs:
           # No pipe and no `|| true`: a failing selection must fail the step.
           pattern=$(bash scripts/test-name-shard.sh /tmp/yo-stage1 "$f" ${{ matrix.shard }} ${{ matrix.shards }})
           # No --bail: one stripe's miss does not hide the other's.
-          /tmp/yo-stage1 test "$f" --test-name-pattern "$pattern" -v --compile-timeout-ms 1200000
+          /tmp/yo-stage1 test "$f" --test-name-pattern "$pattern" -v --compile-timeout-ms 1200000 --timeout 3600
 
       - name: Verifier over std/spec, std/collections, src/kernel and the laws battery
         if: matrix.part == 'std'
         env:
           YO_TEST_LEAK_VERDICT: "0"
           YO_VERIFY_CACHE_DIR: /tmp/yo-verify-cache-tests
-        run: /tmp/yo-stage1 test ./tests/internal/verifier-std.test.yo --bail -v --compile-timeout-ms 1200000
+        run: /tmp/yo-stage1 test ./tests/internal/verifier-std.test.yo --bail -v --compile-timeout-ms 1200000 --timeout 3600
 
   # The ubuntu-latest checks that need the tree-built STAGE 2 but not a build
   # of their own: fmt, the doc-import spelling and the build-system smoke. Until
@@ -1469,6 +1469,38 @@ jobs:
         continue-on-error: true
         timeout-minutes: 20
         run: YO=/tmp/yo-stage1 bash scripts/origins-corpus.sh target | tail -1
+
+  kernel-arena:
+    # The gate of `yo kernel check` (plans/backlog/PROOF_KERNEL.md, K2): every
+    # invalid proof of the Lean Kernel Arena's suite refused, every valid one
+    # accepted, on the tree binary. "Not judged", a crash and a timeout fail it
+    # on either side. The suite is a copy that does not move, checked against
+    # the sha256 in the script; kernel-arena.yml watches the arena's own file.
+    # Three at a time: the largest export takes 3.3 GB of the runner's 16.
+    name: Kernel arena (every invalid proof refused, every valid one accepted)
+    needs: [changes, tree-hygiene, stage1]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Download stage 1
+        uses: actions/download-artifact@v8
+        with:
+          name: yo-stage1
+      - name: Judge the pinned suite
+        run: |
+          chmod +x yo-stage1
+          python3 -I scripts/kernel-arena.py --bin ./yo-stage1 --jobs 3 --timeout 1800 --report /tmp/kernel-arena.tsv
+      - name: Upload the verdicts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-arena-verdicts
+          path: /tmp/kernel-arena.tsv
+          if-no-files-found: ignore
+          retention-days: 7
 
   epoll-corpus:
     # DROP_LIBURING Phase 5's forced-epoll corpus: the async, I/O, network and
@@ -2356,9 +2388,12 @@ jobs:
           # (issues/fixed/compile-test-hits-the-600-second-batch-deadline-in-the-differential-job.md).
           # 20 min keeps a real evaluator hang caught well inside the job's
           # 150 min limit.
+          # --timeout: a test's run is bounded at 60 s by default, and a
+          # tests/internal test runs the evaluator for minutes
+          # (std-interior-mutability-census about 20).
           for f in $files; do
             echo "::group::$f"
-            if /tmp/yo-stage1 test "$f" --parallel 1 --verbose --compile-timeout-ms 1200000; then
+            if /tmp/yo-stage1 test "$f" --parallel 1 --verbose --compile-timeout-ms 1200000 --timeout 3600; then
               echo "::endgroup::"
             else
               echo "::endgroup::"
@@ -3048,6 +3083,7 @@ jobs:
       - io-budgets
       - outside-project
       - origins-corpus
+      - kernel-arena
       - epoll-corpus
       - docker-seccomp-epoll
       - bootstrap-fixpoint

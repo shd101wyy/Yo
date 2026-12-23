@@ -426,6 +426,14 @@ static void __yo_win_settle_position(HANDLE h, bool at_position, uint64_t before
    any I/O completion port the handle is associated with (documented
    GetQueuedCompletionStatus behavior), so this write never injects foreign
    packets into the async event loop. */
+// Write to a pipe without the CRT: _write on a text-mode descriptor (0, 1 and
+// 2 start in text mode) turns each LF into CR LF.
+static int32_t __yo_win_pipe_write(HANDLE handle, const void* buf, uint32_t count) {
+  DWORD written = 0;
+  if (!WriteFile(handle, buf, count, &written, NULL)) return -__yo_win_last_error_to_errno();
+  return (int32_t)written;
+}
+
 static int32_t __yo_sync_write(int32_t fd, const void* buf, uint32_t count, uint64_t offset) {
   if (fd < 0) return -EBADF;
   if (__yo_win_is_socket_fd(fd)) return -ESPIPE;
@@ -433,7 +441,8 @@ static int32_t __yo_sync_write(int32_t fd, const void* buf, uint32_t count, uint
   if (hv == -1) return -EBADF;
   HANDLE h = (HANDLE)hv;
   DWORD ft = GetFileType(h);
-  if (ft == FILE_TYPE_PIPE || ft == FILE_TYPE_CHAR) {
+  if (ft == FILE_TYPE_PIPE) return __yo_win_pipe_write(h, buf, count);
+  if (ft == FILE_TYPE_CHAR) {
     int n = _write(fd, buf, count);
     return (n < 0) ? -errno : n;
   }
@@ -1468,7 +1477,7 @@ static int32_t __yo_sync_umask(int32_t mask) {
 static int32_t __yo_file_open(const char* path, int32_t flags, int32_t mode) {
   wchar_t* wpath = __yo_win_utf8_to_wide(path);
   if (!wpath) return -__yo_win_last_error_to_errno();
-  int fd = _wopen(wpath, flags, mode);
+  int fd = _wopen(wpath, flags | _O_BINARY, mode);  // the CRT's default is text mode
   __yo_free(wpath);
   return (fd < 0) ? -errno : fd;
 }
@@ -2342,7 +2351,6 @@ static _Thread_local __yo_win_timer_entry_t* __yo_win_timer_head = NULL;
 // read here and __yo_poll_and_fs_event_tick retries it with PeekNamedPipe
 // until data arrives or the write end closes.
 typedef struct __yo_win_pipe_read_s {
-  int32_t fd;
   HANDLE handle;
   void* buffer;
   uint32_t size;
@@ -3138,10 +3146,13 @@ static DWORD __yo_win_timer_next_timeout(uint64_t now_ms) {
 
 // Attempt a non-blocking read from a pipe fd. Returns 1 when the future's
 // result is set (data, EOF, or error) and 0 when the pipe is empty but still
-// open (the read stays parked). Never blocks: _read is only issued once
+// open (the read stays parked). Never blocks: ReadFile is only issued once
 // PeekNamedPipe reports available bytes, and a pipe read returns as soon as
-// any bytes are available.
-static int __yo_win_try_pipe_read(HANDLE handle, int32_t fd, void* buffer, uint32_t size, __yo_io_future_t* future) {
+// any bytes are available. ReadFile, not the CRT's _read: descriptor 0 starts
+// in text mode, where _read drops the CR of each CR LF and takes 0x1A for the
+// end of the stream
+// (issues/fixed/2026-12-23-windows-text-mode-alters-the-bytes-of-a-file-and-of-a-pipe.md).
+static int __yo_win_try_pipe_read(HANDLE handle, void* buffer, uint32_t size, __yo_io_future_t* future) {
   DWORD avail = 0;
   if (!PeekNamedPipe(handle, NULL, 0, NULL, &avail, NULL)) {
     DWORD err = GetLastError();
@@ -3153,9 +3164,13 @@ static int __yo_win_try_pipe_read(HANDLE handle, int32_t fd, void* buffer, uint3
     return 1;
   }
   if (avail == 0) return 0;
-  unsigned int want = (avail < (DWORD)size) ? (unsigned int)avail : (unsigned int)size;
-  int n = _read(fd, buffer, want);
-  future->result = (n < 0) ? -errno : n;
+  DWORD want = (avail < (DWORD)size) ? avail : (DWORD)size;
+  DWORD n = 0;
+  if (!ReadFile(handle, buffer, want, &n, NULL)) {
+    future->result = -__yo_win_last_error_to_errno();
+    return 1;
+  }
+  future->result = (int32_t)n;
   return 1;
 }
 
@@ -3448,7 +3463,7 @@ static void __yo_async_read_op(__yo_io_future_t* future, int32_t fd, void* buffe
   DWORD handle_type = GetFileType(handle);
   if (handle_type == FILE_TYPE_PIPE) {
     (void)offset;
-    if (__yo_win_try_pipe_read(handle, fd, buffer, size, future)) {
+    if (__yo_win_try_pipe_read(handle, buffer, size, future)) {
       { if (atomic_load(&future->state) != -2) atomic_store(&future->state, -1); }
       return;
     }
@@ -3459,7 +3474,6 @@ static void __yo_async_read_op(__yo_io_future_t* future, int32_t fd, void* buffe
       { if (atomic_load(&future->state) != -2) atomic_store(&future->state, -1); }
       return;
     }
-    pr->fd = fd;
     pr->handle = handle;
     pr->buffer = buffer;
     pr->size = size;
@@ -3668,8 +3682,14 @@ static void __yo_async_write_op(__yo_io_future_t* future, int32_t fd, const void
     __yo_win_pipe_write_op(future, handle, buffer, size);
     return;
   }
-  if (handle_type == FILE_TYPE_PIPE || handle_type == FILE_TYPE_CHAR) {
-    // A console write, or a pipe on a loop with no port: synchronous.
+  if (handle_type == FILE_TYPE_PIPE) {
+    // A pipe on a loop with no port: synchronous.
+    future->result = __yo_win_pipe_write(handle, buffer, size);
+    { if (atomic_load(&future->state) != -2) atomic_store(&future->state, -1); }
+    return;
+  }
+  if (handle_type == FILE_TYPE_CHAR) {
+    // A console write: synchronous.
     (void)offset;
     int result = _write(fd, buffer, (unsigned int)size);
     future->result = (result < 0) ? -errno : result;
@@ -5597,7 +5617,7 @@ static int __yo_poll_and_fs_event_tick(void) {
     __yo_win_pipe_read_t** pp = &__yo_win_pipe_reads;
     while (*pp) {
       __yo_win_pipe_read_t* pr = *pp;
-      if (__yo_win_try_pipe_read(pr->handle, pr->fd, pr->buffer, pr->size, pr->future)) {
+      if (__yo_win_try_pipe_read(pr->handle, pr->buffer, pr->size, pr->future)) {
         *pp = pr->next;
         pr->future->cancel_fn = NULL;
         __yo_io_wake_continuation(pr->future);

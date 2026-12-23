@@ -2824,11 +2824,25 @@ unsized_place_fat_code :: (fn(code : &String) -> String)(
 /// `[T]`, `Dyn(T)`) or is a reference to one read as that place (a `&str`
 /// binding), the pointer is the fat pair the place was read through
 /// (decision 49), whose C is `unsized_place_fat_code` of the place's code,
-/// never `&` of it. Every capture-struct builder (a closure's, an `io.async`
-/// future's, a `gen`/`coro` frame's) asks this one question.
+/// never `&` of it. A capture-struct builder asks
+/// `borrow_capture_stores_pair`, which knows the field too.
 borrow_capture_place_is_fat :: (fn(place_ty : &TypeValue) -> bool)(
   !type_is_sized(place_ty) || (t_slot_is_borrow(place_ty) && !type_is_sized(&t_slot_pointee(place_ty)))
 );
+/// A borrow capture of a place typed `place_ty` stores the place's fat pair in
+/// its field, typed `field_ty`. A field `& &str` does not: it borrows the
+/// storage that holds a `&str` (`{ &r }` of a `(r : &str)` binding, `{ q : &x.* }`
+/// of an `x : & &str` parameter), so it is a thin pointer to the pair and
+/// takes the place's address
+/// (issues/fixed/2026-12-22-a-borrow-capture-of-a-reference-to-a-str-reference-initializes-a-pointer-with-the-pair.md).
+/// Every capture-struct builder (a closure's, an `io.async` future's, a
+/// `gen`/`coro` frame's) asks this one question.
+borrow_capture_stores_pair :: (
+  fn(place_ty : &TypeValue, field_ty : &TypeValue, ensures(!r || borrow_capture_place_is_fat(place_ty))) -> (r : bool)
+)({
+  held := match(field_ty, Rc(.Pointer(bc_p)) => Rc.clone(bc_p), _ => t_slot_pointee(field_ty));
+  borrow_capture_place_is_fat(place_ty) && !(t_slot_is_borrow(&held) && !type_is_sized(&t_slot_pointee(&held)))
+});
 /// The C of the place a THIN pointer `code` points at, read as a value of
 /// type `value_ty`. A place of a FAT reference type (a `&str` element, a
 /// `&&str`'s referent, decision 49) is the pair stored there, spelled
@@ -2979,6 +2993,7 @@ export(
   box_payload_place_code,
   unsized_place_fat_code,
   borrow_capture_place_is_fat,
+  borrow_capture_stores_pair,
   thin_deref_code,
   thin_place_pointer_code,
   fat_address_member,

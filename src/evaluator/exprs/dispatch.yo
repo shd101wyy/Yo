@@ -235,7 +235,8 @@ import("std/fmt");
 { type_of_type } :: import("../../types/hierarchy.yo");
 { is_some_type } :: import("../../types/guards.yo");
 { EvalValue, EvalValueNode } :: import("../../value.yo");
-{ expr_info_table_get, expr_info_table_set, record_node_eval, node_is_preevaluated } :: import("../../expr-info.yo");
+{ expr_info_table_get, expr_info_table_set, record_node_eval, node_is_preevaluated, is_reference_slot_lend } :: import("../../expr-info.yo");
+{ are_types_compatible } :: import("../../types/compatibility.yo");
 { set_evaluate_expression_fn, set_evaluate_expression_raw_fn } :: import("./expr.yo");
 { evaluate_binding } :: import("./binding.yo");
 { register_rerun_pending_def_evals } :: import("../calls/function-type.yo");
@@ -380,7 +381,10 @@ _evaluate_anonymous_body :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut 
   evaluate_set_single,
   evaluate_set_add,
   evaluate_set_contains,
-  _is_verify_target
+  _is_verify_target,
+  pending_clause_calls,
+  take_clause_calls,
+  reject_calls_of_unrun_clause
 } :: import("../builtins/contracts.yo");
 { evaluate_the } :: import("../builtins/the.yo");
 { evaluate_try, evaluate_try_match } :: import("../builtins/try.yo");
@@ -549,9 +553,15 @@ _evaluate_assert_ghost_args :: (
   // Restored on both paths: an error a caller recovers from must not leave
   // every later evaluation in `Spec`.
   prev_ghost := ctx.spec_context;
-  ctx.spec_context = SpecContext.Spec;
+  may_run := match(prev_ghost, .Exec => true, _ => false);
+  ctx.spec_context = cond(may_run => SpecContext.Clause, true => SpecContext.Spec);
+  calls_before := pending_clause_calls();
   out := evaluate_function_call(expr, env, t_unit(), Option(EvalValue).None, ctx);
   ctx.spec_context = prev_ghost;
+  calls := take_clause_calls(calls_before);
+  if(may_run && out.is_ok(), {
+    try(reject_calls_of_unrun_clause(expr, &calls, ctx));
+  });
   out
 });
 /// `exists` is BOTH the ghost-only verification quantifier (V5,
@@ -1395,6 +1405,17 @@ _evaluate_expression_wrapper :: (
 /// Phase 3 verified that the codegen does in fact handle this — the
 /// previous panic was masking real evaluator coverage gaps as crashes
 /// instead of recoverable errors.
+/// The argument `e` is lent to a slot over a reference `A`
+/// (`is_reference_slot_lend`) and names a place that already has type `A`
+/// (`place_ty`): `&xs.index(i)` over an `ArrayList(&Foo)` at a `&(&Foo)` slot
+/// lends the element, not the `&(&Foo)` the call returns.
+_lends_the_place_it_names :: (fn(e : &AstExpr, place_ty : &TypeValue, ctx : &EvalContext, ensures(!r || ctx.expected_type.is_some())) -> (r : bool))(
+  match(
+    &ctx.expected_type,
+    .Some(lp_et) => (is_reference_slot_lend(ast_expr_id(e)) && are_types_compatible(place_ty, &lp_et.ty)),
+    .None => false
+  )
+);
 /// The read rule for a projection's result (decision 43 step 2 N1e-2b,
 /// VERDICTS-23 R1): where the call's position expects a reference
 /// (`reference_read_wanted`: a `&T` slot, payload, field or element, or a
@@ -1434,7 +1455,7 @@ _projection_result_as_reference :: (fn(expr : &AstExpr, result : &AstExpr, ctx :
   );
   match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(result)),
-    .Some(pr_info) => if(!(t_slot_is_borrow(&pr_info.ty()) && (pr_marked || pr_ref_ty.is_some())), {
+    .Some(pr_info) => if(!(t_slot_is_borrow(&pr_info.ty()) && (pr_marked || pr_ref_ty.is_some() || _lends_the_place_it_names(expr, &pr_info.ty(), ctx))), {
       (pr_new_ty : Option(TypeValue)) = match(
         pr_ref_ty,
         .Some(rf_ty) => Option(TypeValue).Some(Rc.clone(rf_ty)),

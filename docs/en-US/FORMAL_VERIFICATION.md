@@ -558,26 +558,54 @@ function, and the clause runs. A recursive one is transparent only with
 
 Proofs never run, nor does a specification that cannot run. Codegen erases
 them. So they have call rules of their own, which the evaluator checks in
-every module:
+every module. A `requires` or an `ensures` that is asserted at run time
+([What runs and what is counted](#what-runs-and-what-is-counted)) is the third
+column of the second table:
 
 | Context | Where |
 | --- | --- |
 | specification | a `requires`, `ensures`, `invariant` or `decreases` clause; a `logic` function body; the right-hand side of `ghost(name := e)`; a law's clauses |
 | proof | a lemma body; a `ghost(...)` statement; a law's proof block |
 
-| Callee | from executable code | from a specification | from a proof |
-| --- | --- | --- | --- |
-| a `logic` function | no | yes | yes |
-| a lemma | only as `ghost(lemma(args));` | no | yes |
-| a function with a contract | yes | no, except in a law's clauses | no |
-| a function with no contract | yes | yes: the call means its body | yes |
+| Callee | from executable code | from a clause that runs | from any other specification | from a proof |
+| --- | --- | --- | --- | --- |
+| a `logic` function | no | the clause cannot run | yes | yes |
+| a lemma | only as `ghost(lemma(args));` | no | no | yes |
+| a function with a contract | yes | yes, except from its own contract | no, except in a law's clauses | no |
+| a function with no contract | yes | yes | yes: the call means its body | yes |
 
 A function with a contract is correct only for runs that return: one that never
 returns satisfies every `ensures`. Code that runs and reaches such a call never
 gets past it. Erased code that assumed the `ensures` would go on from a fact no
-run established, so a specification or a proof calls a `logic` function, or a
-function with no contract. A law's clauses are the exception: they state a
-claim about contracts, and nothing can cite a law. Each violation is `E0928`.
+run established, so it calls a `logic` function, or a function with no contract.
+A law's clauses are the exception: they state a claim about contracts, and
+nothing can cite a law. Each violation is `E0928`.
+
+A clause that is asserted at run time makes the call, so it may call a function
+with a contract, whose own clauses are checked on the way:
+
+```yo
+is_prime :: (fn(n : i32, ensures(!r || (n >= i32(2)))) -> (r : bool))({
+  mut(d) := i32(2);
+  while((d * d) <= n, d = (d + i32(1)), {
+    if((n % d) == i32(0), {
+      return(false);
+    });
+  });
+  n >= i32(2)
+});
+next_prime :: (fn(n : i32, ensures(is_prime(r) && (r > n))) -> (r : i32))({
+  mut(k) := (n + i32(1));
+  while(!is_prime(k), {
+    k = (k + i32(1));
+  });
+  k
+});
+```
+
+A contract does not call its own function, directly or through the contracts of
+the functions it calls: checking it would check it again, without end. That is
+`E0928` too.
 
 `ghost(...)` takes a ghost binding, `ghost(name := e)`, or a proof step,
 `ghost(lemma(args))`. Anything else is `E0929`: the statement is erased, so a
@@ -857,6 +885,16 @@ The exit code is the verdict:
 | 1 | refused | a declaration, or the file, breaks a rule; the line and the name are printed |
 | 2 | not judged | the kernel stopped at a limit of its own, or does not know the format |
 | 3 | accepted in part | no rule is broken, but the file has `unsafe` or `partial` declarations, which were not looked at |
+
+Only exit code 0 is a yes. "Not judged" is not a weaker form of accepted: the
+kernel has said nothing about the file, and an invalid proof can end there as
+well as a valid one. A script therefore tests for 0, never for "not 1". The
+report of a file that was not accepted says so on a line of its own.
+
+The kernel implements one theory, that of Lean v4.38. An export of format 3.1,
+from an earlier Lean, is read, but its inductive types lack facts that theory
+needs, so a file with an inductive type in it is not judged. Export it again
+with Lean v4.38 or later.
 
 An accepted file rests on the axioms it states, and the report lists them. With
 `--axioms` any other axiom is refused. `propext`, `Classical.choice` and

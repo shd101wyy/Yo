@@ -32,6 +32,8 @@ pragma(Pragma.AllowUnsafe);
   rewrite_value_reference_tails,
   wrap_body_in_begin,
   ast_expr_strip_borrow_marker,
+  ast_expr_strip_unsafe,
+  ast_expr_names_a_slot,
   ast_place_text,
   BF_ADDRESS_OF,
   BF_DOT,
@@ -136,7 +138,7 @@ pragma(Pragma.AllowUnsafe);
   is_escapable_trait,
   _is_prelude_marker_trait
 } :: import("../trait-checking.yo");
-{ is_io_async_call, is_io_await_call, is_io_state_call, is_io_spawn_call, is_io_spawn_scoped_call, is_io_task_start_call, is_scoped_join_handle_await_call, is_join_handle_await_call, is_join_handle_await_builtin, is_box_future_new_call, enter_io_async_body, leave_suspendable_body, reject_fn_pointer_future_result } :: import("../async/await-analysis.yo");
+{ is_io_async_call, is_io_await_call, is_io_spawn_call, is_io_spawn_scoped_call, is_io_task_start_call, is_scoped_join_handle_await_call, is_join_handle_await_call, is_join_handle_await_builtin, is_box_future_new_call, enter_io_async_body, leave_suspendable_body, reject_fn_pointer_future_result } :: import("../async/await-analysis.yo");
 {
   EvalValue,
   EvalValueNode,
@@ -196,6 +198,8 @@ pragma(Pragma.AllowUnsafe);
   is_reference_self_place,
   self_lend_operand_mode,
   note_self_lend_forced,
+  note_reference_slot_lend,
+  is_reference_slot_lend,
   mark_node_preevaluated,
   unmark_node_preevaluated,
   node_is_preevaluated,
@@ -223,6 +227,7 @@ pragma(Pragma.AllowUnsafe);
   get_func_param_defaults,
   get_func_param_default_exprs,
   default_param_eval_env,
+  default_argument_self,
   get_func_param_type_exprs,
   get_func_param_comptime,
   get_func_requires_exprs,
@@ -1448,7 +1453,7 @@ apply_call_site_borrow_markers :: (
       // `&h.r` / `&mut h.r` over a reference field lends the field itself, a
       // `&&T` / `&mut &T` (§7 P3 for every place, VERDICTS-78 Q1), which the
       // field access decides.
-      if(ast_expr_is_atom(&place) || ast_expr_is_fn_call_of(&place, BF_DOT, Option(usize).Some(usize(2))), {
+      if(ast_expr_names_a_slot(&place), {
         note_self_lend_operand(ast_expr_id(&place), is_mut_marker);
         // A slot that takes a reference to a reference (`&A` with `A` a
         // reference type): the place lends itself in every tree.
@@ -2066,8 +2071,9 @@ check_argument_for_parameter :: (
   .Ok(lowered)
 });
 /// Evaluate the argument expression `arg` of a call. `caller_self` is what
-/// `Self` means at the call when `ctx.self_type` is the callee's receiver
-/// already (an operator's call), else `.None`.
+/// `Self` means in it when `ctx.self_type` says something else: the callee's
+/// receiver (an operator's call), or the caller's type for a parameter's
+/// default (`default_argument_self`). Else `.None`.
 _evaluate_argument :: (
   fn(
     arg : &AstExpr,
@@ -2086,6 +2092,19 @@ _evaluate_argument :: (
       evaluated
     },
     .None => evaluate_expression_raw(arg, caller_env, ctx)
+  )
+);
+/// The type `Self` is bound to in `env`, a callee's environment: a method
+/// call's receiver, or the instance a generic `impl`'s member captured.
+bound_self_type :: (fn(env : &Environment, ensures(t.is_none() || (env.frames_len() > usize(0)))) -> (t : Option(TypeValue)))(
+  match(
+    get_variables_from_env(env, String.from("Self")).last().cloned(),
+    .Some(self_var) => match(
+      self_var.*.value().get(usize(0)),
+      .Some(Rc(.TypeVal(self_ty))) => Option(TypeValue).Some(Rc.clone(self_ty)),
+      _ => Option(TypeValue).None
+    ),
+    .None => Option(TypeValue).None
   )
 );
 /// Check that one function parameter matches its argument expression.
@@ -2131,7 +2150,10 @@ check_if_function_parameter_matches_argument :: (
     /// (`fn_param_is_ptr_borrow`).
     (param_is_shared_borrow : bool) ?= false,
     /// `_evaluate_argument`'s.
-    (caller_self : &Option(CallerSelf)) ?= Option(CallerSelf).None
+    (caller_self : &Option(CallerSelf)) ?= Option(CallerSelf).None,
+    /// The argument is the parameter's default, and the parameter is by
+    /// value: nothing is moved out of the call, and the parameter owns it.
+    (param_owns_default : bool) ?= false
   ) -> Result(CheckParamResult, AnyError)
 )({
   // Step 1: labels are readability-only (see `strip_argument_label`).
@@ -2153,7 +2175,7 @@ check_if_function_parameter_matches_argument :: (
   );
   // Step 3: Evaluate arg with param type as expected-type hint.
   //
-  // For io.await/io.state/io.spawn/JoinHandle.await args (`skip_expected_type`),
+  // For io.await/io.spawn/JoinHandle.await args (`skip_expected_type`),
   // evaluate WITHOUT an expected type so the future arg keeps its NATURAL type
   // (e.g. `IoFuture`) rather than being coerced to the `Impl(Future(T))`
   // SomeType parameter — coercion can make synthesis unable to resolve the generic
@@ -2163,14 +2185,23 @@ check_if_function_parameter_matches_argument :: (
   // A `&A` / `&mut A` slot whose `A` is a reference (`& &T`, §7 P3,
   // plans/backlog/BORROW_CHECKER_COMPLETENESS.md) takes a PLACE of type `A`:
   // `&r` (r's own storage) or a `&&T` binding passed on. `A` is a reference
-  // type, but no reference VALUE is expected here, so neither the read rule
-  // (which an expected reference type selects) nor a T9 lend applies.
-  slot_of_reference := (!is_ct_only && !param_is_owning && t_slot_is_borrow(&cond(is_some_type(&resolved_pt) => get_value_of_some_type_from_env(&callee_env_r, &resolved_pt), true => Rc.clone(resolved_pt))));
-  if(skip_expected_type || slot_of_reference, {
-    ctx.expected_type = Option(ExpectedTypeCtx).None;
-  }, {
-    ctx.expected_type = .Some(ExpectedTypeCtx(ty : Rc.clone(resolved_pt), env : Rc.clone(callee_env_r)));
-  });
+  // type, but no reference VALUE is expected of a name or a field access, so
+  // neither the read rule (which an expected reference type selects) nor a T9
+  // lend applies. A receiver keeps its own type too: a dispatch tries every
+  // candidate, and `match(d, …).to_string()` tried against an `impl` of `&T`
+  // would leave the loans of a second evaluation behind. Any other operand is
+  // evaluated for an `A`: a call is the reference it returns
+  // (`h.tk(&mkf(&a))`), unless the place it names has type `A` already
+  // (`note_reference_slot_lend`).
+  solved_pt := cond(is_some_type(&resolved_pt) => get_value_of_some_type_from_env(&callee_env_r, &resolved_pt), true => Rc.clone(resolved_pt));
+  slot_of_reference := (!is_ct_only && !param_is_owning && t_slot_is_borrow(&solved_pt));
+  keeps_own_type := ((param_label.* == "self") || ast_expr_names_a_slot(&actual_arg));
+  note_reference_slot_lend(ast_expr_id(&actual_arg), slot_of_reference && !keeps_own_type);
+  ctx.expected_type = cond(
+    (skip_expected_type || (slot_of_reference && keeps_own_type)) => Option(ExpectedTypeCtx).None,
+    slot_of_reference => Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : solved_pt, env : Rc.clone(callee_env_r))),
+    true => Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : Rc.clone(resolved_pt), env : Rc.clone(callee_env_r)))
+  );
   if(!param_is_owning && !param_is_ref, {
     note_borrowing_argument(&actual_arg);
   });
@@ -2192,7 +2223,7 @@ check_if_function_parameter_matches_argument :: (
   // `&r` lent to a `&A` / `&mut A` parameter whose `A` is a reference: the
   // slot takes a reference to a reference, so `r` lends itself in every tree
   // (plans/backlog/BORROW_CHECKER_COMPLETENESS.md §7 P3).
-  if(slot_of_reference && ast_expr_is_atom(&actual_arg) && self_lend_operand_mode(ast_expr_id(&actual_arg)).is_some(), {
+  if(slot_of_reference && ast_expr_is_atom(&ast_expr_strip_unsafe(&actual_arg)) && self_lend_operand_mode(ast_expr_id(&actual_arg)).is_some(), {
     note_self_lend_forced(ast_expr_id(&actual_arg));
   });
   evaled_arg0 := if(
@@ -2630,12 +2661,13 @@ ${ast_expr_to_string(&actual_arg)}`
   if(param_slot_value && t_slot_is_borrow(&bind_pt), {
     bind_pt = t_slot_pointee(&bind_pt);
   });
+  binds_owning := (param_is_owning || param_owns_default);
   // A `&(str, static)` view binds as the value it is, as the def-time binder
   // does (`is_static_view_slot`).
   bound_param_opt := match(
     &param_view_slot,
-    .Some(pvs) => if(is_ct_only, bind_parameter(&callee_env_r, param_label, &bind_pt, &arg_value, is_ct_only, param_is_ref, param_is_owning, &param_tok, param_is_ptr_borrow, param_is_shared_borrow), bind_parameter(&callee_env_r, param_label, &pvs.*, &arg_value, false, false, true, &param_tok, false)),
-    .None => bind_parameter(&callee_env_r, param_label, &bind_pt, &arg_value, is_ct_only, param_is_ref, param_is_owning, &param_tok, param_is_ptr_borrow, param_is_shared_borrow)
+    .Some(pvs) => if(is_ct_only, bind_parameter(&callee_env_r, param_label, &bind_pt, &arg_value, is_ct_only, param_is_ref, binds_owning, &param_tok, param_is_ptr_borrow, param_is_shared_borrow), bind_parameter(&callee_env_r, param_label, &pvs.*, &arg_value, false, false, true, &param_tok, false)),
+    .None => bind_parameter(&callee_env_r, param_label, &bind_pt, &arg_value, is_ct_only, param_is_ref, binds_owning, &param_tok, param_is_ptr_borrow, param_is_shared_borrow)
   );
   bound_param_opt;
   .Ok(
@@ -4315,15 +4347,11 @@ create_specialized_function_inline :: (
         });
         if(!has_self_param && fv_capture_has_name(__fvm2.as_ref(), String.from("Self")), {
           match(
-            get_variables_from_env(callee_env, String.from("Self")).last().cloned(),
-            .Some(self_var) => match(
-              self_var.*.value().get(usize(0)),
-              .Some(Rc(.TypeVal(self_ty))) => {
-                self_sig_ty = Option(TypeValue).Some(Rc.clone(self_ty));
-                compile_time_args.push(Rc.new(EvalValueNode.TypeVal(Rc.clone(self_ty))));
-              },
-              _ => ()
-            ),
+            bound_self_type(callee_env),
+            .Some(self_ty) => {
+              self_sig_ty = Option(TypeValue).Some(Rc.clone(self_ty));
+              compile_time_args.push(Rc.new(EvalValueNode.TypeVal(self_ty)));
+            },
             .None => ()
           );
         });
@@ -7393,7 +7421,7 @@ reapply_where_clause_exprs_for_call :: (
 /// names, with a note at the clause. A clause that names a run-time
 /// parameter, that only the verifier can read (`requires_is_runtime_checkable`),
 /// or that does not fold here (an unbound binder in a definition-time trial,
-/// a run-time global) is left to the body's entry guard.
+/// a run-time global, `Self` when the call does not tell it) is left to the body's entry guard.
 check_decided_requires_for_call :: (
   fn(
     func_id : &String,
@@ -7404,6 +7432,8 @@ check_decided_requires_for_call :: (
     callee_env : &Environment,
     callee_label : &String,
     tok : &Token,
+    /// What `Self` means in the callee's clauses.
+    callee_self : &CallerSelf,
     ctx : &mut EvalContext,
     ensures(ctx.expected_type.is_some() == old(ctx.expected_type.is_some()))
   ) -> Result(unit, AnyError)
@@ -7431,7 +7461,7 @@ check_decided_requires_for_call :: (
   (ri : usize) = usize(0);
   while(ri < reqs.len(), ri = (ri + usize(1)), {
     req := match(reqs.get(ri).cloned(), .Some(r) => r, .None => make_err_expr());
-    if(_requires_decided_false(&req, &runtime_names, callee_env, ctx), {
+    if(_requires_decided_false(&req, &runtime_names, callee_env, callee_self, ctx), {
       return(.Err(dyn(Box.new(_decided_requires_error(&req, &ct_names, callee_env, callee_label, tok)))));
     });
   });
@@ -7447,6 +7477,7 @@ _requires_decided_false :: (
     req : &AstExpr,
     runtime_names : &ArrayList(String),
     callee_env : &Environment,
+    callee_self : &CallerSelf,
     ctx : &mut EvalContext,
     ensures(ctx.expected_type.is_some() == old(ctx.expected_type.is_some()))
   ) -> bool
@@ -7456,7 +7487,7 @@ _requires_decided_false :: (
   });
   probe := clone_expr_fresh_ids(req);
   saved_expected := ctx.expected_type.take();
-  evaluated := evaluate_expression_raw(&probe, callee_env, ctx);
+  evaluated := _evaluate_argument(&probe, callee_env, ctx, &Option(CallerSelf).Some(callee_self.clone()));
   ctx.expected_type = saved_expected;
   match(
     evaluated,
@@ -9307,11 +9338,11 @@ try_to_call_function_with_arguments :: (
         note_io_async_body_site(expr);
         h_ag_depth = .Some(enter_io_async_body());
       });
-      // io-builtin args (io.await/io.state/io.spawn/JoinHandle.await) must be
+      // io-builtin args (io.await/io.spawn/JoinHandle.await) must be
       // evaluated WITHOUT an expected type so the future arg keeps its natural
       // type. There is no `ioBuiltin` marker, so detect the call structurally
       // here (once).
-      io_builtin_skip_expected := (is_io_await_call(expr) || is_io_state_call(expr) || is_io_task_start_call(expr) || is_join_handle_await_call(expr) || is_scoped_join_handle_await_call(expr));
+      io_builtin_skip_expected := (is_io_await_call(expr) || is_io_task_start_call(expr) || is_join_handle_await_call(expr) || is_scoped_join_handle_await_call(expr));
       // io.async params use the (per-call freshened) declared type DIRECTLY —
       // but ONLY when the call has NO Future-carrying expected type. WITH a
       // return constraint, Step-6b above pre-bound a concrete `T` into THIS
@@ -9396,7 +9427,8 @@ try_to_call_function_with_arguments :: (
         // explicit arg: the default is evaluated in the CALLEE
         // env, the caller env is NOT updated from the
         // match result, and the move-ownership step never runs — pass
-        // param_is_owning=false.
+        // param_is_owning=false; the parameter still owns the value it binds
+        // (`param_owns_default`).
         if(pi >= n_args, {
           (default_expr : Option(AstExpr)) = Option(AstExpr).None;
           match(
@@ -9442,7 +9474,9 @@ try_to_call_function_with_arguments :: (
                   match(pt.get(pi), .Some(pvs) => if(is_static_view_slot(&pvs), Option(TypeValue).Some(pvs), Option(TypeValue).None), .None => Option(TypeValue).None),
                   "",
                   false,
-                  match(pt.get(pi), .Some(pvs) => (t_slot_is_borrow(&pvs) && !t_slot_is_mut_ref(&pvs)), .None => false)
+                  match(pt.get(pi), .Some(pvs) => (t_slot_is_borrow(&pvs) && !t_slot_is_mut_ref(&pvs)), .None => false),
+                  &match(&defaults_key, .Some(dk) => default_argument_self(dk, &bound_self_type(&callee_env_m)), .None => Option(CallerSelf).None),
+                  p_owning
                 )
               );
               callee_env_m = Rc.clone(dpr.callee_env);
@@ -9494,11 +9528,7 @@ try_to_call_function_with_arguments :: (
                 ArgEntry(
                   value : Option(EvalValue).Some(omitted_val),
                   parameter_type : Rc.clone(ptype),
-                  // A clone, not a move: an arm that moves `ptype` while its
-                  // sibling arm keeps it and leaves through `try` drops it
-                  // twice there in a stage 1 the seed emits
-                  // (issues/fixed/2026-12-21-an-early-return-in-a-match-arm-that-keeps-a-value-a-sibling-arm-moves-drops-it-twice.md).
-                  arg_type : Rc.clone(ptype)
+                  arg_type : ptype
                 )
               );
               s7_argval_idx.push(pi);
@@ -9850,6 +9880,8 @@ try_to_call_function_with_arguments :: (
               &callee_env_m,
               &ast_expr_to_string(callee_expr),
               &tok,
+              // An operator's call has set `ctx.self_type` to the receiver.
+              &CallerSelf(self_type : if(caller_self.is_some(), ctx.self_type.clone(), bound_self_type(&callee_env_m))),
               ctx
             )
           );
@@ -10131,8 +10163,12 @@ try_to_call_function_with_arguments :: (
             // returns (the read rule, decision 43 step 2 N1e-2b): its
             // pointee return type is synthesized against the expected
             // reference's pointee (`.Some(xs.index(i))` into
-            // `Option(&(T, p))`).
-            st10_expected := if(fn_result_is_ref(&func_type.*) && t_slot_is_borrow(&et.ty), t_slot_pointee(&et.ty), Rc.clone(et.ty));
+            // `Option(&(T, p))`). At a slot over a reference the call may name
+            // a place of the slot's own pointee type (`&xs.index(i)` over an
+            // `ArrayList(&Foo)` at `&(&Foo)`), which is lent as it is
+            // (`note_reference_slot_lend`).
+            st10_lends_place := (is_reference_slot_lend(ast_expr_id(expr)) && are_types_compatible(&get_value_of_some_type_from_env(&callee_env_m, &return_type), &et.ty));
+            st10_expected := if(fn_result_is_ref(&func_type.*) && t_slot_is_borrow(&et.ty) && !st10_lends_place, t_slot_pointee(&et.ty), Rc.clone(et.ty));
             synth_ret := cond(
               st10_skip => Option(SynthesizeResult).None,
               true => Option(SynthesizeResult).Some(
@@ -10679,6 +10715,7 @@ try_to_call_function_with_arguments :: (
     }
   )
 });
+export(_evaluate_argument, bound_self_type);
 export(try_to_call_function_with_arguments, fn_literal_arg_is_deferred, collect_somes_with_fn_sigs, unresolved_own_binder);
 export(_try_call_fn_with_args_trapped);
 /// Public name of `_forall_binding_now` for the inline FuncVal arm.

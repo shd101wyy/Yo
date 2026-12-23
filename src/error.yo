@@ -29,6 +29,7 @@
   E_CALL_SYNTAX,
   E_COMPOUND_ASSIGNMENT,
   E_RECORD_SPREAD,
+  E_LONE_CARRIAGE_RETURN,
   E_ENUM_VARIANT_NOT_FOUND,
   E_MODULE_FIELD_NOT_FOUND,
   E_FIELD_NOT_FOUND,
@@ -735,6 +736,27 @@ record_spread_error :: (fn(tok : &Token) -> YoError)(
     E_RECORD_SPREAD
   )
 );
+/// E0013 at a carriage return no line feed follows
+/// (plans/reference/SOURCE_TEXT.md). The echoed line shows each one as `␍`: the
+/// character itself would send a terminal's cursor back to column 1.
+lone_cr_error :: (
+  fn(
+    module_path : &String,
+    input : &String,
+    row : usize,
+    column : usize,
+    ensures((r.diagnostics.len() == usize(1)) && r.diagnostics(usize(0)).help.is_some())
+  ) -> (r : YoError)
+)({
+  message := String.from("a carriage return (U+000D) that no line feed follows: a source line ends at LF or CR LF");
+  raised := with_code(&format_lexer_error(module_path, input, row, column, &message), E_LONE_CARRIAGE_RETURN);
+  mut(primary) := raised.diagnostics(usize(0)).clone();
+  primary.source_line = primary.source_line.replace("\r", "␍");
+  primary.help = Option(String).Some(String.from("Write `\\r` for a carriage return in a string or a template, or delete the character."));
+  mut(out) := ArrayList(Diagnostic).new();
+  out.push(primary);
+  YoError(diagnostics : out)
+});
 /// `err` with `code` on its primary diagnostic. A re-raise that rebuilds an
 /// error from another one's rendered text (a swallowed trial, a derive's
 /// generated body) carries that error's code over with this; `.None` leaves
@@ -1107,6 +1129,7 @@ export(
   format_error_messages,
   format_error_messages_with_help,
   format_lexer_error,
+  lone_cr_error,
   format_raw_error,
   format_coded_error,
   format_warning_messages,

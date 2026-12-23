@@ -464,8 +464,7 @@ test("a locked cell whose payload moved out goes to its ArcWeak handles as dead"
 // a fresh cell, as Rust's does: no clone, no drop, and the old cell goes to
 // the `ArcWeak` handles as dead (plans/archive/WEAK_AND_UNCOLLECTED_RC.md
 // §3.3). The ArcWeak lives on another thread across the call. The fresh cell
-// is placed by the default allocator, so the counting allocator sees only the
-// old one.
+// is placed with the old one's allocator.
 g_arc_mm_clones := AtomicI32.new(i32(0));
 g_arc_mm_drops := AtomicI32.new(i32(0));
 _ArcMmProbe :: struct(n : i32);
@@ -505,12 +504,50 @@ test("Arc.make_mut with an ArcWeak live on another thread moves the payload, not
   assert(unsafe(addr_of(a.*)) != before, "the write landed in a fresh cell");
   assert(g_arc_mm_clones.load(MemoryOrder.Acquire) == clones, "no Clone ran");
   assert(g_arc_mm_drops.load(MemoryOrder.Acquire) == drops, "no payload drop ran");
-  assert(counts.live == usize(1), "the old cell stays live while the ArcWeak names it");
+  assert(counts.live == usize(2), "the fresh cell, and the old one while the ArcWeak names it");
   _ := go.send(i32(1));
   assert(t.join(), "the ArcWeak upgrades to .None after the call");
-  assert(counts.live == usize(0), "the worker's ArcWeak freed the old cell");
+  assert(counts.live == usize(1), "the worker's ArcWeak freed the old cell");
   consume(a);
+  assert(counts.live == usize(0), "the fresh cell went back to the allocator");
   assert(g_arc_mm_drops.load(MemoryOrder.Acquire) == (drops + i32(1)), "the moved payload drops once, with its new cell");
+});
+// Is `got` the allocator `want`?
+_is_allocator :: (fn(got : Option(Allocator), want : &Allocator) -> bool)(
+  match(got, .Some(g) => (g.ctx == want.ctx), .None => false)
+);
+test("Arc.make_mut places its fresh cell with the old cell's allocator, on both paths", {
+  counts := _counts();
+  heap := _counting(addr_of(counts));
+  // Another Arc shares the cell: a clone.
+  mut(a) := Arc.new(i32(1), alloc : .Some(heap));
+  b := Arc.clone(a);
+  Arc.make_mut(&mut a) = i32(2);
+  assert((a.* == i32(2)) && (b.* == i32(1)), "the write landed in a cell of its own");
+  assert(_is_allocator(Arc.allocator(&a), &heap), "the clone's cell is in the same allocator");
+  assert(counts.live == usize(2), "two placed cells");
+  consume(b);
+  consume(a);
+  assert(counts.live == usize(0), "both cells went back to the allocator");
+  // Only an ArcWeak shares the cell: a move.
+  mut(c) := Arc.new(i32(3), alloc : .Some(heap));
+  w := Arc.downgrade(&c);
+  Arc.make_mut(&mut c) = i32(4);
+  assert(_is_allocator(Arc.allocator(&c), &heap), "the moved payload's cell is in the same allocator");
+  assert(counts.live == usize(2), "the old cell, held by the weak handle, and the fresh one");
+  consume(w);
+  consume(c);
+  assert(counts.live == usize(0), "both cells went back to the allocator");
+});
+test("Arc.make_mut keeps a global cell on the global allocator", {
+  mut(a) := Arc.new(i32(1));
+  assert(Arc.allocator(&a).is_none(), "a global cell records no allocator");
+  b := Arc.clone(a);
+  Arc.make_mut(&mut a) = i32(2);
+  assert(Arc.allocator(&a).is_none() && Arc.allocator(&b).is_none(), "nor does the clone's cell");
+  w := Arc.downgrade(&a);
+  Arc.make_mut(&mut a) = i32(3);
+  assert(Arc.allocator(&a).is_none() && w.upgrade().is_none(), "nor does the moved payload's cell");
 });
 // The issue's stress loop
 // (issues/repros/2026-10-28-arc-make-mut-races-an-arcweak-upgrade.yo), for

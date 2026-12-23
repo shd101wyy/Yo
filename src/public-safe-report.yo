@@ -25,6 +25,7 @@ fs_metadata :: import("std/fs/metadata");
 fs_walker :: import("std/fs/walker");
 { AnyError } :: import("std/error");
 { current_dir : env_cwd } :: import("std/env");
+{ source_text } :: import("./lexer.yo");
 PublicSafeFinding :: struct(
   file : String,
   /// 1-based.
@@ -663,8 +664,7 @@ scan_class1_extractions :: (fn(file : &String, src_str : &String, out : &mut Arr
   (recorded : bool) = false;
   (li : usize) = usize(0);
   while(li < lines.len(), {
-    raw := lines(li).clone();
-    line := if(raw.ends_with("\r"), raw.substring(usize(0), raw.len() - usize(1)), raw);
+    line := lines(li).clone();
     cond(
       line.starts_with("impl(") => {
         in_impl = !line.ends_with(");");
@@ -783,7 +783,7 @@ generate_public_safe_report :: (fn(root_path : &String, io : Io) -> Impl(Future(
       file := files(fi).clone();
       if(!_should_skip_file(file.clone()), {
         files_scanned = (files_scanned + usize(1));
-        src := try(e.await(fs_file.read_to_string(Path.new(file.as_str()), e)));
+        src := source_text(try(e.await(fs_file.read_to_string(Path.new(file.as_str()), e))).into_bytes());
         decls := _extract_top_level_fn_decls(src.to_bytes());
         for(&decls, decl => {
           if(!decl.name.starts_with(`_`) && !_name_is_raw_pointer_api(decl.name.clone()), {

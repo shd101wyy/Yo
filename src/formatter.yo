@@ -19,7 +19,7 @@ import("std/fmt");
 { read_dir } :: import("std/fs/dir");
 { HashMap } :: import("std/collections/hash-map");
 { Token, TokenKind, TokenData } :: import("./token.yo");
-{ tokenize, _is_two_char_operator } :: import("./lexer.yo");
+{ source_text, tokenize, _is_two_char_operator } :: import("./lexer.yo");
 { interpolation_body_end } :: import("./utils.yo");
 { parse } :: import("./parser.yo");
 { AstExpr } :: import("./expr.yo");
@@ -4098,7 +4098,10 @@ _yo_fence_info :: (fn(info : &String) -> Option(bool))({
 /// and the next ``` at the same indent; in a `.yo` file it is the same inside
 /// a doc comment, each line carrying the fence's comment prefix. A block
 /// whose info string says `yo ignore` is left as written; any other ```yo
-/// block must parse (a parse failure is the `.Err`, with the block's line).
+/// block must parse (a parse failure is the `.Err`, with the block's line). A
+/// Markdown file is not source text: a block's body is. A block
+/// already in its formatted form is copied as written, line ends included; a
+/// changed one takes the line end of its opening fence.
 format_yo_fences :: (fn(text : &String, file : &String, in_comment : bool) -> Result(String, AnyError))({
   lines := text.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
   out := ArrayList(String).new();
@@ -4142,9 +4145,11 @@ format_yo_fences :: (fn(text : &String, file : &String, in_comment : bool) -> Re
                 close,
                 .Some(cj) => if(!ignore && consistent, {
                   body := ArrayList(String).new();
+                  written := ArrayList(String).new();
                   (k : usize) = (i + usize(1));
                   while(k < cj, k = (k + usize(1)), {
                     lk := match(lines.get(k).cloned(), .Some(l) => l, .None => String.new());
+                    written.push(lk.clone());
                     body.push(
                       cond(
                         lk.starts_with(pre.clone()) => lk.substring(pre.len(), lk.len()),
@@ -4152,20 +4157,29 @@ format_yo_fences :: (fn(text : &String, file : &String, in_comment : bool) -> Re
                       )
                     );
                   });
-                  src := `${body.join("\n")}\n`;
+                  src := source_text(`${body.join("\n")}\n`.into_bytes());
                   formatted := try(format_yo_source(&src, `${file}:${(i + usize(2)).to_string()}`)).trim_end().to_string();
-                  out.push(line.clone());
+                  new_lines := ArrayList(String).new();
                   fl := formatted.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
                   (fi : usize) = usize(0);
                   while(fi < fl.len(), fi = (fi + usize(1)), {
                     f := match(fl.get(fi).cloned(), .Some(x) => x, .None => String.new());
-                    out.push(
+                    new_lines.push(
                       cond(
                         (f.len() == usize(0)) => base.clone(),
                         true => `${pre}${f}`
                       )
                     );
                   });
+                  out.push(line.clone());
+                  as_written := written.join("\n");
+                  out.push(
+                    cond(
+                      (source_text(`${as_written}\n`.into_bytes()) == `${new_lines.join("\n")}\n`) => as_written,
+                      line.ends_with("\r") => `${new_lines.join("\r\n")}\r`,
+                      true => new_lines.join("\n")
+                    )
+                  );
                   out.push(match(lines.get(cj).cloned(), .Some(l) => l, .None => String.new()));
                   i = (cj + usize(1));
                   handled = true;
@@ -4215,7 +4229,7 @@ format_yo_files :: (
         is_markdown := file.ends_with(".md");
         code := cond(
           is_markdown => original.clone(),
-          true => try(format_yo_source(&original, &file))
+          true => try(format_yo_source(source_text(original.to_bytes()), &file))
         );
         // The line of a gate fallback is reported for the file's own code
         // only; a ```yo block's rows count from the block.
@@ -4224,6 +4238,8 @@ format_yo_files :: (
         if(g_fmt_gate_fallbacks > usize(0), {
           gate_fallbacks.push(FmtGateFallback(file : file.clone(), line : code_line));
         });
+        // Compared with the bytes as written, not with the source text: `yo
+        // fmt` writes LF, so a CR LF file is a change.
         if(formatted != original, {
           changed.push(file.clone());
           if(!options.check, {

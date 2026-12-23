@@ -365,7 +365,7 @@ test("Rc reference counting", {
   assert(hits.*.get() == i32(1), "seen through the first handle");
   ```
 
-- **`Rc.make_mut(&mut h)`**（`T <: Clone`）是被写入的载荷：若另一个句柄共享该单元，`h` 先移到一个持有载荷克隆的新单元，因此其他句柄永远看不到这次写入。若 `h` 是唯一句柄，则就地写入。即 Rust 的 `Rc::make_mut`；克隆体现在名字里。
+- **`Rc.make_mut(&mut h)`**（`T <: Clone`）是被写入的载荷：若另一个句柄共享该单元，`h` 先移到一个持有载荷克隆的新单元，因此其他句柄永远看不到这次写入。若 `h` 是唯一句柄，则就地写入。新单元与旧单元在同一个分配器中。即 Rust 的 `Rc::make_mut`；克隆体现在名字里。
 
   ```yo
   a := Rc.new(Point(x : 1, y : 2));

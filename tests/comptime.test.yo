@@ -3499,6 +3499,16 @@ test("comptime_read_file embeds a sibling file's bytes", {
   assert(EMBEDDED == "embedded at compile time\nline two\n", `the file's bytes travel verbatim (got "${EMBEDDED}")`);
   assert(String.from(EMBEDDED).len() == usize(34), "byte length, newlines included");
 });
+// CR LF and 0x1A travel too. The Windows CRT's text mode drops the CR and ends
+// the file at the 0x1A (issues/fixed/2026-12-23-windows-text-mode-alters-the-bytes-of-a-file-and-of-a-pipe.md).
+EMBEDDED_BYTES :: comptime_read_file("./fixtures/comptime_bytes.bin");
+test("comptime_read_file keeps CR LF and 0x1A", {
+  bytes := String.from(EMBEDDED_BYTES);
+  assert(bytes.len() == usize(7), `the file holds 7 bytes, got ${bytes.len()}`);
+  assert(bytes.byte_at(usize(1)) == u8(13), "the CR is there");
+  assert(bytes.byte_at(usize(4)) == u8(26), "the 0x1A is there");
+  assert(bytes.byte_at(usize(5)) == u8(99), "and what follows it");
+});
 // The path is relative to THIS FILE, not to the process cwd — `yo test` runs
 // from the repository root, so a cwd-relative read would need "tests/…".
 SAME_VIA_DOTDOT :: comptime_read_file("../tests/fixtures/comptime_embed.txt");

@@ -1,0 +1,25 @@
+// expect: accept
+// Positive twin of o7-assoc-item-concrete-dyn: a `static` item borrows nothing and outlives the box.
+{ println } :: import("std/fmt");
+C :: struct(done : bool);
+impl(
+  C,
+  Iterator(
+    Item : &(str, static),
+    next : (fn(self : &mut Self) -> Option(&(str, static)))(
+      if(self.done, .None, {
+        self.done = true;
+        .Some("kept")
+      })
+    )
+  )
+);
+main :: (fn() -> unit)({
+  (mut(slot) : Option(&(str, static))) = .None;
+  {
+    (mut(d) : Box(Dyn(Iterator(Item := &(str, static))))) = dyn(Box.new(C(done : false)));
+    slot = d.*.next();
+  };
+  match(slot, .Some(r) => println(r), .None => ());
+});
+export(main);

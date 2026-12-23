@@ -454,19 +454,14 @@ Framed :: struct(
   /// defect consumes the whole argument: the connection is not reusable.
   consumed : usize
 );
-// `data` with `bytes` appended. Taken and handed back rather than lent
-// `&mut`, because `message_framer` passes a `yield` as `bytes`:
-// `data = _appended(data, yield(()))` moves `data` into a frame slot across the
-// suspension, where a `&mut data` lent beside the `yield` would be a borrow of
-// the frame across it (C6, E0931).
-_appended :: (fn(data : ArrayList(u8), bytes : &ArrayList(u8)) -> ArrayList(u8))({
-  mut(out) := data;
+// Append `bytes` to `data`; how many there were.
+_append :: (fn(data : &mut ArrayList(u8), bytes : &ArrayList(u8), ensures(r == bytes.len())) -> (r : usize))({
   match(
     bytes.ptr(),
-    .Some(p) => unsafe(out.extend_from_ptr(p, bytes.len())),
+    .Some(p) => data.extend_from_ptr(p, bytes.len()),
     .None => ()
   );
-  out
+  bytes.len()
 });
 // Past `max_bytes` (0 = no ceiling) the message is `ResponseTooLarge`.
 _over :: (fn(data : &ArrayList(u8), max_bytes : usize) -> bool)(
@@ -521,7 +516,8 @@ _ended_chunked :: (
     _over(&msg, max_bytes) => Framed(message : .Err(HttpError.ResponseTooLarge), consumed : n_in),
     true => {
       msg.truncate(body_start);
-      Framed(message : .Ok(String.from_bytes(_appended(msg, decoded))), consumed : consumed)
+      _ := _append(&mut msg, decoded);
+      Framed(message : .Ok(String.from_bytes(msg)), consumed : consumed)
     }
   )
 });
@@ -628,10 +624,10 @@ _is_bodyless :: (fn(kind : MessageKind, data : &ArrayList(u8), header_end : usiz
 message_framer :: (fn(kind : MessageKind, max_bytes : usize) -> Impl(Coroutine(&ArrayList(u8))(Yield := unit, Return := Framed)))(
   coro({ kind, max_bytes }(carried : &ArrayList(u8)) => {
     // The message's bytes in hand; past its boundary, the next message's.
-    mut(data) := _appended(ArrayList(u8).new(), carried);
+    mut(data) := ArrayList(u8).new();
     // How many bytes the resume in progress handed over, and whether it was
     // the close. The carried bytes are never the close.
-    mut(n_in) := data.len();
+    mut(n_in) := _append(&mut data, carried);
     mut(closed) := false;
     // The header section.
     mut(header_end) := _find_header_end_from(&data, usize(0));
@@ -652,17 +648,8 @@ message_framer :: (fn(kind : MessageKind, max_bytes : usize) -> Impl(Coroutine(&
         (data.len() > usize(3)) => (data.len() - usize(3)),
         true => usize(0)
       );
-      // Each refill hands the `yield` straight to the call that consumes it
-      // and binds no received argument: the v0.2.89 seed, which compiles this
-      // file, calls a binding of one live across every later `yield`, and a
-      // `&mut data` lent beside it a carrier of the argument's origin
-      // (issues/fixed/2026-12-16-a-coro-resume-binding-in-a-loop-is-called-live-across-every-later-yield.md,
-      // issues/fixed/2026-12-16-a-coro-local-lent-mut-beside-a-borrowed-resume-argument-is-e0942.md).
-      // `bytes := yield(()); n_in = _append(&mut data, bytes);` waits for a
-      // seed with the fixes (plans/backlog/SEED_VERSION_AUTOMATION.md).
-      before := data.len();
-      data = _appended(data, yield(()));
-      n_in = (data.len() - before);
+      bytes := yield(());
+      n_in = _append(&mut data, bytes);
       closed = (n_in == usize(0));
       header_end = _find_header_end_from(&data, from);
     });
@@ -698,9 +685,8 @@ message_framer :: (fn(kind : MessageKind, max_bytes : usize) -> Impl(Coroutine(&
                 },
                 true => ()
               );
-              before := data.len();
-              data = _appended(data, yield(()));
-              n_in = (data.len() - before);
+              bytes := yield(());
+              n_in = _append(&mut data, bytes);
               closed = (n_in == usize(0));
             });
             return(_ended(data, body_start + cl, n_in, max_bytes));
@@ -730,9 +716,8 @@ message_framer :: (fn(kind : MessageKind, max_bytes : usize) -> Impl(Coroutine(&
                 },
                 true => ()
               );
-              before := data.len();
-              data = _appended(data, yield(()));
-              n_in = (data.len() - before);
+              bytes := yield(());
+              n_in = _append(&mut data, bytes);
               closed = (n_in == usize(0));
             });
             return(Framed(message : .Ok(String.from_bytes(data)), consumed : n_in));
@@ -768,9 +753,8 @@ message_framer :: (fn(kind : MessageKind, max_bytes : usize) -> Impl(Coroutine(&
         },
         true => ()
       );
-      before := data.len();
-      data = _appended(data, yield(()));
-      n_in = (data.len() - before);
+      bytes := yield(());
+      n_in = _append(&mut data, bytes);
       closed = (n_in == usize(0));
     });
     // Unreachable: the loop above ends only by returning.

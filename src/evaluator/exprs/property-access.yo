@@ -1323,8 +1323,10 @@ _evaluate_property_access_node :: (
     // A synthesized `.*` reads through a reference VALUE of any shape: R-PROBE's
     // deref step on a reference-valued receiver (`_find_receiver_method_of`,
     // the outer star of `r.*.*`) and the read-through of a member read
-    // (`r.x` on `r : &T`, `_read_through_reference_value`).
-    if(!_is_written_star(&property_expr) || (ast_expr_is_atom(&object_expr) || ast_expr_is_fn_call_of(&object_expr, BF_DOT, Option(usize).Some(usize(2)))), {
+    // (`r.x` on `r : &T`, `_read_through_reference_value`). So does a written
+    // one on any other expression that yields a reference: `try(e)`, whose
+    // value is the payload.
+    if(!_is_written_star(&property_expr) || ast_expr_is_atom(&object_expr) || ast_expr_is_fn_call_of(&object_expr, BF_DOT, Option(usize).Some(usize(2))) || projection_call_mode_of(&object_expr, ctx).is_none(), {
       match(
         &obj_ty_deref,
         .Some(Rc(.Reference(rr_pointee, _, _))) => {
@@ -3261,7 +3263,7 @@ _type_member_miss :: (
 });
 /// The function type of the prelude `Io`'s method `label` when that method
 /// IS an io builtin (bound to `extern("Yo") __yo_io_async` / `__yo_io_await`
-/// / `__yo_io_state` / `__yo_io_spawn`), `.None` otherwise.
+/// / `__yo_io_spawn`), `.None` otherwise.
 _io_builtin_method_type :: (fn(env : &Environment, label : &String, io_ty : &TypeValue) -> Option(TypeValue))({
   entries := get_receiver_methods_by_name_from_env(env, label, io_ty, false);
   (i : usize) = usize(0);
@@ -3272,7 +3274,7 @@ _io_builtin_method_type :: (fn(env : &Environment, label : &String, io_ty : &Typ
         &e.ty,
         Rc(.Func({ meta : ibm_m })) => match(
           &ibm_m.*.*.extern_name,
-          .Some(en) => if((en.* == "__yo_io_async") || (en.* == "__yo_io_await") || (en.* == "__yo_io_state") || (en.* == "__yo_io_spawn") || (en.* == "__yo_io_spawn_scoped"), {
+          .Some(en) => if((en.* == "__yo_io_async") || (en.* == "__yo_io_await") || (en.* == "__yo_io_spawn") || (en.* == "__yo_io_spawn_scoped"), {
             return(Option(TypeValue).Some(e.ty.clone()));
           }),
           .None => ()

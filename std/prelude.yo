@@ -8271,10 +8271,10 @@ impl(
     })
   )
 );
-/// `str` is unsized, so these two never run: a `&str` copies as every `&T`
-/// does. The seed compiler (v0.2.81) still types a string constant as a
-/// value `str` and asks for them; they go once `SEED_VERSION` carries the
-/// alias's deletion (plans/backlog/SEED_VERSION_AUTOMATION.md).
+/// `str` is unsized, so no value is copied by these two: a `&str` copies as
+/// every `&T` does. A nested branch over string literals is still typed `str`
+/// and asks for them
+/// (issues/2026-12-23-a-nested-branch-over-string-literals-is-typed-str-and-needs-strs-dead-copy-impl.md).
 impl(
   str,
   Clone(
@@ -10335,9 +10335,18 @@ impl(
     )
   )
 );
-// The cell release behind `Rc.try_unwrap` and `Arc.try_unwrap`.
+// The cell release behind `Rc.try_unwrap` and `Arc.try_unwrap`, and the owner
+// reads behind `Rc.allocator` and `Arc.allocator`.
 extern(
   "Yo",
+  /// The context of the allocator the `Rc` or `Arc` cell `cell` was placed
+  /// with, `.None` for a cell of the global allocator.
+  __yo_rc_owner_ctx :
+    (fn(cell : *void) -> ?*void),
+  /// The method table (`*AllocatorVTable`) of that allocator, `.None` for a
+  /// cell of the global allocator.
+  __yo_rc_owner_vtable :
+    (fn(cell : *void) -> ?*void),
   /// The cell of `cell`, an `Rc` or `Arc` handle whose payload was moved out
   /// bitwise, stops owning the payload: releasing the cell then frees it
   /// without dropping the payload. The caller holds the only reference
@@ -10406,6 +10415,19 @@ impl(
       true => .None
     )
   }),
+  /// The allocator the cell belongs to: the one `Rc.new` placed it in, or
+  /// `.None` for the global allocator. Spelled `Rc.allocator(h)`: a payload
+  /// with its own `allocator` is reached through the handle as `h.*`.
+  allocator : (fn(self : &Self, ensures(r.is_some() == __yo_rc_owner_vtable((*void)(unsafe(unsafe.cast(self, *T)))).is_some())) -> (r : Option(Allocator)))({
+    // SAFETY: an `Rc` handle is the address of its live cell, whose owner
+    // record never changes after construction.
+    cell := (*void)(unsafe(unsafe.cast(self, *T)));
+    match(
+      __yo_rc_owner_vtable(cell),
+      .Some(v) => .Some(Allocator(ctx : __yo_rc_owner_ctx(cell), vtable : (*AllocatorVTable)(v))),
+      .None => .None
+    )
+  }),
   /// The payload as a `&mut` place, for a caller that has proved `self`
   /// unique (`get_mut`).
   _payload_mut : (fn(self : &mut Self) -> &mut T)(
@@ -10422,7 +10444,8 @@ impl(
   /// spelled in the name, §0.1 of the plan). When only `Weak` handles share
   /// it, the payload itself moves to a fresh cell, with no clone, and the
   /// old cell goes to the `Weak` handles, which upgrade to `.None`
-  /// afterwards. Rust's `Rc::make_mut`.
+  /// afterwards. The fresh cell is placed where the old one lives
+  /// (`Rc.allocator`). Rust's `Rc::make_mut`.
   ///
   /// ```yo
   /// a := Rc.new(i32(1));
@@ -10433,9 +10456,10 @@ impl(
   make_mut : (fn(self : &mut Self) -> &mut T)({
     // SAFETY: an `Rc` handle is the address of its live cell.
     cell := unsafe(unsafe.cast(self, *T));
+    owner := Rc.allocator(self);
     cond(
-      (unsafe(__yo_rc_weak_strong_count((*void)(cell))) != usize(1)) => {
-        self.* = Rc.new(unsafe(self._cell.*).clone());
+      (__yo_rc_weak_strong_count((*void)(cell)) != usize(1)) => {
+        self.* = Rc.new(unsafe(self._cell.*).clone(), alloc : owner);
       },
       (unsafe(__yo_rc_weak_weak_count((*void)(cell))) != usize(0)) => {
         // SAFETY: `self` is the cell's only strong handle, so nothing else
@@ -10444,7 +10468,7 @@ impl(
         // `Weak` handles as dead without dropping the payload.
         payload := unsafe(__yo_ptr_read(unsafe(addr_of(self._cell.*))));
         __yo_rc_forget_payload(self);
-        self.* = Rc.new(payload);
+        self.* = Rc.new(payload, alloc : owner);
       },
       true => ()
     );
@@ -10698,18 +10722,6 @@ _BOX_MALLOC_ALIGN :: usize(16);
 // dangling pointer). A zero-sized store writes nothing, so nothing reads or
 // writes through it, and the drop frees nothing.
 _BOX_DANGLING :: usize(16);
-// A payload's alignment, read without `align_of`: a seed before the
-// `generate_alignof` fix leaves `align_of(V)` untranspiled when `V` holds an
-// extern type, as `std/thread.yo`'s boxed state does
-// (plans/backlog/SEED_VERSION_AUTOMATION.md, "`box` asks for its payload's
-// alignment"). C puts `_v` at the first offset aligned for `V`, so this
-// struct is `align_of(V)` bytes larger than `V`.
-_BoxAlignProbe :: (fn(comptime(V) : Type) -> comptime(Type))(
-  struct(
-    _pad : u8,
-    _v : V
-  )
-);
 // The prefix in front of a placed payload, and the alignment its block is
 // asked for: `max(16, align)`, `Allocator.alloc`'s span.
 _box_owner_span :: (fn(align : usize) -> usize)(
@@ -10735,7 +10747,7 @@ impl(
     // a specialization evaluates a written return type again, and a bare
     // `Self` there resolved to the CALLER's impl receiver for an inferred
     // `Box.new(v)` inside another type's impl (issues/2026-10-30-self-in-a-static-methods-signature-resolves-to-the-callers-impl-receiver-under-inference.md).
-    al := Self._align();
+    al := align_of(T);
     (placed : bool) = alloc.is_some();
     (addr : usize) = match(
       alloc,
@@ -10789,8 +10801,6 @@ impl(
     });
     b
   }),
-  // The payload's alignment.
-  _align : (fn() -> usize)(size_of(_BoxAlignProbe(T)) - size_of(T)),
   /// Move the payload out and free the cell — Rust's `*b` move, or
   /// `Box::into_inner`. The payload moves bitwise, so a move-only `T` works
   /// (issues/fixed/2026-10-23-a-move-only-payload-cannot-move-out-of-a-box.md).
@@ -11337,6 +11347,19 @@ impl(
       true => .None
     )
   }),
+  /// The allocator the cell belongs to: the one `Arc.new` placed it in, or
+  /// `.None` for the global allocator. Spelled `Arc.allocator(h)`: a payload
+  /// with its own `allocator` is reached through the handle as `h.*`.
+  allocator : (fn(self : &Self, ensures(r.is_some() == __yo_rc_owner_vtable((*void)(unsafe(unsafe.cast(self, *T)))).is_some())) -> (r : Option(Allocator)))({
+    // SAFETY: an `Arc` handle is the address of its live cell, whose owner
+    // record never changes after construction.
+    cell := (*void)(unsafe(unsafe.cast(self, *T)));
+    match(
+      __yo_rc_owner_vtable(cell),
+      .Some(v) => .Some(Allocator(ctx : __yo_rc_owner_ctx(cell), vtable : (*AllocatorVTable)(v))),
+      .None => .None
+    )
+  }),
   /// The payload as a `&mut` place, for a caller that has proved `self`
   /// unique (`get_mut`).
   _payload_mut : (fn(self : &mut Self) -> &mut T)(
@@ -11352,10 +11375,12 @@ impl(
   /// holding a clone of the payload. When only `ArcWeak` handles share it,
   /// the payload itself moves to a fresh cell, with no clone, and the old
   /// cell goes to the `ArcWeak` handles, which upgrade to `.None` afterwards.
+  /// The fresh cell is placed where the old one lives (`Arc.allocator`).
   /// Rust's `Arc::make_mut`.
   make_mut : (fn(self : &mut Self) -> &mut T)({
     // SAFETY: an `Arc` handle is the address of its live cell.
     cell := (*void)(unsafe(unsafe.cast(self, *T)));
+    owner := Arc.allocator(self);
     cond(
       unsafe(__yo_arc_lock_unique(cell)) => {
         // The weak count is read while no upgrade can succeed. Zero stays
@@ -11369,14 +11394,14 @@ impl(
             // upgrades: the payload moves out bitwise, the cell goes to the
             // `ArcWeak` handles as dead without dropping it, and the handle's
             // slot, cleared by the release, takes the fresh cell.
-            payload := unsafe(__yo_ptr_read(unsafe(addr_of(self._cell.*))));
-            unsafe(__yo_arc_release_locked((*void)(addr_of(self.*))));
-            self.* = Arc.new(payload);
+            payload := __yo_ptr_read(unsafe(addr_of(self._cell.*)));
+            __yo_arc_release_locked((*void)(addr_of(self.*)));
+            self.* = Arc.new(payload, alloc : owner);
           }
         );
       },
       true => {
-        self.* = Arc.new(unsafe(self._cell.*).clone());
+        self.* = Arc.new(unsafe(self._cell.*).clone(), alloc : owner);
       }
     );
     // SAFETY: `self` is now the cell's only handle on every thread, so the
@@ -14835,8 +14860,7 @@ export(__yo_io_future_t);
 /// It resolves to a raw `i32`: a non-negative syscall result (an fd, a byte
 /// count, or 0) or a NEGATIVE errno, on every platform (the Windows runtime
 /// maps Winsock's codes to errno). `sys/dns` resolves to its own `DNS_ERR_*`
-/// codes. `io.state` reads an in-flight operation as `Running`: it was
-/// submitted when its entry was called, so it is never `Cold`. `std/sys`
+/// codes. An operation is submitted when its entry is called. `std/sys`
 /// wraps each operation in a cold future that starts it when it is awaited,
 /// so std code never holds one that is running.
 ///
@@ -14973,7 +14997,6 @@ extern(
   "Yo",
   __yo_io_async : (fn(generic(T : Type), action : Impl(FnOnce(io : Io) -> T)) -> Impl(Future(T))),
   __yo_io_await : (fn(generic(T : Type), fut : Impl(Future(T)), io : Io) -> T),
-  __yo_io_state : (fn(generic(T : Type), fut : &Impl(Future(T))) -> FutureState),
   __yo_io_spawn : (fn(generic(T : Type), fut : Impl(Future(T)), io : Io, (alloc : Option(Allocator)) ?= .None) -> JoinHandle(T)),
   __yo_io_spawn_scoped : (fn(generic(T : Type), fut : Impl(Future(T)), io : Io) -> ScopedJoinHandle(T)),
   __yo_io_native : (fn() -> Io)
@@ -14988,8 +15011,6 @@ impl(
   /// `main` or a plain function it drives this `Io`'s loop until the future
   /// is terminal (`IoVTable.run_until`).
   await : __yo_io_await,
-  /// Inspect the current state of a `Future` without blocking.
-  state : __yo_io_state,
   /// Spawn a `Future` as an independent task on this `Io`'s loop
   /// (`IoVTable.spawn`), returning a `JoinHandle`. The task is started, run
   /// and released on the calling thread, on every `Io`: `fut` is never
@@ -15049,8 +15070,8 @@ impl(
 );
 /// JoinHandle introspection + cancellation. The raw helpers read/write the
 /// prefix every future shares (`__yo_future_header_t`: header, state, abort
-/// hook, waiter slot) emitted by the async runtime; state mapping follows
-/// `io.state`: any positive step index reads as Running.
+/// hook, waiter slot) emitted by the async runtime; any positive
+/// step index reads as Running.
 extern(
   "Yo",
   __yo_join_handle_state_raw : (fn(fut : *void) -> FutureState),
