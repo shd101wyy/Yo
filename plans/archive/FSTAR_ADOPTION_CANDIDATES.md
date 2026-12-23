@@ -1,5 +1,7 @@
 # What Yo could take from F\*: dependent types the F\* way, verification, tactics
 
+> **Archived 2026-12-22 (checked against `origin/develop` `3a4b8df9ab`): closed as a study; nothing in it landed.** F3, F4, F5 and the solver halves of F7 and F13 lapsed when the solver left the product ([`PROOF_KERNEL`](../backlog/PROOF_KERNEL.md), 2026-12-19; its §9 keeps lemma scoping); F11 is closed by the deletion of effects (`ERRORS_AS_VALUES`). The open candidates (F1, F2, F6, F7 (i), F8, F9, F12, F15) are carried in [`FORMAL_VERIFICATION`](../backlog/FORMAL_VERIFICATION.md), "Carried from the archived studies".
+
 **Status: BACKLOG — research, written 2026-10-14 at the maintainer's
 request.** The maintainer asked three things: whether Yo, having rejected
 runtime dependent types, could support them *the way F\* does*; what the
@@ -14,11 +16,11 @@ running probe programs through `yo verify`.
 Every F\* claim cites a primary source (§8). Companions:
 [`DEPENDENT_TYPES_POSITION.md`](../reference/DEPENDENT_TYPES_POSITION.md) (the charter;
 this PR adds its "The F\* question" section),
-[`ATS_STYLE_INDEXED_TYPES.md`](../archive/ATS_STYLE_INDEXED_TYPES.md) (the sibling
+[`ATS_STYLE_INDEXED_TYPES.md`](ATS_STYLE_INDEXED_TYPES.md) (the sibling
 audit, whose shape this follows),
-[`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md) (T1–T4; several items
+[`THEOREM_PROVING_NEXT.md`](THEOREM_PROVING_NEXT.md) (T1–T4; several items
 below are amendments to it, written here with evidence and pointed to from
-there), [`FORMAL_VERIFICATION.md`](FORMAL_VERIFICATION.md) (the verifier),
+there), [`FORMAL_VERIFICATION.md`](../backlog/FORMAL_VERIFICATION.md) (the verifier),
 [`K_FRAMEWORK_ENGINEERING_LESSONS.md`](K_FRAMEWORK_ENGINEERING_LESSONS.md)
 (L1 stable obligation ids, which F4 builds on), and the format precedents
 [`RUST_ADOPTION_CANDIDATES.md`](RUST_ADOPTION_CANDIDATES.md) /
@@ -150,7 +152,7 @@ subtyping by Z3, and the *runtime* types are C types. That is, line for
 line, Yo's two layers: comptime indices (`Array(T, N)`,
 `generic(N : usize)`) where the length is a constant, and the verifier's
 length-indexed `ArrayList` model, `seq_of(xs)`, `ms_of(a)` and `refine`
-where it is not ([`ATS_STYLE_INDEXED_TYPES.md`](../archive/ATS_STYLE_INDEXED_TYPES.md)
+where it is not ([`ATS_STYLE_INDEXED_TYPES.md`](ATS_STYLE_INDEXED_TYPES.md)
 §3 draws the same correspondence for ATS, and F\*'s Low\* lands on the
 same side of it).
 
@@ -461,7 +463,7 @@ with `--fuel N` defaulting to 2 and part of the cache key.
 **Verdict: adopt (i) and (ii), size S; (iii) on measurement.** Trigger:
 T4a's instantiation counts.
 
-*Measured 2026-12-15* ([`DAFNY_ADOPTION_CANDIDATES.md`](DAFNY_ADOPTION_CANDIDATES.md),
+*Measured 2026-12-15* ([`DAFNY_ADOPTION_CANDIDATES.md`](../backlog/DAFNY_ADOPTION_CANDIDATES.md),
 DA2): a `logic` `fib` with `decreases(n)` is one symbol under an axiom that
 contains the symbol. `assert(fib(u32(0)) == u32(1))` is `unproven` at the 100M
 budget, about 27 s, where one unfolding refutes it; five definitions in the
@@ -728,7 +730,7 @@ and `--strict` as the honest gate (F15's `assume` counts against it).
 - [`DEPENDENT_TYPES_POSITION.md`](../reference/DEPENDENT_TYPES_POSITION.md): status line
   and a "The F\* question (audited 2026-10-14)" section, the ATS
   precedent.
-- [`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md): T1 and T4 point at
+- [`THEOREM_PROVING_NEXT.md`](THEOREM_PROVING_NEXT.md): T1 and T4 point at
   F3–F5 and F7; §11 lists this doc.
 - [`README.md`](../README.md): the backlog paragraph lists this doc beside
   the Rust and Zig surveys.

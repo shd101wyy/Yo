@@ -1,5 +1,7 @@
 # What else to take from Rust: adoption candidates checked against the tree
 
+> **Archived 2026-12-22 (backlog cleanup, checked against `origin/develop` `3a4b8df9ab`): closed as a study.** L1, L2, L6 and T1 landed; L5, S6 and T6 were rejected. The open candidates and remainders (L3, L4, L7, L8, L9, S1 to S5, T2 to T5) are carried in [`LANGUAGE_FEATURE_CANDIDATES`](../backlog/LANGUAGE_FEATURE_CANDIDATES.md) §9. Several "Yo today" statements here are no longer true (`Dispose`, `with_allocator`, `ToString`, "the collector is the Weak", `--deny` for verifier verdicts, proofs by Z3 at compile time); read them through [`OLD_NAMES`](../OLD_NAMES.md).
+
 > **Trued 2026-11-07 (plans audit after VBD):** Status: BACKLOG research (2026-10-10), re-filtered 2026-11-07. Decisions 43 (origins), 48 (Weak) and 49 (`[T]`/`str`) overturned §0's and §5's rejections of origins, `Weak` and guard values. The macro removal moves L7 `matches` to a builtin and leaves `try` rejected. L1 is adopted (decision 49). Swept 2026-12-11 (VERDICTS-108 §7, GitHub #2406): a row that has landed is cut to one line naming where it landed (L1, L2, L6, T1), and a row that landed in part keeps only its remainder (L8, L9, S3 to S5, T3). L5 is rejected (VERDICTS-108 §2). The v0.2.90 std filler (2026-12-14) landed S1's `min_by`/`max_by`/`unzip` and S2's rows 2 to 4, and the v0.2.91 filler (2026-12-18) S2's row 5 (`BTreeSet`); their rows say where. Every other candidate is open.
 
 **Status: BACKLOG — research, written 2026-10-10 at the maintainer's
@@ -7,7 +9,7 @@ request.** Nothing here is adopted; each candidate ends with a verdict and
 a trigger, and the maintainer picks. Companion to
 [`RUST_REFERENCE_PATTERNS.md`](RUST_REFERENCE_PATTERNS.md) (the borrow
 shapes: what Rust stores in structures and what replaces it) and
-[`LANGUAGE_FEATURE_CANDIDATES.md`](LANGUAGE_FEATURE_CANDIDATES.md) (the
+[`LANGUAGE_FEATURE_CANDIDATES.md`](../backlog/LANGUAGE_FEATURE_CANDIDATES.md) (the
 2026-10-08 parking lot, with the standing-rejections table that this
 document extends in §5). Every "Yo today" claim below was checked by grep
 on the 2026-10-10 tree (`std/prelude.yo`, `std/collections/*.yo`,

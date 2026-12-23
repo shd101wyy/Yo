@@ -1033,3 +1033,96 @@ test("an Impl(Iterator) result is a where(I <: Iterator(Item := A)) argument", {
   assert(_first_of(&mut it) == Option(i32).Some(i32(7)), "A is the bound's Item");
   assert(it.next() == Option(i32).Some(i32(8)), "the consumer stepped the same iterator");
 });
+// --- the consumers take their callback by value ------------------------------
+// `f : F`, as Rust's: a named closure is passed bare and moves; one that is
+// used again is passed as a closure that calls it.
+test("a named closure moves into for_each, and its borrow ends there", {
+  mut(total) := i32(0);
+  (add : Impl(FnMut(x : i32) -> unit)) = ({ &mut total }(x) => {
+    total.* = (total.* + x);
+  });
+  my_range(i32(1), i32(4)).for_each(add);
+  total = (total + i32(1));
+  assert(total == i32(7), "total is 7");
+});
+test("a closure used again is passed to a consumer as a closure that calls it", {
+  mut(total) := i32(0);
+  (mut(add) : Impl(FnMut(x : i32) -> unit)) = ({ &mut total }(x) => {
+    total.* = (total.* + x);
+  });
+  my_range(i32(1), i32(4)).for_each({ &mut add }(v) => add.*(v));
+  my_range(i32(2), i32(4)).for_each({ &mut add }(v) => add.*(v));
+  add(i32(1));
+  assert(total == i32(12), "total is 12");
+});
+test("a consumer owns the captures of the closure it takes", {
+  step := String.from("ab");
+  len := my_range(i32(0), i32(3)).fold(usize(0), { calls : usize(0), step }(acc, _x) => {
+    calls = (calls + usize(1));
+    acc + step.len() + calls
+  });
+  assert(len == usize(12), "len is 12");
+});
+_ic_twice :: (fn(p : &mut Impl(FnMut(x : i32) -> bool)) -> bool)({
+  low := my_range(i32(0), i32(2)).any({ p : &mut p.* }(v) => p.*(v));
+  high := my_range(i32(5), i32(8)).any({ p : &mut p.* }(v) => p.*(v));
+  !low && high
+});
+test("a lent closure parameter is forwarded to a consumer through a closure", {
+  mut(calls) := i32(0);
+  (mut(over) : Impl(FnMut(x : i32) -> bool)) = ({ &mut calls }(x) => {
+    calls.* = (calls.* + i32(1));
+    x > i32(6)
+  });
+  assert(_ic_twice(&mut over), "none under 2, one of 5, 6, 7");
+  assert(calls == i32(5), "calls is 5");
+});
+_ic_even :: (fn(x : i32) -> bool)((x % i32(2)) == i32(0));
+test("a named fn is passed to a consumer as often as wanted, a Copy closure by its clone", {
+  assert(my_range(i32(1), i32(4)).any(_ic_even), "2");
+  assert(!my_range(i32(1), i32(4)).all(_ic_even), "1 and 3");
+  k := i32(2);
+  (small : Impl(Fn(x : i32) -> bool)) = ({ k }(x) => (x < k));
+  assert(my_range(i32(1), i32(4)).any(small.clone()), "1");
+  assert(!my_range(i32(1), i32(4)).all(small), "2 and 3");
+});
+_ic_lent_any :: "is not callable there: pass `g`";
+_ic_wrapper_help :: "pass `{ &mut g }(v) => g.*(v)`";
+_ic_keep :: (fn(s : String) -> unit)(());
+test("what a consumer's by-value callback rejects", {
+  comptime_expect_error({
+    mut(n) := i32(0);
+    (mut(g) : Impl(FnMut(x : i32) -> unit)) = ({ &mut n }(x) => {
+      n.* = (n.* + x);
+    });
+    my_range(i32(0), i32(3)).for_each(&mut g);
+  }, _ic_lent_any);
+  comptime_expect_error({
+    k := i32(2);
+    (g : Impl(Fn(x : i32) -> bool)) = ({ &k }(x) => (x < k.*));
+    consume(my_range(i32(0), i32(3)).any(&g));
+  }, _ic_lent_any);
+  comptime_expect_error({
+    mut(n) := i32(0);
+    (mut(g) : Impl(FnMut(x : i32) -> unit)) = ({ &mut n }(x) => {
+      n.* = (n.* + x);
+    });
+    my_range(i32(0), i32(3)).for_each(&mut g);
+    my_range(i32(0), i32(3)).for_each(&mut g);
+  }, _ic_wrapper_help);
+  // The other way round: the moved closure's E0901 names the same closure.
+  comptime_expect_error({
+    mut(n) := i32(0);
+    (g : Impl(FnMut(x : i32) -> unit)) = ({ &mut n }(x) => {
+      n.* = (n.* + x);
+    });
+    my_range(i32(0), i32(3)).for_each(g);
+    my_range(i32(0), i32(3)).for_each(g);
+  }, _ic_wrapper_help);
+  // A consumer calls `f` once per item, so it may not give a capture away.
+  comptime_expect_error({
+    s := String.from("x");
+    my_range(i32(0), i32(3)).for_each({ s }(x) => _ic_keep(s));
+  }, "Cannot move `s` out of the closure");
+  comptime_expect_error((fn(p : &mut Impl(FnMut(x : i32) -> bool)) -> bool)(my_range(i32(0), i32(2)).any(p)), "reading the value it refers to is spelled `p.*`");
+});

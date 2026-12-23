@@ -1,15 +1,17 @@
 # What Yo can take from Bend 2 (laws, lemmas, and the agent loop)
 
-> **Amended 2026-12-19 (maintainer; [`PROOF_KERNEL.md`](PROOF_KERNEL.md)):** the addendum of 2026-11-04, "decision: keep Z3", is reversed. Its measurements (371 queries: about 63% bit-vector, about 31% quantified array invariants) are that plan's §6. Z1 to Z5 stop, except that Z3 stays CI's oracle until K6.
+> **Archived 2026-12-22 (checked against `origin/develop` `3a4b8df9ab`): closed as a study.** B0, B1 and B2's first slice landed; B3 became `yo context`; B6.2 (`par(...)`) went with macros; Z1 to Z5 (the Z3 programme) lapsed when the solver left the product ([`PROOF_KERNEL`](../backlog/PROOF_KERNEL.md), 2026-12-19). What is still open (B4 the evals corpus, B5 the repo-shape gate, B6.1 `par2`, and the agent-loop queue: `yo mcp`, `yo gate`, repair tiers, `yo test --repro`, the `--test-bodies` help line) is carried in [`AGENT_ONLY_POSITION`](../backlog/AGENT_ONLY_POSITION.md), "Carried from the Bend study".
+
+> **Amended 2026-12-19 (maintainer; [`PROOF_KERNEL.md`](../backlog/PROOF_KERNEL.md)):** the addendum of 2026-11-04, "decision: keep Z3", is reversed. Its measurements (371 queries: about 63% bit-vector, about 31% quantified array invariants) are that plan's §6. Z1 to Z5 stop, except that Z3 stays CI's oracle until K6.
 
 > **Trued 2026-11-07 (plans audit after VBD):** Trued 2026-11-07: B0, B1 and B2 slice 1 landed; B3 is subsumed by `yo context`. B4 (evals), B5 and B6 slice 1 (`par2`) are unstarted, and B6 slice 2 is dropped because user macros are deleted. Addendum: Z1 is partial (the machine-load flip issue is open), and Z2–Z4 are unstarted. AGENT_LOOP_NEXT.md is folded in here.
 
 **PROPOSED 2026-09-18 — backlog.** The keep/reject audit after studying
 [bendlang/bend](https://github.com/bendlang/bend) ("Bend 2",
 [bend-lang.com](https://bend-lang.com/)) against the live verifier
-(`src/verifier/`, [`FORMAL_VERIFICATION.md`](FORMAL_VERIFICATION.md) V1–V6).
+(`src/verifier/`, [`FORMAL_VERIFICATION.md`](../backlog/FORMAL_VERIFICATION.md) V1–V6).
 It is the sibling of
-[`ZEROLANG_AGENT_FIRST_LESSONS.md`](../archive/ZEROLANG_AGENT_FIRST_LESSONS.md): a
+[`ZEROLANG_AGENT_FIRST_LESSONS.md`](ZEROLANG_AGENT_FIRST_LESSONS.md): a
 comparison first, and then — because the user asked for it — an
 implementation breakdown another agent can pick up phase by phase
 (§Implementation phases).
@@ -22,7 +24,7 @@ implementation breakdown another agent can pick up phase by phase
 > recipe — which landed 2026-10-04,
 > `issues/fixed/init-agentsmd-template-omits-the-verify-recipe.md`);
 > B2's substance moved to
-> [`ATS_STYLE_INDEXED_TYPES.md`](../archive/ATS_STYLE_INDEXED_TYPES.md) R2 (slice 1 —
+> [`ATS_STYLE_INDEXED_TYPES.md`](ATS_STYLE_INDEXED_TYPES.md) R2 (slice 1 —
 > recursive `ghost_fn` lemmas + lexicographic `decreases` — LANDED as
 > #1075); B4 (evals corpus) and B5 (repo-shape gate) are UNSTARTED
 > and are the live remainder of the ROADMAP's Agent-loop item; B6 `par2`
@@ -242,7 +244,7 @@ Two builtins, one mechanism:
   nothing limits its instantiations, so a false claim about a recursive
   `logic` function spends the whole budget and is `unproven` where a bounded
   unfolding refutes it
-  ([`DAFNY_ADOPTION_CANDIDATES.md`](DAFNY_ADOPTION_CANDIDATES.md), DA2).
+  ([`DAFNY_ADOPTION_CANDIDATES.md`](../backlog/DAFNY_ADOPTION_CANDIDATES.md), DA2).
 
   Bend's flagship *"you can't win"* law needs **no lemma** in Yo — that is
   the point of the SMT bet: `step` is a runtime fn with `requires(safe(g))`
@@ -336,7 +338,7 @@ gate:** B1 and B2 add builtin *words* (`law`) or change how a word is
 dispatched; fixtures under `tests/spec/fixtures/` and internal tests are
 compiled by the tree's own binary and are fine, but **no use in `std/` or
 `src/` until `SEED_VERSION` carries the change**
-([`SEED_VERSION_AUTOMATION.md`](SEED_VERSION_AUTOMATION.md); the `refine`
+([`SEED_VERSION_AUTOMATION.md`](../backlog/SEED_VERSION_AUTOMATION.md); the `refine`
 generation split in `FORMAL_VERIFICATION.md` V6 task 3 is the precedent).
 
 ### B0 — `yo verify --strict` (the honest gate)
@@ -518,7 +520,7 @@ law proves); cheatsheet + docs updated.
 > `ghost_fn` with `decreases` becomes an uninterpreted function defined by
 > a triggered axiom, its own task proves the measure; lexicographic
 > `decreases(m1, m2, ...)` measures) — designed and owned by
-> [`ATS_STYLE_INDEXED_TYPES.md`](../archive/ATS_STYLE_INDEXED_TYPES.md) R2; its
+> [`ATS_STYLE_INDEXED_TYPES.md`](ATS_STYLE_INDEXED_TYPES.md) R2; its
 > remaining slices live there, not here. This section stays as the
 > original design record.
 
@@ -844,9 +846,9 @@ behind its trigger.
 | --- | --- | --- | --- |
 | Z1 | A solver timeout or `unknown` gets its own outcome: record `:reason-unknown`, and never let machine load flip a verdict silently | days | Fixes `issues/2026-10-25-spec-insertion-sort-flips-to-unproven-under-machine-load.md` |
 | Z2 | Pin the Z3 download by sha256: one digest per host asset next to `Z3_VERSION`, checked before unpacking | days | `src/verifier/z3.yo` `_install_z3` / `z3_download_url` (~L106–L320) verifies nothing today |
-| Z3 | A solver-neutral encoding plus cvc5 as a **CI-only** consensus oracle over `tests/spec`. The encoding uses SMT-LIB 2.7 names, with option names and the model parser isolated. A disagreement fails the job loudly | 1–2 weeks | Amends [`FORMAL_VERIFICATION.md`](FORMAL_VERIFICATION.md) D2 ("Z3 only") **only as a test oracle**: Z3 stays the one user-facing solver |
+| Z3 | A solver-neutral encoding plus cvc5 as a **CI-only** consensus oracle over `tests/spec`. The encoding uses SMT-LIB 2.7 names, with option names and the model parser isolated. A disagreement fails the job loudly | 1–2 weeks | Amends [`FORMAL_VERIFICATION.md`](../backlog/FORMAL_VERIFICATION.md) D2 ("Z3 only") **only as a test oracle**: Z3 stays the one user-facing solver |
 | Z4 | Satisfiability of the assumption set: check that the joint `assumed()` contracts, ghost-fn defining axioms and the `__yo_lapp`/`__yo_msof` axioms have a model, and report an inconsistent set (which would otherwise prove everything silently). Also audit that `assumed`/ghost facts cannot drive guard elision without being labeled | 1 week | The one BendTT idea worth taking: every opaque definition ships a model (`safe.ts:40-45`) |
-| Z5 | Parked. A CI `--certify` mode (cvc5 CPC certificates checked by Ethos, or by the Lean-verified Logos), or, if a target ever has no Z3 binary, an in-house bit-blaster with CaDiCaL plus an LRAT checker written in Yo for the QF_BV share | 2–4 weeks / 1–2 months | Revisit if Z3 becomes the blocker (wasm, musl, licensing). Alethe/Carcara cannot cover Yo: no bit-vectors. Same parking spot as [`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md) §8 |
+| Z5 | Parked. A CI `--certify` mode (cvc5 CPC certificates checked by Ethos, or by the Lean-verified Logos), or, if a target ever has no Z3 binary, an in-house bit-blaster with CaDiCaL plus an LRAT checker written in Yo for the QF_BV share | 2–4 weeks / 1–2 months | Revisit if Z3 becomes the blocker (wasm, musl, licensing). Alethe/Carcara cannot cover Yo: no bit-vectors. Same parking spot as [`THEOREM_PROVING_NEXT.md`](THEOREM_PROVING_NEXT.md) §8 |
 
 None of these reduces trust in `vc.yo`, which is where Yo's false proofs have
 actually come from. That trust stays with the bugged-twin fixtures and with
@@ -950,11 +952,11 @@ the external-research pass argues for:
   [HigherOrderCO/Bend](https://github.com/HigherOrderCO/Bend) and
   [HVM3](https://github.com/HigherOrderCO/HVM3) repos (Bend 1 era; not the
   subject of this audit).
-- [`FORMAL_VERIFICATION.md`](FORMAL_VERIFICATION.md) — the verifier this
+- [`FORMAL_VERIFICATION.md`](../backlog/FORMAL_VERIFICATION.md) — the verifier this
   plan extends; its §Design for LLM authorship is what B4 measures.
 - [`DEPENDENT_TYPES_POSITION.md`](../reference/DEPENDENT_TYPES_POSITION.md) — the
   decision the comparison section re-confirms.
-- [`ZEROLANG_AGENT_FIRST_LESSONS.md`](../archive/ZEROLANG_AGENT_FIRST_LESSONS.md) — the
+- [`ZEROLANG_AGENT_FIRST_LESSONS.md`](ZEROLANG_AGENT_FIRST_LESSONS.md) — the
   sibling audit; its "Adopt" items 1 and 6 landed.
 - [`../ROADMAP.md`](../ROADMAP.md) Phase 1 (verification flagship) and
   Phase 4.1 (`yo context`, which B3 realizes).

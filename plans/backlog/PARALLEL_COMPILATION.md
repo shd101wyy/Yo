@@ -1,5 +1,7 @@
 # Parallel compilation: using more than one core
 
+> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** P1.1 and P4 step 1 landed, as the status says. Not built: P0 (the idle-machine re-measurement), P1.2, P2 (chunking the self-build), P3 (forked C emission), P4.2 and P4.3 (forked `check <dir>`, which is also EVALUATOR_PERFORMANCE EP16) and P5. P1.3 is superseded by [`EVALUATOR_PERFORMANCE`](EVALUATOR_PERFORMANCE.md). Old names below: `src/main.yo`'s `_TestForkPool` and mimalloc flags are in `src/cli.yo`, `chunk_assembly.yo` is `chunk-assembly.yo`, `markdown_yo` is `markdown-yo`; P5.2's "dup/drop" describes compiler reference counting, which is gone.
+
 **Status: DESIGN; P1.1 and P4 step 1 (`YO_TEST_FORK`, #1427) landed.** Written 2026-10-16 at the maintainer's request:
 "If we make evaluator and codegen multi threads, then can we speed up?" The
 measurements below were taken that day on develop `6986090a1`. P0 below re-takes
