@@ -1,0 +1,100 @@
+//! The lowering of bindings and assignments
+//! (`src/evaluator/lir-build/bindings.yo`).
+//!
+//! Each program of `tests/lir/dump/bind/` is evaluated in this process with
+//! the builder on, and the dump of its last function is compared with the
+//! golden beside it (`<name>.lir`). A golden is changed by hand from what a
+//! failing run prints, after reading it against
+//! plans/backlog/LOAN_FACTS_PASS.md §4.1.
+//!
+//! A head of a family that is not written yet is lowered to `opaque` here,
+//! so that the statements of this family can be seen around it. No such
+//! head may be one of this family's, which the test asserts.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Path } :: import("std/path");
+{ read_to_string } :: import("std/fs/file");
+{ println } :: import("std/fmt");
+{ assert } :: import("std/assert");
+{ AstExpr, ast_expr_id } :: import("../../src/expr.yo");
+{ mm_load_file, mm_preload_prelude, mm_invalidate_document, resolve_std_path, _take_load_error } :: import("../../src/module-manager.yo");
+{ Body, Rvalue } :: import("../../src/lir/body.yo");
+{ dump_body } :: import("../../src/lir/dump.yo");
+{ LirMode, lir_set_mode, lir_keep_bodies, lir_take_bodies, lower_node } :: import("../../src/evaluator/lir-build/build.yo");
+{ Lower, Lowered, Stop, Want, set_lower_fn } :: import("../../src/evaluator/lir-build/walk.yo");
+/// The dispatch, with `opaque` for a head no family lowers yet.
+_lower_or_opaque :: (fn(lx : &mut Lower, node : &AstExpr, want : Want) -> Result(Lowered, Stop))(
+  match(
+    lower_node(lx, node, want),
+    .Ok(got) => .Ok(got),
+    .Err(stop) => match(
+      stop,
+      .Unlowered(head) => {
+        assert((head != "=") && (head != ":=") && (head != ":"), `the bind family left \`${head}\` unlowered`);
+        ty := try(lx.type_of(node));
+        none := lx.b.no_operands();
+        lx.deliver_rvalue(node, Rvalue.Opaque(node : ast_expr_id(node), ty : ty, operands : none), want)
+      },
+      .Fault(rule, what, at) => .Err(Stop.Fault(rule : rule, what : what, at : at))
+    )
+  )
+);
+/// Evaluate the program at `path` with the builder on and return the bodies
+/// it lowered.
+_lower_program :: (fn(path : &String, std_path : &String, io : Io) -> ArrayList(Body))({
+  _inv := mm_invalidate_document(path.clone());
+  lir_set_mode(LirMode.All);
+  lir_keep_bodies(true);
+  outcome := mm_load_file(path, std_path, false, io).expect("the program is not readable (the cwd must be the repo root)");
+  lir_set_mode(LirMode.Off);
+  why := match(_take_load_error(), .Some(rendered) => rendered, .None => String.new());
+  assert(outcome.ok, `${path} does not evaluate: ${why}`);
+  lir_take_bodies()
+});
+/// The dump of the last function of the program `name`: the body that
+/// starts furthest down its file.
+_dump_of :: (fn(name : &str, std_path : &String, io : Io) -> String)({
+  path := `tests/lir/dump/bind/${name}.yo`;
+  bodies := _lower_program(&path, std_path, io);
+  (mut(text) : String) = String.new();
+  (mut(row) : u32) = u32(0);
+  (mut(i) : usize) = usize(0);
+  while(i < bodies.len(), i = (i + usize(1)), {
+    at := Rc.clone(&bodies(i).key.at);
+    if(at.*.module_path.*.ends_with(&path) && (at.*.row >= row), {
+      row = at.*.row;
+      text = dump_body(&bodies(i));
+    });
+  });
+  text
+});
+test("each binding and assignment form lowers as its golden shows", {
+  std_path := resolve_std_path();
+  assert(mm_preload_prelude(&std_path, false, io).expect("the prelude is not readable"), "the prelude must load");
+  // The builder registers its dispatch with the first body it builds; the
+  // one with `opaque` replaces it after.
+  _first := _dump_of("binding", &std_path, io);
+  set_lower_fn(_lower_or_opaque);
+  names := ArrayList(&(str, static)).new();
+  names.push("binding");
+  names.push("assign-plain");
+  names.push("assign-call-place");
+  names.push("assign-in-its-right-side");
+  names.push("assign-value");
+  names.push("borrow");
+  names.push("repoint");
+  names.push("reference-result");
+  names.push("destructure");
+  (mut(wrong) : usize) = usize(0);
+  (mut(i) : usize) = usize(0);
+  while(i < names.len(), i = (i + usize(1)), {
+    name := names(i);
+    text := _dump_of(name, &std_path, io);
+    golden := match(io.await(read_to_string(Path.new(`tests/lir/dump/bind/${name}.lir`.as_str()), io)), .Ok(g) => g, .Err(_) => String.new());
+    if(text != golden, {
+      wrong = (wrong + usize(1));
+      println(`---- ${name}.lir ----\n${text}---- end ----`);
+    });
+  });
+  assert(wrong == usize(0), `${wrong} dump(s) differ from their goldens`);
+});
