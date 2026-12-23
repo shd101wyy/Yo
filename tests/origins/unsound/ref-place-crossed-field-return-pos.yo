@@ -1,0 +1,22 @@
+// expect: accept
+// VERDICTS-127 rule O, O4: a field reached through a parameter of origin `p` lies in `p`, and so does a
+// `&(&Foo, p)` parameter passed on.
+{ println } :: import("std/fmt");
+Foo :: struct(n : i32);
+W :: (fn(comptime(T) : Type, comptime(p) : Origin) -> comptime(Type))(struct(r : &(T, p)));
+wrap :: (fn(generic(T : Type, p : Origin), x : &(T, p)) -> W(T, p))(W(T, p)(r : x));
+W2 :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &(&Foo, p)));
+wrap2 :: (fn(generic(p : Origin), x : &(&Foo, p)) -> W2(p))(W2(p)(r : x));
+H :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+fld :: (fn(generic(p : Origin), x : &(H(&(Foo, p)), p)) -> W(&(Foo, p), p))(wrap(&x.v));
+on :: (fn(generic(p : Origin), x : &(&Foo, p)) -> W2(p))(wrap2(&x.*));
+main :: (fn() -> unit)({
+  a := Foo(n : i32(41));
+  h := H(&Foo)(v : &a);
+  w := fld(&h);
+  println(w.r.*.n.to_string());
+  ra := &a;
+  z := on(&ra);
+  println(z.r.*.n.to_string());
+});
+export(main);
