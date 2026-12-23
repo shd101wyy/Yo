@@ -17,6 +17,7 @@ import("std/fmt");
   ast_expr_id,
   ast_expr_to_string,
   ast_expr_is_fn_call_of,
+  note_transparent_node,
   BF_UNSAFE,
   make_err_expr
 } :: import("../../expr.yo");
@@ -115,6 +116,11 @@ evaluate_unsafe :: (
   // see the inner temp variable as if `unsafe(...)` weren't there. Reusing the
   // same ExprInfo object preserves all of it.
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &arg_info);
-  .Ok(Rc.clone(expr.*))
+  // The wrap reads as its operand from here on, for the evaluator (the node
+  // returned) and for codegen (the node recorded): whether a call returns a
+  // reference, which drops a function's tail runs, whether an await can be
+  // fused, are all read off the operand's own node.
+  note_transparent_node(ast_expr_id(expr), &evaluated_arg);
+  .Ok(evaluated_arg)
 });
 export(evaluate_unsafe);
