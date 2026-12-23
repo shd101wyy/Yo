@@ -46,9 +46,6 @@
 //!    parameters pass through in order and its head is one codegen emits
 //!    inline. A function with a run-time clause is an ordinary call, since
 //!    the clause is part of its body.
-//!
-//! `builtins` has not exported its side yet, so a wrapper and an array's
-//! index answer "unlowered" (`_lower_alias`).
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 {
@@ -63,6 +60,7 @@
   BF_DOT,
   BF_RECUR,
   BF_UNSAFE,
+  BF_YO_ARRAY_INDEX,
   BF_YO_AS,
   BK_BEGIN,
   BK_BORROW_MUT,
@@ -91,8 +89,10 @@
   dyn_type_lists_clone,
   get_all_some_types,
   type_has_no_open_some,
+  type_is_sized,
   type_is_typed_fnmut_closure,
-  type_needs_drop
+  type_needs_drop,
+  type_requires_explicit_copy
 } :: import("../../types/utils.yo");
 { trait_member_type_under_bindings } :: import("../../types/substitution.yo");
 { type_key } :: import("../../types/type-key.yo");
@@ -103,7 +103,9 @@
 { get_func_param_comptime } :: import("../types/function.yo");
 { Callee, ClosureTrait, DropWhy, FnRefId, Label, LocalKind, NO_STMT, Operand, OwnKind, PlaceId, Reason, RuntimeFn, Rvalue, Step, Stmt, StmtId, TypeArg } :: import("../../yir/body.yo");
 { place_type, sig_is_variadic, sig_params, sig_result, step_base } :: import("../../yir/place-type.yo");
+{ apply_builtin, check_bounds } :: import("./builtins.yo");
 { place_drop } :: import("./drops.yo");
+{ yir_kind_of_head } :: import("./kinds.yo");
 { Lower, Lowered, Reach, Stop, Want, head_of, lower_effect, lower_operand_before, lower_place, var_key } :: import("./walk.yo");
 // ---------------------------------------------------------------------------
 // Types
@@ -723,13 +725,85 @@ _alias_of :: (fn(value : &EvalValue, ensures(alias.is_none() || is_func_val(valu
   });
   cond((next == data.*.params.len()) => .Some(call), true => .None)
 });
-/// A call of a function that only wraps the builtin of `_builtin_call`: the
-/// operands as the wrapper takes them, then what `builtins` makes of them;
-/// for an array's `index`, the bound's check and the `index` step.
+/// The call `node` of a function that only wraps the builtin `head`, whose
+/// `head_args` arguments its body writes: the operands as the wrapper takes
+/// them, then what `builtins` makes of them (`apply_builtin`). `slots` are
+/// the wrapper's.
 ///
-/// Waits for `builtins.yo` to export `apply_builtin` and `check_bounds` (the
-/// module's head): until then such a call is not lowered.
-_lower_alias :: (fn(lx : &mut Lower, node : &AstExpr, _builtin_call : &AstExpr, ensures(lx.b.body.stmts.len() == old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop))(.Err(lx.unlowered(node)));
+/// An operator reads its operands, so where its parameter is a `&T` over a
+/// `Copy` type the argument's value is handed over and nothing is lent.
+_lower_alias :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    head : &String,
+    head_args : usize,
+    slots : &ArrayList(TypeValue),
+    args : &ArrayList(AstExpr),
+    want : Want,
+    requires(lx.scopes.len() > usize(0), slots.len() <= args.len()),
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(Lowered, Stop)
+)({
+  kind := match(yir_kind_of_head(head, head_args, false), .Ok(k) => k, .Err(_) => return(.Err(lx.unlowered(node))));
+  is_operator := match(kind, .Prim(_, _) => true, _ => false);
+  mut(taken) := ArrayList(TypeValue).with_capacity(slots.len());
+  (mut(i) : usize) = usize(0);
+  while(i < slots.len(), i = (i + usize(1)), {
+    slot := step_base(&slots(i));
+    pointee := t_slot_pointee(&slot);
+    arg_ty := try(lx.type_of(&args(i)));
+    by_value := (is_operator && t_slot_is_borrow(&slot) && !t_slot_is_mut_ref(&slot) && !t_slot_is_borrow(&step_base(&arg_ty)) && type_is_sized(&pointee) && !type_requires_explicit_copy(&pointee));
+    taken.push(if(by_value, pointee, slot));
+  });
+  mut(lends) := _no_lends();
+  operands := try(_lower_args(lx, args, &taken, &mut lends));
+  // No `call` activates a borrow here: the builtin's statement uses it.
+  _drop_activations(lx, &lends);
+  if(!lx.reachable, {
+    return(.Ok(Lowered.Never));
+  });
+  apply_builtin(lx, node, kind, &operands, want)
+});
+/// `a(i)` on an array, through the `index` or `index_mut` that wraps
+/// `__yo_array_index`: the bound's check, then the element's place. Where
+/// the node is the reference and not the element, or its slot is one, the
+/// element is lent; `result` is the method's result slot.
+_lower_array_index :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    args : &ArrayList(AstExpr),
+    result : &TypeValue,
+    want : Want,
+    requires(lx.scopes.len() > usize(0)),
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(Lowered, Stop)
+)({
+  if(args.len() != usize(2), {
+    return(.Err(lx.fault("call-arity", `an array's index takes the array and one index`, node)));
+  });
+  array := Rc.clone(&args(usize(0)));
+  array_ty := step_base(&try(lx.type_of(&array)));
+  (mut(base) : PlaceId) = try(lower_place(lx, &array));
+  if(t_slot_is_borrow(&array_ty), {
+    base = lx.b.project(base, Step.DerefRef(is_mut : t_slot_is_mut_ref(&array_ty)));
+  });
+  index := try(lower_operand_before(lx, &args(usize(1)), args, usize(2)));
+  if(!lx.reachable, {
+    return(.Ok(Lowered.Never));
+  });
+  at := try(check_bounds(lx, node, base, index));
+  element := lx.b.project(base, Step.Index(at : at));
+  node_ty := step_base(&try(lx.type_of(node)));
+  slot := step_base(result);
+  slot_wants := match(want, .Into(dest) => lx.wants_reference(node, dest), _ => false);
+  is_reference := (slot_wants || (t_slot_is_borrow(&node_ty) && !_same_type(&node_ty, &t_slot_pointee(&slot))));
+  cond(
+    is_reference => lx.deliver_rvalue(node, Rvalue.Ref(is_mut : t_slot_is_mut_ref(&slot), place : element, activation : .None), want),
+    true => .Ok(Lowered.At(place : element))
+  )
+});
 /// The call `node` of the function `value` with the run-time arguments
 /// `args`. `recorded` is the callee's type where the evaluator recorded one
 /// for the node; the function's own registered type is preferred.
@@ -745,7 +819,6 @@ _call_function :: (
     ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
   ) -> Result(Lowered, Stop)
 )({
-  match(_alias_of(value), .Some(call) => return(_lower_alias(lx, node, &call)), .None => ());
   fid := _func_id_of(value);
   registered := get_func_type(&fid);
   declared := cond(
@@ -753,6 +826,19 @@ _call_function :: (
     true => match(recorded, .Some(t) => t, .None => return(.Err(lx.fault("call-sig", `the callee has no recorded function type`, node))))
   );
   sig := try(_sig_at(lx, node, &_runtime_sig(&declared, &get_func_param_comptime(&fid)), args));
+  match(
+    _alias_of(value),
+    .Some(call) => {
+      (head, head_args) := match(&call, Rc(.FnCall(_, func, Rc(call_args), _, _)) => (ast_expr_token(func).*.value.*.clone(), call_args.len()), Rc(.Atom(_, _)) => return(.Err(lx.fault("shape", `a wrapped builtin is not a call`, node))));
+      return(
+        cond(
+          (head == BF_YO_ARRAY_INDEX) => _lower_array_index(lx, node, args, &sig.result, want),
+          true => _lower_alias(lx, node, &head, head_args, &sig.slots, args, want)
+        )
+      );
+    },
+    .None => ()
+  );
   mut(lends) := _no_lends();
   operands := try(_lower_args(lx, args, &sig.slots, &mut lends));
   base := specialized_base_of(&fid);
@@ -1213,7 +1299,10 @@ lower_call :: (
     symbol,
     .Some(name) => cond(
       // An `extern` name that is a builtin codegen emits inline.
-      is_builtin_yo_inline_function(&name) => _lower_alias(lx, node, node),
+      is_builtin_yo_inline_function(&name) => {
+        sig := try(_sig_at(lx, node, &callee_ty, &args));
+        _lower_alias(lx, node, &name, args.len(), &sig.slots, &args, want)
+      },
       true => _call_named(lx, node, &callee_ty, name, Option(String).None, &args, want)
     ),
     .None => _call_indirect(lx, node, &callee, &callee_ty, &args, want)
