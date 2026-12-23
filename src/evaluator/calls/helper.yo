@@ -136,7 +136,7 @@ pragma(Pragma.AllowUnsafe);
   is_escapable_trait,
   _is_prelude_marker_trait
 } :: import("../trait-checking.yo");
-{ is_io_async_call, is_io_await_call, is_io_state_call, is_io_spawn_call, is_io_spawn_scoped_call, is_io_task_start_call, is_scoped_join_handle_await_call, is_join_handle_await_call, is_join_handle_await_builtin, is_box_future_new_call, enter_io_async_body, leave_suspendable_body, reject_fn_pointer_future_result } :: import("../async/await-analysis.yo");
+{ is_io_async_call, is_io_await_call, is_io_spawn_call, is_io_spawn_scoped_call, is_io_task_start_call, is_scoped_join_handle_await_call, is_join_handle_await_call, is_join_handle_await_builtin, is_box_future_new_call, enter_io_async_body, leave_suspendable_body, reject_fn_pointer_future_result } :: import("../async/await-analysis.yo");
 {
   EvalValue,
   EvalValueNode,
@@ -2153,7 +2153,7 @@ check_if_function_parameter_matches_argument :: (
   );
   // Step 3: Evaluate arg with param type as expected-type hint.
   //
-  // For io.await/io.state/io.spawn/JoinHandle.await args (`skip_expected_type`),
+  // For io.await/io.spawn/JoinHandle.await args (`skip_expected_type`),
   // evaluate WITHOUT an expected type so the future arg keeps its NATURAL type
   // (e.g. `IoFuture`) rather than being coerced to the `Impl(Future(T))`
   // SomeType parameter — coercion can make synthesis unable to resolve the generic
@@ -9307,11 +9307,11 @@ try_to_call_function_with_arguments :: (
         note_io_async_body_site(expr);
         h_ag_depth = .Some(enter_io_async_body());
       });
-      // io-builtin args (io.await/io.state/io.spawn/JoinHandle.await) must be
+      // io-builtin args (io.await/io.spawn/JoinHandle.await) must be
       // evaluated WITHOUT an expected type so the future arg keeps its natural
       // type. There is no `ioBuiltin` marker, so detect the call structurally
       // here (once).
-      io_builtin_skip_expected := (is_io_await_call(expr) || is_io_state_call(expr) || is_io_task_start_call(expr) || is_join_handle_await_call(expr) || is_scoped_join_handle_await_call(expr));
+      io_builtin_skip_expected := (is_io_await_call(expr) || is_io_task_start_call(expr) || is_join_handle_await_call(expr) || is_scoped_join_handle_await_call(expr));
       // io.async params use the (per-call freshened) declared type DIRECTLY —
       // but ONLY when the call has NO Future-carrying expected type. WITH a
       // return constraint, Step-6b above pre-bound a concrete `T` into THIS
@@ -9494,11 +9494,7 @@ try_to_call_function_with_arguments :: (
                 ArgEntry(
                   value : Option(EvalValue).Some(omitted_val),
                   parameter_type : Rc.clone(ptype),
-                  // A clone, not a move: an arm that moves `ptype` while its
-                  // sibling arm keeps it and leaves through `try` drops it
-                  // twice there in a stage 1 the seed emits
-                  // (issues/fixed/2026-12-21-an-early-return-in-a-match-arm-that-keeps-a-value-a-sibling-arm-moves-drops-it-twice.md).
-                  arg_type : Rc.clone(ptype)
+                  arg_type : ptype
                 )
               );
               s7_argval_idx.push(pi);

@@ -1708,11 +1708,8 @@ _read_depfile :: (fn(path : &String, io : Io) -> Impl(Future(ArrayList(String)))
   io.async((e : Io) => {
     out := ArrayList(String).new();
     bytes_opt := e.await(_cache_read_file(owned_path.clone(), e));
-    // No consuming `match` here while `SEED_VERSION` is v0.2.73:
-    // `artifact_input_stamp` awaits this wrapper twice, and that seed's fused
-    // lowering emits such a match's C labels twice in one function
-    // (issues/fixed/2026-10-31-a-wrapper-whose-match-is-fused-at-two-awaits-redefines-its-c-labels.md).
-    text := String.from_bytes(bytes_opt.unwrap_or(ArrayList(u8).new()));
+    bytes := match(bytes_opt, .Some(b) => b, .None => return(out));
+    text := String.from_bytes(bytes);
     lines := text.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
     for(&lines, l => {
       trimmed := l.trim().to_string();
@@ -2574,13 +2571,9 @@ execute_node :: (
         match(
           ctx.*.registry.find_test(node.name.clone()),
           .None => (),
-          // Not `suite`, the wrapper's parameter: a seed without the fix of
-          // issues/fixed/2026-11-07-a-fused-await-reads-the-callers-match-binding-of-the-wrappers-name.md
-          // fuses this await and reads that parameter as this binding, which
-          // frees the binding twice (plans/backlog/SEED_VERSION_AUTOMATION.md).
-          .Some(test_suite) => {
-            description = `test ${test_suite.name}`;
-            result := try(e.await(run_test_suite(test_suite.clone(), Rc.clone(ctx), e)));
+          .Some(suite) => {
+            description = `test ${suite.name}`;
+            result := try(e.await(run_test_suite(suite.clone(), Rc.clone(ctx), e)));
             match(
               result,
               .Ok(_) => (),
@@ -2761,9 +2754,7 @@ _execute_batch :: (
     while(i < owned_batch.len(), {
       node := owned_batch(i).clone();
       blocked := owned_blocked(i);
-      // `unsafe` until `SEED_VERSION` sees an omitted default as flowable
-      // (plans/backlog/SEED_VERSION_AUTOMATION.md, D-2).
-      handles.push(unsafe(e.spawn(_execute_node_unless_blocked(node, blocked, Rc.clone(ctx), e))));
+      handles.push(e.spawn(_execute_node_unless_blocked(node, blocked, Rc.clone(ctx), e)));
       i = (i + usize(1));
     });
     // `join_all` is a future (plans/archive/ASYNC_IO_API_AUDIT.md A1): awaiting it

@@ -4,8 +4,9 @@
 
 **Status:** decided 2026-10-30 (Fable consultation #7, Q2; see
 "Verdict"). Filed 2026-10-29 on `fix/arc-unique-lock-gen-b` (Fable
-consultation #2, verdict A3, listed it as a non-blocking follow-up). The doc
-stays in `questions/` until the verdict's Generation B merges.
+consultation #2, verdict A3, listed it as a non-blocking follow-up).
+Generation B is built 2026-12-23 (branch `v0293/seed-gen-b`, on the v0.2.91
+seed): `Rc.allocator`, `Arc.allocator`, and all four fresh-cell sites.
 
 ## The question
 

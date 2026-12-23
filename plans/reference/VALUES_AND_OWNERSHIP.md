@@ -316,8 +316,9 @@ There are three kinds of type:
   unless a type opts in under `pragma(Pragma.AllowUnsafe)`.
 - **Async is single-threaded per thread.** A started task never migrates, so a task's captures need no `Send` unless it
   is spawned onto another thread.
-- **A1. A future is a move-only value** (decision 13). `io.await(f)` and `io.spawn(f)` consume `f`, and `io.state(f)`
-  borrows it. `io.await` moves the result out, so a move-only result works. A future is awaited once.
+- **A1. A future is a move-only value** (decision 13). `io.await(f)` and `io.spawn(f)` consume `f`; a
+  future has no state query, since one that has not started is cold (VERDICTS-81 Q4; a spawned task answers through
+  `JoinHandle.state()`). `io.await` moves the result out, so a move-only result works. A future is awaited once.
 - **A2. A future may borrow, and is then restricted** (decision 14). A future borrows when its body captures a
   `&`/`&mut` parameter of a non-`Copy` type (or a borrow in its capture list). A borrowing future is awaited directly
   or through `timeout` or a two-way `select` (whose own future then borrows too), and is returned only when every place

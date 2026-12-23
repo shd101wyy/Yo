@@ -134,7 +134,7 @@ assert(shared.* == i32(42), "main still sees shared value");
 
 - **`Arc.try_unwrap(h)`** 消耗该句柄：若任何线程上都没有其他句柄，返回 `.Ok(payload)`（单元被释放），否则返回 `.Err(h)`。
 - **`Arc.get_mut(&mut h)`** 在任何线程上都没有其他 `Arc` 或 `ArcWeak` 共享该单元时为 `.Some(&mut T)`，即指向单元内部的引用，否则为 `.None`；它从不克隆。即 Rust 的 `Arc::get_mut`。
-- **`Arc.make_mut(&mut h)`**（`T <: Clone`）是被写入的载荷：共享的载荷会先被克隆到只有 `h` 持有的新单元中。若只有 `ArcWeak` 句柄共享该单元，载荷会不经克隆地移到一个新单元，之后这些 `ArcWeak` 升级为 `.None`。
+- **`Arc.make_mut(&mut h)`**（`T <: Clone`）是被写入的载荷：共享的载荷会先被克隆到只有 `h` 持有的新单元中。若只有 `ArcWeak` 句柄共享该单元，载荷会不经克隆地移到一个新单元，之后这些 `ArcWeak` 升级为 `.None`。新单元与旧单元在同一个分配器中。
 
 三者都在一个原子步骤中判定唯一性（Rust 的做法：把强计数从 1 比较并交换为 0），因此另一个线程上的 `ArcWeak.upgrade` 要么发生在它之前（句柄因而算作共享），要么发现单元已被占用并返回 `.None`。
 
