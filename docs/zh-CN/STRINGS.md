@@ -515,6 +515,7 @@ r := Rc.new(String.from("yo"));
 
 ```yo
 { String } :: import("std/string");
+{ assert } :: import("std/assert");
 
 test("模板中的行尾", {
   text := `one

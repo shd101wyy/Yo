@@ -572,6 +572,7 @@ source file has CR LF line ends. A carriage return is written as the escape
 
 ```yo
 { String } :: import("std/string");
+{ assert } :: import("std/assert");
 
 test("line ends in a template", {
   text := `one
