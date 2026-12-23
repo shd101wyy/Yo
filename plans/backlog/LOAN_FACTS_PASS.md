@@ -96,7 +96,8 @@ size, not expressiveness: §8.4. What does not fit, and stays in the evaluator, 
   `YO_BORROW_FACTS` a rejection whose code the pass owns (E0910, E0911, E0912, E0923, E0942) goes through one
   function that records it for the body (code and token) and lets evaluation go on. A `grep` of those five
   constants finds about 90 sites in nine files of `src/evaluator`; the routing is B1's work (§8.4). Whether evaluation
-  always completes after a muted rejection is not known: a body that then fails is a counted skip.
+  always completes after a muted rejection was not known; it is measured in §8.1. A body that then fails is a
+  counted skip. A rejection raised where no body is open (a signature against its trait) is not recorded.
 - **A body's key** is `(function id, specialization id, the impl's generic bindings)`: one fact set per type
   instantiation, as the checker checks today. The instantiations of a generic impl's method share one function id
   (`SpecializingFunctionInfo.impl_bindings_sig`, `context.yo`). Origins are not part of a specialization's
@@ -693,11 +694,56 @@ pass's verdict differs from the checker's. A verdict is ACCEPT or the first code
   is the one it recorded under the knob (§2). Without this a pass that rejects an unsound row for an unrelated
   reason passes. Does not block B2; empty before B4.
 - `not-owned`: the checker's code, or the row's `expect`, is not one the pass owns (§6.6). Decided by the code,
-  never by hand. The body's evaluation ends at that error, so the pass has no verdict for it. Today: 85 of the 776
-  rejecting files of `tests/origins/unsound/` (E0901 32, E0909 25, E0908 9, eight other codes 19) and 13 rows of
-  `corpus.tsv`.
+  never by hand. The body's evaluation ends at that error, so the pass has no verdict for it. At 54e6b7555f: 117 of
+  the 820 rejecting files of `tests/origins/unsound/` (E0901 39, E0926 26, E0909 25, E0908 9, eight other codes 18).
+  The rows of `corpus.tsv` were 13 when this was written and were not counted again.
+- `signature` (*proposed 2026-12-24*): the check fails with an owned code and no body recorded it. Decided by the
+  knob's lines, never by hand: the error is there and its `[loan-facts]` line is not. The code alone does not
+  decide it: all 36 rows found carry E0923, which the pass owns, for an impl member's signature against its trait's
+  (O7), which it does not (§6.6). Without this kind they count as rows the pass must reject.
+- `cut-short` (*proposed 2026-12-24*): a body recorded an owned code, and a rule the pass does not own then ended
+  its evaluation, so the pass has no facts for it. Decided by the line's `skip=failed:<code>`. The row names that
+  second code. It does not block B2 and is never counted as agreement; B2 reports the number.
 
 A disagreement with no row fails the job, and so does a row whose verdicts now agree.
+
+**What is compared when a body breaks more than one owned rule** (*proposed 2026-12-24*). The checker used to stop
+at its first rejection, so a program had one code. Under the knob a body goes on, and the line lists every
+rejection in the order the checker made them: `checker=<first> pass=<code> at <token> instance=<..>
+then=<code>@<token> …`. The verdict compared is the first one, which is the code the user sees without the knob.
+That order is the evaluator's: the checks of a closure's result and of a coroutine's body run after the body's
+evaluation. The pass reports by program point, so its first can be another of the same body's codes. Such a row is
+`code`, or `site` when the codes are equal, and the `then=` entry the pass's verdict matches is its evidence. A
+verdict that matches no entry has no such evidence and is judged as a disagreement of its own.
+
+**Measured 2026-12-24** (branch `v0294/ir-routing` at bccf586ab9, on develop 177afb9393; `YO_BORROW_FACTS=1 yo
+check`, one process a file, over the 695 files of `tests/origins/unsound/` whose `expect` is an owned code):
+
+| Outcome | Files |
+| --- | --- |
+| the expected code is recorded and evaluation reaches the end | 631 |
+| it is recorded, then the check fails with another code | 28 |
+| the compiler aborts | 0 |
+| it is raised outside every body (`signature`) | 36 |
+
+So 631 of the 659 files whose rejection is in a body can be judged. The 28 were run one by one:
+
+- **19 hold a second error of their own**, which the first one hid. 17 read through an `Rc` or a `Box` without its
+  `.*` (E0623); 2 bind the result of a call that borrows no argument (E0951: `p4-0-root-moved-while-call-result-lives`,
+  `try-ref-returned`). With only that second error corrected, all 19 record the expected code and reach the end.
+  The fixtures are to be corrected, not given rows: as they are, they would not compile if the checker missed the
+  bug they hold, so the sanitizer leg of `scripts/origins-unsound.sh` could not show it either.
+- **9 are `cut-short` by E0909**, a type rule that stays in the evaluator (§6.6): five through
+  `reject_second_class_result_outliving` (`async-ref-capture-local-returned`, `closure-holder-capture-returned-over-local`,
+  `closure-ref-capture-returned-over-local`, `p4-1-returned-over-local`, `p4-1-wrapped-in-returned-closure`), three
+  through `_wall_value_slot_outside_container` (`fn-value-`, `method-` and `qualified-method-store-widen-named-holder`),
+  one through `note_second_class_binding` (`static-future-origin`). By reading, each judges the value's type, its
+  origins and its scope, and nothing the recorded rejection left half-made. No program was run that shows the E0909
+  without the owned rejection.
+
+A run of B2 checks one file a process. Checked together in one process, 11 of these files got another first code,
+with the knob and without it: a file's verdict depended on the files checked before it
+(`issues/check-of-the-tests-directory-leaks-state-between-files.md`).
 
 ### 8.2 `tests/origins/facts/DROPS.tsv`
 
@@ -716,7 +762,7 @@ row fails the job.
 | Step | Gate |
 | --- | --- |
 | B1 | The rejections of the five owned codes are routed (§2). `YO_BORROW_FACTS=1` over `./src`, `./std` (`check`), `tests/origins/**` and the language tests (`yo test`): every body lowers or is counted under a skip reason of §2; no abort of the builder or of YIR's validator (rules V1 to V7 and V9 to V11 of [`LOWERED_IR`](LOWERED_IR.md) §7: V3 is the place-type check of §4.2, and V7 holds that every `move` or `copy` the builder decides equals the evaluator's own decision for that variable, `consumed_at_token`); `tests/internal/yir-validator.test.yo` refuses one body per rule. `scripts/check-loan-facts-kinds.sh` green. At most 5% of user CPU on `check ./src` with the knob on; nothing measurable with it off. The line count of §8.4 |
-| B2 | Over every file of `tests/origins/unsound/` (1,237 today: 461 accepted, 691 rejected with an owned code, 85 `not-owned`), the rows of `tests/origins/corpus.tsv` (158), the rustc twins (86) and the G6, G7, C6 and C16 rows of `tests/generators/corpus.tsv`: for an accepted row and a row with an owned code the pass's verdict equals the row's `expect`, **or the row is in `DISAGREEMENTS.tsv` as `precision`, `code` or `site`**. The ruling's gate said "equals `expect`" alone; the rows it wants accepted (`a2`, `a3`, `a7`, `e1`) expect a rejection today, and 85 files expect a code the pass does not own. No row of another kind is open. **The ablation run:** with each of H1 to H4, R1, C2, N1 to N4, rules 3 and 4, G6, the old value's save and the slot's merge (§5.6) switched off in turn, at least one row changes verdict; a rule no row needs is reported and gets a row before B3 (`tests/generators/model.yo` does this for three rules already) |
+| B2 | Over every file of `tests/origins/unsound/` (1,293 at 54e6b7555f: 473 accepted, 703 rejected with an owned code, 117 `not-owned`; of the owned ones the `signature` and `cut-short` rows of §8.1 have no verdict of the pass), the rows of `tests/origins/corpus.tsv` (158), the rustc twins (86) and the G6, G7, C6 and C16 rows of `tests/generators/corpus.tsv`: for an accepted row and a row with an owned code the pass's verdict equals the row's `expect`, **or the row is in `DISAGREEMENTS.tsv` as `precision`, `code` or `site`**. The ruling's gate said "equals `expect`" alone; the rows it wants accepted (`a2`, `a3`, `a7`, `e1`) expect a rejection today, and 85 files expect a code the pass does not own. No row of another kind is open. **The ablation run:** with each of H1 to H4, R1, C2, N1 to N4, rules 3 and 4, G6, the old value's save and the slot's merge (§5.6) switched off in turn, at least one row changes verdict; a rule no row needs is reported and gets a row before B3 (`tests/generators/model.yo` does this for three rules already) |
 | B3 | As the ruling has it: 14 nights over `./src`, `./std`, the language tests and G-D's programs; both ledgers with no unexplained line. *Amended 2026-12-23 ([`LOWERED_IR`](LOWERED_IR.md) §14.5, §14.6):* the second opinion and the drop comparison are jobs of every develop battery from v0.2.95, and what B4 reads is 20 consecutive batteries that span at least 4 days. Develop takes 15 to 40 merges a day, so the batteries see more different inputs than 14 nights of one tree did |
 | B4 (added 2026-12-23) | The pass decides and the checker's tables, look-ahead, loop replay and pins are deleted, in v0.2.96. B2's gate and its ablation hold. `DISAGREEMENTS.tsv` has no open row of kind `hole`, `pass-bug`, `facts-wrong` or `design`, and no `code` or `site` row. Every S1 that §12 made wait has its row in `tests/origins/unsound/` and the pass rejects it. G-A to G-D are green, `a2`, `a3`, `a7` and `e1` are accepted, the `polonius` rows still are. All of that on 20 consecutive develop batteries over at least 4 days. The pass's errors carry the notes the CLI goldens have today (the `site` rows being empty is what shows it). The ruling's cost rule stands: above 10% of `check ./src` the pass stays a CI job. `src/` and `std/` hold no program that only the pass accepts until v0.2.96 is the seed |
 
@@ -778,7 +824,9 @@ freed memory; this lane did not repeat the sanitizer runs); every program of row
   cell, which is an equality again. That is an argument by hand, not Polonius's or Rattle's. If B2 finds a
   program where a class is emptied while a dead member's view is read later, equalities lose the kill, and
   `a7`-shaped programs with a `&mut`-lent holder stay rejected: a loss of precision, not a reason to stop.
-- **Evaluation after a muted rejection** (§2) is untested. The checker's code after a raise site was written
+- **Evaluation after a muted rejection** (§2) was untested; *measured 2026-12-24 over the rejecting fixtures
+  (§8.1): no abort, and 9 bodies cut short after the fixtures' own errors are corrected. `./src` and `./std`
+  compile, so no concrete body there is rejected and they say nothing about it.* The checker's code after a raise site was written
   knowing the body had ended; some of it may read state the rejection left half-made. A body that fails then is a
   skip, and too many skips make B2's gate say little. This is the main risk the review's corrections add.
 - **The size** (§8.4): the estimate's upper half is over the ruling's limit.
@@ -812,7 +860,7 @@ The adviser's review accepted this design with twelve corrections. Each was chec
 | 5 | G6 also forbids a reborrow through a `&mut` capture; the lazy pass checks every rule | §5.5, §5.2 |
 | 6 | one atom `r` has three readings and `r.*` is rewritten to it; four more tables; a place-type check | §4.1, §4.2 |
 | 7 | a rejection is an `.Err`, so the hook never sees a rejected body: record and go on, under the knob | §2, B1's gate, §8.4. Refined: the routed sites are counted in B1's size, beside the builder's lines and not inside its 8,000 |
-| 8 | a `not-owned` ledger kind, decided by the code; E0908 stays in the evaluator | §8.1, §6.6 |
+| 8 | a `not-owned` ledger kind, decided by the code; E0908 stays in the evaluator. *Proposed 2026-12-24: `signature` and `cut-short` beside it, decided by the knob's lines* | §8.1, §6.6 |
 | 9 | a literal's body is lowered when its capture record exists; the key carries the impl's bindings | §2 |
 | 10 | per arm: test, bindings, guard, `branch` | §4.5 |
 | 11 | B2 compares the site too, and an ablation run shows each rule is needed | §8.1 (`site`), §8.3 |
