@@ -98,12 +98,14 @@ _turn :: (fn(n : &mut i32, io : Io) -> unit)({
   io.await(yield_now(io));
   n.* = (n.* + i32(1));
 });
-// No `Io` fits in an `i32`, so a call that lends one stores the `Io` nowhere
-// (issues/fixed/2026-12-23-an-io-passed-beside-a-global-counter-is-refused-as-if-stored-in-it.md).
-test("an Io is passed beside a `&mut` to a module-level number", {
-  _turn(&mut g_turns, io);
-  _turn(&mut g_turns, io);
-  assert(g_turns == i32(2), "both turns counted");
+// No `Io` fits in an `i32`, so the flow rule has nothing to say about it, and
+// the lend itself is what is refused
+// (issues/fixed/2026-12-23-an-io-passed-beside-a-global-counter-is-reported-as-stored-in-it.md).
+test("an Io passed beside a `&mut` to a module-level number is no store of the Io", {
+  comptime_expect_error(_turn(&mut g_turns, io), "no run-time borrow flag");
+  mut(turns) := i32(0);
+  _turn(&mut turns, io);
+  assert(turns == i32(1), "a local counter is lent beside the Io");
 });
 mut(g_kept_io) := Option(Io).None;
 _keep_io :: (fn(into : &mut Option(Io), io : Io) -> unit)({
