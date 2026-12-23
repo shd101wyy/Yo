@@ -14,7 +14,7 @@
 //! `check_place_type` compares each lowered place with the node's
 //! `ExprInfo.ty`: a wrong reading fails closed.
 { AstExpr, ast_expr_id, ast_expr_token } :: import("../../expr.yo");
-{ is_reference_self_place, is_mut_global } :: import("../../expr-info.yo");
+{ is_reference_self_place, is_mut_global, expr_info_converted_runtime_type } :: import("../../expr-info.yo");
 { Variable, variable_slot_type } :: import("../../env.yo");
 { TypeValue, t_slot_is_mut_ref } :: import("../../types/definitions.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
@@ -41,14 +41,18 @@ local_of_variable :: (
   kind := if(is_mut_global(&v.*.*.token.*.module_path.*, &v.*.*.name), LocalKind.GlobalMut, LocalKind.Global);
   lx.declare(v, kind)
 });
-/// The constant of a node whose value the evaluator knows: its type is the
-/// node's and its text the value's, as diagnostics print it.
+/// The constant of a node whose value the evaluator knows: its text is the
+/// value's, as diagnostics print it, and its type the run-time type the
+/// evaluator converted the node to (`(z : i32) = 5` records `i32` for the
+/// `comptime_int` literal), else the node's. A constant still typed at
+/// compile time takes the type of the slot it is stored in (`deliver`).
 lower_const :: (
   fn(lx : &mut Lower, node : &AstExpr, ensures(match(&r, .Ok(got) => match(got, .Value(_) => true, _ => false), .Err(_) => true))) -> (r : Result(Lowered, Stop))
 )({
   info := try(lx.info(node));
   text := match(info.value(), .Some(v) => value_to_string(&v), .None => return(.Err(lx.fault("no-value", `a constant was asked of a node with no known value`, node))));
-  .Ok(Lowered.Value(operand : Operand.Const(id : lx.b.add_const(ast_expr_id(node), &info.ty(), text))))
+  ty := match(expr_info_converted_runtime_type(&info), .Some(converted) => converted, .None => info.ty());
+  .Ok(Lowered.Value(operand : Operand.Const(id : lx.b.add_const(ast_expr_id(node), &ty, text))))
 });
 /// An identifier: the place of its local, in the reading the records give
 /// the node (the module's head). An identifier whose variable has no local
@@ -110,8 +114,8 @@ field_index :: (
     _ => return(Option(u32).None)
   );
   (mut(i) : usize) = usize(0);
-  while(i < labels.len(), i = (i + usize(1)), {
-    if(labels(i) == label.*, {
+  while(i < labels.*.items.len(), i = (i + usize(1)), {
+    if(labels.*.items(i) == label.*, {
       return(Option(u32).Some(u32(i)));
     });
   });

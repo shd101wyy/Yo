@@ -471,6 +471,13 @@ _build :: (
   );
   mut(lx) := Lower.new(spec.clone(), infos, &result_ty);
   try(_declare_params(&mut lx));
+  match(
+    &spec.captures_ty,
+    .Some(captures_ty) => {
+      _c := try(lx.declare_captures(captures_ty, &ast_expr_token(&spec.root)));
+    },
+    .None => ()
+  );
   try(lx.signature_done());
   root := Rc.clone(spec.root);
   dest := lx.result_place();
@@ -533,7 +540,7 @@ _name_in :: (fn(e : &AstExpr, target : ExprId, prefix : &String, ensures(match(&
   match(
     e,
     Rc(.Atom(_, _)) => .None,
-    Rc(.FnCall(_, func, args, _, _)) => {
+    Rc(.FnCall(_, func, Rc(args), _, _)) => {
       head := match(func, Rc(.Atom(_, tok)) => tok.*.*.value.*.clone(), Rc(.FnCall(_, _, _, _, _)) => String.new());
       first := if(args.len() > usize(0), match(&args(usize(0)), Rc(.Atom(_, tok)) => tok.*.*.value.*.clone(), Rc(.FnCall(_, _, _, _, _)) => String.new()), String.new());
       binds := ((args.len() == usize(2)) && ((head == "::") || (head == ":=") || (head == ":")));
