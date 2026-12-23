@@ -157,7 +157,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../builtins/contracts.yo");
 { in_suspendable_body, splice_yields_checks, yields_body_ends_in_gen, coro_body_call } :: import("../builtins/gen.yo");
 { get_all_some_types, is_static_view_slot, type_needs_drop, type_contains_some_type_deep, type_is_bitwise_copy, mark_fnmut_capture_struct } :: import("../../types/utils.yo");
-{ attach_temp_variable_to_expr, local_borrow_place_of, access_expr, LocalBorrowAccess, set_closure_writes_captures, BorrowCaptureOuter, note_borrow_capture_outer, note_param_capture, note_capture_unnamed, unnamed_held_by, param_part_slot, apply_capture_store_joins, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, variable_is_reference_binding, deref_rule_applies, reject_reference_without_deref, is_reference_deref_site, is_valid_variable_name, require_expr_not_consumed, transfer_value_into, reject_second_class_return, capture_place_crosses_cell, reject_bare_callable_result, projection_body_mismatch_message, reject_closure_literal_into_dyn_fn, place_require_mut, audit_copies_enabled, set_expr_as_consumed } :: import("../utils.yo");
+{ attach_temp_variable_to_expr, local_borrow_place_of, access_expr, LocalBorrowAccess, set_closure_writes_captures, BorrowCaptureOuter, note_borrow_capture_outer, note_param_capture, param_part_slot, apply_capture_store_joins, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, variable_is_reference_binding, deref_rule_applies, reject_reference_without_deref, is_reference_deref_site, is_valid_variable_name, require_expr_not_consumed, transfer_value_into, reject_second_class_return, capture_place_crosses_cell, reject_bare_callable_result, projection_body_mismatch_message, reject_closure_literal_into_dyn_fn, place_require_mut, audit_copies_enabled, set_expr_as_consumed } :: import("../utils.yo");
 { CaptureBorrow, collect_type_borrows, register_capture_borrows, fn_param_is_ptr_borrow, reject_origin_carrying_signature } :: import("../../types/utils.yo");
 { OriginRootPlace, origin_of, variable_holder_roots, reference_binding_referents, binder_read_mark, binder_read_clear, reference_binding_read_type, type_holds_closure_loans } :: import("../utils.yo");
 { type_carries_origin, is_dyn_fn_slot, is_future_value_type } :: import("../../types/utils.yo");
@@ -829,9 +829,7 @@ _CapListEntry :: struct(
   /// whose pointer field points at what `y` refers to).
   uses_origin_borrows : bool,
   /// The held slot of the parameter the entry copies (`{ b }`, `{ c : b }`).
-  param_slot : Option(TypeValue),
-  /// What the entry holds that has no name, where it copies no parameter.
-  unnamed : Option(OriginRootPlace)
+  param_slot : Option(TypeValue)
 );
 derive(_CapListEntry, Clone);
 _cap_list_error :: (fn(ctx : &EvalContext, tok : &Token, msg : &String) -> Result(unit, AnyError))(
@@ -1136,8 +1134,7 @@ _evaluate_capture_list :: (
           ),
           origin_borrows : reborrow_borrows,
           uses_origin_borrows : is_reborrow,
-          param_slot : Option(TypeValue).None,
-          unnamed : unnamed_held_by(&ev_place, env, ctx)
+          param_slot : Option(TypeValue).None
         )
       );
     }, if(ref_copy_var.is_some(), {
@@ -1178,8 +1175,7 @@ _evaluate_capture_list :: (
           outer : Option(BorrowCaptureOuter).None,
           origin_borrows : ref_borrows,
           uses_origin_borrows : true,
-          param_slot : entry_param_slot,
-          unnamed : if(entry_param_slot.is_some(), Option(OriginRootPlace).None, unnamed_held_by(&ev_ref, env, ctx))
+          param_slot : entry_param_slot
         )
       );
     }, {
@@ -1224,8 +1220,7 @@ _evaluate_capture_list :: (
           outer : Option(BorrowCaptureOuter).None,
           origin_borrows : val_borrows,
           uses_origin_borrows : false,
-          param_slot : entry_param_slot,
-          unnamed : if(entry_param_slot.is_some(), Option(OriginRootPlace).None, unnamed_held_by(&ev_val, env, ctx))
+          param_slot : entry_param_slot
         )
       );
     }));
@@ -1788,7 +1783,6 @@ evaluate_anonymous_function_implementation :: (
             ce_v,
             .Some(cv) => {
               match(&ce.param_slot, .Some(ps) => note_param_capture(cv.*.id(), ps), .None => ());
-              match(&ce.unnamed, .Some(cu) => note_capture_unnamed(cv.*.id(), cu), .None => ());
               if(ce.is_borrow, {
                 variable_set_is_ref(&cv, true);
                 // The capture's mode is the one written: `rx : &x` reads as
