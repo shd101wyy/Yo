@@ -187,7 +187,7 @@ Pointer arithmetic uses methods — `p.add(n)`, `p.sub(n)`, `p.offset_from(q)` �
 
 test("Pointer arithmetic", {
   x := 12;
-  p := addr_of(x);
+  p := unsafe(addr_of(x));
 
   // Addition and subtraction (require unsafe — could produce
   // out-of-bounds addresses):

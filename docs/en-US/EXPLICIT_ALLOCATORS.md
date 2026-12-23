@@ -642,39 +642,39 @@ impl(
   LiveCount,
   GlobalAlloc(
     alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)({
-      block := SystemAlloc.alloc(addr_of(System), size, align);
+      block := SystemAlloc.alloc(unsafe(addr_of(System)), size, align);
       if(block.is_some(), {
-        _old := atomic_fetch_add_size_t(addr_of(state.*.blocks), usize(1), memory_order_relaxed);
+        _old := unsafe(atomic_fetch_add_size_t(addr_of(state.*.blocks), usize(1), memory_order_relaxed));
       });
       block
     }),
     realloc : (fn(state : *Self, ptr : ?*void, new_size : usize, align : usize) -> ?*void)({
-      grown := SystemAlloc.realloc(addr_of(System), ptr, new_size, align);
+      grown := SystemAlloc.realloc(unsafe(addr_of(System)), ptr, new_size, align);
       // A `realloc` of `.None` is an `alloc`.
       if(ptr.is_none() && grown.is_some(), {
-        _old := atomic_fetch_add_size_t(addr_of(state.*.blocks), usize(1), memory_order_relaxed);
+        _old := unsafe(atomic_fetch_add_size_t(addr_of(state.*.blocks), usize(1), memory_order_relaxed));
       });
       grown
     }),
     free : (fn(state : *Self, ptr : ?*void, align : usize) -> unit)({
       if(ptr.is_some(), {
-        _old := atomic_fetch_sub_size_t(addr_of(state.*.blocks), usize(1), memory_order_relaxed);
+        _old := unsafe(atomic_fetch_sub_size_t(addr_of(state.*.blocks), usize(1), memory_order_relaxed));
       });
-      SystemAlloc.free(addr_of(System), ptr, align);
+      SystemAlloc.free(unsafe(addr_of(System)), ptr, align);
     })
   ),
-  live : (fn(state : *Self) -> usize)(atomic_load_size_t(addr_of(state.*.blocks), memory_order_relaxed))
+  live : (fn(state : *Self) -> usize)(unsafe(atomic_load_size_t(addr_of(state.*.blocks), memory_order_relaxed)))
 );
 
 global_allocator :: LiveCount(blocks : atomic_size_t(usize(0)));
 
 main :: (fn() -> unit)({
-  before := LiveCount.live(addr_of(global_allocator));
+  before := unsafe(LiveCount.live(addr_of(global_allocator)));
   {
     s := `${i32(6) * i32(7)}`;
     consume(s);
   };
-  after := LiveCount.live(addr_of(global_allocator));
+  after := unsafe(LiveCount.live(addr_of(global_allocator)));
   println(`balanced: ${before == after}`);
 });
 export(main);
@@ -730,12 +730,12 @@ heap, over one region the root module owns:
 
 HEAP_BYTES :: (usize(256) * usize(1024));
 _HEAP :: Array(u8, HEAP_BYTES).comptime_fill(u8(0));
-global_allocator :: Tlsf(addr_of(_HEAP), report_at_exit : true);
+global_allocator :: unsafe(Tlsf(addr_of(_HEAP), report_at_exit : true));
 
 main :: (fn() -> unit)({
   s := `${i32(6) * i32(7)}`;
   println(&s);
-  n := TlsfAlloc(HEAP_BYTES).live_blocks(addr_of(global_allocator));
+  n := unsafe(TlsfAlloc(HEAP_BYTES).live_blocks(addr_of(global_allocator)));
   println(`live: ${n} blocks`);
 });
 export(main);
@@ -779,12 +779,12 @@ Checks and counts over any global allocator:
 global_allocator :: Debug(System, report_at_exit : true);
 
 main :: (fn() -> unit)({
-  before := DebugAlloc(SystemAlloc).live_blocks(addr_of(global_allocator));
+  before := unsafe(DebugAlloc(SystemAlloc).live_blocks(addr_of(global_allocator)));
   {
     s := `${i32(6) * i32(7)}`;
     println(&s);
   };
-  after := DebugAlloc(SystemAlloc).live_blocks(addr_of(global_allocator));
+  after := unsafe(DebugAlloc(SystemAlloc).live_blocks(addr_of(global_allocator)));
   println(`balanced: ${before == after}`);
 });
 export(main);
@@ -916,7 +916,7 @@ impl(
         .Some(q) => {
           n := cond((old_size < new_size) => old_size, true => new_size);
           unsafe(memcpy(q, ptr.unwrap(), n));
-          GlobalAllocator.aligned_free(ptr, align);
+          unsafe(GlobalAllocator.aligned_free(ptr, align));
           .Some(q)
         },
         .None => .None
@@ -924,14 +924,14 @@ impl(
     ),
     free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)({
       unsafe(state.*.frees = (state.*.frees + usize(1)));
-      GlobalAllocator.aligned_free(ptr, align);
+      unsafe(GlobalAllocator.aligned_free(ptr, align));
     })
   )
 );
 
 main :: (fn() -> unit)({
   mut(counts) := Counts(allocs : usize(0), frees : usize(0));
-  a := Allocator.from_raw(addr_of(counts));
+  a := unsafe(Allocator.from_raw(addr_of(counts)));
   {
     p := Rc.new(Point(x : i32(3), y : i32(4)), alloc : .Some(a));
     println(`${p.*.x}`);
@@ -988,8 +988,8 @@ two_nodes :: (fn() -> Result(unit, AllocError))({
   b := try(pool.create(Node(value : i64(2), next : .Some((*void)(a)))));
   full := pool.create(Node(value : i64(3), next : .None));
   println(`${full.is_err()} ${pool.live()}`); // true 2
-  pool.destroy(b);
-  pool.destroy(a);
+  unsafe(pool.destroy(b));
+  unsafe(pool.destroy(a));
   .Ok(())
 });
 
