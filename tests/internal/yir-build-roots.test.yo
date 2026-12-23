@@ -1,0 +1,136 @@
+//! The lowering of what a program runs outside its functions
+//! (`src/evaluator/yir-build/roots.yo`): module-level initializers, `test`
+//! bodies, and the operand `static`.
+//!
+//! Each program of `tests/yir/dump/roots/` is evaluated in this process with
+//! the builder on. The dumps of its bodies, in the order they were lowered,
+//! are compared with the golden beside it (`<name>.yir`). A golden is
+//! changed by hand from what a failing run prints, after reading it.
+//!
+//! A head of a family that is not written yet is lowered to `opaque` here,
+//! so that this family's statements can be seen around it.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Path } :: import("std/path");
+{ read_to_string } :: import("std/fs/file");
+{ println } :: import("std/fmt");
+{ assert } :: import("std/assert");
+{ AstExpr, ast_expr_id } :: import("../../src/expr.yo");
+{ mm_load_file, mm_preload_prelude, mm_invalidate_document, resolve_std_path, _take_load_error } :: import("../../src/module-manager.yo");
+{ Body, Rvalue, token_position } :: import("../../src/yir/body.yo");
+{ dump_body } :: import("../../src/yir/dump.yo");
+{ YirMode, yir_set_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults, lower_node } :: import("../../src/evaluator/yir-build/build.yo");
+{ Lower, Lowered, Stop, Want, set_lower_fn } :: import("../../src/evaluator/yir-build/walk.yo");
+/// The dispatch, with `opaque` for a head no family lowers yet.
+_lower_or_opaque :: (fn(lx : &mut Lower, node : &AstExpr, want : Want) -> Result(Lowered, Stop))(
+  match(
+    lower_node(lx, node, want),
+    .Ok(got) => .Ok(got),
+    .Err(stop) => match(
+      stop,
+      .Unlowered(_) => {
+        ty := try(lx.type_of(node));
+        none := lx.b.no_operands();
+        lx.deliver_rvalue(node, Rvalue.Opaque(node : ast_expr_id(node), ty : ty, operands : none), want)
+      },
+      .Fault(rule, what, at) => .Err(Stop.Fault(rule : rule, what : what, at : at))
+    )
+  )
+);
+/// What a program left: the dumps of its own bodies in the order they were
+/// lowered, their number, and the fault lines of the run.
+_Run :: struct(dumps : String, bodies : usize, faults : ArrayList(String));
+/// Evaluate the program `name` with the builder on.
+_run :: (fn(name : &str, std_path : &String, io : Io) -> _Run)({
+  path := `tests/yir/dump/roots/${name}.yo`;
+  _inv := mm_invalidate_document(path.clone());
+  _b := yir_take_bodies();
+  _f := yir_take_faults();
+  yir_set_mode(YirMode.All);
+  yir_keep_bodies(true);
+  outcome := mm_load_file(&path, std_path, false, io).expect("the program is not readable (the cwd must be the repo root)");
+  yir_set_mode(YirMode.Off);
+  why := match(_take_load_error(), .Some(rendered) => rendered, .None => String.new());
+  assert(outcome.ok, `${path} does not evaluate: ${why}`);
+  all := yir_take_bodies();
+  mut(dumps) := String.new();
+  (mut(n) : usize) = usize(0);
+  (mut(i) : usize) = usize(0);
+  while(i < all.len(), i = (i + usize(1)), {
+    if(token_position(&all(i).key.at).find(&path).is_some(), {
+      dumps.push_str(dump_body(&all(i)).as_str());
+      n = (n + usize(1));
+    });
+  });
+  _Run(dumps : dumps, bodies : n, faults : yir_take_faults())
+});
+/// Print the faults of a run and return their number.
+_faults :: (fn(run : &_Run) -> usize)({
+  (mut(i) : usize) = usize(0);
+  while(i < run.faults.len(), i = (i + usize(1)), {
+    println(&run.faults(i));
+  });
+  run.faults.len()
+});
+/// Whether the program `name` lowers with no fault to the dumps of its
+/// golden; the dumps are printed when they differ.
+_matches_golden :: (fn(name : &str, std_path : &String, io : Io) -> bool)({
+  run := _run(name, std_path, io);
+  golden_path := `tests/yir/dump/roots/${name}.yir`;
+  golden := io.await(read_to_string(Path.new(golden_path.as_str()), io)).unwrap_or(String.new());
+  if(run.dumps != golden, {
+    println(`---- ${name}.yir ----\n${run.dumps}---- end ----`);
+  });
+  (run.dumps == golden) && (_faults(&run) == usize(0))
+});
+/// Load the prelude, and lower the program `static` once so that the
+/// builder has registered its dispatch; then replace that with the one that
+/// has `opaque`. Returns the path of the standard library.
+_ready :: (fn(io : Io) -> String)({
+  std_path := resolve_std_path();
+  assert(mm_preload_prelude(&std_path, false, io).expect("the prelude is not readable"), "the prelude must load");
+  first := _run("static", &std_path, io);
+  assert(first.bodies > usize(0), "no body was lowered");
+  set_lower_fn(_lower_or_opaque);
+  std_path
+});
+
+test("yir build, roots: an initializer, a static and a test body lower as their goldens show", {
+  std_path := _ready(io);
+  (mut(wrong) : usize) = usize(0);
+  mut(names) := ArrayList(&(str, static)).new();
+  names.push("static");
+  names.push("init");
+  names.push("init-call");
+  names.push("init-assign");
+  names.push("test-body");
+  (mut(i) : usize) = usize(0);
+  while(i < names.len(), i = (i + usize(1)), {
+    if(!_matches_golden(names(i), &std_path, io), {
+      wrong = (wrong + usize(1));
+    });
+  });
+  assert(wrong == usize(0), `${wrong} program(s) differ from their goldens`);
+});
+test("yir build, roots: a module of declarations has no initializer and no fault", {
+  std_path := _ready(io);
+  run := _run("declarations", &std_path, io);
+  assert(_faults(&run) == usize(0), "a declaration was taken for a statement that runs");
+  assert(run.dumps.find("kind=init").is_none(), "a declaration was lowered as an initializer");
+});
+test("yir build, roots: a top-level statement that never runs is a fault", {
+  std_path := _ready(io);
+  run := _run("lost", &std_path, io);
+  (mut(lost) : usize) = usize(0);
+  (mut(i) : usize) = usize(0);
+  while(i < run.faults.len(), i = (i + usize(1)), {
+    if(run.faults(i).find("fault module-statement").is_some(), {
+      lost = (lost + usize(1));
+    });
+  });
+  if((lost != usize(5)) || (run.faults.len() != usize(5)), {
+    _n := _faults(&run);
+  });
+  assert(run.faults.len() == usize(5), "the five statements are not the run's only faults");
+  assert(lost == usize(5), "a statement that never runs was not reported");
+});
