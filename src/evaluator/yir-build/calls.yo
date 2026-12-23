@@ -21,7 +21,8 @@
 //! **What the callee is**, asked in this order (`lower_call`): an index
 //! through a recorded method; `clone_into` or a method slot of a `Dyn`; the
 //! method the evaluator recorded for the node; a function the callee's node
-//! evaluated to; `recur`; a closure; an `extern`; a function value.
+//! evaluated to; `recur`; a closure; an `extern`; a function value. A counted
+//! cell's constructor comes under its own reach and is a call of the run time.
 //!
 //! **A result that is a reference** is stored in a temporary `t`. Where the
 //! node is typed as the place, the call names `t.*`; where it is typed as
@@ -54,6 +55,7 @@
   ast_expr_id,
   ast_expr_is_address_of_call,
   ast_expr_is_atom,
+  ast_expr_is_fn_call,
   ast_expr_is_fn_call_of,
   ast_expr_token,
   ast_rewritten_node,
@@ -62,7 +64,8 @@
   BF_UNSAFE,
   BF_YO_AS,
   BK_BEGIN,
-  BK_BORROW_MUT
+  BK_BORROW_MUT,
+  BK_YO_ATOMIC_CELL
 } :: import("../../expr.yo");
 {
   ExprInfo,
@@ -94,7 +97,7 @@
 { specialized_base_of } :: import("../builtins/contracts.yo");
 { type_implements_future } :: import("../trait-checking.yo");
 { get_func_param_comptime } :: import("../types/function.yo");
-{ Callee, ClosureTrait, DropWhy, FnRefId, Label, LocalKind, NO_STMT, Operand, OwnKind, PlaceId, Reason, Rvalue, Step, Stmt, StmtId } :: import("../../yir/body.yo");
+{ Callee, ClosureTrait, DropWhy, FnRefId, Label, LocalKind, NO_STMT, Operand, OwnKind, PlaceId, Reason, RuntimeFn, Rvalue, Step, Stmt, StmtId } :: import("../../yir/body.yo");
 { place_type, sig_is_variadic, sig_params, sig_result, step_base } :: import("../../yir/place-type.yo");
 { place_drop } :: import("./drops.yo");
 { Lower, Lowered, Reach, Stop, Want, head_of, lower_effect, lower_operand_before, lower_place, var_key } :: import("./walk.yo");
@@ -144,7 +147,7 @@ _sig_at :: (
       });
       seen := try(lx.type_of(&args(slots.len())));
       slots.push(_closed_slot(&all(i), &seen));
-      match(labels.get(i).cloned(), .Some(l) => kept_labels.push(l), .None => ());
+      match(labels.get(i), .Some(l) => kept_labels.push(l), .None => ());
     });
   });
   if((slots.len() < args.len()) && !sig_is_variadic(declared), {
@@ -203,14 +206,11 @@ _lend :: (
     return(.Ok(Operand.Copy(place : at)));
   });
   label := match(
-    lends.activation,
-    .Some(l) => l,
-    .None => {
-      made := lx.b.new_label();
-      lends.activation = Option(Label).Some(made);
-      made
-    }
+    &lends.activation,
+    .Some(l) => l.*,
+    .None => lx.b.new_label()
   );
+  lends.activation = Option(Label).Some(label);
   s := lx.assign(at, Rvalue.Ref(is_mut : true, place : place, activation : .Some(label)), p);
   if(s != NO_STMT, {
     lends.refs.push(s);
@@ -281,12 +281,17 @@ _lower_ref_arg :: (
   // A constant the program names has one address: a static object.
   named := (ast_expr_is_atom(&arg) && !is_mut && !type_needs_drop(&arg_ty));
   match(
-    (known, info.source_variable()),
-    (.Some(value), .Some(v)) => if(named && !lx.has_local(&v), {
-      ref_ty := t_reference(&pointee, false);
-      return(.Ok(Operand.Static(id : lx.b.add_static(var_key(&v), &ref_ty, value_to_string(&value)))));
-    }),
-    _ => ()
+    known,
+    .Some(value) => match(
+      info.source_variable(),
+      .Some(v) => if(named && !lx.has_local(&v), {
+        ref_ty := t_reference(&pointee, false);
+        sid := lx.b.add_static(var_key(&v), &ref_ty, value_to_string(&value));
+        return(.Ok(Operand.Static(id : sid)));
+      }),
+      .None => ()
+    ),
+    .None => ()
   );
   // An untyped number is a constant of the slot's type.
   if(is_comptime_int_type(&arg_ty) || is_comptime_float_type(&arg_ty), {
@@ -324,7 +329,7 @@ _lower_args :: (
     if(i >= slots.len(), {
       operand := try(lower_operand_before(lx, &args(i), args, i + usize(1)));
       operands.push(operand);
-      continue();
+      continue;
     });
     slot := step_base(&slots(i));
     arg_ty := try(lx.type_of(&args(i)));
@@ -434,15 +439,11 @@ _release_callee :: (
       match(
         &release,
         // `__yo_drop(f)`, or `f._free_consumed()` for a `Box(Dyn(FnOnce(…)))`.
-        Rc(.FnCall(_, func, _, _, _)) => if(
-          ast_expr_is_atom(func),
-          {
-            _placed := try(place_drop(lx, &release, DropWhy.Consume, Reason.DropStmt, node));
-          },
-          {
-            try(lower_effect(lx, &release));
-          }
-        ),
+        Rc(.FnCall(_, func, _, _, _)) => if(ast_expr_is_atom(func), {
+          _placed := try(place_drop(lx, &release, DropWhy.Consume, Reason.DropStmt, node));
+        }, {
+          try(lower_effect(lx, &release));
+        }),
         Rc(.Atom(_, _)) => return(.Err(lx.fault("drop-target", `the release of a called closure is not a call`, node)))
       );
     });
@@ -522,7 +523,7 @@ _without_unsafe :: (fn(e : &AstExpr, ensures(!ast_expr_is_atom(e) || ast_expr_is
 /// The builtin's call in the body of `value` when `value` only wraps one
 /// (the module's head, point 3): the same test as codegen's
 /// `is_function_value_with_only_builtin_yo_inline_function_call`.
-_alias_of :: (fn(value : &EvalValue, ensures(call.is_none() || is_func_val(value))) -> (call : Option(AstExpr)))({
+_alias_of :: (fn(value : &EvalValue, ensures(alias.is_none() || is_func_val(value))) -> (alias : Option(AstExpr)))({
   data := match(value, Rc(.FuncVal(d, _)) => Rc.clone(d), _ => return(.None));
   outer := _without_unsafe(&data.*.*.body);
   call := match(
@@ -810,9 +811,13 @@ _closure_sig_of :: (fn(lx : &Lower, callee : &AstExpr, ty : &TypeValue, ensures(
     )
   );
   match(
-    (slot_name, &declared),
-    (.Some(name), Rc(.FnTraitT({ call_param_labels : labels, call_param_types : slots, call_result : result }))) => .Some(Rc.new(TypeValueNode.FnTraitT(name, Rc.clone(labels), Rc.clone(slots), Rc.clone(result), no_labels(), no_types()))),
-    _ => .Some(declared)
+    slot_name,
+    .Some(name) => match(
+      &declared,
+      Rc(.FnTraitT({ call_param_labels : labels, call_param_types : slots, call_result : result })) => .Some(Rc.new(TypeValueNode.FnTraitT(name, Rc.clone(labels), Rc.clone(slots), Rc.clone(result), no_labels(), no_types()))),
+      _ => .Some(Rc.clone(declared))
+    ),
+    .None => .Some(declared)
   )
 });
 /// The call `node` of the closure the node `callee` names, through the trait
@@ -875,7 +880,7 @@ _call_closure :: (
   .Ok(got)
 });
 /// Whether the evaluator scheduled a release of the callee after `node`.
-_is_released :: (fn(lx : &Lower, node : &AstExpr, ensures(!released || lx.info_opt(node).is_some())) -> (released : bool))(
+_is_released :: (fn(lx : &Lower, node : &AstExpr, requires(!ast_expr_is_atom(node)), ensures(!released || ast_expr_is_fn_call(node))) -> (released : bool))(
   match(
     lx.info_opt(node),
     .Some(info) => match(
@@ -913,6 +918,36 @@ _call_indirect :: (
   operands := try(_lower_args(lx, args, &sig.slots, &mut lends));
   _emit_call(lx, node, Callee.Indirect(target : target), &operands, &sig.result, &lends, want)
 });
+/// `__yo_cell(V)(value, alloc)` and `__yo_atomic_cell(V)(value, alloc)`: the
+/// run-time call that allocates a counted cell from its payload and its
+/// allocator, which are the two arguments the evaluator recorded.
+_call_cell :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    args : &ArrayList(AstExpr),
+    want : Want,
+    requires(lx.scopes.len() > usize(0)),
+    ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
+  ) -> Result(Lowered, Stop)
+)({
+  cell_ty := try(lx.type_of(node));
+  (is_atomic, payload) := match(
+    &step_base(&cell_ty),
+    Rc(.Struct({ constructor_func_id : builtin, field_types : fields })) => match(fields.get(usize(0)), .Some(t) => (builtin.* == BK_YO_ATOMIC_CELL, t), .None => return(.Err(lx.fault("cell", `a cell type has no payload`, node)))),
+    _ => return(.Err(lx.fault("cell", `a cell's constructor gives no cell`, node)))
+  );
+  if(args.len() != usize(2), {
+    return(.Err(lx.fault("call-arity", `a cell's constructor takes its payload and its allocator`, node)));
+  });
+  mut(slots) := ArrayList(TypeValue).new();
+  slots.push(payload);
+  slots.push(try(lx.type_of(&args(usize(1)))));
+  mut(lends) := _no_lends();
+  operands := try(_lower_args(lx, args, &slots, &mut lends));
+  callee := Callee.Runtime(f : if(is_atomic, RuntimeFn.AtomicCellNew, RuntimeFn.CellNew), sig : _member_sig(slots, &cell_ty));
+  _emit_call(lx, node, callee, &operands, &cell_ty, &lends, want)
+});
 // ---------------------------------------------------------------------------
 // The entry
 // ---------------------------------------------------------------------------
@@ -920,13 +955,13 @@ _call_indirect :: (
 /// `Reach.Head(YirKind.OrdinaryCall)` (a head the table classes as a call:
 /// `recur`, `assert`, an infix `&` or `*`) or `Reach.ValueCallee` (a head the
 /// table does not have, or a callee that is itself a call, whose callee
-/// evaluated to a value that is called or indexed). Which of the two does
-/// not matter here: the records say what the callee is.
+/// evaluated to a value that is called or indexed), which the records tell
+/// apart, or with `Reach.TypeCallee` for a counted cell's constructor.
 lower_call :: (
   fn(
     lx : &mut Lower,
     node : &AstExpr,
-    _reach : Reach,
+    reach : Reach,
     want : Want,
     requires(lx.scopes.len() > usize(0)),
     ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
@@ -947,6 +982,9 @@ lower_call :: (
     .None => ()
   );
   args := match(info.runtime_arg_exprs_in_order(), .Some(list) => list, .None => return(.Err(lx.fault("call-args", `the evaluator recorded no run-time arguments for the call`, node))));
+  if(reach == Reach.TypeCallee, {
+    return(_call_cell(lx, node, &args, want));
+  });
   // `(T <: CloneInto).clone_into(src, dst)` at a `Dyn` that lists `Clone`.
   if(is_dyn_clone_into_witness(ast_expr_id(&callee)) && (args.len() == usize(2)), {
     src_ty := step_base(&t_slot_pointee(&step_base(&try(lx.type_of(&args(usize(0)))))));
