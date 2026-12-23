@@ -59,7 +59,7 @@
   prov_synth
 }
 :: import("../../src/yir/body.yo");
-{ Rule, RULE_COUNT, rule_name, all_rules, Violation, validate, report_v8, report_v12 } :: import("../../src/yir/validate.yo");
+{ Rule, RULE_COUNT, rule_name, all_rules, Violation, validate, validate_resolved, report_v8, report_v12 } :: import("../../src/yir/validate.yo");
 // ---------------------------------------------------------------------------
 // Tokens and types
 // ---------------------------------------------------------------------------
@@ -506,4 +506,32 @@ test("yir validator: V12 accepts an instance that exists", {
   mut(instances) := HashSet(String).new();
   instances.insert(String.from("List.push"));
   assert(report_v12(&body, &instances).len() == usize(0), "a callee whose instance exists is a finding");
+});
+test("yir validator: V8 is enforced from phase checked on, for a leak and not for an unstated variant", {
+  mut(leaking) := _walk(Break.Leak);
+  assert(validate(&leaking, Phase.Built).len() == usize(0), "a leak is refused in phase built, where V8 is a report");
+  leaking.phase = Phase.Checked;
+  refused := validate(&leaking, Phase.Checked);
+  _print(&refused);
+  assert(_only(&refused, "V8") && (refused.len() == usize(1)), "a leak in a body that says checked is not one V8 violation");
+  mut(accepted) := _walk(Break.Nothing);
+  accepted.phase = Phase.Checked;
+  assert(validate(&accepted, Phase.Checked).len() == usize(0), "the accepted body is refused in phase checked");
+  mut(unstated) := _keep();
+  unstated.phase = Phase.Checked;
+  assert(validate(&unstated, Phase.Checked).len() == usize(0), "an enum whose variant nothing states is enforced, and it is a report only");
+});
+test("yir validator: validate_resolved enforces V12 over the instances that exist", {
+  body := _walk(Break.Nothing);
+  none := HashSet(String).new();
+  refused := validate_resolved(&body, Phase.Built, &none);
+  _print(&refused);
+  assert(_only(&refused, "V12") && (refused.len() == usize(1)), "a callee with no instance is not one V12 violation");
+  mut(instances) := HashSet(String).new();
+  instances.insert(String.from("List.push"));
+  assert(validate_resolved(&body, Phase.Built, &instances).len() == usize(0), "a body whose callee exists is refused");
+  // A body that breaks V1 gets V1 alone: V12 indexes the tables too.
+  mut(broken) := _walk(Break.Nothing);
+  broken.stmts(usize(0)) = Stmt.StorageDead(local : u32(99));
+  assert(_only(&validate_resolved(&broken, Phase.Built, &none), "V1"), "a body with an id out of range is not refused under V1 alone");
 });
