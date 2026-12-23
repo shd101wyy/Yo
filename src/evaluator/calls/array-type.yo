@@ -23,7 +23,7 @@ pragma(Pragma.AllowUnsafe);
 { type_to_string } :: import("../../types/string.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { EvalContext, ExpectedTypeCtx } :: import("../context.yo");
-{ EvalValue, EvalValueNode, is_unknown_val, value_cell_new } :: import("../../value.yo");
+{ EvalValue, EvalValueNode, value_contains_unknown, value_cell_new } :: import("../../value.yo");
 {
   transfer_value_into,
   attach_temp_variable_to_expr
@@ -177,7 +177,9 @@ try_to_implement_array_by_array_type :: (
     // not a constant.
     match(
       arg_info.value(),
-      .Some(v) => if(is_unknown_val(&v), {
+      // A struct or enum literal with a run-time field is a value that HOLDS an
+      // unknown one, which no constant initializer can spell.
+      .Some(v) => if(value_contains_unknown(&v), {
         all_elements_are_comptime = false;
       }, {
         elements.push(v);
