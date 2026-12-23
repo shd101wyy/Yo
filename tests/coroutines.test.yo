@@ -174,10 +174,10 @@ test("a borrowed argument bound afresh by each yield", {
   assert(over == usize(4), "loads 6 to 9");
 });
 Sink :: struct(frames : ArrayList(ArrayList(u8)));
-Feed :: struct(input : &ArrayList(u8), out : &mut Sink);
+Feed :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(input : &(ArrayList(u8), p), out : &mut(Sink, p)));
 /// A frame decoder resumed with a struct of borrows: four bytes a frame.
-decoder :: (fn() -> Impl(Coroutine(Feed)(Yield := unit, Return := unit)))(
-  coro((first : Feed) => {
+decoder :: (fn() -> Impl(Coroutine(Feed(_))(Yield := unit, Return := unit)))(
+  coro((first : Feed(_)) => {
     mut(pending) := ArrayList(u8).new();
     mut(feed) := first;
     while(true, {
@@ -197,10 +197,10 @@ test("a decoder resumed with a struct of borrows", {
   mut(c) := decoder();
   {
     bytes := ArrayList(u8).from([u8(1), u8(2), u8(3)]);
-    c.resume(Feed(input : &bytes, out : &mut sink));
+    c.resume(Feed(_)(input : &bytes, out : &mut sink));
   };
   more := ArrayList(u8).from([u8(4), u8(5), u8(6), u8(7), u8(8), u8(9)]);
-  c.resume(Feed(input : &more, out : &mut sink));
+  c.resume(Feed(_)(input : &more, out : &mut sink));
   assert(sink.frames.len() == usize(2), "two frames");
   assert(sink.frames(usize(1))(usize(0)) == u8(5), "the second starts at 5");
 });
@@ -448,10 +448,10 @@ test("a borrowed argument bound, then re-pointed by move", {
   };
   assert(match(c.resume(&a), .Yielded(v) => (v == i64(3)), .Complete(_) => false), "3 again");
 });
-Probe :: struct(world : &World, n : i64);
+Probe :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(world : &(World, p), n : i64));
 /// Two answers bound in one scope, each read before the next `yield`.
-two_answers :: (fn() -> Impl(Coroutine(Probe)(Yield := bool, Return := i64)))(
-  coro((first : Probe) => {
+two_answers :: (fn() -> Impl(Coroutine(Probe(_))(Yield := bool, Return := i64)))(
+  coro((first : Probe(_)) => {
     a := first.n;
     f := yield(a > i64(0));
     b := (f.world.load + f.n);
@@ -462,9 +462,9 @@ two_answers :: (fn() -> Impl(Coroutine(Probe)(Yield := bool, Return := i64)))(
 test("two answers bound in one scope", {
   mut(c) := two_answers();
   x := World(tick : u64(0), load : i64(1));
-  c.resume(Probe(world : &x, n : i64(1)));
-  c.resume(Probe(world : &x, n : i64(2)));
-  assert(match(c.resume(Probe(world : &x, n : i64(5))), .Yielded(_) => false, .Complete(r) => (r == i64(6))), "1 + 5");
+  c.resume(Probe(_)(world : &x, n : i64(1)));
+  c.resume(Probe(_)(world : &x, n : i64(2)));
+  assert(match(c.resume(Probe(_)(world : &x, n : i64(5))), .Yielded(_) => false, .Complete(r) => (r == i64(6))), "1 + 5");
 });
 // --- per-step contracts (COROUTINES.md §6, CV-1a) ----------------------------
 /// §6's `running_mean` with its three clauses, each checked where it runs:
@@ -877,9 +877,9 @@ test("a generic coroutine under T <: Copy reads its argument directly (CV-1a)", 
 (mut(g_watch_reads) : i64) = i64(0);
 /// A struct of one borrow whose `Drop` reads through it: a value with drop
 /// glue that carries the resume argument's origin.
-Watcher :: struct(w : &World);
+Watcher :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(w : &(World, p)));
 impl(
-  Watcher,
+  Watcher(_),
   Drop(
     drop : (fn(self : &mut Self) -> unit)({
       g_watch_reads = (g_watch_reads + self.w.load);
@@ -888,20 +888,20 @@ impl(
 );
 test("a resume argument with drop glue is live until its drop (C16, E0942)", {
   comptime_expect_error({
-    _c := coro((first : Watcher) => {
+    _c := coro((first : Watcher(_)) => {
       yield(i64(0));
       yield(i64(1));
     });
   }, "its drop reads it");
   comptime_expect_error({
-    _c := coro((first : Watcher) => {
+    _c := coro((first : Watcher(_)) => {
       mut(h) := first;
       h = yield(i64(0));
       h = yield(i64(1));
     });
   }, "The old value of `h` carries the resume argument's origin");
   comptime_expect_error({
-    _c := coro((first : Watcher) => {
+    _c := coro((first : Watcher(_)) => {
       drop(first);
       k := i64(1);
       cond((k > i64(0)) => yield(i64(10)), true => yield(i64(11)));
@@ -911,8 +911,8 @@ test("a resume argument with drop glue is live until its drop (C16, E0942)", {
 });
 /// The argument dropped before the first `yield`, and each later one
 /// dropped where it resumes.
-watch_and_drop :: (fn() -> Impl(Coroutine(Watcher)(Yield := i64, Return := unit)))(
-  coro((first : Watcher) => {
+watch_and_drop :: (fn() -> Impl(Coroutine(Watcher(_))(Yield := i64, Return := unit)))(
+  coro((first : Watcher(_)) => {
     h := first;
     drop(h);
     yield(i64(0));
@@ -924,11 +924,11 @@ test("a resume argument with drop glue moved before the yield", {
   mut(c) := watch_and_drop();
   {
     w := World(tick : u64(0), load : i64(5));
-    c.resume(Watcher(w : &w));
+    c.resume(Watcher(_)(w : &w));
   };
   v := World(tick : u64(1), load : i64(7));
-  c.resume(Watcher(w : &v));
-  c.resume(Watcher(w : &v));
+  c.resume(Watcher(_)(w : &v));
+  c.resume(Watcher(_)(w : &v));
   r := g_watch_reads;
   assert(r == i64(19), "each argument is read by its drop while its world lives: 5 + 7 + 7");
 });
@@ -948,14 +948,14 @@ test("a lend through the resume argument does not leave the body (C2, E0923)", {
 (g_static_world : World) = World(tick : u64(0), load : i64(3));
 test("a struct of borrows a yield returns is never static (C16, O10, E0923)", {
   comptime_expect_error({
-    _c := coro((first : Probe) => {
+    _c := coro((first : Probe(_)) => {
       a := first.n;
       f := yield(a > i64(0));
       keep_static(f.world);
     });
   }, "static");
   comptime_expect_error({
-    _c := coro((first : Probe) => {
+    _c := coro((first : Probe(_)) => {
       keep_static(first.world);
       yield(true);
     });
@@ -1109,14 +1109,14 @@ impl(
 );
 test("an assignment's value is the old value, live across a yield in its right side (C16, E0942)", {
   comptime_expect_error({
-    _c := coro((first : Probe) => {
+    _c := coro((first : Probe(_)) => {
       mut(f) := first;
       prev := (f = yield(i64(1)));
       prev.world.load
     });
   }, "is its old value");
   comptime_expect_error({
-    _c := coro((first : Watcher) => {
+    _c := coro((first : Watcher(_)) => {
       mut(h) := first;
       {
         _k := i64(0);
@@ -1236,7 +1236,7 @@ test("a copy before a yield in a later operand is held across it", {
 });
 test("a binding a consuming match owns is dropped at its arm's end (C16, E0942)", {
   comptime_expect_error({
-    _c := coro((first : Option(Watcher)) => {
+    _c := coro((first : Option(Watcher(_))) => {
       match(
         first,
         .Some(h) => {
@@ -1248,7 +1248,7 @@ test("a binding a consuming match owns is dropped at its arm's end (C16, E0942)"
     });
   }, "is live across this `yield`");
   comptime_expect_error({
-    _c := coro((first : Option(Watcher)) => {
+    _c := coro((first : Option(Watcher(_))) => {
       drop(first);
       match(
         yield(i64(0)),
@@ -1262,8 +1262,8 @@ test("a binding a consuming match owns is dropped at its arm's end (C16, E0942)"
   }, "is live across this `yield`");
 });
 /// A consuming `match` whose arm drops its binding before the `yield`.
-watch_some :: (fn() -> Impl(Coroutine(Option(Watcher))(Yield := i64, Return := unit)))(
-  coro((first : Option(Watcher)) => {
+watch_some :: (fn() -> Impl(Coroutine(Option(Watcher(_)))(Yield := i64, Return := unit)))(
+  coro((first : Option(Watcher(_))) => {
     match(
       first,
       .Some(h) => {
@@ -1277,8 +1277,8 @@ watch_some :: (fn() -> Impl(Coroutine(Option(Watcher))(Yield := i64, Return := u
 );
 /// The argument dropped in an arm that then returns; the other path drops
 /// it at the body's end.
-watch_once :: (fn(done : bool) -> Impl(Coroutine(Watcher)(Yield := i64, Return := unit)))(
-  coro({ done }(first : Watcher) => {
+watch_once :: (fn(done : bool) -> Impl(Coroutine(Watcher(_))(Yield := i64, Return := unit)))(
+  coro({ done }(first : Watcher(_)) => {
     cond(
       done => {
         drop(first);
@@ -1292,8 +1292,8 @@ watch_once :: (fn(done : bool) -> Impl(Coroutine(Watcher)(Yield := i64, Return :
 );
 /// A `yield` written as a statement in each arm drops its argument where it
 /// resumes (C9).
-watch_arms :: (fn() -> Impl(Coroutine(Watcher)(Yield := i64, Return := unit)))(
-  coro((first : Watcher) => {
+watch_arms :: (fn() -> Impl(Coroutine(Watcher(_))(Yield := i64, Return := unit)))(
+  coro((first : Watcher(_)) => {
     drop(first);
     k := i64(1);
     cond(
@@ -1312,39 +1312,39 @@ test("a match binding, an arm's move before a return, and a yield statement in a
   mut(c) := watch_some();
   {
     w := World(tick : u64(0), load : i64(5));
-    c.resume(.Some(Watcher(w : &w)));
+    c.resume(.Some(Watcher(_)(w : &w)));
   };
   v := World(tick : u64(1), load : i64(7));
-  c.resume(.Some(Watcher(w : &v)));
+  c.resume(.Some(Watcher(_)(w : &v)));
   assert(g_watch_reads == i64(12), "each argument is read by its drop while its world lives: 5 + 7");
   g_watch_reads = i64(0);
   mut(d) := watch_once(true);
   {
     w := World(tick : u64(0), load : i64(5));
-    d.resume(Watcher(w : &w));
+    d.resume(Watcher(_)(w : &w));
   };
-  assert(match(d.resume(Watcher(w : &v)), .Yielded(_) => false, .Complete(_) => true), "the arm returns");
+  assert(match(d.resume(Watcher(_)(w : &v)), .Yielded(_) => false, .Complete(_) => true), "the arm returns");
   assert(g_watch_reads == i64(12), "5 + 7");
   g_watch_reads = i64(0);
   mut(e) := watch_once(false);
   {
     w := World(tick : u64(0), load : i64(5));
-    assert(match(e.resume(Watcher(w : &w)), .Yielded(_) => false, .Complete(_) => true), "no yield on this path");
+    assert(match(e.resume(Watcher(_)(w : &w)), .Yielded(_) => false, .Complete(_) => true), "no yield on this path");
   };
   assert(g_watch_reads == i64(5), "dropped at the body's end");
   g_watch_reads = i64(0);
   mut(f) := watch_arms();
   {
     w := World(tick : u64(0), load : i64(1));
-    f.resume(Watcher(w : &w));
+    f.resume(Watcher(_)(w : &w));
   };
   {
     w := World(tick : u64(1), load : i64(2));
-    f.resume(Watcher(w : &w));
+    f.resume(Watcher(_)(w : &w));
   };
   {
     w := World(tick : u64(2), load : i64(4));
-    f.resume(Watcher(w : &w));
+    f.resume(Watcher(_)(w : &w));
   };
   assert(g_watch_reads == i64(7), "1 + 2 + 4");
 });
@@ -1766,7 +1766,7 @@ _coro_watch_then_count :: (fn() -> Impl(Coroutine(&World)(Yield := i64, Return :
     mut(n) := first.load;
     while(n < i64(2), {
       w := yield(n);
-      h := Watcher(w : w);
+      h := Watcher(_)(w : w);
       n = (n + h.w.load);
     });
     while(true, {
@@ -1812,7 +1812,7 @@ test("a resume binding in a loop is in scope to its loop body's end", {
       mut(n) := first.load;
       while(n < i64(2), {
         w := yield(n);
-        h := Watcher(w : w);
+        h := Watcher(_)(w : w);
         n = (n + h.w.load);
         yield(n);
       });
@@ -1825,9 +1825,9 @@ test("a resume binding in a loop is in scope to its loop body's end", {
 // ahead of the types its fields name
 // (issues/fixed/2026-12-15-an-uncalled-coroutines-resume-type-is-declared-on-demand-ahead-of-the-types-its-fields-name.md).
 _UncalledWorld :: struct(load : i64);
-_UncalledWatcher :: struct(w : &_UncalledWorld);
-_uncalled_watch :: (fn() -> Impl(Coroutine(_UncalledWatcher)(Yield := i64, Return := unit)))(
-  coro((first : _UncalledWatcher) => {
+_UncalledWatcher :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(w : &(_UncalledWorld, p)));
+_uncalled_watch :: (fn() -> Impl(Coroutine(_UncalledWatcher(_))(Yield := i64, Return := unit)))(
+  coro((first : _UncalledWatcher(_)) => {
     ()
   })
 );
@@ -1860,10 +1860,10 @@ test("a shorthand record destructure in a coro body is read after the yield", {
 // on demand ahead of them (`unknown type name` in the C compiler before
 // issues/fixed/2026-12-15-an-uncalled-coroutines-resume-type-is-declared-on-demand-ahead-of-the-types-its-fields-name.md).
 UncalledWorld :: struct(load : i64);
-UncalledWatcher :: struct(w : &UncalledWorld);
+UncalledWatcher :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(w : &(UncalledWorld, p)));
 UncalledHolder :: struct(w : UncalledWorld);
-_uncalled_watch_ref :: (fn() -> Impl(Coroutine(UncalledWatcher)(Yield := i64, Return := unit)))(
-  coro((first : UncalledWatcher) => {
+_uncalled_watch_ref :: (fn() -> Impl(Coroutine(UncalledWatcher(_))(Yield := i64, Return := unit)))(
+  coro((first : UncalledWatcher(_)) => {
     ()
   })
 );

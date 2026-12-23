@@ -610,17 +610,17 @@ test("a fold into a formatter is Debug: the same text as derive", {
 /// `Clone` over a struct with a reference field: `F = &i32` is `Clone` as
 /// every `&T` is, and its clone is the copy
 /// (issues/fixed/2026-12-12-a-clone-bound-admits-a-reference-type-whose-clone-call-is-e0610.md).
-_SRef :: struct(at : &i32, lo : usize);
-impl(_SRef, Clone(clone : (fn(self : &Self) -> Self)(Type.map_fields(self, (), clone_field))));
-_DRef :: struct(at : &i32, lo : usize);
-derive(_DRef, Clone);
+_SRef :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(at : &(i32, p), lo : usize));
+impl(generic(p : Origin), _SRef(p), Clone(clone : (fn(self : &Self) -> Self)(Type.map_fields(self, (), clone_field))));
+_DRef :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(at : &(i32, p), lo : usize));
+derive(generic(p : Origin), _DRef(p), Clone);
 _s_dup :: (fn(generic(F : Type), f : &F, where(F <: Clone)) -> F)(f.clone());
 
 test("a Clone bound that admits a reference type clones it as the copy", {
   n := i32(5);
-  v := _SRef(at : &n, lo : usize(1));
+  v := _SRef(_)(at : &n, lo : usize(1));
   w := v.clone();
-  dv := _DRef(at : &n, lo : usize(1));
+  dv := _DRef(_)(at : &n, lo : usize(1));
   dw := dv.clone();
   assert((w.at.* == dw.at.*) && (w.lo == dw.lo), "a reference field, as derive");
   r := &n;

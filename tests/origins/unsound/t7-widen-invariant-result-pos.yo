@@ -4,20 +4,20 @@
 { String } :: import("std/string");
 { println } :: import("std/fmt");
 X :: struct(s : String);
-Slot :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(dst : &mut Option(&(Rc(X), p))));
+Slot :: (fn(comptime(p) : Origin, comptime(q) : Origin) -> comptime(Type))(struct(dst : &mut(Option(&(Rc(X), p)), q)));
 View :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &(Rc(X), p)));
-put :: (fn(generic(p : Origin), s : &mut Slot(p), v : &(Rc(X), p)) -> unit)({
+put :: (fn(generic(p : Origin), s : &mut Slot(p, _), v : &(Rc(X), p)) -> unit)({
   s.dst.* = .Some(v);
 });
 LONG :: "0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz";
-same :: (fn(generic(p : Origin, q : Origin), s : Slot(p), w : &(Rc(X), q)) -> Slot(p))(s);
+same :: (fn(generic(p : Origin, q : Origin), s : Slot(p, _), w : &(Rc(X), q)) -> Slot(p, _))(s);
 main :: (fn() -> unit)({
   x := Rc.new(X(s : String.from("x")));
   x2 := Rc.new(X(s : String.from("x2")));
   mut(slot) := Option(&(Rc(X), (x, x2))).Some(&x);
   {
     y := Rc.new(X(s : String.from(LONG)));
-    mut(s2) := same(Slot((x, x2))(dst : &mut slot), &y);
+    mut(s2) := same(Slot((x, x2), _)(dst : &mut slot), &y);
     put(&mut s2, &x2);
   };
   match(slot, .Some(r) => println(`OUT: ${r.*.*.s.len().to_string()}`), .None => println("none"));

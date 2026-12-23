@@ -2,9 +2,9 @@
 World :: struct(tick : u64, load : i64, items : ArrayList(i64));
 // C16 (VERDICTS-117): two successive fresh bindings of `yield` values at a
 // struct of borrows, each read before the next `yield`.
-Feed :: struct(world : &World, n : i64);
-watch :: (fn() -> Impl(Coroutine(Feed)(Yield := i64, Return := unit)))(
-  coro((first : Feed) => {
+Feed :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(world : &(World, p), n : i64));
+watch :: (fn() -> Impl(Coroutine(Feed(_))(Yield := i64, Return := unit)))(
+  coro((first : Feed(_)) => {
     w1 := yield(first.n);
     a := w1.world.load;
     w2 := yield(a);
@@ -14,16 +14,16 @@ watch :: (fn() -> Impl(Coroutine(Feed)(Yield := i64, Return := unit)))(
 main :: (fn() -> unit)({
   mut(c) := watch();
   u := World(tick : u64(0), load : i64(0), items : ArrayList(i64).new());
-  c.resume(Feed(world : &u, n : i64(0)));
+  c.resume(Feed(_)(world : &u, n : i64(0)));
   {
     w := World(tick : u64(1), load : i64(1), items : ArrayList(i64).new());
-    c.resume(Feed(world : &w, n : i64(1)));
+    c.resume(Feed(_)(world : &w, n : i64(1)));
   };
   {
     x := World(tick : u64(2), load : i64(2), items : ArrayList(i64).new());
-    c.resume(Feed(world : &x, n : i64(2)));
+    c.resume(Feed(_)(world : &x, n : i64(2)));
   };
   v := World(tick : u64(3), load : i64(3), items : ArrayList(i64).new());
-  c.resume(Feed(world : &v, n : i64(3)));
+  c.resume(Feed(_)(world : &v, n : i64(3)));
 });
 export(main);

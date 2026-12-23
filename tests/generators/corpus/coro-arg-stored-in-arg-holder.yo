@@ -4,9 +4,9 @@ World :: struct(tick : u64, load : i64);
 // per-resume origin and v1 spells none two fields share, so the store is E0923 in
 // the body (audit #2215 ruling 5). A collection holds no reference (E0909), so the
 // holder is an `Option`.
-Feed :: struct(world : &World, out : &mut Option(&World));
-sort :: (fn() -> Impl(Coroutine(Feed)(Yield := unit, Return := unit)))(
-  coro((first : Feed) => {
+Feed :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(world : &(World, p), out : &mut(Option(&(World, p)), p)));
+sort :: (fn() -> Impl(Coroutine(Feed(_))(Yield := unit, Return := unit)))(
+  coro((first : Feed(_)) => {
     first.out.* = .Some(first.world);
     yield(());
   })
@@ -16,7 +16,7 @@ main :: (fn() -> unit)({
   mut(c) := sort();
   {
     w := World(tick : u64(0), load : i64(1));
-    c.resume(Feed(world : &w, out : &mut out));
+    c.resume(Feed(_)(world : &w, out : &mut out));
   };
   n := out.is_some();
 });

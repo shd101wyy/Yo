@@ -25,8 +25,8 @@ _Peek :: trait(peek : (fn(self : &Self) -> Option(&i32)));
 impl(_Cell, _Peek(peek : (self -> .Some(&self.n))));
 // A reference payload beside a later operand that reads its root: the
 // payload is the place's address, never a temporary's.
-_Two :: enum(Both(r : &_Cell, k : i32), Neither);
-_both :: (fn(c : &_Cell) -> _Two)(.Both(c, _read(c)));
+_Two :: (fn(comptime(p) : Origin) -> comptime(Type))(enum(Both(r : &(_Cell, p), k : i32), Neither));
+_both :: (fn(c : &_Cell) -> _Two(_))(.Both(c, _read(c)));
 _Shape :: trait(area : (fn(self : &Self) -> i32));
 _Sq :: struct(s : i32);
 impl(_Sq, _Shape(area : (fn(self : &Self) -> i32)(self.s * self.s)));
@@ -190,7 +190,7 @@ test("ref payload: a borrowing `source` chain walks without cloning", {
 // (issues/fixed/2026-11-05-an-option-of-a-reference-to-a-newtype-is-declared-before-the-newtype.md).
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-_Refs :: enum(ToStruct(r : &_Later), Display(s : &String), ToBox(b : &Box(_Later)), ToEnum(o : &Option(_Later)), ToList(l : &ArrayList(i32)), Nothing);
+_Refs :: (fn(comptime(p) : Origin) -> comptime(Type))(enum(ToStruct(r : &(_Later, p)), Display(s : &(String, p)), ToBox(b : &(Box(_Later), p)), ToEnum(o : &(Option(_Later), p)), ToList(l : &(ArrayList(i32), p)), Nothing));
 _Later :: struct(n : i32, s : String);
 _name_of :: (fn(x : &_Later) -> Option(&String))(.Some(&x.s));
 _boxed :: (fn(x : &Box(_Later)) -> Option(&Box(_Later)))(.Some(x));
@@ -201,11 +201,11 @@ test("a reference to a later newtype, struct or enum is a valid payload", {
   xs := ArrayList(i32).new();
   assert(match(_name_of(&v), .Some(s) => (s.len() == usize(2)), .None => false), "Option(&String)");
   assert(match(_boxed(&b), .Some(r) => (r.*.*.n == i32(4)), .None => false), "Option(&Box(_Later))");
-  assert(match(_Refs.ToStruct(&v), .ToStruct(r) => (r.n == i32(3)), _ => false), "a struct referent");
-  assert(match(_Refs.Display(&v.s), .Display(s) => (s.len() == usize(2)), _ => false), "a String referent");
-  assert(match(_Refs.ToBox(&b), .ToBox(r) => (r.*.*.n == i32(4)), _ => false), "a Box referent");
-  assert(match(_Refs.ToEnum(&o), .ToEnum(r) => r.is_some(), _ => false), "an enum referent");
-  assert(match(_Refs.ToList(&xs), .ToList(r) => (r.len() == usize(0)), _ => false), "an ArrayList referent");
+  assert(match(_Refs(_).ToStruct(&v), .ToStruct(r) => (r.n == i32(3)), _ => false), "a struct referent");
+  assert(match(_Refs(_).Display(&v.s), .Display(s) => (s.len() == usize(2)), _ => false), "a String referent");
+  assert(match(_Refs(_).ToBox(&b), .ToBox(r) => (r.*.*.n == i32(4)), _ => false), "a Box referent");
+  assert(match(_Refs(_).ToEnum(&o), .ToEnum(r) => r.is_some(), _ => false), "an enum referent");
+  assert(match(_Refs(_).ToList(&xs), .ToList(r) => (r.len() == usize(0)), _ => false), "an ArrayList referent");
 });
 // A borrowing reader over an `Option` field, Rust's `Option::as_ref` and
 // `OnceLock::get`/`get_or_init` shapes: a binding of a borrowed `match` is a
@@ -353,12 +353,12 @@ comptime_expect_error(
 // same way
 // (issues/fixed/2026-11-13-a-mut-payload-bound-through-a-shared-scrutinee-is-writable.md).
 _MX :: struct(n : i32);
-_ME :: enum(V(r : &mut _MX), Z);
-_MS :: struct(r : &mut _MX, n : i32);
+_ME :: (fn(comptime(p) : Origin) -> comptime(Type))(enum(V(r : &mut(_MX, p)), Z));
+_MS :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &mut(_MX, p), n : i32));
 _bump_mx :: (fn(x : &mut _MX) -> unit)({
   x.n = (x.n + i32(1));
 });
-_poke_mut :: (fn(e : &mut _ME) -> unit)(
+_poke_mut :: (fn(e : &mut _ME(_)) -> unit)(
   match(
     e,
     .V(r) => {
@@ -367,7 +367,7 @@ _poke_mut :: (fn(e : &mut _ME) -> unit)(
     .Z => ()
   )
 );
-_poke_owned :: (fn(e : _ME) -> unit)(
+_poke_owned :: (fn(e : _ME(_)) -> unit)(
   match(
     e,
     .V(r) => {
@@ -377,13 +377,13 @@ _poke_owned :: (fn(e : _ME) -> unit)(
     .Z => ()
   )
 );
-_read_shared :: (fn(e : &_ME) -> i32)(match(e, .V(r) => r.n, .Z => i32(0)));
-_destructure_mut :: (fn(h : &mut _MS) -> unit)({
+_read_shared :: (fn(e : &_ME(_)) -> i32)(match(e, .V(r) => r.n, .Z => i32(0)));
+_destructure_mut :: (fn(h : &mut _MS(_)) -> unit)({
   { r, n } := h;
   r.n = n.*;
 });
 comptime_expect_error(
-  _write_param :: (fn(e : &_ME) -> unit)(
+  _write_param :: (fn(e : &_ME(_)) -> unit)(
     match(
       e,
       .V(r) => {
@@ -395,7 +395,7 @@ comptime_expect_error(
   "reached through a `&` borrow"
 );
 comptime_expect_error(
-  _assign_param :: (fn(e : &_ME) -> unit)(
+  _assign_param :: (fn(e : &_ME(_)) -> unit)(
     match(
       e,
       .V(r) => {
@@ -407,15 +407,15 @@ comptime_expect_error(
   "reached through a `&` borrow"
 );
 comptime_expect_error(
-  _lend_param :: (fn(e : &_ME) -> unit)(match(e, .V(r) => _bump_mx(r), .Z => ())),
+  _lend_param :: (fn(e : &_ME(_)) -> unit)(match(e, .V(r) => _bump_mx(r), .Z => ())),
   "reached through a `&` borrow"
 );
 comptime_expect_error(
-  _store_param :: (fn(e : &_ME) -> _ME)(match(e, .V(r) => _ME.V(r : r), .Z => _ME.Z)),
+  _store_param :: (fn(e : &_ME(_)) -> _ME(_))(match(e, .V(r) => _ME(_).V(r : r), .Z => _ME(_).Z)),
   "in the `&mut` field `r`"
 );
 comptime_expect_error(
-  _destructure_shared :: (fn(h : &_MS) -> unit)({
+  _destructure_shared :: (fn(h : &_MS(_)) -> unit)({
     { r, n } := h;
     r.n = n.*;
   }),
@@ -423,7 +423,7 @@ comptime_expect_error(
 );
 test("ref payload: a `&mut` payload through a `&` scrutinee is read-only", {
   mut(x) := _MX(n : i32(1));
-  e := _ME.V(r : &mut x);
+  e := _ME(_).V(r : &mut x);
   comptime_expect_error(
     match(
       &e,
@@ -438,13 +438,13 @@ test("ref payload: a `&mut` payload through a `&` scrutinee is read-only", {
 });
 test("ref payload: a `&mut` or by-value scrutinee writes the `&mut` payload", {
   mut(x) := _MX(n : i32(1));
-  mut(e) := _ME.V(r : &mut x);
+  mut(e) := _ME(_).V(r : &mut x);
   _poke_mut(&mut e);
   assert(_read_shared(&e) == i32(5), "the `&mut` scrutinee wrote `x`");
   _poke_owned(e);
   assert(x.n == i32(7), "the consumed scrutinee wrote `x`");
   mut(y) := _MX(n : i32(1));
-  mut(s) := _MS(r : &mut y, n : i32(9));
+  mut(s) := _MS(_)(r : &mut y, n : i32(9));
   _destructure_mut(&mut s);
   assert(y.n == i32(9), "a destructuring through `&mut` writes the field's referent");
 });

@@ -106,12 +106,12 @@ test("a closure captures a &[i32] binding by value", {
 // a `test` body, where the call could once unwind) uses a temp of the
 // reference's C type, not of the pointee's
 // (issues/fixed/2026-11-19-an-unsized-projection-call-that-may-unwind-spills-into-an-undeclared-temp.md).
-_UpRow :: struct(a : Array(i32, 3), s : &str);
-_up_row_view :: (fn(x : &_UpRow) -> &[i32])(&x.a.*);
-_up_row_name :: (fn(x : &_UpRow) -> &str)(&x.s.*);
+_UpRow :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(a : Array(i32, 3), s : &(str, p)));
+_up_row_view :: (fn(x : &_UpRow(_)) -> &[i32])(&x.a.*);
+_up_row_name :: (fn(x : &_UpRow(_)) -> &str)(&x.s.*);
 _up_any_view :: (fn(generic(T : ?Sized), x : &T) -> &T)(&x.*);
 test("an unsized projection call result spilled into a temp is read", {
-  r := _UpRow(a : Array(i32, 3)(i32(1), i32(2), i32(3)), s : "abcd");
+  r := _UpRow(_)(a : Array(i32, 3)(i32(1), i32(2), i32(3)), s : "abcd");
   assert(_up_row_view(&r).len() == usize(3), "a free &[i32] projection");
   v := _up_row_view(&r);
   assert(v.len() == usize(3), "bound, then read");
@@ -359,15 +359,15 @@ test("a generic container over an elided-origin reference is unaffected", {
 // rooted at a raw pointer takes the place's address in a struct field as in
 // a tuple element. An array element is no lend slot
 // (issues/fixed/2026-12-11-a-slice-reborrow-inside-a-tuple-literal-emits-a-dereference-of-the-fat-pointer.md).
-_UpView :: struct(s : &[i32], n : usize);
-_UpCell :: struct(r : &i32, n : usize);
+_UpView :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(s : &([i32], p), n : usize));
+_UpCell :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &(i32, p), n : usize));
 _up_raw_tuple :: (fn(xs : &mut [i32]) -> Tuple(&[i32], usize))({
   a := unsafe(__yo_slice_from_raw_parts(__yo_slice_ptr(xs), xs.len()));
   (&a.*, usize(1))
 });
-_up_raw_struct :: (fn(xs : &mut [i32]) -> _UpView)({
+_up_raw_struct :: (fn(xs : &mut [i32]) -> _UpView(_))({
   a := unsafe(__yo_slice_from_raw_parts(__yo_slice_ptr(xs), xs.len()));
-  _UpView(s : &a.*, n : usize(2))
+  _UpView(_)(s : &a.*, n : usize(2))
 });
 _up_raw_payload :: (fn(xs : &mut [i32]) -> Option(&[i32]))({
   a := unsafe(__yo_slice_from_raw_parts(__yo_slice_ptr(xs), xs.len()));
@@ -375,11 +375,11 @@ _up_raw_payload :: (fn(xs : &mut [i32]) -> Option(&[i32]))({
 });
 _up_param_tuple :: (fn(xs : &[i32]) -> Tuple(&[i32], usize))((&xs.*, usize(3)));
 _up_param_mut_tuple :: (fn(xs : &mut [i32]) -> Tuple(&mut [i32], usize))((&mut xs.*, usize(4)));
-_up_param_struct :: (fn(xs : &[i32]) -> _UpView)(_UpView(s : &xs.*, n : usize(5)));
+_up_param_struct :: (fn(xs : &[i32]) -> _UpView(_))(_UpView(_)(s : &xs.*, n : usize(5)));
 _up_deref_tuple :: (fn(v : &ArrayList(i32)) -> Tuple(&[i32], usize))((&v.*.*, usize(6)));
-_up_raw_sized_struct :: (fn(x : &i32) -> _UpCell)({
+_up_raw_sized_struct :: (fn(x : &i32) -> _UpCell(_))({
   p := addr_of(x.*);
-  _UpCell(r : &p.*, n : usize(7))
+  _UpCell(_)(r : &p.*, n : usize(7))
 });
 _up_split_at_mut :: (fn(xs : &mut [i32], mid : usize) -> Tuple(&mut [i32], &mut [i32]))({
   assert(mid <= xs.len(), "mid in bounds");

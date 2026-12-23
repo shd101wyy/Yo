@@ -2,17 +2,17 @@
 World :: struct(tick : u64, load : i64, items : ArrayList(i64));
 // C16 (review finding F1): drop is a use; the argument is a `Watcher` whose
 // `Drop` reads its borrow, owned by the frame across the `yield`s.
-Watcher :: struct(w : &World);
+Watcher :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(w : &(World, p)));
 impl(
-  Watcher,
+  Watcher(_),
   Drop(
     drop : (fn(self : &mut Self) -> unit)({
       n := self.w.load;
     })
   )
 );
-watch :: (fn() -> Impl(Coroutine(Watcher)(Yield := i64, Return := unit)))(
-  coro((first : Watcher) => {
+watch :: (fn() -> Impl(Coroutine(Watcher(_))(Yield := i64, Return := unit)))(
+  coro((first : Watcher(_)) => {
     yield(i64(0));
     yield(i64(1));
   })
@@ -21,9 +21,9 @@ main :: (fn() -> unit)({
   mut(c) := watch();
   {
     w := World(tick : u64(0), load : i64(1), items : ArrayList(i64).new());
-    c.resume(Watcher(w : &w));
+    c.resume(Watcher(_)(w : &w));
   };
   v := World(tick : u64(1), load : i64(2), items : ArrayList(i64).new());
-  c.resume(Watcher(w : &v));
+  c.resume(Watcher(_)(w : &v));
 });
 export(main);
