@@ -486,6 +486,15 @@ the tree emitter nests them. What is compared:
 | O5 | The fixpoint under `lir`: stage 2 and stage 3 emit identical C | L6 |
 | O6 | The switch is per function. Under `auto` a body that is incomplete, fails the validator or holds a kind the printer lacks goes to the tree emitter and is counted; under `lir` it is an error | L4 |
 
+**Where the lowering and the emitter differ, the emitter can be the wrong one** (added 2026-12-23). O1 to O3
+compare with the incumbent, and the incumbent has open S1s. So a difference is classed before anything is
+changed: the builder misread a record (`facts-wrong`: the builder is fixed), or the tree emitter is wrong
+(`codegen-bug`: an issue is filed, the tree emitter is fixed, and the lowering keeps the right behaviour). The
+lowering is never bent to reproduce a fault. The first case arrived before any code: the tree emitter saved an
+assignment's old value before the right side for a plain place, which frees twice in
+`s = { s = String.from("b"); String.from("c") }`, and `LOAN_FACTS_PASS.md` §4.1 had copied that order. "The same
+verdict as the tree emitter" in a gate therefore reads "or the difference is a filed fault of the tree emitter".
+
 Both emitters share declarations, type definitions and names (`functions/declarations.yo`, `types/generation.yo`),
 so a program may mix them function by function. The compiler never needs LIR to build itself before L7: the new
 code is ordinary Yo that the seed compiles through the tree emitter.
@@ -833,7 +842,7 @@ the one file §4.3 named, so that each family of forms has an owner.
 | `builtins` | the `BF_*` builtins as `prim`, `cast`, calls of the runtime, `asm`, the parallelism entries | `lir-build/builtins.yo` |
 | `lowered` | the recorded lowerings (`LOAN_FACTS_PASS.md` §4.2): `try`, the clone expansion, the rewritten assignments, a run-time clause as `check`, the step pin | `lir-build/lowered.yo` |
 | `roots` | module-level initializers, statics, test bodies and the harness's `main` | `lir-build/roots.yo` |
-| `suspend` | `await` and `yield` as `suspend` statements, and the other save order of an assignment in a state machine. No frame | `lir-build/suspend.yo` |
+| `suspend` | `await` and `yield` as `suspend` statements. No frame. (An assignment has one order everywhere since `LOAN_FACTS_PASS.md` §4.1 was corrected, so a state machine has no save order of its own) | `lir-build/suspend.yo` |
 | `derive`, `solve` | the pass's tables from a finished body; the solver, a port of `tests/origins/model.yo` to §5 of `LOAN_FACTS_PASS.md` | `src/evaluator/loans/derive.yo`, `solve.yo` |
 | `ledger` | the knob's lines, `report.yo`, `DISAGREEMENTS.tsv` and `DROPS.tsv` with their compare scripts, B2's corpus gate and its ablation run, the CI jobs | `src/evaluator/loans/report.yo`, `tests/origins/facts/`, `scripts/lir-*.sh`, the jobs in `.github/workflows/` |
 | `mirror` | `scripts/lir-gate.sh`, `tests/lir/known-failing.tsv`, and the twin of every fix that lands in the tree emitter or the drop elaboration (§14.7) | those two files |
@@ -897,7 +906,7 @@ the tree.
 | Gate | Before | What must hold |
 | --- | --- | --- |
 | **G-a** | the printer's CI leg (`auto`) turns on | CK1's items 1 to 3 on one develop commit. A state, with no waiting period |
-| **G-b** | the default flips (v0.2.98) | (1) `YO_EMIT_VIA=lir`, no fallback, on the language suite, `yo test ./std`, every `tests/internal` file, the CLI cases and the example projects: the same verdict per test as the tree emitter (O2). (2) O4 and O5 under `lir` on Linux x86-64, macOS, Windows and Linux arm64, and the wasm tests. (3) The address, undefined-behaviour and thread sanitizer batteries under `lir`. (4) O3 with what exists: every accepted program of `tests/origins/unsound` (461 today) and of the two corpora, and one full run of the generator G-D (`scripts/origins-gen.py`), compiled under both emitters with the address sanitizer, with the same output and exit code. (5) `tests/lir/known-failing.tsv` is empty. (6) All of it green on **20 consecutive develop batteries that span at least 4 days**; a fix on the LIR side that changes the C of a function already printed, for correctness, starts the count again. (7) `compile src/main.yo` under `lir` fits the smallest machine that builds the compiler (the 16 GB Mac mini, a GitHub runner); its time and peak are published |
+| **G-b** | the default flips (v0.2.98) | (1) `YO_EMIT_VIA=lir`, no fallback, on the language suite, `yo test ./std`, every `tests/internal` file, the CLI cases and the example projects: the same verdict per test as the tree emitter, or the difference is a filed fault of the tree emitter (O2, §8.2). (2) O4 and O5 under `lir` on Linux x86-64, macOS, Windows and Linux arm64, and the wasm tests. (3) The address, undefined-behaviour and thread sanitizer batteries under `lir`. (4) O3 with what exists: every accepted program of `tests/origins/unsound` (461 today) and of the two corpora, and one full run of the generator G-D (`scripts/origins-gen.py`), compiled under both emitters with the address sanitizer, with the same output and exit code. (5) `tests/lir/known-failing.tsv` is empty. (6) All of it green on **20 consecutive develop batteries that span at least 4 days**; a fix on the LIR side that changes the C of a function already printed, for correctness, starts the count again. (7) `compile src/main.yo` under `lir` fits the smallest machine that builds the compiler (the 16 GB Mac mini, a GitHub runner); its time and peak are published |
 | **G-c** | the tree emitter is deleted (v0.2.99) | v0.2.98 is published and is the seed; develop has built with it for at least 3 days and 15 batteries; nobody had to set `YO_EMIT_VIA=tree` to get work done (the `mirror` lane logs each use, and one use for a miscompile starts the 3 days again); the example projects are pinned on it |
 
 The loans pass has the same shape of gate (§14.6): a state for B2, a count of batteries for B4.
@@ -1114,7 +1123,9 @@ away; and the oracles are the strongest the project will ever have for this, bec
 7. **`YO_DROP_TRACE` and the routed rejections are step 0**, before the builder exists.
 8. **A body's key is its root node and its instance**, not a function id (§5.1, corrected): the hook evaluates a
    concrete body under a throwaway function value, so an id does not join the lowering with the emitter's trace.
-9. **A constant prints from the body alone**: `const` names an entry of a per-body table with the node's id, the
+9. **The lowering does not copy a fault of the emitter** (§8.2). An assignment is the right side, then the save
+   of the old value, then the store, for every kind of place (`LOAN_FACTS_PASS.md` §4.1, corrected).
+10. **A constant prints from the body alone**: `const` names an entry of a per-body table with the node's id, the
    type and the text, so that §6's "a function of the body alone" holds. And a callee is ids, never a value of the
    evaluator.
 
