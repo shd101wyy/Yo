@@ -123,7 +123,7 @@ exit_drops :: (
   });
   (mut(d) : usize) = lx.scopes.len();
   while(d > depth, d = (d - usize(1)), {
-    scope_node := Rc.clone(lx.scopes(d - usize(1)).node);
+    scope_node := Rc.clone(&lx.scopes(d - usize(1)).node);
     drops := match(lx.info_opt(&scope_node), .Some(info) => match(info.deferred_drop_expressions(), .Some(list) => list, .None => ArrayList(AstExpr).new()), .None => ArrayList(AstExpr).new());
     (mut(k) : usize) = usize(0);
     while(k < drops.len(), k = (k + usize(1)), {
@@ -163,6 +163,26 @@ statement_end :: (
   });
   .Ok(())
 });
+/// Where a region's value goes: the destination the caller named, nothing
+/// when the value is not used or is `()`, and otherwise the temporary of
+/// `node`, made here, before the region opens, so that the enclosing region
+/// owns it.
+_home_of :: (
+  fn(lx : &mut Lower, node : &AstExpr, want : Want, no_value : bool, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(home) => (home.is_some() || (want == Want.Effect) || no_value), .Err(_) => true))) -> (r : Result(Option(PlaceId), Stop))
+)(
+  match(
+    want,
+    .Into(dest) => .Ok(Option(PlaceId).Some(dest)),
+    .Effect => .Ok(Option(PlaceId).None),
+    _ => cond(
+      no_value => .Ok(Option(PlaceId).None),
+      true => {
+        t := try(lx.temp_for(node));
+        .Ok(Option(PlaceId).Some(lx.b.place_of(t)))
+      }
+    )
+  )
+);
 /// Lower `node` in a region of its own of kind `kind`: the region opens,
 /// the node is lowered as `want` asks, the node's own drops are placed
 /// (`scope_end_drops`), the region's locals die and it closes. This is a
@@ -178,13 +198,7 @@ lower_scoped :: (
   no_value := (is_unit_type(&ty) || is_never_type(&ty));
   // The value's home is made before the region opens, so that the
   // enclosing region owns it.
-  home := match(
-    want,
-    .Into(dest) => Option(PlaceId).Some(dest),
-    .Effect => Option(PlaceId).None,
-    .Value => if(no_value, Option(PlaceId).None, Option(PlaceId).Some(lx.b.place_of(try(lx.temp_for(node))))),
-    .Place => if(no_value, Option(PlaceId).None, Option(PlaceId).Some(lx.b.place_of(try(lx.temp_for(node)))))
-  );
+  home := try(_home_of(lx, node, want, no_value));
   _r := lx.open_region(kind, node);
   got := match(home, .Some(dest) => try(lower(lx, node, Want.Into(dest : dest))), .None => try(lower(lx, node, Want.Effect)));
   try(scope_end_drops(lx, node));
@@ -220,20 +234,14 @@ lower_block :: (
 )({
   ty := try(lx.type_of(node));
   no_value := (is_unit_type(&ty) || is_never_type(&ty));
-  home := match(
-    want,
-    .Into(dest) => Option(PlaceId).Some(dest),
-    .Effect => Option(PlaceId).None,
-    .Value => if(no_value, Option(PlaceId).None, Option(PlaceId).Some(lx.b.place_of(try(lx.temp_for(node))))),
-    .Place => if(no_value, Option(PlaceId).None, Option(PlaceId).Some(lx.b.place_of(try(lx.temp_for(node)))))
-  );
+  home := try(_home_of(lx, node, want, no_value));
   stmts := emitted_block_statements(match(node, Rc(.FnCall(_, _, Rc(args), _, _)) => args.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new()));
   _r := lx.open_region(RegionKind.Block, node);
   (mut(got) : Lowered) = Lowered.Done;
   (mut(i) : usize) = usize(0);
   (mut(stop) : bool) = false;
   while((i < stmts.len()) && !stop, i = (i + usize(1)), {
-    stmt := Rc.clone(stmts(i));
+    stmt := Rc.clone(&stmts(i));
     is_last := ((i + usize(1)) == stmts.len());
     first := u32(lx.b.body.locals.len());
     exits := match(lx.info_opt(&stmt), .Some(info) => has_any_control_flow(info.control_flow()), .None => false);

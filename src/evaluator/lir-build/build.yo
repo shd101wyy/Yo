@@ -101,6 +101,11 @@ CountRow :: struct(reason : String, n : usize);
 derive(CountRow, Clone);
 (g_counts : RefCell(ArrayList(CountRow))) = RefCell(ArrayList(CountRow)).new(ArrayList(CountRow).new());
 (g_kept : RefCell(ArrayList(Body))) = RefCell(ArrayList(Body)).new(ArrayList(Body).new());
+/// The sizes of the two tables above and the number of bodies counted,
+/// kept beside them as numbers: a contract reads these.
+(mut(g_kept_n) : usize) = usize(0);
+(mut(g_count_rows) : usize) = usize(0);
+(mut(g_counted) : usize) = usize(0);
 /// Whether bodies are lowered in this run. With no knob and no test asking,
 /// the hook does nothing more than read this.
 lir_on :: (fn(ensures(on == (g_level > u8(0)))) -> (on : bool))(g_level > u8(0));
@@ -123,37 +128,46 @@ lir_keep_bodies :: (fn(keep : bool, ensures(g_keep == keep)) -> unit)({
   g_keep = keep;
 });
 /// The bodies kept since the last call, in the order they were lowered.
-lir_take_bodies :: (fn(ensures(g_kept.with(_kept_len) == usize(0))) -> (bodies : ArrayList(Body)))({
+lir_take_bodies :: (fn(ensures((g_kept_n == usize(0)) && (bodies.len() == old(g_kept_n)))) -> (bodies : ArrayList(Body)))({
   bodies := g_kept.with(_kept_clone);
   g_kept.with_mut(kept => kept.clear());
+  g_kept_n = usize(0);
   bodies
 });
-_kept_len :: (fn(kept : &ArrayList(Body), ensures(n == kept.len())) -> (n : usize))(kept.len());
 _kept_clone :: (fn(kept : &ArrayList(Body), ensures(copy.len() == kept.len())) -> (copy : ArrayList(Body)))(kept.clone());
-/// Count one body under `reason`: `lowered`, `skipped: <why>` or
-/// `unlowered: <head>`.
-_count :: (fn(reason : String, ensures(g_counts.with(_counts_len) >= old(g_counts.with(_counts_len)))) -> unit)({
-  g_counts.with_mut({ reason }(rows) => {
-    (mut(i) : usize) = usize(0);
-    (mut(found) : bool) = false;
-    while(i < rows.len(), i = (i + usize(1)), {
-      if(rows(i).reason == reason, {
-        rows(i).n = (rows(i).n + usize(1));
-        found = true;
-      });
-    });
-    if(!found, {
-      rows.push(CountRow(reason : reason, n : usize(1)));
+/// Keep `body` for `lir_take_bodies`.
+_keep :: (fn(body : Body, ensures(g_kept_n == (old(g_kept_n) + usize(1)))) -> unit)({
+  g_kept.with_mut({ body }(kept) => kept.push(body));
+  g_kept_n = (g_kept_n + usize(1));
+});
+/// Add one to the row of `reason` in `rows`, or add its row. Returns
+/// whether a row was added.
+_bump :: (fn(rows : &mut ArrayList(CountRow), reason : String, ensures(rows.len() == (old(rows.len()) + if(added, usize(1), usize(0))))) -> (added : bool))({
+  (mut(i) : usize) = usize(0);
+  while(i < rows.len(), i = (i + usize(1)), {
+    if(rows(i).reason == reason, {
+      rows(i).n = (rows(i).n + usize(1));
+      return(false);
     });
   });
+  rows.push(CountRow(reason : reason, n : usize(1)));
+  true
 });
-_counts_len :: (fn(rows : &ArrayList(CountRow), ensures(n == rows.len())) -> (n : usize))(rows.len());
+/// Count one body under `reason`: `lowered`, `skipped: <why>` or
+/// `unlowered: <head>`.
+_count :: (fn(reason : String, ensures(g_counted == (old(g_counted) + usize(1)))) -> unit)({
+  added := g_counts.with_mut({ reason }(rows) => _bump(rows, reason));
+  if(added, {
+    g_count_rows = (g_count_rows + usize(1));
+  });
+  g_counted = (g_counted + usize(1));
+});
 _counts_clone :: (fn(rows : &ArrayList(CountRow), ensures(copy.len() == rows.len())) -> (copy : ArrayList(CountRow)))(rows.clone());
 /// The counts of the run, in the order their reasons were first met.
-lir_counts :: (fn(ensures(rows.len() == g_counts.with(_counts_len))) -> (rows : ArrayList(CountRow)))(g_counts.with(_counts_clone));
+lir_counts :: (fn(ensures(rows.len() == g_count_rows)) -> (rows : ArrayList(CountRow)))(g_counts.with(_counts_clone));
 /// The counts as lines `[lir] <reason>: <n>`: the report
 /// `scripts/lir-lower-all.sh` reads.
-lir_report :: (fn(ensures((text.len() == usize(0)) == (g_counts.with(_counts_len) == usize(0)))) -> (text : String))({
+lir_report :: (fn(ensures((text.len() == usize(0)) == (g_count_rows == usize(0)))) -> (text : String))({
   rows := lir_counts();
   mut(text) := String.new();
   (mut(i) : usize) = usize(0);
@@ -507,7 +521,7 @@ _holds_a_loan :: (fn(body : &Body, ensures(!holds || (body.locals.len() > usize(
 /// A body with a head no family lowers yet is counted
 /// "unlowered: <head>". A fault ends the process: it prints the rule, the
 /// body's key, what was met and where.
-lir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counts.with(_counts_len) >= old(g_counts.with(_counts_len)))) -> unit)({
+lir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted >= old(g_counted))) -> unit)({
   if(!lir_on(), {
     return(());
   });
@@ -536,7 +550,7 @@ lir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counts.
 });
 /// Lower the body `spec` describes and count it; then the literal bodies
 /// its walk reached, each as a body of its own.
-_lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, ensures(g_counts.with(_counts_len) >= old(g_counts.with(_counts_len)))) -> unit)(
+_lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, ensures(g_counted >= old(g_counted))) -> unit)(
   match(
     _build(spec, infos),
     .Ok(built) => {
@@ -557,8 +571,7 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, ensures(g_coun
             .None => ()
           );
           if(g_keep, {
-            kept_body := built.body.clone();
-            g_kept.with_mut({ kept_body }(kept) => kept.push(kept_body));
+            _keep(built.body.clone());
           });
         }
       );
