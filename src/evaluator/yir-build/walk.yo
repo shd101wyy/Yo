@@ -466,6 +466,29 @@ impl(
     try(self.enter_origins(l));
     .Ok(l)
   }),
+  /// Add the local of a declaration whose storage has another type than
+  /// the variable's slot: `f := (x) => …`, whose slot the evaluator types as
+  /// the function type and whose value is the literal's capture record. As
+  /// `declare`, with the local typed `ty`.
+  declare_typed : (
+    fn(
+      self : &mut Self,
+      v : &Variable,
+      kind : LocalKind,
+      ty : &TypeValue,
+      requires((kind != LocalKind.Result) && (kind != LocalKind.Frame) && (kind != LocalKind.Temp), self.scopes.len() > usize(0)),
+      ensures(match(&r, .Ok(l) => (usize(l.*) == old(self.b.body.locals.len())), .Err(_) => true))
+    ) -> (r : Result(LocalId, Stop))
+  )({
+    key := var_key(v);
+    if(self.vars.get(&key).is_some(), {
+      return(.Err(Stop.Fault(rule : String.from("declared-twice"), what : `the variable \`${v.*.*.name}\` already has a local`, at : Rc.clone(v.*.*.token))));
+    });
+    l := self._add(kind, ty, .Some(v.*.*.name.clone()), &v.*.*.token);
+    _old := self.vars.insert(key, l);
+    try(self.enter_origins(l));
+    .Ok(l)
+  }),
   /// Add the capture record's local of a literal's body: `captures`, of the
   /// record's type, with the body's storage and a value on entry. A
   /// captured variable is a field of it. `borrowed` lists the fields that
@@ -1418,8 +1441,8 @@ lowers_to_no_statement :: (fn(lx : &Lower, node : &AstExpr, ensures(!free || exp
       true => match(
         node,
         Rc(.Atom(_, _)) => true,
-        Rc(.FnCall(_, func, Rc(args), is_infix, _)) => cond(
-          (!is_infix.* && (args.len() == usize(2)) && match(func, Rc(.Atom(_, tok)) => (tok.*.*.value.* == BF_DOT), Rc(.FnCall(_, _, _, _, _)) => false)) => match(
+        Rc(.FnCall(_, func, Rc(args), _, _)) => cond(
+          ((args.len() == usize(2)) && match(func, Rc(.Atom(_, tok)) => (tok.*.*.value.* == BF_DOT), Rc(.FnCall(_, _, _, _, _)) => false)) => match(
             args.get(usize(0)).cloned(),
             .Some(object) => lowers_to_no_statement(lx, &object),
             .None => false
