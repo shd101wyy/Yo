@@ -297,8 +297,10 @@ derive(Callee, Clone);
 /// What an `aggregate` builds. Its operands are the fields in the type's own
 /// order: a struct's, the variant's payload, a tuple's, an array's elements,
 /// a capture record's entries. `ArrayFill` has one operand, which every
-/// element of the array is a copy of (`Array(T, n).fill(v)`).
-AggregateKind :: enum(Struct, Variant(v : u32), Tuple, Array, ArrayFill, Captures);
+/// element of the array is a copy of (`Array(T, n).fill(v)`). `Union` has
+/// one operand too: the value of field `i`, the one field a union literal
+/// writes (`U(field : v)`).
+AggregateKind :: enum(Struct, Variant(v : u32), Tuple, Array, ArrayFill, Captures, Union(i : u32));
 derive(AggregateKind, Copy, Clone, Eq(AggregateKind));
 /// The operators of the primitive types. Each is TOTAL on the operands that
 /// reach it: an operation that can trap is a `check` statement and then the
@@ -424,6 +426,16 @@ derive(DropWhy, Copy, Clone, Eq(DropWhy));
 /// Its operand is a `bool`; false ends the process.
 CheckKind :: enum(Requires, Ensures, Invariant, Assert, Bounds, Overflow, DivZero, Shift, Narrow);
 derive(CheckKind, Copy, Clone, Eq(CheckKind));
+/// What a `check` does when its operand is false: it panics, and this is
+/// what the panic says. `clause` is the clause's or the guarded node's id.
+/// `message` is a string constant, the panic's message. `location` is the
+/// site the panic reports when that is not the check's own token: a
+/// `requires` is the caller's to keep, so its panic reports the call's site,
+/// which the function receives in a parameter (the operand is a read of
+/// it). The operand is read only on the failing path, and it counts as a
+/// read of its place all the same (`stmt_accesses`).
+CheckFail :: struct(clause : ExprId, message : ConstId, location : Option(Operand));
+derive(CheckFail, Copy, Clone, Eq(CheckFail));
 /// Where a body gives control back and is entered again.
 SuspendKind :: enum(Await, Yield);
 derive(SuspendKind, Copy, Clone, Eq(SuspendKind));
@@ -435,7 +447,7 @@ derive(SuspendKind, Copy, Clone, Eq(SuspendKind));
 /// and leaves it uninitialized; `uses_origins` says that the glue reaches a
 /// user `Drop`, which may read what the value's references point at.
 /// `StorageDead` ends a local's storage. `Check` ends the process when its
-/// operand is false; `clause` is the clause's or the guarded node's id.
+/// operand is false, with the panic its `fail` describes (`CheckFail`).
 /// `Suspend` gives control back: an `await` polls the future `value` (a
 /// move) and stores its result in `dest` (none for `unit`); a `yield` hands
 /// out the item `value`, and in a `coro` `dest` is the hidden local that
@@ -457,7 +469,7 @@ Stmt :: enum(
   Read(place : PlaceId),
   Drop(place : PlaceId, why : DropWhy, uses_origins : bool),
   StorageDead(local : LocalId),
-  Check(kind : CheckKind, operand : Operand, clause : ExprId),
+  Check(kind : CheckKind, operand : Operand, fail : CheckFail),
   Suspend(kind : SuspendKind, state : Option(u32), value : Option(Operand), dest : Option(PlaceId)),
   Asm(template : ConstId, ins : OperandList, outs : PlaceList, noreturn : bool),
   Branch(operand : Operand, targets : TargetList),
@@ -749,7 +761,10 @@ stmt_accesses :: (
     .Read(place) => _push_place_access(body, place.*, AccessKind.Read, out),
     .Drop(place, _, uses_origins) => _push_place_access(body, place.*, AccessKind.Drop(uses_origins.*), out),
     .StorageDead(local) => out.push(Access(place : body.locals(usize(local.*)).place, kind : AccessKind.StorageDead)),
-    .Check(_, operand, _) => _push_operand_access(body, operand.*, out),
+    .Check(_, operand, fail) => {
+      _push_operand_access(body, operand.*, out);
+      match(fail.location, .Some(site) => _push_operand_access(body, site, out), .None => ());
+    },
     .Suspend(_, _, value, dest) => {
       match(value, .Some(operand) => _push_operand_access(body, operand.*, out), .None => ());
       match(dest, .Some(d) => _push_place_access(body, d.*, AccessKind.Assign, out), .None => ());
@@ -1370,7 +1385,7 @@ export(BodyKey, token_position, body_key, body_key_of);
 export(BodyKind, Phase, LocalKind, Local, OwnKind, Step, Place);
 export(Operand, OperandList, TargetList, PlaceList, ConstKind, Const, TypeArg, FnRef, Static, DynMember, ClosureTrait, RuntimeFn, Callee);
 export(AggregateKind, PrimOp, CastKind, Rvalue);
-export(DropWhy, CheckKind, SuspendKind, Stmt, Reason, Provenance, RegionKind, Region);
+export(DropWhy, CheckKind, CheckFail, SuspendKind, Stmt, Reason, Provenance, RegionKind, Region);
 export(OriginKind, NamedOrigin, Known, PositionOrigin, PositionRow, Signature, Rejection, Body, LocalRole, local_role, region_of_stmt);
 export(call_operands, rvalue_operands, AccessKind, Access, stmt_accesses);
 export(prov, prov_lowered, prov_synth, BodyBuilder, body_is_closed, body_is_complete);
