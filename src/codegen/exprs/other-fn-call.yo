@@ -27,7 +27,7 @@
 { expr_contains_await, expr_contains_yield } :: import("../../expr-traversal.yo");
 { TokenKind } :: import("../../token.yo");
 { generate_yo_inline_function_call } :: import("./inline-fns.yo");
-{ _call_generate_expr, call_projection_mode, unsized_lend_pair_code, chain_leaf_pointer_code } :: import("./dispatch.yo");
+{ _call_generate_expr, call_projection_mode, unsized_lend_pair_code, chain_leaf_pointer_code, spliced_code_once, spill_to_c_local } :: import("./dispatch.yo");
 { is_reference_read } :: import("../../evaluator/utils.yo");
 { atom_read_is_referent_place } :: import("./atom.yo");
 { generate_call_deferred_drops } :: import("./return.yo");
@@ -1901,6 +1901,22 @@ _projection_result_unsized_c_type :: (fn(t : &TypeValue, context : &mut Function
     _ => pointer_c_type_string(t, &mut context.base)
   )
 );
+/// The C of a projection call `call` whose result is an unsized place's fat
+/// pair (`_projection_result_unsized`): a C local holding the pair. Every
+/// reader of the pair may splice it more than once (a `Dyn` dispatch reads
+/// `F.vtable` and `F.data`), so no such call is returned as inline text.
+///
+/// The local is not the call's own temp (`ExprInfo.variable_name`): inside a
+/// state machine that temp has a slot typed as the place, a `Dyn`, which the
+/// abort walk releases, and the pair is only borrowed. A later operand that
+/// suspends holds the pair in its own slot (`sequence_operand`).
+_unsized_projection_call_code :: (
+  fn(call : &String, place : &TypeValue, indent : &String, context : &mut FunctionGenerationContext, ensures(r.starts_with("__yo_seq_"))) -> (r : String)
+)({
+  pair_c := _projection_result_unsized_c_type(place, context);
+  spill_to_c_local(call, &pair_c, indent, context)
+});
+export(_unsized_projection_call_code);
 /// Index of `name` in an EnumT's `variant_names` (local copy — comptime_value's
 /// is not exported). `name` must be the clean variant (no leading `.`).
 _enum_variant_index :: (fn(enum_ty : &TypeValue, name : &String) -> Option(usize))(
@@ -2126,9 +2142,17 @@ _future_call_result_code :: (fn(ty : &TypeValue, decl : &String, callee_fid : &O
 /// reference to the Dyn (a `&Dyn` local, `dd.*` over `dd : &(&Dyn(T))`) is the
 /// fat pointer already: its `(*p)` reads `F` through the pointer `p`, and
 /// folding it would dispatch through `p`.
-_dyn_receiver_fat_code :: (fn(recv : &AstExpr, code : &String, context : &FunctionGenerationContext) -> String)(
-  if(match(context.base.get_expr_info(recv), .Some(rei) => is_dyn_type(&rei.ty()), .None => true), unsized_place_fat_code(code), code.clone())
-);
+///
+/// The caller reads two words of `F`, so a receiver that runs a call (`l(i)`,
+/// `h.f().*`) is evaluated into a C local first (`spliced_code_once`).
+_dyn_receiver_fat_code :: (
+  fn(recv : &AstExpr, dyn_ty : &TypeValue, indent : &String, context : &mut FunctionGenerationContext, ensures(r.len() > usize(0))) -> (r : String)
+)({
+  code := _call_generate_expr(recv, indent, context);
+  fat := if(match(context.base.get_expr_info(recv), .Some(rei) => is_dyn_type(&rei.ty()), .None => true), unsized_place_fat_code(&code), code);
+  fat_c := pointer_c_type_string(dyn_ty, &mut context.base);
+  spliced_code_once(recv, &fat, &fat_c, indent, context)
+});
 /// The call/method/trait-dispatch emitter.
 /// (corpus path). Returns `.None` to fall through (unhandled shape).
 ///
@@ -2219,7 +2243,16 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
   // destination's address.
   if(is_dyn_clone_into_witness(ast_expr_id(&func_expr)), {
     ci_args := match(expr, Rc(.FnCall(_, _, Rc(cia), _, _)) => cia.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
-    ci_src := match(ci_args.get(usize(0)).cloned(), .Some(a) => unsized_place_fat_code(&_call_generate_expr(&a, indent.clone(), context)), .None => return(Option(String).None));
+    ci_src := match(
+      ci_args.get(usize(0)).cloned(),
+      .Some(a) => {
+        ci_code := unsized_place_fat_code(&_call_generate_expr(&a, indent.clone(), context));
+        ci_ty := match(context.base.get_expr_info(&a), .Some(ci_ei) => ci_ei.ty(), .None => return(Option(String).None));
+        ci_c := _projection_result_unsized_c_type(&ci_ty, context);
+        spliced_code_once(&a, &ci_code, &ci_c, indent, context)
+      },
+      .None => return(Option(String).None)
+    );
     ci_dst := match(ci_args.get(usize(1)).cloned(), .Some(a) => unsized_place_fat_code(&_call_generate_expr(&a, indent.clone(), context)), .None => return(Option(String).None));
     return(Option(String).Some(`(${ci_src}).vtable->__yo_clone_into((${ci_src}).data, (${ci_dst}).data)`));
   });
@@ -2296,7 +2329,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
     );
     if(dm_is_dyn_clone, {
       dc_recv := match(dmethod_args.get(usize(0)).cloned(), .Some(rv) => rv, .None => make_err_expr());
-      dc_recv_code := _dyn_receiver_fat_code(&dc_recv, &_call_generate_expr(&dc_recv, indent.clone(), context), context);
+      dc_recv_code := match(&dm_recv_dyn_ty, .Some(dc_dyn) => _dyn_receiver_fat_code(&dc_recv, dc_dyn, indent, context), .None => return(Option(String).None));
       dc_c := get_type_string(&ei.ty(), &mut context.base);
       dc_call := `((${dc_c}){ .data = __yo_dyn_clone((void*)(${dc_recv_code}).data, (const void*)(${dc_recv_code}).vtable), .vtable = (${dc_recv_code}).vtable })`;
       match(
@@ -2320,7 +2353,8 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
       // The receiver is generated before the arguments (`dm_runtime[0]` is
       // its slot), so it is sequenced against them.
       // Dispatch reads the receiver's fat pointer `F` (`_dyn_receiver_fat_code`).
-      recv_code := sequence_operand(&recv_expr, _dyn_receiver_fat_code(&recv_expr, &_call_generate_expr(&recv_expr, indent.clone(), context), context), &dm_runtime, usize(0), false, indent, context);
+      recv_fat := match(&dm_recv_dyn_ty, .Some(recv_dyn) => _dyn_receiver_fat_code(&recv_expr, recv_dyn, indent, context), .None => return(Option(String).None));
+      recv_code := sequence_operand(&recv_expr, recv_fat, &dm_runtime, usize(0), false, indent, context);
       method_name := sanitize_for_c_identifier(ast_expr_token(match(dmethod_args.get(usize(1)).cloned(), .Some(ma) => ma, .None => make_err_expr())).*.value.*, false);
       mut(dm_call) := String.from("(");
       dm_call.push_str(recv_code.as_str());
@@ -2392,26 +2426,8 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
           return(Option(String).Some(thin_deref_code(&dm_call, &dm_place)));
         });
         // An unsized result (`-> &[T]`, `-> &Dyn(U)`) is the fat pair itself
-        // (decision 49), as on the direct-call path. Its temp holds the pair
-        // once: a Dyn dispatch on the result reads it twice (`F.vtable`,
-        // `F.data`).
-        match(
-          &ei.variable_name(),
-          .Some(ptv) => {
-            mut(pdl) := indent.clone();
-            pdl.push_str(_projection_result_unsized_c_type(&dm_place, context).as_str());
-            pdl.push_str(" ");
-            pdl.push_str(ptv.as_str());
-            pdl.push_str(" = ");
-            pdl.push_str(dm_call.as_str());
-            pdl.push_str(";");
-            context.base.emitter.emit_string_line(&pdl);
-            _store_temp_var_to_state_machine_if_needed(ptv.clone(), indent.clone(), context);
-            generate_deferred_drop_expressions(expr, indent.clone(), context, true);
-            return(Option(String).Some(ptv.clone()));
-          },
-          .None => return(Option(String).Some(dm_call))
-        );
+        // (decision 49), as on the direct-call path.
+        return(Option(String).Some(_unsized_projection_call_code(&dm_call, &dm_place, indent, context)));
       });
       if(is_unit_type(&ei.ty()), {
         mut(dml) := indent.clone();
@@ -2625,7 +2641,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
               // no C deref.
               cm_place := _projection_place_type(&cm_mft, &ei.ty());
               if(_projection_result_unsized(&cm_place), {
-                return(Option(String).Some(cm_call));
+                return(Option(String).Some(_unsized_projection_call_code(&cm_call, &cm_place, indent, context)));
               });
               return(Option(String).Some(thin_deref_code(&cm_call, &cm_place)));
             });
@@ -3304,7 +3320,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
             proj_call := `${c_func_name}(${casted})`;
             // Decision 49: an unsized projection result is the fat pair.
             if(_projection_result_unsized(&result_type), {
-              return(Option(String).Some(proj_call));
+              return(Option(String).Some(_unsized_projection_call_code(&proj_call, &result_type, indent, context)));
             });
             return(Option(String).Some(thin_deref_code(&proj_call, &result_type)));
           });
@@ -3508,7 +3524,22 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
       );
       (mut(arm_out) : String) = String.new();
       if(dyn_fn_callee, {
-        func_code = match(dyn_fn_box, .Some(fbt) => unsized_place_fat_code(&box_payload_place_code(&fbt, &func_code, &mut context.base)), .None => unsized_place_fat_code(&func_code));
+        // The call reads two words of the callee's fat pair (a boxed one's
+        // place reads its handle's), so a callee that runs a call is
+        // evaluated into a C local.
+        match(
+          dyn_fn_box,
+          .Some(fbt) => {
+            box_c := get_type_string(&fbt, &mut context.base);
+            box_code := spliced_code_once(&func_expr, &func_code, &box_c, indent, context);
+            func_code = unsized_place_fat_code(&box_payload_place_code(&fbt, &box_code, &mut context.base));
+          },
+          .None => {
+            callee_ty := match(context.base.get_expr_info(&func_expr), .Some(cei_d) => Rc.clone(cei_d.ty()), .None => return(Option(String).None));
+            callee_c := _projection_result_unsized_c_type(&callee_ty, context);
+            func_code = spliced_code_once(&func_expr, &unsized_place_fat_code(&func_code), &callee_c, indent, context);
+          }
+        );
         mut(o2) := String.from("(");
         o2.push_str(func_code.as_str());
         o2.push_str(").vtable->call((");
@@ -3651,7 +3682,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
     // `&mut Dyn(T)`) returns the fat pair itself — there is no C deref of a
     // struct; the callee's result is the place.
     if(_projection_result_unsized(&result_type), {
-      return(Option(String).Some(out));
+      return(Option(String).Some(_unsized_projection_call_code(&out, &result_type, indent, context)));
     });
     return(Option(String).Some(thin_deref_code(&out, &result_type)));
   });

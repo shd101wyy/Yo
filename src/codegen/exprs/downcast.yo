@@ -26,8 +26,8 @@
 { is_dyn_type, is_enum_type, is_reference_struct_type, is_atomic_reference_struct_type, cell_handle_view, is_pointer_type, unique_box_payload_type } :: import("../../types/guards.yo");
 { _arg_is_reference_binding } :: import("./sizeof.yo");
 { FunctionGenerationContext } :: import("../functions/context.yo");
-{ _call_generate_expr } :: import("./dispatch.yo");
-{ type_key, get_type_string, sanitize_for_c_identifier, c_symbol_name, c_variant_member_name, get_enum_variant_c_name, can_optimize_as_nullable_pointer, get_runtime_struct_fields, fresh_local_name, CodegenFunctionEntry, unsized_place_fat_code, box_payload_place_code } :: import("../utils/index.yo");
+{ _call_generate_expr, spliced_code_once } :: import("./dispatch.yo");
+{ type_key, get_type_string, pointer_c_type_string, sanitize_for_c_identifier, c_symbol_name, c_variant_member_name, get_enum_variant_c_name, can_optimize_as_nullable_pointer, get_runtime_struct_fields, fresh_local_name, CodegenFunctionEntry, unsized_place_fat_code, box_payload_place_code } :: import("../utils/index.yo");
 { type_contains_rc_cell_or_move_only, is_clone_trait_type } :: import("../../types/utils.yo");
 { get_func_type } :: import("../../function-value.yo");
 { resolve_some_type_to_concrete } :: import("./closures.yo");
@@ -52,8 +52,9 @@ _downcast_value :: (fn(expr : &AstExpr, indent : &String, context : &mut Functio
   arg_code := _call_generate_expr(&dyn_arg, indent.clone(), context);
   // Through an owning `Box(Dyn(...))` (decision 49 S2: `downcast(&b, V)`,
   // `downcast(err, V)` with `err : &AnyError`): the box's payload place. A
-  // reference binding's code is the box's address.
-  (dyn_ty, dyn_code) := match(
+  // reference binding's code is the box's address. The extraction reads the
+  // handle's words, then the pair's, so a call is evaluated into a C local.
+  (dyn_ty, dyn_fat) := match(
     unique_box_payload_type(&arg_ty),
     .Some(bp) => {
       // A reference binding's code may ALREADY be the deref'd read (`(*self)`,
@@ -63,13 +64,17 @@ _downcast_value :: (fn(expr : &AstExpr, indent : &String, context : &mut Functio
         `(*${arg_code})`,
         arg_code.clone()
       );
-      (bp, unsized_place_fat_code(&box_payload_place_code(&arg_ty, &box_code, &mut context.base)))
+      handle_c := get_type_string(&arg_ty, &mut context.base);
+      handle := spliced_code_once(&dyn_arg, &box_code, &handle_c, indent, context);
+      (bp, unsized_place_fat_code(&box_payload_place_code(&arg_ty, &handle, &mut context.base)))
     },
     .None => (Rc.clone(arg_ty), unsized_place_fat_code(&arg_code))
   );
   if(!is_dyn_type(&dyn_ty), {
     return(String.from("/* ERROR: downcast expected Dyn type as first argument */"));
   });
+  dyn_fat_c := pointer_c_type_string(&dyn_ty, &mut context.base);
+  dyn_code := spliced_code_once(&dyn_arg, &dyn_fat, &dyn_fat_c, indent, context);
   // Second argument: the target type T (comptime).
   target_type := match(context.base.get_expr_info(&type_arg), .Some(tei) => match(tei.value(), .Some(v) => match(v, Rc(.TypeVal(t)) => Rc.clone(t), _ => return(String.from("/* ERROR: downcast expected TypeValue as second argument */"))), .None => return(String.from("/* ERROR: downcast expected TypeValue as second argument */"))), .None => return(String.from("/* ERROR: downcast type arg not evaluated */")));
   target_type_c_name := get_type_string(&target_type, &mut context.base);
