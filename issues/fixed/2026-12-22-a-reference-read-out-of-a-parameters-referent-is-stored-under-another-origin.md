@@ -40,6 +40,8 @@ Accepted over `q`, which is this bug (19):
 
 Four of these, besides the reproducer, were compiled with H2's stage 1 and run under ASan, over `ArrayList(i32)`: `a.* = s.r`, the `match` payload, `a.* = S(p)(r : b.*, …)` and the result `.Some(b.*)`. Each is a stack-use-after-scope.
 
+A method's result is one more shape (2026-12-23, lane `dyn-call-origins`): with `f : &W(p)` and `get : (fn(self : &Self) -> Option(&(str, q)))` in `impl(generic(q : Origin), W(q), …)`, both `o = f.get()` into `o : Option(&(str, static))` and `f.get()` returned as `Option(&(str, static))` are accepted. The first was run under ASan: heap-use-after-free.
+
 Refused over `q`, correctly (E0923): `a.* = b.*`, `t := b.*; a.* = t`, `a.r = b.*`, a by-value `s`'s `a.* = s.r`, and the elided form (`a : &mut &i32, b : &mut &i32`, `a.* = b.*`).
 
 Refused over both `q` and `p`: `a.* = &s.r.*` and the result `&s.r.*`. The `p` half is a separate bug, `issues/2026-12-22-a-shared-reborrow-through-a-reference-field-is-held-to-the-holders-origin.md`. `a.* = .Some(&mut s.m.*)` is refused over both too, and that is right: an exclusive reborrow through `s` cannot outlive the borrow of `s`.
