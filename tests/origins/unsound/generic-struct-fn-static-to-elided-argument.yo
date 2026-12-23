@@ -1,0 +1,20 @@
+// expect: E0923
+// The same through a reference parameter.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+W :: (fn(comptime(F) : Type) -> comptime(Type))(struct(f : F));
+kept :: (fn(x : &(str, static)) -> Option(&(str, static)))(.Some(x));
+keep :: (fn(b : &W(fn(x : &str) -> Option(&(str, static))), x : &str) -> Option(&(str, static)))({
+  f := b.f;
+  f(x)
+});
+main :: (fn() -> unit)({
+  a := W(fn(x : &(str, static)) -> Option(&(str, static)))(f : kept);
+  (mut(slot) : Option(&(str, static))) = .None;
+  {
+    t := String.from("a heap text that is dropped at the end of this block");
+    slot = keep(&a, t.as_str());
+  };
+  match(slot, .Some(r) => println(r), .None => ());
+});
+export(main);
