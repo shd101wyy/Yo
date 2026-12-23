@@ -22,13 +22,13 @@ REGION :: usize(16 * 1024 * 1024);
 HEADER :: usize(16);
 _addr :: (fn(p : *u8) -> usize)(unsafe(unsafe.cast(&p, usize)));
 _ptr :: (fn(a : usize) -> *u8)(unsafe(unsafe.cast(&a, *u8)));
-Bump :: struct(phase : atomic_size_t, next : atomic_size_t, inits : atomic_size_t, base : ?*u8);
+Bump :: struct(phase : atomic_size_t, next : atomic_size_t, inits : atomic_size_t, _base : ?*u8);
 _ensure_ready :: (fn(state : *Bump) -> unit)({
   (mut(expected) : usize) = usize(0);
   won := atomic_compare_exchange_size_t(addr_of(state.*.phase), addr_of(expected), usize(1), memory_order_acquire, memory_order_relaxed);
   cond(
     won => {
-      state.*.base = match(SystemAlloc.alloc(addr_of(System), REGION, usize(64)), .Some(p) => .Some((*u8)(p)), .None => .None);
+      state.*._base = match(SystemAlloc.alloc(addr_of(System), REGION, usize(64)), .Some(p) => .Some((*u8)(p)), .None => .None);
       _i := atomic_fetch_add_size_t(addr_of(state.*.inits), usize(1), memory_order_relaxed);
       atomic_store_size_t(addr_of(state.*.phase), usize(2), memory_order_release);
     },
@@ -45,7 +45,7 @@ _bump :: (fn(state : *Bump, size : usize, align : usize) -> ?*void)({
   cond(
     ((at + span + a) > REGION) => .None,
     true => match(
-      state.*.base,
+      state.*._base,
       .Some(base) => {
         raw := _addr(base.add(at));
         payload := (((raw + HEADER + (a - usize(1))) / a) * a);
@@ -81,7 +81,7 @@ impl(
   used : (fn(state : *Self) -> usize)(atomic_load_size_t(addr_of(state.*.next), memory_order_relaxed)),
   init_count : (fn(state : *Self) -> usize)(atomic_load_size_t(addr_of(state.*.inits), memory_order_relaxed))
 );
-global_allocator :: Bump(phase : atomic_size_t(usize(0)), next : atomic_size_t(usize(0)), inits : atomic_size_t(usize(0)), base : .None);
+global_allocator :: Bump(phase : atomic_size_t(usize(0)), next : atomic_size_t(usize(0)), inits : atomic_size_t(usize(0)), _base : .None);
 g_first := ArrayList(i32).with_capacity(usize(16));
 main :: (fn() -> unit)({
   used_at_entry := Bump.used(addr_of(global_allocator));
