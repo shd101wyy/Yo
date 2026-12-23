@@ -6,6 +6,18 @@ builder, behind a knob) and B2 (the solver) build it in v0.3.1, B3 runs it night
 nothing before B4. B0's gate, the adviser's verdict, was passed on 2026-12-23: accept with twelve corrections, all
 applied in this text (§10 says where).** Registry row: `LOAN_FACTS_PASS.B0`.
 
+> **Amended 2026-12-23 ([`LOWERED_IR`](LOWERED_IR.md) L-D3, §4.3):** B1's builder writes the body tables of the
+> lowered form LIR, and the pass derives its facts from them. Seven things change here, and no rule of §5 or §6:
+> the tables `local`, `place` and `step` are LIR's, in `src/lir/` (§2 "Files", §3); `relate` is called by a
+> function over a finished body, so a `call` step carries the definition's id and its type arguments (§3, §4.6);
+> the builder lowers any body, and "a body that holds no loan" is skipped by the knob's default, not by the
+> builder (§2); a sub-expression that owns a value with drop glue, calls or can trap gets a temporary too (§2);
+> the place-type check and the `move`/`copy` check are rules V3 and V7 of LIR's validator, which B1 runs with V1
+> to V7 and V9 to V11 (§8.3); the limit of 8,000 lines no longer sends the facts to codegen's emission points,
+> and the checkpoint reports the drop comparison with the line count, for which `YO_DROP_TRACE` lands before it
+> (§8.4); the routed rejections may land first, as their own PR. The step kinds of §3 are a subset of LIR's
+> statements; `check` and the rvalues `prim`, `cast` and `opaque` are LIR's own and the solver reads none of them.
+
 Touches: VALUES_AND_OWNERSHIP.50, VALUES_AND_OWNERSHIP.25
 
 Both rows change when the pass decides (B4), and not before: decision 50's five functions then run on the facts, and
@@ -73,25 +85,32 @@ size, not expressiveness: §8.4. What does not fit, and stays in the evaluator, 
 - **Skipped, and counted in the report:** a compile-time execution (`ctx.ctfe_depth > 0`); a definition-time trial
   of a generic body whose type variables are abstract (its specializations are lowered; checking it uninstantiated
   is the v0.3.1 item `issues/questions/2026-11-17-uninstantiated-std-generic-bodies-escape-every-std-gate.md`, a
-  later step on the pass); a body with no `ref` step and no parameter or local whose type has an origin position
-  ("no facts for a body that holds no loan"); a body whose evaluation failed with an error the pass does not own
+  later step on the pass); under the knob's default (`YO_LIR=loans`), a body with no `ref` step and no parameter or
+  local whose type has an origin position ("no facts for a body that holds no loan"; `YO_LIR=all` lowers it, for
+  the drop comparison and LIR's coverage); a body whose evaluation failed with an error the pass does not own
   (a test that expects a type error, or a body that fails after a muted rejection).
 - **Test bodies are evaluated by `yo test` only**, so B1's coverage gate and B3's job run the language tests with
   `yo test`, not `yo check`.
 - **Knobs.** `YO_BORROW_FACTS=1`: build, solve, and print one line per body,
   `[loan-facts] <key> checker=<ACCEPT|code> pass=<ACCEPT|code> at <token>`. `YO_BORROW_FACTS=dump`: the facts too,
-  in the notation of §3. `YO_DROP_TRACE=1` (codegen): one line per emitted drop and per temporary's end (§8.2). With
-  no knob the pass does not run and costs nothing.
-- **Files.** `src/evaluator/loans/`: `facts.yo` (the tables), `relate.yo` (types to origin positions, the one type
-  walk), `build.yo` (the lowering), `solve.yo`, `report.yo`. The builder imports the evaluator; the solver imports
-  `facts.yo` only, and `scripts/check-origin-sinks.sh` gains that line.
+  as LIR's dump ([`LOWERED_IR`](LOWERED_IR.md) §6) followed by the pass's tables. `YO_DROP_TRACE=1` (codegen): one
+  line per emitted drop and per temporary's end (§8.2). With no knob the pass does not run and costs nothing.
+- **Files.** `src/lir/`: `body.yo` (the tables `local`, `place`, `step` and the regions), `dump.yo`, `validate.yo`.
+  `src/evaluator/lir-build.yo`: the lowering, which imports the evaluator (`build.yo` below is this file).
+  `src/evaluator/loans/`: `facts.yo` (the pass's own tables, keyed by LIR's ids), `relate.yo` (types to origin
+  positions, the one type walk), `derive.yo` (from a finished body to the facts), `solve.yo`, `report.yo`. The
+  loans directory imports `src/lir/` and `src/types/` and nothing of the evaluator, the solver imports `facts.yo`
+  only, and `scripts/check-origin-sinks.sh` gains those two lines.
 - **Nothing recurses over an expression in the solver.** The builder is one recursive walk of the body; every
-  sub-expression whose type has an origin position, or that is lent, becomes a temporary local. A walk of types
+  sub-expression whose type has an origin position, that is lent, that owns a value with drop glue, or whose
+  evaluation calls or can trap, becomes a temporary local. A walk of types
   carries a visited set keyed by type id, and has no depth bound: a bound that is hit aborts (class W).
 
 ## 3. The facts
 
-Per body. All ids are dense indices of the body, so no table is shared by two bodies (class I).
+Per body. All ids are dense indices of the body, so no table is shared by two bodies (class I). The first three
+rows are LIR's body tables ([`LOWERED_IR`](LOWERED_IR.md) §5), which the builder writes; the rest are the pass's,
+derived from a finished body.
 
 | Fact | Fields | Notes |
 | --- | --- | --- |
@@ -597,7 +616,7 @@ row fails the job.
 
 | Step | Gate |
 | --- | --- |
-| B1 | The rejections of the five owned codes are routed (§2). `YO_BORROW_FACTS=1` over `./src`, `./std` (`check`), `tests/origins/**` and the language tests (`yo test`): every body lowers or is counted under a skip reason of §2; no abort, the place-type check of §4.2 included; every `move` or `copy` the builder decides equals the evaluator's own decision for that variable (`consumed_at_token`), and a difference aborts. `scripts/check-loan-facts-kinds.sh` green. At most 5% of user CPU on `check ./src` with the knob on; nothing measurable with it off. The line count of §8.4 |
+| B1 | The rejections of the five owned codes are routed (§2). `YO_BORROW_FACTS=1` over `./src`, `./std` (`check`), `tests/origins/**` and the language tests (`yo test`): every body lowers or is counted under a skip reason of §2; no abort of the builder or of LIR's validator (rules V1 to V7 and V9 to V11 of [`LOWERED_IR`](LOWERED_IR.md) §7: V3 is the place-type check of §4.2, and V7 holds that every `move` or `copy` the builder decides equals the evaluator's own decision for that variable, `consumed_at_token`); `tests/internal/lir-validator.test.yo` refuses one body per rule. `scripts/check-loan-facts-kinds.sh` green. At most 5% of user CPU on `check ./src` with the knob on; nothing measurable with it off. The line count of §8.4 |
 | B2 | Over every file of `tests/origins/unsound/` (1,237 today: 461 accepted, 691 rejected with an owned code, 85 `not-owned`), the rows of `tests/origins/corpus.tsv` (158), the rustc twins (86) and the G6, G7, C6 and C16 rows of `tests/generators/corpus.tsv`: for an accepted row and a row with an owned code the pass's verdict equals the row's `expect`, **or the row is in `DISAGREEMENTS.tsv` as `precision`, `code` or `site`**. The ruling's gate said "equals `expect`" alone; the rows it wants accepted (`a2`, `a3`, `a7`, `e1`) expect a rejection today, and 85 files expect a code the pass does not own. No row of another kind is open. **The ablation run:** with each of H1 to H4, R1, C2, N1 to N4, rules 3 and 4, G6, the old value's save, its deep store and the slot's merge (§5.6) switched off in turn, at least one row changes verdict; a rule no row needs is reported and gets a row before B3 (`tests/generators/model.yo` does this for three rules already) |
 | B3 | As the ruling has it: 14 nights over `./src`, `./std`, the language tests and G-D's programs; both ledgers with no unexplained line |
 
@@ -632,8 +651,17 @@ it removes §4.4 and the state-machine row and nothing else that is certain, and
 just the same, since codegen never runs on a body the checker rejected.
 
 **The checkpoint.** B1 reports its line count when the rows for bindings, assignments, blocks, calls and `match`
-lower `./std` without an abort. Above 4,500 lines of `build.yo` at that point the projection passes the limit
-(judgment), and B1 stops for the adviser before writing the rest.
+lower `./std` without an abort. *It read: "Above 4,500 lines of `build.yo` at that point the projection passes the
+limit (judgment), and B1 stops for the adviser before writing the rest."*
+
+**Amended 2026-12-23 ([`LOWERED_IR`](LOWERED_IR.md) §4.3, item 6).** The limit measured when a walk beside
+codegen's is no longer worth having. The builder is now the first part of the one lowering that the C emitter is
+to print (LOWERED_IR L4, behind its gate), so its size alone stops nothing, and "the facts from codegen's
+emission points" is closed: that walk is the one being replaced. The checkpoint reports two things: the line
+count, and for the bodies of `./std` lowered at that point, how many have the same drops and storage ends as
+codegen's trace (§8.2; `YO_DROP_TRACE` lands before the checkpoint, not with B3). B1 stops for the adviser on the
+other half of the ruling's reason: a difference whose cause is a decision codegen takes from state the evaluator
+does not record. A list the builder misread is a bug of the builder and stops nothing.
 
 ## 9. Not verified, and what would stop this design
 
