@@ -107,6 +107,7 @@ pragma(Pragma.AllowUnsafe);
 { stable_occurrence_reset, emission_occurrence_reset, set_owner_logs_enabled, set_codegen_tables_enabled, set_match_arms_table_enabled, canonical_module_path } :: import("./utils.yo");
 { MANIFEST_FILENAME, find_manifest, load_manifest, read_file_sync } :: import("./manifest.yo");
 { DocCommandOptions, run_doc } :: import("./doc-command.yo");
+{ run_kernel } :: import("./kernel-command.yo");
 { run_context } :: import("./context-command.yo");
 { context_lock, context_unlock, context_tree_key } :: import("./doc/context-index.yo");
 { set_cli_lang_override, cli_lang, tr } :: import("./cli-lang.yo");
@@ -10964,7 +10965,7 @@ run_upgrade_cmd :: (fn(argv : &ArrayList(String), io : Io) -> Result(unit, AnyEr
 /// them. The unknown-subcommand error prints this list; it must name exactly
 /// the subcommands the dispatch below answers (a phantom `fetch` sat here
 /// for months after the subcommand was folded into `install`).
-SUBCOMMAND_NAMES :: "compile|build|init|add|remove|install|update|cache|test|check|fix|fmt|doc|effects|explain|lsp|unsafe-report|public-safe-report|version|upgrade|context";
+SUBCOMMAND_NAMES :: "compile|build|init|add|remove|install|update|cache|test|check|fix|fmt|kernel|doc|effects|explain|lsp|unsafe-report|public-safe-report|version|upgrade|context";
 _top_level_help_text :: (fn() -> String)({
   (h : String) = String.from("The Yo Programming Language ");
   h.push_str(CURRENT_YO_VERSION);
@@ -11057,6 +11058,7 @@ Examples:
 yo upgrade                       Install the newest release as the default yo
 
 yo effects <path> [--json]       Which effect capabilities each exported fn requires
+yo kernel check <export>         Judge a Lean export with the proof kernel
 yo explain <CODE>                Explain a diagnostic code offline (--list, --format json)
 yo context [query]               Agent context: the language pack, or std/dependency API lookup
 yo lsp                           Run the language server on stdio
@@ -11153,6 +11155,7 @@ yo version                       管理 Yo 版本
 yo upgrade                       安装最新 release 并设为默认 yo
 
 yo effects <path> [--json]       列出每个导出函数需要的效果能力
+yo kernel check <export>         用证明内核检查一个 Lean 导出文件
 yo explain <CODE>                离线解释诊断代码（--list、--format json）
 yo context [query]               AI 代理上下文：语言指南包，或标准库/依赖 API 查询
 yo lsp                           在 stdio 上运行语言服务器
@@ -12198,6 +12201,58 @@ Result 的即时值：函数用不到没有交给它的东西。
   $ yo effects main.yo --json`
       )
     ),
+    "kernel" => Option(String).Some(
+      tr(
+        `Usage: yo kernel check <export> [options]
+
+Judge a file that Lean's exporter wrote (lean4export, NDJSON format 3.2.0):
+every declaration in it is checked against the rules of Lean 4's type theory,
+in the environment of the declarations before it. No Lean is needed, and no
+Yo source is read.
+
+Exit codes:
+  0                         Accepted: every declaration was checked and holds
+  1                         Refused: a declaration or the file breaks a rule
+  2                         Not judged: a limit of this kernel, an unknown
+                            format, or a file that cannot be read
+  3                         Accepted in part: no rule is broken, but unsafe or
+                            partial declarations were not looked at
+
+Options:
+  --axioms <name,...>       Refuse an export that states any other axiom
+                            (default: every axiom is allowed, and listed).
+                            propext, Classical.choice and Quot.sound must also
+                            state what they state in Lean; for any other name the
+                            list bounds the name and not the statement
+
+Examples:
+  $ yo kernel check proofs.ndjson
+  $ yo kernel check proofs.ndjson --axioms propext,Classical.choice,Quot.sound`,
+        `用法：yo kernel check <export> [options]
+
+检查 Lean 导出器写出的文件（lean4export，NDJSON 格式 3.2.0）：其中每个
+声明都在它之前的声明构成的环境中，按 Lean 4 类型论的规则检查。不需要
+Lean，也不读取 Yo 源码。
+
+退出码：
+  0                         已接受：每个声明都已检查并且成立
+  1                         已拒绝：某个声明或文件本身违反规则
+  2                         未判定：达到本内核的限制、格式未知，或文件无法读取
+  3                         部分接受：没有违反规则，但有 unsafe 或 partial
+                            声明未被检查
+
+选项：
+  --axioms <name,...>       拒绝声明了其他公理的导出文件
+                            （默认：允许所有公理，并列出它们）。
+                            propext、Classical.choice 和 Quot.sound 还必须与它们
+                            在 Lean 中的陈述一致；对其他名字，列表只限定名字，
+                            不限定它陈述什么
+
+示例：
+  $ yo kernel check proofs.ndjson
+  $ yo kernel check proofs.ndjson --axioms propext,Classical.choice,Quot.sound`
+      )
+    ),
     "explain" => Option(String).Some(
       tr(
         `Usage: yo explain <CODE> [options]
@@ -12738,6 +12793,9 @@ _run_main :: (fn(io : Io) -> Result(unit, AnyError))({
     try(run_fix(&argv, io));
   }, if(subcmd == "check", {
     try(run_check(&argv, io));
+  }, if(subcmd == "kernel", {
+    // The exit code is the verdict.
+    unsafe(exit(int(run_kernel(&argv))));
   }, if(subcmd == "init", {
     try(run_init(&argv, io));
   }, if(subcmd == "build", {
@@ -12773,7 +12831,7 @@ _run_main :: (fn(io : Io) -> Result(unit, AnyError))({
     run_update_check_refresh(io);
   }, {
     return(.Err(dyn(Box.new(tr(`unknown subcommand '${subcmd}'. Usage: yo <${SUBCOMMAND_NAMES}> ... (yo --help lists them)`, `未知子命令 '${subcmd}'。用法：yo <${SUBCOMMAND_NAMES}> ...（yo --help 列出全部）`)))));
-  })))))))))))))))))))))));
+  }))))))))))))))))))))))));
   print_spec_report_if_requested();
   print_rprobe_stats_if_requested();
   print_await_graph_if_requested();

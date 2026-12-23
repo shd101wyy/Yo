@@ -192,6 +192,9 @@ There are three kinds of type:
   `&T`, a `&&T` (`&mut` likewise a `&mut &T`); the referent is `&h.r.*`, and nothing coerces `&&T` to `&T`. So a
   generic `&T` result at `T := &U` is a `&&U`: `ArrayList(&str).get(i)` is `Option(&&str)`. This supersedes the
   reading of a lend of a reference field as a lend of its referent (decision 43 step 2, N1e-2).
+  Its origin is that place (or the statement's temporary) in the lend's mode, beside what the place holds, and no
+  store, join or return reads the place as what it holds: `o = .Some(&r)` freezes `r` and cannot outlive it
+  (VERDICTS-127 rule O). `x.*` on a `&&T` is the inner reference, with the inner origin alone.
 - **A reference binding is a value** (VERDICTS-76). `a := m` with `m : &mut T` moves `m` into `a`: a later use of `m`
   is E0901, and `a` inherits `m`'s loan. A reborrow is spelled `a := &mut m.*`. A shared reference is `Copy`.
 - **Re-pointing** (decision 25): `cur = &place` and `cur = &mut place` re-point a `mut(cur)` reference binding to any
@@ -288,7 +291,10 @@ There are three kinds of type:
     they can follow. At the no-origin positions the structural `Escapable` bound (O10) applies.
   - **B.** The receiver counts as an argument for decision 28's overlap check, and a value carrying a `&mut` borrow is
     lent exclusively, so a closure holding a `&mut` borrow cannot be reached by anything it is called with.
-  - **C.** A call-once API takes `FnOnce` by value only where the closure escapes.
+  - **C.** A call-once API may take `f : Impl(FnOnce(...))` by value, escaping or not: a closure that holds a reference
+    fills the slot unless it carries `Escapable` or `Send` (P4-1, VERDICTS-93 §4). std's `Option` and `Result`
+    combinators do, and its `Iterator` consumers take an `FnMut` one by value; its other non-escaping callbacks are lent, `f : &mut Impl(FnMut(...))`. A reference to a closure
+    implements no call trait, so `&mut g` at a by-value slot is E0914.
   - **D.** A `&mut` capture's place must be writable: not through a `&` binding, and not across an `Rc`/`Arc` deref.
   - **E.** A borrow capture is never `Send`. A closure's `Sync` is structural over its captures: a `&mut` capture is
     never `Sync`, and a `&` capture of `T` is `Sync` iff `T <: Sync`.

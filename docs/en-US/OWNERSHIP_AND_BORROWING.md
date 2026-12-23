@@ -426,6 +426,14 @@ for every place whose type is a reference: with `h.r : &T`, `&h.r` is a
 referent is lent with `&h.r.*`, or passed bare as `h.r` where a `&T` is
 expected.
 
+A `&&T` borrows the place that holds the reference, and also what that
+reference borrows. So with `r : &Foo`, a holder of `&r` freezes `r`: re-pointing
+or moving `r` while the holder lives is E0911, and so is keeping the holder
+past `r`'s scope. Returning it from `r`'s function is E0912, a parameter
+`r : &(Foo, p)` included, because the parameter's own slot ends with the call.
+Reading through, `x.*` with `x : &&Foo`, gives the inner reference back, which
+borrows only what it did before.
+
 `r.clone()` on an `r : &T` is `T`'s `clone` and returns a `T`: the reference is
 the method's `&Self` argument. It is `r.*.clone()` written short. A reference
 itself is copied by naming it, `q := r`; when `T` is not `Clone`, `r.clone()`
@@ -1067,9 +1075,11 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-- std's non-escaping callbacks (`for_each`, `retain`, `RefCell.with`,
-  `Mutex.with_lock`, the `Option` and `Result` combinators) take
-  `&mut Impl(FnMut(…))`, so they accept closures that hold references. APIs a
+- std's non-escaping callbacks accept closures that hold references. The
+  `Option` and `Result` combinators take `Impl(FnOnce(…))` by value, and the
+  `Iterator` consumers (`for_each`, `fold`, `any`, …) an `FnMut` closure by
+  value; `retain`, `RefCell.with` and `Mutex.with_lock` take
+  `&mut Impl(FnMut(…))`. APIs a
   closure escapes into (`Thread.spawn`, the `io.async` body) take an `FnOnce`
   by value; a closure that holds a reference fills a by-value
   `Impl(FnOnce(...))`, `Impl(Fn(...))` or generic `F` slot, and the call holds

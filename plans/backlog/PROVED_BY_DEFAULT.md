@@ -4,6 +4,8 @@
 
 > **Amended 2026-12-21 (maintainer; PROOF_KERNEL K-D7):** `yo verify` and `--proved-checks` are deleted at K0. A report this plan attributes to `yo verify` is `yo check`'s from K6, and `keep` and `erase` return with S6b.
 
+> **Amended 2026-12-22 (maintainer; [`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** there is no v0.4.x. Stages A to E are all in the 0.3.x series, on [`ROADMAP`](../ROADMAP.md)'s kernel track: each waits for PROOF_KERNEL K6 and its own exit, and none has a release. §9's "Releases" column is edited for that; where the text below says "about v0.6.0" or "by v0.4.0", read "no release".
+
 **Status: DECIDED 2026-12-11 — backlog; UW before the 0.3 freeze, stage A at v0.3.1.**
 The maintainer asked on 2026-12-11 whether proving every function should be the default
 ("I want it the default in the future. … But I am also not sure about its performance
@@ -82,8 +84,8 @@ is the design, and its steps carry UW:
 - **`unwrap` and `expect`:** E0611 goes; `unwrap`, `expect`, `unwrap_err` and
   `expect_err` take a `requires`, and the 702 existing sites in non-test files stay run-time
   asserts, counted by RV-1 from S6a and proved or made unsafe by S7.
-- **Steps:** UA-A (v0.2.92, Generation A: the compiler rules, `yo fix --unsafe-wraps`,
-  the tree's wraps swept, the pragma accepted and ignored) and UA-B (v0.2.93: the 565
+- **Steps:** UA-A (v0.2.93, moved from v0.2.92; Generation A: the compiler rules, `yo fix --unsafe-wraps`,
+  the tree's wraps swept, the pragma accepted and ignored) and UA-B (v0.2.94, because its seed must carry UA-A: the 565
   pragma lines, the variant and the registry deleted; `Io`/`Allocator` behind
   `from_raw`; MEMORY_SAFETY, the docs in both languages, the pack, `yo explain`, the
   CLI cases). The freeze moves to v0.2.94.
@@ -102,7 +104,7 @@ With no pragma and no list, nothing can carry a function that is safe and not ye
 
 **Why M3 is not the last gate.** "The flip waits for M3" was confirmed against a design that carried `src/`'s remaining debt in a list. With no carrier, a flip at M3 does not build: 244 of `src/`'s 267 modules are outside M3's 23. So M3 stays a gate and M4 is the last one (decided).
 
-**The S6c baseline is a separate rule and stays.** S6c cannot land without it: 8,541 functions owe a spec and 9 have one. The proof rule never reads it. Its name list is scheduled to empty for std by v0.3.2 and for `src/` by v0.4.0 (VERDICTS-104), both before S7, and S7 deletes the list feature. A waiver that cannot be removed by then becomes a shape rule of D11a item 3, decided when std's sweep reports. RV-1's counts stay in the file after S7 (unsafe functions, `assumed()` clauses, `brittle` queries).
+**The S6c baseline is a separate rule and stays.** S6c cannot land without it: 8,541 functions owe a spec and 9 have one. The proof rule never reads it. Its name list is scheduled to empty for std by v0.3.2 and for `src/` before SELF_VERIFICATION M4 (VERDICTS-104 said "by v0.4.0"), both before S7, and S7 deletes the list feature. A waiver that cannot be removed by then becomes a shape rule of D11a item 3, decided when std's sweep reports. RV-1's counts stay in the file after S7 (unsafe functions, `assumed()` clauses, `brittle` queries).
 
 **What the solver cannot prove.** The fixtures show 1.2% of queries exhausting the budget. With no waiver, the author closes one with a lemma or an `assert`, or states the check in the code:
 
@@ -181,12 +183,12 @@ v0.3.0 is cut right after S6c. Stages are gated, and the releases are *Judgment*
 
 | Stage | Releases | Content | Exit |
 | --- | --- | --- | --- |
-| **UW** | before the freeze, as steps UA-A and UA-B of VERDICTS-112 (v0.2.92 and v0.2.93) | Every raw operation is inside `unsafe(...)`; an empty wrap is an error; `yo unsafe-report` lists functions; `Pragma.AllowUnsafe` is deleted. It changes what compiles, so it belongs in 0.3's surface | PD9's first two clauses |
+| **UW** | before the freeze, as steps UA-A and UA-B of VERDICTS-112 (v0.2.93 and v0.2.94) | Every raw operation is inside `unsafe(...)`; an empty wrap is an error; `yo unsafe-report` lists functions; `Pragma.AllowUnsafe` is deleted. It changes what compiles, so it belongs in 0.3's surface | PD9's first two clauses |
 | **A. Measure** | v0.3.1 to v0.3.2 | No behaviour change: reports gain `rlimit_used` and `brittle`; RV-1 counts functions that are not `ok` per package, and the count may not rise; an unsafe function is skipped by rule and listed. Beside it, as planned: std's D11a sweep, RV-2 | PD1's, PD5's and PD7's numbers are printed by every develop battery |
 | **B. Subset** | v0.3.x | S5 by census share: strings, value enums and struct fields, L3, L4, R1; every `for` source ([`VERIFIED_FOR_LOOPS`](VERIFIED_FOR_LOOPS.md) VF-2 to VF-4). G1b | std at least 50% inside |
-| **C. std clean** | v0.4.x | S6b when G1a, G1b and G2 hold (v0.4.0's theme, unchanged). L5, L6, L7, closures, `Dyn`, suspended bodies. std's count reaches 0 and RV-1 holds it. `assumed()` off an unsafe function becomes an error. SELF_VERIFICATION M1 to M3. PD6's eval | PD2; M3 |
-| **D. The compiler** | v0.5.x on | SELF_VERIFICATION M4, module by module, each held by RV-1 as it reaches 0 | PD3 |
-| **E. S7** | the first `x.y.0` after PD1 to PD9; the target is about v0.6.0 (decided) | The lenient fallback is deleted: D6's kept-guard rows, the small budget, the automatic retry, the spec name list. No solver is an error. One PR, no seed gate, and no name deleted | — |
+| **C. std clean** | 0.3.x, after K6 (it read "v0.4.x") | S6b when G1a, G1b and G2 hold. L5, L6, L7, closures, `Dyn`, suspended bodies. std's count reaches 0 and RV-1 holds it. `assumed()` off an unsafe function becomes an error. SELF_VERIFICATION M1 to M3. PD6's eval | PD2; M3 |
+| **D. The compiler** | 0.3.x, after stage C (it read "v0.5.x on") | SELF_VERIFICATION M4, module by module, each held by RV-1 as it reaches 0 | PD3 |
+| **E. S7** | the first 0.3.x release after PD1 to PD9 hold (it read "the first `x.y.0`", target about v0.6.0) | The lenient fallback is deleted: D6's kept-guard rows, the small budget, the automatic retry, the spec name list. No solver is an error. One PR, no seed gate, and no name deleted | — |
 
 **When.** SELF_VERIFICATION estimates M1 at 4 to 6 weeks, M2 and M3 at a quarter each, and M4 at two to four quarters: 4.3 to 6.5 quarters from M1's start. If M1 starts in January 2027, S7 falls in 2028. *Judgment*, from cited estimates that predate every lever.
 
