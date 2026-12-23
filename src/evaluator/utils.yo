@@ -32,6 +32,7 @@ pragma(Pragma.AllowUnsafe);
   BK_COND,
   BK_RETURN,
   BK_WHILE,
+  BK_FOR,
   BK_MATCH,
   BK_BREAK,
   BK_COLON,
@@ -154,7 +155,7 @@ pragma(Pragma.AllowUnsafe);
 :: import("../utils.yo");
 { eprintln } :: import("std/fmt");
 { EvalValue, EvalValueNode, is_unknown_val, is_type_value, is_var_ref, is_func_val, lookup_type_ctor_value, lookup_enum_cfid } :: import("../value.yo");
-{ is_origin_kind, fn_trait_base_serves, TypeValue, TypeValueNode, t_refine_inner, SharedList, no_flags, no_types, fn_param_mut_ref_flags, fn_param_by_value_flags, fn_param_is_by_value, fn_param_slots, fn_result_is_ref, fn_result_is_mut_ref, fn_result_origin_names, fn_result_composite_origin_names, fn_param_in_result_origin, fn_param_pointee_in_result_origin, fn_result_slot, fn_result_spells_static, shared_list, t_slot_is_mut_ref, t_slot_is_borrow, t_slot_pointee, t_reference, t_reference_with_origin, t_origin_named, t_origin_spelled_names, t_origin_elided, is_static_origin, origin_names_contain } :: import("../types/definitions.yo");
+{ TYPE_WALK_MAX_DEPTH, is_origin_kind, fn_trait_base_serves, TypeValue, TypeValueNode, t_refine_inner, SharedList, no_flags, no_types, fn_param_mut_ref_flags, fn_param_by_value_flags, fn_param_is_by_value, fn_param_slots, fn_result_is_ref, fn_result_is_mut_ref, fn_result_origin_names, fn_result_composite_origin_names, fn_param_in_result_origin, fn_param_pointee_in_result_origin, fn_result_slot, fn_result_spells_static, shared_list, t_slot_is_mut_ref, t_slot_is_borrow, t_slot_pointee, t_reference, t_reference_with_origin, t_origin_named, t_origin_spelled_names, t_origin_elided, is_static_origin, origin_names_contain } :: import("../types/definitions.yo");
 { is_never_type, is_cell_primitive_type, is_unit_type, is_function_type, is_function_type_and_returns_comptime_value, is_box_type, is_dyn_type, is_reference_struct_type, is_atomic_reference_struct_type, is_reference_enum_type, is_primitive_type, is_pointer_type, is_bool_type, is_array_type, is_struct_type, is_tuple_type, is_some_type, is_type_kind, is_type_parameter_type, cell_handle_view, is_atomic_counted_handle_type, is_counted_cell_type, is_arc_type, is_counted_handle_value_type, unique_box_payload_type, is_fn_trait_type, is_trait_type, is_comptime_string_type, is_str_reference_type, is_unsafe_cell_type } :: import("../types/guards.yo");
 { get_func_type, is_fn_ctfe_clone, is_closure_fn, is_io_async_sm_closure } :: import("../function-value.yo");
 { are_types_compatible, are_types_compatible_exact, impl_dispatch_hint } :: import("../types/compatibility.yo");
@@ -2906,9 +2907,22 @@ use_of_moved_value_error :: (fn(name : &String, ty : &TypeValue, use_tok : &Toke
   );
   with_code(format_error_messages_with_help(&entries, moved_value_help(name, ty, moved_tok)), E_USE_OF_MOVED_VALUE)
 });
+/// The E0901 note for a closure `name` used after it moved: a closure always
+/// moves into a by-value parameter, a `Copy` one too, and a reference to it
+/// fills no callable slot, so what keeps it is a closure that calls it. An
+/// `FnOnce` closure is called once at most and has no such note.
+_reused_closure_help :: (fn(name : &String, ty : &TypeValue, ensures(match(&r, .Some(h) => h.contains(name), .None => true))) -> (r : Option(String)))({
+  base := match(closure_fn_trait_of(ty), .Some(Rc(.FnTraitT({ base_name }))) => base_name.clone(), _ => String.new());
+  if(!_is_closure_type(ty) || ((base != BK_FN_TRAIT) && (base != BK_FN_MUT_TRAIT)), {
+    return(Option(String).None);
+  });
+  clone_hint := if(type_lacks_clone(ty), String.new(), `, or \`${name}.clone()\``);
+  Option(String).Some(`\`${name}\` is a closure, and a closure moves where it is passed or bound: to use it again afterwards, pass \`${callable_lend_wrapper(base == BK_FN_MUT_TRAIT, name, true, ty)}\`, a closure that calls it${clone_hint}`)
+});
 /// The E0901 note for a use of `name` after a move at `moved_tok`: a
-/// consuming `match` names the borrow that keeps the value, any other move
-/// the type's note (`move_only_help`).
+/// consuming `match` names the borrow that keeps the value, a closure that can
+/// be called again the closure that calls it, any other move the type's note
+/// (`move_only_help`).
 moved_value_help :: (fn(name : &String, ty : &TypeValue, moved_tok : &Token) -> Option(String))(
   cond(
     consuming_match_scrutinee_at(moved_tok) => Option(String).Some(
@@ -2917,7 +2931,7 @@ moved_value_help :: (fn(name : &String, ty : &TypeValue, moved_tok : &Token) -> 
     consuming_destructure_source_at(moved_tok) => Option(String).Some(
       `a destructuring consumes an owned source, as a \`match\` does: destructure a borrow to keep using \`${name}\`, \`{ … } := &${name}\`, or \`{ … } := &mut ${name}\` to write through the names`
     ),
-    true => move_only_help(name, ty)
+    true => match(_reused_closure_help(name, ty), .Some(h) => Option(String).Some(h), .None => move_only_help(name, ty))
   )
 );
 /// A short rendering of the place `e` names, for a message: a field chain
@@ -11880,7 +11894,7 @@ _generic_call_result_origin_names :: (fn(call : &AstExpr, meta_ty : &TypeValue, 
 /// binders it mentions outside every reference (`-> Option(T)` holds `T`'s
 /// references; `-> Option(&(T, p))` points where `p` says).
 type_var_ids_of :: (fn(ty : &TypeValue, out : &mut ArrayList(String), depth : u32, through_refs : bool) -> unit)({
-  if(depth > u32(16), {
+  if(depth > TYPE_WALK_MAX_DEPTH, {
     return(());
   });
   match(
@@ -12012,8 +12026,8 @@ _binder_mode_at :: (fn(modes : &Option(ArrayList(u8)), i : usize) -> u8)(
 /// through their resolution chains (`Option(A)` at `A := &(T, p)` lists `p`).
 /// False when one is elided or a binder is unresolved: then it names any.
 _resolved_spelled_origins_into :: (fn(t : &TypeValue, out : &mut ArrayList(String), depth : usize) -> bool)({
-  if(depth > usize(16), {
-    return(true);
+  if(depth > usize(TYPE_WALK_MAX_DEPTH), {
+    return(false);
   });
   match(
     t,
@@ -13208,7 +13222,7 @@ _field_read_receiver_instance :: (
   ) -> (r : TypeValue)
 )(
   cond(
-    (depth > u32(16)) => Rc.clone(ty),
+    (depth > TYPE_WALK_MAX_DEPTH) => Rc.clone(ty),
     true => match(
       ty,
       Rc(.Reference(fr_p, _, _)) => recur(&fr_p.*, depth + u32(1)),
@@ -14721,6 +14735,82 @@ _lb_binding_site_of :: (fn(variable : &Variable) -> Option(LbBindingSite))({
   });
   Option(LbBindingSite).None
 });
+/// The closure that calls the one `place` names, `{ &mut g }(v) => g.*(v)`:
+/// what a by-value callable `slot` takes when `g` is called again afterwards.
+/// An `Fn` slot takes the shared capture whatever the lend's marker was, a
+/// place that is no name is captured under one (`{ f : &mut h.g }`), and the
+/// parameter list has the slot's arity.
+callable_lend_wrapper :: (fn(is_mut_marker : bool, place_text : &String, is_name : bool, slot : &TypeValue, ensures(r.starts_with("{ "))) -> (r : String))({
+  (base, arity) := match(
+    closure_fn_trait_of(slot),
+    .Some(Rc(.FnTraitT({ base_name, call_param_types }))) => (base_name.clone(), call_param_types.len()),
+    _ => (String.new(), usize(1))
+  );
+  names := ArrayList(String).new();
+  (i : usize) = usize(0);
+  while(i < arity, i = (i + usize(1)), {
+    names.push(if(arity == usize(1), String.from("v"), `v${i + usize(1)}`));
+  });
+  params := names.join(", ");
+  marker := if(is_mut_marker && (base != BK_FN_TRAIT), "&mut ", "&");
+  if(is_name, `{ ${marker}${place_text} }(${params}) => ${place_text}.*(${params})`, `{ f : ${marker}${place_text} }(${params}) => f.*(${params})`)
+});
+/// Does control come back to `t`, or run it later, once `e` holds it: is `t` in
+/// a loop or in a closure's body inside `e`? A `match` or `cond` arm is
+/// spelled as an arrow literal and is neither (`is_arm`).
+_lb_runs_again :: (fn(e : &AstExpr, t : &Token, (is_arm : bool) ?= false, ensures(!r || !ast_expr_is_atom(e))) -> (r : bool))(
+  match(
+    e,
+    Rc(.Atom(_, _)) => false,
+    Rc(.FnCall(_, callee, Rc(args), _, _)) => {
+      if(ast_expr_is_fn_call_of(e, BK_WHILE, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_FOR, Option(usize).None) || (!is_arm && _lb_is_arrow_literal(e)) || _lb_is_arrow_literal(&callee.*), {
+        return(true);
+      });
+      has_arms := (ast_expr_is_fn_call_of(e, BK_COND, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_MATCH, Option(usize).None));
+      if(_span_holds(&callee.*, t), {
+        return(_lb_runs_again(&callee.*, t));
+      });
+      for(&args, a => {
+        if(_span_holds(a, t), {
+          return(_lb_runs_again(a, t, has_arms));
+        });
+      });
+      false
+    }
+  )
+);
+/// Is the lend `marker` (`&g`, `&mut g`) the last use of the local `g`, so
+/// that moving `g` there instead leaves no later use of a moved value? Only a
+/// named local a statement of a block being evaluated binds is judged, by its
+/// mentions in the text: a later one, a loop or a closure body between the
+/// binding and the lend, a parameter, a deeper place or a `match` arm's binding
+/// (whose move a call may refuse) answer `false`.
+lend_is_last_use :: (fn(marker : &AstExpr, env : &Environment, ensures(!r || ast_expr_is_atom(ast_expr_strip_borrow_marker(marker)))) -> (r : bool))({
+  place := ast_expr_strip_borrow_marker(marker);
+  if(!ast_expr_is_atom(&place), {
+    return(false);
+  });
+  at := ast_expr_token(&place);
+  name := at.*.value.*.clone();
+  variable := match(find_variable_in_env(env, &name), .Some(v) => v, .None => return(false));
+  site := match(_lb_binding_site_of(&variable), .Some(s) => s, .None => return(false));
+  // A `match` arm's site begins at its first statement, a statement's binding
+  // after itself.
+  (i : usize) = site.first;
+  if(i == usize(0), {
+    return(false);
+  });
+  while(i < site.stmts.len(), i = (i + usize(1)), {
+    stmt := Rc.clone(site.stmts(i));
+    if(match(_lb_last_mention(&stmt, &name, &Option(Token).None), .Some(m) => _lb_tok_after(&m, &at), .None => false), {
+      return(false);
+    });
+    if(_span_holds(&stmt, &at) && _lb_runs_again(&stmt, &at), {
+      return(false);
+    });
+  });
+  true
+});
 /// The block statement `stmt` binds the variable `name` at `decl`: `name := v`,
 /// `(name : T) = v`, or a destructuring whose pattern has the name.
 _lb_stmt_binds :: (fn(stmt : &AstExpr, name : &String, decl : &Token, ensures(!r || ast_expr_is_fn_call_of(stmt, BK_INIT_ASSIGN, Option(usize).Some(usize(2))) || _lb_is_typed_decl(stmt))) -> (r : bool))({
@@ -14758,7 +14848,7 @@ _lb_stmt_binds :: (fn(stmt : &AstExpr, name : &String, decl : &Token, ensures(!r
 /// origin, a type constructor's origin argument), spelled ones only — for
 /// `bind_join`'s subset check and `lend_through`'s flow solve.
 origin_param_names_of :: (fn(ty : &TypeValue, out : &mut ArrayList(String), depth : u32) -> unit)({
-  if(depth > u32(16), {
+  if(depth > TYPE_WALK_MAX_DEPTH, {
     return(());
   });
   match(
@@ -14838,7 +14928,7 @@ origin_param_names_of :: (fn(ty : &TypeValue, out : &mut ArrayList(String), dept
 /// every occurrence, never a fresh one (condition (c)). `#` is no identifier
 /// character, so a rigid name never collides with a spelled one.
 _rigidify_elided_origins :: (fn(ty : &TypeValue, pname : &String, prefix : &String, next : &mut u32, depth : u32) -> TypeValue)({
-  if(depth > u32(16), {
+  if(depth > TYPE_WALK_MAX_DEPTH, {
     return(ty.clone());
   });
   match(
@@ -15084,7 +15174,7 @@ _pos_origin_names_into :: (
     depth : u32
   ) -> unit
 )({
-  if(depth > u32(16), {
+  if(depth > TYPE_WALK_MAX_DEPTH, {
     return(());
   });
   match(
@@ -15589,7 +15679,7 @@ param_field_reference_store_check :: (fn(lhs : &AstExpr, value : &AstExpr, env :
 /// origin argument nobody spelled).
 _type_has_elided_origin :: (fn(ty : &TypeValue, depth : u32) -> bool)(
   cond(
-    (depth > u32(16)) => false,
+    (depth > TYPE_WALK_MAX_DEPTH) => true,
     true => match(
       ty,
       Rc(.Reference(eo_p, _, eo_o)) => (match(eo_o, Rc(.OriginSet(_, eo_el)) => eo_el.*, _ => false) || _type_has_elided_origin(&eo_p.*, depth + u32(1))),
@@ -15762,7 +15852,7 @@ elide_callee_origin_names :: (fn(call : &AstExpr, r : &AstExpr, ctx : &EvalConte
 });
 /// `ty` with every origin naming one of `names` elided (`changed` records it).
 _elide_origin_names :: (fn(ty : &TypeValue, names : &ArrayList(String), changed : &mut bool, depth : u32) -> TypeValue)({
-  if(depth > u32(16), {
+  if(depth > TYPE_WALK_MAX_DEPTH, {
     return(ty.clone());
   });
   match(
@@ -15939,7 +16029,7 @@ _rigid_origin_param :: (fn(n : &String) -> String)(
 /// the declared type of VERDICTS-37 Q1 (a)'s repair, and with no `targets`
 /// a declared type as written.
 _spell_shared_origin :: (fn(ty : &TypeValue, targets : &ArrayList(String), depth : u32) -> String)({
-  if(depth > u32(16), {
+  if(depth > TYPE_WALK_MAX_DEPTH, {
     return(type_to_string(ty));
   });
   match(
@@ -18775,8 +18865,34 @@ _return_check_invariant_origins :: (fn(e : &AstExpr, result : &TypeValue, value 
 /// position), compared by the handle's nominal id. Holding the handle
 /// shares it; the `"<id>:<tag>"` key strings these walks kept before were a
 /// copy of the id and a render of the tag at every node they entered.
-_NominalSeen :: struct(types : ArrayList(TypeValue), tags : ArrayList(usize));
-_nominal_seen_new :: (fn() -> _NominalSeen)(_NominalSeen(types : ArrayList(TypeValue).new(), tags : ArrayList(usize).new()));
+/// `done_covariant` and `done_invariant` are the instances the walk has
+/// finished in each mode, by identity and sorted by address
+/// (`type_identity_slot`): a finished one gives nothing new, and without them
+/// a walk enumerates every path through a recursive type.
+_NominalSeen :: struct(types : ArrayList(TypeValue), tags : ArrayList(usize), done_covariant : ArrayList(TypeValue), done_invariant : ArrayList(TypeValue));
+_nominal_seen_new :: (fn() -> _NominalSeen)(_NominalSeen(types : ArrayList(TypeValue).new(), tags : ArrayList(usize).new(), done_covariant : ArrayList(TypeValue).new(), done_invariant : ArrayList(TypeValue).new()));
+_nominal_seen_is_done :: (
+  fn(seen : &_NominalSeen, t : &TypeValue, inv : bool, ensures(!r || ((seen.done_covariant.len() > usize(0)) || (seen.done_invariant.len() > usize(0))))) -> (r : bool)
+)(
+  cond(
+    inv => type_identity_slot_holds(&seen.done_invariant, type_identity_slot(&seen.done_invariant, t), t),
+    true => type_identity_slot_holds(&seen.done_covariant, type_identity_slot(&seen.done_covariant, t), t)
+  )
+);
+_nominal_seen_note_done :: (
+  fn(seen : &mut _NominalSeen, t : &TypeValue, inv : bool, ensures((seen.done_covariant.len() > usize(0)) || (seen.done_invariant.len() > usize(0)))) -> unit
+)({
+  if(_nominal_seen_is_done(seen, t, inv), {
+    return(());
+  });
+  if(inv, {
+    at := type_identity_slot(&seen.done_invariant, t);
+    seen.done_invariant.insert(at, Rc.clone(t));
+  }, {
+    at := type_identity_slot(&seen.done_covariant, t);
+    seen.done_covariant.insert(at, Rc.clone(t));
+  });
+});
 /// `t` carries the nominal id `id`: a struct's or enum's own id, the empty
 /// id for any other type (the id the replaced key strings gave it).
 _nominal_seen_id_is :: (fn(t : &TypeValue, id : &String) -> bool)(
@@ -18821,7 +18937,7 @@ _nominal_seen_pop :: (fn(seen : &mut _NominalSeen) -> unit)({
 _invariant_origin_pairs :: (
   fn(r : &TypeValue, v : &TypeValue, under_mut : bool, out_r : &mut ArrayList(TypeValue), out_v : &mut ArrayList(TypeValue), seen : &mut _NominalSeen, depth : u32) -> unit
 )({
-  if(depth > u32(16), {
+  if(depth > TYPE_WALK_MAX_DEPTH, {
     return(());
   });
   match(
@@ -18858,12 +18974,20 @@ _invariant_origin_pairs :: (
       v,
       Rc(.Struct({ field_types : ip_vfs, type_arguments : ip_vtas })) => {
         ip_inv := (under_mut || is_unsafe_cell_type(r));
+        // The same instance on both sides gives the same pairs every time.
+        ip_same := __yo_ptr_eq(r, v);
+        if(ip_same && _nominal_seen_is_done(seen, r, ip_inv), {
+          return(());
+        });
         _invariant_type_argument_pairs(r, &ip_rtas.*, &ip_vtas.*, ip_inv, out_r, out_v, seen, depth);
         ip_tag := if(ip_inv, usize(1), usize(0));
         if(!_nominal_seen_has(seen, &ip_rid.*, ip_tag), {
           _nominal_seen_push(seen, r, ip_tag);
           _invariant_origin_pairs_list(&ip_rfs.*, &ip_vfs.*, ip_inv, out_r, out_v, seen, depth);
           _nominal_seen_pop(seen);
+          if(ip_same, {
+            _nominal_seen_note_done(seen, r, ip_inv);
+          });
         });
       },
       _ => ()
@@ -18872,6 +18996,10 @@ _invariant_origin_pairs :: (
       v,
       Rc(.EnumT({ variant_fields : ip_vvf, type_arguments : ip_vetas })) => {
         ip_inv := (under_mut || is_unsafe_cell_type(r));
+        ip_same := __yo_ptr_eq(r, v);
+        if(ip_same && _nominal_seen_is_done(seen, r, ip_inv), {
+          return(());
+        });
         _invariant_type_argument_pairs(r, &ip_retas.*, &ip_vetas.*, ip_inv, out_r, out_v, seen, depth);
         ip_etag := if(ip_inv, usize(1), usize(0));
         if(!_nominal_seen_has(seen, &ip_eid.*, ip_etag) && (ip_rvf.len() == ip_vvf.len()), {
@@ -18881,6 +19009,9 @@ _invariant_origin_pairs :: (
             match(ip_rvf.get(vi), .Some(rf) => match(ip_vvf.get(vi), .Some(vf) => _invariant_origin_pairs_list(&rf, &vf, ip_inv, out_r, out_v, seen, depth), .None => ()), .None => ());
           });
           _nominal_seen_pop(seen);
+          if(ip_same, {
+            _nominal_seen_note_done(seen, r, ip_inv);
+          });
         });
       },
       _ => ()
@@ -18955,8 +19086,8 @@ _ctor_value_of :: (fn(ty : &TypeValue) -> Option(EvalValue))(
 /// (constructor, position) pairs in progress: a recursive type reaching its
 /// own position again adds nothing.
 _ctor_arg_is_invariant :: (fn(inst : &TypeValue, i : usize, seen : &mut _NominalSeen, depth : u32) -> bool)({
-  if(depth > u32(16), {
-    return(false);
+  if(depth > TYPE_WALK_MAX_DEPTH, {
+    return(true);
   });
   if(is_unsafe_cell_type(inst), {
     return(true);
@@ -18980,10 +19111,10 @@ TYPE_ARG_WALK_SEEN_TAG :: usize(1000000);
 /// `UnsafeCell(Option(&(i32, p)))`), while the argument itself does; this
 /// answers `_ctor_arg_is_invariant`'s question for a CONCRETE type argument.
 _type_arg_in_invariant_position :: (
-  fn(t : &TypeValue, ta : &TypeValue, under_inv : bool, seen : &mut _NominalSeen, depth : u32, ensures(!r || (depth <= u32(16)))) -> (r : bool)
+  fn(t : &TypeValue, ta : &TypeValue, under_inv : bool, seen : &mut _NominalSeen, depth : u32, ensures((depth <= TYPE_WALK_MAX_DEPTH) || r)) -> (r : bool)
 )({
-  if(depth > u32(16), {
-    return(false);
+  if(depth > TYPE_WALK_MAX_DEPTH, {
+    return(true);
   });
   if(under_inv && are_types_compatible_exact(t, ta), {
     return(true);
@@ -18993,7 +19124,7 @@ _type_arg_in_invariant_position :: (
     Rc(.Reference(ip_p, ip_m, _)) => _type_arg_in_invariant_position(&ip_p.*, ta, under_inv || ip_m.*, seen, depth + u32(1)),
     Rc(.ValueSlot(ip_v)) => _type_arg_in_invariant_position(&ip_v.*, ta, under_inv, seen, depth + u32(1)),
     Rc(.Struct({ field_types : ip_fts, type_arguments : ip_tas })) => {
-      if(_nominal_seen_has_type(seen, t, TYPE_ARG_WALK_SEEN_TAG), {
+      if(_nominal_seen_has_type(seen, t, TYPE_ARG_WALK_SEEN_TAG) || _nominal_seen_is_done(seen, t, under_inv), {
         return(false);
       });
       _nominal_seen_push(seen, t, TYPE_ARG_WALK_SEEN_TAG);
@@ -19015,10 +19146,13 @@ _type_arg_in_invariant_position :: (
         fi = (fi + usize(1));
       });
       _nominal_seen_pop(seen);
+      if(!hit, {
+        _nominal_seen_note_done(seen, t, under_inv);
+      });
       hit
     },
     Rc(.EnumT({ variant_fields : ip_vfs, type_arguments : ip_tas })) => {
-      if(_nominal_seen_has_type(seen, t, TYPE_ARG_WALK_SEEN_TAG), {
+      if(_nominal_seen_has_type(seen, t, TYPE_ARG_WALK_SEEN_TAG) || _nominal_seen_is_done(seen, t, under_inv), {
         return(false);
       });
       _nominal_seen_push(seen, t, TYPE_ARG_WALK_SEEN_TAG);
@@ -19049,6 +19183,9 @@ _type_arg_in_invariant_position :: (
         vi = (vi + usize(1));
       });
       _nominal_seen_pop(seen);
+      if(!hit, {
+        _nominal_seen_note_done(seen, t, under_inv);
+      });
       hit
     },
     Rc(.Tuple({ field_types : ip_tfs })) => {
@@ -19091,6 +19228,19 @@ _ctor_arg_is_invariant_named :: (fn(inst : &TypeValue, i : usize, n : &String, s
   if(by_name, {
     return(true);
   });
+  // What an enclosing question finished says nothing about this argument.
+  outer_covariant := replace(&mut seen.done_covariant, ArrayList(TypeValue).new());
+  outer_invariant := replace(&mut seen.done_invariant, ArrayList(TypeValue).new());
+  by_type := _ctor_arg_is_invariant_by_type(inst, i, seen, depth);
+  seen.done_covariant = outer_covariant;
+  seen.done_invariant = outer_invariant;
+  by_type
+});
+/// `_ctor_arg_is_invariant` for an instance whose type argument `i` was
+/// substituted into its fields.
+_ctor_arg_is_invariant_by_type :: (
+  fn(inst : &TypeValue, i : usize, seen : &mut _NominalSeen, depth : u32, ensures(!r || match(inst, Rc(.Struct(id : _)) => true, Rc(.EnumT(id : _)) => true, _ => false))) -> (r : bool)
+)(
   // A concrete type argument was substituted into the fields, so the
   // constructor's parameter name is gone: ask whether the ARGUMENT occurs at
   // an invariant position of the instance's fields. Only an argument that
@@ -19137,14 +19287,14 @@ _ctor_arg_is_invariant_named :: (fn(inst : &TypeValue, i : usize, n : &String, s
     ),
     _ => false
   )
-});
+);
 /// The constructor parameter `n` occurs in `t` at an invariant position:
 /// an origin or a type variable named `n` below a `&mut` pointee, or an
 /// argument of a nested constructor instance at a position that is
 /// invariant there.
 _name_occurs_invariant :: (fn(t : &TypeValue, n : &String, under_mut : bool, seen : &mut _NominalSeen, depth : u32) -> bool)({
-  if(depth > u32(16), {
-    return(false);
+  if(depth > TYPE_WALK_MAX_DEPTH, {
+    return(true);
   });
   match(
     t,
@@ -19510,7 +19660,7 @@ _origin_through_match_bindings :: (fn(roots : &ArrayList(OriginRootPlace), env :
   out
 });
 export(RepointHidden, variable_holds_reference_value, field_read_binds_reference, note_repoint_hidden, repoint_hidden_of, reject_repoint_to_derived_result, reject_reference_assign_not_taken, param_field_reference_store_check, instance_field_origin_names, projection_call_mode_of, settle_literal_component, unsize_root_args, projection_body_mismatch_message, ProjectionRootArg, is_temporary_operand, is_computed_reference_operand, deref_is_owning_handle_step, origin_temporary_entry, origin_temporary_root, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, ORIGIN_LOST_ROOT, origin_scope_close, ORIGIN_SCRUTINEE_ROOT, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, projection_call_root_args, cell_lend_argument, projection_call_callee_type, OriginRootPlace, origin_of, variable_holder_roots, origin_held_by, reference_value_root_held, origin_param_names_of, param_declared_origin_slot, is_body_parameter, place_write_join, rigid_param_slot, is_rigid_origin_name, origin_name_phrase, BorrowCaptureOuter, note_borrow_capture_outer, borrow_capture_outer, apply_capture_store_joins, holder_future_roots, bind, bind_join, bind_join_roots_for, return_check, _origin_through_match_bindings, note_ref_payload_source, ref_payload_source, note_ref_payload_held, note_borrow_match_source, borrow_match_source, n2b_roots_text, audit_origin_totality, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_opaque_call_result, type_holds_closure_loans, capture_borrow_origin, note_fn_value_definition, fn_value_definition, type_var_ids_of, deref_chain_atom, deref_chain_depth, ReborrowLink, reference_reborrow_chain, store_through_mut_join, store_via_mut_reference, store_via_targets, flow_write_back_through, local_mut_borrow_of_holder, local_shared_borrow_of_holder, expr_is_mut_reference_value, expr_is_reference_value, _static_module_level, _static_slot_param, _static_offending_root, _static_origin_reject, _static_join_subset_check, _static_offending_root_of, _static_value_offense, _static_lend_offense, _static_value_roots, byvalue_param_origin_names, yield_origin_place, is_yield_origin_root, is_lent_slot_place, slot_lend_roots, root_arg_is_temporary);
-export(drop_owned_match_binding_at_arm_end, match_scrutinee_is_capture, local_borrow_register_match_place, local_borrow_note_match_place, note_consuming_match_scrutinee, consuming_match_scrutinee_at, note_consuming_destructure_source, consuming_destructure_source_at, moved_value_help, _lb_arrow_shadows, _lb_fn_literal_binds, _lb_mentions);
+export(drop_owned_match_binding_at_arm_end, match_scrutinee_is_capture, local_borrow_register_match_place, local_borrow_note_match_place, note_consuming_match_scrutinee, consuming_match_scrutinee_at, note_consuming_destructure_source, consuming_destructure_source_at, moved_value_help, _lb_arrow_shadows, _lb_fn_literal_binds, _lb_mentions, _lb_is_arrow_literal, lend_is_last_use, callable_lend_wrapper);
 export(
   LocalBorrowPlace,
   LocalBorrowInfo,

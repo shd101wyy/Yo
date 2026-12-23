@@ -39,7 +39,7 @@ proof has to be about that same meaning. The freeze at v0.2.94 owes this plan no
 | "A self-hosted prover stays a non-goal" | [`THEOREM_PROVING_DIRECTION.md`](../archive/THEOREM_PROVING_DIRECTION.md) §5 (archived with this decision; §9 has what carries over); `plans/ROADMAP.md`, Non-goals | reversed by K-D1 |
 | "Z3 only" | [`FORMAL_VERIFICATION.md`](FORMAL_VERIFICATION.md) D2 | Z3 is out of the product at K0, is CI's oracle as tests only until K4, and is then gone |
 | "The solver must run wherever `yo` runs" | DEFAULT_ON_VERIFICATION D9 | superseded by K-D2: no solver runs where `yo` runs |
-| "keep Z3" (2026-11-04) | [`BEND_LAWS_AND_AGENT_LOOP_LESSONS.md`](BEND_LAWS_AND_AGENT_LOOP_LESSONS.md), addendum | reversed |
+| "keep Z3" (2026-11-04) | [`BEND_LAWS_AND_AGENT_LOOP_LESSONS.md`](../archive/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md), addendum | reversed |
 | Tier 4, "a proof engine inside Yo", is "never" | [`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md) (archived with this decision) | reversed |
 | "`yo verify` with the pinned Z3 stays the only proof path a Yo author uses" | [`PROVEN_CORE.md`](PROVEN_CORE.md) V4 | the path becomes the kernel's; PROVEN_CORE's "contracts read as Lean propositions over Core" is K4's target |
 | Erase by default at v0.4.0; proved by default at about v0.6.0 | DEFAULT_ON_VERIFICATION S6b, D15; [`PROVED_BY_DEFAULT.md`](PROVED_BY_DEFAULT.md) S7 | both wait for K6; D15's rule stands, with the kernel path in the solver's place |
@@ -237,6 +237,55 @@ the name `BigNat`, the two traps, the exponent `u32` with no cap, radix 2..=36, 
 its own, and no `FromIntLiteral` (registry row `PROOF_KERNEL.K1-bignat-surface`). The E0401 hint for `BigUint`,
 `BigInt` and `BigInteger` is a small lane of its own after K1 lands, because it changes `src/`.
 
+**K2 as built so far (branch `v0293/k2`, 2026-12-22).** `yo kernel check <export>` (exit 0 accepted, 1 refused, 2
+not judged, 3 accepted in part) judges every kind of declaration of format 3.2.0: definitions, theorems, axioms,
+opaque constants, the quotient, and inductive types (mutual and nested too), whose flags, recursors and computation rules are derived and
+compared with the exported ones. `scripts/kernel-arena.py` is the gate over the arena's suite, pinned by hash. It is
+not a CI job yet: the arena replaces its tarball under one name, so CI needs a copy that does not move. Not done
+either: the nightly job, and `good/perf/gf3-matrix-product`, which is not judged because `Nat.land`, `Nat.lor`,
+`Nat.xor` and `Nat.gcd` unfold (they are defined by well-founded recursion, and their equations are not checked yet).
+
+**Computing on naturals is earned (row `PROOF_KERNEL.K2-earned-nat`).** Lean's kernel computes `Nat.add` and the
+others by name and trusts the file for what they mean. This kernel first shows, by conversion and with nothing
+computed, that the definition in the file satisfies the equations that determine the operation. An operation that does
+not is an ordinary definition, so a forged prelude is checked as it is written. A byte-array literal has a type only
+when `List.nil`, `List.cons`, `Array.mk`, `UInt8.ofNat` and `ByteArray`'s constructor have the types they have in
+Lean, compared exactly: none depends on a value, so the data of every literal has its type. A string literal also
+needs `String.ofList` of its characters to give its bytes. With `--axioms`, `propext`, `Classical.choice` and
+`Quot.sound` are compared with what they state in Lean, and so are `Eq`, `Iff`, `Nonempty` and `Quot` under them.
+
+**No constant gets a meaning from its name (row `PROOF_KERNEL.K2-no-meaning-from-a-name`).** Where the kernel treats a
+name specially (`Nat` and its operations, the constants under a byte-array or string literal, `Eq` under the quotient,
+and `propext`, `Classical.choice`, `Quot.sound` under `--axioms`), it first compares the file's declaration with the
+one meant. Otherwise the constant is an ordinary declaration, or the literal or the axiom is refused. Any other name
+in an `--axioms` list bounds the name, not the statement.
+
+*How this was tested.* A soundness review on 2026-12-23, in two rounds with 266 hand-made exports, found that the
+first form of the byte-array rule, which checked one sample literal, accepted two proofs of `False` with no axiom over
+a forged prelude; a third, through a string literal, was found while fixing it. All three are refused now and are CLI
+cases, with the forged axioms and the review's other useful exports (`kernel-check-forged-prelude`,
+`kernel-check-axiom-names`). With that fixed, the kernel refused every export we built that proves something false,
+and every export Lean's kernel refuses except three kinds we accept on purpose, none of which proves anything false:
+
+- *A file with only some of the four quotient constants.* Lean adds them together and needs `Eq` first; here each is
+  judged on its own, and `Quot.lift` needs `Eq`. A subset states nothing false: each constant has exactly the type
+  Lean gives it, and the reduction of `Quot.lift` needs `Quot.mk` and `Quot.lift` themselves.
+- *An annotation (`mdata`) around a constructor's result type.* Lean wants the type itself there. The reader removes
+  every annotation, so the constructor that is judged is the one without it.
+- *A true statement about a forged operation on naturals.* With `Nat.add := fun a b => a`, `2 + 2 = 2` holds as the
+  file is written. Lean computes 4 by name and refuses it, and accepts `2 + 2 = 4`, which is refused here.
+
+Ill-typed `unsafe` and `partial` declarations are not looked at, and such a file exits 3, never 0; nothing safe may
+refer to one. No Lean binary was run at any point: what Lean's kernel does is read from its source.
+
+Two facts differ from the row above, read from the arena on 2026-12-22. The suite and `lean4export` moved to format
+3.2.0 and to the theory of Lean v4.38.0-rc1 (Lean issue #14977): each inductive type carries five flags that a kernel
+validates, byte arrays have literals, two unit-like values are equal, and `Acc` no longer eliminates into `Type`.
+The tarball of 2026-12-21 (sha256 `c409eb8119054fc76bf4bd2606f20fc73f775c7c2a560e8783a2836644555d8f`, 12,435,985
+bytes) holds 248 valid and 218 invalid exports, and not the 11 corner cases. The rule book is `src/kernel/*.cpp` at
+that Lean tag. Only that theory is implemented: a 3.1.0 file is read, and an inductive type in it, which has no
+flags, is not judged (row `PROOF_KERNEL.K2-dialect`). A limit of this kernel (depth, steps, the size of a numeral) is "not judged" and never a yes.
+
 **Before v0.3.0 (maintainer, 2026-12-19: "Can we plan the checker to be implemented and verified before
 v0.3.0").** K1, K2, KS and K3 are placed in the three releases before it. At the tree's pace of a release every
 two days or so, that is about two weeks for some 13,000 lines of Yo. *Judgment:* K2 is likely. KS and K3 do not
@@ -311,7 +360,7 @@ PROVED_BY_DEFAULT's stage A measures of `rlimit_used` and `brittle`, and the lem
 ## 6. What the search has to reach
 
 Of 371 real queries, about 63% were quantifier-free bit-vector problems and about 31% quantified array
-invariants ([`BEND_LAWS_AND_AGENT_LOOP_LESSONS.md`](BEND_LAWS_AND_AGENT_LOOP_LESSONS.md), addendum of
+invariants ([`BEND_LAWS_AND_AGENT_LOOP_LESSONS.md`](../archive/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md), addendum of
 2026-11-04). *Judgment:* most of the first share is overflow, index and division checks, which are range facts
 that integer arithmetic decides with a short term once the wrap is read as a remainder (an index bound and a non-zero divisor are linear; the overflow of a product of two variables is not); the rest is bitwise code
 and needs the SAT pass. The second share needs instantiation and a lemma library over `List` and `Array`, which
@@ -415,7 +464,7 @@ Z3 and are archived with this decision. Their items, each with what becomes of i
 | T2-lite: induction tried for a lemma before giving up, with the `requires` that name the recursive function reverted into the schema | item 6; the tier plan's §4 | stays, as a search pass |
 | T1: lemmas shipped in `std/spec/` for the collections' frame and update facts | the tier plan's §3 | stays, and does not depend on the prover. After K3, Lean core and Mathlib supply many of them through §8's question 3 |
 | Lemma scoping: an explicit opt-in per function or module, and one curated default group | item 3; [`RATTLE_ADOPTION_CANDIDATES.md`](RATTLE_ADOPTION_CANDIDATES.md) RA5 | stays: it is the lemma set a rewriting or instantiation pass may use |
-| B4: the evals corpus, before any automation is tuned | item 2; [`BEND_LAWS_AND_AGENT_LOOP_LESSONS.md`](BEND_LAWS_AND_AGENT_LOOP_LESSONS.md) | stays, and measures what §7 fears: more attempts per proof |
+| B4: the evals corpus, before any automation is tuned | item 2; [`BEND_LAWS_AND_AGENT_LOOP_LESSONS.md`](../archive/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md) | stays, and measures what §7 fears: more attempts per proof |
 | E3: an integer-lifted assertion | item 5; RATTLE RA17 | decided again at K5. With K-D6 the arithmetic pass already reads a wrap as a remainder; a spec-level integer may still be wanted for nonlinear facts |
 | T4 (trigger observability), F4 (named assumptions for unsat cores), the `rlimit` measures | item 3; the tier plan's §6 | stop with Z3. Their purpose survives in another form: a proof term names every lemma instance it used |
 | Lean export behind a trigger; an external audit oracle | item 9; the tier plan's §8 | absorbed by K4: an obligation is a Lean proposition |

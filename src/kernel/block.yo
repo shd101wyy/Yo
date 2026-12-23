@@ -1,0 +1,119 @@
+//! A block of inductive types as an export states it: the declaration in it is
+//! judged (`nested.yo`, `inductive.yo`), and everything else it states is
+//! compared with what the declaration gives.
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+{ KernelError } :: import("./error.yo");
+{ Block, Ctor, Header, Rec } :: import("./env.yo");
+{ Checker } :: import("./check.yo");
+{ BlockType, BlockCtor, InductiveDecl, Derived, add_type, add_ctor, add_rec } :: import("./inductive.yo");
+{ judge_block } :: import("./nested.yo");
+_not :: (fn(what : String, ensures(r.is_err())) -> (r : Result(unit, KernelError)))(.Err(.NotDerived(what)));
+/// Whether two recursors state the same, but for the type of the major premise,
+/// which an export leaves out, and the place of the rules.
+_same_rec :: (fn(a : &Rec, b : &Rec, ensures(!r || (a.k == b.k))) -> (r : bool))(
+  (a.num_params == b.num_params) && (a.num_indices == b.num_indices) && (a.num_motives == b.num_motives) && (a.num_minors == b.num_minors) && (a.all == b.all) && (a.k == b.k) && (a.num_rules == b.num_rules)
+);
+/// The declaration in `b`: its types, and the constructors each of them lists.
+_decl_of :: (fn(ck : &mut Checker, b : &Block, ensures(match(&r, .Ok(d_out) => (d_out.types.len() == b.types.len()), .Err(_) => true))) -> (r : Result(InductiveDecl, KernelError)))({
+  if(b.types.is_empty(), {
+    return(.Err(.BadInductive(`a block without a type`)));
+  });
+  first := b.types(usize(0));
+  mut(types) := ArrayList(BlockType).new();
+  mut(ctors) := ArrayList(BlockCtor).new();
+  for(&b.types, t => {
+    if((t.head.params != first.head.params) || (t.info.num_params != first.info.num_params), {
+      return(.Err(.BadInductive(`the types of a mutual block have different parameters`)));
+    });
+    from := ctors.len();
+    (mut(i) : usize) = usize(0);
+    while(i < ck.st.list_len(t.info.ctors), i = (i + usize(1)), {
+      // The constructors stand in the order in which the types list them.
+      at := ctors.len();
+      if((at >= b.ctors.len()) || (b.ctors(at).head.name != ck.st.list_at(t.info.ctors, i)) || (b.ctors(at).head.params != first.head.params), {
+        return(.Err(.NotDerived(`the constructors are not the ones the types list`)));
+      });
+      ctors.push(BlockCtor(name : b.ctors(at).head.name, ty : b.ctors(at).head.ty));
+    });
+    types.push(BlockType(name : t.head.name, ty : t.head.ty, flags : t.info.flags, from : from, to : ctors.len()));
+  });
+  if(ctors.len() != b.ctors.len(), {
+    return(.Err(.NotDerived(`the constructors are not the ones the types list`)));
+  });
+  .Ok(InductiveDecl(params : first.head.params, num_params : usize(first.info.num_params), types : types, ctors : ctors))
+});
+/// Checks the block `b` and adds what it declares to the environment.
+declare_block :: (fn(ck : &mut Checker, b : &Block, ensures(r.is_err() || (ck.env.inductives.len() == (old(ck.env.inductives.len()) + b.types.len())))) -> (r : Result(unit, KernelError)))({
+  d := try(_decl_of(ck, b));
+  params := d.params;
+  o := try(judge_block(ck, d));
+  (mut(i) : usize) = usize(0);
+  while(i < b.types.len(), i = (i + usize(1)), {
+    if(o.result.infos(i) != b.types(i).info, {
+      return(_not(`what the export states about an inductive type does not follow from its declaration`));
+    });
+  });
+  i = usize(0);
+  while(i < b.ctors.len(), i = (i + usize(1)), {
+    if((o.result.ctors(i) != b.ctors(i).info) || (o.ctor_types(i) != b.ctors(i).head.ty), {
+      return(_not(`what the export states about a constructor does not follow from its declaration`));
+    });
+  });
+  if(b.recs.len() != o.result.recs.len(), {
+    return(_not(`the export has another number of recursors than the declaration gives`));
+  });
+  for(&o.result.recs, x => {
+    (mut(j) : usize) = usize(0);
+    while((j < b.recs.len()) && (b.recs(j).head.name != x.name), j = (j + usize(1)), ());
+    if(j == b.recs.len(), {
+      return(_not(`a recursor the declaration gives is not in the export`));
+    });
+    y := b.recs(j);
+    if((y.head.params != x.params) || (y.head.ty != x.ty) || !_same_rec(&y.info, &x.info), {
+      return(_not(`a recursor that is not the one the declaration gives`));
+    });
+    (mut(k) : u32) = u32(0);
+    while(k < x.info.num_rules, k = (k + u32(1)), {
+      if(o.result.rules(usize(x.info.rule_from + k)) != b.rules(usize(y.info.rule_from + k)), {
+        return(_not(`a computation rule that is not the one the declaration gives`));
+      });
+    });
+  });
+  // Every id below is one the export names, so it outlives the check.
+  i = usize(0);
+  while(i < b.types.len(), i = (i + usize(1)), try(add_type(ck, b.types(i).head.name, params, b.types(i).head.ty, b.types(i).info)));
+  i = usize(0);
+  while(i < b.ctors.len(), i = (i + usize(1)), try(add_ctor(ck, b.ctors(i).head.name, params, b.ctors(i).head.ty, b.ctors(i).info)));
+  for(&o.result.recs, x => {
+    try(add_rec(ck, x.*, &o.result.rules));
+  });
+  .Ok(())
+});
+/// Every name `b` declares.
+block_names :: (fn(b : &Block, ensures(r.len() >= b.types.len())) -> (r : ArrayList(u32)))({
+  mut(out) := ArrayList(u32).new();
+  for(&b.types, t => out.push(t.head.name));
+  for(&b.ctors, t => out.push(t.head.name));
+  for(&b.recs, t => out.push(t.head.name));
+  out
+});
+/// Whether the block is unsafe, and an error when a part of it says otherwise.
+block_is_unsafe :: (fn(b : &Block, ensures(r.is_err() || !b.types.is_empty())) -> (r : Result(bool, KernelError)))({
+  if(b.types.is_empty(), {
+    return(.Err(.BadInductive(`a block without a type`)));
+  });
+  u := b.types(usize(0)).is_unsafe;
+  (mut(same) : bool) = true;
+  for(&b.types, t => {
+    same = (same && (t.is_unsafe == u));
+  });
+  for(&b.ctors, t => {
+    same = (same && (t.is_unsafe == u));
+  });
+  for(&b.recs, t => {
+    same = (same && (t.is_unsafe == u));
+  });
+  if(same, .Ok(u), .Err(.NotDerived(`a block that is unsafe in part`)))
+});
+export(declare_block, block_names, block_is_unsafe);
