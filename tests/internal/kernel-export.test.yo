@@ -110,6 +110,11 @@ test("an unsafe block states nothing, and is unsafe as a whole", {
   ps(usize(1)) = `{"axiom":{"name":3,"levelParams":[],"type":0,"isUnsafe":false}}`;
   y := _run(&ps, &(.None));
   ck(match(&y.error, .Some(e) => (e.message() == `the name is already declared`), .None => false), "a name of a skipped block");
+  // And the other way round: `N.s` is an axiom when the unsafe block comes.
+  unsafe_ := _alter(_N, "\"isUnsafe\":false", "\"isUnsafe\":true");
+  late := _alter(unsafe_.as_str(), "{\"inductive\"", "{\"axiom\":{\"name\":3,\"levelParams\":[],\"type\":0,\"isUnsafe\":false}}\n{\"inductive\"");
+  z := _run(&ArrayList(String).from([late,]), &(.None));
+  ck(match(&z.error, .Some(e) => (e.message() == `the name is already declared`), .None => false), "an unsafe block with a name that is taken");
 });
 _QUOT_WHY :: "a quotient constant that is not the theory's";
 _with_eq :: (fn() -> String)(`${_N}\n${_EQ}`);
@@ -121,6 +126,8 @@ test("the quotient constants have the theory's types", {
   _refused(before, _QUOT, "\"kind\":\"type\",\"name\":10,\"levelParams\":[4],\"type\":75", "\"kind\":\"type\",\"name\":10,\"levelParams\":[4],\"type\":3", "Quot", _QUOT_WHY);
   _refused(before, _QUOT, "\"kind\":\"ctor\"", "\"kind\":\"ind\"", "Quot.mk", "'Quot.mk' is not the quotient's constructor");
   _refused(before, _QUOT, "\"kind\":\"ind\"", "\"kind\":\"lift\"", "Quot.ind", _QUOT_WHY);
+  // The type of `Quot`, stated of a constant called `u`.
+  _refused(before, _QUOT, "\"kind\":\"type\",\"name\":10", "\"kind\":\"type\",\"name\":4", "u", _QUOT_WHY);
   _refused(before, _QUOT, "\"levelParams\":[4,12]", "\"levelParams\":[12,4]", "Quot.lift", _QUOT_WHY);
 });
 /// The terms of `_EQ` with an axiom `Eq` and an axiom `Eq.refl` for its block.
