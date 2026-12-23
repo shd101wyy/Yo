@@ -82,6 +82,7 @@ claim:
 ```yo
 { Thread } :: import("std/thread");
 { AtomicI32, MemoryOrder } :: import("std/sync/atomic");
+{ assert } :: import("std/assert");
 g_open := AtomicI32.new(i32(0));
 Slot :: (fn(comptime(T) : Type) -> comptime(Type))(struct(value : T));
 impl(
