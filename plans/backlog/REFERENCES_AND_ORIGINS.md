@@ -476,7 +476,7 @@ Around them:
   E0923. The other way round, an origin the definition writes
   (`x : Option(&T)`) never flows into a place written with a type parameter
   only. Which type parameter is not compared
-  (`issues/2026-12-23-a-value-of-one-type-parameter-is-stored-where-another-one-is-written.md`).
+  (`issues/2026-12-23-a-value-of-one-type-parameter-stored-as-another-is-no-flow-at-the-call.md`).
   A specialized body is compared under the names its definition writes. A
   written place the checker cannot follow is E0923. A capture-list copy of a
   parameter (`{ b }`, `{ c : b }`) holds what the parameter holds. The caller

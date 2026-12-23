@@ -4,7 +4,7 @@
 
 Found 2026-12-23, by lane `deref-store-root`, while judging the sites that drop held origins on purpose (VERDICTS-134 section 3). Older than that lane: the v0.2.91 seed and a compiler built from develop accept both shapes.
 
-Reproducer: `issues/repros/2026-12-23-a-future-made-from-a-reference-a-parameter-holds-borrows-nothing.yo`.
+Reproducer: `tests/origins/unsound/param-origin-future-forwarded.yo`.
 
 ```yo ignore
 _fwd :: (fn(b : &(&String), io : Io) -> Impl(Future(unit)))(_work(b.*, io));
@@ -27,3 +27,7 @@ Two halves.
 
 1. In `_fwd`, the call `_work(b.*, io)` keeps the places its future borrows as `FutureRoot`s (`_future_call_lends_into`, `src/evaluator/calls/function.yo`). A reference read out of a parameter has no place in this body, so none was recorded, and the result of `_fwd` named no parameter (`_note_fn_future_result_roots`). The same loss let a future over `q` be returned as `Impl(Future(T, p))`.
 2. At the call, a lent argument (`&r`) gives the future the place `r`, not what `r` holds. A future that holds `*r` needs both.
+
+## Fix
+
+Fixed in v0.2.94 (`REFERENCES_AND_ORIGINS.param-held-origin`): what is read out of a parameter keeps its origin in the callee, and at the call the argument gives what it holds beside its own place. The block above is E0909. The by-value form is `param-origin-future-forwarded-by-value.yo`.

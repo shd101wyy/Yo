@@ -17,6 +17,15 @@ take :: (fn(generic(E : Type, S : Type), a : &mut Bx(E), s : &S, where(E <: Copy
 
 `yo check`: `error[E0923]: Cannot store "(s.pull)()" through "a": the value holds the origin of "s", and the place is declared as "E : (Copy)", a type parameter`.
 
+The result of a free generic function is refused for the same reason (`tests/origins/unsound/type-variable-store-of-a-generic-result.yo`):
+
+```yo ignore
+_get :: (fn(generic(E : Type), b : &E, where(E <: Copy)) -> E)(b.*);
+_f :: (fn(generic(E : Type), a : &mut E, b : &E, where(E <: Copy)) -> unit)({ a.* = _get(b); });
+```
+
+Write `a.* = b.*`.
+
 ## Root cause
 
 A call whose written result is a type variable is read as a result that may lend its reference arguments, so `s.pull()` holds the place `s` refers to. `pull` writes `E`, which holds what its argument holds and lends nothing of `self`; every impl is held to that since rule O7-c (`plans/backlog/REFERENCES_AND_ORIGINS.md`), but the call does not use it yet (point 4 of the rule).

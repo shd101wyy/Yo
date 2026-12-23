@@ -6,7 +6,7 @@
 
 ## Reproducer
 
-`issues/repros/2026-12-23-a-box-new-of-a-referent-holds-nothing.yo`:
+`tests/origins/unsound/param-origin-box-new.yo`:
 
 ```yo
 { println } :: import("std/fmt");
@@ -31,3 +31,7 @@ export(main);
 `YO_DEBUG_ORIGIN=1` prints `[origin] (Box.new)((b.(*))) -> []`: the call's value holds nothing, so the store is not checked.
 
 VERDICTS-134's wall refuses it. Rows: `tests/origins/unsound/param-origin-box-new{,-result,-lend}.yo`.
+
+## Fix
+
+Fixed in v0.2.94 (`VERDICTS-134.unnamed-held-origin`): the wall under `origin_of` accounts for every parameter that the value reads, so the store is E0923.

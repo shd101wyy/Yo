@@ -6,7 +6,7 @@
 
 ## Reproducer
 
-`issues/repros/2026-12-23-a-value-read-at-a-type-parameter-is-stored-under-a-written-origin.yo`:
+`tests/origins/unsound/param-origin-type-var-by-value.yo`:
 
 ```yo
 { println } :: import("std/fmt");
@@ -32,3 +32,7 @@ export(main);
 The body is evaluated at `A := Option(&i32)`, so the types agree. `origin_of` gives a by-value parameter no root of its own, and its declared type writes no origin, so the value holds the empty set, which passes every check.
 
 VERDICTS-134: a value read through a parameter is never the empty set unless its type says that it holds nothing. Rows: `tests/origins/unsound/param-origin-type-var-*.yo`.
+
+## Fix
+
+Fixed in v0.2.94 (`VERDICTS-134.unnamed-held-origin`): the value holds an origin without a name, and a place that spells its origins refuses it (E0923).

@@ -32,4 +32,4 @@ Two more positions read the referent the same way in a body at `E := &T`, seen o
 
 ## Root cause
 
-Not traced. The field's C type is a pointer, and the read `self.v` is emitted dereferenced, as a reference field's place read is, where the value is wanted. `issues/2026-12-22-a-generic-reference-parameter-over-a-reference-instance-is-lent-one-pointer-too-many.md` is near it: there the parameter is a pointer too many.
+Not traced. The field's C type is a pointer, and the read `self.v` is emitted dereferenced, as a reference field's place read is, where the value is wanted. `issues/fixed/2026-12-22-a-generic-reference-parameter-over-a-reference-instance-is-lent-one-pointer-too-many.md` is near it: there the parameter is a pointer too many.

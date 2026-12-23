@@ -34,4 +34,4 @@ error: member reference type '... *' is a pointer; did you mean to use '->'?
   (*__yo_v_a).__yo_v_v = __yo_v_s.__yo_v_v;
 ```
 
-`s : &Bx(F)` is lowered to a pointer, and the read of `s.v` in the store misses the dereference that the target `(*a).v` has. Not analysed further. The program is itself wrong (`issues/2026-12-23-a-value-of-one-type-parameter-is-stored-where-another-one-is-written.md`); a right one with `out` and `b` in one scope has the same C.
+`s : &Bx(F)` is lowered to a pointer, and the read of `s.v` in the store misses the dereference that the target `(*a).v` has. Not analysed further. The program is itself wrong (`issues/2026-12-23-a-value-of-one-type-parameter-stored-as-another-is-no-flow-at-the-call.md`); a right one with `out` and `b` in one scope has the same C.

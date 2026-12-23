@@ -1,6 +1,6 @@
 # The origins of an array's element type are named nowhere
 
-**Severity:** S1 — `yo check` accepts a store of a reference of origin `q`, read out of an `Array(&(T, q), n)` parameter, into storage declared over `p`. The stored reference outlives what it points into: a stack-use-after-scope in safe code.
+**Severity:** S3 — a right store of an array's or a slice's element under its spelled origin is E0923. Until v0.2.94 it was S1: a store of an element of origin `q` into storage declared over `p` was accepted, a stack-use-after-scope in safe code.
 
 **Found:** 2026-12-22, by lane `deref-store-root`, while probing the shapes a parameter's reference can be read out of. H2's stage 1 and that lane's stage 1 both accept it.
 
@@ -31,7 +31,7 @@ An arm for `Array` and for the slice type in each of these walks. Every check th
 
 ## Since 2026-12-23: refused, on both sides
 
-With `VERDICTS-134.unnamed-held-origin` what an element of an array parameter holds is unnamed, never "nothing", so the store above is E0923 and the hole is closed. The right twin, with `xs : &Array(&(i32, p), n)` stored over `p`, is E0923 too, until the walks have the arm described here (`tests/origins/unsound/array-element-of-a-spelled-origin.yo`, whose header then becomes `accept`). What to write until then:
+With `VERDICTS-134.unnamed-held-origin` what an element of an array parameter holds is unnamed, never "nothing", so the store above is E0923 and the hole is closed. The right twin, with `xs : &Array(&(i32, p), n)` stored over `p`, is E0923 too, by value and for a slice `xs : &[&(i32, p)]` as well, until the walks have the arm described here (`tests/origins/unsound/array-element-of-a-spelled-origin.yo`, whose header then becomes `accept`). What to write until then:
 
 ```yo ignore
 _f :: (fn(generic(p : Origin), a : &mut&(i32, p), xs : &ArrayList(&(i32, p))) -> unit)({

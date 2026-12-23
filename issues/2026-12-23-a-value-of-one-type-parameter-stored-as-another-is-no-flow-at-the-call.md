@@ -29,6 +29,8 @@ A result `-> T` returned from a `U` is rejected correctly.
 
 A generic body is checked once per instance. With `T` and `U` bound to the same type, `dst.* = .Some(v)` is well typed; with different ones it is E0601. The call is judged by the signature: `lend_through` (`src/evaluator/calls/function.yo`) collects the type variables and origin names of the `&mut` parameter's pointee, and `_lend_through_solve` joins only the arguments whose parameter types mention one of them. `v : U` mentions neither, so nothing is joined into `o` (`YO_DEBUG_N2B=1` prints the lend of `slot` and no write-back).
 
+A second reproducer, with `where(E <: Copy, F <: Copy)`: `issues/repros/2026-12-23-a-value-of-one-type-parameter-stored-as-another-is-no-flow-at-the-call.yo`. The body half is closed for a written origin (VERDICTS-134); two type parameters stay the caller's to relate (its section 4).
+
 ## Fix direction
 
 At the call, compare the types of the instance with the origins erased, not the names in the signature: an argument whose instantiated type, or a part of it, equals a part of the pointee's may be stored. The counts of what that rejects in std, src, the tests and markdown-yo come first. Not checked yet: a method with its own binder in a generic impl, a closure parameter, and a cell parameter.
