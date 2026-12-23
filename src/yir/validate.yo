@@ -23,7 +23,7 @@
 { HashSet } :: import("std/collections/hash-set");
 { TypeValue, TypeValueNode, SharedList } :: import("../types/definitions.yo");
 { is_integer_type, is_float_type, is_bool_type, is_unit_type, is_never_type, is_void_type } :: import("../types/guards.yo");
-{ type_needs_drop, type_requires_explicit_copy } :: import("../types/utils.yo");
+{ type_needs_drop, type_requires_explicit_copy, is_gen_struct_type } :: import("../types/utils.yo");
 { are_types_compatible_exact } :: import("../types/compatibility.yo");
 { type_to_string_for_message } :: import("../types/string.yo");
 {
@@ -837,10 +837,14 @@ _has_len :: (fn(t : &TypeValue, ensures(!has || !is_bool_type(t))) -> (has : boo
   match(&base, Rc(.Array(_, _, _)) => true, Rc(.SliceT(_)) => true, Rc(.Str) => true, _ => false)
 });
 /// A slot that hides the type of the capture record it holds: a type
-/// variable (`Impl(...)`), a `Dyn`, a closure trait or a future.
+/// variable (`Impl(...)`), a `Dyn`, a closure trait, a future, or the
+/// generated type of a `gen(...)` or `coro(...)` node. That last one is a
+/// nominal struct with no field, and it is known by its record
+/// (`is_gen_struct_type`), never by having no field: an empty struct a
+/// program wrote hides nothing.
 _is_opaque_slot :: (fn(t : &TypeValue, ensures(!opaque || !is_bool_type(t))) -> (opaque : bool))({
   base := step_base(t);
-  match(
+  is_gen_struct_type(&base) || match(
     &base,
     Rc(.SomeT({ id : _ })) => true,
     Rc(.DynT(_, _, _, _)) => true,
@@ -993,6 +997,19 @@ _v4_aggregate :: (
         elems.push(Rc.clone(elem));
         .Some(elems)
       },
+      _ => .None
+    ),
+    .Union(i) => match(
+      &base,
+      Rc(.Union(_, _, fts)) => match(
+        fts.get(usize(i)),
+        .Some(written) => {
+          mut(one) := ArrayList(TypeValue).with_capacity(usize(2));
+          one.push(written);
+          .Some(one)
+        },
+        .None => .None
+      ),
       _ => .None
     )
   );
@@ -1176,7 +1193,8 @@ _v4_stmt :: (
 /// Rule V4. Each statement is typed: an rvalue's type is its destination's
 /// (origins aside, `_same_type`); an rvalue with no destination has type
 /// unit or never; an aggregate has one operand per field, each of the
-/// field's type; a call's operands have the signature's parameter types; a
+/// field's type (a union's one operand has the type of the field it
+/// writes); a call's operands have the signature's parameter types; a
 /// `prim` and a `cast` fit their operator; a `discriminant` reads an enum
 /// and a `len` an array, a slice or a str; a `branch` is on a bool with two
 /// targets or on a discriminant with one target per variant; a `check`
