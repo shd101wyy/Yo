@@ -62,6 +62,7 @@
   ast_expr_is_atom,
   ast_expr_is_fn_call_of,
   ast_expr_strip_borrow_marker,
+  ast_rewritten_view,
   borrowed_match_scrutinee_kind,
   is_mut_binding,
   BK_BEGIN
@@ -163,6 +164,12 @@ _through :: (fn(lx : &mut Lower, place : PlaceId, node : &AstExpr, requires(usiz
   });
   .Ok(cur)
 });
+/// The place a constant or a range at `place` is compared with: `place`
+/// itself, or what a raw pointer there points at. A reference is compared
+/// as it is (`match(s, "a" => …)` on a `&str`).
+_pointee :: (fn(lx : &mut Lower, place : PlaceId, node : &AstExpr, requires(usize(place) < lx.b.body.places.len()), ensures(match(&r, .Ok(p) => (usize(p.*) < lx.b.body.places.len()), .Err(_) => true))) -> (r : Result(PlaceId, Stop)))(
+  match(try(_type_at(lx, place, node)), Rc(.Pointer(_)) => .Ok(lx.b.project(place, Step.DerefRaw)), _ => .Ok(place))
+);
 /// The payload of the `Box`, `Rc` or `Arc` at `place`.
 _payload_of :: (fn(lx : &mut Lower, place : PlaceId, node : &AstExpr, requires(usize(place) < lx.b.body.places.len()), ensures(match(&r, .Ok(p) => (usize(p.*) < lx.b.body.places.len()), .Err(_) => true))) -> (r : Result(PlaceId, Stop)))({
   cell := try(_through(lx, place, node));
@@ -328,7 +335,7 @@ _value_test :: (
 )({
   subject := match(_first_atom(test_), .Some(a) => a, .None => return(.Err(lx.fault("shape", `a pattern's test has no subject`, test_))));
   v := match(_variable_of(&lx.*, &subject), .Some(found) => found, .None => return(.Err(lx.fault("no-record", `the subject of a pattern's test names no variable`, test_))));
-  at := try(_through(lx, place, test_));
+  at := try(_pointee(lx, place, test_));
   try(_declare(lx, &v, at, LocalKind.Hidden, &subject));
   try(_store_part(lx, &v, at, &subject, false));
   operand := try(_test_operand(lx, test_));
@@ -538,9 +545,13 @@ _name :: (
   fn(lx : &mut Lower, t : &mut _Try, name : &String, atom : &AstExpr, part : PlaceId, pass : _Pass, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(q) => (usize(q.*) < lx.b.body.places.len()), .Err(_) => true))) -> (r : Result(PlaceId, Stop))
 )({
   if(pass == _Pass.Declare, {
-    match(_variable_of(&lx.*, atom), .Some(found) => {
-      _old := t.vars.insert(name.clone(), found);
-    }, .None => ());
+    match(
+      _variable_of(&lx.*, atom),
+      .Some(found) => {
+        _old := t.vars.insert(name.clone(), found);
+      },
+      .None => ()
+    );
   });
   v := match(t.vars.get(name).cloned(), .Some(found) => found, .None => return(.Err(lx.fault("no-record", `the binding \`${name.*}\` names no variable`, atom))));
   // A payload that is known and has no run-time form: each use is its value.
@@ -915,7 +926,8 @@ _run_switch :: (
 _scrutinee :: (
   fn(lx : &mut Lower, node : &AstExpr, subject : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(p) => (usize(p.*) < lx.b.body.places.len()), .Err(_) => true))) -> (r : Result(PlaceId, Stop))
 )({
-  info := try(lx.info(subject));
+  seen := ast_rewritten_view(subject);
+  info := try(lx.info(&seen));
   ty := info.ty();
   marker := borrowed_match_scrutinee_kind(&ast_expr_token(node));
   consumed := (lookup_match_mode(ast_expr_id(node)) == MATCH_MODE_CONSUME);
@@ -939,7 +951,7 @@ _scrutinee :: (
     taken => {
       s := lx.hidden(LocalKind.Hidden, &ty, &ast_expr_token(subject));
       held := lx.b.place_of(s);
-      if(type_carries_origin(&ty) || lowers_to_no_statement(&lx.*, subject), {
+      if(type_carries_origin(&ty) || lowers_to_no_statement(&lx.*, &seen), {
         try(lower_into(lx, held, subject));
       }, {
         _got := try(lower_scoped(lx, subject, RegionKind.Block, Want.Into(dest : held)));
@@ -971,7 +983,7 @@ lower_match :: (
   });
   subject := ast_expr_strip_borrow_marker(&args(usize(0)));
   arms := try(_arms_of(&lx.*, node));
-  subject_ty := try(lx.type_of(&subject));
+  subject_ty := try(lx.type_of(&ast_rewritten_view(&subject)));
   compile_time := type_requires_comptime_modifier(&subject_ty);
   if(compile_time && lookup_match_pick(ast_expr_id(node)).is_none(), {
     return(.Err(Stop.Unlowered(head : String.from("match on a compile-time value that is not known"))));
