@@ -3,8 +3,7 @@
 //! Maps a builtin function name + already-generated argument codes to inline C:
 //! arithmetic / comparison / bitwise operators, pointer arithmetic, `str`
 //! intrinsics, casts (`__yo_as`), `MaybeUninit`, array indexing, the RNG syscall
-//! wrappers, and the borrow-flag backstop. `__yo_noop` / the borrow assert emit
-//! a statement (or nothing) and return "". Fresh temp names via random_id.
+//! wrappers, and the borrow-flag backstop.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { guard_site_is_proved, guard_site_pair_is_proved } :: import("../../evaluator/builtins/contracts.yo");
@@ -33,8 +32,6 @@
   BF_YO_OP_BIT_COMPLEMENT,
   BF_YO_OP_BIT_LEFT_SHIFT,
   BF_YO_OP_BIT_RIGHT_SHIFT,
-  BF_YO_NOOP,
-  BF_YO_RETURN_SELF,
   BF_YO_MS_SLEEP,
   BF_YO_DECR_RC,
   BF_YO_PTR_ADD,
@@ -520,13 +517,6 @@ generate_yo_inline_function_call :: (fn(function_name : &String, args : &ArrayLi
     (function_name.* == BF_YO_OP_BIT_COMPLEMENT) => _unop_narrowed(args, "~", expr, context),
     (function_name.* == BF_YO_OP_BIT_LEFT_SHIFT) => _shift_checked_expr(args, expr, context, "<<"),
     (function_name.* == BF_YO_OP_BIT_RIGHT_SHIFT) => _shift_checked_expr(args, expr, context, ">>"),
-    (function_name.* == BF_YO_NOOP) => String.from(""),
-    (function_name.* == BF_YO_RETURN_SELF) => {
-      out := String.from("(*");
-      out.push_str(_a(args, usize(0)).as_str());
-      out.push_str(")");
-      out
-    },
     (function_name.* == BF_YO_MS_SLEEP) => if(is_target_windows(&context.base.target_info), {
       out := String.from("Sleep(");
       out.push_str(_a(args, usize(0)).as_str());

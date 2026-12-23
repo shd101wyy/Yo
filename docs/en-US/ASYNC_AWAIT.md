@@ -1307,7 +1307,7 @@ struct async_block_state_t {
 };
 ```
 
-The `Impl(Future(T))` type uses `__yo_sometype_drop` which calls `__yo_decr_rc`:
+The drop of an `Impl(Future(T))` value calls `__yo_decr_rc`:
 
 ```c
 void yo_id_12345(async_block_state_t* self) {  // the future's drop

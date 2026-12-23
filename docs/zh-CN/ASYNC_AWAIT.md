@@ -1167,7 +1167,7 @@ struct async_block_state_t {
 };
 ```
 
-`Impl(Future(T))` 类型使用 `__yo_sometype_drop`，它调用 `__yo_decr_rc`：
+`Impl(Future(T))` 值的 drop 调用 `__yo_decr_rc`：
 
 ```c
 void yo_id_12345(async_block_state_t* self) {  // future 的 drop

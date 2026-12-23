@@ -1,14 +1,7 @@
 //! Reference-counting builtin emitters.
 //!
-//! The `__yo_*_rc` / `__yo_drop` / element-wise / dyn / sometype builtins.
-//! Element drops and `__yo_drop` route through the drop_dup layer
-//! (generate_drop_code_for_value).
-//!
-//! KNOWN LIMITATION: SomeType.resolvedConcreteType (Gap 6) — SomeT
-//! has no such field, so the element/sometype concrete-type resolution uses the
-//! type as-is. For the monomorphized corpus the element type is already
-//! concrete; `__yo_sometype_drop`'s non-Future resolvedConcreteType
-//! dispatch becomes a no-op (Phase-3 generics need Gap-6 resolution).
+//! The `__yo_*_rc`, `__yo_drop` and `__yo_drop_in_place` builtins. The drops
+//! route through the drop_dup layer (generate_drop_code_for_value).
 { String } :: import("std/string");
 { AstExpr, ast_expr_strip_borrow_marker, ast_expr_is_atom, ast_expr_token, ast_expr_id, BF_DROP } :: import("../../expr.yo");
 { HashSet } :: import("std/collections/hash-set");
@@ -17,13 +10,10 @@
 { scope_variables } :: import("../../expr-info.yo");
 { TypeValue, TypeValueNode, t_refine_inner } :: import("../../types/definitions.yo");
 { type_is_sized, type_holds_scoped_handle } :: import("../../types/utils.yo");
-{ is_array_type, is_some_type, is_tuple_type, is_box_future_type } :: import("../../types/guards.yo");
-{ type_implements_future } :: import("../../evaluator/trait-checking.yo");
-{ parse_raw_int } :: import("../../utils.yo");
 { FunctionGenerationContext, sm_owns_fnonce_captures, sm_lowering_set_rc_operand, shadow_bindings_of } :: import("../functions/context.yo");
 { sm_move_flag_of } :: import("../async/state-machine-naming.yo");
 { _call_generate_expr } :: import("./dispatch.yo");
-{ get_type_string, fresh_local_name, sanitize_for_c_identifier, c_field_name, future_value_info } :: import("../utils/index.yo");
+{ get_type_string, fresh_local_name, sanitize_for_c_identifier, c_field_name } :: import("../utils/index.yo");
 { generate_drop_code_for_value, resolve_some_type_param_type } :: import("./drop-dup.yo");
 { codegen_fatal_expr } :: import("../constants.yo");
 { _has_comptime_only_runtime_field } :: import("../types/collection.yo");
@@ -177,19 +167,6 @@ generate_yo_rc_forget_payload :: (fn(expr : &AstExpr, indent : &String, context 
       out
     },
     .None => codegen_fatal_expr(String.from("__yo_rc_forget_payload requires exactly 1 argument"))
-  )
-);
-/// `__yo_dyn_drop(<self>)` → decr the Dyn's `.data` pointer.
-generate_yo_dyn_drop :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)(
-  match(
-    _arg(expr, usize(0)),
-    .Some(self_arg) => {
-      out := String.from("__yo_decr_rc((void*)(");
-      out.push_str(_rc_operand(&self_arg, indent, context).as_str());
-      out.push_str(").data)");
-      out
-    },
-    .None => codegen_fatal_expr(String.from("__yo_dyn_drop requires exactly 1 argument"))
   )
 );
 /// `__yo_drop(<value>)` generic drop hook. The evaluator never schedules
@@ -374,109 +351,4 @@ generate_drop_of_operand :: (fn(value_arg : &AstExpr, indent : &String, context 
     true => drop_code
   )
 });
-/// `__yo_drop_array_element(<array>, <index>)`.
-generate_yo_drop_array_element :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
-  array_arg := match(_arg(expr, usize(0)), .Some(a) => a, .None => return(codegen_fatal_expr(String.from("__yo_drop_array_element requires exactly 2 arguments"))));
-  index_arg := match(_arg(expr, usize(1)), .Some(a) => a, .None => return(codegen_fatal_expr(String.from("__yo_drop_array_element requires exactly 2 arguments"))));
-  array_code := _call_generate_expr(&array_arg, indent.clone(), context);
-  index_code := _call_generate_expr(&index_arg, indent.clone(), context);
-  array_type := _ty(&array_arg, context);
-  if(!is_array_type(&array_type), {
-    return(codegen_fatal_expr(String.from("__yo_drop_array_element requires an array type")));
-  });
-  element_type := match(array_type, Rc(.Array(el, _, _)) => Rc.clone(el), _ => return(codegen_fatal_expr(String.from("__yo_drop_array_element requires an array type"))));
-  // Nested array element → recursive inline drop.
-  match(
-    &element_type,
-    Rc(.Array(child, nlen, nlvar)) => {
-      if(nlvar.len() > usize(0), {
-        return(codegen_fatal_expr(String.from("array element has non-constant length")));
-      });
-      loop_var := fresh_local_name(String.from("i_"), &context.base.current_function_name);
-      hdr := String.from("for (size_t ");
-      hdr.push_str(loop_var.as_str());
-      hdr.push_str(" = 0; ");
-      hdr.push_str(loop_var.as_str());
-      hdr.push_str(" < ");
-      hdr.push_str(nlen.to_string().as_str());
-      hdr.push_str("; ");
-      hdr.push_str(loop_var.as_str());
-      hdr.push_str("++) {");
-      context.base.emitter.emit_string_line(&hdr);
-      nested := String.from("(");
-      nested.push_str(array_code.as_str());
-      nested.push_str(").data[");
-      nested.push_str(index_code.as_str());
-      nested.push_str("].data[");
-      nested.push_str(loop_var.as_str());
-      nested.push_str("]");
-      context.base.emitter.emit_string_line(String.from("  { // drop nested array element"));
-      drop_code := generate_drop_code_for_value(&nested, &child.*, context);
-      if(drop_code.len() > usize(0), {
-        line := String.from("    ");
-        line.push_str(drop_code.as_str());
-        line.push_str(";");
-        context.base.emitter.emit_string_line(&line);
-      });
-      context.base.emitter.emit_string_line(String.from("  }"));
-      context.base.emitter.emit_string_line(String.from("}"));
-      return(String.from(""));
-    },
-    _ => ()
-  );
-  String.from("// No drop function for array element type")
-});
-/// `__yo_drop_tuple_element(<tuple>, <index>)`.
-generate_yo_drop_tuple_element :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
-  tuple_arg := match(_arg(expr, usize(0)), .Some(a) => a, .None => return(codegen_fatal_expr(String.from("__yo_drop_tuple_element requires exactly 2 arguments"))));
-  index_arg := match(_arg(expr, usize(1)), .Some(a) => a, .None => return(codegen_fatal_expr(String.from("__yo_drop_tuple_element requires exactly 2 arguments"))));
-  tuple_code := _call_generate_expr(&tuple_arg, indent.clone(), context);
-  _idx := _call_generate_expr(&index_arg, indent.clone(), context);
-  tuple_type := _ty(&tuple_arg, context);
-  if(!is_tuple_type(&tuple_type), {
-    return(codegen_fatal_expr(String.from("__yo_drop_tuple_element requires a tuple type")));
-  });
-  raw := match(context.base.get_expr_info(&index_arg), .Some(iei) => match(iei.value(), .Some(v) => match(v, Rc(.IntLit(r)) => r.clone(), _ => return(codegen_fatal_expr(String.from("__yo_drop_tuple_element requires a constant index")))), .None => return(codegen_fatal_expr(String.from("__yo_drop_tuple_element requires a constant index")))), .None => return(codegen_fatal_expr(String.from("__yo_drop_tuple_element requires a constant index"))));
-  index_i64 := match(parse_raw_int(raw.clone()), .Some(n) => n, .None => return(codegen_fatal_expr(String.from("__yo_drop_tuple_element requires a constant index"))));
-  field_types := match(tuple_type, Rc(.Tuple({ field_types : fts })) => Rc.clone(fts), _ => return(codegen_fatal_expr(String.from("__yo_drop_tuple_element requires a tuple type"))));
-  if(index_i64 < i64(0), {
-    return(codegen_fatal_expr(String.from("__yo_drop_tuple_element index out of bounds")));
-  });
-  element_type := match(field_types.get(usize(index_i64)), .Some(et) => et, .None => return(codegen_fatal_expr(String.from("__yo_drop_tuple_element index out of bounds"))));
-  access := String.from("(");
-  access.push_str(tuple_code.as_str());
-  access.push_str(")._");
-  access.push_str(raw.as_str());
-  if(
-    is_tuple_type(&element_type),
-    generate_drop_code_for_value(&access, &element_type, context),
-    String.from("// No drop function for tuple element type")
-  )
-});
-/// `__yo_sometype_drop(<self>)`. The Future
-/// case decrements the heap-backed state machine; the non-Future concrete
-/// dispatch is Gap-6-deferred (→ no-op).
-generate_yo_sometype_drop :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)(
-  match(
-    _arg(expr, usize(0)),
-    .Some(self_arg) => {
-      arg_type := _ty(&self_arg, context);
-      if((is_some_type(&arg_type) || is_box_future_type(&arg_type)) && type_implements_future(&arg_type), {
-        self_code := _call_generate_expr(&self_arg, indent, context);
-        // An `io.async` future's value drops its captures (AFA-2).
-        if(future_value_info(&arg_type, &mut context.base).is_some(), {
-          return(generate_drop_code_for_value(&self_code, &arg_type, context));
-        });
-        out := String.from("if (");
-        out.push_str(self_code.as_str());
-        out.push_str(" != NULL) { __yo_decr_rc((void*)");
-        out.push_str(self_code.as_str());
-        out.push_str("); }");
-        return(out);
-      });
-      String.from("/* __yo_sometype_drop: no-op */")
-    },
-    .None => codegen_fatal_expr(String.from("__yo_sometype_drop requires exactly 1 argument"))
-  )
-);
-export(generate_yo_drop_in_place, generate_yo_decr_rc, generate_yo_incr_rc, generate_yo_decr_rc_atomic, generate_yo_incr_rc_atomic, generate_yo_rc_forget_payload, generate_yo_dyn_drop, generate_drop, generate_drop_of_operand, generate_yo_drop_array_element, generate_yo_drop_tuple_element, generate_yo_sometype_drop);
+export(generate_yo_drop_in_place, generate_yo_decr_rc, generate_yo_incr_rc, generate_yo_decr_rc_atomic, generate_yo_incr_rc_atomic, generate_yo_rc_forget_payload, generate_drop, generate_drop_of_operand);
