@@ -276,7 +276,10 @@ statement  assign(place?, rvalue)            with no place: evaluated for its ef
            storage_dead(local)               not for a parameter, the result, the capture record or a global
            check(kind, operand, clause)      kind: requires | ensures | invariant | assert | bounds | overflow |
                                              div-zero | shift | narrow; false ends the process
-           suspend(await | yield, state?)    the state number is the frames pass's
+           suspend(kind, state?, value?, place?)
+                                             kind: await | yield. value: the future, moved, or the item.
+                                             place: the await's result, or the next resume's argument.
+                                             The state number is the frames pass's
            asm(template, ins, outs, noreturn)
            branch(operand, targets)          two-way on a bool, or n-way on a discriminant's index
            jump(target) | return | diverge
@@ -289,7 +292,11 @@ alignment or the type id of a type, which only the C compiler may know); a calle
 time (the counts of a counted cell, a cell's allocation, a generator's steps, `Panic`, the C library calls of the
 builtins), and a `panic` is that call followed by `diverge`; `fn(id)` names a table entry with the definition's
 id and signature, the type arguments, the instantiated signature and the instance; `discriminant` is the index
-and `branch` may be n-way; `assign` may have no destination; `asm` is a statement; `array-fill` is an aggregate
+and `branch` may be n-way (its operand is then a temporary that a `discriminant` assigned, with one target a
+variant, which the validator checks); `suspend` carries the value it hands over and the place that takes what
+comes back, so that an emitter and the loans pass read one statement and no pair; a table gives, for a local
+and a position of its type, the named origin or the bound that position has, so that no reader redoes the
+elision of a signature or resolves an origin by its name; `assign` may have no destination; `asm` is a statement; `array-fill` is an aggregate
 of N elements from one operand.
 
 - **Evaluation order is the statement order.** An operand is a place read, a constant or, until L3, an `opaque`
