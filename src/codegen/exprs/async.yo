@@ -36,6 +36,7 @@
   is_rc_type
 } :: import("../../types/guards.yo");
 { type_contains_some_type, type_needs_drop, fn_trait_call_func_type, type_contains_rc_cell_or_move_only, capture_struct_borrows, type_requires_explicit_copy, fn_abi_param_is_ptr, type_holds_scoped_handle, type_is_sized } :: import("../../types/utils.yo");
+{ io_call_operands } :: import("./await.yo");
 { capture_list_entry_codes, sequence_operand, operand_hold_type, operand_hold_field } :: import("./other-fn-call.yo");
 {
   CapturedVariable,
@@ -424,6 +425,10 @@ _collect_operand_holds_walk :: (fn(expr : &AstExpr, out : &mut ArrayList(Operand
                 .Some(lh_ei) => match(&lh_ei.runtime_arg_exprs_in_order(), .Some(lh_ra) => _collect_lent_holds(expr, &fn_box.*, lh_ra, out, seen, context), .None => ()),
                 .None => ()
               );
+              // An await or a spawn generates its receiver before its future.
+              if(is_io_await_call(expr) || is_io_task_start_call(expr), {
+                _collect_operand_holds_list(&io_call_operands(expr), out, seen, context);
+              });
               _collect_operand_holds_list(args, out, seen, context);
               // The operands a call is generated from, in order (a method
               // call's receiver leads them).
@@ -2558,11 +2563,12 @@ _back_to_caller_scope :: (fn(scope : _CallerScope, context : &mut FunctionGenera
 );
 /// Lower `await_expr` as a fused site, or return `.None` to leave it to the
 /// ordinary suspension. Returns the C code of the await's value.
-emit_fused_await :: (fn(await_expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> Option(String))({
+emit_fused_await :: (fn(await_expr : &AstExpr, io_code : &String, indent : &String, context : &mut FunctionGenerationContext) -> Option(String))({
   site := match(fused_await_site(await_expr, true, context), .Some(s) => s, .None => return(Option(String).None));
   low_analysis := match(sm_lowering_analysis(context), .Some(a) => a, .None => return(Option(String).None));
-  await_args := match(await_expr, Rc(.FnCall(_, _, _, _, _)) => io_call_args(await_expr), _ => ArrayList(AstExpr).new());
-  io_arg := match(await_args.get(usize(1)).cloned(), .Some(ia) => ia, .None => return(Option(String).None));
+  if(io_code.len() == usize(0), {
+    return(Option(String).None);
+  });
   if(debug_knob(String.from("YO_DEBUG_FUSION")).is_some(), {
     tok := ast_expr_token(await_expr);
     // The callee's position, as the `fusable` line prints it: the block id is
@@ -2694,7 +2700,6 @@ emit_fused_await :: (fn(await_expr : &AstExpr, indent : &String, context : &mut 
   // The call's own drops (its argument temps), as after the call.
   generate_deferred_drop_expressions(&site.call, indent.clone(), context);
   // 3. The block's `io` is the await's `Io`, as `__yo_future_set_io` would copy it.
-  io_code := _call_generate_expr(&io_arg, indent.clone(), context);
   context.base.emitter.emit_string_line(`${indent}sm->${site.prefix}param_0 = ${io_code};`);
   // 4. The block, with the wrapper block's names over the site's fields, in a
   // C block of its own (two sites of one wrapper would declare the same
