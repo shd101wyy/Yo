@@ -99,7 +99,7 @@ pragma(Pragma.AllowUnsafe);
 { trait_written_text, dyn_written_text, generic_bounds_check_on, gbc_member_site, gbc_unprovided_site, gbc_callee_site, gbc_duck_site, gbc_is_duck_binder, gbc_trace_call, gbc_mark, gbc_rollback_to, gbc_raised_since } :: import("../utils.yo");
 { type_key, stable_type_identity } :: import("../../types/type-key.yo");
 { record_await_fusion_candidate, note_io_async_body_site, is_io_async_body_site } :: import("../../expr-traversal.yo");
-{ attach_temp_variable_to_expr, projection_call_mode_of, projection_call_callee_type, deref_exempt_mark, deref_exempt_clear, binder_read_mark, binder_read_clear, consume_called_fnonce_closure, set_expr_as_consumed, transfer_value_into, reject_second_class_escape, reject_scoped_handle_escape, reject_write_through_rc, place_cell_hops, PlaceCellHops, handle_payload_is_read_only, require_capture_borrow_exclusivity, local_borrows_active, local_borrow_place_of, local_borrow_value_place_of, local_borrow_places_overlap, LocalBorrowPlace, CellRootedPlace, cell_rooted_place_of, cell_rooted_same_cell, cell_rooted_places_overlap, local_borrow_note_runtime_call, local_borrow_is_scalar_type, variable_is_borrow_parameter, variable_id_in_scope, reject_bare_callable_into_dyn_fn, global_lend_audit_enabled, global_lend_audit_print, global_lend_location, global_lend_key, variable_is_reference_binding, variable_is_mut_borrow, global_place_path, GlobalHandleLend, global_note_handle_mutcall, global_note_handle_lend, global_require_mut, variable_is_future_operand_parameter, place_require_mut, local_borrow_write_expr, origin_of, instance_field_origin_names, bind_join_roots_for, place_write_join, invariant_origin_names, origin_param_names_of, param_declared_origin_slot, is_rigid_origin_name, origin_name_phrase, OriginRootPlace, reference_field_read_mode, is_reference_field_read, reference_field_read_type, deref_operand_is_raw_pointer, local_borrow_place_text, borrow_capture_outer, FutureRoot, note_future_roots, future_roots_of, fn_future_result_origins, is_lent_slot_place, holder_future_roots, is_reference_read, n2b_roots_text, deref_rule_applies, is_reference_deref_site, note_binder_value_read, forget_binder_value_read, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_opaque_call_result, fn_value_definition, type_var_ids_of, deref_chain_atom, reference_reborrow_chain, call_activation_token, projection_call_root_args, ProjectionRootArg, flow_write_back_through, local_mut_borrow_of_holder, local_shared_borrow_of_holder, expr_is_mut_reference_value, expr_is_reference_value, variable_holder_roots, legacy_box_dyn_lend, is_computed_reference_operand, _static_module_level, _static_origin_reject, _static_value_offense } :: import("../utils.yo");
+{ attach_temp_variable_to_expr, projection_call_mode_of, deref_exempt_mark, deref_exempt_clear, binder_read_mark, binder_read_clear, consume_called_fnonce_closure, set_expr_as_consumed, transfer_value_into, reject_second_class_escape, reject_scoped_handle_escape, reject_write_through_rc, place_cell_hops, PlaceCellHops, handle_payload_is_read_only, require_capture_borrow_exclusivity, local_borrows_active, local_borrow_place_of, local_borrow_value_place_of, local_borrow_places_overlap, LocalBorrowPlace, CellRootedPlace, cell_rooted_place_of, cell_rooted_same_cell, cell_rooted_places_overlap, local_borrow_note_runtime_call, local_borrow_is_scalar_type, variable_is_borrow_parameter, variable_id_in_scope, reject_bare_callable_into_dyn_fn, global_lend_audit_enabled, global_lend_audit_print, global_lend_location, global_lend_key, variable_is_reference_binding, variable_is_mut_borrow, global_place_path, GlobalHandleLend, global_note_handle_mutcall, global_note_handle_lend, global_require_mut, variable_is_future_operand_parameter, place_require_mut, local_borrow_write_expr, origin_of, instance_field_origin_names, bind_join_roots_for, place_write_join, invariant_origin_names, origin_param_names_of, param_declared_origin_slot, is_rigid_origin_name, origin_name_phrase, OriginRootPlace, reference_field_read_mode, is_reference_field_read, reference_field_read_type, deref_operand_is_raw_pointer, local_borrow_place_text, borrow_capture_outer, FutureRoot, note_future_roots, future_roots_of, fn_future_result_origins, is_lent_slot_place, holder_future_roots, is_reference_read, n2b_roots_text, deref_rule_applies, is_reference_deref_site, note_binder_value_read, forget_binder_value_read, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_opaque_call_result, fn_value_definition, type_var_ids_of, deref_chain_atom, reference_reborrow_chain, call_activation_token, projection_call_root_args, ProjectionRootArg, flow_write_back_through, local_mut_borrow_of_holder, local_shared_borrow_of_holder, expr_is_mut_reference_value, expr_is_reference_value, variable_holder_roots, legacy_box_dyn_lend, is_computed_reference_operand, _static_module_level, _static_origin_reject, _static_value_offense } :: import("../utils.yo");
 { lb_loop_note_join_sink, place_root_binding, in_compile_time_fn_body } :: import("../utils.yo");
 
 {
@@ -1260,20 +1260,17 @@ _stored_reference_of :: (fn(receiver : &AstExpr, env : &Environment, ensures(mat
 });
 /// The reference the storage named by a method receiver holds, `.None` when it
 /// holds none: `_stored_reference_of`, else the receiver's own value (an
-/// element `xs(i)`, a `b.*`, a call's result). A projection call is read at the
-/// place it refers to in some positions, so its declared result says what it
-/// returns.
+/// element `xs(i)`, a `b.*`, a call's result). A call declared to return a
+/// reference (`-> &Foo`) reads as the place it refers to, and stores none.
 _receiver_stored_reference :: (
-  fn(receiver : &AstExpr, receiver_type : &TypeValue, env : &Environment, ctx : &EvalContext, ensures(match(&r, .Some(sr) => t_slot_is_borrow(sr), .None => true))) -> (r : Option(TypeValue))
+  fn(receiver : &AstExpr, receiver_type : &TypeValue, env : &Environment, ensures(match(&r, .Some(sr) => t_slot_is_borrow(sr), .None => true))) -> (r : Option(TypeValue))
 )({
   named := _stored_reference_of(receiver, env);
-  stored := cond(
+  cond(
     named.is_some() => named,
     t_slot_is_borrow(receiver_type) => Option(TypeValue).Some(Rc.clone(receiver_type)),
-    projection_call_mode_of(receiver, ctx).is_some() => match(projection_call_callee_type(receiver, ctx), .Some(cft) => Option(TypeValue).Some(fn_result_slot(&cft)), .None => Option(TypeValue).None),
     true => Option(TypeValue).None
-  );
-  match(stored, .Some(st) => if(t_slot_is_borrow(&st), Option(TypeValue).Some(st), Option(TypeValue).None), .None => Option(TypeValue).None)
+  )
 });
 /// R-PROBE step 1 at a receiver slot `&&C` / `&mut &C` (P3b, VERDICTS-49 gap
 /// 3 as amended by VERDICTS-127 rule R): the winner is an `impl(&C, Tr)`
@@ -1316,7 +1313,7 @@ _lend_reference_receiver_at_double_slot :: (
         return(.Ok(()));
       });
       lends_stored := match(
-        _receiver_stored_reference(&mi.receiver_expr, &recv_ty, env, ctx),
+        _receiver_stored_reference(&mi.receiver_expr, &recv_ty, env),
         .Some(st) => (type_key(&st) == type_key(&t_slot_pointee(&slot))),
         .None => false
       );
@@ -1340,6 +1337,11 @@ _lend_reference_receiver_at_double_slot :: (
       });
       method_name := match(callee, Rc(.FnCall(_, _, Rc(cargs), _, _)) => match(cargs.get(usize(1)).cloned(), .Some(m) => ast_expr_to_string(&m), .None => String.new()), Rc(.Atom(_, _)) => String.new());
       recv_text := ast_expr_to_string(&mi.receiver_expr);
+      // A call that returns the reference reads as the place it refers to.
+      why := cond(
+        projection_call_mode_of(&mi.receiver_expr, ctx).is_some() => `\`${recv_text}\` reads as the place its result refers to: bind the reference first (\`r := ${recv_text}; r.${method_name}(...)\`)`,
+        true => `\`${recv_text}\` is a \`${type_to_string(&recv_ty)}\`, which holds no such reference to lend: bind one first (\`r := &${recv_text}; r.${method_name}(...)\`)`
+      );
       return(
         .Err(
           dyn(
@@ -1347,7 +1349,7 @@ _lend_reference_receiver_at_double_slot :: (
               with_code(
                 format_error_message(
                   ast_expr_token(callee),
-                  `\`${method_name}\` is implemented for the reference type \`${type_to_string(&t_slot_pointee(&slot))}\` with a receiver slot \`${type_to_string(&slot)}\`, and \`${recv_text}\` is a \`${type_to_string(&recv_ty)}\`, which holds no such reference to lend: bind one first (\`r := &${recv_text}; r.${method_name}(...)\`).`
+                  `\`${method_name}\` is implemented for the reference type \`${type_to_string(&t_slot_pointee(&slot))}\` with a receiver slot \`${type_to_string(&slot)}\`, and ${why}.`
                 ),
                 E_NO_MATCHING_CALL
               )
