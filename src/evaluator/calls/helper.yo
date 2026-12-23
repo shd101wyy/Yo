@@ -75,6 +75,7 @@ pragma(Pragma.AllowUnsafe);
   mark_closure_param_slot_trait,
   new_environment,
   variable_value_type,
+  variable_slot_type,
   variable_set_is_imm_borrow,
   variable_set_is_value_rebind,
   get_receiver_methods_by_name_from_env
@@ -82,7 +83,7 @@ pragma(Pragma.AllowUnsafe);
 // dup-on-store / move for owned fn-call args. utils.yo
 // imports nothing from calls/, so this is acyclic.
 { lend_is_last_use, callable_lend_wrapper, _lb_is_arrow_literal, reject_generic_fn_item_at_slot, reject_dyn_place_by_value, set_expr_as_consumed, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, binder_read_mark, binder_read_clear, variable_is_reference_binding, deref_rule_applies, is_reference_deref_site, reject_reference_without_deref, transfer_value_into, are_values_equal, require_expr_not_consumed, adopt_never_type, reject_bare_callable_into_dyn_fn, reject_bare_callable_result, reject_second_class_escape, reject_second_class_return, require_capture_borrow_exclusivity, audit_copies_enabled, audit_record_copy_trait, generic_bounds_check_on, gbc_callee_site, reject_write_through_rc, _owning_param_binding_for_capture_move, reference_field_read_type, reject_write_through_shared_reference_field, is_reference_read, projection_body_mismatch_message, lend_place_reference_type, reference_field_read_is_place, type_holds_closure_loans } :: import("../utils.yo");
-{ some_t_bounds, t_refine_inner, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, no_levels, no_flags, SharedList, slot_pointee_at, t_slot_pointee, t_slot, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, fn_result_is_ref, fn_result_is_mut_ref, t_slot_origin_names, is_origin_kind, t_origin_kind, t_origin_named, t_reference_with_origin, t_reference, fn_trait_base_serves, fn_trait_call_contract, fn_trait_slot_contract, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_is_binder_slot, t_value_slot, fn_result_slot } :: import("../../types/definitions.yo");
+{ some_t_bounds, t_refine_inner, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, no_levels, no_flags, SharedList, slot_pointee_at, fn_param_slots, t_slot_pointee, t_slot, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, fn_result_is_ref, fn_result_is_mut_ref, t_slot_origin_names, is_origin_kind, t_origin_kind, t_origin_named, t_reference_with_origin, t_reference, fn_trait_base_serves, fn_trait_call_contract, fn_trait_slot_contract, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_is_binder_slot, t_value_slot, fn_result_slot } :: import("../../types/definitions.yo");
 { Token, TokenKind, intern_token_str, TokenData } :: import("../../token.yo");
 { HashMap } :: import("std/collections/hash-map");
 { t_unit, t_type, t_ptr, t_usize, t_str, t_c_char, clone_some_fresh, resolve_struct_shell } :: import("../../types/creators.yo");
@@ -122,6 +123,7 @@ pragma(Pragma.AllowUnsafe);
   type_implements_fn,
   type_implements_trait_bool,
   resolve_assoc_type_for_target,
+  bound_item_origin_violation,
   extract_fn_trait_from_type,
   extract_future_trait_from_type,
   type_is_callable_shaped,
@@ -244,7 +246,7 @@ pragma(Pragma.AllowUnsafe);
 { synthesized_drop_expr } :: import("../../parser.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code, with_notes_at, YoError, note_diagnostic_of_token } :: import("../../error.yo");
 { is_std_module_path, is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
-{ E_ARGUMENT_LABEL_MISMATCH, E_CLOSURE_TRAIT_TOO_WEAK, E_BORROW_MARKER_MISMATCH, E_INCOMPATIBLE_TYPES, E_SPECIALIZATION_DEPTH, E_COMPTIME_REQUIRES_FALSE, Diagnostic, Span } :: import("../../diagnostics.yo");
+{ E_ORIGIN_MISMATCH, E_ARGUMENT_LABEL_MISMATCH, E_CLOSURE_TRAIT_TOO_WEAK, E_BORROW_MARKER_MISMATCH, E_INCOMPATIBLE_TYPES, E_SPECIALIZATION_DEPTH, E_COMPTIME_REQUIRES_FALSE, Diagnostic, Span } :: import("../../diagnostics.yo");
 { require_ref_own_argument_exclusivity, require_valid_ref_argument_places, flag_flow_violation, flow_violation_pending, flow_violation_error, propagate_def_time_errors, raise_flow_violation } :: import("../../types/flowability.yo");
 {
   get_closure_body_type,
@@ -7100,6 +7102,36 @@ create_specialization_at_call :: (
 // ---------------------------------------------------------------------------
 // validate_where_constraints_for_call
 // ---------------------------------------------------------------------------
+/// The clause `wce` of a callee against the associated types of the type its
+/// parameter is bound to, origin by origin (`bound_item_origin_violation`).
+/// The type check that decides the clause compares types without origins.
+_check_bound_item_origins :: (fn(wce : &WhereConstraintEntry, func_id : &String, callee_env : &Environment, tok : &Token, ensures(match(&r, .Err(e) => e.*.is(YoError), .Ok(_) => true))) -> (r : Result(unit, AnyError)))({
+  if(!match(&wce.trait_ty, Rc(.TraitT({ assoc_constraint_types : at })) => (at.len() > usize(0)), _ => false), {
+    return(.Ok(()));
+  });
+  target := match(get_variables_from_env(callee_env, &wce.lhs_label).last().cloned(), .Some(v) => match(v.*.value().get(usize(0)), .Some(Rc(.TypeVal(t))) => Rc.clone(t), _ => return(.Ok(()))), .None => return(.Ok(())));
+  func_ty := get_func_type(func_id);
+  labels := match(&func_ty, Rc(.Func({ meta : m })) => Rc.clone(m.param_labels), _ => no_labels());
+  shared := fn_param_slots(&func_ty);
+  slots := ArrayList(TypeValue).new();
+  args := ArrayList(TypeValue).new();
+  (i : usize) = usize(0);
+  while(i < shared.len(), i = (i + usize(1)), {
+    slots.push(shared.get(i).unwrap_or(t_unit()));
+    args.push(match(get_variables_from_env(callee_env, &labels.get_cloned(i).unwrap_or(String.new())).last().cloned(), .Some(v) => variable_slot_type(&v), .None => t_unit()));
+  });
+  if(debug_knob(`YO_DEBUG_IMPL_ORIGINS`).is_some(), {
+    (di : usize) = usize(0);
+    while(di < slots.len(), di = (di + usize(1)), {
+      eprintln(`[bound-item] ${type_to_string(&wce.trait_ty)} param ${type_to_string(&slots(di))} arg ${type_to_string(&args(di))}`);
+    });
+  });
+  match(
+    bound_item_origin_violation(&target, &wce.trait_ty, &slots, &args, callee_env),
+    .Some(m) => .Err(dyn(Box.new(with_code(format_error_message(tok, &m), E_ORIGIN_MISMATCH)))),
+    .None => .Ok(())
+  )
+});
 /// Validate the registered where-clause constraints of `func_id` against the
 /// parameter bindings now present in `callee_env`. Every function's
 /// where-clause constraints are re-applied at each call site once parameters
@@ -7137,6 +7169,9 @@ validate_where_constraints_for_call :: (
         continue;
       }
     );
+    if(!wce.is_negated, {
+      try(_check_bound_item_origins(&wce, func_id, callee_env, tok));
+    });
     // Marker traits only: a TraitT none of whose fields is function-typed.
     trait_is_marker := match(
       &wce.trait_ty,
