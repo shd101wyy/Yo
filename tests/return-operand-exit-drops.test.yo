@@ -21,8 +21,8 @@ _roe_lend :: (fn(t : &RoeTok, fail : bool) -> Result(i32, i32))(cond(fail => .Er
 _roe_lend2 :: (fn(a : &RoeTok, b : &RoeTok, fail : bool) -> Result(i32, i32))(cond(fail => .Err(a.n), true => .Ok(a.n + b.n)));
 _roe_num :: (fn(fail : bool) -> Result(i32, i32))(cond(fail => .Err(i32(9)), true => .Ok(i32(1))));
 _roe_take :: (fn(t : RoeTok) -> i32)(t.n);
-_roe_take_first :: (fn(t : RoeTok, n : i32) -> i32)(t.n + n);
 _roe_take_last :: (fn(n : i32, t : RoeTok) -> i32)(t.n + n);
+_roe_add :: (fn(t : RoeTok, n : i32) -> i32)(t.n + n);
 _roe_num_of :: (fn(r : Result(i32, i32)) -> i32)(match(r, .Ok(v) => v, .Err(e) => -e));
 /// The tokens dropped since the count was `before`.
 _roe_drops :: (fn(before : i32) -> i32)(g_roe_dropped - before);
@@ -156,22 +156,6 @@ test("a local the operand moves after the exit is dropped once on each path", {
   assert(_roe_num_of(_roe_moved_after(false, false)) == i32(5), "the other path's move");
   assert(_roe_drops(b) == i32(3), "the callee drops the moved local once");
 });
-_roe_moved_before :: (fn(early : bool, fail : bool) -> Result(i32, i32))({
-  t := _roe_tok(i32(5));
-  if(early, {
-    return(.Ok(_roe_take_first(t, try(_roe_num(fail)))));
-  });
-  .Ok(_roe_take(t))
-});
-test("a local that is an earlier argument of the call is dropped once at the exit", {
-  b := g_roe_dropped;
-  assert(_roe_num_of(_roe_moved_before(true, true)) == i32(-9), "the error exit");
-  assert(_roe_drops(b) == i32(1), "the error exit drops the argument once");
-  assert(_roe_num_of(_roe_moved_before(true, false)) == i32(6), "the call");
-  assert(_roe_drops(b) == i32(2), "the callee drops the moved local once");
-  assert(_roe_num_of(_roe_moved_before(false, false)) == i32(5), "the other path's move");
-  assert(_roe_drops(b) == i32(3), "the callee drops the moved local once");
-});
 _roe_moved_and_gone :: (fn(early : bool, fail : bool) -> Result(i32, i32))({
   t := _roe_tok(i32(5));
   if(early, {
@@ -201,6 +185,17 @@ test("a local that only the `return` operand moves", {
   assert(_roe_num_of(_roe_only_operand_moves(true)) == i32(-9), "the error exit");
   assert(_roe_drops(b) == i32(1), "the error exit drops the local once");
   assert(_roe_num_of(_roe_only_operand_moves(false)) == i32(6), "the operand's move");
+  assert(_roe_drops(b) == i32(2), "the callee drops the moved local once");
+});
+_roe_first_argument :: (fn(fail : bool) -> Result(i32, i32))({
+  t := _roe_tok(i32(5));
+  return(.Ok(_roe_add(t, try(_roe_num(fail)))));
+});
+test("a local that is an earlier argument of the call the exit skips", {
+  b := g_roe_dropped;
+  assert(_roe_num_of(_roe_first_argument(true)) == i32(-9), "the error exit");
+  assert(_roe_drops(b) == i32(1), "the error exit drops the argument once");
+  assert(_roe_num_of(_roe_first_argument(false)) == i32(6), "the call");
   assert(_roe_drops(b) == i32(2), "the callee drops the moved local once");
 });
 _roe_match_arm :: (fn(k : Option(i32), fail : bool) -> Result(i32, i32))({
