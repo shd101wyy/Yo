@@ -695,6 +695,11 @@ parameter):
   lent lies in the receiver, so it holds what the receiver's type carries. Below a `&mut` this needs a header
   with at most one origin. Two elided origins inside `Self` itself still
   compare equal (`issues/2026-12-22-a-member-that-returns-self-may-lend-its-receivers-own-storage.md`).
+  A bound on an associated type compares its origins as well: a trait's own
+  (`where(Self.Items <: Iterator(Item := Self.Item))`) at each impl, `_check_associated_type_bounds`
+  (`src/evaluator/values/impl.yo`), and a call's, `_check_bound_item_origins`
+  (`src/evaluator/calls/helper.yo`), which is point 4 for an associated type. Both use O3-3's variance: a
+  subset where the bound's trait only hands the type out, equal where a member takes it in.
 - **Closures.** A capture-list entry spells origins like a field:
   `{ y : &(T, y), z : &mut(T, z) }` — the closure's type carries them; a
   lent `Impl(Fn(...))` slot's own origin parameters must subsume the
