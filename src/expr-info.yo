@@ -3721,6 +3721,24 @@ expr_side_table_entry_count :: (fn() -> usize)(
   g_method_callee_types.with(_c_len_8) + g_generic_callee_types.with(_c_len_8) + g_io_builtin_calls.with(_c_len_16) + g_method_callee_values.with(_c_len_13) + g_lowerings.with(_c_len_14) + g_immediate_old_value_drops.with(_c_len_14) + g_skipped_operand_drops.with(_c_len_17) + g_consume_releases.with(_c_len_15)
 );
 export(record_module_level_init_expr, get_module_level_init_exprs);
+/// The `global_asm(...)` texts of the program, in the order they were met, each
+/// with the place it is written at. The evaluator records the calls at the top
+/// level of a module and codegen those in the functions that it emits; one call
+/// is recorded once, however often its function is specialized, because a second
+/// copy defines its symbols again.
+GlobalAsm :: struct(site : String, text : String);
+derive(GlobalAsm, Clone, Eq(GlobalAsm));
+(g_global_asms : RefCell(ArrayList(GlobalAsm))) = RefCell(ArrayList(GlobalAsm)).new(ArrayList(GlobalAsm).new());
+record_global_asm :: (fn(tok : &Token, text : &String) -> unit)({
+  entry := GlobalAsm(site : `${tok.*.*.module_path.*}:${tok.*.*.row}:${tok.*.*.column}`, text : text.clone());
+  g_global_asms.with_mut({ entry }(xs) => if(!xs.contains(&entry), {
+    xs.push(entry);
+  }));
+});
+get_global_asm_texts :: (fn(ensures(r.len() == g_global_asms.with(xs => xs.len()))) -> (r : ArrayList(String)))(
+  g_global_asms.with(xs => xs.iter().map(g => g.text.clone()).collect(ArrayList(String)))
+);
+export(record_global_asm, get_global_asm_texts);
 export(purge_expr_side_tables, purge_executed_clone_metadata, expr_side_table_entry_count);
 // ---------------------------------------------------------------------------
 // The arguments that run before a call moves an earlier argument
