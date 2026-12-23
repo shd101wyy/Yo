@@ -1,8 +1,8 @@
 # A proof kernel written in Yo
 
-**Status: DECIDED 2026-12-19 (maintainer) — backlog. K1 is built (branch `v0292/k1`, 2026-12-21: `std/big-nat`,
-§5 "K1 as built"); K0 is the other v0.2.92 step; the kernel is planned to be written and validated before v0.3.0
-(K2, K3: targets, not gates).**
+**Status: DECIDED 2026-12-19 (maintainer) — backlog. K0 (Z3 left the product) and K1 (`std/big-nat`, §5 "K1 as
+built") are published in v0.2.92; the kernel is planned to be written and validated before v0.3.0 (K2 in v0.2.93,
+K3: targets, not gates).**
 The maintainer decided, after the audit of Rattle
 ([`RATTLE_ADOPTION_CANDIDATES.md`](RATTLE_ADOPTION_CANDIDATES.md) §13): "implementing a theorem prover or using
 existing theorem prover is a must. And we must get rid of Z3", then "a Lean-compatible checker written in Yo is
