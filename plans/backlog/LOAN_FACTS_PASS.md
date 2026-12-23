@@ -195,7 +195,9 @@ dropped type (O3, "Drops that use no root"): only then does the drop read what t
 
 **From a type to its origin positions** (`relate.yo`). `positions(T)` lists the origin positions of `T` in one fixed
 order, by one `match` over the type constructors with no `_` arm: a reference has its own position and then its
-pointee's; a struct, enum, tuple, array, `Box`, cell and container have their arguments' and fields'; a type
+pointee's; a struct, enum, tuple, array, `Box`, cell and container have their arguments' and fields' (corrected
+2026-12-24: a struct's or an enum's are its arguments' and one for what it holds and names nowhere, and a field's
+positions *are* some of these, so the type of a place is read with `part`, which says which); a type
 variable and `Self` have the positions of what they are bound to, and in a signature they are opaque (one set of
 positions for all occurrences of the variable); a literal's capture record has its captures' positions; a value
 seen through an opaque type (`Impl(...)`, `Dyn(...)`, a `Future`, a generator's type) has one position, "what it
@@ -204,7 +206,9 @@ walks two types of one shape and emits a flow per covariant pair and an equality
 capture record to the opaque slot it fills sends every capture position into the one position, by a flow or, for
 an invariant capture position, an equality (§5.6). Invariant (O3 step 3): under a `&mut` pointee, under an
 `UnsafeCell` payload (so every std cell), in a function type's parameter position, and a constructor's origin
-parameter whose fields place it so. Two types of different shapes **abort the builder**: the evaluator typed a node
+parameter whose fields place it so. A type's reference to itself carries no arguments, so until `recur` with other
+origin arguments is refused, each origin there may be any of the constructor's (added 2026-12-24). Two types of
+different shapes that no named rule relates **abort the builder**: the evaluator typed a node
 wrongly, and an empty relation would hide it.
 
 ## 4. The lowering
@@ -267,7 +271,7 @@ is met, and they get no lowering.
 | `__yo_coro_arg()` (kinds 14) | `builtins/gen.yo` | `ref(&, a)`, with `a` the `hidden` local that holds the argument of the resume in progress: the `dest` of the last `yield`'s `suspend`, or the parameter before the first. It is a loan of a local of the body, so G6 judges it with no rule of its own, and the form has no run-time function for it |
 | `__yo_maybe_uninit_new`, `_as_ptr`, `_assume_init` (kinds 15) | | zeroed bytes of the destination's type (a `prim` with no operand); a raw pointer to the storage, as `addr_of`; a `use(move)` under another type |
 | `unsize(p)` (kinds 7) | `builtins/sizeof.yo` (`evaluate_unsize`) | a cast from `&Array(T, N)` to `&[T]`, `&mut` likewise, or from a struct whose tail is an array to its tail-unsized twin. The result carries the operand's origin. The two types have different shapes on purpose, so `relate` has one rule for this pair and does not abort: the reference's own position to the reference's own, and the element type's positions pairwise. It is the only cast with a rule of its own |
-| `dyn(p)`, `upcast`, a cast | | a `use`; the positions are related as for an `assign` |
+| `dyn(p)`, `upcast`, a cast | | a `use`; the positions are related as for an `assign`. Corrected 2026-12-24: a cast of a number, or to or from a raw pointer, relates nothing, since its two types have two shapes and one side has no position; a cast between a newtype and what it wraps relates the wrapped field |
 | `downcast(d, T)` (kinds 17) | `codegen/exprs/downcast.yo` | not a `use`. The type id in `d`'s table (a `prim`), its comparison, a `branch`, and in the arm that holds the payload a `cast` of the kind "`Dyn` to its payload", which is legal only after that test; then an `aggregate` in each arm (`Option` or `Result`). In the owning form the box is moved into either side. A value target that owns anything is copied by the `clone` of the `Dyn`'s `Clone` evidence, which is a `call`. The payload's positions are related to the target type's in the arm that holds it |
 
 ### 4.2 The recorded lowerings
@@ -372,8 +376,12 @@ once, by `relate`. There is no table of "what a payload holds".
 - **In the body.** Every origin position of a parameter's type and of the result type is a named origin: a declared
   name is itself; an elided position of a parameter is a fresh rigid one (O2); an elided position written in the
   result is one named origin `R` with `known(N ⊆ R)` for every position `N` of the reference-holding parameters
-  (O2's union). A position inside a type variable or `Self` is that variable's own, the same in every occurrence,
-  and gets no union.
+  (O2's union). A position inside a type variable or `Self` is that variable's own, the same in every occurrence.
+  Corrected 2026-12-24: it is in the union too (the first text said it "gets no union"). In
+  `f :: (fn(generic(T : Type), t : &T, where(T <: Tr)) -> &i32)(t.get())` at a `T` that holds a `&x`, the result can
+  be that `&x`; without `known(T's position ⊆ R)` the body is E0923, and without the flow at the call `x` could be
+  written while the result lives, which the checker refuses today (E0911) and Rust does too (a well-formed `&'a T`
+  gives `T: 'a`). Both halves are rows: `tests/origins/unsound/elided-result-of-a-type-variable.yo` and `-pos.yo`.
 - **At a call.** The signature read is the **definition's** (`original_func_value`), never a specialization's
   slots (class S). Each declared origin parameter, each elided position and each position of a type argument gets
   one fresh variable for the call; every operand's type is related to its instantiated parameter type and the
