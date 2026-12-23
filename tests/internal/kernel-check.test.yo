@@ -4,6 +4,7 @@
 { assert } :: import("std/assert");
 { ArrayList } :: import("std/collections/array-list");
 { Display } :: import("std/fmt");
+{ arch, Arch } :: import("std/process");
 { String } :: import("std/string");
 { NONE } :: import("../../src/kernel/tables.yo");
 { Store, ANONYMOUS, ZERO, EMPTY, L_MAX, T_CONST } :: import("../../src/kernel/store.yo");
@@ -310,6 +311,7 @@ test("declarations of an export", {
 test("a name is declared once, also when the first is not checked", {
   _refuse("{\"axiom\":{\"name\":1,\"levelParams\":[],\"type\":1,\"isUnsafe\":false}}\n{\"axiom\":{\"name\":1,\"levelParams\":[],\"type\":1,\"isUnsafe\":false}}", "already");
   _refuse("{\"axiom\":{\"name\":1,\"levelParams\":[],\"type\":1,\"isUnsafe\":true}}\n{\"axiom\":{\"name\":1,\"levelParams\":[],\"type\":1,\"isUnsafe\":false}}", "already");
+  _refuse("{\"axiom\":{\"name\":1,\"levelParams\":[],\"type\":1,\"isUnsafe\":false}}\n{\"axiom\":{\"name\":1,\"levelParams\":[],\"type\":1,\"isUnsafe\":true}}", "already");
 });
 test("a safe declaration may not use an unsafe one, nor itself", {
   use_ := "{\"ie\":6,\"const\":{\"name\":1,\"us\":[]}}\n{\"def\":{\"name\":2,\"levelParams\":[],\"type\":3,\"value\":6,\"hints\":\"abbrev\",\"safety\":\"safe\",\"all\":[2]}}";
@@ -348,6 +350,11 @@ test("an empty file is no accepted export", {
   ck(r.verdict() == Verdict.Refused, "empty");
 });
 test("a term deeper than the check may recurse is not judged", {
+  // The check nests one frame per application, so `MAX_DEPTH` (50,000) is met
+  // only on a stack that holds that many. A native program has one: `main` runs
+  // on a thread with 1 GiB. A wasm32 program has the few MiB its host gives it,
+  // and traps before the limit; a trap is no verdict, and no `yo` ships there.
+  if(arch == Arch.Wasm32, return(()));
   mut(w) := _world();
   (mut(t) : u32) = w.a;
   (mut(i) : u32) = u32(0);
