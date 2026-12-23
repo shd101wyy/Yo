@@ -47,7 +47,7 @@
 { is_consume_release, scope_variables } :: import("../../expr-info.yo");
 { value_to_string } :: import("../../value.yo");
 { TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, t_reference } :: import("../../types/definitions.yo");
-{ t_bool, t_i32, t_usize, t_comptime_string } :: import("../../types/creators.yo");
+{ t_bool, t_i32, t_usize, t_comptime_string, t_str } :: import("../../types/creators.yo");
 {
   is_bool_type,
   is_comptime_float_type,
@@ -78,6 +78,7 @@
   Callee,
   CastKind,
   CheckKind,
+  CheckFail,
   ConstKind,
   DropWhy,
   Operand,
@@ -221,12 +222,16 @@ _prim2 :: (
   at := _store(lx, node, ty, Rvalue.Prim(op : op, ty : Rc.clone(ty), operands : list));
   Operand.Copy(place : at)
 });
-/// Emit `check(kind, holds)` for the guard of `node`.
+/// `check(kind, holds)`: the panic says `says`, the text the emitter's guard
+/// prints before the site, which is the node's own. The bounds and shift
+/// guards of the emitter print the two numbers they compared as well: a
+/// message is a constant, so `says` stops before them.
 _check :: (
-  fn(lx : &mut Lower, node : &AstExpr, kind : CheckKind, holds : Operand, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> unit
+  fn(lx : &mut Lower, node : &AstExpr, kind : CheckKind, holds : Operand, says : String, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> unit
 )({
   why := lx.node_prov(node);
-  _s := lx.emit(Stmt.Check(kind : kind, operand : holds, clause : ast_expr_id(node)), why);
+  message := lx.b.add_const(ast_expr_id(node), &t_str(), `"${says}"`);
+  _s := lx.emit(Stmt.Check(kind : kind, operand : holds, fail : CheckFail(clause : ast_expr_id(node), message : message, location : .None)), why);
 });
 /// Operand `i` of a builtin; a fault when the call has fewer.
 _nth :: (
@@ -460,7 +465,7 @@ check_bounds :: (
   at := _store(lx, node, &ty, Rvalue.Use(operand : read));
   len := _store(lx, node, &t_usize(), Rvalue.Len(place : base));
   holds := _prim2(lx, node, PrimOp.Lt, &t_bool(), Operand.Copy(place : at), Operand.Copy(place : len));
-  _check(lx, node, CheckKind.Bounds, holds);
+  _check(lx, node, CheckKind.Bounds, holds, String.from("index out of bounds"));
   .Ok(lx.b.body.places(usize(at)).local)
 });
 /// The checks an operator's guard asks for, over its scalar operands.
@@ -478,27 +483,28 @@ _guard :: (
         if(int.signed, {
           zero := _number(lx, node, ty, String.from("0"));
           fits := _prim2(lx, node, PrimOp.SubFits, &t_bool(), zero, a);
-          _check(lx, node, CheckKind.Overflow, fits);
+          _check(lx, node, CheckKind.Overflow, fits, String.from("integer negation overflow"));
         });
         return(.Ok(()));
       });
       fits_op := match(op, .Add => PrimOp.AddFits, .Sub => PrimOp.SubFits, .Mul => PrimOp.MulFits, _ => return(.Err(lx.fault("guard", `an operator that is none of \`+ - *\` has the overflow guard`, node))));
+      what := match(op, .Add => "addition", .Sub => "subtraction", _ => "multiplication");
       b := try(_nth(lx, node, operands, usize(1)));
       fits := _prim2(lx, node, fits_op, &t_bool(), a, b);
-      _check(lx, node, CheckKind.Overflow, fits);
+      _check(lx, node, CheckKind.Overflow, fits, `integer ${what} overflow`);
     },
     .Division => {
       b := try(_nth(lx, node, operands, usize(1)));
       zero := _number(lx, node, ty, String.from("0"));
       nonzero := _prim2(lx, node, PrimOp.Ne, &t_bool(), b, zero);
-      _check(lx, node, CheckKind.DivZero, nonzero);
+      _check(lx, node, CheckKind.DivZero, nonzero, String.from("integer division or remainder by zero"));
       if(int.signed, {
         minus_one := _number(lx, node, ty, String.from("-1"));
         other := _prim2(lx, node, PrimOp.Ne, &t_bool(), b, minus_one);
         zero_again := _number(lx, node, ty, String.from("0"));
         negates := _prim2(lx, node, PrimOp.SubFits, &t_bool(), zero_again, a);
         fits := _prim2(lx, node, PrimOp.BitOr, &t_bool(), other, negates);
-        _check(lx, node, CheckKind.Overflow, fits);
+        _check(lx, node, CheckKind.Overflow, fits, String.from("integer division or remainder by zero (MIN / -1)"));
       });
     },
     .Shift => {
@@ -511,7 +517,7 @@ _guard :: (
         from_zero := _prim2(lx, node, PrimOp.Ge, &t_bool(), n, zero);
         _prim2(lx, node, PrimOp.BitAnd, &t_bool(), from_zero, below)
       }, below);
-      _check(lx, node, CheckKind.Shift, holds);
+      _check(lx, node, CheckKind.Shift, holds, String.from("shift count out of range"));
     }
   );
   .Ok(())
@@ -554,26 +560,29 @@ _apply_measure :: (
 )({
   given := try(_nth(lx, node, operands, usize(0)));
   held := try(_place_of(lx, node, given));
-  // The size asked for is the pointee's, which may be a reference or a
-  // pointer itself: one step, where the data pointer's operand leads to the
-  // one slice or `str` behind it.
-  target := if(op == PrimOp.DataPtr, try(_through_all(lx, node, held)), {
-    held_ty := try(_place_ty(lx, held, node));
-    match(
-      _reference_view(&held_ty),
-      .Some(view) => lx.b.project(held, Step.DerefRef(is_mut : view.is_mut)),
-      .None => if(_pointer_view(&held_ty).is_some(), lx.b.project(held, Step.DerefRaw), return(.Err(lx.fault("arity", `the measured operand is neither a reference nor a pointer`, node))))
-    )
-  });
+  held_ty := try(_place_ty(lx, held, node));
+  // The size asked for is that of what the operand leads to in one step,
+  // which may be a reference or a pointer itself.
+  target := match(
+    _reference_view(&held_ty),
+    .Some(view) => lx.b.project(held, Step.DerefRef(is_mut : view.is_mut)),
+    .None => if(_pointer_view(&held_ty).is_some(), lx.b.project(held, Step.DerefRaw), return(.Err(lx.fault("arity", `the measured operand is neither a reference nor a pointer`, node))))
+  );
   pointee := try(_place_ty(lx, target, node));
   ty := try(lx.type_of(node));
-  if((op != PrimOp.DataPtr) && type_is_sized(&pointee), {
+  sized := type_is_sized(&pointee);
+  if((op != PrimOp.DataPtr) && sized, {
     of_size := (op == PrimOp.SizeOfVal);
     kind := if(of_size, ConstKind.SizeOf(of : Rc.clone(pointee)), ConstKind.AlignOf(of : Rc.clone(pointee)));
     text := if(of_size, `size_of(${type_to_string(&pointee)})`, `align_of(${type_to_string(&pointee)})`);
     return(.Ok(Lowered.Value(operand : Operand.Const(id : lx.b.add_const_of(kind, ast_expr_id(node), &ty, text)))));
   });
-  fat := match(lx.reference_of(target), .Some(held_ref) => try(_reference_to(lx, node, held_ref)), .None => Operand.Copy(place : _store(lx, node, &Rc.new(TypeValueNode.Pointer(Rc.clone(pointee))), Rvalue.AddrOf(place : target))));
+  // An operand that is the fat reference or pointer is read as it is; the
+  // data pointer of a `&&str` is that of the `&str` behind it.
+  fat := if(!sized, given, {
+    inner := try(_through_all(lx, node, target));
+    match(lx.reference_of(inner), .Some(held_ref) => try(_reference_to(lx, node, held_ref)), .None => return(.Err(lx.fault("reference", `the operand leads to no slice or str`, node))))
+  });
   mut(one) := ArrayList(Operand).with_capacity(usize(1));
   one.push(fat);
   list := lx.b.operand_list(&one);
