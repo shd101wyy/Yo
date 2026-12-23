@@ -48,7 +48,8 @@ pragma(Pragma.AllowUnsafe);
   is_comptime_string_type,
   is_str_reference_type,
   is_unsized_str_type,
-  box_future_output
+  box_future_output,
+  enum_decls_differ
 } :: import("../../types/guards.yo");
 /// Runtime numeric (Int/Float of any width) — the lowering targets of
 /// comptime_int / comptime_float at a consuming boundary.
@@ -1336,7 +1337,10 @@ _synthesize_types_impl :: (
     // still does the real structural checking (it throws on genuine
     // mismatches), so a same-shaped-but-different enum pair cannot silently
     // unify beyond what field recursion admits.
-    if((exp_enum_id != giv_enum_id) && !same_enum_ctor, {
+    //
+    // Two recorded declarations are no eras of one: `A` does not match the
+    // pattern `C(U)` because its variants are spelled alike.
+    if((exp_enum_id != giv_enum_id) && !same_enum_ctor && !enum_decls_differ(&exp_enum_id, &giv_enum_id), {
       exp_vn := match(&exp_en_ty, Rc(.EnumT(_, _, vn, _, _, _, _, _, _, _)) => Rc.clone(vn), _ => no_labels());
       giv_vn := match(&giv_en_ty, Rc(.EnumT(_, _, vn, _, _, _, _, _, _, _)) => Rc.clone(vn), _ => no_labels());
       if(exp_vn.len() == giv_vn.len(), {

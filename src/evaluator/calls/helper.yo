@@ -81,7 +81,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../../env.yo");
 // dup-on-store / move for owned fn-call args. utils.yo
 // imports nothing from calls/, so this is acyclic.
-{ reject_generic_fn_item_at_slot, reject_dyn_place_by_value, set_expr_as_consumed, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, binder_read_mark, binder_read_clear, variable_is_reference_binding, deref_rule_applies, is_reference_deref_site, reject_reference_without_deref, transfer_value_into, are_values_equal, require_expr_not_consumed, adopt_never_type, reject_bare_callable_into_dyn_fn, reject_bare_callable_result, reject_second_class_escape, reject_second_class_return, require_capture_borrow_exclusivity, audit_copies_enabled, audit_record_copy_trait, generic_bounds_check_on, gbc_callee_site, reject_write_through_rc, _owning_param_binding_for_capture_move, reference_field_read_type, reject_write_through_shared_reference_field, is_reference_read, projection_body_mismatch_message, lend_place_reference_type, reference_field_read_is_place, type_holds_closure_loans } :: import("../utils.yo");
+{ lend_is_last_use, callable_lend_wrapper, _lb_is_arrow_literal, reject_generic_fn_item_at_slot, reject_dyn_place_by_value, set_expr_as_consumed, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, binder_read_mark, binder_read_clear, variable_is_reference_binding, deref_rule_applies, is_reference_deref_site, reject_reference_without_deref, transfer_value_into, are_values_equal, require_expr_not_consumed, adopt_never_type, reject_bare_callable_into_dyn_fn, reject_bare_callable_result, reject_second_class_escape, reject_second_class_return, require_capture_borrow_exclusivity, audit_copies_enabled, audit_record_copy_trait, generic_bounds_check_on, gbc_callee_site, reject_write_through_rc, _owning_param_binding_for_capture_move, reference_field_read_type, reject_write_through_shared_reference_field, is_reference_read, projection_body_mismatch_message, lend_place_reference_type, reference_field_read_is_place, type_holds_closure_loans } :: import("../utils.yo");
 { some_t_bounds, t_refine_inner, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, no_levels, no_flags, SharedList, slot_pointee_at, t_slot_pointee, t_slot, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, fn_result_is_ref, fn_result_is_mut_ref, t_slot_origin_names, is_origin_kind, t_origin_kind, t_origin_named, t_reference_with_origin, t_reference, fn_trait_base_serves, fn_trait_call_contract, fn_trait_slot_contract, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_is_binder_slot, t_value_slot, fn_result_slot } :: import("../../types/definitions.yo");
 { Token, TokenKind, intern_token_str, TokenData } :: import("../../token.yo");
 { HashMap } :: import("std/collections/hash-map");
@@ -136,7 +136,7 @@ pragma(Pragma.AllowUnsafe);
   is_escapable_trait,
   _is_prelude_marker_trait
 } :: import("../trait-checking.yo");
-{ is_io_async_call, is_io_await_call, is_io_state_call, is_io_spawn_call, is_io_spawn_scoped_call, is_io_task_start_call, is_scoped_join_handle_await_call, is_join_handle_await_call, is_join_handle_await_builtin, is_box_future_new_call, enter_io_async_body, leave_suspendable_body, reject_fn_pointer_future_result } :: import("../async/await-analysis.yo");
+{ is_io_async_call, is_io_await_call, is_io_spawn_call, is_io_spawn_scoped_call, is_io_task_start_call, is_scoped_join_handle_await_call, is_join_handle_await_call, is_join_handle_await_builtin, is_box_future_new_call, enter_io_async_body, leave_suspendable_body, reject_fn_pointer_future_result } :: import("../async/await-analysis.yo");
 {
   EvalValue,
   EvalValueNode,
@@ -1196,23 +1196,58 @@ lend_needs_place_error :: (fn(marker : &AstExpr, p_label : &String, ctx : &EvalC
     )
   );
 });
+/// E0914 at a lend of a closure or function to a by-value callable slot
+/// (`f : Impl(FnOnce(...))`, `f : F` with `F <: FnMut(...)`): `&C` and
+/// `&mut C` implement no call trait. `movable`: the value itself fits there
+/// and nothing uses it later (`lend_is_last_use`, or a `fn` value, which is
+/// copied), so passing it is the one fix and `yo fix` writes it. Otherwise
+/// moving it would only trade this error for E0901 at the later use, and the
+/// message names the closure that calls it instead.
+_callable_value_lend_error :: (
+  fn(is_mut_marker : bool, p_label : &String, marker : &AstExpr, place_text : &String, slot : &TypeValue, movable : bool, ensures(match(r.diagnostics.get(usize(0)), .Some(d) => (d.code == Option(String).Some(E_BORROW_MARKER_MISMATCH.to_owned())), .None => false))) -> (r : YoError)
+)({
+  tok := ast_expr_token(marker);
+  place := ast_expr_strip_borrow_marker(marker);
+  wrapper := callable_lend_wrapper(is_mut_marker, place_text, ast_expr_is_atom(&place), slot);
+  why := `\`${if(is_mut_marker, "&mut ", "&")}${place_text}\` lends a closure, but parameter "${p_label}" takes one by value (\`${type_to_string(slot)}\`), and a reference to a closure is not callable there`;
+  err := if(movable, {
+    msg := `${why}: pass \`${place_text}\`.`;
+    help := Option(String).Some(`write \`${place_text}\`: the closure moves into the call (\`yo fix\` applies this). To call it again afterwards, pass \`${wrapper}\` instead`);
+    match(
+      _argument_source_span(&place, place_text),
+      .Some(sp) => format_error_message_with_repair_at(&tok, &msg, &help, &sp, place_text, &`pass the closure by value: ${place_text}`),
+      .None => format_error_message_with_help(&tok, &msg, &help)
+    )
+  }, format_error_message_with_help(
+    &tok,
+    &`${why}: pass \`${wrapper}\`, a closure that calls it.`,
+    &if(ast_expr_is_atom(&place), Option(String).Some(`\`${place_text}\` itself moves into the call, so pass it only where nothing uses it afterwards`), Option(String).None)
+  ));
+  with_code(&err, E_BORROW_MARKER_MISMATCH)
+});
 /// VERDICTS-90 R2/R3: the slot a lend `marker` peeled at a by-value parameter
 /// is typed against. `solved` is the parameter's type as the call has solved
 /// it. A binder nothing has solved yet (a bare `T`, an `Impl(Tr)`) is solved
 /// by the lend itself: `&x` is `&X` and `&mut x` is `&mut X` over the place's
 /// type `place_ty` (R1), and the binder's bounds judge that type as they
-/// judge any other. Any other slot judges the marker: a reference of the
-/// marker's mode takes the lend (T9); one of the other mode is the T9
-/// mismatch; a non-reference takes its argument by value (E0914), named with
-/// the binder and its source when the declared slot was a binder (`source`).
+/// judge any other; a call-trait bound takes no reference to a closure, which
+/// is E0914 here (`_callable_value_lend_error`; a lent closure literal is a
+/// temporary and is refused as one, `lend_needs_place_error`). Any other slot
+/// judges the marker: a reference of the marker's mode takes the lend (T9); one
+/// of the other mode is the T9 mismatch; a non-reference takes its argument by
+/// value (E0914), named with the binder and its source when the declared slot
+/// was a binder (`source`).
 judge_lend_at_solved_slot :: (
-  fn(marker : &AstExpr, p_label : &String, solved : &TypeValue, place_ty : &TypeValue, source : &Option(LendSlotSource)) -> Result(TypeValue, AnyError)
+  fn(marker : &AstExpr, p_label : &String, solved : &TypeValue, place_ty : &TypeValue, source : &Option(LendSlotSource), env : &Environment) -> Result(TypeValue, AnyError)
 )({
   is_mut_marker := ast_expr_is_fn_call_of(marker, BK_BORROW_MUT, .Some(usize(1)));
+  place_text := ast_place_text(ast_expr_strip_borrow_marker(marker));
   if(is_some_type(solved), {
+    if(fn_constrained_param_requires_callable(solved) && type_is_callable_shaped(place_ty) && !_lb_is_arrow_literal(ast_expr_strip_borrow_marker(marker)), {
+      return(.Err(dyn(Box.new(_callable_value_lend_error(is_mut_marker, p_label, marker, &place_text, solved, is_function_type(place_ty) || lend_is_last_use(marker, env))))));
+    });
     return(.Ok(t_reference(place_ty, is_mut_marker)));
   });
-  place_text := ast_place_text(ast_expr_strip_borrow_marker(marker));
   if(!try(_t9_reference_param_takes_lend(solved, is_mut_marker, p_label, marker, &place_text)), {
     match(
       source,
@@ -1943,9 +1978,15 @@ check_argument_for_parameter :: (
     true => convert_comptime_type_to_runtime_type_with_expected(arg_ty, Option(TypeValue).Some(Rc.clone(resolved_pt)), env)
   );
   if(fn_constrained_param_requires_callable(resolved_pt), {
+    // A lent closure's info is its place's, capture record included, while the
+    // argument is the reference (`&C`): the callee would call the pointer
+    // (issues/fixed/2026-12-22-a-lent-capture-list-closure-fills-a-by-value-callable-slot-and-the-callee-calls-its-address.md).
     nc_callable := (
-      type_is_callable_shaped(&lowered) || expr_info_capture_type(arg_info).is_some()
-      || match(arg_info.value(), .Some(nc_av) => is_func_val(&nc_av), .None => false)
+      type_is_callable_shaped(&lowered)
+      || (
+        !t_slot_is_borrow(&lowered)
+        && (expr_info_capture_type(arg_info).is_some() || match(arg_info.value(), .Some(nc_av) => is_func_val(&nc_av), .None => false))
+      )
     );
     if(!nc_callable, {
       try(_arg_rule_throw(arg_tok, fn_argument_not_callable_message(param_label.clone(), resolved_pt, &lowered), ctx));
@@ -2112,7 +2153,7 @@ check_if_function_parameter_matches_argument :: (
   );
   // Step 3: Evaluate arg with param type as expected-type hint.
   //
-  // For io.await/io.state/io.spawn/JoinHandle.await args (`skip_expected_type`),
+  // For io.await/io.spawn/JoinHandle.await args (`skip_expected_type`),
   // evaluate WITHOUT an expected type so the future arg keeps its NATURAL type
   // (e.g. `IoFuture`) rather than being coerced to the `Impl(Future(T))`
   // SomeType parameter — coercion can make synthesis unable to resolve the generic
@@ -2233,7 +2274,7 @@ check_if_function_parameter_matches_argument :: (
         t9_binder := match(&resolved_pt, Rc(.SomeT({ name : t9_bn })) => Option(String).Some(t9_bn.clone()), _ => Option(String).None);
         t9_solved := match(&t9_binder, .Some(_) => get_value_of_some_type_from_env(&callee_env_r, &resolved_pt), .None => Rc.clone(resolved_pt));
         t9_source := match(t9_binder, .Some(t9_b) => Option(LendSlotSource).Some(LendSlotSource(binder : t9_b, from : String.from("an earlier argument or the receiver"))), .None => Option(LendSlotSource).None);
-        t9_slot = try(judge_lend_at_solved_slot(t9_m, param_label, &t9_solved, &arg_info.ty(), &t9_source));
+        t9_slot = try(judge_lend_at_solved_slot(t9_m, param_label, &t9_solved, &arg_info.ty(), &t9_source, &caller_env_r));
         // The lend solved the binder: a bound or a wall that then fails
         // explains it (VERDICTS-90 §5).
         if(is_some_type(&t9_solved), {
@@ -9266,11 +9307,11 @@ try_to_call_function_with_arguments :: (
         note_io_async_body_site(expr);
         h_ag_depth = .Some(enter_io_async_body());
       });
-      // io-builtin args (io.await/io.state/io.spawn/JoinHandle.await) must be
+      // io-builtin args (io.await/io.spawn/JoinHandle.await) must be
       // evaluated WITHOUT an expected type so the future arg keeps its natural
       // type. There is no `ioBuiltin` marker, so detect the call structurally
       // here (once).
-      io_builtin_skip_expected := (is_io_await_call(expr) || is_io_state_call(expr) || is_io_task_start_call(expr) || is_join_handle_await_call(expr) || is_scoped_join_handle_await_call(expr));
+      io_builtin_skip_expected := (is_io_await_call(expr) || is_io_task_start_call(expr) || is_join_handle_await_call(expr) || is_scoped_join_handle_await_call(expr));
       // io.async params use the (per-call freshened) declared type DIRECTLY —
       // but ONLY when the call has NO Future-carrying expected type. WITH a
       // return constraint, Step-6b above pre-bound a concrete `T` into THIS
@@ -9453,11 +9494,7 @@ try_to_call_function_with_arguments :: (
                 ArgEntry(
                   value : Option(EvalValue).Some(omitted_val),
                   parameter_type : Rc.clone(ptype),
-                  // A clone, not a move: an arm that moves `ptype` while its
-                  // sibling arm keeps it and leaves through `try` drops it
-                  // twice there in a stage 1 the seed emits
-                  // (issues/fixed/2026-12-21-an-early-return-in-a-match-arm-that-keeps-a-value-a-sibling-arm-moves-drops-it-twice.md).
-                  arg_type : Rc.clone(ptype)
+                  arg_type : ptype
                 )
               );
               s7_argval_idx.push(pi);

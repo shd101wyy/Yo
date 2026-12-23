@@ -16,6 +16,11 @@ Every command here is the self-hosted compiler `yo` (a release bundle on `PATH`,
   `<file>\t<name>` for the selection without compiling; `--json` emits one `test` event per test
   (`file`, `name`, `status`, `duration_ms`, plus `message`/`output` on failure) and a `summary`
   event: read it instead of scraping `✓`/`✗`.
+- **`--timeout <seconds>` bounds each test's run (default 60, `0` = none); the batch compile is not
+  counted.** `tests/internal` needs `--timeout 3600`: its tests run the evaluator and take minutes
+  (`std-interior-mutability-census` about 20 minutes on a CI runner, `verifier-list-len` and
+  `check-watch` about 4 minutes a test). CI passes it in the verifier and differential steps of
+  `test.yml`. The language suite and `./std` stay far under the default.
 - **Always save verbose output to a file**: `yo test ./tests/x.test.yo --bail -v --parallel 1 &> out.txt`.
   Without `-v` a FAILING test loses its own `println` lines and its assert message (only
   `Test failed with exit code 6` remains). CI passes `--verbose`, so a missing expected
@@ -498,7 +503,7 @@ YO_TEST_Z3=1 YO_TEST_LEAK_VERDICT=0 yo test tests/internal/verifier-fixtures.tes
 `verifier-fixtures.test.yo` sweeps `tests/spec/fixtures/valid/`: every function proves, or reports the
 outcome its fixture's `// expect-outcome: <row> <outcome>` header names; a miss fails unless
 `tests/spec/verify-fixtures-known.tsv` names its open issue. `verifier-std.test.yo` runs the harness
-self-test, `std/spec`, `std/collections` (every outcome a passing one) and
+self-test, `std/spec`, `std/collections` (every outcome a passing one), `src/kernel` (no function fails) and
 `tests/spec/verify-straight-line.test.yo` (every function and law `ok`).
 
 ## Decision 43's origins corpus: `tests/origins/` is not run by `yo test`
@@ -907,7 +912,7 @@ every `.yo` file you create or modify; `yo fmt --check <file>` verifies. Gate wi
 - Async lowering cost: `YO=$(which yo) YO_STD=$PWD/std bash scripts/bench-async-chain.sh` prints user-space
   instructions per iteration (perf, else callgrind) for a two-await await chain, `select`, `timeout`,
   spawn + join and a channel round trip (`scripts/bench/async-chain.yo`, `BENCH_MODE`/`BENCH_COUNT`). A
-  count, so it is stable on a shared box; the plan's baseline table is `plans/backlog/ALLOCATION_FREE_ASYNC.md` §5.
+  count, so it is stable on a shared box; the plan's baseline table is `plans/reference/ALLOCATION_FREE_ASYNC.md` §5.
 - Nothing in the Linux pipeline links liburing (the ring layer is vendored).
 
 ## macOS async-runtime testing and prototyping

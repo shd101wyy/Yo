@@ -7,8 +7,13 @@ S-1 (`Option.filter` already lent its predicate); S-1's `Option.as_ref` makes it
 
 ## Reproducer
 
-`issues/repros/2026-11-27-a-bound-combinator-result-over-option-of-a-reference-is-rooted-in-the-lent-callback.yo` (needs the
-S-1 std for `as_ref`):
+**2026-12-22 (STD_RUST_ALIGNMENT P-5):** the `Option`/`Result` combinators take their callback by value, so the call below
+is accepted and pinned in `tests/option-result-combinators.test.yo`. The defect stays for a function a user writes with a
+lent callback; `issues/repros/2026-11-27-a-bound-combinator-result-over-option-of-a-reference-is-rooted-in-the-lent-callback.yo`
+is that shape: `keep(opt.as_ref(), s => …)` with
+`keep :: (fn(generic(T : Type), o : Option(T), p : &mut Impl(FnMut(a : &T) -> bool)) -> Option(T))`, the same E0911.
+
+As filed (the S-1 std):
 
 ```yo
 { println } :: import("std/fmt");
@@ -28,7 +33,7 @@ error[E0911]: Cannot bind `r` to `((opt.as_ref)().filter)(s => (((s.(*)).len)() 
 
 `.inspect({ &mut seen }(s) => …)` bound the same way is the same error. The chain consumed in one statement
 (`match(opt.as_ref().filter(…), …)`) works, and so does a named predicate lent with `&mut pred`; both are pinned in
-`tests/option-result-combinators.test.yo` beside the E0911. A free function or a user method returning `Option(&T)`
+`tests/option-result-combinators.test.yo` beside the E0911 until P-5. A free function or a user method returning `Option(&T)`
 followed by the same `filter` binds fine.
 
 ## Root cause
@@ -42,5 +47,4 @@ specialized result type's origins (the receiver's), not from every reference arg
 ## Fix
 
 Root a generic call's by-value result by its specialized type's origins, as `find`'s fix did, for the `Option`/`Result`
-combinators' lent callback; the pin in `tests/option-result-combinators.test.yo` then flips to accepted. PR P-5 (by-value
-`FnOnce` slots) removes the lend altogether.
+combinators' lent callback. PR P-5 (by-value `FnOnce` slots) removed the combinators' lend.

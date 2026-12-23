@@ -1,0 +1,369 @@
+//! The constants the kernel treats specially, and what earns them that.
+//!
+//! Lean's kernel trusts names: whatever a file calls `Nat.add` is computed as
+//! addition. Here a name earns nothing. A literal has a type only once the file
+//! has declared the inductive type the literal means, and an operation is
+//! computed in one step only after the definition the file gives has been shown,
+//! by conversion and with that step switched off, to satisfy the equations that
+//! define the operation. A definition that does not satisfy them is unfolded
+//! like any other: a forged prelude costs speed, never soundness.
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+{ KernelError, Verdict } :: import("./error.yo");
+{ NONE } :: import("./tables.yo");
+{ Store, ANONYMOUS, ZERO, EMPTY, T_LAM, T_PI } :: import("./store.yo");
+{ mk_max } :: import("./level.yo");
+{ bind } :: import("./subst.yo");
+{ C_INDUCTIVE } :: import("./env.yo");
+{
+  OP_ADD,
+  OP_SUB,
+  OP_MUL,
+  OP_POW,
+  OP_DIV,
+  OP_MOD,
+  OP_SHL,
+  OP_SHR,
+  OP_BEQ,
+  OP_BLE
+} :: import("./numeral.yo");
+{ Checker } :: import("./check.yo");
+/// Whether `Nat` is the inductive type `zero : Nat | succ : Nat → Nat` in
+/// `Type`.
+_nat_is_nat :: (fn(ck : &mut Checker, ensures(!r || (ck.env.find(ck.known.nat) != NONE))) -> (r : bool))({
+  i := ck.env.find(ck.known.nat);
+  if((i == NONE) || (ck.env.consts(usize(i)).kind != C_INDUCTIVE), {
+    return(false);
+  });
+  c := ck.env.consts(usize(i));
+  ind := ck.env.inductives(usize(c.data));
+  one := ck.st.level_succ(ZERO);
+  type_ := ck.st.sort(one);
+  if((c.ty != type_) || (c.params != EMPTY) || (ck.st.list_len(ind.ctors) != usize(2)), {
+    return(false);
+  });
+  zero := ck.st.list_at(ind.ctors, usize(0));
+  succ := ck.st.list_at(ind.ctors, usize(1));
+  nat := ck.st.constant(ck.known.nat, EMPTY);
+  arrow := ck.st.pi(ANONYMOUS, u8(0), nat, nat);
+  (zero == ck.st.term(ck.known.nat_zero).a) && (succ == ck.st.term(ck.known.nat_succ).a) && (ck.env.consts(usize(ck.env.find(zero))).ty == nat) && (ck.env.consts(usize(ck.env.find(succ))).ty == arrow)
+});
+/// The names of the equations' free variables, and the variables.
+_Scope :: struct(names : ArrayList(String), vars : ArrayList(u32));
+/// A text that is being read as a term, so that the equations below can be
+/// read by people too:
+///
+/// ```text
+/// term  := name | name{level,…} | Prop | Sort{level} | Type | Type{level}
+///        | (term term …) | (fun x type body) | (all x type body) | (-> a b)
+/// level := 0 | 1 | name | 1|name        (`1|u` is `max 1 u`)
+/// ```
+///
+/// A name is a variable in scope, else a constant at the levels in braces.
+/// Nothing here is trusted: a term is checked before it is used.
+_Text :: struct(src : ArrayList(u8), at : usize);
+_is_name :: (fn(c : u8, ensures(!r || (c != u8(32)))) -> (r : bool))((c != u8(32)) && (c != u8(40)) && (c != u8(41)) && (c != u8(123)) && (c != u8(125)) && (c != u8(44)));
+/// The next character that is not a space, or 0 at the end.
+_peek :: (fn(t : &mut _Text, ensures((r != u8(32)) && (t.at >= old(t.at)))) -> (r : u8))({
+  while((t.at < t.src.len()) && (t.src(t.at) == u8(32)), {
+    t.at = (t.at + usize(1));
+  });
+  if(t.at < t.src.len(), t.src(t.at), u8(0))
+});
+_word :: (fn(t : &mut _Text, ensures(t.at >= old(t.at))) -> (r : String))({
+  _peek(t);
+  mut(out) := String.new();
+  while((t.at < t.src.len()) && _is_name(t.src(t.at)), {
+    out.push_byte(t.src(t.at));
+    t.at = (t.at + usize(1));
+  });
+  out
+});
+/// The name `text`, whose parts are separated by dots.
+dotted :: (fn(st : &mut Store, text : &str, ensures((r != ANONYMOUS) || (text.len() == usize(0)))) -> (r : u32))({
+  (mut(n) : u32) = ANONYMOUS;
+  for(text.split("."), part => {
+    n = st.name_lit(n, part);
+  });
+  n
+});
+_parse :: (fn(ck : &mut Checker, sc : &mut _Scope, t : &mut _Text, ensures(ck.st.term(r).lbr == u32(0))) -> (r : u32))({
+  if(_peek(t) != u8(40), {
+    w := _word(t);
+    match(sc.names.index_of(&w), .Some(i) => return(sc.vars(i)), .None => ());
+    mut(ls) := ArrayList(u32).new();
+    if((t.at < t.src.len()) && (t.src(t.at) == u8(123)), {
+      while(t.src(t.at) != u8(125), {
+        // `{` or `,`, then a level.
+        t.at = (t.at + usize(1));
+        l := _word(t);
+        u := cond(
+          (l == `0`) => ZERO,
+          (l == `1`) => ck.st.level_succ(ZERO),
+          l.starts_with("1|") => {
+            p := dotted(&mut ck.st, l.substring(usize(2), l.len()).as_str());
+            pl := ck.st.level_param(p);
+            one := ck.st.level_succ(ZERO);
+            mk_max(&mut ck.st, one, pl)
+          },
+          true => {
+            p := dotted(&mut ck.st, l.as_str());
+            ck.st.level_param(p)
+          }
+        );
+        ls.push(u);
+      });
+      t.at = (t.at + usize(1));
+    });
+    cond(
+      (w == `Prop`) => return(ck.st.sort(ZERO)),
+      (w == `Type`) => {
+        l := ck.st.level_succ(if(ls.is_empty(), ZERO, ls(usize(0))));
+        return(ck.st.sort(l));
+      },
+      (w == `Sort`) => return(ck.st.sort(ls(usize(0)))),
+      true => ()
+    );
+    n := dotted(&mut ck.st, w.as_str());
+    us := ck.st.list(&ls);
+    return(ck.st.constant(n, us));
+  });
+  t.at = (t.at + usize(1));
+  start := t.at;
+  word := _word(t);
+  if(word == `->`, {
+    a := _parse(ck, sc, t);
+    b := _parse(ck, sc, t);
+    _peek(t);
+    t.at = (t.at + usize(1));
+    return(ck.st.pi(ANONYMOUS, u8(0), a, b));
+  });
+  is_fun := (word == `fun`);
+  if(is_fun || (word == `all`), {
+    x := _word(t);
+    ty := _parse(ck, sc, t);
+    v := ck.st.fvar(ANONYMOUS, u8(0), ty, NONE);
+    sc.names.push(x);
+    sc.vars.push(v);
+    b := _parse(ck, sc, t);
+    sc.names.pop();
+    sc.vars.pop();
+    _peek(t);
+    t.at = (t.at + usize(1));
+    vs := ArrayList(u32).from([v,]);
+    return(bind(&mut ck.st, &mut ck.sc, if(is_fun, T_LAM, T_PI), &vs, b, false));
+  });
+  t.at = start;
+  (mut(f) : u32) = _parse(ck, sc, t);
+  while(_peek(t) != u8(41), {
+    x := _parse(ck, sc, t);
+    f = ck.st.app(f, x);
+  });
+  t.at = (t.at + usize(1));
+  f
+});
+_read :: (fn(ck : &mut Checker, sc : &mut _Scope, text : &str, ensures(ck.st.term(r).lbr == u32(0))) -> (r : u32))({
+  mut(b) := ArrayList(u8).new();
+  b.extend_from_slice(text.as_bytes());
+  mut(t) := _Text(src : b, at : usize(0));
+  _parse(ck, sc, &mut t)
+});
+/// The closed term `text`.
+read_term :: (fn(ck : &mut Checker, text : &str, ensures(ck.st.term(r).lbr == u32(0))) -> (r : u32))({
+  mut(sc) := _Scope(names : ArrayList(String).new(), vars : ArrayList(u32).new());
+  _read(ck, &mut sc, text)
+});
+/// Whether the equation `lhs = rhs` holds by definition for every value of the
+/// variables `vars`, written `x : type; y : type`. Both sides and the types of
+/// the variables are checked first.
+_holds :: (fn(ck : &mut Checker, vars : &str, lhs : &str, rhs : &str, ensures(match(&r, .Ok(b_out) => (!b_out.* || (lhs.len() > usize(0))), .Err(_) => true))) -> (r : Result(bool, KernelError)))({
+  mut(sc) := _Scope(names : ArrayList(String).new(), vars : ArrayList(u32).new());
+  ck.start(EMPTY);
+  for(vars.split("; "), v => {
+    match(
+      v.split_once(" : "),
+      .Some(p) => {
+        ty := _read(ck, &mut sc, p.1);
+        try(ck.universe(ty));
+        x := ck.st.fvar(ANONYMOUS, u8(0), ty, NONE);
+        sc.names.push(p.0.to_string());
+        sc.vars.push(x);
+      },
+      .None => ()
+    );
+  });
+  a := _read(ck, &mut sc, lhs);
+  b := _read(ck, &mut sc, rhs);
+  at := try(ck.check(a));
+  bt := try(ck.check(b));
+  if(!try(ck.def_eq(at, bt)), {
+    return(.Ok(false));
+  });
+  ck.def_eq(a, b)
+});
+/// Whether the constant `Nat.add`, … of operation `op` satisfies the equations
+/// that define the operation. At numerals they determine its value: each
+/// equation takes a successor off an argument, or uses only operations that
+/// are computed already, which `_needs` asks for.
+_defines :: (fn(ck : &mut Checker, op : u32, ensures(match(&r, .Ok(b_out) => (!b_out.* || (op <= OP_BLE)), .Err(_) => true))) -> (r : Result(bool, KernelError)))(
+  cond(
+    (op == OP_ADD) => .Ok(
+      try(_holds(ck, "x : Nat", "(Nat.add x Nat.zero)", "x")) && try(_holds(ck, "x : Nat; y : Nat", "(Nat.add x (Nat.succ y))", "(Nat.succ (Nat.add x y))"))
+    ),
+    (op == OP_SUB) => .Ok(
+      try(_holds(ck, "", "(Nat.pred Nat.zero)", "Nat.zero")) && try(_holds(ck, "x : Nat", "(Nat.pred (Nat.succ x))", "x")) && try(_holds(ck, "x : Nat", "(Nat.sub x Nat.zero)", "x")) && try(_holds(ck, "x : Nat; y : Nat", "(Nat.sub x (Nat.succ y))", "(Nat.pred (Nat.sub x y))"))
+    ),
+    (op == OP_MUL) => .Ok(
+      try(_holds(ck, "x : Nat", "(Nat.mul x Nat.zero)", "Nat.zero")) && try(_holds(ck, "x : Nat; y : Nat", "(Nat.mul x (Nat.succ y))", "(Nat.add (Nat.mul x y) x)"))
+    ),
+    (op == OP_POW) => .Ok(
+      try(_holds(ck, "x : Nat", "(Nat.pow x Nat.zero)", "(Nat.succ Nat.zero)")) && try(_holds(ck, "x : Nat; y : Nat", "(Nat.pow x (Nat.succ y))", "(Nat.mul (Nat.pow x y) x)"))
+    ),
+    ((op == OP_BEQ) || (op == OP_BLE)) => {
+      beq := (op == OP_BEQ);
+      f := if(beq, `Nat.beq`, `Nat.ble`);
+      .Ok(
+        try(_holds(ck, "", `(${f} Nat.zero Nat.zero)`.as_str(), "Bool.true")) && try(_holds(ck, "x : Nat", `(${f} Nat.zero (Nat.succ x))`.as_str(), if(beq, "Bool.false", "Bool.true"))) && try(_holds(ck, "x : Nat", `(${f} (Nat.succ x) Nat.zero)`.as_str(), "Bool.false")) && try(_holds(ck, "x : Nat; y : Nat", `(${f} (Nat.succ x) (Nat.succ y))`.as_str(), `(${f} x y)`.as_str()))
+      )
+    },
+    (op == OP_SHL) => .Ok(
+      try(_holds(ck, "x : Nat", "(Nat.shiftLeft x Nat.zero)", "x")) && try(_holds(ck, "x : Nat; y : Nat", "(Nat.shiftLeft x (Nat.succ y))", "(Nat.shiftLeft (Nat.mul (Nat.succ (Nat.succ Nat.zero)) x) y)"))
+    ),
+    (op == OP_SHR) => .Ok(
+      try(_holds(ck, "x : Nat", "(Nat.shiftRight x Nat.zero)", "x")) && try(_holds(ck, "x : Nat; y : Nat", "(Nat.shiftRight x (Nat.succ y))", "(Nat.div (Nat.shiftRight x y) (Nat.succ (Nat.succ Nat.zero)))"))
+    ),
+    (op == OP_DIV) => .Ok(
+      try(_decides(ck)) && try(
+        _holds(
+          ck,
+          "x : Nat; y : Nat",
+          "(Nat.div x y)",
+          "(dite{1} Nat (LE.le{0} Nat instLENat (Nat.succ Nat.zero) y) (Nat.decLe (Nat.succ Nat.zero) y) (fun h (LE.le{0} Nat instLENat (Nat.succ Nat.zero) y) (Nat.div.go y h (Nat.succ x) x (Nat.lt_succ_self x))) (fun h (Not (LE.le{0} Nat instLENat (Nat.succ Nat.zero) y)) Nat.zero))"
+        )
+      ) && try(
+        _holds(
+          ck,
+          "x : Nat; y : Nat; hy : (LE.le{0} Nat instLENat (Nat.succ Nat.zero) y); f : Nat; h : (LE.le{0} Nat instLENat (Nat.succ x) (Nat.succ f))",
+          "(Nat.div.go y hy (Nat.succ f) x h)",
+          "(dite{1} Nat (LE.le{0} Nat instLENat y x) (Nat.decLe y x) (fun g (LE.le{0} Nat instLENat y x) (Nat.succ (Nat.div.go y hy f (Nat.sub x y) (Nat.div_rec_fuel_lemma x y f hy g h)))) (fun g (Not (LE.le{0} Nat instLENat y x)) Nat.zero))"
+        )
+      )
+    ),
+    (op == OP_MOD) => .Ok(
+      try(_decides(ck)) && try(_decides_ite(ck)) && try(_holds(ck, "y : Nat", "(Nat.mod Nat.zero y)", "Nat.zero")) && try(
+        _holds(
+          ck,
+          "x : Nat; y : Nat",
+          "(Nat.mod (Nat.succ x) y)",
+          "(ite{1} Nat (LE.le{0} Nat instLENat y (Nat.succ x)) (Nat.decLe y (Nat.succ x)) (dite{1} Nat (LE.le{0} Nat instLENat (Nat.succ Nat.zero) y) (Nat.decLe (Nat.succ Nat.zero) y) (fun h (LE.le{0} Nat instLENat (Nat.succ Nat.zero) y) (Nat.modCore.go y h (Nat.succ (Nat.succ x)) (Nat.succ x) (Nat.lt_succ_self (Nat.succ x)))) (fun h (Not (LE.le{0} Nat instLENat (Nat.succ Nat.zero) y)) (Nat.succ x))) (Nat.succ x))"
+        )
+      ) && try(
+        _holds(
+          ck,
+          "x : Nat; y : Nat; hy : (LE.le{0} Nat instLENat (Nat.succ Nat.zero) y); f : Nat; h : (LE.le{0} Nat instLENat (Nat.succ x) (Nat.succ f))",
+          "(Nat.modCore.go y hy (Nat.succ f) x h)",
+          "(dite{1} Nat (LE.le{0} Nat instLENat y x) (Nat.decLe y x) (fun g (LE.le{0} Nat instLENat y x) (Nat.modCore.go y hy f (Nat.sub x y) (Nat.div_rec_fuel_lemma x y f hy g h))) (fun g (Not (LE.le{0} Nat instLENat y x)) x))"
+        )
+      )
+    ),
+    true => .Ok(false)
+  )
+);
+/// Whether a conditional on `Nat.decLe x y` takes its first branch exactly when
+/// `Nat.ble x y` is `true`. A decision is a pair of a truth value and its
+/// reason (first equation), its truth value for `x ≤ y` is `Nat.ble x y`
+/// (second), and the conditionals follow the truth value (the others).
+_decides :: (fn(ck : &mut Checker, ensures(match(&r, .Ok(b_out) => (!b_out.* || ck.nat_ok), .Err(_) => true))) -> (r : Result(bool, KernelError)))(
+  .Ok(
+    try(_holds(ck, "p : Prop; d : (Decidable p)", "d", "(Decidable.intro p (Decidable.decide p d) (Decidable.reflects_decide p d))")) && try(
+      _holds(ck, "x : Nat; y : Nat", "(Decidable.decide (LE.le{0} Nat instLENat x y) (Nat.decLe x y))", "(Nat.ble x y)")
+    ) && try(
+      _holds(
+        ck,
+        "p : Prop; h : (Bool.Reflects Bool.true p); a : (-> p Nat); b : (-> (Not p) Nat)",
+        "(dite{1} Nat p (Decidable.intro p Bool.true h) a b)",
+        "(a h)"
+      )
+    ) && try(
+      _holds(
+        ck,
+        "p : Prop; h : (Bool.Reflects Bool.false p); a : (-> p Nat); b : (-> (Not p) Nat)",
+        "(dite{1} Nat p (Decidable.intro p Bool.false h) a b)",
+        "(b h)"
+      )
+    )
+  )
+);
+/// The same for the conditional without reasons, which `Nat.mod` starts with.
+_decides_ite :: (fn(ck : &mut Checker, ensures(match(&r, .Ok(b_out) => (!b_out.* || ck.nat_ok), .Err(_) => true))) -> (r : Result(bool, KernelError)))(
+  .Ok(
+    try(_holds(ck, "p : Prop; h : (Bool.Reflects Bool.true p); a : Nat; b : Nat", "(ite{1} Nat p (Decidable.intro p Bool.true h) a b)", "a")) && try(
+      _holds(ck, "p : Prop; h : (Bool.Reflects Bool.false p); a : Nat; b : Nat", "(ite{1} Nat p (Decidable.intro p Bool.false h) a b)", "b")
+    )
+  )
+);
+/// The operations that can be granted, and the constants they are.
+Native :: struct(_consts : ArrayList(u32));
+_NAMES :: ["Nat.add", "Nat.sub", "Nat.mul", "Nat.pow", "Nat.div", "Nat.mod", "Nat.gcd", "Nat.land", "Nat.lor", "Nat.xor", "Nat.shiftLeft", "Nat.shiftRight", "Nat.beq", "Nat.ble"];
+_granted :: (fn(ck : &Checker, n : &Native, op : u32, ensures(!r || (ck.ops.len() > usize(0)))) -> (r : bool))(
+  ck.ops.get(n._consts(usize(op)), u32(0)) != NONE
+);
+/// Whether the operations `op`'s equations use are granted.
+_needs :: (fn(ck : &Checker, n : &Native, op : u32, ensures(!r || ck.nat_ok)) -> (r : bool))({
+  ck.nat_ok && cond(
+    (op == OP_MUL) => _granted(ck, n, OP_ADD),
+    (op == OP_POW) => _granted(ck, n, OP_MUL),
+    (op == OP_SHL) => _granted(ck, n, OP_MUL),
+    (op == OP_SHR) => _granted(ck, n, OP_DIV),
+    ((op == OP_DIV) || (op == OP_MOD)) => (_granted(ck, n, OP_SUB) && _granted(ck, n, OP_BLE)),
+    true => true
+  )
+});
+impl(
+  Native,
+  /// To be called before the first declaration, since the constants must
+  /// outlive every check.
+  new : (fn(ck : &mut Checker, ensures(r._consts.len() == usize(14))) -> (r : Self))({
+    mut(out) := ArrayList(u32).new();
+    (mut(i) : usize) = usize(0);
+    while(i < usize(14), i = (i + usize(1)), {
+      n := dotted(&mut ck.st, _NAMES(i));
+      c := ck.st.constant(n, EMPTY);
+      out.push(c);
+    });
+    Self(_consts : out)
+  }),
+  /// The names of the operations that are granted.
+  granted : (fn(self : &Self, ck : &Checker, ensures(r.len() <= self._consts.len())) -> (r : ArrayList(String)))({
+    mut(out) := ArrayList(String).new();
+    (mut(op) : u32) = u32(0);
+    while(op <= OP_BLE, op = (op + u32(1)), {
+      if(_granted(ck, self, op), out.push(String.from(_NAMES(usize(op)))));
+    });
+    out
+  }),
+  /// Called after the constant `name` has been added: grants what it
+  /// completes. An operation that does not satisfy its equations is left an
+  /// ordinary definition, which unfolds.
+  settle : (fn(self : &Self, ck : &mut Checker, name : u32, ensures(r.is_err() || ck.nat_ok || !old(ck.nat_ok))) -> (r : Result(unit, KernelError)))({
+    if(!ck.nat_ok && (name == ck.known.nat), {
+      ck.nat_ok = _nat_is_nat(ck);
+      return(.Ok(()));
+    });
+    (mut(op) : u32) = u32(0);
+    while((op <= OP_BLE) && (ck.st.term(self._consts(usize(op))).a != name), op = (op + u32(1)), ());
+    if((op > OP_BLE) || !_needs(&ck.*, self, op), {
+      return(.Ok(()));
+    });
+    match(
+      _defines(ck, op),
+      .Ok(b) => {
+        if(b, ck.ops.put(self._consts(usize(op)), u32(0), op));
+        .Ok(())
+      },
+      // The equations may not even have a type; only a limit ends the check.
+      .Err(e) => if(e.verdict() == Verdict.NotJudged, .Err(e), .Ok(()))
+    )
+  })
+);
+export(Native, dotted, read_term);

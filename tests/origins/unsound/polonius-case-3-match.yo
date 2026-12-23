@@ -1,0 +1,24 @@
+// expect: accept
+// NLL problem case #3 in its `match` form: the loan is one arm's value, the list grows in the other arm.
+// rustc rejects it (E0499; DIVERGENCES.tsv).
+{ assert, panic } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+Foo :: struct(n : i32, m : i32);
+get :: (fn(xs : &mut ArrayList(Foo), i : usize) -> Option(&mut Foo))(xs.get_mut(i));
+first_or_push :: (fn(xs : &mut ArrayList(Foo)) -> &mut Foo)(
+  match(
+    get(xs, usize(0)),
+    .Some(r) => r,
+    .None => {
+      xs.push(Foo(n : i32(1), m : i32(2)));
+      match(get(xs, usize(0)), .Some(r2) => r2, .None => panic("no element"))
+    }
+  )
+);
+main :: (fn() -> unit)({
+  mut(xs) := ArrayList(Foo).new();
+  first_or_push(&mut xs).n = i32(7);
+  again := first_or_push(&mut xs);
+  assert((again.n + again.m) == i32(9), "both arms return the first element");
+});
+export(main);

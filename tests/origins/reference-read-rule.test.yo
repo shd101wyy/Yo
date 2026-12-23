@@ -7,6 +7,7 @@
 { assert } :: import("std/assert");
 { ArrayList } :: import("std/collections/array-list");
 { String } :: import("std/string");
+{ Display } :: import("std/fmt");
 { yield_now } :: import("std/async/waker");
 // A projection's result into a reference payload: `.Some(self.xs.index(self.i))`.
 // VERDICTS-25's cursor, generic over the element type: `T` is inferred through
@@ -1584,4 +1585,74 @@ test("A str reference lent to a slot of a reference to a reference, before an aw
     assert(rr_len_of_ref_k(rr_text_of(&s), io.await(rr_one_later(io))) == usize(6), "a bare call");
   });
   io.await(f);
+});
+// A `match` arm's payload name, at a typed binding, is the reference it holds
+// (issues/fixed/2026-12-23-a-typed-binding-over-a-match-payload-of-reference-type-emits-invalid-c.md).
+rr_at_len :: (fn(xs : &ArrayList(String), i : usize) -> Option(usize))({
+  (r : &String) = match(xs.get(i), .Some(v) => v, .None => return(.None));
+  .Some(r.len())
+});
+rr_or_other :: (fn(o : Option(&i32), other : &i32) -> i32)({
+  (r : &i32) = match(o, .Some(v) => v, .None => other);
+  (b : &i32) = match(
+    o,
+    .Some(v) => {
+      s := v;
+      s
+    },
+    .None => other
+  );
+  r.* + b.*
+});
+rr_text_or :: (fn(o : Option(&str)) -> usize)({
+  (r : &str) = match(o, .Some(v) => v, .None => "none");
+  r.len()
+});
+rr_set_at :: (fn(xs : &mut ArrayList(i32), i : usize) -> Option(unit))({
+  (r : &mut i32) = match(xs.get_mut(i), .Some(v) => v, .None => return(.None));
+  r.* = i32(9);
+  .Some(())
+});
+test("A match payload of reference type at a typed binding is the reference", {
+  xs := ArrayList(String).new();
+  assert(rr_at_len(&xs, usize(0)).is_none(), "no element");
+  mut(ys) := ArrayList(String).new();
+  ys.push(String.from("abc"));
+  assert(rr_at_len(&ys, usize(0)) == Option(usize).Some(usize(3)), "a payload beside a return");
+  a := i32(1);
+  b := i32(2);
+  assert(rr_or_other(.Some(&a), &b) == i32(2), "a payload beside a parameter");
+  assert(rr_or_other(.None, &b) == i32(4), "the parameter");
+  s := String.from("hello");
+  assert((rr_text_or(.Some(s.as_str())) + rr_text_or(.None)) == usize(9), "a `&str`");
+  mut(ns) := ArrayList(i32).new();
+  ns.push(i32(1));
+  assert(rr_set_at(&mut ns, usize(0)).is_some() && (ns(usize(0)) == i32(9)), "a `&mut`");
+});
+// A `&str` name lent bare to a generic `v : &T` binds `T := str`: the
+// instance takes the pair, and passes it on as the `&str` it is
+// (issues/fixed/2026-12-23-a-str-reference-name-at-a-generic-reference-slot-emits-an-instance-that-takes-a-pointer.md).
+rr_shown :: (fn(generic(T : ?Sized), v : &T, where(T <: Display)) -> String)(v.to_string());
+rr_shown_both :: (fn(generic(T : ?Sized), a : &T, b : &T, where(T <: Display)) -> String)(`${a.to_string()}${b.to_string()}`);
+rr_field_shown :: (fn(h : &RrText) -> String)({
+  r := h.r;
+  rr_shown(r)
+});
+test("A str reference name at a generic reference slot is the str it refers to", {
+  s := String.from("hello");
+  h := RrText(r : s.as_str(), n : i32(1));
+  r := h.r;
+  assert(rr_shown(r) == "hello", "a binding of a field");
+  (q : &str) = h.r;
+  assert(rr_shown(q) == "hello", "a typed binding of a field");
+  t := (s.as_str(), i32(1));
+  p := t.0;
+  assert(rr_shown(p) == "hello", "a binding of a tuple component");
+  a := [s.as_str(), "ab"];
+  assert(rr_shown(a(usize(0))) == "hello", "an array element");
+  assert((rr_shown(h.r) == "hello") && (rr_shown(&r) == "hello"), "the field itself, and the name lent as a `&&str`");
+  assert(rr_shown_both(r, "x") == "hellox", "beside a literal at the same binder");
+  assert(rr_field_shown(&h) == "hello", "through a reference to the holder");
+  k := "static";
+  assert((rr_shown(k) == "static") && (rr_shown("lit") == "lit"), "a static string and a literal");
 });

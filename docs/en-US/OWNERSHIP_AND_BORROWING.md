@@ -816,6 +816,53 @@ export(main);
   contain a reference into itself, so moving a value never leaves a reference
   dangling and no pinning is needed. Store an index or an offset instead.
 
+### What an impl may lend
+
+A trait's associated types and type arguments belong to the impl, not to one
+call of a member. A reference written there names an origin of the impl's
+header: an origin parameter, an origin inside a type parameter, or `static`.
+
+```yo
+{ assert } :: import("std/assert");
+
+// Yields what it borrows: the item names `p`, never the iterator itself.
+Slots :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(first : &(i32, p), done : bool));
+impl(
+  generic(p : Origin),
+  Slots(p),
+  Iterator(
+    Item : &(i32, p),
+    next : (fn(self : &mut Self) -> Option(&(i32, p)))(
+      cond(self.done => .None, true => {
+        self.done = true;
+        .Some(self.first)
+      })
+    )
+  )
+);
+
+main :: (fn() -> unit)({
+  x := i32(5);
+  mut(it) := Slots(x)(first : &x, done : false);
+  r := it.next().unwrap_or(&x);
+  assert(it.next().is_none(), "one item");
+  assert(r.* == i32(5), "r borrows x, not it");
+});
+export(main);
+```
+
+- A member's result may hold only the origins the trait's member names once the
+  impl's associated types and trait arguments are read into it. With
+  `Item : &(i32, static)` above, or a `next` that returns a borrow of a field
+  of `self`, the member is E0923. The order of the entries does not matter.
+- An elided reference in an associated type (`Item : &i32`) stands for the
+  origins `Self` and the trait arguments carry, and for `static` when they
+  carry none. An elided reference in a trait argument (`Tr(&i32)`) is an origin
+  of its own, which no result of the member can borrow from.
+- A member that lends its receiver's own storage needs a trait whose member
+  writes the reference itself, as `Index.index(self : &Self, i) -> &Output`
+  does. Otherwise return a value.
+
 ### Where a reference may not go
 
 Some positions accept no reference, and a value that holds one there is
@@ -1079,9 +1126,11 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-- std's non-escaping callbacks (`for_each`, `retain`, `RefCell.with`,
-  `Mutex.with_lock`, the `Option` and `Result` combinators) take
-  `&mut Impl(FnMut(…))`, so they accept closures that hold references. APIs a
+- std's non-escaping callbacks accept closures that hold references. The
+  `Option` and `Result` combinators take `Impl(FnOnce(…))` by value, and the
+  `Iterator` consumers (`for_each`, `fold`, `any`, …) an `FnMut` closure by
+  value; `retain`, `RefCell.with` and `Mutex.with_lock` take
+  `&mut Impl(FnMut(…))`. APIs a
   closure escapes into (`Thread.spawn`, the `io.async` body) take an `FnOnce`
   by value; a closure that holds a reference fills a by-value
   `Impl(FnOnce(...))`, `Impl(Fn(...))` or generic `F` slot, and the call holds

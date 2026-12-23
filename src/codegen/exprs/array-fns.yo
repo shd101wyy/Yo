@@ -3,10 +3,11 @@
 { String } :: import("std/string");
 { AstExpr } :: import("../../expr.yo");
 { is_array_type, is_unit_type } :: import("../../types/guards.yo");
+{ t_unit } :: import("../../types/creators.yo");
 { FunctionGenerationContext } :: import("../functions/context.yo");
 { _call_generate_expr } :: import("./dispatch.yo");
 { get_type_string, get_variable_type_string, fresh_local_name } :: import("../utils/index.yo");
-{ sequence_operand } :: import("./other-fn-call.yo");
+{ sequence_operand, literal_element_operand } :: import("./other-fn-call.yo");
 /// `array(1, 2, 3)` → `(<arrayType>){ .data = { 1, 2, 3 } }`, into a named temp
 /// when the array has a result variable name. Returns `.None` when the node is
 /// not a typed array call (fall-through).
@@ -17,6 +18,7 @@ generate_anonymous_array :: (fn(expr : &AstExpr, indent : &String, context : &mu
     &ei.runtime_arg_exprs_in_order(),
     .Some(arg_exprs) => if(!is_array_type(&array_type), return(Option(String).None), {
       args_list := String.from("");
+      elem_type := match(&array_type, Rc(.Array({ element : et })) => Rc.clone(et), _ => t_unit());
       n := arg_exprs.len();
       (i : usize) = usize(0);
       while(i < n, {
@@ -30,7 +32,10 @@ generate_anonymous_array :: (fn(expr : &AstExpr, indent : &String, context : &mu
             // Sequenced against the later elements (`sequence_operand`,
             // other-fn-call.yo): C leaves initializers unordered, and a later
             // element's statements run before this literal.
-            args_list.push_str(sequence_operand(&arg, elem_code, &arg_exprs.*, i, false, indent, context).as_str());
+            // An element of an array of references holds a place's address, as a
+            // tuple's does.
+            (e_code, e_is_ref) := literal_element_operand(&arg, &elem_code, &elem_type, context);
+            args_list.push_str(sequence_operand(&arg, e_code, &arg_exprs.*, i, e_is_ref, indent, context).as_str());
           },
           .None => ()
         );
