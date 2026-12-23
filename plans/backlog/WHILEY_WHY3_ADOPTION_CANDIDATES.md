@@ -1,5 +1,7 @@
 # What Yo could take from Whiley and Why3
 
+> **Read 2026-12-22 ([`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** there is no v0.4.x. A slot below written "0.4", "0.4 or later" or "0.5+" is not a release: the item is unscheduled until [`ROADMAP`](../ROADMAP.md) names it, and a slot written "0.3.1" or "0.3.x" is the study's suggestion. A change that had to land "before the freeze or in 0.4" may land in 0.3.x under the roadmap's rule for a breaking change.
+
 **Status: BACKLOG — research (2026-12-16); nothing adopted until the maintainer decides each item.** Written at
 the maintainer's request of 2026-12-16 for a language-lessons study of Whiley and Why3, in the shape of
 [`DAFNY_ADOPTION_CANDIDATES.md`](DAFNY_ADOPTION_CANDIDATES.md) and

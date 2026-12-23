@@ -340,6 +340,13 @@ release with the final 0.3 surface: values and origins, errors as values with
 0.3: NO_LIBC, DOV S6b, ZSA A5.
 v0.4.0's theme is no libc and erase by default.
 
+**Amended 2026-12-22 (maintainer; [`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** there is no v0.4.x. The
+releases after v0.3.0 are 0.3.x, planned in [`ROADMAP`](../ROADMAP.md) ("After v0.3.0: the
+0.3.x series"), which supersedes this section from v0.3.1 on: no libc is an
+ordered theme there, erase by default waits for PROOF_KERNEL K6, and
+"the final 0.3 surface" reads as the surface v0.3.0 starts with, changed
+afterwards only under that section's rule.
+
 **Risks.** E-4 (154 of 273 `src/` files) is the long pole. AFA-3's embedding is
 the riskiest codegen. The std modules E-3, AFA-5/6, S-5, P-2 and P-4 collide
 in v0.2.84 to v0.2.87, so they are sequenced so that no module is rewritten

@@ -322,13 +322,15 @@ Change them in one docs PR when the maintainer adopts §1. The earliest natural 
 
 Nothing here adds language surface before the v0.2.90 freeze, and no ROADMAP row changes. (D11a, 2026-12-09, does change rows: it edits S2b in v0.2.88 and S6a in v0.2.90, and adds S6c to v0.3.1.) The directions are reordered by evidence: decisions as checks first (cheapest, and today's failure), then the loop, then review, with the grammar last.
 
+**Placed 2026-12-22 ([`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md), [`ROADMAP`](../ROADMAP.md)):** there is no v0.4.x, and the roadmap names the release or the theme of each row of §3. A row that needs a proof in the build (RV-1's counts, RV-3a, SG-3's proved column) waits for PROOF_KERNEL K6. The "When" column below is the order.
+
 | Stage | When | Items | Why then |
 | --- | --- | --- | --- |
 | **A0** Decide | Any time; a docs-only PR | The maintainer rules on §1 and §8. If adopted, §5's wording lands in v0.3.0's docs pass | It changes no code |
 | **A1** Early pieces | v0.2.87–v0.2.90, beside the lanes | DC-1 and DC-3 (a file and a script in `tree-hygiene`); TD-1's run (it uses a released compiler); RV-4's classification and RV-6's audit (reading only) | No compiler change, no golden churn, no lane touched |
 | **A2** Measure | v0.3.1–v0.3.2 | RV-1's counts (its name baseline lands with S6a in v0.2.91, and D11a's default, S6c, in v0.2.94, before the freeze (VERDICTS-112 moved it): DEFAULT_ON_VERIFICATION D14, 2026-12-11), SG-1 (FX6 step 2 is already "after 0.3"), SG-3, FL-4, FL-5, DM-2, DM-3, the evals corpus (BEND B4) | S6a has landed; lane A is on async generators, and these are lanes D and E |
 | **A3** Build | v0.3.x | RV-2 first (v0.3.2), FL-1, FL-3, RV-3a, RV-4 (S, demoted), RV-5, TD-2, SG-2, SG-4, DC-2, DM-4, DM-5 | Each waits for an A2 number |
-| **A4** Claim | v0.4.0 and after | FL-2, RV-3b, TD-3 if its thresholds are met; public sentences about verified code once S6b and G4 hold | v0.4.0's theme is already erase by default |
+| **A4** Claim | 0.3.x, after the agent-loop theme (it read "v0.4.0 and after") | FL-2, RV-3b, TD-3 if its thresholds are met; public sentences about verified code once S6b and G4 hold | Erase by default waits for PROOF_KERNEL K6 |
 
 ## 8. Open questions
 

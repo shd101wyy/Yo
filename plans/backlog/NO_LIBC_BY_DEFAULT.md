@@ -2,6 +2,8 @@
 
 > **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** Still not started: there is no `--libc` flag and no `__yo_os` seam. §0's condition "nothing starts before VBD is finished" no longer blocks (VBD closed in v0.2.82). P3 and P7 are std-only and close four open S2 issues: `issues/json-stringify-renders-numbers-with-percent-g-and-loses-them.md`, `issues/stddoc-str-string-builder-write-f64-truncates.md`, `issues/stddoc-io-dns-resolution-blocks-the-event-loop.md`, `issues/stddoc-io-dns-lookup-host-returns-duplicate-addresses.md`. P1's gate says "RC corpus": read it as the leak and ownership tests.
 >
+> **Placed 2026-12-22 ([`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** there is no v0.4.x, whose theme this plan was. It is one of the ordered themes of the 0.3.x series in [`ROADMAP`](../ROADMAP.md), with no release number; its two std-only phases, P3 and P7, are placed earlier there because they close four open S2s.
+>
 > **Trued 2026-11-07 (plans audit after VBD):** Status: BACKLOG design (2026-10-22), not started; sequenced after VBD as IO-1a → TP-1 → IO-1b → P0 (VERDICTS-32, 2026-11-07). P3 and P7 are std-only and may start any time. Updated 2026-11-07: the collector and `--cycle-collector` are gone (W6a/W6b), std/arena is deleted, so §7's collector caveats and P4b's `arena` row are void.
 >
 > **Read 2026-12-12 (v0.2.89, VERDICTS-115):** `--allocator fixed`, `--heap-size` and `--debug-heap` are gone; read
