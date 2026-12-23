@@ -58,7 +58,7 @@ YO_COLOR=always yo build         # 通过环境变量设置
 
 只有当恰好存在唯一一种修改能修复该诊断时，诊断才会携带 `repair`；编译器从不在多种候选之间猜测，因此一条列出两种可能修法的消息不带修复。JSON 渲染中该字段为 `{ "file", "row", "col", "end_col", "replacement", "description" }`（0 起始，按 rune 计列；`col == end_col` 表示插入）——`yo fix <path>` 应用的正是同一修改，它会格式化每个改写过的文件并反复运行直到某一轮没有改动。`yo fix --dry-run` 只打印修复，不写入。
 
-编译器目前会算出的修复：
+编译器会算出的修复：
 
 | 诊断 | 修复 |
 | --- | --- |
@@ -82,7 +82,7 @@ YO_COLOR=always yo build         # 通过环境变量设置
 
 同一规则也适用于模块级以下：局部变量、模式或解构绑定，以及编译期绑定（`x :: v`、`comptime(x) := v`）都是不可变的，除非名字被包在 `mut(...)` 里。写入未标记的绑定是 E0917，涵盖同样的四种写入（重新赋值；写入其值的字段或元素；以 `&mut` 借出其位置，包括 `y := &mut x`、`&mut` 的 match 被匹配值以及 `&mut` 捕获；在其上调用 `&mut self` 方法），`yo fix <path>` 通过给声明名包上 `mut(...)` 来修复它：`x := v` 改为 `mut(x) := v`，`(x : T) = v` 改为 `(mut(x) : T) = v`，`x :: v` 改为 `mut(x) :: v`，`comptime(x)` 改为 `comptime(mut(x))`，`.Some(v)` 改为 `.Some(mut(v))`，`{ a, b }` 改为 `{ a, mut(b) }`。参数不接受标记：请手工重新绑定（`mut(p_m) := p;`）。`YO_AUDIT_MUT_BINDINGS=1` 会打印对模块级以下绑定的每次写入（`[mut-binding] how=… kind=… marked=yes|no`），而不拒绝它。
 
-经由 `Rc` 句柄的写入是 E0919：对 `h.*` 或其下位置的赋值（`h.*.n = v`、`h.*.items(i) = v`）、`&mut` 实参（`bump(&mut h.*.n)`），或在这样的位置上调用 `self : &mut Self` 方法（`h.items.push(v)`）。`Rc(T)` 就是 Rust 的 `Rc`：句柄的每个副本共享同一个单元，因此它的载荷经由句柄是只读的。需要写入的共享状态应改走“门”，错误信息会列出它们：`Rc(RefCell(T))`，在 `h.*.with_mut(v => ...)` 中写入（`std/sync/refcell`）；`Rc.get_mut(&mut h)`，没有其他句柄共享单元时为 `.Some(&mut T)`；`Rc.make_mut(&mut h)`，单元被共享时先把 `h` 移到新单元（要求 `T <: Clone`）；`Rc.try_unwrap(h)`，从唯一的句柄中取出载荷；唯一拥有的值或 `Box(T)`；跨线程则用 `Arc(Mutex(T))` 或原子类型。选哪扇门取决于状态为什么被共享，因此没有修复。
+经由 `Rc` 句柄的写入是 E0919：对 `h.*` 或其下位置的赋值（`h.*.n = v`、`h.*.items(i) = v`）、`&mut` 实参（`bump(&mut h.*.n)`），或在这样的位置上调用 `self : &mut Self` 方法（`h.*.items.push(v)`）。`Rc(T)` 就是 Rust 的 `Rc`：句柄的每个副本共享同一个单元，因此它的载荷经由句柄是只读的。需要写入的共享状态应改走“门”，错误信息会列出它们：`Rc(RefCell(T))`，在 `h.*.with_mut(v => ...)` 中写入（`std/sync/refcell`）；`Rc.get_mut(&mut h)`，没有其他句柄共享单元时为 `.Some(&mut T)`；`Rc.make_mut(&mut h)`，单元被共享时先把 `h` 移到新单元（要求 `T <: Clone`）；`Rc.try_unwrap(h)`，从唯一的句柄中取出载荷；唯一拥有的值或 `Box(T)`；跨线程则用 `Arc(Mutex(T))` 或原子类型。选哪扇门取决于状态为什么被共享，因此没有修复。
 
 ## 泛型约束（E0634）
 
@@ -97,7 +97,7 @@ error[E0634]: no bound of `T` provides `clone` (`T` declares no bound)
 help: add `T <: Clone` to the `where(...)` of the signature that declares `T`, or list `T` in its `duck(...)` clause to check this use at each instantiation instead
 ```
 
-该检查不会停在函数体的第一处这类用法：每个位置都会报告，该文件失败。它在 `check`、`compile`、`build`、`test` 和语言服务器中运行，覆盖程序到达的每个模块，依赖也包括在内。类型为 `T` 的整数字面量写作 `T.from_int_literal(0)`，并要求 `T <: FromIntLiteral`；`T(0)` 是 E0634，其帮助会给出这种写法。`yo fix <path> --generic-bounds`（见上文）会写出它能确定的约束。只有实例化才能判断其用法的参数写进签名的 `duck(...)` 子句，它的用法随后在每次实例化时检查（`FUNCTIONS.md` 的“泛型函数”；`plans/reference/GENERIC_CONTRACT_MODEL.md`）。
+该检查不会停在函数体的第一处这类用法：每个位置都会报告，该文件失败。它在 `check`、`compile`、`build`、`test` 和语言服务器中运行，覆盖程序到达的每个模块，依赖也包括在内。类型为 `T` 的整数字面量写作 `T.from_int_literal(0)`，并要求 `T <: FromIntLiteral`；`T(0)` 是 E0634，其帮助会给出这种写法。`yo fix <path> --generic-bounds`（见上文）会写出它能确定的约束。只有实例化才能判断其用法的参数写进签名的 `duck(...)` 子句，它的用法随后在每次实例化时检查（[FUNCTIONS.md](./FUNCTIONS.md#泛型函数)）。
 
 ## 警告
 
