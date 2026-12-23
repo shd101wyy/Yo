@@ -32,9 +32,3 @@ On a compiler with K0 the program compiles, and an instance whose body breaks th
 Not isolated. The clauses are evaluated once at the function's abstract type parameters; the method lookup for the
 receiver `ArrayList(T)` finds no `impl(generic(T : Type), ArrayList(T), ...)` whose binder is matched by the caller's
 unresolved `T`. The body is not affected, because a generic body is evaluated at each instance.
-
-## Workaround in the tree
-
-The v0.2.91 seed also counts such a function as one with no written spec, and `check ./std` fails for it. So
-`to_owned` states `r._length == __yo_slice_len(self)`: a field read needs no lookup. A compiler with K0 accepts
-`r.len()` there; write it once `SEED_VERSION` is v0.2.92 or later.
