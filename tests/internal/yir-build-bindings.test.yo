@@ -74,14 +74,24 @@ _dump_of :: (fn(name : &str, std_path : &String, io : Io) -> String)({
   });
   text
 });
-test("each binding and assignment form lowers as its golden shows", {
-  std_path := resolve_std_path();
-  assert(mm_preload_prelude(&std_path, false, io).expect("the prelude is not readable"), "the prelude must load");
+/// Lower the program `name` and compare the dump of its last function with
+/// its golden; the dump is printed when they differ.
+_matches_golden :: (fn(name : &str, std_path : &String, io : Io) -> bool)({
+  text := _dump_of(name, std_path, io);
+  golden_path := `tests/yir/dump/bind/${name}.yir`;
+  golden := io.await(read_to_string(Path.new(golden_path.as_str()), io)).unwrap_or(String.new());
+  if(text != golden, {
+    println(`---- ${name}.yir ----\n${text}---- end ----`);
+  });
+  text == golden
+});
+/// How many of this family's programs do not match their goldens.
+_mismatches :: (fn(std_path : &String, io : Io) -> usize)({
   // The builder registers its dispatch with the first body it builds; the
   // one with `opaque` replaces it after.
-  _first := _dump_of("binding", &std_path, io);
+  _first := _dump_of("binding", std_path, io);
   set_lower_fn(_lower_or_opaque);
-  names := ArrayList(&(str, static)).new();
+  mut(names) := ArrayList(&(str, static)).new();
   names.push("binding");
   names.push("assign-plain");
   names.push("assign-call-place");
@@ -95,13 +105,15 @@ test("each binding and assignment form lowers as its golden shows", {
   (mut(wrong) : usize) = usize(0);
   (mut(i) : usize) = usize(0);
   while(i < names.len(), i = (i + usize(1)), {
-    name := names(i);
-    text := _dump_of(name, &std_path, io);
-    golden := match(io.await(read_to_string(Path.new(`tests/yir/dump/bind/${name}.yir`.as_str()), io)), .Ok(g) => g, .Err(_) => String.new());
-    if(text != golden, {
+    if(!(_matches_golden(names(i), std_path, io)), {
       wrong = (wrong + usize(1));
-      println(`---- ${name}.yir ----\n${text}---- end ----`);
     });
   });
+  wrong
+});
+test("each binding and assignment form lowers as its golden shows", {
+  std_path := resolve_std_path();
+  assert(mm_preload_prelude(&std_path, false, io).expect("the prelude is not readable"), "the prelude must load");
+  wrong := _mismatches(&std_path, io);
   assert(wrong == usize(0), `${wrong} dump(s) differ from their goldens`);
 });
