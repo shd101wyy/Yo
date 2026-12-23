@@ -1,0 +1,17 @@
+// expect: accept
+// VERDICTS-127 rule O, O3: `&x.*` with a `&(&Foo, p)` parameter is a reborrow of the caller's place.
+{ println } :: import("std/fmt");
+Foo :: struct(n : i32);
+W :: (fn(comptime(T) : Type, comptime(p) : Origin) -> comptime(Type))(struct(r : &(T, p)));
+wrap :: (fn(generic(T : Type, p : Origin), x : &(T, p)) -> W(T, p))(W(T, p)(r : x));
+mkf :: (fn(f : &Foo) -> &Foo)(f);
+W2 :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &(&Foo, p)));
+wrap2 :: (fn(generic(p : Origin), x : &(&Foo, p)) -> W2(p))(W2(p)(r : x));
+on :: (fn(generic(p : Origin), x : &(&Foo, p)) -> W2(p))(wrap2(&x.*));
+main :: (fn() -> unit)({
+  a := Foo(n : i32(41));
+  ra := &a;
+  z := on(&ra);
+  println(z.r.*.n.to_string());
+});
+export(main);

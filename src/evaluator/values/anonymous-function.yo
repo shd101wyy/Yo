@@ -159,7 +159,7 @@ pragma(Pragma.AllowUnsafe);
 { type_carries_origin, is_dyn_fn_slot, is_future_value_type } :: import("../../types/utils.yo");
 { with_code } :: import("../../error.yo");
 { E_ORIGIN_MISMATCH, E_FN_DEFINITION_CAPTURES } :: import("../../diagnostics.yo");
-{ is_some_type, is_unit_type, is_void_type, is_type_hierarchy_type, is_comptime_string_type, is_comptime_int_type, is_comptime_float_type, is_fn_trait_type } :: import("../../types/guards.yo");
+{ is_some_type, is_unit_type, is_void_type, is_type_hierarchy_type, is_comptime_string_type, is_comptime_int_type, is_comptime_float_type, is_fn_trait_type, is_never_type } :: import("../../types/guards.yo");
 { type_to_string } :: import("../../types/string.yo");
 { synthesize_types, SynthesizeOptions, TypePair } :: import("../types/synthesizer.yo");
 { RefCell } :: import("std/sync/refcell");
@@ -3048,7 +3048,8 @@ evaluate_anonymous_function_implementation :: (
               // `(value -> return(i32(0)))` against `fn(generic(T), value : T)
               // -> T` used to slip through.
               dgc_expected_is_some := is_some_type(&dgc_expected);
-              if(!dgc_own_forall_skip && !dgc_trial_abstract && !dgc_trial_degenerate && (dgc_expected_is_some || !are_types_compatible_invariant(&dgc_trial_ty, &dgc_expected)), {
+              // A `never` body fits every declared result, as in calls/function-type.yo.
+              if(!dgc_own_forall_skip && !is_never_type(&dgc_trial_ty) && !dgc_trial_abstract && !dgc_trial_degenerate && (dgc_expected_is_some || !are_types_compatible_invariant(&dgc_trial_ty, &dgc_expected)), {
                 dgc_exp_str := type_to_string(&dgc_expected);
                 dgc_got_str := type_to_string(&dgc_trial_ty);
                 // A deliberate user-facing rejection: outside a dry-run, flag

@@ -303,9 +303,21 @@ big :: 1234567890123456789012345; // a 25-digit comptime_int
 
 The compiler bounds one value's size, as it bounds a compile-time loop's iterations: a
 magnitude of `2^65536` or more (more than 65536 bits, about 19,729 decimal digits) is
-`error[E0952]`. Until the prelude gives `comptime_int` its own shift and bitwise operators,
-`<<`, `>>`, `&`, `|`, `^` and `~` on untyped constants are still `i32`'s, so `(1 << 40)` is
-E1102; write a typed operand (`u64(1) << 40`).
+`error[E0952]`.
+
+The shifts and the bitwise operators on untyped constants are exact too. They read a
+`comptime_int` as a two's complement number with no width: `<<` drops no bit, `>>` rounds
+toward negative infinity, `-1` has every bit set, and `~x` is `-x - 1`. The result meets a type
+only at its slot, so the complement of a non-negative untyped constant, which is negative, fits no
+unsigned type; complement a typed value instead:
+
+```yo
+(bit : u64) = (1 << 40); // OK: 1099511627776
+(top : i32) = (1 << 31); // error[E1102]: 2147483648 does not fit in i32
+wrapped := (i32(1) << 31); // OK: an i32 shift, -2147483648
+(all : u8) = ~0; // error[E1102]: -1 does not fit in u8
+ones := ~u8(0); // OK: 255
+```
 
 A conversion that reports a value that does not fit is `try_into(T)` (or `TryFrom`), which returns `Result(T, TryFromIntError)`: `i32(300).try_into(u8)` is `Err(TryFromIntError.OutOfRange)`, `i32(200).try_into(u8)` is `Ok(u8(200))`, and `i64(-1).try_into(usize)` is `Err` too. Every ordered pair of the ten integer types converts. `u8.try_from(n)` is the same conversion from the target's side, and `(u8 <: TryFrom(i32)).try_from(n)` names the trait for generic code.
 

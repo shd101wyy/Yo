@@ -2,7 +2,7 @@
 
 **Severity:** S1 — safe code reads the wrong memory: the callee receives a `Foo*` where it takes a `Foo**`.
 
-Found 2026-12-22 by lane `v92-ref-place-origins` while writing VERDICTS-127's rows, widened by lane `v92-deref-store-root`, fixed by lane `v92-reflend-spill`. Accepted by v0.2.90 and v0.2.91. It is not the origin hole of `issues/2026-12-22-a-borrow-of-a-place-that-holds-a-reference-is-tracked-as-its-referents.md`: nothing escapes here, the reference is used inside its statement.
+Found 2026-12-22 by lane `v92-ref-place-origins` while writing VERDICTS-127's rows, widened by lane `v92-deref-store-root`, fixed by lane `v92-reflend-spill`. Accepted by v0.2.90 and v0.2.91. It is not the origin hole of `issues/fixed/2026-12-22-a-borrow-of-a-place-that-holds-a-reference-is-tracked-as-its-referents.md`: nothing escapes here, the reference is used inside its statement.
 
 ## Reproducer
 
