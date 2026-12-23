@@ -125,6 +125,7 @@ json :: import("std/encoding/json");
   E_NO_WRITTEN_SPEC,
   E_CLAUSE_MESSAGE,
   E_CLAUSE_STATES_ONE_THING,
+  E_RECURSIVE_ORIGIN_CHANGED,
   E_GLOBAL_ALLOCATOR_NOT_IN_ROOT,
   E_GLOBAL_ALLOCATOR_NOT_CONSTANT,
   E_GLOBAL_ALLOCATOR_NO_IMPL,
@@ -1371,6 +1372,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "clamp :: (fn(x : i32, lo : i32, hi : i32, requires(lo <= hi), requires(lo >= i32(0))) -> i32)(cond((x < lo) => lo, (x > hi) => hi, true => x));\nmain :: (fn() -> unit)({\n  _c := clamp(i32(5), i32(0), i32(3));\n});\nexport(main);\n",
       "Each condition has a clause of its own.",
       "每个条件各有一个子句。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_RECURSIVE_ORIGIN_CHANGED,
+      "a type holds itself over other origins than its own",
+      "类型持有以其他来源构造的自身",
+      "A type constructor calls itself in its own body, as `recur(...)` or by its name, and gives one of its origin parameters something else than that parameter.",
+      "类型构造器在自己的函数体中以 `recur(...)` 或以自己的名字调用自身，而某个来源参数得到的不是该参数本身。",
+      "A recursive type is one type: each value of a `Node(p, q)` reaches further `Node(p, q)` values, and what a field of any of them points into is read from `p` and `q`. A link written `recur(q, p)` would say that every second node swaps them, which the type does not record. Pass the definition's own origin parameters, each at its own place. Two constructors that hold each other follow the same rule: the origins that come back to the first one are its own, in their order.",
+      "递归类型是同一个类型：`Node(p, q)` 的每个值所到达的仍是 `Node(p, q)`，其中任何字段指向何处都由 `p` 和 `q` 读出。写成 `recur(q, p)` 的链接意味着每隔一个节点就交换两者，而类型并不记录这一点。请传入定义自己的来源参数，各在其位。两个互相持有的构造器遵循同一规则：回到第一个构造器的来源就是它自己的来源，且顺序不变。",
+      "{ String } :: import(\"std/string\");\nNode :: (fn(comptime(p) : Origin, comptime(q) : Origin) -> comptime(Type))(\n  struct(a : &(String, p), b : &(String, q), next : Option(Box(recur(q, p))))\n);\nfirst :: (fn(generic(p : Origin, q : Origin), n : &Node(p, q)) -> &(String, p))(&n.a.*);\n",
+      "{ String } :: import(\"std/string\");\nNode :: (fn(comptime(p) : Origin, comptime(q) : Origin) -> comptime(Type))(\n  struct(a : &(String, p), b : &(String, q), next : Option(Box(recur(p, q))))\n);\nfirst :: (fn(generic(p : Origin, q : Origin), n : &Node(p, q)) -> &(String, p))(&n.a.*);\n",
+      "Every node of the chain borrows from the same two places, each through the same field.",
+      "链上的每个节点都从同样的两个位置借用，各经由同一个字段。"
     )
   );
   out.push(

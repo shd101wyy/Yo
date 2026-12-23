@@ -25,7 +25,7 @@ pragma(Pragma.AllowUnsafe);
 { trait_instance_key, integer_argument_text, OPEN_VALUE_ARGUMENT } :: import("../../types/type-key.yo");
 { ExprInfo, expr_info_table_get, register_struct_ctor_fid, register_struct_ctor_value, lookup_struct_ctor_fid, register_trait_ctor_fid, register_trait_type_args, register_trait_value_args, register_trait_instance, register_trait_ctor_head, ComptimeRef, expr_info_adopt_env, expr_info_comptime_ref, purge_executed_clone_metadata } :: import("../../expr-info.yo");
 { Variable, Environment, snapshot_env, get_variables_from_env, value_cell_of } :: import("../../env.yo");
-{ TYPE_WALK_MAX_DEPTH, t_origin_of_argument, origins_in_order, type_has_origin_position, with_origins_in_order, is_static_origin, TypeValue, TypeValueNode, shared_list, no_types, no_labels, no_type_lists, no_label_lists, no_discriminants, t_slot_pointee, SharedList } :: import("../../types/definitions.yo");
+{ TYPE_WALK_MAX_DEPTH, t_origin_of_argument, origin_argument_mark, origins_in_order, type_has_origin_position, with_origins_in_order, is_static_origin, TypeValue, TypeValueNode, shared_list, no_types, no_labels, no_type_lists, no_label_lists, no_discriminants, t_slot_pointee, SharedList } :: import("../../types/definitions.yo");
 { t_unit, t_some_t, stamp_enum_final_type_arguments, stamp_struct_final_type_arguments, ctor_phantom_flags, is_substituted_shell, resolve_enum_shell, resolve_struct_shell, update_struct_final_fields, update_enum_final_variant_fields, mark_enum_recursive, _shell_walk_visited } :: import("../../types/creators.yo");
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { is_some_type, is_type_hierarchy_type, is_type_0, is_struct_type, is_shared_cell_type_name, is_numeric_type, is_array_type } :: import("../../types/guards.yo");
@@ -63,7 +63,8 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../context.yo");
 { evaluate_begin_expression } :: import("../exprs/begin.yo");
 { note_ctfe_reference_params, generic_bounds_check_on, gbc_unary_op_site } :: import("../utils.yo");
-{ format_error_message, YoError } :: import("../../error.yo");
+{ format_error_message, format_error_message_with_help, with_code, YoError } :: import("../../error.yo");
+{ E_RECURSIVE_ORIGIN_CHANGED } :: import("../../diagnostics.yo");
 { AnyError } :: import("std/error");
 { reject_fn_pointer_future_result } :: import("../async/await-analysis.yo");
 { RefCell } :: import("std/sync/refcell");
@@ -1083,6 +1084,158 @@ _rebind_type_args :: (fn(bindings : &ArrayList(Variable), values : &ArrayList(Ev
     bindings(i).*.set_value(value_cell_of(&Option(EvalValue).Some(Rc.clone(values(i)))));
   });
 });
+/// A constructor whose body is being evaluated: its parameters, and the origins
+/// its call gave each (`origins_in_order` of the argument). `by_name` when the
+/// body reads its origin parameters by name.
+_ConstructorFrame :: struct(func_id : String, params : ArrayList(String), origins : ArrayList(ArrayList(TypeValue)), by_name : bool);
+derive(_ConstructorFrame, Clone);
+/// The constructors being evaluated, the innermost last.
+(g_constructor_frames : RefCell(ArrayList(_ConstructorFrame))) = RefCell(ArrayList(_ConstructorFrame)).new(ArrayList(_ConstructorFrame).new());
+_constructor_params :: (fn(function_value : &EvalValue) -> ArrayList(String))(
+  match(function_value, Rc(.FuncVal(cp_fv, _)) => cp_fv.*.*.params.clone(), _ => ArrayList(String).new())
+);
+_argument_origins :: (fn(arg_vals : &ArrayList(EvalValue), ensures(r.len() == arg_vals.len())) -> (r : ArrayList(ArrayList(TypeValue))))({
+  out := ArrayList(ArrayList(TypeValue)).new();
+  (i : usize) = usize(0);
+  while(i < arg_vals.len(), i = (i + usize(1)), {
+    own := ArrayList(TypeValue).new();
+    match(&arg_vals(i), Rc(.TypeVal(t)) => origins_in_order(t, &mut own, u32(0)), _ => ());
+    out.push(own);
+  });
+  out
+});
+_enter_constructor :: (fn(func_id : &String, function_value : &EvalValue, arg_vals : &ArrayList(EvalValue), by_name : bool) -> unit)({
+  frame := _ConstructorFrame(func_id : func_id.clone(), params : _constructor_params(function_value), origins : _argument_origins(arg_vals), by_name : by_name);
+  g_constructor_frames.with_mut({ frame }(fs) => fs.push(frame));
+});
+_leave_constructor :: (fn() -> unit)({
+  _ := g_constructor_frames.with_mut(fs => fs.pop());
+});
+/// The body being evaluated is the one of `function_value`, called with known
+/// arguments: a call of it inside is served by its in-progress memo entry.
+is_running_constructor :: (fn(function_value : &EvalValue) -> bool)(
+  match(function_value, Rc(.FuncVal(rc_fv, _)) => g_constructor_frames.with({ rc_fv }(fs) => match(fs.last(), .Some(f) => (f.*.func_id == rc_fv.*.*.func_id), .None => false)), _ => false)
+);
+/// `names`, origin names of the body `frame` evaluates, as names of the body
+/// that called it: a parameter is what the call gave it, and a type parameter's
+/// mark the argument's own origin. `.None` when one is neither, and for a body
+/// evaluated with its parameters bound to the call's origins (`by_name` false),
+/// where no name is left to read back.
+_names_at_caller :: (fn(names : &ArrayList(String), frame : &_ConstructorFrame, ensures(frame.by_name || r.is_none())) -> (r : Option(ArrayList(String))))({
+  if(!frame.by_name, {
+    return(Option(ArrayList(String)).None);
+  });
+  out := ArrayList(String).new();
+  (n : usize) = usize(0);
+  while(n < names.len(), n = (n + usize(1)), {
+    (known : bool) = false;
+    (i : usize) = usize(0);
+    while((i < frame.origins.len()) && (i < frame.params.len()), i = (i + usize(1)), {
+      (k : usize) = usize(0);
+      while(k < frame.origins(i).len(), k = (k + usize(1)), {
+        marked := match(origin_argument_mark(&t_origin_of_argument(i, k)), .Some(mark) => (mark == names(n)), .None => false);
+        if(marked || (frame.params(i) == names(n)), {
+          known = true;
+          _origin_names_of(&frame.origins(i)(k), &mut out);
+        });
+      });
+    });
+    if(!known, {
+      return(Option(ArrayList(String)).None);
+    });
+  });
+  Option(ArrayList(String)).Some(out)
+});
+/// The names the origin `o` lists, or its mark.
+_origin_names_of :: (fn(o : &TypeValue, out : &mut ArrayList(String), ensures(out.len() >= old(out.len()))) -> unit)(
+  match(
+    o,
+    Rc(.OriginSet(on_places, _)) => {
+      (i : usize) = usize(0);
+      while(i < on_places.len(), i = (i + usize(1)), {
+        match(on_places.get_cloned(i), .Some(n) => out.push(n), .None => ());
+      });
+    },
+    _ => ()
+  )
+);
+/// `static` at position `k` of argument `i` is what the constructor `func_id`,
+/// whose own body is being evaluated, has there itself. An origin parameter
+/// (`is_origin`) is never `static` in the body, whatever the call gave it; a
+/// type argument keeps its `static` origins.
+_static_at_own_place :: (fn(frames : &ArrayList(_ConstructorFrame), func_id : &String, i : usize, k : usize, is_origin : bool, ensures(!frames.is_empty() || own)) -> (own : bool))({
+  (at : usize) = frames.len();
+  while(at > usize(0), at = (at - usize(1)), {
+    if(frames(at - usize(1)).func_id == func_id.*, {
+      if(!frames(at - usize(1)).by_name, {
+        return(true);
+      });
+      return(!is_origin && (i < frames(at - usize(1)).origins.len()) && (k < frames(at - usize(1)).origins(i).len()) && is_static_origin(&frames(at - usize(1)).origins(i)(k)));
+    });
+  });
+  true
+});
+/// The parameter of the constructor `func_id`, whose own body is being
+/// evaluated, that the call of it with `arg_vals` gives another origin than its
+/// own (`next : Option(Box(recur(q, p)))` in `Nd(p, q)`). The type in progress
+/// carries no arguments, so it stands for the call with the constructor's own
+/// parameters in order and for no other. The call may stand in another
+/// constructor's body (`A(p)` holds a `B(p)`, and `B(r)` an `A(r)`): its names
+/// are read back to `func_id`'s own.
+_recursive_origin_changed :: (fn(func_id : &String, function_value : &EvalValue, arg_vals : &ArrayList(EvalValue), ensures(match(function_value, Rc(.FuncVal(_, _)) => true, _ => r.is_none()))) -> (r : Option(String)))({
+  params := _constructor_params(function_value);
+  given := _argument_origins(arg_vals);
+  frames := g_constructor_frames.with(fs => fs.clone());
+  (i : usize) = usize(0);
+  while((i < given.len()) && (i < params.len()), i = (i + usize(1)), {
+    (k : usize) = usize(0);
+    while(k < given(i).len(), k = (k + usize(1)), {
+      if(is_static_origin(&given(i)(k)), {
+        if(!_static_at_own_place(&frames, func_id, i, k, match(&arg_vals(i), Rc(.TypeVal(Rc(.OriginSet(_, _)))) => true, _ => false)), {
+          return(Option(String).Some(params(i).clone()));
+        });
+      }, {
+        names := ArrayList(String).new();
+        _origin_names_of(&given(i)(k), &mut names);
+        (own : bool) = !names.is_empty();
+        (at : usize) = frames.len();
+        while(own && (at > usize(0)) && !(frames(at - usize(1)).func_id == func_id.*), at = (at - usize(1)), {
+          match(
+            _names_at_caller(&names, &frames(at - usize(1))),
+            .Some(outer) => {
+              names = outer;
+            },
+            .None => {
+              own = false;
+            }
+          );
+        });
+        // A body evaluated with its parameters bound to the call's origins
+        // declares no type of its own.
+        if((at > usize(0)) && !frames(at - usize(1)).by_name, {
+          return(Option(String).None);
+        });
+        marked := match(origin_argument_mark(&t_origin_of_argument(i, k)), .Some(mark) => mark, .None => String.new());
+        if(!own || !((names.len() == usize(1)) && ((names(usize(0)) == params(i)) || (names(usize(0)) == marked))), {
+          return(Option(String).Some(params(i).clone()));
+        });
+      });
+    });
+  });
+  Option(String).None
+});
+/// E0958 at `callee`, a call of the constructor being evaluated that gives its
+/// parameter `param` another origin.
+_recursive_origin_error :: (fn(param : &String, callee : &AstExpr, ensures(match(r.diagnostics.get(usize(0)), .Some(d) => (d.code == Option(String).Some(E_RECURSIVE_ORIGIN_CHANGED.to_owned())), .None => false))) -> (r : YoError))(
+  with_code(
+    format_error_message_with_help(
+      ast_expr_token(callee),
+      `This \`${ast_expr_to_string(callee)}\` gives \`${param}\` another origin than the type being defined has: a type holds itself over its own origin parameters only, each at its own place.`,
+      Option(String).Some(`pass the definition's own parameters in their order, \`${param}\` for \`${param}\`. What points into other places goes into a type of its own`)
+    ),
+    E_RECURSIVE_ORIGIN_CHANGED
+  )
+);
 /// Some argument of a constructor call is an origin.
 _has_origin_argument :: (
   fn(
@@ -1637,6 +1790,11 @@ evaluate_comptime_fn_call :: (
         Rc(.TypeVal(ph_tb)) => match(
           &ph_tb.*,
           Rc(.SomeT({ id : ph_sid })) => if(match(lookup_recursive_type_ref(&ph_sid.*), .Some(rr) => (rr.func_id == func_id_str), .None => false), {
+            match(
+              _recursive_origin_changed(&func_id_str, function_value, &all_arg_vals),
+              .Some(changed) => return(.Err(dyn(Box.new(_recursive_origin_error(&changed, &match(function_callee_expr, .Some(rc_callee) => Rc.clone(rc_callee), .None => Rc.clone(body_box))))))),
+              .None => ()
+            );
             ph_key := func_id_str.clone();
             _ := g_recursive_placeholder_hits.with_mut({ ph_key }(s) => s.insert(ph_key));
           }),
@@ -1756,7 +1914,9 @@ evaluate_comptime_fn_call :: (
   _rebind_type_args(&origin_type_args.bindings, &origin_type_args.marked);
   old_origin_args := ctx.origin_arguments_bound;
   ctx.origin_arguments_bound = false;
+  _enter_constructor(&func_id_str, function_value, &all_arg_vals, true);
   named_body := evaluate_begin_expression(&body_expr, callee_env, ctx, ArrayList(Variable).new(), true);
+  _leave_constructor();
   ctx.origin_arguments_bound = old_origin_args;
   ctx.expected_type = call_expected.clone();
   _rebind_type_args(&origin_type_args.bindings, &origin_type_args.args);
@@ -1771,8 +1931,10 @@ evaluate_comptime_fn_call :: (
         body_expr = clone_expr_fresh_ids(&body_box);
         clone_hi = next_global_expr_id();
         ctx.origin_arguments_bound = has_origin_arg;
+        _enter_constructor(&func_id_str, function_value, &all_arg_vals, false);
         ctx.expected_type = body_expected.clone();
         bound_body := evaluate_begin_expression(&body_expr, &bound_env, ctx, ArrayList(Variable).new(), true);
+        _leave_constructor();
         ctx.origin_arguments_bound = old_origin_args;
         ctx.expected_type = call_expected.clone();
         evaled_body = try(bound_body);
@@ -2379,7 +2541,7 @@ evaluate_comptime_fn_call :: (
     )
   )
 });
-export(evaluate_comptime_fn_call);
+export(evaluate_comptime_fn_call, is_running_constructor);
 export(ComptimeFnCallResult);
 export(RecursiveTypeRef, lookup_recursive_type_ref, resolve_recursive_type_ref);
 export(canonicalize_instantiation_via_ctfe_memo, _ctfe_args_equal);
