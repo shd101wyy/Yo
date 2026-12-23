@@ -44,4 +44,4 @@ The message is also wrong: no evaluation failed.
 - `va_start` needs a rule first. The one test of a C-variadic function written in Yo is commented out
   (`tests/fn.test.yo`, "Test variadic function"). Removing the builtin is the smaller change.
 
-The lowering's table (`src/evaluator/lir-build/kinds.yo`) has `the` as a transparent wrapper.
+The lowering's table (`src/evaluator/yir-build/kinds.yo`) has `the` as a transparent wrapper.
