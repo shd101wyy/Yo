@@ -212,7 +212,9 @@ There are three kinds of type:
 - **Projections** (decision 24): a function whose result is `&T` is a read projection and one whose result is `&mut T` a
   mutable projection. The result is a reference value: a receiver, an argument, an operand, the left of `=`, a `for`
   source, bindable to a local, and returnable under the origin return rule. While a `&mut` projection is live, its base
-  is exclusively borrowed.
+  is exclusively borrowed. As a component of a tuple, array or record literal that no type declares, or as an
+  argument for a by-value type parameter that nothing has solved yet, a bare call with a sized referent is E0926: the copy is `f(&x).*` or `f(&x).clone()`, and the reference is bound first or held by a
+  declared type (VERDICTS-132). It becomes the reference itself once step B3 of VERDICTS-130 has met its gate.
 - **`.` reads through references, and `.*` is the only dereference** (VERDICTS-73, VERDICTS-75):
   - `r.x`, `r.m()` and `r(i)` read through a `&`/`&mut` reference `r`: a reference has no members of its own.
   - `.` never forwards through an owner or a handle: a payload member read with `.` alone is E0623. A payload member
