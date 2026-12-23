@@ -28,7 +28,7 @@
 { AstExpr, ExprId, ast_expr_id, ast_expr_token } :: import("../expr.yo");
 { display_module_path } :: import("../utils.yo");
 { TypeValue } :: import("../types/definitions.yo");
-{ type_has_no_open_some } :: import("../types/utils.yo");
+{ get_all_some_types, resolution_chain_end } :: import("../types/utils.yo");
 // ---------------------------------------------------------------------------
 // Ids
 // ---------------------------------------------------------------------------
@@ -426,6 +426,16 @@ derive(DropWhy, Copy, Clone, Eq(DropWhy));
 /// Its operand is a `bool`; false ends the process.
 CheckKind :: enum(Requires, Ensures, Invariant, Assert, Bounds, Overflow, DivZero, Shift, Narrow);
 derive(CheckKind, Copy, Clone, Eq(CheckKind));
+/// What a `check` does when its operand is false: it panics, and this is
+/// what the panic says. `clause` is the clause's or the guarded node's id.
+/// `message` is a string constant, the panic's message. `location` is the
+/// site the panic reports when that is not the check's own token: a
+/// `requires` is the caller's to keep, so its panic reports the call's site,
+/// which the function receives in a parameter (the operand is a read of
+/// it). The operand is read only on the failing path, and it counts as a
+/// read of its place all the same (`stmt_accesses`).
+CheckFail :: struct(clause : ExprId, message : ConstId, location : Option(Operand));
+derive(CheckFail, Copy, Clone, Eq(CheckFail));
 /// Where a body gives control back and is entered again.
 SuspendKind :: enum(Await, Yield);
 derive(SuspendKind, Copy, Clone, Eq(SuspendKind));
@@ -437,7 +447,7 @@ derive(SuspendKind, Copy, Clone, Eq(SuspendKind));
 /// and leaves it uninitialized; `uses_origins` says that the glue reaches a
 /// user `Drop`, which may read what the value's references point at.
 /// `StorageDead` ends a local's storage. `Check` ends the process when its
-/// operand is false; `clause` is the clause's or the guarded node's id.
+/// operand is false, with the panic its `fail` describes (`CheckFail`).
 /// `Suspend` gives control back: an `await` polls the future `value` (a
 /// move) and stores its result in `dest` (none for `unit`); a `yield` hands
 /// out the item `value`, and in a `coro` `dest` is the hidden local that
@@ -459,7 +469,7 @@ Stmt :: enum(
   Read(place : PlaceId),
   Drop(place : PlaceId, why : DropWhy, uses_origins : bool),
   StorageDead(local : LocalId),
-  Check(kind : CheckKind, operand : Operand, clause : ExprId),
+  Check(kind : CheckKind, operand : Operand, fail : CheckFail),
   Suspend(kind : SuspendKind, state : Option(u32), value : Option(Operand), dest : Option(PlaceId)),
   Asm(template : ConstId, ins : OperandList, outs : PlaceList, noreturn : bool),
   Branch(operand : Operand, targets : TargetList),
@@ -751,7 +761,10 @@ stmt_accesses :: (
     .Read(place) => _push_place_access(body, place.*, AccessKind.Read, out),
     .Drop(place, _, uses_origins) => _push_place_access(body, place.*, AccessKind.Drop(uses_origins.*), out),
     .StorageDead(local) => out.push(Access(place : body.locals(usize(local.*)).place, kind : AccessKind.StorageDead)),
-    .Check(_, operand, _) => _push_operand_access(body, operand.*, out),
+    .Check(_, operand, fail) => {
+      _push_operand_access(body, operand.*, out);
+      match(fail.location, .Some(site) => _push_operand_access(body, site, out), .None => ());
+    },
     .Suspend(_, _, value, dest) => {
       match(value, .Some(operand) => _push_operand_access(body, operand.*, out), .None => ());
       match(dest, .Some(d) => _push_place_access(body, d.*, AccessKind.Assign, out), .None => ());
@@ -1321,11 +1334,50 @@ impl(
     match(b, { body : done, open : _, interned : _, labels : _ } => done)
   })
 );
+/// `ty` names no open type variable. An opaque slot (`Impl(...)`) is read
+/// through its hidden type, as `relate` reads it: one whose hidden type is
+/// known in this instance is closed when that type is, and one whose hidden
+/// type is still unknown is open like any type variable, whatever its name.
+_type_is_closed :: (fn(ty : &TypeValue, ensures(closed || (get_all_some_types(ty).len() > usize(0)))) -> (closed : bool))({
+  mut(work) := ArrayList(TypeValue).new();
+  work.push(Rc.clone(ty));
+  // The variables whose hidden type is read already: it may name them.
+  mut(seen) := ArrayList(String).new();
+  while(work.len() > usize(0), {
+    match(
+      work.pop(),
+      .Some(part) => {
+        somes := get_all_some_types(&part);
+        (mut(i) : usize) = usize(0);
+        while(i < somes.len(), i = (i + usize(1)), {
+          hidden := resolution_chain_end(&somes(i));
+          match(
+            &hidden,
+            Rc(.SomeT({ id : _ })) => {
+              return(false);
+            },
+            _ => ()
+          );
+          match(
+            &somes(i),
+            Rc(.SomeT({ id : id })) => if(!seen.contains(id), {
+              seen.push(id.clone());
+              work.push(hidden);
+            }),
+            _ => ()
+          );
+        });
+      },
+      .None => ()
+    );
+  });
+  true
+});
 /// No local's type names an open type variable: what `Body.closed` says.
 body_is_closed :: (fn(body : &Body, ensures(closed || (body.locals.len() > usize(0)))) -> (closed : bool))({
   (mut(i) : usize) = usize(0);
   while(i < body.locals.len(), i = (i + usize(1)), {
-    if(!type_has_no_open_some(&body.locals(i).ty), {
+    if(!_type_is_closed(&body.locals(i).ty), {
       return(false);
     });
   });
@@ -1372,7 +1424,7 @@ export(BodyKey, token_position, body_key, body_key_of);
 export(BodyKind, Phase, LocalKind, Local, OwnKind, Step, Place);
 export(Operand, OperandList, TargetList, PlaceList, ConstKind, Const, TypeArg, FnRef, Static, DynMember, ClosureTrait, RuntimeFn, Callee);
 export(AggregateKind, PrimOp, CastKind, Rvalue);
-export(DropWhy, CheckKind, SuspendKind, Stmt, Reason, Provenance, RegionKind, Region);
+export(DropWhy, CheckKind, CheckFail, SuspendKind, Stmt, Reason, Provenance, RegionKind, Region);
 export(OriginKind, NamedOrigin, Known, PositionOrigin, PositionRow, Signature, Rejection, Body, LocalRole, local_role, region_of_stmt);
 export(call_operands, rvalue_operands, AccessKind, Access, stmt_accesses);
 export(prov, prov_lowered, prov_synth, BodyBuilder, body_is_closed, body_is_complete);
