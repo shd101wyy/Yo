@@ -160,13 +160,13 @@ a := Arc.new(i32(0));
 a.* = i32(5); // ERROR: cannot write to atomic object field
 c := Arc.new(Counter(n : i32(0)));
 c.*.bump(); // ERROR: cannot call a &mut self method on atomic object 'c'
-bump_by_ten(c.*); // ERROR: cannot pass a &mut argument rooted in atomic object 'c'
+bump_by_ten(&mut c.*); // ERROR: cannot pass a &mut argument rooted in atomic object 'c'
 ```
 
 A local copy is a value, so `k := c.*; k.bump()` is fine (it mutates the copy);
 `Mutex.with_lock`'s `v : &mut T` is a parameter, so the body may write through `v`; and a
 read-only `&mut self` method — `Display`'s `${c.*.n}`, `Sender.clone` — is fine, because the
-compiler decides by what the callee's body does (rule D3), not
+compiler decides by what the callee's body does, not
 by the parameter mode alone.
 
 This prevents the most common data-race vector — two threads writing to the same memory without synchronization. To mutate shared state, compose with the right primitive:
@@ -263,7 +263,7 @@ contention.
 Every lock in `std/sync` records its holder, so misuse is a **panic** with a message naming the
 API, on every platform, never the OS primitive's undefined behaviour: locking a mutex again from
 the thread that holds it, unlocking from another thread, `Condvar.wait_with(m)` without holding `m`,
-and a `Once` initializer that re-enters its own `Once` all trap (rule D5).
+and a `Once` initializer that re-enters its own `Once` all trap.
 `try_with_lock` answers `.None` for the holder on
 Windows too, where the underlying `CRITICAL_SECTION` would have recursed.
 
@@ -311,7 +311,7 @@ This is structurally guaranteed by the compiler, so the lock window cannot escap
 
 Unlock is automatic — a private unlocker object releases the lock when the closure returns, guaranteeing structured unlock pairing.
 
-**Re-entrant locking panics.** Calling `with_lock` from inside another `with_lock` on the same mutex, on the same thread, panics with `Mutex: locked again by the thread that already holds it` on every platform (rule D5), where Rust's `std::sync::Mutex` may deadlock or panic. Yo does not provide a reentrant mutex.
+**Re-entrant locking panics.** Calling `with_lock` from inside another `with_lock` on the same mutex, on the same thread, panics with `Mutex: locked again by the thread that already holds it` on every platform, where Rust's `std::sync::Mutex` may deadlock or panic. Yo does not provide a reentrant mutex.
 
 On one thread, the closure-scoped counterpart is `RefCell(T)` (`std/sync/refcell`): `with` and `with_mut` check exclusivity at run time and panic on a conflict instead of blocking. A `RefCell` is `Send` when `T` is and never `Sync`, so `Arc(RefCell(T))` is rejected: across threads, use `Arc(Mutex(T))`.
 
@@ -455,22 +455,23 @@ Non-`_`-prefixed fields (like `arc.*`) are readable but not writable in safe cod
 
 | Layer                      | What's Trusted                                 | What's Enforced                                                                                                                                      |
 | -------------------------- | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **User code** (no `unsafe(...)`) | Nothing                                        | All cross-thread sharing goes through `std/sync/` primitives. Manual Send and Sync impls rejected. Atomic-object writes rejected (field and index assignment, `&mut` arguments, `&mut self` receivers). Non-Send captures rejected. A function value crossing threads is judged by what it captures and what its code reaches (D4, D9); a bare `fn` field or payload is not Send. |
-| **`std/` bodies** | Their own module-level globals are synchronized (`std/log` under a mutex, the html tables under a lock); a `Drop` impl only frees storage and drops its elements | Rule D1 still follows every call a std body makes, so a user trait impl or closure std calls on a thread is checked like user code, and the elements a std container drops are checked through its type arguments. |
+| **User code** (no `unsafe(...)`) | Nothing                                        | All cross-thread sharing goes through `std/sync/` primitives. Manual Send and Sync impls rejected. Atomic-object writes rejected (field and index assignment, `&mut` arguments, `&mut self` receivers). Non-Send captures rejected. A function value crossing threads is judged by what it captures and what its code reaches; a bare `fn` field or payload is not Send. |
+| **`std/` bodies** | Their own module-level globals are synchronized (`std/log` under a mutex, the html tables under a lock); a `Drop` impl only frees storage and drops its elements | The check follows every call a std body makes, so a user trait impl or closure std calls on a thread is checked like user code, and the elements a std container drops are checked through its type arguments. |
 | **`std/sync/`** | Primitive bodies implement contracts correctly | Manual Send and Sync impls require `// SAFETY:` comments. Each `std/sync` type (an OS primitive, a C11 atomic or a raw pointer in a private `Box`) opts in with them; any other atomic object must have `Sync` fields. |
 | **Codegen runtime**        | Atomic RC ops use correct memory ordering      | C11 `atomic_fetch_add_explicit(..., relaxed)` for increment, `atomic_fetch_sub_explicit(..., acq_rel)` for decrement.                                |
 | **`extern("c", ...)`**     | C functions are reentrant-safe                 | Out of scope — same audit boundary as the memory-safety pass.                                                                                        |
 
-## What's Not Covered (Yet)
+## What's Not Covered
 
 - **Deadlock prevention** — same as Rust. Lock ordering is the user's responsibility.
-- **`AtomicPtr(T)`** — generic atomic pointer for lock-free data structures. Deferred since every use of the pointer it holds goes inside `unsafe(...)`. Will be added when a concrete `std/` consumer surfaces.
+- **`AtomicPtr(T)`** — there is no generic atomic pointer. Every use of the pointer it held would go inside `unsafe(...)`.
 - **TSan covers the thread corpus, not every program.** The Linux/Clang CI job (a required status check) runs `tests/sync` and, through `scripts/tsan-thread-corpus.sh`, the thread corpus under `--sanitize thread`: `tests/thread.test.yo`, `thread_pool`, `arc`, `send_sync`, `cross_thread_wake`, `spawn_blocking`, `parallelism_soundness`, `encoding/html`. Each file must spawn at least one thread (a file that spawns none is reported HOLLOW), and a both-ways ratchet (`scripts/bootstrap/tsan-known-failing.tsv`) fails the job when an unlisted file reports a race or a listed one stops reporting one. The compile-time rules are pinned by `tests/thread-safety.test.yo` and `tests/parallelism-soundness.test.yo`, which carries one rejection block and one over-rejection canary per rule.
 
 ## Known Holes
 
-None known. A violation of the guarantee above is filed under `issues/` and listed here until
-it is fixed.
+No hole in the thread rules on this page is known. They rest on the borrow checker, which has
+known holes of its own ([MEMORY_SAFETY.md](MEMORY_SAFETY.md#what-this-doesnt-guarantee)): a
+program that reaches one can race.
 
 ## See Also
 

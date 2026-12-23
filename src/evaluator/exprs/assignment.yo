@@ -34,6 +34,8 @@ pragma(Pragma.AllowUnsafe);
   BK_BORROW_MUT,
   ast_place_text,
   ast_expr_strip_borrow_marker,
+  ast_expr_strip_unsafe,
+  ast_expr_is_atom_of,
   ast_expr_names_a_slot,
   is_mut_binding,
   is_thread_local_binding,
@@ -1737,8 +1739,42 @@ _d1_record_write :: (
   );
   .Ok(())
 });
+/// `place`, a `&mut` argument, is a whole binding: a name, or a reference
+/// binding's own deref (`h.*` with `h : &mut Arc(T)`), under a label, a marker
+/// or `unsafe(...)`. Lending it lends the handle one thread owns, not the
+/// object behind it.
+_place_is_whole_binding :: (
+  fn(place : &AstExpr, env : &Environment, ensures(r || !ast_expr_is_atom(place))) -> (r : bool)
+)({
+  if(ast_expr_is_atom(place), {
+    return(true);
+  });
+  unlabeled := match(
+    place,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => if(ast_expr_is_fn_call_of(place, BK_COLON, .Some(usize(2))), match(args.get(usize(1)).cloned(), .Some(a) => a, .None => Rc.clone(place.*)), Rc.clone(place.*)),
+    Rc(.Atom(_, _)) => Rc.clone(place.*)
+  );
+  p := ast_expr_strip_unsafe(&ast_expr_strip_borrow_marker(&ast_expr_strip_unsafe(&unlabeled)));
+  match(
+    &p,
+    Rc(.Atom(_, _)) => true,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => {
+      is_deref := match(args.get(usize(1)), .Some(f) => ast_expr_is_atom_of(f, "*"), .None => false);
+      if(!is_deref || !ast_expr_is_fn_call_of(&p, BF_DOT, Option(usize).Some(usize(2))), {
+        return(false);
+      });
+      match(
+        args.get(usize(0)),
+        .Some(base) => (ast_expr_is_atom(base) && match(get_variables_from_env(env, ast_expr_text(base).*.clone()).last(), .Some(v) => variable_is_reference_binding(v), .None => false)),
+        .None => false
+      )
+    }
+  )
+});
 /// Record `place` (the argument bound to `inout` parameter `param_index` of
-/// the call being matched) when it is rooted in an atomic object. Nothing is
+/// the call being matched) when it is a place in an atomic object; lending
+/// the handle itself (`Arc.make_mut(&mut a)`) writes nothing behind it, and a
+/// callee that writes through it is judged in its own body. Nothing is
 /// decided here: whether the binding is a write depends on the callee's body,
 /// which `d3_check_pending` reads after the call has resolved its
 /// (specialized) callee.
@@ -1747,8 +1783,9 @@ d3_record_inout_place :: (
 )({
   root_expr := get_root_expr_of_place(place);
   how := if(param_label.* == "self", String.from("call a `self : &mut Self` method on"), String.from("pass a mut argument rooted in"));
+  is_whole := _place_is_whole_binding(place, env);
   match(
-    get_atomic_object_root_type(&root_expr, env),
+    if(is_whole, Option(TypeValue).None, get_atomic_object_root_type(&root_expr, env)),
     .Some(root_ty) => {
       pending.push(
         D3PendingInout(
@@ -1763,7 +1800,7 @@ d3_record_inout_place :: (
         )
       );
     },
-    .None => if(!ast_expr_is_atom(place), {
+    .None => if(!is_whole, {
       pending.push(
         D3PendingInout(
           param_index : param_index,

@@ -10,8 +10,7 @@ JavaScript and TypeScript wrappers talk to the module.
   [BUILD_SYSTEM.md](./BUILD_SYSTEM.md), sections *Cross-Compilation* and *WASM
   Emscripten Environment*.
 
-The examples below were verified with yo 0.2.49, Emscripten 4.0.12, Node.js 24
-and wasmtime 38.
+The examples below run with Emscripten 4.0.12, Node.js 24 and wasmtime 38.
 
 ## Setup
 
@@ -36,7 +35,7 @@ $ node app.js
 # Or open app.html in a browser
 ```
 
-When using `--cc emcc`, Yo automatically targets `wasm32-unknown-emscripten` and uses the `libc` allocator. You can also use `--target wasm32-unknown-emscripten` (which auto-selects `emcc`). Emscripten produces an `.html` file (browser shell), a `.js` file (runtime glue), and a `.wasm` file (compiled binary).
+When using `--cc emcc`, Yo automatically targets `wasm32-unknown-emscripten`. You can also use `--target wasm32-unknown-emscripten` (which auto-selects `emcc`). Emscripten produces an `.html` file (browser shell), a `.js` file (runtime glue), and a `.wasm` file (compiled binary).
 
 ## Choosing a target
 
@@ -449,8 +448,7 @@ The native and the WASI build both print `HELLO_WASM`.
   `out.wasm` and a WASI build writes `out.wasm`. An unrecognized extension such
   as `-o out.bin` is JavaScript even under `--target wasm32-wasip1`, and fails
   much later as `permission denied` when something tries to execute it. Check
-  with `file <artifact>`
-  (`issues/a-wasip1-build-with-an-unrecognized-output-extension-writes-javascript.md`).
+  with `file <artifact>`.
 - **A wasm artifact is not an executable.** Run WASI under `wasmtime`, and
   pass environment variables with `--env`. Run Emscripten glue with `node`.
 - **errno values differ between WASI and POSIX.** Use the constants from

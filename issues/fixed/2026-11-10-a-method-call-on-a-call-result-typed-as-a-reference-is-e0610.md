@@ -1,6 +1,6 @@
 # A method call on a call result typed `&U` (`o.unwrap().len()` over `Option(&String)`) is rejected with E0610
 
-**Severity:** S2: a valid program is rejected; the reference has to be bound first (`k := o.unwrap(); k.*.len()`). The written read-through `o.unwrap().*.len()` is no workaround: a `.*` on a call result does not evaluate at all (`issues/2026-11-22-a-deref-of-a-call-result-typed-as-a-reference-does-not-evaluate.md`, still open). Fixed 2026-11-22 (VERDICTS-75 §3 row (b) rider r1).
+**Severity:** S2: a valid program is rejected; the reference has to be bound first (`k := o.unwrap(); k.*.len()`). The written read-through `o.unwrap().*.len()` is no workaround: a `.*` on a call result does not evaluate at all (`issues/fixed/2026-11-22-a-deref-of-a-call-result-typed-as-a-reference-does-not-evaluate.md`, still open). Fixed 2026-11-22 (VERDICTS-75 §3 row (b) rider r1).
 
 Found 2026-11-10 while closing R3 (`Option(&T).unwrap` now returns the reference). The same call result bound with `:=` takes `k.*.len()`.
 

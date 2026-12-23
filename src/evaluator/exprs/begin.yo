@@ -790,6 +790,14 @@ _m3_attach_to_returns :: (fn(expr : &AstExpr, variable : &Variable, drop_expr : 
           ref_tok := match(consumed, .Some(ct) => Rc.clone(ct.*), .None => ast_expr_token(expr));
           _attach_if_cleanup_needs_drop(expr, _m3_last_comparable_token_in_expr(expr, &ref_tok), variable, drop_expr, &init_tok, consumed, ctx);
         });
+        // An exit inside the operand (`return(.Ok(try(f(&xs))))`) leaves before
+        // this return does, so it owes the drop itself.
+        (ri : usize) = usize(0);
+        while(ri < args.len(), {
+          operand_consumed := _m3_consumed_for_call_arg(expr, &args.*, ri, variable, consumed);
+          match(args.get(ri).cloned(), .Some(a) => recur(&a, variable, drop_expr, &operand_consumed, ctx), .None => ());
+          ri = (ri + usize(1));
+        });
         return(());
       });
       match(

@@ -18,7 +18,7 @@ The payload need not be `Acyclic`, as in Rust. A cycle of `Arc` handles leaks: s
 explicitly: a closure payload (`Arc(Impl(Fn() -> unit))`) is `Sync` only by value, through its
 captures, which the type-level derivation cannot see.
 
-## Current definition
+## Definition
 
 ```yo
 Arc :: (fn(comptime(V) : ?Sized) -> comptime(Type))(
@@ -49,8 +49,8 @@ places it on the global allocator (see [Placing the cell](#placing-the-cell)).
   neither. A type that is `Send` but not `Sync` (one that opts out
   with `impl(T, !(Sync()))`) goes in a `Mutex(T)` instead, which serializes access.
 - `Arc.new(f)` of a function value (a closure or a named function) is judged by the value: what it
-  captures and what its code reaches must be `Send` and `Sync` (rules D4 and D9,
-  `THREAD_SAFETY.md`).
+  captures and what its code reaches must be `Send` and `Sync`
+  ([THREAD_SAFETY.md](./THREAD_SAFETY.md)).
 
 The `std/sync` primitives are values, not handles, as in Rust: `Mutex(T)`,
 `RwLock(T)`, the `Atomic*` types and the other locks keep their state in a
@@ -152,7 +152,7 @@ assert(shared.* == i32(42), "main still sees shared value");
 An `Arc`'s payload is read-only through the handle: a write through it is
 rejected in safe code, and shared mutation goes through an `Arc(Mutex(T))`,
 an `Arc(RwLock(T))` or an atomic. `Arc(RefCell(T))` is rejected, because a
-`RefCell` is never `Sync`. Two doors prove the handle is the only one, as
+`RefCell` is never `Sync`. Three doors prove the handle is the only one, as
 Rust's do:
 
 - **`Arc.try_unwrap(h)`** consumes the handle and returns `.Ok(payload)` when
@@ -173,7 +173,7 @@ and returns `.None`.
 
 ```yo
 a := Arc.new(i32(1));
-b := Arc.clone(a);
+mut(b) := Arc.clone(a);
 Arc.make_mut(&mut b) = i32(2); // b gets a cell of its own
 assert((a.* == i32(1)) && (b.* == i32(2)), "a is unchanged");
 ```
@@ -211,7 +211,7 @@ Node :: struct(id : i32, peer : Option(Arc(Mutex(Self))));
 a := Arc.new(Mutex(Node).new(Node(id : i32(1), peer : .None)));
 b := Arc.clone(a);
 a.*.with_lock(v => {
-  v.peer = .Some(b); // a -> mutex -> node -> a: this cell is never freed
+  v.peer = .Some(Arc.clone(b)); // a -> mutex -> node -> a: this cell is never freed
 });
 ```
 

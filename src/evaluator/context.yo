@@ -256,6 +256,7 @@ InheritedContract :: struct(
   target : ExprId,
   requires : ArrayList(AstExpr),
   ensures : ArrayList(AstExpr),
+  decreases : Option(AstExpr),
   return_label : Option(String),
   param_labels : ArrayList(String),
   /// The trait member's `trait_clause_scope_id`: the scope the clauses' free
@@ -2890,6 +2891,19 @@ is_dot_callee :: (fn(id : usize) -> bool)({
   });
   false
 });
+/// The function types being evaluated right now that say what one body or one
+/// trait member owes, by AST id: the signature of a literal
+/// `(fn(...) -> R)(body)`, a trait member's type, a law's. A contract clause
+/// means something there only; on any other function type it is E0947
+/// (`reject_contract_on_function_type`).
+(g_contract_signature_ids : RefCell(ArrayList(usize))) = RefCell(ArrayList(usize)).new(ArrayList(usize).new());
+mark_contract_signature :: (fn(id : usize) -> unit)({
+  g_contract_signature_ids.with_mut(xs => xs.push(id));
+});
+unmark_contract_signature :: (fn() -> unit)({
+  _ := g_contract_signature_ids.with_mut(xs => xs.pop());
+});
+is_contract_signature :: (fn(id : usize, ensures(!r || (g_contract_signature_ids.with(xs => xs.len()) > usize(0)))) -> (r : bool))(g_contract_signature_ids.with(xs => xs.contains(&id)));
 /// Start a walk: pre-scan `begin_exprs`, push the walk record. A previous
 /// finished-walk table for this module (an LSP re-check) is dropped so stale
 /// Variables are never served during the re-evaluation.
@@ -3960,14 +3974,17 @@ impl_in_flight_header_at :: (fn(index : usize) -> Option(ImplInFlightHeader))(
   g_impls_in_flight.with(
     xs => match(
       index < xs.len(),
-      true => Option(ImplInFlightHeader).Some(
-        ImplInFlightHeader(
-          recv_id : xs(index).recv_id.clone(),
-          is_generic : xs(index).is_generic,
-          current_top_index : xs(index).current_top_index,
-          current_trait_type_id : match(&xs(index).current_trait_ty, .Some(tt) => match(&tt.*, Rc(.TraitT(_, _, ttid, _, _, _)) => ttid.clone(), _ => String.from("")), .None => String.from(""))
+      true => {
+        entry := xs.index(index);
+        Option(ImplInFlightHeader).Some(
+          ImplInFlightHeader(
+            recv_id : entry.recv_id.clone(),
+            is_generic : entry.is_generic,
+            current_top_index : entry.current_top_index,
+            current_trait_type_id : match(&entry.current_trait_ty, .Some(tt) => match(&tt.*, Rc(.TraitT(_, _, ttid, _, _, _)) => ttid.clone(), _ => String.from("")), .None => String.from(""))
+          )
         )
-      ),
+      },
       false => Option(ImplInFlightHeader).None
     )
   )
@@ -4582,6 +4599,9 @@ export(
   begin_module_walk,
   register_module_anchors,
   mark_dot_callee,
+  mark_contract_signature,
+  unmark_contract_signature,
+  is_contract_signature,
   unmark_dot_callee,
   is_dot_callee,
   end_module_walk,

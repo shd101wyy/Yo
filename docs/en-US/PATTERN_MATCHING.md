@@ -22,7 +22,7 @@ value_in_cents :: (fn(coin : Coin) -> u8)(
   match(
     coin,
     .Penny => {
-      printf("Lucky penny!\n");
+      println("Lucky penny!");
       1
     },
     .Nickel => 5,
@@ -276,8 +276,8 @@ write, and a borrow of `v` ends with the arm. An immutable binding keeps its
 known value, so it can still be an array length.
 
 A `mut` place is exclusive while it is live: the arm reads, writes or moves the
-scrutinee only through it (E0911), and `&mut` needs a writable place (an `imm`
-binding is E0908, a temporary is an error). Inside an `io.async` body a place
+scrutinee only through it (E0911), and `&mut` needs a writable place (a binding
+declared without `mut` is E0917, a temporary is an error). Inside an `io.async` body a place
 lives across an `await`, unless its scrutinee passes through a reference cell
 or a module-level place: another task could reach that place while this one is
 suspended (E0911, the rule for local borrows).
