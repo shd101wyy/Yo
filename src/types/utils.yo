@@ -44,7 +44,7 @@ pragma(Pragma.AllowUnsafe);
 (mut(g_future_origins_exist) : bool) = false;
 /// Capture-list borrow entries by capture-struct id (`register_capture_borrows`).
 (g_capture_borrows : RefCell(HashMap(String, ArrayList(CaptureBorrow)))) = RefCell(HashMap(String, ArrayList(CaptureBorrow))).new(HashMap(String, ArrayList(CaptureBorrow)).new());
-{ TYPE_WALK_MAX_DEPTH, TypeValue, TypeValueNode, FuncMeta, no_labels, t_refine_inner, no_types, SharedList, shared_list, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_borrow, fn_result_is_ref, t_origin_spelled_names, is_maybe_sized_kind, is_static_origin, fn_param_slots, is_origin_kind, t_static_str_ref, t_origin_elided } :: import("./definitions.yo");
+{ origin_argument_mark, TYPE_WALK_MAX_DEPTH, TypeValue, TypeValueNode, FuncMeta, no_labels, t_refine_inner, no_types, SharedList, shared_list, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_borrow, fn_result_is_ref, t_origin_spelled_names, is_maybe_sized_kind, is_static_origin, fn_param_slots, is_origin_kind, t_static_str_ref, t_origin_elided } :: import("./definitions.yo");
 { type_intern_key } :: import("./intern.yo");
 { type_to_string, type_to_string_for_message, type_display_name } :: import("./string.yo");
 { type_value_tag, resolve_enum_shell, resolve_struct_shell, enum_phantom_positions } :: import("./creators.yo");
@@ -1443,6 +1443,11 @@ _any_hidden_origin :: (fn(ts : &SharedList(TypeValue), args : &SharedList(TypeVa
   });
   false
 });
+/// The origin `o` of a field's type was left to elision by the definition: it
+/// is elided and stands for no type argument's (`t_origin_of_argument`).
+_origin_is_hidden :: (fn(o : &TypeValue, ensures(!r || match(o, Rc(.OriginSet(_, elided)) => elided.*, _ => false))) -> (r : bool))(
+  match(o, Rc(.OriginSet(_, elided)) => elided.*, _ => false) && origin_argument_mark(o).is_none()
+);
 /// `ty`, a field type of a nominal whose type arguments are `args`, carries
 /// an origin that is not one of `args`'.
 _field_hidden_origin :: (fn(ty : &TypeValue, args : &SharedList(TypeValue), seen : &mut ArrayList(String), depth : u32) -> bool)({
@@ -1458,8 +1463,8 @@ _field_hidden_origin :: (fn(ty : &TypeValue, args : &SharedList(TypeValue), seen
   });
   match(
     ty,
-    Rc(.Reference(fh_p, _, fh_o)) => (match(fh_o, Rc(.OriginSet(_, fh_el)) => fh_el.*, _ => false) || _field_hidden_origin(&fh_p.*, args, seen, depth + u32(1))),
-    Rc(.OriginSet(_, fh_el2)) => fh_el2.*,
+    Rc(.Reference(fh_p, _, fh_o)) => (_origin_is_hidden(&fh_o.*) || _field_hidden_origin(&fh_p.*, args, seen, depth + u32(1))),
+    Rc(.OriginSet(_, _)) => _origin_is_hidden(ty),
     Rc(.ValueSlot(fh_vs)) => _field_hidden_origin(&fh_vs.*, args, seen, depth + u32(1)),
     Rc(.Pointer(fh_in)) => _field_hidden_origin(&fh_in.*, args, seen, depth + u32(1)),
     Rc(.SliceT(fh_el3)) => _field_hidden_origin(&fh_el3.*, args, seen, depth + u32(1)),
