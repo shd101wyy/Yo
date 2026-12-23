@@ -18,6 +18,15 @@ called as `mk(ry)` with `ry : &String` reports
 error[E0923]: Cannot return a value holding `v`: the result is declared `Option(T)`, whose origin does not name `v`, and a result points only into the places its origin lists (decision 43, plans/backlog/REFERENCES_AND_ORIGINS.md O3).
 ```
 
+The same error answers a call's result, with no `Option` (2026-12-23):
+
+```yo
+idf :: (fn(generic(T : Type), v : T) -> T)(v);
+go :: (fn(generic(E : Type), x : E, where(E <: Clone)) -> E)(idf(x).clone());
+```
+
+called as `go(&a)` with `a : i32`: "Cannot return a value holding `x`: the result is declared `(&i32)`, whose origin does not name `x`".
+
 ## Root cause (not yet traced)
 
 `return_check` (`src/evaluator/utils.yo`) reads the result's origin from the declared `Option(T)`, which spells none, and roots the returned value at the parameter `v`. A by-value parameter whose type is a reference holds the place its caller lent, not `v`'s own storage: the origin of `v`'s value is the origin of the parameter's TYPE (Q1's by-value elision, VERDICTS-23 R3), which an elided result origin should list.

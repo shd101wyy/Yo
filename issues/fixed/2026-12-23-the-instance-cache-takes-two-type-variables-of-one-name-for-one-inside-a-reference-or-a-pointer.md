@@ -1,6 +1,8 @@
 # The instance cache takes two type variables of one name for one inside a reference or a pointer
 
-**Severity:** S3. Latent: no wrong program is known. Four that lend a `T` held behind such an instance (`Option(&(T, p))`, `?*T`) print the right numbers on v0.2.92. It did break a lane that trusted the variables of a specialization (`VERDICTS-127` rule R's prototype): the function's own `T` was a different variable from the one its body was bound to.
+**Severity:** S3. Latent on v0.2.92: no wrong program is known there. Four that lend a `T` held behind such an instance (`Option(&(T, p))`, `?*T`) print the right numbers.
+
+**Status:** fixed with `VERDICTS-127` rule R, which could not be right without it. Rule R binds the bounds of a function to the function's own variable, and the elements of its `xs : ArrayList(F)` were typed by the variable of the first function of the program that wrote `ArrayList(F)`. The bounds were not found there, so a missing method of an element was not reported (E0634), and `b := xs(i).clone(); b.rd()` at `F = &Foo` ran `impl(Foo, Rd)`. Tests: `tests/impl-ref.test.yo` ("a field, an element and a call result typed F …", whose other functions name their parameter `F` too), `tests/cli-cases/check-reports-e0634-beside-another-functions-parameter-of-the-same-name`.
 
 Found 2026-12-23.
 
@@ -28,4 +30,4 @@ export(ix);
 
 ## Fix
 
-Compare the variables inside a structural type by id too. The risk is the reverse error: one type split into two instances where two copies of one variable carry different ids. So the change is measured by the number of type instances on `check ./src` before and after, and it lands apart from rule R.
+`_ctfe_type_variables_differ` (`src/evaluator/calls/comptime-fn.yo`): two arguments that mention different unresolved type variables, compared by id in the order they occur, are not the same instantiation. The risk is the reverse error, one type split into two instances because two copies of one variable carry different ids. @@INSTANCES@@

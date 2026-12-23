@@ -132,7 +132,8 @@ pragma(Pragma.AllowUnsafe);
   reference_impl_method_noted,
   reference_blanket_method_noted,
   note_rprobe_call,
-  rprobe_stats_on
+  rprobe_stats_on,
+  enclosing_instance
 } :: import("../context.yo");
 { is_pointer_type, is_dyn_type, is_type_hierarchy_type, is_type_parameter_type, is_comptime_string_type, is_comptime_int_type, is_comptime_float_type, is_some_type, is_array_type, is_function_type, is_function_type_generic, is_comptime_list_type, is_fn_trait_type, is_unit_type, is_primitive_type, is_type_0, is_type_kind, type_decl_module, is_module_type, is_cell_primitive_type, is_counted_handle_type, is_str_reference_type, is_unsized_str_type, str_reference_pointee, unique_box_payload_type } :: import("../../types/guards.yo");
 { convert_comptime_type_to_runtime_type, convert_comptime_type_to_runtime_type_with_expected, get_value_of_some_type_from_env } :: import("../../types/env-lookup.yo");
@@ -267,6 +268,14 @@ _SaiMemo :: struct(epoch : u64, arg_keys : ArrayList(Option(String)), receiver :
 _bound_method_site :: (fn(method_tok : &Token) -> String)(
   `${method_tok.*.*.module_path.*}:${method_tok.*.*.row.to_string()}:${method_tok.*.*.column.to_string()}`
 );
+/// The key of a receiver in `g_type_parameter_receivers`: the call's site, the
+/// method and the receiver's own position. The calls a template string lowers to
+/// (`"".formatter()`, `v.fmt(…)` for each `${v}`) all stand at its opening
+/// backtick.
+_type_parameter_site :: (fn(method_tok : &Token, receiver : &AstExpr) -> String)({
+  recv_tok := ast_expr_token(receiver);
+  `${_bound_method_site(method_tok)}:${method_tok.*.*.value.*}@${recv_tok.*.*.row.to_string()}:${recv_tok.*.*.column.to_string()}`
+});
 /// A receiver whose type is a type parameter, or a reference to one.
 _is_type_parameter_receiver :: (fn(t : &TypeValue) -> bool)({
   (cur : TypeValue) = Rc.clone(t);
@@ -311,8 +320,8 @@ _bound_method_site_traits :: (fn(site : &String) -> ArrayList(String))(
 /// body a receiver whose type is the parameter `F` resolves a method at
 /// `Self = F`, at every instantiation, `F = &U` included. A specialization
 /// sees the receiver concrete, so the body's check with the parameters
-/// abstract records, per call site (keyed like `g_bound_method_sites`), which
-/// parameter types the receiver.
+/// abstract records, per receiver (`_type_parameter_site`), which parameter types
+/// it.
 ///
 /// - `depth`: how many references the receiver's own type has above `F`:
 ///   `v : F` is 0, `f : &F` 1.
@@ -372,6 +381,10 @@ TypeParameterSelf :: enum(
 /// of `rec`, now concrete: `own_ty`, the receiver's own type, with the recorded
 /// references taken off, which is what the parameter is bound to (`bound_ty`,
 /// `.None` when no binding of it is in reach).
+///
+/// A `&` match binds a payload that is itself a reference as that reference
+/// (`match(&x, .Some(q) => q.m(), …)` with `x : Option(F)`): `q : &F` in the body
+/// is an `F` at `F = &U`, one reference fewer than recorded.
 type_parameter_self_of :: (
   fn(
     rec : &TypeParameterReceiver,
@@ -388,6 +401,9 @@ type_parameter_self_of :: (
   });
   if(_is_type_parameter_receiver(&cur), {
     return(TypeParameterSelf.NotAParameter);
+  });
+  if((rec.depth == usize(1)) && !_is_type_parameter_receiver(own_ty) && match(bound_ty, .Some(bt) => (t_slot_is_borrow(bt) && (type_key(bt) == type_key(&resolve_cell_chain(own_ty)))), .None => false), {
+    return(TypeParameterSelf.Is(self_ty : Rc.clone(own_ty)));
   });
   agrees := ((i == rec.depth) && match(bound_ty, .Some(bt) => (type_key(bt) == type_key(&resolve_cell_chain(&cur))), .None => true));
   cond(
@@ -1581,7 +1597,7 @@ _clone_copies_the_reference :: (
     receiver_type : &TypeValue,
     env : &Environment,
     ensures({
-      (ccr_site : String) = _bound_method_site(method_tok);
+      (ccr_site : String) = _type_parameter_site(method_tok, receiver);
       !r || _is_shared_reference_type(receiver_type) || g_type_parameter_receivers.with({ ccr_key : ccr_site.clone() }(m) => m.get(&ccr_key).is_some())
     })
   ) -> (r : bool)
@@ -1589,7 +1605,7 @@ _clone_copies_the_reference :: (
   own := _receiver_own_reference_type(callee_id, receiver, receiver_type, env);
   own_ty := _receiver_type_above_parameter(callee_id, receiver, receiver_type, env);
   match(
-    _type_parameter_self(&_bound_method_site(method_tok), &own_ty, env),
+    _type_parameter_self(&_type_parameter_site(method_tok, receiver), &own_ty, env),
     .Is(tps) => _is_shared_reference_type(&tps),
     _ => (
       _is_shared_reference_type(receiver_type) && (
@@ -2428,18 +2444,24 @@ _find_receiver_method_of :: (
     // `clone` on an `F = &U` that no impl answers is `&U`'s own, the copy
     // (the miss path below).
     tp_own := _receiver_type_above_parameter(callee_id, &receiver_expr_r, &receiver_type, env);
+    tp_site := _type_parameter_site(&method_tok, &receiver_expr);
     if(recv_is_type_param, {
       match(
         _type_parameter_receiver_of(&tp_own, env),
         .Some(tp_rec) => {
-          tp_site := bound_site.clone();
-          g_type_parameter_receivers.with_mut({ tp_site, tp_rec }(m) => m.insert(tp_site.clone(), tp_rec.clone()));
+          // The body's own check says which parameter types the receiver. An
+          // instance whose argument is a caller's parameter (`_hash` at
+          // `Q := K`) sees the caller's `K` here.
+          in_instance := (enclosing_instance(ctx).len() > usize(0));
+          g_type_parameter_receivers.with_mut({ tp_site, tp_rec, in_instance }(m) => if(!in_instance || m.get(&tp_site).is_none(), {
+            m.insert(tp_site.clone(), tp_rec.clone());
+          }));
         },
         .None => ()
       );
     }, {
       match(
-        _type_parameter_self(&bound_site, &tp_own, env),
+        _type_parameter_self(&tp_site, &tp_own, env),
         .Is(tp_ty) => {
           tp_self = Option(TypeValue).Some(tp_ty);
         },

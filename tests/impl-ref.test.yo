@@ -915,6 +915,79 @@ pt_clones :: (fn(generic(F : Type), xs : ArrayList(F), v : F, where(F <: (_PtRd,
   c := pt_same(h.v.clone()).clone();
   a.rd() + b.rd() + c.rd()
 });
+pt_arm :: (fn(generic(F : Type), x : Option(F), where(F <: _PtRd)) -> i32)(match(x, .Some(q) => q.rd(), .None => i32(0)));
+pt_ref_arm :: (fn(generic(F : Type), x : Option(F), where(F <: _PtRd)) -> i32)(match(&x, .Some(q) => q.rd(), .None => i32(0)));
+pt_ref_part :: (fn(generic(F : Type), x : _PtHold(F), where(F <: _PtRd)) -> i32)(
+  match(&x, { v : q } => q.rd())
+);
+pt_arm_clone :: (fn(generic(F : Type), x : Option(F), d : F, where(F <: Clone)) -> F)(match(x, .Some(q) => q.clone(), .None => d));
+pt_ref_arm_clone :: (fn(generic(F : Type), x : Option(F), d : F, where(F <: Clone)) -> F)(match(&x, .Some(q) => q.clone(), .None => d));
+pt_block_clone :: (fn(generic(F : Type), x : Option(F), d : F, where(F <: Clone)) -> F)(
+  match(
+    x,
+    .Some(q) => {
+      z := q.clone();
+      z
+    },
+    .None => d
+  )
+);
+pt_arg_clone :: (fn(generic(F : Type), x : Option(F), d : F, where(F <: Clone)) -> F)(match(x, .Some(q) => pt_same(q.clone()), .None => d));
+pt_ret_clone :: (fn(generic(F : Type), x : Option(F), d : F, where(F <: Clone)) -> F)({
+  match(
+    x,
+    .Some(q) => {
+      return(q.clone());
+    },
+    .None => ()
+  );
+  d
+});
+// A body checked again for a caller's parameter: `inner` is `mid`'s at `Q := K`,
+// and `Q` and `K` are then two types.
+_PtBag :: (fn(comptime(K) : Type) -> comptime(Type))(struct(k : K));
+impl(
+  generic(K : Type),
+  where(K <: _PtRd),
+  _PtBag(K),
+  inner : (fn(generic(Q : Type), self : &Self, q : &Q, where(Q <: _PtRd)) -> i32)(q.rd()),
+  mid : (fn(self : &Self) -> i32)(self.inner(&self.k))
+);
+test("a receiver typed by a method's own parameter keeps it where a caller passes its own", {
+  a := _PtFoo(n : i32(1));
+  r := &a;
+  owned := _PtBag(_PtFoo)(k : a.clone());
+  held := _PtBag(&_PtFoo)(k : &a);
+  assert(owned.mid() == i32(1), "K = _PtFoo, Q = K");
+  assert(held.mid() == i32(100), "K = &_PtFoo, Q = K");
+  assert(owned.inner(&r) == i32(100), "K = _PtFoo, Q = &_PtFoo");
+  assert(held.inner(&a) == i32(1), "K = &_PtFoo, Q = _PtFoo");
+});
+// The calls of one template string stand at one position.
+pt_tpl :: (fn(generic(F : Type, G : Type), v : F, n : i32, w : G, where(F <: Display, G <: Display)) -> String)(`a${v}b${n}c${w}`);
+test("a template string's parts typed by parameters are each their own", {
+  s := String.from("x");
+  assert(pt_tpl(i32(1), i32(2), s.clone()) == "a1b2cx", "F = i32, G = String");
+  assert(pt_tpl(s.clone(), i32(2), i32(1)) == "axb2c1", "F = String, G = i32");
+  assert(pt_tpl(&s, i32(2), true) == "axb2ctrue", "F = &String, G = bool");
+});
+test("a match arm's binding typed F calls F's method and clones as F", {
+  a := _PtFoo(n : i32(1));
+  b := _PtFoo(n : i32(2));
+  assert(pt_arm(Option(&_PtFoo).Some(&a)) == i32(100), "x : Option(F), F = &_PtFoo");
+  assert(pt_ref_arm(Option(&_PtFoo).Some(&a)) == i32(100), "match(&x, …), F = &_PtFoo");
+  assert(pt_ref_part(_PtHold(&_PtFoo)(v : &a)) == i32(100), "a record pattern's part, F = &_PtFoo");
+  assert(pt_arm(Option(_PtFoo).Some(a.clone())) == i32(1), "x : Option(F), F = _PtFoo");
+  assert(pt_ref_arm(Option(_PtFoo).Some(a.clone())) == i32(1), "match(&x, …), F = _PtFoo");
+  assert(pt_ref_part(_PtHold(_PtFoo)(v : a.clone())) == i32(1), "a record pattern's part, F = _PtFoo");
+  r1 := pt_arm_clone(Option(&_PtFoo).Some(&a), &b);
+  r2 := pt_ref_arm_clone(Option(&_PtFoo).Some(&a), &b);
+  r3 := pt_block_clone(Option(&_PtFoo).Some(&a), &b);
+  r4 := pt_arg_clone(Option(&_PtFoo).Some(&a), &b);
+  r5 := pt_ret_clone(Option(&_PtFoo).Some(&a), &b);
+  assert((r1.n + r2.n + r3.n + (r4.n + r5.n)) == i32(5), "each clone is the reference to a");
+  assert(pt_arm_clone(Option(_PtFoo).Some(a.clone()), b.clone()).n == i32(1), "F = _PtFoo clones the _PtFoo");
+});
 test("a field, an element and a call result typed F call F's method and are lent as written", {
   a := _PtFoo(n : i32(1));
   h := _PtHold(&_PtFoo)(v : &a);

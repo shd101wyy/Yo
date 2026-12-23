@@ -110,7 +110,7 @@
 { FunctionGenerationContext, enter_initializer, leave_initializer } :: import("../functions/context.yo");
 { set_generate_expr_fn, _call_generate_expr, call_projection_mode, index_receiver_code, shared_reference_deref_pointee } :: import("./dispatch.yo");
 { is_builtin_yo_inline_function, codegen_fatal_expr } :: import("../constants.yo");
-{ generate_atom } :: import("./atom.yo");
+{ generate_atom, atom_reads_through_its_reference } :: import("./atom.yo");
 { generate_yo_drop_in_place, generate_yo_decr_rc, generate_yo_incr_rc, generate_yo_rc_forget_payload, generate_yo_decr_rc_atomic, generate_yo_incr_rc_atomic, generate_yo_dyn_drop, generate_drop, generate_yo_drop_array_element, generate_yo_drop_tuple_element, generate_yo_sometype_drop } :: import("./rc-fns.yo");
 { generate_panic } :: import("./panic.yo");
 { generate_asm, generate_global_asm } :: import("./asm.yo");
@@ -942,11 +942,16 @@ _generate_comptime_binding :: (fn(expr : &AstExpr, indent : &String, context : &
   String.new()
 });
 /// Whether a call of type `ty`, lowered to `lowered`, is the reference that a
-/// field holds (`x.v.clone()` with `x.v : F` at `F = &U`). The field reads as
-/// the place it refers to (`generate_field_access`), so the call's code is that
-/// place's address.
-_lowers_to_held_reference :: (fn(ty : &TypeValue, lowered : &AstExpr, context : &FunctionGenerationContext, ensures(!r || (t_slot_is_borrow(ty) && !ast_expr_is_atom(lowered)))) -> (r : bool))(
-  t_slot_is_borrow(ty) && type_is_sized(&t_slot_pointee(ty)) && ast_expr_is_fn_call_of(lowered, BF_DOT, Option(usize).Some(usize(2))) && match(context.base.get_expr_info(lowered), .Some(li) => !t_slot_is_borrow(&li.ty()), .None => false)
+/// field or a reference binding holds (`x.v.clone()` with `x.v : F` at
+/// `F = &U`, `q.clone()` for the binding of an `Option(&U)` payload). Each reads
+/// as the place it refers to (`generate_field_access`, `(*q)`), so the call's
+/// code is that place's address.
+_lowers_to_held_reference :: (fn(ty : &TypeValue, lowered : &AstExpr, context : &FunctionGenerationContext, ensures(!r || t_slot_is_borrow(ty))) -> (r : bool))(
+  t_slot_is_borrow(ty) && type_is_sized(&t_slot_pointee(ty)) && cond(
+    ast_expr_is_atom(lowered) => atom_reads_through_its_reference(lowered, ty, context),
+    ast_expr_is_fn_call_of(lowered, BF_DOT, Option(usize).Some(usize(2))) => match(context.base.get_expr_info(lowered), .Some(li) => !t_slot_is_borrow(&li.ty()), .None => false),
+    true => false
+  )
 );
 generate_func_call :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
   // The unit value `()` is a 0-arg BK_TUPLE call (parser make_unit_call). The
