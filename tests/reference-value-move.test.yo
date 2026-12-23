@@ -1,0 +1,241 @@
+// `.*` on a reference VALUE (a call's result, a binding of one, the referent
+// of a `&&T`, `try(e)`) names the referent, which stays with its owner: a
+// by-value use of a move-only referent is E0901 in every position, a `Copy`
+// referent is copied, and `.*.clone()` is the explicit copy
+// (issues/fixed/2026-12-23-a-deref-of-a-reference-value-moves-the-referent-out-of-its-owner.md).
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ yield_now } :: import("std/async/waker");
+_pick :: (fn(s : &String) -> Option(&String))(.Some(s));
+_pick_mut :: (fn(s : &mut String) -> Option(&mut(String, s)))(.Some(s));
+_Holder :: struct(s : String);
+_NewT :: newtype(s : String);
+_Either :: enum(A(s : String), B);
+_pick_either :: (fn(e : &_Either) -> Option(&_Either))(.Some(e));
+_eat :: (fn(s : String) -> usize)(s.len());
+_gen_eat :: (fn(generic(T : Type), v : T) -> unit)({
+  _ := v;
+});
+_Consume :: trait(consume : (fn(self : Self) -> usize));
+impl(String, _Consume(consume : (fn(self : Self) -> usize)(self.len())));
+test("a reference value's referent is not moved into a binding", {
+  y := String.from("hello");
+  o := _pick(&y);
+  comptime_expect_error({
+    c := o.unwrap().*;
+  }, "cannot copy");
+  comptime_expect_error({
+    (c : String) = o.unwrap().*;
+  }, "cannot copy");
+  k := o.unwrap();
+  comptime_expect_error({
+    c := k.*;
+  }, "cannot copy");
+  mut(d) := String.new();
+  comptime_expect_error(d = k.*, "cannot copy");
+  comptime_expect_error(d = o.unwrap().*, "cannot copy");
+  r := &y;
+  rr := &r;
+  comptime_expect_error({
+    c := rr.*.*;
+  }, "cannot copy");
+  comptime_expect_error({
+    c := UnsafeCell(&String).new(&y).into_inner().*;
+  }, "cannot copy");
+  mut(xs) := ArrayList(String).new();
+  xs.push(String.from("a"));
+  comptime_expect_error({
+    c := xs.get(usize(0)).unwrap().*;
+  }, "cannot copy");
+  mut(rs) := ArrayList(&String).new();
+  rs.push(&y);
+  comptime_expect_error({
+    c := rs.get(usize(0)).unwrap().*.*;
+  }, "cannot copy");
+  a := Array(&String, usize(1))(r);
+  comptime_expect_error({
+    c := a(usize(0)).*;
+  }, "cannot copy");
+  assert(d.is_empty() && (y == "hello"), "nothing moved");
+});
+test("nor into a by-value parameter or receiver", {
+  y := String.from("hello");
+  o := _pick(&y);
+  k := o.unwrap();
+  comptime_expect_error(_eat(o.unwrap().*), "cannot copy");
+  comptime_expect_error(_eat(k.*), "cannot copy");
+  comptime_expect_error(_gen_eat(o.unwrap().*), "cannot copy");
+  comptime_expect_error(_gen_eat(k.*), "cannot copy");
+  comptime_expect_error(o.unwrap().*.consume(), "cannot copy");
+  comptime_expect_error(k.*.consume(), "cannot copy");
+  mut(xs) := ArrayList(String).new();
+  comptime_expect_error(xs.push(k.*), "cannot copy");
+  assert(xs.is_empty(), "nothing moved");
+});
+test("nor into a field, an element, a payload or a capture", {
+  y := String.from("hello");
+  o := _pick(&y);
+  k := o.unwrap();
+  comptime_expect_error(_Holder(s : o.unwrap().*), "cannot copy");
+  comptime_expect_error(_Holder(s : k.*), "cannot copy");
+  comptime_expect_error(_NewT(k.*), "cannot copy");
+  mut(h) := _Holder(s : String.new());
+  comptime_expect_error(h.s = k.*, "cannot copy");
+  comptime_expect_error((o.unwrap().*, i32(1)), "cannot copy");
+  comptime_expect_error((k.*, i32(1)), "cannot copy");
+  comptime_expect_error(Array(String, usize(1))(k.*), "cannot copy");
+  comptime_expect_error(Option(String).Some(o.unwrap().*), "cannot copy");
+  comptime_expect_error(Option(String).Some(k.*), "cannot copy");
+  comptime_expect_error(Box.new(k.*), "cannot copy");
+  comptime_expect_error({
+    (f : Impl(Fn() -> usize)) = ({ q : k.* }() => q.len());
+  }, "cannot copy");
+  comptime_expect_error({
+    (f : Impl(Fn() -> usize)) = ({ q : o.unwrap().* }() => q.len());
+  }, "cannot copy");
+  assert(h.s.is_empty(), "nothing moved");
+});
+test("nor out of a branch, a block or a loop", {
+  y := String.from("hello");
+  o := _pick(&y);
+  k := o.unwrap();
+  comptime_expect_error({
+    c := if(y.is_empty(), k.*, String.new());
+  }, "cannot copy");
+  comptime_expect_error({
+    c := match(y.len(), usize(1) => o.unwrap().*, _ => String.new());
+  }, "cannot copy");
+  comptime_expect_error({
+    c := { k.* };
+  }, "cannot copy");
+  comptime_expect_error({
+    mut(i) := i32(0);
+    while(i < i32(2), {
+      c := k.*;
+      i = (i + i32(1));
+    });
+  }, "cannot copy");
+  comptime_expect_error({
+    (f : Impl(Fn() -> String)) = (() => k.*);
+  }, "cannot copy");
+  assert(y == "hello", "nothing moved");
+});
+test("a match by value on the referent does not take its payload", {
+  y := _Either.A(s : String.from("hello"));
+  o := _pick_either(&y);
+  k := o.unwrap();
+  comptime_expect_error({
+    c := match(o.unwrap().*, .A(s) => s, .B => String.new());
+  }, "cannot copy");
+  comptime_expect_error({
+    c := match(k.*, .A(s) => s, .B => String.new());
+  }, "cannot copy");
+  n := match(&k.*, .A(s) => s.*.len(), .B => usize(0));
+  m := match(&o.unwrap().*, .A(s) => s.*.len(), .B => usize(0));
+  assert((n + m) == usize(10), "matched in place through `&`");
+  h := _Holder(s : String.from("x"));
+  p := Option(&_Holder).Some(&h).unwrap();
+  comptime_expect_error({
+    { s } := p.*;
+  }, "Cannot destructure");
+  comptime_expect_error({
+    { s } := Option(&_Holder).Some(&h).unwrap().*;
+  }, "Cannot destructure");
+});
+_by_return :: (fn(s : &String) -> String)({
+  comptime_expect_error(
+    {
+      return(_pick(s).unwrap().*);
+    },
+    "cannot copy"
+  );
+  k := _pick(s).unwrap();
+  comptime_expect_error(
+    {
+      return(k.*);
+    },
+    "cannot copy"
+  );
+  k.*.clone()
+});
+_by_try :: (fn(s : &String) -> Option(String))({
+  comptime_expect_error({
+    c := try(_pick(s)).*;
+  }, "cannot copy");
+  comptime_expect_error(_eat(try(_pick(s)).*), "cannot copy");
+  .Some(try(_pick(s)).*.clone())
+});
+_by_try_mut :: (fn(s : &mut String) -> Option(unit))({
+  comptime_expect_error({
+    c := try(_pick_mut(s)).*;
+  }, "cannot copy");
+  try(_pick_mut(s)).*.push_str("!");
+  .Some(())
+});
+_move_generic :: (fn(generic(T : Type), v : &T) -> unit)({
+  g := Option(&T).Some(v);
+  k := g.unwrap();
+  _ := k.*;
+  _gen_eat(g.unwrap().*);
+});
+_clone_generic :: (fn(generic(T : Type), v : &T, where(T <: Clone)) -> T)({
+  g := Option(&T).Some(v);
+  g.unwrap().*.clone()
+});
+test("a return, a `try` and a generic instance judge the referent the same way", {
+  mut(y) := String.from("hello");
+  assert(_by_return(&y) == y, "an explicit copy is returned");
+  assert(_by_try(&y).unwrap() == y, "an explicit copy of a `try`'s referent");
+  _by_try_mut(&mut y);
+  assert(y == "hello!", "the place behind a `try` is written, not a copy of it");
+  _move_generic(&i32(3));
+  comptime_expect_error(_move_generic(&y), "cannot copy");
+  assert(_clone_generic(&y) == y, "a generic body clones");
+});
+test("an async body judges it too", {
+  y := String.from("hello");
+  t := io.async({ y }(io : Io) => {
+    k := _pick(&y).unwrap();
+    comptime_expect_error({
+      c := k.*;
+    }, "cannot copy");
+    comptime_expect_error(_eat(_pick(&y).unwrap().*), "cannot copy");
+    n := k.*.len();
+    io.await(yield_now(io));
+    c := _pick(&y).unwrap().*.clone();
+    assert(c.len() == n, "the clone after the await");
+  });
+  io.await(t);
+});
+_Point :: struct(a : i32, b : i64);
+derive(_Point, Copy, Clone);
+test("a Copy referent is copied, and any referent is read, lent and written in place", {
+  p := _Point(a : i32(1), b : i64(2));
+  o := Option(&_Point).Some(&p);
+  k := o.unwrap();
+  c := k.*;
+  (d : _Point) = o.unwrap().*;
+  { a, b } := k.*;
+  assert((c.a + d.a + a) == i32(3), "copied three ways");
+  assert(b == i64(2), "destructured from a copy");
+  y := String.from("hello");
+  ok := _pick(&y);
+  s := ok.unwrap();
+  assert((s.* == y) && (ok.unwrap().* == y), "operands");
+  assert(String.len(&s.*) == String.len(&ok.unwrap().*), "lent to a parameter");
+  assert((s.*.clone() == y) && (ok.unwrap().*.clone() == y), "explicit copies");
+  r := &y;
+  rr := &r;
+  assert(rr.*.*.clone() == y, "the referent of a reference to a reference");
+  mut(z) := String.from("z");
+  match(
+    _pick_mut(&mut z),
+    .Some(m) => {
+      m.*.push_str("1");
+      m.* = `${m.*}2`;
+    },
+    .None => ()
+  );
+  assert(z == "z12", "written through a `&mut` payload");
+});
