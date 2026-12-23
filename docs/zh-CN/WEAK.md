@@ -78,8 +78,8 @@ Node :: struct(
 
 root := Rc.new(RefCell(Node).new(Node(value : i32(1), parent : Weak(RefCell(Node)).new(), children : ArrayList(Rc(RefCell(Node))).new())));
 leaf := Rc.new(RefCell(Node).new(Node(value : i32(2), parent : Rc.downgrade(&root), children : ArrayList(Rc(RefCell(Node))).new())));
-root.*.with_mut({ leaf }(n) => {
-  n.children.push(leaf);
+root.*.with_mut({ kid : Rc.clone(&leaf) }(n) => {
+  n.children.push(kid);
 });
 parent_value := leaf.*.with(n => match(n.parent.upgrade(), .Some(p) => p.*.with(pn => pn.value), .None => i32(0)));
 assert(parent_value == i32(1), "the leaf reaches its parent");
@@ -90,7 +90,7 @@ assert(parent_value == i32(1), "the leaf reaches its parent");
 ## `Acyclic` 标记
 
 `T <: Acyclic` 表示从 `T` 的值出发，到达不了任何由强边构成的环。值的环上必须有一个共享单元（`Rc` 或
-`Arc`）：经由值或 `Box` 的递归（`Option(Box(Self))`）只构成树，而 `Weak` 或 `ArcWeak`
+`Arc`）：经由值、`Box` 或集合的递归（`Option(Box(Self))`、`ArrayList(Self)`）只构成树，而 `Weak` 或 `ArcWeak`
 边根本不是边。该标记是推导出来的，std 中没有任何地方要求它；
 `where(T <: Acyclic)` 约束是 API 承诺其值不会持有泄漏环的方式。
 
@@ -106,7 +106,6 @@ test("a Weak back edge keeps a type Acyclic", {
 
 `Tree` 只演示推导，并不是可用的树：它的 `parent` 只能指向一个由 `Rc` 持有的根，因为 `Box` 拥有的子节点没有可降级的单元。
 子节点是 `Rc` 句柄的树（如上面的父指针示例）不是 `Acyclic`：它的类型并不阻止子节点的边指回祖先。
-目前经由 `ArrayList` 递归的类型也不是：列表是共享对象，因此列表可以持有一个持有该列表的值。
 
 该标记不能声明。`impl(T, Acyclic())` 是错误，无论是否泛型：与 `Escapable` 一样，该标记就是类型的结构。
 要让一个类型成为 `Acyclic`，就在它的回边上使用 `Weak`。`impl(T, !Acyclic)` 让类型退出该标记。

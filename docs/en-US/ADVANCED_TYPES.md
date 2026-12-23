@@ -242,8 +242,7 @@ GADTs have the **same C representation as regular enums**. All type refinement i
 - Type refinement only applies in `match` expressions, not in `cond`.
 - Every arm is checked under its refinement at definition, even in a `generic` function nothing
   calls: an ill-typed `.BoolVal(b) => i32(7)` arm is an error at `yo check`, because a mismatch
-  between two concrete types cannot be fixed by any instantiation
-  (`issues/fixed/gadt-arm-is-type-checked-only-when-its-index-is-instantiated.md`).
+  between two concrete types cannot be fixed by any instantiation.
 
 Nested patterns work on GADT values like on any enum (`.Wrap(.PairVal(a, true))`), and the
 exhaustiveness filter applies at every level.
