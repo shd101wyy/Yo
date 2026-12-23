@@ -1,0 +1,134 @@
+//! The calls of the LIR builder (plans/backlog/LOWERED_IR.md §14.4, lane
+//! `calls`; `src/evaluator/lir-build/calls.yo`): one program per kind of
+//! callee, each compared with its golden under `tests/lir/dump/calls/`. The
+//! harness is the spine's (`lir-build-spine.test.yo`): the program is
+//! evaluated in this process with every body lowered and kept.
+//!
+//! The programs use only calls and what the spine lowers by itself.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Path } :: import("std/path");
+fs_file :: import("std/fs/file");
+{ println } :: import("std/fmt");
+{ assert } :: import("std/assert");
+{ analyze_document, AnalyzeOutcome } :: import("../../src/lsp/diagnostics.yo");
+{ mm_set_open_document, mm_invalidate_document, resolve_std_path } :: import("../../src/module-manager.yo");
+{ token_position } :: import("../../src/lir/body.yo");
+{ dump_body } :: import("../../src/lir/dump.yo");
+{ LirMode, lir_set_mode, lir_keep_bodies, lir_take_bodies, lir_take_faults } :: import("../../src/evaluator/lir-build/build.yo");
+
+/// What one lowered program left: whether its evaluation was clean, the
+/// dumps of its own bodies in the order they were lowered, how many bodies
+/// those are, and every fault line of the run.
+_Run :: struct(ok : bool, dumps : String, bodies : usize, faults : ArrayList(String));
+
+/// Evaluate `text` as the module `tests/lir/dump/calls/<name>.yo` under
+/// `mode`. The prelude is evaluated first with the knob off: its bodies are
+/// not the program's.
+_lower :: (fn(name : &(str, static), text : &(str, static), mode : LirMode, io : Io) -> _Run)({
+  std_path := resolve_std_path();
+  lir_set_mode(LirMode.Off);
+  warm_path := String.from("tests/lir/dump/calls/warm.yo");
+  warm_text := String.from("warm :: i32(0);\n");
+  mm_set_open_document(warm_path.clone(), warm_text.clone());
+  _i0 := mm_invalidate_document(warm_path.clone());
+  mut(warm) := ArrayList(AnalyzeOutcome).new();
+  _d0 := analyze_document(&warm_path, &warm_text, &std_path, io, &mut warm);
+  path := `tests/lir/dump/calls/${name}.yo`;
+  source := String.from(text);
+  mm_set_open_document(path.clone(), source.clone());
+  _i1 := mm_invalidate_document(path.clone());
+  _b0 := lir_take_bodies();
+  _f0 := lir_take_faults();
+  lir_keep_bodies(true);
+  lir_set_mode(mode);
+  mut(out) := ArrayList(AnalyzeOutcome).new();
+  _d1 := analyze_document(&path, &source, &std_path, io, &mut out);
+  lir_set_mode(LirMode.Off);
+  lir_keep_bodies(false);
+  bodies := lir_take_bodies();
+  mut(dumps) := String.new();
+  (mut(n) : usize) = usize(0);
+  (mut(i) : usize) = usize(0);
+  while(i < bodies.len(), i = (i + usize(1)), {
+    if(token_position(&bodies(i).key.at).find(&path).is_some(), {
+      dumps.push_str(dump_body(&bodies(i)).as_str());
+      n = (n + usize(1));
+    });
+  });
+  _Run(ok : match(out.get(usize(0)).cloned(), .Some(oc) => oc.ok, .None => false), dumps : dumps, bodies : n, faults : lir_take_faults())
+});
+/// Print the fault lines of a run and say whether it had none.
+_no_fault :: (fn(run : &_Run) -> bool)({
+  (mut(i) : usize) = usize(0);
+  while(i < run.faults.len(), i = (i + usize(1)), {
+    println(&run.faults(i));
+  });
+  run.faults.is_empty()
+});
+/// Compare the dumps of a run with `tests/lir/dump/calls/<name>.lir`.
+_matches_golden :: (fn(name : &(str, static), run : &_Run, io : Io) -> bool)({
+  golden_path := `tests/lir/dump/calls/${name}.lir`;
+  golden := io.await(fs_file.read_to_string(Path.new(golden_path.as_str()), io)).unwrap_or(String.new());
+  if(run.dumps != golden, {
+    println(`---- the dumps of ${name} (${run.bodies} bodies) ----`);
+    println(&run.dumps);
+    println("---- end ----");
+  });
+  run.dumps == golden
+});
+
+/// A call, two operands, a default evaluated in the caller, a lent place, a two-phase `&mut`, a result that is a reference.
+_FUNCTIONS :: "Pair :: struct(a : i32, b : i32);\nadd :: (fn(a : i32, b : i32) -> i32)({\n  b\n});\nscaled :: (fn(a : i32, (by : i32) ?= i32(3)) -> i32)({\n  by\n});\nfirst :: (fn(p : &Pair) -> &i32)({\n  &p.a\n});\nswap :: (fn(p : &mut Pair, n : i32) -> &mut i32)({\n  &mut p.b\n});\ncall_add :: (fn(x : i32) -> i32)({\n  add(x, i32(2))\n});\nnested :: (fn(x : i32) -> i32)({\n  add(add(x, i32(1)), x)\n});\nwith_default :: (fn(x : i32) -> i32)({\n  scaled(x)\n});\nlent :: (fn(p : Pair) -> i32)({\n  first(&p).*\n});\nhanded :: (fn(p : &Pair) -> &i32)({\n  first(p)\n});\ntwo_phase :: (fn(p : &mut Pair, x : i32) -> i32)({\n  swap(p, add(x, x)).*\n});\nagain :: (fn(x : i32) -> i32)({\n  recur(x)\n});\n";
+/// A callee that is itself a call runs before its arguments, and an operand is settled before a later one that lowers to a statement.
+_ORDER :: "id :: (fn(x : i32) -> i32)({\n  x\n});\nadd :: (fn(a : i32, b : i32) -> i32)({\n  b\n});\nget :: (fn(n : i32) -> (fn(x : i32) -> i32))({\n  id\n});\ncallee_first :: (fn(n : i32) -> i32)({\n  get(n)(id(n))\n});\nsettled :: (fn(n : i32) -> i32)({\n  add(n, id(n))\n});\n";
+/// A receiver lent as its `self` slot says, a by-value receiver, a static method, an operator of a user type.
+_METHODS :: "Counter :: struct(n : i32);\nimpl(\n  Counter,\n  peek : (fn(self : &Self) -> i32)({\n    self.n\n  }),\n  slot : (fn(self : &mut Self) -> &mut i32)({\n    &mut self.n\n  }),\n  into : (fn(self : Self) -> i32)({\n    self.n\n  })\n);\nimpl(Counter, Add(Counter)(Output : Counter, (+) : (fn(lhs : Self, rhs : Counter) -> Self)({\n  rhs\n})));\npeeked :: (fn(c : Counter) -> i32)({\n  c.peek()\n});\nthrough :: (fn(c : &Counter) -> i32)({\n  c.peek()\n});\nslotted :: (fn(c : &mut Counter) -> i32)({\n  c.slot().*\n});\nconsumed :: (fn(c : Counter) -> i32)({\n  c.into()\n});\nsum :: (fn(a : Counter, b : Counter) -> Counter)({\n  a + b\n});\n";
+/// A function value, an `Fn` closure lent, an `FnMut` closure lent two-phase, an `FnOnce` closure.
+_VALUES :: "through_value :: (fn(f : (fn(x : i32) -> i32), n : i32) -> i32)({\n  f(n)\n});\nshared :: (fn(f : &Impl(Fn(x : i32) -> i32), n : i32) -> i32)({\n  f(n)\n});\nexclusive :: (fn(f : &mut Impl(FnMut(x : i32) -> i32), n : i32) -> i32)({\n  f(n)\n});\nonce :: (fn(f : Impl(FnOnce(x : i32) -> i32), n : i32) -> i32)({\n  f(n)\n});\nuse_all :: (fn(n : i32) -> i32)({\n  through_value((x) => x, n)\n});\n";
+/// A method through a `Dyn`'s vtable, `&` and `&mut`, and a `Box(Dyn(Fn(...)))`.
+_DYNS :: "Shape :: trait(\n  area : (fn(self : &Self, scale : i32) -> i32),\n  grow : (fn(self : &mut Self, by : i32) -> i32)\n);\narea_of :: (fn(s : &Dyn(Shape), k : i32) -> i32)({\n  s.area(k)\n});\ngrow_it :: (fn(s : &mut Dyn(Shape), k : i32) -> i32)({\n  s.grow(k)\n});\nboxed :: (fn(f : &Box(Dyn(Fn(x : i32) -> i32)), n : i32) -> i32)({\n  f(n)\n});\n";
+/// A read and a borrow through `Index`, on a list.
+_INDEX :: "{ ArrayList } :: import(\"std/collections/array-list\");\nread_at :: (fn(xs : &ArrayList(i32), i : usize) -> i32)({\n  xs(i)\n});\nlend_at :: (fn(xs : &ArrayList(i32), i : usize) -> &i32)({\n  &xs(i)\n});\n";
+
+test("lir build, calls: a call, two operands, a default evaluated in the caller, a lent place, a two-phase `&mut`, a result that is a reference", {
+  run := _lower("functions", _FUNCTIONS, LirMode.All, io);
+  assert(run.ok, "the program has a diagnostic");
+  assert(_no_fault(&run), "a body was refused");
+  assert(run.bodies == usize(11), "a body of the program was not lowered");
+  assert(_matches_golden("functions", &run, io), "the dumps differ from tests/lir/dump/calls/functions.lir");
+});
+test("lir build, calls: a callee that is itself a call runs before its arguments, and an operand is settled before a later one that lowers to a statement", {
+  run := _lower("order", _ORDER, LirMode.All, io);
+  assert(run.ok, "the program has a diagnostic");
+  assert(_no_fault(&run), "a body was refused");
+  assert(run.bodies == usize(5), "a body of the program was not lowered");
+  assert(_matches_golden("order", &run, io), "the dumps differ from tests/lir/dump/calls/order.lir");
+});
+test("lir build, calls: a receiver lent as its `self` slot says, a by-value receiver, a static method, an operator of a user type", {
+  run := _lower("methods", _METHODS, LirMode.All, io);
+  assert(run.ok, "the program has a diagnostic");
+  assert(_no_fault(&run), "a body was refused");
+  assert(run.bodies == usize(9), "a body of the program was not lowered");
+  assert(_matches_golden("methods", &run, io), "the dumps differ from tests/lir/dump/calls/methods.lir");
+});
+test("lir build, calls: a function value, an `Fn` closure lent, an `FnMut` closure lent two-phase, an `FnOnce` closure", {
+  run := _lower("values", _VALUES, LirMode.All, io);
+  assert(run.ok, "the program has a diagnostic");
+  assert(_no_fault(&run), "a body was refused");
+  assert(_matches_golden("values", &run, io), "the dumps differ from tests/lir/dump/calls/values.lir");
+});
+test("lir build, calls: a method through a `Dyn`'s vtable, `&` and `&mut`, and a `Box(Dyn(Fn(...)))`", {
+  run := _lower("dyns", _DYNS, LirMode.All, io);
+  assert(run.ok, "the program has a diagnostic");
+  assert(_no_fault(&run), "a body was refused");
+  assert(run.bodies == usize(3), "a body of the program was not lowered");
+  assert(_matches_golden("dyns", &run, io), "the dumps differ from tests/lir/dump/calls/dyns.lir");
+});
+test("lir build, calls: a read and a borrow through `Index`, on a list", {
+  run := _lower("index", _INDEX, LirMode.All, io);
+  assert(run.ok, "the program has a diagnostic");
+  assert(_no_fault(&run), "a body was refused");
+  assert(run.bodies == usize(2), "a body of the program was not lowered");
+  assert(_matches_golden("index", &run, io), "the dumps differ from tests/lir/dump/calls/index.lir");
+});
