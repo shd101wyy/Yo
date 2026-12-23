@@ -16,7 +16,15 @@ Measured with v0.2.78 (`issues/fixed/2026-11-17-a-crlf-yo-lock-breaks-yo-install
 yo: error: file or directory already exists        # a yo.lock.tmp is left behind
 ```
 
-@@RENAME@@
+Measured again on `windows-latest` and `windows-11-arm` with a compiler that reads the lock correctly: in a project with one
+path dependency and a `yo.lock`, adding a second one to `yo.toml` and running `yo install` gives
+
+```text
+yo: error: file or directory already exists
+```
+
+with rc 1, the old `yo.lock` and a `yo.lock.tmp` beside it. The same steps on Linux print
+"Wrote yo.lock (2 package(s))." The way out is to delete `yo.lock` first.
 
 ## Fix shape
 

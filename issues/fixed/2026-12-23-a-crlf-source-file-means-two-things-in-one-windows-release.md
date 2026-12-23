@@ -18,7 +18,14 @@ main :: (fn() -> unit)(println(`${text().len()} bytes`));
 export(text, main);
 ```
 
-The template is 13 bytes with LF line ends. Measured counts per role and platform: @@ENTRY@@
+The template is 13 bytes with LF line ends. With CR LF line ends:
+
+| v0.2.91 | as the entry of `yo compile` | as an imported module |
+| --- | --- | --- |
+| Windows (`windows-latest` and `windows-11-arm`) | 15 | 13 |
+| Linux | 15 | 15 |
+
+`yo check` on Windows showed its entry without the CR. After the fix the count is 13 in every cell.
 
 ## Root cause
 
