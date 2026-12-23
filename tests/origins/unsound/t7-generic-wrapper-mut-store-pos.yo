@@ -3,7 +3,7 @@
 { String } :: import("std/string");
 { println } :: import("std/fmt");
 X :: struct(s : String);
-H :: struct(r : &Rc(X));
+H :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &(Rc(X), p)));
 W :: (fn(comptime(Y) : Type) -> comptime(Type))(struct(inner : Y));
 put :: (fn(generic(T : Type), w : W(&mut Option(T)), v : T) -> unit)({
   w.inner.* = .Some(v);
@@ -11,10 +11,10 @@ put :: (fn(generic(T : Type), w : W(&mut Option(T)), v : T) -> unit)({
 main :: (fn() -> unit)({
   x := Rc.new(X(s : String.from("x")));
   x2 := Rc.new(X(s : String.from("x2")));
-  mut(slot) := Option(H).Some(H(r : &x));
+  mut(slot) := Option(H((x, x2))).Some(H(x)(r : &x));
   {
     y := Rc.new(X(s : String.from("y")));
-    put(W(&mut Option(H))(inner : &mut slot), H(r : &x2));
+    put(W(&mut Option(H((x, x2))))(inner : &mut slot), H(x2)(r : &x2));
     println(`y ${y.*.s.len().to_string()}`);
   };
   match(slot, .Some(h) => println(`OUT: ${h.r.*.*.s.len().to_string()}`), .None => println("none"));

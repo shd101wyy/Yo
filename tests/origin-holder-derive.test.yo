@@ -40,21 +40,21 @@ test("origin holder derive: a lend beside a later operand is the place's address
 // through `&` it is a `&` reborrow, which cannot fill a `&mut` field (E0908;
 // `derive(Clone)` over such a holder fails the same way)
 // (issues/fixed/2026-11-11-a-mut-reference-field-read-by-value-is-copied-so-two-holders-share-one-exclusive-borrow.md).
-_MutHold :: struct(r : &mut i32, n : i32);
+_MutHold :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &mut(i32, p), n : i32));
 test("origin holder derive: a `&mut` field read into a `&mut` field reborrows it", {
   mut(x) := i32(1);
-  m := _MutHold(r : &mut x, n : i32(0));
-  m2 := _MutHold(r : m.r, n : i32(1));
+  m := _MutHold(x)(r : &mut x, n : i32(0));
+  m2 := _MutHold(x)(r : m.r, n : i32(1));
   m2.r.* = i32(2);
   assert(m.r.* == i32(2), "the reborrow wrote through to `x`");
-  comptime_expect_error(_mh_dup :: (fn(h : &_MutHold) -> _MutHold)(_MutHold(r : h.r, n : h.n)), "a `&T` parameter");
+  comptime_expect_error(_mh_dup :: (fn(generic(p : Origin), h : &_MutHold(p)) -> _MutHold((p, h)))(_MutHold(h)(r : h.r, n : h.n)), "a `&T` parameter");
 });
 // The enum row: a `&mut` payload bound through `&` (the derive's
 // `match(self, …)` over `self : &Self`) is a `&` reborrow, which cannot fill
 // the clone's `&mut` payload either (E0908; the derive itself is the G-B
 // row tests/origins/unsound/match-shared-scrutinee-mut-payload-derive-clone.yo)
 // (issues/fixed/2026-11-13-a-mut-payload-bound-through-a-shared-scrutinee-is-writable.md).
-_MutPick :: enum(One(r : &mut i32), Zero);
+_MutPick :: (fn(comptime(p) : Origin) -> comptime(Type))(enum(One(r : &mut(i32, p)), Zero));
 test("origin holder derive: a `&mut` payload bound through `&` cannot fill a `&mut` payload", {
-  comptime_expect_error(_mp_dup :: (fn(p : &_MutPick) -> _MutPick)(match(p, .One(r) => _MutPick.One(r : r), .Zero => _MutPick.Zero)), "in the `&mut` field `r`");
+  comptime_expect_error(_mp_dup :: (fn(generic(q : Origin), p : &_MutPick(q)) -> _MutPick((q, p)))(match(p, .One(r) => _MutPick(r).One(r : r), .Zero => _MutPick(r).Zero)), "in the `&mut` field `r`");
 });

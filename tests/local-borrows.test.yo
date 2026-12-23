@@ -709,13 +709,13 @@ comptime_expect_error(
 // returned by its name under the return rule, as the same value written as
 // the result is. A reference parameter's places forward; a local's are E0912
 // (issues/fixed/2026-12-16-a-holder-of-a-parameters-lend-cannot-be-returned-by-its-name.md).
-_LbHolder :: struct(r : &mut ArrayList(i32));
-_lb_holder_by_name :: (fn(xs : &mut ArrayList(i32)) -> _LbHolder)({
-  h := _LbHolder(r : &mut xs.*);
+_LbHolder :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &mut(ArrayList(i32), p)));
+_lb_holder_by_name :: (fn(xs : &mut ArrayList(i32)) -> _LbHolder(xs))({
+  h := _LbHolder(xs)(r : &mut xs.*);
   h
 });
-_lb_holder_by_return :: (fn(xs : &mut ArrayList(i32)) -> _LbHolder)({
-  h := _LbHolder(r : &mut xs.*);
+_lb_holder_by_return :: (fn(xs : &mut ArrayList(i32)) -> _LbHolder(xs))({
+  h := _LbHolder(xs)(r : &mut xs.*);
   return(h);
 });
 test("a holder of a parameter's lend is returned by its name", {
@@ -727,9 +727,9 @@ test("a holder of a parameter's lend is returned by its name", {
   assert(xs.len() == usize(2), "both holders wrote the caller's list");
 });
 comptime_expect_error(
-  a_holder_of_a_locals_lend_returned_by_name_rejected :: (fn() -> _LbHolder)({
+  a_holder_of_a_locals_lend_returned_by_name_rejected :: (fn() -> _LbHolder(static))({
     mut(xs) := ArrayList(i32).new();
-    h := _LbHolder(r : &mut xs);
+    h := _LbHolder(xs)(r : &mut xs);
     h
   }),
   "Cannot return a value holding `xs`: the origin names a local of this function"
