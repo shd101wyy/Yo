@@ -25,6 +25,26 @@ error[E1301]: internal compiler error: Failed to transpile part of main's body â
 
 Expected: `1`. The same inside a function that takes the value as `&mut Impl(Iterator(Item := i32))` or as `generic(I : Type)`. It works when the function returns a `gen`, or a type whose impl of the trait is not generic.
 
+## Also a blanket impl beside the type's own member
+
+```yo
+{ println } :: import("std/fmt");
+Num :: trait(get : (fn(self : &Self) -> i32));
+Mark :: trait(mark : (fn(self : &Self) -> i32));
+C :: struct(n : i32);
+impl(C, get : (fn(self : &Self) -> i32)(self.n + i32(1000)));
+impl(C, Mark(mark : (fn(self : &Self) -> i32)(self.n)));
+impl(generic(T : Type), T, where(T <: Mark), Num(get : (fn(self : &Self) -> i32)(self.mark())));
+mk :: (fn() -> Impl(Num))(C(n : i32(1)));
+main :: (fn() -> unit)({
+  c := mk();
+  println(c.get());
+});
+export(main);
+```
+
+Expected: `1`, `Num`'s `get` from the blanket impl. v0.2.92 compiles it and prints `1001`: it ran `C`'s own `get`. Since [the lookup keeps to the bound's traits](fixed/2026-12-23-a-method-on-an-opaque-value-runs-the-types-first-member-of-that-name.md), `C`'s own member is no candidate, so this program ends in the same E1301. Without `C`'s own `get` it was E1301 on v0.2.92 too. The program is valid, so the fix is the lookup of generic impls, not a diagnostic.
+
 ## Root cause
 
 The receiver's method is found through the trait's declaration, which has no body. The call then looks for the concrete type's method (`src/evaluator/calls/function.yo`, the comment "Impl(SomeT)-receiver method call") with `get_type_trait_methods_by_name`, by the type's id. That registry holds the impls written for one type. `ArrayListIntoIter(T)` implements `Iterator` by `impl(generic(T : Type), â€¦)`, which is in the generic-impl registry, so nothing is found, no callee is recorded, and codegen has nothing to call. With a value found there, the call would still need its specialization for `T := i32`.
