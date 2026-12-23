@@ -26,6 +26,8 @@ error[E0923]: Cannot return a value holding `x`: the result is declared `Option(
 
 `x.*` is an `Option(&(i32, q))`, a value: a copy holds what the option holds, `q`, and not the place `x` lends. A member `same : (fn(self : &Self) -> Self)(self.*)` on `Option(&(i32, q))` is refused with the same message. So is a declared holder that is `Copy`, `same : (fn(generic(q : Origin), x : &H(q)) -> H(q))(x.*)`; building it from its field, `H(q)(v : x.v)`, is accepted.
 
+A reference cloned through a generic function meets it too. `dup : fn(generic(F : Type), f : &F, where(F <: Clone)) -> F` with the body `f.clone()` is E0923 in `S(p)(at : dup(&s.at), lo : s.lo)`, where `s.at` is a `&(i32, p)`; at a field `&i32` that names no origin the same call is accepted. This is why the copy of a struct with a reference field in `tests/shape-forms.test.yo` is a function over the elided form.
+
 ## Root cause
 
 Not looked into. The copy is judged as a borrow of the place it was read from.
