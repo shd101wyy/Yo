@@ -550,8 +550,8 @@ _lower_ctor :: (
         return(.Err(lx.unlowered(node)));
       });
       recorded := try(_recorded(lx, node));
-      parts := try(_ctor_parts(lx, node, &labels.*.items, &recorded));
-      _build(lx, node, AggregateKind.Struct, &ty, &parts, &fts.*.items, want)
+      parts := try(_ctor_parts(lx, node, &labels.*.*.items, &recorded));
+      _build(lx, node, AggregateKind.Struct, &ty, &parts, &fts.*.*.items, want)
     },
     Rc(.EnumT({ variant_fields : vfs, variant_field_labels : vls, is_reference_semantics : is_ref })) => {
       if(is_ref.*, {
@@ -565,7 +565,7 @@ _lower_ctor :: (
       _build(lx, node, AggregateKind.Variant(v : v), &ty, &parts, &slots, want)
     },
     Rc(.Array(_, _, _)) => _lower_array(lx, node, want),
-    Rc(.Union(_, labels, fts)) => _lower_union(lx, node, &ty, &labels.*.items, &fts.*.items, want),
+    Rc(.Union(_, labels, fts)) => _lower_union(lx, node, &ty, &labels.*.*.items, &fts.*.*.items, want),
     _ => .Err(lx.unlowered(node))
   )
 });
@@ -577,8 +577,8 @@ _lower_record :: (
   parts := _parts_in_order(try(_recorded(lx, node)));
   match(
     &ty,
-    Rc(.Tuple(_, fts)) => _build(lx, node, AggregateKind.Tuple, &ty, &parts, &fts.*.items, want),
-    Rc(.Struct({ field_types : fts })) => _build(lx, node, AggregateKind.Struct, &ty, &parts, &fts.*.items, want),
+    Rc(.Tuple(_, fts)) => _build(lx, node, AggregateKind.Tuple, &ty, &parts, &fts.*.*.items, want),
+    Rc(.Struct({ field_types : fts })) => _build(lx, node, AggregateKind.Struct, &ty, &parts, &fts.*.*.items, want),
     _ => .Err(lx.fault("aggregate-type", `a tuple or a record is typed \`${type_to_string(&ty)}\``, node))
   )
 });
@@ -739,8 +739,8 @@ _capture_record :: (
   );
   base := match(own, .Some(t) => step_base(&t), .None => return(.Err(lx.fault("capture-record", `the evaluator recorded no capture record for the literal`, node))));
   id := match(&base, Rc(.Struct({ id : sid })) => sid.clone(), _ => return(.Err(lx.fault("capture-record", `the capture record is typed \`${type_to_string(&base)}\``, node))));
-  labels := match(&base, Rc(.Struct({ field_labels : l })) => l.*.items.clone(), _ => ArrayList(String).new());
-  fields := match(&base, Rc(.Struct({ field_types : t })) => t.*.items.clone(), _ => ArrayList(TypeValue).new());
+  labels := match(&base, Rc(.Struct({ field_labels : l })) => l.*.*.items.clone(), _ => ArrayList(String).new());
+  fields := match(&base, Rc(.Struct({ field_types : t })) => t.*.*.items.clone(), _ => ArrayList(TypeValue).new());
   (mut(types) : ArrayList(TypeValue)) = fields.clone();
   mut(held) := ArrayList(Option(Operand)).with_capacity(fields.len());
   mut(is_borrowed) := ArrayList(bool).with_capacity(fields.len());
