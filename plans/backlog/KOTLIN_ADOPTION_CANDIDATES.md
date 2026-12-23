@@ -1,12 +1,14 @@
 # What to take from Kotlin: adoption candidates checked against the tree
 
+> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** Nothing here is adopted. K1 is built in part (`io.spawn_scoped` exists; there is no `TaskScope` and no `try_join_all`), K4 in part (the site and `assert_eq`'s operands; not the condition's source text). K2, K3, K5 and K6 are not built. One row of §3 is false today: `Range.contains`, `RangeInclusive.contains` and `str.is_empty` exist (#2541). §5's `--strict` is deleted, and the "after AFA-6/AFA-7" slots of K1 and K6 are past.
+
 **Status:** BACKLOG — research (Fable, 2026-12-02); nothing here is adopted until the maintainer decides each item. Swept 2026-12-11 (VERDICTS-108 §7, GitHub #2406): the rows that name `derive_rule` and `derive(T, ToJson, FromJson)` (deleted by RM-3: `derive` is a closed builtin over seven traits, E0635; user derivation returns as `EXTENSIBLE_DERIVE` shape forms RF-1, with user `derive` parked, VERDICTS-99) are marked "premise stale, re-decide"; K1's `_Scoped` is replaced by `io.spawn_scoped` (AFA-6); K4's peg to C6 is settled (C6 Generation A in v0.2.88, VERDICTS-108 §4).
 
 Written at the maintainer's request ("do a research on what we could adopt
 from Kotlin for Yo"). The Kotlin member of the candidate catalogues
-([`RUST_ADOPTION_CANDIDATES.md`](RUST_ADOPTION_CANDIDATES.md),
-[`ZIG_ADOPTION_CANDIDATES.md`](ZIG_ADOPTION_CANDIDATES.md),
-[`JAI_ADOPTION_CANDIDATES.md`](JAI_ADOPTION_CANDIDATES.md)), with the same
+([`RUST_ADOPTION_CANDIDATES.md`](../archive/RUST_ADOPTION_CANDIDATES.md),
+[`ZIG_ADOPTION_CANDIDATES.md`](../archive/ZIG_ADOPTION_CANDIDATES.md),
+[`JAI_ADOPTION_CANDIDATES.md`](../archive/JAI_ADOPTION_CANDIDATES.md)), with the same
 filter (§0 of the Rust document) and the same discipline: each candidate ends
 with a verdict and with what would decide it, and the catalogue is pull-only
 (`POST_VBD_PLAN.md` rule 4). *Judgment* marks an assessment.

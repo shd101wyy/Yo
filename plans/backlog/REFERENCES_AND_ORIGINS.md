@@ -87,7 +87,7 @@ the checker still verifies (O2).
 Before decision 43 only two kinds of value could hold a borrow: a closure's
 capture record (decision 35) and a future's capture slots (§3.13). The
 consequences are catalogued in
-[`RUST_REFERENCE_PATTERNS.md`](RUST_REFERENCE_PATTERNS.md): no stored or
+[`RUST_REFERENCE_PATTERNS.md`](../archive/RUST_REFERENCE_PATTERNS.md): no stored or
 returned borrowing iterator and no adapter chain over a borrowed container
 (§5.1), no entry API (§4.5), no guard values (§3.2), no zero-copy view so
 every sub-range is a copy (§2.4, and CODEGEN_PERFORMANCE §0.1's kernel), no
@@ -1116,7 +1116,7 @@ container wall rather than by the loop join.
 | keeping R5's "no origin crosses an `Rc`/`Arc` deref; hold the handle, re-derive" | **rejected** (2026-10-20, review round 2) — its reason was the pre-decision-46 writable `Rc`; with the payload read-only through every handle the handle's place is a sound origin (O9), the A2 predicate already took that step for futures, and Rust's `&*rc` is the model |
 | Swift's `~Escapable` split (implicit `Escapable` bound on every generic parameter, suppressed by opt-in) | **rejected** (2026-10-20) — O10 takes the positive bound instead: no negative-bound spelling, fewer annotations over std, `Send`'s and Rust's `'static` shape |
 | elision-only surface (no explicit `Origin` kind) | **rejected** (maintainer, 2026-10-19) — LLM authorship wants contracts explicit; the failure mode of explicit systems is a local declaration mismatch, of implicit ones a distant inference surprise |
-| goose's static roots (every reference and slice carries its inferred bounding variable; no exclusivity rules; all dynamic data on compiler-managed bump "data stacks") | **kept as validation, not machinery** (2026-10-25) — goose's root IS an origin, arrived at independently: Yo keeps declaration over inference (§2's LLM-authorship principle) and keeps the exclusivity the freeze model gives, where goose checks lifetime only. Goose's "growth never moves; a reference into a growing array stays valid" is the half Yo refuses — growth is an access, live loans freeze the container (decisions 18, 42; O6). Audit: [`GOOSE_ADOPTION_CANDIDATES.md`](GOOSE_ADOPTION_CANDIDATES.md) |
+| goose's static roots (every reference and slice carries its inferred bounding variable; no exclusivity rules; all dynamic data on compiler-managed bump "data stacks") | **kept as validation, not machinery** (2026-10-25) — goose's root IS an origin, arrived at independently: Yo keeps declaration over inference (§2's LLM-authorship principle) and keeps the exclusivity the freeze model gives, where goose checks lifetime only. Goose's "growth never moves; a reference into a growing array stays valid" is the half Yo refuses — growth is an access, live loans freeze the container (decisions 18, 42; O6). Audit: [`GOOSE_ADOPTION_CANDIDATES.md`](../archive/GOOSE_ADOPTION_CANDIDATES.md) |
 
 Adopted from the post beyond the foundation: union places (O1), place
 paths (§7, phased). Considered and rejected: the `Rc` place parameter

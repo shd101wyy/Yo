@@ -7,7 +7,7 @@ string, fmt, io, fs, path, env, time, sync, thread, process, net, error, hash an
 exported names) and ran probes against a v0.2.79 + 40 commits binary whose std matches develop. Probe ids (`a1`..`d5`) below
 name that probe set, kept with the audit and not in this repository; every claim a probe backs also holds on the tree.
 Inputs: `VALUES_BY_DEFAULT.md` decisions 20, 39, 43, 49; [`REFERENCES_AND_ORIGINS`](REFERENCES_AND_ORIGINS.md) §3 and §8;
-VERDICTS-70, -73, -74, -78; [`RUST_ADOPTION_CANDIDATES`](RUST_ADOPTION_CANDIDATES.md).
+VERDICTS-70, -73, -74, -78; [`RUST_ADOPTION_CANDIDATES`](../archive/RUST_ADOPTION_CANDIDATES.md).
 
 **Decided by the maintainer: `ArrayList` is not renamed to `Vec`** (a mathematical vector has a fixed size; this type grows).
 It is recorded in class D (§4) and applied to the names that follow it (`Deque`, `PriorityQueue`).
@@ -165,7 +165,7 @@ One table in the compiler, read by E0401, E0610 and the module-not-found path, a
 
 ### 3.8 `Stream`'s combinators live on `StreamExt` (row 15)
 
-Filed 2026-12-10 by GCM-3 (`plans/backlog/GENERIC_CONTRACT_MODEL.md`, "The error"); no release.
+Filed 2026-12-10 by GCM-3 (`plans/reference/GENERIC_CONTRACT_MODEL.md`, "The error"); no release.
 `Stream`'s combinators are an inherent blanket impl over `S <: Stream`, and `Iterator`'s are another
 that defines the same names. The coherence rule for inherent blanket impls was narrowed for them
 (the Fable consult `BLANKET_IMPL_BOUNDS` §3, amended 2026-12-10): two such impls over unrelated bounds may share

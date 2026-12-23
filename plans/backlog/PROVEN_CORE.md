@@ -348,7 +348,7 @@ exist ([`SELF_VERIFICATION.md`](SELF_VERIFICATION.md), "The vacuity gate" and "T
 3. **One trusted-base statement.** A generated list of everything a green result rests
    on (the Z3 pin, the encoder hash, the C compiler, the runtime templates, the
    `assumed()` inventory), compared with a committed golden so that a premise can never
-   be added silently. Extends LE2 ([`LEAN_ADOPTION_CANDIDATES.md`](LEAN_ADOPTION_CANDIDATES.md))
+   be added silently. Extends LE2 ([`LEAN_ADOPTION_CANDIDATES.md`](../archive/LEAN_ADOPTION_CANDIDATES.md))
    and the trust pins.
 4. **A per-site report of implicit checks.** For every bounds, division, shift and
    overflow site: proved absent, guarded at run time, or elided with its evidence; an
