@@ -354,6 +354,9 @@ derive(RepointHidden, Clone);
 (g_reference_reads : RefCell(HashMap(usize, bool))) = RefCell(HashMap(usize, bool)).new(HashMap(usize, bool).new());
 /// `YO_AUDIT_ORIGIN_TOTALITY=1`: G-E's totality audit (`audit_origin_totality`).
 (g_audit_origin_totality : bool) = debug_knob(`YO_AUDIT_ORIGIN_TOTALITY`).is_some();
+/// `YO_AUDIT_HELD_WALL=1`: the census of values read through a parameter whose
+/// origin the walk lost (`_held_wall_report`).
+(g_audit_held_wall : bool) = debug_knob(`YO_AUDIT_HELD_WALL`).is_some();
 /// The `*` atoms of the `w.*` derefs the auto-deref hooks synthesize
 /// (`make_deref_expr`, N1e-1), by id: every other `*` of a `.*` was written,
 /// in the source or in a batch the test runner printed from it.
@@ -12253,6 +12256,9 @@ lend_place_reference_type :: (fn(place : &AstExpr, place_info : &ExprInfo, is_mu
 origin_of :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> ArrayList(OriginRootPlace))({
   out := ArrayList(OriginRootPlace).new();
   _origin_of_into(e, env, ctx, &mut out);
+  if(g_audit_held_wall, {
+    _held_wall_report("value", &String.new(), e, &out, env, ctx);
+  });
   if(debug_knob(`YO_DEBUG_ORIGIN`).is_some(), {
     eprintln(`[origin] ${ast_expr_to_string(e)} -> [${n2b_roots_text(&out)}] @${ast_expr_token(e).*.module_path.*.clone()}:${(ast_expr_token(e).*.row + u32(1)).to_string()}`);
   });
@@ -14471,6 +14477,9 @@ bind :: (fn(binding : &AstExpr, rhs : &AstExpr, var_name : &String, name_tok : &
   // registers, and the FIRST holder binding in a body must freeze all the
   // same (the caller gates on a function-body context).
   roots := origin_of(rhs, env, ctx);
+  if(g_audit_held_wall, {
+    _held_wall_report("bind", var_name, rhs, &roots, env, ctx);
+  });
   if(debug_knob(`YO_DEBUG_N2B`).is_some(), {
     eprintln(`[n2b] bind ${var_name}: roots=[${n2b_roots_text(&roots)}] rhs=${ast_expr_to_string(rhs)}`);
   });
@@ -15589,6 +15598,320 @@ _names_at_kept_list :: (
     match(ds.get(i), .Some(dt) => match(as_.get(i), .Some(at) => _names_at_kept_positions(&dt, &at, keep, vars, scope, out, depth + u32(1)), .None => ()), .None => ());
   });
 });
+/// What the value of a part of a parameter holds, by the type its definition
+/// writes there (VERDICTS-134): nothing, the origins the type names, or
+/// something that has no name. "No name" is never read as "nothing".
+_HeldPart :: enum(Nothing, Named, Unnamed(why : String));
+/// `_HeldPart` of the part `steps` of the parameter `v` (`lent`: of a lend of
+/// that place, which points where the last reference on the way does, or into
+/// the parameter's own storage). The one reader of a type's parts for the wall,
+/// with `_call_operand_reaches`.
+_held_part :: (
+  fn(v : &Variable, steps : &ArrayList(String), lent : bool, env : &Environment, ctx : &EvalContext, ensures(match(&r, .Unnamed(w) => (w.len() > usize(0)), _ => true))) -> (r : _HeldPart)
+)({
+  slot := match(
+    param_capture_slot(v.*.*.id()),
+    .Some(cs) => cs,
+    .None => rigid_param_slot(&match(_param_declared_slot(v, env, ctx), .Some(sl) => sl, .None => variable_slot_type(v)), &v.*.*.name)
+  );
+  end := match(_pos_type_path_walk(&slot, &String.new(), steps), .Some(e) => e, .None => return(.Unnamed(String.from("unfollowed"))));
+  names := ArrayList(String).new();
+  if(lent, {
+    _crossed_origin_names_into(&slot, steps, &mut names);
+    // The parameter's own storage: the parameter itself is the root.
+    if(names.len() == usize(0), {
+      return(.Named);
+    });
+  }, {
+    names = _pos_end_names(&end);
+  });
+  (i : usize) = usize(0);
+  while(i < names.len(), i = (i + usize(1)), {
+    if(names(i) != "static", {
+      return(.Named);
+    });
+  });
+  cond(
+    (!lent && (_pos_end_type_variables(&end).len() > usize(0))) => .Unnamed(String.from("type-variable")),
+    (names.len() > usize(0)) => .Nothing,
+    true => .Unnamed(String.from("unwritten"))
+  )
+});
+/// The definition of the callee of `call` lets its result hold something of the
+/// argument `arg`, bound to the parameter `label`. `true` for an unknown
+/// definition and for a result that leaves an origin open.
+_call_operand_reaches :: (
+  fn(call : &AstExpr, ft : &TypeValue, label : &String, arg : &AstExpr, env : &Environment, ctx : &EvalContext, ensures(r || (label.len() > usize(0)))) -> (r : bool)
+)({
+  o_ft := Option(TypeValue).Some(Rc.clone(ft));
+  def_ft := match(callee_written_type(call, &o_ft, ctx), .Some(t) => t, .None => return(true));
+  if((label.len() == usize(0)) || _result_leaves_an_origin_open(&def_ft), {
+    return(true);
+  });
+  result := fn_result_slot(&def_ft);
+  keep := ArrayList(String).new();
+  origin_param_names_of(&result, &mut keep, u32(0));
+  vars := ArrayList(String).new();
+  type_var_ids_of(&result, &mut vars, u32(0), true);
+  labels := _func_param_labels(&def_ft);
+  slots := fn_param_slots(&def_ft);
+  slot_names := ArrayList(String).new();
+  slot_vars := ArrayList(String).new();
+  (own : Option(TypeValue)) = Option(TypeValue).None;
+  (i : usize) = usize(0);
+  while(i < slots.len(), i = (i + usize(1)), {
+    match(
+      slots.get(i),
+      .Some(sl) => {
+        origin_param_names_of(&sl, &mut slot_names, u32(0));
+        type_var_ids_of(&sl, &mut slot_vars, u32(0), true);
+        l := match(labels.get_cloned(i), .Some(l0) => l0, .None => String.new());
+        if(l == label.*, {
+          own = Option(TypeValue).Some(sl);
+        });
+        slot_names.push(l);
+      },
+      .None => ()
+    );
+  });
+  slot := match(own, .Some(sl) => sl, .None => return(true));
+  // The result writes what no parameter does (an impl's origin, `Self.Item`).
+  if(!_contains_all(&slot_names, &keep) || !_contains_all(&slot_vars, &vars), {
+    return(true);
+  });
+  if(!_mentions_kept(&slot, &keep, &vars) && !(t_slot_is_borrow(&slot) && keep.contains(label)), {
+    return(false);
+  });
+  match(_result_reached_names(call, &o_ft, label, arg, env, ctx), .Some(w) => (w.unnamed || (w.names.len() > usize(0))), .None => true)
+});
+/// The type of `e`'s value hands an origin: its recorded type or the type it is
+/// passed as, the type of the reference it reads, or its callee's result.
+_node_hands_origin :: (
+  fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, ensures(!r || expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)).is_some())) -> (r : bool)
+)({
+  fi := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)), .Some(i) => i, .None => return(false));
+  ty := fi.ty();
+  if(match(&ty, Rc(.Pointer(_)) => true, _ => false) || is_type_value(&fi.value()) || is_type_kind(&ty) || is_type_parameter_type(&ty), {
+    return(false);
+  });
+  if(_type_hands_origin(&ty) || match(expr_info_converted_runtime_type(&fi), .Some(ct) => _type_hands_origin(&ct), .None => false) || reference_field_read_type(ast_expr_id(e)).is_some(), {
+    return(true);
+  });
+  rw := ast_rewritten_node(e);
+  match(
+    &rw,
+    Rc(.Atom(_, at)) => match(
+      get_variables_from_env(env, at.*.*.value.*.clone()).last().cloned(),
+      // Bare, a reference binding is the reference; at a deref site, what it
+      // refers to.
+      .Some(v) => (variable_is_reference_binding(&v) && (!is_reference_deref_site(&at.*) || _type_hands_origin(&t_slot_pointee(&variable_slot_type(&v))))),
+      .None => false
+    ),
+    Rc(.FnCall(_, _, _, infix, _)) => cond(
+      ast_expr_is_fn_call_of(&rw, BF_DOT, Option(usize).Some(usize(2))) => match(_deref_place_type(&rw, env, ctx), .Some(t) => _type_hands_origin(&t), .None => false),
+      infix.* => false,
+      true => match(projection_call_callee_type(&rw, ctx), .Some(cf) => (fn_result_is_ref(&cf) || fn_result_is_mut_ref(&cf) || type_carries_origin(&fn_result_slot(&cf))), .None => false)
+    )
+  )
+});
+/// A parameter that a value reads: its variable, the place, and what the part
+/// holds when that has no name.
+_WallMention :: struct(param : Variable, place : AstExpr, unnamed : String);
+derive(_WallMention, Clone);
+/// The parameters (and capture-list copies of one) that the value of `e` reads
+/// in a value position: the base of a field, `.*` or index step, a lent place,
+/// an operand of a constructor or a literal, an argument the callee's result
+/// may hold, an arm's value and a block's tail. Not a condition, a scrutinee or
+/// an index, and not a local, whose own binding was read the same way. `lent`:
+/// `e` is a place that is lent.
+_wall_mentions_into :: (
+  fn(e : &AstExpr, lent : bool, env : &Environment, ctx : &EvalContext, out : &mut ArrayList(_WallMention), ensures(out.len() >= old(out.len()))) -> unit
+)({
+  if(ast_expr_is_fn_call_of(e, BF_ADDRESS_OF, Option(usize).Some(usize(1))) || ast_expr_is_fn_call_of(e, BK_BORROW_MUT, Option(usize).Some(usize(1))), {
+    match(e, Rc(.FnCall(_, _, Rc(l_args), _, _)) => match(l_args.get(usize(0)).cloned(), .Some(a) => recur(&a, true, env, ctx, out), .None => ()), Rc(.Atom(_, _)) => ());
+    return(());
+  });
+  if(yield_reference_mode(ast_expr_id(e)).is_some() || yield_reference_decl(ast_expr_id(e)).is_some(), {
+    return(());
+  });
+  if(value_tail_mode(e).is_some(), {
+    match(
+      e,
+      Rc(.FnCall(_, _, Rc(vt_args), _, _)) => match(
+        vt_args.get(usize(0)).cloned(),
+        .Some(Rc(.FnCall(_, _, Rc(vt_deref_args), _, _))) => match(vt_deref_args.get(usize(0)).cloned(), .Some(vt_name) => recur(&vt_name, false, env, ctx, out), .None => ()),
+        _ => ()
+      ),
+      Rc(.Atom(_, _)) => ()
+    );
+    return(());
+  });
+  stripped := ast_expr_strip_borrow_marker(e);
+  match(
+    referent_argument_of(&stripped),
+    .Some(ra) => {
+      recur(&ra, false, env, ctx, out);
+      return(());
+    },
+    .None => ()
+  );
+  match(
+    lookup_lowering(ast_expr_id(&stripped)),
+    .Some(expanded) => {
+      if(_origin_lowering_enter(&stripped), {
+        recur(&expanded, lent, env, ctx, out);
+        _origin_lowering_leave();
+      });
+      return(());
+    },
+    .None => ()
+  );
+  if(cond(lent => _lend_crosses_raw_pointer(&stripped, ctx), true => !_node_hands_origin(&stripped, env, ctx)), {
+    return(());
+  });
+  node := ast_rewritten_node(&stripped);
+  steps := ArrayList(String).new();
+  match(
+    _pos_place_path(&node, &mut steps),
+    .Some(root) => {
+      match(
+        get_variables_from_env(env, ast_expr_token(&root).*.value.*.clone()).last().cloned(),
+        .Some(v) => if((is_body_parameter(&v, env) || param_capture_slot(v.*.id()).is_some()) && !v.*.is_module_level() && !v.*.is_compile_time_only(), {
+          match(
+            _held_part(&v, &steps, lent, env, ctx),
+            .Nothing => (),
+            .Named => out.push(_WallMention(param : v, place : node.clone(), unnamed : String.new())),
+            .Unnamed(why) => out.push(_WallMention(param : v, place : node.clone(), unnamed : why))
+          );
+        }),
+        .None => ()
+      );
+      return(());
+    },
+    .None => ()
+  );
+  match(
+    &node,
+    Rc(.FnCall(_, callee, Rc(args), infix, _)) => cond(
+      ast_expr_is_fn_call_of(&node, BF_DOT, Option(usize).Some(usize(2))) => match(args.get(usize(0)).cloned(), .Some(base) => recur(&base, lent, env, ctx, out), .None => ()),
+      (!infix.* && (ast_expr_is_fn_call_of(&node, BK_COND, Option(usize).None) || ast_expr_is_fn_call_of(&node, BK_MATCH, Option(usize).None))) => {
+        (ai : usize) = usize(0);
+        while(ai < args.len(), ai = (ai + usize(1)), {
+          match(
+            args.get(ai).cloned(),
+            .Some(arm) => if(ast_expr_is_fn_call_of(&arm, "=>", Option(usize).Some(usize(2))), {
+              match(arm, Rc(.FnCall(_, _, Rc(arm_args), _, _)) => match(arm_args.get(usize(1)).cloned(), .Some(av) => recur(&av, lent, env, ctx, out), .None => ()), Rc(.Atom(_, _)) => ());
+            }),
+            .None => ()
+          );
+        });
+      },
+      (!infix.* && ast_expr_is_fn_call_of(&node, BK_BEGIN, Option(usize).None)) => match(args.last().cloned(), .Some(tail) => recur(&tail, lent, env, ctx, out), .None => ()),
+      match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&node)), .Some(fi) => _is_element_read(&node, &fi, ctx), .None => false) => recur(&callee.*, lent, env, ctx, out),
+      true => match(
+        projection_call_callee_type(&node, ctx),
+        .Some(ft) => {
+          in_order := match(
+            expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&node)),
+            .Some(ci) => match(&ci.runtime_arg_exprs_in_order(), .Some(ra) => ra.clone(), .None => args.clone()),
+            .None => args.clone()
+          );
+          is_mut_slot := fn_param_mut_ref_flags(&ft);
+          by_value := fn_param_by_value_flags(&ft);
+          (pi : usize) = usize(0);
+          while(pi < in_order.len(), pi = (pi + usize(1)), {
+            arg := _strip_lend(&_unlabeled_value(&in_order(pi)));
+            if(_call_operand_reaches(&node, &ft, &_param_label_at(&ft, pi), &arg, env, ctx), {
+              lends := (match(is_mut_slot.get(pi), .Some(b) => b, .None => false) || !match(by_value.get(pi), .Some(b) => b, .None => true));
+              // A reference passed bare is no lend of the place it stands in.
+              recur(&arg, lends && !_node_hands_reference(&arg, env, ctx), env, ctx, out);
+            });
+          });
+        },
+        .None => {
+          (ci : usize) = usize(0);
+          while(ci < args.len(), ci = (ci + usize(1)), {
+            recur(&_unlabeled_value(&args(ci)), false, env, ctx, out);
+          });
+        }
+      )
+    ),
+    Rc(.Atom(_, _)) => ()
+  );
+});
+/// `e`, an argument in a reference slot, is itself a reference (a reference
+/// binding's name, `b.*` of a reference to a reference, a call that returns
+/// one), not a place the call lends.
+_node_hands_reference :: (
+  fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, ensures(!r || !ast_expr_is_fn_call_of(e, BK_TUPLE, Option(usize).None))) -> (r : bool)
+)({
+  if(referent_argument_of(e).is_some(), {
+    return(true);
+  });
+  match(
+    ast_rewritten_node(e),
+    Rc(.Atom(_, at)) => match(
+      get_variables_from_env(env, at.*.*.value.*.clone()).last().cloned(),
+      .Some(v) => (variable_is_reference_binding(&v) && (!is_reference_deref_site(&at) || t_slot_is_borrow(&t_slot_pointee(&variable_slot_type(&v))))),
+      .None => false
+    ),
+    _ => (!ast_expr_is_fn_call_of(e, BK_TUPLE, Option(usize).None) && is_computed_reference_operand(e, ctx))
+  )
+});
+/// Push the mentions of `e` that `roots`, what `e` holds, do not account for:
+/// neither the parameter itself, nor an entry read through it, is in the set.
+_held_wall_misses_into :: (
+  fn(e : &AstExpr, lent : bool, roots : &ArrayList(OriginRootPlace), env : &Environment, ctx : &EvalContext, out : &mut ArrayList(_WallMention), ensures(out.len() >= old(out.len()))) -> unit
+)({
+  found := ArrayList(_WallMention).new();
+  _wall_mentions_into(e, lent, env, ctx, &mut found);
+  (i : usize) = usize(0);
+  while(i < found.len(), i = (i + usize(1)), {
+    m := found(i).clone();
+    outer := match(borrow_capture_outer(m.param.*.id()), .Some(co) => co.place.root_name.clone(), .None => String.new());
+    (known : bool) = false;
+    (k : usize) = usize(0);
+    while((k < roots.len()) && !known, k = (k + usize(1)), {
+      p := roots(k).place.clone();
+      known = cond(
+        is_held_origin_root(&p.root_name) => ((p.steps.len() > usize(0)) && _lb_same_decl(&p.steps(usize(0)), &p.root_decl, &m.param.*.name, &m.param.*.token)),
+        true => (_lb_same_decl(&p.root_name, &p.root_decl, &m.param.*.name, &m.param.*.token) || ((outer.len() > usize(0)) && (p.root_name == outer)))
+      );
+    });
+    if(!known, {
+      out.push(m);
+    });
+  });
+});
+/// `_held_wall_report` for a `match` binding of the payload `payload` of the
+/// place `steps` of the parameter named `root`.
+_held_wall_payload_report :: (fn(root : &AstExpr, steps : &ArrayList(String), payload : &ArrayList(String), scrutinee : &AstExpr, roots : &ArrayList(OriginRootPlace), env : &Environment, ctx : &EvalContext) -> unit)({
+  v := match(get_variables_from_env(env, ast_expr_token(root).*.value.*.clone()).last().cloned(), .Some(v0) => v0, .None => return(()));
+  path := steps.clone();
+  (i : usize) = usize(0);
+  while(i < payload.len(), i = (i + usize(1)), {
+    path.push(payload(i).clone());
+  });
+  why := match(_held_part(&v, &path, false, env, ctx), .Unnamed(w) => w, .Named => if(roots.len() == usize(0), String.from("lost"), return(())), .Nothing => return(()));
+  at := ast_expr_token(scrutinee);
+  eprintln(`[held-wall] payload ${at.*.module_path.*}:${(at.*.row + u32(1)).to_string()}:${(at.*.column + u32(1)).to_string()} why=${why} param=${v.*.name} part=${_join_comma(&path)} dest=[] ty=? roots=[${n2b_roots_text(roots)}] value=${ast_expr_to_string(scrutinee)}`);
+});
+/// The census of the wall (`YO_AUDIT_HELD_WALL=1`): one `[held-wall]` line per
+/// parameter that the value `e` reads and `roots` do not account for. `sink`
+/// is what the value is used for, `dest` what the place it goes to writes.
+_held_wall_report :: (fn(sink : &(str, static), dest : &String, e : &AstExpr, roots : &ArrayList(OriginRootPlace), env : &Environment, ctx : &EvalContext) -> unit)({
+  if(!g_audit_held_wall || ctx.is_evaluating_function_body_or_async_block.is_none(), {
+    return(());
+  });
+  misses := ArrayList(_WallMention).new();
+  _held_wall_misses_into(e, false, roots, env, ctx, &mut misses);
+  (i : usize) = usize(0);
+  while(i < misses.len(), i = (i + usize(1)), {
+    m := misses(i).clone();
+    at := ast_expr_token(e);
+    eprintln(`[held-wall] ${sink} ${at.*.module_path.*}:${(at.*.row + u32(1)).to_string()}:${(at.*.column + u32(1)).to_string()} why=${if(m.unnamed.len() > usize(0), m.unnamed.clone(), String.from("lost"))} param=${m.param.*.name} part=${ast_expr_to_string(&m.place)} dest=[${dest}] ty=${match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ast_expr_strip_borrow_marker(e))), .Some(fi) => type_to_string(&fi.ty()), .None => String.from("?"))} roots=[${n2b_roots_text(roots)}] value=${ast_expr_to_string(e)}`);
+  });
+});
 /// What reading through a reference gives when the reference is itself the
 /// held-origin entry `rp`: the origins one `.*` further down, `rp` itself
 /// when its part is not in reach.
@@ -15645,6 +15968,9 @@ origin_held_by_payload_into :: (
     .Some(root) => {
       _holder_roots_into(&root, env, ctx, out);
       _param_place_held_into(scrutinee, payload, env, ctx, out);
+      if(g_audit_held_wall, {
+        _held_wall_payload_report(&root, &steps, payload, scrutinee, out, env, ctx);
+      });
     },
     .None => {
       held := origin_held_by(scrutinee, env, ctx);
@@ -17497,6 +17823,9 @@ bind_join :: (fn(variable : &Variable, value : &AstExpr, env : &Environment, ctx
     return(.Ok(()));
   });
   roots := origin_of(value, env, ctx);
+  if(g_audit_held_wall, {
+    _held_wall_report("join", &type_to_string(&match(written_holder_slot(variable, env, ctx), .Some(ds) => ds, .None => variable_slot_type(variable))), value, &roots, env, ctx);
+  });
   pv_names := byvalue_param_origin_names(value, env, ctx);
   // A holder whose type SPELLS origins (`dst : &mut Option(&(i32, p))`'s
   // pointee, `s : Option(&(i32, x))`) checks the subset (O3's place
@@ -17789,6 +18118,9 @@ place_write_join :: (
     lent_value_held_into(value, env, ctx, &mut in_value);
     in_value
   }, origin_of(value, env, ctx));
+  if(g_audit_held_wall, {
+    _held_wall_report(if(held, "write-held", "write"), &`${match(&lhs, .Some(l) => ast_expr_to_string(l), .None => root.*.*.name.clone())} : ${type_to_string(&match(written_holder_slot(root, env, ctx), .Some(ds) => ds, .None => variable_slot_type(root)))}`, value, &roots, env, ctx);
+  });
   pv_names := if(held, ArrayList(String).new(), byvalue_param_origin_names(value, env, ctx));
   if((roots.len() == usize(0)) && (pv_names.len() == usize(0)), {
     return(.Ok(()));
@@ -19630,6 +19962,9 @@ return_check :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> Res
         _static_value_roots(&stripped, env, ctx, &mut roots_join);
       });
       roots := roots_join;
+      if(g_audit_held_wall, {
+        _held_wall_report("result", &match(body_definition_type(ctx), .Some(t) => type_to_string(&fn_result_slot(&t)), .None => String.from("?")), &stripped, &roots, env, ctx);
+      });
       if(debug_knob(`YO_DEBUG_N2B`).is_some(), {
         eprintln(`[n2b] return-check roots=${roots.len().to_string()} ty=${type_to_string(&ri.ty())}`);
       });

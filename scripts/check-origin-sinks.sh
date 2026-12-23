@@ -80,17 +80,21 @@ totality() {
   local i=0 rc unchecked=0
   for t in "${targets[@]}"; do
     i=$((i + 1))
-    YO_MAIN_STACK_MB=${YO_MAIN_STACK_MB:-4096} YO_AUDIT_ORIGIN_TOTALITY=1 \
+    YO_MAIN_STACK_MB=${YO_MAIN_STACK_MB:-4096} YO_AUDIT_ORIGIN_TOTALITY=1 YO_AUDIT_HELD_WALL=1 \
       "$YO" check "$t" --std-path "$ROOT/std" >"$out/$i.log" 2>&1
     rc=$?
     grep -h '^\[origin-totality\]' "$out/$i.log" >>"$out/all.txt"
+    grep -h '^\[held-wall\]' "$out/$i.log" >>"$out/wall.txt"
     echo "  $t: rc=$rc, $(grep -c '^\[origin-totality\]' "$out/$i.log") line(s)"
     if [ "$rc" -ne 0 ] && [ "$t" != tests/origins/corpus ]; then
       unchecked=$((unchecked + 1))
       grep -m 5 -E '^(error|yo: error)' "$out/$i.log" | sed 's/^/    /'
     fi
   done
-  touch "$out/all.txt"
+  touch "$out/all.txt" "$out/wall.txt"
+  # The census of VERDICTS-134's wall: a value read through a parameter whose
+  # origin the walk cannot name. Counted, not gated.
+  echo "held wall: $(sort -u "$out/wall.txt" | wc -l) distinct site(s)"
   local n
   n=$(sort -u "$out/all.txt" | wc -l)
   if [ "$n" -gt 0 ]; then
