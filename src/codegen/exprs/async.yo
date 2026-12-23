@@ -12,6 +12,8 @@
   ast_expr_is_fn_call_of,
   ast_expr_is_address_of_call,
   is_function_boundary_arrow,
+  nested_body_capture_list,
+  BK_COLON,
   BK_BEGIN,
   BK_COND,
   BK_MATCH,
@@ -270,6 +272,25 @@ _collect_operand_holds_list :: (fn(operands : &ArrayList(AstExpr), out : &mut Ar
     i = (i + usize(1));
   });
 });
+/// The holds of the capture list `list` (`_(a : x, b : y)`): its entries'
+/// values are the operands, and each is walked for its own. An entry's
+/// initializer is `y` of `x : y`, or the bare `x`.
+_collect_capture_list_holds :: (
+  fn(list : &AstExpr, out : &mut ArrayList(OperandHold), seen : &mut HashSet(usize), context : &FunctionGenerationContext, ensures(out.*.len() >= old(out.*.len()))) -> unit
+)({
+  entries := match(list, Rc(.FnCall(_, _, Rc(e), _, _)) => e.clone(), Rc(.Atom(_, _)) => return(()));
+  mut(operands) := ArrayList(AstExpr).new();
+  (mut(i) : usize) = usize(0);
+  while(i < entries.len(), i = (i + usize(1)), {
+    entry := entries(i).clone();
+    operands.push(match(&entry, Rc(.FnCall(_, _, Rc(pair), _, _)) => if(ast_expr_is_fn_call_of(&entry, BK_COLON, Option(usize).Some(usize(2))), pair(usize(1)).clone(), Rc.clone(entry)), Rc(.Atom(_, _)) => Rc.clone(entry)));
+  });
+  _collect_operand_holds_list(&operands, out, seen, context);
+  (mut(k) : usize) = usize(0);
+  while(k < operands.len(), k = (k + usize(1)), {
+    _collect_operand_holds_walk(&operands(k), out, seen, context);
+  });
+});
 is_any_identifier_atom :: (fn(e : &AstExpr) -> bool)(
   match(
     e,
@@ -393,7 +414,11 @@ _collect_operand_holds_walk :: (fn(expr : &AstExpr, out : &mut ArrayList(Operand
               ci = (ci + usize(1));
             });
           }, {
-            if(!(is_io_async_call(expr) || is_function_boundary_arrow(expr)), {
+            if(is_io_async_call(expr) || is_function_boundary_arrow(expr), {
+              // The capture list's entries are operands of this body
+              // (`capture_list_entry_codes`), the closure's body is not.
+              match(nested_body_capture_list(expr), .Some(cl) => _collect_capture_list_holds(&cl, out, seen, context), .None => ());
+            }, {
               match(
                 context.base.get_expr_info(expr),
                 .Some(lh_ei) => match(&lh_ei.runtime_arg_exprs_in_order(), .Some(lh_ra) => _collect_lent_holds(expr, &fn_box.*, lh_ra, out, seen, context), .None => ()),
