@@ -20,7 +20,7 @@ g :: (fn(generic(p : Origin, q : Origin), n : &V2(q, p)) -> &(String, q))(&n.a.*
 error[E0923]: This projection's result is declared `&(T, q)`, and this place is what a reference field refers to, in the places of origin `r`, which that origin does not name: a result points only into the places its origin lists.
 ```
 
-A nested holder, a method, the payload of a `match`, an element of an array or a list, a tuple, a `Box`, a `&mut` field and a destructured field behave in the same way.
+A nested holder, a method, the payload of a `match`, an element of an array or a list, a tuple, a `Box`, a `&mut` field and a destructured field behave in the same way. For a list's element the right declaration stays refused: `issues/2026-12-23-a-reference-field-of-a-list-element-is-returned-under-no-origin.md`.
 
 ## Root cause
 
