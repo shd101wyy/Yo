@@ -66,6 +66,7 @@
   BF_YO_AS,
   BK_BEGIN,
   BK_BORROW_MUT,
+  BK_COLON,
   BK_YO_ATOMIC_CELL
 } :: import("../../expr.yo");
 {
@@ -75,18 +76,20 @@
   is_dyn_clone_into_witness,
   is_fnonce_post_call_release,
   lookup_method_callee_type,
-  lookup_method_callee_value
+  lookup_method_callee_value,
+  scope_variables
 } :: import("../../expr-info.yo");
-{ closure_param_slot_trait } :: import("../../env.yo");
-{ EvalValue, is_func_val, is_unknown_val, value_to_string } :: import("../../value.yo");
+{ closure_param_slot_trait, fv_capture_source, fv_source_count, fv_source_name, fv_source_val } :: import("../../env.yo");
+{ EvalValue, is_func_val, is_type_val, is_unknown_val, value_to_string } :: import("../../value.yo");
 { find_closure_fid_by_capture_struct_id, get_func_type, is_closure_fn, is_fnonce_closure_fn } :: import("../../function-value.yo");
-{ TypeValue, TypeValueNode, FuncMeta, no_labels, no_types, shared_list, t_reference, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee, t_slot_with_pointee } :: import("../../types/definitions.yo");
-{ is_comptime_float_type, is_comptime_int_type, is_dyn_type, is_function_type, is_never_type, unique_box_payload_type } :: import("../../types/guards.yo");
+{ TypeValue, TypeValueNode, FuncMeta, SharedList, fn_param_slots, no_labels, no_types, shared_list, t_reference, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee, t_slot_with_pointee } :: import("../../types/definitions.yo");
+{ is_comptime_float_type, is_comptime_int_type, is_dyn_type, is_function_type, is_never_type, is_type_hierarchy_type, unique_box_payload_type } :: import("../../types/guards.yo");
 {
   closure_fn_trait_of,
   dyn_dispatch_receiver_type,
   dyn_type_has_vtable_slot,
   dyn_type_lists_clone,
+  get_all_some_types,
   type_has_no_open_some,
   type_is_typed_fnmut_closure,
   type_needs_drop
@@ -98,7 +101,7 @@
 { specialized_base_of } :: import("../builtins/contracts.yo");
 { type_implements_future } :: import("../trait-checking.yo");
 { get_func_param_comptime } :: import("../types/function.yo");
-{ Callee, ClosureTrait, DropWhy, FnRefId, Label, LocalKind, NO_STMT, Operand, OwnKind, PlaceId, Reason, RuntimeFn, Rvalue, Step, Stmt, StmtId } :: import("../../yir/body.yo");
+{ Callee, ClosureTrait, DropWhy, FnRefId, Label, LocalKind, NO_STMT, Operand, OwnKind, PlaceId, Reason, RuntimeFn, Rvalue, Step, Stmt, StmtId, TypeArg } :: import("../../yir/body.yo");
 { place_type, sig_is_variadic, sig_params, sig_result, step_base } :: import("../../yir/place-type.yo");
 { place_drop } :: import("./drops.yo");
 { Lower, Lowered, Reach, Stop, Want, head_of, lower_effect, lower_operand_before, lower_place, var_key } :: import("./walk.yo");
@@ -122,37 +125,54 @@ _closed_slot :: (fn(slot : &TypeValue, seen : &TypeValue, ensures(t_slot_is_borr
 /// A callee's signature at one call: `ty` over the run-time parameters
 /// alone, its slots and its result slot.
 _Sig :: struct(ty : TypeValue, slots : ArrayList(TypeValue), result : TypeValue);
-/// The signature `declared` (a `Func` or a closure trait) at the call
-/// `node` of the run-time arguments `args`. `comptime_params` says which
-/// parameters are compile-time ones, which have no operand.
+/// `declared` over its run-time parameters alone. `flags` says which of its
+/// parameters are compile-time ones: the evaluator's side table for the
+/// function that declares them (`get_func_param_comptime`). A
+/// specialization's registered type has none left and its flags are empty.
+_runtime_sig :: (fn(declared : &TypeValue, flags : &ArrayList(bool), ensures(is_function_type(&sig) || !is_function_type(declared))) -> (sig : TypeValue))({
+  all := sig_params(declared);
+  mut(slots) := ArrayList(TypeValue).with_capacity(all.len());
+  mut(kept_labels) := ArrayList(String).new();
+  match(
+    declared,
+    Rc(.Func(foralls, _, implicits, wheres, result, m, variadic)) => {
+      (mut(i) : usize) = usize(0);
+      while(i < all.len(), i = (i + usize(1)), {
+        if((i >= flags.len()) || !flags(i), {
+          slots.push(Rc.clone(&all(i)));
+          match(m.*.*.param_labels.get(i), .Some(l) => kept_labels.push(l), .None => ());
+        });
+      });
+      if(slots.len() == all.len(), {
+        return(Rc.clone(declared));
+      });
+      mut(meta) := m.*.*.clone();
+      meta.param_labels = shared_list(kept_labels);
+      Rc.new(TypeValueNode.Func(Rc.clone(foralls), shared_list(slots), Rc.clone(implicits), Rc.clone(wheres), Rc.clone(result), Rc.new(meta), Rc.clone(variadic)))
+    },
+    _ => Rc.clone(declared)
+  )
+});
+/// The signature `declared` (a `Func` or a closure trait over run-time
+/// parameters alone) at the call `node` of the arguments `args`.
 _sig_at :: (
   fn(
     lx : &mut Lower,
     node : &AstExpr,
     declared : &TypeValue,
-    comptime_params : &ArrayList(bool),
     args : &ArrayList(AstExpr),
     ensures(match(&r, .Ok(sig) => (sig.slots.len() <= args.len()), .Err(_) => true))
   ) -> (r : Result(_Sig, Stop))
 )({
   all := sig_params(declared);
-  labels := match(declared, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.param_labels), Rc(.FnTraitT({ call_param_labels : l })) => Rc.clone(l), _ => no_labels());
+  if((all.len() > args.len()) || ((all.len() < args.len()) && !sig_is_variadic(declared)), {
+    return(.Err(lx.fault("call-arity", `the callee takes ${all.len().to_string()} run-time parameters and the call has ${args.len().to_string()} operands`, node)));
+  });
   mut(slots) := ArrayList(TypeValue).with_capacity(all.len());
-  mut(kept_labels) := ArrayList(String).new();
   (mut(i) : usize) = usize(0);
   while(i < all.len(), i = (i + usize(1)), {
-    is_comptime := match(comptime_params.get(i).copied(), .Some(flag) => flag, .None => false);
-    if(!is_comptime, {
-      if(slots.len() >= args.len(), {
-        return(.Err(lx.fault("call-arity", `the callee takes more run-time parameters than the call has operands (${args.len().to_string()})`, node)));
-      });
-      seen := try(lx.type_of(&args(slots.len())));
-      slots.push(_closed_slot(&all(i), &seen));
-      match(labels.get(i), .Some(l) => kept_labels.push(l), .None => ());
-    });
-  });
-  if((slots.len() < args.len()) && !sig_is_variadic(declared), {
-    return(.Err(lx.fault("call-arity", `the callee takes ${slots.len().to_string()} run-time parameters and the call has ${args.len().to_string()} operands`, node)));
+    seen := try(lx.type_of(&args(i)));
+    slots.push(_closed_slot(&all(i), &seen));
   });
   node_ty := try(lx.type_of(node));
   declared_result := match(sig_result(declared), .Some(slot) => slot, .None => return(.Err(lx.fault("call-sig", `the callee's type is not a function type`, node))));
@@ -168,10 +188,9 @@ _sig_at :: (
     Rc(.Func({ meta : m, variadic_types : variadic })) => {
       mut(meta) := m.*.*.clone();
       meta.forall_labels = no_labels();
-      meta.param_labels = shared_list(kept_labels);
       Rc.new(TypeValueNode.Func(no_types(), shared_list(slots.clone()), no_types(), no_types(), Rc.clone(result), Rc.new(meta), Rc.clone(variadic)))
     },
-    Rc(.FnTraitT({ base_name : base })) => Rc.new(TypeValueNode.FnTraitT(base.clone(), shared_list(kept_labels), shared_list(slots.clone()), Rc.clone(result), no_labels(), no_types())),
+    Rc(.FnTraitT({ base_name : base, call_param_labels : labels })) => Rc.new(TypeValueNode.FnTraitT(base.clone(), Rc.clone(labels), shared_list(slots.clone()), Rc.clone(result), no_labels(), no_types())),
     _ => return(.Err(lx.fault("call-sig", `the callee's type is not a function type`, node)))
   );
   .Ok(_Sig(ty : ty, slots : slots, result : result))
@@ -464,37 +483,160 @@ _release_callee :: (
 // ---------------------------------------------------------------------------
 // A function of the program
 // ---------------------------------------------------------------------------
-/// The types `value` was instantiated with, for the binders its definition
-/// declares: each is a capture of the specialized function.
-_type_args_of :: (fn(value : &EvalValue, def_sig : &TypeValue, ensures(is_func_val(value) || (types.len() == usize(0)))) -> (types : ArrayList(TypeValue)))({
-  mut(types) := ArrayList(TypeValue).new();
-  binders := match(def_sig, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.forall_labels), _ => no_labels());
+/// The value the innermost capture of `value` named `name` holds: a
+/// specialization captures what its binders are bound to. The captures are
+/// read through their source, since most functions keep handles and no
+/// names of their own.
+_captured :: (fn(value : &EvalValue, name : &String, ensures(found.is_none() || is_func_val(value))) -> (found : Option(EvalValue)))(
   match(
     value,
     Rc(.FuncVal(data, caps)) => {
-      (mut(b) : usize) = usize(0);
-      while(b < binders.len(), b = (b + usize(1)), {
-        binder := match(binders.get(b), .Some(name) => name, .None => String.new());
-        // The innermost capture of the name.
-        (mut(i) : usize) = data.*.*.cap_names.len();
-        (mut(found) : bool) = false;
-        while((i > usize(0)) && !found, i = (i - usize(1)), {
-          if(data.*.*.cap_names(i - usize(1)) == binder, {
-            match(
-              caps.get(i - usize(1)),
-              .Some(Rc(.TypeVal(t))) => {
-                types.push(Rc.clone(t));
-                found = true;
-              },
-              _ => ()
-            );
-          });
+      source := fv_capture_source(data.as_ref());
+      (mut(i) : usize) = fv_source_count(&source, caps);
+      while(i > usize(0), i = (i - usize(1)), {
+        if(fv_source_name(&source, i - usize(1)) == name.*, {
+          return(fv_source_val(&source, caps, i - usize(1)));
         });
       });
+      .None
     },
-    _ => ()
+    _ => .None
+  )
+);
+/// The value `name` has where `node` stands: what binds a binder of the
+/// body's own function, for `recur`.
+_in_scope :: (fn(lx : &Lower, node : &AstExpr, name : &String, ensures(found.is_none() || (name.len() > usize(0)))) -> (found : Option(EvalValue)))(
+  match(
+    lx.info_opt(node),
+    .Some(info) => match(scope_variables(ast_expr_id(node), &info.env(), name).last().cloned(), .Some(v) => v.*.value().get(usize(0)), .None => .None),
+    .None => .None
+  )
+);
+/// The binders of a definition that `def_sig` names, in the order of
+/// `FnRef.type_args`: the ones of the impl it is in, which are type
+/// variables of the signature and no `forall` label of it, then its own.
+_binders_of :: (fn(def_sig : &TypeValue, ensures((names.len() == usize(0)) || is_function_type(def_sig))) -> (names : ArrayList(String)))({
+  mut(names) := ArrayList(String).new();
+  own := match(def_sig, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.forall_labels), _ => return(names));
+  somes := get_all_some_types(def_sig);
+  (mut(i) : usize) = usize(0);
+  while(i < somes.len(), i = (i + usize(1)), {
+    match(
+      &somes(i),
+      // `Impl(…)` is an argument's own type, bound by no name.
+      Rc(.SomeT({ name : name })) => if((name.* != "Impl") && !type_has_no_open_some(&somes(i)) && !_has_label(&own, name) && !names.contains(name), {
+        names.push(name.clone());
+      }),
+      _ => ()
+    );
+  });
+  (mut(k) : usize) = usize(0);
+  while(k < own.len(), k = (k + usize(1)), {
+    match(own.get(k), .Some(name) => names.push(name), .None => ());
+  });
+  names
+});
+_has_label :: (fn(labels : &SharedList(String), name : &String, ensures(!has || (labels.len() > usize(0)))) -> (has : bool))({
+  (mut(i) : usize) = usize(0);
+  while(i < labels.len(), i = (i + usize(1)), {
+    if(match(labels.get(i), .Some(l) => (l == name.*), .None => false), {
+      return(true);
+    });
+  });
+  false
+});
+/// The type variable `name` of `sig`, if it has one.
+_open_type :: (fn(sig : &TypeValue, name : &String, ensures(ty.is_none() || (get_all_some_types(sig).len() > usize(0)))) -> (ty : Option(TypeValue)))({
+  somes := get_all_some_types(sig);
+  (mut(i) : usize) = usize(0);
+  while(i < somes.len(), i = (i + usize(1)), {
+    if(match(&somes(i), Rc(.SomeT({ name : n })) => (n.* == name.*), _ => false), {
+      return(.Some(Rc.clone(&somes(i))));
+    });
+  });
+  .None
+});
+/// The type the call `node` gives the compile-time parameter `label`, the
+/// parameter `at` of its callee: the argument written for it.
+_written_type :: (fn(lx : &Lower, node : &AstExpr, label : &String, at : usize, ensures(ty.is_none() || ast_expr_is_fn_call(node))) -> (ty : Option(TypeValue)))({
+  (callee, written) := match(node, Rc(.FnCall(_, func, Rc(node_args), _, _)) => (ast_rewritten_node(func), node_args.clone()), Rc(.Atom(_, _)) => return(.None));
+  // `x.f(T)` writes no argument for the receiver; `S.f(x, T)` does.
+  has_receiver := match(
+    _member_of(&callee),
+    .Some(member) => match(lx.info_opt(&member.recv), .Some(info) => match(info.value(), .Some(v) => !is_type_val(&v), .None => true), .None => true),
+    .None => false
   );
-  types
+  (mut(found) : Option(AstExpr)) = Option(AstExpr).None;
+  (mut(i) : usize) = usize(0);
+  while(i < written.len(), i = (i + usize(1)), {
+    match(
+      &written(i),
+      Rc(.FnCall(_, _, Rc(pair), _, _)) => if(ast_expr_is_fn_call_of(&written(i), BK_COLON, Option(usize).Some(usize(2))) && ast_expr_is_atom(&pair(usize(0))) && (ast_expr_token(&pair(usize(0))).*.value.* == label.*), {
+        found = Option(AstExpr).Some(Rc.clone(&pair(usize(1))));
+      }),
+      Rc(.Atom(_, _)) => ()
+    );
+  });
+  skipped := if(has_receiver, usize(1), usize(0));
+  arg := match(found, .Some(a) => a, .None => if((at >= skipped) && ((at - skipped) < written.len()), Rc.clone(&written(at - skipped)), return(.None)));
+  match(
+    lx.info_opt(&arg),
+    .Some(info) => match(info.value(), .Some(v) => match(&v, Rc(.TypeVal(t)) => .Some(Rc.clone(t)), _ => .None), .None => .None),
+    .None => .None
+  )
+});
+/// What the definition's binders are bound to at the call `node`: an entry
+/// for each binder of a type (`_binders_of`) and for each compile-time type
+/// parameter (`declared` with `flags`). `callee` is the function called,
+/// `.None` for the body's own (`recur`) or one nothing resolved. A binder of
+/// a value (`generic(N : usize)`) has no type and no entry.
+///
+/// A binder with no binding is a fault. It is left as the type variable it
+/// is, which leaves the body open, only where `resolved` is false: the
+/// callee was not specialized, as in the trial of a generic body.
+_type_args_of :: (
+  fn(
+    lx : &mut Lower,
+    node : &AstExpr,
+    callee : &Option(EvalValue),
+    declared : &TypeValue,
+    flags : &ArrayList(bool),
+    resolved : bool,
+    ensures(match(&r, .Ok(_) => true, .Err(stop) => match(stop, .Fault(_, _, _) => true, .Unlowered(_) => false)))
+  ) -> (r : Result(ArrayList(TypeArg), Stop))
+)({
+  mut(entries) := ArrayList(TypeArg).new();
+  binders := _binders_of(declared);
+  (mut(i) : usize) = usize(0);
+  while(i < binders.len(), i = (i + usize(1)), {
+    name := binders(i).clone();
+    bound := match(callee, .Some(value) => _captured(value, &name), .None => _in_scope(lx, node, &name));
+    is_value := match(&bound, .Some(v) => (!is_type_val(v) && !is_unknown_val(v)), .None => false);
+    if(!is_value, {
+      known := match(&bound, .Some(v) => match(v, Rc(.TypeVal(t)) => Option(TypeValue).Some(Rc.clone(t)), _ => Option(TypeValue).None), .None => Option(TypeValue).None);
+      ty := match(
+        known,
+        .Some(t) => t,
+        .None => match(
+          if(resolved, Option(TypeValue).None, _open_type(declared, &name)),
+          .Some(open) => open,
+          .None => return(.Err(lx.fault("type-argument", `nothing binds \`${name}\` of \`${_callee_name(node)}\` at this call`, node)))
+        )
+      );
+      entries.push(TypeArg(name : name, ty : ty));
+    });
+  });
+  labels := match(declared, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.param_labels), _ => no_labels());
+  (mut(k) : usize) = usize(0);
+  while(k < flags.len(), k = (k + usize(1)), {
+    is_type_param := (flags(k) && match(fn_param_slots(declared).get(k), .Some(slot) => is_type_hierarchy_type(&t_slot_pointee(&slot)), .None => false));
+    if(is_type_param, {
+      label := match(labels.get(k), .Some(l) => l, .None => return(.Err(lx.fault("type-argument", `a compile-time parameter of \`${_callee_name(node)}\` has no name`, node))));
+      ty := match(_written_type(lx, node, &label, k), .Some(t) => t, .None => return(.Err(lx.fault("type-argument", `nothing gives the type parameter \`${label}\` of \`${_callee_name(node)}\` at this call`, node))));
+      entries.push(TypeArg(name : label, ty : ty));
+    });
+  });
+  .Ok(entries)
 });
 /// The id of the function `value`, empty for any other value.
 _func_id_of :: (fn(value : &EvalValue, ensures((id.len() == usize(0)) || is_func_val(value))) -> (id : String))(
@@ -610,14 +752,16 @@ _call_function :: (
     is_function_type(&registered) => registered,
     true => match(recorded, .Some(t) => t, .None => return(.Err(lx.fault("call-sig", `the callee has no recorded function type`, node))))
   );
-  sig := try(_sig_at(lx, node, &declared, &get_func_param_comptime(&fid), args));
+  sig := try(_sig_at(lx, node, &_runtime_sig(&declared, &get_func_param_comptime(&fid)), args));
   mut(lends) := _no_lends();
   operands := try(_lower_args(lx, args, &sig.slots, &mut lends));
-  def := match(specialized_base_of(&fid), .Some(base) => base, .None => fid.clone());
+  base := specialized_base_of(&fid);
+  def := match(&base, .Some(b) => b.clone(), .None => fid.clone());
   def_registered := get_func_type(&def);
-  def_sig := if(is_function_type(&def_registered), def_registered, Rc.clone(declared));
-  type_args := _type_args_of(value, &def_sig);
-  f := lx.b.add_fn(_callee_name(node), def, &def_sig, &sig.ty, &type_args, Option(String).Some(fid));
+  def_ty := if(is_function_type(&def_registered), def_registered, Rc.clone(declared));
+  def_flags := get_func_param_comptime(&def);
+  type_args := try(_type_args_of(lx, node, &Option(EvalValue).Some(Rc.clone(value)), &def_ty, &def_flags, base.is_some()));
+  f := lx.b.add_fn(_callee_name(node), def, &_runtime_sig(&def_ty, &def_flags), &sig.ty, &type_args, Option(String).Some(fid));
   _emit_call(lx, node, Callee.Direct(f : f), &operands, &sig.result, &lends, want)
 });
 /// A direct call of a function that is no function value here: an `extern`
@@ -636,10 +780,11 @@ _call_named :: (
     ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
   ) -> Result(Lowered, Stop)
 )({
-  sig := try(_sig_at(lx, node, declared, &ArrayList(bool).new(), args));
+  sig := try(_sig_at(lx, node, declared, args));
   mut(lends) := _no_lends();
   operands := try(_lower_args(lx, args, &sig.slots, &mut lends));
-  f := lx.b.add_fn(_callee_name(node), def, declared, &sig.ty, &ArrayList(TypeValue).new(), instance);
+  type_args := try(_type_args_of(lx, node, &Option(EvalValue).None, declared, &ArrayList(bool).new(), false));
+  f := lx.b.add_fn(_callee_name(node), def, declared, &sig.ty, &type_args, instance);
   _emit_call(lx, node, Callee.Direct(f : f), &operands, &sig.result, &lends, want)
 });
 // ---------------------------------------------------------------------------
@@ -701,7 +846,7 @@ _call_dyn :: (
     ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
   ) -> Result(Lowered, Stop)
 )({
-  sig := try(_sig_at(lx, node, member, &ArrayList(bool).new(), args));
+  sig := try(_sig_at(lx, node, member, args));
   if((sig.slots.len() == usize(0)) || !t_slot_is_borrow(&step_base(&sig.slots(usize(0)))), {
     return(.Err(lx.fault("dyn-receiver", `the member \`${label}\` of a Dyn takes no receiver by reference`, node)));
   });
@@ -868,7 +1013,7 @@ _call_closure :: (
     try(_release_callee(lx, node));
     return(.Ok(got));
   });
-  sig := try(_sig_at(lx, node, declared, &ArrayList(bool).new(), args));
+  sig := try(_sig_at(lx, node, declared, args));
   mut(lends) := _no_lends();
   released := _is_released(lx, node);
   moved := ((name == "FnOnce") && !released);
@@ -923,7 +1068,7 @@ _call_indirect :: (
     ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
   ) -> Result(Lowered, Stop)
 )({
-  sig := try(_sig_at(lx, node, declared, &ArrayList(bool).new(), args));
+  sig := try(_sig_at(lx, node, declared, args));
   target := try(lower_operand_before(lx, callee, args, usize(0)));
   mut(lends) := _no_lends();
   operands := try(_lower_args(lx, args, &sig.slots, &mut lends));
