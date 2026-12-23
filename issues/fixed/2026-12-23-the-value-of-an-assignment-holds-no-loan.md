@@ -24,6 +24,6 @@ match(prev, .Some(r) => println(`OUT: ${r}`), .None => ());
 
 `origin_of` (`src/evaluator/utils.yo`) has no rule for `=`. It reads the node as a constructor call and joins the origins of its two sides. It runs when `prev` is bound, and by then the store has replaced the loans of `h` by those of the right side, so the old ones are missing. A loan from the initializer of `h` is an entry of its own that a store does not remove, which is why that form is rejected.
 
-## Fix direction
+## Fix
 
-No use of the value of an assignment exists in `src/` or `std/`, and `replace(&mut h, v)` (`std/mem`) gives the old value with its loans. So a wall (VERDICTS-130 §5): reading the value of an assignment whose target can hold a borrow is an error.
+A wall (VERDICTS-130 §5): reading the value of an assignment whose target's type can hold a borrow is E0923, wherever the value is read (a binding, an argument, a field, a scrutinee, the last expression of a body). `replace(&mut h, v)` (`std/mem`) gives the old value with its loans. The assignment is noted when it is evaluated (`note_loan_assignment`), and the end of the function, closure, async or test body looks for a noted one whose value is read (`reject_used_assignment_loan`, `src/evaluator/exprs/begin.yo`). Rows: `tests/origins/unsound/assign-value-*.yo`.

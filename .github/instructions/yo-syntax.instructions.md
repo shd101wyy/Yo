@@ -471,6 +471,9 @@ main :: (fn() -> unit)({
   (a `&&T` / `&mut &T`), as `&r` does on a reference binding; `&v.at.*` lends the place it refers to. The
   same holds for every place of reference type (`&p.*` with `p : *(&T)`, a tuple element), so a generic
   `&T` / `Option(&T)` result at `T := &U` is a `&&U` (2026-12-09).
+- A call that returns `&T`, bare in a tuple, array or record literal with no declared type (`(at(&n), 1)`), or
+  bare for a by-value type parameter nothing has fixed (`Box.new(at(&n))`), is E0926. Write `at(&n).*` or `at(&s).clone()` for the copy; bind it first or declare the literal's type for the
+  reference. `xs(i)` is the element, not a reference, and needs nothing.
 - An `io.async` capture of a reference parameter borrows it whole as `{ p : &p.* }` (`{ &p }` is E0926); a
   by-value capture entry `{ r }` of a reference binding copies the reference (`{ r : r.* }` copies the
   referent).

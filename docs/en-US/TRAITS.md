@@ -181,8 +181,7 @@ A type implements a trait at most once, in the whole program. Each of these is e
 - a blanket impl (`impl(generic(T : Type), where(T <: Bound), T, Summary(...))`) together with a
   concrete impl of `Summary` for a type that satisfies `Bound`, in either order.
 
-Yo has no specialization, so a more specific impl does not override a general one; before this
-rule the first impl registered won silently and the other was dead code. Two instantiations of a
+Yo has no specialization, so a more specific impl does not override a general one. Two instantiations of a
 generic trait are different traits (`Eq(String)` and `Eq(str)`), and blanket impls whose bounds
 do not overlap are fine.
 
@@ -212,6 +211,7 @@ T1 :: trait(get_number : (fn(self : Self) -> i32));
 T2 :: trait(get_number : (fn(self : Self) -> i32));
 
 Point :: struct(x : i32, y : i32);
+derive(Point, Copy, Clone);
 impl(Point, T1(get_number : (self -> self.x)));
 impl(Point, T2(get_number : (self -> self.y)));
 
@@ -319,7 +319,7 @@ impl(
   Id(
     id : (
       self -> {
-        printf("i32: %d\n", self);
+        println(`i32: ${self}`);
         return(self);
       }
     )
@@ -596,7 +596,7 @@ assert(list(usize(0)) == i32(999), "should be 999");
 
 ### Range Slicing
 
-Arrays and slices support range-based slicing with `..` (exclusive end) and `..=` (inclusive end):
+An array takes a range with `..` (exclusive end) or `..=` (inclusive end) as its index. The result is an `ArrayList(T)` that owns copies of those elements:
 
 ```yo
 (arr : [i32 ; 5]) = [i32(10), i32(20), i32(30), i32(40), i32(50)];
@@ -611,9 +611,9 @@ s2 := arr(usize(1) ..= usize(3));
 assert(s2.len() == usize(3), "length is 3");
 assert(s2(usize(0)) == i32(20), "first element is 20");
 
-// Slicing a slice
+// A range of the copy is another copy
 sub := s(usize(0) .. usize(2));
-assert(sub.len() == usize(2), "sub-slice length is 2");
+assert(sub.len() == usize(2), "two elements");
 ```
 
 The `..` and `..=` operators produce `Range(usize)` and `RangeInclusive(usize)` types, which are defined in the prelude:
@@ -628,7 +628,14 @@ RangeInclusive :: (fn(comptime(T) : Type) -> comptime(Type))(
 );
 ```
 
-Range slicing creates a **slice view** — it does not copy data. The slice shares memory with the original array or slice.
+A view that copies nothing starts from a `&[T]`, which `unsize(&arr)` makes from an array. A range of a `[T]` is a place, so `&w(a..b)` is a `&[T]` over the same storage, borrowed with its origin:
+
+```yo
+(arr : [i32 ; 5]) = [i32(10), i32(20), i32(30), i32(40), i32(50)];
+whole := unsize(&arr); // &[i32]
+middle := &whole(usize(1) .. usize(4)); // &[i32]: elements 1, 2, 3 of `arr`
+assert(middle.len() == usize(3), "three elements, no copy");
+```
 
 ### Built-in vs. Trait-based Indexing
 
@@ -716,7 +723,7 @@ b := s(usize(0)); // u8(72) — the byte ('H'); panics past the end
 c := s.get_byte(usize(9)); // .None — the checked form
 ```
 
-`s(i) = b` is a compile error naming the missing `IndexMut`: a write would change every string sharing the buffer, and it could leave invalid UTF-8 behind. Rust's `String` has no writable byte index either. For character-level access, use the `chars()` iterator. A range `&s(a..b)` is a `&str` borrowed from the string; it and every other string index (`substring`, `find`, …) are byte offsets — see [STRINGS.md](./STRINGS.md) for the full contract.
+`s(i) = b` is a compile error naming the missing `IndexMut`: a write of one byte could leave invalid UTF-8 behind. Rust's `String` has no writable byte index either. For character-level access, use the `chars()` iterator. A range `&s(a..b)` is a `&str` borrowed from the string; it and every other string index (`substring`, `find`, …) are byte offsets — see [STRINGS.md](./STRINGS.md) for the full contract.
 
 ### Error Handling
 
@@ -790,9 +797,7 @@ impl(Point, norm1 : (fn(self : &Self) -> i32)(self.x + self.y));
 p := Rc.new(Point(x : 3, y : 4));
 assert(p.*.x == 3);
 assert(p.*.norm1() == 7);
-assert(p.*.norm1() == 7);
 pp := Rc.new(Rc.new(Point(x : 1, y : 2)));
-assert(pp.*.*.y == 2); // one star per handle
 assert(pp.*.*.y == 2); // one star per handle
 mut(b) := Box.new(Point(x : 3, y : 4));
 b.*.x = 5; // a place: only Box has DerefMut
@@ -897,7 +902,6 @@ main :: (fn() -> unit)({
   mut(r) := Ring(items : Array(i32, 3)(1, 2, 3));
   v := &r.*; // r.deref(): a view rooted at r
   assert(count(v) == usize(3));
-  assert(r.len() == usize(30)); // Ring's len
   assert(r.len() == usize(30)); // Ring's len
   assert(r.*.len() == usize(3)); // the view's
   assert(!r.*.is_empty()); // a member only the view has
