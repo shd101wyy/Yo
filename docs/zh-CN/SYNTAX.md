@@ -395,6 +395,9 @@ factorial2 :: (fn(n : i32) -> i32)({
 });
 ```
 
+循环体中的 `continue` 接着执行步进，然后是条件；`break` 离开循环。写在条件或步进里的
+`break`、`continue` 属于外层循环；没有外层循环时是错误。
+
 循环的证明子句是循环头部的参数，写在步进之后、循环体之前：
 `while(condition, [step,] [invariant(...),] [decreases(m),] body)`；`for` 循环写作
 `for(source, [invariant(...),] x => body)`。每个子句至多写一次，并按这个顺序书写

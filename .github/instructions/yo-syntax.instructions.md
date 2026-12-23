@@ -756,7 +756,10 @@ area :: (fn(s : Shape) -> i32)(
 - `while(cond, body)` is always a run-time loop and its condition always a run-time expression: never
   `while(runtime(cond), …)`.
 - `while(comptime(cond), body)` opts into compile-time unrolling; `cond` must be compile-time known, and an
-  evident infinite loop (`while(comptime(true), ...)` with no `break`/`return`) is an error.
+  evident infinite loop (`while(comptime(true), ...)` with no `break`/`return`) is an error. Each iteration's
+  body and step are emitted in sequence with that iteration's constants; `break` skips the copies that are
+  left, and a condition a later iteration does not know at compile time is an error.
+- A `break`/`continue` in a `while`'s condition or step belongs to the ENCLOSING loop.
 - A comptime-only (`::`) variable in a bare `while` condition is an error (it could never change).
 
 ### `for(coll, x => body)`
