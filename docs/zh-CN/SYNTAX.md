@@ -196,7 +196,7 @@ x := 1;
 };
 ```
 
-在不同的块作用域中可以使用相同的变量名：
+互不包含的块可以使用相同的变量名：
 
 ```yo
 {
@@ -376,8 +376,8 @@ main :: (fn() -> unit)({
 
 ```yo
 factorial :: (fn(n : i32) -> i32)({
-  result := 1;
-  i := 1;
+  mut(result) := 1;
+  mut(i) := 1;
   while(i <= n, {
     result = (result * i);
     i = (i + 1);
@@ -386,8 +386,8 @@ factorial :: (fn(n : i32) -> i32)({
 });
 
 factorial2 :: (fn(n : i32) -> i32)({
-  result := 1;
-  i := 1;
+  mut(result) := 1;
+  mut(i) := 1;
   while(i <= n, i = (i + 1), {
     result = (result * i);
   });
@@ -454,7 +454,7 @@ for(iter_expr, variable => {
 });
 ```
 
-`for` **按值**迭代 —— `for(coll, (x) => body)` 展开为 `coll.into_iter()` 后接标准的 `next()` 循环。`into_iter` 按值接收集合，所以值形式会**消耗** `coll`：迭代器拥有它。循环之后还要读取的集合，用下文的 `for(&coll, x => body)` 就地遍历，或迭代一份副本 `for(coll.clone(), x => body)`。其他持有源的迭代器同理：映射的 `into_keys()` 与 `into_values()`，列表的 `chunks(n)` 与 `windows(n)`。`String` 或 `str` 的 `chars()`、`bytes()`、`char_indices()` 与 `lines()` 则是借用：迭代器借用该字符串，迭代器存活期间字符串被冻结。集合与 `String` 都是值类型，因此之后再使用被循环消耗的那一个是 E0901。集合的 `iter()` 则是借用：它就是下文以迭代器形式给出的读遍历，每个元素是 `&T`（映射的是 `Tuple(&K, &V)`；`keys()` 与 `values()` 借出键或值），`iter_mut()`（映射上是 `values_mut()`）是写遍历；迭代器存活期间集合被冻结。`iter().cloned()` 与 `iter().copied()` 把引用变成值。`iter_raw()` 产出指向其存储的裸指针，持有的是存储而非集合本身：它只用于 `pragma(Pragma.AllowUnsafe)` 代码，且集合必须比遍历活得更久。值类型的元素是借用的：通过 `x` 写入其中的数据（`String` 元素、结构体元素的 `String` 字段）是 E0908。值类型元素的就地变异使用下文的借用形式 `for(&mut coll, x => body)`，或索引循环 + 索引写：
+`for` **按值**迭代 —— `for(coll, (x) => body)` 展开为 `coll.into_iter()` 后接标准的 `next()` 循环。`into_iter` 按值接收集合，所以值形式会**消耗** `coll`：迭代器拥有它。循环之后还要读取的集合，用下文的 `for(&coll, x => body)` 就地遍历，或迭代一份副本 `for(coll.clone(), x => body)`。其他持有源的迭代器同理：映射的 `into_keys()` 与 `into_values()`，列表的 `chunks(n)` 与 `windows(n)`。`String` 或 `str` 的 `chars()`、`bytes()`、`char_indices()` 与 `lines()` 则是借用：迭代器借用该字符串，迭代器存活期间字符串被冻结。集合与 `String` 都是值类型，因此之后再使用被循环消耗的那一个是 E0901。集合的 `iter()` 则是借用：它就是下文以迭代器形式给出的读遍历，每个元素是 `&T`（映射的是 `Tuple(&K, &V)`；`keys()` 与 `values()` 借出键或值），`iter_mut()`（映射上是 `values_mut()`）是写遍历；迭代器存活期间集合被冻结。`iter().cloned()` 与 `iter().copied()` 把引用变成值。`iter_raw()` 产出指向其存储的裸指针，持有的是存储而非集合本身：它只用于 `pragma(Pragma.AllowUnsafe)` 代码，且集合必须比遍历活得更久。循环体拥有每个元素，而元素的绑定不可变，所以要修改它先写 `mut(y) := x;`。元素的就地变异使用下文的借用形式 `for(&mut coll, x => body)`，或索引循环 + 索引写：
 
 ```yo
 // 值形式 — 每个 `x` 按值产出。
@@ -475,7 +475,7 @@ for(&mut counters, c => {
 
 // struct/标量元素：索引写就地变异。
 mut(arr) := Array(i32, 3)(1, 2, 3);
-i := usize(0);
+mut(i) := usize(0);
 while(i < usize(3), {
   arr(i) = (arr(i) * i32(10));
   i = (i + usize(1));
@@ -493,7 +493,7 @@ while(i < usize(3), {
 mut(xs) := ArrayList(i32).new();
 xs.push(i32(1));
 for(&mut xs, x => {
-  x = (x + i32(10));
+  x.* = (x.* + i32(10));
 });
 // 现在 xs(usize(0)) 为 11。
 ```

@@ -40,7 +40,7 @@ Output starts with a citation header naming the toolchain version and the
 pack revision, so an agent can cite what it read:
 
 ```text
-yo 0.2.40 — pack-version: 1
+yo 0.3.0 — pack-version: 4
 # Yo — context pack for coding agents
 ...
 ```
@@ -72,7 +72,7 @@ yo context --doc MEMORY_SAFETY     # print one (case-insensitive, .md optional)
 yo context --doc memory_safety.md --format json   # {"name", "title", "citation", "content"}
 ```
 
-`--doc` output starts with a citation header (`yo 0.2.49 — doc: MEMORY_SAFETY`),
+`--doc` output starts with a citation header (`yo 0.3.0 — doc: MEMORY_SAFETY`),
 like the pack's. An unknown name exits 1 with the closest names. `--docs` and
 `--doc` take no other query; `--format json` is the only option they accept.
 
@@ -94,7 +94,7 @@ for the manuals. The zh-CN translations live in the repository under
 | `yo context --search <query>` | Ranked hits over names, modules, signatures and doc lines      |
 
 A **module** argument is the full path (`std/collections/array-list`), a
-unique last segment (`array_list`) or a unique suffix
+unique last segment (`array-list`) or a unique suffix
 (`collections/array-list`). An argument that matches several modules lists
 them and exits 1.
 
