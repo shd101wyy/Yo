@@ -853,13 +853,20 @@ The exit code is the verdict:
 
 | Code | Verdict | Meaning |
 | --- | --- | --- |
-| 0 | accepted | every declaration in the file holds, except `unsafe` and `partial` ones, of which nothing is claimed |
+| 0 | accepted | every declaration in the file was checked and holds |
 | 1 | refused | a declaration, or the file, breaks a rule; the line and the name are printed |
 | 2 | not judged | the kernel stopped at a limit of its own, or does not know the format |
+| 3 | accepted in part | no rule is broken, but the file has `unsafe` or `partial` declarations, which were not looked at |
 
 An accepted file rests on the axioms it states, and the report lists them. With
-`--axioms` any other axiom is refused. A declaration marked `unsafe` or
-`partial` is skipped and counted, and nothing may refer to it.
+`--axioms` any other axiom is refused. `propext`, `Classical.choice` and
+`Quot.sound` must also state what they state in Lean. For any other listed name
+the list bounds the name and not the statement: the report prints the name, and
+what the axiom states is for you to look up in the file.
+
+A declaration marked `unsafe` or `partial` is skipped and counted, and nothing
+else may refer to it. Nothing is claimed of it, so a file that has one ends with
+exit code 3 and never with 0.
 
 The natural number operations (`Nat.add`, `Nat.mul`, …) are computed on big
 numbers only after the definition in the file has been shown to be that

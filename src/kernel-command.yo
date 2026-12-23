@@ -1,9 +1,10 @@
 //! `yo kernel check <export>`: judges a Lean export with the proof kernel
 //! (`src/kernel/`).
 //!
-//! The exit code is the verdict: 0 accepted, 1 refused, 2 not judged. A file
-//! that cannot be read, or a command line that names none, was not judged
-//! either, so it is 2 as well: only a rule that is broken is a 1.
+//! The exit code is the verdict: 0 accepted, 1 refused, 2 not judged, 3 accepted
+//! in part. A file that cannot be read, or a command line that names none, was
+//! not judged either, so it is 2 as well: only a rule that is broken is a 1, and
+//! only a file in which every declaration was judged and holds is a 0.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { println, eprintln } :: import("std/fmt");
@@ -61,7 +62,7 @@ kernel_options :: (fn(argv : &ArrayList(String), ensures(match(&r, .Ok(o_out) =>
   .Ok(o)
 });
 /// Prints `r` for the export `file` and gives the exit code.
-_print :: (fn(file : &String, r : &Report, ensures(code == i32(0) == r.error.is_none())) -> (code : i32))({
+_print :: (fn(file : &String, r : &Report, ensures(code == i32(0) == (r.error.is_none() && (r.skipped == usize(0))))) -> (code : i32))({
   where_ := if(r.decl.is_empty(), tr(`line ${r.line}`, `第 ${r.line} 行`), tr(`line ${r.line}, ${r.decl}`, `第 ${r.line} 行，${r.decl}`));
   why := match(&r.error, .Some(e) => e.message(), .None => String.new());
   code := match(
@@ -77,6 +78,10 @@ _print :: (fn(file : &String, r : &Report, ensures(code == i32(0) == r.error.is_
     .NotJudged => {
       println(tr(`not judged: ${file}: ${where_}: ${why}`, `未判定：${file}：${where_}：${why}`));
       i32(2)
+    },
+    .InPart => {
+      println(tr(`accepted in part: ${file}`, `已部分接受：${file}`));
+      i32(3)
     }
   );
   if(!r.format.is_empty(), {
@@ -88,15 +93,17 @@ _print :: (fn(file : &String, r : &Report, ensures(code == i32(0) == r.error.is_
       `  已检查：${r.theorems} 个定理、${r.definitions} 个定义、${r.opaques} 个不透明常量、${r.inductives} 个归纳类型、${r.quotients} 个商类型常量`
     )
   );
-  axioms := if(r.axioms.is_empty(), tr(`none`, `无`), r.axioms.join(", "));
-  println(tr(`  axioms: ${axioms}`, `  公理：${axioms}`));
+  // With their number: an axiom may be called `none`.
+  println(
+    if(r.axioms.is_empty(), tr(`  axioms: none`, `  公理：无`), tr(`  axioms (${r.axioms.len()}): ${r.axioms.join(", ")}`, `  公理（${r.axioms.len()} 个）：${r.axioms.join(", ")}`))
+  );
   if(r.skipped > usize(0), {
     println(tr(`  not checked, nothing is claimed of them: ${r.skipped} unsafe or partial declarations`, `  未检查、不作任何断言：${r.skipped} 个 unsafe 或 partial 声明`));
   });
   code
 });
 /// Runs `yo kernel …` and gives the exit code.
-run_kernel :: (fn(argv : &ArrayList(String), ensures((code >= i32(0)) && (code <= i32(2)))) -> (code : i32))(
+run_kernel :: (fn(argv : &ArrayList(String), ensures((code >= i32(0)) && (code <= i32(3)))) -> (code : i32))(
   match(
     kernel_options(argv),
     .Err(e) => {

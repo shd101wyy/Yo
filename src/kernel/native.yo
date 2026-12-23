@@ -12,6 +12,7 @@
 { KernelError, Verdict } :: import("./error.yo");
 { NONE } :: import("./tables.yo");
 { Store, ANONYMOUS, ZERO, EMPTY, T_LAM, T_PI } :: import("./store.yo");
+{ mk_max } :: import("./level.yo");
 { bind } :: import("./subst.yo");
 { C_INDUCTIVE } :: import("./env.yo");
 {
@@ -55,7 +56,7 @@ _Scope :: struct(names : ArrayList(String), vars : ArrayList(u32));
 /// ```text
 /// term  := name | name{level,…} | Prop | Sort{level} | Type | Type{level}
 ///        | (term term …) | (fun x type body) | (all x type body) | (-> a b)
-/// level := 0 | 1 | name
+/// level := 0 | 1 | name | 1|name        (`1|u` is `max 1 u`)
 /// ```
 ///
 /// A name is a variable in scope, else a constant at the levels in braces.
@@ -99,6 +100,12 @@ _parse :: (fn(ck : &mut Checker, sc : &mut _Scope, t : &mut _Text, ensures(ck.st
         u := cond(
           (l == `0`) => ZERO,
           (l == `1`) => ck.st.level_succ(ZERO),
+          l.starts_with("1|") => {
+            p := dotted(&mut ck.st, l.substring(usize(2), l.len()).as_str());
+            pl := ck.st.level_param(p);
+            one := ck.st.level_succ(ZERO);
+            mk_max(&mut ck.st, one, pl)
+          },
           true => {
             p := dotted(&mut ck.st, l.as_str());
             ck.st.level_param(p)

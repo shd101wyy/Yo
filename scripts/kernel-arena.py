@@ -4,7 +4,9 @@
 Runs the kernel over every export of the pinned suite. An export under `good/`
 must be accepted (exit code 0) and one under `bad/` refused (exit code 1). Exit
 code 2 is "not judged", and with a crash and a timeout it is a failure on either
-side: a kernel that does not answer has not refused anything.
+side: a kernel that does not answer has not refused anything. So is exit code 3,
+"accepted in part": no export of the suite has an `unsafe` or `partial`
+declaration, and one that has would be printed here by its name.
 
     python3 -I scripts/kernel-arena.py --bin <yo> [--suite <tarball>] [--jobs N]
                                        [--timeout S] [--only REGEX] [--report FILE]
@@ -37,7 +39,7 @@ KNOWN = {
     # kernel unfolds instead of computing.
     "good/perf/gf3-matrix-product.ndjson",
 }
-VERDICTS = {0: "accepted", 1: "refused", 2: "not judged"}
+VERDICTS = {0: "accepted", 1: "refused", 2: "not judged", 3: "accepted in part"}
 
 
 def load(path):

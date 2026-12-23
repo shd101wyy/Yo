@@ -78,7 +78,9 @@ Known :: struct(
   byte_array : u32,
   uint8 : u32,
   uint8_of_nat : u32,
+  array_ : u32,
   array_mk : u32,
+  list : u32,
   list_nil : u32,
   list_cons : u32,
   eager : u32,
@@ -114,6 +116,8 @@ _known :: (fn(st : &mut Store, ensures(r.nat != ANONYMOUS)) -> (r : Known))({
     byte_array : st.name_lit(ANONYMOUS, "ByteArray"),
     uint8 : uint8,
     uint8_of_nat : st.name_lit(uint8, "ofNat"),
+    array_ : array_,
+    list : list,
     array_mk : st.name_lit(array_, "mk"),
     list_nil : st.name_lit(list, "nil"),
     list_cons : st.name_lit(list, "cons"),
@@ -490,44 +494,65 @@ impl(
     mk_b := self.st.app(mk, byte);
     self.st.app(mk_b, l)
   }),
-  /// Checks, once, that a byte-array literal means something: `ByteArray` is an
-  /// inductive type with one constructor, and that constructor takes the data
-  /// such a literal stands for. So each literal is a name for a value that can
-  /// be written without it.
+  /// Whether the constant `name` has the type `(α : Type u) → out α`, with an
+  /// argument of type `α` before the result when `item`, and then one of type
+  /// `List α` when `rest`.
+  _builds : (fn(self : &mut Self, name : u32, out : u32, item : bool, rest : bool, ensures(!r || (self.env.find(name) != NONE))) -> (r : bool))({
+    i := self.env.find(name);
+    if(i == NONE, {
+      return(false);
+    });
+    c := self.env.consts(usize(i));
+    if(self.st.list_len(c.params) != usize(1), {
+      return(false);
+    });
+    u := self.st.level_param(self.st.list_at(c.params, usize(0)));
+    us := self.st.list1(u);
+    next := self.st.level_succ(u);
+    type_ := self.st.sort(next);
+    alpha := self.st.fvar(ANONYMOUS, u8(0), type_, NONE);
+    result := self.st.constant(out, us);
+    (mut(ty) : u32) = self.st.app(result, alpha);
+    if(rest, {
+      list := self.st.constant(self.known.list, us);
+      l := self.st.app(list, alpha);
+      ty = self.st.pi(ANONYMOUS, u8(0), l, ty);
+    });
+    if(item, {
+      ty = self.st.pi(ANONYMOUS, u8(0), alpha, ty);
+    });
+    c.ty == bind(&mut self.st, &mut self.sc, T_PI, &ArrayList(u32).from([alpha,]), ty, false)
+  }),
+  /// Checks, once, that every byte-array literal means something: `ByteArray`
+  /// is an inductive type whose one constructor takes an `Array UInt8`, and the
+  /// constants its data is built from (`_byte_data`) have the types they have in
+  /// Lean. None of those types depends on a value, so by induction on its length
+  /// the data of every literal has its type. One that did could fit the bytes
+  /// that were tried and no others.
   _grant_bytes : (fn(self : &mut Self, ensures(r.is_err() || self.bytes_ok)) -> (r : Result(unit, KernelError)))({
     if(self.bytes_ok, {
       return(.Ok(()));
     });
     i := self.env.find(self.known.byte_array);
-    if(!self.nat_ok || (i == NONE) || (self.env.consts(usize(i)).kind != C_INDUCTIVE), {
+    of := self.env.find(self.known.uint8_of_nat);
+    if(!self.nat_ok || (i == NONE) || (of == NONE) || (self.env.consts(usize(i)).kind != C_INDUCTIVE), {
       return(.Err(.BytesLiteralWithoutByteArray));
     });
-    ind := self.env.inductives(usize(self.env.consts(usize(i)).data));
-    if((ind.num_params != u32(0)) || (self.st.list_len(ind.ctors) != usize(1)), {
+    ctors := self.env.inductives(usize(self.env.consts(usize(i)).data)).ctors;
+    if(self.st.list_len(ctors) != usize(1), {
       return(.Err(.BytesLiteralWithoutByteArray));
     });
-    c := self.st.list_at(ind.ctors, usize(0));
-    if(self.env.ctors(usize(self.env.consts(usize(self.env.find(c))).data)).num_fields != u32(1), {
-      return(.Err(.BytesLiteralWithoutByteArray));
-    });
-    // Two elements use `nil`, `cons` and `UInt8.ofNat` in every way there is.
-    two := ArrayList(u8).from([u8(1), u8(2)]);
-    b := self.st.bytes(&two);
-    d := self._byte_data(b);
-    k := self.st.constant(c, EMPTY);
-    v := self.st.app(k, d);
-    ty := self.st.constant(self.known.byte_array, EMPTY);
-    match(
-      self._infer(v, u32(0)),
-      .Ok(t) => {
-        if(!try(self.def_eq(t, ty)), {
-          return(.Err(.BytesLiteralWithoutByteArray));
-        });
-      },
-      .Err(e) => return(.Err(if(e.verdict() == Verdict.NotJudged, e, .BytesLiteralWithoutByteArray)))
-    );
-    self.bytes_ok = true;
-    .Ok(())
+    byte := self.st.constant(self.known.uint8, EMPTY);
+    nat := self.st.constant(self.known.nat, EMPTY);
+    zero := self.st.list1(ZERO);
+    arr := self.st.constant(self.known.array_, zero);
+    data := self.st.app(arr, byte);
+    bytes := self.st.constant(self.known.byte_array, EMPTY);
+    of_ty := self.st.pi(ANONYMOUS, u8(0), nat, byte);
+    mk_ty := self.st.pi(ANONYMOUS, u8(0), data, bytes);
+    mk := self.env.consts(usize(self.env.find(self.st.list_at(ctors, usize(0)))));
+    self.bytes_ok = ((self.env.consts(usize(of)).ty == of_ty) && (mk.ty == mk_ty) && self._builds(self.known.list_nil, self.known.list, false, false) && self._builds(self.known.list_cons, self.known.list, true, true) && self._builds(self.known.array_mk, self.known.array_, false, true));
+    if(self.bytes_ok, .Ok(()), .Err(.BytesLiteralWithoutByteArray))
   }),
   /// Checks that the string literal `t` means something: the characters it
   /// shows, given to `String.ofList`, are a `String` whose first field is the
@@ -579,8 +604,10 @@ impl(
     ty := self.st.constant(self.known.string, EMPTY);
     first := self.st.proj(self.known.string, u32(0), v);
     lit := self.st.bytes_lit(b);
-    vt := match(self._infer(first, u32(0)), .Ok(_) => try(self.infer(v)), .Err(e) => return(.Err(if(e.verdict() == Verdict.NotJudged, e, .StringLiteralWithoutString))));
-    if(!try(self.def_eq(vt, ty)), {
+    ft := match(self._infer(first, u32(0)), .Ok(x) => x, .Err(e) => return(.Err(if(e.verdict() == Verdict.NotJudged, e, .StringLiteralWithoutString))));
+    vt := try(self.infer(v));
+    bytes := self.st.constant(self.known.byte_array, EMPTY);
+    if(!try(self.def_eq(vt, ty)) || !try(self.def_eq(ft, bytes)), {
       return(.Err(.StringLiteralWithoutString));
     });
     if(!try(self.def_eq(first, lit)), {

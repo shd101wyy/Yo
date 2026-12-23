@@ -23,7 +23,7 @@ _apps :: (fn(generic(N : usize), ck : &mut Checker, f : u32, xs : Array(u32, N),
 _arrow :: (fn(ck : &mut Checker, a : u32, b : u32, ensures(ck.st.term(r).kind == T_PI)) -> (r : u32))(ck.st.pi(ANONYMOUS, u8(0), a, b));
 /// Whether `Eq` is the inductive type `Quot.lift`'s type means: `Eq.{u} :
 /// {α : Sort u} → α → α → Prop` with the one constructor `refl : Eq a a`.
-_eq_is_equality :: (fn(ck : &mut Checker, ensures(!r || !ck.env.inductives.is_empty())) -> (r : bool))({
+eq_is_equality :: (fn(ck : &mut Checker, ensures(!r || !ck.env.inductives.is_empty())) -> (r : bool))({
   eq := ck.st.name_lit(ANONYMOUS, "Eq");
   i := ck.env.find(eq);
   if((i == NONE) || (ck.env.consts(usize(i)).kind != C_INDUCTIVE), {
@@ -50,7 +50,7 @@ _eq_is_equality :: (fn(ck : &mut Checker, ensures(!r || !ck.env.inductives.is_em
   rc := ck.env.consts(usize(ck.env.find(ck.st.list_at(ind.ctors, usize(0)))));
   (c.ty == ty) && (rc.ty == refl) && (rc.params == c.params)
 });
-_is_quot :: (fn(ck : &Checker, name : u32, kind : u32, ensures(!r || !ck.env.consts.is_empty())) -> (r : bool))({
+is_quot :: (fn(ck : &Checker, name : u32, kind : u32, ensures(!r || !ck.env.consts.is_empty())) -> (r : bool))({
   i := ck.env.find(name);
   (i != NONE) && (ck.env.consts(usize(i)).kind == C_QUOT) && (ck.env.consts(usize(i)).data == kind)
 });
@@ -76,10 +76,10 @@ check_quot :: (fn(ck : &mut Checker, h : Header, kind : u32, ensures(r.is_err() 
   one_u := ck.st.list1(un);
   // The later three mean something only over the first two, and those must be
   // the theory's own constants: a definition that is called `Quot` is not.
-  if((kind != Q_TYPE) && !_is_quot(&ck.*, quot, Q_TYPE), {
+  if((kind != Q_TYPE) && !is_quot(&ck.*, quot, Q_TYPE), {
     return(.Err(.BadQuotient(`'Quot' is not the quotient type`)));
   });
-  if((kind != Q_TYPE) && (kind != Q_MK) && !_is_quot(&ck.*, mk, Q_MK), {
+  if((kind != Q_TYPE) && (kind != Q_MK) && !is_quot(&ck.*, mk, Q_MK), {
     return(.Err(.BadQuotient(`'Quot.mk' is not the quotient's constructor`)));
   });
   (mut(name) : u32) = quot;
@@ -96,7 +96,7 @@ check_quot :: (fn(ck : &mut Checker, h : Header, kind : u32, ensures(r.is_err() 
       _all(ck, [alpha, rel, a], quot_r)
     },
     (kind == Q_LIFT) => {
-      if(!_eq_is_equality(ck), {
+      if(!eq_is_equality(ck), {
         return(.Err(.BadQuotient(`'Eq' is not the inductive equality, which 'Quot.lift' needs`)));
       });
       name = ck.st.name_lit(quot, "lift");
@@ -139,4 +139,4 @@ check_quot :: (fn(ck : &mut Checker, h : Header, kind : u32, ensures(r.is_err() 
   });
   .Ok(())
 });
-export(check_quot);
+export(check_quot, eq_is_equality, is_quot);

@@ -236,16 +236,20 @@ test("`Bool` with its constructors swapped: the names decide, not the order", {
   _def(&mut k, &nat, "Nat.ble", "(-> Nat (-> Nat Bool))", "(fun x Nat (Nat.rec{1} (fun n Nat (-> Nat Bool)) (fun y Nat Bool.false) (fun n Nat (fun h (-> Nat Bool) (fun y Nat (Nat.rec{1} (fun n Nat Bool) Bool.true (fun m Nat (fun g Bool (h m))) y)))) x))");
   ck(nat.granted(&k).is_empty(), "the answers are the wrong way round");
 });
+_LIST :: "List.nil : (all a Type{u} (List{u} a)); List.cons : (all a Type{u} (-> a (-> (List{u} a) (List{u} a))))";
+_ARRAY :: "Array.mk : (all a Type{u} (-> (List{u} a) (Array{u} a)))";
+_UINT8 :: "UInt8.ofNat : (-> Nat UInt8)";
 /// `List`, `Array`, `UInt8` and `ByteArray` as far as a byte-array literal
-/// needs them, with the constructors of `ByteArray` given.
-_bytes :: (fn(byte_array : &str) -> _World)({
+/// needs them, with the constructors of each given.
+_bytes_over :: (fn(list : &str, array_ : &str, uint8 : &str, byte_array : &str) -> _World)({
   mut(w) := _world();
-  _type_at(&mut w.k, &w.nat, "u", usize(1), "List", "(-> Type{u} Type{u})", "List.nil : (all a Type{u} (List{u} a)); List.cons : (all a Type{u} (-> a (-> (List{u} a) (List{u} a))))", false);
-  _type_at(&mut w.k, &w.nat, "u", usize(1), "Array", "(-> Type{u} Type{u})", "Array.mk : (all a Type{u} (-> (List{u} a) (Array{u} a)))", true);
-  _type(&mut w.k, &w.nat, "UInt8", "Type", "UInt8.ofNat : (-> Nat UInt8)");
+  _type_at(&mut w.k, &w.nat, "u", usize(1), "List", "(-> Type{u} Type{u})", list, false);
+  _type_at(&mut w.k, &w.nat, "u", usize(1), "Array", "(-> Type{u} Type{u})", array_, true);
+  _type(&mut w.k, &w.nat, "UInt8", "Type", uint8);
   _type(&mut w.k, &w.nat, "ByteArray", "Type", byte_array);
   w
 });
+_bytes :: (fn(byte_array : &str) -> _World)(_bytes_over(_LIST, _ARRAY, _UINT8, byte_array));
 _lit :: (fn(k : &mut Checker, text : &str, string : bool) -> u32)({
   mut(b) := ArrayList(u8).new();
   b.extend_from_slice(text.as_bytes());
@@ -275,19 +279,30 @@ test("a byte-array literal is its bytes", {
   other := _lit(&mut w.k, "ba", false);
   ck(!_equal(&mut w.k, l, other) && !_equal(&mut w.k, other, v), "ba");
 });
-/// Checks that a byte-array literal has no type when `ByteArray` has the
-/// constructors `ctors`.
-_no_bytes :: (fn(ctors : &str) -> unit)({
-  mut(w) := _bytes(ctors);
+/// Checks that a byte-array literal has no type in `w0`.
+_no_literal :: (fn(w0 : _World, what : &str) -> unit)({
+  (mut(w) : _World) = w0;
   l := _lit(&mut w.k, "ab", false);
   w.k.start(EMPTY);
-  ck(match(w.k.check(l), .Ok(_) => false, .Err(e) => (e.message() == KernelError.BytesLiteralWithoutByteArray.message())), String.from(ctors));
+  ck(match(w.k.check(l), .Ok(_) => false, .Err(e) => (e.message() == KernelError.BytesLiteralWithoutByteArray.message())), String.from(what));
 });
+/// The same when `ByteArray` has the constructors `ctors`.
+_no_bytes :: (fn(ctors : &str) -> unit)(_no_literal(_bytes(ctors), ctors));
 test("a byte-array literal over another `ByteArray` has no type", {
   _no_bytes("ByteArray.mk : (-> (List{0} UInt8) ByteArray)");
   _no_bytes("ByteArray.mk : (-> (Array{0} UInt8) (-> Nat ByteArray))");
   _no_bytes("ByteArray.a : ByteArray; ByteArray.b : ByteArray");
   _no_bytes("");
+});
+test("a byte-array literal over another `List`, `Array` or `UInt8` has no type", {
+  // One constant at a time is not what the data of a literal is built from.
+  nil := "List.nil : (all a Type{u} (-> a (List{u} a))); List.cons : (all a Type{u} (-> a (-> (List{u} a) (List{u} a))))";
+  _no_literal(_bytes_over(nil, _ARRAY, _UINT8, _BYTE_ARRAY), "List.nil");
+  cons := "List.nil : (all a Type{u} (List{u} a)); List.cons : (all a Type{u} (-> (List{u} a) (-> a (List{u} a))))";
+  _no_literal(_bytes_over(cons, _ARRAY, _UINT8, _BYTE_ARRAY), "List.cons");
+  _no_literal(_bytes_over(_LIST, "Array.mk : (all a Type{u} (-> a (Array{u} a)))", _UINT8, _BYTE_ARRAY), "Array.mk");
+  _no_literal(_bytes_over(_LIST, _ARRAY, "UInt8.ofNat : (-> Bool UInt8)", _BYTE_ARRAY), "UInt8.ofNat");
+  _no_literal(_bytes_over(_LIST, _ARRAY, "UInt8.of : (-> Nat UInt8)", _BYTE_ARRAY), "no UInt8.ofNat");
 });
 /// `String` over `_bytes`, with `String.ofList` as given.
 _strings :: (fn(of_list : &str) -> _World)({

@@ -21,8 +21,24 @@
 { Reader } :: import("./reader.yo");
 { declare_block, block_names, block_is_unsafe } :: import("./block.yo");
 { check_quot } :: import("./quot.yo");
-{ Native } :: import("./native.yo");
-/// The name `id` as Lean writes it, but without `«»`.
+{ Native, dotted } :: import("./native.yo");
+{ states_its_name } :: import("./axioms.yo");
+/// One part of a name as text: in `«»` unless it can be read in no other way.
+/// A part may hold any text, a dot, a line break or `none` among them, and a
+/// report must not be able to say what a name says.
+_part_text :: (fn(b : &ArrayList(u8), ensures(r.len() > usize(0))) -> (r : String))({
+  (mut(plain) : bool) = (!b.is_empty() && !((b(usize(0)) >= u8(48)) && (b(usize(0)) <= u8(57))));
+  mut(out) := String.new();
+  for(b, c0 => {
+    c := c0.*;
+    plain = (plain && ((c >= u8(128)) || (c == u8(33)) || (c == u8(39)) || (c == u8(63)) || (c == u8(95)) || ((c >= u8(48)) && (c <= u8(57))) || ((c >= u8(64)) && (c <= u8(90))) || ((c >= u8(97)) && (c <= u8(122)))));
+    if((c < u8(32)) || (c == u8(127)), out.push_str("?"), out.push_byte(c));
+  });
+  // Quotation marks in the text would end the quotation early.
+  quoted := (out.contains("«") || out.contains("»"));
+  if(plain && !quoted, out, `«${out.replace("«", "?").replace("»", "?")}»`)
+});
+/// The name `id` as Lean writes it.
 name_text :: (fn(st : &Store, id : u32, ensures(r.len() > usize(0))) -> (r : String))({
   if(id == ANONYMOUS, {
     return(`[anonymous]`);
@@ -32,9 +48,9 @@ name_text :: (fn(st : &Store, id : u32, ensures(r.len() > usize(0))) -> (r : Str
     mut(b) := ArrayList(u8).new();
     (mut(i) : usize) = usize(0);
     while(i < st.bytes_len(n.part), i = (i + usize(1)), b.push(st.byte_at(n.part, i)));
-    match(String.from_utf8(b), .Ok(s) => s, .Err(_) => String.from("?"))
+    _part_text(&b)
   });
-  if(n.prefix == ANONYMOUS, if(part.is_empty(), String.from("«»"), part), `${name_text(st, n.prefix)}.${part}`)
+  if(n.prefix == ANONYMOUS, part, `${name_text(st, n.prefix)}.${part}`)
 });
 /// What the check of an export ended in.
 Report :: struct(
@@ -44,7 +60,8 @@ Report :: struct(
   /// line states, or "".
   line : usize,
   decl : String,
-  /// How many declarations passed, and of which kind.
+  /// How many declarations passed, and of which kind. An axiom that has the
+  /// name of one of Lean's own and states something else is listed with a note.
   axioms : ArrayList(String),
   definitions : usize,
   theorems : usize,
@@ -79,8 +96,9 @@ impl(
       format : String.new()
     )
   ),
-  verdict : (fn(self : &Self, ensures(r == Verdict.Accepted == self.error.is_none())) -> (r : Verdict))(
-    match(&self.error, .Some(e) => e.verdict(), .None => Verdict.Accepted)
+  /// `Accepted` only when each declaration was judged and holds.
+  verdict : (fn(self : &Self, ensures(r == Verdict.Accepted == (self.error.is_none() && (self.skipped == usize(0))))) -> (r : Verdict))(
+    match(&self.error, .Some(e) => e.verdict(), .None => if(self.skipped == usize(0), Verdict.Accepted, Verdict.InPart))
   )
 );
 /// Checks what every declaration states: a new name, distinct universe
@@ -119,8 +137,10 @@ _skip :: (fn(ck : &mut Checker, h : Header, ensures(r.is_err() || ck.env.taken(h
   .Ok(())
 });
 /// Judges `d` and adds it to the environment. `allowed` is `.Some` with the
-/// names of the axioms an export may state, or `.None` for any.
-_declare :: (fn(ck : &mut Checker, nat : &Native, rep : &mut Report, d : &Decl, allowed : &Option(ArrayList(String)), ensures(r.is_err() || (ck.env.consts.len() >= old(ck.env.consts.len())))) -> (r : Result(unit, KernelError)))(
+/// names of the axioms an export may state, or `.None` for any. For the three
+/// axioms everybody knows by name (`axioms.yo`) a listed name allows what the
+/// axiom states in Lean; for any other it allows whatever the export states.
+_declare :: (fn(ck : &mut Checker, nat : &Native, rep : &mut Report, d : &Decl, allowed : &Option(ArrayList(u32)), ensures(r.is_err() || (ck.env.consts.len() >= old(ck.env.consts.len())))) -> (r : Result(unit, KernelError)))(
   match(
     d,
     (.Axiom(h, true) | .Def(h, _, _, true) | .Opaque(h, _, true)) => {
@@ -130,12 +150,16 @@ _declare :: (fn(ck : &mut Checker, nat : &Native, rep : &mut Report, d : &Decl, 
     },
     .Axiom(h, _) => {
       try(_header(ck, h.*));
-      name := name_text(&ck.st, h.name);
-      if(match(allowed, .Some(xs) => !xs.contains(&name), .None => false), {
+      if(match(allowed, .Some(xs) => !xs.contains(&h.name), .None => false), {
         return(.Err(.AxiomNotAllowed));
       });
+      misnamed := match(states_its_name(ck, h.*), .Some(b) => !b, .None => false);
+      if(misnamed && allowed.is_some(), {
+        return(.Err(.AxiomMisnamed));
+      });
+      text := name_text(&ck.st, h.name);
       ck.env.add(_const(C_AXIOM, h.*, NONE, HINT_OPAQUE));
-      rep.axioms.push(name);
+      rep.axioms.push(if(misnamed, `${text} (not what Lean's '${text}' states)`, text));
       .Ok(())
     },
     .Def(h, v, hint, _) => {
@@ -203,11 +227,27 @@ _decl_name :: (fn(st : &Store, d : &Decl, ensures(r.len() > usize(0))) -> (r : S
     .Inductives(b) => if(b.types.is_empty(), String.from("an empty block"), name_text(st, b.types(usize(0)).head.name))
   )
 );
-/// Checks the export `src`.
+/// Checks the export `src`. `allowed` lists the axioms it may state, each as its
+/// parts with dots between them, or is `.None` for any. A part with a dot in it,
+/// or a number, cannot be listed: such an axiom is not one a list can mean.
 check_export :: (fn(src : &ArrayList(u8), allowed : &Option(ArrayList(String)), ensures((r.line == usize(0)) || !src.is_empty())) -> (r : Report))({
   mut(rep) := Report.new();
   mut(ck) := Checker.new(Store.new());
   nat := Native.new(&mut ck);
+  // Names are compared part by part, and these outlive every check.
+  (mut(names) : Option(ArrayList(u32))) = .None;
+  match(
+    allowed,
+    .Some(xs) => {
+      mut(ids) := ArrayList(u32).new();
+      for(xs, x => {
+        id := dotted(&mut ck.st, x.as_str());
+        ids.push(id);
+      });
+      names = .Some(ids);
+    },
+    .None => ()
+  );
   mut(rd) := Reader.new();
   (mut(from) : usize) = usize(0);
   (mut(line) : usize) = usize(0);
@@ -226,7 +266,7 @@ check_export :: (fn(src : &ArrayList(u8), allowed : &Option(ArrayList(String)), 
         // What the check builds is dropped; the file's own terms stay.
         m := ck.st.mark();
         match(
-          _declare(&mut ck, &nat, &mut rep, &d, allowed),
+          _declare(&mut ck, &nat, &mut rep, &d, &names),
           .Ok(_) => (),
           .Err(e) => {
             rep.error = .Some(e);

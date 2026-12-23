@@ -318,12 +318,30 @@ test("a safe declaration may not use an unsafe one, nor itself", {
   _refuse(`{"def":{"name":1,"levelParams":[],"type":3,"value":5,"hints":"abbrev","safety":"partial","all":[1]}}\n${use_}`.as_str(), "not declared");
   _refuse("{\"ie\":6,\"const\":{\"name\":1,\"us\":[]}}\n{\"def\":{\"name\":1,\"levelParams\":[],\"type\":3,\"value\":6,\"hints\":\"abbrev\",\"safety\":\"safe\",\"all\":[1]}}", "not declared");
 });
+test("a file with a declaration that was not looked at is accepted in part", {
+  bad := "{\"def\":{\"name\":1,\"levelParams\":[],\"type\":3,\"value\":1,\"hints\":\"abbrev\",\"safety\":\"unsafe\",\"all\":[1]}}";
+  r := _run(bad, "");
+  ck(r.0 == Verdict.InPart, r.1.clone());
+  _refuse(`${bad}\n{"axiom":{"name":2,"levelParams":[],"type":5,"isUnsafe":false}}`.as_str(), "type was expected");
+});
 test("axioms: any by default, else only the allowed ones", {
   ax := "{\"axiom\":{\"name\":1,\"levelParams\":[],\"type\":1,\"isUnsafe\":false}}";
   one := _run(ax, "a");
   ck(one.0 == Verdict.Accepted, one.1.clone());
   two := _run(ax, "b");
   ck((two.0 == Verdict.Refused) && two.1.contains("allowed"), two.1.clone());
+});
+test("an axiom is allowed by its name, not by the text of its name", {
+  // One part `a.b`, and the parts `a` and 1: neither is `a.b` or `a.1`.
+  dot := "{\"in\":4,\"str\":{\"pre\":0,\"str\":\"a.b\"}}\n{\"axiom\":{\"name\":4,\"levelParams\":[],\"type\":1,\"isUnsafe\":false}}";
+  one := _run(dot, "a.b");
+  ck((one.0 == Verdict.Refused) && one.1.contains("allowed"), one.1.clone());
+  number := "{\"in\":4,\"num\":{\"pre\":1,\"i\":1}}\n{\"axiom\":{\"name\":4,\"levelParams\":[],\"type\":1,\"isUnsafe\":false}}";
+  two := _run(number, "a.1");
+  ck((two.0 == Verdict.Refused) && two.1.contains("allowed"), two.1.clone());
+  parts := "{\"in\":4,\"str\":{\"pre\":1,\"str\":\"b\"}}\n{\"axiom\":{\"name\":4,\"levelParams\":[],\"type\":1,\"isUnsafe\":false}}";
+  three := _run(parts, "a.b");
+  ck(three.0 == Verdict.Accepted, three.1.clone());
 });
 test("an empty file is no accepted export", {
   r := check_export(&ArrayList(u8).new(), &(.None));

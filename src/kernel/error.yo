@@ -1,15 +1,16 @@
 //! Why the proof kernel did not accept something.
 //!
-//! There are three verdicts and one of them is a yes. A declaration is
+//! There are four verdicts and one of them is a yes. A declaration is
 //! *refused* when it breaks a rule of the theory or of the export format, and
 //! *not judged* when the kernel stopped at a limit of its own or met a format it
-//! does not know. `KernelError.verdict` says which an error is; no error is an
+//! does not know. A file is *accepted in part* when no declaration breaks a rule
+//! and some were not looked at. `KernelError.verdict` says which an error is; no error is an
 //! acceptance.
 { Display } :: import("std/fmt");
 { Error } :: import("std/error");
 { String } :: import("std/string");
 /// What a check ends in.
-Verdict :: enum(Accepted, Refused, NotJudged);
+Verdict :: enum(Accepted, Refused, NotJudged, InPart);
 derive(Verdict, Copy, Clone, Eq(Verdict));
 KernelError :: enum(
   // ── The file ──
@@ -53,6 +54,8 @@ KernelError :: enum(
   BadQuotient(what : String),
   /// An axiom the caller did not allow.
   AxiomNotAllowed,
+  /// An axiom with the name of one of Lean's own that states something else.
+  AxiomMisnamed,
   // ── Limits that are Lean's own rules ──
   /// A numeral above the size Lean's kernel computes with.
   NumeralRefused,
@@ -67,8 +70,8 @@ KernelError :: enum(
 derive(KernelError, Clone);
 impl(
   KernelError,
-  /// `Refused` or `NotJudged`, never `Accepted`.
-  verdict : (fn(self : &Self, ensures(r != Verdict.Accepted)) -> (r : Verdict))(
+  /// `Refused` or `NotJudged`.
+  verdict : (fn(self : &Self, ensures((r != Verdict.Accepted) && (r != Verdict.InPart))) -> (r : Verdict))(
     match(
       self,
       (.UnknownFormat | .NoInductiveFlags | .TooDeep | .TooManySteps | .TooManyTerms | .LevelTooComplex | .NumeralTooLarge | .NumberTooLarge) => Verdict.NotJudged,
@@ -101,11 +104,12 @@ impl(
       .BadProjection => `an invalid projection`,
       .NatLiteralWithoutNat => `a natural literal, and 'Nat' is not the inductive type with 'zero' and 'succ'`,
       .StringLiteralWithoutString => `a string literal, and 'String.ofList' does not build a string with its bytes`,
-      .BytesLiteralWithoutByteArray => `a byte-array literal, and 'ByteArray' is not a structure over 'Array UInt8'`,
+      .BytesLiteralWithoutByteArray => `a byte-array literal, and 'ByteArray' is not a structure over 'Array UInt8', or a constant its data is built from does not have the type it has in Lean`,
       .BadInductive(w) => w.clone(),
       .NotDerived(w) => w.clone(),
       .BadQuotient(w) => w.clone(),
       .AxiomNotAllowed => `an axiom that is not in the allowed list`,
+      .AxiomMisnamed => `an axiom that does not state what Lean's axiom of that name states`,
       .NumeralRefused => `a numeral larger than Lean's kernel computes with`,
       .TooDeep => `limit: the check recurses too deeply`,
       .TooManySteps => `limit: the check takes too many steps`,
