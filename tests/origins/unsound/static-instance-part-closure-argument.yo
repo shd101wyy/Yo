@@ -1,0 +1,30 @@
+// expect: E0923
+// The generic function called by a closure that a generic function is given.
+X :: struct(n : i32);
+G := X(n : i32(7));
+Bx :: (fn(comptime(K) : Type) -> comptime(Type))(struct(k : K, v : i32));
+_see :: (fn(h : &Option(&(X, static))) -> unit)(
+  match(
+    h,
+    .Some(r) => if(r.n != i32(7), {
+      __yo_panic("x");
+    }),
+    .None => ()
+  )
+);
+_f :: (fn(generic(A : Type), m : Bx(A), h : &mut Option(&(X, static)), where(A <: Copy)) -> unit)({
+  h.* = .Some(m.k);
+});
+_go :: (fn(generic(T : Type), t : Bx(T), h : &mut Option(&(X, static)), f : Impl(Fn(m : Bx(T), h : &mut Option(&(X, static))) -> unit), where(T <: Copy)) -> unit)(f(t, h));
+main :: (fn() -> unit)({
+  (mut(h) : Option(&(X, static))) = .None;
+  b0 := Bx(&(X, static))(k : &G, v : i32(0));
+  _go(b0, &mut h, (m, h) => _f(m, h));
+  {
+    y := X(n : i32(9));
+    b1 := Bx(&X)(k : &y, v : i32(0));
+    _go(b1, &mut h, (m, h) => _f(m, h));
+  };
+  _see(&h);
+});
+export(main);

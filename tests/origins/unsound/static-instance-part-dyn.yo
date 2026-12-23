@@ -1,0 +1,46 @@
+// expect: E0923
+// The store reached through a `Dyn`, where the call makes no instance.
+X :: struct(n : i32);
+G := X(n : i32(7));
+Bx :: (fn(comptime(K) : Type) -> comptime(Type))(struct(k : K, v : i32));
+_see :: (fn(h : &Option(&(X, static))) -> unit)(
+  match(
+    h,
+    .Some(r) => if(r.n != i32(7), {
+      __yo_panic("x");
+    }),
+    .None => ()
+  )
+);
+Sink :: trait(run : (fn(self : &Self, h : &mut Option(&(X, static))) -> unit));
+impl(
+  generic(A : Type),
+  where(A <: Copy),
+  Bx(A),
+  Sink(
+    run : (
+      (self, h) -> {
+        h.* = .Some(self.k);
+      }
+    )
+  )
+);
+_go :: (fn(t : &Dyn(Sink), h : &mut Option(&(X, static))) -> unit)(t.run(h));
+main :: (fn() -> unit)({
+  (mut(h) : Option(&(X, static))) = .None;
+  b0 := Bx(&(X, static))(k : &G, v : i32(0));
+  {
+    (d : &Dyn(Sink)) = dyn(&b0);
+    _go(d, &mut h);
+  };
+  {
+    y := X(n : i32(9));
+    b1 := Bx(&X)(k : &y, v : i32(0));
+    {
+      (d : &Dyn(Sink)) = dyn(&b1);
+      _go(d, &mut h);
+    };
+  };
+  _see(&h);
+});
+export(main);

@@ -15621,6 +15621,10 @@ is_held_origin_root :: (fn(name : &String, ensures(r == name.starts_with(HELD_OR
 /// holds at a type variable of its type, and what the checker could not follow.
 /// It is never "nothing": a place that spells its origins refuses it.
 UNNAMED_HELD_ORIGIN :: "?";
+/// The last step of an unnamed entry read out of an array or a slice, whose
+/// type names the origins of its elements nowhere
+/// (issues/2026-12-22-the-origins-of-an-arrays-element-type-are-named-nowhere.md).
+UNNAMED_ARRAY_ELEMENT :: "[]";
 /// `name` is the root of the entry of a held origin with no name.
 is_unnamed_held_root :: (fn(name : &String, ensures(!r || name.starts_with(HELD_ORIGIN_ROOT_PREFIX))) -> (r : bool))(
   is_held_origin_root(name) && (name.substring(HELD_ORIGIN_ROOT_PREFIX.len(), name.len()) == UNNAMED_HELD_ORIGIN)
@@ -15832,9 +15836,16 @@ _param_held_into :: (
     _origin_push(_held_origin_entry(&names(ni), &v.*.*.token, &full, text), out);
   });
   if(_held_part(v, &steps, false, env, ctx).unnamed.len() > usize(0), {
+    if(match(_pos_type_path_walk(&slot, &String.new(), &steps), .Some(e) => _is_array_or_slice(&e.ty), .None => false), {
+      full.push(String.from(UNNAMED_ARRAY_ELEMENT));
+    });
     _origin_push(_held_origin_entry(&String.from(UNNAMED_HELD_ORIGIN), &v.*.*.token, &full, text), out);
   });
 });
+/// `ty`, or what it refers to, is an array or a slice.
+_is_array_or_slice :: (fn(ty : &TypeValue, ensures(!r || !is_primitive_type(ty))) -> (r : bool))(
+  match(ty, Rc(.Array(_, _, _)) => true, Rc(.SliceT(_)) => true, Rc(.ValueSlot(v)) => recur(&v.*), Rc(.Reference(p, _, _)) => recur(&p.*), _ => false)
+);
 /// Push what a lend of `operand` holds, a place of a parameter reached through
 /// a reference the parameter holds (`&b.r.*.x`): the origin of the last
 /// reference on the way, which the lend points into, and what the place itself
@@ -16709,6 +16720,14 @@ unnamed_held_text :: (
   fn(p : &LocalBorrowPlace, ensures(r.why.len() > usize(0))) -> (r : UnnamedHeldText)
 )({
   through := match(p.steps.get(usize(0)).cloned(), .Some(n) => n, .None => p.text.clone());
+  if(p.steps.contains(&String.from(UNNAMED_ARRAY_ELEMENT)), {
+    return(
+      UnnamedHeldText(
+        why : `the elements of \`${p.text}\` are references, and the checker has no origin for an element of an array or a slice`,
+        fix : `hold the references in an \`ArrayList\` and take one out with \`match(${p.text}.get(i), .Some(r) => …, .None => …)\``
+      )
+    );
+  });
   if(
     _unnamed_is_type_variable(p),
     UnnamedHeldText(
@@ -19099,6 +19118,12 @@ _type_variable_store_check :: (
   if((_pos_end_type_variables(&end).len() == usize(0)) || (names.len() > usize(0)), {
     return(.Ok(()));
   });
+  // The result of a trait's method hides which part of its argument it is.
+  of_call := if(
+    projection_call_callee_type(value, ctx).is_some(),
+    String.from("; the result of a call counts as held by its argument, so take that argument at its own type and store its field (`a.v = s.v`)"),
+    String.new()
+  );
   (ri : usize) = usize(0);
   while(ri < roots.len(), ri = (ri + usize(1)), {
     rp := roots(ri).clone();
@@ -19132,7 +19157,7 @@ _type_variable_store_check :: (
             format_error_message_with_help(
               ast_expr_token(value),
               `Cannot store \`${ast_expr_to_string(value)}\` through \`${root.*.*.name}\`: the value holds ${origin_name_phrase(&n)}, and the place is declared as \`${type_to_string(&end.ty)}\`, a type parameter that names no origin; it holds only a value passed in at that type.`,
-              Option(String).Some(`take the value at the same type, or write the reference and its origin in the type of \`${root.*.*.name}\``)
+              Option(String).Some(`take the value at the same type, or write the reference and its origin in the type of \`${root.*.*.name}\`${of_call}`)
             ),
             E_ORIGIN_MISMATCH
           ),

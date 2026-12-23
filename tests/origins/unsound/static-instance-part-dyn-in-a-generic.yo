@@ -1,0 +1,43 @@
+// expect: E0923
+// A generic function erases its parameter and calls the `Dyn`.
+X :: struct(n : i32);
+G := X(n : i32(7));
+Bx :: (fn(comptime(K) : Type) -> comptime(Type))(struct(k : K, v : i32));
+_see :: (fn(h : &Option(&(X, static))) -> unit)(
+  match(
+    h,
+    .Some(r) => if(r.n != i32(7), {
+      __yo_panic("x");
+    }),
+    .None => ()
+  )
+);
+Sink :: trait(run : (fn(self : &Self, h : &mut Option(&(X, static))) -> unit));
+impl(
+  generic(A : Type),
+  where(A <: Copy),
+  Bx(A),
+  Sink(
+    run : (
+      (self, h) -> {
+        h.* = .Some(self.k);
+      }
+    )
+  )
+);
+_go :: (fn(generic(T : Type), t : &T, h : &mut Option(&(X, static)), where(T <: Sink)) -> unit)({
+  (d : &Dyn(Sink)) = dyn(&t.*);
+  d.run(h);
+});
+main :: (fn() -> unit)({
+  (mut(h) : Option(&(X, static))) = .None;
+  b0 := Bx(&(X, static))(k : &G, v : i32(0));
+  _go(&b0, &mut h);
+  {
+    y := X(n : i32(9));
+    b1 := Bx(&X)(k : &y, v : i32(0));
+    _go(&b1, &mut h);
+  };
+  _see(&h);
+});
+export(main);

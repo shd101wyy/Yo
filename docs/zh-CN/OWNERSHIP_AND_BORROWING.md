@@ -727,23 +727,27 @@ export(main);
 ```
 
 - 把 `&(i32, q)` 存入签名写作 `&(i32, p)` 的位置是 E0923，无论该值经由局部变量、包装、调用还是闭包到达那里。
-- 类型参数的值所持有的来源在函数体中没有名字。它可以流入定义中写有类型参数的位置、局部变量，以及来源被省略的结果；不能流入签名写出来源或 `static` 的位置。即使本次调用的类型实参是 `static` 也一样，因为同一个函数体服务于每一次调用：
+- 类型参数的值所持有的来源在函数体中没有名字。它可以流入定义中写有类型参数的位置、局部变量，以及来源被省略的结果；不能流入签名写出来源或 `static` 的位置。如果本次调用的类型实参本身就是 `static`，这次调用会单独检查，其中的值就是静态的：
 
 ```yo expect=E0923
 Named :: (fn(comptime(A) : Type) -> comptime(Type))(struct(name : A, n : i32));
-// `name` 是某个 `A`，没有任何东西说明 `A` 永远有效。
+// `name` 是某个 `A`，只有一部分 `A` 永远有效。
 keep :: (fn(generic(A : Type), out : &mut Option(&(str, static)), v : Named(A)) -> unit)({
   out.* = .Some(v.name);
 });
 main :: (fn() -> unit)({
   mut(slot) := Option(&(str, static)).None;
+  // 接受：`A` 是 `&(str, static)`。
   keep(&mut slot, Named(&(str, static))(name : "x", n : i32(0)));
+  s := String.from("y");
+  // E0923：`A` 是指向 `s` 的引用。
+  keep(&mut slot, Named(&str)(name : s.as_str(), n : i32(0)));
 });
 export(main);
 ```
 
   改为在签名中写出来源：`v : Named(&(str, static))`。
-- 引用数组（`Array`）的元素同样没有名字。请使用 `ArrayList` 并像上面那样用 `get` 读取。
+- 引用数组或引用切片的元素同样没有名字。请使用 `ArrayList` 并像上面那样用 `get` 读取。
 
 ### impl 可以借出什么
 

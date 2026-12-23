@@ -888,24 +888,28 @@ export(main);
 - What a value of a type parameter holds has no name in the body. It may go
   wherever the definition writes a type parameter, into a local, and into a
   result whose origin is elided; not where the signature writes an origin or
-  `static`. That holds also when this call's type argument is `static`, because
-  the body serves every call:
+  `static`. A call whose type argument is itself `static` is checked on its own,
+  so there the value is static:
 
 ```yo expect=E0923
 Named :: (fn(comptime(A) : Type) -> comptime(Type))(struct(name : A, n : i32));
-// `name` is some `A`, and nothing says that an `A` lives forever.
+// `name` is some `A`, and only some `A`s live forever.
 keep :: (fn(generic(A : Type), out : &mut Option(&(str, static)), v : Named(A)) -> unit)({
   out.* = .Some(v.name);
 });
 main :: (fn() -> unit)({
   mut(slot) := Option(&(str, static)).None;
+  // Accepted: `A` is `&(str, static)`.
   keep(&mut slot, Named(&(str, static))(name : "x", n : i32(0)));
+  s := String.from("y");
+  // E0923: `A` is a reference to `s`.
+  keep(&mut slot, Named(&str)(name : s.as_str(), n : i32(0)));
 });
 export(main);
 ```
 
   Write the origin in the signature instead: `v : Named(&(str, static))`.
-- An element of an `Array` of references has no name either. Take an
+- An element of an array or a slice of references has no name either. Take an
   `ArrayList` and read it with `get`, as above.
 
 ### What an impl may lend

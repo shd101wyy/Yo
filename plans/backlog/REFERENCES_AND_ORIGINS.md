@@ -467,9 +467,9 @@ Around them:
   (VERDICTS-134, `VERDICTS-134.unnamed-held-origin`): only the type of this
   instantiation says that a value holds no reference. A part the definition
   writes as a type parameter (`s.v` of `s : &Bx(A)`), and a read the checker
-  could not follow, hold an origin without a name; so does a `static` that a
-  caller bound a type parameter to, since instances that differ only in origins
-  share one body. Such a value goes where the
+  could not follow, hold an origin without a name. A type parameter bound to
+  a `static` reference holds none, in the instance over `static`, which has its
+  own body (#2706). Such a value goes where the
   definition writes type parameters only (`-> Option(A)`, `a : &mut A`), or
   beside a value with a name where it writes both (`Option(&(T, p))`), and
   into a local or an elided result; at a spelled origin or `static` it is

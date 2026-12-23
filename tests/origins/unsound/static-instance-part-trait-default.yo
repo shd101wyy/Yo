@@ -1,0 +1,40 @@
+// expect: E0923
+// The store reached through a trait's default.
+X :: struct(n : i32);
+G := X(n : i32(7));
+Bx :: (fn(comptime(K) : Type) -> comptime(Type))(struct(k : K, v : i32));
+_see :: (fn(h : &Option(&(X, static))) -> unit)(
+  match(
+    h,
+    .Some(r) => if(r.n != i32(7), {
+      __yo_panic("x");
+    }),
+    .None => ()
+  )
+);
+Sink :: trait(get : (fn(self : &Self, h : &mut Option(&(X, static))) -> unit), (run : (fn(self : &Self, h : &mut Option(&(X, static))) -> unit)) ?= ((self, h) -> self.get(h)));
+impl(
+  generic(A : Type),
+  where(A <: Copy),
+  Bx(A),
+  Sink(
+    get : (
+      (self, h) -> {
+        h.* = .Some(self.k);
+      }
+    )
+  )
+);
+_go :: (fn(generic(T : Type), t : &T, h : &mut Option(&(X, static)), where(T <: Sink)) -> unit)(t.run(h));
+main :: (fn() -> unit)({
+  (mut(h) : Option(&(X, static))) = .None;
+  b0 := Bx(&(X, static))(k : &G, v : i32(0));
+  _go(&b0, &mut h);
+  {
+    y := X(n : i32(9));
+    b1 := Bx(&X)(k : &y, v : i32(0));
+    _go(&b1, &mut h);
+  };
+  _see(&h);
+});
+export(main);
