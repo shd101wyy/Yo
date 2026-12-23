@@ -2312,6 +2312,7 @@ bare_type_constructor_error :: (
   });
   kinds := ArrayList(String).new();
   origins := ArrayList(String).new();
+  elided := ArrayList(String).new();
   (i : usize) = usize(0);
   while(i < params.len(), i = (i + usize(1)), {
     kind := match(slots.get(i), .Some(s) => t_slot_pointee(&s), .None => t_unit());
@@ -2319,18 +2320,19 @@ bare_type_constructor_error :: (
     if(is_origin_kind(&kind), {
       origins.push(params(i).clone());
     });
+    elided.push(if(is_origin_kind(&kind), String.from("_"), params(i).clone()));
   });
   name := ast_expr_to_string(e);
   help := if(
     origins.is_empty(),
     `give it its arguments: \`${name}(${params.join(", ")})\``,
-    `an origin argument is an origin parameter (\`generic(${origins(usize(0))} : Origin)\` on this function or impl), the name of a reference parameter, a local place the value borrows, or \`static\``
+    `\`${name}(${elided.join(", ")})\` leaves the origin to this position, as \`&T\` does. \`${name}(${params.join(", ")})\` names it: an origin parameter (\`generic(${origins(usize(0))} : Origin)\` on this function or impl), the name of a reference parameter, a local place the value borrows, or \`static\``
   );
   Option(YoError).Some(
     with_code(
       format_error_message_with_help(
         ast_expr_token(e),
-        `\`${name}\` is a type constructor, \`fn(${kinds.join(", ")}) -> Type\`, not a type: write \`${name}(${params.join(", ")})\`.`,
+        `\`${name}\` is a type constructor, \`fn(${kinds.join(", ")}) -> Type\`, not a type: write \`${name}(${elided.join(", ")})\`.`,
         Option(String).Some(help)
       ),
       E_BARE_TYPE_CONSTRUCTOR

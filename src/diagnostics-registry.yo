@@ -123,6 +123,7 @@ json :: import("std/encoding/json");
   E_COMPTIME_INT_TOO_LARGE,
   E_ELIDED_DEFINITION_ORIGIN,
   E_BARE_TYPE_CONSTRUCTOR,
+  E_ELIDED_ORIGIN_NAME,
   E_GLOBAL_ALLOCATOR_NOT_IN_ROOT,
   E_GLOBAL_ALLOCATOR_NOT_CONSTANT,
   E_GLOBAL_ALLOCATOR_NO_IMPL,
@@ -1312,10 +1313,10 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       E_ELIDED_DEFINITION_ORIGIN,
       "a type definition holds a reference whose origin is not named",
       "类型定义持有未指明来源的引用",
-      "A field, a variant's payload field or a newtype's payload has a type with an `&` or `&mut` that names no origin, written there or reached through an alias.",
-      "某个字段、变体的载荷字段或 newtype 的载荷，其类型中含有未指明来源的 `&` 或 `&mut`，无论是直接写出还是经由别名得到。",
-      "A type definition names every origin it holds, so that the type's spelling shows what a value of it borrows. In a `struct(...)`, `enum(...)`, `union(...)` or `newtype(...)`, each `&` and `&mut`, at any depth (`Option(&T)`, `ArrayList(&str)`), is `&(T, p)` or `&mut(T, p)`, where `p` is an origin parameter of the function that builds the type, a union `(p, q)` of them, or `static` for a reference that only ever points at static data. A field that holds another borrowing type passes its origin on: `inner : Cursor(p)`. A field typed by a type parameter (`v : T`) needs no origin: what it holds is written where the type is used. A `&` inside a function type is chosen at each call and stays as it is. Elsewhere nothing changes: a parameter's `&T`, a result's and a local's may still leave the origin out.",
-      "类型定义要指明它持有的每一个来源，这样从类型的写法就能看出它的值借用了什么。在 `struct(...)`、`enum(...)`、`union(...)` 或 `newtype(...)` 中，任意深度的每个 `&` 和 `&mut`（如 `Option(&T)`、`ArrayList(&str)`）都要写成 `&(T, p)` 或 `&mut(T, p)`，其中 `p` 是构造该类型的函数的来源参数、这些参数的并集 `(p, q)`，或者用 `static` 表示只会指向静态数据的引用。持有另一个借用类型的字段要把来源传下去：`inner : Cursor(p)`。以类型参数为类型的字段（`v : T`）不需要来源：它持有什么由使用该类型的地方写明。函数类型内部的 `&` 在每次调用时确定，保持原样。其他位置没有变化：参数、结果和局部变量的 `&T` 仍可省略来源。",
+      "A field, a variant's payload field or a newtype's payload has a type with an `&`, an `&mut` or an `H(_)` that names no origin, written there or reached through an alias.",
+      "某个字段、变体的载荷字段或 newtype 的载荷，其类型中含有未指明来源的 `&`、`&mut` 或 `H(_)`，无论是直接写出还是经由别名得到。",
+      "A type definition names every origin it holds, so that the type's spelling shows what a value of it borrows. In a `struct(...)`, `enum(...)`, `union(...)` or `newtype(...)`, each `&` and `&mut`, at any depth (`Option(&T)`, `ArrayList(&str)`), is `&(T, p)` or `&mut(T, p)`, where `p` is an origin parameter of the function that builds the type, a union `(p, q)` of them, or `static` for a reference that only ever points at static data. A field that holds another borrowing type passes its origin on: `inner : Cursor(p)`. A field typed by a type parameter (`v : T`) needs no origin: what it holds is written where the type is used. A `&` inside a function type is chosen at each call and stays as it is. Elsewhere nothing changes: a parameter's `&T`, a result's and a local's may still leave the origin out, and so may `Cursor(_)`, where `_` stands for the origin.",
+      "类型定义要指明它持有的每一个来源，这样从类型的写法就能看出它的值借用了什么。在 `struct(...)`、`enum(...)`、`union(...)` 或 `newtype(...)` 中，任意深度的每个 `&` 和 `&mut`（如 `Option(&T)`、`ArrayList(&str)`）都要写成 `&(T, p)` 或 `&mut(T, p)`，其中 `p` 是构造该类型的函数的来源参数、这些参数的并集 `(p, q)`，或者用 `static` 表示只会指向静态数据的引用。持有另一个借用类型的字段要把来源传下去：`inner : Cursor(p)`。以类型参数为类型的字段（`v : T`）不需要来源：它持有什么由使用该类型的地方写明。函数类型内部的 `&` 在每次调用时确定，保持原样。其他位置没有变化：参数、结果和局部变量的 `&T` 仍可省略来源，`Cursor(_)` 也可以，其中 `_` 代表来源。",
       "Cursor :: struct(buf : &str, at : usize);\n",
       "{ println } :: import(\"std/fmt\");\n{ String } :: import(\"std/string\");\nCursor :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(buf : &(str, p), at : usize));\nimpl(generic(p : Origin), Cursor(p), rest : (fn(self : &Self) -> usize)(self.buf.len() - self.at));\nmain :: (fn() -> unit)({\n  text := String.from(\"hello\");\n  c := Cursor(text)(buf : text.as_str(), at : usize(2));\n  println(&c.rest());\n});\nexport(main);\n",
       "The definition declares the origin `p` and the field names it, so `Cursor(text)` says that the value borrows `text`.",
@@ -1329,12 +1330,27 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "类型构造器缺少实参",
       "A type is expected, and the name written is a type constructor's, a function that returns a type.",
       "此处需要一个类型，而写出的名字是类型构造器，即返回类型的函数。",
-      "A type that holds references, or that is generic, is built by a function: `Cursor :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(...))` is not a type, and `Cursor(p)` is. Name its arguments wherever a type is written: in a parameter (`c : &Cursor(p)`, with `generic(p : Origin)` on the function), in an impl (`impl(generic(p : Origin), Cursor(p), ...)`), in a `derive`, in a field and in a type argument. An origin argument is an origin parameter in scope, the name of a reference parameter, a local place the value borrows, or `static`. To build a value, give the origin first and the fields after it: `Cursor(text)(buf : text.as_str(), at : usize(0))`.",
-      "持有引用的类型或泛型类型由函数构造：`Cursor :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(...))` 不是类型，`Cursor(p)` 才是。凡是写类型的地方都要写出实参：参数（`c : &Cursor(p)`，函数上声明 `generic(p : Origin)`）、impl（`impl(generic(p : Origin), Cursor(p), ...)`）、`derive`、字段以及类型实参。来源实参可以是作用域内的来源参数、引用参数的名字、值所借用的局部位置，或 `static`。构造值时先给来源，再给字段：`Cursor(text)(buf : text.as_str(), at : usize(0))`。",
+      "A type that holds references, or that is generic, is built by a function: `Cursor :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(...))` is not a type, and `Cursor(p)` is. Write its arguments wherever a type is written: `Cursor(_)` leaves the origin to the position, as `&T` does (`c : &Cursor(_)`), and `Cursor(p)` names it: an origin parameter in scope (`generic(p : Origin)`), the name of a reference parameter, a local place the value borrows, or `static`. A field of another definition names it. To build a value, give the origin first and the fields after it: `Cursor(_)(buf : text.as_str(), at : usize(0))`.",
+      "持有引用的类型或泛型类型由函数构造：`Cursor :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(...))` 不是类型，`Cursor(p)` 才是。凡是写类型的地方都要写出实参：`Cursor(_)` 像 `&T` 一样把来源留给所在位置决定（`c : &Cursor(_)`），`Cursor(p)` 则写出来源：作用域内的来源参数（`generic(p : Origin)`）、引用参数的名字、值所借用的局部位置，或 `static`。另一个定义的字段要写出来源。构造值时先给来源，再给字段：`Cursor(_)(buf : text.as_str(), at : usize(0))`。",
       "Cursor :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(buf : &(str, p), at : usize));\nrest :: (fn(c : &Cursor) -> usize)(c.buf.len() - c.at);\n",
-      "{ println } :: import(\"std/fmt\");\nCursor :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(buf : &(str, p), at : usize));\nrest :: (fn(generic(p : Origin), c : &Cursor(p)) -> usize)(c.buf.len() - c.at);\nmain :: (fn() -> unit)({\n  c := Cursor(static)(buf : \"hello\", at : usize(2));\n  println(&rest(&c));\n});\nexport(main);\n",
-      "`rest` declares an origin parameter and names the type `Cursor(p)`, so it takes a cursor over any text.",
-      "`rest` 声明了来源参数并把类型写成 `Cursor(p)`，因此它接受指向任意文本的游标。"
+      "{ println } :: import(\"std/fmt\");\nCursor :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(buf : &(str, p), at : usize));\nrest :: (fn(c : &Cursor(_)) -> usize)(c.buf.len() - c.at);\nmain :: (fn() -> unit)({\n  c := Cursor(static)(buf : \"hello\", at : usize(2));\n  println(&rest(&c));\n});\nexport(main);\n",
+      "`Cursor(_)` is a type, and `_` leaves its origin to the parameter, so `rest` takes a cursor over any text.",
+      "`Cursor(_)` 是类型，`_` 把它的来源留给参数决定，因此 `rest` 接受指向任意文本的游标。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_ELIDED_ORIGIN_NAME,
+      "`_` where an origin is named",
+      "在需要写出来源名字的位置写了 `_`",
+      "`_` is written in a union of origins, as a reference's origin or as a future's origin.",
+      "`_` 出现在来源的并集中、引用的来源处或 future 的来源处。",
+      "`_` elides the whole origin argument of a type constructor: `Cursor(_)` is to `Cursor(p)` what `&T` is to `&(T, p)`. It is not a name. A reference whose origin is elided is `&T`, a union `(p, q)` lists the origins it is made of, and a future with no origin written is `Future(T)`.",
+      "`_` 省略类型构造器的整个来源实参：`Cursor(_)` 之于 `Cursor(p)`，正如 `&T` 之于 `&(T, p)`。它不是名字。省略来源的引用写作 `&T`，并集 `(p, q)` 列出组成它的各个来源，不写来源的 future 写作 `Future(T)`。",
+      "len :: (fn(xs : &([u8], _)) -> usize)(xs.len());\n",
+      "{ println } :: import(\"std/fmt\");\nlen :: (fn(xs : &[u8]) -> usize)(xs.len());\nmain :: (fn() -> unit)({\n  bytes := Array(u8, 3).fill(u8(0));\n  println(&len(&bytes.*));\n});\nexport(main);\n",
+      "`&[u8]` already leaves its origin to the parameter.",
+      "`&[u8]` 已经把来源留给参数决定。"
     )
   );
   out.push(

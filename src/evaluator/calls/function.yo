@@ -88,7 +88,7 @@ pragma(Pragma.AllowUnsafe);
   find_variable_in_env
 } :: import("../../env.yo");
 { TYPE_WALK_MAX_DEPTH, some_t_bounds, t_static_str_ref, TypeValue, TypeValueNode, FuncMeta, t_refine_inner, shared_list, no_types, no_labels, no_levels, SharedList, no_flags, slot_pointee_at, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_by_value, t_reference, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, t_slot_is_borrow, fn_param_slots, is_origin_kind, t_origin_kind, t_origin_named, t_origin_spelled_names, t_slot_origin_names, fn_result_slot } :: import("../../types/definitions.yo");
-{ get_func_param_defaults, get_func_param_default_exprs, default_param_eval_env, default_argument_self, get_func_param_comptime, register_func_param_comptime, evaluate_function_return_type_again, get_func_return_type_expr, get_func_variadic_param, get_func_param_type_exprs, get_func_where_clause_exprs, evaluate_function_parameter_type_again, _collect_type_arg_somes, _resolve_some_types_deep, collect_wrapper_trait_somes, _substitute_wrapper_carriers, evaluate_origin_argument, get_func_where_constraints } :: import("../types/function.yo");
+{ get_func_param_defaults, get_func_param_default_exprs, default_param_eval_env, default_argument_self, get_func_param_comptime, register_func_param_comptime, evaluate_function_return_type_again, get_func_return_type_expr, get_func_variadic_param, get_func_param_type_exprs, get_func_where_clause_exprs, evaluate_function_parameter_type_again, _collect_type_arg_somes, _resolve_some_types_deep, collect_wrapper_trait_somes, _substitute_wrapper_carriers, evaluate_origin_slot, get_func_where_constraints } :: import("../types/function.yo");
 { is_io_async_call, is_io_await_call, is_io_spawn_scoped_call, is_io_task_start_call, is_join_handle_await_call, is_scoped_join_handle_await_call, is_box_future_new_call, IO_BUILTIN_NONE, await_graph_instance_of, enter_io_async_body, leave_suspendable_body, await_graph_note_await, await_graph_note_instance, await_graph_note_function, await_graph_binding_rhs } :: import("../async/await-analysis.yo");
 { reject_await_in_gen_body, enter_anonymous_body, leave_anonymous_body, recursive_gen_result, gen_type_info_of } :: import("../builtins/gen.yo");
 { Substitution, subst_new, subst_add, substitute } :: import("../../types/substitution.yo");
@@ -9401,6 +9401,12 @@ _funcval_bind_foralls :: (
     });
   });
 });
+/// The argument `arg` at parameter `at` (the callee's parameter types are
+/// `types`) is a partial application's hole: `_`, except for an `Origin`
+/// parameter, where it is the elided origin (O2-e, `evaluate_origin_slot`).
+_is_application_hole :: (fn(arg : &AstExpr, types : &SharedList(TypeValue), at : usize, ensures(!r || ast_expr_is_atom(arg))) -> (r : bool))(
+  ast_expr_is_atom_of(arg, "_") && !match(slot_pointee_at(types, at), .Some(kind) => is_origin_kind(&kind), .None => false)
+);
 /// The callee's `generic(...)` binders as a partial application must type
 /// its minted function. A `_` hole and the result are typed by the callee's
 /// parameter and result types, which can name a binder (`A` in
@@ -15487,20 +15493,20 @@ Fix: wrap the call:
         // fn and the captured args land in
         // cap_names/cap_tys/cap_vals.
         {
+          pa_fty := match(&callee_info_opt, .Some(pa_ci) => Rc.clone(pa_ci.ty()), .None => t_unit());
+          pa_pt := match(&pa_fty, Rc(.Func({ param_types : ppt })) => Rc.clone(ppt), _ => no_types());
           (pa_has_hole : bool) = false;
           {
             (pa_i : usize) = usize(0);
             while(pa_i < n_a, {
-              if(match(args.get(pa_i).cloned(), .Some(pa_a) => ast_expr_is_atom_of(&pa_a, "_"), .None => false), {
+              if(_is_application_hole(&args(pa_i), &pa_pt, pa_i), {
                 pa_has_hole = true;
               });
               pa_i = (pa_i + usize(1));
             });
           };
-          pa_fty := match(&callee_info_opt, .Some(pa_ci) => Rc.clone(pa_ci.ty()), .None => t_unit());
           pa_ret_ct := match(&pa_fty, Rc(.Func({ meta : __pam1 })) => __pam1.*.*.result_is_comptime_only, _ => false);
           if(pa_has_hole && pa_ret_ct, {
-            pa_pt := match(&pa_fty, Rc(.Func({ param_types : ppt })) => Rc.clone(ppt), _ => no_types());
             pa_res := match(&pa_fty, Rc(.Func({ result : pr })) => t_slot_pointee(&pr.*), _ => t_unit());
             if(n_a != pa_pt.len(), {
               return(
@@ -15540,7 +15546,7 @@ Fix: wrap the call:
             while(pa_i2 < n_a, {
               pa_arg := match(args.get(pa_i2).cloned(), .Some(a) => a, .None => make_err_expr());
               pa_pty := match(slot_pointee_at(&pa_pt, pa_i2), .Some(t) => t, .None => t_unit());
-              if(ast_expr_is_atom_of(&pa_arg, "_"), {
+              if(_is_application_hole(&pa_arg, &pa_pt, pa_i2), {
                 pa_pname := `__pa_${pa_i2}_${pa_id}`;
                 pa_new_labels.push(pa_pname.clone());
                 pa_hole_ptys.push(pa_pty);
@@ -15551,7 +15557,7 @@ Fix: wrap the call:
                 pa_body_args.push(Rc.new(AstExprNode.Atom(alloc_global_expr_id(), synthetic_token(&pa_pname, &env.module_path().*))));
               }, {
                 pa_cname := `__pa_cap_${pa_i2}_${pa_id}`;
-                pa_ev := try(evaluate_expression_raw(&pa_arg, env, ctx));
+                pa_ev := try(if(is_origin_kind(&pa_pty), evaluate_origin_slot(&pa_arg, env, ctx), evaluate_expression_raw(&pa_arg, env, ctx)));
                 pa_info := match(
                   expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&pa_ev)),
                   .Some(i) => i,
@@ -15562,7 +15568,9 @@ Fix: wrap the call:
                 pa_cap_vals.push(match(pa_info.value(), .Some(v) => v, .None => Rc.new(EvalValueNode.UnknownVal(Rc.clone(pa_info.ty()), false))));
                 pa_arg_infos.push(pa_info);
                 pa_is_hole.push(false);
-                pa_body_args.push(Rc.new(AstExprNode.Atom(alloc_global_expr_id(), synthetic_token(&pa_cname, &env.module_path().*))));
+                // An elided origin has no name to pass on: `_` elides it again.
+                pa_bname := if(ast_expr_is_atom_of(&pa_arg, "_"), String.from("_"), pa_cname);
+                pa_body_args.push(Rc.new(AstExprNode.Atom(alloc_global_expr_id(), synthetic_token(&pa_bname, &env.module_path().*))));
               });
               pa_i2 = (pa_i2 + usize(1));
             });
@@ -16336,7 +16344,7 @@ Fix: wrap the call:
             );
             evaled_arg0 := if(
               fv_takes_origin,
-              try(evaluate_origin_argument(&arg_expr_eff, &arg_eval_env, ctx)),
+              try(evaluate_origin_slot(&arg_expr_eff, &arg_eval_env, ctx)),
               try(_evaluate_argument(&arg_expr_eff, &arg_eval_env, ctx, &arg_eval_self))
             );
             deref_exempt_clear();

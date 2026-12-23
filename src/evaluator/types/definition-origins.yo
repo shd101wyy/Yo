@@ -19,8 +19,9 @@ import("std/fmt");
 { Environment, get_variables_from_env } :: import("../../env.yo");
 { EvalContext } :: import("../context.yo");
 { EvalValue, EvalValueNode } :: import("../../value.yo");
-{ TypeValue, TypeValueNode, origins_in_order, origin_argument_mark } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, origins_in_order, origin_argument_mark, is_origin_kind, slot_pointee_at, t_refine_inner } :: import("../../types/definitions.yo");
 { format_error_message_with_help, with_code } :: import("../../error.yo");
+{ get_func_type } :: import("../../function-value.yo");
 { E_ELIDED_DEFINITION_ORIGIN } :: import("../../diagnostics.yo");
 { Token, TokenKind } :: import("../../token.yo");
 /// The `::` type bindings of function and constructor bodies whose right side
@@ -82,9 +83,31 @@ _is_function_type_expr :: (fn(e : &AstExpr, ensures(!r || !ast_expr_is_atom(e)))
 _is_elided_reference_expr :: (fn(e : &AstExpr, ensures(!r || !ast_expr_is_atom(e))) -> (r : bool))(
   ast_expr_is_fn_call_of(e, BF_ADDRESS_OF, Option(usize).Some(usize(1))) || ast_expr_is_fn_call_of(e, BK_BORROW_MUT, Option(usize).Some(usize(1)))
 );
+/// The value of the callee `head` of an application in a type expression.
+_callee_value :: (fn(head : &AstExpr, env : &Environment, ctx : &EvalContext) -> Option(EvalValue))(
+  match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(head)),
+    .Some(info) => info.value(),
+    .None => match(get_variables_from_env(env, ast_expr_text(head)).last().cloned(), .Some(v) => v.*.value().get(usize(0)), .None => Option(EvalValue).None)
+  )
+);
+/// The argument `arg` at parameter `at` of the type constructor `callee` is
+/// `_` for an `Origin` parameter: the elided origin of `H(_)` (O2-e).
+_is_elided_origin_argument :: (fn(callee : &Option(EvalValue), arg : &AstExpr, at : usize, ensures(!r || ast_expr_is_atom(arg))) -> (r : bool))(
+  ast_expr_is_atom_of(arg, "_") && match(
+    callee,
+    .Some(Rc(.FuncVal(fv, _))) => match(
+      t_refine_inner(&get_func_type(&fv.*.*.func_id)),
+      Rc(.Func({ param_types : kinds })) => match(slot_pointee_at(kinds, at), .Some(kind) => is_origin_kind(&kind), .None => false),
+      _ => false
+    ),
+    _ => false
+  )
+);
 /// The first part of the type expression `e` that writes an elided origin: an
-/// `&` or `&mut` without one, a name of a type that holds one, or a call of a
-/// helper that does. A type parameter is none of them.
+/// `&` or `&mut` without one, a type constructor applied to `_` for an origin
+/// (`H(_)`), a name of a type that holds one, or a call of a helper that does.
+/// A type parameter is none of them.
 _elided_origin_of :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> Option(AstExpr))({
   if(_is_elided_reference_expr(e), {
     return(Option(AstExpr).Some(Rc.clone(e)));
@@ -118,18 +141,17 @@ _elided_origin_of :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -
           )
         );
       });
+      callee := _callee_value(&head.*, env, ctx);
       (i : usize) = usize(0);
       while(i < args.len(), i = (i + usize(1)), {
+        if(_is_elided_origin_argument(&callee, &args(i), i), {
+          return(Option(AstExpr).Some(Rc.clone(e)));
+        });
         found := recur(&args(i), env, ctx);
         if(found.is_some(), {
           return(found);
         });
       });
-      callee := match(
-        expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&head.*)),
-        .Some(info) => info.value(),
-        .None => match(get_variables_from_env(env, ast_expr_text(&head.*)).last().cloned(), .Some(v) => v.*.value().get(usize(0)), .None => Option(EvalValue).None)
-      );
       match(
         callee,
         .Some(Rc(.FuncVal(fv, _))) => if(g_eliding_helpers.with({ id : fv.*.*.func_id.clone() }(s) => s.contains(&id)), Option(AstExpr).Some(Rc.clone(e)), Option(AstExpr).None),
@@ -138,25 +160,45 @@ _elided_origin_of :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -
     }
   )
 });
-/// `e` with every `&` and `&mut` that names no origin named `p`.
-_with_origin_named :: (fn(e : &AstExpr, p : &String) -> AstExpr)(
+/// `e` with every origin it elides named `p`: an `&` or `&mut` without one, and
+/// `H(_)`.
+_with_origin_named :: (fn(e : &AstExpr, p : &String, env : &Environment, ctx : &EvalContext) -> AstExpr)(
   match(
     e,
     Rc(.Atom(_, _)) => Rc.clone(e),
     Rc(.FnCall(id, head, Rc(args), infix, tok)) => cond(
       _is_function_type_expr(e) => Rc.clone(e),
       true => {
+        callee := _callee_value(&head.*, env, ctx);
+        name := Rc.new(AstExprNode.Atom(alloc_global_expr_id(), _synth_desugar_tok_s(TokenKind.Identifier, Rc.new(p.clone()), tok)));
         out := ArrayList(AstExpr).new();
         (i : usize) = usize(0);
         while(i < args.len(), i = (i + usize(1)), {
-          out.push(recur(&args(i), p));
+          out.push(if(_is_elided_origin_argument(&callee, &args(i), i), Rc.clone(name), recur(&args(i), p, env, ctx)));
         });
         if(_is_elided_reference_expr(e), {
-          out.push(Rc.new(AstExprNode.Atom(alloc_global_expr_id(), _synth_desugar_tok_s(TokenKind.Identifier, Rc.new(p.clone()), tok))));
+          out.push(name);
         });
         Rc.new(AstExprNode.FnCall(id.*, Rc.clone(head), Rc.new(out), infix.*, Rc.clone(tok)))
       }
     )
+  )
+);
+/// `e` applies a type constructor to `_` for an origin.
+_applies_elided_origin :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, ensures(!r || !ast_expr_is_atom(e))) -> (r : bool))(
+  match(
+    e,
+    Rc(.Atom(_, _)) => false,
+    Rc(.FnCall(_, head, Rc(args), _, _)) => {
+      callee := _callee_value(&head.*, env, ctx);
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        if(_is_elided_origin_argument(&callee, &args(i), i), {
+          return(true);
+        });
+      });
+      false
+    }
   )
 );
 /// The atom `name` is written somewhere in `e`.
@@ -207,11 +249,13 @@ reject_elided_definition_origin :: (
     !_writes_atom(definition, &String.from("q")) => String.from("q"),
     true => String.from("own")
   );
-  written_here := _is_elided_reference_expr(&at);
-  through := if(written_here, String.new(), ` through \`${ast_expr_to_string(&at)}\``);
+  // `H(_)`: a type constructor applied to an elided origin, and no helper.
+  is_reference := _is_elided_reference_expr(&at);
+  written_here := (is_reference || _applies_elided_origin(&at, env, ctx));
+  through := if(is_reference, String.new(), ` through \`${ast_expr_to_string(&at)}\``);
   help := if(
     written_here,
-    `declare an origin parameter and name it: \`(fn(comptime(${origin}) : Origin) -> comptime(Type))(${ast_expr_to_string(&_with_origin_named(definition, &origin))})\`. With \`H\` for the type's name, write \`H(${origin})\` where the type is named (\`impl(generic(${origin} : Origin), H(${origin}), ...)\`, \`h : &H(${origin})\`) and \`H(x)(...)\` where a value that borrows \`x\` is built. A reference that only ever points at static data is \`&(T, static)\` and needs no parameter`,
+    `declare an origin parameter and name it: \`(fn(comptime(${origin}) : Origin) -> comptime(Type))(${ast_expr_to_string(&_with_origin_named(definition, &origin, env, ctx))})\`. With \`H\` for the type's name, \`H(_)\` leaves the origin to a use's position, as \`&T\` does (\`h : &H(_)\`, \`H(_)(...)\`), and \`H(o)\` names it. A reference that only ever points at static data is \`&(T, static)\` and needs no parameter`,
     `write the reference here with an origin, \`&(T, ${origin})\`, and declare \`${origin}\` as an origin parameter of the definition: \`(fn(comptime(${origin}) : Origin) -> comptime(Type))(...)\``
   );
   .Err(

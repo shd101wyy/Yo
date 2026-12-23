@@ -91,7 +91,7 @@ pragma(Pragma.AllowUnsafe);
   convert_comptime_type_to_runtime_type_with_expected
 } :: import("../../types/env-lookup.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code, YoError } :: import("../../error.yo");
-{ Span, E_COMPTIME_PARAM_DEFAULT, E_ORIGIN_NAMES_ITSELF, E_LOCAL_BORROW_ESCAPES, E_TRAIT_BOUND_FORM, E_MACRO_SIGNATURE, E_PROJECTION_BORROWS_NO_ARGUMENT } :: import("../../diagnostics.yo");
+{ Span, E_COMPTIME_PARAM_DEFAULT, E_ORIGIN_NAMES_ITSELF, E_ELIDED_ORIGIN_NAME, E_LOCAL_BORROW_ESCAPES, E_TRAIT_BOUND_FORM, E_MACRO_SIGNATURE, E_PROJECTION_BORROWS_NO_ARGUMENT } :: import("../../diagnostics.yo");
 { type_to_string, bump_type_shape_epoch } :: import("../../types/string.yo");
 { reject_bare_type_constructor, generic_bounds_check_on, gbc_note_duck_clause, first_param_default, param_default_in_type_expr, unusable_param_default_error, is_valid_variable_name, check_where_clause_form, check_duck_clause, throw_if_bound_rhs_is_not_a_trait, is_bare_trait_type, trait_constructor_params_of, trait_constructor_spelling, trait_as_value_type_error, source_matching_paren_byte, source_span_from_anchor, source_operand_after } :: import("../utils.yo");
 { debug_knob } :: import("../../utils.yo");
@@ -1042,6 +1042,29 @@ _origin_operand_is_type :: (fn(e : &AstExpr, env : &Environment, ctx : &mut Eval
 /// values may flow into it (rule 2) — and `static` is reserved in origin
 /// position, so a binding named `static` does not name a place.
 _is_static_origin_spelling :: (fn(e : &AstExpr) -> bool)(ast_expr_is_atom(e) && (ast_expr_text(e).* == "static"));
+/// `_` where an origin is named: it leaves the origin argument of a type
+/// constructor to elision (O2-e) and is no name, so a union, `&(T, _)` and
+/// `Future(T, _)` do not take it.
+_reject_elided_origin_name :: (fn(e : &AstExpr, ensures(r.is_ok() || ast_expr_is_atom(e))) -> (r : Result(unit, AnyError)))(
+  if(
+    ast_expr_is_atom_of(e, "_"),
+    .Err(
+      dyn(
+        Box.new(
+          with_code(
+            _origin_error(
+              e,
+              &String.from("`_` is not the name of an origin. It elides a type constructor's whole origin argument, `H(_)`; a reference's origin, a union and a future's origin name places or origin parameters."),
+              &String.from("write `&T` for a reference whose origin is elided, name each origin of a union, `(p, q)`, or leave the origin out")
+            ),
+            E_ELIDED_ORIGIN_NAME
+          )
+        )
+      )
+    ),
+    .Ok(())
+  )
+);
 /// Collect the origin names `e` spells into `out`: an origin parameter
 /// declared by the signature's `generic(o : Origin)`, or a union `(o1, o2)`
 /// of them (decision 43 step 2, N1a). In a PARAMETER type an origin names
@@ -1060,6 +1083,7 @@ _origin_names_into :: (fn(e : &AstExpr, env : &Environment, ctx : &mut EvalConte
   if(_is_static_origin_spelling(e), {
     return(.Ok(()));
   });
+  try(_reject_elided_origin_name(e));
   o_text := ast_expr_to_string(e);
   if(!ast_expr_is_atom(e) || !is_valid_variable_name(e), {
     return(
@@ -1184,6 +1208,7 @@ _type_origin_names_into :: (fn(e : &AstExpr, env : &Environment, ctx : &mut Eval
   if(_is_static_origin_spelling(e), {
     return(.Ok(()));
   });
+  try(_reject_elided_origin_name(e));
   o_text := ast_place_text(e);
   root := _origin_place_root(e);
   // `self` that names no binding: a type definition naming its own value or
@@ -1388,6 +1413,19 @@ _reject_origin_union_naming :: (fn(o : &AstExpr, name : &String) -> Result(unit,
   );
   .Ok(())
 });
+/// The argument of a type constructor's `comptime(p) : Origin` parameter,
+/// where `_` is the elided origin (O2-e): `H(_)` is to `H(p)` what `&T` is to
+/// `&(T, p)`. Any other argument is `evaluate_origin_argument`'s.
+evaluate_origin_slot :: (fn(e : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
+  if(!ast_expr_is_atom_of(e, "_"), {
+    return(evaluate_origin_argument(e, env, ctx));
+  });
+  note_origin_types_exist();
+  out := new_expr_info(env, &t_origin_kind());
+  out.set_value(Option(EvalValue).Some(create_type_value(&t_origin_elided())));
+  expr_info_table_set(&ctx.expr_info_table, ast_expr_id(e), &out);
+  .Ok(e.clone())
+});
 /// The argument of a type constructor's `comptime(p) : Origin` parameter
 /// (decision 43 step 3, N2a): `_View(x)`, `Cursor(T, p)`, `Log((x, y))`. It
 /// is read as an origin (`_type_origin_names_into`), never evaluated as a
@@ -1471,6 +1509,7 @@ _result_origin_names_into :: (fn(e : &AstExpr, params : &FuncParamsResult, env :
   if(_is_static_origin_spelling(e), {
     return(.Ok(()));
   });
+  try(_reject_elided_origin_name(e));
   r_text := ast_expr_to_string(e);
   if(!ast_expr_is_atom(e) || !is_valid_variable_name(e), {
     return(
@@ -6902,7 +6941,7 @@ export(evaluate_function_type, _resolve_some_types_deep);
 function_side_table_entry_count :: (fn() -> usize)(g_func_param_defaults.with(_c_len_3) + g_func_variadic_params.with(_c_len_4) + g_func_param_assigned_values.with(_c_len_3) + g_func_param_comptime.with(_c_len_5) + g_func_return_type_expr.with(_c_len_6) + g_func_param_default_exprs.with(_c_len_7) + g_func_param_type_exprs.with(_c_len_8) + g_func_where_constraints.with(_c_len_9) + g_func_where_clause_exprs.with(_c_len_10) + g_func_requires_exprs.with(_c_len_10) + g_func_ensures_exprs.with(_c_len_10) + g_func_decreases_expr.with(_c_len_6) + g_func_assumed_body.with(_c_len_2) + g_func_gen_body.with(_c_len_2) + g_func_refined_params.with(_c_len_11) + g_func_return_label.with(_c_len_12));
 export(purge_function_side_tables, function_side_table_entry_count);
 export(SignatureSource, throw_bound_in_kind_slot);
-export(evaluate_function_parameters, is_origin_qualified_reference_expr, evaluate_reference_type, evaluate_origin_argument, reject_annotation_naming_its_binding, _type_origin_names_into);
+export(evaluate_function_parameters, is_origin_qualified_reference_expr, evaluate_origin_slot, evaluate_reference_type, evaluate_origin_argument, reject_annotation_naming_its_binding, _type_origin_names_into);
 export(apply_where_clause_constraints);
 export(evaluate_function_parameter_type_again);
 export(evaluate_function_return_type_again);
