@@ -54,6 +54,16 @@ is E0947, because nothing would check it. The Yo function that calls the
 declaration inside `unsafe(...)` states the contract, and its `ensures` is
 asserted at every return.
 
+A function type is no better a place for one. Any function with the signature
+is a value of the type, so nothing would check a clause on the type of a
+parameter, a local, a field or an alias, or on `Fn(...)`: it is E0947 too.
+State the clause on the function that is passed, or assert it where the value
+is called:
+
+```yo
+apply :: (fn(f : (fn(d : i32) -> i32), n : i32, ensures(r > n)) -> (r : i32))(f(n));
+```
+
 What a call may change besides its result is its **frame**, and the frame
 of a call is its `&mut` arguments: every other value the caller owns or
 borrows keeps what it was before the call, because a value has one owner, so
@@ -96,13 +106,18 @@ onto the method value like declared ones, spelled with the method's own
 parameter names and return label (the trait's i-th parameter is the method's
 i-th). The method's body asserts them at run time like declared ones, on
 entry and on every return, so a call through the trait, a `Dyn` or a generic
-bound checks them too. A
-method written as a closure literal and a trait's `?=` default inherit the
-same way. A named function bound to the member does not inherit: as
+bound checks them too. A method written as an arrow function
+(`(self, i) -> i`) and a trait's `?=` default inherit the same way, and so do the per-step clauses (`yields`,
+`accepts`, `completes`), which run at the steps of the `gen` or `coro`
+expression the method ends in. A named function bound to the member does not inherit: as
 `get_impl` above, it declares the contract itself, and the variance
 obligations check that contract against the trait's. Binding a named
 function that declares none is an error (E0633), because nothing would check
 the member's contract.
+A method that states a clause inherits none. When it states a `requires` and
+leaves out what the trait promises, an `ensures` or a per-step clause, that is
+E0633 too: state the promise as well, or state nothing and inherit the whole
+contract.
 The impl's predicates must use the trait's parameter and label spellings; a
 mismatch is an unbound name. Nothing compares the two contracts at run time,
 so the variance obligations are counted `unchecked`; an impl that strengthens
@@ -508,7 +523,8 @@ larger expression (`ensures(A && yields(...))`; write `ensures(A, yields(...))`)
 one that cannot run (a `forall`, `exists` or `logic` call; in a module
 `check`, `compile` or `build` reads as its own it is accepted and counted
 `unchecked` instead), and one on a body that returns before its `gen`
-expression. So is a clause that reads a `&mut`
+expression or hands that expression to `return`: end the body in the `gen`
+expression itself. So is a clause that reads a `&mut`
 parameter without `old(...)`, or a parameter the generator does not capture as
 itself: `{ n }`, `{ &n }` and `{ n : n }` capture the parameter `n`, while a
 capture named `n` that holds another value (`{ n : m }`) is not the parameter
