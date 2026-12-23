@@ -238,8 +238,8 @@ register_pending_definition_forcer :: (fn() -> unit)({
 /// initialization runs only at compile time. One with no compile-time value
 /// (a run-time call, `if` or `while`, an assignment to a field) would be lost,
 /// so it is E0410, whatever its form.
-_reject_statement_nothing_runs :: (fn(stmt : &AstExpr, evaluated : &AstExpr, ctx : &EvalContext, ensures(r.is_ok() || !_has_compile_time_value(evaluated, ctx))) -> (r : Result(unit, AnyError)))({
-  if(_has_compile_time_value(evaluated, ctx), {
+_reject_statement_nothing_runs :: (fn(stmt : &AstExpr, has_value : bool, ensures(r.is_ok() == has_value)) -> (r : Result(unit, AnyError)))({
+  if(has_value, {
     return(.Ok(()));
   });
   .Err(
@@ -257,9 +257,6 @@ _reject_statement_nothing_runs :: (fn(stmt : &AstExpr, evaluated : &AstExpr, ctx
     )
   )
 });
-_has_compile_time_value :: (fn(evaluated : &AstExpr, ctx : &EvalContext) -> bool)(
-  match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(evaluated)), .Some(info) => info.value().is_some(), .None => false)
-);
 _evaluate_anonymous_module_begin_exprs_inner :: (
   fn(
     begin_exprs : &ArrayList(AstExpr),
@@ -922,7 +919,8 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
               });
             });
             if(!recorded, {
-              try(_reject_statement_nothing_runs(&expr, &evaluated, ctx));
+              has_value := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)), .Some(stmt_info) => stmt_info.value().is_some(), .None => false);
+              try(_reject_statement_nothing_runs(&expr, has_value));
             });
           })
         );
