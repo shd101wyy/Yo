@@ -37,7 +37,7 @@ pragma(Pragma.AllowUnsafe);
 { get_integer_type_range, get_integer_type_bits, target_integer_type_range, get_target_pointer_size_bits } :: import("../../types/utils.yo");
 { Token } :: import("../../token.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
-{ parse_raw_float, f64_raw_roundtrip } :: import("../utils.yo");
+{ parse_raw_float, float_raw_at_type } :: import("../utils.yo");
 {
   parse_raw_int,
   COMPTIME_INT_MAX_BITS,
@@ -312,9 +312,9 @@ make_float_val :: (fn(v : f64, ty : &TypeValue) -> EvalValue)(
   if(
     is_c_compatible_type(ty),
     create_unknown_val(ty),
-    // ROUND-TRIP rendering — see f64_raw_roundtrip (utils.yo): plain
-    // to_string is %g and truncated computed comptime floats to 6 digits.
-    Rc.new(EvalValueNode.FloatLit(f64_raw_roundtrip(v)))
+    // An `f32` operation computed in `f64` and rounded to `f32` once more is
+    // the correctly rounded `f32` result: 53 bits are at least 2 * 24 + 2.
+    Rc.new(EvalValueNode.FloatLit(float_raw_at_type(v, ty)))
   )
 );
 // ---------------------------------------------------------------------------
@@ -813,7 +813,7 @@ evaluate_yo_comptime_numeric_functions :: (
                 av,
                 Rc(.FloatLit(raw)) => match(
                   parse_raw_float(&raw),
-                  .Some(v) => make_float_val(f64(0.0) - v, &numeric_type),
+                  .Some(v) => make_float_val(-v, &numeric_type),
                   .None => create_unknown_val(&numeric_type)
                 ),
                 _ => create_unknown_val(&numeric_type)

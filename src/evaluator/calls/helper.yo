@@ -87,7 +87,7 @@ pragma(Pragma.AllowUnsafe);
 { HashMap } :: import("std/collections/hash-map");
 { t_unit, t_type, t_ptr, t_usize, t_str, t_c_char, clone_some_fresh, resolve_struct_shell } :: import("../../types/creators.yo");
 { type_to_string, type_key_epoch } :: import("../../types/string.yo");
-{ comptime_int_value_misfit } :: import("../values/integer.yo");
+{ comptime_int_value_misfit, comptime_value_at_type } :: import("../values/integer.yo");
 { type_key, _tk_resolve_arg_slot, TYPE_IDENTITY_CACHE_CAP, type_identity_slot, type_identity_slot_holds, type_identity_cacheable, type_key_memo_check_enabled } :: import("../../types/type-key.yo");
 {
   get_all_some_types,
@@ -1970,6 +1970,10 @@ check_argument_for_parameter :: (
     });
   });
   lowered := cond(
+    // A compile-time number at a typed `comptime(n) : u64` parameter is a
+    // `u64`, as in every other slot
+    // (issues/fixed/2026-12-21-a-typed-comptime-slot-keeps-a-comptime-int-constants-type-and-text.md).
+    (param_is_ct && !pt_is_comptime && lit_concrete && (is_comptime_int_type(arg_ty) || is_comptime_float_type(arg_ty)) && are_types_compatible(arg_ty, resolved_pt)) => Rc.clone(resolved_pt),
     (param_is_ct || pt_is_comptime) => Rc.clone(arg_ty),
     // A `&str` value (a call result, a field read) passed bare to a `&str`
     // slot is the `str` it refers to (decision 49 S2): the slot lends that
@@ -2373,7 +2377,13 @@ check_if_function_parameter_matches_argument :: (
   if((is_comptime_int_type(&arg_info.ty()) || is_comptime_float_type(&arg_info.ty()) || is_comptime_string_type(&arg_info.ty())) && !is_ct_only, {
     expr_info_set_converted_runtime_type(&arg_info, Option(TypeValue).Some(arg_type.clone()));
   });
-  arg_value := arg_info.value();
+  // The parameter binds a compile-time number at its own type: an `f32`
+  // parameter holds the `f32` of `16777217`.
+  arg_value := match(
+    arg_info.value(),
+    .Some(av) => Option(EvalValue).Some(try(comptime_value_at_type(&av, &arg_info.ty(), &resolved_pt, ast_expr_token(&actual_arg)))),
+    .None => Option(EvalValue).None
+  );
   // Step 4: Append to runtime arg list if not comptime-only.
   if(!is_ct_only, {
     runtime_arg_exprs_in_order.push(Rc.clone(evaled_arg));
