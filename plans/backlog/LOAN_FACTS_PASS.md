@@ -9,29 +9,29 @@ accept with twelve corrections, all applied in this text (§10 says where).** Re
 and `LOWERED_IR.L-D8` for the schedule.
 
 > **Amended 2026-12-23 ([`LOWERED_IR`](LOWERED_IR.md) L-D3, §4.3):** B1's builder writes the body tables of the
-> lowered form LIR, and the pass derives its facts from them. Seven things change here, and no rule of §5 or §6:
-> the tables `local`, `place` and `step` are LIR's, in `src/lir/` (§2 "Files", §3); `relate` is called by a
+> lowered form YIR, and the pass derives its facts from them. Seven things change here, and no rule of §5 or §6:
+> the tables `local`, `place` and `step` are YIR's, in `src/yir/` (§2 "Files", §3); `relate` is called by a
 > function over a finished body, so a `call` step carries the definition's id and its type arguments (§3, §4.6);
 > the builder lowers any body, and "a body that holds no loan" is skipped by the knob's default, not by the
 > builder (§2); a sub-expression that owns a value with drop glue, calls or can trap gets a temporary too (§2);
-> the place-type check and the `move`/`copy` check are rules V3 and V7 of LIR's validator, which B1 runs with V1
+> the place-type check and the `move`/`copy` check are rules V3 and V7 of YIR's validator, which B1 runs with V1
 > to V7 and V9 to V11 (§8.3); the limit of 8,000 lines no longer sends the facts to codegen's emission points,
 > and the checkpoint reports the drop comparison with the line count, for which `YO_DROP_TRACE` lands before it
-> (§8.4); the routed rejections may land first, as their own PR. The step kinds of §3 are a subset of LIR's
-> statements; `check` and the rvalues `prim`, `cast` and `opaque` are LIR's own and the solver reads none of them.
+> (§8.4); the routed rejections may land first, as their own PR. The step kinds of §3 are a subset of YIR's
+> statements; `check` and the rvalues `prim`, `cast` and `opaque` are YIR's own and the solver reads none of them.
 
 > **Amended 2026-12-23, second time ([`LOWERED_IR`](LOWERED_IR.md) §14, L-D8): the pass comes before v0.3.0.** The
 > maintainer asked for the whole lowered form before v0.3.x. For this file that means, and no rule of §5 or §6
 > changes: B1 and B2 are v0.2.95; B3 is a job of every develop battery, not a nightly one; **B4 is v0.2.96**, with
-> the gate of §8.3's new row; the builder is the directory `src/evaluator/lir-build/` with one file a family of
-> forms, and it lowers each form complete (LIR's `opaque` is not used for a body that does not suspend), so "`build.yo`"
-> below reads as that directory; `scripts/check-loan-facts-kinds.sh` (§4) is `scripts/check-lir-kinds.sh` over
-> `lir-build/kinds.yo`; the routed rejections (§2) and `YO_DROP_TRACE` (§8.2) land first, in v0.2.94, before the
+> the gate of §8.3's new row; the builder is the directory `src/evaluator/yir-build/` with one file a family of
+> forms, and it lowers each form complete (YIR's `opaque` is not used for a body that does not suspend), so "`build.yo`"
+> below reads as that directory; `scripts/check-loan-facts-kinds.sh` (§4) is `scripts/check-yir-kinds.sh` over
+> `yir-build/kinds.yo`; the routed rejections (§2) and `YO_DROP_TRACE` (§8.2) land first, in v0.2.94, before the
 > builder exists; `src/evaluator/loans/` may import every file of `src/types/` but `env-lookup.yo` and
 > `flowability.yo`, which reach the evaluator. A body's key is its root node with the instance beside it, not a
 > function id (§2, corrected). The row `p = e` of §4.1 no longer takes the emitter's order, which was an S1: the
 > right side is evaluated, then the old value is saved, then the store, for every kind of place (§4.1, §5.1,
-> §5.3, corrected). §4 was checked against the census of the 266 heads that the `lir-kinds` lane made
+> §5.3, corrected). §4 was checked against the census of the 266 heads that the `yir-kinds` lane made
 > (2026-12-23): 22 findings, all taken, each marked "(kinds *n*)" in §4.1 to §4.3 where it changed a row or added
 > one. §12 is new: what happens to an open S1 until B4, and the open S1
 > docs classed.
@@ -107,26 +107,26 @@ size, not expressiveness: §8.4. What does not fit, and stays in the evaluator, 
   specialization's context holds the original's id. So **the key is the body's root node**, printed
   `<module>:<row>:<col>#<node>`, **with the instance as a separate field** (the specialization and the impl's
   generic bindings). `#<node>` is a number of one process, so a row of a ledger names the position and the
-  instance and not the node. `body_key` is a function of `src/lir/body.yo`, and the knob's lines, the drop trace
+  instance and not the node. `body_key` is a function of `src/yir/body.yo`, and the knob's lines, the drop trace
   and both ledgers print what it returns. The join over a corpus has not been run yet.
 - **Skipped, and counted in the report:** a compile-time execution (`ctx.ctfe_depth > 0`); a definition-time trial
   of a generic body whose type variables are abstract (its specializations are lowered; checking it uninstantiated
   is the v0.3.1 item `issues/questions/2026-11-17-uninstantiated-std-generic-bodies-escape-every-std-gate.md`, a
-  later step on the pass); under the knob's default (`YO_LIR=loans`), a body with no `ref` step and no parameter or
-  local whose type has an origin position ("no facts for a body that holds no loan"; `YO_LIR=all` lowers it, for
-  the drop comparison and LIR's coverage); a body whose evaluation failed with an error the pass does not own
+  later step on the pass); under the knob's default (`YO_YIR=loans`), a body with no `ref` step and no parameter or
+  local whose type has an origin position ("no facts for a body that holds no loan"; `YO_YIR=all` lowers it, for
+  the drop comparison and YIR's coverage); a body whose evaluation failed with an error the pass does not own
   (a test that expects a type error, or a body that fails after a muted rejection).
 - **Test bodies are evaluated by `yo test` only**, so B1's coverage gate and B3's job run the language tests with
   `yo test`, not `yo check`.
 - **Knobs.** `YO_BORROW_FACTS=1`: build, solve, and print one line per body,
   `[loan-facts] <key> checker=<ACCEPT|code> pass=<ACCEPT|code> at <token>`. `YO_BORROW_FACTS=dump`: the facts too,
-  as LIR's dump ([`LOWERED_IR`](LOWERED_IR.md) §6) followed by the pass's tables. `YO_DROP_TRACE=1` (codegen): one
+  as YIR's dump ([`LOWERED_IR`](LOWERED_IR.md) §6) followed by the pass's tables. `YO_DROP_TRACE=1` (codegen): one
   line per emitted drop and per temporary's end (§8.2). With no knob the pass does not run and costs nothing.
-- **Files.** `src/lir/`: `body.yo` (the tables `local`, `place`, `step` and the regions), `dump.yo`, `validate.yo`.
-  `src/evaluator/lir-build.yo`: the lowering, which imports the evaluator (`build.yo` below is this file).
-  `src/evaluator/loans/`: `facts.yo` (the pass's own tables, keyed by LIR's ids), `relate.yo` (types to origin
+- **Files.** `src/yir/`: `body.yo` (the tables `local`, `place`, `step` and the regions), `dump.yo`, `validate.yo`.
+  `src/evaluator/yir-build.yo`: the lowering, which imports the evaluator (`build.yo` below is this file).
+  `src/evaluator/loans/`: `facts.yo` (the pass's own tables, keyed by YIR's ids), `relate.yo` (types to origin
   positions, the one type walk), `derive.yo` (from a finished body to the facts), `solve.yo`, `report.yo`. The
-  loans directory imports `src/lir/` and `src/types/` and nothing of the evaluator, the solver imports `facts.yo`
+  loans directory imports `src/yir/` and `src/types/` and nothing of the evaluator, the solver imports `facts.yo`
   only, and `scripts/check-origin-sinks.sh` gains those two lines.
 - **Nothing recurses over an expression in the solver.** The builder is one recursive walk of the body; every
   sub-expression whose type has an origin position, that is lent, that owns a value with drop glue, or whose
@@ -136,7 +136,7 @@ size, not expressiveness: §8.4. What does not fit, and stays in the evaluator, 
 ## 3. The facts
 
 Per body. All ids are dense indices of the body, so no table is shared by two bodies (class I). The first three
-rows are LIR's body tables ([`LOWERED_IR`](LOWERED_IR.md) §5), which the builder writes; the rest are the pass's,
+rows are YIR's body tables ([`LOWERED_IR`](LOWERED_IR.md) §5), which the builder writes; the rest are the pass's,
 derived from a finished body.
 
 | Fact | Fields | Notes |
@@ -166,7 +166,7 @@ branch(targets) | jump(target) | return | diverge
 suspend(await | yield, what ends here)
 ```
 
-**As built, 2026-12-23** (`src/lir/body.yo`, the interface lane's draft; the adviser read it and these stand):
+**As built, 2026-12-23** (`src/yir/body.yo`, the interface lane's draft; the adviser read it and these stand):
 
 - **An `assign` may have no destination**: a call, or another rvalue, evaluated for its effect, whose type is
   `unit` or `never`. No type is related for it.
@@ -186,7 +186,7 @@ suspend(await | yield, what ends here)
   of a parameter that outlives the body has reached a named origin, which is N2.
 - **A `panic` is a call of the run time and then `diverge`**: `call runtime(Panic)(message, location)`.
 - **A function a body calls carries two signatures**: the definition's, with its origin parameters, which §4.6
-  reads, and the one instantiated at this use, which LIR's rule V4 checks.
+  reads, and the one instantiated at this use, which YIR's rule V4 checks.
 
 `move` or `copy` is decided by the position and the type, as
 [`VALUES_AND_OWNERSHIP`](../reference/VALUES_AND_OWNERSHIP.md) §2 states it: at a move point a value that is not
@@ -216,8 +216,8 @@ builder classifies a node with one function whose arms are the heads `_evaluate_
 of `src/expr.yo` is in none of the builder's lists. `if` and `for` are gone before the evaluator runs
 (`desugar_if_calls`, `_desugar_for_call`), and macros no longer exist.
 
-**Corrected 2026-12-23 (kinds 22).** The script is `scripts/check-lir-kinds.sh` over
-`src/evaluator/lir-build/kinds.yo`. `src/expr.yo` has 266 head constants on `177afb9393` (61 `BK_*`, 205 `BF_*`),
+**Corrected 2026-12-23 (kinds 22).** The script is `scripts/check-yir-kinds.sh` over
+`src/evaluator/yir-build/kinds.yo`. `src/expr.yo` has 266 head constants on `177afb9393` (61 `BK_*`, 205 `BF_*`),
 and the dispatch names three more heads by a literal with no constant: `->`, `=>` and `assert`. The script
 covers the constants and those three, or a closure literal would be in no list. A head that is not a builtin's
 is an ordinary call only when its callee evaluated to a function that is not a builtin; any other unknown head
@@ -232,7 +232,7 @@ is met, and they get no lowering.
 | --- | --- | --- |
 | a literal; a node whose `ExprInfo.value` is a compile-time value | `dispatch.yo` | a `const` operand, no step |
 | a constant only the C compiler knows (kinds 2, 3, 4): `size_of(T)` and `align_of(T)` when `T` holds an `extern` type; `type_id(T)`, always; a `::` in a body whose value is one of these (`n :: size_of(opaque_t);`) | `builtins/sizeof.yo`; `codegen/exprs/sizeof.yo`, `typeid.yo` | a `const` operand that names what it is (the size of `T`, its alignment, its type id) and has no value in the evaluator; no step, and no origin position. The C is `sizeof(T)`, `_Alignof(T)` and the address of a static per type. A read of such an `n` is the constant itself. §4.3 listed these as forms with no code |
-| `(x : T);` (kinds 5) | `exprs/binding.yo` | a `named` local with no value: its storage begins and nothing is assigned. LIR's rule V7 refuses a read before the first whole assignment |
+| `(x : T);` (kinds 5) | `exprs/binding.yo` | a `named` local with no value: its storage begins and nothing is assigned. YIR's rule V7 refuses a read before the first whole assignment |
 | an identifier | `exprs/identifer-and-operator.yo` | the place of its local. In a value position `copy` or `move`. A module-level binding is a `global` local (unmarked: a `ref` of it makes no loan, and the reference's position gets nothing, which is R-GLOBAL's ∅) or a `global-mut` one (decision 18 rule 3, §5.5) |
 | an identifier that names a reference binding | the same; `Variable.ty` is the **pointee**, the binding's own type is `variable_slot_type` (`src/env.yo`) | one atom `r` has three readings, told apart by records keyed by the node's id: the binding's own slot, the place `r` (`is_reference_self_place`: the operand of `&r`, a `&&T`); the reference value, `copy(r)` or `move(r)` (`is_reference_read`); and otherwise the referent, the place `r.deref-ref`. The local's type in the facts is the slot type |
 | `e.f`, `e.*` | `exprs/property-access.yo` | a path step. `.` through a reference adds `deref-ref` first. `.*` is `deref-ref` on a reference value, `deref-own` on `Box`, `Rc`, `Arc` (`deref_is_owning_handle_step`), `deref-raw` on a pointer, and a call of `deref`/`deref_mut` for a user impl. On a reference **binding** a written `r.*` has been rewritten to the atom `r` (`note_reference_deref_site`), so it is the row above. A receiver that is not a place is assigned to a temp first |
@@ -253,17 +253,17 @@ is met, and they get no lowering.
 | `a && b`, `a \|\| b` | `builtins/and-or.yo` | `read(a)`, `branch`; `b` in its branch, with the drops of the temporaries it made (`lookup_skipped_operand_drops`) inside that branch |
 | `return(e)`, a body's tail | `exprs/begin.yo` | `result = use(e)`, the exit drops (every open scope, innermost first, then the by-value parameters), `return` |
 | `panic`, a value of type `never` | `builtins/panic.yo` | `diverge`: no drops, the process ends. A `panic` is `call runtime(Panic)(message, location)` and then `diverge`: the message, which may be a run-time `&str`, and the location are the call's operands (kinds 19; the form as built) |
-| a call, a method call, an operator | `calls/function.yo` | the operands in the order of `runtime_arg_exprs_in_order`; a method's receiver is lent as its `self` slot says (`lookup_method_callee_value` gives the callee); a `&mut` operand is a two-phase `ref`; then one `call` step. An operator is its trait method's call (comparisons borrow both operands, the others take them by value, decision 34) or, on primitives, a `use` of both. A default is evaluated in the caller. **Every call is one statement, made once.** A receiver or an argument that is itself a call is that call's statement with its own temporary, and the outer call reads the temporary: no operand is evaluated twice, whatever the callee returns. The tree emitter ran a call that returns `&Dyn(...)` twice when a method was called on its result (the S1 `a-call-that-returns-a-dyn-reference-runs-twice-as-a-method-receiver`); in LIR that program cannot be written. `recur(…)` is a call of the body's own instance (kinds 6). A callee that is itself a call, `__yo_cell(V)(v, alloc)`, is a call of the runtime that allocates through `alloc`: its payload is moved in and the allocator is lent, and it is not the constructor row's `aggregate` (kinds 20). The builtins that are calls of the runtime or of the C library are `call` steps with their operands read: the counted-handle functions (`__yo_incr_rc`, `__yo_decr_rc`, their atomic twins, `__yo_rc_forget_payload`), `__yo_gen_drop(self)` beside `__yo_gen_next` and `__yo_coro_resume`, and `__yo_ms_sleep`, `__yo_errno`, the random sources and `va_start` (kinds 13, 14, 16) |
+| a call, a method call, an operator | `calls/function.yo` | the operands in the order of `runtime_arg_exprs_in_order`; a method's receiver is lent as its `self` slot says (`lookup_method_callee_value` gives the callee); a `&mut` operand is a two-phase `ref`; then one `call` step. An operator is its trait method's call (comparisons borrow both operands, the others take them by value, decision 34) or, on primitives, a `use` of both. A default is evaluated in the caller. **Every call is one statement, made once.** A receiver or an argument that is itself a call is that call's statement with its own temporary, and the outer call reads the temporary: no operand is evaluated twice, whatever the callee returns. The tree emitter ran a call that returns `&Dyn(...)` twice when a method was called on its result (the S1 `a-call-that-returns-a-dyn-reference-runs-twice-as-a-method-receiver`); in YIR that program cannot be written. `recur(…)` is a call of the body's own instance (kinds 6). A callee that is itself a call, `__yo_cell(V)(v, alloc)`, is a call of the runtime that allocates through `alloc`: its payload is moved in and the allocator is lent, and it is not the constructor row's `aggregate` (kinds 20). The builtins that are calls of the runtime or of the C library are `call` steps with their operands read: the counted-handle functions (`__yo_incr_rc`, `__yo_decr_rc`, their atomic twins, `__yo_rc_forget_payload`), `__yo_gen_drop(self)` beside `__yo_gen_next` and `__yo_coro_resume`, and `__yo_ms_sleep`, `__yo_errno`, the random sources and `va_start` (kinds 13, 14, 16) |
 | a constructor, tuple, array, `Array.fill` | `calls/type.yo`, `values/tuple.yo`, `values/array.yo` | the operands in order, then `aggregate`: its fields' types are related to the operands' once. `Array.fill` is an aggregate of N elements with one operand, related to the element type once (kinds 18) |
 | a closure call, `Dyn` dispatch, a function value | `calls/function.yo`, `calls/closure-type.yo` | a `call` whose signature is the `Fn` trait's `call` member as the slot's type instantiates it, the trait member's (`dyn_call_trait_values`) or the function type's; the receiver is lent `&` for `Fn`, `&mut` for `FnMut`, and moved for `FnOnce` (decision 37; §6.3 for the result) |
-| a closure literal | `values/anonymous-function.yo`, `utils/closure.yo` | `c = aggregate(captures)` into the slot the literal fills: a capture-list entry is a `copy`/`move` of its `init` or a `ref(mode, place)` (`capture_field_inits`); without a list, a literal lent to a `&Impl(...)` slot takes a `ref` of each captured local in the mode its body uses, and a by-value one moves or copies each (decision 22). The record is related to the slot's opaque type at this step (§5.6). The body is its own fact set, with the capture record as a `captures` local. **The entries are the aggregate's operands in written order, and each entry's value is fixed when its `init` is evaluated**: an entry that calls, owns or lends is a statement with its temporary, made before the next entry's `init` runs, so a later entry that writes a place cannot change what an earlier entry captured. The tree emitter read an entry after a later entry had written its place (the S1 `a-capture-list-entry-is-read-after-a-later-entry-wrote-its-place`); in LIR that cannot be written. In the literal's body `__yo_capture_field(c, i)` is the place `captures.field(i)` (kinds 14) |
+| a closure literal | `values/anonymous-function.yo`, `utils/closure.yo` | `c = aggregate(captures)` into the slot the literal fills: a capture-list entry is a `copy`/`move` of its `init` or a `ref(mode, place)` (`capture_field_inits`); without a list, a literal lent to a `&Impl(...)` slot takes a `ref` of each captured local in the mode its body uses, and a by-value one moves or copies each (decision 22). The record is related to the slot's opaque type at this step (§5.6). The body is its own fact set, with the capture record as a `captures` local. **The entries are the aggregate's operands in written order, and each entry's value is fixed when its `init` is evaluated**: an entry that calls, owns or lends is a statement with its temporary, made before the next entry's `init` runs, so a later entry that writes a place cannot change what an earlier entry captured. The tree emitter read an entry after a later entry had written its place (the S1 `a-capture-list-entry-is-read-after-a-later-entry-wrote-its-place`); in YIR that cannot be written. In the literal's body `__yo_capture_field(c, i)` is the place `captures.field(i)` (kinds 14) |
 | `io.async(…)` | `calls/function.yo` (`note_future_roots`) | as a closure literal: the future is an aggregate of its captures (R-ASYNC) |
 | `io.await(f)`, a join handle's await | `calls/function.yo` | one statement, `suspend(await, value : move f, dest : t)`: the future is moved, the body may give control back any number of times, and the result is stored in `t` when it is ready (no `dest` for `unit`). *Corrected 2026-12-23 with the form: this read "`t = call(await, move f)`, then `suspend(await)`", two statements that an emitter had to recognise as a pair to know which future is polled and where its result goes* |
 | `gen`, `coro` | `builtins/gen.yo` | as a closure literal; the captures' origins follow a borrowing future's rules (G7, `capture_borrow_origin`) |
 | `yield(e)` | `builtins/gen.yo` | one statement, `suspend(yield, value : e's operand, dest)`: the item is handed out, and in a `coro` the argument of the next resume is stored in `dest`, a `hidden` local `a` whose type's positions are that resume's per-resume origin; the value of the `yield` expression is then `copy(a)` or `move(a)`. In a `gen` there is no `dest`. A `coro`'s parameter is a parameter local under the first per-resume origin. `__yo_gen_next` and `__yo_coro_resume` are calls with a `&mut` receiver. *Corrected 2026-12-23 with the form: this read "`item = use(e)`, `suspend(yield)`; in a `coro` the resume argument is assigned after it"* |
 | `drop(x)`, `consume(x)` | `builtins/drop.yo`, `consume.yo` | `drop(x, consume)`; nothing at scope end (`is_consume_release`). `consume(p.* = v)` is a store with no old value: `p.* = use(move v)` and no `old`. `consume(e)` of a value that is not an unshared owner is `e` (kinds 11). `__yo_drop_in_place(p)` is `drop(p.deref-raw, statement)` (kinds 12) |
 | `unsafe(e)`, `runtime(e)`, `old(e)`, `the(T, e)` | `builtins/the.yo` for the last | the operand's steps. `the` was in §4.3 as a form with no step; over a run-time value it is a wrapper (kinds 1). The tree emitter has no code for that case today (an open S2 of the kinds lane) |
-| `addr_of(p)`, a raw pointer operation, `asm` | `builtins/ptr-fns.yo` | `read(p)` for each operand; the result has no origin position. A place through `deref-raw` takes no loan and gives no origin: unsafe code is outside the model, as today. **Two raw operations are not reads (kinds 10):** `__yo_ptr_read(p)` is `t = use(move p.deref-raw)`, a move out of the pointee, and `__yo_ptr_write(p, v)` is `p.deref-raw = use(move v)`, a store with no old value. As "a read of each operand" `v` was not moved, and its owner would drop it again. LIR's rule V7 follows a move only along a path with no `deref-raw`: what a raw pointer names may be named by another |
+| `addr_of(p)`, a raw pointer operation, `asm` | `builtins/ptr-fns.yo` | `read(p)` for each operand; the result has no origin position. A place through `deref-raw` takes no loan and gives no origin: unsafe code is outside the model, as today. **Two raw operations are not reads (kinds 10):** `__yo_ptr_read(p)` is `t = use(move p.deref-raw)`, a move out of the pointee, and `__yo_ptr_write(p, v)` is `p.deref-raw = use(move v)`, a store with no old value. As "a read of each operand" `v` was not moved, and its owner would drop it again. YIR's rule V7 follows a move only along a path with no `deref-raw`: what a raw pointer names may be named by another |
 | `__yo_coro_arg()` (kinds 14) | `builtins/gen.yo` | `ref(&, a)`, with `a` the `hidden` local that holds the argument of the resume in progress: the `dest` of the last `yield`'s `suspend`, or the parameter before the first. It is a loan of a local of the body, so G6 judges it with no rule of its own, and the form has no run-time function for it |
 | `__yo_maybe_uninit_new`, `_as_ptr`, `_assume_init` (kinds 15) | | zeroed bytes of the destination's type (a `prim` with no operand); a raw pointer to the storage, as `addr_of`; a `use(move)` under another type |
 | `unsize(p)` (kinds 7) | `builtins/sizeof.yo` (`evaluate_unsize`) | a cast from `&Array(T, N)` to `&[T]`, `&mut` likewise, or from a struct whose tail is an array to its tail-unsized twin. The result carries the operand's origin. The two types have different shapes on purpose, so `relate` has one rule for this pair and does not abort: the reference's own position to the reference's own, and the element type's positions pairwise. It is the only cast with a rule of its own |
@@ -715,7 +715,7 @@ row fails the job.
 
 | Step | Gate |
 | --- | --- |
-| B1 | The rejections of the five owned codes are routed (§2). `YO_BORROW_FACTS=1` over `./src`, `./std` (`check`), `tests/origins/**` and the language tests (`yo test`): every body lowers or is counted under a skip reason of §2; no abort of the builder or of LIR's validator (rules V1 to V7 and V9 to V11 of [`LOWERED_IR`](LOWERED_IR.md) §7: V3 is the place-type check of §4.2, and V7 holds that every `move` or `copy` the builder decides equals the evaluator's own decision for that variable, `consumed_at_token`); `tests/internal/lir-validator.test.yo` refuses one body per rule. `scripts/check-loan-facts-kinds.sh` green. At most 5% of user CPU on `check ./src` with the knob on; nothing measurable with it off. The line count of §8.4 |
+| B1 | The rejections of the five owned codes are routed (§2). `YO_BORROW_FACTS=1` over `./src`, `./std` (`check`), `tests/origins/**` and the language tests (`yo test`): every body lowers or is counted under a skip reason of §2; no abort of the builder or of YIR's validator (rules V1 to V7 and V9 to V11 of [`LOWERED_IR`](LOWERED_IR.md) §7: V3 is the place-type check of §4.2, and V7 holds that every `move` or `copy` the builder decides equals the evaluator's own decision for that variable, `consumed_at_token`); `tests/internal/yir-validator.test.yo` refuses one body per rule. `scripts/check-loan-facts-kinds.sh` green. At most 5% of user CPU on `check ./src` with the knob on; nothing measurable with it off. The line count of §8.4 |
 | B2 | Over every file of `tests/origins/unsound/` (1,237 today: 461 accepted, 691 rejected with an owned code, 85 `not-owned`), the rows of `tests/origins/corpus.tsv` (158), the rustc twins (86) and the G6, G7, C6 and C16 rows of `tests/generators/corpus.tsv`: for an accepted row and a row with an owned code the pass's verdict equals the row's `expect`, **or the row is in `DISAGREEMENTS.tsv` as `precision`, `code` or `site`**. The ruling's gate said "equals `expect`" alone; the rows it wants accepted (`a2`, `a3`, `a7`, `e1`) expect a rejection today, and 85 files expect a code the pass does not own. No row of another kind is open. **The ablation run:** with each of H1 to H4, R1, C2, N1 to N4, rules 3 and 4, G6, the old value's save and the slot's merge (§5.6) switched off in turn, at least one row changes verdict; a rule no row needs is reported and gets a row before B3 (`tests/generators/model.yo` does this for three rules already) |
 | B3 | As the ruling has it: 14 nights over `./src`, `./std`, the language tests and G-D's programs; both ledgers with no unexplained line. *Amended 2026-12-23 ([`LOWERED_IR`](LOWERED_IR.md) §14.5, §14.6):* the second opinion and the drop comparison are jobs of every develop battery from v0.2.95, and what B4 reads is 20 consecutive batteries that span at least 4 days. Develop takes 15 to 40 merges a day, so the batteries see more different inputs than 14 nights of one tree did |
 | B4 (added 2026-12-23) | The pass decides and the checker's tables, look-ahead, loop replay and pins are deleted, in v0.2.96. B2's gate and its ablation hold. `DISAGREEMENTS.tsv` has no open row of kind `hole`, `pass-bug`, `facts-wrong` or `design`, and no `code` or `site` row. Every S1 that §12 made wait has its row in `tests/origins/unsound/` and the pass rejects it. G-A to G-D are green, `a2`, `a3`, `a7` and `e1` are accepted, the `polonius` rows still are. All of that on 20 consecutive develop batteries over at least 4 days. The pass's errors carry the notes the CLI goldens have today (the `site` rows being empty is what shows it). The ruling's cost rule stands: above 10% of `check ./src` the pass stays a CI job. `src/` and `std/` hold no program that only the pass accepts until v0.2.96 is the seed |
