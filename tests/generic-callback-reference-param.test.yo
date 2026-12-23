@@ -21,7 +21,6 @@ _ap_lent :: (fn(generic(T : Type, U : Type), t : &T, f : &Impl(Fn(x : &T) -> U))
 _ap_mut :: (fn(generic(T : Type, U : Type), t : &T, f : &mut Impl(FnMut(x : &T) -> U)) -> U)(f(t));
 _ap_once :: (fn(generic(T : Type, U : Type), t : &T, f : Impl(FnOnce(x : &T) -> U)) -> U)(f(t));
 _ap_dyn :: (fn(generic(T : Type), t : &T, f : &Dyn(Fn(x : &T) -> i32)) -> i32)(f(t));
-_ap_box :: (fn(generic(T : Type), t : &T, f : Box(Dyn(Fn(x : &T) -> i32))) -> i32)(f(t));
 _ap_two :: (fn(generic(T : Type, S : Type, U : Type), t : &T, s : &S, f : Impl(Fn(x : &T, y : &S) -> U)) -> U)(f(t, s));
 _ap_back :: (fn(generic(T : Type), t : &T, f : Impl(Fn(x : &T) -> T)) -> T)(f(t));
 _ap_pass :: (fn(generic(T : Type, U : Type), t : &T, f : Impl(Fn(x : &T) -> U)) -> U)(_ap(t, f));
@@ -46,6 +45,14 @@ impl(
   Callback(T),
   go : (fn(self : &Self, t : &T) -> i32)((self.f)(t))
 );
+Held :: (fn(comptime(T) : Type) -> comptime(Type))(struct(f : Box(Dyn(Fn(x : &T) -> i32))));
+impl(
+  generic(T : Type),
+  Held(T),
+  go : (fn(self : &Self, t : &T) -> i32)((self.f)(t))
+);
+_named_like :: (fn(f : (fn(x : &PairRef) -> i32), g : Option(fn(x : i32) -> i32)) -> i32)(match(g, .Some(f) => f(i32(3)), .None => i32(0)));
+_inc :: (fn(x : i32) -> i32)(x + i32(1));
 _own :: (fn() -> Own)(Own(s : String.from("own"), n : i32(4)));
 test("a closure and a named function", {
   n := i32(3);
@@ -78,13 +85,13 @@ test("a lent closure, an FnMut and an FnOnce", {
   o := _own();
   assert(_ap_lent(&h, &(x => x.b.*)) == i32(3), "lent, on the pair");
   assert(_ap_lent(&o, &(x => x.n)) == i32(4), "lent, on the owner");
-  (seen : i32) = i32(0);
+  mut(seen) := i32(0);
   assert(
     _ap_mut(
       &h,
       &mut ({ &mut seen }(x) => {
-        seen = (seen + x.b.*);
-        seen
+        seen.* = (seen.* + x.b.*);
+        seen.*
       })
     ) == i32(3),
     "FnMut, on the pair"
@@ -99,14 +106,18 @@ test("a Dyn(Fn), lent and boxed", {
   n := i32(3);
   h := PairRef(a : i32(2), b : &n);
   o := _own();
-  g := ((x : &PairRef) => x.b.*);
-  assert(_ap_dyn(&h, &dyn(&g)) == i32(3), "lent, on the pair");
-  k := ((x : &Own) => x.n);
-  assert(_ap_dyn(&o, &dyn(&k)) == i32(4), "lent, on the owner");
+  g := _second;
+  (dg : &Dyn(Fn(x : &PairRef) -> i32)) = dyn(&g);
+  assert(_ap_dyn(&h, dg) == i32(3), "lent, a named function on the pair");
+  k := _own_n;
+  (dk : &Dyn(Fn(x : &Own) -> i32)) = dyn(&k);
+  assert(_ap_dyn(&o, dk) == i32(7), "lent, a named function on the owner");
   (bh : Box(Dyn(Fn(x : &PairRef) -> i32))) = dyn(Box.new((x : &PairRef) => x.b.*));
-  assert(_ap_box(&h, bh) == i32(3), "boxed, on the pair");
+  assert(_ap_dyn(&h, &bh.*) == i32(3), "a closure's box, on the pair");
+  assert(Held(PairRef)(f : bh).go(&h) == i32(3), "a box in a field, on the pair");
   (bo : Box(Dyn(Fn(x : &Own) -> i32))) = dyn(Box.new((x : &Own) => x.n));
-  assert(_ap_box(&o, bo) == i32(4), "boxed, on the owner");
+  assert(_ap_dyn(&o, &bo.*) == i32(4), "a closure's box, on the owner");
+  assert(Held(Own)(f : bo).go(&o) == i32(4), "a box in a field, on the owner");
 });
 test("two parameters, and a result of the type parameter", {
   n := i32(3);
@@ -150,4 +161,7 @@ test("a &str and a reference as the instance", {
   v := s.as_str();
   assert(_ap(&r, x => x.*.*) == i32(3), "a reference to a reference");
   assert(_ap(&v, x => x.*.len()) == usize(3), "a reference to a `&str`");
+});
+test("a pattern binding named like a function parameter", {
+  assert(_named_like(_second, .Some(_inc)) == i32(4), "the call uses the binding's own type");
 });

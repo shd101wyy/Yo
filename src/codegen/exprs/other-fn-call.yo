@@ -1731,6 +1731,16 @@ _callee_param_fn_type :: (fn(func_expr : &AstExpr, context : &FunctionGeneration
     return(Option(TypeValue).None);
   });
   name := ast_expr_text(func_expr).*.clone();
+  // A binding of the parameter's name (`.Some(f) => f(x)`) has its own type
+  // (issues/fixed/2026-12-23-a-pattern-binding-named-like-a-function-parameter-is-called-with-the-parameters-signature.md).
+  is_parameter := match(
+    context.base.get_expr_info(func_expr),
+    .Some(ei) => match(scope_variables(ast_expr_id(func_expr), &ei.env(), &name).last().cloned(), .Some(v) => v.*.is_parameter(), .None => true),
+    .None => true
+  );
+  if(!is_parameter, {
+    return(Option(TypeValue).None);
+  });
   match(
     &context.current_function_type,
     .Some(Rc(.Func({ param_types : cpts, meta : cmeta }))) => {
