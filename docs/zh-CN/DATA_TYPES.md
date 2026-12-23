@@ -100,7 +100,7 @@ Row :: struct(a : Array(i32, 3));
 impl(Row, Peek(Target : [i32], peek : (fn(self : &Self) -> &Self.Target)(&self.a.*)));
 ```
 
-标准库为 `[T]` 提供 `len`、`is_empty`、`contains`、`split_at`、`split_at_mut`、`chunks`、`windows`、范围视图、`==` 与哈希。`[T]` 还没有元素下标，但它的范围是一个位置：`&s(a .. b)` 与 `&s(a ..= b)` 是这些元素上的 `&[T]` 视图，以 `s` 的来源借用，超出 `len()` 的端点收敛到它，起点越过终点则为空视图——与 `str` 的范围策略一致。`s.split_at(mid)` 把前 `mid` 个元素与其余元素作为两个 `&[T]` 返回，`s.split_at_mut(mid)` 则作为两个同时存活的 `&mut [T]` 返回，因此函数可以写入其中一半，同时读取或写入另一半。只要任一半还存活，两半就都借用 `s` 的所有者（此时对列表 `push` 是 E0911，因为它需要 `&mut`）；`mid > s.len()` 会 panic：
+标准库为 `[T]` 提供 `len`、`is_empty`、`contains`、`split_at`、`split_at_mut`、`chunks`、`windows`、`to_owned`、元素下标、范围视图、`==` 与哈希。`s(i)` 读取第 `i` 个元素，通过 `&mut [T]` 时 `s(i) = v` 写入它；下标达到或超过 `len()` 会 panic。切片的范围也是一个位置：`&s(a .. b)` 与 `&s(a ..= b)` 是这些元素上的 `&[T]` 视图，以 `s` 的来源借用，超出 `len()` 的端点收敛到它，起点越过终点则为空视图——与 `str` 的范围策略一致。`s.split_at(mid)` 把前 `mid` 个元素与其余元素作为两个 `&[T]` 返回，`s.split_at_mut(mid)` 则作为两个同时存活的 `&mut [T]` 返回，因此函数可以写入其中一半，同时读取或写入另一半。只要任一半还存活，两半就都借用 `s` 的所有者（此时对列表 `push` 是 E0911，因为它需要 `&mut`）；`mid > s.len()` 会 panic：
 
 ```yo
 { assert } :: import("std/assert");
@@ -208,21 +208,25 @@ export(main);
 
 ```yo
 my_unit := (); // my_unit: unit.
-my_i32_tuple := 12; // my_i32_tuple: i32
+my_i32 := 12; // my_i32: i32
 // 需要额外的逗号才能构成元组
-my_i32_tuple := (12,); // my_i32_tuple: (i32,). Free type
-(i32_tuple : (i32, i32, i32)) = (1, 2, 3); // tuple: (i32, i32, i32). Free type
+my_i32_tuple := (12,); // my_i32_tuple: (i32;)
+// 注意分隔符：元组的“值”用逗号，元组的“类型”用分号。
+(
+  i32_tuple : (
+    i32;
+    i32;
+    i32
+  )
+) = (1, 2, 3);
+
 mixed_tuple := (1, true, "Hello"); // mixed_tuple: (i32; bool; &(str, static))
 (a, b, c) := mixed_tuple; // a: i32, b: bool, c: &(str, static)
 a := mixed_tuple.0;
 b := mixed_tuple.1;
 c := mixed_tuple.2;
 
-// 注意：只有 1 个元素的元组类型仍需要分隔符，否则它就是元素类型本身。
-MyTuple :: i32;
-// 等价于
-MyTuple :: i32;
-// 要使其成为单元素元组类型，需要加分号
+// 注意：只有 1 个元素的元组类型仍需要分隔符：`(i32)` 就是 `i32`。
 MyTuple :: (
   i32;
 );
@@ -241,9 +245,10 @@ i32_array.len(); // 3，编译期已知
 
 Yo 中不存在指向堆的切片类型。可能在底层缓冲区被释放后悬空的视图从构造上就被排除了：
 
-- **区间操作是拷贝。** 在 `ArrayList(T)` 上，`xs(a..b)` 和
-  `xs(a..=b)` 会降低为 `slice_copy` / `slice_copy_inclusive`，产生一个
-  独立持有的值，而不是源缓冲区上的窗口。
+- **区间是借用的窗口。** 在 `Array(T, N)`、`ArrayList(T)` 或 `[T]` 上，
+  `&xs(a..b)` 和 `&xs(a..=b)` 是指向同一批元素的 `&[T]`，借用自 `xs`：它存活期间
+  `xs` 不能增长、移动或被写入。超出长度的终点会被截断到长度，起点超过终点则得到
+  空切片。`xs(a..b).to_owned()` 把这些元素克隆到一个独立的 `ArrayList(T)` 中。
 - **`&str` 是借用，并按借用检查。** `str` 上的 `&s(a..b)` 是指向同一段字节、
   带有 `s` 的来源（origin）的 `&str`，因此它不能比 `s` 所借用的东西活得更久；
   字符串字面量的区间是 `&(str, static)`。`String` 的区间、`s.as_str()` 与 `&s.*`
@@ -263,14 +268,20 @@ list.push(i32(2));
 list.push(i32(3));
 list.push(i32(4));
 
-// 元素 1..3（不含端点）的拷贝 —— 一个独立的 ArrayList(i32)
-part := list(usize(1) .. usize(3)); // [2, 3]
+// 元素 1..3（不含端点）：列表自身存储上的 &[i32]
+view := &list(usize(1) .. usize(3)); // [2, 3]
+assert(view(usize(0)) == i32(2));
 // 含端点变体
-part2 := list(usize(1) ..= usize(3)); // [2, 3, 4]
-// 修改拷贝不影响源
-part.set(usize(0), i32(99));
+view2 := &list(usize(1) ..= usize(3)); // [2, 3, 4]
+assert(view2.len() == usize(3));
+
+// 一个独立的 ArrayList(i32)
+mut(part) := list(usize(1) .. usize(3)).to_owned();
+part(usize(0)) = i32(99);
 assert(list(usize(1)) == i32(2));
 ```
+
+视图借用列表，所以在它存活期间 `push` 是 E0911。`Array` 接受同样的区间。
 
 ### 数组方法
 
@@ -278,14 +289,14 @@ Yo 中的数组自带一些实用方法：
 
 #### Array.fill
 
-创建一个用指定值填充的数组：
+创建一个用指定值填充的数组。`fill` 借用这个值，所以变量要借出（`&n`），字面量直接写。
+结果是运行时值；编译期的形式是 `comptime_fill`：
 
 ```yo
-// `fill` 要求一个编译期已知的实参（它定义在 `where(T <: Comptime)` 之下，
-// 接受 `comptime(val)`），但它的结果是一个运行时值——用 `:=` 绑定
-// （`::` 会被拒绝："Got runtime value"）。
 zeros := Array(i32, 10).fill(0); // [0,0,0,0,0,0,0,0,0,0]
-ones := Array(i32, 5).fill(1); // [1,1,1,1,1]
+n := i32(7);
+sevens := Array(i32, 5).fill(&n); // [7,7,7,7,7]
+ones :: Array(i32, 5).comptime_fill(1); // 编译期数组
 ```
 
 #### Array.len
@@ -297,7 +308,6 @@ arr :: [1, 2, 3, 4, 5];
 len := arr.len(); // 5（运行时读取；长度也在类型里）
 // 适用于泛型数组
 generic_len :: (fn(comptime(T) : Type, comptime(n) : usize, arr : [T ; n]) -> usize)(arr.len()); // 返回 n
-;
 ```
 
 ### 数组长度推断
@@ -332,12 +342,12 @@ arr := Array(i32, _)(1, 2, 3); // OK
 
 ### 数组赋值与复制
 
-数组是值类型，赋值时会复制：
+数组是值。元素为 `Copy` 的数组在赋值时被复制；其他元素的数组被移动，用 `.clone()` 复制它：
 
 ```yo
 // 创建数组
 arr1 := [i32(1), i32(2), i32(3)];
-arr2 := arr1; // arr2 是 arr1 的副本
+mut(arr2) := arr1; // arr2 是 arr1 的副本
 // 修改 arr2
 arr2(usize(0)) = i32(10);
 
@@ -384,7 +394,7 @@ Message :: enum(
   ChangeColor(r : i32, g : i32, b : i32)
 );
 
-m := Message.Write(String.from("hello"));
+mut(m) := Message.Write(String.from("hello"));
 m = Message.Move(i32(3), i32(4));
 m = Message.ChangeColor(i32(1), i32(2), i32(3));
 ```
@@ -407,7 +417,7 @@ Week :: enum(
 );
 
 day := Week.Wednesday;
-printf("%d", day); // 2
+println(`${i32(day)}`); // 2
 ```
 
 ## 联合体
@@ -567,22 +577,23 @@ Yo 在标准库中提供了高效的、唯一所有的集合类型。
 `HeaderMap` 和 `StringBuilder` 的修改方法（`push`、`pop`、`insert`、`remove`、
 `clear`、`sort`、`retain`、`write_str` 等，也包括会取走缓冲区的
 `StringBuilder.to_string`）。只读方法（`len`、`get`、`contains`、`iter` 等）
-接收 `self : Self`。
+接收 `self : &Self`。
 
 集合是值：副本需要显式的 `.clone()`，通过克隆写入只会改变克隆。规则如下：
 
 - **填充列表的辅助函数用 `&mut` 接收它：** `fill :: (fn(out :
-  &mut ArrayList(i32)) -> unit)(...)`。普通的 `out : ArrayList(i32)` 参数是被调用者
-  自己的副本。
-- **通过位置写集合的元素：** `rows(i).push(x)`、`m(k).push(x)`，或
-  `for(&mut xs, x => x.push(...))`。`match` 绑定（`.Some(l) => l.push(x)`）
-  和按值的 `for` 绑定都是副本。
+  &mut ArrayList(i32)) -> unit)(...)`。普通的 `out : ArrayList(i32)` 参数会把列表
+  从调用者那里移走。
+- **通过位置写集合的元素：** `rows(i).push(x)`、`m(k).push(x)`，
+  `for(&mut xs, x => x.push(...))`，或
+  `match(rows.get_mut(i), .Some(l) => l.push(x), .None => ())`。按值的 `for`
+  会消耗集合，把每个元素交出去。
 - **存放在映射或 `Option` 字段里的列表要先取出、修改、再存回：**
   `l := match(m.remove(k), .Some(v) => v, .None => ArrayList(T).new());
   l.push(x); m.insert(k, l);`，或者先 `self.f.take()`，再 `self.f = .Some(l)`。
-- **两个持有者有意共享的列表用 `Rc`：** `Rc(ArrayList(T))`，通过
-  `b.*.push(x)` 写入。闭包和 `io.async` 体按值捕获，所以往列表里记录内容的闭包
-  要这样共享（或者返回这个列表）。
+- **两个持有者都要写入的列表是 `Rc(RefCell(ArrayList(T)))`**，通过
+  `b.*.with_mut(l => l.push(x))` 写入：单独的 `Rc` 载荷是只读的（E0919）。往调用者
+  保留的列表里记录内容的闭包，用 `{ &mut list }` 捕获来借用它。
 
 ### ArrayList
 
@@ -590,43 +601,40 @@ Yo 在标准库中提供了高效的、唯一所有的集合类型。
 
 ```yo
 { ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
 
-// 创建新的 ArrayList
-mut(list) := ArrayList(i32).new();
+main :: (fn() -> unit)({
+  mut(list) := ArrayList(i32).new(); // 空列表
 
-// 添加元素
-list.push(i32(42));
-list.push(i32(100));
-list.push(i32(200));
+  // 追加元素
+  list.push(i32(42));
+  list.push(i32(100));
+  println(`${list.len()} of ${list.capacity()}`);
 
-printf("Length: %zu\n", list.length());
-printf("Capacity: %zu\n", list.capacity());
+  // 读取元素：`get` 借出它，`copied()` 取得副本
+  match(
+    list.get(usize(0)).copied(),
+    .Some(value) => println(`first: ${value}`),
+    .None => println("the list is empty")
+  );
 
-// 通过索引获取元素
-first := list.get(usize(0)).copied();
-match(
-  first,
-  .Some(value) => printf("First element: %d\n", value),
-  .None => printf("No first element\n")
-);
+  list(usize(1)) = i32(150); // 写入元素
 
-// 设置元素
-list.set(usize(1), i32(150));
+  // 移除最后一个元素
+  match(
+    list.pop(),
+    .Some(value) => println(`popped: ${value}`),
+    .None => println("the list is empty")
+  );
 
-// 弹出元素
-popped := list.pop();
-match(
-  popped,
-  .Some(value) => printf("Popped: %d\n", value),
-  .None => printf("List is empty\n")
-);
+  mut(sized) := ArrayList(i32).with_capacity(usize(10)); // 以初始容量创建
+  sized.push(i32(1));
 
-// 以初始容量创建
-list2 := ArrayList(i32).with_capacity(usize(10));
-
-// 清空并收缩
-list.clear();
-list.shrink_to_fit();
+  // 清空并收缩
+  list.clear();
+  list.shrink_to_fit();
+});
+export(main);
 ```
 
 ### HashMap
@@ -635,53 +643,39 @@ list.shrink_to_fit();
 
 ```yo
 { HashMap } :: import("std/collections/hash-map");
+{ println } :: import("std/fmt");
 
-// 创建新的 HashMap
-mut(map) := HashMap(i32, i32).new();
+main :: (fn() -> unit)({
+  mut(map) := HashMap(i32, i32).new();
 
-// 插入键值对
-result := map.insert(i32(1), i32(100));
-match(
-  result,
-  .Ok(opt) => match(
-    opt,
-    .None => printf("Inserted new key\n"),
-    .Some(old_val) => printf("Updated, old value: %d\n", old_val)
-  ),
-  .Error(_) => printf("Insert failed\n")
-);
+  // 插入：键已存在时，返回旧值
+  match(
+    map.insert(i32(1), i32(100)),
+    .None => println("a new key"),
+    .Some(prev) => println(`replaced ${prev}`)
+  );
 
-// 获取值
-value_opt := map.get(&i32(1)).copied();
-match(
-  value_opt,
-  .Some(v) => printf("Value: %d\n", v),
-  .None => printf("Key not found\n")
-);
+  // 读取值
+  match(
+    map.get(&i32(1)).copied(),
+    .Some(v) => println(`value: ${v}`),
+    .None => println("no such key")
+  );
 
-// 检查键是否存在
-cond(
-  map.has(i32(1)) => printf("Contains key 1\n"),
-  true => printf("Does not contain key 1\n")
-);
+  // 键是否存在？
+  println(`${map.contains_key(&i32(1))}`);
 
-// 删除键
-removed := map.remove(i32(1));
-match(
-  removed,
-  .Some(v) => printf("Removed value: %d\n", v),
-  .None => printf("Key not found\n")
-);
+  // 删除键
+  match(
+    map.remove(&i32(1)),
+    .Some(v) => println(`removed ${v}`),
+    .None => println("no such key")
+  );
 
-// 检查长度和是否为空
-printf("Length: %zu\n", map.length());
-cond(
-  map.is_empty() => printf("Map is empty\n"),
-  true => printf("Map is not empty\n")
-);
-
-// 清空映射
-map.clear();
+  println(`${map.len()} entries, empty: ${map.is_empty()}`);
+  map.clear(); // 清空映射
+});
+export(main);
 ```
 
 `entry(key)` 返回一个持有映射 `&mut` 借用的 entry，与 Rust 的 `entry` 相同；它的消耗方法只探查一次就找到键的槽位。`or_insert`、`or_insert_with` 与 `or_default` 消耗 entry，返回指向映射内部的 `&mut V`，它可以比 entry 活得更久；`and_modify` 对已存在的值运行闭包并返回 entry；`key()` 借出键。entry 或其结果在使用期间，映射不能经由其他途径使用。
@@ -710,60 +704,28 @@ _ := counts.entry(`pear`).or_insert_with(() => i32(10));
 
 ```yo
 { HashSet } :: import("std/collections/hash-set");
+{ println } :: import("std/fmt");
 
-// 创建新的 HashSet
-mut(set) := HashSet(i32).new();
+main :: (fn() -> unit)({
+  mut(set) := HashSet(i32).new();
 
-// 插入元素
-result := set.insert(i32(42));
-match(
-  result,
-  .Ok(was_new) => cond(
-    was_new => printf("Inserted new element\n"),
-    true => printf("Element already exists\n")
-  ),
-  .Error(_) => printf("Insert failed\n")
-);
+  // 插入：返回元素是否为新元素
+  println(`${set.insert(i32(42))}`);
+  println(`${set.contains(&i32(42))}`); // 元素是否存在？
+  println(`${set.remove(&i32(42))}`); // 删除元素
 
-// 检查是否包含
-cond(
-  set.has(i32(42)) => printf("Contains 42\n"),
-  true => printf("Does not contain 42\n")
-);
-
-// 删除元素
-removed := set.remove(i32(42));
-cond(
-  removed => printf("Removed element\n"),
-  true => printf("Element not found\n")
-);
-
-// 集合运算
-set1 := HashSet(i32).new();
-set2 := HashSet(i32).new();
-
-set1.insert(i32(1));
-set1.insert(i32(2));
-set1.insert(i32(3));
-
-set2.insert(i32(2));
-set2.insert(i32(3));
-set2.insert(i32(4));
-
-// 并集
-union_set := set1.union(&set2);
-printf("Union size: %zu\n", union_set.len());
-
-// 交集
-inter_set := set1.intersection(&set2);
-printf("Intersection size: %zu\n", inter_set.len());
-
-// 子集检查
-is_sub := set1.is_subset(set2);
-cond(
-  is_sub => printf("set1 is subset of set2\n"),
-  true => printf("set1 is not subset of set2\n")
-);
+  // 集合运算
+  mut(a) := HashSet(i32).new();
+  a.insert(i32(1));
+  a.insert(i32(2));
+  mut(b) := HashSet(i32).new();
+  b.insert(i32(2));
+  b.insert(i32(3));
+  println(`${a.union(&b).len()}`); // 并集: 3
+  println(`${a.intersection(&b).len()}`); // 交集: 1
+  println(`${a.is_subset(&b)}`); // 子集判断: false
+});
+export(main);
 ```
 
 ### BTreeSet

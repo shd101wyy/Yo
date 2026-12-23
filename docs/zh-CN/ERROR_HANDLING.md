@@ -2,8 +2,50 @@
 
 Yo 程序如何报告与处理失败。可能失败的函数返回 `Result(T, E)`；可能不存在的值是
 `Option(T)`；`try(expr)` 把失败传递出去；`Error` trait 与 `AnyError` 承载调用者不需要
-知道具体类型的错误。程序无法继续执行下去的失败是 panic（运行时在溢出、越界等情况下中止：
-[SYNTAX.md](./SYNTAX.md#算术与失败语义)）。
+知道具体类型的错误。程序无法继续执行下去的失败是 panic，而
+[panic 会结束整个进程](#panic-会结束整个进程)。
+
+## 这是哪一种失败？
+
+| 失败 | 例子 | 结果 |
+| --- | --- | --- |
+| 机器故障 | 断电、硬件内存错误 | 程序无能为力 |
+| 栈耗尽 | 无穷递归 | 操作系统结束进程（在 Linux 与 macOS 上是 SIGSEGV，退出状态 139）。没有消息，程序中也不再有任何代码运行 |
+| 违反契约 | `requires` 或 `assert` 为假、整数溢出、索引越界、同一线程对同一把锁加锁两次 | panic：消息及其位置写到 stderr，进程中止（在 Linux 与 macOS 上退出状态为 134） |
+| 内存不足 | 分配器拒绝请求 | 能够报告它的操作（`try_push` 及其他 `try_` 方法）返回带 `AllocError.OutOfMemory` 的 `.Err`；不能报告它的操作（`push`、`Box.new`）panic |
+| 操作失败 | 文件不存在、连接已关闭、文本无法解析、键不在映射中 | 一个值：`Result(T, E)`；如果唯一的失败是“不存在”，则为 `Option(T)` |
+| 任务被中止 | `handle.abort()`、超时的 `timeout` | 一个值：任务的局部变量被释放，等待其句柄得到 `.None`（[ASYNC_AWAIT.md](./ASYNC_AWAIT.md#取消任务)） |
+
+前三种结束程序。最后两种是由调用者处理的值。内存不足属于哪一边，由调用者选择。
+
+你自己的函数的失败属于哪一边，由一个问题决定：**调用者能否通过检查参数来排除它？**
+
+- **能：它是违反契约。** 调用者有 bug。把条件写成 `requires`，它为假时 panic。
+- **不能，它取决于外部世界**（文件、网络、用户输入的内容）：它是 `Result`。调用者
+  无法避免它，所以由类型要求调用者处理它。
+
+```yo
+{ ArrayList } :: import("std/collections/array-list");
+
+EmptyInput :: struct();
+
+// 调用者可以把 `i` 与 `xs.len()` 比较：这是契约。
+nth :: (fn(xs : &ArrayList(i32), i : usize, requires(i < xs.len())) -> i32)(xs(i));
+
+// 列表来自外部，空列表是普通情况：这是值。
+largest :: (fn(xs : &ArrayList(i32)) -> Result(i32, EmptyInput))({
+  if(xs.is_empty(), return(.Err(EmptyInput())));
+  mut(best) := xs(usize(0));
+  for(xs, x => {
+    if(x.* > best, {
+      best = x.*;
+    });
+  });
+  .Ok(best)
+});
+```
+
+会 panic 的操作及其消息列在[算术与失败语义](./SYNTAX.md#算术与失败语义)中。
 
 ## Result
 
@@ -250,7 +292,38 @@ export(main);
 决定如何处理它，契约也像描述其他结果一样描述它。这也是作为参数传入的处理器
 （[CAPABILITIES.md](./CAPABILITIES.md#处理器)）不能结束其调用者的原因：它的操作
 会返回，可能失败的操作返回一个 `Result`，由调用者用 `try` 传下去。panic 不是向
-调用者的退出：无论发生在哪个线程或任务，它都结束整个进程。`Thread.join` 和
-`JoinHandle` 永远不会把 panic 作为值返回；必须在某段工作失败后继续运行的程序，应把这段工作放进子进程（`std/process`）。
+调用者的退出：它结束整个进程。
+
+## panic 会结束整个进程
+
+panic 把消息和位置写到 stderr，刷新 stdout，然后中止进程。无论它发生在哪里都是如此：
+`main` 中、`Thread` 的体中、`ThreadPool` 的任务中，还是异步任务中。
+
+- **它之后没有任何代码运行。** 其他线程和任务停在原地。`Drop` 也不会运行，所以临时
+  目录或锁文件会留在磁盘上。
+- **没有任何东西把它返回。** `Thread.join`、`ThreadPool.join_all` 和 `JoinHandle`
+  给出的是体返回的值；发生 panic 的体什么都不返回，本来在等待它的线程也随之结束。标准库
+  没有任何函数把 panic 变成值。
+- **没有人会看到做了一半的工作。** 由于进程结束，没有线程能读到 panic 的线程在锁后面
+  只写了一半的数据，锁也没有需要检查的“中毒”状态。
+
+如果程序必须在某段工作失败后继续运行，就把这段工作放进子进程，并读取退出状态：
+
+```yo
+{ Command } :: import("std/process/command");
+{ println } :: import("std/fmt");
+
+main :: (fn(io : Io) -> unit)({
+  match(
+    io.await(Command.new("./convert-one-file").arg("input.txt").status(io)),
+    .Ok(status) => cond(
+      status.success() => println("converted"),
+      true => println("the converter failed; the next file goes on")
+    ),
+    .Err(e) => println(`the converter did not start: ${e}`)
+  );
+});
+export(main);
+```
 
 更多示例见 `tests/error.test.yo` 与 `tests/try.test.yo`。

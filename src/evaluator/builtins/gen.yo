@@ -62,6 +62,7 @@ pragma(Pragma.AllowUnsafe);
   BF_ACCEPTS,
   BF_COMPLETES,
   BF_YO_CORO_ARG,
+  BF_YO_STEP_TYPE,
   BK_RETURN,
   BK_BREAK,
   BK_CONTINUE,
@@ -201,6 +202,12 @@ GenClosureSite :: struct(
 derive(GenClosureSite, Clone);
 (g_gen_closure_sites : RefCell(HashMap(String, GenClosureSite))) = RefCell(HashMap(String, GenClosureSite)).new(HashMap(String, GenClosureSite).new());
 _site_key :: (fn(tok : &Token) -> String)(`${tok.*.*.module_path.*}|${tok.*.*.byte_offset.to_string()}`);
+/// What the slot of a `gen` or `coro` literal spells for a yielded value and
+/// for the result, by the literal's position: what `__yo_step_type` answers in
+/// that body.
+_StepTypes :: struct(yielded : Option(TypeValue), returned : Option(TypeValue));
+derive(_StepTypes, Clone);
+(g_step_types : RefCell(HashMap(String, _StepTypes))) = RefCell(HashMap(String, _StepTypes)).new(HashMap(String, _StepTypes).new());
 /// The largest rune offset of a token of `e` in `module_path`.
 _max_char_in :: (fn(e : &AstExpr, module_path : &String, best : u32) -> u32)(
   match(
@@ -1695,6 +1702,8 @@ evaluate_gen :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
   // A slot item that stays abstract there gives way to the first `yield`'s
   // item, which the specialization types concretely.
   spelled_item := match(_slot_item(&ctx.expected_type), .Some(t) => Option(TypeValue).Some(_resolve_some_types_deep(&t, env)), .None => Option(TypeValue).None);
+  step_types := _StepTypes(yielded : spelled_item.clone(), returned : Option(TypeValue).None);
+  g_step_types.with_mut({ k : site_key.clone(), step_types }(m) => m.insert(k, step_types));
   slot_item := match(&spelled_item, .Some(t) => if(type_contains_some_type_deep(t) && !type_somes_all_resolve_concrete(t), Option(TypeValue).None, Option(TypeValue).Some(Rc.clone(t))), .None => Option(TypeValue).None);
   saved_slot_some_id := match(&ctx.expected_type, .Some(etc) => match(&etc.ty, Rc(.SomeT({ id : sid })) => Option(String).Some(sid.clone()), _ => Option(String).None), .None => Option(String).None);
   g_gen_closure_sites.with_mut({ k : site_key.clone(), it : slot_item.clone() }(m) => {
@@ -3390,6 +3399,15 @@ evaluate_coro :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext
   slot_resume := match(&slot, .Some(s) => _concrete_or_none(&s.resume, env), .None => Option(TypeValue).None);
   slot_item := match(&slot, .Some(s) => _concrete_or_none(&s.item, env), .None => Option(TypeValue).None);
   slot_ret := match(&slot, .Some(s) => _concrete_or_none(&s.ret, env), .None => Option(TypeValue).None);
+  step_types := match(
+    &slot,
+    .Some(s) => _StepTypes(
+      yielded : match(&s.item, .Some(t) => Option(TypeValue).Some(_resolve_some_types_deep(t, env)), .None => Option(TypeValue).None),
+      returned : match(&s.ret, .Some(t) => Option(TypeValue).Some(_resolve_some_types_deep(t, env)), .None => Option(TypeValue).None)
+    ),
+    .None => _StepTypes(yielded : Option(TypeValue).None, returned : Option(TypeValue).None)
+  );
+  g_step_types.with_mut({ k : site_key.clone(), step_types }(m) => m.insert(k, step_types));
   saved_slot_some_id := match(&ctx.expected_type, .Some(etc) => match(&etc.ty, Rc(.SomeT({ id : sid })) => Option(String).Some(sid.clone()), _ => Option(String).None), .None => Option(String).None);
   // C1: `R` is the parameter's type, else the slot's; no parameter is `unit`.
   params := _closure_params(&closure);
@@ -3674,6 +3692,25 @@ evaluate_coro_arg :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCon
   info := new_expr_info(env, &t_reference(&resume, false));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &info);
   .Ok(Rc.clone(expr.*))
+});
+/// `__yo_step_type(yielded)` and `__yo_step_type(returned)`, written only by
+/// the per-step checks (`_step_type_expr`): the type the slot of the `gen` or
+/// `coro` body it runs in spells for that value.
+evaluate_step_type :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, ensures(match(&r, .Ok(e) => (ast_expr_id(e) == ast_expr_id(expr)), .Err(_) => true))) -> (r : Result(AstExpr, AnyError)))({
+  tok := ast_expr_token(expr);
+  returned := ast_expr_is_atom_of(&ast_call_args_unmarked(expr)(usize(0)), _STEP_RETURNED);
+  types := match(_innermost(), .Some(f) => if(f.suspends, g_step_types.with({ k : &f.site }(m) => m.get(k.clone()).cloned()), Option(_StepTypes).None), .None => Option(_StepTypes).None);
+  ty := match(&types, .Some(st) => if(returned, st.returned.clone(), st.yielded.clone()), .None => Option(TypeValue).None);
+  match(
+    ty,
+    .Some(t) => {
+      info := new_expr_info(env, &t_type());
+      info.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.TypeVal(t))));
+      expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &info);
+      .Ok(Rc.clone(expr.*))
+    },
+    .None => .Err(dyn(Box.new(format_error_message(&tok, `internal error: '${ast_expr_to_string(expr)}' names a type the body's slot does not spell`))))
+  )
 });
 /// `__yo_coro_resume(self, arg)`: the `Coroutine` member's body. The
 /// argument moves into the body (COROUTINES C9).
@@ -4314,26 +4351,34 @@ _mark_binders :: (fn(e : &AstExpr, names : &ArrayList(String), env : &Environmen
     }
   )
 );
-/// `e` with every marked name `m` renamed `m_<copy>`.
-_rename_marked :: (fn(e : &AstExpr, copy : &String) -> AstExpr)(
+/// `e` with every marked name `m` renamed `m_<copy>`, and the checked value's
+/// name `from` renamed `to` (an empty `from` renames nothing).
+_rename_marked :: (fn(e : &AstExpr, copy : &String, from : &String, to : &String) -> AstExpr)(
   match(
     e,
-    Rc(.Atom(_, t)) => if(t.*.*.value.*.starts_with(_YIELDS_BINDER), contract_synth_atom(&`${t.*.*.value.*}_${copy.*}`, &t.*), clone_expr_fresh_ids(e)),
+    Rc(.Atom(_, t)) => cond(
+      t.*.*.value.*.starts_with(_YIELDS_BINDER) => contract_synth_atom(&`${t.*.*.value.*}_${copy.*}`, &t.*),
+      (t.*.*.value.* == from.*) => contract_synth_atom(to, &t.*),
+      true => clone_expr_fresh_ids(e)
+    ),
     Rc(.FnCall(_, f, Rc(args), infix, tok)) => {
       new_args := ArrayList(AstExpr).new();
       (i : usize) = usize(0);
       while(i < args.len(), i = (i + usize(1)), {
-        new_args.push(recur(&args(i), copy));
+        new_args.push(recur(&args(i), copy, from, to));
       });
-      Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), recur(&f.*, copy), Rc.new(new_args), infix.*, Rc.clone(tok.*)))
+      Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), recur(&f.*, copy, from, to), Rc.new(new_args), infix.*, Rc.clone(tok.*)))
     }
   )
 );
 /// One copy of the check `c`, with names of its own.
-_fresh_check :: (fn(c : &AstExpr) -> AstExpr)({
+_fresh_check :: (fn(c : &AstExpr) -> AstExpr)(_fresh_check_of(c, &String.new(), &String.new()));
+/// `_fresh_check(c)`, reading the checked value under the name `to` in place
+/// of `from`.
+_fresh_check_of :: (fn(c : &AstExpr, from : &String, to : &String, ensures(ast_expr_id(&r) != ast_expr_id(c))) -> (r : AstExpr))({
   g_yields_copy_counter = (g_yields_copy_counter + usize(1));
   copy := g_yields_copy_counter;
-  fresh := _rename_marked(c, &copy.to_string());
+  fresh := _rename_marked(c, &copy.to_string(), from, to);
   // A copy of a `coro` body's `yields` or `completes` check is recorded
   // under its clause, for `erase_proved_checks` (CV-1b).
   match(
@@ -4505,6 +4550,30 @@ _assoc_type_expr :: (fn(e : &AstExpr, label : &String) -> Option(AstExpr))(
         found = recur(&args(i), label);
       });
       found
+    }
+  )
+);
+/// The arguments of `__yo_step_type`.
+_STEP_YIELDED :: "yielded";
+_STEP_RETURNED :: "returned";
+/// The type a check binds a yielded value or (`returned`) the result at. A
+/// literal's own result type spells it under `label` (`Item`, `Yield`,
+/// `Return`); an arrow function spells no result type, so it is the one its
+/// slot, the member's type, spells (`__yo_step_type`). `.None` when nothing
+/// spells it: the value is bound at its own type.
+_step_type_expr :: (fn(result_type : &Option(AstExpr), label : &str, returned : bool, result_ty : &TypeValue, env : &Environment, at : &Token, ensures(match(&r, .Some(t) => (result_type.is_some() || ast_expr_is_fn_call_of(t, BF_YO_STEP_TYPE, Option(usize).Some(usize(1)))), .None => true))) -> (r : Option(AstExpr)))(
+  match(
+    result_type,
+    .Some(rt) => _assoc_type_expr(rt, &String.from(label)),
+    .None => {
+      slot := Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : Rc.clone(result_ty.*), env : snapshot_env(env)));
+      spelled := match(_coro_slot(&slot), .Some(s) => if(returned, s.ret.is_some(), s.item.is_some()), .None => _slot_item(&slot).is_some());
+      if(!spelled, {
+        return(Option(AstExpr).None);
+      });
+      args := ArrayList(AstExpr).new();
+      args.push(contract_synth_atom(&String.from(if(returned, _STEP_RETURNED, _STEP_YIELDED)), at));
+      Option(AstExpr).Some(Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), contract_synth_atom(&String.from(BF_YO_STEP_TYPE), at), Rc.new(args), false, Rc.clone(at.*))))
     }
   )
 );
@@ -4832,7 +4901,8 @@ splice_yields_checks :: (
     ensures_exprs : &ArrayList(AstExpr),
     return_label : &Option(String),
     /// The declared result type, `Impl(Iterator(Item := T))` or
-    /// `Impl(Coroutine(R)(Yield := Y, Return := T))`.
+    /// `Impl(Coroutine(R)(Yield := Y, Return := T))`; `.None` for an arrow
+    /// function, which spells none.
     result_type : &Option(AstExpr),
     param_names : &ArrayList(String),
     param_slots : &ArrayList(TypeValue),
@@ -4902,6 +4972,22 @@ splice_yields_checks :: (
           )
         );
       });
+      // A `gen` the body hands to `return` is one whose steps could be
+      // checked, and would not be: it is not the expression the body ends in.
+      match(
+        _return_with_value(body),
+        .Some(r) => if(ast_expr_is_fn_call_of(&ast_call_args_unmarked(&r)(usize(0)), BF_GEN, Option(usize).Some(usize(1))), {
+          nm_r := _step_clause_name(&clauses(usize(0)));
+          try(
+            _yields_err(
+              &ast_expr_token(&r),
+              `This body hands its \`gen\` expression to \`return\`: the \`${nm_r}\` clause is checked at each step of the generator the body ends in, so nothing would check this one.`,
+              String.from("end the body in the `gen` expression, without `return`")
+            )
+          );
+        }),
+        .None => ()
+      );
       return(.Ok(Rc.clone(body.*)));
     }
   );
@@ -5029,7 +5115,7 @@ splice_yields_checks :: (
     // Whether `R` is a reference: a field read on `a` then reads its
     // referent (`_subst_coro_arg`).
     arg_is_ref := match(&result_slot, .Some(sl) => match(&sl.resume, .Some(r) => t_slot_is_borrow(r), .None => false), .None => false);
-    return(_splice_coro_checks(body, &tail, &closure, &checked, &checked_idx, result_type, env, clause_scope, arg_is_ref));
+    return(_splice_coro_checks(body, &tail, &closure, &checked, &checked_idx, result_type, result_ty, env, clause_scope, arg_is_ref));
   });
   // A generator: one assert per clause over `__yo_yields_item`, its
   // `old(...)` reads hoisted to bindings made before the generator.
@@ -5052,7 +5138,7 @@ splice_yields_checks :: (
   });
   c_parts := ast_call_args_unmarked(&closure);
   c_body := Rc.clone(c_parts(usize(1)));
-  item_ty := match(result_type, .Some(rt) => _assoc_type_expr(rt, &String.from("Item")), .None => Option(AstExpr).None);
+  item_ty := _step_type_expr(result_type, "Item", false, result_ty, env, &c_tok);
   new_body := match(_check_yields_in(&c_body, &checks, &item_ty, &Option(AstExpr).None, false), .Some(nb) => nb, .None => c_body);
   g_gen_yields_checks.with_mut({ k : site.clone(), checks }(m) => m.insert(k, checks));
   match(
@@ -5209,13 +5295,13 @@ _declaring_env :: (fn(clause_scope : &Option(String), env : &Environment, ensure
 /// CV-1a for a `coro` body: the checks of `clauses` (each checked in this
 /// module), spliced where each runs.
 _splice_coro_checks :: (
-  fn(body : &AstExpr, tail : &_SuspendableTail, closure : &AstExpr, clauses : &ArrayList(AstExpr), indices : &ArrayList(usize), result_type : &Option(AstExpr), env : &Environment, clause_scope : &Option(String), arg_is_ref : bool) -> Result(AstExpr, AnyError)
+  fn(body : &AstExpr, tail : &_SuspendableTail, closure : &AstExpr, clauses : &ArrayList(AstExpr), indices : &ArrayList(usize), result_type : &Option(AstExpr), result_ty : &TypeValue, env : &Environment, clause_scope : &Option(String), arg_is_ref : bool) -> Result(AstExpr, AnyError)
 )({
   c_tok := ast_expr_token(closure);
   site := _site_key(&c_tok);
   declared_in := _declaring_env(clause_scope, env);
-  yield_ty := match(result_type, .Some(rt) => _assoc_type_expr(rt, &String.from("Yield")), .None => Option(AstExpr).None);
-  ret_ty := match(result_type, .Some(rt) => _assoc_type_expr(rt, &String.from("Return")), .None => Option(AstExpr).None);
+  yield_ty := _step_type_expr(result_type, "Yield", false, result_ty, env, &c_tok);
+  ret_ty := _step_type_expr(result_type, "Return", true, result_ty, env, &c_tok);
   creation := ArrayList(AstExpr).new();
   snap_names := ArrayList(String).new();
   snap_values := ArrayList(AstExpr).new();
@@ -5376,30 +5462,33 @@ _with_captures :: (fn(lhs : &AstExpr, snapshots : &ArrayList(AstExpr)) -> AstExp
 });
 /// `e` (a `try`'s placed expansion) with the statement `placeholder`
 /// (`__yo_yields_checks`, `__yo_cv_checks`) replaced by fresh copies of
-/// `checks`, and the binding of `binding` (`__yo_yields_item`,
-/// `__yo_cv_ret`) given the type `ty`.
-fill_yields_checks :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), ty : &Option(AstExpr), placeholder : &String, binding : &String) -> AstExpr)(
+/// `checks`, and the binding of `binding` given the type `ty`. The checks read
+/// the value as `checked` (`__yo_yields_item`, `__yo_cv_ret`); the expansion
+/// has a name of its own for it, `binding`, because it can stand in the item
+/// of a checked `yield` or `return`, whose binding of `checked` is in scope
+/// (issues/fixed/2026-12-23-a-try-in-a-checked-yields-item-is-a-shadowing-error.md).
+fill_yields_checks :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), ty : &Option(AstExpr), placeholder : &String, checked : &String, binding : &String) -> AstExpr)(
   match(
     e,
     Rc(.Atom(_, t)) => if(t.*.*.value.* == placeholder.*, {
       stmts := ArrayList(AstExpr).new();
       (i : usize) = usize(0);
       while(i < checks.len(), i = (i + usize(1)), {
-        stmts.push(_fresh_check(&checks(i)));
+        stmts.push(_fresh_check_of(&checks(i), checked, binding));
       });
       Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), contract_synth_atom(&String.from(BK_BEGIN), &t.*), Rc.new(stmts), false, Rc.clone(t.*)))
     }, Rc.clone(e.*)),
     Rc(.FnCall(id, callee, Rc(args), infix, tok)) => {
       // The checked value is bound at its declared type.
       if(ty.is_some() && ast_expr_is_fn_call_of(e, ":=", Option(usize).Some(usize(2))) && match(&args(usize(0)), Rc(.Atom(_, at)) => (at.*.*.value.* == binding.*), Rc(.FnCall(_, _, _, _, _)) => false), {
-        return(contract_typed_binding(binding, ty, &recur(&args(usize(1)), checks, ty, placeholder, binding), &tok.*));
+        return(contract_typed_binding(binding, ty, &recur(&args(usize(1)), checks, ty, placeholder, checked, binding), &tok.*));
       });
       new_args := ArrayList(AstExpr).new();
       (i : usize) = usize(0);
       while(i < args.len(), i = (i + usize(1)), {
-        new_args.push(recur(&args(i), checks, ty, placeholder, binding));
+        new_args.push(recur(&args(i), checks, ty, placeholder, checked, binding));
       });
-      Rc.new(AstExprNode.FnCall(id.*, recur(&callee.*, checks, ty, placeholder, binding), Rc.new(new_args), infix.*, Rc.clone(tok.*)))
+      Rc.new(AstExprNode.FnCall(id.*, recur(&callee.*, checks, ty, placeholder, checked, binding), Rc.new(new_args), infix.*, Rc.clone(tok.*)))
     }
   )
 );
@@ -5459,6 +5548,7 @@ export(
   evaluate_yield,
   evaluate_coro_resume,
   evaluate_coro_arg,
+  evaluate_step_type,
   evaluate_gen_next,
   evaluate_gen_drop,
   recursive_gen_result,

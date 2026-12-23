@@ -30,6 +30,6 @@ error[E0923]: Cannot keep this value in `m`: its type is declared over the empty
 
 `type_spells_checked_static` is true when `static` stands at any checked position of a type. `bind_join` and `place_write_join` apply the static rule only when the holder's type names no other origin (`holder_names.len() == 0`); `bind` (`src/evaluator/utils.yo`), which registers a `:=` binding, applies it without that condition, and the call's parameter check appears to do the same.
 
-## Fix direction
+## Fix
 
-One condition for all of them. A field-by-field check would be exact: the `static` field takes only a static value, the other one a value of its origin. Adding the condition alone accepts a non-static value at `k` unless the constructor's own field check refuses it, so a row for `Mix(x)(k : &x, r : &x)` (E0923) goes with the fix.
+Not on develop yet. Written on `v0293/static-in-holder`, planned for v0.2.94. A type that mixes `static` with another origin is checked member by member when it is built.

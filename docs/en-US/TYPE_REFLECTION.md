@@ -268,7 +268,7 @@ ForallParamInfo :: struct(
 
 ### ImplicitParamInfo
 
-An implicit (`using(...)`) parameter:
+An implicit parameter. A function whose parameters are all written in its signature has none:
 
 ```yo
 ImplicitParamInfo :: struct(
@@ -440,9 +440,7 @@ The other four forms are the shapes of `Eq` and `Ord` (two values read together)
 { assert } :: import("std/assert");
 { String } :: import("std/string");
 
-// `same_field` compares values of a type parameter: since
-// DEFAULT_ON_VERIFICATION.D18 `x.* == y.*` is outside the verifier subset
-// (the walk models no `Eq` on `F`); the `impl` compiles and runs as usual.
+// `same_field` compares two values of a type parameter through its `Eq`.
 same_field :: (fn(generic(F : Type), acc : bool, name : &str, x : &F, y : &F, where(F <: Eq(F))) -> bool)(acc && (x.* == y.*));
 clone_field :: (fn(generic(F : Type), ctx : unit, name : &str, field : &F, where(F <: Clone)) -> F)(field.clone());
 default_field :: (fn(generic(F : Type), ctx : unit, name : &str, where(F <: Default)) -> F)(F.default());
