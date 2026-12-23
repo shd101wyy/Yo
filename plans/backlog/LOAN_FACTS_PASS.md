@@ -211,20 +211,34 @@ A node with a recorded lowering is lowered **as that node** and never as written
 
 | Recorded at | What the node becomes |
 | --- | --- |
-| `builtins/try.yo` | `try(e)`: the `match` on `Result`/`Option` whose failure arm is a `return` |
+| `builtins/try.yo` | `try(e)`: `{ s := e; __yo_try_match(s) }`, whose second statement is recorded in turn as the `match` on `Result`/`Option` whose failure arm is a `return` |
+| `builtins/panic.yo` (`evaluate_source_location`) | `source_location()`: the `SourceLocation` constructor with the site's numbers |
+| `builtins/derive.yo` (`evaluate_shape_form`) | `Type.fold_fields(…)` and the other shape forms: the code for the type's shape |
 | `utils/closure.yo` (`_expand_clone_to`), `calls/function.yo` | `recv.clone()`: the structural clone's expansion, or the receiver itself for a `Copy` value and a `&str` view |
 | `calls/numeric-type.yo`, `calls/pointer-type.yo` | a cast: its `__yo_as` node |
 | `exprs/assignment.yo` (the rewritten assignment), `evaluate_reference_assign` | the assignment the evaluator evaluated in its place; R-ASSIGN's two-statement block |
 | `exprs/assignment.yo` (`lower_unreached_contract_exit`) | an exit binding whose value never arrives: its right side alone |
-| `builtins/contracts.yo` | a run-time `requires`/`ensures`: `cond({ P } => (), true => panic)`. The exit binding of a function that returns a reference (`_bind_contract_exit_reference`) is an ordinary local the clauses read |
+| `builtins/contracts.yo` (`evaluate_clause_scope`) | `__yo_clause_scope(id, e)`, a part of an inherited clause: `e` as a block of its own |
 | `exprs/initialization-assignment.yo` (the binder node) | the step pin's handle |
 | `exprs/match.yo` (the arm's info) | the arm's test |
-| `builtins/ptr-fns.yo` | the evaluated argument |
+| `builtins/ptr-fns.yo` | a reference result written as a call that turned out to call no projection: that call, the evaluated argument of the marked `addr_of` |
 
-Four more records decide how codegen reads a reference at an R-TAIL or R-ASSIGN leaf, and the builder reads them
-too (`src/expr-info.yo`): `is_chain_ref_binding` and `is_chain_ref_binding_leaf`, keyed by **token**;
-`is_repoint_value_source` and `is_reference_read_init`, keyed by node id. A token is class I's key, so for these
-two the builder checks the answer instead of trusting it:
+`scripts/check-yir-records.sh` fails when a function records a lowering that the head of
+`src/evaluator/yir-build/lowered.yo` does not name. A closure's `clone()` has no such record: its own node
+carries the new capture record (`capture_field_inits`), so it is lowered as an aggregate.
+
+**A clause that runs is no recorded lowering.** A run-time `requires` or `ensures` is spliced into the body as
+`cond({ P } => (), true => panic)`, and `note_clause_check` records its clause by the token of the guard's head,
+whose handle every fresh-id copy of the body keeps. The builder lowers it as `check(kind, P, clause)`. The exit
+binding of a function that returns a reference (`_bind_contract_exit_reference`) is an ordinary local that the
+clauses read.
+
+Four more records decide how codegen spells a reference at an R-TAIL or R-ASSIGN leaf (`src/expr-info.yo`):
+`is_chain_ref_binding` and `is_chain_ref_binding_leaf`, keyed by **token**; `is_repoint_value_source` and
+`is_reference_read_init`, keyed by node id. The builder reads none of them. They say whether the C of a leaf is
+the pointer `p` or the place `(*p)`, and in the lowered form that is a type: `is_reference_read` says which
+reading the evaluator gave the node, and a slot with one `&` more than the node takes the reference the place is
+seen through. The check below refuses a wrong reading.
 
 **The place-type check.** For every lowered place the builder computes its type from the local's slot type and the
 path, and aborts when it differs from the node's `ExprInfo.ty`. `r` and `r.deref-ref` are the same atom in the
