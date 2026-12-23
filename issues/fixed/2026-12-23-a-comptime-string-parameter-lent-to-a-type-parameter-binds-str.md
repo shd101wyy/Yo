@@ -22,8 +22,13 @@ error[E0619]: `str` is not `Sized`: `len_gen`'s type binder `T` needs a size, an
 
 ## Root cause
 
-A bare `&str` value or string literal at a `&T` slot stands for the `str` it refers to (`T := str`, decision 49 S2), and a written lend `&s` does not. `check_if_function_parameter_matches_argument` asked that of a `&str` value and not of an argument whose type is still `comptime_string`. The specialization was then minted from the argument's own type, `comptime_string`, which says neither.
+Two readings of the argument were wrong.
+
+- When the body is checked at its definition, the value of `s` is not known, and such a parameter reads as a bare `str`. A run-time `s` reads as the reference at a written `&s`. The call bound `T := str` from it.
+- With a known value the argument's type is `comptime_string`. A bare `&str` value or string literal at a `&T` slot stands for the `str` it refers to (`T := str`, decision 49 S2), and a written lend `&s` does not. `check_if_function_parameter_matches_argument` asked that of a `&str` value only.
+
+The specialization was then minted from the argument's own type, which says neither.
 
 ## Fix
 
-The written lend is asked of both. The specialization takes the type the call bound the variable to (`_string_at_binder_type`, `src/evaluator/calls/function.yo`), one rule for literals and `&str` values, where there was one for each. Test: `tests/constant-lend.test.yo`, "a constant string at a `&&str` or `&T` slot is a static object".
+`note_comptime_string_lend` (`src/evaluator/calls/helper.yo`) gives `&s` its `&str` type at a type variable's slot, and the written lend is asked of both kinds of string. The specialization takes the type the call bound the variable to (`_string_at_binder_type`, `src/evaluator/calls/function.yo`), one rule for literals and `&str` values, where there was one for each. Test: `tests/constant-lend.test.yo`, "a constant string at a `&&str` or `&T` slot is a static object".
