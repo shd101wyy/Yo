@@ -210,6 +210,7 @@ runtime_fn_name :: (fn(f : RuntimeFn) -> &(str, static))(
     .GenNext => "gen-next",
     .GenDrop => "gen-drop",
     .CoroResume => "coro-resume",
+    .FutureStart => "future-start",
     .Panic => "panic",
     .MsSleep => "ms-sleep",
     .Errno => "errno",
@@ -359,7 +360,13 @@ stmt_text :: (fn(body : &Body, stmt : &Stmt, ensures(text.len() >= usize(4))) ->
       true => `drop(${place_text(body, place.*)}, ${drop_why_name(why.*)})`
     ),
     .StorageDead(local) => `storage_dead _${local.*}`,
-    .Check(kind, operand, _) => `check(${check_kind_name(kind.*)}, ${operand_text(body, operand.*)})`,
+    .Check(kind, operand, fail) => {
+      mut(text) := `check(${check_kind_name(kind.*)}, ${operand_text(body, operand.*)}, `;
+      match(body.consts.get(usize(fail.message)), .Some(c) => text.push_str(c.text.as_str()), .None => text.push_str(`?${fail.message}`.as_str()));
+      match(fail.location, .Some(site) => text.push_str(`, at ${operand_text(body, site)}`.as_str()), .None => ());
+      text.push_str(")");
+      text
+    },
     .Suspend(kind, state, value, dest) => {
       mut(text) := match(dest, .Some(place) => `${place_text(body, place.*)} = `, .None => String.new());
       text.push_str(match(kind.*, .Await => "suspend(await", .Yield => "suspend(yield"));

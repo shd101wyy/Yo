@@ -202,9 +202,17 @@ _v1_stmt :: (fn(body : &Body, s : usize, requires(s < body.stmts.len()), ensures
     .StorageDead(local) => if(usize(local.*) >= body.locals.len(), {
       return(.Some(String.from("it ends the storage of a local the body does not have")));
     }),
-    .Check(_, operand, _) => if(!_operand_in_range(body, operand.*), {
-      return(.Some(String.from("its operand names an id the body does not have")));
-    }),
+    .Check(_, operand, fail) => {
+      if(!_operand_in_range(body, operand.*), {
+        return(.Some(String.from("its operand names an id the body does not have")));
+      });
+      if(usize(fail.message) >= body.consts.len(), {
+        return(.Some(String.from("its message is a constant the body does not have")));
+      });
+      if(match(fail.location, .Some(site) => !_operand_in_range(body, site), .None => false), {
+        return(.Some(String.from("its location names an id the body does not have")));
+      });
+    },
     .Suspend(_, _, value, dest) => {
       if(match(value, .Some(operand) => !_operand_in_range(body, operand.*), .None => false), {
         return(.Some(String.from("its value names an id the body does not have")));
@@ -836,6 +844,17 @@ _has_len :: (fn(t : &TypeValue, ensures(!has || !is_bool_type(t))) -> (has : boo
   base := step_base(t);
   match(&base, Rc(.Array(_, _, _)) => true, Rc(.SliceT(_)) => true, Rc(.Str) => true, _ => false)
 });
+/// A string: a `str`, a reference to one, or a compile-time string.
+_is_string :: (fn(t : &TypeValue, ensures(!string || !is_bool_type(t))) -> (string : bool))({
+  base := step_base(t);
+  match(
+    &base,
+    Rc(.Str) => true,
+    Rc(.ComptimeString) => true,
+    Rc(.Reference(pointee, _, _)) => match(pointee, Rc(.Str) => true, _ => false),
+    _ => false
+  )
+});
 /// A slot that hides the type of the capture record it holds: a type
 /// variable (`Impl(...)`), a `Dyn`, a closure trait, a future, or the
 /// generated type of a `gen(...)` or `coro(...)` node. That last one is a
@@ -1159,11 +1178,35 @@ _v4_stmt :: (
       .None => .None
     ),
     .StorageDead(_) => .None,
-    .Check(_, operand, _) => match(
-      operand_type(body, operand.*),
-      .Ok(t) => cond(is_bool_type(&step_base(&t)) => .None, true => .Some(`a check's operand has type ${type_to_string_for_message(&t)}, not bool`)),
-      .Err(e) => .Some(e.message.clone())
-    ),
+    .Check(_, operand, fail) => {
+      match(
+        operand_type(body, operand.*),
+        .Ok(t) => if(!is_bool_type(&step_base(&t)), {
+          return(.Some(`a check's operand has type ${type_to_string_for_message(&t)}, not bool`));
+        }),
+        .Err(e) => {
+          return(.Some(e.message.clone()));
+        }
+      );
+      // The panic's message is a string constant with a value.
+      message := body.consts.index(usize(fail.message));
+      if(!_is_string(&message.ty) || !match(&message.kind, .Value => true, .SizeOf(_) => false, .AlignOf(_) => false, .TypeId(_) => false), {
+        return(.Some(`a check's message is a constant of type ${type_to_string_for_message(&message.ty)}, not a string`));
+      });
+      // The site it reports is a value: an operand with a type that has one.
+      match(
+        fail.location,
+        .Some(site) => match(
+          operand_type(body, site),
+          .Ok(t) => cond(
+            (is_unit_type(&step_base(&t)) || is_never_type(&step_base(&t)) || is_void_type(&step_base(&t))) => .Some(`a check's location has type ${type_to_string_for_message(&t)}, which has no value`),
+            true => .None
+          ),
+          .Err(e) => .Some(e.message.clone())
+        ),
+        .None => .None
+      )
+    },
     .Suspend(kind, _, value, _) => cond((value.is_none() && (kind.* == SuspendKind.Await)) => .Some(String.from("suspend(await) names no future")), true => .None),
     .Asm(_, _, _, _) => .None,
     .Branch(operand, targets) => match(
@@ -1198,7 +1241,8 @@ _v4_stmt :: (
 /// `prim` and a `cast` fit their operator; a `discriminant` reads an enum
 /// and a `len` an array, a slice or a str; a `branch` is on a bool with two
 /// targets or on a discriminant with one target per variant; a `check`
-/// operand is a bool; a `drop` place has drop glue. A capture record may
+/// operand is a bool, its message a string constant and its location, when
+/// it has one, a value; a `drop` place has drop glue. A capture record may
 /// fill a slot that hides its type. A function the body names has two
 /// signatures over the same run-time parameters (`FnRef`): both are
 /// function types with one number of parameters, and each of its type
