@@ -291,10 +291,10 @@ test("a cell reached through a shared reference is the caller's cell", {
 // (issues/2026-12-21-addr-of-a-reference-typed-field-takes-the-referents-address.md),
 // and `into_inner()` at `T := &mut i32` is E0901
 // (issues/2026-12-22-a-by-value-match-binding-returned-at-a-mut-reference-type-is-e0901.md).
-_UcMutBox :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &mut(i32, p)));
+_UcMutBox :: struct(r : &mut i32);
 test("a cell over a `&mut` holds an exclusive borrow", {
   mut(x) := i32(1);
-  c := UnsafeCell(_UcMutBox(x)).new(_UcMutBox(x)(r : &mut x));
+  c := UnsafeCell(_UcMutBox).new(_UcMutBox(r : &mut x));
   p := c.get();
   unsafe(p.*.r.* = i32(2));
   assert(x == i32(2), "the write through the cell's `&mut` landed in x");
@@ -401,7 +401,7 @@ test("a generic body calls a closure value with &U to the caller's cell", {
 // origin is checked at every store: a spelled origin fixes the cells it
 // reaches, and an elided one joins what was stored (the G-B rows k1-*).
 _UcHolder :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(slot : UnsafeCell(Option(&(i32, p)))));
-_UcEnum :: (fn(comptime(p) : Origin) -> comptime(Type))(enum(Hold(c : UnsafeCell(Option(&(i32, p)))), Empty));
+_UcEnum :: enum(Hold(c : UnsafeCell(Option(&i32))), Empty);
 // A bare reference payload is read by value: `get()` over `UnsafeCell(&i32)`
 // does not compile its C (issues/2026-12-21-addr-of-a-reference-typed-field-takes-the-referents-address.md),
 // and `c.into_inner().*` fails to evaluate
@@ -427,7 +427,7 @@ test("a RefCell over a reference builds", {
 });
 test("an enum payload and an array element over a cell reference build", {
   x := i32(1);
-  e := _UcEnum((i32, x)).Hold(c : UnsafeCell(Option(&i32)).new(.Some(&x)));
+  e := _UcEnum.Hold(c : UnsafeCell(Option(&i32)).new(.Some(&x)));
   assert(match(e, .Hold(c) => match(unsafe(c.get().*), .Some(r) => (r.* == i32(1)), .None => false), .Empty => false), "the variant payload's cell holds the reference");
   a := Array(UnsafeCell(Option(&i32)), 1)(UnsafeCell(Option(&i32)).new(.Some(&x)));
   assert(match(unsafe(a(usize(0)).get().*), .Some(r) => (r.* == i32(1)), .None => false), "the array element's cell holds the reference");
@@ -443,22 +443,22 @@ test("a bare cell over an Option of a reference builds and reads its referent", 
 // `Arc`, whose payload must be `Escapable` (E0909), and a spawn takes no
 // reference. (A bare `Mutex(&i32)` is rejected earlier by `T <: Send`: a
 // `&T` implements neither thread marker.)
-_UcSendRef :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &(i32, p)));
-impl(generic(p : Origin), _UcSendRef(p), Send());
-_UcSendSyncRef :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &(i32, p)));
-impl(generic(p : Origin), _UcSendSyncRef(p), Send());
-impl(generic(p : Origin), _UcSendSyncRef(p), Sync());
+_UcSendRef :: struct(r : &i32);
+impl(_UcSendRef, Send());
+_UcSendSyncRef :: struct(r : &i32);
+impl(_UcSendSyncRef, Send());
+impl(_UcSendSyncRef, Sync());
 test("a sync Mutex, RwLock and OnceLock over a payload that holds a reference build", {
   x := i32(1);
-  _m := Mutex(_UcSendRef(x)).new(_UcSendRef(x)(r : &x));
-  _l := RwLock(_UcSendSyncRef(x)).new(_UcSendSyncRef(x)(r : &x));
-  o := OnceLock(_UcSendRef(x)).new();
+  _m := Mutex(_UcSendRef).new(_UcSendRef(r : &x));
+  _l := RwLock(_UcSendSyncRef).new(_UcSendSyncRef(r : &x));
+  o := OnceLock(_UcSendRef).new();
   assert(!o.is_initialized(), "an empty OnceLock over a reference-holding payload");
 });
 comptime_expect_error(
   uc_wall_arc_mutex :: (fn() -> unit)({
     x := i32(1);
-    _a := Arc.new(Mutex(_UcSendRef(x)).new(_UcSendRef(x)(r : &x)));
+    _a := Arc.new(Mutex(_UcSendRef).new(_UcSendRef(r : &x)));
   }),
   "requires an `Escapable` type, and `Mutex(_UcSendRef)` carries an origin"
 );
@@ -556,9 +556,9 @@ comptime_expect_error(
 // `_UcStore` is a user-written arena: a bump over one block, freed by its drop.
 _UcStoreSlot :: struct(base : *u8, top : usize);
 _UcStore :: struct(_s : UnsafeCell(_UcStoreSlot));
-_UcH :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &(str, p)));
-_UcTok :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(val : i64, prev : Option(&(Self, p))));
-_UcM :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &mut(i64, p)));
+_UcH :: struct(r : &str);
+_UcTok :: struct(val : i64, prev : Option(&Self));
+_UcM :: struct(r : &mut i64);
 impl(
   _UcStore,
   new : (fn() -> Self)(Self(_s : UnsafeCell.new(_UcStoreSlot(base : (*u8)(GlobalAllocator.malloc(usize(4096)).unwrap()), top : usize(0))))),
@@ -579,22 +579,22 @@ impl(
     unsafe(__yo_ptr_write(p, v));
     &mut p.*
   }),
-  put_h : (fn(generic(q : Origin), self : &Self, v : _UcH(q)) -> &mut(_UcH((self, q)), self))({
-    p := (*_UcH(static))(self._take(size_of(_UcH(static))));
+  put_h : (fn(self : &Self, v : _UcH) -> &mut(_UcH, self))({
+    p := (*_UcH)(self._take(size_of(_UcH)));
     unsafe(__yo_ptr_write(p, v));
     &mut p.*
   }),
-  put_ref : (fn(self : &Self, s : &str) -> &mut(_UcH((self, s)), self))({
-    p := (*_UcH(s))(self._take(size_of(_UcH(s))));
-    unsafe(__yo_ptr_write(p, _UcH(s)(r : s)));
+  put_ref : (fn(self : &Self, s : &str) -> &mut(_UcH, self))({
+    p := (*_UcH)(self._take(size_of(_UcH)));
+    unsafe(__yo_ptr_write(p, _UcH(r : s)));
     &mut p.*
   })
 );
 impl(_UcStore, Drop(drop : (fn(self : &mut Self) -> unit)(GlobalAllocator.free(.Some((*void)(unsafe(self._s.get().*.base)))))));
-_uc_put_via :: (fn(a : &_UcStore, s : &str) -> &mut(_UcH((a, s)), a))(a.put(_UcH(s)(r : s)));
+_uc_put_via :: (fn(a : &_UcStore, s : &str) -> &mut(_UcH, a))(a.put(_UcH(r : s)));
 // A forwarder that stores its by-value holder parameter: the holder's origin is
 // the caller's, so the forwarder is accepted and its caller holds it.
-_uc_put_holder :: (fn(generic(p : Origin), a : &_UcStore, h : _UcH(p)) -> &mut(_UcH((a, p)), a))(a.put(h));
+_uc_put_holder :: (fn(a : &_UcStore, h : _UcH) -> &mut(_UcH, a))(a.put(h));
 _uc_set_r :: (fn(generic(p : Origin), slot : &mut&(str, p), v : &(str, p)) -> unit)({
   slot.* = v;
 });
@@ -603,7 +603,7 @@ comptime_expect_error(
   uc_u_generic_by_value :: (fn() -> unit)({
     store := _UcStore.new();
     mut(s) := String.from("hello");
-    h := store.put(_UcH(s)(r : s.as_str()));
+    h := store.put(_UcH(r : s.as_str()));
     s.push_str("0123456789");
     assert(h.r.len() > usize(0), "reads `s`'s old buffer");
   }),
@@ -613,7 +613,7 @@ comptime_expect_error(
   uc_u_plain_by_value :: (fn() -> unit)({
     store := _UcStore.new();
     mut(s) := String.from("hello");
-    h := store.put_h(_UcH(s)(r : s.as_str()));
+    h := store.put_h(_UcH(r : s.as_str()));
     s.push_str("0123456789");
     assert(h.r.len() > usize(0), "reads `s`'s old buffer");
   }),
@@ -641,7 +641,7 @@ comptime_expect_error(
   uc_u_after_another_arg :: (fn() -> unit)({
     store := _UcStore.new();
     mut(s) := String.from("hello");
-    h := store.put_after(usize(8), _UcH(s)(r : s.as_str()));
+    h := store.put_after(usize(8), _UcH(r : s.as_str()));
     s.push_str("0123456789");
     assert(h.r.len() > usize(0), "reads `s`'s old buffer");
   }),
@@ -663,17 +663,17 @@ comptime_expect_error(
   uc_u_unbound_result :: (fn() -> unit)({
     store := _UcStore.new();
     mut(s) := String.from("hello");
-    mut(last) := Option(&mut _UcH((s, store))).None;
-    last = .Some(store.put(_UcH(s)(r : s.as_str())));
+    mut(last) := Option(&mut _UcH).None;
+    last = .Some(store.put(_UcH(r : s.as_str())));
     s.push_str("0123456789");
     match(last, .Some(h) => assert(h.r.len() > usize(0), "reads `s`'s old buffer"), .None => ());
   }),
   "`last` borrows `s` with `&` and is still live"
 );
 comptime_expect_error(
-  uc_u_forwarder_own_local :: (fn(a : &_UcStore) -> &mut(_UcH(a), a))({
+  uc_u_forwarder_own_local :: (fn(a : &_UcStore) -> &mut(_UcH, a))({
     t := String.from("hello");
-    a.put(_UcH(t)(r : t.as_str()))
+    a.put(_UcH(r : t.as_str()))
   }),
   "points into `t`, a local: its storage ends with the call"
 );
@@ -691,7 +691,7 @@ comptime_expect_error(
   uc_u_forwarder_holder_caller :: (fn() -> unit)({
     store := _UcStore.new();
     mut(s) := String.from("hello");
-    h := _uc_put_holder(&store, _UcH(s)(r : s.as_str()));
+    h := _uc_put_holder(&store, _UcH(r : s.as_str()));
     s.push_str("0123456789");
     assert(h.r.len() > usize(0), "reads `s`'s old buffer");
   }),
@@ -701,7 +701,7 @@ comptime_expect_error(
   uc_u_mut_payload :: (fn() -> unit)({
     store := _UcStore.new();
     mut(x) := i64(1);
-    h := store.put(_UcM(x)(r : &mut x));
+    h := store.put(_UcM(r : &mut x));
     assert(x == i64(1), "reads `x` while `h` holds it exclusively");
     h.r.* = i64(2);
   }),
@@ -711,7 +711,7 @@ comptime_expect_error(
   uc_u_handle_payload :: (fn() -> unit)({
     store := _UcStore.new();
     a := store.put(String.from("x"));
-    b := store.put(_UcH(a)(r : a.as_str()));
+    b := store.put(_UcH(r : a.as_str()));
     a.push_str("0123456789");
     assert(b.r.len() > usize(0), "reads `a`'s old buffer");
   }),
@@ -720,19 +720,19 @@ comptime_expect_error(
 test("U: a stored argument is held while the result lives, and released at its last use", {
   store := _UcStore.new();
   mut(s) := String.from("hello");
-  h := store.put(_UcH(s)(r : s.as_str()));
+  h := store.put(_UcH(r : s.as_str()));
   assert(h.r == "hello", "the stored reference reads `s`");
   s.push_str(" world");
   assert(s.len() == usize(11), "`s` is written after `h`'s last use");
   mut(x) := i64(1);
-  m := store.put(_UcM(x)(r : &mut x));
+  m := store.put(_UcM(r : &mut x));
   g := store.put(i64(5));
   m.r.* = g.*;
   assert(x == i64(5), "a second result coexists with a `&mut` payload");
-  t := store.put_after(usize(8), _UcH(s)(r : "static"));
+  t := store.put_after(usize(8), _UcH(r : "static"));
   r := _uc_put_via(&store, t.r);
   assert(r.r == "static", "a forwarder over a `&` parameter");
-  q := _uc_put_holder(&store, _UcH(s)(r : s.as_str()));
+  q := _uc_put_holder(&store, _UcH(r : s.as_str()));
   assert(q.r == "hello world", "a forwarder over a by-value holder parameter");
 });
 test("U: a result built in a loop holds a loop-local root that dies with it", {
@@ -741,7 +741,7 @@ test("U: a result built in a loop holds a loop-local root that dies with it", {
   mut(i) := i64(0);
   while(i < i64(3), {
     line := String.from("line");
-    t := store.put(_UcH(line)(r : line.as_str()));
+    t := store.put(_UcH(r : line.as_str()));
     n = (n + t.r.len());
     i = (i + i64(1));
   });
@@ -751,8 +751,8 @@ test("U: a result built in a loop holds a loop-local root that dies with it", {
 comptime_expect_error(
   uc_p_stored_shared_reborrow :: (fn() -> unit)({
     store := _UcStore.new();
-    a := store.put(_UcTok(static)(val : i64(1), prev : .None));
-    mut(last) := Option(&_UcTok(a)).None;
+    a := store.put(_UcTok(val : i64(1), prev : .None));
+    mut(last) := Option(&_UcTok).None;
     last = .Some(&a.*);
     a.val = i64(99);
     match(last, .Some(r) => assert(r.val == i64(1), "a `&` observed a write"), .None => ());
@@ -762,8 +762,8 @@ comptime_expect_error(
 comptime_expect_error(
   uc_p_stored_mut_reborrow :: (fn() -> unit)({
     store := _UcStore.new();
-    a := store.put(_UcTok(static)(val : i64(1), prev : .None));
-    mut(last) := Option(&mut _UcTok(a)).None;
+    a := store.put(_UcTok(val : i64(1), prev : .None));
+    mut(last) := Option(&mut _UcTok).None;
     last = .Some(&mut a.*);
     a.val = i64(99);
     match(last, .Some(r) => assert(r.val == i64(1), "two `&mut` to one place"), .None => ());
@@ -773,8 +773,8 @@ comptime_expect_error(
 comptime_expect_error(
   uc_p_link_in_a_second_handle :: (fn() -> unit)({
     store := _UcStore.new();
-    a := store.put(_UcTok(a)(val : i64(1), prev : .None));
-    b := store.put(_UcTok(a)(val : i64(2), prev : .Some(&a.*)));
+    a := store.put(_UcTok(val : i64(1), prev : .None));
+    b := store.put(_UcTok(val : i64(2), prev : .Some(&a.*)));
     match(
       b.prev,
       .Some(r) => {
@@ -790,7 +790,7 @@ comptime_expect_error(
 comptime_expect_error(
   uc_p_capture_reborrow :: (fn() -> unit)({
     store := _UcStore.new();
-    a := store.put(_UcTok(static)(val : i64(1), prev : .None));
+    a := store.put(_UcTok(val : i64(1), prev : .None));
     (f : Impl(Fn() -> i64)) = ({ y : &a.* }() => y.val);
     a.val = i64(99);
     assert(f() == i64(1), "the capture observed a write");
@@ -800,8 +800,8 @@ comptime_expect_error(
 comptime_expect_error(
   uc_p_handle_before_a_loop :: (fn() -> unit)({
     store := _UcStore.new();
-    a := store.put(_UcTok(static)(val : i64(0), prev : .None));
-    mut(last) := Option(&_UcTok(a)).None;
+    a := store.put(_UcTok(val : i64(0), prev : .None));
+    mut(last) := Option(&_UcTok).None;
     mut(i) := i64(0);
     while(i < i64(3), {
       a.val = i;
@@ -814,9 +814,9 @@ comptime_expect_error(
 );
 comptime_expect_error(
   uc_p_plain_mut_binding :: (fn() -> unit)({
-    mut(x) := _UcTok(static)(val : i64(1), prev : .None);
+    mut(x) := _UcTok(val : i64(1), prev : .None);
     a := &mut x;
-    mut(last) := Option(&_UcTok(static)).None;
+    mut(last) := Option(&_UcTok).None;
     last = .Some(&a.*);
     a.val = i64(99);
     match(last, .Some(r) => assert(r.val == i64(1), "a `&` observed a write"), .None => ());
@@ -839,7 +839,7 @@ comptime_expect_error(
 comptime_expect_error(
   uc_q_write_through_handle :: (fn() -> unit)({
     store := _UcStore.new();
-    h := store.put(_UcH(static)(r : "a"));
+    h := store.put(_UcH(r : "a"));
     mut(t) := String.from("hello");
     h.r = t.as_str();
     t.push_str("0123456789");
@@ -850,7 +850,7 @@ comptime_expect_error(
 comptime_expect_error(
   uc_q_mut_lend_of_handle :: (fn() -> unit)({
     store := _UcStore.new();
-    h := store.put(_UcH(static)(r : "a"));
+    h := store.put(_UcH(r : "a"));
     mut(t) := String.from("hello");
     _uc_set_r(&mut h.r, t.as_str());
     t.push_str("0123456789");
@@ -861,10 +861,10 @@ comptime_expect_error(
 // What rules U and P keep accepting.
 test("P: a chain of handles linked in a loop walks back", {
   store := _UcStore.new();
-  mut(last) := Option(&_UcTok(last)).None;
+  mut(last) := Option(&_UcTok).None;
   mut(i) := i64(1);
   while(i <= i64(50), {
-    n := store.put(_UcTok(last)(val : i, prev : last));
+    n := store.put(_UcTok(val : i, prev : last));
     n.val = (n.val * i64(2));
     last = .Some(&n.*);
     i = (i + i64(1));

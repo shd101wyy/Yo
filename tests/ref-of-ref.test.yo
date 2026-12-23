@@ -356,7 +356,7 @@ test("an element write through a &mut &mut ArrayList writes the referent", {
 // gives the view. The annotation on each binding is the pinned type.
 _RrOne :: struct(n : i32);
 derive(_RrOne, Clone);
-_RrOneHold :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &(_RrOne, p)));
+_RrOneHold :: struct(r : &_RrOne);
 rr_one_get :: (fn(x : &_RrOne) -> &_RrOne)(x);
 rr_one_param :: (fn(p : &_RrOne) -> i32)({
   (k : _RrOne) = p.clone();
@@ -369,7 +369,7 @@ rr_one_len :: (fn(s : &str) -> usize)({
 test("clone takes one reference off", {
   a := _RrOne(n : i32(1));
   c := &a;
-  h := _RrOneHold(a)(r : &a);
+  h := _RrOneHold(r : &a);
   pp := &c;
   o := Option(&_RrOne).Some(&a);
   mut(xs) := ArrayList(_RrOne).new();
@@ -430,8 +430,8 @@ rr_lend_len :: (fn(x : & &str) -> usize)(x.*.len());
 rr_val :: (fn(generic(T : Type), v : T) -> T)(v);
 _RrRead :: trait(rr_n : (fn(self : &Self) -> i32));
 impl(&_RrFoo, _RrRead(rr_n : (fn(self : &Self) -> i32)(self.*.n)));
-_RrHold2 :: (fn(comptime(p) : Origin, comptime(q) : Origin) -> comptime(Type))(struct(r : &(&(_RrFoo, q), p)));
-rr_hold2 :: (fn(generic(p : Origin), x : &(&_RrFoo, p)) -> _RrHold2(p, x))(_RrHold2(p, x)(r : x));
+_RrHold2 :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &(&_RrFoo, p)));
+rr_hold2 :: (fn(generic(p : Origin), x : &(&_RrFoo, p)) -> _RrHold2(p))(_RrHold2(p)(r : x));
 rr_generic_lend :: (fn(generic(T : Type), t : &T, f : &_RrFoo) -> i32)(rr_lend_n(&rr_idf(f)));
 test("a call returning a reference, lent to a & &T slot", {
   a := _RrFoo(n : i32(4));
@@ -822,7 +822,7 @@ test("a closure literal lent to a future that suspends", {
 // A borrow capture of a place that holds a `&str` or a `&[T]` points at the
 // place: the field is a pointer to the pair, not the pair
 // (issues/fixed/2026-12-22-a-borrow-capture-of-a-reference-to-a-str-reference-initializes-a-pointer-with-the-pair.md).
-_RrName :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(s : &(str, p), n : i32));
+_RrName :: struct(s : &str, n : i32);
 rr_run :: (fn(f : &Impl(Fn() -> usize)) -> usize)(f());
 rr_run_mut :: (fn(f : &mut Impl(FnMut() -> usize)) -> usize)(f());
 rr_cap_len :: (fn(x : & &str) -> usize)(
@@ -883,7 +883,7 @@ test("a borrow capture of a reference to an unsized value", {
   assert(rr_cap_len(&r) == usize(5), "the referent of a & &str parameter");
   assert(rr_cap_gen(&r) == usize(10), "in a generator's frame");
   assert(io.await(rr_cap_later(&r, io)) == usize(5), "in a future's frame");
-  h := _RrName(static)(s : "abcd", n : i32(1));
+  h := _RrName(s : "abcd", n : i32(1));
   assert(
     rr_run(
       &({ q : &h.s }() => q.*.len())
