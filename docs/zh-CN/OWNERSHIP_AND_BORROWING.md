@@ -553,6 +553,9 @@ export(main);
 E0916；请把它拷贝到局部变量，借出局部变量，再写回去。指向模块级位置的局部引用不能跨调用存活，
 穿过模块级位置或引用单元的引用不能跨 `await` 存活。
 
+用 `&` 借出的 `::` 常量或 `comptime` 参数（`f(&C)`、`.Some(&C)`）是在整个程序期间存活的对象，
+因此该引用可以返回或存储到任何地方。`f(&mut C)` 是 E0917。
+
 ## 返回与存储引用：来源
 
 **来源（origin）** 是引用可能指向的位置集合。每个引用类型都带有一个来源：`&(T, p)` 与 `&mut(T, p)`
@@ -678,10 +681,13 @@ impl(
   Iterator(
     Item : &(i32, p),
     next : (fn(self : &mut Self) -> Option(&(i32, p)))(
-      cond(self.done => .None, true => {
-        self.done = true;
-        .Some(self.first)
-      })
+      cond(
+        self.done => .None,
+        true => {
+          self.done = true;
+          .Some(self.first)
+        }
+      )
     )
   )
 );

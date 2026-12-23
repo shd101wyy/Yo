@@ -226,6 +226,8 @@ impl(
     self._values.clear();
     self._rules.clear();
   }),
+  /// How many judgements the declaration has taken so far.
+  steps : (fn(self : &Self, ensures(r == self._steps)) -> (r : u64))(self._steps),
   /// Counts one more judgement, nested in the ones that have not ended.
   _enter : (fn(self : &mut Self, ensures(r.is_err() || (self._depth <= MAX_DEPTH))) -> (r : Result(unit, KernelError)))({
     self._depth = (self._depth + u32(1));
@@ -253,6 +255,7 @@ impl(
   /// `only` is 1 to find the type without checking `t`, else 0.
   _infer : (fn(self : &mut Self, t : u32, only : u32, ensures(match(&r, .Ok(ty_out) => (self.st.term(ty_out.*).lbr == u32(0)), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
     n := self.st.term(t);
+    // The rule itself. `_infer_literal` would refuse the variable as well, once the walk is there.
     if(n.lbr != u32(0), {
       return(.Err(.LooseBoundVariable));
     });
@@ -469,6 +472,7 @@ impl(
         if(only == u32(0), try(self._grant_string(t)));
         .Ok(self.st.constant(self.known.string, EMPTY))
       },
+      // Only a bound variable is left, and `_infer` has refused it.
       true => .Err(.LooseBoundVariable)
     )
   }),
@@ -608,6 +612,7 @@ impl(
     ft := match(self._infer(first, u32(0)), .Ok(x) => x, .Err(e) => return(.Err(if(e.verdict() == Verdict.NotJudged, e, .StringLiteralWithoutString))));
     vt := try(self.infer(v));
     bytes := self.st.constant(self.known.byte_array, EMPTY);
+    // The rule itself: such a literal is a `String`. The projection above asks for one too.
     if(!try(self.def_eq(vt, ty)) || !try(self.def_eq(ft, bytes)), {
       return(.Err(.StringLiteralWithoutString));
     });
@@ -1388,9 +1393,11 @@ impl(
     w := try(self.whnf_core(t, false));
     .Ok(if(w == t, NONE, w))
   }),
-  _unfold_core : (fn(self : &mut Self, t : u32, requires(self._delta(t) != NONE), ensures(match(&r, .Ok(x_out) => (self.st.term(x_out.*).lbr == u32(0)), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
+  /// `t` with the definition at its head unfolded and the head reduced, or
+  /// `NONE`.
+  unfold : (fn(self : &mut Self, t : u32, ensures(match(&r, .Ok(x_out) => ((x_out.* == NONE) == (self._delta(t) == NONE)), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
     u := self._unfold(t);
-    self.whnf_core(u, true)
+    if(u == NONE, .Ok(NONE), self.whnf_core(u, true))
   }),
   _lazy_step : (fn(self : &mut Self, p : &mut _Two, ensures(match(&r, .Ok(.Stuck) => ((p.t == old(p.t)) && (p.s == old(p.s))), _ => true))) -> (r : Result(_Step, KernelError)))({
     dt := self._delta(p.t);
@@ -1405,7 +1412,7 @@ impl(
         if(q != NONE, {
           p.s = q;
         }, {
-          p.t = try(self._unfold_core(p.t));
+          p.t = try(self.unfold(p.t));
         });
       },
       (dt == NONE) => {
@@ -1413,7 +1420,7 @@ impl(
         if(q != NONE, {
           p.t = q;
         }, {
-          p.s = try(self._unfold_core(p.s));
+          p.s = try(self.unfold(p.s));
         });
       },
       true => {
@@ -1421,10 +1428,10 @@ impl(
         hs := self.env.consts(usize(ds)).hint;
         cond(
           (ht > hs) => {
-            p.t = try(self._unfold_core(p.t));
+            p.t = try(self.unfold(p.t));
           },
           (ht < hs) => {
-            p.s = try(self._unfold_core(p.s));
+            p.s = try(self.unfold(p.s));
           },
           true => {
             if((dt == ds) && (ht != HINT_OPAQUE) && (ht != HINT_ABBREV) && (self.st.term(p.t).kind == T_APP) && (self.st.term(p.s).kind == T_APP), {
@@ -1440,8 +1447,8 @@ impl(
                 self._unequal.put(p.t.min(p.s), p.t.max(p.s), u32(1));
               });
             });
-            p.t = try(self._unfold_core(p.t));
-            p.s = try(self._unfold_core(p.s));
+            p.t = try(self.unfold(p.t));
+            p.s = try(self.unfold(p.s));
           }
         );
       }
