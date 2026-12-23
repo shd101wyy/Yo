@@ -218,12 +218,14 @@ generate_yo_drop_in_place :: (fn(expr : &AstExpr, indent : &String, context : &m
   pointee := match(t_refine_inner(&_ty(&ptr_arg, context)), Rc(.Pointer(p)) => Rc.clone(p), _ => return(codegen_fatal_expr(String.from("__yo_drop_in_place requires a raw pointer argument"))));
   pointee_type := resolve_some_type_param_type(&ptr_arg, &pointee, context);
   ptr_code := _rc_operand(&ptr_arg, indent, context);
-  trace_direct_drop("in-place", expr, &ptr_code);
   if(!type_is_sized(&pointee_type), {
+    trace_direct_drop("in-place", expr, &ptr_code);
     _emit_unsized_place_drop(&pointee_type, &ptr_code, indent, context);
     return(String.new());
   });
+  code_len_before := context.base.emitter.code.len();
   drop_code := generate_drop_code_for_value(`(*(${ptr_code}))`, &pointee_type, context);
+  if((drop_code.len() > usize(0)) || (context.base.emitter.code.len() > code_len_before), trace_direct_drop("in-place", expr, &ptr_code));
   if(drop_code.len() > usize(0), {
     context.base.emitter.emit_string_line(`${indent.clone()}${drop_code};`);
   });
