@@ -338,6 +338,22 @@ test("§3 a place: a payload below a `Box`, an element, a byte", {
   _t := b.assign(rp, Rvalue.Use(operand : Operand.Copy(element)), _why());
   _same(_facts_of(b), "s0 _1.0 -> _4.0\ns1 _2.0 -> _4.0\n", "both");
 });
+test("§5.3 a field of a union is a step any other field overlaps, in every place of the body", {
+  either := Rc.new(TypeValueNode.Union(String.from("u"), shared_list(_strs("a b")), shared_list(_two(&_ref_ty(&t_i32()), &t_i64()))));
+  pair := Rc.new(TypeValueNode.Tuple(no_labels(), shared_list(_two(&t_i32(), &either))));
+  mut(b) := _new(&t_unit());
+  t := _local(&mut b, &pair);
+  r := _local(&mut b, &_mut_ty(&either));
+  // The steps of each place, in a row: `t.1` 0; `t.1.a` 1, 2; `r.*` 3;
+  // `r.*.b` 4, 5. The tuple's field is no union's.
+  second := _at(&mut b, t, Step.Field(i : u32(1)));
+  below := b.project(second, Step.Field(i : u32(0)));
+  seen := _at(&mut b, r, Step.DerefRef(is_mut : true));
+  // No statement names this one.
+  _unread := b.project(seen, Step.Field(i : u32(1)));
+  _s := b.push(Stmt.Read(place : below), _why());
+  _same(_facts_of(b), "union step 2\nunion step 5\n", "each path's own");
+});
 // ---------------------------------------------------------------------------
 // `aggregate`
 // ---------------------------------------------------------------------------

@@ -21,7 +21,7 @@
 { get_all_some_types } :: import("../../types/utils.yo");
 { type_to_string_for_message } :: import("../../types/string.yo");
 { Body, TypeArg, LocalId, PlaceId, StmtId, Step, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, call_operands } :: import("../../yir/body.yo");
-{ operand_type, step_base, sig_params, sig_result, sig_is_variadic } :: import("../../yir/place-type.yo");
+{ operand_type, step_base, step_type, sig_params, sig_result, sig_is_variadic } :: import("../../yir/place-type.yo");
 { TypeWalk, TypeView, TypeBinding, TypeStep, VariableSlot, OriginParamsFn, ShapeError, type_walk_new, type_view, positions, relate, part, shape_error_text } :: import("./relate.yo");
 { VarId, Loan, VarOwner, Facts, FactsError, STATIC_VAR } :: import("./facts.yo");
 // ---------------------------------------------------------------------------
@@ -57,10 +57,11 @@ DeriveFault :: enum(
   /// sequence may hand out.
   UnnamedYield
 );
-/// A fault and the statement it is in; `.None` for a local's type.
+/// A fault and the statement it is in; `.None` for a local's type and for a
+/// place that no statement read.
 DeriveError :: struct(stmt : Option(StmtId), why : DeriveFault);
 derive_error_text :: (fn(e : &DeriveError, ensures(!text.is_empty())) -> (text : String))({
-  at := match(e.stmt, .Some(s) => `s${s}: `, .None => String.from("a local: "));
+  at := match(e.stmt, .Some(s) => `s${s}: `, .None => String.from("a local or a place: "));
   why := match(
     &e.why,
     .Rows(w) => match(
@@ -912,6 +913,34 @@ _locals :: (fn(d : &mut _Derive, body : &Body, ensures(match(&r, .Ok(_) => (d.fa
   });
   .Ok(())
 });
+/// Fills `Facts.union_steps`: every place of the body is read, one that only
+/// an access names included.
+_union_steps :: (fn(d : &mut _Derive, body : &Body, requires(d.facts.union_steps.is_empty()), ensures(d.facts.union_steps.len() <= body.steps.len())) -> Result(unit, DeriveError))({
+  mut(of_union) := ArrayList(bool).with_capacity(body.steps.len());
+  while(of_union.len() < body.steps.len(), of_union.push(false));
+  (mut(p) : usize) = usize(0);
+  while(p < body.places.len(), p = (p + usize(1)), {
+    pl := body.places(p);
+    (mut(ty) : TypeValue) = Rc.clone(body.locals(usize(pl.local)).ty);
+    (mut(i) : u32) = u32(0);
+    while(i < pl.step_count, i = (i + u32(1)), {
+      at := usize(pl.first_step + i);
+      step := body.steps(at);
+      base := step_base(&ty);
+      if(match(step, .Field(_) => true, _ => false) && match(&base, Rc(.Union(_, _, _)) => true, _ => false), {
+        of_union(at) = true;
+      });
+      ty = match(step_type(body, &ty, step), .Ok(next) => next, .Err(_) => return(.Err(DeriveError(stmt : .None, why : .NoStep(base)))));
+    });
+  });
+  (mut(s) : usize) = usize(0);
+  while(s < of_union.len(), s = (s + usize(1)), {
+    if(of_union(s), {
+      d.facts.union_steps.push(u32(s));
+    });
+  });
+  .Ok(())
+});
 /// The facts of `body`, a body as the builder finishes it. `origin_params` gives
 /// the names of a type constructor's origin parameters (`type_walk_new`).
 derive_facts :: (
@@ -923,6 +952,7 @@ derive_facts :: (
   while(s < body.stmts.len(), s = (s + usize(1)), {
     try(_statement(&mut d, body, u32(s)));
   });
+  try(_union_steps(&mut d, body));
   { facts } := d;
   .Ok(facts)
 });
