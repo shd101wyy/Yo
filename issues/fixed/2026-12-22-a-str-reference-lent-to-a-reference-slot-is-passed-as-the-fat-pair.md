@@ -1,6 +1,6 @@
 # A `&str` lent to a `&T` slot is passed as the fat pair, not as its address
 
-**Severity:** S2 — `r := h.r; println(r)` with a `&str` field, and `println(&a(1))` over an `Array(&str, 2)`, pass `yo check` and fail in the C compiler.
+**Severity:** S2 — `println(&a(1))` over an `Array(&str, 2)` passes `yo check` and fails in the C compiler.
 
 **Found:** 2026-12-22, by the fix of `issues/fixed/2026-12-22-a-str-projection-in-an-untyped-literal-loses-its-borrow.md`, which types `[s.as_str(), …]` as that array. Both reproduce on develop (`3a4b8df9ab`), the array on v0.2.91 too.
 
@@ -16,7 +16,7 @@ println(&a(usize(1)));
 error: operand of type '__yo_str' where arithmetic or pointer type is required
 ```
 
-The same error for `H :: struct(r : &str, n : i32);` with `r := h.r; println(r);` or `(r : &str) = h.r; println(r);`, for an array nested in an array, and for an array field of a struct. `println(h.r)`, `&t.0` of a tuple, `&h.r` of a struct and `&xs(i)` of an `ArrayList` compile.
+The same error at the call for `H :: struct(r : &str, n : i32);` with `r := h.r; println(r);` or `(r : &str) = h.r; println(r);`. Those two have a second error inside `println`'s instance, which this fix leaves: `issues/fixed/2026-12-23-a-str-reference-name-at-a-generic-reference-slot-emits-an-instance-that-takes-a-pointer.md`. The same error too for an array nested in an array, and for an array field of a struct. `println(h.r)`, `&t.0` of a tuple, `&h.r` of a struct and `&xs(i)` of an `ArrayList` compile.
 
 ## Root cause
 
