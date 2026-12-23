@@ -29,7 +29,9 @@
 /// The local of the variable `v`, which `node` names: the one its
 /// declaration entered, or for a module-level binding a `global` local
 /// (`global-mut` when the binding is `mut`), entered the first time the body
-/// names it. A global has no `storage_dead` and holds a value on entry.
+/// names it. A global has no `storage_dead` and holds a value on entry. Any
+/// other variable without a local stops the body as
+/// "unlowered: (variable of an enclosing body)".
 local_of_variable :: (
   fn(lx : &mut Lower, v : &Variable, node : &AstExpr, ensures(match(&r, .Ok(l) => (usize(l.*) < lx.b.body.locals.len()), .Err(_) => true))) -> (r : Result(LocalId, Stop))
 )({
@@ -37,7 +39,11 @@ local_of_variable :: (
     return(lx.local_of(v));
   });
   if(!v.*.*.is_module_level(), {
-    return(.Err(lx.fault("no-local", `the variable \`${v.*.*.name}\` is read before its declaration was lowered`, node)));
+    // A variable of an enclosing body that this body's capture record does
+    // not hold: the body of a literal that was lowered without its record
+    // (the hook met it before the literal was reached), or a declaration a
+    // family did not lower. Counted, and the body skipped.
+    return(.Err(Stop.Unlowered(head : String.from("(variable of an enclosing body)"))));
   });
   kind := if(is_mut_global(&v.*.*.token.*.module_path.*, &v.*.*.name), LocalKind.GlobalMut, LocalKind.Global);
   lx.declare(v, kind)
