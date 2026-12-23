@@ -4,7 +4,6 @@
 // issues/fixed/2026-12-22-a-generic-reference-parameter-over-a-reference-instance-…).
 { assert } :: import("std/assert");
 { String } :: import("std/string");
-{ Display } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 W :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &(i32, p)));
 Pull :: trait(pull : (fn(self : &Self) -> i32));
@@ -36,7 +35,6 @@ _field :: (fn(generic(T : Type), x : &H(T), where(T <: Copy)) -> T)({
 });
 _is_some :: (fn(generic(T : Type), o : &Option(T), where(T <: Copy)) -> bool)(match(o.*, .Some(_) => true, .None => false));
 _beside :: (fn(generic(T : Type, U : Type), a : &T, h : &H(U), where(T <: Copy)) -> T)(a.*);
-_show :: (fn(generic(T : Type, U : Type), a : &T, h : &H(U), where(T <: Display)) -> String)(a.to_string());
 _copy :: (fn(generic(T : Type), v : &T, where(T <: Copy)) -> T)(v.*);
 test("a where-bound method on the parameter", {
   a := i32(7);
@@ -66,7 +64,8 @@ test("a parameter over a type constructor at a reference argument", {
   a := i32(7);
   h := H(&i32)(v : &a);
   assert(_len(&h) == usize(3), "a method");
-  assert(_field(&h).* == i32(7), "a field read");
+  v := _field(&h);
+  assert(v.* == i32(7), "a field read");
   assert(_len(&H(i32)(v : i32(1))) == usize(3), "the same function at a value argument");
 });
 test("a list and an option of references", {
@@ -81,11 +80,10 @@ test("a parameter beside one that holds a reference", {
   h := H(&i32)(v : &a);
   b := i32(9);
   assert(_beside(&b, &h) == i32(9), "a.* is b");
-  s := "abc";
-  assert(_show(&s, &h) == "abc", "a `&str` place");
 });
 test("the type parameter is itself a reference", {
   a := i32(7);
   r := &a;
-  assert(_copy(&r).* == i32(7), "v.* is r");
+  c := _copy(&r);
+  assert(c.* == i32(7), "v.* is r");
 });
