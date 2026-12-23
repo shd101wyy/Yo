@@ -1,0 +1,26 @@
+// expect: E0923
+// The same through a `&Dyn(P)` parameter, whose caller's reference is no `static` one.
+{ String } :: import("std/string");
+{ System } :: import("std/heap/system");
+global_allocator :: System;
+P :: trait(get : (fn(self : &Self, x : &(str, static)) -> Option(&(str, static))));
+Z :: struct(n : i32);
+impl(Z, P(get : (fn(self : &Self, x : &(str, static)) -> Option(&(str, static)))(.Some(x))));
+go :: (fn(d : &Dyn(P), v : &str) -> Option(&(str, static)))(d.get(v));
+main :: (fn() -> unit)({
+  (mut(h) : Option(&(str, static))) = .None;
+  {
+    s := String.from("abcdefghijklmnopqrstuvwxyz0123456789");
+    v := s.as_str();
+    z := Z(n : i32(1));
+    h = go(dyn(&z), v);
+  };
+  match(
+    h,
+    .Some(r) => if(r != "abcdefghijklmnopqrstuvwxyz0123456789", {
+      __yo_panic("dead");
+    }),
+    .None => __yo_panic("none")
+  );
+});
+export(main);
