@@ -89,7 +89,7 @@
 { LocalId, PlaceId, Label, LocalKind, OwnKind, Step, Operand, Rvalue, PrimOp, DropWhy, Reason, RegionKind } :: import("../../yir/body.yo");
 { place_type, step_base, step_type } :: import("../../yir/place-type.yo");
 { Lower, Lowered, Reach, Stop, Want, ref_depth, lower, lower_into, lower_place, lower_value, lowers_to_no_statement } :: import("./walk.yo");
-{ drop_target, place_drop, scope_end_drops, lower_scoped, home_of, want_of, answer, drop_own_temporaries, branch_bool } :: import("./drops.yo");
+{ drop_target, place_drop, scope_end_drops, lower_scoped, home_of, want_of, answer, drop_own_temporaries } :: import("./drops.yo");
 /// The arguments of a call; none for an atom.
 _args_of :: (fn(node : &AstExpr, ensures((args.len() == usize(0)) || match(node, Rc(.FnCall(_, _, _, _, _)) => true, Rc(.Atom(_, _)) => false))) -> (args : ArrayList(AstExpr)))(
   match(node, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new())
@@ -280,6 +280,15 @@ _enter_when :: (
   _r := lx.open_region(RegionKind.Arm, &t.at);
   t.opens.push(next);
 });
+/// `_enter_when` on a `bool`.
+_enter_if :: (fn(lx : &mut Lower, t : &mut _Try, node : &AstExpr, tested : Operand, requires(lx.scopes.len() > usize(0)), ensures(lx.scopes.len() == (old(lx.scopes.len()) + usize(1)))) -> unit)({
+  entry := lx.forward_target();
+  next := lx.forward_target();
+  mut(labels) := ArrayList(Label).new();
+  labels.push(entry);
+  labels.push(next);
+  _enter_when(lx, t, node, tested, &labels, entry, next);
+});
 /// Close the arms opened since there were `to`, innermost first. The path of
 /// a failed test falls out of each.
 _unwind :: (fn(lx : &mut Lower, t : &mut _Try, to : usize, requires(lx.scopes.len() > usize(1)), ensures(t.opens.len() <= old(t.opens.len()))) -> unit)({
@@ -339,12 +348,7 @@ _value_test :: (
   try(_declare(lx, &v, at, LocalKind.Hidden, &subject));
   try(_store_part(lx, &v, at, &subject, false));
   operand := try(_test_operand(lx, test_));
-  entry := lx.forward_target();
-  next := lx.forward_target();
-  mut(labels) := ArrayList(Label).new();
-  labels.push(entry);
-  labels.push(next);
-  _enter_when(lx, t, test_, operand, &labels, entry, next);
+  _enter_if(lx, t, test_, operand);
   .Ok(())
 });
 /// The leftmost atom of a test: the subject of `s == lit` and of
@@ -637,12 +641,7 @@ _or_names :: (
       list := lx.b.operand_list(&operands);
       p := lx.node_prov(&at_node);
       _s := lx.assign(held, Rvalue.Prim(op : PrimOp.Eq, ty : t_bool(), operands : list), p);
-      entry := lx.forward_target();
-      next := lx.forward_target();
-      mut(labels) := ArrayList(Label).new();
-      labels.push(entry);
-      labels.push(next);
-      _enter_when(lx, t, &at_node, Operand.Copy(place : held), &labels, entry, next);
+      _enter_if(lx, t, &at_node, Operand.Copy(place : held));
     });
     try(_names(lx, t, &alts(i), place, pass));
     lx.leave_scopes(outside);
@@ -721,12 +720,7 @@ _run_arm :: (
     &guard,
     .Some(g) => {
       operand := try(_test_operand(lx, g));
-      entry := lx.forward_target();
-      next := lx.forward_target();
-      mut(labels) := ArrayList(Label).new();
-      labels.push(entry);
-      labels.push(next);
-      _enter_when(lx, t, g, operand, &labels, entry, next);
+      _enter_if(lx, t, g, operand);
     },
     .None => ()
   );
