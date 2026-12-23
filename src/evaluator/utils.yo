@@ -8632,12 +8632,14 @@ local_borrow_joins_truncate :: (fn(mark : LocalBorrowMark) -> unit)({
 });
 /// Before a `.` access evaluates its receiver `recv`: `recv` is a prefix of
 /// the place the access names.
-local_borrow_mark_receiver :: (fn(recv : &AstExpr) -> unit)(
+local_borrow_mark_receiver :: (fn(written : &AstExpr) -> unit)({
+  operand := ast_expr_strip_unsafe(written);
+  recv := &operand;
   if(local_borrows_active() && (ast_expr_is_atom(recv) || ast_expr_is_fn_call_of(recv, BF_DOT, Option(usize).Some(usize(2)))), {
     g_lb_receiver_id = ast_expr_id(recv);
     g_lb_receiver_armed = true;
-  })
-);
+  });
+});
 /// After the receiver was evaluated.
 local_borrow_clear_receiver :: (fn() -> unit)({
   g_lb_receiver_armed = false;
@@ -8657,7 +8659,7 @@ local_borrow_take_receiver :: (fn(e : &AstExpr) -> bool)({
 /// Before evaluating `e`, a generic call's argument whose parameter is an
 /// unbound type binder (`g_binder_read_id`).
 binder_read_mark :: (fn(e : &AstExpr) -> unit)({
-  g_binder_read_id = ast_expr_id(e);
+  g_binder_read_id = ast_expr_id(&ast_expr_strip_unsafe(e));
   g_binder_read_armed = true;
 });
 binder_read_clear :: (fn() -> unit)({
@@ -9160,9 +9162,10 @@ reference_binding_read_type :: (fn(v : &Variable) -> TypeValue)(
 );
 /// Before evaluating `e` where a bare reference (a binding, or a field read
 /// of a reference field, N1e-2) is not a whole-value read
-/// (`g_deref_exempt_id`).
+/// (`g_deref_exempt_id`). The mark goes to the node that reads the name:
+/// a wrap's operand (`unsafe(r)`), here and in `binder_read_mark`.
 deref_exempt_mark :: (fn(e : &AstExpr) -> unit)({
-  g_deref_exempt_id = ast_expr_id(e);
+  g_deref_exempt_id = ast_expr_id(&ast_expr_strip_unsafe(e));
   g_deref_exempt_armed = true;
 });
 /// The ids of field reads whose field is a reference (decision 43 step 2,

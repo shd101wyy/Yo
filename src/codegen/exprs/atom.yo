@@ -34,7 +34,7 @@
 { deferred_drop_target_variable, _codegen_name_of_variables, thin_deref_code } :: import("../utils/index.yo");
 { type_contains_rc_cell_or_move_only, type_is_sized, fn_abi_param_is_ptr } :: import("../../types/utils.yo");
 { sm_local_field_name, sm_storage_id, sm_slot_of, sm_slot_of_variable, sm_move_flag_of } :: import("../async/state-machine-naming.yo");
-{ Environment, get_variables_from_env, Variable, variable_moved_at_cleanup_point, variable_undone_moves, variable_slot_type } :: import("../../env.yo");
+{ Environment, get_variables_from_env, Variable, variable_moved_at_cleanup_point, variable_undone_moves, variable_slot_type, variable_value_type } :: import("../../env.yo");
 { Token } :: import("../../token.yo");
 { is_unit_type } :: import("../../types/guards.yo");
 { expr_info_converted_runtime_type, scope_variables, scope_release_mode, scope_release_note_mismatch, is_fnonce_capture_drop, is_arm_keep_drop, is_reference_self_place } :: import("../../expr-info.yo");
@@ -891,8 +891,19 @@ _generate_atom_read :: (fn(expr : &AstExpr, context : &mut FunctionGenerationCon
         // holding the pointer too.
         // A capture of a reference to an unsized place (`{ e }` of an
         // `e : &Dyn(Error)` parameter) holds the fat pair itself
-        // (`borrow_capture_place_is_fat`): its value read is the field.
-        fat_capture := (code.starts_with(`sm->${context.sm_capture_slot}.`) && match(&ei_opt, .Some(fc_ei) => (t_slot_is_borrow(&fc_ei.ty()) && !type_is_sized(&t_slot_pointee(&fc_ei.ty()))), .None => false));
+        // (`borrow_capture_stores_pair`): its value read is the field. A
+        // borrow of a place that holds a `&str` (`{ &r }`) is a thin pointer
+        // to the pair: its read is the place it points at.
+        is_capture_ref := (code.starts_with(`sm->${context.sm_capture_slot}.`) && _is_ref_binding(expr, tv.clone(), context));
+        held := if(is_capture_ref, _binding_value_type(expr, tv.clone(), context), Option(TypeValue).None);
+        match(
+          held,
+          .Some(h_ty) => if(type_is_sized(&h_ty), {
+            return(thin_deref_code(&code, &h_ty));
+          }),
+          .None => ()
+        );
+        fat_capture := (is_capture_ref && match(&ei_opt, .Some(fc_ei) => (t_slot_is_borrow(&fc_ei.ty()) && !type_is_sized(&t_slot_pointee(&fc_ei.ty()))), .None => false));
         return(if((code.starts_with("sm->") && !fat_capture && _is_ref_binding(expr, tv.clone(), context)) || _is_place_binding(tv.clone(), context), `(*${code})`, code));
       },
       .None => ()
@@ -990,7 +1001,15 @@ _generate_atom_read :: (fn(expr : &AstExpr, context : &mut FunctionGenerationCon
           // binding captured implicitly is a copy of its part.
           // A captured fat reference read as its unsized place (a `&str`
           // lent or used as a receiver) is `(*field)` as well.
-          if((_scope_var_is_ref(ast_expr_id(expr), cap_name.clone(), &env_opt) && !_scope_var_is_borrow_match_binding(ast_expr_id(expr), cap_name.clone(), &env_opt)) || !type_is_sized(&ei.ty()), `(*${field_read})`, field_read)
+          // A borrow of a place that holds a `&str` (`{ &r }`) is a thin
+          // pointer to the pair, as in a state machine above.
+          is_capture_borrow := (_scope_var_is_ref(ast_expr_id(expr), cap_name.clone(), &env_opt) && !_scope_var_is_borrow_match_binding(ast_expr_id(expr), cap_name.clone(), &env_opt));
+          held_ty := if(is_capture_borrow, _binding_value_type(expr, &cap_name, context), Option(TypeValue).None);
+          match(
+            held_ty,
+            .Some(h_ty) => if(type_is_sized(&h_ty), thin_deref_code(&field_read, &h_ty), `(*${field_read})`),
+            .None => if(is_capture_borrow || !type_is_sized(&ei.ty()), `(*${field_read})`, field_read)
+          )
         },
         // Non-variable atom with a comptime value → inline it. Use the
         // coerced runtime type when present (e.g. a comptime_str arg coerced
@@ -1069,6 +1088,15 @@ _is_ref_binding :: (fn(expr : &AstExpr, name : &String, context : &FunctionGener
       )
     },
     .None => false
+  )
+);
+/// The type of the value the binding `name`, read at `expr`, names: a by-ref
+/// binding's referent.
+_binding_value_type :: (fn(expr : &AstExpr, name : &String, context : &FunctionGenerationContext, ensures(match(&r, .Some(_) => context.base.get_expr_info(expr).is_some(), .None => true))) -> (r : Option(TypeValue)))(
+  match(
+    context.base.get_expr_info(expr),
+    .Some(ei) => match(scope_variables(ast_expr_id(expr), &ei.env(), name).last().cloned(), .Some(v) => Option(TypeValue).Some(variable_value_type(&v)), .None => Option(TypeValue).None),
+    .None => Option(TypeValue).None
   )
 );
 /// Whether a move the flow log kept for one path (`UndoneMove`) was made at
