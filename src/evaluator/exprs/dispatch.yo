@@ -78,6 +78,8 @@ import("std/fmt");
   BF_ADDR_OF,
   BK_BORROW_MUT,
   BF_UNSAFE,
+  ast_transparent_node,
+  transparent_operand_id,
   BF_PRAGMA,
   BF_YO_CLAUSE_SCOPE,
   BF_REQUIRES,
@@ -137,6 +139,7 @@ import("std/fmt");
   BF_YO_GEN_DROP,
   BF_YO_CORO_RESUME,
   BF_YO_CORO_ARG,
+  BF_YO_STEP_TYPE,
   BF_DROP,
   BF_VA_START,
   BF_ADDRESS_OF,
@@ -269,7 +272,7 @@ _is_deleted_borrow_word :: (fn(e : &AstExpr, with_imm : bool) -> bool)(
 { evaluate_while } :: import("./while.yo");
 { evaluate_identifier_and_operator } :: import("./identifer-and-operator.yo");
 { evaluate_anonymous_function_implementation } :: import("../values/anonymous-function.yo");
-{ evaluate_gen, evaluate_coro, evaluate_yield, evaluate_gen_next, evaluate_coro_resume, evaluate_coro_arg, evaluate_gen_drop, enter_anonymous_body, leave_anonymous_body, evaluate_yields } :: import("../builtins/gen.yo");
+{ evaluate_gen, evaluate_coro, evaluate_yield, evaluate_gen_next, evaluate_coro_resume, evaluate_coro_arg, evaluate_step_type, evaluate_gen_drop, enter_anonymous_body, leave_anonymous_body, evaluate_yields } :: import("../builtins/gen.yo");
 /// An anonymous function literal, on the stack of bodies a `yield` reads
 /// (`enter_anonymous_body`): a `gen` or `coro` body's closure is its body, any other
 /// literal a body of its own (plans/reference/GENERATORS.md G4).
@@ -1146,6 +1149,8 @@ _evaluate_expression :: (
           .Ok(try(evaluate_coro_resume(expr, env, ctx))),
         ((__dk_len == usize(13)) && ast_expr_is_fn_call_of(expr, BF_YO_CORO_ARG, .None)) =>
           .Ok(try(evaluate_coro_arg(expr, env, ctx))),
+        ((__dk_len == usize(14)) && ast_expr_is_fn_call_of(expr, BF_YO_STEP_TYPE, .Some(usize(1)))) =>
+          .Ok(try(evaluate_step_type(expr, env, ctx))),
         ((__dk_len == usize(9)) && ast_expr_is_fn_call_of(expr, BF_DROP, .None)) =>
           .Ok(try(evaluate_drop(expr, env, ctx))),
         ((__dk_len == usize(18)) && ast_expr_is_fn_call_of(expr, BF_YO_DROP_IN_PLACE, .None)) =>
@@ -1469,6 +1474,11 @@ _projection_result_as_reference :: (fn(expr : &AstExpr, result : &AstExpr, ctx :
   if(ast_expr_is_atom(result), {
     return(());
   });
+  // `unsafe(f(x))`: `f(x)` was read at the wrap's own position
+  // (`evaluate_unsafe`), so its reading is settled.
+  if(match(transparent_operand_id(ast_expr_id(expr)), .Some(settled) => (settled == ast_expr_id(result)), .None => false), {
+    return(());
+  });
   at_binder := binder_read_take(expr);
   // Already the reference value: an inner evaluation of the same node (a
   // one-expression block shares its tail's id) made it one in this
@@ -1523,7 +1533,7 @@ _evaluate_expression_raw_wrapper :: (
   // `mark_node_preevaluated`). Re-evaluating it here doubled the work of
   // every level of a call chain below.
   if(node_is_preevaluated(ast_expr_id(expr)) && expr_info_table_get(&ctx.expr_info_table, ast_expr_id(expr)).is_some(), {
-    return(.Ok(Rc.clone(expr.*)));
+    return(.Ok(ast_transparent_node(expr)));
   });
   record_node_eval(ast_expr_id(expr), ast_expr_token(expr));
   // A mark left by an earlier evaluation of this node (another specialization
