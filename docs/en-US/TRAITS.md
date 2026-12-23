@@ -282,7 +282,8 @@ export(main);
 - A member an `impl` writes as a function literal and gives no clause
   inherits the trait's clauses and asserts them at run time, whether it is
   called directly, through a bound or through a `Dyn`. A named function bound to
-  a member declares its own, and one that declares none is E0633.
+  a member declares its own, and one that declares none is E0633. So is a member
+  that states a `requires` and leaves out the `ensures` its trait states.
 - A member with a `self : &Self` receiver, a result and no clause that a clause
   of the same trait reads is an **observer**: it names state behind `self`.
   Each implementation of one is a single expression with a value on every path
