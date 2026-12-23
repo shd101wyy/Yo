@@ -158,7 +158,7 @@ fixed shape, so rest patterns are `Array(T, N)`-only by exactness.
 carries trait-method contract tables with a named hook
 (`register_trait_method_contracts`,
 `src/evaluator/values/type_trait_methods.yo`), and type-level laws already
-landed (B0–B1, `plans/backlog/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md`). **The
+landed (B0–B1, `plans/archive/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md`). **The
 candidate recorded here is only sequencing**: pull V6 forward in the FV
 queue relative to later phases, because it is the roadmap's own stated
 differentiator ("humane verified systems programming",

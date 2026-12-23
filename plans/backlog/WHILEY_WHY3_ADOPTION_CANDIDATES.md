@@ -1,11 +1,13 @@
 # What Yo could take from Whiley and Why3
 
+> **Trued 2026-12-22 (with the 0.3.x plan, against `origin/develop` `3a4b8df9ab`):** WY3 landed (every unproved contract gets the smoke probe). WY4 is decided the other way: assigning a ghost binding is E0929 (row `SPEC_AND_PROOF.ghost-binding-never-assigned`). WY1, WY2 and WY6 lost their premise with the solver; WY1 returns at K6 as a counter-example printed as a test. WH4 (a bounded `forall` runs as a loop) and WH5 (check before prove) are the clause-running and generated-input steps of [`ROADMAP`](../ROADMAP.md), v0.3.1 to v0.3.2. The other candidates are not built.
+>
 > **Read 2026-12-22 ([`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** there is no v0.4.x. A slot below written "0.4", "0.4 or later" or "0.5+" is not a release: the item is unscheduled until [`ROADMAP`](../ROADMAP.md) names it, and a slot written "0.3.1" or "0.3.x" is the study's suggestion. A change that had to land "before the freeze or in 0.4" may land in 0.3.x under the roadmap's rule for a breaking change.
 
 **Status: BACKLOG — research (2026-12-16); nothing adopted until the maintainer decides each item.** Written at
 the maintainer's request of 2026-12-16 for a language-lessons study of Whiley and Why3, in the shape of
 [`DAFNY_ADOPTION_CANDIDATES.md`](DAFNY_ADOPTION_CANDIDATES.md) and
-[`FSTAR_ADOPTION_CANDIDATES.md`](FSTAR_ADOPTION_CANDIDATES.md). No row of `plans/DECISIONS.tsv` changes: the
+[`FSTAR_ADOPTION_CANDIDATES.md`](../archive/FSTAR_ADOPTION_CANDIDATES.md). No row of `plans/DECISIONS.tsv` changes: the
 study adopts nothing.
 
 **Fact base.** `~/Workspace/Yo-wt/integ-v0290-final` at `92858b5c8` (the v0.2.90 release candidate), read
@@ -23,8 +25,8 @@ the freeze and say so: WH1's ruling, WY3's fix and WY4's E0929 rule. None adds s
 
 Companions, which this document builds on and does not repeat:
 [`DAFNY_ADOPTION_CANDIDATES.md`](DAFNY_ADOPTION_CANDIDATES.md) (DA1 to DA7),
-[`FSTAR_ADOPTION_CANDIDATES.md`](FSTAR_ADOPTION_CANDIDATES.md) (F1 to F15),
-[`ADA_SPARK_LESSONS.md`](ADA_SPARK_LESSONS.md) (SPARK is built on Why3, so its §2 and §3 already carry the
+[`FSTAR_ADOPTION_CANDIDATES.md`](../archive/FSTAR_ADOPTION_CANDIDATES.md) (F1 to F15),
+[`ADA_SPARK_LESSONS.md`](../archive/ADA_SPARK_LESSONS.md) (SPARK is built on Why3, so its §2 and §3 already carry the
 multi-prover verdict and counter-example validation),
 [`AENEAS_VERUS_ADOPTION_CANDIDATES.md`](AENEAS_VERUS_ADOPTION_CANDIDATES.md) (AV10, AV11),
 [`THEOREM_PROVING_DIRECTION.md`](../archive/THEOREM_PROVING_DIRECTION.md) (TPD; E1 to E7, R1 to R5),
@@ -69,7 +71,7 @@ multi-prover verdict and counter-example validation),
 | Doc | What it says about Whiley or Why3 | Gap |
 | --- | --- | --- |
 | every plan, doc, issue and the pack | Whiley is named nowhere (`grep -ri whiley plans docs issues .github pack`: no hit) | The tool was never read |
-| [`ADA_SPARK_LESSONS.md`](ADA_SPARK_LESSONS.md) §2, §3 | SPARK "Why3 + SMT"; one user-facing solver, cvc5 as a CI-only oracle (maintainer, 2026-11-04); counter-example validation by CTFE (§3 item 2); "With one deterministic solver, re-running is the replay" (§6) | Read through SPARK. Sessions, the smoke detector and the ghost rules were not read; the verdicts predate `PROVED_BY_DEFAULT` P7 |
+| [`ADA_SPARK_LESSONS.md`](../archive/ADA_SPARK_LESSONS.md) §2, §3 | SPARK "Why3 + SMT"; one user-facing solver, cvc5 as a CI-only oracle (maintainer, 2026-11-04); counter-example validation by CTFE (§3 item 2); "With one deterministic solver, re-running is the replay" (§6) | Read through SPARK. Sessions, the smoke detector and the ghost rules were not read; the verdicts predate `PROVED_BY_DEFAULT` P7 |
 | [`THEOREM_PROVING_DIRECTION.md`](../archive/THEOREM_PROVING_DIRECTION.md) §5, low-level table | "Why3-style transformations and Meta-F\*" fail the tactic test; Frama-C, SPARK and Creusot listed as Why3 clients | The proof modes are named in §1 and not tabled |
 | [`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md) §11 | "Why3's transformation and trigger surface (the model for T4's diagnostics)" | One line |
 | [`SELF_VERIFICATION.md`](SELF_VERIFICATION.md) :226 | Why3 in the "SMT contracts" family that stays the back end | One line |

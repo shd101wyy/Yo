@@ -1,6 +1,6 @@
 # Formal Verification — Dafny-style compile-time verification for Yo
 
-> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** One status in the 2026-11-07 note is wrong today: the vacuity probes are not open, they are largely built (the outcomes `contradictory`, `trivial`, `restated` and `unprobed`; `src/verifier/driver.yo`, `probe_ensures_trivial` in `src/verifier/vc.yo`). Since [`PROOF_KERNEL`](PROOF_KERNEL.md) K0 (v0.2.92) no command proves: `yo verify`, its flags and the solver are out of the product, the verifier described here runs in CI's internal tests only until K4, and the text about commands and builds below is history. Nothing else in this document was changed.
+> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** One status in the 2026-11-07 note is wrong today: the vacuity probes are not open, they are largely built (the outcomes `contradictory`, `trivial`, `restated` and `unprobed`; `src/verifier/driver.yo`, `probe_ensures_trivial` in `src/verifier/vc.yo`). Since [`PROOF_KERNEL`](PROOF_KERNEL.md) K0 (v0.2.92) no command proves: `yo verify`, its flags and the solver are out of the product, the verifier described here runs in CI's internal tests only until K4, and the text about commands and builds below is history. The last section, "Carried from the archived studies", was added the same day; nothing else in this document was changed.
 >
 > **Amended 2026-12-19 (maintainer; [`PROOF_KERNEL.md`](PROOF_KERNEL.md)):** D2, "Z3 only", is reversed: proofs will be checked by a kernel for Lean 4's type theory written in Yo, and Z3 leaves the product at K0 with `yo verify`, and stays CI's oracle, as tests only, until K4 (amended 2026-12-21, PROOF_KERNEL K-D2 and K-D7). D6 stands for what a clause means (exact width, wrapping); D7's `rlimit` budgets lapse with the solver. The walk, the clauses and the fixtures described here stay.
 
@@ -1973,7 +1973,7 @@ verifier design choices (kept from the 2026-05 draft, now normative):
 | # | Decision | Rationale | Supersedes |
 | --- | --- | --- | --- |
 | D1 | Build the compile-time SMT verifier (this plan) | ROADMAP Phase 1 flagship; LLM-authorship oracle | 2026-05 "Phase 0 only, park Phase 1+" |
-| D2 | **Z3 only** | One solver, pinned, tested; multi-solver is support surface without users (user decision, 2026-09-04). **Amended 2026-11-04:** cvc5 may run as a CI-only consensus oracle over `tests/spec`; Z3 stays the one user-facing solver ([`BEND_LAWS_AND_AGENT_LOOP_LESSONS.md`](BEND_LAWS_AND_AGENT_LOOP_LESSONS.md) addendum, Z3) | Old backend matrix (CVC5/CBMC/KLEE/SeaHorn) — dropped, not deferred |
+| D2 | **Z3 only** | One solver, pinned, tested; multi-solver is support surface without users (user decision, 2026-09-04). **Amended 2026-11-04:** cvc5 may run as a CI-only consensus oracle over `tests/spec`; Z3 stays the one user-facing solver ([`BEND_LAWS_AND_AGENT_LOOP_LESSONS.md`](../archive/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md) addendum, Z3) | Old backend matrix (CVC5/CBMC/KLEE/SeaHorn) — dropped, not deferred |
 | D3 | **Named returns, no magic `result`** | Uses existing labeled-return syntax; no keyword magic, no scope rules, self-documenting (user decision, 2026-09-04) | Old §A4/§D4 keyword debate; Phase-0 `_RESULT_IDENTIFIER` |
 | D4 | Separate verifier pass, not evaluator extension | Dafny/Boogie shape; isolates symbolic state; avoids destabilizing the self-hosting evaluator; re-scopes old §B1's cost | Old "extend the evaluator with path conditions" |
 | D5 | In-memory VC terms + direct SMT-LIB 2; no persisted VIR | The IR existed to keep "the SMT backend stupid"; an in-memory term type does that without a pipeline stage | Old §B2 (separate `FORMAL_VERIFICATION_VIR.md`) |
@@ -2157,3 +2157,40 @@ What the verifier does:
   does not build on Matching Logic / K, and the specific borrowings
   (heap-model design input for Open Question 1, the "pattern" naming
   pitfall for V5, solver-pinning validation).
+
+## Carried from the archived studies (2026-12-22)
+
+Five verification studies were archived on 2026-12-22, each with a banner that says what landed and what lost its premise when the solver left the product ([`PROOF_KERNEL`](PROOF_KERNEL.md)): [`ADA_SPARK_LESSONS`](../archive/ADA_SPARK_LESSONS.md), [`FSTAR_ADOPTION_CANDIDATES`](../archive/FSTAR_ADOPTION_CANDIDATES.md), [`LEAN_ADOPTION_CANDIDATES`](../archive/LEAN_ADOPTION_CANDIDATES.md), [`K_FRAMEWORK_ENGINEERING_LESSONS`](../archive/K_FRAMEWORK_ENGINEERING_LESSONS.md) and [`LOGIC_PROGRAMMING_ADOPTION_CANDIDATES`](../archive/LOGIC_PROGRAMMING_ADOPTION_CANDIDATES.md). Each row below is a candidate of theirs that is still open and does not need a solver, with its state on `origin/develop` `3a4b8df9ab`. The archived file keeps the argument. Nothing here is adopted, and nothing here has a release; [`ROADMAP`](../ROADMAP.md) names the ones it places. "Walk" means the verifier's walk over a body (`src/verifier/vc.yo`), which the kernel path keeps.
+
+| Id | Candidate | State today | Rides on, or owner |
+| --- | --- | --- | --- |
+| Ada §3.1 | An unreachable `panic` as an obligation | The dead-path fix landed (#1764); the obligation is not built and its question was never filed | trap-freedom at K6: [`the overflow question`](../../issues/questions/2026-10-14-overflow-trap-freedom-as-a-default-obligation.md) |
+| Ada §3.3 | Loop frame facts for writes that only touch an index | Not built (walk) | none |
+| Ada §3.4 | `contract_cases(...)` | Not built | none |
+| Ada §3.5 | A ghost mathematical integer and its lemmas | Not built; now a question of the kernel's `Nat` and `Int` | PROOF_KERNEL §9; RATTLE RA17 |
+| Ada §3.8 | A mandatory reason on `ghost(assume(...))` | Not built | F\* F15 |
+| Ada §4.1 | Executable refinements | Not built; its question was never filed | WHILEY_WHY3 WH1 |
+| Ada §4.2 | `x.narrow(T)`, `x.truncate(T)` | Not built (integer `TryFrom`/`TryInto` landed, #2541) | LANGUAGE_FEATURE_CANDIDATES N9 |
+| Ada §4.3 | `type_invariant` at the `_` boundary | Not built | AENEAS_VERUS AV10; RATTLE RA9; WHILEY_WHY3 WY7 |
+| Ada §4.5 | A static check for a blocking call inside `io.async` | Not built | KOTLIN K6; SILK SK1 |
+| Ada §5.1 | A restriction set over a package's whole import closure | Not built | none |
+| Ada §5.2 | One catalogue of residual assumptions | Not built | the assumptions manifest (ROADMAP, v0.3.1) |
+| Ada §5.3 | A corpus of verified algorithms, `by_example` | Not built | none |
+| Ada §5.5 | Branch coverage at `cond` and `match` | Not built | none |
+| F\* F1 | Refinements flow into binders, results and fields | Not built: only a refined parameter is checked, at the call | WHILEY_WHY3 WH2, WH3 |
+| F\* F2 | Ghost struct fields and ghost parameters | Not built (only ghost locals) | none |
+| F\* F6 | `opaque` and `reveal` on a transparent function | Not built | none |
+| F\* F7 (i) | A recursive `logic` function unfolds a bounded number of times | Not built; a question for K5's search | DAFNY DA2 |
+| F\* F8 | An inferred default `decreases` | Not built | none |
+| F\* F9 | A clause that is a `&&` is split into `ensures#N.k` | Not built | none |
+| F\* F12 | An arithmetic canonicalization pass | Not built; a K5 pass | PROOF_KERNEL K5 |
+| F\* F15 | `ghost(assume(P))` while a proof is being developed | Not built | Ada §3.8 |
+| Lean LE1 | Lemma search on an unproven goal, `--suggest` | Not built; meaningful from K5 | PROOF_KERNEL K5 |
+| Lean LE6 | A lint over the lemma library's index | Not built (`std/spec` has two files) | PROOF_KERNEL §9, T1 |
+| Lean LE7 | "Try this": a suggested proof step the author can paste | Not built | PROOF_KERNEL §9, T2-lite |
+| Lean LE8 | Count the obligations closed by evaluation alone | In part: a `folded` counter exists in the driver | PROOF_KERNEL K2's `decide` |
+| K L1 | Obligation ids that stay the same across edits | Not built (the re-query half lapsed) | none |
+| K L3 | A conformance corpus for std's trusted contracts | Not built | generated inputs (ROADMAP, v0.3.2) run every std contract |
+| LP3 | `owed()`: an unwritten body is a stated state, not a `panic` stub | Not built; question open: [`a contract whose body is a panic stub`](../../issues/questions/2026-11-21-a-contract-whose-body-is-a-panic-stub-passes-yo-verify-strict.md) | none |
+| LP4 | One goal table for trait obligations | Not built; parked by the study with a trigger | none |
+| LP5a | A manual section on the compile-time search pattern | Not written; the bug that gates it is open: [`a comptime assert over a promoted call`](../../issues/2026-11-22-a-comptime-assert-over-a-promoted-call-in-a-function-body-accepts-a-false-condition.md) | none |

@@ -210,7 +210,7 @@ ambient = ["alloc"]
 
 ### 3.4 The feedback loop over the syntax (FL)
 
-**Today.** The measured costs are in §2. A resident checker exists (`yo check --watch`, the LSP), but an agent calls one-shot commands and pays the cold cost each time; reuse across processes is deferred behind the env-graph snapshot problem ([`INCREMENTAL_COMPILATION`](../reference/INCREMENTAL_COMPILATION.md)). Diagnostics are coded (about 106 codes), printable as JSON, explained offline, and `yo fix` applies a repair only when it is unique (`src/diagnostics.yo:601`). Nothing reports which behaviours a change altered; an emit diff is run by hand as evidence (REMOVE_MACROS D12). `yo mcp`, `yo gate` and repair tiers are unstarted ([`BEND_LAWS_AND_AGENT_LOOP_LESSONS`](BEND_LAWS_AND_AGENT_LOOP_LESSONS.md), "Toolchain ideas").
+**Today.** The measured costs are in §2. A resident checker exists (`yo check --watch`, the LSP), but an agent calls one-shot commands and pays the cold cost each time; reuse across processes is deferred behind the env-graph snapshot problem ([`INCREMENTAL_COMPILATION`](../reference/INCREMENTAL_COMPILATION.md)). Diagnostics are coded (about 106 codes), printable as JSON, explained offline, and `yo fix` applies a repair only when it is unique (`src/diagnostics.yo:601`). Nothing reports which behaviours a change altered; an emit diff is run by hand as evidence (REMOVE_MACROS D12). `yo mcp`, `yo gate` and repair tiers are unstarted ([`BEND_LAWS_AND_AGENT_LOOP_LESSONS`](../archive/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md), "Toolchain ideas").
 
 | Item | Proposal | Cost | Depends on | Decided by |
 | --- | --- | --- | --- | --- |
@@ -357,3 +357,19 @@ Nothing here adds language surface before the v0.2.90 freeze, and no ROADMAP row
 - **Mutants (RV-3).** Equivalent mutants taking more triage than the weak contracts and tests they expose.
 - **The bundles (§6).** An eval arm with `--doc` disabled showing the same pass rate and no attempted calls.
 - **The position itself.** A person who does review Yo code by reading it, in which case "Read by people" is still true; or an incident whose audit needed code outside the spec layer and could not be done from the reports.
+
+## 10. Carried from the Bend study (2026-12-22)
+
+[`BEND_LAWS_AND_AGENT_LOOP_LESSONS`](../archive/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md) was archived on 2026-12-22: B0, B1 and the first slice of B2 landed, B3 became `yo context`, and its Z3 programme (Z1 to Z5) lost its premise when the solver left the product. Its open items, with their state on `origin/develop` `3a4b8df9ab`:
+
+| Id | Item | State today | Rides on, or owner |
+| --- | --- | --- | --- |
+| B4 | An evals corpus with a harness manifest and a public table | Not built as specified: there is no `evals/` directory; four per-feature kits exist (`scripts/eval/surface`, `coroutines`, `generators`, `async-generators`); its `--strict` oracle is gone | the oracle is now the hidden tests of the verification audit's eval design; any model run needs an approved spend |
+| B5 | A repo-shape gate with token caps | In part: the pack's byte cap only (`scripts/check-docs.py`) | none |
+| B6.1 | `par2`, structured fork-join in std | Not built | BORROW_CHECKER_COMPLETENESS P6 (scoped threads) |
+| queue | `yo gate <paths>` | Not built | FL-5 |
+| queue | Repair tiers: unique, candidate, placeholder | Not built (`Repair` has no tier) | FL-4 |
+| queue | `yo mcp` | Not built | UNISON UN19 |
+| queue | `yo test --repro <out.yo>` | Not built | none |
+| queue | `--test-bodies` in `yo check --help` | Not done | none |
+| Z1 | A proof must not flip under machine load | Open until Z3 leaves CI at K4: [`insertion sort flips to unproven`](../../issues/2026-10-25-spec-insertion-sort-flips-to-unproven-under-machine-load.md) | PROOF_KERNEL K4 |
