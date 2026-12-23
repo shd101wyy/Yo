@@ -241,6 +241,8 @@ static int __yo_win_last_error_to_errno(void) {
       return ENOSYS;
     case ERROR_DIRECTORY:
       return ENOTDIR;
+    case ERROR_NOT_SAME_DEVICE:
+      return EXDEV;
     case ERROR_TOO_MANY_OPEN_FILES:
       return EMFILE;
     case ERROR_PRIVILEGE_NOT_HELD:
@@ -2301,33 +2303,40 @@ static SRWLOCK __yo_dir_state_mutex = SRWLOCK_INIT;
 // The wide (UTF-16) copy of an operation's path, in a buffer this thread
 // keeps (plans/verdicts/VERDICTS-119-afa9.md Q9-4): a path-taking operation
 // (openat, statx, mkdirat, unlinkat, renameat, symlinkat, linkat) takes no
-// heap block per call. Two slots, for the calls that take two paths. A slot
+// heap block per call. Two slots, for the calls that take two paths, and a
+// third for rename's FILE_RENAME_INFO, which ends in the new path. A slot
 // grows to the longest path it has held and is released by __yo_io_cleanup.
 // The copy is valid until the next conversion into the same slot: every user
 // converts, makes its synchronous W call and is done with it before it
 // returns. NULL as __yo_win_utf8_to_wide's, with the reason in GetLastError.
-static _Thread_local wchar_t* __yo_win_path_bufs[2] = { NULL, NULL };
-static _Thread_local size_t __yo_win_path_caps[2] = { 0, 0 };
+static _Thread_local wchar_t* __yo_win_path_bufs[3] = { NULL, NULL, NULL };
+static _Thread_local size_t __yo_win_path_caps[3] = { 0, 0, 0 };
 
-static wchar_t* __yo_win_path_wide(int slot, const char* str) {
-  if (!str) return NULL;
-  int len = MultiByteToWideChar(CP_UTF8, 0, str, -1, NULL, 0);
-  if (len <= 0) return NULL;
-  if ((size_t)len > __yo_win_path_caps[slot]) {
-    wchar_t* buf = (wchar_t*)__yo_realloc(__yo_win_path_bufs[slot], (size_t)len * sizeof(wchar_t));
+// Slot 'slot' with room for 'len' wide characters, or NULL.
+static wchar_t* __yo_win_path_buf(int slot, size_t len) {
+  if (len > __yo_win_path_caps[slot]) {
+    wchar_t* buf = (wchar_t*)__yo_realloc(__yo_win_path_bufs[slot], len * sizeof(wchar_t));
     if (!buf) {
       SetLastError(ERROR_NOT_ENOUGH_MEMORY);
       return NULL;
     }
     __yo_win_path_bufs[slot] = buf;
-    __yo_win_path_caps[slot] = (size_t)len;
+    __yo_win_path_caps[slot] = len;
   }
-  if (!MultiByteToWideChar(CP_UTF8, 0, str, -1, __yo_win_path_bufs[slot], len)) return NULL;
   return __yo_win_path_bufs[slot];
 }
 
+static wchar_t* __yo_win_path_wide(int slot, const char* str) {
+  if (!str) return NULL;
+  int len = MultiByteToWideChar(CP_UTF8, 0, str, -1, NULL, 0);
+  if (len <= 0) return NULL;
+  wchar_t* buf = __yo_win_path_buf(slot, (size_t)len);
+  if (!buf || !MultiByteToWideChar(CP_UTF8, 0, str, -1, buf, len)) return NULL;
+  return buf;
+}
+
 static void __yo_win_path_bufs_release(void) {
-  for (int i = 0; i < 2; i++) {
+  for (int i = 0; i < 3; i++) {
     __yo_free(__yo_win_path_bufs[i]);
     __yo_win_path_bufs[i] = NULL;
     __yo_win_path_caps[i] = 0;
@@ -3951,6 +3960,67 @@ static void __yo_async_unlinkat_op(__yo_io_future_t* future, int32_t dirfd, cons
   atomic_store(&future->state, -1);
 }
 
+// FILE_RENAME_INFO as FileRenameInfoEx reads it, and that class with its
+// flags: Windows 10 1607 (0x40: 1809) has them, headers for an older target
+// do not declare them.
+typedef struct {
+  DWORD flags;
+  HANDLE root;
+  DWORD name_bytes;
+  WCHAR name[1];
+} __yo_win_rename_info_t;
+#define __YO_WIN_FILE_RENAME_INFO_EX ((FILE_INFO_BY_HANDLE_CLASS)22)
+#define __YO_WIN_RENAME_REPLACE 0x1u
+#define __YO_WIN_RENAME_POSIX 0x2u
+#define __YO_WIN_RENAME_IGNORE_READONLY 0x40u
+
+// A directory, and not a link to one: POSIX renames a link, never its target.
+static bool __yo_win_is_real_dir(DWORD attrs) {
+  return (attrs & FILE_ATTRIBUTE_DIRECTORY) && !(attrs & FILE_ATTRIBUTE_REPARSE_POINT);
+}
+
+// rename(2): the new name is replaced in one step. _wrename refuses a new name
+// that exists
+// (issues/fixed/2026-12-23-rename-does-not-replace-an-existing-file-on-windows.md).
+// The POSIX form comes first, because MoveFileExW refuses a target that
+// somebody has open; it stands in where the file system has no POSIX form
+// (FAT, some network shares). A target opened without FILE_SHARE_DELETE is
+// refused by both. Returns 0 or -errno.
+static int32_t __yo_win_rename(const wchar_t* from, const wchar_t* to) {
+  DWORD from_attrs = GetFileAttributesW(from);
+  if (from_attrs == INVALID_FILE_ATTRIBUTES) return -__yo_win_last_error_to_errno();
+  DWORD to_attrs = GetFileAttributesW(to);
+  if (to_attrs != INVALID_FILE_ATTRIBUTES) {
+    // Windows reports these two as an access error, or replaces the file.
+    bool from_dir = __yo_win_is_real_dir(from_attrs);
+    bool to_dir = __yo_win_is_real_dir(to_attrs);
+    if (from_dir && !to_dir) return -ENOTDIR;
+    if (!from_dir && to_dir) return -EISDIR;
+  }
+
+  size_t len = wcslen(to);
+  size_t bytes = offsetof(__yo_win_rename_info_t, name) + (len + 1) * sizeof(WCHAR);
+  __yo_win_rename_info_t* info = (__yo_win_rename_info_t*)__yo_win_path_buf(2, bytes / sizeof(wchar_t) + 1);
+  if (!info) return -ENOMEM;
+  info->flags = __YO_WIN_RENAME_REPLACE | __YO_WIN_RENAME_POSIX | __YO_WIN_RENAME_IGNORE_READONLY;
+  info->root = NULL;
+  info->name_bytes = (DWORD)(len * sizeof(WCHAR));
+  memcpy(info->name, to, (len + 1) * sizeof(WCHAR));
+
+  HANDLE handle = CreateFileW(from, DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                              OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+  if (handle == INVALID_HANDLE_VALUE) return -__yo_win_last_error_to_errno();
+  BOOL ok = SetFileInformationByHandle(handle, __YO_WIN_FILE_RENAME_INFO_EX, info, (DWORD)bytes);
+  DWORD err = ok ? ERROR_SUCCESS : GetLastError();
+  CloseHandle(handle);
+  if (ok) return 0;
+  if (err == ERROR_INVALID_PARAMETER || err == ERROR_INVALID_FUNCTION || err == ERROR_NOT_SUPPORTED) {
+    if (MoveFileExW(from, to, MOVEFILE_REPLACE_EXISTING)) return 0;
+    err = GetLastError();
+  }
+  return -__yo_win_error_to_errno(err);
+}
+
 static void __yo_async_renameat_op(__yo_io_future_t* future, int32_t olddirfd, const char* oldpath, int32_t newdirfd, const char* newpath) {
   __yo_io_init();
 
@@ -3968,8 +4038,7 @@ static void __yo_async_renameat_op(__yo_io_future_t* future, int32_t olddirfd, c
     return;
   }
 
-  int result = _wrename(wold, wnew);
-  future->result = (result < 0) ? -errno : 0;
+  future->result = __yo_win_rename(wold, wnew);
   atomic_store(&future->state, -1);
 }
 
