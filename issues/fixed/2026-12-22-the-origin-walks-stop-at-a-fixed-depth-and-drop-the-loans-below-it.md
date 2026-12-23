@@ -44,7 +44,7 @@ No walk of this family gives up and answers "no loan" any more.
 - **The coroutine loops** (the resume taint and the liveness of `src/evaluator/builtins/gen.yo`) run to their fixpoint: the sets only grow and are finite.
 - **A record's `parents`** are one flat list. Each level used to copy the records of the level below it, which doubled them per level and made a chain of 20 reborrows time out.
 
-The **type walks** listed above keep their bounds, and past them the loan is still lost: `issues/2026-12-22-the-type-walks-stop-at-a-fixed-depth-and-drop-the-loans-below-it.md`.
+The **type walks** listed above are a separate fix: `issues/fixed/2026-12-22-the-type-walks-stop-at-a-fixed-depth-and-drop-the-loans-below-it.md`.
 
 ## Tests
 

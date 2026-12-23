@@ -1,0 +1,19 @@
+// expect: E0912
+// VERDICTS-127 rule O, N9: `&f` lends the parameter's own slot, a place of this frame, never the place its origin `p` names.
+{ println } :: import("std/fmt");
+Foo :: struct(n : i32);
+W :: (fn(comptime(T) : Type, comptime(p) : Origin) -> comptime(Type))(struct(r : &(T, p)));
+wrap :: (fn(generic(T : Type, p : Origin), x : &(T, p)) -> W(T, p))(W(T, p)(r : x));
+esc :: (fn(generic(p : Origin), f : &(Foo, p)) -> W(&(Foo, p), p))(wrap(&f));
+// Overwrites the dead part of the stack.
+burn :: (fn(n : i32) -> i32)({
+  (a : Array(i32, usize(64))) = Array(i32, usize(64)).fill(&n);
+  a(usize(3))
+});
+main :: (fn() -> unit)({
+  a := Foo(n : i32(41));
+  w := esc(&a);
+  println(burn(i32(9)).to_string());
+  println(w.r.*.n.to_string());
+});
+export(main);

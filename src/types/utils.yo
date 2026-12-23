@@ -44,7 +44,7 @@ pragma(Pragma.AllowUnsafe);
 (mut(g_future_origins_exist) : bool) = false;
 /// Capture-list borrow entries by capture-struct id (`register_capture_borrows`).
 (g_capture_borrows : RefCell(HashMap(String, ArrayList(CaptureBorrow)))) = RefCell(HashMap(String, ArrayList(CaptureBorrow))).new(HashMap(String, ArrayList(CaptureBorrow)).new());
-{ TypeValue, TypeValueNode, FuncMeta, no_labels, t_refine_inner, no_types, SharedList, shared_list, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_borrow, fn_result_is_ref, t_origin_spelled_names, is_maybe_sized_kind, is_static_origin, fn_param_slots, is_origin_kind, t_static_str_ref, t_origin_elided } :: import("./definitions.yo");
+{ TYPE_WALK_MAX_DEPTH, TypeValue, TypeValueNode, FuncMeta, no_labels, t_refine_inner, no_types, SharedList, shared_list, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_borrow, fn_result_is_ref, t_origin_spelled_names, is_maybe_sized_kind, is_static_origin, fn_param_slots, is_origin_kind, t_static_str_ref, t_origin_elided } :: import("./definitions.yo");
 { type_intern_key } :: import("./intern.yo");
 { type_to_string, type_to_string_for_message, type_display_name } :: import("./string.yo");
 { type_value_tag, resolve_enum_shell, resolve_struct_shell, enum_phantom_positions } :: import("./creators.yo");
@@ -616,7 +616,7 @@ _holds_scoped_inner :: (fn(ty_in : &TypeValue, seen : &mut ArrayList(String), de
     );
     return(false);
   });
-  if((depth > u32(12)) || is_rc_type(&ty), {
+  if((depth > TYPE_WALK_MAX_DEPTH) || is_rc_type(&ty), {
     return(false);
   });
   match(
@@ -745,7 +745,7 @@ future_origin_names :: (fn(ty : &TypeValue) -> Option(SharedList(String)))(
   if(!g_future_origins_exist, Option(SharedList(String)).None, _future_origin_names_inner(ty, u32(0)))
 );
 _future_origin_names_inner :: (fn(ty : &TypeValue, depth : u32) -> Option(SharedList(String)))({
-  if(depth > u32(12), {
+  if(depth > TYPE_WALK_MAX_DEPTH, {
     return(Option(SharedList(String)).None);
   });
   match(
@@ -809,7 +809,7 @@ _collect_type_borrows_inner :: (fn(ty_in : &TypeValue, out : &mut ArrayList(Capt
     );
     return(());
   });
-  if((depth > u32(12)) || is_rc_type(&ty), {
+  if((depth > TYPE_WALK_MAX_DEPTH) || is_rc_type(&ty), {
     return(());
   });
   match(
@@ -870,7 +870,7 @@ type_pointee_second_class :: (fn(ty : &TypeValue) -> Option(TypeValue))(
 );
 _pointee_second_class_inner :: (fn(ty_in : &TypeValue, depth : u32) -> Option(TypeValue))({
   ty := resolve_enum_shell(resolve_struct_shell(ty_in));
-  if((depth > u32(8)) || is_rc_type(&ty), {
+  if((depth > TYPE_WALK_MAX_DEPTH) || is_rc_type(&ty), {
     return(Option(TypeValue).None);
   });
   comps := ArrayList(TypeValue).new();
@@ -1009,7 +1009,7 @@ note_opaque_result_origins :: (fn(ft : &TypeValue, result_ty : &TypeValue) -> un
   note_origin_types_exist();
 });
 _opaque_result_ids :: (fn(t : &TypeValue, out : &mut ArrayList(String), depth : u32) -> unit)({
-  if(depth > u32(16), {
+  if(depth > TYPE_WALK_MAX_DEPTH, {
     return(());
   });
   match(
@@ -1121,7 +1121,7 @@ _any_type_param_reaches_storage :: (
     ts : &SharedList(TypeValue),
     seen : &mut ArrayList(String),
     depth : u32,
-    ensures((depth <= u32(24)) || !r)
+    ensures((ts.len() > usize(0)) || !r)
   ) -> (r : bool)
 )({
   (i : usize) = usize(0);
@@ -1138,11 +1138,11 @@ _type_param_reaches_storage :: (
     ty : &TypeValue,
     seen : &mut ArrayList(String),
     depth : u32,
-    ensures((depth <= u32(24)) || !r)
+    ensures((depth <= TYPE_WALK_MAX_DEPTH) || r)
   ) -> (r : bool)
 )({
-  if(depth > u32(24), {
-    return(false);
+  if(depth > TYPE_WALK_MAX_DEPTH, {
+    return(true);
   });
   match(
     ty,
@@ -1213,7 +1213,7 @@ _any_impl_argument_reaches :: (
     ts : &SharedList(TypeValue),
     seen : &mut ArrayList(String),
     depth : u32,
-    ensures((depth <= u32(24)) || !r)
+    ensures((ts.len() > usize(0)) || !r)
   ) -> (r : bool)
 )({
   (mut(i) : usize) = usize(0);
@@ -1281,7 +1281,7 @@ _any_reaches_user_drop :: (fn(ts : &SharedList(TypeValue), std_path : &String, s
   false
 });
 _reaches_user_drop_inner :: (fn(ty : &TypeValue, std_path : &String, seen : &mut ArrayList(String), depth : u32) -> bool)({
-  if((depth > u32(24)) || !type_carries_origin(ty), {
+  if((depth > TYPE_WALK_MAX_DEPTH) || !type_carries_origin(ty), {
     return(false);
   });
   match(
@@ -1402,7 +1402,7 @@ nominal_has_hidden_origin :: (fn(ty : &TypeValue) -> bool)(
 );
 _nominal_hidden_inner :: (fn(ty : &TypeValue, seen : &mut ArrayList(String), depth : u32) -> bool)(
   cond(
-    (depth > u32(24)) => false,
+    (depth > TYPE_WALK_MAX_DEPTH) => true,
     true => match(
       ty,
       Rc(.Struct({ id : nh_sid, field_types : nh_fields, type_arguments : nh_targs, is_source_namespace : nh_sns })) => cond(
@@ -1446,7 +1446,7 @@ _any_hidden_origin :: (fn(ts : &SharedList(TypeValue), args : &SharedList(TypeVa
 /// `ty`, a field type of a nominal whose type arguments are `args`, carries
 /// an origin that is not one of `args`'.
 _field_hidden_origin :: (fn(ty : &TypeValue, args : &SharedList(TypeValue), seen : &mut ArrayList(String), depth : u32) -> bool)({
-  if((depth > u32(24)) || !type_carries_origin(ty), {
+  if((depth > TYPE_WALK_MAX_DEPTH) || !type_carries_origin(ty), {
     return(false);
   });
   shown := type_to_string(ty);
@@ -1478,7 +1478,7 @@ _field_hidden_origin :: (fn(ty : &TypeValue, args : &SharedList(TypeValue), seen
 /// constructor's origin argument (`S(p)`), through pointees, type arguments
 /// and tuple components. An elided origin spells none.
 _spelled_origin_names_into :: (fn(ty : &TypeValue, out : &mut ArrayList(String), depth : u32) -> unit)({
-  if(depth > u32(16), {
+  if(depth > TYPE_WALK_MAX_DEPTH, {
     return(());
   });
   match(
@@ -1619,8 +1619,8 @@ _any_carries_origin :: (fn(ts : &SharedList(TypeValue), seen : &mut ArrayList(St
   false
 });
 _carries_origin_inner :: (fn(ty : &TypeValue, seen : &mut ArrayList(String), depth : u32) -> bool)({
-  if(depth > u32(24), {
-    return(false);
+  if(depth > TYPE_WALK_MAX_DEPTH, {
+    return(true);
   });
   match(
     ty,
@@ -1698,7 +1698,7 @@ _carries_origin_inner :: (fn(ty : &TypeValue, seen : &mut ArrayList(String), dep
 /// two instances, two C types for one Yo type
 /// (issues/fixed/2026-11-26-a-recursive-structs-self-field-type-is-a-second-instance-when-the-struct-holds-a-static-reference.md).
 _static_origin_marks :: (fn(ty_in : &TypeValue, out : &mut String, seen : &mut ArrayList(TypeValue), depth : u32) -> unit)({
-  if(depth > u32(24), {
+  if(depth > TYPE_WALK_MAX_DEPTH, {
     return(());
   });
   ty := resolve_enum_shell(resolve_struct_shell(ty_in));
@@ -1776,8 +1776,8 @@ type_spells_checked_static :: (fn(ty : &TypeValue) -> bool)({
   _checked_static_inner(ty, &mut seen, u32(0))
 });
 _checked_static_inner :: (fn(ty : &TypeValue, seen : &mut ArrayList(String), depth : u32) -> bool)({
-  if(depth > u32(24), {
-    return(false);
+  if(depth > TYPE_WALK_MAX_DEPTH, {
+    return(true);
   });
   match(
     ty,
@@ -1856,7 +1856,7 @@ _checked_static_list :: (fn(ts : &SharedList(TypeValue), seen : &mut ArrayList(S
 /// fields are its arguments' fate: one definition, one id), and unshared
 /// shapes keep `a` (the caller's compatibility check decided those).
 join_static_bit :: (fn(a : &TypeValue, b : &TypeValue, depth : u32) -> TypeValue)({
-  if(depth > u32(16), {
+  if(depth > TYPE_WALK_MAX_DEPTH, {
     return(a.clone());
   });
   match(
@@ -2123,8 +2123,8 @@ _n2c_open_container :: (
   )
 );
 _origin_beyond_n2b_inner :: (fn(ty : &TypeValue, seen : &mut ArrayList(String), depth : u32) -> bool)({
-  if(depth > u32(24), {
-    return(false);
+  if(depth > TYPE_WALK_MAX_DEPTH, {
+    return(true);
   });
   match(
     ty,
@@ -2229,7 +2229,7 @@ _unsafe_cell_payload_types_list :: (fn(ts : &SharedList(TypeValue), out : &mut A
   });
 });
 _unsafe_cell_payload_types_inner :: (fn(ty : &TypeValue, out : &mut ArrayList(TypeValue), seen : &mut ArrayList(String), depth : u32, ensures(out.len() >= old(out.len()))) -> unit)({
-  if(depth > u32(24), {
+  if(depth > TYPE_WALK_MAX_DEPTH, {
     return(());
   });
   match(
@@ -2289,11 +2289,11 @@ _holds_unsafe_cell_inner :: (
     inline_only : bool,
     seen : &mut ArrayList(String),
     depth : u32,
-    ensures((depth <= u32(24)) || !r)
+    ensures((depth <= TYPE_WALK_MAX_DEPTH) || r)
   ) -> (r : bool)
 )({
-  if(depth > u32(24), {
-    return(false);
+  if(depth > TYPE_WALK_MAX_DEPTH, {
+    return(true);
   });
   match(
     ty,
@@ -2640,8 +2640,8 @@ _any_holds_dyn_by_value :: (fn(fields : &ArrayList(TypeValue), depth : u32) -> b
   false
 });
 _holds_dyn_by_value_inner :: (fn(ty_in : &TypeValue, depth : u32) -> bool)({
-  if(depth > u32(8), {
-    return(false);
+  if(depth > TYPE_WALK_MAX_DEPTH, {
+    return(true);
   });
   ty := resolve_enum_shell(resolve_struct_shell(ty_in));
   match(
@@ -2755,9 +2755,6 @@ _TypeWalk :: struct(path : ArrayList(_TypeWalkFrame), memo : ArrayList(_ReprMemo
 _TypeWalkFrame :: struct(ty : TypeValue, outer_cut : bool);
 derive(_TypeWalkFrame, Clone);
 _TYPE_WALK_TRACK_DEPTH :: u32(8);
-/// A stack backstop, not an answer cap: no well-formed type nests this deep
-/// without a cycle, which `_TypeWalk.path` catches first.
-_TYPE_WALK_MAX_DEPTH :: u32(1024);
 _type_walk_new :: (fn() -> _TypeWalk)(
   _TypeWalk(path : ArrayList(_TypeWalkFrame).new(), memo : ArrayList(_ReprMemoEntry).new(), cut : false)
 );
@@ -2816,7 +2813,7 @@ _type_walk_leave :: (fn(w : &mut _TypeWalk, ty : &TypeValue, depth : u32, answer
 _type_is_move_only_inner :: (fn(ty_in : &TypeValue, w : &mut _TypeWalk, depth : u32) -> bool)({
   ty := resolve_enum_shell(resolve_struct_shell(ty_in));
   cond(
-    (depth > _TYPE_WALK_MAX_DEPTH) => {
+    (depth > TYPE_WALK_MAX_DEPTH) => {
       w.cut = true;
       false
     },
@@ -3055,7 +3052,7 @@ _any_holds_counted_handle :: (fn(parts : &ArrayList(TypeValue), w : &mut _TypeWa
 _holds_counted_handle_inner :: (fn(ty_in : &TypeValue, w : &mut _TypeWalk, depth : u32) -> bool)({
   ty := resolve_enum_shell(resolve_struct_shell(&t_refine_inner(ty_in)));
   cond(
-    (depth > _TYPE_WALK_MAX_DEPTH) => {
+    (depth > TYPE_WALK_MAX_DEPTH) => {
       w.cut = true;
       false
     },
@@ -3120,7 +3117,7 @@ _move_only_reason_inner :: (fn(ty_in : &TypeValue, depth : u32) -> Option(String
   if(_dyn_is_move_only(&ty), {
     return(Option(String).Some(`\`${type_to_string(&ty)}\` owns its payload uniquely, and a \`Dyn\` copies only when \`Clone\` is in its trait list`));
   });
-  if((depth > _TYPE_WALK_MAX_DEPTH) || is_rc_type(&ty), {
+  if((depth > TYPE_WALK_MAX_DEPTH) || is_rc_type(&ty), {
     return(Option(String).None);
   });
   tn := _nominal_move_only_trait(&ty);
@@ -3229,7 +3226,7 @@ _type_needs_drop_inner :: (fn(ty_in : &TypeValue, w : &mut _TypeWalk, depth : u3
   // recursive descent the resolution re-opens.
   ty := resolve_enum_shell(resolve_struct_shell(ty_in));
   cond(
-    (depth > _TYPE_WALK_MAX_DEPTH) => {
+    (depth > TYPE_WALK_MAX_DEPTH) => {
       w.cut = true;
       false
     },
@@ -3497,7 +3494,7 @@ _any_reaches_non_atomic_cell :: (fn(fields : &ArrayList(TypeValue), w : &mut _Ty
 });
 _reaches_non_atomic_cell_inner :: (fn(ty_in : &TypeValue, w : &mut _TypeWalk, depth : u32) -> bool)({
   ty := resolve_enum_shell(resolve_struct_shell(ty_in));
-  if(depth > _TYPE_WALK_MAX_DEPTH, {
+  if(depth > TYPE_WALK_MAX_DEPTH, {
     w.cut = true;
     return(false);
   });

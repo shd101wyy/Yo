@@ -1,13 +1,15 @@
 # What to take from Effect: adoption candidates checked against the tree
 
+> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** FX1 and FX6 step 1 landed. FX6 step 2 is [`AGENT_ONLY_POSITION`](AGENT_ONLY_POSITION.md) SG-1 and is not built. FX2 to FX5 and FX7 to FX12 are not built: FX2's v0.2.85 slot passed, and FX7's precondition (COROUTINES C-4) has shipped. The S2 found while probing is still open: `issues/2026-12-03-a-binder-under-the-future-result-of-a-closure-parameter-stays-abstract.md` (it blocks `retry` and `map_concurrent`). §4's rows that name `derive_rule` are void (RM-3).
+
 **Status:** BACKLOG — research (Fable, 2026-12-03). **FX1 and FX6 adopted by the maintainer 2026-12-09** (Q1 and Q7 as recommended). FX1's form was re-decided by [VERDICTS-103](../verdicts/VERDICTS-103.md): the written one-statement `impl` and a complete E0935 line, no `derive` (FX1-a in v0.2.87; FX1-b in two halves: the blanket `AnyError` impl landed in v0.2.89 beside the six per-enum ones, which were deleted in v0.2.90 on the v0.2.89 seed that carries the witness-member fix; FX1 is done). FX6 step 1 lands in v0.2.87; FX6 step 2 (the `yo effects` ambient report) is scheduled after v0.3.0. Every other item is undecided. Related: [`COMPOSABLE_EFFECTS`](COMPOSABLE_EFFECTS.md) (research, 2026-12-18) asks the wider question, whether Effect's composition of `E` and `R` can be had in Yo. Its error channel was decided on 2026-12-18 as §5 here has it, a declared enum and no union type; it revises §5's `R`-channel row if the rest is adopted.
 
 Written at the maintainer's request for an audit of [Effect](https://effect.website)
 (Effect-TS), the TypeScript library for typed effects. It is the Effect member
 of the candidate catalogues
-([`RUST_ADOPTION_CANDIDATES.md`](RUST_ADOPTION_CANDIDATES.md),
-[`ZIG_ADOPTION_CANDIDATES.md`](ZIG_ADOPTION_CANDIDATES.md),
-[`JAI_ADOPTION_CANDIDATES.md`](JAI_ADOPTION_CANDIDATES.md),
+([`RUST_ADOPTION_CANDIDATES.md`](../archive/RUST_ADOPTION_CANDIDATES.md),
+[`ZIG_ADOPTION_CANDIDATES.md`](../archive/ZIG_ADOPTION_CANDIDATES.md),
+[`JAI_ADOPTION_CANDIDATES.md`](../archive/JAI_ADOPTION_CANDIDATES.md),
 [`KOTLIN_ADOPTION_CANDIDATES.md`](KOTLIN_ADOPTION_CANDIDATES.md)), with the
 same filter (§0 of the Rust document) and the same discipline: each candidate
 ends with a verdict and with what would decide it, and the catalogue is
@@ -38,8 +40,8 @@ the adopting PR must.
 
 Examples are written in the spelling of v0.2.86: one-argument `io.await(f)`
 and `Future(T)` (E-6), failures as `Result` (E-3). A `gen` or `coro` example
-uses the syntax of [`GENERATORS`](GENERATORS.md) and
-[`COROUTINES`](COROUTINES.md) exactly, is tagged with the PR that makes it
+uses the syntax of [`GENERATORS`](../reference/GENERATORS.md) and
+[`COROUTINES`](../reference/COROUTINES.md) exactly, is tagged with the PR that makes it
 compile (G-1 in v0.2.87, C-1 in v0.2.89), and says what ships without it.
 
 ## 0. The verdict

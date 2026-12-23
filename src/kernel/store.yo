@@ -1,0 +1,529 @@
+//! The proof kernel's store: one arena each for byte strings, big naturals,
+//! names, universe levels, lists of ids, free variables and terms.
+//!
+//! Every node except a free variable is hash-consed: building a node that
+//! exists returns the id it has. So two terms are structurally equal exactly
+//! when their ids are, with binder names and binder infos left out of the
+//! comparison, as Lean's own `Expr` equality leaves them out.
+//!
+//! The arenas are stacks. `mark` before a declaration is checked and `release`
+//! after it drop everything the check built; an id taken in between must not
+//! be used after the release.
+{ ArrayList } :: import("std/collections/array-list");
+{ BigNat } :: import("std/big-nat");
+{ DefaultHasher } :: import("std/hash");
+{ NONE, mix, Chains } :: import("./tables.yo");
+/// A slice of a pool.
+Span :: struct(off : u32, len : u32);
+derive(Span, Copy, Clone);
+/// A name: the anonymous one, or a prefix and a component.
+Name :: struct(
+  prefix : u32,
+  /// Whether `part` is a number (an entry of the name-number pool) or a byte
+  /// string's id.
+  is_num : bool,
+  part : u32
+);
+derive(Name, Copy, Clone);
+/// Kinds of level.
+L_ZERO :: u8(0);
+L_SUCC :: u8(1);
+L_MAX :: u8(2);
+L_IMAX :: u8(3);
+L_PARAM :: u8(4);
+/// A universe level. `a` is a level, or the name of a parameter.
+/// `size` counts the nodes of the level written out as a tree, up to 2^32 - 1.
+Level :: struct(kind : u8, has_param : bool, a : u32, b : u32, depth : u32, size : u32);
+derive(Level, Copy, Clone);
+/// What `level_raw` works out from the children of a level.
+_LevelInfo :: struct(has_param : bool, depth : u32, size : u32);
+/// Kinds of term.
+T_BVAR :: u8(0); // a: index
+T_FVAR :: u8(1); // a: free variable
+T_SORT :: u8(2); // a: level
+T_CONST :: u8(3); // a: name, b: level list
+T_APP :: u8(4); // a: function, b: argument
+T_LAM :: u8(5); // a: domain, b: body, d: binder name
+T_PI :: u8(6); // a: domain, b: body, d: binder name
+T_LET :: u8(7); // a: type, b: value, c: body, d: binder name
+T_PROJ :: u8(8); // a: structure name, b: field index, c: structure
+T_NAT :: u8(9); // a: low word, b: high word
+T_BIGNAT :: u8(10); // a: big natural, never below 2^64
+T_STR :: u8(11); // a: byte string (valid UTF-8)
+T_BYTES :: u8(12); // a: byte string
+/// A term. `lbr` is one more than the largest loose bound variable, or 0, and
+/// `depth` the longest path from the node to a leaf, which bounds the recursion of
+/// every walk over the term.
+Term :: struct(kind : u8, has_fvar : bool, has_param : bool, info : u8, lbr : u32, depth : u32, a : u32, b : u32, c : u32, d : u32);
+derive(Term, Copy, Clone);
+/// A free variable: a binder that has been entered. `value` is `NONE` unless
+/// the binder is a `let`.
+FVar :: struct(name : u32, info : u8, ty : u32, value : u32);
+derive(FVar, Copy, Clone);
+/// The sizes of the arenas at one moment.
+Mark :: struct(
+  bytes : usize,
+  spans : usize,
+  nats : usize,
+  digits : usize,
+  nums : usize,
+  names : usize,
+  levels : usize,
+  list_pool : usize,
+  lists : usize,
+  fvars : usize,
+  terms : usize
+);
+derive(Mark, Copy, Clone);
+/// The anonymous name, the level zero and the empty list: the first
+/// entry of its arena each.
+ANONYMOUS :: u32(0);
+ZERO :: u32(0);
+EMPTY :: u32(0);
+Store :: struct(
+  _bytes : ArrayList(u8),
+  _spans : ArrayList(Span),
+  _span_ix : Chains,
+  _nats : ArrayList(BigNat),
+  _digits : usize, // the 32-bit digits in `_nats`
+  _nat_ix : Chains,
+  _nums : ArrayList(u64),
+  _names : ArrayList(Name),
+  _name_ix : Chains,
+  _levels : ArrayList(Level),
+  _level_ix : Chains,
+  _list_pool : ArrayList(u32),
+  _lists : ArrayList(Span),
+  _list_ix : Chains,
+  _fvars : ArrayList(FVar),
+  _terms : ArrayList(Term),
+  _term_ix : Chains
+);
+/// The hash of a byte string.
+_hash_bytes :: (fn(s : &ArrayList(u8), ensures((s.len() > usize(0)) || (r == u32(2166136261)))) -> (r : u32))({
+  (mut(h) : u32) = u32(2166136261);
+  for(s, b => {
+    h = (h ^ u32(b.*)).wrapping_mul(u32(16777619));
+  });
+  h
+});
+_max :: (fn(a : u32, b : u32, ensures((r >= a) && (r >= b))) -> (r : u32))(if(a >= b, a, b));
+/// The loose range under one binder.
+_under :: (fn(r0 : u32, ensures(r <= r0)) -> (r : u32))(if(r0 == u32(0), u32(0), r0 - u32(1)));
+impl(
+  Store,
+  new : (fn(ensures((r._names.len() == usize(1)) && (r._levels.len() == usize(1)) && (r._lists.len() == usize(1)))) -> (r : Self))({
+    mut(s) := Self(
+      _bytes : ArrayList(u8).new(),
+      _spans : ArrayList(Span).new(),
+      _span_ix : Chains.new(),
+      _nats : ArrayList(BigNat).new(),
+      _digits : usize(0),
+      _nat_ix : Chains.new(),
+      _nums : ArrayList(u64).new(),
+      _names : ArrayList(Name).new(),
+      _name_ix : Chains.new(),
+      _levels : ArrayList(Level).new(),
+      _level_ix : Chains.new(),
+      _list_pool : ArrayList(u32).new(),
+      _lists : ArrayList(Span).new(),
+      _list_ix : Chains.new(),
+      _fvars : ArrayList(FVar).new(),
+      _terms : ArrayList(Term).new(),
+      _term_ix : Chains.new()
+    );
+    s._names.push(Name(prefix : NONE, is_num : false, part : NONE));
+    s._name_ix.add(u32(0));
+    s._levels.push(Level(kind : L_ZERO, has_param : false, a : NONE, b : NONE, depth : u32(0), size : u32(1)));
+    s._level_ix.add(u32(0));
+    s._lists.push(Span(off : u32(0), len : u32(0)));
+    s._list_ix.add(u32(0));
+    s
+  }),
+  mark : (fn(self : &Self, ensures(r.terms == self._terms.len())) -> (r : Mark))(
+    Mark(
+      bytes : self._bytes.len(),
+      spans : self._spans.len(),
+      nats : self._nats.len(),
+      digits : self._digits,
+      nums : self._nums.len(),
+      names : self._names.len(),
+      levels : self._levels.len(),
+      list_pool : self._list_pool.len(),
+      lists : self._lists.len(),
+      fvars : self._fvars.len(),
+      terms : self._terms.len()
+    )
+  ),
+  /// Drops every node built since `m` was taken.
+  release : (fn(self : &mut Self, m : Mark, ensures((self._terms.len() <= m.terms) && (self._names.len() <= m.names))) -> unit)({
+    self._bytes.truncate(m.bytes);
+    self._spans.truncate(m.spans);
+    self._span_ix.truncate(m.spans);
+    if(self._nats.len() > m.nats, {
+      self._digits = m.digits;
+    });
+    self._nats.truncate(m.nats);
+    self._nat_ix.truncate(m.nats);
+    self._nums.truncate(m.nums);
+    self._names.truncate(m.names);
+    self._name_ix.truncate(m.names);
+    self._levels.truncate(m.levels);
+    self._level_ix.truncate(m.levels);
+    self._list_pool.truncate(m.list_pool);
+    self._lists.truncate(m.lists);
+    self._list_ix.truncate(m.lists);
+    self._fvars.truncate(m.fvars);
+    self._terms.truncate(m.terms);
+    self._term_ix.truncate(m.terms);
+  }),
+  /// How many terms the store holds.
+  term_count : (fn(self : &Self, ensures(r == self._terms.len())) -> (r : usize))(self._term_ix.len()),
+  /// The memory the store holds, counted in terms: a term with its place in the
+  /// table is some 40 bytes, and so are eight digits of a big natural.
+  size : (fn(self : &Self, ensures(r >= self._terms.len())) -> (r : usize))(self._terms.len() + (self._digits / usize(8))),
+  // ── Byte strings ────────────────────────────────────────────────────────
+  /// The id of the byte string `s`.
+  bytes : (fn(self : &mut Self, s : &ArrayList(u8), ensures(usize(r) < self._spans.len())) -> (r : u32))({
+    h := _hash_bytes(s);
+    (mut(i) : u32) = self._span_ix.first(h);
+    while(i != NONE, i = self._span_ix.next(i), {
+      if((self._span_ix.hash(i) == h) && self._bytes_are(i, s), {
+        return(i);
+      });
+    });
+    off := self._bytes.len();
+    if((off + s.len()) >= usize(NONE), {
+      __yo_panic("kernel: the byte pool is full");
+    });
+    for(s, b => {
+      self._bytes.push(b.*);
+    });
+    self._spans.push(Span(off : u32(off), len : u32(s.len())));
+    self._span_ix.add(h)
+  }),
+  _bytes_are : (fn(self : &Self, i : u32, s : &ArrayList(u8), ensures(!r || (usize(self._spans(usize(i)).len) == s.len()))) -> (r : bool))({
+    sp := self._spans(usize(i));
+    if(usize(sp.len) != s.len(), {
+      return(false);
+    });
+    (mut(k) : usize) = usize(0);
+    while(k < s.len(), k = (k + usize(1)), {
+      if(self._bytes(usize(sp.off) + k) != s(k), {
+        return(false);
+      });
+    });
+    true
+  }),
+  /// The length of byte string `i`.
+  bytes_len : (fn(self : &Self, i : u32, ensures(r <= self._bytes.len())) -> (r : usize))(usize(self._spans(usize(i)).len)),
+  /// Byte `k` of byte string `i`.
+  byte_at : (fn(self : &Self, i : u32, k : usize, requires(k < self.bytes_len(i)), ensures((r == u8(0)) || (self._bytes.len() > k))) -> (r : u8))(
+    self._bytes(usize(self._spans(usize(i)).off) + k)
+  ),
+  // ── Names ───────────────────────────────────────────────────────────────
+  name : (fn(self : &Self, i : u32, ensures((r.prefix == NONE) || (r.prefix < i))) -> (r : Name))(self._names(usize(i))),
+  name_count : (fn(self : &Self, ensures(r >= usize(1))) -> (r : usize))(self._names.len()),
+  /// The number a numeric component stands for.
+  name_num : (fn(self : &Self, part : u32, ensures(r == self._nums(usize(part)))) -> (r : u64))(self._nums(usize(part))),
+  /// The name `prefix.s`.
+  name_str : (fn(self : &mut Self, prefix : u32, s : &ArrayList(u8), ensures(usize(r) < self._names.len())) -> (r : u32))({
+    p := self.bytes(s);
+    h := mix(mix(prefix, u32(1)), p);
+    (mut(i) : u32) = self._name_ix.first(h);
+    while(i != NONE, i = self._name_ix.next(i), {
+      n := self._names(usize(i));
+      if((n.prefix == prefix) && !n.is_num && (n.part == p), {
+        return(i);
+      });
+    });
+    self._names.push(Name(prefix : prefix, is_num : false, part : p));
+    self._name_ix.add(h)
+  }),
+  /// The name `prefix.k` with a numeric component.
+  name_of_num : (fn(self : &mut Self, prefix : u32, k : u64, ensures(usize(r) < self._names.len())) -> (r : u32))({
+    h := mix(mix(prefix, u32(2)), mix(u32(k & u64(4294967295)), u32(k >> u32(32))));
+    (mut(i) : u32) = self._name_ix.first(h);
+    while(i != NONE, i = self._name_ix.next(i), {
+      n := self._names(usize(i));
+      if((n.prefix == prefix) && n.is_num && (self._nums(usize(n.part)) == k), {
+        return(i);
+      });
+    });
+    self._nums.push(k);
+    self._names.push(Name(prefix : prefix, is_num : true, part : u32(self._nums.len() - usize(1))));
+    self._name_ix.add(h)
+  }),
+  /// The name `prefix.s` for a string known when the kernel is compiled.
+  name_lit : (fn(self : &mut Self, prefix : u32, s : &str, ensures(usize(r) < self._names.len())) -> (r : u32))({
+    mut(b) := ArrayList(u8).new();
+    b.extend_from_slice(s.as_bytes());
+    self.name_str(prefix, &b)
+  }),
+  // ── Levels ──────────────────────────────────────────────────────────────
+  level : (fn(self : &Self, i : u32, ensures((r.kind == L_ZERO) || (r.kind == L_PARAM) || (r.a < i))) -> (r : Level))(self._levels(usize(i))),
+  level_count : (fn(self : &Self, ensures(r >= usize(1))) -> (r : usize))(self._levels.len()),
+  /// The level node with exactly these fields: no simplification.
+  level_raw : (fn(self : &mut Self, kind : u8, a : u32, b : u32, ensures(usize(r) < self._levels.len())) -> (r : u32))({
+    if(kind == L_ZERO, {
+      return(ZERO);
+    });
+    h := mix(mix(u32(kind), a), b);
+    (mut(i) : u32) = self._level_ix.first(h);
+    while(i != NONE, i = self._level_ix.next(i), {
+      n := self._levels(usize(i));
+      if((n.kind == kind) && (n.a == a) && (n.b == b), {
+        return(i);
+      });
+    });
+    info := cond(
+      (kind == L_PARAM) => _LevelInfo(has_param : true, depth : u32(0), size : u32(1)),
+      (kind == L_SUCC) => {
+        x := self._levels(usize(a));
+        _LevelInfo(has_param : x.has_param, depth : (x.depth + u32(1)), size : x.size.saturating_add(u32(1)))
+      },
+      true => {
+        x := self._levels(usize(a));
+        y := self._levels(usize(b));
+        _LevelInfo(
+          has_param : (x.has_param || y.has_param),
+          depth : (_max(x.depth, y.depth) + u32(1)),
+          size : x.size.saturating_add(y.size).saturating_add(u32(1))
+        )
+      }
+    );
+    self._levels.push(Level(kind : kind, has_param : info.has_param, a : a, b : b, depth : info.depth, size : info.size));
+    self._level_ix.add(h)
+  }),
+  level_param : (fn(self : &mut Self, name : u32, ensures(self._levels(usize(r)).kind == L_PARAM)) -> (r : u32))(self.level_raw(L_PARAM, name, NONE)),
+  level_succ : (fn(self : &mut Self, a : u32, ensures(self._levels(usize(r)).a == a)) -> (r : u32))(self.level_raw(L_SUCC, a, NONE)),
+  // ── Lists ───────────────────────────────────────────────────────────────
+  /// The id of the list `ls`, of levels or of names.
+  list : (fn(self : &mut Self, ls : &ArrayList(u32), ensures(usize(r) < self._lists.len())) -> (r : u32))({
+    if(ls.is_empty(), {
+      return(EMPTY);
+    });
+    (mut(h) : u32) = u32(ls.len());
+    for(ls, l => {
+      h = mix(h, l.*);
+    });
+    (mut(i) : u32) = self._list_ix.first(h);
+    while(i != NONE, i = self._list_ix.next(i), {
+      if(self._list_is(i, ls), {
+        return(i);
+      });
+    });
+    off := self._list_pool.len();
+    for(ls, l => {
+      self._list_pool.push(l.*);
+    });
+    self._lists.push(Span(off : u32(off), len : u32(ls.len())));
+    self._list_ix.add(h)
+  }),
+  _list_is : (fn(self : &Self, i : u32, ls : &ArrayList(u32), ensures(!r || (usize(self._lists(usize(i)).len) == ls.len()))) -> (r : bool))({
+    sp := self._lists(usize(i));
+    if(usize(sp.len) != ls.len(), {
+      return(false);
+    });
+    (mut(k) : usize) = usize(0);
+    while(k < ls.len(), k = (k + usize(1)), {
+      if(self._list_pool(usize(sp.off) + k) != ls(k), {
+        return(false);
+      });
+    });
+    true
+  }),
+  /// The list of the one id `x`.
+  list1 : (fn(self : &mut Self, x : u32, ensures(self.list_len(r) == usize(1))) -> (r : u32))({
+    xs := ArrayList(u32).from([x,]);
+    self.list(&xs)
+  }),
+  /// Whether `x` is in the list `i`.
+  list_has : (fn(self : &Self, i : u32, x : u32, ensures(!r || (i != EMPTY))) -> (r : bool))({
+    (mut(k) : usize) = usize(0);
+    while(k < self.list_len(i), k = (k + usize(1)), {
+      if(self.list_at(i, k) == x, {
+        return(true);
+      });
+    });
+    false
+  }),
+  list_len : (fn(self : &Self, i : u32, ensures((i != EMPTY) || (r == usize(0)))) -> (r : usize))(usize(self._lists(usize(i)).len)),
+  list_at : (fn(self : &Self, i : u32, k : usize, requires(k < self.list_len(i)), ensures(r == self._list_pool(usize(self._lists(usize(i)).off) + k))) -> (r : u32))(
+    self._list_pool(usize(self._lists(usize(i)).off) + k)
+  ),
+  // ── Free variables ──────────────────────────────────────────────────────
+  /// A new free variable, as a term. No two calls return the same one.
+  fvar : (fn(self : &mut Self, name : u32, info : u8, ty : u32, value : u32, ensures(self._terms(usize(r)).kind == T_FVAR)) -> (r : u32))({
+    self._fvars.push(FVar(name : name, info : info, ty : ty, value : value));
+    self._term(T_FVAR, u8(0), true, false, u32(0), u32(0), u32(self._fvars.len() - usize(1)), NONE, NONE, NONE)
+  }),
+  /// The free variable that term `t` is.
+  fvar_of : (fn(self : &Self, t : u32, requires(self._terms(usize(t)).kind == T_FVAR), ensures(usize(r.ty) < self._terms.len())) -> (r : FVar))(
+    self._fvars(usize(self._terms(usize(t)).a))
+  ),
+  // ── Terms ───────────────────────────────────────────────────────────────
+  term : (fn(self : &Self, i : u32, ensures(r.kind <= T_BYTES)) -> (r : Term))(self._terms(usize(i))),
+  _term : (
+    fn(
+      self : &mut Self,
+      kind : u8,
+      info : u8,
+      has_fvar : bool,
+      has_param : bool,
+      lbr : u32,
+      depth : u32,
+      a : u32,
+      b : u32,
+      c : u32,
+      d : u32,
+      ensures((self._terms(usize(r)).kind == kind) && (self._terms(usize(r)).lbr == lbr))
+    ) -> (r : u32)
+  )({
+    h := mix(mix(u32(kind), a), mix(b, c));
+    (mut(i) : u32) = self._term_ix.first(h);
+    while(i != NONE, i = self._term_ix.next(i), {
+      if(self._term_ix.hash(i) == h, {
+        n := self._terms(usize(i));
+        if((n.kind == kind) && (n.a == a) && (n.b == b) && (n.c == c), {
+          return(i);
+        });
+      });
+    });
+    self._terms.push(Term(kind : kind, has_fvar : has_fvar, has_param : has_param, info : info, lbr : lbr, depth : depth, a : a, b : b, c : c, d : d));
+    self._term_ix.add(h)
+  }),
+  /// The bound variable `k`; `k` is below 2^32 - 2.
+  bvar : (fn(self : &mut Self, k : u32, requires(k < u32(4294967294)), ensures(self._terms(usize(r)).lbr == (k + u32(1)))) -> (r : u32))(
+    self._term(T_BVAR, u8(0), false, false, k + u32(1), u32(0), k, NONE, NONE, NONE)
+  ),
+  sort : (fn(self : &mut Self, l : u32, ensures(self._terms(usize(r)).a == l)) -> (r : u32))(
+    self._term(T_SORT, u8(0), false, self._levels(usize(l)).has_param, u32(0), u32(0), l, NONE, NONE, NONE)
+  ),
+  /// The constant `name` at the levels of the list `ls`.
+  constant : (fn(self : &mut Self, name : u32, ls : u32, ensures(self._terms(usize(r)).a == name)) -> (r : u32))({
+    (mut(hp) : bool) = false;
+    (mut(k) : usize) = usize(0);
+    while(k < self.list_len(ls), k = (k + usize(1)), {
+      hp = (hp || self._levels(usize(self.list_at(ls, k))).has_param);
+    });
+    self._term(T_CONST, u8(0), false, hp, u32(0), u32(0), name, ls, NONE, NONE)
+  }),
+  app : (fn(self : &mut Self, f : u32, x : u32, ensures(self._terms(usize(r)).b == x)) -> (r : u32))({
+    p := self._terms(usize(f));
+    q := self._terms(usize(x));
+    self._term(T_APP, u8(0), p.has_fvar || q.has_fvar, p.has_param || q.has_param, _max(p.lbr, q.lbr), _max(p.depth, q.depth) + u32(1), f, x, NONE, NONE)
+  }),
+  _binder : (fn(self : &mut Self, kind : u8, name : u32, info : u8, ty : u32, body : u32, ensures(self._terms(usize(r)).kind == kind)) -> (r : u32))({
+    p := self._terms(usize(ty));
+    q := self._terms(usize(body));
+    self._term(kind, info, p.has_fvar || q.has_fvar, p.has_param || q.has_param, _max(p.lbr, _under(q.lbr)), _max(p.depth, q.depth) + u32(1), ty, body, NONE, name)
+  }),
+  lam : (fn(self : &mut Self, name : u32, info : u8, ty : u32, body : u32, ensures(self._terms(usize(r)).kind == T_LAM)) -> (r : u32))(
+    self._binder(T_LAM, name, info, ty, body)
+  ),
+  pi : (fn(self : &mut Self, name : u32, info : u8, ty : u32, body : u32, ensures(self._terms(usize(r)).kind == T_PI)) -> (r : u32))(
+    self._binder(T_PI, name, info, ty, body)
+  ),
+  let_ : (fn(self : &mut Self, name : u32, ty : u32, value : u32, body : u32, ensures(self._terms(usize(r)).kind == T_LET)) -> (r : u32))({
+    p := self._terms(usize(ty));
+    q := self._terms(usize(value));
+    b := self._terms(usize(body));
+    self._term(
+      T_LET,
+      u8(0),
+      p.has_fvar || q.has_fvar || b.has_fvar,
+      p.has_param || q.has_param || b.has_param,
+      _max(_max(p.lbr, q.lbr), _under(b.lbr)),
+      _max(_max(p.depth, q.depth), b.depth) + u32(1),
+      ty,
+      value,
+      body,
+      name
+    )
+  }),
+  proj : (fn(self : &mut Self, sname : u32, idx : u32, x : u32, ensures(self._terms(usize(r)).c == x)) -> (r : u32))({
+    p := self._terms(usize(x));
+    self._term(T_PROJ, u8(0), p.has_fvar, p.has_param, p.lbr, p.depth + u32(1), sname, idx, x, NONE)
+  }),
+  // ── Literals ────────────────────────────────────────────────────────────
+  /// The natural literal `n`.
+  nat_small : (fn(self : &mut Self, n : u64, ensures(self._terms(usize(r)).kind == T_NAT)) -> (r : u32))(
+    self._term(T_NAT, u8(0), false, false, u32(0), u32(0), u32(n & u64(4294967295)), u32(n >> u32(32)), NONE, NONE)
+  ),
+  /// The natural literal `n`: a word when it fits one, else a big natural.
+  nat : (fn(self : &mut Self, n : BigNat, ensures((self._terms(usize(r)).kind == T_NAT) || (self._terms(usize(r)).kind == T_BIGNAT))) -> (r : u32))({
+    if(n.bits() <= usize(64), {
+      return(self.nat_small(match(n.try_into(u64), .Ok(v) => v, .Err(_) => __yo_panic("kernel: a 64-bit natural fits a u64"))));
+    });
+    mut(hs) := DefaultHasher.new();
+    n.hash(&mut hs);
+    v := hs.finish();
+    h := mix(u32(v & u64(4294967295)), u32(v >> u32(32)));
+    (mut(i) : u32) = self._nat_ix.first(h);
+    while(i != NONE, i = self._nat_ix.next(i), {
+      if((self._nat_ix.hash(i) == h) && (self._nats(usize(i)) == n), {
+        return(self._term(T_BIGNAT, u8(0), false, false, u32(0), u32(0), i, NONE, NONE, NONE));
+      });
+    });
+    self._digits = (self._digits + (n.bits() / usize(32)) + usize(1));
+    self._nats.push(n);
+    j := self._nat_ix.add(h);
+    self._term(T_BIGNAT, u8(0), false, false, u32(0), u32(0), j, NONE, NONE, NONE)
+  }),
+  /// Whether `t` is a natural literal.
+  is_nat : (fn(self : &Self, t : u32, ensures(!r || (self._terms(usize(t)).lbr == u32(0)))) -> (r : bool))({
+    k := self._terms(usize(t)).kind;
+    (k == T_NAT) || (k == T_BIGNAT)
+  }),
+  /// The value of the natural literal `t`.
+  nat_value : (fn(self : &Self, t : u32, requires(self.is_nat(t)), ensures((self._terms(usize(t)).kind == T_NAT) || (r.bits() > usize(64)))) -> (r : BigNat))({
+    n := self._terms(usize(t));
+    if(n.kind == T_NAT, BigNat.from(u64(n.a) | (u64(n.b) << u32(32))), self._nats(usize(n.a)).clone())
+  }),
+  /// The value of the natural literal `t` when it fits a `u64`.
+  nat_u64 : (fn(self : &Self, t : u32, ensures(r.is_none() || self.is_nat(t))) -> (r : Option(u64)))({
+    n := self._terms(usize(t));
+    cond(
+      (n.kind == T_NAT) => .Some(u64(n.a) | (u64(n.b) << u32(32))),
+      true => .None
+    )
+  }),
+  /// The string literal whose UTF-8 encoding is byte string `b`.
+  str_lit : (fn(self : &mut Self, b : u32, ensures(self._terms(usize(r)).a == b)) -> (r : u32))(
+    self._term(T_STR, u8(0), false, false, u32(0), u32(0), b, NONE, NONE, NONE)
+  ),
+  /// The byte-array literal of byte string `b`.
+  bytes_lit : (fn(self : &mut Self, b : u32, ensures(self._terms(usize(r)).a == b)) -> (r : u32))(
+    self._term(T_BYTES, u8(0), false, false, u32(0), u32(0), b, NONE, NONE, NONE)
+  )
+);
+export(
+  Name,
+  Level,
+  Term,
+  FVar,
+  Mark,
+  Store,
+  ANONYMOUS,
+  ZERO,
+  EMPTY,
+  L_ZERO,
+  L_SUCC,
+  L_MAX,
+  L_IMAX,
+  L_PARAM,
+  T_BVAR,
+  T_FVAR,
+  T_SORT,
+  T_CONST,
+  T_APP,
+  T_LAM,
+  T_PI,
+  T_LET,
+  T_PROJ,
+  T_NAT,
+  T_BIGNAT,
+  T_STR,
+  T_BYTES
+);

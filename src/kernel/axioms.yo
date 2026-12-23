@@ -1,0 +1,70 @@
+//! What the three axioms of Lean's own library state.
+//!
+//! A list of allowed axioms names them, and a name proves nothing: an export
+//! may call `False` `propext`. So the axioms everybody knows by name are
+//! compared with what they state in Lean, and with them the constants their
+//! statements are made of. `propext` over an `Iff` that needs no proof would
+//! equate all propositions.
+{ KernelError } :: import("./error.yo");
+{ NONE } :: import("./tables.yo");
+{ ANONYMOUS } :: import("./store.yo");
+{ subst_levels } :: import("./subst.yo");
+{ Header, C_INDUCTIVE, Q_TYPE, Q_MK } :: import("./env.yo");
+{ Checker } :: import("./check.yo");
+{ dotted, read_term } :: import("./native.yo");
+{ eq_is_equality, is_quot } :: import("./quot.yo");
+/// Whether `ty` with the universe parameters `params` is `text`, in which the
+/// one parameter, when `one` says there is one, is called `u`.
+_states :: (fn(ck : &mut Checker, ty : u32, params : u32, one : bool, text : &str, ensures(!r || (ck.st.list_len(params) == usize(1) == one))) -> (r : bool))({
+  if(ck.st.list_len(params) != if(one, usize(1), usize(0)), {
+    return(false);
+  });
+  (mut(t) : u32) = ty;
+  if(one, {
+    un := ck.st.name_lit(ANONYMOUS, "u");
+    u := ck.st.level_param(un);
+    us := ck.st.list1(u);
+    t = subst_levels(&mut ck.st, &mut ck.sc, ty, params, us);
+  });
+  t == read_term(ck, text)
+});
+/// Whether `name` is the inductive type of type `ty` whose one constructor has
+/// the type `ctor`.
+_is_inductive :: (fn(ck : &mut Checker, name : &str, one : bool, ty : &str, ctor : &str, ensures(!r || !ck.env.inductives.is_empty())) -> (r : bool))({
+  n := dotted(&mut ck.st, name);
+  i := ck.env.find(n);
+  if((i == NONE) || (ck.env.consts(usize(i)).kind != C_INDUCTIVE), {
+    return(false);
+  });
+  c := ck.env.consts(usize(i));
+  ctors := ck.env.inductives(usize(c.data)).ctors;
+  if(ck.st.list_len(ctors) != usize(1), {
+    return(false);
+  });
+  k := ck.env.consts(usize(ck.env.find(ck.st.list_at(ctors, usize(0)))));
+  _states(ck, c.ty, c.params, one, ty) && _states(ck, k.ty, k.params, one, ctor)
+});
+/// Whether the axiom `h` states what Lean's axiom of its name states, or
+/// `.None` when it has none of the three names.
+states_its_name :: (fn(ck : &mut Checker, h : Header, ensures(match(&r, .Some(b_out) => (!b_out.* || !ck.env.inductives.is_empty()), .None => true))) -> (r : Option(bool)))({
+  propext := ck.st.name_lit(ANONYMOUS, "propext");
+  choice := dotted(&mut ck.st, "Classical.choice");
+  sound := dotted(&mut ck.st, "Quot.sound");
+  cond(
+    (h.name == propext) => .Some(
+      eq_is_equality(ck) && _is_inductive(ck, "Iff", false, "(-> Prop (-> Prop Prop))", "(all a Prop (all b Prop (-> (-> a b) (-> (-> b a) (Iff a b)))))") && _states(ck, h.ty, h.params, false, "(all a Prop (all b Prop (-> (Iff a b) (Eq{1} Prop a b))))")
+    ),
+    (h.name == choice) => .Some(
+      _is_inductive(ck, "Nonempty", true, "(-> Sort{u} Prop)", "(all a Sort{u} (-> a (Nonempty{u} a)))") && _states(ck, h.ty, h.params, true, "(all a Sort{u} (-> (Nonempty{u} a) a))")
+    ),
+    (h.name == sound) => {
+      quot := ck.st.name_lit(ANONYMOUS, "Quot");
+      mk := ck.st.name_lit(quot, "mk");
+      .Some(
+        eq_is_equality(ck) && is_quot(&ck.*, quot, Q_TYPE) && is_quot(&ck.*, mk, Q_MK) && _states(ck, h.ty, h.params, true, "(all a Sort{u} (all r (-> a (-> a Prop)) (all x a (all y a (-> (r x y) (Eq{1|u} (Quot{u} a r) (Quot.mk{u} a r x) (Quot.mk{u} a r y)))))))")
+      )
+    },
+    true => .None
+  )
+});
+export(states_its_name);
