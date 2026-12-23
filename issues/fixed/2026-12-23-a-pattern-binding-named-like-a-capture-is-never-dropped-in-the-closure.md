@@ -2,7 +2,7 @@
 
 **Severity:** S2 — the value leaks and its `Drop` never runs. No diagnostic.
 
-**Status:** open. **Found:** 2026-12-23 by the `ir-decisions` lane, reading `is_deferred_drop_for_closure_capture`
+**Status:** fixed (v0.2.94). **Found:** 2026-12-23 by the `ir-decisions` lane, reading `is_deferred_drop_for_closure_capture`
 (`src/codegen/utils/index.yo` :2580) at `177afb9393`; run on `coord-logs/v93/s1/k2-b`.
 
 ## Reproducer
@@ -34,7 +34,8 @@ Prints `in 4`, `after`, `drop 3`. `drop 4` is missing; with the binding named `z
 In a closure body every scheduled drop whose target's **name** is in `current_closure_captures` is skipped as the
 closure's own. A pattern binding may shadow a captured name (a `:=` local may not), and its drop is skipped with it.
 
-## Fix direction
+## Fix
 
-Ask whether the target variable is the capture by its declaration site, as `is_capture_field_binding` does for an
-`io.async` body.
+`is_deferred_drop_for_closure_capture` also asks where the drop's target is declared: a variable declared inside the
+closure's body (a frame level above the closure's own) is not the capture, whatever its name. Test:
+`tests/pattern-binding-capture-name.test.yo`.
