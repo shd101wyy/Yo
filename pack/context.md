@@ -221,8 +221,9 @@ export(main);
   escape (E0912).
 - **Origins** are Yo's lifetimes, usually elided: `-> &(i32, s)` borrows
   only from parameter `s`; `generic(p : Origin)` declares one, and a struct
-  holding a reference takes `comptime(p) : Origin`. No reference may live in a
-  collection element, a heap cell, a global or another thread.
+  holding a reference takes `comptime(p) : Origin` (`H(_)` elides it). No
+  reference may live in a collection element, a heap cell, a global or another
+  thread.
 
 ```yo
 { assert } :: import("std/assert");

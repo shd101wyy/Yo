@@ -378,8 +378,9 @@ write the place again before the next. So a value that carries the argument's
 borrow may not be live across a `yield`: the parameter, the value of each
 `yield`, a reborrow, a struct that holds one, a temporary. The body reads what
 it needs before the `yield` and takes the next argument from the `yield`
-itself. `R` spells no origin: the elided one is fresh at each resume, so a value the
-body keeps across a `yield` is owned.
+itself. `R` names no origin: it is `&T`, or `H(_)` for a type `H` that holds a
+reference. The elided origin is fresh at each resume, so a value the body keeps
+across a `yield` is owned.
 
 ```yo
 World :: struct(tick : u64, load : i64);
