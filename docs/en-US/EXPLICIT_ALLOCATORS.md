@@ -1028,8 +1028,8 @@ export(main);
 
 ## The origin arena: `Arena`
 
-`std/heap/bump`'s `Arena` is Rust's `bumpalo` checked by the borrow checker
-(`plans/backlog/ZIG_STYLE_ALLOCATORS.md` §4). `alloc(v)` copies `v` into the
+`std/heap/bump`'s `Arena` is Rust's `bumpalo` checked by the borrow checker.
+`alloc(v)` copies `v` into the
 arena's current chunk and returns a `&mut(T, arena)`: a reference that borrows
 the arena. A `reset` while one is live is a compile error, not a panic, and so
 are a move or a drop of the arena and returning a reference past the frame
@@ -1091,11 +1091,9 @@ export(main);
   placed in an arena is `ArenaAllocator`'s job, whose misuse panics at run
   time.
 - **One thread.** The arena is not `Sync`; use one arena per thread.
-- **Known gaps** (open issues):
-  - Binding `t := arena.alloc(v)` in a function that takes the arena as
-    `&Arena` is E0951; use the result inline or allocate in the frame that
-    owns the arena
-    (`issues/2026-12-21-binding-an-arena-alloc-through-a-reference-parameter-is-e0951.md`).
+- **Known gap.** Binding `t := arena.alloc(v)` in a function that takes the
+  arena as `&Arena` is E0951; use the result inline or allocate in the frame
+  that owns the arena.
 
 ## Debugging: the leak report
 

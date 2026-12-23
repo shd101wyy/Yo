@@ -909,8 +909,8 @@ export(main);
 
 ## 起源 arena：`Arena`
 
-`std/heap/bump` 的 `Arena` 是由借用检查器检查的 Rust `bumpalo`
-（`plans/backlog/ZIG_STYLE_ALLOCATORS.md` §4）。`alloc(v)` 把 `v` 复制到 arena 当前的块中，
+`std/heap/bump` 的 `Arena` 是由借用检查器检查的 Rust `bumpalo`。
+`alloc(v)` 把 `v` 复制到 arena 当前的块中，
 返回一个 `&mut(T, arena)`：借用 arena 的引用。在它存活时调用 `reset` 是编译错误，而不是
 panic；移动或析构 arena、把引用返回到拥有 arena 的栈帧之外也一样。分配只接收 `&self`，
 所以多个引用可以同时存活：
@@ -963,10 +963,8 @@ export(main);
 - **不是 `Allocator`。** 没有 `allocator()`：把 `Box` 或容器放置在 arena 中是
   `ArenaAllocator` 的工作，它的误用在运行时 panic。
 - **单线程。** arena 不是 `Sync`；每个线程用一个 arena。
-- **已知缺口**（未关闭的 issue）：
-  - 在以 `&Arena` 接收 arena 的函数中绑定 `t := arena.alloc(v)` 是 E0951；请就地使用结果，
-    或在拥有 arena 的栈帧中分配
-    （`issues/2026-12-21-binding-an-arena-alloc-through-a-reference-parameter-is-e0951.md`）。
+- **已知缺口。** 在以 `&Arena` 接收 arena 的函数中绑定 `t := arena.alloc(v)` 是 E0951；
+  请就地使用结果，或在拥有 arena 的栈帧中分配。
 
 ## 调试：泄漏报告
 

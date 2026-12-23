@@ -217,7 +217,7 @@ A tuple is defined as a sequence of elements of different types, separated by co
 my_unit := (); // my_unit: unit.
 my_i32_tuple := 12; // my_i32_tuple: i32
 // Needs extra comma to make it a tuple
-my_i32_tuple := (12,); // my_i32_tuple: (i32;). Free type
+my_i32_tuple := (12,); // my_i32_tuple: (i32;)
 // NOTE the separator: tuple VALUES use commas, tuple TYPES use SEMICOLONS.
 (
   i32_tuple : (
@@ -233,12 +233,7 @@ a := mixed_tuple.0;
 b := mixed_tuple.1;
 c := mixed_tuple.2;
 
-// NOTE: a 1-element tuple TYPE still needs the separator, or it is just the
-// element type itself.
-MyTuple :: i32;
-// is equivalent to
-MyTuple :: i32;
-// to make it a 1-element tuple type:
+// NOTE: a 1-element tuple TYPE still needs the separator: `(i32)` is just `i32`.
 MyTuple :: (
   i32;
 );
@@ -282,7 +277,7 @@ list.push(i32(3));
 list.push(i32(4));
 
 // Copy of elements 1..3 (end-exclusive) — an independent ArrayList(i32)
-part := list(usize(1) .. usize(3)); // [2, 3]
+mut(part) := list(usize(1) .. usize(3)); // [2, 3]
 // End-inclusive variant
 part2 := list(usize(1) ..= usize(3)); // [2, 3, 4]
 // Mutating the copy does not affect the source
@@ -296,14 +291,15 @@ Arrays in Yo come with useful methods:
 
 #### Array.fill
 
-Create an array filled with a value:
+Create an array filled with a value. `fill` borrows the value, so a variable is
+lent (`&n`) and a literal is written bare. The result is a run-time value; the
+compile-time form is `comptime_fill`:
 
 ```yo
-// `fill` requires a COMPILE-TIME value argument (it is defined under
-// `where(T <: Comptime)` and takes a `comptime(val)`), but its RESULT is a
-// runtime value — bind it with `:=` (`::` is rejected: "Got runtime value").
 zeros := Array(i32, 10).fill(0); // [0,0,0,0,0,0,0,0,0,0]
-ones := Array(i32, 5).fill(1); // [1,1,1,1,1]
+n := i32(7);
+sevens := Array(i32, 5).fill(&n); // [7,7,7,7,7]
+ones :: Array(i32, 5).comptime_fill(1); // a compile-time array
 ```
 
 #### Array.len
@@ -350,12 +346,13 @@ arr := Array(i32, _)(1, 2, 3); // OK
 
 ### Array Assignment and Copying
 
-Arrays are value types and are copied on assignment:
+An array is a value. An array of `Copy` elements is copied on assignment; an
+array of any other elements is moved, and `.clone()` copies it:
 
 ```yo
 // Create arrays
 arr1 := [i32(1), i32(2), i32(3)];
-arr2 := arr1; // arr2 is a copy of arr1
+mut(arr2) := arr1; // arr2 is a copy of arr1
 // Modify arr2
 arr2(usize(0)) = i32(10);
 
@@ -402,7 +399,7 @@ Message :: enum(
   ChangeColor(r : i32, g : i32, b : i32)
 );
 
-m := Message.Write(String.from("hello"));
+mut(m) := Message.Write(String.from("hello"));
 m = Message.Move(i32(3), i32(4));
 m = Message.ChangeColor(i32(1), i32(2), i32(3));
 ```
@@ -425,7 +422,7 @@ Week :: enum(
 );
 
 day := Week.Wednesday;
-printf("%d", day); // 2
+println(`${i32(day)}`); // 2
 ```
 
 ## Union
@@ -585,23 +582,25 @@ mutators of `ArrayList`, `HashMap`, `HashSet`, `Deque`, `BTreeMap`,
 `BTreeSet`, `PriorityQueue`, `OrderedMap`, `HeaderMap` and `StringBuilder`
 (`push`, `pop`, `insert`, `remove`, `clear`, `sort`, `retain`, `write_str`, …,
 including `StringBuilder.to_string`, which detaches the buffer). Read-only
-methods (`len`, `get`, `contains`, `iter`, …) take `self : Self`.
+methods (`len`, `get`, `contains`, `iter`, …) take `self : &Self`.
 
 The collections are values: a copy is an explicit `.clone()`, and a write through a clone lands in the clone alone. The rules that follow:
 
 - **A helper that fills a list takes it `&mut`:** `fill :: (fn(out :
-  &mut ArrayList(i32)) -> unit)(...)`. A plain `out : ArrayList(i32)` parameter is
-  the callee's copy.
+  &mut ArrayList(i32)) -> unit)(...)`. A plain `out : ArrayList(i32)` parameter
+  takes the list away from the caller.
 - **An element of a collection is written through its place:**
-  `rows(i).push(x)`, `m(k).push(x)`, or `for(&mut xs, x => x.push(...))`. A
-  `match` binding (`.Some(l) => l.push(x)`) or a value `for` binding is a copy.
+  `rows(i).push(x)`, `m(k).push(x)`, `for(&mut xs, x => x.push(...))`, or
+  `match(rows.get_mut(i), .Some(l) => l.push(x), .None => ())`. A value `for`
+  consumes the collection and hands each element out.
 - **A list stored in a map or an `Option` field is taken out, changed and stored
   back:** `l := match(m.remove(k), .Some(v) => v, .None => ArrayList(T).new());
   l.push(x); m.insert(k, l);`, or `self.f.take()` followed by
   `self.f = .Some(l)`.
-- **A list two owners hold on purpose is an `Rc`:** `Rc(ArrayList(T))`, written
-  through `b.*.push(x)`. A closure or an `io.async` body captures by value, so a
-  closure that records into a list shares it this way (or returns the list).
+- **A list two owners write is an `Rc(RefCell(ArrayList(T)))`**, written through
+  `b.*.with_mut(l => l.push(x))`: an `Rc`'s payload alone is read-only (E0919).
+  A closure that records into a list its caller keeps borrows it with a
+  `{ &mut list }` capture.
 
 ### ArrayList
 
@@ -609,43 +608,40 @@ Dynamic array with automatic resizing.
 
 ```yo
 { ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
 
-// Create a new ArrayList
-mut(list) := ArrayList(i32).new();
+main :: (fn() -> unit)({
+  mut(list) := ArrayList(i32).new(); // An empty list
 
-// Push elements
-list.push(i32(42));
-list.push(i32(100));
-list.push(i32(200));
+  // Append
+  list.push(i32(42));
+  list.push(i32(100));
+  println(`${list.len()} of ${list.capacity()}`);
 
-printf("Length: %zu\n", list.len());
-printf("Capacity: %zu\n", list.capacity());
+  // Read an element: `get` lends it, `copied()` takes a copy
+  match(
+    list.get(usize(0)).copied(),
+    .Some(value) => println(`first: ${value}`),
+    .None => println("the list is empty")
+  );
 
-// Get elements by index
-first := list.get(usize(0)).copied();
-match(
-  first,
-  .Some(value) => printf("First element: %d\n", value),
-  .None => printf("No first element\n")
-);
+  list(usize(1)) = i32(150); // Write an element
 
-// Set an element
-list(usize(1)) = i32(150);
+  // Remove the last element
+  match(
+    list.pop(),
+    .Some(value) => println(`popped: ${value}`),
+    .None => println("the list is empty")
+  );
 
-// Pop an element
-popped := list.pop();
-match(
-  popped,
-  .Some(value) => printf("Popped: %d\n", value),
-  .None => printf("List is empty\n")
-);
+  mut(sized) := ArrayList(i32).with_capacity(usize(10)); // With an initial capacity
+  sized.push(i32(1));
 
-// Create with initial capacity
-list2 := ArrayList(i32).with_capacity(usize(10));
-
-// Clear and shrink
-list.clear();
-list.shrink_to_fit();
+  // Clear and shrink
+  list.clear();
+  list.shrink_to_fit();
+});
+export(main);
 ```
 
 ### HashMap
@@ -654,53 +650,39 @@ Hash map with key-value pairs.
 
 ```yo
 { HashMap } :: import("std/collections/hash-map");
+{ println } :: import("std/fmt");
 
-// Create a new HashMap
-mut(map) := HashMap(i32, i32).new();
+main :: (fn() -> unit)({
+  mut(map) := HashMap(i32, i32).new();
 
-// Insert key-value pairs
-result := map.insert(i32(1), i32(100));
-match(
-  result,
-  .Ok(opt) => match(
-    opt,
-    .None => printf("Inserted new key\n"),
-    .Some(old_val) => printf("Updated, old value: %d\n", old_val)
-  ),
-  .Error(_) => printf("Insert failed\n")
-);
+  // Insert: the answer is the old value, if the key was there
+  match(
+    map.insert(i32(1), i32(100)),
+    .None => println("a new key"),
+    .Some(old) => println(`replaced ${old}`)
+  );
 
-// Get a value
-value_opt := map.get(&i32(1)).copied();
-match(
-  value_opt,
-  .Some(v) => printf("Value: %d\n", v),
-  .None => printf("Key not found\n")
-);
+  // Read a value
+  match(
+    map.get(&i32(1)).copied(),
+    .Some(v) => println(`value: ${v}`),
+    .None => println("no such key")
+  );
 
-// Check if key exists
-cond(
-  map.contains_key(i32(1)) => printf("Contains key 1\n"),
-  true => printf("Does not contain key 1\n")
-);
+  // Is the key there?
+  println(`${map.contains_key(&i32(1))}`);
 
-// Remove a key
-removed := map.remove(i32(1));
-match(
-  removed,
-  .Some(v) => printf("Removed value: %d\n", v),
-  .None => printf("Key not found\n")
-);
+  // Remove a key
+  match(
+    map.remove(&i32(1)),
+    .Some(v) => println(`removed ${v}`),
+    .None => println("no such key")
+  );
 
-// Check length and empty
-printf("Length: %zu\n", map.len());
-cond(
-  map.is_empty() => printf("Map is empty\n"),
-  true => printf("Map is not empty\n")
-);
-
-// Clear the map
-map.clear();
+  println(`${map.len()} entries, empty: ${map.is_empty()}`);
+  map.clear(); // Clear the map
+});
+export(main);
 ```
 
 `entry(key)` returns an entry that holds the map's `&mut` loan, as Rust's `entry` does; its consuming method finds the key's slot in one probe. `or_insert`, `or_insert_with` and `or_default` consume the entry and return a `&mut V` into the map, which may outlive the entry; `and_modify` runs a closure on a present value and returns the entry; `key()` lends the key. While an entry or its result is in use, nothing else may use the map.
@@ -729,60 +711,28 @@ Hash set for unique values.
 
 ```yo
 { HashSet } :: import("std/collections/hash-set");
+{ println } :: import("std/fmt");
 
-// Create a new HashSet
-mut(set) := HashSet(i32).new();
+main :: (fn() -> unit)({
+  mut(set) := HashSet(i32).new();
 
-// Insert elements
-result := set.insert(i32(42));
-match(
-  result,
-  .Ok(was_new) => cond(
-    was_new => printf("Inserted new element\n"),
-    true => printf("Element already exists\n")
-  ),
-  .Error(_) => printf("Insert failed\n")
-);
+  // Insert: the answer says whether the element is new
+  println(`${set.insert(i32(42))}`);
+  println(`${set.contains(&i32(42))}`); // Is the element there?
+  println(`${set.remove(&i32(42))}`); // Remove an element
 
-// Check if has
-cond(
-  set.contains(i32(42)) => printf("Contains 42\n"),
-  true => printf("Does not contain 42\n")
-);
-
-// Remove element
-removed := set.remove(i32(42));
-cond(
-  removed => printf("Removed element\n"),
-  true => printf("Element not found\n")
-);
-
-// Set operations
-set1 := HashSet(i32).new();
-set2 := HashSet(i32).new();
-
-set1.insert(i32(1));
-set1.insert(i32(2));
-set1.insert(i32(3));
-
-set2.insert(i32(2));
-set2.insert(i32(3));
-set2.insert(i32(4));
-
-// Union
-union_set := set1.union(&set2);
-printf("Union size: %zu\n", union_set.len());
-
-// Intersection
-inter_set := set1.intersection(&set2);
-printf("Intersection size: %zu\n", inter_set.len());
-
-// Subset check
-is_sub := set1.is_subset(set2);
-cond(
-  is_sub => printf("set1 is subset of set2\n"),
-  true => printf("set1 is not subset of set2\n")
-);
+  // Set operations
+  mut(a) := HashSet(i32).new();
+  a.insert(i32(1));
+  a.insert(i32(2));
+  mut(b) := HashSet(i32).new();
+  b.insert(i32(2));
+  b.insert(i32(3));
+  println(`${a.union(&b).len()}`); // Union: 3
+  println(`${a.intersection(&b).len()}`); // Intersection: 1
+  println(`${a.is_subset(&b)}`); // Subset test: false
+});
+export(main);
 ```
 
 ### BTreeSet

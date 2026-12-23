@@ -103,7 +103,7 @@ answer := t.join(); // 42
 
 // 派生一个专用线程（不使用异步）
 thread := Thread(unit).spawn(io => {
-  printf("Hello from thread\n");
+  println("Hello from thread");
 });
 thread.join();
 
@@ -213,6 +213,8 @@ pool.join_all();
 
 `join_all` 是一个**完成计数器**：`spawn` 把任务计入，任务的包装函数在任务返回后将其计出，因此当通过该线程池提交的所有任务（以及这些任务再提交进同一线程池的任务）都完成时，`join_all` 才返回。请勿在同一线程池的任务内部调用 `join_all`——该任务会等待它自己。
 
+线程池任务中的 panic 与任何线程中的一样会结束整个进程，所以 `join_all` 从不报告 panic（[ERROR_HANDLING.md](./ERROR_HANDLING.md#panic-会结束整个进程)）。
+
 ### 共享线程池
 
 `ThreadPool` 是仅可移动（move-only）的值。用 `&pool` 借出，或以 `Arc(ThreadPool)` 在线程和任务之间共享：
@@ -281,9 +283,10 @@ producer := Thread(unit).spawn({ tx }(io : Io) => {
 rx := ch.clone();
 consumer := Thread(unit).spawn({ rx }(io : Io) => {
   val := rx.recv();
-  cond(
-    val.is_ok() => printf("Got %d\n", val.unwrap()),
-    true => ()
+  match(
+    val,
+    .Ok(v) => println(`Got ${v}`),
+    .Err(_) => ()
   );
 });
 producer.join();
@@ -308,11 +311,11 @@ Channel 内部使用 `Mutex` + `Condvar` 进行同步。当 Channel 满时 send 
 rx := Channel(i32).receiver(usize(4)); // 队列及其唯一的消费者
 {
   tx := rx.sender(); // 一个被计数的生产者
-  tx.send(i32(1));
-  tx.send(i32(2));
+  _ := tx.send(i32(1));
+  _ := tx.send(i32(2));
 }; // 最后一个 sender 被丢弃 -> Channel 关闭
-rx.recv().unwrap(); // 1  - 已缓冲的值先被取出
-rx.recv().unwrap(); // 2
+_ := rx.recv(); // .Ok(1)  - 已缓冲的值先被取出
+_ := rx.recv(); // .Ok(2)
 _ := rx.recv(); // .Err(RecvError())
 ```
 
@@ -347,9 +350,7 @@ rx := Channel(i32).receiver(usize(16));
 ```
 
 **移入** `Thread(T).spawn` 闭包的 `Sender` 若是最后一个，就会关闭 Channel：线程体返回时，spawn
-包装函数会释放该线程的捕获结构体，因此该 sender 的丢弃逻辑会执行
-（issues/fixed/spawn-closure-captures-never-dropped-leak.md；捕获本身又是闭包的情况见
-issues/fixed/a-closure-typed-slot-never-releases-its-captures.md）。异步任务
+包装函数会释放该线程的捕获，因此该 sender 的丢弃逻辑会执行。异步任务
 （`std/async/channel`，在单个事件循环上提供同样的 `receiver()`/`sender()`/`pair()` API）以同样的
 方式释放捕获。
 

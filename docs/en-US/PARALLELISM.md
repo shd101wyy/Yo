@@ -112,7 +112,7 @@ task's value back over a `Channel`.
 
 // Spawn a dedicated thread (no async)
 thread := Thread(unit).spawn(io => {
-  printf("Hello from thread\n");
+  println("Hello from thread");
 });
 thread.join();
 
@@ -238,6 +238,9 @@ task submitted through this pool so far (and every task those tasks submitted
 into it) has finished. Do not call `join_all` from inside a task of the same
 pool — the task would be waiting for itself.
 
+A panic in a pool task ends the process, as in any thread, so `join_all` never
+reports one ([ERROR_HANDLING.md](./ERROR_HANDLING.md#a-panic-ends-the-process)).
+
 ### Sharing a pool
 
 A `ThreadPool` is a move-only value. Lend it as `&pool`, or share it between
@@ -310,9 +313,10 @@ producer := Thread(unit).spawn({ tx }(io : Io) => {
 rx := ch.clone();
 consumer := Thread(unit).spawn({ rx }(io : Io) => {
   val := rx.recv();
-  cond(
-    val.is_ok() => printf("Got %d\n", val.unwrap()),
-    true => ()
+  match(
+    val,
+    .Ok(v) => println(`Got ${v}`),
+    .Err(_) => ()
   );
 });
 producer.join();
@@ -339,11 +343,11 @@ one closes the channel by itself.
 rx := Channel(i32).receiver(usize(4)); // the queue and its one consumer
 {
   tx := rx.sender(); // a counted producer
-  tx.send(i32(1));
-  tx.send(i32(2));
+  _ := tx.send(i32(1));
+  _ := tx.send(i32(2));
 }; // last sender dropped -> channel closed
-rx.recv().unwrap(); // 1  - buffered values come out first
-rx.recv().unwrap(); // 2
+_ := rx.recv(); // .Ok(1)  - buffered values come out first
+_ := rx.recv(); // .Ok(2)
 _ := rx.recv(); // .Err(RecvError())
 ```
 
@@ -380,11 +384,8 @@ rx := Channel(i32).receiver(usize(16));
 ```
 
 A `Sender` *moved into* a `Thread(T).spawn` closure closes the channel when it is the last one:
-the spawn wrapper releases the thread's capture struct when the body returns, so that sender's
-drop runs
-(issues/fixed/spawn-closure-captures-never-dropped-leak.md, and
-issues/fixed/a-closure-typed-slot-never-releases-its-captures.md for a capture that is itself
-a closure). Async tasks (`std/async/channel`, which has the same
+the spawn wrapper releases the thread's captures when the body returns, so that sender's
+drop runs. Async tasks (`std/async/channel`, which has the same
 `receiver()`/`sender()`/`pair()` API for one event loop) release their captures the same way.
 
 ## Sendable Types

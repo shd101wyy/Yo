@@ -452,8 +452,7 @@ The native and the WASI build both print `HELLO_WASM`.
   `out.wasm` and a WASI build writes `out.wasm`. An unrecognized extension such
   as `-o out.bin` is JavaScript even under `--target wasm32-wasip1`, and fails
   much later as `permission denied` when something tries to execute it. Check
-  with `file <artifact>`
-  (`issues/a-wasip1-build-with-an-unrecognized-output-extension-writes-javascript.md`).
+  with `file <artifact>`.
 - **A wasm artifact is not an executable.** Run WASI under `wasmtime`, and
   pass environment variables with `--env`. Run Emscripten glue with `node`.
 - **errno values differ between WASI and POSIX.** Use the constants from
