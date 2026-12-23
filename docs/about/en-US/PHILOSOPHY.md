@@ -2,20 +2,20 @@
 
 **Yo** is a multi-paradigm, general-purpose, compiled programming language.
 Yo aims to be **Simple** and **Fast**: it compiles to C11, and the goal is
-speed comparable to C. The measured gap is in
-`plans/backlog/CODEGEN_PERFORMANCE.md`.
+speed comparable to C.
 
-**Yo** aims to be a simple to learn programming language for C and JavaScript (TypeScript) programmers 😉.
-
-Our goal is to be a practical language that is easy to use and easy to learn.
+A model that has read `yo context` writes Yo.
 
 ## Philosophy
 
-**LLM-friendly to write, human-friendly to read.** The two goals
-align: a snippet that an LLM can produce without scope-chain reasoning
-is also a snippet a human reviewer can understand in a diff. The
-design lever is _explicitness_ — every effect, parameter, and capture
-is visible at the call site, so what you see is what runs.
+**Written by models, checked by the machine, auditable by people.** Yo is
+designed for a loop with no person in it: a model writes, the compiler, the
+contracts and the tests check, and a model reads what they report. The design
+lever is still explicitness. Every effect, parameter and capture is visible
+where it is used, so a reader with no memory of the session, a model or a
+person auditing later, sees what runs. People keep one artifact, the
+specification, and it stays legible on purpose: a drift from intent is the
+failure no tool catches.
 
 **Key Design Principles:**
 

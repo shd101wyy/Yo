@@ -8,11 +8,12 @@
 
 https://shd101wyy.github.io/Yo
 
-**Written by models. Checked by the compiler. Read by people.**
+**Written by models. Checked by the compiler. Auditable by people.**
 
 Yo is a compiled systems language designed for LLMs to write safe, correct and
-fast programs, and for people to read them. It compiles to C11 and lets your C
-compiler finish the job. The compiler is written in Yo and builds itself.
+fast programs, for its toolchain to check them, and for people to audit the
+result. It compiles to C11 and lets your C compiler finish the job. The
+compiler is written in Yo and builds itself.
 
 <img src="./docs/assets/yo-mascot.svg" alt="Youyou, the Yo panda" width=120 align="right" />
 
