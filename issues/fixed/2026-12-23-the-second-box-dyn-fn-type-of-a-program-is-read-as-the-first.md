@@ -2,7 +2,7 @@
 
 **Severity:** S2: a valid program is rejected, depending on which type is written first. v0.2.92 rejects it too.
 
-**Found:** 2026-12-23, by lane `array-origins`, while probing generic instances at `Dyn` types.
+**Found:** 2026-12-23, by lane `array-origins`, while probing generic instances at `Dyn` types. Fixed the same day.
 
 ## Reproducer
 
@@ -33,4 +33,8 @@ Every type of that shape is read as the first, so the closures and their callers
 
 ## Fix
 
-Restamp when the arguments spell `static` at other positions than the memo's call does. The fields of the instance keep the first call's types as well; `v0293/instance-field-origins` changes how they are read.
+`static` in a function type is part of the type for the memo as well: the walk that marks each `static` position of a type argument (`_static_origin_marks`, `src/types/utils.yo`) now reads the parameters and the result of `fn(…)` and `Fn(…)`, the bounds of a `Dyn(…)` and a bound's associated types (`Iterator(Item := &(str, static))`, which failed the same way). Two such types are two instances, as `Option(&X)` and `Option(&(X, static))` already were. The same fault hit any generic type over a function type (`W(fn(x : &str) -> …)`).
+
+## Test
+
+`tests/origins/unsound/dyn-fn-*.yo`, `generic-struct-over-a-second-fn-type*.yo`, `generic-struct-fn-static-to-elided-*.yo` and `dyn-iterator-second-item-pos.yo`.

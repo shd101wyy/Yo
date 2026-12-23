@@ -1729,6 +1729,20 @@ _static_origin_marks :: (fn(ty_in : &TypeValue, out : &mut String, seen : &mut A
       _static_origin_marks(&som_out.*, out, seen, depth + u32(1));
     },
     Rc(.SomeT({ resolution : som_res })) => match(som_res, .Some(som_r) => _static_origin_marks(&som_r.*, out, seen, depth + u32(1)), .None => ()),
+    // A function type binds its other origins per call, and `static` in it is
+    // part of the type: `Fn(x : &(str, static))` keeps what `Fn(x : &str)` is
+    // lent (issues/fixed/2026-12-23-the-second-box-dyn-fn-type-of-a-program-is-read-as-the-first.md).
+    Rc(.Func({ param_types : som_ps, result : som_fr })) => {
+      _static_origin_marks_list(&som_ps.*, out, seen, depth);
+      _static_origin_marks(&som_fr.*, out, seen, depth + u32(1));
+    },
+    Rc(.FnTraitT({ call_param_types : som_cps, call_result : som_cr })) => {
+      _static_origin_marks_list(&som_cps.*, out, seen, depth);
+      _static_origin_marks(&som_cr.*, out, seen, depth + u32(1));
+    },
+    Rc(.DynT({ required_trait_types : som_ds })) => _static_origin_marks_list(&som_ds.*, out, seen, depth),
+    // A trait's arguments are in its id; `Item := &(T, static)` is not.
+    Rc(.TraitT({ assoc_constraint_types : som_acs })) => _static_origin_marks_list(&som_acs.*, out, seen, depth),
     Rc(.Struct({ id : som_sid, field_types : som_fs, type_arguments : som_tas })) => {
       _static_origin_marks_list(&som_tas.*, out, seen, depth);
       if(!((som_sid.len() > usize(0)) && _id_already_visited_type(seen, &som_sid.*)), {
