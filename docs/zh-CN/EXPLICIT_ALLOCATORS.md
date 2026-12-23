@@ -182,7 +182,7 @@ std 提供 `FixedBufferAllocator`、`StackFallbackAllocator`、`ArenaAllocator`�
 
 main :: (fn() -> unit)({
   mut(buf) := Array(u8, 4096).fill(u8(0));
-  fba := FixedBufferAllocator.new(&mut buf.*); // `buf` 一直借给 `fba`，直到 `fba` 被 drop
+  fba := FixedBufferAllocator(buf).new(&mut buf.*); // `buf` 一直借给 `fba`，直到 `fba` 被 drop
   {
     mut(xs) := ArrayList(i32).new(alloc : .Some(fba.allocator()));
     xs.push(i32(1));
@@ -196,7 +196,7 @@ export(main);
 
 | 成员 | 作用 |
 | --- | --- |
-| `FixedBufferAllocator.new(buf : &mut [u8]) -> Self` | 在 `buf` 上的分配器。`&mut buf.*` 借出一个 `Array(u8, N)`。 |
+| `FixedBufferAllocator(p).new(buf : &mut([u8], p)) -> Self` | 在 `buf` 上的分配器。`&mut buf.*` 借出一个 `Array(u8, N)`。 |
 | `allocator(self : &Self) -> Allocator` | 作为 `alloc : .Some(a)` 传入的值。它的副本可以去任何地方，包括其他线程。 |
 | `capacity`、`used_bytes`、`live_blocks`（`self : &Self`） | 缓冲区长度；已使用的字节（包括所有者前缀和对齐填充）；已放置且尚未释放的块数。 |
 | `reset(self : &mut Self)` | 回到空缓冲区。之前构造的 `Allocator` 值仍然有效。 |
@@ -233,7 +233,7 @@ export(main);
 
 main :: (fn() -> unit)({
   mut(buf) := Array(u8, 1024).fill(u8(0)); // `buf` 一直借给 `sfa`，直到 `sfa` 被 drop
-  sfa := StackFallbackAllocator.new(&mut buf.*, Allocator.global());
+  sfa := StackFallbackAllocator(buf).new(&mut buf.*, Allocator.global());
   {
     mut(xs) := ArrayList(i32).new(alloc : .Some(sfa.allocator()));
     xs.push(i32(1));
@@ -247,7 +247,7 @@ export(main);
 
 | 成员 | 作用 |
 | --- | --- |
-| `StackFallbackAllocator.new(buf : &mut [u8], fallback : Allocator) -> Self` | 在 `buf` 上的分配器，`buf` 放不下的请求取自 `fallback`。 |
+| `StackFallbackAllocator(p).new(buf : &mut([u8], p), fallback : Allocator) -> Self` | 在 `buf` 上的分配器，`buf` 放不下的请求取自 `fallback`。 |
 | `allocator(self : &Self) -> Allocator` | 作为 `alloc : .Some(a)` 传入的值。 |
 | `capacity`、`used_bytes`、`live_blocks`（`self : &Self`） | 缓冲区长度；缓冲区中已使用的字节；已放置且尚未释放的块数，无论来自缓冲区还是后备分配器。 |
 | `reset(self : &mut Self)` | 回到空缓冲区。之前构造的 `Allocator` 值仍然有效。 |
@@ -336,7 +336,7 @@ export(main);
 
 main :: (fn() -> unit)({
   mut(buf) := Array(u8, 65536).fill(u8(0)); // `buf` is lent until `tlsf` is dropped
-  tlsf := TlsfAllocator.new(&mut buf.*);
+  tlsf := TlsfAllocator(buf).new(&mut buf.*);
   mut(round) := i32(0);
   while(round < i32(100), {
     mut(xs) := ArrayList(i64).new(alloc : .Some(tlsf.allocator()));
@@ -354,7 +354,7 @@ export(main);
 
 | 成员 | 作用 |
 | --- | --- |
-| `TlsfAllocator.new(buf : &mut [u8]) -> Self` | 基于 `buf` 的分配器。其中约 8.5 KiB 用于控制块；更小的缓冲区不提供任何分配。 |
+| `TlsfAllocator(p).new(buf : &mut([u8], p)) -> Self` | 基于 `buf` 的分配器。其中约 8.5 KiB 用于控制块；更小的缓冲区不提供任何分配。 |
 | `allocator(self : &Self) -> Allocator` | 作为 `alloc : .Some(a)` 传入的值。 |
 | `capacity`、`used_bytes`、`peak_bytes`、`live_blocks`（`self : &Self`） | 堆使用的缓冲区字节数；存活分配块的字节数（含块头）；它曾达到的最大值；已放置且尚未释放的分配块数。 |
 
@@ -919,16 +919,16 @@ panic；移动或析构 arena、把引用返回到拥有 arena 的栈帧之外�
 { Arena } :: import("std/heap/bump");
 { println } :: import("std/fmt");
 
-Token :: struct(kind : u8, len : u32, prev : Option(&Self));
+Token :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(kind : u8, len : u32, prev : Option(&(Self, p))));
 
 main :: (fn() -> unit)({
   mut(arena) := Arena.new(Allocator.global()); // 内存块来自全局分配器
   mut(round) := i32(0);
   while(round < i32(3), {
-    mut(last) := Option(&Token).None;
+    mut(last) := Option(&(Token(arena), arena)).None;
     mut(i) := u32(0);
     while(i < u32(1000), {
-      t := arena.alloc(Token(kind : u8(1), len : i, prev : last)); // 一个 `&mut(Token, arena)`
+      t := arena.alloc(Token(arena)(kind : u8(1), len : i, prev : last)); // 一个 `&mut(Token, arena)`
       last = .Some(&t.*);
       i = (i + u32(1));
     });

@@ -7,7 +7,7 @@
 { StackFallbackAllocator } :: import("./stack-fallback");
 test("a block that fits is carved from the buffer, a larger one comes from the fallback", {
   mut(buf) := Array(u8, 256).fill(u8(0));
-  sfa := StackFallbackAllocator.new(&mut buf.*, Allocator.global());
+  sfa := StackFallbackAllocator(buf).new(&mut buf.*, Allocator.global());
   assert(sfa.capacity() == usize(256), "capacity is the buffer's length");
   assert((sfa.live_blocks() == usize(0)) && (sfa.used_bytes() == usize(0)), "a new allocator is empty");
   {
@@ -25,7 +25,7 @@ test("a block that fits is carved from the buffer, a larger one comes from the f
 // bump offset is aligned, so the bytes given back are exactly the block's.
 test("the most recent buffer block gives its bytes back when it is released", {
   mut(buf) := Array(u8, 256).fill(u8(0));
-  sfa := StackFallbackAllocator.new(&mut buf.*, Allocator.global());
+  sfa := StackFallbackAllocator(buf).new(&mut buf.*, Allocator.global());
   {
     a := Box.new(Array(u8, 16).fill(u8(1)), alloc : .Some(sfa.allocator()));
     after_a := sfa.used_bytes();
@@ -48,7 +48,7 @@ test("the most recent buffer block gives its bytes back when it is released", {
 });
 test("reset at zero rewinds, and an Allocator made before it still allocates", {
   mut(buf) := Array(u8, 512).fill(u8(0));
-  mut(sfa) := StackFallbackAllocator.new(&mut buf.*, Allocator.global());
+  mut(sfa) := StackFallbackAllocator(buf).new(&mut buf.*, Allocator.global());
   a := sfa.allocator();
   {
     b := Box.new(i32(1), alloc : .Some(a));
@@ -66,7 +66,7 @@ test("reset at zero rewinds, and an Allocator made before it still allocates", {
 });
 test("the handle moved and moved back keeps its state and its count", {
   mut(buf) := Array(u8, 512).fill(u8(0));
-  sfa := StackFallbackAllocator.new(&mut buf.*, Allocator.global());
+  sfa := StackFallbackAllocator(buf).new(&mut buf.*, Allocator.global());
   a := sfa.allocator();
   b := Box.new(i32(1), alloc : .Some(a));
   moved := sfa;
@@ -83,7 +83,7 @@ test("the handle moved and moved back keeps its state and its count", {
 // fallback allocator serves depends on timing. The counts do not.
 test("blocks placed in it are dropped on other threads, and threads allocate through copies", {
   mut(buf) := Array(u8, 4096).fill(u8(0));
-  sfa := StackFallbackAllocator.new(&mut buf.*, Allocator.global());
+  sfa := StackFallbackAllocator(buf).new(&mut buf.*, Allocator.global());
   a := sfa.allocator();
   {
     shared := Arc.new(i64(40), alloc : .Some(a));
@@ -132,7 +132,7 @@ test("blocks placed in it are dropped on other threads, and threads allocate thr
 comptime_expect_error(
   _write_after_last_use :: (fn() -> unit)({
     mut(buf) := Array(u8, 64).fill(u8(0));
-    sfa := StackFallbackAllocator.new(&mut buf.*, Allocator.global());
+    sfa := StackFallbackAllocator(buf).new(&mut buf.*, Allocator.global());
     _a := sfa.allocator();
     buf(usize(0)) = u8(9);
   }),
@@ -140,34 +140,35 @@ comptime_expect_error(
 );
 // The handle may not outlive the buffer.
 comptime_expect_error(
-  _returned_past_the_buffer :: (fn() -> StackFallbackAllocator)({
+  _returned_past_the_buffer :: (fn(other : &u8) -> StackFallbackAllocator(other))({
     mut(buf) := Array(u8, 64).fill(u8(0));
-    StackFallbackAllocator.new(&mut buf.*, Allocator.global())
+    StackFallbackAllocator(buf).new(&mut buf.*, Allocator.global())
   }),
   "Cannot return a value holding"
 );
 comptime_expect_error(
   _stored_in_an_outer_slot :: (fn() -> unit)({
-    mut(outer) := Option(StackFallbackAllocator).None;
+    mut(own) := Array(u8, 64).fill(u8(0));
+    mut(outer) := Option(StackFallbackAllocator(own)).None;
     {
       mut(buf) := Array(u8, 64).fill(u8(0));
-      outer = .Some(StackFallbackAllocator.new(&mut buf.*, Allocator.global()));
+      outer = .Some(StackFallbackAllocator(buf).new(&mut buf.*, Allocator.global()));
     };
   }),
-  "while `outer` is live to its drop"
+  "whose origin does not name `buf`"
 );
 comptime_expect_error(
   _put_in_an_rc :: (fn() -> unit)({
     mut(buf) := Array(u8, 64).fill(u8(0));
-    r := Rc.new(StackFallbackAllocator.new(&mut buf.*, Allocator.global()));
+    r := Rc.new(StackFallbackAllocator(buf).new(&mut buf.*, Allocator.global()));
     _ := r.*.capacity();
   }),
-  "and `StackFallbackAllocator` carries an origin"
+  "and `StackFallbackAllocator(origin(buf))` carries an origin"
 );
 comptime_expect_error(
   _captured_by_a_thread :: (fn() -> unit)({
     mut(buf) := Array(u8, 64).fill(u8(0));
-    sfa := StackFallbackAllocator.new(&mut buf.*, Allocator.global());
+    sfa := StackFallbackAllocator(buf).new(&mut buf.*, Allocator.global());
     t := Thread(usize).spawn({ sfa }(io : Io) => sfa.capacity());
     _ := t.join();
   }),

@@ -50,7 +50,7 @@ _fallback_frees :: (fn() -> usize)(_COUNTS.frees.load(MemoryOrder.Acquire));
 _Odd :: struct(pad : u8, data : Array(u8, 1024));
 test("a block the buffer cannot serve comes from the fallback allocator, and is released to it", {
   mut(buf) := Array(u8, 128).fill(u8(0));
-  sfa := StackFallbackAllocator.new(&mut buf.*, _fallback());
+  sfa := StackFallbackAllocator(buf).new(&mut buf.*, _fallback());
   a := sfa.allocator();
   p := a.alloc(usize(32), usize(16)).unwrap();
   in_buffer := sfa.used_bytes();
@@ -66,7 +66,7 @@ test("a block the buffer cannot serve comes from the fallback allocator, and is 
 });
 test("the most recent buffer block gives its bytes back; a fallback block takes none", {
   mut(buf) := Array(u8, 256).fill(u8(0));
-  sfa := StackFallbackAllocator.new(&mut buf.*, _fallback());
+  sfa := StackFallbackAllocator(buf).new(&mut buf.*, _fallback());
   a := sfa.allocator();
   p := a.alloc(usize(32), usize(16)).unwrap();
   after_p := sfa.used_bytes();
@@ -83,7 +83,7 @@ test("the most recent buffer block gives its bytes back; a fallback block takes 
 });
 test("alignment padding in front of a released buffer block stays taken, and keeps the block below it from coming back", {
   mut(buf) := Array(u8, 256).fill(u8(0));
-  mut(sfa) := StackFallbackAllocator.new(&mut buf.*, _fallback());
+  mut(sfa) := StackFallbackAllocator(buf).new(&mut buf.*, _fallback());
   a := sfa.allocator();
   // 20 bytes: the next 16-aligned block starts 12 bytes above its end.
   p := a.alloc(usize(20), usize(16)).unwrap();
@@ -99,7 +99,7 @@ test("alignment padding in front of a released buffer block stays taken, and kee
 });
 test("realloc resizes a buffer block in place, moves one that grows, and passes a fallback block on", {
   mut(buf) := Array(u8, 256).fill(u8(0));
-  sfa := StackFallbackAllocator.new(&mut buf.*, _fallback());
+  sfa := StackFallbackAllocator(buf).new(&mut buf.*, _fallback());
   a := sfa.allocator();
   p := a.alloc(usize(16), usize(16)).unwrap();
   unsafe((*u8)(p).* = u8(11));
@@ -131,7 +131,7 @@ test("realloc resizes a buffer block in place, moves one that grows, and passes 
 test("when the buffer and the fallback allocator both refuse, the allocator returns .None", {
   mut(buf) := Array(u8, 64).fill(u8(0));
   failing := FailingAllocator.new(Allocator.global(), usize(0));
-  sfa := StackFallbackAllocator.new(&mut buf.*, failing.allocator());
+  sfa := StackFallbackAllocator(buf).new(&mut buf.*, failing.allocator());
   a := sfa.allocator();
   assert(a.alloc(usize(200), usize(16)).is_none(), "too large for the buffer, and the fallback allocator refuses");
   assert(failing.has_induced_failure(), "the fallback allocator was asked");
@@ -145,7 +145,7 @@ test("when the buffer and the fallback allocator both refuse, the allocator retu
 });
 test("an alignment of 64 holds in the buffer over a misaligned buffer start", {
   mut(odd) := _Odd(pad : u8(0), data : Array(u8, 1024).fill(u8(0)));
-  sfa := StackFallbackAllocator.new(&mut odd.data.*, Allocator.global());
+  sfa := StackFallbackAllocator(odd).new(&mut odd.data.*, Allocator.global());
   a := sfa.allocator();
   // A raw vtable block of alignment 1 starts at the buffer's first byte.
   first_byte := a.vtable.*.alloc(a.ctx, usize(1), usize(1)).unwrap();
@@ -161,12 +161,12 @@ test("a dropped allocator's Allocator is not the next one's, though the slot is 
   mut(old_ticket) := usize(0);
   {
     mut(buf) := Array(u8, 64).fill(u8(0));
-    sfa := StackFallbackAllocator.new(&mut buf.*, Allocator.global());
+    sfa := StackFallbackAllocator(buf).new(&mut buf.*, Allocator.global());
     prev = sfa.allocator();
     old_ticket = sfa.ticket;
   };
   mut(buf) := Array(u8, 64).fill(u8(0));
-  next := StackFallbackAllocator.new(&mut buf.*, Allocator.global());
+  next := StackFallbackAllocator(buf).new(&mut buf.*, Allocator.global());
   index_mask := ((usize(1) << ((size_of(usize) * usize(8)) / usize(2))) - usize(1));
   assert((next.ticket & index_mask) == (old_ticket & index_mask), "the vacant slot is reused");
   assert(next.ticket != old_ticket, "at the next generation");

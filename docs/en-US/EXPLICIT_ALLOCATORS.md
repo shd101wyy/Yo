@@ -211,7 +211,7 @@ A bump allocator over a buffer that you lend to it for its whole life:
 
 main :: (fn() -> unit)({
   mut(buf) := Array(u8, 4096).fill(u8(0));
-  fba := FixedBufferAllocator.new(&mut buf.*); // `buf` is lent until `fba` is dropped
+  fba := FixedBufferAllocator(buf).new(&mut buf.*); // `buf` is lent until `fba` is dropped
   {
     mut(xs) := ArrayList(i32).new(alloc : .Some(fba.allocator()));
     xs.push(i32(1));
@@ -225,7 +225,7 @@ export(main);
 
 | Member | What it does |
 | --- | --- |
-| `FixedBufferAllocator.new(buf : &mut [u8]) -> Self` | An allocator over `buf`. `&mut buf.*` lends an `Array(u8, N)`. |
+| `FixedBufferAllocator(p).new(buf : &mut([u8], p)) -> Self` | An allocator over `buf`. `&mut buf.*` lends an `Array(u8, N)`. |
 | `allocator(self : &Self) -> Allocator` | The value to pass as `alloc : .Some(a)`. Copies may go anywhere, other threads included. |
 | `capacity`, `used_bytes`, `live_blocks` (`self : &Self`) | The buffer's length; the bytes in use (owner prefixes and alignment padding included); the blocks placed and not yet released. |
 | `reset(self : &mut Self)` | Rewinds to an empty buffer. `Allocator` values made before it stay valid. |
@@ -276,7 +276,7 @@ the buffer, the rest from the fallback allocator.
 
 main :: (fn() -> unit)({
   mut(buf) := Array(u8, 1024).fill(u8(0)); // `buf` is lent until `sfa` is dropped
-  sfa := StackFallbackAllocator.new(&mut buf.*, Allocator.global());
+  sfa := StackFallbackAllocator(buf).new(&mut buf.*, Allocator.global());
   {
     mut(xs) := ArrayList(i32).new(alloc : .Some(sfa.allocator()));
     xs.push(i32(1));
@@ -290,7 +290,7 @@ export(main);
 
 | Member | What it does |
 | --- | --- |
-| `StackFallbackAllocator.new(buf : &mut [u8], fallback : Allocator) -> Self` | An allocator over `buf`, taking from `fallback` what `buf` cannot serve. |
+| `StackFallbackAllocator(p).new(buf : &mut([u8], p), fallback : Allocator) -> Self` | An allocator over `buf`, taking from `fallback` what `buf` cannot serve. |
 | `allocator(self : &Self) -> Allocator` | The value to pass as `alloc : .Some(a)`. |
 | `capacity`, `used_bytes`, `live_blocks` (`self : &Self`) | The buffer's length; the bytes of the buffer in use; the blocks placed and not yet released, from the buffer and from the fallback allocator alike. |
 | `reset(self : &mut Self)` | Rewinds to an empty buffer. `Allocator` values made before it stay valid. |
@@ -388,7 +388,7 @@ fixed region.
 
 main :: (fn() -> unit)({
   mut(buf) := Array(u8, 65536).fill(u8(0)); // `buf` is lent until `tlsf` is dropped
-  tlsf := TlsfAllocator.new(&mut buf.*);
+  tlsf := TlsfAllocator(buf).new(&mut buf.*);
   mut(round) := i32(0);
   while(round < i32(100), {
     mut(xs) := ArrayList(i64).new(alloc : .Some(tlsf.allocator()));
@@ -406,7 +406,7 @@ export(main);
 
 | Member | What it does |
 | --- | --- |
-| `TlsfAllocator.new(buf : &mut [u8]) -> Self` | An allocator over `buf`. About 8.5 KiB of it holds the control block; a smaller buffer serves nothing. |
+| `TlsfAllocator(p).new(buf : &mut([u8], p)) -> Self` | An allocator over `buf`. About 8.5 KiB of it holds the control block; a smaller buffer serves nothing. |
 | `allocator(self : &Self) -> Allocator` | The value to pass as `alloc : .Some(a)`. |
 | `capacity`, `used_bytes`, `peak_bytes`, `live_blocks` (`self : &Self`) | The bytes of the buffer the heap uses; the bytes in live blocks, headers included; the most that has been; the blocks placed and not yet released. |
 
@@ -1039,16 +1039,16 @@ that owns it. Allocation takes `&self`, so many references are live at once:
 { Arena } :: import("std/heap/bump");
 { println } :: import("std/fmt");
 
-Token :: struct(kind : u8, len : u32, prev : Option(&Self));
+Token :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(kind : u8, len : u32, prev : Option(&(Self, p))));
 
 main :: (fn() -> unit)({
   mut(arena) := Arena.new(Allocator.global()); // chunks come from the global allocator
   mut(round) := i32(0);
   while(round < i32(3), {
-    mut(last) := Option(&Token).None;
+    mut(last) := Option(&(Token(arena), arena)).None;
     mut(i) := u32(0);
     while(i < u32(1000), {
-      t := arena.alloc(Token(kind : u8(1), len : i, prev : last)); // a `&mut(Token, arena)`
+      t := arena.alloc(Token(arena)(kind : u8(1), len : i, prev : last)); // a `&mut(Token, arena)`
       last = .Some(&t.*);
       i = (i + u32(1));
     });

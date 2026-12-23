@@ -8,7 +8,7 @@ registry :: import("./registry");
 _Odd :: struct(pad : u8, data : Array(u8, 1024));
 test("freeing the most recent block gives its bytes back, freeing another does not", {
   mut(buf) := Array(u8, 1024).fill(u8(0));
-  fba := FixedBufferAllocator.new(&mut buf.*);
+  fba := FixedBufferAllocator(buf).new(&mut buf.*);
   a := fba.allocator();
   p := a.alloc(usize(32), usize(16)).unwrap();
   after_p := fba.used_bytes();
@@ -26,7 +26,7 @@ test("freeing the most recent block gives its bytes back, freeing another does n
 });
 test("a block that became the most recent one gives its bytes back, and grows in place", {
   mut(buf) := Array(u8, 256).fill(u8(0));
-  fba := FixedBufferAllocator.new(&mut buf.*);
+  fba := FixedBufferAllocator(buf).new(&mut buf.*);
   a := fba.allocator();
   p := a.alloc(usize(32), usize(16)).unwrap();
   after_p := fba.used_bytes();
@@ -44,7 +44,7 @@ test("a block that became the most recent one gives its bytes back, and grows in
 });
 test("alignment padding in front of a released block stays taken, and keeps the block below it from coming back", {
   mut(buf) := Array(u8, 256).fill(u8(0));
-  mut(fba) := FixedBufferAllocator.new(&mut buf.*);
+  mut(fba) := FixedBufferAllocator(buf).new(&mut buf.*);
   a := fba.allocator();
   // 20 bytes: the next 16-aligned block starts 12 bytes above its end.
   p := a.alloc(usize(20), usize(16)).unwrap();
@@ -59,7 +59,7 @@ test("alignment padding in front of a released block stays taken, and keeps the 
 });
 test("realloc grows the most recent block in place and moves any other", {
   mut(buf) := Array(u8, 1024).fill(u8(0));
-  fba := FixedBufferAllocator.new(&mut buf.*);
+  fba := FixedBufferAllocator(buf).new(&mut buf.*);
   a := fba.allocator();
   p := a.alloc(usize(16), usize(16)).unwrap();
   unsafe((*u8)(p).* = u8(11));
@@ -76,7 +76,7 @@ test("realloc grows the most recent block in place and moves any other", {
 });
 test("exhaustion is .None, and alignment 64 holds over a misaligned buffer start", {
   mut(small) := Array(u8, 128).fill(u8(0));
-  tiny := FixedBufferAllocator.new(&mut small.*);
+  tiny := FixedBufferAllocator(small).new(&mut small.*);
   t := tiny.allocator();
   assert(t.alloc(usize(200), usize(16)).is_none(), "a request larger than the buffer is .None");
   first := t.alloc(usize(64), usize(16)).unwrap();
@@ -84,7 +84,7 @@ test("exhaustion is .None, and alignment 64 holds over a misaligned buffer start
   assert(tiny.live_blocks() == usize(1), "a failed request counts nothing");
   Allocator.free(.Some(first), usize(64), usize(16));
   mut(odd) := _Odd(pad : u8(0), data : Array(u8, 1024).fill(u8(0)));
-  fba := FixedBufferAllocator.new(&mut odd.data.*);
+  fba := FixedBufferAllocator(odd).new(&mut odd.data.*);
   a := fba.allocator();
   // A raw vtable block of alignment 1 starts at the buffer's first byte.
   first_byte := a.vtable.*.alloc(a.ctx, usize(1), usize(1)).unwrap();
@@ -99,12 +99,12 @@ test("a dropped allocator's Allocator is not the next one's, though the slot is 
   mut(old_ticket) := usize(0);
   {
     mut(buf) := Array(u8, 64).fill(u8(0));
-    fba := FixedBufferAllocator.new(&mut buf.*);
+    fba := FixedBufferAllocator(buf).new(&mut buf.*);
     prev = fba.allocator();
     old_ticket = fba.ticket;
   };
   mut(buf) := Array(u8, 64).fill(u8(0));
-  next := FixedBufferAllocator.new(&mut buf.*);
+  next := FixedBufferAllocator(buf).new(&mut buf.*);
   index_mask := ((usize(1) << ((size_of(usize) * usize(8)) / usize(2))) - usize(1));
   assert((next.ticket & index_mask) == (old_ticket & index_mask), "the vacant slot is reused");
   assert(next.ticket != old_ticket, "at the next generation");

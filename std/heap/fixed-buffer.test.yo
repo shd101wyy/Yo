@@ -7,7 +7,7 @@
 { FixedBufferAllocator } :: import("./fixed-buffer");
 test("counts a Box and an ArrayList buffer placed in it", {
   mut(buf) := Array(u8, 1024).fill(u8(0));
-  fba := FixedBufferAllocator.new(&mut buf.*);
+  fba := FixedBufferAllocator(buf).new(&mut buf.*);
   assert(fba.capacity() == usize(1024), "capacity is the buffer's length");
   assert((fba.live_blocks() == usize(0)) && (fba.used_bytes() == usize(0)), "a new allocator is empty");
   {
@@ -26,7 +26,7 @@ test("counts a Box and an ArrayList buffer placed in it", {
 });
 test("reset at zero rewinds, and an Allocator made before it still allocates", {
   mut(buf) := Array(u8, 512).fill(u8(0));
-  mut(fba) := FixedBufferAllocator.new(&mut buf.*);
+  mut(fba) := FixedBufferAllocator(buf).new(&mut buf.*);
   a := fba.allocator();
   {
     b := Box.new(i32(1), alloc : .Some(a));
@@ -44,7 +44,7 @@ test("reset at zero rewinds, and an Allocator made before it still allocates", {
 });
 test("the handle moved and moved back keeps its state and its count", {
   mut(buf) := Array(u8, 512).fill(u8(0));
-  fba := FixedBufferAllocator.new(&mut buf.*);
+  fba := FixedBufferAllocator(buf).new(&mut buf.*);
   a := fba.allocator();
   b := Box.new(i32(1), alloc : .Some(a));
   moved := fba;
@@ -60,7 +60,7 @@ test("the handle moved and moved back keeps its state and its count", {
 // only when it happens to be the most recent one: the buffer holds all 800.
 test("blocks placed in it are dropped on other threads, and threads allocate through copies", {
   mut(buf) := Array(u8, 65536).fill(u8(0));
-  fba := FixedBufferAllocator.new(&mut buf.*);
+  fba := FixedBufferAllocator(buf).new(&mut buf.*);
   a := fba.allocator();
   {
     shared := Arc.new(i64(40), alloc : .Some(a));
@@ -101,7 +101,7 @@ test("blocks placed in it are dropped on other threads, and threads allocate thr
 });
 _nest :: (fn(depth : usize, parent : Allocator) -> usize)({
   mut(buf) := Array(u8, 64).fill(u8(0));
-  fba := FixedBufferAllocator.new(&mut buf.*);
+  fba := FixedBufferAllocator(buf).new(&mut buf.*);
   b := Box.new(depth, alloc : .Some(fba.allocator()));
   assert(!fba.allocator().same(parent), "each allocator is its own");
   below := cond((depth == usize(0)) => usize(0), true => _nest(depth - usize(1), fba.allocator()));
@@ -114,7 +114,7 @@ test("a hundred allocators alive at once keep their own state", {
 _stop :: (fn() -> Result(unit, i32))(.Err(i32(1)));
 _place_then_stop :: (fn() -> Result(i32, i32))({
   mut(buf) := Array(u8, 256).fill(u8(0));
-  fba := FixedBufferAllocator.new(&mut buf.*);
+  fba := FixedBufferAllocator(buf).new(&mut buf.*);
   b := Box.new(i32(5), alloc : .Some(fba.allocator()));
   assert((b.* == i32(5)) && (fba.live_blocks() == usize(1)), "one block before the early return");
   try(_stop());
@@ -130,7 +130,7 @@ test("an early return through the owner's frame drops the block, then the alloca
 comptime_expect_error(
   _write_after_last_use :: (fn() -> unit)({
     mut(buf) := Array(u8, 64).fill(u8(0));
-    fba := FixedBufferAllocator.new(&mut buf.*);
+    fba := FixedBufferAllocator(buf).new(&mut buf.*);
     _a := fba.allocator();
     buf(usize(0)) = u8(9);
   }),
@@ -139,7 +139,7 @@ comptime_expect_error(
 comptime_expect_error(
   _move_after_last_use :: (fn() -> unit)({
     mut(buf) := Array(u8, 64).fill(u8(0));
-    fba := FixedBufferAllocator.new(&mut buf.*);
+    fba := FixedBufferAllocator(buf).new(&mut buf.*);
     _a := fba.allocator();
     moved := buf;
     _ := moved;
@@ -148,38 +148,39 @@ comptime_expect_error(
 );
 // The handle may not outlive the buffer.
 comptime_expect_error(
-  _returned_past_the_buffer :: (fn() -> FixedBufferAllocator)({
+  _returned_past_the_buffer :: (fn(other : &u8) -> FixedBufferAllocator(other))({
     mut(buf) := Array(u8, 64).fill(u8(0));
-    FixedBufferAllocator.new(&mut buf.*)
+    FixedBufferAllocator(buf).new(&mut buf.*)
   }),
   "Cannot return a value holding"
 );
 comptime_expect_error(
   _stored_in_an_outer_slot :: (fn() -> unit)({
-    mut(outer) := Option(FixedBufferAllocator).None;
+    mut(own) := Array(u8, 64).fill(u8(0));
+    mut(outer) := Option(FixedBufferAllocator(own)).None;
     {
       mut(buf) := Array(u8, 64).fill(u8(0));
-      outer = .Some(FixedBufferAllocator.new(&mut buf.*));
+      outer = .Some(FixedBufferAllocator(buf).new(&mut buf.*));
     };
   }),
-  "while `outer` is live to its drop"
+  "whose origin does not name `buf`"
 );
 comptime_expect_error(
   _put_in_an_rc :: (fn() -> unit)({
     mut(buf) := Array(u8, 64).fill(u8(0));
-    r := Rc.new(FixedBufferAllocator.new(&mut buf.*));
+    r := Rc.new(FixedBufferAllocator(buf).new(&mut buf.*));
     _ := r.*.capacity();
   }),
-  "and `FixedBufferAllocator` carries an origin"
+  "and `FixedBufferAllocator(origin(buf))` carries an origin"
 );
 comptime_expect_error(
-  mut(_GLOBAL_HANDLE) := Option(FixedBufferAllocator).None,
+  mut(_GLOBAL_HANDLE) := Option(FixedBufferAllocator(static)).None,
   "A module-level binding requires an `Escapable` type"
 );
 comptime_expect_error(
   _captured_by_a_thread :: (fn() -> unit)({
     mut(buf) := Array(u8, 64).fill(u8(0));
-    fba := FixedBufferAllocator.new(&mut buf.*);
+    fba := FixedBufferAllocator(buf).new(&mut buf.*);
     t := Thread(usize).spawn({ fba }(io : Io) => fba.capacity());
     _ := t.join();
   }),

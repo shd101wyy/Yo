@@ -6,7 +6,7 @@
 //! { ArrayList } :: import("std/collections/array-list");
 //! main :: (fn() -> unit)({
 //!   mut(buf) := Array(u8, 65536).fill(u8(0));
-//!   tlsf := TlsfAllocator.new(&mut buf.*);
+//!   tlsf := TlsfAllocator(buf).new(&mut buf.*);
 //!   mut(xs) := ArrayList(i32).new(alloc : .Some(tlsf.allocator()));
 //!   xs.push(i32(1));
 //! });
@@ -608,14 +608,15 @@ impl(
 impl(_TlsfKind, Sync());
 /// A TLSF allocator over a buffer lent for the allocator's whole life. See
 /// the module notes.
-TlsfAllocator :: struct(buf : &mut [u8], ticket : usize);
+TlsfAllocator :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(buf : &mut([u8], p), ticket : usize));
 impl(
-  TlsfAllocator,
+  generic(p : Origin),
+  TlsfAllocator(p),
   /// An allocator over `buf`. The buffer stays lent until the allocator is
   /// dropped. A buffer too small for the control block (about 8.5 KiB) serves
   /// nothing. Panics when too many allocators are alive at once (65535 on a
   /// 32-bit target).
-  new : (fn(buf : &mut [u8]) -> Self)({
+  new : (fn(buf : &mut([u8], p)) -> Self)({
     r := match(
       GlobalAllocator.malloc(size_of(TlsfHeap)),
       .Some(m) => (*TlsfHeap)(m),
@@ -624,7 +625,7 @@ impl(
     // SAFETY: `r` is a fresh block of `size_of(TlsfHeap)` bytes.
     unsafe(r.* = TlsfHeap.over(__yo_slice_ptr(buf), __yo_slice_len(buf)));
     t := registry.open((*void)(r));
-    TlsfAllocator(buf : buf, ticket : t)
+    TlsfAllocator(p)(buf : buf, ticket : t)
   }),
   /// This allocator as an `Allocator` value, for `alloc : .Some(a)`. Every copy
   /// names this allocator until it is dropped, wherever the handle moves.

@@ -6,7 +6,7 @@
 //! { ArrayList } :: import("std/collections/array-list");
 //! main :: (fn() -> unit)({
 //!   mut(buf) := Array(u8, 1024).fill(u8(0));
-//!   sfa := StackFallbackAllocator.new(&mut buf.*, Allocator.global());
+//!   sfa := StackFallbackAllocator(buf).new(&mut buf.*, Allocator.global());
 //!   mut(xs) := ArrayList(i32).new(alloc : .Some(sfa.allocator()));
 //!   xs.push(i32(1));
 //! });
@@ -231,13 +231,14 @@ impl(_StackFallbackKind, Sync());
 /// A bump allocator over a buffer lent for the allocator's whole life, with
 /// a fallback allocator for what the buffer cannot serve. See the module
 /// notes.
-StackFallbackAllocator :: struct(buf : &mut [u8], ticket : usize);
+StackFallbackAllocator :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(buf : &mut([u8], p), ticket : usize));
 impl(
-  StackFallbackAllocator,
+  generic(p : Origin),
+  StackFallbackAllocator(p),
   /// An allocator over `buf`, taking from `fallback` what `buf` cannot
   /// serve. The buffer stays lent until the allocator is dropped. Panics
   /// when too many allocators are alive at once (65535 on a 32-bit target).
-  new : (fn(buf : &mut [u8], fallback : Allocator) -> Self)({
+  new : (fn(buf : &mut([u8], p), fallback : Allocator) -> Self)({
     r := match(
       GlobalAllocator.malloc(size_of(_Record)),
       .Some(m) => (*_Record)(m),
@@ -248,7 +249,7 @@ impl(
       r.* = _Record(base : __yo_slice_ptr(buf), len : __yo_slice_len(buf), top : usize(0), fallback : fallback)
     );
     t := registry.open((*void)(r));
-    StackFallbackAllocator(buf : buf, ticket : t)
+    StackFallbackAllocator(p)(buf : buf, ticket : t)
   }),
   /// This allocator as an `Allocator` value, for `alloc : .Some(a)`. Every copy
   /// names this allocator until it is dropped, wherever the handle moves.

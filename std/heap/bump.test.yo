@@ -21,17 +21,14 @@ test("alloc hands out handles that coexist and write, and asks for no chunk befo
   assert((p.x == i32(7)) && (p.y == i32(4)), "a struct's fields through its handle");
 });
 // A singly linked chain: each node links the one allocated before it, by a
-// reference into the arena (`TrivialDrop`: a reference owns nothing). The
-// link's origin is left to the flow inference (a holder that spells it,
-// `Option(&(_Node(arena), arena))`, is accepted too since
-// issues/fixed/2026-12-21-a-reference-local-stored-in-a-holder-declared-over-its-referent-is-e0923.md).
-_Link :: struct(val : i64, next : Option(&Self));
+// reference into the arena (`TrivialDrop`: a reference owns nothing).
+_Link :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(val : i64, next : Option(&(Self, p))));
 test("a chain of nodes linked by arena references spans chunks and walks back", {
   arena := Arena.new(Allocator.global());
-  mut(last) := Option(&_Link).None;
+  mut(last) := Option(&(_Link(arena), arena)).None;
   mut(i) := i64(1);
   while(i <= i64(10000), {
-    n := arena.alloc(_Link(val : i, next : last));
+    n := arena.alloc(_Link(arena)(val : i, next : last));
     last = .Some(&n.*);
     i = (i + i64(1));
   });
@@ -57,7 +54,7 @@ test("a chain of nodes linked by arena references spans chunks and walks back", 
 });
 test("chunks come from the backing allocator, reset keeps one as large as all, and the drop returns every one", {
   mut(buf) := Array(u8, 65536).fill(u8(0));
-  fba := FixedBufferAllocator.new(&mut buf.*);
+  fba := FixedBufferAllocator(buf).new(&mut buf.*);
   {
     mut(arena) := Arena.new(fba.allocator());
     {

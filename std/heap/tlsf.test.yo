@@ -6,7 +6,7 @@
 { TlsfAllocator } :: import("./tlsf");
 test("counts a Box and an ArrayList buffer placed in it", {
   mut(buf) := Array(u8, 65536).fill(u8(0));
-  tlsf := TlsfAllocator.new(&mut buf.*);
+  tlsf := TlsfAllocator(buf).new(&mut buf.*);
   assert((tlsf.capacity() > usize(60000)) && (tlsf.capacity() <= usize(65536)), "the heap covers the buffer");
   assert((tlsf.live_blocks() == usize(0)) && (tlsf.used_bytes() == usize(0)), "a new allocator is empty");
   {
@@ -25,7 +25,7 @@ test("counts a Box and an ArrayList buffer placed in it", {
 });
 test("freed blocks merge, so the whole region serves one large block again", {
   mut(buf) := Array(u8, 65536).fill(u8(0));
-  tlsf := TlsfAllocator.new(&mut buf.*);
+  tlsf := TlsfAllocator(buf).new(&mut buf.*);
   a := tlsf.allocator();
   {
     mut(boxes) := ArrayList(Box(Array(u8, 200))).new();
@@ -56,7 +56,7 @@ test("freed blocks merge, so the whole region serves one large block again", {
 });
 test("blocks placed in it are dropped on other threads, and threads allocate through copies", {
   mut(buf) := Array(u8, 262144).fill(u8(0));
-  tlsf := TlsfAllocator.new(&mut buf.*);
+  tlsf := TlsfAllocator(buf).new(&mut buf.*);
   a := tlsf.allocator();
   {
     shared := Arc.new(i64(40), alloc : .Some(a));
@@ -95,9 +95,9 @@ test("blocks placed in it are dropped on other threads, and threads allocate thr
   assert((tlsf.live_blocks() == usize(0)) && (tlsf.used_bytes() == usize(0)), "every block came back");
 });
 comptime_expect_error(
-  _returned_past_the_buffer :: (fn() -> TlsfAllocator)({
+  _returned_past_the_buffer :: (fn(other : &u8) -> TlsfAllocator(other))({
     mut(buf) := Array(u8, 16384).fill(u8(0));
-    TlsfAllocator.new(&mut buf.*)
+    TlsfAllocator(buf).new(&mut buf.*)
   }),
   "Cannot return a value holding"
 );
