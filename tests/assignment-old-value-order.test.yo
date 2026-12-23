@@ -1,3 +1,4 @@
+pragma(Pragma.AllowUnsafe);
 //! The old value an assignment drops is the one its store replaces, whatever
 //! the right side did to the same place first
 //! (issues/fixed/2026-12-23-an-assignment-whose-right-side-assigns-the-same-place-frees-the-old-value-twice.md).
@@ -6,6 +7,7 @@
 { assert } :: import("std/assert");
 { ArrayList } :: import("std/collections/array-list");
 { yield_now } :: import("std/async/waker");
+{ abs } :: import("std/libc/stdlib");
 (mut(g_log) : i64) = i64(0);
 _Counted :: struct(n : i64);
 impl(
@@ -290,4 +292,28 @@ test("the old value of an assignment in a generator, across a yield", {
   assert(sum == i64(6), "1 + 2 + 3");
   log := _take_log();
   assert(log == i64(123), "each value is dropped once, in order");
+});
+_Counter :: struct(n : i64);
+impl(
+  _Counter,
+  bump : (fn(self : &mut Self) -> &mut i64)({
+    self.n = i64(7);
+    &mut self.n
+  })
+);
+test("the old value of an assignment whose right side reads through a projection that writes it", {
+  mut(c) := _Counter(n : i64(1));
+  p := (c.n = c.bump().*);
+  assert(p == i64(7), "the value the store replaced");
+  assert(c.n == i64(7), "the new value");
+});
+_set_int :: (fn(s : &mut int) -> int)({
+  s.* = int(2);
+  int(-3)
+});
+test("the old value of an assignment whose right side is an extern call", {
+  mut(v) := int(1);
+  p := (v = unsafe(abs(_set_int(&mut v))));
+  assert(i32(p) == i32(2), "the value the store replaced");
+  assert(i32(v) == i32(3), "the new value");
 });

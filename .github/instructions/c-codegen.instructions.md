@@ -256,7 +256,7 @@ The evaluator places each drop; codegen emits it there:
 
 - **Scope end.** `_schedule_scope_end_drops` (`src/evaluator/exprs/begin.yo`) drops a block's owning, unconsumed locals in reverse declaration order, then (for a function body) the by-value parameters.
 - **Early exit.** A local the block moves later still owns its value on a `return`/`break`/`continue` taken before the move: the begin epilogue's M3 driver attaches that drop to each such exit; `attach_consumed_binding_exit_drops` does the same for a consuming `match` arm's bindings.
-- **Old value.** An assignment, to a local or to a field, drops the value it replaced right after the store (`_drop_unused_old_value_now`, `lookup_immediate_old_value_drop`); a value that needs a drop is never implicitly copyable, so nothing can still share it.
+- **Old value.** An assignment, to a local or to a field, drops the value it replaced right after the store (`_drop_unused_old_value_now`, `lookup_immediate_old_value_drop`); the save of that value stands right before the store, after the right side has run, because the right side may replace the same place (`s = f(&mut s)`), and a call that would be spliced into the store is put in a temporary first (`_right_side_before_save`); a value that needs a drop is never implicitly copyable, so nothing can still share it.
 
 ### Where a count is taken
 
