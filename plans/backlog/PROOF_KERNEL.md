@@ -240,15 +240,20 @@ its own, and no `FromIntLiteral` (registry row `PROOF_KERNEL.K1-bignat-surface`)
 **K2 as built so far (branch `v0293/k2`, 2026-12-22).** `yo kernel check <export>` (exit 0 accepted, 1 refused, 2
 not judged, 3 accepted in part) judges every kind of declaration of format 3.2.0: definitions, theorems, axioms,
 opaque constants, the quotient, and inductive types (mutual and nested too), whose flags, recursors and computation rules are derived and
-compared with the exported ones. `scripts/kernel-arena.py` is the gate over the arena's suite, pinned by hash. It is
-not a CI job yet: the arena replaces its tarball under one name, so CI needs a copy that does not move. Not done
-either: the nightly job, and `good/perf/gf3-matrix-product`, which is not judged because `Nat.land`, `Nat.lor`,
-`Nat.xor` and `Nat.gcd` unfold (they are defined by well-founded recursion, and their equations are not checked yet).
+compared with the exported ones. `scripts/kernel-arena.py` is the gate over the arena's suite, pinned by hash, and
+the job `kernel-arena` of `test.yml` runs it. The arena replaces its tarball under one name, so the job takes a copy
+that does not move, the asset of the data-only release `kernel-arena-2026-12-21` (Apache License 2.0, with its
+attribution). The copy leaves out eleven speed tests that transcribe a paper's examples: 239 valid and 216 invalid
+exports remain, and `kernel-native.test.yo` counts the judgements for the cases they measured. `kernel-arena.yml`
+judges the arena's own file every night. The same job alters valid exports (`scripts/kernel-mutants.py`), where the right verdict is
+known without another checker.
 
 **Computing on naturals is earned (row `PROOF_KERNEL.K2-earned-nat`).** Lean's kernel computes `Nat.add` and the
-others by name and trusts the file for what they mean. This kernel first shows, by conversion and with nothing
-computed, that the definition in the file satisfies the equations that determine the operation. An operation that does
-not is an ordinary definition, so a forged prelude is checked as it is written. A byte-array literal has a type only
+others by name and trusts the file for what they mean. This kernel first shows, by conversion and without
+computing that operation, that the definition in the file satisfies the equations that determine the operation. An operation that does
+not is an ordinary definition, so a forged prelude is checked as it is written. `Nat.gcd`, `Nat.land`, `Nat.lor` and
+`Nat.xor` recurse on a well-founded measure: for them the check first shows that the recursion unrolls, and then that
+its body is the operation's. A byte-array literal has a type only
 when `List.nil`, `List.cons`, `Array.mk`, `UInt8.ofNat` and `ByteArray`'s constructor have the types they have in
 Lean, compared exactly: none depends on a value, so the data of every literal has its type. A string literal also
 needs `String.ofList` of its characters to give its bytes. With `--axioms`, `propext`, `Classical.choice` and
@@ -264,8 +269,9 @@ in an `--axioms` list bounds the name, not the statement.
 first form of the byte-array rule, which checked one sample literal, accepted two proofs of `False` with no axiom over
 a forged prelude; a third, through a string literal, was found while fixing it. All three are refused now and are CLI
 cases, with the forged axioms and the review's other useful exports (`kernel-check-forged-prelude`,
-`kernel-check-axiom-names`). With that fixed, the kernel refused every export we built that proves something false,
-and every export Lean's kernel refuses except three kinds we accept on purpose, none of which proves anything false:
+`kernel-check-axiom-names`). With that fixed, the kernel refused every export we built that proves something false
+from no false axiom (an accepted file rests on the axioms the report lists), and every export Lean's kernel refuses
+except three kinds we accept on purpose, none of which proves anything false:
 
 - *A file with only some of the four quotient constants.* Lean adds them together and needs `Eq` first; here each is
   judged on its own, and `Quot.lift` needs `Eq`. A subset states nothing false: each constant has exactly the type
