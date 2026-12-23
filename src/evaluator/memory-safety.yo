@@ -22,7 +22,7 @@ pragma(Pragma.AllowUnsafe);
 { builtin_type_keyword, is_env_first_c_type_name } :: import("../types/creators.yo");
 { AnyError } :: import("std/error");
 { EvalContext } :: import("./context.yo");
-{ raise_flow_violation, set_flowable_unsafe_mark_fn } :: import("../types/flowability.yo");
+{ raise_flow_violation, set_flowable_vouch_fn } :: import("../types/flowability.yo");
 { RefCell } :: import("std/sync/refcell");
 { find_manifest, load_manifest } :: import("../manifest.yo");
 /// (seed window) Concrete variants of refcell.yo's fillers: a fn value
@@ -400,17 +400,18 @@ unsafe_region_was_used :: (
   key := `${head_tok.*.*.module_path.*}#${head_tok.*.*.byte_offset.to_string()}`;
   g_unsafe_regions_used.with({ key : &key }(s) => s.contains(key))
 });
-/// Mark the `unsafe(...)` whose `unsafe` word is `head_tok` used: the flow rule
-/// (`is_flowable_expr`) let a value pass that it could not root without the
-/// wrap.
-mark_unsafe_wrap_used :: (fn(head_tok : &Token) -> unit)({
-  key := `${head_tok.*.*.module_path.*}#${head_tok.*.*.byte_offset.to_string()}`;
-  g_unsafe_regions_used.with_mut({ key }(s) => {
-    _new := s.insert(key);
-  });
-});
-_flowable_unsafe_mark_init := (fn() -> bool)({
-  set_flowable_unsafe_mark_fn(mark_unsafe_wrap_used);
+/// Does an `unsafe(...)` written around `tok` vouch for the value there, which
+/// the flow rule (`is_flowable_expr`) cannot root? The region is then marked
+/// used. Text the compiler synthesized vouches for nothing.
+unsafe_region_vouches :: (
+  fn(
+    tok : &Token,
+    // Only written text has a region.
+    ensures(!r || (tok.*.*.byte_offset > u32(0)))
+  ) -> (r : bool)
+)(_unsafe_region_around(tok, false).is_some() && unsafe_region_admits(tok));
+_flowable_vouch_init := (fn() -> bool)({
+  set_flowable_vouch_fn(unsafe_region_vouches);
   true
 })();
 /// Forget the regions read from `module_path` (an edited document).

@@ -214,14 +214,15 @@ flow_options_default :: (fn() -> FlowOptions)(
     max_local_frame_level : Option(usize).None
   )
 );
-/// A function that marks the region of an `unsafe(...)` used: memory-safety's
-/// `mark_unsafe_wrap_used`. Installed at module-init time by memory-safety.yo
-/// (which imports this module, so this one cannot import it back).
-FlowableUnsafeMarkFn :: (fn(tok : &Token) -> unit);
-(mut(g_flowable_unsafe_mark_fn) : Option(FlowableUnsafeMarkFn)) = Option(FlowableUnsafeMarkFn).None;
-/// Install the mark hook (`memory-safety.yo`'s init block).
-set_flowable_unsafe_mark_fn :: (fn(f : FlowableUnsafeMarkFn) -> unit)({
-  g_flowable_unsafe_mark_fn = Option(FlowableUnsafeMarkFn).Some(f);
+/// Is the value at a token written inside an `unsafe(...)`, whose region is
+/// then marked used: memory-safety's `unsafe_region_vouches`. Installed at
+/// module-init time by memory-safety.yo (which imports this module, so this
+/// one cannot import it back).
+FlowableVouchFn :: (fn(tok : &Token) -> bool);
+(mut(g_flowable_vouch_fn) : Option(FlowableVouchFn)) = Option(FlowableVouchFn).None;
+/// Install the hook (`memory-safety.yo`'s init block).
+set_flowable_vouch_fn :: (fn(f : FlowableVouchFn) -> unit)({
+  g_flowable_vouch_fn = Option(FlowableVouchFn).Some(f);
 });
 /// The value a checked exit `{ (__yo_contract_ret_K : T) = v; ...;
 /// __yo_contract_ret_K }` (`_checked_exit`, evaluator/builtins/contracts.yo)
@@ -351,10 +352,20 @@ _variable_with_id :: (fn(env : &Environment, id : usize) -> Option(Variable))({
   });
   Option(Variable).None
 });
-/// Walk `expr` and return `true` iff it satisfies R1–R4. `expr` must already be
-/// evaluated (so its `ExprInfo` and bindings are available).
+/// Does the value `expr_in` satisfy R1–R4, or is it vouched for: a value the
+/// rule cannot root by itself, written inside `unsafe(...)`, is the raw
+/// operation that wrap admits (VERDICTS-112). The wrap is read off the text,
+/// since an evaluated `unsafe(e)` is the node of `e` (`note_transparent_node`).
+/// `expr_in` must already be evaluated (so its `ExprInfo` and bindings are
+/// available).
 is_flowable_expr :: (fn(expr_in : &AstExpr, ctx : &EvalContext, opts : &FlowOptions) -> bool)({
-  expr := unwrap_begin_blocks(expr_in);
+  value := unwrap_begin_blocks(expr_in);
+  _roots_itself(&value, ctx, opts) || match(g_flowable_vouch_fn, .Some(vouches) => vouches(ast_expr_token(&value)), .None => false)
+});
+/// Walk the evaluated value `expr` and return `true` iff it satisfies R1–R4;
+/// each part of it is judged by `is_flowable_expr`.
+_roots_itself :: (fn(expr_in : &AstExpr, ctx : &EvalContext, opts : &FlowOptions) -> bool)({
+  expr := expr_in.*.clone();
   // Strip a `label : value` wrapper — labeled arguments (constructor fields
   // `Identifier(name : "x")`, named call args) are transparent for flow
   // purposes; the VALUE side is what flows.
@@ -363,7 +374,7 @@ is_flowable_expr :: (fn(expr_in : &AstExpr, ctx : &EvalContext, opts : &FlowOpti
     match(
       labeled_args.get(usize(1)).cloned(),
       .Some(lv) => {
-        return(recur(&lv, ctx, opts));
+        return(is_flowable_expr(&lv, ctx, opts));
       },
       .None => ()
     );
@@ -377,22 +388,9 @@ is_flowable_expr :: (fn(expr_in : &AstExpr, ctx : &EvalContext, opts : &FlowOpti
   if(ast_expr_is_fn_call(&expr) && ast_expr_is_fn_call_of(&expr, BF_PANIC, Option(usize).None), {
     return(true);
   });
-  // `unsafe(expr)` is flowable: the wrap vouches for the root (VERDICTS-112).
-  // Around a value the rule cannot root by itself, that is the raw operation
-  // the wrap admits, so its region is marked used
-  // (`mark_unsafe_wrap_used`, installed through the hook).
-  if(ast_expr_is_fn_call(&expr) && ast_expr_is_fn_call_of(&expr, BF_UNSAFE, Option(usize).None), {
-    match(
-      &expr,
-      Rc(.FnCall(_, Rc(.Atom(_, u_head)), Rc(u_args), _, _)) => {
-        roots_itself := match(u_args.get(usize(0)), .Some(u_arg) => recur(u_arg, ctx, opts), .None => false);
-        if(!roots_itself, {
-          match(g_flowable_unsafe_mark_fn, .Some(mark) => mark(u_head), .None => ());
-        });
-      },
-      _ => ()
-    );
-    return(true);
+  // `unsafe(e)` is `e`, whose text lies inside the wrap.
+  if(ast_expr_is_fn_call_of(&expr, BF_UNSAFE, Option(usize).Some(usize(1))), {
+    return(match(&expr, Rc(.FnCall(_, _, Rc(u_args), _, _)) => match(u_args.get(usize(0)), .Some(u_arg) => is_flowable_expr(u_arg, ctx, opts), .None => false), _ => false));
   });
   // R1: bare name → check binding flags.
   if(ast_expr_is_atom(&expr), {
@@ -462,7 +460,7 @@ is_flowable_expr :: (fn(expr_in : &AstExpr, ctx : &EvalContext, opts : &FlowOpti
     if(base_is_type, {
       return(true);
     });
-    return(recur(&base, ctx, opts));
+    return(is_flowable_expr(&base, ctx, opts));
   });
   // A variant written without a payload (`.None`, a `.`/1 call whose one
   // argument is the variant's name): its value is its tag, a constant that
@@ -478,7 +476,7 @@ is_flowable_expr :: (fn(expr_in : &AstExpr, ctx : &EvalContext, opts : &FlowOpti
       if(ast_expr_is_fn_call(&arm) && ast_expr_is_fn_call_of(&arm, "=>", Option(usize).Some(usize(2))), {
         arm_args := match(arm, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), _ => ArrayList(AstExpr).new());
         arm_body := match(arm_args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr());
-        if(!recur(&arm_body, ctx, opts), {
+        if(!is_flowable_expr(&arm_body, ctx, opts), {
           return(false);
         });
       }, {
@@ -496,7 +494,7 @@ is_flowable_expr :: (fn(expr_in : &AstExpr, ctx : &EvalContext, opts : &FlowOpti
       if(ast_expr_is_fn_call(&arm) && ast_expr_is_fn_call_of(&arm, "=>", Option(usize).Some(usize(2))), {
         arm_args := match(arm, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), _ => ArrayList(AstExpr).new());
         arm_body := match(arm_args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr());
-        if(!recur(&arm_body, ctx, opts), {
+        if(!is_flowable_expr(&arm_body, ctx, opts), {
           return(false);
         });
       }, {
@@ -521,7 +519,7 @@ is_flowable_expr :: (fn(expr_in : &AstExpr, ctx : &EvalContext, opts : &FlowOpti
         return(false);
       }
     );
-    return(recur(&base, ctx, opts));
+    return(is_flowable_expr(&base, ctx, opts));
   });
   {
     fa_callee := match(Rc.clone(expr), Rc(.FnCall(_, fa_f, _, _, _)) => Option(AstExpr).Some(Rc.clone(fa_f)), _ => Option(AstExpr).None);
@@ -541,7 +539,7 @@ is_flowable_expr :: (fn(expr_in : &AstExpr, ctx : &EvalContext, opts : &FlowOpti
             .Some(fa_r) => match(
               expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&fa_r)),
               .Some(fa_ri) => if(is_pointer_type(&fa_ri.ty()), {
-                return(recur(&fa_r, ctx, opts));
+                return(is_flowable_expr(&fa_r, ctx, opts));
               }),
               .None => ()
             ),
@@ -604,7 +602,7 @@ is_flowable_expr :: (fn(expr_in : &AstExpr, ctx : &EvalContext, opts : &FlowOpti
       });
       a_ty_opt := match(_info(ctx, &a), .Some(inf) => Option(TypeValue).Some(Rc.clone(inf.ty())), .None => Option(TypeValue).None);
       needs := match(a_ty_opt, .Some(t) => flow_rule_judges(&t), .None => false);
-      if(needs && !recur(&a, ctx, opts), {
+      if(needs && !is_flowable_expr(&a, ctx, opts), {
         return(false);
       });
       i = (i + usize(1));
@@ -627,7 +625,7 @@ is_flowable_expr :: (fn(expr_in : &AstExpr, ctx : &EvalContext, opts : &FlowOpti
       });
       te_ty_opt := match(_info(ctx, &te), .Some(inf) => Option(TypeValue).Some(Rc.clone(inf.ty())), .None => Option(TypeValue).None);
       te_needs := match(te_ty_opt, .Some(t) => flow_rule_judges(&t), .None => false);
-      if(te_needs && !recur(&te, ctx, opts), {
+      if(te_needs && !is_flowable_expr(&te, ctx, opts), {
         return(false);
       });
       ti = (ti + usize(1));
@@ -720,7 +718,7 @@ is_flowable_expr :: (fn(expr_in : &AstExpr, ctx : &EvalContext, opts : &FlowOpti
       match(
         match(eff_args.get(pi).cloned(), .Some(a) => Option(AstExpr).Some(a), .None => bound_args.get(pi).cloned()),
         .Some(a) => {
-          if(!recur(&a, ctx, opts), {
+          if(!is_flowable_expr(&a, ctx, opts), {
             all_ok = false;
           });
         },
@@ -1609,5 +1607,5 @@ export(
 );
 derive(_DeferredSiblingRule, Clone);
 
-export(set_flowable_unsafe_mark_fn);
+export(set_flowable_vouch_fn);
 export(note_def_time_swallow);

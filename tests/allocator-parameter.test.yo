@@ -206,6 +206,27 @@ test("an Allocator naming a local's storage stays usable within that local's sco
   assert(counting_live() == (base + usize(1)), `the outer allocator counts: ${counting_live()}`);
   assert(b2.* == i32(9), "the payload");
 });
+// `unsafe(...)` around the value, or around the part of it that names the
+// state, vouches for a root the rule cannot find.
+_vouched :: (fn(c : &mut Counting) -> Option(Allocator))({
+  b := c.allocator();
+  return(unsafe(.Some(b)));
+});
+test("a wrap vouches for a value the rule cannot root", {
+  mut(whole) := counting_allocator();
+  mut(part) := Option(Allocator).None;
+  mut(field) := _Placement(alloc : .None, label : i32(0));
+  {
+    mut(c) := Counting.new();
+    // SAFETY: none of the three is used once `c` is gone.
+    whole = unsafe(c.allocator());
+    part = .Some(unsafe(c.allocator()));
+    field.alloc = unsafe(.Some(c.allocator()));
+    assert(_vouched(&mut c).is_some() && (part.is_some() && field.alloc.is_some()), "stored");
+    b := Box.new(i32(7), alloc : .Some(whole));
+    assert((c.live == usize(1)) && (b.* == i32(7)), "placed by the stored handle");
+  };
+});
 // A closure literal's `&mut` capture-list borrow is its reference into its
 // definer's storage, as a `&mut` parameter is a caller's: its body may store
 // its own parameters there, and every call of it judges the arguments against
