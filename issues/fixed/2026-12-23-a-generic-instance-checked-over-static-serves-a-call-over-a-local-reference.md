@@ -44,6 +44,6 @@ The memo of type constructors had the same gap (`issues/fixed/2026-12-22-an-orig
 
 ## Fix
 
-The positions at which an instance's type arguments and parameter types spell `static` are a part of its cache key, of its id and of the recursion guard (`_static_instance_key`, `_static_positions_into`). Instances that differ in other origins are still shared: a body cannot name those. The origin of a reference parameter itself is the signature's and does not count.
+The positions at which an instance's type arguments and parameter types spell `static` are a part of its cache key, of its id and of the recursion guard (`_static_instance_key`, `_static_positions_into`). Instances that differ in other origins are still shared: a body cannot name those. The origin of a reference parameter itself is the signature's and does not count. The walk reads every type an origin can stand in, function types, `Dyn` members, futures and `Item := …` bounds included, and has no depth at which it gives up.
 
 Rows: `tests/origins/unsound/static-instance-*.yo`.
