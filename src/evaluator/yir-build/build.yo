@@ -30,7 +30,7 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { RefCell } :: import("std/sync/refcell");
-{ eprintln } :: import("std/fmt");
+{ eprint, eprintln } :: import("std/fmt");
 { AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, BK_YO_CELL, BK_YO_ATOMIC_CELL } :: import("../../expr.yo");
 { debug_knob } :: import("../../utils.yo");
 { ExprInfoTable, expr_info_table_get, expr_info_lowered_to, lookup_lowering, has_any_control_flow, scope_variables } :: import("../../expr-info.yo");
@@ -182,6 +182,15 @@ yir_report :: (fn(ensures(text.len() == usize(0) == (g_count_rows == usize(0))))
     text.push_str(`[yir] ${rows(i).reason}: ${rows(i).n}\n`.as_str());
   });
   text
+});
+/// Print the run's counts on stderr (`yir_report`). The CLI calls it when a
+/// command has evaluated what it will, before the process ends; with the
+/// knob off nothing was counted and nothing is printed.
+yir_print_report :: (fn(ensures(g_counted == old(g_counted))) -> unit)({
+  if(g_count_rows > usize(0), {
+    text := yir_report();
+    eprint(&text);
+  });
 });
 // ---------------------------------------------------------------------------
 // The dispatch
@@ -716,5 +725,5 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
   );
   _lower_and_count(&spec, &ctx.expr_info_table);
 });
-export(YirMode, CountRow, yir_on, yir_set_mode, yir_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults, yir_counts, yir_report);
+export(YirMode, CountRow, yir_on, yir_set_mode, yir_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults, yir_counts, yir_report, yir_print_report);
 export(node_is_constant, lower_node, build_body, yir_body_evaluated);
