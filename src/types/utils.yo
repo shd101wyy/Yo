@@ -6085,6 +6085,8 @@ _params_may_store_a_reference :: (fn(pts : &SharedList(TypeValue)) -> bool)({
 /// So is a `&T` of a `T` holding an `UnsafeCell` inline (decision
 /// `unsafe-cell`): a write through the cell must land in the caller's place,
 /// which a copy is not (`type_holds_unsafe_cell`).
+/// So is a `&(&T)`, whatever the inner reference's origin
+/// (`slot_is_over_a_reference`).
 /// A pointer to `t` is fat (decision 49): `t` is unsized and concrete. A
 /// `&Dyn` slot stays by value (the Dyn's fat struct is already what the
 /// callee reads; VERDICTS-40 amendment 5 lowers a pointer to a `Dyn` as that
@@ -6127,6 +6129,13 @@ _dyn_pointee :: (fn(s : &TypeValue) -> bool)(
     _ => false
   )
 );
+/// The borrow slot `s` is over a reference (`&(&T)`). Its parameter is always
+/// a pointer to the place that holds the reference, which is what its reads
+/// expect. An inner reference that carries an origin makes it one already
+/// (`_params_may_store_a_reference`); `&(T, static)` carries none, and the slot
+/// `& &(T, static)` was passed as a copy that the body read as a pointer
+/// (issues/fixed/2026-12-23-a-parameter-over-a-reference-to-a-static-reference-loses-a-pointer-level-in-c.md).
+slot_is_over_a_reference :: (fn(s : &TypeValue, ensures(!r || t_slot_is_borrow(s))) -> (r : bool))(t_slot_is_borrow(s) && t_slot_is_borrow(&t_slot_pointee(s)));
 /// The borrow slot `s` is a reference over the empty origin (`&(T, static)`).
 _slot_spells_static :: (fn(s : &TypeValue) -> bool)(match(s, Rc(.Reference(_, _, sss_o)) => is_static_origin(&sss_o.*), _ => false));
 fn_param_is_ptr_borrow :: (fn(fn_ty : &TypeValue, i : usize) -> bool)(
@@ -6135,7 +6144,7 @@ fn_param_is_ptr_borrow :: (fn(fn_ty : &TypeValue, i : usize) -> bool)(
     Rc(.Func({ param_types : pb_pts, result : pb_r })) => match(
       pb_pts.get(i),
       .Some(pb_s) => (
-        t_slot_is_borrow(&pb_s) && !t_slot_is_mut_ref(&pb_s) && (!_dyn_pointee(&pb_s) && (_dyn_box_pointee(&pb_s) || _pointee_is_fat(&t_slot_pointee(&pb_s)) || type_holds_unsafe_cell(&t_slot_pointee(&pb_s), true) || _result_may_point_into_params(&pb_r.*) || (_params_may_store_a_reference(&pb_pts.*) || _slot_spells_static(&pb_s))))
+        t_slot_is_borrow(&pb_s) && !t_slot_is_mut_ref(&pb_s) && (!_dyn_pointee(&pb_s) && (_dyn_box_pointee(&pb_s) || slot_is_over_a_reference(&pb_s) || _pointee_is_fat(&t_slot_pointee(&pb_s)) || type_holds_unsafe_cell(&t_slot_pointee(&pb_s), true) || _result_may_point_into_params(&pb_r.*) || (_params_may_store_a_reference(&pb_pts.*) || _slot_spells_static(&pb_s))))
       ),
       .None => false
     ),
@@ -6144,7 +6153,7 @@ fn_param_is_ptr_borrow :: (fn(fn_ty : &TypeValue, i : usize) -> bool)(
     Rc(.FnTraitT({ call_param_types : pb_cpts, call_result : pb_cr })) => match(
       pb_cpts.get(i),
       .Some(pb_cs) => (
-        t_slot_is_borrow(&pb_cs) && !t_slot_is_mut_ref(&pb_cs) && (!_dyn_pointee(&pb_cs) && (_dyn_box_pointee(&pb_cs) || _pointee_is_fat(&t_slot_pointee(&pb_cs)) || type_holds_unsafe_cell(&t_slot_pointee(&pb_cs), true) || _result_may_point_into_params(&pb_cr.*) || (_params_may_store_a_reference(&pb_cpts.*) || _slot_spells_static(&pb_cs))))
+        t_slot_is_borrow(&pb_cs) && !t_slot_is_mut_ref(&pb_cs) && (!_dyn_pointee(&pb_cs) && (_dyn_box_pointee(&pb_cs) || slot_is_over_a_reference(&pb_cs) || _pointee_is_fat(&t_slot_pointee(&pb_cs)) || type_holds_unsafe_cell(&t_slot_pointee(&pb_cs), true) || _result_may_point_into_params(&pb_cr.*) || (_params_may_store_a_reference(&pb_cpts.*) || _slot_spells_static(&pb_cs))))
       ),
       .None => false
     ),
@@ -6180,7 +6189,7 @@ fn_abi_param_is_ptr :: (fn(fn_ty : &TypeValue) -> ArrayList(bool))({
   );
   out
 });
-export(fn_param_is_ptr_borrow, fn_abi_param_is_ptr, pointee_is_unsized_box);
+export(slot_is_over_a_reference, fn_param_is_ptr_borrow, fn_abi_param_is_ptr, pointee_is_unsized_box);
 /// The `Fn(...)` trait a closure-typed value carries: the trait itself, the
 /// `Fn` a `Dyn` lists (also through a `Box(Dyn(...))`, which is called
 /// through its payload, decision 49 S2), or a type variable's `Fn` bound,
