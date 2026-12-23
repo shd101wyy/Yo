@@ -1,0 +1,15 @@
+// expect: E0911
+// VERDICTS-127 rule O, N8 at a `&(&Foo, p)` slot.
+// Its ASan failure before the fix was the miscompile of a call at a `&(&Foo)` slot
+// (issues: a call returning a reference lent to a spelled reference to a reference slot), not the escape.
+{ println } :: import("std/fmt");
+Foo :: struct(n : i32);
+W2 :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &(&Foo, p)));
+wrap2 :: (fn(generic(p : Origin), x : &(&Foo, p)) -> W2(p))(W2(p)(r : x));
+mkf :: (fn(f : &Foo) -> &Foo)(f);
+main :: (fn() -> unit)({
+  a := Foo(n : i32(41));
+  w := wrap2(&mkf(&a));
+  println(w.r.*.n.to_string());
+});
+export(main);

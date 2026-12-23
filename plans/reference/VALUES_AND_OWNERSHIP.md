@@ -158,7 +158,10 @@ There are three kinds of type:
 - **Call arguments are exclusive** (decision 28). Two places overlap when one is a prefix of the other; index and
   projection places on one root overlap conservatively. A `&mut` argument may not overlap any other argument, the
   receiver included, and a value that carries a `&mut` borrow (a `&mut`-capturing closure, a borrowing future) counts as
-  a `&mut` argument over every place it captures (decision 38 B). A violation is E0910.
+  a `&mut` argument over every place it captures (decision 38 B). A violation is E0910. The lend is judged by what the
+  argument does, not by its spelling: a `&mut` reference handed on bare (`count(x)`, `.Some(x)`), a call's result by its
+  signature (`(fn(x : &mut P) -> &mut T)` lends all of `x`) and a block's `y := &mut place` count as a written `&mut`,
+  whatever the later argument returns (v0.2.92; until then only the marker and a `&mut self` receiver counted).
 - **An operator's trait spells its operands' mode once** (decision 34). Comparisons (`Eq`, `Ord` and their `Comptime*`
   twins) borrow both operands, so `a == b` keeps them. Arithmetic, bitwise and unary operators (`Add`, `Sub`, `Mul`,
   `Div`, `Rem`, `BitAnd`, `BitOr`, `BitXor`, `Shl`, `Shr`, `Neg`, `LogicalNot`, `BitNot`) take their operands by value, as
@@ -189,6 +192,9 @@ There are three kinds of type:
   `&T`, a `&&T` (`&mut` likewise a `&mut &T`); the referent is `&h.r.*`, and nothing coerces `&&T` to `&T`. So a
   generic `&T` result at `T := &U` is a `&&U`: `ArrayList(&str).get(i)` is `Option(&&str)`. This supersedes the
   reading of a lend of a reference field as a lend of its referent (decision 43 step 2, N1e-2).
+  Its origin is that place (or the statement's temporary) in the lend's mode, beside what the place holds, and no
+  store, join or return reads the place as what it holds: `o = .Some(&r)` freezes `r` and cannot outlive it
+  (VERDICTS-127 rule O). `x.*` on a `&&T` is the inner reference, with the inner origin alone.
 - **A reference binding is a value** (VERDICTS-76). `a := m` with `m : &mut T` moves `m` into `a`: a later use of `m`
   is E0901, and `a` inherits `m`'s loan. A reborrow is spelled `a := &mut m.*`. A shared reference is `Copy`.
 - **Re-pointing** (decision 25): `cur = &place` and `cur = &mut place` re-point a `mut(cur)` reference binding to any

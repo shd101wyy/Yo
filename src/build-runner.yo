@@ -9,6 +9,8 @@ pragma(Pragma.AllowUnsafe);
 _(env : warm_dbg_env) :: import("std/env");
 { println, eprintln } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
+{ HashSet } :: import("std/collections/hash-set");
+{ unchecked_clauses_report } :: import("./verifier/driver.yo");
 { HashMap } :: import("std/collections/hash-map");
 { AnyError } :: import("std/error");
 { Path } :: import("std/path");
@@ -35,19 +37,10 @@ _(env : warm_dbg_env) :: import("std/env");
 { exit } :: import("std/libc/stdlib");
 { Instant } :: import("std/time/instant");
 {
-  Z3_VERSION,
-  probe_solver,
-  solver_required,
-  z3_release_asset_url,
-  try_fetch_z3_release,
-  _z3_read_file_sync,
-  _z3_unlink_sync
-} :: import("./verifier/z3.yo");
-{
   ArtifactKind,
   BuildArtifact,
   BuildTestSuite,
-  BuildVerifyConfig,
+  BuildDocConfig,
   BuildRegistry,
   BuildSystemLibrary,
   take_build_registry,
@@ -66,12 +59,12 @@ _(env : warm_dbg_env) :: import("std/env");
   read_lock_text,
   dependency_dir,
   file_exists_sync,
+  read_file_sync,
   abs_under,
   LOCK_FILENAME
 } :: import("./manifest.yo");
 { ResolveMode, ResolveOptions, resolve_and_fetch } :: import("./resolver.yo");
 { resolve_all_system_libraries } :: import("./pkg-config.yo");
-{ DocCommandOptions, run_doc } :: import("./doc-command.yo");
 { parse_target, host_target, is_target_windows, is_target_macos, is_target_wasm, _find_available_compiler } :: import("./target.yo");
 { RefCell } :: import("std/sync/refcell");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
@@ -118,7 +111,7 @@ derive(BuildOptions, Clone);
 // ---------------------------------------------------------------------------
 // DAG types
 // ---------------------------------------------------------------------------
-DAGNodeKind :: enum(Artifact, Test, Run, Step, Doc, Verify);
+DAGNodeKind :: enum(Artifact, Test, Run, Step, Doc);
 derive(DAGNodeKind, Copy, Clone);
 DAGNode :: struct(
   name : String,
@@ -177,9 +170,7 @@ ExecutionContext :: struct(
   /// NOT `exit(1)` — the watch loop's contract is that a failing round is
   /// reported and the loop continues (the round reads run_build's `.Err`),
   /// and a hard exit here killed the process on the first failed round.
-  watch_round : bool,
-  /// `--offline`: the build fetches nothing, the solver included.
-  offline : bool
+  watch_round : bool
 );
 /// `git describe --tags --always` in the project dir, or `.None` when that fails
 /// for any reason (not a repo, no git, non-zero exit, empty output) — the
@@ -719,8 +710,7 @@ _evaluate_dependency_builds :: (
             linked_artifacts : ArrayList(String).new(),
             linked_system_libs : art.linked_system_libs.clone(),
             package_dir : dir.clone(),
-            package_name : r.dependency_name.clone(),
-            erase_proved_checks : art.erase_proved_checks
+            package_name : r.dependency_name.clone()
           )
         );
         match(link_err, .Some(m) => return(.Err(dyn(Box.new(m)))), .None => ());
@@ -993,9 +983,6 @@ _walk_dag :: (
       },
       .Doc(_d) => {
         nodes.insert(name.clone(), DAGNode(name : name.clone(), kind : DAGNodeKind.Doc, depends_on : ArrayList(String).new()));
-      },
-      .Verify(_v) => {
-        nodes.insert(name.clone(), DAGNode(name : name.clone(), kind : DAGNodeKind.Verify, depends_on : ArrayList(String).new()));
       },
       .Step(step) => {
         deps := ArrayList(String).new();
@@ -1518,70 +1505,45 @@ _manifest_stamp_entries :: (
   paths.push(Path.new(project_dir.as_str()).join(Path.new("yo.lock")).to_string());
   _file_stamp_entries(&paths, io)
 });
-/// The solver every compile of this build would use, for the stamp: its
-/// `--version` line, or what is wrong with it. Probed once per process.
-_build_solver_identity :: (fn() -> String)(
-  match(
-    probe_solver(&Option(String).None),
-    .Usable(_, identity) => identity.clone(),
-    .Missing => String.from("none"),
-    .NotFound(path) => `not-found ${path}`,
-    .Unusable(path, _) => `unusable ${path}`
-  )
-);
 // ---------------------------------------------------------------------------
-// A missing solver: one line per build, and the fetch on first need
+// The unchecked clauses: one report per build
 // ---------------------------------------------------------------------------
-/// Set once a compile of this build had proofs to run and no usable solver.
-(mut(g_build_solver_needed) : bool) = false;
-/// The first-need fetch runs at most once per process.
-(mut(g_build_solver_fetch_tried) : bool) = false;
-/// Read what a compile wrote to its `--solver-notice` file, delete the file,
-/// and print the line the first time any compile of the build reports one:
-/// one line for the whole build, not one per artifact.
-_collect_solver_notice :: (fn(path : &String) -> unit)({
-  text := match(_z3_read_file_sync(path), .Some(t) => t.trim().to_string(), .None => String.new());
-  _z3_unlink_sync(path);
-  if(text.len() == usize(0), {
-    return(());
+/// The ids of the clauses this build's compiles left unchecked
+/// (`--contracts-notice`), each once, so a clause of a module that several
+/// artifacts import counts once.
+(mut(g_build_unchecked) : ArrayList(String)) = ArrayList(String).new();
+(mut(g_build_unchecked_seen) : HashSet(String)) = HashSet(String).new();
+/// Add the clause ids a compile wrote to its `--contracts-notice` file. The
+/// file stays beside the artifact, so a cached artifact's clauses count too;
+/// a compile that wrote none (it failed first) adds nothing.
+_collect_contracts_notice :: (fn(path : &String) -> unit)({
+  text := match(read_file_sync(path), .Ok(bytes) => String.from_bytes(bytes), .Err(_) => String.new());
+  lines := text.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
+  // Copied out and written back: a mutable global lends no `&mut` (E0916).
+  mut(ids) := g_build_unchecked.clone();
+  mut(seen) := g_build_unchecked_seen.clone();
+  for(&lines, l => {
+    id := l.trim().to_string();
+    if((id.len() > usize(0)) && seen.insert(id.clone()), ids.push(id));
   });
-  if(!g_build_solver_needed, {
-    eprintln(&text);
-  });
-  g_build_solver_needed = true;
+  g_build_unchecked = ids;
+  g_build_unchecked_seen = seen;
 });
-/// `yo build` fetches the pinned solver on first need (§5 item 8): after a
-/// step in which a compile had proofs to run and found NO solver at all, it
-/// downloads this release's solver asset into the solver cache. That build
-/// keeps its runtime checks; the solver is part of every artifact's stamp, so
-/// the next build recompiles and proves them. A dangling `YO_Z3_PATH` or a
-/// solver that cannot run is not replaced, and `--offline` (`YO_OFFLINE=1`)
-/// fetches nothing.
-_fetch_solver_on_first_need :: (fn(offline : bool, io : Io) -> Impl(Future(Result(unit, AnyError))))(
-  io.async((e : Io) => {
-    if(!g_build_solver_needed || g_build_solver_fetch_tried, {
-      return(.Ok(()));
-    });
-    g_build_solver_fetch_tried = true;
-    is_missing := match(probe_solver(&Option(String).None), .Missing => true, _ => false);
-    if(!is_missing, {
-      return(.Ok(()));
-    });
-    if(offline, {
-      eprintln(`verify: offline, so Z3 ${Z3_VERSION} is not fetched`);
-      return(.Ok(()));
-    });
-    version := String.from(CURRENT_YO_VERSION);
-    eprintln(`verify: fetching Z3 ${Z3_VERSION} from ${z3_release_asset_url(&version)}`);
-    fetched := e.await(try_fetch_z3_release(&version, e));
-    match(
-      fetched,
-      .Ok(path) => eprintln(`verify: installed ${path}; the next build proves these modules`),
-      .Err(why) => eprintln(`verify: could not fetch Z3 ${Z3_VERSION}: ${why}`)
-    );
-    .Ok(())
-  })
-);
+/// Print the build's one report when any clause is unchecked, after its last
+/// step or before a failed step ends it, then forget the ids (a `--watch`
+/// round starts over).
+_report_build_unchecked_clauses :: (fn() -> unit)({
+  // Copied out: a mutable global lends no `&Self` either (E0916).
+  mut(ids) := g_build_unchecked.clone();
+  // The ids came in the order the artifacts finished: name the same ones
+  // every time.
+  ids.sort();
+  if(ids.len() > usize(0), {
+    eprintln(unchecked_clauses_report(&ids));
+  });
+  g_build_unchecked = ArrayList(String).new();
+  g_build_unchecked_seen = HashSet(String).new();
+});
 /// The artifact's input stamp, or "" when stamping failed or the cache is off.
 ///
 /// Two modes, and the difference is the whole point of
@@ -1627,11 +1589,6 @@ artifact_input_stamp :: (
     _stamp_push_str(&mut acc, `yo-version ${CURRENT_YO_VERSION}`);
     compiler_id := try(e.await(_compiler_identity(e)));
     _stamp_push_str(&mut acc, `yo-binary ${compiler_id}`);
-    // The solver is an input of every compile that verifies: an artifact
-    // built without it (its proofs skipped, its runtime checks kept) is not
-    // served once a solver is installed, nor one built with a solver after it
-    // is replaced (plans/backlog/DEFAULT_ON_VERIFICATION.md §5 item 8).
-    _stamp_push_str(&mut acc, `solver ${_build_solver_identity()}`);
     sep := String.from(" ");
     _stamp_push_str(&mut acc, `argv ${owned_argv.join(sep.as_str())}`);
     // §5.4: every `build.env` read the build file made. The invoking shell is
@@ -1816,14 +1773,6 @@ export(optimize_level_for);
 /// stay lean.
 level_wants_debug_symbols :: (fn(level : &String) -> bool)(level.* == "debug");
 export(level_wants_debug_symbols);
-/// The child compile's `--proved-checks` value for an artifact: `erase` when
-/// its build file asked for it (`proved_checks`), else `keep`
-/// (plans/backlog/DEFAULT_ON_VERIFICATION.md D14). Passed unconditionally, so
-/// the value is in the argv the stamp hashes.
-proved_checks_value_for :: (fn(artifact : &BuildArtifact) -> String)(
-  if(artifact.erase_proved_checks, String.from("erase"), String.from("keep"))
-);
-export(proved_checks_value_for);
 compile_artifact :: (
   fn(
     artifact : BuildArtifact,
@@ -1914,20 +1863,18 @@ compile_artifact :: (
     // same artifact.
     cmd = cmd.arg("--emit-deps");
     cmd = cmd.arg(`${output_path.to_string()}.deps`.as_str());
-    // The missing-solver line goes to this file and the build prints it once
-    // (`_collect_solver_notice`); like the depfile, its path is a pure
-    // function of `output_path`, so it never changes the stamp between builds.
-    solver_notice_path := `${output_path.to_string()}.solver-notice`;
-    cmd = cmd.arg("--solver-notice");
-    cmd = cmd.arg(solver_notice_path.as_str());
-    if(solver_required(), {
-      cmd = cmd.arg("--require-solver");
-    });
-    // The build proves every module of the package it builds, not only the
-    // entry (DEFAULT_ON_VERIFICATION D10): a dependency's artifact is not
-    // proved by its consumer, so its compile arms no verification target at
-    // all (the entry included), while a root-package artifact proves the
-    // whole package.
+    // The compile writes its unchecked clauses' ids to this file and the
+    // build prints one line for all of them (`_collect_contracts_notice`);
+    // like the depfile, its path is a pure function of `output_path`, so it
+    // never changes the stamp between builds.
+    contracts_notice_path := `${output_path.to_string()}.contracts-notice`;
+    cmd = cmd.arg("--contracts-notice");
+    cmd = cmd.arg(contracts_notice_path.as_str());
+    // The build reaches every module of the package it builds, not only the
+    // entry (DEFAULT_ON_VERIFICATION D10, dormant until PROOF_KERNEL K6: no
+    // build proves): a dependency's artifact arms no verification target at
+    // all (the entry included), so its clauses are not counted, while a
+    // root-package artifact counts the whole package's unchecked clauses.
     if(artifact.package_name.len() == usize(0), {
       cmd = cmd.arg("--verify-package");
       cmd = cmd.arg(verify_package_root(&ctx.*.project_dir).as_str());
@@ -2095,8 +2042,6 @@ compile_artifact :: (
     if(level_wants_debug_symbols(artifact.optimize.clone()), {
       cmd = cmd.arg("--debug-symbols");
     });
-    cmd = cmd.arg("--proved-checks");
-    cmd = cmd.arg(proved_checks_value_for(&artifact).as_str());
     // `emit_c_to` redirects the generated C file. "" means unset (comptime_str
     // has no None). Resolved against the project dir, matching how `root` is
     // resolved: a path in build.yo means "relative to the project", not to
@@ -2275,13 +2220,15 @@ compile_artifact :: (
     use_cache := (cache_enabled && (stamp.len() > usize(0)) && out_exists && stamp_matches);
     if(use_cache, {
       println(`  (cached: inputs unchanged, skipping compile)`);
+      _collect_contracts_notice(&contracts_notice_path);
       return(.Ok(Result(unit, String).Ok(())));
     });
     (compile_ok : bool) = false;
     (fail_code : i32) = i32(-1);
-    // A notice left by a compile that died before this build is not this
-    // compile's.
-    _z3_unlink_sync(&solver_notice_path);
+    // A notice left by an earlier compile is not this compile's.
+    if(e.await(exists(Path.new(contracts_notice_path.as_str()), e)), {
+      try(e.await(remove_file(Path.new(contracts_notice_path.as_str()), e)));
+    });
     if(ctx.*.in_process_compile_fn.is_some(), {
       // §7 step 2: run the artifact compile IN PROCESS against the warm
       // evaluator universe. The argv is the child's exact command line, so
@@ -2336,7 +2283,7 @@ compile_artifact :: (
         fail_code = st.code().unwrap_or(i32(-1));
       });
     });
-    _collect_solver_notice(&solver_notice_path);
+    _collect_contracts_notice(&contracts_notice_path);
     // §4.9: record from the depfile the child just wrote, rather than the
     // stamp computed before it ran.
     //
@@ -2461,44 +2408,6 @@ run_executable :: (
   })
 });
 // ---------------------------------------------------------------------------
-// Verify step
-// ---------------------------------------------------------------------------
-/// `build.verify(...)`: run `yo verify <root>` (this binary, like the test
-/// suite); a file's verification mode is its own pragma, and a file with
-/// none verifies in `verify+`. The project-level "every compile proves my
-/// contracts" policy lives here, as a build step, and never inside `yo check`
-/// (issues/fixed/verify-by-default-for-a-project.md).
-run_verify_step :: (
-  fn(
-    cfg : BuildVerifyConfig,
-    ctx : Rc(ExecutionContext),
-    io : Io
-  ) -> Impl(Future(Result(Result(unit, String), AnyError)))
-)(
-  io.async((e : Io) => {
-    target := Path.new(ctx.*.project_dir.as_str()).join(Path.new(cfg.root.as_str()));
-    mut(cmd) := Command.new(_self_exe().as_str());
-    cmd = cmd.arg("verify");
-    // `--std-path` is a global flag the child strips before dispatch (the
-    // compile_artifact forwarding above has the rationale).
-    match(
-      get_std_path_override(),
-      .Some(sp) => {
-        cmd = cmd.arg("--std-path");
-        cmd = cmd.arg(sp.as_str());
-      },
-      .None => ()
-    );
-    cmd = cmd.arg(target.to_string().as_str());
-    // Streamed, not captured — the per-function report is the point.
-    st := try(e.await(cmd.status(e)));
-    if(st.success(), .Ok(Result(unit, String).Ok(())), {
-      code := st.code().unwrap_or(i32(-1));
-      .Ok(Result(unit, String).Err(`Verification failed (exit ${code})`))
-    })
-  })
-);
-// ---------------------------------------------------------------------------
 // Test suite
 // ---------------------------------------------------------------------------
 run_test_suite :: (
@@ -2563,17 +2472,49 @@ run_test_suite :: (
     })
   })
 );
-/// Run a documentation step, mapping any thrown error to `false`.
-_run_doc_step :: (fn(opts : &DocCommandOptions, io : Io) -> bool)({
-  match(
-    run_doc(opts, io),
-    .Ok(v) => v,
-    .Err(doc_err) => {
-      eprintln(`doc step failed: ${doc_err.*.to_string()}`);
-      return(false);
-    }
-  );
-  true
+/// The arguments of the `yo doc` child a `build.doc` step runs: the root and the
+/// output directory under the project, then each option the step set.
+///
+/// A child, not a call into `run_doc`: `run_build` calls `mm_reset` after it
+/// has evaluated `build.yo`, and a prelude loaded again in one process
+/// registers every impl a second time, after which no `std` module imports
+/// (issues/fixed/2026-12-22-a-build-doc-step-fails-on-a-module-that-imports-std.md).
+_doc_step_argv :: (
+  fn(cfg : &BuildDocConfig, project_dir : &String, verbose : bool, ensures(r.len() >= usize(4))) -> (r : ArrayList(String))
+)({
+  dir := Path.new(project_dir.as_str());
+  argv := ArrayList(String).new();
+  argv.push(String.from("doc"));
+  argv.push(dir.join(Path.new(cfg.root.as_str())).to_string());
+  argv.push(String.from("-o"));
+  argv.push(dir.join(Path.new(cfg.output_dir.as_str())).to_string());
+  if(cfg.title.len() > usize(0), {
+    argv.push(String.from("--title"));
+    argv.push(cfg.title.clone());
+  });
+  if(cfg.format.len() > usize(0), {
+    argv.push(String.from("--format"));
+    argv.push(cfg.format.clone());
+  });
+  if(cfg.version.len() > usize(0), {
+    argv.push(String.from("--version"));
+    argv.push(cfg.version.clone());
+  });
+  if(cfg.logo.len() > usize(0), {
+    argv.push(String.from("--logo"));
+    argv.push(cfg.logo.clone());
+  });
+  if(cfg.favicon.len() > usize(0), {
+    argv.push(String.from("--favicon"));
+    argv.push(cfg.favicon.clone());
+  });
+  if(cfg.include_private, {
+    argv.push(String.from("--document-private"));
+  });
+  if(verbose, {
+    argv.push(String.from("-v"));
+  });
+  argv
 });
 /// Append every element of `src` onto `dst` (ArrayList has no extend()).
 _push_all_strings :: (fn(dst : &mut ArrayList(String), src : &ArrayList(String)) -> unit)({
@@ -2691,57 +2632,32 @@ execute_node :: (
         );
       },
       .Step => (),
-      .Verify => {
-        match(
-          ctx.*.registry.find_verify(node.name.clone()),
-          .None => (),
-          .Some(vcfg) => {
-            description = `verify ${vcfg.name}`;
-            result := try(e.await(run_verify_step(vcfg.clone(), Rc.clone(ctx), e)));
-            match(
-              result,
-              .Ok(_) => (),
-              .Err(msg) => {
-                eprintln(`Error: ${msg}`);
-                success = false;
-              }
-            );
-          }
-        );
-      },
       .Doc => {
         match(
           ctx.*.registry.find_documentation(node.name.clone()),
           .None => (),
           .Some(doc_cfg) => {
             description = `doc ${doc_cfg.name}`;
-            // Actually generate the documentation. Previously this arm
-            // printed success and ran nothing — `yo init` scaffolds a doc
-            // step, so every scaffolded project's `yo build doc` was hollow.
             println(`Generating documentation: ${doc_cfg.name}`);
-            doc_root := Path.new(ctx.*.project_dir.as_str()).join(Path.new(doc_cfg.root.as_str())).to_string();
-            doc_out := Path.new(ctx.*.project_dir.as_str()).join(Path.new(doc_cfg.output_dir.as_str())).to_string();
-            doc_fmt := if(doc_cfg.format.len() == usize(0), String.from("html"), doc_cfg.format.clone());
-            doc_ok := _run_doc_step(
-              DocCommandOptions(
-                input : doc_root,
-                output_dir : doc_out,
-                include_private : doc_cfg.include_private,
-                verbose : ctx.*.verbose,
-                title : doc_cfg.title.clone(),
-                format : doc_fmt,
-                version : doc_cfg.version.clone(),
-                logo : doc_cfg.logo.clone(),
-                favicon : doc_cfg.favicon.clone(),
-                // No build-step opt-in this generation: `__yo_build_doc`'s
-                // ten-argument builtin signature is seed-frozen, and a doc
-                // step whose modules fail evaluation SHOULD fail the build —
-                // `yo doc --allow-token-only` is the escape hatch.
-                allow_token_only : false
-              ),
-              io
+            mut(cmd) := Command.new(_self_exe().as_str());
+            // `--std-path` is a global flag the child strips before dispatch
+            // (the compile_artifact forwarding above has the rationale).
+            match(
+              get_std_path_override(),
+              .Some(sp) => {
+                cmd = cmd.arg("--std-path");
+                cmd = cmd.arg(sp.as_str());
+              },
+              .None => ()
             );
-            if(!doc_ok, {
+            doc_argv := _doc_step_argv(&doc_cfg, &ctx.*.project_dir, ctx.*.verbose);
+            for(&doc_argv, a => {
+              cmd = cmd.arg(a.as_str());
+            });
+            // Streamed, not captured: the child names the module it failed on.
+            st := try(e.await(cmd.status(e)));
+            if(!st.success(), {
+              eprintln(`Error: Documentation failed (exit ${st.code().unwrap_or(i32(-1))})`);
               success = false;
             });
           }
@@ -3142,11 +3058,8 @@ _plan_step :: (
   .Ok(dag)
 });
 /// Print a resolved graph, one node per line in dependency order — what
-/// `--dry-run` shows instead of building. An artifact whose build file asked
-/// for `proved_checks : Erase` says so: it is the one compile flag the plan
-/// shows, because without a solver an erased build and a kept one are the
-/// same program (DEFAULT_ON_VERIFICATION D14).
-_print_plan :: (fn(step_name : &String, dag : &ArrayList(DAGNode), registry : &BuildRegistry) -> unit)({
+/// `--dry-run` shows instead of building.
+_print_plan :: (fn(step_name : &String, dag : &ArrayList(DAGNode)) -> unit)({
   println(`[dry-run] step "${step_name}" resolves to ${dag.len().to_string()} node(s):`);
   (i : usize) = usize(0);
   while(i < dag.len(), {
@@ -3157,7 +3070,6 @@ _print_plan :: (fn(step_name : &String, dag : &ArrayList(DAGNode), registry : &B
       .Test => "test",
       .Run => "run",
       .Doc => "doc",
-      .Verify => "verify",
       .Step => "step"
     );
     // The separator is bound first ON PURPOSE: a template nested inside an
@@ -3166,16 +3078,7 @@ _print_plan :: (fn(step_name : &String, dag : &ArrayList(DAGNode), registry : &B
     // and the SEED builds this file.
     sep := String.from(", ");
     deps := if(node.depends_on.len() == usize(0), String.new(), ` <- ${node.depends_on.join(sep.as_str())}`);
-    erase_note := match(
-      node.kind,
-      .Artifact => match(
-        registry.find_artifact(&node.name),
-        .Some(a) => if(a.erase_proved_checks, String.from(" (--proved-checks erase)"), String.new()),
-        .None => String.new()
-      ),
-      _ => String.new()
-    );
-    println(`[dry-run]   ${kind_label} ${node.name}${erase_note}${deps}`);
+    println(`[dry-run]   ${kind_label} ${node.name}${deps}`);
     i = (i + usize(1));
   });
 });
@@ -3197,11 +3100,10 @@ execute_step :: (
     // (issues/retired/async-await-nested-if-lost-continuation.md).
     dag := try(_plan_step(owned_step_name.clone(), &ctx.*));
     if(dry_run, {
-      _print_plan(owned_step_name.clone(), &dag, &ctx.*.registry);
+      _print_plan(owned_step_name.clone(), &dag);
       return(.Ok(()));
     });
     results := try(e.await(execute_dag(&dag, Rc.clone(ctx), e)));
-    try(e.await(_fetch_solver_on_first_need(ctx.*.offline, e)));
     if(ctx.*.summary, print_build_summary(&results, &dag, &owned_step_name));
     // A failed step must fail the build. execute_node folds per-step errors
     // into StepResult.success so the DAG finishes and the summary can show
@@ -3229,6 +3131,7 @@ execute_step :: (
       // issues/warm-compile-selfcheck.md), so without this the watch driver
       // could never survive long enough to observe a fix landing.
       if(!ctx.*.watch_round, {
+        _report_build_unchecked_clauses();
         unsafe(exit(int(1)));
       });
     });
@@ -3576,8 +3479,7 @@ run_build :: (
         run_args : owned_options.run_args.clone(),
         jobs : owned_options.jobs,
         in_process_compile_fn : g_in_process_compile_fn,
-        watch_round : owned_options.watch_in_process,
-        offline : owned_options.offline
+        watch_round : owned_options.watch_in_process
       )
     );
     requested := if(owned_options.steps.len() == usize(0), {
@@ -3598,6 +3500,7 @@ run_build :: (
       try(e.await(execute_step(&step_name, Rc.clone(ctx), owned_options.dry_run, e)));
       i = (i + usize(1));
     });
+    _report_build_unchecked_clauses();
     .Ok(())
   })
 });

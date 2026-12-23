@@ -288,7 +288,7 @@ failures an agent hits on a fresh clone:
 
 | code | failure |
 | --- | --- |
-| E1501 | a dependency could not be fetched (`--offline` with nothing cached, an unreachable repository, a failed clone) |
+| E1501 | a dependency could not be fetched (`--offline` with nothing cached, an unreachable, missing or private repository, no `git` on `PATH`) |
 | E1502 | no `yo.toml` at or above the working directory |
 | E1503 | `yo.lock` disagrees with `yo.toml` (out of date, absent or unusable under `--locked`) |
 | E1504 | a dependency tree (just fetched, or in the store) does not hash to what `yo.lock` records |

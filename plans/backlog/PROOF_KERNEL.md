@@ -1,8 +1,8 @@
 # A proof kernel written in Yo
 
-**Status: DECIDED 2026-12-19 (maintainer) — backlog. K1 is built (branch `v0292/k1`, 2026-12-21: `std/big-nat`,
-§5 "K1 as built"); K0 is the other v0.2.92 step; the kernel is planned to be written and validated before v0.3.0
-(K2, K3: targets, not gates).**
+**Status: DECIDED 2026-12-19 (maintainer) — backlog. K0 (Z3 left the product) and K1 (`std/big-nat`, §5 "K1 as
+built") are published in v0.2.92; the kernel is planned to be written and validated before v0.3.0 (K2 in v0.2.93,
+K3: targets, not gates).**
 The maintainer decided, after the audit of Rattle
 ([`RATTLE_ADOPTION_CANDIDATES.md`](RATTLE_ADOPTION_CANDIDATES.md) §13): "implementing a theorem prover or using
 existing theorem prover is a must. And we must get rid of Z3", then "a Lean-compatible checker written in Yo is
@@ -117,7 +117,8 @@ Lean is needed in three places, none of them a user's build: the release pipelin
 job, which exports Mathlib (§10); and an author who writes new mathematics in Lean to cite it (§8, question 3).
 
 **Until then.** A clause that can run is asserted at run time. A clause that cannot run (a `forall`, an
-`exists`, a `logic` call) is counted `unchecked` in the build's summary. The full list is the manual's: a clause
+`exists`, a `logic` call) is counted `unchecked` in the build's summary, which names the first five by function and
+line. The full list is the manual's: a clause
 that quantifies, uses `==>` or a std/spec ghost collection (`seq_*`, `seq_of`, `ms_*`, `set_*`, `str_bytes`),
 uses `distinct` or calls a `logic` function, and every `lemma`, `law`, `decreases` and `invariant`. Until K4,
 CI's tests check the ones in `tests/spec`, `std/spec` and `std/collections` with Z3. Anywhere else, and
@@ -224,6 +225,9 @@ runs them, and CI's `tree-hygiene` job reruns `--check`, so every battery recomp
 `std/big-nat.test.yo` holds the canonical form after every operation. Breaking the carry in `add`, the borrow in
 `sub`, the high half of a limb product, Knuth D's add-back, the leading-zero trim or the limb-boundary shift each
 fails the named oracle test.
+
+The compiler is `BigNat`'s first user: every `comptime_int` fold computes on it, so a compile-time integer is exact
+at any size below `2^65536` ([`VERDICTS-126`](../verdicts/VERDICTS-126-comptime-int-unbounded.md)).
 
 The arithmetic is validated, not proved. Each inherent function carries one cheap `ensures`, a run-time assert
 (`yo verify std/big-nat.yo`: 30 `runtime-checked`, 69 trait members, none unspecified). The clauses are stated on the
@@ -377,8 +381,20 @@ version, time and memory on the same pinned export, measured in K3's job and pub
 
 7. **What do the asserts cost, and does every build keep every one?** K0 publishes what can be counted without
    a timing: the assert sites in the compiler's own C by kind of clause, and the size of the C and of the binary
-   with and without them. The run-time cost is not measured at K0 (maintainer, 2026-12-20: performance and
-   memory are optimized later), and a measurement there would mislead: std has 9 `ensures` and `src/` few, just
+   with and without them. **Measured 2026-12-22 (partial: sizes and site counts)**, on the K0 branch at
+   `0bdea77a56`, x86-64 Linux, `clang -O2`, one stage 2 against another built by a compiler that splices no
+   `requires` or `ensures` assert:
+
+   | | with the asserts | without | difference |
+   | --- | --- | --- | --- |
+   | assert sites, `requires` | 111 | 0 | |
+   | assert sites, `ensures` | 1,098 | 0 | |
+   | assert sites, `yields`, `accepts`, `completes` | 0 | 0 | |
+   | the compiler's C, bytes | 126,096,793 | 125,046,085 | +1,050,708 (0.84%) |
+   | the binary, bytes | 22,192,824 | 22,135,216 | +57,608 (0.26%) |
+
+   A site is one check in the emitted C. The run-time cost is not measured at K0 (maintainer, 2026-12-20:
+   performance and memory are optimized later), and a measurement there would mislead: std has 9 `ensures` and `src/` few, just
    before a spec becomes mandatory for 8,541 functions (issue #2597, finding 4). It is owed during the sweep of
    std, on a hot module specified at full density, split by kind (`requires`, `ensures`, the copies `old`
    keeps). *Recommendation:* no setting that drops a kind of check is decided before the freeze. K-D2 stands:

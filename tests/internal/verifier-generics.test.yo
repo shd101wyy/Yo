@@ -20,7 +20,8 @@
 { clear_module_cache } :: import("../../src/evaluator/module-loader.yo");
 {
   set_verify_target_paths,
-  take_verify_tasks
+  take_verify_tasks,
+  contract_instance_count
 } :: import("../../src/evaluator/builtins/contracts.yo");
 {
   default_verify_run_config,
@@ -267,4 +268,82 @@ test("a generic performer claiming more than its bound's observer contract refut
   );
   // `claims_three` and `claims_three_dyn` claim three steps for two; `no_headroom` breaks `tick`'s requires.
   assert(_count_outcome(&reports, String.from("refuted")) == usize(3), `the three performers refute, got: [${_reports_dump(&reports)}]`);
+});
+
+// A clause is read in the scope that declares it, by every consumer: a call
+// (its constants, functions and `logic` predicates), a generic instance, a
+// coroutine's resume, a bound's member, an inheriting implementation's body
+// and the variance of one that states its own
+// (issues/fixed/2026-12-22-a-contract-clause-naming-an-imported-constant-is-resolved-in-the-callers-scope.md).
+test("a clause proves with the constants of the module that declares it", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _load_reports(
+    String.from("./tests/spec/fixtures/valid/clause-scope/use.yo"),
+    io,
+    true
+  );
+  // `_big`, the seven callers, i32's q, u32's q, its impl-variance task,
+  // from_bound and main. `yo check` does not evaluate the body of an imported
+  // function without a contract, so the callers of `need_fn` and `need_logic`
+  // are run-time checked here; `yo compile` proves them.
+  assert(_count_outcome(&reports, String.from("ok")) == usize(11), `eleven proved, got: [${_reports_dump(&reports)}]`);
+  assert(_count_outcome(&reports, String.from("runtime-checked")) == usize(2), `two run-time checked, got: [${_reports_dump(&reports)}]`);
+  assert(reports.len() == usize(13), `thirteen tasks, got: [${_reports_dump(&reports)}]`);
+});
+
+test("a claim that holds only with the caller's constant of the same name refutes", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _load_reports(
+    String.from("./tests/spec/fixtures/negative/clause-scope.yo"),
+    io,
+    true
+  );
+  // Five callers, i32's q, u32's impl-variance task and from_bound refute; the
+  // callers of `need_fn` and `need_logic` are run-time checked, as above;
+  // `_big`, u32's q itself and main prove.
+  assert(_count_outcome(&reports, String.from("refuted")) == usize(8), `eight refuted, got: [${_reports_dump(&reports)}]`);
+  assert(_count_outcome(&reports, String.from("runtime-checked")) == usize(2), `two run-time checked, got: [${_reports_dump(&reports)}]`);
+  assert(_count_outcome(&reports, String.from("ok")) == usize(3), `three proved, got: [${_reports_dump(&reports)}]`);
+});
+
+// One body's calls share a callee's evaluated clauses when nothing the clauses
+// depend on differs, and only then. Without the sharing `yo check` of a body
+// with thousands of `push` calls evaluated `push`'s clauses thousands of times
+// (issues/fixed/2026-12-22-yo-check-evaluates-a-callees-clauses-again-at-every-call.md).
+test("a body evaluates a callee's clauses once, however often it calls it", {
+  before := contract_instance_count();
+  reports := _load_reports(
+    String.from("./tests/spec/fixtures/valid/clause-instance-reuse.yo"),
+    io,
+    true
+  );
+  // `push` in each body, and `len` in each body's clause where it has one.
+  made := (contract_instance_count() - before);
+  assert(made > usize(0), "the calls' clauses are evaluated");
+  assert(made <= usize(6), `26 calls of one method at one type evaluate its clauses once per body, got ${made.to_string()} instances`);
+  if(_have_z3(), {
+    assert(_count_outcome(&reports, String.from("ok")) == usize(2), `both bodies prove, got: [${_reports_dump(&reports)}]`);
+  });
+});
+
+test("calls that differ in one type, receiver, length or binder do not share clauses", {
+  if(!_have_z3(), {
+    return(());
+  });
+  good := _load_reports(
+    String.from("./tests/spec/fixtures/valid/clause-instances.yo"),
+    io,
+    true
+  );
+  assert(_count_outcome(&good, String.from("ok")) == usize(4), `each claim about the second call proves, got: [${_reports_dump(&good)}]`);
+  false_claims := _load_reports(
+    String.from("./tests/spec/fixtures/negative/clause-instances-false.yo"),
+    io,
+    true
+  );
+  assert(_count_outcome(&false_claims, String.from("refuted")) == usize(4), `each claim taken from the first call refutes, got: [${_reports_dump(&false_claims)}]`);
 });

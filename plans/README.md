@@ -56,10 +56,11 @@ audit re-checked each one; a status it found stale carries a note that
 starts with "Trued 2026-12-16". The 2026-12-22 cleanup checked every backlog
 doc against `origin/develop` `3a4b8df9ab` item by item; its notes start with
 "Trued 2026-12-22" and say what is built, what is not, and which sentences
-below them are no longer true. The verification docs (lane E and the
-verification catalogues) were checked and left as written. The release order is
-[`ROADMAP.md`](ROADMAP.md); the order of work written
-after VBD is [`POST_VBD_PLAN`](backlog/POST_VBD_PLAN.md), whose lanes group
+below them are no longer true. The notes were read again on 2026-12-23 against
+v0.2.92, and what that release changed is in them. The verification docs
+(lane E and the verification catalogues) were checked and left as written. The
+release order is [`ROADMAP.md`](ROADMAP.md); the order of work written after
+VBD is [`POST_VBD_PLAN`](backlog/POST_VBD_PLAN.md), whose lanes group
 the backlog:
 
 | Lane | Docs |

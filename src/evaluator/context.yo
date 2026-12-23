@@ -144,7 +144,7 @@ SpecContext :: enum(
   /// block.
   Proof
 );
-derive(SpecContext, Copy, Clone);
+derive(SpecContext, Copy, Clone, Eq(SpecContext));
 /// Where a `fn` definition written in a function body was defined (E0408,
 /// `fn_definition_capture`). Its body env is the caller's env with the
 /// run-time bindings stripped (`_share_def_time_frames`, calls/function-type.yo),
@@ -253,7 +253,10 @@ InheritedContract :: struct(
   requires : ArrayList(AstExpr),
   ensures : ArrayList(AstExpr),
   return_label : Option(String),
-  param_labels : ArrayList(String)
+  param_labels : ArrayList(String),
+  /// The trait member's `trait_clause_scope_id`: the scope the clauses' free
+  /// names are read in.
+  scope_id : String
 );
 derive(InheritedContract, Clone);
 // ---------------------------------------------------------------------------
@@ -273,6 +276,9 @@ derive(CapturedVarInfo, Clone);
 // ---------------------------------------------------------------------------
 // Specializing function state
 // ---------------------------------------------------------------------------
+/// What `Self` means where a call is written: `.None` outside every type.
+CallerSelf :: struct(self_type : Option(TypeValue));
+derive(CallerSelf, Clone);
 /// Tracks a single in-progress generic function specialization.
 SpecializingFunctionInfo :: struct(
   original_func_id : String,
@@ -298,6 +304,17 @@ SpecializingFunctionInfo :: struct(
   (is_concrete : bool) ?= false
 );
 derive(SpecializingFunctionInfo, Clone);
+/// One `impl`'s copy of a trait's `?=` default, while its body is evaluated
+/// (`_materialize_default_body`, values/impl.yo).
+DefaultCopyInfo :: struct(
+  /// The copy's function id.
+  copy_id : String,
+  /// The specialization in progress when the copy's evaluation began, `""`
+  /// for none. A specialization the body asks for is another one, so the two
+  /// tell which of them is innermost (`enclosing_instance`).
+  under : String
+);
+derive(DefaultCopyInfo, Clone);
 // ---------------------------------------------------------------------------
 // Impl concrete-type return tracking
 // ---------------------------------------------------------------------------
@@ -504,14 +521,6 @@ EvalContext :: (
     is_in_function_call_checking_phase : bool,
     /// Whether we are evaluating the closure argument of an `io.async(...)` call.
     is_inside_io_async_call : bool,
-    /// Whether we are inside a `requires(...)`/`ensures(...)` predicate's
-    /// diagnostic evaluation (Phase V3). Contract predicates reference the
-    /// signature's parameters and the return label — names that have NO
-    /// binding in the env the marker evaluates in (the splice and verifier
-    /// contexts where they DO resolve come later). An unbound identifier in
-    /// a predicate therefore soft-falls-back to an unknown value instead of
-    /// the hard `Variable not found` error; type errors still surface.
-    is_evaluating_contract_predicate : bool,
     /// The spec context (plans/reference/SPEC_AND_PROOF.md §4.1). Anything but
     /// `Exec` is ghost (V5, plans/backlog/FORMAL_VERIFICATION.md §6): the
     /// ONLY places the ghost-only builtins (`forall`, `exists`, `==>`) are
@@ -539,6 +548,8 @@ EvalContext :: (
     currently_specializing_function : Option(SpecializingFunctionInfo),
     /// Full stack of in-progress specializations (for mutual recursion).
     currently_specializing_function_stack : Option(ArrayList(SpecializingFunctionInfo)),
+    /// The `impl`'s copy of a trait default whose body is being evaluated.
+    default_copy : Option(DefaultCopyInfo),
     /// Doc-comment lookup table (position key → comment text).
     doc_comment_lookup : Option(HashMap(String, String)),
     /// Side-table for expression evaluation results (instead of mutating the AST node).
@@ -566,6 +577,12 @@ EvalContext :: (
     /// specialization behavior broadly (measured: fs/temp + sys/bufio runtime
     /// regressions).
     pending_method_self_type : Option(TypeValue),
+    /// One-shot, like `pending_method_self_type`: what `Self` means where a
+    /// call is written, set by a dispatch that sets `self_type` to the
+    /// receiver for the callee's body (an operator) and consumed at the entry
+    /// of `try_to_call_function_with_arguments`, which evaluates the argument
+    /// expressions under it.
+    pending_caller_self : Option(CallerSelf),
     /// One-shot hint for a `name := .Variant(…)` statement whose enum type is
     /// not knowable from the right-hand side alone: `evaluate_begin_expression`
     /// looks ahead in the block for the local's first typed use
@@ -607,7 +624,6 @@ eval_context_new :: (fn(std_path : &String, module_path : &String) -> EvalContex
     is_analyzing_ctfe_capability : false,
     is_in_function_call_checking_phase : false,
     is_inside_io_async_call : false,
-    is_evaluating_contract_predicate : false,
     spec_context : SpecContext.Exec,
     is_law_clause : false,
     ghost_statement_call : Option(ExprId).None,
@@ -615,12 +631,14 @@ eval_context_new :: (fn(std_path : &String, module_path : &String) -> EvalContex
     is_evaluating_generic_impl_specialization : false,
     currently_specializing_function : Option(SpecializingFunctionInfo).None,
     currently_specializing_function_stack : Option(ArrayList(SpecializingFunctionInfo)).None,
+    default_copy : Option(DefaultCopyInfo).None,
     doc_comment_lookup : Option(HashMap(String, String)).None,
     expr_info_table : expr_info_table_new(),
     comptime_fn_caches : ArrayList(ComptimeFnCacheEntry).new(),
     current_impl_trait_field_labels : ArrayList(String).new(),
     current_impl_trait_field_types : ArrayList(TypeValue).new(),
-    pending_method_self_type : Option(TypeValue).None
+    pending_method_self_type : Option(TypeValue).None,
+    pending_caller_self : Option(CallerSelf).None
   )
 );
 // ---------------------------------------------------------------------------
@@ -2191,7 +2209,6 @@ copy_eval_context :: (fn(ctx : &EvalContext) -> EvalContext)(
     unsafe_context : ctx.unsafe_context,
     is_inside_where_clause : ctx.is_inside_where_clause,
     is_lhs_of_assignment : ctx.is_lhs_of_assignment,
-    is_evaluating_contract_predicate : ctx.is_evaluating_contract_predicate,
     spec_context : ctx.spec_context,
     is_law_clause : ctx.is_law_clause,
     ghost_statement_call : ctx.ghost_statement_call,
@@ -2204,12 +2221,14 @@ copy_eval_context :: (fn(ctx : &EvalContext) -> EvalContext)(
     is_evaluating_generic_impl_specialization : ctx.is_evaluating_generic_impl_specialization,
     currently_specializing_function : ctx.currently_specializing_function.clone(),
     currently_specializing_function_stack : ctx.currently_specializing_function_stack.clone(),
+    default_copy : ctx.default_copy.clone(),
     doc_comment_lookup : ctx.doc_comment_lookup.clone(),
     expr_info_table : ctx.expr_info_table.clone(),
     comptime_fn_caches : ctx.comptime_fn_caches.clone(),
     current_impl_trait_field_labels : ctx.current_impl_trait_field_labels.clone(),
     current_impl_trait_field_types : ctx.current_impl_trait_field_types.clone(),
-    pending_method_self_type : ctx.pending_method_self_type.clone()
+    pending_method_self_type : ctx.pending_method_self_type.clone(),
+    pending_caller_self : ctx.pending_caller_self.clone()
   )
 );
 /// The syntactic head name of an `impl` receiver: the atom itself, the callee
@@ -4208,6 +4227,34 @@ take_pending_impl_force_error :: (fn() -> Option(String))({
 /// import cycle; these accessors remain the public API.
 in_def_time_trial :: (fn() -> bool)(trial_flag_get());
 set_in_def_time_trial :: (fn(v : bool) -> bool)(trial_flag_set(v));
+/// The id of the instance being evaluated, `""` outside one: the innermost
+/// function specialization, or an `impl`'s copy of a trait default. A body may
+/// depend on a type or `comptime` parameter, or in a default on `Self`, that
+/// neither its captures nor its signature mention (`() => size_of(U)`,
+/// `yield(size_of(U))`), so two instances of one closure, `gen` or `coro`
+/// literal are two types, each with its own body. The verifier's trial of a
+/// generic function's body and the trait's own evaluation of a default are no
+/// instance and make a type of their own
+/// (issues/fixed/2026-12-22-two-instances-of-a-generic-generator-function-share-one-body.md,
+/// issues/fixed/2026-12-22-a-closure-two-instances-of-a-generic-function-return-is-one-closure.md,
+/// issues/fixed/2026-12-23-two-impls-that-take-one-trait-default-share-its-closure-and-generator-bodies.md).
+enclosing_instance :: (fn(ctx : &EvalContext, ensures(ctx.currently_specializing_function.is_some() || ctx.default_copy.is_some() || (id.len() == usize(0)))) -> (id : String))({
+  spec := _specialization_id(ctx);
+  match(
+    &ctx.default_copy,
+    .Some(dc) => if(dc.under == spec, dc.copy_id.clone(), spec),
+    .None => spec
+  )
+});
+/// The id of the innermost function specialization in progress, or `""`.
+_specialization_id :: (fn(ctx : &EvalContext, ensures(ctx.currently_specializing_function.is_some() || (id.len() == usize(0)))) -> (id : String))(
+  match(&ctx.currently_specializing_function, .Some(si) => si.specialized_func_id.clone(), .None => String.new())
+);
+/// Mark `ctx` as evaluating the copy `copy_id` of a trait default.
+enter_default_copy :: (fn(ctx : &mut EvalContext, copy_id : &String, ensures(ctx.default_copy.is_some())) -> unit)({
+  under := _specialization_id(ctx);
+  ctx.default_copy = Option(DefaultCopyInfo).Some(DefaultCopyInfo(copy_id : copy_id.clone(), under : under));
+});
 /// Creates a fresh evaluation context for function body evaluation.
 /// Whether the expression being evaluated is ghost (a spec or a proof): the
 /// code never runs.
@@ -4371,7 +4418,6 @@ create_function_body_evaluation_context :: (
     unsafe_context : ctx.unsafe_context,
     is_inside_where_clause : ctx.is_inside_where_clause,
     is_lhs_of_assignment : ctx.is_lhs_of_assignment,
-    is_evaluating_contract_predicate : ctx.is_evaluating_contract_predicate,
     spec_context : ctx.spec_context,
     // A function body is never a law's clause, nor the argument of a ghost
     // statement or binding.
@@ -4391,13 +4437,15 @@ create_function_body_evaluation_context :: (
     is_evaluating_generic_impl_specialization : ctx.is_evaluating_generic_impl_specialization,
     currently_specializing_function : ctx.currently_specializing_function.clone(),
     currently_specializing_function_stack : ctx.currently_specializing_function_stack.clone(),
+    default_copy : ctx.default_copy.clone(),
     doc_comment_lookup : ctx.doc_comment_lookup.clone(),
     // Shared mutable tables — same instance as parent so results are visible
     expr_info_table : ctx.expr_info_table.clone(),
     comptime_fn_caches : ctx.comptime_fn_caches.clone(),
     current_impl_trait_field_labels : ctx.current_impl_trait_field_labels.clone(),
     current_impl_trait_field_types : ctx.current_impl_trait_field_types.clone(),
-    pending_method_self_type : Option(TypeValue).None
+    pending_method_self_type : Option(TypeValue).None,
+    pending_caller_self : Option(CallerSelf).None
   )
 });
 
@@ -4446,6 +4494,7 @@ export(
   LoopFlowSnapshot,
   LoopBodyCtx,
   ExpectedTypeCtx,
+  CallerSelf,
   InheritedContract,
   CaptureUsage,
   CapturedVarInfo,
@@ -4512,6 +4561,8 @@ export(
   set_closure_capture_marker_fn,
   call_closure_capture_marker,
   copy_eval_context,
+  enclosing_instance,
+  enter_default_copy,
   begin_module_walk,
   register_module_anchors,
   mark_dot_callee,

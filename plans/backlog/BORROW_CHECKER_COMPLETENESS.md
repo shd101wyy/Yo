@@ -66,7 +66,7 @@ predicted the class. The issues are filed under `issues/2026-11-07-*` (§10).
 
 **Liveness** is decision 18's, computed once per holder from `bind`'s range; a holder whose type reaches a user `Drop` (transitively through fields, payloads, elements and cells — `REFERENCES_AND_ORIGINS.md` O3, "Drops that use no root") is live to its scope-end drop.
 
-**What this deletes:** `origin_carrying_value_roots` and the T9 lend records (`calls/helper.yo:994–1085`, `utils.yo:8468–8694`), `local_borrow_may_bind_projection_stmt`'s look-ahead, the closure half of `g_capture_borrows` and `type_carries_origin`'s registry walk, `note_second_class_binding`/`reject_second_class_return`/`second_class_slot` (the second-class caste becomes `return_check` + `Escapable`), the three binding flags (`is_ref`, `is_imm_borrow`, `is_borrow_match_binding` — the slot type says it), `g_reference_reads` (the read rule's verdict is the ExprInfo type), `g_local_borrow_step_pins` (decision 25's pins become entries with an `Rc`-deref flag). `src/types/flowability.yo` (1,476 lines, the pre-origin `_reject_if_container_reachable` machinery) is reduced to the `Rc`-path marks of decision 28.
+**What this deletes:** `origin_carrying_value_roots` and the T9 lend records (`calls/helper.yo:994–1085`, `utils.yo:8468–8694`), `local_borrow_may_bind_projection_stmt`'s look-ahead (gone in v0.2.92: a range is read from the binding's block, `g_lb_blocks`), the closure half of `g_capture_borrows` and `type_carries_origin`'s registry walk, `note_second_class_binding`/`reject_second_class_return`/`second_class_slot` (the second-class caste becomes `return_check` + `Escapable`), the three binding flags (`is_ref`, `is_imm_borrow`, `is_borrow_match_binding` — the slot type says it), `g_reference_reads` (the read rule's verdict is the ExprInfo type), `g_local_borrow_step_pins` (decision 25's pins become entries with an `Rc`-deref flag). `src/types/flowability.yo` (1,476 lines, the pre-origin `_reject_if_container_reachable` machinery) is reduced to the `Rc`-path marks of decision 28.
 
 ## 4. The soundness argument over the architecture
 
@@ -507,3 +507,12 @@ Filed 2026-11-07 from VERDICTS-30/31; each names its repro under `issues/repros/
   branch `fix/closure-param-loan-result` and merged here). Rows: `tests/origins/unsound/p4-1-*` (six positive
   controls under ASan and eight rejections: E0911 ×2, E0912 ×2, E0910, E0909 ×3), `tests/closure-capture-list.test.yo`
   and `tests/ref-field-borrow.test.yo` flipped where the rule changed.
+
+- 2026-12-22 (v0.2.92 lane `v0292/arg-exclusive-calls`): decision 28 sees a `&mut` lend that a later argument makes
+  without the marker. `_find_lent_place_access` and `_find_value_loan_access` count a `&mut` reference passed whole
+  (`_is_bare_mut_lend`: a place at a `&mut` slot, or a `&mut` reference the call's value carries on) and a block's
+  `y := &mut place` (`_mut_borrow_binding_place`). Before, `x.xs(usize(0)).n(inner(x))` passed `yo check` and read freed
+  memory. The two-phase shape `f(ctx, g(ctx))` is E0910 in both spellings; a census found ten in `src/`, none in `std/` and
+  eleven in the two corpus models under `tests/`. Rows: `tests/origins/unsound/arg-excl-*` (18 E0910, one accept). Issue moved to `issues/fixed/`.
+  Still open: a call's `&T` result written as a tuple element
+  (`issues/2026-12-22-a-call-result-reference-in-a-tuple-is-emitted-as-its-referent.md`).

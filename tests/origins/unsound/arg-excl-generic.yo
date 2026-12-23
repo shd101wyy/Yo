@@ -1,0 +1,31 @@
+// expect: E0910
+// The helper and the callee are generic: `idg(x)` at `T := P`.
+{ System } :: import("std/heap/system");
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+global_allocator :: System;
+Foo :: struct(s : ArrayList(i32));
+P :: struct(xs : ArrayList(Foo), ys : ArrayList(Foo));
+one :: (fn(v : i32) -> ArrayList(Foo))({
+  mut(a) := ArrayList(i32).new();
+  a.push(v);
+  mut(l) := ArrayList(Foo).new();
+  l.push(Foo(s : a));
+  l
+});
+impl(
+  Foo,
+  mp : (fn(self : &Self, other : &mut P) -> i32)({
+    other.xs.clear();
+    self.s(usize(0))
+  })
+);
+idg :: (fn(generic(T : Type), x : &mut T) -> &mut T)(&mut x.*);
+run :: (fn(x : &mut P) -> i32)(
+  x.xs(usize(0)).mp(idg(x))
+);
+main :: (fn() -> unit)({
+  mut(p) := P(xs : one(i32(41)), ys : one(i32(43)));
+  println(run(&mut p).to_string());
+});
+export(main);

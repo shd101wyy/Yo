@@ -37,6 +37,7 @@ json :: import("std/encoding/json");
   E_PRIVATE_MEMBER,
   E_RESERVED_NAME,
   E_FN_DEFINITION_CAPTURES,
+  E_ENUM_UNDERSCORE_NAME,
   E_INCOMPATIBLE_TYPES,
   E_TRAIT_NOT_IMPLEMENTED,
   E_ARGUMENT_COUNT_MISMATCH,
@@ -118,7 +119,7 @@ json :: import("std/encoding/json");
   E_FOR_CLAUSE_OUTER_NAME,
   E_TRIVIAL_DROP_BOUND,
   E_PROJECTION_BORROWS_NO_ARGUMENT,
-  E_COMPTIME_INT_ABOVE_64_BITS,
+  E_COMPTIME_INT_TOO_LARGE,
   E_GLOBAL_ALLOCATOR_NOT_IN_ROOT,
   E_GLOBAL_ALLOCATOR_NOT_CONSTANT,
   E_GLOBAL_ALLOCATOR_NO_IMPL,
@@ -133,6 +134,7 @@ json :: import("std/encoding/json");
   E_SPECIALIZATION_DEPTH,
   E_UNUSABLE_PARAM_DEFAULT,
   E_CALLER_LOCATION_POSITION,
+  E_COMPTIME_REQUIRES_FALSE,
   E_INTERNAL_COMPILER_ERROR,
   E_DEP_FETCH_FAILED,
   E_MANIFEST_NOT_FOUND,
@@ -490,6 +492,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "outer :: (fn(k : i32) -> i32)({\n  bump := Impl(Fn() -> i32)(k + i32(1));\n  bump()\n});\nmain :: (fn() -> unit)({\n  _r := outer(i32(7));\n});\nexport(main);\n",
       "`k` is a parameter of `outer`; `bump` is a `fn` definition with no environment to hold it. The closure `Impl(Fn() -> i32)(...)` captures `k` by value.",
       "`k` 是 `outer` 的参数；`bump` 是一个 `fn` 定义，没有可以保存它的环境。闭包 `Impl(Fn() -> i32)(...)` 按值捕获 `k`。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_ENUM_UNDERSCORE_NAME,
+      "a `_` name inside an enum",
+      "枚举中的 `_` 名字",
+      "A variant name or a variant's payload label inside an `enum(...)` starts with `_`.",
+      "`enum(...)` 中的变体名或变体载荷标签以 `_` 开头。",
+      "A `_` field or method is private to its module and its same-directory siblings (E0405), but an enum has no private part: every variant and every payload label is public wherever the enum is, so a `_` spelling there would promise a privacy nothing enforces. Rename the variant or the label without the `_`. To hide an enum's cases from other modules, keep the enum unexported and export a `newtype` with a `_` field over it, plus the methods other modules may call: `Repr :: enum(Low, High); Level :: newtype(_v : Repr);`. Positional labels (`_0`, `_1`, ...) are not a privacy marker and are accepted.",
+      "`_` 字段或方法对其模块及同目录的兄弟模块私有（E0405），但枚举没有私有部分：凡是能看到枚举的地方，每个变体和每个载荷标签都是公开的，所以在这里写 `_` 会承诺一种没有任何检查保证的私有性。请去掉变体或标签名前的 `_`。若要对其他模块隐藏枚举的各个情形，请不要导出该枚举，而是导出一个以 `_` 字段包装它的 `newtype`，以及允许其他模块调用的方法：`Repr :: enum(Low, High); Level :: newtype(_v : Repr);`。位置标签（`_0`、`_1` 等）不是私有标记，可以使用。",
+      "Level :: enum(_Low, High);\nmain :: (fn() -> unit)({\n  _l := Level.High;\n});\nexport(main);\n",
+      "Repr :: enum(Low, High);\nLevel :: newtype(_v : Repr);\nmain :: (fn() -> unit)({\n  _l := Level(_v : Repr.High);\n});\nexport(main);\n",
+      "`_Low` would be public in every module that sees `Level`. A `newtype` with a `_` field over an unexported enum is the opaque form.",
+      "`_Low` 在每个能看到 `Level` 的模块中都是公开的。以 `_` 字段包装未导出枚举的 `newtype` 才是不透明的写法。"
     )
   );
   out.push(
@@ -1204,8 +1221,8 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "格式错误的逐步子句（`yields`、`accepts`、`completes`）",
       "A per-step clause in an `ensures` has the wrong shape or binders, does not name the function's labelled iterator or coroutine result, is part of a larger predicate, is on a function whose body does not end in the `coro` expression its coroutine clause is about, or returns before its `gen` or `coro` expression, reads a parameter or the resume's argument outside the rules, or cannot run as a check.",
       "`ensures` 中的逐步子句形式或绑定名不对，没有指明函数带标签的迭代器或协程结果，是更大谓词的一部分，所在函数的函数体不以协程子句所针对的 `coro` 表达式结尾，或在其 `gen` 或 `coro` 表达式之前就返回，越过规则读取了参数或恢复参数，或者无法作为检查运行。",
-      "A per-step clause states a fact about each step of the function's result. On an iterator, `yields(g, v => P)`: every item `v` satisfies `P`. On a coroutine, `accepts(c, a => P)`: each resume's argument `a` satisfies `P`; `yields(c, (a, v) => P)`: each value `v` a resume yields does, `a` being that resume's argument; `completes(c, (a, r) => P)`: the result `r` the body ends with does. Each is checked where the step happens: `yields` before each `yield`, `accepts` where each resume enters, `completes` before each `return`, at the body's end and at a failed `try`. In every mode the clause is an assert at each of those sites, as an `ensures` is; `yo compile --proved-checks erase` removes a proved `ensures` assert, and a coroutine's `yields` or `completes` asserts once the verifier has proved the clause at every site; never an `accepts` one or a generator's `yields` one. In a verified module the verifier also proves a generator's `yields` clause at each of its sites, and a consumer assumes it for each item it receives: each iteration of a `for` over a call to the function, and the `.Some(x)` arm of a `next`; for a coroutine, it proves `yields` at each `yield` of the body and `completes` at each exit, assuming `accepts` where each resume enters, and a consumer owes `accepts` at each `c.resume(a)` and assumes `yields` and `completes` of the state it gets back. So the clause is a whole `ensures(...)` argument, a coroutine's body ends in the `coro` expression (a hand-written coroutine states its contract on `resume`), and nothing in the body returns before its `gen` or `coro` expression. A `yields` clause on a hand-written iterator's result is checked by nothing: the verifier reports the function outside its subset, and a consumer assumes nothing of it. The check runs in the body, where only the captures are in scope: `P` reads a parameter the body captures as itself (`{ n }`, `{ &n }`, `{ n : n }`; a capture named `n` that holds another value is not the parameter), and a `&mut` parameter or one it does not capture through `old(...)`, taken once when the function is called. In `yields` and `completes` a coroutine's argument `a` is read directly when its type is `Copy`, otherwise inside `old(...)`, taken where the resume enters; an open type parameter counts as `Copy` only under a `T <: Copy` bound. An `old(...)` of the argument holds a `Copy` value: it is set again where each resume enters and is never dropped. `accepts` reads the argument directly. A clause that quantifies or calls a `logic` function cannot run, so no site could check it; a coroutine's `yields` or `completes` clause that cannot run is accepted, the verifier proves it instead, and the build that proves its package fails unless it is proved; an `accepts` one never is.",
-      "逐步子句陈述函数结果每一步的事实。对迭代器，`yields(g, v => P)`：每一项 `v` 都满足 `P`。对协程，`accepts(c, a => P)`：每次恢复的参数 `a` 满足 `P`；`yields(c, (a, v) => P)`：每次恢复交出的值 `v` 满足 `P`，`a` 是该次恢复的参数；`completes(c, (a, r) => P)`：函数体结束时的结果 `r` 满足 `P`。每个子句在该步发生处检查：`yields` 在每个 `yield` 之前，`accepts` 在每次恢复进入之处，`completes` 在每个 `return` 之前、函数体末尾以及失败的 `try` 处。在任何模式下，子句都像 `ensures` 一样是这些位置上的断言；`yo compile --proved-checks erase` 移除已证明的 `ensures` 断言，以及验证器已在每个位置证明的协程 `yields` 或 `completes` 断言；从不移除 `accepts` 断言或生成器的 `yields` 断言。在经过验证的模块中，验证器还会在生成器 `yields` 子句的每个位置证明它，使用者则对它收到的每一项假定它：对函数调用的 `for` 的每一次迭代，以及 `next` 的 `.Some(x)` 分支；对协程，验证器证明函数体在每个 `yield` 处满足 `yields`、在每个出口处满足 `completes`，并在每次恢复进入时假定 `accepts`，使用者则在每个 `c.resume(a)` 处证明 `accepts`，并对取回的状态假定 `yields` 和 `completes`。所以子句必须是完整的 `ensures(...)` 参数，协程的函数体以 `coro` 表达式结尾（手写的协程在 `resume` 上写它的契约），且函数体中没有任何语句在其 `gen` 或 `coro` 表达式之前返回。手写迭代器结果上的 `yields` 子句没有任何东西检查：验证器报告该函数超出其子集，使用者也不对它作任何假定。检查在函数体中运行，那里只有捕获可见：`P` 读取函数体按原样捕获的参数（`{ n }`、`{ &n }`、`{ n : n }`；名为 `n` 却持有其他值的捕获不是该参数），`&mut` 参数或未捕获的参数则通过 `old(...)` 读取，即在调用函数时取一次的值。在 `yields` 和 `completes` 中，协程参数 `a` 的类型是 `Copy` 时直接读取，否则在 `old(...)` 中读取，即在恢复进入时取的值；开放的类型参数只有在 `T <: Copy` 约束下才算 `Copy`。对参数取的 `old(...)` 持有 `Copy` 值：它在每次恢复进入时重新设置，且从不被释放。`accepts` 直接读取参数。含量词或调用 `logic` 函数的子句无法运行，因此没有任何位置能检查它；协程中无法运行的 `yields` 或 `completes` 子句会被接受，由验证器证明，证明其所在包的构建在它未被证明时失败；`accepts` 子句则永远不行。",
+      "A per-step clause states a fact about each step of the function's result. On an iterator, `yields(g, v => P)`: every item `v` satisfies `P`. On a coroutine, `accepts(c, a => P)`: each resume's argument `a` satisfies `P`; `yields(c, (a, v) => P)`: each value `v` a resume yields does, `a` being that resume's argument; `completes(c, (a, r) => P)`: the result `r` the body ends with does. Each is checked where the step happens: `yields` before each `yield`, `accepts` where each resume enters, `completes` before each `return`, at the body's end and at a failed `try`. In every build the clause is an assert at each of those sites, as an `ensures` is. In a verified module the verifier also proves a generator's `yields` clause at each of its sites, and a consumer assumes it for each item it receives: each iteration of a `for` over a call to the function, and the `.Some(x)` arm of a `next`; for a coroutine, it proves `yields` at each `yield` of the body and `completes` at each exit, assuming `accepts` where each resume enters, and a consumer owes `accepts` at each `c.resume(a)` and assumes `yields` and `completes` of the state it gets back. So the clause is a whole `ensures(...)` argument, a coroutine's body ends in the `coro` expression (a hand-written coroutine states its contract on `resume`), and nothing in the body returns before its `gen` or `coro` expression. A `yields` clause on a hand-written iterator's result is checked by nothing: the verifier reports the function outside its subset, and a consumer assumes nothing of it. The check runs in the body, where only the captures are in scope: `P` reads a parameter the body captures as itself (`{ n }`, `{ &n }`, `{ n : n }`; a capture named `n` that holds another value is not the parameter), and a `&mut` parameter or one it does not capture through `old(...)`, taken once when the function is called. In `yields` and `completes` a coroutine's argument `a` is read directly when its type is `Copy`, otherwise inside `old(...)`, taken where the resume enters; an open type parameter counts as `Copy` only under a `T <: Copy` bound. An `old(...)` of the argument holds a `Copy` value: it is set again where each resume enters and is never dropped. `accepts` reads the argument directly. A clause that quantifies or calls a `logic` function cannot run, so no site could check it; a coroutine's `yields` or `completes` clause that cannot run is accepted and counted `unchecked`, since no command proves it in this release; an `accepts` one never is.",
+      "逐步子句陈述函数结果每一步的事实。对迭代器，`yields(g, v => P)`：每一项 `v` 都满足 `P`。对协程，`accepts(c, a => P)`：每次恢复的参数 `a` 满足 `P`；`yields(c, (a, v) => P)`：每次恢复交出的值 `v` 满足 `P`，`a` 是该次恢复的参数；`completes(c, (a, r) => P)`：函数体结束时的结果 `r` 满足 `P`。每个子句在该步发生处检查：`yields` 在每个 `yield` 之前，`accepts` 在每次恢复进入之处，`completes` 在每个 `return` 之前、函数体末尾以及失败的 `try` 处。在任何构建中，子句都像 `ensures` 一样是这些位置上的断言。在经过验证的模块中，验证器还会在生成器 `yields` 子句的每个位置证明它，使用者则对它收到的每一项假定它：对函数调用的 `for` 的每一次迭代，以及 `next` 的 `.Some(x)` 分支；对协程，验证器证明函数体在每个 `yield` 处满足 `yields`、在每个出口处满足 `completes`，并在每次恢复进入时假定 `accepts`，使用者则在每个 `c.resume(a)` 处证明 `accepts`，并对取回的状态假定 `yields` 和 `completes`。所以子句必须是完整的 `ensures(...)` 参数，协程的函数体以 `coro` 表达式结尾（手写的协程在 `resume` 上写它的契约），且函数体中没有任何语句在其 `gen` 或 `coro` 表达式之前返回。手写迭代器结果上的 `yields` 子句没有任何东西检查：验证器报告该函数超出其子集，使用者也不对它作任何假定。检查在函数体中运行，那里只有捕获可见：`P` 读取函数体按原样捕获的参数（`{ n }`、`{ &n }`、`{ n : n }`；名为 `n` 却持有其他值的捕获不是该参数），`&mut` 参数或未捕获的参数则通过 `old(...)` 读取，即在调用函数时取一次的值。在 `yields` 和 `completes` 中，协程参数 `a` 的类型是 `Copy` 时直接读取，否则在 `old(...)` 中读取，即在恢复进入时取的值；开放的类型参数只有在 `T <: Copy` 约束下才算 `Copy`。对参数取的 `old(...)` 持有 `Copy` 值：它在每次恢复进入时重新设置，且从不被释放。`accepts` 直接读取参数。含量词或调用 `logic` 函数的子句无法运行，因此没有任何位置能检查它；协程中无法运行的 `yields` 或 `completes` 子句会被接受并计为 `unchecked`，因为本版本没有任何命令证明它；`accepts` 子句则永远不行。",
       "below :: (fn(limit : &mut i32, ensures(yields(g, v => (v < limit.*)))) -> (g : Impl(Iterator(Item := i32))))(\n  gen({ limit }() => {\n    mut(i) := i32(0);\n    while(i < limit.*, {\n      yield(i);\n      i = (i + i32(1));\n    });\n  })\n);\n",
       "below :: (fn(limit : &mut i32, ensures(yields(g, v => (v < old(limit.*))))) -> (g : Impl(Iterator(Item := i32))))(\n  gen({ limit }() => {\n    mut(i) := i32(0);\n    while(i < limit.*, {\n      yield(i);\n      i = (i + i32(1));\n    });\n  })\n);\n",
       "`old(limit.*)` is the bound the call began with, taken once when the function is called.",
@@ -1259,17 +1276,17 @@ registry_entries :: (fn() -> ArrayList(Explain))({
   );
   out.push(
     _mk_explain(
-      E_COMPTIME_INT_ABOVE_64_BITS,
-      "a compile-time integer above the 64 bits the compiler holds",
-      "编译期整数超出了编译器所能持有的 64 位",
-      "An integer literal of either sign, or a folded compile-time operation, whose true value leaves -9223372036854775808..=18446744073709551615 has no 64-bit representation to store.",
-      "真值落在 -9223372036854775808..=18446744073709551615 之外的整数字面量（无论正负）或折叠的编译期运算，都没有可存储的 64 位表示。",
-      "`comptime_int` is unbounded by design, and once std has big naturals every magnitude will fold exactly. Until then this compiler holds a compile-time integer in the window -9223372036854775808..=18446744073709551615 (`i64.MIN` to `u64.MAX`). Inside the window a `comptime_int` keeps its true value with its sign and every fold is exact: `+`, `-`, `*`, `/`, `%`, unary `-`, the shifts, the bitwise operators and the comparisons. A literal of either sign whose value is outside the window (decimal or `0x`/`0o`/`0b`), or a folded operation whose true result leaves it, is refused with this code instead of being folded to the low 64 bits, which read, printed and compared as the wrong number with no diagnostic. Keep every compile-time value inside the window (split the computation), or do the arithmetic in a fixed-width type whose checked operations report overflow in the type's own range (`checked_add`, `checked_mul`).",
-      "`comptime_int` 按设计是无界的，等 std 有了大整数之后，任何大小都能精确折叠。在此之前，编译器在窗口 -9223372036854775808..=18446744073709551615（从 `i64.MIN` 到 `u64.MAX`）之内持有编译期整数。窗口之内，`comptime_int` 带着符号保存它的真值，每一次折叠都是精确的：`+`、`-`、`*`、`/`、`%`、一元 `-`、移位、按位运算和比较。值落在窗口之外的字面量（无论正负，十进制或 `0x`/`0o`/`0b`），或真结果离开窗口的折叠运算，都会以此错误码拒绝，而不是折叠成低 64 位 —— 那样读出、打印、比较的都是错误的数，且没有任何诊断。请把每个编译期值保持在窗口之内（拆分计算），或改在某个定宽类型中运算，其 checked 运算会在该类型自己的范围内报告溢出（`checked_add`、`checked_mul`）。",
-      "w :: (1234567890123456789 * 987654321);\n// error[E0952]: comptime_int is unbounded, but this compiler holds a\n// compile-time integer in 64 bits until std has big naturals:\n// 1234567890123456789 * 987654321 is above 18446744073709551615\n",
-      "// Each factor and the remainder product stay inside the window:\na :: 1234567890123456789;\nb :: 987654321;\n(v : i64) = ((a % 1000000000) * (b % 1000000000));\n",
-      "An unbounded type in the manual is still a 64-bit container in this compiler until std has big naturals; refusing is honest, a silent low-64-bits fold is not.",
-      "在 std 有了大整数之前，手册里无界的类型在这个编译器中仍是 64 位的容器；拒绝是诚实的，静默折叠出低 64 位不是。"
+      E_COMPTIME_INT_TOO_LARGE,
+      "a compile-time integer above the compiler's size limit of 65536 bits",
+      "编译期整数超出了编译器 65536 位的大小上限",
+      "An integer literal of either sign, or a folded compile-time operation, whose magnitude is 2^65536 or more needs more than 65536 bits, the most this compiler holds in a compile-time integer.",
+      "绝对值达到 2^65536 或更大的整数字面量（无论正负）或折叠的编译期运算，需要超过 65536 位，超出了编译器在编译期整数中所能持有的上限。",
+      "`comptime_int` is unbounded: every compile-time integer folds exactly at any size, on std's big naturals (`std/big-nat`), and takes a fixed-width type only when it enters a slot it fits (E1102 otherwise). This compiler still bounds the size of one value, as it bounds the number of iterations of a compile-time loop: a magnitude of 2^65536 or more (about 19,729 decimal digits) is refused with this code, because such a value would cost megabytes and seconds on every operation, and a shift or a squaring loop could reach any size. The check runs on every literal and every folded result, so a value at most 2^65536 - 1 in magnitude, 2^65535 included, is accepted. Keep compile-time values below the limit, or compute with `BigNat` at run time, which has no limit but memory.",
+      "`comptime_int` 是无界的：每个编译期整数都在 std 的大自然数（`std/big-nat`）上以任意大小精确折叠，只有在进入能容纳它的槽位时才取得定宽类型（否则为 E1102）。但编译器仍限制单个值的大小，正如它限制编译期循环的迭代次数：绝对值达到 2^65536 或更大（约 19,729 位十进制数）的值会以此错误码拒绝，因为这样的值在每次运算时都要耗费数兆字节和数秒，而一次移位或一个平方循环可以达到任意大小。检查作用于每个字面量和每个折叠结果，因此绝对值不超过 2^65536 - 1 的值（包括 2^65535）都会被接受。请把编译期值保持在上限之下，或改在运行时用 `BigNat` 计算，它的上限只有内存。",
+      "big :: (1 << 65536);\n// error[E0952]: comptime_int is unbounded, but this compiler holds a\n// compile-time integer of at most 65536 bits: 1 << 65536 has more than\n// 65536 bits\n",
+      "// 2^65535 is the largest power of two under the limit:\nbig :: (1 << 65535);\n",
+      "A compile-time value of unbounded size is a hang or an out-of-memory crash waiting for one more shift; a stated limit far above every real constant is a diagnostic instead.",
+      "大小无界的编译期值离挂起或内存耗尽只差一次移位；一个远高于所有实际常量的明确上限把它变成了诊断。"
     )
   );
   out.push(
@@ -1480,6 +1497,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "where_called :: (fn((loc : SourceLocation) ?= caller_location()) -> SourceLocation)(loc);\n",
       "Only a parameter default has a call site to fill; the body reads the parameter.",
       "只有参数默认值才有可填入的调用点；函数体读取该参数。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_COMPTIME_REQUIRES_FALSE,
+      "a compile-time `requires` is false at this call",
+      "编译期 `requires` 在此调用处为假",
+      "A `requires` clause that names only compile-time values is false for the compile-time arguments this call fixes.",
+      "只涉及编译期值的 `requires` 子句，对此调用确定的编译期实参为假。",
+      "A `requires` clause that names no run-time value (only `generic` binders, value or type, `comptime` parameters, `::` constants and builtins such as `size_of(T)`) has no run-time value to check: it is decided when the call is compiled, for the instance that call makes. `false` refuses the call, at every call that fixes such arguments, and the report quotes the clause with the values; `true` leaves no check in the instance. A clause that names a run-time parameter is unchanged: it is checked at entry. Pass arguments that satisfy the clause. A call that only some instances may make is guarded on the compile-time value (`cond((N > usize(1)) => second(&a), true => ...)`): an instance a compile-time condition rules out is never made, while a run-time guard does not keep the call from being compiled.",
+      "不涉及任何运行期值的 `requires` 子句（只涉及 `generic` 绑定（值或类型）、`comptime` 参数、`::` 常量以及 `size_of(T)` 之类的内建）没有可在运行期检查的值：它在编译调用时、针对该调用生成的实例被判定。结果为 `false` 时拒绝该调用，每个确定这类实参的调用都会被拒绝，报告会引用子句并给出取值；结果为 `true` 时实例中不留任何检查。涉及运行期参数的子句不变：它在入口处检查。请传入满足子句的实参。只有部分实例可以进行的调用，要以编译期值作为守卫（`cond((N > usize(1)) => second(&a), true => ...)`）：被编译期条件排除的实例永远不会生成，而运行期守卫不能阻止该调用被编译。",
+      "second :: (fn(generic(N : usize), a : &Array(i32, N), requires(N > usize(1))) -> i32)(a(usize(1)));\nmain :: (fn() -> unit)({\n  a := [i32(7),];\n  _r := second(&a);\n});\nexport(main);\n",
+      "second :: (fn(generic(N : usize), a : &Array(i32, N), requires(N > usize(1))) -> i32)(a(usize(1)));\nmain :: (fn() -> unit)({\n  a := [i32(7), i32(8)];\n  _r := second(&a);\n});\nexport(main);\n",
+      "`N` is 1 for a one-element array, so `N > usize(1)` is false for the only instance the call makes; a two-element array satisfies it.",
+      "单元素数组的 `N` 为 1，因此对于该调用生成的唯一实例，`N > usize(1)` 为假；双元素数组满足它。"
     )
   );
   out.push(
@@ -1958,8 +1990,8 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "依赖无法获取",
       "The dependency toolchain could not get a package: the network was needed and refused (--offline, nothing cached), or the repository is unreachable.",
       "依赖工具链无法获取某个包：需要联网却被拒绝（--offline 且缓存中没有），或者仓库无法访问。",
-      "yo install / yo add / yo update fetch git dependencies through a local cache: a bare mirror and a tag index per repository, one content-addressed tree per commit. This code covers every way getting one can fail: an --offline run whose cache lacks the mirror, tag list, commit or tree the lock names (run once WITHOUT --offline to fill the cache); a clone or git ls-remote that failed (network down, no credentials, wrong URL); a repository that does not exist or is not accessible; a commit no ref reaches and the remote refuses to fetch directly. Check the URL in yo.toml first, then the network, then run yo install once online.",
-      "yo install / yo add / yo update 通过本地缓存获取 git 依赖：每个仓库一个裸镜像和一个标签索引，每个提交一棵按内容寻址的树。此错误码覆盖获取失败的所有方式：--offline 运行时缓存缺少锁所指定的镜像、标签列表、提交或树（先不带 --offline 运行一次以填充缓存）；clone 或 git ls-remote 失败（断网、没有凭据、URL 写错）；仓库不存在或无法访问；没有任何 ref 指向该提交且远端拒绝直接抓取。先检查 yo.toml 里的 URL，再检查网络，最后联网运行一次 yo install。",
+      "yo install / yo add / yo update fetch git dependencies through a local cache: a bare mirror and a tag index per repository, one content-addressed tree per commit. This code covers every way getting one can fail: an --offline run whose cache lacks the mirror, tag list, commit or tree the lock names (run once WITHOUT --offline to fill the cache); no git on PATH (a git dependency needs it, a path dependency does not); a git ls-remote or fetch that failed (network down, wrong URL), quoted with git's own line; a remote that asked for a login: the repository does not exist, or it is private and needs a token (GITHUB_TOKEN, YO_GIT_TOKEN_<HOST>) or an ssh key; a commit no ref reaches and the remote refuses to fetch directly. Check the URL in yo.toml first, then the network, then run yo install once online. A failed yo add or yo update --latest leaves yo.toml and yo.lock as they were.",
+      "yo install / yo add / yo update 通过本地缓存获取 git 依赖：每个仓库一个裸镜像和一个标签索引，每个提交一棵按内容寻址的树。此错误码覆盖获取失败的所有方式：--offline 运行时缓存缺少锁所指定的镜像、标签列表、提交或树（先不带 --offline 运行一次以填充缓存）；PATH 中没有 git（git 依赖需要它，路径依赖不需要）；git ls-remote 或 fetch 失败（断网、URL 写错），消息会引用 git 自己的那一行；远端要求登录：仓库不存在，或者是私有的、需要令牌（GITHUB_TOKEN、YO_GIT_TOKEN_<HOST>）或 ssh 密钥；没有任何 ref 指向该提交且远端拒绝直接抓取。先检查 yo.toml 里的 URL，再检查网络，最后联网运行一次 yo install。失败的 yo add 或 yo update --latest 会让 yo.toml 与 yo.lock 保持原样。",
       "$ yo install --offline       # fresh clone, the cache is empty\nerror[E1501]: --offline: resolving \"markdown-yo\" needs the tags of https://github.com/o/markdown-yo, and the cache has no tag list for it\nhelp: run `yo explain E1501` for more information",
       "$ yo install                 # once online: fills the cache\n  markdown-yo → v0.0.9 (8f14e45fceec)\n$ yo install --offline       # now the cache answers\n  markdown-yo → v0.0.9 (8f14e45fceec)",
       "--offline never touches the network; the first online install records the tag list and mirror the offline run needs.",

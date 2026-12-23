@@ -221,8 +221,8 @@ trait 也是函数接收一种它没有对应类型的能力的方式：trait �
 改变处理器的状态，调用期间独占借出；`self : &Self` 可以由多个持有者调用。操作通过返回来作答；可能失败的
 操作返回 `Result`。
 
-成员的 `requires` 与 `ensures` 就是接口的契约。调用方依据契约证明，而不是依据某个实现，每个 `impl` 也只针对它
-证明一次（[FORMAL_VERIFICATION.md](./FORMAL_VERIFICATION.md#trait-契约可变性--继承)）。
+成员的 `requires` 与 `ensures` 就是接口的契约。调用方依赖契约，而不是依赖某个实现，每个 `impl` 都为它
+负责：其成员在运行时断言这些子句（[FORMAL_VERIFICATION.md](./FORMAL_VERIFICATION.md#trait-契约可变性--继承)）。
 
 ```yo
 { assert } :: import("std/assert");
@@ -263,7 +263,7 @@ export(main);
   通过约束还是通过 `Dyn` 调用。绑定到成员上的具名函数要自己声明契约，不声明任何契约的是 E0633。
 - 带 `self : &Self` 接收者、有结果、不带子句，且被同一 trait 的某个子句读取的成员是**观察者**：它指称
   `self` 背后的状态。观察者的每个实现是一个在每条路径上都有值的单一表达式（否则是 E0637）。
-- trait 对象（`&Dyn(Counter)`）与有界类型变量的调用方式相同：成员的契约，对所有处理器只证明一次。
+- trait 对象（`&Dyn(Counter)`）与有界类型变量的调用方式相同：成员的契约对所有处理器都成立。
 
 ## Impl 类型
 

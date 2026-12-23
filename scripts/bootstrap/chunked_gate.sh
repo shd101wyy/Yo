@@ -43,43 +43,50 @@ if [ -n "$sides" ]; then
   N=${N:-4}
 fi
 
+fail() { echo "GATE_FAILED: $*"; exit 1; }
+
+# What an earlier run left at these paths must not stand in for this run's.
+for side in $sides; do rm -f "/tmp/${P}_${side}" "/tmp/${P}_emit_${side}.c"; done
+
 for side in $sides; do
   if [ "$side" = single ]; then
     echo "== building the compiler normally =="
     "$S1" compile src/main.yo --optimize 2 -o "/tmp/${P}_single" --std-path ./std > "/tmp/${P}_single_build.log" 2>&1
-    echo "SINGLE_BUILD_RC=$?"
+    rc=$?
+    echo "SINGLE_BUILD_RC=$rc"
   else
     echo "== building the compiler with --emit-chunks $N =="
     "$S1" compile src/main.yo --optimize 2 --emit-chunks "$N" -o "/tmp/${P}_chunked" --std-path ./std > "/tmp/${P}_chunked_build.log" 2>&1
-    echo "CHUNKED_BUILD_RC=$?"
+    rc=$?
+    echo "CHUNKED_BUILD_RC=$rc"
     grep -E '^chunks: ' "/tmp/${P}_chunked_build.log" || true
   fi
-done
-
-for side in $sides; do
-  b="/tmp/${P}_${side}"
-  if [ ! -x "$b" ]; then echo "GATE_FAILED: $b was not built"; exit 1; fi
+  [ "$rc" -eq 0 ] || fail "the $side build exited $rc (/tmp/${P}_${side}_build.log)"
+  [ -x "/tmp/${P}_${side}" ] || fail "/tmp/${P}_${side} was not built"
 done
 
 [ -z "$sides" ] || echo "== the built binaries emit the compiler's own C =="
 for side in $sides; do
   "/tmp/${P}_${side}" compile src/main.yo --optimize 2 --skip-c-compiler \
     --emit-c-to "/tmp/${P}_emit_${side}.c" --std-path ./std > "/tmp/${P}_emit_${side}.log" 2>&1
-  echo "$(echo "$side" | tr '[:lower:]' '[:upper:]')_EMIT_RC=$?"
+  rc=$?
+  echo "$(echo "$side" | tr '[:lower:]' '[:upper:]')_EMIT_RC=$rc"
+  [ "$rc" -eq 0 ] || fail "the $side-built compiler's emission exited $rc (/tmp/${P}_emit_${side}.log)"
+  [ -s "/tmp/${P}_emit_${side}.c" ] || fail "/tmp/${P}_emit_${side}.c was not emitted"
 done
 
 # One side alone has nothing to compare: its emission is scored by SIDE=compare.
-if [ "$SIDE" = single ] || [ "$SIDE" = chunked ]; then
-  if [ ! -s "/tmp/${P}_emit_${SIDE}.c" ]; then echo "GATE_FAILED: /tmp/${P}_emit_${SIDE}.c was not emitted"; exit 1; fi
-  exit 0
-fi
+if [ "$SIDE" = single ] || [ "$SIDE" = chunked ]; then exit 0; fi
 
 # A "Failed to transpile" marker in either emission would make a byte-identical
 # comparison vacuous — both could be equally hollow.
 for f in "/tmp/${P}_emit_single.c" "/tmp/${P}_emit_chunked.c"; do
+  [ -s "$f" ] || fail "$f is missing or empty"
   # Same detector as fixpoint_only.sh — anchoring to start-of-line misses the
   # `return // Failed to transpile x;` and `__yo_tN tmp = // ...` forms.
-  echo "$(basename "$f") hollow=$(bash scripts/count-transpile-failures.sh "$f" | cut -d' ' -f1)"
+  hollow=$(bash scripts/count-transpile-failures.sh "$f" | cut -d' ' -f1)
+  echo "$(basename "$f") hollow=$hollow"
+  [ "$hollow" = 0 ] || fail "$f: hollow=${hollow:-none}, want 0 (a body did not transpile)"
 done
 
 if cmp -s "/tmp/${P}_emit_single.c" "/tmp/${P}_emit_chunked.c"; then

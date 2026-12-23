@@ -1,6 +1,6 @@
 # Allocation-free async: a future value is cold and movable, a started future is a place that never moves
 
-> **Landed; moved from `backlog/` on 2026-12-22 (backlog cleanup, checked against `origin/develop` `3a4b8df9ab`).** AFA-0 to AFA-9 Generation C are built (the last one, #2608, ships in v0.2.92). §0, "What is true today", describes the tree before AFA. Adopted and not built: Q4, the deletion of `io.state(&f)` (`JoinHandle.state()` stays). Open: Q-D (b) (`issues/questions/2026-12-03-should-a-scope-end-wait-for-an-unjoined-scoped-task.md`) and Q7 (static task slots, which wait for an embedded target).
+> **Landed; moved from `backlog/` on 2026-12-22 (backlog cleanup, checked against `origin/develop` `3a4b8df9ab`).** AFA-0 to AFA-9 Generation C are built (the last one, #2608, in v0.2.92). §0, "What is true today", describes the tree before AFA. Adopted and not built: Q4, the deletion of `io.state(&f)` (`JoinHandle.state()` stays). Open: Q-D (b) (`issues/questions/2026-12-03-should-a-scope-end-wait-for-an-unjoined-scoped-task.md`) and Q7 (static task slots, which wait for an embedded target).
 
 **Status: LANDED (every stage is built; the banner above says what is left) — decided 2026-11-25 by VERDICTS-81 (Fable 5.2), adopted in
 full by the coordinator on the maintainer's request for the best
