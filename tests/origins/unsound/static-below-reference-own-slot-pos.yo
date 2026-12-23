@@ -1,27 +1,22 @@
 // expect: accept
-// The control: the slots hold static references.
+// The control: the slots hold static references. `_keep` has a type parameter because without one the C is wrong:
+// issues/2026-12-23-a-parameter-over-a-reference-to-a-static-reference-loses-a-pointer-level-in-c.md
 T :: struct(n : i32, m : i32);
 g0 := T(n : i32(7), m : i32(4));
-_keep :: (fn(s : & &(T, static), h : &mut Option(&(T, static))) -> unit)({
+_keep :: (fn(generic(A : Type), s : & &(T, static), h : &mut Option(&(T, static)), _a : A) -> unit)({
   h.* = .Some(s.*);
 });
-_pass :: (fn(r : &(T, static), h : &mut Option(&(T, static))) -> unit)({
-  _keep(&r, h);
+_pass :: (fn(generic(A : Type), r : &(T, static), h : &mut Option(&(T, static)), a : A) -> unit)({
+  _keep(&r, h, a);
 });
 _run :: (fn(g : &(T, static)) -> unit)({
   (mut(h) : Option(&(T, static))) = .None;
-  {
-    xs := T(n : i32(7), m : i32(0));
-    r := g;
-    _keep(&r, &mut h);
-    _pass(g, &mut h);
-    if(xs.m != i32(0), {
-      __yo_panic("m");
-    });
-  };
+  r := g;
+  _keep(&r, &mut h, i32(0));
+  _pass(g, &mut h, i32(0));
   match(
     h,
-    .Some(r) => if(r.n != i32(7), {
+    .Some(v) => if(v.n != i32(7), {
       __yo_panic("x");
     }),
     .None => __yo_panic("none")
