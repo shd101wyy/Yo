@@ -67,7 +67,9 @@ derive(FactsError, Copy, Clone, Eq(FactsError));
 /// One body's facts. `loans`, `flows` and `equalities` are each in the order of
 /// their statements. `named` has the variable of each named origin.
 /// `first_position` has, for each local, where its positions start in
-/// `position_vars`, and at the end their number.
+/// `position_vars`, and at the end their number. `union_steps` has the index in
+/// `Body.steps` of each `field` step that is applied to a union, ascending: any
+/// two fields of a union overlap, which their indexes do not show.
 Facts :: struct(
   vars : ArrayList(OriginVar),
   named : ArrayList(VarId),
@@ -75,7 +77,8 @@ Facts :: struct(
   position_vars : ArrayList(VarId),
   loans : ArrayList(Loan),
   flows : ArrayList(Flow),
-  equalities : ArrayList(Equality)
+  equalities : ArrayList(Equality),
+  union_steps : ArrayList(u32)
 );
 derive(Facts, Clone);
 /// The variable of `static`.
@@ -99,7 +102,8 @@ impl(
       position_vars : ArrayList(VarId).new(),
       loans : ArrayList(Loan).new(),
       flows : ArrayList(Flow).new(),
-      equalities : ArrayList(Equality).new()
+      equalities : ArrayList(Equality).new(),
+      union_steps : ArrayList(u32).new()
     );
     f.first_position.push(u32(0));
     static_ := f._new_var(VarOwner.Static, .None);
@@ -313,6 +317,10 @@ facts_text :: (fn(body : &Body, facts : &Facts, ensures(facts.loans.is_empty() |
       },
       .None => ()
     );
+  });
+  i = usize(0);
+  while(i < facts.union_steps.len(), i = (i + usize(1)), {
+    text.push_str(`union step ${facts.union_steps(i)}\n`.as_str());
   });
   text
 });
