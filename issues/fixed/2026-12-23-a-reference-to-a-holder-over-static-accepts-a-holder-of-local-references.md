@@ -4,6 +4,8 @@
 
 **Found:** 2026-12-23, by lane `array-origins`, while probing the `static` store check. v0.2.91 accepts it.
 
+**Fixed:** 2026-12-23.
+
 ## Reproducer
 
 `issues/repros/2026-12-23-a-reference-to-a-holder-over-static-accepts-a-holder-of-local-references.yo`, in short:
@@ -51,6 +53,14 @@ The comment there gives the reason: a reference over another origin borrows a pl
 
 The check cannot simply walk into the pointee. `&S` for a struct `S` with a static field was checked when `S` was built, and `&HashMap(&(str, static), &T)` may hold local references in its values. What decides is the position: the slot spells `static` where the argument's own type does not.
 
+## Fix
+
+`static_part_check` (`src/evaluator/utils.yo`) compares the slot and the value position by position. Where the slot spells `static` below a reference or beside another origin, and the value's type does not, what the value holds must be static. It runs at arguments (against the slots the definition writes), field writes, typed declarations, module-level assignments and results. `static_member_check` does the same for the members of a type that mixes `static` with another origin.
+
+Rows: `tests/origins/unsound/static-below-reference-*.yo`, `static-part-of-a-parameter{,-pos}.yo`, `static-origin-argument-*.yo`, `static-alone-*.yo`.
+
+Not fixed: a part of a parameter over a type variable (`_take(m.k, h)` for `m : Pair(A, i32)`) is still read as static. That belongs to `VERDICTS-134`.
+
 ## Related
 
-`issues/2026-12-23-a-struct-with-one-static-field-and-one-borrowed-field-accepts-only-static-values.md` is a false rejection in the same check.
+`issues/fixed/2026-12-23-a-struct-with-one-static-field-and-one-borrowed-field-accepts-only-static-values.md` is a false rejection in the same check.
