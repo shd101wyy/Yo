@@ -519,7 +519,7 @@ export(main);
   directly, and any other parameter only through `old(...)`.
 - **Form.** A clause that is part of a larger predicate, names something other
   than the labelled result, sits on a function whose body does not end in the
-  `coro` expression, reads what it may not, or cannot run as a check is
+  `coro` expression (`return(coro(...))` does not), reads what it may not, or cannot run as a check is
   E0948. A `yields` or `completes` clause that cannot run is the exception in
   a module `check`, `compile` or `build` reads as its own: no site checks it,
   and the run counts it `unchecked` in its one `contracts:` line. In a module

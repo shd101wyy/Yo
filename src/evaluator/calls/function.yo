@@ -87,7 +87,7 @@ pragma(Pragma.AllowUnsafe);
   variable_slot_type,
   find_variable_in_env
 } :: import("../../env.yo");
-{ TYPE_WALK_MAX_DEPTH, some_t_bounds, t_static_str_ref, TypeValue, TypeValueNode, FuncMeta, t_refine_inner, shared_list, no_types, no_labels, no_levels, SharedList, no_flags, slot_pointee_at, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_by_value, t_reference, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, t_slot_is_borrow, fn_param_slots, is_origin_kind, t_origin_kind, t_origin_named, t_origin_spelled_names, t_slot_origin_names, fn_result_slot } :: import("../../types/definitions.yo");
+{ TYPE_WALK_MAX_DEPTH, some_t_bounds, t_static_str_ref, TypeValue, TypeValueNode, FuncMeta, t_refine_inner, shared_list, no_types, no_labels, no_levels, SharedList, no_flags, slot_pointee_at, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_by_value, t_reference, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, t_slot_is_borrow, fn_param_slots, is_origin_kind, t_origin_kind, t_origin_named, t_origin_spelled_names, t_slot_origin_names, fn_result_slot } :: import("../../types/definitions.yo", instance_field_types, instance_payload_types);
 { get_func_param_defaults, get_func_param_default_exprs, default_param_eval_env, default_argument_self, get_func_param_comptime, register_func_param_comptime, evaluate_function_return_type_again, get_func_return_type_expr, get_func_variadic_param, get_func_param_type_exprs, get_func_where_clause_exprs, evaluate_function_parameter_type_again, _collect_type_arg_somes, _resolve_some_types_deep, collect_wrapper_trait_somes, _substitute_wrapper_carriers, evaluate_origin_slot, get_func_where_constraints } :: import("../types/function.yo");
 { is_io_async_call, is_io_await_call, is_io_spawn_scoped_call, is_io_task_start_call, is_join_handle_await_call, is_scoped_join_handle_await_call, is_box_future_new_call, IO_BUILTIN_NONE, await_graph_instance_of, enter_io_async_body, leave_suspendable_body, await_graph_note_await, await_graph_note_instance, await_graph_note_function, await_graph_binding_rhs } :: import("../async/await-analysis.yo");
 { reject_await_in_gen_body, enter_anonymous_body, leave_anonymous_body, recursive_gen_result, gen_type_info_of } :: import("../builtins/gen.yo");
@@ -124,6 +124,8 @@ pragma(Pragma.AllowUnsafe);
   flag_pending_impl_force_error,
   take_pending_impl_force_error,
   mark_dot_callee,
+  mark_contract_signature,
+  unmark_contract_signature,
   unmark_dot_callee,
   call_promote_index_places_for_write,
   reference_impl_head_noted,
@@ -4445,88 +4447,6 @@ _index_through_reference_value :: (
   out := _evaluate_function_call_unanchored(&read, env, t_unit(), Option(EvalValue).None, ctx);
   unmark_node_preevaluated(callee_id);
   .Ok(.Some(try(out)))
-});
-/// plans/archive/SLICE_REWORK.md Part C — copying range indexing.
-/// `recv(a..b)` / `recv(a..=b)` on a RUNTIME receiver that provides
-/// slice_copy / slice_copy_inclusive rewrites to that method call
-/// (owned-return value semantics; the Index trait's `*(Output)` pointer
-/// contract cannot express owned returns). Returns `.Some(rewritten_call)` — the
-/// caller re-enters `evaluate_function_call` on it — or `.None` when the
-/// call is not a range index / the receiver has no slice_copy method.
-_try_rewrite_range_index_to_slice_copy :: (
-  fn(
-    expr : &AstExpr,
-    func_expr : &AstExpr,
-    args : &ArrayList(AstExpr),
-    recv_ty : &TypeValue,
-    /// The receiver's evaluated VALUE. A receiver that already holds a
-    /// CONCRETE comptime value (an array/slice literal, a `comptime_str`)
-    /// must keep the comptime slicing path in `try_to_call_with_index_trait`
-    /// — see the guard below.
-    recv_val : &Option(EvalValue),
-    env : &Environment
-  ) -> Option(AstExpr)
-)({
-  if(args.len() != usize(1), {
-    return(Option(AstExpr).None);
-  });
-  arg0 := match(
-    args.get(usize(0)).cloned(),
-    .Some(a) => a,
-    .None => {
-      return(Option(AstExpr).None);
-    }
-  );
-  is_excl := ast_expr_is_fn_call_of(&arg0, "..", Option(usize).Some(usize(2)));
-  is_incl := ast_expr_is_fn_call_of(&arg0, "..=", Option(usize).Some(usize(2)));
-  if(!(is_excl || is_incl), {
-    return(Option(AstExpr).None);
-  });
-  // Function-typed receivers are real calls, not indexing.
-  if(is_function_type(recv_ty), {
-    return(Option(AstExpr).None);
-  });
-  // COMPTIME-valued receivers (array/slice/comptime_str
-  // literals) keep the comptime slicing path in try_to_call_with_index_trait.
-  // The rewrite proceeds ONLY for a receiver with no value or an unknown one
-  // — i.e. a genuinely runtime receiver.
-  //
-  // Without this guard tests/index.test.yo went HOLLOW:
-  // `x :: "Hello World"; x(0 .. 5)` matched `str`'s `slice_copy` (measured:
-  // 1 method for recv=comptime_str), so the comptime string slice was
-  // rewritten into a RUNTIME `x.slice_copy(0 .. 5)` whose `Range(usize)`
-  // parameter then failed to unify with the `Range(comptime_int)` argument
-  // ("Cannot unify incompatible types") — one swallowed error that erased
-  // all 49 tests in the file's batch dispatch.
-  recv_has_comptime_slice_value := match(
-    recv_val,
-    .Some(rv) => (!is_unknown_val(&rv.*) && !is_type_val(&rv.*)),
-    .None => false
-  );
-  recv_is_type_val := match(recv_val, .Some(rv2) => is_type_val(&rv2.*), .None => false);
-  if(recv_is_type_val || recv_has_comptime_slice_value, {
-    return(Option(AstExpr).None);
-  });
-  method_name := if(is_incl, String.from("slice_copy_inclusive"), String.from("slice_copy"));
-  // A `str` or `String` range is no copy: it is the `Index(Range(usize))`
-  // projection (VERDICTS-74), which the Index dispatch after this rewrite
-  // selects.
-  methods := get_receiver_methods_by_name_from_env(env, method_name.clone(), recv_ty, false);
-  if(methods.len() == usize(0), {
-    return(Option(AstExpr).None);
-  });
-  tok := ast_expr_token(expr);
-  method_atom := Rc.new(AstExprNode.Atom(alloc_global_expr_id(), synthetic_token(&method_name, &env.module_path().*)));
-  dot_atom := Rc.new(AstExprNode.Atom(alloc_global_expr_id(), synthetic_token(String.from(BF_DOT), &env.module_path().*)));
-  ma_args := ArrayList(AstExpr).new();
-  ma_args.push(Rc.clone(func_expr.*));
-  ma_args.push(method_atom);
-  method_access := Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), dot_atom, Rc.new(ma_args), true, Rc.clone(tok)));
-  new_args := ArrayList(AstExpr).new();
-  new_args.push(arg0);
-  // Keep the ORIGINAL call id so the result's ExprInfo lands on the same
-  // node — same node identity.
-  Option(AstExpr).Some(Rc.new(AstExprNode.FnCall(ast_expr_id(expr), method_access, Rc.new(new_args), false, tok)))
 });
 /// The SomeType id of a Future type's OUTPUT, unwrapping an `Impl(Future(T))`
 /// constraint. `io.async`'s return type is `Impl(Future(T))`, represented as a
@@ -12400,13 +12320,51 @@ _wall_reference_arg_roots :: (
   });
   origin_of(arg, env, ctx)
 });
+/// The origin parameters the method `call` calls declares itself; `.None`
+/// when it calls no recorded method.
+_method_origin_labels :: (fn(call : &AstExpr, ensures(r.is_none() || !ast_expr_is_atom(call))) -> (r : Option(SharedList(String))))(
+  match(
+    call,
+    Rc(.Atom(_, _)) => Option(SharedList(String)).None,
+    Rc(.FnCall(_, _, _, _, _)) => match(
+      lookup_method_callee_value(ast_expr_id(call)),
+      .Some(Rc(.FuncVal(mfv, _))) => match(
+        &get_func_type(&mfv.*.func_id),
+        Rc(.Func({ meta : mo_m })) => Option(SharedList(String)).Some(match(&mo_m.*.*.origin_labels, .Some(ol) => Rc.clone(ol), .None => no_labels())),
+        _ => Option(SharedList(String)).None
+      ),
+      _ => Option(SharedList(String)).None
+    )
+  )
+);
+/// The by-value slot `slot` of a method whose own origin parameters are
+/// `method_origins` may be typed from the argument of the call that first
+/// specialized the method (`v : T`), and not from the receiver: the origins it
+/// spells are then that argument's, and say nothing about the receiver's
+/// (issues/fixed/2026-12-23-a-container-field-of-a-declared-holder-refuses-the-holders-own-origin.md).
+_slot_typed_from_argument :: (fn(slot : &TypeValue, method_origins : &Option(SharedList(String)), ensures(!r || method_origins.is_some())) -> (r : bool))({
+  own := match(method_origins, .Some(names) => Rc.clone(names), .None => return(false));
+  if(t_slot_is_borrow(slot), {
+    return(false);
+  });
+  names := ArrayList(String).new();
+  origin_param_names_of(slot, &mut names, u32(0));
+  (i : usize) = usize(0);
+  while(i < own.len(), i = (i + usize(1)), {
+    if(match(own.get_cloned(i), .Some(n) => names.contains(&n), .None => false), {
+      return(false);
+    });
+  });
+  true
+});
 /// `lend_through` step 3's solve: what the call's arguments other than
 /// the `wi`-th carry into the parameters that name what the `wi`-th
 /// argument's `&mut` pointees (`w_pointees`) name — their origin
 /// parameters `w_names`, their type variables `w_tvars`, or, for a
 /// specialized generic container's method (`by_type_argument`), a type
 /// occurring among their type arguments. The callee may store any of them
-/// through that `&mut`; `stored` receives those arguments.
+/// through that `&mut`; `stored` receives those arguments. A method's own
+/// origin names are `method_origins` (`_method_origin_labels`).
 _lend_through_solve :: (
   fn(
     op_args : &ArrayList(AstExpr),
@@ -12415,6 +12373,7 @@ _lend_through_solve :: (
     w_names : &ArrayList(String),
     w_tvars : &ArrayList(String),
     by_type_argument : bool,
+    method_origins : &Option(SharedList(String)),
     w_pointees : &ArrayList(TypeValue),
     stored : &mut ArrayList(AstExpr),
     env : &Environment,
@@ -12489,7 +12448,7 @@ _lend_through_solve :: (
               xn = (xn + usize(1));
             });
           });
-          if(!names_it && (by_type_argument && type_carries_origin(&x_slot)), {
+          if(!names_it && ((by_type_argument || _slot_typed_from_argument(&x_slot, method_origins)) && type_carries_origin(&x_slot)), {
             // A binder-typed by-value slot specialized to a reference is
             // `ValueSlot(&X)` (R3), while the pointee's type argument is the
             // bare `&X`: the value the slot takes is what occurs there.
@@ -13238,6 +13197,7 @@ lend_through :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalContext) -> 
   // KILLs: the callee may store conditionally, or into one of several
   // fields, and then the holder still holds what it held.
   if(ctx.is_evaluating_function_body_or_async_block.is_some(), {
+    method_origins := _method_origin_labels(call);
     (wi : usize) = usize(0);
     while(wi < op_args.len(), {
       match(
@@ -13337,7 +13297,7 @@ lend_through :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalContext) -> 
                   unsafe_cell_payload_types(&t_slot_pointee(&w_slot), &mut w_pointees, u32(0));
                 });
                 stored := ArrayList(AstExpr).new();
-                solved := _lend_through_solve(&op_args, &slots, wi, &w_names, &w_tvars, by_type_argument || w_holder_is_param, &w_pointees, &mut stored, env, ctx);
+                solved := _lend_through_solve(&op_args, &slots, wi, &w_names, &w_tvars, by_type_argument || w_holder_is_param, &method_origins, &w_pointees, &mut stored, env, ctx);
                 // A reference binding's value type is its pointee, which carries no
                 // origin: the binding itself is the holder, and its slot type spells
                 // (or infers) the origin the solved set widens (`dst : &mut &(T, p)`).
@@ -13421,7 +13381,7 @@ lend_through :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalContext) -> 
               });
             });
             n_stored := ArrayList(AstExpr).new();
-            (n_solved : ArrayList(OriginRootPlace)) = if(n_unfixed || (n_names.len() > usize(0)), _lend_through_solve(&op_args, &slots, wi, &n_names, &n_tvars, n_by_type_argument, &n_pts, &mut n_stored, env, ctx), ArrayList(OriginRootPlace).new());
+            (n_solved : ArrayList(OriginRootPlace)) = if(n_unfixed || (n_names.len() > usize(0)), _lend_through_solve(&op_args, &slots, wi, &n_names, &n_tvars, n_by_type_argument, &method_origins, &n_pts, &mut n_stored, env, ctx), ArrayList(OriginRootPlace).new());
             // The argument's own other fields (GitHub #2215 Finding 2):
             // `stash(Feed(w)(world : &w, out : &mut seen))` may store
             // `world` through `out` when the slot types both over one origin.
@@ -14512,7 +14472,13 @@ _evaluate_function_call_unanchored :: (
       // A callee is read through, never as a whole value: `f(x)` with
       // `f : &Impl(Fn(…))`, the index `r(i)` (E0926, N1e-1).
       deref_exempt_mark(&func_expr);
-      ev_callee := try(evaluate_expression_raw(&func_expr, env, ctx));
+      // `(fn(...) -> R)(body)`: the callee is the literal's signature, whose
+      // clauses its body checks.
+      is_signature := ast_expr_is_fn_call_of(&func_expr, "->", Option(usize).Some(usize(2)));
+      if(is_signature, mark_contract_signature(ast_expr_id(&func_expr)));
+      callee_result := evaluate_expression_raw(&func_expr, env, ctx);
+      if(is_signature, unmark_contract_signature());
+      ev_callee := try(callee_result);
       deref_exempt_clear();
       ev_callee
     }
@@ -15077,6 +15043,8 @@ Fix: wrap the call:
             // concrete field value (`*(String)`) against the UNSUBSTITUTED `*(T)`
             // and degenerates the whole construction to `Type(1)`. See
             // issues/fixed/yo-self-p1-transpile-tail.md (2026-06-26 "TRUE ROOT").
+            // Their marks are read as this instance's origins.
+            own_field_types := instance_field_types(&func_type);
             fields_subst := ArrayList(TypeField).new();
             (fsi : usize) = usize(0);
             while(fsi < fields.len(), {
@@ -15092,7 +15060,7 @@ Fix: wrap the call:
                   (found_sl : bool) = false;
                   while((sl_i < struct_field_labels.len()) && !found_sl, {
                     if(match(struct_field_labels.get_cloned(sl_i), .Some(l) => (l == fld_m.label), .None => false), {
-                      subst_ty = match(struct_field_types.get(sl_i), .Some(t) => t, .None => subst_ty);
+                      subst_ty = match(own_field_types.get(sl_i), .Some(t) => t, .None => subst_ty);
                       found_sl = true;
                     });
                     sl_i = (sl_i + usize(1));
@@ -15251,7 +15219,7 @@ Fix: wrap the call:
                 )
               );
             });
-            fields_for_var := match(variant_fields_e.get(variant_idx), .Some(f) => f, .None => no_types());
+            fields_for_var := instance_payload_types(&func_type, variant_idx);
             labels_for_var := match(variant_field_labels.get(variant_idx), .Some(l) => l, .None => no_labels());
             tf_e := ArrayList(TypeField).new();
             (tfi_e : usize) = usize(0);
@@ -17856,15 +17824,6 @@ Fix: wrap the call:
           .Some(through) => return(.Ok(through)),
           .None => ()
         );
-        // plans/archive/SLICE_REWORK.md Part C: range indexing on a runtime receiver
-        // rewrites to slice_copy / slice_copy_inclusive method dispatch.
-        match(
-          _try_rewrite_range_index_to_slice_copy(expr, &func_expr, &args, &callee_ty, &callee_value, &callee_env),
-          .Some(rewritten) => {
-            return(.Ok(try(recur(&rewritten, env, t_unit(), Option(EvalValue).None, ctx))));
-          },
-          .None => ()
-        );
         // Index-trait dispatch: a
         // value-call `x(i)` whose callee type is Array or has an
         // Index impl routes through the Index trait. UnknownVal-valued
@@ -18586,15 +18545,6 @@ Fix: wrap the call:
             .Some(through) => return(.Ok(through)),
             .None => ()
           );
-          // plans/archive/SLICE_REWORK.md Part C: range indexing on a runtime receiver
-          // rewrites to slice_copy / slice_copy_inclusive method dispatch.
-          match(
-            _try_rewrite_range_index_to_slice_copy(expr, &func_expr, &args, &callee_ty_none, &callee_value, &callee_env),
-            .Some(rewritten) => {
-              return(.Ok(try(recur(&rewritten, env, t_unit(), Option(EvalValue).None, ctx))));
-            },
-            .None => ()
-          );
           // Index-trait dispatch: a
           // value-call `x(i)` whose callee type is Array or has an
           // Index impl routes through the Index trait. This is the path for
@@ -18843,4 +18793,4 @@ Fix: wrap the call:
     }
   )
 });
-export(evaluate_function_call, reject_destructor_member_read, check_tuple_element_lends, check_literal_element_loans);
+export(_field_place_type, evaluate_function_call, reject_destructor_member_read, check_tuple_element_lends, check_literal_element_loans);

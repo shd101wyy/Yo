@@ -1399,6 +1399,7 @@ Run tests under `--sanitize address` when a change leans on the borrow rules.
 | E0954 | a reference in a type definition whose origin is not named |
 | E0955 | a type constructor written without its arguments where a type is expected |
 | E0956 | `_` where an origin is named: in a union `(p, _)` or a reference's origin `&(T, _)` |
+| E0957 | a type holds itself over other origins than its own: `recur(q, p)` in the body of `Node(p, q)` |
 
 ## Coming from Rust
 
