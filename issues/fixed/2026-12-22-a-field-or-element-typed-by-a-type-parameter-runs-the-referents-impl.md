@@ -40,4 +40,13 @@ Read from the source, not traced, for `(&self.v)`: `_receiver_own_reference_type
 
 ## Fix
 
-In progress on `integ/v0292-v122q2`, waiting for a ruling that amends VERDICTS-49 gap 3 (which receivers lend their own storage at a `&&U` slot). Test: the shapes above in `tests/impl-ref.test.yo`, each asserting `&Foo`'s impl.
+VERDICTS-127 rule R: `Self` is what the specialization binds the parameter to, and every receiver is lent as written. Test: the shapes above and a `match` arm's bindings in `tests/impl-ref.test.yo`, each asserting `&Foo`'s impl.
+
+What a specialization reads is a record of the body's own check: which receiver is typed by which parameter (`g_type_parameter_receivers`). Once a disagreement with the record was an error (E1301) and no longer a silent call of another impl, the language suite showed four ways the record was wrong. v0.2.92 has the first three, and no program is known to go wrong there by them.
+
+| The record was wrong because | Seen as | Now |
+| --- | --- | --- |
+| a body is checked again when an abstract caller passes its own parameter (`HashMap._hash` at `Q := K`), and that check wrote over the body's own | `hash`, `compare` on a `&str` "above `K`" in a map looked up by `&str` | an instance writes a record only where there is none |
+| the calls a template string lowers to all stand at its opening backtick, so `"".formatter()` and the `fmt` of each `${v}` shared one record | `formatter` on a `comptime_str` "above `T`" | the key has the method and the receiver's own position (`_type_parameter_site`) |
+| a `&` match binds a payload that is a reference as that reference, one reference fewer than `q : &F` | `match(&x, .Some(q) => q.rd(), …)` at `F = &Foo` | `type_parameter_self_of` takes it as the `F` it is |
+| the element of `xs : ArrayList(F)` was typed by another function's `F` | no record after `xs(i).clone()`, E0634 for `x.*` in a generator | `issues/fixed/2026-12-23-the-instance-cache-takes-two-type-variables-of-one-name-for-one-inside-a-reference-or-a-pointer.md` |
