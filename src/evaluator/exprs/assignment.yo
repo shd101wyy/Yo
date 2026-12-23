@@ -184,6 +184,8 @@ pragma(Pragma.AllowUnsafe);
   _static_join_subset_check,
   _static_value_roots,
   _static_value_offense,
+  written_root_binding,
+  written_place_takes_unnamed,
   _static_origin_reject,
   OriginRootPlace,
   deref_rule_applies,
@@ -2559,7 +2561,7 @@ evaluate_assignment :: (
     // no origin.
     if(ctx.is_evaluating_function_body_or_async_block.is_some() && type_spells_checked_static(&expected_ty), {
       match(
-        _static_value_offense(&prop_rhs, &env, ctx),
+        _static_value_offense(&prop_rhs, written_place_takes_unnamed(&written_root_binding(&lhs, &env, ctx), &lhs, &env, ctx), &env, ctx),
         .Some(sw_what) => try(_static_origin_reject(&_place_source_text(&lhs), &expected_ty, &sw_what, &ast_expr_token(&prop_rhs), ctx)),
         .None => ()
       );
@@ -3409,7 +3411,7 @@ comptime(${variable_name}) : ${dgc_ty_str}`
   // (issues/fixed/2026-12-12-a-whole-module-level-binding-assignment-skips-the-static-origin-check.md).
   if(variable.*.is_module_level() && !variable.*.is_compile_time_only() && !is_typed_binding_lhs && ctx.is_evaluating_function_body_or_async_block.is_some() && type_spells_checked_static(&variable_value_type(&variable)), {
     match(
-      _static_value_offense(&rhs_evaled, &env, ctx),
+      _static_value_offense(&rhs_evaled, false, &env, ctx),
       .Some(mw_what) => try(_static_origin_reject(&variable_name, &variable_value_type(&variable), &mw_what, &ast_expr_token(&rhs_evaled), ctx)),
       .None => ()
     );

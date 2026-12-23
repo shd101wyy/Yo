@@ -40,3 +40,16 @@ error[E0911]: Cannot store a reference to `y` in `slot` here: `y`'s scope ends w
 ## Fix direction
 
 Pair the slot's origin arguments with those of the argument's type, position by position, and give each origin only the roots its position names. An argument whose type leaves a position elided keeps every root, as now. A holder whose field under `p` was given a reference of the other origin is refused where it is built (E0923), so the types can be trusted here; a row for that belongs with the fix.
+
+## With one spelled origin, the holder's own place
+
+The same over-count refuses a holder that dies before the reference taken out of it, for a struct over an origin, a struct over a type parameter and a `Box` alike:
+
+```yo ignore
+put :: (fn(generic(p : Origin), a : &mut&(i32, p), s : &S(p)) -> unit)({ a.* = s.r; });
+// n, m : i32 outside the block; k := &n
+{ b := S(m)(r : &m, n : i32(0)); put(&mut k, &b); };
+k.*; // E0911: Cannot store a reference to `b` in `k` here
+```
+
+`put`'s type lets `a` take the origin `p` alone, which is `m`; the elided `&` of `s`, the place of `b`, is not `p`. Seen on develop and on the branch of lane `deref-store-root`. Until it is fixed: declare the holder outside the block.
