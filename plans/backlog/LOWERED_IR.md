@@ -312,6 +312,16 @@ of N elements from one operand.
 - **`opaque` is L1's allowance.** The loans pass needs which places a computation reads and in what order, not
   which operator it is. So L1 may leave the operator in the tree (`node`) and list the operands. A `complete` body
   has none (rule V11), and no emitter reads an incomplete body.
+- **The start of a future is a statement, and no store starts one** (interface ruling of 2026-12-24, census row
+  AS9). Where the value of an `io.async` instance's future goes into a slot that erases its future (a store, a
+  `return` into an erased result, an argument, `io.spawn`), the builder writes
+  `t = call runtime(future-start)(move value)`, with the allocator as a second operand when the start is placed,
+  and then an ordinary `use(move t)`. The call's signature goes from the value's type to the slot's type, so the
+  validator types it like any call (V4), the dump shows the allocation, and the loans pass and the C printer have
+  no special case for the store: the cell holds what the value held, as a counted cell holds its payload
+  (`cell-new`). Only `suspend(await)` takes a value that is not started, and starts it as part of the await; where
+  that cell lives is the frames pass's. Test: "a store of a future's value into a slot that erases it is the
+  start, a call of the run time, and then the store" (`tests/internal/yir-dump.test.yo`).
 
 ### 5.4 Control flow
 
