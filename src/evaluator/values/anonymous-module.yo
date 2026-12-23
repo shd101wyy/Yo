@@ -81,8 +81,8 @@ pragma(Pragma.AllowUnsafe);
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { synthesized_drop_expr } :: import("../../parser.yo");
 { is_valid_variable_name } :: import("../utils.yo");
-{ format_error_message, render_any_error, stash_error_diagnostics, with_code } :: import("../../error.yo");
-{ E_MODULE_FIELD_NOT_FOUND } :: import("../../diagnostics.yo");
+{ format_error_message, format_error_message_with_help, render_any_error, stash_error_diagnostics, with_code } :: import("../../error.yo");
+{ E_MODULE_FIELD_NOT_FOUND, E_STATEMENT_NOTHING_RUNS } :: import("../../diagnostics.yo");
 { is_overload_set_capable_file } :: import("../memory-safety.yo");
 { AnyError } :: import("std/error");
 /// Result type for `evaluate_anonymous_module_begin_exprs`.
@@ -234,6 +234,32 @@ _force_pending_def_impl :: (fn(walk : &ModuleWalk, def : &PendingDef) -> Option(
 register_pending_definition_forcer :: (fn() -> unit)({
   set_force_pending_def_fn(_force_pending_def_impl);
 });
+/// A module-level statement the walk did not record for the module's
+/// initialization runs only at compile time. One with no compile-time value
+/// (a run-time call, `if` or `while`, an assignment to a field) would be lost,
+/// so it is E0410, whatever its form.
+_reject_statement_nothing_runs :: (fn(stmt : &AstExpr, evaluated : &AstExpr, ctx : &EvalContext, ensures(r.is_ok() || !_has_compile_time_value(evaluated, ctx))) -> (r : Result(unit, AnyError)))({
+  if(_has_compile_time_value(evaluated, ctx), {
+    return(.Ok(()));
+  });
+  .Err(
+    dyn(
+      Box.new(
+        with_code(
+          format_error_message_with_help(
+            ast_expr_token(stmt),
+            `Nothing runs this module-level statement: it has no compile-time value, and at run time a module only initializes its bindings (\`x := e\`, \`(x : T) = e\`, and \`x = e\` on one of them).`,
+            Option(String).Some(`write it in \`main\`, or in a function that \`main\` calls`)
+          ),
+          E_STATEMENT_NOTHING_RUNS
+        )
+      )
+    )
+  )
+});
+_has_compile_time_value :: (fn(evaluated : &AstExpr, ctx : &EvalContext) -> bool)(
+  match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(evaluated)), .Some(info) => info.value().is_some(), .None => false)
+);
 _evaluate_anonymous_module_begin_exprs_inner :: (
   fn(
     begin_exprs : &ArrayList(AstExpr),
@@ -849,6 +875,7 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
             //                         `g_size_of_type_fn = Some(get_size_of_type)`
             //                         slot wiring from the module init — every
             //                         sizeof() fold then fails.
+            (recorded : bool) = false;
             if(ast_expr_is_fn_call(&evaluated), {
               if(ast_expr_is_fn_call_of(&evaluated, ":=", Option(usize).Some(usize(2))), {
                 init_args := match(Rc.clone(evaluated), Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), _ => ArrayList(AstExpr).new());
@@ -859,6 +886,7 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                     lhs_info_opt,
                     .Some(li) => if(li.value().is_none(), {
                       record_module_level_init_expr(&evaluated);
+                      recorded = true;
                       try(_attach_module_init_temp_drops(&evaluated, &env, ctx));
                       g_module_level_static_names.with_mut(s => s.insert(ast_expr_text(&init_lhs).*.clone()));
                     }),
@@ -876,6 +904,7 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                     binding_lhs := match(binding_args.get(usize(0)).cloned(), .Some(e) => e, .None => make_err_expr());
                     if(ast_expr_is_atom(&binding_lhs), {
                       record_module_level_init_expr(&evaluated);
+                      recorded = true;
                       try(_attach_module_init_temp_drops(&evaluated, &env, ctx));
                       g_module_level_static_names.with_mut(s => s.insert(ast_expr_text(&binding_lhs).*.clone()));
                     });
@@ -884,12 +913,16 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                     if(ast_expr_is_atom(&assign_lhs), {
                       if(g_module_level_static_names.with(s => s.contains(ast_expr_token(&assign_lhs).*.value.*)), {
                         record_module_level_init_expr(&evaluated);
+                        recorded = true;
                         try(_attach_module_init_temp_drops(&evaluated, &env, ctx));
                       });
                     });
                   });
                 });
               });
+            });
+            if(!recorded, {
+              try(_reject_statement_nothing_runs(&expr, &evaluated, ctx));
             });
           })
         );
