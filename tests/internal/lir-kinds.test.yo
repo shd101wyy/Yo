@@ -4,8 +4,9 @@
 { ArrayList } :: import("std/collections/array-list");
 { assert, panic } :: import("std/assert");
 { read_file_sync } :: import("../../src/manifest.yo");
-{ BF_ADDRESS_OF, BF_ADDR_OF, BF_CONSUME, BF_DOT, BF_SIZE_OF, BF_THE, BF_TRY, BF_TYPE_ID, BF_UNSAFE, BF_YO_AS, BF_YO_GEN_DROP, BF_YO_OP_ADD, BF_YO_OP_ADD_WRAP, BF_YO_OP_BIT_LEFT_SHIFT, BF_YO_OP_DIV, BF_YO_OP_EQ, BF_YO_PTR_EQ, BF_LAW, BK_BORROW_MUT, BK_COND, BK_PTR, BK_RETURN, BK_STRUCT, BK_TUPLE } :: import("../../src/expr.yo");
-{ LirKind, LirPrimOp, TrapGuard, NoStepWhy, NotSeenWhy, ConstForm, PlaceForm, RefForm, AddrForm, AggregateForm, CastForm, RuntimeFn, StmtForm, lir_kind_of_head } :: import("../../src/evaluator/lir-build/kinds.yo");
+{ BF_ADDRESS_OF, BF_ADDR_OF, BF_CONSUME, BF_DOT, BF_DOWNCAST, BF_SIZE_OF, BF_THE, BF_TRY, BF_TYPE_ID, BF_UNSAFE, BF_UPCAST, BF_YO_AS, BF_YO_GEN_DROP, BF_YO_NOOP, BF_YO_OP_ADD, BF_YO_OP_ADD_WRAP, BF_YO_OP_BIT_LEFT_SHIFT, BF_YO_OP_DIV, BF_YO_OP_EQ, BF_YO_PTR_EQ, BF_LAW, BK_BORROW_MUT, BK_COND, BK_PTR, BK_RETURN, BK_STRUCT, BK_TUPLE } :: import("../../src/expr.yo");
+{ LirKind, TrapGuard, NoStepWhy, NotSeenWhy, ConstForm, PlaceForm, RefForm, AddrForm, AggregateForm, StmtForm, lir_kind_of_head } :: import("../../src/evaluator/lir-build/kinds.yo");
+{ CastKind, PrimOp, RuntimeFn } :: import("../../src/lir/body.yo");
 /// The kind of a prefix call of `head` with `n` arguments.
 _kind :: (fn(head : &(str, static), n : usize) -> LirKind)(
   match(lir_kind_of_head(String.from(head), n, false), .Ok(k) => k, .Err(e) => panic(`no kind for ${e.head}`))
@@ -71,10 +72,10 @@ test("a head with two forms is told apart by its shape", {
   assert(_kind(BK_TUPLE, usize(2)) == LirKind.Aggregate(AggregateForm.Tuple), "(a, b)");
 });
 test("an operator that can trap has its guard, and its wrapping twin has none", {
-  assert(_kind(BF_YO_OP_ADD, usize(2)) == LirKind.Prim(LirPrimOp.Add, TrapGuard.Overflow), "+");
-  assert(_kind(BF_YO_OP_ADD_WRAP, usize(2)) == LirKind.Prim(LirPrimOp.Add, TrapGuard.Never), "wrapping_add");
-  assert(_kind(BF_YO_OP_DIV, usize(2)) == LirKind.Prim(LirPrimOp.Div, TrapGuard.Division), "/");
-  assert(_kind(BF_YO_OP_BIT_LEFT_SHIFT, usize(2)) == LirKind.Prim(LirPrimOp.Shl, TrapGuard.Shift), "<<");
+  assert(_kind(BF_YO_OP_ADD, usize(2)) == LirKind.Prim(PrimOp.Add, TrapGuard.Overflow), "+");
+  assert(_kind(BF_YO_OP_ADD_WRAP, usize(2)) == LirKind.Prim(PrimOp.Add, TrapGuard.Never), "wrapping_add");
+  assert(_kind(BF_YO_OP_DIV, usize(2)) == LirKind.Prim(PrimOp.Div, TrapGuard.Division), "/");
+  assert(_kind(BF_YO_OP_BIT_LEFT_SHIFT, usize(2)) == LirKind.Prim(PrimOp.Shl, TrapGuard.Shift), "<<");
   assert(_kind(BF_YO_OP_EQ, usize(2)) == _kind(BF_YO_PTR_EQ, usize(2)), "one == for numbers and pointers");
 });
 test("one head of each other class", {
@@ -82,12 +83,15 @@ test("one head of each other class", {
   assert(_kind(BK_RETURN, usize(0)) == LirKind.Stmt(StmtForm.Return), "return");
   assert(_kind(BF_CONSUME, usize(1)) == LirKind.Stmt(StmtForm.Consume), "consume");
   assert(_kind(BF_ADDR_OF, usize(1)) == LirKind.AddrOf(AddrForm.Operand), "addr_of");
-  assert(_kind(BF_YO_AS, usize(2)) == LirKind.Cast(CastForm.As), "a cast");
+  assert(_kind(BF_YO_AS, usize(2)) == LirKind.As, "a cast between two types");
+  assert(_kind(BF_UPCAST, usize(2)) == LirKind.Cast(CastKind.DynUpcast), "upcast");
   assert(_kind(BF_YO_GEN_DROP, usize(1)) == LirKind.Runtime(RuntimeFn.GenDrop), "a generator's drop");
   assert(_kind(BF_SIZE_OF, usize(1)) == LirKind.Const(ConstForm.SizeOf), "size_of of an extern type");
   assert(_kind(BF_TYPE_ID, usize(1)) == LirKind.Const(ConstForm.TypeId), "type_id");
   assert(_kind(BF_UNSAFE, usize(1)) == LirKind.Transparent, "unsafe");
   assert(_kind(BF_THE, usize(2)) == LirKind.Transparent, "the");
+  assert(_kind(BF_DOWNCAST, usize(2)) == LirKind.Stmt(StmtForm.Downcast), "downcast");
+  assert(_kind(BF_YO_NOOP, usize(0)) == LirKind.NotSeen(NotSeenWhy.NotWritten), "a builtin no code writes");
   assert(_kind(BF_TRY, usize(1)) == LirKind.NotSeen(NotSeenWhy.Recorded), "try");
   assert(_kind(BK_STRUCT, usize(3)) == LirKind.NoStep(NoStepWhy.Type), "struct");
   assert(_kind(BF_LAW, usize(1)) == LirKind.NoStep(NoStepWhy.Specification), "law");

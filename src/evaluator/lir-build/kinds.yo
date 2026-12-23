@@ -293,68 +293,7 @@
   BK_FOR,
   BK_CONTINUE
 } :: import("../../expr.yo");
-/// The operators of `LirKind.Prim`. Each is total: one that can trap has its
-/// `TrapGuard`, a `check` statement before it.
-///
-/// A local enum until src/lir/body.yo has `PrimOp`.
-LirPrimOp :: enum(
-  /// `+` modulo 2^N on an integer; IEEE on a float.
-  Add,
-  /// `-`, as `Add`.
-  Sub,
-  /// `*`, as `Add`.
-  Mul,
-  /// Integer division toward zero; IEEE on a float.
-  Div,
-  /// The remainder of `Div`; `fmod` on a float.
-  Rem,
-  /// Unary `-` modulo 2^N on an integer; IEEE on a float.
-  Neg,
-  /// `==` of two primitives or two thin pointers. The builtins of the six
-  /// comparisons take references; the operands here are the values.
-  Eq,
-  /// `!=`, as `Eq`.
-  Ne,
-  /// `<`, as `Eq`.
-  Lt,
-  /// `<=`, as `Eq`.
-  Le,
-  /// `>`, as `Eq`.
-  Gt,
-  /// `>=`, as `Eq`.
-  Ge,
-  /// `!` of a `bool`.
-  Not,
-  /// `&` of two integers or two `bool`s.
-  BitAnd,
-  /// `|`, as `BitAnd`.
-  BitOr,
-  /// `^`, as `BitAnd`.
-  BitXor,
-  /// `~`, narrowed to the operand's width.
-  BitNot,
-  /// `<<`. The count is of any integer type.
-  Shl,
-  /// `>>`, arithmetic on a signed left operand. The count is as `Shl`'s.
-  Shr,
-  /// `p + n`, in elements.
-  PtrAdd,
-  /// `p - n`, in elements.
-  PtrSub,
-  /// `p - q`, an `isize`, in elements.
-  PtrDiff,
-  /// The address word of a fat reference or pointer (`&str`, `&[T]`, `*[T]`).
-  DataPtr,
-  /// A fat reference or pointer of an address and a length.
-  FatFromParts,
-  /// The size of the value a fat reference points at, from its metadata.
-  SizeOfVal,
-  /// The alignment of that value.
-  AlignOfVal,
-  /// A value of its type with every byte zero (`MaybeUninit.new`).
-  Zeroed
-);
-derive(LirPrimOp, Copy, Clone, Eq(LirPrimOp));
+{ CastKind, PrimOp, RuntimeFn } :: import("../../lir/body.yo");
 /// The `check` a primitive needs before it, by the kinds of LOWERED_IR.md
 /// §5.3. It applies where the operand's type can trap: a float's arithmetic
 /// has none, and an unsigned division has no overflow.
@@ -366,9 +305,7 @@ TrapGuard :: enum(
   /// `div-zero`, and `overflow` for a signed type's `MIN / -1`.
   Division,
   /// `shift`: the count is not below the left operand's width.
-  Shift,
-  /// `bounds`: the index is not below the length.
-  Bounds
+  Shift
 );
 derive(TrapGuard, Copy, Clone, Eq(TrapGuard));
 /// Why a node with the head gives no statement.
@@ -393,7 +330,9 @@ NotSeenWhy :: enum(
   /// The evaluator refuses it in every position an expression has.
   Refused,
   /// A word of a binder or a signature, read by the form around it.
-  Binder
+  Binder,
+  /// A builtin that no code writes, so it has no lowering.
+  NotWritten
 );
 derive(NotSeenWhy, Copy, Clone, Eq(NotSeenWhy));
 /// A constant the evaluator leaves no value for: `()`, whose node at the end
@@ -410,9 +349,7 @@ PlaceForm :: enum(
   /// `__yo_capture_field(c, i)`: field `i` of the capture record.
   CaptureField,
   /// `__yo_ptr_read(p)`: a move out of `p.*raw`, whatever the type.
-  PtrRead,
-  /// `__yo_return_self(r)`: a copy of `r.*`.
-  ReturnSelf
+  PtrRead
 );
 derive(PlaceForm, Copy, Clone, Eq(PlaceForm));
 /// A form whose value is a borrow.
@@ -430,7 +367,10 @@ AddrForm :: enum(
   /// `addr_of(p)`.
   Operand,
   /// `__yo_array_index(p, i)`: of `p.*raw[i]`, behind a `bounds` check.
-  ArrayElement
+  ArrayElement,
+  /// `__yo_maybe_uninit_as_ptr`: of the wrapper's storage, as a pointer to
+  /// its value.
+  MaybeUninitValue
 );
 derive(AddrForm, Copy, Clone, Eq(AddrForm));
 /// A form that builds a value of its operands.
@@ -449,49 +389,6 @@ AggregateForm :: enum(
   Captures
 );
 derive(AggregateForm, Copy, Clone, Eq(AggregateForm));
-/// A conversion. The types of the operand and of the result choose the C.
-CastForm :: enum(
-  /// `__yo_as`: between numbers (a float to an integer saturates), between
-  /// pointers, from a fat pointer to its address word, from an enum to its
-  /// tag.
-  As,
-  /// `unsize(p)`: a pointer to a fixed array becomes the fat one.
-  Unsize,
-  /// `dyn(p)`: a box becomes the box and a vtable.
-  ToDyn,
-  /// `downcast(d, T)`: a test of the type id, then an `Option` or `Result`.
-  Downcast,
-  /// `upcast(d, D)`: the same payload behind the target's vtable.
-  Upcast,
-  /// `__yo_maybe_uninit_as_ptr`: a pointer to the wrapper as one to its value.
-  MaybeUninitPtr,
-  /// `__yo_maybe_uninit_assume_init`: the wrapper as its value.
-  AssumeInit
-);
-derive(CastForm, Copy, Clone, Eq(CastForm));
-/// A function of the C runtime, of the C library, or that the emitter makes
-/// for one type.
-RuntimeFn :: enum(
-  IncrRc,
-  DecrRc,
-  IncrRcAtomic,
-  DecrRcAtomic,
-  /// `DecrRc` of a `Dyn`'s data word.
-  DynDecrRc,
-  RcForgetPayload,
-  /// The `next`, `resume` and drop of one generator's or coroutine's frame.
-  GenNext,
-  CoroResume,
-  GenDrop,
-  MsSleep,
-  Errno,
-  Getrandom,
-  Arc4randomBuf,
-  BcryptGenRandom,
-  Getentropy,
-  VaStart
-);
-derive(RuntimeFn, Copy, Clone, Eq(RuntimeFn));
 /// A form that is statements and regions of its own.
 StmtForm :: enum(
   Block,
@@ -511,26 +408,24 @@ StmtForm :: enum(
   Or,
   Break,
   Continue,
-  /// `__yo_panic`: the message on standard error, then `diverge`.
+  /// `__yo_panic`: a call of `RuntimeFn.Panic` with the message and the
+  /// location, then `diverge`.
   Panic,
   /// `__yo_drop(x)`, which the evaluator schedules.
   Drop,
   /// `__yo_drop_in_place(p)`: a drop of `p.*raw`.
   DropInPlace,
-  /// `__yo_drop_array_element(a, i)`.
-  DropArrayElement,
-  /// `__yo_drop_tuple_element(t, i)`.
-  DropTupleElement,
-  /// `__yo_sometype_drop(v)`: a drop of a value of an opaque type.
-  DropOpaque,
   /// `consume(x)`: a drop of an owner nothing else holds
   /// (`is_consume_release`); otherwise its operand alone, so that
   /// `consume(p.* = v)` stores without an old value.
   Consume,
   /// `yield(v)`, a `suspend`.
   Yield,
-  /// `__yo_ptr_write(p, v)`: a store to `p.*raw` with no old value.
-  PtrWrite
+  /// `__yo_ptr_write(p, v)`: `v` moved to `p.*raw`, with no old value.
+  PtrWrite,
+  /// `downcast(d, T)`: a read of the type id, a `branch`, and an aggregate in
+  /// each arm (an `Option` or a `Result`).
+  Downcast
 );
 derive(StmtForm, Copy, Clone, Eq(StmtForm));
 /// What the lowering makes of a node.
@@ -543,10 +438,15 @@ LirKind :: enum(
   Ref(form : RefForm),
   AddrOf(form : AddrForm),
   Aggregate(form : AggregateForm),
-  Prim(op : LirPrimOp, guard : TrapGuard),
+  /// An operator, behind the `check` its guard names.
+  Prim(op : PrimOp, guard : TrapGuard),
   /// The length of a slice or `str` place, from its reference's metadata.
   Len,
-  Cast(form : CastForm),
+  Cast(kind : CastKind),
+  /// `__yo_as`: a cast whose `CastKind` the two types choose. From a fat
+  /// pointer to a thin one it is `PrimOp.DataPtr`, from an enum the
+  /// discriminant and then `IntToInt`. A float to an integer saturates.
+  As,
   Runtime(callee : RuntimeFn),
   /// The operand's own steps and value.
   Transparent,
@@ -582,25 +482,23 @@ _build_rows :: (fn(ensures(rows.len() > usize(0))) -> (rows : HashMap(String, Li
   _row(&mut t, BK_CONTINUE, LirKind.Stmt(StmtForm.Continue));
   _row(&mut t, BF_PANIC, LirKind.Stmt(StmtForm.Panic));
   _row(&mut t, BF_YIELD, LirKind.Stmt(StmtForm.Yield));
+  _row(&mut t, BF_DOWNCAST, LirKind.Stmt(StmtForm.Downcast)); // downcast.yo generate_downcast
   // Drops and raw stores.
   _row(&mut t, BF_DROP, LirKind.Stmt(StmtForm.Drop));
   _row(&mut t, BF_CONSUME, LirKind.Stmt(StmtForm.Consume));
   _row(&mut t, BF_YO_DROP_IN_PLACE, LirKind.Stmt(StmtForm.DropInPlace));
-  _row(&mut t, BF_YO_DROP_ARRAY_ELEMENT, LirKind.Stmt(StmtForm.DropArrayElement));
-  _row(&mut t, BF_YO_DROP_TUPLE_ELEMENT, LirKind.Stmt(StmtForm.DropTupleElement));
-  _row(&mut t, BF_YO_SOMETYPE_DROP, LirKind.Stmt(StmtForm.DropOpaque));
   _row(&mut t, BF_YO_PTR_WRITE, LirKind.Stmt(StmtForm.PtrWrite)); // inline-fns.yo generate_yo_inline_function_call
   // Places, borrows and addresses.
   _row(&mut t, BF_DOT, LirKind.Place(PlaceForm.Path));
   _row(&mut t, BF_YO_CAPTURE_FIELD, LirKind.Place(PlaceForm.CaptureField)); // closures.yo generate_yo_capture_field
   _row(&mut t, BF_YO_STR_BYTE, LirKind.Place(PlaceForm.StrByte)); // inline-fns.yo generate_yo_inline_function_call
   _row(&mut t, BF_YO_PTR_READ, LirKind.Place(PlaceForm.PtrRead)); // inline-fns.yo generate_yo_inline_function_call
-  _row(&mut t, BF_YO_RETURN_SELF, LirKind.Place(PlaceForm.ReturnSelf)); // inline-fns.yo generate_yo_inline_function_call
   _row(&mut t, BF_ADDRESS_OF, LirKind.Ref(RefForm.Shared));
   _row(&mut t, BK_BORROW_MUT, LirKind.Ref(RefForm.Exclusive));
   _row(&mut t, BF_YO_CORO_ARG, LirKind.Ref(RefForm.ResumeArgument)); // gen.yo generate_coro_arg
   _row(&mut t, BF_ADDR_OF, LirKind.AddrOf(AddrForm.Operand)); // ptr-fns.yo generate_address_of
   _row(&mut t, BF_YO_ARRAY_INDEX, LirKind.AddrOf(AddrForm.ArrayElement)); // inline-fns.yo generate_yo_inline_function_call
+  _row(&mut t, BF_YO_MAYBE_UNINIT_AS_PTR, LirKind.AddrOf(AddrForm.MaybeUninitValue)); // inline-fns.yo generate_yo_inline_function_call
   // Values built of their operands.
   _row(&mut t, BK_ANON_STRUCT, LirKind.Aggregate(AggregateForm.Record));
   _row(&mut t, BK_TUPLE, LirKind.Aggregate(AggregateForm.Tuple));
@@ -612,77 +510,72 @@ _build_rows :: (fn(ensures(rows.len() > usize(0))) -> (rows : HashMap(String, Li
   // A function literal: a known value where its slot is a function type, a
   // capture record where the slot is a closure.
   _row(&mut t, "->", LirKind.Aggregate(AggregateForm.Captures));
-  // No program calls it, and it emits no C.
-  _row(&mut t, BF_YO_NOOP, LirKind.Const(ConstForm.Unit)); // inline-fns.yo generate_yo_inline_function_call
   // Constants only the C compiler or the linker knows.
   _row(&mut t, BF_SIZE_OF, LirKind.Const(ConstForm.SizeOf)); // sizeof.yo generate_sizeof
   _row(&mut t, BF_ALIGN_OF, LirKind.Const(ConstForm.AlignOf)); // sizeof.yo generate_alignof
   _row(&mut t, BF_TYPE_ID, LirKind.Const(ConstForm.TypeId)); // typeid.yo generate_typeid
   // Primitives. One function spells an operator's `check` and the operator.
-  _row(&mut t, BF_YO_OP_ADD, LirKind.Prim(LirPrimOp.Add, TrapGuard.Overflow)); // inline-fns.yo _arith_checked_expr
-  _row(&mut t, BF_YO_OP_SUB, LirKind.Prim(LirPrimOp.Sub, TrapGuard.Overflow)); // inline-fns.yo _arith_checked_expr
-  _row(&mut t, BF_YO_OP_MUL, LirKind.Prim(LirPrimOp.Mul, TrapGuard.Overflow)); // inline-fns.yo _arith_checked_expr
-  _row(&mut t, BF_YO_OP_DIV, LirKind.Prim(LirPrimOp.Div, TrapGuard.Division)); // inline-fns.yo _div_checked_expr
-  _row(&mut t, BF_YO_OP_MOD, LirKind.Prim(LirPrimOp.Rem, TrapGuard.Division)); // inline-fns.yo _mod_op
-  _row(&mut t, BF_YO_OP_NEG, LirKind.Prim(LirPrimOp.Neg, TrapGuard.Overflow)); // inline-fns.yo _neg_checked_expr
-  _row(&mut t, BF_YO_OP_ADD_WRAP, LirKind.Prim(LirPrimOp.Add, TrapGuard.Never)); // inline-fns.yo _wrap_binop
-  _row(&mut t, BF_YO_OP_SUB_WRAP, LirKind.Prim(LirPrimOp.Sub, TrapGuard.Never)); // inline-fns.yo _wrap_binop
-  _row(&mut t, BF_YO_OP_MUL_WRAP, LirKind.Prim(LirPrimOp.Mul, TrapGuard.Never)); // inline-fns.yo _wrap_binop
-  _row(&mut t, BF_YO_OP_EQ, LirKind.Prim(LirPrimOp.Eq, TrapGuard.Never)); // inline-fns.yo _binop
-  _row(&mut t, BF_YO_OP_NEQ, LirKind.Prim(LirPrimOp.Ne, TrapGuard.Never)); // inline-fns.yo _binop
-  _row(&mut t, BF_YO_OP_LT, LirKind.Prim(LirPrimOp.Lt, TrapGuard.Never)); // inline-fns.yo _binop
-  _row(&mut t, BF_YO_OP_LTE, LirKind.Prim(LirPrimOp.Le, TrapGuard.Never)); // inline-fns.yo _binop
-  _row(&mut t, BF_YO_OP_GT, LirKind.Prim(LirPrimOp.Gt, TrapGuard.Never)); // inline-fns.yo _binop
-  _row(&mut t, BF_YO_OP_GTE, LirKind.Prim(LirPrimOp.Ge, TrapGuard.Never)); // inline-fns.yo _binop
-  _row(&mut t, BF_YO_OP_NOT, LirKind.Prim(LirPrimOp.Not, TrapGuard.Never)); // inline-fns.yo _unop
-  _row(&mut t, BF_YO_OP_BIT_AND, LirKind.Prim(LirPrimOp.BitAnd, TrapGuard.Never)); // inline-fns.yo _binop
-  _row(&mut t, BF_YO_OP_BIT_OR, LirKind.Prim(LirPrimOp.BitOr, TrapGuard.Never)); // inline-fns.yo _binop
-  _row(&mut t, BF_YO_OP_BIT_XOR, LirKind.Prim(LirPrimOp.BitXor, TrapGuard.Never)); // inline-fns.yo _binop
-  _row(&mut t, BF_YO_OP_BIT_COMPLEMENT, LirKind.Prim(LirPrimOp.BitNot, TrapGuard.Never)); // inline-fns.yo _unop_narrowed
-  _row(&mut t, BF_YO_OP_BIT_LEFT_SHIFT, LirKind.Prim(LirPrimOp.Shl, TrapGuard.Shift)); // inline-fns.yo _shift_checked_expr
-  _row(&mut t, BF_YO_OP_BIT_RIGHT_SHIFT, LirKind.Prim(LirPrimOp.Shr, TrapGuard.Shift)); // inline-fns.yo _shift_checked_expr
-  _row(&mut t, BF_YO_PTR_ADD, LirKind.Prim(LirPrimOp.PtrAdd, TrapGuard.Never)); // inline-fns.yo _ptr_binop
-  _row(&mut t, BF_YO_PTR_SUB, LirKind.Prim(LirPrimOp.PtrSub, TrapGuard.Never)); // inline-fns.yo _ptr_binop
-  _row(&mut t, BF_YO_PTR_DIFF, LirKind.Prim(LirPrimOp.PtrDiff, TrapGuard.Never)); // inline-fns.yo _ptr_binop
-  _row(&mut t, BF_YO_PTR_EQ, LirKind.Prim(LirPrimOp.Eq, TrapGuard.Never)); // inline-fns.yo _ptr_binop
-  _row(&mut t, BF_YO_PTR_NEQ, LirKind.Prim(LirPrimOp.Ne, TrapGuard.Never)); // inline-fns.yo _ptr_binop
-  _row(&mut t, BF_YO_PTR_LT, LirKind.Prim(LirPrimOp.Lt, TrapGuard.Never)); // inline-fns.yo _ptr_binop
-  _row(&mut t, BF_YO_PTR_LTE, LirKind.Prim(LirPrimOp.Le, TrapGuard.Never)); // inline-fns.yo _ptr_binop
-  _row(&mut t, BF_YO_PTR_GT, LirKind.Prim(LirPrimOp.Gt, TrapGuard.Never)); // inline-fns.yo _ptr_binop
-  _row(&mut t, BF_YO_PTR_GTE, LirKind.Prim(LirPrimOp.Ge, TrapGuard.Never)); // inline-fns.yo _ptr_binop
+  _row(&mut t, BF_YO_OP_ADD, LirKind.Prim(PrimOp.Add, TrapGuard.Overflow)); // inline-fns.yo _arith_checked_expr
+  _row(&mut t, BF_YO_OP_SUB, LirKind.Prim(PrimOp.Sub, TrapGuard.Overflow)); // inline-fns.yo _arith_checked_expr
+  _row(&mut t, BF_YO_OP_MUL, LirKind.Prim(PrimOp.Mul, TrapGuard.Overflow)); // inline-fns.yo _arith_checked_expr
+  _row(&mut t, BF_YO_OP_DIV, LirKind.Prim(PrimOp.Div, TrapGuard.Division)); // inline-fns.yo _div_checked_expr
+  _row(&mut t, BF_YO_OP_MOD, LirKind.Prim(PrimOp.Rem, TrapGuard.Division)); // inline-fns.yo _mod_op
+  _row(&mut t, BF_YO_OP_NEG, LirKind.Prim(PrimOp.Neg, TrapGuard.Overflow)); // inline-fns.yo _neg_checked_expr
+  _row(&mut t, BF_YO_OP_ADD_WRAP, LirKind.Prim(PrimOp.Add, TrapGuard.Never)); // inline-fns.yo _wrap_binop
+  _row(&mut t, BF_YO_OP_SUB_WRAP, LirKind.Prim(PrimOp.Sub, TrapGuard.Never)); // inline-fns.yo _wrap_binop
+  _row(&mut t, BF_YO_OP_MUL_WRAP, LirKind.Prim(PrimOp.Mul, TrapGuard.Never)); // inline-fns.yo _wrap_binop
+  _row(&mut t, BF_YO_OP_EQ, LirKind.Prim(PrimOp.Eq, TrapGuard.Never)); // inline-fns.yo _binop
+  _row(&mut t, BF_YO_OP_NEQ, LirKind.Prim(PrimOp.Ne, TrapGuard.Never)); // inline-fns.yo _binop
+  _row(&mut t, BF_YO_OP_LT, LirKind.Prim(PrimOp.Lt, TrapGuard.Never)); // inline-fns.yo _binop
+  _row(&mut t, BF_YO_OP_LTE, LirKind.Prim(PrimOp.Le, TrapGuard.Never)); // inline-fns.yo _binop
+  _row(&mut t, BF_YO_OP_GT, LirKind.Prim(PrimOp.Gt, TrapGuard.Never)); // inline-fns.yo _binop
+  _row(&mut t, BF_YO_OP_GTE, LirKind.Prim(PrimOp.Ge, TrapGuard.Never)); // inline-fns.yo _binop
+  _row(&mut t, BF_YO_OP_NOT, LirKind.Prim(PrimOp.Not, TrapGuard.Never)); // inline-fns.yo _unop
+  _row(&mut t, BF_YO_OP_BIT_AND, LirKind.Prim(PrimOp.BitAnd, TrapGuard.Never)); // inline-fns.yo _binop
+  _row(&mut t, BF_YO_OP_BIT_OR, LirKind.Prim(PrimOp.BitOr, TrapGuard.Never)); // inline-fns.yo _binop
+  _row(&mut t, BF_YO_OP_BIT_XOR, LirKind.Prim(PrimOp.BitXor, TrapGuard.Never)); // inline-fns.yo _binop
+  _row(&mut t, BF_YO_OP_BIT_COMPLEMENT, LirKind.Prim(PrimOp.BitNot, TrapGuard.Never)); // inline-fns.yo _unop_narrowed
+  _row(&mut t, BF_YO_OP_BIT_LEFT_SHIFT, LirKind.Prim(PrimOp.Shl, TrapGuard.Shift)); // inline-fns.yo _shift_checked_expr
+  _row(&mut t, BF_YO_OP_BIT_RIGHT_SHIFT, LirKind.Prim(PrimOp.Shr, TrapGuard.Shift)); // inline-fns.yo _shift_checked_expr
+  _row(&mut t, BF_YO_PTR_ADD, LirKind.Prim(PrimOp.PtrAdd, TrapGuard.Never)); // inline-fns.yo _ptr_binop
+  _row(&mut t, BF_YO_PTR_SUB, LirKind.Prim(PrimOp.PtrSub, TrapGuard.Never)); // inline-fns.yo _ptr_binop
+  _row(&mut t, BF_YO_PTR_DIFF, LirKind.Prim(PrimOp.PtrDiff, TrapGuard.Never)); // inline-fns.yo _ptr_binop
+  _row(&mut t, BF_YO_PTR_EQ, LirKind.Prim(PrimOp.Eq, TrapGuard.Never)); // inline-fns.yo _ptr_binop
+  _row(&mut t, BF_YO_PTR_NEQ, LirKind.Prim(PrimOp.Ne, TrapGuard.Never)); // inline-fns.yo _ptr_binop
+  _row(&mut t, BF_YO_PTR_LT, LirKind.Prim(PrimOp.Lt, TrapGuard.Never)); // inline-fns.yo _ptr_binop
+  _row(&mut t, BF_YO_PTR_LTE, LirKind.Prim(PrimOp.Le, TrapGuard.Never)); // inline-fns.yo _ptr_binop
+  _row(&mut t, BF_YO_PTR_GT, LirKind.Prim(PrimOp.Gt, TrapGuard.Never)); // inline-fns.yo _ptr_binop
+  _row(&mut t, BF_YO_PTR_GTE, LirKind.Prim(PrimOp.Ge, TrapGuard.Never)); // inline-fns.yo _ptr_binop
   _row(&mut t, BF_SLICE_LEN, LirKind.Len); // sizeof.yo generate_unsized_builtin
   _row(&mut t, BF_YO_STR_LEN, LirKind.Len); // inline-fns.yo generate_yo_inline_function_call
-  _row(&mut t, BF_SLICE_PTR, LirKind.Prim(LirPrimOp.DataPtr, TrapGuard.Never)); // sizeof.yo generate_unsized_builtin
-  _row(&mut t, BF_YO_STR_PTR, LirKind.Prim(LirPrimOp.DataPtr, TrapGuard.Never)); // inline-fns.yo generate_yo_inline_function_call
-  _row(&mut t, BF_SLICE_FROM_RAW_PARTS, LirKind.Prim(LirPrimOp.FatFromParts, TrapGuard.Never)); // sizeof.yo generate_unsized_builtin
-  _row(&mut t, BF_YO_STR_FROM_RAW_PARTS, LirKind.Prim(LirPrimOp.FatFromParts, TrapGuard.Never)); // inline-fns.yo generate_yo_inline_function_call
-  _row(&mut t, BF_SIZE_OF_VAL, LirKind.Prim(LirPrimOp.SizeOfVal, TrapGuard.Never)); // sizeof.yo generate_unsized_builtin
-  _row(&mut t, BF_ALIGN_OF_VAL, LirKind.Prim(LirPrimOp.AlignOfVal, TrapGuard.Never)); // sizeof.yo generate_unsized_builtin
-  _row(&mut t, BF_YO_MAYBE_UNINIT_NEW, LirKind.Prim(LirPrimOp.Zeroed, TrapGuard.Never)); // inline-fns.yo generate_yo_inline_function_call
+  _row(&mut t, BF_SLICE_PTR, LirKind.Prim(PrimOp.DataPtr, TrapGuard.Never)); // sizeof.yo generate_unsized_builtin
+  _row(&mut t, BF_YO_STR_PTR, LirKind.Prim(PrimOp.DataPtr, TrapGuard.Never)); // inline-fns.yo generate_yo_inline_function_call
+  _row(&mut t, BF_SLICE_FROM_RAW_PARTS, LirKind.Prim(PrimOp.FatFromParts, TrapGuard.Never)); // sizeof.yo generate_unsized_builtin
+  _row(&mut t, BF_YO_STR_FROM_RAW_PARTS, LirKind.Prim(PrimOp.FatFromParts, TrapGuard.Never)); // inline-fns.yo generate_yo_inline_function_call
+  _row(&mut t, BF_SIZE_OF_VAL, LirKind.Prim(PrimOp.SizeOfVal, TrapGuard.Never)); // sizeof.yo generate_unsized_builtin
+  _row(&mut t, BF_ALIGN_OF_VAL, LirKind.Prim(PrimOp.AlignOfVal, TrapGuard.Never)); // sizeof.yo generate_unsized_builtin
+  _row(&mut t, BF_YO_MAYBE_UNINIT_NEW, LirKind.Prim(PrimOp.Zeroed, TrapGuard.Never)); // inline-fns.yo generate_yo_inline_function_call
   // Conversions.
-  _row(&mut t, BF_YO_AS, LirKind.Cast(CastForm.As)); // inline-fns.yo generate_yo_inline_function_call, _as_saturating_expr
-  _row(&mut t, BF_UNSIZE, LirKind.Cast(CastForm.Unsize)); // sizeof.yo generate_unsized_builtin
-  _row(&mut t, BK_DYN_LOWER, LirKind.Cast(CastForm.ToDyn)); // dyn.yo generate_dyn_call
-  _row(&mut t, BF_DOWNCAST, LirKind.Cast(CastForm.Downcast)); // downcast.yo generate_downcast
-  _row(&mut t, BF_UPCAST, LirKind.Cast(CastForm.Upcast)); // downcast.yo generate_upcast
-  _row(&mut t, BF_YO_MAYBE_UNINIT_AS_PTR, LirKind.Cast(CastForm.MaybeUninitPtr)); // inline-fns.yo generate_yo_inline_function_call
-  _row(&mut t, BF_YO_MAYBE_UNINIT_ASSUME_INIT, LirKind.Cast(CastForm.AssumeInit)); // inline-fns.yo generate_yo_inline_function_call
+  _row(&mut t, BF_YO_AS, LirKind.As); // inline-fns.yo generate_yo_inline_function_call, _as_saturating_expr
+  _row(&mut t, BF_UNSIZE, LirKind.Cast(CastKind.Unsize)); // sizeof.yo generate_unsized_builtin
+  _row(&mut t, BK_DYN_LOWER, LirKind.Cast(CastKind.DynErase)); // dyn.yo generate_dyn_call
+  _row(&mut t, BF_UPCAST, LirKind.Cast(CastKind.DynUpcast)); // downcast.yo generate_upcast
+  _row(&mut t, BF_YO_MAYBE_UNINIT_ASSUME_INIT, LirKind.Cast(CastKind.Transparent)); // inline-fns.yo generate_yo_inline_function_call
   // Run-time calls.
-  _row(&mut t, BF_YO_INCR_RC, LirKind.Runtime(RuntimeFn.IncrRc)); // rc-fns.yo generate_yo_incr_rc
-  _row(&mut t, BF_YO_DECR_RC, LirKind.Runtime(RuntimeFn.DecrRc)); // rc-fns.yo generate_yo_decr_rc
-  _row(&mut t, BF_YO_INCR_RC_ATOMIC, LirKind.Runtime(RuntimeFn.IncrRcAtomic)); // rc-fns.yo generate_yo_incr_rc_atomic
-  _row(&mut t, BF_YO_DECR_RC_ATOMIC, LirKind.Runtime(RuntimeFn.DecrRcAtomic)); // rc-fns.yo generate_yo_decr_rc_atomic
-  _row(&mut t, BF_YO_DYN_DROP, LirKind.Runtime(RuntimeFn.DynDecrRc)); // rc-fns.yo generate_yo_dyn_drop
+  _row(&mut t, BF_YO_INCR_RC, LirKind.Runtime(RuntimeFn.RcIncr)); // rc-fns.yo generate_yo_incr_rc
+  _row(&mut t, BF_YO_DECR_RC, LirKind.Runtime(RuntimeFn.RcDecr)); // rc-fns.yo generate_yo_decr_rc
+  _row(&mut t, BF_YO_INCR_RC_ATOMIC, LirKind.Runtime(RuntimeFn.RcIncrAtomic)); // rc-fns.yo generate_yo_incr_rc_atomic
+  _row(&mut t, BF_YO_DECR_RC_ATOMIC, LirKind.Runtime(RuntimeFn.RcDecrAtomic)); // rc-fns.yo generate_yo_decr_rc_atomic
   _row(&mut t, BF_YO_RC_FORGET_PAYLOAD, LirKind.Runtime(RuntimeFn.RcForgetPayload)); // rc-fns.yo generate_yo_rc_forget_payload
   _row(&mut t, BF_YO_GEN_NEXT, LirKind.Runtime(RuntimeFn.GenNext)); // gen.yo generate_gen_next
   _row(&mut t, BF_YO_CORO_RESUME, LirKind.Runtime(RuntimeFn.CoroResume)); // gen.yo generate_coro_resume
   _row(&mut t, BF_YO_GEN_DROP, LirKind.Runtime(RuntimeFn.GenDrop)); // gen.yo generate_gen_drop
   _row(&mut t, BF_YO_MS_SLEEP, LirKind.Runtime(RuntimeFn.MsSleep)); // inline-fns.yo generate_yo_inline_function_call
   _row(&mut t, BF_YO_ERRNO, LirKind.Runtime(RuntimeFn.Errno)); // inline-fns.yo generate_yo_inline_function_call
-  _row(&mut t, BF_YO_GETRANDOM, LirKind.Runtime(RuntimeFn.Getrandom)); // inline-fns.yo generate_yo_inline_function_call
-  _row(&mut t, BF_YO_ARC4RANDOM_BUF, LirKind.Runtime(RuntimeFn.Arc4randomBuf)); // inline-fns.yo generate_yo_inline_function_call
+  _row(&mut t, BF_YO_GETRANDOM, LirKind.Runtime(RuntimeFn.GetRandom)); // inline-fns.yo generate_yo_inline_function_call
+  _row(&mut t, BF_YO_ARC4RANDOM_BUF, LirKind.Runtime(RuntimeFn.Arc4RandomBuf)); // inline-fns.yo generate_yo_inline_function_call
   _row(&mut t, BF_YO_BCRYPT_GEN_RANDOM, LirKind.Runtime(RuntimeFn.BcryptGenRandom)); // inline-fns.yo generate_yo_inline_function_call
-  _row(&mut t, BF_YO_GETENTROPY, LirKind.Runtime(RuntimeFn.Getentropy)); // inline-fns.yo generate_yo_inline_function_call
+  _row(&mut t, BF_YO_GETENTROPY, LirKind.Runtime(RuntimeFn.GetEntropy)); // inline-fns.yo generate_yo_inline_function_call
   _row(&mut t, BF_VA_START, LirKind.Runtime(RuntimeFn.VaStart)); // no emitter spells it
   // Wrappers, assembly and calls.
   _row(&mut t, BF_UNSAFE, LirKind.Transparent);
@@ -716,6 +609,13 @@ _build_rows :: (fn(ensures(rows.len() > usize(0))) -> (rows : HashMap(String, Li
   _row(&mut t, BK_THREAD_LOCAL, LirKind.NotSeen(NotSeenWhy.Binder));
   _row(&mut t, BK_MUT, LirKind.NotSeen(NotSeenWhy.Binder));
   _row(&mut t, BK_IMM, LirKind.NotSeen(NotSeenWhy.Binder));
+  // Builtins that no code writes.
+  _row(&mut t, BF_YO_NOOP, LirKind.NotSeen(NotSeenWhy.NotWritten));
+  _row(&mut t, BF_YO_RETURN_SELF, LirKind.NotSeen(NotSeenWhy.NotWritten));
+  _row(&mut t, BF_YO_DROP_ARRAY_ELEMENT, LirKind.NotSeen(NotSeenWhy.NotWritten));
+  _row(&mut t, BF_YO_DROP_TUPLE_ELEMENT, LirKind.NotSeen(NotSeenWhy.NotWritten));
+  _row(&mut t, BF_YO_DYN_DROP, LirKind.NotSeen(NotSeenWhy.NotWritten));
+  _row(&mut t, BF_YO_SOMETYPE_DROP, LirKind.NotSeen(NotSeenWhy.NotWritten));
   // Declarations.
   _row(&mut t, BK_CONST, LirKind.NoStep(NoStepWhy.Declaration));
   _row(&mut t, BK_IMPORT, LirKind.NoStep(NoStepWhy.Declaration));
@@ -887,7 +787,6 @@ lir_kind_of_head :: (fn(head : &String, arg_count : usize, is_infix : bool, ensu
 });
 export(
   LirKind,
-  LirPrimOp,
   TrapGuard,
   NoStepWhy,
   NotSeenWhy,
@@ -896,8 +795,6 @@ export(
   RefForm,
   AddrForm,
   AggregateForm,
-  CastForm,
-  RuntimeFn,
   StmtForm,
   UnknownHead,
   lir_kind_of_head
