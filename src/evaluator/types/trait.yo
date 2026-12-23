@@ -205,8 +205,9 @@ _get_or_create_some_ty_for_trait :: (
   // retry path swallow failures at its call.
   old_self_type := ctx.self_type.clone();
   ctx.self_type = .Some(Rc.clone(self_type));
-  evaluated_lhs := try(evaluate_expression_raw(lhs_expr, env_mut, ctx));
+  lhs_result := evaluate_expression_raw(lhs_expr, env_mut, ctx);
   ctx.self_type = old_self_type;
+  evaluated_lhs := try(lhs_result);
   lhs_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_lhs));
   lhs_info := match(
     lhs_info_opt,
@@ -373,9 +374,10 @@ _parse_trait_where_clauses :: (
       old_self_trait_type := ctx.self_trait_type.clone();
       ctx.self_type = .Some(Rc.clone(self_type));
       ctx.self_trait_type = .Some(Rc.clone(trait_ty));
-      evaluated_te := try(evaluate_expression_raw(&unwrapped_te, env_mut, ctx));
+      te_result := evaluate_expression_raw(&unwrapped_te, env_mut, ctx);
       ctx.self_type = old_self_type;
       ctx.self_trait_type = old_self_trait_type;
+      evaluated_te := try(te_result);
       te_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_te));
       // No ExprInfo for the trait expression: collect the constraint for the
       // retry pass, or — on that pass — fail.
@@ -845,11 +847,12 @@ _evaluate_trait_field :: (
       // swallowing non-raw form ate that error, so `comptime_expect_error` on a
       // `trait(... m : (fn(...) -> &mut T))` saw success (tests/ref_return_ban).
       mark_contract_signature(ast_expr_id(&type_expr));
-      evaluated_te := try(evaluate_expression_raw(&type_expr, env_mut, ctx));
+      te_result := evaluate_expression_raw(&type_expr, env_mut, ctx);
       unmark_contract_signature();
       ctx.expected_type = old_expected_type.clone();
       ctx.self_type = old_self_type;
       ctx.self_trait_type = old_self_trait_type;
+      evaluated_te := try(te_result);
       te_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_te));
       te_info := match(te_info_opt, .Some(i) => Rc.clone(i), .None => new_expr_info(env_mut, Rc.new(TypeValueNode.Unit)));
       env_adopt(&env_mut.*, &te_info.env());
@@ -1309,18 +1312,17 @@ evaluate_trait_type :: (
         old_self_trait_type := ctx.self_trait_type.clone();
         ctx.self_type = .Some(Rc.clone(self_type));
         ctx.self_trait_type = .Some(Rc.clone(trait_ty));
-        pending_constraints = try(
-          _parse_trait_where_clauses(
-            &wce,
-            &self_type,
-            &trait_ty,
-            true,
-            &env_mut,
-            ctx
-          )
+        parsed := _parse_trait_where_clauses(
+          &wce,
+          &self_type,
+          &trait_ty,
+          true,
+          &env_mut,
+          ctx
         );
         ctx.self_type = old_self_type;
         ctx.self_trait_type = old_self_trait_type;
+        pending_constraints = try(parsed);
       });
     },
     .None => ()
