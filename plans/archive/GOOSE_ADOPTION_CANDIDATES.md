@@ -1,5 +1,7 @@
 # What to take from goose: adoption candidates checked against the tree
 
+> **Archived 2026-12-22 (backlog cleanup, checked against `origin/develop` `3a4b8df9ab`): closed as a study.** G4 landed (`std/heap/pool.yo`, `MemoryPool(T)`); G5 was never a candidate. The open candidates (G1, G2, G3, and G6 with G7 as long-term) are carried in [`LANGUAGE_FEATURE_CANDIDATES`](../backlog/LANGUAGE_FEATURE_CANDIDATES.md) §9. The text names flags and a collector that are gone (`--allocator fixed`, `--heap-size`, effect handlers); read them through [`OLD_NAMES`](../OLD_NAMES.md).
+
 > **Trued 2026-11-07 (plans audit after VBD):** Status: BACKLOG research (2026-10-25); nothing adopted. Swept 2026-12-11 (VERDICTS-108 §7, GitHub #2406): G1, G2 and G5 rest on premises that are gone and are marked "premise stale, re-decide"; G4 landed. Superseded in part 2026-11-07: decision 49 replaced `View(T, p)` with `&[T]` (G2 now targets a slice-backed buffer), and decision 48's collector is deleted, so §2 G6/§5's collector framing is historical. G1/G3 trigger on V5 Generation B (v0.2.77).
 
 **Status: BACKLOG — research, written 2026-10-25 at the maintainer's
@@ -17,8 +19,8 @@ are going — several blockers that would have applied to the pre-campaign
 language have dissolved accordingly. Companion audits:
 [`RUST_ADOPTION_CANDIDATES.md`](RUST_ADOPTION_CANDIDATES.md),
 [`ZIG_ADOPTION_CANDIDATES.md`](ZIG_ADOPTION_CANDIDATES.md),
-[`LEAN_ADOPTION_CANDIDATES.md`](LEAN_ADOPTION_CANDIDATES.md) and
-[`FSTAR_ADOPTION_CANDIDATES.md`](FSTAR_ADOPTION_CANDIDATES.md) carry the
+[`LEAN_ADOPTION_CANDIDATES.md`](../backlog/LEAN_ADOPTION_CANDIDATES.md) and
+[`FSTAR_ADOPTION_CANDIDATES.md`](../backlog/FSTAR_ADOPTION_CANDIDATES.md) carry the
 same filter for their languages. Nothing here is adopted; each candidate
 ends with a verdict and a trigger, and the maintainer picks.
 
@@ -41,9 +43,9 @@ The filter (RUST/LEAN §0, adapted):
 
 1. **Not already rejected.** The binding non-goals: no region variables
    or a solver — origins are ground place sets
-   ([`REFERENCES_AND_ORIGINS.md`](REFERENCES_AND_ORIGINS.md) §6); no
+   ([`REFERENCES_AND_ORIGINS.md`](../backlog/REFERENCES_AND_ORIGINS.md) §6); no
    second allocator model beneath the placement decisions C1–C7
-   ([`ZIG_STYLE_ALLOCATORS.md`](ZIG_STYLE_ALLOCATORS.md) §7.3); no weakening of
+   ([`ZIG_STYLE_ALLOCATORS.md`](../backlog/ZIG_STYLE_ALLOCATORS.md) §7.3); no weakening of
    the freeze model (decisions 18, 42).
 2. **Fits the model.** Values by default, explicit cells, explicit
    contracts. Anything needing inference at semantic distance, or buying
@@ -70,7 +72,7 @@ E0901; goose's count-free values are V2c/V5 and decision 48. Concretely:
 | no cycle collector; deterministic destruction | decision 48: Rust's model exactly — the last strong handle frees, a cycle leaks, `Weak` names the back edge (`VALUES_BY_DEFAULT.md:4606`) |
 | multiple return values, destructuring | tuples, already |
 | monomorphized generics | specialization, already |
-| pools for non-nested lifetimes (`reusable`) | scheduled as the allocator library's application ([`ZIG_STYLE_ALLOCATORS.md`](ZIG_STYLE_ALLOCATORS.md) A1/A3) |
+| pools for non-nested lifetimes (`reusable`) | scheduled as the allocator library's application ([`ZIG_STYLE_ALLOCATORS.md`](../backlog/ZIG_STYLE_ALLOCATORS.md) A1/A3) |
 
 What remains genuinely different after the campaign: the explicit
 shared cells (`Rc`/`Arc`, `RefCell`, `Box`, `Dyn`), raw buffer allocation
@@ -167,7 +169,7 @@ it, `ref` cells make the count nonzero by design).
 **Goose:** `reusable` values keep a hidden freelist, for lifetimes that
 do not nest.
 
-**Landed** (v0.2.85, ZIG_STYLE_ALLOCATORS A6, #2292): `MemoryPool(T)` in `std/heap/pool.yo`, header-free `create`/`destroy` over chunks from an `alloc` argument. It was an application of [`ZIG_STYLE_ALLOCATORS.md`](ZIG_STYLE_ALLOCATORS.md), not a separate goose item.
+**Landed** (v0.2.85, ZIG_STYLE_ALLOCATORS A6, #2292): `MemoryPool(T)` in `std/heap/pool.yo`, header-free `create`/`destroy` over chunks from an `alloc` argument. It was an application of [`ZIG_STYLE_ALLOCATORS.md`](../backlog/ZIG_STYLE_ALLOCATORS.md), not a separate goose item.
 
 ### G5 — Cross-frame `return err from f`
 
@@ -273,7 +275,7 @@ it is goose with Yo's syntax. The accounting, feature by feature:
 the anti-goose workload — `TypeValue`/`AstExpr` trees retained and
 shared across every phase, the demand loader's cached prelude
 environment, a multi-gigabyte resident `check`: retention, not churn,
-which is why [`../backlog/EVALUATOR_MEMORY_REDUCTION.md`](EVALUATOR_MEMORY_REDUCTION.md)
+which is why [`../backlog/EVALUATOR_MEMORY_REDUCTION.md`](../backlog/EVALUATOR_MEMORY_REDUCTION.md)
 and `ARENA_ALLOCATOR_FEASIBILITY.md` §0 item 4 concluded arenas do not
 fix its memory story. Complete adoption means rewriting the compiler
 around handle-indexed tables at best, with the evaluator's shared
@@ -336,14 +338,14 @@ Yo:
 - [`../VALUES_BY_DEFAULT.md`](../reference/VALUES_AND_OWNERSHIP.md) — decision 17
   (`:8525`), 42, 43, 47, 48 (`:4606`, `:4621`); V2c, V5; the RC
   runtime's scope (`:1784`); the dup/drop optimizer (`:1756`)
-- [`REFERENCES_AND_ORIGINS.md`](REFERENCES_AND_ORIGINS.md) — O1–O10, §3,
+- [`REFERENCES_AND_ORIGINS.md`](../backlog/REFERENCES_AND_ORIGINS.md) — O1–O10, §3,
   §6
-- [`ARENA_ALLOCATOR_FEASIBILITY.md`](../archive/ARENA_ALLOCATOR_FEASIBILITY.md) —
+- [`ARENA_ALLOCATOR_FEASIBILITY.md`](ARENA_ALLOCATOR_FEASIBILITY.md) —
   §0 verdicts, §4.1, §4.3 Option C′, §5 hatches
-- [`ZIG_STYLE_ALLOCATORS.md`](ZIG_STYLE_ALLOCATORS.md) §7.3 — C1–C7
-- [`../backlog/EVALUATOR_MEMORY_REDUCTION.md`](EVALUATOR_MEMORY_REDUCTION.md) —
+- [`ZIG_STYLE_ALLOCATORS.md`](../backlog/ZIG_STYLE_ALLOCATORS.md) §7.3 — C1–C7
+- [`../backlog/EVALUATOR_MEMORY_REDUCTION.md`](../backlog/EVALUATOR_MEMORY_REDUCTION.md) —
   why the compiler's footprint is retention, not churn
-- [`ZIG_STYLE_ALLOCATORS.md`](ZIG_STYLE_ALLOCATORS.md) — A1/A3
+- [`ZIG_STYLE_ALLOCATORS.md`](../backlog/ZIG_STYLE_ALLOCATORS.md) — A1/A3
 - [`../reference/FIXED_REGION_ALLOCATOR.md`](../reference/FIXED_REGION_ALLOCATOR.md) —
   §0's bump rejection
 - `AGENTS.md` — the dup/drop optimizer's pitfalls; the effects model

@@ -112,7 +112,7 @@ behind it.
      not expected.
 
 Related: [`STD_RUST_ALIGNMENT`](../backlog/STD_RUST_ALIGNMENT.md) (L-1, `try(expr)`, is
-E-1), [`ALLOCATION_FREE_ASYNC`](../backlog/ALLOCATION_FREE_ASYNC.md) (AFA-3 ports no
+E-1), [`ALLOCATION_FREE_ASYNC`](ALLOCATION_FREE_ASYNC.md) (AFA-3 ports no
 unwind; AFA-7 follows E-5),
 [`IO_INTERFACE_AND_STD_RUNTIME`](IO_INTERFACE_AND_STD_RUNTIME.md) (`Io` as an
 interface value; the effect row, E-6),
@@ -395,7 +395,7 @@ Filed with this plan:
 - F9 (S2): `issues/fixed/2026-11-28-a-verified-function-that-passes-on-a-callees-result-with-a-user-error-enum-gets-a-solver-error.md` (fixed by E-1v);
 - F10 (S2): `issues/fixed/2026-11-28-a-bare-variant-at-a-block-tail-is-not-inferred-when-the-function-has-an-ensures.md`;
 - E-6: `issues/fixed/2026-11-28-does-future-keep-an-effect-row.md`;
-- generators: `issues/questions/2026-11-28-generators-on-frames.md`; the design is [`GENERATORS`](../backlog/GENERATORS.md) (VERDICTS-97).
+- generators: `issues/questions/2026-11-28-generators-on-frames.md`; the design is [`GENERATORS`](GENERATORS.md) (VERDICTS-97).
 
 ## 7. Docs and naming
 

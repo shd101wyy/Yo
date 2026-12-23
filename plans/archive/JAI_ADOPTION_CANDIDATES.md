@@ -1,5 +1,7 @@
 # What to take from Jai: adoption candidates checked against the tree
 
+> **Archived 2026-12-22 (backlog cleanup, checked against `origin/develop` `3a4b8df9ab`): closed as a study.** J3 landed (`caller_location`, #2424 and #2478); J5 lost its premise when user derive functions were deleted (RM-3, VERDICTS-99); J7 was rejected by the study. The open candidates (J1, J2, J4, J6, J8) are carried in [`LANGUAGE_FEATURE_CANDIDATES`](../backlog/LANGUAGE_FEATURE_CANDIDATES.md) §9.
+
 **Status: BACKLOG — research, written 2026-11-15 at the maintainer's
 request ("audit whether there is anything we could adopt from Jai", for
 after VBD).** The Jai member of the candidate catalogues

@@ -1,5 +1,9 @@
 # What Yo can take from Ada and SPARK (and whether to add SMT solvers)
 
+> **Archived 2026-12-22 (checked against `origin/develop` `3a4b8df9ab`): closed as a study.** §2 (the solver programme), §3.2, §3.7, §4.7 and §5.4 lapsed when the solver left the product ([`PROOF_KERNEL`](../backlog/PROOF_KERNEL.md), 2026-12-19, and the deletion of `--deny`, #2427). §4.4 landed as [`GENERIC_CONTRACT_MODEL`](../reference/GENERIC_CONTRACT_MODEL.md); §4.2's `TryFrom`/`TryInto` landed (#2541); §4.6 is closed by the seven-trait `derive` list (`REMOVE_MACROS.D7`); §3.1's panic-path fix landed (#1764). What is still open and does not need a solver (§3.1's obligation, §3.3, §3.4, §3.5, §3.8, §4.1, §4.3, §4.5, §5.1, §5.3, §5.5) is carried in [`FORMAL_VERIFICATION`](../backlog/FORMAL_VERIFICATION.md), "Carried from the archived studies".
+
+> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** The 2026-11-07 note's "every other item in §2 to §5 is open" is wrong today in two places: §4.4 landed as [`GENERIC_CONTRACT_MODEL`](../reference/GENERIC_CONTRACT_MODEL.md) (GCM-0 to GCM-4), and §4.2's integer `TryFrom`/`TryInto` landed (#2541; `narrow` and `truncate` are not built), so §4's "std implements `TryFrom` for no integer pair" is false. Nothing else in this document was changed.
+>
 > **Trued 2026-11-07 (plans audit after VBD):** PROPOSED 2026-11-04 — backlog. Trued 2026-11-07: the panic-path fix (#1764) and the verify-cache fix (#1761) landed. Every other item in §2–§5 is open, including Z2's sha256 pin, the cvc5 oracle, K3 narrowing and the two questions §7 asks to file.
 
 **PROPOSED 2026-11-04 — backlog.** This is the keep/reject audit after studying Ada 2022 (the RM at ada-auth.org) and SPARK/GNATprove (the SPARK User's Guide, "UG") against Yo's language and verifier. It is a sibling of [`BEND_LAWS_AND_AGENT_LOOP_LESSONS.md`](BEND_LAWS_AND_AGENT_LOOP_LESSONS.md), whose 2026-11-04 addendum (keep Z3; items Z1–Z5) this doc extends. Four research reports were each checked by a critic against Yo's plans and decisions: the Ada language, SPARK verification, multiple solvers, and tooling/process. Items Yo already has or deliberately rejected are listed in §6.
@@ -69,7 +73,7 @@ The short answer on solvers: don't add a second solver that users run, and don't
 
 It is incomplete, not unsound, so I'd file it as S2. The plan text also misstates "SPARK's stance" (`plans/backlog/FORMAL_VERIFICATION.md:488,734`): SPARK proves panics are unreachable. Decide the obligation together with `issues/questions/2026-10-14-overflow-trap-freedom-as-a-default-obligation.md`. Between them they turn "verified modulo traps" into "trap-free".
 
-**2. CE validation.** No Yo plan validates a counter-example. LE3 only shrinks them (`plans/backlog/LEAN_ADOPTION_CANDIDATES.md:136`). Validation would have flagged every panic-bug refutation above automatically. It also tells an agent whether to fix the code or strengthen the spec. It depends on rendering counter-examples as Yo literals (`FORMAL_VERIFICATION.md:835`); today they are raw `#x…` text (`z3.yo:634`).
+**2. CE validation.** No Yo plan validates a counter-example. LE3 only shrinks them (`plans/archive/LEAN_ADOPTION_CANDIDATES.md:136`). Validation would have flagged every panic-bug refutation above automatically. It also tells an agent whether to fix the code or strengthen the spec. It depends on rendering counter-examples as Yo literals (`FORMAL_VERIFICATION.md:835`); today they are raw `#x…` text (`z3.yo:634`).
 
 **3. Frame facts.** Today `_havoc_assigned` (`vc.yo:3505`) loses every cell of an array after one `a(i) = v`. The boring half of most invariants is "the rest of the array didn't change", and SPARK infers exactly that half.
 
@@ -80,7 +84,7 @@ It is incomplete, not unsound, so I'd file it as S2. The plan text also misstate
 | 1 | Executable refinements | A predicate is checked at subtype conversion (RM 3.2.4(31/5)) | In runtime mode, the compiler splices the `ghost_fn` predicate in as an entry assert; `verify+` erases it once proved | M–L, Gen A/B, question first | High |
 | 2 | Checked narrowing | Out of range raises Constraint_Error (RM 4.6(57/5)) | Std `TryFrom` impls for narrowing pairs, `x.narrow(u8)`, `x.truncate(u8)` | S, std only | Medium |
 | 3 | Type invariants at the `_` boundary | Type_Invariant on private types, checked at boundary exits (RM 7.3.2(15/5)-(19/5)) | `type_invariant(T, ghost_fn)`, legal when T has a `_` field | L, after VBD | Medium |
-| 4 | Template vs. contract model for `where` (`issues/fixed/2026-11-04-should-a-generic-body-be-checked-against-its-where-bounds.md`) | Generic bodies are checked against the formals (RM 12.3(11/5)) | Warning, then error, for an op on T that no bound provides | Adopted 2026-12-04: [`GENERIC_CONTRACT_MODEL`](GENERIC_CONTRACT_MODEL.md), GCM-0 to GCM-4 in v0.2.84 to v0.2.88; check L | Medium |
+| 4 | Template vs. contract model for `where` (`issues/fixed/2026-11-04-should-a-generic-body-be-checked-against-its-where-bounds.md`) | Generic bodies are checked against the formals (RM 12.3(11/5)) | Warning, then error, for an op on T that no bound provides | Adopted 2026-12-04: [`GENERIC_CONTRACT_MODEL`](../reference/GENERIC_CONTRACT_MODEL.md), GCM-0 to GCM-4 in v0.2.84 to v0.2.88; check L | Medium |
 | 5 | Static "potentially blocking" check in `io.async` | Nonblocking aspect (RM 9.5(20/5),(34/5)) | A body call-graph walk seeded from `__yo_mutex_lock` and friends; `spawn_blocking` exempt | M | Medium |
 | 6 | Arithmetic derives on `newtype` | Derived types inherit their operators (RM 3.4) | `derive(Meters, Add(Meters), …)`, Self-only | S, std only | Low |
 | 7 | `--deny recursion` | No_Recursion (RM 13.12.1) | SCC check, conservative on `dyn` calls | M | Low |
@@ -161,7 +165,7 @@ type_invariant(Span, _span_ok); // proved at exits of public fns returning Span 
 - Fix the panic bug (`issues/fixed/2026-11-04-the-verifier-walks-past-a-panic-so-a-diverging-path-refutes-or-is-ill-sorted.md`): the `k2`/`k3`/`kb` fixtures and a bugged twin, plus the plan-text correction.
 - Phase 0: Z1 with no caching of wall-clock unknowns, Z2, the solver-identity cache key, the musl fix.
 - Std-only K3 narrowing and newtype derives.
-- File the remaining questions: executable refinements and `panic-unreachable`. The `where` contract model was adopted on 2026-12-04 (`issues/fixed/2026-11-04-should-a-generic-body-be-checked-against-its-where-bounds.md`; plan: [`GENERIC_CONTRACT_MODEL`](GENERIC_CONTRACT_MODEL.md)).
+- File the remaining questions: executable refinements and `panic-unreachable`. The `where` contract model was adopted on 2026-12-04 (`issues/fixed/2026-11-04-should-a-generic-body-be-checked-against-its-where-bounds.md`; plan: [`GENERIC_CONTRACT_MODEL`](../reference/GENERIC_CONTRACT_MODEL.md)).
 
 **v0.2.76–0.2.77:**
 - Phase 1–2: `--emit-smt`, the solver-neutral encoding, the cvc5 oracle and the D2 trigger paragraph.
