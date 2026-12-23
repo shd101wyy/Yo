@@ -100,7 +100,7 @@ pragma(Pragma.AllowUnsafe);
 { type_key, stable_type_identity } :: import("../../types/type-key.yo");
 { record_await_fusion_candidate, note_io_async_body_site, is_io_async_body_site } :: import("../../expr-traversal.yo");
 { attach_temp_variable_to_expr, projection_call_mode_of, deref_exempt_mark, deref_exempt_clear, binder_read_mark, binder_read_clear, consume_called_fnonce_closure, set_expr_as_consumed, transfer_value_into, reject_second_class_escape, reject_scoped_handle_escape, reject_write_through_rc, place_cell_hops, PlaceCellHops, handle_payload_is_read_only, require_capture_borrow_exclusivity, local_borrows_active, local_borrow_place_of, local_borrow_value_place_of, local_borrow_places_overlap, LocalBorrowPlace, CellRootedPlace, cell_rooted_place_of, cell_rooted_same_cell, cell_rooted_places_overlap, local_borrow_note_runtime_call, local_borrow_is_scalar_type, variable_is_borrow_parameter, variable_id_in_scope, reject_bare_callable_into_dyn_fn, global_lend_audit_enabled, global_lend_audit_print, global_lend_location, global_lend_key, variable_is_reference_binding, variable_is_mut_borrow, global_place_path, GlobalHandleLend, global_note_handle_mutcall, global_note_handle_lend, global_require_mut, variable_is_future_operand_parameter, place_require_mut, local_borrow_write_expr, origin_of, instance_field_origin_names, bind_join_roots_for, place_write_join, invariant_origin_names, origin_param_names_of, param_declared_origin_slot, is_rigid_origin_name, origin_name_phrase, OriginRootPlace, reference_field_read_mode, is_reference_field_read, reference_field_read_type, deref_operand_is_raw_pointer, local_borrow_place_text, borrow_capture_outer, FutureRoot, note_future_roots, future_roots_of, fn_future_result_origins, is_lent_slot_place, holder_future_roots, is_reference_read, n2b_roots_text, deref_rule_applies, is_reference_deref_site, note_binder_value_read, forget_binder_value_read, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_opaque_call_result, fn_value_definition, type_var_ids_of, deref_chain_atom, reference_reborrow_chain, call_activation_token, projection_call_root_args, ProjectionRootArg, flow_write_back_through, local_mut_borrow_of_holder, local_shared_borrow_of_holder, expr_is_mut_reference_value, expr_is_reference_value, variable_holder_roots, legacy_box_dyn_lend, is_computed_reference_operand, _static_module_level, _static_origin_reject, _static_value_offense } :: import("../utils.yo");
-{ lb_loop_note_join_sink } :: import("../utils.yo");
+{ lb_loop_note_join_sink, place_root_binding, in_compile_time_fn_body } :: import("../utils.yo");
 
 {
   EvalContext,
@@ -7124,6 +7124,42 @@ _is_scalar_operator_call :: (fn(call : &AstExpr, ctx : &EvalContext) -> bool)(
   )
 );
 derive(_CallLend, Clone);
+/// An exclusive lend of a compile-time variable (`mut(c) :: i32(7)`) to a call
+/// that runs at run time is an error: the variable has no run-time storage
+/// and its reads are folded, so the callee's write would be lost
+/// (issues/fixed/2026-12-22-a-mut-lend-of-a-mutable-compile-time-variable-to-a-run-time-call-loses-the-write.md).
+/// Compile-time code may lend one: its callee runs at compile time too.
+_reject_compile_time_exclusive_lend :: (
+  fn(
+    place : &AstExpr,
+    tok : &Token,
+    env : &Environment,
+    ctx : &EvalContext,
+    ensures((ctx.ctfe_depth == usize(0)) || match(&r, .Ok(_) => true, .Err(_) => false))
+  ) -> (r : Result(unit, AnyError))
+)({
+  if(ctx.ctfe_depth > usize(0), {
+    return(.Ok(()));
+  });
+  if(ctx.is_evaluating_function_body_or_async_block.is_none() || (ctx.is_analyzing_ctfe_capability || in_compile_time_fn_body(ctx)), {
+    return(.Ok(()));
+  });
+  root := match(place_root_binding(place, env, ctx), .Some(v) => v, .None => return(.Ok(())));
+  if(!root.*.is_compile_time_only(), {
+    return(.Ok(()));
+  });
+  .Err(
+    dyn(
+      Box.new(
+        format_error_message_with_help(
+          tok,
+          `Cannot lend \`&mut ${root.*.name}\` to this call: \`${root.*.name}\` is a compile-time variable with no runtime storage, and the call runs at run time, so its write would be lost.`,
+          Option(String).Some(`make it a run-time variable: \`mut(${root.*.name}) := ...\``)
+        )
+      )
+    )
+  )
+});
 /// Decision 18 rule 3 at a call's own argument borrows, with decision 47's
 /// `mut(name)` (maintainer decisions 2026-10-15,
 /// issues/fixed/2026-10-15-a-module-level-global-lent-to-a-call-can-be-reassigned-while-the-callee-holds-it.md):
@@ -7155,6 +7191,7 @@ _check_call_global_lends :: (fn(call : &AstExpr, lends : &ArrayList(_CallLend), 
         // level whose own storage the place is.
         if(l.exclusive, {
           try(place_require_mut(&l.place, &ast_expr_token(&l.lent_arg), &`lend \`&mut\` (${l.form})`, true, l.marked, env, ctx));
+          try(_reject_compile_time_exclusive_lend(&l.place, &ast_expr_token(&l.lent_arg), env, ctx));
         });
       }),
       .None => ()
