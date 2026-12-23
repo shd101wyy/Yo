@@ -25,7 +25,7 @@
 { is_temp_variable_name } :: import("../../utils.yo");
 { FunctionGenerationContext, sm_owns_fnonce_captures } :: import("../functions/context.yo");
 { CapturedVariable } :: import("../../evaluator/async/await-analysis-types.yo");
-{ _call_generate_expr } :: import("./dispatch.yo");
+{ _call_generate_expr, call_projection_mode } :: import("./dispatch.yo");
 // A field/index/deref store emits the RHS as it is; the evaluator decided the
 // store (`transfer_value_into`).
 { sm_local_field_name, sm_move_flag_of } :: import("../async/state-machine-naming.yo");
@@ -124,6 +124,9 @@ _spliced_right_side_runs_a_call :: (fn(e : &AstExpr, context : &FunctionGenerati
   (callee, args) := match(&node, Rc(.FnCall(_, f, Rc(a), _, _)) => (Rc.clone(f.*), a.clone()), Rc(.Atom(_, _)) => return(false));
   if(ast_expr_is_fn_call_of(&node, BF_DOT, Option(usize).Some(usize(2))) || match(context.base.get_expr_info(&node), .Some(ni) => expr_info_index_method_value(&ni).is_some(), .None => false), {
     return(_place_evaluation_runs_a_call(&node, context));
+  });
+  if(call_projection_mode(&node, context).is_some(), {
+    return(true);
   });
   if(match(context.base.get_expr_info(&callee), .Some(ci) => match(&ci.ty(), Rc(.Func({ meta : fm })) => fm.*.*.is_extern.is_some(), _ => false), .None => false), {
     return(true);
