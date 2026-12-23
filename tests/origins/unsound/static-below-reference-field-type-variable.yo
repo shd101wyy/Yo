@@ -1,0 +1,32 @@
+// expect: E0923
+// The field `s.o` of `s : &W(A)` holds what the caller bound `A` to, whatever the first instance was.
+T :: struct(n : i32, m : i32);
+g0 := T(n : i32(7), m : i32(4));
+_see :: (fn(t : &T) -> unit)(
+  if(t.n != i32(7), {
+    __yo_panic("x");
+  })
+);
+keep :: (fn(s : &Option(&(T, static)), h : &mut Option(&(T, static))) -> unit)({
+  h.* = s.*;
+});
+W :: (fn(comptime(A) : Type) -> comptime(Type))(struct(o : Option(A)));
+pass :: (fn(generic(A : Type), s : &W(A), h : &mut Option(&(T, static)), where(A <: Copy)) -> unit)({
+  keep(&s.o, h);
+});
+_run :: (fn(g : &(T, static)) -> unit)({
+  (mut(h) : Option(&(T, static))) = .None;
+  {
+    xs := T(n : i32(7), m : i32(0));
+    if(xs.m != i32(0), {
+      _see(g);
+    });
+    w0 := W(&(T, static))(o : .Some(g));
+    pass(&w0, &mut h);
+    w := W(&T)(o : .Some(&xs));
+    pass(&w, &mut h);
+  };
+  match(h, .Some(v) => _see(v), .None => __yo_panic("none"));
+});
+main :: (fn() -> unit)(_run(&g0));
+export(main);

@@ -1,0 +1,31 @@
+// expect: E0923
+// The `a` that `z` holds is the outer one, not the static one that shadows it.
+T :: struct(n : i32, m : i32);
+g0 := T(n : i32(7), m : i32(4));
+_see :: (fn(t : &T) -> unit)(
+  if(t.n != i32(7), {
+    __yo_panic("x");
+  })
+);
+keep :: (fn(s : &Option(&(T, static)), h : &mut Option(&(T, static))) -> unit)({
+  h.* = s.*;
+});
+_run :: (fn(g : &(T, static)) -> unit)({
+  (mut(h) : Option(&(T, static))) = .None;
+  {
+    xs := T(n : i32(7), m : i32(0));
+    if(xs.m != i32(0), {
+      _see(g);
+    });
+    a := &xs;
+    (z : Option(&T)) = .Some(a);
+    {
+      a := g;
+      _see(a);
+      keep(&z, &mut h);
+    };
+  };
+  match(h, .Some(v) => _see(v), .None => __yo_panic("none"));
+});
+main :: (fn() -> unit)(_run(&g0));
+export(main);
