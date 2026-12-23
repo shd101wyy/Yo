@@ -1908,32 +1908,40 @@ export(
   ArrayListIter,
   ArrayListIterMut
 );
-/// Range slicing on fixed-size arrays returns an OWNED ArrayList copy
-/// (`arr(a..b)` lowers to this — plans/archive/SLICE_REWORK.md).
+/// `s.to_owned()`: the elements of a slice, cloned into a list of their own.
+/// Rust's `<[T]>::to_vec`; `xs(a .. b).to_owned()` is the owned copy of a
+/// range.
 impl(
-  generic(T : Type, N : usize),
-  Array(T, N),
-  /// Owned copy of `[r.start, r.end)` of a fixed-size array. The end is
-  /// clamped to `N`, so an over-long range yields a short list.
-  slice_copy : (fn(self : &Array(T, N), r : Range(usize)) -> ArrayList(T))({
-    e := cond((r.end > N) => N, true => r.end);
-    mut(out) := ArrayList(T).new();
-    mut(i) := r.start;
-    while(i < e, i = (i + usize(1)), {
-      out.push(self(i));
-    });
-    out
-  }),
-  /// Inclusive-range companion of `slice_copy` (`arr(a..=b)`).
-  slice_copy_inclusive : (fn(self : &Array(T, N), r : RangeInclusive(usize)) -> ArrayList(T))({
-    last := cond((r.end >= N) => N, true => (r.end + usize(1)));
-    mut(out) := ArrayList(T).new();
-    mut(i) := r.start;
-    while(i < last, i = (i + usize(1)), {
-      out.push(self(i));
-    });
+  generic(T : Type),
+  where(T <: Clone),
+  [T],
+  to_owned : (fn(self : &Self, ensures(r.len() == __yo_slice_len(self))) -> (r : ArrayList(T)))({
+    mut(out) := ArrayList(T).with_capacity(__yo_slice_len(self));
+    out.extend_from_slice(self);
     out
   })
+);
+/// A range of a list is the `[T]` place over those elements: `&xs(a .. b)`
+/// lends it as a `&[T]` borrowed from the list, and nothing is copied. An end
+/// past `len()` clamps to it, and a start past the end gives the empty slice.
+/// The owned copy is `xs(a .. b).to_owned()`.
+impl(
+  generic(T : Type),
+  ArrayList(T),
+  Index(Range(usize))(
+    Output : [T],
+    index : (fn(self : &Self, r : Range(usize)) -> &Self.Output)(& (self.*.*)(r))
+  )
+);
+/// `&xs(a ..= b)`: the `[T]` place over the elements `a` through `b`, `b`
+/// included.
+impl(
+  generic(T : Type),
+  ArrayList(T),
+  Index(RangeInclusive(usize))(
+    Output : [T],
+    index : (fn(self : &Self, r : RangeInclusive(usize)) -> &Self.Output)(& (self.*.*)(r))
+  )
 );
 /// Build an `ArrayList(T)` from any iterator of `T` — the target of
 /// `it.collect(ArrayList(T))`. The iteration loop lives in the blanket
@@ -2157,57 +2165,6 @@ impl(
   generic(T : Type),
   where(T <: Clone),
   ArrayList(T),
-  /// Owned copy of the elements in `[r.start, r.end)` — JS-style range
-  /// slicing with value semantics (plans/archive/SLICE_REWORK.md: `list(a..b)`
-  /// lowers to this).
-  ///
-  /// The end is CLAMPED to the length rather than checked, so an over-long
-  /// range yields a short list instead of panicking; `slice` is the checked,
-  /// `Result`-returning spelling. Each element is cloned in place (B8: an
-  /// element copy is a `Clone`), so the result is independent of the source.
-  slice_copy : (fn(self : &Self, r : Range(usize)) -> Self)({
-    e := cond((r.end > self.len()) => self.len(), true => r.end);
-    mut(out) := Self.new();
-    mut(i) := r.start;
-    while(i < e, i = (i + usize(1)), {
-      out.push(self(i).clone());
-    });
-    out
-  }),
-  /// Inclusive-range companion of `slice_copy` (`list(a..=b)`).
-  slice_copy_inclusive : (fn(self : &Self, r : RangeInclusive(usize)) -> Self)({
-    last := cond((r.end >= self.len()) => self.len(), true => (r.end + usize(1)));
-    mut(out) := Self.new();
-    mut(i) := r.start;
-    while(i < last, i = (i + usize(1)), {
-      out.push(self(i).clone());
-    });
-    out
-  }),
-  /// Owned copy of `[start, end)`, or an `.IndexOutOfBounds` error — the
-  /// CHECKED counterpart of `slice_copy`, which clamps instead.
-  ///
-  /// An inverted range reports `.IndexOutOfBounds(index : start, length :
-  /// end)`. O(end - start), one allocation of the exact size; each element is
-  /// cloned in place.
-  slice : (fn(self : &Self, start : usize, end : usize) -> Result(Self, ArrayListError))(
-    cond(
-      (start > self._length) =>
-        .Err(.IndexOutOfBounds(index : start, length : self._length)),
-      (end > self._length) =>
-        .Err(.IndexOutOfBounds(index : end, length : self._length)),
-      (start > end) =>
-        .Err(.IndexOutOfBounds(index : start, length : end)),
-      true => {
-        mut(new_list) := Self.with_capacity(end - start);
-        mut(i) := start;
-        while(i < end, i = (i + usize(1)), {
-          new_list.push(self(i).clone());
-        });
-        .Ok(new_list)
-      }
-    )
-  ),
   /// Resize to exactly `new_len`, dropping the tail when shrinking and
   /// appending clones of `value` when growing. Rust's `resize`.
   ///
