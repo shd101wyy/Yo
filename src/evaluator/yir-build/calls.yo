@@ -101,7 +101,7 @@
 { specialized_base_of } :: import("../builtins/contracts.yo");
 { type_implements_future } :: import("../trait-checking.yo");
 { get_func_param_comptime } :: import("../types/function.yo");
-{ Callee, ClosureTrait, DropWhy, FnRefId, Label, LocalKind, NO_STMT, Operand, OwnKind, PlaceId, Reason, RuntimeFn, Rvalue, Step, Stmt, StmtId, TypeArg } :: import("../../yir/body.yo");
+{ Callee, ClosureTrait, DropWhy, FnRefId, Label, LocalKind, NO_STMT, Operand, OwnKind, PlaceId, PrimOp, Reason, RuntimeFn, Rvalue, Step, Stmt, StmtId, TypeArg } :: import("../../yir/body.yo");
 { place_type, sig_is_variadic, sig_params, sig_result, step_base } :: import("../../yir/place-type.yo");
 { apply_builtin, check_bounds } :: import("./builtins.yo");
 { place_drop } :: import("./drops.yo");
@@ -732,6 +732,8 @@ _alias_of :: (fn(value : &EvalValue, ensures(alias.is_none() || is_func_val(valu
 ///
 /// An operator reads its operands, so where its parameter is a `&T` over a
 /// `Copy` type the argument's value is handed over and nothing is lent.
+/// `SizeOfVal` and `AlignOfVal` measure what a reference refers to and take
+/// the reference.
 _lower_alias :: (
   fn(
     lx : &mut Lower,
@@ -746,7 +748,7 @@ _lower_alias :: (
   ) -> Result(Lowered, Stop)
 )({
   kind := match(yir_kind_of_head(head, head_args, false), .Ok(k) => k, .Err(_) => return(.Err(lx.unlowered(node))));
-  is_operator := match(kind, .Prim(_, _) => true, _ => false);
+  is_operator := match(kind, .Prim(op, _) => ((op != PrimOp.SizeOfVal) && (op != PrimOp.AlignOfVal)), _ => false);
   mut(taken) := ArrayList(TypeValue).with_capacity(slots.len());
   (mut(i) : usize) = usize(0);
   while(i < slots.len(), i = (i + usize(1)), {
@@ -783,11 +785,11 @@ _lower_array_index :: (
   if(args.len() != usize(2), {
     return(.Err(lx.fault("call-arity", `an array's index takes the array and one index`, node)));
   });
-  array := Rc.clone(&args(usize(0)));
-  array_ty := step_base(&try(lx.type_of(&array)));
-  (mut(base) : PlaceId) = try(lower_place(lx, &array));
-  if(t_slot_is_borrow(&array_ty), {
-    base = lx.b.project(base, Step.DerefRef(is_mut : t_slot_is_mut_ref(&array_ty)));
+  indexed := Rc.clone(&args(usize(0)));
+  indexed_ty := step_base(&try(lx.type_of(&indexed)));
+  (mut(base) : PlaceId) = try(lower_place(lx, &indexed));
+  if(t_slot_is_borrow(&indexed_ty), {
+    base = lx.b.project(base, Step.DerefRef(is_mut : t_slot_is_mut_ref(&indexed_ty)));
   });
   index := try(lower_operand_before(lx, &args(usize(1)), args, usize(2)));
   if(!lx.reachable, {
