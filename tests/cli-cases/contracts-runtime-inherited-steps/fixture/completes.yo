@@ -1,0 +1,89 @@
+//! `completes`: the result breaks the clause.
+{ println } :: import("std/fmt");
+{ env } :: import("std/env");
+{ String } :: import("std/string");
+// A `coro` member of a generic `impl` as an arrow, and as a default, cannot be
+// resumed yet: issues/2026-12-23-a-coroutine-returned-by-a-trait-default-cannot-be-resumed.md
+/// The implementations state no clause: each inherits the member's.
+T :: trait(m : (fn(self : &Self, d : i32, ensures(completes(c, (a, r) => (r > a)))) -> (c : Impl(Coroutine(i32)(Yield := i32, Return := i32)))));
+Arrow :: struct(a : i32);
+impl(
+  Arrow,
+  T(
+    m : (
+      (self, d) -> coro({ d }(a : i32) => {
+        _d := d;
+        a
+      })
+    )
+  )
+);
+Literal :: struct(a : i32);
+impl(
+  Literal,
+  T(
+    m : (fn(self : &Self, d : i32) -> (c : Impl(Coroutine(i32)(Yield := i32, Return := i32))))(
+      coro({ d }(a : i32) => {
+        _d := d;
+        a
+      })
+    )
+  )
+);
+Renamed :: struct(a : i32);
+impl(
+  Renamed,
+  T(
+    m : (
+      (self, lo) -> coro({ lo }(a : i32) => {
+        _d := lo;
+        a
+      })
+    )
+  )
+);
+LiteralOf :: (fn(comptime(U) : Type) -> comptime(Type))(struct(a : U));
+impl(
+  generic(U : Type),
+  LiteralOf(U),
+  T(
+    m : (fn(self : &Self, d : i32) -> (c : Impl(Coroutine(i32)(Yield := i32, Return := i32))))(
+      coro({ d }(a : i32) => {
+        _d := d;
+        a
+      })
+    )
+  )
+);
+through :: (fn(generic(H : Type), x : &H, where(H <: T)) -> i32)({
+  mut(it) := x.m(i32(0));
+  match(it.resume(i32(0)), .Yielded(z) => z, .Complete(z) => z)
+});
+main :: (fn() -> unit)({
+  form := match(env.var("FORM"), .Ok(v) => v, .Err(_) => String.new());
+  if(form == String.from("arrow"), {
+    x := Arrow(a : i32(1));
+    mut(it) := x.m(i32(0));
+    println(`not checked: ${match(it.resume(i32(0)), .Yielded(z) => z, .Complete(z) => z)}`);
+  });
+  if(form == String.from("literal"), {
+    x := Literal(a : i32(1));
+    mut(it) := x.m(i32(0));
+    println(`not checked: ${match(it.resume(i32(0)), .Yielded(z) => z, .Complete(z) => z)}`);
+  });
+  if(form == String.from("renamed"), {
+    x := Renamed(a : i32(1));
+    mut(it) := x.m(i32(0));
+    println(`not checked: ${match(it.resume(i32(0)), .Yielded(z) => z, .Complete(z) => z)}`);
+  });
+  if(form == String.from("literal-of"), {
+    x := LiteralOf(i32)(a : i32(1));
+    mut(it) := x.m(i32(0));
+    println(`not checked: ${match(it.resume(i32(0)), .Yielded(z) => z, .Complete(z) => z)}`);
+  });
+  if(form == String.from("bound"), {
+    x := Arrow(a : i32(1));
+    println(`not checked: ${through(&x)}`);
+  });
+});
+export(main);
