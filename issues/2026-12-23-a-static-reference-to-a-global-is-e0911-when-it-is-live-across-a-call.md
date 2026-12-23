@@ -2,7 +2,7 @@
 
 **Severity:** S3: a false rejection with a workaround.
 
-**Found:** 2026-12-23, by lane `array-origins`, writing the controls of `tests/origins/unsound/static-beside-a-borrowed-field.yo`. Develop at 15bbad2141 and v0.2.91's rule have it.
+**Found:** 2026-12-23, by lane `array-origins`, writing the controls of `tests/origins/unsound/static-beside-a-borrowed-field.yo`. v0.2.91 has it, and so has the build of develop's v0.2.92 candidate `b34d5976b`.
 
 ## Reproducer
 
