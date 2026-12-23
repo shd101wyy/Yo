@@ -1,0 +1,47 @@
+# A local passed by value leaks when a later argument of the call exits and another path moves the local
+
+**Severity:** S2 — a leak on the error path of ordinary code; no use after free and no double drop.
+
+- Filed: 2026-12-23, found by the lane `v0293/try-exit-drops-lent-local`, whose fix does not cover it.
+- Affects: develop `1386e0a9a5` (run), v0.2.93's tree with that fix (run). Status: open, cause traced.
+
+## Reproducer
+
+`Tok` has a `Drop`, `num` returns `Err` when `fail`, and `first` and `take` take a `Tok` by value.
+
+```yo ignore
+b :: (fn(early : bool, fail : bool) -> Result(i32, i32))({
+  t := mk(i32(5));
+  if(early, {
+    r := first(t, try(num(fail)));
+    return(.Ok(r));
+  });
+  .Ok(take(t))
+});
+```
+
+`b(true, true)` drops no `Tok`; it should drop one. `t` moves when `first` runs, and the `try` leaves before that.
+
+| Shape | Tokens dropped at the error exit |
+| --- | --- |
+| `r := first(t, try(num(fail)));` in an `if` that returns, `take(t)` after it (above) | 0 |
+| the same in the operand: `return(.Ok(first(t, try(num(fail)))));` | 0 |
+| no other path moves `t` | 1 |
+| `first(...)` is the value of a `cond` arm, and the other arm moves `t` | 1 |
+
+## Root cause
+
+An arm that leaves the function does not reach the later move, so the move it makes itself is recorded for the arm's
+span only (`variable_undone_moves`, `src/env.yo`), at the position of the atom `t`. `_m3_attach_to_returns`
+(`src/evaluator/exprs/begin.yo`) asks `variable_moved_at_cleanup_point` whether the local is already gone at the exit,
+and that compares positions: `t` stands before the `try`, so it answers yes. The rule that a by-value argument moves
+only when the call runs (`_m3_consumed_for_call_arg`) looks at the variable's last move, which here is the one after
+the `if`.
+
+## Fix
+
+While the walk is inside an argument after the one that moves the local, do not count that recorded move. The codegen
+side keeps its own span for such an argument (`note_arg_move_region`), also for the last move only, and needs the same.
+The test is the table above as rows of `tests/return-operand-exit-drops.test.yo`.
+
+Related: `issues/2026-12-09-a-try-argument-leaks-when-a-later-argument-returns.md`, the same exit with a temporary.
