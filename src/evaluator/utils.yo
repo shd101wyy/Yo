@@ -53,6 +53,7 @@ pragma(Pragma.AllowUnsafe);
   BF_ADDRESS_OF,
   is_mut_binding,
   ast_rewritten_node,
+  BF_UNSAFE,
   ast_expr_strip_unsafe,
   ast_transparent_node,
   transparent_operand_id,
@@ -10443,7 +10444,8 @@ is_projection_result_value :: (fn(e : &AstExpr, ctx : &EvalContext) -> bool)(
     // check's binding never reaches here with such a value: the exit
     // standing for it is lowered first (`lower_unreached_contract_exit`).
     match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)), .Some(cf_info) => has_any_control_flow(cf_info.control_flow()), .None => false) => true,
-    ast_expr_is_fn_call_of(e, BK_BEGIN, Option(usize).None) => match(
+    // A block yields its last statement, a wrap (`unsafe(e)`) its operand.
+    (ast_expr_is_fn_call_of(e, BK_BEGIN, Option(usize).None) || ast_expr_is_fn_call_of(e, BF_UNSAFE, Option(usize).Some(usize(1)))) => match(
       e,
       Rc(.FnCall(_, _, Rc(pr_args), _, _)) => match(pr_args.last().cloned(), .Some(t) => is_projection_result_value(&t, ctx), .None => false),
       Rc(.Atom(_, _)) => false

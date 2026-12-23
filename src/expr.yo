@@ -3971,6 +3971,12 @@ _projection_tail :: (fn(e : &AstExpr, is_mut : bool, value : bool, mismatches : 
         new_ret := _projection_tail(&ret_arg, is_mut, value, mismatches);
         _with_arg(e, usize(0), &new_ret)
       },
+      // `unsafe(e)` is `e`: the wrap passes the position to its operand.
+      ast_expr_is_fn_call_of(e, BF_UNSAFE, Option(usize).Some(usize(1))) => {
+        un_arg := _bs_arg(e, usize(0));
+        new_un := _projection_tail(&un_arg, is_mut, value, mismatches);
+        _with_arg(e, usize(0), &new_un)
+      },
       match(e, Rc(.Atom(_, pa_tok)) => (pa_tok.*.*.kind == TokenKind.Identifier), _ => false) => _projection_read_tail(e, is_mut, value),
       // A call (P8b): the reference a projection call returns is lent on.
       (!value && is_projection_call_leaf(e)) => _projection_call_tail(&match(_projection_returns(e, is_mut, value, mismatches), .Some(r) => r, .None => Rc.clone(e.*)), is_mut),
