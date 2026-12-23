@@ -42,7 +42,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../../expr-info.yo");
 { comptime_numeric_slot_type } :: import("../values/integer.yo");
 { Environment, env_adopt, get_variables_from_env, is_shared_reborrow_binding } :: import("../../env.yo");
-{ TypeValue, t_slot_is_mut_ref, t_slot_is_borrow, t_slot_pointee } :: import("../../types/definitions.yo");
+{ TypeValue, is_origin_kind, t_slot_is_mut_ref, t_slot_is_borrow, t_slot_pointee } :: import("../../types/definitions.yo");
 { lend_needs_place_error } :: import("./helper.yo");
 { is_comptime_string_type } :: import("../../types/guards.yo");
 { type_to_string } :: import("../../types/string.yo");
@@ -58,8 +58,8 @@ pragma(Pragma.AllowUnsafe);
 { transfer_value_into, reject_second_class_escape, reject_bare_callable_into_dyn_fn, is_reference_read, lend_place_reference_type, type_holds_closure_loans, local_borrows_active, loans_active, local_borrow_place_of, access_place, LocalBorrowAccess, local_borrow_place_text, local_borrow_require_writable, local_borrow_root_is_shared_reference, legacy_box_dyn_lend, shared_reborrow_binding_reason, shared_reborrow_binding_help, reject_generic_fn_item_at_slot, deref_rule_applies, reference_field_read_is_place } :: import("../utils.yo");
 { shared_borrow_param_root_of_place, reject_write_through_shared_borrow_param } :: import("../exprs/assignment.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
-{ format_error_message, format_error_message_with_help, with_code, record_spread_error } :: import("../../error.yo");
-{ E_INCOMPATIBLE_TYPES, E_ARGUMENT_COUNT_MISMATCH, E_BORROW_MARKER_MISMATCH, E_WRITE_THROUGH_BORROW } :: import("../../diagnostics.yo");
+{ YoError, format_error_message, format_error_message_with_help, with_code, record_spread_error } :: import("../../error.yo");
+{ E_BARE_TYPE_CONSTRUCTOR, E_INCOMPATIBLE_TYPES, E_ARGUMENT_COUNT_MISMATCH, E_BORROW_MARKER_MISMATCH, E_WRITE_THROUGH_BORROW } :: import("../../diagnostics.yo");
 { AnyError } :: import("std/error");
 { debug_knob } :: import("../../utils.yo");
 /// Approximation for `isComptimeOnlyType` (Phase 2 — full version deferred).
@@ -75,6 +75,19 @@ _is_comptime_only_type_approx :: (fn(t : &TypeValue) -> bool)(
     _ => false
   )
 );
+/// E0955 at `E(q)` where `E` is a type and `q` an origin: `E :: H(_)` holds its
+/// origin already (O2-e), so it is no constructor over one.
+origin_given_to_type_error :: (fn(callee : &AstExpr, arg : &AstExpr) -> YoError)({
+  (name, origin) := (ast_expr_to_string(callee), ast_expr_to_string(arg));
+  with_code(
+    format_error_message_with_help(
+      ast_expr_token(arg),
+      `\`${name}\` is a type, not a constructor over an origin: \`${name}(${origin})\` builds a value of it, and \`${origin}\` is an origin.`,
+      Option(String).Some(`write \`${name}\` alone for the type. An alias \`A :: H(_)\` is a type whose origin each use elides; \`A :: H\` is the constructor, applied as \`A(${origin})\``)
+    ),
+    E_BARE_TYPE_CONSTRUCTOR
+  )
+});
 /// Call a struct/enum/union type constructor with `arg_exprs`, binding fields.
 ///
 /// `type_fields`  — the TypeField descriptors for the target type (from field registry).
@@ -397,6 +410,9 @@ try_to_call_type_with_arguments :: (
       );
     });
     arg_info := match(arg_info_opt, .Some(it) => Rc.clone(it), .None => new_expr_info(&env, &member_element.ty));
+    if(is_origin_kind(&arg_info.ty()), {
+      return(.Err(dyn(Box.new(origin_given_to_type_error(function_callee_expr, &actual_arg_expr)))));
+    });
     // N2b (decision 43 step 3, T9): the lent place's ARGUMENT type is the
     // field's reference over that place — the origin names the place's root,
     // which the binding freeze reads. The place's own ExprInfo keeps its
