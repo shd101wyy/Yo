@@ -1,6 +1,8 @@
 // A `&` lend of a compile-time constant is typed `static` (VERDICTS-74 rule
 // 3), so its address is a static object, valid after the function returns.
 { assert } :: import("std/assert");
+{ String } :: import("std/string");
+{ Display } :: import("std/fmt");
 Foo :: struct(n : i32);
 Pair :: struct(b : Foo, k : i32);
 Dir :: enum(Up, Down);
@@ -89,4 +91,46 @@ test("a compile-time variable is not lent `&mut` to a run-time call", {
   mut(c) :: i32(7);
   comptime_expect_error(_cl_set(&mut c), "is a compile-time variable with no runtime storage");
   assert(c == i32(7), "it keeps its value");
+});
+// A `&str` constant is a fat pair: at a `&str` slot the lend is the pair, at a
+// `&&str` slot the address of the static object that holds it.
+STR :: "constant";
+STR_FILE :: comptime_read_file("./fixtures/comptime_embed.txt");
+Named :: struct(name : &(str, static), k : i32);
+NAMED :: Named(name : "constant", k : i32(1));
+STR_TYPED :: NAMED.name;
+NAMES :: Array(&(str, static), usize(2))("other", "constant");
+len_str :: (fn(s : &str) -> usize)(s.len());
+len_ref :: (fn(s : & &str) -> usize)(s.*.len());
+len_gen :: (fn(generic(T : Type), s : &T, where(T <: Display)) -> usize)(s.to_string().len());
+same :: (fn(a : &str, b : &str) -> bool)(a == b);
+len_param :: (fn(comptime(s) : &str) -> usize)(len_str(s) + len_ref(&s) + len_gen(&s));
+NameRef :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &(&(str, static), p)));
+kept :: (fn(q : &i32) -> NameRef(q))(NameRef(q)(r : &NAMED.name));
+test("a constant string at a `&str` slot is the pair", {
+  assert(len_str(STR) == usize(8), "untyped");
+  assert(len_str(STR_TYPED) == usize(8), "typed `&str`");
+  assert(len_str(NAMED.name) == usize(8), "a field");
+  assert(len_str(NAMES(usize(1))) == usize(8), "an element");
+  assert(len_str(STR_FILE) == STR_FILE.len(), "a file read at compile time");
+  assert(same(STR_TYPED, NAMED.name), "two constants");
+  assert(STR_TYPED == "constant", "an operand of `==`");
+  assert("constant" == NAMES(usize(1)), "on the right of `==`");
+  assert(STR_FILE == STR_FILE, "the operands of one `==`");
+  assert(NAMED.name.contains("stan"), "a receiver");
+});
+test("a constant string at a `&&str` or `&T` slot is a static object", {
+  assert(len_ref(&STR_TYPED) == usize(8), "typed `&str`");
+  assert(len_ref(&NAMED.name) == usize(8), "a field");
+  assert(len_ref(&NAMES(usize(1))) == usize(8), "an element");
+  assert(len_gen(&STR_TYPED) == usize(8), "typed `&str`, generic");
+  assert(len_gen(&NAMED.name) == usize(8), "a field, generic");
+  assert(len_param("constant") == usize(24), "a comptime parameter at the three slots");
+  a := i32(41);
+  w := kept(&a);
+  assert(burn(i32(9)) == i32(9), "the stack is reused");
+  assert(w.r.*.len() == usize(8), "kept in a struct after the function");
+  t := (&NAMED.name, i32(1));
+  assert(t.0.*.len() == usize(8), "a tuple's element");
+  assert(match(Option(& &str).Some(&NAMED.name), .Some(p) => p.*.len(), .None => usize(0)) == usize(8), "a payload");
 });

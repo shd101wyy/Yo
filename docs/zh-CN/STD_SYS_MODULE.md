@@ -9,15 +9,14 @@ Yo 将平台原生的异步 I/O API 与单线程 async/await 事件循环集成�
 | **Linux**   | io_uring | ✅ 已完成 | 内核执行 I/O 操作的真正异步 I/O（内核 5.6+；环形层已内嵌，无库依赖）        |
 | **macOS**   | kqueue   | ✅ 已完成 | kqueue 事件循环：socket/pipe 使用非阻塞 I/O，常规文件使用同步 pread/pwrite |
 | **Windows** | IOCP     | ✅ 已完成 | 使用重叠 I/O 的 I/O 完成端口                                               |
-| **FreeBSD** | kqueue   | 🔜 计划中 | 事件通知 + 非阻塞 I/O                                                      |
 
 所有异步 I/O 操作都在与其他异步任务**相同的线程**上运行——不涉及工作线程。
 
-### 为什么不用 libuv？
+### 为什么使用原生后端？
 
-我们考虑过使用 **libuv**（Node.js 的跨平台异步 I/O 库），但最终选择了手动实现各平台方案：
+每个平台直接使用自己的 API，中间没有 **libuv**（Node.js 的跨平台异步 I/O 库）这样的可移植层：
 
-| 因素         | libuv                | 手动方案（Yo）                  |
+| 因素         | libuv                | 原生后端（Yo）                  |
 | ------------ | -------------------- | ------------------------------- |
 | **事件循环** | 拥有自己的事件循环   | 与 Yo 的 async/await 调度器集成 |
 | **依赖项**   | 需要 libuv 运行时    | 无运行时依赖（静态链接）        |
@@ -30,7 +29,7 @@ Yo 将平台原生的异步 I/O API 与单线程 async/await 事件循环集成�
 ## 设计目标
 
 1. **单线程**：所有异步 I/O 在事件循环线程上运行
-2. **非原子 RC**：无同步开销（单线程）
+2. **无需同步**：事件循环的状态只由一个线程访问，不需要原子操作或锁
 3. **跨平台**：Linux/macOS/Windows 统一 API
 4. **高效**：使用平台原生后端（io_uring/kqueue/IOCP）
 5. **简洁 API**：async/await 语法，无回调
@@ -60,6 +59,7 @@ std/sys/
 ├── iov.yo          — readv/writev/preadv/pwritev + iovec 辅助函数
 ├── lock.yo         — flock 建议性锁
 ├── mmap.yo         — mmap、munmap、mprotect、msync
+├── pages.yo        — 页大小；映射与释放整页的零填充内存
 ├── path.yo         — realpath
 ├── perm.yo         — fchmod、chmodat、fchown、chownat、access
 ├── pipe.yo         — pipe、dup、dup2
@@ -149,6 +149,7 @@ export(main);
 | Statfs      | `statfs.yo`     | ✅ 已完成 | statfs + 访问器（同步）                                  |
 | Fcntl       | `fcntl.yo`      | ✅ 已完成 | getfl/setfl/getfd/setfd + 测试                           |
 | Mmap        | `mmap.yo`       | ✅ 已完成 | mmap、munmap、mprotect、msync + 测试                     |
+| Pages       | `pages.yo`      | ✅ 已完成 | 页大小、映射与释放整页 + 测试                            |
 | Lock        | `lock.yo`       | ✅ 已完成 | flock 建议性锁 + 测试                                    |
 | SockInfo    | `sockinfo.yo`   | ✅ 已完成 | getsockname、getpeername、getsockopt、setsockopt + 测试  |
 | SocketPair  | `socketpair.yo` | ✅ 已完成 | 已连接的 socket 对 + 测试                                |
@@ -217,7 +218,7 @@ C 运行时被拆分为 `src/codegen/async/` 下的多个专注模块：
 | **readlink**                | ✅（同步）            | ✅（同步）            | ✅ (同步，FSCTL_GET_REPARSE_POINT)                 |
 | **dup/dup2/pipe**           | ✅（同步）            | ✅（同步）            | ✅（同步）                                         |
 | **Socket 操作**             | ✅                    | ✅（kqueue 就绪通知） | ✅ (IOCP WSASend/WSARecv)                          |
-| **定时器 (sleep)**          | ✅（每线程定时器堆，限定 io_uring/epoll 的等待） | ✅ (EVFILT_TIMER)     | ✅（IOCP 等待超时）                                |
+| **定时器 (sleep)**          | ✅（每线程定时器堆，限定 io_uring/epoll 的等待） | ✅（每线程定时器堆，限定 `kevent()` 的等待）     | ✅（IOCP 等待超时）                                |
 | **getdents/readdir**        | ✅ (getdents64)       | ✅（readdir 模拟）    | ✅ (FindFirstFileW/FindNextFileW)                  |
 | **access/realpath**         | ✅（同步）            | ✅（同步）            | ✅（同步）                                         |
 | **utime**                   | ✅（同步）            | ✅（同步）            | ✅（同步，FILE_WRITE_ATTRIBUTES 重新打开）         |
@@ -350,8 +351,8 @@ IOCP 是 Windows 原生的异步 I/O 机制：
 - TCP send/recv 使用带 OVERLAPPED 的 `WSASend`/`WSARecv`
 - 文件句柄在打开时通过 `CreateIoCompletionPort` 关联；重复关联会被容忍（第二次调用的 `ERROR_INVALID_PARAMETER` 被忽略）
 - Winsock 通过 `__yo_io_init()` 中的 `WSAStartup` 延迟初始化
-- Winsock 错误码在每个 socket 错误出口处被翻译成 errno（`__yo_wsa_to_errno`），因此 `IoError.from_errno` 在 Windows 上也能像其他平台一样分类：`WSAEADDRINUSE` 表现为 `AddressInUse`，would-block 表现为 `WouldBlock`，没有 errno 对应项的错误码表现为 `EIO`（2026-10；此前 socket 失败以 `os error 10048` 形式的"unknown I/O error"返回）
-- `readlink` 读取重解析点（`FSCTL_GET_REPARSE_POINT`）：符号链接/联接（junction）返回去掉对象管理器前缀的 substitute 名称，非链接以 `EINVAL` 失败 —— 与 POSIX `readlink` 契约一致（2026-10；旧的 `GetFinalPathNameByHandleW` 垫片返回的是链接自身的路径，且从不抛出）
+- Winsock 错误码在每个 socket 错误出口处被翻译成 errno（`__yo_wsa_to_errno`），因此 `IoError.from_errno` 在 Windows 上也能像其他平台一样分类：`WSAEADDRINUSE` 表现为 `AddressInUse`，would-block 表现为 `WouldBlock`，没有 errno 对应项的错误码表现为 `EIO`
+- `readlink` 读取重解析点（`FSCTL_GET_REPARSE_POINT`）：符号链接/联接（junction）返回去掉对象管理器前缀的 substitute 名称，非链接以 `EINVAL` 失败 —— 与 POSIX `readlink` 契约一致
 
 **头文件冲突保护**：Windows 上每个生成的 C 文件都会输出 `WIN32_LEAN_AND_MEAN` 和 `_WINSOCKAPI_`，以防止 `winsock.h`/`winsock2.h` 重定义错误。
 

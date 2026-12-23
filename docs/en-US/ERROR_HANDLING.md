@@ -4,8 +4,55 @@ How a Yo program reports and handles failure. A function that can fail
 returns a `Result(T, E)`; a value that may be absent is an `Option(T)`;
 `try(expr)` passes a failure on; the `Error` trait and `AnyError` carry an
 error whose type the caller does not need to know. A failure the program
-cannot continue past is a panic (the runtime aborts on overflow,
-out-of-bounds and the like: [SYNTAX.md](./SYNTAX.md#arithmetic-and-failure-semantics)).
+cannot continue past is a panic, and
+[a panic ends the process](#a-panic-ends-the-process).
+
+## Which kind of failure is it?
+
+| Failure | Examples | What happens |
+| --- | --- | --- |
+| The machine fails | power loss, a memory fault in hardware | Nothing a program can do |
+| The stack is exhausted | recursion without end | The operating system ends the process (SIGSEGV on Linux and macOS, exit status 139). There is no message, and nothing in the program runs after it |
+| A contract is violated | a false `requires` or `assert`, integer overflow, an index out of bounds, a lock taken twice by one thread | A panic: the message and its location go to stderr and the process aborts (exit status 134 on Linux and macOS) |
+| Memory runs out | the allocator refuses a request | `.Err` with `AllocError.OutOfMemory` from an operation that can say so (`try_push` and the other `try_` methods); a panic from one that cannot (`push`, `Box.new`) |
+| The operation fails | a missing file, a closed connection, text that does not parse, a key that is not in the map | A value: `Result(T, E)`, or `Option(T)` when absence is the only failure |
+| A task is aborted | `handle.abort()`, a `timeout` that ran out | A value: the task's locals are dropped, and awaiting its handle gives `.None` ([ASYNC_AWAIT.md](./ASYNC_AWAIT.md#cancelling-a-task)) |
+
+The first three end the program. The last two are values the caller handles.
+Memory is the one the caller chooses.
+
+One question decides which side a failure of your own function is on: **could
+the caller have ruled it out by checking the arguments?**
+
+- **Yes: it is a contract violation.** The caller has a bug. Write the
+  condition as a `requires`, which panics when it is false.
+- **No, it depends on the world** (a file, the network, what a user typed): it
+  is a `Result`. The caller cannot avoid it, so the type makes the caller
+  handle it.
+
+```yo
+{ ArrayList } :: import("std/collections/array-list");
+
+EmptyInput :: struct();
+
+// The caller can compare `i` with `xs.len()`: a contract.
+nth :: (fn(xs : &ArrayList(i32), i : usize, requires(i < xs.len())) -> i32)(xs(i));
+
+// The list comes from outside, and an empty one is an ordinary case: a value.
+largest :: (fn(xs : &ArrayList(i32)) -> Result(i32, EmptyInput))({
+  if(xs.is_empty(), return(.Err(EmptyInput())));
+  mut(best) := xs(usize(0));
+  for(xs, x => {
+    if(x.* > best, {
+      best = x.*;
+    });
+  });
+  .Ok(best)
+});
+```
+
+The operations that panic, with their messages, are listed under
+[Arithmetic and Failure Semantics](./SYNTAX.md#arithmetic-and-failure-semantics).
 
 ## Result
 
@@ -271,8 +318,42 @@ contract describes it like any other result. It is also why a handler passed
 as a parameter ([CAPABILITIES.md](./CAPABILITIES.md#handlers)) cannot end its
 caller: its operation returns, and an operation that can fail returns a
 `Result` the caller passes on with `try`. A panic is not an exit to a caller:
-it ends the process, in whichever thread or task it happens. `Thread.join` and a
-`JoinHandle` never return a panic; a program that must outlive a failing piece of
-work runs it in a child process (`std/process`).
+it ends the process.
+
+## A panic ends the process
+
+A panic writes its message and location to stderr, flushes stdout and aborts
+the process. It does so wherever it happens: in `main`, in the body of a
+`Thread`, in a `ThreadPool` task and in an async task.
+
+- **Nothing runs after it.** The other threads and tasks stop where they are.
+  No `Drop` runs, so a temporary directory or a lock file stays on disk.
+- **Nothing returns it.** `Thread.join`, `ThreadPool.join_all` and a
+  `JoinHandle` give what a body returned; a body that panicked returns nothing,
+  and the thread that would have waited for it is gone too. No function of the
+  standard library turns a panic into a value.
+- **Nobody sees half-finished work.** Because the process ends, no thread can
+  read data that a panicking thread left half-written behind a lock, and a
+  lock has no "poisoned" state to check.
+
+A program that must outlive a failing piece of work runs that work in a child
+process, and reads the exit status:
+
+```yo
+{ Command } :: import("std/process/command");
+{ println } :: import("std/fmt");
+
+main :: (fn(io : Io) -> unit)({
+  match(
+    io.await(Command.new("./convert-one-file").arg("input.txt").status(io)),
+    .Ok(status) => cond(
+      status.success() => println("converted"),
+      true => println("the converter failed; the next file goes on")
+    ),
+    .Err(e) => println(`the converter did not start: ${e}`)
+  );
+});
+export(main);
+```
 
 For more examples, see `tests/error.test.yo` and `tests/try.test.yo`.
