@@ -28,7 +28,7 @@
 { AstExpr, ExprId, ast_expr_id, ast_expr_token } :: import("../expr.yo");
 { display_module_path } :: import("../utils.yo");
 { TypeValue } :: import("../types/definitions.yo");
-{ type_has_no_open_some } :: import("../types/utils.yo");
+{ get_all_some_types, resolution_chain_end } :: import("../types/utils.yo");
 // ---------------------------------------------------------------------------
 // Ids
 // ---------------------------------------------------------------------------
@@ -1334,11 +1334,50 @@ impl(
     match(b, { body : done, open : _, interned : _, labels : _ } => done)
   })
 );
+/// `ty` names no open type variable. An opaque slot (`Impl(...)`) is read
+/// through its hidden type, as `relate` reads it: one whose hidden type is
+/// known in this instance is closed when that type is, and one whose hidden
+/// type is still unknown is open like any type variable, whatever its name.
+_type_is_closed :: (fn(ty : &TypeValue, ensures(closed || (get_all_some_types(ty).len() > usize(0)))) -> (closed : bool))({
+  mut(work) := ArrayList(TypeValue).new();
+  work.push(Rc.clone(ty));
+  // The variables whose hidden type is read already: it may name them.
+  mut(seen) := ArrayList(String).new();
+  while(work.len() > usize(0), {
+    match(
+      work.pop(),
+      .Some(part) => {
+        somes := get_all_some_types(&part);
+        (mut(i) : usize) = usize(0);
+        while(i < somes.len(), i = (i + usize(1)), {
+          hidden := resolution_chain_end(&somes(i));
+          match(
+            &hidden,
+            Rc(.SomeT({ id : _ })) => {
+              return(false);
+            },
+            _ => ()
+          );
+          match(
+            &somes(i),
+            Rc(.SomeT({ id : id })) => if(!seen.contains(id), {
+              seen.push(id.clone());
+              work.push(hidden);
+            }),
+            _ => ()
+          );
+        });
+      },
+      .None => ()
+    );
+  });
+  true
+});
 /// No local's type names an open type variable: what `Body.closed` says.
 body_is_closed :: (fn(body : &Body, ensures(closed || (body.locals.len() > usize(0)))) -> (closed : bool))({
   (mut(i) : usize) = usize(0);
   while(i < body.locals.len(), i = (i + usize(1)), {
-    if(!type_has_no_open_some(&body.locals(i).ty), {
+    if(!_type_is_closed(&body.locals(i).ty), {
       return(false);
     });
   });

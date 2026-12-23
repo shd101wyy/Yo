@@ -33,8 +33,8 @@
 { println } :: import("std/fmt");
 { assert } :: import("std/assert");
 { Token, TokenData, TokenKind, empty_token_text } :: import("../../src/token.yo");
-{ TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types, no_labels, no_label_lists, no_discriminants, t_reference } :: import("../../src/types/definitions.yo");
-{ t_usize, t_bool, t_unit, t_str } :: import("../../src/types/creators.yo");
+{ TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types, no_labels, no_label_lists, no_discriminants, t_reference, some_t_bounds_empty } :: import("../../src/types/definitions.yo");
+{ t_usize, t_bool, t_unit, t_str, t_some_t, generate_some_type_id } :: import("../../src/types/creators.yo");
 { note_gen_struct } :: import("../../src/types/utils.yo");
 {
   Body,
@@ -610,4 +610,34 @@ test("yir validator: a capture record fills the generated type of a gen or coro 
   found := validate(&body, Phase.Built);
   _print(&found);
   assert(found.len() == usize(0), "the validator refuses the two aggregates");
+});
+/// An `Impl(...)` slot: an opaque type with the hidden type `hidden`, or
+/// with none known yet.
+_impl_slot :: (fn(hidden : Option(TypeValue)) -> TypeValue)(
+  Rc.new(
+    TypeValueNode.SomeT(
+      generate_some_type_id(),
+      String.from("Impl"),
+      usize(0),
+      Rc.new(TypeValueNode.TypeUni(usize(0))),
+      some_t_bounds_empty(),
+      Option(TypeValue).None,
+      hidden
+    )
+  )
+);
+/// A body that only returns, whose result local has type `result`.
+_returns :: (fn(result : &TypeValue) -> Body)({
+  mut(b) := BodyBuilder.new(_key(), String.from("returns"), BodyKind.Function, result, &_tok(u32(1), u32(1)));
+  b.push(Stmt.Return, prov(usize(40), &_tok(u32(2), u32(1))));
+  b.finish()
+});
+test("yir validator: an opaque result is closed when its hidden type is known and closed, and a trial when it is not", {
+  variable := t_some_t(&String.from("T"), usize(0));
+  assert(_returns(&_impl_slot(.Some(t_usize()))).closed, "a body whose result is an `Impl(...)` with a known hidden type is open");
+  assert(!_returns(&_impl_slot(.None)).closed, "a body whose result is an `Impl(...)` with no hidden type yet is closed");
+  assert(!_returns(&_impl_slot(.Some(variable))).closed, "an `Impl(...)` whose hidden type is a type variable is closed");
+  assert(!_returns(&t_some_t(&String.from("T"), usize(0))).closed, "a body whose result is a type variable is closed");
+  // The same body under rule V11: `closed` is what the locals' types say.
+  assert(validate(&_returns(&_impl_slot(.Some(t_usize()))), Phase.Built).len() == usize(0), "the validator refuses a closed body with an opaque result");
 });
