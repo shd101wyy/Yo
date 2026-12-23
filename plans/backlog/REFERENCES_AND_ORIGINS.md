@@ -260,13 +260,24 @@ signature that lies fails in the callee, not at a caller far away).
 | --- | --- |
 | a reference parameter | a fresh anonymous origin, per occurrence: `f(xs : &ArrayList(T), key : &T)` is `f[p, q](...)`, two unrelated borrows |
 | the result's origin | the union of every reference-holding parameter's origin (the conservative R3-era default): `longest(a, b) -> View(u8)` elided borrows both |
-| a `&` field of a type definition | a fresh anonymous origin parameter per field: `struct(xs : &ArrayList(T), lo : usize)` binds one; spell them when fields must relate |
+| a `&` in a type definition's field | not elidable: O2-d below (E0954) |
 | a local binding or container in a body | flow-inferred by the intraprocedural checker; diagnostics print the inferred set. A future value's set includes the locals its body captures (N3-1, VERDICTS-18 §B), which the return rule then rejects |
 | a reference nested in a parameter's type (`xs : &ArrayList(&T)`, a by-value `o : Option(&T)`) | a fresh anonymous origin per `&` occurrence, innermost included (Rust: every elided input lifetime is its own parameter; added 2026-11-07, VERDICTS-31). The fresh origins are per `&` token WRITTEN in the signature, rigid in the body of a named function, a closure literal and an `io.async` literal alike; a type parameter's instantiation carries one origin into all its occurrences (O-3, VERDICTS-37) |
-| a nominal type's origin argument, the type named in a signature (`h : H`, `dst : &mut Option(H)` for `H :: struct(r : &T)`, whose `&` field is an elided origin parameter) | a fresh anonymous origin per OCCURRENCE of the type name, rigid in the body like the row above (Rust's `H<'_>`; added 2026-11-11, audit A29). The row above counts `&` tokens written in the signature; `H` writes none, and the first text therefore left its hidden parameter unconstrained: `stash(dst : &mut Option(H), h : H)` storing `h` into `dst.*` typed, and the caller's slot outlived what `h` borrowed. Two occurrences are two origins, so that body is now E0923 until the signature spells one shared `p` |
+| an alias of a type with an elided `&`, named in a signature (`R :: &i32`, `dst : &mut Option(R)`) | a fresh anonymous origin per OCCURRENCE of the alias, rigid in the body like the row above (added 2026-11-11, audit A29, for nominal types with a hidden origin; since O2-d only an alias hides one). Two occurrences are two origins, so `stash(dst : &mut Option(R), r : R)` storing `r` into `dst.*` is E0923 until the signature spells one shared `p` |
 | a `ctl` operation's result | as a `fn`'s: the union of the operation's reference-holding parameters; a handler's `return(e)` is checked against it (O7; added 2026-11-07) |
 | a closure literal bound without a slot (`c := … => …`) | its captures' origins (R-CLOSURE-LIT); its result's origin is R-CLOSURE-CALL's elided default: the closure's own place in the call's receiver mode, union the parameters' per-call origins (added 2026-11-07; `BORROW_CHECKER_COMPLETENESS.md` §3) |
 
+- **O2-d. A type definition names every origin it holds** (v0.2.94, `plans/verdicts/VERDICTS-135-a-type-definition-names-every-origin-it-holds.md`).
+  1. In a `struct(…)`, `enum(…)`, `union(…)` or `newtype(…)`, wherever the form is written, every `&` and `&mut`
+     in a field's or payload's type, at any depth, is `&(T, o)` or `&mut(T, o)`: `o` is an `Origin` parameter of
+     the enclosing type constructor, a union of them, or `static`. Otherwise E0954, at the `&`.
+  2. A field typed by a type parameter is not an elided position; the origin belongs to the position that wrote
+     the argument. A field that names another holder passes its origin on (`inner : H(p)`).
+  3. A `&` inside a function type is per call and is not affected. An alias and a type-level helper are judged by
+     the type they stand for, and the diagnostic names them.
+  4. Types the compiler writes (a closure's captures, a frame, a future, an `Impl(…)` result) are not definitions.
+  5. So no nominal type holds an origin its spelling does not show, and a type that borrows is a constructor. A
+     constructor written without its arguments where a type is expected is E0955.
 - Elision is for simple signatures; the load-bearing ones spell. std's
   `Iterator` trait spells `next`'s origin so every impl is checked against
   the non-lending contract; an elided `next(self : &mut Cursor(T)) ->

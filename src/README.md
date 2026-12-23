@@ -30,7 +30,7 @@ binary. How to build, test and gate a change is in [`AGENTS.md`](../AGENTS.md) a
 | `evaluator/exprs/` | Evaluation and type checking, one file per kind of expression; `dispatch.yo` routes |
 | `evaluator/calls/` | Calls: overloads, specialization, trait dispatch |
 | `evaluator/builtins/` | Compiler builtins (`derive`, `gen`, `consume`, …) |
-| `evaluator/types/`, `evaluator/values/` | Type constructors and unification (`synthesizer.yo`); values and `impl` |
+| `evaluator/types/`, `evaluator/values/` | Type constructors, the rule that a definition names its origins (`definition-origins.yo`), unification (`synthesizer.yo`); values and `impl` |
 | `evaluator/trait-checking.yo` | Whether a type implements a trait |
 | `evaluator/utils.yo` | Moves, borrows, origins, branch joins |
 | `evaluator/memory-safety.yo` | The unsafe gate |

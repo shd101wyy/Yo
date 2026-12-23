@@ -766,9 +766,10 @@ write through an index.
 
 ### Types that hold references
 
-A struct or enum that holds a reference declares an origin parameter and
-names it in the field's type. A value of it borrows that origin until the
-value's last use.
+A type definition names every origin it holds. A struct, enum, union or
+newtype that holds a reference declares an origin parameter and names it in
+the field's type, so the type's spelling shows what a value of it borrows. A
+value of it borrows that origin until the value's last use.
 
 ```yo
 { assert } :: import("std/assert");
@@ -804,6 +805,18 @@ export(main);
 - `View(xs)` fills the origin parameter with the place `xs`.
 - A `xs.push(...)` while `v` is still used later is E0911.
 - A value holding a `&mut` component is move-only.
+- A `&` or `&mut` with no origin in a definition is E0954, at any depth:
+  `r : &i32`, `o : Option(&i32)`, `next : Option(&Self)`. A field typed by a
+  type parameter (`v : T`) names nothing: what it holds is what the argument
+  holds. A reference inside a function type (`f : fn(x : &i32) -> &i32`)
+  belongs to the call and names nothing either.
+- A reference that only ever points at static data is `&(str, static)` and
+  needs no parameter: `Named :: struct(name : &(str, static))`.
+- `View` alone is a type constructor, not a type: `v : View` is E0955. Write
+  `View(p)` with `p` declared by `generic(p : Origin)`, or `View(xs)` with a
+  parameter's or a local's name.
+- An impl names the parameter in its header,
+  `impl(generic(p : Origin), View(p), …)`, and `Self` is then `View(p)`.
 - Tuples and `Option` hold references without a declaration:
   `t := (&x, &y)` and `Option(&i32).Some(&x)` borrow `x` (and `y`) for as long
   as they live.
@@ -1352,6 +1365,8 @@ Run tests under `--sanitize address` when a change leans on the borrow rules.
 | E0927 | a local borrow of something that is not a place, such as `&xs(i)` |
 | E0950 | a `where(T <: TrivialDrop)` bound was bound to a type that owns a value a reset must release |
 | E0951 | a projection's result borrows no argument: a `&mut(T, p)` result naming a `&` parameter with no `UnsafeCell`, or a call whose result has no place to bind |
+| E0954 | a reference in a type definition whose origin is not named |
+| E0955 | a type constructor written without its arguments where a type is expected |
 
 ## Coming from Rust
 
