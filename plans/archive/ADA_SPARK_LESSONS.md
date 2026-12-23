@@ -1,5 +1,7 @@
 # What Yo can take from Ada and SPARK (and whether to add SMT solvers)
 
+> **Archived 2026-12-22 (checked against `origin/develop` `3a4b8df9ab`): closed as a study.** §2 (the solver programme), §3.2, §3.7, §4.7 and §5.4 lapsed when the solver left the product ([`PROOF_KERNEL`](../backlog/PROOF_KERNEL.md), 2026-12-19, and the deletion of `--deny`, #2427). §4.4 landed as [`GENERIC_CONTRACT_MODEL`](../reference/GENERIC_CONTRACT_MODEL.md); §4.2's `TryFrom`/`TryInto` landed (#2541); §4.6 is closed by the seven-trait `derive` list (`REMOVE_MACROS.D7`); §3.1's panic-path fix landed (#1764). What is still open and does not need a solver (§3.1's obligation, §3.3, §3.4, §3.5, §3.8, §4.1, §4.3, §4.5, §5.1, §5.3, §5.5) is carried in [`FORMAL_VERIFICATION`](../backlog/FORMAL_VERIFICATION.md), "Carried from the archived studies".
+
 > **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** The 2026-11-07 note's "every other item in §2 to §5 is open" is wrong today in two places: §4.4 landed as [`GENERIC_CONTRACT_MODEL`](../reference/GENERIC_CONTRACT_MODEL.md) (GCM-0 to GCM-4), and §4.2's integer `TryFrom`/`TryInto` landed (#2541; `narrow` and `truncate` are not built), so §4's "std implements `TryFrom` for no integer pair" is false. Nothing else in this document was changed.
 >
 > **Trued 2026-11-07 (plans audit after VBD):** PROPOSED 2026-11-04 — backlog. Trued 2026-11-07: the panic-path fix (#1764) and the verify-cache fix (#1761) landed. Every other item in §2–§5 is open, including Z2's sha256 pin, the cvc5 oracle, K3 narrowing and the two questions §7 asks to file.
@@ -71,7 +73,7 @@ The short answer on solvers: don't add a second solver that users run, and don't
 
 It is incomplete, not unsound, so I'd file it as S2. The plan text also misstates "SPARK's stance" (`plans/backlog/FORMAL_VERIFICATION.md:488,734`): SPARK proves panics are unreachable. Decide the obligation together with `issues/questions/2026-10-14-overflow-trap-freedom-as-a-default-obligation.md`. Between them they turn "verified modulo traps" into "trap-free".
 
-**2. CE validation.** No Yo plan validates a counter-example. LE3 only shrinks them (`plans/backlog/LEAN_ADOPTION_CANDIDATES.md:136`). Validation would have flagged every panic-bug refutation above automatically. It also tells an agent whether to fix the code or strengthen the spec. It depends on rendering counter-examples as Yo literals (`FORMAL_VERIFICATION.md:835`); today they are raw `#x…` text (`z3.yo:634`).
+**2. CE validation.** No Yo plan validates a counter-example. LE3 only shrinks them (`plans/archive/LEAN_ADOPTION_CANDIDATES.md:136`). Validation would have flagged every panic-bug refutation above automatically. It also tells an agent whether to fix the code or strengthen the spec. It depends on rendering counter-examples as Yo literals (`FORMAL_VERIFICATION.md:835`); today they are raw `#x…` text (`z3.yo:634`).
 
 **3. Frame facts.** Today `_havoc_assigned` (`vc.yo:3505`) loses every cell of an array after one `a(i) = v`. The boring half of most invariants is "the rest of the array didn't change", and SPARK infers exactly that half.
 

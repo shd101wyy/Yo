@@ -2,6 +2,8 @@
 
 > **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** RO28 landed in v0.2.92 (a `_` variant name or payload label is E0409, #2631). Fourteen candidates are open: RO1, RO2, RO3, RO6, RO10, RO13, RO14, RO16, RO17, RO19, RO22, RO23, RO26 and RO29. F2, F3 and F5 are measurements on v0.2.89.
 
+> **Read 2026-12-22 ([`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** there is no v0.4.x. A slot below written "0.4", "0.4 or later" or "0.5+" is not a release: the item is unscheduled until [`ROADMAP`](../ROADMAP.md) names it, and a slot written "0.3.1" or "0.3.x" is the study's suggestion. A change that had to land "before the freeze or in 0.4" may land in 0.3.x under the roadmap's rule for a breaking change.
+
 **Status:** BACKLOG — research (Fable, 2026-12-16); nothing here is adopted until the maintainer decides each item. Written at the maintainer's request (a language-lessons study of Roc). Intended path: `plans/backlog/ROC_ADOPTION_CANDIDATES.md`.
 
 The Roc member of the candidate catalogues

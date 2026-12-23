@@ -1,5 +1,7 @@
 # What Yo could take from Aeneas and Verus
 
+> **Trued 2026-12-22 (with the 0.3.x plan, against `origin/develop` `3a4b8df9ab`):** Nothing here has landed except the census's small item (the verifier accepts the three-argument `while`). AV1 and AV2 were slotted for v0.2.88 and v0.2.89 and are not built; AV9 (triggers inferred and reported) lost its premise with the solver. AV7 (specs run under `yo test --props`) is on [`ROADMAP`](../ROADMAP.md), v0.3.2. The census commands below call `yo verify`, which left the product at PROOF_KERNEL K0 (v0.2.92).
+
 **Status: BACKLOG — research (Fable, 2026-12-09); nothing adopted until the maintainer decides each
 item. The census spike (Q1) ran on 2026-12-10: its results and the order it fixes are in "Census spike results (2026-12-10)" after §9.** Written at the maintainer's request of 2026-12-09: "Should we also audit what we can adopt
 from Aeneas and Verus? I don't remember if we have ever done so." The answer to the second sentence
@@ -16,10 +18,10 @@ Companions, which this document builds on and does not repeat:
 [`THEOREM_PROVING_DIRECTION.md`](../archive/THEOREM_PROVING_DIRECTION.md) (TPD; AV6 amends its R3),
 [`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md) (T1 to T4),
 [`AGENT_ONLY_POSITION.md`](AGENT_ONLY_POSITION.md) (RV-1 to RV-6, FL-3),
-[`ADA_SPARK_LESSONS.md`](ADA_SPARK_LESSONS.md), [`PROVEN_CORE.md`](PROVEN_CORE.md),
+[`ADA_SPARK_LESSONS.md`](../archive/ADA_SPARK_LESSONS.md), [`PROVEN_CORE.md`](PROVEN_CORE.md),
 [`VALUES_AND_OWNERSHIP.md`](../reference/VALUES_AND_OWNERSHIP.md) (decisions 42, 43, 46),
 [`VERDICTS-104`](../verdicts/VERDICTS-104.md), and the format precedents
-[`FSTAR_ADOPTION_CANDIDATES.md`](FSTAR_ADOPTION_CANDIDATES.md) and
+[`FSTAR_ADOPTION_CANDIDATES.md`](../archive/FSTAR_ADOPTION_CANDIDATES.md) and
 [`EFFECT_TS_ADOPTION_CANDIDATES.md`](EFFECT_TS_ADOPTION_CANDIDATES.md). The sibling audit of
 google/anneal is [`ANNEAL_ADOPTION_CANDIDATES.md`](ANNEAL_ADOPTION_CANDIDATES.md); its §1 compares
 the three tools from Anneal's side and reaches the same next step (structs as datatypes).

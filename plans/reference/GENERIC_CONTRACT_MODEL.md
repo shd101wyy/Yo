@@ -4,7 +4,7 @@
 
 > **Status: ADOPTED 2026-12-04, GCM-0 landed (v0.2.84), GCM-1c's census landed (v0.2.85); GCM-2's std sweep, its warning E0634, `duck` contagion and `yo fix --generic-bounds` landed (v0.2.86, "GCM-2 progress" and "The warning" below); GCM-3 landed (v0.2.87): E0634 is an error ("The error" below); its Generation B (v0.2.88): the prelude's identity impls take their bounds and the seed bridge is deleted ("Generation B" below); GCM-4 (v0.2.88): a generic body is proved against its bounds' contracted members ("GCM-4" below).** Answers
 > `issues/fixed/2026-11-04-should-a-generic-body-be-checked-against-its-where-bounds.md`
-> (`plans/backlog/ADA_SPARK_LESSONS.md` §4 item 4). Owner: lane A; GCM-4 is lane E's.
+> (`plans/archive/ADA_SPARK_LESSONS.md` §4 item 4). Owner: lane A; GCM-4 is lane E's.
 
 ## The rule
 

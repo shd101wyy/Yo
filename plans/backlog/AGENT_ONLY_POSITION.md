@@ -113,8 +113,20 @@ export(find);
 | **RV-3a** Contract mutants | For an `ok` function, mutate the body (swap a comparison, a constant by one, drop a statement or an arm) and re-verify that function alone. A mutant that still proves marks the contract `weak`. D11's `trivial` probe is the mutant with the body dropped; this is the next one. Under D11a it skips a `restated` clause, which kills every mutant by construction, and reports a spec-transparent function whose mutants no caller's contract kills as `unobserved` | M | S2b, S4's per-function cache | The share of `ok` functions in `std/collections` and `tests/spec` with a surviving mutant |
 | **RV-3b** Test mutants | `yo test --mutants <path>`: the same operators, run against the tests that name the function; survivors are listed. A report first, a ratchet later | L | FL-2; the operators from SELF_VERIFICATION's mutation gate | Mutation score on `std/collections`; the share of survivors that are equivalent mutants |
 | **RV-4** An `expect` of the exit code and the diagnostic codes | *Demoted from M on 2026-12-09 by the A1 classification ([`AGENT_ONLY_A1_RESULTS`](../archive/AGENT_ONLY_A1_RESULTS.md) §1: 0 of 151 re-recorded cases changed an exit code or a diagnostic code, 26 of 31 span changes were churn).* A case gains an `expect` file that `--record` never writes: the exit code and the list of diagnostic codes, nothing else (no spans, no repair field). Bytes stay as the change detector. A re-record that changes an asserted field fails until `expect` is edited | S | `--error-format json` | Settled by the classification. Its one catch in the window is the case that printed `Type mismatch` beside `evaluator OK` with rc 0 (#2360) |
-| **RV-5** The spec page | `yo context --spec <package>`: exported signatures with their contracts, the `logic` functions and laws they use, and the capability summary of §3.3, in a stable order. It is what a person audits and what `yo diff` reports first. No new syntax | S–M | [`YO_CONTEXT`](../reference/YO_CONTEXT.md), the `spec/` convention | The maintainer reads the page for `std/collections` once and says whether it states the intent |
+| **RV-5** The spec page | `yo context --spec <package>`: exported signatures with their contracts, the `logic` functions and laws they use, and the capability summary of §3.3, in a stable order. It is what a person audits and what `yo diff` reports first. No new syntax. How a contract is rendered, there and in `yo doc`: CR-1 to CR-4 below | S–M | [`YO_CONTEXT`](../reference/YO_CONTEXT.md), the `spec/` convention | The maintainer reads the page for `std/collections` once and says whether it states the intent |
 | **RV-6** No green without coverage | Every gate prints what it covered and fails at zero: tests run against tests declared, obligations discharged against functions walked. The strict pragma (DEFAULT_ON_VERIFICATION D13, which deletes `yo verify --strict`), the hollow-batch gate and `vacuous` are the existing instances. *Amended at S6a (D14):* the strict pragma is deleted and so is `yo verify`'s `NothingProved` floor — a run whose functions are all `outside-subset` or vacuous exits 0; the floor left is `sum.total == 0` (the target holds no function at all) | S each | — | An audit of each `yo` subcommand's exit-0 paths |
+
+#### RV-5: how a contract is rendered (2026-12-22, VERDICTS-128)
+
+One renderer serves `yo doc` (HTML, Markdown, JSON) and `yo context --spec` (CR-4). The reasons are in [`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md), "The contract as a person reads it".
+
+| Item | What is shown | Release |
+| --- | --- | --- |
+| **CR-1** The contract section | Under each function: Requires, Ensures and Decreases, one clause per line in its exact Yo text, each with a status word (*runs*, *cannot run* with S6c's reason, *assumed*; *proved* after K6); "no contract" where there is none; the doc comment headed as prose that nothing checks. JSON gets a `contract` object with the same fields | v0.3.1 with `yo audit`, whose walk it shares; v0.2.94 may take it |
+| **CR-2** The structure in words | For a clause with a quantifier, `==>` or `cond`: its connective tree as an indented outline under the code line. The words are a fixed table (for every, there is, when, then, otherwise, and, or, not, at entry, the result) in en-US and zh-CN; every atom stays in Yo. No sentences, and nothing a model wrote | v0.3.3 |
+| **CR-3** Consequences | The degenerate bodies that also satisfy the contract, up to three small inputs with the result the body gave, and one result the contract refuses. Read from the committed results of `yo test --strength` and `--props`; `yo doc` runs nothing | v0.3.3, finishing with step 4 |
+
+A `logic` function keeps its name in the clause and links to its own entry (signature, body, first line of its doc comment); it is not expanded in place. `old(e)` reads "`e` at entry" in the outline and stays `old(e)` in the code line. A named result `(r : T)` reads "the result `r`". Clause text and doc comments are never translated.
 
 #### A1 results (2026-12-09)
 
@@ -210,7 +222,7 @@ ambient = ["alloc"]
 
 ### 3.4 The feedback loop over the syntax (FL)
 
-**Today.** The measured costs are in §2. A resident checker exists (`yo check --watch`, the LSP), but an agent calls one-shot commands and pays the cold cost each time; reuse across processes is deferred behind the env-graph snapshot problem ([`INCREMENTAL_COMPILATION`](../reference/INCREMENTAL_COMPILATION.md)). Diagnostics are coded (about 106 codes), printable as JSON, explained offline, and `yo fix` applies a repair only when it is unique (`src/diagnostics.yo:601`). Nothing reports which behaviours a change altered; an emit diff is run by hand as evidence (REMOVE_MACROS D12). `yo mcp`, `yo gate` and repair tiers are unstarted ([`BEND_LAWS_AND_AGENT_LOOP_LESSONS`](BEND_LAWS_AND_AGENT_LOOP_LESSONS.md), "Toolchain ideas").
+**Today.** The measured costs are in §2. A resident checker exists (`yo check --watch`, the LSP), but an agent calls one-shot commands and pays the cold cost each time; reuse across processes is deferred behind the env-graph snapshot problem ([`INCREMENTAL_COMPILATION`](../reference/INCREMENTAL_COMPILATION.md)). Diagnostics are coded (about 106 codes), printable as JSON, explained offline, and `yo fix` applies a repair only when it is unique (`src/diagnostics.yo:601`). Nothing reports which behaviours a change altered; an emit diff is run by hand as evidence (REMOVE_MACROS D12). `yo mcp`, `yo gate` and repair tiers are unstarted ([`BEND_LAWS_AND_AGENT_LOOP_LESSONS`](../archive/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md), "Toolchain ideas").
 
 | Item | Proposal | Cost | Depends on | Decided by |
 | --- | --- | --- | --- | --- |
@@ -322,13 +334,15 @@ Change them in one docs PR when the maintainer adopts §1. The earliest natural 
 
 Nothing here adds language surface before the v0.2.90 freeze, and no ROADMAP row changes. (D11a, 2026-12-09, does change rows: it edits S2b in v0.2.88 and S6a in v0.2.90, and adds S6c to v0.3.1.) The directions are reordered by evidence: decisions as checks first (cheapest, and today's failure), then the loop, then review, with the grammar last.
 
+**Placed 2026-12-22 ([`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md), [`ROADMAP`](../ROADMAP.md)):** there is no v0.4.x, and the roadmap names the release or the theme of each row of §3. A row that needs a proof in the build (RV-1's counts, RV-3a, SG-3's proved column) waits for PROOF_KERNEL K6. The "When" column below is the order.
+
 | Stage | When | Items | Why then |
 | --- | --- | --- | --- |
 | **A0** Decide | Any time; a docs-only PR | The maintainer rules on §1 and §8. If adopted, §5's wording lands in v0.3.0's docs pass | It changes no code |
 | **A1** Early pieces | v0.2.87–v0.2.90, beside the lanes | DC-1 and DC-3 (a file and a script in `tree-hygiene`); TD-1's run (it uses a released compiler); RV-4's classification and RV-6's audit (reading only) | No compiler change, no golden churn, no lane touched |
 | **A2** Measure | v0.3.1–v0.3.2 | RV-1's counts (its name baseline lands with S6a in v0.2.91, and D11a's default, S6c, in v0.2.94, before the freeze (VERDICTS-112 moved it): DEFAULT_ON_VERIFICATION D14, 2026-12-11), SG-1 (FX6 step 2 is already "after 0.3"), SG-3, FL-4, FL-5, DM-2, DM-3, the evals corpus (BEND B4) | S6a has landed; lane A is on async generators, and these are lanes D and E |
 | **A3** Build | v0.3.x | RV-2 first (v0.3.2), FL-1, FL-3, RV-3a, RV-4 (S, demoted), RV-5, TD-2, SG-2, SG-4, DC-2, DM-4, DM-5 | Each waits for an A2 number |
-| **A4** Claim | v0.4.0 and after | FL-2, RV-3b, TD-3 if its thresholds are met; public sentences about verified code once S6b and G4 hold | v0.4.0's theme is already erase by default |
+| **A4** Claim | 0.3.x, after the agent-loop theme (it read "v0.4.0 and after") | FL-2, RV-3b, TD-3 if its thresholds are met; public sentences about verified code once S6b and G4 hold | Erase by default waits for PROOF_KERNEL K6 |
 
 ## 8. Open questions
 
@@ -355,3 +369,19 @@ Nothing here adds language surface before the v0.2.90 freeze, and no ROADMAP row
 - **Mutants (RV-3).** Equivalent mutants taking more triage than the weak contracts and tests they expose.
 - **The bundles (§6).** An eval arm with `--doc` disabled showing the same pass rate and no attempted calls.
 - **The position itself.** A person who does review Yo code by reading it, in which case "Read by people" is still true; or an incident whose audit needed code outside the spec layer and could not be done from the reports.
+
+## 10. Carried from the Bend study (2026-12-22)
+
+[`BEND_LAWS_AND_AGENT_LOOP_LESSONS`](../archive/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md) was archived on 2026-12-22: B0, B1 and the first slice of B2 landed, B3 became `yo context`, and its Z3 programme (Z1 to Z5) lost its premise when the solver left the product. Its open items, with their state on `origin/develop` `3a4b8df9ab`:
+
+| Id | Item | State today | Rides on, or owner |
+| --- | --- | --- | --- |
+| B4 | An evals corpus with a harness manifest and a public table | Not built as specified: there is no `evals/` directory; four per-feature kits exist (`scripts/eval/surface`, `coroutines`, `generators`, `async-generators`); its `--strict` oracle is gone | the oracle is now the hidden tests of the verification audit's eval design; any model run needs an approved spend |
+| B5 | A repo-shape gate with token caps | In part: the pack's byte cap only (`scripts/check-docs.py`) | none |
+| B6.1 | `par2`, structured fork-join in std | Not built | BORROW_CHECKER_COMPLETENESS P6 (scoped threads) |
+| queue | `yo gate <paths>` | Not built | FL-5 |
+| queue | Repair tiers: unique, candidate, placeholder | Not built (`Repair` has no tier) | FL-4 |
+| queue | `yo mcp` | Not built | UNISON UN19 |
+| queue | `yo test --repro <out.yo>` | Not built | none |
+| queue | `--test-bodies` in `yo check --help` | Not done | none |
+| Z1 | A proof must not flip under machine load | Open until Z3 leaves CI at K4: [`insertion sort flips to unproven`](../../issues/2026-10-25-spec-insertion-sort-flips-to-unproven-under-machine-load.md) | PROOF_KERNEL K4 |
