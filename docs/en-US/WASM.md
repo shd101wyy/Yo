@@ -102,7 +102,7 @@ Here is a complete library that follows them:
 
 wasm_alloc :: (fn(size : usize) -> ?*u8)(
   match(
-    GlobalAllocator.malloc(size),
+    unsafe(GlobalAllocator.malloc(size)),
     .Some(p) => .Some((*u8)(p)),
     .None => .None
   )
@@ -111,7 +111,7 @@ wasm_alloc :: (fn(size : usize) -> ?*u8)(
 wasm_free :: (fn(ptr : ?*u8) -> unit)(
   match(
     ptr,
-    .Some(p) => GlobalAllocator.free(.Some((*void)(p))),
+    .Some(p) => unsafe(GlobalAllocator.free(.Some((*void)(p)))),
     .None => ()
   )
 );
@@ -180,7 +180,7 @@ buffer behind it: use it during the call, and copy it
 /// Count the bytes equal to `needle` in the `input_len` bytes at `input_ptr`.
 count_byte :: (fn(input_ptr : *u8, input_len : usize, needle : u8) -> usize)({
   // A view, not a copy: valid only until the caller frees `input_ptr`.
-  view := str.from_raw_parts(input_ptr, input_len);
+  view := unsafe(str.from_raw_parts(input_ptr, input_len));
   (mut(n) : usize) = usize(0);
   (mut(i) : usize) = usize(0);
   while(i < view.len(), {

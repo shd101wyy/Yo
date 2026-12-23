@@ -868,7 +868,7 @@ A raw pointer (`*T`, `?*T`) is not a reference: its value carries no origin
 and borrows nothing, so a struct holding one is not a holder and may live in
 an `Rc`. The origin of a nominal is the origins of its type arguments —
 `HashMap(K, &T)` stays E0909 above, and `ArrayList(&T)` and `Box(&T)` carry
-`T`'s origins — never a walk through a raw pointee ([MEMORY_SAFETY.md](./MEMORY_SAFETY.md#unsafe-the-per-op-audit-marker)).
+`T`'s origins — never a walk through a raw pointee ([MEMORY_SAFETY.md](./MEMORY_SAFETY.md#unsafe-what-goes-inside)).
 
 ## Element access and iteration
 

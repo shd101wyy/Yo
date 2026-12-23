@@ -171,7 +171,7 @@ float_ptr := (*f32)(ptr); // 将指针转换为 *(f32)
 
 test("Pointer arithmetic", {
   x := 12;
-  p := addr_of(x);
+  p := unsafe(addr_of(x));
 
   // 加法和减法（需要 unsafe — 可能产生越界地址）
   q := unsafe(p.add(2)); // 指针前进 2 个元素

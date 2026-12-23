@@ -1,6 +1,6 @@
-# An `Io` passed beside a `&mut` to a module-level number is refused as if the callee could store it there
+# An `Io` passed beside a `&mut` to a module-level number is reported as stored in it, and the real rule (E0916) is not named
 
-**Severity:** S3: a correct program is rejected. A function that takes a counter and an `Io` cannot be called with a module-level `mut` counter.
+**Severity:** S3: a wrong diagnostic. The program is rejected either way, but the message speaks of a use after free that cannot happen and hides the rule that applies.
 
 - **Status:** fixed in the PR that lands VERDICTS-112 Generation A (v0.2.93).
 - **Found:** 2026-12-23, by `tests/async-await.test.yo` once `pragma(Pragma.AllowUnsafe)` stopped turning the flow rule off in it: the rows that expect "is a mutable module-level binding" got this error first.
@@ -28,6 +28,8 @@ error: Passing 'io' (type 'Io') to a call that can store it through 'g_turns': t
   io
 ```
 
+With the fix it is E0916: `g_turns` is a mutable module-level binding with no run-time borrow flag, so it cannot be lent to a call.
+
 ## Cause
 
 `require_raw_ptr_arguments_outlive_written_places` (`src/evaluator/exprs/assignment.yo`) took every `&mut` argument for a place the callee can store the `Io` in, and never asked whether the place can hold one. An `i32` cannot.
@@ -36,4 +38,4 @@ error: Passing 'io' (type 'Io') to a call that can store it through 'g_turns': t
 
 A place whose type is a number, a `bool` or a `unit` is no destination (`_raw_store_is_primitive_place`). Any other type is still one, a struct of numbers included: the rule goes with Generation B, so it is not made more exact than this.
 
-Test: `tests/raw-pointer-handle-flow.test.yo`, "an Io is passed beside a `&mut` to a module-level number", with the row beside it that a `&mut Option(Io)` is still refused.
+Test: `tests/raw-pointer-handle-flow.test.yo`, "an Io passed beside a `&mut` to a module-level number is no store of the Io", with the row beside it that a `&mut Option(Io)` is still refused by the flow rule.
