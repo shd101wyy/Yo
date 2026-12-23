@@ -5499,8 +5499,10 @@ place_root_require_writable :: (fn(root : &Option(Variable), tok : &Token, how :
 /// storage through a `ref` handle (a `ref` object, today's collections, a
 /// dereference), or is such a handle itself and `handle_ok` (a `&mut self`
 /// call or `&mut` lend of the handle writes what it points to, not the
-/// binding). A module-level root is judged by the globals step at its own
-/// sites, and a compile-time root holds no runtime storage to lend.
+/// binding). A module-level run-time root is judged by the globals step at its
+/// own sites. A `::` constant or a `comptime` parameter is an immutable
+/// binding like any other: a lend of it is one static object (VERDICTS-74),
+/// which a write would change for every reader.
 /// `lent_by_marker`: the place is lent by a written `&mut`
 /// (`reject_write_through_shared_reference_field`).
 place_require_mut :: (fn(place : &AstExpr, tok : &Token, how : &String, handle_ok : bool, lent_by_marker : bool, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))({
@@ -5511,7 +5513,7 @@ place_require_mut :: (fn(place : &AstExpr, tok : &Token, how : &String, handle_o
     return(.Ok(()));
   });
   rv := match(root, .Some(v) => Rc.clone(v), .None => return(.Ok(())));
-  if(rv.*.is_module_level() || (handle_ok && rv.*.is_compile_time_only()), {
+  if(rv.*.is_module_level() && !rv.*.is_compile_time_only(), {
     return(.Ok(()));
   });
   if(handle_ok, {
@@ -11487,19 +11489,30 @@ projection_body_mismatch_message :: (fn(result_ty : &TypeValue, is_mut : bool, b
 /// origin and its value borrows what the call lends
 /// (issues/fixed/2026-12-22-a-str-projection-in-an-untyped-literal-loses-its-borrow.md).
 /// Any other unsized place (`r.*`, `s(a .. b)`) is E0619, as in a `:=`.
-/// `position` names the component in that error.
+/// `position` names the component in that error. `true` when the component is
+/// a call's reference, which the literal holds as it holds a lend: no owner
+/// gives a value up to it (`transfer_value_into`).
 settle_literal_component :: (
   fn(
     e : &AstExpr,
     position : &str,
     ctx : &EvalContext,
     ensures(r.is_err() || match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)), .Some(i) => type_is_sized(&i.ty()), .None => true))
-  ) -> (r : Result(unit, AnyError))
+  ) -> (r : Result(bool, AnyError))
 )({
-  info := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)), .Some(i) => i, .None => return(.Ok(())));
+  info := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)), .Some(i) => i, .None => return(.Ok(false)));
   place_ty := Rc.clone(info.ty());
   if(type_is_sized(&place_ty), {
-    return(.Ok(()));
+    // A call read as the `&U` it returns, at an element of that type
+    // (`(t : Tuple(&Foo, usize)) = (first(x), n)`), is the place it refers to
+    // in C: the element takes that place's address, as a parameter does
+    // (issues/fixed/2026-12-22-a-call-result-reference-in-a-tuple-is-emitted-as-its-referent.md).
+    if(t_slot_is_borrow(&place_ty) && ast_expr_is_fn_call(e) && is_reference_read(ast_expr_id(e)), {
+      expr_info_set_converted_runtime_type(&info, &Option(TypeValue).Some(place_ty));
+      expr_info_table_set(&ctx.expr_info_table, ast_expr_id(e), &info);
+      return(.Ok(true));
+    });
+    return(.Ok(false));
   });
   match(
     projection_call_mode_of(e, ctx),
@@ -11508,7 +11521,7 @@ settle_literal_component :: (
       info.set_ty(t_reference(&place_ty, lc_mut));
       info.set_value(Option(EvalValue).None);
       expr_info_table_set(&ctx.expr_info_table, ast_expr_id(e), &info);
-      .Ok(())
+      .Ok(true)
     },
     .None => .Err(dyn(Box.new(unsized_by_value_error(&place_ty, &String.from(position), &Option(String).None, ast_expr_token(e)))))
   )

@@ -2,7 +2,7 @@
 
 **Severity:** S1 — `t := (s.as_str(), clear(&mut s)); println(&t.0);` passes `yo check` and reads freed memory.
 
-**Found:** 2026-12-23, by lane `v93-ref-reads`, while reading for `issues/2026-12-22-a-call-result-reference-in-a-tuple-is-emitted-as-its-referent.md`. Reproduces with v0.2.91.
+**Found:** 2026-12-23, by lane `v93-ref-reads`, while reading for `issues/fixed/2026-12-22-a-call-result-reference-in-a-tuple-is-emitted-as-its-referent.md`. Reproduces with v0.2.91.
 
 **Fixed:** 2026-12-23.
 

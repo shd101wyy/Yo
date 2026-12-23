@@ -689,6 +689,10 @@ local, lend the local and write it back. A local reference to a module-level
 place may not be live across a call, and a reference through a module-level
 place or a reference cell may not be live across an `await`.
 
+A `::` constant or a `comptime` parameter lent with `&` (`f(&C)`, `.Some(&C)`)
+is an object that lives for the whole program, so the reference can be returned
+or stored anywhere. `f(&mut C)` is E0917.
+
 ## Returning and storing references: origins
 
 An **origin** is the set of places a reference may point into. Every
@@ -829,10 +833,13 @@ impl(
   Iterator(
     Item : &(i32, p),
     next : (fn(self : &mut Self) -> Option(&(i32, p)))(
-      cond(self.done => .None, true => {
-        self.done = true;
-        .Some(self.first)
-      })
+      cond(
+        self.done => .None,
+        true => {
+          self.done = true;
+          .Some(self.first)
+        }
+      )
     )
   )
 );
@@ -1307,14 +1314,13 @@ See [THREAD_SAFETY.md](./THREAD_SAFETY.md) and
 ## Known limits
 
 The checker is conservative in a few places: it rejects some programs that
-are safe. Each is an open issue:
+are safe:
 
 - A re-point through a `match` binding keeps the binding and the cursor
   exclusive longer than needed: use the binding before the re-point, or put
-  the arm that writes it before the arm that re-points
-  (`issues/2026-11-21-a-re-point-through-a-match-binding-keeps-the-binding-and-the-cursor-exclusive-longer-than-needed.md`).
+  the arm that writes it before the arm that re-points.
 - A local reference to an immutable module-level binding is rejected across a
-  call (`issues/2026-11-11-decision-18-rule-3-rejects-a-call-while-a-local-borrows-an-unmarked-module-level-binding.md`).
+  call.
 
 The checker also has known holes: safe programs it accepts that misuse
 memory. They are compiler bugs, tracked as open issues with the highest

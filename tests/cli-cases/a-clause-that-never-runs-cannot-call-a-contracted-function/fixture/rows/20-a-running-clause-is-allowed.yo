@@ -1,0 +1,29 @@
+// These run, so each call is made and its own contract checked: a clause of
+// another function, a method, an `assert`, a generic, a generator's step.
+{ assert } :: import("std/assert");
+is_small :: (fn(x : i32, ensures(!r || (x < i32(10)))) -> (r : bool))(x < i32(10));
+next :: (fn(x : i32, requires(is_small(x)), ensures(is_small(r) || (r == i32(10)))) -> (r : i32))(x + i32(1));
+Cell :: struct(v : i32);
+impl(
+  Cell,
+  get : (fn(self : &Self, ensures(r == self.v)) -> (r : i32))(self.v)
+);
+make :: (fn(v : i32, ensures(r.get() == v)) -> (r : Cell))(Cell(v : v));
+checked :: (fn(x : i32) -> i32)({
+  assert(is_small(x), "small");
+  x
+});
+same :: (fn(generic(T : Type), x : T, n : i32, where(T <: Copy), ensures(is_small(n) || (n >= i32(10)))) -> (r : T))(x);
+steps :: (fn(n : i32, ensures(yields(g, v => is_small(v)))) -> (g : Impl(Iterator(Item := i32))))(
+  gen({ n }() => {
+    yield(n);
+  })
+);
+main :: (fn() -> unit)({
+  _ := next(i32(1));
+  _ := make(i32(1));
+  _ := checked(i32(1));
+  _ := same(i32(1), i32(2));
+  for(steps(i32(3)), _ => ());
+});
+export(main);

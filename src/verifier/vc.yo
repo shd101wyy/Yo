@@ -85,7 +85,8 @@ pragma(Pragma.AllowUnsafe);
   specialized_base_of,
   VerifyTask,
   _is_contract_assert_call,
-  requires_is_runtime_checkable
+  requires_is_runtime_checkable,
+  is_contracted_clause_call
 } :: import("../evaluator/builtins/contracts.yo");
 { trait_member_is_observer } :: import("../evaluator/values/type-trait-methods.yo");
 { resolve_assoc_type_for_target } :: import("../evaluator/trait-checking.yo");
@@ -10257,6 +10258,13 @@ _callee_call_term :: (
   });
   if(ast_expr_is_fn_call_of(e, BF_YO_CORO_RESUME, Option(usize).None), {
     _fail_subset(ctx, String.from("a coroutine's `resume`, an opaque step"), e);
+    return(Option(VcTerm).None);
+  });
+  // A clause asserted at run time may call a function that has a contract.
+  // The call is not shown to return, so nothing is proved from the callee's
+  // `ensures` there: the clause keeps its assert (SPEC_AND_PROOF.md §4.2).
+  if(is_contracted_clause_call(e), {
+    _fail_subset(ctx, String.from("a clause that calls a function with a contract (it is asserted at run time, and no proof shows that the call returns)"), e);
     return(Option(VcTerm).None);
   });
   // The callee's FuncVal rides the callee atom's ExprInfo.
