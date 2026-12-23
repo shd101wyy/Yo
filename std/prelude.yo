@@ -10418,13 +10418,13 @@ impl(
   /// The allocator the cell belongs to: the one `Rc.new` placed it in, or
   /// `.None` for the global allocator. Spelled `Rc.allocator(h)`: a payload
   /// with its own `allocator` is reached through the handle as `h.*`.
-  allocator : (fn(self : &Self, ensures(r.is_some() == __yo_rc_owner_vtable((*void)(unsafe(unsafe.cast(self, *T)))).is_some())) -> (r : Option(Allocator)))({
+  allocator : (fn(self : &Self, ensures(r.is_some() == unsafe(__yo_rc_owner_vtable((*void)(unsafe(unsafe.cast(self, *T))))).is_some())) -> (r : Option(Allocator)))({
     // SAFETY: an `Rc` handle is the address of its live cell, whose owner
     // record never changes after construction.
     cell := (*void)(unsafe(unsafe.cast(self, *T)));
     match(
-      __yo_rc_owner_vtable(cell),
-      .Some(v) => .Some(Allocator(ctx : __yo_rc_owner_ctx(cell), vtable : (*AllocatorVTable)(v))),
+      unsafe(__yo_rc_owner_vtable(cell)),
+      .Some(v) => .Some(Allocator(ctx : unsafe(__yo_rc_owner_ctx(cell)), vtable : (*AllocatorVTable)(v))),
       .None => .None
     )
   }),
@@ -10458,7 +10458,7 @@ impl(
     cell := unsafe(unsafe.cast(self, *T));
     owner := Rc.allocator(self);
     cond(
-      (__yo_rc_weak_strong_count((*void)(cell)) != usize(1)) => {
+      (unsafe(__yo_rc_weak_strong_count((*void)(cell))) != usize(1)) => {
         self.* = Rc.new(unsafe(self._cell.*).clone(), alloc : owner);
       },
       (unsafe(__yo_rc_weak_weak_count((*void)(cell))) != usize(0)) => {
@@ -11350,13 +11350,13 @@ impl(
   /// The allocator the cell belongs to: the one `Arc.new` placed it in, or
   /// `.None` for the global allocator. Spelled `Arc.allocator(h)`: a payload
   /// with its own `allocator` is reached through the handle as `h.*`.
-  allocator : (fn(self : &Self, ensures(r.is_some() == __yo_rc_owner_vtable((*void)(unsafe(unsafe.cast(self, *T)))).is_some())) -> (r : Option(Allocator)))({
+  allocator : (fn(self : &Self, ensures(r.is_some() == unsafe(__yo_rc_owner_vtable((*void)(unsafe(unsafe.cast(self, *T))))).is_some())) -> (r : Option(Allocator)))({
     // SAFETY: an `Arc` handle is the address of its live cell, whose owner
     // record never changes after construction.
     cell := (*void)(unsafe(unsafe.cast(self, *T)));
     match(
-      __yo_rc_owner_vtable(cell),
-      .Some(v) => .Some(Allocator(ctx : __yo_rc_owner_ctx(cell), vtable : (*AllocatorVTable)(v))),
+      unsafe(__yo_rc_owner_vtable(cell)),
+      .Some(v) => .Some(Allocator(ctx : unsafe(__yo_rc_owner_ctx(cell)), vtable : (*AllocatorVTable)(v))),
       .None => .None
     )
   }),
@@ -11394,8 +11394,8 @@ impl(
             // upgrades: the payload moves out bitwise, the cell goes to the
             // `ArcWeak` handles as dead without dropping it, and the handle's
             // slot, cleared by the release, takes the fresh cell.
-            payload := __yo_ptr_read(unsafe(addr_of(self._cell.*)));
-            __yo_arc_release_locked((*void)(addr_of(self.*)));
+            payload := unsafe(__yo_ptr_read(unsafe(addr_of(self._cell.*))));
+            unsafe(__yo_arc_release_locked((*void)(addr_of(self.*))));
             self.* = Arc.new(payload, alloc : owner);
           }
         );

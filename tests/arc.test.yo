@@ -518,11 +518,11 @@ _is_allocator :: (fn(got : Option(Allocator), want : &Allocator) -> bool)(
 );
 test("Arc.make_mut places its fresh cell with the old cell's allocator, on both paths", {
   counts := _counts();
-  heap := _counting(addr_of(counts));
+  heap := unsafe(_counting(addr_of(counts)));
   // Another Arc shares the cell: a clone.
   mut(a) := Arc.new(i32(1), alloc : .Some(heap));
   b := Arc.clone(a);
-  Arc.make_mut(&mut a) = i32(2);
+  unsafe(Arc.make_mut(&mut a)) = i32(2);
   assert((a.* == i32(2)) && (b.* == i32(1)), "the write landed in a cell of its own");
   assert(_is_allocator(Arc.allocator(&a), &heap), "the clone's cell is in the same allocator");
   assert(counts.live == usize(2), "two placed cells");
@@ -532,7 +532,7 @@ test("Arc.make_mut places its fresh cell with the old cell's allocator, on both 
   // Only an ArcWeak shares the cell: a move.
   mut(c) := Arc.new(i32(3), alloc : .Some(heap));
   w := Arc.downgrade(&c);
-  Arc.make_mut(&mut c) = i32(4);
+  unsafe(Arc.make_mut(&mut c)) = i32(4);
   assert(_is_allocator(Arc.allocator(&c), &heap), "the moved payload's cell is in the same allocator");
   assert(counts.live == usize(2), "the old cell, held by the weak handle, and the fresh one");
   consume(w);
@@ -543,10 +543,10 @@ test("Arc.make_mut keeps a global cell on the global allocator", {
   mut(a) := Arc.new(i32(1));
   assert(Arc.allocator(&a).is_none(), "a global cell records no allocator");
   b := Arc.clone(a);
-  Arc.make_mut(&mut a) = i32(2);
+  unsafe(Arc.make_mut(&mut a)) = i32(2);
   assert(Arc.allocator(&a).is_none() && Arc.allocator(&b).is_none(), "nor does the clone's cell");
   w := Arc.downgrade(&a);
-  Arc.make_mut(&mut a) = i32(3);
+  unsafe(Arc.make_mut(&mut a)) = i32(3);
   assert(Arc.allocator(&a).is_none() && w.upgrade().is_none(), "nor does the moved payload's cell");
 });
 // The issue's stress loop
