@@ -58,8 +58,8 @@
 //! - P-1: `.Some(x)` is a constructor head. P-2: `X(T, …)(…)` is one. P-3:
 //!   `(*void)(x)` and `(?*T)(x)` are casts. P-4: the scalar type names are
 //!   read-only heads. P-5: `..`, `..=`, `<<`, `>>`, `<:` are read-only and
-//!   `:`, `->` are forms. P-6: a call of a rooted head, of a field label or
-//!   of an undeclared member name is an index read. P-7: a call of the
+//!   `:`, `->` are forms. P-6: a call of a rooted head, of a field label, of
+//!   a dereferenced place or of an undeclared member name is an index read. P-7: a call of the
 //!   member's other parameters is exempt. P-8: the three reviewed head lists
 //!   (read-only, form, runtime-header).
 //! - V-1: reviewed local helpers (`_census_local_helpers`). V-2: reviewed
@@ -1176,7 +1176,9 @@ _census_certified_exempts :: (fn(mn : &String, recv : &AstExpr, rooted : &ArrayL
 ///   stripped.
 /// - P-6: a call of a field label of the judged nominal, or of a name no std
 ///   member declares (`self._entries(mid)`), is an index read: a call of
-///   `index` on the called place.
+///   `index` on the called place. So is a call of a dereferenced place
+///   (`(self.*.*)(r)`): its member text `*` is the deref, not the operator
+///   method of that name.
 /// - Otherwise the receiver is the dot's left side. A certified name exempts
 ///   (subject to S-4); else the call writes when the receiver is `self`'s
 ///   storage (`_census_receiver_writes_self`).
@@ -1206,7 +1208,7 @@ _census_method_writes :: (fn(e : &AstExpr, rooted : &ArrayList(String), names : 
             },
             .None => false
           ),
-          (member.labels.contains(&mn) || !names.declared.contains(&mn)) => cond(
+          ((mn == "*") || member.labels.contains(&mn) || !names.declared.contains(&mn)) => cond(
             names.certified.contains(&String.from("index")) => false,
             true => _census_receiver_writes_self(mw_func, rooted)
           ),
@@ -2576,6 +2578,7 @@ _pt_pin :: (fn(body : AstExpr, certified : &ArrayList(String), own_name : &Strin
   names.declared.insert(String.from("_set"));
   names.declared.insert(String.from("hash"));
   names.declared.insert(String.from("finish"));
+  names.declared.insert(String.from("*"));
   mut(params) := ArrayList(String).new();
   params.push(String.from("self"));
   member := _CensusMember(own_name : own_name.clone(), params : params, labels : ArrayList(String).new(), owner : String.from(""));
@@ -2624,6 +2627,15 @@ test("the census reader certificate pins", {
   _pt_pin(d2_reads, &empty_names, &String.from("unwrap"), true, String.from("a checked clause that reads self is writer-free"), &mut failed);
   d2_writes := clause_check(_pt_infix(&String.from("="), _pt_dot(_pt_ident(&String.from("self")), &String.from("_v")), _pt_ident(&String.from("v"))));
   _pt_pin(d2_writes, &empty_names, &String.from("unwrap"), false, String.from("a write inside a checked clause is a write"), &mut failed);
+  // (d3) P-6: a call of a dereferenced place is a call of `index`, though
+  // the operator trait declares a member named `*`: `(self.*.*)(r)`
+  mut(index_names) := ArrayList(String).new();
+  index_names.push(String.from("index"));
+  mut(d3_args) := ArrayList(AstExpr).new();
+  d3_args.push(_pt_ident(&String.from("r")));
+  d3 := _pt_method(_pt_dot(_pt_ident(&String.from("self")), &String.from("*")), &String.from("*"), d3_args);
+  _pt_pin(d3.clone(), &index_names, &String.from("iter"), true, String.from("an index of a dereferenced place is a read where index is certified"), &mut failed);
+  _pt_pin(d3, &empty_names, &String.from("iter"), false, String.from("an index of a dereferenced place is a write where index is not certified"), &mut failed);
   // (e) W1: an assignment of a rooted compound place is a write
   e := _pt_infix(&String.from("="), _pt_dot(_pt_ident(&String.from("self")), &String.from("_v")), _pt_ident(&String.from("v")));
   _pt_pin(e, &empty_names, &String.from("set"), false, String.from("an assignment of self._v is a write"), &mut failed);
