@@ -3,9 +3,10 @@
 //! `kinds.yo`, and the counts of what was lowered, skipped and not lowered
 //! (plans/backlog/LOAN_FACTS_PASS.md §2, plans/backlog/LOWERED_IR.md §14.4).
 //!
-//! **The knob.** `YO_YIR=loans|all|dump|dump:<name>`, read once.
+//! **The knob.** `YO_YIR=loans|all|dump|dump:<name>|survey`, read once.
 //! `YO_BORROW_FACTS` implies `loans`. With neither set nothing here runs:
-//! the hook is one test of `yir_on()`.
+//! the hook is one test of `yir_on()`. `survey` is `all` with every fault
+//! printed and its body counted "refused" instead of ending the process.
 //!
 //! **The dispatch** (`lower_node`) asks of a node, in this order, which is
 //! the order of `generate_func_call` (src/codegen/exprs/generation.yo):
@@ -38,12 +39,12 @@
 { ExprInfoTable, expr_info_table_get, expr_info_lowered_to, expr_info_capture_field_inits, lookup_lowering, has_any_control_flow, scope_variables } :: import("../../expr-info.yo");
 { is_unknown_val, is_func_val, is_struct_val, is_enum_val } :: import("../../value.yo");
 { t_slot_is_borrow, fn_result_slot } :: import("../../types/definitions.yo");
-{ is_unit_type, is_function_type } :: import("../../types/guards.yo");
+{ is_unit_type, is_function_type, is_function_type_and_returns_comptime_value } :: import("../../types/guards.yo");
 { type_carries_origin } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
 { EvalContext, current_forcing_def } :: import("../context.yo");
 { is_io_async_call, is_io_await_call, is_join_handle_await_call, is_scoped_join_handle_await_call } :: import("../async/await-analysis.yo");
-{ Body, BodyKind, LocalKind, Phase, Reason, body_key, token_position } :: import("../../yir/body.yo");
+{ Body, BodyKind, LocalKind, Phase, body_key, token_position } :: import("../../yir/body.yo");
 { validate, report_v8, rule_name } :: import("../../yir/validate.yo");
 { dump_body } :: import("../../yir/dump.yo");
 { YirKind, StmtForm, ConstForm, yir_kind_of_head } :: import("./kinds.yo");
@@ -96,6 +97,10 @@ _dump_at_start :: (fn(ensures(dump.is_none() || debug_knob(`YO_YIR`).is_some()))
 /// lends no mutable module-level binding.
 (mut(g_level) : u8) = _level_at_start();
 (g_dump : Option(String)) = _dump_at_start();
+/// `YO_YIR=survey`: every body is lowered, and a fault is printed and its
+/// body counted "refused" instead of ending the process. It is how the
+/// ledger of a whole tree is read in one run; a gate runs `all`.
+(g_survey : bool) = match(debug_knob(`YO_YIR`), .Some(v) => (v == "survey"), .None => false);
 /// Whether lowered bodies are kept for `yir_take_bodies`.
 (mut(g_keep) : bool) = false;
 (mut(g_registered) : bool) = false;
@@ -305,7 +310,8 @@ _route :: (fn(lx : &mut Lower, node : &AstExpr, kind : YirKind, want : Want, req
     ),
     .Ref(form) => match(form, .Shared => lower_ref(lx, node, form, want), .Exclusive => lower_ref(lx, node, form, want), .ResumeArgument => lower_suspend(lx, node, reach, want)),
     .AddrOf(_) => lower_builtin(lx, node, reach, want),
-    .Aggregate(_) => lower_aggregate(lx, node, reach, want),
+    // A `->` literal captures nothing: it is a function value (`roots`).
+    .Aggregate(_) => if(head_of(node) == "->", lower_root_operand(lx, node, reach, want), lower_aggregate(lx, node, reach, want)),
     .Prim(_, _) => lower_builtin(lx, node, reach, want),
     .Len => lower_builtin(lx, node, reach, want),
     .Cast(cast) => match(cast, .DynErase => lower_aggregate(lx, node, reach, want), .DynUpcast => lower_aggregate(lx, node, reach, want), .DynDowncast => lower_aggregate(lx, node, reach, want), _ => lower_builtin(lx, node, reach, want)),
@@ -505,7 +511,8 @@ _build :: (
   try(lower_into(&mut lx, dest, &root));
   try(scope_end_drops(&mut lx, &root));
   lx.leave_scopes(usize(0));
-  at_end := lx.synth_prov(&root, Reason.DropScope);
+  // The body's own `return` is the root's: no reason stands for it.
+  at_end := lx.node_prov(&root);
   _s := lx.ret(at_end);
   literals := lx.literals.clone();
   events := lx.events.clone();
@@ -553,12 +560,16 @@ _holds_a_loan :: (fn(body : &Body, ensures(!holds || (body.locals.len() > usize(
 /// A fault of the builder or a violation of a validator rule in the body
 /// rooted at `root`: one line that names the rule, the body's key, what was
 /// met and where. It ends the process, unless a test keeps bodies
-/// (`yir_keep_bodies`): then the line is kept for `yir_take_faults`.
-_fault :: (fn(rule : &String, root : &AstExpr, what : &String, at : &String, ensures(g_keep)) -> unit)({
+/// (`yir_keep_bodies`): then the line is kept for `yir_take_faults`. Under
+/// `YO_YIR=survey` it is printed and the run goes on.
+_fault :: (fn(rule : &String, root : &AstExpr, what : &String, at : &String, ensures(g_keep || g_survey)) -> unit)({
   line := `[yir] fault ${rule}: body ${body_key(root)}: ${what} at ${at}`;
   if(!g_keep, {
     eprintln(&line);
-    __yo_panic("the YIR builder met what the evaluator's records do not explain");
+    if(!g_survey, {
+      __yo_panic("the YIR builder met what the evaluator's records do not explain");
+    });
+    return(());
   });
   g_faults.with_mut({ line }(faults) => faults.push(line));
   g_faults_n = (g_faults_n + usize(1));
@@ -575,7 +586,7 @@ _lines_clone :: (fn(lines : &ArrayList(String), ensures(copy.len() == lines.len(
 /// each violation is a fault that names its rule and its statement. Then
 /// rule V8's report, counted by class (`V8 leak`, …) and not enforced yet.
 /// Returns whether the body broke no enforced rule.
-_validated :: (fn(body : &Body, root : &AstExpr, ensures(ok || g_keep)) -> (ok : bool))({
+_validated :: (fn(body : &Body, root : &AstExpr, ensures(ok || g_keep || g_survey)) -> (ok : bool))({
   violations := validate(body, Phase.Built);
   (mut(i) : usize) = usize(0);
   while(i < violations.len(), i = (i + usize(1)), {
@@ -697,7 +708,8 @@ _body_name :: (fn(root : &AstExpr, ensures(name.len() > usize(0))) -> (name : St
 /// are still held. Lowers it unless it is one of the skips of
 /// LOAN_FACTS_PASS §2, each counted under its reason:
 ///
-/// - "skipped: compile-time execution" (`ctx.ctfe_depth > 0`);
+/// - "skipped: compile-time execution" (`ctx.ctfe_depth > 0`, or the body
+///   of a function whose declared result is `comptime(…)`);
 /// - "skipped: literal" (a closure's or an `io.async` block's body: it is
 ///   lowered when the walk of the enclosing body reaches the literal, since
 ///   its capture record has no type before);
@@ -722,11 +734,20 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
   // A body's context always has the map; it holds a name once the body
   // read a variable of an enclosing body.
   captures_something := match(&ctx.captured_variables, .Some(captured) => (captured.len() > usize(0)), .None => false);
-  if((kind == BodyKind.Async) || captures_something, {
+  // A `=>` literal's function has a `closure_` id (`stable_func_id` in
+  // values/anonymous-function.yo), whether or not it captures anything.
+  is_closure := match(fb.func_value.clone(), .Some(Rc(.FuncVal(data, _))) => data.*.func_id.starts_with("closure_"), _ => false);
+  if((kind == BodyKind.Async) || is_closure || captures_something, {
     _count(String.from("skipped: literal"));
     return(());
   });
   fn_ty := match(&fb.func_type, .Some(t) => Rc.clone(t), .None => match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(root)), .Some(i) => i.ty(), .None => return(())));
+  // A function whose declared result is `comptime(…)` (a type constructor)
+  // runs at compile time alone: it has no run-time form.
+  if(is_function_type_and_returns_comptime_value(&fn_ty), {
+    _count(String.from("skipped: compile-time execution"));
+    return(());
+  });
   instance := match(&ctx.currently_specializing_function, .Some(sf) => `${sf.impl_bindings_sig} ${type_to_string(&fn_ty)}`, .None => String.new());
   spec := BodySpec(
     root : Rc.clone(root.*),
