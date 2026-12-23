@@ -2,6 +2,8 @@
 
 > **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** One status: backlog and unscheduled; the "Status: ACTIVE" line below is old. Since the 2026-12-16 note one piece landed: CP1b's per-compiler LTO flag (#2577); the reason for `-fno-strict-aliasing` is still unrecorded. CP2g (erase proved std contracts in every build) and CP2a's Phase 3 need proofs in the build, so both wait for PROOF_KERNEL K6. Not built: CP0, CP1a, CP1c, CP2b, CP2f, CP2h, CP3a, CP3b. Text about the cycle collector (§0 cause 3, CP2e, CP0's counters) is history, and `mut(x) : T` is `x : &mut T`.
 >
+> **Amended 2026-12-23 ([`LOWERED_IR.md`](LOWERED_IR.md) §9.4):** CP2f is a pass over the lowered form's `check` statements and its control-flow graph, so it follows that plan's L7 (the C emitter prints the form; v0.2.98 and v0.2.99 since that plan's §14). CP0, the counters, does not wait.
+>
 > **Placed 2026-12-22 ([`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** CP0 and then CP2f are one of the ordered themes of the 0.3.x series in [`ROADMAP`](../ROADMAP.md) ("Fast programs"), with no release number.
 
 > **Trued 2026-12-16:** VBD closed in v0.2.82 and still no CP item has landed (no commit since 2026-10-10 names one). Unscheduled: [`POST_VBD_PLAN`](POST_VBD_PLAN.md) lane C, with no release in the roadmap.

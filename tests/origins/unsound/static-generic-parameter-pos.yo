@@ -1,0 +1,30 @@
+// expect: accept
+// A generic body over `T := &(str, static)` stores what its parameters hold in
+// a tuple, an enum, a typed local and an `&mut` parameter.
+{ ArrayList } :: import("std/collections/array-list");
+_pair :: (fn(generic(T : Type, p : Origin), x : &(T, p), n : i32) -> Tuple(&(T, p), i32))((x, n));
+_some :: (fn(generic(T : Type, p : Origin), x : &(T, p), n : i32) -> Option(&(T, p)))(if(n == i32(1), .Some(x), .None));
+_typed :: (fn(generic(T : Type, p : Origin), x : &(T, p), n : i32) -> Tuple(&(T, p), i32))({
+  (t : Tuple(&(T, p), i32)) = (x, n);
+  t
+});
+_first :: (fn(generic(T : Type, p : Origin), xs : &(ArrayList(T), p)) -> Tuple(&(T, p), usize))((xs.index(usize(0)), xs.len()));
+_put :: (fn(generic(T : Type, p : Origin), x : &(T, p), out : &mut Option(&(T, p))) -> unit)({
+  out.* = .Some(x);
+});
+main :: (fn() -> unit)({
+  (g : &(str, static)) = "abc";
+  (mut(l) : ArrayList(&(str, static))) = ArrayList(&(str, static)).new();
+  l.push(g);
+  a := _pair(&g, i32(1)).0.*.*.len();
+  b := match(_some(&g, i32(1)), .Some(t) => t.*.*.len(), .None => usize(0));
+  c := _typed(&g, i32(1)).0.*.*.len();
+  d := _first(&l).0.*.*.len();
+  (mut(o) : Option(& &(str, static))) = .None;
+  _put(&g, &mut o);
+  e := match(o, .Some(t) => t.*.*.len(), .None => usize(0));
+  if((a + b + (c + d) + e) != usize(15), {
+    __yo_panic("length");
+  });
+});
+export(main);

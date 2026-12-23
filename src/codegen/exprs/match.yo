@@ -33,7 +33,7 @@
 { Token } :: import("../../token.yo");
 { generate_deferred_drop_expressions, has_pending_emittable_drop } :: import("./drop-dup.yo");
 { is_temp_variable_name } :: import("../../utils.yo");
-{ _store_temp_var_to_state_machine_if_needed, _sm_lent_temp_slot } :: import("./other-fn-call.yo");
+{ _store_temp_var_to_state_machine_if_needed, _sm_lent_temp_slot, _lent_constant_address } :: import("./other-fn-call.yo");
 { _flush_stmt_lent_temp_drops } :: import("./begin.yo");
 { sm_local_field_name, sm_move_flag_of } :: import("../async/state-machine-naming.yo");
 { concat_pending_drops, declare_c_var_name, get_type_string, pointer_c_type_string, fresh_local_name, type_key, sanitize_for_c_identifier, c_field_name, c_variant_member_name, can_optimize_as_nullable_pointer, can_optimize_as_simple_enum, get_enum_variant_c_name, pattern_param_is_literal, pattern_literal_arm_guards, arm_variant_name, arm_params, nullable_arm_selects_payload, nullable_arm_payload_binder, get_runtime_struct_fields, note_line_position, get_variable_name_for_codegen_at, box_payload_place_code, unsized_place_fat_code } :: import("../utils/index.yo");
@@ -128,7 +128,9 @@ _emit_pattern_binding_decl :: (
 /// does.
 _emit_place_binding_decl :: (fn(context : &mut FunctionGenerationContext, indent : &String, bind : &String, ty : &TypeValue, path : &String) -> unit)({
   pstr := get_type_string(t_ptr(ty), &mut context.base);
-  addr := `&(${path})`;
+  // `path` can go through a `const T*` (a reference value, `match(&k.*, …)`):
+  // a `&` binding is read-only in the checker, not in C.
+  addr := `((${pstr})&(${path}))`;
   if(addr.contains(bind.clone()), {
     tmp := `__yo_pat_${bind}`;
     context.base.emitter.emit_string_line(`${indent}${pstr.clone()} ${tmp.clone()} = ${addr};`);
@@ -2593,7 +2595,11 @@ _generate_match_expression_body :: (fn(expr : &AstExpr, indent : &String, contex
   if(hold_subject, {
     context.held_drop_carriers.insert(subject_id);
   });
-  (matched_value_code : String) = _call_generate_expr(&subject, indent.clone(), context);
+  match_mode := lookup_match_mode(ast_expr_id(expr));
+  // The bindings of `match(&C, …)` point into the constant's static object
+  // (`_lent_constant_address`), not into a literal that ends with the block.
+  constant_subject := if(match_mode_binds_refs(match_mode), _lent_constant_address(&subject, context), Option(String).None);
+  (matched_value_code : String) = match(constant_subject, .Some(ca) => `(*${ca})`, .None => _call_generate_expr(&subject, indent.clone(), context));
   if(hold_subject, {
     context.held_drop_carriers.remove(&subject_id);
   });
@@ -2617,7 +2623,6 @@ _generate_match_expression_body :: (fn(expr : &AstExpr, indent : &String, contex
   // A `&` match over a place binds references into it the same way
   // (decision 43): a copy would be what its bindings point at, and a
   // reference an arm yields would dangle once the copy dies.
-  match_mode := lookup_match_mode(ast_expr_id(expr));
   binds_in_place := ((match_mode == MATCH_MODE_MUT) || (match_mode == MATCH_MODE_REF));
   (subject_is_own_temp : bool) = false;
   match(

@@ -54,6 +54,16 @@ is E0947, because nothing would check it. The Yo function that calls the
 declaration inside `unsafe(...)` states the contract, and its `ensures` is
 asserted at every return.
 
+A function type is no better a place for one. Any function with the signature
+is a value of the type, so nothing would check a clause on the type of a
+parameter, a local, a field or an alias, or on `Fn(...)`: it is E0947 too.
+State the clause on the function that is passed, or assert it where the value
+is called:
+
+```yo
+apply :: (fn(f : (fn(d : i32) -> i32), n : i32, ensures(r > n)) -> (r : i32))(f(n));
+```
+
 What a call may change besides its result is its **frame**, and the frame
 of a call is its `&mut` arguments: every other value the caller owns or
 borrows keeps what it was before the call, because a value has one owner, so
@@ -96,13 +106,18 @@ onto the method value like declared ones, spelled with the method's own
 parameter names and return label (the trait's i-th parameter is the method's
 i-th). The method's body asserts them at run time like declared ones, on
 entry and on every return, so a call through the trait, a `Dyn` or a generic
-bound checks them too. A
-method written as a closure literal and a trait's `?=` default inherit the
-same way. A named function bound to the member does not inherit: as
+bound checks them too. A method written as an arrow function
+(`(self, i) -> i`) and a trait's `?=` default inherit the same way, and so do the per-step clauses (`yields`,
+`accepts`, `completes`), which run at the steps of the `gen` or `coro`
+expression the method ends in. A named function bound to the member does not inherit: as
 `get_impl` above, it declares the contract itself, and the variance
 obligations check that contract against the trait's. Binding a named
 function that declares none is an error (E0633), because nothing would check
 the member's contract.
+A method that states a clause inherits none. When it states a `requires` and
+leaves out what the trait promises, an `ensures` or a per-step clause, that is
+E0633 too: state the promise as well, or state nothing and inherit the whole
+contract.
 The impl's predicates must use the trait's parameter and label spellings; a
 mismatch is an unbound name. Nothing compares the two contracts at run time,
 so the variance obligations are counted `unchecked`; an impl that strengthens
@@ -508,7 +523,8 @@ larger expression (`ensures(A && yields(...))`; write `ensures(A, yields(...))`)
 one that cannot run (a `forall`, `exists` or `logic` call; in a module
 `check`, `compile` or `build` reads as its own it is accepted and counted
 `unchecked` instead), and one on a body that returns before its `gen`
-expression. So is a clause that reads a `&mut`
+expression or hands that expression to `return`: end the body in the `gen`
+expression itself. So is a clause that reads a `&mut`
 parameter without `old(...)`, or a parameter the generator does not capture as
 itself: `{ n }`, `{ &n }` and `{ n : n }` capture the parameter `n`, while a
 capture named `n` that holds another value (`{ n : m }`) is not the parameter
@@ -558,26 +574,54 @@ function, and the clause runs. A recursive one is transparent only with
 
 Proofs never run, nor does a specification that cannot run. Codegen erases
 them. So they have call rules of their own, which the evaluator checks in
-every module:
+every module. A `requires` or an `ensures` that is asserted at run time
+([What runs and what is counted](#what-runs-and-what-is-counted)) is the third
+column of the second table:
 
 | Context | Where |
 | --- | --- |
 | specification | a `requires`, `ensures`, `invariant` or `decreases` clause; a `logic` function body; the right-hand side of `ghost(name := e)`; a law's clauses |
 | proof | a lemma body; a `ghost(...)` statement; a law's proof block |
 
-| Callee | from executable code | from a specification | from a proof |
-| --- | --- | --- | --- |
-| a `logic` function | no | yes | yes |
-| a lemma | only as `ghost(lemma(args));` | no | yes |
-| a function with a contract | yes | no, except in a law's clauses | no |
-| a function with no contract | yes | yes: the call means its body | yes |
+| Callee | from executable code | from a clause that runs | from any other specification | from a proof |
+| --- | --- | --- | --- | --- |
+| a `logic` function | no | the clause cannot run | yes | yes |
+| a lemma | only as `ghost(lemma(args));` | no | no | yes |
+| a function with a contract | yes | yes, except from its own contract | no, except in a law's clauses | no |
+| a function with no contract | yes | yes | yes: the call means its body | yes |
 
 A function with a contract is correct only for runs that return: one that never
 returns satisfies every `ensures`. Code that runs and reaches such a call never
 gets past it. Erased code that assumed the `ensures` would go on from a fact no
-run established, so a specification or a proof calls a `logic` function, or a
-function with no contract. A law's clauses are the exception: they state a
-claim about contracts, and nothing can cite a law. Each violation is `E0928`.
+run established, so it calls a `logic` function, or a function with no contract.
+A law's clauses are the exception: they state a claim about contracts, and
+nothing can cite a law. Each violation is `E0928`.
+
+A clause that is asserted at run time makes the call, so it may call a function
+with a contract, whose own clauses are checked on the way:
+
+```yo
+is_prime :: (fn(n : i32, ensures(!r || (n >= i32(2)))) -> (r : bool))({
+  mut(d) := i32(2);
+  while((d * d) <= n, d = (d + i32(1)), {
+    if((n % d) == i32(0), {
+      return(false);
+    });
+  });
+  n >= i32(2)
+});
+next_prime :: (fn(n : i32, ensures(is_prime(r) && (r > n))) -> (r : i32))({
+  mut(k) := (n + i32(1));
+  while(!is_prime(k), {
+    k = (k + i32(1));
+  });
+  k
+});
+```
+
+A contract does not call its own function, directly or through the contracts of
+the functions it calls: checking it would check it again, without end. That is
+`E0928` too.
 
 `ghost(...)` takes a ghost binding, `ghost(name := e)`, or a proof step,
 `ghost(lemma(args))`. Anything else is `E0929`: the statement is erased, so a
@@ -857,6 +901,16 @@ The exit code is the verdict:
 | 1 | refused | a declaration, or the file, breaks a rule; the line and the name are printed |
 | 2 | not judged | the kernel stopped at a limit of its own, or does not know the format |
 | 3 | accepted in part | no rule is broken, but the file has `unsafe` or `partial` declarations, which were not looked at |
+
+Only exit code 0 is a yes. "Not judged" is not a weaker form of accepted: the
+kernel has said nothing about the file, and an invalid proof can end there as
+well as a valid one. A script therefore tests for 0, never for "not 1". The
+report of a file that was not accepted says so on a line of its own.
+
+The kernel implements one theory, that of Lean v4.38. An export of format 3.1,
+from an earlier Lean, is read, but its inductive types lack facts that theory
+needs, so a file with an inductive type in it is not judged. Export it again
+with Lean v4.38 or later.
 
 An accepted file rests on the axioms it states, and the report lists them. With
 `--axioms` any other axiom is refused. `propext`, `Classical.choice` and

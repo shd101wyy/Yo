@@ -1,0 +1,817 @@
+# The loan-facts pass: its facts, the lowering, the solver and the two ledgers
+
+**Status: DESIGN, 2026-12-23, not built. This is step B0 of
+[`VERDICTS-130`](../verdicts/VERDICTS-130-the-borrow-checker-and-a-loan-facts-pass.md) §5 (v0.2.94). B1 (the fact
+builder, behind a knob) and B2 (the solver) build it in v0.2.95, B3 runs it beside the checker on every develop
+battery, and it decides nothing before B4, which is v0.2.96 (the second amendment below; until 2026-12-23 these were
+v0.3.1, nightly, and the first theme after v0.3.3). B0's gate, the adviser's verdict, was passed on 2026-12-23:
+accept with twelve corrections, all applied in this text (§10 says where).** Registry rows: `LOAN_FACTS_PASS.B0`,
+and `LOWERED_IR.L-D8` for the schedule.
+
+> **Amended 2026-12-23 ([`LOWERED_IR`](LOWERED_IR.md) L-D3, §4.3):** B1's builder writes the body tables of the
+> lowered form LIR, and the pass derives its facts from them. Seven things change here, and no rule of §5 or §6:
+> the tables `local`, `place` and `step` are LIR's, in `src/lir/` (§2 "Files", §3); `relate` is called by a
+> function over a finished body, so a `call` step carries the definition's id and its type arguments (§3, §4.6);
+> the builder lowers any body, and "a body that holds no loan" is skipped by the knob's default, not by the
+> builder (§2); a sub-expression that owns a value with drop glue, calls or can trap gets a temporary too (§2);
+> the place-type check and the `move`/`copy` check are rules V3 and V7 of LIR's validator, which B1 runs with V1
+> to V7 and V9 to V11 (§8.3); the limit of 8,000 lines no longer sends the facts to codegen's emission points,
+> and the checkpoint reports the drop comparison with the line count, for which `YO_DROP_TRACE` lands before it
+> (§8.4); the routed rejections may land first, as their own PR. The step kinds of §3 are a subset of LIR's
+> statements; `check` and the rvalues `prim`, `cast` and `opaque` are LIR's own and the solver reads none of them.
+
+> **Amended 2026-12-23, second time ([`LOWERED_IR`](LOWERED_IR.md) §14, L-D8): the pass comes before v0.3.0.** The
+> maintainer asked for the whole lowered form before v0.3.x. For this file that means, and no rule of §5 or §6
+> changes: B1 and B2 are v0.2.95; B3 is a job of every develop battery, not a nightly one; **B4 is v0.2.96**, with
+> the gate of §8.3's new row; the builder is the directory `src/evaluator/lir-build/` with one file a family of
+> forms, and it lowers each form complete (LIR's `opaque` is not used for a body that does not suspend), so "`build.yo`"
+> below reads as that directory; `scripts/check-loan-facts-kinds.sh` (§4) is `scripts/check-lir-kinds.sh` over
+> `lir-build/kinds.yo`; the routed rejections (§2) and `YO_DROP_TRACE` (§8.2) land first, in v0.2.94, before the
+> builder exists; `src/evaluator/loans/` may import every file of `src/types/` but `env-lookup.yo` and
+> `flowability.yo`, which reach the evaluator. A body's key is its root node with the instance beside it, not a
+> function id (§2, corrected). The row `p = e` of §4.1 no longer takes the emitter's order, which was an S1: the
+> right side is evaluated, then the old value is saved, then the store, for every kind of place (§4.1, §5.1,
+> §5.3, corrected). §12 is new: what happens to an open S1 until B4, and the open S1
+> docs classed.
+
+Touches: VALUES_AND_OWNERSHIP.50, VALUES_AND_OWNERSHIP.25
+
+Both rows change when the pass decides (B4), and not before: decision 50's five functions then run on the facts, and
+decision 25's join over reaching definitions gains the kill.
+
+The rules it enforces are the design's: [`REFERENCES_AND_ORIGINS`](REFERENCES_AND_ORIGINS.md) O1 to O10 and
+[`BORROW_CHECKER_COMPLETENESS`](BORROW_CHECKER_COMPLETENESS.md) §2 to §4. This file changes where they run: on facts
+built from a finished body, not inside AST evaluation. Read on `origin/develop` `839773d6e6`, and again for the
+review on `8d0c1cf222`, whose counts these are; every file and function named below is of those commits. §9 lists
+what was read and not run.
+
+## 1. The choices, and where they go beyond the ruling's sketch
+
+1. **The facts are built in the evaluator, at the end of each body**, from what codegen reads (`ExprInfo`, the recorded
+   lowerings, the drop lists). Not from codegen's walk: `yo check` must report the verdict, and codegen sees only
+   reachable instances (§2).
+2. **An origin variable belongs to a position of a local's type**, not to an expression. A value's origin is never
+   computed from the roots of an expression, so "the walk returned an empty set" cannot be written (class O).
+3. **A loan's mode is the mode of the `ref` step that made it**, never the mode of the reference that holds it
+   (VERDICTS-18 §B). The cell-lent `shared_loan` flag needs no fact of its own (§6.2).
+4. **A covariant relation between two types is a flow at its step. An invariant one is an equality for the whole
+   body.** The ruling wrote "exact under a `&mut` pointee or a cell" as flows. That is not enough: a store through
+   `t := &mut holder` three statements later must reach `holder`'s set, and a flow made at `t`'s binding has passed
+   by then. An equality costs one condition on the kill of a holder's contents (rule H3). *New in this document.*
+5. **A closure, `io.async`, `gen` or `coro` literal is related to the slot it fills, at the literal, and the slot
+   is opaque**: one origin position, in one class with every position the literal can write through. That is the
+   capture-store join of VERDICTS-37, and no fact crosses two bodies (§5.6). *New in this document.*
+6. **Two access depths** (storage and deep), after rustc's three. They are what tells `r` from `r.*` (class P) and
+   what a kill rests on (§5.3).
+7. **An assignment's old value is a local**, saved after the right side is evaluated, and it is the assignment
+   expression's value (§4.1). *New in this document, from the review. It read "saved where the C saves it" until
+   the correction of 2026-12-23 in §4.1.*
+8. **The pass keeps Yo's present place precision** (a path is cut at an index and at an owning handle's `.*`), so
+   that B2's gate compares rules, not precision. Kills and liveness along the paths are the two places where it is
+   more precise on purpose (`a2`, `a3`, `a7`, `e1` of the ruling).
+
+None of the three rules the ruling named as reasons to stop fails to fit: the `Rc` handle entries of O9 are a path
+step, the cell-lent shared loan is choice 3, and the capture rules are choice 5 (§6). What threatens the plan is
+size, not expressiveness: §8.4. What does not fit, and stays in the evaluator, is listed in §6.6.
+
+## 2. Where the pass runs
+
+- **Hook.** `evaluate_begin_expression` (`src/evaluator/exprs/begin.yo`) with
+  `is_evaluating_function_body_begin_block`, after `_evaluate_begin_expression_impl` returned without an error and
+  **before** `scope_release_body`, which releases the recorded envs of what the body evaluated. Every body comes
+  through it: a function's definition (`calls/function-type.yo`), a closure or `io.async` literal
+  (`values/anonymous-function.yo`), a specialization (`calls/comptime-fn.yo`).
+- **A literal's body is lowered when the enclosing body's builder reaches the literal**, not at its own end: its
+  capture record, each capture's mode and whether the literal borrows are decided after its body's evaluation
+  returned (`values/anonymous-function.yo`: `transfer_captured_variables`, `closure_literal_is_borrowed`,
+  `create_capture_type_and_value`), so its `captures` local has no type at the hook. The recorded envs of nested
+  literals are kept until the outermost body ends. A closure body evaluated again at a call
+  (`calls/closure-type.yo`) is lowered again under its key; B1 reports a body whose two evaluations give different
+  facts.
+- **The checker's rejections are recorded, not raised, under the knob.** Every rejection is an `.Err` that ends the
+  body's evaluation (`raise_flow_violation`, `src/types/flowability.yo`; `_raise`, `builtins/gen.yo`), so without
+  this the hook never sees a body the checker rejects, and no line can say `checker=E0911 pass=…`. Under
+  `YO_BORROW_FACTS` a rejection whose code the pass owns (E0910, E0911, E0912, E0923, E0942) goes through one
+  function that records it for the body (code and token) and lets evaluation go on. A `grep` of those five
+  constants finds about 90 sites in nine files of `src/evaluator`; the routing is B1's work (§8.4). Whether evaluation
+  always completes after a muted rejection is not known: a body that then fails is a counted skip.
+- **A body's key** is `(function id, specialization id, the impl's generic bindings)`: one fact set per type
+  instantiation, as the checker checks today. The instantiations of a generic impl's method share one function id
+  (`SpecializingFunctionInfo.impl_bindings_sig`, `context.yo`). Origins are not part of a specialization's
+  identity. A body evaluated twice replaces its facts.
+  **Corrected 2026-12-23 (found by the drop-trace lane, by reading; the coordinator's decision):** a function id
+  cannot join the evaluator's hook with codegen. A concrete body is evaluated under a throwaway function value
+  with a fresh id (`flow_fv` in `calls/function-type.yo`; `dg_fv` and `dgc_fv` in the trials), and a
+  specialization's context holds the original's id. So **the key is the body's root node**, printed
+  `<module>:<row>:<col>#<node>`, **with the instance as a separate field** (the specialization and the impl's
+  generic bindings). `#<node>` is a number of one process, so a row of a ledger names the position and the
+  instance and not the node. `body_key` is a function of `src/lir/body.yo`, and the knob's lines, the drop trace
+  and both ledgers print what it returns. The join over a corpus has not been run yet.
+- **Skipped, and counted in the report:** a compile-time execution (`ctx.ctfe_depth > 0`); a definition-time trial
+  of a generic body whose type variables are abstract (its specializations are lowered; checking it uninstantiated
+  is the v0.3.1 item `issues/questions/2026-11-17-uninstantiated-std-generic-bodies-escape-every-std-gate.md`, a
+  later step on the pass); under the knob's default (`YO_LIR=loans`), a body with no `ref` step and no parameter or
+  local whose type has an origin position ("no facts for a body that holds no loan"; `YO_LIR=all` lowers it, for
+  the drop comparison and LIR's coverage); a body whose evaluation failed with an error the pass does not own
+  (a test that expects a type error, or a body that fails after a muted rejection).
+- **Test bodies are evaluated by `yo test` only**, so B1's coverage gate and B3's job run the language tests with
+  `yo test`, not `yo check`.
+- **Knobs.** `YO_BORROW_FACTS=1`: build, solve, and print one line per body,
+  `[loan-facts] <key> checker=<ACCEPT|code> pass=<ACCEPT|code> at <token>`. `YO_BORROW_FACTS=dump`: the facts too,
+  as LIR's dump ([`LOWERED_IR`](LOWERED_IR.md) §6) followed by the pass's tables. `YO_DROP_TRACE=1` (codegen): one
+  line per emitted drop and per temporary's end (§8.2). With no knob the pass does not run and costs nothing.
+- **Files.** `src/lir/`: `body.yo` (the tables `local`, `place`, `step` and the regions), `dump.yo`, `validate.yo`.
+  `src/evaluator/lir-build.yo`: the lowering, which imports the evaluator (`build.yo` below is this file).
+  `src/evaluator/loans/`: `facts.yo` (the pass's own tables, keyed by LIR's ids), `relate.yo` (types to origin
+  positions, the one type walk), `derive.yo` (from a finished body to the facts), `solve.yo`, `report.yo`. The
+  loans directory imports `src/lir/` and `src/types/` and nothing of the evaluator, the solver imports `facts.yo`
+  only, and `scripts/check-origin-sinks.sh` gains those two lines.
+- **Nothing recurses over an expression in the solver.** The builder is one recursive walk of the body; every
+  sub-expression whose type has an origin position, that is lent, that owns a value with drop glue, or whose
+  evaluation calls or can trap, becomes a temporary local. A walk of types
+  carries a visited set keyed by type id, and has no depth bound: a bound that is hit aborts (class W).
+
+## 3. The facts
+
+Per body. All ids are dense indices of the body, so no table is shared by two bodies (class I). The first three
+rows are LIR's body tables ([`LOWERED_IR`](LOWERED_IR.md) §5), which the builder writes; the rest are the pass's,
+derived from a finished body.
+
+| Fact | Fields | Notes |
+| --- | --- | --- |
+| **local** | id, kind, type, declaration token, the step range of its storage | kinds: `param`, `named`, `temp` (a sub-expression's value), `hidden` (a `for` cursor or source, a step pin, a `match`'s scrutinee, `keeps` and `unbound` parts, a `try` payload), `old` (the value an assignment replaced), `captures` (the capture record of a literal's body), `result`, `global` and `global-mut` (a module-level binding the body names) |
+| **place** | local, path | steps: `field(i)`, `payload(variant, i)`, `index`, `deref-ref(&)`, `deref-ref(&mut)`, `deref-own(Box\|Rc\|Arc)`, `deref-raw`. A user `Deref` impl is a call of its projection, not a step |
+| **step** | id, kind, operands, successors, token | kinds below; ids are in emission order, and only a loop's `jump` goes backwards |
+| **loan** | id, the `ref` step, mode, place, activation step | the activation step is set for a two-phase `&mut` (a call's argument or receiver) |
+| **origin variable** | id, owner | owner: a position of a local's type, or a **named** origin of the body: a declared `generic(p : Origin)`, a parameter's elided position (O2: rigid), a result position, a capture's position, a closure parameter's per-call origin, a coroutine's per-resume origin, `static` |
+| **flow** | from, to, step | `from ⊆ to` holds from that step on (covariant positions) |
+| **equality** | a, b | the two variables are one for the whole body (invariant positions) |
+| **known** | named N ⊆ named M | what the signature grants: the same name, O2's result union, a spelled union `(p, q)` |
+| **bound** | variable, places | a local's spelled origin (`(ra : &(i32, x))`) or a container's declared union (O6): only loans of those places may flow in |
+| **recorded rejection** | code, token | what the checker rejected in this body (§2); not read by the solver |
+
+Step kinds:
+
+```text
+assign(place, use(operand))                  operand: copy(place) | move(place) | const
+assign(place, ref(mode, place))              makes one loan
+assign(place, aggregate(type, operands))     a struct, variant, tuple, array, capture record
+assign(place, call(signature, operands))     the signature is the DEFINITION's, with its origin parameters
+read(place)                                  a discriminant or a condition
+drop(place, why, uses-origins)               why: scope | exit | old-value | arm | statement | consume
+storage_dead(local)
+branch(targets) | jump(target) | return | diverge
+suspend(await | yield, what ends here)
+```
+
+`move` or `copy` is decided by the position and the type, as
+[`VALUES_AND_OWNERSHIP`](../reference/VALUES_AND_OWNERSHIP.md) §2 states it: at a move point a value that is not
+`Copy` moves. The move checker (E0901, E0907) stays where it is. `uses-origins` is `type_reaches_user_drop` of the
+dropped type (O3, "Drops that use no root"): only then does the drop read what the value's references point at.
+
+**From a type to its origin positions** (`relate.yo`). `positions(T)` lists the origin positions of `T` in one fixed
+order, by one `match` over the type constructors with no `_` arm: a reference has its own position and then its
+pointee's; a struct, enum, tuple, array, `Box`, cell and container have their arguments' and fields'; a type
+variable and `Self` have the positions of what they are bound to, and in a signature they are opaque (one set of
+positions for all occurrences of the variable); a literal's capture record has its captures' positions; a value
+seen through an opaque type (`Impl(...)`, `Dyn(...)`, a `Future`, a generator's type) has one position, "what it
+holds"; a module-level binding's positions are `static` (E0909 forbids any other). `relate(A, B, variance, step)`
+walks two types of one shape and emits a flow per covariant pair and an equality per invariant pair; relating a
+capture record to the opaque slot it fills sends every capture position into the one position, by a flow or, for
+an invariant capture position, an equality (§5.6). Invariant (O3 step 3): under a `&mut` pointee, under an
+`UnsafeCell` payload (so every std cell), in a function type's parameter position, and a constructor's origin
+parameter whose fields place it so. Two types of different shapes **abort the builder**: the evaluator typed a node
+wrongly, and an empty relation would hide it.
+
+## 4. The lowering
+
+The AST has two node types, `Atom` and `FnCall` (`src/expr.yo`); a "node kind" is the head of a `FnCall`. The
+builder classifies a node with one function whose arms are the heads `_evaluate_expression` routes
+(`src/evaluator/exprs/dispatch.yo`) and whose last arm is "an ordinary call". A head that is in neither §4.1 nor
+§4.3 aborts with the head's name, and `scripts/check-loan-facts-kinds.sh` fails when a `BK_*` or `BF_*` constant
+of `src/expr.yo` is in none of the builder's lists. `if` and `for` are gone before the evaluator runs
+(`desugar_if_calls`, `_desugar_for_call`), and macros no longer exist.
+
+### 4.1 Run-time forms
+
+| Node | Evaluated by | Steps |
+| --- | --- | --- |
+| a literal; a node whose `ExprInfo.value` is a compile-time value | `dispatch.yo` | a `const` operand, no step |
+| an identifier | `exprs/identifer-and-operator.yo` | the place of its local. In a value position `copy` or `move`. A module-level binding is a `global` local (unmarked: a `ref` of it makes no loan, and the reference's position gets nothing, which is R-GLOBAL's ∅) or a `global-mut` one (decision 18 rule 3, §5.5) |
+| an identifier that names a reference binding | the same; `Variable.ty` is the **pointee**, the binding's own type is `variable_slot_type` (`src/env.yo`) | one atom `r` has three readings, told apart by records keyed by the node's id: the binding's own slot, the place `r` (`is_reference_self_place`: the operand of `&r`, a `&&T`); the reference value, `copy(r)` or `move(r)` (`is_reference_read`); and otherwise the referent, the place `r.deref-ref`. The local's type in the facts is the slot type |
+| `e.f`, `e.*` | `exprs/property-access.yo` | a path step. `.` through a reference adds `deref-ref` first. `.*` is `deref-ref` on a reference value, `deref-own` on `Box`, `Rc`, `Arc` (`deref_is_owning_handle_step`), `deref-raw` on a pointer, and a call of `deref`/`deref_mut` for a user impl. On a reference **binding** a written `r.*` has been rewritten to the atom `r` (`note_reference_deref_site`), so it is the row above. A receiver that is not a place is assigned to a temp first |
+| `&p`, `&mut p` | `dispatch.yo` (`BK_REF`, `BK_BORROW_MUT`) | `t = ref(mode, place)`. A non-place operand is a temp first (R-TEMP). On a place of reference type the loan is of that place itself (VERDICTS-127): `&r` is `ref(&, r)` and `&r.*` is `ref(&, r.deref-ref)` |
+| `xs(i)` | `calls/index-trait.yo` | a builtin array or slice: an `index` step. Otherwise `t = call(index \| index_mut, ref(mode, xs), i)` (`index_method_value`) and the place `t.deref-ref` |
+| `x := e`, `mut(x) := e`, `(x : T) = e` | `exprs/initialization-assignment.yo`, `evaluate_annotated_reference_binding` | `x = use(e)`. A spelled origin in `T` is a `bound` |
+| `y := &p`, `y := &mut p` | `_evaluate_inout_local_binding` | `y = ref(mode, p)`. A re-point's step pin is a `hidden` owning local declared beside `y` (`record_local_borrow_step_pin`); the pinned handle is the `lowered_to` of the binder node |
+| `{ a, b } := e`, `(a, b) := e` | `runtime_destructurings`; `_evaluate_lending_destructuring` | one `assign` per name from the source temp's `field` or `payload` path: a move or copy, or a `ref` in the lending form |
+| `p = e` | `exprs/assignment.yo` | `t = e`; `old = use(move p)`; `p = use(move t)`; then `drop(old, old-value, uses-origins)`. **One order for every kind of place: the right side, then the save, then the store.** `old` is a local: the temp the `=` node names (`ExprInfo.variable_name`), and it is the assignment expression's value. It is dropped right after the store when the statement's value is unused (`_drop_unused_old_value_now`, `lookup_immediate_old_value_drop`), else with its block. The depth of the save is in §5.3. `old` is left out only when the type has no drop glue and the value is unused. **Corrected 2026-12-23 (the coordinator's ruling).** This row read `old = use(move p)` first, "where the C makes it: before the right side for a plain place, after it in a state machine and for a place whose evaluation runs a call". That order of the emitter is an S1: in `s = { s = String.from("b"); String.from("c") }` the value saved first is freed by the inner assignment and again by the outer one. The emitter is being fixed to this row's order, in a lane. The row no longer describes the C as it was, so until that fix lands a difference here is a `codegen-bug` row of `DROPS.tsv`, not a `facts-wrong` one. The place's own operands (an index, a call that yields the place) are evaluated where the evaluator's recorded order has them; the row fixes the three steps |
+| `cur = &p`, `cur = &mut p` | `evaluate_local_borrow_repoint` | with a step pin, in codegen's order (`generate_local_borrow_repoint`): `t = call(clone, ref(&, handle))`, `drop(pin)`, `pin = use(move t)`; then `cur = ref(mode, p)` |
+| `a = m`, `r = e` on a reference binding | `evaluate_reference_repoint_by_move`, `evaluate_reference_assign` | `a = use(move m)`. R-ASSIGN's `r = e` is recorded as the block `{ t := e; r = t; }` (`lowered_to`) |
+| `{ … }` | `exprs/begin.yo` | the statements in order; the tail is assigned to the block's result temp; then the block's drops and `storage_dead`s (§4.4). A one-expression block shares its node id with its tail, so the two drop lists are concatenated |
+| `cond` | `exprs/cond.yo` | per arm: the condition as a one-expression block, `read`, `branch`; the arm assigns the result temp. An arm the evaluator decided at compile time (`case_executed`) is the only one lowered |
+| `match` | `exprs/match.yo`, `pattern-compile.yo` | §4.5 |
+| `while` | `exprs/while.yo` | `while_code_args`: the condition (a one-expression block), `branch` out, the body, the step, `jump` to the head. The clauses emit nothing. `break` and `continue` run their exit drops, then `jump` (a `continue` to the step). A loop unrolled at compile time is its `comptime_unrolled_bodies` in sequence, with no back edge |
+| `a && b`, `a \|\| b` | `builtins/and-or.yo` | `read(a)`, `branch`; `b` in its branch, with the drops of the temporaries it made (`lookup_skipped_operand_drops`) inside that branch |
+| `return(e)`, a body's tail | `exprs/begin.yo` | `result = use(e)`, the exit drops (every open scope, innermost first, then the by-value parameters), `return` |
+| `panic`, a value of type `never` | `builtins/panic.yo` | `diverge`: no drops, the process ends |
+| a call, a method call, an operator | `calls/function.yo` | the operands in the order of `runtime_arg_exprs_in_order`; a method's receiver is lent as its `self` slot says (`lookup_method_callee_value` gives the callee); a `&mut` operand is a two-phase `ref`; then one `call` step. An operator is its trait method's call (comparisons borrow both operands, the others take them by value, decision 34) or, on primitives, a `use` of both. A default is evaluated in the caller |
+| a constructor, tuple, array, `Array.fill` | `calls/type.yo`, `values/tuple.yo`, `values/array.yo` | the operands in order, then `aggregate`: its fields' types are related to the operands' once |
+| a closure call, `Dyn` dispatch, a function value | `calls/function.yo`, `calls/closure-type.yo` | a `call` whose signature is the `Fn` trait's `call` member as the slot's type instantiates it, the trait member's (`dyn_call_trait_values`) or the function type's; the receiver is lent `&` for `Fn`, `&mut` for `FnMut`, and moved for `FnOnce` (decision 37; §6.3 for the result) |
+| a closure literal | `values/anonymous-function.yo`, `utils/closure.yo` | `c = aggregate(captures)` into the slot the literal fills: a capture-list entry is a `copy`/`move` of its `init` or a `ref(mode, place)` (`capture_field_inits`); without a list, a literal lent to a `&Impl(...)` slot takes a `ref` of each captured local in the mode its body uses, and a by-value one moves or copies each (decision 22). The record is related to the slot's opaque type at this step (§5.6). The body is its own fact set, with the capture record as a `captures` local |
+| `io.async(…)` | `calls/function.yo` (`note_future_roots`) | as a closure literal: the future is an aggregate of its captures (R-ASYNC) |
+| `io.await(f)`, a join handle's await | `calls/function.yo` | `t = call(await, move f)`, then `suspend(await)` |
+| `gen`, `coro` | `builtins/gen.yo` | as a closure literal; the captures' origins follow a borrowing future's rules (G7, `capture_borrow_origin`) |
+| `yield(e)` | `builtins/gen.yo` | `item = use(e)`, `suspend(yield)`; in a `coro` the resume argument is assigned after it, under the per-resume origin. `__yo_gen_next` and `__yo_coro_resume` are calls with a `&mut` receiver |
+| `drop(x)`, `consume(x)` | `builtins/drop.yo`, `consume.yo` | `drop(x, consume)`; nothing at scope end (`is_consume_release`) |
+| `unsafe(e)`, `runtime(e)`, `old(e)` | | the operand's steps |
+| `addr_of(p)`, a raw pointer operation, `asm` | `builtins/ptr-fns.yo` | `read(p)` for each operand; the result has no origin position. A place through `deref-raw` takes no loan and gives no origin: unsafe code is outside the model, as today |
+| `dyn(p)`, `downcast`, `upcast`, a cast | | a `use`; the positions are related as for an `assign` |
+
+### 4.2 The recorded lowerings
+
+A node with a recorded lowering is lowered **as that node** and never as written. The builder reads
+`expr_info_lowered_to` first and `lookup_lowering` when a later pass overwrote the `ExprInfo`, as codegen does
+(`src/codegen/exprs/generation.yo`); `drop` is routed before the lookup, as there.
+
+| Recorded at | What the node becomes |
+| --- | --- |
+| `builtins/try.yo` | `try(e)`: the `match` on `Result`/`Option` whose failure arm is a `return` |
+| `utils/closure.yo` (`_expand_clone_to`), `calls/function.yo` | `recv.clone()`: the structural clone's expansion, or the receiver itself for a `Copy` value and a `&str` view |
+| `calls/numeric-type.yo`, `calls/pointer-type.yo` | a cast: its `__yo_as` node |
+| `exprs/assignment.yo` (the rewritten assignment), `evaluate_reference_assign` | the assignment the evaluator evaluated in its place; R-ASSIGN's two-statement block |
+| `exprs/assignment.yo` (`lower_unreached_contract_exit`) | an exit binding whose value never arrives: its right side alone |
+| `builtins/contracts.yo` | a run-time `requires`/`ensures`: `cond({ P } => (), true => panic)`. The exit binding of a function that returns a reference (`_bind_contract_exit_reference`) is an ordinary local the clauses read |
+| `exprs/initialization-assignment.yo` (the binder node) | the step pin's handle |
+| `exprs/match.yo` (the arm's info) | the arm's test |
+| `builtins/ptr-fns.yo` | the evaluated argument |
+
+Four more records decide how codegen reads a reference at an R-TAIL or R-ASSIGN leaf, and the builder reads them
+too (`src/expr-info.yo`): `is_chain_ref_binding` and `is_chain_ref_binding_leaf`, keyed by **token**;
+`is_repoint_value_source` and `is_reference_read_init`, keyed by node id. A token is class I's key, so for these
+two the builder checks the answer instead of trusting it:
+
+**The place-type check.** For every lowered place the builder computes its type from the local's slot type and the
+path, and aborts when it differs from the node's `ExprInfo.ty`. `r` and `r.deref-ref` are the same atom in the
+evaluated tree (§4.1), so nothing makes them different "by construction": this check is what makes a wrong reading
+fail closed (class P).
+
+### 4.3 Forms with no step
+
+Type constructors and type expressions, `::` definitions, `impl`, `trait`, `import`, `extern` and `c_include`
+declarations, `test` declarations, `pragma`, `derive` (the impls it makes are bodies like any other), the `comptime_*`
+family, `sizeof`/`alignof`/`typeof`/`typeid`, `the`, and the specification forms that emit no code (`ghost`,
+`logic`, `lemma`, `law`, `invariant`, `decreases`, the quantifiers, the sequence and set vocabulary).
+
+### 4.4 Where a temporary and a local die
+
+The evaluator places each drop and codegen emits it there (`c-codegen.instructions.md`, "Drop glue"). The builder
+reads the same lists, and §8.2 compares the result with what codegen really emitted.
+
+- **A block's end**: the block node's `deferred_drop_expressions`, in order (reverse declaration,
+  `_schedule_scope_end_drops`), each a `drop(…, scope)`; then a `storage_dead` for every local and temporary of
+  the block, a function body's by-value parameters last.
+- **A temporary** belongs to the nearest block and dies at its end, **except one the statement lends**: a call
+  argument at a reference slot, a receiver, a borrowed `match`'s scrutinee (`note_lent_temporary`,
+  `is_lent_temp_token`). That one is dropped and dead right after its statement (`_flush_stmt_lent_temp_drops`), a
+  scrutinee's right after its `match`. So a temporary in an extending position of a `:=` initializer (P2) lives to
+  the block's end with no rule of its own: nothing marks it lent. Probe `temps.yo` (§9) shows both in the C.
+- **A one-expression block** (a `cond` condition, a `match` guard, a `while` condition or step, a non-place
+  scrutinee) drops its temporaries right after its value is read.
+- **An exit**: the `early_return_only_deferred_drop_expressions` of the exit and the lists of every scope it leaves;
+  a local the path has moved, or has not declared yet, is not in them.
+- **An arm's end**: the owned bindings of a consuming arm (`drop_owned_match_binding_at_arm_end`,
+  `attach_consumed_binding_exit_drops`).
+- **In a state machine** a local's storage is its frame slot. The builder emits the same steps; the solver's
+  liveness says which locals are live across a `suspend`, and §8.2 compares that list with codegen's slots.
+
+The checker's pseudo-roots disappear: `#temporary` and `#scrutinee` are temp locals with these `storage_dead`
+steps, `#scoped` is a block's local seen from the block's result temp, and `#lost` has no counterpart, since a
+local is an index and cannot fail to resolve.
+
+### 4.5 `match`
+
+- **The scrutinee** (decision 26). Consuming: `scrut = use(move e)` into a `hidden` local. `match(&e, …)` and
+  `match(&mut e, …)`: `scrut = ref(mode, e)`, and a temporary `e` is lent. A scrutinee that is a reference binding
+  is matched through it (`deref-ref`). A `Copy` one is copied.
+- **Per arm tried, in this order: the test, the bindings, the guard, `branch`.** The test is the arm's recorded
+  one (`lowered_to` on the arm's info), as `read`s of the discriminant and compared places. The bindings are made
+  before the guard runs, and an arm whose guard fails hands the scrutinee to the next arm, which binds again
+  (`match.yo`, `_commit_guard_copies`); a guard may copy a binding and may not move one (`reject_guard_moves`).
+  The guard is a one-expression block.
+- **The bindings**, each an `assign` to a local:
+  a consuming arm `b = use(move scrut.path)`; a binding below a `Box`, `Rc` or `Arc` pattern
+  (`_ArmOwnership.borrowed`) `b = ref(&, scrut.path)`; a borrowed scrutinee `b = ref(mode, e.path)`, and a
+  payload that is itself a reference `b = use(copy e.path)`; `(x := p)` a copy. The parts a consuming pattern does
+  not bind are `hidden` locals dropped when the arm is entered (`unbound`), and a handle the pattern looks through
+  is one kept to the arm's end (`keeps`).
+- **A scrutinee known at compile time** selects one arm and only that arm is lowered; its payload names are
+  run-time locals (`MATCH_PATTERN_MATCHING.known-scrutinee`). The facts are built after evaluation, so a folded
+  `match` is straight-line steps (class E).
+
+A binding is an `assign` like any other, so what its type holds is related to what the scrutinee's type holds
+once, by `relate`. There is no table of "what a payload holds".
+
+### 4.6 A body's signature and a call's
+
+- **In the body.** Every origin position of a parameter's type and of the result type is a named origin: a declared
+  name is itself; an elided position of a parameter is a fresh rigid one (O2); an elided position written in the
+  result is one named origin `R` with `known(N ⊆ R)` for every position `N` of the reference-holding parameters
+  (O2's union). A position inside a type variable or `Self` is that variable's own, the same in every occurrence,
+  and gets no union.
+- **At a call.** The signature read is the **definition's** (`original_func_value`), never a specialization's
+  slots (class S). Each declared origin parameter, each elided position and each position of a type argument gets
+  one fresh variable for the call; every operand's type is related to its instantiated parameter type and the
+  instantiated result type to the destination's, all at the `call` step. A callee's body is never consulted
+  (O3: "a `&mut` argument is an exclusive access whatever the callee does with it").
+- An opaque result (`Impl(...)`, a future, a generator) of a function with reference parameters holds every one of
+  them (G7, Q4): its one position takes a flow from each.
+
+## 5. The solver
+
+It reads the tables of §3 and nothing else.
+
+### 5.1 Classes and liveness
+
+- **Classes.** The equalities are closed by union-find; a class is the unit below. Two different named origins in
+  one class, without `known` both ways, is E0923 at the step that made the equality.
+- **V1, a local is live** at a step when some path from it uses the local before assigning it whole (backward
+  dataflow). A use is a `copy`, `move`, `read` or `ref` of a place rooted at it; a `drop` with `uses-origins`
+  (O-4: a holder that reaches a user `Drop` is live to its drop); and an `assign` or a `drop` of any kind at a
+  place whose path crosses a `deref-ref`, since the reference is read to reach the place (`r.* = v` uses `r`, as
+  `WriteThrough` does in `tests/origins/model.yo`). Only a store to a path of `field` and `payload` steps is not a
+  use. **The save of an assignment's old value (`old = use(move p)`) is a use of `p`'s local only when the save
+  is deep** (§5.3). The save now stands after the right side (§4.1, corrected 2026-12-23), so a save that always
+  counted would keep `p` live across every right side, and `a2`, `a3`, `a7` and `e1` would stay rejected.
+- **V2, a class is live** at a step when a member's local is live there. A class with a named member is live at
+  every step: the caller may use it after the body returns.
+
+### 5.2 What a class holds
+
+`H(C, s)`, the loans and placeholders class `C` may hold on entry to step `s`, by forward dataflow, joined by
+union where paths meet and iterated to a fixpoint over a loop's back edge.
+
+- **H0.** On entry a class with the named member `N` holds the placeholder `⌈N⌉`.
+- **H1.** A `ref` step adds its loan to the class of the new reference's own position.
+- **H2.** A flow `a → b` at `s` adds `H(a, s)` to `b` after `s`. The flows of one step are applied to a fixpoint,
+  so a chain through a call's fresh variables is one step.
+- **H3, kill of contents.** An `assign` to a whole local `l` first empties each class of `l`'s positions **when no
+  other member's local is live at that step and no member is named**. Otherwise the class keeps what it has (a
+  weak update). The condition is what makes an equality sound: `t := &mut h` puts `h`'s position and `t`'s
+  pointee position in one class, and `h = …` while `t` is live is a conflict anyway; once `t` is dead its view
+  cannot be read. This is `a7` and the positive row `closure-push-capture-then-clear`.
+- **H4, kill of a loan.** An `assign` to a whole local `l` removes, from every class, each loan whose place is
+  rooted at `l` and crosses a `deref-ref`: the reference it went through is gone. This is `a3` and `e1`.
+
+**A loan is live** at `s` when it is in `H(C, s)` for a class `C` that is live at `s`.
+
+**The lazy form** (from Rattle, as the ruling adopts it): first solve with every flow holding at every step and no
+kill. A body with no error there, of C1, N1 to N4 or §5.5, is accepted. Only a body that fails is solved as
+above. The first pass may only accept.
+
+### 5.3 Places, depths and conflicts
+
+- **Normal form of a path**: cut after the first `index` step and before the first `deref-own` step. Elements of
+  one container overlap, and below an owning handle the handle is the unit (decision 18 rule 2, O9).
+- **Overlap** of an access at place `p` with a loan of place `q`, both in normal form. If `q` is a prefix of `p`:
+  always. If `p` is a proper prefix of `q`, with `rest` the steps of `q` after `p`:
+
+  | Depth | Accesses | Overlaps unless `rest` has |
+  | --- | --- | --- |
+  | storage | `assign`; `storage_dead`; a `drop` without `uses-origins` | any `deref-ref` |
+  | deep | `copy`, `move`, `read`, `ref`, a two-phase activation; a `drop` with `uses-origins` | a `deref-ref(&)` |
+
+  The save of an assignment's old value (`old = use(move p)`, §4.1) is deep when `old` is used afterwards or its
+  drop has `uses-origins`, and a storage access otherwise: a value nobody reads and no destructor reads is only
+  overwritten. **The save stands after the right side** (§4.1, corrected 2026-12-23), which is rustc's one order,
+  `drop(p); p = t` after the right side. Two things follow, both by hand:
+
+  - A deep save is a use of `p`'s local (V1), so `p` is live across the right side, and what `p` holds stays
+    live there. A right side that frees what the old value's `Drop` reads (`w = { a = String.from("q"); … }`
+    with `w` holding `a.as_str()`) meets a live loan at `a = …`: C1.
+  - A loan the right side takes through `p` (`w = { q = w.t.get(0); … }`) exists when the save runs, and a deep
+    save of `p` overlaps it: C1 at the save, which comes before the store and its H4.
+
+  The clause this paragraph had until then, "when the save is deep, the store `p = use(move t)` is a deep access
+  of `p` too, checked before H4", made up for a save that stood before the right side. With the save after it the
+  clause has nothing left to find and is removed; the ablation run of §8.3 switches off "the old value's save" and
+  no longer "its deep store". The rows that must still come out as before are the review's `a1` to `a4`, `b4` to
+  `b7` and this lane's `rhs_reborrow`: B2's gate shows it.
+
+  A reference does not own its referent: ending `r`'s storage does not touch a loan of `r.*`, and it does touch a
+  loan of `r` itself, which `&r` makes (class P). A user `Drop` may write through a `&mut` it holds, so its drop is
+  deep (rustc's E0713). rustc's third depth, for a `Box`, is not needed: the normal form has already folded
+  `deref-own` into the handle.
+- **C1, conflict.** At every step, for every access and every live loan that overlaps it: a `&mut` loan conflicts
+  with every access; a `&` loan with an `assign`, `move`, `drop`, `storage_dead`, `ref(&mut)` and an activation. A
+  loan does not conflict with its own `ref` step or its own activation. E0911, or **E0910** when every class that
+  holds the loan live belongs to an operand temp of the `call` or `aggregate` being evaluated (decision 28).
+- **C2, two-phase** (decision 28, P9). A `&mut` operand's `ref` step is checked as a `ref(&)`, and its loan counts
+  as a `&` loan until its `call` step, where its activation is a deep write of its place. The operands of that call are
+  live there, so a loan an operand's value carries is live at the activation, and one whose last use was an
+  earlier operand that carries no origin (`xs.push(xs.len())`) is not. A moved operand is accessed at the `call`
+  step too. No rule names "carriers".
+- **The reborrow rule, R1.** `ref(mode, q)` where `q` crosses `deref-ref` steps: walking those steps from the last
+  one applied towards the root, the origin of each dereferenced reference flows into the new reference's, and the
+  walk stops after the first `deref-ref(&)`. So `&c.*.elem.*` over `c : &Holder` and `elem : &mut(T, xs)` holds
+  `xs` and what `c` holds (O3, "Reborrows"), and `&b.*.*` over `b : &mut &(T, q)` holds `q` alone. The loan itself
+  is of `q`: the handle is used only through the reborrow while it is live, with no pin (class R).
+
+### 5.4 The named origins
+
+Checked wherever a flow or `H2` puts something into a class with a named member `M`:
+
+- **N1.** A placeholder `⌈N⌉` without `known(N ⊆ M)`: E0923. This is the return rule's "a parameter the result
+  does not name", O3-3 at a store through a parameter, and a closure parameter stored into a capture.
+- **N2.** A loan whose place is rooted at a local of this body and crosses no `deref-ref`: E0912 (the storage
+  dies with the frame). A loan that crosses one stays, and since `M` is live at every later step the place it was
+  reborrowed through is exclusive or frozen to the body's end (`REFERENCES_AND_ORIGINS.param-store-reborrow`).
+- **N3.** `static` is a named origin nothing is `known` to be inside: any placeholder is E0923, any loan E0912.
+- **N4.** A `bound` variable takes only loans of its places: otherwise E0923.
+
+A local whose storage ends while a loan of it is live is C1 at the `storage_dead` (E0911, Rust's E0597).
+
+### 5.5 Calls and suspensions
+
+- **Rule 3** (decision 18): no loan of a place rooted at a `global-mut` local may be live across a `call` step
+  (live after it). E0911.
+- **Rule 4**: at a `suspend(await)` no live loan may be rooted at a `global-mut` local or have crossed a
+  `deref-own(Rc|Arc)` step (kept as a flag of the loan when the path is cut). E0911.
+- **G6** ([`GENERATORS`](../reference/GENERATORS.md); [`COROUTINES`](../reference/COROUTINES.md) C6): at a
+  `suspend(yield)` no live loan may be rooted at a local of the generator's body, at a by-value capture, or at a
+  `global-mut` local, or cross the deref of a `&mut` capture (E0942, the code `builtins/gen.yo` raises). A
+  two-phase receiver reserved before a `yield` in its arguments is such a live loan, so "no two-phase receiver in
+  a `coro`" needs no rule. In a `coro`, no class that is live across the `yield` may hold the placeholder of a
+  per-resume origin (C16: one rigid origin for the parameter and one for the value of each `yield` expression).
+  An `await` in an `io.async` body has no such rule: the frame does not move once started (O8).
+
+### 5.6 A literal and its slot
+
+A closure, `io.async`, `gen` or `coro` literal always fills a typed slot: an `Impl(...)` or `Dyn(...)` binding, a
+parameter, a field. A binding with no annotation is an error today
+(`issues/2026-11-21-an-unannotated-closure-binding-says-expected-a-function-type-got-and-names-no-type.md`), so no
+local has "the literal's type". The slot is opaque: one position `π` (§3).
+
+- **At the literal**, `relate` puts each capture position into `π`: a flow for a covariant one (a by-value
+  capture, a `&` capture of a type with no cell), an equality for an invariant one (the pointee of a `&mut`
+  capture, anything under a cell). So `{ s : &mut slot, rx : &x }` makes `slot`'s position and `π` one class and
+  sends what `rx` holds into it: `slot` holds what the body can store through `s`, from the literal on, whatever
+  the body does and whenever it runs. That is VERDICTS-37's capture-store join, and it needs nothing from the
+  body. `slot = .None` after the closure's last use empties the class (H3; `closure-push-capture-then-clear`).
+- **In the literal's body** each capture position is a named origin, and `known(N ⊆ M)` holds between every two
+  of them: the slot has already merged them, so a store from one capture through another is not N1. A per-call
+  parameter into a capture is N1 (E0923), and a loan of a body local into one is N2 (E0912), as O-3 has them. A
+  capture into the result is judged against the origins the slot's signature gives the result (the corpus row
+  `closure-returns-capture`: E0923).
+
+If a carrier that is not opaque is ever admitted (an inferred closure type on a binding), the body's pairs must
+hold between the positions of every local whose type contains the record's, references to it included, at every
+step where that local is live or is an operand. That is a new rule and a new accepted surface, not part of this
+design.
+
+### 5.7 One body, worked
+
+`first_mut` and `last_mut` stand for any `fn(self : &mut Self) -> &mut T`.
+
+```yo ignore
+pick :: (fn(xs : &mut ArrayList(i32), c : bool) -> &mut i32)({
+  r := xs.first_mut();
+  if(c, {
+    return(r);
+  });
+  xs.push(i32(0));
+  xs.last_mut()
+});
+```
+
+```text
+named   'xs (xs's position), 'ret (the result's)        known 'xs ⊆ 'ret
+s0  t0 = ref(&mut, xs.deref-ref)   two-phase s1         loan L0; flows L0 → ?t0, 'xs → ?t0   (R1)
+s1  r = call(first_mut, move t0)                        flows ?t0 → p (fresh), p → ?r
+s2  read(c); branch s3 | s5
+s3  result = use(move r)                                flow ?r → 'ret
+s4  return
+s5  t1 = ref(&mut, xs.deref-ref)   two-phase s6         loan L1 ...
+s6  call(push, move t1, const)
+s7  t2 = ref(&mut, xs.deref-ref)   two-phase s8         loan L2 ...
+s8  result = call(last_mut, move t2)
+s9  return
+```
+
+At `s5` the new `ref` overlaps `L0`. `L0` is held by `?t0` and `?r`; `t0` and `r` are dead on this path, and
+`'ret` took `L0` at `s3`, which is not on a path to `s5`. No conflict: accepted, as the checker accepts it today
+and NLL does not (a `polonius` row of `DIVERGENCES.tsv`). The lazy first pass rejects it, so this body is solved
+twice.
+
+## 6. The rules that are hard to state as facts
+
+### 6.1 The `Rc` handle entries (O9)
+
+`&h.*.x` over `h : Rc(X)` is `ref(&, h.deref-own.field)`, and the normal form makes it a loan of `h`. A move,
+reassignment or drop of `h` overlaps it; another handle of the same cell does not, which is O9's argument (the
+frozen handle keeps the count above zero). A `&mut` through the handle is E0919, a type rule that stays in the
+evaluator. The only thing the path cut loses is that the loan crossed a shared cell, which rule 4 needs: a flag on
+the loan. The step pin of a re-point is an ordinary owning local (§4.1). **Expressed, with no rule of its own.**
+
+### 6.2 The cell-lent shared loan
+
+`alloc(self : &Self, …) -> &mut(T, self)` on an arena: the caller's `ref(&, arena)` makes a `&` loan, and the
+result is a `&mut T` whose position holds that loan. Two results coexist and the arena can be read, because both
+hold one shared loan; a write, a move or a `&mut` lend of the arena conflicts with it; a write through a result is
+an access of `r.deref-ref`, another place. `LocalBorrowInfo.shared_loan` exists because the checker takes a loan's
+mode from its holder. **Expressed by choice 3, with no rule of its own.**
+
+An origin under a cell is invariant (K1): `relate` emits an equality, so a holder lent `&` to a callee that may
+store through the cell is in one class with the callee's instantiated position, and what the other operands carry
+reaches the holder at the `call` step. That is `lend_through`'s write-back.
+
+### 6.3 The capture rules
+
+Decision 35's entries are operands of the literal's `aggregate` (§4.1). R-CLOSURE-LIT and the store through a
+`&mut` capture are `relate` on the capture record and its slot (§5.6). **Expressed, by choice 5.**
+
+R-CLOSURE-CALL is a `call` of the trait's `call` member, `self : &Self` for `Fn` and `self : &mut Self` for
+`FnMut`, read as any signature is (§4.6). Where the slot's type leaves the result's origin to O2, the result takes
+the receiver's loan **for `Fn` and `FnMut` alike** and what the closure holds (`π`): the result may point at
+whatever the closure can reach, so the closure stays borrowed while the result lives, and two live results of one
+`FnMut` conflict on it (decision 37). Where the slot's type ties the result to a parameter, it takes that
+parameter's per-call origin alone (`closure-returns-capture`). The first text gave the receiver's loan to `FnMut`
+only; with a by-value capture that let `r := c(); drop(c); r` through.
+
+A by-value capture is storage of the closure. In the literal's body it is a field of the `captures` local and
+is a local of the body, not a place behind the receiver, so N2 applies to it: a reference into it that reaches
+the result is E0912, as today (review probes `f1` to `f4`). For a `gen` or `coro` it is storage of the frame, which G6
+names. The call rule above is sound without this rejection; the rejection is kept so that the pass accepts no
+closure the checker refuses.
+
+What stays in the evaluator: a `&mut` capture's place must be writable (decision 38 D), `Escapable`/`Send` at the
+no-origin positions (E0909), and how O2 reads a slot's `Fn` type.
+
+### 6.4 The loop
+
+There is no loop rule. `H` is iterated to a fixpoint, so an entry the body makes late in its text reaches an
+access made early in it by the back edge, and a copy at the loop's head is a step like any other (class F). The
+replay, its two logs and `_lb_runs_again` have no counterpart.
+
+### 6.5 Liveness
+
+V1 is a dataflow over locals. There is no look-ahead frame, no binding-site table, no cap on the statements
+scanned, and a pattern binding, a destructured name and an operator's result are locals like any other (class L).
+
+### 6.6 What is not expressed, and stays where it is
+
+- Origins in types and signatures: O1 well-formedness, O2 elision, whether an impl member's origins fit its trait
+  member's (O7-c, [`VERDICTS-131`](../verdicts/VERDICTS-131-what-an-impl-member-may-return.md)). The pass checks a
+  body against the named origins it is handed. A wrong signature is not found by it (§7, rows 2 and 13).
+- `Escapable`, `Send`, `Sync` (E0909); a write through a `&` borrow (E0908) or an `Rc` (E0919); the `mut` markers
+  (E0917); a `mut(G)` lent to a call (E0916); moves (E0901, E0907); the reference read rule (E0926). **The codes
+  the pass owns are E0910, E0911, E0912, E0923 and E0942**, and no other.
+- Unsafe code: a place through a raw pointer.
+- What the C does with a value that is not a drop or a storage end: the ABI of a `&T` parameter, a closure's
+  calling convention. §8.2 does not see those.
+
+## 7. The S1s as test cases
+
+The open ownership S1s, and the origin S1s fixed on 2026-12-22 and 2026-12-23 (`issues/`, `issues/fixed/`; the
+stem is the file name without its date). "Alone" means the facts and rules above find it with nothing added.
+
+| # | Issue | Fact and rule | Found |
+| --- | --- | --- | --- |
+| 1 | open: `a-by-value-holder-parameter-is-returned-under-an-origin-it-does-not-have` | `b`'s elided position is a named origin `β`; `result = use(b)` relates the two types: flow `β → 'a`. N1: E0923. `strip` is N3 | alone |
+| 2 | open: `a-member-that-returns-self-may-lend-its-receivers-own-storage` | `ref(&, self.deref-ref.own.deref-own)` takes `self`'s outer origin `σ` by R1, and the aggregate puts it in `Self`'s position `η`. With `Self`'s positions opaque in the signature (§4.6) `σ → η` is N1: E0923, and `r : self.r` is `η → η` | **with §4.6's reading of `Self`**, which is the issue's own fix and a signature rule |
+| 3 | open: `a-reference-read-out-of-a-parameters-referent-is-stored-under-another-origin` (19 shapes) | `&b.*.*` holds `q` by R1; `.Some(b.*)` and `s.r` have `q` in their type's position. The store into `a.*` relates it to `p`: N1, E0923. The `p` twins are accepted because R1 stops at the first `&` | alone; the cause, "an empty root set", has no counterpart |
+| 4 | open: `a-match-payload-bound-through-a-box-freezes-nothing-in-its-arm` | `p = ref(&, scrut.payload.deref-own)`: `relate` puts what `H` holds in `p`'s pointee position. `s = …` assigns `s` and drops its old value, the loan is live through `p`: C1, E0911 | alone |
+| 5 | fixed: `a-binding-of-an-operators-result-has-no-live-range` | `c = call(add, move a, move b)`; `c` is live at `grow(&mut ys)` by V1 | cannot be written (L) |
+| 6 | fixed: `a-borrow-of-a-place-that-holds-a-reference-is-tracked-as-its-referents` | `ref(&, r)` is a loan of the local `r`; returned inside `W`, it reaches the result's origin: N2 | alone, given that `&r` is read as the binding's own slot, which the place-type check of §4.2 verifies (P) |
+| 7 | fixed: `a-mutable-pattern-binding-has-no-live-range…` | the binding is a local; `h = .Some(a.index(…))` holds a loan of `a.deref-ref`; `grow(&mut a.*)` overlaps it: C1 | cannot be written (L, R) |
+| 8 | fixed: `a-str-projection-in-an-untyped-literal-loses-its-borrow` | the call's result type is `&(str, p)` and the destination was typed `str`: `relate` has no rule for the pair | as a builder abort, not as a verdict |
+| 9 | fixed: `an-argument-lent-through-a-call-is-not-checked-against-the-other-arguments` | the receiver temp holds a `&` loan of `x.deref-ref.xs`; `inner(x)` is a deep access of `x`: C1 | cannot be written (A) |
+| 10 | fixed: `a-later-element-of-a-literal-can-change-what-an-earlier-element-borrows` | the first operand's temp is live at the `aggregate`; `clear(&mut s)` activates before it: C1 | cannot be written (an aggregate's operands are a call's) |
+| 11 | fixed: `a-match-payload-that-holds-references-freezes-nothing-in-its-arm` | as row 4, with a moved payload | alone |
+| 12 | fixed: `the-origin-walks-stop-at-a-fixed-depth…`, `the-type-walks-stop-at-a-fixed-depth…` | no expression walk; a type walk with a visited set and an abort | cannot be written (W) |
+| 13 | fixed: `an-impls-associated-type-may-leave-out-an-origin-its-members-result-holds` | a signature against its trait's | not found: §6.6 |
+| 14 | fixed: `a-mut-payload-of-a-compile-time-known-scrutinee-loses-its-writes` | wrong code, not a borrow: the payload was no run-time local | not found |
+| 15 | fixed: `the-thread-reach-walk-trusts-a-projection…` | `Send` | not found: §6.6 |
+| 16 | fixed: `a-short-circuit-drops-a-binding-that-a-later-local-is-named-like` | codegen's trace has a drop of `x` in the operand's branch; the facts have none there | by §8.2 |
+| 17 | fixed: `an-exit-inside-a-binding-s-initializer-drops-the-pattern-binding-of-the-same-name` | the exit's drops in the facts name only locals the path declared | by §8.2 |
+| 18 | fixed: `a-temporary-with-nothing-to-drop-lent-across-an-await…`, `a-closure-literal-with-a-capture-passed-before-an-await…` | the temp is live across the `suspend`; codegen's trace gives it no slot | by §8.2's slot list |
+| 19 | fixed: `a-call-returning-a-reference-lent-to-a-spelled-reference-to-a-reference-slot…`, `a-lent-capture-list-closure-fills-a-by-value-callable-slot…` | an address and a calling convention | not found: §6.6 |
+| 20 | found by the review, open, not filed when this was written: **the value of an assignment expression holds no loan** (`h = .Some(a.as_str()); prev := (h = .Some(b.as_str())); a = String.from("q");` then `prev` is read) | `old = use(move h)` relates `h`'s type to `old`'s, so what `h` held flows to `old`, and `prev = use(move old)` carries it on. `a = …` drops `a`'s old value while the loan of `a` is live through `prev`: C1, E0911 | alone, by the lowering of `p = e` (§4.1). The first text had no step for the old value and accepted it too |
+| 21 | found by the review, open, not filed when this was written: **a closure's capture-store join runs once, at the literal** (`(c : Impl(Fn() -> unit)) = ({ o : &out, k : &cell }() => { o.set(k.get()); })`, then `cell.set(.Some(y.as_str()))`, `c()`, `y` ends, `out` is read) | both captures are under a cell, so `out`'s position, `cell`'s and the slot's `π` are one class (§5.6). `cell.set(…)` puts the loan of `y` in it, and the class is live through `out` at `y`'s end: C1, E0911 | alone: there is no join to run. The first text's summary missed the form where an argument of `c(…)` writes the cell |
+| 22 | accepted by this document's first text only (the checker rejects them; review probes `e1`, `a2`, `a4`, `d1` to `d3`, `f1` to `f4`): a store through `r := &mut x` after a reference into `x` was taken; a right side that frees what the old value's `Drop` reads; a guard that copies a binding; `r := c(); drop(c); r` over a by-value capture. And one found while the corrections were applied, which the checker rejects too (E0911, this lane's probe `rhs_reborrow`): a right side that borrows through the value being replaced, whose `Drop` then clears what the borrow points into | V1 (`r.* = v` uses `r`); the old value's `drop` with `uses-origins` makes the save deep, which keeps the place's local live across the right side (it read "keeps `old` live across the right side" while the save stood before it); the bindings come before the guard (§4.5); the result holds the receiver's loan, and the body is N2 (§6.3); a deep save after the right side overlaps a loan taken through the place (§5.3; it read "the store is deep when the save is") | by the corrected rules |
+
+Of the thirteen checker holes (rows 1 to 12 without 8, and rows 20 and 21): twelve are found alone or cannot be
+written and one needs a signature rule first. Row 8 surfaces as an abort. Row 22 is the other lesson: four rules
+of the first text were unsound by hand, and so was the corrected assignment until one more program was run. Only
+running the present checker against the rules showed it, which is what B2's gate and its ablation run (§8.3) are
+for. The three older classes follow the same way and are not
+repeated: a stored reborrow (H2) is R1 with N2, a loop-head copy is §6.4, a caller's local named like a callee's
+parameter is the per-body ids. Rows 13 to 15 and 19 are the measure of what the pass does not cover.
+
+## 8. The two ledgers and the gates
+
+### 8.1 `tests/origins/facts/DISAGREEMENTS.tsv`
+
+One row per program (in a corpus) or body (in `./src`, `./std`, the tests, the generator's programs) where the
+pass's verdict differs from the checker's. A verdict is ACCEPT or the first code.
+
+`id`, `checker`, `pass`, `kind`, `evidence`, `issue`, with `kind` one of:
+
+- `hole`: the checker accepts, the pass rejects, and the program is dirty under the sanitizer or unsound by
+  reading. An S1 is filed. B4 waits for zero open rows of this kind.
+- `precision`: the checker rejects, the pass accepts. Evidence: a rustc twin that accepts and a clean sanitizer
+  run under the pass's verdict. `a2`, `a3`, `a7`, `e1` and the `parity` rows of `DIVERGENCES.tsv` that a kill or
+  path liveness explains land here.
+- `pass-bug`: the pass is wrong either way. A row is closed by a fix, never kept.
+- `facts-wrong`: the builder described a step the C does not make.
+- `design`: the two read a rule differently; an `issues/questions/` doc names it.
+- `code`: both reject, with different owned codes (E0910 against E0911, E0912 against E0911). Does not block B2;
+  empty before B4.
+- `site`: both reject with the same owned code, and the first diagnostic is on another line. The checker's site
+  is the one it recorded under the knob (§2). Without this a pass that rejects an unsound row for an unrelated
+  reason passes. Does not block B2; empty before B4.
+- `not-owned`: the checker's code, or the row's `expect`, is not one the pass owns (§6.6). Decided by the code,
+  never by hand. The body's evaluation ends at that error, so the pass has no verdict for it. Today: 85 of the 776
+  rejecting files of `tests/origins/unsound/` (E0901 32, E0909 25, E0908 9, eight other codes 19) and 13 rows of
+  `corpus.tsv`.
+
+A disagreement with no row fails the job, and so does a row whose verdicts now agree.
+
+### 8.2 `tests/origins/facts/DROPS.tsv`
+
+Under `YO_DROP_TRACE=1` codegen prints, per body key and in emission order: each drop it emits (the id of the
+scheduled `__yo_drop` node when it has one, else the kind, the target's declaration token and the node being
+generated), each temporary's end, and at each `await` or `yield` the locals that have a frame slot. The script
+compares, per path, the drops and storage ends with the facts' `drop` and `storage_dead` steps, and the slots with
+the locals the solver finds live across the `suspend`.
+
+`id`, `body`, `difference`, `kind`, `issue`, with `kind` one of `codegen-bug` (an issue is filed), `facts-wrong`
+(the builder is fixed) and `order` (the same set in another order, with no access between). A difference with no
+row fails the job.
+
+### 8.3 Gates
+
+| Step | Gate |
+| --- | --- |
+| B1 | The rejections of the five owned codes are routed (§2). `YO_BORROW_FACTS=1` over `./src`, `./std` (`check`), `tests/origins/**` and the language tests (`yo test`): every body lowers or is counted under a skip reason of §2; no abort of the builder or of LIR's validator (rules V1 to V7 and V9 to V11 of [`LOWERED_IR`](LOWERED_IR.md) §7: V3 is the place-type check of §4.2, and V7 holds that every `move` or `copy` the builder decides equals the evaluator's own decision for that variable, `consumed_at_token`); `tests/internal/lir-validator.test.yo` refuses one body per rule. `scripts/check-loan-facts-kinds.sh` green. At most 5% of user CPU on `check ./src` with the knob on; nothing measurable with it off. The line count of §8.4 |
+| B2 | Over every file of `tests/origins/unsound/` (1,237 today: 461 accepted, 691 rejected with an owned code, 85 `not-owned`), the rows of `tests/origins/corpus.tsv` (158), the rustc twins (86) and the G6, G7, C6 and C16 rows of `tests/generators/corpus.tsv`: for an accepted row and a row with an owned code the pass's verdict equals the row's `expect`, **or the row is in `DISAGREEMENTS.tsv` as `precision`, `code` or `site`**. The ruling's gate said "equals `expect`" alone; the rows it wants accepted (`a2`, `a3`, `a7`, `e1`) expect a rejection today, and 85 files expect a code the pass does not own. No row of another kind is open. **The ablation run:** with each of H1 to H4, R1, C2, N1 to N4, rules 3 and 4, G6, the old value's save and the slot's merge (§5.6) switched off in turn, at least one row changes verdict; a rule no row needs is reported and gets a row before B3 (`tests/generators/model.yo` does this for three rules already) |
+| B3 | As the ruling has it: 14 nights over `./src`, `./std`, the language tests and G-D's programs; both ledgers with no unexplained line. *Amended 2026-12-23 ([`LOWERED_IR`](LOWERED_IR.md) §14.5, §14.6):* the second opinion and the drop comparison are jobs of every develop battery from v0.2.95, and what B4 reads is 20 consecutive batteries that span at least 4 days. Develop takes 15 to 40 merges a day, so the batteries see more different inputs than 14 nights of one tree did |
+| B4 (added 2026-12-23) | The pass decides and the checker's tables, look-ahead, loop replay and pins are deleted, in v0.2.96. B2's gate and its ablation hold. `DISAGREEMENTS.tsv` has no open row of kind `hole`, `pass-bug`, `facts-wrong` or `design`, and no `code` or `site` row. Every S1 that §12 made wait has its row in `tests/origins/unsound/` and the pass rejects it. G-A to G-D are green, `a2`, `a3`, `a7` and `e1` are accepted, the `polonius` rows still are. All of that on 20 consecutive develop batteries over at least 4 days. The pass's errors carry the notes the CLI goldens have today (the `site` rows being empty is what shows it). The ruling's cost rule stands: above 10% of `check ./src` the pass stays a CI job. `src/` and `std/` hold no program that only the pass accepts until v0.2.96 is the seed |
+
+### 8.4 B1's size against the ruling's limit
+
+The ruling put the builder at 4,000 to 5,000 lines and named "more than about 8,000" as a reason to take the
+facts from codegen's emission points instead. This document's own count does not clear that limit. All of it is
+judgment; the anchors are `src/evaluator/effects/mutation-summary.yo`, which walks the same tree for one bit per
+place in 4,654 lines, and the two toy solvers (`tests/origins/model.yo` 1,454, `tests/generators/model.yo` 3,334).
+
+| Part | Lines |
+| --- | --- |
+| `facts.yo`: the tables and their dump | 500 to 700 |
+| `build.yo`: the rows of §4.1 (about 30 forms) | 3,300 to 4,000 |
+| the recorded lowerings, the drops and the temporaries (§4.2, §4.4) | 600 to 800 |
+| `match` (§4.5) | 400 to 600 |
+| signatures and calls (§4.6) | 500 to 700 |
+| the three readings of a reference binding and the place-type check | 300 to 500 |
+| state machines: `suspend`, the slots, the other save order of an assignment (*no longer a second order since the correction of §4.1*) | 400 to 600 |
+| literals lowered at their capture record, the keys, the `move`/`copy` check | 250 to 400 |
+| `report.yo` and the knob | 150 to 250 |
+| **the builder** | **6,400 to 8,550** |
+| the routed rejections, about 90 sites in the evaluator's own files | 250 to 400 |
+| `relate.yo`, counted with the solver as the ruling counts "constraints" | 800 to 1,000 |
+
+Two rows of the builder (the three readings with the place-type check; literals at their capture record, the keys
+and the `move`/`copy` check) and the routed rejections came with the review; without those two rows the builder's
+count was 5,850 to 7,650. **The reason to stop this would meet is the ruling's second one**: "the builder needs more than
+about 8,000 lines, or keeps disagreeing with codegen on where temporaries die. Then the facts should come from
+codegen's own emission points, and `check` runs that walk without emitting." Two things about that alternative:
+it removes §4.4 and the state-machine row and nothing else that is certain, and it needs the routed rejections
+just the same, since codegen never runs on a body the checker rejected.
+
+**The checkpoint.** B1 reports its line count when the rows for bindings, assignments, blocks, calls and `match`
+lower `./std` without an abort. *It read: "Above 4,500 lines of `build.yo` at that point the projection passes the
+limit (judgment), and B1 stops for the adviser before writing the rest."*
+
+**Amended 2026-12-23 ([`LOWERED_IR`](LOWERED_IR.md) §4.3, item 6).** The limit measured when a walk beside
+codegen's is no longer worth having. The builder is now the first part of the one lowering that the C emitter is
+to print (LOWERED_IR L4, behind its gate), so its size alone stops nothing, and "the facts from codegen's
+emission points" is closed: that walk is the one being replaced. The checkpoint reports two things: the line
+count, and for the bodies of `./std` lowered at that point, how many have the same drops and storage ends as
+codegen's trace (§8.2; `YO_DROP_TRACE` lands before the checkpoint, not with B3). B1 stops for the adviser on the
+other half of the ruling's reason: a difference whose cause is a decision codegen takes from state the evaluator
+does not record. A list the builder misread is a bug of the builder and stops nothing.
+
+## 9. Not verified, and what would stop this design
+
+Read and not run: every rule of §5; no line of the pass exists. Every "found" of §7 is the rules applied by hand.
+Run with `yo check`, on stage 1 binaries built from develop (the probes are in the coordinator's working
+directory, not in the tree): `a2` and `a3` of the ruling are still E0911; the emitted C of an assignment saves the
+old value before the right side (an S1 of the emitter, as §4.1's correction of 2026-12-23 says), stores, then drops it, and drops a lent temporary after its statement and the
+others at the block's end; rows 20 and 21 of §7 are accepted (the review ran them under the sanitizer: both read
+freed memory; this lane did not repeat the sanitizer runs); every program of row 22 is rejected by the checker.
+
+- **Least sure: H3 with the equalities.** The review tried to break it and could not, with V1 corrected: a member
+  that is dead at the assignment can be read later only through a reference made before, a `&mut` one keeps a
+  member live, and a `&` one took its copy by a flow and freezes the storage against any store but one through a
+  cell, which is an equality again. That is an argument by hand, not Polonius's or Rattle's. If B2 finds a
+  program where a class is emptied while a dead member's view is read later, equalities lose the kill, and
+  `a7`-shaped programs with a `&mut`-lent holder stay rejected: a loss of precision, not a reason to stop.
+- **Evaluation after a muted rejection** (§2) is untested. The checker's code after a raise site was written
+  knowing the body had ended; some of it may read state the rejection left half-made. A body that fails then is a
+  skip, and too many skips make B2's gate say little. This is the main risk the review's corrections add.
+- **The size** (§8.4): the estimate's upper half is over the ruling's limit.
+- **`move` or `copy` by position and type** is now checked against the evaluator's decision in B1's gate. What a
+  disagreement means (the facts' rule, or the evaluator's) is decided case by case.
+- **The drops are read from the evaluator's lists**, and codegen reaches several of them through side tables and
+  rules of its own (`lookup_skipped_operand_drops`, `lookup_immediate_old_value_drop`, the lent-temporary flush,
+  the arm-end and exit lists). The step pin's order, the `&&`/`||` drops, the contract lowerings and `try` were
+  read at their recording sites and not traced through codegen.
+- **Module-level initializers** are not function bodies and do not come through the hook. Whether one can hold a
+  loan the checker judges today was not read; B1's coverage gate decides it.
+- **The codes and sites.** E0910 against E0911 and E0912 against E0911 are decided by different facts than
+  today. Hence the `code` and `site` kinds.
+- **Reasons to stop.** The ruling's first, a rule of the design with no fact: §6 found none by reading, and the
+  review found none. R-ASSIGN's result chains were traced by the review (the lowering is `{ t := e; r = t }` in
+  the enclosing scope, and no rule is missing). `builtins/gen.yo` was read at its E0942 sites only, so `gen` and
+  `coro` remain the candidate. The second, size or a builder that keeps disagreeing with codegen: §8.4 and the
+  bullet on drops.
+
+## 10. The review of 2026-12-23
+
+The adviser's review accepted this design with twelve corrections. Each was checked against the code at
+`origin/develop` `8d0c1cf222` before it was applied; none is disputed. Three are refined, and that is said below.
+
+| # | Correction | Where |
+| --- | --- | --- |
+| 1 | a store or a drop through a reference is a use of the reference | V1, §5.1 |
+| 2 | an assignment's old value is a local, saved where the C saves it, and is the expression's value | `p = e` in §4.1; the depths in §5.3. Refined: the review made the save deep; the store is deep with it, or a loan the right side takes through the place being assigned is lost (row 22 of §7). *Corrected 2026-12-23: the C's place for the save was itself wrong. The save is after the right side, and the deep store is removed (§4.1, §5.3)* |
+| 3 | a closure call's result holds the receiver's loan for `Fn` too | §6.3. Refined: both halves the review offered are taken (the call rule, and today's E0912 in the body), and the result's origin is whatever the slot's `Fn` type names, because the corpus row `closure-returns-capture` shows a slot that ties it to a parameter alone |
+| 4 | every carrier of a literal is an opaque slot; the summary is never read by an enclosing body | §5.6, choice 5 of §1. Evidence beside the review's: the issue cited in §5.6, and a `h := ({ x, y : &y }(m : i32) => …)` of this lane's own, which is the same error |
+| 5 | G6 also forbids a reborrow through a `&mut` capture; the lazy pass checks every rule | §5.5, §5.2 |
+| 6 | one atom `r` has three readings and `r.*` is rewritten to it; four more tables; a place-type check | §4.1, §4.2 |
+| 7 | a rejection is an `.Err`, so the hook never sees a rejected body: record and go on, under the knob | §2, B1's gate, §8.4. Refined: the routed sites are counted in B1's size, beside the builder's lines and not inside its 8,000 |
+| 8 | a `not-owned` ledger kind, decided by the code; E0908 stays in the evaluator | §8.1, §6.6 |
+| 9 | a literal's body is lowered when its capture record exists; the key carries the impl's bindings | §2 |
+| 10 | per arm: test, bindings, guard, `branch` | §4.5 |
+| 11 | B2 compares the site too, and an ablation run shows each rule is needed | §8.1 (`site`), §8.3 |
+| 12 | B1's gate carries the place-type check and compares `move`/`copy` with the evaluator's decision | §8.3 |
+
+Counts corrected with it: 1,237 files in `tests/origins/unsound/`, 86 twins.
+
+## 11. The registry row
+
+`LOAN_FACTS_PASS.B0` in [`DECISIONS.tsv`](../DECISIONS.tsv), check `none` until B2's gate script exists. The
+schedule and §12's rule are `LOWERED_IR.L-D8`.
+
+## 12. Until the pass decides: what happens to an open S1 (added 2026-12-23)
+
+From the v0.2.93 tag to B4. The rule is `VERDICTS-130.no-new-origin-surface-until-b3` made specific
+([`LOWERED_IR`](LOWERED_IR.md) §14.6). It exists because a fix in the tree checker is code B4 deletes, and
+because the lanes and the build slots it takes are the ones the builder and the solver need.
+
+| Class | The S1 | What is done |
+| --- | --- | --- |
+| **now** | the pass never owns it (§6.6): method resolution, a compile-time value, a contract, `asm`, an internal error; a rule about a signature, a trait or a type | fixed where it is |
+| **wall** | the pass will own it, and a wall that fails closed is a few lines with no new rule | the wall now; B4 lifts it |
+| **lands** | the pass will own it, and a fix is written and READY before the v0.2.94 freeze | it lands; no successor is started. One that misses the freeze waits |
+| **waits** | the pass will own it, and the fix would be a new rule in `origin_of`, `return_check`, the look-ahead, the loop replay, the join table or the capture join | the issue doc, and a row in `tests/origins/unsound/` with its `expect`. It is a known issue in the notes of every release until B4 closes it |
+
+A waiting S1 costs a row, and the row is B2's gate: the pass must reject it, at the line the doc names. A
+`hole` row of `DISAGREEMENTS.tsv` for it is expected, not a finding.
+
+The S1 docs open on develop at `177afb9393` (23; the stem is the file name without its date). "By" is the rule of
+this file that finds it, applied by hand as in §7.
+
+| Stem | Class | By, or why not the pass's |
+| --- | --- | --- |
+| `a-receiver-typed-by-a-type-parameter-is-probed-through-its-instantiation` | now | method resolution |
+| `a-field-or-element-typed-by-a-type-parameter-runs-the-referents-impl` | now | method resolution |
+| `a-compile-time-f32-is-not-rounded-to-f32` | now | a compile-time value |
+| `an-array-constant-of-untyped-integers-keeps-its-i32-elements-in-a-typed-array-slot` | now | a compile-time value and its slot |
+| `a-recursive-generator-with-a-type-parameter-does-not-compile` | now | an internal error and invalid C |
+| `next-on-a-mut-impl-iterator-parameter-is-e1301` | now | an internal error |
+| `self-in-a-struct-fields-default-is-an-empty-type` | now | a compile-time value |
+| `an-asm-out-may-share-an-input-register-and-positions-count-inputs-first` | now | `asm` |
+| `a-member-that-returns-self-may-lend-its-receivers-own-storage` | now | a signature rule (§7 row 2; O7-d of VERDICTS-135) |
+| `an-impls-associated-type-is-not-checked-against-the-traits-bound-on-it` | now | a trait rule (§6.6) |
+| `the-value-of-an-assignment-holds-no-loan` | wall | §7 row 20: `old` is a local (§4.1) |
+| `a-store-through-a-capture-reads-what-a-captured-cell-holds-at-the-literal` | wall | §7 row 21: the slot's class (§5.6) |
+| `a-match-payload-bound-through-a-box-freezes-nothing-in-its-arm` | lands | §7 row 4 |
+| `a-copy-made-in-a-loop-loses-the-back-edges-loan-after-the-loop` | lands | §6.4: the fixpoint over the back edge |
+| `a-reference-to-a-holder-over-static-accepts-a-holder-of-local-references` | lands | `relate` at the call and N3 |
+| `an-element-read-out-of-a-list-is-taken-for-a-static-value` | lands | the call's result position and N3: no root set that can be empty |
+| `a-static-holder-in-a-loop-takes-what-its-source-is-given-later-in-the-loop` | lands | §6.4 and N3 |
+| `a-reference-read-out-of-a-parameters-referent-is-stored-under-another-origin` | lands | §7 row 3 |
+| `a-by-value-holder-parameter-is-returned-under-an-origin-it-does-not-have` | waits, unless a fix is READY by the freeze | §7 row 1: N1 |
+| `a-value-of-one-type-parameter-stored-as-another-is-no-flow-at-the-call` | waits | in the instance's body the positions of `T` and of `U` are two named origins (§4.6), and the store is N1 |
+| `a-closure-called-twice-moves-a-loan-between-its-captures-unseen` | waits | §5.6: the captures' positions are one class with the slot's, so there is no join to repeat |
+| `a-loan-stored-into-a-borrowed-cell-ends-at-the-cells-own-last-use` | waits | §5.1 V2: a class is live while any member's local is, and a `&` to a cell is an equality (§6.2) |
+| `a-mut-in-a-tuple-lent-to-a-call-keeps-the-store-from-its-target` | waits | `relate` on the tuple's type at the call: the `&mut` field's pointee is an equality with the target's position |
+
+Ten are fixed now, two get a wall, six land if READY by the freeze, five wait. The four rows marked "waits"
+with no condition have no test of this file's rules yet: each needs its `unsound/` row, and the last three are
+candidates for a row of the ablation run (§8.3), because the rule that finds each is one this file states and
+nothing has executed.
+
+Not classed: the S1s whose docs are on a lane's branch and not on develop. The coordinator classes each by the
+table when its doc arrives.

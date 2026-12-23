@@ -135,10 +135,14 @@ derive(FuncOrAsyncBlockKind, Copy, Clone);
 SpecContext :: enum(
   /// An ordinary function body: the code runs.
   Exec,
-  /// A `requires`, `ensures`, `invariant` or `decreases` predicate, a
+  /// A `requires` or `ensures` predicate of a function that runs, or an
+  /// `assert` predicate in a verify target: it is a specification, and it is
+  /// asserted at run time unless something in it cannot run. Whether it runs
+  /// is known when its evaluation ends (`reject_calls_of_unrun_clause`).
+  Clause,
+  /// A clause that never runs: an `invariant` or `decreases` predicate, a
   /// `logic` function body, a `refine` predicate, a law's clauses, the
-  /// right-hand side of `ghost(name := e)`, an `assert` predicate in a verify
-  /// target.
+  /// right-hand side of `ghost(name := e)`.
   Spec,
   /// A `lemma` body, the argument of a `ghost(...)` statement, a law's proof
   /// block.
@@ -252,6 +256,7 @@ InheritedContract :: struct(
   target : ExprId,
   requires : ArrayList(AstExpr),
   ensures : ArrayList(AstExpr),
+  decreases : Option(AstExpr),
   return_label : Option(String),
   param_labels : ArrayList(String),
   /// The trait member's `trait_clause_scope_id`: the scope the clauses' free
@@ -276,7 +281,9 @@ derive(CapturedVarInfo, Clone);
 // ---------------------------------------------------------------------------
 // Specializing function state
 // ---------------------------------------------------------------------------
-/// What `Self` means where a call is written: `.None` outside every type.
+/// What `Self` means where an argument expression is written: at the call, or
+/// for a parameter's default at the callee's definition. `.None` outside every
+/// type.
 CallerSelf :: struct(self_type : Option(TypeValue));
 derive(CallerSelf, Clone);
 /// Tracks a single in-progress generic function specialization.
@@ -436,6 +443,13 @@ EvalContext :: (
     /// How many untaken `cond`/`match` arms of comptime-result function
     /// bodies enclose the current expression (see `FuncOrAsyncBlockCtx.ctfe_live`).
     ctfe_untaken_arm_depth : usize,
+    /// The body being evaluated is a type constructor's that returns no type
+    /// it declares itself (`(fn(comptime(p) : Origin) -> comptime(Type))(&(T,
+    /// p))`): an origin parameter it names reads as the call's argument
+    /// (`_type_origin_names_into`). False in a body that declares its result
+    /// (`struct(r : &(T, p))`), whose fields keep the parameter's name and
+    /// whose instances map it to their type arguments.
+    origin_arguments_bound : bool,
     /// Expected return type from the surrounding context.
     expected_type : Option(ExpectedTypeCtx),
     /// The innermost function body / async block / test block being evaluated.
@@ -601,6 +615,7 @@ eval_context_new :: (fn(std_path : &String, module_path : &String) -> EvalContex
     is_validating_function_definition : false,
     ctfe_depth : usize(0),
     ctfe_untaken_arm_depth : usize(0),
+    origin_arguments_bound : false,
     expected_type : Option(ExpectedTypeCtx).None,
     is_evaluating_function_body_or_async_block : Option(FuncOrAsyncBlockCtx).None,
     is_inside_impl_block : false,
@@ -2189,6 +2204,7 @@ copy_eval_context :: (fn(ctx : &EvalContext) -> EvalContext)(
     is_validating_function_definition : ctx.is_validating_function_definition,
     ctfe_depth : ctx.ctfe_depth,
     ctfe_untaken_arm_depth : ctx.ctfe_untaken_arm_depth,
+    origin_arguments_bound : ctx.origin_arguments_bound,
     expected_type : ctx.expected_type.clone(),
     inherited_contract : ctx.inherited_contract.clone(),
     is_evaluating_function_body_or_async_block : ctx.is_evaluating_function_body_or_async_block.clone(),
@@ -2881,6 +2897,19 @@ is_dot_callee :: (fn(id : usize) -> bool)({
   });
   false
 });
+/// The function types being evaluated right now that say what one body or one
+/// trait member owes, by AST id: the signature of a literal
+/// `(fn(...) -> R)(body)`, a trait member's type, a law's. A contract clause
+/// means something there only; on any other function type it is E0947
+/// (`reject_contract_on_function_type`).
+(g_contract_signature_ids : RefCell(ArrayList(usize))) = RefCell(ArrayList(usize)).new(ArrayList(usize).new());
+mark_contract_signature :: (fn(id : usize) -> unit)({
+  g_contract_signature_ids.with_mut(xs => xs.push(id));
+});
+unmark_contract_signature :: (fn() -> unit)({
+  _ := g_contract_signature_ids.with_mut(xs => xs.pop());
+});
+is_contract_signature :: (fn(id : usize, ensures(!r || (g_contract_signature_ids.with(xs => xs.len()) > usize(0)))) -> (r : bool))(g_contract_signature_ids.with(xs => xs.contains(&id)));
 /// Start a walk: pre-scan `begin_exprs`, push the walk record. A previous
 /// finished-walk table for this module (an LSP re-check) is dropped so stale
 /// Variables are never served during the re-evaluation.
@@ -3830,6 +3859,10 @@ ImplInFlight :: struct(
   /// belong to that entry).
   current_top_index : usize,
   current_trait_ty : Option(TypeValue),
+  /// That trait with its arguments' elided origins fresh and rigid, and the
+  /// arguments: what a member's origins are checked against (O7-c).
+  trait_at_impl : Option(TypeValue),
+  trait_at_impl_args : ArrayList(TypeValue),
   forall_names : ArrayList(String)
 );
 /// A full working copy — the ctx via `copy_eval_context`, the counted fields
@@ -3851,6 +3884,8 @@ impl(
         fields : self.fields.clone(),
         current_top_index : self.current_top_index,
         current_trait_ty : self.current_trait_ty.clone(),
+        trait_at_impl : self.trait_at_impl.clone(),
+        trait_at_impl_args : self.trait_at_impl_args.clone(),
         forall_names : self.forall_names.clone()
       )
     )
@@ -3945,14 +3980,17 @@ impl_in_flight_header_at :: (fn(index : usize) -> Option(ImplInFlightHeader))(
   g_impls_in_flight.with(
     xs => match(
       index < xs.len(),
-      true => Option(ImplInFlightHeader).Some(
-        ImplInFlightHeader(
-          recv_id : xs(index).recv_id.clone(),
-          is_generic : xs(index).is_generic,
-          current_top_index : xs(index).current_top_index,
-          current_trait_type_id : match(&xs(index).current_trait_ty, .Some(tt) => match(&tt.*, Rc(.TraitT(_, _, ttid, _, _, _)) => ttid.clone(), _ => String.from("")), .None => String.from(""))
+      true => {
+        entry := xs.index(index);
+        Option(ImplInFlightHeader).Some(
+          ImplInFlightHeader(
+            recv_id : entry.recv_id.clone(),
+            is_generic : entry.is_generic,
+            current_top_index : entry.current_top_index,
+            current_trait_type_id : match(&entry.current_trait_ty, .Some(tt) => match(&tt.*, Rc(.TraitT(_, _, ttid, _, _, _)) => ttid.clone(), _ => String.from("")), .None => String.from(""))
+          )
         )
-      ),
+      },
       false => Option(ImplInFlightHeader).None
     )
   )
@@ -4262,6 +4300,7 @@ in_ghost_context :: (fn(ctx : &EvalContext) -> bool)(
   match(
     ctx.spec_context,
     .Exec => false,
+    .Clause => true,
     .Spec => true,
     .Proof => true
   )
@@ -4390,6 +4429,7 @@ create_function_body_evaluation_context :: (
     is_validating_function_definition : true,
     ctfe_depth : ctx.ctfe_depth,
     ctfe_untaken_arm_depth : ctx.ctfe_untaken_arm_depth,
+    origin_arguments_bound : ctx.origin_arguments_bound,
     expected_type : Option(ExpectedTypeCtx).Some(
       ExpectedTypeCtx(ty : return_type, env : Rc.clone(env))
     ),
@@ -4566,6 +4606,9 @@ export(
   begin_module_walk,
   register_module_anchors,
   mark_dot_callee,
+  mark_contract_signature,
+  unmark_contract_signature,
+  is_contract_signature,
   unmark_dot_callee,
   is_dot_callee,
   end_module_walk,

@@ -81,7 +81,7 @@
   future_value_info,
   register_future_value,
   unsized_place_fat_code,
-  borrow_capture_place_is_fat
+  borrow_capture_stores_pair
 } :: import("../utils/index.yo");
 { Environment } :: import("../../env.yo");
 {
@@ -1886,7 +1886,7 @@ _build_async_capture_struct_literal :: (
               // A borrow of an unsized place (`{ s : &s.* }` or `{ s }` of a
               // `&str` parameter) stores the fat pair the place was read
               // through, the field's own C type, never its C address.
-              fat := match(context.base.get_expr_info(&cfi.init), .Some(bi) => borrow_capture_place_is_fat(&bi.ty()), .None => false);
+              fat := match(context.base.get_expr_info(&cfi.init), .Some(bi) => borrow_capture_stores_pair(&bi.ty(), &field.ty), .None => false);
               parts.push(if(fat, `.${label_c} = ${unsized_place_fat_code(&init_code)}`, `.${label_c} = (&(${init_code}))`));
             }, {
               // A by-value entry, under its own name or a new one
@@ -3733,10 +3733,11 @@ _register_io_async_future_value :: (fn(expr : &AstExpr, ei : &ExprInfo, async_bl
       lent := _lent_param_capture_fields(ct);
       (mut(i) : usize) = usize(0);
       while(i < lent.len(), i = (i + usize(1)), {
+        field := lent.index(i);
         match(
-          &lent(i).ty,
+          &field.ty,
           Rc(.Pointer(pointee)) => {
-            lent_labels.push(sanitize_for_c_identifier(lent(i).label.clone(), false));
+            lent_labels.push(sanitize_for_c_identifier(field.label.clone(), false));
             lent_types.push(Rc.clone(pointee.*));
           },
           _ => ()

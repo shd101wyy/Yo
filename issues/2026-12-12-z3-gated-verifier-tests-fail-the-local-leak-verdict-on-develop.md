@@ -43,6 +43,20 @@ All five are negative cases: a ghost or erased-function form error stops the eva
 error may leak what the stopped evaluation built, as the registry-examples batch does
 (`issues/2026-12-12-try-match-generic-impls-scratch-environments-leak-in-the-registry-examples-batch.md`).
 
+`tests/internal/verifier-law.test.yo` leaks in almost every test now (measured 2026-12-23): with `YO_TEST_Z3=1` and the
+default leak verdict, 21 of its 22 tests fail, each only with `Memory leak detected`, on `05afe652a4`. Three of them on
+develop `992edaf661`:
+
+| Test | Leaked |
+| --- | --- |
+| a law with no ensures is rejected | 128 bytes in 4 allocations |
+| a true law PROVES from the callee's contract alone | 128 bytes in 4 allocations |
+| a proof block cites a lemma and the law PROVES | 272 bytes in 7 allocations |
+
+The first test stops on a form error before it proves anything and leaks the same as the second. In all three, the
+leaks of 128 bytes are two of 64 bytes, two objects each, with the same first seven frames; the third adds 32 bytes
+from those frames and 112 bytes in 2 objects allocated through `__yo_rc_alloc`.
+
 ## Root cause
 
 Not located. The `impl-variance` pattern points at the variance task's construction (`register_impl_variance_task`, `src/evaluator/builtins/contracts.yo`) or its walk; a symbolized run (the batch binary kept and read with `addr2line`) is the next step.

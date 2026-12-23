@@ -1,10 +1,10 @@
 # Compile-Time Function Evaluation (CTFE)
 
-Yo performs **Compile-Time Function Evaluation** (CTFE) whenever possible to improve runtime performance. This document describes Yo's CTFE capabilities and how they compare to other languages.
+Yo runs a function during compilation when its signature says so. This page describes **Compile-Time Function Evaluation** (CTFE) and how it compares to Rust's.
 
 ## Overview
 
-CTFE allows the compiler to execute functions at compile-time when all inputs are known at compile-time. The result is embedded directly into the generated code, eliminating runtime computation.
+A function whose parameters and result are `comptime(...)` is executed by the compiler. The result is embedded in the generated code as a constant. A function with ordinary parameters runs when the program runs; `comptime_fn(f)` evaluates one at compile time.
 
 ```yo
 // comptime parameters + comptime return: evaluated at compile time
@@ -185,6 +185,16 @@ cache exactly like editing a `.yo` source.
 Byte content is fine: the value is a byte string, so a file with quotes,
 newlines or non-UTF-8 bytes travels verbatim.
 
+That includes line ends, on every OS. A text file holds the ones the checkout
+wrote, and Git may write CR LF on Windows, so a project that embeds text pins
+them in its `.gitattributes`:
+
+```text
+* text=auto eol=lf
+```
+
+A template in a `.yo` file needs no such care: a CR LF in source text is one LF.
+
 ### Parsing data at compile time: `comptime_json_parse` / `comptime_toml_parse`
 
 Both take a compile-time string and return a `ComptimeValue` — a document tree
@@ -232,57 +242,48 @@ binding already yields the value at compile time.
 
 ## Comparison with Rust
 
-Yo's CTFE is more flexible than Rust's `const fn` in several ways:
-
-| Feature                    | Yo                            | Rust                              |
-| -------------------------- | ----------------------------- | --------------------------------- |
-| Mutable variables in loops | ✅ Yes                        | ✅ Yes (since 1.46)               |
-| `while` loops              | ✅ Yes                        | ✅ Yes (since 1.46)               |
-| `continue`/`break` in CTFE | ✅ Yes                        | ✅ Yes (since 1.46)               |
-| Compile-time opt-in        | ✅ `comptime` parameters      | ❌ Requires `const fn` annotation |
-| First-class types          | ✅ Yes                        | ❌ No (uses generics/macros)      |
-| Runtime fallback           | ✅ Same code works at runtime | ⚠️ Must duplicate for runtime     |
-| Trait methods in const     | ✅ N/A (uses different model) | ⚠️ Limited (`const impl`)         |
+| Feature                             | Yo                                                       | Rust                                    |
+| ----------------------------------- | -------------------------------------------------------- | --------------------------------------- |
+| Loops, `break`, mutable locals      | Yes                                                      | Yes                                     |
+| What marks compile-time evaluation  | `comptime(...)` parameters and result                    | `const fn`, called in a `const` context |
+| One function for both times         | `comptime_fn(f)` evaluates a run-time function           | a `const fn` also runs at run time      |
+| Types as values                     | Yes: a type is an argument, a result, a `match` subject  | No: generics and macros                 |
 
 ### Key Advantages
 
-1. **One Spelling, Both Worlds**: a `comptime` function is ordinary Yo —
-   the same operators, loops and `match` you write at runtime — evaluated
-   during compilation when its parameters are comptime. In Rust you learn a
-   second dialect (`const fn` restrictions).
+1. **One language**: a `comptime` function is written with the operators,
+   loops and `match` of any other function.
 
-2. **Unified Code**: a `comptime(...)` parameter keeps the same body usable
-   at runtime by taking a plain runtime parameter instead; no duplication.
+2. **The signature decides**: a `comptime(...)` parameter takes only a value
+   known at compile time, and a run-time argument for it is E1101. Whether a
+   call runs during compilation is never a guess.
 
-3. **First-Class Types**: Types are values in Yo, so type-level computation is natural function evaluation, not a separate type system feature.
-
-4. **Seamless Fallback**: If compile-time evaluation isn't possible (e.g., runtime inputs), the same code runs at runtime.
+3. **First-class types**: types are values, so type-level computation is
+   function evaluation and not a separate feature of the type system.
 
 ## How It Works
 
 ### CTFE Context
 
-During CTFE, Yo sets a special context flag (`forceCompileTimeBindings`) that:
+When the compiler evaluates a call at compile time, it:
 
-1. Evaluates the body's compile-time locals as compile-time values. Every Yo
-   variable is mutable, so a `::` accumulator is reassigned in a loop like any
-   other (`result = (result * i)`). The compile-time forms are `x :: v`,
+1. Evaluates the body's compile-time locals as compile-time values. An
+   accumulator is declared `mut(result) :: v` and reassigned in a loop like any
+   other binding (`result = (result * i)`). The compile-time forms are `x :: v`,
    `(comptime(x) : T) = v`, `comptime(x) := v` and `comptime(x) : T`. The
    runtime forms (`x := v`, `(x : T) = v`, `x : T`, `y := &mut x`) are
    error E1104 in the body of a function declared to return a compile-time
    value; `yo explain E1104` has the details and `yo fix` rewrites `:=` to
    `::` and `x` to `comptime(x)`. A runtime function literal nested in such a
    body keeps its runtime locals, and so does a runtime function evaluated at
-   compile time (`comptime_fn(f)`)
-   (`issues/fixed/colon-equals-is-accepted-in-a-compile-time-context.md`).
+   compile time (`comptime_fn(f)`).
    The other direction is error E0918: code that runs when the program runs
    cannot assign a compile-time binding. A runtime function body that writes
    a module-level `::` (or one of an enclosing function), or writes a runtime
    value to its own `::` local, is rejected, because every use of the binding
    was already folded to its value. Declare such a binding with `:=` (at
    module level, `mut(G) := v`: a written global needs `mut`); a
-   body's own `mut(a) :: 1; a = 2;` with a compile-time value works (a compile-time binding that is written is declared `mut(a) ::` or `comptime(mut(a)) :=`; an unmarked one is E0917)
-   (`issues/fixed/2026-10-15-a-module-level-comptime-constant-can-be-assigned-at-runtime.md`).
+   body's own `mut(a) :: 1; a = 2;` with a compile-time value works (a compile-time binding that is written is declared `mut(a) ::` or `comptime(mut(a)) :=`; an unmarked one is E0917).
 2. Preserves function argument values for compile-time evaluation
 3. Marks parameters as compile-time only
 
@@ -411,10 +412,10 @@ Arrays with compile-time known lengths:
 // Inferred length
 arr :: [1, 2, 3, 4, 5]; // Array(i32, 5)
 len := arr.len(); // 5 (runtime read; the length also lives in the type)
-// Array.fill takes a comptime value, returns a runtime array
+// Array.fill borrows its value and returns a run-time array
 zeros := Array(i32, 10).fill(0); // [0,0,0,0,0,0,0,0,0,0]
 // Generic array function
-create_array :: (fn(comptime(T) : Type, comptime(n) : usize, value : T) -> [T ; n])(Array(T, n).fill(value));
+create_array :: (fn(comptime(T) : Type, comptime(n) : usize, value : T) -> [T ; n])(Array(T, n).fill(&value));
 
 int_array := create_array(i32, 5, 42); // [42,42,42,42,42]
 ```

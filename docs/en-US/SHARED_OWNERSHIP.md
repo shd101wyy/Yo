@@ -104,7 +104,7 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-The impl is checked. A `Clone` impl must cover the same instantiations, and the compiler never writes one: `derive(T, Copy)` alone is an error naming `derive(T, Copy, Clone)`. Every field and variant payload must be `Copy`, and the error names the first one that is not (a `String` field: `holds a move-only value in its field \`name\``). A type that implements `Drop` cannot be `Copy`, in either order, and neither can a reference type. `derive(T, Clone)` is always allowed (a field-wise clone of `Copy` fields is the bitwise copy), and it is how a type that is `Copy` only under a bound gets `clone()` at every instantiation: `derive(generic(T : Type), where(T <: Clone), Pair(T), Clone)` — the derive's clone calls `.clone()` on its fields, so it needs the bound. Together with `derive(generic(T : Type), where(T <: Copy), Pair(T), Copy)`, it makes `Pair(i32)` copy implicitly and `Pair(String)` clone explicitly. A hand-written `Clone` impl is an error only on a type that is `Copy` for every instantiation the impl serves, such as a concrete `Copy` type; a generic one that also serves types that are not `Copy`, like the prelude `Option(T)`'s, is allowed. A tuple, an `Array(T, N)`, an anonymous record, a closure and a `fn` pointer have no declaration to annotate, so each is `Copy`, and `Clone`, exactly when all its parts are. When it is `Copy`, `x.clone()` is the copy, so `f.clone()` on a `fn` pointer works; a record or closure that is `Clone` but not `Copy` clones field-wise, copying each `Copy` part and cloning the rest. A closure's parts are its capture record, as in Rust: a by-value capture counts with its own type (a listed `{ s }`, and an implicit capture too, since a closure bound to a name owns what it captures), a `&` capture is a pointer and so `Copy`, and a `&mut` capture makes the closure neither `Copy` nor `Clone`. So a closure that owns a `String` is `Clone` but not `Copy`: `d := c` moves it, and `c.clone()` gives a second closure with its own `String`. `Rc`, `Arc`, `String`, the collections and `Dyn` never are. A raw pointer's `p.clone()` copies the pointer, never the pointee: `p.m(...)` is always the pointer's own member, and a pointee member is written `p.*.m(...)`.
+The impl is checked. A `Clone` impl must cover the same instantiations, and the compiler never writes one: `derive(T, Copy)` alone is an error naming `derive(T, Copy, Clone)`. Every field and variant payload must be `Copy`, and the error names the first one that is not (a `String` field: `holds a move-only value in its field \`name\``). A type that implements `Drop` cannot be `Copy`, in either order. `derive(T, Clone)` is always allowed (a field-wise clone of `Copy` fields is the bitwise copy), and it is how a type that is `Copy` only under a bound gets `clone()` at every instantiation: `derive(generic(T : Type), where(T <: Clone), Pair(T), Clone)` — the derive's clone calls `.clone()` on its fields, so it needs the bound. Together with `derive(generic(T : Type), where(T <: Copy), Pair(T), Copy)`, it makes `Pair(i32)` copy implicitly and `Pair(String)` clone explicitly. A hand-written `Clone` impl is an error only on a type that is `Copy` for every instantiation the impl serves, such as a concrete `Copy` type; a generic one that also serves types that are not `Copy`, like the prelude `Option(T)`'s, is allowed. A tuple, an `Array(T, N)`, an anonymous record, a closure and a `fn` pointer have no declaration to annotate, so each is `Copy`, and `Clone`, exactly when all its parts are. When it is `Copy`, `x.clone()` is the copy, so `f.clone()` on a `fn` pointer works; a record or closure that is `Clone` but not `Copy` clones field-wise, copying each `Copy` part and cloning the rest. A closure's parts are its capture record, as in Rust: a by-value capture counts with its own type (a listed `{ s }`, and an implicit capture too, since a closure bound to a name owns what it captures), a `&` capture is a pointer and so `Copy`, and a `&mut` capture makes the closure neither `Copy` nor `Clone`. So a closure that owns a `String` is `Clone` but not `Copy`: `d := c` moves it, and `c.clone()` gives a second closure with its own `String`. `Rc`, `Arc`, `String`, the collections and `Dyn` never are. A raw pointer's `p.clone()` copies the pointer, never the pointee: `p.m(...)` is always the pointer's own member, and a pointee member is written `p.*.m(...)`.
 
 `Copy` is the rule. A plain-data type that is not `Copy` is copied only explicitly: `q := p` moves a `Point` without `Copy`, and a later use of `p` is E0901, whose note names `derive(Point, Copy, Clone)` and `p.clone()`. A `&T` parameter or a `match` binding of one borrows it, so storing or returning it there is E0901 too; take the parameter by value (`p : Point`, without `&`) to own it. Compile-time-only types, unions, C opaque types and refinements of a `Copy` type keep copying implicitly.
 
@@ -135,7 +135,7 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-Every copy point moves a move-only value: `:=`, `=`, a by-value argument, a field or element store, a constructor argument, a return and a closure capture. A use after the move is E0901, and its note says why the type is move-only. A move-only value cannot be copied out of storage it does not own either: a `&T` parameter and a `match`/`for` binding borrow it, a field belongs to its holder (there are no partial moves), and a module-level binding is never moved. A value moved in some arms of a `cond`/`match` is dropped at the end of each arm that keeps it, so where the arms meet it is gone on every path and a later use is E0901 (the static form of Rust's drop flag: the arms are structured, so no runtime flag is needed). Where the ways out of a loop meet, a value is still moved on all of them or on none (E0907). An assignment statement (`x = y;`, `h.f = y;`, `xs(i) = y;`) drops the old value right after the store, as Rust does; `previous := (x = y)` keeps it in `previous` instead. Its single owner runs `drop` exactly once, when it drops the value, and then drops its fields. A type that implements `Clone` is copied explicitly with `x.clone()`; to share one value, put it behind a reference type.
+Every copy point moves a move-only value: `:=`, `=`, a by-value argument, a field or element store, a constructor argument, a return and a closure capture. A use after the move is E0901, and its note says why the type is move-only. A move-only value cannot be copied out of storage it does not own either: a `&T` parameter and a `match`/`for` binding borrow it, a field belongs to its holder (there are no partial moves), and a module-level binding is never moved. A value moved in some arms of a `cond`/`match` is dropped at the end of each arm that keeps it, so where the arms meet it is gone on every path and a later use is E0901 (the static form of Rust's drop flag: the arms are structured, so no runtime flag is needed). Where the ways out of a loop meet, a value is still moved on all of them or on none (E0907). An assignment statement (`x = y;`, `h.f = y;`, `xs(i) = y;`) drops the old value right after the store, as Rust does; `previous := (x = y)` keeps it in `previous` instead. Its single owner runs `drop` exactly once, when it drops the value, and then drops its fields. A type that implements `Clone` is copied explicitly with `x.clone()`; to share one value, put it in an `Rc` or an `Arc`.
 
 To move a field out of a holder that stays alive, use `std/mem` (Rust's `std::mem`): `replace(&mut h.f, v)` stores `v` and returns the old value, `take(&mut h.f)` stores `T`'s default (`where(T <: Default)`) and returns the old value, and `swap(&mut a, &mut b)` exchanges two places. Each moves bitwise, so a move-only value is neither copied nor dropped twice. They live in their own module rather than the prelude, so the names stay free for your own definitions: `{ replace, take, swap } :: import("std/mem");`.
 
@@ -148,13 +148,13 @@ The resources in `std/` are move-only values: `File`, `TempDir`, `TempFile`, `Wa
 - **A copy is E0901.** `g := f` moves the file, and a use of `f` afterwards is E0901 (use of moved value). Storing one handle twice, or capturing it in two closures, is E0901 as well.
 - **Lend it.** Every method takes `self : &Self`, so `f.read_to_string(&mut s, io)` borrows `f`. A function that only uses a resource takes `&File`.
 - **Share it through `Rc` or `Arc`.** On one thread, `Rc.new(f)` gives an `Rc(File)` whose handles all reach the one file (`h.*.read_to_string(&mut s, io)`). Across threads, use `Arc(Mutex(TcpStream))`; that needs a `Send` resource: the sockets, `File`, the temporaries, `Child` and its pipes, and `Thread`. `Watcher`, `TlsStream` and `HttpClient` stay on their thread. A struct whose copies must all reach one resource holds it as an `Rc` field, as `HttpServer` holds its listener.
-- **Moving it out.** `Option(T).unwrap` reads through a borrow and cannot move a move-only payload out. Use a consuming match instead: `f := match(opt, .Some(x) => x, .None => …)`.
+- **Moving it out.** A consuming match moves a resource out of an `Option`: `f := match(opt, .Some(x) => x, .None => …)`.
 - **Hand it over.** `BufReader(File).new(f)` and `TcpListener.incoming()` take ownership (a by-value parameter); `get_ref()` and `Incoming.listener()` lend it back, and `BufReader.into_inner()` / `BufWriter.into_parts()` give it back by value. To serve a socket from a spawned task, move it into the task.
 - **Dropping it releases it.** A `Child` dropped without `wait()` closes the pipe ends it still holds (it does not wait for the process).
 
 Every I/O method's future borrows the resource until it completes, because the descriptor it uses is closed when the resource drops. That covers every read, write, `close`, `flush`, `sync_all`, `set_len`, `metadata`, `accept`, `connect` (UDP), `send`/`recv`, `shutdown` and socket option on the resources above, `BufReader.read_line`, `Child.wait` and its pipe reads and writes, `HttpClient.fetch`, `Watcher.next`, the `Read`/`Write` provided methods (`read_to_end`, `read_to_string`, `read_exact`, `write_all`), and the free functions built on them (`io.copy`, `read_http_message`). A future of `read` or `write` also borrows the buffer it was given. A borrowing future follows these rules:
 
-- Await it where it is made. It cannot be bound to a name, spawned or returned (E0909).
+- Await it where it is made, or bind it (`f := file.read(&mut buf, io)`): the resource and the buffer then stay frozen until the future's last use. `io.spawn` rejects it (E0909); `io.spawn_scoped` takes it. [ASYNC_AWAIT.md](./ASYNC_AWAIT.md#borrowing-futures) has the full rules.
 - The borrowed resource cannot live inside an `Rc` payload or behind a pointer dereference (E0909): lend the handle instead.
 
 For the same reason there is no `Dyn(Read)` or `Dyn(Write)`. The traits' methods return futures that borrow the reader or writer, and a vtable's future type carries no borrow, so `dyn(r)` as either trait object is E0909 for every implementor. Take one through a generic `Impl(Read)` / `Impl(Write)` parameter instead.
@@ -172,7 +172,7 @@ impl(Fd, Drop(drop : (fn(self : &mut Self) -> unit)(println(`closing ${self.n}`)
 
 main :: (fn() -> unit)({
   a := Fd(n : i32(3));
-  drop(a); // prints "closing 3" now
+  drop(a); // prints "closing 3" here
   // a.drop()      // E0915: explicit call of the destructor
   // a.n           // E0901: use of moved value: `a`
 });
@@ -210,7 +210,7 @@ assert(sum(&t) == 3);
 - **`Box.new(v)`** moves `v` into a new cell. `b.*` is the payload place, in safe
   code too: `b.* = v` replaces it, and `b.*.field` / `b.*.method()` reach
   its members. A pattern looks through a `Box` payload with `Box(p)`,
-  as through an `Rc`'s with `Rc(p)`; for now a `Box` is also looked through
+  as through an `Rc`'s with `Rc(p)`; a `Box` is also looked through
   without it.
 - **Explicit copies.** A `Box` is never `Copy`. `c := b` moves `b` when it is
   `b`'s last use; any other copy is E0901. `Box.clone(b)` is a deep copy: a
@@ -277,7 +277,7 @@ Yo provides `Rc` (built with `Rc.new`) for heap-allocating value types with auto
 > Read handle elements through the accessors that do not copy: `xs(i)` in
 > place, `xs.get(i).cloned()` for a second handle, or `xs.index_mut(i)`.
 >
-> What this means in practice: sharing is silent, an `Rc` cycle leaks unless
+> What this means in practice: an `Rc` cycle leaks unless
 > broken (Rust's `Box` cannot form one; a `Weak` back edge breaks it, see
 > [Weak: a Handle That Does Not Own](#weak-a-handle-that-does-not-own)), and
 > `Rc.strong_count(&b)` / `Rc.try_unwrap` are how you ask about uniqueness.
@@ -321,9 +321,9 @@ p := Rc.new(Point(x : 3, y : 4)); // p: Rc(Point)
 assert(p.*.x == 3);
 
 // Rc with explicit type
-b := Rc(i32)(100); // Same as Rc.new(100)
+b := Rc(i32).new(100); // Same as Rc.new(100)
 // The payload is read-only through the handle (E0919); a door writes it
-m := Rc.new(i32(10));
+mut(m) := Rc.new(i32(10));
 Rc.make_mut(&mut m) = i32(20); // in place: m is the only handle
 assert(m.* == 20);
 ```
@@ -395,8 +395,8 @@ A write through an `Rc` (`h.*.n = v`, `h.* = v`, `bump(&mut h.*.n)`,
   { RefCell } :: import("std/sync/refcell");
   log := Rc.new(RefCell(i32).new(i32(0)));
   other := Rc.clone(log); // a second handle to the same cell
-  other.*.replace_with(n => (n + i32(1)));
-  assert(log.*.with(n => n) == i32(1), "seen through the first handle");
+  other.*.replace_with(n => (n.* + i32(1)));
+  assert(log.*.with(n => n.*) == i32(1), "seen through the first handle");
   ```
 
 - **`Cell(T)`** (`std/sync/cell`, `T <: Copy`) is the lighter door for a
@@ -420,12 +420,12 @@ A write through an `Rc` (`h.*.n = v`, `h.* = v`, `bump(&mut h.*.n)`,
 - **`Rc.make_mut(&mut h)`** (`T <: Clone`) is the payload, written: when
   another handle shares the cell, `h` first moves to a fresh cell holding a
   clone of the payload, so the other handles never see the write. On the
-  only handle it writes in place. Rust's `Rc::make_mut`; the clone is in
-  the name.
+  only handle it writes in place. The fresh cell is in the old cell's
+  allocator. Rust's `Rc::make_mut`; the clone is in the name.
 
   ```yo
   a := Rc.new(Point(x : 1, y : 2));
-  b := Rc.clone(a);
+  mut(b) := Rc.clone(a);
   Rc.make_mut(&mut b).x = 10; // b gets a cell of its own
   assert((a.*.x == 1) && (b.*.x == 10), "a is unchanged");
   ```
@@ -438,7 +438,7 @@ A write through an `Rc` (`h.*.n = v`, `h.* = v`, `bump(&mut h.*.n)`,
   clones, so it needs no `Clone`. Rust's `Rc::get_mut`.
 
   ```yo
-  h := Rc.new(i32(1));
+  mut(h) := Rc.new(i32(1));
   match(
     Rc.get_mut(&mut h),
     .Some(v) => {

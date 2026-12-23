@@ -26,6 +26,7 @@ pragma(Pragma.AllowUnsafe);
   ast_expr_is_fn_call_of,
   ast_expr_is_capture_list_params,
   ast_expr_to_string,
+  ast_place_text,
   make_err_expr,
   BF_DOT,
   BK_BEGIN,
@@ -54,6 +55,10 @@ pragma(Pragma.AllowUnsafe);
   BF_ADDRESS_OF,
   is_mut_binding,
   ast_rewritten_node,
+  BF_UNSAFE,
+  ast_expr_strip_unsafe,
+  ast_transparent_node,
+  transparent_operand_id,
   for_desugar_site_of,
   value_tail_mode,
   projection_tail_mode,
@@ -134,6 +139,7 @@ pragma(Pragma.AllowUnsafe);
   get_where_clause_constraints_for_some_type
 } :: import("../env.yo");
 { get_value_of_some_type_from_env, get_trait_type_from_env } :: import("../types/env-lookup.yo");
+{ Substitution, subst_new, subst_add, substitute } :: import("../types/substitution.yo");
 { Token, TokenKind, TokenData } :: import("../token.yo");
 { EvalContext, ExpectedTypeCtx, LoopBodyCtx, LoopFlowSnapshot, FuncOrAsyncBlockKind, copy_trait_blockers_via_hook, type_head_name_for_impl_forcing, in_ghost_context } :: import("./context.yo");
 { atof } :: import("std/libc/stdlib");
@@ -294,6 +300,12 @@ derive(BorrowMatchSourceDecl, Clone);
 /// (`binder_read_mark` / `binder_read_take`).
 (mut(g_binder_read_id) : usize) = usize(0);
 (mut(g_binder_read_armed) : bool) = false;
+/// A name written bare as a component of an array literal (`true`) or a record
+/// literal (`false`) that no type declares, by source position, while it is
+/// evaluated: E0926 there offers the literal's type too (`note_literal_name`).
+_LiteralName :: struct(site : String, in_array : bool);
+derive(_LiteralName, Clone);
+(mut(g_literal_name) : Option(_LiteralName)) = Option(_LiteralName).None;
 /// The receivers `r` of the `r.*` reference derefs rewritten to `r` itself
 /// (N1e-1, `property-access.yo`), by source position and name: the name there
 /// is the deref, never a whole-value read, in this node and in every clone of
@@ -5504,8 +5516,10 @@ place_root_require_writable :: (fn(root : &Option(Variable), tok : &Token, how :
 /// storage through a `ref` handle (a `ref` object, today's collections, a
 /// dereference), or is such a handle itself and `handle_ok` (a `&mut self`
 /// call or `&mut` lend of the handle writes what it points to, not the
-/// binding). A module-level root is judged by the globals step at its own
-/// sites, and a compile-time root holds no runtime storage to lend.
+/// binding). A module-level run-time root is judged by the globals step at its
+/// own sites. A `::` constant or a `comptime` parameter is an immutable
+/// binding like any other: a lend of it is one static object (VERDICTS-74),
+/// which a write would change for every reader.
 /// `lent_by_marker`: the place is lent by a written `&mut`
 /// (`reject_write_through_shared_reference_field`).
 place_require_mut :: (fn(place : &AstExpr, tok : &Token, how : &String, handle_ok : bool, lent_by_marker : bool, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))({
@@ -5516,7 +5530,7 @@ place_require_mut :: (fn(place : &AstExpr, tok : &Token, how : &String, handle_o
     return(.Ok(()));
   });
   rv := match(root, .Some(v) => Rc.clone(v), .None => return(.Ok(())));
-  if(rv.*.is_module_level() || (handle_ok && rv.*.is_compile_time_only()), {
+  if(rv.*.is_module_level() && !rv.*.is_compile_time_only(), {
     return(.Ok(()));
   });
   if(handle_ok, {
@@ -8634,12 +8648,14 @@ local_borrow_joins_truncate :: (fn(mark : LocalBorrowMark) -> unit)({
 });
 /// Before a `.` access evaluates its receiver `recv`: `recv` is a prefix of
 /// the place the access names.
-local_borrow_mark_receiver :: (fn(recv : &AstExpr) -> unit)(
+local_borrow_mark_receiver :: (fn(written : &AstExpr) -> unit)({
+  operand := ast_expr_strip_unsafe(written);
+  recv := &operand;
   if(local_borrows_active() && (ast_expr_is_atom(recv) || ast_expr_is_fn_call_of(recv, BF_DOT, Option(usize).Some(usize(2)))), {
     g_lb_receiver_id = ast_expr_id(recv);
     g_lb_receiver_armed = true;
-  })
-);
+  });
+});
 /// After the receiver was evaluated.
 local_borrow_clear_receiver :: (fn() -> unit)({
   g_lb_receiver_armed = false;
@@ -8659,7 +8675,7 @@ local_borrow_take_receiver :: (fn(e : &AstExpr) -> bool)({
 /// Before evaluating `e`, a generic call's argument whose parameter is an
 /// unbound type binder (`g_binder_read_id`).
 binder_read_mark :: (fn(e : &AstExpr) -> unit)({
-  g_binder_read_id = ast_expr_id(e);
+  g_binder_read_id = ast_expr_id(&ast_expr_strip_unsafe(e));
   g_binder_read_armed = true;
 });
 binder_read_clear :: (fn() -> unit)({
@@ -8780,13 +8796,15 @@ chain_ref_leaf_forget_node :: (fn(id : ExprId) -> unit)({
 /// `a := s.r` copies the `&T`, as `(a : &T) = s.r` does), so the caller
 /// registers it as a reference-reading leaf (`chain_ref_leaf_register_node`)
 /// for its evaluation. A field of any other type reads as before.
-field_read_binds_reference :: (fn(e : &AstExpr, ctx : &EvalContext) -> bool)(
+field_read_binds_reference :: (fn(written : &AstExpr, ctx : &EvalContext) -> bool)({
+  operand := ast_expr_strip_unsafe(written);
+  e := &operand;
   ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2))) && !_is_deref_place(e) && deref_rule_applies(ast_expr_token(e), ctx) && match(
     e,
     Rc(.FnCall(_, _, Rc(f_args), _, _)) => match(f_args.get(usize(1)).cloned(), .Some(lbl) => (ast_expr_is_atom(&lbl) && !is_reference_deref_site(ast_expr_token(&lbl))), .None => false),
     Rc(.Atom(_, _)) => false
   )
-);
+});
 /// The leaf at `tok` (`chain_ref_leaf_register`) or the node `id`
 /// (`chain_ref_leaf_register_node`) reads as a reference.
 chain_ref_leaf_at :: (fn(tok : &Token, id : ExprId) -> bool)(
@@ -8795,9 +8813,11 @@ chain_ref_leaf_at :: (fn(tok : &Token, id : ExprId) -> bool)(
   )
 );
 /// `e` is a `begin`, `cond` or `match`: a node a result chain passes through.
-is_result_chain_node :: (fn(e : &AstExpr) -> bool)(
+is_result_chain_node :: (fn(written : &AstExpr) -> bool)({
+  operand := ast_expr_strip_unsafe(written);
+  e := &operand;
   ast_expr_is_fn_call_of(e, BK_BEGIN, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_COND, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_MATCH, Option(usize).None)
-);
+});
 /// R-TAIL (plans/backlog/BORROW_CHECKER_COMPLETENESS.md §7 P2, VERDICTS-41
 /// Q1): the leaves of the result chain of `rhs` — the tail of a `begin`, each
 /// arm value of a `cond`/`match`, recursively — when EVERY leaf is certainly
@@ -8807,7 +8827,9 @@ is_result_chain_node :: (fn(e : &AstExpr) -> bool)(
 /// `.None` for any other chain, which keeps today's value reading: a leaf
 /// whose callee is not yet known (a method) is a value here, the mixed chain
 /// of Q1 item 2.
-ref_chain_leaves_of :: (fn(rhs : &AstExpr, env : &Environment, atoms_ok : bool) -> Option(ArrayList(AstExpr)))({
+ref_chain_leaves_of :: (fn(written : &AstExpr, env : &Environment, atoms_ok : bool) -> Option(ArrayList(AstExpr)))({
+  operand := ast_expr_strip_unsafe(written);
+  rhs := &operand;
   out := ArrayList(AstExpr).new();
   // An untyped tuple literal's component that is a reference binding reads
   // as the reference (VERDICTS-23 R1: `(y, i32(1))` is a `(&i32, i32)`).
@@ -8844,7 +8866,10 @@ ref_chain_leaves_of :: (fn(rhs : &AstExpr, env : &Environment, atoms_ok : bool) 
   });
   Option(ArrayList(AstExpr)).None
 });
-_ref_chain_collect :: (fn(e : &AstExpr, env : &Environment, out : &mut ArrayList(AstExpr), atoms_ok : bool) -> bool)({
+_ref_chain_collect :: (fn(written : &AstExpr, env : &Environment, out : &mut ArrayList(AstExpr), atoms_ok : bool) -> bool)({
+  // A wrapped leaf (`cond(c => unsafe(f(x)), …)`) is the leaf it wraps.
+  operand := ast_expr_strip_unsafe(written);
+  e := &operand;
   cond(
     (ast_expr_is_fn_call_of(e, BF_ADDRESS_OF, Option(usize).Some(usize(1))) || ast_expr_is_fn_call_of(e, BK_BORROW_MUT, Option(usize).Some(usize(1)))) => {
       out.push(e.clone());
@@ -9007,6 +9032,30 @@ result_chain_leaves_into :: (fn(e : &AstExpr, out : &mut ArrayList(AstExpr), ato
   );
   out.push(e.clone());
 });
+/// The bare names among the result-chain leaves of `e`, evaluated where a
+/// reference is expected: each reads as the reference it holds, and codegen
+/// emits it as that pointer once it is noted (`note_chain_ref_leaves`). A
+/// `match` payload's name is one that no walk before the evaluation can know
+/// to be a reference (`ref_chain_leaves_of`).
+result_chain_names :: (fn(e : &AstExpr, ctx : &EvalContext, ensures(!ast_expr_is_atom(e) || (r.len() == usize(1)))) -> (r : ArrayList(AstExpr)))({
+  leaves := ArrayList(AstExpr).new();
+  result_chain_leaves_into(e, &mut leaves, true, ctx);
+  names := ArrayList(AstExpr).new();
+  for(&leaves, leaf => {
+    if(ast_expr_is_atom(leaf), {
+      names.push(Rc.clone(leaf.*));
+    });
+    // A block whose tail names one of its own bindings is a leaf itself.
+    if(ast_expr_is_fn_call_of(leaf, BK_BEGIN, .None), {
+      match(
+        leaf,
+        Rc(.FnCall(_, _, Rc(b_args), _, _)) => match(b_args.last(), .Some(tail) => if(ast_expr_is_atom(tail), names.push(Rc.clone(tail.*))), .None => ()),
+        Rc(.Atom(_, _)) => ()
+      );
+    });
+  });
+  names
+});
 /// The variable of the result-chain leaf `leaf` when it is a `&mut`
 /// reference binding read as the reference itself (`m`, not `m.*`): binding
 /// it MOVES it (VERDICTS-76 Q1). The destination is the same reference, so it
@@ -9129,9 +9178,10 @@ reference_binding_read_type :: (fn(v : &Variable) -> TypeValue)(
 );
 /// Before evaluating `e` where a bare reference (a binding, or a field read
 /// of a reference field, N1e-2) is not a whole-value read
-/// (`g_deref_exempt_id`).
+/// (`g_deref_exempt_id`). The mark goes to the node that reads the name:
+/// a wrap's operand (`unsafe(r)`), here and in `binder_read_mark`.
 deref_exempt_mark :: (fn(e : &AstExpr) -> unit)({
-  g_deref_exempt_id = ast_expr_id(e);
+  g_deref_exempt_id = ast_expr_id(&ast_expr_strip_unsafe(e));
   g_deref_exempt_armed = true;
 });
 /// The ids of field reads whose field is a reference (decision 43 step 2,
@@ -9267,6 +9317,28 @@ deref_exempt_clear :: (fn() -> unit)({
   g_deref_exempt_armed = false;
 });
 _reference_deref_site_key :: (fn(tok : &Token) -> String)(`${tok.*.*.module_path.*}:${tok.*.*.byte_offset.to_string()}:${tok.*.*.value.*}`);
+/// Before a component `e` of an array or record literal with no declared type
+/// is evaluated (`g_literal_name`); a component that is no name is none.
+note_literal_name :: (fn(e : &AstExpr, in_array : bool) -> unit)({
+  g_literal_name = if(ast_expr_is_atom(e), Option(_LiteralName).Some(_LiteralName(site : _reference_deref_site_key(&ast_expr_token(e)), in_array : in_array)), Option(_LiteralName).None);
+});
+/// The component's evaluation has ended.
+clear_literal_name :: (fn() -> unit)({
+  g_literal_name = Option(_LiteralName).None;
+});
+/// How a literal holds the reference `ref_ty` at the name `tok`, for E0926's
+/// help; empty for a name that is no component of one (`g_literal_name`).
+_literal_name_help :: (fn(tok : &Token, ref_ty : &String, ensures((r.len() == usize(0)) || r.starts_with("; "))) -> (r : String))(
+  match(
+    g_literal_name.clone(),
+    .Some(ln) => cond(
+      (ln.site != _reference_deref_site_key(tok)) => String.new(),
+      ln.in_array => `; for the reference declare the array's type (\`Array(${ref_ty}, n)\`)`,
+      true => `; for the reference build a declared struct whose field has type \`${ref_ty}\``
+    ),
+    .None => String.new()
+  )
+);
 /// `tok` is the receiver of an `r.*` rewritten to `r` (N1e-1).
 note_reference_deref_site :: (fn(tok : &Token) -> unit)({
   rd_key := _reference_deref_site_key(tok);
@@ -9427,7 +9499,7 @@ reject_reference_without_deref :: (fn(v : &Variable, tok : &Token, kind : u8, ct
     },
     true => `write \`${name}.*\`; \`${name}.field\`, \`${name}.method()\` and \`${name}(i)\` read through it, and \`f(${name})\` passes it to a reference parameter`
   );
-  try(raise_flow_violation(&with_code(format_error_message_with_help(tok, &msg, Option(String).Some(help)), E_REFERENCE_READ_WITHOUT_DEREF), ctx));
+  try(raise_flow_violation(&with_code(format_error_message_with_help(tok, &msg, Option(String).Some(`${help}${_literal_name_help(tok, &ref_ty)}`)), E_REFERENCE_READ_WITHOUT_DEREF), ctx));
   .Ok(())
 });
 /// E0926 at `r = e` whose `e` is a reference that no re-point takes: R-ASSIGN
@@ -10409,7 +10481,8 @@ is_projection_result_value :: (fn(e : &AstExpr, ctx : &EvalContext) -> bool)(
     // check's binding never reaches here with such a value: the exit
     // standing for it is lowered first (`lower_unreached_contract_exit`).
     match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)), .Some(cf_info) => has_any_control_flow(cf_info.control_flow()), .None => false) => true,
-    ast_expr_is_fn_call_of(e, BK_BEGIN, Option(usize).None) => match(
+    // A block yields its last statement, a wrap (`unsafe(e)`) its operand.
+    (ast_expr_is_fn_call_of(e, BK_BEGIN, Option(usize).None) || ast_expr_is_fn_call_of(e, BF_UNSAFE, Option(usize).Some(usize(1)))) => match(
       e,
       Rc(.FnCall(_, _, Rc(pr_args), _, _)) => match(pr_args.last().cloned(), .Some(t) => is_projection_result_value(&t, ctx), .None => false),
       Rc(.Atom(_, _)) => false
@@ -11371,6 +11444,17 @@ local_borrow_register_match_place :: (fn(name : &String, decl : &Token, place : 
   arm_range := _lb_arm_range(name, decl, body, &guard);
   _info := local_borrow_register(name, decl, is_mut, place, &arm_range, Option(Variable).None);
 });
+/// The binding `name` of the arm `body` is a value that holds the references
+/// `held` (`p : Tuple(&str, &str)`): their places are frozen while it is live, as
+/// the place of a payload that is itself a reference is, each in its own mode.
+local_borrow_register_match_held :: (
+  fn(name : &String, decl : &Token, held : &ArrayList(OriginRootPlace), body : &AstExpr, guard : &Option(AstExpr), ensures((held.len() == usize(0)) || local_borrows_active())) -> unit
+)({
+  (i : usize) = usize(0);
+  while(i < held.len(), i = (i + usize(1)), {
+    local_borrow_register_match_place(name, decl, &held(i).place, body, held(i).is_mut, guard : guard.*.clone());
+  });
+});
 /// The live range of the arm binding `name` (declared at `decl`): its last
 /// mention in the arm's `body`, else in its `guard`, else the binding
 /// itself; the region end likewise. The guard lies between the pattern and
@@ -11425,6 +11509,8 @@ projection_call_mode_of :: (fn(e : &AstExpr, ctx : &EvalContext) -> Option(bool)
     e,
     Rc(.FnCall(_, _, _, pc_infix, _)) => cond(
       pc_infix.* => Option(bool).None,
+      // `unsafe(f(x))` is the call it wraps.
+      transparent_operand_id(ast_expr_id(e)).is_some() => projection_call_mode_of(&ast_transparent_node(e), ctx),
       // `unsize(&a)` / `unsize(&mut a)` (decision 49) projects `a`'s place.
       unsize_reference_mode(ast_expr_id(e)).is_some() => unsize_reference_mode(ast_expr_id(e)),
       // A coroutine's `yield` at a reference resume type projects the next
@@ -11449,6 +11535,75 @@ projection_body_mismatch_message :: (fn(result_ty : &TypeValue, is_mut : bool, b
   sigil := if(is_mut, "&mut ", "&");
   `This function returns \`${sigil}${type_to_string(result_ty)}\`, a projection: its result is a reference: a place of type \`${type_to_string(result_ty)}\` written \`${sigil}place\`, or a reference binding (\`x\` for \`x : ${sigil}${type_to_string(result_ty)}\`), and this body has type \`${type_to_string(body_ty)}\`.`
 });
+/// E0926 where no type says whether a call that returns `&U`, written bare, is
+/// the reference or the `U` it refers to, so the program says which
+/// (VERDICTS-132): at `position`, a component of a tuple, array or record
+/// literal that no type declares (`(at(&n), i32(1))`), or `"the argument"`, an
+/// argument whose by-value parameter is a type parameter that nothing has
+/// solved yet (`id(at(&n))`, `Box.new(at(&n))`). Each result-chain leaf of `e`
+/// is judged; a leaf read as the reference, and one over an unsized place,
+/// which has no value to copy, is no such call. Code the compiler built is
+/// exempt.
+reject_ambiguous_reference :: (
+  fn(e : &AstExpr, position : &str, ctx : &EvalContext, ensures(!ctx.is_in_function_call_checking_phase || r.is_ok())) -> (r : Result(unit, AnyError))
+)({
+  if(ctx.is_in_function_call_checking_phase, {
+    return(.Ok(()));
+  });
+  leaves := ArrayList(AstExpr).new();
+  result_chain_leaves_into(e, &mut leaves, deref_rule_applies(ast_expr_token(e), ctx), ctx);
+  (i : usize) = usize(0);
+  while(i < leaves.len(), i = (i + usize(1)), {
+    leaf := leaves(i).clone();
+    tok := ast_expr_token(&leaf).clone();
+    is_mut := match(
+      projection_call_mode_of(&leaf, ctx),
+      .Some(m) => m,
+      .None => {
+        continue;
+      }
+    );
+    referent := match(
+      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&leaf)),
+      .Some(li) => li.ty(),
+      .None => {
+        continue;
+      }
+    );
+    if(!type_is_sized(&referent) || is_reference_read(ast_expr_id(&leaf)) || !deref_rule_applies(&tok, ctx), {
+      continue;
+    });
+    call := ast_place_text(&leaf);
+    u := type_to_string_for_message(&referent);
+    ref_ty := `${cond(is_mut => "&mut ", true => "&")}${u}`;
+    holder := cond(
+      (position == "the argument") => "the type parameter it is passed for is inferred from it",
+      (position == "the array element") => "this array has no declared type",
+      (position == "the record field") => "this record has no declared type",
+      true => "this tuple has no declared type"
+    );
+    component := cond((position == "the argument") => "argument", (position == "the record field") => "field", true => "element");
+    copies := !type_requires_explicit_copy(&referent);
+    copy_help := cond(
+      copies => `for the copy write \`${call}.*\`; `,
+      type_lacks_clone(&referent) => String.new(),
+      true => `for an owned copy write \`${call}.clone()\`; `
+    );
+    reference_help := cond(
+      (position == "the argument") => `for the reference bind it first (\`r := ${call};\`, then \`r\`)`,
+      (position == "the array element") => `for the reference declare the array's type (\`Array(${ref_ty}, n)\`)`,
+      (position == "the record field") => `for the reference build a declared struct whose field has type \`${ref_ty}\``,
+      true => `for the reference bind it first (\`r := ${call};\`, then \`r\`) or declare the tuple's type (\`Tuple(${ref_ty}, …)\`)`
+    );
+    choice := cond(
+      (!copies && type_lacks_clone(&referent)) => `the ${component} can only be the reference, which has to be written`,
+      true => `the ${component} could be the reference or a copy of the \`${u}\``
+    );
+    msg := `\`${call}\` returns a reference (\`${ref_ty}\`), and ${holder}: ${choice}`;
+    try(raise_flow_violation(&with_code(format_error_message_with_help(&tok, &msg, Option(String).Some(`${copy_help}${reference_help}`)), E_REFERENCE_READ_WITHOUT_DEREF), ctx));
+  });
+  .Ok(())
+});
 /// Settle the type of a component of a tuple, array or record literal
 /// (`(e, …)`, `[e, …]`, `.{ f : e }`) before it is stored. A projection call
 /// over an UNSIZED place (`s.as_str()`, decision 49) has no value to copy
@@ -11457,19 +11612,34 @@ projection_body_mismatch_message :: (fn(result_ty : &TypeValue, is_mut : bool, b
 /// origin and its value borrows what the call lends
 /// (issues/fixed/2026-12-22-a-str-projection-in-an-untyped-literal-loses-its-borrow.md).
 /// Any other unsized place (`r.*`, `s(a .. b)`) is E0619, as in a `:=`.
-/// `position` names the component in that error.
+/// `position` names the component in that error. `true` when the component is
+/// a call's reference, which the literal holds as it holds a lend: no owner
+/// gives a value up to it (`transfer_value_into`).
 settle_literal_component :: (
   fn(
     e : &AstExpr,
     position : &str,
+    expected : &Option(TypeValue),
     ctx : &EvalContext,
     ensures(r.is_err() || match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)), .Some(i) => type_is_sized(&i.ty()), .None => true))
-  ) -> (r : Result(unit, AnyError))
+  ) -> (r : Result(bool, AnyError))
 )({
-  info := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)), .Some(i) => i, .None => return(.Ok(())));
+  info := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)), .Some(i) => i, .None => return(.Ok(false)));
   place_ty := Rc.clone(info.ty());
+  if(expected.is_none(), {
+    try(reject_ambiguous_reference(e, position, ctx));
+  });
   if(type_is_sized(&place_ty), {
-    return(.Ok(()));
+    // A call read as the `&U` it returns, at an element of that type
+    // (`(t : Tuple(&Foo, usize)) = (first(x), n)`), is the place it refers to
+    // in C: the element takes that place's address, as a parameter does
+    // (issues/fixed/2026-12-22-a-call-result-reference-in-a-tuple-is-emitted-as-its-referent.md).
+    if(t_slot_is_borrow(&place_ty) && ast_expr_is_fn_call(e) && is_reference_read(ast_expr_id(e)), {
+      expr_info_set_converted_runtime_type(&info, &Option(TypeValue).Some(place_ty));
+      expr_info_table_set(&ctx.expr_info_table, ast_expr_id(e), &info);
+      return(.Ok(true));
+    });
+    return(.Ok(false));
   });
   match(
     projection_call_mode_of(e, ctx),
@@ -11478,7 +11648,7 @@ settle_literal_component :: (
       info.set_ty(t_reference(&place_ty, lc_mut));
       info.set_value(Option(EvalValue).None);
       expr_info_table_set(&ctx.expr_info_table, ast_expr_id(e), &info);
-      .Ok(())
+      .Ok(true)
     },
     .None => .Err(dyn(Box.new(unsized_by_value_error(&place_ty, &String.from(position), &Option(String).None, ast_expr_token(e)))))
   )
@@ -11488,7 +11658,9 @@ settle_literal_component :: (
 /// method, `xs.index(i)` on `ArrayList(T)`), whose `.` callee node carries
 /// no function type, the method type that dispatch records under the call's
 /// id (`record_method_callee_type`).
-projection_call_callee_type :: (fn(e : &AstExpr, ctx : &EvalContext) -> Option(TypeValue))(
+projection_call_callee_type :: (fn(written : &AstExpr, ctx : &EvalContext) -> Option(TypeValue))({
+  operand := ast_transparent_node(written);
+  e := &operand;
   match(
     e,
     Rc(.FnCall(_, pt_callee, _, _, _)) => match(
@@ -11500,7 +11672,7 @@ projection_call_callee_type :: (fn(e : &AstExpr, ctx : &EvalContext) -> Option(T
     ),
     Rc(.Atom(_, _)) => Option(TypeValue).None
   )
-);
+});
 /// The call type of a closure-typed callee whose trait returns a reference
 /// (`Fn(...) -> &T`); `.None` otherwise, so every other call keeps its path.
 _fn_trait_projection_type :: (fn(ty : &TypeValue) -> Option(TypeValue))(
@@ -11656,7 +11828,9 @@ _strip_lend :: (fn(e : &AstExpr) -> AstExpr)(
 /// arguments are roots — O3's substitution at the call, which leaves the
 /// other arguments unfrozen.
 
-projection_call_root_args :: (fn(call : &AstExpr, ctx : &EvalContext) -> ArrayList(ProjectionRootArg))({
+projection_call_root_args :: (fn(written : &AstExpr, ctx : &EvalContext) -> ArrayList(ProjectionRootArg))({
+  operand := ast_transparent_node(written);
+  call := &operand;
   match(unsize_reference_mode(ast_expr_id(call)), .Some(ur_mut) => return(unsize_root_args(call, ur_mut)), .None => ());
   out := ArrayList(ProjectionRootArg).new();
   // A coroutine's `yield` borrows the next resume's argument, which no
@@ -16603,6 +16777,37 @@ _any_mentions_variable :: (fn(ts : &SharedList(TypeValue), origin : &Option(Stri
   });
   false
 });
+/// Give `s` what `env` binds each type variable of `t` to, where that is a type.
+/// An origin parameter is none: no body is specialized for one.
+_bound_variables_into :: (
+  fn(t : &TypeValue, env : &Environment, s : &mut Substitution, depth : u32, ensures(match(t, Rc(.Unit) => (s.types.len() == old(s.types.len())), _ => true))) -> unit
+)({
+  if(depth > TYPE_WALK_MAX_DEPTH, {
+    return(());
+  });
+  match(
+    t,
+    Rc(.SomeT({ name : bv_n, frame_level : bv_l, parent_type : bv_k })) => if(!is_origin_kind(&bv_k.*), {
+      bound := get_value_of_some_type_from_env(env, t);
+      if(!is_some_type(&bound), subst_add(s, &bv_n.*, bv_l.*, &bound));
+    }),
+    Rc(.Reference(bv_p, _, _)) => recur(&bv_p.*, env, s, depth + u32(1)),
+    Rc(.ValueSlot(bv_v)) => recur(&bv_v.*, env, s, depth + u32(1)),
+    _ => {
+      parts := origin_parts(t);
+      (i : usize) = usize(0);
+      while(i < parts.len(), i = (i + usize(1)), {
+        match(parts.get(i), .Some(p) => _bound_variables_into(&p, env, s, depth + u32(1)), .None => ());
+      });
+    }
+  );
+});
+/// `ty` with each type variable that `env` binds read as what it is bound to.
+_resolve_type_variables :: (fn(ty : &TypeValue, env : &Environment, ensures(match(ty, Rc(.Unit) => is_unit_type(&r), _ => true))) -> (r : TypeValue))({
+  s := subst_new();
+  _bound_variables_into(ty, env, &mut s, u32(0));
+  if(s.types.len() == usize(0), Rc.clone(ty), substitute(&mut s, ty))
+});
 /// The type of the parameter place `e` (`m`, `m.k`, `m.*.k`) as the function's
 /// definition writes it. An expression's own type does not keep it: an argument
 /// is typed with the origins of the parameter it is read from, and a generic
@@ -16644,11 +16849,19 @@ _declared_place_type :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext
     }
   )
 );
+/// `_declared_place_type` with the type variables read as what this instance
+/// binds them to. An instance over `static` is its own (`_static_instance_key`,
+/// calls/helper.yo), so `T := &(str, static)` holds for every call that it
+/// serves. The body's locals and its result are typed over the same binding. At
+/// the definition a variable stays one.
+_instance_place_type :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, ensures(r.is_none() || (ast_expr_is_atom(e) || ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2)))))) -> (r : Option(TypeValue)))(
+  match(_declared_place_type(e, env, ctx), .Some(t) => Option(TypeValue).Some(_resolve_type_variables(&t, env)), .None => Option(TypeValue).None)
+);
 /// `e` reads a part of a parameter that the parameter's declared type puts over
 /// `static` alone (`m.k` of `m : Mix(p)`): it holds nothing, whatever the other
 /// parts do.
 _static_parameter_part :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, ensures(!r || !ast_expr_is_atom(e))) -> (r : bool))(
-  !ast_expr_is_atom(e) && match(_declared_place_type(e, env, ctx), .Some(t) => type_holds_only_static(&t), .None => false)
+  !ast_expr_is_atom(e) && match(_instance_place_type(e, env, ctx), .Some(t) => type_holds_only_static(&t), .None => false)
 );
 /// What a value that meets a slot spelled over the empty origin holds that
 /// is not static (VERDICTS-74 rule 2), or `.None` for a static value: an
@@ -16885,9 +17098,9 @@ _variable_part_offense :: (
   fn(v : &Variable, own_slot : bool, at : &Token, env : &Environment, ctx : &EvalContext, ensures(match(&r, .Some(what) => ((what.* == v.*.*.name) || !v.*.*.is_parameter()), .None => true))) -> (r : Option(String))
 )({
   if(v.*.*.is_parameter(), {
-    slot := _pos_unslot(&match(_param_declared_slot(v, env, ctx), .Some(ds) => ds, .None => variable_slot_type(v)));
+    slot := _pos_unslot(&match(_param_declared_slot(v, env, ctx), .Some(ds) => _resolve_type_variables(&ds, env), .None => variable_slot_type(v)));
     held_ty := if(t_slot_is_borrow(&slot) && !own_slot, t_slot_pointee(&slot), Rc.clone(slot));
-    // What a type variable holds is the caller's to say.
+    // What an unbound type variable holds is the caller's to say.
     return(if(type_carries_origin(&held_ty) || _mentions_variable(&held_ty, &Option(String).None, u32(0)), Option(String).Some(v.*.*.name.clone()), Option(String).None));
   });
   ty := variable_value_type(v);
@@ -17078,8 +17291,8 @@ _static_part_offense_of :: (
   is_read := ((ast_expr_is_atom(&place) && !is_local_reference) || ast_expr_is_fn_call_of(&place, BF_DOT, Option(usize).Some(usize(2))));
   is_join := (ast_expr_is_fn_call_of(&place, BK_MATCH, Option(usize).None) || ast_expr_is_fn_call_of(&place, BK_COND, Option(usize).None));
   // An expression's type is the one its first instance gave it: over a type
-  // variable the declared type tells.
-  place_ty := if(_mentions_a_variable(&place, env, ctx), _declared_place_type(&place, env, ctx), _argument_origin_type(&place, env, ctx));
+  // variable the parameter's own type tells.
+  place_ty := if(_mentions_a_variable(&place, env, ctx), _instance_place_type(&place, env, ctx), _argument_origin_type(&place, env, ctx));
   // A constructor checked its members where the type it builds mixes `static`
   // with another origin; a tuple's or an array's elements, and the members of a
   // type over `static` alone, are judged here.
@@ -17689,16 +17902,11 @@ local_mut_borrow_of_holder :: (fn(v : &Variable) -> bool)(
 );
 /// The local shared borrow `v` points into a cell holder (`rp := &c`), not
 /// at a reference (K1 §2b S4: a later read of the holder sees what a store
-/// through the binding stored). The contract is a `cond`, not the body's
-/// `&&`: a run-time `ensures` whose `&&` right operand makes owning
-/// temporaries dropped them twice
-/// (issues/fixed/2026-12-21-a-run-time-ensures-drops-the-temporaries-of-a-short-circuit-right-operand-twice.md),
-/// and the stage 1 that runs this check is emitted by a seed that predates
-/// the fix. The `&&` form waits for a seed carrying it.
+/// through the binding stored).
 local_shared_borrow_of_holder :: (
   fn(
     v : &Variable,
-    ensures(r == cond(match(local_borrow_info_of_variable(v), .Some(i) => !i.is_mut, .None => false) => !t_slot_is_borrow(&t_slot_pointee(&variable_slot_type(v))), true => false))
+    ensures(r == (match(local_borrow_info_of_variable(v), .Some(i) => !i.is_mut, .None => false) && !t_slot_is_borrow(&t_slot_pointee(&variable_slot_type(v)))))
   ) -> (r : bool)
 )(
   match(local_borrow_info_of_variable(v), .Some(i) => !i.is_mut, .None => false) && !t_slot_is_borrow(&t_slot_pointee(&variable_slot_type(v)))
@@ -19834,6 +20042,18 @@ _ctor_arg_is_invariant :: (fn(inst : &TypeValue, i : usize, seen : &mut _Nominal
     _ => false
   )
 });
+/// Type argument `i` of the instance `inst` is invariant: its constructor
+/// places that parameter below a `&mut` pointee or an `UnsafeCell`.
+type_argument_is_invariant :: (
+  fn(
+    inst : &TypeValue,
+    i : usize,
+    ensures(!r || match(inst, Rc(.Struct({ id : _ })) => true, Rc(.EnumT({ id : _ })) => true, _ => false))
+  ) -> (r : bool)
+)({
+  seen := _nominal_seen_new();
+  _ctor_arg_is_invariant(inst, i, &mut seen, u32(0))
+});
 /// The `_NominalSeen` tag `_type_arg_in_invariant_position` uses for its
 /// own in-progress set (a constructor position tag is its parameter index).
 TYPE_ARG_WALK_SEEN_TAG :: usize(1000000);
@@ -20292,7 +20512,7 @@ _ref_payload_held_of :: (fn(a : &AstExpr, env : &Environment) -> Option(ArrayLis
     .None => Option(ArrayList(OriginRootPlace)).None
   )
 );
-export(lend_place_reference_type, chain_ref_leaf_register, chain_ref_leaf_forget, chain_ref_leaf_register_node, chain_ref_leaf_forget_node, chain_ref_leaf_at, is_result_chain_node, ref_chain_leaves_of, block_local_tail_binding, result_chain_leaves_into, chain_leaf_moved_variable, consume_moved_chain_leaf_list, consume_moved_chain_leaves);
+export(lend_place_reference_type, chain_ref_leaf_register, chain_ref_leaf_forget, chain_ref_leaf_register_node, chain_ref_leaf_forget_node, chain_ref_leaf_at, is_result_chain_node, ref_chain_leaves_of, block_local_tail_binding, result_chain_leaves_into, result_chain_names, chain_leaf_moved_variable, consume_moved_chain_leaf_list, consume_moved_chain_leaves);
 /// A binding of a borrowed `match` (`match(&self.v, .Some(x) => …)`, or a
 /// reference binding matched bare, VERDICTS-13 §14): the binding's variable
 /// id and the scrutinee place it is a place inside. The projection root rule
@@ -20394,8 +20614,9 @@ _origin_through_match_bindings :: (fn(roots : &ArrayList(OriginRootPlace), env :
   out
 });
 export(callee_definition_id, static_part_check, static_member_check, _origin_position_pairs, _argument_origin_type);
-export(RepointHidden, variable_holds_reference_value, field_read_binds_reference, note_repoint_hidden, repoint_hidden_of, reject_repoint_to_derived_result, reject_reference_assign_not_taken, param_field_reference_store_check, instance_field_origin_names, projection_call_mode_of, settle_literal_component, unsize_root_args, projection_body_mismatch_message, ProjectionRootArg, is_temporary_operand, is_computed_reference_operand, deref_is_owning_handle_step, origin_temporary_entry, origin_temporary_root, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, ORIGIN_LOST_ROOT, origin_scope_close, ORIGIN_SCRUTINEE_ROOT, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, projection_call_root_args, cell_lend_argument, projection_call_callee_type, OriginRootPlace, origin_of, variable_holder_roots, origin_held_by, reference_value_root_held, origin_param_names_of, param_declared_origin_slot, is_body_parameter, place_write_join, rigid_param_slot, is_rigid_origin_name, origin_name_phrase, BorrowCaptureOuter, note_borrow_capture_outer, borrow_capture_outer, apply_capture_store_joins, holder_future_roots, bind, bind_join, bind_join_roots_for, return_check, _origin_through_match_bindings, note_ref_payload_source, ref_payload_source, note_ref_payload_held, note_borrow_match_source, borrow_match_source, n2b_roots_text, audit_origin_totality, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_opaque_call_result, type_holds_closure_loans, capture_borrow_origin, note_fn_value_definition, fn_value_definition, type_var_ids_of, deref_chain_atom, deref_chain_depth, ReborrowLink, reference_reborrow_chain, store_through_mut_join, store_via_mut_reference, store_via_targets, flow_write_back_through, local_mut_borrow_of_holder, local_shared_borrow_of_holder, expr_is_mut_reference_value, expr_is_reference_value, _static_module_level, _static_slot_param, _static_offending_root, _static_origin_reject, _static_join_subset_check, _static_offending_root_of, _static_value_offense, _static_lend_offense, _static_value_roots, byvalue_param_origin_names, yield_origin_place, is_yield_origin_root, is_lent_slot_place, slot_lend_roots, root_arg_is_temporary);
-export(drop_owned_match_binding_at_arm_end, match_scrutinee_is_capture, local_borrow_register_match_place, local_borrow_note_match_place, note_consuming_match_scrutinee, consuming_match_scrutinee_at, note_consuming_destructure_source, consuming_destructure_source_at, moved_value_help, _lb_arrow_shadows, _lb_fn_literal_binds, _lb_mentions, _lb_is_arrow_literal, lend_is_last_use, callable_lend_wrapper);
+export(RepointHidden, variable_holds_reference_value, field_read_binds_reference, note_repoint_hidden, repoint_hidden_of, reject_repoint_to_derived_result, reject_reference_assign_not_taken, param_field_reference_store_check, instance_field_origin_names, projection_call_mode_of, settle_literal_component, reject_ambiguous_reference, note_literal_name, clear_literal_name, unsize_root_args, projection_body_mismatch_message, ProjectionRootArg, is_temporary_operand, is_computed_reference_operand, deref_is_owning_handle_step, origin_temporary_entry, origin_temporary_root, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, ORIGIN_LOST_ROOT, origin_scope_close, ORIGIN_SCRUTINEE_ROOT, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, projection_call_root_args, cell_lend_argument, projection_call_callee_type, OriginRootPlace, origin_of, variable_holder_roots, origin_held_by, reference_value_root_held, origin_param_names_of, param_declared_origin_slot, is_body_parameter, place_write_join, rigid_param_slot, is_rigid_origin_name, origin_name_phrase, BorrowCaptureOuter, note_borrow_capture_outer, borrow_capture_outer, apply_capture_store_joins, holder_future_roots, bind, bind_join, bind_join_roots_for, return_check, _origin_through_match_bindings, note_ref_payload_source, ref_payload_source, note_ref_payload_held, note_borrow_match_source, borrow_match_source, n2b_roots_text, audit_origin_totality, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_opaque_call_result, type_holds_closure_loans, capture_borrow_origin, note_fn_value_definition, fn_value_definition, type_var_ids_of, deref_chain_atom, deref_chain_depth, ReborrowLink, reference_reborrow_chain, store_through_mut_join, store_via_mut_reference, store_via_targets, flow_write_back_through, local_mut_borrow_of_holder, local_shared_borrow_of_holder, expr_is_mut_reference_value, expr_is_reference_value, _static_module_level, _static_slot_param, _static_offending_root, _static_origin_reject, _static_join_subset_check, _static_offending_root_of, _static_value_offense, _static_lend_offense, _static_value_roots, byvalue_param_origin_names, yield_origin_place, is_yield_origin_root, is_lent_slot_place, slot_lend_roots, root_arg_is_temporary);
+export(type_argument_is_invariant);
+export(drop_owned_match_binding_at_arm_end, match_scrutinee_is_capture, local_borrow_register_match_place, local_borrow_register_match_held, local_borrow_note_match_place, note_consuming_match_scrutinee, consuming_match_scrutinee_at, note_consuming_destructure_source, consuming_destructure_source_at, moved_value_help, _lb_arrow_shadows, _lb_fn_literal_binds, _lb_mentions, _lb_is_arrow_literal, lend_is_last_use, callable_lend_wrapper);
 export(
   LocalBorrowPlace,
   LocalBorrowInfo,

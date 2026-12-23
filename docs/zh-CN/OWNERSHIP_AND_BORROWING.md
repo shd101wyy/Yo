@@ -553,6 +553,9 @@ export(main);
 E0916；请把它拷贝到局部变量，借出局部变量，再写回去。指向模块级位置的局部引用不能跨调用存活，
 穿过模块级位置或引用单元的引用不能跨 `await` 存活。
 
+用 `&` 借出的 `::` 常量或 `comptime` 参数（`f(&C)`、`.Some(&C)`）是在整个程序期间存活的对象，
+因此该引用可以返回或存储到任何地方。`f(&mut C)` 是 E0917。
+
 ## 返回与存储引用：来源
 
 **来源（origin）** 是引用可能指向的位置集合。每个引用类型都带有一个来源：`&(T, p)` 与 `&mut(T, p)`
@@ -608,6 +611,30 @@ export(main);
 - 接受并返回无关参数的引用的函数，声明一个来源参数 `generic(p : Origin)`，并在两个位置使用它：
   `fn(generic(p : Origin), a : &(T, p), b : &T) -> &(T, p)`。
 
+在元组、数组或记录字面量中，这样的调用是引用还是副本，由字面量声明的类型决定。按值形参的类型是类型参数（`v : T`）时，
+实参也是如此：由类型实参、前面的实参或期望类型决定。都没有给出时，直接写调用是 E0926，由程序写明是哪一种：
+
+```yo
+{ assert } :: import("std/assert");
+
+at :: (fn(a : &i32) -> &i32)(a);
+
+main :: (fn() -> unit)({
+  mut(n) := i32(5);
+  copied := (at(&n).*, i32(1)); // Tuple(i32, i32)：不借用任何东西
+  n = i32(6);
+  (held : Tuple(&i32, i32)) = (at(&n), i32(1)); // held 存活期间 n 被冻结
+  r := at(&n);
+  also_held := (r, i32(1));
+  boxed := Box.new(at(&n).*); // Box(i32)；Box.new(r) 是 Box(&i32)
+  assert((copied.0 == i32(5)) && (held.0.* == also_held.0.*), "the copy kept its value");
+  assert(boxed.* == i32(6), "a copy of n");
+});
+export(main);
+```
+
+被引用的值不是 `Copy` 时，副本写作 `f(&s).clone()`。
+
 索引是同一机制：`xs(i)` 读取时调用 `Index.index(self : &Self, i) -> &Output`，写入时调用
 `IndexMut.index_mut`（[TRAITS.md](./TRAITS.md#投影)）。`r := xs.index(i)` 绑定元素引用；
 在 `r` 的最后一次使用之前，`xs` 被冻结。`xs.get_mut(i)`、`xs.first_mut()` 与 `xs.last_mut()`
@@ -661,6 +688,50 @@ export(main);
   用值 `v` 写 `h.r = v` 是 E0926。
 - 类型永远不能把自己的字段作为来源（E0924）：值不能包含指向自身的引用，因此移动一个值永远不会让引用悬空，
   也不需要固定（pinning）。请改为存储索引或偏移量。
+
+### impl 可以借出什么
+
+trait 的关联类型与类型实参属于 impl，而不属于某一次成员调用。写在那里的引用指名 impl 头部的一个来源：
+来源参数、类型参数内部的来源，或 `static`。
+
+```yo
+{ assert } :: import("std/assert");
+
+// 交出它所借用的东西：元素写出 `p`，而不是迭代器自身。
+Slots :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(first : &(i32, p), done : bool));
+impl(
+  generic(p : Origin),
+  Slots(p),
+  Iterator(
+    Item : &(i32, p),
+    next : (fn(self : &mut Self) -> Option(&(i32, p)))(
+      cond(
+        self.done => .None,
+        true => {
+          self.done = true;
+          .Some(self.first)
+        }
+      )
+    )
+  )
+);
+
+main :: (fn() -> unit)({
+  x := i32(5);
+  mut(it) := Slots(x)(first : &x, done : false);
+  r := it.next().unwrap_or(&x);
+  assert(it.next().is_none(), "只有一个元素");
+  assert(r.* == i32(5), "r 借用 x，而不是 it");
+});
+export(main);
+```
+
+- 把 impl 的关联类型与 trait 实参代入之后，成员的结果只能持有 trait 的成员所写出的来源。若上面写成
+  `Item : &(i32, static)`，或 `next` 返回对 `self` 某个字段的借用，该成员是 E0923。各项的书写顺序无关紧要。
+- 关联类型中省略来源的引用（`Item : &i32`）代表 `Self` 与 trait 实参所携带的来源；它们不携带任何来源时即为
+  `static`。trait 实参中省略来源的引用（`Tr(&i32)`）是一个独立的来源，成员的任何结果都不能从它借用。
+- 要借出接收者自身存储的成员，需要一个由成员自己写出引用的 trait，如
+  `Index.index(self : &Self, i) -> &Output`。否则请返回一个值。
 
 ### 引用不能去的地方
 
@@ -1043,13 +1114,11 @@ export(main);
 
 ## 已知限制
 
-检查器在少数地方是保守的：它会拒绝一些安全的程序。每一处都是一个未关闭的 issue：
+检查器在少数地方是保守的：它会拒绝一些安全的程序：
 
 - 通过 `match` 绑定的重新指向让绑定和游标保持独占的时间比需要的更长：在重新指向之前使用该绑定，
-  或把写它的分支放在重新指向的分支之前
-  （`issues/2026-11-21-a-re-point-through-a-match-binding-keeps-the-binding-and-the-cursor-exclusive-longer-than-needed.md`）。
-- 指向不可变模块级绑定的局部引用在跨调用时被拒绝
-  （`issues/2026-11-11-decision-18-rule-3-rejects-a-call-while-a-local-borrows-an-unmarked-module-level-binding.md`）。
+  或把写它的分支放在重新指向的分支之前。
+- 指向不可变模块级绑定的局部引用在跨调用时被拒绝。
 
 检查器也有已知的漏洞：它会接受一些误用内存的安全程序。这些是编译器 bug，作为最高严重度的未关闭 issue 跟踪
 （[MEMORY_SAFETY.md](./MEMORY_SAFETY.md#这个模型不保证什么)）。当改动依赖借用规则时，请在
@@ -1075,7 +1144,7 @@ export(main);
 | E0919 | 通过 `Rc` 句柄写入 |
 | E0923 | 引用超出其声明的来源 |
 | E0924 | 类型或绑定把自身作为来源 |
-| E0926 | 不写 `.*` 就把引用当作整个值读取或写入 |
+| E0926 | 不写 `.*` 就把引用当作整个值读取或写入，或在未声明类型的字面量中，或在尚未确定的类型参数处，直接写返回引用的调用 |
 | E0927 | 对不是位置的东西做局部借用，例如 `&xs(i)` |
 | E0950 | `where(T <: TrivialDrop)` 约束绑定到了拥有重置时必须释放的值的类型 |
 | E0951 | 投影的结果不借用任何实参：`&mut(T, p)` 结果指出了不含 `UnsafeCell` 的 `&` 参数，或调用的结果没有可绑定的位置 |

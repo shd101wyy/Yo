@@ -241,6 +241,10 @@ static int __yo_win_last_error_to_errno(void) {
       return ENOSYS;
     case ERROR_DIRECTORY:
       return ENOTDIR;
+    case ERROR_NOT_SAME_DEVICE:
+      return EXDEV;
+    case ERROR_FILENAME_EXCED_RANGE:
+      return ENAMETOOLONG;
     case ERROR_TOO_MANY_OPEN_FILES:
       return EMFILE;
     case ERROR_PRIVILEGE_NOT_HELD:
@@ -426,6 +430,14 @@ static void __yo_win_settle_position(HANDLE h, bool at_position, uint64_t before
    any I/O completion port the handle is associated with (documented
    GetQueuedCompletionStatus behavior), so this write never injects foreign
    packets into the async event loop. */
+// Write to a pipe without the CRT: _write on a text-mode descriptor (0, 1 and
+// 2 start in text mode) turns each LF into CR LF.
+static int32_t __yo_win_pipe_write(HANDLE handle, const void* buf, uint32_t count) {
+  DWORD written = 0;
+  if (!WriteFile(handle, buf, count, &written, NULL)) return -__yo_win_last_error_to_errno();
+  return (int32_t)written;
+}
+
 static int32_t __yo_sync_write(int32_t fd, const void* buf, uint32_t count, uint64_t offset) {
   if (fd < 0) return -EBADF;
   if (__yo_win_is_socket_fd(fd)) return -ESPIPE;
@@ -433,7 +445,8 @@ static int32_t __yo_sync_write(int32_t fd, const void* buf, uint32_t count, uint
   if (hv == -1) return -EBADF;
   HANDLE h = (HANDLE)hv;
   DWORD ft = GetFileType(h);
-  if (ft == FILE_TYPE_PIPE || ft == FILE_TYPE_CHAR) {
+  if (ft == FILE_TYPE_PIPE) return __yo_win_pipe_write(h, buf, count);
+  if (ft == FILE_TYPE_CHAR) {
     int n = _write(fd, buf, count);
     return (n < 0) ? -errno : n;
   }
@@ -1468,7 +1481,7 @@ static int32_t __yo_sync_umask(int32_t mask) {
 static int32_t __yo_file_open(const char* path, int32_t flags, int32_t mode) {
   wchar_t* wpath = __yo_win_utf8_to_wide(path);
   if (!wpath) return -__yo_win_last_error_to_errno();
-  int fd = _wopen(wpath, flags, mode);
+  int fd = _wopen(wpath, flags | _O_BINARY, mode);  // the CRT's default is text mode
   __yo_free(wpath);
   return (fd < 0) ? -errno : fd;
 }
@@ -2292,33 +2305,40 @@ static SRWLOCK __yo_dir_state_mutex = SRWLOCK_INIT;
 // The wide (UTF-16) copy of an operation's path, in a buffer this thread
 // keeps (plans/verdicts/VERDICTS-119-afa9.md Q9-4): a path-taking operation
 // (openat, statx, mkdirat, unlinkat, renameat, symlinkat, linkat) takes no
-// heap block per call. Two slots, for the calls that take two paths. A slot
+// heap block per call. Two slots, for the calls that take two paths, and a
+// third for rename's FILE_RENAME_INFO, which ends in the new path. A slot
 // grows to the longest path it has held and is released by __yo_io_cleanup.
 // The copy is valid until the next conversion into the same slot: every user
 // converts, makes its synchronous W call and is done with it before it
 // returns. NULL as __yo_win_utf8_to_wide's, with the reason in GetLastError.
-static _Thread_local wchar_t* __yo_win_path_bufs[2] = { NULL, NULL };
-static _Thread_local size_t __yo_win_path_caps[2] = { 0, 0 };
+static _Thread_local wchar_t* __yo_win_path_bufs[3] = { NULL, NULL, NULL };
+static _Thread_local size_t __yo_win_path_caps[3] = { 0, 0, 0 };
 
-static wchar_t* __yo_win_path_wide(int slot, const char* str) {
-  if (!str) return NULL;
-  int len = MultiByteToWideChar(CP_UTF8, 0, str, -1, NULL, 0);
-  if (len <= 0) return NULL;
-  if ((size_t)len > __yo_win_path_caps[slot]) {
-    wchar_t* buf = (wchar_t*)__yo_realloc(__yo_win_path_bufs[slot], (size_t)len * sizeof(wchar_t));
+// Slot 'slot' with room for 'len' wide characters, or NULL.
+static wchar_t* __yo_win_path_buf(int slot, size_t len) {
+  if (len > __yo_win_path_caps[slot]) {
+    wchar_t* buf = (wchar_t*)__yo_realloc(__yo_win_path_bufs[slot], len * sizeof(wchar_t));
     if (!buf) {
       SetLastError(ERROR_NOT_ENOUGH_MEMORY);
       return NULL;
     }
     __yo_win_path_bufs[slot] = buf;
-    __yo_win_path_caps[slot] = (size_t)len;
+    __yo_win_path_caps[slot] = len;
   }
-  if (!MultiByteToWideChar(CP_UTF8, 0, str, -1, __yo_win_path_bufs[slot], len)) return NULL;
   return __yo_win_path_bufs[slot];
 }
 
+static wchar_t* __yo_win_path_wide(int slot, const char* str) {
+  if (!str) return NULL;
+  int len = MultiByteToWideChar(CP_UTF8, 0, str, -1, NULL, 0);
+  if (len <= 0) return NULL;
+  wchar_t* buf = __yo_win_path_buf(slot, (size_t)len);
+  if (!buf || !MultiByteToWideChar(CP_UTF8, 0, str, -1, buf, len)) return NULL;
+  return buf;
+}
+
 static void __yo_win_path_bufs_release(void) {
-  for (int i = 0; i < 2; i++) {
+  for (int i = 0; i < 3; i++) {
     __yo_free(__yo_win_path_bufs[i]);
     __yo_win_path_bufs[i] = NULL;
     __yo_win_path_caps[i] = 0;
@@ -2342,7 +2362,6 @@ static _Thread_local __yo_win_timer_entry_t* __yo_win_timer_head = NULL;
 // read here and __yo_poll_and_fs_event_tick retries it with PeekNamedPipe
 // until data arrives or the write end closes.
 typedef struct __yo_win_pipe_read_s {
-  int32_t fd;
   HANDLE handle;
   void* buffer;
   uint32_t size;
@@ -3138,10 +3157,13 @@ static DWORD __yo_win_timer_next_timeout(uint64_t now_ms) {
 
 // Attempt a non-blocking read from a pipe fd. Returns 1 when the future's
 // result is set (data, EOF, or error) and 0 when the pipe is empty but still
-// open (the read stays parked). Never blocks: _read is only issued once
+// open (the read stays parked). Never blocks: ReadFile is only issued once
 // PeekNamedPipe reports available bytes, and a pipe read returns as soon as
-// any bytes are available.
-static int __yo_win_try_pipe_read(HANDLE handle, int32_t fd, void* buffer, uint32_t size, __yo_io_future_t* future) {
+// any bytes are available. ReadFile, not the CRT's _read: descriptor 0 starts
+// in text mode, where _read drops the CR of each CR LF and takes 0x1A for the
+// end of the stream
+// (issues/fixed/2026-12-23-windows-text-mode-alters-the-bytes-of-a-file-and-of-a-pipe.md).
+static int __yo_win_try_pipe_read(HANDLE handle, void* buffer, uint32_t size, __yo_io_future_t* future) {
   DWORD avail = 0;
   if (!PeekNamedPipe(handle, NULL, 0, NULL, &avail, NULL)) {
     DWORD err = GetLastError();
@@ -3153,9 +3175,13 @@ static int __yo_win_try_pipe_read(HANDLE handle, int32_t fd, void* buffer, uint3
     return 1;
   }
   if (avail == 0) return 0;
-  unsigned int want = (avail < (DWORD)size) ? (unsigned int)avail : (unsigned int)size;
-  int n = _read(fd, buffer, want);
-  future->result = (n < 0) ? -errno : n;
+  DWORD want = (avail < (DWORD)size) ? avail : (DWORD)size;
+  DWORD n = 0;
+  if (!ReadFile(handle, buffer, want, &n, NULL)) {
+    future->result = -__yo_win_last_error_to_errno();
+    return 1;
+  }
+  future->result = (int32_t)n;
   return 1;
 }
 
@@ -3448,7 +3474,7 @@ static void __yo_async_read_op(__yo_io_future_t* future, int32_t fd, void* buffe
   DWORD handle_type = GetFileType(handle);
   if (handle_type == FILE_TYPE_PIPE) {
     (void)offset;
-    if (__yo_win_try_pipe_read(handle, fd, buffer, size, future)) {
+    if (__yo_win_try_pipe_read(handle, buffer, size, future)) {
       { if (atomic_load(&future->state) != -2) atomic_store(&future->state, -1); }
       return;
     }
@@ -3459,7 +3485,6 @@ static void __yo_async_read_op(__yo_io_future_t* future, int32_t fd, void* buffe
       { if (atomic_load(&future->state) != -2) atomic_store(&future->state, -1); }
       return;
     }
-    pr->fd = fd;
     pr->handle = handle;
     pr->buffer = buffer;
     pr->size = size;
@@ -3668,8 +3693,14 @@ static void __yo_async_write_op(__yo_io_future_t* future, int32_t fd, const void
     __yo_win_pipe_write_op(future, handle, buffer, size);
     return;
   }
-  if (handle_type == FILE_TYPE_PIPE || handle_type == FILE_TYPE_CHAR) {
-    // A console write, or a pipe on a loop with no port: synchronous.
+  if (handle_type == FILE_TYPE_PIPE) {
+    // A pipe on a loop with no port: synchronous.
+    future->result = __yo_win_pipe_write(handle, buffer, size);
+    { if (atomic_load(&future->state) != -2) atomic_store(&future->state, -1); }
+    return;
+  }
+  if (handle_type == FILE_TYPE_CHAR) {
+    // A console write: synchronous.
     (void)offset;
     int result = _write(fd, buffer, (unsigned int)size);
     future->result = (result < 0) ? -errno : result;
@@ -3931,6 +3962,67 @@ static void __yo_async_unlinkat_op(__yo_io_future_t* future, int32_t dirfd, cons
   atomic_store(&future->state, -1);
 }
 
+// FILE_RENAME_INFO as FileRenameInfoEx reads it, and that class with its
+// flags: Windows 10 1607 (0x40: 1809) has them, headers for an older target
+// do not declare them.
+typedef struct {
+  DWORD flags;
+  HANDLE root;
+  DWORD name_bytes;
+  WCHAR name[1];
+} __yo_win_rename_info_t;
+#define __YO_WIN_FILE_RENAME_INFO_EX ((FILE_INFO_BY_HANDLE_CLASS)22)
+#define __YO_WIN_RENAME_REPLACE 0x1u
+#define __YO_WIN_RENAME_POSIX 0x2u
+#define __YO_WIN_RENAME_IGNORE_READONLY 0x40u
+
+// A directory, and not a link to one: POSIX renames a link, never its target.
+static bool __yo_win_is_real_dir(DWORD attrs) {
+  return (attrs & FILE_ATTRIBUTE_DIRECTORY) && !(attrs & FILE_ATTRIBUTE_REPARSE_POINT);
+}
+
+// rename(2): the new name is replaced in one step. _wrename refuses a new name
+// that exists
+// (issues/fixed/2026-12-23-rename-does-not-replace-an-existing-file-on-windows.md).
+// The POSIX form comes first, because MoveFileExW refuses a target that
+// somebody has open; it stands in where the file system has no POSIX form
+// (FAT, some network shares). A target opened without FILE_SHARE_DELETE is
+// refused by both. Returns 0 or -errno.
+static int32_t __yo_win_rename(const wchar_t* from, const wchar_t* to) {
+  DWORD from_attrs = GetFileAttributesW(from);
+  if (from_attrs == INVALID_FILE_ATTRIBUTES) return -__yo_win_last_error_to_errno();
+  DWORD to_attrs = GetFileAttributesW(to);
+  if (to_attrs != INVALID_FILE_ATTRIBUTES) {
+    // Windows reports these two as an access error, or replaces the file.
+    bool from_dir = __yo_win_is_real_dir(from_attrs);
+    bool to_dir = __yo_win_is_real_dir(to_attrs);
+    if (from_dir && !to_dir) return -ENOTDIR;
+    if (!from_dir && to_dir) return -EISDIR;
+  }
+
+  size_t len = wcslen(to);
+  size_t bytes = offsetof(__yo_win_rename_info_t, name) + (len + 1) * sizeof(WCHAR);
+  __yo_win_rename_info_t* info = (__yo_win_rename_info_t*)__yo_win_path_buf(2, bytes / sizeof(wchar_t) + 1);
+  if (!info) return -ENOMEM;
+  info->flags = __YO_WIN_RENAME_REPLACE | __YO_WIN_RENAME_POSIX | __YO_WIN_RENAME_IGNORE_READONLY;
+  info->root = NULL;
+  info->name_bytes = (DWORD)(len * sizeof(WCHAR));
+  memcpy(info->name, to, (len + 1) * sizeof(WCHAR));
+
+  HANDLE handle = CreateFileW(from, DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                              OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+  if (handle == INVALID_HANDLE_VALUE) return -__yo_win_last_error_to_errno();
+  BOOL ok = SetFileInformationByHandle(handle, __YO_WIN_FILE_RENAME_INFO_EX, info, (DWORD)bytes);
+  DWORD err = ok ? ERROR_SUCCESS : GetLastError();
+  CloseHandle(handle);
+  if (ok) return 0;
+  if (err == ERROR_INVALID_PARAMETER || err == ERROR_INVALID_FUNCTION || err == ERROR_NOT_SUPPORTED) {
+    if (MoveFileExW(from, to, MOVEFILE_REPLACE_EXISTING)) return 0;
+    err = GetLastError();
+  }
+  return -__yo_win_error_to_errno(err);
+}
+
 static void __yo_async_renameat_op(__yo_io_future_t* future, int32_t olddirfd, const char* oldpath, int32_t newdirfd, const char* newpath) {
   __yo_io_init();
 
@@ -3948,8 +4040,7 @@ static void __yo_async_renameat_op(__yo_io_future_t* future, int32_t olddirfd, c
     return;
   }
 
-  int result = _wrename(wold, wnew);
-  future->result = (result < 0) ? -errno : 0;
+  future->result = __yo_win_rename(wold, wnew);
   atomic_store(&future->state, -1);
 }
 
@@ -5597,7 +5688,7 @@ static int __yo_poll_and_fs_event_tick(void) {
     __yo_win_pipe_read_t** pp = &__yo_win_pipe_reads;
     while (*pp) {
       __yo_win_pipe_read_t* pr = *pp;
-      if (__yo_win_try_pipe_read(pr->handle, pr->fd, pr->buffer, pr->size, pr->future)) {
+      if (__yo_win_try_pipe_read(pr->handle, pr->buffer, pr->size, pr->future)) {
         *pp = pr->next;
         pr->future->cancel_fn = NULL;
         __yo_io_wake_continuation(pr->future);

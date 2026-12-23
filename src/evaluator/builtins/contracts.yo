@@ -21,6 +21,7 @@
   ast_expr_text,
   ast_expr_id,
   ast_expr_to_string,
+  ast_call_args_unmarked,
   ast_expr_is_fn_call_of,
   ast_expr_is_atom,
   BF_YO_CLAUSE_SCOPE,
@@ -75,7 +76,7 @@
 { ExprInfo, ExprInfoTable, new_expr_info, expr_info_table_get, expr_info_table_set }
 :: import("../../expr-info.yo");
 { snapshot_env, new_environment, make_environment, make_frame, generate_variable_id, capture_env_for, Frame, Environment, Variable, find_variable_in_env, variable_value_type, add_variable_to_env, variable_set_is_ref, variable_set_is_imm_borrow, ClauseScope, register_clause_scope, clause_scope_of, trait_clause_scope_id } :: import("../../env.yo");
-{ EvalContext, SpecContext, InheritedContract, in_ghost_context, note_unlabeled_ensures_atom, is_module_erased_fn_def, finished_walk_for, module_walk_force_env } :: import("../context.yo");
+{ EvalContext, SpecContext, InheritedContract, in_ghost_context, note_unlabeled_ensures_atom, is_module_erased_fn_def, finished_walk_for, module_walk_force_env, mark_contract_signature, unmark_contract_signature } :: import("../context.yo");
 { EvalValue, EvalValueNode, FuncValData, create_unknown_val, create_type_value, lookup_enum_cfid, enum_cfid_has_variant } :: import("../../value.yo");
 { TypeValue, TypeValueNode, t_refine_inner, t_slot_pointee, t_slot_is_borrow, t_reference_with_origin, fn_result_slot, is_static_origin, t_origin_kind, t_origin_named, shared_list } :: import("../../types/definitions.yo");
 { is_static_view_slot, get_all_some_types } :: import("../../types/utils.yo");
@@ -95,6 +96,7 @@
 {
   trait_method_requires,
   trait_method_ensures,
+  trait_method_decreases,
   trait_method_return_label,
   hook_func_requires,
   hook_func_ensures,
@@ -209,12 +211,26 @@ _evaluate_contract_marker :: (
 /// so the call rules recognize that callee by the body its FuncVal carries,
 /// and the verify task registered for the literal takes its report id here.
 (g_erased_fn_bodies_in_definition : RefCell(HashMap(ExprId, bool))) = RefCell(HashMap(ExprId, bool)).new(HashMap(ExprId, bool).new());
-/// The call nodes inside the `requires`/`ensures` predicates that
-/// `wrap_function_body_with_contracts` splices into a body as run-time asserts.
-/// The splice is evaluated as executable code, but each predicate is still a
-/// specification (SPEC_AND_PROOF.md §4.1), so `check_spec_context_call` holds
-/// these calls to the specification rules in every mode.
-(g_spliced_clause_call_ids : RefCell(HashSet(ExprId))) = RefCell(HashSet(ExprId)).new(HashSet(ExprId).new());
+/// Where the clauses of a function that runs make calls (`_call_place`), each
+/// with the contracts it is part of (`contract_place`; a trait member's clause
+/// is part of the contract of every literal that inherits it). The clause is
+/// spliced into the body as executable code, whose nodes get fresh ids at each
+/// specialization and keep their tokens, so a call is known by its place.
+(g_clause_call_owners : RefCell(HashMap(String, ArrayList(String)))) = RefCell(HashMap(String, ArrayList(String))).new(HashMap(String, ArrayList(String)).new());
+/// The rows and columns of those calls (`_call_spot`), which every evaluated
+/// call looks up before it spells its place.
+(g_clause_call_spots : RefCell(HashSet(u64))) = RefCell(HashSet(u64)).new(HashSet(u64).new());
+/// The contract (`contract_place`) of each contracted function, by func_id.
+(g_contract_of_fn : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
+/// Which contracts' functions the clauses of a contract call.
+(g_contract_calls : RefCell(HashMap(String, ArrayList(String)))) = RefCell(HashMap(String, ArrayList(String))).new(HashMap(String, ArrayList(String)).new());
+/// The places of the calls, in a clause that may run, of a function that has a
+/// contract. The verifier proves nothing from such a call
+/// (`is_contracted_clause_call`).
+(g_contracted_clause_calls : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+/// The same calls, as nodes, of the clauses being evaluated right now, in
+/// order: each evaluation takes its own from the end (`take_clause_calls`).
+(g_pending_clause_calls : RefCell(ArrayList(AstExpr))) = RefCell(ArrayList(AstExpr)).new(ArrayList(AstExpr).new());
 /// `specialized_base_of`'s table (declared here, early: the erased-fn call rules
 /// above its accessors reach it).
 (g_specialized_base : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
@@ -518,9 +534,12 @@ evaluate_ghost :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContex
             prev_binding := ctx.ghost_binding_call;
             ctx.spec_context = SpecContext.Spec;
             ctx.ghost_binding_call = Option(ExprId).Some(ast_expr_id(&rhs));
-            evaluated := try(evaluate_expression_raw(&rhs, env, ctx));
+            rhs_result := evaluate_expression_raw(&rhs, env, ctx);
+            // Restored before the `try`: a caught error leaves the code after it
+            // in its own context.
             ctx.spec_context = prev_ghost;
             ctx.ghost_binding_call = prev_binding;
+            evaluated := try(rhs_result);
             r_info := match(
               expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
               .Some(ri) => ri,
@@ -1022,7 +1041,14 @@ _has_contract :: (fn(func_id : &String) -> bool)({
 _callee_text :: (fn(call : &AstExpr) -> String)(
   match(
     call,
-    Rc(.FnCall(_, f, _, _, _)) => ast_expr_to_string(&f.*),
+    Rc(.FnCall(_, f, _, _, _)) => {
+      text := ast_expr_to_string(&f.*);
+      // `c.get`, which prints as an infix call, `(c.get)`.
+      if(ast_expr_is_fn_call_of(&f.*, ".", Option(usize).Some(usize(2))) && text.starts_with("(") && text.ends_with(")"), {
+        return(text.substring(usize(1), text.len() - usize(1)));
+      });
+      text
+    },
     Rc(.Atom(_, _)) => ast_expr_to_string(call)
   )
 );
@@ -1032,14 +1058,15 @@ _throw_spec_context_call :: (fn(call : &AstExpr, message : String) -> Result(uni
 /// The call rules of erased code (SPEC_AND_PROOF.md §4.2), checked where a
 /// call reaches its callee:
 ///
-/// | callee            | exec                  | spec                  | proof |
-/// | `logic`           | no                    | yes                   | yes   |
-/// | lemma             | only as `ghost(...)`  | no                    | yes   |
-/// | contracted fn     | yes                   | no (a law's clauses: yes) | no |
+/// | callee        | exec                 | clause that runs       | spec that never runs      | proof |
+/// | `logic`       | no                   | the clause cannot run  | yes                       | yes   |
+/// | lemma         | only as `ghost(...)` | no                     | no                        | yes   |
+/// | contracted fn | yes                  | yes, but not its own   | no (a law's clauses: yes) | no    |
 ///
-/// A contracted function's `ensures` was proved for runs that return; nothing
-/// runs it here, so a spec or a proof that called one would assume a fact no
-/// run established
+/// A contracted function's `ensures` holds for runs that return. A clause that
+/// is asserted at run time makes the call, and nothing passes the clause
+/// unless the call returns. Code that never runs would assume a fact no run
+/// established
 /// (issues/fixed/2026-11-27-a-ghost-binding-calls-a-diverging-function.md,
 /// issues/fixed/2026-11-27-an-ensures-clause-calls-a-diverging-function.md).
 /// The argument of a `ghost(...)` statement is a proof step: its callee must
@@ -1054,13 +1081,14 @@ check_spec_context_call :: (fn(func_id : &String, callee_body : ExprId, call : &
     try(_throw_ghost_statement_form(call));
   });
   call_id := ast_expr_id(call);
-  in_spliced_clause := g_spliced_clause_call_ids.with({ call_id }(s) => s.contains(&call_id));
+  in_spliced_clause := (_clause_call_owners(call).len() > usize(0));
   // `ghost(k := lemma(args))`: the lemma call that is a ghost binding's whole
   // right-hand side is a proof step, and the binding names its value.
   is_binding_step := (is_lemma && match(ctx.ghost_binding_call, .Some(bid) => (bid == call_id), .None => false));
   call_context := match(
     ctx.spec_context,
-    .Exec => cond(in_spliced_clause => SpecContext.Spec, true => SpecContext.Exec),
+    .Exec => cond(in_spliced_clause => SpecContext.Clause, true => SpecContext.Exec),
+    .Clause => SpecContext.Clause,
     .Spec => cond(is_binding_step => SpecContext.Proof, true => SpecContext.Spec),
     .Proof => SpecContext.Proof
   );
@@ -1084,6 +1112,22 @@ check_spec_context_call :: (fn(func_id : &String, callee_body : ExprId, call : &
         );
       });
     },
+    .Clause => {
+      if(is_lemma, {
+        try(
+          _throw_spec_context_call(
+            call,
+            `'${name}' is a lemma, and a specification cannot call a lemma: cite it as a proof step before the fact is needed ('ghost(${name}(...));' in a body, or a law's proof block)`
+          )
+        );
+      });
+      if(!is_ghost && !ctx.is_law_clause && _has_contract(func_id), {
+        // `Clause` is the clause evaluated on its own, whose caller judges the
+        // calls it made; a spliced clause runs, and was judged there.
+        on_its_own := match(ctx.spec_context, .Clause => true, _ => false);
+        try(_judge_contracted_clause_call(call, &name, func_id, on_its_own));
+      });
+    },
     .Spec => {
       if(is_lemma, {
         try(
@@ -1097,7 +1141,7 @@ check_spec_context_call :: (fn(func_id : &String, callee_body : ExprId, call : &
         try(
           _throw_spec_context_call(
             call,
-            `'${name}' has a contract, so its body is not its meaning, and a specification cannot call it: the contract holds only for runs that return, and nothing runs a specification. Use a 'logic' function, or remove the contract; a law can state claims about '${name}'`
+            _unrun_call_message(&name)
           )
         );
       });
@@ -1115,6 +1159,197 @@ check_spec_context_call :: (fn(func_id : &String, callee_body : ExprId, call : &
   );
   .Ok(())
 });
+/// The message for a call of the contracted function `name` in a specification
+/// that never runs.
+_unrun_call_message :: (fn(name : &String, ensures(r.contains(name.as_str()))) -> (r : String))(
+  `'${name.*}' has a contract, so its body is not its meaning, and a specification that never runs cannot call it: the contract holds only for runs that return, and nothing runs this call. A 'requires' or an 'ensures' that is asserted at run time may call it. Here, use a 'logic' function, or remove the contract; a law can state claims about '${name.*}'`
+);
+/// The place of a call in a clause: module, row, column and callee.
+_call_place :: (fn(call : &AstExpr, ensures(r.ends_with(_callee_text(call).as_str()))) -> (r : String))({
+  tok := ast_expr_token(call);
+  `${tok.*.module_path.*}:${tok.*.row.to_string()}:${tok.*.column.to_string()}:${_callee_text(call)}`
+});
+/// The row and column of a call, as one number.
+_call_spot :: (fn(call : &AstExpr, ensures(r >= u64(ast_expr_token(call).*.column))) -> (r : u64))((u64(ast_expr_token(call).*.row) * u64(1048576)) + u64(ast_expr_token(call).*.column));
+/// The place that names the contract of the function literal at `tok`.
+contract_place :: (fn(tok : &Token, ensures(r.starts_with(tok.*.*.module_path.*.as_str()))) -> (r : String))(
+  `${tok.*.*.module_path.*}:${tok.*.*.row.to_string()}:${tok.*.*.column.to_string()}`
+);
+/// Record that the calls in `clauses` are made by the contract `place`, before
+/// the body the clauses are spliced into is evaluated.
+register_contract_clauses :: (fn(clauses : &ArrayList(AstExpr), place : &String) -> unit)({
+  for(clauses, c => _register_clause_calls(c, place));
+});
+_register_clause_calls :: (fn(e : &AstExpr, place : &String) -> unit)(
+  match(
+    e,
+    Rc(.Atom(_, _)) => (),
+    Rc(.FnCall(_, f, Rc(args), _, _)) => {
+      key := _call_place(e);
+      spot := _call_spot(e);
+      g_clause_call_spots.with_mut({ spot }(s) => {
+        _ := s.insert(spot);
+      });
+      owner := place.*.clone();
+      g_clause_call_owners.with_mut({ key, owner }(m) => {
+        mut(owners) := match(m.get(&key).cloned(), .Some(xs) => xs, .None => ArrayList(String).new());
+        if(!owners.contains(owner.clone()), {
+          owners.push(owner.clone());
+          _ := m.insert(key.clone(), owners);
+        });
+      });
+      _register_clause_calls(&f.*, place);
+      for(args, a => _register_clause_calls(a, place));
+    }
+  )
+);
+/// The contracts whose clauses make the call `e`; none when `e` is in no
+/// clause of a function that runs.
+_clause_call_owners :: (fn(e : &AstExpr, ensures(!ast_expr_is_atom(e) || (r.len() == usize(0)))) -> (r : ArrayList(String)))({
+  if(ast_expr_is_atom(e), {
+    return(ArrayList(String).new());
+  });
+  spot := _call_spot(e);
+  if(!g_clause_call_spots.with({ spot }(s) => s.contains(&spot)), {
+    return(ArrayList(String).new());
+  });
+  key := _call_place(e);
+  match(g_clause_call_owners.with({ key }(m) => m.get(&key).cloned()), .Some(xs) => xs, .None => ArrayList(String).new())
+});
+/// Record that function `func_id` has the contract `place`.
+register_contract_of_fn :: (fn(func_id : &String, place : &String) -> unit)({
+  id_owned := func_id.clone();
+  place_owned := place.clone();
+  g_contract_of_fn.with_mut({ id_owned, place_owned }(m) => {
+    _ := m.insert(id_owned.clone(), place_owned.clone());
+  });
+});
+/// The contract of `func_id`, or of the generic function it specializes.
+_contract_of_fn :: (fn(func_id : &String, ensures(match(&r, .Some(p) => !p.is_empty(), .None => true))) -> (r : Option(String)))({
+  own := g_contract_of_fn.with({ func_id : &func_id.* }(m) => m.get(func_id).cloned());
+  match(
+    own,
+    .Some(p) => Option(String).Some(p),
+    .None => match(
+      specialized_base_of(func_id.clone()),
+      .Some(b) => g_contract_of_fn.with({ b }(m) => m.get(&b).cloned()),
+      .None => Option(String).None
+    )
+  )
+});
+/// Do the clauses of the contract `from`, through the contracts of the
+/// functions they call, call the function of the contract `to`?
+_contract_reaches :: (fn(from : &String, to : &String, ensures(r || (from.* != to.*))) -> (r : bool))({
+  mut(seen) := HashSet(String).new();
+  mut(work) := ArrayList(String).new();
+  work.push(from.clone());
+  while(work.len() > usize(0), {
+    at := work.pop().unwrap_or(String.new());
+    if(at == to.*, {
+      return(true);
+    });
+    if(seen.insert(at.clone()), {
+      next := g_contract_calls.with({ at }(m) => m.get(&at).cloned());
+      match(next, .Some(xs) => for(&xs, x => work.push(x.clone())), .None => ());
+    });
+  });
+  false
+});
+/// A call of the contracted function `func_id` in a clause that may run:
+/// allowed, unless the clause is part of that function's own contract, directly
+/// or through the contracts of the functions its clauses call: checking the
+/// contract would check it again, without end
+/// (VERDICTS-129 item 5). `pending`: the clause is being evaluated on its own,
+/// before it is known to run.
+_judge_contracted_clause_call :: (
+  fn(call : &AstExpr, name : &String, func_id : &String, pending : bool) -> Result(unit, AnyError)
+)({
+  key := _call_place(call);
+  g_contracted_clause_calls.with_mut({ key }(s) => {
+    _ := s.insert(key.clone());
+  });
+  if(pending, {
+    node := call.clone();
+    g_pending_clause_calls.with_mut({ node }(xs) => xs.push(node.clone()));
+  });
+  callee := match(_contract_of_fn(func_id), .Some(p) => p, .None => return(.Ok(())));
+  for(&_clause_call_owners(call), owner => {
+    from := owner.clone();
+    to := callee.clone();
+    g_contract_calls.with_mut({ from, to }(m) => {
+      mut(tos) := match(m.get(&from).cloned(), .Some(xs) => xs, .None => ArrayList(String).new());
+      if(!tos.contains(to.clone()), {
+        tos.push(to.clone());
+        _ := m.insert(from.clone(), tos);
+      });
+    });
+    if(owner.* == callee, {
+      try(
+        _throw_spec_context_call(
+          call,
+          `the contract of '${name.*}' calls '${name.*}': checking the clause would run the function, which checks the clause again. State its meaning as a 'logic' function, or state a property of the result that does not call '${name.*}'`
+        )
+      );
+    });
+    if(_contract_reaches(&callee, owner), {
+      try(
+        _throw_spec_context_call(
+          call,
+          `the contract of '${name.*}' calls, itself or through another contract, the function this clause belongs to: checking either contract would check the other again. State one of them without the call`
+        )
+      );
+    });
+  });
+  .Ok(())
+});
+/// How many contracted calls the clauses under evaluation have made.
+pending_clause_calls :: (fn(ensures(r == g_pending_clause_calls.with(xs => xs.len()))) -> (r : usize))(g_pending_clause_calls.with(xs => xs.len()));
+/// Take the calls made since `from` (`pending_clause_calls`).
+take_clause_calls :: (fn(from : usize, ensures((r.len() + g_pending_clause_calls.with(xs => xs.len())) == old(g_pending_clause_calls.with(xs => xs.len())))) -> (r : ArrayList(AstExpr)))(
+  g_pending_clause_calls.with_mut({ from }(xs) => if(from < xs.len(), xs.split_off(from), ArrayList(AstExpr).new()))
+);
+/// E0928 at the first of `calls` (the contracted calls the evaluation of
+/// `clause` made) when the clause cannot run: nothing would make the call.
+reject_calls_of_unrun_clause :: (
+  fn(clause : &AstExpr, calls : &ArrayList(AstExpr), ctx : &EvalContext, ensures(r.is_ok() || (calls.len() > usize(0)))) -> (r : Result(unit, AnyError))
+)({
+  first := match(calls.get(usize(0)).cloned(), .Some(c) => c, .None => return(.Ok(())));
+  // The clause itself, out of the scope it is spliced with
+  // (`in_clause_scope`).
+  written := match(
+    clause,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => if(ast_expr_is_fn_call_of(clause, BF_YO_CLAUSE_SCOPE, Option(usize).Some(usize(2))), args(usize(1)).clone(), clause.clone()),
+    Rc(.Atom(_, _)) => clause.clone()
+  );
+  mut(runs) := true;
+  if(contract_is_step_clause(&written), {
+    match(
+      &written,
+      Rc(.FnCall(_, _, Rc(args), _, _)) => for(args, a => {
+        if(!_contract_clause_runs(a, &ctx.expr_info_table, true), {
+          runs = false;
+        });
+      }),
+      Rc(.Atom(_, _)) => ()
+    );
+  }, {
+    runs = _contract_clause_runs(&written, &ctx.expr_info_table, true);
+  });
+  if(!runs, {
+    try(_throw_spec_context_call(&first, _unrun_call_message(&_callee_text(&first))));
+  });
+  .Ok(())
+});
+/// Is `call` a call, in a clause that may run, of a function that has a
+/// contract? The clause is asserted at run time; a proof takes nothing from
+/// the callee's contract there, because no proof shows that the call returns
+/// (issues/fixed/2026-11-27-an-ensures-clause-calls-a-diverging-function.md).
+is_contracted_clause_call :: (fn(call : &AstExpr, ensures(!r || !ast_expr_is_atom(call))) -> (r : bool))(
+  if(ast_expr_is_atom(call), false, {
+    key := _call_place(call);
+    g_contracted_clause_calls.with({ key }(s) => s.contains(&key))
+  })
+);
 /// V6 task 3: the erased-function DEF registry — `func_id → (params, body)`
 /// for every `logic` function and `lemma`. The refinement machinery reads
 /// it: a `refine(T, p)` predicate is a `logic` function VALUE whose func_id
@@ -1391,11 +1626,14 @@ _evaluate_erased_fn :: (
   inserted := g_erased_fn_bodies_in_definition.with_mut({ body_id, is_lemma }(m) => m.insert(body_id, is_lemma).is_none());
   prev_ghost := ctx.spec_context;
   ctx.spec_context = cond(is_lemma => SpecContext.Proof, true => SpecContext.Spec);
-  out := try(_evaluate_transparent_unary(expr, env, ctx));
+  out_result := _evaluate_transparent_unary(expr, env, ctx);
+  // Restored before the `try`: a caught error leaves the code after it in its
+  // own context.
   ctx.spec_context = prev_ghost;
   if(inserted, {
     _ := g_erased_fn_bodies_in_definition.with_mut({ body_id }(m) => m.remove(&body_id));
   });
+  out := try(out_result);
   // Register the wrapped function: its func_id goes into the erased-function
   // registry so every later CALL from executable code errors.
   match(
@@ -1868,30 +2106,6 @@ _note_unlabeled_ensures_atoms :: (fn(e : &AstExpr) -> unit)(
       note_unlabeled_ensures_atom(ast_expr_id(e));
     },
     Rc(.FnCall(_, f_box, Rc(f_args), _, _)) => {
-      recur(&f_box.*);
-      (ai : usize) = usize(0);
-      while(ai < f_args.len(), {
-        match(
-          f_args.get(ai).cloned(),
-          .Some(a) => {
-            recur(&a);
-          },
-          .None => ()
-        );
-        ai = (ai + usize(1));
-      });
-    }
-  )
-);
-/// Record the call nodes of a predicate about to be spliced as a run-time
-/// assert (`g_spliced_clause_call_ids`).
-_note_spliced_clause_calls :: (fn(e : &AstExpr) -> unit)(
-  match(
-    e,
-    Rc(.Atom(_, _)) => (),
-    Rc(.FnCall(_, f_box, Rc(f_args), _, _)) => {
-      call_id := ast_expr_id(e);
-      g_spliced_clause_call_ids.with_mut({ call_id }(s) => s.insert(call_id));
       recur(&f_box.*);
       (ai : usize) = usize(0);
       while(ai < f_args.len(), {
@@ -2457,8 +2671,30 @@ register_verify_task :: (fn(t : VerifyTask) -> unit)({
 /// keys everything by ExprInfo, so the task must carry the evaluated
 /// nodes. Unbound names (params, the return label) soft-fall-back to
 /// VarRef exactly as at signature time.
+/// The clause of a function that runs is judged here: when it cannot run, a
+/// call it makes of a function with a contract is E0928
+/// (`reject_calls_of_unrun_clause`). One of a `logic` function, a lemma or a
+/// law never runs, and its calls are judged one by one.
 evaluated_for_verify :: (
   fn(p : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError)
+)({
+  prev_ghost_flag := ctx.spec_context;
+  may_run := (!ctx.is_law_clause && match(prev_ghost_flag, .Exec => true, _ => false));
+  ctx.spec_context = cond(may_run => SpecContext.Clause, true => SpecContext.Spec);
+  calls_before := pending_clause_calls();
+  out := evaluate_expression_raw(p, env, ctx);
+  ctx.spec_context = prev_ghost_flag;
+  calls := take_clause_calls(calls_before);
+  evaluated := try(out);
+  if(may_run, {
+    try(reject_calls_of_unrun_clause(&evaluated, &calls, ctx));
+  });
+  .Ok(evaluated)
+});
+/// `evaluated_for_verify` for a specification that never runs: a `decreases`
+/// measure, the body or an `assert` a proof walks.
+evaluated_spec_for_verify :: (
+  fn(p : &AstExpr, env : &Environment, ctx : &mut EvalContext, ensures(r.is_err() || match(ctx.spec_context, .Clause => false, _ => true))) -> (r : Result(AstExpr, AnyError))
 )({
   // The verifier's diagnostic predicate pass IS a specification (V5):
   // quantifier builtins inside requires/ensures/decreases evaluate here.
@@ -2527,6 +2763,20 @@ bind_clause_names :: (fn(env : &Environment, names : &ArrayList(String), slots :
     slot := Rc.clone(slots(i));
     bind_clause_name(env, &names(i), &t_slot_pointee(&slot), &slot, tok);
   });
+});
+/// The diagnostic evaluation of a `decreases` measure. A lexicographic
+/// measure is the `decreases(M1, M2, ...)` call itself (see the signature
+/// parser): each component is evaluated for its ExprInfo and the call node
+/// is kept, so the verifier reads the components back.
+evaluated_measure_for_verify :: (fn(dm : &AstExpr, env : &Environment, ctx : &mut EvalContext, ensures(ctx.spec_context == old(ctx.spec_context))) -> Result(AstExpr, AnyError))({
+  if(!ast_expr_is_fn_call_of(dm, BF_DECREASES, Option(usize).None), {
+    return(evaluated_spec_for_verify(dm, env, ctx));
+  });
+  components := ast_call_args_unmarked(dm);
+  for(&components, c => {
+    _ := try(evaluated_spec_for_verify(c, env, ctx));
+  });
+  .Ok(Rc.clone(dm.*))
 });
 /// Drain the registry (move the tasks out and reset it) for the verifier
 /// pass, or for the `unchecked` count of a build (PROOF_KERNEL K0).
@@ -2597,7 +2847,8 @@ inherited_contract_for :: (
 )({
   reqs := trait_method_requires(trait_id.clone(), label.clone());
   enss := trait_method_ensures(trait_id.clone(), label.clone());
-  if((reqs.len() == usize(0)) && (enss.len() == usize(0)), {
+  measure := trait_method_decreases(trait_id, label);
+  if((reqs.len() == usize(0)) && (enss.len() == usize(0)) && measure.is_none(), {
     return(Option(InheritedContract).None);
   });
   labels := match(
@@ -2610,6 +2861,7 @@ inherited_contract_for :: (
       target : target,
       requires : reqs,
       ensures : enss,
+      decreases : measure,
       return_label : trait_method_return_label(trait_id.clone(), label.clone()),
       param_labels : labels,
       scope_id : trait_clause_scope_id(trait_id, label)
@@ -2632,6 +2884,7 @@ inherited_contract_of :: (fn(ic : &Option(InheritedContract), expr : &AstExpr) -
 InheritedClauses :: struct(
   requires : ArrayList(AstExpr),
   ensures : ArrayList(AstExpr),
+  decreases : Option(AstExpr),
   return_label : Option(String),
   /// `InheritedContract.scope_id`.
   scope_id : String
@@ -2684,7 +2937,8 @@ inherited_contract_clauses :: (
     enss.push(_inherited_clause(&ic.ensures(ei), &from, &to));
     ei = (ei + usize(1));
   });
-  InheritedClauses(requires : reqs, ensures : enss, return_label : ret, scope_id : ic.scope_id.clone())
+  measure := match(&ic.decreases, .Some(m) => Option(AstExpr).Some(_inherited_clause(m, &from, &to)), .None => Option(AstExpr).None);
+  InheritedClauses(requires : reqs, ensures : enss, decreases : measure, return_label : ret, scope_id : ic.scope_id.clone())
 });
 /// The verify task of an arrow-function literal (`self -> …`) that implements
 /// a trait member without repeating its clauses: it proves the literal's body
@@ -2744,6 +2998,7 @@ register_inherited_literal_verify_task :: (
     enss.push(try(evaluated_for_verify(&clone_expr_fresh_ids(&inh.ensures(ei)), &pred_env, ctx)));
     ei = (ei + usize(1));
   });
+  measure := match(&inh.decreases, .Some(m) => Option(AstExpr).Some(try(evaluated_measure_for_verify(&clone_expr_fresh_ids(m), &pred_env, ctx))), .None => Option(AstExpr).None);
   pred_env.pop_frame();
   enforced := requires_enforced_flags(&inh.requires, in_ghost_context(ctx), &ctx.expr_info_table);
   register_verify_task(
@@ -2757,6 +3012,7 @@ register_inherited_literal_verify_task :: (
       result_type : result_ty,
       requires_exprs : reqs,
       ensures_exprs : enss,
+      decreases_expr : measure,
       return_label : inh.return_label.clone(),
       table : ctx.expr_info_table.clone(),
       mode : vmode,
@@ -2816,77 +3072,79 @@ _rename_names_fresh :: (fn(e : &AstExpr, from : &ArrayList(String), to : &ArrayL
     }
   )
 );
+/// Whether `e` is a clause a literal inherited from its trait member
+/// (`_inherited_clause`), so its free names are the trait's.
+is_inherited_clause :: (fn(e : &AstExpr, ensures(!r || (g_inherited_clause_ids.with(s => s.len()) > usize(0)))) -> (r : bool))({
+  x_id := ast_expr_id(e);
+  g_inherited_clause_ids.with({ x_id }(s) => s.contains(&x_id))
+});
 /// Whether every node of `xs` is an inherited clause (vacuous when empty).
 _all_inherited_clauses :: (fn(xs : &ArrayList(AstExpr)) -> bool)({
   (i : usize) = usize(0);
   (all : bool) = true;
   while((i < xs.len()) && all, {
-    x_id := ast_expr_id(&xs(i));
-    all = g_inherited_clause_ids.with({ x_id }(s) => s.contains(&x_id));
+    all = is_inherited_clause(&xs(i));
     i = (i + usize(1));
   });
   all
 });
 /// A trait member that carries a contract may not be implemented by a
 /// function that declares none (the decision recorded in
-/// issues/fixed/2026-12-05-a-trait-member-bound-to-a-clause-less-named-function.md).
-/// A function literal written in the `impl` entry inherits the member's
-/// clauses when it declares none of its own (`inherited_contract_for`): its
-/// entry and every `return` assert them, and its own verify task proves its
-/// body against them. A named function inherits nothing — its body is its
-/// direct callers' — so bound to a contracted member it would leave the
-/// contract with nothing that checks it. It declares the contract itself,
-/// and `register_impl_variance_task` checks that against the trait's.
-/// `receiver_name` and `trait_name` are `type_to_string`'s renderings, and
-/// `name_tok` the member's label in the `impl` entry.
+/// issues/fixed/2026-12-05-a-trait-member-bound-to-a-clause-less-named-function.md),
+/// nor by one that states some clause and leaves out the member's guarantee:
+/// an `ensures` or a per-step clause the trait states and the function does
+/// not is a promise nothing would check. A function literal written in the
+/// `impl` entry or as the member's default inherits the member's clauses when
+/// it declares none of its own (`inherited_contract_for`): its entry and every
+/// `return` assert them, and its own verify task proves its body against them.
+/// A literal that states a `requires` inherits no `ensures`: the trait's
+/// promise is about the calls the trait's own `requires` admits. A named
+/// function inherits nothing, because its body is its direct callers'. It
+/// declares the contract itself, and `register_impl_variance_task` checks that
+/// against the trait's. `subject` names the member in the message, and
+/// `name_tok` is the member's label.
 reject_clauseless_member_function :: (
   fn(
     trait_id : &String,
     label : &String,
     member_val : &EvalValue,
     val_expr : &AstExpr,
-    receiver_name : &String,
-    trait_name : &String,
+    subject : &String,
     name_tok : &Token
   ) -> Result(unit, AnyError)
 )({
-  __t_reqs := trait_method_requires(trait_id.clone(), label.clone());
-  __t_enss := trait_method_ensures(trait_id.clone(), label.clone());
-  if((__t_reqs.len() == usize(0)) && (__t_enss.len() == usize(0)), {
+  t_reqs := trait_method_requires(trait_id.clone(), label.clone());
+  t_enss := trait_method_ensures(trait_id.clone(), label.clone());
+  if((t_reqs.len() == usize(0)) && (t_enss.len() == usize(0)), {
     return(.Ok(()));
   });
-  match(
-    member_val,
-    Rc(.FuncVal(__cl_fvd, _)) => {
-      __fid := __cl_fvd.*.*.func_id.clone();
-      // The function declares the contract (or inherited it): accepted.
-      if((hook_func_requires(__fid.clone()).len() > usize(0)) || (hook_func_ensures(__fid.clone()).len() > usize(0)), {
-        return(.Ok(()));
-      });
-      bound := cond(
-        ast_expr_is_atom(val_expr) => `, \`${ast_expr_text(val_expr).*}\`,`,
-        true => String.new()
-      );
-      return(
-        .Err(
-          dyn(
-            Box.new(
-              with_code(
-                format_error_message_with_help(
-                  name_tok,
-                  `Type "${receiver_name.*}" does not implement required trait "${trait_name.*}" as written: member "${label.*}" carries a contract, but the function bound to it${bound} declares none, so nothing would check it`,
-                  Option(String).Some(`write the member as a function literal in the \`impl\`, which inherits the trait member's contract, or declare that contract on the function`)
-                ),
-                E_TRAIT_MEMBER_WITHOUT_CONTRACT
-              )
-            )
-          )
-        )
-      );
-    },
-    _ => ()
+  fid := match(member_val, Rc(.FuncVal(fvd, _)) => fvd.*.*.func_id.clone(), _ => return(.Ok(())));
+  has_reqs := (hook_func_requires(fid.clone()).len() > usize(0));
+  has_enss := (hook_func_ensures(fid.clone()).len() > usize(0));
+  // The function states the member's guarantee, or inherited it; a member
+  // without one may be implemented by a function that only asks.
+  if(has_enss || (has_reqs && (t_enss.len() == usize(0))), {
+    return(.Ok(()));
+  });
+  bound := cond(
+    ast_expr_is_atom(val_expr) => `, \`${ast_expr_text(val_expr).*}\`,`,
+    true => String.new()
   );
-  .Ok(())
+  (what, help) := if(has_reqs, {
+    promised := String.new();
+    for(&t_enss, e => {
+      if(!promised.is_empty(), promised.push_str(", "));
+      promised.push_str(ast_expr_to_string(e).as_str());
+    });
+    (
+      `promises \`ensures(${promised})\`, but the function bound to it${bound} states only a \`requires\`, so nothing would check the promise`,
+      `state \`ensures(${promised})\` on the function too, in its own parameter names, or write a function literal that states no clause and inherits the member's whole contract`
+    )
+  }, (
+    `carries a contract, but the function bound to it${bound} declares none, so nothing would check it`,
+    `write the member as a function literal in the \`impl\`, which inherits the trait member's contract, or declare that contract on the function`
+  ));
+  .Err(dyn(Box.new(with_code(format_error_message_with_help(name_tok, `${subject.*} member "${label.*}" ${what}`, Option(String).Some(help)), E_TRAIT_MEMBER_WITHOUT_CONTRACT))))
 });
 /// Whether two predicate lists are the SAME AST NODES in the same order
 /// (node-id identity) — true when one side is a lambda origin-copy of the
@@ -4879,7 +5137,7 @@ register_impl_variance_task :: (
       name_tok.clone()
     )
   );
-  __asrt_ev := try(evaluated_for_verify(&__asrt_expr, &pred_env, ctx));
+  __asrt_ev := try(evaluated_spec_for_verify(&__asrt_expr, &pred_env, ctx));
   match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&__asrt_ev)),
     .Some(__asrt_info) => {
@@ -4965,7 +5223,7 @@ register_impl_variance_task :: (
       name_tok.clone()
     )
   );
-  body_ev := try(evaluated_for_verify(&body, &pred_env, ctx));
+  body_ev := try(evaluated_spec_for_verify(&body, &pred_env, ctx));
   pred_env.pop_frame();
   register_verify_task(
     VerifyTask(
@@ -5764,7 +6022,6 @@ _checked_exit :: (fn(value : Option(AstExpr), tok : &Token, s : &_ReturnEnsures)
       .Some(label) => if(s.returns_unit, fresh, _rename_result_label(&fresh, label.clone(), &value_name)),
       .None => fresh
     );
-    _note_spliced_clause_calls(&pred);
     if(s.return_label.is_none(), {
       // An unbound name in an unlabeled function's predicate gets the
       // label-the-return hint.
@@ -6062,7 +6319,6 @@ wrap_function_body_with_contracts :: (
       splice_requires.get(ri).cloned(),
       .Some(p) => {
         spliced_req := clone_expr_fresh_ids(p.clone());
-        _note_spliced_clause_calls(&spliced_req);
         requires_asserts.push(
           _build_staged_assert_call(
             &in_clause_scope(&spliced_req, clause_scope),
@@ -6135,17 +6391,6 @@ wrap_function_body_with_contracts :: (
     ei = (ei + usize(1));
   });
   snapshots = snapshots_in_clause_scope(&snapshots, clause_scope);
-  (nsi : usize) = usize(0);
-  while(nsi < snapshots.len(), {
-    match(
-      snapshots.get(nsi).cloned(),
-      .Some(sn) => {
-        _note_spliced_clause_calls(&sn);
-      },
-      .None => ()
-    );
-    nsi = (nsi + usize(1));
-  });
   out_args := ArrayList(AstExpr).new();
   (si : usize) = usize(0);
   while(si < snapshots.len(), {
@@ -6234,6 +6479,35 @@ _reject_law_clause :: (
   });
   .Ok(())
 });
+/// The clauses `raw` of a registered law, evaluated for its verify task, with
+/// the contract instances of the functions they call stashed in `instances`.
+/// `ctx.is_law_clause` holds only while a clause is evaluated: a caught error
+/// leaves the code after it in its own context.
+_evaluate_law_clauses :: (
+  fn(
+    raw : &ArrayList(AstExpr),
+    env : &Environment,
+    ctx : &mut EvalContext,
+    instances : &mut HashMap(String, CallsiteContracts),
+    ensures(match(&r, .Ok(evs) => (evs.len() == raw.len()), .Err(_) => true))
+  ) -> (r : Result(ArrayList(AstExpr), AnyError))
+)({
+  evs := ArrayList(AstExpr).new();
+  prev_law_clause := ctx.is_law_clause;
+  for(raw.indices(), i => {
+    ctx.is_law_clause = true;
+    clause_result := evaluated_for_verify(clone_expr_fresh_ids(raw(i).clone()), env, ctx);
+    ctx.is_law_clause = prev_law_clause;
+    evs.push(try(clause_result));
+  });
+  for(evs.indices(), i => {
+    ctx.is_law_clause = true;
+    instance_result := _prepare_callsite_contracts(&evs(i), env, ctx, false, instances);
+    ctx.is_law_clause = prev_law_clause;
+    try(instance_result);
+  });
+  .Ok(evs)
+});
 /// `law(fn(..., requires(P), ensures(Q)) -> unit)` — a standalone CLAIM
 /// (B1, plans/backlog/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md §A2), with an
 /// optional proof block, `law(fn-type, { lemma(...); })`
@@ -6308,8 +6582,13 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
   // evaluation would soft-swallow unbound names in it.
   prev_law_clause := ctx.is_law_clause;
   ctx.is_law_clause = true;
-  evaluated := try(evaluate_expression_raw(&arg, env, ctx));
+  mark_contract_signature(ast_expr_id(&arg));
+  signature_result := evaluate_expression_raw(&arg, env, ctx);
+  // Restored before the `try`: a caught error leaves the code after it in its
+  // own context.
+  unmark_contract_signature();
   ctx.is_law_clause = prev_law_clause;
+  evaluated := try(signature_result);
   // The law node itself is unit — the value the `::` binding takes.
   out_info := new_expr_info(env, t_unit());
   out_info.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
@@ -6419,9 +6698,9 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
       try(check_proof_block_form(&pb));
       prev_proof_ctx := ctx.spec_context;
       ctx.spec_context = SpecContext.Proof;
-      pev := try(evaluate_expression_raw(&pb, &pred_env, ctx));
+      proof_result := evaluate_expression_raw(&pb, &pred_env, ctx);
       ctx.spec_context = prev_proof_ctx;
-      Option(AstExpr).Some(pev)
+      Option(AstExpr).Some(try(proof_result))
     },
     .None => Option(AstExpr).None
   );
@@ -6429,27 +6708,14 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
     pred_env.pop_frame();
     return(.Ok(Rc.clone(expr.*)));
   });
-  ctx.is_law_clause = true;
-  ev_reqs := ArrayList(AstExpr).new();
-  (ri : usize) = usize(0);
-  while(ri < raw_reqs.len(), {
-    match(
-      raw_reqs.get(ri).cloned(),
-      .Some(pr) => ev_reqs.push(try(evaluated_for_verify(clone_expr_fresh_ids(pr.clone()), &pred_env, ctx))),
-      .None => ()
-    );
-    ri = (ri + usize(1));
-  });
-  ev_enss := ArrayList(AstExpr).new();
-  (si : usize) = usize(0);
-  while(si < raw_enss.len(), {
-    match(
-      raw_enss.get(si).cloned(),
-      .Some(pe) => ev_enss.push(try(evaluated_for_verify(clone_expr_fresh_ids(pe.clone()), &pred_env, ctx))),
-      .None => ()
-    );
-    si = (si + usize(1));
-  });
+  // A law's calls live in its clauses (its body is a unit literal), so the
+  // callee contract instances are stashed from them: without the stash the
+  // walk read an imported callee's raw clauses, typed only in the callee's
+  // module table — "untyped expression" for every cross-file law
+  // (issues/fixed/law-over-an-imported-callee-cannot-verify.md).
+  mut(law_instances) := _clause_instances_new();
+  ev_reqs := try(_evaluate_law_clauses(&raw_reqs, &pred_env, ctx, &mut law_instances));
+  ev_enss := try(_evaluate_law_clauses(&raw_enss, &pred_env, ctx, &mut law_instances));
   // The body is the proof block, or a synthetic unit literal when there is
   // none: a law has no code. It must be the parser's zero-arg `tuple()` call
   // rather than a bare "()" atom, which would go down identifier lookup and
@@ -6467,26 +6733,9 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
           law_tok.clone()
         )
       );
-      try(evaluated_for_verify(&body, &pred_env, ctx))
+      try(evaluated_spec_for_verify(&body, &pred_env, ctx))
     }
   );
-  // A law's calls live in its clauses (its body is a unit literal), so the
-  // callee contract instances are stashed from them: without the stash the
-  // walk read an imported callee's raw clauses, typed only in the callee's
-  // module table — "untyped expression" for every cross-file law
-  // (issues/fixed/law-over-an-imported-callee-cannot-verify.md).
-  mut(law_instances) := _clause_instances_new();
-  (ci : usize) = usize(0);
-  while(ci < ev_reqs.len(), {
-    match(ev_reqs.get(ci).cloned(), .Some(c) => try(_prepare_callsite_contracts(&c, &pred_env, ctx, false, &mut law_instances)), .None => ());
-    ci = (ci + usize(1));
-  });
-  (cj : usize) = usize(0);
-  while(cj < ev_enss.len(), {
-    match(ev_enss.get(cj).cloned(), .Some(c) => try(_prepare_callsite_contracts(&c, &pred_env, ctx, false, &mut law_instances)), .None => ());
-    cj = (cj + usize(1));
-  });
-  ctx.is_law_clause = prev_law_clause;
   // The proof block's lemma calls: their contract instances at these sites.
   try(_prepare_callsite_contracts(&body_ev, &pred_env, ctx, false, &mut law_instances));
   pred_env.pop_frame();
@@ -6516,7 +6765,7 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
 });
 export(evaluate_law, evaluate_logic, evaluate_lemma, evaluate_old, evaluate_forall, evaluate_exists, evaluate_implies);
 export(inherited_contract_for, inherited_contract_of, InheritedClauses, inherited_contract_clauses, register_inherited_literal_verify_task);
-export(wrap_function_body_with_contracts, check_contracted_lowering, inherit_contracted_site, _is_contract_assert_call);
+export(evaluated_measure_for_verify, is_inherited_clause, wrap_function_body_with_contracts, check_contracted_lowering, inherit_contracted_site, _is_contract_assert_call);
 export(
   VerifyTask,
   set_verify_package,
@@ -6561,6 +6810,14 @@ export(
   own_spec_context_of,
   erased_fn_report_head,
   check_spec_context_call,
+  contract_place,
+  register_contract_clauses,
+  register_contract_of_fn,
+  pending_clause_calls,
+  take_clause_calls,
+  reject_calls_of_unrun_clause,
+  is_contracted_clause_call,
+  evaluated_spec_for_verify,
   requires_is_runtime_checkable,
   requires_names_runtime_value,
   requires_runtime_names,

@@ -39,7 +39,8 @@ pragma(Pragma.AllowUnsafe);
 {
   AstExpr,
   ExprId,
-  ast_expr_id
+  ast_expr_id,
+  transparent_operand_id
 } :: import("./expr.yo");
 { cloned_expr_node_count, ast_expr_token, ast_expr_strip_borrow_marker } :: import("./expr.yo");
 { Environment, Variable, expr_info_env_snapshot, snapshot_env, snapshot_ring_stats, get_variables_from_env, get_variables_from_env_after, env_common_prefix_len, get_variables_from_env_before, copy_env_frames, make_environment } :: import("./env.yo");
@@ -1810,6 +1811,16 @@ expr_info_table_set :: (fn(table : &ExprInfoTable, id : ExprId, info : &ExprInfo
     return(());
   });
   stored := Rc.clone(info);
+  // `unsafe(e)` is `e` under another id: what a caller writes on the wrap (a
+  // function body's scope-end drops) is the operand's too, which is the node
+  // codegen emits.
+  match(
+    transparent_operand_id(id),
+    .Some(operand) => table.data.*.with_mut({ operand, stored : Rc.clone(stored) }(m) => {
+      m.insert(operand, stored);
+    }),
+    .None => ()
+  );
   table.data.*.with_mut({ id, stored : Rc.clone(stored) }(m) => {
     m.insert(id, stored);
   })
@@ -3432,6 +3443,22 @@ note_self_lend_forced :: (fn(id : usize) -> unit)({
   _m := g_self_lend_forced_ids.with_mut(s => s.insert(id));
 });
 is_self_lend_forced :: (fn(id : usize) -> bool)((g_self_lend_forced_ids.with(_vh_usize_set_len) > usize(0)) && g_self_lend_forced_ids.with(s => s.contains(&id)));
+/// The arguments lent to a slot over a REFERENCE (a `&A` / `&mut A` parameter
+/// with `A` a reference type). Such a slot takes a place of type `A`: a
+/// projection call that names one (`xs.index(i)` over an `ArrayList(&Foo)`)
+/// lends it, where a by-value position expecting `A` would read the call as
+/// the reference it returns.
+(g_reference_slot_lend_ids : RefCell(HashSet(usize))) = RefCell(HashSet(usize)).new(HashSet(usize).new());
+/// `lent`: whether this evaluation of the argument `id` is at such a slot;
+/// another evaluation (a second specialization) decides again.
+note_reference_slot_lend :: (fn(id : usize, lent : bool) -> unit)({
+  _c := g_reference_slot_lend_ids.with_mut({ id, lent }(s) => if(lent, s.insert(id), s.remove(&id)));
+});
+is_reference_slot_lend :: (
+  fn(id : usize, ensures(!r || (g_reference_slot_lend_ids.with(_vh_usize_set_len) > usize(0)))) -> (r : bool)
+)(
+  (g_reference_slot_lend_ids.with(_vh_usize_set_len) > usize(0)) && g_reference_slot_lend_ids.with({ id }(s) => s.contains(&id))
+);
 /// A field place a lending destructuring lends (`{ r, n } := h` lends `h.r`):
 /// a pattern binding, not a written `&place`, so a field of reference type
 /// binds the reference it holds, as a reference payload does (decision 43
@@ -3597,7 +3624,7 @@ print_spec_report_if_requested :: (fn() -> unit)({
   });
 });
 export(record_fid_rtcall, record_fid_spec, fid_fully_specialized, print_spec_report_if_requested, record_node_eval);
-export(note_self_lend_operand, self_lend_operand_mode, note_self_lend_forced, is_self_lend_forced, note_pattern_field_lend, is_pattern_field_lend, mark_reference_self_place, is_reference_self_place);
+export(note_self_lend_operand, self_lend_operand_mode, note_self_lend_forced, is_self_lend_forced, note_reference_slot_lend, is_reference_slot_lend, note_pattern_field_lend, is_pattern_field_lend, mark_reference_self_place, is_reference_self_place);
 export(mark_node_preevaluated, unmark_node_preevaluated, node_is_preevaluated, mark_fnonce_capture_drop, is_fnonce_capture_drop, mark_fnonce_post_call_release, is_fnonce_post_call_release, mark_arm_keep_drop, is_arm_keep_drop);
 export(record_lowering, lookup_lowering, record_bound_call_subject, bound_call_subject);
 export(HollowBodyError, record_hollow_body_error, clear_hollow_body_error, lookup_hollow_body_error);

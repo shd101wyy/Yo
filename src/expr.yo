@@ -216,6 +216,11 @@ BF_YO_CORO_RESUME :: "__yo_coro_resume";
 /// the resume in progress. Written only by the CV-1 checks
 /// (`splice_yields_checks`): a clause reads its `a` through it.
 BF_YO_CORO_ARG :: "__yo_coro_arg";
+/// `__yo_step_type(yielded)` and `__yo_step_type(returned)`: in a `gen` or
+/// `coro` body, the type its slot spells for a yielded value or for the
+/// result. Written only by the per-step checks of a literal that spells no
+/// result type of its own (`splice_yields_checks`, an arrow function).
+BF_YO_STEP_TYPE :: "__yo_step_type";
 /// Phase A of plans/reference/MEMORY_SAFETY.md — the `unsafe(expr)` builtin
 /// marks an expression whose raw-pointer operations are permitted.
 BF_UNSAFE :: "unsafe";
@@ -808,6 +813,33 @@ note_rewritten_node_as :: (fn(id : ExprId, node : &AstExpr) -> unit)({
   _old_read := g_deref_read_calls.with_mut({ dr_id }(m) => m.insert(dr_id, true));
   ()
 });
+/// The transparent wraps (`unsafe(e)`) and the node each one's operand
+/// evaluated to, by id. A wrap is its operand under another id: the drops a
+/// block hangs on the wrap are the operand's, and its info is the operand's
+/// (`expr_info_table_set`, codegen's `get_expr_info`).
+(g_transparent_ids : RefCell(HashMap(ExprId, ExprId))) = RefCell(HashMap(ExprId, ExprId)).new(HashMap(ExprId, ExprId).new());
+/// Record `node`, the evaluated operand of the transparent wrap `id`, as what
+/// the wrap names. Unlike a written `.*` (`note_rewritten_node_as`), the wrap
+/// reads nothing: `r := unsafe(f(x))` binds the reference, as `r := f(x)`
+/// does.
+note_transparent_node :: (
+  fn(
+    id : ExprId,
+    node : &AstExpr,
+    // A node recorded as its own rewrite would never resolve further.
+    requires(id != ast_expr_id(node))
+  ) -> unit
+)({
+  rn_node := node.clone();
+  _old := g_rewritten_nodes.with_mut({ id, rn_node }(m) => m.insert(id, rn_node));
+  operand := ast_expr_id(node);
+  _old_id := g_transparent_ids.with_mut({ id, operand }(m) => m.insert(id, operand));
+  ()
+});
+/// The node the transparent wrap `id` stands for (`note_transparent_node`).
+transparent_operand_id :: (
+  fn(id : ExprId, ensures(match(r, .Some(o) => (o != id), .None => true))) -> (r : Option(ExprId))
+)(g_transparent_ids.with({ id }(m) => m.get(&id).copied()));
 /// `e` is a projection call a written `.*` reads (`g_deref_read_calls`).
 ast_call_is_deref_read :: (fn(e : &AstExpr) -> bool)(
   match(
@@ -864,6 +896,18 @@ ast_rewritten_node :: (fn(e : &AstExpr) -> AstExpr)({
   });
   match(_recorded_rewrite(e), .Some(r) => r, .None => Rc.clone(e.*))
 });
+/// The operand a transparent wrap evaluated to (`unsafe(e)`,
+/// `note_transparent_node`); any other node is returned as it is, a written
+/// `.*` over a call included.
+ast_transparent_node :: (
+  fn(e : &AstExpr, ensures(ast_expr_is_fn_call(e) || (ast_expr_id(&r) == ast_expr_id(e)))) -> (r : AstExpr)
+)(
+  match(
+    e,
+    Rc(.Atom(_, _)) => Rc.clone(e.*),
+    Rc(.FnCall(tn_id, _, _, _, _)) => if(transparent_operand_id(tn_id.*).is_some(), ast_rewritten_node(e), Rc.clone(e.*))
+  )
+);
 /// `e` as the evaluator rewrote it with its callee and arguments read the
 /// same way (`ast_rewritten_node`, one level down), for a reader that looks
 /// into a child without recursing through here: an emitter that takes a
@@ -1710,6 +1754,15 @@ ast_expr_strip_unsafe :: (fn(e : &AstExpr) -> AstExpr)({
   });
   cur
 });
+/// `e` is a bare name or a field access, wrapped in `unsafe(...)` or not: a
+/// lend of it (`&r`, `&h.r`) may be of the slot it names, where that slot
+/// holds a reference.
+ast_expr_names_a_slot :: (
+  fn(e : &AstExpr, ensures(r || !ast_expr_is_atom(e))) -> (r : bool)
+)({
+  operand := ast_expr_strip_unsafe(e);
+  ast_expr_is_atom(&operand) || ast_expr_is_fn_call_of(&operand, BF_DOT, Option(usize).Some(usize(2)))
+});
 /// A call's arguments with each call-site borrow marker read through
 /// (`ast_expr_strip_borrow_marker`). The evaluator peels a lending marker
 /// from its own argument list and annotates the place, so a reader of the raw
@@ -1735,10 +1788,10 @@ ast_call_args_unmarked :: (fn(e : &AstExpr) -> ArrayList(AstExpr))(
 /// recorded with `note_rewritten_node`).
 io_call_args :: (fn(e : &AstExpr) -> ArrayList(AstExpr))(ast_call_args_unmarked(&ast_rewritten_node(e)));
 /// A place as the user writes it, for diagnostics: `x`, `self.*.buf`,
-/// `xs(i).name`. `ast_expr_to_string` parenthesizes every operator node
+/// `xs(i).name`, `f(&x)`. `ast_expr_to_string` parenthesizes every operator node
 /// (`((self.(*)).buf)`), which reads badly in a message that tells the user
-/// what to type. Anything that is not a name, a field or dereference step or
-/// a call falls back to `ast_expr_to_string`.
+/// what to type. Anything that is not a name, a field or dereference step, a
+/// lend or a call falls back to `ast_expr_to_string`.
 ast_place_text :: (fn(e : &AstExpr) -> String)(
   match(
     e,
@@ -1754,6 +1807,11 @@ ast_place_text :: (fn(e : &AstExpr) -> String)(
         );
         `${base}.${field}`
       },
+      // A lend the call spells, `f(&x)`, `f(&mut x)`.
+      (ast_expr_is_fn_call_of(e, BF_ADDRESS_OF, Option(usize).Some(usize(1))) || ast_expr_is_fn_call_of(e, BK_BORROW_MUT, Option(usize).Some(usize(1)))) => {
+        marker := if(ast_expr_is_fn_call_of(e, BK_BORROW_MUT, Option(usize).Some(usize(1))), "&mut ", "&");
+        `${marker}${recur(match(pargs.get(usize(0)).cloned(), .Some(o) => o, .None => make_err_expr()))}`
+      },
       (ast_expr_is_fn_call(e) && match(pf, Rc(.Atom(_, pft)) => ((pft.*.*.kind != TokenKind.Operator) && (pft.*.*.kind != TokenKind.Dot)), Rc(.FnCall(_, _, _, _, _)) => true)) => {
         // A fresh buffer: `recur(pf)` on a name returns the token's own
         // (interned, shared) `value`, and `push_str` writes in place, so
@@ -1768,7 +1826,8 @@ ast_place_text :: (fn(e : &AstExpr) -> String)(
           if(pi > usize(0), {
             out.push_str(", ");
           });
-          out.push_str(ast_expr_to_string(match(pargs.get(pi).cloned(), .Some(a) => a, .None => make_err_expr())).as_str());
+          pa := match(pargs.get(pi).cloned(), .Some(a) => a, .None => make_err_expr());
+          out.push_str(if(ast_expr_is_atom(&pa), ast_expr_to_string(&pa), recur(&pa)).as_str());
         });
         out.push_str(")");
         out
@@ -1807,7 +1866,7 @@ export(BK_TRAIT, BK_IMPL_UPPER, BK_IMPL_LOWER, BK_PTR);
 export(BK_COMPTIME_LIST_TYPE, BK_FUTURE, BK_CONCRETE, BK_DYN_UPPER, BK_DYN_LOWER);
 export(BK_OP_AND, BK_OP_OR, BK_COMPTIME_LIST_VAL, BK_REF, BK_OWN, BK_SINK, BK_YO_CELL, BK_YO_ATOMIC_CELL);
 export(BF_COMPTIME_ASSERT, BF_COMPTIME_FN, BF_COMPTIME_PRINT, BF_COMPTIME_EXPECT_ERROR, BF_COMPTIME_READ_FILE, BF_COMPTIME_JSON_PARSE, BF_COMPTIME_TOML_PARSE);
-export(BF_TRY, BF_TRY_MATCH, BF_GEN, BF_CORO, BF_YIELD, BF_YO_GEN_NEXT, BF_YO_GEN_DROP, BF_YO_CORO_RESUME, BF_YO_CORO_ARG);
+export(BF_TRY, BF_TRY_MATCH, BF_GEN, BF_CORO, BF_YIELD, BF_YO_GEN_NEXT, BF_YO_GEN_DROP, BF_YO_CORO_RESUME, BF_YO_CORO_ARG, BF_YO_STEP_TYPE);
 export(BF_PANIC, BF_SOURCE_LOCATION, BF_CALLER_LOCATION, BF_ASM, BF_GLOBAL_ASM, BF_CONSUME, BF_DROP, DROP_GLUE_METHOD_LABEL, synthesized_drop_code, BF_VA_START);
 export(BF_YO_CLAUSE_SCOPE, BF_REQUIRES, BF_ENSURES, BF_INVARIANT, BF_DECREASES, BF_ASSUMED, BF_LAW, BF_REFINE, BF_GHOST, BF_LOGIC, BF_LEMMA, BF_OLD, BF_FORALL, BF_EXISTS, BF_IMPLIES, BF_SEQ_UNIT, BF_SEQ_APPEND, BF_SEQ_LEN, BF_SEQ_NTH, BF_SEQ_OF, BF_PRODUCED, BF_YIELDS, BF_ACCEPTS, BF_COMPLETES, BF_DISTINCT, BF_STR_BYTES, BF_MS_SINGLE, BF_MS_ADD, BF_MS_COUNT, BF_MS_OF, BF_SET_SINGLE, BF_SET_ADD, BF_SET_CONTAINS);
 export(BF_UNSAFE, BF_PRAGMA);
@@ -3095,18 +3154,11 @@ while_parts :: (
 /// they emit no code and no liveness of their own. Nothing but the clauses
 /// is left out: the list is the arguments minus clauses, so the condition
 /// comes first when anything does.
-/// The contract is a `cond`, not a `||`/`&&`: a run-time `ensures` whose
-/// short circuit makes an owning temporary drops it twice in a stage 1
-/// emitted by the seed
-/// (issues/fixed/2026-12-21-a-run-time-ensures-drops-the-temporaries-of-a-short-circuit-right-operand-twice.md).
 while_code_args :: (
   fn(
     e : &AstExpr,
     ensures(
-      cond(
-        (r.len() <= _bs_args(e).len()) => ((r.len() == usize(0)) || !(ast_expr_is_fn_call_of(&r(0), BF_INVARIANT, Option(usize).None) || ast_expr_is_fn_call_of(&r(0), BF_DECREASES, Option(usize).None))),
-        true => false
-      )
+      (r.len() <= _bs_args(e).len()) && ((r.len() == usize(0)) || !(ast_expr_is_fn_call_of(&r(0), BF_INVARIANT, Option(usize).None) || ast_expr_is_fn_call_of(&r(0), BF_DECREASES, Option(usize).None)))
     )
   ) -> (r : ArrayList(AstExpr))
 )({
@@ -3610,12 +3662,12 @@ desugar_program_if_calls :: (fn(program : &ArrayList(AstExpr)) -> ArrayList(AstE
 });
 export(ast_expr_is_atom_of);
 export(ast_expr_is_fn_call_of);
-export(ast_call_args_unmarked, io_call_args, ast_expr_is_size_of_call, ast_expr_is_align_of_call, ast_expr_is_type_of_call, ast_expr_is_type_id_call, ast_expr_is_address_of_call, ast_expr_is_inout_mode_call, ast_expr_is_old_mode_spelling, old_mode_spelling_message, deleted_mode_spelling_error, reject_old_mode_spelling, ast_place_text, ast_expr_strip_borrow_marker, ast_expr_strip_unsafe, ast_expr_is_capture_mode_entry, ast_expr_is_capture_list_params, ast_expr_is_local_borrow_mode_call);
+export(ast_call_args_unmarked, io_call_args, ast_expr_is_size_of_call, ast_expr_is_align_of_call, ast_expr_is_type_of_call, ast_expr_is_type_id_call, ast_expr_is_address_of_call, ast_expr_is_inout_mode_call, ast_expr_is_old_mode_spelling, old_mode_spelling_message, deleted_mode_spelling_error, reject_old_mode_spelling, ast_place_text, ast_expr_strip_borrow_marker, ast_expr_strip_unsafe, ast_expr_names_a_slot, ast_expr_is_capture_mode_entry, ast_expr_is_capture_list_params, ast_expr_is_local_borrow_mode_call);
 export(desugar_if_calls, desugar_program_if_calls);
 
 export(expect_expr_to_be_fn_call_of);
 export(is_function_boundary_arrow);
-export(alloc_global_expr_id, next_global_expr_id, clone_expr_fresh_ids, cloned_expr_node_count, note_rewritten_node, note_rewritten_node_as, ast_call_is_deref_read, note_owner_deref, owner_deref_object, make_owner_deref_call, ast_rewritten_node, ast_rewritten_view);
+export(alloc_global_expr_id, next_global_expr_id, clone_expr_fresh_ids, cloned_expr_node_count, note_rewritten_node, note_rewritten_node_as, note_transparent_node, transparent_operand_id, ast_transparent_node, ast_call_is_deref_read, note_owner_deref, owner_deref_object, make_owner_deref_call, ast_rewritten_node, ast_rewritten_view);
 /// Wrap `body` in a synthetic `begin(body)` call when it is not already a
 /// `begin(...)` node. The wrap gives even a bare-atom body the begin
 /// machinery — in particular the begin-tail ownership pass, which a
@@ -3938,6 +3990,12 @@ _projection_tail :: (fn(e : &AstExpr, is_mut : bool, value : bool, mismatches : 
         ret_arg := _bs_arg(e, usize(0));
         new_ret := _projection_tail(&ret_arg, is_mut, value, mismatches);
         _with_arg(e, usize(0), &new_ret)
+      },
+      // `unsafe(e)` is `e`: the wrap passes the position to its operand.
+      ast_expr_is_fn_call_of(e, BF_UNSAFE, Option(usize).Some(usize(1))) => {
+        un_arg := _bs_arg(e, usize(0));
+        new_un := _projection_tail(&un_arg, is_mut, value, mismatches);
+        _with_arg(e, usize(0), &new_un)
       },
       match(e, Rc(.Atom(_, pa_tok)) => (pa_tok.*.*.kind == TokenKind.Identifier), _ => false) => _projection_read_tail(e, is_mut, value),
       // A call (P8b): the reference a projection call returns is lent on.
