@@ -1149,12 +1149,8 @@ _LcEdit :: struct(start : usize, end : usize, text : String);
 derive(_LcEdit, Clone);
 /// The token index of the `(` that opens the clause `name(...)` starting at
 /// token `i`, or `_GB_NONE` when token `i` does not start one.
-/// The contract is a `cond`, not a `||`/`&&`: a run-time `ensures` whose
-/// short circuit makes an owning temporary drops it twice in a stage 1
-/// emitted by the seed
-/// (issues/fixed/2026-12-21-a-run-time-ensures-drops-the-temporaries-of-a-short-circuit-right-operand-twice.md).
 _lc_clause_open :: (
-  fn(toks : &ArrayList(_GbTok), i : usize, name : &(str, static), ensures(cond((r == _GB_NONE) => true, (r == (i + usize(1))) => (toks(i).text == String.from(name)), true => false))) -> (r : usize)
+  fn(toks : &ArrayList(_GbTok), i : usize, name : &(str, static), ensures((r == _GB_NONE) || ((r == (i + usize(1))) && (toks(i).text == String.from(name))))) -> (r : usize)
 )(
   cond(
     (((i + usize(1)) < toks.len()) && (toks(i).kind == TokenKind.Identifier) && (toks(i).text == String.from(name)) && (toks(i + usize(1)).kind == TokenKind.LParen) && (toks(i + usize(1)).close != _GB_NONE)) => (i + usize(1)),
@@ -3178,10 +3174,6 @@ _CC_LTO_FAMILY_CLANG :: u8(2);
 /// (chunk-lto-arg.test.yo) exercises it whole. Pure: the `cc --version`
 /// probe for `--cc cc` runs at the call site and arrives as `probed_family`
 /// (meaningful only when `cc` is "cc").
-/// The contract is a `cond`, not a `||`/`&&`: a run-time `ensures` whose
-/// short circuit makes an owning temporary drops it twice in a stage 1
-/// emitted by the seed
-/// (issues/fixed/2026-12-21-a-run-time-ensures-drops-the-temporaries-of-a-short-circuit-right-operand-twice.md).
 _chunk_lto_arg :: (
   fn(
     cc : &String,
@@ -3190,7 +3182,7 @@ _chunk_lto_arg :: (
     emit_chunks : usize,
     chunk_no_lto : bool,
     target : &TargetInfo,
-    ensures(cond((r == String.from("-flto")) => true, (r == String.from("-flto=thin")) => true, true => (r == String.from(""))))
+    ensures((r == String.from("-flto")) || (r == String.from("-flto=thin")) || (r == String.from("")))
   ) -> (r : String)
 )({
   chunk_lto_wanted := ((optimize.* != "") && (optimize.* != "0"));
