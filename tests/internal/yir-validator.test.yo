@@ -35,12 +35,14 @@
 { Token, TokenData, TokenKind, empty_token_text } :: import("../../src/token.yo");
 { TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types, no_labels, no_label_lists, no_discriminants, t_reference } :: import("../../src/types/definitions.yo");
 { t_usize, t_bool, t_unit } :: import("../../src/types/creators.yo");
+{ note_gen_struct } :: import("../../src/types/utils.yo");
 {
   Body,
   BodyKey,
   BodyKind,
   BodyBuilder,
   TypeArg,
+  AggregateKind,
   Phase,
   LocalKind,
   Label,
@@ -59,7 +61,7 @@
   prov_synth
 }
 :: import("../../src/yir/body.yo");
-{ Rule, RULE_COUNT, rule_name, all_rules, Violation, validate, report_v8, report_v12 } :: import("../../src/yir/validate.yo");
+{ Rule, RULE_COUNT, rule_name, all_rules, Violation, validate, validate_resolved, report_v8, report_v12 } :: import("../../src/yir/validate.yo");
 // ---------------------------------------------------------------------------
 // Tokens and types
 // ---------------------------------------------------------------------------
@@ -337,6 +339,56 @@ _keep :: (fn() -> Body)({
   b.push(Stmt.Return, prov(usize(40), &_tok(u32(1), u32(30))));
   b.finish()
 });
+/// One way to build `makes` wrong (rule V4).
+Wrong :: enum(
+  Nothing,
+  /// The capture record fills a struct with no field that a program wrote.
+  EmptyStructSlot,
+  /// The union's operand has the type of another field.
+  OtherFieldsType,
+  /// The union has no such field.
+  NoSuchField
+);
+derive(Wrong, Copy, Clone, Eq(Wrong));
+/// `makes`: a capture record that fills the generated type of a `gen`
+/// node, and a union literal `U(b : true)` of `U :: union(a : usize, b : bool)`.
+_makes :: (fn(how : Wrong) -> Body)({
+  mut(record_fields) := ArrayList(TypeValue).new();
+  record_fields.push(t_usize());
+  record := _struct("yir_v_record", "Record", record_fields, false);
+  // A generated type is known by its record, and a written empty struct
+  // has none.
+  generated := _struct("yir_v_gen", "Gen", ArrayList(TypeValue).new(), false);
+  note_gen_struct(&String.from("yir_v_gen"));
+  written := _struct("yir_v_empty", "Empty", ArrayList(TypeValue).new(), false);
+  mut(union_labels) := ArrayList(String).new();
+  union_labels.push(String.from("a"));
+  union_labels.push(String.from("b"));
+  mut(union_fields) := ArrayList(TypeValue).new();
+  union_fields.push(t_usize());
+  union_fields.push(t_bool());
+  union_ty := Rc.new(TypeValueNode.Union(String.from("U"), shared_list(union_labels), shared_list(union_fields)));
+  mut(b) := BodyBuilder.new(_key(), String.from("makes"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(20)));
+  one := b.add_const(usize(30), &t_usize(), String.from("1"));
+  yes := b.add_const(usize(31), &t_bool(), String.from("true"));
+  slot := cond((how == Wrong.EmptyStructSlot) => Rc.clone(written), true => Rc.clone(generated));
+  g := b.add_local(LocalKind.Named, &slot, .Some(String.from("g")), &_tok(u32(2), u32(3)));
+  u := b.add_local(LocalKind.Named, &union_ty, .Some(String.from("u")), &_tok(u32(3), u32(3)));
+  g_place := b.place_of(g);
+  u_place := b.place_of(u);
+  captured := b.operand_list(&_operands(Operand.Const(id : one), .None));
+  b.assign(g_place, Rvalue.Aggregate(kind : AggregateKind.Captures, ty : Rc.clone(record), operands : captured), prov(usize(40), &_tok(u32(2), u32(3))));
+  field_value := b.operand_list(&_operands(Operand.Const(id : cond((how == Wrong.OtherFieldsType) => one, true => yes)), .None));
+  b.assign(
+    u_place,
+    Rvalue.Aggregate(kind : AggregateKind.Union(i : cond((how == Wrong.NoSuchField) => u32(2), true => u32(1))), ty : Rc.clone(union_ty), operands : field_value),
+    prov(usize(41), &_tok(u32(3), u32(3)))
+  );
+  b.push(Stmt.StorageDead(local : u), prov_synth(&_tok(u32(4), u32(1)), Reason.DropScope));
+  b.push(Stmt.StorageDead(local : g), prov_synth(&_tok(u32(4), u32(1)), Reason.DropScope));
+  b.push(Stmt.Return, prov(usize(42), &_tok(u32(4), u32(1))));
+  b.finish()
+});
 /// A `jump` to a label that is never bound (rule V1).
 _unbound_jump :: (fn() -> Body)({
   mut(b) := BodyBuilder.new(_key(), String.from("lost"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(20)));
@@ -379,6 +431,9 @@ _cases :: (fn() -> ArrayList(_Case))({
   one_slot.push(t_usize());
   two_arities.fns(usize(0)).def_sig = _fn_type(one_label, one_slot, &t_unit());
   _case(&mut cases, "V4", "a callee whose definition's signature has another number of parameters than the instantiated one", two_arities);
+  _case(&mut cases, "V4", "a capture record that fills an empty struct a program wrote", _makes(Wrong.EmptyStructSlot));
+  _case(&mut cases, "V4", "a union literal whose operand has another field's type", _makes(Wrong.OtherFieldsType));
+  _case(&mut cases, "V4", "a union literal of a field the union does not have", _makes(Wrong.NoSuchField));
   // V5: provenance.
   mut(no_provenance) := _walk(Break.Nothing);
   no_provenance.provenance(usize(0)) = Provenance(node : .None, written : .None, token : _tok(u32(2), u32(3)), reason : .None);
@@ -506,4 +561,38 @@ test("yir validator: V12 accepts an instance that exists", {
   mut(instances) := HashSet(String).new();
   instances.insert(String.from("List.push"));
   assert(report_v12(&body, &instances).len() == usize(0), "a callee whose instance exists is a finding");
+});
+test("yir validator: V8 is enforced from phase checked on, for a leak and not for an unstated variant", {
+  mut(leaking) := _walk(Break.Leak);
+  assert(validate(&leaking, Phase.Built).len() == usize(0), "a leak is refused in phase built, where V8 is a report");
+  leaking.phase = Phase.Checked;
+  refused := validate(&leaking, Phase.Checked);
+  _print(&refused);
+  assert(_only(&refused, "V8") && (refused.len() == usize(1)), "a leak in a body that says checked is not one V8 violation");
+  mut(accepted) := _walk(Break.Nothing);
+  accepted.phase = Phase.Checked;
+  assert(validate(&accepted, Phase.Checked).len() == usize(0), "the accepted body is refused in phase checked");
+  mut(unstated) := _keep();
+  unstated.phase = Phase.Checked;
+  assert(validate(&unstated, Phase.Checked).len() == usize(0), "an enum whose variant nothing states is enforced, and it is a report only");
+});
+test("yir validator: validate_resolved enforces V12 over the instances that exist", {
+  body := _walk(Break.Nothing);
+  none := HashSet(String).new();
+  refused := validate_resolved(&body, Phase.Built, &none);
+  _print(&refused);
+  assert(_only(&refused, "V12") && (refused.len() == usize(1)), "a callee with no instance is not one V12 violation");
+  mut(instances) := HashSet(String).new();
+  instances.insert(String.from("List.push"));
+  assert(validate_resolved(&body, Phase.Built, &instances).len() == usize(0), "a body whose callee exists is refused");
+  // A body that breaks V1 gets V1 alone: V12 indexes the tables too.
+  mut(broken) := _walk(Break.Nothing);
+  broken.stmts(usize(0)) = Stmt.StorageDead(local : u32(99));
+  assert(_only(&validate_resolved(&broken, Phase.Built, &none), "V1"), "a body with an id out of range is not refused under V1 alone");
+});
+test("yir validator: a capture record fills the generated type of a gen or coro node, and a union literal writes one field", {
+  body := _makes(Wrong.Nothing);
+  found := validate(&body, Phase.Built);
+  _print(&found);
+  assert(found.len() == usize(0), "the validator refuses the two aggregates");
 });
