@@ -205,14 +205,16 @@ generate_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
     place_ptr = Option(String).Some(`__yo_place_ptr_${ast_expr_id(expr).to_string()}`);
   });
   place_read_code := match(&place_ptr, .Some(p) => `(*${p})`, .None => lhs_code.clone());
-  // In a state machine the save is written AFTER the RHS, right before the
-  // store: the RHS may suspend, and an abort there disposes every non-null
-  // slot — a save written first held the pointer the LHS still owns, and
-  // both were released (the `fetch` UnsupportedScheme escape). A RHS that
-  // moves the old value out zeroes its slot, so the late save reads NULL.
+  // The save is written AFTER the RHS, right before the store: the RHS may
+  // assign the same place, which drops the value it replaces, so the old
+  // value is the one the store overwrites
+  // (issues/fixed/2026-12-23-an-assignment-whose-right-side-assigns-the-same-place-frees-the-old-value-twice.md).
+  // In a state machine the RHS may also suspend, and an abort there disposes
+  // every non-null slot — a save written first held the pointer the LHS still
+  // owns, and both were released (the `fetch` UnsupportedScheme escape). A RHS
+  // that moves the old value out zeroes its slot, so the late save reads NULL.
   (mut(sm_save_line) : Option(String)) = Option(String).None;
-  // A side-effecting place's by-bytes save: deferred to the pointer temp's
-  // emission point, after the RHS, together with `deferred_save_c_name` (its
+  // The by-bytes save of any other place, with `deferred_save_c_name` (its
   // temp's C name, for the block-scope stack push below).
   (mut(deferred_save_line) : Option(String)) = Option(String).None;
   (mut(deferred_save_c_name) : String) = String.from("");
@@ -229,55 +231,26 @@ generate_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
       if(
         !in_sm,
         if(!is_unit_type(&lhs_type), {
-          match(
-            &place_ptr,
-            .Some(pp) => {
-              // Side-effecting place: the save waits for the pointer temp
-              // (the place's ONE evaluation, taken after the RHS) and copies
-              // the old value through it — same by-bytes rationale as the
-              // `.None` arm below.
-              mut(save) := indent.clone();
-              save.push_str(get_variable_type_string(&lhs_type, temp_var_name.clone(), &mut context.base).as_str());
-              save.push_str("; memcpy(&");
-              save.push_str(temp_var_name.as_str());
-              save.push_str(", ");
-              save.push_str(pp.*.as_str());
-              save.push_str(", sizeof(");
-              save.push_str(temp_var_name.as_str());
-              save.push_str(")); // Save old value by bytes through the place pointer");
-              deferred_save_line = Option(String).Some(save);
-              deferred_save_c_name = sanitize_for_c_identifier(&temp_var_name.*, false);
-            },
-            .None => {
-              mut(save) := indent.clone();
-              save.push_str(get_variable_type_string(&lhs_type, temp_var_name.clone(), &mut context.base).as_str());
-              // Copy the bytes, never a typed load: the destination may be
-              // uninitialized (a container's next slot, an `unsafe(p.* = v)` into
-              // fresh memory), and a typed load of it is undefined behavior for a
-              // `bool` or an enum. Copying indeterminate bytes is defined, and the
-              // temp is read only by the drop of an RC-bearing old value or by a
-              // consuming parent, both of which see an initialized slot. At -O1
-              // and above the copy is the same load
-              // (issues/fixed/consume-assignment-loads-the-uninitialized-old-value.md,
-              // issues/fixed/an-assignments-old-value-save-reads-uninitialized-memory-for-pod-types.md).
-              save.push_str("; memcpy(&");
-              save.push_str(temp_var_name.as_str());
-              save.push_str(", &(");
-              save.push_str(lhs_code.as_str());
-              save.push_str("), sizeof(");
-              save.push_str(temp_var_name.as_str());
-              save.push_str(")); // Save old value by bytes");
-              context.base.emitter.emit_string_line(&save);
-              // Put the temp on the block-scope stack, as the typed `T temp = lhs;`
-              // did through the emitter's line scan: that scan records only
-              // `<type> <name> = …`, and the escape gate skips a pending drop whose
-              // target is not in C scope, so every early-exit (`return`, `exn`
-              // escape) release of an RC-bearing old value was silently dropped
-              // (issues/fixed/2026-10-15-an-assignments-old-value-save-by-bytes-is-never-released.md).
-              saved_c_name := sanitize_for_c_identifier(&temp_var_name.*, false);
-              context.base.emitter.mark_declared_in_scope(&saved_c_name);
-            }
-          );
+          // Copy the bytes, never a typed load: the destination may be
+          // uninitialized (a container's next slot, an `unsafe(p.* = v)` into
+          // fresh memory), and a typed load of it is undefined behavior for a
+          // `bool` or an enum. Copying indeterminate bytes is defined, and the
+          // temp is read only by the drop of an RC-bearing old value or by a
+          // consuming parent, both of which see an initialized slot. At -O1
+          // and above the copy is the same load
+          // (issues/fixed/consume-assignment-loads-the-uninitialized-old-value.md,
+          // issues/fixed/an-assignments-old-value-save-reads-uninitialized-memory-for-pod-types.md).
+          mut(save) := indent.clone();
+          save.push_str(get_variable_type_string(&lhs_type, temp_var_name.clone(), &mut context.base).as_str());
+          save.push_str("; memcpy(&");
+          save.push_str(temp_var_name.as_str());
+          save.push_str(", ");
+          save.push_str(match(&place_ptr, .Some(pp) => pp.clone(), .None => `&(${lhs_code})`).as_str());
+          save.push_str(", sizeof(");
+          save.push_str(temp_var_name.as_str());
+          save.push_str(")); // Save old value by bytes");
+          deferred_save_line = Option(String).Some(save);
+          deferred_save_c_name = sanitize_for_c_identifier(&temp_var_name.*, false);
         }),
         // The LHS is an sm-> slot. When the old-value temp was itself lowered
         // into the
@@ -385,8 +358,11 @@ generate_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
       deferred_save_line,
       .Some(ds) => {
         context.base.emitter.emit_string_line(&ds);
-        // The block-scope push of the `.None` arm above, at the deferred
-        // emission point.
+        // Put the temp on the block-scope stack, as a typed `T temp = lhs;`
+        // does through the emitter's line scan: that scan records only
+        // `<type> <name> = …`, and the escape gate skips a pending drop whose
+        // target is not in C scope
+        // (issues/fixed/2026-10-15-an-assignments-old-value-save-by-bytes-is-never-released.md).
         context.base.emitter.mark_declared_in_scope(&deferred_save_c_name);
       },
       .None => ()
@@ -437,8 +413,6 @@ generate_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
       deferred_save_line,
       .Some(ds) => {
         context.base.emitter.emit_string_line(&ds);
-        // The block-scope push of the `.None` arm above, at the deferred
-        // emission point.
         context.base.emitter.mark_declared_in_scope(&deferred_save_c_name);
       },
       .None => ()
