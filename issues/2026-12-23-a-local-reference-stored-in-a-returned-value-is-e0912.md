@@ -46,4 +46,8 @@ A bare reference name at a constructor's reference slot is recorded as a lend of
 
 ## Fix (not made)
 
-In that branch, a shared reference binding read as the reference (`is_reference_read`, mode `&`) belongs to R-READ, below it. A `&mut` name must stay as it is: there the store reborrows the name. The change makes programs pass that are refused today, so it needs must-reject rows for a holder built from such a name (a write to the source, a re-point, a block-local source), and a decision whether it waits for step B3 of VERDICTS-130.
+In that branch, a shared reference binding read as the reference (`is_reference_read`, mode `&`) belongs to R-READ, below it. A `&mut` name must stay as it is: there the store reborrows the name. The change makes programs pass that are refused today, so it waits for the branch of VERDICTS-134, which rewrites what `origin_of` answers for such a name and refuses an origin it cannot name at a spelled one.
+
+## Rows (written, branch `v0293/returned-ref-local`)
+
+`tests/origins/unsound/ret-ref-local-*.yo`: the control `ret-ref-local-pos.yo`, refused today, has nine correct shapes; ten rows must stay rejected. Today each of those that returns a borrow of a local names that local (`n`), not the name `s` that holds it, so the fix does not lose them.

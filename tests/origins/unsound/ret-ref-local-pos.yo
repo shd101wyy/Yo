@@ -1,0 +1,66 @@
+// expect: accept
+// A local that copies a reference parameter is stored in the value the function returns: the result borrows what the local holds, not the local.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+Held :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &(String, p), n : i32));
+bare :: (fn(x : &String) -> Option(&String))({
+  s := x;
+  .Some(s)
+});
+named :: (fn(x : &String) -> Option(&String))({
+  s := x;
+  Option(&String).Some(s)
+});
+typed :: (fn(x : &String) -> Option(&String))({
+  (s : &String) = x;
+  return(.Some(s));
+});
+reborrowed :: (fn(x : &String) -> Option(&String))({
+  s := &x.*;
+  .Some(s)
+});
+of_a_local :: (fn(x : &String) -> Option(&String))({
+  s := x;
+  t := s;
+  .Some(t)
+});
+stored_first :: (fn(x : &String) -> Option(&String))({
+  s := x;
+  o := Option(&String).Some(s);
+  o
+});
+in_a_struct :: (fn(x : &String) -> Held(x))({
+  s := x;
+  Held(x)(r : s, n : i32(1))
+});
+element :: (fn(xs : &ArrayList(String), i : usize) -> Option(&String))({
+  s := xs.index(i);
+  .Some(s)
+});
+repointed :: (fn(x : &String, y : &String, c : bool) -> Option(&String))({
+  mut(s) := &x.*;
+  if(c, {
+    s = y;
+  });
+  .Some(s)
+});
+main :: (fn() -> unit)({
+  a := String.from("hello, a heap string long enough");
+  b := String.from("another heap string, long enough");
+  mut(xs) := ArrayList(String).new();
+  xs.push(String.from("an element, a heap string too"));
+  for(usize(0) .. usize(3), _i => {
+    match(bare(&a), .Some(s) => println(s), .None => ());
+    match(named(&a), .Some(s) => println(s), .None => ());
+    match(typed(&a), .Some(s) => println(s), .None => ());
+    match(reborrowed(&a), .Some(s) => println(s), .None => ());
+    match(of_a_local(&a), .Some(s) => println(s), .None => ());
+    match(stored_first(&a), .Some(s) => println(s), .None => ());
+    println(in_a_struct(&a).r);
+    match(element(&xs, usize(0)), .Some(s) => println(s), .None => ());
+    match(repointed(&a, &b, true), .Some(s) => println(s), .None => ());
+  });
+  xs.push(String.from("the borrow has ended"));
+});
+export(main);
