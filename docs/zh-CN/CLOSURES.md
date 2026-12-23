@@ -24,20 +24,13 @@ Yo 支持闭包（捕获其所在环境的匿名函数）。
 
 ```yo
 test_closure :: (fn() -> unit)({
-  x := 1;
+  x := i32(1);
 
   // 使用 Impl 的显式闭包类型
-  (closure : Impl(Fn(y : i32) -> i32)) = (
-    y => {
-      x = (x + y);
-      return(x);
-    }
-  );
+  (closure : Impl(Fn(y : i32) -> i32)) = (y => (x + y));
 
-  closure(1); // x 现在是 2
-  closure(1); // x 现在是 3
-  result := closure(2); // x 现在是 5
-  assert(result == 5);
+  assert(closure(i32(1)) == i32(2));
+  assert(closure(i32(2)) == i32(3));
 });
 ```
 
@@ -45,18 +38,17 @@ test_closure :: (fn() -> unit)({
 
 ```yo
 test_closure :: (fn() -> unit)({
-  x := 1;
+  x := i32(1);
 
   ClosureType :: Impl(Fn(y : i32) -> i32);
-  closure := ClosureType({
-    x = (x + y);
-    return(x);
-  });
+  closure := ClosureType(x + y);
 
-  result := closure(2);
-  assert(result == 3);
+  assert(closure(i32(2)) == i32(3));
 });
 ```
+
+两个闭包都持有自己的 `x` 副本。要写入环境中的变量，闭包须在
+[捕获列表](#捕获列表)中借用它。
 
 闭包类型也可以直接应用到函数体上，`f := Impl(Fn(y : i32) -> i32)(body)`：它是
 `(fn(...) -> R)(body)` 定义的捕获版孪生形式，后者什么都不捕获（E0408，
@@ -95,24 +87,35 @@ test_capture :: (fn() -> unit)({
 闭包可以在形参之前用一个字段列表列出它的捕获：
 
 ```yo
-k := i32(3);
-w := i32(10);
-z := i32(0);
-(h : Impl(Fn(m : i32) -> i32)) = ({ k, &w, &mut z }(m : i32) => {
-  z.* = (z.* + m); // 通过借用写入调用方的 `z`
-  k + w.* + z.*
+{ println } :: import("std/fmt");
+
+main :: (fn() -> unit)({
+  k := i32(3);
+  w := i32(10);
+  mut(z) := i32(0);
+  (mut(h) : Impl(FnMut(m : i32) -> i32)) = ({ k, &w, &mut z }(m : i32) => {
+    z.* = (z.* + m); // 通过借用写入调用方的 `z`
+    k + w.* + z.*
+  });
+  println(`${h(i32(1))}`); // 14
+
+  s := `hello`;
+  (g : Impl(Fn() -> usize)) = ({ n : s.len(), name : &s }() => (n + name.len()));
+  println(`${g()}`); // 10
+
+  mut(count) := i32(0);
+  (i32(1) .. i32(4)).for_each({ &mut count }(x : i32) => {
+    count.* = (count.* + x);
+  });
+  println(`${count}`); // 6
 });
-(g : Impl(Fn() -> usize)) = ({ n : s.len(), name : &s }() => (n + name.len()));
-count := i32(0);
-(i32(1) .. i32(4)).for_each({ &mut count }(x : i32) => {
-  count.* = (count.* + x);
-});
+export(main);
 ```
 
 - **条目。** `x`（或 `x : e`）是按值字段：普通数据被复制，不可隐式复制的值被移动。
   `y : &p` 与 `z : &mut p` 借用位置 `p`；`&y` 与 `&mut z` 分别是
   `y : &y` 与 `z : &mut z` 的简写。条目左边是字段名，右边的借用符号决定模式。
-- **引用绑定按“复制引用”捕获。** 在标准库和编译器自身源码之外，引用绑定
+- **引用绑定按“复制引用”捕获。** 引用绑定
   （`&T` 形参、`self : &Self`、`y := &x`、`match` 或 `for` 的绑定）的条目 `y`
   （或 `r : y`）复制的是引用本身，而不是它指向的值：`&T` 是 `Copy`，所以 `y`
   之后仍可使用，闭包的来源（origin）是 `y` 所指之处（`x`），而不是绑定 `y`。
@@ -142,7 +145,7 @@ count := i32(0);
 - **`Copy` 与 `Clone` 由捕获记录决定**，与 Rust 相同：闭包在每个按值捕获都是 `Copy`
   （`Clone`）时才是 `Copy`（`Clone`）。所有捕获都是 `&` 的闭包是 `Copy`；拥有 `String`、
   `Rc` 或集合的闭包只能显式复制，因此 `d := c` 会移动它（之后再用 `c` 报 E0901，提示
-  给出 `c.clone()`），即使对 `String` 本身写 `t := s` 目前仍是共享；`c.clone()` 克隆每个
+  给出 `c.clone()`）；`c.clone()` 克隆每个
   按值捕获、复制其余部分。`&mut` 捕获使闭包两者都不是，`where(T <: Copy)` 会拒绝不是
   `Copy` 的闭包（E0602）。
 - **闭包存活期间，被借用的位置被冻结**：不能访问 `&mut` 捕获的位置，不能写入或移动

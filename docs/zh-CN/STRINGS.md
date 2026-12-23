@@ -27,7 +27,7 @@ s := String.from("aé中𝄞");
 s.len(); // usize(10) —— 字节数，O(1)
 s.chars().count(); // usize(4)  —— rune 数量，O(n)
 s.substring(usize(3), usize(6)); // "中" —— 字节区间 [3, 6)
-s.find(String.from("中")); // .Some(usize(3)) —— 字节偏移，
+s.find("中"); // .Some(usize(3)) —— 字节偏移，
 //   可直接回喂给 substring
 ```
 
@@ -40,8 +40,7 @@ s.find(String.from("中")); // .Some(usize(3)) —— 字节偏移，
 在 `substring` 上陈述一次，同样适用于区间 `s(a..b)`：
 
 - **越界会被钳制（CLAMP）。** 超过 `len()` 的端点被拉回到 `len()`，
-  `start >= end` 得到空字符串。该钳制是有意设计、经过测试的行为 —— 不是待
-  "修复" 的意外（safe-mode D5）。
+  `start >= end` 得到空字符串。该钳制是有意设计、经过测试的行为。
 - **非边界索引会 PANIC。** 落在 rune 内部的端点是程序员错误 —— 一个来自错误
   基准的字节偏移 —— 而不是范围问题；迁就它会交出非法的 UTF-8。
 - **`try_substring(a, b)`** 是不 panic 的形式：对 `a > b`、`b > len()` 或
@@ -96,14 +95,14 @@ s := String.from("aé中𝄞");
 // 处处都是 O(1)；Rust 把 `len()` 留给 ExactSizeIterator，而 chars 迭代器
 // 不是）。
 n := s.chars().count(); // usize(4)
-// 携带字节偏移遍历 rune：p._0 = 字节偏移，p._1 = rune。
+// 携带字节偏移遍历 rune：p.0 = 字节偏移，p.1 = rune。
 for(s.char_indices(), p => { ... });
 
 // 截断到至多 n 个 rune：第 n 个 rune 的起始字节偏移就是切点；
 // 不足 n+1 个 rune 时保留整个字符串。
 cut := match(
   s.char_indices().nth(usize(2)),
-  .Some(p) => s.substring(usize(0), p._0),
+  .Some(p) => s.substring(usize(0), p.0),
   .None => s
 ); // "aé"
 // 第一个 rune + 其余部分。
@@ -350,12 +349,12 @@ comptime_assert(s(3 .. 6) == "中"); // 字节区间
   是编译错误；`slice` 对越界钳制。
 - **`s(i)` 产出的是单 rune 的 `comptime_str`，不是字节。** 编译期字符串是
   文本，不是字节缓冲区，所以编译期 `s(i)` 对应运行期的 `at(i)`（从字节 `i`
-  开始的 rune），而不是运行期的 `byte_at(i)`（`u8`）；运行期的 `String` 根本没有
-  `s(i)`。这个结果类型上的差异是有意的。
+  开始的 rune），而不是运行期的 `s(i)` 或 `byte_at(i)` 所读取的 `u8`。这个结果类型上的
+  差异是有意的。
 
 ## 实用规则
 
-- 字节循环用 `len()` 做上界、用 `byte_at(i)` 读取 —— 两个基准现在天然一致。
+- 字节循环用 `len()` 做上界、用 `byte_at(i)` 读取：两者都以字节计。
 - `find` 返回什么就直接喂回 `substring`（空 needle 除外 —— 见上文）。
 - 永远不要在字节上做"索引 + 1 个 rune"这类算术；用 `char_indices()` 或
   `ceil_char_boundary`。
@@ -384,9 +383,10 @@ s3 := (*u8)("Hi"); // 或使用指针类型转换获取 C 字符串指针。
 共享的构建器写作 `Rc(RefCell(StringBuilder))`。
 
 ```yo
-s := String.new();
-s2 := String.from("Hello World!");
-s3 := (s + s2); // 创建一个新字符串。
+s := String.from("Hello ");
+s2 := String.from("World!");
+both := `${s}${s2}`; // 新字符串；`s` 与 `s2` 仍可使用。
+s3 := (s + s2); // 新字符串；`s` 与 `s2` 移入运算符。
 ```
 
 ### 通过 `String` 的副本写入
@@ -399,9 +399,7 @@ s3 := (s + s2); // 创建一个新字符串。
 是值类型）。因此普通的复制就是移动：`t := s`、用 `s` 构造结构体、按值传递 `s`，都会把
 字符串交出去，之后再使用 `s` 是 E0901，其帮助信息会给出 `s.clone()`。从集合中读出的值
 要么就地借用，要么克隆（`xs.get(i).cloned()`）。没有任何缓冲区是共享的，所以写入不会经由
-另一个名字影响到字符串
-（`issues/fixed/a-write-through-a-string-copy-is-lost-when-the-string-was-empty.md`，
-由此修复）。
+另一个名字影响到字符串。
 
 写入落在被写的位置上：
 
@@ -462,8 +460,8 @@ export(main);
 由于 `String` 之外的任何东西都不能写它的缓冲区，字节 API 只复制或移动，不出借：
 `to_bytes()` 返回一个独立的 `ArrayList(u8)`；`into_bytes()` 消耗字符串并把缓冲区
 移出（不复制）；`from_bytes(bytes)` / `from_utf8(bytes)`
-接管传入的列表。就地读取字节用 `len()`、`byte_at(i)`、`get_byte(i)` 和 `bytes()`；
-运行期的 `String` 没有 `s(i)`（见[元素访问](#元素访问si-与-byte_ati)）。
+接管传入的列表。就地读取字节用 `len()`、`s(i)`、`byte_at(i)`、`get_byte(i)` 和 `bytes()`
+（见[元素访问](#元素访问si-与-byte_ati)）。
 
 ### 使用 `${}` 语法的模板字符串插值：
 
@@ -515,6 +513,7 @@ r := Rc.new(String.from("yo"));
 
 ```yo
 { String } :: import("std/string");
+{ assert } :: import("std/assert");
 
 test("模板中的行尾", {
   text := `one

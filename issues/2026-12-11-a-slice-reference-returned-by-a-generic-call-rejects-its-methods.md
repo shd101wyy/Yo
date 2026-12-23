@@ -43,6 +43,7 @@ Measured with the v0.2.86 seed on develop `db07e2db7`:
 | `z := g(&v.*); z.len()` with a non-generic `g -> &[i32]` | passes |
 | `z := id(&v.*); __yo_slice_len(z)` or `z.*.len()` | passes |
 | `z := id("ab"); z.len()` (`T := &str`) | passes |
+| `(fn(x : & &[i32]) -> usize)(x.*.len())`, also `y := x.*; y.len()` (v0.2.92 develop `26f8220839`, 2026-12-23) | E0601; `x.*.*.len()` passes, and so does the same over `& &str` |
 
 ## Root cause
 
