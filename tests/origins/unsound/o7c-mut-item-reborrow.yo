@@ -1,0 +1,39 @@
+// expect: E0923
+// An iterator whose Item is `&mut(T, p)` and whose `next` hands out a reborrow of the same place at every call.
+// Two items are then two live `&mut` to one place: the first is used to keep a view, the second to grow the list.
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+M :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &mut(ArrayList(i32), p)));
+impl(
+  generic(p : Origin),
+  M(p),
+  Iterator(
+    Item : &mut(ArrayList(i32), p),
+    next : (fn(self : &mut Self) -> Option(&mut(ArrayList(i32), p)))(.Some(&mut self.r.*))
+  )
+);
+main :: (fn() -> unit)({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(7));
+  mut(m) := M(xs)(r : &mut xs);
+  a := m.next();
+  b := m.next();
+  match(
+    a,
+    .Some(la) => match(
+      b,
+      .Some(lb) => {
+        first := la.index(usize(0));
+        mut(i) := usize(0);
+        while(i < usize(1000), {
+          lb.push(i32(1));
+          i = (i + usize(1));
+        });
+        println(first);
+      },
+      .None => ()
+    ),
+    .None => ()
+  );
+});
+export(main);

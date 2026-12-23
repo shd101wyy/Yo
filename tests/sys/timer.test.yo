@@ -157,17 +157,15 @@ test("timers fire in deadline order around an aborted one (epoll fallback)", {
 // The timer cell this fixture used is gone (AFA-8 Generation C deleted the
 // cell entries), so an armed operation outside a frame is `__yo_io_op_new()`'s
 // own cell, started through the table's in-place `sleep` entry.
-_drop_an_armed_sleep :: (fn(io : Io) -> bool)({
+_drop_an_armed_sleep :: (fn(io : Io) -> unit)({
   op := unsafe(_externs.__yo_io_op_new());
   io.vtable.*.sleep(io.ctx, op, u64(5));
-  deadline := unsafe(_externs.__yo_io_op_future(op));
-  s := io.state(&deadline);
-  s == FutureState.Completed
+  _deadline := unsafe(_externs.__yo_io_op_future(op));
 });
 test("a sleep future dropped before it fires does not fire into freed memory", {
   (mut(i) : i32) = i32(0);
   while(i < i32(50), i = (i + i32(1)), {
-    _b := _drop_an_armed_sleep(io);
+    _drop_an_armed_sleep(io);
   });
   io.await(sleep(u64(30), io));
   assert(true, "all 50 dropped sleeps fired without touching freed memory");

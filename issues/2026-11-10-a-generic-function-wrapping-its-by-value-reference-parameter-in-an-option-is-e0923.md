@@ -18,6 +18,8 @@ called as `mk(ry)` with `ry : &String` reports
 error[E0923]: Cannot return a value holding `v`: the result is declared `Option(T)`, whose origin does not name `v`, and a result points only into the places its origin lists (decision 43, plans/backlog/REFERENCES_AND_ORIGINS.md O3).
 ```
 
+A second form, seen 2026-12-23 with v0.2.92: the parameter forwarded through another generic call in the tail, `outer :: (fn(generic(T : Type), x : T) -> T)(id(x))` with `id :: (fn(generic(T : Type), x : T) -> T)(x)`, called at `T := &str`. A function that calls itself by name is refused the same way; `recur(…)` is accepted.
+
 ## Root cause (not yet traced)
 
 `return_check` (`src/evaluator/utils.yo`) reads the result's origin from the declared `Option(T)`, which spells none, and roots the returned value at the parameter `v`. A by-value parameter whose type is a reference holds the place its caller lent, not `v`'s own storage: the origin of `v`'s value is the origin of the parameter's TYPE (Q1's by-value elision, VERDICTS-23 R3), which an elided result origin should list.

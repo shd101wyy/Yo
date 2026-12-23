@@ -2,7 +2,7 @@
 //!
 //! Creates a new Yo project with:
 //!   yo.toml, build.yo, src/main.yo, src/lib.yo,
-//!   tests/main.test.yo, tests/lib.test.yo, .gitignore, README.md
+//!   tests/main.test.yo, tests/lib.test.yo, .gitignore, .gitattributes, README.md
 //!
 //! It then writes `AGENTS.md` (the agent-facing entry point, whose command
 //! block opens with `yo context`) and a one-line `CLAUDE.md` holding
@@ -143,6 +143,10 @@ generate_lib_test_file :: (fn(name : &String) -> String)(
 `
   + String.from("{ assert } :: import(\"std/assert\");\n\ntest(\"clamp keeps a value inside its bounds\", {\n  assert(clamp(15, 0, 10) == 10, \"clamp(15, 0, 10) should be 10\");\n  assert(clamp(5, 0, 10) == 5, \"clamp(5, 0, 10) should be 5\");\n});\n")
 );
+/// The content of `.gitattributes`: every checkout has LF line ends, so
+/// `yo fmt --check` and a file embedded with `comptime_read_file` do not
+/// depend on the machine (plans/reference/SOURCE_TEXT.md).
+_GITATTRIBUTES :: "* text=auto eol=lf\n";
 /// Generate the content of `.gitignore`.
 generate_gitignore :: (fn() -> &(str, static))(
   "# Build output\nyo-out/\n\n# Generated files\n*.o\na.out\na.out.c\n\n# OS files\n.DS_Store\nThumbs.db\n"
@@ -327,6 +331,11 @@ init_project :: (
       },
       true => ()
     );
+    // .gitattributes
+    gitattributes_path := project_dir.join(Path.new(".gitattributes"));
+    if(!e.await(exists(&gitattributes_path, e)), {
+      try(e.await(write_string(&gitattributes_path, _GITATTRIBUTES, e)));
+    });
     // README.md
     readme_path := project_dir.join(Path.new("README.md"));
     readme_exists := e.await(exists(&readme_path, e));
@@ -347,6 +356,7 @@ init_project :: (
     println(String.from("    tests/main.test.yo"));
     println(String.from("    tests/lib.test.yo"));
     println(String.from("    .gitignore"));
+    println(String.from("    .gitattributes"));
     println(String.from("    README.md"));
     println(String.from(""));
     println(String.from("  Get started:"));

@@ -123,6 +123,18 @@ _emit_array_wrapper :: (fn(context : &mut CodeGenContext, name : &String) -> uni
     .None => ()
   );
 });
+/// The type a C pointer type points to, by name: `T` of `T*`, `T const *` or
+/// `T**`; the whole text when it is no pointer.
+_pointer_spelling_name :: (fn(c_type : &String, ensures(r.len() <= c_type.len())) -> (r : String))({
+  (i : usize) = usize(0);
+  while(i < c_type.len(), i = (i + usize(1)), {
+    b := c_type.byte_at(i);
+    if((b == u8(32)) || (b == u8(42)), {
+      return(c_type.substring(usize(0), i));
+    });
+  });
+  c_type.clone()
+});
 /// Emit every pending wrapper whose element type is already DEFINED, repeating
 /// until a full sweep makes no progress — so a wrapper over a wrapper follows
 /// its child without needing a separate sort. Emitted names are removed from
@@ -131,9 +143,12 @@ _emit_array_wrapper :: (fn(context : &mut CodeGenContext, name : &String) -> uni
 /// "Element already defined" = the element's C spelling is not one of the names
 /// this pass still owes a definition for (`deferred`), or it is and has already
 /// been emitted. A pointer spelling (`__yo_t3*`) never matches a bare name, so
-/// a wrapper of pointers stays ready — pointer-to-incomplete is legal C.
+/// a wrapper of pointers stays ready — pointer-to-incomplete is legal C —
+/// unless the pointee is one of `newtypes`: a newtype is spelled by its
+/// typedef, which has no forward declaration (`Array(&String, 2)`,
+/// issues/fixed/2026-12-23-an-array-of-references-to-a-newtype-is-emitted-before-the-newtype.md).
 _drain_ready_array_wrappers :: (
-  fn(context : &mut CodeGenContext, pending : &mut ArrayList(String), available : &mut HashSet(String), deferred : &HashSet(String)) -> unit
+  fn(context : &mut CodeGenContext, pending : &mut ArrayList(String), available : &mut HashSet(String), deferred : &HashSet(String), newtypes : &HashSet(String)) -> unit
 )({
   (progress : bool) = true;
   while(progress, {
@@ -146,7 +161,8 @@ _drain_ready_array_wrappers :: (
         .Some(info) => info.child_type.clone(),
         .None => String.from("")
       );
-      ready := (!deferred.contains(child.clone()) || available.contains(&child));
+      pointee := _pointer_spelling_name(&child);
+      ready := ((!deferred.contains(child.clone()) || available.contains(&child)) && (!newtypes.contains(pointee.clone()) || available.contains(&pointee)));
       if(ready, {
         _emit_array_wrapper(context, name.clone());
         available.insert(name);
@@ -1973,6 +1989,17 @@ _deferred_decl_cnames :: (
   });
   out
 });
+/// The C names of the newtypes `generate_type_declarations` still owes a
+/// typedef for, a subset of `_deferred_decl_cnames`'s.
+_deferred_newtype_cnames :: (fn(context : &CodeGenContext, ensures(r.len() <= context.types.len())) -> (r : HashSet(String)))({
+  out := HashSet(String).new();
+  for(&context.types, (_tid, entry) => {
+    if(!(_walk_skip_some(&entry.ty) || entry.c_include.is_some() || context.on_demand_body_cnames.contains(entry.c_name.clone())) && is_struct_type(&entry.ty) && is_newtype_type(&entry.ty), {
+      out.insert(entry.c_name.clone());
+    });
+  });
+  out
+});
 /// Emit all C type declarations: runtime preamble, forward declarations, then the
 /// types in dependency (topological) order, then nullable-pointer enums and the
 /// dyn/union/future pass. (src 90-968).
@@ -2106,7 +2133,8 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
   array_pending := _array_wrapper_names_sorted(context);
   array_available := HashSet(String).new();
   array_deferred := _deferred_decl_cnames(context, &array_pending);
-  _drain_ready_array_wrappers(context, &mut array_pending, &mut array_available, &array_deferred);
+  array_newtypes := _deferred_newtype_cnames(context);
+  _drain_ready_array_wrappers(context, &mut array_pending, &mut array_available, &array_deferred, &array_newtypes);
   // Second pass: collect structs, complex enums, tuples for topological sorting.
   entries := ArrayList(_TypeWalkEntry).new();
   cname_to_typeid := HashMap(String, String).new();
@@ -2335,7 +2363,7 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
           // a later struct embedding `Array(<this type>, N)` by value sees a
           // finished element type.
           array_available.insert(e.c_name.clone());
-          _drain_ready_array_wrappers(context, &mut array_pending, &mut array_available, &array_deferred);
+          _drain_ready_array_wrappers(context, &mut array_pending, &mut array_available, &array_deferred, &array_newtypes);
         }),
         .None => ()
       );

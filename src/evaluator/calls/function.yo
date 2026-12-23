@@ -89,7 +89,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../../env.yo");
 { TYPE_WALK_MAX_DEPTH, some_t_bounds, t_static_str_ref, TypeValue, TypeValueNode, FuncMeta, t_refine_inner, shared_list, no_types, no_labels, no_levels, SharedList, no_flags, slot_pointee_at, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_by_value, t_reference, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, t_slot_is_borrow, fn_param_slots, is_origin_kind, t_origin_kind, t_origin_named, t_origin_spelled_names, t_slot_origin_names, fn_result_slot } :: import("../../types/definitions.yo");
 { get_func_param_defaults, get_func_param_default_exprs, default_param_eval_env, get_func_param_comptime, register_func_param_comptime, evaluate_function_return_type_again, get_func_return_type_expr, get_func_variadic_param, get_func_param_type_exprs, get_func_where_clause_exprs, evaluate_function_parameter_type_again, _collect_type_arg_somes, _resolve_some_types_deep, collect_wrapper_trait_somes, _substitute_wrapper_carriers, evaluate_origin_argument, get_func_where_constraints } :: import("../types/function.yo");
-{ is_io_async_call, is_io_await_call, is_io_state_call, is_io_spawn_scoped_call, is_io_task_start_call, is_join_handle_await_call, is_scoped_join_handle_await_call, is_box_future_new_call, IO_BUILTIN_NONE, await_graph_instance_of, enter_io_async_body, leave_suspendable_body, await_graph_note_await, await_graph_note_instance, await_graph_note_function, await_graph_binding_rhs } :: import("../async/await-analysis.yo");
+{ is_io_async_call, is_io_await_call, is_io_spawn_scoped_call, is_io_task_start_call, is_join_handle_await_call, is_scoped_join_handle_await_call, is_box_future_new_call, IO_BUILTIN_NONE, await_graph_instance_of, enter_io_async_body, leave_suspendable_body, await_graph_note_await, await_graph_note_instance, await_graph_note_function, await_graph_binding_rhs } :: import("../async/await-analysis.yo");
 { reject_await_in_gen_body, enter_anonymous_body, leave_anonymous_body, recursive_gen_result, gen_type_info_of } :: import("../builtins/gen.yo");
 { Substitution, subst_new, subst_add, substitute } :: import("../../types/substitution.yo");
 { t_unit, t_type, t_usize, t_comptime_int, t_type_app, generate_some_type_id, resolve_enum_shell, resolve_struct_shell, UNFRAMED_BINDER_LEVEL, t_with_resolution, enum_phantom_positions } :: import("../../types/creators.yo");
@@ -306,7 +306,7 @@ _bound_method_site_traits :: (fn(site : &String) -> ArrayList(String))(
   match(g_bound_method_sites.with({ site : &site.* }(m) => m.get(site.clone()).cloned()), .Some(ts) => ts, .None => ArrayList(String).new())
 );
 /// The io builtin a resolved method IS: the marker of an `extern("Yo")`
-/// `__yo_io_async` / `__yo_io_await` / `__yo_io_state` / `__yo_io_spawn` the
+/// `__yo_io_async` / `__yo_io_await` / `__yo_io_spawn` the
 /// method is bound to (`impl(Io, async : __yo_io_async, ...)`), `.None` for
 /// any other method. (`JoinHandle.await`'s builtin takes its handle as
 /// `self` and stays an ordinary method.)
@@ -316,7 +316,7 @@ _io_builtin_method_marker :: (fn(method_ty : &TypeValue) -> Option(String))(
     Rc(.Func({ meta : ibm_m })) => match(
       &ibm_m.*.*.extern_name,
       .Some(ibm_en) => if(
-        (ibm_en.* == "__yo_io_async") || (ibm_en.* == "__yo_io_await") || (ibm_en.* == "__yo_io_state") || (ibm_en.* == "__yo_io_spawn") || (ibm_en.* == "__yo_io_spawn_scoped"),
+        (ibm_en.* == "__yo_io_async") || (ibm_en.* == "__yo_io_await") || (ibm_en.* == "__yo_io_spawn") || (ibm_en.* == "__yo_io_spawn_scoped"),
         Option(String).Some(ibm_en.clone()),
         Option(String).None
       ),
@@ -10682,6 +10682,39 @@ _evaluate_funcval_runtime_call :: (
           .None => ()
         );
       });
+      // A `&str` value lent to a `v : &T` slot bound `T := str`
+      // (`_funcval_infer_forall_ty`): the parameter lends that `str`, so the
+      // specialization takes the pair itself, not a pointer to it.
+      if(!sra_is_ct && is_str_reference_type(&arg_ty_spec), {
+        match(
+          &spec_ct,
+          Rc(.Func({ param_types : srs_pts })) => match(
+            srs_pts.get(sra_i),
+            .Some(srs_slot) => if(t_slot_is_borrow(&srs_slot), {
+              match(
+                t_slot_pointee(&srs_slot),
+                Rc(.SomeT({ name : srs_n })) => {
+                  (srs_k : usize) = usize(0);
+                  while(srs_k < fa_bound_names.len(), srs_k = (srs_k + usize(1)), {
+                    if(fa_bound_names(srs_k) == srs_n.*, {
+                      match(
+                        fa_bound_types.get(srs_k),
+                        .Some(srs_t) => if(is_unsized_str_type(srs_t), {
+                          arg_ty_spec = Rc.clone(srs_t.*);
+                        }),
+                        .None => ()
+                      );
+                    });
+                  });
+                },
+                _ => ()
+              );
+            }),
+            .None => ()
+          ),
+          _ => ()
+        );
+      });
       spec_reg_args.push(
         ArgEntry(value : ainfo.value(), parameter_type : Rc.clone(ainfo.ty()), arg_type : arg_ty_spec)
       );
@@ -11045,10 +11078,10 @@ _probe_operand_type :: (
   );
 });
 /// The async builtins codegen lowers at their call (`io.async`, `io.await`,
-/// `io.state`, `io.spawn`, `io.spawn_scoped`, the join handles' `await`, the
+/// `io.spawn`, `io.spawn_scoped`, the join handles' `await`, the
 /// box): each call records its extern name as the call's io-builtin marker.
 _is_lowered_async_builtin :: (fn(name : &String) -> bool)(
-  (name.* == "__yo_io_async") || (name.* == "__yo_io_await") || (name.* == "__yo_io_state") || (name.* == "__yo_io_spawn") || (name.* == "__yo_io_spawn_scoped") || (name.* == "__yo_join_handle_await") || (name.* == "__yo_scoped_join_handle_await") || (name.* == "__yo_box_future_new")
+  (name.* == "__yo_io_async") || (name.* == "__yo_io_await") || (name.* == "__yo_io_spawn") || (name.* == "__yo_io_spawn_scoped") || (name.* == "__yo_join_handle_await") || (name.* == "__yo_scoped_join_handle_await") || (name.* == "__yo_box_future_new")
 );
 /// Does a call with no function value reach an `extern` declaration by its
 /// declared name, so the declaration's parameter defaults apply (rule 1 of the
@@ -12076,16 +12109,12 @@ _lend_through_labels :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalCont
 /// binding's places — `y`, or `five` for `r := &five` — not the atom's own
 /// place, which the R-LEND recorded form of `origin_of` reads for a
 /// reference read at a call. Any other argument's places are `origin_of`.
-/// The contract is a `cond`, not a `||`/`&&`: a run-time `ensures` whose
-/// short circuit makes an owning temporary drops it twice in a stage 1
-/// emitted by the seed
-/// (issues/fixed/2026-12-21-a-run-time-ensures-drops-the-temporaries-of-a-short-circuit-right-operand-twice.md).
 _wall_reference_arg_roots :: (
   fn(
     arg : &AstExpr,
     env : &Environment,
     ctx : &EvalContext,
-    ensures(cond((r.len() > usize(0)) => true, true => (origin_of(arg, env, ctx).len() == usize(0))))
+    ensures((r.len() > usize(0)) || (origin_of(arg, env, ctx).len() == usize(0)))
   ) -> (r : ArrayList(OriginRootPlace))
 )({
   a := ast_expr_strip_borrow_marker(arg);
@@ -14427,7 +14456,7 @@ _evaluate_function_call_unanchored :: (
         ),
         _ => false
       );
-      if(iob_user_fn && (is_io_async_call(expr) || is_io_await_call(expr) || is_io_state_call(expr) || is_io_task_start_call(expr) || is_join_handle_await_call(expr)), {
+      if(iob_user_fn && (is_io_async_call(expr) || is_io_await_call(expr) || is_io_task_start_call(expr) || is_join_handle_await_call(expr)), {
         record_io_builtin_call(ast_expr_id(expr), String.from(IO_BUILTIN_NONE));
       });
     });

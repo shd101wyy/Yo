@@ -39,6 +39,9 @@ $ yo test path/to/file.test.yo --test-name-pattern "Test addition"
 # Stop on first failure
 $ yo test path/to/file.test.yo --bail
 
+# Allow each test ten minutes instead of the default 60 seconds
+$ yo test ./tests --timeout 600
+
 # Verbose output
 $ yo test path/to/file.test.yo -v
 
@@ -57,6 +60,30 @@ removes every file, a test file that declares no test, a
 root. The one empty run that stays green is a `--shard i/n` past the end of the
 file list (`--shard 5/9` over four files), which prints that the other shards
 run the files. `--list` over nothing is a listing and exits 0.
+
+## Time Limit
+
+`yo test` stops a test that runs longer than 60 seconds, reports it as failed,
+and runs the tests after it:
+
+```
+  ✗ a hangs
+    Test timed out after 60 s: "a hangs" in ./tests/hang.test.yo was still running. Raise the limit with --timeout <seconds> (0 = no limit).
+```
+
+- `--timeout <seconds>` sets the limit, in whole seconds. `--timeout 0` removes it.
+- The limit is on each test's run. Compiling the test file is not counted; its
+  limit is `--compile-timeout-ms`.
+- The test's process is stopped together with the processes it started (a
+  process group on Linux and macOS, a job object on Windows). A test whose own
+  body returned while a process it started still holds its output open is over
+  the limit too, and the message says so. A process that moves itself to a new
+  session is not reached.
+- It applies to every target, `wasm32-wasip1` and `wasm32-unknown-emscripten`
+  included: there the limit is on the `wasmtime` or `node` process.
+- Under `--verbose`, what the test printed before it was stopped follows the
+  message. Output still buffered inside the stopped process is lost.
+- A `build.test` suite runs with the default limit.
 
 ## Assertions
 

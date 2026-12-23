@@ -4,6 +4,14 @@ This document describes the grammar of the Yo programming language as
 implemented in the lexer and parser (`src/lexer.yo`, `src/token.yo`,
 `src/parser.yo`).
 
+## Source Text
+
+A source file is UTF-8, and a line ends at LF or at CR LF. Each CR LF is read as
+one LF before anything else, so a file means the same whichever line ends it was
+saved or checked out with; `yo fmt` writes LF. A carriage return that no line
+feed follows is an error (E0013), wherever it stands. A leading byte order mark
+is skipped.
+
 ## Core Syntax
 
 ```abnf
@@ -373,8 +381,9 @@ naming `addr_of(x)` (and `x` / `x.clone()` for a by-value parameter).
 ## Comments and Whitespace
 
 ```abnf
-;; Whitespace — exactly these four (rune.is_whitespace is ASCII-only)
-Whitespace ::= ' ' | '\t' | '\n' | '\r'
+;; Whitespace — exactly these three; '\n' stands for each LF or CR LF of the
+;; file ("Source Text")
+Whitespace ::= ' ' | '\t' | '\n'
 
 ;; Comments — the `///` and `/**` (and `//!` / `/*!`) forms are doc
 ;; comments, extracted by `yo doc`.

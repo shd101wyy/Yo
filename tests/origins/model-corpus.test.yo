@@ -1112,6 +1112,15 @@ test("o7-composite-impl-narrower", {
 test("o7-composite-trait-elided", {
   verdict("o7-composite-trait-elided", case2(entry(none()), pick_some(shr(int(), ELIDED), OTHER)), "ACCEPT");
 });
+/// `next` of an impl over `W(p)` under `Item : &(i32, p)` (O7-c): `self` is lent
+/// for one call, and `OTHER` stands for the `&(i32, p)` that `W(p)` holds.
+next_item :: (fn(returned : usize) -> FnDef)(fun(P, al2(prm(SELF, shr(int(), ELIDED)), prm(OTHER, shr(int(), P))), wrap(Kind.Some, shr(int(), P)), al1(Rc.new(NodeE.Return(Rc.new(NodeE.Make(Kind.Some, Rc.new(NodeE.Var(returned)))))))));
+test("o7c-item-lends-self", {
+  verdict("o7c-item-lends-self", case2(entry(none()), next_item(SELF)), "ORIGIN_MISMATCH");
+});
+test("o7c-item-lends-header-origin", {
+  verdict("o7c-item-lends-header-origin", case2(entry(none()), next_item(OTHER)), "ACCEPT");
+});
 /// The trait method `pick(self : &Self, other : &i32) -> result` that a
 /// `Dyn(_Pick)` call dispatches on: the caller sees only this signature.
 pick_sig :: (fn(result : Ty) -> FnDef)(sig(u64(0), al2(prm(SELF, shr(int(), ELIDED)), prm(OTHER, shr(int(), ELIDED))), result));
@@ -1593,6 +1602,30 @@ test("loop-join-option-slot-after", {
     )
   );
   verdict("loop-join-option-slot-after", case1(main), "ACCEPT");
+});
+// Sound programs the model accepts and the compiler rejects today (`parity` rows of
+// tests/origins/rust/DIVERGENCES.tsv): liveness along the paths, and an assignment's kill.
+test("arm-write-before-arm-use", {
+  main := entry(
+    al3(let_(X, lit()), let_(R, Rc.new(NodeE.Borrow(true, X))), Rc.new(NodeE.Branch(al1(Rc.new(NodeE.Assign(X, lit()))), al1(Rc.new(NodeE.WriteThrough(R, lit()))))))
+  );
+  verdict("arm-write-before-arm-use", case1(main), "ACCEPT");
+});
+test("repoint-ends-the-first-loan", {
+  main := entry(al6(let_(X, lit()), let_(Y, lit()), let_(R, Rc.new(NodeE.Borrow(false, X))), Rc.new(NodeE.Assign(R, Rc.new(NodeE.Borrow(false, Y)))), Rc.new(NodeE.Assign(X, lit())), use_(Rc.new(NodeE.Var(R)))));
+  verdict("repoint-ends-the-first-loan", case1(main), "ACCEPT");
+});
+test("holder-overwrite-ends-its-initial-loan", {
+  main := entry(al6(let_(X, lit()), let_(Y, lit()), let_(H, some_lend(X)), Rc.new(NodeE.Assign(H, some_lend(Y))), Rc.new(NodeE.Assign(X, lit())), use_(Rc.new(NodeE.Var(H)))));
+  verdict("holder-overwrite-ends-its-initial-loan", case1(main), "ACCEPT");
+});
+test("repoint-call-mut-self-derived", {
+  // `step(n : &mut T) -> &mut T`. The model has no field paths (the result is a place of the whole referent), and it
+  // counts an assignment to a moved local as a use of it, so two steps of the loop are written as two bindings of `R`.
+  step := sig(u64(0), al1(prm(SELF, exc(int(), ELIDED))), exc(int(), o(SELF)));
+  again := (fn() -> Node)(let_(R, call(usize(1), al1(Rc.new(NodeE.Var(R))))));
+  main := entry(al5(let_(X, lit()), let_(R, Rc.new(NodeE.Borrow(true, X))), again(), again(), use_(Rc.new(NodeE.Var(R)))));
+  verdict("repoint-call-mut-self-derived", case2(main, step), "ACCEPT");
 });
 test("ablation: a borrow through an Rc deref carries the handle's place (O9)", {
   flips("rc-handle-dropped", rc_handle_dropped(), ABLATE_HANDLE_ORIGIN, "ACCEPT");
