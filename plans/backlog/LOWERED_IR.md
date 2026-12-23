@@ -839,6 +839,7 @@ one author before the other lanes of that step merge anything.
 | `ir-drop-trace` | `YO_DROP_TRACE=1` (`LOAN_FACTS_PASS.md` §8.2) | one helper in `src/codegen/utils/` and its calls in `src/codegen/` |
 | `ir-routing` | under `YO_BORROW_FACTS`, a rejection of an owned code is recorded and evaluation goes on (`LOAN_FACTS_PASS.md` §2) | one mechanical PR over the 16 files of `src/evaluator` and `src/types` that raise E0910, E0911, E0912, E0923 or E0942, merged at an announced hour |
 | `loans-relate` | `positions(T)` and `relate(A, B, variance)` over types alone | `src/evaluator/loans/relate.yo`, `facts.yo`, their internal test |
+| `ir-records` (added 2026-12-23, §14.15) | the two facts the census found that only the emitter knows: a temporary whose scheduled drop must not run, and the concrete type of a specialization's opaque result | one new file for the two records, and the lines that write them in `evaluator/utils.yo`, `exprs/begin.yo`, `calls/comptime-fn.yo` and `calls/function.yo` |
 
 Rule for the interface: `src/lir/` imports `src/expr.yo`, `src/token.yo` and `src/types/` and nothing of the
 evaluator or of codegen. Two files of `src/types/` are excepted, because they reach `env.yo`, `value.yo`,
@@ -1148,9 +1149,15 @@ away; and the oracles are the strongest the project will ever have for this, bec
 7. **`YO_DROP_TRACE` and the routed rejections are step 0**, before the builder exists.
 8. **A body's key is its root node and its instance**, not a function id (§5.1, corrected): the hook evaluates a
    concrete body under a throwaway function value, so an id does not join the lowering with the emitter's trace.
-9. **The lowering does not copy a fault of the emitter** (§8.2). An assignment is the right side, then the save
+9. **An operand read from a place is copied or moved into a temporary at its own position when a later operand
+   of the same statement lowers to a statement** (added 2026-12-23, from the census, §14.15). §4.3 item 4 gave a
+   temporary only to what calls, traps, owns or carries an origin, so in `f(x, { x = 1; 2 })` the plain `copy(x)`
+   would have been read at the `call`, after the second operand wrote `x`. The tree emitter decides the same
+   thing from the C text (`sequence_operand`). The rule here needs no "may it change" analysis: a later operand
+   with any statement is enough.
+10. **The lowering does not copy a fault of the emitter** (§8.2). An assignment is the right side, then the save
    of the old value, then the store, for every kind of place (`LOAN_FACTS_PASS.md` §4.1, corrected).
-10. **A constant prints from the body alone**: `const` names an entry of a per-body table with the node's id, the
+11. **A constant prints from the body alone**: `const` names an entry of a per-body table with the node's id, the
    type and the text, so that §6's "a function of the body alone" holds. And a callee is ids, never a value of the
    evaluator.
 
@@ -1181,3 +1188,51 @@ away; and the oracles are the strongest the project will ever have for this, bec
 5. **Nothing else of the emitter or the drop elaboration changes for the length of the campaign** (§14.7, §14.8),
    which holds back the performance items of the roadmap's "Fast check" that touch them.
 6. **The dispatch as regions is left to the WebAssembly emitter** (§14.12, item 3).
+
+### 14.15 The census of the emitter's own decisions (added 2026-12-23)
+
+The `ir-decisions` lane read the 14 files of the tree emitter that place drops, order operands and build frames,
+at `177afb9393`, and listed every choice with what it reads: 176 rows. Its table becomes §15 by its own PR. Five
+files were read only around their drop lists (`functions/generation.yo`, `exprs/generation.yo`,
+`functions/context.yo`, `functions/collection.yo`, `utils/index.yo`), so rows can be missing there. Nearly every
+row is by reading, and no substitute below was tried in a builder.
+
+| Class | Rows | What it means for the lowering |
+| --- | --- | --- |
+| recorded | 48 | the builder reads the same record |
+| derived | 98 | the builder computes it from the body it walks. 17 need the walk's own set of what it has already placed (one drop a node, one flush a list); 29 are the frames stage's (L6) and not step 1's |
+| emitter-only | 30 rows, 22 distinct facts | 20 have a substitute the builder can compute; **2 need a new record of the evaluator** |
+
+**The two records** (lane `ir-records`, step 0):
+
+1. **A scheduled drop that must not run.** The evaluator schedules a drop when it mints a temporary; the emitter
+   leaves the drop out when the temporary never got a C declaration, which it knows by parsing its own output.
+   The fact is "the consumer took this temporary's value, or the temporary was never made". Either the drop is
+   not scheduled, or the temporary's variable says so. Three gates of the emitter read it (the census rows DD3,
+   BE5, RE5, WL3).
+2. **The concrete type of a specialization's opaque result.** The C type of a returned future comes from the
+   callee's emitted return type; the call's own type can name the state machine of a trial that is never
+   emitted (row OF11). The record is written once, when the specialization's body has been evaluated.
+
+**The substitutes**, which the builder owes and the drop comparison checks. They are where CK1's risk now sits.
+
+- **An exit's drops are the evaluator's list, less what is not initialized on that path or whose region has
+  closed.** The evaluator attaches an exit's drops by source position, and the emitter filters them by which C
+  declarations are open. The builder filters by definite assignment over its own statements, which is rule V7's
+  dataflow (six rows).
+- **A temporary's storage belongs to the region of the construct that made it**, not to the block the evaluator
+  lists it on (a `while` step's old value, an inner operand of `&&`).
+- **One drop for a variable on the path that made it.** One temporary's drop can reach the emitter through
+  several drop nodes, and the emitter suppresses all but the first by name.
+- **"The arm's end is reachable"** is the evaluator's `control_flow` record. The emitter reads the arm's C text
+  for the word `return`.
+- **Operands**: §14.12 item 9. And a capture is the variable it names, by its declaration, never by its label.
+
+**What it does to CK1.** The sentence CK1 turns on, "no row says that the emitter decided from state the
+evaluator does not record", was the plan's largest unknown. By reading it fails for two facts, one of them in
+the drop elaboration, and both get their record in step 0. So the reason to fall back to choice B at CK1 is now
+unlikely, and what remains is ordinary work: the five substitutes, each of which the drop comparison either
+confirms on the three corpora or does not. The range of §14.2 does not move. The census also found faults of the
+emitter while reading (the save of an assignment's old value, a call run twice as a receiver, a capture read
+after a later entry wrote it, a drop decided by the C text of a task's `return`), which is §8.2's point: at each
+of these the lowering does what is right and the difference is a filed fault.
