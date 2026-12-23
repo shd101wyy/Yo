@@ -183,6 +183,23 @@ struct Point {
 
 要修改结构体值的部分字段，把值移动到一个 `mut` 绑定中，再给要改的字段赋值。移动取走整个值，之后 `base` 不再可用（要保留原值，从 `base.clone()` 开始）；被覆盖字段的旧值在赋值处被释放。带默认值的字段 `(port : i32) ?= i32(8080)` 在构造调用中可以省略。
 
+在字段的默认值中，`Self` 是已完成的结构体，因此默认值可以使用它的大小、关联函数和常量。涉及 `Self` 的默认值在构造结构体且省略该字段处求值，其中的其他名字按结构体声明处的含义读取。与任何默认值一样，它必须有编译期的值。如果默认值的求值又需要同一个默认值，则是 E1110。
+
+```yo
+{ assert } :: import("std/assert");
+
+Header :: struct(
+  kind : u32,
+  (size : usize) ?= size_of(Self)
+);
+
+main :: (fn() -> unit)({
+  h := Header(kind : u32(1));
+  assert(h.size == size_of(Header));
+});
+export(main);
+```
+
 ```yo
 { println } :: import("std/fmt");
 

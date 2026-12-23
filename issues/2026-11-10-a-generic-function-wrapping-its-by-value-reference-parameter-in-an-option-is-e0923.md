@@ -18,14 +18,7 @@ called as `mk(ry)` with `ry : &String` reports
 error[E0923]: Cannot return a value holding `v`: the result is declared `Option(T)`, whose origin does not name `v`, and a result points only into the places its origin lists (decision 43, plans/backlog/REFERENCES_AND_ORIGINS.md O3).
 ```
 
-The same error answers a call's result, with no `Option` (2026-12-23):
-
-```yo
-idf :: (fn(generic(T : Type), v : T) -> T)(v);
-go :: (fn(generic(E : Type), x : E, where(E <: Clone)) -> E)(idf(x).clone());
-```
-
-called as `go(&a)` with `a : i32`: "Cannot return a value holding `x`: the result is declared `(&i32)`, whose origin does not name `x`".
+A second form, seen 2026-12-23 with v0.2.92: the parameter forwarded through another generic call in the tail, `outer :: (fn(generic(T : Type), x : T) -> T)(id(x))` with `id :: (fn(generic(T : Type), x : T) -> T)(x)`, called at `T := &str`. A function that calls itself by name is refused the same way; `recur(…)` is accepted.
 
 ## Root cause (not yet traced)
 
