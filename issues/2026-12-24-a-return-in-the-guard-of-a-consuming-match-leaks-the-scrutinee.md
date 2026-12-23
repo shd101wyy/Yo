@@ -17,7 +17,7 @@ pick :: (fn(o : Option(String), go : bool) -> i32)(
         if(go, {
           return(i32(7));
         });
-        (s.len() > usize(3))
+        s.len() > usize(3)
       }
     ) => i32(s.len()),
     .Some(_) => i32(1),
