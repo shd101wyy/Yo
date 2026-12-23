@@ -24,7 +24,6 @@ pragma(Pragma.AllowUnsafe);
 { t_ptr, t_i32 } :: import("../../types/creators.yo");
 { type_of_type } :: import("../../types/hierarchy.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
 { format_error_message, format_eval_failure } :: import("../../error.yo");
 { AnyError } :: import("std/error");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
@@ -84,26 +83,6 @@ evaluate_raw_pointer_call :: (
         .Some(v) => match(v, Rc(.TypeVal(inner)) => Rc.clone(inner), _ => t_i32()),
         .None => t_i32() // unreachable
       );
-      // Phase C structural gate (plans/reference/MEMORY_SAFETY.md): `*(T)` produces a raw
-      // pointer type. In safe code (a file without `pragma(Pragma.AllowUnsafe);`
-      // and not in an `unsafe(...)` context), raw pointer types are not part of
-      // the user vocabulary — naming `*(T)` in a parameter / field / return slot
-      // is rejected.
-      ptok := ast_expr_token(expr);
-      if(!ctx.unsafe_context && !is_implicitly_unsafe_capable_file(Option(String).Some(ptok.*.module_path.*.clone())), {
-        return(
-          .Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  &ptok,
-                  `Raw pointer types ('*(${type_to_string(&inner_ty)})') are not available in safe code.\n\nUse 'ArrayList(T)' (or 'Array(T, N)') for bounded byte/element storage, 'name : &mut T' parameters for in-place mutation, or wrap the underlying pointer in an 'object' type. If this file genuinely needs raw pointers, add 'pragma(Pragma.AllowUnsafe);' at the top — but consider whether the unsafe surface really belongs in this module.`
-                )
-              )
-            )
-          )
-        );
-      });
       ptr_ty := t_ptr(&inner_ty);
       ptr_val := create_type_value(&ptr_ty);
       if(in_def_time_trial() && debug_knob(`YO_DEBUG_CTFE`).is_some(), {

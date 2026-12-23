@@ -190,7 +190,6 @@ argument out, and the compiler passes the default as an ordinary argument, so
 a C function receives it like any other:
 
 ```yo ignore
-pragma(Pragma.AllowUnsafe);
 extern("C", open_file : (fn(path : *u8, (flags : i32) ?= i32(0)) -> i32));
 
 a := unsafe(open_file(p));                 // C: open_file(p, 0)
