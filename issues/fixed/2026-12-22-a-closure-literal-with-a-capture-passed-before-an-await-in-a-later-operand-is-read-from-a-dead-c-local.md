@@ -41,4 +41,4 @@ The literal is emitted as a C local of the step function, `__capture_<fid>_<n>`,
 
 Tests: `tests/ref-of-ref.test.yo`, "a closure literal by value, before an await in a later operand", "a closure literal lent by &, before an await in a later operand".
 
-Still open: `issues/2026-12-22-a-closure-literal-with-an-owning-capture-by-value-at-a-generic-result-slot-before-an-await-is-a-void-pointer-slot.md`.
+Fixed since: `issues/fixed/2026-12-22-a-closure-literal-with-an-owning-capture-by-value-at-a-generic-result-slot-before-an-await-is-a-void-pointer-slot.md`.

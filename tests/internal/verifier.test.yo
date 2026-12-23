@@ -9,6 +9,7 @@
 { println } :: import("std/fmt");
 { assert } :: import("std/assert");
 { env } :: import("std/env");
+{ platform, Platform } :: import("std/process");
 { ArrayList } :: import("std/collections/array-list");
 { VcSort, VcSortNode, VcOp, VcTerm, VcTermNode, VcQuantKind, VcQuery, new_vc_query, vc_eq, vc_and, vc_or, vc_not, vc_imp, vc_distinct } :: import("../../src/verifier/terms.yo");
 { mangle_vc_name, encode_sort, encode_term, encode_content, encode_script, encode_fundecl, default_encode_options } :: import("../../src/verifier/encode.yo");
@@ -449,16 +450,18 @@ test("probe_solver_at: a dangling path, a binary that cannot answer, one that ca
   // run is the missing-solver case (one line), not a SOLVER-ERROR block per
   // function. `/bin/echo --version` prints a line and exits 0 (GNU and uutils
   // print their version, BSD echoes the argument), so the probe calls it
-  // usable; `false` exits 1 whatever it prints.
+  // usable; `false` exits 1 whatever it prints. macOS has it in /usr/bin only
+  // (issues/fixed/2026-12-23-the-solver-probe-test-names-bin-false-which-macos-has-not.md).
+  fails := String.from(cond((platform == Platform.Macos) => "/usr/bin/false", true => "/bin/false"));
   match(
     probe_solver_at(String.from("/nonexistent/yo-probe-z3")),
     .NotFound(p) => assert(p == "/nonexistent/yo-probe-z3", "the path is reported"),
     _ => assert(false, "a path that names no file is NotFound")
   );
   match(
-    probe_solver_at(String.from("/bin/false")),
+    probe_solver_at(&fails),
     .Unusable(p, detail) => {
-      assert(p == "/bin/false", "the path is reported");
+      assert(p == fails, "the path is reported");
       assert(detail.len() > usize(0), "the detail says why it cannot run");
     },
     _ => assert(false, "a binary that exits non-zero on --version is Unusable")

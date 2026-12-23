@@ -37,6 +37,7 @@ pragma(Pragma.AllowUnsafe);
 { ArrayList } :: import("std/collections/array-list");
 { Path } :: import("std/path");
 { AnyError } :: import("std/error");
+{ platform, Platform } :: import("std/process");
 { parse, TomlValue } :: import("std/encoding/toml");
 { parse_lock_file, find_lock_entry } :: import("./lock-file.yo");
 { get_global_cache_dir, store_tree_dir } :: import("./cache.yo");
@@ -66,7 +67,7 @@ file_exists_sync :: (fn(path : &String) -> bool)({
   status == int(0)
 });
 { last_errno } :: import("std/libc/errno");
-/// Read a whole file synchronously. An error (a missing file, a permission
+/// Read a whole file synchronously, byte for byte. An error (a missing file, a permission
 /// failure) is the libc `IoError`, boxed.
 read_file_sync :: (fn(path : &String) -> Result(ArrayList(u8), AnyError))({
   // Module-qualified so the name says which `open` this is: libc's, not
@@ -78,7 +79,17 @@ read_file_sync :: (fn(path : &String) -> Result(ArrayList(u8), AnyError))({
   { malloc, free } :: GlobalAllocator;
   path_c := path.to_cstr();
   cstr := path_c.ptr().unwrap();
-  fd := unsafe(fcntl.open((*char)(cstr), int(fcntl.O_RDONLY)));
+  // The Windows CRT opens a file in text mode unless told otherwise: a read
+  // drops the CR of each CR LF and ends at the first 0x1A
+  // (issues/fixed/2026-12-23-windows-text-mode-alters-the-bytes-of-a-file-and-of-a-pipe.md).
+  flags := cond(
+    (platform == Platform.Windows) => {
+      { _O_BINARY } :: c_include("<fcntl.h>", _O_BINARY : int);
+      i32(fcntl.O_RDONLY) | i32(_O_BINARY)
+    },
+    true => i32(fcntl.O_RDONLY)
+  );
+  fd := unsafe(fcntl.open((*char)(cstr), int(flags)));
   if(fd < int(0), {
     return(.Err(dyn(Box.new(IoError.from_errno(last_errno())))));
   });

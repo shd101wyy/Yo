@@ -110,6 +110,16 @@ rerun once develop's stage 1 is cached.
 **Once `SEED_VERSION` carries v0.2.92 (or the release this lands in):** `src/` and `std/` may spell such literals
 and folds. Nothing to rewrite; delete this entry.
 
+## Seed-gated follow-up (2026-12-23): `build.TestSuite` gets a `timeout` field (SK10)
+
+**Generation A (v0.2.93):** `__yo_build_test` reads an optional eighth argument, the suite's limit in seconds, and
+`yo build` passes it to the suite's run as `yo test --timeout` (`0` = no limit; absent leaves the default of 60). A
+build file that needs it calls the builtin directly (the cli case `build-test-suite-timeout`).
+
+**Generation B (parked, once `SEED_VERSION` carries the builtin):** `std/build.yo`'s `TestSuite` gets
+`(timeout : usize) ?= usize(60)`, `test` passes `config.timeout` as the eighth argument, and
+`docs/{en-US,zh-CN}/TESTING.md` and `BUILD_SYSTEM.md` name the field.
+
 ## Seed-gated follow-up (2026-12-21): the artifact builtins drop the held `proved_checks` position (PROOF_KERNEL K-D7)
 
 **Generation A (branch `v0292/k0`):** `proved_checks` and `--proved-checks` are deleted at PROOF_KERNEL K0. The

@@ -57,7 +57,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../../expr.yo");
 { is_auto_generated_expansion, is_implicitly_unsafe_capable_file, is_class1_panic_method_name, is_class1_panic_receiver_type, is_class1_panic_exempt_file, is_std_module_path } :: import("../memory-safety.yo");
 { D3PendingInout, d3_record_inout_place, d3_check_pending, d3_check_pending_unresolved_callee, require_no_inout_write_through_borrow, shared_borrow_param_root_of_place, reject_write_through_shared_borrow_param, require_raw_ptr_arguments_outlive_written_places } :: import("../exprs/assignment.yo");
-{ ExprInfo, is_thread_local, is_mut_global, new_expr_info, expr_info_closure_function_value, expr_info_table_get, expr_info_table_set, record_method_callee_type, lookup_method_callee_type, record_generic_callee_type, record_method_callee_value, lookup_method_callee_value, record_io_builtin_call, record_lowering, lookup_lowering, bound_call_subject, record_fid_rtcall, active_where_trait_ids, lookup_trait_ctor_fid, record_fid_spec, lookup_struct_ctor_fid, struct_effective_ctor_fid, struct_fully_concrete_instance, adopt_receiver_struct_instance, mark_node_preevaluated, unmark_node_preevaluated, note_mut_lend_value, expr_info_adopt_env, expr_info_capture_type, expr_info_comptime_ref, expr_info_index_method_type, expr_info_index_method_value, expr_info_set_comptime_ref, expr_info_set_index_method_type, expr_info_set_index_method_value, expr_info_set_index_trait_ptr_type, expr_info_set_lowered_to, some_resolution, purge_executed_clone_metadata, mark_fnonce_post_call_release, expr_info_converted_runtime_type, expr_info_set_converted_runtime_type, is_reference_self_place, note_self_lend_operand, note_self_lend_forced, path_collection_new } :: import("../../expr-info.yo");
+{ ExprInfo, is_thread_local, is_mut_global, new_expr_info, expr_info_closure_function_value, expr_info_table_get, expr_info_table_set, record_method_callee_type, lookup_method_callee_type, record_generic_callee_type, record_method_callee_value, lookup_method_callee_value, record_io_builtin_call, record_lowering, lookup_lowering, bound_call_subject, record_fid_rtcall, active_where_trait_ids, lookup_trait_ctor_fid, record_fid_spec, lookup_struct_ctor_fid, struct_effective_ctor_fid, struct_fully_concrete_instance, adopt_receiver_struct_instance, mark_node_preevaluated, unmark_node_preevaluated, note_mut_lend_value, expr_info_adopt_env, expr_info_capture_type, expr_info_comptime_ref, expr_info_index_method_type, expr_info_index_method_value, expr_info_set_comptime_ref, expr_info_set_index_method_type, expr_info_set_index_method_value, expr_info_set_index_trait_ptr_type, expr_info_set_lowered_to, some_resolution, purge_executed_clone_metadata, mark_fnonce_post_call_release, expr_info_converted_runtime_type, expr_info_set_converted_runtime_type, is_reference_self_place, note_self_lend_operand, note_self_lend_forced, note_reference_slot_lend, path_collection_new } :: import("../../expr-info.yo");
 {
   Variable,
   Environment,
@@ -10600,6 +10600,39 @@ _evaluate_funcval_runtime_call :: (
           .None => ()
         );
       });
+      // A `&str` value lent to a `v : &T` slot bound `T := str`
+      // (`_funcval_infer_forall_ty`): the parameter lends that `str`, so the
+      // specialization takes the pair itself, not a pointer to it.
+      if(!sra_is_ct && is_str_reference_type(&arg_ty_spec), {
+        match(
+          &spec_ct,
+          Rc(.Func({ param_types : srs_pts })) => match(
+            srs_pts.get(sra_i),
+            .Some(srs_slot) => if(t_slot_is_borrow(&srs_slot), {
+              match(
+                t_slot_pointee(&srs_slot),
+                Rc(.SomeT({ name : srs_n })) => {
+                  (srs_k : usize) = usize(0);
+                  while(srs_k < fa_bound_names.len(), srs_k = (srs_k + usize(1)), {
+                    if(fa_bound_names(srs_k) == srs_n.*, {
+                      match(
+                        fa_bound_types.get(srs_k),
+                        .Some(srs_t) => if(is_unsized_str_type(srs_t), {
+                          arg_ty_spec = Rc.clone(srs_t.*);
+                        }),
+                        .None => ()
+                      );
+                    });
+                  });
+                },
+                _ => ()
+              );
+            }),
+            .None => ()
+          ),
+          _ => ()
+        );
+      });
       spec_reg_args.push(
         ArgEntry(value : ainfo.value(), parameter_type : Rc.clone(ainfo.ty()), arg_type : arg_ty_spec)
       );
@@ -16112,6 +16145,12 @@ Fix: wrap the call:
             && match(slot_pointee_at(&resolved_param_types, ai), .Some(br_pt) => (is_some_type(&br_pt) && extract_fn_trait_from_type(&br_pt).is_none()), .None => false), {
               binder_read_mark(&arg_expr_eff);
             });
+            // A slot over a reference (`&(&Foo)`) takes a place that holds
+            // one, as in `check_if_function_parameter_matches_argument`.
+            note_reference_slot_lend(
+              ast_expr_id(&arg_expr_eff),
+              !match(fv_param_ct.get(ai).copied(), .Some(c) => c, .None => false) && !match(fv_param_is_owning.get(ai), .Some(o) => o, .None => true) && match(slot_pointee_at(&resolved_param_types, ai), .Some(rs_pt) => t_slot_is_borrow(&rs_pt), .None => false)
+            );
             evaled_arg0 := if(
               fv_takes_origin,
               try(evaluate_origin_argument(&arg_expr_eff, &arg_eval_env, ctx)),
@@ -17945,6 +17984,12 @@ Fix: wrap the call:
           // The receiver was evaluated when the DOT callee was resolved; as
           // `self` it must not be evaluated again (the exponential chain cost).
           recv_node_id := ast_expr_id(&method_info.receiver_expr);
+          // The call rules of erased code, as for a callee named directly.
+          match(
+            &method_info.method_val_opt,
+            .Some(Rc(.FuncVal(m_fv, _))) => try(check_spec_context_call(&m_fv.*.*.func_id, ast_expr_id(&m_fv.*.*.body), expr, ctx)),
+            _ => ()
+          );
           mark_node_preevaluated(recv_node_id);
           (uc_pi : usize) = usize(0);
           while(uc_pi < uc_inf.preevaluated.len(), uc_pi = (uc_pi + usize(1)), {

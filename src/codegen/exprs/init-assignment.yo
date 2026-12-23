@@ -8,7 +8,7 @@
 //! compile-time variables are skipped (declared elsewhere / no runtime form).
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_text, BK_COMPTIME, BK_BEGIN, BK_COND, BK_MATCH, BK_ARRAY_VAL, ast_expr_is_local_borrow_mode_call, ast_call_is_deref_read } :: import("../../expr.yo");
+{ AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_text, BK_COMPTIME, BK_BEGIN, BK_COND, BK_MATCH, BF_TRY, BK_ARRAY_VAL, ast_expr_is_local_borrow_mode_call, ast_call_is_deref_read } :: import("../../expr.yo");
 { RuntimeDestructuring, expr_info_converted_runtime_type, expr_info_runtime_destructurings, expr_info_lowered_to, scope_variables, lookup_local_borrow_step_pin, is_chain_ref_binding, is_repoint_value_source, is_reference_read_init } :: import("../../expr-info.yo");
 { Variable, Environment, variable_value_type } :: import("../../env.yo");
 { is_array_type, is_unit_type, is_struct_type, is_reference_struct_type, is_tuple_type, is_newtype_type, is_pointer_type } :: import("../../types/guards.yo");
@@ -234,6 +234,13 @@ _sm_local_slot :: (fn(v : &Variable, context : &FunctionGenerationContext) -> Op
     .None => Option(String).None
   )
 );
+/// `e` is a chain (a block, a `cond`, a `match`, or the `match` a `try` lowers
+/// to) typed as a reference: its C value is a pointer.
+_is_reference_chain :: (
+  fn(e : &AstExpr, context : &FunctionGenerationContext, ensures(!r || !ast_expr_is_atom(e))) -> (r : bool)
+)(
+  (ast_expr_is_fn_call_of(e, BK_BEGIN, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_COND, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_MATCH, Option(usize).None) || ast_expr_is_fn_call_of(e, BF_TRY, Option(usize).Some(usize(1)))) && match(context.base.get_expr_info(e), .Some(i) => t_slot_is_borrow(&i.ty()), .None => false)
+);
 /// `bind_env` is the binding node's recorded env. `rhs_is_address`: the
 /// value is the place's address already (a projection's result bound as a
 /// reference by the run-time `ensures` check, `_bind_contract_exit_reference`).
@@ -324,7 +331,7 @@ _generate_inout_local_binding :: (
   });
   // Address the place: fold a `(*x)` pass-through, otherwise `(&(code))`. A
   // reference-typed chain (R-TAIL) is already the pointer.
-  rhs_chain_ptr := ((ast_expr_is_fn_call_of(rhs, BK_BEGIN, Option(usize).None) || ast_expr_is_fn_call_of(rhs, BK_COND, Option(usize).None) || ast_expr_is_fn_call_of(rhs, BK_MATCH, Option(usize).None)) && match(context.base.get_expr_info(rhs), .Some(rci) => t_slot_is_borrow(&rci.ty()), .None => false));
+  rhs_chain_ptr := _is_reference_chain(rhs, context);
   (mut(addr) : String) = String.new();
   if(rhs_chain_ptr || rhs_is_address, {
     // The chain's temp is `const T*` for a `&` result; the binding's own
@@ -496,7 +503,7 @@ generate_initialization_assignment :: (fn(expr : &AstExpr, indent : &String, con
   // reference-typed initializer that copies a reference value (`t := a.*` on
   // `a : &mut &i32`) is a plain `T* t = …` value binding.
   chain_bound := (ast_expr_is_atom(&lhs) && is_chain_ref_binding(ast_expr_token(&lhs)));
-  rhs_is_ref_chain := (chain_bound && ((ast_expr_is_fn_call_of(&rhs, BK_BEGIN, Option(usize).None) || ast_expr_is_fn_call_of(&rhs, BK_COND, Option(usize).None) || ast_expr_is_fn_call_of(&rhs, BK_MATCH, Option(usize).None)) && match(context.base.get_expr_info(&rhs), .Some(rci) => t_slot_is_borrow(&rci.ty()), .None => false)));
+  rhs_is_ref_chain := (chain_bound && _is_reference_chain(&rhs, context));
   // `r := k` with `k` a reference binding read as the reference (VERDICTS-45 §11): `k`'s own pointer.
   rhs_is_ref_atom := (chain_bound && (ast_expr_is_atom(&rhs) && match(context.base.get_expr_info(&rhs), .Some(rai) => t_slot_is_borrow(&rai.ty()), .None => false)));
   // The run-time `ensures` check's binding of a projection's result, bound

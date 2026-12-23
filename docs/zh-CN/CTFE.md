@@ -179,6 +179,15 @@ comptime_assert(VERSION == "0.4.1\n"); // 在编译期检查
 
 二进制内容也没有问题：该值是字节串，含引号、换行或非 UTF-8 字节的文件都会原样保留。
 
+行尾也不例外，在所有操作系统上都是如此。文本文件中的行尾由检出时写出，而 Git 在
+Windows 上可能写出 CR LF，因此嵌入文本的项目应在 `.gitattributes` 中固定行尾：
+
+```text
+* text=auto eol=lf
+```
+
+`.yo` 文件中的模板无需如此处理：源代码文本中的 CR LF 就是一个 LF。
+
 ### 编译期解析数据：`comptime_json_parse` / `comptime_toml_parse`
 
 两者都接受一个编译期字符串，返回 `ComptimeValue`——一棵由编译期标量和

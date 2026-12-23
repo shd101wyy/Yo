@@ -3,3 +3,12 @@
 # id	yo	rustc	kind	reason
 corpus-swap-different-origins	REJECT	ACCEPT	design	declared origins are rigid: `(mut(ra) : &(i32, x))` and `(mut(rb) : &(i32, y))` name two origins and `swap` needs one (E0923); rustc unifies both references to one region that both `x` and `y` outlive
 unsound-p9-two-phase-holder-argument-pos	ACCEPT	REJECT	design	decision 28's two-phase extension (P9) applies to every `&mut` argument: the loan `h` ends at its last use, the second argument's `*h.r`, before the call activates `&mut xs`; rustc grants two-phase borrows only to autoref receivers, so an explicit `&mut xs` argument conflicts with the earlier read
+corpus-arm-write-before-arm-use	REJECT	ACCEPT	parity	liveness is an interval of the text, not of the paths: `r` is read in the second arm, so it counts as live in the first, which writes `x`; the same program with the arms swapped is accepted
+corpus-repoint-ends-the-first-loan	REJECT	ACCEPT	parity	no kill: `r = &b` leaves `r` with the place it was declared with, so `a` stays borrowed; rustc ends that loan at the assignment
+corpus-holder-overwrite-ends-its-initial-loan	REJECT	ACCEPT	parity	no kill of a loan an initializer made: `h = .Some(&b)` ends only the loans assignments gave `h`
+corpus-repoint-call-mut-self-derived	REJECT	ACCEPT	parity	P1b-2, not designed: `cur = step(cur)` re-points `cur` to a place a call derived from `cur` itself
+unsound-polonius-case-3	ACCEPT	REJECT	polonius	NLL problem case #3: the `&mut` is returned on one path only, and the push runs on the other; NLL holds a returned loan on every path (E0499)
+unsound-polonius-case-3-match	ACCEPT	REJECT	polonius	NLL problem case #3 as a `match`: the loan is one arm's value and the list grows in the other arm (E0499)
+unsound-polonius-reborrow-one-arm	ACCEPT	REJECT	polonius	the reborrow `b` of `a` is returned in one arm and `a` in the other; NLL holds the reborrow in both (E0499)
+unsound-polonius-copy-before-second-loan	ACCEPT	REJECT	polonius	`q := p` takes the loans `p` has at that point; NLL gives a variable one region for the whole body, so `q` also holds the loan of `y` that `p` takes later (E0506)
+unsound-polonius-list-cursor-recursive	ACCEPT	REJECT	polonius	the loan of `n.next` is returned in one arm and `n` in the other; NLL holds it in both (E0505)

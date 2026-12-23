@@ -196,6 +196,8 @@ pragma(Pragma.AllowUnsafe);
   is_reference_self_place,
   self_lend_operand_mode,
   note_self_lend_forced,
+  note_reference_slot_lend,
+  is_reference_slot_lend,
   mark_node_preevaluated,
   unmark_node_preevaluated,
   node_is_preevaluated,
@@ -2164,14 +2166,23 @@ check_if_function_parameter_matches_argument :: (
   // A `&A` / `&mut A` slot whose `A` is a reference (`& &T`, §7 P3,
   // plans/backlog/BORROW_CHECKER_COMPLETENESS.md) takes a PLACE of type `A`:
   // `&r` (r's own storage) or a `&&T` binding passed on. `A` is a reference
-  // type, but no reference VALUE is expected here, so neither the read rule
-  // (which an expected reference type selects) nor a T9 lend applies.
-  slot_of_reference := (!is_ct_only && !param_is_owning && t_slot_is_borrow(&cond(is_some_type(&resolved_pt) => get_value_of_some_type_from_env(&callee_env_r, &resolved_pt), true => Rc.clone(resolved_pt))));
-  if(skip_expected_type || slot_of_reference, {
-    ctx.expected_type = Option(ExpectedTypeCtx).None;
-  }, {
-    ctx.expected_type = .Some(ExpectedTypeCtx(ty : Rc.clone(resolved_pt), env : Rc.clone(callee_env_r)));
-  });
+  // type, but no reference VALUE is expected of a name or a field access, so
+  // neither the read rule (which an expected reference type selects) nor a T9
+  // lend applies. A receiver keeps its own type too: a dispatch tries every
+  // candidate, and `match(d, …).to_string()` tried against an `impl` of `&T`
+  // would leave the loans of a second evaluation behind. Any other operand is
+  // evaluated for an `A`: a call is the reference it returns
+  // (`h.tk(&mkf(&a))`), unless the place it names has type `A` already
+  // (`note_reference_slot_lend`).
+  solved_pt := cond(is_some_type(&resolved_pt) => get_value_of_some_type_from_env(&callee_env_r, &resolved_pt), true => Rc.clone(resolved_pt));
+  slot_of_reference := (!is_ct_only && !param_is_owning && t_slot_is_borrow(&solved_pt));
+  keeps_own_type := ((param_label.* == "self") || ast_expr_is_atom(&actual_arg) || ast_expr_is_fn_call_of(&actual_arg, BF_DOT, Option(usize).Some(usize(2))));
+  note_reference_slot_lend(ast_expr_id(&actual_arg), slot_of_reference && !keeps_own_type);
+  ctx.expected_type = cond(
+    (skip_expected_type || (slot_of_reference && keeps_own_type)) => Option(ExpectedTypeCtx).None,
+    slot_of_reference => Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : solved_pt, env : Rc.clone(callee_env_r))),
+    true => Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : Rc.clone(resolved_pt), env : Rc.clone(callee_env_r)))
+  );
   if(!param_is_owning && !param_is_ref, {
     note_borrowing_argument(&actual_arg);
   });
@@ -10134,8 +10145,12 @@ try_to_call_function_with_arguments :: (
             // returns (the read rule, decision 43 step 2 N1e-2b): its
             // pointee return type is synthesized against the expected
             // reference's pointee (`.Some(xs.index(i))` into
-            // `Option(&(T, p))`).
-            st10_expected := if(fn_result_is_ref(&func_type.*) && t_slot_is_borrow(&et.ty), t_slot_pointee(&et.ty), Rc.clone(et.ty));
+            // `Option(&(T, p))`). At a slot over a reference the call may name
+            // a place of the slot's own pointee type (`&xs.index(i)` over an
+            // `ArrayList(&Foo)` at `&(&Foo)`), which is lent as it is
+            // (`note_reference_slot_lend`).
+            st10_lends_place := (is_reference_slot_lend(ast_expr_id(expr)) && are_types_compatible(&get_value_of_some_type_from_env(&callee_env_m, &return_type), &et.ty));
+            st10_expected := if(fn_result_is_ref(&func_type.*) && t_slot_is_borrow(&et.ty) && !st10_lends_place, t_slot_pointee(&et.ty), Rc.clone(et.ty));
             synth_ret := cond(
               st10_skip => Option(SynthesizeResult).None,
               true => Option(SynthesizeResult).Some(
