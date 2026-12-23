@@ -94,8 +94,16 @@ READ of size 8
 
 ## Root cause
 
-Not traced to a line. What the programs show: at a slot `x : &(T, p)` with `T = &Foo`, `&r` borrows `r`'s own storage, and its origin is taken from what `r` points to. For a temporary there is a second exemption: `is_temporary_operand` (`src/evaluator/utils.yo`) answers false for a call whose type is a reference, "a reference passed on is its own origin". That is right at a `&U` slot, where the reference itself is passed, and wrong at a `&&U` slot, where its storage is lent.
+Three places dropped the lent slot from the origin (`src/evaluator/utils.yo`):
+
+- **The `=` join.** `_origin_ground_root` replaced a root that is a reference binding by what the binding borrows. For a `&&U` the binding's own slot is what the value points into, so `o = .Some(&rb)` lost it.
+- **A generic slot.** `wrap(&r)` with `x : &(T, p)` at `T = &Foo`: `projection_call_root_args` strips the lend marker, so the call's origin could not tell `wrap(&r)` from `wrap(r)` and took what `r` holds.
+- **A temporary.** `is_temporary_operand` answers false for a call typed as a reference, which is right only where the reference itself is passed on.
+
+A future that borrows a lent slot (`af(&f, io)`) lost it in the same way, in `_future_value_roots_into`.
 
 ## Fix
 
-Open; the rule is being decided with VERDICTS-122's follow-up (receivers typed by a type parameter), which makes `&&U` borrows common. Tests: every program above in `tests/origins/unsound/` with its expected code, and positive controls that use the holder inside the scope of what it borrows.
+VERDICTS-127 rule O. An origin entry says when it is a binding's own slot (`LocalBorrowPlace.own_storage`), a call's root argument says when it is lent as storage (`ProjectionRootArg.lends_slot`: the parameter's reference is one deeper than the operand's type), and a lend of a slot that holds a reference contributes the slot, or the statement's temporary, beside what the slot holds (`_slot_lend_into`). No join, return, scope check or static check reads an own-slot entry as the binding's referent. A result that names only the inner reference (`-> &(Foo, q)`, `-> T`) holds only that.
+
+Tests: `tests/origins/unsound/ref-place-*.yo`, every program above and the forms found on the way (a field, an element, a tuple, a box payload, a `cond` arm, a `match` and a `for` binding, a parameter's slot, a future), each with its code, and positive twins.
