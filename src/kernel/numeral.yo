@@ -1,0 +1,139 @@
+//! What the proof kernel computes with natural literals in one step, and how
+//! large a numeral it computes with.
+//!
+//! There are two limits. Lean's kernel refuses a numeral of more than 128 MB
+//! and a power or a left shift by 2^32 or more, so such a term is refused here
+//! too. Ours is lower, because `BigNat` is schoolbook; a computation between
+//! the two is not judged.
+{ BigNat } :: import("std/big-nat");
+{ KernelError } :: import("./error.yo");
+/// The operations. `native.yo` says which constant is which.
+OP_ADD :: u32(0);
+OP_SUB :: u32(1);
+OP_MUL :: u32(2);
+OP_POW :: u32(3);
+OP_DIV :: u32(4);
+OP_MOD :: u32(5);
+OP_GCD :: u32(6);
+OP_LAND :: u32(7);
+OP_LOR :: u32(8);
+OP_XOR :: u32(9);
+OP_SHL :: u32(10);
+OP_SHR :: u32(11);
+OP_BEQ :: u32(12); // these two answer with a `Bool`
+OP_BLE :: u32(13);
+/// The largest numeral Lean's kernel computes with, in bytes.
+_LEAN_BYTES :: usize(134217728);
+/// The largest numeral this kernel computes with, in bits.
+_MAX_BITS :: usize(67108864);
+/// The most digit products one operation may take.
+_MAX_WORK :: u64(4294967296);
+/// The size Lean counts for a numeral of `bits` bits: whole 64-bit words.
+_bytes :: (fn(bits : usize, ensures(r >= usize(8))) -> (r : usize))(
+  if(bits == usize(0), usize(8), (((bits - usize(1)) / usize(64)) * usize(8)) + usize(8))
+);
+/// Checks a numeral of `bits` bits against both limits.
+fits :: (fn(bits : usize, ensures(r.is_err() || (bits <= _MAX_BITS))) -> (r : Result(unit, KernelError)))(
+  cond(
+    (_bytes(bits) > _LEAN_BYTES) => .Err(.NumeralRefused),
+    (bits > _MAX_BITS) => .Err(.NumeralTooLarge),
+    true => .Ok(())
+  )
+);
+/// Checks that a schoolbook product of numerals of `a` and `b` bits is
+/// affordable.
+_affordable :: (fn(a : usize, b : usize, ensures(r.is_ok() || ((a + b) > usize(0)))) -> (r : Result(unit, KernelError)))(
+  if(((u64(a / usize(32)) + u64(1)) * (u64(b / usize(32)) + u64(1))) <= _MAX_WORK, .Ok(()), .Err(.NumeralTooLarge))
+);
+/// `b` as a count, which Lean's kernel takes only below 2^32.
+_count :: (fn(b : &BigNat, ensures(r.is_err() || (b.bits() <= usize(32)))) -> (r : Result(u32, KernelError)))(
+  match(b.clone().try_into(u32), .Ok(k) => .Ok(k), .Err(_) => .Err(.NumeralRefused))
+);
+_pow :: (fn(a : &BigNat, b : &BigNat, ensures(r.is_err() || (b.bits() <= usize(32)))) -> (r : Result(BigNat, KernelError)))({
+  k := try(_count(b));
+  n := a.bits();
+  if((n <= usize(1)) || (k == u32(0)), {
+    return(.Ok(a.pow(k)));
+  });
+  if(_bytes(n) > (_LEAN_BYTES / usize(k)), {
+    return(.Err(.NumeralRefused));
+  });
+  try(fits(n * usize(k)));
+  if(a.* == BigNat.from(u32(2)), {
+    return(.Ok(BigNat.one().shl(k)));
+  });
+  try(_affordable(n * usize(k), n * usize(k)));
+  .Ok(a.pow(k))
+});
+_shl :: (fn(a : &BigNat, b : &BigNat, ensures(r.is_err() || a.is_zero() || (b.bits() <= usize(32)))) -> (r : Result(BigNat, KernelError)))({
+  if(a.is_zero(), {
+    return(.Ok(BigNat.zero()));
+  });
+  k := try(_count(b));
+  if((_bytes(a.bits()) + (usize(k) / usize(8)) + usize(1)) > _LEAN_BYTES, {
+    return(.Err(.NumeralRefused));
+  });
+  try(fits(a.bits() + usize(k)));
+  .Ok(a.shl(k))
+});
+/// The answer of an operation: a number or a truth value.
+Answer :: enum(Num(value : BigNat), Truth(value : bool));
+/// `a op b`, with Lean's conventions: subtraction stops at zero, `a / 0` is 0
+/// and `a % 0` is `a`.
+compute :: (fn(op : u32, a : &BigNat, b : &BigNat, requires(op <= OP_BLE), ensures(match(&r, .Ok(.Truth(_)) => (op >= OP_BEQ), .Ok(.Num(_)) => (op < OP_BEQ), .Err(_) => true))) -> (r : Result(Answer, KernelError)))({
+  n := cond(
+    (op == OP_ADD) => a.add(b),
+    (op == OP_SUB) => a.saturating_sub(b),
+    (op == OP_MUL) => {
+      // The product of two numerals within the limits has at most this size.
+      try(fits((a.bits() + b.bits()).max(usize(1)) - usize(1)));
+      try(_affordable(a.bits(), b.bits()));
+      a.mul(b)
+    },
+    (op == OP_POW) => try(_pow(a, b)),
+    (op == OP_DIV) => {
+      try(_affordable(a.bits(), b.bits()));
+      if(b.is_zero(), BigNat.zero(), a.div(b))
+    },
+    (op == OP_MOD) => {
+      try(_affordable(a.bits(), b.bits()));
+      if(b.is_zero(), a.clone(), a.rem(b))
+    },
+    (op == OP_GCD) => {
+      try(_affordable(a.bits(), b.bits()));
+      a.gcd(b)
+    },
+    (op == OP_LAND) => a.and(b),
+    (op == OP_LOR) => a.or(b),
+    (op == OP_XOR) => a.xor(b),
+    (op == OP_SHL) => try(_shl(a, b)),
+    (op == OP_SHR) => match(b.clone().try_into(u32), .Ok(k) => a.shr(k), .Err(_) => BigNat.zero()),
+    (op == OP_BEQ) => {
+      return(.Ok(.Truth(a.* == b.*)));
+    },
+    true => {
+      return(.Ok(.Truth(a.* <= b.*)));
+    }
+  );
+  try(fits(n.bits()));
+  .Ok(.Num(n))
+});
+export(
+  OP_ADD,
+  OP_SUB,
+  OP_MUL,
+  OP_POW,
+  OP_DIV,
+  OP_MOD,
+  OP_GCD,
+  OP_LAND,
+  OP_LOR,
+  OP_XOR,
+  OP_SHL,
+  OP_SHR,
+  OP_BEQ,
+  OP_BLE,
+  Answer,
+  fits,
+  compute
+);

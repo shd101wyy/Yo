@@ -72,7 +72,11 @@ pragma(Pragma.AllowUnsafe);
   profile_fn_at_collect,
   profile_fn_std
 } :: import("./utils.yo");
-{ Command, ExitStatus, Stdio } :: import("std/process/command");
+{ Command, ExitStatus, Output, Stdio } :: import("std/process/command");
+{ kill } :: import("std/sys/process");
+{ on_signal, off_signal, SignalHandler } :: import("std/sys/signal");
+{ IoError } :: import("std/sys/errors");
+{ close_sync } :: import("std/sys/file");
 { platform, Platform, id : process_id } :: import("std/process");
 { exit } :: import("std/libc/stdlib");
 { environ, execve } :: import("std/libc/unistd");
@@ -86,7 +90,7 @@ pragma(Pragma.AllowUnsafe);
 { parse, Parser, generate_expr_from_code } :: import("./parser.yo");
 { set_test_harness_module, is_std_module_path } :: import("./evaluator/memory-safety.yo");
 { is_fn_unemittable } :: import("./function-value.yo");
-{ tokenize } :: import("./lexer.yo");
+{ source_text, tokenize } :: import("./lexer.yo");
 { InitOptions, init_project, install_agent_files } :: import("./init.yo");
 {
   get_global_cache_dir,
@@ -103,6 +107,7 @@ pragma(Pragma.AllowUnsafe);
 { stable_occurrence_reset, emission_occurrence_reset, set_owner_logs_enabled, set_codegen_tables_enabled, set_match_arms_table_enabled, canonical_module_path } :: import("./utils.yo");
 { MANIFEST_FILENAME, find_manifest, load_manifest, read_file_sync } :: import("./manifest.yo");
 { DocCommandOptions, run_doc } :: import("./doc-command.yo");
+{ run_kernel } :: import("./kernel-command.yo");
 { run_context } :: import("./context-command.yo");
 { context_lock, context_unlock, context_tree_key } :: import("./doc/context-index.yo");
 { set_cli_lang_override, cli_lang, tr } :: import("./cli-lang.yo");
@@ -504,7 +509,7 @@ collect_module_deps :: (
   );
   // Read and parse the imported module
   src_bytes := try(io.await(read(Path.new(abs_path.as_str()), io)));
-  src := String.from_bytes(src_bytes);
+  src := source_text(src_bytes);
   mod_exprs := try(parse(&src, mod_base_dir.clone()));
   // Recursively collect dependencies of this module first (post-order DFS)
   nm := mod_exprs.len();
@@ -660,7 +665,7 @@ _index_std_dir :: (
     if(spec == "std/prelude", {
       continue;
     });
-    text := String.from_bytes(try(read_file_sync(full.clone())));
+    text := source_text(try(read_file_sync(full.clone())));
     lines := text.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
     (buf : String) = String.new();
     (collecting : bool) = false;
@@ -1015,7 +1020,7 @@ _apply_fixes_to_file :: (
   if(fixes.len() == usize(0), {
     return(.Ok(usize(0)));
   });
-  src := String.from_bytes(try(io.await(read(Path.new(path.as_str()), io))));
+  src := source_text(try(io.await(read(Path.new(path.as_str()), io))));
   lines := src.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
   // Descending by (row, col): a later edit on the same line must be applied
   // before an earlier one, or its column would have shifted.
@@ -1069,7 +1074,7 @@ _run_fix_sink :: (fn(files : &ArrayList(String), dry_run : bool, io : Io) -> Res
   (fi : usize) = usize(0);
   while(fi < files.len(), fi = (fi + usize(1)), {
     file := files(fi).clone();
-    src := String.from_bytes(try(io.await(read(Path.new(file.as_str()), io))));
+    src := source_text(try(io.await(read(Path.new(file.as_str()), io))));
     all := match(
       tokenize(&src, &file),
       .Ok(v) => v,
@@ -1148,12 +1153,8 @@ _LcEdit :: struct(start : usize, end : usize, text : String);
 derive(_LcEdit, Clone);
 /// The token index of the `(` that opens the clause `name(...)` starting at
 /// token `i`, or `_GB_NONE` when token `i` does not start one.
-/// The contract is a `cond`, not a `||`/`&&`: a run-time `ensures` whose
-/// short circuit makes an owning temporary drops it twice in a stage 1
-/// emitted by the seed
-/// (issues/fixed/2026-12-21-a-run-time-ensures-drops-the-temporaries-of-a-short-circuit-right-operand-twice.md).
 _lc_clause_open :: (
-  fn(toks : &ArrayList(_GbTok), i : usize, name : &(str, static), ensures(cond((r == _GB_NONE) => true, (r == (i + usize(1))) => (toks(i).text == String.from(name)), true => false))) -> (r : usize)
+  fn(toks : &ArrayList(_GbTok), i : usize, name : &(str, static), ensures((r == _GB_NONE) || ((r == (i + usize(1))) && (toks(i).text == String.from(name))))) -> (r : usize)
 )(
   cond(
     (((i + usize(1)) < toks.len()) && (toks(i).kind == TokenKind.Identifier) && (toks(i).text == String.from(name)) && (toks(i + usize(1)).kind == TokenKind.LParen) && (toks(i + usize(1)).close != _GB_NONE)) => (i + usize(1)),
@@ -1354,7 +1355,7 @@ _run_fix_loop_clauses :: (fn(files : &ArrayList(String), dry_run : bool, io : Io
   (fi : usize) = usize(0);
   while(fi < files.len(), fi = (fi + usize(1)), {
     file := files(fi).clone();
-    src := String.from_bytes(try(io.await(read(Path.new(file.as_str()), io))));
+    src := source_text(try(io.await(read(Path.new(file.as_str()), io))));
     toks := match(
       _gb_lex(&src, &file),
       .Some(v) => v,
@@ -1955,7 +1956,7 @@ _run_module_names :: (
   while(fk < files.len(), fk = (fk + usize(1)), {
     file := files(fk).clone();
     fixes := ArrayList(_PendingFix).new();
-    src := String.from_bytes(try(io.await(read(Path.new(file.as_str()), io))));
+    src := source_text(try(io.await(read(Path.new(file.as_str()), io))));
     match(
       _parse_or_none(&src, &file),
       .None => {
@@ -2470,7 +2471,7 @@ run_fix :: (
           // the next one (two compound assignments, E0010), and `fmt` exits
           // the process on a file it cannot parse: the pass whose repair
           // makes the file parse formats it.
-          fixed_src := String.from_bytes(try(io.await(read(Path.new(file.as_str()), io))));
+          fixed_src := source_text(try(io.await(read(Path.new(file.as_str()), io))));
           if(_parse_or_none(&fixed_src, &file).is_some(), {
             fmt_argv := ArrayList(String).new();
             fmt_argv.push(String.from("yo"));
@@ -3177,10 +3178,6 @@ _CC_LTO_FAMILY_CLANG :: u8(2);
 /// (chunk-lto-arg.test.yo) exercises it whole. Pure: the `cc --version`
 /// probe for `--cc cc` runs at the call site and arrives as `probed_family`
 /// (meaningful only when `cc` is "cc").
-/// The contract is a `cond`, not a `||`/`&&`: a run-time `ensures` whose
-/// short circuit makes an owning temporary drops it twice in a stage 1
-/// emitted by the seed
-/// (issues/fixed/2026-12-21-a-run-time-ensures-drops-the-temporaries-of-a-short-circuit-right-operand-twice.md).
 _chunk_lto_arg :: (
   fn(
     cc : &String,
@@ -3189,7 +3186,7 @@ _chunk_lto_arg :: (
     emit_chunks : usize,
     chunk_no_lto : bool,
     target : &TargetInfo,
-    ensures(cond((r == String.from("-flto")) => true, (r == String.from("-flto=thin")) => true, true => (r == String.from(""))))
+    ensures((r == String.from("-flto")) || (r == String.from("-flto=thin")) || (r == String.from("")))
   ) -> (r : String)
 )({
   chunk_lto_wanted := ((optimize.* != "") && (optimize.* != "0"));
@@ -5141,7 +5138,7 @@ run_compile :: (
         true => String.new()
       )
     );
-    src := String.from_bytes(src_bytes);
+    src := source_text(src_bytes);
     // A batch's whole file is a test file, whatever its name (the class-1
     // exemption); any other compile clears the mark an in-process runner left.
     set_test_harness_module(&match(&test_harness, .Some(_) => input_path.clone(), .None => String.new()));
@@ -6046,7 +6043,7 @@ _collect_test_files :: (
 /// the parse behind it is what decides, so a `test(` inside a multi-line
 /// string literal cannot turn a fixture into a test file.
 _module_has_inline_tests :: (fn(path : &String, io : Io) -> Result(bool, AnyError))({
-  src := String.from_bytes(try(io.await(read(Path.new(path.as_str()), io))));
+  src := source_text(try(io.await(read(Path.new(path.as_str()), io))));
   if(!(src.starts_with(String.from("test(")) || src.contains(String.from("\ntest("))), {
     return(.Ok(false));
   });
@@ -6244,7 +6241,6 @@ code_spill_path_for :: (fn(output : &String) -> String)(
 /// (POSIX) or `EINVAL` (Windows, `OpenProcess` on an unused pid). Any other
 /// answer, including `EPERM` for another user's process, counts as alive.
 _process_is_gone :: (fn(p : i32) -> bool)({
-  { kill } :: import("std/sys/process");
   { ESRCH, EINVAL } :: import("std/libc/errno");
   probe := kill(p, i32(0));
   (probe == (i32(0) - i32(ESRCH))) || (probe == (i32(0) - i32(EINVAL)))
@@ -6588,7 +6584,7 @@ _test_fork_posix :: (fn() -> i32)({
 /// the runner reports the file as ending without a verdict.
 _test_fork_redirect :: (fn(base : &String) -> unit)({
   { dup2, _exit } :: import("std/libc/unistd");
-  { open_sync, close_sync } :: import("std/sys/file");
+  { open_sync } :: import("std/sys/file");
   { O_WRONLY, O_CREAT, O_TRUNC, DEFAULT_FILE_MODE } :: import("std/sys/constants");
   out_c := `${base}.out`.to_cstr();
   err_c := `${base}.err`.to_cstr();
@@ -6607,7 +6603,7 @@ _test_fork_redirect :: (fn(base : &String) -> unit)({
 /// runner.
 _test_fork_finish :: (fn(base : &String, v : _TestForkVerdict) -> unit)({
   { _exit } :: import("std/libc/unistd");
-  { open_sync, close_sync, write_sync } :: import("std/sys/file");
+  { open_sync, write_sync } :: import("std/sys/file");
   { O_WRONLY, O_CREAT, O_TRUNC, DEFAULT_FILE_MODE } :: import("std/sys/constants");
   text := `${v.passed.to_string()} ${v.failed.to_string()} ${if(v.bailed, String.from("1"), String.from("0"))}\n`;
   res_c := `${base}.res`.to_cstr();
@@ -6745,6 +6741,477 @@ _test_fork_settle :: (fn(pool : &mut _TestForkPool, max_running : usize, bail : 
     _test_fork_replay_ready(pool, bail);
   });
 });
+// `yo test --timeout`: the limit on ONE test's run. Each test is its own
+// process (the batch binary with `YO_TEST_INDEX`, or `wasmtime`/`node` running
+// it), so the clock starts when that process does and never covers the batch
+// compile, which `--compile-timeout-ms` bounds. A process over the limit is
+// stopped together with everything it started: a process group on Linux and
+// macOS, a job object on Windows.
+/// The default limit, in seconds. `--timeout 0` removes it.
+TEST_DEFAULT_TIMEOUT_S :: u64(60);
+/// Between SIGTERM and SIGKILL at the limit. A `yo test` running inside the
+/// stopped test forwards the SIGTERM to its own test's group in this window.
+_TEST_KILL_GRACE_MS :: i64(2000);
+/// The same window when the runner itself was signalled: shorter than the one
+/// above, so a nested runner finishes before an outer one gives up on it.
+_TEST_SIGNAL_GRACE_MS :: i64(500);
+/// How long the runner still reads output after SIGKILL: a process that left
+/// the group (`setsid`) can hold the pipe open for ever.
+_TEST_DRAIN_MS :: i64(2000);
+/// One test process's end: its output and status, whether it was stopped at
+/// the limit, and whether it had itself exited by then (so what outlived the
+/// limit was a process it started that still held its output).
+_TestRun :: struct(out : Output, timed_out : bool, exited : bool);
+/// The signal the runner received while a test was running, or 0.
+(mut(g_test_signal) : i32) = i32(0);
+/// `struct pollfd`, field for field.
+_TestPollFd :: struct(fd : i32, events : i16, revents : i16);
+derive(_TestPollFd, Copy, Clone);
+/// The message of a test stopped at the limit: it names the test, its file and
+/// the limit, and says how to raise it.
+_test_timeout_message :: (
+  fn(name : &String, file : &String, limit_s : u64, exited : bool, ensures(r.len() > usize(0))) -> (r : String)
+)({
+  what := if(
+    exited,
+    String.from("had ended, but a process it started still held its output open"),
+    String.from("was still running")
+  );
+  `Test timed out after ${limit_s.to_string()} s: "${name}" in ${file} ${what}. Raise the limit with --timeout <seconds> (0 = no limit).`
+});
+// Signal handlers: they only store the number; the wait loop acts on it.
+_on_test_sighup :: (fn(data : *u8) -> unit)({
+  g_test_signal = i32(1);
+});
+_on_test_sigint :: (fn(data : *u8) -> unit)({
+  g_test_signal = i32(2);
+});
+_on_test_sigquit :: (fn(data : *u8) -> unit)({
+  g_test_signal = i32(3);
+});
+_on_test_sigterm :: (fn(data : *u8) -> unit)({
+  g_test_signal = i32(15);
+});
+/// Catch `signum` while a test runs, unless the runner ignores it (`nohup`, a
+/// background job), which stays ignored. Returns whether it is now caught.
+/// The test's process group is not the terminal's foreground group, so without
+/// this a Ctrl-C would end the runner and leave the test running.
+_test_catch_signal :: (fn(signum : i32, handler : SignalHandler, ensures((signum > i32(0)) || !r)) -> (r : bool))({
+  { signal, SIG_IGN } :: c_include(
+    "<signal.h>",
+    signal : (fn(sig : int, disposition : ?*void) -> ?*void),
+    SIG_IGN : ?*void
+  );
+  if(signum <= i32(0), {
+    return(false);
+  });
+  previous := unsafe(signal(int(signum), SIG_IGN));
+  ignored := SIG_IGN;
+  if(unsafe.cast(&previous, usize) == unsafe.cast(&ignored, usize), {
+    return(false);
+  });
+  on_signal(signum, handler) == i32(0)
+});
+/// The POSIX test run: `posix_spawnp` into a new process group with both
+/// output streams piped, then a `poll` loop with a deadline. The environment
+/// and the working directory are the runner's own.
+_run_test_posix :: (
+  fn(
+    program : &String,
+    args : &ArrayList(String),
+    limit_ms : i64,
+    ensures(cond((limit_ms <= i64(0)) => r.is_err(), true => true))
+  ) -> (r : Result(_TestRun, IoError))
+)({
+  {
+    posix_spawnp,
+    posix_spawn_file_actions_init,
+    posix_spawn_file_actions_destroy,
+    posix_spawn_file_actions_adddup2,
+    posix_spawn_file_actions_addopen,
+    posix_spawnattr_init,
+    posix_spawnattr_destroy,
+    posix_spawnattr_setflags,
+    posix_spawnattr_setpgroup,
+    POSIX_SPAWN_SETPGROUP
+  } :: c_include(
+    "<spawn.h>",
+    posix_spawnp : (fn(pid : *int, file : *char, actions : *void, attr : *void, argv : *void, envp : *void) -> int),
+    posix_spawn_file_actions_init : (fn(actions : *void) -> int),
+    posix_spawn_file_actions_destroy : (fn(actions : *void) -> int),
+    posix_spawn_file_actions_adddup2 : (fn(actions : *void, fd : int, new_fd : int) -> int),
+    posix_spawn_file_actions_addopen : (fn(actions : *void, fd : int, path : *char, flags : int, mode : int) -> int),
+    posix_spawnattr_init : (fn(attr : *void) -> int),
+    posix_spawnattr_destroy : (fn(attr : *void) -> int),
+    posix_spawnattr_setflags : (fn(attr : *void, flags : i16) -> int),
+    posix_spawnattr_setpgroup : (fn(attr : *void, pgroup : int) -> int),
+    POSIX_SPAWN_SETPGROUP : i16
+  );
+  { waitpid, WNOHANG } :: c_include(
+    "<sys/wait.h>",
+    waitpid : (fn(pid : int, status : *int, options : int) -> int),
+    WNOHANG : int
+  );
+  { poll } :: c_include("<poll.h>", poll : (fn(fds : *void, count : u32, timeout : int) -> int));
+  // `read` is `std/fs/file`'s in this file.
+  { read : c_read } :: c_include("<unistd.h>", read : (fn(fd : int, buf : *void, count : usize) -> isize));
+  { EINTR } :: import("std/libc/errno");
+  { pipe } :: import("std/sys/pipe");
+  { setfd, FD_CLOEXEC } :: import("std/sys/fcntl");
+  if(limit_ms <= i64(0), {
+    return(.Err(IoError.InvalidInput));
+  });
+  // Two pipes: [0] stdout's read end, [1] its write end, [2] and [3] stderr's.
+  mut(fds) := ArrayList(i32).new();
+  fds.resize_with_byte(usize(4), int(0));
+  out_rc := pipe(fds.ptr().unwrap());
+  if(out_rc < i32(0), {
+    return(.Err(IoError.from_errno(i32(0) - out_rc)));
+  });
+  err_rc := pipe(fds.ptr().unwrap().add(usize(2)));
+  if(err_rc < i32(0), {
+    close_sync(fds(usize(0)));
+    close_sync(fds(usize(1)));
+    return(.Err(IoError.from_errno(i32(0) - err_rc)));
+  });
+  (mut(fi) : usize) = usize(0);
+  while(fi < usize(4), {
+    _rc := setfd(fds(fi), i32(FD_CLOEXEC));
+    fi = (fi + usize(1));
+  });
+  // argv: program, args, NULL. `storage` owns the bytes the pointers name.
+  mut(storage) := ArrayList(ArrayList(u8)).new();
+  storage.push(program.to_cstr());
+  (mut(ai) : usize) = usize(0);
+  while(ai < args.len(), {
+    storage.push(args(ai).to_cstr());
+    ai = (ai + usize(1));
+  });
+  mut(argv) := ArrayList(?*u8).new();
+  (mut(si) : usize) = usize(0);
+  while(si < storage.len(), {
+    argv.push(storage(si).ptr());
+    si = (si + usize(1));
+  });
+  argv.push(Option(*u8).None);
+  // `posix_spawnattr_t` and `posix_spawn_file_actions_t` are opaque: 1 KiB
+  // each is more than any libc's (glibc: 336 and 80 bytes; macOS: a pointer).
+  mut(attr_words) := ArrayList(u64).new();
+  attr_words.resize_with_byte(usize(128), int(0));
+  mut(action_words) := ArrayList(u64).new();
+  action_words.resize_with_byte(usize(128), int(0));
+  attr := (*void)(attr_words.ptr().unwrap());
+  actions := (*void)(action_words.ptr().unwrap());
+  _a0 := unsafe(posix_spawnattr_init(attr));
+  _a1 := unsafe(posix_spawnattr_setflags(attr, POSIX_SPAWN_SETPGROUP));
+  _a2 := unsafe(posix_spawnattr_setpgroup(attr, int(0)));
+  _f0 := unsafe(posix_spawn_file_actions_init(actions));
+  // A background process group that reads the terminal is stopped (SIGTTIN):
+  // a test gets /dev/null there, and keeps a piped or redirected stdin.
+  dev_null := String.from("/dev/null").to_cstr();
+  if(is_terminal(&Stream.Stdin), {
+    _f1 := unsafe(posix_spawn_file_actions_addopen(actions, int(0), (*char)(dev_null.ptr().unwrap()), int(0), int(0)));
+  });
+  _f2 := unsafe(posix_spawn_file_actions_adddup2(actions, int(fds(usize(1))), int(1)));
+  _f3 := unsafe(posix_spawn_file_actions_adddup2(actions, int(fds(usize(3))), int(2)));
+  g_test_signal = i32(0);
+  caught_hup := _test_catch_signal(i32(1), _on_test_sighup);
+  caught_int := _test_catch_signal(i32(2), _on_test_sigint);
+  caught_quit := _test_catch_signal(i32(3), _on_test_sigquit);
+  caught_term := _test_catch_signal(i32(15), _on_test_sigterm);
+  unsafe(fflush(.Some(stdout)));
+  (mut(pid) : int) = int(0);
+  spawn_rc := unsafe(
+    posix_spawnp(
+      addr_of(pid),
+      (*char)(storage(usize(0)).ptr().unwrap()),
+      actions,
+      attr,
+      (*void)(argv.ptr().unwrap()),
+      (*void)(environ)
+    )
+  );
+  _f4 := unsafe(posix_spawn_file_actions_destroy(actions));
+  _a3 := unsafe(posix_spawnattr_destroy(attr));
+  close_sync(fds(usize(1)));
+  close_sync(fds(usize(3)));
+  mut(watch) := ArrayList(_TestPollFd).new();
+  watch.push(_TestPollFd(fd : fds(usize(0)), events : i16(1), revents : i16(0)));
+  watch.push(_TestPollFd(fd : fds(usize(2)), events : i16(1), revents : i16(0)));
+  mut(out_bytes) := ArrayList(u8).new();
+  mut(err_bytes) := ArrayList(u8).new();
+  mut(buf) := ArrayList(u8).new();
+  buf.resize_with_byte(usize(8192), int(0));
+  (mut(status) : int) = int(0);
+  (mut(reaped) : bool) = false;
+  (mut(open_ends) : usize) = usize(2);
+  (mut(timed_out) : bool) = false;
+  (mut(exited) : bool) = false;
+  // When the group was told to stop, and when it was killed (-1: not yet).
+  (mut(stopped_at) : i64) = i64(-1);
+  (mut(killed_at) : i64) = i64(-1);
+  (mut(interrupted) : i32) = i32(0);
+  (mut(grace) : i64) = _TEST_KILL_GRACE_MS;
+  t0 := Instant.now();
+  (mut(running) : bool) = (spawn_rc == int(0));
+  while(running, {
+    now := t0.elapsed().as_millis();
+    finished := (reaped && (open_ends == usize(0)));
+    cond(
+      ((g_test_signal != i32(0)) && (interrupted == i32(0))) => {
+        interrupted = g_test_signal;
+        grace = _TEST_SIGNAL_GRACE_MS;
+        stopped_at = now;
+        _k0 := kill(i32(0) - i32(pid), interrupted);
+      },
+      ((stopped_at < i64(0)) && (!finished && (now >= limit_ms))) => {
+        timed_out = true;
+        exited = reaped;
+        stopped_at = now;
+        _k1 := kill(i32(0) - i32(pid), i32(15));
+      },
+      true => ()
+    );
+    if((stopped_at >= i64(0)) && ((killed_at < i64(0)) && (finished || ((now - stopped_at) >= grace))), {
+      // SIGKILL the group even when the test itself has gone: something it
+      // started may ignore SIGTERM. ESRCH when nothing is left.
+      _k2 := kill(i32(0) - i32(pid), i32(9));
+      killed_at = now;
+    });
+    wait_ms := cond(
+      (stopped_at >= i64(0)) => i64(10),
+      ((limit_ms - now) < i64(1)) => i64(1),
+      ((limit_ms - now) > i64(100)) => i64(100),
+      true => (limit_ms - now)
+    );
+    cond(
+      (open_ends > usize(0)) => {
+        ready := unsafe(poll((*void)(watch.ptr().unwrap()), u32(2), int(wait_ms)));
+        (mut(pi) : usize) = usize(0);
+        while((ready > int(0)) && (pi < usize(2)), {
+          entry := watch(pi);
+          if((entry.fd >= i32(0)) && (entry.revents != i16(0)), {
+            n := unsafe(c_read(int(entry.fd), (*void)(buf.ptr().unwrap()), buf.len()));
+            cond(
+              (n > isize(0)) => {
+                (mut(k) : usize) = usize(0);
+                while(k < usize(n), {
+                  if(pi == usize(0), {
+                    out_bytes.push(buf(k));
+                  }, {
+                    err_bytes.push(buf(k));
+                  });
+                  k = (k + usize(1));
+                });
+              },
+              ((n < isize(0)) && (last_errno() == i32(EINTR))) => (),
+              true => {
+                close_sync(entry.fd);
+                watch(pi) = _TestPollFd(fd : i32(-1), events : i16(0), revents : i16(0));
+                open_ends = (open_ends - usize(1));
+              }
+            );
+          });
+          pi = (pi + usize(1));
+        });
+      },
+      !reaped => sleep_blocking(Duration.from_millis(i64(1))),
+      true => ()
+    );
+    if(!reaped, {
+      if(unsafe(waitpid(pid, addr_of(status), WNOHANG)) == pid, {
+        reaped = true;
+      });
+    });
+    done := (reaped && (open_ends == usize(0)));
+    running = cond(
+      (stopped_at < i64(0)) => !done,
+      (killed_at < i64(0)) => true,
+      true => ((open_ends > usize(0)) && ((t0.elapsed().as_millis() - killed_at) < _TEST_DRAIN_MS))
+    );
+  });
+  (mut(ci) : usize) = usize(0);
+  while(ci < usize(2), {
+    entry := watch(ci);
+    if(entry.fd >= i32(0), {
+      close_sync(entry.fd);
+    });
+    ci = (ci + usize(1));
+  });
+  if((spawn_rc == int(0)) && !reaped, {
+    // Gone or SIGKILLed, so this returns.
+    while((unsafe(waitpid(pid, addr_of(status), int(0))) < int(0)) && (last_errno() == i32(EINTR)), ());
+  });
+  if(caught_hup, {
+    _o0 := off_signal(i32(1));
+  });
+  if(caught_int, {
+    _o1 := off_signal(i32(2));
+  });
+  if(caught_quit, {
+    _o2 := off_signal(i32(3));
+  });
+  if(caught_term, {
+    _o3 := off_signal(i32(15));
+  });
+  // A signal taken while the test ran is delivered again, to its default
+  // action: the runner ends by it, as it would have without a test running.
+  if(g_test_signal != i32(0), {
+    _k3 := kill(i32(process_id()), g_test_signal);
+  });
+  if(spawn_rc != int(0), {
+    return(.Err(IoError.from_errno(i32(spawn_rc))));
+  });
+  .Ok(
+    _TestRun(
+      out : Output(status : ExitStatus(raw : i32(status)), stdout : out_bytes, stderr : err_bytes),
+      timed_out : timed_out,
+      exited : exited
+    )
+  )
+});
+/// The Windows test run: the child is put in a job object, and the pipes are
+/// polled with `PeekNamedPipe` until it has exited and both have ended. Ctrl-C
+/// needs nothing here: the console sends it to the child as well.
+_run_test_windows :: (
+  fn(cmd : &Command, limit_ms : i64, io : Io) -> Impl(Future(Result(_TestRun, IoError)))
+)({
+  {
+    OpenProcess,
+    CreateJobObjectW,
+    AssignProcessToJobObject,
+    TerminateJobObject,
+    WaitForSingleObject,
+    CloseHandle,
+    PeekNamedPipe,
+    ReadFile,
+    Sleep
+  } :: c_include(
+    "<windows.h>",
+    OpenProcess : (fn(access : u32, inherit : int, pid : u32) -> ?*void),
+    CreateJobObjectW : (fn(attributes : ?*void, name : ?*void) -> ?*void),
+    AssignProcessToJobObject : (fn(job : ?*void, process : ?*void) -> int),
+    TerminateJobObject : (fn(job : ?*void, code : u32) -> int),
+    WaitForSingleObject : (fn(handle : ?*void, ms : u32) -> u32),
+    CloseHandle : (fn(handle : ?*void) -> int),
+    PeekNamedPipe : (fn(pipe : ?*void, buf : ?*void, size : u32, read : ?*void, available : ?*void, left : ?*void) -> int),
+    ReadFile : (fn(file : ?*void, buf : ?*void, size : u32, read : ?*void, overlapped : ?*void) -> int),
+    Sleep : (fn(ms : u32) -> unit)
+  );
+  { _get_osfhandle } :: c_include("<io.h>", _get_osfhandle : (fn(fd : int) -> isize));
+  piped := cmd.clone().stdout(Stdio.Piped).stderr(Stdio.Piped);
+  io.async({ piped, limit_ms, io }(e : Io) => {
+    child := try(e.await(piped.spawn(e)));
+    out_end := child.take_stdout();
+    err_end := child.take_stderr();
+    out_fd := match(&out_end, .Some(h) => h.fd(), .None => i32(-1));
+    err_fd := match(&err_end, .Some(h) => h.fd(), .None => i32(-1));
+    mut(handles) := ArrayList(isize).new();
+    handles.push(unsafe(_get_osfhandle(int(out_fd))));
+    handles.push(unsafe(_get_osfhandle(int(err_fd))));
+    mut(ended) := ArrayList(bool).new();
+    ended.push(false);
+    ended.push(false);
+    // SYNCHRONIZE | PROCESS_SET_QUOTA | PROCESS_TERMINATE.
+    process := unsafe(OpenProcess(u32(0x00100101), int(0), u32(child.id())));
+    job := unsafe(CreateJobObjectW(.None, .None));
+    // A process the test starts joins the job with it.
+    _j := unsafe(AssignProcessToJobObject(job, process));
+    mut(out_bytes) := ArrayList(u8).new();
+    mut(err_bytes) := ArrayList(u8).new();
+    mut(buf) := ArrayList(u8).new();
+    buf.resize_with_byte(usize(8192), int(0));
+    (mut(timed_out) : bool) = false;
+    (mut(exited) : bool) = false;
+    (mut(stopped_at) : i64) = i64(-1);
+    (mut(idle_ms) : u32) = u32(1);
+    t0 := Instant.now();
+    (mut(running) : bool) = true;
+    while(running, {
+      (mut(got) : bool) = false;
+      (mut(pi) : usize) = usize(0);
+      while(pi < usize(2), {
+        if(!ended(pi), {
+          raw := handles(pi);
+          handle := Option(*void).Some(unsafe.cast(&raw, *void));
+          (mut(available) : u32) = u32(0);
+          cond(
+            (unsafe(PeekNamedPipe(handle, .None, u32(0), .None, .Some((*void)(addr_of(available))), .None)) == int(0)) => {
+              ended(pi) = true;
+            },
+            (available > u32(0)) => {
+              (mut(n) : u32) = u32(0);
+              want := cond((usize(available) < buf.len()) => available, true => u32(buf.len()));
+              _r := unsafe(ReadFile(handle, .Some((*void)(buf.ptr().unwrap())), want, .Some((*void)(addr_of(n))), .None));
+              (mut(k) : usize) = usize(0);
+              while(k < usize(n), {
+                if(pi == usize(0), {
+                  out_bytes.push(buf(k));
+                }, {
+                  err_bytes.push(buf(k));
+                });
+                k = (k + usize(1));
+              });
+              got = true;
+            },
+            true => ()
+          );
+        });
+        pi = (pi + usize(1));
+      });
+      // 0 is WAIT_OBJECT_0: the process has exited.
+      gone := (unsafe(WaitForSingleObject(process, u32(0))) == u32(0));
+      done := (gone && (ended(usize(0)) && ended(usize(1))));
+      now := t0.elapsed().as_millis();
+      if((stopped_at < i64(0)) && (!done && (now >= limit_ms)), {
+        timed_out = true;
+        exited = gone;
+        stopped_at = now;
+        _t := unsafe(TerminateJobObject(job, u32(1)));
+        _k := kill(child.id(), i32(9));
+      });
+      running = (!done && ((stopped_at < i64(0)) || ((now - stopped_at) < _TEST_DRAIN_MS)));
+      if(running && !got, {
+        unsafe(Sleep(idle_ms));
+        idle_ms = cond((idle_ms < u32(8)) => (idle_ms * u32(2)), true => u32(10));
+      }, {
+        idle_ms = u32(1);
+      });
+    });
+    _c0 := unsafe(CloseHandle(job));
+    _c1 := unsafe(CloseHandle(process));
+    status := try(e.await(child.wait(e)));
+    .Ok(
+      _TestRun(
+        out : Output(status : status, stdout : out_bytes, stderr : err_bytes),
+        timed_out : timed_out,
+        exited : exited
+      )
+    )
+  })
+});
+/// Run one test's process under `--timeout` (`limit_s` seconds, 0 = none). A
+/// run without a limit, or on a host with neither process groups nor job
+/// objects, is `Command.output`.
+_run_test_binary :: (
+  fn(cmd : &Command, limit_s : u64, io : Io) -> Impl(Future(Result(_TestRun, IoError)))
+)({
+  owned := cmd.clone();
+  io.async({ owned, limit_s, io }(e : Io) => {
+    limit_ms := (i64(limit_s) * i64(1000));
+    cond(
+      (limit_s > u64(0)) => cond(
+        (platform == Platform.Windows) => return(e.await(_run_test_windows(&owned, limit_ms, e))),
+        (platform == Platform.Linux) => return(_run_test_posix(&owned.get_program(), &owned.get_args(), limit_ms)),
+        (platform == Platform.Macos) => return(_run_test_posix(&owned.get_program(), &owned.get_args(), limit_ms)),
+        true => ()
+      ),
+      true => ()
+    );
+    out := try(e.await(owned.output(e)));
+    .Ok(_TestRun(out : out, timed_out : false, exited : false))
+  })
+});
 run_test :: (
   fn(
     argv : &ArrayList(String),
@@ -6772,6 +7239,8 @@ run_test :: (
   // audit box, with every seed — could not run its battery locally at
   // all while CI's faster runners kept passing).
   (test_compile_timeout_ms : String) = String.new();
+  // `--timeout`: seconds one test may run, 0 = no limit.
+  (test_timeout_s : u64) = TEST_DEFAULT_TIMEOUT_S;
   (test_cc : String) = String.from("");
   (test_target : String) = String.from("");
   // `--allocator debug`, the one choice: every batch compiles with the
@@ -6828,6 +7297,19 @@ run_test :: (
       },
       (a == "--compile-timeout-ms") => {
         test_compile_timeout_ms = try(_arg_val_req(argv, ai, a.clone()));
+        ai = (ai + usize(2));
+      },
+      (a == "--timeout") => {
+        secs_raw := try(_arg_val_req(argv, ai, a.clone()));
+        match(
+          secs_raw.parse(u32).ok(),
+          .Some(secs) => {
+            test_timeout_s = u64(secs);
+          },
+          .None => {
+            return(.Err(dyn(Box.new(`test: --timeout expects a whole number of seconds (0 = no limit), got '${secs_raw}'`))));
+          }
+        );
         ai = (ai + usize(2));
       },
       ((a == "--parallel") || (a == "-p")) => {
@@ -7390,7 +7872,7 @@ run_test :: (
       println(`${file}`);
     });
     src_bytes := try(io.await(read(Path.new(file.as_str()), io)));
-    src := String.from_bytes(src_bytes);
+    src := source_text(src_bytes);
     // The selection is by ordinal among the top-level `test(...)` forms, which
     // the batch compile counts the same way (`test_harness_program`).
     batch_parser := try(Parser.new(&src, &file));
@@ -7816,22 +8298,26 @@ run_test :: (
             true => Command.new(tmp_bin.as_str())
           );
           test_t0 := Instant.now();
-          tout := try(io.await(tcmd.output(io)));
-          (combined : String) = String.from_bytes(tout.stdout.clone());
-          combined.push_str(String.from_bytes(tout.stderr.clone()).as_str());
-          (t_status : i32) = tout.status.raw;
+          run := try(io.await(_run_test_binary(&tcmd, test_timeout_s, io)));
+          (timed_out : bool) = run.timed_out;
+          (outlived_exit : bool) = run.exited;
+          (combined : String) = String.from_bytes(run.out.stdout.clone());
+          combined.push_str(String.from_bytes(run.out.stderr.clone()).as_str());
+          (t_status : i32) = run.out.status.raw;
           // The decoded exit code (`t_status` is the raw wait status).
-          (t_exit : Option(i32)) = tout.status.code();
+          (t_exit : Option(i32)) = run.out.status.code();
           // Older ASan runtimes: "detect_leaks is not supported" → retry once
           // without leak detection.
           if(use_asan && combined.contains("detect_leaks is not supported"), {
             _sv_asan2 := proc_env.set_var("ASAN_OPTIONS", "detect_leaks=0");
             tcmd2 := Command.new(tmp_bin.as_str());
-            tout2 := try(io.await(tcmd2.output(io)));
-            combined = String.from_bytes(tout2.stdout.clone());
-            combined.push_str(String.from_bytes(tout2.stderr.clone()).as_str());
-            t_status = tout2.status.raw;
-            t_exit = tout2.status.code();
+            run2 := try(io.await(_run_test_binary(&tcmd2, test_timeout_s, io)));
+            timed_out = run2.timed_out;
+            outlived_exit = run2.exited;
+            combined = String.from_bytes(run2.out.stdout.clone());
+            combined.push_str(String.from_bytes(run2.out.stderr.clone()).as_str());
+            t_status = run2.out.status.raw;
+            t_exit = run2.out.status.code();
             _sv_asan3 := proc_env.set_var("ASAN_OPTIONS", if(leak_verdict, "detect_leaks=1", "detect_leaks=0"));
           });
           // A leak is a FAILURE even at exit 0 —
@@ -7845,7 +8331,7 @@ run_test :: (
           has_debug_alloc_leak := (leak_verdict && ((test_allocator == "debug") && ((t_exit.unwrap_or(i32(-1)) == i32(23)) && combined.contains("debug allocator: leak check failed"))));
           has_leak := (has_asan_leak || has_debug_alloc_leak);
           test_ms := (test_t0.elapsed().as_nanos() / i64(1000000));
-          if((t_status == i32(0)) && !has_leak, {
+          if((t_status == i32(0)) && (!has_leak && !timed_out), {
             passed = (passed + usize(1));
             if(json_lines, {
               println(`{"event":"test","file":"${_json_escape(file.clone())}","name":"${_json_escape(t.name.clone())}","status":"passed","duration_ms":${test_ms.to_string()}}`);
@@ -7860,10 +8346,10 @@ run_test :: (
             });
           }, {
             failed = (failed + usize(1));
-            err_msg := if(
-              has_leak,
-              `Memory leak detected:\n${combined}`,
-              `Test failed with exit code ${t_status.to_string()}\n${combined}`
+            err_msg := cond(
+              timed_out => `${_test_timeout_message(&t.name, &file, test_timeout_s, outlived_exit)}\n${combined}`,
+              has_leak => `Memory leak detected:\n${combined}`,
+              true => `Test failed with exit code ${t_status.to_string()}\n${combined}`
             );
             first_line := match(err_msg.split("\n").map(piece => piece.to_string()).collect(ArrayList(String)).get(usize(0)).cloned(), .Some(l) => l, .None => String.from(""));
             if(json_lines, {
@@ -10471,7 +10957,7 @@ run_upgrade_cmd :: (fn(argv : &ArrayList(String), io : Io) -> Result(unit, AnyEr
 /// them. The unknown-subcommand error prints this list; it must name exactly
 /// the subcommands the dispatch below answers (a phantom `fetch` sat here
 /// for months after the subcommand was folded into `install`).
-SUBCOMMAND_NAMES :: "compile|build|init|add|remove|install|update|cache|test|check|fix|fmt|doc|effects|explain|lsp|unsafe-report|public-safe-report|version|upgrade|context";
+SUBCOMMAND_NAMES :: "compile|build|init|add|remove|install|update|cache|test|check|fix|fmt|kernel|doc|effects|explain|lsp|unsafe-report|public-safe-report|version|upgrade|context";
 _top_level_help_text :: (fn() -> String)({
   (h : String) = String.from("The Yo Programming Language ");
   h.push_str(CURRENT_YO_VERSION);
@@ -10564,6 +11050,7 @@ Examples:
 yo upgrade                       Install the newest release as the default yo
 
 yo effects <path> [--json]       Which effect capabilities each exported fn requires
+yo kernel check <export>         Judge a Lean export with the proof kernel
 yo explain <CODE>                Explain a diagnostic code offline (--list, --format json)
 yo context [query]               Agent context: the language pack, or std/dependency API lookup
 yo lsp                           Run the language server on stdio
@@ -10660,6 +11147,7 @@ yo version                       管理 Yo 版本
 yo upgrade                       安装最新 release 并设为默认 yo
 
 yo effects <path> [--json]       列出每个导出函数需要的效果能力
+yo kernel check <export>         用证明内核检查一个 Lean 导出文件
 yo explain <CODE>                离线解释诊断代码（--list、--format json）
 yo context [query]               AI 代理上下文：语言指南包，或标准库/依赖 API 查询
 yo lsp                           在 stdio 上运行语言服务器
@@ -11024,6 +11512,11 @@ Options:
   --json-summary            Append the {"passed","failed","total"} line to the
                             human summary
   -p, --parallel <n>        Accepted for compatibility (v1 runs sequentially)
+  --timeout <seconds>       Stop a test that runs longer and report it as failed;
+                            the tests after it still run (default 60, 0 = no
+                            limit). The limit is on each test's run, not on the
+                            compile
+  --compile-timeout-ms <ms> Limit on each batch's compile (default 600000)
   --test-batch-size <n>     Tests per generated C batch (default 100)
   --cc, --c-compiler <cc>   C compiler for test binaries
   --target <triple>         Run tests for a cross target (e.g. wasm32-wasip1)
@@ -11069,6 +11562,10 @@ Examples:
                             与 output），最后一条 "summary" 事件；不打印人读输出
   --json-summary            在人读摘要后追加 {"passed","failed","total"} 一行
   -p, --parallel <n>        仅为兼容保留（v1 顺序执行）
+  --timeout <seconds>       运行超过该秒数的测试会被停止并记为失败，其后的测试
+                            照常运行（默认 60，0 = 不限时）。限制的是每个测试的
+                            运行时间，不含编译
+  --compile-timeout-ms <ms> 每批编译的时间上限（默认 600000）
   --test-batch-size <n>     每批生成的 C 批次包含的测试数（默认 100）
   --cc, --c-compiler <cc>   测试二进制使用的 C 编译器
   --target <triple>         为交叉目标运行测试（如 wasm32-wasip1）
@@ -11308,8 +11805,9 @@ Examples:
       tr(
         `Usage: yo init [dir] [options]
 
-Initialize a new Yo project (build.yo, src/, .gitignore, README.md), then
-write AGENTS.md and a one-line CLAUDE.md (@AGENTS.md) for AI coding agents.
+Initialize a new Yo project (build.yo, src/, .gitignore, .gitattributes,
+README.md), then write AGENTS.md and a one-line CLAUDE.md (@AGENTS.md) for AI
+coding agents.
 
 Options:
   --name <s>                Project name (default: directory name), written
@@ -11320,7 +11818,7 @@ Examples:
   $ yo init my-project --name my-project`,
         `用法：yo init [dir] [options]
 
-初始化一个新的 Yo 项目（build.yo、src/、.gitignore、README.md），然后为 AI
+初始化一个新的 Yo 项目（build.yo、src/、.gitignore、.gitattributes、README.md），然后为 AI
 编码代理生成 AGENTS.md 和只有一行的 CLAUDE.md（@AGENTS.md）。
 
 选项：
@@ -11694,6 +12192,58 @@ Result 的即时值：函数用不到没有交给它的东西。
 示例：
   $ yo effects ./src
   $ yo effects main.yo --json`
+      )
+    ),
+    "kernel" => Option(String).Some(
+      tr(
+        `Usage: yo kernel check <export> [options]
+
+Judge a file that Lean's exporter wrote (lean4export, NDJSON format 3.2.0):
+every declaration in it is checked against the rules of Lean 4's type theory,
+in the environment of the declarations before it. No Lean is needed, and no
+Yo source is read.
+
+Exit codes:
+  0                         Accepted: every declaration was checked and holds
+  1                         Refused: a declaration or the file breaks a rule
+  2                         Not judged: a limit of this kernel, an unknown
+                            format, or a file that cannot be read
+  3                         Accepted in part: no rule is broken, but unsafe or
+                            partial declarations were not looked at
+
+Options:
+  --axioms <name,...>       Refuse an export that states any other axiom
+                            (default: every axiom is allowed, and listed).
+                            propext, Classical.choice and Quot.sound must also
+                            state what they state in Lean; for any other name the
+                            list bounds the name and not the statement
+
+Examples:
+  $ yo kernel check proofs.ndjson
+  $ yo kernel check proofs.ndjson --axioms propext,Classical.choice,Quot.sound`,
+        `用法：yo kernel check <export> [options]
+
+检查 Lean 导出器写出的文件（lean4export，NDJSON 格式 3.2.0）：其中每个
+声明都在它之前的声明构成的环境中，按 Lean 4 类型论的规则检查。不需要
+Lean，也不读取 Yo 源码。
+
+退出码：
+  0                         已接受：每个声明都已检查并且成立
+  1                         已拒绝：某个声明或文件本身违反规则
+  2                         未判定：达到本内核的限制、格式未知，或文件无法读取
+  3                         部分接受：没有违反规则，但有 unsafe 或 partial
+                            声明未被检查
+
+选项：
+  --axioms <name,...>       拒绝声明了其他公理的导出文件
+                            （默认：允许所有公理，并列出它们）。
+                            propext、Classical.choice 和 Quot.sound 还必须与它们
+                            在 Lean 中的陈述一致；对其他名字，列表只限定名字，
+                            不限定它陈述什么
+
+示例：
+  $ yo kernel check proofs.ndjson
+  $ yo kernel check proofs.ndjson --axioms propext,Classical.choice,Quot.sound`
       )
     ),
     "explain" => Option(String).Some(
@@ -12236,6 +12786,9 @@ _run_main :: (fn(io : Io) -> Result(unit, AnyError))({
     try(run_fix(&argv, io));
   }, if(subcmd == "check", {
     try(run_check(&argv, io));
+  }, if(subcmd == "kernel", {
+    // The exit code is the verdict.
+    unsafe(exit(int(run_kernel(&argv))));
   }, if(subcmd == "init", {
     try(run_init(&argv, io));
   }, if(subcmd == "build", {
@@ -12271,7 +12824,7 @@ _run_main :: (fn(io : Io) -> Result(unit, AnyError))({
     run_update_check_refresh(io);
   }, {
     return(.Err(dyn(Box.new(tr(`unknown subcommand '${subcmd}'. Usage: yo <${SUBCOMMAND_NAMES}> ... (yo --help lists them)`, `未知子命令 '${subcmd}'。用法：yo <${SUBCOMMAND_NAMES}> ...（yo --help 列出全部）`)))));
-  })))))))))))))))))))))));
+  }))))))))))))))))))))))));
   print_spec_report_if_requested();
   print_rprobe_stats_if_requested();
   print_await_graph_if_requested();

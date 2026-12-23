@@ -508,6 +508,22 @@ r := Rc.new(String.from("yo"));
 `r = ${r}`; // "r = yo"
 ```
 
+#### 跨行的模板
+
+模板可以跨行，其中每个行尾都是一个 LF，源文件使用 CR LF 行尾时也一样。回车符写作
+转义 `\r`；该字符本身除非后面跟着换行符，否则是错误（E0013）：
+
+```yo
+{ String } :: import("std/string");
+
+test("模板中的行尾", {
+  text := `one
+two`;
+  assert(text.len() == usize(7), "两行之间是一个 LF");
+  assert(`a\r\nb`.len() == usize(4), "有意写出的 CR LF");
+});
+```
+
 #### 格式说明符 —— `${value:spec}`
 
 插值可以在冒号后带一个格式说明符，语法与 Rust、Python 一致（不支持动态宽度与精度）：

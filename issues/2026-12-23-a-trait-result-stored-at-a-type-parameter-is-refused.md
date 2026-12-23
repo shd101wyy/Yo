@@ -19,11 +19,11 @@ take :: (fn(generic(E : Type, S : Type), a : &mut Bx(E), s : &S, where(E <: Copy
 
 ## Root cause
 
-A call whose written result is a type variable is read as a result that may lend its reference arguments, so `s.pull()` holds the origin of `s`. The definition of `pull` writes `E`, which holds what its argument holds and lends nothing of `self`. A generic body can break that today (rule O3-tv, VERDICTS-135 §5, not built), which is why the call is read this way.
+A call whose written result is a type variable is read as a result that may lend its reference arguments, so `s.pull()` holds the place `s` refers to. `pull` writes `E`, which holds what its argument holds and lends nothing of `self`; every impl is held to that since rule O7-c (`plans/backlog/REFERENCES_AND_ORIGINS.md`), but the call does not use it yet (point 4 of the rule).
 
 ## Fix direction
 
-After O3-tv holds for every body, a call reads a result written as a type variable as what the variable's argument holds, with no lend of an operand. The row's header then becomes `accept`.
+O7-c point 4: through a bound, a result position typed by a type variable or an associated type holds what the variable stands for and nothing of the call. The row's header then becomes `accept`. A free generic function's result needs O3-tv first (VERDICTS-135 §5, not built), because its body can still return its parameter's place there.
 
 ## What to write until then
 

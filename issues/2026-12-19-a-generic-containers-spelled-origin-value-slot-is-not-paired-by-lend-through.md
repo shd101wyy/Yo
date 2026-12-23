@@ -113,6 +113,8 @@ its needle (`src/evaluator/calls/function.yo`, `x_needle`).
 
 Open. The direct-lend spelling is walled (E0909); the local-variable (`r := &y; b.put(r)`), helper-result (`b.put(pick(&y))`) and capture-list borrow (`ry : &y` stored through a captured `&mut`) spellings are now walled on the argument's origin (E0909, outside the declared union; the same origin inside the union is accepted). C1's union rule replaces the wall.
 
+**Still open on 2026-12-22, in safe code over `ArrayList`:** an argument that is a holder and not a reference passes the wall. `mut(xs) := ArrayList(W(Foo, a)).new(); { b := Foo(n : i32(7)); xs.push(wrap(&b)); }` and then a read of `xs(usize(0)).r.*.n` is accepted (`W(T, p)` is a struct over `&(T, p)`, `wrap(x : &(T, p)) -> W(T, p)`), and is a stack-use-after-scope under ASan. With an elided element type, `ArrayList(&Foo)`, the push is E0911.
+
 ## Tests
 
 `tests/origins/unsound/generic-value-slot-spelled-two-mut-pushes.yo` (`expect: E0911`), its positive twin

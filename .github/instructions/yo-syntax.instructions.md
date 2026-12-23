@@ -885,8 +885,10 @@ main :: (fn() -> unit)({
   move-only; `&` captures keep it `Copy`. A non-`Copy` by-value capture makes it explicit-copy. Its borrow
   captures are ordinary loans of the binding: each lasts from the binding to the closure's last use (its last
   call), or to the scope end when the capture record's type reaches a user `Drop` (E0911).
-- `&f` to an `f : &Impl(Fn(...))` parameter lends the closure; to a by-value one it is an error naming `f`
-  (a closure argument always moves). Passing a closure bare, `apply(f, 1)`, is legal.
+- `&f` to an `f : &Impl(Fn(...))` parameter lends the closure; to a by-value callable one (`Impl(Fn*(...))`, or
+  `F` bounded by a call trait) `&f`/`&mut f` is E0914: a reference to a closure has no call trait (Rust's `&mut F: FnMut` has no
+  counterpart), and a closure argument always moves, a `Copy` one too. Pass `f` at its last use (`yo fix`
+  writes it there); to use `f` again afterwards, pass `{ &mut f }(v) => f.*(v)`. Passing a closure bare, `apply(f, 1)`, is legal.
 - A capture list on an `io.async` body is not supported yet.
 
 ```yo
@@ -946,8 +948,11 @@ slot, is E0913. A closure literal takes the trait of its slot.
   E0913.
 - An `FnMut` closure (and `Dyn(FnMut(...))`) is move-only. A `Sync` slot (`Impl(Fn(...), Sync)`) rejects a
   closure that writes a `&mut` capture or its state.
-- Every std non-escaping callback takes `&mut Impl(FnMut(...))` (the `Option`/`Result` combinators,
-  `for_each`, `fold`, `RefCell.with`, `with_lock` bodies, `Once.call_once`, the `*_lazy` loggers). A closure
+- The `Option`/`Result` combinators take `f : Impl(FnOnce(...))` by value, and the `Iterator` consumers
+  (`for_each`, `fold`, `any`, `reduce`, …) `f : F` with `F <: FnMut(...)`: a named closure is passed bare
+  (`opt.map(g)`, `it.for_each(g)`; `&mut g` is an error), and an `FnOnce` one may move a capture out. std's
+  other non-escaping callbacks take `&mut Impl(FnMut(...))` (`retain`, `sort_by`, `RefCell.with`, `with_lock`
+  bodies, `Once.call_once`, the `*_lazy` loggers), where a named closure is `&mut g`. A closure
   that holds a reference fills a by-value `Impl(FnOnce(...))`, `Impl(Fn(...))` or generic `F` slot; a slot
   carrying `Escapable` or `Send` keeps E0909 at the call. `Fn` remains only where the callback is shared,
   stored, or called from another thread (`thread.spawn_blocking`'s `cb`, the http `handler`).
@@ -1166,6 +1171,9 @@ forced on the first lookup that would miss.
 - **An interpolation body is code**: inside `${...}` a string literal keeps its own escapes and braces or
   backticks in it are not delimiters (`` `${s.concat("\n")}` ``, `` `${f("}")}` ``, nested
   `` `${`in${x}`}` ``).
+- **Line ends:** a source file's text is its bytes with each CR LF read as LF (`source_text`, `src/lexer.yo`), so a
+  template that spans lines holds LF on every checkout; any other CR is E0013, and `\r` is how to write one. New
+  code that reads a `.yo` file calls `source_text` (`plans/reference/SOURCE_TEXT.md`).
 - **Escapes:** `\n \t \r \\ \" \' \0 \b \f \v` in both forms; `` \` `` and `\$` only in templates; `\uXXXX`
   (exactly four hex digits) and `\u{...}` (one to six, max 10FFFF, no surrogates) in both, a high+low
   `\uXXXX` pair combines (shared `scan_unicode_escape`, `src/utils.yo`; a malformed `\u` is a lex error).
@@ -1379,8 +1387,9 @@ for(usize(0) .. n, invariant(sum <= (i * n)), i => {
   `unproven`, and the unproven lemma itself fails the run), carries an `ensures` (and usually a `requires`), and its body ends normally on every path (no `panic`, no early `return`; a `while` needs
   `decreases`); `assumed()` with the body `()` makes it an axiom. Reports name them `logic@<file>:<row>` (a
   recursive one only) and `lemma@<file>:<row>`. `ghost_fn` is no builtin: it is an ordinary unbound name.
-- Erased code (clauses, ghost bindings, `logic` and `lemma` bodies, proof steps) never calls a function with a contract,
-  and a clause never calls a lemma (E0928); a law's clauses may call contracted functions, and a law cites a
+- Code that never runs (a clause that cannot run, a loop `invariant`, a `decreases`, ghost bindings, `logic` and `lemma`
+  bodies, proof steps) never calls a function with a contract; a `requires` or `ensures` that is asserted at run time may,
+  except its own function, directly or through another contract; and a clause never calls a lemma (E0928); a law's clauses may call contracted functions, and a law cites a
   lemma in its proof block: `law(fn(..., ensures(q)) -> unit, { lemma(args); })`.
 - No verification pragma exists: `pragma(Pragma.Verify);` and `pragma(Pragma.VerifyOrAssert);` are E0402
   (`yo fix` deletes the line). Every clause that can run is asserted at run time in every build. One that

@@ -109,7 +109,7 @@ pragma(Pragma.AllowUnsafe);
 { reject_mixed_future_arms } :: import("../async/await-analysis.yo");
 { reject_dyn_place_by_value, reject_guard_moves, merge_and_check_envs, reject_mixed_closure_arms, consume_case_body_temp_var, attach_temp_variable_to_expr, adopt_never_type, reset_sibling_flow_state, keep_last_arm_moves, audit_note_match_binding, LocalBorrowInfo, local_borrows_active, local_borrow_scrutinee_source, local_borrow_note_pattern_binding, note_second_class_binding, reject_malformed_pattern_mut_markers, reject_malformed_mut_marker, place_require_mut, reject_write_through_rc, local_borrow_flow_region_begin, local_borrow_flow_region_end, local_borrows_mark, local_borrow_arm_begin, local_borrow_block_end } :: import("../utils.yo");
 { throw_if_mut_lend_through_atomic_object } :: import("./assignment.yo");
-{ set_expr_as_consumed, deref_exempt_mark, deref_exempt_clear, variable_is_reference_binding, deref_rule_applies, reject_reference_without_deref, drop_owned_match_binding_at_arm_end, match_scrutinee_is_capture, local_borrow_register_match_place, local_borrow_note_match_place, note_consuming_match_scrutinee, note_consuming_destructure_source, LocalBorrowPlace, LocalBorrowAccess, local_borrow_place_of, access_place, local_borrow_require_writable, local_borrow_root_is_shared_reference, variable_is_mut_borrow, variable_is_imm_borrow, deref_operand_is_raw_pointer } :: import("../utils.yo");
+{ set_expr_as_consumed, deref_exempt_mark, deref_exempt_clear, variable_is_reference_binding, deref_rule_applies, reject_reference_without_deref, drop_owned_match_binding_at_arm_end, match_scrutinee_is_capture, local_borrow_register_match_held, local_borrow_register_match_place, local_borrow_note_match_place, note_consuming_match_scrutinee, note_consuming_destructure_source, LocalBorrowPlace, LocalBorrowAccess, local_borrow_place_of, access_place, local_borrow_require_writable, local_borrow_root_is_shared_reference, variable_is_mut_borrow, variable_is_imm_borrow, deref_operand_is_raw_pointer } :: import("../utils.yo");
 { evaluate_begin_expression, attach_consumed_binding_exit_drops, audit_judge_arm_copies, audit_commit_arm_copies } :: import("./begin.yo");
 { evaluate_loop_clause } :: import("./while.yo");
 { evaluate_expression, evaluate_expression_raw, evaluate_expression_guarded } :: import("./expr.yo");
@@ -2012,12 +2012,6 @@ _evaluate_match_impl :: (
       if(p_view, {
         match(&_added, .Some(sv_var) => note_ref_payload_held(sv_var.*.*.id(), &ArrayList(OriginRootPlace).new()), .None => ());
       });
-      // G-E: a binding that holds an origin holds the scrutinee's; a
-      // parameter scrutinee's declared type is its record, and a reference
-      // payload's holding is `origin_held_by`'s computation just above.
-      if(!ct_known && ref_payload.is_none() && type_carries_origin(&b.ty) && !(ast_expr_is_atom(&scrutinee_expr) && match(get_variables_from_env(&env, ast_expr_token(&scrutinee_expr).*.value.*.clone()).last().cloned(), .Some(sv) => sv.*.is_parameter(), .None => false)), {
-        audit_origin_totality_elided("match-binding", &scrutinee_expr, ctx);
-      });
       if(mut_places && !b_ct_known && _names_contain(&own.borrowed, b.name.clone()), {
         // A `mut(name)` copy below the cell would own the part's data a
         // second time: its write drops what the cell still holds (E0901, as
@@ -2037,7 +2031,9 @@ _evaluate_match_impl :: (
               // C13: the part holds what the moved scrutinee held (R-READ
               // reads it back), never its own place.
               if(!b_ct_known && type_carries_origin(&bind_ty), {
-                note_ref_payload_held(av.*.*.id(), &_binding_held_origins(&scrutinee_expr, &pat, &b.name, &env, ctx));
+                held := _binding_held_origins(&scrutinee_expr, &pat, &b.name, &env, ctx);
+                note_ref_payload_held(av.*.*.id(), &held);
+                local_borrow_register_match_held(b.name.clone(), ast_expr_token(&b.atom), &held, &body_ast, &guard_ast);
               });
             });
             if(mut_places, {
@@ -2059,7 +2055,15 @@ _evaluate_match_impl :: (
       // walked lists, so `loop_result = .Some(item)` stores no borrow of
       // `item` (issues/fixed/2026-11-17-a-copied-match-binding-is-its-own-origin-so-filter-over-zip-is-e0923.md).
       if(!consuming && (!mut_places && (!ref_binds && (!b_ct_known && (ref_payload.is_none() && (!p_view && (type_carries_origin(&bind_ty) && !_names_contain(&own.borrowed, b.name.clone()))))))), {
-        match(&_added, .Some(cv) => note_ref_payload_held(cv.*.*.id(), &_binding_held_origins(&scrutinee_expr, &pat, &b.name, &env, ctx)), .None => ());
+        held := _binding_held_origins(&scrutinee_expr, &pat, &b.name, &env, ctx);
+        match(&_added, .Some(cv) => note_ref_payload_held(cv.*.*.id(), &held), .None => ());
+        local_borrow_register_match_held(b.name.clone(), ast_expr_token(&b.atom), &held, &body_ast, &guard_ast);
+      });
+      // G-E: a binding that holds an origin holds the scrutinee's; a
+      // parameter scrutinee's declared type is its record, and a reference
+      // payload's holding is `origin_held_by`'s computation just above.
+      if(!ct_known && ref_payload.is_none() && type_carries_origin(&b.ty) && !(ast_expr_is_atom(&scrutinee_expr) && match(get_variables_from_env(&env, ast_expr_token(&scrutinee_expr).*.value.*.clone()).last().cloned(), .Some(sv) => sv.*.is_parameter(), .None => false)), {
+        audit_origin_totality_elided("match-binding", &scrutinee_expr, ctx);
       });
     });
     unbound_vars := _add_hidden_bindings(&own.unbound, &env, ctx);

@@ -39,11 +39,11 @@ pragma(Pragma.AllowUnsafe);
 { HashSet } :: import("std/collections/hash-set");
 { TokenKind } :: import("../../token.yo");
 { AstExpr, ExprId, ast_expr_id, ast_expr_is_fn_call_of, ast_expr_is_local_borrow_mode_call } :: import("../../expr.yo");
-{ ExprInfo, lookup_lowering, is_module_level_global, expr_info_lowered_to, scope_variables, lookup_local_borrow_step_pin } :: import("../../expr-info.yo");
+{ ExprInfo, lookup_lowering, expr_info_capture_type, is_module_level_global, expr_info_lowered_to, scope_variables, lookup_local_borrow_step_pin } :: import("../../expr-info.yo");
 { is_unit_type } :: import("../../types/guards.yo");
 { TypeValue } :: import("../../types/definitions.yo");
 { t_ptr } :: import("../../types/creators.yo");
-{ type_requires_comptime_modifier } :: import("../../types/utils.yo");
+{ type_requires_comptime_modifier, type_needs_drop } :: import("../../types/utils.yo");
 { Environment, variable_value_type } :: import("../../env.yo");
 { RefCell } :: import("std/sync/refcell");
 {
@@ -446,8 +446,13 @@ _capture_argument_temp :: (
         tn_owned := tn.clone();
         g_arg_temps_across_suspension.with_mut({ tn_owned }(s) => s.insert(tn_owned.clone()));
         tenv := match(&get_info(call), .Some(cinfo) => cinfo.env(), .None => vinfo.env());
-        _capture_env_variable(ast_expr_id(&value), tn.clone(), &tenv, Option(TypeValue).Some(vinfo.ty()), false, captured_variables, captured_variable_ids_in_order, name_frame_to_original_id, variable_id_remapping);
-        _capture_env_variable(ast_expr_id(&value), &tn.*, &vinfo.env(), Option(TypeValue).Some(vinfo.ty()), false, captured_variables, captured_variable_ids_in_order, name_frame_to_original_id, variable_id_remapping);
+        // A closure literal that owns a capture is declared as its capture
+        // struct (`attach_temp_variable_to_expr`), while its type may still be
+        // the callee's abstract `Impl(Fn(...) -> R)`
+        // (issues/fixed/2026-12-22-a-closure-literal-with-an-owning-capture-by-value-at-a-generic-result-slot-before-an-await-is-a-void-pointer-slot.md).
+        temp_ty := match(expr_info_capture_type(vinfo), .Some(cap_ty) => if(type_needs_drop(&cap_ty), cap_ty, vinfo.ty()), .None => vinfo.ty());
+        _capture_env_variable(ast_expr_id(&value), tn.clone(), &tenv, Option(TypeValue).Some(temp_ty.clone()), false, captured_variables, captured_variable_ids_in_order, name_frame_to_original_id, variable_id_remapping);
+        _capture_env_variable(ast_expr_id(&value), &tn.*, &vinfo.env(), Option(TypeValue).Some(temp_ty.clone()), false, captured_variables, captured_variable_ids_in_order, name_frame_to_original_id, variable_id_remapping);
       },
       .None => ()
     ),

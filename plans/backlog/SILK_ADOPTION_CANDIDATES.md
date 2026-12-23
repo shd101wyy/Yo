@@ -1,12 +1,16 @@
 # What to take from Silk: adoption candidates checked against the tree
 
+> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** Of the candidates, SK10 (`yo test --timeout`) has landed (v0.2.93); nothing else here has. SK4's census ("count in v0.2.92") is on no roadmap row, and v0.2.92 was published with no result in the tree. SK13 and UNISON UN18 are one item (`issues/2026-12-17-an-unused-import-is-not-reported.md`).
+
+> **Read 2026-12-22 ([`VERDICTS-128`](../verdicts/VERDICTS-128-the-0-3-x-series.md)):** there is no v0.4.x. A slot below written "0.4", "0.4 or later" or "0.5+" is not a release: the item is unscheduled until [`ROADMAP`](../ROADMAP.md) names it, and a slot written "0.3.1" or "0.3.x" is the study's suggestion. A change that had to land "before the freeze or in 0.4" may land in 0.3.x under the roadmap's rule for a breaking change.
+
 **Status:** BACKLOG — research (Fable, 2026-12-17); nothing here is adopted until the maintainer decides each item. Written at the maintainer's request (an audit of Silk, "especially its effect system"). Path: `plans/backlog/SILK_ADOPTION_CANDIDATES.md`.
 
 **Fact base.** Silk: the documentation at <https://silklang.org> as served on 2026-12-17 (it describes the dev build `0.1.0-dev.123+2a50c925bba0` of 2026-12-09, the newest on the releases page) and `silk-lang/silk` at `2a50c925bba0`. Yo: develop `2849db18a4` with the seed v0.2.89 (the study was checked on that tree; nothing is rewritten for later ones).
 
 The Silk member of the candidate catalogues
-([`RUST_ADOPTION_CANDIDATES.md`](RUST_ADOPTION_CANDIDATES.md),
-[`ZIG_ADOPTION_CANDIDATES.md`](ZIG_ADOPTION_CANDIDATES.md),
+([`RUST_ADOPTION_CANDIDATES.md`](../archive/RUST_ADOPTION_CANDIDATES.md),
+[`ZIG_ADOPTION_CANDIDATES.md`](../archive/ZIG_ADOPTION_CANDIDATES.md),
 [`KOTLIN_ADOPTION_CANDIDATES.md`](KOTLIN_ADOPTION_CANDIDATES.md),
 [`EFFECT_TS_ADOPTION_CANDIDATES.md`](EFFECT_TS_ADOPTION_CANDIDATES.md)), with
 the same filter (§0 of the Rust document) and the same discipline: every idea
@@ -576,7 +580,7 @@ M (one to two lane-weeks), L (more).
 | Id | Silk | Yo today | Verdict | Cost | Slot |
 | --- | --- | --- | --- | --- | --- |
 | SK9 | **TEST-008: a passed test is not repeated while its code and inputs are unchanged.** The runner keeps a digest per function and a flag its entry sets, watches what a test reads through the native providers, and re-runs a test that "used the clock, randomness, the network, a child process" | Every run executes every test. UN8 plans selection by import closure, reuse of the test binary, and "verdicts cached only where pure", which waits for a purity fact | **Rider** on UN8 step (c): decide "may be cached" by observing the run. Yo's ambient table and the `Io` operations are closed lists in std, so a test build can set one flag in each (§5.6). Unverified in a Silk release (see the limits) | M to L | 0.4 |
-| SK10 | **A test "that never finishes is stopped after 60 seconds, and the rest still run"**; `--timeout <seconds>` | **Measured** (`p7`): a test that loops was still running at 100 s. `--compile-timeout-ms` bounds the compile only (`--compile-timeout-ms`, `src/cli.yo:7443`; the run side waits in `_test_fork_wait_any_posix`, `src/cli.yo:7247`, with no deadline) | **Adopt**: `yo test --timeout <s>`, default 60, the test reported as failed and the file's remaining tests run | S | v0.2.93 |
+| SK10 | **A test "that never finishes is stopped after 60 seconds, and the rest still run"**; `--timeout <seconds>` | **Measured** (`p7`): a test that loops was still running at 100 s. `--compile-timeout-ms` bounds the compile only (`--compile-timeout-ms`, `src/cli.yo:7443`; the run side waits in `_test_fork_wait_any_posix`, `src/cli.yo:7247`, with no deadline) | **Adopted and landed**: `yo test --timeout <s>`, default 60, the test reported as failed and the file's remaining tests run | S | v0.2.93 (done) |
 | SK11 | **`silk build --costs`** charges generated functions, generated code and static-evaluation steps to the call that asked for them; `--timings` lists the five slowest items of each phase | `yo build --profile` and `yo test --profile` print per-phase time. `yo check` has no such flag. Nothing attributes specializations to the instantiating call | **Adopt**, as a tool for the two memory plans: `yo check --costs` prints, per call site in the package, the specializations it forced and the evaluator allocations they made | M | 0.3.x |
 | SK12 | **`silk check --replay <script>`** applies edits in memory and prints what the incremental checker redid; `--differential` "also check[s] each step from scratch and compare[s]" and exits 1 on a difference | `yo check --watch` is the resident checker and FL-1 builds on it. `issues/2026-11-19-check-watch-reports-e0920-on-unchanged-lines-the-cold-check-accepts.md` is open: the two disagree today | **Adopt** with FL-1: a replay script of edits and a differential mode, run in CI over a recorded session (§5.7) | M | 0.3.x |
 | SK13 | **An unused import is a warning (MOD0007), and a warning fails the command** unless `--ignore-warnings` | An unused local warns; an unused import does not (**measured**, `p2`). `std/` has 818 import statements and `src/` 4,434. A warning leaves the exit status 0 | **Adopt** the warning. Warnings stay non-fatal: a failing warning is a second kind of error | S | 0.3.1 |
@@ -849,7 +853,7 @@ Not Silk ideas. The study was read-only; these were filed afterwards (2026-12-17
 | | Finding | Probe | Kind | Filed as |
 | --- | --- | --- | --- | --- |
 | F1 | `"main" must return unit, but this one returns Result(unit, ConfigError)…` carries no E-code | `p8` | bug, S3 | `issues/2026-12-17-the-main-must-return-unit-diagnostic-carries-no-e-code.md` |
-| F2 | `yo test` has no limit on a test's run: a test that loops was still running at 100 s. `--compile-timeout-ms` covers the compile only | `p7` | gap, S3 (SK10) | `issues/2026-12-17-yo-test-has-no-limit-on-a-tests-run-time.md` |
+| F2 | `yo test` has no limit on a test's run: a test that loops was still running at 100 s. `--compile-timeout-ms` covers the compile only | `p7` | gap, S3 (SK10), fixed in v0.2.93 | `issues/fixed/2026-12-17-yo-test-has-no-limit-on-a-tests-run-time.md` |
 | F3 | An `io.await` nothing can complete hangs the program with no diagnostic (re-measured: it spins at 100 % of a core) | `p9` | question (SK6) | `issues/questions/2026-12-17-should-a-blocking-await-that-nothing-can-complete-stop-with-a-panic.md` |
 | F4 | An unused import is not reported, while an unused local is | `p2` | gap, S3 (SK13) | `issues/2026-12-17-an-unused-import-is-not-reported.md` |
 | F5 | A plain function's `io.await`, called from a task, passes `check` and codegen | `p5` | known: K6. Not a new finding | a corpus note in `issues/2026-10-24-yo-async-strict-misses-a-blocking-await-during-a-spawns-cold-start.md` |

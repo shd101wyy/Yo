@@ -12,31 +12,32 @@ Found 2026-11-11 by the ownership / borrowing / origin audit
 ## Reproducers
 
 `issues/repros/2026-11-11-a-where-generic-body-forwarding-a-reference-to-an-origin-generic-impl-passes-its-address.yo`
-(expects accept, `OUT: 3`):
+(expects accept, exit 0; replaced 2026-12-23, the first program stopped at E0623 once `.` no longer read through `Rc`):
 
 ```yo
-{ String } :: import("std/string");
-{ println } :: import("std/fmt");
-X :: struct(s : String);
-Store :: trait(put : (fn(self : &mut Self, v : &Rc(X)) -> unit));
-Slot :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(dst : Option(&(Rc(X), p)), n : usize));
-impl(
-  generic(p : Origin),
-  Slot(p),
-  Store(
-    put : (fn(self : &mut Self, v : &Rc(X)) -> unit)({
-      self.n = v.*.s.len();
-    })
-  )
-);
-via :: (fn(generic(T : Type), t : &mut T, v : &Rc(X), where(T <: Store)) -> unit)(t.put(v));
+{ assert } :: import("std/assert");
+Bx :: (fn(comptime(E) : Type) -> comptime(Type))(struct(v : E));
+Pull2 :: trait(Item : Type, pull : (fn(self : &Self) -> Option(Self.Item)));
+W :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &(i32, p)));
+impl(generic(p : Origin), W(p), Pull2(Item : &(i32, p), pull : (fn(self : &Self) -> Option(&(i32, p)))(.Some(self.r))));
+_from :: (fn(generic(E : Type, S : Type), a : &mut Bx(E), s : &S, where(E <: Copy, S <: Pull2(Item := E))) -> unit)({
+  match(
+    s.pull(),
+    .Some(k) => {
+      a.v = k;
+    },
+    .None => ()
+  );
+});
 main :: (fn() -> unit)({
-  x := Rc.new(X(s : String.from("x")));
-  mut(s) := Slot(x)(dst : .Some(&x), n : usize(0));
-  b := Rc.new(X(s : String.from("bbb")));
-  via(&mut s, &b);
-  println(`OUT: ${s.n.to_string()}`);
-  ()
+  base := i32(1);
+  x := i32(7);
+  mut(dst) := Bx(&i32)(v : &base);
+  {
+    src := W(x)(r : &x);
+    _from(&mut dst, &src);
+  };
+  assert(dst.v.* == i32(7), "read");
 });
 export(main);
 ```
@@ -44,12 +45,16 @@ export(main);
 ```text
 $ yo check repro.yo        # accepted
 $ yo compile repro.yo -o t
-error: incompatible pointer types passing '__yo_t_… **' (aka 'struct …_struct ***') to parameter of type
-'__yo_t_… *' (aka 'struct …_struct **') [-Werror,-Wincompatible-pointer-types]
+error: incompatible pointer types passing '__yo_t_… **' (aka 'struct …_struct **') to parameter of type
+'__yo_t_… *' (aka 'struct …_struct *') [-Wincompatible-pointer-types]
 yo: error: compile: C compiler failed (exit 1)
 ```
 
-The emitted specialization of `via`, where `__yo_t_4850…` is `Rc(X)`:
+Seen on v0.2.91 and on develop `15bbad2141` (2026-12-23). It needs no associated type: with
+`T :: trait(pull : (fn(self : &Self) -> Option(i32)))`, `impl(generic(p : Origin), W(p), T(…))` and
+`go :: (fn(generic(S : Type), s : &S, where(S <: T)) -> Option(i32))(s.pull())` fails the same way.
+
+The program of 2026-11-11 passed the forwarded parameter `v : &Rc(X)` to `t.put(v)` at `T := Slot(x)`. The emitted specialization of `via`, where `__yo_t_4850…` is `Rc(X)`:
 
 ```text
 static inline void __yo_fs_3057…(__yo_t_7015…* __yo_v_t, __yo_t_4850…* __yo_v_v) {
