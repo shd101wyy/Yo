@@ -68,8 +68,10 @@
 { AstExpr, ExprId, ast_expr_id, ast_expr_token, ast_expr_is_fn_call_of, ast_transparent_node, ast_rewritten_view, BF_DOT, BF_UNSAFE } :: import("../../expr.yo");
 { ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to, lookup_lowering, scope_variables } :: import("../../expr-info.yo");
 { is_unknown_val } :: import("../../value.yo");
-{ Variable, variable_slot_type } :: import("../../env.yo");
-{ TypeValue } :: import("../../types/definitions.yo");
+{ Variable, variable_slot_type, variable_undone_moves } :: import("../../env.yo");
+{ TypeValue, is_static_origin, t_origin_spelled_names } :: import("../../types/definitions.yo");
+{ type_to_string } :: import("../../types/string.yo");
+{ TypeWalk, Position, type_walk_new, type_view, positions, shape_error_text } :: import("../loans/relate.yo");
 { t_unit } :: import("../../types/creators.yo");
 { is_unit_type, is_never_type } :: import("../../types/guards.yo");
 { type_requires_explicit_copy } :: import("../../types/utils.yo");
@@ -91,6 +93,9 @@
   RegionKind,
   Body,
   BodyBuilder,
+  OriginId,
+  OriginKind,
+  PositionOrigin,
   Access,
   stmt_accesses,
   prov,
@@ -218,7 +223,15 @@ Lower :: struct(
   /// left it, met over them; `.None` while none names it.
   label_init : ArrayList(Option(ArrayList(bool))),
   literals : ArrayList(BodySpec),
-  events : ArrayList(String)
+  events : ArrayList(String),
+  /// What `positions(T)` has learnt of the types of this body's locals.
+  types : TypeWalk,
+  /// The named origins that are found by name: a declared origin parameter,
+  /// a type variable's position, `static`, the result's union.
+  origin_ids : HashMap(String, OriginId),
+  /// The named origins at the positions of the parameters' types, each
+  /// once: what an elided position of the result is known to hold.
+  param_origins : ArrayList(OriginId)
 );
 /// The key of a variable in `Lower.vars`: its name and where it was
 /// declared. Not its `id`, which a branch that reassigns it changes.
@@ -275,7 +288,10 @@ impl(
       init : init,
       label_init : ArrayList(Option(ArrayList(bool))).new(),
       literals : ArrayList(BodySpec).new(),
-      events : ArrayList(String).new()
+      events : ArrayList(String).new(),
+      types : type_walk_new(.None),
+      origin_ids : HashMap(String, OriginId).new(),
+      param_origins : ArrayList(OriginId).new()
     )
   }),
   // -------------------------------------------------------------------------
@@ -390,7 +406,268 @@ impl(
     ty := variable_slot_type(v);
     l := self._add(kind, &ty, .Some(v.*.*.name.clone()), &v.*.*.token);
     _old := self.vars.insert(key, l);
+    try(self.enter_origins(l));
     .Ok(l)
+  }),
+  // -------------------------------------------------------------------------
+  // The origin table
+  // -------------------------------------------------------------------------
+  /// The named origin `name` of the body, added the first time it is asked
+  /// for.
+  _named_origin : (fn(self : &mut Self, name : String, kind : OriginKind, ensures(usize(id) < self.b.body.signature.origins.len())) -> (id : OriginId))({
+    match(
+      self.origin_ids.get(&name).copied(),
+      .Some(o) => {
+        return(o);
+      },
+      .None => ()
+    );
+    o := self.b.add_origin(name.clone(), kind);
+    _old := self.origin_ids.insert(name, o);
+    o
+  }),
+  /// Whether `name` is an origin parameter the body's function declares
+  /// (`generic(p : Origin)`).
+  _is_origin_label : (fn(self : &Self, name : &String, ensures(!declared || (name.len() > usize(0)))) -> (declared : bool))(
+    match(
+      &self.spec.fn_ty,
+      Rc(.Func({ meta : m })) => match(
+        &m.*.*.origin_labels,
+        .Some(ls) => {
+          (mut(i) : usize) = usize(0);
+          (mut(found) : bool) = false;
+          while(i < ls.*.items.len(), i = (i + usize(1)), {
+            if((name.len() > usize(0)) && (ls.*.items(i) == name.*), {
+              found = true;
+            });
+          });
+          found
+        },
+        .None => false
+      ),
+      _ => false
+    )
+  ),
+  /// The local the source names `name` here: the last declared of the
+  /// innermost open scope that has one, else a parameter.
+  _local_named : (fn(self : &Self, name : &String, ensures(match(l, .Some(x) => (usize(x) < self.b.body.locals.len()), .None => true))) -> (l : Option(LocalId)))({
+    (mut(s) : usize) = self.scopes.len();
+    while(s > usize(0), s = (s - usize(1)), {
+      (mut(i) : usize) = self.scopes(s - usize(1)).locals.len();
+      while(i > usize(0), i = (i - usize(1)), {
+        x := self.scopes(s - usize(1)).locals(i - usize(1));
+        if(match(&self.b.body.locals(usize(x)).name, .Some(n) => (n.* == name.*), .None => false), {
+          return(.Some(x));
+        });
+      });
+    });
+    (mut(k) : usize) = usize(0);
+    while(k < self.b.body.signature.params.len(), k = (k + usize(1)), {
+      x := self.b.body.signature.params(k);
+      if(match(&self.b.body.locals(usize(x)).name, .Some(n) => (n.* == name.*), .None => false), {
+        return(.Some(x));
+      });
+    });
+    .None
+  }),
+  /// Record that position `k` of local `l` is the named origin `o`; for a
+  /// parameter, `o` is then among what an elided result position holds.
+  _row_named : (
+    fn(
+      self : &mut Self,
+      l : LocalId,
+      k : usize,
+      o : OriginId,
+      in_union : bool,
+      requires(usize(l) < self.b.body.locals.len(), usize(o) < self.b.body.signature.origins.len()),
+      ensures(self.b.body.positions.len() == (old(self.b.body.positions.len()) + usize(1)))
+    ) -> unit
+  )({
+    self.b.add_position_origin(l, u32(k), o);
+    if(in_union && (self.b.body.locals(usize(l)).kind == LocalKind.Param), {
+      (mut(i) : usize) = usize(0);
+      (mut(seen) : bool) = false;
+      while(i < self.param_origins.len(), i = (i + usize(1)), {
+        seen = (seen || (self.param_origins(i) == o));
+      });
+      if(!seen, {
+        self.param_origins.push(o);
+      });
+    });
+  }),
+  /// Enter the origin positions of local `l`'s type in the body's origin
+  /// table (`Body.positions`, LOAN_FACTS_PASS §3 and §4.6). `declare` calls
+  /// it for every declared local and `signature_done` for the result; a
+  /// temporary and a hidden local have ordinary variables only.
+  ///
+  /// By what the position's type spells, with `k` its index in
+  /// `positions(T)`:
+  ///
+  /// - a position inside a type variable or `Self`: the variable's own named
+  ///   origin `'T.i`, the same in every local;
+  /// - `static`, and every position of a module-level binding: `'static`;
+  /// - one declared origin parameter `p`: `'p`;
+  /// - elided, in a parameter: a fresh named origin `'<param>.<k>` (rigid);
+  ///   in the capture record, `'captures.<k>`; in the result, the one named
+  ///   origin `'result`, known to hold every named origin of the parameters;
+  ///   in any other local: no row, an ordinary variable;
+  /// - several names, or a parameter's name, in a parameter or the result: a
+  ///   fresh named origin known to hold each origin parameter it names and
+  ///   every named origin of each parameter it names;
+  /// - the names of locals, in any other local: the bound, their places.
+  ///
+  /// A position bound at each call of a function type has no row. A spelled
+  /// name that is neither an origin parameter of this body's function nor a
+  /// live local, and a bound that names an origin parameter beside a local,
+  /// leave the position without a row and are counted
+  /// (`origin row left out: …`).
+  enter_origins : (
+    fn(self : &mut Self, l : LocalId, requires(usize(l) < self.b.body.locals.len()), ensures(match(&r, .Ok(_) => (self.b.body.positions.len() >= old(self.b.body.positions.len())), .Err(_) => true))) -> (r : Result(unit, Stop))
+  )({
+    local := self.b.body.locals(usize(l)).clone();
+    table := match(
+      positions(&mut self.types, &type_view(&local.ty)),
+      .Ok(t) => t,
+      .Err(e) => return(.Err(Stop.Fault(rule : String.from("type-shape"), what : shape_error_text(&e), at : Rc.clone(local.decl))))
+    );
+    label := match(&local.name, .Some(n) => n.clone(), .None => match(local.kind, .Result => String.from("result"), .Captures => String.from("captures"), _ => `_${l}`));
+    (mut(k) : usize) = usize(0);
+    while(k < table.positions.len(), k = (k + usize(1)), {
+      p := table.positions(k).clone();
+      if(!p.per_call, {
+        self._enter_position(l, local.kind, &label, k, &p);
+      });
+    });
+    .Ok(())
+  }),
+  /// The parameters are declared: enter the result's origin positions, whose
+  /// elided ones are known to hold every named origin of the parameters.
+  signature_done : (fn(self : &mut Self, ensures(match(&r, .Ok(_) => (self.b.body.positions.len() >= old(self.b.body.positions.len())), .Err(_) => true))) -> (r : Result(unit, Stop)))({
+    result := self.b.body.signature.result;
+    self.enter_origins(result)
+  }),
+  /// One position of `enter_origins`.
+  _enter_position : (
+    fn(
+      self : &mut Self,
+      l : LocalId,
+      kind : LocalKind,
+      label : &String,
+      k : usize,
+      p : &Position,
+      requires(usize(l) < self.b.body.locals.len()),
+      ensures(self.b.body.positions.len() <= (old(self.b.body.positions.len()) + usize(1)))
+    ) -> unit
+  )({
+    match(
+      &p.variable,
+      .Some(slot) => {
+        o := self._named_origin(`${slot.id}.${slot.at}`, OriginKind.Declared);
+        self._row_named(l, k, o, false);
+        return(());
+      },
+      .None => ()
+    );
+    if((kind == LocalKind.Global) || (kind == LocalKind.GlobalMut) || is_static_origin(&p.origin), {
+      o := self._named_origin(String.from("static"), OriginKind.Static);
+      self._row_named(l, k, o, false);
+      return(());
+    });
+    in_signature := ((kind == LocalKind.Param) || (kind == LocalKind.Result) || (kind == LocalKind.Captures));
+    fresh_kind := match(kind, .Result => OriginKind.Result, .Captures => OriginKind.Capture, _ => OriginKind.Param);
+    names := match(
+      t_origin_spelled_names(&p.origin),
+      .Some(ns) => ns,
+      .None => {
+        match(
+          &p.origin,
+          Rc(.OriginSet(_, _)) => match(
+            kind,
+            .Result => {
+              is_new := self.origin_ids.get(&String.from("result")).is_none();
+              o := self._named_origin(String.from("result"), OriginKind.Result);
+              (mut(i) : usize) = usize(0);
+              while(is_new && (i < self.param_origins.len()), i = (i + usize(1)), {
+                held := self.param_origins(i);
+                self.b.add_known(held, o);
+              });
+              self._row_named(l, k, o, false);
+            },
+            _ => if(in_signature, {
+              o := self.b.add_origin(`${label}.${k}`, fresh_kind);
+              self._row_named(l, k, o, true);
+            })
+          ),
+          // An origin parameter of a constructor, still unbound.
+          _ => {
+            o := self._named_origin(type_to_string(&p.origin), OriginKind.Declared);
+            self._row_named(l, k, o, true);
+          }
+        );
+        return(())
+      }
+    );
+    mut(declared) := ArrayList(OriginId).new();
+    mut(named) := ArrayList(LocalId).new();
+    (mut(i) : usize) = usize(0);
+    while(i < names.*.items.len(), i = (i + usize(1)), {
+      name := names.*.items(i).clone();
+      if(self._is_origin_label(&name), {
+        o := self._named_origin(name, OriginKind.Declared);
+        declared.push(o);
+      }, {
+        match(
+          self._local_named(&name),
+          .Some(x) => named.push(x),
+          .None => {
+            self.note("origin row left out: a spelled name is neither an origin parameter of the body nor a live local");
+            return(());
+          }
+        );
+      });
+    });
+    cond(
+      (named.is_empty() && (declared.len() == usize(1))) => {
+        only := declared(usize(0));
+        self._row_named(l, k, only, true);
+      },
+      in_signature => {
+        o := self.b.add_origin(`${label}.${k}`, fresh_kind);
+        (mut(d) : usize) = usize(0);
+        while(d < declared.len(), d = (d + usize(1)), {
+          sub := declared(d);
+          self.b.add_known(sub, o);
+        });
+        (mut(row) : usize) = usize(0);
+        rows := self.b.body.positions.len();
+        while(row < rows, row = (row + usize(1)), {
+          at := self.b.body.positions(row);
+          (mut(n) : usize) = usize(0);
+          (mut(is_named) : bool) = false;
+          while(n < named.len(), n = (n + usize(1)), {
+            is_named = (is_named || (named(n) == at.local));
+          });
+          match(
+            at.what,
+            .Named(held) => if(is_named, {
+              self.b.add_known(held, o);
+            }),
+            .Bound(_) => ()
+          );
+        });
+        self._row_named(l, k, o, true);
+      },
+      !declared.is_empty() => self.note("origin row left out: a bound that names an origin parameter beside a local"),
+      true => {
+        mut(places) := ArrayList(PlaceId).new();
+        (mut(n) : usize) = usize(0);
+        while(n < named.len(), n = (n + usize(1)), {
+          at := self.b.place_of(named(n));
+          places.push(at);
+        });
+        self.b.add_position_bound(l, u32(k), &places);
+      }
+    );
   }),
   /// The local of a variable `declare` or `bind_temp` entered; a fault when
   /// it has none. A module-level binding is entered by `places.yo` the first
@@ -474,9 +751,12 @@ impl(
   ),
   /// The operand that reads the whole of `place` for `node`: `copy` where
   /// the node's type is `Copy`, `move` otherwise. A value is never copied
-  /// implicitly, so this is the evaluator's decision; the builder checks
-  /// each `move` of a whole local against `consumed_at_token` after the
-  /// body is built.
+  /// implicitly, so this is the evaluator's decision, and it is compared
+  /// with the evaluator's record where the record can be read back: a
+  /// `move` of a whole variable that cannot be assigned again, which the
+  /// evaluator never marked moved (`consumed_at_token`, and no move undone
+  /// at a join), is the fault `move-copy`. A variable that can be assigned
+  /// again loses its mark when it is, so the record does not decide there.
   read : (
     fn(
       self : &Self,
@@ -486,8 +766,21 @@ impl(
       ensures(match(&r, .Ok(operand) => match(operand, .Copy(p) => (p.* == place), .Move(p) => (p.* == place), _ => false), .Err(_) => true))
     ) -> (r : Result(Operand, Stop))
   )({
-    ty := try(self.type_of(node));
-    .Ok(if(type_requires_explicit_copy(&ty), Operand.Move(place : place), Operand.Copy(place : place)))
+    info := try(self.info(node));
+    if(!type_requires_explicit_copy(&info.ty()), {
+      return(.Ok(Operand.Copy(place : place)));
+    });
+    whole := (self.b.body.places(usize(place)).step_count == u32(0));
+    match(
+      info.source_variable(),
+      .Some(v) => {
+        if(whole && !v.*.is_reassignable() && !v.*.is_module_level() && v.*.consumed_at_token().is_none() && variable_undone_moves(&v).is_empty(), {
+          return(.Err(self.fault("move-copy", `the walk moves \`${v.*.name}\`, which the evaluator never marked moved`, node)));
+        });
+      },
+      .None => ()
+    );
+    .Ok(Operand.Move(place : place))
   }),
   // -------------------------------------------------------------------------
   // Statements
@@ -875,10 +1168,7 @@ impl(
   /// resolved (`BodyBuilder.finish`). The literal bodies the walk reached
   /// and the events are read from `literals` and `events` before.
   finish : (fn(self : Self, ensures(body.provenance.len() == body.stmts.len())) -> (body : Body))(
-    match(
-      self,
-      { b : bb, infos : _, spec : _, scopes : _, vars : _, loops : _, reachable : _, init : _, label_init : _, literals : _, events : _ } => bb.finish()
-    )
+    match(self, { b : bb, infos : _, spec : _, scopes : _, vars : _, loops : _, reachable : _, init : _, label_init : _, literals : _, events : _, types : _, origin_ids : _, param_origins : _ } => bb.finish())
   )
 );
 // ---------------------------------------------------------------------------
