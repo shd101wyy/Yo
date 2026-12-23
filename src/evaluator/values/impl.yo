@@ -6912,7 +6912,14 @@ _mentions_invariantly :: (fn(ty : &TypeValue, label : &String, depth : u32, ensu
     _ => type_mentions_some_type_named(ty, label)
   )
 });
-_part_mentions_invariantly :: (fn(ty : &TypeValue, label : &String, depth : u32, ensures(!r || !_origin_parts(ty).is_empty())) -> (r : bool))({
+_part_mentions_invariantly :: (
+  fn(
+    ty : &TypeValue,
+    label : &String,
+    depth : u32,
+    ensures(match(ty, Rc(.Struct({ id : _ })) => true, Rc(.EnumT({ id : _ })) => true, Rc(.Tuple({ field_types : _ })) => true, _ => !r))
+  ) -> (r : bool)
+)({
   parts := _origin_parts(ty);
   (i : usize) = usize(0);
   while(i < parts.len(), i = (i + usize(1)), {
@@ -6952,10 +6959,26 @@ associated_type_origin_excess :: (fn(given : &TypeValue, wanted : &TypeValue, tr
   _type_origin_excess(given, wanted, at, &pair)
 });
 /// Every origin name `ty` spells, `static` included.
-type_origin_names :: (fn(ty : &TypeValue, ensures(type_carries_origin(ty) || names.is_empty())) -> (names : ArrayList(String)))({
+type_origin_names :: (fn(ty : &TypeValue, ensures(!is_static_origin(ty) || (names.len() == usize(1)))) -> (names : ArrayList(String)))({
   names := ArrayList(String).new();
-  if(type_carries_origin(ty), {
-    _o7b_all_names_into(ty, &mut names, u32(0));
+  todo := _one_type(ty);
+  (i : usize) = usize(0);
+  while((i < todo.len()) && (i < usize(4096)), i = (i + usize(1)), {
+    t := Rc.clone(todo(i));
+    own := _o7b_origin_names(&t);
+    for(&own, n => if(!names.contains(n), names.push(n.*.clone())));
+    match(
+      &t,
+      Rc(.Reference(on_p, _, on_o)) => {
+        todo.push(Rc.clone(on_o));
+        todo.push(Rc.clone(on_p));
+      },
+      Rc(.ValueSlot(on_in)) => todo.push(Rc.clone(on_in)),
+      _ => {
+        parts := _origin_parts(&t);
+        for(&parts, p => todo.push(Rc.clone(p)));
+      }
+    );
   });
   names
 });
@@ -6974,7 +6997,10 @@ associated_type_wanted_at_call :: (fn(wanted : &TypeValue, given : &TypeValue, s
   // Spelled by a parameter whose argument shows no origin there: unknown,
   // so nothing but a type that borrows no place fits.
   spelled := ArrayList(String).new();
-  for(slots, sl => _o7b_all_names_into(sl, &mut spelled, u32(0)));
+  for(slots, sl => {
+    own := type_origin_names(sl);
+    for(&own, n => spelled.push(n.*.clone()));
+  });
   for(
     &spelled,
     n => if((n.* != "static") && !map.names.contains(n), {
@@ -6988,8 +7014,7 @@ associated_type_wanted_at_call :: (fn(wanted : &TypeValue, given : &TypeValue, s
 /// An associated type of an impl with its elided origins spelled as `header`
 /// (`_header_origin`).
 _associated_type_spelled :: (fn(ty : &TypeValue, header : &TypeValue, ensures(type_carries_origin(ty) || !type_carries_origin(&r))) -> (r : TypeValue))({
-  names := ArrayList(String).new();
-  _o7b_all_names_into(ty, &mut names, u32(0));
+  names := type_origin_names(ty);
   mut(map) := _OriginNameMap(names : ArrayList(String).new(), origins : ArrayList(TypeValue).new(), elided : Rc.clone(header));
   for(&names, n => {
     one := ArrayList(String).new();
