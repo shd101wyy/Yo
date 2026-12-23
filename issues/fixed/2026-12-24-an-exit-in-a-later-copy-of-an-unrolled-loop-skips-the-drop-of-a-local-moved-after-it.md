@@ -11,9 +11,14 @@
 ```yo
 { println } :: import("std/fmt");
 D :: struct(n : i32);
-impl(D, Drop(drop : (fn(self : &mut Self) -> unit)({
-  println(`drop ${self.*.n}`);
-})));
+impl(
+  D,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      println(`drop ${self.*.n}`);
+    })
+  )
+);
 sink :: (fn(d : D) -> unit)({
   println(`sink ${d.n}`);
 });

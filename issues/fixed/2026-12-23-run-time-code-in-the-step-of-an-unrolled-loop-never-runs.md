@@ -12,16 +12,12 @@
 { println } :: import("std/fmt");
 main :: (fn() -> unit)({
   mut(i) :: i32(0);
-  while(
-    comptime(i < i32(3)),
-    {
-      i = (i + i32(1));
-      println("step");
-    },
-    {
-      println("body");
-    }
-  );
+  while(comptime(i < i32(3)), {
+    i = (i + i32(1));
+    println("step");
+  }, {
+    println("body");
+  });
 });
 export(main);
 ```

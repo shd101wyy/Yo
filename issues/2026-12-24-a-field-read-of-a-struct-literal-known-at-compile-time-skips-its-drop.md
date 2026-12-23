@@ -10,9 +10,14 @@
 ```yo
 { println } :: import("std/fmt");
 D :: struct(n : i32);
-impl(D, Drop(drop : (fn(self : &mut Self) -> unit)({
-  println(`drop ${self.*.n}`);
-})));
+impl(
+  D,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      println(`drop ${self.*.n}`);
+    })
+  )
+);
 note :: (fn(k : i32) -> unit)({
   println(`note ${k}`);
 });
