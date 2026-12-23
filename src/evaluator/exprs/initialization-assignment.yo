@@ -14,6 +14,7 @@
   AstExprNode,
   ast_expr_token,
   ast_expr_id,
+  ast_expr_strip_unsafe,
   ast_expr_is_atom,
   ast_expr_is_fn_call,
   ast_expr_is_fn_call_of,
@@ -2290,12 +2291,12 @@ evaluate_reference_assign :: (fn(expr : &AstExpr, env_in : &Environment, ctx : &
   // referent's type as its hint, so a value there reaches E0926.
   // A reference field's read is the reference it holds, as `:=` binds it.
   ra_field_leaf := (chain_leaves.is_none() && field_read_binds_reference(&rhs, ctx));
-  if(ra_field_leaf, chain_ref_leaf_register_node(ast_expr_id(&rhs)));
+  if(ra_field_leaf, chain_ref_leaf_register_node(ast_expr_id(&ast_expr_strip_unsafe(&rhs))));
   ra_saved_expected := ctx.expected_type.clone();
   ctx.expected_type = if(_rhs_is_bare_variant_literal(&rhs), Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : variable_value_type(&cur_var), env : Rc.clone(&env))), Option(ExpectedTypeCtx).None);
   ra_evaluated := evaluate_expression_raw(&rhs, &env, ctx);
   ctx.expected_type = ra_saved_expected;
-  if(ra_field_leaf, chain_ref_leaf_forget_node(ast_expr_id(&rhs)));
+  if(ra_field_leaf, chain_ref_leaf_forget_node(ast_expr_id(&ast_expr_strip_unsafe(&rhs))));
   (ra_j : usize) = usize(0);
   while(ra_j < match(&chain_leaves, .Some(ra_leaves) => ra_leaves.len(), .None => usize(0)), ra_j = (ra_j + usize(1)), {
     match(&chain_leaves, .Some(ra_leaves) => chain_ref_leaf_forget(ast_expr_token(&ra_leaves(ra_j))), .None => ());
@@ -2563,7 +2564,9 @@ evaluate_annotated_reference_binding :: (fn(expr : &AstExpr, env_in : &Environme
   .Ok(Rc.clone(expr.*))
 });
 /// `.V` or `.V(…)` on the right of `:=` — see `local_variant_hint`.
-_rhs_is_bare_variant_literal :: (fn(e : &AstExpr) -> bool)({
+_rhs_is_bare_variant_literal :: (fn(written : &AstExpr) -> bool)({
+  operand := ast_expr_strip_unsafe(written);
+  e := &operand;
   head_ok := (fn(h : &AstExpr) -> bool)(
     ast_expr_is_fn_call_of(h, BF_DOT, Option(usize).Some(usize(1))) && match(
       h,
@@ -3117,7 +3120,7 @@ evaluate_initialization_assignment :: (
   variant_hint := ctx.local_variant_hint.clone();
   ctx.local_variant_hint = Option(ExpectedTypeCtx).None;
   ctx.expected_type = cond(
-    (variant_hint.is_some() && (_rhs_is_bare_variant_literal(&rhs) || is_io_async_call(&rhs))) => variant_hint,
+    (variant_hint.is_some() && (_rhs_is_bare_variant_literal(&rhs) || is_io_async_call(&ast_expr_strip_unsafe(&rhs)))) => variant_hint,
     true => Option(ExpectedTypeCtx).None
   );
   // Use the error-returning (raw) evaluator so a compile error in the rhs
@@ -3136,7 +3139,7 @@ evaluate_initialization_assignment :: (
   });
   // A reference field's read binds the reference it holds (`a := s.r`).
   field_leaf := (chain_leaves.is_none() && ast_expr_is_atom(&actual_lhs) && !is_const && !is_implicit && !ctx.force_compile_time_bindings && ctx.is_evaluating_function_body_or_async_block.is_some() && field_read_binds_reference(&rhs, ctx));
-  field_leaf_id := ast_expr_id(&rhs);
+  field_leaf_id := ast_expr_id(&ast_expr_strip_unsafe(&rhs));
   if(field_leaf, chain_ref_leaf_register_node(field_leaf_id));
   rhs_ev_res := evaluate_expression_raw(&rhs, &env, ctx);
   if(field_leaf, chain_ref_leaf_forget_node(field_leaf_id));
