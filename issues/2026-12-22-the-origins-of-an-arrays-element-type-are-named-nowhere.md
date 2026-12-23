@@ -28,3 +28,13 @@ From the code, not probed: a result `-> Array(&(T, p), 1)` then counts as a resu
 ## Fix direction
 
 An arm for `Array` and for the slice type in each of these walks. Every check that names an array holder's origins then starts to work, so the corpora, `src` and `std` have to be swept for new rejections. It is a separate change from the held origins of `REFERENCES_AND_ORIGINS.param-held-origin`, which read an element correctly as soon as the type names it.
+
+## Since 2026-12-23: refused, on both sides
+
+With `VERDICTS-134.unnamed-held-origin` what an element of an array parameter holds is unnamed, never "nothing", so the store above is E0923 and the hole is closed. The right twin, with `xs : &Array(&(i32, p), n)` stored over `p`, is E0923 too, until the walks have the arm described here (`tests/origins/unsound/array-element-of-a-spelled-origin.yo`, whose header then becomes `accept`). What to write until then:
+
+```yo ignore
+_f :: (fn(generic(p : Origin), a : &mut&(i32, p), xs : &ArrayList(&(i32, p))) -> unit)({
+  match(xs.get(usize(0)), .Some(r) => { a.* = r.*; }, .None => ());
+});
+```

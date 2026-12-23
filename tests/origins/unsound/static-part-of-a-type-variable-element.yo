@@ -1,0 +1,32 @@
+// expect: E0923
+// An element of `m : &ArrayList(A)` goes into a `static` place: it is what the caller bound `A` to.
+{ ArrayList } :: import("std/collections/array-list");
+X :: struct(n : i32);
+G := X(n : i32(7));
+_take :: (fn(r : &(X, static), h : &mut Option(&(X, static))) -> unit)({
+  h.* = .Some(r);
+});
+_f :: (fn(generic(A : Type), m : &ArrayList(A), h : &mut Option(&(X, static)), where(A <: Copy)) -> unit)({
+  k := m(usize(0));
+  _take(k, h);
+});
+main :: (fn() -> unit)({
+  (mut(h) : Option(&(X, static))) = .None;
+  mut(gs) := ArrayList(&(X, static)).new();
+  gs.push(&G);
+  _f(&gs, &mut h);
+  {
+    y := X(n : i32(7));
+    mut(ys) := ArrayList(&X).new();
+    ys.push(&y);
+    _f(&ys, &mut h);
+  };
+  match(
+    h,
+    .Some(r) => if(r.n != i32(7), {
+      __yo_panic("x");
+    }),
+    .None => __yo_panic("none")
+  );
+});
+export(main);

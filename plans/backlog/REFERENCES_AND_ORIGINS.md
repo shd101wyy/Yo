@@ -459,11 +459,22 @@ Around them:
   capture. A store, a result and a call compare them as they compare a named
   parameter's own origin (E0923), and nothing is frozen by them. The written
   side is read by its part too: `a.r = v` with `a : &mut S(p, q)` is checked
-  against what the field `r` names. A type parameter names no origin: a result
-  `-> Option(E)` and a place `e : &mut E` hold only what came in as an `E`,
-  whatever type a caller binds `E` to, so an origin the definition writes
-  elsewhere (`x : Option(&T)`) never flows into them. A specialized body is
-  compared under the names its definition writes. A capture-list copy of a
+  against what the field `r` names. **What has no name is not nothing**
+  (VERDICTS-134, `VERDICTS-134.unnamed-held-origin`): only the type of this
+  instantiation says that a value holds no reference. A part the definition
+  writes as a type parameter (`s.v` of `s : &Bx(A)`), and a read the checker
+  could not follow, hold an origin without a name; so does a `static` that a
+  caller bound a type parameter to, since instances that differ only in origins
+  share one body. Such a value goes where the
+  definition writes type parameters only (`-> Option(A)`, `a : &mut A`), or
+  beside a value with a name where it writes both (`Option(&(T, p))`), and
+  into a local or an elided result; at a spelled origin or `static` it is
+  E0923. The other way round, an origin the definition writes
+  (`x : Option(&T)`) never flows into a place written with a type parameter
+  only. Which type parameter is not compared
+  (`issues/2026-12-23-a-value-of-one-type-parameter-is-stored-where-another-one-is-written.md`).
+  A specialized body is compared under the names its definition writes. A
+  written place the checker cannot follow is E0923. A capture-list copy of a
   parameter (`{ b }`, `{ c : b }`) holds what the parameter holds. The caller
   has the other half: two parameters whose definition writes the same type
   parameter, in their types or in a binder's bounds (`I <: Iterator(Item :=

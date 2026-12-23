@@ -43,7 +43,7 @@ pragma(Pragma.AllowUnsafe);
 { TypeValue, SharedList, fn_param_is_mut_ref, fn_param_is_by_value, fn_result_origin_names, fn_param_in_result_origin, t_slot_origin_names, origin_names_contain, t_slot_is_mut_ref, t_reference } :: import("../../types/definitions.yo");
 { t_ptr } :: import("../../types/creators.yo");
 { format_error_message, format_error_message_with_help, with_code } :: import("../../error.yo");
-{ attach_temp_variable_to_expr, projection_call_mode_of, projection_call_root_args, cell_lend_argument, ORIGIN_TEMPORARY_ROOT, is_temporary_operand, reference_field_read_type, ref_payload_source, borrow_match_source, origin_of, OriginRootPlace, variable_is_reference_binding, local_borrow_info_of_variable, lend_place_reference_type, deref_is_owning_handle_step, is_yield_origin_root, HELD_ORIGIN_ROOT_PREFIX, is_held_origin_root, held_origin_name, held_origin_in_result, origin_name_phrase, body_definition_type } :: import("../utils.yo");
+{ attach_temp_variable_to_expr, projection_call_mode_of, projection_call_root_args, cell_lend_argument, ORIGIN_TEMPORARY_ROOT, is_temporary_operand, reference_field_read_type, ref_payload_source, borrow_match_source, origin_of, OriginRootPlace, variable_is_reference_binding, local_borrow_info_of_variable, lend_place_reference_type, deref_is_owning_handle_step, is_yield_origin_root, HELD_ORIGIN_ROOT_PREFIX, is_held_origin_root, is_unnamed_held_root, any_named_root, unnamed_held_text, unnamed_held_in_result, held_origin_name, held_origin_in_result, origin_name_phrase, body_definition_type } :: import("../utils.yo");
 { evaluate_expression_guarded } :: import("../exprs/expr.yo");
 { is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
 { call_promote_index_places_for_write } :: import("../context.yo");
@@ -298,12 +298,19 @@ _projection_root_name_error :: (fn(name : &String, is_mut : bool, env : &Environ
 /// The return rule for a place reached through the reference `p` stands for,
 /// one this body read out of a parameter's storage (a held-origin entry): a
 /// SPELLED result origin must list it. `.None` for any other entry.
-_held_origin_error :: (fn(p : &LocalBorrowPlace, ctx : &EvalContext, ensures(r.is_none() || p.root_name.starts_with(HELD_ORIGIN_ROOT_PREFIX))) -> (r : Option(_ProjRootError)))({
+_held_origin_error :: (fn(p : &LocalBorrowPlace, beside_named : bool, ctx : &EvalContext, ensures(r.is_none() || p.root_name.starts_with(HELD_ORIGIN_ROOT_PREFIX))) -> (r : Option(_ProjRootError)))({
   n := match(held_origin_name(&p.root_name), .Some(h) => h, .None => return(Option(_ProjRootError).None));
   ft := match(body_definition_type(ctx), .Some(t) => t, .None => return(Option(_ProjRootError).None));
   names := match(fn_result_origin_names(&ft), .Some(ns) => ns, .None => return(Option(_ProjRootError).None));
   if(held_origin_in_result(&ft, &names, p), {
     return(Option(_ProjRootError).None);
+  });
+  if(is_unnamed_held_root(&p.root_name), {
+    if(unnamed_held_in_result(&ft, beside_named), {
+      return(Option(_ProjRootError).None);
+    });
+    text := unnamed_held_text(p);
+    return(_proj_err(`This projection's result spells its origin, and ${text.why}: a result points only into the places its origin lists. To fix it, ${text.fix}.`, Option(&(str, static)).Some(E_ORIGIN_MISMATCH)));
   });
   origin_text := if(names.len() == usize(1), match(names.get(usize(0)), .Some(o) => o, .None => String.new()), `(${_join_names(&names)})`);
   _proj_err(
@@ -314,9 +321,10 @@ _held_origin_error :: (fn(p : &LocalBorrowPlace, ctx : &EvalContext, ensures(r.i
 /// `_held_origin_error` for the place `base.*`, `base` a reference value.
 _deref_held_origin_error :: (fn(base : &AstExpr, env : &Environment, ctx : &EvalContext, ensures(match(&r, .Some(e) => e.code.is_some(), .None => true))) -> (r : Option(_ProjRootError)))({
   held := origin_of(base, env, ctx);
+  beside_named := any_named_root(&held, &String.new());
   (i : usize) = usize(0);
   while(i < held.len(), {
-    match(_held_origin_error(&held(i).place, ctx), .Some(e) => return(Option(_ProjRootError).Some(e)), .None => ());
+    match(_held_origin_error(&held(i).place, beside_named, ctx), .Some(e) => return(Option(_ProjRootError).Some(e)), .None => ());
     i = (i + usize(1));
   });
   Option(_ProjRootError).None
@@ -405,11 +413,18 @@ _local_borrow_root_error :: (fn(name : &String, v : &Variable, is_mut : bool, en
   if(is_mut && !info.is_mut, {
     return(_proj_err(`A \`&mut\` projection yields a place reached from a \`&mut\` parameter, and \`${name}\` is a shared borrow (\`&T\`).`, Option(&(str, static)).None));
   });
+  (beside_named : bool) = false;
+  (ni : usize) = usize(0);
+  while(ni < info.places.len(), ni = (ni + usize(1)), {
+    if(!is_unnamed_held_root(&info.places(ni).root_name), {
+      beside_named = true;
+    });
+  });
   (li : usize) = usize(0);
   while(li < info.places.len(), li = (li + usize(1)), {
     lp := info.places(li).clone();
     if(is_held_origin_root(&lp.root_name), {
-      match(_held_origin_error(&lp, ctx), .Some(e) => return(Option(_ProjRootError).Some(e)), .None => ());
+      match(_held_origin_error(&lp, beside_named, ctx), .Some(e) => return(Option(_ProjRootError).Some(e)), .None => ());
       continue;
     });
     if(lp.through_cell || (lp.module_root || (lp.root_name == name.clone())), {
@@ -543,7 +558,7 @@ _projection_call_root_error :: (fn(call : &AstExpr, is_mut : bool, env : &Enviro
       (hi : usize) = usize(0);
       while(hi < held.len(), hi = (hi + usize(1)), {
         if(!is_mut || (held(hi).is_mut || is_held_origin_root(&held(hi).place.root_name)), {
-          match(_held_place_root_error(&held(hi), is_mut, &root_arg, env, ctx), .Some(e) => return(Option(_ProjRootError).Some(e)), .None => ());
+          match(_held_place_root_error(&held(hi), is_mut, &root_arg, env, ctx, stored : false, beside_named : any_named_root(&held, &String.new())), .Some(e) => return(Option(_ProjRootError).Some(e)), .None => ());
           checked = (checked + usize(1));
         });
       });
@@ -569,7 +584,7 @@ _projection_call_root_error :: (fn(call : &AstExpr, is_mut : bool, env : &Enviro
 /// own borrow parameters, as a place written directly would be.
 /// `stored`: the place is held by an argument a cell-lend call may store
 /// (rule U3), which a parameter reaches whatever origin it spells.
-_held_place_root_error :: (fn(hp : &OriginRootPlace, is_mut : bool, holder : &AstExpr, env : &Environment, ctx : &EvalContext, (stored : bool) ?= false) -> Option(_ProjRootError))(
+_held_place_root_error :: (fn(hp : &OriginRootPlace, is_mut : bool, holder : &AstExpr, env : &Environment, ctx : &EvalContext, (stored : bool) ?= false, (beside_named : bool) ?= false) -> Option(_ProjRootError))(
   match(
     get_variables_from_env(env, hp.place.root_name.clone()).last().cloned(),
     .Some(v) => cond(
@@ -592,7 +607,7 @@ _held_place_root_error :: (fn(hp : &OriginRootPlace, is_mut : bool, holder : &As
       stored => Option(_ProjRootError).None,
       true => _spelled_origin_error(&hp.place.root_name, ctx)
     ),
-    .None => if(stored, Option(_ProjRootError).None, _held_origin_error(&hp.place, ctx))
+    .None => if(stored, Option(_ProjRootError).None, _held_origin_error(&hp.place, beside_named, ctx))
   )
 );
 /// Whether `v` is a `&T` parameter passed BY VALUE: decision 34 passes a
