@@ -317,3 +317,17 @@ test("the old value of an assignment whose right side is an extern call", {
   assert(i32(p) == i32(2), "the value the store replaced");
   assert(i32(v) == i32(3), "the new value");
 });
+_Seen :: struct(log : i32, n : i32);
+_seen_slot :: (fn(s : &mut _Seen, digit : i32) -> &mut i32)({
+  s.log = ((s.log * i32(10)) + digit);
+  &mut s.n
+});
+test("a call in the right side runs before a call in the target, also one that returns the reference it reads", {
+  mut(s) := _Seen(log : i32(0), n : i32(3));
+  _seen_slot(&mut s, i32(2)).* = (_seen_slot(&mut s, i32(1)).* + i32(1));
+  assert(s.log == i32(12), "an operand of the right side");
+  assert(s.n == i32(4), "the value stored");
+  s.log = i32(0);
+  _seen_slot(&mut s, i32(2)).* = _seen_slot(&mut s, i32(1)).*;
+  assert(s.log == i32(12), "the whole right side");
+});
