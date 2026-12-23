@@ -923,8 +923,8 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-- std 中不逃逸的回调（`for_each`、`retain`、`RefCell.with`、`Mutex.with_lock`、`Option` 与 `Result`
-  的组合子）接受 `&mut Impl(FnMut(…))`，因此可以接受持有引用的闭包。闭包会逃逸进去的 API
+- std 中不逃逸的回调可以接受持有引用的闭包。`Option` 与 `Result` 的组合子按值接受 `Impl(FnOnce(…))`，
+  `Iterator` 的消费方法（`for_each`、`fold`、`any` 等）按值接受 `FnMut` 闭包；`retain`、`RefCell.with` 与 `Mutex.with_lock` 接受 `&mut Impl(FnMut(…))`。闭包会逃逸进去的 API
   （`Thread.spawn`、`io.async` 的函数体）按值接受 `FnOnce`；持有引用的闭包可以填入按值的
   `Impl(FnOnce(...))`、`Impl(Fn(...))` 或泛型 `F` 形参，调用持有该借用（只有带 `Escapable` 或
   `Send` 约束的形参才拒绝它）。

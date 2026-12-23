@@ -1,11 +1,13 @@
 # SICP in Yo: feasibility, the gap list, and the language work it would need
 
+> **Archived 2026-12-22 (backlog cleanup, checked against `origin/develop` `3a4b8df9ab`): closed as an audit; its own §8 says not to schedule it as language work.** Both prerequisites are fixed (`recur` in a capturing closure; E0408 for a local `fn` that reads a shadowed name), GENERATORS and COROUTINES landed, and G3 (tail calls) is decided against for 0.3 (VERDICTS-108). Still open: `issues/2026-12-03-a-local-fn-definition-cannot-call-itself-by-name.md`, `issues/2026-12-03-the-e0401-did-you-mean-help-suggests-operator-names.md`, and G2, G7, G8 and G10, carried in [`LANGUAGE_FEATURE_CANDIDATES`](../backlog/LANGUAGE_FEATURE_CANDIDATES.md) §9.
+
 **Status: BACKLOG — audit, written 2026-12-03 at the maintainer's request. Nothing
 here is adopted, and no language change is scheduled.** The brief: estimate the
 feasibility of a Yo port of *Structure and Interpretation of Computer Programs*
 (Abelson & Sussman; the texts in scheme are Scheme, and SICP's own Python and
-JavaScript adaptations exist), **assuming [`GENERATORS`](GENERATORS.md) and
-[`COROUTINES`](COROUTINES.md) land as designed**, and say which language features
+JavaScript adaptations exist), **assuming [`GENERATORS`](../reference/GENERATORS.md) and
+[`COROUTINES`](../reference/COROUTINES.md) land as designed**, and say which language features
 Yo would need in order to write it. The roadmap consulted is
 [`../ROADMAP.md`](../ROADMAP.md).
 
@@ -156,8 +158,8 @@ one construct the language cannot express at all.
 
 ## 3. The generator/coroutine assumption
 
-The brief says to assume [`GENERATORS`](GENERATORS.md) and
-[`COROUTINES`](COROUTINES.md) land as designed. What they change for a SICP port:
+The brief says to assume [`GENERATORS`](../reference/GENERATORS.md) and
+[`COROUTINES`](../reference/COROUTINES.md) land as designed. What they change for a SICP port:
 
 - **§3.5 streams get much shorter.** With `gen`, `(define (integers-from n)
   (cons-stream n (integers-from (+ n 1))))` becomes a `gen` body that `yield`s —

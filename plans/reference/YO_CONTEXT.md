@@ -4,9 +4,9 @@
 audit pass (§4) and its three compiler fixes shipped in #856 and the C7 PR.
 D1–D6 describe the command as it is. The one open item is exit criterion 3's
 evals-grade measurement, which waits for the BEND B4 evals harness
-(`backlog/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md`), not for this plan.
+(`archive/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md`), not for this plan.
 Subsumes
-[`backlog/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md`](../backlog/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md)
+[`archive/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md`](../archive/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md)
 B3 tasks 1–2 (`yo guide`, `yo std`); B3 task 3's `AGENTS.md` recipe lands here
 as phase C6, B4–B5 are untouched. Delivers
 [`ROADMAP.md`](../ROADMAP.md) Phase 4.1 (the canonical context pack) plus the

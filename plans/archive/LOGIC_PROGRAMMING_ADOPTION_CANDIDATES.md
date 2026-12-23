@@ -1,5 +1,7 @@
 # What to take from logic programming: adoption candidates checked against the tree
 
+> **Archived 2026-12-22 (checked against `origin/develop` `3a4b8df9ab`): closed as a study; nothing in it landed.** LP1 and LP2 (witnesses from solver models) lapsed when the solver left the product ([`PROOF_KERNEL`](../backlog/PROOF_KERNEL.md), 2026-12-19). The open candidates (LP3 `owed()`, LP4, LP5a) are carried in [`FORMAL_VERIFICATION`](../backlog/FORMAL_VERIFICATION.md), "Carried from the archived studies".
+
 **Status: BACKLOG — research, written 2026-11-21 at the maintainer's
 request. Nothing here is adopted.** Five candidates (LP1–LP5), each with a
 verdict and a trigger; the maintainer picks. The prompt was a post by Erik
@@ -12,7 +14,7 @@ comptime context and help verification?
 **Amended 2026-11-22, at the maintainer's direction:**
 
 - The document **assumes
-  [`DEFAULT_ON_VERIFICATION.md`](DEFAULT_ON_VERIFICATION.md) is carried
+  [`DEFAULT_ON_VERIFICATION.md`](../backlog/DEFAULT_ON_VERIFICATION.md) is carried
   out** (steps S0 to S6b). "Under the default" below means after its S6a.
   The section "Read under verification by default" states what that changes.
 - **LP5** (compile-time search) was added to answer the comptime question.
@@ -48,8 +50,8 @@ changes the language surface.
 
 | Camp | Who finds the witness | Yo |
 | --- | --- | --- |
-| 1. Program, then prove (Dafny, Lean) | the author writes the algorithm; the machine checks it | **here**, by decision ([`FORMAL_VERIFICATION.md`](FORMAL_VERIFICATION.md), "Compile-time verification", Z3 only) |
-| 2. Program calculation (Bird–Meertens) | the author derives the fast program from a slow, obviously correct one | expressible: a recursive `ghost_fn` is the slow program, `ensures(r == spec(x))` the claim; the chain format is [`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md) T3 (`calc`) |
+| 1. Program, then prove (Dafny, Lean) | the author writes the algorithm; the machine checks it | **here**, by decision ([`FORMAL_VERIFICATION.md`](../backlog/FORMAL_VERIFICATION.md), "Compile-time verification", Z3 only) |
+| 2. Program calculation (Bird–Meertens) | the author derives the fast program from a slow, obviously correct one | expressible: a recursive `ghost_fn` is the slow program, `ensures(r == spec(x))` the claim; the chain format is [`THEOREM_PROVING_NEXT.md`](THEOREM_PROVING_NEXT.md) T3 (`calc`) |
 | 3. Proof extraction (Rocq) | the author writes a constructive proof; the program is extracted | not taken |
 | 4. Proof search as execution (Prolog) | the machine, at run time | not taken as execution; taken as a _tool_ (LP1, LP2) and at compile time (LP5) |
 
@@ -81,7 +83,7 @@ comptime function's (LP5); the check is never skipped.
 
 A candidate survives only if it passes all four
 (LEAN_ADOPTION_CANDIDATES §0, with
-[`LANGUAGE_FEATURE_CANDIDATES.md`](LANGUAGE_FEATURE_CANDIDATES.md) §0 for
+[`LANGUAGE_FEATURE_CANDIDATES.md`](../backlog/LANGUAGE_FEATURE_CANDIDATES.md) §0 for
 the language side):
 
 1. **Not already rejected.** No tactic language or proof state, no second
@@ -351,7 +353,7 @@ vouched std contract.
 - The verifier does not walk the body. Callers assume the contract, as with
   `assumed()`. The outcome is `owed`, with the contract's source text in the
   JSON entry, so the list of `owed` functions is an agent's work queue.
-- The strict pragma fails on it (`--strict` is deleted, [`DEFAULT_ON_VERIFICATION`](DEFAULT_ON_VERIFICATION.md) D13). The default mode reports it
+- The strict pragma fails on it (`--strict` is deleted, [`DEFAULT_ON_VERIFICATION`](../backlog/DEFAULT_ON_VERIFICATION.md) D13). The default mode reports it
   in the build's summary and passes: an unwritten body is a legitimate
   state of a program under construction, and it panics honestly at run
   time.
@@ -404,7 +406,7 @@ reviewer can read in one place.
 user-visible change, and VBD is still changing the marker derivations it
 would touch. Trigger: the next soundness bug whose root cause is a cycle
 answered with the wrong rule, or the start of
-[`TYPE_SYSTEM_SOUNDNESS.md`](TYPE_SYSTEM_SOUNDNESS.md) work on trait
+[`TYPE_SYSTEM_SOUNDNESS.md`](../backlog/TYPE_SYSTEM_SOUNDNESS.md) work on trait
 resolution, whichever comes first. It then gets its own plan.
 
 ### LP5 — Compile-time search: the comptime context as the search engine
@@ -557,7 +559,7 @@ LP1 and LP2 touch only the verifier driver, its report and the manual. LP3
 adds one clause to the contract surface. All keep the landed invariants:
 pinned Z3, deterministic budgets, byte-identical verdicts per pin, and
 `--strict` as the honest gate (LP3 strengthens it). In
-[`POST_VBD_PLAN.md`](POST_VBD_PLAN.md)'s terms this file is a pull-only
+[`POST_VBD_PLAN.md`](../backlog/POST_VBD_PLAN.md)'s terms this file is a pull-only
 candidate catalogue; LP1–LP3 belong to group E (verification), next to
 DEFAULT_ON_VERIFICATION's steps.
 
