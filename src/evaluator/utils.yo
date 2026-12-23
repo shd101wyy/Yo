@@ -9002,6 +9002,30 @@ result_chain_leaves_into :: (fn(e : &AstExpr, out : &mut ArrayList(AstExpr), ato
   );
   out.push(e.clone());
 });
+/// The bare names among the result-chain leaves of `e`, evaluated where a
+/// reference is expected: each reads as the reference it holds, and codegen
+/// emits it as that pointer once it is noted (`note_chain_ref_leaves`). A
+/// `match` payload's name is one that no walk before the evaluation can know
+/// to be a reference (`ref_chain_leaves_of`).
+result_chain_names :: (fn(e : &AstExpr, ctx : &EvalContext, ensures(!ast_expr_is_atom(e) || (r.len() == usize(1)))) -> (r : ArrayList(AstExpr)))({
+  leaves := ArrayList(AstExpr).new();
+  result_chain_leaves_into(e, &mut leaves, true, ctx);
+  names := ArrayList(AstExpr).new();
+  for(&leaves, leaf => {
+    if(ast_expr_is_atom(leaf), {
+      names.push(Rc.clone(leaf.*));
+    });
+    // A block whose tail names one of its own bindings is a leaf itself.
+    if(ast_expr_is_fn_call_of(leaf, BK_BEGIN, .None), {
+      match(
+        leaf,
+        Rc(.FnCall(_, _, Rc(b_args), _, _)) => match(b_args.last(), .Some(tail) => if(ast_expr_is_atom(tail), names.push(Rc.clone(tail.*))), .None => ()),
+        Rc(.Atom(_, _)) => ()
+      );
+    });
+  });
+  names
+});
 /// The variable of the result-chain leaf `leaf` when it is a `&mut`
 /// reference binding read as the reference itself (`m`, not `m.*`): binding
 /// it MOVES it (VERDICTS-76 Q1). The destination is the same reference, so it
@@ -19576,7 +19600,7 @@ _ref_payload_held_of :: (fn(a : &AstExpr, env : &Environment) -> Option(ArrayLis
     .None => Option(ArrayList(OriginRootPlace)).None
   )
 );
-export(lend_place_reference_type, chain_ref_leaf_register, chain_ref_leaf_forget, chain_ref_leaf_register_node, chain_ref_leaf_forget_node, chain_ref_leaf_at, is_result_chain_node, ref_chain_leaves_of, block_local_tail_binding, result_chain_leaves_into, chain_leaf_moved_variable, consume_moved_chain_leaf_list, consume_moved_chain_leaves);
+export(lend_place_reference_type, chain_ref_leaf_register, chain_ref_leaf_forget, chain_ref_leaf_register_node, chain_ref_leaf_forget_node, chain_ref_leaf_at, is_result_chain_node, ref_chain_leaves_of, block_local_tail_binding, result_chain_leaves_into, result_chain_names, chain_leaf_moved_variable, consume_moved_chain_leaf_list, consume_moved_chain_leaves);
 /// A binding of a borrowed `match` (`match(&self.v, .Some(x) => …)`, or a
 /// reference binding matched bare, VERDICTS-13 §14): the binding's variable
 /// id and the scrutinee place it is a place inside. The projection root rule
