@@ -166,6 +166,28 @@ branch(targets) | jump(target) | return | diverge
 suspend(await | yield, what ends here)
 ```
 
+**As built, 2026-12-23** (`src/lir/body.yo`, the interface lane's draft; the adviser read it and these stand):
+
+- **An `assign` may have no destination**: a call, or another rvalue, evaluated for its effect, whose type is
+  `unit` or `never`. No type is related for it.
+- **A discriminant is an rvalue**, the index of the variant in declaration order, a `usize`. `branch` is two-way
+  on a `bool` or n-way on that index. `read(place)` is left for an access whose value no statement uses.
+- **`suspend` carries its value and its destination**: `suspend(kind, state, value, dest)` (§4.1, the rows of
+  `io.await` and `yield`). Its accesses are, in order: the value's (a move of the future, a move or copy of the
+  item), the suspension, then the store to `dest`. The rules of §5.5 judge the loans that are live after the
+  value's access and before that store, and the store is an `assign` to a whole local like any other (H3, H4).
+- **`suspend` has no "what ends here" field.** It meant the per-resume origins that end at the suspension (C16).
+  It is derived: at a `suspend(yield)` of a `coro` every named origin of kind per-resume ends, since the one for
+  this `yield`'s value begins only when the resume argument is assigned after it. For an `await` and in a `gen`
+  nothing ends. §5.1 and §5.5 say what the solver does with it.
+- **A parameter, the result, the capture record and a global have no `storage_dead`.** Their storage is the
+  caller's, the frame's or the program's. A by-value parameter with drop glue still has its `drop` statement,
+  last among the exit's drops (§4.4), and that drop is what a live loan of the parameter conflicts with; a loan
+  of a parameter that outlives the body has reached a named origin, which is N2.
+- **A `panic` is a call of the run time and then `diverge`**: `call runtime(Panic)(message, location)`.
+- **A function a body calls carries two signatures**: the definition's, with its origin parameters, which §4.6
+  reads, and the one instantiated at this use, which LIR's rule V4 checks.
+
 `move` or `copy` is decided by the position and the type, as
 [`VALUES_AND_OWNERSHIP`](../reference/VALUES_AND_OWNERSHIP.md) §2 states it: at a move point a value that is not
 `Copy` moves. The move checker (E0901, E0907) stays where it is. `uses-origins` is `type_reaches_user_drop` of the
@@ -230,23 +252,23 @@ is met, and they get no lowering.
 | `while` | `exprs/while.yo` | `while_code_args`: the condition (a one-expression block), `branch` out, the body, the step, `jump` to the head. The clauses emit nothing. `break` and `continue` run their exit drops, then `jump` (a `continue` to the step). A loop unrolled at compile time is its `comptime_unrolled_bodies` in sequence, with no back edge |
 | `a && b`, `a \|\| b` | `builtins/and-or.yo` | `read(a)`, `branch`; `b` in its branch, with the drops of the temporaries it made (`lookup_skipped_operand_drops`) inside that branch |
 | `return(e)`, a body's tail | `exprs/begin.yo` | `result = use(e)`, the exit drops (every open scope, innermost first, then the by-value parameters), `return` |
-| `panic`, a value of type `never` | `builtins/panic.yo` | `diverge`: no drops, the process ends. The message, which may be a run-time `&str`, and the location are operands, read before it (kinds 19) |
+| `panic`, a value of type `never` | `builtins/panic.yo` | `diverge`: no drops, the process ends. A `panic` is `call runtime(Panic)(message, location)` and then `diverge`: the message, which may be a run-time `&str`, and the location are the call's operands (kinds 19; the form as built) |
 | a call, a method call, an operator | `calls/function.yo` | the operands in the order of `runtime_arg_exprs_in_order`; a method's receiver is lent as its `self` slot says (`lookup_method_callee_value` gives the callee); a `&mut` operand is a two-phase `ref`; then one `call` step. An operator is its trait method's call (comparisons borrow both operands, the others take them by value, decision 34) or, on primitives, a `use` of both. A default is evaluated in the caller. **Every call is one statement, made once.** A receiver or an argument that is itself a call is that call's statement with its own temporary, and the outer call reads the temporary: no operand is evaluated twice, whatever the callee returns. The tree emitter ran a call that returns `&Dyn(...)` twice when a method was called on its result (the S1 `a-call-that-returns-a-dyn-reference-runs-twice-as-a-method-receiver`); in LIR that program cannot be written. `recur(…)` is a call of the body's own instance (kinds 6). A callee that is itself a call, `__yo_cell(V)(v, alloc)`, is a call of the runtime that allocates through `alloc`: its payload is moved in and the allocator is lent, and it is not the constructor row's `aggregate` (kinds 20). The builtins that are calls of the runtime or of the C library are `call` steps with their operands read: the counted-handle functions (`__yo_incr_rc`, `__yo_decr_rc`, their atomic twins, `__yo_rc_forget_payload`), `__yo_gen_drop(self)` beside `__yo_gen_next` and `__yo_coro_resume`, and `__yo_ms_sleep`, `__yo_errno`, the random sources and `va_start` (kinds 13, 14, 16) |
 | a constructor, tuple, array, `Array.fill` | `calls/type.yo`, `values/tuple.yo`, `values/array.yo` | the operands in order, then `aggregate`: its fields' types are related to the operands' once. `Array.fill` is an aggregate of N elements with one operand, related to the element type once (kinds 18) |
 | a closure call, `Dyn` dispatch, a function value | `calls/function.yo`, `calls/closure-type.yo` | a `call` whose signature is the `Fn` trait's `call` member as the slot's type instantiates it, the trait member's (`dyn_call_trait_values`) or the function type's; the receiver is lent `&` for `Fn`, `&mut` for `FnMut`, and moved for `FnOnce` (decision 37; §6.3 for the result) |
 | a closure literal | `values/anonymous-function.yo`, `utils/closure.yo` | `c = aggregate(captures)` into the slot the literal fills: a capture-list entry is a `copy`/`move` of its `init` or a `ref(mode, place)` (`capture_field_inits`); without a list, a literal lent to a `&Impl(...)` slot takes a `ref` of each captured local in the mode its body uses, and a by-value one moves or copies each (decision 22). The record is related to the slot's opaque type at this step (§5.6). The body is its own fact set, with the capture record as a `captures` local. **The entries are the aggregate's operands in written order, and each entry's value is fixed when its `init` is evaluated**: an entry that calls, owns or lends is a statement with its temporary, made before the next entry's `init` runs, so a later entry that writes a place cannot change what an earlier entry captured. The tree emitter read an entry after a later entry had written its place (the S1 `a-capture-list-entry-is-read-after-a-later-entry-wrote-its-place`); in LIR that cannot be written. In the literal's body `__yo_capture_field(c, i)` is the place `captures.field(i)` (kinds 14) |
 | `io.async(…)` | `calls/function.yo` (`note_future_roots`) | as a closure literal: the future is an aggregate of its captures (R-ASYNC) |
-| `io.await(f)`, a join handle's await | `calls/function.yo` | `t = call(await, move f)`, then `suspend(await)` |
+| `io.await(f)`, a join handle's await | `calls/function.yo` | one statement, `suspend(await, value : move f, dest : t)`: the future is moved, the body may give control back any number of times, and the result is stored in `t` when it is ready (no `dest` for `unit`). *Corrected 2026-12-23 with the form: this read "`t = call(await, move f)`, then `suspend(await)`", two statements that an emitter had to recognise as a pair to know which future is polled and where its result goes* |
 | `gen`, `coro` | `builtins/gen.yo` | as a closure literal; the captures' origins follow a borrowing future's rules (G7, `capture_borrow_origin`) |
-| `yield(e)` | `builtins/gen.yo` | `item = use(e)`, `suspend(yield)`; in a `coro` the resume argument is assigned after it, under the per-resume origin. `__yo_gen_next` and `__yo_coro_resume` are calls with a `&mut` receiver |
+| `yield(e)` | `builtins/gen.yo` | one statement, `suspend(yield, value : e's operand, dest)`: the item is handed out, and in a `coro` the argument of the next resume is stored in `dest`, a `hidden` local `a` whose type's positions are that resume's per-resume origin; the value of the `yield` expression is then `copy(a)` or `move(a)`. In a `gen` there is no `dest`. A `coro`'s parameter is a parameter local under the first per-resume origin. `__yo_gen_next` and `__yo_coro_resume` are calls with a `&mut` receiver. *Corrected 2026-12-23 with the form: this read "`item = use(e)`, `suspend(yield)`; in a `coro` the resume argument is assigned after it"* |
 | `drop(x)`, `consume(x)` | `builtins/drop.yo`, `consume.yo` | `drop(x, consume)`; nothing at scope end (`is_consume_release`). `consume(p.* = v)` is a store with no old value: `p.* = use(move v)` and no `old`. `consume(e)` of a value that is not an unshared owner is `e` (kinds 11). `__yo_drop_in_place(p)` is `drop(p.deref-raw, statement)` (kinds 12) |
 | `unsafe(e)`, `runtime(e)`, `old(e)`, `the(T, e)` | `builtins/the.yo` for the last | the operand's steps. `the` was in §4.3 as a form with no step; over a run-time value it is a wrapper (kinds 1). The tree emitter has no code for that case today (an open S2 of the kinds lane) |
 | `addr_of(p)`, a raw pointer operation, `asm` | `builtins/ptr-fns.yo` | `read(p)` for each operand; the result has no origin position. A place through `deref-raw` takes no loan and gives no origin: unsafe code is outside the model, as today. **Two raw operations are not reads (kinds 10):** `__yo_ptr_read(p)` is `t = use(move p.deref-raw)`, a move out of the pointee, and `__yo_ptr_write(p, v)` is `p.deref-raw = use(move v)`, a store with no old value. As "a read of each operand" `v` was not moved, and its owner would drop it again. LIR's rule V7 follows a move only along a path with no `deref-raw`: what a raw pointer names may be named by another |
-| `__yo_coro_arg()` (kinds 14) | `builtins/gen.yo` | `ref(&, a)`, with `a` the `hidden` local that holds the argument of the resume in progress (the row of `yield` assigns it) |
+| `__yo_coro_arg()` (kinds 14) | `builtins/gen.yo` | `ref(&, a)`, with `a` the `hidden` local that holds the argument of the resume in progress: the `dest` of the last `yield`'s `suspend`, or the parameter before the first. It is a loan of a local of the body, so G6 judges it with no rule of its own, and the form has no run-time function for it |
 | `__yo_maybe_uninit_new`, `_as_ptr`, `_assume_init` (kinds 15) | | zeroed bytes of the destination's type (a `prim` with no operand); a raw pointer to the storage, as `addr_of`; a `use(move)` under another type |
 | `unsize(p)` (kinds 7) | `builtins/sizeof.yo` (`evaluate_unsize`) | a cast from `&Array(T, N)` to `&[T]`, `&mut` likewise, or from a struct whose tail is an array to its tail-unsized twin. The result carries the operand's origin. The two types have different shapes on purpose, so `relate` has one rule for this pair and does not abort: the reference's own position to the reference's own, and the element type's positions pairwise. It is the only cast with a rule of its own |
 | `dyn(p)`, `upcast`, a cast | | a `use`; the positions are related as for an `assign` |
-| `downcast(d, T)` (kinds 17) | `codegen/exprs/downcast.yo` | not a `use`. A `read` of the type id in `d`'s table, a `branch`, and an `aggregate` in each arm (`Option` or `Result`). In the owning form the box is moved into either side. A value target that owns anything is copied by the `clone` of the `Dyn`'s `Clone` evidence, which is a `call`. The payload's positions are related to the target type's in the arm that holds it |
+| `downcast(d, T)` (kinds 17) | `codegen/exprs/downcast.yo` | not a `use`. The type id in `d`'s table (a `prim`), its comparison, a `branch`, and in the arm that holds the payload a `cast` of the kind "`Dyn` to its payload", which is legal only after that test; then an `aggregate` in each arm (`Option` or `Result`). In the owning form the box is moved into either side. A value target that owns anything is copied by the `clone` of the `Dyn`'s `Clone` evidence, which is a `call`. The payload's positions are related to the target type's in the arm that holds it |
 
 ### 4.2 The recorded lowerings
 
@@ -301,7 +323,9 @@ reads the same lists, and §8.2 compares the result with what codegen really emi
 
 - **A block's end**: the block node's `deferred_drop_expressions`, in order (reverse declaration,
   `_schedule_scope_end_drops`), each a `drop(…, scope)`; then a `storage_dead` for every local and temporary of
-  the block, a function body's by-value parameters last.
+  the block. A function body's by-value parameters are dropped last. *Corrected 2026-12-23: this read "a
+  `storage_dead` for … a function body's by-value parameters last". A parameter has a `drop` and no
+  `storage_dead` (§3, "As built").*
 - **A temporary** belongs to the nearest block and dies at its end, **except one the statement lends**: a call
   argument at a reference slot, a receiver, a borrowed `match`'s scrutinee (`note_lent_temporary`,
   `is_lent_temp_token`). That one is dropped and dead right after its statement (`_flush_stmt_lent_temp_drops`), a
@@ -375,7 +399,11 @@ It reads the tables of §3 and nothing else.
   is deep** (§5.3). The save now stands after the right side (§4.1, corrected 2026-12-23), so a save that always
   counted would keep `p` live across every right side, and `a2`, `a3`, `a7` and `e1` would stay rejected.
 - **V2, a class is live** at a step when a member's local is live there. A class with a named member is live at
-  every step: the caller may use it after the body returns.
+  every step: the caller may use it after the body returns. **A per-resume origin of a `coro` is the exception
+  (corrected 2026-12-23)**: the caller's value behind it is good only until the next suspension, so it does not
+  make its class live. Such a class is live where a member's local is live, like a class with no named member.
+  As first written, every class holding the resume argument's positions was live at every step, and the rule of
+  §5.5 for a `yield` would have refused every `coro` that takes an argument.
 
 ### 5.2 What a class holds
 
@@ -474,6 +502,9 @@ A local whose storage ends while a loan of it is live is C1 at the `storage_dead
   two-phase receiver reserved before a `yield` in its arguments is such a live loan, so "no two-phase receiver in
   a `coro`" needs no rule. In a `coro`, no class that is live across the `yield` may hold the placeholder of a
   per-resume origin (C16: one rigid origin for the parameter and one for the value of each `yield` expression).
+  Every per-resume origin ends at every `yield`, so the statement needs no list of them (§3, "As built"), and
+  "live" is V2's with its exception: a local that is used after the `yield` and whose type holds such a
+  placeholder.
   An `await` in an `io.async` body has no such rule: the frame does not move once started (O8).
 
 ### 5.6 A literal and its slot
