@@ -35,6 +35,18 @@ The same with the call in a function that returns it, `_grab :: (fn(f : &Impl(Fn
 
 Refused as they should be, E0923: a named function and a function pointer in place of the closure, and a store of the result through an `out : &mut Option(&(str, static))`. With `h : Option(&str)` the program above is E0911, so only the `static` check misses what the result holds.
 
+Accepted as well, all E0923 now: a closure bound to a local `Impl(Fn(…))`, `FnMut` and `FnOnce` in either form, `d.*(v)` on a `Box` or an `Rc`, a closure in a struct's field, a tuple result, and the result written into a struct literal, a field, a `cond` arm, a list's element or an argument.
+
 ## Root cause
 
-Not traced. The origin computation knows what the result holds (the E0911 above). The `static` check (`_static_value_offense`, `src/evaluator/utils.yo`) reads the value's type and roots by its own walk, `_static_value_roots`, and finds neither for this call.
+`_origin_of_into` (`src/evaluator/utils.yo`) skips a node whose type carries no origin. A call typed at a slot over `static` is typed as the slot, so it asks the callee's declared result instead (`projection_call_callee_type`), and that answers a closure-typed callee only when its result IS a reference. For `Option(&str)` or a tuple it said nothing, the call was read as holding no place, and no place is `static`. With `h : Option(&str)` the node's own type carries the origin and the skip does not apply, hence the E0911.
+
+## Fix
+
+The skip asks `_call_binding_func_type`, which answers every closure-typed callee. The value then holds what its arguments hold, as it does at any other slot.
+
+It is a wall: a closure's result over one named parameter (`Fn(x : &str, y : &str) -> Option(&(str, x))`) is still read as holding every argument, so `f("literal", v)` stored as `static` is refused though it is sound. At a slot that is not `static` the same call already froze both.
+
+## Test
+
+`tests/origins/unsound/closure-call-static-*.yo`.
