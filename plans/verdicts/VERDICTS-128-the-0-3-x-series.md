@@ -127,6 +127,30 @@ The list is ROADMAP's "Not in 0.3.x". Four groups:
 
 The backlog cleanup closed what was done: GENERIC_CONTRACT_MODEL, GENERATORS, COROUTINES and ALLOCATION_FREE_ASYNC are in `plans/reference/`, and scoped projections (N13) left the list because the `entry` question found a library answer. STD_RUST_ALIGNMENT follows when P-5 lands.
 
+## The contract as a person reads it (added 2026-12-22)
+
+The maintainer asked whether `yo doc` should render a function's contract as readable text, "so human can better examine". Today it does not: on v0.2.91 the clauses appear only inside the one-line signature, the JSON carries them only inside that string, and `src/doc/` has no code that names a clause. The answer is yes, in four parts. It is not an answer to Q1: it builds the page Q1 asks about, and RV-5's trial (the maintainer reads the page for `std/collections` once) judges it.
+
+- **CR-1, the contract section (v0.3.1; v0.2.94 may take it).** Under each function: Requires, Ensures and Decreases, one clause per line in its exact Yo text, each with a status word, and "no contract" where there is none. The words are the manifest's and come from the walk `yo audit` makes: *runs*, *cannot run* (S6c's class, with its reason), *assumed* (the function carries `assumed()`), and after K6 *proved*. The doc comment is headed as prose that nothing checks. `--format json` gets a `contract` object with the same fields. S6c's checker (v0.2.94) is what classifies a clause, so a status word printed earlier would be a second classifier; v0.2.93 could show the clause list only.
+- **CR-2, the structure in words (v0.3.3, with the spec page). Not sentences.** A sentence from a template loses the parentheses Yo makes mandatory ("for every k, if A then B and C" has two readings, the clause has one), and fluent English makes a weak contract sound complete. So a clause that holds a quantifier, `==>` or `cond` gets its connective tree as an indented outline under the code line: the words are a fixed table (for every, there is, when, then, otherwise, and, or, not, at entry, the result) and every atom (a comparison, a call, an index) stays in Yo. A clause with no connective gets no outline, which would only repeat it. The outline is a function of the AST and nothing in it is model-written. The cost is the table and one tree walk. If the maintainer's read of `std/collections` finds it no better than the code, it is deleted.
+- **CR-3, consequences (v0.3.3, finishing with step 4).** This is the part that helps a reader most. Under a contract: the degenerate bodies that also satisfy it ("also satisfied by a body that returns `usize(0)`"), up to three small inputs with the result the body gave, and one result the contract refuses (a killed mutant's). `yo doc` runs nothing: it reads the committed results that `yo test --strength` and `--props` write, and prints nothing where there are none.
+- **CR-4, one renderer.** `yo doc` (HTML, Markdown, JSON) and `yo context --spec` call the same contract renderer, so the page a person audits and the API docs cannot disagree.
+
+For `ArrayList.push` (`std/collections/array-list.yo`) the section would read as below. The layout and the status words are an illustration, not a format.
+
+```text
+Ensures
+  self.len() == (old(self.len()) + usize(1))                                  runs
+  forall(k : usize, (k < self.len()) ==> cond(...))                           runs in a test build
+      for every k : usize
+        when  k < self.len()
+        then  when       k == (self.len() at entry)   then  self(k) == value
+              otherwise                                     self(k) == (self.* at entry)(k)
+Assumed: the function carries assumed()
+```
+
+How the rest reads. A `logic` function keeps its name in the clause and links to its own entry (signature, body, the first line of its doc comment). It is never expanded in place: the name is the vocabulary the author chose, and a recursive one has no expansion. The spec page lists the closure of those a package's exported contracts use (ANNEAL AN1). `old(e)` reads "`e` at entry" in the outline and stays `old(e)` in the code line. A named result `(r : T)` reads "the result `r`". zh-CN: the headings, the status words and the outline's table exist in both languages and follow `--lang` and `YO_LANG` (`src/cli-lang.yo`); clause text and doc comments are never translated. The `rust` fence in `yo doc`'s Markdown output is deliberate (GitHub highlights it; `src/doc/render-markdown.yo`) and is not changed by this.
+
 ## Choices the maintainer may want to overturn
 
 1. **Three releases of lane E go to checks that need no prover** (steps 1 to 4), ahead of anything that waits for the kernel. This is Q2. The audit's argument is that these checks are needed with or without a prover and that the window from K0 to K6 is long.
@@ -138,6 +162,7 @@ The backlog cleanup closed what was done: GENERIC_CONTRACT_MODEL, GENERATORS, CO
 7. **Five breaking changes are listed as waiting for a verdict**, not scheduled: `T(x)` trapping, `Shl(Self)`, the call-result deref, label-only defaulted arguments, and `assumed()` only beside `unsafe(...)` (Q7).
 8. **No libc is fifth of six.** It was the next series' headline. If a Zig-style hello-world matters more than the agent loop or executors, it moves up; its phases P0 to P2 are independent of everything above it.
 9. **PROVEN_CORE has no row.** It is a decided goal with its own track, and its first rung needs no compiler change.
+10. **A contract is not rendered as sentences** (CR-2). The outline with atoms left in Yo is the most this plan generates. If full sentences are wanted, they come from the same fixed table and stand beside the outline, never in place of the clause.
 
 ## What would change this plan
 
@@ -150,13 +175,14 @@ The backlog cleanup closed what was done: GENERIC_CONTRACT_MODEL, GENERATORS, CO
 
 ## For v0.2.93, which this record does not edit
 
-The cleanup and the audit found four things that belong before v0.3.0. The rows v0.2.92 to v0.2.94 are the lanes' and are untouched; these are proposals to the coordinator.
+The cleanup and the audit found four things that belong before v0.3.0, and the `yo doc` question adds a fifth that may. The rows v0.2.92 to v0.2.94 are the lanes' and are untouched; these are proposals to the coordinator.
 
 - `io.state(&f)` is still in the prelude (`std/prelude.yo`, `state : __yo_io_state`) and in the manual, although ALLOCATION_FREE_ASYNC Q4 adopted its deletion (`JoinHandle.state()` stays). It is a surface deletion, so it is cheapest before v0.3.0.
 - About a dozen Generation B steps of the SEED_VERSION_AUTOMATION ledger are already allowed by the v0.2.91 seed and were never run (the list is in the cleanup's record).
 - A function with a run-time `ensures` whose body is only a `panic(...)` is rejected with E0901 on a hidden binding (the audit, §8; reproduced there on v0.2.91 and on the K0 lane's binary; not filed). A stub is the first thing a model writes.
+- CR-1, the contract section of `yo doc`, is small and could land in v0.2.94 beside S6c's checker instead of v0.3.1 (the section above).
 - The pack's contracts section says contracts "are proved by `yo check` and `yo build`", which is false from K0. The audit proposes a page, `yo context --doc CONTRACTS`, with a two-line pointer in the pack.
 
 ## What this record changed
 
-`plans/ROADMAP.md` (the section, the v0.3.0 paragraph, three lane lines); status notes in the plans that named v0.4 or later (`POST_VBD_PLAN`, `PROVED_BY_DEFAULT`, `AGENT_ONLY_POSITION`, `NO_LIBC_BY_DEFAULT`, `USER_DEFINED_IO_EXECUTORS`, `LANGUAGE_FEATURE_CANDIDATES`, `EVALUATOR_PERFORMANCE`, `CODEGEN_PERFORMANCE` and the catalogues of December 2026) and in two question docs; a row in `plans/OLD_NAMES.md`; two rows in `plans/DECISIONS.tsv` and the reason of `DEFAULT_ON_VERIFICATION.D15`; one bullet each in `yo-design.instructions.md` and `release.instructions.md`. A second commit archives the verification studies whose solver half has no premise and carries their open items into `FORMAL_VERIFICATION` and `AGENT_ONLY_POSITION`. The rows v0.2.92 to v0.2.94 of ROADMAP are untouched, and so is everything the S6c ruling gives to its own lane (the S6c and S6d rows of DEFAULT_ON_VERIFICATION, its DECISIONS rows, `PROOF_KERNEL.md`). The audit's steps have no plan document of their own yet: the first lane that starts one writes it, from the audit's §6. `docs/en-US` and `docs/zh-CN` name no release after v0.3.0 and needed no edit.
+`plans/ROADMAP.md` (the section, the v0.3.0 paragraph, three lane lines); status notes in the plans that named v0.4 or later (`POST_VBD_PLAN`, `PROVED_BY_DEFAULT`, `AGENT_ONLY_POSITION`, `NO_LIBC_BY_DEFAULT`, `USER_DEFINED_IO_EXECUTORS`, `LANGUAGE_FEATURE_CANDIDATES`, `EVALUATOR_PERFORMANCE`, `CODEGEN_PERFORMANCE` and the catalogues of December 2026) and in two question docs; a row in `plans/OLD_NAMES.md`; three rows in `plans/DECISIONS.tsv` and the reason of `DEFAULT_ON_VERIFICATION.D15`; one bullet each in `yo-design.instructions.md` and `release.instructions.md`. A third commit adds the contract rendering (CR-1 to CR-4): its section here, `AGENT_ONLY_POSITION` RV-5, two cells of ROADMAP and the third DECISIONS row. A second commit archives the verification studies whose solver half has no premise and carries their open items into `FORMAL_VERIFICATION` and `AGENT_ONLY_POSITION`. The rows v0.2.92 to v0.2.94 of ROADMAP are untouched, and so is everything the S6c ruling gives to its own lane (the S6c and S6d rows of DEFAULT_ON_VERIFICATION, its DECISIONS rows, `PROOF_KERNEL.md`). The audit's steps have no plan document of their own yet: the first lane that starts one writes it, from the audit's §6. `docs/en-US` and `docs/zh-CN` name no release after v0.3.0 and needed no edit.
