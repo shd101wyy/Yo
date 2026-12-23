@@ -109,12 +109,24 @@ _same :: (fn(name : &(str, static), bodies : usize, io : Io) -> bool)({
   });
   same
 });
+test("yir control: a `cond` stores its value in each arm and leaves for the end", {
+  assert(_same("cond", usize(8), io), "the bodies of cond.yo are the golden's");
+});
+test("yir control: a `while` is a test, an arm, a step and a back edge", {
+  assert(_same("while", usize(5), io), "the bodies of while.yo are the golden's");
+});
+test("yir control: the second operand of `&&` and `||` is an arm of its own", {
+  assert(_same("short-circuit", usize(7), io), "the bodies of short-circuit.yo are the golden's");
+});
+test("yir control: `return` stores its value, drops, ends the storage and leaves; `panic` diverges", {
+  assert(_same("exits", usize(6), io), "the bodies of exits.yo are the golden's");
+});
 // ---------------------------------------------------------------------------
 // The shapes the validator refuses
 // ---------------------------------------------------------------------------
 /// A target that is none of the three kinds of §5.4.
 Shape :: enum(
-  /// The test of a `cond`, in its own block, branches straight into the arm.
+  /// The test of a `match`, in its own block, branches into its second arm.
   OutOfTheTestIntoTheArm,
   /// An arm ends by jumping into the arm after the next test.
   IntoASiblingArm,
@@ -153,15 +165,22 @@ _refused :: (fn(shape : Shape) -> Body)({
   match(
     shape,
     .OutOfTheTestIntoTheArm => {
+      // The first arm follows the test's block, so the statement after that
+      // block is a target; the second arm is not.
+      second := b.new_label();
       _whole := b.open_region(RegionKind.Block);
       _test := b.open_region(RegionKind.Block);
-      _branch(&mut b, on, entry, end, u32(2));
+      _branch(&mut b, on, entry, second, u32(2));
       _t := b.close_region();
       _arm := b.open_region(RegionKind.Arm);
       b.bind(entry);
       _store(&mut b, u32(3));
       _return(&mut b, u32(3));
       _a := b.close_region();
+      _arm2 := b.open_region(RegionKind.Arm);
+      b.bind(second);
+      _store(&mut b, u32(4));
+      _a2 := b.close_region();
       _w := b.close_region();
       b.bind(end);
     },

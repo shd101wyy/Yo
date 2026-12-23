@@ -69,7 +69,7 @@ _bool_const :: (fn(lx : &mut Lower, node : &AstExpr, b : bool, ensures(match(ope
 /// the innermost open region. `.None` for a condition that lowers to no
 /// statement and owes no drop: the branch reads its place.
 _test_home :: (
-  fn(lx : &mut Lower, node : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(lx.scopes.len() == old(lx.scopes.len()))) -> Result(Option(PlaceId), Stop)
+  fn(lx : &mut Lower, node : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(_) => (lx.scopes.len() == old(lx.scopes.len())), .Err(_) => true))) -> (r : Result(Option(PlaceId), Stop))
 )({
   owes := match(lx.info_opt(node), .Some(info) => match(info.deferred_drop_expressions(), .Some(drops) => (drops.len() > usize(0)), .None => false), .None => false);
   if(!owes && lowers_to_no_statement(&lx.*, node), {
@@ -83,7 +83,7 @@ _test_home :: (
 /// once its value is in `home` (`_test_home`), before the branch, so on both
 /// edges.
 _lower_test :: (
-  fn(lx : &mut Lower, node : &AstExpr, home : Option(PlaceId), requires(lx.scopes.len() > usize(0)), ensures(lx.scopes.len() == old(lx.scopes.len()))) -> Result(Operand, Stop)
+  fn(lx : &mut Lower, node : &AstExpr, home : Option(PlaceId), requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(_) => (lx.scopes.len() == old(lx.scopes.len())), .Err(_) => true))) -> (r : Result(Operand, Stop))
 )(
   match(
     home,
@@ -132,7 +132,7 @@ _cond_arms :: (
 /// test and falls through. When the first arm that can run is decided at
 /// compile time it is the only one lowered, with no branch.
 lower_cond :: (
-  fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.scopes.len() == old(lx.scopes.len()))) -> Result(Lowered, Stop)
+  fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(_) => (lx.scopes.len() == old(lx.scopes.len())), .Err(_) => true))) -> (r : Result(Lowered, Stop))
 )({
   arms := try(_cond_arms(&lx.*, node));
   home := try(home_of(lx, node, want));
@@ -189,8 +189,8 @@ _lower_loop_body :: (
     break_to : Label,
     continue_to : Label,
     requires(kind != RegionKind.Body, lx.scopes.len() > usize(0)),
-    ensures(lx.scopes.len() == old(lx.scopes.len()), lx.loops.len() == old(lx.loops.len()))
-  ) -> Result(unit, Stop)
+    ensures(match(&r, .Ok(_) => ((lx.scopes.len() == old(lx.scopes.len())) && (lx.loops.len() == old(lx.loops.len()))), .Err(_) => true))
+  ) -> (r : Result(unit, Stop))
 )({
   lx.push_loop(break_to, continue_to);
   _r := lx.open_region(kind, body);
@@ -207,7 +207,7 @@ _lower_loop_body :: (
 /// variables a copy declared are forgotten at its end; a module-level
 /// binding a copy named first keeps its local.
 _lower_unrolled :: (
-  fn(lx : &mut Lower, node : &AstExpr, bodies : &ArrayList(AstExpr), want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.scopes.len() == old(lx.scopes.len()))) -> Result(Lowered, Stop)
+  fn(lx : &mut Lower, node : &AstExpr, bodies : &ArrayList(AstExpr), want : Want, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(_) => (lx.scopes.len() == old(lx.scopes.len())), .Err(_) => true))) -> (r : Result(Lowered, Stop))
 )({
   _whole := lx.open_region(RegionKind.Block, node);
   end := lx.forward_target();
@@ -240,7 +240,7 @@ _lower_unrolled :: (
 /// branch, so the end is reached by a `break` alone. The clauses of the head
 /// (`invariant`, `decreases`) have no code.
 lower_while :: (
-  fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.scopes.len() == old(lx.scopes.len()))) -> Result(Lowered, Stop)
+  fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(_) => (lx.scopes.len() == old(lx.scopes.len())), .Err(_) => true))) -> (r : Result(Lowered, Stop))
 )({
   info := try(lx.info(node));
   match(expr_info_comptime_unrolled_bodies(&info), .Some(bodies) => return(_lower_unrolled(lx, node, &bodies, want)), .None => ());
@@ -315,8 +315,8 @@ _lower_operands_from :: (
     is_and : bool,
     home : Option(PlaceId),
     requires(k < operands.len(), lx.scopes.len() > usize(0)),
-    ensures(lx.scopes.len() == old(lx.scopes.len()))
-  ) -> Result(unit, Stop)
+    ensures(match(&r, .Ok(_) => (lx.scopes.len() == old(lx.scopes.len())), .Err(_) => true))
+  ) -> (r : Result(unit, Stop))
 )({
   operand := Rc.clone(operands(k));
   if((k + usize(1)) == operands.len(), {
@@ -366,7 +366,7 @@ _lower_operands_from :: (
 /// `a && b` and `a || b`, with any number of operands. With one operand left
 /// to run the operator is that operand, and with none it is its identity.
 lower_short_circuit :: (
-  fn(lx : &mut Lower, node : &AstExpr, is_and : bool, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.scopes.len() == old(lx.scopes.len()))) -> Result(Lowered, Stop)
+  fn(lx : &mut Lower, node : &AstExpr, is_and : bool, want : Want, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(_) => (lx.scopes.len() == old(lx.scopes.len())), .Err(_) => true))) -> (r : Result(Lowered, Stop))
 )({
   operands := _operands_that_run(&lx.*, node, is_and);
   if(operands.len() == usize(0), {
@@ -389,7 +389,7 @@ lower_short_circuit :: (
 /// local's storage ends. An operand that does not come back
 /// (`return(panic(…))`, an inner `return`) leaves nothing to return.
 lower_return :: (
-  fn(lx : &mut Lower, node : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(lx.scopes.len() == old(lx.scopes.len()))) -> Result(Lowered, Stop)
+  fn(lx : &mut Lower, node : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(_) => (lx.scopes.len() == old(lx.scopes.len())), .Err(_) => true))) -> (r : Result(Lowered, Stop))
 )({
   args := _args_of(node);
   result := lx.result_place();
@@ -412,7 +412,7 @@ lower_return :: (
 /// `break` and `continue`: the exit's drops for the scopes inside the loop,
 /// their storage ends, and the jump after the loop or to its step.
 lower_loop_exit :: (
-  fn(lx : &mut Lower, node : &AstExpr, is_break : bool, requires(lx.scopes.len() > usize(0)), ensures(lx.scopes.len() == old(lx.scopes.len()))) -> Result(Lowered, Stop)
+  fn(lx : &mut Lower, node : &AstExpr, is_break : bool, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(_) => (lx.scopes.len() == old(lx.scopes.len())), .Err(_) => true))) -> (r : Result(Lowered, Stop))
 )({
   frame := match(lx.innermost_loop(), .Some(f) => f, .None => return(.Err(lx.fault("no-loop", `an exit of a loop is outside every loop`, node))));
   try(exit_drops(lx, node, frame.depth));
@@ -458,7 +458,7 @@ _panic_sig :: (
 /// drop runs and no storage ends. With no written location the report names
 /// the call's own site, which is the statement's token.
 lower_panic :: (
-  fn(lx : &mut Lower, node : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(lx.scopes.len() == old(lx.scopes.len()))) -> Result(Lowered, Stop)
+  fn(lx : &mut Lower, node : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(_) => (lx.scopes.len() == old(lx.scopes.len())), .Err(_) => true))) -> (r : Result(Lowered, Stop))
 )({
   args := _args_of(node);
   operands := try(lower_operands(lx, &args));
