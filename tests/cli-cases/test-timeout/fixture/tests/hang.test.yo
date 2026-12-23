@@ -1,0 +1,37 @@
+{ assert } :: import("std/assert");
+{ Command } :: import("std/process/command");
+
+spin :: (fn(n : i32) -> i32)({
+  mut(i) := n;
+  while(i != i32(-1), {
+    i = cond((i > i32(1000)) => i32(0), true => (i + i32(1)));
+  });
+  i
+});
+
+test("a hangs", {
+  assert(spin(i32(0)) == i32(-1), "never returns");
+});
+
+test("b passes", {
+  assert(i32(1) == i32(1), "one");
+});
+
+test("c hangs with a child process", {
+  child := Command.new("sh").arg("-c").arg("echo $$ > c.pid; exec sleep 600");
+  _child := io.await(child.spawn(io)).expect("spawn sh");
+  assert(spin(i32(0)) == i32(-1), "never returns");
+});
+
+test("d leaves a child that holds its output open", {
+  child := Command.new("sh").arg("-c").arg("echo $$ > d.pid; exec sleep 600");
+  _child := io.await(child.spawn(io)).expect("spawn sh");
+});
+
+test("e the children of the stopped tests are gone", {
+  check := Command.new("sh").arg("-c").arg(
+    "for f in c.pid d.pid; do p=$(cat $f) && rm $f || exit 1; n=0; while kill -0 $p 2>/dev/null; do n=$((n+1)); [ $n -lt 50 ] || exit 1; sleep 0.1; done; done"
+  );
+  status := io.await(check.status(io)).expect("run sh");
+  assert(status.success(), "a child of a stopped test is still running");
+});

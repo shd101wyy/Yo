@@ -34,6 +34,7 @@ my-project/
 │   ├── main.test.yo      ← 可执行文件的测试
 │   └── lib.test.yo       ← 库的测试
 ├── .gitignore
+├── .gitattributes
 ├── AGENTS.md             ← AI 编码代理的指引（以 `yo context` 开头）
 ├── CLAUDE.md             ← 一行：@AGENTS.md
 └── README.md
@@ -789,7 +790,7 @@ Options:
 - `src/main.yo` — 可执行文件入口
 - `src/lib.yo` — 库代码
 - `tests/main.test.yo` — 测试文件
-- `.gitignore`、`README.md`
+- `.gitignore`、`.gitattributes`（所有检出都使用 LF 行尾）、`README.md`
 
 随后会写入两个面向 AI 编码代理的入口文件，均仅在不存在时创建：
 

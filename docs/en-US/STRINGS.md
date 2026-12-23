@@ -564,6 +564,23 @@ r := Rc.new(String.from("yo"));
 `r = ${r}`; // "r = yo"
 ```
 
+#### Templates that span lines
+
+A template may span lines, and each of its line ends is one LF, also when the
+source file has CR LF line ends. A carriage return is written as the escape
+`\r`; the character itself is an error unless a line feed follows it (E0013):
+
+```yo
+{ String } :: import("std/string");
+
+test("line ends in a template", {
+  text := `one
+two`;
+  assert(text.len() == usize(7), "one LF between the lines");
+  assert(`a\r\nb`.len() == usize(4), "a CR LF on purpose");
+});
+```
+
 #### Format specifications — `${value:spec}`
 
 An interpolation may carry a format spec after a colon, using Rust's and Python's

@@ -1171,6 +1171,9 @@ forced on the first lookup that would miss.
 - **An interpolation body is code**: inside `${...}` a string literal keeps its own escapes and braces or
   backticks in it are not delimiters (`` `${s.concat("\n")}` ``, `` `${f("}")}` ``, nested
   `` `${`in${x}`}` ``).
+- **Line ends:** a source file's text is its bytes with each CR LF read as LF (`source_text`, `src/lexer.yo`), so a
+  template that spans lines holds LF on every checkout; any other CR is E0013, and `\r` is how to write one. New
+  code that reads a `.yo` file calls `source_text` (`plans/reference/SOURCE_TEXT.md`).
 - **Escapes:** `\n \t \r \\ \" \' \0 \b \f \v` in both forms; `` \` `` and `\$` only in templates; `\uXXXX`
   (exactly four hex digits) and `\u{...}` (one to six, max 10FFFF, no surrogates) in both, a high+low
   `\uXXXX` pair combines (shared `scan_unicode_escape`, `src/utils.yo`; a malformed `\u` is a lex error).
@@ -1384,8 +1387,9 @@ for(usize(0) .. n, invariant(sum <= (i * n)), i => {
   `unproven`, and the unproven lemma itself fails the run), carries an `ensures` (and usually a `requires`), and its body ends normally on every path (no `panic`, no early `return`; a `while` needs
   `decreases`); `assumed()` with the body `()` makes it an axiom. Reports name them `logic@<file>:<row>` (a
   recursive one only) and `lemma@<file>:<row>`. `ghost_fn` is no builtin: it is an ordinary unbound name.
-- Erased code (clauses, ghost bindings, `logic` and `lemma` bodies, proof steps) never calls a function with a contract,
-  and a clause never calls a lemma (E0928); a law's clauses may call contracted functions, and a law cites a
+- Code that never runs (a clause that cannot run, a loop `invariant`, a `decreases`, ghost bindings, `logic` and `lemma`
+  bodies, proof steps) never calls a function with a contract; a `requires` or `ensures` that is asserted at run time may,
+  except its own function, directly or through another contract; and a clause never calls a lemma (E0928); a law's clauses may call contracted functions, and a law cites a
   lemma in its proof block: `law(fn(..., ensures(q)) -> unit, { lemma(args); })`.
 - No verification pragma exists: `pragma(Pragma.Verify);` and `pragma(Pragma.VerifyOrAssert);` are E0402
   (`yo fix` deletes the line). Every clause that can run is asserted at run time in every build. One that

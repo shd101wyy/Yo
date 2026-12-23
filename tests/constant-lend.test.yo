@@ -1,0 +1,92 @@
+// A `&` lend of a compile-time constant is typed `static` (VERDICTS-74 rule
+// 3), so its address is a static object, valid after the function returns.
+{ assert } :: import("std/assert");
+Foo :: struct(n : i32);
+Pair :: struct(b : Foo, k : i32);
+Dir :: enum(Up, Down);
+derive(Dir, Copy, Clone);
+W :: (fn(comptime(T) : Type, comptime(p) : Origin) -> comptime(Type))(struct(r : &(T, p)));
+wrap :: (fn(generic(T : Type, p : Origin), x : &(T, p)) -> W(T, p))(W(T, p)(r : x));
+// Overwrites the stack that a returned function used.
+burn :: (fn(n : i32) -> i32)({
+  (a : Array(i32, usize(64))) = Array(i32, usize(64)).fill(&n);
+  a(usize(3))
+});
+C :: i32(7);
+F :: Foo(n : i32(7));
+P :: Pair(b : Foo(n : i32(7)), k : i32(3));
+D :: Dir.Down;
+A :: Array(i32, usize(3))(i32(6), i32(7), i32(8));
+O :: Option(Foo).Some(Foo(n : i32(7)));
+arg_int :: (fn(q : &i32) -> W(i32, q))(wrap(&C));
+arg_local :: (fn(q : &i32) -> W(i32, q))({
+  c :: i32(7);
+  wrap(&c)
+});
+arg_param :: (fn(comptime(c) : i32, q : &i32) -> W(i32, q))(wrap(&c));
+arg_field :: (fn(q : &i32) -> W(i32, q))(wrap(&P.b.n));
+arg_struct :: (fn(q : &Foo) -> W(Foo, q))(wrap(&F));
+arg_elem :: (fn(q : &i32, i : usize) -> W(i32, q))(wrap(&A(i)));
+arg_enum :: (fn(q : &Dir) -> W(Dir, q))(wrap(&D));
+test("a constant lent to a call outlives the function", {
+  a := i32(41);
+  f := Foo(n : i32(41));
+  up := Dir.Up;
+  w1 := arg_int(&a);
+  w2 := arg_local(&a);
+  w3 := arg_param(i32(7), &a);
+  w4 := arg_param(i32(8), &a);
+  w5 := arg_field(&a);
+  w6 := arg_struct(&f);
+  w7 := arg_elem(&a, usize(a - i32(40)));
+  w8 := arg_enum(&up);
+  assert(burn(i32(9)) == i32(9), "the stack is reused");
+  assert(w1.r.* == i32(7), "a module-level constant");
+  assert(w2.r.* == i32(7), "a local constant");
+  assert(w3.r.* == i32(7), "a comptime parameter");
+  assert(w4.r.* == i32(8), "the same parameter in another instance");
+  assert(w5.r.* == i32(7), "a field of a field");
+  assert(w6.r.n == i32(7), "a struct");
+  assert(w7.r.* == i32(7), "an element at a run-time index");
+  assert(match(w8.r, .Up => false, .Down => true), "an enum with no payload");
+});
+some_int :: (fn(q : &i32) -> Option(&(i32, q)))(.Some(&C));
+some_param :: (fn(comptime(c) : i32, q : &i32) -> Option(&(i32, q)))(.Some(&c));
+some_field :: (fn(q : &i32) -> Option(&(i32, q)))(.Some(&F.n));
+some_struct :: (fn(q : &Foo) -> Option(&(Foo, q)))(.Some(&F));
+some_elem :: (fn(q : &i32, i : usize) -> Option(&(i32, q)))(.Some(&A(i)));
+field_struct :: (fn(q : &Foo) -> W(Foo, q))(W(Foo, q)(r : &F));
+test("a constant lent into a payload, a field or a tuple", {
+  a := i32(41);
+  f := Foo(n : i32(41));
+  o1 := some_int(&a);
+  o2 := some_param(i32(8), &a);
+  o3 := some_field(&a);
+  o4 := some_struct(&f);
+  o5 := some_elem(&a, usize(a - i32(40)));
+  w := field_struct(&f);
+  (t : Tuple(&Foo, i32)) = (&F, i32(1));
+  assert(burn(i32(9)) == i32(9), "the stack is reused");
+  assert(match(o1, .Some(z) => (z.* == i32(7)), .None => false), "a payload");
+  assert(match(o2, .Some(z) => (z.* == i32(8)), .None => false), "a comptime parameter");
+  assert(match(o3, .Some(z) => (z.* == i32(7)), .None => false), "a field of a constant");
+  assert(match(o4, .Some(z) => (z.n == i32(7)), .None => false), "a struct");
+  assert(match(o5, .Some(z) => (z.* == i32(7)), .None => false), "an element");
+  assert(w.r.n == i32(7), "a reference field");
+  assert(t.(0).n == i32(7), "a tuple element");
+});
+out_of_match :: (fn(q : &Foo) -> Option(&(Foo, q)))(match(&O, .Some(v) => .Some(v), .None => .None));
+test("a payload borrowed from a constant outlives the match", {
+  f := Foo(n : i32(41));
+  o := out_of_match(&f);
+  assert(burn(i32(9)) == i32(9), "the stack is reused");
+  assert(match(o, .Some(z) => (z.n == i32(7)), .None => false), "the payload");
+});
+_cl_set :: (fn(x : &mut i32) -> unit)({
+  x.* = i32(8);
+});
+test("a compile-time variable is not lent `&mut` to a run-time call", {
+  mut(c) :: i32(7);
+  comptime_expect_error(_cl_set(&mut c), "is a compile-time variable with no runtime storage");
+  assert(c == i32(7), "it keeps its value");
+});

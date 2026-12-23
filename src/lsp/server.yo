@@ -56,6 +56,7 @@ json :: import("std/encoding/json");
 { handle_completion } :: import("./completion.yo");
 { format_yo_source } :: import("../formatter.yo");
 { resolve_std_path, mm_invalidate_document, mm_set_open_document, mm_forget_open_document, mm_module_source } :: import("../module-manager.yo");
+{ source_text } :: import("../lexer.yo");
 { BufReader } :: import("std/io/bufio");
 { Stdin, stdin } :: import("std/io/stdio");
 
@@ -1150,7 +1151,7 @@ _handle_message :: (
           params.get("textDocument"),
           .Some(td) => {
             uri := _jfield_str(&td, "uri");
-            text := _jfield_str(&td, "text");
+            text := source_text(_jfield_str(&td, "text").into_bytes());
             if(uri.len() > usize(0), {
               _analyze_and_publish(&uri, &text, std_path.clone(), docs, io);
             });
@@ -1177,7 +1178,7 @@ _handle_message :: (
               .Array(items) => cond(
                 (items.len() > usize(0)) => match(
                   items.last().cloned(),
-                  .Some(last) => Option(String).Some(_jfield_str(&last, "text")),
+                  .Some(last) => Option(String).Some(source_text(_jfield_str(&last, "text").into_bytes())),
                   .None => Option(String).None
                 ),
                 true => Option(String).None

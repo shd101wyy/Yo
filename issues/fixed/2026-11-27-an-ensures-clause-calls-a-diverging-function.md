@@ -64,4 +64,6 @@ error[E0928]: 'spin' has a contract, so its body is not its meaning, and a speci
    |                                ^^^^
 ```
 
+**Changed 2026-12-22 (VERDICTS-129 item 5):** since PROOF_KERNEL K0 a clause is asserted at run time and nothing is erased, so the call is allowed in a clause that runs. The clause is never proved from the callee's contract: the program is `tests/spec/fixtures/valid/ensures-calls-contracted.yo` now, and `wrong` and `caller` are `runtime-checked`, never `ok`. What follows is the test of the first fix.
+
 Test: `tests/spec/fixtures/negative/ensures-calls-contracted.yo` (this program; the tree binary rejects it, v0.2.80 accepts it), checked by `tests/internal/verifier-ghost.test.yo` "an ensures clause cannot call a contracted function (E0928)".
