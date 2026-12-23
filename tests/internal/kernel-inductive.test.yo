@@ -168,6 +168,13 @@ test("structures: projections and eta", {
   other := dotted(&mut k.st, "List");
   wrong := k.st.proj(other, u32(0), x);
   ck(k.check(wrong).is_err(), "a projection names its structure");
+  // `W` has one constructor with one field, and not the flag.
+  _yes(&mut k, "", usize(0), "W : Type !l\n| W.mk : (-> Nat W)");
+  k.start(EMPTY);
+  w := dotted(&mut k.st, "W");
+  y := read_term(&mut k, "(W.mk Nat.zero)");
+  none := k.st.proj(w, u32(0), y);
+  ck(match(k.check(none), .Ok(_) => false, .Err(e) => e.message().contains("projection")), "a type without projections");
   mk0 := read_term(&mut k, "(Prod.mk Nat Nat)");
   mk1 := k.st.app(mk0, a);
   mk2 := k.st.app(mk1, b);
@@ -216,18 +223,20 @@ test("what a constructor builds, and over which parameters", {
   _no(&mut k, "", usize(1), "B : (-> Type Type) !l\n| B.mk : (all a Type (-> (B Nat) (B a)))", "invalid occurrence");
   _no(&mut k, "", usize(1), "B : (-> Type Type) !l\n| B.mk : (all a Type (-> ((fun x Type Nat) (B Nat)) (B a)))", "invalid occurrence");
   _no(&mut k, "", usize(1), "B : (-> Type Type) !l\n| B.mk : (all a Prop (B a))", "argument");
-  _no(&mut k, "", usize(1), "B : Type !l\n| B.mk : B", "");
+  _no(&mut k, "", usize(1), "B : Type !l\n| B.mk : B", "invalid occurrence");
+  _no(&mut k, "", usize(1), "B : Type !l", "fewer binders");
   _no(&mut k, "u", usize(0), "B : Type !l\n| B.mk : B{1}", "invalid occurrence");
 });
 test("universes", {
   mut(k) := _basics();
   _no(&mut k, "", usize(0), "B : Type !l\n| B.mk : (-> Type B)", "too large a universe");
-  _no(&mut k, "", usize(0), "B : Prop !l\n| B.mk : (-> Nat B)", "");
+  _no(&mut k, "", usize(0), "B : Prop !l\n| B.mk : (-> Nat B)", "large elimination");
   _no(&mut k, "", usize(0), "B : Prop !\n| B.mk : (-> Nat B)", "too large a universe");
   _yes(&mut k, "", usize(0), "Ex : Prop !i\n| Ex.mk : (-> Nat Ex)");
   _no(&mut k, "", usize(0), "B : Type !i\n| B.mk : (-> Type B)", "not a proposition");
   _no(&mut k, "u", usize(0), "B : Sort{u} !i\n| B.mk : B{u}", "not a proposition");
-  _no(&mut k, "", usize(0), "B : Nat !l\n| B.mk : B", "");
+  _no(&mut k, "", usize(0), "B : Nat !l\n| B.mk : B", "type was expected");
+  _no(&mut k, "", usize(0), "B : Nat !l", "type was expected");
 });
 test("large elimination is for types that carry no choice", {
   mut(k) := _basics();
@@ -247,7 +256,7 @@ test("the flags K, projections and eta", {
   _no(&mut k, "", usize(0), "B : Type !kl\n| B.mk : B", "K-like");
   _no(&mut k, "", usize(0), "B : Prop !k\n| B.a : B\n| B.b : B", "K-like");
   _no(&mut k, "", usize(0), "B : Prop !k\n| B.mk : (-> False B)", "K-like");
-  _no(&mut k, "", usize(0), "B : Prop !k\nC : Prop !k", "K-like");
+  _no(&mut k, "", usize(0), "B : Prop !k\n| B.mk : B\nC : Prop !k\n| C.mk : C", "a mutual type marked K-like");
   _no(&mut k, "", usize(0), "B : Type !pl\n| B.a : B\n| B.b : B", "projections");
   _no(&mut k, "", usize(0), "B : Type !pl", "projections");
   _no(&mut k, "", usize(0), "B : (-> Nat Type) !pl\n| B.mk : (B Nat.zero)", "projections");
@@ -271,6 +280,8 @@ test("mutual blocks", {
   size := "(fun e Even Nat) (fun o Odd Nat) Nat.zero (fun a Odd (fun h Nat (Nat.succ h))) (fun a Even (fun h Nat (Nat.succ h)))";
   ck(_same(&mut k, `(Even.rec{1} ${size} (Even.succ (Odd.succ Even.zero)))`.as_str(), "(Nat.succ (Nat.succ Nat.zero))"), "both recursors reduce");
   _no(&mut k, "", usize(0), "A : Type !l\n| A.mk : (-> (-> B Nat) A)\nB : Type !l\n| B.mk : B", "left of an arrow");
+  // `A.mk` is listed as a constructor of `A` and builds a `B`.
+  _no(&mut k, "", usize(0), "A : Type !l\n| A.mk : B\nB : Type !l\n| B.mk : B", "does not build its type");
   _no(&mut k, "", usize(0), "A : Type !l\nB : Prop !l", "universes");
   _no(&mut k, "", usize(0), "A : Type !l\nB : Type !", "flags");
   _no(&mut k, "", usize(1), "A : (-> Type Type) !l\nB : (-> Prop Type) !l", "parameters");
@@ -294,7 +305,7 @@ test("nested types", {
   _no(&mut k, "", usize(0), "Bad : Type !l\n| Bad.mk : (-> (N Bad) Bad)", "left of an arrow");
   _no(&mut k, "", usize(0), "L : (-> Nat Type) !l\n| L.mk : (all n Nat (-> (List (L n)) (L n)))", "local variable");
   // The parameters of a nested occurrence are checked too.
-  _no(&mut k, "", usize(0), "Q : Type !l\n| Q.mk : (-> (List (Q Nat)) Q)", "");
+  _no(&mut k, "", usize(0), "Q : Type !l\n| Q.mk : (-> (List (Q Nat)) Q)", "a function was expected");
 });
 test("a refused block leaves nothing behind", {
   mut(k) := _basics();

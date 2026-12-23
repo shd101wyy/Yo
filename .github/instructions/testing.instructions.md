@@ -551,6 +551,21 @@ PHASES=N1 YO=... bash scripts/origins-corpus.sh target                          
   reference tests: the `[origin-totality]` count (`sink`, `untyped`, `depth`) must be 0, and every target
   but the corpus must check cleanly. `./src` needs `yo install` first on a fresh clone.
 
+## The proof kernel's gate: the Lean Kernel Arena's suite
+
+`python3 -I scripts/kernel-arena.py --bin <binary> --suite <tarball> --jobs 2` runs `yo kernel check` over 455 exports:
+each one under `good/` must be accepted and each one under `bad/` refused. "Not judged", a crash and a timeout fail
+on either side. It takes about 50 CPU minutes and up to 3.3 GB per process; `--only <regex>` picks exports. Without
+`--suite` the script downloads the pinned copy. Exit code 3 means that the suite is not the pinned one and that nothing
+was judged. CI: the job `kernel-arena` of `test.yml`; `kernel-arena.yml` judges the arena's own file every
+night (`--upstream`). The suite is untrusted data: never run anything from it.
+
+`python3 -I scripts/kernel-mutants.py --bin <binary> --suite <tarball> --seed N` alters the suite's valid exports so that
+the right verdict is known without another checker, and reports each mutant that is accepted, crashes or gets no
+verdict. The nightly job runs it with a new seed. Run it after a change to `src/kernel/`.
+
+An invalid proof that is accepted is an S1. Each rule's negative tests are in `tests/internal/kernel-*.test.yo`.
+
 ## CLI cases (`tests/cli-cases/`)
 
 `scripts/cli-diff-test.sh` runs each case in a sandbox and compares rc, stdout and trees; `--record`

@@ -35,7 +35,7 @@ yo context --doc MEMORY_SAFETY               # 某本手册，本版本的副本
 哪一版：
 
 ```text
-yo 0.2.40 — pack-version: 1
+yo 0.3.0 — pack-version: 4
 # Yo — context pack for coding agents
 ...
 ```
@@ -63,7 +63,7 @@ yo context --doc MEMORY_SAFETY     # 输出某本手册（不区分大小写，.
 yo context --doc memory_safety.md --format json   # {"name", "title", "citation", "content"}
 ```
 
-`--doc` 的输出以引用头开始（`yo 0.2.49 — doc: MEMORY_SAFETY`），与上下文包相同。
+`--doc` 的输出以引用头开始（`yo 0.3.0 — doc: MEMORY_SAFETY`），与上下文包相同。
 未知的名字以退出码 1 结束，并给出最接近的名字。`--docs` 和 `--doc` 不能与其他查询
 同时使用，唯一接受的选项是 `--format json`。
 
@@ -83,7 +83,7 @@ yo context --doc memory_safety.md --format json   # {"name", "title", "citation"
 | `yo context --search <query>` | 在名字、模块、签名和文档首行中进行排序搜索             |
 
 **模块**参数可以是完整路径（`std/collections/array-list`）、唯一的末段
-（`array_list`）或唯一的后缀（`collections/array-list`）。匹配多个模块的参数会
+（`array-list`）或唯一的后缀（`collections/array-list`）。匹配多个模块的参数会
 列出这些模块并以退出码 1 退出。
 
 **条目**是一个普通名字，方法则写作 `Type.name`（`ArrayList.push`）。当一个模块

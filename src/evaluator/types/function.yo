@@ -49,7 +49,7 @@ pragma(Pragma.AllowUnsafe);
 :: import("../../expr.yo");
 { new_expr_info, expr_info_table_get, expr_info_table_set, expr_info_adopt_env, adopt_receiver_struct_instance, some_resolution, lookup_trait_ctor_fid, lookup_trait_type_args } :: import("../../expr-info.yo");
 { Environment, make_environment, Variable, get_variables_from_env, add_variable_to_env, add_where_clause_constraint_for_type_application, snapshot_env, copy_env_frames, env_adopt, variable_value_type, copy_clause_scope, drop_clause_scope, clause_scope_of, register_clause_scope } :: import("../../env.yo");
-{ EvalContext, ExpectedTypeCtx, force_pending_impls_for_type_name, type_head_name_for_impl_forcing, call_function_value_marker } :: import("../context.yo");
+{ EvalContext, ExpectedTypeCtx, CallerSelf, force_pending_impls_for_type_name, type_head_name_for_impl_forcing, call_function_value_marker } :: import("../context.yo");
 { EvalValue, EvalValueNode, create_type_value, create_unknown_val, is_type_value, is_runtime_only_unknown_val } :: import("../../value.yo");
 { t_binder_slot, some_t_bounds, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, SharedList, t_maybe_sized_kind, is_maybe_sized_kind, t_slot, t_slot_pointee, slot_pointee_at, t_origin_named, t_origin_elided, t_origin_kind, t_reference_with_origin, is_origin_kind, t_reference, t_slot_is_borrow, t_slot_is_mut_ref, type_spells_origin, t_value_slot, is_static_origin, t_origin_spelled_names } :: import("../../types/definitions.yo");
 { t_some_t, t_some_t_with_kind, t_some_t_of_kind, t_type, t_unit, type_has_computed_array_len } :: import("../../types/creators.yo");
@@ -351,9 +351,11 @@ get_func_param_comptime :: (fn(func_id : &String) -> ArrayList(bool))(
 // there (`default_param_eval_env`), never in the caller's scope. Evaluating it
 // in the caller's env made a caller-side `K` shadow the library's `K`, and a
 // name the library only imports was E0401 at a caller without that import.
-FuncParamDefaultExprs :: struct(exprs : ArrayList(Option(AstExpr)), def_env : Environment);
+//
+// `def_self` is `Self` there: the type whose `impl` defines the function.
+FuncParamDefaultExprs :: struct(exprs : ArrayList(Option(AstExpr)), def_env : Environment, def_self : Option(TypeValue));
 (g_func_param_default_exprs : RefCell(HashMap(String, FuncParamDefaultExprs))) = RefCell(HashMap(String, FuncParamDefaultExprs)).new(HashMap(String, FuncParamDefaultExprs).new());
-register_func_param_default_exprs :: (fn(func_id : &String, exprs : &ArrayList(Option(AstExpr)), def_env : &Environment) -> unit)({
+register_func_param_default_exprs :: (fn(func_id : &String, exprs : &ArrayList(Option(AstExpr)), def_env : &Environment, def_self : &Option(TypeValue)) -> unit)({
   (any_default : bool) = false;
   (i : usize) = usize(0);
   while((i < exprs.len()) && !any_default, {
@@ -370,7 +372,7 @@ register_func_param_default_exprs :: (fn(func_id : &String, exprs : &ArrayList(O
     record_owned_func_id(func_id.clone());
     func_id_owned := func_id.clone();
     exprs_owned := exprs.clone();
-    g_func_param_default_exprs.with_mut({ func_id_owned, exprs_owned, def_env : Rc.clone(def_env) }(m) => m.insert(func_id_owned.clone(), FuncParamDefaultExprs(exprs : exprs_owned, def_env : def_env)));
+    g_func_param_default_exprs.with_mut({ func_id_owned, exprs_owned, def_env : Rc.clone(def_env), def_self : def_self.clone() }(m) => m.insert(func_id_owned.clone(), FuncParamDefaultExprs(exprs : exprs_owned, def_env : def_env, def_self : def_self)));
   });
 });
 copy_func_param_default_exprs :: (fn(from_id : &String, to_id : &String) -> unit)({
@@ -392,6 +394,31 @@ get_func_param_default_exprs :: (fn(func_id : &String) -> ArrayList(Option(AstEx
   )
 );
 derive(FuncParamDefaultExprs, Clone);
+/// `Self` in the defaults of `func_id`'s parameters at one call: the type
+/// whose `impl` defines the function. When that still names the `impl`'s
+/// binders (`G(U)`), it is `receiver`, the call's instance of it. `.None` when
+/// neither is known; `Self` is then what it is at the call.
+default_argument_self :: (
+  fn(
+    func_id : &String,
+    receiver : &Option(TypeValue),
+    ensures(match(&s, .Some(cs) => cs.self_type.is_some(), .None => true))
+  ) -> (s : Option(CallerSelf))
+)(
+  match(
+    g_func_param_default_exprs.with({ func_id : &func_id.* }(m) => m.get(func_id).cloned()),
+    .Some(entry) => match(
+      &entry.def_self,
+      .Some(st) => cond(
+        !type_mentions_some_type(st) => Option(CallerSelf).Some(CallerSelf(self_type : Option(TypeValue).Some(Rc.clone(st)))),
+        receiver.is_some() => Option(CallerSelf).Some(CallerSelf(self_type : receiver.clone())),
+        true => Option(CallerSelf).None
+      ),
+      .None => Option(CallerSelf).None
+    ),
+    .None => Option(CallerSelf).None
+  )
+);
 /// The environment an omitted argument's `?= default` is evaluated in at a
 /// call site: a fresh frame over the DEFINITION's scope (see
 /// `FuncParamDefaultExprs`), with `inner`'s frames (the callee's captures,
@@ -5853,7 +5880,7 @@ evaluate_function_type :: (
   // values above) so codegen can EMIT an omitted default as a C argument.
   match(
     def_scope_env,
-    .Some(dse) => register_func_param_default_exprs(ast_expr_id(expr).to_string(), &param_default_exprs, &dse),
+    .Some(dse) => register_func_param_default_exprs(ast_expr_id(expr).to_string(), &param_default_exprs, &dse, &ctx.self_type),
     .None => ()
   );
   // Per-parameter declared TYPE expressions for
@@ -6900,6 +6927,7 @@ export(
   get_func_param_type_exprs,
   get_func_param_default_exprs,
   default_param_eval_env,
+  default_argument_self,
   register_func_variadic_param,
   copy_func_variadic_param,
   get_func_variadic_param,
