@@ -29,7 +29,7 @@
 //!   stores its own value as its last step.
 //! - **A temporary dies in the region that made it.** The evaluator schedules
 //!   the drop of an operand's temporary on the enclosing block's list; the
-//!   operand's region drops it (`_drop_own_temporaries`), on the one path
+//!   operand's region drops it (`drop_own_temporaries`), on the one path
 //!   that made it, and the block's end finds it released.
 //! - **What the evaluator decided at compile time leaves no branch.** An arm
 //!   whose condition is known false is not lowered, nothing after one whose
@@ -41,12 +41,11 @@
 { expr_info_comptime_unrolled_bodies, lookup_skipped_operand_drops } :: import("../../expr-info.yo");
 { TypeValue, TypeValueNode, FuncMeta, no_types, no_labels, shared_list } :: import("../../types/definitions.yo");
 { t_bool, t_never } :: import("../../types/creators.yo");
-{ is_unit_type, is_never_type } :: import("../../types/guards.yo");
-{ type_needs_drop } :: import("../../types/utils.yo");
+{ is_never_type } :: import("../../types/guards.yo");
 { PlaceId, Label, LocalKind, Operand, Callee, RuntimeFn, Rvalue, DropWhy, Reason, RegionKind } :: import("../../yir/body.yo");
 { StmtForm } :: import("./kinds.yo");
 { Lower, Lowered, Reach, Stop, Want, head_of, lower, lower_value, lower_into, lower_effect, lower_operands, lowers_to_no_statement } :: import("./walk.yo");
-{ drop_target, place_drop, scope_end_drops, exit_drops, lower_scoped } :: import("./drops.yo");
+{ place_drop, scope_end_drops, exit_drops, lower_scoped, drop_own_temporaries, home_of, want_of, answer, branch_bool } :: import("./drops.yo");
 /// The arguments of a call; none for an atom (a bare `return`).
 _args_of :: (fn(node : &AstExpr, ensures((args.len() == usize(0)) || match(node, Rc(.FnCall(_, _, _, _, _)) => true, Rc(.Atom(_, _)) => false))) -> (args : ArrayList(AstExpr)))(
   match(node, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new())
@@ -63,46 +62,6 @@ _known_bool :: (fn(lx : &Lower, node : &AstExpr, ensures(b.is_none() || (lx.scop
 _bool_const :: (fn(lx : &mut Lower, node : &AstExpr, b : bool, ensures(match(operand, .Const(_) => true, _ => false))) -> (operand : Operand))(
   Operand.Const(id : lx.b.add_const(ast_expr_id(node), &t_bool(), if(b, String.from("true"), String.from("false"))))
 );
-// ---------------------------------------------------------------------------
-// Where a form's value goes
-// ---------------------------------------------------------------------------
-/// The place each path of `node` stores its value in, made before the form's
-/// region opens so that the enclosing region owns it: the destination the
-/// caller named, or `node`'s temporary. `.None` when there is no value to
-/// store (`unit`, `never`) or nothing uses it. A value with drop glue that
-/// nothing uses still goes to the temporary: the evaluator schedules one
-/// drop, of `node`'s temporary, whichever arm made the value.
-_home :: (
-  fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.scopes.len() == old(lx.scopes.len()))) -> Result(Option(PlaceId), Stop)
-)({
-  match(want, .Into(dest) => return(.Ok(Option(PlaceId).Some(dest))), _ => ());
-  ty := try(lx.type_of(node));
-  unused := ((want == Want.Effect) && !type_needs_drop(&ty));
-  if(unused || is_unit_type(&ty) || is_never_type(&ty), {
-    return(.Ok(Option(PlaceId).None));
-  });
-  t := try(lx.temp_for(node));
-  .Ok(Option(PlaceId).Some(lx.b.place_of(t)))
-});
-/// What each path of a form with the home `home` is asked for.
-_want_of :: (fn(home : Option(PlaceId), ensures(want == Want.Effect == home.is_none())) -> (want : Want))(
-  match(home, .Some(dest) => Want.Into(dest : dest), .None => Want.Effect)
-);
-/// What a form answers once every path has stored its value in `home`.
-/// `Never` when no path reaches the end.
-_answer :: (
-  fn(lx : &mut Lower, node : &AstExpr, home : Option(PlaceId), want : Want, ensures(lx.b.body.stmts.len() == old(lx.b.body.stmts.len()))) -> (r : Lowered)
-)({
-  if(!lx.reachable, {
-    return(Lowered.Never);
-  });
-  match(
-    want,
-    .Into(_) => Lowered.Done,
-    .Effect => Lowered.Done,
-    _ => match(home, .Some(at) => Lowered.At(place : at), .None => Lowered.Value(operand : lx.unit_const(node)))
-  )
-});
 // ---------------------------------------------------------------------------
 // Tests and their temporaries
 // ---------------------------------------------------------------------------
@@ -135,57 +94,6 @@ _lower_test :: (
     }
   )
 );
-/// `branch tested -> yes | no`.
-_branch_bool :: (
-  fn(lx : &mut Lower, node : &AstExpr, tested : Operand, yes : Label, no : Label, requires(lx.scopes.len() > usize(0)), ensures(!lx.reachable)) -> unit
-)({
-  mut(labels) := ArrayList(Label).new();
-  labels.push(yes);
-  labels.push(no);
-  p := lx.node_prov(node);
-  _s := lx.branch(tested, &labels, p);
-});
-/// Drop the temporaries the innermost open region owns that still hold a
-/// value, at `at`. The evaluator minted each into the nearest block's frame,
-/// so its drop stands on the list of that block or of an outer one: the
-/// lists are read from the innermost scope outwards, in their own order, and
-/// only a drop of a local of THIS region is placed. The block's own flush
-/// meets the same drop later and finds no value (`place_drop`).
-_drop_own_temporaries :: (
-  fn(lx : &mut Lower, at : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(lx.scopes.len() == old(lx.scopes.len()))) -> Result(unit, Stop)
-)({
-  top := (lx.scopes.len() - usize(1));
-  owned := lx.scopes(top).locals.clone();
-  (mut(owing) : usize) = usize(0);
-  (mut(k) : usize) = usize(0);
-  while(k < owned.len(), k = (k + usize(1)), {
-    if(lx.is_init(owned(k)) && type_needs_drop(&lx.b.body.locals(usize(owned(k))).ty), {
-      owing = (owing + usize(1));
-    });
-  });
-  (mut(d) : usize) = lx.scopes.len();
-  while((d > usize(0)) && (owing > usize(0)) && lx.reachable, d = (d - usize(1)), {
-    holder := Rc.clone(lx.scopes(d - usize(1)).node);
-    drops := match(lx.info_opt(&holder), .Some(info) => match(info.deferred_drop_expressions(), .Some(list) => list, .None => ArrayList(AstExpr).new()), .None => ArrayList(AstExpr).new());
-    (mut(i) : usize) = usize(0);
-    while(i < drops.len(), i = (i + usize(1)), {
-      match(
-        drop_target(&lx.*, &drops(i)),
-        .Some(v) => if(lx.has_local(&v), {
-          l := try(lx.local_of(&v));
-          if(owned.contains(&l), {
-            placed := try(place_drop(lx, &drops(i), DropWhy.Scope, Reason.DropScope, at));
-            if(placed, {
-              owing = (owing - usize(1));
-            });
-          });
-        }),
-        .None => ()
-      );
-    });
-  });
-  .Ok(())
-});
 // ---------------------------------------------------------------------------
 // cond
 // ---------------------------------------------------------------------------
@@ -227,11 +135,11 @@ lower_cond :: (
   fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.scopes.len() == old(lx.scopes.len()))) -> Result(Lowered, Stop)
 )({
   arms := try(_cond_arms(&lx.*, node));
-  home := try(_home(lx, node, want));
-  arm_want := _want_of(home);
+  home := try(home_of(lx, node, want));
+  arm_want := want_of(home);
   if(arms(usize(0)).always, {
     _got := try(lower_scoped(lx, &arms(usize(0)).body, RegionKind.Block, arm_want));
-    return(.Ok(_answer(lx, node, home, want)));
+    return(.Ok(answer(lx, node, home, want)));
   });
   outside := lx.depth();
   _whole := lx.open_region(RegionKind.Block, node);
@@ -246,7 +154,7 @@ lower_cond :: (
       tested := try(_lower_test(lx, &arm.tested, test_home));
       entry := lx.forward_target();
       next := lx.forward_target();
-      _branch_bool(lx, &arm.tested, tested, entry, next);
+      branch_bool(lx, &arm.tested, tested, entry, next);
       lx.patch(entry);
       _arm := lx.open_region(RegionKind.Arm, &arm.body);
       _got := try(lower(lx, &arm.body, arm_want));
@@ -260,7 +168,7 @@ lower_cond :: (
   });
   _c := lx.close_region();
   lx.patch(end);
-  .Ok(_answer(lx, node, home, want))
+  .Ok(answer(lx, node, home, want))
 });
 // ---------------------------------------------------------------------------
 // while
@@ -352,7 +260,7 @@ lower_while :: (
   if(!forever, {
     tested := try(_lower_test(lx, &test_node, test_home));
     entry := lx.forward_target();
-    _branch_bool(lx, &test_node, tested, entry, end);
+    branch_bool(lx, &test_node, tested, entry, end);
     lx.patch(entry);
   });
   // The evaluator leaves the step unevaluated when nothing reaches it.
@@ -413,7 +321,7 @@ _lower_operands_from :: (
   operand := Rc.clone(operands(k));
   if((k + usize(1)) == operands.len(), {
     match(home, .Some(dest) => try(lower_into(lx, dest, &operand)), .None => try(lower_effect(lx, &operand)));
-    return(_drop_own_temporaries(lx, &operand));
+    return(drop_own_temporaries(lx, &operand));
   });
   tested := try(lower_value(lx, &operand));
   if(!lx.reachable, {
@@ -425,7 +333,7 @@ _lower_operands_from :: (
   entry := lx.forward_target();
   skip := lx.forward_target();
   join := lx.forward_target();
-  _branch_bool(lx, node, tested, if(is_and, entry, skip), if(is_and, skip, entry));
+  branch_bool(lx, node, tested, if(is_and, entry, skip), if(is_and, skip, entry));
   lx.patch(entry);
   _arm := lx.open_region(RegionKind.Arm, &rest);
   try(recur(lx, node, operands, k + usize(1), is_and, home));
@@ -453,7 +361,7 @@ _lower_operands_from :: (
   );
   _b := lx.close_region();
   lx.patch(join);
-  _drop_own_temporaries(lx, &operand)
+  drop_own_temporaries(lx, &operand)
 });
 /// `a && b` and `a || b`, with any number of operands. With one operand left
 /// to run the operator is that operand, and with none it is its identity.
@@ -467,11 +375,11 @@ lower_short_circuit :: (
   if(operands.len() == usize(1), {
     return(lower(lx, &operands(usize(0)), want));
   });
-  home := try(_home(lx, node, want));
+  home := try(home_of(lx, node, want));
   _whole := lx.open_region(RegionKind.Block, node);
   try(_lower_operands_from(lx, node, &operands, usize(0), is_and, home));
   _c := lx.close_region();
-  .Ok(_answer(lx, node, home, want))
+  .Ok(answer(lx, node, home, want))
 });
 // ---------------------------------------------------------------------------
 // Exits
