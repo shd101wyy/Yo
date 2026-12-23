@@ -83,10 +83,10 @@ Two syntaxes are supported:
 
 ```yo
 // := initialization
-counter := i32(0);
+mut(counter) := i32(0);
 
 // Binding pattern initialization
-(flag : bool) = false;
+(mut(flag) : bool) = false;
 ```
 
 Functions defined in the same module can read and write these variables:
@@ -200,8 +200,7 @@ it pre-scans the module and records every `::` definition, every
 `impl(<receiver>, ...)` and every `derive(T, ...)` as a **pending** entry (a
 derive is a pending impl of `T`). Evaluation is then:
 
-1. A statement whose entry is still pending is evaluated at its own position,
-   exactly as before.
+1. A statement whose entry is still pending is evaluated at its own position.
 2. A lookup that **misses** — an identifier the environment does not know, an
    `export` of an unbound name, a method/trait lookup on a named type that
    finds nothing — checks the pending table of the identifier's module. A
@@ -213,9 +212,8 @@ derive is a pending impl of `T`). Evaluation is then:
    it. Everything is bound by module end: laziness changes *when*, never
    *whether*.
 
-Because forcing only happens on a lookup that would otherwise have been an
-error, programs that are order-correct today evaluate in exactly the same
-order and emit exactly the same C.
+Forcing only happens on a lookup that would otherwise be an error, so a module
+whose definitions are written in dependency order evaluates in that order.
 
 #### Function definitions are two-phase
 

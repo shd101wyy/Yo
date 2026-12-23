@@ -243,7 +243,7 @@ Field ::= Identifier | Identifier ':' Expression | '&' Identifier | '&mut' Ident
 Binder ::= Identifier | 'mut' '(' Identifier ')' | Identifier ':' Pattern | '&' Identifier | '&mut' Identifier | '...'
 
 ;; `.{}` is the empty record, a zero-field struct VALUE; `{}` and `()` are
-;; unit (issues/fixed/2026-10-18-an-empty-struct-literal-is-accepted-where-unit-is-expected.md).
+;; unit.
 
 ;; Dot Expression
 ;; Leading dot for enum variants or tagged unions
@@ -303,7 +303,7 @@ not accepted.
 
 ```yo
 swap :: (fn(a : &mut i32, b : &mut i32) -> unit)({ ... });
-consume :: (fn(victim : Holder) -> unit)({ ... });
+take :: (fn(victim : Holder) -> unit)({ ... });
 ```
 
 A local borrow binds a name to a place, and a re-point moves an existing
@@ -319,8 +319,8 @@ LocalBorrow ::=
 RePoint ::= Identifier '=' BorrowPlace                     ;; cur = &mut n.next;
 ```
 
-The sigil on the right decides: `cur = &mut place` re-points `cur`, and a bare
-`cur = v` writes `v` through the borrow into the lent place.
+`cur = &mut place` re-points `cur`, and `cur.* = v` writes `v` through the
+borrow into the lent place. A `cur = v` with a value on the right is E0926.
 
 A closure's capture list and the borrowed `for` use the same sigils:
 

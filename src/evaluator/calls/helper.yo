@@ -226,6 +226,7 @@ pragma(Pragma.AllowUnsafe);
   get_func_param_defaults,
   get_func_param_default_exprs,
   default_param_eval_env,
+  default_argument_self,
   get_func_param_type_exprs,
   get_func_param_comptime,
   get_func_requires_exprs,
@@ -2069,8 +2070,9 @@ check_argument_for_parameter :: (
   .Ok(lowered)
 });
 /// Evaluate the argument expression `arg` of a call. `caller_self` is what
-/// `Self` means at the call when `ctx.self_type` is the callee's receiver
-/// already (an operator's call), else `.None`.
+/// `Self` means in it when `ctx.self_type` says something else: the callee's
+/// receiver (an operator's call), or the caller's type for a parameter's
+/// default (`default_argument_self`). Else `.None`.
 _evaluate_argument :: (
   fn(
     arg : &AstExpr,
@@ -2089,6 +2091,19 @@ _evaluate_argument :: (
       evaluated
     },
     .None => evaluate_expression_raw(arg, caller_env, ctx)
+  )
+);
+/// The type `Self` is bound to in `env`, a callee's environment: a method
+/// call's receiver, or the instance a generic `impl`'s member captured.
+bound_self_type :: (fn(env : &Environment, ensures(t.is_none() || (env.frames_len() > usize(0)))) -> (t : Option(TypeValue)))(
+  match(
+    get_variables_from_env(env, String.from("Self")).last().cloned(),
+    .Some(self_var) => match(
+      self_var.*.value().get(usize(0)),
+      .Some(Rc(.TypeVal(self_ty))) => Option(TypeValue).Some(Rc.clone(self_ty)),
+      _ => Option(TypeValue).None
+    ),
+    .None => Option(TypeValue).None
   )
 );
 /// Check that one function parameter matches its argument expression.
@@ -2134,7 +2149,10 @@ check_if_function_parameter_matches_argument :: (
     /// (`fn_param_is_ptr_borrow`).
     (param_is_shared_borrow : bool) ?= false,
     /// `_evaluate_argument`'s.
-    (caller_self : &Option(CallerSelf)) ?= Option(CallerSelf).None
+    (caller_self : &Option(CallerSelf)) ?= Option(CallerSelf).None,
+    /// The argument is the parameter's default, and the parameter is by
+    /// value: nothing is moved out of the call, and the parameter owns it.
+    (param_owns_default : bool) ?= false
   ) -> Result(CheckParamResult, AnyError)
 )({
   // Step 1: labels are readability-only (see `strip_argument_label`).
@@ -2642,12 +2660,13 @@ ${ast_expr_to_string(&actual_arg)}`
   if(param_slot_value && t_slot_is_borrow(&bind_pt), {
     bind_pt = t_slot_pointee(&bind_pt);
   });
+  binds_owning := (param_is_owning || param_owns_default);
   // A `&(str, static)` view binds as the value it is, as the def-time binder
   // does (`is_static_view_slot`).
   bound_param_opt := match(
     &param_view_slot,
-    .Some(pvs) => if(is_ct_only, bind_parameter(&callee_env_r, param_label, &bind_pt, &arg_value, is_ct_only, param_is_ref, param_is_owning, &param_tok, param_is_ptr_borrow, param_is_shared_borrow), bind_parameter(&callee_env_r, param_label, &pvs.*, &arg_value, false, false, true, &param_tok, false)),
-    .None => bind_parameter(&callee_env_r, param_label, &bind_pt, &arg_value, is_ct_only, param_is_ref, param_is_owning, &param_tok, param_is_ptr_borrow, param_is_shared_borrow)
+    .Some(pvs) => if(is_ct_only, bind_parameter(&callee_env_r, param_label, &bind_pt, &arg_value, is_ct_only, param_is_ref, binds_owning, &param_tok, param_is_ptr_borrow, param_is_shared_borrow), bind_parameter(&callee_env_r, param_label, &pvs.*, &arg_value, false, false, true, &param_tok, false)),
+    .None => bind_parameter(&callee_env_r, param_label, &bind_pt, &arg_value, is_ct_only, param_is_ref, binds_owning, &param_tok, param_is_ptr_borrow, param_is_shared_borrow)
   );
   bound_param_opt;
   .Ok(
@@ -4354,15 +4373,11 @@ create_specialized_function_inline :: (
         });
         if(!has_self_param && fv_capture_has_name(__fvm2.as_ref(), String.from("Self")), {
           match(
-            get_variables_from_env(callee_env, String.from("Self")).last().cloned(),
-            .Some(self_var) => match(
-              self_var.*.value().get(usize(0)),
-              .Some(Rc(.TypeVal(self_ty))) => {
-                self_sig_ty = Option(TypeValue).Some(Rc.clone(self_ty));
-                compile_time_args.push(Rc.new(EvalValueNode.TypeVal(Rc.clone(self_ty))));
-              },
-              _ => ()
-            ),
+            bound_self_type(callee_env),
+            .Some(self_ty) => {
+              self_sig_ty = Option(TypeValue).Some(Rc.clone(self_ty));
+              compile_time_args.push(Rc.new(EvalValueNode.TypeVal(self_ty)));
+            },
             .None => ()
           );
         });
@@ -7443,7 +7458,7 @@ reapply_where_clause_exprs_for_call :: (
 /// names, with a note at the clause. A clause that names a run-time
 /// parameter, that only the verifier can read (`requires_is_runtime_checkable`),
 /// or that does not fold here (an unbound binder in a definition-time trial,
-/// a run-time global) is left to the body's entry guard.
+/// a run-time global, `Self` when the call does not tell it) is left to the body's entry guard.
 check_decided_requires_for_call :: (
   fn(
     func_id : &String,
@@ -7454,6 +7469,8 @@ check_decided_requires_for_call :: (
     callee_env : &Environment,
     callee_label : &String,
     tok : &Token,
+    /// What `Self` means in the callee's clauses.
+    callee_self : &CallerSelf,
     ctx : &mut EvalContext,
     ensures(ctx.expected_type.is_some() == old(ctx.expected_type.is_some()))
   ) -> Result(unit, AnyError)
@@ -7481,7 +7498,7 @@ check_decided_requires_for_call :: (
   (ri : usize) = usize(0);
   while(ri < reqs.len(), ri = (ri + usize(1)), {
     req := match(reqs.get(ri).cloned(), .Some(r) => r, .None => make_err_expr());
-    if(_requires_decided_false(&req, &runtime_names, callee_env, ctx), {
+    if(_requires_decided_false(&req, &runtime_names, callee_env, callee_self, ctx), {
       return(.Err(dyn(Box.new(_decided_requires_error(&req, &ct_names, callee_env, callee_label, tok)))));
     });
   });
@@ -7497,6 +7514,7 @@ _requires_decided_false :: (
     req : &AstExpr,
     runtime_names : &ArrayList(String),
     callee_env : &Environment,
+    callee_self : &CallerSelf,
     ctx : &mut EvalContext,
     ensures(ctx.expected_type.is_some() == old(ctx.expected_type.is_some()))
   ) -> bool
@@ -7506,7 +7524,7 @@ _requires_decided_false :: (
   });
   probe := clone_expr_fresh_ids(req);
   saved_expected := ctx.expected_type.take();
-  evaluated := evaluate_expression_raw(&probe, callee_env, ctx);
+  evaluated := _evaluate_argument(&probe, callee_env, ctx, &Option(CallerSelf).Some(callee_self.clone()));
   ctx.expected_type = saved_expected;
   match(
     evaluated,
@@ -9446,7 +9464,8 @@ try_to_call_function_with_arguments :: (
         // explicit arg: the default is evaluated in the CALLEE
         // env, the caller env is NOT updated from the
         // match result, and the move-ownership step never runs — pass
-        // param_is_owning=false.
+        // param_is_owning=false; the parameter still owns the value it binds
+        // (`param_owns_default`).
         if(pi >= n_args, {
           (default_expr : Option(AstExpr)) = Option(AstExpr).None;
           match(
@@ -9492,7 +9511,9 @@ try_to_call_function_with_arguments :: (
                   match(pt.get(pi), .Some(pvs) => if(is_static_view_slot(&pvs), Option(TypeValue).Some(pvs), Option(TypeValue).None), .None => Option(TypeValue).None),
                   "",
                   false,
-                  match(pt.get(pi), .Some(pvs) => (t_slot_is_borrow(&pvs) && !t_slot_is_mut_ref(&pvs)), .None => false)
+                  match(pt.get(pi), .Some(pvs) => (t_slot_is_borrow(&pvs) && !t_slot_is_mut_ref(&pvs)), .None => false),
+                  &match(&defaults_key, .Some(dk) => default_argument_self(dk, &bound_self_type(&callee_env_m)), .None => Option(CallerSelf).None),
+                  p_owning
                 )
               );
               callee_env_m = Rc.clone(dpr.callee_env);
@@ -9896,6 +9917,8 @@ try_to_call_function_with_arguments :: (
               &callee_env_m,
               &ast_expr_to_string(callee_expr),
               &tok,
+              // An operator's call has set `ctx.self_type` to the receiver.
+              &CallerSelf(self_type : if(caller_self.is_some(), ctx.self_type.clone(), bound_self_type(&callee_env_m))),
               ctx
             )
           );
@@ -10729,6 +10752,7 @@ try_to_call_function_with_arguments :: (
     }
   )
 });
+export(_evaluate_argument, bound_self_type);
 export(try_to_call_function_with_arguments, fn_literal_arg_is_deferred, collect_somes_with_fn_sigs, unresolved_own_binder);
 export(_try_call_fn_with_args_trapped);
 /// Public name of `_forall_binding_now` for the inline FuncVal arm.
