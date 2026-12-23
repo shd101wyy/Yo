@@ -17,6 +17,8 @@ v := (r + i64(1));       // E0926: write `r.*`
 
 Since C-1, a coroutine's `yield` at a reference resume type is a call of this kind (COROUTINES C3). So `yield(v) + i64(1)` at `R = &i64` reads the next argument's referent, while `w := yield(v); w + i64(1)` is E0926.
 
+The place reading also changes how many stars reach a payload (added 2026-12-23). With `lend : fn(r : &Rc(S)) -> &(Rc(S), r)`, the payload's field is `lend(&r).*.n`, and `lend(&r).*.*.n` is E0621. Bound (`q := lend(&r)`), or returned by a call whose result is a reference value (`o.unwrap()` on an `Option(&Rc(S))`), it is `q.*.*.n`, and one star is E0623.
+
 ## Why it matters
 
 `.*` is documented as the only way to read through a reference (decision 43, VERDICTS-73/74 "`.*` only"). A call result is the one exception left. A model that learns one spelling from a call result will write it on a binding and get E0926, or the reverse. The difference also changes which programs type-check, so it has to be decided before the 0.3 freeze.
