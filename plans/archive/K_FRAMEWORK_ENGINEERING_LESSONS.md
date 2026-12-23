@@ -1,5 +1,7 @@
 # K Framework engineering lessons — the ecosystem, not the logic
 
+> **Archived 2026-12-22 (checked against `origin/develop` `3a4b8df9ab`): closed as a study; nothing in it landed.** L4, L5 and the re-query half of L1 lapsed when the solver left the product ([`PROOF_KERNEL`](../backlog/PROOF_KERNEL.md), 2026-12-19); L2, L6, L7 and L8 were parked or rejected by the study. The open lessons (L1's stable obligation ids, L3's conformance corpus for trusted std contracts) are carried in [`FORMAL_VERIFICATION`](../backlog/FORMAL_VERIFICATION.md), "Carried from the archived studies".
+
 > **Trued 2026-11-07 (plans audit after VBD):** Status: PROPOSED 2026-10-08, nothing started. Corrected 2026-11-07: L4 (and LEAN LE2) need named assumptions in production VCs first — unsat cores are empty today (THEOREM_PROVING_DIRECTION.md §1); THEOREM_PROVING_DIRECTION re-ranks where L1/L4 land.
 
 > **Status: PROPOSED 2026-10-08 — backlog (assessment + candidate items, nothing started).**
@@ -13,7 +15,7 @@
 > at its latest release v7.1.337 (2026-06-18), the pyk 7.1.337 API docs,
 > and the `evm-semantics` and `kontrol` repositories, on 2026-10-08.
 > Adoptees land as extensions of
-> [`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md) items where noted.
+> [`THEOREM_PROVING_NEXT.md`](THEOREM_PROVING_NEXT.md) items where noted.
 
 ---
 
@@ -59,7 +61,7 @@ report carries per-obligation outcomes. There is no obligation-level
 bigger budget", "which obligations changed after my edit" are not
 expressible.
 
-**Verdict: adopt — extend [`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md) T4.**
+**Verdict: adopt — extend [`THEOREM_PROVING_NEXT.md`](THEOREM_PROVING_NEXT.md) T4.**
 Give every obligation a stable id (the mangling scheme already makes
 query names deterministic — surface them), and add `yo verify
 --obligation <fn>/<id> [--rlimit N]` re-running one obligation with an
@@ -239,13 +241,13 @@ and report work.
   [`../reference/MATCHING_LOGIC_RESEARCH.md`](../reference/MATCHING_LOGIC_RESEARCH.md)
   (the declined foundation; its §7 borrowings and §8 parked ideas are the
   prior record),
-  [`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md) (the adoptees'
+  [`THEOREM_PROVING_NEXT.md`](THEOREM_PROVING_NEXT.md) (the adoptees'
   home),
-  [`ATS_STYLE_INDEXED_TYPES.md`](../archive/ATS_STYLE_INDEXED_TYPES.md) (R1's
+  [`ATS_STYLE_INDEXED_TYPES.md`](ATS_STYLE_INDEXED_TYPES.md) (R1's
   per-contract runtime fixture rule; §7.1's splice A/B),
-  [`../backlog/SELF_VERIFICATION.md`](SELF_VERIFICATION.md) (L9/M3, the proof-
+  [`../backlog/SELF_VERIFICATION.md`](../backlog/SELF_VERIFICATION.md) (L9/M3, the proof-
   level conformance story L3 complements),
-  [`FORMAL_VERIFICATION.md`](FORMAL_VERIFICATION.md) (the determinism
+  [`FORMAL_VERIFICATION.md`](../backlog/FORMAL_VERIFICATION.md) (the determinism
   contract L7 must preserve).
 - External, audited 2026-10-08:
   [runtimeverification/k](https://github.com/runtimeverification/k)

@@ -1,5 +1,7 @@
 # What Yo could take from Rattle
 
+> **Trued 2026-12-22 (with the 0.3.x plan, against `origin/develop` `3a4b8df9ab`):** Nothing here has landed. §13 Q1 (keep Z3 rather than build a prover) and the reasons given for RA13 and RA14 were reversed the same day by PROOF_KERNEL (K-D1). RA3 (the cache oracle) has no premise without the solver's verdict cache. RA2 (a mutation gate) is on [`ROADMAP`](../ROADMAP.md) as contract strength measured on runs (v0.3.3).
+
 **Status: BACKLOG — research (2026-12-19, audited twice); nothing adopted until the maintainer decides each
 item.** Written at the maintainer's request of 2026-12-18: an audit of
 [`anthropics/rattle`](https://github.com/anthropics/rattle) "to see if there is anything we could adopt from it,
@@ -41,9 +43,9 @@ scoping), [`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md) (T1, T
 [`SPEC_AND_PROOF.md`](../reference/SPEC_AND_PROOF.md) (§3.3, trait laws),
 [`DEPENDENT_TYPES_POSITION.md`](../reference/DEPENDENT_TYPES_POSITION.md) (why no proof assistant),
 [`DAFNY_ADOPTION_CANDIDATES.md`](DAFNY_ADOPTION_CANDIDATES.md) (DA3, DA5; its form),
-[`FSTAR_ADOPTION_CANDIDATES.md`](FSTAR_ADOPTION_CANDIDATES.md) (F2, F12),
+[`FSTAR_ADOPTION_CANDIDATES.md`](../archive/FSTAR_ADOPTION_CANDIDATES.md) (F2, F12),
 [`AENEAS_VERUS_ADOPTION_CANDIDATES.md`](AENEAS_VERUS_ADOPTION_CANDIDATES.md) (AV8),
-[`LEAN_ADOPTION_CANDIDATES.md`](LEAN_ADOPTION_CANDIDATES.md) (P2, P3),
+[`LEAN_ADOPTION_CANDIDATES.md`](../archive/LEAN_ADOPTION_CANDIDATES.md) (P2, P3),
 [`AGENT_ONLY_POSITION.md`](AGENT_ONLY_POSITION.md) (RV-2, RV-3a) and
 [`LAZY_TOPLEVEL_BINDINGS.md`](../reference/LAZY_TOPLEVEL_BINDINGS.md) (rule 7).
 
@@ -582,7 +584,7 @@ should add the cached verdicts, the unproved `law`s, the solver pin and the comp
   owe it. Evidence for DA3 and S6b.
 - **RA13, reject.** A kernel of 17,238 lines and an elaborator of 410,123 are on trust
   (`antt/docs/overview.md:49`, `:53` D), against Z3 and the encoder
-  ([`LEAN_ADOPTION_CANDIDATES.md`](LEAN_ADOPTION_CANDIDATES.md) P2). TPD's non-goals bind (TPD `:118-124`). §13
+  ([`LEAN_ADOPTION_CANDIDATES.md`](../archive/LEAN_ADOPTION_CANDIDATES.md) P2). TPD's non-goals bind (TPD `:118-124`). §13
   Q1 gives the whole argument, with the counts: what AnTT cost, what it cannot decide, what its authors pay per
   line, and where Yo's gap is instead.
 - **RA14, reject.** `recheck.sh` checks a verdict "again with only AnTT, and then has the small backend compile
@@ -675,7 +677,7 @@ either: three keep a standing decision, and the fourth is a question doc awaitin
    because "Tactics do no induction" (`SKILL.md:177` D), and every goal the tactic leaves: all nine of
    `Node::sum`'s (§3). The conclusion stands and is now counted, at 3 to 16 lines per line of code; "proved by
    hand" overstated only the easy goals, and the row says so.
-4. **[`LEAN_ADOPTION_CANDIDATES.md`](LEAN_ADOPTION_CANDIDATES.md) `:294-303`.** "~10k lines of kernel under
+4. **[`LEAN_ADOPTION_CANDIDATES.md`](../archive/LEAN_ADOPTION_CANDIDATES.md) `:294-303`.** "~10k lines of kernel under
    ~400k lines of elaborator and tactics." AnTT's table counts Lean's kernel at 5,850 lines (20,000 with its
    runtime) and the whole at 219,000 (`antt/docs/overview.md:100` D; code without comments and tests, `:45`
    D). The trust argument beside it now also cites the public record: "8 soundness fixes named in the releases
@@ -779,7 +781,7 @@ weight.
    none of the first three (§3): its 45,000 lines of `grind`, `omega` and `cc` are congruence, linear arithmetic
    on ℕ and case splits. To drop Z3, Yo would write those theories itself or first re-decide FV D6. Lean's road
    to its own `omega` and `grind` took "years of release engineering. That is the price list of the road Yo
-   declines" ([`LEAN_ADOPTION_CANDIDATES.md`](LEAN_ADOPTION_CANDIDATES.md) `:284-290`).
+   declines" ([`LEAN_ADOPTION_CANDIDATES.md`](../archive/LEAN_ADOPTION_CANDIDATES.md) `:284-290`).
 4. **What its authors pay.** 3 to 16 lines of specification and proof per line of library code, and nine
    hand-written answers for a 13-line loop (§3, M). An agent is told to "expect twenty runs or more"
    (`SKILL.md:22` D). The evaluations TPD cites point the same way: on the same specifications, Dafny 82.2%,
@@ -852,9 +854,9 @@ a compile-time `n` is checked for the `n` it is called with and no other. A proo
 needs the body normalized with `n` free and two open terms compared, and that is "definitional equality,
 normalization, and universes in the core", the permanent non-goal of
 [`DEPENDENT_TYPES_POSITION.md`](../reference/DEPENDENT_TYPES_POSITION.md) (`:29-31`). CTFE "cannot discharge an
-obligation about a runtime value" ([`LOGIC_PROGRAMMING_ADOPTION_CANDIDATES.md`](LOGIC_PROGRAMMING_ADOPTION_CANDIDATES.md)
+obligation about a runtime value" ([`LOGIC_PROGRAMMING_ADOPTION_CANDIDATES.md`](../archive/LOGIC_PROGRAMMING_ADOPTION_CANDIDATES.md)
 `:484-486`), and counting it as proof is LEAN's P3, "already rejected by design"
-([`LEAN_ADOPTION_CANDIDATES.md`](LEAN_ADOPTION_CANDIDATES.md) `:307-314`).
+([`LEAN_ADOPTION_CANDIDATES.md`](../archive/LEAN_ADOPTION_CANDIDATES.md) `:307-314`).
 
 **Rattle keeps the two apart as well.** It has a kernel that computes, and its language's compile-time evaluation
 is still outside every proof: "run and not proved" (`REFERENCE.md:151` D).
@@ -862,7 +864,7 @@ is still outside every proof: "run and not proved" (`REFERENCE.md:151` D).
 **What comptime does for a proof, and should go on doing.** It folds a ground obligation, with no query, and
 LEAN's P3 is the warning against asking more of it: Lean "proved `False` with zero axioms in October 2023 by
 leaking nondeterministic IO into compiler-evaluated `decide`"
-([`LEAN_ADOPTION_CANDIDATES.md`](LEAN_ADOPTION_CANDIDATES.md) `:309-310`). If Yo
+([`LEAN_ADOPTION_CANDIDATES.md`](../archive/LEAN_ADOPTION_CANDIDATES.md) `:309-310`). If Yo
 ever wants a decision procedure of its own, the shape is the parked checker of Q1: a Yo function in `src/` or
 `std/`, compiled, proved by `yo verify`, and called by the verifier.
 
