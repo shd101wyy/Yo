@@ -657,38 +657,30 @@ _check_register_conflicts :: (
   fn(operands : &ArrayList(AsmOperand), tok : &Token, ensures(r.is_ok() || (operands.len() >= usize(2)))) -> (r : Result(unit, AnyError))
 )({
   arch := get_current_target().arch;
-  mut(letters) := ArrayList(Option(String)).new();
   for(operands.indices(), i => {
-    letters.push(
-      match(
-        &operands(i).constraint,
-        .Some(c) => asm_register_constraint(c, arch),
-        .None => .None
-      )
-    );
-  });
-  for(operands.indices(), i => {
-    for(usize(0) .. i, j => {
-      same := match(
-        &letters(i),
-        .Some(a) => match(&letters(j), .Some(b) => (a.* == b.*), .None => false),
-        .None => false
-      );
-      early := ((operands(i).kind != "lateout") && (operands(j).kind != "lateout"));
-      late := (!_is_input_kind(&operands(i).kind) && !_is_input_kind(&operands(j).kind));
-      if(same && (early || late), {
-        return(
-          .Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  tok,
-                  `Two asm operands hold the register "${operands(i).constraint.clone().unwrap_or(String.new())}" at the same time. Only an \`in\` and a \`lateout\` can share a register; a register that is read and then written is one \`inout\`.`
+    later := operands.index(i);
+    register := later.constraint.clone().unwrap_or(String.new());
+    letter := asm_register_constraint(&register, arch).unwrap_or(String.new());
+    if(letter.len() > usize(0), {
+      for(usize(0) .. i, j => {
+        earlier := operands.index(j);
+        other := asm_register_constraint(earlier.constraint.clone().unwrap_or(String.new()), arch).unwrap_or(String.new());
+        early := ((later.kind != "lateout") && (earlier.kind != "lateout"));
+        late := (!_is_input_kind(&later.kind) && !_is_input_kind(&earlier.kind));
+        if((letter == other) && (early || late), {
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    tok,
+                    `Two asm operands hold the register "${register}" at the same time. Only an \`in\` and a \`lateout\` can share a register; a register that is read and then written is one \`inout\`.`
+                  )
                 )
               )
             )
-          )
-        );
+          );
+        });
       });
     });
   });
