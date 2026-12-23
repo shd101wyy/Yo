@@ -136,6 +136,7 @@ json :: import("std/encoding/json");
   E_UNUSABLE_PARAM_DEFAULT,
   E_CALLER_LOCATION_POSITION,
   E_COMPTIME_REQUIRES_FALSE,
+  E_FIELD_DEFAULT_CYCLE,
   E_INTERNAL_COMPILER_ERROR,
   E_DEP_FETCH_FAILED,
   E_MANIFEST_NOT_FOUND,
@@ -1528,6 +1529,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "second :: (fn(generic(N : usize), a : &Array(i32, N), requires(N > usize(1))) -> i32)(a(usize(1)));\nmain :: (fn() -> unit)({\n  a := [i32(7), i32(8)];\n  _r := second(&a);\n});\nexport(main);\n",
       "`N` is 1 for a one-element array, so `N > usize(1)` is false for the only instance the call makes; a two-element array satisfies it.",
       "单元素数组的 `N` 为 1，因此对于该调用生成的唯一实例，`N > usize(1)` 为假；双元素数组满足它。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_FIELD_DEFAULT_CYCLE,
+      "struct field default that needs itself",
+      "需要自身的结构体字段默认值",
+      "Evaluating a field's `?=` default builds the same struct and leaves the same field out, so the default needs its own value.",
+      "求值某个字段的 `?=` 默认值时构造了同一个结构体，并且省略了同一个字段，因此该默认值需要它自己的值。",
+      "In a field's `?=` default, `Self` is the finished struct, so a default may ask for `size_of(Self)`, call an associated function (`Self.width()`), or build a value of the struct. A default that names `Self` is evaluated where a struct is built without that field. When the default builds a `Self` that leaves the field out too, directly, through another field's default or inside an associated function, that value needs the default again, without end. Give the field a value where the default builds the struct, or compute the default without building one.",
+      "在字段的 `?=` 默认值中，`Self` 是已完成的结构体，因此默认值可以使用 `size_of(Self)`、调用关联函数（`Self.width()`），或构造该结构体的一个值。涉及 `Self` 的默认值在构造结构体且省略该字段处求值。如果默认值构造的 `Self` 也省略了该字段（直接省略、通过另一个字段的默认值，或在关联函数内部），这个值又需要该默认值，没有尽头。请在默认值构造结构体的地方给出该字段的值，或者不构造结构体来计算默认值。",
+      "Table :: struct(\n  rows : usize,\n  (cells : usize) ?= Self(rows : usize(1)).cells\n);\nmain :: (fn() -> unit)({\n  _t := Table(rows : usize(2));\n});\nexport(main);\n",
+      "Table :: struct(\n  rows : usize,\n  (cells : usize) ?= Self(rows : usize(1), cells : usize(8)).cells\n);\nmain :: (fn() -> unit)({\n  _t := Table(rows : usize(2));\n});\nexport(main);\n",
+      "The default builds a `Table` without `cells`, which needs the default of `cells`; with `cells` given, the default has a value.",
+      "默认值构造了一个没有 `cells` 的 `Table`，它又需要 `cells` 的默认值；给出 `cells` 后，默认值就有了值。"
     )
   );
   out.push(
