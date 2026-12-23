@@ -15714,6 +15714,26 @@ _node_hands_origin :: (
     )
   )
 });
+/// `e`, an argument in a reference slot, is itself a reference (a reference
+/// binding's name, `b.*` of a reference to a reference, a call that returns
+/// one), not a place the call lends.
+_node_hands_reference :: (
+  fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, ensures(!r || !ast_expr_is_fn_call_of(e, BK_TUPLE, Option(usize).None))) -> (r : bool)
+)({
+  if(referent_argument_of(e).is_some(), {
+    return(true);
+  });
+  rw := ast_rewritten_node(e);
+  match(
+    &rw,
+    Rc(.Atom(_, at)) => match(
+      get_variables_from_env(env, at.*.*.value.*.clone()).last().cloned(),
+      .Some(v) => (variable_is_reference_binding(&v) && (!is_reference_deref_site(&at.*) || t_slot_is_borrow(&t_slot_pointee(&variable_slot_type(&v))))),
+      .None => false
+    ),
+    _ => (!ast_expr_is_fn_call_of(e, BK_TUPLE, Option(usize).None) && is_computed_reference_operand(e, ctx))
+  )
+});
 /// A parameter that a value reads: its variable, the place, and what the part
 /// holds when that has no name.
 _WallMention :: struct(param : Variable, place : AstExpr, unnamed : String);
@@ -15838,25 +15858,6 @@ _wall_mentions_into :: (
     ),
     Rc(.Atom(_, _)) => ()
   );
-});
-/// `e`, an argument in a reference slot, is itself a reference (a reference
-/// binding's name, `b.*` of a reference to a reference, a call that returns
-/// one), not a place the call lends.
-_node_hands_reference :: (
-  fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, ensures(!r || !ast_expr_is_fn_call_of(e, BK_TUPLE, Option(usize).None))) -> (r : bool)
-)({
-  if(referent_argument_of(e).is_some(), {
-    return(true);
-  });
-  match(
-    ast_rewritten_node(e),
-    Rc(.Atom(_, at)) => match(
-      get_variables_from_env(env, at.*.*.value.*.clone()).last().cloned(),
-      .Some(v) => (variable_is_reference_binding(&v) && (!is_reference_deref_site(&at) || t_slot_is_borrow(&t_slot_pointee(&variable_slot_type(&v))))),
-      .None => false
-    ),
-    _ => (!ast_expr_is_fn_call_of(e, BK_TUPLE, Option(usize).None) && is_computed_reference_operand(e, ctx))
-  )
 });
 /// Push the mentions of `e` that `roots`, what `e` holds, do not account for:
 /// neither the parameter itself, nor an entry read through it, is in the set.
