@@ -1,0 +1,117 @@
+// A by-value parameter that took its default is the callee's: dropped once, and
+// movable, as a written argument is
+// (issues/fixed/2026-12-23-a-generic-impls-method-does-not-own-a-defaulted-parameter.md).
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+{ RefCell } :: import("std/sync/refcell");
+/// Records each drop.
+Counted :: struct(n : i32);
+(g_dropped : RefCell(ArrayList(i32))) = RefCell(ArrayList(i32)).new(ArrayList(i32).new());
+impl(
+  Counted,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      n := self.n;
+      g_dropped.with_mut(xs => xs.push(n));
+    })
+  )
+);
+/// How many were dropped since the last call, each with `n`; -1 when one had
+/// another value.
+drops_of :: (fn(n : i32) -> i32)({
+  mut(count) := i32(0);
+  mut(others) := false;
+  seen := g_dropped.with(xs => xs.clone());
+  g_dropped.with_mut(xs => xs.clear());
+  mut(i) := usize(0);
+  while(i < seen.len(), i = (i + usize(1)), {
+    if(seen(i) == n, {
+      count = (count + i32(1));
+    }, {
+      others = true;
+    });
+  });
+  if(others, i32(-1), count)
+});
+Plain :: struct(k : u8);
+CellOf :: (fn(comptime(U) : Type) -> comptime(Type))(struct(cell : U));
+/// The `impl` writes this member.
+Written :: trait(written : (fn(self : &Self, c : Counted) -> i32));
+/// A generic `impl` takes this default.
+Taken :: trait(
+  (taken : (fn(self : &Self, c : Counted) -> i32)) ?= (fn(self : &Self, (c : Counted) ?= Counted(n : i32(5))) -> i32)({
+    self;
+    c.n
+  })
+);
+impl(
+  Plain,
+  read : (fn(self : &Self, (c : Counted) ?= Counted(n : i32(1))) -> i32)({
+    self;
+    c.n
+  }),
+  moved : (fn(self : &Self, (c : Counted) ?= Counted(n : i32(2))) -> i32)({
+    self;
+    d := c;
+    d.n
+  }),
+  made : (fn((c : Counted) ?= Counted(n : i32(3))) -> i32)(c.n)
+);
+impl(
+  Plain,
+  Written(
+    written : (fn(self : &Self, (c : Counted) ?= Counted(n : i32(4))) -> i32)({
+      self;
+      c.n
+    })
+  )
+);
+impl(
+  generic(U : Type),
+  CellOf(U),
+  read : (fn(self : &Self, (c : Counted) ?= Counted(n : i32(1))) -> i32)({
+    self;
+    c.n
+  }),
+  moved : (fn(self : &Self, (c : Counted) ?= Counted(n : i32(2))) -> i32)({
+    self;
+    d := c;
+    d.n
+  }),
+  made : (fn((c : Counted) ?= Counted(n : i32(3))) -> i32)(c.n)
+);
+impl(
+  generic(U : Type),
+  CellOf(U),
+  Written(
+    written : (fn(self : &Self, (c : Counted) ?= Counted(n : i32(4))) -> i32)({
+      self;
+      c.n
+    })
+  )
+);
+impl(generic(U : Type), CellOf(U), Taken());
+free :: (fn(generic(T : Type), x : T, (c : Counted) ?= Counted(n : i32(6))) -> i32)({
+  x;
+  c.n
+});
+test("a plain impl's members", {
+  p := Plain(k : u8(1));
+  assert((p.read() == i32(1)) && (drops_of(i32(1)) == i32(1)), "a method");
+  assert((p.moved() == i32(2)) && (drops_of(i32(2)) == i32(1)), "a method that moves it");
+  assert((Plain.made() == i32(3)) && (drops_of(i32(3)) == i32(1)), "a static member");
+  assert((p.written() == i32(4)) && (drops_of(i32(4)) == i32(1)), "a trait's member");
+});
+test("a generic impl's members", {
+  c := CellOf(u64)(cell : u64(1));
+  assert((c.read() == i32(1)) && (drops_of(i32(1)) == i32(1)), "a method");
+  assert((c.moved() == i32(2)) && (drops_of(i32(2)) == i32(1)), "a method that moves it");
+  assert((CellOf(u64).made() == i32(3)) && (drops_of(i32(3)) == i32(1)), "a static member");
+  assert((c.written() == i32(4)) && (drops_of(i32(4)) == i32(1)), "a trait's member");
+  assert((c.taken() == i32(5)) && (drops_of(i32(5)) == i32(1)), "a trait's default");
+});
+test("a generic function, and a written argument", {
+  c := CellOf(u64)(cell : u64(1));
+  assert((free(u8(1)) == i32(6)) && (drops_of(i32(6)) == i32(1)), "a free generic function");
+  assert((c.read(Counted(n : i32(7))) == i32(7)) && (drops_of(i32(7)) == i32(1)), "written out");
+});
