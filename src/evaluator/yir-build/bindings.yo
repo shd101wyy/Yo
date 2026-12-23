@@ -66,7 +66,7 @@
 { place_type, step_base } :: import("../../yir/place-type.yo");
 { YirKind, StmtForm } :: import("./kinds.yo");
 { Lower, Lowered, Reach, Stop, Want, lower_effect, lower_into, lower_operand_before, lower_place } :: import("./walk.yo");
-{ lower_const } :: import("./places.yo");
+{ field_index, lower_const } :: import("./places.yo");
 { place_drop } :: import("./drops.yo");
 // ---------------------------------------------------------------------------
 // What the forms share
@@ -138,36 +138,23 @@ _bound :: (fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.
 // References
 // ---------------------------------------------------------------------------
 /// Store in `dest`, a place of the reference type `slot`, the reference the
-/// right side `rhs` gives:
-///
-/// - `rhs` is a reference value of that type (another binding read as its
-///   reference, a reference field, a chain that yields one): that value;
-/// - `rhs` is a call that returns a reference: the evaluator types the call
-///   as the place it refers to, so it is lowered to `t.*` with `t` the
-///   call's temporary, and the reference is `t`;
-/// - `rhs` is a place: `ref(mode, place)`.
+/// right side `rhs` gives. With `lends` false `rhs` yields a reference (a
+/// call that returns one, a chain, another binding, a reference field), and
+/// the walk stores that reference whatever type the evaluator gave the node
+/// (`Lower.wants_reference`). With `lends` true `rhs` is what stood after
+/// the `&` or `&mut` of a borrow: the place it names is lent, unless the
+/// evaluator put a reference value there (`a = m`, which it rewrote to
+/// `a`'s re-point).
 _store_reference :: (
-  fn(lx : &mut Lower, node : &AstExpr, dest : PlaceId, slot : &TypeValue, rhs : &AstExpr, requires(lx.scopes.len() > usize(0), usize(dest) < lx.b.body.places.len()), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(unit, Stop)
+  fn(lx : &mut Lower, node : &AstExpr, dest : PlaceId, slot : &TypeValue, rhs : &AstExpr, lends : bool, requires(lx.scopes.len() > usize(0), usize(dest) < lx.b.body.places.len()), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(unit, Stop)
 )({
   rhs_ty := try(lx.type_of(rhs));
-  if(are_types_compatible_exact(&rhs_ty, slot), {
+  if(!lends || are_types_compatible_exact(&rhs_ty, slot), {
     return(lower_into(lx, dest, rhs));
   });
   place := try(lower_place(lx, rhs));
-  if(!lx.reachable, {
-    return(.Ok(()));
-  });
-  pl := lx.b.body.places(usize(place));
-  owner := lx.b.body.locals(usize(pl.local)).clone();
-  returned := (
-    (owner.kind == LocalKind.Temp) && (pl.step_count == u32(1)) && match(lx.b.body.steps(usize(pl.first_step)), .DerefRef(_) => true, _ => false) && are_types_compatible_exact(&owner.ty, slot)
-  );
-  rv := cond(
-    returned => Rvalue.Use(operand : _take(owner.place, slot)),
-    true => Rvalue.Ref(is_mut : t_slot_is_mut_ref(slot), place : place, activation : .None)
-  );
   p := lx.node_prov(node);
-  _s := lx.assign(dest, rv, p);
+  _s := lx.assign(dest, Rvalue.Ref(is_mut : t_slot_is_mut_ref(slot), place : place, activation : .None), p);
   .Ok(())
 });
 /// The signature of `__yo_incr_rc` and its atomic twin: one more count on
@@ -274,7 +261,7 @@ _bind_reference :: (
   );
   y := try(_declare_bound(lx, node, v));
   dest := lx.b.place_of(y);
-  _store_reference(lx, node, dest, &variable_slot_type(v), rhs)
+  _store_reference(lx, node, dest, &variable_slot_type(v), rhs, !ast_expr_is_atom(binder))
 });
 /// A pin a borrow's binder records: the variable that holds the cell and
 /// the counted handle the place is reached through.
@@ -319,7 +306,7 @@ _lower_repoint :: (
   v := try(_bound_variable(lx, node, &atom));
   cur := try(lx.local_of(&v));
   dest := lx.b.place_of(cur);
-  try(_store_reference(lx, node, dest, &variable_slot_type(&v), rhs));
+  try(_store_reference(lx, node, dest, &variable_slot_type(&v), rhs, true));
   .Ok(_bound(lx, node, want))
 });
 // ---------------------------------------------------------------------------
@@ -369,28 +356,21 @@ _label_index :: (fn(labels : &SharedList(String), label : &String, ensures(match
 });
 /// The step from a value of type `source` to its part `label`: a struct's,
 /// a union's or a tuple's field, or a field of the one variant the enum's
-/// type says the value holds. A variant's fields are named by number, and a
-/// tuple's may be.
+/// type says the value holds. A variant's fields are named by number.
 _part_step :: (fn(source : &TypeValue, label : &String, ensures(match(step, .Some(s) => match(s, .Field(_) => true, .Payload(_, _) => true, _ => false), .None => true))) -> (step : Option(Step)))({
   base := step_base(source);
-  number := match(label.parse(usize), .Ok(n) => Option(u32).Some(u32(n)), .Err(_) => Option(u32).None);
-  index := match(
-    &base,
-    Rc(.Struct({ field_labels : labels })) => _label_index(labels, label),
-    Rc(.Union(_, labels, _)) => _label_index(labels, label),
-    Rc(.Tuple(labels, _)) => match(_label_index(labels, label), .Some(i) => Option(u32).Some(i), .None => number),
-    Rc(.EnumT(_, _, _, _, _, _, _, _, _, _)) => number,
-    _ => Option(u32).None
-  );
-  variant := match(
-    &base,
-    Rc(.EnumT(_, _, names, _, selected, _, _, _, _, _)) => match(selected, .Some(name) => _label_index(names, name), .None => return(.None)),
-    _ => Option(u32).None
-  );
   match(
-    index,
-    .Some(i) => match(variant, .Some(v) => .Some(Step.Payload(variant : v, i : i)), .None => .Some(Step.Field(i : i))),
-    .None => .None
+    &base,
+    Rc(.EnumT(_, _, names, _, selected, _, _, _, _, _)) => match(
+      label.parse(usize),
+      .Ok(n) => match(
+        selected,
+        .Some(name) => match(_label_index(names, name), .Some(v) => .Some(Step.Payload(variant : v, i : u32(n))), .None => .None),
+        .None => .None
+      ),
+      .Err(_) => .None
+    ),
+    _ => match(field_index(&base, label), .Some(i) => .Some(Step.Field(i : i)), .None => .None)
   )
 });
 /// The names of a destructuring and its unbound parts, one `assign` each

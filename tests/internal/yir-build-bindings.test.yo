@@ -20,7 +20,7 @@
 { mm_load_file, mm_preload_prelude, mm_invalidate_document, resolve_std_path, _take_load_error } :: import("../../src/module-manager.yo");
 { Body, Rvalue } :: import("../../src/yir/body.yo");
 { dump_body } :: import("../../src/yir/dump.yo");
-{ YirMode, yir_set_mode, yir_keep_bodies, yir_take_bodies, lower_node } :: import("../../src/evaluator/yir-build/build.yo");
+{ YirMode, yir_set_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults, lower_node } :: import("../../src/evaluator/yir-build/build.yo");
 { Lower, Lowered, Stop, Want, set_lower_fn } :: import("../../src/evaluator/yir-build/walk.yo");
 /// The dispatch, with `opaque` for a head no family lowers yet.
 _lower_or_opaque :: (fn(lx : &mut Lower, node : &AstExpr, want : Want) -> Result(Lowered, Stop))(
@@ -48,7 +48,13 @@ _lower_program :: (fn(path : &String, std_path : &String, io : Io) -> ArrayList(
   outcome := mm_load_file(path, std_path, false, io).expect("the program is not readable (the cwd must be the repo root)");
   yir_set_mode(YirMode.Off);
   why := match(_take_load_error(), .Some(rendered) => rendered, .None => String.new());
+  faults := yir_take_faults();
+  (mut(i) : usize) = usize(0);
+  while(i < faults.len(), i = (i + usize(1)), {
+    println(&faults(i));
+  });
   assert(outcome.ok, `${path} does not evaluate: ${why}`);
+  assert(faults.is_empty(), `${path}: a body was refused`);
   yir_take_bodies()
 });
 /// The dump of the last function of the program `name`: the body that
