@@ -14,7 +14,14 @@ impl(D, Drop(drop : (fn(self : &mut Self) -> unit)(println(`drop ${self.n}`))));
 app :: (fn(f : &Impl(Fn(o : Option(D)) -> unit)) -> unit)(f(Option(D).Some(D(n : i32(4)))));
 main :: (fn() -> unit)({
   y := D(n : i32(3));
-  app(&((o) => { k := y.n; match(o, .Some(y) => println(`in ${y.n}`), .None => println(`none ${k}`)); }));
+  app(
+    &(
+      o => {
+        k := y.n;
+        match(o, .Some(y) => println(`in ${y.n}`), .None => println(`none ${k}`));
+      }
+    )
+  );
   println("after");
 });
 export(main);
