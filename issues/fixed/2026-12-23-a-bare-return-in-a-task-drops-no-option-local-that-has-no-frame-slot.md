@@ -17,7 +17,9 @@ b :: (fn(k : i32, io : Io) -> Impl(Future(unit)))(
   io.async((e : Io) => {
     e.await(yield_now(e));
     (d : Option(D)) = .Some(D(n : i32(2)));
-    if(positive(k), { return; });
+    if(positive(k), {
+      return;
+    });
     println(`not here ${d.is_some()}`);
   })
 );
