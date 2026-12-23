@@ -85,7 +85,7 @@ pragma(Pragma.AllowUnsafe);
 // dup-on-store / move for owned fn-call args. utils.yo
 // imports nothing from calls/, so this is acyclic.
 { lend_is_last_use, callable_lend_wrapper, _lb_is_arrow_literal, reject_generic_fn_item_at_slot, reject_dyn_place_by_value, set_expr_as_consumed, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, reject_ambiguous_reference, binder_read_mark, binder_read_clear, variable_is_reference_binding, deref_rule_applies, is_reference_deref_site, reject_reference_without_deref, transfer_value_into, are_values_equal, require_expr_not_consumed, adopt_never_type, reject_bare_callable_into_dyn_fn, reject_bare_callable_result, reject_second_class_escape, reject_second_class_return, require_capture_borrow_exclusivity, audit_copies_enabled, audit_record_copy_trait, generic_bounds_check_on, gbc_callee_site, reject_write_through_rc, _owning_param_binding_for_capture_move, reference_field_read_type, reject_write_through_shared_reference_field, is_reference_read, projection_body_mismatch_message, lend_place_reference_type, reference_field_read_is_place, type_holds_closure_loans } :: import("../utils.yo");
-{ some_t_bounds, t_refine_inner, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, no_levels, no_flags, SharedList, slot_pointee_at, t_slot_pointee, fn_param_slots, t_slot, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, fn_result_is_ref, fn_result_is_mut_ref, t_slot_origin_names, is_origin_kind, t_origin_kind, t_origin_named, t_reference_with_origin, t_reference, fn_trait_base_serves, fn_trait_call_contract, fn_trait_slot_contract, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_is_binder_slot, t_value_slot, fn_result_slot, is_static_origin, origin_parts } :: import("../../types/definitions.yo");
+{ some_t_bounds, t_static_str_ref, t_refine_inner, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, no_levels, no_flags, SharedList, slot_pointee_at, t_slot_pointee, fn_param_slots, t_slot, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, fn_result_is_ref, fn_result_is_mut_ref, t_slot_origin_names, is_origin_kind, t_origin_kind, t_origin_named, t_reference_with_origin, t_reference, fn_trait_base_serves, fn_trait_call_contract, fn_trait_slot_contract, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_is_binder_slot, t_value_slot, fn_result_slot, is_static_origin, origin_parts } :: import("../../types/definitions.yo");
 { Token, TokenKind, intern_token_str, TokenData } :: import("../../token.yo");
 { HashMap } :: import("std/collections/hash-map");
 { t_unit, t_type, t_ptr, t_usize, t_str, t_c_char, clone_some_fresh, resolve_struct_shell } :: import("../../types/creators.yo");
@@ -791,6 +791,16 @@ written_lend_of_place :: (fn(place : &AstExpr, ctx : &EvalContext) -> bool)(
     .Some(wl_m) => deref_rule_applies(ast_expr_token(&wl_m), ctx),
     .None => false
   )
+);
+/// `&s` of a `comptime(s) : &str` parameter at a `&T` slot whose `T` is a type
+/// variable (`pointee`) lends the place that holds the `&str`, as it does for
+/// a run-time `s`, so `T` is `&str`. Until its value is known such a parameter
+/// reads as a bare `str`, a type no other name has, and `info`, the evaluated
+/// `place`'s, says that.
+note_comptime_string_lend :: (fn(place : &AstExpr, info : &ExprInfo, pointee : &Option(TypeValue), ctx : &EvalContext, ensures(is_unsized_str_type(&old(info.ty())) || !is_unsized_str_type(&info.ty()))) -> unit)(
+  if(match(pointee, .Some(p) => is_some_type(p), .None => false) && is_unsized_str_type(&info.ty()) && match(info.source_variable(), .Some(v) => v.*.is_compile_time_only(), .None => false) && ast_expr_is_atom(place) && written_lend_of_place(place, ctx), {
+    info.set_ty(t_static_str_ref());
+  })
 );
 /// A shared `&U` reference passed bare to a `&U` parameter (VERDICTS-49
 /// gap 4: `lhs.*` with `lhs : & &U`, which `_marker_place_of` classes as a
@@ -2302,6 +2312,9 @@ check_if_function_parameter_matches_argument :: (
       )
     }
   );
+  if(!is_ct_only && !param_is_owning && !param_is_ref, {
+    note_comptime_string_lend(&actual_arg, &arg_info, &Option(TypeValue).Some(Rc.clone(resolved_pt)), ctx);
+  });
   (caller_env_r : Environment) = expr_info_adopt_env(&arg_info);
   // A lend peeled at a by-value parameter is judged at the slot the call
   // solved (VERDICTS-90 R3): a parameter typed by a bare binder is the type
@@ -10926,7 +10939,7 @@ export(_try_call_fn_with_args_trapped);
 /// Public name of `_forall_binding_now` for the inline FuncVal arm.
 forall_binding_now :: (fn(env : &Environment, label : &String) -> Option(TypeValue))(_forall_binding_now(env, label));
 export(closure_argument_owned_type);
-export(forall_binding_now, strip_argument_label, apply_call_site_borrow_markers, peeled_lend_marker, written_lend_of_place, judge_lend_at_solved_slot, t9_lend_type, LendSlotSource, lend_needs_place_error, note_lend_solved_binder, lend_solved_binder_note, check_call_site_borrow_marker, _check_reference_argument, _unlabeled_argument, consume_argument_for_parameter, _param_accepts_second_class, check_argument_for_parameter);
+export(forall_binding_now, strip_argument_label, apply_call_site_borrow_markers, peeled_lend_marker, written_lend_of_place, note_comptime_string_lend, judge_lend_at_solved_slot, t9_lend_type, LendSlotSource, lend_needs_place_error, note_lend_solved_binder, lend_solved_binder_note, check_call_site_borrow_marker, _check_reference_argument, _unlabeled_argument, consume_argument_for_parameter, _param_accepts_second_class, check_argument_for_parameter);
 export(specialization_recording_begin, specialization_recording_take, purge_specialization_caches_owned_by, specialization_cache_count, specialized_body_type, specialization_flat_capture_count, specialization_capture_value_count);
 export(reject_runtime_comptime_arguments, runtime_value_for_comptime_param);
 export(resolve_param_types_from_expected);
