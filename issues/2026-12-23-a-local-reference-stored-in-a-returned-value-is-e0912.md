@@ -50,4 +50,4 @@ In that branch, a shared reference binding read as the reference (`is_reference_
 
 ## Rows (written, branch `v0293/returned-ref-local`)
 
-`tests/origins/unsound/ret-ref-local-*.yo`: the control `ret-ref-local-pos.yo`, refused today, has nine correct shapes; ten rows must stay rejected. Today each of those that returns a borrow of a local names that local (`n`), not the name `s` that holds it, so the fix does not lose them.
+`tests/origins/unsound/ret-ref-local-*.yo`: the control `ret-ref-local-pos.yo`, refused today, has nine correct shapes; eleven rows must stay rejected. Today each of those that returns a borrow of a local names that local (`n`), not the name `s` that holds it, so the fix does not lose them.
