@@ -4,7 +4,7 @@ Status: **Adopted 2026-12-23 by the coordinator, under the maintainer's standing
 
 **Note, 2026-12-23, on §4 (what can lend).** "Any parameter whose type is or holds a reference" includes a parameter typed by a type variable of the member's own, or by an `Impl(…)`: `make : fn(self : Self, f : Impl(Fn() -> Self)) -> Self` can return what the closure lends. A type variable that the impl's `Self` mentions is not one of these: what it holds, `Self` names. @@COUNT@@
 
-The ruling follows as delivered. The probes it names (`p/a1-repro`, `p2/b1-header-elided`, …) and their scripts are outside the tree; the ones §7 lists are rows in `tests/origins/unsound/` or repros of the two issues.
+The ruling follows as delivered, except for two codes: E0953 was taken (`E_NO_WRITTEN_SPEC`), so O2-d's error is E0954 and the bare type constructor's is E0955. The probes it names (`p/a1-repro`, `p2/b1-header-elided`, …) and their scripts are outside the tree; the ones §7 lists are rows in `tests/origins/unsound/` or repros of the two issues.
 
 **Decision.** (c), stated exactly as rule **O2-d** below, lands in **v0.2.94**, on four entry conditions (§6). For
 **v0.2.93** the stop-gap is not (a): it is a wall at the impl, rule **O7-d** (§4), which refuses the filed program where
@@ -136,7 +136,7 @@ the row "a nominal type's origin argument" with aliases as its only subject.
 >    level, a function body, inside a type constructor, inline in a signature), the type of every field, variant
 >    payload field and newtype payload names each origin it holds. Every `&` and `&mut` in it, at any depth, is
 >    `&(T, o)` or `&mut(T, o)`, where `o` is an `Origin` parameter of the enclosing type-constructor function, a union
->    of them `(p, q)`, or `static`. Otherwise E0953, at the `&`.
+>    of them `(p, q)`, or `static`. Otherwise E0954, at the `&`.
 > 2. **Nested.** `Option(&T)`, `ArrayList(&str)`, `Tuple(&A, B)`, `Array(&T, 4)`, `[&T]`, `Box(&T)`,
 >    `UnsafeCell(Option(&T))`, `*(&T)` and both `&` of `&mut &T` are the rule: the `&` is written in the definition.
 >    A field that names another holder passes its origin on: `inner : H(p)`.
@@ -153,7 +153,7 @@ the row "a nominal type's origin argument" with aliases as its only subject.
 > 6. **Enums.** Every payload field of every variant. The enum has one parameter list, its constructor's.
 > 7. **Aliases and type-level helpers are transparent.** `R :: &i32` and `_RefTo(A) = &A` stay legal: an alias is a
 >    type value, and the position that uses it decides. In a signature the elided origin inside it is fresh per
->    occurrence of the alias (the old nominal row, now only this). In a definition's field it is E0953, naming the
+>    occurrence of the alias (the old nominal row, now only this). In a definition's field it is E0954, naming the
 >    alias.
 > 8. **Tuples and records.** A tuple *type* written in a field is point 2. A tuple or record *value* in a body is not
 >    a definition; its origins are flow-inferred as today.
@@ -176,11 +176,11 @@ predicate over an *instance*. It cannot be used as is: a constructor's body is e
 already bound, so `Option`'s own definition at `T := &i32` would trip it. The check is on the field's type
 *expression*:
 
-1. a `&`/`&mut` node with no origin argument, outside a function type: E0953 at the node;
+1. a `&`/`&mut` node with no origin argument, outside a function type: E0954 at the node;
 2. an identifier that is a comptime parameter of an enclosing constructor: accepted;
-3. any other identifier bound by `::` to a type: E0953 if its value holds an elided origin (an alias);
+3. any other identifier bound by `::` to a type: E0954 if its value holds an elided origin (an alias);
 4. an application: walk the arguments; if the head is a type-level helper and not a nominal constructor, also
-   evaluate it once with `unit` for each `Type` parameter of the definition it mentions, and E0953 if that value
+   evaluate it once with `unit` for each `Type` parameter of the definition it mentions, and E0954 if that value
    holds an elided origin.
 
 When no user nominal can have a hidden origin, `nominal_has_hidden_origin`, the hidden branch of
@@ -190,7 +190,7 @@ When no user nominal can have a hidden origin, `nominal_has_hidden_origin`, the 
 **Diagnostics.**
 
 ```text
-error[E0953]: The field `r` of `H` holds a reference whose origin is not named. A type definition names every
+error[E0954]: The field `r` of `H` holds a reference whose origin is not named. A type definition names every
 origin it holds, so the type's spelling shows what a value of it borrows.
 help: declare an origin parameter and name it:
       `H :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(own : Box(i32), r : &(i32, p)));`
@@ -205,11 +205,11 @@ rewritten; that is the mechanical part.
 A second diagnostic is in scope, because it is the first mistake every writer will make. Today a constructor used
 bare is uncoded: `get :: (fn(h : &H) -> i32)` prints "(3) Failed to evaluate type expression: H", and `impl(H, …)`
 prints "Last expression in "begin" is not evaluated correctly" at the member (`p6/u1`, `u2`, seed). Both become one
-coded error (E0954 if free): "`H` is a type constructor, `fn(p : Origin) -> Type`: write `H(p)`, with `p` declared
+coded error (E0955): "`H` is a type constructor, `fn(p : Origin) -> Type`: write `H(p)`, with `p` declared
 by `generic(p : Origin)`, or a reference parameter's name, a local place, or `static`."
 
 **The mechanical rewrite.** No `yo fix`: steps 3 and 4 need the checker's flow sets, the tree has 213 files, and
-there is no outside user. If (c) lands after the freeze, ROADMAP's 0.3.x rule is met by the row and by E0953's help.
+there is no outside user. If (c) lands after the freeze, ROADMAP's 0.3.x rule is met by the row and by E0954's help.
 
 1. Definition. One parameter `p` for every elided `&` of the definition (as built, a nominal's hidden origin is one
    set, so this is the faithful translation; split into `p, q` by hand where fields must be independent). After the
@@ -226,7 +226,7 @@ there is no outside user. If (c) lands after the freeze, ROADMAP's 0.3.x rule is
 
 **Cost.** §1: zero definitions in `src/`; three allocators in std with 72 constructor calls; one doc example in two
 languages plus the docs that build those allocators; 213 files of tests, 179 of them origin rows. Rows whose subject
-is the hidden origin itself (`elided-holder-*`, the depth chains) become E0953 rows or their declared twins. It also
+is the hidden origin itself (`elided-holder-*`, the depth chains) become E0954 rows or their declared twins. It also
 buys back `a6`, `c1` and `g3` of §0.
 
 ## 4. The rule for v0.2.93: O7-d, a wall at the impl
@@ -312,7 +312,7 @@ owner lane deref-store-root. Park the five as pending rows.
   twin works, so without this (c) takes a capability away). No elided definition in the tree nests an `ArrayList`,
   so the migration does not meet it; users will.
 - **P3.** The bare-constructor diagnostic is coded (§3).
-- **P4.** The migration census: every row of the 179 whose verdict changes for a reason other than E0953 is a finding
+- **P4.** The migration census: every row of the 179 whose verdict changes for a reason other than E0954 is a finding
   and is filed, not re-baselined.
 
 If P1 or P2 is not fixed by the cut, (c) does not land in part. The choice is then the coordinator's: one more
@@ -343,7 +343,7 @@ In `tests/origins/unsound/`, each with its accept twin. The probe named is the p
 **v0.2.94, O2-d.** None of these ran on any binary: no binary has the rule.
 
 ```yo ignore
-// must reject, E0953
+// must reject, E0954
 A :: struct(r : &i32);
 B :: struct(r : &mut [u8], n : usize);
 C :: struct(o : Option(&i32));
@@ -376,7 +376,7 @@ R :: &i32;                                                                      
 
 Plus, as behaviour: `keep = h.clone()` with `h : H(n)` dropped after is accepted (`p2/c2`), a closure literal
 capturing `&y` is unchanged, a record literal `.{ r : &x }` and a tuple `(&x, &y)` in a body are unchanged, and a
-CLI case for each of E0953 and the bare-constructor error.
+CLI case for each of E0954 and the bare-constructor error.
 
 ## 8. Registry rows
 
@@ -384,17 +384,17 @@ Tab-separated.
 
 ```text
 REFERENCES_AND_ORIGINS.O7-d	decided	origins,traits	A written trait impl whose `Self` type holds an origin the header does not name (a definition's hidden origin, or an elided `&` in the header's `Self` type) may not implement a member whose result mentions `Self` and one of whose parameters can lend (any reference-holding parameter but a by-value `Self`): E0923 at the member; a `derive`, an inherent member and an origin inside a type parameter are untouched	plans/backlog/REFERENCES_AND_ORIGINS.md §2 O7-d, plans/verdicts/VERDICTS-135-a-type-definition-names-every-origin-it-holds.md	E0923, tests/origins/unsound/o7d-self-result-hidden-origin.yo, tests/origins/unsound/o7d-self-result-header-elided.yo
-REFERENCES_AND_ORIGINS.O2-d	decided	origins,types	A type definition names every origin it holds: each `&`/`&mut` in a field, payload or newtype type of a `struct`, `enum`, `union` or `newtype`, at any depth and through an alias, is `&(T, o)` with `o` an origin parameter of the definition's constructor, a union of them, or `static` (E0953); a field typed by a type parameter, a `&` inside a function type and `Dyn(Trait)` are not elided positions; signatures, impl headers and bodies elide as before; lands in v0.2.94 on P1 to P4	plans/backlog/REFERENCES_AND_ORIGINS.md §2 O2-d, plans/verdicts/VERDICTS-135-a-type-definition-names-every-origin-it-holds.md	E0953, tests/origins/unsound/o2d-*.yo, tests/cli-cases/check-an-elided-origin-in-a-type-definition
+REFERENCES_AND_ORIGINS.O2-d	decided	origins,types	A type definition names every origin it holds: each `&`/`&mut` in a field, payload or newtype type of a `struct`, `enum`, `union` or `newtype`, at any depth and through an alias, is `&(T, o)` with `o` an origin parameter of the definition's constructor, a union of them, or `static` (E0954); a field typed by a type parameter, a `&` inside a function type and `Dyn(Trait)` are not elided positions; signatures, impl headers and bodies elide as before; lands in v0.2.94 on P1 to P4	plans/backlog/REFERENCES_AND_ORIGINS.md §2 O2-d, plans/verdicts/VERDICTS-135-a-type-definition-names-every-origin-it-holds.md	E0954, tests/origins/unsound/o2d-*.yo, tests/cli-cases/check-an-elided-origin-in-a-type-definition
 ```
 
-The O2-d row is added `decided` now, with "none: lands in v0.2.94" as its enforcement until E0953 exists (raising
+The O2-d row is added `decided` now, with "none: lands in v0.2.94" as its enforcement until E0954 exists (raising
 `plans/DECISIONS.none-baseline` by one), or added with the PR that builds it; the coordinator's choice. O3-tv gets its
 row with the PR that fixes its S1.
 
 Also to change when each lands: O2's table and O7-c's last sentence ("Two elided origins inside `Self` itself still
 compare equal") in `REFERENCES_AND_ORIGINS.md`; `docs/*/OWNERSHIP_AND_BORROWING.md` (one sentence: an elided `&` in
-a definition is E0953; the section already teaches the declared form); `docs/*/EXPLICIT_ALLOCATORS.md` (`Token`, and
-the allocators' constructors); `yo explain E0953`; the ROADMAP lines of v0.2.93 and v0.2.94.
+a definition is E0954; the section already teaches the declared form); `docs/*/EXPLICIT_ALLOCATORS.md` (`Token`, and
+the allocators' constructors); `yo explain E0954`; the ROADMAP lines of v0.2.93 and v0.2.94.
 
 ## 9. Tested, read, and not verified
 
