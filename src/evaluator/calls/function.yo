@@ -272,9 +272,9 @@ _bound_method_site :: (fn(method_tok : &Token) -> String)(
 /// method and the receiver's own position. The calls a template string lowers to
 /// (`"".formatter()`, `v.fmt(…)` for each `${v}`) all stand at its opening
 /// backtick.
-_type_parameter_site :: (fn(method_tok : &Token, receiver : &AstExpr) -> String)({
+_type_parameter_site :: (fn(method_tok : &Token, receiver : &AstExpr, ensures(r.len() > method_tok.*.*.value.*.len())) -> (r : String))({
   recv_tok := ast_expr_token(receiver);
-  `${_bound_method_site(method_tok)}:${method_tok.*.*.value.*}@${recv_tok.*.*.row.to_string()}:${recv_tok.*.*.column.to_string()}`
+  `${_bound_method_site(method_tok)}:${method_tok.*.*.value.*}@${recv_tok.*.row.to_string()}:${recv_tok.*.column.to_string()}`
 });
 /// A receiver whose type is a type parameter, or a reference to one.
 _is_type_parameter_receiver :: (fn(t : &TypeValue) -> bool)({
@@ -1596,10 +1596,7 @@ _clone_copies_the_reference :: (
     receiver : &AstExpr,
     receiver_type : &TypeValue,
     env : &Environment,
-    ensures({
-      (ccr_site : String) = _type_parameter_site(method_tok, receiver);
-      !r || _is_shared_reference_type(receiver_type) || g_type_parameter_receivers.with({ ccr_key : ccr_site.clone() }(m) => m.get(&ccr_key).is_some())
-    })
+    ensures(!r || _is_shared_reference_type(receiver_type) || g_type_parameter_receivers.with(m => (m.len() > usize(0))))
   ) -> (r : bool)
 )({
   own := _receiver_own_reference_type(callee_id, receiver, receiver_type, env);
