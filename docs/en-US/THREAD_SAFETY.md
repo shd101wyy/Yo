@@ -73,6 +73,39 @@ every such claim auditable. The rule covers every impl form: a generic impl
 (`unsafe(impl(generic(T : Type), Holder(T), Send()))`) and an impl through another name for the
 trait (`S :: Send; unsafe(impl(MyType, S()))`) alike.
 
+A `Send` claim also covers the end of the value: **the value may move to another thread and be
+dropped there, so its `drop` touches only state that is safe from any thread.** The compiler
+checks a `drop` it can read, whatever the type claims. It cannot read a generic one, so a value
+whose generic `Drop` impl is your own is dropped on another thread only when its type has the
+claim:
+
+```yo
+{ Thread } :: import("std/thread");
+{ AtomicI32, MemoryOrder } :: import("std/sync/atomic");
+g_open := AtomicI32.new(i32(0));
+Slot :: (fn(comptime(T) : Type) -> comptime(Type))(struct(value : T));
+impl(
+  generic(T : Type),
+  Slot(T),
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      _before := g_open.fetch_sub(i32(1), MemoryOrder.AcqRel);
+    })
+  )
+);
+// SAFETY: the `drop` touches one atomic counter.
+unsafe(impl(generic(T : Type), where(T <: Send), Slot(T), Send()));
+main :: (fn() -> unit)({
+  _before := g_open.fetch_add(i32(1), MemoryOrder.AcqRel);
+  s := Slot(i32)(value : i32(7));
+  t := Thread(i32).spawn({ s }(io : Io) => s.value);
+  assert(t.join() == i32(7), "the thread read the value and dropped the slot");
+});
+export(main);
+```
+
+Without the claim, the `spawn` is E0602.
+
 ## Atomic Objects vs Regular Cells
 
 |                          | A non-atomic cell            | An atomic object                        |

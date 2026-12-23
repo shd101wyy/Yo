@@ -7,6 +7,7 @@
 { assert } :: import("std/assert");
 { ArrayList } :: import("std/collections/array-list");
 { sleep } :: import("std/time/sleep");
+{ yield_now } :: import("std/async/waker");
 { Duration } :: import("std/time/duration");
 { Loop, Num, NumView } :: import("./fixtures/raw-pointer-handles.yo");
 // An `Io` built from a local's state, stored where it outlives the state.
@@ -91,4 +92,23 @@ test("a JoinHandle is stored, pushed and returned like any value", {
     .Some(h) => assert(h.await().unwrap_or(i32(0)) == i32(5), "pushed out of the inner block"),
     .None => assert(false, "the list holds a handle")
   );
+});
+mut(g_turns) := i32(0);
+_turn :: (fn(n : &mut i32, io : Io) -> unit)({
+  io.await(yield_now(io));
+  n.* = (n.* + i32(1));
+});
+// No `Io` fits in an `i32`, so a call that lends one stores the `Io` nowhere
+// (issues/fixed/2026-12-23-an-io-passed-beside-a-global-counter-is-refused-as-if-stored-in-it.md).
+test("an Io is passed beside a `&mut` to a module-level number", {
+  _turn(&mut g_turns, io);
+  _turn(&mut g_turns, io);
+  assert(g_turns == i32(2), "both turns counted");
+});
+mut(g_kept_io) := Option(Io).None;
+_keep_io :: (fn(into : &mut Option(Io), io : Io) -> unit)({
+  into.* = .Some(io);
+});
+test("an Io passed beside a `&mut` to a module-level place that can hold it is refused", {
+  comptime_expect_error(_keep_io(&mut g_kept_io, io), "a call that can store it through");
 });

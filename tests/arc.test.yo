@@ -88,6 +88,7 @@ test("Test Arc scope cleanup", {
 });
 // --- Arc + Thread tests ---
 { Thread } :: import("std/thread");
+{ AtomicI32, MemoryOrder } :: import("std/sync/atomic");
 // --- The `alloc` parameter (plans/archive/VALUES_BY_DEFAULT.md §3.2) ---
 { AllocOps, GlobalAllocator } :: import("std/allocator");
 // A counting allocator: forwards to the global allocator and counts the
@@ -301,13 +302,13 @@ test("Arc.get_mut's result borrows the handle exclusively", {
 });
 // --- ArcWeak (plans/archive/WEAK_AND_UNCOLLECTED_RC.md §3, W4): the W3 rows
 // across a thread ---
-(mut(g_arc_weak_dropped) : i32) = i32(0);
+g_arc_weak_dropped := AtomicI32.new(i32(0));
 _ArcWeakProbe :: struct(n : i32);
 impl(
   _ArcWeakProbe,
   Drop(
     drop : (fn(self : &mut Self) -> unit)({
-      g_arc_weak_dropped = (g_arc_weak_dropped + i32(1));
+      _n := g_arc_weak_dropped.fetch_add(i32(1), MemoryOrder.AcqRel);
     })
   )
 );
@@ -333,7 +334,7 @@ test("ArcWeak.upgrade on another thread is .Some while an Arc is alive, .None af
 test("the last Arc dropped on another thread leaves the cell to the last ArcWeak", {
   counts := _counts();
   heap := _counting(addr_of(counts));
-  before := g_arc_weak_dropped;
+  before := g_arc_weak_dropped.load(MemoryOrder.Acquire);
   w := {
     a := Arc.new(_ArcWeakProbe(n : i32(1)), alloc : .Some(heap));
     w0 := Arc.downgrade(&a);
@@ -344,7 +345,7 @@ test("the last Arc dropped on another thread leaves the cell to the last ArcWeak
     t.join();
     w0
   };
-  assert(g_arc_weak_dropped == (before + i32(1)), "the worker's drop dropped the payload");
+  assert(g_arc_weak_dropped.load(MemoryOrder.Acquire) == (before + i32(1)), "the worker's drop dropped the payload");
   assert(counts.live == usize(1), "an ArcWeak keeps the cell's bytes");
   assert(w.upgrade().is_none(), "the payload is gone");
   consume(w);
@@ -353,7 +354,7 @@ test("the last Arc dropped on another thread leaves the cell to the last ArcWeak
 test("ArcWeak handles upgraded and dropped on several threads while the last Arc goes", {
   counts := _counts();
   heap := _counting(addr_of(counts));
-  before := g_arc_weak_dropped;
+  before := g_arc_weak_dropped.load(MemoryOrder.Acquire);
   {
     a := Arc.new(_ArcWeakProbe(n : i32(3)), alloc : .Some(heap));
     w1 := Arc.downgrade(&a);
@@ -378,7 +379,7 @@ test("ArcWeak handles upgraded and dropped on several threads while the last Arc
     t1.join();
     t2.join();
   };
-  assert(g_arc_weak_dropped == (before + i32(1)), "the payload was dropped once");
+  assert(g_arc_weak_dropped.load(MemoryOrder.Acquire) == (before + i32(1)), "the payload was dropped once");
   assert(counts.live == usize(0), "the cell was freed once, by whichever handle went last");
 });
 // `Arc.make_mut` disassociates `ArcWeak` handles, as `Rc.make_mut` does `Weak`
@@ -435,7 +436,7 @@ test("a locked Arc cell refuses ArcWeak.upgrade on another thread, and its weak 
 test("a locked cell whose payload moved out goes to its ArcWeak handles as dead", {
   counts := _counts();
   heap := _counting(addr_of(counts));
-  before := g_arc_weak_dropped;
+  before := g_arc_weak_dropped.load(MemoryOrder.Acquire);
   a := Arc.new(_ArcWeakProbe(n : i32(4)), alloc : .Some(heap));
   cell := (*void)(unsafe.cast(&a, *_ArcWeakProbe));
   w := Arc.downgrade(&a);
@@ -443,13 +444,13 @@ test("a locked cell whose payload moved out goes to its ArcWeak handles as dead"
   p := __yo_ptr_read(addr_of(a.*));
   __yo_arc_release_locked((*void)(addr_of(a)));
   assert(p.n == i32(4), "the payload moved out");
-  assert(g_arc_weak_dropped == before, "the cell did not drop the moved-out payload");
+  assert(g_arc_weak_dropped.load(MemoryOrder.Acquire) == before, "the cell did not drop the moved-out payload");
   assert(counts.live == usize(1), "the ArcWeak keeps the cell's bytes");
   t := Thread(bool).spawn({ w }(io) => w.upgrade().is_none());
   assert(t.join(), "the payload is gone for the ArcWeak");
   assert(counts.live == usize(0), "the last ArcWeak, dropped on the worker, freed the cell");
   consume(p);
-  assert(g_arc_weak_dropped == (before + i32(1)), "the payload was dropped once, by its new owner");
+  assert(g_arc_weak_dropped.load(MemoryOrder.Acquire) == (before + i32(1)), "the payload was dropped once, by its new owner");
   b := Arc.new(_ArcWeakProbe(n : i32(5)), alloc : .Some(heap));
   cell_b := (*void)(unsafe.cast(&b, *_ArcWeakProbe));
   assert(__yo_arc_lock_unique(cell_b), "the only Arc locks its cell");
@@ -457,7 +458,7 @@ test("a locked cell whose payload moved out goes to its ArcWeak handles as dead"
   __yo_arc_release_locked((*void)(addr_of(b)));
   assert(counts.live == usize(0), "no ArcWeak: the release freed the cell");
   consume(q);
-  assert(g_arc_weak_dropped == (before + i32(2)), "each payload dropped once");
+  assert(g_arc_weak_dropped.load(MemoryOrder.Acquire) == (before + i32(2)), "each payload dropped once");
 });
 // `Arc.make_mut` on a cell only `ArcWeak` handles share moves the payload to
 // a fresh cell, as Rust's does: no clone, no drop, and the old cell goes to

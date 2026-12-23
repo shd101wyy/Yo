@@ -50,6 +50,35 @@ Raw :: struct(p : ?*u8);
 
 手写的声明是编译器无法检查的，因此写作 `unsafe(impl(MyType, Send()))` 或 `unsafe(impl(MyType, Sync()))`，并附上解释该类型为何可以安全地跨线程移动或共享的 `// SAFETY:` 注释。持有裸指针的类型就是这样选择加入的（std 的 `Channel`、`Waker`），这也让每个这样的声明都可审计。该规则覆盖所有 impl 形式：泛型 impl（`unsafe(impl(generic(T : Type), Holder(T), Send()))`）以及通过 trait 的另一个名字写出的 impl（`S :: Send; unsafe(impl(MyType, S()))`）都是如此。
 
+`Send` 声明也涵盖值的终结：**值可以移动到另一个线程并在那里被释放，因此它的 `drop` 只能触及从任何线程访问都安全的状态。** 只要编译器读得到 `drop`，不论类型声明了什么它都会检查。泛型的 `drop` 它读不到，所以一个 `Drop` impl 由你自己编写且为泛型的值，只有在其类型带有该声明时才能在另一个线程上被释放：
+
+```yo
+{ Thread } :: import("std/thread");
+{ AtomicI32, MemoryOrder } :: import("std/sync/atomic");
+g_open := AtomicI32.new(i32(0));
+Slot :: (fn(comptime(T) : Type) -> comptime(Type))(struct(value : T));
+impl(
+  generic(T : Type),
+  Slot(T),
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      _before := g_open.fetch_sub(i32(1), MemoryOrder.AcqRel);
+    })
+  )
+);
+// SAFETY: `drop` 只触及一个原子计数器。
+unsafe(impl(generic(T : Type), where(T <: Send), Slot(T), Send()));
+main :: (fn() -> unit)({
+  _before := g_open.fetch_add(i32(1), MemoryOrder.AcqRel);
+  s := Slot(i32)(value : i32(7));
+  t := Thread(i32).spawn({ s }(io : Io) => s.value);
+  assert(t.join() == i32(7), "the thread read the value and dropped the slot");
+});
+export(main);
+```
+
+没有这条声明，`spawn` 就是 E0602。
+
 ## 原子对象 vs 普通单元
 
 |                | 非原子单元             | 原子对象                            |
