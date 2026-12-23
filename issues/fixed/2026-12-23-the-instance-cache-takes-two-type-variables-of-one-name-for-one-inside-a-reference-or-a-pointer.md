@@ -30,4 +30,4 @@ export(ix);
 
 ## Fix
 
-`_ctfe_type_variables_differ` (`src/evaluator/calls/comptime-fn.yo`): two arguments that mention different unresolved type variables, compared by id in the order they occur, are not the same instantiation. The risk is the reverse error, one type split into two instances because two copies of one variable carry different ids. @@INSTANCES@@
+`_ctfe_type_variables_differ` (`src/evaluator/calls/comptime-fn.yo`): two arguments that mention different unresolved type variables, compared by id in the order they occur, are not the same instantiation. The risk is the reverse error, one type split into two instances because two copies of one variable carry different ids. Measured on the compiler's own C (`yo compile src/main.yo`, one tree, by the binary before and after): 11,833 struct types became 11,845, and the functions stayed 30,599. Peak memory was the same (5.94 GB).
