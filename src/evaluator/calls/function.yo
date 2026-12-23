@@ -6093,7 +6093,7 @@ _lent_place_moved_at :: (fn(lp : &_LentPlace, ctx : &EvalContext) -> Option(AstE
 /// A call that makes a borrowing future checks its captured places first,
 /// with the §3.13 A2 message (`_check_future_call_argument_conflicts`).
 /// A root in `moved_before` was already moved when the call started
-/// (`lent_roots_moved_before`), so no argument of this call moved it.
+/// (`_lent_roots_moved_before`), so no argument of this call moved it.
 _check_call_lent_place_moves :: (fn(call : &AstExpr, lends : &ArrayList(_CallLend), moved_before : &ArrayList(String), env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))({
   op_args := match(call, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => return(.Ok(())));
   (li : usize) = usize(0);
@@ -7389,7 +7389,7 @@ _lent_argument_place :: (fn(lent : &AstExpr) -> Option(AstExpr))(
 /// and its receiver) whose binding is already moved before the call's
 /// arguments are evaluated: no argument of this call moved them (`&x` of a
 /// moved binding is E0901 where it is evaluated).
-lent_roots_moved_before :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalContext) -> ArrayList(String))({
+_lent_roots_moved_before :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalContext) -> ArrayList(String))({
   out := ArrayList(String).new();
   op_args := match(call, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => return(out));
   places := ArrayList(AstExpr).new();
@@ -13382,7 +13382,7 @@ _call_is_user_code :: (fn(mp : &String, ctx : &EvalContext, ensures(!r || !is_au
 /// What every evaluated call `call` (`evaluated` its node after evaluation) is
 /// judged by: its arguments' lends against each other and, in the user's code,
 /// against the origins the callee's parameters spell (`lend_through`).
-/// `moved_before` is `lent_roots_moved_before`'s answer from before the
+/// `moved_before` is `_lent_roots_moved_before`'s answer from before the
 /// arguments ran.
 check_call_loans :: (
   fn(
@@ -13436,7 +13436,7 @@ evaluate_function_call :: (
 )({
   call_tok := ast_expr_token(expr);
   call_mp := call_tok.*.module_path.*.clone();
-  moved_before := lent_roots_moved_before(expr, env, ctx);
+  moved_before := _lent_roots_moved_before(expr, env, ctx);
   if(!_call_is_user_code(&call_mp, ctx), {
     std_r := try(_evaluate_function_call_unanchored(expr, env, given_type, given_value, ctx));
     note_opaque_call_result(expr, &std_r, ctx);
@@ -18715,4 +18715,4 @@ Fix: wrap the call:
     }
   )
 });
-export(evaluate_function_call, lent_roots_moved_before, check_recur_call_loans, reject_destructor_member_read, check_tuple_element_lends, check_literal_element_loans);
+export(evaluate_function_call, _lent_roots_moved_before, check_recur_call_loans, reject_destructor_member_read, check_tuple_element_lends, check_literal_element_loans);
