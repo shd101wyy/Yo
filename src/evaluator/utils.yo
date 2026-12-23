@@ -149,7 +149,7 @@ pragma(Pragma.AllowUnsafe);
   coded_error_diagnostic_of_token
 } :: import("../error.yo");
 { raise_flow_violation } :: import("../types/flowability.yo");
-{ suggest_name, Span, E_TYPE_MISMATCH, E_UNSIZED_BY_VALUE, E_INCOMPATIBLE_TYPES, E_USE_OF_MOVED_VALUE, E_MOVED_ON_SOME_PATHS, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_WRITE_THROUGH_BORROW, E_LOCAL_BORROW_CONFLICT, E_LOCAL_BORROW_ESCAPES, E_CLOSURE_TRAIT_TOO_WEAK, E_BARE_CALLABLE_INTO_DYN, E_GLOBAL_LENT_TO_CALL, E_IMMUTABLE_BINDING_WRITE, E_RC_PAYLOAD_WRITE, E_REFERENCE_READ_WITHOUT_DEREF, E_ORIGIN_MISMATCH, E_TRAIT_BOUND_FORM, E_TRAIT_AS_VALUE_TYPE, E_ARGUMENT_COUNT_MISMATCH, E_CANNOT_INFER, E_DUCK_NOT_A_TYPE_BINDER, E_SCOPED_TASK_NOT_JOINED, E_UNUSABLE_PARAM_DEFAULT, E_GENERIC_BOUND_MISSING, emit_deferred_error, deferred_error_count, truncate_deferred_errors } :: import("../diagnostics.yo");
+{ E_BARE_TYPE_CONSTRUCTOR, suggest_name, Span, E_TYPE_MISMATCH, E_UNSIZED_BY_VALUE, E_INCOMPATIBLE_TYPES, E_USE_OF_MOVED_VALUE, E_MOVED_ON_SOME_PATHS, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_WRITE_THROUGH_BORROW, E_LOCAL_BORROW_CONFLICT, E_LOCAL_BORROW_ESCAPES, E_CLOSURE_TRAIT_TOO_WEAK, E_BARE_CALLABLE_INTO_DYN, E_GLOBAL_LENT_TO_CALL, E_IMMUTABLE_BINDING_WRITE, E_RC_PAYLOAD_WRITE, E_REFERENCE_READ_WITHOUT_DEREF, E_ORIGIN_MISMATCH, E_TRAIT_BOUND_FORM, E_TRAIT_AS_VALUE_TYPE, E_ARGUMENT_COUNT_MISMATCH, E_CANNOT_INFER, E_DUCK_NOT_A_TYPE_BINDER, E_SCOPED_TASK_NOT_JOINED, E_UNUSABLE_PARAM_DEFAULT, E_GENERIC_BOUND_MISSING, emit_deferred_error, deferred_error_count, truncate_deferred_errors } :: import("../diagnostics.yo");
 { AnyError } :: import("std/error");
 { generate_new_temp_variable_name, is_temp_variable_name, is_any_temp_variable_name, debug_knob, display_module_path, canonical_module_path }
 :: import("../utils.yo");
@@ -2288,6 +2288,89 @@ trait_constructor_params_of :: (fn(value : &Option(EvalValue), ty : &TypeValue) 
     _ => Option(ArrayList(String)).None
   )
 );
+/// E0955 where a type is expected and `e` names a type constructor given no
+/// arguments: `h : &H` for `H :: (fn(comptime(p) : Origin) -> comptime(Type))(...)`
+/// is `h : &H(p)`. `.None` when `value`, of type `ty`, is no such constructor.
+bare_type_constructor_error :: (
+  fn(
+    e : &AstExpr,
+    value : &Option(EvalValue),
+    ty : &TypeValue,
+    ensures(value.is_some() || r.is_none())
+  ) -> (r : Option(YoError))
+)({
+  params := match(value, .Some(Rc(.FuncVal(fv, _))) => fv.*.params.clone(), _ => return(Option(YoError).None));
+  func := t_refine_inner(ty);
+  (slots, builds_type) := match(
+    &func,
+    Rc(.Func({ param_types : ps, result : r })) => (Rc.clone(ps), is_type_kind(&t_slot_pointee(r))),
+    _ => (no_types(), false)
+  );
+  if(!builds_type || (params.is_empty() || (slots.len() != params.len())), {
+    return(Option(YoError).None);
+  });
+  kinds := ArrayList(String).new();
+  origins := ArrayList(String).new();
+  (i : usize) = usize(0);
+  while(i < params.len(), i = (i + usize(1)), {
+    kind := match(slots.get(i), .Some(s) => t_slot_pointee(&s), .None => t_unit());
+    kinds.push(`${params(i)} : ${type_to_string(&kind)}`);
+    if(is_origin_kind(&kind), {
+      origins.push(params(i).clone());
+    });
+  });
+  name := ast_expr_to_string(e);
+  help := if(
+    origins.is_empty(),
+    `give it its arguments: \`${name}(${params.join(", ")})\``,
+    `an origin argument is an origin parameter (\`generic(${origins(usize(0))} : Origin)\` on this function or impl), the name of a reference parameter, a local place the value borrows, or \`static\``
+  );
+  Option(YoError).Some(
+    with_code(
+      format_error_message_with_help(
+        ast_expr_token(e),
+        `\`${name}\` is a type constructor, \`fn(${kinds.join(", ")}) -> Type\`, not a type: write \`${name}(${params.join(", ")})\`.`,
+        Option(String).Some(help)
+      ),
+      E_BARE_TYPE_CONSTRUCTOR
+    )
+  )
+});
+/// `bare_type_constructor_error` for the evaluated type expression `evaluated`,
+/// written `e`.
+reject_bare_type_constructor :: (fn(e : &AstExpr, evaluated : &AstExpr, ctx : &EvalContext) -> Result(unit, AnyError))(
+  match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(evaluated)),
+    .Some(info) => match(bare_type_constructor_error(e, &info.value(), &info.ty()), .Some(err) => .Err(dyn(Box.new(err))), .None => .Ok(())),
+    .None => .Ok(())
+  )
+);
+/// E0955 at `H(r : &n)` for a constructor `H` over an origin: `arg`, given to
+/// its origin parameter `param`, is labelled as a field of the type `H` returns.
+reject_field_at_origin_parameter :: (fn(arg : &AstExpr, param : &String) -> Result(unit, AnyError))({
+  (label, value) := match(
+    arg,
+    Rc(.FnCall(_, _, Rc(parts), _, _)) => if(ast_expr_is_fn_call_of(arg, ":", Option(usize).Some(usize(2))), (ast_expr_to_string(&parts(usize(0))), Rc.clone(parts(usize(1)))), return(.Ok(()))),
+    Rc(.Atom(_, _)) => return(.Ok(()))
+  );
+  if(label == param.*, {
+    return(.Ok(()));
+  });
+  .Err(
+    dyn(
+      Box.new(
+        with_code(
+          format_error_message_with_help(
+            ast_expr_token(arg),
+            `This calls a type constructor over the origin \`${param}\`, and \`${label}\` is a field of the type it returns: name the origin first, then build the value.`,
+            Option(String).Some(`write \`H(x)(${label} : ${ast_expr_to_string(&value)})\`, with \`H\` the constructor and \`x\` the place the value borrows: a local, a reference parameter's name, an origin in scope, or \`static\``)
+          ),
+          E_BARE_TYPE_CONSTRUCTOR
+        )
+      )
+    )
+  )
+});
 /// `Eq(Rhs)` for the trait constructor `name` with parameters `params`.
 trait_constructor_spelling :: (fn(name : &String, params : &ArrayList(String)) -> String)(
   `${name}(${params.join(", ")})`
@@ -8417,7 +8500,7 @@ export(is_uninstantiated_generic_fn, generic_fn_item_slot_help, generic_fn_item_
 export(reject_dyn_place_by_value, legacy_box_dyn_lend);
 export(in_compile_time_fn_body);
 export(first_param_default, param_default_in_type_expr, unusable_param_default_error);
-export(check_where_clause_form, check_duck_clause, witness_as_bool_note, throw_if_bound_rhs_is_not_a_trait, is_bare_trait_type, trait_constructor_params_of, trait_constructor_spelling, bare_trait_constructor_bound_error, non_trait_bound_error, trait_as_value_type_error, source_expr_end_byte, source_matching_paren_byte, source_span_from_anchor, source_operand_after);
+export(bare_type_constructor_error, reject_bare_type_constructor, reject_field_at_origin_parameter, check_where_clause_form, check_duck_clause, witness_as_bool_note, throw_if_bound_rhs_is_not_a_trait, is_bare_trait_type, trait_constructor_params_of, trait_constructor_spelling, bare_trait_constructor_bound_error, non_trait_bound_error, trait_as_value_type_error, source_expr_end_byte, source_matching_paren_byte, source_span_from_anchor, source_operand_after);
 export(throw_expr_is_implicit_variable_error);
 export(require_expr_not_consumed);
 export(move_only_help, move_only_type_help, use_of_moved_value_error, moved_value_type, move_captured_explicit_copy_variable, consume_called_fnonce_closure, is_own_fnonce_capture, _owning_param_binding_for_capture_move, transfer_explicit_copy_value);

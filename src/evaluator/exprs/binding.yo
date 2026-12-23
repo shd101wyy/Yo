@@ -51,7 +51,7 @@ import("std/fmt");
 { reject_fn_pointer_future_result } :: import("../async/await-analysis.yo");
 { evaluate_expression_raw } :: import("./expr.yo");
 { reject_annotation_naming_its_binding } :: import("../types/function.yo");
-{ is_valid_variable_name, in_compile_time_fn_body, reject_malformed_mut_marker, is_bare_trait_type, trait_as_value_type_error } :: import("../utils.yo");
+{ bare_type_constructor_error, is_valid_variable_name, in_compile_time_fn_body, reject_malformed_mut_marker, is_bare_trait_type, trait_as_value_type_error } :: import("../utils.yo");
 /// Deferred-check flag for the generic-fn-type rule (see the gate below and
 /// exprs/assignment.yo). Module-global because EvalContext field additions
 /// ripple through every explicit constructor; evaluation is single-threaded.
@@ -149,6 +149,7 @@ evaluate_binding :: (
   env_adopt(&env, &rhs_info.env());
   // Rhs must evaluate to a TypeValue.
   if(!is_type_value(&rhs_info.value()), {
+    match(bare_type_constructor_error(&rhs, &rhs_info.value(), &rhs_info.ty()), .Some(err) => return(.Err(dyn(Box.new(err)))), .None => ());
     return(
       .Err(
         dyn(

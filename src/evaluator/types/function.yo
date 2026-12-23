@@ -93,7 +93,7 @@ pragma(Pragma.AllowUnsafe);
 { format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code, YoError } :: import("../../error.yo");
 { Span, E_COMPTIME_PARAM_DEFAULT, E_ORIGIN_NAMES_ITSELF, E_LOCAL_BORROW_ESCAPES, E_TRAIT_BOUND_FORM, E_MACRO_SIGNATURE, E_PROJECTION_BORROWS_NO_ARGUMENT } :: import("../../diagnostics.yo");
 { type_to_string, bump_type_shape_epoch } :: import("../../types/string.yo");
-{ generic_bounds_check_on, gbc_note_duck_clause, first_param_default, param_default_in_type_expr, unusable_param_default_error, is_valid_variable_name, check_where_clause_form, check_duck_clause, throw_if_bound_rhs_is_not_a_trait, is_bare_trait_type, trait_constructor_params_of, trait_constructor_spelling, trait_as_value_type_error, source_matching_paren_byte, source_span_from_anchor, source_operand_after } :: import("../utils.yo");
+{ reject_bare_type_constructor, generic_bounds_check_on, gbc_note_duck_clause, first_param_default, param_default_in_type_expr, unusable_param_default_error, is_valid_variable_name, check_where_clause_form, check_duck_clause, throw_if_bound_rhs_is_not_a_trait, is_bare_trait_type, trait_constructor_params_of, trait_constructor_spelling, trait_as_value_type_error, source_matching_paren_byte, source_span_from_anchor, source_operand_after } :: import("../utils.yo");
 { debug_knob } :: import("../../utils.yo");
 { type_implements_trait, TraitCheckResult, resolve_assoc_type_for_target, is_escapable_trait, _is_prelude_marker_trait, bound_origin_tie_reason } :: import("../trait-checking.yo");
 { AnyError } :: import("std/error");
@@ -1423,6 +1423,7 @@ evaluate_reference_type :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut E
     ev_info.value(),
     .Some(Rc(.TypeVal(t))) => Rc.clone(t),
     _ => {
+      try(reject_bare_type_constructor(&pointee_expr, &ev, ctx));
       return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&pointee_expr), `\`${ast_expr_to_string(&pointee_expr)}\` is not a type: a reference type \`&T\` takes a type.`)))))
     }
   );
@@ -2295,6 +2296,7 @@ _reject_trait_constructor_as_type :: (
   fn(te : &AstExpr, label : &Option(String), is_binder : bool, in_generic : bool, env_mut : &Environment, ctx : &mut EvalContext) -> Result(unit, AnyError)
 )({
   evaluated := try(evaluate_expression_raw(te, env_mut, ctx));
+  try(reject_bare_type_constructor(te, &evaluated, ctx));
   info := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)), .Some(i) => Rc.clone(i), .None => return(.Ok(())));
   params := match(trait_constructor_params_of(&info.value(), &info.ty()), .Some(ps) => ps, .None => return(.Ok(())));
   name := _trait_expr_text(te);
@@ -5563,6 +5565,7 @@ evaluate_function_type :: (
     ret_type_opt,
     .Some(t) => Rc.clone(t),
     .None => {
+      try(reject_bare_type_constructor(&return_type_expr, &try(evaluate_expression_raw(&return_type_expr, &env_mut, ctx)), ctx));
       return(
         .Err(
           dyn(
