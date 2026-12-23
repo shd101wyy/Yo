@@ -732,6 +732,10 @@ export(main);
   `static`。trait 实参中省略来源的引用（`Tr(&i32)`）是一个独立的来源，成员的任何结果都不能从它借用。
 - 要借出接收者自身存储的成员，需要一个由成员自己写出引用的 trait，如
   `Index.index(self : &Self, i) -> &Output`。否则请返回一个值。
+- 返回 `Self` 的成员要求 impl 头部写出 `Self` 的每个来源。对 `H :: struct(r : &i32)`，
+  `impl(H, Dup(dup : (fn(self : &Self) -> Self)(…)))` 是 E0923：通过 trait 调用的代码把结果看作不借用本次调用的
+  任何东西。请声明来源，写成 `H(p)` 与 `impl(generic(p : Origin), H(p), Dup(…))`。`derive`、固有成员，以及没有可借出
+  之物的成员（`fn(self : Self) -> Self`）不受影响。
 
 ### 引用不能去的地方
 
