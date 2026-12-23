@@ -39,13 +39,15 @@
 //!
 //! **Not lowered**, each answered "unlowered" and counted: a constructor of
 //! a type with reference semantics (a counted cell is a call of the run
-//! time), a function literal `->` (it captures nothing: a function value,
-//! not a record), a literal stored in a slot typed as a bare function type,
-//! a capability captured by an `io.async` body (`is_effect_param`), and an
-//! `upcast` or a `downcast` of a `Dyn` held by value.
+//! time), a literal stored in a place typed as a bare function (`Want.Place`
+//! gives it as a temporary of the record's own type, which a binding takes
+//! its type from), a capability captured by an `io.async` body
+//! (`is_effect_param`), and an `upcast` or a `downcast` of a `Dyn` held by
+//! value. A function literal `->` captures nothing: it is a function value,
+//! which the `roots` lane lowers.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, BF_CORO, BF_DOT, BF_GEN } :: import("../../expr.yo");
+{ AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, BF_ADDRESS_OF, BF_CORO, BF_DOT, BF_GEN } :: import("../../expr.yo");
 {
   ExprInfo,
   CaptureFieldInit,
@@ -64,7 +66,7 @@
 { is_comptime_float_type, is_comptime_int_type, is_comptime_string_type, is_dyn_type } :: import("../../types/guards.yo");
 { are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ capture_struct_borrows, is_gen_struct_type, type_requires_explicit_copy } :: import("../../types/utils.yo");
+{ capture_struct_borrows, is_gen_struct_type, type_needs_drop, type_requires_explicit_copy } :: import("../../types/utils.yo");
 { is_io_async_call } :: import("../async/await-analysis.yo");
 { closure_literal_is_borrowed } :: import("../context.yo");
 { TypeField, get_struct_fields, is_capture_field_binding } :: import("../types/field.yo");
@@ -72,7 +74,7 @@
 { place_type, step_base, step_type } :: import("../../yir/place-type.yo");
 { AggregateForm, PlaceForm, StmtForm, YirKind } :: import("./kinds.yo");
 { lower_identifier, lower_path, place_of_variable } :: import("./places.yo");
-{ BodySpec, Lower, Lowered, Reach, Stop, Want, lower_operand_before, lower_place, lower_value, lowers_to_no_statement } :: import("./walk.yo");
+{ BodySpec, Lower, Lowered, Reach, Stop, Want, lower_operand_before, lower_place, lower_value, lowers_to_no_statement, var_key } :: import("./walk.yo");
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -220,6 +222,21 @@ _named_place :: (
     _ => lower_place(lx, node)
   )
 });
+/// The address of the constant `node` names, a `::` binding of type
+/// `pointee`: one static object, whoever lends it. `.None` when `node` names
+/// no such constant.
+_static_of :: (fn(lx : &mut Lower, node : &AstExpr, pointee : &TypeValue) -> Option(Operand))({
+  if(!ast_expr_is_atom(node), {
+    return(.None);
+  });
+  info := match(lx.info_opt(node), .Some(i) => i, .None => return(.None));
+  v := match(info.source_variable(), .Some(sv) => sv, .None => return(.None));
+  value := match(info.value(), .Some(known) => known, .None => return(.None));
+  if(is_unknown_val(&value) || lx.has_local(&v) || type_needs_drop(pointee) || !_same_type(&info.ty(), pointee), {
+    return(.None);
+  });
+  .Some(Operand.Static(id : lx.b.add_static(var_key(&v), &t_reference(pointee, false), value_to_string(&value))))
+});
 /// The operand of component `at` of `nodes` at a slot `&P` or `&mut P`.
 _reference_operand :: (
   fn(
@@ -238,6 +255,24 @@ _reference_operand :: (
   known := match(info.value(), .Some(v) => !is_unknown_val(&v), .None => false);
   // A value with no place of its own: a literal, a `::` constant.
   if(known && !_names_local(lx, &node), {
+    // A `::` constant that is lent has one address, `&LIMIT` written or not.
+    if(!is_mut, {
+      lent := match(
+        &node,
+        Rc(.FnCall(_, _, Rc(inner), _, _)) => cond(
+          ast_expr_is_fn_call_of(&node, BF_ADDRESS_OF, Option(usize).Some(usize(1))) => Rc.clone(&inner(usize(0))),
+          true => Rc.clone(&node)
+        ),
+        Rc(.Atom(_, _)) => Rc.clone(&node)
+      );
+      match(
+        _static_of(lx, &lent, &pointee),
+        .Some(object) => {
+          return(.Ok(object));
+        },
+        .None => ()
+      );
+    });
     operand := try(lower_value(lx, &node));
     const_ty := match(operand, .Const(id) => Option(TypeValue).Some(Rc.clone(lx.b.body.consts(usize(id)).ty)), _ => Option(TypeValue).None);
     ty := match(const_ty, .Some(t) => t, .None => return(.Ok(operand)));
@@ -246,16 +281,6 @@ _reference_operand :: (
       _type_const(lx, operand, slot);
       return(.Ok(operand));
     });
-    // A `::` constant that is lent has one address.
-    match(
-      info.source_variable(),
-      .Some(v) => if(!is_mut && ast_expr_is_atom(&node) && !type_requires_explicit_copy(&ty), {
-        text := match(info.value(), .Some(value) => value_to_string(&value), .None => String.new());
-        sid := lx.b.add_static(v.*.name.clone(), &t_reference(&pointee, false), text);
-        return(.Ok(Operand.Static(id : sid)));
-      }),
-      .None => ()
-    );
     _type_const(lx, operand, &pointee);
     t := lx.temp(&pointee, &ast_expr_token(&node));
     home := lx.b.place_of(t);
