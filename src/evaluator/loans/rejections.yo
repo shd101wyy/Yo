@@ -1,0 +1,161 @@
+//! The checker's rejections under `YO_BORROW_FACTS`
+//! (plans/backlog/LOAN_FACTS_PASS.md §2).
+//!
+//! The loan-facts pass gives a verdict on a body whose evaluation returned
+//! without an error, and a rejection is an error that ends the evaluation. So
+//! under the knob a rejection whose code the pass owns is recorded for the
+//! body being evaluated, and evaluation goes on as if the check had passed.
+//! With the knob unset nothing here has an effect: every rejection is raised.
+//!
+//! The raise sites come here through `raise_flow_violation` and
+//! `raise_rejection` (types/flowability.yo) and `_raise` (builtins/gen.yo).
+//! `evaluate_begin_expression` opens and closes the bodies.
+//!
+//! This directory imports nothing of the evaluator.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ RefCell } :: import("std/sync/refcell");
+{ env } :: import("std/env");
+{ eprintln } :: import("std/fmt");
+{ AnyError } :: import("std/error");
+{ AstExpr, ExprId, ast_expr_id, ast_expr_token } :: import("../../expr.yo");
+{ YoError, primary_diagnostic_code } :: import("../../error.yo");
+{ display_module_path } :: import("../../utils.yo");
+{ Span, E_BORROW_CONFLICT, E_LOCAL_BORROW_CONFLICT, E_LOCAL_BORROW_ESCAPES, E_ORIGIN_MISMATCH, E_LIVE_ACROSS_YIELD } :: import("../../diagnostics.yo");
+// Read once, at module init: every body and every rejection asks.
+(g_borrow_facts : bool) = env.var("YO_BORROW_FACTS").is_ok();
+/// The knob `YO_BORROW_FACTS` is set.
+borrow_facts_on :: (fn(ensures(on == g_borrow_facts)) -> (on : bool))(g_borrow_facts);
+/// Whether a rejection with `code` is the loan-facts pass's to judge
+/// (LOAN_FACTS_PASS.md §6.6).
+_pass_owns_code :: (fn(code : &String, ensures(!owned || code.starts_with("E09"))) -> (owned : bool))(
+  (code.* == E_BORROW_CONFLICT) || (code.* == E_LOCAL_BORROW_CONFLICT) || (code.* == E_LOCAL_BORROW_ESCAPES) || (code.* == E_ORIGIN_MISMATCH) || (code.* == E_LIVE_ACROSS_YIELD)
+);
+/// One rejection of the checker: its code and the token it names.
+LoanRejection :: struct(code : String, at : Span);
+derive(LoanRejection, Clone);
+/// Whether the pass gives a verdict on a body.
+LoanBodyKind :: enum(
+  /// A body the pass lowers.
+  Judged,
+  /// The definition-time trial of a generic body whose type variables are
+  /// abstract. The pass lowers its specializations.
+  Abstract,
+  /// A compile-time execution. Nothing is recorded: a rejection is raised.
+  Executed
+);
+derive(LoanBodyKind, Copy, Clone);
+/// A body being evaluated, or one that ended inside the outermost body.
+_LoanBody :: struct(
+  /// The root node `evaluate_begin_expression` was given.
+  root : AstExpr,
+  /// The instance being evaluated (`enclosing_instance`), `""` outside one.
+  instance : String,
+  kind : LoanBodyKind,
+  rejections : ArrayList(LoanRejection),
+  /// The body's line is printed.
+  reported : bool
+);
+derive(_LoanBody, Clone);
+// The bodies being evaluated, the innermost last.
+(g_open_bodies : RefCell(ArrayList(_LoanBody))) = RefCell(ArrayList(_LoanBody)).new(ArrayList(_LoanBody).new());
+// The bodies that ended since the last outermost one began.
+(g_ended_bodies : RefCell(ArrayList(_LoanBody))) = RefCell(ArrayList(_LoanBody)).new(ArrayList(_LoanBody).new());
+/// The key a report names a body by: its root node's position and id. The id
+/// joins the lines of one process only.
+_body_key :: (fn(root : &AstExpr, ensures(key.len() > usize(0))) -> (key : String))({
+  tok := ast_expr_token(root);
+  `${display_module_path(&tok.*.module_path.*)}:${(usize(tok.*.row) + usize(1)).to_string()}:${(usize(tok.*.column) + usize(1)).to_string()}#${ast_expr_id(root).to_string()}`
+});
+/// The body `root` begins. Each call is matched by one `loan_body_end`.
+loan_body_begin :: (fn(root : &AstExpr, instance : String, kind : LoanBodyKind) -> unit)({
+  if(g_open_bodies.with(xs => xs.is_empty()), {
+    g_ended_bodies.with_mut(xs => xs.clear());
+  });
+  body := _LoanBody(root : root.clone(), instance : instance, kind : kind, rejections : ArrayList(LoanRejection).new(), reported : false);
+  g_open_bodies.with_mut({ body }(xs) => xs.push(body));
+});
+/// The ended body whose root is `node` is open again, for a check of its
+/// result that runs after its evaluation (`_closure_result_origin_check`,
+/// `_check_coro_body`). False when no such body ended, and with the knob
+/// unset; otherwise the caller ends it again.
+loan_body_reopen :: (fn(node : ExprId, ensures(!reopened || g_borrow_facts)) -> (reopened : bool))({
+  if(!g_borrow_facts, {
+    return(false);
+  });
+  ended := g_ended_bodies.with(xs => xs.clone());
+  (i : usize) = ended.len();
+  while(i > usize(0), {
+    i = (i - usize(1));
+    if(ast_expr_id(&ended(i).root) == node, {
+      body := ended(i).clone();
+      g_open_bodies.with_mut({ body }(xs) => xs.push(body));
+      return(true);
+    });
+  });
+  false
+});
+/// The innermost open body ends with `result`. A body that recorded a
+/// rejection gets its line, with its first one; the pass's column is `-`
+/// until its solver exists. A body the pass skips says why: its evaluation
+/// failed past the rejection, or its type variables are abstract.
+loan_body_end :: (fn(generic(T : Type), result : &Result(T, AnyError)) -> unit)(
+  _loan_body_end(match(result, .Ok(_) => Option(String).None, .Err(e) => Option(String).Some(primary_diagnostic_code(e).unwrap_or(String.from("-")))))
+);
+_loan_body_end :: (fn(failure : Option(String)) -> unit)(
+  match(
+    g_open_bodies.with_mut(xs => xs.pop()),
+    .Some(ended) => {
+      mut(body) := ended;
+      match(
+        body.rejections.get(usize(0)).cloned(),
+        .Some(first) => if(!body.reported, {
+          instance := if(body.instance.is_empty(), String.from("-"), body.instance.clone());
+          skip := match(
+            &failure,
+            .Some(code) => ` skip=failed:${code}`,
+            .None => match(body.kind, .Abstract => String.from(" skip=abstract"), _ => String.new())
+          );
+          eprintln(`[loan-facts] ${_body_key(&body.root)} checker=${first.code} pass=- at ${display_module_path(&first.at.path)}:${(first.at.row + usize(1)).to_string()}:${(first.at.col + usize(1)).to_string()} instance=${instance}${skip}`);
+          body.reported = true;
+        }),
+        .None => ()
+      );
+      g_ended_bodies.with_mut({ body }(xs) => xs.push(body));
+    },
+    .None => ()
+  )
+);
+/// What every rejection of the checker asks before it is raised: whether
+/// evaluation goes on past it. True only under the knob, for a code the pass
+/// owns, inside a body: `err` is then recorded for the innermost one. An
+/// overload trial (`in_trial`) goes on and records nothing, since the call
+/// that follows it evaluates the same operands.
+rejection_goes_on :: (fn(err : &YoError, in_trial : bool, ensures(!goes_on || g_borrow_facts)) -> (goes_on : bool))({
+  if(!g_borrow_facts, {
+    return(false);
+  });
+  match(
+    err.diagnostics.get(usize(0)).cloned(),
+    .Some(d) => match(
+      d.code.clone(),
+      .Some(code) => if(_pass_owns_code(&code) && _in_recorded_body(), {
+        if(!in_trial, {
+          rejection := LoanRejection(code : code, at : d.span.clone());
+          g_open_bodies.with_mut({ rejection }(xs) => {
+            last := (xs.len() - usize(1));
+            xs(last).rejections.push(rejection);
+          });
+        });
+        true
+      }, false),
+      .None => false
+    ),
+    .None => false
+  )
+});
+/// A body is being evaluated whose rejections are recorded.
+_in_recorded_body :: (fn(ensures(!inside || (g_open_bodies.with(xs => xs.len()) > usize(0)))) -> (inside : bool))(
+  g_open_bodies.with(xs => match(xs.last(), .Some(body) => match(body.kind, .Executed => false, _ => true), .None => false))
+);
+export(borrow_facts_on, LoanBodyKind, loan_body_begin, loan_body_reopen, loan_body_end, rejection_goes_on);
