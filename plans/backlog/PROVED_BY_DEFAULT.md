@@ -87,7 +87,7 @@ is the design, and its steps carry UW:
   pragma lines, the variant and the registry deleted; `Io`/`Allocator` behind
   `from_raw`; MEMORY_SAFETY, the docs in both languages, the pack, `yo explain`, the
   CLI cases). The freeze moves to v0.2.94.
-- **UA-A as built** (v0.2.92). The region is lexical: a raw operation's token lies
+- **UA-A as built** (v0.2.93). The region is lexical: a raw operation's token lies
   between the parentheses of an `unsafe(` written in the same module
   (`unsafe_gate`, `src/evaluator/memory-safety.yo`), so a caller's wrap admits nothing
   in a generic body. E1001 is the gate, E1002 (an empty wrap) only the lint: it is not
