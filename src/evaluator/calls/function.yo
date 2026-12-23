@@ -366,10 +366,38 @@ TypeParameterSelf :: enum(
   /// bug: what disagrees.
   Disagrees(text : String)
 );
-/// `Self = F` for a receiver at a call site whose receiver the body's check
-/// typed by the type parameter `F` (`g_type_parameter_receivers`), now
-/// concrete: `own_ty`, the receiver's own type, with the recorded references
-/// taken off, which is what `env` binds `F` to.
+/// `Self = F` for a receiver that the body's check typed by the type parameter
+/// of `rec`, now concrete: `own_ty`, the receiver's own type, with the recorded
+/// references taken off, which is what the parameter is bound to (`bound_ty`,
+/// `.None` when no binding of it is in reach).
+type_parameter_self_of :: (
+  fn(
+    rec : &TypeParameterReceiver,
+    bound_ty : &Option(TypeValue),
+    own_ty : &TypeValue,
+    ensures(match(&r, .Is(tps_self) => !_is_type_parameter_receiver(tps_self), .Disagrees(_) => rec.exact, .NotAParameter => true))
+  ) -> (r : TypeParameterSelf)
+)({
+  (cur : TypeValue) = Rc.clone(own_ty);
+  (i : usize) = usize(0);
+  while((i < rec.depth) && t_slot_is_borrow(&cur), {
+    cur = t_slot_pointee(&cur);
+    i = (i + usize(1));
+  });
+  if(_is_type_parameter_receiver(&cur), {
+    return(TypeParameterSelf.NotAParameter);
+  });
+  agrees := ((i == rec.depth) && match(bound_ty, .Some(bt) => (type_key(bt) == type_key(&resolve_cell_chain(&cur))), .None => true));
+  cond(
+    agrees => TypeParameterSelf.Is(self_ty : cur),
+    !rec.exact => TypeParameterSelf.NotAParameter,
+    true => TypeParameterSelf.Disagrees(
+      text : `the receiver has type \`${type_to_string(own_ty)}\`, ${rec.depth.to_string()} reference(s) above the type parameter \`${rec.binder.clone().unwrap_or(String.from("?"))}\`, which is \`${match(bound_ty, .Some(bt) => type_to_string(bt), .None => String.from("?"))}\` here`
+    )
+  )
+});
+/// `type_parameter_self_of` at a call site: its record
+/// (`g_type_parameter_receivers`), and what `env` binds the parameter to.
 _type_parameter_self :: (
   fn(
     site : &String,
@@ -395,23 +423,7 @@ _type_parameter_self :: (
     ),
     .None => Option(TypeValue).None
   );
-  (cur : TypeValue) = Rc.clone(own_ty);
-  (i : usize) = usize(0);
-  while((i < rec.depth) && t_slot_is_borrow(&cur), {
-    cur = t_slot_pointee(&cur);
-    i = (i + usize(1));
-  });
-  if(_is_type_parameter_receiver(&cur), {
-    return(TypeParameterSelf.NotAParameter);
-  });
-  agrees := ((i == rec.depth) && match(&bound_ty, .Some(bt) => (type_key(bt) == type_key(&resolve_cell_chain(&cur))), .None => true));
-  cond(
-    agrees => TypeParameterSelf.Is(self_ty : cur),
-    !rec.exact => TypeParameterSelf.NotAParameter,
-    true => TypeParameterSelf.Disagrees(
-      text : `the receiver has type \`${type_to_string(own_ty)}\`, ${rec.depth.to_string()} reference(s) above the type parameter \`${rec.binder.clone().unwrap_or(String.from("?"))}\`, which is \`${match(&bound_ty, .Some(bt) => type_to_string(bt), .None => String.from("?"))}\` here`
-    )
-  )
+  type_parameter_self_of(&rec, &bound_ty, own_ty)
 });
 /// The entries of `hits` whose trait is one of `bound_traits` (all of them
 /// when `bound_traits` is empty).
@@ -18965,3 +18977,4 @@ Fix: wrap the call:
   )
 });
 export(evaluate_function_call, reject_destructor_member_read, check_tuple_element_lends, check_literal_element_loans);
+export(TypeParameterReceiver, TypeParameterSelf, type_parameter_self_of);
