@@ -29,6 +29,6 @@ The same holds in a `for`, in a nested loop, for a copy of `prev` made after the
 
 A loop's body is evaluated once, so `prev` takes what `cur` holds in the first iteration. `_lb_loop_check_copies` (`src/evaluator/utils.yo`) finds the copies that the back edge gives a later loan, but `_lb_loop_judge_copy` checks only the accesses that the loop itself made. Nothing registers the loan for a holder that is read after the loop.
 
-## Fix direction
+## Fix
 
-At the loop's end, register the entry as a join of each such copy whose holder is declared before the loop and is live after it, until no holder gains a loan. This only adds loans. A wall at the copy would refuse every correct `prev = cur` loop.
+At the end of a loop, `_lb_loop_keep_copy` registers the entry as a join of each such copy whose holder is declared before the loop and lives past it. The walk follows a copy of a copy, so a chain of holders gets the loan in every text order, however many back edges it takes. This only adds loans. A wall at the copy would refuse every correct `prev = cur` loop. Rows: `tests/origins/unsound/loop-copy-after*.yo`.

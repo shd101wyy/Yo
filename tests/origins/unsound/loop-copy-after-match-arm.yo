@@ -1,0 +1,27 @@
+// expect: E0911
+// The copy is in a `match` arm.
+// issues/fixed/2026-12-23-a-copy-made-in-a-loop-loses-the-back-edges-loan-after-the-loop.md
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+L :: (fn() -> String)(String.from("0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz"));
+main :: (fn() -> unit)({
+  mut(y) := L();
+  x := L();
+  mut(prev) := Option(&str).None;
+  mut(cur) := Option(&str).Some(x.as_str());
+  mut(i) := i32(0);
+  while(i < i32(6), {
+    match(
+      i,
+      i32(0) => (),
+      _ => {
+        prev = cur;
+      }
+    );
+    cur = .Some(y.as_str());
+    i = (i + i32(1));
+  });
+  y = String.from("q");
+  match(prev, .Some(r) => println(`OUT: ${r}`), .None => ());
+});
+export(main);

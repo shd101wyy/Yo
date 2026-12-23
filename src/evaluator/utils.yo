@@ -18047,7 +18047,8 @@ derive(LbLoopCopy, Clone);
 /// entry: an access the loop made that conflicts with the entry's places is
 /// E0911 where the copy is live (a holder declared before the loop by
 /// `_lb_live_via_back_edge`, a body local from the copy to the end of its
-/// live range).
+/// live range). A holder that outlives the loop keeps the entry
+/// (`_lb_loop_keep_copy`).
 _lb_loop_check_copies :: (
   fn(entries : &ArrayList(LocalBorrowInfo), reads : &ArrayList(LbLoopRead), sinks : &ArrayList(LbLoopSink), accesses : &ArrayList(LbLoopAccess), loop_first : &Token, loop_last : &Token, head : &ArrayList(AstExpr), stmts : &ArrayList(AstExpr), loop_tok : &Token, body_first : &Token, ctx : &EvalContext) -> Result(unit, AnyError)
 )({
@@ -18112,6 +18113,7 @@ _lb_loop_check_copies :: (
       while(wi < work.len(), wi = (wi + usize(1)), {
         c := copies(work(wi)).clone();
         try(_lb_loop_judge_copy(&e, &gen_tok, &c, accesses, loop_first, loop_last, head, stmts, ctx));
+        _lb_loop_keep_copy(&e, &gen_tok, &c, loop_last);
         (cj : usize) = usize(0);
         while(cj < copies.len(), cj = (cj + usize(1)), {
           c2 := copies(cj).clone();
@@ -18124,6 +18126,50 @@ _lb_loop_check_copies :: (
     });
   });
   .Ok(())
+});
+/// The copy `c` holds the loop's entry `e` (stored at `gen_tok`) after the loop
+/// too when its holder is declared before the loop and lives past it: the entry
+/// becomes a join of that holder, which every later access and copy sees
+/// (issues/fixed/2026-12-23-a-copy-made-in-a-loop-loses-the-back-edges-loan-after-the-loop.md).
+/// A holder with no binding site is a parameter's storage or a captured place,
+/// which outlives the body; an entry that ends at its own store
+/// (`_lb_unsited_end`) says that the loan is no reborrow, and stays so.
+_lb_loop_keep_copy :: (fn(e : &LocalBorrowInfo, gen_tok : &Token, c : &LbLoopCopy, loop_last : &Token, ensures(c.outside || (g_lb_flow_seq == old(g_lb_flow_seq)))) -> unit)({
+  end := match(
+    c.end.clone(),
+    .Some(t) => t,
+    .None => match(g_lb_body_ends.with(_c_last_body_end), .Some(be) => if(_lb_tok_after(&e.end, gen_tok), be, Rc.clone(loop_last.*)), .None => Rc.clone(loop_last.*))
+  );
+  if(!c.outside || !_lb_tok_after(&end, loop_last), {
+    return(());
+  });
+  // What the holder has at the loop's end already is not registered again.
+  mode := local_borrow_loan_is_exclusive(e);
+  held := ArrayList(OriginRootPlace).new();
+  _holder_live_join_roots_into(&c.name, &c.decl, loop_last, &mut held);
+  known := held.len();
+  for(e.places.clone(), place => _origin_push(OriginRootPlace(place : place, is_mut : mode), &mut held));
+  if(held.len() == known, {
+    return(());
+  });
+  kept := LocalBorrowInfo(
+    name : c.name.clone(),
+    decl : Rc.clone(c.decl),
+    start : Rc.clone(c.decl),
+    desugar_site : Option(Token).None,
+    is_mut : mode,
+    places : e.places.clone(),
+    last_use : Rc.clone(end),
+    end : Rc.clone(end),
+    parents : ArrayList(LocalBorrowInfo).new(),
+    crosses_cell : e.crosses_cell,
+    module_root : e.module_root,
+    step_pin : Option(Variable).None,
+    gen_seq : _lb_flow_next_seq(),
+    gen_exits : g_lb_flow_exits,
+    gen_tok : Option(Token).Some(Rc.clone(c.at))
+  );
+  g_local_borrow_joins.with_mut({ kept }(xs) => xs.push(kept));
 });
 /// One copy `c` holding the loop's entry `e` (stored at `gen_tok`): each
 /// access the loop made that conflicts with `e`'s places where `c` is live is
