@@ -1,8 +1,15 @@
 # Does an inferred tuple of a call's `&T` result hold the reference, or a copy of the referent?
 
-**Kind:** design question — an open decision, not a defect. Filed 2026-12-23 by lane `v93-ref-reads`, beside `issues/fixed/2026-12-22-a-call-result-reference-in-a-tuple-is-emitted-as-its-referent.md`, whose typed-slot half is a defect and does not wait for this.
+**Kind:** design question — decided. Filed 2026-12-23 by lane `v93-ref-reads`, beside `issues/fixed/2026-12-22-a-call-result-reference-in-a-tuple-is-emitted-as-its-referent.md`, whose typed-slot half is a defect and does not wait for this.
 
-**Status:** OPEN.
+**Verdict (2026-12-23, `plans/verdicts/VERDICTS-132-literal-component-reference.md`):** the component is the reference, option (c) in two steps. Step 1, a bare call in a literal no type declares is E0926, is done (v0.2.93). Step 2, the reference, comes once step B3 of VERDICTS-130 has met its gate, in v0.3.1 at the earliest.
+
+**Corrections the verdict makes to the text below:**
+
+- (R) on a `Copy` referent does accept something new: `t := (at(&n), i32(1)); takes(t.0)` is E0914 today. It also refuses programs that pass today, such as a call over a temporary. So no half of (R) can go before B3.
+- If `issues/questions/2026-12-12-a-call-result-reads-its-referent-without-a-deref.md` is answered (a), (V) does not follow. Under (a) a call reads its referent where a value is expected, and an untyped component expects nothing, as `:=` does.
+- The split is not "tuple against `:=`". A name `r` in a tuple holds the reference while the call copies; an untyped array or record refuses a name and a lend; `t := { at(&n) }` holds while `({ at(&n) }, 1)` copies; and the generic slot divides the same way. `&mut` results are read through too.
+- For arrays and records (R) is new surface: no untyped array or record holds a sized reference from any spelling.
 
 ## What happens today
 
