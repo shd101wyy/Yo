@@ -190,6 +190,23 @@ struct Point {
 
 To change some fields of a struct value, move the value into a `mut` binding and assign the fields that change. The move takes the whole value, so `base` is gone afterwards (start from `base.clone()` to keep it), and each overwritten field's old value is dropped at its assignment. A field with a default, `(port : i32) ?= i32(8080)`, may be left out of a constructor call.
 
+In a field's default, `Self` is the finished struct, so the default may use its size, its associated functions and its constants. A default that names `Self` is evaluated where a struct is built without the field, and every other name in it is read where the struct is declared. It needs a compile-time value, like any default. A default whose value needs the same default again is E1110.
+
+```yo
+{ assert } :: import("std/assert");
+
+Header :: struct(
+  kind : u32,
+  (size : usize) ?= size_of(Self)
+);
+
+main :: (fn() -> unit)({
+  h := Header(kind : u32(1));
+  assert(h.size == size_of(Header));
+});
+export(main);
+```
+
 ```yo
 { println } :: import("std/fmt");
 

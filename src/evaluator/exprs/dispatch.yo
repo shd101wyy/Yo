@@ -245,6 +245,7 @@ import("std/fmt");
 { evaluate_assignment } :: import("./assignment.yo");
 { evaluate_recur } :: import("./recur.yo");
 { evaluate_runtime } :: import("./runtime.yo");
+{ is_array_type } :: import("../../types/guards.yo");
 { is_type_value } :: import("../../value.yo");
 _deleted_word :: (fn(e : &AstExpr) -> String)(match(ast_expr_is_old_mode_spelling(e), .Some(w) => w, .None => String.new()));
 /// `e` is a one-argument `mut(…)` / `inout(…)` (and, with `with_imm`,
@@ -288,7 +289,7 @@ _evaluate_anonymous_body :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut 
 { evaluate_module_value } :: import("../values/impl.yo");
 { register_pending_definition_forcer } :: import("../values/anonymous-module.yo");
 { register_function_value_marker, evaluate_yo_capture_field } :: import("../utils/closure.yo");
-{ evaluate_integer_literal } :: import("../values/integer.yo");
+{ evaluate_integer_literal, adopt_comptime_slot_type } :: import("../values/integer.yo");
 { evaluate_string_literal } :: import("../values/string.yo");
 { evaluate_tuple_value } :: import("../values/tuple.yo");
 { evaluate_anonymous_struct_value } :: import("../values/anonymous-struct.yo");
@@ -1490,7 +1491,15 @@ _evaluate_expression_raw_wrapper :: (
   // `mark_node_preevaluated`). Re-evaluating it here doubled the work of
   // every level of a call chain below.
   if(node_is_preevaluated(ast_expr_id(expr)) && expr_info_table_get(&ctx.expr_info_table, ast_expr_id(expr)).is_some(), {
-    return(.Ok(ast_transparent_node(expr)));
+    evaluated := ast_transparent_node(expr);
+    // It was evaluated with no slot: an array constant takes this one's type.
+    // A number does not: the next candidate of the call may take another.
+    match(
+      &ctx.expected_type,
+      .Some(pre_et) => if(is_array_type(&pre_et.ty), try(adopt_comptime_slot_type(&evaluated, &pre_et.ty, ctx))),
+      .None => ()
+    );
+    return(.Ok(evaluated));
   });
   record_node_eval(ast_expr_id(expr), ast_expr_token(expr));
   // A mark left by an earlier evaluation of this node (another specialization
@@ -1499,6 +1508,11 @@ _evaluate_expression_raw_wrapper :: (
   result := try(_evaluate_expression(expr, env, ctx));
   _bridge_expr_info(expr, &result, ctx);
   _projection_result_as_reference(expr, &result, ctx);
+  match(
+    &ctx.expected_type,
+    .Some(slot_et) => try(adopt_comptime_slot_type(&result, &slot_et.ty, ctx)),
+    .None => ()
+  );
   .Ok(result)
 });
 /// Register the expression evaluator. Call once during evaluator initialization.

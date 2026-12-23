@@ -232,7 +232,16 @@ _remove_file :: (fn(path_owned : Path, io : Io) -> Impl(Future(Result(unit, IoEr
     .Ok(())
   })
 });
-/// Rename or move a file or directory from `from` to `to`.
+/// Rename or move a file or directory from `from` to `to`, on one file
+/// system. A file already at `to` is replaced in one step, so writing a
+/// temporary file and renaming it over the old one never shows a reader half a
+/// file. An open handle to the replaced file keeps the old contents. A
+/// directory replaces only an empty directory: the errors are
+/// `DirectoryNotEmpty`, `IsADirectory` (a file onto a directory) and
+/// `NotADirectory` (a directory onto a file).
+///
+/// On Windows a file at `to` that another program has open without delete
+/// sharing is not replaced: `PermissionDenied`.
 rename :: (fn(generic(P : ?Sized, Q : ?Sized), from : &P, to : &Q, io : Io, where(P <: ToPath, Q <: ToPath)) -> Impl(Future(Result(unit, IoError))))(
   _rename(from.to_path(), to.to_path(), io)
 );

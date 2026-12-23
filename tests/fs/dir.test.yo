@@ -10,6 +10,9 @@ pragma(Pragma.SkipWasm32Wasi); // Emscripten syscalls (__syscall_*) not availabl
 fs_dir :: import("std/fs/dir");
 { FileType, DirEntry } :: import("std/fs/dir");
 fs_file :: import("std/fs/file");
+{ remove_dir_all, TempDir } :: import("std/fs");
+{ ArrayList } :: import("std/collections/array-list");
+{ current_dir, set_current_dir } :: import("std/env");
 { temp_dir, path_join } :: import("../helper");
 // ============================================================================
 // create_dir / remove_dir
@@ -157,6 +160,106 @@ test("rename moves a file", {
   s := io.await(fs_file.read_to_string(&new_path, io)).expect("unexpected error");
   assert(s == `rename me`, "renamed content mismatch");
   io.await(fs_dir.remove_file(&new_path, io)).expect("unexpected error");
+});
+test("rename replaces an existing file, also while it is open", {
+  tmp := io.await(TempDir.new(io)).expect("a temporary directory");
+  dir := tmp.path();
+  from := dir.join(Path.new("new.tmp"));
+  to := dir.join(Path.new("target"));
+  io.await(fs_file.write_string(&to, "old contents", io)).expect("write the target");
+  io.await(fs_file.write_string(&from, "new", io)).expect("write the source");
+  io.await(fs_dir.rename(&from, &to, io)).expect("replace the target");
+  assert(io.await(fs_file.read_to_string(&to, io)).expect("read") == `new`, "the new contents, and nothing of the old");
+  assert(!io.await(fs_file.exists(&from, io)), "the source name is gone");
+  // A reader that has the target open keeps what it opened.
+  reader := io.await(fs_file.File.open(&to, .Read, io)).expect("open the target");
+  io.await(fs_file.write_string(&from, "newer", io)).expect("write the source again");
+  io.await(fs_dir.rename(&from, &to, io)).expect("replace an open target");
+  assert(io.await(fs_file.read_to_string(&to, io)).expect("read") == `newer`, "the name has the newer contents");
+  mut(seen) := ArrayList(u8).new();
+  _n := io.await(reader.read_to_end(&mut seen, io)).expect("read the replaced file");
+  assert(String.from_bytes(seen) == `new`, "the open handle has the replaced contents");
+  io.await(reader.close(io)).expect("close");
+  // Its own name is not a loss.
+  io.await(fs_dir.rename(&to, &to, io)).expect("rename to itself");
+  assert(io.await(fs_file.read_to_string(&to, io)).expect("read") == `newer`, "still there");
+  io.await(remove_dir_all(&dir, io)).expect("clean up");
+});
+test("rename replaces a read-only file", {
+  tmp := io.await(TempDir.new(io)).expect("a temporary directory");
+  dir := tmp.path();
+  from := dir.join(Path.new("new.tmp"));
+  to := dir.join(Path.new("target"));
+  io.await(fs_file.write_string(&to, "old", io)).expect("write the target");
+  io.await(fs_file.set_permissions(&to, fs_file.FilePermission.readonly(), io)).expect("make it read-only");
+  io.await(fs_file.write_string(&from, "new", io)).expect("write the source");
+  io.await(fs_dir.rename(&from, &to, io)).expect("replace a read-only target");
+  assert(io.await(fs_file.read_to_string(&to, io)).expect("read") == `new`, "replaced");
+  io.await(remove_dir_all(&dir, io)).expect("clean up");
+});
+test("rename keeps files and directories apart", {
+  tmp := io.await(TempDir.new(io)).expect("a temporary directory");
+  dir := tmp.path();
+  file := dir.join(Path.new("file"));
+  full := dir.join(Path.new("full"));
+  inner := full.join(Path.new("inner"));
+  empty := dir.join(Path.new("empty"));
+  other := dir.join(Path.new("other"));
+  other_inner := other.join(Path.new("mine"));
+  io.await(fs_file.write_string(&file, "f", io)).expect("file");
+  io.await(fs_dir.create_dir(&full, io)).expect("full");
+  io.await(fs_file.write_string(&inner, "i", io)).expect("inner");
+  io.await(fs_dir.create_dir(&empty, io)).expect("empty");
+  io.await(fs_dir.create_dir(&other, io)).expect("other");
+  io.await(fs_file.write_string(&other_inner, "m", io)).expect("mine");
+  assert(match(io.await(fs_dir.rename(&file, &empty, io)), .Err(.IsADirectory) => true, _ => false), "a file does not replace a directory");
+  assert(match(io.await(fs_dir.rename(&other, &file, io)), .Err(.NotADirectory) => true, _ => false), "a directory does not replace a file");
+  refused := io.await(fs_dir.rename(&other, &full, io));
+  assert(match(&refused, .Err(.DirectoryNotEmpty) => true, _ => false), `a full directory is not replaced: ${match(&refused, .Err(e) => e.to_string(), .Ok(_) => `replaced`)}`);
+  assert(io.await(fs_file.exists(&inner, io)) && io.await(fs_file.exists(&other_inner, io)), "both directories keep their files");
+  io.await(fs_dir.rename(&other, &empty, io)).expect("an empty directory is replaced");
+  assert(io.await(fs_file.exists(empty.join(Path.new("mine")), io)), "with the moved directory's files");
+  assert(!io.await(fs_file.exists(&other, io)), "the old name is gone");
+  io.await(remove_dir_all(&dir, io)).expect("clean up");
+});
+test("rename reads a relative new name from the working directory", {
+  // SetFileInformationByHandle is the call behind it on Windows, and a relative
+  // name must not count from the directory of the file that moves.
+  tmp := io.await(TempDir.new(io)).expect("a temporary directory");
+  dir := tmp.path();
+  io.await(fs_dir.create_dir_all(dir.join(Path.new("src")), io)).expect("src");
+  io.await(fs_dir.create_dir_all(dir.join(Path.new("work/sub")), io)).expect("work/sub");
+  before := current_dir().expect("the working directory");
+  set_current_dir(dir.join(Path.new("work"))).expect("enter work");
+  targets := ArrayList(String).from([`plain.txt`, `sub/new.txt`, `sub/../up.txt`, `../beside.txt`]);
+  // Twice: to a name that does not exist, then over the file of the first round.
+  mut(round) := usize(0);
+  while(round < usize(2), round = (round + usize(1)), {
+    for(targets.iter(), target => {
+      text := `${target} ${round}`;
+      io.await(fs_file.write_string("../src/moving", text.as_str(), io)).expect("write the source");
+      io.await(fs_dir.rename("../src/moving", target.as_str(), io)).expect(target.as_str());
+      assert(io.await(fs_file.read_to_string(target.as_str(), io)).expect("read") == text, `${target}: the new contents`);
+      assert(!io.await(fs_file.exists("../src/moving", io)), `${target}: the source name is gone`);
+    });
+  });
+  set_current_dir(&before).expect("go back");
+  assert(io.await(fs_file.exists(dir.join(Path.new("work/sub/new.txt")), io)), "work/sub/new.txt");
+  assert(io.await(fs_file.exists(dir.join(Path.new("work/up.txt")), io)), "work/up.txt");
+  assert(io.await(fs_file.exists(dir.join(Path.new("beside.txt")), io)), "beside.txt");
+  io.await(remove_dir_all(&dir, io)).expect("clean up");
+});
+test("rename to a name that is too long is NameTooLong", {
+  tmp := io.await(TempDir.new(io)).expect("a temporary directory");
+  dir := tmp.path();
+  from := dir.join(Path.new("moving"));
+  mut(name) := String.new();
+  while(name.len() < usize(300), name.push_str("d"));
+  io.await(fs_file.write_string(&from, "kept", io)).expect("write the source");
+  refused := io.await(fs_dir.rename(&from, dir.join(Path.new(name.as_str())), io));
+  assert(match(&refused, .Err(.NameTooLong) => true, _ => false), `NameTooLong: ${match(&refused, .Err(e) => e.to_string(), .Ok(_) => `renamed`)}`);
+  assert(io.await(fs_file.read_to_string(&from, io)).expect("read") == `kept`, "the source is still there");
+  io.await(remove_dir_all(&dir, io)).expect("clean up");
 });
 // ============================================================================
 // hard_link

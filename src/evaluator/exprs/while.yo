@@ -343,6 +343,17 @@ evaluate_loop_clause :: (
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(clause), &clause_info);
   .Ok(())
 });
+/// The loop's condition, body and step are evaluated: judge what its back edge
+/// carries (cluster 4) and close its flow region. A compile-time loop is
+/// unrolled, each iteration evaluated after the previous one, so it has no back
+/// edge to judge.
+_end_loop_borrows :: (
+  fn(depth : usize, region : usize, loop_expr : &AstExpr, head : &ArrayList(AstExpr), body : &AstExpr, ctx : &EvalContext, is_runtime : bool, ensures(r.is_ok() || is_runtime)) -> (r : Result(unit, AnyError))
+)({
+  try(local_borrow_loop_end(depth, loop_expr, head, body, ctx, check : is_runtime));
+  local_borrow_flow_region_end(region);
+  .Ok(())
+});
 /// Evaluate the clauses of a loop's head. They hold at the head of the loop,
 /// so they are evaluated where the condition is, before the body; they emit
 /// no code. A `for` loop's clause is the exception: it may name what the
@@ -744,10 +755,6 @@ evaluate_while :: (
   // the previous iteration's moves. The loop can end without a `break` unless
   // its condition is compile-time `true`.
   is_runtime_loop := effective_condition_value.is_none();
-  // The back edge's loans (cluster 4): a compile-time loop is unrolled, each
-  // iteration evaluated after the previous one.
-  try(local_borrow_loop_end(loop_depth, expr, &loop_head, &body_expr, ctx, check : is_runtime_loop));
-  local_borrow_flow_region_end(loop_region);
   loop_has_normal_exit := !match(condition_value, .Some(cv) => match(cv, Rc(.BoolVal(cb)) => cb, _ => false), .None => false);
   // Require ExprInfo for the body.
   body_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_body));
@@ -795,6 +802,11 @@ evaluate_while :: (
         },
         .None => ()
       );
+    });
+    // The body only continues: the arm below evaluates the step first.
+    only_continues := (has_control_flow(body_info.control_flow(), .Continue) && !(has_control_flow(body_info.control_flow(), .Return) || has_control_flow(body_info.control_flow(), .Break)));
+    if(!only_continues, {
+      try(_end_loop_borrows(loop_depth, loop_region, expr, &loop_head, &body_expr, ctx, is_runtime_loop));
     });
     // --- return ---
     if(has_control_flow(body_info.control_flow(), .Return), {
@@ -871,6 +883,7 @@ evaluate_while :: (
           updated_env_cont = match(step_info_cont_opt, .Some(si) => expr_info_adopt_env(&si), .None => updated_env_cont);
         }
       );
+      try(_end_loop_borrows(loop_depth, loop_region, expr, &loop_head, &body_expr, ctx, is_runtime_loop));
       // If the condition is compile-time known, re-evaluate the loop.
       eff_is_bool_cont := match(
         effective_condition_value,
@@ -947,6 +960,7 @@ evaluate_while :: (
       if(is_runtime_loop, {
         try(check_loop_flow(&loop_ctx, &cond_exit, true, loop_has_normal_exit, &env, expr));
       });
+      try(_end_loop_borrows(loop_depth, loop_region, expr, &loop_head, &body_expr, ctx, is_runtime_loop));
       out_info := new_expr_info(&body_info.env(), t_unit());
       out_info.set_value(Option(EvalValue).None);
       expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
@@ -997,6 +1011,7 @@ evaluate_while :: (
       env = match(step_info_s_opt, .Some(si) => expr_info_adopt_env(&si), .None => env);
     }
   );
+  try(_end_loop_borrows(loop_depth, loop_region, expr, &loop_head, &body_expr, ctx, is_runtime_loop));
   if(is_runtime_loop, {
     try(check_loop_flow(&loop_ctx, &cond_exit, true, loop_has_normal_exit, &env, expr));
   });

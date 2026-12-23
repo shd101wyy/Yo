@@ -181,6 +181,9 @@ There are three kinds of type:
   (`HashMap(K, &V)`, `Deque(&T)`, `Rc(&T)`), and a `&mut` under a cell, is E0909 today; that is open parity work
   (BORROW_CHECKER_COMPLETENESS). Origins are explicit in signatures and type declarations and elided only to
   defaults the checker verifies. There are no region lifetimes. The calculus is REFERENCES_AND_ORIGINS O1–O10.
+- **The value of an assignment holds no loan.** `prev := (h = v)` is the old value of `h`; when its type can hold a
+  borrow, reading it is E0923, since the store has already replaced `h`'s loans. `replace(&mut h, v)` keeps the old
+  value with what it borrows.
 - **The freeze model.** While a `&` reference is live, its places are neither written nor moved; while a `&mut` is live,
   they are not accessed except through it. A conflict with a local borrow is E0911; a reference that would outlive its
   places is E0912 (a local) or E0909 (a returned or stored one); an origin that does not cover what flows into it is

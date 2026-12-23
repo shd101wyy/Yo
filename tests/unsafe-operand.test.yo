@@ -180,3 +180,17 @@ test("a type binder", {
   (v : i32) = _same(unsafe(w._shr(w._p)));
   assert((v + _same(unsafe(w._shr(w._p).*))) == i32(2), "a binder the expected type solves, and a written copy");
 });
+_PAIR :: [1, 2];
+_PAIR_BAD :: [300, 301];
+_second :: (fn(a : Array(u8, 2)) -> u8)(a(usize(1)));
+test("a constant takes its slot's type", {
+  (x : Array(u8, 2)) = unsafe(_PAIR);
+  assert(size_of(type_of(x)) == usize(2), "the binding is two bytes");
+  assert((x(usize(0)) == u8(1)) && (_second(unsafe(_PAIR)) == u8(2)), "a binding and an argument");
+  comptime_expect_error({
+    (y : Array(u8, 2)) = unsafe(_PAIR_BAD);
+  }, "the compile-time value 300 does not fit in u8");
+  comptime_expect_error({
+    y := _second(unsafe(_PAIR_BAD));
+  }, "the compile-time value 300 does not fit in u8");
+});
