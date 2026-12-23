@@ -104,7 +104,7 @@
   prov_synth,
   token_position
 } :: import("../../yir/body.yo");
-{ place_type, step_base } :: import("../../yir/place-type.yo");
+{ place_type, step_base, step_type } :: import("../../yir/place-type.yo");
 { YirKind } :: import("./kinds.yo");
 // ---------------------------------------------------------------------------
 // What a lowering is asked and what it answers
@@ -190,6 +190,12 @@ BodySpec :: struct(
   instance : String,
   fn_ty : TypeValue,
   captures_ty : Option(TypeValue),
+  /// The fields of the capture record that are borrowed captures (`{ &x }`,
+  /// `{ &mut x }`), by index. In `captures_ty` each is a `&T` or a `&mut T`,
+  /// never the raw pointer of the evaluator's own record: a path out of it
+  /// is then a `deref-ref`, which takes a loan, and not a `deref-raw`, which
+  /// takes none (`Lower.declare_captures` refuses the other).
+  borrowed_captures : ArrayList(u32),
   std_path : String
 );
 derive(BodySpec, Clone);
@@ -435,10 +441,28 @@ impl(
   }),
   /// Add the capture record's local of a literal's body: `captures`, of the
   /// record's type, with the body's storage and a value on entry. A
-  /// captured variable is a field of it.
+  /// captured variable is a field of it. `borrowed` lists the fields that
+  /// are borrowed captures: a field among them that is not a reference in
+  /// `ty` is the fault `capture-borrow` (LOAN_FACTS_PASS §4.1: a place
+  /// through a raw pointer takes no loan, so every borrow through such a
+  /// capture would go unchecked).
   declare_captures : (
-    fn(self : &mut Self, ty : &TypeValue, at : &Token, requires(self.scopes.len() > usize(0)), ensures(match(&r, .Ok(l) => (usize(l.*) == old(self.b.body.locals.len())), .Err(_) => true))) -> (r : Result(LocalId, Stop))
+    fn(
+      self : &mut Self,
+      ty : &TypeValue,
+      borrowed : &ArrayList(u32),
+      at : &Token,
+      requires(self.scopes.len() > usize(0)),
+      ensures(match(&r, .Ok(l) => (usize(l.*) == old(self.b.body.locals.len())), .Err(_) => true))
+    ) -> (r : Result(LocalId, Stop))
   )({
+    (mut(i) : usize) = usize(0);
+    while(i < borrowed.len(), i = (i + usize(1)), {
+      is_reference := match(step_type(&self.b.body, ty, Step.Field(i : borrowed(i))), .Ok(field_ty) => (_ref_depth(&field_ty) > usize(0)), .Err(_) => false);
+      if(!is_reference, {
+        return(.Err(Stop.Fault(rule : String.from("capture-borrow"), what : `field ${borrowed(i)} of the capture record is a borrowed capture and its type is not a reference`, at : Rc.clone(at))));
+      });
+    });
     l := self._add(LocalKind.Captures, ty, .None, at);
     try(self.enter_origins(l));
     .Ok(l)
@@ -490,7 +514,7 @@ impl(
       (mut(i) : usize) = self.scopes(s - usize(1)).locals.len();
       while(i > usize(0), i = (i - usize(1)), {
         x := self.scopes(s - usize(1)).locals(i - usize(1));
-        if(match(&self.b.body.locals(usize(x)).name, .Some(n) => (n.* == name.*), .None => false), {
+        if(match(self.b.body.locals(usize(x)).name.clone(), .Some(n) => (n == name.*), .None => false), {
           return(.Some(x));
         });
       });
@@ -498,7 +522,7 @@ impl(
     (mut(k) : usize) = usize(0);
     while(k < self.b.body.signature.params.len(), k = (k + usize(1)), {
       x := self.b.body.signature.params(k);
-      if(match(&self.b.body.locals(usize(x)).name, .Some(n) => (n.* == name.*), .None => false), {
+      if(match(self.b.body.locals(usize(x)).name.clone(), .Some(n) => (n == name.*), .None => false), {
         return(.Some(x));
       });
     });
