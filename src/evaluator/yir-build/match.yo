@@ -714,6 +714,10 @@ _pass :: (
   t.met = usize(0);
   match(scrut, .Some(place) => _names(lx, t, &arm.pattern, place, pass), .None => .Ok(()))
 });
+/// The guard of `arm` that has to run: none when it is known to hold.
+_guard_of :: (fn(lx : &Lower, arm : &Arm, ensures(guard.is_none() || arm.guard.is_some())) -> (guard : Option(AstExpr)))(
+  match(&arm.guard, .Some(g) => if(_known_bool(lx, g) == Option(bool).Some(true), Option(AstExpr).None, Option(AstExpr).Some(Rc.clone(g.*))), .None => Option(AstExpr).None)
+);
 /// The rest of an arm whose tests held, in the innermost open region, an
 /// `arm`: the bindings, the guard, the parts dropped at entry, the body with
 /// its value and the drops of its list, and the jump to the match's end.
@@ -724,7 +728,7 @@ _run_arm :: (
   try(_pass(lx, t, arm, all.scrut, _Pass.Declare));
   try(_pass(lx, t, arm, all.scrut, _Pass.Bind));
   opened := t.opens.len();
-  guard := match(&arm.guard, .Some(g) => if(_known_bool(&lx.*, g) == Option(bool).Some(true), Option(AstExpr).None, Option(AstExpr).Some(Rc.clone(g))), .None => Option(AstExpr).None);
+  guard := _guard_of(&lx.*, arm);
   match(
     &guard,
     .Some(g) => {
@@ -1006,8 +1010,7 @@ lower_match :: (
       .None => {
         (mut(i) : usize) = usize(0);
         while(i < arms.len(), i = (i + usize(1)), {
-          open := match(&arms(i).guard, .Some(g) => (_known_bool(&lx.*, g) != Option(bool).Some(true)), .None => false);
-          is_last := (((i + usize(1)) == arms.len()) && !open);
+          is_last := (((i + usize(1)) == arms.len()) && _guard_of(&lx.*, &arms(i)).is_none());
           try(_try_arm(lx, &arms(i), is_last, all));
         });
       }
