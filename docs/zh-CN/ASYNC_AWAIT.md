@@ -211,7 +211,6 @@ Io :: struct(ctx : ?*void, vtable : *IoVTable);
 ```yo ignore
 io.async(fn)                  // 创建冷 Future（惰性，不会立即启动）
 io.await(future)          // 消耗 Future：若为冷任务则启动，等待完成，返回（移出）结果
-io.state(&future)             // 查询 Future 的当前状态（返回 FutureState）；借用它
 io.spawn(future)          // 消耗冷 Future 并启动但不等待，返回 JoinHandle(T)
 io.spawn(future, alloc : .Some(a)) // 同上，任务块从分配器 `a`（一个 `Allocator`）分配
 handle.await()              // 消耗句柄：在任务启动时所用的 Io 上等待该任务，返回 Option(T)（中止时返回 .None）；阻塞等待，用于 main / 普通 fn
@@ -224,16 +223,15 @@ yield_now()                   // （std/async/waker）创建预完成的 Future�
 
 1. `io.async(fn)` 创建**惰性** Future——函数体在 await 或 spawn 之前不会执行
 2. `io.await(future)` 启动冷 Future 并顺序运行至完成
-3. `io.state(&future)` 返回当前 `FutureState`，不会阻塞或启动 Future
-4. `io.spawn(future)` 消耗冷 Future 并启动但不等待——返回 `JoinHandle(T)` 以便后续 await
-5. `handle.await()` 等待已 spawn 的任务，返回 `Option(T)`——完成时返回 `.Some(result)`，中止时返回 `.None`。等待运行在任务启动时所用的 `Io`（其 `io.spawn` 的接收者）上，因此经装饰器 spawn 的任务通过该装饰器的 `run_until` 等待；已完成或已中止的任务直接读取结果，不调用任何入口。`JoinHandle` 是只可移动的值：`await` 和 `join` 消耗它，`state`、`is_finished`、`abort` 和 `as_ptr` 借用它。挂起点是写在 `io.async` 体里的 `io.await`；任务所调用的函数内部的 `io.await` 会阻塞，而不是挂起
-6. Future 是**只可移动**的值：`io.await` 和 `io.spawn` 消耗它，因此已中止的任务只能通过它的 `JoinHandle` 访问，读出 `.None`
-7. 所有异步代码运行在**同一线程**上——不会创建新线程
-8. `yield_now()` 挂起当前任务，将控制权让给事件循环中其他就绪的任务
-9. Future 只 await **一次**：第二次 `io.await`（或 `io.spawn` 之后再 await）是 E0901。`JoinHandle` 也一样：第二次 `await` 或 `join` 是 E0901。多个任务都需要的结果只 join 一次再共享（`Rc(T)`、channel）
-10. 任务 await 期间被中止的 Future 会把中止传播给该任务（见"已中止的 Future"），而中止任务也会中止它正在 await 的 Future
-11. `io.spawn(future)` 在返回之前会**内联运行任务直到它的第一个挂起点**；spawn 本身不是调用方的挂起点
-12. `io.await` 和 `io.spawn` 的接收者在 Future **冷启动时被复制进 Future**；函数体就运行在这个 `Io` 之下。共享状态通过任务的捕获列表传给任务（`io.async({ st : Rc.clone(st) }(io : Io) => ...)`）
+3. `io.spawn(future)` 消耗冷 Future 并启动但不等待——返回 `JoinHandle(T)` 以便后续 await
+4. `handle.await()` 等待已 spawn 的任务，返回 `Option(T)`——完成时返回 `.Some(result)`，中止时返回 `.None`。等待运行在任务启动时所用的 `Io`（其 `io.spawn` 的接收者）上，因此经装饰器 spawn 的任务通过该装饰器的 `run_until` 等待；已完成或已中止的任务直接读取结果，不调用任何入口。`JoinHandle` 是只可移动的值：`await` 和 `join` 消耗它，`state`、`is_finished`、`abort` 和 `as_ptr` 借用它。挂起点是写在 `io.async` 体里的 `io.await`；任务所调用的函数内部的 `io.await` 会阻塞，而不是挂起
+5. Future 是**只可移动**的值：`io.await` 和 `io.spawn` 消耗它，因此已中止的任务只能通过它的 `JoinHandle` 访问，读出 `.None`
+6. 所有异步代码运行在**同一线程**上——不会创建新线程
+7. `yield_now()` 挂起当前任务，将控制权让给事件循环中其他就绪的任务
+8. Future 只 await **一次**：第二次 `io.await`（或 `io.spawn` 之后再 await）是 E0901。`JoinHandle` 也一样：第二次 `await` 或 `join` 是 E0901。多个任务都需要的结果只 join 一次再共享（`Rc(T)`、channel）
+9. 任务 await 期间被中止的 Future 会把中止传播给该任务（见"已中止的 Future"），而中止任务也会中止它正在 await 的 Future
+10. `io.spawn(future)` 在返回之前会**内联运行任务直到它的第一个挂起点**；spawn 本身不是调用方的挂起点
+11. `io.await` 和 `io.spawn` 的接收者在 Future **冷启动时被复制进 Future**；函数体就运行在这个 `Io` 之下。共享状态通过任务的捕获列表传给任务（`io.async({ st : Rc.clone(st) }(io : Io) => ...)`）
 
 ### 执行模型
 
@@ -386,7 +384,7 @@ export(main);
 ```
 
 `Io` 本身就是一个普通的 struct，两个字（`ctx` 和 `vtable`，见
-“`Io` 是一个值”）。`io.async`、`io.await`、`io.state` 和 `io.spawn` 是它的方法，
+“`Io` 是一个值”）。`io.async`、`io.await` 和 `io.spawn` 是它的方法，
 绑定到编译器自己的操作：
 
 ```yo ignore
@@ -394,7 +392,6 @@ impl(
   Io,
   async : __yo_io_async,   // (action : Impl(FnOnce(io : Io) -> T)) -> Impl(Future(T))
   await : __yo_io_await,   // (fut : Impl(Future(T))) -> T
-  state : __yo_io_state,   // (fut : &Impl(Future(T))) -> FutureState
   spawn : __yo_io_spawn,   // (fut : Impl(Future(T))) -> JoinHandle(T)
   native : __yo_io_native  // () -> Io，需要 pragma(Pragma.AllowUnsafe)
 );
@@ -423,7 +420,7 @@ main :: (fn(io : Io) -> unit)({
 export(main);
 ```
 
-`io.state(&f)` 借用 Future，在它被消耗之前可以调用任意多次。多个任务都需要的结果只计算一次再共享：在一处 await，然后以 `Rc(T)` 共享该值，或通过 channel 发送。
+多个任务都需要的结果只计算一次再共享：在一处 await，然后以 `Rc(T)` 共享该值，或通过 channel 发送。
 
 ### 借用的 Future
 
@@ -563,9 +560,9 @@ join Future 以及其中的句柄，从而让任务脱离（detach）：任务�
 | -1     | 已完成——结果可用                          | `FutureState.Completed` |
 | -2     | 已中止——被取消，无结果                          | `FutureState.Aborted`   |
 
-### 查询 Future 状态
+### 查询任务状态
 
-`io.state(future)` 返回当前 `FutureState`，不会阻塞或启动 Future。适用于轮询或诊断：
+既没有 await 也没有 spawn 的 Future 尚未启动，没有状态可查。spawn 之后由它的 `JoinHandle` 查询：`handle.state()` 返回任务当前的 `FutureState`，不会阻塞。适用于轮询或诊断：
 
 ```yo
 FutureState :: enum(
@@ -589,9 +586,6 @@ main :: (fn(io : Io) -> unit)({
     return(i32(42));
   });
 
-  // 启动前：Cold
-  assert(io.state(&task) == FutureState.Cold, "cold future is Cold");
-
   // spawn 消耗 Future，并把任务运行到它的 `yield_now`；之后由它的句柄读取任务状态。
   h := io.spawn(task);
   assert(h.state() == FutureState.Running, "suspended task is Running");
@@ -607,10 +601,8 @@ export(main);
 
 **要点：**
 
-- `io.state` 是对 Future 内部状态字段的**非阻塞**、**同步**读取
+- `handle.state()` 是对任务内部状态字段的**非阻塞**、**同步**读取；它借用句柄，在 `await` 或 `join` 消耗句柄之前可以调用任意多次
 - 原始状态机值 1..N（中间挂起状态）全部映射为 `FutureState.Running`
-- `io.state` **不会**启动冷 Future——仅做观察
-- 对同一 Future 多次调用 `io.state` 的结果是一致的
 
 ## 状态机变换
 
