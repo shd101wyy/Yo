@@ -1243,25 +1243,32 @@ _reject_explicit_ref_receiver_slot_of :: (
   );
   .Ok(())
 });
-/// The reference the storage named by a method receiver holds, `.None` when it
-/// holds none: a reference binding's own slot (named bare or `(&r)`), a
-/// reference field's, else the receiver's own value (an element `xs(i)`, a
-/// `b.*`, a call's result). A projection call is read at the place it refers
-/// to in some positions, so its declared result says what it returns.
-_receiver_stored_reference :: (
-  fn(receiver : &AstExpr, receiver_type : &TypeValue, env : &Environment, ctx : &EvalContext, ensures(match(&r, .Some(sr) => t_slot_is_borrow(sr), .None => true))) -> (r : Option(TypeValue))
-)({
-  binding_slot := cond(
-    (!ast_expr_is_atom(receiver) || is_reference_deref_site(&ast_expr_token(receiver))) => Option(TypeValue).None,
-    true => match(
+/// The reference held by the storage a receiver names: a reference binding's
+/// own slot (named bare or `(&r)`), a reference field's. `.None` for any other
+/// receiver.
+_stored_reference_of :: (fn(receiver : &AstExpr, env : &Environment, ensures(match(&r, .Some(sr) => t_slot_is_borrow(sr), .None => true))) -> (r : Option(TypeValue)))({
+  stored := cond(
+    is_reference_deref_site(&ast_expr_token(receiver)) => Option(TypeValue).None,
+    ast_expr_is_atom(receiver) => match(
       get_variables_from_env(env, &ast_expr_token(receiver).*.value.*).last().cloned(),
       .Some(sv) => if(variable_is_reference_binding(&sv), Option(TypeValue).Some(variable_slot_type(&sv)), Option(TypeValue).None),
       .None => Option(TypeValue).None
-    )
+    ),
+    true => reference_field_read_type(ast_expr_id(receiver))
   );
+  match(stored, .Some(st) => if(t_slot_is_borrow(&st), Option(TypeValue).Some(st), Option(TypeValue).None), .None => Option(TypeValue).None)
+});
+/// The reference the storage named by a method receiver holds, `.None` when it
+/// holds none: `_stored_reference_of`, else the receiver's own value (an
+/// element `xs(i)`, a `b.*`, a call's result). A projection call is read at the
+/// place it refers to in some positions, so its declared result says what it
+/// returns.
+_receiver_stored_reference :: (
+  fn(receiver : &AstExpr, receiver_type : &TypeValue, env : &Environment, ctx : &EvalContext, ensures(match(&r, .Some(sr) => t_slot_is_borrow(sr), .None => true))) -> (r : Option(TypeValue))
+)({
+  named := _stored_reference_of(receiver, env);
   stored := cond(
-    binding_slot.is_some() => binding_slot,
-    is_reference_field_read(ast_expr_id(receiver)) => reference_field_read_type(ast_expr_id(receiver)),
+    named.is_some() => named,
     t_slot_is_borrow(receiver_type) => Option(TypeValue).Some(Rc.clone(receiver_type)),
     projection_call_mode_of(receiver, ctx).is_some() => match(projection_call_callee_type(receiver, ctx), .Some(cft) => Option(TypeValue).Some(fn_result_slot(&cft)), .None => Option(TypeValue).None),
     true => Option(TypeValue).None
@@ -1669,23 +1676,25 @@ _try_structural_copy_clone :: (
   if(!(str_view || ref_view) && (is_pointer_type(&recv_ty) || copy_structural_parts(&sc_target).is_none()), {
     return(.Ok(Option(AstExpr).None));
   });
-  // The copy of the reference a FIELD holds (`x.v.clone()` with `x.v : F` at
-  // `F = &U`): the receiver was read as the place the field refers to, and the
-  // copy is the reference, which the field reads as where one is expected.
-  if(ref_view && !t_slot_is_borrow(&recv_ty) && is_reference_field_read(ast_expr_id(&recv)), {
-    match(
-      reference_field_read_type(ast_expr_id(&recv)),
-      .Some(held) => {
-        saved_et := replace(&mut ctx.expected_type, Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : held, env : Rc.clone(env.*))));
-        reread := evaluate_expression_raw(&recv, env, ctx);
-        ctx.expected_type = saved_et;
-        _reread := try(reread);
-        ri = match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&recv)), .Some(i) => i, .None => ri);
-        recv_ty = Rc.clone(ri.ty());
-      },
-      .None => ()
-    );
+  // The reference the copy yields, where the receiver was read as the place
+  // it refers to: a field's (`x.v.clone()` with `x.v : F` at `F = &U`), whose
+  // read codegen folds back to the pointer, and a binding's, which reads as
+  // the reference where one is expected.
+  held := if(ref_view && !t_slot_is_borrow(&recv_ty), _stored_reference_of(&recv, env), Option(TypeValue).None);
+  if(held.is_some() && ast_expr_is_atom(&recv), {
+    saved_et := replace(&mut ctx.expected_type, match(&held, .Some(h) => Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : Rc.clone(h), env : Rc.clone(env.*))), .None => Option(ExpectedTypeCtx).None));
+    reread := evaluate_expression_raw(&recv, env, ctx);
+    ctx.expected_type = saved_et;
+    _reread := try(reread);
+    ri = match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&recv)), .Some(i) => i, .None => ri);
   });
+  match(
+    held,
+    .Some(h) => {
+      recv_ty = h;
+    },
+    .None => ()
+  );
   is_copy := (
     ref_view || match(
       get_trait_type_from_env(env, String.from("Copy")),

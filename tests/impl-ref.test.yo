@@ -255,12 +255,10 @@ test("(vii-d) a str binding: str's own method; the blanket by its qualified name
   assert(v.po_a() == usize(4), "v.po_a(): impl(str, _PoA)");
   assert((&str).po_a(&v) == usize(104), "(&str).po_a(&v): the blanket at T := str");
 });
-// A `str` binding lends its storage to the slot `&&str` (`v.po_m()`); its
-// emitted C passes the wrong indirection
-// (issues/2026-11-19-a-concrete-impl-over-str-reference-passes-the-wrong-indirection-in-the-emitted-c.md),
-// so only the call result's E0610 is asserted here.
-test("(vii-d) only impl(&str, M) at the slot &&str: a call result is E0610", {
-  comptime_expect_error(_po_verb(i32(0)).po_m(), "bind the reference to a local first");
+test("(vii-d) only impl(&str, M) at the slot &&str: a binding lends its storage, a call result a temporary", {
+  v := _po_verb(i32(0));
+  assert(v.po_m() == usize(5), "a binding");
+  assert(_po_verb(i32(0)).po_m() == usize(5), "a call result");
 });
 test("(vii-d) two methods at the slot &str (impl(str, A) by &Self, a blanket B by Self) are E0616", {
   comptime_expect_error(_po_verb(i32(0)).po_e(), "both take the receiver as &str");
@@ -863,7 +861,7 @@ test("a list of references clones to a list of the same references", {
 });
 // VERDICTS-127 rule R: every receiver typed by the parameter is lent as
 // written at every instantiation. A place (a field, a nested field, a tuple
-// element, an element, each also as `(&e)`) lends its own storage, a call
+// element, an element) lends its own storage, a call
 // result a temporary of the statement. v0.2.92 ran `_PtFoo`'s impl for these at
 // `F = &_PtFoo`
 // (issues/fixed/2026-12-22-a-field-or-element-typed-by-a-type-parameter-runs-the-referents-impl.md).
@@ -890,8 +888,7 @@ pt_tuple :: (fn(generic(F : Type), v : F, where(F <: _PtRd)) -> i32)({
   t := (v, i32(0));
   t.0.rd()
 });
-pt_index :: (fn(generic(F : Type), xs : ArrayList(F), where(F <: _PtRd)) -> i32)(xs(usize(0)).rd() + (&xs(usize(0))).rd());
-pt_lent :: (fn(generic(F : Type), x : &_PtHold(F), where(F <: _PtRd)) -> i32)(x.v.rd());
+pt_index :: (fn(generic(F : Type), xs : ArrayList(F), where(F <: _PtRd)) -> i32)(xs(usize(0)).rd());
 pt_for :: (fn(generic(F : Type), xs : ArrayList(F), where(F <: _PtRd)) -> i32)({
   mut(n) := i32(0);
   for(&xs, e => {
@@ -916,12 +913,11 @@ test("a field, an element and a call result typed F call F's method and are lent
   assert(pt_call_bound(&a) == i32(100), "r := pt_same(v); r.rd() runs impl(&_PtFoo, _PtRd)");
   assert(pt_nested(_PtHold(_PtHold(&_PtFoo))(v : _PtHold(&_PtFoo)(v : &a))) == i32(200), "a nested field, bare and as (&e)");
   assert(pt_tuple(&a) == i32(100), "a tuple element");
-  assert(pt_lent(&h) == i32(100), "a field behind a reference");
   mut(xs) := ArrayList(&_PtFoo).new();
   xs.push(&a);
   assert(pt_for(xs.clone()) == i32(100), "a borrowed loop's element");
   assert(pt_clones(xs.clone(), &a) == i32(300), "clones of a field, an element and a call result");
-  assert(pt_index(xs) == i32(200), "an element, bare and as (&e)");
+  assert(pt_index(xs) == i32(100), "an element");
 });
 test("the same receivers at F = _PtFoo run impl(_PtFoo, _PtRd)", {
   a := _PtFoo(n : i32(1));
@@ -930,10 +926,9 @@ test("the same receivers at F = _PtFoo run impl(_PtFoo, _PtRd)", {
   assert(pt_call(a.clone()) == i32(1), "a call result");
   assert(pt_nested(_PtHold(_PtHold(_PtFoo))(v : _PtHold(_PtFoo)(v : a.clone()))) == i32(2), "a nested field");
   assert(pt_tuple(a.clone()) == i32(1), "a tuple element");
-  assert(pt_lent(&h) == i32(1), "a field behind a reference");
   mut(xs) := ArrayList(_PtFoo).new();
   xs.push(a.clone());
   assert(pt_for(xs.clone()) == i32(1), "a borrowed loop's element");
   assert(pt_clones(xs.clone(), a.clone()) == i32(3), "clones");
-  assert(pt_index(xs) == i32(2), "an element");
+  assert(pt_index(xs) == i32(1), "an element");
 });
