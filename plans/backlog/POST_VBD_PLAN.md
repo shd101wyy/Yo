@@ -317,9 +317,9 @@ features.
 | v0.2.89 | AFA-9a (the timer node and the park token stop allocating: 0 mallocs per channel round trip, `Mutex.lock` and `timeout`; [`VERDICTS-119`](../verdicts/VERDICTS-119-afa9.md)); C-1 (gated on the coroutine benchmarks), C-3 | — | DOV SF Generation B; DOV SE Generation A (D14, 2026-12-11) |
 | v0.2.90 | AFA-9 Generation A (every backend operation has an in-place entry on every backend); G-4 (slipped from v0.2.89); C-2 (forwarding impl, `Dyn`), C-4 (the C-1/C-3 surface) | A4 if N2 landed (slipped from v0.2.89) | DOV SE Generation B; G3 measured on `check ./src` |
 | v0.2.91 | AFA-9 Generation B (the prelude's operations take `op : *IoOp` and `std/sys` starts every operation in place: 0 mallocs per std I/O call; the four caller-less entries deleted) | — | DOV S6a (report by default) if G3, G5 and G6 hold (v0.2.90 if they hold by then) |
-| v0.2.92 | AFA-9 Generation C (the cell entries deleted): AFA-9 ends | — | PROVED_BY_DEFAULT UA-A (VERDICTS-112: the wrap and pointer-passing rules; `Pragma.AllowUnsafe` ignored) |
-| v0.2.93 | — | — | UA-B (`Pragma.AllowUnsafe` deleted) |
-| v0.2.94 | the 0.3 feature freeze (moved from v0.2.90 by DOV D14 and VERDICTS-112) | — | DOV S6c behind its eval, the last item before v0.3.0, with the docs and pack spec sweep |
+| v0.2.92 | AFA-9 Generation C (the cell entries deleted): AFA-9 ends | — | — |
+| v0.2.93 | — | P-5 | PROVED_BY_DEFAULT UA-A (moved from v0.2.92; VERDICTS-112: the wrap and pointer-passing rules; `Pragma.AllowUnsafe` ignored) |
+| v0.2.94 | the 0.3 feature freeze (moved from v0.2.90 by DOV D14 and VERDICTS-112) | — | UA-B (`Pragma.AllowUnsafe` deleted; it needs a seed that carries UA-A); DOV S6c behind its eval, the last item before v0.3.0, with the docs and pack spec sweep |
 | v0.3.0 | a label release, cut right after S6c: whole-series notes, the rest of the docs pass | | the soundness claim (S) only if the open S1s are closed (not a gate) |
 
 (DOV is [`DEFAULT_ON_VERIFICATION`](DEFAULT_ON_VERIFICATION.md), dropped as a
