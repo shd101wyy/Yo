@@ -284,13 +284,30 @@ _call_in_asm :: (fn(comptime(f) : (fn(x : i64) -> i64), x : i64) -> i64)(
     true => x
   )
 );
+_labs_in_asm :: (fn(x : i64) -> i64)(
+  cond(
+    (arch == Arch.X86_64) => asm(
+      "movq %rsp, %rbx",
+      "leaq -128(%rsp), %rsp",
+      "andq $-16, %rsp",
+      "call {f}",
+      "movq %rbx, %rsp",
+      sym("f", labs),
+      lateout("ret", "rax", i64),
+      inout("arg", "rdi", x),
+      clobber("rbx", "rcx", "rdx", "rsi", "r8", "r9", "r10", "r11", "memory", "cc")
+    ).0,
+    (arch == Arch.Aarch64) => asm("mov x0, {arg}", "bl {f}", "mov {arg}, x0", sym("f", labs), inout("arg", reg, x), clobber_abi("C")),
+    true => x
+  )
+);
 test("sym names a function in the template", {
   cond(
     // The register of a C argument differs on Windows.
     (platform == Platform.Windows) => (),
     ((arch == Arch.X86_64) || (arch == Arch.Aarch64)) => {
       assert(_call_in_asm(_plus_one, runtime(i64(41))) == i64(42), "a Yo function");
-      assert(_call_in_asm(labs, runtime(i64(-41))) == i64(41), "a C function");
+      assert(_labs_in_asm(runtime(i64(-41))) == i64(41), "a C function");
     },
     true => ()
   );
@@ -301,8 +318,9 @@ test("percent signs and braces are literal", {
   cond(
     (arch == Arch.X86_64) => {
       p := asm("leaq 1f(%rip), {o}", "jmp 2f", "1: .asciz \"a{{b|c}}%d{{0}}\"", "2:", const_val("k", i32(1)), out("o", reg, *u8));
-      expected := "a{b|c}%d{0}".as_bytes();
-      for(expected.indices(), i => {
+      text := "a{b|c}%d{0}";
+      expected := text.as_bytes();
+      for(usize(0) .. expected.len(), i => {
         assert(unsafe(p.add(i).*) == expected(i), "the string of the template");
       });
     },
