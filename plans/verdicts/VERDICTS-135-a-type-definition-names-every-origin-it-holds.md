@@ -314,6 +314,11 @@ owner lane deref-store-root. Park the five as pending rows.
 - **P3.** The bare-constructor diagnostic is coded (§3).
 - **P4.** The migration census: every row of the 179 whose verdict changes for a reason other than E0954 is a finding
   and is filed, not re-baselined.
+- **P5, P6** (added 2026-12-23 by the coordinator). Two right programs the declared form refuses today are accepted:
+  a second assignment of a member's `Self` result
+  (`issues/2026-12-23-a-local-bound-to-a-members-self-result-is-typed-over-the-impls-own-origin.md`), and a returned
+  copy of a holder read through a reference
+  (`issues/2026-12-23-a-copy-of-a-holder-read-through-a-reference-cannot-be-returned-under-its-declared-origin.md`).
 
 If P1 or P2 is not fixed by the cut, (c) does not land in part. The choice is then the coordinator's: one more
 release before the freeze, or v0.3.1 under ROADMAP's 0.3.x rule. My recommendation is not to freeze the surface with
