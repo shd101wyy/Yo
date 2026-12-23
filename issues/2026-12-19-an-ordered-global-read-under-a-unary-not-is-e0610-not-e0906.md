@@ -88,3 +88,20 @@ Declare the module-level runtime global above the caller (the ordered statement 
 ## Recommendation
 
 In `_try_expand_call_overload` / `_trial_call_overload_candidates` (`src/evaluator/calls/function.yo`), after all candidates fail, propagate a non-candidate-parameter trial error like E0906 forward reference (and E0401 unbound-name inside a forced callee) by re-raising it instead of E0610: the argument expression's failure to evaluate is the error, not a type mismatch against the `Call` candidates. The existing `_moved_operand_trial_error` pattern is the template — a helper selecting a trial error whose primary diagnostic is outside the candidate signature (`E_FORWARD_REFERENCE`, or code E0401) in user code, and `try(raise_flow_violation(...))` before the E0610 return. Regression tests: the reproducer above (`yo check` names E0906 at the `g` use), plus the no-`!` control unchanged, in a cli-case (the error is in a top-level definition, not inside a test body). This is a diagnostics fix only and does not change evaluation order or accepted programs.
+
+## Any error in the operand is masked (2026-12-23)
+
+The trial swallows every error of the operand, not only E0906. Here `xs.get(i)` is an `Option(&Option(i32))`, so the inner pattern needs an enum and the match is E0609; under `!` it is E0610 at the `!` (v0.2.92):
+
+```yo ignore
+f :: (fn(xs : &ArrayList(Option(i32)), i : usize) -> bool)({
+  return(!match(xs.get(i), .Some(.Some(_)) => true, _ => false));
+});
+```
+
+```text
+error[E0610]: No matching call found with arguments:
+!(match((xs.get)(i), .Some(.Some(_)) => true, _ => false))
+```
+
+Without the `!`: ``error[E0609]: Pattern .Some needs an enum value to match against, but this position has type &Option(i32)``.

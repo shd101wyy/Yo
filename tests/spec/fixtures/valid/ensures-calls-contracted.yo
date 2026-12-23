@@ -1,0 +1,22 @@
+// A clause that is asserted at run time may call a function with a contract
+// (SPEC_AND_PROOF.md §4.2), and nothing is proved from the callee's `ensures`
+// there. `spin` never returns, so its `ensures(r > r)` holds of every run:
+// when `wrong`'s clause was proved from it, the clause's assert was erased and
+// `caller` proved `r == 42` for a program that returns 7
+// (issues/fixed/2026-11-27-an-ensures-clause-calls-a-diverging-function.md).
+// Neither is ever `ok`: both keep their asserts, and a run stops in `spin`.
+
+spin :: (fn(x : i32, ensures(r > r)) -> (r : i32))({
+  mut(i) := x;
+  while(true, invariant(true), {
+    i = i;
+  });
+  i
+});
+
+wrong :: (fn(x : i32, ensures((spin(x) == spin(x)) && (r == i32(42)))) -> (r : i32))(x);
+
+caller :: (fn(x : i32, ensures(r == i32(42))) -> (r : i32))(wrong(x));
+// The fixture sweep's expected outcomes (tests/internal/verifier-fixtures.test.yo).
+// expect-outcome: 16 runtime-checked
+// expect-outcome: 18 runtime-checked

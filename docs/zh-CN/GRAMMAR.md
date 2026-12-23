@@ -3,6 +3,12 @@
 本文档描述了 Yo 编程语言在词法分析器和解析器（`src/lexer.yo`、`src/token.yo`、
 `src/parser.yo`）中实现的语法规则。
 
+## 源代码文本
+
+源文件是 UTF-8 编码，一行以 LF 或 CR LF 结尾。每个 CR LF 首先被读作一个 LF，因此
+无论文件以哪种行尾保存或检出，含义都相同；`yo fmt` 写出 LF。后面没有换行符的回车符
+无论出现在哪里都是错误（E0013）。文件开头的字节顺序标记会被跳过。
+
 ## 核心语法
 
 ```abnf
@@ -220,8 +226,7 @@ FieldList ::=                                         ;; 仅绑定位置
 Field ::= Identifier | Identifier ':' Expression | '&' Identifier | '&mut' Identifier
 Binder ::= Identifier | 'mut' '(' Identifier ')' | Identifier ':' Pattern | '&' Identifier | '&mut' Identifier | '...'
 
-;; `.{}` 是空记录，即零字段结构体的“值”；`{}` 和 `()` 是 unit
-;; （issues/fixed/2026-10-18-an-empty-struct-literal-is-accepted-where-unit-is-expected.md）。
+;; `.{}` 是空记录，即零字段结构体的“值”；`{}` 和 `()` 是 unit。
 
 ;; 点表达式
 ;; 前导点用于枚举变体或标签联合
@@ -277,7 +282,7 @@ ParameterType ::=
 
 ```yo
 swap :: (fn(a : &mut i32, b : &mut i32) -> unit)({ ... });
-consume :: (fn(victim : Holder) -> unit)({ ... });
+take :: (fn(victim : Holder) -> unit)({ ... });
 ```
 
 局部借用把一个名字绑定到某个位置，重指向则把已有的借用移到另一个位置：
@@ -292,8 +297,8 @@ LocalBorrow ::=
 RePoint ::= Identifier '=' BorrowPlace                     ;; cur = &mut n.next;
 ```
 
-由右侧的符号决定：`cur = &mut place` 重指向 `cur`，而不带符号的 `cur = v`
-会通过借用把 `v` 写入被借出的位置。
+`cur = &mut place` 重指向 `cur`，`cur.* = v` 则通过借用把 `v` 写入被借出的位置。
+右侧是值的 `cur = v` 是 E0926。
 
 闭包的捕获列表和借用形式的 `for` 使用同样的符号：
 
@@ -345,8 +350,8 @@ BorrowArgument ::=
 ## 注释与空白
 
 ```abnf
-;; 空白 — 恰好这四种（rune.is_whitespace 只覆盖 ASCII）
-Whitespace ::= ' ' | '\t' | '\n' | '\r'
+;; 空白 — 恰好这三种；'\n' 代表文件中的每个 LF 或 CR LF（见“源代码文本”）
+Whitespace ::= ' ' | '\t' | '\n'
 
 ;; 注释 — `///` 和 `/**`（以及 `//!` / `/*!`）形式是文档注释，
 ;; 由 `yo doc` 提取。

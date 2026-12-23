@@ -201,14 +201,15 @@ export(main);
 ## References and the borrow checker
 
 - **Parameters**: `x : T` by value (copy or move), `x : &T` read-only,
-  `x : &mut T` exclusive. The call site repeats the sigil, `f(&x)`,
+  `x : &mut T` exclusive. The call repeats the sigil, `f(&x)`,
   `f(&mut x)` (a mismatch is E0914); receivers, temporaries and a reference
   passed whole take none. `&p` on a `&T` place (`h.r`, `s : &str`) is `&&T`.
 - **`.*` names the referent**: `r.*` reads, `r.* = v` writes. Operators do not
   look through references (`n + 1` with `n : &i32` is E0926); fields, methods
   and indexing do (`r.x`, `r.len()`, `r(i)`; `r.clone()` is a `T`).
+  In a tuple or `Box.new`, copy `f -> &T` as `f(&x).*`.
 - **Local borrows**: `y := &place`, `y := &mut place`. A borrow is live until
-  its last use and freezes its place meanwhile: no write or move under `&`,
+  its last use and freezes its place: no write or move under `&`,
   no access except through it under `&mut` (E0911). `&T` is `Copy`; a
   `&mut T` moves (`a := m`, then a use of `m` is E0901), and `a := &mut m.*`
   reborrows.
@@ -217,7 +218,7 @@ export(main);
   lends with a `&mut` (`f(&mut s, &s)`, or `f(x, g(x))` if both lend `&mut`)
   are E0910.
 - A function may return `&T`/`&mut T` rooted at a reference parameter (the
-  argument stays frozen while the result lives); a reference to a local cannot
+  argument is frozen while the result lives); a reference to a local cannot
   escape (E0912).
 - **Origins** are Yo's lifetimes, usually elided: `-> &(i32, s)` borrows
   only from parameter `s`; `generic(p : Origin)` declares one, and a struct
@@ -345,7 +346,7 @@ export(main);
 - `"..."` is a reference to static UTF-8 bytes, `&(str, static)`: a
   parameter takes `s : &str`; a function, field or element that keeps a
   literal is typed `&(str, static)` (bare `str` there is E0619). A
-  backtick literal is an owned `String` with `${expr}` interpolation (`Display`);
+  backtick literal is an owned `String` (line ends LF) with `${expr}` interpolation (`Display`);
   `${x:>8}`, `${f:.2}`: Rust format specs (E0931); `${x:?}`: `Debug`.
   `String` is a value (`mut(s)` to mutate, `.clone()` to copy); indices
   are bytes. `as_str()`, `&s.*`, `&s(a..b)` lend a `&str` (never

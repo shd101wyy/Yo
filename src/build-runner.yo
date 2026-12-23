@@ -406,7 +406,7 @@ resolve_build_import_roots :: (
     lock_present := file_exists_sync(abs_under(manifest.dir.clone(), String.from(LOCK_FILENAME)));
     needs_resolve := ((manifest.dependencies.len() > usize(0)) || lock_present);
     if(needs_resolve, {
-      options := ResolveOptions(mode : ResolveMode.Install, locked : locked, offline : offline, verbose : verbose, quiet : true, repair_store : false, rewrite_v2_lock : false);
+      options := ResolveOptions(mode : ResolveMode.Install, locked : locked, offline : offline, verbose : verbose, quiet : true, repair_store : false);
       _ := try(e.await(resolve_and_fetch(&manifest, options, e)));
     });
     final_roots := try(_manifest_roots(&manifest));
@@ -2457,6 +2457,14 @@ run_test_suite :: (
       cmd = cmd.arg("--parallel");
       cmd = cmd.arg(suite.parallel.to_string().as_str());
     });
+    match(
+      suite.timeout,
+      .Some(limit_s) => {
+        cmd = cmd.arg("--timeout");
+        cmd = cmd.arg(limit_s.to_string().as_str());
+      },
+      .None => ()
+    );
     if(ctx.*.verbose, {
       cmd = cmd.arg("--verbose");
     });

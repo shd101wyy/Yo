@@ -109,7 +109,7 @@ add_one
 
 **实现**（`textDocument/implementation`）列出光标下的类型或 trait 在本文件中的
 `impl(...)` 块：trait 名给出文件中它的每个 impl，类型名给出它的固有 impl 和 trait
-impl（目前与引用、重命名一样限于同一文件）。
+impl（与引用、重命名一样只查找本文件）。
 
 ### 5. 文档符号
 
@@ -240,7 +240,7 @@ std 导入行、在 `}` 前插入 `;`；见 `ERROR_DIAGNOSTICS.md`）。该操�
 stdin 向 `yo lsp` 输入带帧的 JSON-RPC，并把带帧的回复与记录的 golden 比较
 （`scripts/cli-diff-test.sh`）—— 同时断言**原始**流的帧严格是
 `Content-Length: N` + 精确 `CRLF CRLF` + N 字节正文（每个用例 `opts` 里的
-`framing=strict`），正是曾让所有 Windows 客户端失效的那一类问题。
+`framing=strict`）；严格的客户端会拒绝其他任何换行形式。
 `scripts/lsp-strict-handshake.py` 对任意 `yo` 二进制驱动同样的严格会话，并在发布
 工作流的 Windows bundle 冒烟环节运行。纯函数辅助（URI 转换、位置编码）和分析状态
 保证由 `tests/internal/lsp-protocol.test.yo` 覆盖；模块失效由

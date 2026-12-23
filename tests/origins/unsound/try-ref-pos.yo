@@ -1,0 +1,35 @@
+// expect: accept
+// The controls: every use of what `try` yields comes before the list grows, and an `&mut` is written through.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+first :: (fn(xs : &ArrayList(String)) -> Result(&String, i32))(match(xs.get(usize(0)), .Some(s) => .Ok(s), .None => .Err(i32(1))));
+same :: (fn(s : &String) -> &String)(s);
+run :: (fn() -> Option(unit))({
+  mut(xs) := ArrayList(String).new();
+  xs.push(String.from("hello, a heap string long enough"));
+  r := try(xs.get(usize(0)));
+  println(r);
+  (t : &String) = try(xs.get(usize(0)));
+  println(t);
+  println(try(xs.get(usize(0))).as_str());
+  println(same(try(xs.get(usize(0)))));
+  for(usize(0) .. usize(100), _i => {
+    xs.push(String.from("another heap string, long enough"));
+  });
+  m := try(xs.get_mut(usize(1)));
+  m.push_str(" and more");
+  try(xs.get_mut(usize(0))).push_str("!");
+  for(usize(0) .. usize(100), _i => {
+    xs.push(String.from("another heap string, long enough"));
+  });
+  println(try(xs.get(usize(1))));
+  match(second(&xs), .Ok(n) => println(&n), .Err(_) => ());
+  .Some(())
+});
+second :: (fn(xs : &ArrayList(String)) -> Result(usize, i32))({
+  r := try(first(xs));
+  .Ok(r.len())
+});
+main :: (fn() -> unit)(match(run(), .Some(_) => (), .None => println("failed")));
+export(main);

@@ -25,7 +25,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { replace } :: import("std/mem");
 { RefCell } :: import("std/sync/refcell");
-{ ensure_cache_layout, is_v2_integrity, same_remote } :: import("./cache.yo");
+{ ensure_cache_layout, same_remote } :: import("./cache.yo");
 { join_all } :: import("std/async");
 {
   fetch_package,
@@ -925,11 +925,7 @@ ResolveOptions :: struct(
   quiet : bool,
   /// Re-fetch a stored tree that no longer hashes to its name (`yo install`)
   /// instead of failing with E1504 (`yo build`) — `fetch_package`'s `repair`.
-  repair_store : bool,
-  /// Re-hash a v2 lock's trees with the yo1 hash, so the lock is written as
-  /// v3 (`yo install`, `yo update`); `yo build` and `--locked` keep verifying
-  /// the v2 hashes instead and leave the file alone.
-  rewrite_v2_lock : bool
+  repair_store : bool
 );
 derive(ResolveOptions, Clone);
 /// One package of the graph while it is being resolved: an element of
@@ -1372,10 +1368,7 @@ _resolve_package :: (
     // second `ls-remote` for it.
     tag_commit := if(from_lock, Option(String).None, commit_of_tag(&tags_text, &ref_text));
     locked_commit := if(from_lock, Option(String).Some(old_commit.clone()), tag_commit);
-    // A v2 hash is recomputed as yo1 at the locked commit when the lock is
-    // being rewritten; otherwise the tree is checked against it.
-    rehash_v2 := (is_v2_integrity(&old_integrity) && state.*.options.rewrite_v2_lock && !state.*.options.locked);
-    expected_integrity := if(from_lock && !rehash_v2, Option(String).Some(old_integrity.clone()), Option(String).None);
+    expected_integrity := if(from_lock, Option(String).Some(old_integrity.clone()), Option(String).None);
     fetched := try(
       e.await(
         fetch_package(
@@ -1599,7 +1592,9 @@ resolve_and_fetch :: (
         )
       );
     });
-    write_lock := (!unchanged || read.absent);
+    // An unusable lock reads as empty, which equals the new lock of a project
+    // without dependencies: it is written all the same.
+    write_lock := (!unchanged || read.absent || read.problem.is_some());
     if(write_lock, {
       try(e.await(save_lock_file(Path.new(root_dir.as_str()), &new_lock, e)));
     });

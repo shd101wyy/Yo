@@ -2,6 +2,10 @@
 
 > **Trued 2026-11-07 (plans audit after VBD):** Status: ACTIVE design of decision 43 (2026-11-07): O1–O10 are authoritative. Landed: N0, N1 (#1641–#1806), N2a/N2b/N2b-r, N2g-0, N3-0, N3-1. Remaining inside VBD: G1 (v0.2.76) and G2 (v0.2.77, landed except the blanket `&T` impls, v0.2.78 per VERDICTS-49), G3 (v0.2.78). **Re-placed 2026-11-13 (VERDICTS-58 decision 9; schedule §5g):** N2c–N2f never landed in v0.2.77 (the container/cell wall, E0909, stands), and N2c–N2f, P4 and P5 are now post-VBD, the first items of `POST_VBD_PLAN.md`'s lane A (v0.2.80–v0.2.81): the audit recommends no new accepted surface before its clusters close, each such surface multiplies their positions, and v0.2.79's evaluator is reserved for the three-tree retype. They are walls, not gaps in the claim. Enforcement completeness and Rust parity live in BORROW_CHECKER_COMPLETENESS.md. Examples spelled `View(T, p)` read as decision 49's `&([T], p)`, and `Dyn` as a cell reads as `Box(Dyn(T, p))`. Move to plans/reference/ once G3 lands.
 
+**New accepted surface waits (2026-12-22, VERDICTS-130):** nothing widens what origins accept until step B3 of
+VERDICTS-130 runs: a loan-facts pass, nightly beside the checker, as its second opinion. The rest of N2 (N2c–N2f) waits for
+it, with P1b-2, P4 to P7 and the rest of P2 of `BORROW_CHECKER_COMPLETENESS.md`, and Origin projection (GitHub #2404).
+
 **Status: BACKLOG — the design of VALUES_BY_DEFAULT decision 43, amended
 2026-10-19 by the maintainer: references become FIRST-CLASS types
 parameterized by origins.** (U0 of the v0.2.91 N2 work landed 2026-12-18:
