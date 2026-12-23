@@ -183,7 +183,8 @@ test("a type binder", {
 _PAIR :: [1, 2];
 _PAIR_BAD :: [300, 301];
 _second :: (fn(a : Array(u8, 2)) -> u8)(a(usize(1)));
-test("a constant takes its slot's type", {
+// A wrap in a generic body is not judged (E1002), so these wraps can hold a constant alone.
+_constants_at_slots :: (fn(generic(T : Type), v : T) -> T)({
   (x : Array(u8, 2)) = unsafe(_PAIR);
   assert(size_of(type_of(x)) == usize(2), "the binding is two bytes");
   assert((x(usize(0)) == u8(1)) && (_second(unsafe(_PAIR)) == u8(2)), "a binding and an argument");
@@ -193,4 +194,8 @@ test("a constant takes its slot's type", {
   comptime_expect_error({
     y := _second(unsafe(_PAIR_BAD));
   }, "the compile-time value 300 does not fit in u8");
+  v
+});
+test("a constant takes its slot's type", {
+  assert(_constants_at_slots(i32(1)) == i32(1), "in a generic body");
 });
