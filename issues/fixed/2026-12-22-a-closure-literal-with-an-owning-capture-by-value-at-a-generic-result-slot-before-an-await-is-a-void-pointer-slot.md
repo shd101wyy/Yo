@@ -1,5 +1,7 @@
 # A closure literal that owns a capture, passed by value to a callee generic in the result, before an `await` in a later operand, gets a `void *` task slot
 
+**Fixed** 2026-12-23 (v0.2.93).
+
 **Severity:** S2 — a program `yo check` accepts does not compile: the C compiler rejects the task's slot.
 
 Found 2026-12-22 by lane `v92-reflend-spill`, on v0.2.91.
@@ -38,6 +40,12 @@ A callee whose slot spells the result (`f : Impl(Fn(x : i32) -> usize)`) is righ
 
 ## Cause
 
-The literal's owning temp has a slot in the task struct, which `emit_async_block_struct_definition` (`src/codegen/exprs/async.yo`) types from the captured variable's type. That type is the abstract `Impl(Fn(x : i32) -> R)` of the callee's slot, spelled `void*`, not the capture struct the temp's C local is declared with. `attach_temp_variable_to_expr` (`src/evaluator/utils.yo`) picks the capture struct when the literal is evaluated; where the abstract type replaces it was not traced.
+`_capture_argument_temp` (`src/evaluator/shared/suspension-analysis.yo`) captures the temp an argument's value is held in when a later argument suspends, and passes the argument's recorded type as the slot's. For a closure literal at a slot generic in its result that type stays the abstract `Impl(Fn(x : i32) -> R)`, spelled `void*`, while the temp itself is declared with the capture struct (`attach_temp_variable_to_expr`, `src/evaluator/utils.yo`).
 
-The other slots of the same kind, `sm->__yo_seq_<id>`, are typed by the capture struct (`operand_hold_type`).
+## Fix
+
+The slot takes the capture struct where the temp does: a literal whose capture struct has a drop.
+
+## Tests
+
+`tests/ref-of-ref.test.yo`, "a closure literal by value, before an await in a later operand": two rows, the result inferred and with a drop of its own.
