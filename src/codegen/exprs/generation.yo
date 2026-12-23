@@ -1312,14 +1312,15 @@ _generate_expr :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
         true => _sm_arg_temp_read(expr, code, indent, context)
       )
     },
-    // A bare `return` outside a state machine is the unit return
-    // `return()` is: it releases the live locals, the owned parameters and
-    // an FnOnce closure's unmoved captures before it leaves. generate_atom
-    // emitted the bare C `return` with no drops
-    // (issues/fixed/2026-10-30-an-io-async-closure-that-returns-early-leaks-its-captures.md).
-    // In a state machine the atom keeps its own completion path (atom.yo).
+    // A bare `return` is the unit return `return()` is, in a function, a
+    // state machine and a fused block alike: it releases the live locals, the
+    // owned parameters and an FnOnce closure's unmoved captures before it
+    // leaves. generate_atom emitted the bare C `return` with no drops, and in
+    // a task only the drops of frame slots
+    // (issues/fixed/2026-10-30-an-io-async-closure-that-returns-early-leaks-its-captures.md,
+    // issues/fixed/2026-12-23-a-bare-return-in-a-task-drops-no-option-local-that-has-no-frame-slot.md).
     Rc(.Atom(_, atok)) => if(
-      (atok.*.*.value.* == BK_RETURN) && context.in_async_state_machine.is_none(),
+      atok.*.*.value.* == BK_RETURN,
       generate_return(expr, indent.clone(), context),
       generate_atom(expr, context, indent)
     )
