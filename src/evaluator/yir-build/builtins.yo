@@ -69,7 +69,7 @@
 { are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { type_is_sized, type_needs_drop, type_reaches_user_drop, type_requires_explicit_copy } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ get_current_target, is_target_windows, pointer_size_for_arch } :: import("../../target.yo");
+{ Arch, get_current_target, is_target_linux, is_target_windows, pointer_size_for_arch } :: import("../../target.yo");
 {
   LocalId,
   PlaceId,
@@ -135,7 +135,8 @@ _int_of :: (fn(ty : &TypeValue, ensures(match(int, .Some(i) => (i.bits >= u32(8)
     is_integer_type(&base) => .Some(_Int(bits : word, signed : is_signed_int_type(&base))),
     true => match(
       &base,
-      Rc(.CChar) => .Some(_Int(bits : u32(8), signed : true)),
+      // C leaves the sign of `char` to the target: Linux on ARM has none.
+      Rc(.CChar) => .Some(_Int(bits : u32(8), signed : !(is_target_linux(&target) && ((target.arch == Arch.Aarch64) || (target.arch == Arch.Arm))))),
       Rc(.CShort) => .Some(_Int(bits : u32(16), signed : true)),
       Rc(.CUShort) => .Some(_Int(bits : u32(16), signed : false)),
       Rc(.CInt) => .Some(_Int(bits : u32(32), signed : true)),
@@ -547,13 +548,23 @@ _apply_operator :: (
 });
 /// An operator over a fat reference or pointer: `data-ptr`, `size-of-val`,
 /// `align-of-val`. Of a sized pointee the last two are the constant of its
-/// type.
+/// type; their operand is the reference or pointer itself, never the value.
 _apply_measure :: (
   fn(lx : &mut Lower, node : &AstExpr, op : PrimOp, operands : &ArrayList(Operand), want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
 )({
   given := try(_nth(lx, node, operands, usize(0)));
   held := try(_place_of(lx, node, given));
-  target := try(_through_all(lx, node, held));
+  // The size asked for is the pointee's, which may be a reference or a
+  // pointer itself: one step, where the data pointer's operand leads to the
+  // one slice or `str` behind it.
+  target := if(op == PrimOp.DataPtr, try(_through_all(lx, node, held)), {
+    held_ty := try(_place_ty(lx, held, node));
+    match(
+      _reference_view(&held_ty),
+      .Some(view) => lx.b.project(held, Step.DerefRef(is_mut : view.is_mut)),
+      .None => if(_pointer_view(&held_ty).is_some(), lx.b.project(held, Step.DerefRaw), return(.Err(lx.fault("arity", `the measured operand is neither a reference nor a pointer`, node))))
+    )
+  });
   pointee := try(_place_ty(lx, target, node));
   ty := try(lx.type_of(node));
   if((op != PrimOp.DataPtr) && type_is_sized(&pointee), {
