@@ -171,9 +171,9 @@ trap :: (fn() -> i32)(asm("ud2", asm_options(noreturn)));
 ```yo
 extern("Yo", my_answer : (fn() -> i32));
 
-main :: (fn() -> unit)({
+answer :: (fn() -> i32)({
   global_asm(".globl my_answer\nmy_answer:\n  movl $42, %eax\n  ret");
-  println(&unsafe(my_answer()));
+  unsafe(my_answer())
 });
 ```
 

@@ -659,7 +659,7 @@ main :: (fn() -> unit)({
   match(
     map.insert(i32(1), i32(100)),
     .None => println("a new key"),
-    .Some(old) => println(`replaced ${old}`)
+    .Some(prev) => println(`replaced ${prev}`)
   );
 
   // Read a value
