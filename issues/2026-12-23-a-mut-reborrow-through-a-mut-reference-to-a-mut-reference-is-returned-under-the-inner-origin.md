@@ -2,7 +2,7 @@
 
 **Severity:** S1: a safe program reads freed memory. `yo check` accepts it.
 
-- Filed: 2026-12-23, found while probing the copy case of `issues/2026-12-23-a-copy-of-a-holder-read-through-a-reference-cannot-be-returned-under-its-declared-origin.md`.
+- Filed: 2026-12-23, found while probing the copy case of `issues/fixed/2026-12-23-a-copy-of-a-holder-read-through-a-reference-cannot-be-returned-under-its-declared-origin.md`.
 - Status: open. On a build named utr-1 (develop `6bf88a0432` or later). Older releases were not tried.
 
 ## Reproducer
