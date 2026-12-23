@@ -12,7 +12,7 @@
 { t_unit, t_bool, t_i32, t_i64, t_usize, t_type, t_ptr, t_array, t_some_t, t_dyn_simple, t_trait_simple, t_fn_trait_simple, t_future_trait_simple } :: import("../../src/types/creators.yo");
 { CaptureBorrow, register_capture_borrows } :: import("../../src/types/utils.yo");
 { Token, placeholder_token } :: import("../../src/token.yo");
-{ Body, BodyBuilder, BodyKey, BodyKind, LocalKind, LocalId, OriginKind, PlaceId, Step, OwnKind, Operand, OperandList, AggregateKind, CastKind, Rvalue, Callee, ClosureTrait, RuntimeFn, Stmt, SuspendKind, Provenance } :: import("../../src/yir/body.yo");
+{ BodyBuilder, TypeArg, BodyKey, BodyKind, LocalKind, LocalId, OriginKind, PlaceId, Step, OwnKind, Operand, OperandList, AggregateKind, CastKind, Rvalue, Callee, ClosureTrait, RuntimeFn, Stmt, SuspendKind, Provenance } :: import("../../src/yir/body.yo");
 { OriginParamsFn } :: import("../../src/evaluator/loans/relate.yo");
 { facts_text } :: import("../../src/evaluator/loans/facts.yo");
 { derive_facts, derive_error_text } :: import("../../src/evaluator/loans/derive.yo");
@@ -167,9 +167,15 @@ _call :: (fn(b : &mut BodyBuilder, into : LocalId, callee : Callee, args : &Arra
   ops := _ops(b, args);
   _s := b.assign(d, Rvalue.Call(callee : callee, args : ops), _why());
 });
-_direct :: (fn(b : &mut BodyBuilder, def_sig : &TypeValue, types : ArrayList(TypeValue)) -> Callee)(
-  Callee.Direct(f : b.add_fn(String.from("f"), String.from("f"), def_sig, def_sig, &types, .None))
-);
+/// A callee whose binders are all named `T` or `U`, in this order.
+_direct :: (fn(b : &mut BodyBuilder, def_sig : &TypeValue, types : ArrayList(TypeValue)) -> Callee)({
+  mut(args) := ArrayList(TypeArg).new();
+  (mut(i) : usize) = usize(0);
+  while(i < types.len(), i = (i + usize(1)), {
+    args.push(TypeArg(name : if(i == usize(0), String.from("T"), String.from("U")), ty : Rc.clone(types(i))));
+  });
+  Callee.Direct(f : b.add_fn(String.from("f"), String.from("f"), def_sig, def_sig, &args, .None))
+});
 _moved :: (fn(b : &BodyBuilder, l : LocalId) -> Operand)(Operand.Move(b.place_of(l)));
 _no_params :: (fn() -> Option(OriginParamsFn))(Option(OriginParamsFn).None);
 _facts_of :: (fn(b : BodyBuilder) -> String)({
@@ -526,7 +532,7 @@ test("§4.6 a signature the body does not complete is an error", {
   u := _local(&mut b, &t_unit());
   f := _direct(&mut b, &sig, _none());
   _call(&mut b, u, f, &_l1(x));
-  _same(_facts_of(b), "s0: 0 type arguments for 1 type parameters", "no type for T");
+  _same(_facts_of(b), "s0: the callee has no type for its type parameter T", "no type for T");
   mut(b2) := _new(&t_unit());
   x2 := _local(&mut b2, &t_i32());
   u2 := _local(&mut b2, &t_unit());

@@ -393,37 +393,59 @@ type printer the diagnostics use, a token as `file:row:col`. Two runs give the s
 test. For `pick` of `LOAN_FACTS_PASS.md` §5.7:
 
 ```text
-body pick  kind=fn  closed  phase=built
-  named 'xs 'ret   known 'xs <= 'ret
-  _0 result          : &mut i32
-  _1 param  xs       : &mut ArrayList(i32)      t.yo:1:15
-  _2 param  c        : bool                     t.yo:1:44
-  _3 named  r        : &mut i32                 t.yo:2:3
-  _4 temp            : &mut ArrayList(i32)      t.yo:2:8
-  _5 temp            : &mut ArrayList(i32)      t.yo:6:3
-  _6 temp            : &mut ArrayList(i32)      t.yo:7:3
+body pick  kind=fn  closed  complete  phase=built
+  key t.yo:1:1
+  params _1 _2  result _0
+  named 'xs(param) 'ret(result)
+  known 'xs <= 'ret
+  _0 result    : &mut i32             r0  t.yo:1:52
+      position 0 = 'ret
+  _1 param  xs : &mut ArrayList(i32)  r0  t.yo:1:13
+      position 0 = 'xs
+  _2 param  c  : bool                 r0  t.yo:1:39
+  _3 named  r  : &mut i32             r0  t.yo:2:3
+  _4 temp      : &mut ArrayList(i32)  r0  t.yo:2:8
+  _5 temp      : &mut ArrayList(i32)  r0  t.yo:6:3
+  _6 temp      : &mut ArrayList(i32)  r0  t.yo:7:3
   r0 body s0..s14
-    s0   _4 = ref(&mut, _1.*mut) two-phase s1                         t.yo:2:8
-    s1   _3 = call first_mut(move _4)                                 t.yo:2:8
-    s2   storage_dead _4                                              t.yo:2:8
-    s3   branch copy _2 -> s4 | s7                                    t.yo:3:3
+    s0   _4 = ref(&mut, _1.*mut) two-phase s1                 t.yo:2:8
+    s1   _3 = call first_mut(move _4)                         t.yo:2:8
+    s2   storage_dead _4                                      t.yo:2:8
+    s3   branch copy _2 -> s4 | s7                            t.yo:3:3
     r1 arm s4..s6
-      s4   _0 = use(move _3)                                          t.yo:4:5
-      s5   storage_dead _3                              [drop-exit]   t.yo:4:5
-      s6   return                                                     t.yo:4:5
-    s7   _5 = ref(&mut, _1.*mut) two-phase s8                         t.yo:6:3
-    s8   call push(move _5, const i32 0)                              t.yo:6:3
-    s9   storage_dead _5                                              t.yo:6:3
-    s10  _6 = ref(&mut, _1.*mut) two-phase s11                        t.yo:7:3
-    s11  _0 = call last_mut(move _6)                                  t.yo:7:3
-    s12  storage_dead _6                                              t.yo:7:3
-    s13  storage_dead _3                               [drop-scope]   t.yo:8:1
-    s14  return                                                       t.yo:8:1
+      s4   _0 = use(move _3)                                  t.yo:4:5
+      s5   storage_dead _3                      [drop-exit]   t.yo:4:5
+      s6   return                                             t.yo:4:5
+    s7   _5 = ref(&mut, _1.*mut) two-phase s8                 t.yo:6:3
+    s8   call push(move _5, const i32 0)                      t.yo:6:3
+    s9   storage_dead _5                                      t.yo:6:3
+    s10  _6 = ref(&mut, _1.*mut) two-phase s11                t.yo:7:3
+    s11  _0 = call last_mut(move _6)                          t.yo:7:3
+    s12  storage_dead _6                                      t.yo:7:3
+    s13  storage_dead _3                        [drop-scope]  t.yo:8:1
+    s14  return                                               t.yo:8:1
 ```
 
-The statements are written by hand from the design, as an example of the format: no builder exists to print them.
+This text is `tests/lir/dump/pick.lir`. No builder exists yet to lower `pick`:
+`tests/internal/lir-dump.test.yo` builds the body through the constructors, compares its dump with that file
+byte for byte, and dumps it twice.
 
-A path prints as `.f0` (a field), `.v1.0` (a payload), `[_7]`, `.*` and `.*mut` (`deref-ref`), `.*own`, `.*raw`.
+The layout, top to bottom (`src/lir/dump.yo`):
+
+- the header: the name, the kind, `closed` or `open`, `complete` or `incomplete`, the phase;
+- `key`: the position of the body's root node, then `instance <text>` for an instance. The node's id is per
+  process and is not printed;
+- `params`, `result` and `captures`: the signature's locals;
+- `named`: the signature's origins, each with its kind; `known`: what the signature grants between them;
+  `rejected <code> <position>` for each rejection the evaluator recorded;
+- one line a local: its id, kind, name, type, the region that owns its storage and where it is declared, then
+  one row for each reference position of its type that the signature names (`position 0 = 'xs`) or bounds
+  (`position 0 bound <places>`);
+- the regions, nested: `r1 arm s4..s6` is the range of its statements, both ends included (`(empty)` for none),
+  and under it one line a statement: its id, its text, its reason in brackets when it has one, its position.
+
+A path prints as `.f0` (a field), `.v1.0` (a payload), `[_7]`, `.*` and `.*mut` (`deref-ref`), `.*box`, `.*rc` and
+`.*arc` (`deref-own`), `.*raw`. A target no statement answers to (a label that was never bound) prints as `s?`.
 The dump has no reader in L1: a test that needs a body no program lowers to builds it through the constructors of
 `src/yir/body.yo`. From L3 the same text is `yo check --emit-yir <function>`, a flag of the compiler and not of
 the language, and PROVEN_CORE P1's `--emit-core` is that flag restricted to the Core fragment (§10).
@@ -446,7 +468,7 @@ fails is not emitted.
 | V7 | A place is read, moved, lent or dropped only where it is initialized on every path. After a `move` it is not used until it is assigned whole. `copy` only at a `Copy` type. While the tree exists, each `move` or `copy` equals the evaluator's decision (`consumed_at_token`): B1's check | L1 |
 | V8 | **Dropped once.** For every local whose type has drop glue, and every part of it moved out separately: on every path from its initialization to a `return`, it is moved out or dropped exactly once | L2, reported; L3, enforced |
 | V9 | A two-phase `ref` names a `call` that takes its temporary as an operand, and only operand evaluation lies between them | L1 |
-| V10 | `suspend` only in an `async`, `gen` or `coro` body. After the frames pass: none, and every local that was live across one is a field of the frame | L1; L6 |
+| V10 | `suspend` only in an `async`, `gen` or `coro` body. After the frames pass (phase `emit`): each has its state number, the numbers are distinct, and every local that is live across one is a `frame` local | L1; L6 |
 | V11 | The flags are true: `complete` has no `opaque`, `closed` no type variable, and phase `emit` is closed, complete and without a rejection | L1 |
 | V12 | In a complete body every `call` names an instance that exists or an `extern`, and every indirect call has its exact function type (DIRECT_WASM_BACKEND D9) | L3 |
 

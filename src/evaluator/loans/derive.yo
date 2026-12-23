@@ -16,11 +16,11 @@
 //! Imports `src/yir/`, `relate.yo` and `src/types/`, nothing of the evaluator.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ TypeValue, is_static_origin, t_origin_spelled_names, t_reference, no_labels, shared_list, SharedList } :: import("../../types/definitions.yo");
+{ TypeValue, is_static_origin, t_origin_spelled_names, t_reference, no_labels, SharedList } :: import("../../types/definitions.yo");
 { t_u8 } :: import("../../types/creators.yo");
 { get_all_some_types } :: import("../../types/utils.yo");
 { type_to_string_for_message } :: import("../../types/string.yo");
-{ Body, LocalId, PlaceId, StmtId, Step, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, call_operands } :: import("../../yir/body.yo");
+{ Body, TypeArg, LocalId, PlaceId, StmtId, Step, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, call_operands } :: import("../../yir/body.yo");
 { operand_type, step_base, sig_params, sig_result, sig_is_variadic } :: import("../../yir/place-type.yo");
 { TypeWalk, TypeView, TypeBinding, TypeStep, VariableSlot, OriginParamsFn, ShapeError, type_walk_new, type_view, positions, relate, part, shape_error_text } :: import("./relate.yo");
 { VarId, Loan, VarOwner, Facts, FactsError, STATIC_VAR } :: import("./facts.yo");
@@ -46,8 +46,8 @@ DeriveFault :: enum(
   HiddenBorrow,
   /// A call has more or fewer operands than its signature has parameters.
   OperandCount(operands : u32, parameters : u32),
-  /// A callee has not one type for each type parameter of its definition.
-  TypeArguments(types : u32, parameters : u32),
+  /// A callee has no type for this type parameter of its definition.
+  NoTypeFor(binder : String),
   /// The callee has no function type.
   NoSignature,
   /// A signature spells an origin that is no parameter of it and no origin
@@ -75,7 +75,7 @@ derive_error_text :: (fn(e : &DeriveError, ensures(!text.is_empty())) -> (text :
     .RawCapture => String.from("a borrowed capture is reached through a raw pointer"),
     .HiddenBorrow => String.from("the capture record holds a borrow that no entry shows"),
     .OperandCount(n, m) => `${n} operands for ${m} parameters`,
-    .TypeArguments(n, m) => `${n} type arguments for ${m} type parameters`,
+    .NoTypeFor(binder) => `the callee has no type for its type parameter ${binder}`,
     .NoSignature => String.from("the callee has no function type"),
     .UnknownOrigin(name) => `the origin ${name} is not in scope`,
     .UnnamedYield => String.from("the value of a yield is in no named origin")
@@ -578,9 +578,9 @@ _slot :: (fn(d : &mut _Derive, body : &Body, c : &mut _Call, ty : &TypeValue, is
   });
   .Ok(_Value(view : view, at : at))
 });
-/// The types bound to the type variables of the slots `slots`: those named
-/// `names(i)` are `types(i)`.
-_bindings_of :: (fn(slots : &ArrayList(TypeValue), names : &SharedList(String), types : &ArrayList(TypeValue), ensures(!types.is_empty() || out.is_empty())) -> (out : ArrayList(TypeBinding)))({
+/// The type variables of the slots `slots`, each bound to the type `args` has
+/// for its name. Of two binders of one name the later is the inner one.
+_bindings_of :: (fn(slots : &ArrayList(TypeValue), args : &ArrayList(TypeArg), ensures(!args.is_empty() || out.is_empty())) -> (out : ArrayList(TypeBinding)))({
   mut(out) := ArrayList(TypeBinding).new();
   (mut(s) : usize) = usize(0);
   while(s < slots.len(), s = (s + usize(1)), {
@@ -589,20 +589,20 @@ _bindings_of :: (fn(slots : &ArrayList(TypeValue), names : &SharedList(String), 
     while(i < found.len(), i = (i + usize(1)), {
       match(
         &found(i),
-        Rc(.SomeT({ id, name })) => match(
-          _label_at(names, name),
-          .Some(k) => {
-            (mut(known) : bool) = (k >= types.len());
-            (mut(b) : usize) = usize(0);
-            while(b < out.len(), b = (b + usize(1)), {
-              known = (known || (out(b).id == id.*));
+        Rc(.SomeT({ id, name })) => {
+          (mut(known) : bool) = false;
+          (mut(b) : usize) = usize(0);
+          while(b < out.len(), b = (b + usize(1)), {
+            known = (known || (out(b).id == id.*));
+          });
+          (mut(a) : usize) = args.len();
+          while((a > usize(0)) && !known, a = (a - usize(1)), {
+            if(args(a - usize(1)).name == name.*, {
+              known = true;
+              out.push(TypeBinding(id : id.clone(), ty : Rc.clone(args(a - usize(1)).ty)));
             });
-            if(!known, {
-              out.push(TypeBinding(id : id.clone(), ty : Rc.clone(types(k))));
-            });
-          },
-          .None => ()
-        ),
+          });
+        },
         _ => ()
       );
     });
@@ -734,16 +734,25 @@ _call :: (
     callee,
     .Direct(f) => {
       callee_fn := body.fns(usize(f.*)).clone();
-      names := match(&callee_fn.def_sig, Rc(.Func({ meta })) => Rc.clone(meta.*.*.forall_labels), _ => no_labels());
-      if(usize(callee_fn.type_arg_count) != names.len(), {
-        return(.Err(_fault(stmt, .TypeArguments(types : callee_fn.type_arg_count, parameters : u32(names.len())))));
-      });
-      mut(types) := ArrayList(TypeValue).new();
+      mut(types) := ArrayList(TypeArg).new();
       (mut(t) : u32) = u32(0);
       while(t < callee_fn.type_arg_count, t = (t + u32(1)), {
-        types.push(Rc.clone(body.type_args(usize(callee_fn.first_type_arg + t))));
+        types.push(body.type_args(usize(callee_fn.first_type_arg + t)).clone());
       });
-      bindings := _bindings_of(&_slots_of(&callee_fn.def_sig), &names, &types);
+      binders := match(&callee_fn.def_sig, Rc(.Func({ meta })) => Rc.clone(meta.*.*.forall_labels), _ => no_labels());
+      (mut(k) : usize) = usize(0);
+      while(k < binders.len(), k = (k + usize(1)), {
+        binder := binders.get(k).unwrap_or(String.new());
+        (mut(bound) : bool) = false;
+        (mut(a) : usize) = usize(0);
+        while(a < types.len(), a = (a + usize(1)), {
+          bound = (bound || (types(a).name == binder));
+        });
+        if(!bound, {
+          return(.Err(_fault(stmt, .NoTypeFor(binder))));
+        });
+      });
+      bindings := _bindings_of(&_slots_of(&callee_fn.def_sig), &types);
       _signature_call(d, body, &callee_fn.def_sig, false, bindings, _Vars.new(), &operands, into, stmt)
     },
     .Indirect(target) => {
@@ -754,7 +763,7 @@ _call :: (
     .Dyn(member, _) => {
       sig := Rc.clone(body.members(usize(member.*)).sig);
       // The trait's `Self` is the `Dyn` the receiver is.
-      mut(own) := ArrayList(TypeValue).new();
+      mut(own) := ArrayList(TypeArg).new();
       params := sig_params(&sig);
       lent := match(params.get(usize(0)).cloned(), .Some(p) => match(&p, Rc(.Reference(_, _, _)) => true, _ => false), .None => false);
       recv := _first(&operands);
@@ -762,13 +771,11 @@ _call :: (
         &recv,
         .Some(v) => {
           ty := step_base(&v.view.ty);
-          own.push(match(&ty, Rc(.Reference(to, _, _)) => if(lent, Rc.clone(to), Rc.clone(ty)), _ => Rc.clone(ty)));
+          own.push(TypeArg(name : String.from("Self"), ty : match(&ty, Rc(.Reference(to, _, _)) => if(lent, Rc.clone(to), Rc.clone(ty)), _ => Rc.clone(ty))));
         },
         .None => ()
       );
-      mut(self_name) := ArrayList(String).new();
-      self_name.push(String.from("Self"));
-      bindings := _bindings_of(&_slots_of(&sig), &shared_list(self_name), &own);
+      bindings := _bindings_of(&_slots_of(&sig), &own);
       _signature_call(d, body, &sig, true, bindings, _Vars.new(), &operands, into, stmt)
     },
     .Closure(_, _, sig) => {

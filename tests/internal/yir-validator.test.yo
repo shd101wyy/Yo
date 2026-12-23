@@ -1,0 +1,509 @@
+//! The validator of a lowered body (plans/backlog/LOWERED_IR.md §7).
+//!
+//! Each rule has a refused body: a body that breaks the rule and nothing
+//! else, which the validator must refuse under that rule's name and under
+//! no other. The file counts itself: a rule of `all_rules()` with no
+//! refused body here fails "every rule has a refused body". One body every
+//! rule accepts has a loop, a `match`-shaped branch, a two-phase call, a
+//! drop and an early return.
+//!
+//! No builder lowers a program yet, so every body is built through the
+//! constructors of `src/yir/body.yo`. The accepted body is `walk`:
+//!
+//! ```yo ignore
+//! walk :: (fn(xs : &mut List, o : Opt, n : usize) -> usize)({
+//!   mut(i) := usize(0);
+//!   while(i < n, {
+//!     i = (i + usize(1));
+//!   });
+//!   match(
+//!     o,
+//!     .None => {
+//!       return(usize(0));
+//!     },
+//!     .Some(v) => ()
+//!   );
+//!   xs.push(i);
+//!   i
+//! });
+//! ```
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashSet } :: import("std/collections/hash-set");
+{ println } :: import("std/fmt");
+{ assert } :: import("std/assert");
+{ Token, TokenData, TokenKind, empty_token_text } :: import("../../src/token.yo");
+{ TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types, no_labels, no_label_lists, no_discriminants, t_reference } :: import("../../src/types/definitions.yo");
+{ t_usize, t_bool, t_unit } :: import("../../src/types/creators.yo");
+{
+  Body,
+  BodyKey,
+  BodyKind,
+  BodyBuilder,
+  TypeArg,
+  Phase,
+  LocalKind,
+  Label,
+  Step,
+  Operand,
+  Callee,
+  Rvalue,
+  PrimOp,
+  DropWhy,
+  SuspendKind,
+  Stmt,
+  Reason,
+  Provenance,
+  RegionKind,
+  prov,
+  prov_synth
+}
+:: import("../../src/yir/body.yo");
+{ Rule, RULE_COUNT, rule_name, all_rules, Violation, validate, report_v8, report_v12 } :: import("../../src/yir/validate.yo");
+// ---------------------------------------------------------------------------
+// Tokens and types
+// ---------------------------------------------------------------------------
+/// The token at `row`:`column` (both from 1) of the module `module`.
+_tok_in :: (fn(module : &(str, static), row : u32, column : u32) -> Token)(
+  Rc.new(
+    TokenData(
+      kind : TokenKind.Identifier,
+      value : empty_token_text(),
+      row : (row - u32(1)),
+      column : (column - u32(1)),
+      character : u32(0),
+      module_path : Rc.new(String.from(module)),
+      input : empty_token_text()
+    )
+  )
+);
+_tok :: (fn(row : u32, column : u32) -> Token)(_tok_in("v.yo", row, column));
+_key :: (fn() -> BodyKey)(BodyKey(root : usize(1), at : _tok(u32(1), u32(1)), instance : String.from("")));
+/// A struct of the given fields; `counted` makes it a counted cell, whose
+/// drop releases a count.
+_struct :: (fn(id : &(str, static), name : &(str, static), fields : ArrayList(TypeValue), counted : bool) -> TypeValue)({
+  mut(labels) := ArrayList(String).new();
+  (mut(i) : usize) = usize(0);
+  while(i < fields.len(), i = (i + usize(1)), {
+    labels.push(`f${i}`);
+  });
+  Rc.new(TypeValueNode.Struct(String.from(id), String.from(name), shared_list(labels), shared_list(fields), counted, false, false, String.from(""), no_types(), false))
+});
+/// `Cell`: a counted cell of one `usize`.
+_cell :: (fn() -> TypeValue)({
+  mut(fields) := ArrayList(TypeValue).new();
+  fields.push(t_usize());
+  _struct("yir_v_cell", "Cell", fields, true)
+});
+/// `Opt :: enum(None, Some(payload))`.
+_opt :: (fn(payload : &TypeValue) -> TypeValue)({
+  mut(names) := ArrayList(String).new();
+  names.push(String.from("None"));
+  names.push(String.from("Some"));
+  mut(some_fields) := ArrayList(TypeValue).new();
+  some_fields.push(Rc.clone(payload));
+  mut(variants) := ArrayList(SharedList(TypeValue)).new();
+  variants.push(shared_list(ArrayList(TypeValue).new()));
+  variants.push(shared_list(some_fields));
+  Rc.new(TypeValueNode.EnumT(String.from("yir_v_opt"), String.from("Opt"), shared_list(names), shared_list(variants), Option(String).None, no_label_lists(), no_discriminants(), false, false, no_types()))
+});
+/// `fn(label : slot, ...) -> result`, with the slots as given.
+_fn_type :: (fn(labels : ArrayList(String), slots : ArrayList(TypeValue), result : &TypeValue) -> TypeValue)(
+  Rc.new(
+    TypeValueNode.Func(
+      no_types(),
+      shared_list(slots),
+      no_types(),
+      no_types(),
+      Rc.clone(result),
+      Rc.new(
+        FuncMeta(
+          forall_labels : no_labels(),
+          param_labels : shared_list(labels),
+          implicit_labels : no_labels(),
+          result_is_comptime_only : false,
+          has_variadic : false,
+          is_extern : Option(String).None,
+          extern_name : Option(String).None,
+          variadic_label : Option(String).None,
+          variadic_comptime : false
+        )
+      ),
+      no_types()
+    )
+  )
+);
+_operands :: (fn(first : Operand, second : Option(Operand)) -> ArrayList(Operand))({
+  mut(operands) := ArrayList(Operand).new();
+  operands.push(first);
+  match(second, .Some(operand) => operands.push(operand), .None => ());
+  operands
+});
+_labels :: (fn(first : Label, second : Label) -> ArrayList(Label))({
+  mut(labels) := ArrayList(Label).new();
+  labels.push(first);
+  labels.push(second);
+  labels
+});
+// ---------------------------------------------------------------------------
+// The body every rule accepts, and what breaks it
+// ---------------------------------------------------------------------------
+/// One way to build `walk` wrong. Each breaks one rule and nothing else.
+Break :: enum(
+  Nothing,
+  /// V2: the loop's back edge goes to its arm's first statement, not to the
+  /// loop's head.
+  BackJump,
+  /// V2: the last path ends with no `return`.
+  NoReturn,
+  /// V3: a `field` step on a `usize`.
+  BadStep,
+  /// V4: a `bool` constant stored in a `usize` local.
+  BadType,
+  /// V4: a `drop` of a `usize`, which has no drop glue.
+  DropOfPlain,
+  /// V5: a `drop` the evaluator placed that names no reason.
+  NoReason,
+  /// V6: the receiver temporary has no `storage_dead`.
+  NoStorageDead,
+  /// V6: the receiver temporary is read after its `storage_dead`.
+  UseAfterStorageDead,
+  /// V7: the receiver temporary is read after the call moved it.
+  UseAfterMove,
+  /// V8: the payload `v` is not dropped before its storage ends.
+  Leak,
+  /// V9: the two-phase `ref` names the statement after its call.
+  NotACall,
+  /// V10: a `suspend` in a function body.
+  SuspendInFn
+);
+derive(Break, Copy, Clone, Eq(Break));
+/// The body of `walk` (the head of this file), built right or, with `how`,
+/// wrong in one way.
+_walk :: (fn(how : Break) -> Body)({
+  list := _struct("yir_v_list", "List", ArrayList(TypeValue).new(), false);
+  list_mut := t_reference(&list, true);
+  cell := _cell();
+  opt := _opt(&cell);
+  mut(b) := BodyBuilder.new(_key(), String.from("walk"), BodyKind.Function, &t_usize(), &_tok(u32(1), u32(50)));
+  xs := b.add_local(LocalKind.Param, &list_mut, .Some(String.from("xs")), &_tok(u32(1), u32(13)));
+  o := b.add_local(LocalKind.Param, &opt, .Some(String.from("o")), &_tok(u32(1), u32(30)));
+  n := b.add_local(LocalKind.Param, &t_usize(), .Some(String.from("n")), &_tok(u32(1), u32(39)));
+  mut(push_labels) := ArrayList(String).new();
+  push_labels.push(String.from("self"));
+  push_labels.push(String.from("value"));
+  mut(push_slots) := ArrayList(TypeValue).new();
+  push_slots.push(Rc.clone(list_mut));
+  push_slots.push(t_usize());
+  push_sig := _fn_type(push_labels, push_slots, &t_unit());
+  push := b.add_fn(String.from("push"), String.from("List.push"), &push_sig, &push_sig, &ArrayList(TypeArg).new(), .Some(String.from("List.push")));
+  zero := b.add_const(usize(30), &t_usize(), String.from("0"));
+  one := b.add_const(usize(31), &t_usize(), String.from("1"));
+  wrong := b.add_const(usize(32), &t_bool(), String.from("true"));
+  // The locals of the body's block.
+  i := b.add_local(LocalKind.Named, &t_usize(), .Some(String.from("i")), &_tok(u32(2), u32(7)));
+  guard := b.add_local(LocalKind.Temp, &t_bool(), .None, &_tok(u32(3), u32(9)));
+  tag := b.add_local(LocalKind.Temp, &t_usize(), .None, &_tok(u32(7), u32(5)));
+  recv := b.add_local(LocalKind.Temp, &list_mut, .None, &_tok(u32(13), u32(3)));
+  result_place := b.place_of(u32(0));
+  xs_place := b.place_of(xs);
+  o_place := b.place_of(o);
+  n_place := b.place_of(n);
+  i_place := b.place_of(i);
+  guard_place := b.place_of(guard);
+  tag_place := b.place_of(tag);
+  recv_place := b.place_of(recv);
+  xs_target := b.project(xs_place, Step.DerefRef(is_mut : true));
+  // mut(i) := usize(0);
+  b.assign(i_place, Rvalue.Use(operand : Operand.Const(id : cond((how == Break.BadType) => wrong, true => zero))), prov(usize(40), &_tok(u32(2), u32(3))));
+  if(how == Break.BadStep, {
+    not_a_field := b.project(i_place, Step.Field(i : u32(0)));
+    b.push(Stmt.Read(place : not_a_field), prov(usize(40), &_tok(u32(2), u32(3))));
+  });
+  // while(i < n, { i = (i + usize(1)); });
+  b.open_region(RegionKind.Loop);
+  head := b.here();
+  loop_body := b.new_label();
+  after_loop := b.new_label();
+  guard_operands := b.operand_list(&_operands(Operand.Copy(place : i_place), .Some(Operand.Copy(place : n_place))));
+  b.assign(guard_place, Rvalue.Prim(op : PrimOp.Lt, ty : t_bool(), operands : guard_operands), prov(usize(41), &_tok(u32(3), u32(9))));
+  b.branch(Operand.Copy(place : guard_place), &_labels(loop_body, after_loop), prov(usize(42), &_tok(u32(3), u32(3))));
+  b.open_region(RegionKind.Arm);
+  b.bind(loop_body);
+  step_operands := b.operand_list(&_operands(Operand.Copy(place : i_place), .Some(Operand.Const(id : one))));
+  b.assign(i_place, Rvalue.Prim(op : PrimOp.Add, ty : t_usize(), operands : step_operands), prov(usize(43), &_tok(u32(4), u32(5))));
+  b.jump(cond((how == Break.BackJump) => loop_body, true => head), prov(usize(42), &_tok(u32(3), u32(3))));
+  b.close_region();
+  b.close_region();
+  b.bind(after_loop);
+  // match(o, .None => { return(usize(0)); }, .Some(v) => ());
+  none_arm := b.new_label();
+  some_arm := b.new_label();
+  b.assign(tag_place, Rvalue.Discriminant(place : o_place), prov(usize(44), &_tok(u32(7), u32(5))));
+  b.branch(Operand.Copy(place : tag_place), &_labels(none_arm, some_arm), prov(usize(45), &_tok(u32(6), u32(3))));
+  b.open_region(RegionKind.Arm);
+  b.bind(none_arm);
+  b.assign(result_place, Rvalue.Use(operand : Operand.Const(id : zero)), prov(usize(46), &_tok(u32(9), u32(7))));
+  b.push(Stmt.StorageDead(local : tag), prov_synth(&_tok(u32(9), u32(7)), Reason.DropExit));
+  b.push(Stmt.StorageDead(local : guard), prov_synth(&_tok(u32(9), u32(7)), Reason.DropExit));
+  b.push(Stmt.StorageDead(local : i), prov_synth(&_tok(u32(9), u32(7)), Reason.DropExit));
+  b.push(Stmt.Return, prov(usize(46), &_tok(u32(9), u32(7))));
+  b.close_region();
+  b.open_region(RegionKind.Arm);
+  b.bind(some_arm);
+  v := b.add_local(LocalKind.Named, &cell, .Some(String.from("v")), &_tok(u32(11), u32(11)));
+  v_place := b.place_of(v);
+  payload := b.project(o_place, Step.Payload(variant : u32(1), i : u32(0)));
+  b.assign(v_place, Rvalue.Use(operand : Operand.Move(place : payload)), prov(usize(47), &_tok(u32(11), u32(5))));
+  if(how != Break.Leak, {
+    b.push(
+      Stmt.Drop(place : v_place, why : DropWhy.Scope, uses_origins : false),
+      cond(
+        (how == Break.NoReason) => prov(usize(47), &_tok(u32(11), u32(16))),
+        true => prov_synth(&_tok(u32(11), u32(16)), Reason.DropScope)
+      )
+    );
+  });
+  b.push(Stmt.StorageDead(local : v), prov_synth(&_tok(u32(11), u32(16)), Reason.DropScope));
+  b.close_region();
+  // xs.push(i);
+  call := b.new_label();
+  after_call := b.new_label();
+  b.assign(
+    recv_place,
+    Rvalue.Ref(is_mut : true, place : xs_target, activation : .Some(cond((how == Break.NotACall) => after_call, true => call))),
+    prov(usize(48), &_tok(u32(13), u32(3)))
+  );
+  b.bind(call);
+  push_operands := b.operand_list(&_operands(Operand.Move(place : recv_place), .Some(Operand.Copy(place : i_place))));
+  b.eval(Rvalue.Call(callee : Callee.Direct(f : push), args : push_operands), prov(usize(49), &_tok(u32(13), u32(3))));
+  b.bind(after_call);
+  if(how == Break.UseAfterMove, {
+    b.push(Stmt.Read(place : recv_place), prov(usize(49), &_tok(u32(13), u32(3))));
+  });
+  if(how != Break.NoStorageDead, {
+    b.push(Stmt.StorageDead(local : recv), prov(usize(49), &_tok(u32(13), u32(3))));
+  });
+  if(how == Break.UseAfterStorageDead, {
+    b.push(Stmt.Read(place : recv_place), prov(usize(49), &_tok(u32(13), u32(3))));
+  });
+  if(how == Break.SuspendInFn, {
+    b.push(Stmt.Suspend(kind : SuspendKind.Yield, state : Option(u32).None, value : Option(Operand).Some(Operand.Const(id : zero)), dest : .None), prov(usize(49), &_tok(u32(13), u32(3))));
+  });
+  // i
+  b.assign(result_place, Rvalue.Use(operand : Operand.Copy(place : i_place)), prov(usize(50), &_tok(u32(14), u32(3))));
+  if(how == Break.DropOfPlain, {
+    b.push(Stmt.Drop(place : i_place, why : DropWhy.Scope, uses_origins : false), prov_synth(&_tok(u32(15), u32(1)), Reason.DropScope));
+  });
+  b.push(Stmt.StorageDead(local : tag), prov_synth(&_tok(u32(15), u32(1)), Reason.DropScope));
+  b.push(Stmt.StorageDead(local : guard), prov_synth(&_tok(u32(15), u32(1)), Reason.DropScope));
+  b.push(Stmt.StorageDead(local : i), prov_synth(&_tok(u32(15), u32(1)), Reason.DropScope));
+  if(how != Break.NoReturn, {
+    b.push(Stmt.Return, prov(usize(50), &_tok(u32(15), u32(1))));
+  });
+  b.finish()
+});
+/// `counter`: a generator that keeps one local across its `yield`.
+/// Validated for phase `emit`. With `framed` it is what the frames pass
+/// leaves: the `suspend` has its state number and the local is a `frame`
+/// local. Without, neither is so (rule V10).
+_counter :: (fn(framed : bool) -> Body)({
+  mut(b) := BodyBuilder.new(_key(), String.from("counter"), BodyKind.Generator, &t_usize(), &_tok(u32(1), u32(20)));
+  kept := b.add_local(LocalKind.Named, &t_usize(), .Some(String.from("kept")), &_tok(u32(2), u32(3)));
+  one := b.add_const(usize(30), &t_usize(), String.from("1"));
+  kept_place := b.place_of(kept);
+  result_place := b.place_of(u32(0));
+  b.assign(kept_place, Rvalue.Use(operand : Operand.Const(id : one)), prov(usize(40), &_tok(u32(2), u32(3))));
+  b.push(
+    Stmt.Suspend(kind : SuspendKind.Yield, state : cond(framed => Option(u32).Some(u32(0)), true => Option(u32).None), value : Option(Operand).Some(Operand.Const(id : one)), dest : .None),
+    prov(usize(41), &_tok(u32(3), u32(3)))
+  );
+  b.assign(result_place, Rvalue.Use(operand : Operand.Copy(place : kept_place)), prov(usize(42), &_tok(u32(4), u32(3))));
+  b.push(Stmt.StorageDead(local : kept), prov_synth(&_tok(u32(5), u32(1)), Reason.DropScope));
+  b.push(Stmt.Return, prov(usize(42), &_tok(u32(5), u32(1))));
+  mut(body) := b.finish();
+  body.phase = Phase.Emit;
+  if(framed, {
+    body.locals(usize(kept)).kind = LocalKind.Frame;
+  });
+  body
+});
+/// `keep :: (fn(o : Opt) -> unit)(())`: the parameter is neither moved out
+/// nor dropped, and nothing states its variant (a finding of rule V8).
+_keep :: (fn() -> Body)({
+  opt := _opt(&_cell());
+  mut(b) := BodyBuilder.new(_key(), String.from("keep"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(20)));
+  b.add_local(LocalKind.Param, &opt, .Some(String.from("o")), &_tok(u32(1), u32(13)));
+  b.push(Stmt.Return, prov(usize(40), &_tok(u32(1), u32(30))));
+  b.finish()
+});
+/// A `jump` to a label that is never bound (rule V1).
+_unbound_jump :: (fn() -> Body)({
+  mut(b) := BodyBuilder.new(_key(), String.from("lost"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(20)));
+  nowhere := b.new_label();
+  b.jump(nowhere, prov(usize(40), &_tok(u32(1), u32(30))));
+  b.push(Stmt.Return, prov(usize(40), &_tok(u32(1), u32(30))));
+  b.finish()
+});
+// ---------------------------------------------------------------------------
+// The refused bodies
+// ---------------------------------------------------------------------------
+/// A refused body: the name of the rule it breaks, what is wrong with it,
+/// and the phase it is validated for.
+_Case :: struct(name : &(str, static), what : &(str, static), body : Body, phase : Phase);
+_case :: (fn(cases : &mut ArrayList(_Case), name : &(str, static), what : &(str, static), body : Body) -> unit)({
+  cases.push(_Case(name : name, what : what, body : body, phase : Phase.Built));
+});
+/// Every refused body of this file.
+_cases :: (fn() -> ArrayList(_Case))({
+  mut(cases) := ArrayList(_Case).new();
+  // V1: ids in range, regions nested.
+  mut(no_such_local) := _walk(Break.Nothing);
+  no_such_local.stmts(usize(0)) = Stmt.StorageDead(local : u32(99));
+  _case(&mut cases, "V1", "a storage_dead of a local the body does not have", no_such_local);
+  mut(arm_outside_loop) := _walk(Break.Nothing);
+  arm_outside_loop.regions(usize(2)).end = (arm_outside_loop.regions(usize(1)).end + u32(1));
+  _case(&mut cases, "V1", "an arm that ends after the loop that holds it", arm_outside_loop);
+  _case(&mut cases, "V1", "a jump to a label that was never bound", _unbound_jump());
+  // V2: targets and path ends.
+  _case(&mut cases, "V2", "a backward jump that is not to a loop's head", _walk(Break.BackJump));
+  _case(&mut cases, "V2", "a path that ends with no return", _walk(Break.NoReturn));
+  // V3 and V4: types.
+  _case(&mut cases, "V3", "a field step on a usize", _walk(Break.BadStep));
+  _case(&mut cases, "V4", "a bool stored in a usize local", _walk(Break.BadType));
+  _case(&mut cases, "V4", "a drop of a place with no drop glue", _walk(Break.DropOfPlain));
+  mut(two_arities) := _walk(Break.Nothing);
+  mut(one_label) := ArrayList(String).new();
+  one_label.push(String.from("self"));
+  mut(one_slot) := ArrayList(TypeValue).new();
+  one_slot.push(t_usize());
+  two_arities.fns(usize(0)).def_sig = _fn_type(one_label, one_slot, &t_unit());
+  _case(&mut cases, "V4", "a callee whose definition's signature has another number of parameters than the instantiated one", two_arities);
+  // V5: provenance.
+  mut(no_provenance) := _walk(Break.Nothing);
+  no_provenance.provenance(usize(0)) = Provenance(node : .None, written : .None, token : _tok(u32(2), u32(3)), reason : .None);
+  _case(&mut cases, "V5", "a statement with no node and no reason", no_provenance);
+  mut(no_module) := _walk(Break.Nothing);
+  no_module.provenance(usize(0)) = Provenance(node : .Some(usize(40)), written : .None, token : _tok_in("", u32(2), u32(3)), reason : .None);
+  _case(&mut cases, "V5", "a statement whose token names no module", no_module);
+  _case(&mut cases, "V5", "an evaluator-placed drop with no reason", _walk(Break.NoReason));
+  // V6 and V7: storage and initialization.
+  _case(&mut cases, "V6", "a temporary with no storage_dead", _walk(Break.NoStorageDead));
+  _case(&mut cases, "V6", "a read after the storage_dead", _walk(Break.UseAfterStorageDead));
+  _case(&mut cases, "V7", "a read after the move", _walk(Break.UseAfterMove));
+  // V8: dropped once (a report).
+  _case(&mut cases, "V8", "a payload with drop glue that is not dropped", _walk(Break.Leak));
+  _case(&mut cases, "V8", "an enum parameter whose variant nothing states", _keep());
+  // V9: two-phase references.
+  _case(&mut cases, "V9", "a two-phase ref that names a statement that is not its call", _walk(Break.NotACall));
+  // V10: suspensions.
+  _case(&mut cases, "V10", "a suspend in a function body", _walk(Break.SuspendInFn));
+  cases.push(_Case(name : "V10", what : "after the frames pass: no state number, and a local kept across a suspend outside the frame", body : _counter(false), phase : Phase.Emit));
+  // V11: the flags.
+  mut(says_incomplete) := _walk(Break.Nothing);
+  says_incomplete.complete = false;
+  _case(&mut cases, "V11", "a body that says incomplete and has no opaque", says_incomplete);
+  cases.push(_Case(name : "V11", what : "a built body validated for phase checked", body : _walk(Break.Nothing), phase : Phase.Checked));
+  // V12: resolved callees (a report over the instances that exist: none).
+  _case(&mut cases, "V12", "a direct call of an instance that does not exist", _walk(Break.Nothing));
+  cases
+});
+_print :: (fn(found : &ArrayList(Violation)) -> unit)({
+  (mut(i) : usize) = usize(0);
+  while(i < found.len(), i = (i + usize(1)), {
+    println(`    ${rule_name(found(i).rule)}: ${found(i).message}`);
+  });
+});
+/// Every finding of `found` is of the rule named `name`, and there is one.
+_only :: (fn(found : &ArrayList(Violation), name : &(str, static)) -> bool)({
+  (mut(i) : usize) = usize(0);
+  while(i < found.len(), i = (i + usize(1)), {
+    if(rule_name(found(i).rule) != name, {
+      return(false);
+    });
+  });
+  found.len() > usize(0)
+});
+// ---------------------------------------------------------------------------
+// The tests
+// ---------------------------------------------------------------------------
+test("yir validator: every rule accepts `walk` (a loop, a match-shaped branch, a two-phase call, a drop, an early return)", {
+  body := _walk(Break.Nothing);
+  found := validate(&body, Phase.Built);
+  _print(&found);
+  assert(found.len() == usize(0), "the validator refuses the accepted body");
+  leaks := report_v8(&body);
+  _print(&leaks);
+  assert(leaks.len() == usize(0), "rule V8 has a finding in the accepted body");
+  mut(instances) := HashSet(String).new();
+  instances.insert(String.from("List.push"));
+  unresolved := report_v12(&body, &instances);
+  _print(&unresolved);
+  assert(unresolved.len() == usize(0), "rule V12 has a finding in the accepted body");
+});
+test("yir validator: each refused body is refused under its rule's name and under no other", {
+  cases := _cases();
+  no_instances := HashSet(String).new();
+  (mut(failed) : usize) = usize(0);
+  (mut(i) : usize) = usize(0);
+  while(i < cases.len(), i = (i + usize(1)), {
+    c := cases.index(i);
+    enforced := validate(&c.body, c.phase);
+    // V8 and V12 are reports: `validate` accepts their bodies, and the
+    // report refuses them.
+    ok := cond(
+      (c.name == "V8") => ((enforced.len() == usize(0)) && _only(&report_v8(&c.body), "V8")),
+      (c.name == "V12") => ((enforced.len() == usize(0)) && _only(&report_v12(&c.body, &no_instances), "V12")),
+      true => _only(&enforced, c.name)
+    );
+    if(!ok, {
+      failed = (failed + usize(1));
+      println(`  ${c.name} is not what refuses "${c.what}"; the validator says:`);
+      _print(&enforced);
+    });
+  });
+  assert(failed == usize(0), "a refused body is accepted, or refused under another rule's name");
+});
+test("yir validator: every rule has a refused body", {
+  cases := _cases();
+  rules := all_rules();
+  assert(rules.len() == RULE_COUNT, "all_rules() and RULE_COUNT disagree");
+  (mut(with_a_body) : usize) = usize(0);
+  (mut(r) : usize) = usize(0);
+  while(r < rules.len(), r = (r + usize(1)), {
+    (mut(has) : bool) = false;
+    (mut(i) : usize) = usize(0);
+    while(i < cases.len(), i = (i + usize(1)), {
+      if(cases.index(i).name == rule_name(rules(r)), {
+        has = true;
+      });
+    });
+    if(has, {
+      with_a_body = (with_a_body + usize(1));
+    }, {
+      println(`  rule ${rule_name(rules(r))} has no refused body`);
+    });
+  });
+  assert(with_a_body == RULE_COUNT, "a rule has no refused body in this file");
+});
+test("yir validator: V8 names a leak and an enum whose variant nothing states as two classes", {
+  leak := report_v8(&_walk(Break.Leak));
+  assert((leak.len() == usize(1)) && (leak(usize(0)).class == "leak"), "the payload that is not dropped is one finding of class `leak`");
+  kept := report_v8(&_keep());
+  assert((kept.len() == usize(1)) && (kept(usize(0)).class == "variant-not-stated"), "the enum parameter is one finding of class `variant-not-stated`");
+});
+test("yir validator: V10 accepts what the frames pass leaves", {
+  body := _counter(true);
+  found := validate(&body, Phase.Emit);
+  _print(&found);
+  assert(found.len() == usize(0), "a suspend with its state number and a frame local across it is refused");
+});
+test("yir validator: V12 accepts an instance that exists", {
+  body := _walk(Break.Nothing);
+  none := HashSet(String).new();
+  missing := report_v12(&body, &none);
+  assert((missing.len() == usize(1)) && (rule_name(missing(usize(0)).rule) == "V12"), "the one callee with no instance is one finding");
+  mut(instances) := HashSet(String).new();
+  instances.insert(String.from("List.push"));
+  assert(report_v12(&body, &instances).len() == usize(0), "a callee whose instance exists is a finding");
+});
